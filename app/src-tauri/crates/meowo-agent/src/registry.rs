@@ -1042,7 +1042,11 @@ fn basename_lower(name: &str) -> String {
 /// 那时这里对 `node.exe` 恒为真，拿它上溯会让任意 agent 撞上无关的 node 祖先。原委见 `owns_process` 的文档。
 pub fn is_agent_process(name: &str) -> bool {
     let base = basename_lower(name);
+    // 只认会记 pid 的 agent（经 hook 上报：深度档与 Claude 兼容家族）。基础档的会话行不记 pid
+    // （见 meowo-app `pty.rs` 的 `adopt_hookless`），不参与按 pid 判活；而它们的进程名多是 `pi`、`cn`、
+    // `amp` 这类泛名，放进来只会让被同名无关进程复用的 pid 把已结束的会话判成在跑（redteam-1 D10）。
     ALL.iter()
+        .filter(|p| p.reports_via_hooks())
         .any(|p| p.process_names().contains(&base.as_str()))
 }
 
@@ -1197,6 +1201,11 @@ mod tests {
         assert!(!is_agent_process("claude-helper.exe"));
         assert!(!is_agent_process("opencode-helper.exe"));
         assert!(!is_agent_process(""));
+        // 基础档不记 pid、不参与判活，泛名不进白名单（redteam-1 D10）；家族成员记 pid，要在。
+        for generic in ["pi.exe", "cn.exe", "amp.exe", "goose.exe", "grok.exe", "aider.exe"] {
+            assert!(!is_agent_process(generic), "{generic}");
+        }
+        assert!(is_agent_process("qwen.exe"));
     }
 
     /// `node` **不算** agent 进程。gemini（纯 JS，会话本体是 node）在时曾不得不收它，判活因此变宽、

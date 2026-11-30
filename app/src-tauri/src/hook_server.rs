@@ -1,8 +1,10 @@
 //! App 内的 hook 事件服务（照 Orca `src/main/agent-hooks/server`，设计见 decisions D4）。
 //!
 //! 只听 127.0.0.1、端口由系统分配、每次启动新 token。reporter 把落库这一步 POST 过来
-//! （`meowo_reporter::hook_http`），这里串行执行原来的 dispatch：事件按到达顺序一个个落库，不再
-//! 各开一个进程抢库（记忆「hook 盖戳时序竞态」的一类问题因此少了一个来源）。
+//! （`meowo_reporter::hook_http`），这里执行原来的 dispatch。同一会话的事件串行处理，不再各开一个进程
+//! 抢同一行（记忆「hook 盖戳时序竞态」的一类问题因此少了一个来源）；不同会话并行——dispatch 里有
+//! git 回合快照，全局一把锁会让一个大仓库的快照拖住所有会话的 hook，审批请求也跟着排队（redteam-1 D8）。
+//! 多会话并发写库与原来各 reporter 进程并行写一样，由库的忙等处理。
 //!
 //! 端口和 token 两条路给到 hook：
 //! - 托管终端拉起时注入 `MEOWO_HOOK_PORT` / `MEOWO_HOOK_TOKEN`（pty.rs）；
@@ -16,7 +18,8 @@
 //! attach broker 的 scoped token。
 
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -31,8 +34,31 @@ pub struct HookServer {
 }
 
 static CURRENT: OnceLock<HookServer> = OnceLock::new();
-/// 串行执行：同一时刻只处理一个事件。
-static SERIAL: Mutex<()> = Mutex::new(());
+/// 按会话串行：键是 `provider/会话 id`，同一会话同一时刻只处理一个事件。
+static SESSION_LOCKS: Mutex<Option<HashMap<String, Arc<Mutex<()>>>>> = Mutex::new(None);
+
+/// 取这个事件所属会话的锁。负载里读不到会话 id 的事件共用一把（少见，按原来的全局串行处理）。
+fn session_lock(body: &str) -> Arc<Mutex<()>> {
+    let key = session_key(body);
+    let mut map = SESSION_LOCKS.lock().unwrap_or_else(|p| p.into_inner());
+    let map = map.get_or_insert_with(HashMap::new);
+    // 只留还有人拿着的锁，防止会话多了之后表一直长（Arc 计数为 1＝只剩表自己引用）。
+    if map.len() > 256 {
+        map.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    map.entry(key).or_default().clone()
+}
+
+fn session_key(body: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let provider = v["provider"].as_str().unwrap_or("");
+    let session = v["payload"]
+        .as_str()
+        .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+        .and_then(|p| p["session_id"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    format!("{provider}/{session}")
+}
 
 /// 当前服务的端口与 token（还没起来或起失败时为 None，托管终端就不注入，hook 走端点文件或本地）。
 pub fn current() -> Option<&'static HookServer> {
@@ -67,7 +93,8 @@ async fn handle(State(ctx): State<Ctx>, headers: HeaderMap, body: String) -> (St
     }
     let db = ctx.db.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
-        let _guard = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        let lock = session_lock(&body);
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let out = hook_http::serve(&db, &body, crate::now_ms());
         if cfg!(debug_assertions) {
             log_handled(&body, out.0);
@@ -173,6 +200,24 @@ pub fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn body(provider: &str, session: &str) -> String {
+        let payload = serde_json::json!({"session_id": session, "hook_event_name": "PreToolUse"}).to_string();
+        serde_json::json!({"provider": provider, "payload": payload, "db": "x"}).to_string()
+    }
+
+    /// 不同会话各用各的锁（一个会话的 git 快照不拖住别的会话），同一会话共用一把。
+    #[test]
+    fn hooks_serialize_per_session_not_globally() {
+        assert_eq!(session_key(&body("claude", "s1")), "claude/s1");
+        let a = session_lock(&body("claude", "lock-a"));
+        let _held = a.lock().unwrap();
+        let b = session_lock(&body("claude", "lock-b"));
+        assert!(b.try_lock().is_ok(), "别的会话不该被挡住");
+        let a2 = session_lock(&body("claude", "lock-a"));
+        assert!(a2.try_lock().is_err(), "同一会话必须串行");
+        assert_eq!(session_key("not json"), "/");
+    }
     use meowo_reporter::hook_http::{Endpoint, HookRequest, Outcome};
 
     /// 真起 axum、真监听端口，库指向临时目录：reporter 的 post 经端点文件找到它，事件落进临时库。
