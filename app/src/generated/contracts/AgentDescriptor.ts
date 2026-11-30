@@ -46,6 +46,11 @@ proxy_accepts_socks: boolean,
  */
 supports_account: boolean, 
 /**
+ * 有没有「对话界面」（＝插件声明了 ACP 启动信息，见 [`crate::acp`]）。为 true 时设置页给出
+ * 「新会话用终端 / 对话界面」的选择；默认终端。
+ */
+supports_chat_ui: boolean, 
+/**
  * 这个 agent 能不能**用 API Key 登录**（＝插件声明了 `ApiKeyLoginCap`）。
  *
  * 通用能力，目前没有插件声明。给交互式登录走不通、又没有「输入 key」登录子命令的 CLI 用，

@@ -2059,6 +2059,12 @@ pub(crate) async fn new_session_inner(
         let argv = crate::relay::augment_argv(agent.id(), argv);
         // 预信任工作目录（与上面的 env 同一个账号），否则 kimi 会停在信任屏、hook 不来、会话不落库。
         prepare_launch_profile(&provider, active_profile.as_deref(), &dir);
+        // 用户把这家切到了对话界面：拉起 `<cli> acp`，不起终端，直接返回真实会话 id（正数）。
+        // 启动选项（模型、权限档）在 ACP 下暂不回放，沿用 CLI 自己的默认（decisions D11）。
+        if crate::acp::session::chat_ui_selected(agent.id().as_str()) {
+            let exe = argv.first().cloned().ok_or("找不到启动命令")?;
+            return crate::acp::session::start(app, broker, &provider, &exe, &dir, &env);
+        }
         broker.start_pending(
             app,
             &argv,

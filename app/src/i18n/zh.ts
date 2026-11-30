@@ -2645,6 +2645,8 @@ export const zh = {
     notLoggedInHint: "已安装未登录，点「登录」在终端完成授权",
     // 能力如实告知：官方不给数据 / 插件未实现，都明写「不支持」，不留空白让人以为是 bug。
     contextUnsupported: "上下文占用：该 Agent 不支持显示",
+    chatUi: "新会话用对话界面",
+    chatUiHint: "不开终端，直接在对话页收发和审批；随时可在终端继续",
     // 多账号
     profiles: "账号",
     addProfile: "添加账号",

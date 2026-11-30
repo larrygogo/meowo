@@ -567,6 +567,21 @@ export function attachBackgroundSession(sessionId: number): Promise<void> {
  * 向后台会话发一条消息。走 Agent 守护进程的控制通道，不经过 PTY——后台 worker 不消费
  * stdin，往它的终端写按键会石沉大海。发出后 agent 就开始干活，回复照常落进 transcript。
  */
+/** 对话界面（ACP）会话发一句话：宿主转成 session/prompt，立即返回，回合在后台跑。 */
+export function sendAcpPrompt(sessionId: number, text: string): Promise<void> {
+  return invoke("send_acp_prompt", { sessionId, text });
+}
+
+/** 中断对话界面（ACP）会话的当前回合（session/cancel）。 */
+export function cancelAcpTurn(sessionId: number): Promise<void> {
+  return invoke("cancel_acp_turn", { sessionId });
+}
+
+/** 结束对话界面（ACP）的进程；之后对话页的「恢复」在终端里接着这个会话。 */
+export function stopAcpSession(sessionId: number): Promise<void> {
+  return invoke("stop_acp_session", { sessionId });
+}
+
 export function sendBackgroundPrompt(sessionId: number, text: string): Promise<void> {
   return invoke("send_background_prompt", { sessionId, text } satisfies SendBackgroundPromptArgs);
 }
@@ -1368,6 +1383,8 @@ export type Settings = {
   profile_switch_running: ProfileSwitchRunning;
   /** 关掉了定时用量轮询的 agent：只在打开用量面板或手动刷新时取额度（照 Orca「Claude 用量轮询」）。缺省空。 */
   usage_polling_disabled: string[];
+  /** 每个 agent 新建会话用哪种界面：`"chat"` = 对话界面（ACP），缺席 = 终端。 */
+  agent_ui: Record<string, string>;
   /** 是否在卡片显示对话预览（你的提问 + AI 回复两行）。缺省开启。 */
   preview_enabled: boolean;
   /** 已停用的「点击穿透」（灵动岛上打开会点不动，2026-11-05 移除），只为兼容旧配置保留。 */

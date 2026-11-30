@@ -208,6 +208,11 @@ pub trait AgentPlugin: Sync {
         crate::catalog::config(self.id()).map_or(&[], |c| c.resume_args)
     }
 
+    /// ACP 启动声明（见 [`crate::acp`]）。None = 这家没有「对话界面」，只有终端。
+    fn acp(&self) -> Option<&'static crate::acp::AcpLaunchSpec> {
+        None
+    }
+
     /// 分叉会话的方式（见 [`ForkMode`]）。None = 不支持，前端不给入口。
     fn fork_mode(&self) -> Option<ForkMode> {
         None

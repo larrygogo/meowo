@@ -591,6 +591,11 @@ pub struct ChatHistoryDto {
     /// `LiveItem.background` 同源。这类会话既不在用户的终端里，也接管不了（杀进程会被
     /// supervisor 拉回来），输入框的引导文案必须换一套——让用户回终端的 FleetView。
     pub background: bool,
+    /// 走对话界面（ACP）的会话：宿主持有 `<cli> acp` 子进程，没有终端。对话页发消息走
+    /// `send_acp_prompt`、中断走 `cancel_acp_turn`，不去拉托管终端。进程退出后翻 false，
+    /// 输入框回到既有的「恢复」门卡——恢复即在终端里接着这个会话（ACP 与 TUI 共用会话存储）。
+    #[serde(default)]
+    pub acp: bool,
     /// 已归档（与看板 `LiveItem.archived` 同一列）。对话窗标题栏据此在「归档 / 取消归档」
     /// 之间切换：归档只改看板可见性，不动会话本身——归档态的会话照样能继续对话。
     pub archived: bool,

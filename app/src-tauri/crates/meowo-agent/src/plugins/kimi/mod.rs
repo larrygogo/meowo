@@ -463,7 +463,31 @@ fn parse_launch_defaults(content: &str) -> crate::LaunchDefaults {
     out
 }
 
+/// ACP 启动声明（照 Orca `src/main/kimi/kimi-acp-launch-spec.ts`）。
+///
+/// - `KIMI_CODE_NO_AUTO_UPDATE`：防止对话开始时 kimi 自更新、换掉正在跑的二进制（Orca 同款）。
+/// - 最低 2.5.0：起始版本之前 initialize 会因启动期首请求失败（Orca 注释）。
+/// - mode 映射按 2.8.1 真机 `session/new` 返回的 availableModes（2026-11-30）：default「Manual
+///   approvals」、auto「Auto-approve safe operations」、yolo「Auto-approve everything」。Orca 的映射是
+///   auto→yolo、full→auto，注释说旧版两者描述是反的；2.8.1 已正过来，这里按真机描述走。
+/// - 声明表单提问能力：不声明时 kimi 只问第一个问题、且不给自由输入（Orca 注释）。
+static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
+    args: &["acp"],
+    env: &[("KIMI_CODE_NO_AUTO_UPDATE", "1")],
+    min_version: "2.5.0",
+    modes: crate::acp::AcpModes {
+        ask: "default",
+        auto: "auto",
+        full_access: "yolo",
+    },
+    extra_client_capabilities: r#"{"elicitation":{"form":{}}}"#,
+};
+
 impl AgentPlugin for Kimi {
+    fn acp(&self) -> Option<&'static crate::acp::AcpLaunchSpec> {
+        Some(&ACP)
+    }
+
     /// `--add-dir`（kimi 2.7.2 `--help`：Add an additional workspace directory）。
     /// 只在 2.7.2 上查证过有 `--add-dir`；Lead 支持到 2.5.x，那些版本不认就会起不来（redteam-1 问题 5）。
     fn lead_dir_grant_floor(&self) -> Option<(u32, u32, u32)> {

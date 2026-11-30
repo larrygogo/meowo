@@ -108,7 +108,7 @@ function UsageBar({ lane, label }: { lane: UsageLane; label: string }) {
 
 // 单个 provider 卡片：安装/登录/用量三态。已装且登录 = 现有账号信息 + 用量泳道 + 刷新按钮 + 贴纸显示开关；
 // 已装未登录 = 提示语；未装 = 一键安装按钮。
-function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, movesSessionsAcrossAccounts, profileShares = [], supportsContext, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null }: {
+function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null }: {
   provider: AgentId;
   /** 展示名，来自后端 list_agents()（产品名，不翻译）。 */
   name: string;
@@ -148,6 +148,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   profileShares?: ShareTopic[];
   /** meowo 能否显示该 agent 的上下文占用。false（opencode）→ 卡片显式标注「不支持」。 */
   supportsContext: boolean;
+  supportsChatUi?: boolean;
   relay: AgentDescriptor["relay"];
   payload: ProviderAccountPayload | null;
   usage: ProviderUsage | null;
@@ -857,6 +858,24 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
           <span>{t.account.contextUnsupported}</span>
         </div>
       )}
+      {/* 对话界面（ACP，照 Orca）：声明了 ACP 的 agent 才有。默认终端，只影响之后新建的会话。 */}
+      {isInstalled && supportsChatUi && (
+        <div className="provider-chat-ui-row" data-testid={"agent-chat-ui-" + provider}>
+          <div className="provider-chat-ui-text">
+            <span className="usage-sticker-label">{t.account.chatUi}</span>
+            <span className="provider-chat-ui-hint">{t.account.chatUiHint}</span>
+          </div>
+          <Switch
+            checked={settings?.agent_ui?.[provider] === "chat"}
+            onChange={() => {
+              const rest = { ...(settings?.agent_ui ?? {}) };
+              if (rest[provider] === "chat") delete rest[provider]; else rest[provider] = "chat";
+              void patchSettings({ agent_ui: rest });
+            }}
+            label={t.account.chatUi}
+          />
+        </div>
+      )}
 
 
     </div>
@@ -1193,6 +1212,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
         movesSessionsAcrossAccounts={cur.moves_sessions_across_accounts ?? false}
         profileShares={cur.profile_shares ?? []}
         supportsContext={cur.supports_context ?? true}
+        supportsChatUi={cur.supports_chat_ui ?? false}
         relay={cur.relay}
         payload={payload}
         usage={usageMap[cur.id] ?? null}

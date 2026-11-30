@@ -27,6 +27,7 @@
 pub mod account;
 pub mod auth;
 pub mod caps;
+pub mod acp;
 pub mod catalog;
 pub mod family;
 pub mod chat_ui;

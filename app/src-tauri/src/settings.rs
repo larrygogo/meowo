@@ -283,6 +283,10 @@ pub(crate) struct Settings {
     /// 每个 agent 当前**活跃**的 profile id。键缺席 = 用默认账号。
     #[serde(default)]
     pub(crate) active_profile: std::collections::BTreeMap<String, String>,
+    /// 每个 agent 新建会话用哪种界面（键＝agent id）：`"chat"` = 对话界面（ACP，宿主拉起
+    /// `<cli> acp`，不起终端）；缺席或其他值 = 终端（默认）。只对声明了 ACP 的 agent 生效。
+    #[serde(default)]
+    pub(crate) agent_ui: std::collections::BTreeMap<String, String>,
     /// 用户给**默认账号**起的名字（键＝agent id）。缺席 → 前端显示本地化的「默认账号」。
     ///
     /// 默认账号本身是隐式的（不在 `profiles` 里），但「不能改名」纯粹是当初的疏漏，不是设计：
@@ -395,6 +399,7 @@ impl Default for Settings {
             // 空 = 只有默认账号（agent 自己的目录），不注入任何环境变量。
             profiles: Default::default(),
             active_profile: Default::default(),
+            agent_ui: Default::default(),
             default_profile_names: Default::default(),
             relay: crate::relay::RelaySettings::default(),
             onboarding_seen: false,

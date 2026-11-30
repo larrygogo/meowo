@@ -1,6 +1,80 @@
 # Agent 插件架构
 
-> meowo 提供能力,agent 声明自己用哪些。加一个 agent = 新增 `plugins/<id>/` 一个目录 + 注册表一行。
+> meowo 提供能力,agent 声明自己用哪些。接一家 agent 有三种深浅,先从最浅的开始(2026-11 照 Orca 改造)。
+
+## 接一家 agent:三种接法
+
+| 接法 | 要写什么 | 用户得到什么 | 例子 |
+|---|---|---|---|
+| 基础档 | 声明表加一行 | 新建会话能选中它、托管终端、名单上有卡片 | `ante`、`aider` 等 33 家 |
+| Claude 兼容家族 | 那一行再加 `family:`(配置目录 + 事件表) | 上面这些 + hook 上报的运行/等待/结束状态 | `qwen-code`、`qoder`、`codebuddy` |
+| 深度档 | `plugins/<id>/` 一个插件目录 | 对话页、审批卡、账号、模型切换、屏幕规则等全部能力 | `claude`、`codex`、`kimi`、`opencode`、`antigravity` |
+
+怎么选:先看这家 CLI 有没有照搬 Claude Code 的 hook 契约(`<配置目录>/settings.json` 里的 `hooks`,
+事件名和 stdin 负载都与 Claude 相同)。有就接成家族,没有就先接基础档。只有用户真的要对话页、审批卡
+这些深度能力时,才写插件。
+
+### 基础档:声明表加一行
+
+`crates/meowo-agent/src/catalog.rs` 的 `basic_agents!` 里加一行,字段对照 Orca
+`src/shared/agent-launch/catalog/tui-agent-config.ts`。每条怪癖旁边写 `// Why:`:
+
+```rust
+// Orca: Why: `ante --prompt` is headless (runs once and exits), so launch the bare TUI and inject after startup.
+ANTE = basic {
+    id: "ante",
+    display_name: "Ante",
+    detect_cmd: "ante",
+    detect_cmd_aliases: &[],
+    launch_args: &[],
+    process_names: &["ante", "ante.exe"],
+    newline_input: Some(NEWLINE_ESC_CR),
+},
+```
+
+- 只在本机 PATH 上找得到可执行时才出现在新建页(`list_agents`),免得几十家没装的淹没列表。
+- 它不接 hook,宿主拉起托管终端后自己建会话行并认领(`pty.rs` 的 `adopt_hookless`)。卡片状态靠 CLI
+  的 OSC 7501 自报;CLI 不支持就只有「在跑/已结束」。
+- 不做屏幕检测、不解析对话:没有规则文件,也没有遥测能力。
+
+### Claude 兼容家族:再加 `family:`
+
+在 `crates/meowo-agent/src/family.rs` 写这家的事件表和配置目录,照 Orca 各家的 `hook-service.ts`:
+
+```rust
+/// Orca `qwen-code/hook-service.ts`:「Qwen's hook enum is authoritative」。
+pub static QWEN_CODE_EVENTS: [HookEvent; 12] = [
+    HookEvent::plain("SessionStart"),
+    // ……
+];
+pub const QWEN_CODE: ClaudeFamily =
+    claude_family(Some("QWEN_CONFIG_DIR"), &[".qwen"], &QWEN_CODE_EVENTS);
+```
+
+然后在声明表那一行加 `family: crate::family::QWEN_CODE,`。
+
+- 接线复用 Claude 的 settings.json 写法,只是命令带 `--provider <id>`。只在这家的配置目录存在时才接,
+  用户自己的 hook 不动。卸载 Meowo 时 `uninstall-cleanup` 只摘 Meowo 写的条目。
+- 事件表以这家 CLI 自己的文档为准,不照抄 Claude 的(Claude 的版本门槛、statusLine 都不适用)。
+- 家族只继承状态与托管终端。对话页、审批卡依赖各家私有的日志格式和界面,要做就升级成深度档。
+
+### 深度档:写插件
+
+新增 `plugins/<id>/` 目录,实现 `AgentPlugin` 里需要的能力槽,在 `registry.rs` 的 `DEEP` 表登记一行,
+声明表里加一行深度行(`catalog.rs`,显示名、进程名、恢复参数、输入怪癖从那里读)。具体步骤见文末
+「加一个 agent 要动哪些文件」。
+
+另外三件事和接法无关,深度档按需接:
+
+- **屏幕状态规则**:写在 `crates/meowo-agent/rules/<id>.json`,每条带 `why`,并在 `rules.rs` 的 `BUNDLED`
+  登记。改了规则要把 `BUNDLED_VERSION` 加一,再用 `scripts/bundle-agent-state-rules.mjs` 打包,发到
+  Release 的 `agent-state-rules-engine-<引擎版本>` tag 下。已装的客户端每 4 小时拉一次,不用发版。
+  用户可以写 `~/.meowo/agent-state-rules/override.json` 覆盖。
+- **hook 上报**:hook 命令一律是 meowo-reporter。它把落库交给 App 的本地 HTTP 服务
+  (`hook_server.rs`,`MEOWO_HOOK_PORT`/`MEOWO_HOOK_TOKEN`,App 重启后读 `~/.meowo/agent-hooks/endpoint.json`
+  重新找到);App 不在时就地落库。插件不需要为此写任何东西。
+- **对话界面(ACP)**:在插件里实现 `acp()`,返回一份 `AcpLaunchSpec`(参数、环境变量、最低版本、
+  权限档位到 mode 值的映射)。见 `plugins/kimi/mod.rs` 的 `ACP`。
 
 ## 为什么要改
 

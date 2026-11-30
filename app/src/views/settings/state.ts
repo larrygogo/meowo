@@ -23,6 +23,7 @@ export const SETTINGS_DEFAULTS: Settings = {
   card_menu_mode: "button",
   profile_switch_running: "ask",
   usage_polling_disabled: [],
+  agent_ui: {},
   preview_enabled: true,
   click_through_enabled: false,
   browser_agent: true,

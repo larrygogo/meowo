@@ -779,6 +779,11 @@ fn runtime_request_kind(
     request: &ApprovalRequest,
 ) -> Option<meowo_protocol::runtime_request::RuntimeRequestKind> {
     use meowo_protocol::runtime_request::RuntimeRequestKind;
+    // ACP 的权限请求（acp/session.rs）由宿主自己持有回复通道，不依赖插件的 broker 声明：
+    // kimi 走 hook 时没有 broker_approval，但对话界面下的权限卡必须能答。
+    if request.request_id.starts_with(crate::acp::REQUEST_PREFIX) {
+        return Some(RuntimeRequestKind::Approval);
+    }
     let plugin = meowo_agent::registry::by_id(&request.provider)?;
     if request.tool_name == "AskUserQuestion" {
         plugin.broker_question().map(|_| RuntimeRequestKind::Question)
@@ -3142,6 +3147,61 @@ impl PtyBroker {
             let _ = store.set_pending_review(request.session_id, kind, crate::now_ms());
         }
         Ok(())
+    }
+
+    /// 不经 reporter 长连接的审批来源（ACP 的 `session/request_permission`，见 acp/session.rs）：
+    /// 与 [`Self::handle_approval`] 的普通审批段同一套登记、召唤窗口、事件与收尾，只是在调用方
+    /// 线程里等决定，不需要 TcpStream。等不到（窗口起不来、超时）返回 `Pass`，由调用方决定怎么回 agent。
+    pub(crate) fn hold_external_approval(
+        &self,
+        request: &ApprovalRequest,
+        timeout: std::time::Duration,
+    ) -> ApprovalDecision {
+        use meowo_protocol::runtime_request::RuntimeRequestStatus;
+        let (tx, rx) = mpsc::channel();
+        if self
+            .insert_pending_approval(request, tx, &crate::db_path())
+            .is_err()
+        {
+            return ApprovalDecision::Pass;
+        }
+        let hold = self.ensure_approval_window(request.session_id);
+        let finish = |status, reason| {
+            if let Ok(mut approvals) = self.attach.approvals.lock() {
+                approvals.remove(&request.request_id);
+            }
+            self.record_runtime_request_outcome(request, status, reason, None);
+            self.emit_approval("pending-approval-cleared", request);
+            self.clear_pending_review_if_no_requests(&crate::db_path(), request.session_id);
+        };
+        if matches!(hold, ApprovalHold::Reject) {
+            finish(RuntimeRequestStatus::Cancelled, "consumer_unavailable");
+            return ApprovalDecision::Pass;
+        }
+        self.emit_pending_approval(request);
+        match rx.recv_timeout(timeout) {
+            Ok(decision) => {
+                finish(RuntimeRequestStatus::Resolved, "answered");
+                decision
+            }
+            Err(_) => {
+                finish(RuntimeRequestStatus::Expired, "timed_out");
+                ApprovalDecision::Pass
+            }
+        }
+    }
+
+    /// 撤回一条还没答的外部审批（ACP 回合被取消、进程退出）：卡片随之消失。
+    pub(crate) fn cancel_external_approval(&self, request_id: &str) {
+        let removed = self
+            .attach
+            .approvals
+            .lock()
+            .ok()
+            .and_then(|mut a| a.remove(request_id));
+        if let Some(pending) = removed {
+            let _ = pending.response.send(ApprovalDecision::Pass);
+        }
     }
 
     /// 仅在没有其他 broker 请求时做会话级兜底清理。锁覆盖检查与写入；新请求一旦先入表，
