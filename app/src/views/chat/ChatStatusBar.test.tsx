@@ -159,11 +159,54 @@ describe("ChatStatusBar 底部状态条", () => {
     await waitFor(() => expect(chip.textContent).toContain("12%"));
   });
 
-  it("不支持账号额度的 agent：只显示 --，不发请求", () => {
+  it("不支持账号额度的 agent：自己那一格只显示 --，不发请求", () => {
     render(bar({ supportsAccount: false, provider: "opencode", agentName: "OpenCode" }));
     expect(screen.getByTestId("chat-statusbar").textContent).toContain("--");
-    expect(screen.queryByTestId("chat-statusbar-usage")).toBeNull();
     expect(refreshProfileUsage).not.toHaveBeenCalled();
+  });
+
+  // 主人 2026-11-30 拿 Orca 截图对照：一行并排 Claude / Codex / Antigravity / Kimi。
+  it("状态条一行并排所有已登录 agent：这个对话的在前，读不到、查不了的不占位", async () => {
+    vi.mocked(getAccounts).mockResolvedValue([
+      { provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: true },
+      { provider: "codex", account: { email: "a@b.c" }, usage: null, usage_supported: true },
+      { provider: "antigravity", account: { email: "a@b.c" }, usage: null, usage_supported: true },
+      { provider: "opencode", account: { email: null }, usage: null, usage_supported: true },
+      { provider: "kimi", account: null, usage: null, usage_supported: true },
+    ] as never);
+    const signedIn = [{ id: null, name: "", active: true, account: { email: "a@b.c" }, set_aside: [] }];
+    vi.mocked(listProfiles).mockImplementation(async (p) => (p === "claude" ? [] : signedIn) as never);
+    const ag: ProviderUsage = { note: null, lanes: [
+      { kind: "five_hour", used_pct: 0, used: null, limit: null, unit: null, resets_at: null, label: "Gemini" },
+      { kind: "five_hour", used_pct: 0, used: null, limit: null, unit: null, resets_at: null, label: "Claude and GPT models" },
+      { kind: "weekly", used_pct: 2, used: null, limit: null, unit: null, resets_at: null, label: "Claude and GPT models" },
+    ] };
+    vi.mocked(refreshProfileUsage).mockImplementation(async (p) => {
+      if (p === "opencode") throw new Error("USAGE_UNSUPPORTED");
+      return p === "codex" ? usage([12]) : p === "antigravity" ? ag : usage([14, 89]);
+    });
+    render(bar());
+    // 别的 agent 不等打开面板，挂上就读它们各自当前账号。
+    await waitFor(() => expect(refreshProfileUsage).toHaveBeenCalledWith("codex", null));
+    const chip = await screen.findByTestId("chat-statusbar-usage");
+    await waitFor(() => expect([...chip.querySelectorAll<HTMLElement>(".ou-seg[data-provider]")].map((e) => e.dataset.provider)).toEqual(["claude", "codex", "antigravity"]));
+    expect(refreshProfileUsage).toHaveBeenCalledWith("opencode", null);
+    expect(refreshProfileUsage).not.toHaveBeenCalledWith("kimi", expect.anything());
+    // 一家多组额度：每组第一项前写组名，窗口写 5h / 周（Orca「Gemini 0% 5h · Claude/GPT 0% 5h · 2% 周」）。
+    const agSeg = chip.querySelector<HTMLElement>('.ou-seg[data-provider="antigravity"]')!;
+    expect(agSeg.textContent).toContain("Gemini 0% 5h");
+    expect(agSeg.textContent).toContain("Claude/GPT 0% 5h");
+    expect(agSeg.textContent).toContain("2% 周");
+    // 刷新钮一次刷新所有家。
+    vi.mocked(refreshProfileUsage).mockClear();
+    fireEvent.click(screen.getByTestId("chat-statusbar-refresh"));
+    await waitFor(() => expect(refreshProfileUsage).toHaveBeenCalledWith("antigravity", null));
+    expect(refreshProfileUsage).toHaveBeenCalledWith("claude", "p1");
+    expect(refreshProfileUsage).toHaveBeenCalledWith("codex", null);
+    // 面板标题照 Orca「使用量 · 所有代理」，查不了的 opencode 不列。
+    fireEvent.click(chip);
+    expect(screen.getByTestId("chat-statusbar-card").textContent).toContain(`${zh.chat.usageRosterTitle}· ${zh.chat.usageRosterScope}`);
+    await waitFor(() => expect(screen.getAllByTestId("chat-statusbar-provider-row").map((r) => r.dataset.provider)).toEqual(["claude", "codex", "antigravity"]));
   });
 });
 

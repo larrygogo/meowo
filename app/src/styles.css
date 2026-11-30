@@ -7415,7 +7415,18 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
   white-space: nowrap; font-size: 12px; line-height: 16px;
   user-select: none; position: relative; z-index: var(--z-dropdown);
 }
+/* 用量区 + 面板的外壳：面板定位以它为准，点外面关闭也以它为界 */
+.ou-usage-wrap { position: relative; display: flex; flex: 1 1 auto; min-width: 0; align-items: center; }
+/* StatusBarUsageArea：relative flex-1 overflow-clip（留 3px 给按钮的悬停底色），里面的一行不收缩 */
+.ou-usage-area { position: relative; display: flex; flex: 1 1 auto; min-width: 64px; align-items: center; overflow: clip; overflow-clip-margin: 3px; }
 .ou-usage-row { position: relative; display: flex; flex: 0 0 auto; align-items: center; gap: 12px; }
+/* 测量副本：看不见、不占位、不接事件 */
+.ou-measure { position: absolute; left: 0; top: 0; display: flex; align-items: center; width: max-content; visibility: hidden; pointer-events: none; }
+.ou-measure > span { display: inline-flex; }
+/* UsageOverflowChip：inline-grid h-4 rounded-full border px-1.5 text-[11px] font-medium tabular-nums */
+.ou-more { display: inline-grid; height: 16px; align-items: center; justify-items: center; box-sizing: border-box; padding: 0 6px; border: 1px solid var(--ou-border); /* 保留 1px：照 Orca */ border-radius: 9999px; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ou-fg); }
+.ou-more > span { grid-column: 1; grid-row: 1; }
+.ou-more-ghost { visibility: hidden; }
 .ou-trigger { display: inline-flex; align-items: center; gap: 12px; padding: 2px 4px; border-radius: 4px; }
 .ou-trigger.is-compact { gap: 14px; }
 .ou-trigger.is-static { cursor: default; }
@@ -7433,8 +7444,8 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .ou-provider-icon-app.provider-card-icon { width: 13px; height: 13px; border-radius: 3px; }
 .ou-provider-icon-app.provider-card-icon svg { width: 100%; height: 100%; }
 .ou-bar-refresh { display: inline-flex; padding: 2px; border-radius: 4px; color: var(--ou-muted-fg); }
-@media (hover: hover) { .ou-bar-refresh:hover:not(:disabled) { background: var(--ou-accent); color: var(--ou-fg); } }
-.ou-bar-refresh:disabled { opacity: 0.4; cursor: default; }
+@media (hover: hover) { .ou-bar-refresh:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--ou-accent); color: var(--ou-fg); } }
+.ou-bar-refresh:disabled, .ou-bar-refresh[aria-disabled="true"] { opacity: 0.4; cursor: default; }
 
 /* UsageBar：底轨 muted，填充按显示的百分比；plain 是 muted-foreground 40%，health 按用量三色 */
 .ou-bar-track { display: block; flex: 0 0 auto; overflow: hidden; border-radius: 9999px; background: var(--ou-muted); }

@@ -1567,7 +1567,7 @@
           "needle": "approval_policy",
           "note": "0.163 rollout 实样（运行中权限档，research-cli-drift X4）；0.166.0 codex.exe 55 处",
           "rule": "record:approval_policy",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:842"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/account.rs:406"
         },
         {
           "legacy": false,

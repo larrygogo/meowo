@@ -49,9 +49,29 @@ export function healthTone(used: number): "healthy" | "warning" | "urgent" {
 export function panelLabel(s: OSection, t: Dict): string {
   if (s.scoped) return s.lane.label ?? (s.lane.kind === "opus" ? "Opus" : "Fable");
   const base = s.lane.kind === "five_hour" ? "5h" : t.chat.usageWeekly;
-  // 同一家有几条同类窗口时靠后端给的名字区分（Antigravity：「Claude and GPT models」与「Gemini」各一条 5h，
-  // 实拍 2026-11-30 两条都只写 5h 分不出）。
-  return s.lane.label ? `${base} · ${s.lane.label}` : base;
+  // 同一家有几组额度时靠组名区分（Antigravity：Gemini 与 Claude/GPT 各有一条 5h，实拍 2026-11-30 两条都只写 5h 分不出）。
+  return s.lane.label ? `${groupName(s.lane.label)} · ${base}` : base;
+}
+
+/** 额度组的短名：主人的 Orca 截图里 Antigravity 一格写「Gemini … · Claude/GPT …」。后端给的是接口原文
+ *  （「Claude and GPT models」「Gemini」）。 */
+export function groupName(label: string): string {
+  if (/claude/i.test(label) && /gpt/i.test(label)) return "Claude/GPT";
+  return label.replace(/\s+models?$/i, "");
+}
+
+/** 状态条一格里第 i 个窗口怎么写：一家多组额度时每组第一项前面写组名、窗口写 5h/周（Orca 截图
+ *  「Gemini 0% 5h · 23% 周」）；普通窗口写剩余时长，模型窗口写模型名。 */
+export function chipParts(sections: OSection[], i: number, now: number, t: Dict): { prefix: string | null; label: string } {
+  const s = sections[i];
+  if (s.scoped || !s.lane.label) return { prefix: null, label: chipLabel(s, now) };
+  const first = i === 0 || sections[i - 1].lane.label !== s.lane.label;
+  return { prefix: first ? groupName(s.lane.label) : null, label: shortLabel(s, t) };
+}
+
+/** 用量面板一行里的小指标名：一家多组额度时带上组名。 */
+export function metricLabel(s: OSection, t: Dict): string {
+  return !s.scoped && s.lane.label ? `${groupName(s.lane.label)} ${shortLabel(s, t)}` : shortLabel(s, t);
 }
 /** 短窗口名（Orca shortUsageLabel）：5h / 周 / Fable。 */
 export function shortLabel(s: OSection, t: Dict): string {

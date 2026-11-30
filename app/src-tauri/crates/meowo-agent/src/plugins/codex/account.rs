@@ -1,14 +1,18 @@
-//! Codex（OpenAI Codex CLI）账号 + 用量的纯本地读取。
-//! 全程只读、不联网、不写 token。
+//! Codex（OpenAI Codex CLI）账号 + 用量读取。不写 token。
 //!
 //! 账号：`~/.codex/auth.json` → 解析 tokens.id_token（OIDC JWT，仅解中段 payload，不验签）。
-//! 用量：`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` + archived_sessions 下按 mtime 取最新文件，
-//!       倒序扫找最后一条 `payload.type=="token_count"` 行 → 解析 rate_limits。
+//! 用量照 Orca `codex-fetcher.ts` 的顺序，三处依次取，取到即止：
+//! 1. 起 `codex app-server`，JSON-RPC `account/rateLimits/read`——CLI 自己续 token、自己读 keyring；
+//! 2. `chatgpt.com/backend-api/wham/usage`，带 auth.json 里的 access token；
+//! 3. 最近一份 rollout 里的 `token_count` 快照（离线兜底：只有跑过会话才有，且可能是旧的）。
+//!
+//! 只读 rollout 时，没开过 codex 会话就一直没有数字，开过也只是那时的快照（主人 2026-11-30 拿 Orca
+//! 对照：Orca 有 Codex 一格，Meowo 没有）。
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::account::{Account, AccountCap, ProviderUsage, UsageKind, UsageLane};
-use crate::ports::Ports;
+use crate::account::{classify_usage_http_error, Account, AccountCap, ProviderUsage, UsageKind, UsageLane, USAGE_EXPIRED};
+use crate::ports::{Body, HttpError, HttpRequest, Ports};
 use crate::variant::Installation;
 
 // ═══ 账号解析 ═══
@@ -279,6 +283,92 @@ fn read_auth_json(inst: &Installation) -> Option<Value> {
     serde_json::from_str(&s).ok()
 }
 
+/// app-server 冷启动在 Windows 上要几秒；Orca 给握手 30 秒、请求 10 秒，这里合计 20 秒。
+const RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+const BACKEND_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
+
+/// app-server `account/rateLimits/read` 的回执 → 用量。字段是驼峰（codex 0.169 实测：
+/// `rateLimits.primary = {usedPercent, windowDurationMins, resetsAt}`），换成 rollout 的
+/// 蛇形写法后交给 [`parse_codex_usage`]，窗口分类和 credits 只写一份。
+pub fn parse_rpc_rate_limits(result: &Value) -> Option<ProviderUsage> {
+    let limits = result.get("rateLimits")?;
+    let window = |key: &str| {
+        let w = limits.get(key).filter(|w| !w.is_null())?;
+        Some(json!({
+            "used_percent": w.get("usedPercent")?,
+            "window_minutes": w.get("windowDurationMins"),
+            "resets_at": w.get("resetsAt"),
+        }))
+    };
+    let credits = limits.get("credits").filter(|c| !c.is_null()).map(|c| {
+        json!({ "has_credits": c.get("hasCredits"), "balance": c.get("balance") })
+    });
+    let usage = parse_codex_usage(&json!({ "rate_limits": {
+        "primary": window("primary"),
+        "secondary": window("secondary"),
+        "credits": credits,
+    }}));
+    (!usage.lanes.is_empty()).then_some(usage)
+}
+
+/// `wham/usage` 的回执 → 用量（Orca `requestCodexBackendUsage`）。窗口长度给的是秒。
+/// 没有 `plan_type` 的回执 Orca 视为不可用，这里同样返回 None。
+pub fn parse_backend_usage(body: &Value) -> Option<ProviderUsage> {
+    body.get("plan_type")?.as_str()?;
+    let window = |key: &str| {
+        let w = body.pointer(&format!("/rate_limit/{key}")).filter(|w| !w.is_null())?;
+        let minutes = w
+            .get("limit_window_seconds")
+            .and_then(Value::as_f64)
+            .filter(|s| *s > 0.0)
+            .map(|s| (s / 60.0).ceil());
+        Some(json!({
+            "used_percent": w.get("used_percent")?,
+            "window_minutes": minutes,
+            "resets_at": w.get("reset_at"),
+        }))
+    };
+    let usage = parse_codex_usage(&json!({ "rate_limits": {
+        "primary": window("primary_window"),
+        "secondary": window("secondary_window"),
+    }}));
+    (!usage.lanes.is_empty()).then_some(usage)
+}
+
+/// 用 auth.json 里的 ChatGPT access token 查 `wham/usage`。API key 登录、keyring 存储（没有
+/// auth.json 或里面没 token）→ None，让调用方继续往下找。请求头照 Orca `codexBackendAuthHeaders`。
+fn backend_usage(auth: &Value, ports: &Ports) -> Option<Result<ProviderUsage, String>> {
+    let token = auth.pointer("/tokens/access_token")?.as_str().filter(|t| !t.is_empty())?;
+    let bearer = format!("Bearer {token}");
+    let mut headers = vec![
+        ("Authorization", bearer.as_str()),
+        ("User-Agent", "codex-cli"),
+        ("OpenAI-Beta", "codex-1"),
+        ("originator", "Codex Desktop"),
+    ];
+    if let Some(account) = auth.pointer("/tokens/account_id").and_then(Value::as_str) {
+        headers.push(("ChatGPT-Account-Id", account));
+    }
+    let request = HttpRequest {
+        method: "GET",
+        url: BACKEND_USAGE_URL,
+        headers: &headers,
+        body: Body::Empty,
+        timeout: std::time::Duration::from_secs(10),
+    };
+    Some(match ports.http.send(&request) {
+        Ok(text) => serde_json::from_str::<Value>(&text)
+            .ok()
+            .as_ref()
+            .and_then(parse_backend_usage)
+            .ok_or_else(|| "wham/usage 回执里没有可用窗口".to_string()),
+        // 只有 401 算凭据失效；403 可能是 Cloudflare 拦截，不该让人去重新登录。
+        Err(HttpError::Status(401, _)) => Err(USAGE_EXPIRED.to_string()),
+        Err(HttpError::Status(403, _)) => Err(crate::account::USAGE_SERVER.to_string()),
+        Err(e) => Err(classify_usage_http_error(&e)),
+    })
+}
+
 // ═══ AccountCap impl ═══
 
 pub struct CodexAccount;
@@ -304,14 +394,37 @@ impl AccountCap for CodexAccount {
         }
     }
 
-    /// codex 的用量**不联网**：rate_limits 快照就写在最近一份 rollout 里，尾扫即可。
-    /// 故它不用 `ports.http`——能力槽的意义正在于此，不需要的端口就不碰。
+    /// 三处依次取（见模块说明）。都失败时报最能说明问题的那个：后端说凭据失效最优先，
+    /// 其次是后端的网络/服务错误，最后才是「rollout 里也没有」。
     ///
-    /// rollout 也在数据目录里，故多账号下天然是**该 profile 自己的**用量。
-    fn fetch_usage(&self, inst: &Installation, _ports: &Ports) -> Result<ProviderUsage, String> {
-        let payload =
-            latest_token_count(&inst.data_dir).ok_or("rollout 里没有 token_count 记录")?;
-        Ok(parse_codex_usage(&payload))
+    /// app-server 和 rollout 都在该 profile 的 CODEX_HOME 下，多账号时天然是这个账号自己的用量。
+    fn fetch_usage(&self, inst: &Installation, ports: &Ports) -> Result<ProviderUsage, String> {
+        let mut argv = inst.launch_argv();
+        // Orca CODEX_SHORT_LIVED_PROBE_APP_SERVER_ARGS：不弹审批；短命探针不加载插件（插件市场的
+        // clone 会比探针活得久）。
+        argv.extend(
+            ["-c", "approval_policy=never", "-c", "features.plugins=false", "app-server"]
+                .map(String::from),
+        );
+        let env = vec![("CODEX_HOME".to_string(), inst.data_dir.to_string_lossy().into_owned())];
+        if let Ok(result) = ports.local_cli.json_rpc(&argv, &env, "account/rateLimits/read", RPC_TIMEOUT) {
+            if let Some(usage) = parse_rpc_rate_limits(&result) {
+                return Ok(usage);
+            }
+        }
+        let backend = read_auth_json(inst).and_then(|auth| backend_usage(&auth, ports));
+        match backend {
+            Some(Ok(usage)) => return Ok(usage),
+            Some(Err(code)) if code == USAGE_EXPIRED => return Err(code),
+            _ => {}
+        }
+        if let Some(payload) = latest_token_count(&inst.data_dir) {
+            return Ok(parse_codex_usage(&payload));
+        }
+        match backend {
+            Some(Err(code)) => Err(code),
+            _ => Err("rollout 里没有 token_count 记录".into()),
+        }
     }
 
     fn usage_supported(&self, inst: &Installation, ports: &Ports) -> bool {
@@ -368,6 +481,97 @@ fn parse_login_status(output: &str) -> Option<Account> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// codex 0.169 app-server 的真实回执形状（数值改过）：周窗口在 primary、secondary 为 null。
+    #[test]
+    fn rpc_rate_limits_map_by_window_length() {
+        let result = json!({ "rateLimits": {
+            "primary": { "usedPercent": 12, "windowDurationMins": 10080, "resetsAt": 1796458360 },
+            "secondary": null,
+            "credits": { "hasCredits": false, "unlimited": false, "balance": "0" },
+            "planType": "pro",
+        }});
+        let usage = parse_rpc_rate_limits(&result).unwrap();
+        assert_eq!(usage.lanes.len(), 1);
+        assert_eq!(usage.lanes[0].kind, UsageKind::Weekly);
+        assert_eq!(usage.lanes[0].used_pct, Some(12.0));
+        assert!(usage.lanes[0].resets_at.is_some());
+        assert_eq!(usage.note, None, "没买额度不显示余额 0");
+
+        let both = json!({ "rateLimits": {
+            "primary": { "usedPercent": 30.5, "windowDurationMins": 300, "resetsAt": 1796458360 },
+            "secondary": { "usedPercent": 8, "windowDurationMins": 10080, "resetsAt": 1796958360 },
+            "credits": { "hasCredits": true, "balance": "12.345" },
+        }});
+        let usage = parse_rpc_rate_limits(&both).unwrap();
+        let kinds: Vec<_> = usage.lanes.iter().map(|l| l.kind).collect();
+        assert_eq!(kinds, [UsageKind::FiveHour, UsageKind::Weekly]);
+        assert_eq!(usage.note.as_deref(), Some("credits:12.35"));
+
+        assert!(parse_rpc_rate_limits(&json!({ "rateLimits": { "primary": null } })).is_none());
+    }
+
+    #[test]
+    fn backend_usage_reads_window_seconds_and_requires_plan() {
+        let body = json!({
+            "plan_type": "pro",
+            "rate_limit": {
+                "primary_window": { "used_percent": 40, "limit_window_seconds": 18000, "reset_at": 1796458360 },
+                "secondary_window": { "used_percent": 5, "limit_window_seconds": 604800, "reset_at": 1796958360 },
+            },
+        });
+        let usage = parse_backend_usage(&body).unwrap();
+        let kinds: Vec<_> = usage.lanes.iter().map(|l| l.kind).collect();
+        assert_eq!(kinds, [UsageKind::FiveHour, UsageKind::Weekly]);
+        assert_eq!(usage.lanes[0].used_pct, Some(40.0));
+        assert!(parse_backend_usage(&json!({ "rate_limit": body["rate_limit"] })).is_none());
+    }
+
+    /// 顺序照 Orca：app-server 有数就不联网；app-server 失败才问 wham/usage；401 报凭据失效，
+    /// 不再拿旧 rollout 冒充当前额度。
+    #[test]
+    fn fetch_prefers_rpc_then_backend() {
+        use crate::ports::{HttpError, HttpPort, HttpRequest, LocalCliPort};
+        use std::sync::Mutex;
+        struct Rpc(Option<Value>);
+        impl LocalCliPort for Rpc {
+            fn json_rpc(&self, argv: &[String], env: &[(String, String)], method: &str, _t: std::time::Duration) -> Result<Value, String> {
+                assert_eq!(argv.last().map(String::as_str), Some("app-server"));
+                assert_eq!(env[0].0, "CODEX_HOME");
+                assert_eq!(method, "account/rateLimits/read");
+                self.0.clone().ok_or_else(|| "RPC 超时".into())
+            }
+        }
+        struct Http(Mutex<Vec<String>>, Result<String, u16>);
+        impl HttpPort for Http {
+            fn send(&self, req: &HttpRequest) -> Result<String, HttpError> {
+                let auth = req.headers.iter().find(|(k, _)| *k == "Authorization").map(|(_, v)| v.to_string());
+                self.0.lock().unwrap().push(format!("{} {}", req.url, auth.unwrap_or_default()));
+                self.1.clone().map_err(|code| HttpError::Status(code, String::new()))
+            }
+            fn download(&self, _: &str, _: &std::path::Path, _: std::time::Duration, _: &mut dyn FnMut(u64, Option<u64>)) -> Result<u64, HttpError> {
+                unreachable!()
+            }
+        }
+        let root = std::env::temp_dir().join(format!("meowo-codex-usage-order-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("auth.json"), r#"{"auth_mode":"chatgpt","tokens":{"access_token":"tok","account_id":"acc"}}"#).unwrap();
+        let inst = super::super::VARIANTS[0].installation_at(crate::id::CODEX, root.clone(), None);
+        let rpc_ok = Rpc(Some(json!({ "rateLimits": { "primary": { "usedPercent": 1, "windowDurationMins": 300 } } })));
+        let ports = Ports { http: &crate::ports::test_doubles::NoHttp, keychain: &crate::ports::NoKeychain, local_cli: &rpc_ok };
+        assert_eq!(ACCOUNT.fetch_usage(&inst, &ports).unwrap().lanes[0].used_pct, Some(1.0));
+
+        let backend = r#"{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":7,"limit_window_seconds":18000}}}"#;
+        let http = Http(Mutex::new(vec![]), Ok(backend.into()));
+        let ports = Ports { http: &http, keychain: &crate::ports::NoKeychain, local_cli: &Rpc(None) };
+        assert_eq!(ACCOUNT.fetch_usage(&inst, &ports).unwrap().lanes[0].used_pct, Some(7.0));
+        assert_eq!(http.0.lock().unwrap().as_slice(), [format!("{BACKEND_USAGE_URL} Bearer tok")]);
+
+        let expired = Http(Mutex::new(vec![]), Err(401));
+        let ports = Ports { http: &expired, keychain: &crate::ports::NoKeychain, local_cli: &Rpc(None) };
+        assert_eq!(ACCOUNT.fetch_usage(&inst, &ports).unwrap_err(), USAGE_EXPIRED);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn configured_store_controls_identity_and_never_falls_back_to_stale_credentials() {

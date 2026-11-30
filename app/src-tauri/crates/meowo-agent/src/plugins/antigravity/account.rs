@@ -132,6 +132,12 @@ pub(super) fn parse_quota_summary(v: &Value) -> Option<ProviderUsage> {
             });
         }
     }
+    // 组内 5 小时在前、每周在后，和 Orca 状态条「Claude/GPT 0% 5h · 2% 周」的顺序一样（接口给的是周在前）。
+    // 稳定排序只动组内次序：组号取它第一次出现的位置。
+    let group_of = |l: &UsageLane| lanes.iter().position(|x| x.label == l.label).unwrap_or(0);
+    let mut keyed: Vec<_> = lanes.iter().map(|l| (group_of(l), l.kind == UsageKind::Weekly, l.clone())).collect();
+    keyed.sort_by_key(|(g, weekly, _)| (*g, *weekly));
+    let lanes: Vec<UsageLane> = keyed.into_iter().map(|(_, _, l)| l).collect();
     (!lanes.is_empty()).then_some(ProviderUsage { lanes, note: None, plan: None })
 }
 
@@ -204,8 +210,9 @@ impl AccountCap for AntigravityAccount {
         let mut usage =
             parse_quota_summary(&summary).ok_or("配额响应里没有可显示的额度（响应形状可能变了）")?;
         // Gemini 那一行是补充：按模型的接口失败了，照样显示 Claude/GPT 两行，不让整张卡报错。
+        // 放在最前面：主人的 Orca 截图里 Antigravity 一格是「Gemini … · Claude/GPT …」。
         if let Some(lane) = post_quota(ports, PER_MODEL_URL, &bearer, &project).ok().as_ref().and_then(parse_gemini_lane) {
-            usage.lanes.push(lane);
+            usage.lanes.insert(0, lane);
         }
         Ok(usage)
     }
@@ -239,8 +246,8 @@ mod tests {
     fn real_response_maps_to_labelled_lanes() {
         let u = parse_quota_summary(&real_response()).unwrap();
         assert_eq!(u.lanes.len(), 2);
-        assert_eq!(u.lanes[0].kind, UsageKind::Weekly);
-        assert_eq!(u.lanes[1].kind, UsageKind::FiveHour);
+        assert_eq!(u.lanes[0].kind, UsageKind::FiveHour, "组内 5 小时在前");
+        assert_eq!(u.lanes[1].kind, UsageKind::Weekly);
         assert!(u.lanes.iter().all(|l| l.used_pct == Some(0.0) && l.label.as_deref() == Some("Claude and GPT models")));
     }
 

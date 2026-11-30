@@ -119,6 +119,19 @@ pub trait LocalCliPort: Sync {
     fn capture(&self, _argv: &[String], _env: &[(String, String)]) -> Option<String> {
         None
     }
+
+    /// 起一个按行说 JSON-RPC 的本地 CLI（如 `codex app-server`），`initialize` 握手后发一次
+    /// `method` 请求，返回它的 `result`；进程用完即杀。错误串只含 CLI 回的 error.message 或固定说明，
+    /// 不带 stderr（里面可能有路径和 token）。
+    fn json_rpc(
+        &self,
+        _argv: &[String],
+        _env: &[(String, String)],
+        _method: &str,
+        _timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        Err("本平台不支持本地 CLI 查询".into())
+    }
 }
 
 pub struct NoLocalCli;

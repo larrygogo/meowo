@@ -1,20 +1,24 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
-import { agentName as agentDisplayName, getAccounts, getSettings, type AgentId, type ProfileView, type ProviderAccountPayload } from "../../api";
+import { agentName as agentDisplayName, getAccounts, getSettings, listProfiles, type AgentId, type ProfileView } from "../../api";
 import { useAgents } from "../../useAgents";
 import type { Dict } from "../../i18n/zh";
 import { useDismissable } from "../../hooks/useDismissable";
+import { busyProps } from "../../busyButton";
 import { useSettingsEffect } from "../../hooks/useSettings";
 import { isSignedIn, profileLabel } from "../../profileLabel";
 import { openSettingsAt } from "../../settingsNav";
 import { usageFailureText, type UsageFailure } from "../usage/usageView";
 import {
-  Lucide, ProviderIcon, UsageBar, chipLabel, fmtDuration, panelLabel, shortLabel, shown, tightest, timeAgo, usedSections,
+  Lucide, ProviderIcon, UsageBar, chipLabel, chipParts, fmtDuration, groupName, metricLabel, panelLabel, shown, tightest, timeAgo, usedSections,
   type OSection,
 } from "../usage/orcaParts";
 import {
-  getUsageEntry, isUsageFetching, setUsageDisplay, setUsageMode, useAccountRoster, useChatAccountUsage,
-  useUsageDisplay, useUsageMode, type UsageDisplay, type UsageEntry, type UsageMode, type UsageState,
+  USAGE_ROW_LEVELS, chooseUsageRowLayout, type UsageChipFacts, type UsageRowLayout, type UsageRowWidths,
+} from "../usage/usageRowLayout";
+import {
+  getUsageEntry, isUsageFetching, loadUsage, setUsageDisplay, setUsageMode, useAccountRoster, useChatAccountUsage,
+  usageStateOf, useUsageCacheVersion, useUsageDisplay, useUsageMode, type UsageDisplay, type UsageEntry, type UsageMode, type UsageState,
 } from "./chatAccountUsage";
 
 type T = Dict;
@@ -37,82 +41,229 @@ export function ChatStatusBar({ provider, profile, agentName, supportsAccount }:
   provider: string;
   profile: string | null;
   agentName: string;
-  /** 后端声明这家 agent 有账号额度（supports_account）；否则只显示「--」并说明。 */
+  /** 后端声明这家 agent 有账号额度（supports_account）；否则这一家只显示「--」并说明。 */
   supportsAccount: boolean;
 }) {
   const t = useT();
   const display = useUsageDisplay();
   const mode = useUsageMode();
-  // 设置里关掉了这家的「用量轮询」：状态条不主动取，打开面板时才取。
-  // 设置读到之前（null）也不取：不然开关关着时每开一个对话窗还是先打一次接口。
-  const [pollingOff, setPollingOff] = useState<boolean | null>(null);
-  useSettingsEffect((s) => setPollingOff((s.usage_polling_disabled ?? []).includes(provider)));
+  // 设置里关掉了某家的「用量轮询」：状态条不主动取，打开面板时才取。
+  // 设置读到之前（null）谁也不取：不然开关关着时每开一个对话窗还是先打一次接口。
+  const [pollingOff, setPollingOff] = useState<string[] | null>(null);
+  useSettingsEffect((s) => setPollingOff(s.usage_polling_disabled ?? []));
   // 读不到设置（非 Tauri 环境等）就当轮询开着，不能因此永远不取额度。
-  useEffect(() => { getSettings().catch(() => setPollingOff((v) => v ?? false)); }, []);
-  const usage = useChatAccountUsage(supportsAccount ? provider : null, profile, supportsAccount, pollingOff === false);
+  useEffect(() => { getSettings().catch(() => setPollingOff((v) => v ?? [])); }, []);
+  const polls = (p: string) => pollingOff !== null && !pollingOff.includes(p);
+  const usage = useChatAccountUsage(supportsAccount ? provider : null, profile, supportsAccount, polls(provider));
+  useUsageCacheVersion();
+  const others = useOtherProviders(provider);
   const [open, setOpen] = useState(false);
   const openUsage = useRef(usage.open);
   openUsage.current = usage.open;
-  useEffect(() => { if (open) openUsage.current(); }, [open]);
+  const othersRef = useRef(others);
+  othersRef.current = others;
+  // 打开面板时每家都取一次（5 分钟内取过就用缓存）：轮询关掉的那几家靠这里取数。
+  useEffect(() => {
+    if (!open) return;
+    openUsage.current();
+    othersRef.current.forEach((o) => { void loadUsage(o.provider, o.profile, false); });
+  }, [open]);
   const wrapRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   useDismissable(wrapRef, { open, onClose: () => setOpen(false), escFocusReturn: () => btnRef.current });
   const now = useMinuteClock();
-  const sections = usedSections(usage.usage?.lanes);
   const compactBar = mode === "compact";
+
+  // 照 Orca：一行并排所有已登录 agent（这个对话的 agent 排第一，它的额度按这个对话所用的账号算）。
+  // 别的 agent 还没读到、或者根本查不了（未登录、没订阅）时不占位置（Orca isProviderConfigured）；
+  // 读到过数字之后出错照样留着，带个警示号。
+  const chips: Chip[] = [
+    { provider, name: agentName, profile, state: usage, unsupported: !supportsAccount },
+    ...others
+      .map((o) => ({ provider: o.provider, name: o.name, profile: o.profile, state: usageStateOf(o.provider, o.profile), unsupported: false }))
+      .filter((c) => chipVisible(c.state)),
+  ];
+  const refreshing = chips.some((c) => c.state.fetching);
+  const refreshAll = () => {
+    if (supportsAccount) usage.retry();
+    others.forEach((o) => { void loadUsage(o.provider, o.profile, true); });
+  };
 
   return (
     <div className="chat-statusbar ou" data-testid="chat-statusbar" role="contentinfo">
-      <div className="ou-usage-row" ref={wrapRef}>
-        {!supportsAccount ? (
-          <span className="ou-trigger is-static" title={t.chat.usageBarUnsupported(agentName)}>
-            <span className="ou-seg ou-muted-50"><ProviderIcon provider={provider} /> --</span>
-          </span>
-        ) : (
-          <>
-            <button
-              ref={btnRef}
-              type="button"
-              className={"ou-trigger" + (compactBar ? " is-compact" : "")}
-              data-testid="chat-statusbar-usage"
-              aria-label={t.chat.usageBarTitle}
-              aria-haspopup="menu"
-              aria-expanded={open}
-              onClick={() => setOpen((v) => !v)}
-            >
-              {sections.length > 0 && <UnitLabel display={display} compact={compactBar} t={t} />}
-              <Segment provider={provider} state={usage} sections={sections} mode={mode} display={display} now={now} t={t} />
-            </button>
-            <button
-              type="button"
-              className="ou-bar-refresh"
-              data-testid="chat-statusbar-refresh"
-              aria-label={t.chat.usageRefresh}
-              title={t.chat.usageRefresh}
-              disabled={usage.fetching}
-              onClick={usage.retry}
-            >
-              <Lucide name="refresh" size={11} className={usage.fetching ? "is-spinning" : undefined} />
-            </button>
-            {open && (
-              <Roster
-                provider={provider}
-                profile={profile}
-                state={usage}
-                sections={sections}
-                display={display}
-                mode={mode}
-                now={now}
-                t={t}
-                agentName={agentName}
-                onClose={() => setOpen(false)}
-              />
-            )}
-          </>
+      <UsageArea
+        chips={chips}
+        display={display}
+        mode={mode}
+        compactBar={compactBar}
+        now={now}
+        t={t}
+        wrapRef={wrapRef}
+        btnRef={btnRef}
+        open={open}
+        onToggle={() => setOpen((v) => !v)}
+        refreshing={refreshing}
+        onRefresh={refreshAll}
+      >
+        {open && (
+          <Roster
+            provider={provider}
+            profile={profile}
+            state={usage}
+            supportsAccount={supportsAccount}
+            others={others.filter((o) => getUsageEntry(o.provider, o.profile)?.failure?.kind !== "unsupported" || !!getUsageEntry(o.provider, o.profile)?.usage)}
+            display={display}
+            mode={mode}
+            now={now}
+            t={t}
+            agentName={agentName}
+            refreshing={refreshing}
+            onRefreshAll={refreshAll}
+            onClose={() => setOpen(false)}
+          />
         )}
-      </div>
+      </UsageArea>
+      {others.map((o) => <UsagePoller key={o.provider} provider={o.provider} profile={o.profile} poll={polls(o.provider)} />)}
     </div>
   );
+}
+
+/** 状态条上的一家。 */
+type Chip = { provider: string; name: string; profile: string | null; state: UsageState; unsupported: boolean };
+
+/** 别的 agent 要不要占一格（Orca isProviderConfigured）：有数字就占；没数字时，还在读或查不了就不占，
+ *  其余错误（过期、网络……）占一格带警示号，好让人知道它出了问题。 */
+function chipVisible(state: UsageState): boolean {
+  if (usedSections(state.usage?.lanes).length > 0) return true;
+  return !!state.failure && state.failure.kind !== "unsupported";
+}
+
+/** 别的 agent 的当前账号常驻读（和这个对话的 agent 同一套节流：5 分钟内不重复、回到前台再读）。 */
+function UsagePoller({ provider, profile, poll }: { provider: string; profile: string | null; poll: boolean }) {
+  useChatAccountUsage(provider, profile, true, poll);
+  return null;
+}
+
+/**
+ * Orca StatusBarUsageArea：一个按钮里并排各家，放不下时按 usageRowLayout 的三档收窄、再收进「+N」。
+ * 宽度从一排看不见的测量副本上读（三档各一份），选哪档不影响测出来的宽度，不会来回跳。
+ */
+function UsageArea({ chips, display, mode, compactBar, now, t, wrapRef, btnRef, open, onToggle, refreshing, onRefresh, children }: {
+  chips: Chip[]; display: UsageDisplay; mode: UsageMode; compactBar: boolean; now: number; t: T;
+  wrapRef: React.RefObject<HTMLDivElement>; btnRef: React.RefObject<HTMLButtonElement>;
+  open: boolean; onToggle: () => void; refreshing: boolean; onRefresh: () => void; children: React.ReactNode;
+}) {
+  const areaRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const refreshRef = useRef<HTMLButtonElement>(null);
+  const [widths, setWidths] = useState<UsageRowWidths | null>(null);
+  const levelMode = (level: number): UsageMode => (USAGE_ROW_LEVELS[level]?.tightestOnly ? "compact" : mode);
+  const chipGap = compactBar ? 14 : 12;
+  const measure = useRef(() => {});
+  measure.current = () => {
+    const area = areaRef.current;
+    const box = measureRef.current;
+    if (!area || !box) return;
+    // 量不出宽度（窗口最小化、没有布局的测试环境）时不收：全收进「+N」比放不下更糟。
+    if (area.clientWidth === 0) { setWidths(null); return; }
+    const w = (el: Element | null) => (el ? el.getBoundingClientRect().width : 0);
+    const next: UsageRowWidths = {
+      // 按钮左右各 4px 内边距；刷新按钮和按钮之间隔 12px。
+      available: area.clientWidth - 8 - (refreshRef.current ? w(refreshRef.current) + 12 : 0),
+      chipGap,
+      unitLabelWidth: w(box.querySelector("[data-measure-unit]")),
+      moreChipWidth: w(box.querySelector("[data-measure-more]")),
+      chips: Object.fromEntries(chips.map((c) => [c.provider, [0, 1, 2].map((l) => w(box.querySelector(`[data-measure-chip="${c.provider}"][data-measure-level="${l}"]`))) as unknown as readonly [number, number, number]])),
+    };
+    setWidths((prev) => (prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+  };
+  useLayoutEffect(() => { measure.current(); });
+  useEffect(() => {
+    const area = areaRef.current;
+    if (!area || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => measure.current());
+    ro.observe(area);
+    return () => ro.disconnect();
+  }, []);
+  const facts: UsageChipFacts[] = chips.map((c) => {
+    const sections = usedSections(c.state.usage?.lanes);
+    const head = tightest(sections, "all");
+    return { provider: c.provider, urgent: !!head && head.used >= 80, percentage: [sections.length > 0, sections.length > 0, sections.length > 0] };
+  });
+  const layout: UsageRowLayout = widths ? chooseUsageRowLayout(widths, facts) : { level: 0, collapsed: [] };
+  const rowMode = levelMode(layout.level);
+  const narrow = USAGE_ROW_LEVELS[layout.level].narrow;
+  const shownChips = chips.filter((c) => !layout.collapsed.includes(c.provider));
+  const hiddenChips = chips.filter((c) => layout.collapsed.includes(c.provider));
+  const showUnit = shownChips.some((c) => usedSections(c.state.usage?.lanes).length > 0);
+  const segment = (c: Chip, segMode: UsageMode, segNarrow: boolean) => (
+    <Segment provider={c.provider} state={c.state} sections={usedSections(c.state.usage?.lanes)} mode={segMode} narrow={segNarrow} unsupported={c.unsupported} agentName={c.name} display={display} now={now} t={t} />
+  );
+  return (
+    // 面板放在会裁切的用量区外面（Orca 的面板走 portal，同样不受裁切）。
+    <div className="ou-usage-wrap" ref={wrapRef}>
+    <div className="ou-usage-area" ref={areaRef}>
+      <div className="ou-usage-row">
+        <button
+          ref={btnRef}
+          type="button"
+          className={"ou-trigger" + (compactBar ? " is-compact" : "")}
+          data-testid="chat-statusbar-usage"
+          aria-label={t.chat.usageBarTitle}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={onToggle}
+        >
+          {showUnit && <UnitLabel display={display} compact={compactBar} t={t} />}
+          {shownChips.map((c) => <Fragment key={c.provider}>{segment(c, rowMode, narrow)}</Fragment>)}
+          {hiddenChips.length > 0 && (
+            <MoreChip
+              count={hiddenChips.length}
+              total={chips.length}
+              title={t.chat.usageAlsoHidden(hiddenChips.map((c) => chipTitle(c, display, t)).join(", "))}
+            />
+          )}
+        </button>
+        <button
+          ref={refreshRef}
+          type="button"
+          className="ou-bar-refresh"
+          data-testid="chat-statusbar-refresh"
+          aria-label={t.chat.usageRefresh}
+          title={t.chat.usageRefresh}
+          {...busyProps(refreshing, onRefresh)}
+        >
+          <Lucide name="refresh" size={11} className={refreshing ? "is-spinning" : undefined} />
+        </button>
+      </div>
+      {/* 测量副本：每家三档各一份，加上「已用」和「+N」，永远不显示（Orca 同样做法）。 */}
+      <div className="ou-measure" aria-hidden="true" ref={measureRef}>
+        <span data-measure-unit=""><UnitLabel display={display} compact={compactBar} t={t} /></span>
+        {chips.flatMap((c) => USAGE_ROW_LEVELS.map((level, i) => (
+          <span key={`${c.provider}-${i}`} data-measure-chip={c.provider} data-measure-level={i}>{segment(c, levelMode(i), level.narrow)}</span>
+        )))}
+        <span data-measure-more=""><MoreChip count={chips.length} total={chips.length} title="" /></span>
+      </div>
+    </div>
+    {children}
+    </div>
+  );
+}
+
+/** Orca UsageOverflowChip：按最多能收几家预留宽度，收了几家都不改变宽度。 */
+function MoreChip({ count, total, title }: { count: number; total: number; title: string }) {
+  return (
+    <span className="ou-more" title={title || undefined} data-testid="chat-statusbar-more">
+      <span aria-hidden="true" className="ou-more-ghost">+{total}</span>
+      <span className="ou-more-count">+{Math.max(1, count)}</span>
+    </span>
+  );
+}
+
+/** 收进「+N」的那家在提示里怎么写（Orca formatUsageChipTitle）：名字 + 最紧那一项。 */
+function chipTitle(c: Chip, display: UsageDisplay, t: T): string {
+  const head = tightest(usedSections(c.state.usage?.lanes), "all");
+  return head ? `${c.name} ${panelLabel(head, t)} ${shown(head.used, display)}%` : c.name;
 }
 
 /** 倒计时按分钟走（Orca useResetCountdownClock 按标签边界刷新，分钟粒度看起来一样）。 */
@@ -132,12 +283,16 @@ function UnitLabel({ display, compact, t }: { display: UsageDisplay; compact: bo
   return <span className="ou-unit-compact ou-muted">{label}<i aria-hidden="true" /></span>;
 }
 
-/** Orca ProviderSegment。 */
-function Segment({ provider, state, sections, mode, display, now, t }: {
-  provider: string; state: UsageState; sections: OSection[]; mode: UsageMode; display: UsageDisplay; now: number; t: T;
+/** Orca ProviderSegment。`narrow` 是状态条放不下时的窄版：去掉小进度条和出错文字（Orca compact）。 */
+function Segment({ provider, state, sections, mode, narrow = false, unsupported = false, agentName, display, now, t }: {
+  provider: string; state: UsageState; sections: OSection[]; mode: UsageMode; narrow?: boolean; unsupported?: boolean;
+  agentName: string; display: UsageDisplay; now: number; t: T;
 }) {
   const compact = mode === "compact";
   const head = tightest(sections, "all");
+  if (unsupported) {
+    return <span className="ou-seg ou-muted-50" title={t.chat.usageBarUnsupported(agentName)}><ProviderIcon provider={provider} /> --</span>;
+  }
   // 首次读取：Orca 是静态的「···」（不闪，失焦窗口不重绘）。
   if (!head && (state.loading || (!state.usage && !state.failure))) {
     return <span className="ou-seg is-pending ou-muted"><ProviderIcon provider={provider} /><span>···</span></span>;
@@ -145,10 +300,10 @@ function Segment({ provider, state, sections, mode, display, now, t }: {
   if (!head) {
     if (state.failure) {
       return (
-        <span className="ou-seg is-pending ou-muted" title={usageFailureText(state.failure, t, "")}>
+        <span className="ou-seg is-pending ou-muted" title={`${agentName} · ${usageFailureText(state.failure, t, agentName)}`}>
           <ProviderIcon provider={provider} />
           <Lucide name="alert" size={11} className="ou-alert" />
-          <span className="ou-seg-status">{shortFailure(state.failure, t)}</span>
+          {!narrow && <span className="ou-seg-status">{shortFailure(state.failure, t)}</span>}
         </span>
       );
     }
@@ -156,23 +311,26 @@ function Segment({ provider, state, sections, mode, display, now, t }: {
   }
   // 精简只留最紧那一项的百分比（时间窗口不写名字，Fable 这类留名字），窗口名和倒计时进悬停提示。
   const list = compact ? [head] : sections;
-  const title = compact ? `${panelLabel(head, t)} · ${shown(head.used, display)}%${head.resetsAt ? ` · ${resetsCaption(head.resetsAt, now, t)}` : ""}` : undefined;
+  const title = compact ? `${agentName} · ${panelLabel(head, t)} · ${shown(head.used, display)}%${head.resetsAt ? ` · ${resetsCaption(head.resetsAt, now, t)}` : ""}` : undefined;
   return (
-    <span className={"ou-seg" + (compact ? " is-compact" : "")} title={title}>
+    <span className={"ou-seg" + (compact ? " is-compact" : "")} title={title} data-provider={provider}>
       <ProviderIcon provider={provider} />
-      {!compact && <UsageBar used={head.used} display={display} className="ou-mini" />}
+      {!compact && !narrow && <UsageBar used={head.used} display={display} className="ou-mini" />}
       {list.map((s, i) => {
-        const label = compact ? (s.scoped ? chipLabel(s, now) : "") : chipLabel(s, now);
+        const parts = compact
+          ? { prefix: !s.scoped && s.lane.label ? groupName(s.lane.label) : null, label: s.scoped && !narrow ? chipLabel(s, now) : "" }
+          : chipParts(list, i, now, t);
         return (
           <Fragment key={`${s.lane.kind}-${i}`}>
             {i > 0 && <span className="ou-muted">·</span>}
             {compact ? (
               <span className="ou-num">
+                {parts.prefix && <span className="ou-muted">{`${parts.prefix} `}</span>}
                 <span className="ou-fg">{shown(s.used, display)}<span className="ou-unit">%</span></span>
-                {label && <span className="ou-muted">{` ${label}`}</span>}
+                {parts.label && <span className="ou-muted">{` ${parts.label}`}</span>}
               </span>
             ) : (
-              <span className="ou-num">{`${shown(s.used, display)}% ${label}`}</span>
+              <span className="ou-num">{`${parts.prefix ? `${parts.prefix} ` : ""}${shown(s.used, display)}% ${parts.label}`}</span>
             )}
           </Fragment>
         );
@@ -221,15 +379,15 @@ function DisplayToggle({ display, t }: { display: UsageDisplay; t: T }) {
 }
 
 /** Orca UsageRosterPanel（点开状态条的那一层）。 */
-function Roster({ provider, profile, state, display, mode, now, t, agentName, onClose }: {
-  provider: string; profile: string | null; state: UsageState; sections: OSection[];
-  display: UsageDisplay; mode: UsageMode; now: number; t: T; agentName: string; onClose: () => void;
+function Roster({ provider, profile, state, supportsAccount, others, display, mode, now, t, agentName, refreshing, onRefreshAll, onClose }: {
+  provider: string; profile: string | null; state: UsageState; supportsAccount: boolean; others: OtherProvider[];
+  display: UsageDisplay; mode: UsageMode; now: number; t: T; agentName: string;
+  refreshing: boolean; onRefreshAll: () => void; onClose: () => void;
 }) {
   const [panel, setPanel] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const rosterRef = useRef<HTMLDivElement>(null);
   const hoverTimer = useRef<number | null>(null);
-  const others = useOtherProviders(provider);
   const manage = () => { onClose(); openSettingsAt("account"); };
   const clearHover = () => { if (hoverTimer.current != null) { window.clearTimeout(hoverTimer.current); hoverTimer.current = null; } };
   useEffect(() => clearHover, []);
@@ -253,9 +411,9 @@ function Roster({ provider, profile, state, display, mode, now, t, agentName, on
             data-testid="chat-statusbar-refresh-all"
             aria-label={t.chat.usageRefresh}
             title={t.chat.usageRefresh}
-            onClick={() => { state.retry(); setRefreshTick((n) => n + 1); }}
+            onClick={() => { onRefreshAll(); setRefreshTick((n) => n + 1); }}
           >
-            <Lucide name="refresh" size={15} strokeWidth={1.5} className={state.fetching ? "is-spinning" : undefined} />
+            <Lucide name="refresh" size={15} strokeWidth={1.5} className={refreshing ? "is-spinning" : undefined} />
           </button>
         </div>
         <DisplayToggle display={display} t={t} />
@@ -282,8 +440,8 @@ function Roster({ provider, profile, state, display, mode, now, t, agentName, on
       <div className="ou-rule" />
       {/* 照 Orca「所有代理」：这个对话的 agent 在最上面，其余能查用量的 agent 跟在后面（主人 2026-11-30：
           「orca 上可以显示我的所有供应商账号，meowo 只显示了 claude」）。 */}
-      <ConversationProviderRow provider={provider} profile={profile} state={state} agentName={agentName} {...rowProps} />
-      {others.map((o) => <OtherProviderRow key={o.provider} provider={o.provider} agentName={o.name} {...rowProps} />)}
+      {supportsAccount && <ConversationProviderRow provider={provider} profile={profile} state={state} agentName={agentName} {...rowProps} />}
+      {others.map((o) => <OtherProviderRow key={o.provider} provider={o.provider} profile={o.profile} agentName={o.name} {...rowProps} />)}
       <div className="ou-rule" />
       <button type="button" className="ou-item ou-roster-foot" onClick={manage} onPointerEnter={() => { clearHover(); setPanel(null); }}>
         {t.chat.usageManageAccounts}
@@ -293,18 +451,32 @@ function Roster({ provider, profile, state, display, mode, now, t, agentName, on
   );
 }
 
-/** 用量面板里除这个对话以外、能查用量的 agent（已登录、有用量能力、没走中转）。 */
-function useOtherProviders(current: string): { provider: string; name: string }[] {
+type OtherProvider = { provider: string; name: string; profile: string | null };
+
+/** 除这个对话以外、能查用量的 agent（已登录、有用量能力、没走中转），带上它当前用的账号。 */
+function useOtherProviders(current: string): OtherProvider[] {
   const { agents } = useAgents();
-  const [accts, setAccts] = useState<ProviderAccountPayload[] | null>(null);
+  const [list, setList] = useState<{ provider: string; profile: string | null }[]>([]);
   useEffect(() => {
     let alive = true;
-    getAccounts().then((a) => { if (alive) setAccts(a); }).catch(() => { if (alive) setAccts([]); });
+    getAccounts()
+      .then((accts) => {
+        const wanted = accts.filter((a) => a.provider !== current && a.account != null && (a.usage_supported_any ?? a.usage_supported) && !a.relay_enabled);
+        return Promise.all(wanted.map((a) =>
+          listProfiles(a.provider as AgentId)
+            .then((rows) => {
+              const active = rows.find((p) => p.active);
+              // 当前账号得是登录着的：要重新登录的账号查了也只会回「需要登录」。
+              return active && isSignedIn(active) ? { provider: a.provider, profile: active.id } : null;
+            })
+            .catch(() => ({ provider: a.provider, profile: null })),
+        ));
+      })
+      .then((rows) => { if (alive) setList(rows.filter((r): r is { provider: string; profile: string | null } => r !== null)); })
+      .catch(() => { if (alive) setList([]); });
     return () => { alive = false; };
-  }, []);
-  return (accts ?? [])
-    .filter((a) => a.provider !== current && a.account != null && (a.usage_supported_any ?? a.usage_supported) && !a.relay_enabled)
-    .map((a) => ({ provider: a.provider, name: agentDisplayName(agents ?? [], a.provider as AgentId) }));
+  }, [current]);
+  return list.map((o) => ({ ...o, name: agentDisplayName(agents ?? [], o.provider as AgentId) }));
 }
 
 type RowShared = {
@@ -325,24 +497,15 @@ function ConversationProviderRow({ provider, profile, state, agentName, ...rest 
   return <ProviderRow provider={provider} profile={profile} state={state} rows={roster.rows} agentName={agentName} open={open} {...rest} />;
 }
 
-/** 别的 agent：看它当前账号的额度。只在面板开着时读（照 Orca 其余账号「打开才读」），5 分钟内读过就用缓存。 */
-function OtherProviderRow({ provider, agentName, ...rest }: RowShared & { provider: string; agentName: string }) {
+/** 别的 agent：看它当前账号的额度（状态条那一格同一份缓存）。账号列表在点开它的账号面板时才读。 */
+function OtherProviderRow({ provider, profile, agentName, ...rest }: RowShared & { provider: string; profile: string | null; agentName: string }) {
   const open = rest.openFor(provider);
-  const [active, setActive] = useState<string | null | undefined>(undefined);
-  const roster = useAccountRoster(provider, active ?? null, true, open && active !== undefined);
-  useEffect(() => {
-    if (roster.rows) setActive(roster.rows.find((p) => p.active)?.id ?? null);
-  }, [roster.rows]);
-  const state = useChatAccountUsage(active === undefined ? null : provider, active ?? null, active !== undefined, false);
-  const load = useRef(state.open);
-  load.current = state.open;
-  const retry = useRef(state.retry);
-  retry.current = state.retry;
+  const roster = useAccountRoster(provider, profile, true, open);
+  const state = usageStateOf(provider, profile);
   const refreshAll = useRef(roster.refreshAll);
   refreshAll.current = roster.refreshAll;
-  useEffect(() => { if (active !== undefined) load.current(); }, [active]);
-  useEffect(() => { if (rest.refreshTick > 0) { retry.current(); refreshAll.current(); } }, [rest.refreshTick]);
-  return <ProviderRow provider={provider} profile={active ?? null} state={state} rows={roster.rows} agentName={agentName} open={open} {...rest} />;
+  useEffect(() => { if (rest.refreshTick > 0) refreshAll.current(); }, [rest.refreshTick]);
+  return <ProviderRow provider={provider} profile={profile} state={state} rows={roster.rows} agentName={agentName} open={open} {...rest} />;
 }
 
 /** 用量面板里的一家 agent（Orca UsageRosterRow），悬停或点开展开它的账号面板。 */
@@ -398,7 +561,7 @@ function ProviderRow({ provider, profile, state, rows, agentName, open, display,
             <span className="ou-urow-metrics">
               {sections.map((s, i) => (
                 <span key={`${s.lane.kind}-${i}`} className="ou-metric" title={`${panelLabel(s, t)} · ${shown(s.used, display)}%`}>
-                  <span className="ou-metric-label">{shortLabel(s, t)}</span>
+                  <span className="ou-metric-label">{metricLabel(s, t)}</span>
                   <UsageBar used={s.used} display={display} className="ou-g28" />
                   <span className="ou-metric-value">{shown(s.used, display)}%</span>
                 </span>

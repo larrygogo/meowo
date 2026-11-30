@@ -8,8 +8,9 @@ import { usageFailure, type UsageFailure } from "../usage/usageView";
  * 对话窗底部状态条读的账号额度（照 Orca 的 status bar usage + Claude 账号面板）。
  *
  * 每个账号一份，按 `provider|profile` 分键，所有对话共用：
- * - 这个对话所用的账号常驻读：挂上时、窗口回到前台时、前台每 5 分钟各一次，5 分钟内不重复请求；
- * - 其余账号**只在打开面板时**读，一个接一个（上一个回来再问下一个），整轮 60 秒内不再来一轮——
+ * - 这个对话所用的账号、以及别的 agent 各自的当前账号常驻读（状态条一行并排所有 agent，照 Orca）：
+ *   挂上时、窗口回到前台时、前台每 5 分钟各一次，5 分钟内不重复请求；
+ * - 同一家的其余账号**只在打开它的账号面板时**读，一个接一个（上一个回来再问下一个），整轮 60 秒内不再来一轮——
  *   照 Orca 的 fetchInactiveClaudeAccountsOnOpen（顺序 await、INACTIVE_FETCH_DEBOUNCE_MS = 60s），
  *   多个账号一起拉也不会同时打到官方接口上触发 429。
  * 后端 refresh_profile_usage 再兜一层：每个账号按自己的 CLAUDE_CONFIG_DIR 先看 statusline，
@@ -24,6 +25,8 @@ let version = 0;
 function emit() { version += 1; listeners.forEach((l) => l()); }
 function subscribe(cb: () => void) { listeners.add(cb); return () => { listeners.delete(cb); }; }
 function useCacheVersion() { return useSyncExternalStore(subscribe, () => version); }
+/** 状态条一行要同时看几家的缓存（决定显示谁、怎么折叠），订阅缓存变化。 */
+export const useUsageCacheVersion = useCacheVersion;
 
 const REUSE_MS = 5 * 60_000;
 /** 其余账号整轮读取的去抖（照 Orca：INACTIVE_FETCH_DEBOUNCE_MS）。 */
@@ -87,6 +90,22 @@ export type UsageState = {
   /** 打开用量面板时取一次（5 分钟内取过就用缓存）；轮询关掉时靠它和 retry 取数。 */
   open: () => void;
 };
+
+/** 某个账号此刻的额度状态（只读缓存，不发请求）。调用方需先 useUsageCacheVersion 订阅。 */
+export function usageStateOf(provider: string, profile: string | null): UsageState {
+  const hit = getUsageEntry(provider, profile);
+  const fetching = isUsageFetching(provider, profile);
+  return {
+    label: null,
+    usage: hit?.usage ?? null,
+    failure: hit?.failure ?? null,
+    loading: fetching && !hit?.usage,
+    fetching,
+    fetchedAt: hit?.fetchedAt ?? null,
+    retry: () => { void loadUsage(provider, profile, true); },
+    open: () => { void loadUsage(provider, profile, false); },
+  };
+}
 
 /** 这个对话所用账号的额度：常驻读（见文件头）。 */
 export function useChatAccountUsage(provider: string | null, profile: string | null, active: boolean, poll = true): UsageState {

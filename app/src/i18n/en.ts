@@ -1455,6 +1455,8 @@ export const en: Dict = {
     usageAccounts: "Accounts",
     usageRosterTitle: "Usage",
     usageRosterScope: "All agents",
+    /** 状态条放不下、收进「+N」的几家（Orca hiddenUsageProviders）。 */
+    usageAlsoHidden: (names: string) => `Also: ${names}`,
     usageModeDetailedTip: "Full usage with bars, labels, and percentages",
     usageModeCompactTip: "Condensed usage: one summary per provider",
     usageWeekly: "Weekly",
