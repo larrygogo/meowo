@@ -14,6 +14,7 @@ mod chat_views;
 mod chat_files;
 mod chat_images;
 mod checkpoints;
+mod clean_env;
 mod confirm;
 mod detect;
 mod diaglog;
