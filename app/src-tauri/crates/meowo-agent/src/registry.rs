@@ -1452,10 +1452,10 @@ mod tests {
             }
             let argv = p.launch_argv();
             let head = &argv[0];
-            if head == p.id().as_str() || head == "node" {
-                let name = crate::exe_file_name(head);
+            // 裸名（无路径分隔）：基础档的命令名不等于 id（qwen-code → qwen），按形状判断。
+            if std::path::Path::new(head).components().count() == 1 {
                 assert!(
-                    crate::launch::exe_on_path(&name),
+                    crate::launch::command_on_path(head),
                     "{} 回退裸名时应在 PATH 上",
                     p.id()
                 );

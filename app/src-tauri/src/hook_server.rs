@@ -66,7 +66,11 @@ async fn handle(State(ctx): State<Ctx>, headers: HeaderMap, body: String) -> (St
     let db = ctx.db.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         let _guard = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
-        hook_http::serve(&db, &body, crate::now_ms())
+        let out = hook_http::serve(&db, &body, crate::now_ms());
+        if cfg!(debug_assertions) {
+            log_handled(&body, out.0);
+        }
+        out
     })
     .await;
     match res {
@@ -77,6 +81,18 @@ async fn handle(State(ctx): State<Ctx>, headers: HeaderMap, body: String) -> (St
         // 处理线程崩了：不确定写了多少，按 5xx 回，reporter 不再重复落库。
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "{}".into()),
     }
+}
+
+/// dev 版每处理一个 hook 打一行（哪家、哪个事件、回包状态码），排查「hook 到底走没走 App」用。
+fn log_handled(body: &str, code: u16) {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let provider = v["provider"].as_str().unwrap_or("?");
+    let event = v["payload"]
+        .as_str()
+        .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+        .and_then(|p| p["hook_event_name"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "?".into());
+    eprintln!("[hook-server] POST {} {provider} {event} → {code}", hook_http::PATH);
 }
 
 fn router(ctx: Ctx) -> Router {

@@ -652,10 +652,11 @@ pub fn config(id: AgentId) -> Option<&'static TuiAgentConfig> {
 }
 
 impl CatalogPlugin {
-    fn first_on_path(&self) -> Option<&'static str> {
+    /// 主名或别名里第一个能从 PATH 拉起的，返回 argv 首元素（见 [`crate::launch::resolve_on_path`]）。
+    fn first_on_path(&self) -> Option<String> {
         std::iter::once(self.config.detect_cmd)
             .chain(self.config.detect_cmd_aliases.iter().copied())
-            .find(|c| crate::launch::exe_on_path(&crate::exe_file_name(c)))
+            .find_map(crate::launch::resolve_on_path)
     }
 }
 
@@ -670,7 +671,9 @@ impl AgentPlugin for CatalogPlugin {
 
     /// 基础档的可执行可能叫别名（Orca `detectCmdAliases`）：主名不在 PATH 上时试别名。
     fn launch_argv(&self) -> Vec<String> {
-        vec![self.first_on_path().unwrap_or(self.config.detect_cmd).to_string()]
+        vec![self
+            .first_on_path()
+            .unwrap_or_else(|| self.config.detect_cmd.to_string())]
     }
 
     fn is_installed(&self) -> bool {
