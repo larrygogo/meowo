@@ -12,13 +12,12 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 #[cfg(not(target_os = "macos"))]
 use tauri::Emitter;
 
-/// 前端调用：打开设置窗口（贴纸 tab 栏的设置按钮）。
-/// 必须在子线程创建：同步 command 跑在主线程，直接 build() 会阻塞主线程消息泵，
-/// 而 WebView2 初始化依赖消息泵运转 → 卡在初始化 → 白屏。子线程里 build() 把创建
-/// dispatch 回主线程异步执行，泵不被阻塞。
+/// 前端调用：打开应用内设置页（贴纸/灵动岛按钮、引导页「去安装」、外部入口等）。
+/// 不再弹出独立的 "about" 设置窗：直接切到主对话窗内的应用内设置页（对标 Orca）；
+/// 窗口最小化或隐藏时先还原显示再聚焦。内部自起子线程（避免主线程查库/建窗阻塞消息泵）。
 #[tauri::command]
-pub(crate) fn open_settings(app: tauri::AppHandle) {
-    std::thread::spawn(move || open_settings_window(&app));
+pub(crate) fn open_settings(app: tauri::AppHandle, section: Option<String>) {
+    open_settings_window(&app, section);
 }
 
 /// `visible:false` 创建的窗口的兜底显示。窗口创建即可见的话，WebView 画出首帧前是
@@ -146,77 +145,29 @@ pub(crate) fn window_background_color(app: &tauri::AppHandle) -> tauri::webview:
     tauri::webview::Color(r, g, b, 0xff)
 }
 
-/// 打开（或聚焦）设置窗口。窗口 label 为 "about"（main.tsx 按此 label 路由到设置页）。
-/// 托盘左键点击与右键菜单「设置」共用此逻辑。
-pub(crate) fn open_settings_window(app: &tauri::AppHandle) {
-    // macOS：打开设置窗口前临时切到 Regular 激活策略，否则纯托盘 App 的窗口无法获焦。
-    #[cfg(target_os = "macos")]
-    crate::macos::menubar::settings_window_will_open(app, "about");
-
-    if let Some(w) = app.get_webview_window("about") {
-        let _ = w.set_focus();
-    } else {
-        let builder = tauri::WebviewWindowBuilder::new(
-            app,
-            "about",
-            tauri::WebviewUrl::App("index.html".into()),
-        )
-        .title(tr(ui_lang(&load_settings()), "window.settings"))
-        .inner_size(620.0, 460.0)
-        .min_inner_size(620.0, 460.0)
-        // 只放开纵向缩放（S-2）：620 宽按设置页双列布局定死；归档列表等长内容需要更多
-        // 纵向空间时，不再被困在 460 高的嵌套滚动里。max 高度给个远超屏幕的值，实际由
-        // 系统钳到工作区高度。
-        .max_inner_size(620.0, 100_000.0)
-        .resizable(true)
-        // 隐藏创建，前端首帧后自行显示（见 show_after_grace 注释），消除白框闪烁。
-        .visible(false)
-        .center();
-        // 非 macOS：无边框 + 前端自绘标题栏（Windows 圆角由 DWM 处理，见 round_window_corners）。
-        // 窗口底交给 material::dress：Win11 上是 Mica（透明窗口 + DWM 背板），其余回退成
-        // 对齐主题的不透明原生底色，show 瞬间合成帧未上屏也不露白（见 window_background_color）。
-        #[cfg(not(target_os = "macos"))]
-        let builder =
-            crate::material::dress(builder.decorations(false), app, "about");
-        // macOS：原生标题栏 Overlay——系统红绿灯在左上，符合平台惯例（前端按平台隐藏
-        // 自绘 ✕ 并给红绿灯留位）；hidden_title 不画原生标题文字，标题仍由前端自绘。
-        // 原生窗口自带圆角与阴影，不需要 CSS 圆角。窗口底同样交给 material::dress：
-        // 设置窗与对话窗垫系统材质（26+ Liquid Glass，旧版 Sidebar 材质），其余小窗不透明。
-        #[cfg(target_os = "macos")]
-        let builder = crate::material::dress(
-            builder
-                .title_bar_style(tauri::TitleBarStyle::Overlay)
-                .hidden_title(true),
-            app,
-            "about",
-        );
-        match builder.build() {
-            Ok(_about_window) => {
-                round_window_corners(&_about_window);
-                show_after_grace(&_about_window, true);
-                // macOS：设置窗口关闭后归还激活策略计数，最后一个窗口关闭才切回 Accessory（重新隐藏 Dock 图标）。
-                #[cfg(target_os = "macos")]
-                {
-                    let app_handle = app.clone();
-                    // 只在真正销毁时归还：设置窗的团队子页有没保存的改动时前端会拦下关窗，
-                    // 在 CloseRequested 就减计数，窗口还开着 Dock 图标却没了（做空 redteam-3 R3-K）。
-                    _about_window.on_window_event(move |e| {
-                        if matches!(e, tauri::WindowEvent::Destroyed) {
-                            crate::macos::menubar::settings_window_did_close(&app_handle, "about");
-                        }
-                    });
-                }
-            }
-            Err(e) => {
-                eprintln!("创建设置窗口失败: {e}");
-                // 建窗失败也要还激活策略的计数:will_open 已经把 label 记进集合,不还就
-                // 永远 is_empty()==false,之后关掉所有窗口也切不回 Accessory,Dock 图标
-                // 从此常驻(纯托盘应用的明显退化)。下同,五个失败分支各还一次。
-                #[cfg(target_os = "macos")]
-                crate::macos::menubar::settings_window_did_close(app, "about");
-            }
+/// 打开（或聚焦）主窗口内的应用内设置页（对标 Orca，不再弹出独立 "about" 设置窗）。
+/// 托盘菜单「设置」、macOS 主菜单 Cmd+,、灵动岛设置按钮、引导页「去安装」共用此路径。
+/// 内部自带子线程：避免在主线程查库或建窗阻塞 WebView2/AppKit 消息泵。
+pub(crate) fn open_settings_window(app: &tauri::AppHandle, section: Option<String>) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        // 对话窗已开着时只发事件切到设置页、还原并聚焦，不动当前正在看的会话；
+        // 还没开窗时查一次最近活跃会话带进 query，用户点「返回应用」就能直接回到它。
+        let session_id = if app.get_window("chat").is_some() {
+            None
+        } else {
+            crate::open_store(&crate::db_path())
+                .ok()
+                .and_then(|store| store.latest_session_id().ok().flatten())
+        };
+        if let Err(error) = open_chat_window_target(
+            &app,
+            ChatTarget::Settings { section, session_id },
+            true,
+        ) {
+            eprintln!("打开应用内设置页失败: {error}");
         }
-    }
+    });
 }
 
 /// 前端调用：打开使用引导窗口（首次启动自动弹 / 托盘「使用引导」/ 设置页「使用引导」按钮）。
@@ -577,7 +528,7 @@ pub(crate) fn open_latest_chat(app: tauri::AppHandle) {
     open_latest_chat_window(&app);
 }
 
-/// 对话窗打开后停在哪：某个会话，或新建会话页（带可选预填）。
+/// 对话窗打开后停在哪：某个会话、新建会话页、会话管理页，或应用内设置页。
 pub(crate) enum ChatTarget {
     Session(i64),
     NewSession {
@@ -586,6 +537,11 @@ pub(crate) enum ChatTarget {
     },
     /// 会话管理页，预选「已完成」（设置页「已完成会话」的入口：那里不再自带一份列表）。
     AdminDone,
+    /// 应用内设置页（对标 Orca）：可选指定分区与背后要挂载的最近会话（返回主界面直接落地）。
+    Settings {
+        section: Option<String>,
+        session_id: Option<i64>,
+    },
 }
 
 impl ChatTarget {
@@ -610,6 +566,19 @@ impl ChatTarget {
                 url
             }
             ChatTarget::AdminDone => "index.html?admin=done".to_string(),
+            ChatTarget::Settings { section, session_id } => {
+                let mut url = match section.as_deref().filter(|s| !s.is_empty()) {
+                    Some(sec) => format!(
+                        "index.html?settings={}",
+                        percent_encode(sec.as_bytes(), NON_ALPHANUMERIC)
+                    ),
+                    None => "index.html?settings=1".to_string(),
+                };
+                if let Some(id) = session_id {
+                    url.push_str(&format!("&sessionId={id}"));
+                }
+                url
+            }
         }
     }
 }
@@ -651,8 +620,12 @@ pub(crate) fn open_chat_window_target(
             ChatTarget::AdminDone => w
                 .emit("chat-open-admin", "done")
                 .map_err(|e| format!("打开会话管理失败: {e}"))?,
+            ChatTarget::Settings { section, .. } => w
+                .emit("chat-open-settings", section.as_deref())
+                .map_err(|e| format!("打开设置页失败: {e}"))?,
         }
         if activate {
+            let _ = w.unminimize();
             let _ = w.show();
             raise_window(&w);
         } else if !w.is_visible().unwrap_or(false) {
@@ -855,9 +828,6 @@ pub(crate) fn apply_language(app: &tauri::AppHandle, lang: &str) {
     if let Ok(menu) = crate::macos::menubar::build_app_menu(app, lang) {
         let _ = app.set_menu(menu);
     }
-    if let Some(w) = app.get_webview_window("about") {
-        let _ = w.set_title(tr(lang, "window.settings"));
-    }
     if let Some(w) = app.get_webview_window("updater") {
         let _ = w.set_title(tr(lang, "window.updater"));
     }
@@ -982,10 +952,7 @@ pub(crate) fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 let app = app.clone();
                 std::thread::spawn(move || open_onboarding_window(&app));
             }
-            "settings" => {
-                let app = app.clone();
-                std::thread::spawn(move || open_settings_window(&app));
-            }
+            "settings" => open_settings_window(app, None),
             "website" => {
                 let _ = crate::settings::open_url(crate::settings::SITE_URL.to_string());
             }
@@ -1242,6 +1209,18 @@ mod chat_target_tests {
     fn 新建会话页的开窗地址带预填且转义() {
         assert_eq!(ChatTarget::Session(42).url(), "index.html?sessionId=42");
         assert_eq!(ChatTarget::AdminDone.url(), "index.html?admin=done");
+        assert_eq!(
+            ChatTarget::Settings { section: None, session_id: None }.url(),
+            "index.html?settings=1"
+        );
+        assert_eq!(
+            ChatTarget::Settings { section: Some("account".into()), session_id: Some(42) }.url(),
+            "index.html?settings=account&sessionId=42"
+        );
+        assert_eq!(
+            ChatTarget::Settings { section: None, session_id: Some(7) }.url(),
+            "index.html?settings=1&sessionId=7"
+        );
         assert_eq!(
             ChatTarget::NewSession { cwd: None, provider: None }.url(),
             "index.html?newSession=1"

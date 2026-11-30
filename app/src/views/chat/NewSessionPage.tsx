@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { invoke } from "@tauri-apps/api/core";
 import { type AgentId, type LiveSession, type QueuedPromptDto, agentName, getSessionAdminPage, listSubdirectories, pinWorkspace, promptQueueOrphans, promptQueueRestoreOrphan, savePastedAttachment } from "../../api";
 import { formatBackendError } from "../../i18n/errors";
 import { type Attachment, attachmentOf, base64OfBuffer } from "./drafts";
@@ -25,6 +24,7 @@ import { WorktreeOption } from "../WorktreeOption";
 import { Icon } from "../../icons/Icon";
 import { icArrowUp, icShield } from "../../icons/glyphs.chat";
 import { busyProps } from "../../busyButton";
+import { openSettingsAt } from "../../settingsNav";
 
 /// 对话窗里的新建会话页（对照 Kimi Code：新建会话不弹窗，主区就地换成一个输入框，
 /// 上方是工作区选择，下面一排 Agent / 启动选项的小下拉，写下第一句话发出去就开聊）。
@@ -320,7 +320,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
           {avail?.length === 0 && (
             <div className="nsp-note is-warn" data-testid="nsp-no-agents">
               <span>{t.newSession.noAgents}</span>
-              <button type="button" className="nsp-note-btn" onClick={() => void invoke("open_settings").catch(() => {})}>{t.newSession.goInstall}</button>
+              <button type="button" className="nsp-note-btn" onClick={() => openSettingsAt("account")}>{t.newSession.goInstall}</button>
             </div>
           )}
           {swappedFrom && avail && avail.length > 0 && (

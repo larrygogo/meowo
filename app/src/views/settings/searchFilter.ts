@@ -92,7 +92,7 @@ export function applySettingsFilter(body: HTMLElement, q: string, navLabels: Rec
         caption = kid;
       } else if (kid.classList.contains("row-card")) {
         if (kid.style.display !== "none") groupVisible = true;
-      } else if (kid.classList.contains("sec-title")) {
+      } else if (kid.classList.contains("sec-title") || kid.classList.contains("sec-header")) {
         setDisplay(kid, secVisible);
       } else if (kid.classList.contains("account-agent-switch")) {
         // 7S-4：账号分区一次只渲染**当前** agent 的卡，别家的名字（"codex"）搜不到；

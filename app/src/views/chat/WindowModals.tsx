@@ -282,6 +282,7 @@ export function shortcutGroups(t: ReturnType<typeof useT>, mac: boolean = isMac(
         ["Ctrl+`", t.chat.shortcutShell],
         ["Ctrl+T", t.chat.shortcutNewBrowser],
         ["Ctrl+W", t.chat.shortcutCloseTab],
+        ["Ctrl+,", t.sticker.openSettings],
         ["?", t.chat.shortcutSheet],
       ],
     },

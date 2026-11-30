@@ -62,7 +62,7 @@ export function buildPaletteCommands(t: T, ctx: PaletteContext): PaletteCommand[
       ? ctx.openers.map((opener) => ({ id: `${OPEN_WITH_PREFIX}${opener.id}`, label: t.chat.openWith(opener.name) }))
       : []),
     { id: "show-shortcuts", label: t.chat.cmdShowShortcuts, keys: "?" },
-    { id: "open-settings", label: t.sticker.openSettings },
+    { id: "open-settings", label: t.sticker.openSettings, keys: "Ctrl+," },
   ];
   return list
     .filter((cmd): cmd is PaletteCommand => !!cmd)

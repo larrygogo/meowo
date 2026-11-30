@@ -268,6 +268,34 @@
      默认（elevated）深浅主题都是黑色小屏；flat 风格按主题重定义（见 flat 段）——
      两者必须同色，否则环形错觉破功、环中心浮出一块异色。 */
   --ind-face: #000;
+  /* 应用内设置页精确色板（对照 orca-src/src/renderer/src/assets/main.css .dark）：
+     收进全局深浅色板，避免在浅色侧为每个设置子元素叠组件补丁（遵守 themePalette 守护）。 */
+  --orca-bg: #0a0a0a;
+  --orca-fg: #f0f0f0;
+  --orca-muted-fg: #acacac;
+  --orca-card: #171717;
+  --orca-secondary: #262626;
+  --orca-accent: #404040;
+  --orca-accent-fg: #f0f0f0;
+  --orca-border: rgba(255, 255, 255, 0.07);
+  --orca-input-border: rgba(255, 255, 255, 0.15);
+  --orca-ring: #737373;
+  --orca-sidebar: #2a2a2a;
+  --orca-sidebar-fg: #f0f0f0;
+  --orca-sidebar-accent: #353535;
+  --orca-sidebar-accent-fg: #f0f0f0;
+  --orca-sidebar-border: rgba(255, 255, 255, 0.07);
+  --orca-sidebar-divider: color-mix(in srgb, var(--orca-sidebar-fg) 15%, var(--orca-sidebar-border));
+  --orca-sidebar-ring: #737373;
+  --orca-ghost-hover: color-mix(in srgb, var(--orca-accent) 50%, transparent);
+  --orca-back-hover: color-mix(in srgb, var(--orca-accent) 50%, transparent);
+  --orca-back-hover-fg: var(--orca-accent-fg);
+  --orca-tag-fg: #fcd34d;
+  --orca-titlebar-bg: #171717;
+  --orca-titlebar-fg: #acacac;
+  --orca-titlebar-hover-bg: #404040;
+  --orca-titlebar-hover-fg: #f0f0f0;
+  --orca-search-bg: rgba(255, 255, 255, 0.045);
 }
 
 /* ===== Kimi 式设计变量（全应用唯一一套）=====
@@ -413,6 +441,33 @@
   --cc-panel-bg: #fdfdfe;
   --cc-panel-raised: #ffffff;
   --cc-menu-bg: #ffffff;
+  /* 应用内设置页浅色精确色板（对照 orca-src/src/renderer/src/assets/main.css :root）。 */
+  --orca-bg: #ffffff;
+  --orca-fg: #0a0a0a;
+  --orca-muted-fg: #696969;
+  --orca-card: #ffffff;
+  --orca-secondary: #f5f5f5;
+  --orca-accent: #f5f5f5;
+  --orca-accent-fg: #171717;
+  --orca-border: #e5e5e5;
+  --orca-input-border: #e5e5e5;
+  --orca-ring: #a1a1a1;
+  --orca-sidebar: #f5f5f5;
+  --orca-sidebar-fg: #0a0a0a;
+  --orca-sidebar-accent: #eaeaea;
+  --orca-sidebar-accent-fg: #171717;
+  --orca-sidebar-border: #e5e5e5;
+  --orca-sidebar-divider: color-mix(in srgb, var(--orca-sidebar-fg) 15%, var(--orca-sidebar-border));
+  --orca-sidebar-ring: #a1a1a1;
+  --orca-ghost-hover: var(--orca-accent);
+  --orca-back-hover: var(--orca-sidebar-accent);
+  --orca-back-hover-fg: var(--orca-sidebar-accent-fg);
+  --orca-tag-fg: #b45309;
+  --orca-titlebar-bg: #ffffff;
+  --orca-titlebar-fg: #696969;
+  --orca-titlebar-hover-bg: #f5f5f5;
+  --orca-titlebar-hover-fg: #0a0a0a;
+  --orca-search-bg: rgba(255, 255, 255, 0.6);
   /* 圆点鲜亮色：浅色下用饱和中调（亮但在近白底上仍有存在感），不取文字用的暗色。 */
   --cc-ok-vivid: #0c8f7c;
   --cc-warn-vivid: #ad7400;
@@ -1040,15 +1095,25 @@ button.stab {
 .snap-glow-top { left: 14px; right: 14px; top: 0; height: 4px; border-radius: 0 0 var(--radius-xs) var(--radius-xs); }
 @keyframes snap-glow-pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
 
-/* ===== 设置面板（无边框独立窗口：左侧栏 + 右内容） ===== */
+/* ===== 应用内设置页（对标 Orca SettingsPage：左侧 280px 分组导航 + 右侧 48px 面包屑顶栏与 784px 居中内容） ===== */
 .settings {
+  /* 作用域内把下游设置子组件（账号/通知/网络/远程/代码托管/团队）的公共变量映射到 Orca 色板，
+     无需逐一侵入子组件代码即可实现全页视觉统一，同时避免与并行 PR 产生冲突。 */
+  --cc-text: var(--orca-fg);
+  --cc-text-dim: var(--orca-muted-fg);
+  --cc-text-faint: color-mix(in srgb, var(--orca-muted-fg) 84%, transparent);
+  --cc-panel-bg: var(--orca-bg);
+  --cc-panel-raised: color-mix(in srgb, var(--orca-card) 50%, transparent);
   display: flex;
-  height: 100vh;
-  background: var(--cc-l0);
-  color: var(--cc-text);
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  background: var(--orca-bg);
+  color: var(--orca-fg);
   overflow: hidden;
   -webkit-user-select: none;
   user-select: none;
+  animation: panel-fade var(--dur-base) var(--ease-out);
 }
 
 /* ===== 软件更新窗口（label "updater"）：检查/下载/安装的唯一所有者。
@@ -1542,138 +1607,317 @@ button.stab {
   backdrop-filter: none;
 }
 
-/* 左侧栏：直接坐在 L0 窗口底上，自己不铺底色、不画分隔线（三层模型）。 */
+/* 设置页左侧导航栏（对标 Orca SettingsSidebar：280px 宽、#2a2a2a/#f5f5f5 底、右细线分隔）。 */
 .side {
-  width: 168px;
+  width: 280px;
   flex: none;
   display: flex;
   flex-direction: column;
   min-height: 0;
+  background: var(--orca-sidebar);
+  color: var(--orca-sidebar-fg);
+  border-right: 1px solid var(--orca-sidebar-border); /* 保留 1px：对齐 Orca SettingsSidebar 右分隔线 */
 }
-.side-top { height: 40px; flex: none; } /* 可拖动空白区 */
-/* 窗口只能纵向缩放、最矮 460：九项导航放得下，但以后加分区时别被裁掉，放不下就自己滚。 */
-.side-nav { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--sp-2); padding: 0 var(--sp-8) var(--sp-8); }
-.nav-item {
+@media (max-width: 859px) {
+  /* 窄窗下（对话窗最小宽 620）略微收窄侧栏，保证右侧设置内容区仍有足够阅读宽；常规桌面宽（>=860）恒为 280px。 */
+  .side { width: 220px; }
+}
+/* 顶行「返回应用」：与右侧 SettingsHeader (.main-bar) 严格同高 48px，底部分隔线左右严丝合缝连成一条线。 */
+.side-back-bar {
+  box-sizing: border-box;
+  height: 48px;
+  flex: none;
   display: flex;
   align-items: center;
-  gap: var(--sp-8);
+  padding: 0 12px;
+  border-bottom: 1px solid var(--orca-sidebar-divider); /* 保留 1px：对齐 Orca 48px 顶行底分隔线 */
+}
+.side-back-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
   width: 100%;
-  flex: none;
   height: 32px;
+  padding: 0 10px;
   appearance: none;
   background: transparent;
-  border: none;
+  border: 0;
   border-radius: var(--radius-md);
-  color: var(--cc-text-dim);
+  color: var(--orca-muted-fg);
+  font: inherit;
   font-size: var(--text-sm);
-  padding: 0 var(--sp-8);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
   cursor: pointer;
-  transition: background var(--dur-base) var(--ease-in-out), color var(--dur-base) var(--ease-in-out);
-  /* button 默认居中：英文长项折行后按居中排，和其他项的左对齐错开（调研 s7）。英文导航名已改短，
-     再长也单行省略，不折行。 */
-  text-align: left;
+  outline: none;
+  transition: background var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out);
 }
-.nav-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nav-item svg { color: var(--cc-text-faint); transition: color var(--dur-base) var(--ease-in-out); }
-/* 行内图标基线（U5，2026-11-18，量法见 progress.md）：flex 居中对的是行盒中线，Noto Sans SC 的中文墨迹
-   落在行盒中线下方约 1px（13px 字），16px 图标看着「浮」在字上方 1～1.5px。这三处是设置导航、会话信息浮层、
-   右侧面板页签，按截图量出的偏差都在 -1～-1.5px，整体下移 1px（≈ 字高的 1/13；设计标准的「下移约 1/8 em」
-   是上限，实测 1px 即对齐）。用独立的 translate 属性，不碰各处已有的 transform 与过渡。 */
-.nav-item svg, .session-info-row svg, .side-panel-tab > svg { translate: 0 1px; }
-.nav-item:hover { background: var(--fill-hover); color: var(--cc-text); }
-.nav-item.on { background: var(--fill-selected); color: var(--cc-text); }
-/* 选中只换中性底色与正文色，图标不染强调色。 */
-.nav-item.on svg { color: var(--cc-text); }
-/* 有新版本时「关于」项右侧的小 tag 提示。 */
-.nav-tag {
-  margin-left: auto;
-  font-size: var(--text-2xs);
-  font-weight: var(--fw-semibold);
-  line-height: 1;
-  padding: var(--sp-3) var(--sp-6);
-  border-radius: var(--radius-full);
-  background: var(--cc-accent);
-  color: var(--cc-on-accent);
+.side-back-btn:hover {
+  background: var(--orca-back-hover);
+  color: var(--orca-back-hover-fg);
 }
+.side-back-btn:focus-visible {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--orca-sidebar-ring) 50%, transparent);
+}
+.side-back-btn svg { flex: none; }
 
-/* 设置搜索框（S-1）：侧栏顶部，过滤 30+ 设置项的分区与行。
-   左内边距与导航项一致：放大镜和下面各项的图标落在同一条竖线上。
-   间距取 12 不取 8：放大镜 12px、导航图标 16px，同用 8 时框里的字比导航文字靠左 4px
-   （qa-set-search-focus 实拍，dpr2：占位字起于 x=73，导航文字起于 x=81）。 */
+/* 设置搜索框外层（对标 Orca SettingsSearchField：12px 内边距 + 底分隔线）。 */
+.side-search-wrap {
+  flex: none;
+  padding: 12px;
+  border-bottom: 1px solid var(--orca-sidebar-divider); /* 保留 1px：对齐 Orca 搜索区底分隔线 */
+}
 .side-search {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: var(--sp-12);
-  height: 28px;
-  flex: none;
-  margin: 0 var(--sp-8) var(--sp-8);
-  padding: 0 var(--sp-4) 0 var(--sp-8);
+  height: 36px;
+  box-sizing: border-box;
   border-radius: var(--radius-md);
-  background: var(--fill-hover);
-  box-shadow: inset 0 0 0 var(--hairline) var(--cc-border);
-  color: var(--cc-text-faint);
+  background: var(--orca-search-bg);
+  border: 1px solid var(--orca-input-border); /* 保留 1px：对齐 Orca Input 1px 描边 */
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  color: var(--orca-muted-fg);
+  transition: border-color var(--dur-fast) var(--ease-in-out), box-shadow var(--dur-fast) var(--ease-in-out);
 }
-/* 聚焦只把细线换成强调色，不加光晕。 */
-.side-search:focus-within { color: var(--cc-text-dim); box-shadow: inset 0 0 0 1px var(--cc-accent); }
-.side-search svg { flex: none; }
+.side-search:focus-within {
+  border-color: var(--orca-ring);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--orca-ring) 50%, transparent);
+}
+.side-search-ico {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--orca-muted-fg);
+}
 .side-search input {
-  flex: 1;
+  width: 100%;
+  height: 100%;
   min-width: 0;
   appearance: none;
   background: transparent;
   border: none;
   outline: none;
-  padding: 0;
+  padding: 0 56px 0 36px;
   font: inherit;
-  font-size: var(--text-xs);
-  color: var(--cc-text);
+  font-size: var(--text-sm);
+  color: var(--orca-fg);
 }
-.side-search input::placeholder { color: var(--cc-text-faint); }
-/* 清词的 ×（7B-7）。24px 见方的热区，视觉上仍是一个小叉。 */
+.side-search input::placeholder { color: var(--orca-muted-fg); }
+/* 搜索快捷键提示（Ctrl+F / ⌘F，对标 Orca ShortcutKeyCombo）。 */
+.side-search-kbd {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  pointer-events: none;
+}
+.side-search-kbd kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid color-mix(in srgb, var(--orca-border) 80%, transparent); /* 保留 1px：对齐 Orca KeyCap 描边 */
+  background: color-mix(in srgb, var(--orca-secondary) 70%, transparent);
+  color: var(--orca-muted-fg);
+  font-family: inherit;
+  font-size: var(--text-xs);
+  font-weight: var(--fw-medium);
+  line-height: 16px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.side-search-kbd-sep {
+  font-size: 10px;
+  color: var(--orca-muted-fg);
+}
+/* 清词按钮（对标 Orca Button icon-xs：24×24）。 */
 .side-search-x {
-  position: relative;
-  flex: none;
-  width: 20px;
-  height: 20px;
-  display: grid;
-  place-items: center;
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 0;
   border-radius: var(--radius-sm);
   padding: 0;
-  color: var(--cc-text-faint);
+  color: var(--orca-muted-fg);
   background: transparent;
-  font-size: var(--text-base);
-  line-height: 1;
   cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out);
 }
-.side-search-x:hover { color: var(--cc-text); background: var(--fill-selected); }
-.side-search-x::before { content: ""; position: absolute; inset: -4px; }
-/* 搜索零命中的提示行（此时各分区已被过滤隐藏，必须有一句解释，否则整页空白像故障）。 */
-.settings-noresults { padding: 72px 0; text-align: center; font-size: var(--text-sm); color: var(--cc-text-dim); }
-.settings-noresults { display: flex; flex-direction: column; align-items: center; gap: var(--sp-12); }
+.side-search-x:hover {
+  color: var(--orca-accent-fg);
+  background: color-mix(in srgb, var(--orca-accent) 50%, transparent);
+}
 
-/* 右内容 */
-.main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-/* 标题条坐在 L0 上（只放关闭钮，整条可拖），内容面在它下面。 */
+/* 左侧滚动导航区（对标 Orca：px-3 py-4、组间距 20px、组标题 11px uppercase 0.18em、项间距 4px）。 */
+.side-nav {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 16px 12px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--orca-muted-fg) 34%, transparent) transparent;
+}
+.side-nav::-webkit-scrollbar,
+.main-body::-webkit-scrollbar { width: 12px; height: 12px; }
+.side-nav::-webkit-scrollbar-track,
+.main-body::-webkit-scrollbar-track { background: transparent; }
+.side-nav::-webkit-scrollbar-thumb,
+.main-body::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--orca-muted-fg) 28%, transparent);
+  border: 3px solid transparent;
+  border-radius: 0;
+  background-clip: padding-box;
+  min-height: 28px;
+}
+.side-nav::-webkit-scrollbar-thumb:hover,
+.main-body::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--orca-muted-fg) 48%, transparent);
+}
+.side-nav-group { display: flex; flex-direction: column; gap: 8px; }
+.side-nav-group-title {
+  margin: 0;
+  padding: 0 12px;
+  font-size: var(--text-2xs);
+  font-weight: var(--fw-medium);
+  line-height: 16px;
+  text-transform: uppercase;
+  letter-spacing: 0.18em;
+  color: var(--orca-muted-fg);
+}
+.side-nav-group-items { display: flex; flex-direction: column; gap: 4px; }
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  flex: none;
+  min-height: 32px;
+  padding: 6px 12px;
+  appearance: none;
+  background: transparent;
+  border: none;
+  /* 对齐 Orca rounded-lg（--radius: 0.625rem = 10px）。 */
+  border-radius: 10px;
+  color: color-mix(in srgb, var(--orca-sidebar-fg) 60%, transparent);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: background var(--dur-base) var(--ease-in-out), color var(--dur-base) var(--ease-in-out);
+}
+.nav-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-item svg { flex: none; color: inherit; }
+.nav-item:focus-visible {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--orca-sidebar-ring) 50%, transparent);
+}
+.nav-item:hover {
+  background: color-mix(in srgb, var(--orca-sidebar-accent) 60%, transparent);
+  color: var(--orca-sidebar-fg);
+}
+.nav-item.on {
+  background: var(--orca-sidebar-accent);
+  color: var(--orca-sidebar-accent-fg);
+  font-weight: var(--fw-medium);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--orca-sidebar-ring) 25%, transparent);
+}
+.nav-item.on svg { color: var(--orca-sidebar-accent-fg); }
+/* 有新版本时「关于」项右侧的小 tag 提示（对标 Orca 琥珀色 pill）。 */
+.nav-tag {
+  margin-left: auto;
+  flex: none;
+  font-size: 10px;
+  font-weight: var(--fw-medium);
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: var(--radius-full);
+  border: 1px solid rgba(245, 158, 11, 0.4); /* 保留 1px：对齐 Orca 状态徽章描边 */
+  background: rgba(245, 158, 11, 0.1);
+  color: var(--orca-tag-fg);
+}
+/* 搜索零命中的提示块（对标 Orca 虚线框居中态）。 */
+.settings-noresults {
+  min-height: 240px;
+  padding: 48px 24px;
+  border: 1px dashed color-mix(in srgb, var(--orca-border) 80%, transparent); /* 保留 1px：对齐 Orca 空搜索态虚线框 */
+  border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--orca-card) 30%, transparent);
+  text-align: center;
+  font-size: var(--text-base);
+  color: var(--orca-muted-fg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-12);
+}
+
+/* 右内容列（对标 Orca：48px SettingsHeader 面包屑顶栏 + 全出血滚动区 + 784px 居中内宽）。 */
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--orca-bg); }
 .main-bar {
-  height: 40px;
+  box-sizing: border-box;
+  height: 48px;
   flex: none;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  padding: 0 var(--sp-8);
+  gap: 12px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--orca-border); /* 保留 1px：对齐 Orca SettingsHeader 底分隔线 */
+  font-size: var(--text-base);
 }
-/* macOS：关闭钮不渲染（系统红绿灯在侧栏顶上），这一条只剩内容面上方的 8px 边距；
-   拖窗靠侧栏顶部的 .side-top。未经本机编译/实测。 */
-:root.platform-macos .main-bar { height: 8px; }
-/* macOS：独立窗口（设置/引导/更新/新建会话/对话）改用原生标题栏 Overlay（见 window.rs），
-   系统红绿灯在左上——自绘的右侧关闭按钮全部隐藏，有左侧内容的标题栏给红绿灯留位。
-   贴纸与确认弹窗仍是无边框窗口，不涉及。 */
-:root.platform-macos .winclose,
+.settings-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.settings-crumb-muted { color: var(--orca-muted-fg); flex: none; }
+.settings-crumb-current {
+  color: var(--orca-fg);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-crumb-btn {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 2px 6px;
+  margin: 0 -6px;
+  border-radius: var(--radius-xs);
+  color: var(--orca-muted-fg);
+  font: inherit;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out);
+}
+.settings-crumb-btn:hover {
+  color: var(--orca-fg);
+  background: color-mix(in srgb, var(--orca-accent) 50%, transparent);
+}
+/* 独立小窗（引导/更新）在 macOS 仍隐藏自绘关闭钮（系统红绿灯在左上）；应用内设置页的 .winclose
+   负责退出设置页回主界面，全平台常显。 */
+:root.platform-macos :not(.settings) .winclose,
 :root.platform-macos .ns-close { display: none; }
 :root.platform-macos .ns-titlebar { padding-left: 76px; }
-/* macOS：红绿灯占据侧栏头部左侧，「会话」标题不再展示（挤在红绿灯后面反而突兀），
-   头部只剩右侧动作按钮；84px 左留白保住拖拽区不与红绿灯重叠的视觉平衡。 */
 /* macOS：红绿灯行（.chat-sidebar-mac-strip）独立于按钮行，头部不再左缩进让位。
    84px 左 padding 给红绿灯让位，折叠钮紧随其后（Finder 式侧栏开关位）。 */
 .chat-sidebar-mac-strip { height: 52px; flex: 0 0 auto; display: flex; align-items: center; padding-left: 84px; }
@@ -1694,6 +1938,19 @@ button.stab {
   transition: background var(--dur-base) var(--ease-in-out), color var(--dur-base) var(--ease-in-out);
 }
 .winclose:hover { background: var(--caption-hover); color: var(--cc-text); }
+/* 设置页顶栏右侧关闭钮（对标 Orca Button variant=ghost size=icon-sm：32×32、rounded-md 8px 圆角）。 */
+.settings .main-bar .winclose {
+  margin-left: auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--orca-fg);
+  border-radius: var(--radius-md);
+}
+.settings .main-bar .winclose:hover {
+  background: var(--orca-ghost-hover);
+  color: var(--orca-accent-fg);
+}
 
 /* Windows/Linux：对话窗右上角的标准窗口控制组（− □ ×，WindowControls.tsx）。
    融入 64px 顶栏行（Kimi 式），不另起原生标题栏条。macOS 组件不渲染（红绿灯在左上）。 */
@@ -1720,46 +1977,89 @@ button.stab {
 .wincaption .win-close:hover,
 .wincaption .win-close.is-hover { background: #c42b1c; color: #fff; }
 
-/* L1 内容面：右侧整块内容区是一张圆角面，右、下各留 8 边距露出 L0。 */
+/* 设置页右侧滚动区（对标 Orca：全出血背景 + 稳定滚动条槽，防止切页时内容左右晃动）。 */
 .main-body {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  margin: 0 var(--sp-8) var(--sp-8) 0;
-  padding: var(--sp-24);
-  border-radius: var(--radius-lg);
-  background: var(--cc-panel-bg);
-  box-shadow: 0 0 0 var(--hairline) var(--cc-border), var(--shadow-sm);
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--orca-muted-fg) 34%, transparent) transparent;
 }
-/* 访问过的分区保持挂载（S-2），靠 hidden 隐藏；淡入动画挂在这里，首次切到某分区
-   （即该分区首次挂载）时播放——挂在 .main-body 上时只有开窗那一次有效。 */
-/* 内容限宽居中：窗口只能纵向缩放，但内容面拉宽（压力测试、以后放开横向）时，标签在最左、
-   控件在最右会隔出一整屏空白，眼睛对不上是哪一行的开关。 */
-.main-sec { max-width: 720px; margin: 0 auto; animation: panel-fade var(--dur-base) var(--ease-out); }
+/* 对标 Orca：mx-auto flex w-full max-w-[784px] flex-col gap-6 px-8 pt-6 pb-24 */
+.main-body-inner {
+  margin: 0 auto;
+  width: 100%;
+  max-width: 784px;
+  box-sizing: border-box;
+  padding: 24px 32px 96px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+/* 访问过的分区保持挂载（S-2），靠 hidden 隐藏；淡入动画挂在这里，首次切到某分区时播放。 */
+.main-sec { width: 100%; animation: panel-fade var(--dur-base) var(--ease-out); }
 @keyframes panel-fade {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: none; }
 }
+/* 分区大标题块（对标 Orca SettingsSection：24px semibold + 14px muted 说明 + 60% 透明底分隔线）。 */
+.sec-header {
+  padding-bottom: 20px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid color-mix(in srgb, var(--orca-border) 60%, transparent); /* 保留 1px：对齐 Orca SettingsSection 标题底线 */
+}
+.sec-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: var(--fw-semibold);
+  line-height: 1.25;
+  color: var(--orca-fg);
+}
+.sec-desc {
+  margin: 8px 0 0;
+  max-width: 48rem;
+  font-size: var(--text-base);
+  line-height: 24px;
+  color: var(--orca-muted-fg);
+}
+.main-body.is-searching .main-sec + .main-sec { margin-top: 32px; }
 
-/* 分组卡（多行用分隔线）：L2 不透明卡面压在 L1 内容面上，一圈细线。不用半透明淡底：
-   浅色主题下淡底压在偏暖的窗口底上发灰。常驻卡片不加阴影。 */
+/* 分组卡（对标 Orca SettingsGroup：rounded-xl 12px、1px border、bg-card/50、shadow-xs）。 */
 .row-card {
   background: var(--cc-panel-raised);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-card);
   overflow: hidden;
 }
+.settings .row-card {
+  background: color-mix(in srgb, var(--orca-card) 50%, transparent);
+  border: 1px solid var(--orca-border); /* 保留 1px：对齐 Orca SettingsGroup 卡片边框 */
+  /* 对齐 Orca SettingsGroup rounded-xl（--radius + 4px = 14px）。 */
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
 .row {
   display: flex;
   align-items: center;
-  /* 说明列放不下 200px 时，右侧控件折到下一行并仍贴右缘（控件列的右缘还是一条线）。
-     实拍 settingswin-remote（620 宽，卡内可用 364px）：230px 的「绑定网卡」下拉把说明挤成 100px、3 行；
-     英文同一行 110px、8 行、135px 高，比相邻行高一倍多；英文「Default proxy」94px、3 行。 */
+  /* 说明列放不下 200px 时，右侧控件折到下一行并仍贴右缘（控件列的右缘还是一条线）。 */
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--sp-8) var(--sp-16);
   padding: var(--sp-12) var(--sp-16);
 }
+.settings .row {
+  min-height: 44px;
+  box-sizing: border-box;
+  /* 对齐 Orca SettingsGroup px-5 卡片内缩与 SettingsRow py-[9px]：行间分隔线两端内缩 20px、行高一致。 */
+  margin: 0 20px;
+  padding: 9px 0;
+}
+.settings .row.row-sub { padding: var(--sp-6) 0 var(--sp-6) var(--sp-16); border-top: 0; }
+.settings .row.row-sub.proxy-flat { padding-left: 0; }
+.settings .notify-matrix .row.row-sub { padding: var(--sp-6) 0; }
 .row + .row { border-top: var(--hairline) solid var(--cc-border); }
+.settings .row + .row { border-top: 1px solid var(--orca-border); /* 保留 1px：对齐 Orca SettingsRow 行间分隔线 */ }
 .row-icon { flex: none; }
 .row-text { flex: 1; min-width: 0; }
 /* 下限写在 flex-basis 上而不是 min-width：basis 决定「这一行放不放得下」，放不下就折行；
@@ -1769,6 +2069,7 @@ button.stab {
    否则「playwright」这样十个字母的标签也会把右侧的标签组挤到第二行。 */
 .row > .row-text:not(:has(.row-desc)) { flex-basis: auto; }
 .row-label { font-size: var(--text-sm); font-weight: var(--fw-medium); line-height: 1.4; color: var(--cc-text); }
+.settings .row-label { font-size: var(--text-base); font-weight: var(--fw-medium); line-height: 1.4; color: var(--orca-fg); }
 .row-desc {
   font-size: var(--text-xs);
   color: var(--cc-text-dim);
@@ -1780,14 +2081,16 @@ button.stab {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.settings .row-desc {
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--orca-muted-fg);
+  margin-top: 4px;
+}
 
-/* 设置页卡片外的分组标题（标题放卡片里会像一个可交互设置项）。只有标题、不带副标题。 */
 /* 设置页报错提示块（SettingsError）：浅红底 + 图标 + 关闭钮，与卡片同圆角。 */
 .settings-error { display: flex; align-items: flex-start; gap: var(--sp-8); margin: var(--sp-10) 0 0; padding: var(--sp-10) var(--sp-10) var(--sp-10) var(--sp-12); border: var(--hairline) solid transparent; border-radius: var(--radius-lg); background: color-mix(in srgb, var(--cc-err) 10%, transparent); color: var(--cc-err-text); font-size: var(--text-sm); line-height: 1.5; }
-/* 错误块长在分区末尾，而设置窗只有 460 高：拨第一行的开关失败，开关自己弹回去，解释却在一屏以下
-   （qa-set-error 实拍，首屏完全看不到）。吸在可视区底部；浮在别的行上面时底色必须不透明，
-   所以把 10% 的错误色叠在内容面的底色上。 */
-.settings-error { position: sticky; bottom: var(--sp-8); z-index: var(--z-sticky); background: linear-gradient(color-mix(in srgb, var(--cc-err) 10%, transparent), color-mix(in srgb, var(--cc-err) 10%, transparent)), var(--cc-panel-raised); box-shadow: var(--shadow-md); }
+.settings-error { position: sticky; bottom: var(--sp-8); z-index: var(--z-sticky); background: linear-gradient(color-mix(in srgb, var(--cc-err) 10%, transparent), color-mix(in srgb, var(--cc-err) 10%, transparent)), var(--orca-card, var(--cc-panel-raised)); box-shadow: var(--shadow-md); }
 .settings-error-icon { flex: none; margin-top: 2px; }
 .settings-error-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .settings-error-close { flex: none; width: 22px; height: 22px; display: grid; place-items: center; margin: -1px 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; opacity: .7; cursor: pointer; }
@@ -1799,13 +2102,7 @@ button.stab {
 /* 空着时脱离 flex 流：否则空项也吃一份 gap，把旁边的输入框挤歪。 */
 .settings-saved:empty { position: absolute; }
 .settings-error-action:hover { background: color-mix(in srgb, var(--cc-err) 14%, transparent); }
-/* 分区内的页标题只在搜索态显示（各分区平铺时当分隔）；平时不显示，由左栏高亮表明所在页。 */
-.sec-title { display: none; margin: 0 0 var(--sp-12); font-size: var(--text-base); font-weight: var(--fw-semibold); color: var(--cc-text); }
-.main-body.is-searching .sec-title { display: block; }
-.main-body.is-searching .main-sec + .main-sec .sec-title { margin-top: var(--sp-28); }
-/* 搜索态各分区平铺：分区标题已经分了段，段内第一个分组标题不再另留顶距。 */
-.main-body.is-searching .sec-title + .sec-caption { margin-top: 0; }
-/* 分区的第一个分组标题顶上不再留 18px（标题栏已经给了间距）。 */
+/* 分区的第一个分组标题顶上不再留额外大间距（sec-header 已留 24px 间距）。 */
 .sec-caption.is-first { margin-top: 0; }
 /* 快捷键键帽：一键一枚，组合之间「/」分隔（设置页快捷键分区）。 */
 .kbd-combos { flex: none; display: inline-flex; align-items: center; gap: var(--sp-6); }
@@ -1820,8 +2117,17 @@ button.stab {
 .shortcut-card .row { flex-wrap: nowrap; }
 .shortcut-card .row > .row-text { flex-basis: 0; }
 .shortcut-card .row-label { font-weight: var(--fw-regular); }
-/* 分组标题：小一号的次要色，左缘与卡片外缘对齐（卡片外的一切文字都对这条线）。 */
+/* 分组标题（对标 Orca SettingsGroupHeader：15px semibold、前景字色、px-1、上 32px 下 12px）。 */
 .sec-caption { margin: var(--sp-24) 0 var(--sp-8); font-size: var(--text-xs); font-weight: var(--fw-semibold); line-height: 1.4; color: var(--cc-text-dim); }
+.settings .sec-caption {
+  margin: 32px 0 12px;
+  padding: 0 4px;
+  font-size: 15px;
+  font-weight: var(--fw-semibold);
+  line-height: 1.25;
+  color: var(--orca-fg);
+}
+.settings .sec-caption.is-first { margin-top: 0; }
 
 /* 关于区的 app LOGO（图标 PNG 自带深底圆角方块，仅定尺寸与块级化） */
 .pmark {
@@ -3944,8 +4250,35 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 .chat-sidebar-overlay-head .chat-sidebar-open { width: 28px; height: 28px; flex: 0 0 auto; display: grid; place-items: center; border: 0; border-radius: var(--radius-md); color: var(--cc-text-dim); background: transparent; cursor: pointer; }
 .chat-topbar .chat-sidebar-open:hover,
 .chat-sidebar-overlay-head .chat-sidebar-open:hover { color: var(--cc-text); background: var(--fill-hover); }
+/* 应用内设置页激活时的顶栏（对标 Orca .titlebar：36px 高、#171717/#fff 底、1px 底分隔线、46×36 窗控钮）。 */
+.chat-topbar.is-settings {
+  box-sizing: border-box;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 0 0 10px;
+  background: var(--orca-titlebar-bg);
+  border-bottom: 1px solid var(--orca-border); /* 保留 1px：对齐 Orca 顶栏底分隔线 */
+}
+.chat-topbar.is-settings .wincaption { gap: 0; height: 100%; }
+.chat-topbar.is-settings .wincaption button {
+  width: 46px;
+  height: 100%;
+  padding: 0;
+  border-radius: 0;
+  color: var(--orca-titlebar-fg);
+}
+.chat-topbar.is-settings .wincaption button:hover,
+.chat-topbar.is-settings .wincaption button.is-hover {
+  background: var(--orca-titlebar-hover-bg);
+  color: var(--orca-titlebar-hover-fg);
+}
+.chat-topbar.is-settings .wincaption .win-close:hover,
+.chat-topbar.is-settings .wincaption .win-close.is-hover { background: #c42b1c; color: #fff; }
+.chat-settings-page { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 /* position:relative 是窄窗浮窗侧栏（.chat-sidebar-overlay/scrim）的定位锚点。 */
 .chat-body { flex: 1; min-height: 0; display: flex; flex-direction: row; position: relative; }
+/* 设置页打开时主工作区只藏不卸，完整保留会话、滚动位置、输入框草稿与终端（.chat-body 的 display:flex 会盖掉 hidden）。 */
+.chat-body[hidden] { display: none !important; }
 .chat-main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
 /* 会话管理页打开时对话主列只藏不卸（.chat-main 的 display:flex 会盖掉 hidden 属性）。 */
 .chat-main[hidden] { display: none !important; }
