@@ -37,6 +37,15 @@ pub enum HttpError {
     Transport(String),
 }
 
+/// 429 响应的 `Retry-After` 塞在响应体最前面一行（`retry-after=<秒>`）带给调用方：`HttpError` 只有
+/// 状态码和响应体两格，加字段要改遍所有匹配处，而只有用量请求关心这个头。
+pub const RETRY_AFTER_LINE: &str = "retry-after=";
+
+/// 从 429 的响应体里取宿主塞进去的 `Retry-After` 秒数。
+pub fn retry_after_secs(body: &str) -> Option<u64> {
+    body.lines().next()?.strip_prefix(RETRY_AFTER_LINE)?.trim().parse().ok()
+}
+
 impl std::fmt::Display for HttpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -108,6 +117,25 @@ pub trait KeychainPort: Sync {
 pub trait LocalCliPort: Sync {
     /// 仅执行本地非交互查询；失败或超时返回 None，不把诊断输出写入日志。
     fn capture(&self, _argv: &[String], _env: &[(String, String)]) -> Option<String> {
+        None
+    }
+
+    /// 起一个按行说 JSON-RPC 的本地 CLI（如 `codex app-server`），`initialize` 握手后发一次
+    /// `method` 请求，返回它的 `result`；进程用完即杀。错误串只含 CLI 回的 error.message 或固定说明，
+    /// 不带 stderr（里面可能有路径和 token）。
+    fn json_rpc(
+        &self,
+        _argv: &[String],
+        _env: &[(String, String)],
+        _method: &str,
+        _timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        Err("本平台不支持本地 CLI 查询".into())
+    }
+
+    /// 跑一次本地 CLI 的非交互命令，等它退出（最多 `timeout`），返回 stdout。退出码不论：agy 出错时
+    /// 也把 JSON 结果写在 stdout 里，要靠内容判断。stderr 丢弃（可能带路径和 token）；超时杀掉、返回 None。
+    fn run_stdout(&self, _argv: &[String], _env: &[(String, String)], _timeout: Duration) -> Option<String> {
         None
     }
 }

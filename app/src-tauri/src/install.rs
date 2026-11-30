@@ -361,7 +361,9 @@ fn login_completed(
     now: Option<&meowo_agent::Account>,
 ) -> bool {
     match now {
+        // 凭据彻底失效的账号资料还在（login_expired），那不是登上了。
         None => false,
+        Some(now) if now.login_expired => false,
         Some(now) => baseline.is_none() || seen_signed_out || baseline != Some(now),
     }
 }
@@ -1433,6 +1435,7 @@ mod login_operation_tests {
             organization: None,
             plan: None,
             login_label: None,
+            login_expired: false,
         };
         let a = acct("a@b.c");
         // 新账号 / 默认账号没登录：一出现账号就算完成。
@@ -1443,6 +1446,12 @@ mod login_operation_tests {
         // 中途掉过线再登上（凭据失效被 CLI 清掉的情形），或换了身份，才算完成。
         assert!(login_completed(Some(&a), true, Some(&a)));
         assert!(login_completed(Some(&a), false, Some(&acct("x@y.z"))));
+        // 凭据彻底失效的账号（实拍 2026-11-30）：重新登录前一直是同一份失效资料，不算完成；
+        // 登上后标记消失，算完成。资料一出现就带着失效标记，也不算。
+        let dead = meowo_agent::Account { login_expired: true, ..a.clone() };
+        assert!(!login_completed(Some(&dead), false, Some(&dead)));
+        assert!(!login_completed(None, false, Some(&dead)));
+        assert!(login_completed(Some(&dead), false, Some(&a)));
     }
 
     #[test]

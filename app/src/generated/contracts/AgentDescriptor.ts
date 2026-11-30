@@ -9,6 +9,10 @@ export type AgentDescriptor = { id: string,
  */
 display_name: string, 
 /**
+ * 用量状态条与面板上的名字（"Claude" / "Kimi" / "Antigravity"），照 Orca 叫服务名。不翻译。
+ */
+usage_name: string, 
+/**
  * 可执行是否装在本机（决定各处是否列出/可选它）。
  */
 installed: boolean, 

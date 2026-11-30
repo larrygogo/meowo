@@ -27,6 +27,7 @@ pub mod fleet;
 pub mod install;
 mod screen;
 pub mod setup;
+pub mod statusline_usage;
 mod subagent_prompt;
 pub mod telemetry;
 pub mod transcript;
@@ -521,6 +522,9 @@ impl AgentPlugin for Claude {
     }
     fn display_name(&self) -> &'static str {
         "Claude Code"
+    }
+    fn usage_name(&self) -> &'static str {
+        "Claude"
     }
     /// PermissionRequest hook 声明了 310s 阻塞（EVENTS 里的 with_timeout），决策输出会被采纳。
     fn permission_hook_decides(&self) -> bool {

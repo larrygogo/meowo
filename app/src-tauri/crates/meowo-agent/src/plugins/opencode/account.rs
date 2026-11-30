@@ -29,12 +29,17 @@
 //! 的**数据**目录（`~/.local/share/opencode`），而我们的 `data_dir` 是它的**配置**目录
 //! （`~/.config/opencode`，插件得落在那儿）——两者不是一回事。
 //!
-//! **用量不支持**：opencode 只是个壳，额度归背后的 provider 管，它自己没有配额端点。
+//! **用量只有 OpenCode Go 一家**：opencode 是个壳，额度大多归背后的 provider 管。例外是 opencode
+//! 自家的 Go 订阅——auth.json 里存了 `opencode-go` 的 API key，就能查 `opencode.ai/zen/go/v1/usage`
+//! （照 Orca `opencode-go-usage-api.ts`）。没有这把 key 的用户照旧「不支持用量」。
 
 use serde_json::Value;
 
-use crate::account::{Account, AccountCap, ProviderUsage, USAGE_UNSUPPORTED};
-use crate::ports::Ports;
+use crate::account::{
+    classify_usage_http_error, Account, AccountCap, ProviderUsage, UsageKind, UsageLane, USAGE_EXPIRED,
+    USAGE_UNSUPPORTED,
+};
+use crate::ports::{Body, HttpError, HttpRequest, Ports};
 use crate::variant::Installation;
 
 /// 整份 auth.json 可由它提供；命中时 opencode 根本不读文件（源码 `Auth.all()` 的第一分支）。
@@ -50,11 +55,7 @@ impl AccountCap for OpencodeAccount {
         //
         // 注意它是**进程级**的：多账号（profile）下每个 profile 有自己的 auth.json，而这个变量
         // 一旦设了就盖住所有 profile。这与 opencode 自身的行为一致（它也只认这一份），如实反映即可。
-        let text = match std::env::var(AUTH_CONTENT_VAR) {
-            Ok(v) if !v.trim().is_empty() => v,
-            _ => std::fs::read_to_string(inst.credentials_path()?).ok()?,
-        };
-
+        let text = auth_text(inst)?;
         let label = connected_providers(&text)?;
         Some(Account {
             // auth.json 里只有 provider 凭据，没有任何身份信息（`opencode auth list` 同样只给
@@ -65,17 +66,91 @@ impl AccountCap for OpencodeAccount {
             plan: None,
             // 「连了哪几家 provider」是这张卡片上唯一有信息量的东西。
             login_label: Some(label),
+            login_expired: false,
         })
     }
 
-    /// 额度归 opencode 背后的 provider 管，它自己没有配额端点。
-    fn fetch_usage(&self, _inst: &Installation, _ports: &Ports) -> Result<ProviderUsage, String> {
-        Err(USAGE_UNSUPPORTED.to_string())
+    /// 只有 OpenCode Go 订阅能查（见模块说明）。失败分类照 Orca `classifyFailure`：
+    /// `EntitlementError` 是没订阅，按「不支持」处理，状态条不显示这一格；`AuthError` / 401 是 key 失效。
+    fn fetch_usage(&self, inst: &Installation, ports: &Ports) -> Result<ProviderUsage, String> {
+        let key = go_api_key(inst).ok_or(USAGE_UNSUPPORTED)?;
+        let bearer = format!("Bearer {key}");
+        let request = HttpRequest {
+            method: "GET",
+            url: GO_USAGE_URL,
+            headers: &[("Authorization", bearer.as_str()), ("Accept", "application/json")],
+            body: Body::Empty,
+            timeout: std::time::Duration::from_secs(15),
+        };
+        match ports.http.send(&request) {
+            Ok(text) => parse_go_usage(&text).ok_or_else(|| "OpenCode Go 用量回执解析失败".to_string()),
+            Err(HttpError::Status(status, body)) => Err(match error_type(&body).as_deref() {
+                Some("EntitlementError") => USAGE_UNSUPPORTED.to_string(),
+                Some("AuthError") => USAGE_EXPIRED.to_string(),
+                _ if status == 401 => USAGE_EXPIRED.to_string(),
+                // 裸 403 可能是边缘节点拦截，不代表 key 失效（Orca 同样不把它当 AuthError）。
+                _ if status == 403 => crate::account::USAGE_SERVER.to_string(),
+                _ => classify_usage_http_error(&HttpError::Status(status, body)),
+            }),
+            Err(e) => Err(classify_usage_http_error(&e)),
+        }
     }
 
-    fn usage_supported(&self, _inst: &Installation, _ports: &Ports) -> bool {
-        false
+    fn usage_supported(&self, inst: &Installation, _ports: &Ports) -> bool {
+        go_api_key(inst).is_some()
     }
+}
+
+const GO_USAGE_URL: &str = "https://opencode.ai/zen/go/v1/usage";
+
+/// auth.json 的文本：环境变量整体覆盖文件，与 opencode 自己的取值顺序一致。
+fn auth_text(inst: &Installation) -> Option<String> {
+    match std::env::var(AUTH_CONTENT_VAR) {
+        Ok(v) if !v.trim().is_empty() => Some(v),
+        _ => std::fs::read_to_string(inst.credentials_path()?).ok(),
+    }
+}
+
+/// auth.json 里 `opencode-go` 条目的 API key（`/connect` 选 OpenCode Go 后写入，`type` 为 `api`）。
+fn go_api_key(inst: &Installation) -> Option<String> {
+    let root: Value = serde_json::from_str(&auth_text(inst)?).ok()?;
+    let entry = root.get("opencode-go")?;
+    if entry.get("type").and_then(Value::as_str) != Some("api") {
+        return None;
+    }
+    let key = entry.get("key")?.as_str()?.trim();
+    (!key.is_empty()).then(|| key.to_string())
+}
+
+fn error_type(body: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    Some(v.pointer("/error/type")?.as_str()?.to_string())
+}
+
+/// `{usage:{rolling,weekly,monthly}}`，每格 `{percent, resetsAt(ISO)}`。rolling 是 5 小时滚动窗。
+/// 照 Orca `parseOpenCodeGoUsageApiPayload`：rolling 和 weekly 缺一个就当回执无效。
+/// monthly 先不显示：Meowo 的泳道种类里没有「月」，硬塞成别的种类会标错名字。
+fn parse_go_usage(text: &str) -> Option<ProviderUsage> {
+    let root: Value = serde_json::from_str(text).ok()?;
+    let usage = root.get("usage")?;
+    let lane = |key: &str, kind: UsageKind| -> Option<UsageLane> {
+        let meter = usage.get(key)?;
+        let percent = meter.get("percent")?.as_f64()?;
+        Some(UsageLane {
+            kind,
+            used_pct: Some(percent.clamp(0.0, 100.0)),
+            used: None,
+            limit: None,
+            unit: Some("percent".into()),
+            resets_at: meter.get("resetsAt").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from),
+            label: None,
+        })
+    };
+    Some(ProviderUsage {
+        lanes: vec![lane("rolling", UsageKind::FiveHour)?, lane("weekly", UsageKind::Weekly)?],
+        note: None,
+        plan: Some("Go".into()),
+    })
 }
 
 /// opencode 的 provider id → 给人看的展示名。取自 opencode 的 provider 注册表（models.dev）里
@@ -202,24 +277,64 @@ mod tests {
         let _ = ACCOUNT.account(&inst, &ports);
     }
 
-    /// 额度归背后的 provider 管——如实回 UNSUPPORTED。NoHttp 会在任何请求上 panic，
-    /// 据此同时断言这条路径**不联网**。
+    /// 没有 Go key 的用户：如实回 UNSUPPORTED，且不联网（NoHttp 会在任何请求上 panic）。
     #[test]
-    fn usage_is_declared_unsupported_without_network() {
+    fn usage_is_unsupported_without_go_key() {
         use crate::ports::test_doubles::NoHttp;
+        let _env = crate::env_guard();
+        std::env::set_var(AUTH_CONTENT_VAR, r#"{"anthropic":{"type":"oauth"}}"#);
         let ports = Ports {
             http: &NoHttp,
             keychain: &crate::ports::NoKeychain,
             local_cli: &crate::ports::NoLocalCli,
         };
-        let inst = crate::by_id("opencode")
-            .unwrap()
-            .resolve()
-            .expect("总能推出默认落点");
+        let inst = crate::by_id("opencode").unwrap().resolve().expect("总能推出默认落点");
         assert!(!ACCOUNT.usage_supported(&inst, &ports));
-        assert_eq!(
-            ACCOUNT.fetch_usage(&inst, &ports).unwrap_err(),
-            USAGE_UNSUPPORTED
-        );
+        assert_eq!(ACCOUNT.fetch_usage(&inst, &ports).unwrap_err(), USAGE_UNSUPPORTED);
+        std::env::remove_var(AUTH_CONTENT_VAR);
+    }
+
+    /// 有 Go key：带 Bearer 查 Go 用量；没订阅回「不支持」，key 失效回「过期」。
+    #[test]
+    fn go_usage_is_fetched_with_the_go_key() {
+        use crate::ports::{HttpPort, HttpRequest};
+        use std::sync::Mutex;
+        struct Http(Mutex<Vec<String>>, Result<String, (u16, String)>);
+        impl HttpPort for Http {
+            fn send(&self, req: &HttpRequest) -> Result<String, HttpError> {
+                let auth = req.headers.iter().find(|(k, _)| *k == "Authorization").map(|(_, v)| v.to_string());
+                self.0.lock().unwrap().push(format!("{} {}", req.url, auth.unwrap_or_default()));
+                self.1.clone().map_err(|(code, body)| HttpError::Status(code, body))
+            }
+            fn download(&self, _: &str, _: &std::path::Path, _: std::time::Duration, _: &mut dyn FnMut(u64, Option<u64>)) -> Result<u64, HttpError> {
+                unreachable!()
+            }
+        }
+        let _env = crate::env_guard();
+        std::env::set_var(AUTH_CONTENT_VAR, r#"{"opencode-go":{"type":"api","key":" go-key "}}"#);
+        let inst = crate::by_id("opencode").unwrap().resolve().expect("总能推出默认落点");
+        let body = r#"{"usage":{"rolling":{"percent":12.5,"resetsAt":"2026-11-27T00:00:00.000Z"},"weekly":{"percent":40,"resetsAt":"2026-12-01T00:00:00.000Z"},"monthly":{"percent":7}}}"#;
+        let ok = Http(Mutex::new(vec![]), Ok(body.into()));
+        let ports = Ports { http: &ok, keychain: &crate::ports::NoKeychain, local_cli: &crate::ports::NoLocalCli };
+        assert!(ACCOUNT.usage_supported(&inst, &ports));
+        let usage = ACCOUNT.fetch_usage(&inst, &ports).unwrap();
+        let kinds: Vec<_> = usage.lanes.iter().map(|l| (l.kind, l.used_pct)).collect();
+        assert_eq!(kinds, [(UsageKind::FiveHour, Some(12.5)), (UsageKind::Weekly, Some(40.0))]);
+        assert_eq!(usage.lanes[0].resets_at.as_deref(), Some("2026-11-27T00:00:00.000Z"));
+        assert_eq!(ok.0.lock().unwrap().as_slice(), [format!("{GO_USAGE_URL} Bearer go-key")]);
+
+        let entitlement = r#"{"type":"error","error":{"type":"EntitlementError"}}"#;
+        let no_sub = Http(Mutex::new(vec![]), Err((403, entitlement.into())));
+        let ports = Ports { http: &no_sub, keychain: &crate::ports::NoKeychain, local_cli: &crate::ports::NoLocalCli };
+        assert_eq!(ACCOUNT.fetch_usage(&inst, &ports).unwrap_err(), USAGE_UNSUPPORTED);
+        let edge = Http(Mutex::new(vec![]), Err((403, "<html>denied</html>".into())));
+        let ports = Ports { http: &edge, keychain: &crate::ports::NoKeychain, local_cli: &crate::ports::NoLocalCli };
+        assert_ne!(ACCOUNT.fetch_usage(&inst, &ports).unwrap_err(), USAGE_EXPIRED);
+        let bad_key = Http(Mutex::new(vec![]), Err((401, String::new())));
+        let ports = Ports { http: &bad_key, keychain: &crate::ports::NoKeychain, local_cli: &crate::ports::NoLocalCli };
+        assert_eq!(ACCOUNT.fetch_usage(&inst, &ports).unwrap_err(), USAGE_EXPIRED);
+        // 只缺 weekly 的回执不认（Orca 同样要求 rolling 和 weekly 都在）。
+        assert!(parse_go_usage(r#"{"usage":{"rolling":{"percent":1}}}"#).is_none());
+        std::env::remove_var(AUTH_CONTENT_VAR);
     }
 }

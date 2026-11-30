@@ -141,6 +141,9 @@ impl AgentPlugin for Antigravity {
     fn display_name(&self) -> &'static str {
         "Antigravity CLI"
     }
+    fn usage_name(&self) -> &'static str {
+        "Antigravity"
+    }
     fn variants(&self) -> &'static [Variant] {
         &VARIANTS
     }

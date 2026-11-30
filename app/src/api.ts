@@ -1366,6 +1366,8 @@ export type Settings = {
   card_menu_mode: CardMenuMode;
   /** 切换账号时运行中的会话：ask = 每次问（默认）/ restart = 直接重启到新账号 / keep = 留在原账号。 */
   profile_switch_running: ProfileSwitchRunning;
+  /** 关掉了定时用量轮询的 agent：只在打开用量面板或手动刷新时取额度（照 Orca「Claude 用量轮询」）。缺省空。 */
+  usage_polling_disabled: string[];
   /** 是否在卡片显示对话预览（你的提问 + AI 回复两行）。缺省开启。 */
   preview_enabled: boolean;
   /** 已停用的「点击穿透」（灵动岛上打开会点不动，2026-11-05 移除），只为兼容旧配置保留。 */
@@ -1688,6 +1690,12 @@ export function agentName(agents: AgentDescriptor[], id: AgentId): string {
   return agents.find((a) => a.id === id)?.display_name ?? id;
 }
 
+/** 用量状态条与面板上的名字（照 Orca 叫服务名：Claude、Kimi、Antigravity）。 */
+export function usageName(agents: AgentDescriptor[], id: string, fallback: string = id): string {
+  const a = agents.find((x) => x.id === id);
+  return a?.usage_name ?? a?.display_name ?? fallback;
+}
+
 export function getSettings(): Promise<Settings> {
   return invoke("get_settings");
 }
@@ -1778,12 +1786,16 @@ export type Account = {
   organization: string | null;
   plan: string | null;
   login_label: string | null;
+  /** 资料还在但凭据彻底失效、只能重新登录（后端 Account::login_expired；缺省 = 没失效）。 */
+  login_expired?: boolean;
 };
 export type ProviderAccountPayload = {
   provider: string;
   account: Account | null;
   usage: ProviderUsage | null;
   usage_supported: boolean;
+  /** 任一账号能查用量（当前账号要重新登录时 usage_supported 为 false，这个仍可能为 true）。缺省按 usage_supported。 */
+  usage_supported_any?: boolean;
   relay_enabled?: boolean;
   /** 当前活跃账号的展示名；null/缺省 = 默认账号（不显示任何账号提示）。 */
   active_profile_name?: string | null;
@@ -2046,6 +2058,11 @@ export function deleteProfile(provider: AgentId, id: string): Promise<void> {
   return invoke("delete_profile", { provider, id });
 }
 
+/** 「改用系统默认」：把账号留存的冲突项移到 `~/.meowo/profile-merge-archive/…`（不删除），返回归档目录。 */
+export function archiveProfileSetAside(provider: AgentId, id: string): Promise<string> {
+  return invoke("archive_profile_set_aside", { provider, id });
+}
+
 /**
  * 把账号**合并进默认账号**：数据目录并入（不覆盖默认账号已有的文件）、会话改挂默认账号、
  * 账号从列表移除。与删除的根本区别是数据全留下。有进行中的会话时后端会拒绝。
@@ -2092,5 +2109,6 @@ export type LoginDone = LoginDoneEvent;
 
 /** 该 provider 是否已登录：账号能解析出来就算登录（三家判据各异，已在后端 account() 内收敛）。 */
 export function isLoggedIn(payload: ProviderAccountPayload | undefined): boolean {
-  return !!payload?.account;
+  // 凭据彻底失效（login_expired）的账号资料还在，但已登不上，按未登录处理。
+  return !!payload?.account && !payload.account.login_expired;
 }

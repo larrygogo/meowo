@@ -639,6 +639,7 @@ impl AccountCap for KimiAccount {
             organization: None,
             plan: None,
             login_label,
+            login_expired: false,
         })
     }
 

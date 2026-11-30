@@ -81,10 +81,21 @@ impl HttpPort for UreqHttp {
                 .into_string()
                 .map_err(|e| HttpError::Transport(e.to_string())),
             // 4xx/5xx：ureq 归为 Error::Status，响应体交给调用方判读（OAuth 错误码等）。
-            Err(ureq::Error::Status(code, resp)) => Err(HttpError::Status(
-                code,
-                resp.into_string().unwrap_or_default(),
-            )),
+            Err(ureq::Error::Status(code, resp)) => {
+                // 429 的 Retry-After 带给调用方（用量请求按它退避，照 Orca），见 RETRY_AFTER_LINE。
+                let retry = (code == 429)
+                    .then(|| resp.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()))
+                    .flatten();
+                let body = resp.into_string().unwrap_or_default();
+                Err(HttpError::Status(
+                    code,
+                    match retry {
+                        Some(secs) => format!("{}{secs}
+{body}", meowo_agent::ports::RETRY_AFTER_LINE),
+                        None => body,
+                    },
+                ))
+            }
             Err(e) => Err(HttpError::Transport(e.to_string())),
         }
     }
@@ -248,9 +259,11 @@ pub fn parse_keychain_account(attrs: &str) -> Option<String> {
 // ═══ 注入点 ═══
 
 static KEYCHAIN: SystemKeychain = SystemKeychain;
-static LOCAL_CLI: SystemLocalCli = SystemLocalCli;
-
-struct SystemLocalCli;
+/// 本地 CLI 端口。带上这个 agent 生效的代理：`json_rpc` 起的 `codex app-server` 会自己联网查额度，
+/// 它得和 Meowo 的出站请求走同一条代理（Orca 同样给探针进程注入代理环境变量）。
+struct SystemLocalCli {
+    proxy: Option<String>,
+}
 
 impl meowo_agent::ports::LocalCliPort for SystemLocalCli {
     fn capture(&self, argv: &[String], env: &[(String, String)]) -> Option<String> {
@@ -270,6 +283,162 @@ impl meowo_agent::ports::LocalCliPort for SystemLocalCli {
         cache.insert(key, (std::time::Instant::now(), output.clone()));
         output
     }
+
+    fn json_rpc(
+        &self,
+        argv: &[String],
+        env: &[(String, String)],
+        method: &str,
+        timeout: std::time::Duration,
+    ) -> Result<serde_json::Value, String> {
+        let mut env = env.to_vec();
+        if let Some(proxy) = &self.proxy {
+            for key in ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"] {
+                env.push((key.into(), proxy.clone()));
+            }
+        }
+        json_rpc_local_cli(argv, &env, method, timeout)
+    }
+
+    fn run_stdout(
+        &self,
+        argv: &[String],
+        env: &[(String, String)],
+        timeout: std::time::Duration,
+    ) -> Option<String> {
+        let mut env = env.to_vec();
+        if let Some(proxy) = &self.proxy {
+            for key in ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"] {
+                env.push((key.into(), proxy.clone()));
+            }
+        }
+        run_stdout_local_cli(argv, &env, timeout)
+    }
+}
+
+/// 见 [`LocalCliPort::run_stdout`]。直接起进程、参数原样传：不经 shell，`/usage` 这类以斜杠开头的
+/// 参数不会被改写（Git Bash 会把它换成 `C:/Program Files/Git/usage`，agy 就当成提问跑了一轮，2026-11-30 实测）。
+fn run_stdout_local_cli(
+    argv: &[String],
+    env: &[(String, String)],
+    timeout: std::time::Duration,
+) -> Option<String> {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(argv.first()?);
+    command
+        .args(&argv[1..])
+        .envs(env.iter().map(|(key, value)| (key, value)))
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = (&mut stdout).take(524_288).read_to_end(&mut bytes);
+        let _ = send.send(bytes);
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let remaining = deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .max(std::time::Duration::from_millis(500));
+    String::from_utf8(receive.recv_timeout(remaining).ok()?).ok()
+}
+
+/// 照 Orca `readCodexRateLimitsViaRpc`：initialize → 收到回执后发 initialized 通知和请求 → 取回执。
+/// 进程不论成败都杀掉；stderr 丢弃（可能带路径和 token，Orca 也只取脱敏摘要）。
+fn json_rpc_local_cli(
+    argv: &[String],
+    env: &[(String, String)],
+    method: &str,
+    timeout: std::time::Duration,
+) -> Result<serde_json::Value, String> {
+    use std::io::{BufRead as _, Write as _};
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(argv.first().ok_or("空命令")?);
+    command
+        .args(&argv[1..])
+        .envs(env.iter().map(|(key, value)| (key, value)))
+        // 不占用 profile 目录：Windows 上进程的 cwd 会挡住目录删除（Orca #29845 同理）。
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command.spawn().map_err(|e| format!("启动失败：{e}"))?;
+    let result = (|| {
+        let mut stdin = child.stdin.take().ok_or("没有 stdin")?;
+        let stdout = child.stdout.take().ok_or("没有 stdout")?;
+        let (send, receive) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut write = |value: serde_json::Value| -> Result<(), String> {
+            writeln!(stdin, "{value}").and_then(|_| stdin.flush()).map_err(|e| format!("写入失败：{e}"))
+        };
+        write(serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "clientInfo": { "name": "meowo", "version": env!("CARGO_PKG_VERSION") } },
+        }))?;
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let line = match receive.recv_timeout(remaining) {
+                Ok(line) => line,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Err("RPC 超时".into()),
+                Err(_) => return Err("RPC 进程提前退出".into()),
+            };
+            // 非 JSON 行不属于协议流（Orca 同样跳过）。
+            let Ok(message) = serde_json::from_str::<serde_json::Value>(line.trim()) else { continue };
+            match message.get("id").and_then(serde_json::Value::as_i64) {
+                Some(1) => {
+                    write(serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }))?;
+                    write(serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": method, "params": {} }))?;
+                }
+                Some(2) => {
+                    if let Some(error) = message.get("error") {
+                        let text = error.get("message").and_then(serde_json::Value::as_str).unwrap_or("RPC 出错");
+                        return Err(text.chars().take(300).collect());
+                    }
+                    return message.get("result").cloned().ok_or_else(|| "RPC 没有 result".into());
+                }
+                _ => {}
+            }
+        }
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    result
 }
 
 fn capture_local_cli(argv: &[String], env: &[(String, String)]) -> Option<String> {
@@ -336,6 +505,7 @@ fn capture_local_cli(argv: &[String], env: &[(String, String)]) -> Option<String
 /// 借局部变量即可，不需要任何 `'static` 体操。
 pub struct HostPorts {
     http: UreqHttp,
+    local_cli: SystemLocalCli,
 }
 
 impl HostPorts {
@@ -345,10 +515,10 @@ impl HostPorts {
     /// 唯一与 agent 无关的流量是自更新，而它走前端的 `get_effective_proxy` 命令
     /// （updater 内部是 reqwest，本就不经这里的 ureq 客户端）。
     pub fn for_agent(id: meowo_agent::AgentId) -> Self {
+        let proxy = resolve_proxy(Some(id.as_str()));
         Self {
-            http: UreqHttp {
-                proxy: resolve_proxy(Some(id.as_str())),
-            },
+            local_cli: SystemLocalCli { proxy: proxy.clone() },
+            http: UreqHttp { proxy },
         }
     }
 
@@ -356,7 +526,7 @@ impl HostPorts {
         meowo_agent::Ports {
             http: &self.http,
             keychain: &KEYCHAIN,
-            local_cli: &LOCAL_CLI,
+            local_cli: &self.local_cli,
         }
     }
 }

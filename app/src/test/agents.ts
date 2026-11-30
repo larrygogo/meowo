@@ -18,6 +18,14 @@ const NAMES: Record<string, string> = {
   antigravity: "Antigravity CLI",
   opencode: "OpenCode",
 };
+/** 用量状态条上的名字（与各插件 usage_name 同值，照 Orca 叫服务名）。 */
+const USAGE_NAMES: Record<string, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  kimi: "Kimi",
+  antigravity: "Antigravity",
+  opencode: "OpenCode Go",
+};
 const RELAYS: Record<string, AgentDescriptor["relay"]> = {
   claude: { protocols: [], auth_modes: [{ value: "bearer", label: "Bearer Token" }, { value: "api_key", label: "API Key (x-api-key)" }], default_protocol: "", default_auth: "bearer", suggestions: [{ protocol: "", models: ["claude-sonnet-5"] }], env_options: [] },
   codex: { protocols: [], auth_modes: [{ value: "bearer", label: "Bearer Token" }], default_protocol: "", default_auth: "bearer", suggestions: [{ protocol: "", models: ["gpt-5.4"] }], env_options: [] },
@@ -410,6 +418,7 @@ export function descriptors(installed: string[]): AgentDescriptor[] {
   return Object.keys(NAMES).map((id) => ({
     id,
     display_name: NAMES[id],
+    usage_name: USAGE_NAMES[id],
     installed: installed.includes(id),
     supports_proxy: SUPPORTS_PROXY.has(id),
     proxy_covers_all_launches: PROXY_COVERS_ALL_LAUNCHES.has(id),

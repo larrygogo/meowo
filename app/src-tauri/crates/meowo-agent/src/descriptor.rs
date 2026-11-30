@@ -13,6 +13,8 @@ pub struct AgentDescriptor {
     pub id: String,
     /// 产品名（"Claude Code" / "Kimi Code" / "Codex"）。**不翻译**——产品名没有译名。
     pub display_name: String,
+    /// 用量状态条与面板上的名字（"Claude" / "Kimi" / "Antigravity"），照 Orca 叫服务名。不翻译。
+    pub usage_name: String,
     /// 可执行是否装在本机（决定各处是否列出/可选它）。
     pub installed: bool,
     /// 这个 agent **能不能被套上代理**（＝插件是否声明了 `ProxySpec`）。
@@ -102,6 +104,7 @@ impl AgentDescriptor {
         Self {
             id: plugin.id().as_str().to_string(),
             display_name: plugin.display_name().to_string(),
+            usage_name: plugin.usage_name().to_string(),
             installed: plugin.is_installed(),
             supports_proxy: plugin.proxy().is_some(),
             // 没声明 ProxySpec 的 agent 这两项无意义（前端也不会给它代理行）。
