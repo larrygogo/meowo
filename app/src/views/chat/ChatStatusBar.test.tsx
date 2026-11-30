@@ -49,6 +49,24 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("ChatStatusBar 底部状态条", () => {
+  // 实拍 2026-11-30：两枚 token 都过期的账号原先列在「已登录」里，右边一直「登录查看使用情况」。
+  it("凭据彻底失效的账号归到已退出一组，保留邮箱、写「登录已过期」，也不去查它的用量", async () => {
+    vi.mocked(refreshProfileUsage).mockResolvedValue(usage([9, 79]));
+    vi.mocked(listProfiles).mockResolvedValue([
+      { id: "p1", name: "", active: false, account: { email: "me@x.com" }, set_aside: [] },
+      { id: "dead", name: "", active: true, account: { email: "old@x.com", plan: "Max 20x", login_expired: true }, set_aside: [] },
+    ] as never);
+    render(bar());
+    openPanel(await screen.findByTestId("chat-statusbar-usage"));
+    const panel = await screen.findByTestId("chat-statusbar-panel");
+    await waitFor(() => expect(panel.textContent).toContain("old@x.com"));
+    const rows = screen.getAllByTestId("chat-statusbar-acct");
+    const dead = rows.find((r) => r.textContent?.includes("old@x.com"))!;
+    expect(dead.textContent).toContain(zh.chat.usageLoginExpired);
+    expect(dead.querySelector(".ou-signin")).not.toBeNull();
+    expect(refreshProfileUsage).not.toHaveBeenCalledWith("claude", "dead");
+  });
+
   // 主人 2026-11-30：「orca 上可以显示我的所有供应商账号，meowo 只显示了 claude」。
   it("用量面板照 Orca 列出所有能查用量的 agent：这个对话的排第一，其余读各自当前账号", async () => {
     vi.mocked(getAccounts).mockResolvedValue([

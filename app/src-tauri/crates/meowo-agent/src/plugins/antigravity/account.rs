@@ -187,7 +187,7 @@ impl AccountCap for AntigravityAccount {
     /// 只读本地凭据库（CredReadW，不联网），轮询登录态时调用也便宜。
     fn account(&self, _inst: &Installation, ports: &Ports) -> Option<Account> {
         let token = read_token(ports)?;
-        Some(Account { email: token.email, display_name: None, organization: None, plan: None, login_label: None })
+        Some(Account { email: token.email, display_name: None, organization: None, plan: None, login_label: None, login_expired: false })
     }
 
     fn fetch_usage(&self, inst: &Installation, ports: &Ports) -> Result<ProviderUsage, String> {

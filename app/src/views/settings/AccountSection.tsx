@@ -497,7 +497,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   // 有账号列表时，登录 / 退出都在列表的卡片上做（照 Orca：只有一处入口）。之前卡片头和列表各一套同名按钮，
   // 头部那套作用于「当前活跃账号」，用户分不清点的是哪个账号。
   const listsProfiles = isInstalled && supportsProfiles && !relayEnabled;
-  const isLoggedIn = isInstalled && (acc != null || relayEnabled);
+  const isLoggedIn = isInstalled && ((acc != null && !acc.login_expired) || relayEnabled);
   // 无账号概念的 agent：已装即到此为止——它没有「登录」这回事，所以不报「未登录」、也不给登录按钮。
   const statusBadge = relayEnabled
     ? t.account.relayBadge

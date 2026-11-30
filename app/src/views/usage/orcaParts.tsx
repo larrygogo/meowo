@@ -47,9 +47,11 @@ export function healthTone(used: number): "healthy" | "warning" | "urgent" {
 
 /** 窗口名（Orca getWindowSectionLabel）：5h / 每周 / Fable。 */
 export function panelLabel(s: OSection, t: Dict): string {
-  if (s.lane.kind === "five_hour") return "5h";
   if (s.scoped) return s.lane.label ?? (s.lane.kind === "opus" ? "Opus" : "Fable");
-  return t.chat.usageWeekly;
+  const base = s.lane.kind === "five_hour" ? "5h" : t.chat.usageWeekly;
+  // 同一家有几条同类窗口时靠后端给的名字区分（Antigravity：「Claude and GPT models」与「Gemini」各一条 5h，
+  // 实拍 2026-11-30 两条都只写 5h 分不出）。
+  return s.lane.label ? `${base} · ${s.lane.label}` : base;
 }
 /** 短窗口名（Orca shortUsageLabel）：5h / 周 / Fable。 */
 export function shortLabel(s: OSection, t: Dict): string {

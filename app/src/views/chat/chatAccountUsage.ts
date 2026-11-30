@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useT } from "../../i18n";
 import { listProfiles, refreshProfileUsage, type AgentId, type ProfileView, type ProviderUsage } from "../../api";
-import { profileLabel } from "../../profileLabel";
+import { isSignedIn, profileLabel } from "../../profileLabel";
 import { usageFailure, type UsageFailure } from "../usage/usageView";
 
 /**
@@ -149,7 +149,7 @@ export function useAccountRoster(provider: string, conversationProfile: string |
   useEffect(() => {
     if (!fetchOthers || !rows) return;
     // 未登录的不问（问了也只会回「需要登录」），这个对话的账号由状态条那条常驻读管。
-    const others = rows.filter((p) => p.account && p.id !== conversationProfile).map((p) => p.id);
+    const others = rows.filter((p) => isSignedIn(p) && p.id !== conversationProfile).map((p) => p.id);
     return loadOtherAccounts(provider, others, refreshTick > 0);
     // rows 换了引用但账号没变时不该再来一轮：loadOtherAccounts 自己有 60 秒去抖兜着。
   }, [provider, conversationProfile, fetchOthers, rows, refreshTick]);

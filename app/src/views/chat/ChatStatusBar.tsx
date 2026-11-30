@@ -5,7 +5,7 @@ import { useAgents } from "../../useAgents";
 import type { Dict } from "../../i18n/zh";
 import { useDismissable } from "../../hooks/useDismissable";
 import { useSettingsEffect } from "../../hooks/useSettings";
-import { profileLabel } from "../../profileLabel";
+import { isSignedIn, profileLabel } from "../../profileLabel";
 import { openSettingsAt } from "../../settingsNav";
 import { usageFailureText, type UsageFailure } from "../usage/usageView";
 import {
@@ -452,8 +452,8 @@ function AccountPanel({ anchor, roster, provider, profile, state, sections, rows
     const top = Math.max(8, Math.min(a.top - 5, vh - 32 - me.height));
     setPos({ left: left - r.left, top: top - r.top });
   }, [anchor, roster, rows, sections.length]);
-  const signedIn = (rows ?? []).filter((p) => p.account);
-  const signedOut = (rows ?? []).filter((p) => !p.account);
+  const signedIn = (rows ?? []).filter(isSignedIn);
+  const signedOut = (rows ?? []).filter((p) => !isSignedIn(p));
   const own = rows?.find((p) => p.id === profile);
   return (
     <div
@@ -509,7 +509,7 @@ function AccountPanel({ anchor, roster, provider, profile, state, sections, rows
                       <span className="ou-acct-check" />
                       <span className="ou-acct-name">
                         <span className="ou-acct-label">{profileLabel(p, t)}</span>
-                        <span className="ou-acct-detail">{[t.chat.usageSignedOut, orgOf(p, t)].filter(Boolean).join(" · ")}</span>
+                        <span className="ou-acct-detail">{[p.account ? t.chat.usageLoginExpired : t.chat.usageSignedOut, orgOf(p, t)].filter(Boolean).join(" · ")}</span>
                       </span>
                     </div>
                     <button type="button" className="ou-signin" aria-label={`${t.chat.usageSignIn}: ${profileLabel(p, t)}`} onClick={manage}>{t.chat.usageSignIn}</button>

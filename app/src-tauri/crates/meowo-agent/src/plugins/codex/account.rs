@@ -61,6 +61,7 @@ pub fn parse_codex_account(auth_json: &Value) -> Option<Account> {
                 organization,
                 plan,
                 login_label: Some("chatgpt".to_string()),
+                login_expired: false,
             })
         }
         "apikey" => Some(Account {
@@ -69,6 +70,7 @@ pub fn parse_codex_account(auth_json: &Value) -> Option<Account> {
             organization: None,
             plan: None,
             login_label: Some("API Key".to_string()),
+            login_expired: false,
         }),
         _ => None,
     }
@@ -356,6 +358,7 @@ fn parse_login_status(output: &str) -> Option<Account> {
         organization: None,
         plan: None,
         login_label: Some(label.into()),
+        login_expired: false,
     })
 }
 

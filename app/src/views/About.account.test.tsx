@@ -1306,6 +1306,21 @@ describe("AccountSection 多账号", () => {
     expect(screen.getByTestId("profile-login-claude-work").textContent).toBe(zh.account.signInAgain);
   });
 
+  // 实拍 2026-11-30：两枚 token 都过期的账号照常显示「组织 · Max 20x」，看不出要重新登录。
+  it("凭据彻底失效的账号：保留邮箱，写明要重新登录，重新登录按钮可点", async () => {
+    api.listProfiles.mockResolvedValue([
+      { id: null, name: "", active: false, account: { email: "a@b.c" } },
+      { id: "qh", name: "", active: true, account: { email: "old@x.com", organization: "Org", plan: "Max 20x", login_expired: true } },
+    ]);
+    render(<AccountSection />);
+    const row = await screen.findByTestId("profile-claude-qh");
+    expect(row.querySelector(".acct-name")?.textContent).toBe("old@x.com");
+    expect(row.querySelector(".acct-desc")?.textContent).toBe(zh.account.signInRequired);
+    const btn = screen.getByTestId("profile-login-claude-qh") as HTMLButtonElement;
+    expect(btn.textContent).toBe(zh.account.signInAgain);
+    expect(btn.disabled).toBe(false);
+  });
+
   it("一个账号都没加时显示空状态", async () => {
     render(<AccountSection />);
     expect((await screen.findByTestId("profiles-empty-claude")).textContent).toBe(zh.account.accountsEmpty("Claude Code"));

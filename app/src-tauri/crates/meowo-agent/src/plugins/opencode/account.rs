@@ -65,6 +65,7 @@ impl AccountCap for OpencodeAccount {
             plan: None,
             // 「连了哪几家 provider」是这张卡片上唯一有信息量的东西。
             login_label: Some(label),
+            login_expired: false,
         })
     }
 

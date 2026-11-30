@@ -111,6 +111,10 @@ pub struct Account {
     pub plan: Option<String>,
     /// 登录来源标签（如 "oauth" / "api-key"），各 agent 自定义填写。
     pub login_label: Option<String>,
+    /// 账号资料还在、但凭据彻底失效，CLI 自己也续不上，只能重新登录（Claude：access 与 refresh token
+    /// 都过期）。保留资料是为了让人认得出是哪个账号；前端按「需要重新登录」显示。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub login_expired: bool,
 }
 
 /// 用量不可查的标记码：读不到可用的官方 OAuth 凭据（多为第三方/中转登录，或尚未在终端登录）。

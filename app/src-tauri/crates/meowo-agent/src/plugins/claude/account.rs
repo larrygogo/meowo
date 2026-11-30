@@ -457,15 +457,17 @@ impl AccountCap for ClaudeAccount {
         // `.claude.json` 的账号资料在**退出登录后仍会留着**；必须同时存在凭据才算已登录。
         // 这里只读本地文件/Keychain，不联网，仍可供登录轮询高频调用。
         let credentials = read_credentials_root(inst, ports);
-        if oauth_credentials_missing(credentials.as_ref()) || oauth_login_expired(credentials.as_ref(), now_ms()) {
+        if oauth_credentials_missing(credentials.as_ref()) {
             return None;
         }
+        let login_expired = oauth_login_expired(credentials.as_ref(), now_ms());
         read_account(inst).map(|a| Account {
             email: Some(a.email),
             display_name: Some(a.display_name),
             organization: a.organization,
             plan: a.plan,
             login_label: None,
+            login_expired,
         })
     }
 

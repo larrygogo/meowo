@@ -47,7 +47,7 @@ import { remoteUi } from "../../remoteMode";
 import { busyProps } from "../../busyButton";
 import { AppModal } from "../AppModal";
 import type { ShareTopic } from "../../generated/contracts/ShareTopic";
-import { profileIdentity as identity, profileLabel, sameAccountName } from "../../profileLabel";
+import { isSignedIn, profileIdentity as identity, profileLabel, sameAccountName } from "../../profileLabel";
 
 /** 默认账号在前端的行 key —— 后端给的 id 是 `null`（它不在 settings.profiles 里）。 */
 const DEFAULT_KEY = "__default__";
@@ -278,11 +278,11 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
           <span className="acct-name">{systemEmail ? a.systemDefaultNamed(systemEmail) : a.systemDefault}</span>
           {system.active && <span className="acct-badge">{a.activeProfile}</span>}
         </span>
-        <span className="acct-desc">{system.account ? a.systemDefaultDesc(agentName) : a.systemDefaultSignedOut(agentName)}</span>
+        <span className="acct-desc">{isSignedIn(system) ? a.systemDefaultDesc(agentName) : system.account ? a.signInRequired : a.systemDefaultSignedOut(agentName)}</span>
       </button>
       <div className="acct-acts">
         {usageButton(system, DEFAULT_KEY)}
-        {!system.account && signInButton(system, DEFAULT_KEY, a.login, highlightLogin)}
+        {!isSignedIn(system) && signInButton(system, DEFAULT_KEY, system.account ? a.signInAgain : a.login, highlightLogin)}
       </div>
     </div>
   );
@@ -291,7 +291,7 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
     const key = p.id!;
     const label = profileLabel(p, t);
     const email = identity(p);
-    const needsSignIn = !p.account;
+    const needsSignIn = !isSignedIn(p);
     const adding = addingId === p.id;
     // 起过名的行把登录邮箱放进详情行（名字就是邮箱时不重复）；照 Orca：组织 · 套餐 · 邮箱。
     const namedEmail = p.name.trim() && email && !sameAccountName(p.name, email) ? email : null;

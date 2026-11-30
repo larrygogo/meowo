@@ -1476,6 +1476,7 @@ export const en: Dict = {
     usageNotChecked: "Not checked",
     usageNotCheckedTip: "Not read yet. Accounts are read one by one while this panel is open",
     usageSignedOut: "Signed out",
+    usageLoginExpired: "Sign-in expired",
     usageSignIn: "Sign in",
     toolRunning: "Still running, no result yet…",
     toolNoOutput: "(no output)",

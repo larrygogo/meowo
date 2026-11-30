@@ -1693,6 +1693,7 @@ export const zh = {
     usageNotChecked: "未检查",
     usageNotCheckedTip: "还没读过这个账号的额度，打开面板时会依次读取",
     usageSignedOut: "已退出登录",
+    usageLoginExpired: "登录已过期",
     usageSignIn: "登录",
     toolRunning: "正在执行，结果尚未返回…",
     toolNoOutput: "（无输出）",
