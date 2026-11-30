@@ -67,6 +67,7 @@ fn publish(db: &Path, port: u16, token: &str) {
             token: token.into(),
             db: db.to_string_lossy().into(),
             pid: std::process::id(),
+            exe: None,
         },
     )
     .unwrap();
@@ -116,7 +117,7 @@ fn wrong_token_or_foreign_db_falls_back_to_local() {
     let port = serve_once(theirs.clone(), "t");
     hook_http::write_endpoint(
         &mine,
-        &Endpoint { port, token: "t".into(), db: theirs.to_string_lossy().into(), pid: 1 },
+        &Endpoint { port, token: "t".into(), db: theirs.to_string_lossy().into(), pid: 1, exe: None },
     )
     .unwrap();
     assert!(matches!(hook_http::post(&request(&mine, START), &mine), Outcome::Unreachable));

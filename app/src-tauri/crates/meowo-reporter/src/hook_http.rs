@@ -79,6 +79,10 @@ pub struct Endpoint {
     /// 写文件的 App 用的库：与 reporter 的库不同就不用它。
     pub db: String,
     pub pid: u32,
+    /// 写文件的 App 的可执行文件名（如 `meowo-app.exe`）。reporter 拿它核对 pid 没被别的进程复用；
+    /// 旧版 App 写的文件没有这一项，就只看 pid 活没活。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe: Option<String>,
 }
 
 /// 端点文件位置：库旁边的 `agent-hooks/endpoint.json`。
@@ -114,49 +118,83 @@ fn same_db(a: &str, b: &Path) -> bool {
     norm(Path::new(a)) == norm(b)
 }
 
-/// 候选端点：先环境变量（自己所在托管终端的 App），再端点文件（App 重启后的新端口）。
-fn candidates(db: &Path) -> Vec<(u16, String)> {
-    let mut out = Vec::new();
-    if let (Ok(port), Ok(token)) = (std::env::var(ENV_PORT), std::env::var(ENV_TOKEN)) {
-        if let Ok(port) = port.trim().parse::<u16>() {
-            if !token.is_empty() {
-                out.push((port, token));
-            }
-        }
-    }
-    // App 退出后端点文件还在（停止时不删，见 write_endpoint）。Windows 上连已关闭的回环端口要等满
-    // CONNECT_TIMEOUT，每个 hook 白白多 0.3 秒（redteam-1 实测 0.011s→0.325s）；先看写文件的 App
-    // 进程还在不在，只刷新这一个 pid，几毫秒。
-    if let Some(ep) = read_endpoint(db).filter(|ep| pid_alive(ep.pid)) {
-        if !out.iter().any(|(p, t)| *p == ep.port && *t == ep.token) {
-            out.push((ep.port, ep.token));
-        }
-    }
-    out
+/// 环境变量里的端点（自己所在托管终端的 App）。
+fn env_candidate() -> Option<(u16, String)> {
+    let port = std::env::var(ENV_PORT).ok()?.trim().parse::<u16>().ok()?;
+    let token = std::env::var(ENV_TOKEN).ok().filter(|t| !t.is_empty())?;
+    Some((port, token))
 }
 
-/// 写端点文件的 App 进程是否还活着。只刷新这一个 pid，不做全量进程扫描（跑在 hook 热路径上）。
-fn pid_alive(pid: u32) -> bool {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+/// 端点文件里的端点（App 重启后的新端口；外部终端只有这一条路）。
+///
+/// App 退出后端点文件还在（停止时不删，见 write_endpoint）。Windows 上连已关闭的回环端口要等满
+/// CONNECT_TIMEOUT，每个 hook 白白多 0.3 秒（redteam-1 实测 0.011s→0.325s）；先看写文件的 App
+/// 进程还在不在。
+fn file_candidate(db: &Path) -> Option<(u16, String)> {
+    read_endpoint(db)
+        .filter(|ep| pid_alive(ep.pid, ep.exe.as_deref()))
+        .map(|ep| (ep.port, ep.token))
+}
+
+/// 写端点文件的 App 进程是否还活着。跑在 hook 热路径上：Windows 只开一次进程句柄查退出码
+/// （sysinfo 刷新单个 pid 也要十几毫秒，redteam-2 N2 实测每个 hook 因此 11ms→26ms）。
+#[cfg(windows)]
+fn pid_alive(pid: u32, exe: Option<&str>) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
     if pid == 0 {
         return false;
     }
-    let pid = Pid::from_u32(pid);
-    let mut sys = System::new();
-    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::new());
-    sys.process(pid).is_some()
+    // SAFETY: 句柄只在本函数内使用，用完即关；OpenProcess 失败返回空句柄。
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        let alive = GetExitCodeProcess(h, &mut code) != 0 && code == STILL_ACTIVE as u32;
+        // pid 被 Windows 复用给了别的进程（App 早退了）：看映像名，不是 Meowo 就当它不在，
+        // 免得白等 CONNECT_TIMEOUT（redteam-2 的情况 C）。
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let named = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(h);
+        let ours = match (exe, named) {
+            (Some(want), true) => same_exe(&String::from_utf16_lossy(&buf[..len as usize]), want),
+            _ => true,
+        };
+        alive && ours
+    }
 }
 
-/// 把事件交给 App。
+/// 进程映像路径的文件名与端点文件记下的是否相同（不分大小写）。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn same_exe(image: &str, want: &str) -> bool {
+    let name = image.rsplit(['\\', '/']).next().unwrap_or(image);
+    name.eq_ignore_ascii_case(want)
+}
+
+/// 把事件交给 App。先试环境变量里的端点；它没处理（连不上、App 重启过）才去读端点文件——
+/// 常态下（托管终端、App 在听）一次连接就结束，不读文件也不查进程。
 pub fn post(req: &HookRequest, db: &Path) -> Outcome {
     let body = match serde_json::to_string(req) {
         Ok(b) => b,
         Err(_) => return Outcome::Unreachable,
     };
-    for (port, token) in candidates(db) {
+    let env = env_candidate();
+    if let Some((port, token)) = &env {
+        match send(*port, token, &body) {
+            Attempt::Reply(reply) => return Outcome::Handled(reply),
+            Attempt::NotProcessed => {}
+            Attempt::Lost => return Outcome::Lost,
+        }
+    }
+    if let Some((port, token)) = file_candidate(db).filter(|c| Some(c) != env.as_ref()) {
         match send(port, &token, &body) {
             Attempt::Reply(reply) => return Outcome::Handled(reply),
-            Attempt::NotProcessed => continue,
+            Attempt::NotProcessed => {}
             Attempt::Lost => return Outcome::Lost,
         }
     }
@@ -292,9 +330,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("board.db");
         std::fs::write(&db, b"").unwrap();
-        let live = Endpoint { port: 4242, token: "t".into(), db: db.to_string_lossy().into(), pid: std::process::id() };
+        let live = Endpoint { port: 4242, token: "t".into(), db: db.to_string_lossy().into(), pid: std::process::id(), exe: None };
         write_endpoint(&db, &live).unwrap();
-        assert!(read_endpoint(&db).filter(|ep| pid_alive(ep.pid)).is_some());
+        assert!(read_endpoint(&db).filter(|ep| pid_alive(ep.pid, ep.exe.as_deref())).is_some());
         // 一个已退出进程的 pid：起一个子进程、等它结束。
         let mut child = if cfg!(windows) {
             std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap()
@@ -304,7 +342,13 @@ mod tests {
         let dead = child.id();
         child.wait().unwrap();
         write_endpoint(&db, &Endpoint { pid: dead, ..live }).unwrap();
-        assert!(read_endpoint(&db).filter(|ep| pid_alive(ep.pid)).is_none());
+        assert!(read_endpoint(&db).filter(|ep| pid_alive(ep.pid, ep.exe.as_deref())).is_none());
+        // pid 活着、但已被别的程序复用（映像名对不上）：当它不在。名字对得上（不分大小写）才算。
+        if cfg!(windows) {
+            let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+            assert!(!pid_alive(std::process::id(), Some("meowo-app.exe")));
+            assert!(pid_alive(std::process::id(), Some(&me.to_uppercase())));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -322,12 +366,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("board.db");
         std::fs::write(&db, b"").unwrap();
-        let ep = Endpoint { port: 4242, token: "tok".into(), db: db.to_string_lossy().into(), pid: 1 };
+        let ep = Endpoint { port: 4242, token: "tok".into(), db: db.to_string_lossy().into(), pid: 1, exe: None };
         write_endpoint(&db, &ep).unwrap();
         assert_eq!(read_endpoint(&db), Some(ep));
         let other = dir.join("other.db");
         std::fs::write(&other, b"").unwrap();
-        let foreign = Endpoint { port: 1, token: "x".into(), db: other.to_string_lossy().into(), pid: 1 };
+        let foreign = Endpoint { port: 1, token: "x".into(), db: other.to_string_lossy().into(), pid: 1, exe: None };
         write_endpoint(&db, &foreign).unwrap();
         assert_eq!(read_endpoint(&db), None);
     }

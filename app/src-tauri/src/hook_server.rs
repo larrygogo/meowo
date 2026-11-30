@@ -189,6 +189,9 @@ pub fn start() {
             token,
             db: db.to_string_lossy().into_owned(),
             pid: std::process::id(),
+            exe: std::env::current_exe()
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())),
         };
         if let Err(e) = hook_http::write_endpoint(&db, &ep) {
             eprintln!("[hook-server] 写端点文件失败（App 重启后老终端将退回本地落库）：{e}");
@@ -251,10 +254,10 @@ mod tests {
         let start = r#"{"hook_event_name":"SessionStart","session_id":"s-axum","cwd":"/tmp/p","source":"startup"}"#;
 
         // token 不对：App 不处理，reporter 退回本地。
-        hook_http::write_endpoint(&db, &Endpoint { port, token: "bad".into(), db: db.to_string_lossy().into(), pid: std::process::id() }).unwrap();
+        hook_http::write_endpoint(&db, &Endpoint { port, token: "bad".into(), db: db.to_string_lossy().into(), pid: std::process::id(), exe: None }).unwrap();
         assert!(matches!(hook_http::post(&req(start), &db), Outcome::Unreachable));
 
-        hook_http::write_endpoint(&db, &Endpoint { port, token: "tok".into(), db: db.to_string_lossy().into(), pid: std::process::id() }).unwrap();
+        hook_http::write_endpoint(&db, &Endpoint { port, token: "tok".into(), db: db.to_string_lossy().into(), pid: std::process::id(), exe: None }).unwrap();
         let Outcome::Handled(reply) = hook_http::post(&req(start), &db) else {
             panic!("应由 App 处理");
         };

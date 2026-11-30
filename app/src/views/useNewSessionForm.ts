@@ -85,6 +85,8 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   // relay 启用的 provider → 中转固定的模型。中转的 --model 在 argv 里压轴（terminal.rs），
   // 面板选的模型静默不生效——model 档置灰并注明固定值，不留「选了却没生效」的坑。
   const [relayPins, setRelayPins] = useState<Record<string, string>>({});
+  // 用户在设置里关掉了「状态上报」的家族成员：本来就不接 hook，不提示「尚未接入」，也不给修复入口。
+  const [hooksOff, setHooksOff] = useState<string[]>([]);
   // 「在新 worktree 里开」（包 5），默认不勾。
   const worktree = useWorktreeChoice(cwd);
   const loginOperations = useLoginOperations((event) => {
@@ -137,6 +139,7 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
               if (row.relay_enabled && rule?.model) pins[row.provider] = rule.model;
             }
             setRelayPins(pins);
+            setHooksOff(settings.hooks_off ?? []);
           })
           .catch(() => setLoggedIn(null));
       })
@@ -314,7 +317,7 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     } catch { /* hook 已解锁该 provider，允许用户重试 */ }
   }
 
-  const warn = hooks[provider] === "missing" || hooks[provider] === "unknown";
+  const warn = !hooksOff.includes(provider) && (hooks[provider] === "missing" || hooks[provider] === "unknown");
   // 已装但未登录才提示（loggedIn 为 null = 拿不到账号，不打扰）。
   const needLogin = loggedIn?.[provider] === false;
 
