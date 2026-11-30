@@ -291,6 +291,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   useEffect(() => { availableTerminals().then(setAvailTerms).catch(() => setAvailTerms([])); }, []);
   const [repairingHooks, setRepairingHooks] = useState(false);
   const [repairMsg, setRepairMsg] = useState<string | null>(null);
+  const hooksSwitchedOff = hookToggle && (settings?.hooks_off ?? []).includes(provider);
   const loginBusy = loginState?.phase === "pending";
   // 登录窗口开在哪个终端由后端按 settings.resume_terminal 决定（install.rs login_agent）。
   // pending 文案必须说清「窗口在哪、最多等多久」——一句裸「等待登录…」让人干等没抓手。
@@ -668,7 +669,8 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
             {logoutBusy ? t.account.loggingOut : t.account.logout}
           </button>
         )}
-        {isInstalled && hooksStatus && (hooksStatus === "missing" || hooksStatus === "unknown") && (
+        {/* 「状态上报」关着时 hook 本来就不该在，不给修复入口（修了也不会接，只会报「未生效」）。 */}
+        {isInstalled && !hooksSwitchedOff && hooksStatus && (hooksStatus === "missing" || hooksStatus === "unknown") && (
           <button
             type="button"
             className="provider-card-action"
@@ -875,8 +877,11 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
               const off = settings?.hooks_off ?? [];
               const enable = off.includes(provider);
               setHookErr("");
+              setRepairMsg(null);
               setAgentHooks(provider, enable)
                 .then(() => patchSettings({ hooks_off: enable ? off.filter((id) => id !== provider) : [...off, provider] }))
+                // 接线状态随之变了：重查一次，否则开了之后「修复连接」还挂着旧的「未接」。
+                .then(() => checkProviderHooks(provider).then(setHooksStatus))
                 .catch((error) => setHookErr(formatBackendError(error, t.locale)));
             }}
             label={t.account.hookReport}
