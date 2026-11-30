@@ -779,6 +779,11 @@ fn runtime_request_kind(
     request: &ApprovalRequest,
 ) -> Option<meowo_protocol::runtime_request::RuntimeRequestKind> {
     use meowo_protocol::runtime_request::RuntimeRequestKind;
+    // ACP 的权限请求（acp/session.rs）由宿主自己持有回复通道，不依赖插件的 broker 声明：
+    // kimi 走 hook 时没有 broker_approval，但对话界面下的权限卡必须能答。
+    if request.request_id.starts_with(crate::acp::REQUEST_PREFIX) {
+        return Some(RuntimeRequestKind::Approval);
+    }
     let plugin = meowo_agent::registry::by_id(&request.provider)?;
     if request.tool_name == "AskUserQuestion" {
         plugin.broker_question().map(|_| RuntimeRequestKind::Question)
@@ -1719,6 +1724,13 @@ impl PtyBroker {
         for (key, value) in env {
             command.env(key, value);
         }
+        // hook 事件服务（hook_server.rs）：hook 子进程据此把落库交给本 App。先清掉从外层继承来的
+        // 同名变量（比如 Meowo 本身是从另一个托管终端里起的），服务没起来时就不给，hook 退回本地。
+        command.env_remove(meowo_reporter::hook_http::ENV_PORT);
+        command.env_remove(meowo_reporter::hook_http::ENV_TOKEN);
+        for (key, value) in crate::hook_server::pty_env() {
+            command.env(key, value);
+        }
         // 所有托管会话（新建和恢复）都必须把本机鉴权通道传给 hook 子进程；此前只有
         // start_pending 注入，导致历史会话恢复后 PermissionRequest 无法抵达 GUI。
         // 已签发但未随成功 spawn 交付的 scoped token，失败路径必须吊销（见下方）。
@@ -2162,7 +2174,46 @@ impl PtyBroker {
             }
             return Err(error);
         }
+        // 不接 hook 的 agent（基础档）没有 SessionStart 来认领：由宿主当场建会话行并认领，
+        // 名单上立刻是一张真卡。失败只记日志，PTY 照常可用（留作占位卡）。
+        if meowo_agent::resolve(Some(provider)).is_some_and(|a| !a.reports_via_hooks()) {
+            if let Err(e) = self.adopt_hookless(&launch_token, provider, cwd) {
+                eprintln!("基础档会话落库失败（{provider}）: {e}");
+            }
+        }
         Ok(temp_id)
+    }
+
+    /// 基础档会话的建行 + 认领。会话 id 用 `meowo-<launch token>`：这类 agent 没有自己的会话 id，
+    /// 也不支持恢复，id 只需在本库唯一。pid 不写：拉起的可能是 npm 的 .cmd 外壳，按进程名判活会把
+    /// 活会话误收尾；托管中的会话本就不参与「无事件收尾」，PTY 退出时由收尾流程结束这一行。
+    fn adopt_hookless(
+        &self,
+        launch_token: &str,
+        provider: &str,
+        cwd: Option<&str>,
+    ) -> Result<i64, String> {
+        let cwd = cwd.ok_or("缺工作目录")?;
+        let store = crate::open_store(&crate::db_path())?;
+        let now = crate::now_ms();
+        let (root, name) = meowo_reporter::dispatch::project_root_and_name_pub(cwd);
+        let project = store
+            .upsert_project_by_root(&root, &name, now)
+            .map_err(|e| e.to_string())?;
+        let cc_session_id = format!("meowo-{launch_token}");
+        let (sid, _) = store
+            .start_session(project, &cc_session_id, now)
+            .map_err(|e| e.to_string())?;
+        store
+            .set_session_provider(sid, provider)
+            .map_err(|e| e.to_string())?;
+        store
+            .set_session_cwd(sid, cwd, now)
+            .map_err(|e| e.to_string())?;
+        drop(store);
+        let token = self.attach.token.clone();
+        self.handle_claim(&token, launch_token, sid, None)?;
+        Ok(sid)
     }
 
     /// 按 id 取登记中的 PTY——直查落空时用绑定表翻译一次再取。`Ok(None)` = 确实没有
@@ -3096,6 +3147,61 @@ impl PtyBroker {
             let _ = store.set_pending_review(request.session_id, kind, crate::now_ms());
         }
         Ok(())
+    }
+
+    /// 不经 reporter 长连接的审批来源（ACP 的 `session/request_permission`，见 acp/session.rs）：
+    /// 与 [`Self::handle_approval`] 的普通审批段同一套登记、召唤窗口、事件与收尾，只是在调用方
+    /// 线程里等决定，不需要 TcpStream。等不到（窗口起不来、超时）返回 `Pass`，由调用方决定怎么回 agent。
+    pub(crate) fn hold_external_approval(
+        &self,
+        request: &ApprovalRequest,
+        timeout: std::time::Duration,
+    ) -> ApprovalDecision {
+        use meowo_protocol::runtime_request::RuntimeRequestStatus;
+        let (tx, rx) = mpsc::channel();
+        if self
+            .insert_pending_approval(request, tx, &crate::db_path())
+            .is_err()
+        {
+            return ApprovalDecision::Pass;
+        }
+        let hold = self.ensure_approval_window(request.session_id);
+        let finish = |status, reason| {
+            if let Ok(mut approvals) = self.attach.approvals.lock() {
+                approvals.remove(&request.request_id);
+            }
+            self.record_runtime_request_outcome(request, status, reason, None);
+            self.emit_approval("pending-approval-cleared", request);
+            self.clear_pending_review_if_no_requests(&crate::db_path(), request.session_id);
+        };
+        if matches!(hold, ApprovalHold::Reject) {
+            finish(RuntimeRequestStatus::Cancelled, "consumer_unavailable");
+            return ApprovalDecision::Pass;
+        }
+        self.emit_pending_approval(request);
+        match rx.recv_timeout(timeout) {
+            Ok(decision) => {
+                finish(RuntimeRequestStatus::Resolved, "answered");
+                decision
+            }
+            Err(_) => {
+                finish(RuntimeRequestStatus::Expired, "timed_out");
+                ApprovalDecision::Pass
+            }
+        }
+    }
+
+    /// 撤回一条还没答的外部审批（ACP 回合被取消、进程退出）：卡片随之消失。
+    pub(crate) fn cancel_external_approval(&self, request_id: &str) {
+        let removed = self
+            .attach
+            .approvals
+            .lock()
+            .ok()
+            .and_then(|mut a| a.remove(request_id));
+        if let Some(pending) = removed {
+            let _ = pending.response.send(ApprovalDecision::Pass);
+        }
     }
 
     /// 仅在没有其他 broker 请求时做会话级兜底清理。锁覆盖检查与写入；新请求一旦先入表，

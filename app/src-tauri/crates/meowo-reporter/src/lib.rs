@@ -4,6 +4,7 @@
 pub mod checkpoint;
 pub mod dispatch;
 pub mod hook;
+pub mod hook_http;
 pub mod import;
 pub mod lead;
 pub mod lead_kimi;

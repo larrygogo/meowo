@@ -149,7 +149,10 @@ pub enum HookPayload {
 
 pub trait AgentPlugin: Sync {
     fn id(&self) -> AgentId;
-    fn display_name(&self) -> &'static str;
+    /// 默认读启动声明表（[`crate::catalog`]）。表里没有这一家时退回 id。
+    fn display_name(&self) -> &'static str {
+        crate::catalog::config(self.id()).map_or(self.id().as_str(), |c| c.display_name)
+    }
     /// 用量状态条与面板上的名字。照 Orca（shared/agent-usage/display/usage-provider-windows.ts）叫服务
     /// 名而不是 CLI 名：额度是账号的，不是哪个命令行的（主人对照 Orca 截图要求，2026-11-30）。
     fn usage_name(&self) -> &'static str {
@@ -164,12 +167,22 @@ pub trait AgentPlugin: Sync {
     }
 
     /// 会话本体的进程名白名单（basename，小写）。owner_pid 上溯 + meowo-app 判活共用。
-    fn process_names(&self) -> &'static [&'static str];
+    fn process_names(&self) -> &'static [&'static str] {
+        crate::catalog::config(self.id()).map_or(&[], |c| c.process_names)
+    }
 
     /// 共享服务可同时运行多个主会话，不能沿用 Claude 的 PID 独占与整进程重启。
     /// 插件必须按已核实的启动形态声明；命令行不可读时宿主保持 Unknown。
     fn process_scope(&self, _argv: &[String]) -> ProcessScope {
         ProcessScope::Unknown
+    }
+
+    /// 会话是否靠 hook 落库认领。基础档（[`crate::catalog::CatalogPlugin`]）不接 hook，由宿主在拉起
+    /// 托管终端后自己建会话行（照 Orca：终端里的 agent 不依赖 hook 也是一行）。
+    fn reports_via_hooks(&self) -> bool {
+        self.variants()
+            .first()
+            .is_some_and(|v| !v.hooks.events.is_empty())
     }
 
     /// 某进程名是否是**本 agent** 的会话本体。与全局的 [`is_agent_process`] 刻意不同：那个问的是
@@ -192,7 +205,12 @@ pub trait AgentPlugin: Sync {
     /// 追加在启动 argv 之后的 resume 子命令（claude `--resume`、kimi `-r`、codex `resume`），
     /// 其后再接 session_id。空 = 该 agent 不支持恢复会话。
     fn resume_args(&self) -> &'static [&'static str] {
-        &[]
+        crate::catalog::config(self.id()).map_or(&[], |c| c.resume_args)
+    }
+
+    /// ACP 启动声明（见 [`crate::acp`]）。None = 这家没有「对话界面」，只有终端。
+    fn acp(&self) -> Option<&'static crate::acp::AcpLaunchSpec> {
+        None
     }
 
     /// 分叉会话的方式（见 [`ForkMode`]）。None = 不支持，前端不给入口。
@@ -225,14 +243,14 @@ pub trait AgentPlugin: Sync {
     /// 该 agent 是否把任务标题写进终端标签页标题。true → meowo-app 可按标题精确切到对应标签；
     /// false → 按任务标题找标签会错抓同名无关标签，应改走窗口级定位。
     fn sets_terminal_tab_title(&self) -> bool {
-        false
+        crate::catalog::config(self.id()).is_some_and(|c| c.sets_terminal_tab_title)
     }
 
     /// meowo-reporter 是否应在 hook 时往本标签 ConPTY 写 session_id token，让 meowo-app 能按 token
     /// 精确切到该标签（解决同窗口同目录两会话标签同名分不清）。agent 后续可能覆盖 token，
     /// 因此声明此能力不排斥同时声明 `sets_terminal_tab_title`，app 会以 token 为最高优先级。
     fn writes_tab_token(&self) -> bool {
-        false
+        crate::catalog::config(self.id()).is_some_and(|c| c.writes_tab_token)
     }
 
     /// 对话页输入框 `/` 前缀的补全候选。这些命令由该 agent 的 TUI 自己执行，meowo 只把文本
@@ -282,7 +300,7 @@ pub trait AgentPlugin: Sync {
     }
 
     fn queue_input(&self) -> Option<&'static str> {
-        None
+        crate::catalog::config(self.id()).and_then(|c| c.queue_input)
     }
 
     /// 见 [`crate::chat_ui::QueueDelivery`]。只在取证过的插件里声明。
@@ -338,12 +356,12 @@ pub trait AgentPlugin: Sync {
     /// 插件里写明了存疑点。声明它的代价低(误发 Esc 至多是多停一个回合),但**发出去的消息撤不回**,
     /// 这个键是 GUI 上唯一能叫停当前回合的手段,故不取证也宁可给。
     fn interrupt_input(&self) -> Option<&'static str> {
-        None
+        crate::catalog::config(self.id()).and_then(|c| c.interrupt_input)
     }
 
     /// 中断键连按次数(见 ChatUi 字段注释)。默认一次。
     fn interrupt_presses(&self) -> u8 {
-        1
+        crate::catalog::config(self.id()).map_or(1, |c| c.interrupt_presses)
     }
 
     /// 终端输入框的规格（见 [`crate::chat_ui::ComposerSpec`]）：认框、发送前收草稿、撤回后清原文、
@@ -362,7 +380,7 @@ pub trait AgentPlugin: Sync {
     /// 「换行」CLI 收到的却是「提交」——声明此序列后 GUI 终端替用户注入。None = 未经
     /// 取证不注入:ESC 前缀在 crossterm 系 TUI 可能被拆成裸 Esc(= 中断回合),宁缺勿滥。
     fn newline_input(&self) -> Option<&'static str> {
-        None
+        crate::catalog::config(self.id()).and_then(|c| c.newline_input)
     }
 
     /// 单行正文命中时也包成 bracketed paste 的正则（见 [`crate::chat_ui::ChatUi::single_line_paste_pattern`]）。
@@ -768,8 +786,11 @@ pub trait AgentPlugin: Sync {
     ///
     /// 规则是**数据**：加 agent 只在自己的插件里声明一张表，不必碰宿主的检测引擎——
     /// 与 `canonical_event` 同一条纪律（守住「加 agent 只动 `plugins/`」）。
+    ///
+    /// 照 Orca 改为数据文件（[`crate::rules`]）：默认读 `rules/<id>.json` 与在线更新/用户覆盖的规则集，
+    /// 插件不再在 Rust 里声明。改规则就改 JSON，每条写清 `why`。
     fn screen_rules(&self) -> &'static [crate::screen::ScreenRule] {
-        &[]
+        crate::rules::for_agent(self.id().as_str()).screen
     }
 
     /// CLI 经 OSC 7501 自报 working、屏幕却说明**主回合已经停了**时用的规则（只认 Idle）。
@@ -778,7 +799,7 @@ pub trait AgentPlugin: Sync {
     /// 忙另有 busy_subagents 链路。空 = 自报 working 一律照收。只在有自报时求值，不影响
     /// 没有自报时的 [`Self::screen_rules`]。
     fn reported_working_idle_rules(&self) -> &'static [crate::screen::ScreenRule] {
-        &[]
+        crate::rules::for_agent(self.id().as_str()).reported_working_idle
     }
 
     /// 会话遥测（Stop 正文/模型、上下文占用、transcript、重命名回写）。None = 全部降级。
@@ -878,8 +899,18 @@ pub trait AgentPlugin: Sync {
     /// profile 账号走 [`installation_for_profile`](Self::installation_for_profile) 拿实况再调
     /// 同名方法——数据目录随账号走，不能按默认目录写。
     fn pretrust_workspace(&self, cwd: &str) -> bool {
-        self.detect()
-            .is_some_and(|inst| inst.pretrust_workspace(cwd))
+        if let Some(inst) = self.detect() {
+            return inst.pretrust_workspace(cwd);
+        }
+        // 没有数据目录可探的（基础档）：预设自己认主目录下的位置（cursor 的 `~/.cursor`）。
+        let preset = crate::catalog::config(self.id()).and_then(|c| c.preflight_trust);
+        let (Some(preset), Some(home)) = (preset, crate::home_dir()) else {
+            return false;
+        };
+        preset.pretrust(None, &home, cwd).unwrap_or_else(|e| {
+            eprintln!("Meowo trust[{}]: 预写工作区信任失败（{cwd}）: {e}", self.id().as_str());
+            false
+        })
     }
 
     /// 未安装时的默认落点（首选变体的默认目录）。不保证目录存在。
@@ -948,11 +979,25 @@ static CODEX: crate::plugins::codex::Codex = crate::plugins::codex::Codex;
 static ANTIGRAVITY: crate::plugins::antigravity::Antigravity = crate::plugins::antigravity::Antigravity;
 static OPENCODE: crate::plugins::opencode::Opencode = crate::plugins::opencode::Opencode;
 
-/// 全部 agent。五家均在插件层——加 agent 只写 `plugins/<new>/` 再在此补一行。
-static ALL: &[&dyn AgentPlugin] = &[&CLAUDE, &KIMI, &CODEX, &ANTIGRAVITY, &OPENCODE];
+/// 深度档：有完整插件的几家。加深度插件写 `plugins/<new>/` 再在此补一行。
+static DEEP: &[&dyn AgentPlugin] = &[&CLAUDE, &KIMI, &CODEX, &ANTIGRAVITY, &OPENCODE];
+
+/// 全部 agent：深度档在前，其后是启动声明表里的基础档（[`crate::catalog::BASIC`]）。
+static ALL: std::sync::LazyLock<Vec<&'static dyn AgentPlugin>> = std::sync::LazyLock::new(|| {
+    DEEP.iter()
+        .copied()
+        .chain(crate::catalog::BASIC.iter().map(|p| *p as &dyn AgentPlugin))
+        .collect()
+});
 
 pub fn all() -> &'static [&'static dyn AgentPlugin] {
-    ALL
+    ALL.as_slice()
+}
+
+/// 只含深度档（有完整插件的几家）。对话页能力、审批样本这类「每家都得声明」的守卫只对它们成立：
+/// 基础档按定义不声明这些。
+pub fn deep() -> &'static [&'static dyn AgentPlugin] {
+    DEEP
 }
 
 /// 历史默认 agent。DB 里 `sessions.provider` 为 NULL/空的老会话即它，与 `meowo_store::DEFAULT_PROVIDER`
@@ -1007,7 +1052,11 @@ fn basename_lower(name: &str) -> String {
 /// 那时这里对 `node.exe` 恒为真，拿它上溯会让任意 agent 撞上无关的 node 祖先。原委见 `owns_process` 的文档。
 pub fn is_agent_process(name: &str) -> bool {
     let base = basename_lower(name);
+    // 只认会记 pid 的 agent（经 hook 上报：深度档与 Claude 兼容家族）。基础档的会话行不记 pid
+    // （见 meowo-app `pty.rs` 的 `adopt_hookless`），不参与按 pid 判活；而它们的进程名多是 `pi`、`cn`、
+    // `amp` 这类泛名，放进来只会让被同名无关进程复用的 pid 把已结束的会话判成在跑（redteam-1 D10）。
     ALL.iter()
+        .filter(|p| p.reports_via_hooks())
         .any(|p| p.process_names().contains(&base.as_str()))
 }
 
@@ -1081,9 +1130,16 @@ mod tests {
     /// 注册表与前端/DB 的 provider key 集合必须逐一对应——漏注册会让该 agent 的所有链路静默退化。
     #[test]
     fn registry_covers_every_provider_key() {
-        let mut ids: Vec<&str> = all().iter().map(|p| p.id().as_str()).collect();
+        let mut ids: Vec<&str> = deep().iter().map(|p| p.id().as_str()).collect();
         ids.sort_unstable();
         assert_eq!(ids, vec!["antigravity", "claude", "codex", "kimi", "opencode"]);
+        // 全表 = 深度档 + 声明表里的每一行基础档，一个不漏、不重复。
+        let mut expected: Vec<&str> = ids.clone();
+        expected.extend(crate::catalog::BASIC.iter().map(|p| p.config.id.as_str()));
+        expected.sort_unstable();
+        let mut got: Vec<&str> = all().iter().map(|p| p.id().as_str()).collect();
+        got.sort_unstable();
+        assert_eq!(got, expected);
     }
 
     /// 未知 provider 串**绝不**降级成默认插件——旧 `ProviderKey::from_str` 正是这么把未知 agent
@@ -1155,6 +1211,11 @@ mod tests {
         assert!(!is_agent_process("claude-helper.exe"));
         assert!(!is_agent_process("opencode-helper.exe"));
         assert!(!is_agent_process(""));
+        // 基础档不记 pid、不参与判活，泛名不进白名单（redteam-1 D10）；家族成员记 pid，要在。
+        for generic in ["pi.exe", "cn.exe", "amp.exe", "goose.exe", "grok.exe", "aider.exe"] {
+            assert!(!is_agent_process(generic), "{generic}");
+        }
+        assert!(is_agent_process("qwen.exe"));
     }
 
     /// `node` **不算** agent 进程。gemini（纯 JS，会话本体是 node）在时曾不得不收它，判活因此变宽、
@@ -1248,7 +1309,7 @@ mod tests {
             "../../../../src/test/fixtures/approval-frames.json"
         ))
         .unwrap();
-        let declared: serde_json::Map<String, serde_json::Value> = all()
+        let declared: serde_json::Map<String, serde_json::Value> = deep()
             .iter()
             .map(|plugin| {
                 (
@@ -1410,10 +1471,10 @@ mod tests {
             }
             let argv = p.launch_argv();
             let head = &argv[0];
-            if head == p.id().as_str() || head == "node" {
-                let name = crate::exe_file_name(head);
+            // 裸名（无路径分隔）：基础档的命令名不等于 id（qwen-code → qwen），按形状判断。
+            if std::path::Path::new(head).components().count() == 1 {
                 assert!(
-                    crate::launch::exe_on_path(&name),
+                    crate::launch::command_on_path(head),
                     "{} 回退裸名时应在 PATH 上",
                     p.id()
                 );
@@ -1480,8 +1541,8 @@ mod tests {
     #[test]
     fn chat_ui_caps_pin_researched_capabilities() {
         // 五家都声明了命令表：/help 人人都有；每条都以 "/" 开头且不含空格（补全项是整命令，
-        // 参数由用户自己接）。
-        for p in all() {
+        // 参数由用户自己接）。基础档不声明命令表（按定义），只查深度档。
+        for p in deep() {
             let cmds = p.slash_commands();
             assert!(!cmds.is_empty(), "{} 应声明斜杠命令表", p.id());
             assert!(cmds.contains(&"/help"), "{} 缺 /help", p.id());

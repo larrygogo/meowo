@@ -1,0 +1,64 @@
+{
+  "id": "prime-agent",
+  "engineVersion": 1,
+  "notes": [
+    "移植自 Orca src/main/runtime/agent-state-rules/prime-agent.json（commit 7106e6e2）"
+  ],
+  "rules": [
+    {
+      "id": "turn_running",
+      "why": [
+        "Prime Agent 跑回合时在输入框上方画一行状态，形如 `⠦ Writing · 6s`；输入框和页脚整轮都在，只有这一行说明回合在跑（Orca prime-agent.json 的说明）。"
+      ],
+      "state": "working",
+      "priority": 600,
+      "region": {
+        "bottomNonEmpty": 5
+      },
+      "when": {
+        "lineRegex": "^[⠁-⣿] \\S"
+      }
+    },
+    {
+      "id": "composer_ready",
+      "why": [
+        "0.9.5+ 的空闲输入框：单独一个 `>`，下面是 `← manage` 页脚，上方可选视图模式提示。上方没有 spinner 状态行。",
+        "Orca 另要求安静（首次启动的问题出现前也会先画出输入框），这里的引擎没有安静判定：首启那一下可能短暂显示空闲。"
+      ],
+      "state": "idle",
+      "priority": 500,
+      "region": {
+        "bottomNonEmpty": 4
+      },
+      "when": {
+        "all": [
+          {
+            "lineRegex": "^>$"
+          },
+          {
+            "lineRegex": "^← manage"
+          },
+          {
+            "not": [
+              {
+                "lineRegex": "[⠁-⣿]"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "screen_not_recognized",
+      "why": [
+        "选单、对话框和首启问题不在上面两条里。",
+        "引擎在没有规则命中时回退空闲；基础档没有 hook 自报，回退空闲会把跑着的回合报成空闲，所以认不出的画面一律保持当前状态（Orca 的 hold）。"
+      ],
+      "state": "idle",
+      "priority": 10,
+      "region": "wholeScreen",
+      "hold": true,
+      "when": "nonEmpty"
+    }
+  ]
+}

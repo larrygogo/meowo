@@ -68,9 +68,7 @@ impl LaunchSpec {
             }
             // 纯查文件存在，不 spawn。命中也只回裸名——PATH 上的 agent 常是 shim，
             // 把 shim 的绝对路径固化下来反而可能绕过它做的环境准备。
-            LaunchCandidate::OnPath => {
-                exe_on_path(&self.file_name()).then(|| vec![self.stem.to_string()])
-            }
+            LaunchCandidate::OnPath => resolve_on_path(self.stem).map(|head| vec![head]),
         }
     }
 }
@@ -96,9 +94,60 @@ pub fn exe_on_path(name: &str) -> bool {
         .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
 }
 
+/// 裸命令名 `stem` 能否从 PATH 拉起。见 [`resolve_on_path`]。
+pub fn command_on_path(stem: &str) -> bool {
+    resolve_on_path(stem).is_some()
+}
+
+/// 从 PATH 解析出拉起 `stem` 时 argv 的首元素：`<stem>.exe`（Windows）或无扩展名可执行（unix）
+/// 命中时回裸名；Windows 上只有 npm 生成的 `<stem>.cmd` 时回它的**完整路径**。
+///
+/// Why：Orca 基础档里多数 CLI 是 npm 包（qwen、cline、amp、kilo……），Windows 上 npm 只在 PATH 放
+/// `.cmd`/`.ps1`/无扩展名三个 shim，只认 `.exe` 会把它们全判成没装；而把裸名交给 portable-pty，
+/// 它会先命中那个无扩展名的 sh 脚本，CreateProcess 报 193「不是有效的 Win32 应用程序」
+/// （2026-11-30 本机 qwen 0.29.1 两步都实测过）。所以 `.cmd` 必须给完整路径。`.ps1` 不收：
+/// CreateProcess 起不了它。
+pub fn resolve_on_path(stem: &str) -> Option<String> {
+    if exe_on_path(&crate::exe_file_name(stem)) {
+        return Some(stem.to_string());
+    }
+    if !cfg!(windows) {
+        return None;
+    }
+    let cmd = format!("{stem}.cmd");
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join(&cmd))
+            .find(|p| p.is_file())
+            .map(|p| path_string(&p))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn npm_cmd_shim_counts_as_on_path() {
+        let _env = crate::env_guard();
+        let dir = tmp("cmdshim");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fakeagent.cmd"), "@echo off\r\n").unwrap();
+        let old = std::env::var_os("PATH");
+        std::env::set_var("PATH", &dir);
+        // npm 在 Windows 上还会放一个无扩展名的 sh 脚本：它不能被当成可执行。
+        std::fs::write(dir.join("fakeagent"), "#!/bin/sh\n").unwrap();
+        let found = resolve_on_path("fakeagent");
+        let missing = command_on_path("otheragent");
+        match old {
+            Some(v) => std::env::set_var("PATH", v),
+            None => std::env::remove_var("PATH"),
+        }
+        if cfg!(windows) {
+            assert_eq!(found, Some(path_string(&dir.join("fakeagent.cmd"))));
+        }
+        assert!(!missing);
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("meowo-launch-{name}-{}", std::process::id()));

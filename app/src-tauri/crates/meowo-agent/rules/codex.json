@@ -1,0 +1,222 @@
+{
+  "id": "codex",
+  "engineVersion": 1,
+  "notes": [
+    "Codex 的屏幕状态规则（语义移植自 herdr codex.toml 2026.07.18.1，Apache-2.0）。",
+    "codex 的特点是把状态写进**终端标题**：`Action Required` 直接判阻塞（唯一这么干的宿主），spinner 帧判运行中；屏幕侧则用 `›` 提示符标记锚定交互区。",
+    "SPINNER：codex 的标题 spinner（盲文十连帧，独立成词出现）。"
+  ],
+  "rules": [
+    {
+      "id": "osc_title_blocked",
+      "why": [
+        "codex 在等批准时把 `Action Required` 写进终端标题；标题不受屏幕残留文本影响，优先级压过屏幕规则。"
+      ],
+      "state": "blocked",
+      "priority": 1100,
+      "region": "title",
+      "visible": true,
+      "when": {
+        "contains": [
+          "action required"
+        ]
+      }
+    },
+    {
+      "id": "osc_title_working",
+      "why": [
+        "codex 运行中标题以盲文 spinner 帧开头（十帧序列见 notes 的 SPINNER），标题里出现任一帧即在跑。"
+      ],
+      "state": "working",
+      "priority": 1050,
+      "region": "title",
+      "visible": true,
+      "when": {
+        "wordCharIn": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+      }
+    },
+    {
+      "id": "transcript_viewer",
+      "why": [
+        "0.16x 之前（herdr codex.toml 原文）0.166.0：pager_overlay.rs 的提示只剩按键 + ` to scroll` / ` to page` / ` to jump`三段（codex.exe 字符串紧挨 `tui\\src\\pager_overlay.rs`），`q to quit` 与`esc to edit prev` 在二进制里 0 处（research-cli-drift X6，2026-11-12）。每段都要连着按键字形：只认三段说明时，正文里同时出现 to scroll / to page / to jump就被当成覆盖层（优先级 1000 带 hold，盖过运行中状态行），做空第一轮 #9，2026-11-12。字形取自 codex.exe 的按键显示表（`ente`/`pgup`/`pgdn`/`spac` 内联常量，方向键是箭头，home/end 按小写名），键之间用 `/` 连（紧挨三段说明的 `/` 常量）。各段单独成行也认：窄窗会把底栏折行。"
+      ],
+      "state": "idle",
+      "priority": 1000,
+      "region": "afterLastPromptMarker",
+      "hold": true,
+      "when": {
+        "any": [
+          {
+            "all": [
+              {
+                "contains": [
+                  "↑/↓ to scroll",
+                  "pgup/pgdn to",
+                  "home/end to jump",
+                  "q to quit"
+                ]
+              },
+              {
+                "anyContains": [
+                  "esc to edit prev",
+                  "esc/← to edit prev"
+                ]
+              }
+            ]
+          },
+          {
+            "all": [
+              {
+                "lineRegex": "\\x{2191}\\s*/\\s*\\x{2193} to scroll\\b"
+              },
+              {
+                "lineRegex": "\\bpgup\\s*/\\s*pgdn to page\\b"
+              },
+              {
+                "lineRegex": "\\bhome\\s*/\\s*end to jump\\b"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "live_strong_blocker",
+      "why": [
+        "0.16x 之前的整句（herdr codex.toml）；提问表单的两句 0.166 仍在0.166.0 的审批框：整句 `press enter to confirm…` 与 `allow command?` 在 codex.exe里 0 处，底栏改成按键 + ` to confirm` / ` to cancel` 两段拼出（二进制里紧挨审批选项文案）；审批选项固定带一条 `No, and tell Codex what to do differently`（research-cli-drift X7，2026-11-12）。两者都只在审批框里出现。"
+      ],
+      "state": "blocked",
+      "priority": 900,
+      "region": "afterLastPromptMarker",
+      "visible": true,
+      "when": {
+        "any": [
+          {
+            "anyContains": [
+              "press enter to confirm or esc to cancel",
+              "enter to submit answer",
+              "enter to submit all",
+              "allow command?"
+            ]
+          },
+          {
+            "lineRegex": "enter to confirm.*esc to cancel"
+          },
+          {
+            "anyContains": [
+              "no, and tell codex what to do differently"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "weak_blocker",
+      "why": [
+        "弱证据，不带 visible。区域锚定在最后一个 `›` 提示符之后（与 live_strong_blocker同区）：codex 正在跑的命令回显（apt/npm 的 `[y/n]`、diff 里的 yes）都落在标记**之前**的输出区，不算数。优先级压在 screen_working_fallback(500) 之下：状态行还写着 Working 时，屏上散落的疑似审批词绝不能把运行中翻成待交互——规则失准只许少报 blocked，不许误报（标题无 spinner 时曾整段误报，实拍回归）。"
+      ],
+      "state": "blocked",
+      "priority": 400,
+      "region": "afterLastPromptMarker",
+      "when": {
+        "any": [
+          {
+            "contains": [
+              "[y/n]"
+            ]
+          },
+          {
+            "contains": [
+              "yes (y)"
+            ]
+          },
+          {
+            "all": [
+              {
+                "contains": [
+                  "do you want to"
+                ]
+              },
+              {
+                "anyContains": [
+                  "yes",
+                  "❯"
+                ]
+              }
+            ]
+          },
+          {
+            "all": [
+              {
+                "contains": [
+                  "would you like to"
+                ]
+              },
+              {
+                "anyContains": [
+                  "yes",
+                  "❯"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "screen_working_fallback",
+      "why": [
+        "底部的 `• Working (…esc to interrupt)` 状态行；被中断则不算。逐字对齐 herdr 原始规则的 `^[•◦]\\s+Working \\(`：项目符号与 Working 之间是 `\\s+` 而非单个空格——状态行的对齐空格随终端宽度变化，写死单空格会让那些屏幕漏判成空闲（已由 codex_working_line_tolerates_extra_spaces 钉住）。状态行是一整行：`• Working (3m · esc to interrupt)`。中断提示必须与Working 在**同一行**——拆成 region 级 Contains 会把「上一行是 Working、另一行提到 esc to interrupt」的残影屏误判成运行中。"
+      ],
+      "state": "working",
+      "priority": 500,
+      "region": {
+        "bottomNonEmpty": 3
+      },
+      "visible": true,
+      "when": {
+        "all": [
+          {
+            "lineRegex": "^\\s*[\\u{2022}\\u{25E6}]\\s+working \\(.*esc to interrupt"
+          },
+          {
+            "not": [
+              {
+                "contains": [
+                  "■ conversation interrupted"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "osc_title_idle",
+      "why": [
+        "有标题但既不转也不告警 → 空闲。"
+      ],
+      "state": "idle",
+      "priority": 100,
+      "region": "title",
+      "visible": true,
+      "when": {
+        "all": [
+          "nonEmpty",
+          {
+            "not": [
+              {
+                "wordCharIn": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+              },
+              {
+                "contains": [
+                  "action required"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

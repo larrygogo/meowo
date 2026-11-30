@@ -13,7 +13,8 @@ import { formatBackendError } from "./errors";
 // 这类是 Meowo 自己的入口，不在禁止之列。禁的是「请你自己去终端做某事」的句式。
 
 // 按钮名：点下去就是 Meowo 自己带人去终端页 / 交还终端表单，不是叫人自己去。
-const BUTTON_LABELS = new Set(["chat.questionAnswerInTerminal", "chat.modelGoTerminal"]);
+// 用户主动点的按钮（去终端是他自己的选择，不是把他推过去）。
+const BUTTON_LABELS = new Set(["chat.questionAnswerInTerminal", "chat.modelGoTerminal", "chat.acpContinueInTerminal"]);
 
 function walk(node: unknown, path: string, out: [string, string][]) {
   if (typeof node === "string") out.push([path, node]);

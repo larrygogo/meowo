@@ -64,7 +64,14 @@ fn list_records(dir: &std::path::Path) -> BTreeSet<String> {
 fn kimi_trust_record_name_matches_trust_key() {
     let kimi = meowo_agent::by_id("kimi").expect("kimi 已注册");
     let inst = kimi.detect().expect("本机未检测到 kimi 数据目录");
-    let spec = inst.trust.expect("kimi 的 modern 变体应声明 trust");
+    assert_eq!(
+        inst.trust,
+        Some(meowo_agent::TrustPreset::Kimi),
+        "kimi 的 modern 变体应使用声明表里的信任预设"
+    );
+    let spec = meowo_agent::WorkspaceTrustSpec {
+        dir_rel: "workspace-trust",
+    };
     assert!(inst.is_launchable(), "本机未找到 kimi 可执行");
     let argv = inst.launch_argv();
     eprintln!(

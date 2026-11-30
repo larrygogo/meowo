@@ -1564,10 +1564,11 @@ mod tests {
         assert!(!body.contains("browser") && !body.contains('*'));
     }
 
-    /// 五家都有 MCP 接法，且宿主不按名字分支：每家插件声明的 McpAttach 都能落到上面某条路径。
+    /// 深度档每家都有 MCP 接法，且宿主不按名字分支：每家插件声明的 McpAttach 都能落到上面某条路径。
+    /// 基础档与 Claude 兼容家族照 Orca 只给托管终端和状态，不接 MCP。
     #[test]
     fn every_agent_declares_an_mcp_attach() {
-        for plugin in meowo_agent::all() {
+        for plugin in meowo_agent::registry::deep() {
             assert!(plugin.mcp_attach().is_some(), "{} 没有声明 mcp_attach", plugin.id().as_str());
         }
     }

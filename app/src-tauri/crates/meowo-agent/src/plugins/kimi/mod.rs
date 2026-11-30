@@ -10,7 +10,6 @@
 pub mod account;
 mod cli_text;
 mod lead;
-mod screen;
 pub mod telemetry;
 
 use crate::{
@@ -174,7 +173,7 @@ const AUTH_MODERN: AuthScheme = AuthScheme {
 const AUTH_LEGACY: AuthScheme = AUTH_MODERN;
 
 static LAUNCH_MODERN: LaunchSpec = LaunchSpec {
-    stem: "kimi",
+    stem: crate::catalog::KIMI.detect_cmd,
     candidates: &[
         LaunchCandidate::Exe {
             root: Root::DataDir,
@@ -189,7 +188,7 @@ static LAUNCH_MODERN: LaunchSpec = LaunchSpec {
 
 /// 旧版常经 uv/pipx 装到 `~/.local/bin`，不在数据目录下。
 static LAUNCH_LEGACY: LaunchSpec = LaunchSpec {
-    stem: "kimi",
+    stem: crate::catalog::KIMI.detect_cmd,
     candidates: &[
         LaunchCandidate::Exe {
             root: Root::DataDir,
@@ -204,12 +203,6 @@ static LAUNCH_LEGACY: LaunchSpec = LaunchSpec {
             sub: ".local/bin",
         },
     ],
-};
-
-/// 0.40.x 的工作区信任名册：`<数据目录>/workspace-trust/<wd_key>`，读端只看文件是否存在。取证与
-/// key 算法见 `docs/research/kimi-workspace-trust-2026-09.md`。旧 Python 版无此机制。
-static TRUST: crate::trust::WorkspaceTrustSpec = crate::trust::WorkspaceTrustSpec {
-    dir_rel: "workspace-trust",
 };
 
 static VARIANTS: [Variant; 2] = [
@@ -227,7 +220,9 @@ static VARIANTS: [Variant; 2] = [
         hooks: &HOOKS,
         auth: Some(&AUTH_MODERN),
         launch: &LAUNCH_MODERN,
-        trust: Some(&TRUST),
+        // 用声明表里的 `TrustPreset::Kimi`（0.40.x 起的工作区信任名册，取证见
+        // `docs/research/kimi-workspace-trust-2026-09.md`）。
+        preflight_trust: true,
     },
     Variant {
         tag: "legacy",
@@ -239,8 +234,8 @@ static VARIANTS: [Variant; 2] = [
         hooks: &LEGACY_HOOKS,
         auth: Some(&AUTH_LEGACY),
         launch: &LAUNCH_LEGACY,
-        // 旧 Python 版没有工作区信任这道确认屏。
-        trust: None,
+        // Why: 旧 Python 版没有工作区信任这道确认屏，往它的数据目录写记录只是垃圾。
+        preflight_trust: false,
     },
 ];
 
@@ -464,7 +459,31 @@ fn parse_launch_defaults(content: &str) -> crate::LaunchDefaults {
     out
 }
 
+/// ACP 启动声明（照 Orca `src/main/kimi/kimi-acp-launch-spec.ts`）。
+///
+/// - `KIMI_CODE_NO_AUTO_UPDATE`：防止对话开始时 kimi 自更新、换掉正在跑的二进制（Orca 同款）。
+/// - 最低 2.5.0：起始版本之前 initialize 会因启动期首请求失败（Orca 注释）。
+/// - mode 映射按 2.8.1 真机 `session/new` 返回的 availableModes（2026-11-30）：default「Manual
+///   approvals」、auto「Auto-approve safe operations」、yolo「Auto-approve everything」。Orca 的映射是
+///   auto→yolo、full→auto，注释说旧版两者描述是反的；2.8.1 已正过来，这里按真机描述走。
+/// - 声明表单提问能力：不声明时 kimi 只问第一个问题、且不给自由输入（Orca 注释）。
+static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
+    args: &["acp"],
+    env: &[("KIMI_CODE_NO_AUTO_UPDATE", "1")],
+    min_version: "2.5.0",
+    modes: crate::acp::AcpModes {
+        ask: "default",
+        auto: "auto",
+        full_access: "yolo",
+    },
+    extra_client_capabilities: r#"{"elicitation":{"form":{}}}"#,
+};
+
 impl AgentPlugin for Kimi {
+    fn acp(&self) -> Option<&'static crate::acp::AcpLaunchSpec> {
+        Some(&ACP)
+    }
+
     /// `--add-dir`（kimi 2.7.2 `--help`：Add an additional workspace directory）。
     /// 只在 2.7.2 上查证过有 `--add-dir`；Lead 支持到 2.5.x，那些版本不认就会起不来（redteam-1 问题 5）。
     fn lead_dir_grant_floor(&self) -> Option<(u32, u32, u32)> {
@@ -506,9 +525,6 @@ impl AgentPlugin for Kimi {
         Some(&BROKER_QUESTION)
     }
 
-    fn screen_rules(&self) -> &'static [crate::screen::ScreenRule] {
-        screen::RULES
-    }
 
     /// 审批面板（ApprovalPanel；形态与按键语义为官方源码取证，见
     /// `apps/kimi-code/src/tui/components/dialogs/approval-panel.ts @ 0.29）。
@@ -624,9 +640,6 @@ impl AgentPlugin for Kimi {
     fn id(&self) -> AgentId {
         id::KIMI
     }
-    fn display_name(&self) -> &'static str {
-        "Kimi Code"
-    }
     fn usage_name(&self) -> &'static str {
         "Kimi"
     }
@@ -640,17 +653,11 @@ impl AgentPlugin for Kimi {
     fn cross_account_session(&self) -> Option<&'static crate::profile::CrossAccountSession> {
         Some(&CROSS_ACCOUNT)
     }
-    fn process_names(&self) -> &'static [&'static str] {
-        &["kimi", "kimi.exe"]
-    }
     fn proxy(&self) -> Option<&'static crate::proxy::ProxySpec> {
         Some(&PROXY)
     }
     fn relay(&self) -> Option<&'static dyn crate::RelayCap> {
         Some(&RELAY)
-    }
-    fn resume_args(&self) -> &'static [&'static str] {
-        &["-r"]
     }
     /// `kimi fork -y --cwd <目录> <id>` 是非交互的：复制出新会话就退出，打印
     /// `Forked to session_<新id> ("Fork: <标题>") in 499ms`（2.4.0 实测）；会话按工作目录查找，
@@ -832,9 +839,6 @@ impl AgentPlugin for Kimi {
             }),
         })
     }
-    fn queue_input(&self) -> Option<&'static str> {
-        Some("\r")
-    }
 
     /// 运行中提交的消息挪到输入框上方排队，下面一行提示 `↑ to edit · ctrl-s to steer immediately`
     /// （2026-11-16 用户实拍）。排队时 wire 不落记录、UserPromptSubmit 也不触发，只有画面能证明收下了。
@@ -851,13 +855,6 @@ impl AgentPlugin for Kimi {
         Some("❯ ")
     }
 
-    fn interrupt_input(&self) -> Option<&'static str> {
-        Some("\x1b")
-    }
-    /// Ctrl+J（裸 LF）在输入框里换行、不提交（tests/probe_tui_script.rs，2.2.0，2026-10-16）。
-    fn newline_input(&self) -> Option<&'static str> {
-        Some("\n")
-    }
     /// `@` 是 kimi 自己的一等文件引用语法(官方文档;TUI 输 `@` 有补全)。它是**文本级**
     /// 惯例——wire.jsonl 实测 turn.prompt 原样保留 @路径文本、由模型自行读取,TUI 补全
     /// 同样只是插入路径文本。故注入 `@路径` 与用户手敲等价,即 kimi 的原生形态。
@@ -987,14 +984,6 @@ impl AgentPlugin for Kimi {
             },
             unix_shell: "bash",
         })
-    }
-    /// Kimi Code 0.23 会把当前任务标题写进终端标签。仍保留 reporter token：较早版本不写标题，
-    /// 新版也可能在 hook 后才覆盖 token；app 会始终优先匹配 token，再匹配任务标题。
-    fn sets_terminal_tab_title(&self) -> bool {
-        true
-    }
-    fn writes_tab_token(&self) -> bool {
-        true
     }
     fn telemetry(&self) -> Option<&'static dyn TelemetryCap> {
         Some(&telemetry::TELEMETRY)

@@ -1311,7 +1311,7 @@ mod provider_install_tests {
                 auth: variant.auth,
                 launch: None,
                 launch_stem: variant.launch.stem,
-                trust: variant.trust,
+                trust: None,
                 profile: None,
             }
         }

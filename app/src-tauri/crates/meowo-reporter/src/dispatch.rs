@@ -96,7 +96,7 @@ pub fn dispatch(
                     store.touch_session_turn_open(sid, now_ms)?;
                 }
                 // 给已注册（含压缩漏掉 SessionStart）的会话补抓 PID；每用户回合一次，开销可忽略。
-                crate::proc::record_owner_pid(store, sid, provider, now_ms)?;
+                record_owner_pid(store, sid, provider, now_ms)?;
                 apply_title(store, ev, sid, now_ms, provider)?;
                 write_tab_token(store, sid, ev, provider);
             }
@@ -318,10 +318,58 @@ pub fn dispatch(
     Ok(())
 }
 
+/// 在 App 进程里代 hook 子进程处理事件时（HTTP 管道，见 [`crate::hook_http`]），只有子进程本地
+/// 才拿得到的三样东西：账号（`MEOWO_PROFILE` 环境变量）、会话本体 pid（沿父链找）、要写的标签
+/// 标题（只能写子进程自己的控制台）。前两样随请求带来，第三样收集起来随回包带回。
+///
+/// 用线程局部而不是层层加参数：处理函数在加锁的阻塞线程上逐个执行，设好、跑完 dispatch、取回，
+/// 本地路径（未设置）的行为与原来逐字节相同。
+#[derive(Debug, Default)]
+pub struct RemoteCtx {
+    pub profile: Option<String>,
+    pub owner_pid: Option<u32>,
+    pub tab_title: Option<String>,
+}
+
+thread_local! {
+    static REMOTE: std::cell::RefCell<Option<RemoteCtx>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 用 hook 子进程带来的上下文处理一个事件，返回处理结果与要写的标签标题。
+pub fn dispatch_remote(
+    store: &Store,
+    ev: &HookEvent,
+    now_ms: i64,
+    provider: &str,
+    profile: Option<String>,
+    owner_pid: Option<u32>,
+) -> (Result<(), StoreError>, Option<String>) {
+    REMOTE.with(|r| {
+        *r.borrow_mut() = Some(RemoteCtx {
+            profile,
+            owner_pid,
+            tab_title: None,
+        })
+    });
+    let result = dispatch(store, ev, now_ms, provider);
+    let ctx = REMOTE.with(|r| r.borrow_mut().take()).unwrap_or_default();
+    (result, ctx.tab_title)
+}
+
+fn record_owner_pid(store: &Store, sid: i64, provider: &str, now_ms: i64) -> Result<(), StoreError> {
+    match REMOTE.with(|r| r.borrow().as_ref().map(|c| c.owner_pid)) {
+        Some(pid) => crate::proc::record_pid(store, sid, pid, now_ms),
+        None => crate::proc::record_owner_pid(store, sid, provider, now_ms),
+    }
+}
+
 /// 本次 hook 所属的账号（profile）。由 meowo-app 拉起 agent 时注入，reporter 作为 hook 子进程继承。
 ///
 /// 缺席 = 默认账号（用户自己在终端里跑的 agent，或压根没建过 profile）——那正是我们想记的 NULL。
 fn profile_from_env() -> Option<String> {
+    if let Some(remote) = REMOTE.with(|r| r.borrow().as_ref().map(|c| c.profile.clone())) {
+        return remote;
+    }
     std::env::var("MEOWO_PROFILE")
         .ok()
         .map(|s| s.trim().to_string())
@@ -402,7 +450,14 @@ fn write_tab_token(store: &Store, sid: i64, ev: &HookEvent, provider: &str) {
                 .map(|s| s.to_string())
         })
         .unwrap_or_else(|| "session".to_string());
-    crate::tabtitle::set_tab_title(&format!("{base} ·{sid8}"));
+    let title = format!("{base} ·{sid8}");
+    // 在 App 里处理时写不了 agent 的控制台：记下来随回包带回，由 hook 子进程在本地写。
+    let stashed = REMOTE.with(|r| {
+        r.borrow_mut().as_mut().map(|c| c.tab_title = Some(title.clone())).is_some()
+    });
+    if !stashed {
+        crate::tabtitle::set_tab_title(&title);
+    }
 }
 
 /// 建会话（项目 upsert + 会话 + provider + cwd + 抓 PID），返回 sid。SessionStart 与懒创建共用。
@@ -444,7 +499,7 @@ fn create_session(
     } else {
         store.backfill_session_cwd(sid, cwd)?;
     }
-    crate::proc::record_owner_pid(store, sid, provider, now_ms)?;
+    record_owner_pid(store, sid, provider, now_ms)?;
     Ok(sid)
 }
 

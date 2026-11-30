@@ -1,0 +1,76 @@
+{
+  "id": "hermes",
+  "engineVersion": 1,
+  "notes": [
+    "移植自 Orca src/main/runtime/agent-state-rules/hermes.json（commit 7106e6e2）",
+    "状态行形如 `─ ⚡ 85% │ ready │ …`；Orca 说明启动和跑回合时 `ready` 会被换掉，草稿会占住输入框。"
+  ],
+  "rules": [
+    {
+      "id": "composer_ready",
+      "why": [
+        "0.21/0.22 在启动后、斜杠命令确认后、回合结束后都会画出带 `ready` 的状态行，输入框是空的（英文占位文案之一，可带 profile 前缀或皮肤符号）。状态行在下方（tui_statusbar: bottom）时同样成立。耗时那一行静止时也在重画，Orca 明确不要求安静。",
+        "Orca 要求两行上下相邻，这里只要求末几行里都出现。"
+      ],
+      "state": "idle",
+      "priority": 500,
+      "region": {
+        "bottomNonEmpty": 6
+      },
+      "when": {
+        "all": [
+          {
+            "lineRegex": "^─ (?:(?:⚡|🔋) \\d{1,3}% │ )?ready [│|]"
+          },
+          {
+            "any": [
+              {
+                "lineRegex": "^(?:[a-z0-9][a-z0-9_-]{0,63} )?(?:❯|⚔|ψ|◉|✦)(?: ask me anything…| try \"/help\" for commands)?$"
+              },
+              {
+                "lineRegex": "^(?:[a-z0-9][a-z0-9_-]{0,63} )?(?:❯|⚔|ψ|◉|✦) try \"(?:explain this codebase|write a test for…|refactor the auth module|fix the lint errors|how does the config loader work\\?)\"$"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "status_not_ready",
+      "why": [
+        "状态行在、但不是 `ready`：Orca 说明启动和跑回合时会把 `ready` 换掉，所以判运行中。这是从 Orca 的说明推出来的（Orca 自己用输出是否还在流动判忙），没有真机核对过运行中的状态字。"
+      ],
+      "state": "working",
+      "priority": 400,
+      "region": {
+        "bottomNonEmpty": 6
+      },
+      "when": {
+        "all": [
+          {
+            "lineRegex": "^─ (?:(?:⚡|🔋) \\d{1,3}% │ )?\\S+ [│|]"
+          },
+          {
+            "not": [
+              {
+                "lineRegex": "^─ (?:(?:⚡|🔋) \\d{1,3}% │ )?ready [│|]"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "screen_not_recognized",
+      "why": [
+        "翻译过的界面、自定义提示符、关掉状态行时这里认不出，保持当前状态。",
+        "引擎在没有规则命中时回退空闲；基础档没有 hook 自报，回退空闲会把跑着的回合报成空闲，所以认不出的画面一律保持当前状态（Orca 的 hold）。"
+      ],
+      "state": "idle",
+      "priority": 10,
+      "region": "wholeScreen",
+      "hold": true,
+      "when": "nonEmpty"
+    }
+  ]
+}

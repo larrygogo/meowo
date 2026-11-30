@@ -1,0 +1,46 @@
+{
+  "id": "pi",
+  "engineVersion": 1,
+  "notes": [
+    "移植自 Orca src/main/runtime/agent-state-rules/pi.json（commit 7106e6e2）",
+    "Pi 会发 OSC 7501 自报状态（Orca agent-hooks README 支持矩阵），自报时以自报为准；这里的标题规则只在 CLI 没自报时兜底。"
+  ],
+  "rules": [
+    {
+      "id": "working_title",
+      "why": [
+        "Pi 运行中把窗格标题写成 `π ⠋ <会话>`（Orca pi.json 的说明）。"
+      ],
+      "state": "working",
+      "priority": 200,
+      "region": "title",
+      "when": {
+        "lineRegex": "^π [⠁-⣿]"
+      }
+    },
+    {
+      "id": "idle_title",
+      "why": [
+        "Pi 空闲时标题是 `π - <会话>`。Orca 把它当弱证据并要求安静：shell 自动标题从启动起就带着名字。这里只认 `π - ` 这个形态，不认裸名字。"
+      ],
+      "state": "idle",
+      "priority": 100,
+      "region": "title",
+      "when": {
+        "lineRegex": "^π - "
+      }
+    },
+    {
+      "id": "screen_not_recognized",
+      "why": [
+        "Pi 的标题不是这两种形态时（如 shell 自动标题），保持当前状态。",
+        "引擎在没有规则命中时回退空闲；基础档没有 hook 自报，回退空闲会把跑着的回合报成空闲，所以认不出的画面一律保持当前状态（Orca 的 hold）。"
+      ],
+      "state": "idle",
+      "priority": 10,
+      "region": "wholeScreen",
+      "hold": true,
+      "when": "nonEmpty"
+    }
+  ]
+}

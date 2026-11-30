@@ -27,6 +27,9 @@
 pub mod account;
 pub mod auth;
 pub mod caps;
+pub mod acp;
+pub mod catalog;
+pub mod family;
 pub mod chat_ui;
 pub mod cli_text;
 pub mod codec;
@@ -52,6 +55,7 @@ pub mod proxy;
 pub mod registry;
 pub mod relay;
 pub mod retired;
+pub mod rules;
 pub mod screen;
 pub mod settings;
 pub mod transcript;
@@ -84,7 +88,7 @@ pub use install::{
     is_runnable_script, looks_like_challenge, looks_like_html, InstallCap, InstallPlan,
     InstallScript,
 };
-pub use launch::{exe_on_path, LaunchCandidate, LaunchSpec, Root};
+pub use launch::{command_on_path, exe_on_path, LaunchCandidate, LaunchSpec, Root};
 pub use launch_options::{resolve_launch_args, LaunchChoice, LaunchOption};
 pub use settings::{
     model_id_allowed, Ask, DynamicModeChoice, EffortSwitchKind, LaunchDefaults, ModeSwitch,
@@ -107,7 +111,7 @@ pub use transcript::{
     ChatDelta, ChatItem, ChatLineMark, ChatWindow, ToolSideImages, TranscriptCache, TranscriptEvent,
     TranscriptInfo, TranscriptParser, TranscriptSpec, TurnError,
 };
-pub use trust::{trust_key, WorkspaceTrustSpec};
+pub use trust::{trust_key, TrustPreset, WorkspaceTrustSpec};
 pub use variant::{DataDirSpec, Installation, Variant};
 pub use wiring::{backup_once, wire_hooks, WiringCap, WiringContext};
 

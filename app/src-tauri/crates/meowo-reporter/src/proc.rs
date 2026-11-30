@@ -90,8 +90,18 @@ pub fn record_owner_pid(
     provider: &str,
     now_ms: i64,
 ) -> Result<(), meowo_store::StoreError> {
+    record_pid(store, session_id, owner_pid(provider), now_ms)
+}
+
+/// 记下已经算好的会话本体 pid（HTTP 管道：pid 由 hook 子进程在本地沿父链找到，随请求带给 App）。
+pub fn record_pid(
+    store: &meowo_store::Store,
+    session_id: i64,
+    pid: Option<u32>,
+    now_ms: i64,
+) -> Result<(), meowo_store::StoreError> {
     use meowo_agent::registry::ProcessScope;
-    if let Some(pid) = owner_pid(provider) {
+    if let Some(pid) = pid {
         match process_scope(pid) {
             ProcessScope::Exclusive => store.set_session_pid(session_id, i64::from(pid), now_ms)?,
             ProcessScope::Shared => {

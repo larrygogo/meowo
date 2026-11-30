@@ -5,6 +5,7 @@ import { appConfirm } from "../../confirm";
 import {
   listAgents,
   availableTerminals,
+  setAgentHooks,
   type AgentId,
   type AgentDescriptor,
   type ProfileView,
@@ -108,7 +109,7 @@ function UsageBar({ lane, label }: { lane: UsageLane; label: string }) {
 
 // 单个 provider 卡片：安装/登录/用量三态。已装且登录 = 现有账号信息 + 用量泳道 + 刷新按钮 + 贴纸显示开关；
 // 已装未登录 = 提示语；未装 = 一键安装按钮。
-function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, movesSessionsAcrossAccounts, profileShares = [], supportsContext, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null }: {
+function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, hookToggle = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null }: {
   provider: AgentId;
   /** 展示名，来自后端 list_agents()（产品名，不翻译）。 */
   name: string;
@@ -148,6 +149,9 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   profileShares?: ShareTopic[];
   /** meowo 能否显示该 agent 的上下文占用。false（opencode）→ 卡片显式标注「不支持」。 */
   supportsContext: boolean;
+  supportsChatUi?: boolean;
+  /** Claude 兼容家族成员：给「状态上报」开关（关掉即撤掉 Meowo 的 hook，照 Orca 停用 agent）。 */
+  hookToggle?: boolean;
   relay: AgentDescriptor["relay"];
   payload: ProviderAccountPayload | null;
   usage: ProviderUsage | null;
@@ -185,6 +189,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   const acc = payload?.account ?? null;
   // null = 看 active 账号。非 active 的数据只住在这张卡片里，不进 active 缓存，也不影响贴纸。
   const [viewingProfile, setViewingProfile] = useState<ProfileView | null>(null);
+  const [hookErr, setHookErr] = useState("");
   const [profileUsage, setProfileUsage] = useState<ProviderUsage | null>(null);
   const [profileErr, setProfileErr] = useState<UsageFailure | null>(null);
   const [profileRefreshing, setProfileRefreshing] = useState(false);
@@ -286,6 +291,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   useEffect(() => { availableTerminals().then(setAvailTerms).catch(() => setAvailTerms([])); }, []);
   const [repairingHooks, setRepairingHooks] = useState(false);
   const [repairMsg, setRepairMsg] = useState<string | null>(null);
+  const hooksSwitchedOff = hookToggle && (settings?.hooks_off ?? []).includes(provider);
   const loginBusy = loginState?.phase === "pending";
   // 登录窗口开在哪个终端由后端按 settings.resume_terminal 决定（install.rs login_agent）。
   // pending 文案必须说清「窗口在哪、最多等多久」——一句裸「等待登录…」让人干等没抓手。
@@ -663,7 +669,8 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
             {logoutBusy ? t.account.loggingOut : t.account.logout}
           </button>
         )}
-        {isInstalled && hooksStatus && (hooksStatus === "missing" || hooksStatus === "unknown") && (
+        {/* 「状态上报」关着时 hook 本来就不该在，不给修复入口（修了也不会接，只会报「未生效」）。 */}
+        {isInstalled && !hooksSwitchedOff && hooksStatus && (hooksStatus === "missing" || hooksStatus === "unknown") && (
           <button
             type="button"
             className="provider-card-action"
@@ -855,6 +862,48 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
         <div className="provider-cap-note" data-testid={"agent-context-unsupported-" + provider}>
           <Icon glyph={icInfo} size={12} className="provider-cap-note-ico" />
           <span>{t.account.contextUnsupported}</span>
+        </div>
+      )}
+      {/* 状态上报（Claude 兼容家族）：关 = 摘掉 Meowo 写的 hook，启动也不再接。后端先改、成功后再同步本地设置。 */}
+      {isInstalled && hookToggle && (
+        <div className="provider-chat-ui-row" data-testid={"agent-hook-toggle-" + provider}>
+          <div className="provider-chat-ui-text">
+            <span className="usage-sticker-label">{t.account.hookReport}</span>
+            <span className="provider-chat-ui-hint">{hookErr ? t.account.hookReportFailed + hookErr : t.account.hookReportHint}</span>
+          </div>
+          <Switch
+            checked={!(settings?.hooks_off ?? []).includes(provider)}
+            onChange={() => {
+              const off = settings?.hooks_off ?? [];
+              const enable = off.includes(provider);
+              setHookErr("");
+              setRepairMsg(null);
+              setAgentHooks(provider, enable)
+                .then(() => patchSettings({ hooks_off: enable ? off.filter((id) => id !== provider) : [...off, provider] }))
+                // 接线状态随之变了：重查一次，否则开了之后「修复连接」还挂着旧的「未接」。
+                .then(() => checkProviderHooks(provider).then(setHooksStatus))
+                .catch((error) => setHookErr(formatBackendError(error, t.locale)));
+            }}
+            label={t.account.hookReport}
+          />
+        </div>
+      )}
+      {/* 对话界面（ACP，照 Orca）：声明了 ACP 的 agent 才有。默认终端，只影响之后新建的会话。 */}
+      {isInstalled && supportsChatUi && (
+        <div className="provider-chat-ui-row" data-testid={"agent-chat-ui-" + provider}>
+          <div className="provider-chat-ui-text">
+            <span className="usage-sticker-label">{t.account.chatUi}</span>
+            <span className="provider-chat-ui-hint">{t.account.chatUiHint}</span>
+          </div>
+          <Switch
+            checked={settings?.agent_ui?.[provider] === "chat"}
+            onChange={() => {
+              const rest = { ...(settings?.agent_ui ?? {}) };
+              if (rest[provider] === "chat") delete rest[provider]; else rest[provider] = "chat";
+              void patchSettings({ agent_ui: rest });
+            }}
+            label={t.account.chatUi}
+          />
         </div>
       )}
 
@@ -1193,6 +1242,8 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
         movesSessionsAcrossAccounts={cur.moves_sessions_across_accounts ?? false}
         profileShares={cur.profile_shares ?? []}
         supportsContext={cur.supports_context ?? true}
+        supportsChatUi={cur.supports_chat_ui ?? false}
+        hookToggle={cur.hook_toggle ?? false}
         relay={cur.relay}
         payload={payload}
         usage={usageMap[cur.id] ?? null}

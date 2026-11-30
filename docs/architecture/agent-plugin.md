@@ -1,6 +1,108 @@
 # Agent 插件架构
 
-> meowo 提供能力,agent 声明自己用哪些。加一个 agent = 新增 `plugins/<id>/` 一个目录 + 注册表一行。
+> meowo 提供能力,agent 声明自己用哪些。接一家 agent 有三种深浅,先从最浅的开始(2026-11 照 Orca 改造)。
+
+## 接一家 agent:三种接法
+
+改动量(2026-11-30 按本仓代码数的):
+
+- 基础档:1 个文件(`catalog.rs`)、1 行声明。
+- 家族:2 个文件(`family.rs` 加事件表与配置目录约 20 行,`catalog.rs` 的那一行加 `family:`)。
+- 深度档:插件目录 + `plugins/mod.rs`、`id.rs`、`registry.rs`、`catalog.rs`、`rules/<id>.json`、`rules.rs`
+  至少 7 处,见文末。
+
+| 接法 | 要写什么 | 用户得到什么 | 例子 |
+|---|---|---|---|
+| 基础档 | 声明表加一行 | 新建会话能选中它、托管终端、名单上有卡片 | `ante`、`aider` 等 33 家 |
+| Claude 兼容家族 | 那一行再加 `family:`(配置目录 + 事件表) | 上面这些 + hook 上报的运行/等待/结束状态 | `qwen-code`、`qoder`、`codebuddy` |
+| 深度档 | `plugins/<id>/` 一个插件目录 | 对话页、审批卡、账号、模型切换、屏幕规则等全部能力 | `claude`、`codex`、`kimi`、`opencode`、`antigravity` |
+
+怎么选:先看这家 CLI 有没有照搬 Claude Code 的 hook 契约(`<配置目录>/settings.json` 里的 `hooks`,
+事件名和 stdin 负载都与 Claude 相同)。有就接成家族,没有就先接基础档。只有用户真的要对话页、审批卡
+这些深度能力时,才写插件。
+
+### 基础档:声明表加一行
+
+`crates/meowo-agent/src/catalog.rs` 的 `basic_agents!` 里加一行,字段对照 Orca
+`src/shared/agent-launch/catalog/tui-agent-config.ts`。每条怪癖旁边写 `// Why:`:
+
+```rust
+// Orca: Why: `ante --prompt` is headless (runs once and exits), so launch the bare TUI and inject after startup.
+ANTE = basic {
+    id: "ante",
+    display_name: "Ante",
+    detect_cmd: "ante",
+    detect_cmd_aliases: &[],
+    launch_args: &[],
+    process_names: &["ante", "ante.exe"],
+    newline_input: Some(NEWLINE_ESC_CR),
+},
+```
+
+- 只在本机 PATH 上找得到可执行时才出现在新建页(`list_agents`),免得几十家没装的淹没列表。
+- 它不接 hook,宿主拉起托管终端后自己建会话行并认领(`pty.rs` 的 `adopt_hookless`)。卡片状态的来源依次是:
+  CLI 的 OSC 7501 自报(grok、pi、omp、kiro 会发);`rules/<id>.json` 的屏幕规则(可选,见下);
+  都没有就只有「在跑/已结束」。
+- 屏幕规则可选。已从 Orca 搬来 cursor、pi、omp、prime-agent、hermes 五家,只搬屏幕上有明确证据的部分。
+  写法要点:基础档没有 hook 自报,而引擎在一条都没命中时回退空闲,所以每个文件末尾都要有一条低优先级的
+  `hold` 兜底(认不出的画面保持当前状态),否则跑着的回合会被报成空闲。
+- 还没搬的:cline(Orca 靠「输出停了才算空闲」防流式回复时误判,本引擎没有这个判定)、opencode2 与 dsh
+  (Orca 那边只有名字标题或只有声明,没有能区分忙闲的证据)。
+- 不解析对话,也没有遥测能力。
+- 首次进目录会弹「是否信任」的 CLI,在行里加 `preflight_trust: Some(TrustPreset::<名>)`(Orca
+  `preflightTrust`)。表里只写用哪个预设,怎么写在 `trust.rs` 的 `TrustPreset`。现有 Kimi 和 Cursor:
+  ```rust
+  CURSOR = basic {
+      // ……
+      preflight_trust: Some(crate::trust::TrustPreset::Cursor),
+  },
+  ```
+  所有预设都不凭空建 agent 的目录,也不预写磁盘根和主目录。同一家某个版本没有信任屏时,在插件变体上
+  把 `preflight_trust` 设成 false(kimi 旧 Python 版就是这样)。Orca 另有 claude、codex、antigravity、
+  copilot、qoder、qwen 的预设,这里还没搬:这几家要么由屏幕识别出信任卡让用户点,要么写的是用户的
+  主配置文件,改之前要先取证。
+
+### Claude 兼容家族:再加 `family:`
+
+在 `crates/meowo-agent/src/family.rs` 写这家的事件表和配置目录,照 Orca 各家的 `hook-service.ts`:
+
+```rust
+/// Orca `qwen-code/hook-service.ts`:「Qwen's hook enum is authoritative」。
+pub static QWEN_CODE_EVENTS: [HookEvent; 12] = [
+    HookEvent::plain("SessionStart"),
+    // ……
+];
+pub const QWEN_CODE: ClaudeFamily =
+    claude_family(Some("QWEN_CONFIG_DIR"), &[".qwen"], &QWEN_CODE_EVENTS);
+```
+
+然后在声明表那一行加 `family: crate::family::QWEN_CODE,`。
+
+- 接线复用 Claude 的 settings.json 写法,只是命令带 `--provider <id>`。只在这家的配置目录存在时才接,
+  用户自己的 hook 不动。卸载 Meowo 时 `uninstall-cleanup` 只摘 Meowo 写的条目。
+- 事件表以这家 CLI 自己的文档为准,不照抄 Claude 的(Claude 的版本门槛、statusLine 都不适用)。
+- 家族只继承状态与托管终端。对话页、审批卡依赖各家私有的日志格式和界面,要做就升级成深度档。
+
+### 深度档:写插件
+
+新增 `plugins/<id>/` 目录,实现 `AgentPlugin` 里需要的能力槽,在 `registry.rs` 的 `DEEP` 表登记一行,
+声明表里加一行深度行(`catalog.rs`,显示名、进程名、恢复参数、输入怪癖、信任预设从那里读)。插件变体里
+`LaunchSpec` 的可执行名直接引用表里的 `detect_cmd`(深度行是 `const`,写成
+`stem: crate::catalog::KIMI.detect_cmd`);变体接受 PATH 时,表里的别名也会在 PATH 上找。安装目录这类按版本
+变化的位置仍写在变体里。表里的 `launch_args` 只给基础档用,深度档的启动参数由插件的 `extra_launch_args` 算。具体步骤见文末
+「加一个 agent 要动哪些文件」。
+
+另外三件事和接法无关,深度档按需接:
+
+- **屏幕状态规则**:写在 `crates/meowo-agent/rules/<id>.json`,每条带 `why`,并在 `rules.rs` 的 `BUNDLED`
+  登记。改了规则要把 `BUNDLED_VERSION` 加一,再用 `scripts/bundle-agent-state-rules.mjs` 打包,发到
+  Release 的 `agent-state-rules-engine-<引擎版本>` tag 下。已装的客户端每 4 小时拉一次,不用发版。
+  用户可以写 `~/.meowo/agent-state-rules/override.json` 覆盖。
+- **hook 上报**:hook 命令一律是 meowo-reporter。它把落库交给 App 的本地 HTTP 服务
+  (`hook_server.rs`,`MEOWO_HOOK_PORT`/`MEOWO_HOOK_TOKEN`,App 重启后读 `~/.meowo/agent-hooks/endpoint.json`
+  重新找到);App 不在时就地落库。插件不需要为此写任何东西。
+- **对话界面(ACP)**:在插件里实现 `acp()`,返回一份 `AcpLaunchSpec`(参数、环境变量、最低版本、
+  权限档位到 mode 值的映射)。见 `plugins/kimi/mod.rs` 的 `ACP`。
 
 ## 为什么要改
 
@@ -231,11 +333,16 @@ CLI 自己决定」,不替它猜);模型名随版本频繁更迭的 codex **不�
 
 **插件与注册表**:
 
-1. 新增 `crates/meowo-agent/src/plugins/antigravity/`(`mod.rs` 必需;hook 负载改写、屏幕规则、
+1. 新增 `crates/meowo-agent/src/plugins/antigravity/`(`mod.rs` 必需;hook 负载改写、
    模型清单、对话库读取、遥测各自一个文件 —— 不需要的能力就不声明,比如 antigravity 没有
    `account.rs`,auth 为 `None`)
 2. `plugins/mod.rs` 加一行 `pub mod antigravity;`,`id.rs` 加 `ANTIGRAVITY`,
-   `registry.rs` 的 `ALL` 补一行 `&ANTIGRAVITY`
+   `registry.rs` 的 `DEEP` 补一行 `&ANTIGRAVITY`
+3. `catalog.rs` 加深度行 `ANTIGRAVITY`(显示名、进程名、恢复参数、换行与中断怪癖,每条附 Why)
+4. 屏幕规则写 `rules/antigravity.json`,在 `rules.rs` 的 `BUNDLED` 登记
+
+> 第 3、4 步是 2026-11 照 Orca 改造后的结构:当初接 antigravity 时这些还写在插件里的 Rust 常量中,
+> 改造时搬了出来。下面列的其余改动是当时的原样记录。
 
 **插件目录以外,这次实际改动的地方**:
 

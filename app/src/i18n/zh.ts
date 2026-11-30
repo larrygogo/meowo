@@ -1421,6 +1421,10 @@ export const zh = {
     // CLI 意外退出（二期 #7）：与后端 exit_report::crash_label 同文，灵动岛/通知里也是这句。
     agentCrashed: (code: number) => `Agent 意外退出（退出码 ${code}）`,
     resumeSession: "恢复会话",
+    acpChatView: "对话界面",
+    acpContinueInTerminal: "在终端继续",
+    acpContinuing: "正在切到终端",
+    acpContinueBusy: "这一轮结束后可切换",
     sendEchoTimeout: "消息没进入终端，未发出。终端可能停在启动询问上",
     terminalStreamStalled: "终端画面卡住了，不会自行恢复。点「结束并恢复」即可，对话记录不受影响。",
     // 初始化 25s 超时（撤遮罩后的黑屏说明，见 ManagedTerminal 的 initTimedOut）。
@@ -2645,6 +2649,11 @@ export const zh = {
     notLoggedInHint: "已安装未登录，点「登录」在终端完成授权",
     // 能力如实告知：官方不给数据 / 插件未实现，都明写「不支持」，不留空白让人以为是 bug。
     contextUnsupported: "上下文占用：该 Agent 不支持显示",
+    chatUi: "新会话用对话界面",
+    chatUiHint: "在对话页直接收发和审批，随时可回终端",
+    hookReport: "状态上报",
+    hookReportHint: "名单显示运行和等待靠它。关掉会撤掉接入",
+    hookReportFailed: "没改成：",
     // 多账号
     profiles: "账号",
     addProfile: "添加账号",

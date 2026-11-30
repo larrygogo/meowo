@@ -283,6 +283,14 @@ pub(crate) struct Settings {
     /// 每个 agent 当前**活跃**的 profile id。键缺席 = 用默认账号。
     #[serde(default)]
     pub(crate) active_profile: std::collections::BTreeMap<String, String>,
+    /// 每个 agent 新建会话用哪种界面（键＝agent id）：`"chat"` = 对话界面（ACP，宿主拉起
+    /// `<cli> acp`，不起终端）；缺席或其他值 = 终端（默认）。只对声明了 ACP 的 agent 生效。
+    #[serde(default)]
+    pub(crate) agent_ui: std::collections::BTreeMap<String, String>,
+    /// 关掉了「状态上报」的 Claude 兼容家族成员（agent id）。在这里的不接 hook、已接的摘掉
+    /// （照 Orca 停用 agent 时 removeManagedAgentHooks）。由 `set_agent_hooks` 独立维护。
+    #[serde(default)]
+    pub(crate) hooks_off: std::collections::BTreeSet<String>,
     /// 用户给**默认账号**起的名字（键＝agent id）。缺席 → 前端显示本地化的「默认账号」。
     ///
     /// 默认账号本身是隐式的（不在 `profiles` 里），但「不能改名」纯粹是当初的疏漏，不是设计：
@@ -395,6 +403,8 @@ impl Default for Settings {
             // 空 = 只有默认账号（agent 自己的目录），不注入任何环境变量。
             profiles: Default::default(),
             active_profile: Default::default(),
+            agent_ui: Default::default(),
+            hooks_off: Default::default(),
             default_profile_names: Default::default(),
             relay: crate::relay::RelaySettings::default(),
             onboarding_seen: false,
@@ -882,6 +892,8 @@ fn preserve_independently_managed_fields(incoming: &mut Settings, current: &Sett
     incoming.pinned_workspaces = current.pinned_workspaces.clone();
     // setup 信任记录由 worktree_setup_trust 独立维护：设置窗打开期间刚点的信任不能被旧快照抹掉。
     incoming.worktree.trusted = current.worktree.trusted.clone();
+    // 「状态上报」开关由 set_agent_hooks 独立维护（它同时摘/接 hook），旧快照不得把它改回去。
+    incoming.hooks_off = current.hooks_off.clone();
 }
 
 /// worktree 相关设置。

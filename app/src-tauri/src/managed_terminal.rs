@@ -477,6 +477,11 @@ pub(crate) async fn stop_managed_terminal(
         if ptys.is_managed(session_id) {
             return ptys.stop(session_id);
         }
+        // 对话界面（ACP）会话没有 PTY：结束宿主持有的 `<cli> acp` 进程，会话行随进程退出收尾。
+        // 之后对话页的「恢复」在终端里接着这个会话（kimi -r <id>）。
+        if crate::acp::is_active(session_id) {
+            return crate::acp::session::stop(session_id);
+        }
         // 后台会话要走它自己的 kill 控制帧：对着 pid 下手会被 supervisor 按 respawnFlags
         // 原地拉回来，用户看到的是「点了结束，它又活了」。没接上就先接——用户从卡片菜单
         // 直接结束时，这个窗口可能从没打开过它的画面。

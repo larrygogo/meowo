@@ -1,4 +1,6 @@
 mod account;
+mod acp;
+mod agent_state_rules;
 mod agent_updates;
 #[cfg(any(target_os = "macos", test))]
 mod app_bundle;
@@ -29,6 +31,7 @@ mod github;
 mod git;
 mod git_target;
 mod git_tool;
+mod hook_server;
 mod island;
 mod lead;
 mod lead_conversation;
@@ -768,8 +771,12 @@ async fn available_terminals() -> Vec<String> {
 #[tauri::command]
 async fn list_agents() -> Vec<meowo_agent::descriptor::AgentDescriptor> {
     tauri::async_runtime::spawn_blocking(|| {
+        // 深度档总是列出（没装时新建页给安装入口）；基础档照 Orca 只在本机检测到可执行时才出现，
+        // 否则新建页会被几十家没装的 agent 淹没。
+        let deep = meowo_agent::registry::deep();
         meowo_agent::all()
             .iter()
+            .filter(|a| deep.iter().any(|d| d.id() == a.id()) || a.is_installed())
             .map(|a| meowo_agent::descriptor::AgentDescriptor::of(*a))
             .collect::<Vec<_>>()
     })
@@ -1593,6 +1600,7 @@ pub fn run() {
             managed_terminal_pending_launch,
             write_managed_terminal,
             resize_managed_terminal, send_background_prompt,
+            acp::send_acp_prompt, acp::cancel_acp_turn, acp::stop_acp_session, setup::set_agent_hooks,
             screen_detect_explain,
             screen_detect_explain_text,
             pending_interaction,
@@ -1818,6 +1826,8 @@ pub fn run() {
             open_latest_chat
         ])
         .setup(move |app| {
+            // hook 事件服务先于任何托管终端启动：之后拉起的终端才拿得到端口（hook_server.rs）。
+            hook_server::start();
             // 【临时测试后门，验证外部终端恢复链路，测完删除】
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             terminal::spawn_test_external_resume(app.handle());
@@ -1827,6 +1837,8 @@ pub fn run() {
             // 托管会话的屏幕状态检测（working/idle/blocked 角标）。在 set_app_handle 之后
             // 启动：状态变化要经 AppHandle 发看板刷新。
             approval_ptys.start_screen_detect();
+            // 屏幕规则的在线更新与覆盖文件热加载（照 Orca，见 agent_state_rules.rs）。
+            agent_state_rules::spawn();
             // 收掉上次运行遗留的 codex app-server（Lead 原生续跑，TUI 已不在）；放后台线程，不卡启动。
             std::thread::spawn(lead_native::codex_app_server::sweep_on_startup);
             // 已停用的「Meowo 托管」会话：驱动它们的 worker 已删除，还挂着运行/等待的收尾为已结束，

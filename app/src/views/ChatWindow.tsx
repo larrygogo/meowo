@@ -9,7 +9,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { folderName, pathKey, unquotePath } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
 import { appConfirm } from "../confirm";
-import { forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow,  refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
+import { forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, cancelAcpTurn, stopAcpSession, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow,  refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
 import { hasEscLayers } from "../escLayers";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useVisibleInterval } from "../hooks/useVisibleInterval";
@@ -3486,6 +3486,22 @@ export function ChatWindow() {
       });
       return;
     }
+    // 对话界面（ACP）会话没有终端：整句经 session/prompt 发给宿主持有的 `<cli> acp` 进程，回复照常
+    // 落进 CLI 自己的会话存储，本页的轮询照常显示。附件以路径附在正文后（agent 自己去读文件）。
+    if (history?.acp) {
+      const text = [bare, ...attachments.map((file) => file.path)].filter(Boolean).join("\n");
+      setSending(true);
+      setSendError("");
+      try {
+        await sendAcpPrompt(sessionId, text);
+        clearSubmittedDraft();
+      } catch (error) {
+        if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
+      } finally {
+        if (isCurrentOperation()) setSending(false);
+      }
+      return;
+    }
     // 后台会话不消费 stdin,往它的 PTY 写按键石沉大海。送话走 Agent 守护进程的控制通道:
     // 发出后 agent 就开始干活,回复照常落进 transcript,本页的轮询照常显示。
     if (history?.background) {
@@ -3686,8 +3702,10 @@ export function ChatWindow() {
   });
   const echoActions = { retry: retryOutgoing, restore: restoreOutgoing, submit: submitStuckEcho, stuck: stuckEchoes };
   // 中断键的写法（按几次、隔多久）见 chat/terminalInput.writeInterruptKeys。
+  // 对话界面（ACP）没有终端可写：中断键换成 session/cancel。
+  const writeInterruptData = (data: string) => history?.acp ? cancelAcpTurn(sessionId) : writeManagedTerminal(sessionId, data);
   const writeInterrupt = (input: string) =>
-    writeInterruptKeys((data) => writeManagedTerminal(sessionId, data), input, chatUi?.interrupt_presses ?? 1);
+    writeInterruptKeys(writeInterruptData, input, chatUi?.interrupt_presses ?? 1);
   // 中断必须等状态确认回到可输入态；固定延时会把正文打进仍在收尾的 CLI。
   const interruptAndSend = async () => {
     const interrupt = chatUi?.interrupt_input;
@@ -3721,7 +3739,7 @@ export function ChatWindow() {
   const { interrupting, interrupt: sendInterrupt } = useInterrupt({
     sessionId,
     running: tone === "running",
-    write: (data) => writeManagedTerminal(sessionId, data),
+    write: writeInterruptData,
     input: chatUi?.interrupt_input,
     presses: chatUi?.interrupt_presses ?? 1,
     blocked: () => !!(sendLockRef.current || interruptLockRef.current || attentionAbort()),
@@ -4065,7 +4083,7 @@ export function ChatWindow() {
   // 已停用的「Meowo 托管」会话不看 supported：没绑定原生 id 的读不到原生记录（supported=false），
   // 也得锁住输入框、给出停用说明——托管通道已删，消息发不出去。
   // 目录已删除同样锁住输入框，门卡换成只读说明（见 dirGone）。
-  const composerGated = dirGone || (!!history && !history.background && history.ptyManaged === false
+  const composerGated = dirGone || (!!history && !history.background && !history.acp && history.ptyManaged === false
     && (retiredManaged != null || (history.supported && (externalRunning || history.status === "ended"))));
   // CLI 意外退出（二期 #7）：已结束的会话问一次托管终端的定格快照，后端判定为意外退出
   //（退出码非 0、不是用户结束、不在重启窗口内）就把「会话已结束」换成退出码 + 最后几行输出。
@@ -4121,6 +4139,29 @@ export function ChatWindow() {
   // 门卡上的「恢复会话」:只拉起托管终端(withSendGuard 里的 ensureWritableTerminal),
   // 不发任何内容;成功后轮询把 ptyManaged 翻真,门卡自动让位给 composer。
   const resumeForChat = () => void withSendGuard(async () => true);
+  // 对话界面（ACP）→「在终端继续」（照 Orca：ACP 会话随时可回到 CLI 自己的终端界面）：先结束 ACP 进程，
+  // 会话行收尾成 ended、history 不再带 acp 后，走与「恢复会话」同一条路在托管终端里接着这个会话
+  // （CLI 的会话存储是同一份，kimi -r <id>）。
+  const [continuingInTerminal, setContinuingInTerminal] = useState<number | null>(null);
+  const continueInTerminal = async () => {
+    setContinuingInTerminal(sessionId);
+    setSendError("");
+    try {
+      await stopAcpSession(sessionId);
+    } catch (error) {
+      setContinuingInTerminal(null);
+      setSendError(formatBackendError(error, t.locale));
+    }
+  };
+  useEffect(() => {
+    if (continuingInTerminal == null) return;
+    if (continuingInTerminal !== sessionId) { setContinuingInTerminal(null); return; }
+    if (history && !history.acp && history.status === "ended") {
+      setContinuingInTerminal(null);
+      resumeForChat();
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [continuingInTerminal, sessionId, history]);
   const composeRef = useRef<HTMLElement>(null);
 
   // 「仅收起」：零副作用地把卡收走（不向 PTY 写任何字节），同时留一条可再展开的折叠条。
@@ -4860,6 +4901,13 @@ export function ChatWindow() {
             onOpenSession={selectSession}
             onMoreSessions={openAdminFor}
             onLaunched={(tempId, launchedProvider, message, files) => {
+              // 对话界面（ACP）的新会话：后端已经建好真实会话（正数 id），没有终端要等，第一句话直接发。
+              if (tempId > 0) {
+                const text = [message, ...files.map((file) => file.path)].filter(Boolean).join("\n");
+                selectSession(tempId);
+                if (text) void sendAcpPrompt(tempId, text).catch((error) => setSendError(formatBackendError(error, t.locale)));
+                return;
+              }
               unclaimedTempsRef.current.add(tempId);
               abandonFirstPrompt();
               // 第一句话等新会话认领成真 id、终端就绪后发进去（与复制到其他引擎同一条注入路）。
@@ -5460,6 +5508,18 @@ export function ChatWindow() {
           )}
           {/* sessionId=0(远程未选会话)没有可发送的对象,composer 整体不渲染。 */}
           <footer ref={composeRef} className={"chat-compose" + (dirGone ? " is-dir-gone" : "") + (composerLocked ? " is-locked" : "") + (composerExpanded ? " is-expanded" : "")}>
+          {history?.acp && (
+            <div className="chat-acp-bar" data-testid="chat-acp-bar">
+              <span>{t.chat.acpChatView}</span>
+              <button
+                type="button"
+                className="sbtn"
+                disabled={continuingInTerminal != null || tone === "running"}
+                data-tip={tone === "running" ? t.chat.acpContinueBusy : undefined}
+                onClick={() => void continueInTerminal()}
+              >{continuingInTerminal != null ? t.chat.acpContinuing : t.chat.acpContinueInTerminal}</button>
+            </div>
+          )}
           {(promptLong || composerExpanded) && !compactChrome && (
             <button
               type="button"

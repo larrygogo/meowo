@@ -1,0 +1,104 @@
+{
+  "id": "cursor",
+  "engineVersion": 1,
+  "notes": [
+    "移植自 Orca src/main/runtime/agent-state-rules/cursor.json（commit 7106e6e2）",
+    "cursor-agent 没有审批 hook，也不写空闲标题：审批菜单和输入提示符后的盲文 spinner 是仅有的证据。"
+  ],
+  "rules": [
+    {
+      "id": "approval_menu",
+      "why": [
+        "cursor-agent 的「Run this command?」按键菜单是审批的唯一依据。限定在末 8 行：答过的菜单会留在滚动区；还要求有一行以可选按键结尾，因为叙述文字可能复述菜单措辞。",
+        "Orca 要求至少两行带按键结尾，这里的引擎只能判「存在一行」，略宽。"
+      ],
+      "state": "blocked",
+      "priority": 900,
+      "region": {
+        "bottomNonEmpty": 8
+      },
+      "visible": true,
+      "when": {
+        "all": [
+          {
+            "contains": [
+              "run this command?"
+            ]
+          },
+          {
+            "anyContains": [
+              "run (once)",
+              "to allowlist?",
+              "run everything",
+              "skip & tell the agent"
+            ]
+          },
+          {
+            "lineRegex": "\\((?:shift\\+tab|ctrl\\+[a-z]|esc(?: or [a-z])*|tab|enter|return|space|[a-z]|[↵⇧↹⎋⏎]{1,3})\\)\\s*$"
+          }
+        ]
+      }
+    },
+    {
+      "id": "prompt_busy",
+      "why": [
+        "`Cursor Agent` 横幅下 `→` 是常驻输入提示符；cursor-agent 不发空闲标题，横幅后出现盲文 spinner 是唯一的忙碌信号。",
+        "Orca 只看横幅最后一次出现之后的部分（避开信任对话框里的同名文字），这里的引擎没有「某行之后」区域，看整屏。"
+      ],
+      "state": "working",
+      "priority": 500,
+      "region": "wholeScreen",
+      "when": {
+        "all": [
+          {
+            "contains": [
+              "cursor agent",
+              "→"
+            ]
+          },
+          {
+            "lineRegex": "[⠁-⣿]"
+          }
+        ]
+      }
+    },
+    {
+      "id": "prompt_idle",
+      "why": [
+        "同样的提示符、没有 spinner。"
+      ],
+      "state": "idle",
+      "priority": 400,
+      "region": "wholeScreen",
+      "when": {
+        "all": [
+          {
+            "contains": [
+              "cursor agent",
+              "→"
+            ]
+          },
+          {
+            "not": [
+              {
+                "lineRegex": "[⠁-⣿]"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "screen_not_recognized",
+      "why": [
+        "cursor 的信任对话框、选单等画面不在上面三条里。",
+        "引擎在没有规则命中时回退空闲；基础档没有 hook 自报，回退空闲会把跑着的回合报成空闲，所以认不出的画面一律保持当前状态（Orca 的 hold）。"
+      ],
+      "state": "idle",
+      "priority": 10,
+      "region": "wholeScreen",
+      "hold": true,
+      "when": "nonEmpty"
+    }
+  ]
+}
