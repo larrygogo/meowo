@@ -61,9 +61,9 @@ pub struct Variant {
     /// 无鉴权概念的 agent 为 None。
     pub auth: Option<&'static AuthScheme>,
     pub launch: &'static LaunchSpec,
-    /// 工作区信任名册（起进程前可预写，免掉「是否信任此目录」确认屏，见 [`crate::trust`]）。
-    /// 无此机制的变体为 None。
-    pub trust: Option<&'static crate::trust::WorkspaceTrustSpec>,
+    /// 这个版本是否适用声明表里的信任预设（[`crate::catalog::TuiAgentConfig::preflight_trust`]）。
+    /// 用哪个预设写在表里；只有同一家不同版本信任机制不同时才在这里关掉（kimi 旧版没有信任屏）。
+    pub preflight_trust: bool,
 }
 
 impl Variant {
@@ -82,7 +82,22 @@ impl Variant {
         data_dir: PathBuf,
         home: Option<&Path>,
     ) -> Installation {
-        let launch = self.launch.probe(Some(&data_dir), home);
+        // 先按插件声明的安装位置找（版本相关，留在变体里）；都不中、且这个变体接受 PATH 时，再按声明表
+        // 的别名在 PATH 上找（Orca `detectCmdAliases`）。
+        // Why: 不接受 PATH 的变体是故意的——kimi 新版不认 PATH 上的 `kimi`，那可能是旧 Python 版。
+        let launch = self.launch.probe(Some(&data_dir), home).or_else(|| {
+            let accepts_path = self
+                .launch
+                .candidates
+                .iter()
+                .any(|c| matches!(c, crate::launch::LaunchCandidate::OnPath));
+            let row = crate::catalog::config(id).filter(|_| accepts_path)?;
+            row.detect_cmd_aliases
+                .iter()
+                .copied()
+                .find_map(crate::launch::resolve_on_path)
+                .map(|head| vec![head])
+        });
         Installation {
             id,
             variant_tag: self.tag,
@@ -92,7 +107,9 @@ impl Variant {
             auth: self.auth,
             launch,
             launch_stem: self.launch.stem,
-            trust: self.trust,
+            trust: crate::catalog::config(id)
+                .and_then(|c| c.preflight_trust)
+                .filter(|_| self.preflight_trust),
             // 默认账号。profile 实况由 `installation_for_profile` 事后填上——可执行的探测与
             // profile 无关（换账号不换二进制），故这里共用同一条 probe 路径。
             profile: None,
@@ -115,8 +132,8 @@ pub struct Installation {
     pub launch: Option<Vec<String>>,
     /// 回退裸名（无扩展名）。
     pub launch_stem: &'static str,
-    /// 该变体的工作区信任名册形态。None = 该 agent 没有这道确认屏。
-    pub trust: Option<&'static crate::trust::WorkspaceTrustSpec>,
+    /// 起进程前要用的信任预设（声明表的预设，且该变体适用）。None = 不预写。
+    pub trust: Option<crate::trust::TrustPreset>,
     /// 这份实况属于哪个 **profile**（多账号）：`(profile 根目录, 隔离规格)`。
     /// `None` = 默认账号，即 agent 自己的目录。由 [`AgentPlugin::installation_for_profile`] 填。
     pub profile: Option<(PathBuf, &'static crate::profile::ProfileSpec)>,
@@ -211,18 +228,14 @@ impl Installation {
     /// 按本次实际生效的账号给实况——kimi 的多账号靠 `KIMI_CODE_HOME` 搬走整个数据目录，写进默认
     /// 目录而会话跑在隔离账号上，等于没写。
     pub fn pretrust_workspace(&self, cwd: &str) -> bool {
-        let Some(spec) = self.trust else {
+        let Some(preset) = self.trust else {
             return false;
         };
-        if !self.is_configured() {
-            eprintln!(
-                "Meowo trust[{}]: 数据目录不存在，跳过预信任 {cwd}",
-                self.id.as_str()
-            );
+        let Some(home) = crate::home_dir() else {
             return false;
-        }
-        match spec.pretrust(&self.data_dir, cwd) {
-            Ok(_) => true,
+        };
+        match preset.pretrust(Some(&self.data_dir), &home, cwd) {
+            Ok(ready) => ready,
             Err(e) => {
                 eprintln!(
                     "Meowo trust[{}]: 预写工作区信任失败（{cwd}）: {e}",
@@ -279,7 +292,7 @@ mod tests {
             hooks: &SPEC,
             auth: None,
             launch: &LAUNCH,
-            trust: None,
+            preflight_trust: false,
         }
     }
 
@@ -327,7 +340,7 @@ mod tests {
             hooks: &SPEC,
             auth,
             launch: &LAUNCH,
-            trust: None,
+            preflight_trust: false,
         };
         // 不传 home：launch 候选（DataDir/bin）不会命中，launch_argv 回退裸名 "x"。
         v.installation_at(crate::id::KIMI, PathBuf::from("/nowhere"), None)

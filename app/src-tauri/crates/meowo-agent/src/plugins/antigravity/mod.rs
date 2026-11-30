@@ -119,7 +119,7 @@ static VARIANTS: [Variant; 1] = [Variant {
     launch: &LAUNCH,
     // 信任记录写在 settings.json 的 trustedWorkspaces，agy 启动时会按自己的格式重写整个文件
     // （settings.md）；不去预写，首次进入的信任提示由屏幕规则认出、对话页给按钮。
-    trust: None,
+    preflight_trust: true,
 }];
 
 pub struct Antigravity;

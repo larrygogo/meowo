@@ -177,7 +177,7 @@ static VARIANTS: [Variant; 1] = [Variant {
     hooks: &HOOKS,
     auth: Some(&AUTH),
     launch: &LAUNCH,
-    trust: None,
+    preflight_trust: true,
 }];
 
 pub struct Opencode;

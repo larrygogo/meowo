@@ -49,6 +49,18 @@ ANTE = basic {
 - 还没搬的:cline(Orca 靠「输出停了才算空闲」防流式回复时误判,本引擎没有这个判定)、opencode2 与 dsh
   (Orca 那边只有名字标题或只有声明,没有能区分忙闲的证据)。
 - 不解析对话,也没有遥测能力。
+- 首次进目录会弹「是否信任」的 CLI,在行里加 `preflight_trust: Some(TrustPreset::<名>)`(Orca
+  `preflightTrust`)。表里只写用哪个预设,怎么写在 `trust.rs` 的 `TrustPreset`。现有 Kimi 和 Cursor:
+  ```rust
+  CURSOR = basic {
+      // ……
+      preflight_trust: Some(crate::trust::TrustPreset::Cursor),
+  },
+  ```
+  所有预设都不凭空建 agent 的目录,也不预写磁盘根和主目录。同一家某个版本没有信任屏时,在插件变体上
+  把 `preflight_trust` 设成 false(kimi 旧 Python 版就是这样)。Orca 另有 claude、codex、antigravity、
+  copilot、qoder、qwen 的预设,这里还没搬:这几家要么由屏幕识别出信任卡让用户点,要么写的是用户的
+  主配置文件,改之前要先取证。
 
 ### Claude 兼容家族:再加 `family:`
 
@@ -74,7 +86,9 @@ pub const QWEN_CODE: ClaudeFamily =
 ### 深度档:写插件
 
 新增 `plugins/<id>/` 目录,实现 `AgentPlugin` 里需要的能力槽,在 `registry.rs` 的 `DEEP` 表登记一行,
-声明表里加一行深度行(`catalog.rs`,显示名、进程名、恢复参数、输入怪癖从那里读)。具体步骤见文末
+声明表里加一行深度行(`catalog.rs`,显示名、进程名、恢复参数、输入怪癖、信任预设从那里读)。插件变体里
+`LaunchSpec` 的可执行名必须等于表里的 `detect_cmd`(有测试守着);变体接受 PATH 时,表里的别名也会在 PATH
+上找。安装目录这类按版本变化的位置仍写在变体里。具体步骤见文末
 「加一个 agent 要动哪些文件」。
 
 另外三件事和接法无关,深度档按需接:

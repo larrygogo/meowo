@@ -899,8 +899,18 @@ pub trait AgentPlugin: Sync {
     /// profile 账号走 [`installation_for_profile`](Self::installation_for_profile) 拿实况再调
     /// 同名方法——数据目录随账号走，不能按默认目录写。
     fn pretrust_workspace(&self, cwd: &str) -> bool {
-        self.detect()
-            .is_some_and(|inst| inst.pretrust_workspace(cwd))
+        if let Some(inst) = self.detect() {
+            return inst.pretrust_workspace(cwd);
+        }
+        // 没有数据目录可探的（基础档）：预设自己认主目录下的位置（cursor 的 `~/.cursor`）。
+        let preset = crate::catalog::config(self.id()).and_then(|c| c.preflight_trust);
+        let (Some(preset), Some(home)) = (preset, crate::home_dir()) else {
+            return false;
+        };
+        preset.pretrust(None, &home, cwd).unwrap_or_else(|e| {
+            eprintln!("Meowo trust[{}]: 预写工作区信任失败（{cwd}）: {e}", self.id().as_str());
+            false
+        })
     }
 
     /// 未安装时的默认落点（首选变体的默认目录）。不保证目录存在。

@@ -6,8 +6,8 @@
 //! 没了」。取证、算法向量与安全权衡全在 `docs/research/kimi-workspace-trust-2026-09.md`
 //! （活文档，**勿移动**）；kimi 改算法时按该文件的复跑方法重新取证，别凭记忆改这里。
 //!
-//! 本模块 provider 无关：谁声明了 [`WorkspaceTrustSpec`] 谁就走这条路。目前只有 kimi
-//! （0.40.x，`<数据目录>/workspace-trust/<key>`，内容 `{"root","trustedAt"}`，读端只看文件
+//! 本模块 provider 无关：启动声明表里写了 [`TrustPreset`] 的 agent 走这条路，目前是 kimi 与
+//! cursor（基础档）。kimi 的记录形态（0.40.x，`<数据目录>/workspace-trust/<key>`，内容 `{"root","trustedAt"}`，读端只看文件
 //! 是否存在，不校验字段、不继承父目录、root 取 cwd）。
 //!
 //! 边界：只对用户本次主动发起的启动预写，只写 agent 自己会写的两个字段，不碰 `workspaces.json`。
@@ -67,6 +67,151 @@ impl WorkspaceTrustSpec {
         }
         Ok(true)
     }
+}
+
+/// 信任预设：启动声明表里每家只写一个预设名（[`crate::catalog::TuiAgentConfig::preflight_trust`]），
+/// 怎么写由这里的代码决定。照 Orca `preflightTrust` + `agent-trust-presets.ts`：表里声明用哪个，代码里
+/// 写怎么做；同一家不同版本是否适用，由变体的 [`crate::variant::Variant::preflight_trust`] 开关决定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrustPreset {
+    /// Kimi Code：`<数据目录>/workspace-trust/<key>`，一目录一条记录（见本模块开头）。
+    Kimi,
+    /// cursor-agent：`~/.cursor/projects/<slug>/.workspace-trusted`（Orca `markCursorWorkspaceTrusted`）。
+    Cursor,
+}
+
+static KIMI_RECORDS: WorkspaceTrustSpec = WorkspaceTrustSpec {
+    dir_rel: "workspace-trust",
+};
+
+impl TrustPreset {
+    /// 预写 `cwd` 的信任。`data_dir` 是这次启动实际生效的数据目录（没有数据目录的基础档为 None），
+    /// `home` 是用户主目录。返回 `Ok(true)` = 记录已就位（本次写入或早已存在），`Ok(false)` = 不适用
+    /// （根目录不存在、目录过宽）。
+    ///
+    /// 两条纪律对所有预设都成立：
+    /// - 不凭空创建 agent 的数据目录：写之前要求它的根目录已存在（kimi 是数据目录，cursor 是 `~/.cursor`）；
+    /// - 不预写过宽的目录（磁盘根、主目录及其上级）：信任会延伸到子目录的 agent 等于全盘放开，
+    ///   kimi 还会在受信目录加载项目级 MCP（Orca `isTooBroadToPreTrust`）。
+    pub fn pretrust(self, data_dir: Option<&Path>, home: &Path, cwd: &str) -> std::io::Result<bool> {
+        if too_broad(cwd, home) {
+            return Ok(false);
+        }
+        match self {
+            Self::Kimi => match data_dir {
+                Some(dir) if dir.is_dir() => KIMI_RECORDS.pretrust(dir, cwd).map(|_| true),
+                _ => Ok(false),
+            },
+            Self::Cursor => {
+                let root = home.join(".cursor");
+                if !root.is_dir() {
+                    return Ok(false);
+                }
+                mark_cursor_trusted(&root, cwd).map(|_| true)
+            }
+        }
+    }
+}
+
+/// 磁盘根、UNC 共享根、POSIX `/`，或主目录本身及其上级。
+fn too_broad(cwd: &str, home: &Path) -> bool {
+    let key = comparable(cwd);
+    let is_root = key == "/"
+        || (key.len() <= 3 && key.as_bytes().get(1) == Some(&b':'))
+        || (key.starts_with("//") && key[2..].split('/').filter(|s| !s.is_empty()).count() <= 2);
+    let home = comparable(&home.to_string_lossy());
+    is_root || home == key || home.starts_with(&format!("{key}/"))
+}
+
+/// 比较用的形态：`\`→`/`、去尾部 `/`、Windows 形状折小写。
+fn comparable(p: &str) -> String {
+    let s = p.replace('\\', "/");
+    let s = s.trim_end_matches('/');
+    let s = if s.is_empty() { "/" } else { s };
+    if is_windows_shaped(&format!("{s}/")) {
+        s.to_lowercase()
+    } else {
+        s.to_string()
+    }
+}
+
+/// cursor-agent 的项目目录名：真实路径里非字母数字都换成 `-`、连续的并一个、去首尾（Orca
+/// `cursorWorkspaceSlug`；对不上信任屏就还在，所以照抄不改）。
+pub fn cursor_slug(abs: &str) -> String {
+    let mut out = String::with_capacity(abs.len());
+    for c in abs.chars() {
+        let c = if c.is_ascii_alphanumeric() { c } else { '-' };
+        if !(c == '-' && out.ends_with('-')) {
+            out.push(c);
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// Orca 用 `realpathSync.native`；Rust 的 canonicalize 在 Windows 上带 `\\?\` 前缀，去掉才是同一个串。
+fn real_path(cwd: &str) -> String {
+    match std::fs::canonicalize(cwd) {
+        Ok(p) => {
+            let s = p.to_string_lossy().into_owned();
+            match s.strip_prefix(r"\\?\UNC\") {
+                Some(rest) => format!(r"\\{rest}"),
+                None => s.strip_prefix(r"\\?\").map(str::to_owned).unwrap_or(s),
+            }
+        }
+        Err(_) => cwd.to_string(),
+    }
+}
+
+fn mark_cursor_trusted(cursor_root: &Path, cwd: &str) -> std::io::Result<bool> {
+    use std::io::Write as _;
+    let abs = real_path(cwd);
+    let slug = cursor_slug(&abs);
+    if slug.is_empty() {
+        return Ok(false);
+    }
+    let dir = cursor_root.join("projects").join(slug);
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(".workspace-trusted");
+    let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let body = serde_json::to_string_pretty(&serde_json::json!({
+        "trustedAt": iso_now(),
+        "workspacePath": abs,
+    }))
+    .unwrap_or_default();
+    if let Err(e) = file.write_all(format!("{body}\n").as_bytes()) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(true)
+}
+
+/// `trustedAt` 的 ISO 8601（UTC，毫秒）。cursor 只看文件在不在，这个字段照 Orca 写个可读时间。
+fn iso_now() -> String {
+    let ms = now_ms();
+    let secs = ms / 1000;
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    // 1970-01-01 起的天数 → 公历日期（Howard Hinnant civil_from_days）。
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60,
+        ms % 1000
+    )
 }
 
 fn now_ms() -> u64 {
@@ -174,6 +319,59 @@ pub fn trust_key(cwd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presets_refuse_roots_and_home() {
+        let home = std::path::Path::new(r"C:\Users\me");
+        for p in [r"C:\", "C:", r"C:\Users", r"c:\users\ME\", "/", r"\\srv\share"] {
+            assert!(too_broad(p, home), "{p} 应判过宽");
+        }
+        for p in [r"C:\Users\me\proj", r"D:\work", r"\\srv\share\repo"] {
+            assert!(!too_broad(p, home), "{p} 不该判过宽");
+        }
+    }
+
+    #[test]
+    fn cursor_slug_matches_orca() {
+        assert_eq!(cursor_slug("/Users/me/my proj"), "Users-me-my-proj");
+        assert_eq!(cursor_slug(r"C:\Users\me\proj"), "C-Users-me-proj");
+        assert_eq!(cursor_slug("--a__b--"), "a-b");
+    }
+
+    /// cursor：只在 `~/.cursor` 已存在时写，写一次、再写不动；kimi 没有数据目录就不写。
+    #[test]
+    fn cursor_and_kimi_presets_write_once_under_existing_roots() {
+        let tmp = std::env::temp_dir().join(format!("meowo-trust-preset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let home = tmp.join("home");
+        let proj = tmp.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let cwd = proj.to_string_lossy().into_owned();
+
+        assert!(!TrustPreset::Cursor.pretrust(None, &home, &cwd).unwrap(), "没有 ~/.cursor 不写");
+        assert!(!home.join(".cursor").exists(), "不凭空创建 agent 目录");
+        std::fs::create_dir_all(home.join(".cursor")).unwrap();
+        assert!(TrustPreset::Cursor.pretrust(None, &home, &cwd).unwrap());
+        let marker = home
+            .join(".cursor/projects")
+            .join(cursor_slug(&real_path(&cwd)))
+            .join(".workspace-trusted");
+        let first = std::fs::read_to_string(&marker).unwrap();
+        assert!(first.contains("workspacePath") && first.contains("trustedAt"));
+        assert!(TrustPreset::Cursor.pretrust(None, &home, &cwd).unwrap());
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), first, "已有记录不覆盖");
+
+        assert!(!TrustPreset::Kimi.pretrust(None, &home, &cwd).unwrap());
+        let kimi = home.join(".kimi-code");
+        assert!(!TrustPreset::Kimi.pretrust(Some(&kimi), &home, &cwd).unwrap(), "数据目录不存在不写");
+        std::fs::create_dir_all(&kimi).unwrap();
+        assert!(TrustPreset::Kimi.pretrust(Some(&kimi), &home, &cwd).unwrap());
+        assert!(kimi.join("workspace-trust").join(trust_key(&cwd)).is_file());
+        // 主目录本身不预写。
+        assert!(!TrustPreset::Kimi.pretrust(Some(&kimi), &home, &home.to_string_lossy()).unwrap());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     /// 文档第 3 节的向量表：实现不得漂移。与 kimi 实际行为的一致性由真机探针
     /// （`tests/probe_kimi_workspace_trust.rs`）钉住——这里只钉我们自己。

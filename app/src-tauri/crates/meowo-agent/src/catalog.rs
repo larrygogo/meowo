@@ -55,6 +55,9 @@ pub struct TuiAgentConfig {
     pub sets_terminal_tab_title: bool,
     /// reporter 在 hook 时往终端写会话 token（供按 token 精确找标签）。
     pub writes_tab_token: bool,
+    /// 起进程前预写工作区信任用哪个预设（Orca `preflightTrust`）。None = 不预写。写法在
+    /// [`crate::trust::TrustPreset`]；同一家某个版本不适用时由变体关掉。
+    pub preflight_trust: Option<crate::trust::TrustPreset>,
 }
 
 impl TuiAgentConfig {
@@ -78,6 +81,7 @@ impl TuiAgentConfig {
             queue_input: Some("\r"),
             sets_terminal_tab_title: false,
             writes_tab_token: false,
+            preflight_trust: None,
         }
     }
 }
@@ -119,6 +123,9 @@ pub static CODEX: TuiAgentConfig = TuiAgentConfig {
 };
 
 pub static KIMI: TuiAgentConfig = TuiAgentConfig {
+    // Why: Orca 给 kimi 声明了别名 `kimi-code`，这里不收：新版只认安装目录里的 kimi（PATH 上的
+    // 可能是旧 Python 版，见 plugins/kimi 的 LAUNCH_MODERN），别名在 PATH 上找不会被用到。本机 2.x
+    // 安装目录里也只有 kimi.exe（2026-11-30）。
     process_names: &["kimi", "kimi.exe"],
     resume_args: &["-r"],
     // Why: Ctrl+J（裸 LF）在输入框里换行、不提交（tests/probe_tui_script.rs，2.2.0，2026-10-16）。
@@ -127,6 +134,9 @@ pub static KIMI: TuiAgentConfig = TuiAgentConfig {
     // 也可能在 hook 后才覆盖 token；app 始终优先匹配 token，再匹配任务标题。
     sets_terminal_tab_title: true,
     writes_tab_token: true,
+    // Why: 0.40 起首次进入目录先弹「是否信任此目录」，弹窗期间不触发任何 hook，新会话不落库，对话页
+    // 也看不到这道提示（docs/research/kimi-workspace-trust-2026-09.md）。预写记录让它直接进输入框。
+    preflight_trust: Some(crate::trust::TrustPreset::Kimi),
     ..TuiAgentConfig::basic("kimi", "Kimi Code", "kimi")
 };
 
@@ -205,6 +215,7 @@ macro_rules! basic_agents {
         launch_args: $args:expr,
         process_names: $procs:expr,
         newline_input: $nl:expr,
+        $( preflight_trust: $pt:expr, )?
         $( family: $fam:path, )?
     }, )*) => {
         mod basic_rows {
@@ -215,6 +226,7 @@ macro_rules! basic_agents {
                     launch_args: $args,
                     process_names: $procs,
                     newline_input: $nl,
+                    $( preflight_trust: $pt, )?
                     ..TuiAgentConfig::basic($id, $dn, $cmd)
                 };
             )*
@@ -237,7 +249,7 @@ macro_rules! basic_agents {
                     hooks: family_hooks!($($fam)?),
                     auth: None,
                     launch: &basic_launch::$name,
-                    trust: None,
+                    preflight_trust: true,
                 }];
             )*
         }
@@ -502,6 +514,7 @@ basic_agents! {
         launch_args: &[],
         process_names: &["cursor-agent", "cursor-agent.exe"],
         newline_input: Some(NEWLINE_ESC_CR),
+        preflight_trust: Some(crate::trust::TrustPreset::Cursor),
     },
     // Orca: Why: Droid decodes CSI-u on Windows; the legacy Esc+CR fallback reads as Enter and submits instead of newline.
     DROID = basic {
@@ -715,6 +728,33 @@ mod tests {
                 "{} 的进程名必须小写",
                 c.id
             );
+        }
+    }
+
+    /// 深度档的可执行名以表为准：插件变体里的启动名必须等于表里的 detect_cmd（PATH 兜底按表找，
+    /// 两边不一致就会出现「插件找 A、表找 B」）。
+    #[test]
+    fn deep_plugins_launch_the_catalog_command() {
+        for row in DEEP {
+            let plugin = crate::registry::by_id(row.id.as_str()).expect("深度档行要有插件");
+            for v in plugin.variants() {
+                assert_eq!(v.launch.stem, row.detect_cmd, "{} 的 {} 变体", row.id, v.tag);
+            }
+        }
+    }
+
+    /// 信任预设由表声明；kimi 新版用、旧 Python 版不用，cursor 基础档用。
+    #[test]
+    fn trust_presets_come_from_the_catalog() {
+        use crate::trust::TrustPreset;
+        assert_eq!(KIMI.preflight_trust, Some(TrustPreset::Kimi));
+        let kimi = crate::registry::by_id("kimi").unwrap();
+        let on: Vec<_> = kimi.variants().iter().map(|v| (v.tag, v.preflight_trust)).collect();
+        assert_eq!(on, [("modern", true), ("legacy", false)]);
+        let cursor = BASIC.iter().find(|p| p.config.id.as_str() == "cursor").unwrap();
+        assert_eq!(cursor.config.preflight_trust, Some(TrustPreset::Cursor));
+        for row in [&CLAUDE, &CODEX, &OPENCODE, &ANTIGRAVITY] {
+            assert_eq!(row.preflight_trust, None, "{} 目前不预写", row.id);
         }
     }
 
