@@ -37,7 +37,8 @@ pub struct TuiAgentConfig {
     pub detect_cmd: &'static str,
     /// 同一 agent 的其它可执行名（Orca `detectCmdAliases`）。
     pub detect_cmd_aliases: &'static [&'static str],
-    /// 跟在可执行后面的固定参数（Orca `launchCmd` 去掉可执行名的部分）。
+    /// 跟在可执行后面的固定参数（Orca `launchCmd` 去掉可执行名的部分）。只有基础档读：深度档的参数随
+    /// 模型、模式、恢复变化，由插件的 `extra_launch_args` 算，深度行这里留空。
     pub launch_args: &'static [&'static str],
     /// 会话本体的进程名（basename，小写）。判活、上溯 PID 都用它。
     pub process_names: &'static [&'static str],

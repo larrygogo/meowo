@@ -87,8 +87,9 @@ pub const QWEN_CODE: ClaudeFamily =
 
 新增 `plugins/<id>/` 目录,实现 `AgentPlugin` 里需要的能力槽,在 `registry.rs` 的 `DEEP` 表登记一行,
 声明表里加一行深度行(`catalog.rs`,显示名、进程名、恢复参数、输入怪癖、信任预设从那里读)。插件变体里
-`LaunchSpec` 的可执行名必须等于表里的 `detect_cmd`(有测试守着);变体接受 PATH 时,表里的别名也会在 PATH
-上找。安装目录这类按版本变化的位置仍写在变体里。具体步骤见文末
+`LaunchSpec` 的可执行名直接引用表里的 `detect_cmd`(深度行是 `const`,写成
+`stem: crate::catalog::KIMI.detect_cmd`);变体接受 PATH 时,表里的别名也会在 PATH 上找。安装目录这类按版本
+变化的位置仍写在变体里。表里的 `launch_args` 只给基础档用,深度档的启动参数由插件的 `extra_launch_args` 算。具体步骤见文末
 「加一个 agent 要动哪些文件」。
 
 另外三件事和接法无关,深度档按需接:
