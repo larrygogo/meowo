@@ -10,7 +10,7 @@ import { isSignedIn, profileLabel } from "../../profileLabel";
 import { openSettingsAt } from "../../settingsNav";
 import { usageFailureText, type UsageFailure } from "../usage/usageView";
 import {
-  Lucide, ProviderIcon, UsageBar, chipLabel, chipOrder, chipParts, fmtDuration, groupName, metricLabel, panelLabel, shown, tightest, timeAgo, usedSections,
+  Lucide, ProviderIcon, UsageBar, chipLabel, chipOrder, chipParts, fmtDuration, groupName, metricLabel, panelLabel, planLabel, shown, tightest, timeAgo, usedSections,
   type OSection,
 } from "../usage/orcaParts";
 import {
@@ -552,7 +552,7 @@ function ProviderRow({ provider, profile, state, rows, agentName, open, display,
             <span className="ou-urow-icon"><ProviderIcon provider={provider} /></span>
             <span className={"ou-urow-name" + (detailed && sections.length ? "" : " is-min")}>
               {agentName}
-              {plan && <span className="ou-urow-plan"> · {plan}</span>}
+              {plan && <span className="ou-urow-plan"> · {planLabel(plan)}</span>}
             </span>
             {sections.length === 0 ? (
               <span className="ou-urow-status">

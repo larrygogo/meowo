@@ -19,14 +19,24 @@ export type OSection = {
 
 const clamp = (n: number) => Math.max(0, Math.min(100, n));
 
-/** Orca usedSections：有百分比的窗口，顺序照后端给的（5 小时、7 天、模型周限）。余额不是窗口。 */
+/** Orca usedSections：有百分比的窗口，5 小时 → 周 → 模型周限（Orca getUsageWindowSections 固定 session、
+ *  weekly、fableWeekly 的次序；Kimi 后端给的是周在前，主人的 Orca 截图里是「5h 0% · 周 2%」）。
+ *  一家多组额度（带组名，如 Antigravity）照接口原序，Orca 的面板也是。余额不是窗口。 */
 export function usedSections(lanes: UsageLane[] | undefined): OSection[] {
-  return (lanes ?? [])
+  const list = (lanes ?? [])
     .filter((l) => l.used_pct != null && l.kind !== "balance")
     .map((l) => {
       const ts = l.resets_at ? Date.parse(l.resets_at) : NaN;
       return { lane: l, used: clamp(l.used_pct as number), resetsAt: Number.isNaN(ts) ? null : ts, scoped: l.kind === "model_weekly" || l.kind === "opus" };
     });
+  if (list.some((s) => !s.scoped && s.lane.label)) return list;
+  const rank = (s: OSection) => (s.scoped ? 2 : s.lane.kind === "five_hour" ? 0 : 1);
+  return list.map((s, i) => ({ s, i })).sort((a, b) => rank(a.s) - rank(b.s) || a.i - b.i).map((x) => x.s);
+}
+
+/** 套餐名首字母大写（Orca 写「Codex · Pro」，codex 的 id_token 里是小写 pro）；本来有大写的照原文（Max 5x）。 */
+export function planLabel(plan: string): string {
+  return /^[a-z]/.test(plan) && plan === plan.toLowerCase() ? plan[0].toUpperCase() + plan.slice(1) : plan;
 }
 
 /** Orca getTightestUsageSection：scope 'primary' 跳过 Fable 这类模型窗口，'all'（状态条）不跳。 */
