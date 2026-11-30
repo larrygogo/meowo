@@ -173,7 +173,7 @@ const AUTH_MODERN: AuthScheme = AuthScheme {
 const AUTH_LEGACY: AuthScheme = AUTH_MODERN;
 
 static LAUNCH_MODERN: LaunchSpec = LaunchSpec {
-    stem: "kimi",
+    stem: crate::catalog::KIMI.detect_cmd,
     candidates: &[
         LaunchCandidate::Exe {
             root: Root::DataDir,
@@ -188,7 +188,7 @@ static LAUNCH_MODERN: LaunchSpec = LaunchSpec {
 
 /// 旧版常经 uv/pipx 装到 `~/.local/bin`，不在数据目录下。
 static LAUNCH_LEGACY: LaunchSpec = LaunchSpec {
-    stem: "kimi",
+    stem: crate::catalog::KIMI.detect_cmd,
     candidates: &[
         LaunchCandidate::Exe {
             root: Root::DataDir,

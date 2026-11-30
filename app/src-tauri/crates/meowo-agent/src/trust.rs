@@ -114,12 +114,24 @@ impl TrustPreset {
 }
 
 /// 磁盘根、UNC 共享根、POSIX `/`，或主目录本身及其上级。
+///
+/// 原样、折叠 `.`/`..` 后、真实路径（跟随 junction/符号链接）三种形态任一命中就算过宽（Orca
+/// `wouldTrustAHome` 同样比三种）。Why：kimi 写记录前会折叠 `..`、cursor 取真实路径，只比原样会被
+/// `<home>\proj\..` 绕过（redteam-3 P2 实测写进了主目录）。
 fn too_broad(cwd: &str, home: &Path) -> bool {
+    let home_s = home.to_string_lossy();
+    let homes = [comparable(&home_s), comparable(&canonical_root(&home_s)), comparable(&real_path(&home_s))];
+    [cwd.to_string(), canonical_root(cwd), real_path(cwd)]
+        .iter()
+        .any(|form| homes.iter().any(|h| too_broad_one(form, h)))
+}
+
+fn too_broad_one(cwd: &str, home: &str) -> bool {
     let key = comparable(cwd);
     let is_root = key == "/"
         || (key.len() <= 3 && key.as_bytes().get(1) == Some(&b':'))
         || (key.starts_with("//") && key[2..].split('/').filter(|s| !s.is_empty()).count() <= 2);
-    let home = comparable(&home.to_string_lossy());
+    let home = comparable(home);
     is_root || home == key || home.starts_with(&format!("{key}/"))
 }
 
@@ -329,6 +341,29 @@ mod tests {
         for p in [r"C:\Users\me\proj", r"D:\work", r"\\srv\share\repo"] {
             assert!(!too_broad(p, home), "{p} 不该判过宽");
         }
+        // redteam-3 P2：`..`/`.` 折叠后指向主目录或根，同样拒绝。
+        for p in [r"C:\Users\me\proj\..", r"C:\Users\me\.", r"C:\Users\me\a\..\..", r"D:\work\.."] {
+            assert!(too_broad(p, home), "{p} 折叠后过宽");
+        }
+        assert!(!too_broad(r"C:\Users\me\a\..\proj", home));
+    }
+
+    /// 真实目录里用 `..` 绕回主目录：两个预设都不写。
+    #[test]
+    fn dotdot_back_to_home_is_not_pretrusted() {
+        let tmp = std::env::temp_dir().join(format!("meowo-trust-dotdot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let home = tmp.join("home");
+        std::fs::create_dir_all(home.join("proj")).unwrap();
+        std::fs::create_dir_all(home.join(".cursor")).unwrap();
+        let kimi = home.join(".kimi-code");
+        std::fs::create_dir_all(&kimi).unwrap();
+        let sneaky = home.join("proj").join("..").to_string_lossy().into_owned();
+        assert!(!TrustPreset::Kimi.pretrust(Some(&kimi), &home, &sneaky).unwrap());
+        assert!(!TrustPreset::Cursor.pretrust(None, &home, &sneaky).unwrap());
+        assert!(!kimi.join("workspace-trust").exists());
+        assert!(!home.join(".cursor/projects").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

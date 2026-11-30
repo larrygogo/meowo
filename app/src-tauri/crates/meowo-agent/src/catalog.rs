@@ -87,8 +87,11 @@ impl TuiAgentConfig {
 }
 
 // ═══ 深度档的行 ═══
+//
+// 用 `const` 而不是 `static`：插件变体的 `LaunchSpec.stem` 要在编译期直接取 `detect_cmd`
+// （`static` 不能在另一个静态量的初始化里读），这样深度档的可执行名只有表里这一处。
 
-pub static CLAUDE: TuiAgentConfig = TuiAgentConfig {
+pub const CLAUDE: TuiAgentConfig = TuiAgentConfig {
     process_names: &["claude", "claude.exe"],
     resume_args: &["--resume"],
     // Why: ESC+CR（meta+return）= composer 插入换行，ink 官方识别；WT 的 /terminal-setup 给 Shift+Enter
@@ -107,7 +110,7 @@ pub static CLAUDE: TuiAgentConfig = TuiAgentConfig {
     ..TuiAgentConfig::basic("claude", "Claude Code", "claude")
 };
 
-pub static CODEX: TuiAgentConfig = TuiAgentConfig {
+pub const CODEX: TuiAgentConfig = TuiAgentConfig {
     // Why: 会话本体是原生 codex 二进制；npm 包装时它由 node 启动但 hook 由 codex 自身触发，上溯命中
     // codex(.exe) 即可。不收 node.exe（过宽，会把任意 node 进程误判为 agent）。
     process_names: &["codex", "codex.exe"],
@@ -122,7 +125,7 @@ pub static CODEX: TuiAgentConfig = TuiAgentConfig {
     ..TuiAgentConfig::basic("codex", "Codex", "codex")
 };
 
-pub static KIMI: TuiAgentConfig = TuiAgentConfig {
+pub const KIMI: TuiAgentConfig = TuiAgentConfig {
     // Why: Orca 给 kimi 声明了别名 `kimi-code`，这里不收：新版只认安装目录里的 kimi（PATH 上的
     // 可能是旧 Python 版，见 plugins/kimi 的 LAUNCH_MODERN），别名在 PATH 上找不会被用到。本机 2.x
     // 安装目录里也只有 kimi.exe（2026-11-30）。
@@ -140,7 +143,7 @@ pub static KIMI: TuiAgentConfig = TuiAgentConfig {
     ..TuiAgentConfig::basic("kimi", "Kimi Code", "kimi")
 };
 
-pub static OPENCODE: TuiAgentConfig = TuiAgentConfig {
+pub const OPENCODE: TuiAgentConfig = TuiAgentConfig {
     process_names: &["opencode", "opencode.exe"],
     resume_args: &["--session"],
     // Why: 默认 keybind `input_newline` 含 ctrl+j：裸 LF 在输入框里插入换行、不提交（实测 1.19.2）。
@@ -153,7 +156,7 @@ pub static OPENCODE: TuiAgentConfig = TuiAgentConfig {
     ..TuiAgentConfig::basic("opencode", "OpenCode", "opencode")
 };
 
-pub static ANTIGRAVITY: TuiAgentConfig = TuiAgentConfig {
+pub const ANTIGRAVITY: TuiAgentConfig = TuiAgentConfig {
     process_names: &["agy", "agy.exe"],
     // Why: `agy --conversation <id>`（-r / --resume 是 1.5.16 起的别名，changelog）。
     resume_args: &["--conversation"],
@@ -579,6 +582,8 @@ basic_agents! {
     },
     // Orca: Why: `--prompt` exits on completion (kills the hosted session); `-i/--interactive` keeps it interactive.
     // Orca: Why: first-launch trust menu swallows the bracketed paste; pre-write trust so it skips (see agent-trust-presets.ts).
+    // Meowo: 这条 Orca 的信任预写还没搬（写的是 ~/.copilot/config.json，含登录 token，改前要取证），
+    // 所以这一行没有 preflight_trust，首次启动要在终端里自己答信任菜单。
     COPILOT = basic {
         id: "copilot",
         display_name: "GitHub Copilot",

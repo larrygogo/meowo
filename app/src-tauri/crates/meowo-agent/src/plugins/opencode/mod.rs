@@ -127,7 +127,7 @@ static HOOKS: HookSpec = HookSpec {
 /// opencode 是 **bun 编译出的原生二进制**（实测 1.17.20：npm 包的 `bin` 直指 `bin/opencode.exe`，
 /// 184 MB，postinstall 拉平台包）。所以不要 node 包装，也因此有个干净的进程名可查。
 static LAUNCH: LaunchSpec = LaunchSpec {
-    stem: "opencode",
+    stem: crate::catalog::OPENCODE.detect_cmd,
     candidates: &[
         // npm 全局（实测 Windows）：%APPDATA%\npm\node_modules\opencode-ai\bin\opencode.exe
         LaunchCandidate::Exe {

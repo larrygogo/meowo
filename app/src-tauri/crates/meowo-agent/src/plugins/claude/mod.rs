@@ -321,7 +321,7 @@ static AUTH: AuthScheme = AuthScheme {
 };
 
 static LAUNCH: LaunchSpec = LaunchSpec {
-    stem: "claude",
+    stem: crate::catalog::CLAUDE.detect_cmd,
     candidates: &[
         LaunchCandidate::Exe {
             root: Root::Home,

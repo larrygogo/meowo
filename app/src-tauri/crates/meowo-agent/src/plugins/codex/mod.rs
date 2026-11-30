@@ -135,7 +135,7 @@ static AUTH: AuthScheme = AuthScheme {
 };
 
 static LAUNCH: LaunchSpec = LaunchSpec {
-    stem: "codex",
+    stem: crate::catalog::CODEX.detect_cmd,
     candidates: &[
         LaunchCandidate::Exe {
             root: Root::Home,

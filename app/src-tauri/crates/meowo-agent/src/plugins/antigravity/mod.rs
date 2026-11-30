@@ -80,7 +80,7 @@ static HOOKS: HookSpec = HookSpec {
 };
 
 static LAUNCH: LaunchSpec = LaunchSpec {
-    stem: "agy",
+    stem: crate::catalog::ANTIGRAVITY.detect_cmd,
     candidates: &[
         // Windows 官方安装脚本的默认位置（`irm https://antigravity.google/cli/install.ps1 | iex`）。
         LaunchCandidate::Exe {
