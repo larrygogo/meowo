@@ -592,7 +592,10 @@ mod tests {
 
     /// 规则在源码里的位置：缺失时脚本把人直接指过去。按字面在插件目录、再在 crate 根下找。
     fn locate(src: &Path, plugin: &str, text: &str) -> String {
-        let mut files: Vec<PathBuf> = Vec::new();
+        let crate_root = src.parent().unwrap_or(src);
+        // 屏幕规则在数据文件里（见 rules.rs），先找它。
+        let mut files: Vec<PathBuf> =
+            vec![crate_root.join("rules").join(format!("{plugin}.json"))];
         if let Ok(dir) = std::fs::read_dir(src.join("plugins").join(plugin)) {
             // 跳过声明文件本身：要指向规则所在处，不是指向清单。
             let mut list: Vec<PathBuf> = dir
@@ -608,11 +611,11 @@ mod tests {
         }
         let rel = |f: &Path| {
             let tail = f
-                .strip_prefix(src)
+                .strip_prefix(crate_root)
                 .unwrap_or(f)
                 .to_string_lossy()
                 .replace('\\', "/");
-            format!("app/src-tauri/crates/meowo-agent/src/{tail}")
+            format!("app/src-tauri/crates/meowo-agent/{tail}")
         };
         for f in &files {
             let Ok(body) = std::fs::read_to_string(f) else {

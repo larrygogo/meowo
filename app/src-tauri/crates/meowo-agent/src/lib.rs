@@ -53,6 +53,7 @@ pub mod proxy;
 pub mod registry;
 pub mod relay;
 pub mod retired;
+pub mod rules;
 pub mod screen;
 pub mod settings;
 pub mod transcript;

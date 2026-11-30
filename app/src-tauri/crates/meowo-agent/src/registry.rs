@@ -781,8 +781,11 @@ pub trait AgentPlugin: Sync {
     ///
     /// 规则是**数据**：加 agent 只在自己的插件里声明一张表，不必碰宿主的检测引擎——
     /// 与 `canonical_event` 同一条纪律（守住「加 agent 只动 `plugins/`」）。
+    ///
+    /// 照 Orca 改为数据文件（[`crate::rules`]）：默认读 `rules/<id>.json` 与在线更新/用户覆盖的规则集，
+    /// 插件不再在 Rust 里声明。改规则就改 JSON，每条写清 `why`。
     fn screen_rules(&self) -> &'static [crate::screen::ScreenRule] {
-        &[]
+        crate::rules::for_agent(self.id().as_str()).screen
     }
 
     /// CLI 经 OSC 7501 自报 working、屏幕却说明**主回合已经停了**时用的规则（只认 Idle）。
@@ -791,7 +794,7 @@ pub trait AgentPlugin: Sync {
     /// 忙另有 busy_subagents 链路。空 = 自报 working 一律照收。只在有自报时求值，不影响
     /// 没有自报时的 [`Self::screen_rules`]。
     fn reported_working_idle_rules(&self) -> &'static [crate::screen::ScreenRule] {
-        &[]
+        crate::rules::for_agent(self.id().as_str()).reported_working_idle
     }
 
     /// 会话遥测（Stop 正文/模型、上下文占用、transcript、重命名回写）。None = 全部降级。

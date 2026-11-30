@@ -28,7 +28,6 @@ pub mod hook;
 mod lead;
 mod models;
 mod proto;
-mod screen;
 mod store;
 pub mod telemetry;
 
@@ -169,9 +168,6 @@ impl AgentPlugin for Antigravity {
         hook::normalize(raw)
     }
 
-    fn screen_rules(&self) -> &'static [crate::screen::ScreenRule] {
-        screen::RULES
-    }
 
     /// CLI 漂移检查的手工声明部分（正则规则的样例、运行时拼接的字面量），见 cli_text.rs。
     fn cli_text_deps(&self) -> &'static [crate::cli_text::CliTextDep] {

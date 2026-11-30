@@ -10,7 +10,6 @@
 pub mod account;
 mod cli_text;
 mod lead;
-mod screen;
 pub mod telemetry;
 
 use crate::{
@@ -506,9 +505,6 @@ impl AgentPlugin for Kimi {
         Some(&BROKER_QUESTION)
     }
 
-    fn screen_rules(&self) -> &'static [crate::screen::ScreenRule] {
-        screen::RULES
-    }
 
     /// 审批面板（ApprovalPanel；形态与按键语义为官方源码取证，见
     /// `apps/kimi-code/src/tui/components/dialogs/approval-panel.ts @ 0.29）。

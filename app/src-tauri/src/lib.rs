@@ -1,4 +1,5 @@
 mod account;
+mod agent_state_rules;
 mod agent_updates;
 #[cfg(any(target_os = "macos", test))]
 mod app_bundle;
@@ -1831,6 +1832,8 @@ pub fn run() {
             // 托管会话的屏幕状态检测（working/idle/blocked 角标）。在 set_app_handle 之后
             // 启动：状态变化要经 AppHandle 发看板刷新。
             approval_ptys.start_screen_detect();
+            // 屏幕规则的在线更新与覆盖文件热加载（照 Orca，见 agent_state_rules.rs）。
+            agent_state_rules::spawn();
             // 收掉上次运行遗留的 codex app-server（Lead 原生续跑，TUI 已不在）；放后台线程，不卡启动。
             std::thread::spawn(lead_native::codex_app_server::sweep_on_startup);
             // 已停用的「Meowo 托管」会话：驱动它们的 worker 已删除，还挂着运行/等待的收尾为已结束，

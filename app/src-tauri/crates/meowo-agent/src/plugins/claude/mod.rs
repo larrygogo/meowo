@@ -25,7 +25,6 @@ mod catalog;
 mod cli_text;
 pub mod fleet;
 pub mod install;
-mod screen;
 pub mod setup;
 pub mod statusline_usage;
 mod subagent_prompt;
@@ -506,12 +505,6 @@ impl AgentPlugin for Claude {
         } else {
             ProcessScope::Exclusive
         }
-    }
-    fn screen_rules(&self) -> &'static [crate::screen::ScreenRule] {
-        screen::RULES
-    }
-    fn reported_working_idle_rules(&self) -> &'static [crate::screen::ScreenRule] {
-        screen::REPORTED_WORKING_IDLE
     }
     fn cross_account_session(&self) -> Option<&'static crate::profile::CrossAccountSession> {
         Some(&CROSS_ACCOUNT)

@@ -11,7 +11,7 @@
 //! 等你」，也不能把正在跑的会话谎报成阻塞。
 
 /// 屏幕判定出的 agent 状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScreenState {
     Working,
@@ -31,7 +31,8 @@ impl ScreenState {
 
 /// 规则在屏幕的哪一部分求值。锚定区域是「别匹配到整屏偶发文本」的主要手段——
 /// 历史输出里出现过的审批文案不该让当前状态判成阻塞。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Region {
     /// 整屏（末屏文本，非滚动历史）。
     WholeScreen,
@@ -63,7 +64,8 @@ pub enum Region {
 ///
 /// 文本比较统一在**小写**上做（声明侧请直接写小写字面量）；标题类谓词用原文，
 /// 因为它们判的是字符集而非词形。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Matcher {
     /// 区域内**全部**出现这些子串（AND）。
     Contains(&'static [&'static str]),
@@ -113,7 +115,7 @@ pub enum Matcher {
 }
 
 /// 一条屏幕规则。引擎按 `priority` 降序求值，首个命中者胜；平局时先声明者胜。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct ScreenRule {
     /// 稳定标识，出现在 explain 输出里——排障时靠它定位是哪条规则判的。
     pub id: &'static str,
@@ -126,6 +128,7 @@ pub struct ScreenRule {
     /// 命中即**保持**当前状态不变（覆盖层：transcript 查看器、模型选单等）。
     /// 这类规则的 `state` 无意义，引擎不会发布它。
     pub hold: bool,
+    #[serde(rename = "when")]
     pub matcher: Matcher,
 }
 
@@ -159,5 +162,114 @@ impl ScreenRule {
     pub const fn hold(mut self) -> Self {
         self.hold = true;
         self
+    }
+}
+
+/// 规则文件里的匹配条件（[`Matcher`] 的拥有所有权的镜像，JSON 形状与 `Matcher` 的序列化一致）。
+/// 规则从数据文件读进来后经 [`MatcherDef::into_static`] 换成 `'static` 引用：规则集一进程只装
+/// 几次（启动、在线更新、用户改覆盖文件），每次几十 KB，泄漏的代价可以忽略，换来检测热路径
+/// 上零拷贝、与原来的 `&'static [ScreenRule]` 接口完全一致。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum MatcherDef {
+    Contains(Vec<String>),
+    AnyContains(Vec<String>),
+    LineStartsWith(Vec<String>),
+    LineStartsWithContaining(String, Vec<String>),
+    LineRegex(String),
+    CharRunAtLeast(String, usize),
+    NumberedOption(char, String),
+    BareYes,
+    SoleCharLineIn(String),
+    BraillePrefixed(Vec<String>),
+    StartsWithCharIn(String),
+    StartsWithCharInRange(char, char),
+    WordCharIn(String),
+    NonEmpty,
+    All(Vec<MatcherDef>),
+    Any(Vec<MatcherDef>),
+    Not(Vec<MatcherDef>),
+}
+
+fn leak_str(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+fn leak_strs(v: Vec<String>) -> &'static [&'static str] {
+    Box::leak(v.into_iter().map(leak_str).collect::<Vec<_>>().into_boxed_slice())
+}
+
+impl MatcherDef {
+    pub fn into_static(self) -> Matcher {
+        fn many(v: Vec<MatcherDef>) -> &'static [Matcher] {
+            Box::leak(
+                v.into_iter()
+                    .map(MatcherDef::into_static)
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            )
+        }
+        match self {
+            Self::Contains(v) => Matcher::Contains(leak_strs(v)),
+            Self::AnyContains(v) => Matcher::AnyContains(leak_strs(v)),
+            Self::LineStartsWith(v) => Matcher::LineStartsWith(leak_strs(v)),
+            Self::LineStartsWithContaining(p, v) => {
+                Matcher::LineStartsWithContaining(leak_str(p), leak_strs(v))
+            }
+            Self::LineRegex(r) => Matcher::LineRegex(leak_str(r)),
+            Self::CharRunAtLeast(c, n) => Matcher::CharRunAtLeast(leak_str(c), n),
+            Self::NumberedOption(c, t) => Matcher::NumberedOption(c, leak_str(t)),
+            Self::BareYes => Matcher::BareYes,
+            Self::SoleCharLineIn(c) => Matcher::SoleCharLineIn(leak_str(c)),
+            Self::BraillePrefixed(v) => Matcher::BraillePrefixed(leak_strs(v)),
+            Self::StartsWithCharIn(c) => Matcher::StartsWithCharIn(leak_str(c)),
+            Self::StartsWithCharInRange(a, b) => Matcher::StartsWithCharInRange(a, b),
+            Self::WordCharIn(c) => Matcher::WordCharIn(leak_str(c)),
+            Self::NonEmpty => Matcher::NonEmpty,
+            Self::All(v) => Matcher::All(many(v)),
+            Self::Any(v) => Matcher::Any(many(v)),
+            Self::Not(v) => Matcher::Not(many(v)),
+        }
+    }
+
+    /// 规则里的正则都能编译。下载来的规则集任一条编译不过就整份拒收（保留上次可用的版本）。
+    pub fn check(&self) -> Result<(), String> {
+        match self {
+            Self::LineRegex(r) => regex::Regex::new(r).map(|_| ()).map_err(|e| e.to_string()),
+            Self::All(v) | Self::Any(v) | Self::Not(v) => v.iter().try_for_each(Self::check),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// 规则文件里的一条规则。字段与 [`ScreenRule`] 一一对应，外加照 Orca 的 `why`：这条规则
+/// 为什么这么写、依据哪次取证。`when` 对应 Orca 规则文件里的同名字段。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RuleDef {
+    pub id: String,
+    #[serde(default)]
+    pub why: Vec<String>,
+    pub state: ScreenState,
+    pub priority: i32,
+    pub region: Region,
+    #[serde(default)]
+    pub visible: bool,
+    #[serde(default)]
+    pub hold: bool,
+    pub when: MatcherDef,
+}
+
+impl RuleDef {
+    pub fn into_static(self) -> ScreenRule {
+        ScreenRule {
+            id: leak_str(self.id),
+            state: self.state,
+            priority: self.priority,
+            region: self.region,
+            visible: self.visible,
+            hold: self.hold,
+            matcher: self.when.into_static(),
+        }
     }
 }

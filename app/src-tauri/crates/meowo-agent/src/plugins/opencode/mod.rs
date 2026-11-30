@@ -25,7 +25,6 @@ pub mod account;
 mod cli_text;
 mod lead;
 mod models;
-mod screen;
 mod store;
 mod telemetry;
 
@@ -192,9 +191,6 @@ impl AgentPlugin for Opencode {
         ))
     }
 
-    fn screen_rules(&self) -> &'static [crate::screen::ScreenRule] {
-        screen::RULES
-    }
 
     fn id(&self) -> AgentId {
         id::OPENCODE

@@ -18,7 +18,6 @@ mod cli_text;
 mod exec_script;
 mod lead;
 mod lineage;
-mod screen;
 mod subagents;
 pub mod setup;
 pub mod telemetry;
@@ -276,9 +275,6 @@ impl AgentPlugin for Codex {
         Some(&BROKER_APPROVAL)
     }
 
-    fn screen_rules(&self) -> &'static [crate::screen::ScreenRule] {
-        screen::RULES
-    }
 
     fn id(&self) -> AgentId {
         id::CODEX
