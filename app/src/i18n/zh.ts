@@ -2650,7 +2650,7 @@ export const zh = {
     // 能力如实告知：官方不给数据 / 插件未实现，都明写「不支持」，不留空白让人以为是 bug。
     contextUnsupported: "上下文占用：该 Agent 不支持显示",
     chatUi: "新会话用对话界面",
-    chatUiHint: "不开终端，直接在对话页收发和审批；随时可在终端继续",
+    chatUiHint: "在对话页直接收发和审批，随时可回终端",
     hookReport: "状态上报",
     hookReportHint: "名单显示运行和等待靠它。关掉会撤掉接入",
     hookReportFailed: "没改成：",

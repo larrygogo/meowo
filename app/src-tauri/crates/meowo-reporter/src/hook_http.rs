@@ -169,6 +169,29 @@ fn pid_alive(pid: u32, exe: Option<&str>) -> bool {
     }
 }
 
+/// 非 Windows：sysinfo 只刷新这一个 pid，再比进程名（pid 被别的程序复用时当它不在）。
+#[cfg(not(windows))]
+fn pid_alive(pid: u32, exe: Option<&str>) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    if pid == 0 {
+        return false;
+    }
+    let mut sys = System::new();
+    let target = Pid::from_u32(pid);
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[target]),
+        true,
+        ProcessRefreshKind::new(),
+    );
+    let Some(proc_) = sys.process(target) else {
+        return false;
+    };
+    match exe {
+        Some(want) => same_exe(&proc_.name().to_string_lossy(), want),
+        None => true,
+    }
+}
+
 /// 进程映像路径的文件名与端点文件记下的是否相同（不分大小写）。
 #[cfg_attr(not(windows), allow(dead_code))]
 fn same_exe(image: &str, want: &str) -> bool {

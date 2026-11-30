@@ -2344,7 +2344,7 @@ export const en: Dict = {
     // Be honest about capabilities: say "not supported" plainly instead of leaving a blank.
     contextUnsupported: "Context usage: not available for this Agent",
     chatUi: "Use chat view for new sessions",
-    chatUiHint: "No terminal: send and approve right in the chat page. Continue in a terminal anytime.",
+    chatUiHint: "Send and approve right in the chat page. Switch to the terminal anytime.",
     hookReport: "Status reporting",
     hookReportHint: "Lets the list show running and waiting. Turning it off removes the integration.",
     hookReportFailed: "Couldn't change it: ",
