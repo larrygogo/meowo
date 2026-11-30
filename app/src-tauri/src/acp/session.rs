@@ -30,6 +30,8 @@ struct AcpSession {
     reply: Mutex<String>,
     /// 还没答的权限请求 id，中断或退出时撤卡。
     open_requests: Mutex<Vec<String>>,
+    /// 撤卡要经审批表（中断时用）。
+    broker: crate::pty::PtyBroker,
 }
 
 fn sessions() -> &'static Mutex<HashMap<i64, Arc<AcpSession>>> {
@@ -157,6 +159,7 @@ pub(crate) fn start(
         acp_session_id: acp_id,
         reply: Mutex::default(),
         open_requests: Mutex::default(),
+        broker: broker.clone(),
     });
     sessions()
         .lock()
@@ -228,12 +231,20 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
 }
 
 /// 中断当前回合（`session/cancel`），挂着的权限卡一并撤掉。
+///
+/// ACP 要求客户端取消后对仍挂着的 `session/request_permission` 回 `cancelled`；只发 cancel 不撤卡，
+/// 卡片和 agent 的回合都会挂到 APPROVAL_TIMEOUT（redteam-1 D3）。撤卡让 hold_external_approval
+/// 立即返回 Pass，ask_permission 据此回 cancelled。
 pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
-    session
+    let sent = session
         .peer
         .notify("session/cancel", json!({"sessionId": session.acp_session_id}))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string());
+    for request_id in session.open_requests.lock().map(|r| r.clone()).unwrap_or_default() {
+        session.broker.cancel_external_approval(&request_id);
+    }
+    sent
 }
 
 /// 结束 ACP 进程。会话行由 Closed 处理收尾成 ended；之后「恢复」即在终端里接着这个会话。

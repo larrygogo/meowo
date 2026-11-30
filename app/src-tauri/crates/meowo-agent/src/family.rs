@@ -160,32 +160,42 @@ pub fn strip_hooks(text: &str, agent_id: &str, command: CommandSpec) -> Option<S
     serde_json::to_string_pretty(&root).ok().map(|s| s + "\n")
 }
 
+/// 这个 id 是不是 Claude 兼容家族的成员（声明表里写了 `family:`、有 hook 事件表的基础档）。
+pub fn is_member(id: &str) -> bool {
+    member(id).is_some()
+}
+
+fn member(id: &str) -> Option<&'static dyn crate::registry::AgentPlugin> {
+    use crate::registry::AgentPlugin;
+    crate::catalog::BASIC
+        .iter()
+        .find(|p| p.id().as_str() == id)
+        .filter(|p| p.variants().first().is_some_and(|v| !v.hooks.events.is_empty()))
+        .map(|p| *p as &dyn AgentPlugin)
+}
+
+/// 撤掉一家家族成员的 Meowo hook（设置页关掉「状态上报」、卸载 Meowo 时用）。只摘 Meowo 写的条目。
+/// 返回做了什么；没装、没配置目录、本来就没接时返回 None。
+pub fn uninstall_one(id: &str) -> Option<String> {
+    let plugin = member(id)?;
+    let v = plugin.variants().first()?;
+    let inst = plugin.detect()?;
+    let file = inst.data_dir.join(v.hooks.config_rel);
+    let text = std::fs::read_to_string(&file).ok()?;
+    let next = strip_hooks(&text, plugin.id().as_str(), v.hooks.command)?;
+    Some(match crate::fsutil::write_atomic(&file, &next) {
+        Ok(()) => format!("removed meowo hooks: {}", file.display()),
+        Err(e) => format!("failed to remove hooks ({e}): {}", file.display()),
+    })
+}
+
 /// 卸载 Meowo 时撤掉所有家族成员的 hook（reporter `uninstall-cleanup` 调）。返回做了什么，每处一行。
 pub fn uninstall_sweep() -> Vec<String> {
     use crate::registry::AgentPlugin;
-    let mut report = Vec::new();
-    for plugin in crate::catalog::BASIC {
-        let Some(v) = plugin.variants().first() else {
-            continue;
-        };
-        if v.hooks.events.is_empty() {
-            continue;
-        }
-        let Some(inst) = plugin.detect() else {
-            continue;
-        };
-        let file = inst.data_dir.join(v.hooks.config_rel);
-        let Ok(text) = std::fs::read_to_string(&file) else {
-            continue;
-        };
-        if let Some(next) = strip_hooks(&text, plugin.id().as_str(), v.hooks.command) {
-            match crate::fsutil::write_atomic(&file, &next) {
-                Ok(()) => report.push(format!("removed meowo hooks: {}", file.display())),
-                Err(e) => report.push(format!("failed to remove hooks ({e}): {}", file.display())),
-            }
-        }
-    }
-    report
+    crate::catalog::BASIC
+        .iter()
+        .filter_map(|p| uninstall_one(p.id().as_str()))
+        .collect()
 }
 
 #[cfg(test)]

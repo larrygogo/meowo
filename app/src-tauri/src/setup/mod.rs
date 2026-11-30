@@ -49,6 +49,10 @@ fn auto_wire_enabled_from(debug: bool, flag: Option<&str>) -> bool {
 
 /// 接线一个 agent。`reporter` 由调用方预解析，避免 apply_all 里逐个重复查 sidecar。
 fn wire(plugin: &dyn meowo_agent::AgentPlugin, reporter: Option<&str>) -> Option<RepairReason> {
+    // 用户在设置里关掉了这家的「状态上报」：任何接线路径（启动、安装后、手动修复）都不接。
+    if hooks_switched_off(plugin.id().as_str()) {
+        return None;
+    }
     let dir = meowo_dir();
     let version = plugin
         .wiring()
@@ -161,6 +165,42 @@ fn wire_all_profiles(reporter: Option<&str>) {
         }
     }
     let _ = reporter; // wire_profile 自行解析 reporter（与默认账号同源）
+}
+
+/// 这家是不是家族成员且被用户关掉了「状态上报」。深度档不受这个开关管。
+fn hooks_switched_off(id: &str) -> bool {
+    meowo_agent::family::is_member(id) && crate::settings::load_settings().hooks_off.contains(id)
+}
+
+/// 设置页「状态上报」开关（只对 Claude 兼容家族成员）：关 = 摘掉 Meowo 写的 hook 并记下，之后启动不再接；
+/// 开 = 去掉记录并立即接线。照 Orca `applyAgentStatusHooksEnabled` 对停用 agent 的处理。
+#[tauri::command]
+pub(crate) async fn set_agent_hooks(agent_id: String, enabled: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !meowo_agent::family::is_member(&agent_id) {
+            return Err(format!("{agent_id} 不是 Claude 兼容家族成员，没有这个开关"));
+        }
+        crate::settings::update_settings(|s| {
+            if enabled {
+                s.hooks_off.remove(&agent_id);
+            } else {
+                s.hooks_off.insert(agent_id.clone());
+            }
+            Ok(())
+        })?;
+        if enabled {
+            if let Some(p) = meowo_agent::by_id(&agent_id) {
+                if let Some(reason) = wire(p, sibling_reporter().as_deref()) {
+                    return Err(format!("接线失败：{reason:?}"));
+                }
+            }
+        } else if let Some(line) = meowo_agent::family::uninstall_one(&agent_id) {
+            eprintln!("[hooks] {line}");
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 pub fn apply_provider(id: AgentId) -> Option<RepairReason> {

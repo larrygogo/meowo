@@ -6,15 +6,26 @@
 //! - 用户改了覆盖文件 `~/.meowo/agent-state-rules/override.json` 后一分钟内生效，不用重启。
 //!
 //! dev 版不下载（Orca 同样只在打包版下载）：开发时要验证的是工作区里的 `rules/*.json`，
-//! 下载来的版本会把它盖掉。
+//! 下载来的版本会把它盖掉。设了 `MEOWO_AGENT_STATE_RULES_URL` 时例外：下载地址换成它，dev 版也下载，
+//! 用来对本地服务器验证下载、404、断网与坏文件时保留上一份（redteam-1：固定地址没法测这些路径）。
 
 use std::io::Read;
 use std::time::{Duration, Instant, SystemTime};
 
 use meowo_agent::rules;
 
+/// 测试用的下载地址（见模块文档）。
+const ENV_URL: &str = "MEOWO_AGENT_STATE_RULES_URL";
+
+fn url_override() -> Option<String> {
+    std::env::var(ENV_URL).ok().filter(|u| !u.trim().is_empty())
+}
+
 /// 规则集发布在 GitHub Release 的固定 tag 下；tag 带引擎版本，引擎升级后旧客户端不会拿到新原语的规则。
 fn download_url() -> String {
+    if let Some(url) = url_override() {
+        return url;
+    }
     format!(
         "https://github.com/larrygogo/meowo/releases/download/agent-state-rules-engine-{}/agent-state-rules.json",
         rules::ENGINE_VERSION
@@ -52,8 +63,8 @@ fn refresh() {
             eprintln!("[agent-state-rules] 已切换到第 {v} 版（{}）", src.as_str());
         }
         Ok(false) => {}
-        // 发布前（还没有这个 Release）是 404，属正常，不刷屏。
-        Err(e) if e.contains("404") => {}
+        // 发布前（还没有这个 Release）是 404，属正常，不刷屏；指定了测试地址时照样打出来。
+        Err(e) if e.contains("404") && url_override().is_none() => {}
         Err(e) => eprintln!("[agent-state-rules] 下载失败，沿用当前规则：{e}"),
     }
 }
@@ -66,7 +77,7 @@ fn override_mtime() -> Option<SystemTime> {
 /// 启动后台线程。只在应用启动时调用一次。
 pub fn spawn() {
     std::thread::spawn(|| {
-        let download = !cfg!(debug_assertions);
+        let download = !cfg!(debug_assertions) || url_override().is_some();
         let mut last_override = override_mtime();
         let mut next_fetch = Instant::now();
         loop {

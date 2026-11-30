@@ -577,6 +577,11 @@ export function cancelAcpTurn(sessionId: number): Promise<void> {
   return invoke("cancel_acp_turn", { sessionId });
 }
 
+/** Claude 兼容家族成员的「状态上报」开关：关 = 摘掉 Meowo 的 hook、启动不再接；开 = 立即接线。 */
+export function setAgentHooks(agentId: string, enabled: boolean): Promise<void> {
+  return invoke("set_agent_hooks", { agentId, enabled });
+}
+
 /** 结束对话界面（ACP）的进程；之后对话页的「恢复」在终端里接着这个会话。 */
 export function stopAcpSession(sessionId: number): Promise<void> {
   return invoke("stop_acp_session", { sessionId });
@@ -1385,6 +1390,8 @@ export type Settings = {
   usage_polling_disabled: string[];
   /** 每个 agent 新建会话用哪种界面：`"chat"` = 对话界面（ACP），缺席 = 终端。 */
   agent_ui: Record<string, string>;
+  /** 关掉了「状态上报」的家族成员 id（由 setAgentHooks 维护）。缺省空。 */
+  hooks_off: string[];
   /** 是否在卡片显示对话预览（你的提问 + AI 回复两行）。缺省开启。 */
   preview_enabled: boolean;
   /** 已停用的「点击穿透」（灵动岛上打开会点不动，2026-11-05 移除），只为兼容旧配置保留。 */

@@ -124,12 +124,27 @@ fn candidates(db: &Path) -> Vec<(u16, String)> {
             }
         }
     }
-    if let Some(ep) = read_endpoint(db) {
+    // App 退出后端点文件还在（停止时不删，见 write_endpoint）。Windows 上连已关闭的回环端口要等满
+    // CONNECT_TIMEOUT，每个 hook 白白多 0.3 秒（redteam-1 实测 0.011s→0.325s）；先看写文件的 App
+    // 进程还在不在，只刷新这一个 pid，几毫秒。
+    if let Some(ep) = read_endpoint(db).filter(|ep| pid_alive(ep.pid)) {
         if !out.iter().any(|(p, t)| *p == ep.port && *t == ep.token) {
             out.push((ep.port, ep.token));
         }
     }
     out
+}
+
+/// 写端点文件的 App 进程是否还活着。只刷新这一个 pid，不做全量进程扫描（跑在 hook 热路径上）。
+fn pid_alive(pid: u32) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    if pid == 0 {
+        return false;
+    }
+    let pid = Pid::from_u32(pid);
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::new());
+    sys.process(pid).is_some()
 }
 
 /// 把事件交给 App。
@@ -189,8 +204,9 @@ fn parse_response(raw: &[u8]) -> Attempt {
         .unwrap_or(0);
     match status {
         200 => serde_json::from_str(body).map_or(Attempt::Lost, Attempt::Reply),
-        // 4xx：App 明确没处理（token、库、请求体）。
-        400..=499 => Attempt::NotProcessed,
+        // 4xx：App 明确没处理（token、库、请求体）。503 同理：按语义是「服务暂不可用、没处理」，
+        // 旧版 App 打不开库时回的就是它（redteam-1 D1：曾被当成「不确定」丢掉事件）。
+        400..=499 | 503 => Attempt::NotProcessed,
         // 5xx 或认不出：可能处理了一半，按「不确定」不重复落库。
         _ => Attempt::Lost,
     }
@@ -209,8 +225,9 @@ pub fn serve(db: &Path, body: &str, now_ms: i64) -> (u16, String) {
     };
     let store = match meowo_store::Store::open(db) {
         Ok(s) => s,
-        // 库打不开时 App 什么也没写：让 reporter 自己试。
-        Err(_) => return (503, "{}".into()),
+        // 库打不开时 App 什么也没写：回 4xx 让 reporter 退回本地落库（5xx 会被当成「可能处理了一半」
+        // 而不重试，事件就丢了，redteam-1 D1）。424 = 依赖（库）失败。
+        Err(_) => return (424, "{}".into()),
     };
     let (result, tab_title) = crate::dispatch::dispatch_remote(
         &store,
@@ -240,8 +257,55 @@ mod tests {
         ));
         assert!(matches!(parse_response(b"HTTP/1.1 403 Forbidden\r\n\r\n"), Attempt::NotProcessed));
         assert!(matches!(parse_response(b"HTTP/1.1 409 Conflict\r\n\r\n{}"), Attempt::NotProcessed));
+        assert!(matches!(parse_response(b"HTTP/1.1 503 Service Unavailable\r\n\r\n{}"), Attempt::NotProcessed));
         assert!(matches!(parse_response(b"HTTP/1.1 500 Oops\r\n\r\n{}"), Attempt::Lost));
         assert!(matches!(parse_response(b""), Attempt::Lost));
+    }
+
+    /// redteam-1 D1：库打不开时必须回 4xx，reporter 才会退回本地落库，事件不丢。
+    #[test]
+    fn unopenable_db_is_a_client_error_so_reporter_falls_back() {
+        let dir = std::env::temp_dir().join(format!("meowo-hook-noopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // 库路径是个目录：Store::open 必然失败。
+        let db = dir.join("board.db");
+        std::fs::create_dir_all(&db).unwrap();
+        let req = HookRequest {
+            provider: "codex".into(),
+            payload: r#"{"hook_event_name":"SessionStart","session_id":"s","cwd":"/tmp"}"#.into(),
+            db: db.to_string_lossy().into(),
+            profile: None,
+            owner_pid: None,
+        };
+        let (code, _) = serve(&db, &serde_json::to_string(&req).unwrap(), 0);
+        assert!((400..500).contains(&code), "got {code}");
+        let raw = format!("HTTP/1.1 {code} X\r\n\r\n{{}}");
+        assert!(matches!(parse_response(raw.as_bytes()), Attempt::NotProcessed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// redteam-1 D2：App 已退出、端点文件还在时不去连它（否则每个 hook 白等 0.3 秒）。
+    #[test]
+    fn endpoint_of_dead_app_is_skipped() {
+        let dir = std::env::temp_dir().join(format!("meowo-hook-dead-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("board.db");
+        std::fs::write(&db, b"").unwrap();
+        let live = Endpoint { port: 4242, token: "t".into(), db: db.to_string_lossy().into(), pid: std::process::id() };
+        write_endpoint(&db, &live).unwrap();
+        assert!(read_endpoint(&db).filter(|ep| pid_alive(ep.pid)).is_some());
+        // 一个已退出进程的 pid：起一个子进程、等它结束。
+        let mut child = if cfg!(windows) {
+            std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap()
+        } else {
+            std::process::Command::new("true").spawn().unwrap()
+        };
+        let dead = child.id();
+        child.wait().unwrap();
+        write_endpoint(&db, &Endpoint { pid: dead, ..live }).unwrap();
+        assert!(read_endpoint(&db).filter(|ep| pid_alive(ep.pid)).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

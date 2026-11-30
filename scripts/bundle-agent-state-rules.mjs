@@ -36,6 +36,8 @@ for (const a of agents) {
 }
 const bundle = { version: num("BUNDLED_VERSION"), engineVersion, agents };
 const text = JSON.stringify(bundle);
-if (text.length > 256 * 1024) throw new Error(`规则集 ${text.length} 字节，超过客户端上限 256KB`);
+// 按 UTF-8 字节数算（客户端 MAX_BYTES 也是字节）：why 里中文多，字符数会少算约三成（redteam-1 D7）。
+const bytes = Buffer.byteLength(text, "utf8");
+if (bytes > 256 * 1024) throw new Error(`规则集 ${bytes} 字节，超过客户端上限 256KB`);
 writeFileSync(out, text);
-console.log(`已写出 ${out}：第 ${bundle.version} 版，${agents.length} 家，${text.length} 字节`);
+console.log(`已写出 ${out}：第 ${bundle.version} 版，${agents.length} 家，${bytes} 字节`);

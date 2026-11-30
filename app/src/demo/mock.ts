@@ -30,6 +30,7 @@ export const store: Store = {
     profile_switch_running: "ask",
     usage_polling_disabled: [],
     agent_ui: {},
+    hooks_off: [],
     preview_enabled: true,
     click_through_enabled: false,
     browser_agent: true,

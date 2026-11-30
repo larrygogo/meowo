@@ -156,8 +156,40 @@ fn read_bundle(path: &Path) -> Option<Result<RulesBundle, String>> {
     Some(parse_bundle(&text))
 }
 
+/// 上一份能用的下载/覆盖规则集。文件写坏了用它顶上（照 Orca「failures retain the last good copy」，
+/// redteam-1 D4：此前写坏覆盖文件会静默退回内置）；文件被删掉则清空（用户撤掉了覆盖）。
+#[derive(Default)]
+struct LastGood {
+    cache: Option<RulesBundle>,
+    overrides: Option<RulesBundle>,
+}
+
+static LAST_GOOD: std::sync::Mutex<LastGood> = std::sync::Mutex::new(LastGood {
+    cache: None,
+    overrides: None,
+});
+
+/// 读一份规则集文件：合法就记为「上一份能用的」，不合法沿用上一份，不存在就清掉记忆。
+fn read_or_last_good(path: &Path, slot: &mut Option<RulesBundle>, what: &str) -> Option<RulesBundle> {
+    match read_bundle(path) {
+        Some(Ok(b)) => {
+            *slot = Some(b.clone());
+            Some(b)
+        }
+        Some(Err(e)) => {
+            let kept = slot.as_ref().map(|b| b.version);
+            eprintln!("[agent-state-rules] {what}不可用（{e}），沿用上一份能用的：{kept:?}");
+            slot.clone()
+        }
+        None => {
+            *slot = None;
+            None
+        }
+    }
+}
+
 /// 按优先级算出要生效的规则集：内置打底，下载版（更新时）与用户覆盖按 agent 合并在上面。
-fn resolve(dir: Option<&Path>) -> Active {
+fn resolve(dir: Option<&Path>, last: &mut LastGood) -> Active {
     let mut files: HashMap<String, AgentRulesFile> = bundled_files()
         .into_iter()
         .map(|f| (f.id.clone(), f))
@@ -165,23 +197,17 @@ fn resolve(dir: Option<&Path>) -> Active {
     let mut version = BUNDLED_VERSION;
     let mut source = RulesSource::Bundled;
     if let Some(dir) = dir {
-        match read_bundle(&dir.join("cache.json")) {
-            Some(Ok(b)) if b.version > BUNDLED_VERSION => {
+        if let Some(b) = read_or_last_good(&dir.join("cache.json"), &mut last.cache, "下载缓存") {
+            if b.version > BUNDLED_VERSION {
                 version = b.version;
                 source = RulesSource::Downloaded;
                 files.extend(b.agents.into_iter().map(|f| (f.id.clone(), f)));
             }
-            Some(Err(e)) => eprintln!("[agent-state-rules] 下载缓存不可用，忽略：{e}"),
-            _ => {}
         }
-        match read_bundle(&dir.join("override.json")) {
-            Some(Ok(b)) => {
-                version = b.version;
-                source = RulesSource::Override;
-                files.extend(b.agents.into_iter().map(|f| (f.id.clone(), f)));
-            }
-            Some(Err(e)) => eprintln!("[agent-state-rules] 覆盖文件不可用，忽略：{e}"),
-            None => {}
+        if let Some(b) = read_or_last_good(&dir.join("override.json"), &mut last.overrides, "覆盖文件") {
+            version = b.version;
+            source = RulesSource::Override;
+            files.extend(b.agents.into_iter().map(|f| (f.id.clone(), f)));
         }
     }
     Active {
@@ -191,11 +217,16 @@ fn resolve(dir: Option<&Path>) -> Active {
     }
 }
 
+fn resolve_from_disk() -> Active {
+    let mut last = LAST_GOOD.lock().unwrap_or_else(|p| p.into_inner());
+    resolve(rules_dir().as_deref(), &mut last)
+}
+
 fn active() -> Arc<Active> {
     if let Some(a) = ACTIVE.read().ok().and_then(|g| g.clone()) {
         return a;
     }
-    let fresh = Arc::new(resolve(rules_dir().as_deref()));
+    let fresh = Arc::new(resolve_from_disk());
     if let Ok(mut g) = ACTIVE.write() {
         // 两个线程同时首次加载时以先写入者为准，后到的结果丢弃（内容相同）。
         return g.get_or_insert_with(|| fresh.clone()).clone();
@@ -219,7 +250,7 @@ pub fn active_version() -> (u64, RulesSource) {
 
 /// 重新从磁盘读取（下载完成、用户改了覆盖文件之后调用）。返回新生效的版本与来源。
 pub fn reload() -> (u64, RulesSource) {
-    let fresh = Arc::new(resolve(rules_dir().as_deref()));
+    let fresh = Arc::new(resolve_from_disk());
     let out = (fresh.version, fresh.source);
     if let Ok(mut g) = ACTIVE.write() {
         *g = Some(fresh);
@@ -301,7 +332,7 @@ mod tests {
     #[test]
     fn without_files_bundled_rules_apply() {
         let dir = tmp("none");
-        let a = resolve(Some(&dir));
+        let a = resolve(Some(&dir), &mut LastGood::default());
         assert_eq!(a.source, RulesSource::Bundled);
         assert!(!a.by_agent["claude"].screen.is_empty());
     }
@@ -311,7 +342,7 @@ mod tests {
         let dir = tmp("override");
         std::fs::write(dir.join("cache.json"), bundle_with(BUNDLED_VERSION + 5, "codex", "dl", "x")).unwrap();
         std::fs::write(dir.join("override.json"), bundle_with(0, "kimi", "mine", "y")).unwrap();
-        let a = resolve(Some(&dir));
+        let a = resolve(Some(&dir), &mut LastGood::default());
         assert_eq!(a.source, RulesSource::Override);
         assert_eq!(a.by_agent["kimi"].screen[0].id, "mine");
         assert_eq!(a.by_agent["codex"].screen[0].id, "dl");
@@ -323,9 +354,26 @@ mod tests {
     fn stale_download_loses_to_bundled() {
         let dir = tmp("stale");
         std::fs::write(dir.join("cache.json"), bundle_with(BUNDLED_VERSION, "codex", "old", "x")).unwrap();
-        let a = resolve(Some(&dir));
+        let a = resolve(Some(&dir), &mut LastGood::default());
         assert_eq!(a.source, RulesSource::Bundled);
         assert_ne!(a.by_agent["codex"].screen[0].id, "old");
+    }
+
+    /// redteam-1 D4：覆盖文件写坏了，沿用上一份能用的覆盖规则，而不是静默退回内置；删掉才退回。
+    #[test]
+    fn broken_override_keeps_last_good_copy() {
+        let dir = tmp("lastgood");
+        let mut last = LastGood::default();
+        std::fs::write(dir.join("override.json"), bundle_with(7, "kimi", "good", "x")).unwrap();
+        let a = resolve(Some(&dir), &mut last);
+        assert_eq!((a.version, a.source), (7, RulesSource::Override));
+        std::fs::write(dir.join("override.json"), bundle_with(8, "kimi", "bad", "(")).unwrap();
+        let b = resolve(Some(&dir), &mut last);
+        assert_eq!((b.version, b.source), (7, RulesSource::Override));
+        assert_eq!(b.by_agent["kimi"].screen[0].id, "good");
+        std::fs::remove_file(dir.join("override.json")).unwrap();
+        let c = resolve(Some(&dir), &mut last);
+        assert_eq!(c.source, RulesSource::Bundled);
     }
 
     #[test]
@@ -333,7 +381,7 @@ mod tests {
         let dir = tmp("invalid");
         std::fs::write(dir.join("override.json"), bundle_with(9, "kimi", "bad", "(")).unwrap();
         std::fs::write(dir.join("cache.json"), "{not json").unwrap();
-        let a = resolve(Some(&dir));
+        let a = resolve(Some(&dir), &mut LastGood::default());
         assert_eq!(a.source, RulesSource::Bundled);
         assert_ne!(a.by_agent["kimi"].screen[0].id, "bad");
         assert!(parse_bundle(&bundle_with(9, "kimi", "bad", "(")).is_err());

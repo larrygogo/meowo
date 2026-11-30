@@ -1600,7 +1600,7 @@ pub fn run() {
             managed_terminal_pending_launch,
             write_managed_terminal,
             resize_managed_terminal, send_background_prompt,
-            acp::send_acp_prompt, acp::cancel_acp_turn, acp::stop_acp_session,
+            acp::send_acp_prompt, acp::cancel_acp_turn, acp::stop_acp_session, setup::set_agent_hooks,
             screen_detect_explain,
             screen_detect_explain_text,
             pending_interaction,

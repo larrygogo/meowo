@@ -5,6 +5,7 @@ import { appConfirm } from "../../confirm";
 import {
   listAgents,
   availableTerminals,
+  setAgentHooks,
   type AgentId,
   type AgentDescriptor,
   type ProfileView,
@@ -108,7 +109,7 @@ function UsageBar({ lane, label }: { lane: UsageLane; label: string }) {
 
 // 单个 provider 卡片：安装/登录/用量三态。已装且登录 = 现有账号信息 + 用量泳道 + 刷新按钮 + 贴纸显示开关；
 // 已装未登录 = 提示语；未装 = 一键安装按钮。
-function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null }: {
+function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, hookToggle = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null }: {
   provider: AgentId;
   /** 展示名，来自后端 list_agents()（产品名，不翻译）。 */
   name: string;
@@ -149,6 +150,8 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   /** meowo 能否显示该 agent 的上下文占用。false（opencode）→ 卡片显式标注「不支持」。 */
   supportsContext: boolean;
   supportsChatUi?: boolean;
+  /** Claude 兼容家族成员：给「状态上报」开关（关掉即撤掉 Meowo 的 hook，照 Orca 停用 agent）。 */
+  hookToggle?: boolean;
   relay: AgentDescriptor["relay"];
   payload: ProviderAccountPayload | null;
   usage: ProviderUsage | null;
@@ -186,6 +189,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   const acc = payload?.account ?? null;
   // null = 看 active 账号。非 active 的数据只住在这张卡片里，不进 active 缓存，也不影响贴纸。
   const [viewingProfile, setViewingProfile] = useState<ProfileView | null>(null);
+  const [hookErr, setHookErr] = useState("");
   const [profileUsage, setProfileUsage] = useState<ProviderUsage | null>(null);
   const [profileErr, setProfileErr] = useState<UsageFailure | null>(null);
   const [profileRefreshing, setProfileRefreshing] = useState(false);
@@ -858,6 +862,27 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
           <span>{t.account.contextUnsupported}</span>
         </div>
       )}
+      {/* 状态上报（Claude 兼容家族）：关 = 摘掉 Meowo 写的 hook，启动也不再接。后端先改、成功后再同步本地设置。 */}
+      {isInstalled && hookToggle && (
+        <div className="provider-chat-ui-row" data-testid={"agent-hook-toggle-" + provider}>
+          <div className="provider-chat-ui-text">
+            <span className="usage-sticker-label">{t.account.hookReport}</span>
+            <span className="provider-chat-ui-hint">{hookErr ? t.account.hookReportFailed + hookErr : t.account.hookReportHint}</span>
+          </div>
+          <Switch
+            checked={!(settings?.hooks_off ?? []).includes(provider)}
+            onChange={() => {
+              const off = settings?.hooks_off ?? [];
+              const enable = off.includes(provider);
+              setHookErr("");
+              setAgentHooks(provider, enable)
+                .then(() => patchSettings({ hooks_off: enable ? off.filter((id) => id !== provider) : [...off, provider] }))
+                .catch((error) => setHookErr(formatBackendError(error, t.locale)));
+            }}
+            label={t.account.hookReport}
+          />
+        </div>
+      )}
       {/* 对话界面（ACP，照 Orca）：声明了 ACP 的 agent 才有。默认终端，只影响之后新建的会话。 */}
       {isInstalled && supportsChatUi && (
         <div className="provider-chat-ui-row" data-testid={"agent-chat-ui-" + provider}>
@@ -1213,6 +1238,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
         profileShares={cur.profile_shares ?? []}
         supportsContext={cur.supports_context ?? true}
         supportsChatUi={cur.supports_chat_ui ?? false}
+        hookToggle={cur.hook_toggle ?? false}
         relay={cur.relay}
         payload={payload}
         usage={usageMap[cur.id] ?? null}

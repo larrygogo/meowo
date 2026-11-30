@@ -8,6 +8,8 @@
 //! - 托管终端拉起时注入 `MEOWO_HOOK_PORT` / `MEOWO_HOOK_TOKEN`（pty.rs）；
 //! - 安装版启动时写端点文件 `~/.meowo/agent-hooks/endpoint.json`，App 重启后老终端、外部终端
 //!   据此找到新端口。dev 版不写：dev 与安装版共用 `~/.meowo`，抢同一个文件会让安装版收不到。
+//!   设 `MEOWO_DEV_HOOK_ENDPOINT=1` 时 dev 版也写，用来真机验证「重启后重新发现」（会暂时抢走安装版的
+//!   外部终端 hook，测完删掉 endpoint.json 或重启安装版即恢复）。
 //!
 //! token 用的是全权 token 而不是 PTY 那套按会话签发的 scoped token：这里能做的事（写看板库）
 //! 任何以用户身份运行的进程本来就能直接写库做到，按会话收窄没有意义；审批这类要收窄的仍走
@@ -153,7 +155,8 @@ pub fn start() {
         port,
         token: token.clone(),
     });
-    if !cfg!(debug_assertions) {
+    let dev_opt_in = std::env::var("MEOWO_DEV_HOOK_ENDPOINT").is_ok_and(|v| v == "1");
+    if !cfg!(debug_assertions) || dev_opt_in {
         let ep = hook_http::Endpoint {
             port,
             token,
@@ -203,10 +206,10 @@ mod tests {
         let start = r#"{"hook_event_name":"SessionStart","session_id":"s-axum","cwd":"/tmp/p","source":"startup"}"#;
 
         // token 不对：App 不处理，reporter 退回本地。
-        hook_http::write_endpoint(&db, &Endpoint { port, token: "bad".into(), db: db.to_string_lossy().into(), pid: 1 }).unwrap();
+        hook_http::write_endpoint(&db, &Endpoint { port, token: "bad".into(), db: db.to_string_lossy().into(), pid: std::process::id() }).unwrap();
         assert!(matches!(hook_http::post(&req(start), &db), Outcome::Unreachable));
 
-        hook_http::write_endpoint(&db, &Endpoint { port, token: "tok".into(), db: db.to_string_lossy().into(), pid: 1 }).unwrap();
+        hook_http::write_endpoint(&db, &Endpoint { port, token: "tok".into(), db: db.to_string_lossy().into(), pid: std::process::id() }).unwrap();
         let Outcome::Handled(reply) = hook_http::post(&req(start), &db) else {
             panic!("应由 App 处理");
         };

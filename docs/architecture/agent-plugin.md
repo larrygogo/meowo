@@ -4,6 +4,13 @@
 
 ## 接一家 agent:三种接法
 
+改动量(2026-11-30 按本仓代码数的):
+
+- 基础档:1 个文件(`catalog.rs`)、1 行声明。
+- 家族:2 个文件(`family.rs` 加事件表与配置目录约 20 行,`catalog.rs` 的那一行加 `family:`)。
+- 深度档:插件目录 + `plugins/mod.rs`、`id.rs`、`registry.rs`、`catalog.rs`、`rules/<id>.json`、`rules.rs`
+  至少 7 处,见文末。
+
 | 接法 | 要写什么 | 用户得到什么 | 例子 |
 |---|---|---|---|
 | 基础档 | 声明表加一行 | 新建会话能选中它、托管终端、名单上有卡片 | `ante`、`aider` 等 33 家 |
@@ -305,11 +312,16 @@ CLI 自己决定」,不替它猜);模型名随版本频繁更迭的 codex **不�
 
 **插件与注册表**:
 
-1. 新增 `crates/meowo-agent/src/plugins/antigravity/`(`mod.rs` 必需;hook 负载改写、屏幕规则、
+1. 新增 `crates/meowo-agent/src/plugins/antigravity/`(`mod.rs` 必需;hook 负载改写、
    模型清单、对话库读取、遥测各自一个文件 —— 不需要的能力就不声明,比如 antigravity 没有
    `account.rs`,auth 为 `None`)
 2. `plugins/mod.rs` 加一行 `pub mod antigravity;`,`id.rs` 加 `ANTIGRAVITY`,
-   `registry.rs` 的 `ALL` 补一行 `&ANTIGRAVITY`
+   `registry.rs` 的 `DEEP` 补一行 `&ANTIGRAVITY`
+3. `catalog.rs` 加深度行 `ANTIGRAVITY`(显示名、进程名、恢复参数、换行与中断怪癖,每条附 Why)
+4. 屏幕规则写 `rules/antigravity.json`,在 `rules.rs` 的 `BUNDLED` 登记
+
+> 第 3、4 步是 2026-11 照 Orca 改造后的结构:当初接 antigravity 时这些还写在插件里的 Rust 常量中,
+> 改造时搬了出来。下面列的其余改动是当时的原样记录。
 
 **插件目录以外,这次实际改动的地方**:
 

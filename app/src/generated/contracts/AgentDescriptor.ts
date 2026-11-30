@@ -51,6 +51,11 @@ supports_account: boolean,
  */
 supports_chat_ui: boolean, 
 /**
+ * Claude 兼容家族成员（见 [`crate::family`]）：设置页给「状态上报」开关，关掉即摘 hook、启动不再接
+ * （照 Orca 停用 agent 时 removeManagedAgentHooks）。深度档的 hook 是功能必需，不给开关。
+ */
+hook_toggle: boolean, 
+/**
  * 这个 agent 能不能**用 API Key 登录**（＝插件声明了 `ApiKeyLoginCap`）。
  *
  * 通用能力，目前没有插件声明。给交互式登录走不通、又没有「输入 key」登录子命令的 CLI 用，

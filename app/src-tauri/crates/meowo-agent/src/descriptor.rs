@@ -42,6 +42,10 @@ pub struct AgentDescriptor {
     /// 「新会话用终端 / 对话界面」的选择；默认终端。
     #[serde(default)]
     pub supports_chat_ui: bool,
+    /// Claude 兼容家族成员（见 [`crate::family`]）：设置页给「状态上报」开关，关掉即摘 hook、启动不再接
+    /// （照 Orca 停用 agent 时 removeManagedAgentHooks）。深度档的 hook 是功能必需，不给开关。
+    #[serde(default)]
+    pub hook_toggle: bool,
     /// 这个 agent 能不能**用 API Key 登录**（＝插件声明了 `ApiKeyLoginCap`）。
     ///
     /// 通用能力，目前没有插件声明。给交互式登录走不通、又没有「输入 key」登录子命令的 CLI 用，
@@ -112,6 +116,7 @@ impl AgentDescriptor {
             installed: plugin.is_installed(),
             supports_proxy: plugin.proxy().is_some(),
             supports_chat_ui: plugin.acp().is_some(),
+            hook_toggle: crate::family::is_member(plugin.id().as_str()),
             // 没声明 ProxySpec 的 agent 这两项无意义（前端也不会给它代理行）。
             proxy_covers_all_launches: plugin.proxy().is_some_and(|spec| spec.config_env),
             proxy_accepts_socks: plugin.proxy().is_some_and(|spec| spec.socks),

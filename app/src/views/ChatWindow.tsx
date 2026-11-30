@@ -9,7 +9,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { folderName, pathKey, unquotePath } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
 import { appConfirm } from "../confirm";
-import { forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, cancelAcpTurn, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow,  refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
+import { forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, cancelAcpTurn, stopAcpSession, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow,  refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
 import { hasEscLayers } from "../escLayers";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useVisibleInterval } from "../hooks/useVisibleInterval";
@@ -4139,6 +4139,29 @@ export function ChatWindow() {
   // 门卡上的「恢复会话」:只拉起托管终端(withSendGuard 里的 ensureWritableTerminal),
   // 不发任何内容;成功后轮询把 ptyManaged 翻真,门卡自动让位给 composer。
   const resumeForChat = () => void withSendGuard(async () => true);
+  // 对话界面（ACP）→「在终端继续」（照 Orca：ACP 会话随时可回到 CLI 自己的终端界面）：先结束 ACP 进程，
+  // 会话行收尾成 ended、history 不再带 acp 后，走与「恢复会话」同一条路在托管终端里接着这个会话
+  // （CLI 的会话存储是同一份，kimi -r <id>）。
+  const [continuingInTerminal, setContinuingInTerminal] = useState<number | null>(null);
+  const continueInTerminal = async () => {
+    setContinuingInTerminal(sessionId);
+    setSendError("");
+    try {
+      await stopAcpSession(sessionId);
+    } catch (error) {
+      setContinuingInTerminal(null);
+      setSendError(formatBackendError(error, t.locale));
+    }
+  };
+  useEffect(() => {
+    if (continuingInTerminal == null) return;
+    if (continuingInTerminal !== sessionId) { setContinuingInTerminal(null); return; }
+    if (history && !history.acp && history.status === "ended") {
+      setContinuingInTerminal(null);
+      resumeForChat();
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [continuingInTerminal, sessionId, history]);
   const composeRef = useRef<HTMLElement>(null);
 
   // 「仅收起」：零副作用地把卡收走（不向 PTY 写任何字节），同时留一条可再展开的折叠条。
@@ -5485,6 +5508,18 @@ export function ChatWindow() {
           )}
           {/* sessionId=0(远程未选会话)没有可发送的对象,composer 整体不渲染。 */}
           <footer ref={composeRef} className={"chat-compose" + (dirGone ? " is-dir-gone" : "") + (composerLocked ? " is-locked" : "") + (composerExpanded ? " is-expanded" : "")}>
+          {history?.acp && (
+            <div className="chat-acp-bar" data-testid="chat-acp-bar">
+              <span>{t.chat.acpChatView}</span>
+              <button
+                type="button"
+                className="sbtn"
+                disabled={continuingInTerminal != null || tone === "running"}
+                data-tip={tone === "running" ? t.chat.acpContinueBusy : undefined}
+                onClick={() => void continueInTerminal()}
+              >{continuingInTerminal != null ? t.chat.acpContinuing : t.chat.acpContinueInTerminal}</button>
+            </div>
+          )}
           {(promptLong || composerExpanded) && !compactChrome && (
             <button
               type="button"

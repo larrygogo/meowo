@@ -426,6 +426,7 @@ export function descriptors(installed: string[]): AgentDescriptor[] {
     supports_account: SUPPORTS_ACCOUNT.has(id),
     // 与后端同源：声明了 ACP 的只有 kimi（plugins/kimi/mod.rs 的 ACP）。
     supports_chat_ui: id === "kimi",
+    hook_toggle: false,
     supports_api_key_login: SUPPORTS_API_KEY_LOGIN.has(id),
     // 现役有账号能力的几家都声明了登录入口、也能登出；antigravity 在测试环境不注册账号能力。
     supports_login: SUPPORTS_ACCOUNT.has(id),
