@@ -1886,6 +1886,7 @@ export const en: Dict = {
     nav: { general: "General", appearance: "Appearance", notify: "Notifications", sessions: "Sessions", account: "Agents", github: "Code hosting", remote: "Phone access", shortcuts: "Shortcuts", about: "About" },
     navSearchExtra: { shortcuts: "keyboard shortcuts", notify: "alerts push sound", account: "accounts usage extensions skills MCP commands plugins hooks", github: "Git commit identity user.name user.email GitHub pull request sign in GitLab merge request Gitea Forgejo Codeberg Bitbucket Gitee Enterprise token account" },
     searchPlaceholder: "Search settings",
+    searchResults: "Search results",
     searchClear: "Clear search",
     searchNoResults: "No matching settings",
     saveFailed: (e: string) => `Settings weren't saved: ${e}`,

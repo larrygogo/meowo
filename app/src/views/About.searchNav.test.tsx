@@ -42,19 +42,36 @@ afterEach(() => {
 const onItems = () => Array.from(document.querySelectorAll(".side-nav .nav-item.on")).map((el) => el.textContent);
 const currentItems = () => document.querySelectorAll('.side-nav .nav-item[aria-current="page"]').length;
 
-describe("设置窗：搜索时左栏不高亮分区", () => {
-  it("平时高亮当前分区；输入搜索词后一项都不高亮；清词后恢复", async () => {
+describe("设置窗：搜索时左栏不高亮分区且面包屑切为搜索结果", () => {
+  it("平时高亮当前分区；输入搜索词后一项都不高亮且面包屑切为「搜索结果」；清词后恢复", async () => {
     render(<About />);
     const input = await screen.findByPlaceholderText(zh.settings.searchPlaceholder);
-    expect(onItems()).toEqual([zh.settings.nav.general]);
-    expect(currentItems()).toBe(1);
+    const breadcrumb = screen.getByRole("navigation", { name: zh.settings.breadcrumbLabel });
 
-    fireEvent.change(input, { target: { value: "zzz-没有这个设置" } });
+    // 先切到非默认分区（快捷键），确认搜索时不会滞留旧分区名。
+    fireEvent.click(screen.getByText(zh.settings.nav.shortcuts, { selector: ".side-nav *" }));
+    expect(onItems()).toEqual([zh.settings.nav.shortcuts]);
+    expect(currentItems()).toBe(1);
+    expect(breadcrumb.textContent).toContain(zh.settings.nav.shortcuts);
+
+    fireEvent.change(input, { target: { value: "通知" } });
     expect(onItems()).toEqual([]);
     expect(currentItems()).toBe(0);
+    expect(breadcrumb.textContent).toContain(zh.settings.searchResults);
+    expect(breadcrumb.textContent).not.toContain(zh.settings.nav.shortcuts);
 
     fireEvent.change(input, { target: { value: "" } });
-    expect(onItems()).toEqual([zh.settings.nav.general]);
+    expect(onItems()).toEqual([zh.settings.nav.shortcuts]);
     expect(currentItems()).toBe(1);
+    expect(breadcrumb.textContent).toContain(zh.settings.nav.shortcuts);
+
+    // 搜索态下点击左侧分区：清词并直接切到该分区。
+    fireEvent.change(input, { target: { value: "zzz-没有这个设置" } });
+    expect(onItems()).toEqual([]);
+    expect(breadcrumb.textContent).toContain(zh.settings.searchResults);
+    fireEvent.click(screen.getByText(zh.settings.nav.notify, { selector: ".side-nav *" }));
+    expect((input as HTMLInputElement).value).toBe("");
+    expect(onItems()).toEqual([zh.settings.nav.notify]);
+    expect(breadcrumb.textContent).toContain(zh.settings.nav.notify);
   });
 });

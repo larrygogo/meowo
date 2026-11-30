@@ -49,9 +49,12 @@ describe("ChatWindow 应用内设置页", () => {
     scroller.scrollTop = 240;
 
     // 点击侧栏底部的「打开设置」按钮：原地进入应用内设置页，不再调用独立窗 open_settings。
+    const statusWrapBefore = document.querySelector<HTMLElement>(".chat-statusbar-wrap");
+    expect(statusWrapBefore?.hidden).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: zh.sticker.openSettings }));
     const backBtn = await screen.findByRole("button", { name: zh.settings.backToApp });
     expect(backBtn).toBeTruthy();
+    expect(document.querySelector<HTMLElement>(".chat-statusbar-wrap")?.hidden).toBe(true);
     expect(invoke.mock.calls.filter(([cmd]) => cmd === "open_settings")).toHaveLength(0);
     // 顶部面包屑显示「设置 / 通用」。
     const breadcrumb = screen.getByRole("navigation", { name: zh.settings.breadcrumbLabel });
@@ -62,9 +65,10 @@ describe("ChatWindow 应用内设置页", () => {
     fireEvent.click(screen.getByText(zh.settings.nav.appearance, { selector: ".side-nav *" }));
     expect(breadcrumb.textContent).toContain(zh.settings.nav.appearance);
 
-    // 点击「返回应用」回到主界面：草稿、会话和滚动位置都还在。
+    // 点击「返回应用」回到主界面：草稿、会话、底部用量状态条和滚动位置都还在。
     fireEvent.click(backBtn);
     await waitFor(() => expect(screen.queryByRole("button", { name: zh.settings.backToApp })).toBeNull());
+    expect(document.querySelector<HTMLElement>(".chat-statusbar-wrap")?.hidden).toBe(false);
     expect(adapter.box().value).toBe("切设置前未发送的草稿");
     expect(document.querySelector<HTMLElement>(".chat-scroll")!.scrollTop).toBe(240);
   });

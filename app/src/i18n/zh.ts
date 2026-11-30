@@ -2161,6 +2161,7 @@ export const zh = {
     // 设置搜索额外匹配的词（不显示）：导航名为排版改短后，旧名里的词仍要能搜到对应分区。
     navSearchExtra: { shortcuts: "键盘", notify: "提醒 推送 提示音", account: "账号 用量 扩展 技能 MCP 命令 插件 钩子", github: "Git 提交身份 user.name user.email GitHub PR 登录 GitLab MR Gitea Forgejo Codeberg Bitbucket Gitee 企业版 令牌 账号" },
     searchPlaceholder: "搜索设置",
+    searchResults: "搜索结果",
     searchNoResults: "没有匹配的设置项",
     searchClear: "清除搜索",
     // T-2（2026-11-12）：各分区保存失败统一一个主语（此前网络分区套「保存失败：」、其余只有原话）。

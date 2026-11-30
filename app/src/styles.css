@@ -4277,8 +4277,10 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 .chat-settings-page { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 /* position:relative 是窄窗浮窗侧栏（.chat-sidebar-overlay/scrim）的定位锚点。 */
 .chat-body { flex: 1; min-height: 0; display: flex; flex-direction: row; position: relative; }
-/* 设置页打开时主工作区只藏不卸，完整保留会话、滚动位置、输入框草稿与终端（.chat-body 的 display:flex 会盖掉 hidden）。 */
+/* 设置页打开时主工作区与底部状态条只藏不卸，完整保留会话、滚动位置、输入框草稿、用量与终端（flex 会盖掉 hidden）。 */
 .chat-body[hidden] { display: none !important; }
+.chat-statusbar-wrap { flex: none; }
+.chat-statusbar-wrap[hidden] { display: none !important; }
 .chat-main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
 /* 会话管理页打开时对话主列只藏不卸（.chat-main 的 display:flex 会盖掉 hidden 属性）。 */
 .chat-main[hidden] { display: none !important; }

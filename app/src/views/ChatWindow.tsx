@@ -6549,14 +6549,16 @@ export function ChatWindow() {
       </div>
       </div>
       {/* 窗口底部常驻状态条（照 Orca 的 StatusBar）：当前对话所用账号的额度。手机远程页、
-          会话管理页、新建会话页不放——没有「当前对话」。 */}
+          会话管理页、新建会话页不放——没有「当前对话」；设置页打开时仅隐藏不卸载，保留已加载用量与轮询状态。 */}
       {!remoteUi() && !adminOpen && !newSessionOpen && history && provider && (
-        <ChatStatusBar
-          provider={provider}
-          profile={history.profile ?? null}
-          agentName={agentDisplayName ?? provider}
-          supportsAccount={currentAgentDescriptor?.supports_account === true}
-        />
+        <div className="chat-statusbar-wrap" hidden={settingsOpen}>
+          <ChatStatusBar
+            provider={provider}
+            profile={history.profile ?? null}
+            agentName={agentDisplayName ?? provider}
+            supportsAccount={currentAgentDescriptor?.supports_account === true}
+          />
+        </div>
       )}
       {annotating && (
         <ImageAnnotator

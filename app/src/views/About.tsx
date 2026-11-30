@@ -1227,6 +1227,8 @@ export function About({
     };
     apply();
     if (!searching) return;
+    // 进入或更新搜索词时回到滚动区顶部，避免残留切搜索前旧分区的滚动偏移截断首条结果。
+    body.scrollTop = 0;
     const observer = new MutationObserver(apply);
     observer.observe(body, { childList: true, subtree: true, characterData: true });
     return () => observer.disconnect();
@@ -1342,7 +1344,12 @@ export function About({
           <nav aria-label={t.settings.breadcrumbLabel} className="settings-breadcrumb">
             <span className="settings-crumb-muted">{t.settings.title}</span>
             <span aria-hidden="true" className="settings-crumb-muted">/</span>
-            {inTeamPage ? (
+            {searching ? (
+              // 跨分区搜索时右侧展示多分区命中结果，面包屑切为「搜索结果」，不再停留进搜索前的旧分区或子页。
+              <span aria-current="page" className="settings-crumb-current">
+                {t.settings.searchResults}
+              </span>
+            ) : inTeamPage ? (
               <>
                 <button type="button" className="settings-crumb-btn" onClick={leaveTeam}>
                   {t.settings.nav.general}
