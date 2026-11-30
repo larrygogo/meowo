@@ -10,7 +10,7 @@ import { isSignedIn, profileLabel } from "../../profileLabel";
 import { openSettingsAt } from "../../settingsNav";
 import { usageFailureText, type UsageFailure } from "../usage/usageView";
 import {
-  Lucide, ProviderIcon, UsageBar, chipLabel, chipParts, fmtDuration, groupName, metricLabel, panelLabel, shown, tightest, timeAgo, usedSections,
+  Lucide, ProviderIcon, UsageBar, chipLabel, chipOrder, chipParts, fmtDuration, groupName, metricLabel, panelLabel, shown, tightest, timeAgo, usedSections,
   type OSection,
 } from "../usage/orcaParts";
 import {
@@ -310,7 +310,7 @@ function Segment({ provider, state, sections, mode, narrow = false, unsupported 
     return <span className="ou-seg ou-muted-50"><ProviderIcon provider={provider} /> --</span>;
   }
   // 精简只留最紧那一项的百分比（时间窗口不写名字，Fable 这类留名字），窗口名和倒计时进悬停提示。
-  const list = compact ? [head] : sections;
+  const list = compact ? [head] : chipOrder(sections);
   const title = compact ? `${agentName} · ${panelLabel(head, t)} · ${shown(head.used, display)}%${head.resetsAt ? ` · ${resetsCaption(head.resetsAt, now, t)}` : ""}` : undefined;
   return (
     <span className={"ou-seg" + (compact ? " is-compact" : "")} title={title} data-provider={provider}>
@@ -322,7 +322,7 @@ function Segment({ provider, state, sections, mode, narrow = false, unsupported 
           : chipParts(list, i, now, t);
         return (
           <Fragment key={`${s.lane.kind}-${i}`}>
-            {i > 0 && <span className="ou-muted">·</span>}
+            {i > 0 && !(parts.prefix && !compact) && <span className="ou-muted">·</span>}
             {compact ? (
               <span className="ou-num">
                 {parts.prefix && <span className="ou-muted">{`${parts.prefix} `}</span>}
@@ -330,7 +330,10 @@ function Segment({ provider, state, sections, mode, narrow = false, unsupported 
                 {parts.label && <span className="ou-muted">{` ${parts.label}`}</span>}
               </span>
             ) : (
-              <span className="ou-num">{`${parts.prefix ? `${parts.prefix} ` : ""}${shown(s.used, display)}% ${parts.label}`}</span>
+              <>
+                {parts.prefix && <span className="ou-group">{parts.prefix}</span>}
+                <span className="ou-num">{`${shown(s.used, display)}% ${parts.label}`}</span>
+              </>
             )}
           </Fragment>
         );
@@ -440,8 +443,10 @@ function Roster({ provider, profile, state, supportsAccount, others, display, mo
       <div className="ou-rule" />
       {/* 照 Orca「所有代理」：这个对话的 agent 在最上面，其余能查用量的 agent 跟在后面（主人 2026-11-30：
           「orca 上可以显示我的所有供应商账号，meowo 只显示了 claude」）。 */}
-      {supportsAccount && <ConversationProviderRow provider={provider} profile={profile} state={state} agentName={agentName} {...rowProps} />}
-      {others.map((o) => <OtherProviderRow key={o.provider} provider={o.provider} profile={o.profile} agentName={o.name} {...rowProps} />)}
+      {rosterOrder(supportsAccount ? { provider, state } : null, others).map((p) =>
+        p === provider
+          ? <ConversationProviderRow key={p} provider={provider} profile={profile} state={state} agentName={agentName} {...rowProps} />
+          : (() => { const o = others.find((x) => x.provider === p)!; return <OtherProviderRow key={p} provider={p} profile={o.profile} agentName={o.name} {...rowProps} />; })())}
       <div className="ou-rule" />
       <button type="button" className="ou-item ou-roster-foot" onClick={manage} onPointerEnter={() => { clearHover(); setPanel(null); }}>
         {t.chat.usageManageAccounts}
@@ -452,6 +457,14 @@ function Roster({ provider, profile, state, supportsAccount, others, display, mo
 }
 
 type OtherProvider = { provider: string; name: string; profile: string | null };
+
+/** 用量面板里各家的次序（Orca UsageRosterPanel）：按最紧的普通窗口从高到低，Fable 这类模型窗口不算——
+ *  用光的模型窗口不该把一家健康的 agent 顶到最上面。用量一样的保持原序（这个对话的在前）。 */
+function rosterOrder(own: { provider: string; state: UsageState } | null, others: OtherProvider[]): string[] {
+  const all = [...(own ? [own] : []), ...others.map((o) => ({ provider: o.provider, state: usageStateOf(o.provider, o.profile) }))];
+  const used = (st: UsageState) => tightest(usedSections(st.usage?.lanes), "primary")?.used ?? -1;
+  return all.map((e, i) => ({ p: e.provider, u: used(e.state), i })).sort((a, b) => b.u - a.u || a.i - b.i).map((e) => e.p);
+}
 
 /** 除这个对话以外、能查用量的 agent（已登录、有用量能力、没走中转），带上它当前用的账号。 */
 function useOtherProviders(current: string): OtherProvider[] {
@@ -618,6 +631,8 @@ function AccountPanel({ anchor, roster, provider, profile, state, sections, rows
   const signedIn = (rows ?? []).filter(isSignedIn);
   const signedOut = (rows ?? []).filter((p) => !isSignedIn(p));
   const own = rows?.find((p) => p.id === profile);
+  const { agents } = useAgents();
+  const multiAccount = agents?.find((a) => a.id === provider)?.supports_profiles ?? true;
   return (
     <div
       ref={ref}
@@ -626,6 +641,12 @@ function AccountPanel({ anchor, roster, provider, profile, state, sections, rows
       data-testid="chat-statusbar-panel"
       style={pos ? { left: pos.left, top: pos.top } : { visibility: "hidden" }}
     >
+      {/* 能有多个账号的 agent 照 Orca 的账号面板（身份卡 + 账号列表，Orca 给 Claude / Codex 的那种）；
+          只有一个账号的（如 Antigravity）照 Orca ProviderDetailsMenu 里的 ProviderPanel：名字、更新于、
+          分隔线、各窗口，没有账号列表和「管理账号」。按后端下发的 supports_profiles 分，不按 agent 身份。
+          和 Orca 不同：Meowo 的 Kimi 能加多个账号，所以 Kimi 也走账号面板。 */}
+      {multiAccount ? (
+        <>
       <div className="ou-panel-pad">
         <div className="ou-idcard">
           <div className="ou-idcard-head">
@@ -685,6 +706,22 @@ function AccountPanel({ anchor, roster, provider, profile, state, sections, rows
       )}
       <div className="ou-sep" />
       <button type="button" className="ou-item ou-panel-manage" onClick={manage}>{t.chat.usageManageAccounts}</button>
+        </>
+      ) : (
+        <div className="ou-panel-pad" data-testid="chat-statusbar-provider-panel">
+          <div className="ou-pp">
+            <div>
+              <div className="ou-pp-head">
+                <div className="ou-pp-name"><ProviderIcon provider={provider} />{agentName}</div>
+                <DisplayToggle display={display} t={t} />
+              </div>
+              <div className="ou-pp-updated">{state.fetchedAt != null ? t.chat.usageUpdatedAgo(timeAgo(state.fetchedAt, t, now)) : t.chat.usageNotYetUpdated}</div>
+            </div>
+            <div className="ou-pp-rule" />
+            <CardUsage state={state} sections={sections} display={display} now={now} t={t} agentName={agentName} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -60,8 +60,20 @@ export function groupName(label: string): string {
   return label.replace(/\s+models?$/i, "");
 }
 
-/** 状态条一格里第 i 个窗口怎么写：一家多组额度时每组第一项前面写组名、窗口写 5h/周（Orca 截图
- *  「Gemini 0% 5h · 23% 周」）；普通窗口写剩余时长，模型窗口写模型名。 */
+/** 状态条一格里的窗口次序：一家多组额度时组内 5 小时在前（主人的 Orca 截图「Gemini 0% 5h · 23% 周」；
+ *  面板里仍照接口原序，周在前）。组的先后不变。 */
+export function chipOrder(sections: OSection[]): OSection[] {
+  const groups = [...new Set(sections.map((s) => s.lane.label ?? ""))];
+  return [...sections].sort((a, b) => {
+    const ga = groups.indexOf(a.lane.label ?? "");
+    const gb = groups.indexOf(b.lane.label ?? "");
+    if (ga !== gb || a.scoped || b.scoped || !a.lane.label) return ga - gb;
+    return Number(a.lane.kind !== "five_hour") - Number(b.lane.kind !== "five_hour");
+  });
+}
+
+/** 状态条一格里第 i 个窗口怎么写：一家多组额度时每组第一项前面写组名、窗口写 5h/周，组和组之间不打「·」
+ *  （Orca 截图）；普通窗口写剩余时长，模型窗口写模型名。 */
 export function chipParts(sections: OSection[], i: number, now: number, t: Dict): { prefix: string | null; label: string } {
   const s = sections[i];
   if (s.scoped || !s.lane.label) return { prefix: null, label: chipLabel(s, now) };

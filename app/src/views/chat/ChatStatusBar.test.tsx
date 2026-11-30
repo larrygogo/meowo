@@ -14,7 +14,8 @@ vi.mock("../../api", async (importOriginal) => ({
   getAccounts: vi.fn(async () => []),
 }));
 vi.mock("../../useAgents", () => ({
-  useAgents: () => ({ agents: [], installed: [], name: (id: string) => id, reload: () => {} }),
+  // Antigravity 只能有一个账号（supports_profiles: false），悬停弹 ProviderPanel 而不是账号面板。
+  useAgents: () => ({ agents: [{ id: "antigravity", supports_profiles: false }], installed: [], name: (id: string) => id, reload: () => {} }),
 }));
 
 const usage = (pcts: number[]): ProviderUsage => ({
@@ -193,10 +194,10 @@ describe("ChatStatusBar 底部状态条", () => {
     expect(refreshProfileUsage).toHaveBeenCalledWith("opencode", null);
     expect(refreshProfileUsage).not.toHaveBeenCalledWith("kimi", expect.anything());
     // 一家多组额度：每组第一项前写组名，窗口写 5h / 周（Orca「Gemini 0% 5h · Claude/GPT 0% 5h · 2% 周」）。
+    // 组和组之间不打「·」；面板里照接口原序，状态条组内 5 小时在前。
     const agSeg = chip.querySelector<HTMLElement>('.ou-seg[data-provider="antigravity"]')!;
-    expect(agSeg.textContent).toContain("Gemini 0% 5h");
-    expect(agSeg.textContent).toContain("Claude/GPT 0% 5h");
-    expect(agSeg.textContent).toContain("2% 周");
+    const parts = [...agSeg.querySelectorAll(".ou-group, .ou-num, .ou-muted")].map((e) => e.textContent);
+    expect(parts).toEqual(["Gemini", "0% 5h", "Claude/GPT", "0% 5h", "·", "2% 周"]);
     // 刷新钮一次刷新所有家。
     vi.mocked(refreshProfileUsage).mockClear();
     fireEvent.click(screen.getByTestId("chat-statusbar-refresh"));
@@ -206,7 +207,30 @@ describe("ChatStatusBar 底部状态条", () => {
     // 面板标题照 Orca「使用量 · 所有代理」，查不了的 opencode 不列。
     fireEvent.click(chip);
     expect(screen.getByTestId("chat-statusbar-card").textContent).toContain(`${zh.chat.usageRosterTitle}· ${zh.chat.usageRosterScope}`);
+    // 照 Orca 按最紧的普通窗口从高到低排：Claude 89%、Codex 12%、Antigravity 2%。
     await waitFor(() => expect(screen.getAllByTestId("chat-statusbar-provider-row").map((r) => r.dataset.provider)).toEqual(["claude", "codex", "antigravity"]));
+    // Claude / Codex 以外的悬停弹 Orca 的 ProviderPanel：名字、更新于、各窗口，没有账号列表。
+    fireEvent.click(rowOf("antigravity"));
+    const card = screen.getByTestId("chat-statusbar-provider-panel");
+    expect(card.textContent).toContain("antigravity");
+    expect([...card.querySelectorAll("[data-usage-window]")].map((e) => e.getAttribute("data-usage-window"))).toEqual(["Gemini · 5h", "Claude/GPT · 5h", `Claude/GPT · ${zh.chat.usageWeekly}`]);
+    expect(screen.queryByTestId("chat-statusbar-roster")).toBeNull();
+  });
+
+  it("用量面板按各家最紧的普通窗口从高到低排，Fable 这类模型窗口不算", async () => {
+    vi.mocked(getAccounts).mockResolvedValue([
+      { provider: "kimi", account: { email: "a@b.c" }, usage: null, usage_supported: true },
+    ] as never);
+    vi.mocked(listProfiles).mockImplementation(async (p) => (p === "kimi" ? [{ id: null, name: "", active: true, account: { email: "a@b.c" }, set_aside: [] }] : []) as never);
+    vi.mocked(refreshProfileUsage).mockImplementation(async (p) => {
+      if (p === "kimi") return usage([40]);
+      const u = usage([10, 20]);
+      u.lanes.push({ kind: "model_weekly", used_pct: 100, used: null, limit: null, unit: null, resets_at: null, label: "Fable" });
+      return u;
+    });
+    render(bar());
+    fireEvent.click(await screen.findByTestId("chat-statusbar-usage"));
+    await waitFor(() => expect(screen.getAllByTestId("chat-statusbar-provider-row").map((r) => r.dataset.provider)).toEqual(["kimi", "claude"]));
   });
 });
 

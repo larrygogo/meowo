@@ -132,12 +132,6 @@ pub(super) fn parse_quota_summary(v: &Value) -> Option<ProviderUsage> {
             });
         }
     }
-    // 组内 5 小时在前、每周在后，和 Orca 状态条「Claude/GPT 0% 5h · 2% 周」的顺序一样（接口给的是周在前）。
-    // 稳定排序只动组内次序：组号取它第一次出现的位置。
-    let group_of = |l: &UsageLane| lanes.iter().position(|x| x.label == l.label).unwrap_or(0);
-    let mut keyed: Vec<_> = lanes.iter().map(|l| (group_of(l), l.kind == UsageKind::Weekly, l.clone())).collect();
-    keyed.sort_by_key(|(g, weekly, _)| (*g, *weekly));
-    let lanes: Vec<UsageLane> = keyed.into_iter().map(|(_, _, l)| l).collect();
     (!lanes.is_empty()).then_some(ProviderUsage { lanes, note: None, plan: None })
 }
 
@@ -246,8 +240,8 @@ mod tests {
     fn real_response_maps_to_labelled_lanes() {
         let u = parse_quota_summary(&real_response()).unwrap();
         assert_eq!(u.lanes.len(), 2);
-        assert_eq!(u.lanes[0].kind, UsageKind::FiveHour, "组内 5 小时在前");
-        assert_eq!(u.lanes[1].kind, UsageKind::Weekly);
+        assert_eq!(u.lanes[0].kind, UsageKind::Weekly);
+        assert_eq!(u.lanes[1].kind, UsageKind::FiveHour);
         assert!(u.lanes.iter().all(|l| l.used_pct == Some(0.0) && l.label.as_deref() == Some("Claude and GPT models")));
     }
 

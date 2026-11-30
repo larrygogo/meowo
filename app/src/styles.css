@@ -7526,6 +7526,13 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 /* 账号面板（子菜单：ProviderIdentityCard + AccountSwitchList） */
 .ou-panel { bottom: auto; }
 .ou-panel-pad { padding: 8px; }
+/* ProviderPanel（Orca provider-usage-panel.tsx）：space-y-3 text-xs；名字 13px medium，更新于 muted 80%，
+   分隔线 border-t border/70 */
+.ou-pp { display: flex; flex-direction: column; gap: 12px; font-size: 12px; line-height: 16px; }
+.ou-pp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ou-pp-name { display: flex; align-items: center; gap: 6px; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--ou-fg); }
+.ou-pp-updated { color: color-mix(in srgb, var(--ou-muted-fg) 80%, transparent); }
+.ou-pp-rule { border-top: 1px solid color-mix(in srgb, var(--ou-border) 70%, transparent); /* 保留 1px：照 Orca */ }
 .ou-idcard { display: flex; flex-direction: column; gap: 8px; font-size: 12px; line-height: 16px; }
 .ou-idcard-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ou-idcard-head > .ou-muted { flex: 0 0 auto; }
