@@ -235,6 +235,21 @@ describe("ChatStatusBar 底部状态条", () => {
     expect(row.textContent).not.toContain("Kimi Code");
   });
 
+  it("对话窗换到另一家的会话时，旧的「其它 agent」列表不会让那家出现两格", async () => {
+    vi.mocked(getAccounts).mockResolvedValue([
+      { provider: "codex", account: { email: "a@b.c" }, usage: null, usage_supported: true },
+    ] as never);
+    vi.mocked(listProfiles).mockResolvedValue([{ id: null, name: "", active: true, account: { email: "a@b.c" }, set_aside: [] }] as never);
+    vi.mocked(refreshProfileUsage).mockResolvedValue(usage([10, 20]));
+    const { rerender } = render(bar());
+    const chip = await screen.findByTestId("chat-statusbar-usage");
+    await waitFor(() => expect([...chip.querySelectorAll<HTMLElement>(".ou-seg[data-provider]")].map((e) => e.dataset.provider)).toEqual(["claude", "codex"]));
+    // 换会话后重新读列表要时间：让它一直不回来，状态条上也只能有一格 codex。
+    vi.mocked(getAccounts).mockReturnValue(new Promise(() => {}));
+    rerender(bar({ provider: "codex", profile: null, agentName: "Codex" }));
+    await waitFor(() => expect([...chip.querySelectorAll<HTMLElement>(".ou-seg[data-provider]")].map((e) => e.dataset.provider)).toEqual(["codex"]));
+  });
+
   it("用量面板按各家最紧的普通窗口从高到低排，Fable 这类模型窗口不算", async () => {
     vi.mocked(getAccounts).mockResolvedValue([
       { provider: "kimi", account: { email: "a@b.c" }, usage: null, usage_supported: true },

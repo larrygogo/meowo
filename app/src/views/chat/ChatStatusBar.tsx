@@ -59,7 +59,9 @@ export function ChatStatusBar({ provider, profile, agentName: cliName, supportsA
   const polls = (p: string) => pollingOff !== null && !pollingOff.includes(p);
   const usage = useChatAccountUsage(supportsAccount ? provider : null, profile, supportsAccount, polls(provider));
   useUsageCacheVersion();
-  const others = useOtherProviders(provider);
+  // 对话窗换了会话（比如从 Claude 换到 Antigravity）时，旧列表在重新读完之前还含着新会话那家，
+  // 不滤掉状态条上就有两格 Antigravity（2026-11-30 装机实拍）。
+  const others = useOtherProviders(provider).filter((o) => o.provider !== provider);
   const [open, setOpen] = useState(false);
   const openUsage = useRef(usage.open);
   openUsage.current = usage.open;
