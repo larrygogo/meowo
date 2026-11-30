@@ -15,7 +15,7 @@ vi.mock("../../api", async (importOriginal) => ({
 }));
 vi.mock("../../useAgents", () => ({
   // Antigravity 只能有一个账号（supports_profiles: false），悬停弹 ProviderPanel 而不是账号面板。
-  useAgents: () => ({ agents: [{ id: "antigravity", supports_profiles: false }], installed: [], name: (id: string) => id, reload: () => {} }),
+  useAgents: () => ({ agents: [{ id: "antigravity", supports_profiles: false, usage_name: "Antigravity" }, { id: "kimi", supports_profiles: true, usage_name: "Kimi" }], installed: [], name: (id: string) => id, reload: () => {} }),
 }));
 
 const usage = (pcts: number[]): ProviderUsage => ({
@@ -167,7 +167,7 @@ describe("ChatStatusBar 底部状态条", () => {
   });
 
   // 主人 2026-11-30 拿 Orca 截图对照：一行并排 Claude / Codex / Antigravity / Kimi。
-  it("状态条一行并排所有已登录 agent：这个对话的在前，读不到、查不了的不占位", async () => {
+  it("状态条一行并排所有已登录 agent：照 Orca 固定次序，读不到、查不了的不占位", async () => {
     vi.mocked(getAccounts).mockResolvedValue([
       { provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: true },
       { provider: "codex", account: { email: "a@b.c" }, usage: null, usage_supported: true },
@@ -212,9 +212,27 @@ describe("ChatStatusBar 底部状态条", () => {
     // Claude / Codex 以外的悬停弹 Orca 的 ProviderPanel：名字、更新于、各窗口，没有账号列表。
     fireEvent.click(rowOf("antigravity"));
     const card = screen.getByTestId("chat-statusbar-provider-panel");
-    expect(card.textContent).toContain("antigravity");
+    // 名字照 Orca 叫服务名（后端 usage_name），不是「Antigravity CLI」。
+    expect(card.textContent).toContain("Antigravity");
     expect([...card.querySelectorAll("[data-usage-window]")].map((e) => e.getAttribute("data-usage-window"))).toEqual(["Gemini · 5h", "Claude/GPT · 5h", `Claude/GPT · ${zh.chat.usageWeekly}`]);
     expect(screen.queryByTestId("chat-statusbar-roster")).toBeNull();
+  });
+
+  it("状态条照 Orca 的固定次序排，不把这个对话的 agent 提到最前；名字用 usage_name", async () => {
+    vi.mocked(getAccounts).mockResolvedValue([
+      { provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: true },
+      { provider: "codex", account: { email: "a@b.c" }, usage: null, usage_supported: true },
+    ] as never);
+    const signedIn = [{ id: null, name: "", active: true, account: { email: "a@b.c" }, set_aside: [] }];
+    vi.mocked(listProfiles).mockResolvedValue(signedIn as never);
+    vi.mocked(refreshProfileUsage).mockResolvedValue(usage([10, 20]));
+    render(bar({ provider: "kimi", agentName: "Kimi Code" }));
+    const chip = await screen.findByTestId("chat-statusbar-usage");
+    await waitFor(() => expect([...chip.querySelectorAll<HTMLElement>(".ou-seg[data-provider]")].map((e) => e.dataset.provider)).toEqual(["claude", "codex", "kimi"]));
+    fireEvent.click(chip);
+    const row = await waitFor(() => rowOf("kimi"));
+    expect(row.textContent).toContain("Kimi");
+    expect(row.textContent).not.toContain("Kimi Code");
   });
 
   it("用量面板按各家最紧的普通窗口从高到低排，Fable 这类模型窗口不算", async () => {

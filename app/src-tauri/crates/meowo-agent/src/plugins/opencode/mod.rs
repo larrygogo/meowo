@@ -202,6 +202,10 @@ impl AgentPlugin for Opencode {
     fn display_name(&self) -> &'static str {
         "OpenCode"
     }
+    /// 用量只查 OpenCode Go 的额度（见 account.rs），Orca 也这么叫。
+    fn usage_name(&self) -> &'static str {
+        "OpenCode Go"
+    }
     fn lead(&self) -> Option<&'static dyn crate::lead_install::LeadCap> {
         Some(&lead::CAP)
     }

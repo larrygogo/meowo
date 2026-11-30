@@ -299,6 +299,71 @@ impl meowo_agent::ports::LocalCliPort for SystemLocalCli {
         }
         json_rpc_local_cli(argv, &env, method, timeout)
     }
+
+    fn run_stdout(
+        &self,
+        argv: &[String],
+        env: &[(String, String)],
+        timeout: std::time::Duration,
+    ) -> Option<String> {
+        let mut env = env.to_vec();
+        if let Some(proxy) = &self.proxy {
+            for key in ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"] {
+                env.push((key.into(), proxy.clone()));
+            }
+        }
+        run_stdout_local_cli(argv, &env, timeout)
+    }
+}
+
+/// 见 [`LocalCliPort::run_stdout`]。直接起进程、参数原样传：不经 shell，`/usage` 这类以斜杠开头的
+/// 参数不会被改写（Git Bash 会把它换成 `C:/Program Files/Git/usage`，agy 就当成提问跑了一轮，2026-11-30 实测）。
+fn run_stdout_local_cli(
+    argv: &[String],
+    env: &[(String, String)],
+    timeout: std::time::Duration,
+) -> Option<String> {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(argv.first()?);
+    command
+        .args(&argv[1..])
+        .envs(env.iter().map(|(key, value)| (key, value)))
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = (&mut stdout).take(524_288).read_to_end(&mut bytes);
+        let _ = send.send(bytes);
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let remaining = deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .max(std::time::Duration::from_millis(500));
+    String::from_utf8(receive.recv_timeout(remaining).ok()?).ok()
 }
 
 /// 照 Orca `readCodexRateLimitsViaRpc`：initialize → 收到回执后发 initialized 通知和请求 → 取回执。

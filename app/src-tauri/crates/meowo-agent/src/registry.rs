@@ -150,6 +150,11 @@ pub enum HookPayload {
 pub trait AgentPlugin: Sync {
     fn id(&self) -> AgentId;
     fn display_name(&self) -> &'static str;
+    /// 用量状态条与面板上的名字。照 Orca（shared/agent-usage/display/usage-provider-windows.ts）叫服务
+    /// 名而不是 CLI 名：额度是账号的，不是哪个命令行的（主人对照 Orca 截图要求，2026-11-30）。
+    fn usage_name(&self) -> &'static str {
+        self.display_name()
+    }
 
     /// 变体表，**按优先级排列**（新版在前）。首个变体同时充当「全新安装该装到哪」的默认。
     fn variants(&self) -> &'static [Variant];

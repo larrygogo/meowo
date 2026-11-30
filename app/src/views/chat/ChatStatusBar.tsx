@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
-import { agentName as agentDisplayName, getAccounts, getSettings, listProfiles, type AgentId, type ProfileView } from "../../api";
+import { usageName, getAccounts, getSettings, listProfiles, type AgentId, type ProfileView } from "../../api";
 import { useAgents } from "../../useAgents";
 import type { Dict } from "../../i18n/zh";
 import { useDismissable } from "../../hooks/useDismissable";
@@ -37,7 +37,7 @@ type T = Dict;
  * - 账号行点了不切换账号：Orca 的状态条讲「当前账号」，Meowo 这条讲「这个对话」，切换只对之后新开的
  *   对话生效，放在这里点一下会让人以为当前对话也换了。所以行没有悬停底色（Orca 也只给能点的行上底色）。
  */
-export function ChatStatusBar({ provider, profile, agentName, supportsAccount }: {
+export function ChatStatusBar({ provider, profile, agentName: cliName, supportsAccount }: {
   provider: string;
   profile: string | null;
   agentName: string;
@@ -45,6 +45,9 @@ export function ChatStatusBar({ provider, profile, agentName, supportsAccount }:
   supportsAccount: boolean;
 }) {
   const t = useT();
+  const { agents } = useAgents();
+  // 状态条和面板照 Orca 叫服务名（Claude 而不是 Claude Code）；描述符没到之前先用传进来的名字。
+  const agentName = usageName(agents ?? [], provider, cliName);
   const display = useUsageDisplay();
   const mode = useUsageMode();
   // 设置里关掉了某家的「用量轮询」：状态条不主动取，打开面板时才取。
@@ -74,7 +77,7 @@ export function ChatStatusBar({ provider, profile, agentName, supportsAccount }:
   const now = useMinuteClock();
   const compactBar = mode === "compact";
 
-  // 照 Orca：一行并排所有已登录 agent（这个对话的 agent 排第一，它的额度按这个对话所用的账号算）。
+  // 照 Orca：一行并排所有已登录 agent，按 Orca 的固定次序排（这个对话的 agent 额度按这个对话所用的账号算）。
   // 别的 agent 还没读到、或者根本查不了（未登录、没订阅）时不占位置（Orca isProviderConfigured）；
   // 读到过数字之后出错照样留着，带个警示号。
   const chips: Chip[] = [
@@ -82,7 +85,7 @@ export function ChatStatusBar({ provider, profile, agentName, supportsAccount }:
     ...others
       .map((o) => ({ provider: o.provider, name: o.name, profile: o.profile, state: usageStateOf(o.provider, o.profile), unsupported: false }))
       .filter((c) => chipVisible(c.state)),
-  ];
+  ].sort((a, b) => usageRank(a.provider) - usageRank(b.provider));
   const refreshing = chips.some((c) => c.state.fetching);
   const refreshAll = () => {
     if (supportsAccount) usage.retry();
@@ -458,6 +461,14 @@ function Roster({ provider, profile, state, supportsAccount, others, display, mo
 
 type OtherProvider = { provider: string; name: string; profile: string | null };
 
+/** 状态条上各家的次序，照 Orca use-status-bar-controller 的 rosterProviders（Claude → Codex → Antigravity →
+ *  OpenCode Go → Kimi，跟当前对话是哪家无关）。纯展示用的次序表；不认识的排在最后、保持原序。 */
+const USAGE_BAR_ORDER = ["claude", "codex", "antigravity", "opencode", "kimi"];
+function usageRank(provider: string): number {
+  const i = USAGE_BAR_ORDER.indexOf(provider);
+  return i < 0 ? USAGE_BAR_ORDER.length : i;
+}
+
 /** 用量面板里各家的次序（Orca UsageRosterPanel）：按最紧的普通窗口从高到低，Fable 这类模型窗口不算——
  *  用光的模型窗口不该把一家健康的 agent 顶到最上面。用量一样的保持原序（这个对话的在前）。 */
 function rosterOrder(own: { provider: string; state: UsageState } | null, others: OtherProvider[]): string[] {
@@ -489,7 +500,7 @@ function useOtherProviders(current: string): OtherProvider[] {
       .catch(() => { if (alive) setList([]); });
     return () => { alive = false; };
   }, [current]);
-  return list.map((o) => ({ ...o, name: agentDisplayName(agents ?? [], o.provider as AgentId) }));
+  return list.map((o) => ({ ...o, name: usageName(agents ?? [], o.provider) }));
 }
 
 type RowShared = {

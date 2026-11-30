@@ -627,6 +627,9 @@ impl AgentPlugin for Kimi {
     fn display_name(&self) -> &'static str {
         "Kimi Code"
     }
+    fn usage_name(&self) -> &'static str {
+        "Kimi"
+    }
     fn lead(&self) -> Option<&'static dyn crate::lead_install::LeadCap> {
         Some(&lead::CAP)
     }

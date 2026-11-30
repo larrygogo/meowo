@@ -1,4 +1,5 @@
 import type { UsageLane } from "../../api";
+import { agentAssets } from "../../providers";
 import type { Dict } from "../../i18n/zh";
 import { AgentAppIcon } from "../chat/AgentAppIcon";
 
@@ -163,5 +164,8 @@ export function Lucide({ name, size, className, strokeWidth = 2 }: { name: keyof
 
 /** Orca ProviderIcon：13px。图形用 Meowo 的应用图标（Claude 的 logomark 和 Orca provider-icons 的 ClaudeIcon 同形同色）。 */
 export function ProviderIcon({ provider }: { provider: string }) {
+  // 有 Orca 同款用量图标的（Kimi 圆形图标）用它，外框和别家一样。
+  const Usage = agentAssets(provider).UsageIcon;
+  if (Usage) return <span className="provider-card-icon ou-provider-icon ou-provider-icon-app" data-agent={provider} aria-hidden="true"><Usage /></span>;
   return <AgentAppIcon provider={provider} className="ou-provider-icon ou-provider-icon-app" />;
 }

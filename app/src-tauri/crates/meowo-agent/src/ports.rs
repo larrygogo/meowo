@@ -132,6 +132,12 @@ pub trait LocalCliPort: Sync {
     ) -> Result<serde_json::Value, String> {
         Err("本平台不支持本地 CLI 查询".into())
     }
+
+    /// 跑一次本地 CLI 的非交互命令，等它退出（最多 `timeout`），返回 stdout。退出码不论：agy 出错时
+    /// 也把 JSON 结果写在 stdout 里，要靠内容判断。stderr 丢弃（可能带路径和 token）；超时杀掉、返回 None。
+    fn run_stdout(&self, _argv: &[String], _env: &[(String, String)], _timeout: Duration) -> Option<String> {
+        None
+    }
 }
 
 pub struct NoLocalCli;

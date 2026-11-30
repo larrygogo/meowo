@@ -1690,6 +1690,12 @@ export function agentName(agents: AgentDescriptor[], id: AgentId): string {
   return agents.find((a) => a.id === id)?.display_name ?? id;
 }
 
+/** 用量状态条与面板上的名字（照 Orca 叫服务名：Claude、Kimi、Antigravity）。 */
+export function usageName(agents: AgentDescriptor[], id: string, fallback: string = id): string {
+  const a = agents.find((x) => x.id === id);
+  return a?.usage_name ?? a?.display_name ?? fallback;
+}
+
 export function getSettings(): Promise<Settings> {
   return invoke("get_settings");
 }
