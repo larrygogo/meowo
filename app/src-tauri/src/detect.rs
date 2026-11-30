@@ -628,6 +628,69 @@ mod tests {
         }
     }
 
+    /// 基础档（移植自 Orca）的规则：画面按 Orca 规则说明里描述的形态构造，没有真机实拍。
+    /// 每家都要覆盖：空闲、运行中、认不出的画面保持（不能回退空闲）。
+    fn rule_of(provider: &str, lines: &[&str], title: Option<&str>) -> Option<(&'static str, Option<ScreenState>)> {
+        let snapshot = ScreenSnapshot::new(lines.iter().map(|s| s.to_string()).collect(), title.map(str::to_string));
+        match evaluate(provider, &snapshot)? {
+            Evaluation::Publish(det) => Some((det.rule_id, Some(det.state))),
+            Evaluation::Hold { rule_id } => Some((rule_id, None)),
+        }
+    }
+
+    #[test]
+    fn cursor_basic_rules() {
+        let banner = ["  Cursor Agent", "  ~/proj · main"];
+        let idle = [&banner[..], &["", " → Add a follow-up", "", "  Auto · 3%"]].concat();
+        assert_eq!(rule_of("cursor", &idle, None), Some(("prompt_idle", Some(ScreenState::Idle))));
+        let busy = [&banner[..], &["  ⠹ Generating…", " → Add a follow-up", "  Auto · 3%"]].concat();
+        assert_eq!(rule_of("cursor", &busy, None), Some(("prompt_busy", Some(ScreenState::Working))));
+        let menu = [
+            &banner[..],
+            &["  $ rm -rf build", "  Run this command?", "  → Run (once) (y)", "    Add to allowlist? (shift+tab)", "    Skip & tell the agent (esc or n)"],
+        ]
+        .concat();
+        assert_eq!(rule_of("cursor", &menu, None), Some(("approval_menu", Some(ScreenState::Blocked))));
+        // 叙述里复述了菜单措辞、却没有可选按键结尾：不算审批。
+        let narration = [&banner[..], &["I will ask: Run this command? Then Run (once).", " → Add a follow-up"]].concat();
+        assert_ne!(rule_of("cursor", &narration, None).map(|r| r.0), Some("approval_menu"));
+        // 信任对话框（还没有 → 提示符）：保持，不回退空闲。
+        assert_eq!(rule_of("cursor", &["Do you trust the files in this folder?", "[a] Trust"], None), Some(("screen_not_recognized", None)));
+    }
+
+    #[test]
+    fn pi_and_omp_title_rules() {
+        for id in ["pi", "omp"] {
+            assert_eq!(rule_of(id, &["anything"], Some("π - fix-bug")), Some(("idle_title", Some(ScreenState::Idle))), "{id}");
+            assert_eq!(rule_of(id, &["anything"], Some("π ⠋ fix-bug")), Some(("working_title", Some(ScreenState::Working))), "{id}");
+            // shell 自动标题只有名字：保持。
+            assert_eq!(rule_of(id, &["anything"], Some("pi")), Some(("screen_not_recognized", None)), "{id}");
+        }
+    }
+
+    #[test]
+    fn prime_agent_basic_rules() {
+        let idle = ["output…", "Details mode (ctrl+o to expand)", ">", "← manage · ctrl+c quit"];
+        assert_eq!(rule_of("prime-agent", &idle, None), Some(("composer_ready", Some(ScreenState::Idle))));
+        let busy = ["output…", "⠦ Writing · 6s", ">", "← manage · ctrl+c quit"];
+        assert_eq!(rule_of("prime-agent", &busy, None), Some(("turn_running", Some(ScreenState::Working))));
+        assert_eq!(rule_of("prime-agent", &["Pick a model", "  1. fast", "  2. smart"], None), Some(("screen_not_recognized", None)));
+    }
+
+    #[test]
+    fn hermes_basic_rules() {
+        let idle = ["reply…", "─ ⚡ 85% │ ready │ 12s", "❯ Ask me anything…"];
+        assert_eq!(rule_of("hermes", &idle, None), Some(("composer_ready", Some(ScreenState::Idle))));
+        // 状态行在下方（tui_statusbar: bottom）。
+        let bottom = ["reply…", "work ❯ Try \"/help\" for commands", "─ ready │ 3s"];
+        assert_eq!(rule_of("hermes", &bottom, None), Some(("composer_ready", Some(ScreenState::Idle))));
+        let busy = ["reply…", "─ ⚡ 85% │ thinking │ 4s", "❯ Ask me anything…"];
+        assert_eq!(rule_of("hermes", &busy, None), Some(("status_not_ready", Some(ScreenState::Working))));
+        // ready 但输入框有草稿：不是空闲，状态行又是 ready → 保持。
+        let draft = ["reply…", "─ ready │ 3s", "❯ refactor the parser please"];
+        assert_eq!(rule_of("hermes", &draft, None), Some(("screen_not_recognized", None)));
+    }
+
     #[test]
     fn unknown_provider_has_no_rules() {
         assert!(evaluate("wezterm", &snap(&["anything"])).is_none());

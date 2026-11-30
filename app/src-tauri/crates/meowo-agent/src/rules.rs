@@ -89,10 +89,16 @@ const BUNDLED: &[&str] = &[
     include_str!("../rules/kimi.json"),
     include_str!("../rules/opencode.json"),
     include_str!("../rules/antigravity.json"),
+    // 基础档（移植自 Orca 的同名规则，只搬屏幕上有明确证据的几家，见各文件 notes）。
+    include_str!("../rules/cursor.json"),
+    include_str!("../rules/pi.json"),
+    include_str!("../rules/omp.json"),
+    include_str!("../rules/prime-agent.json"),
+    include_str!("../rules/hermes.json"),
 ];
 
 /// 内置规则集的版本号。改了 `rules/*.json` 就把它加一（发布的在线规则集版本号也从这里往上排）。
-pub const BUNDLED_VERSION: u64 = 1;
+pub const BUNDLED_VERSION: u64 = 2;
 
 static ACTIVE: RwLock<Option<Arc<Active>>> = RwLock::new(None);
 
