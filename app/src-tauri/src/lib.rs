@@ -30,6 +30,7 @@ mod github;
 mod git;
 mod git_target;
 mod git_tool;
+mod hook_server;
 mod island;
 mod lead;
 mod lead_conversation;
@@ -1823,6 +1824,8 @@ pub fn run() {
             open_latest_chat
         ])
         .setup(move |app| {
+            // hook 事件服务先于任何托管终端启动：之后拉起的终端才拿得到端口（hook_server.rs）。
+            hook_server::start();
             // 【临时测试后门，验证外部终端恢复链路，测完删除】
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             terminal::spawn_test_external_resume(app.handle());

@@ -1719,6 +1719,13 @@ impl PtyBroker {
         for (key, value) in env {
             command.env(key, value);
         }
+        // hook 事件服务（hook_server.rs）：hook 子进程据此把落库交给本 App。先清掉从外层继承来的
+        // 同名变量（比如 Meowo 本身是从另一个托管终端里起的），服务没起来时就不给，hook 退回本地。
+        command.env_remove(meowo_reporter::hook_http::ENV_PORT);
+        command.env_remove(meowo_reporter::hook_http::ENV_TOKEN);
+        for (key, value) in crate::hook_server::pty_env() {
+            command.env(key, value);
+        }
         // 所有托管会话（新建和恢复）都必须把本机鉴权通道传给 hook 子进程；此前只有
         // start_pending 注入，导致历史会话恢复后 PermissionRequest 无法抵达 GUI。
         // 已签发但未随成功 spawn 交付的 scoped token，失败路径必须吊销（见下方）。

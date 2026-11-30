@@ -205,7 +205,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if !waits_for_user {
         timing::arm_watchdog(timing::budget(), started, ev.hook_event_name.clone(), provider.clone());
     }
-    let result = handle(&ev, &path, &provider, canonical_event, hook_decides);
+    let result = handle(&ev, &buf, &path, &provider, canonical_event, hook_decides);
     // Lead 没装到这个 agent 时，这是任务唯一的认领来源（见 lead_provider::claim_from_status_hook）。
     if canonical_event == "PostToolUse" {
         if let (Some(raw), Some(dir)) = (lead_raw.as_deref(), path.parent()) {
@@ -222,26 +222,71 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// 落库并按需走 GUI 审批桥。从 run 拆出来，是为了在它前后统一计时（见 timing）。
 fn handle(
     ev: &HookEvent,
+    payload: &str,
     path: &std::path::Path,
     provider: &str,
     canonical_event: &str,
     hook_decides: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    timing::set_phase(timing::Phase::OpenDb);
-    let store = Store::open(path)?;
-    let now = now_ms();
+    use meowo_reporter::hook_http;
     let provider = provider.to_string();
+    // 会话本体 pid 只有这里（hook 子进程沿父链）找得到。建会话（SessionStart）和每个用户回合
+    // （UserPromptSubmit）要记它，SessionStart 的认领也要带它；其余事件不花这次进程树遍历。
+    // 其余事件偶尔懒建会话时 HTTP 路径不带 pid，下一个用户回合补上。
+    let owner_pid = matches!(canonical_event, "SessionStart" | "UserPromptSubmit")
+        .then(|| meowo_reporter::proc::owner_pid(&provider))
+        .flatten();
     timing::set_phase(timing::Phase::Dispatch);
+    // 先交给 App 处理（hook_http.rs）；App 不在才本地落库。
+    let request = hook_http::HookRequest {
+        provider: provider.clone(),
+        payload: payload.to_string(),
+        db: path.to_string_lossy().into_owned(),
+        profile: std::env::var("MEOWO_PROFILE")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        owner_pid,
+    };
+    let mut store: Option<Store> = None;
     // Codex 的 hook 可能继承 workspace 沙箱：能读 ~/.meowo/board.db，却不能写。审批桥不能被
     // 这次遥测写入失败短路，否则 PermissionRequest 永远只会落回终端。先记下错误，完成所有
     // 不依赖写库的 broker 工作后再返回；main 最终仍按契约吞错并以 0 退出。
-    let dispatch_error = dispatch(&store, ev, now, &provider).err();
+    let (dispatch_error, remote_sid): (Option<String>, Option<Option<i64>>) =
+        match hook_http::post(&request, path) {
+            hook_http::Outcome::Handled(reply) => {
+                if let Some(title) = &reply.tab_title {
+                    meowo_reporter::tabtitle::set_tab_title(title);
+                }
+                (reply.error, Some(reply.session_id))
+            }
+            // 请求发出却没等到回包：App 可能已经落库，不再重复处理。
+            hook_http::Outcome::Lost => (None, None),
+            hook_http::Outcome::Unreachable => {
+                timing::set_phase(timing::Phase::OpenDb);
+                let opened = Store::open(path)?;
+                timing::set_phase(timing::Phase::Dispatch);
+                let err = dispatch(&opened, ev, now_ms(), &provider).err().map(|e| e.to_string());
+                store = Some(opened);
+                (err, None)
+            }
+        };
     timing::set_phase(timing::Phase::Broker);
+    // 认领、审批要会话 id：App 回包里有就用，没有再读库。
+    let mut session_id = || -> Result<Option<i64>, Box<dyn std::error::Error>> {
+        if let Some(sid) = remote_sid {
+            return Ok(sid);
+        }
+        if store.is_none() {
+            store = Some(Store::open(path)?);
+        }
+        Ok(store.as_ref().and_then(|s| s.find_session_id_pub(&ev.session_id).ok().flatten()))
+    };
     if canonical_event == "SessionStart" {
-        if let Some(session_id) = store.find_session_id_pub(&ev.session_id)? {
+        if let Some(session_id) = session_id()? {
             // claim 带上会话本体 pid：broker 靠它区分「/clear 原地换代」与「会话内 Bash
             // 起的嵌套 agent 继承 PTY 环境变量后误认领」（见 app 侧 pty.rs 的换代守卫）。
-            attach::notify_claim(session_id, meowo_reporter::proc::owner_pid(&provider));
+            attach::notify_claim(session_id, owner_pid);
         }
     }
     // GUI 审批桥只对「PermissionRequest hook 会阻塞等待并采纳决策输出」的 provider 生效
@@ -250,7 +295,7 @@ fn handle(
     // pending_review——真实提示仍留在终端里等人。这类 provider 的待批状态仍由 dispatch
     // 落库（卡片显示「去终端处理」），只是不接管决策。
     if canonical_event == "PermissionRequest" && hook_decides {
-        if let Some(session_id) = store.find_session_id_pub(&ev.session_id)? {
+        if let Some(session_id) = session_id()? {
             if let Some(decision) = attach::request_approval(
                 session_id,
                 &provider,
@@ -279,7 +324,7 @@ fn handle(
         && ev.tool_name.as_deref() == Some("AskUserQuestion")
         && hook_decides
     {
-        if let Some(session_id) = store.find_session_id_pub(&ev.session_id)? {
+        if let Some(session_id) = session_id()? {
             if let Some(decision) = attach::request_approval(
                 session_id,
                 &provider,
@@ -298,7 +343,7 @@ fn handle(
         }
     }
     if let Some(error) = dispatch_error {
-        return Err(Box::new(error));
+        return Err(error.into());
     }
     Ok(())
 }

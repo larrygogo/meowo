@@ -1,0 +1,270 @@
+//! hook 事件经本地 HTTP 交给 App 处理（照 Orca 的 agent-hooks server，见 decisions D4）。
+//!
+//! 形态：hook 命令仍是 meowo-reporter（各家配置文件不变）。reporter 读 stdin、做完只有 hook 子进程
+//! 本地才做得了的事（负载改写、找会话本体 pid、kimi 读图拦截、审批长连接），把**落库**这一步
+//! POST 给 App：`POST /hook`，头 `X-Meowo-Hook-Token`，JSON 体。App 在自己进程里串行执行原来的
+//! `dispatch`（同一份库函数），事件不再各开一个进程各自抢库。
+//!
+//! 端点发现（照 Orca）：托管终端里有 `MEOWO_HOOK_PORT` / `MEOWO_HOOK_TOKEN`；App 重启后这两个值
+//! 作废，再读端点文件 `<库目录>/agent-hooks/endpoint.json`（安装版每次启动重写，老终端据此重新找到
+//! App）。
+//!
+//! 与 Orca 的两处不同：
+//! - App 连不上时就地落库（原来的路径），而不是丢掉或写 spool。回合快照、外部终端会话上板这些
+//!   只能当场做的事，事后回放补不回来。
+//! - 审批、提问代答仍走 reporter 到 App 的长连接（attach.rs），Windows 上照常阻塞等你作答。
+//!
+//! 什么时候回退本地落库：没有可用端点；连接被拒；App 明确说没处理（403 token 不对、409 库不一致、
+//! 400 解析不了）。请求一旦发出、却等不到回包，就**不**再本地处理——App 可能已经落库，再落一次会
+//! 重复开回合、重复拍快照。
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const ENV_PORT: &str = "MEOWO_HOOK_PORT";
+pub const ENV_TOKEN: &str = "MEOWO_HOOK_TOKEN";
+pub const HEADER_TOKEN: &str = "x-meowo-hook-token";
+pub const PATH: &str = "/hook";
+/// 请求体上限（照 Orca `request-body.ts`）。
+pub const MAX_BODY: usize = 1_000_000;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
+/// 等 App 处理完的上限。reporter 的看门狗是 4 秒（timing.rs），这里留出余量给本地收尾。
+const REPLY_TIMEOUT: Duration = Duration::from_millis(3000);
+
+/// reporter 发给 App 的请求。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookRequest {
+    pub provider: String,
+    /// 已经过插件改写（normalize_hook_payload）的负载原文。
+    pub payload: String,
+    /// reporter 自己要写的库。与 App 的库不同（测试、探针用 `MEOWO_DB` 指开了临时库）时 App 拒收。
+    pub db: String,
+    /// `MEOWO_PROFILE`：只有 hook 子进程的环境里有。
+    pub profile: Option<String>,
+    /// 会话本体 pid：只能沿 hook 子进程的父链找。
+    pub owner_pid: Option<u32>,
+}
+
+/// App 的回包。
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookReply {
+    pub session_id: Option<i64>,
+    /// 要写到 agent 控制台的标签标题（App 写不了，由 reporter 写）。
+    pub tab_title: Option<String>,
+    /// 落库出错时的错误文本（审批桥等后续步骤照做，与本地路径一致）。
+    pub error: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum Outcome {
+    /// App 处理完了。
+    Handled(HookReply),
+    /// App 没有处理（不在、拒收）：本地落库。
+    Unreachable,
+    /// 请求发出后没等到回包：App 可能已处理，本地不再落库。
+    Lost,
+}
+
+/// 端点文件的内容。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Endpoint {
+    pub port: u16,
+    pub token: String,
+    /// 写文件的 App 用的库：与 reporter 的库不同就不用它。
+    pub db: String,
+    pub pid: u32,
+}
+
+/// 端点文件位置：库旁边的 `agent-hooks/endpoint.json`。
+pub fn endpoint_path(db: &Path) -> Option<PathBuf> {
+    Some(db.parent()?.join("agent-hooks").join("endpoint.json"))
+}
+
+/// App 启动时写端点文件（临时文件 + 改名）。停止时不删：旧文件只会连不上、退回本地，删了反而
+/// 可能误删另一个刚启动的实例写的（与 Orca 相同）。
+pub fn write_endpoint(db: &Path, ep: &Endpoint) -> std::io::Result<()> {
+    let path = endpoint_path(db).ok_or_else(|| std::io::Error::other("库路径没有父目录"))?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec(ep).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&tmp, &path)
+}
+
+fn read_endpoint(db: &Path) -> Option<Endpoint> {
+    let text = std::fs::read_to_string(endpoint_path(db)?).ok()?;
+    let ep: Endpoint = serde_json::from_str(&text).ok()?;
+    same_db(&ep.db, db).then_some(ep)
+}
+
+fn same_db(a: &str, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        std::fs::canonicalize(p)
+            .unwrap_or_else(|_| p.to_path_buf())
+            .to_string_lossy()
+            .to_lowercase()
+    };
+    norm(Path::new(a)) == norm(b)
+}
+
+/// 候选端点：先环境变量（自己所在托管终端的 App），再端点文件（App 重启后的新端口）。
+fn candidates(db: &Path) -> Vec<(u16, String)> {
+    let mut out = Vec::new();
+    if let (Ok(port), Ok(token)) = (std::env::var(ENV_PORT), std::env::var(ENV_TOKEN)) {
+        if let Ok(port) = port.trim().parse::<u16>() {
+            if !token.is_empty() {
+                out.push((port, token));
+            }
+        }
+    }
+    if let Some(ep) = read_endpoint(db) {
+        if !out.iter().any(|(p, t)| *p == ep.port && *t == ep.token) {
+            out.push((ep.port, ep.token));
+        }
+    }
+    out
+}
+
+/// 把事件交给 App。
+pub fn post(req: &HookRequest, db: &Path) -> Outcome {
+    let body = match serde_json::to_string(req) {
+        Ok(b) => b,
+        Err(_) => return Outcome::Unreachable,
+    };
+    for (port, token) in candidates(db) {
+        match send(port, &token, &body) {
+            Attempt::Reply(reply) => return Outcome::Handled(reply),
+            Attempt::NotProcessed => continue,
+            Attempt::Lost => return Outcome::Lost,
+        }
+    }
+    Outcome::Unreachable
+}
+
+enum Attempt {
+    Reply(HookReply),
+    NotProcessed,
+    Lost,
+}
+
+fn send(port: u16, token: &str, body: &str) -> Attempt {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) else {
+        return Attempt::NotProcessed;
+    };
+    let _ = stream.set_write_timeout(Some(CONNECT_TIMEOUT * 3));
+    let _ = stream.set_read_timeout(Some(REPLY_TIMEOUT));
+    let head = format!(
+        "POST {PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n{HEADER_TOKEN}: {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    // 写不出去说明对端没在收（端口被别的进程占着、刚关闭）：没处理，可以回退。
+    if stream.write_all(head.as_bytes()).is_err() || stream.write_all(body.as_bytes()).is_err() {
+        return Attempt::NotProcessed;
+    }
+    let mut raw = Vec::new();
+    if stream.take(MAX_BODY as u64).read_to_end(&mut raw).is_err() && raw.is_empty() {
+        return Attempt::Lost;
+    }
+    parse_response(&raw)
+}
+
+fn parse_response(raw: &[u8]) -> Attempt {
+    let text = String::from_utf8_lossy(raw);
+    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+        return if raw.is_empty() { Attempt::Lost } else { Attempt::NotProcessed };
+    };
+    let status: u16 = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    match status {
+        200 => serde_json::from_str(body).map_or(Attempt::Lost, Attempt::Reply),
+        // 4xx：App 明确没处理（token、库、请求体）。
+        400..=499 => Attempt::NotProcessed,
+        // 5xx 或认不出：可能处理了一半，按「不确定」不重复落库。
+        _ => Attempt::Lost,
+    }
+}
+
+/// App 侧的处理（HTTP 层之外的全部逻辑）：返回 (HTTP 状态码, 回包 JSON)。调用方负责串行执行。
+pub fn serve(db: &Path, body: &str, now_ms: i64) -> (u16, String) {
+    let Ok(req) = serde_json::from_str::<HookRequest>(body) else {
+        return (400, "{}".into());
+    };
+    if !same_db(&req.db, db) {
+        return (409, "{}".into());
+    }
+    let Ok(ev) = crate::hook::HookEvent::parse(&req.payload) else {
+        return (400, "{}".into());
+    };
+    let store = match meowo_store::Store::open(db) {
+        Ok(s) => s,
+        // 库打不开时 App 什么也没写：让 reporter 自己试。
+        Err(_) => return (503, "{}".into()),
+    };
+    let (result, tab_title) = crate::dispatch::dispatch_remote(
+        &store,
+        &ev,
+        now_ms,
+        &req.provider,
+        req.profile,
+        req.owner_pid,
+    );
+    let reply = HookReply {
+        session_id: store.find_session_id_pub(&ev.session_id).ok().flatten(),
+        tab_title,
+        error: result.err().map(|e| e.to_string()),
+    };
+    (200, serde_json::to_string(&reply).unwrap_or_else(|_| "{}".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn response_status_decides_fallback() {
+        assert!(matches!(
+            parse_response(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{\"sessionId\":7}"),
+            Attempt::Reply(HookReply { session_id: Some(7), .. })
+        ));
+        assert!(matches!(parse_response(b"HTTP/1.1 403 Forbidden\r\n\r\n"), Attempt::NotProcessed));
+        assert!(matches!(parse_response(b"HTTP/1.1 409 Conflict\r\n\r\n{}"), Attempt::NotProcessed));
+        assert!(matches!(parse_response(b"HTTP/1.1 500 Oops\r\n\r\n{}"), Attempt::Lost));
+        assert!(matches!(parse_response(b""), Attempt::Lost));
+    }
+
+    #[test]
+    fn nothing_listening_means_unreachable() {
+        // 绑定后立即释放，拿一个几乎肯定没人听的端口。
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert!(matches!(send(port, "t", "{}"), Attempt::NotProcessed));
+    }
+
+    #[test]
+    fn endpoint_file_round_trips_and_ignores_other_db() {
+        let dir = std::env::temp_dir().join(format!("meowo-hook-ep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("board.db");
+        std::fs::write(&db, b"").unwrap();
+        let ep = Endpoint { port: 4242, token: "tok".into(), db: db.to_string_lossy().into(), pid: 1 };
+        write_endpoint(&db, &ep).unwrap();
+        assert_eq!(read_endpoint(&db), Some(ep));
+        let other = dir.join("other.db");
+        std::fs::write(&other, b"").unwrap();
+        let foreign = Endpoint { port: 1, token: "x".into(), db: other.to_string_lossy().into(), pid: 1 };
+        write_endpoint(&db, &foreign).unwrap();
+        assert_eq!(read_endpoint(&db), None);
+    }
+}
