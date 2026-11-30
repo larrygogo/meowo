@@ -26,6 +26,11 @@ fn main() {
         for line in meowo_agent::retired::sweep() {
             println!("{line}");
         }
+        // Claude 兼容家族（qwen-code 等）的 hook：这几家的设置文件里只有 Meowo 写的 hook 指着 reporter，
+        // 卸载后不摘会让每次 hook 都报「找不到可执行」。
+        for line in meowo_agent::family::uninstall_sweep() {
+            println!("{line}");
+        }
         return;
     }
     // agent 拉起的 MCP 服务器（面板浏览器工具）。长驻读 stdin，必须在 run() 一次性读完

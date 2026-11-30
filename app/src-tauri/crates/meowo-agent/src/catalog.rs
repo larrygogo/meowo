@@ -178,6 +178,24 @@ static NO_HOOKS: HookSpec = HookSpec {
     },
 };
 
+/// 行上写了 `family:` 就用家族的数据目录与 hook（见 [`crate::family`]），否则是不接 hook 的基础档。
+macro_rules! family_data_dir {
+    () => {
+        DataDirSpec { env: None, env_suffix: "", candidates: &[] }
+    };
+    ($fam:path) => {
+        $fam.data_dir
+    };
+}
+macro_rules! family_hooks {
+    () => {
+        &NO_HOOKS
+    };
+    ($fam:path) => {
+        &$fam.hooks
+    };
+}
+
 macro_rules! basic_agents {
     ($( $name:ident = basic {
         id: $id:literal,
@@ -187,6 +205,7 @@ macro_rules! basic_agents {
         launch_args: $args:expr,
         process_names: $procs:expr,
         newline_input: $nl:expr,
+        $( family: $fam:path, )?
     }, )*) => {
         mod basic_rows {
             use super::*;
@@ -214,8 +233,8 @@ macro_rules! basic_agents {
             $(
                 pub static $name: [Variant; 1] = [Variant {
                     tag: "path",
-                    data_dir: DataDirSpec { env: None, env_suffix: "", candidates: &[] },
-                    hooks: &NO_HOOKS,
+                    data_dir: family_data_dir!($($fam)?),
+                    hooks: family_hooks!($($fam)?),
                     auth: None,
                     launch: &basic_launch::$name,
                     trust: None,
@@ -245,6 +264,7 @@ basic_agents! {
         launch_args: &[],
         process_names: &["codebuddy", "codebuddy.exe", "cbc", "cbc.exe"],
         newline_input: Some(NEWLINE_ESC_CR),
+        family: crate::family::CODEBUDDY,
     },
     OPENCLAUDE = basic {
         id: "openclaude",
@@ -254,6 +274,7 @@ basic_agents! {
         launch_args: &[],
         process_names: &["openclaude", "openclaude.exe"],
         newline_input: Some(NEWLINE_ESC_CR),
+        family: crate::family::OPENCLAUDE,
     },
     AUTOHAND = basic {
         id: "autohand",
@@ -346,6 +367,7 @@ basic_agents! {
         launch_args: &[],
         process_names: &["qodercli", "qodercli.exe", "qoder", "qoder.exe"],
         newline_input: Some(NEWLINE_ESC_CR),
+        family: crate::family::QODER,
     },
     QODER_CN = basic {
         id: "qoder-cn",
@@ -355,6 +377,7 @@ basic_agents! {
         launch_args: &[],
         process_names: &["qoderclicn", "qoderclicn.exe", "qodercn", "qodercn.exe"],
         newline_input: Some(NEWLINE_ESC_CR),
+        family: crate::family::QODER_CN,
     },
     AIDER = basic {
         id: "aider",
@@ -509,6 +532,7 @@ basic_agents! {
         launch_args: &[],
         process_names: &["qwen", "qwen.exe"],
         newline_input: Some(NEWLINE_ESC_CR),
+        family: crate::family::QWEN_CODE,
     },
     // Orca: Rovo is an acli subcommand; passing an instruction there would run one-shot.
     ROVO = basic {
