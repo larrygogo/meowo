@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
-import { getSettings, type ProfileView } from "../../api";
+import { agentName as agentDisplayName, getAccounts, getSettings, type AgentId, type ProfileView, type ProviderAccountPayload } from "../../api";
+import { useAgents } from "../../useAgents";
 import type { Dict } from "../../i18n/zh";
 import { useDismissable } from "../../hooks/useDismissable";
 import { useSettingsEffect } from "../../hooks/useSettings";
@@ -27,7 +28,7 @@ type T = Dict;
  * 尺寸、字号、颜色以 Orca 夹具的计算样式为准（scratchpad 的 dump 对照），样式在 styles.css 的 .ou 块。
  *
  * 和 Orca 刻意不同的地方（各有理由，PR 里有对照表）：
- * - 用量面板只列这个对话的 agent，副标题写「此对话」而不是「所有代理」：这条状态条属于一个对话窗。
+ * - 用量面板这个对话的 agent 排第一（它的额度按这个对话所用的账号算），其余能查用量的 agent 跟在后面。
  * - 没有「使用详情与历史」：Meowo 没有 token 用量统计页，放一个点了没去处的入口是骗人。
  * - 账号行点了不切换账号：Orca 的状态条讲「当前账号」，Meowo 这条讲「这个对话」，切换只对之后新开的
  *   对话生效，放在这里点一下会让人以为当前对话也换了。所以行没有悬停底色（Orca 也只给能点的行上底色）。
@@ -220,25 +221,25 @@ function DisplayToggle({ display, t }: { display: UsageDisplay; t: T }) {
 }
 
 /** Orca UsageRosterPanel（点开状态条的那一层）。 */
-function Roster({ provider, profile, state, sections, display, mode, now, t, agentName, onClose }: {
+function Roster({ provider, profile, state, display, mode, now, t, agentName, onClose }: {
   provider: string; profile: string | null; state: UsageState; sections: OSection[];
   display: UsageDisplay; mode: UsageMode; now: number; t: T; agentName: string; onClose: () => void;
 }) {
-  const [panel, setPanel] = useState(false);
-  const rowRef = useRef<HTMLButtonElement>(null);
+  const [panel, setPanel] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
   const rosterRef = useRef<HTMLDivElement>(null);
   const hoverTimer = useRef<number | null>(null);
-  const roster = useAccountRoster(provider, profile, true, panel);
-  const own = roster.rows?.find((p) => p.id === profile);
-  const plan = own?.account?.plan ?? null;
+  const others = useOtherProviders(provider);
   const manage = () => { onClose(); openSettingsAt("account"); };
   const clearHover = () => { if (hoverTimer.current != null) { window.clearTimeout(hoverTimer.current); hoverTimer.current = null; } };
   useEffect(() => clearHover, []);
-  const detailed = mode === "detailed";
-  const head = tightest(sections, "primary");
-  const soonest = sections.map((s) => s.resetsAt).filter((x): x is number => x != null);
-  const pending = soonest.filter((x) => x > now);
-  const nextReset = soonest.length ? Math.min(...(pending.length ? pending : soonest)) : null;
+  const rowProps = {
+    display, mode, now, t, rosterRef, manage, refreshTick,
+    openFor: (p: string) => panel === p,
+    toggle: (p: string) => setPanel((v) => (v === p ? null : p)),
+    hover: (p: string) => { clearHover(); hoverTimer.current = window.setTimeout(() => setPanel(p), 100); },
+    unhover: clearHover,
+  };
 
   return (
     <div className="ou-menu ou-roster" role="menu" aria-label={t.chat.usageBarTitle} data-testid="chat-statusbar-card" ref={rosterRef}>
@@ -252,7 +253,7 @@ function Roster({ provider, profile, state, sections, display, mode, now, t, age
             data-testid="chat-statusbar-refresh-all"
             aria-label={t.chat.usageRefresh}
             title={t.chat.usageRefresh}
-            onClick={() => { state.retry(); roster.refreshAll(); }}
+            onClick={() => { state.retry(); setRefreshTick((n) => n + 1); }}
           >
             <Lucide name="refresh" size={15} strokeWidth={1.5} className={state.fetching ? "is-spinning" : undefined} />
           </button>
@@ -279,16 +280,96 @@ function Roster({ provider, profile, state, sections, display, mode, now, t, age
         </div>
       </div>
       <div className="ou-rule" />
+      {/* 照 Orca「所有代理」：这个对话的 agent 在最上面，其余能查用量的 agent 跟在后面（主人 2026-11-30：
+          「orca 上可以显示我的所有供应商账号，meowo 只显示了 claude」）。 */}
+      <ConversationProviderRow provider={provider} profile={profile} state={state} agentName={agentName} {...rowProps} />
+      {others.map((o) => <OtherProviderRow key={o.provider} provider={o.provider} agentName={o.name} {...rowProps} />)}
+      <div className="ou-rule" />
+      <button type="button" className="ou-item ou-roster-foot" onClick={manage} onPointerEnter={() => { clearHover(); setPanel(null); }}>
+        {t.chat.usageManageAccounts}
+        <Lucide name="chevron" size={14} strokeWidth={1.5} className="ou-chevron" />
+      </button>
+    </div>
+  );
+}
+
+/** 用量面板里除这个对话以外、能查用量的 agent（已登录、有用量能力、没走中转）。 */
+function useOtherProviders(current: string): { provider: string; name: string }[] {
+  const { agents } = useAgents();
+  const [accts, setAccts] = useState<ProviderAccountPayload[] | null>(null);
+  useEffect(() => {
+    let alive = true;
+    getAccounts().then((a) => { if (alive) setAccts(a); }).catch(() => { if (alive) setAccts([]); });
+    return () => { alive = false; };
+  }, []);
+  return (accts ?? [])
+    .filter((a) => a.provider !== current && a.account != null && (a.usage_supported_any ?? a.usage_supported) && !a.relay_enabled)
+    .map((a) => ({ provider: a.provider, name: agentDisplayName(agents ?? [], a.provider as AgentId) }));
+}
+
+type RowShared = {
+  display: UsageDisplay; mode: UsageMode; now: number; t: T;
+  rosterRef: React.RefObject<HTMLDivElement | null>; manage: () => void; refreshTick: number;
+  openFor: (p: string) => boolean; toggle: (p: string) => void; hover: (p: string) => void; unhover: () => void;
+};
+
+/** 这个对话的 agent：额度就是状态条那份（这个对话所用的账号）。 */
+function ConversationProviderRow({ provider, profile, state, agentName, ...rest }: RowShared & {
+  provider: string; profile: string | null; state: UsageState; agentName: string;
+}) {
+  const open = rest.openFor(provider);
+  const roster = useAccountRoster(provider, profile, true, open);
+  const refreshAll = useRef(roster.refreshAll);
+  refreshAll.current = roster.refreshAll;
+  useEffect(() => { if (rest.refreshTick > 0) refreshAll.current(); }, [rest.refreshTick]);
+  return <ProviderRow provider={provider} profile={profile} state={state} rows={roster.rows} agentName={agentName} open={open} {...rest} />;
+}
+
+/** 别的 agent：看它当前账号的额度。只在面板开着时读（照 Orca 其余账号「打开才读」），5 分钟内读过就用缓存。 */
+function OtherProviderRow({ provider, agentName, ...rest }: RowShared & { provider: string; agentName: string }) {
+  const open = rest.openFor(provider);
+  const [active, setActive] = useState<string | null | undefined>(undefined);
+  const roster = useAccountRoster(provider, active ?? null, true, open && active !== undefined);
+  useEffect(() => {
+    if (roster.rows) setActive(roster.rows.find((p) => p.active)?.id ?? null);
+  }, [roster.rows]);
+  const state = useChatAccountUsage(active === undefined ? null : provider, active ?? null, active !== undefined, false);
+  const load = useRef(state.open);
+  load.current = state.open;
+  const retry = useRef(state.retry);
+  retry.current = state.retry;
+  const refreshAll = useRef(roster.refreshAll);
+  refreshAll.current = roster.refreshAll;
+  useEffect(() => { if (active !== undefined) load.current(); }, [active]);
+  useEffect(() => { if (rest.refreshTick > 0) { retry.current(); refreshAll.current(); } }, [rest.refreshTick]);
+  return <ProviderRow provider={provider} profile={active ?? null} state={state} rows={roster.rows} agentName={agentName} open={open} {...rest} />;
+}
+
+/** 用量面板里的一家 agent（Orca UsageRosterRow），悬停或点开展开它的账号面板。 */
+function ProviderRow({ provider, profile, state, rows, agentName, open, display, mode, now, t, rosterRef, manage, toggle, hover, unhover }: RowShared & {
+  provider: string; profile: string | null; state: UsageState; rows: ProfileView[] | null; agentName: string; open: boolean;
+}) {
+  const rowRef = useRef<HTMLButtonElement>(null);
+  const sections = usedSections(state.usage?.lanes);
+  const plan = rows?.find((p) => p.id === profile)?.account?.plan ?? null;
+  const detailed = mode === "detailed";
+  const head = tightest(sections, "primary");
+  const soonest = sections.map((s) => s.resetsAt).filter((x): x is number => x != null);
+  const pending = soonest.filter((x) => x > now);
+  const nextReset = soonest.length ? Math.min(...(pending.length ? pending : soonest)) : null;
+  return (
+    <>
       <button
         ref={rowRef}
         type="button"
-        className={"ou-item ou-roster-row" + (panel ? " is-open" : "")}
+        className={"ou-item ou-roster-row" + (open ? " is-open" : "")}
         data-testid="chat-statusbar-provider-row"
+        data-provider={provider}
         aria-haspopup="menu"
-        aria-expanded={panel}
-        onClick={() => setPanel((v) => !v)}
-        onPointerEnter={() => { clearHover(); hoverTimer.current = window.setTimeout(() => setPanel(true), 100); }}
-        onPointerLeave={clearHover}
+        aria-expanded={open}
+        onClick={() => toggle(provider)}
+        onPointerEnter={() => hover(provider)}
+        onPointerLeave={unhover}
       >
         <span className="ou-urow" data-usage-mode={detailed ? "verbose" : "compact"}>
           <span className="ou-urow-line">
@@ -327,12 +408,7 @@ function Roster({ provider, profile, state, sections, display, mode, now, t, age
         </span>
         <Lucide name="chevron" size={14} strokeWidth={1.5} className="ou-chevron" />
       </button>
-      <div className="ou-rule" />
-      <button type="button" className="ou-item ou-roster-foot" onClick={manage} onPointerEnter={() => { clearHover(); setPanel(false); }}>
-        {t.chat.usageManageAccounts}
-        <Lucide name="chevron" size={14} strokeWidth={1.5} className="ou-chevron" />
-      </button>
-      {panel && (
+      {open && (
         <AccountPanel
           anchor={rowRef}
           roster={rosterRef}
@@ -340,7 +416,7 @@ function Roster({ provider, profile, state, sections, display, mode, now, t, age
           profile={profile}
           state={state}
           sections={sections}
-          rows={roster.rows}
+          rows={rows}
           display={display}
           now={now}
           t={t}
@@ -348,7 +424,7 @@ function Roster({ provider, profile, state, sections, display, mode, now, t, age
           manage={manage}
         />
       )}
-    </div>
+    </>
   );
 }
 

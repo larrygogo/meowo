@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderUsage } from "../../api";
-import { getSettings, listProfiles, refreshProfileUsage, type Settings } from "../../api";
+import { getAccounts, getSettings, listProfiles, refreshProfileUsage, type Settings } from "../../api";
 import { zh } from "../../i18n/zh";
 import { ChatStatusBar } from "./ChatStatusBar";
 import { fmtResetShort, resetChatUsageCache, resetUsageDisplay } from "./chatAccountUsage";
@@ -11,6 +11,10 @@ vi.mock("../../api", async (importOriginal) => ({
   refreshProfileUsage: vi.fn(),
   listProfiles: vi.fn(async () => []),
   getSettings: vi.fn(async () => ({ usage_polling_disabled: [] })),
+  getAccounts: vi.fn(async () => []),
+}));
+vi.mock("../../useAgents", () => ({
+  useAgents: () => ({ agents: [], installed: [], name: (id: string) => id, reload: () => {} }),
 }));
 
 const usage = (pcts: number[]): ProviderUsage => ({
@@ -29,19 +33,41 @@ const bar = (extra: Partial<Parameters<typeof ChatStatusBar>[0]> = {}) => (
 /** 点状态条打开用量面板，再点 Claude 行打开账号面板（Orca 的子菜单）。 */
 const openPanel = (chip: HTMLElement) => {
   fireEvent.click(chip);
-  fireEvent.click(screen.getByTestId("chat-statusbar-provider-row"));
+  fireEvent.click(rowOf("claude"));
 };
+const rowOf = (provider: string) =>
+  screen.getAllByTestId("chat-statusbar-provider-row").find((r) => r.dataset.provider === provider)!;
 
 beforeEach(() => {
   resetChatUsageCache();
   resetUsageDisplay();
   vi.mocked(refreshProfileUsage).mockReset();
   vi.mocked(listProfiles).mockResolvedValue([]);
+  vi.mocked(getAccounts).mockResolvedValue([]);
   vi.mocked(getSettings).mockResolvedValue({ usage_polling_disabled: [] } as unknown as Settings);
 });
 afterEach(() => cleanup());
 
 describe("ChatStatusBar 底部状态条", () => {
+  // 主人 2026-11-30：「orca 上可以显示我的所有供应商账号，meowo 只显示了 claude」。
+  it("用量面板照 Orca 列出所有能查用量的 agent：这个对话的排第一，其余读各自当前账号", async () => {
+    vi.mocked(getAccounts).mockResolvedValue([
+      { provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: true },
+      { provider: "codex", account: { email: "a@b.c" }, usage: null, usage_supported: true },
+      { provider: "kimi", account: null, usage: null, usage_supported: true },
+      { provider: "antigravity", account: { email: "a@b.c" }, usage: null, usage_supported: true, relay_enabled: true },
+    ] as never);
+    vi.mocked(listProfiles).mockImplementation(async (p) => (p === "codex" ? [{ id: null, name: "", active: true, account: { email: "a@b.c" }, set_aside: [] }] : []) as never);
+    vi.mocked(refreshProfileUsage).mockImplementation(async (p) => usage(p === "codex" ? [12] : [9, 79]));
+    render(bar());
+    fireEvent.click(await screen.findByTestId("chat-statusbar-usage"));
+    await waitFor(() => expect(screen.getAllByTestId("chat-statusbar-provider-row").map((r) => r.dataset.provider)).toEqual(["claude", "codex"]));
+    await waitFor(() => expect(refreshProfileUsage).toHaveBeenCalledWith("codex", null));
+    await waitFor(() => expect(rowOf("codex").textContent).toContain("12%"));
+    fireEvent.click(rowOf("codex"));
+    expect(screen.getByTestId("chat-statusbar-panel").textContent).toContain("codex");
+  });
+
   it("短倒计时：分钟 / 小时+分 / 天+小时", () => {
     const now = Date.parse("2026-11-28T00:00:00Z");
     expect(fmtResetShort("2026-11-28T00:12:00Z", now)).toBe("12m");

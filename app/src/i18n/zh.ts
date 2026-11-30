@@ -1671,7 +1671,7 @@ export const zh = {
     usageModeCompact: "精简",
     usageAccounts: "账号",
     usageRosterTitle: "使用量",
-    usageRosterScope: "此对话",
+    usageRosterScope: "所有 Agent",
     usageModeDetailedTip: "完整使用情况，包含条形图、标签和百分比",
     usageModeCompactTip: "精简使用情况：每家只显示一项汇总",
     usageWeekly: "每周",

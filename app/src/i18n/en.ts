@@ -1454,7 +1454,7 @@ export const en: Dict = {
     usageModeCompact: "Compact",
     usageAccounts: "Accounts",
     usageRosterTitle: "Usage",
-    usageRosterScope: "this chat",
+    usageRosterScope: "All agents",
     usageModeDetailedTip: "Full usage with bars, labels, and percentages",
     usageModeCompactTip: "Condensed usage: one summary per provider",
     usageWeekly: "Weekly",

@@ -243,6 +243,18 @@ pub fn oauth_credentials_missing(root: Option<&serde_json::Value>) -> bool {
     access.is_empty() && refresh.is_empty()
 }
 
+/// access token 与 refresh token 都过期了：CLI 自己也刷新不回来，只能重新登录。只过期 access token 不算——
+/// CLI 下次运行会刷新。`refreshTokenExpiresAt` 缺席时不判（老版本 CLI 不写，宁可当还能用）。
+/// 实拍 2026-11-30：账号凭据是 7 月的副本，两枚都过期，设置页却照常显示套餐、看不出要重新登录。
+pub fn oauth_login_expired(root: Option<&serde_json::Value>, now_ms: i64) -> bool {
+    let Some(oauth) = root.and_then(|r| r.get("claudeAiOauth")) else {
+        return false;
+    };
+    let ms = |k: &str| oauth.get(k).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+    let access_dead = ms("expiresAt").is_none_or(|t| is_token_expired(t, now_ms));
+    access_dead && ms("refreshTokenExpiresAt").is_some_and(|t| now_ms >= t)
+}
+
 /// 用量端点是 account 侧的事，不进 `AuthScheme`（后者只管「凭据在哪 + 怎么刷新」）。
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const OAUTH_BETA: &str = "oauth-2025-04-20";
@@ -445,7 +457,7 @@ impl AccountCap for ClaudeAccount {
         // `.claude.json` 的账号资料在**退出登录后仍会留着**；必须同时存在凭据才算已登录。
         // 这里只读本地文件/Keychain，不联网，仍可供登录轮询高频调用。
         let credentials = read_credentials_root(inst, ports);
-        if oauth_credentials_missing(credentials.as_ref()) {
+        if oauth_credentials_missing(credentials.as_ref()) || oauth_login_expired(credentials.as_ref(), now_ms()) {
             return None;
         }
         read_account(inst).map(|a| Account {
@@ -564,6 +576,26 @@ mod tests {
     fn parse_usage_missing_fields_degrade() {
         let u = parse_usage(&json!({}));
         assert!(u.five_hour.is_none() && u.seven_day.is_none() && !u.extra_usage_enabled);
+    }
+
+    #[test]
+    fn login_expired_only_when_both_tokens_dead() {
+        let now = 1_796_000_000_000i64;
+        let cred = |exp: i64, rexp: Option<serde_json::Value>| {
+            let mut o = json!({"accessToken":"a","refreshToken":"r","expiresAt":exp});
+            if let Some(r) = rexp { o["refreshTokenExpiresAt"] = r; }
+            json!({"claudeAiOauth": o})
+        };
+        // 两枚都过期（refreshTokenExpiresAt 实测是字符串）→ 只能重新登录
+        assert!(oauth_login_expired(Some(&cred(now - 1, Some(json!((now - 1).to_string())))), now));
+        assert!(oauth_login_expired(Some(&cred(now - 1, Some(json!(now - 1)))), now));
+        // 只过期 access token：CLI 会刷新，不算
+        assert!(!oauth_login_expired(Some(&cred(now - 1, Some(json!(now + 86_400_000)))), now));
+        // 不写 refreshTokenExpiresAt 的老凭据：不判
+        assert!(!oauth_login_expired(Some(&cred(now - 1, None)), now));
+        // access 还新：不算
+        assert!(!oauth_login_expired(Some(&cred(now + 86_400_000, Some(json!(now - 1)))), now));
+        assert!(!oauth_login_expired(None, now));
     }
 
     #[test]

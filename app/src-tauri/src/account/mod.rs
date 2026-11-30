@@ -210,9 +210,22 @@ fn next_attempt_at(now: i64, fails: u32, code: &str) -> i64 {
     now + backoff_delay(fails).max(retry)
 }
 
+/// 某账号上次从官方接口成功拿到完整用量的时刻。statusline 只有 5 小时 / 7 天两条，按模型的周额度
+/// （Fable）只有接口给；只要 statusline 一直新，原先就永远不问接口，Fable 那条永远出不来
+/// （主人实拍 2026-11-30：Orca 有 Fable 23%，Meowo 没有）。
+static LAST_API_OK: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<ProfileUsageKey, i64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// statusline 新、且接口 15 分钟内成功过，才只用 statusline（照 Orca：live 只保显示，不算接口的新鲜度，
+/// 接口照 MIN_REFETCH_MS 节奏继续问）。
+fn statusline_suffices(last_api_ok: Option<i64>, now: i64) -> bool {
+    last_api_ok.is_some_and(|t| now - t < STATUSLINE_FRESH_MS)
+}
+
 /// 拿一次用量（照 Orca 的取数顺序）：
-/// 1. Claude 先看 statusline 带来的额度（CLI 自己 API 响应里的 `rate_limits`），15 分钟内的直接用；
-/// 2. 否则在退避期外才去问官方接口；退避期内直接回上次的分类码，前端保留旧数字。
+/// 1. Claude 的 statusline 额度（CLI 自己 API 响应里的 `rate_limits`）新、且接口 15 分钟内成功过：直接用；
+/// 2. 否则在退避期外去问官方接口；退避期内或接口失败时，有新的 statusline 就拿它顶上（照 Orca
+///    「失败的接口结果不盖掉更新的 live 显示」），没有就回分类码，前端保留旧数字。
 ///
 /// `base` 是这个账号上一份完整用量：statusline 只有 5 小时 / 7 天两条，按模型的周额度等泳道从它补。
 fn fetch_with_policy(
@@ -221,17 +234,19 @@ fn fetch_with_policy(
     inst: &meowo_agent::Installation,
     base: Option<&ProviderUsage>,
 ) -> Result<ProviderUsage, String> {
-    if id == meowo_agent::id::CLAUDE {
-        if let Some(u) = statusline_usage(profile, base) {
-            return Ok(u);
-        }
-    }
     let key = (id.as_str().to_owned(), profile.clone());
     let now = now_ms();
+    let live = if id == meowo_agent::id::CLAUDE { statusline_usage(profile, base) } else { None };
+    if let Some(u) = &live {
+        let last_ok = LAST_API_OK.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied();
+        if statusline_suffices(last_ok, now) {
+            return Ok(u.clone());
+        }
+    }
     let prev_fails = {
         let map = BACKOFF.lock().unwrap_or_else(|e| e.into_inner());
         match map.get(&key) {
-            Some((_, until, code)) if now < *until => return Err(code.clone()),
+            Some((_, until, code)) if now < *until => return live.ok_or_else(|| code.clone()),
             Some((fails, _, _)) => *fails,
             None => 0,
         }
@@ -242,6 +257,7 @@ fn fetch_with_policy(
     match &result {
         Ok(_) => {
             map.remove(&key);
+            LAST_API_OK.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), now);
         }
         // 不支持、过期都不是「问得太勤」：过期本来就不联网，不支持的问多少次都一样。
         Err(code) if code == USAGE_UNSUPPORTED || code == meowo_agent::USAGE_EXPIRED => {
@@ -253,7 +269,10 @@ fn fetch_with_policy(
             map.insert(key, (fails, next_attempt_at(now, fails, code), code.clone()));
         }
     }
-    result
+    match (result, live) {
+        (Err(_), Some(u)) => Ok(u),
+        (r, _) => r,
+    }
 }
 
 /// 某个 Claude 账号最近的 statusline 额度，合上 `base` 里 statusline 没有的泳道。
@@ -487,6 +506,14 @@ pub fn cache_is_fresh(id: AgentId, fresh_ms: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statusline_only_counts_while_api_succeeded_recently() {
+        // 从没问过接口：statusline 再新也要问一次，Fable 这类按模型的周额度只有接口给。
+        assert!(!statusline_suffices(None, 1_000_000));
+        assert!(statusline_suffices(Some(1_000_000), 1_000_000 + STATUSLINE_FRESH_MS - 1));
+        assert!(!statusline_suffices(Some(1_000_000), 1_000_000 + STATUSLINE_FRESH_MS));
+    }
 
     #[test]
     fn profile_usage_cache_reuses_success_for_60s_and_failure_for_10s() {
