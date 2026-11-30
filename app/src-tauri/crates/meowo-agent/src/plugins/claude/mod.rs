@@ -520,9 +520,6 @@ impl AgentPlugin for Claude {
     fn id(&self) -> AgentId {
         id::CLAUDE
     }
-    fn display_name(&self) -> &'static str {
-        "Claude Code"
-    }
     fn usage_name(&self) -> &'static str {
         "Claude"
     }
@@ -549,17 +546,11 @@ impl AgentPlugin for Claude {
     fn variants(&self) -> &'static [Variant] {
         &VARIANTS
     }
-    fn process_names(&self) -> &'static [&'static str] {
-        &["claude", "claude.exe"]
-    }
     fn proxy(&self) -> Option<&'static crate::proxy::ProxySpec> {
         Some(&PROXY)
     }
     fn relay(&self) -> Option<&'static dyn crate::RelayCap> {
         Some(&RELAY)
-    }
-    fn resume_args(&self) -> &'static [&'static str] {
-        &["--resume"]
     }
     /// `--resume <id> --fork-session`：恢复时换新 session id，原会话不动（`claude --help`，2.1.314）。
     /// 面板浏览器的 MCP 服务器怎么交给它（见 [`crate::McpAttach`]）。
@@ -992,19 +983,11 @@ impl AgentPlugin for Claude {
             "workspace trust dialog",
         ]
     }
-    /// Esc 中断当前回合(官方文档行为):中断后已完成的工作保留,排队消息随即被处理。
-    fn queue_input(&self) -> Option<&'static str> {
-        Some("\r")
-    }
 
     /// 排队消息在下一个工具边界插进当前回合，不等回合结束（2.1.304 实拍：注入后以
     /// queued_command 落盘，入队到落盘约 30s）。
     fn queue_delivery(&self) -> Option<crate::chat_ui::QueueDelivery> {
         Some(crate::chat_ui::QueueDelivery::NextStep)
-    }
-
-    fn interrupt_input(&self) -> Option<&'static str> {
-        Some("\x1b")
     }
 
     /// 输入框规格（这一家唯一的一份，见 chat_ui::ComposerSpec）。
@@ -1124,11 +1107,6 @@ impl AgentPlugin for Claude {
         })
     }
 
-    /// ESC+CR(meta+return)= composer 插入换行,ink 官方识别;WT 的 /terminal-setup
-    /// 给 Shift+Enter 配置的正是这条序列,xterm 默认的 Alt+Enter 有效亦同理(实拍确认)。
-    fn newline_input(&self) -> Option<&'static str> {
-        Some("\x1b\r")
-    }
     /// AskUserQuestion 选择器的固有锚点项(真机截屏取证):单选/多问题标签页形态的
     /// 纯编号菜单靠它们与正文编号列表区分。识别层的选择器文法由此声明,不再硬编码。
     /// 整句可操作提示（真机截屏取证）。此前硬编码在前端并按 `provider === "claude"`
@@ -1384,18 +1362,6 @@ impl AgentPlugin for Claude {
             },
             unix_shell: "bash", // 脚本用了 `[[ ]]`，dash 跑不了
         })
-    }
-    /// claude 会把**自动生成的会话标题**写进标签页——但只有自然语言首条消息才触发生成；
-    /// 首条消息是斜杠命令（如 `/code-review`）的会话标签永远停留在默认 "Claude Code"，
-    /// 按任务标题匹配必然落空。故仍保留标题匹配，同时补 reporter token 兜底（见下）。
-    fn sets_terminal_tab_title(&self) -> bool {
-        true
-    }
-    /// 标签停在默认标题（斜杠命令会话）或标题漂移时，token 是唯一能精确命中的线索。
-    /// 与 kimi 相同的已知折扣：claude 运行中 spinner 持续刷新标题会覆盖 token；Stop 时
-    /// 写入的 token 在空闲/等输入期间存活——「点卡片定位过去」主要发生在这个阶段。
-    fn writes_tab_token(&self) -> bool {
-        true
     }
     fn telemetry(&self) -> Option<&'static dyn TelemetryCap> {
         Some(&telemetry::TELEMETRY)

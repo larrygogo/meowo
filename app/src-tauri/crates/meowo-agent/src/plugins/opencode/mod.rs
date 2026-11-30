@@ -199,9 +199,6 @@ impl AgentPlugin for Opencode {
     fn id(&self) -> AgentId {
         id::OPENCODE
     }
-    fn display_name(&self) -> &'static str {
-        "OpenCode"
-    }
     /// 用量只查 OpenCode Go 的额度（见 account.rs），Orca 也这么叫。
     fn usage_name(&self) -> &'static str {
         "OpenCode Go"
@@ -222,11 +219,6 @@ impl AgentPlugin for Opencode {
             env: "OPENCODE_CONFIG_CONTENT",
         })
     }
-    /// 原生二进制，进程名就是它自己——不必把 `node` 收进来（已移除的 gemini 插件曾不得不收）。
-    /// reporter 由插件在 opencode 进程内 `Bun.spawn` 派生，故父链上第一个 agent 进程必是它。
-    fn process_names(&self) -> &'static [&'static str] {
-        &["opencode", "opencode.exe"]
-    }
     /// `opencode --session <id>`（`--continue` 是「续最近一个」，不接 id，表达不了「恢复指定会话」）。
     /// 原生 TUI 同进程也启动 HTTP server，attach/API 可让多个 session 并行；
     /// 不能仅因命令行没有 serve 就推断此进程只属于当前卡片（opencode 1.19.3 server/attach 设计）。
@@ -239,9 +231,6 @@ impl AgentPlugin for Opencode {
         } else {
             crate::registry::ProcessScope::Shared
         }
-    }
-    fn resume_args(&self) -> &'static [&'static str] {
-        &["--session"]
     }
     /// `--session <id> --fork`：继续时分叉（`opencode --help`，1.19.3）。
     fn fork_mode(&self) -> Option<crate::ForkMode> {
@@ -337,19 +326,6 @@ impl AgentPlugin for Opencode {
             in_session_only: false,
         }];
         &OPTIONS
-    }
-    /// Esc = opencode 默认 keybind `session_interrupt`（官方 keybinds 文档）。Windows 上它曾因
-    /// 「ConPTY 输入整条不通」被停用，但那是探针的误判：输入框画出前就发键、没答 OpenConsole
-    /// 的 DA1、在原始流里找字面串（opentui 按单元格差量重绘，字面串根本不连续）。按真实屏幕
-    /// 判定后，打包 OpenConsole 下原样字节均通（tests/probe_opencode_input.rs，2026-10-16）。
-    fn interrupt_input(&self) -> Option<&'static str> {
-        Some("\x1b")
-    }
-    /// 运行中首按 Esc 只把状态行改成 "esc again to interrupt"，第二下才停（"Tool execution
-    /// aborted / interrupted"）；两个 Esc 合成一次写入被当成 Alt+Esc，一下都不算。分两次写、
-    /// 间隔 40ms 与 120ms 均停下（tests/probe_tui_script.rs，1.19.2，2026-10-16）。
-    fn interrupt_presses(&self) -> u8 {
-        2
     }
     /// 权限框（1.19.2 真机）：`△ Permission required` 标题 + 说明 + 横排选项
     /// `Allow once   Allow always   Reject`（⇆ 切换、Enter 确认）。插件桥上报的 permission.asked
@@ -481,9 +457,6 @@ impl AgentPlugin for Opencode {
             }),
         })
     }
-    fn queue_input(&self) -> Option<&'static str> {
-        Some("\r")
-    }
 
     /// QUEUED 标记挂在输入区上方，当前回合结束后自动执行（probe_tui_script，1.19.2）。
     fn queue_delivery(&self) -> Option<crate::chat_ui::QueueDelivery> {
@@ -502,11 +475,6 @@ impl AgentPlugin for Opencode {
             returns_input: true,
             menu: None,
         })
-    }
-    /// 默认 keybind `input_newline` 含 ctrl+j：裸 LF 在输入框里插入换行、不提交（实测 1.19.2）。
-    /// 不用 ESC+CR——ESC 前缀若被单独解析成 Esc，运行中就是半个中断。
-    fn newline_input(&self) -> Option<&'static str> {
-        Some("\n")
     }
     /// Tab = 默认 keybind `agent_cycle`，在 primary agent（build ⇄ plan）间轮换，输入框下方
     /// 「Build · <模型>」行随之重绘（增量流去掉光标定位后连成 "Plan · Claude…"）。标记带上

@@ -653,7 +653,8 @@ mod tests {
     fn manifest_snapshot() {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut agents = Vec::new();
-        for p in crate::registry::all() {
+        // 只收深度档：基础档没有自己取证过的界面文案，继承来的通用默认不该进漂移检查清单。
+        for p in crate::registry::deep() {
             let id = p.id().as_str();
             let entries: Vec<serde_json::Value> = manifest(*p)
                 .into_iter()

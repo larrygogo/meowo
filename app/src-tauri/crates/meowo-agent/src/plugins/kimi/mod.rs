@@ -624,9 +624,6 @@ impl AgentPlugin for Kimi {
     fn id(&self) -> AgentId {
         id::KIMI
     }
-    fn display_name(&self) -> &'static str {
-        "Kimi Code"
-    }
     fn usage_name(&self) -> &'static str {
         "Kimi"
     }
@@ -640,17 +637,11 @@ impl AgentPlugin for Kimi {
     fn cross_account_session(&self) -> Option<&'static crate::profile::CrossAccountSession> {
         Some(&CROSS_ACCOUNT)
     }
-    fn process_names(&self) -> &'static [&'static str] {
-        &["kimi", "kimi.exe"]
-    }
     fn proxy(&self) -> Option<&'static crate::proxy::ProxySpec> {
         Some(&PROXY)
     }
     fn relay(&self) -> Option<&'static dyn crate::RelayCap> {
         Some(&RELAY)
-    }
-    fn resume_args(&self) -> &'static [&'static str] {
-        &["-r"]
     }
     /// `kimi fork -y --cwd <目录> <id>` 是非交互的：复制出新会话就退出，打印
     /// `Forked to session_<新id> ("Fork: <标题>") in 499ms`（2.4.0 实测）；会话按工作目录查找，
@@ -832,9 +823,6 @@ impl AgentPlugin for Kimi {
             }),
         })
     }
-    fn queue_input(&self) -> Option<&'static str> {
-        Some("\r")
-    }
 
     /// 运行中提交的消息挪到输入框上方排队，下面一行提示 `↑ to edit · ctrl-s to steer immediately`
     /// （2026-11-16 用户实拍）。排队时 wire 不落记录、UserPromptSubmit 也不触发，只有画面能证明收下了。
@@ -851,13 +839,6 @@ impl AgentPlugin for Kimi {
         Some("❯ ")
     }
 
-    fn interrupt_input(&self) -> Option<&'static str> {
-        Some("\x1b")
-    }
-    /// Ctrl+J（裸 LF）在输入框里换行、不提交（tests/probe_tui_script.rs，2.2.0，2026-10-16）。
-    fn newline_input(&self) -> Option<&'static str> {
-        Some("\n")
-    }
     /// `@` 是 kimi 自己的一等文件引用语法(官方文档;TUI 输 `@` 有补全)。它是**文本级**
     /// 惯例——wire.jsonl 实测 turn.prompt 原样保留 @路径文本、由模型自行读取,TUI 补全
     /// 同样只是插入路径文本。故注入 `@路径` 与用户手敲等价,即 kimi 的原生形态。
@@ -987,14 +968,6 @@ impl AgentPlugin for Kimi {
             },
             unix_shell: "bash",
         })
-    }
-    /// Kimi Code 0.23 会把当前任务标题写进终端标签。仍保留 reporter token：较早版本不写标题，
-    /// 新版也可能在 hook 后才覆盖 token；app 会始终优先匹配 token，再匹配任务标题。
-    fn sets_terminal_tab_title(&self) -> bool {
-        true
-    }
-    fn writes_tab_token(&self) -> bool {
-        true
     }
     fn telemetry(&self) -> Option<&'static dyn TelemetryCap> {
         Some(&telemetry::TELEMETRY)

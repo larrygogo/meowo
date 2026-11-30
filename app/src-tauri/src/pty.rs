@@ -2162,7 +2162,46 @@ impl PtyBroker {
             }
             return Err(error);
         }
+        // 不接 hook 的 agent（基础档）没有 SessionStart 来认领：由宿主当场建会话行并认领，
+        // 名单上立刻是一张真卡。失败只记日志，PTY 照常可用（留作占位卡）。
+        if meowo_agent::resolve(Some(provider)).is_some_and(|a| !a.reports_via_hooks()) {
+            if let Err(e) = self.adopt_hookless(&launch_token, provider, cwd) {
+                eprintln!("基础档会话落库失败（{provider}）: {e}");
+            }
+        }
         Ok(temp_id)
+    }
+
+    /// 基础档会话的建行 + 认领。会话 id 用 `meowo-<launch token>`：这类 agent 没有自己的会话 id，
+    /// 也不支持恢复，id 只需在本库唯一。pid 不写：拉起的可能是 npm 的 .cmd 外壳，按进程名判活会把
+    /// 活会话误收尾；托管中的会话本就不参与「无事件收尾」，PTY 退出时由收尾流程结束这一行。
+    fn adopt_hookless(
+        &self,
+        launch_token: &str,
+        provider: &str,
+        cwd: Option<&str>,
+    ) -> Result<i64, String> {
+        let cwd = cwd.ok_or("缺工作目录")?;
+        let store = crate::open_store(&crate::db_path())?;
+        let now = crate::now_ms();
+        let (root, name) = meowo_reporter::dispatch::project_root_and_name_pub(cwd);
+        let project = store
+            .upsert_project_by_root(&root, &name, now)
+            .map_err(|e| e.to_string())?;
+        let cc_session_id = format!("meowo-{launch_token}");
+        let (sid, _) = store
+            .start_session(project, &cc_session_id, now)
+            .map_err(|e| e.to_string())?;
+        store
+            .set_session_provider(sid, provider)
+            .map_err(|e| e.to_string())?;
+        store
+            .set_session_cwd(sid, cwd, now)
+            .map_err(|e| e.to_string())?;
+        drop(store);
+        let token = self.attach.token.clone();
+        self.handle_claim(&token, launch_token, sid, None)?;
+        Ok(sid)
     }
 
     /// 按 id 取登记中的 PTY——直查落空时用绑定表翻译一次再取。`Ok(None)` = 确实没有

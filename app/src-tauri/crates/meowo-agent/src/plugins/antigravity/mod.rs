@@ -138,9 +138,6 @@ impl AgentPlugin for Antigravity {
     fn lead_dir_grant(&self, dir: &std::path::Path, _env: &[(String, String)]) -> Option<crate::lead_paths::LeadDirGrant> {
         Some(crate::lead_paths::LeadDirGrant::Args(vec!["--add-dir".into(), dir.to_string_lossy().into_owned()]))
     }
-    fn display_name(&self) -> &'static str {
-        "Antigravity CLI"
-    }
     fn usage_name(&self) -> &'static str {
         "Antigravity"
     }
@@ -149,9 +146,6 @@ impl AgentPlugin for Antigravity {
     }
     fn lead(&self) -> Option<&'static dyn crate::lead_install::LeadCap> {
         Some(&lead::CAP)
-    }
-    fn process_names(&self) -> &'static [&'static str] {
-        &["agy", "agy.exe"]
     }
 
     /// `agy acp` 是 ACP stdio 服务（Meowo 不用，可能被编辑器拉起），不独占会话。
@@ -182,11 +176,6 @@ impl AgentPlugin for Antigravity {
     /// CLI 漂移检查的手工声明部分（正则规则的样例、运行时拼接的字面量），见 cli_text.rs。
     fn cli_text_deps(&self) -> &'static [crate::cli_text::CliTextDep] {
         cli_text::DEPS
-    }
-
-    /// `agy --conversation <id>`（-r / --resume 是 1.5.16 起的别名，changelog）。
-    fn resume_args(&self) -> &'static [&'static str] {
-        &["--conversation"]
     }
 
     /// Meowo 的 MCP 服务器登记在全局 `~/.gemini/config/mcp_config.json` 的 `mcpServers`
@@ -297,22 +286,8 @@ impl AgentPlugin for Antigravity {
         &MODES
     }
 
-    /// 运行中输入框仍可用，回车是排队（research-screen.md §2：「Enter 是排队」）。
-    fn queue_input(&self) -> Option<&'static str> {
-        Some("\r")
-    }
     fn queue_delivery(&self) -> Option<crate::chat_ui::QueueDelivery> {
         Some(crate::chat_ui::QueueDelivery::TurnEnd)
-    }
-    /// Esc 中断当前回合（审批面板上按 Esc 也是中断整个回合，research-screen.md §3）。
-    fn interrupt_input(&self) -> Option<&'static str> {
-        Some("\x1b")
-    }
-    /// Ctrl+J（裸 LF）插入换行（research-screen.md §7 实测有效）。Alt+Enter 也行，但两字节的
-    /// ESC CR 一旦被拆开写入，就成了「Esc 中断 + 回车提交」。`\` + 回车的兜底同批写入会被当成
-    /// 提交，不用。
-    fn newline_input(&self) -> Option<&'static str> {
-        Some("\n")
     }
 
     /// 输入框：两条满宽 `─` 夹着 `> `，续行缩进两格；占位文字是当前模式的说明，default 档没有

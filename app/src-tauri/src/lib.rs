@@ -768,8 +768,12 @@ async fn available_terminals() -> Vec<String> {
 #[tauri::command]
 async fn list_agents() -> Vec<meowo_agent::descriptor::AgentDescriptor> {
     tauri::async_runtime::spawn_blocking(|| {
+        // 深度档总是列出（没装时新建页给安装入口）；基础档照 Orca 只在本机检测到可执行时才出现，
+        // 否则新建页会被几十家没装的 agent 淹没。
+        let deep = meowo_agent::registry::deep();
         meowo_agent::all()
             .iter()
+            .filter(|a| deep.iter().any(|d| d.id() == a.id()) || a.is_installed())
             .map(|a| meowo_agent::descriptor::AgentDescriptor::of(*a))
             .collect::<Vec<_>>()
     })

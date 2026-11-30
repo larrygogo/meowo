@@ -283,9 +283,6 @@ impl AgentPlugin for Codex {
     fn id(&self) -> AgentId {
         id::CODEX
     }
-    fn display_name(&self) -> &'static str {
-        "Codex"
-    }
     /// PermissionRequest hook 声明了 310s 阻塞（EVENTS 里的 with_timeout），决策输出会被采纳。
     fn permission_hook_decides(&self) -> bool {
         true
@@ -305,11 +302,6 @@ impl AgentPlugin for Codex {
     fn relay(&self) -> Option<&'static dyn crate::RelayCap> {
         Some(&RELAY)
     }
-    fn process_names(&self) -> &'static [&'static str] {
-        // 会话本体是原生 codex 二进制；npm 包装时它由 node 启动但 hook 由 codex 自身触发，上溯命中
-        // codex(.exe) 即可。不收 node.exe（过宽，会把任意 node 进程误判为 agent）。
-        &["codex", "codex.exe"]
-    }
     /// 0.167.2 的 app-server 持有 ThreadManager 多线程表；嵌入式服务也不等于独占。
     /// 来源：0.167.2 隔离双 thread 的 SessionStart/UserPromptSubmit 父链全部是同一 daemon PID
     /// （target/lead-provider-probes/codex-shared/result.json），原生 TUI 退出后也仍可续跑。
@@ -328,9 +320,6 @@ impl AgentPlugin for Codex {
         } else {
             ProcessScope::Exclusive
         }
-    }
-    fn resume_args(&self) -> &'static [&'static str] {
-        &["resume"]
     }
     /// `codex fork <SESSION_ID>`：起交互界面并分叉出新线程（`codex fork --help`，0.166）。
     /// 面板浏览器的 MCP 服务器怎么交给它（见 [`crate::McpAttach`]）。
@@ -479,33 +468,12 @@ impl AgentPlugin for Codex {
             }),
         })
     }
-    fn queue_input(&self) -> Option<&'static str> {
-        Some("\t")
-    }
 
     /// Tab 是「排到本回合结束后」;插进当前回合的是 Enter(官方键盘文档,见 queue_input)。
     fn queue_delivery(&self) -> Option<crate::chat_ui::QueueDelivery> {
         Some(crate::chat_ui::QueueDelivery::TurnEnd)
     }
 
-    fn interrupt_input(&self) -> Option<&'static str> {
-        Some("\x1b")
-    }
-    /// Alt+Enter（ESC+CR）在 composer 里换行、不提交。
-    ///
-    /// 此前声明的是 Ctrl+J（裸 LF，0.162.1 取证 2026-10-16），理由是它不带 ESC 前缀。0.167.2 上它
-    /// 已经不换行：真机 `line one` + LF + `line two` 在输入框里连成一行 `line oneline two`
-    /// （tests/probe_tui_script.rs，2026-11-14），对话页终端里的 Ctrl/Shift+Enter 因此失效。
-    /// 同一轮取证：Alt+Enter 与 Shift+Enter 的 CSI-u 序列（`ESC[13;2u`）都换行；Ctrl+J 的 CSI-u
-    /// 序列（`ESC[106;5u`）被当成字面文字。取 Alt+Enter：0.162.1 上它同样可用（当时的注释），
-    /// 两个版本都成立。
-    ///
-    /// 当初担心的「ESC 被单独认成 Esc，运行中就是一次中断」：0.167.2 回合进行中各发一次 Alt+Enter 与
-    /// CSI-u，输入框里都是两行，回合照常数完，屏幕上没有 interrupted（同日实拍）。序列是一次写入，
-    /// 不拆开发。
-    fn newline_input(&self) -> Option<&'static str> {
-        Some("\x1b\r")
-    }
     /// `@绝对路径 正文` 提交后模型自行读取该文件（实测 0.162.1：Read secret.txt → 答对）。
     /// 与 kimi 同为文本级惯例。版本探测不到时兜底 false。
     fn attachment_mention(&self, version: Option<&str>) -> bool {
@@ -753,9 +721,6 @@ impl AgentPlugin for Codex {
     // 先写 session token，便可精确定位空白新会话。首条 prompt 后 Codex 会覆盖 token 为自己的标题，
     // app 随即回退到 cwd 匹配，因此消息前后都可定位。它不写「任务标题」式标签，故
     // sets_terminal_tab_title 仍取默认 false。
-    fn writes_tab_token(&self) -> bool {
-        true
-    }
     fn telemetry(&self) -> Option<&'static dyn TelemetryCap> {
         Some(&telemetry::TELEMETRY)
     }
