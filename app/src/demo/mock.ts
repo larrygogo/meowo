@@ -148,6 +148,27 @@ export function installMocks(windowLabel = "main"): void {
           { id: "kimi", display_name: "Kimi Code", installed: true },
           { id: "antigravity", display_name: "Antigravity CLI", installed: true },
         ];
+      case "installed_agent_versions":
+      case "check_agent_updates":
+      case "list_extensions":
+      case "list_agent_extensions":
+      case "list_forge_accounts":
+      case "available_terminals":
+      case "lead_provider_installations":
+        // 设置页并入对话窗后，demo 对话窗内可直接点开设置页并搜索全部分区；补空表防子组件拿到 null 报错。
+        return [];
+      case "lead_workflow_installed":
+        return false;
+      case "team_workflow_state":
+        return { enabled: false, activeProfile: null, profiles: [], overrides: {}, dirty: false };
+      case "check_provider_hooks":
+        return "installed";
+      case "git_tool_status":
+        return { found: true, path: "git", version: "2.47.0", userName: "Demo", userEmail: "demo@example.com", error: null };
+      case "forge_accounts":
+        return { accounts: [], credentialSupported: true, pending: null };
+      case "remote_access_info":
+        return { enabled: false, port: 18620, token: "demo-token", lastError: null, boundPort: null, ips: [] };
       case "agent_chat_ui":
         // 对话页能力按会话查询（真实后端由安装实况组装）。demo 只演 claude 的对话窗。
         return (args as { provider?: string })?.provider === "claude" ? demoChatUi() : null;

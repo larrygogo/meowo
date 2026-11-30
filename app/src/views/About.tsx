@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { useFlash } from "../hooks/useFlash";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
@@ -7,7 +7,6 @@ import { useAgentListRefresh } from "../useAgents";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { availableTerminals, exportDiagLog, leadWorkflowInstalled, setLeadWorkflow, teamWorkflowState, setTeamWorkflow, type TeamWorkflowStateDto, leadProviderInstallations, setLeadProviderEnabled, type LeadProviderInstallationDto, listAgents, agentName, type AgentId, type AgentDescriptor, type ThemeMode, type ResumeTerminal, type SessionOpenIn, type CardMenuMode, type StickerStyle, type TerminalLineHeight, type ChatContentWidth, type IslandCompactStyle } from "../api";
 import { useUpdate, type UpdateStatus } from "../useUpdate";
-import { useShowWhenReady } from "../useShowWhenReady";
 import { languageOptions, useT } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
 import { appAlert } from "../confirm";
@@ -23,12 +22,13 @@ import { ProxyRows } from "./settings/NetworkSection";
 import { RemoteAccessCard } from "./settings/RemoteAccessCard";
 import { CodeHostingSection } from "./settings/ForgeAccountsSection";
 import { applySettingsFilter, firstHitControl } from "./settings/searchFilter";
+import { hasEscLayers } from "../escLayers";
 import { useEscClose } from "../hooks/useEscClose";
 import { displayKeys, KeyCombos, shortcutGroups } from "./chat/WindowModals";
 import { SETTINGS_SECTION_KEY } from "../settingsNav";
 import { Icon } from "../icons/Icon";
 import { icBell, icClose, icContrast, icSearch, icSettings } from "../icons/glyphs";
-import { icChevronRight } from "../icons/glyphs.scm";
+import { icArrowLeft, icChevronRight } from "../icons/glyphs.scm";
 import { TeamSection, useTeamDraft } from "./settings/TeamSection";
 import { icBot, icCards, icGitPr, icInfo, icKeyboard, icSmartphone } from "../icons/glyphs.settings";
 import { busyProps } from "../busyButton";
@@ -458,7 +458,7 @@ function LaunchDefaultRows({ agent }: { agent: AgentDescriptor }) {
   );
 }
 
-export function SessionsSection() {
+export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: () => void } = {}) {
   const t = useT();
   const [settings, patch, patchError, clearPatchError] = useSettingsState();
   const [availTerms, setAvailTerms] = useState<ResumeTerminal[] | null>(null);
@@ -608,7 +608,7 @@ export function SessionsSection() {
             <div className="row-label">{t.settings.archivedSessions}</div>
             <div className="row-desc">{t.settings.archivedInAdminDesc}</div>
           </div>
-          <button type="button" className="sbtn" onClick={() => void invoke("open_session_admin").catch(() => {})}>
+          <button type="button" className="sbtn" onClick={() => (onOpenSessionAdmin ? onOpenSessionAdmin() : void invoke("open_session_admin").catch(() => {}))}>
             {t.settings.archivedOpenAdmin}
           </button>
         </div>
@@ -1006,6 +1006,27 @@ const NAV_ICONS: Record<Section, () => React.JSX.Element> = {
   github: IconGithub, remote: IconPhone, shortcuts: IconKeyboard, about: IconInfo,
 };
 
+/** 左侧导航分组（对标 Orca SettingsSidebar 的分组视觉层次，顺序保持原 9 项不变）。 */
+type NavGroupId = "general" | "capabilities" | "system";
+const NAV_GROUPS: ReadonlyArray<{ id: NavGroupId; sections: readonly Section[] }> = [
+  { id: "general", sections: ["general", "appearance", "notify", "sessions"] },
+  { id: "capabilities", sections: ["account", "github", "remote"] },
+  { id: "system", sections: ["shortcuts", "about"] },
+];
+
+export interface SettingsPageProps {
+  /** 外部入口或深链请求定位到指定分区（nonce 递增确保连续指向同一分区也能生效）。 */
+  requestedSection?: { section: string | null; nonce: number } | null;
+  /** 关闭/返回主界面（应用内页面由 ChatWindow 传入；独立单测未传时回退关闭当前窗）。 */
+  onClose?: () => void;
+  /** 将团队子页脏草稿状态暴露给宿主窗口（主窗口关闭前拦截用）。 */
+  teamDirtyRef?: MutableRefObject<boolean>;
+  /** 将「留在设置页并提示团队保存条」的动作暴露给宿主窗口。 */
+  teamHoldRef?: MutableRefObject<(() => void) | null>;
+  /** 从「会话 → 已完成会话」直接切到应用内的会话管理页。 */
+  onOpenSessionAdmin?: () => void;
+}
+
 /** 记住的 / 外部入口给的分区 id → 新结构里的位置。旧 id 不能落空白页：「网络」并进了通用，
  *  「扩展」成了 Agent 页的一段（localStorage 里可能还存着改版前停留的分区）。 */
 export function resolveSection(raw: string | null): { sec: Section; agentView?: AgentView; generalView?: GeneralView } | null {
@@ -1020,16 +1041,22 @@ export function resolveSection(raw: string | null): { sec: Section; agentView?: 
   }
 }
 
-export function About() {
+export function About({
+  requestedSection = null,
+  onClose,
+  teamDirtyRef,
+  teamHoldRef,
+  onOpenSessionAdmin,
+}: SettingsPageProps = {}) {
   const t = useT();
-  // 窗口以 visible:false 创建（window.rs），首帧渲染后再显示，消除打开瞬间的白框闪烁。
-  useShowWhenReady();
-  // 分区记忆：每次开窗回 general 让最常改的分区（外观/Agent）永远多点一次。
+  // 分区记忆：优先读外部请求分区，其次读 localStorage 上次停留分区。
   const [initial] = useState(() => {
+    const requested = resolveSection(requestedSection?.section ?? null);
+    if (requested) return requested;
     try { return resolveSection(localStorage.getItem(SETTINGS_SECTION_KEY)); } catch { return null; }
   });
   const [sec, setSec] = useState<Section>(initial?.sec ?? "general");
-  // Agent 页当前看哪一段。记在同一个分区键里（extensions = Agent 页的扩展段），重开窗口回到原处。
+  // Agent 页当前看哪一段。记在同一个分区键里（extensions = Agent 页的扩展段），重开回到原处。
   const [agentView, setAgentView] = useState<AgentView>(initial?.agentView ?? "account");
   const [generalView, setGeneralView] = useState<GeneralView>(initial?.generalView ?? "main");
   const pickGeneralView = (view: GeneralView) => {
@@ -1039,8 +1066,10 @@ export function About() {
   // 团队子页没保存的改动放在这一层：搜索、切分区时子页卸载也不丢（做空 redteam-2 N1）。
   const teamDraft = useTeamDraft();
   const teamDirty = useRef(false);
-  // 文件写坏时改动本来也存不进去，不拦离开（写坏页上另有放弃），免得把窗口困住（做空 redteam-3 R3-F）。
-  teamDirty.current = teamDraft.dirty && !teamDraft.dto?.error;
+  // 文件写坏时改动本来也存不进去，不拦离开（写坏页上另有放弃），免得把用户困住（做空 redteam-3 R3-F）。
+  const isTeamDirty = teamDraft.dirty && !teamDraft.dto?.error;
+  teamDirty.current = isTeamDirty;
+  if (teamDirtyRef) teamDirtyRef.current = isTeamDirty;
   const [teamNudge, setTeamNudge] = useState(0);
   // 返回、Esc 离开子页时还有没保存的改动：不走，让保存条闪一下（先保存或放弃）。
   const leaveTeam = () => (teamDirty.current ? setTeamNudge((n) => n + 1) : pickGeneralView("main"));
@@ -1051,10 +1080,11 @@ export function About() {
     teamWorkflowState()
       .then((s) => {
         if (!live || s.installed) return;
-        // 团队已经不在了，子页的草稿也没处可存：丢掉再回主页，免得关窗被拦却看不到保存条（做空 redteam-3 R3-G）。
+        // 团队已经不在了，子页的草稿也没处可存：丢掉再回主页，免得关闭被拦却看不到保存条（做空 redteam-3 R3-G）。
         teamDraft.setPending([]);
         teamDraft.setConflict(null);
         teamDirty.current = false;
+        if (teamDirtyRef) teamDirtyRef.current = false;
         pickGeneralView("main");
       })
       .catch(() => {});
@@ -1067,47 +1097,82 @@ export function About() {
   };
   // S-2：访问过的分区保持挂载（hidden 隐藏代替卸载）——此前 main-body 带 key={sec} 整树
   // 重挂，每次切回账号分区都重发联网配额查询、切回会话分区重拉归档首页。未访问的分区
-  // 仍不挂载：开窗就把配额/agent 名单全查一遍是白付的启动成本。
+  // 仍不挂载：打开就把配额/agent 名单全查一遍是白付的启动成本。
   const [visited, setVisited] = useState<ReadonlySet<Section>>(() => new Set([sec]));
+  const bodyRef = useRef<HTMLDivElement>(null);
   const pickSec = (next: Section) => {
     setSec(next);
     setVisited((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
     const stored = next === "account" && agentView === "extensions" ? "extensions" : next === "general" && generalView === "team" ? "team" : next;
     try { localStorage.setItem(SETTINGS_SECTION_KEY, stored); } catch { /* 隐私模式禁写 */ }
   };
-  // 别的窗口经 openSettingsAt 指定分区时，设置窗若已开着只会被聚焦——跟着 storage 事件切过去
-  // （出错卡的「去登录」要直达账号页，落在上次停留的分区等于让人再找一遍）。
+  const applyTargetSection = useCallback((raw: string | null) => {
+    const next = resolveSection(raw);
+    if (!next) return;
+    setSec(next.sec);
+    if (next.agentView) setAgentView(next.agentView);
+    if (!teamDirty.current) setGeneralView(next.generalView ?? "main");
+    setVisited((prev) => (prev.has(next.sec) ? prev : new Set(prev).add(next.sec)));
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, []);
+  // 设置页已经打开时，外部入口或深链要求切到指定分区（例如从灵动岛/引导页/对话卡片跳到账号页）。
+  const lastRequestedNonce = useRef(requestedSection?.nonce ?? -1);
+  useEffect(() => {
+    if (!requestedSection || requestedSection.nonce === lastRequestedNonce.current) return;
+    lastRequestedNonce.current = requestedSection.nonce;
+    const raw = requestedSection.section ?? (() => {
+      try { return localStorage.getItem(SETTINGS_SECTION_KEY); } catch { return null; }
+    })();
+    setQuery("");
+    applyTargetSection(raw);
+  }, [requestedSection, applyTargetSection]);
+  // 别的窗口经 openSettingsAt 指定分区时，同源 storage 事件同步切过去。
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key !== SETTINGS_SECTION_KEY) return;
-      const next = resolveSection(event.newValue);
-      if (next) {
-        setSec(next.sec);
-        if (next.agentView) setAgentView(next.agentView);
-        if (!teamDirty.current) setGeneralView(next.generalView ?? "main");
-        setVisited((prev) => (prev.has(next.sec) ? prev : new Set(prev).add(next.sec)));
-      }
+      applyTargetSection(event.newValue);
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, []);
+  }, [applyTargetSection]);
   const [query, setQuery] = useState("");
   const searching = query.trim() !== "";
-  // 关窗前团队子页还有没保存的改动：回到子页、清掉搜索，让保存条闪一下，不关。
+  // 离开前团队子页还有没保存的改动：回到子页、清掉搜索，让保存条闪一下，不离开。
   const holdForTeam = () => {
     setQuery("");
     pickSec("general");
     pickGeneralView("team");
     setTeamNudge((n) => n + 1);
   };
-  const close = () => (teamDirty.current ? holdForTeam() : getCurrentWindow().close().catch(() => {}));
-  // 弹出式任务窗的基本预期：Esc 关窗（输入框内让位）。在子页里先返回上一层，和搜索框里 Esc 先清词同一个思路。
-  const inTeamPage = sec === "general" && generalView === "team" && !searching;
-  useEscClose(() => (inTeamPage ? leaveTeam() : close()));
-  // 系统关窗（Alt+F4、任务栏）同样拦。
   const holdRef = useRef(holdForTeam);
   holdRef.current = holdForTeam;
   useEffect(() => {
+    if (!teamHoldRef) return;
+    teamHoldRef.current = () => holdRef.current();
+    return () => {
+      teamHoldRef.current = null;
+      if (teamDirtyRef) teamDirtyRef.current = false;
+    };
+  }, [teamHoldRef, teamDirtyRef]);
+  const close = () => {
+    if (teamDirty.current) {
+      holdForTeam();
+      return;
+    }
+    if (onClose) onClose();
+    else void getCurrentWindow().close().catch(() => {});
+  };
+  // 对标 Orca：Esc 退出设置页（子页先回上一层；内部下拉/弹层走 escLayers 优先消费 Esc）。
+  const inTeamPage = sec === "general" && generalView === "team" && !searching;
+  useEscClose(() => {
+    if (hasEscLayers()) return;
+    if (inTeamPage) leaveTeam();
+    else close();
+  });
+  // 独立测试/未接入宿主窗口关闭守卫时的兜底拦截（在 ChatWindow 内由 useGuardedWindowClose 统一管）。
+  useEffect(() => {
+    if (onClose) return;
     const win = getCurrentWindow();
     if (typeof win.onCloseRequested !== "function") return;
     let off: (() => void) | undefined;
@@ -1122,15 +1187,14 @@ export function About() {
       .then((unlisten) => { if (live) off = unlisten; else unlisten(); })
       .catch(() => {});
     return () => { live = false; off?.(); };
-  }, []);
-  // 设置窗口也服从自动更新开关；关闭时不做后台检查，用户仍可从「关于」手动打开更新窗口检查。
+  }, [onClose]);
+  // 设置页服从自动更新开关；关闭时不做后台检查，用户仍可从「关于」手动打开更新窗口检查。
   const { status, version: newVersion } = useUpdate({ automatic: true });
 
-  // S-1 设置搜索：30+ 设置项零搜索曾让「在贴纸显示配额」这类深埋项无从找起。
-  // 非空查询时挂载全部分区、按行文本过滤（逻辑在 settings/searchFilter.ts，可单测）；
+  // S-1 设置搜索：30+ 设置项按行文本过滤（逻辑在 settings/searchFilter.ts，可单测）；
   // MutationObserver 兜底异步内容（agent 名单/配额加载完成后新出现的行也要被过滤）。
   const navOn = (s: Section) => !searching && sec === s;
-  // 7B-7：设置窗此前没有 Ctrl+F（贴纸窗有），搜索框只能用鼠标点到。
+  // Ctrl+F / Cmd+F 聚焦设置搜索框（对标 Orca settings.search）。
   const searchInputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1143,7 +1207,6 @@ export function About() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   const [noHits, setNoHits] = useState(false);
-  const bodyRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const body = bodyRef.current;
     if (!body) return;
@@ -1172,129 +1235,197 @@ export function About() {
   return (
     <div className="settings">
       <aside className="side">
-        <div className="side-top" data-tauri-drag-region />
-        {/* S-1：设置搜索入口。命中过滤分区与行（见 settings/searchFilter.ts）；
-            输入框里的 Esc 先清词——useEscClose 对输入框让位，不会误关窗。 */}
-        <div className="side-search">
-          <Icon glyph={icSearch} size={12} />
-          <input
-            ref={searchInputRef}
-            value={query}
-            placeholder={t.settings.searchPlaceholder}
-            aria-label={t.settings.searchPlaceholder}
-            onChange={(e) => {
-              // IME 组词中的中间态（拼音串）不触发过滤：未提交的组词会把设置行滤没。
-              // 受控输入在 composition 期间不会被 React 回填，组词过程不受影响。
-              if ((e.nativeEvent as InputEvent).isComposing) return;
-              setQuery(e.target.value);
-            }}
-            onKeyDown={(e) => {
-              // T-4（2026-11-12）：Enter / ↓ 直接进第一条命中行的控件，不用 Tab 穿过整排导航。
-              if ((e.key === "Enter" || e.key === "ArrowDown") && searching && !(e.nativeEvent as KeyboardEvent).isComposing) {
-                const target = bodyRef.current ? firstHitControl(bodyRef.current) : null;
-                if (target) { e.preventDefault(); target.focus(); }
-                return;
-              }
-              if (e.key !== "Escape") return;
-              if (query) {
-                setQuery("");
-              } else {
-                // 空词时 Esc 是死键（useEscClose 对输入框让位）：交还焦点，让它放行关窗。
-                e.currentTarget.blur();
-              }
-            }}
-          />
-          {/* 7B-7：清词此前只有 Esc 一条路（且要焦点在框里）。补一颗 ×，与贴纸搜索同款。 */}
-          {query && (
-            <button
-              type="button"
-              className="side-search-x"
-              aria-label={t.settings.searchClear}
-              data-tip={t.settings.searchClear}
-              onClick={() => { setQuery(""); searchInputRef.current?.focus(); }}
-            >×</button>
-          )}
-        </div>
-        <nav className="side-nav">
-          {/* 搜索态点分区 = 清词并跳转（搜索结果已把各分区平铺，点导航即退出搜索）。
-              搜索态不高亮任何一项（navOn）：右侧是各分区平铺的结果或「没有匹配」，
-              这时还亮着进搜索前的那一项，和右侧内容对不上（实拍 settingswin-noresults）。 */}
-          {SECTION_ORDER.filter((item) => item !== "about").map((item) => {
-            const NavIcon = NAV_ICONS[item];
-            return (
-              <button key={item} className={"nav-item" + (navOn(item) ? " on" : "")} aria-current={navOn(item) ? "page" : undefined} onClick={() => { setQuery(""); pickSec(item); }}>
-                <NavIcon />
-                <span>{t.settings.nav[item]}</span>
-              </button>
-            );
-          })}
-          <button className={"nav-item" + (navOn("about") ? " on" : "")} aria-current={navOn("about") ? "page" : undefined} onClick={() => { setQuery(""); pickSec("about"); }}>
-            <IconInfo />
-            <span>{t.settings.nav.about}</span>
-            {(status === "available" || status === "downloading" || status === "ready") && (
-              <span className="nav-tag">{t.settings.updateTag}</span>
-            )}
+        {/* 对标 Orca SettingsSidebar：48px 顶行与右侧 SettingsHeader 等高，底部分隔线对齐成一条线。 */}
+        <div className="side-back-bar">
+          <button type="button" className="side-back-btn" onClick={close}>
+            <Icon glyph={icArrowLeft} size={16} />
+            <span>{t.settings.backToApp}</span>
           </button>
+        </div>
+        {/* 对标 Orca SettingsSearchField：12px 内边距、36px 输入框、左侧 16px 搜索图标、右侧 Ctrl+F 键帽或清空钮。 */}
+        <div className="side-search-wrap">
+          <div className="side-search">
+            <Icon glyph={icSearch} size={16} className="side-search-ico" />
+            <input
+              ref={searchInputRef}
+              value={query}
+              placeholder={t.settings.searchPlaceholder}
+              aria-label={t.settings.searchPlaceholder}
+              onChange={(e) => {
+                // IME 组词中的中间态（拼音串）不触发过滤：未提交的组词会把设置行滤没。
+                // 受控输入在 composition 期间不会被 React 回填，组词过程不受影响。
+                if ((e.nativeEvent as InputEvent).isComposing) return;
+                setQuery(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                // T-4（2026-11-12）：Enter / ↓ 直接进第一条命中行的控件，不用 Tab 穿过整排导航。
+                if ((e.key === "Enter" || e.key === "ArrowDown") && searching && !(e.nativeEvent as KeyboardEvent).isComposing) {
+                  const target = bodyRef.current ? firstHitControl(bodyRef.current) : null;
+                  if (target) { e.preventDefault(); target.focus(); }
+                  return;
+                }
+                if (e.key !== "Escape" || (e.nativeEvent as KeyboardEvent).isComposing) return;
+                e.preventDefault();
+                if (query) {
+                  setQuery("");
+                } else if (!hasEscLayers()) {
+                  // 对标 Orca：空搜索框内按 Esc 直接退出设置页（子页先返回上一层）。
+                  if (inTeamPage) leaveTeam();
+                  else close();
+                }
+              }}
+            />
+            {query ? (
+              <button
+                type="button"
+                className="side-search-x"
+                aria-label={t.settings.searchClear}
+                data-tip={t.settings.searchClear}
+                onClick={() => { setQuery(""); searchInputRef.current?.focus(); }}
+              >
+                <Icon glyph={icClose} size={12} />
+              </button>
+            ) : (
+              <span className="side-search-kbd" aria-hidden="true">
+                {IS_MAC ? (
+                  <>
+                    <kbd>⌘</kbd>
+                    <kbd>F</kbd>
+                  </>
+                ) : (
+                  <>
+                    <kbd>Ctrl</kbd>
+                    <span className="side-search-kbd-sep">+</span>
+                    <kbd>F</kbd>
+                  </>
+                )}
+              </span>
+            )}
+          </div>
+        </div>
+        <nav className="side-nav" aria-label={t.settings.title}>
+          {/* 对标 Orca 分组导航：uppercase 11px 组标题 + 4px 项间距 + 8px 圆角高亮态。
+              搜索态点分区 = 清词并跳转；搜索态不高亮任何一项（navOn），与右侧平铺结果对齐。 */}
+          {NAV_GROUPS.map((group) => (
+            <div key={group.id} className="side-nav-group">
+              <p className="side-nav-group-title">{t.settings.navGroups[group.id]}</p>
+              <div className="side-nav-group-items">
+                {group.sections.map((item) => {
+                  const NavIcon = NAV_ICONS[item];
+                  const active = navOn(item);
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      className={"nav-item" + (active ? " on" : "")}
+                      aria-current={active ? "page" : undefined}
+                      data-current={active ? "true" : undefined}
+                      onClick={() => { setQuery(""); pickSec(item); }}
+                    >
+                      <NavIcon />
+                      <span>{t.settings.nav[item]}</span>
+                      {item === "about" && (status === "available" || status === "downloading" || status === "ready") && (
+                        <span className="nav-tag">{t.settings.updateTag}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </nav>
       </aside>
 
       <main className="main">
-        {/* 不放页标题（用户试过顶部标题两版都嫌突兀）：在哪一页由左栏高亮说明，右侧直接是内容。
-            搜索时各分区平铺，才由分区内的 .sec-title 当分隔。 */}
-        <div className="main-bar" data-tauri-drag-region>
-          <button className="winclose" data-tip={t.settings.close} onClick={close} aria-label={t.settings.close}>
-            <Icon glyph={icClose} size={14} />
+        {/* 对标 Orca SettingsHeader：48px 高，左侧面包屑「设置 / 当前分区（/ 子页）」，右侧关闭钮。 */}
+        <header className="main-bar">
+          <nav aria-label={t.settings.breadcrumbLabel} className="settings-breadcrumb">
+            <span className="settings-crumb-muted">{t.settings.title}</span>
+            <span aria-hidden="true" className="settings-crumb-muted">/</span>
+            {inTeamPage ? (
+              <>
+                <button type="button" className="settings-crumb-btn" onClick={leaveTeam}>
+                  {t.settings.nav.general}
+                </button>
+                <span aria-hidden="true" className="settings-crumb-muted">/</span>
+                <span aria-current="page" className="settings-crumb-current">
+                  {t.settings.teamPage.title}
+                </span>
+              </>
+            ) : (
+              <span aria-current="page" className="settings-crumb-current">
+                {t.settings.nav[sec]}
+              </span>
+            )}
+          </nav>
+          <button
+            type="button"
+            className="winclose"
+            data-tip={t.settings.close}
+            onClick={close}
+            aria-label={t.settings.close}
+          >
+            <Icon glyph={icClose} size={16} />
           </button>
-        </div>
+        </header>
         <div className={"main-body" + (searching ? " is-searching" : "")} ref={bodyRef}>
-          {/* T-4：无结果时给一个下一步（清除搜索并回到搜索框），而不是只有一行字。 */}
-          {searching && noHits && (
-            <div className="settings-noresults">
-              <span>{t.settings.searchNoResults}</span>
-              <button type="button" className="sbtn" onClick={() => { setQuery(""); searchInputRef.current?.focus(); }}>
-                {t.settings.searchClear}
-              </button>
-            </div>
-          )}
-          {/* 搜索态挂载全部分区并平铺（data-sec 供过滤识别导航名命中），
-              各分区的行级显隐由 searchFilter 直写 style.display（hidden 归 React 管）。
-              代价：连带挂载 AccountSection 会触发配额联网扇出——这是 S-2「未访问不挂载」
-              与搜索可达性之间的有意取舍：搜索必须能命中未访问分区的行，就只能全挂。
-              不是遗漏，勿当 bug「修」掉。 */}
-          {SECTION_ORDER.filter((s) => searching || visited.has(s)).map((s) => (
-            <div key={s} className="main-sec" data-sec={s} hidden={searching ? false : s !== sec}>
-              {/* 页标题（对照 Kimi 设置每页顶部的标题）：此前右侧只有一摞卡片，在哪一页只能回头
-                  看左栏高亮；搜索结果平铺各分区时它也是分隔。 */}
-              {!(s === "general" && inTeamPage) && <h1 className="sec-title">{t.settings.nav[s]}</h1>}
-              {s === "general" ? (
-                inTeamPage ? (
-                  <TeamSection onBack={leaveTeam} draft={teamDraft} nudge={teamNudge} />
+          <div className="main-body-inner">
+            {/* T-4：无结果时给一个下一步（清除搜索并回到搜索框），而不是只有一行字。 */}
+            {searching && noHits && (
+              <div className="settings-noresults">
+                <span>{t.settings.searchNoResults}</span>
+                <button type="button" className="sbtn" onClick={() => { setQuery(""); searchInputRef.current?.focus(); }}>
+                  {t.settings.searchClear}
+                </button>
+              </div>
+            )}
+            {/* 搜索态挂载全部分区并平铺（data-sec 供过滤识别导航名命中），
+                各分区的行级显隐由 searchFilter 直写 style.display（hidden 归 React 管）。
+                代价：连带挂载 AccountSection 会触发配额联网扇出——这是 S-2「未访问不挂载」
+                与搜索可达性之间的有意取舍：搜索必须能命中未访问分区的行，就只能全挂。
+                不是遗漏，勿当 bug「修」掉。 */}
+            {SECTION_ORDER.filter((s) => searching || visited.has(s)).map((s) => (
+              <div key={s} className="main-sec" data-sec={s} hidden={searching ? false : s !== sec}>
+                {/* 对标 Orca SettingsSection：24px 粗体标题 + 14px 说明 + 底部分隔线。 */}
+                {!(s === "general" && inTeamPage) && (
+                  <div className="sec-header">
+                    <h1 className="sec-title">{t.settings.nav[s]}</h1>
+                    <p className="sec-desc">{t.settings.navDesc[s]}</p>
+                  </div>
+                )}
+                {s === "general" ? (
+                  inTeamPage ? (
+                    <TeamSection onBack={leaveTeam} draft={teamDraft} nudge={teamNudge} />
+                  ) : (
+                    // 子页只在非搜索态渲染（inTeamPage 要求 !searching）：从搜索结果点进来得先清词、落到通用分区，
+                    // 否则点了没反应、清词后才冒出来（2026-11-26 安装版实拍）。
+                    <GeneralSection searching={searching} onOpenTeam={() => { setQuery(""); pickSec("general"); pickGeneralView("team"); }} />
+                  )
+                ) : s === "appearance" ? (
+                  <AppearanceSection />
+                ) : s === "notify" ? (
+                  <NotifySection />
+                ) : s === "sessions" ? (
+                  <SessionsSection onOpenSessionAdmin={onOpenSessionAdmin} />
+                ) : s === "account" ? (
+                  <AccountSection view={agentView} onViewChange={pickAgentView} showAll={searching} />
+                ) : s === "github" ? (
+                  <CodeHostingSection />
+                ) : s === "remote" ? (
+                  <RemoteAccessCard />
+                ) : s === "shortcuts" ? (
+                  <ShortcutsSection />
                 ) : (
-                  // 子页只在非搜索态渲染（inTeamPage 要求 !searching）：从搜索结果点进来得先清词、落到通用分区，
-                  // 否则点了没反应、清词后才冒出来（2026-11-26 安装版实拍）。
-                  <GeneralSection searching={searching} onOpenTeam={() => { setQuery(""); pickSec("general"); pickGeneralView("team"); }} />
-                )
-              ) : s === "appearance" ? (
-                <AppearanceSection />
-              ) : s === "notify" ? (
-                <NotifySection />
-              ) : s === "sessions" ? (
-                <SessionsSection />
-              ) : s === "account" ? (
-                <AccountSection view={agentView} onViewChange={pickAgentView} showAll={searching} />
-              ) : s === "github" ? (
-                <CodeHostingSection />
-              ) : s === "remote" ? (
-                <RemoteAccessCard />
-              ) : s === "shortcuts" ? (
-                <ShortcutsSection />
-              ) : (
-                <AboutSection status={status} newVersion={newVersion} />
-              )}
-            </div>
-          ))}
+                  <AboutSection status={status} newVersion={newVersion} />
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       </main>
     </div>
   );
 }
+
+/** 应用内设置页别名（主工作台以 SettingsPage 引入，保留 About 导出兼容既有测试与视觉场景）。 */
+export const SettingsPage = About;

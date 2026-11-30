@@ -477,7 +477,6 @@ pub(crate) fn tr(lang: &str, key: &str) -> &'static str {
         }
         ("en", "quit.confirmQuit") => "Quit",
         ("en", "quit.shellBusy") => "Programs are still running in panel terminals. Quitting stops them.",
-        ("en", "window.settings") => "Settings",
         ("en", "window.updater") => "Software Update",
         ("en", "window.onboarding") => "Getting started",
         ("en", "menu.about") => "About Meowo",
@@ -511,7 +510,6 @@ pub(crate) fn tr(lang: &str, key: &str) -> &'static str {
         (_, "quit.confirmMessage") => "{n} 个会话还在运行，退出会中断它们。对话记录不受影响，之后可以恢复。",
         (_, "quit.confirmQuit") => "退出",
         (_, "quit.shellBusy") => "面板终端还有程序在跑，退出会一并结束。",
-        (_, "window.settings") => "设置",
         (_, "window.updater") => "软件更新",
         (_, "window.onboarding") => "使用引导",
         (_, "menu.about") => "关于 Meowo",
