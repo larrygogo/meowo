@@ -234,8 +234,9 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
   const systemEmail = system ? identity(system) : null;
   const runtime = runtimeLabel();
 
+  // 凭据彻底失效的账号查了也只会回「需要登录」，不给入口。
   const usageButton = (p: ProfileView, key: string) =>
-    p.account && (
+    isSignedIn(p) && (
       <button
         type="button"
         className="acct-act"

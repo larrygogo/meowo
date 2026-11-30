@@ -1319,6 +1319,7 @@ describe("AccountSection 多账号", () => {
     const btn = screen.getByTestId("profile-login-claude-qh") as HTMLButtonElement;
     expect(btn.textContent).toBe(zh.account.signInAgain);
     expect(btn.disabled).toBe(false);
+    expect(screen.queryByTestId("profile-usage-claude-qh")).toBeNull();
   });
 
   it("一个账号都没加时显示空状态", async () => {
