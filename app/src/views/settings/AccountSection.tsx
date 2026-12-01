@@ -1079,7 +1079,6 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
   // 记进 localStorage，跨次打开设置页仍停在上次那个。
   // 别处（对话页「去安装」）指定了某一家：名单出来后把那一行滚进视野。本页点行展开不滚。
   const scrollPending = useRef(true);
-  const handledFocus = useRef<number | null>(null);
   const [selectedAgent, setSelectedAgent] = useState<string | null>(() => {
     try { return localStorage.getItem(SELECTED_AGENT_KEY); } catch { return null; }
   });
@@ -1087,6 +1086,16 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
     setSelectedAgent(id);
     try { localStorage.setItem(SELECTED_AGENT_KEY, id); } catch { /* 隐私模式禁写：仅失去记忆，不影响切换 */ }
   };
+  // 另一页要求定位到某一家：Agent 页展开它，两页都滚过去。放在 effect 里：渲染期改状态在
+  // 开发版 StrictMode 双渲染下会丢（ref 先记成已处理，状态更新被丢掉）。
+  useEffect(() => {
+    if (!focus) return;
+    if (mode === "agents") pickAgent(focus.id);
+    const anchor = (mode === "accounts" ? "settings-account-" : "settings-agent-") + focus.id;
+    const timer = window.setTimeout(() => document.getElementById(anchor)?.scrollIntoView?.({ block: "start" }), 0);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只认 nonce 变化，pickAgent 每次渲染新建
+  }, [focus?.nonce]);
   // 别的窗口（对话页「去安装」）经 openAgentSettings 指定 agent 时，设置窗若已开着只会被聚焦：
   // 跟着 storage 事件切过去（只有别的窗口写才触发，本窗 pickAgent 不会自触发）。
   useEffect(() => {
@@ -1306,12 +1315,6 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
       ? installedList[0]?.id ?? ""
       : rawList.some((a) => a.id === selectedAgent) ? selectedAgent : "";
   const toggleRow = (id: string) => pickAgent(expanded === id ? "" : id);
-  if (focus && focus.nonce !== handledFocus.current) {
-    handledFocus.current = focus.nonce;
-    if (mode === "agents" && expanded !== focus.id) pickAgent(focus.id);
-    const anchor = (mode === "accounts" ? "settings-account-" : "settings-agent-") + focus.id;
-    window.setTimeout(() => document.getElementById(anchor)?.scrollIntoView?.({ block: "start" }), 0);
-  }
   if (mode === "agents" && scrollPending.current && expanded) {
     scrollPending.current = false;
     const target = expanded;
