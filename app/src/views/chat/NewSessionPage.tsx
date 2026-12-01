@@ -11,7 +11,7 @@ import { agentAssets, tintStyle } from "../../providers";
 import { normalizePath, pathKey } from "../../paths";
 import { PillSelect } from "./PillSelect";
 import { focusAfterRemoval } from "./focusAfterRemoval";
-import { modeIconGlyph, modeIconName } from "./modeIcon";
+import { modeIconGlyph, modeIconName, permissionTierGlyph } from "./modeIcon";
 import { initialChoice, launchChoiceName, launchChoiceSub, modeChoiceViews, modelChoiceRows, planToggle } from "./modeChoices";
 import { AgentAppIcon } from "./AgentAppIcon";
 
@@ -286,7 +286,11 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
                     value={picked}
                     options={option.choices.some((choice) => choice.traits)
                       // 带统一说法的栏（四家模式）：名字是统一说法，下一行一句话说明，行尾小字 CLI 原名。
-                      ? modeChoiceViews(t, option, cliDefaults, dynamicChoices)
+                      // 权限档配统一图标、按分区画分隔线（同对话页，照 Orca 的权限菜单）。
+                      ? modeChoiceViews(t, option, cliDefaults, dynamicChoices).map((view) => ({
+                        ...view,
+                        icon: view.tier ? <Icon glyph={permissionTierGlyph(view.tier)} size={14} /> : undefined,
+                      }))
                       : option.choices.map((choice) => {
                         const name = launchChoiceName(t, option, choice);
                         return {

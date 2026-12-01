@@ -12,7 +12,6 @@ export const PERMISSION_TIER_OF: Readonly<Record<string, PermissionTier>> = {
   "claude.permission.acceptEdits": "acceptEdits",
   "claude.permission.auto": "auto",
   "claude.permission.bypassPermissions": "fullAccess",
-  "claude.permission.plan": "plan",
   "claude.permission.own": "claudeOwn",
   // Kimi：Always Ask / Ask When Needed（--yolo）/ Never Ask（--auto）
   "kimi.permission.manual": "ask",
@@ -27,7 +26,6 @@ export const PERMISSION_TIER_OF: Readonly<Record<string, PermissionTier>> = {
   // Antigravity（--mode）
   "antigravity.approval.auto": "auto",
   "antigravity.approval.acceptEdits": "acceptEdits",
-  "antigravity.approval.plan": "plan",
 };
 
 /** 这一档的统一名字；不是权限档（模型、工作模式……）返回 undefined，调用方照旧取别的文案。 */
@@ -38,3 +36,21 @@ export function permissionTierName(
   const tier = choice.desc ? PERMISSION_TIER_OF[choice.desc] : undefined;
   return tier ? names[tier] : undefined;
 }
+
+/** 这一档归到哪一档；不是权限档返回 undefined。 */
+export function permissionTierOf(choice: { desc: string | null }): PermissionTier | undefined {
+  return choice.desc ? PERMISSION_TIER_OF[choice.desc] : undefined;
+}
+
+/** 菜单分区（照 Orca 的权限菜单，分区之间画分隔线）：0 = 各家共有的四档，1 = 某家特有的档
+ *  （计划模式、只读），2 = 使用 X 自己的设置。 */
+export function permissionTierSection(tier: PermissionTier): 0 | 1 | 2 {
+  if (tier === "plan" || tier === "readOnly") return 1;
+  if (tier === "claudeOwn" || tier === "codexOwn") return 2;
+  return 0;
+}
+
+/** 所有 agent 共用的那个权限设置能选的档（照 Orca：请求批准 / 替我批准 / 完全访问 / 各智能体自己的设置）。
+ *  接受编辑不是每家都有，不放进全局。 */
+export type AllAgentsTier = "ask" | "auto" | "fullAccess" | "own";
+export const ALL_AGENTS_TIERS: readonly AllAgentsTier[] = ["ask", "auto", "fullAccess", "own"];

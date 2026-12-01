@@ -608,7 +608,7 @@ impl AgentPlugin for Claude {
     /// 行为由 CLI 自己决定，不替它猜。
     fn launch_options(&self) -> &'static [crate::LaunchOption] {
         use crate::{Ask, LaunchChoice, LaunchOption, ModeTraits};
-        static OPTIONS: [LaunchOption; 2] = [
+        static OPTIONS: [LaunchOption; 3] = [
             LaunchOption {
                 id: "model",
                 default: "default",
@@ -689,8 +689,8 @@ impl AgentPlugin for Claude {
             LaunchOption {
                 id: "permission",
                 default: "own",
-                // 档位与顺序同 Orca 的权限菜单：请求批准 / 接受编辑 / 替我批准 / 完全访问 / 使用自己的设置；
-                // 计划模式是 Claude 自有的档，排在「使用自己的设置」前。档位 id 与 CLI 运行时的
+                // 档位与顺序同 Orca 的权限菜单：请求批准 / 接受编辑 / 替我批准 / 完全访问 / 使用自己的设置。
+                // 计划模式不在这里：它管「先出方案再动手」，和放行多少是两回事，单独一栏 work（同 Kimi）。档位 id 与 CLI 运行时的
                 // permissionMode 值一致（对话页靠它把屏幕上的模式对回档位）：default = 请求批准，显式传
                 // `--permission-mode default`（2.1.333 帮助列的是 manual，default 仍作别名接受，旧版也认）；
                 // own 不带参数，跟 Claude 自己的配置（settings 的 defaultMode）走。
@@ -733,16 +733,6 @@ impl AgentPlugin for Claude {
                         ..LaunchChoice::PLAIN
                     },
                     LaunchChoice {
-                        id: "plan",
-                        label: "Plan",
-                        args: &["--permission-mode", "plan"],
-                        risk: false,
-                        // 官方 permission-modes 文档：plan 只读、只出方案。
-                        traits: Some(ModeTraits::new(Ask::Blocked, Ask::Blocked, true)),
-                        desc: Some("claude.permission.plan"),
-                        ..LaunchChoice::PLAIN
-                    },
-                    LaunchChoice {
                         id: "own",
                         label: "Claude settings",
                         args: &[],
@@ -753,6 +743,36 @@ impl AgentPlugin for Claude {
                 ],
                 switch: crate::ModeSwitch::Control,
                 ..LaunchOption::PLAIN
+            },
+            // 计划模式（2026-12-01 用户：「计划模式和上面的权限根本不冲突，而且也不互斥」）。CLI 里它是
+            // `--permission-mode` 的一个值：选了计划时这一栏的参数排在权限栏之后，同名参数后者覆盖前者
+            // （resolve_launch_args），退出计划时 Claude 会问接下来用哪种权限。
+            LaunchOption {
+                id: "work",
+                default: "default",
+                choices: &[
+                    LaunchChoice {
+                        id: "default",
+                        label: "Default",
+                        args: &[],
+                        risk: false,
+                        desc: Some("claude.work.default"),
+                        ..LaunchChoice::PLAIN
+                    },
+                    LaunchChoice {
+                        id: "plan",
+                        label: "Plan",
+                        args: &["--permission-mode", "plan"],
+                        risk: false,
+                        // 官方 permission-modes 文档：plan 只读、只出方案。
+                        traits: Some(ModeTraits::new(Ask::Blocked, Ask::Inherit, true)),
+                        desc: Some("claude.work.plan"),
+                        ..LaunchChoice::PLAIN
+                    },
+                ],
+                switch: crate::ModeSwitch::LaunchOnly,
+                resume_upgrade_only: true,
+                in_session_only: false,
             },
         ];
         &OPTIONS

@@ -99,6 +99,15 @@ pub fn resolve_launch_args(
             .find(|c| c.id == picked)
             .or_else(|| opt.choices.iter().find(|c| c.id == opt.default));
         if let Some(c) = choice {
+            // 两栏用同一个带值参数时后者覆盖前者（Claude 的计划栏与权限栏都是 `--permission-mode`，
+            // Antigravity 都是 `--mode`）：不重复传，免得 CLI 报重复或取哪个看实现。
+            if let [flag, _, ..] = c.args {
+                if flag.starts_with("--") {
+                    if let Some(at) = out.iter().position(|arg| arg == flag) {
+                        out.drain(at..(at + 2).min(out.len()));
+                    }
+                }
+            }
             out.extend(c.args.iter().map(|s| s.to_string()));
         }
     }

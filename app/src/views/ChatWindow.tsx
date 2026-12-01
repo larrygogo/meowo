@@ -157,7 +157,7 @@ import { listAgents, type AgentDescriptor } from "../api";
 import { agentAssets, tintStyle } from "../providers";
 import appLogoUrl from "../../src-tauri/icons/64x64.png";
 import { Icon } from "../icons/Icon";
-import { modeIconGlyph, modeIconName } from "./chat/modeIcon";
+import { modeIconGlyph, modeIconName, permissionTierGlyph } from "./chat/modeIcon";
 import { icArrowLeftRight, icArrowUp, icChevronLeft, icClock, icCollapse, icExpand, icFile, icMessage, icShield, icSidebarLeft, icSparkles, icStop, icUndo } from "../icons/glyphs.chat";
 import { icAlert, icCheck, icChevronDown, icClose, icPencil, icRefreshCw } from "../icons/glyphs";
 
@@ -6211,7 +6211,13 @@ export function ChatWindow() {
                     const busyBlocked = blockedReason !== null;
                     // 置灰的档：说明行换成原因（什么时候能用、该去哪里做）。
                     const optionDesc = blockedReason ?? modeDesc(String(option.value));
-                    return <button
+                    // 权限档照 Orca 的菜单：每档配统一图标，分区之间画分隔线（2026-12-01 用户要求）。
+                    const optionView = viewOf(String(option.value));
+                    const previousSection = optionIndex > 0 ? viewOf(String(options[optionIndex - 1].value))?.section : undefined;
+                    const sep = optionIndex > 0 && optionView?.section !== undefined && optionView.section !== previousSection
+                      ? <div className="chat-model-sep" role="separator" key={"sep:" + option.value} />
+                      : null;
+                    return [sep, <button
                       type="button"
                       key={option.value}
                       role="menuitem"
@@ -6260,6 +6266,7 @@ export function ChatWindow() {
                         }
                       }}
                     >
+                      {optionView?.tier && <span className="chat-model-icon" aria-hidden="true"><Icon glyph={permissionTierGlyph(optionView.tier)} size={14} /></span>}
                       <span className="chat-model-item-text">
                         <span className="chat-model-item-name">{option.label}</span>
                         {optionDesc && <span className="chat-model-item-desc" id={`chat-mode-desc-${dimension}-${option.value}`}>{optionDesc}</span>}
@@ -6267,7 +6274,7 @@ export function ChatWindow() {
                       {!resumePick && viewOf(String(option.value))?.detail && <span className="chat-model-item-detail">{viewOf(String(option.value))?.detail}</span>}
                       {/* 对勾占固定槽位（未选中行也占），右侧 CLI 原名列各行右缘对齐（第三轮 C5）。 */}
                       <span className="chat-model-check-slot" aria-hidden="true">{active && <Icon glyph={icCheck} size={16} className="chat-model-check" />}</span>
-                    </button>;
+                    </button>];
                   })}
                 </div></SheetOnPhone>}
               </div>;

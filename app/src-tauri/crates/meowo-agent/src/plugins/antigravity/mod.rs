@@ -213,7 +213,7 @@ impl AgentPlugin for Antigravity {
     /// Shift+Tab 切过去，所以不列（列了做不到）。
     fn launch_options(&self) -> &'static [crate::LaunchOption] {
         use crate::{Ask, LaunchChoice, LaunchOption, ModeSwitch, ModeTraits};
-        static OPTIONS: [LaunchOption; 1] = [LaunchOption {
+        static OPTIONS: [LaunchOption; 2] = [LaunchOption {
             id: "approval",
             default: "auto",
             choices: &[
@@ -237,14 +237,34 @@ impl AgentPlugin for Antigravity {
                     desc: Some("antigravity.approval.auto"),
                     server: None,
                 },
+            ],
+            switch: ModeSwitch::Restart,
+            resume_upgrade_only: false,
+            in_session_only: false,
+        },
+        // 计划模式单独一栏（2026-12-01 用户：计划和权限不互斥）。CLI 里同是 `--mode` 的值：这一栏排在
+        // 权限栏之后，选了计划时同名参数后者覆盖前者（resolve_launch_args）。
+        LaunchOption {
+            id: "work",
+            default: "default",
+            choices: &[
+                LaunchChoice {
+                    id: "default",
+                    label: "Default",
+                    args: &[],
+                    risk: false,
+                    traits: None,
+                    desc: Some("antigravity.work.default"),
+                    server: None,
+                },
                 LaunchChoice {
                     id: "plan",
                     label: "plan",
                     args: &["--mode", "plan"],
                     risk: false,
                     // 「Plan mode: research & plan only」。
-                    traits: Some(ModeTraits::new(Ask::Blocked, Ask::Blocked, true)),
-                    desc: Some("antigravity.approval.plan"),
+                    traits: Some(ModeTraits::new(Ask::Blocked, Ask::Inherit, true)),
+                    desc: Some("antigravity.work.plan"),
                     server: None,
                 },
             ],

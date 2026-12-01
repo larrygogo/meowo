@@ -6,7 +6,7 @@
  * 各家官方原文提炼的一句话（t.modes.desc，三维只管短名与分组，第三轮 C1），右边小字是 CLI 原名（任务 20261114-tui-model-switch，leader：「模式最好在交互界面能有一个统一的解释」）。
  */
 import type { DynamicModeChoice, LaunchChoice, LaunchDefaults, LaunchOption, ModelCatalogEntry, ModeTraits } from "../../api";
-import { permissionTierName } from "../../i18n/permissionTiers";
+import { permissionTierName, permissionTierOf, permissionTierSection, type PermissionTier } from "../../i18n/permissionTiers";
 import type { Dict } from "../../i18n/zh";
 
 export type ModeChoiceView = {
@@ -24,6 +24,10 @@ export type ModeChoiceView = {
   risk: boolean;
   /** 选不到：这一档没有启动参数、只靠 CLI 配置的默认档表达，而配置的默认档是别的（做空 M1）。 */
   disabled?: boolean;
+  /** 权限档归到的统一档：菜单按它配图标（modeIcon.ts 的 PERMISSION_TIER_ICON）。 */
+  tier?: PermissionTier;
+  /** 菜单分区（permissionTierSection）：与上一项不同时中间画一条分隔线。 */
+  section?: number;
 };
 
 /** 三维统一说法，如「改文件不问，命令危险才问」。说明里一律用中文逗号分隔（第三轮 C8）。 */
@@ -131,7 +135,11 @@ export function modeChoiceViews(
     if (extra.option !== option.id || views.some((view) => view.value === extra.id)) continue;
     views.push({ value: extra.id, label: extra.label, short: extra.label, desc: t.modes.customAgent, risk: false });
   }
-  return views;
+  return views.map((view) => {
+    const choice = option.choices.find((candidate) => candidate.id === view.value);
+    const tier = choice ? permissionTierOf(choice) : undefined;
+    return tier ? { ...view, tier, section: permissionTierSection(tier) } : view;
+  });
 }
 
 /** 新建页的模型清单行（桌面 NewSessionPage 与手机 NewSessionPanel 共用，第三轮 C3/C7、第四轮 M1）。
@@ -164,6 +172,11 @@ export function modelChoiceRows(
 /** 启动档的显示名：权限档用统一名字（permissionTiers.ts），其余查 launchChoice，再退回 CLI 原名。 */
 export function launchChoiceName(t: Dict, option: LaunchOption, choice: LaunchChoice): string {
   return permissionTierName(t.newSession.permissionTier, choice) ?? t.newSession.launchChoice[`${option.id}.${choice.id}`] ?? choice.label;
+}
+
+/** 启动档的统一权限档（菜单配图标、分区用）；不是权限档返回 undefined。 */
+export function launchChoiceTier(choice: LaunchChoice): PermissionTier | undefined {
+  return permissionTierOf(choice);
 }
 
 /** 启动档名字下面那行小字：权限档不配解释（与 Orca 的权限菜单一致）；其余档用自己的说明，

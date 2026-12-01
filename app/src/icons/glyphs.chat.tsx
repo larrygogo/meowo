@@ -49,6 +49,8 @@ export const icShieldHalf: Glyph = { body: <><path d="M12 22s8-4 8-10V5l-8-3-8 3
 export const icShieldPen: Glyph = { body: <><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="m9.5 15.5.6-2.4 3.6-3.6 1.8 1.8-3.6 3.6z" /></> };
 export const icShieldSpark: Glyph = { body: <><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="M12 8.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z" /></> };
 export const icShieldPlan: Glyph = { body: <><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="M9 10h6M9 13h6M9 16h3.5" /></> };
+/** 带笔的文件：权限档「接受编辑」。 */
+export const icFilePen: Glyph = { body: <><path d="M12.5 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8l5 5v3" /><path d="M14 3v5h5" /><path d="M20.4 13.6a1.4 1.4 0 0 1 2 2L17 21l-3 .8.8-3z" /></> };
 export const icShieldWarn: Glyph = { body: <><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="M12 8v4.5M12 15.6v.1" /></> };
 // 计划开着：实心灯泡（关着用 icLightbulb 空心）。实心图形不描边，底座两横改成小圆角块。
 export const icLightbulbOn: Glyph = { body: <><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z" /><rect x="9" y="18.2" width="6" height="1.6" rx=".8" /><rect x="10" y="21" width="4" height="1.6" rx=".8" /></>, fill: true };

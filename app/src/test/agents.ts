@@ -365,9 +365,12 @@ const LAUNCH_OPTIONS: Record<string, LaunchOption[]> = {
       ch("acceptEdits", "Accept Edits", ["--permission-mode", "acceptEdits"], false, { traits: tr("never", "always"), desc: "claude.permission.acceptEdits" }),
       ch("auto", "Auto", ["--permission-mode", "auto"], false, { traits: tr("risky", "risky"), desc: "claude.permission.auto" }),
       ch("bypassPermissions", "Bypass Permissions", ["--permission-mode", "bypassPermissions"], true, { traits: tr("never", "never"), desc: "claude.permission.bypassPermissions" }),
-      ch("plan", "Plan", ["--permission-mode", "plan"], false, { traits: tr("blocked", "blocked", true), desc: "claude.permission.plan" }),
       ch("own", "Claude settings", [], false, { desc: "claude.permission.own" }),
     ], { switch: "control" }),
+    opt("work", "default", [
+      ch("default", "Default", [], false, { desc: "claude.work.default" }),
+      ch("plan", "Plan", ["--permission-mode", "plan"], false, { traits: tr("blocked", "inherit", true), desc: "claude.work.plan" }),
+    ], { resume_upgrade_only: true }),
   ],
   codex: [
     opt("approval", "default", [
@@ -388,7 +391,10 @@ const LAUNCH_OPTIONS: Record<string, LaunchOption[]> = {
     opt("approval", "auto", [
       ch("accept-edits", "accept-edits", ["--mode", "accept-edits"], false, { traits: tr("never", "always"), desc: "antigravity.approval.acceptEdits" }),
       ch("auto", "auto", ["--mode", "auto"], false, { traits: tr("never", "risky"), desc: "antigravity.approval.auto" }),
-      ch("plan", "plan", ["--mode", "plan"], false, { traits: tr("blocked", "blocked", true), desc: "antigravity.approval.plan" }),
+    ], { switch: "restart" }),
+    opt("work", "default", [
+      ch("default", "Default", [], false, { desc: "antigravity.work.default" }),
+      ch("plan", "plan", ["--mode", "plan"], false, { traits: tr("blocked", "inherit", true), desc: "antigravity.work.plan" }),
     ], { switch: "restart" }),
   ],
   kimi: [

@@ -8,6 +8,7 @@ import { agentAssets, tintStyle } from "../providers";
 import { normalizePath, unquotePath } from "../paths";
 import { Dropdown } from "./menu";
 import { initialChoice, launchChoiceName, launchChoiceSub, modeChoiceViews, modelChoiceRows } from "./chat/modeChoices";
+import { permissionTierGlyph } from "./chat/modeIcon";
 import { useT } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
 import { useNewSessionForm } from "./useNewSessionForm";
@@ -348,6 +349,9 @@ export function NewSessionPanel({ onClose, prefill, onLaunched }: {
                         sub: view.desc,
                         // CLI 原名放右侧小字列，与桌面一致（第三轮 C8）。
                         detail: view.detail,
+                        // 权限档配统一图标、按分区画分隔线（照 Orca 的权限菜单）。
+                        icon: view.tier ? <Icon glyph={permissionTierGlyph(view.tier)} size={14} /> : undefined,
+                        section: view.section,
                       }))
                       : option.choices.map((choice) => ({
                       value: choice.id,

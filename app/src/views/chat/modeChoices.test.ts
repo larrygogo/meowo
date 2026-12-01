@@ -81,7 +81,10 @@ describe("模式统一说法", () => {
     }
     // Claude 照 Orca 的档位与顺序；Kimi 的 auto 是完全访问，Claude 的 auto 是替我批准，不混。
     expect(modeChoiceViews(zh, optionOf("claude", "permission")).map((view) => view.short))
-      .toEqual(["请求批准", "接受编辑", "替我批准", "完全访问", "计划模式", "使用 Claude 自己的设置"]);
+      .toEqual(["请求批准", "接受编辑", "替我批准", "完全访问", "使用 Claude 自己的设置"]);
+    // 计划模式不在权限里，单独一栏（2026-12-01 用户：「计划模式和上面的权限根本不冲突，而且也不互斥」）。
+    expect(modeChoiceViews(zh, optionOf("claude", "work")).map((view) => view.short)).toEqual(["计划：关", "计划：开"]);
+    expect(modeChoiceViews(zh, optionOf("antigravity", "work")).map((view) => view.short)).toEqual(["计划：关", "计划：开"]);
     expect(modeChoiceViews(zh, optionOf("kimi", "permission")).map((view) => view.short)).toEqual(["请求批准", "替我批准", "完全访问"]);
     const kimiPlan = modeChoiceViews(zh, optionOf("kimi", "work")).find((view) => view.value === "plan");
     expect(kimiPlan).toMatchObject({ short: "计划：开", desc: zh.modes.desc["kimi.work.plan"] });
@@ -165,9 +168,10 @@ describe("模式统一说法", () => {
 
   it("新建页预选：明确选过的非默认档 > CLI 配置默认 > 插件 default", () => {
     const agy = optionOf("antigravity", "approval");
-    expect(initialChoice(agy, undefined, { model: null, choices: { approval: "plan" } })).toBe("plan");
-    expect(initialChoice(agy, "auto", { model: null, choices: { approval: "plan" } })).toBe("plan");
-    expect(initialChoice(agy, "accept-edits", { model: null, choices: { approval: "plan" } })).toBe("accept-edits");
+    expect(initialChoice(agy, undefined, { model: null, choices: { approval: "accept-edits" } })).toBe("accept-edits");
+    expect(initialChoice(agy, "auto", { model: null, choices: { approval: "accept-edits" } })).toBe("accept-edits");
+    const claude = optionOf("claude", "permission");
+    expect(initialChoice(claude, "acceptEdits", { model: null, choices: { permission: "default" } })).toBe("acceptEdits");
     expect(initialChoice(agy, undefined, null)).toBe("auto");
 
   });

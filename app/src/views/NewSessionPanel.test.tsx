@@ -189,12 +189,12 @@ describe("NewSessionPanel (独立窗口)", () => {
     fireEvent.click(screen.getByRole("option", { name: "Opus" }));
     fireEvent.click(within(screen.getByTestId("ns-option-permission")).getByRole("button"));
     // 权限档的名字是统一说法（任务 20261114-tui-model-switch），CLI 原名在说明行末尾。
-    fireEvent.click(screen.getByRole("option", { name: /^计划/ }));
+    fireEvent.click(screen.getByRole("option", { name: /^接受编辑/ }));
     fireEvent.change(screen.getByTestId("ns-dir"), { target: { value: "C:/proj" } });
     fireEvent.click(screen.getByTestId("ns-launch"));
     // 只回传 choice id；翻译成 CLI flag 是后端按同一张声明表做的事。
     await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(
-      "C:/proj", "claude", { model: "opus", permission: "plan" },
+      "C:/proj", "claude", { model: "opus", permission: "acceptEdits" },
     ));
     // 换到 kimi：栏换成 kimi 自己声明的（权限 + 工作模式），claude 的模型栏与残留选择不带过去。
     fireEvent.click(screen.getByTestId("ns-agent-kimi"));
@@ -211,9 +211,9 @@ describe("NewSessionPanel (独立窗口)", () => {
     expect(within(risky).queryByText("编辑或运行命令前从不询问")).toBeNull();
     expect(within(risky).getByText("Bypass Permissions").className).toContain("dd-detail");
     // 普通档不带警示样式。
-    const plain = screen.getByRole("option", { name: /^计划/ });
+    const plain = screen.getByRole("option", { name: /^接受编辑/ });
     expect(plain.className).not.toContain("risk");
-    expect(within(plain).getByText("Plan")).toBeTruthy();
+    expect(within(plain).getByText("Accept Edits")).toBeTruthy();
   });
 
   it("relay 启用时 model 档置灰并注明「由中转固定为 X」，其余档不受影响", async () => {

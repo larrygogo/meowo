@@ -2233,17 +2233,17 @@ button.stab {
 .dd-item.muted .dd-ico, .dd-item.muted svg { opacity: 0.5; }
 .dd-item.muted:hover { color: var(--cc-text); }
 .dd-item.muted:hover .dd-ico, .dd-item.muted:hover svg { opacity: 0.85; }
-/* 高风险档（契约 LaunchChoice.risk，如跳过权限确认）：警示色，与普通档拉开视觉。 */
-.dd-item.risk { color: var(--cc-err); }
-/* 触屏点过会一直留着 :hover：菜单与下拉的悬停底色只在有悬停能力的指针下给（第四轮 L5，同 C4）。 */
-@media (hover: hover) {
-  .dd-item.risk:hover { background: color-mix(in srgb, var(--cc-err) 12%, transparent); color: var(--cc-err); }
-}
+/* 高风险档（契约 LaunchChoice.risk，即「完全访问」）：图标和名字用警示黄，与 Orca 的权限菜单一致
+   （2026-12-01 用户：「颜色和图标也要一致」）。只染档名，前缀「与所有智能体相同 ·」、行尾小字不变色。 */
+:is(.dd-item.risk, .dd-val.risk) :is(.dd-label, .dd-ico) { color: var(--cc-warn-text); }
+.dd-prefix { flex: none; }
+/* 菜单分区之间的分隔线（同 .chat-model-sep）。 */
+.dd-sep { height: var(--hairline); background: var(--cc-border); margin: var(--sp-4) var(--sp-6); }
 /* 选项下的风险副标题：独立成行、可换行（父级 .dd-item 整行 nowrap）。 */
 /* 说明行默认灰；只有高风险档（.risk）才转红。此前一律红字，普通档的说明也像警告
    （新建页权限菜单用户实拍「说明全是红的」）。 */
 .dd-item .dd-sub { display: block; font-size: var(--text-xs); color: var(--cc-text-faint); white-space: normal; }
-.dd-item.risk .dd-sub { color: var(--cc-err); opacity: 0.85; }
+.dd-item.risk .dd-sub { color: var(--cc-warn-text); opacity: 0.85; }
 
 /* 文本色不再叠 opacity：--cc-text-faint 已是最淡合法档，再乘必然击穿对比度基线（浅色下实测 2.87:1）。 */
 .sec-hint { font-size: var(--text-xs); line-height: 1.5; color: var(--cc-text-faint); margin-top: var(--sp-12); }
@@ -3648,6 +3648,8 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
    组标题在卡片外；行与行之间一条分隔线；右侧控件列宽固定，几行之间对得齐。 */
 .agent-group { display: flex; flex-direction: column; gap: var(--sp-10); }
 .agent-group + .agent-group { margin-top: var(--sp-28); }
+/* 名单上方所有 agent 共用的权限卡，与下面的分组隔开（同组间距）。 */
+.row-card.agent-perm-all { margin-bottom: var(--sp-28); }
 .agent-group-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-12); min-height: 28px; padding: 0 var(--sp-4); }
 .agent-group-title { margin: 0; display: flex; align-items: center; gap: var(--sp-8); font-size: 15px; font-weight: var(--fw-semibold); color: var(--stg-fg); }
 .agent-group-title.is-muted { color: var(--stg-muted-fg); }
@@ -8148,8 +8150,8 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 :is(.chat-compose, .nsp-composer) .chat-mode-button { border-radius: var(--radius-full); color: var(--cc-text); font-weight: var(--fw-medium); }
 :is(.chat-compose, .nsp-composer) .chat-mode-button[aria-expanded="true"] { background: var(--fill-selected); }
 /* 高风险档：文字与盾牌图标都转危险色（Kimi 的 perm-auto）。 */
-:is(.chat-compose, .nsp-composer) .chat-mode-button.is-risk, :is(.chat-compose, .nsp-composer) .chat-mode-button.is-risk .chat-mode-icon { color: var(--cc-err-text); }
-.chat-model-item.is-risk .chat-model-item-name { color: var(--cc-fail-text); }
+:is(.chat-compose, .nsp-composer) .chat-mode-button.is-risk, :is(.chat-compose, .nsp-composer) .chat-mode-button.is-risk .chat-mode-icon { color: var(--cc-warn-text); }
+.chat-model-item.is-risk :is(.chat-model-item-name, .chat-model-icon) { color: var(--cc-warn-text); }
 /* 「+」菜单：图标 + 名字 + 一行说明，与权限菜单同款项（对照 Kimi 的 addMenu）。 */
 .chat-add-menu { min-width: 240px; }
 .chat-add-ico { flex: 0 0 auto; width: 20px; height: 20px; display: grid; place-items: center; color: var(--cc-text-dim); }

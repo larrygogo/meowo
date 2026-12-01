@@ -375,7 +375,8 @@ export const zh = {
       // 「Accept-edits mode: file edits auto-approved」
       "antigravity.approval.acceptEdits": "自动改文件，跑命令仍先问",
       // 「Plan mode: research & plan only」
-      "antigravity.approval.plan": "只调研和出方案，不改文件",
+      "antigravity.work.plan": "只调研和出方案，不改文件",
+      "antigravity.work.default": "按权限档执行",
       "codex.approval.default": "按 Codex 配置文件的设置",
       // Codex 0.167 /permissions「Read workspace files, with approval required for edits or internet access」
       "codex.approval.readOnly": "只读工作区，改文件或联网要问",
@@ -392,7 +393,8 @@ export const zh = {
       "opencode.agent.build": "默认 agent，按配置的权限执行",
       // API「Plan mode. Disallows all edit tools.」；文档「shell commands remain permission-controlled」
       "opencode.agent.plan": "不能用编辑工具，命令按权限问",
-      "claude.permission.plan": "只读分析，最后给出方案",
+      "claude.work.plan": "只读分析，最后给出方案",
+      "claude.work.default": "按权限档执行",
       "claude.permission.acceptEdits": "自动改文件，跑命令仍先问",
       "claude.permission.bypassPermissions": "跳过所有权限确认",
     } as Record<string, string>,
@@ -2659,6 +2661,11 @@ export const zh = {
     chatUi: "新会话用对话界面",
     // 设置 › Agent 名单：已装一组、没装一组，点行就地展开。
     rosterInstalled: "已安装",
+    // 所有 agent 共用的权限（照 Orca 设置 › Agents 顶上的「权限」），各行可单独设。
+    permissionAll: "权限",
+    permissionAllHint: "每个 agent 不经询问能做什么，下面可以给某个 agent 单独设",
+    permissionSameAsAll: "与所有 agent 相同",
+    permissionEachOwn: "各 agent 自己的设置",
     rosterAvailable: "可以安装",
     rosterRecheck: "重新检测",
     rosterRecheckTip: "重新读取 PATH，再检测一遍装了哪些 Agent",

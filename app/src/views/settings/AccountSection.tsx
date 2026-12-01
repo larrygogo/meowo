@@ -43,7 +43,7 @@ import type { Dict } from "../../i18n/zh";
 import { Switch, SettingsError, Segmented } from "./widgets";
 import { ExtensionsSection } from "./ExtensionsSection";
 import { ActionMenu } from "../menu";
-import { AgentLaunchDefaults, permissionBadge } from "./AgentLaunchDefaults";
+import { AgentLaunchDefaults, AllAgentsPermission, permissionBadge } from "./AgentLaunchDefaults";
 import { AgentLaunchCustom } from "./AgentLaunchCustom";
 import { useSettingsState } from "./state";
 import { RelayAccess } from "./RelayAccess";
@@ -1557,6 +1557,8 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
           </button>
         </div>
       )}
+      {/* 所有 agent 共用的权限（照 Orca 设置 › Agents 顶上的「权限」），各行展开后可单独设。 */}
+      {installedList.length > 0 && <AllAgentsPermission onChange={() => setLaunchTick((n) => n + 1)} />}
       {installedList.length > 0 && (
         <section className="agent-group" data-testid="agent-group-installed">
           <div className="agent-group-head">

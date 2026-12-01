@@ -1142,6 +1142,27 @@ pub fn declared_model(plugin: &dyn AgentPlugin, model: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// 计划栏与权限栏共用一个参数（Claude `--permission-mode`、Antigravity `--mode`）：选了计划时只传计划，
+    /// 没选计划时照旧传权限档（2026-12-01 计划模式从权限里拆出来）。
+    #[test]
+    fn plan_column_overrides_permission_flag() {
+        let claude = by_id("claude").unwrap();
+        let pick = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let args = resolve_session_args(claude, &pick(&[("permission", "acceptEdits"), ("work", "plan")]), &[], &[], false);
+        assert_eq!(args.iter().filter(|a| *a == "--permission-mode").count(), 1);
+        assert!(args.windows(2).any(|w| w[0] == "--permission-mode" && w[1] == "plan"));
+        let args = resolve_session_args(claude, &pick(&[("permission", "acceptEdits")]), &[], &[], false);
+        assert!(args.windows(2).any(|w| w[0] == "--permission-mode" && w[1] == "acceptEdits"));
+        let agy = by_id("antigravity").unwrap();
+        let args = resolve_session_args(agy, &pick(&[("approval", "accept-edits"), ("work", "plan")]), &[], &[], false);
+        assert_eq!(args, vec!["--mode".to_string(), "plan".to_string()]);
+    }
+
     #[test]
     fn by_id_matches_declared_id() {
         for id in ["claude", "kimi", "codex", "antigravity", "opencode"] {
@@ -1925,7 +1946,7 @@ mod tests {
         let opts = |id: &str| by_id(id).unwrap().launch_options();
         assert_eq!(
             opts("claude").iter().map(|o| o.id).collect::<Vec<_>>(),
-            vec!["model", "permission"]
+            vec!["model", "permission", "work"]
         );
         // codex 按 0.167.2 `/permissions` 四档 + 只在会话里切的协作模式；opencode 是 `--agent`
         // （research-codex-opencode §9）。
@@ -1935,7 +1956,7 @@ mod tests {
         );
         assert_eq!(
             opts("antigravity").iter().map(|o| o.id).collect::<Vec<_>>(),
-            vec!["approval"]
+            vec!["approval", "work"]
         );
         assert_eq!(
             opts("opencode").iter().map(|o| o.id).collect::<Vec<_>>(),
@@ -1968,7 +1989,7 @@ mod tests {
             vec!["--model", "opusplan"]
         );
         assert_eq!(
-            arg_of("claude", "permission", "plan"),
+            arg_of("claude", "work", "plan"),
             vec!["--permission-mode", "plan"]
         );
         assert_eq!(
@@ -1982,7 +2003,7 @@ mod tests {
         // agy 的 `--mode` 只收 accept-edits / auto / plan（`agy --help`）。
         assert_eq!(arg_of("antigravity", "approval", "auto"), vec!["--mode", "auto"]);
         assert_eq!(arg_of("antigravity", "approval", "accept-edits"), vec!["--mode", "accept-edits"]);
-        assert_eq!(arg_of("antigravity", "approval", "plan"), vec!["--mode", "plan"]);
+        assert_eq!(arg_of("antigravity", "work", "plan"), vec!["--mode", "plan"]);
         assert_eq!(arg_of("opencode", "agent", "plan"), vec!["--agent", "plan"]);
     }
 
@@ -2023,7 +2044,8 @@ mod tests {
             assert_eq!(traits("kimi", "permission", "auto").unwrap().commands, crate::Ask::Never);
         }
         assert_eq!(traits("antigravity", "approval", "auto").unwrap().commands, crate::Ask::Risky);
-        assert!(traits("antigravity", "approval", "plan").unwrap().plan_only);
+        assert!(traits("antigravity", "work", "plan").unwrap().plan_only);
+        assert!(traits("claude", "work", "plan").unwrap().plan_only);
     }
 
     /// claude 有静态模型栏：声明过的档照声明表出一次 --model；CLI 清单里才有的型号（Opus 4.8）
@@ -2059,7 +2081,7 @@ mod tests {
         let catalog = vec![ModelCatalogEntry::new("gemini-4-neon-high", "Gemini 4 Neon (High)")];
         let mut sel = std::collections::HashMap::new();
         sel.insert("model".to_string(), "gemini-4-neon-high".to_string());
-        sel.insert("approval".to_string(), "plan".to_string());
+        sel.insert("work".to_string(), "plan".to_string());
         let antigravity = by_id("antigravity").unwrap();
         assert_eq!(
             resolve_session_args(antigravity, &sel, &catalog, &[], true),
