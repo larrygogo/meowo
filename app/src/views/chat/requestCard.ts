@@ -43,6 +43,12 @@ export function cardStateOf(request: Pick<RuntimeRequest, "status">, timedOut = 
   return request.status === "expired" || timedOut ? "expired" : "pending";
 }
 
+/// 对话界面宿主发来的请求（审批 `acp-`、提问 `chat-q-`）没有时限：宿主一直等到作答、中断或进程结束。
+/// hook 审批有 CLI 自己的时限，仍按 300 秒倒计时。
+export function hasNoDeadline(requestId: string): boolean {
+  return requestId.startsWith("acp-") || requestId.startsWith("chat-q-");
+}
+
 /// 审批在卡片之外了结后的说明。后端给了终态就照实说（过期、已取消），没给就用分不清原因的那一句。
 export function approvalEndedNotice(status: RuntimeRequest["status"] | undefined, t: Dict): string {
   if (status === "expired") return t.chat.approvalExpiredNotice;

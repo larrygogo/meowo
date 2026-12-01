@@ -92,6 +92,9 @@ pub enum ChatProtocol {
     CodexAppServer,
 }
 
+/// 对话界面宿主给子进程设的标记：reporter 见到它就不拦权限请求和提问（宿主经协议自己问）。
+pub const CHAT_HOST_ENV: &str = "MEOWO_CHAT_HOST";
+
 impl ChatProtocol {
     /// 对话界面要求的最低 CLI 版本。ACP 各家按插件声明；Claude、Codex 没有查证过的下限，不设
     /// （已实测 claude 2.1.333、codex 0.169）。

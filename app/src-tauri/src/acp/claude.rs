@@ -30,7 +30,8 @@ use serde_json::{json, Value};
 /// 握手的等待上限：claude 冷启动要跑 SessionStart hook、连 MCP，实测数秒。
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// 权限卡等人作答的上限，与 hook 审批同一口径。
-const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
+/// 审批卡不设时限：一直等到作答、撤回（中断、退出）或进程结束。用户离开一会儿回来，卡还在、回合没被打断。
+const APPROVAL_TIMEOUT: Duration = Duration::MAX;
 /// 单行上限：超长行整行丢弃，防止对端写坏把内存吃光（同 ACP 传输层）。
 const MAX_LINE: usize = 16 * 1024 * 1024;
 /// 启动失败时报给用户的 stderr 尾巴长度。
@@ -73,6 +74,10 @@ struct ClaudeSession {
     broker: crate::pty::PtyBroker,
     /// stderr 的尾巴：启动失败（未登录、参数不认）时拿它说清原因。
     stderr_tail: Arc<Mutex<String>>,
+    /// 完全访问：除提问外的权限请求直接允许，不弹卡。
+    full_access: bool,
+    /// 是用户（或在终端继续）主动结束的：进程退出时不当成意外报错。
+    stopping: std::sync::atomic::AtomicBool,
 }
 
 impl ClaudeSession {
@@ -249,10 +254,58 @@ pub(crate) fn start(
     env: &[(String, String)],
     tier: Option<meowo_agent::acp::AcpTier>,
 ) -> Result<i64, String> {
-    let exe = argv.first().ok_or("找不到启动命令")?;
     let claude_id = new_uuid()?;
+    spawn(app, broker, argv, cwd, env, tier, &claude_id, Reopen::No)
+}
+
+/// 重新打开已结束的对话会话（恢复回到对话）：沿用原会话行与会话 id。transcript 在就 `--resume`，
+/// 不在（没发过消息就结束）就 `--session-id <同一 id>` 新开（`--resume` 没文件必败、`--session-id`
+/// 撞上已有文件也会失败，两者按文件在不在二选一）。
+pub(crate) fn reopen(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    sid: i64,
+    argv: &[String],
+    claude_id: &str,
+    cwd: &str,
+    env: &[(String, String)],
+    tier: Option<meowo_agent::acp::AcpTier>,
+) -> Result<(), String> {
+    let saved = meowo_agent::by_id("claude")
+        .and_then(|agent| agent.telemetry())
+        .and_then(|telemetry| telemetry.transcript())
+        .and_then(|spec| spec.resolve_transcript_path(None, Some(cwd), claude_id))
+        .is_some();
+    spawn(app, broker, argv, cwd, env, tier, claude_id, Reopen::Row { sid, saved }).map(|_| ())
+}
+
+#[derive(Clone, Copy)]
+enum Reopen {
+    No,
+    Row { sid: i64, saved: bool },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    argv: &[String],
+    cwd: &str,
+    env: &[(String, String)],
+    tier: Option<meowo_agent::acp::AcpTier>,
+    claude_id: &str,
+    reopen: Reopen,
+) -> Result<i64, String> {
+    let exe = argv.first().ok_or("找不到启动命令")?;
+    let claude_id = claude_id.to_string();
+    let mut args = launch_args(&argv[1..], tier, &claude_id);
+    if let Reopen::Row { saved: true, .. } = reopen {
+        // 末尾是 `--session-id <id>`：有 transcript 时换成 `--resume <id>` 接着原会话。
+        let n = args.len();
+        args[n - 2] = "--resume".into();
+    }
     let mut cmd = Command::new(exe);
-    cmd.args(launch_args(&argv[1..], tier, &claude_id))
+    cmd.args(args)
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -266,7 +319,8 @@ pub(crate) fn start(
     cmd.env_remove(meowo_reporter::hook_http::ENV_PORT)
         .env_remove(meowo_reporter::hook_http::ENV_TOKEN)
         .env_remove("MEOWO_PTY_LAUNCH")
-        .env_remove("MEOWO_PTY_DB");
+        .env_remove("MEOWO_PTY_DB")
+        .env(meowo_agent::acp::CHAT_HOST_ENV, "1");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -281,7 +335,12 @@ pub(crate) fn start(
     spawn_stderr_tail(stderr, stderr_tail.clone());
 
     // 会话 id 是我们定的，先建行再开读：hook 上报（SessionStart 等）按同一个 id 落到这一行。
-    let sid = match super::session::create_row("claude", cwd, &claude_id, pid) {
+    // 重新打开时沿用原行，只换 pid、回到等待。
+    let row = match reopen {
+        Reopen::No => super::session::create_row("claude", cwd, &claude_id, pid),
+        Reopen::Row { sid, .. } => super::revive_row(sid, pid).map(|_| sid),
+    };
+    let sid = match row {
         Ok(sid) => sid,
         Err(e) => {
             let _ = child.kill();
@@ -297,6 +356,8 @@ pub(crate) fn start(
         open_requests: Mutex::default(),
         broker: broker.clone(),
         stderr_tail,
+        full_access: tier == Some(meowo_agent::acp::AcpTier::FullAccess),
+        stopping: Default::default(),
     });
     sessions()
         .lock()
@@ -419,7 +480,11 @@ fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, ms
             }
         }
         // 一个回合结束（含被中断、出错）：回到等待，最后一句回复写进 last_ai_text。
+        // 出错的回合（is_error、subtype=error_*）在输入框上方说清原因，不让失败无声。
         "result" => {
+            if let Some(text) = result_error(&msg) {
+                super::failure::report(sid, super::failure::classify(&text), "这一轮没有完成", Some(text));
+            }
             if let Ok(store) = crate::open_store(&crate::db_path()) {
                 let text = msg["result"].as_str().filter(|t| !t.trim().is_empty());
                 let _ = store.finish_turn(sid, text, crate::now_ms());
@@ -442,6 +507,12 @@ fn on_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>) {
     if let Ok(mut child) = session.child.lock() {
         let _ = child.kill();
         let _ = child.wait();
+    }
+    // 不是用户结束的：进程意外退出（崩溃、未登录、被杀），附上 stderr 末尾说清原因。
+    if !session.stopping.load(std::sync::atomic::Ordering::Relaxed) {
+        let tail = session.stderr_tail.lock().map(|t| t.clone()).unwrap_or_default();
+        let kind = super::failure::classify(&tail);
+        super::failure::report(sid, kind, "Claude 进程意外退出", Some(tail));
     }
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let _ = store.end_session(sid, crate::now_ms());
@@ -483,6 +554,7 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
 /// 结束 Claude 进程。会话行由读线程收尾成 ended；之后「恢复」在终端里 `claude --resume <id>`。
 pub(crate) fn stop(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
+    session.stopping.store(true, std::sync::atomic::Ordering::Relaxed);
     let mut child = session.child.lock().map_err(|_| "Claude 进程锁失效")?;
     child.kill().map_err(|e| e.to_string())?;
     let _ = child.wait();
@@ -491,6 +563,10 @@ pub(crate) fn stop(session_id: i64) -> Result<(), String> {
 
 /// 一个 `can_use_tool` 走现有审批卡，返回控制应答里的 `response`（`behavior` allow/deny）。
 fn ask_permission(session: &ClaudeSession, sid: i64, control_id: &str, request: &Value) -> Value {
+    // 完全访问：除提问外直接允许（用户选了不再过问）；提问照样要人答。
+    if session.full_access && request["tool_name"].as_str() != Some("AskUserQuestion") {
+        return permission_response(&ApprovalDecision::Allow, &request["input"]);
+    }
     let card = approval_request(sid, request);
     if let Ok(mut open) = session.open_requests.lock() {
         open.insert(control_id.to_string(), card.request_id.clone());
@@ -508,12 +584,22 @@ pub(crate) fn approval_request(sid: i64, request: &Value) -> ApprovalRequest {
     let tool = request["tool_name"].as_str().unwrap_or("Tool");
     let question = tool == "AskUserQuestion";
     let input = &request["input"];
-    let description = ["description", "title"]
+    // 卡片只写 Claude 自己报的事实：说明、为什么要问（decision_reason）、要碰的路径（blocked_path）。
+    // 不从命令文本里猜路径。
+    let mut description = ["description", "title"]
         .iter()
         .find_map(|k| request[k].as_str())
         .or_else(|| input["description"].as_str())
+        .or_else(|| request["decision_reason"].as_str())
         .filter(|d| !d.trim().is_empty())
         .map(str::to_string);
+    if let Some(path) = request["blocked_path"].as_str().filter(|p| !p.trim().is_empty()) {
+        let line = format!("需要访问：{path}");
+        description = Some(match description {
+            Some(d) => format!("{d}\n{line}"),
+            None => line,
+        });
+    }
     ApprovalRequest {
         session_id: sid,
         // 普通权限请求带 ACP 前缀：运行时作答据此放行（pty.rs runtime_request_kind）。提问不带，按
@@ -538,6 +624,29 @@ pub(crate) fn approval_request(sid: i64, request: &Value) -> ApprovalRequest {
             .unwrap_or_default(),
         pre_tool_use: question,
     }
+}
+
+/// `result` 消息是不是出错收场，是就返回给用户看的原话。中断（error_during_execution 且用户点了中断）
+/// 也会走到这里，但那时 CLI 不带 is_error，只有 subtype；只把带 is_error 或 errors 的当失败。
+fn result_error(msg: &Value) -> Option<String> {
+    let errors: Vec<&str> = msg["errors"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if msg["is_error"].as_bool() != Some(true) && errors.is_empty() {
+        return None;
+    }
+    let text = if errors.is_empty() {
+        msg["result"].as_str().unwrap_or_default().to_string()
+    } else {
+        errors.join("\n")
+    };
+    let text = text.trim().to_string();
+    Some(if text.is_empty() {
+        msg["subtype"].as_str().unwrap_or("error").to_string()
+    } else {
+        text
+    })
 }
 
 /// 审批卡的决定 → `can_use_tool` 的应答。允许时把原参数原样交回（`updatedInput` 必填）；提问的答案
@@ -735,6 +844,28 @@ mod tests {
             .map(|n| d.join(n))
             .find(|p| p.is_file())
         })
+    }
+
+    #[test]
+    fn errored_results_are_reported() {
+        assert_eq!(result_error(&json!({"type":"result","subtype":"success","is_error":false,"result":"ok"})), None);
+        assert_eq!(
+            result_error(&json!({"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login"})).as_deref(),
+            Some("Invalid API key · Please run /login")
+        );
+        assert_eq!(
+            result_error(&json!({"type":"result","subtype":"error_during_execution","errors":["boom"]})).as_deref(),
+            Some("boom")
+        );
+    }
+
+    #[test]
+    fn cards_show_what_claude_reported() {
+        let card = approval_request(
+            1,
+            &json!({"tool_name":"Read","input":{"file_path":"C:/x"},"decision_reason":"outside the workspace","blocked_path":"C:/x"}),
+        );
+        assert_eq!(card.description.as_deref(), Some("outside the workspace\n需要访问：C:/x"));
     }
 
     #[test]
