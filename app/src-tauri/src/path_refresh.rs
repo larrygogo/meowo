@@ -55,39 +55,43 @@ fn persistent_path() -> Option<String> {
 }
 
 /// macOS：从 Finder 起的 App 只有系统默认 PATH，安装器写进 `~/.zshrc` 之类的目录只有登录 shell
-/// 才看得见。起一个交互式登录 shell 打印 PATH；rc 里的输出与我们的值用标记隔开，5 秒拿不到就放弃。
+/// 才看得见。起一个交互式登录 shell，把 PATH 写进临时文件；5 秒没写完就放弃。
+///
+/// Why 写文件不走管道：rc 里拉起的后台进程会继承 stdout，管道的写端就一直不关，读线程永远等不到
+/// 结尾、也收不回来（每 30 秒漏一个线程）。写文件时 shell 的 stdout 直接丢给 /dev/null，没有要等的管道。
 #[cfg(target_os = "macos")]
 fn persistent_path() -> Option<String> {
-    use std::io::Read;
     use std::process::{Command, Stdio};
-    const START: &str = "__MEOWO_PATH_START__";
-    const END: &str = "__MEOWO_PATH_END__";
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
+    let out = std::env::temp_dir().join(format!("meowo-path-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&out);
     let mut child = Command::new(shell)
-        .args(["-ilc", &format!("printf '%s%s%s' '{START}' \"$PATH\" '{END}'")])
+        // 路径作 $1 传，不拼进命令串，免得目录名里的引号或空格出事。
+        .args(["-ilc", "printf '%s' \"$PATH\" > \"$1\"", "meowo-path"])
+        .arg(&out)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    // 另起线程边跑边读：rc 输出很多时管道会写满，不读子进程就卡住。用带超时的通道收结果，
-    // 不 join：rc 里拉起的后台进程可能一直攥着 stdout，读线程就永远读不到结尾。
-    let mut stdout = child.stdout.take()?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut out = String::new();
-        let _ = stdout.read_to_string(&mut out);
-        let _ = tx.send(out);
-    });
-    let got = rx.recv_timeout(std::time::Duration::from_secs(5));
-    // 拿到了也收一下尸；超时就杀掉。
-    let _ = child.kill();
-    let _ = child.wait();
-    let out = got.ok()?;
-    let start = out.rfind(START)? + START.len();
-    let end = start + out[start..].find(END)?;
-    let path = out[start..end].trim();
-    (!path.is_empty()).then(|| path.to_string())
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let finished = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break true,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            _ => break false,
+        }
+    };
+    if !finished {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let path = std::fs::read_to_string(&out).ok();
+    let _ = std::fs::remove_file(&out);
+    let path = path?.trim().to_string();
+    (finished && !path.is_empty()).then_some(path)
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -109,5 +113,15 @@ mod tests {
             ));
         }
         assert!(!same_dir(std::path::Path::new("/a/b"), std::path::Path::new("/a/c")));
+    }
+
+    /// 真起一次登录 shell（只在 macOS CI 上跑）：能拿到 PATH，且不留临时文件。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_login_shell_path_is_read_and_cleaned_up() {
+        let path = persistent_path().expect("登录 shell 没给出 PATH");
+        assert!(path.split(':').any(|dir| dir == "/usr/bin"), "{path}");
+        let leftover = std::env::temp_dir().join(format!("meowo-path-{}.txt", std::process::id()));
+        assert!(!leftover.exists());
     }
 }
