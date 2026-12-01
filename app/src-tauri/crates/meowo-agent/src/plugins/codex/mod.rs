@@ -558,27 +558,6 @@ impl AgentPlugin for Codex {
                 default: "default",
                 choices: &[
                     LaunchChoice {
-                        id: "default",
-                        label: "Default",
-                        args: &[],
-                        risk: false,
-                        traits: None,
-                        desc: Some("codex.approval.default"),
-                        server: None,
-                    },
-                    LaunchChoice {
-                        id: "readOnly",
-                        label: "Read Only",
-                        args: &["--sandbox", "read-only"],
-                        risk: false,
-                        // 「Read workspace files, with approval required for edits or internet access」
-                        traits: Some(ModeTraits::new(Ask::Always, Ask::Risky, false)),
-                        desc: Some("codex.approval.readOnly"),
-                        server: Some(
-                            r#"{"approval":"on-request","approvalsReviewer":"user","sandbox":"read-only"}"#,
-                        ),
-                    },
-                    LaunchChoice {
                         id: "ask",
                         label: "Ask for approval",
                         args: &[
@@ -636,6 +615,27 @@ impl AgentPlugin for Codex {
                         server: Some(
                             r#"{"approval":"never","approvalsReviewer":"user","sandbox":"danger-full-access"}"#,
                         ),
+                    },
+                    LaunchChoice {
+                        id: "readOnly",
+                        label: "Read Only",
+                        args: &["--sandbox", "read-only"],
+                        risk: false,
+                        // 「Read workspace files, with approval required for edits or internet access」
+                        traits: Some(ModeTraits::new(Ask::Always, Ask::Risky, false)),
+                        desc: Some("codex.approval.readOnly"),
+                        server: Some(
+                            r#"{"approval":"on-request","approvalsReviewer":"user","sandbox":"read-only"}"#,
+                        ),
+                    },
+                    LaunchChoice {
+                        id: "default",
+                        label: "Default",
+                        args: &[],
+                        risk: false,
+                        traits: None,
+                        desc: Some("codex.approval.default"),
+                        server: None,
                     },
                 ],
                 switch: ModeSwitch::Server,

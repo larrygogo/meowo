@@ -360,20 +360,22 @@ const LAUNCH_OPTIONS: Record<string, LaunchOption[]> = {
       ch("haiku", "Haiku", ["--model", "haiku"]),
       ch("opusplan", "Opus Plan", ["--model", "opusplan"]),
     ]),
-    opt("permission", "default", [
-      ch("default", "Default", []),
-      ch("plan", "Plan", ["--permission-mode", "plan"], false, { traits: tr("blocked", "blocked", true), desc: "claude.permission.plan" }),
+    opt("permission", "own", [
+      ch("default", "Default", ["--permission-mode", "default"], false, { traits: tr("always", "always"), desc: "claude.permission.default" }),
       ch("acceptEdits", "Accept Edits", ["--permission-mode", "acceptEdits"], false, { traits: tr("never", "always"), desc: "claude.permission.acceptEdits" }),
+      ch("auto", "Auto", ["--permission-mode", "auto"], false, { traits: tr("risky", "risky"), desc: "claude.permission.auto" }),
       ch("bypassPermissions", "Bypass Permissions", ["--permission-mode", "bypassPermissions"], true, { traits: tr("never", "never"), desc: "claude.permission.bypassPermissions" }),
+      ch("plan", "Plan", ["--permission-mode", "plan"], false, { traits: tr("blocked", "blocked", true), desc: "claude.permission.plan" }),
+      ch("own", "Claude settings", [], false, { desc: "claude.permission.own" }),
     ], { switch: "control" }),
   ],
   codex: [
     opt("approval", "default", [
-      ch("default", "Default", [], false, { desc: "codex.approval.default" }),
-      ch("readOnly", "Read Only", ["--sandbox", "read-only"], false, { traits: tr("always", "risky"), desc: "codex.approval.readOnly", server: '{"approval":"on-request","approvalsReviewer":"user","sandbox":"read-only"}' }),
       ch("ask", "Ask for approval", ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"], false, { traits: tr("risky", "risky"), desc: "codex.approval.ask", server: '{"approval":"on-request","approvalsReviewer":"user","sandbox":"workspace-write"}' }),
       ch("approveForMe", "Approve for me", ["--sandbox", "workspace-write", "--ask-for-approval", "on-request", "-c", "approvals_reviewer=auto_review"], false, { traits: tr("risky", "risky"), desc: "codex.approval.approveForMe", server: '{"approval":"on-request","approvalsReviewer":"auto_review","sandbox":"workspace-write"}' }),
       ch("yolo", "Full Access", ["--sandbox", "danger-full-access", "--ask-for-approval", "never"], true, { traits: tr("never", "never"), desc: "codex.approval.yolo", server: '{"approval":"never","approvalsReviewer":"user","sandbox":"danger-full-access"}' }),
+      ch("readOnly", "Read Only", ["--sandbox", "read-only"], false, { traits: tr("always", "risky"), desc: "codex.approval.readOnly", server: '{"approval":"on-request","approvalsReviewer":"user","sandbox":"read-only"}' }),
+      ch("default", "Default", [], false, { desc: "codex.approval.default" }),
     ], { switch: "server" }),
     opt("collaboration", "default", [
       ch("default", "Default", [], false, { traits: tr("inherit", "inherit"), desc: "codex.collaboration.default", server: '{"collaboration":"default"}' }),
@@ -384,8 +386,8 @@ const LAUNCH_OPTIONS: Record<string, LaunchOption[]> = {
   // 没有启动参数，不列。
   antigravity: [
     opt("approval", "auto", [
-      ch("auto", "auto", ["--mode", "auto"], false, { traits: tr("never", "risky"), desc: "antigravity.approval.auto" }),
       ch("accept-edits", "accept-edits", ["--mode", "accept-edits"], false, { traits: tr("never", "always"), desc: "antigravity.approval.acceptEdits" }),
+      ch("auto", "auto", ["--mode", "auto"], false, { traits: tr("never", "risky"), desc: "antigravity.approval.auto" }),
       ch("plan", "plan", ["--mode", "plan"], false, { traits: tr("blocked", "blocked", true), desc: "antigravity.approval.plan" }),
     ], { switch: "restart" }),
   ],

@@ -218,16 +218,6 @@ impl AgentPlugin for Antigravity {
             default: "auto",
             choices: &[
                 LaunchChoice {
-                    id: "auto",
-                    label: "auto",
-                    args: &["--mode", "auto"],
-                    risk: false,
-                    // 占位文字原文「Auto mode: edits & safe commands auto-approved」。
-                    traits: Some(ModeTraits::new(Ask::Never, Ask::Risky, false)),
-                    desc: Some("antigravity.approval.auto"),
-                    server: None,
-                },
-                LaunchChoice {
                     id: "accept-edits",
                     label: "accept-edits",
                     args: &["--mode", "accept-edits"],
@@ -235,6 +225,16 @@ impl AgentPlugin for Antigravity {
                     // 「Accept-edits mode: file edits auto-approved」：命令仍问。
                     traits: Some(ModeTraits::new(Ask::Never, Ask::Always, false)),
                     desc: Some("antigravity.approval.acceptEdits"),
+                    server: None,
+                },
+                LaunchChoice {
+                    id: "auto",
+                    label: "auto",
+                    args: &["--mode", "auto"],
+                    risk: false,
+                    // 占位文字原文「Auto mode: edits & safe commands auto-approved」。
+                    traits: Some(ModeTraits::new(Ask::Never, Ask::Risky, false)),
+                    desc: Some("antigravity.approval.auto"),
                     server: None,
                 },
                 LaunchChoice {

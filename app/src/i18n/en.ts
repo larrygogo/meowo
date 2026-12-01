@@ -2,13 +2,13 @@ import type { ReactNode } from "react";
 // 英文字典：`Dict`（typeof zh）约束——缺 key、多 key、函数签名不符均编译报错。
 import type { Dict } from "./zh";
 import { attachmentInstructionEn } from "./attachmentInstruction";
-import { byChoice, type PermissionTier } from "./permissionTiers";
+import type { PermissionTier } from "./permissionTiers";
 import statusVocab from "./statusVocab.json";
 
 // 状态词表：词只在 statusVocab.json 里写一遍，这里挂成 t.vocab（同 zh.ts）。
 const vocab = statusVocab.en;
 
-// 权限档名字和说明按档只写一次，各家共用（见 permissionTiers.ts）。
+// 权限档名字按档只写一次，各家共用（见 permissionTiers.ts）；菜单里不配解释（2026-12-01 用户要求）。
 const tierName: Record<PermissionTier, string> = {
   ask: "Ask for approval",
   acceptEdits: "Accept edits",
@@ -16,16 +16,8 @@ const tierName: Record<PermissionTier, string> = {
   fullAccess: "Full access",
   plan: "Plan mode",
   readOnly: "Read only",
+  claudeOwn: "Use Claude's own settings",
   codexOwn: "Use Codex's own settings",
-};
-const tierDesc: Record<PermissionTier, string> = {
-  ask: "Asks before edits and commands your settings don't allow",
-  acceptEdits: "Approves file edits and file commands; asks for the rest",
-  auto: "Reviews approval requests for you",
-  fullAccess: "Never asks before edits or commands",
-  plan: "Researches and plans only; no file edits",
-  readOnly: "Reads the workspace; asks to edit or go online",
-  codexOwn: "Uses your Codex permission settings",
 };
 
 export const en: Dict = {
@@ -231,16 +223,16 @@ export const en: Dict = {
       collaboration: "Collaboration",
       agent: "Agent",
     } as Record<string, string>,
+    // 权限档的统一名字（PERMISSION_TIER_OF 按档位的说明键查）。
+    permissionTier: tierName,
     launchChoice: {
       "model.default": "Default",
-      ...byChoice(tierName),
       "work.default": "Default",
       "work.plan": "Plan mode",
       "collaboration.default": "Default",
       "collaboration.plan": "Plan mode",
     } as Record<string, string>,
     launchChoiceDesc: {
-      ...byChoice(tierDesc),
     } as Record<string, string>,
     // Subtitle for risky tiers (contract LaunchChoice.risk=true): one line spelling out the cost.
     riskyChoiceSub: "Skips human confirmation — the Agent can run high-risk actions on its own",
@@ -1748,10 +1740,8 @@ export const en: Dict = {
       "danger-full-access": "Full access",
     } as Record<string, string>,
     modeShortNames: {
-      ...byChoice(tierName),
     } as Record<string, string>,
     modeDesc: {
-      auto: tierDesc.auto,
       dontAsk: "Anything not pre-allowed is denied",
     } as Record<string, string>,
     toolShortNames: {

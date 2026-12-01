@@ -78,7 +78,7 @@ import { ModelPicker, readStarred, type ModelPickerItem } from "./chat/ModelPick
 import { currentPresetId } from "./chat/modelLabels";
 import { ModelMenu, effortLabel } from "./chat/ModelMenu";
 import { mustDefer, requestRestarts, useSessionSettings, type TerminalAction } from "./chat/useSessionSettings";
-import { modeChoiceViews, screenShowsAny } from "./chat/modeChoices";
+import { launchChoiceName, launchChoiceSub, modeChoiceViews, screenShowsAny } from "./chat/modeChoices";
 import { QuestionPanels } from "./chat/QuestionPanels";
 import { appendQuote, QuoteSelection } from "./chat/QuoteSelection";
 import { RemoteTerminalKeys } from "./chat/RemoteTerminalKeys";
@@ -1393,8 +1393,8 @@ export function ChatWindow() {
       ...(storedPermission ? [] : [{ value: "", label: t.chat.resumeKeepOptions }]),
       ...permissionOption.choices.map((choice) => ({
         value: choice.id,
-        label: t.newSession.launchChoice[`${permissionOption.id}.${choice.id}`] ?? choice.label,
-        sub: t.newSession.launchChoiceDesc[`${permissionOption.id}.${choice.id}`],
+        label: launchChoiceName(t, permissionOption, choice),
+        sub: launchChoiceSub(t, permissionOption, choice, false),
       })),
     ];
   }, [permissionOption, storedPermission, t]);
@@ -6058,9 +6058,12 @@ export function ChatWindow() {
               // Kimi 2.2.0 的 auto/yolo 语义与通用模式名不同，运行中也须沿用启动项的校准文案。
               // 只认本 provider 启动项**声明过**的档位：Claude 运行时也有 auto，但启动项没有它，
               // 按维度名盲查会把它错标成 Kimi 的「永不询问」。
-              const declaredChoice = (value: string) => permissionOption?.id === dimension
-                && permissionOption.choices.some((choice) => choice.id === value)
-                ? t.newSession.launchChoice[`${dimension}.${value}`] : undefined;
+              const declaredOf = (value: string) => permissionOption?.id === dimension
+                ? permissionOption.choices.find((choice) => choice.id === value) : undefined;
+              const declaredChoice = (value: string) => {
+                const choice = declaredOf(value);
+                return choice && permissionOption ? launchChoiceName(t, permissionOption, choice) : undefined;
+              };
               // 按钮上只显示一行短文案（对齐 Kimi 的「必要时询问」），完整说明留给菜单。
               const shortChoice = (value: string) => permissionOption?.id === dimension
                 && permissionOption.choices.some((choice) => choice.id === value)
@@ -6069,8 +6072,8 @@ export function ChatWindow() {
               // 菜单项下的一行后果说明（对照 Kimi 权限菜单）：声明过的档用启动项说明，
               // Claude 运行中才有的 auto/dontAsk 按值补；其他维度不配。
               const modeDesc = (value: string) => viewOf(value) ? viewOf(value)?.desc : permissionOption?.id !== dimension ? undefined
-                : permissionOption.choices.some((choice) => choice.id === value)
-                  ? t.newSession.launchChoiceDesc[`${dimension}.${value}`]
+                : declaredOf(value)
+                  ? launchChoiceSub(t, permissionOption, declaredOf(value)!, false)
                   : t.chat.modeDesc[value];
               // 休眠态（connected=false，进程不在）的权限维度换一套语义：此时切「活进程的
               // 模式」意味着先把会话拉起来再循环按键，而且循环够不着 bypassPermissions 这类
@@ -6119,7 +6122,9 @@ export function ChatWindow() {
               // 回读的旧模式。存档比回读值更权威——恢复回放的就是它。
               const nextResume = resumePermission || storedPermission?.id || "";
               const value = resumePick && nextResume && permissionOption
-                ? (t.newSession.launchChoice[`${permissionOption.id}.${nextResume}`] ?? nextResume)
+                ? (permissionOption.choices.some((choice) => choice.id === nextResume)
+                  ? launchChoiceName(t, permissionOption, permissionOption.choices.find((choice) => choice.id === nextResume)!)
+                  : nextResume)
                 : state ? modeName(state.value) : label;
               // 高风险档（跳过权限确认一类，插件在启动选项里声明 risk）：按钮与菜单项用危险色
               // （对照 Kimi 的 perm-pill：完全放行=红）。权限给到多大，扫一眼底栏就该知道——

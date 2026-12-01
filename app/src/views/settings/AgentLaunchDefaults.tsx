@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { agentModelCatalog, type AgentDescriptor, type ModelCatalogEntry } from "../../api";
 import { useT } from "../../i18n";
-import { withModelCatalog } from "../chat/modeChoices";
+import { launchChoiceName, launchChoiceSub, withModelCatalog } from "../chat/modeChoices";
 import { Dropdown } from "../menu";
 import { loadStoredOpts, saveStoredOpts } from "../useNewSessionForm";
 
@@ -21,7 +21,7 @@ export function permissionBadge(agent: AgentDescriptor, t: ReturnType<typeof use
   if (!picked || picked === option.default) return null;
   const choice = option.choices.find((c) => c.id === picked);
   if (!choice) return null;
-  return { label: t.newSession.launchChoice[`${option.id}.${choice.id}`] ?? choice.label, risky: choice.risk };
+  return { label: launchChoiceName(t, option, choice), risky: choice.risk };
 }
 
 export function AgentLaunchDefaults({ agent, onChange }: { agent: AgentDescriptor; onChange?: () => void }) {
@@ -53,10 +53,9 @@ export function AgentLaunchDefaults({ agent, onChange }: { agent: AgentDescripto
               value={stored[option.id] ?? option.default}
               options={option.choices.map((choice) => ({
                 value: choice.id,
-                label: t.newSession.launchChoice[`${option.id}.${choice.id}`] ?? choice.label,
+                label: launchChoiceName(t, option, choice),
                 risky: choice.risk,
-                sub: t.newSession.launchChoiceDesc[`${option.id}.${choice.id}`]
-                  ?? (choice.risk ? t.newSession.riskyChoiceSub : undefined),
+                sub: launchChoiceSub(t, option, choice),
               }))}
               onChange={(value) => {
                 const next = { ...stored, [option.id]: value };

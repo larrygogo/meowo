@@ -3,7 +3,7 @@ import { zh } from "../../i18n/zh";
 import { en } from "../../i18n/en";
 import { descriptors } from "../../test/agents";
 import { PERMISSION_TIER_OF } from "../../i18n/permissionTiers";
-import { initialChoice, modeChoiceViews, modelChoiceRows, planToggle, screenShowsAny, traitsSummary, withModelCatalog } from "./modeChoices";
+import { initialChoice, launchChoiceName, launchChoiceSub, modeChoiceViews, modelChoiceRows, planToggle, screenShowsAny, traitsSummary, withModelCatalog } from "./modeChoices";
 
 const optionOf = (provider: string, id: string) => {
   const option = descriptors([provider]).find((agent) => agent.id === provider)?.launch_options.find((candidate) => candidate.id === id);
@@ -16,8 +16,8 @@ describe("模式统一说法", () => {
     const kimi = modeChoiceViews(zh, optionOf("kimi", "permission"));
     const codex = modeChoiceViews(zh, optionOf("codex", "approval"));
     // 主文字和第二行都按权限档统一取（2026-12-01），CLI 原名只在小字。
-    expect(kimi.find((view) => view.value === "yolo")).toMatchObject({ label: "替我批准", desc: "代你审核批准请求" });
-    expect(codex.find((view) => view.value === "yolo")).toMatchObject({ label: "完全访问", desc: "编辑或运行命令前从不询问" });
+    expect(kimi.find((view) => view.value === "yolo")).toMatchObject({ label: "替我批准", desc: undefined });
+    expect(codex.find((view) => view.value === "yolo")).toMatchObject({ label: "完全访问", desc: undefined });
     // 小字是 CLI 原名，说明来自各家原文提炼。
     expect(kimi.find((view) => view.value === "yolo")?.detail).toBe("Ask When Needed");
     expect(kimi.find((view) => view.value === "auto")?.label).toBe("完全访问");
@@ -51,34 +51,37 @@ describe("模式统一说法", () => {
     }
   });
 
-  /// 权限档统一（2026-12-01 用户：「这个权限的文案还是不统一」）：各家归到同一档的，名字和说明都一样；
-  /// 设置页、新建页读的 launchChoice / launchChoiceDesc 与对话页模式菜单是同一份。
-  it("权限档跨家同名同说明，设置页与对话页同源", () => {
-    const byTier = new Map<string, Set<string>>();
+  /// 权限档统一（2026-12-01 用户：「这个权限的文案还是不统一」「参考 orca 的，同时不要有下面的解释」）：
+  /// 各家归到同一档的名字一样，菜单里不带说明；设置页、新建页与对话页取同一份名字。
+  it("权限档跨家同名、不带说明，设置页与对话页同源", () => {
     for (const dict of [zh, en]) {
+      const byTier = new Map<string, Set<string>>();
       for (const agent of descriptors(["claude", "codex", "kimi", "antigravity", "opencode"])) {
         for (const option of agent.launch_options) {
           const views = modeChoiceViews(dict, option);
           for (const choice of option.choices) {
-            const key = `${option.id}.${choice.id}`;
-            const tier = PERMISSION_TIER_OF[key];
+            const tier = choice.desc ? PERMISSION_TIER_OF[choice.desc] : undefined;
             if (!tier) continue;
             const view = views.find((candidate) => candidate.value === choice.id)!;
-            expect(view.short, `${agent.id}.${key}`).toBe(dict.newSession.launchChoice[key]);
-            expect(view.desc, `${agent.id}.${key}`).toBe(dict.newSession.launchChoiceDesc[key]);
-            const pair = `${view.short} | ${view.desc}`;
-            byTier.set(`${dict === zh ? "zh" : "en"}.${tier}`, new Set([...(byTier.get(`${dict === zh ? "zh" : "en"}.${tier}`) ?? []), pair]));
+            expect(view.short, `${agent.id}.${choice.id}`).toBe(dict.newSession.permissionTier[tier]);
+            expect(view.desc, `${agent.id}.${choice.id}`).toBeUndefined();
+            expect(launchChoiceName(dict, option, choice)).toBe(view.short);
+            expect(launchChoiceSub(dict, option, choice)).toBeUndefined();
+            byTier.set(tier, new Set([...(byTier.get(tier) ?? []), view.short]));
           }
         }
       }
+      for (const [tier, names] of byTier) expect([...names], tier).toHaveLength(1);
     }
-    for (const [tier, pairs] of byTier) expect([...pairs], tier).toHaveLength(1);
-    // 声明表里每个权限档都归了档，没有漏成英文原名的（Kimi Always Ask 曾漏）。
+    // 每家权限栏的每一档都归了档，没有漏成英文原名的（Kimi Always Ask 曾漏）。
     for (const agent of descriptors(["claude", "codex", "kimi", "antigravity"])) {
       for (const option of agent.launch_options.filter((candidate) => candidate.id === "permission" || candidate.id === "approval")) {
-        for (const choice of option.choices) expect(PERMISSION_TIER_OF[`${option.id}.${choice.id}`], `${agent.id}.${option.id}.${choice.id}`).toBeTruthy();
+        for (const choice of option.choices) expect(choice.desc && PERMISSION_TIER_OF[choice.desc], `${agent.id}.${choice.id}`).toBeTruthy();
       }
     }
+    // Claude 照 Orca 的档位与顺序；Kimi 的 auto 是完全访问，Claude 的 auto 是替我批准，不混。
+    expect(modeChoiceViews(zh, optionOf("claude", "permission")).map((view) => view.short))
+      .toEqual(["请求批准", "接受编辑", "替我批准", "完全访问", "计划模式", "使用 Claude 自己的设置"]);
     expect(modeChoiceViews(zh, optionOf("kimi", "permission")).map((view) => view.short)).toEqual(["请求批准", "替我批准", "完全访问"]);
     const kimiPlan = modeChoiceViews(zh, optionOf("kimi", "work")).find((view) => view.value === "plan");
     expect(kimiPlan).toMatchObject({ short: "计划：开", desc: zh.modes.desc["kimi.work.plan"] });
@@ -102,7 +105,7 @@ describe("模式统一说法", () => {
   it("没有统一说法的「默认」档按 CLI 配置说：读得到配置就说成那一档", () => {
     const codex = optionOf("codex", "approval");
     const unknown = modeChoiceViews(zh, codex).find((view) => view.value === "default");
-    expect(unknown).toMatchObject({ label: "使用 Codex 自己的设置", desc: "使用你的 Codex 权限设置" });
+    expect(unknown).toMatchObject({ label: "使用 Codex 自己的设置", desc: undefined });
     // 新建页读得到配置：不列「默认（只读）」与「只读」两行，只留「只读」并标「默认」（第三轮 C7）。
     const resolved = modeChoiceViews(zh, codex, { model: null, choices: { approval: "readOnly" } });
     expect(resolved.some((view) => view.value === "default")).toBe(false);
@@ -115,8 +118,9 @@ describe("模式统一说法", () => {
     const codex = modeChoiceViews(zh, optionOf("codex", "approval"));
     const ask = codex.find((view) => view.value === "ask")?.desc;
     const review = codex.find((view) => view.value === "approveForMe")?.desc;
-    expect(ask).toBe("在设置未允许的编辑和命令前询问");
-    expect(review).toBe("代你审核批准请求");
+    expect(ask).toBeUndefined();
+    expect(review).toBeUndefined();
+    expect(codex.find((view) => view.value === "ask")?.short).not.toBe(codex.find((view) => view.value === "approveForMe")?.short);
     expect(modeChoiceViews(zh, optionOf("kimi", "work")).find((view) => view.value === "default")?.desc).toBe("按权限档执行");
     expect(modeChoiceViews(zh, optionOf("codex", "collaboration")).find((view) => view.value === "default")?.desc).toBe("按权限档执行");
     // 中英成对：每个说明键英文也有。

@@ -6,7 +6,7 @@
  * 各家官方原文提炼的一句话（t.modes.desc，三维只管短名与分组，第三轮 C1），右边小字是 CLI 原名（任务 20261114-tui-model-switch，leader：「模式最好在交互界面能有一个统一的解释」）。
  */
 import type { DynamicModeChoice, LaunchChoice, LaunchDefaults, LaunchOption, ModelCatalogEntry, ModeTraits } from "../../api";
-import { PERMISSION_TIER_OF } from "../../i18n/permissionTiers";
+import { permissionTierName } from "../../i18n/permissionTiers";
 import type { Dict } from "../../i18n/zh";
 
 export type ModeChoiceView = {
@@ -87,11 +87,10 @@ export function modeChoiceViews(
   const toggle = planToggle(option);
   const official = (choice: LaunchChoice) => (choice.desc ? t.modes.desc[choice.desc] : undefined);
   const configuredId = defaults?.choices[option.id];
-  // 权限档（请求批准 / 接受编辑 / 替我批准 / 完全访问……）名字和说明都按档取，各家一致（permissionTiers.ts）。
-  const tierName = (choice: LaunchChoice) =>
-    PERMISSION_TIER_OF[`${option.id}.${choice.id}`] ? t.newSession.launchChoice[`${option.id}.${choice.id}`] : undefined;
-  const tierDesc = (choice: LaunchChoice) =>
-    PERMISSION_TIER_OF[`${option.id}.${choice.id}`] ? t.newSession.launchChoiceDesc[`${option.id}.${choice.id}`] : undefined;
+  // 权限档（请求批准 / 接受编辑 / 替我批准 / 完全访问……）按档取统一名字，各家一致，菜单里不配解释
+  // （2026-12-01 用户：「权限的文案参考 orca 的，同时不要有下面的解释」，见 permissionTiers.ts）。
+  const tierName = (choice: LaunchChoice) => permissionTierName(t.newSession.permissionTier, choice);
+  const tierDesc = (choice: LaunchChoice) => (tierName(choice) ? "" : undefined);
   const views = option.choices.flatMap((choice): ModeChoiceView[] => {
     // 胶囊短名：计划开关说开没开；权限档用统一叫法；其余用三维统一说法的短名，CLI 原名只在菜单小字。
     const short = toggle ? t.modes.plan(choice.id === toggle.on)
@@ -113,7 +112,7 @@ export function modeChoiceViews(
         return [{ value: choice.id, label: short, short, desc: t.modes.configLocked(name), detail: choice.label, risk: choice.risk, disabled: true }];
       }
       const tag = defaults && configuredId === choice.id && option.choices.some((other) => !other.traits) ? t.modes.defaultTag : undefined;
-      return [{ value: choice.id, label: short, short, desc: tierDesc(choice) ?? official(choice) ?? traitsSummary(t, choice.traits), detail: choice.label, risk: choice.risk, ...(tag ? { tag } : {}) }];
+      return [{ value: choice.id, label: short, short, desc: (tierDesc(choice) ?? official(choice) ?? traitsSummary(t, choice.traits)) || undefined, detail: choice.label, risk: choice.risk, ...(tag ? { tag } : {}) }];
     }
     // 「默认」档不传参数，行为由 CLI 配置决定：读得到配置就说成那一档；读不到用这档自己的说明
     // （「按权限档执行」「按 Codex 配置文件的设置」），连说明都没有才说「按 CLI 配置」。
@@ -123,7 +122,7 @@ export function modeChoiceViews(
       value: choice.id,
       label: short,
       short,
-      desc: tierDesc(choice) ?? official(choice) ?? t.modes.followConfigUnknown,
+      desc: (tierDesc(choice) ?? official(choice) ?? t.modes.followConfigUnknown) || undefined,
       detail: choice.label,
       risk: choice.risk,
     }];
@@ -160,6 +159,18 @@ export function modelChoiceRows(
   if (configured) return rows;
   if (configuredModel) return [{ value: "", label: configuredModel, group: null, detail: undefined, tag: t.modes.defaultTag }, ...rows];
   return [{ value: "", label: t.modes.followConfig(t.modes.followConfigUnknown), group: null, detail: undefined }, ...rows];
+}
+
+/** 启动档的显示名：权限档用统一名字（permissionTiers.ts），其余查 launchChoice，再退回 CLI 原名。 */
+export function launchChoiceName(t: Dict, option: LaunchOption, choice: LaunchChoice): string {
+  return permissionTierName(t.newSession.permissionTier, choice) ?? t.newSession.launchChoice[`${option.id}.${choice.id}`] ?? choice.label;
+}
+
+/** 启动档名字下面那行小字：权限档不配解释（与 Orca 的权限菜单一致）；其余档用自己的说明，
+ *  没说明的高风险档退回通用风险提示（`risky` 为 false 时不退回）。 */
+export function launchChoiceSub(t: Dict, option: LaunchOption, choice: LaunchChoice, risky = true): string | undefined {
+  if (permissionTierName(t.newSession.permissionTier, choice)) return undefined;
+  return t.newSession.launchChoiceDesc[`${option.id}.${choice.id}`] ?? (risky && choice.risk ? t.newSession.riskyChoiceSub : undefined);
 }
 
 /** 静态模型栏（claude）按 CLI 现列的清单展开：「默认」档在最前，后面照 CLI 的 /model 菜单原样排、

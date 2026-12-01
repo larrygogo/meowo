@@ -205,15 +205,14 @@ describe("NewSessionPanel (独立窗口)", () => {
   it("高风险启动档（契约 risk=true）渲染警示色与风险副标题", async () => {
     render(<NewSessionPanel />);
     fireEvent.click(within(await screen.findByTestId("ns-option-permission")).getByRole("button"));
-    // 名字是统一说法，副标题是官方原文提炼的一句话，CLI 原名在右侧小字列（与桌面一致，第三轮 C1/C8）。
+    // 名字是统一的权限档名，不配说明（2026-12-01，同 Orca），CLI 原名在右侧小字列（与桌面一致，第三轮 C8）。
     const risky = screen.getByRole("option", { name: /^完全访问/ });
     expect(risky.className).toContain("risk");
-    expect(within(risky).getByText("编辑或运行命令前从不询问")).toBeTruthy();
+    expect(within(risky).queryByText("编辑或运行命令前从不询问")).toBeNull();
     expect(within(risky).getByText("Bypass Permissions").className).toContain("dd-detail");
-    // 普通档不带警示样式，副标题是它自己的三维说法。
+    // 普通档不带警示样式。
     const plain = screen.getByRole("option", { name: /^计划/ });
     expect(plain.className).not.toContain("risk");
-    expect(within(plain).getByText("只调研和出方案，不改文件")).toBeTruthy();
     expect(within(plain).getByText("Plan")).toBeTruthy();
   });
 

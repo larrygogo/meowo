@@ -7,7 +7,7 @@ import { type AgentId, agentName, listSubdirectories, type DirListing } from "..
 import { agentAssets, tintStyle } from "../providers";
 import { normalizePath, unquotePath } from "../paths";
 import { Dropdown } from "./menu";
-import { initialChoice, modeChoiceViews, modelChoiceRows } from "./chat/modeChoices";
+import { initialChoice, launchChoiceName, launchChoiceSub, modeChoiceViews, modelChoiceRows } from "./chat/modeChoices";
 import { useT } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
 import { useNewSessionForm } from "./useNewSessionForm";
@@ -351,12 +351,11 @@ export function NewSessionPanel({ onClose, prefill, onLaunched }: {
                       }))
                       : option.choices.map((choice) => ({
                       value: choice.id,
-                      label: t.newSession.launchChoice[`${option.id}.${choice.id}`] ?? choice.label,
+                      label: launchChoiceName(t, option, choice),
                       // 高风险档（契约 risk=true）警示色 + 副标题，与普通档拉开视觉。
                       risky: choice.risk,
-                      // 每档配一行后果说明；没配说明的高风险档退回通用风险提示。
-                      sub: t.newSession.launchChoiceDesc[`${option.id}.${choice.id}`]
-                        ?? (choice.risk ? t.newSession.riskyChoiceSub : undefined),
+                      // 每档配一行后果说明（权限档不配）；没配说明的高风险档退回通用风险提示。
+                      sub: launchChoiceSub(t, option, choice),
                     }))}
                     onChange={(v) => {
                       if (modeChoiceViews(t, option, cliDefaults, dynamicChoices).some((view) => view.value === v && view.disabled)) return;

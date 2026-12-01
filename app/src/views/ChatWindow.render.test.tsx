@@ -1120,14 +1120,12 @@ describe("ChatWindow", () => {
     current = { ...base, agentModes: [] };
     // 只有 cycle 键的维度也给下拉：选项由屏幕回显标记派生，选中后循环按到位（cycleToMode）。
     fireEvent.click(await screen.findByRole("button", { name: /^切换模式: 权限模式 · / }));
-    // 每档名字是统一说法（任务 20261114-tui-model-switch），下一行一句话说明，行尾小字 CLI 原名；
-    // 运行中才有的 auto 不在启动项里，按值补说明。说明不进名字，读屏名字只报统一说法。
-    expect(await screen.findByText("批准文件编辑和文件命令，其余操作会询问")).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "接受编辑" })).toBeTruthy();
+    // 每档名字是统一的权限档名，行尾小字 CLI 原名；权限档不配说明（2026-12-01 用户要求，同 Orca）。
+    const editsItem = await screen.findByRole("menuitem", { name: /^接受编辑/ });
     expect(screen.getByText("Accept Edits")).toBeTruthy();
-    const autoItem = screen.getByRole("menuitem", { name: "替我批准" });
-    expect(document.getElementById(autoItem.getAttribute("aria-describedby") ?? "")?.textContent).toBe("代你审核批准请求");
-    fireEvent.click(screen.getByRole("menuitem", { name: "计划模式" }));
+    expect(editsItem.getAttribute("aria-describedby")).toBeNull();
+    expect(screen.getByRole("menuitem", { name: /^替我批准/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: /^计划模式/ }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("write_managed_terminal", { sessionId: 51, data: "\u001b[Z" }));
     // transcript 静默，但屏幕是 CLI 自己画的权威状态——标签应据它回显为「计划」。
     await waitFor(() => expect(screen.getByRole("button", { name: /^切换模式: 权限模式 · / }).textContent).toContain("计划"));

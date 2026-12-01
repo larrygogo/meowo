@@ -2,7 +2,7 @@
 // 注意：「(未命名会话)」是数据库 sentinel 不在此处——展示层用 sticker.waitingFirstInput 映射。
 import type { ReactNode } from "react";
 import { attachmentInstructionZh } from "./attachmentInstruction";
-import { byChoice, type PermissionTier } from "./permissionTiers";
+import type { PermissionTier } from "./permissionTiers";
 import statusVocab from "./statusVocab.json";
 
 // 状态词表（会话状态、待处理请求、送达状态）：词只在 statusVocab.json 里写一遍，这里挂成 t.vocab。
@@ -44,7 +44,7 @@ function zhCountdown(text: string): string {
   return s !== undefined ? `${s} 秒` : `${text} `;
 }
 
-// 权限档名字和说明按档只写一次，各家共用（见 permissionTiers.ts）。
+// 权限档名字按档只写一次，各家共用（见 permissionTiers.ts）；菜单里不配解释（2026-12-01 用户要求）。
 const tierName: Record<PermissionTier, string> = {
   ask: "请求批准",
   acceptEdits: "接受编辑",
@@ -52,16 +52,8 @@ const tierName: Record<PermissionTier, string> = {
   fullAccess: "完全访问",
   plan: "计划模式",
   readOnly: "只读",
+  claudeOwn: "使用 Claude 自己的设置",
   codexOwn: "使用 Codex 自己的设置",
-};
-const tierDesc: Record<PermissionTier, string> = {
-  ask: "在设置未允许的编辑和命令前询问",
-  acceptEdits: "批准文件编辑和文件命令，其余操作会询问",
-  auto: "代你审核批准请求",
-  fullAccess: "编辑或运行命令前从不询问",
-  plan: "只调研和出方案，不改文件",
-  readOnly: "只读工作区，改文件或联网要问",
-  codexOwn: "使用你的 Codex 权限设置",
 };
 
 export const zh = {
@@ -292,9 +284,10 @@ export const zh = {
       collaboration: "协作模式",
       agent: "Agent",
     } as Record<string, string>,
+    // 权限档的统一名字（PERMISSION_TIER_OF 按档位的说明键查）。
+    permissionTier: tierName,
     launchChoice: {
       "model.default": "默认",
-      ...byChoice(tierName),
       "work.default": "默认",
       "work.plan": "计划模式",
       "collaboration.default": "默认",
@@ -302,7 +295,6 @@ export const zh = {
     } as Record<string, string>,
     // 每档一行说明，按权限档统一取（permissionTiers.ts）。
     launchChoiceDesc: {
-      ...byChoice(tierDesc),
     } as Record<string, string>,
     // 高风险档(契约 LaunchChoice.risk=true)的副标题:与普通档拉开视觉,一句话说清代价。
     riskyChoiceSub: "跳过人工确认，Agent 可自主执行高风险操作",
@@ -2005,13 +1997,10 @@ export const zh = {
     // composer 权限 pill 的简短显示（对齐 Kimi 的「必要时询问」）：新会话菜单仍用
     // launchChoice 的完整说明，这里只负责按钮上的一行字。
     modeShortNames: {
-      ...byChoice(tierName),
     } as Record<string, string>,
     // 只在运行中出现、启动项里没有的模式（Claude 的 auto / dontAsk）的一行说明，
     // 与 launchChoiceDesc 同一用途。按值取，只用于权限维度。
     modeDesc: {
-      // Claude 运行中才有的 auto 档 = 替我批准，说明与权限档表一致。
-      auto: tierDesc.auto,
       dontAsk: "未预先允许的操作一律拒绝",
     } as Record<string, string>,
     // 工具行的简短动作名（对齐 Kimi 的 tools.label.*）：运行/读取/写入/编辑…

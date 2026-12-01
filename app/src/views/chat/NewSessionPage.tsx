@@ -12,7 +12,7 @@ import { normalizePath, pathKey } from "../../paths";
 import { PillSelect } from "./PillSelect";
 import { focusAfterRemoval } from "./focusAfterRemoval";
 import { modeIconGlyph, modeIconName } from "./modeIcon";
-import { initialChoice, modeChoiceViews, modelChoiceRows, planToggle } from "./modeChoices";
+import { initialChoice, launchChoiceName, launchChoiceSub, modeChoiceViews, modelChoiceRows, planToggle } from "./modeChoices";
 import { AgentAppIcon } from "./AgentAppIcon";
 
 import { useT } from "../../i18n";
@@ -288,15 +288,14 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
                       // 带统一说法的栏（四家模式）：名字是统一说法，下一行一句话说明，行尾小字 CLI 原名。
                       ? modeChoiceViews(t, option, cliDefaults, dynamicChoices)
                       : option.choices.map((choice) => {
-                        const name = t.newSession.launchChoice[`${option.id}.${choice.id}`] ?? choice.label;
+                        const name = launchChoiceName(t, option, choice);
                         return {
                           value: choice.id,
                           label: name,
                           short: t.chat.modeShortNames[`${option.id}.${choice.id}`]
                             ?? (choice.id === "default" && !guard ? t.newSession.defaultOf(optionLabel) : name),
                           risk: choice.risk,
-                          desc: t.newSession.launchChoiceDesc[`${option.id}.${choice.id}`]
-                            ?? (choice.risk ? t.newSession.riskyChoiceSub : undefined),
+                          desc: launchChoiceSub(t, option, choice),
                         };
                       })}
                     onChange={(value) => setOpts((current) => ({ ...current, [option.id]: value }))}
