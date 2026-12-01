@@ -369,27 +369,109 @@ pub(crate) struct SetAside {
     pub(crate) files: u32,
 }
 
+fn count_files(path: &std::path::Path, budget: &mut u32) -> u32 {
+    let Ok(entries) = std::fs::read_dir(path) else { return 0 };
+    let mut n = 0;
+    for entry in entries.flatten() {
+        // 很大的目录（插件缓存）不必数完：数到上限就停，界面显示「N+ 个文件」量级足够。
+        if *budget == 0 {
+            break;
+        }
+        let p = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            n += count_files(&p, budget);
+        } else {
+            *budget -= 1;
+            n += 1;
+        }
+    }
+    n
+}
+
+fn history_dir_names(surfaces: &[meowo_agent::profile::ShareSurface]) -> Vec<&'static str> {
+    surfaces
+        .iter()
+        .flat_map(|s| match *s {
+            meowo_agent::profile::ShareSurface::HistoryDirs { dirs } => dirs.iter().copied(),
+            _ => [].iter().copied(),
+        })
+        .collect()
+}
+
+fn shares_history_dirs_in(
+    surfaces: &[meowo_agent::profile::ShareSurface],
+    default_data: &std::path::Path,
+    profile_data: &std::path::Path,
+) -> bool {
+    let dirs = history_dir_names(surfaces);
+    let Some(primary) = dirs.first() else {
+        return false;
+    };
+    share_link::is_linked_to(&profile_data.join(primary), &default_data.join(primary))
+}
+
+/// 该账号是否与默认账号共用会话历史目录（如 Claude 的 `projects/` 已链向 `~/.claude/projects`）。
+///
+/// `profile = None`（默认账号）本身就是共享根，声明了 `History` 主题与 `HistoryDirs` 时返回 `true`。
+/// 供恢复路径判断：共享历史已经接通时，即便扫描不到单条 transcript 文件，也不该静默回退到旧账号。
+pub(crate) fn shares_history_with_default(agent: &str, profile: Option<&str>) -> bool {
+    let Some(plugin) = meowo_agent::by_id(agent) else {
+        return false;
+    };
+    let Some(spec) = plugin.profile() else {
+        return false;
+    };
+    if !spec.topics.contains(&meowo_agent::profile::ShareTopic::History) {
+        return false;
+    }
+    let dirs = history_dir_names(spec.share);
+    if dirs.is_empty() {
+        return false;
+    }
+    let Some(id) = profile else {
+        return true;
+    };
+    let (Some(default_data), Some(profile_data)) = (data_dir(agent, None), data_dir(agent, Some(id))) else {
+        return false;
+    };
+    shares_history_dirs_in(spec.share, &default_data, &profile_data)
+}
+
+/// 声明了共享会话历史（`HistoryDirs`）但尚未成功链向默认目录的条目（如 Windows 改名被占用、
+/// 跨盘或指向别处的链接）。此前 `sync_shared` 失败只写 stderr，切号恢复就会撞 `No conversation found`；
+/// 纳入 `set_aside` 后设置页账号区会直接浮现提醒并提供一键定位/归档。
+fn unlinked_history_dirs_in(
+    surfaces: &[meowo_agent::profile::ShareSurface],
+    default_data: &std::path::Path,
+    profile_data: &std::path::Path,
+) -> Vec<SetAside> {
+    let mut out = Vec::new();
+    for name in history_dir_names(surfaces) {
+        let src = profile_data.join(name);
+        let dst = default_data.join(name);
+        let Ok(meta) = std::fs::symlink_metadata(&src) else {
+            continue;
+        };
+        if share_link::is_linked_to(&src, &dst) {
+            continue;
+        }
+        let files = if meta.is_dir() && !meta.file_type().is_symlink() {
+            count_files(&src, &mut 10_000).max(1)
+        } else {
+            1
+        };
+        out.push(SetAside {
+            path: src.to_string_lossy().into_owned(),
+            name: name.to_string(),
+            files,
+        });
+    }
+    out
+}
+
 /// 账号数据目录顶层里我们留存的条目：`*.meowo-profile-merge*`（共享目录合并剩下的冲突、首次对齐
 /// 改名留存的文件）、`*.meowo-profile-conflict*`（输入历史被换掉时留存的旧份）。
 fn set_aside_in(data: &std::path::Path) -> Vec<SetAside> {
-    fn count(path: &std::path::Path, budget: &mut u32) -> u32 {
-        let Ok(entries) = std::fs::read_dir(path) else { return 0 };
-        let mut n = 0;
-        for entry in entries.flatten() {
-            // 很大的目录（插件缓存）不必数完：数到上限就停，界面显示「N+ 个文件」量级足够。
-            if *budget == 0 {
-                break;
-            }
-            let p = entry.path();
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                n += count(&p, budget);
-            } else {
-                *budget -= 1;
-                n += 1;
-            }
-        }
-        n
-    }
     let Ok(entries) = std::fs::read_dir(data) else { return Vec::new() };
     let mut out: Vec<SetAside> = entries
         .flatten()
@@ -404,13 +486,38 @@ fn set_aside_in(data: &std::path::Path) -> Vec<SetAside> {
                 return None;
             }
             let path = e.path();
-            let files = if e.file_type().is_ok_and(|t| t.is_dir()) { count(&path, &mut 10_000) } else { 1 };
+            let files = if e.file_type().is_ok_and(|t| t.is_dir()) { count_files(&path, &mut 10_000) } else { 1 };
             // 合并做完、冲突都处理掉之后剩下的空目录不算。
             (files > 0).then(|| SetAside { path: path.to_string_lossy().into_owned(), name, files })
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+fn set_aside_for_dirs(
+    surfaces: &[meowo_agent::profile::ShareSurface],
+    default_data: Option<&std::path::Path>,
+    profile_data: &std::path::Path,
+) -> Vec<SetAside> {
+    let mut out = set_aside_in(profile_data);
+    if let Some(default_data) = default_data {
+        out.extend(unlinked_history_dirs_in(surfaces, default_data, profile_data));
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+fn set_aside_for(provider: &str, id: &str) -> Vec<SetAside> {
+    let Some(profile_data) = data_dir(provider, Some(id)) else {
+        return Vec::new();
+    };
+    let surfaces = meowo_agent::by_id(provider)
+        .and_then(|p| p.profile())
+        .map(|s| s.share)
+        .unwrap_or_default();
+    let default_data = data_dir(provider, None);
+    set_aside_for_dirs(surfaces, default_data.as_deref(), &profile_data)
 }
 
 /// 某 agent 的账号列表：默认账号 + 自定义 profile，每个都带自己的登录态。
@@ -479,7 +586,7 @@ pub(crate) async fn list_profiles(provider: String) -> Vec<ProfileView> {
                 id: Some(p.id.clone()),
                 name: p.name.clone(),
                 active: is_active,
-                set_aside: data_dir(&provider, Some(&p.id)).map(|d| set_aside_in(&d)).unwrap_or_default(),
+                set_aside: set_aside_for(&provider, &p.id),
                 account: if is_active {
                     crate::account::with_cached_plan(id, account)
                 } else {
@@ -710,27 +817,40 @@ pub(crate) async fn archive_profile_set_aside(provider: String, id: String) -> R
         if !known {
             return Err("没有这个账号".to_string());
         }
-        let data = data_dir(&provider, Some(&id)).ok_or("没有这个账号")?;
+        let _data = data_dir(&provider, Some(&id)).ok_or("没有这个账号")?;
+        // 若此前只是因为临时文件锁导致 HistoryDirs 未链接，先再尝试无损并入一次，
+        // 避免把本来能直接并入默认目录的会话记录搬进归档；仍有冲突或挡路条目再归档，
+        // 归档后补一次同步立即建立共享链接。
+        sync_shared(&provider, &id);
+        let items = set_aside_for(&provider, &id);
         // 毫秒时间戳做子目录：同一账号归档多次互不覆盖。
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis().to_string())
             .unwrap_or_default();
         let dest = profiles_root().with_file_name("profile-merge-archive").join(&provider).join(&id).join(stamp);
-        archive_set_aside(&data, &dest).map(|_| dest.to_string_lossy().into_owned())
+        let moved = archive_items(&items, &dest)?;
+        if moved > 0 {
+            sync_shared(&provider, &id);
+        }
+        Ok(dest.to_string_lossy().into_owned())
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 /// 归档的同步实现。逐项改名移动；某项失败就停下报错，已移走的留在归档目录（不回滚，也不丢）。
+#[cfg_attr(not(test), allow(dead_code))]
 fn archive_set_aside(data: &std::path::Path, dest: &std::path::Path) -> Result<usize, String> {
-    let items = set_aside_in(data);
+    archive_items(&set_aside_in(data), dest)
+}
+
+fn archive_items(items: &[SetAside], dest: &std::path::Path) -> Result<usize, String> {
     if items.is_empty() {
         return Ok(0);
     }
     std::fs::create_dir_all(dest).map_err(|e| coded("profile/archive-failed", e))?;
-    for item in &items {
+    for item in items {
         std::fs::rename(&item.path, dest.join(&item.name))
             .map_err(|e| coded("profile/archive-failed", format!("{}: {e}", item.name)))?;
     }
@@ -1318,5 +1438,53 @@ mod tests {
         assert!(settings);
         assert_eq!(again, Ok(0));
         assert!(!second_dir);
+    }
+
+    /// 共享会话历史目录（如 Claude 的 `projects/`）未成功建链接时必须出现在 set_aside，
+    /// 避免静默退化成各账号私有目录、切号恢复撞 `No conversation found`；建好链接后消失且
+    /// `shares_history_dirs_in` 返回 true。
+    #[test]
+    fn unlinked_history_dir_surfaces_in_set_aside_and_clears_once_linked() {
+        let root = std::env::temp_dir().join(format!("meowo-unlinked-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let default_data = root.join("default");
+        let profile_data = root.join("profile");
+        std::fs::create_dir_all(default_data.join("projects")).unwrap();
+        std::fs::create_dir_all(profile_data.join("projects/p1")).unwrap();
+        std::fs::write(profile_data.join("projects/p1/s1.jsonl"), "{}\n").unwrap();
+
+        let surfaces = &[meowo_agent::profile::ShareSurface::HistoryDirs {
+            dirs: &["projects", "tasks"],
+        }];
+
+        assert!(
+            !shares_history_dirs_in(surfaces, &default_data, &profile_data),
+            "普通本地 projects/ 目录不算共享"
+        );
+        let before: Vec<(String, u32)> = set_aside_for_dirs(surfaces, Some(&default_data), &profile_data)
+            .into_iter()
+            .map(|a| (a.name, a.files))
+            .collect();
+        assert_eq!(before, vec![("projects".to_string(), 1)]);
+
+        // 把本地 projects/ 换成指向默认目录的链接（同 sync_shared 的结果）。
+        let mut warnings = Vec::new();
+        share_link::merge_dir_into_link(
+            &profile_data.join("projects"),
+            &default_data.join("projects"),
+            true,
+            &mut warnings,
+        )
+        .expect("应成功合并并建链");
+        assert!(warnings.is_empty(), "warnings={warnings:?}");
+
+        assert!(
+            shares_history_dirs_in(surfaces, &default_data, &profile_data),
+            "建链后应识别为与默认账号共享历史"
+        );
+        let after = set_aside_for_dirs(surfaces, Some(&default_data), &profile_data);
+        assert!(after.is_empty(), "建链后不再报未共享冲突：{after:?}");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

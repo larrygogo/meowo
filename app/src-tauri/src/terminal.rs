@@ -630,6 +630,23 @@ fn sync_session_files(
     Ok(())
 }
 
+/// 找不到单条本地 transcript 时决定恢复该用哪个账号：
+/// - 目标账号已与默认账号共用会话历史目录（如 Claude 的 `projects/` 已链向 `~/.claude/projects`）时，
+///   保留目标账号——切号后不应因为扫描不到某条 `.jsonl` 就静默退回旧账号；
+/// - 否则（未共享或链接未建立）退回该会话原账号原样恢复。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn fallback_profile_when_transcript_missing(
+    target_profile: Option<String>,
+    stored_profile: Option<String>,
+    shares_history: bool,
+) -> Option<String> {
+    if shares_history {
+        target_profile
+    } else {
+        stored_profile
+    }
+}
+
 /// 把一个会话的资料同步到当前活跃账号目录，返回恢复时该用的账号。
 /// 只复制 session 级数据（按插件声明的规格），绝不复制 credentials/settings/plugins。
 /// 源文件保留，因此之后切回任意账号仍可按最新副本继续。
@@ -646,19 +663,32 @@ fn prepare_session_for_active_profile(
     let Some(spec) = agent.cross_account_session() else {
         return Ok(profile_of_session(session_id));
     };
+    let target_profile = crate::profile::active_id(provider);
+    // 先对齐目标账号的共享目录（如把 `projects/` 链回 `~/.claude/projects`），再查/同步会话文件：
+    // 否则新账号或未对齐账号下查不到历史、或 `sync_session_files` 跑在 `sync_shared` 之前。
+    if let Some(id) = target_profile.as_deref() {
+        crate::profile::sync_shared(agent.id().as_str(), id);
+    }
     // 找不到本地 transcript 时不能硬报错：查找只覆盖默认数据目录与托管 profile 目录，
     // 用户自设该 agent 的 config-home（插件本就当一等配置支持）或 transcript 被清理策略
-    // 删掉时都查不到，而 agent 自己的 resume 找得到会话。退回该会话记录的账号原样恢复，
-    // 只跳过跨账号同步——同步本来也无从做起。
+    // 删掉时都查不到，而 agent 自己的 resume 找得到会话。若目标账号已与默认共享历史目录，
+    // 直接按目标账号恢复；未共享时退回该会话记录的账号原样恢复。
     let Some(source) = agent
         .telemetry()
         .and_then(|cap| cap.transcript())
         // 只给 session_id：hook 路径与 cwd 都不在手边，交给该 agent 的全局查找。
         .and_then(|spec| spec.resolve_transcript_path(None, None, session_id))
     else {
-        return Ok(profile_of_session(session_id));
+        let shares_history = crate::profile::shares_history_with_default(
+            agent.id().as_str(),
+            target_profile.as_deref(),
+        );
+        return Ok(fallback_profile_when_transcript_missing(
+            target_profile,
+            profile_of_session(session_id),
+            shares_history,
+        ));
     };
-    let target_profile = crate::profile::active_id(provider);
     let target_root = crate::profile::data_dir(provider, target_profile.as_deref())
         .ok_or("无法定位当前账号目录")?;
     sync_session_files(spec, &source, &target_root, session_id)?;
@@ -1386,6 +1416,9 @@ pub(crate) const PROXY_ENV_KEYS: [&str; 8] = [
 /// 的 `$env:K=$null`（「直连」必须名副其实，不能让父进程的代理漏下去）。
 #[cfg(target_os = "windows")]
 fn apply_env_to_child(command: &mut std::process::Command, env: &[(String, String)]) {
+    // 先剥离父进程继承的 agent 会话标记与 profile 目录（如从 Orca / Claude 终端拉起 Meowo 时
+    // 漏进来的 `CLAUDE_CONFIG_DIR` / `CLAUDECODE`），再清代理变量，最后覆写目标账号 env。
+    crate::clean_env::strip_inherited_agent_env_cmd(command, true);
     for key in PROXY_ENV_KEYS {
         command.env_remove(key);
     }
@@ -1413,6 +1446,8 @@ fn apply_env_to_child(command: &mut std::process::Command, env: &[(String, Strin
 pub(crate) fn env_source_prefix_windows(env: &[(String, String)]) -> Result<String, String> {
     let clear: String = PROXY_ENV_KEYS
         .iter()
+        .copied()
+        .chain(crate::clean_env::inherited_agent_env_keys(true))
         .map(|k| format!("$env:{k}=$null; "))
         .collect();
     let usable: Vec<&(String, String)> = env
@@ -1520,9 +1555,15 @@ fn resume_session_ghostty(cwd: Option<&str>, argv: &[String], env_prefix: &str) 
 /// 权限 0600 仅本人可读，并随 $TMPDIR 周期清理。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn env_source_prefix_posix(env: &[(String, String)]) -> Result<String, String> {
-    // source 进来的赋值必须 export 才会传给恢复出来的子进程；unset 清掉继承的代理变量，
+    // source 进来的赋值必须 export 才会传给恢复出来的子进程；unset 清掉继承的代理变量与
+    // 父 agent 会话标记/profile 目录（防止外层 `CLAUDE_CONFIG_DIR` 覆盖默认账号恢复），
     // 值按 POSIX 单引号规则转义（`'` → `'\''`）。
-    let mut content = format!("unset {}\n", PROXY_ENV_KEYS.join(" "));
+    let unset_keys: Vec<&str> = PROXY_ENV_KEYS
+        .iter()
+        .copied()
+        .chain(crate::clean_env::inherited_agent_env_keys(true))
+        .collect();
+    let mut content = format!("unset {}\n", unset_keys.join(" "));
     for (key, value) in env {
         content.push_str(&format!(
             "export {key}='{}'\n",
@@ -1656,6 +1697,7 @@ fn splice_stored_launch_args(
     resume: &mut Vec<String>,
     provider: &str,
     sid: i64,
+    target_profile: Option<&str>,
     overrides: Option<&std::collections::HashMap<String, String>>,
 ) {
     let Some(agent) = meowo_agent::resolve(Some(provider)) else {
@@ -1708,10 +1750,9 @@ fn splice_stored_launch_args(
     }
     // 未知 option/choice 由声明表兜底（忽略/落默认），模型只认清单里的 id，用户输入进不了 argv。
     // 模型参数只在「带参重启」机制的 agent 上回放（resolve_session_args 的 resuming）。
-    let env = crate::profile::env_of(
-        agent.id(),
-        store.session_profile(sid).ok().flatten().as_deref(),
-    );
+    // 按本次恢复**实际生效的目标账号**解析 env（而非旧的 store.session_profile），
+    // 切号恢复时才能按新账号的模型清单/配置回放启动参数。
+    let env = crate::profile::env_of(agent.id(), target_profile);
     // 接回也带会话的项目目录：Codex 的项目层 `.codex/config.toml` 要据此看（做空第五轮 P4）。
     let cwd = store.session_cwd(sid).ok().flatten();
     let args = crate::session_settings::args_for_selections(
@@ -2240,13 +2281,19 @@ pub(crate) async fn fork_session(
             }
             let dir =
                 validate_new_session_cwd(&resolved.ok_or("会话缺少工作目录，无法在原目录分叉")?)?;
-            splice_stored_launch_args(&mut argv, &provider, session_id, None);
-            argv.truncate(argv.len().saturating_sub(plugin.resume_args().len() + 1));
-            let mut argv = crate::relay::augment_argv(plugin.id(), argv);
-            // 跨账号的 agent 先把资料迁到活跃账号（与恢复同一纪律），分叉命令与新进程都按它的 env 跑。
+            // 跨账号的 agent 先把资料迁到活跃账号（与恢复同一纪律），回放启动选项、分叉命令与新进程都按它的 env 跑。
             let target_profile =
                 prepare_session_for_active_profile(&provider, &session.cc_session_id)?;
             prepare_launch_profile(&provider, target_profile.as_deref(), &dir);
+            splice_stored_launch_args(
+                &mut argv,
+                &provider,
+                session_id,
+                target_profile.as_deref(),
+                None,
+            );
+            argv.truncate(argv.len().saturating_sub(plugin.resume_args().len() + 1));
+            let mut argv = crate::relay::augment_argv(plugin.id(), argv);
             let env = launch_env_for_resume_target(&provider, target_profile.as_deref());
             match mode {
                 meowo_agent::ForkMode::Args { before, after } => {
@@ -2318,6 +2365,7 @@ fn run_fork_command(
     use std::io::Read as _;
     let (exe, rest) = launch.split_first().ok_or("缺少可执行")?;
     let mut command = std::process::Command::new(exe);
+    crate::clean_env::strip_inherited_agent_env_cmd(&mut command, true);
     command.args(rest).args(args);
     if let Some(flag) = cwd_flag {
         command.args([flag, dir]);
@@ -2950,8 +2998,26 @@ fn prepare_resume_launch(
             ));
         }
     }
-    // 回放会话的启动选项（权限模式等；接管时的改选合并写回），恢复后的进程与选择同参。
-    splice_stored_launch_args(&mut resume, provider, sid, option_overrides);
+    // takeover 在调用前已经结束旧进程；普通 resume 的旧进程本就不在。此刻先对齐目标账号的
+    // 共享目录（如 `projects/` 链接）并复制最后一帧 transcript，既不会与 Claude 追加写入竞争，
+    // 也能让后续 `splice_stored_launch_args` / `swap_unsent_resume` 看到一致的目标账号与会话文件。
+    let target_profile = prepare_session_for_active_profile(provider, session_id)?;
+    // 预信任工作目录（按**实际**恢复账号，与下面的 env 同源）：resume/接管重启的进程同样会撞上
+    // 信任屏——kimi 升级后旧信任记录像被清空一样重新弹提示（键算法换代，见 trust.rs）。
+    // 没有 cwd 时也要确保实际目标账号完成一次共享配置同步（例如回退到非活跃账号时）。
+    if let Some(dir) = resolved.as_deref() {
+        prepare_launch_profile(provider, target_profile.as_deref(), dir);
+    } else if let Some(id) = target_profile.as_deref() {
+        crate::profile::sync_shared(provider, id);
+    }
+    // 回放会话的启动选项（权限模式等；接管时的改选合并写回），按实际恢复账号解析配置。
+    splice_stored_launch_args(
+        &mut resume,
+        provider,
+        sid,
+        target_profile.as_deref(),
+        option_overrides,
+    );
     // Meowo 记没记过用户发的话：会话文件找不到时据此区分「CLI 正常退出删掉了空文件」与「找不到但有内容」。
     let user_spoke = {
         use tauri::Manager;
@@ -2961,14 +3027,6 @@ fn prepare_resume_launch(
             .is_none_or(|header| header.last_user_text.as_deref().is_some_and(|text| !text.trim().is_empty()))
     };
     swap_unsent_resume(&mut resume, provider, session_id, user_spoke);
-    // takeover 在调用前已经结束旧进程；普通 resume 的旧进程本就不在。此刻复制能拿到
-    // 完整的最后一帧 transcript，也不会与 Claude 正在追加同一个文件发生竞争。
-    let target_profile = prepare_session_for_active_profile(provider, session_id)?;
-    // 预信任工作目录（按**实际**恢复账号，与下面的 env 同源）：resume/接管重启的进程同样会撞上
-    // 信任屏——kimi 升级后旧信任记录像被清空一样重新弹提示（键算法换代，见 trust.rs）。
-    if let Some(dir) = resolved.as_deref() {
-        prepare_launch_profile(provider, target_profile.as_deref(), dir);
-    }
     let revived = prepare_resume(app, session_id);
     // 一律按 prepare 算出的**实际**账号取 env，不再按 agent 身份分支重新推导。
     // target_profile 已经涵盖三种情形：跨账号迁移成功 → 活跃账号；声明了迁移但找不到
@@ -3640,6 +3698,110 @@ mod proxy_env_tests {
         {
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    /// 外部终端（Windows wt/wezterm 与 macOS 终端）在写入目标账号 env 之前，必须先清掉
+    /// 继承的父 agent 会话标记与 profile 目录（否则切回默认账号时外层 `CLAUDE_CONFIG_DIR`
+    /// 会穿透进子进程，触发 `No conversation found`）。
+    #[test]
+    fn external_terminal_env_prefixes_clear_inherited_agent_and_profile_vars() {
+        let win_bare = env_source_prefix_windows(&[]).unwrap();
+        for key in [
+            "CLAUDE_CONFIG_DIR",
+            "CLAUDECODE",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CODEX_HOME",
+            "MEOWO_PROFILE",
+        ] {
+            assert!(
+                win_bare.contains(&format!("$env:{key}=$null; ")),
+                "Windows 前缀应清理 {key}: {win_bare}"
+            );
+        }
+
+        let posix_prefix = env_source_prefix_posix(&[(
+            "CLAUDE_CONFIG_DIR".to_string(),
+            "/tmp/claude-acct".to_string(),
+        )])
+        .unwrap();
+        let path = posix_prefix
+            .trim_start_matches("source '")
+            .split('\'')
+            .next()
+            .unwrap();
+        let content = std::fs::read_to_string(path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let first_line = content.lines().next().unwrap_or("");
+        for key in [
+            "CLAUDE_CONFIG_DIR",
+            "CLAUDECODE",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CODEX_HOME",
+            "MEOWO_PROFILE",
+        ] {
+            assert!(
+                first_line.split_whitespace().any(|tok| tok == key),
+                "POSIX unset 行应清理 {key}: {first_line}"
+            );
+        }
+        assert!(
+            content.contains("export CLAUDE_CONFIG_DIR='/tmp/claude-acct'\n"),
+            "清理后仍应正常导出目标账号的 CLAUDE_CONFIG_DIR: {content}"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn apply_env_to_child_strips_inherited_agent_env_before_setting_target() {
+        let mut cmd = std::process::Command::new("cmd");
+        apply_env_to_child(
+            &mut cmd,
+            &[("CLAUDE_CONFIG_DIR".into(), "C:/target-acct".into())],
+        );
+        let envs: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|s| s.to_string_lossy().into_owned())))
+            .collect();
+        assert_eq!(envs.get("CLAUDECODE"), Some(&None));
+        assert_eq!(envs.get("CODEX_HOME"), Some(&None));
+        assert_eq!(envs.get("MEOWO_PROFILE"), Some(&None));
+        assert_eq!(
+            envs.get("CLAUDE_CONFIG_DIR"),
+            Some(&Some("C:/target-acct".to_string())),
+            "剥离父级后目标账号的显式 env 必须保留"
+        );
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn missing_transcript_keeps_target_profile_only_when_history_is_shared() {
+        assert_eq!(
+            fallback_profile_when_transcript_missing(
+                Some("acct-2".to_string()),
+                None,
+                true,
+            ),
+            Some("acct-2".to_string()),
+            "共享历史目录已链通时，扫描不到单条 transcript 也不得回退到旧账号"
+        );
+        assert_eq!(
+            fallback_profile_when_transcript_missing(
+                None,
+                Some("acct-old".to_string()),
+                true,
+            ),
+            None,
+            "切回默认账号且共享历史已链通时，应保留默认账号"
+        );
+        assert_eq!(
+            fallback_profile_when_transcript_missing(
+                Some("acct-2".to_string()),
+                Some("acct-old".to_string()),
+                false,
+            ),
+            Some("acct-old".to_string()),
+            "未共享历史或链接失败时，维持原安全回退逻辑"
+        );
     }
 
     /// macOS resume 的 cwd 准入：None/空白合法（走无目录脚本）；给了目录就必须真实存在，

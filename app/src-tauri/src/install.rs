@@ -626,6 +626,8 @@ pub(crate) async fn logout_agent(
         if let Some(argv) = inst.logout_argv() {
             let (program, args) = argv.split_first().ok_or("登出命令为空")?;
             let mut command = std::process::Command::new(program);
+            // 先清父进程继承的会话标记与隔离目录变量，确保登出「系统默认」时不会被外层 CLAUDE_CONFIG_DIR 劫持。
+            crate::clean_env::strip_inherited_agent_env_cmd(&mut command, true);
             command
                 .args(args)
                 .envs(env)

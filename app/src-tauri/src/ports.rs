@@ -326,6 +326,7 @@ fn run_stdout_local_cli(
     use std::io::Read as _;
     use std::process::{Command, Stdio};
     let mut command = Command::new(argv.first()?);
+    crate::clean_env::strip_inherited_agent_env_cmd(&mut command, true);
     command
         .args(&argv[1..])
         .envs(env.iter().map(|(key, value)| (key, value)))
@@ -377,6 +378,7 @@ fn json_rpc_local_cli(
     use std::io::{BufRead as _, Write as _};
     use std::process::{Command, Stdio};
     let mut command = Command::new(argv.first().ok_or("空命令")?);
+    crate::clean_env::strip_inherited_agent_env_cmd(&mut command, true);
     command
         .args(&argv[1..])
         .envs(env.iter().map(|(key, value)| (key, value)))
@@ -445,6 +447,7 @@ fn capture_local_cli(argv: &[String], env: &[(String, String)]) -> Option<String
     use std::io::Read as _;
     use std::process::{Command, Stdio};
     let mut command = Command::new(argv.first()?);
+    crate::clean_env::strip_inherited_agent_env_cmd(&mut command, true);
     command
         .args(&argv[1..])
         .envs(env.iter().map(|(key, value)| (key, value)))

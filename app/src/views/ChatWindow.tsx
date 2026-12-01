@@ -122,6 +122,7 @@ const ManagedTerminal = lazy(() => import("./ManagedTerminal").then((m) => ({ de
 // 桌面端下方 effect 预取，点开无感；手机端点开时现取。
 const GitDiffView = lazy(() => import("./chat/GitDiffView").then((m) => ({ default: m.GitDiffView })));
 const SidePanel = lazy(() => import("./chat/SidePanel").then((m) => ({ default: m.SidePanel })));
+const SettingsPage = lazy(() => import("./About").then((m) => ({ default: m.SettingsPage })));
 import { WindowControls } from "./WindowControls";
 import { DevBadge } from "./DevBadge";
 import { isMac } from "../platform";
@@ -854,6 +855,15 @@ export function ChatWindow() {
       sidebarSearchRef.current?.select();
     });
   };
+  // 应用内设置页状态与回调镜像（供下方早于 useMainPages 注册的窗口快捷键监听读取最新值）。
+  const settingsOpenRef = useRef(false);
+  const openSettingsRef = useRef<(section?: string | null) => void>(() => {});
+  const closeSettingsRef = useRef<() => void>(() => {});
+  const settingsTeamDirtyRef = useRef(false);
+  const settingsTeamHoldRef = useRef<(() => void) | null>(null);
+  // 切入设置页前快照对话滚动区与侧栏列表滚动位置，返回主界面时精确还原（display:none 会清空 scrollTop）。
+  const savedChatScrollTopRef = useRef<number | null>(null);
+  const savedSidebarScrollTopRef = useRef<number | null>(null);
   // Ctrl/Cmd+F 在当前内容里找字：对话视图开对话内搜索，终端视图开终端搜索（与浏览器、
   // VS Code、Slack 一致，二期 #8 推翻 C-17 的「F 找会话、Shift+F 找字」分工）。Ctrl+Shift+F
   // 保留为别名。此前两个监听各管一半，Ctrl+F 那个没排除 Shift，按 Ctrl+Shift+F 会连带
@@ -861,6 +871,7 @@ export function ChatWindow() {
   const terminalFindRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (settingsOpenRef.current) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.code !== "KeyF") return;
       if (document.activeElement?.closest(".managed-terminal")) return;
       e.preventDefault();
@@ -891,6 +902,18 @@ export function ChatWindow() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Ctrl+, / Cmd+, 开合应用内设置页（远程手机端无桌面设置页不拦截）。
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "Comma" && !remoteUi()) {
+        e.preventDefault();
+        if (settingsOpenRef.current) {
+          if (settingsTeamDirtyRef.current) settingsTeamHoldRef.current?.();
+          else closeSettingsRef.current();
+        } else {
+          openSettingsRef.current();
+        }
+        return;
+      }
+      if (settingsOpenRef.current) return;
       if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const el = document.activeElement;
         if (el instanceof HTMLElement && (el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.isContentEditable)) return;
@@ -1089,6 +1112,7 @@ export function ChatWindow() {
   useEffect(() => {
     if (remoteUi()) return;
     const onKey = (e: KeyboardEvent) => {
+      if (settingsOpenRef.current) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey || imeComposing(e)) return;
       const visible = panelStateRef.current.visible;
       const hasActive = panelStateRef.current.active !== null;
@@ -2176,6 +2200,7 @@ export function ChatWindow() {
   // 侧栏收起时镜像为空，不动。终端里让位给 shell 自己的 Alt 组合键；到头不循环。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (settingsOpenRef.current) return;
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || imeComposing(e)) return;
       if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
       if (document.activeElement?.closest(".managed-terminal")) return;
@@ -2199,6 +2224,7 @@ export function ChatWindow() {
   // 终端里让位给 shell 的 Alt 组合键，同 Alt+↑/↓。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (settingsOpenRef.current) return;
       if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || imeComposing(e) || e.key !== "ArrowDown") return;
       if (document.activeElement?.closest(".managed-terminal")) return;
       e.preventDefault();
@@ -2253,15 +2279,52 @@ export function ChatWindow() {
       });
     }).catch(() => {});
   }, []);
-  // 主区的新建会话页 / 会话管理页：开合、入口事件、选会话时让位（chat/useMainPages）。
+  // 主区的新建会话页 / 会话管理页 / 应用内设置页：开合、入口事件、选会话时让位（chat/useMainPages）。
   const {
     adminOpen, adminStatus, adminWorkspaces, newSessionOpen, newSessionDrop, newSessionOpenRef,
-    openAdmin, openAdminFromOverlay, openAdminFor, closeAdmin, leavePages, selectSession, selectFromOverlay, dropFolder,
-  } = useMainPages({ resetTo, closeOverlay: closeOverlaySidebar });
-  // 新建会话页 / 会话管理页盖住主区时，右侧面板跟着让位（用户实拍 2026-11-09：新建页还挂着上一个
+    settingsOpen, settingsRequest, openSettingsPage, closeSettingsPage,
+    openAdmin, openAdminDone, openAdminFromOverlay, openAdminFor, closeAdmin, leavePages, selectSession, selectFromOverlay, dropFolder,
+  } = useMainPages({
+    resetTo,
+    closeOverlay: closeOverlaySidebar,
+    onBeforeOpenSettings: () => {
+      // 隐藏主工作区之前同步记下当前滚动位置，避免 display:none 把 scrollTop 归零；同时收起悬浮弹层。
+      savedChatScrollTopRef.current = scrollRef.current?.scrollTop ?? null;
+      savedSidebarScrollTopRef.current = chatBodyRef.current?.querySelector<HTMLElement>(".chat-sidebar-list")?.scrollTop ?? null;
+      setSwitcherOpen(false);
+      setShortcutsOpen(false);
+      setModelPickerOpen(false);
+      setModeMenu(null);
+    },
+  });
+  settingsOpenRef.current = settingsOpen;
+  openSettingsRef.current = openSettingsPage;
+  closeSettingsRef.current = closeSettingsPage;
+  // 从设置页返回主界面时精确还原消息区与侧栏滚动位置，并在终端视图下触发一次尺寸重算。
+  const prevSettingsOpenRef = useRef(settingsOpen);
+  useLayoutEffect(() => {
+    const wasOpen = prevSettingsOpenRef.current;
+    prevSettingsOpenRef.current = settingsOpen;
+    if (!wasOpen || settingsOpen) return;
+    if (savedChatScrollTopRef.current !== null && scrollRef.current) {
+      const node = scrollRef.current;
+      const prevBehavior = node.style.scrollBehavior;
+      node.style.scrollBehavior = "auto";
+      node.scrollTop = savedChatScrollTopRef.current;
+      node.style.scrollBehavior = prevBehavior;
+    }
+    if (savedSidebarScrollTopRef.current !== null) {
+      const list = chatBodyRef.current?.querySelector<HTMLElement>(".chat-sidebar-list");
+      if (list) list.scrollTop = savedSidebarScrollTopRef.current;
+    }
+    if (viewRef.current === "terminal") {
+      requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+    }
+  }, [settingsOpen]);
+  // 新建会话页 / 会话管理页 / 应用内设置页盖住主区时，右侧面板跟着让位（用户实拍 2026-11-09：新建页还挂着上一个
   // 会话的「更改」）。只把可见性压成收起、不卸载：回到会话时终端、浏览器、打开的文件原样还在；
   // 走 visible=false 而不是藏 DOM，面板里的浏览器是原生 webview，只有收起态才会把它藏掉。
-  const pageCovered = adminOpen || !!newSessionOpen;
+  const pageCovered = adminOpen || !!newSessionOpen || settingsOpen;
   const shownPanelState = useMemo(() => (pageCovered ? { ...panelState, visible: false } : panelState), [pageCovered, panelState]);
 
   // Lead 任务在这里取一次，停靠区（DockWork）和侧边面板的 Lead 页签共用：两边各自轮询的话，
@@ -2744,8 +2807,15 @@ export function ChatWindow() {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 来自聊天滚动 hook 的 ref 对象，引用稳定
   }, [hasEarlier, loadingEarlier, earlierError, loading]);
 
-  // 面板终端里有程序在跑时先确认（标题栏按钮与系统原生关闭都经过这里，见 windowClose.ts）。
-  const close = useGuardedWindowClose(t);
+  // 面板终端里有程序在跑或设置页团队子页有未保存改动时先拦截（标题栏按钮与系统原生关闭都经过这里，见 windowClose.ts）。
+  const close = useGuardedWindowClose(t, {
+    active: settingsOpen,
+    canClose: () => {
+      if (!settingsTeamDirtyRef.current) return true;
+      settingsTeamHoldRef.current?.();
+      return false;
+    },
+  });
   // Ctrl+K 命令面板的命令清单（U1-14，UI 优化 #53 补面板/模型/权限/PR/打开方式）：每条都映射到
   // 窗口已有动作，不发明新能力。清单本身见 chat/paletteCommands（纯函数，单测钉住）。
   const paletteCommands = buildPaletteCommands(t, {
@@ -2770,7 +2840,7 @@ export function ChatWindow() {
       // 终端视图下对话滚动区只是 hidden 未卸载，跳底仍是有效动作。
       case "jump-latest": jumpToLatest(); break;
       case "show-shortcuts": setShortcutsOpen(true); break;
-      case "open-settings": void invoke("open_settings").catch(() => {}); break;
+      case "open-settings": openSettingsPage(); break;
       // 面板类与快捷键监听调同一组动作（见上方面板快捷键 useEffect）。
       case "panel-toggle": panelActions.toggle(); break;
       case "panel-changes": panelActions.openDiff(); break;
@@ -4561,7 +4631,7 @@ export function ChatWindow() {
   // 用 layout effect：监听要和卡片（连同卡上的数字徽标）在同一次提交里生效。被动 effect 晚一个调度任务才跑，
   // 那一小段时间里徽标已经亮着、按键却没人接（机器忙时测试稳定撞上：按键返回未处理、此后不再重试）。
   useLayoutEffect(() => {
-    const model = view === "chat" && approvalModel?.live && approvalModel.state === "pending" ? approvalModel : null;
+    const model = !settingsOpen && view === "chat" && approvalModel?.live && approvalModel.state === "pending" ? approvalModel : null;
     if (!model) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -4790,8 +4860,8 @@ export function ChatWindow() {
       {/* 网络图片的放行按会话记，手机桥解析本地路径也要带会话（remoteImageGate.ts）。面板、Dock 都在它下面。 */}
       <ChatSessionContext.Provider value={sessionId !== 0 ? sessionId : null}>
       <DevBadge />
-      {/* 拖拽落点遮罩:文件悬在窗口上时给「松开以添加附件」的明确反馈。 */}
-      {dragHover && (
+      {/* 拖拽落点遮罩:文件悬在窗口上时给「松开以添加附件」的明确反馈（设置页开着时不弹出）。 */}
+      {dragHover && !settingsOpen && (
         <div className="chat-drop-overlay" aria-hidden="true">
           <span>{newSessionOpen ? t.newSession.dropToWorkspace : view === "terminal" ? t.chat.dropToTerminal : t.chat.dropToAttach}</span>
         </div>
@@ -4809,21 +4879,23 @@ export function ChatWindow() {
           onPrefetch={prefetchSession}
         />
       )}
-      {/* Windows/Linux：独立顶栏（拖拽区 + 标准 − □ × 控制组），会话标题分离到下方
-          .chat-bar 标题行。macOS 不渲染此行——红绿灯嵌在 52px 标题栏行内
-          （unify_titlebar_toolbar 垂直居中），布局保持原样不动。 */}
+      {/* Windows/Linux：独立顶栏（拖拽区 + 标准 − □ × 控制组），进入应用内设置页时切为 36px 顶栏（46×36 窗控钮）并隐去侧栏开关。 */}
       {!isMac() && !compactChrome && !remoteListMode && (
-        <header className="chat-topbar" data-tauri-drag-region>
+        <header className={"chat-topbar" + (settingsOpen ? " is-settings" : "")} data-tauri-drag-region>
           {appLogo}
-          {sidebarToggleButton}
+          {!settingsOpen && sidebarToggleButton}
           {/* 最小化/最大化/关闭是桌面窗口能力,手机浏览器没有可控窗口——远程隐藏。 */}
-          {!remoteUi() && <WindowControls onClose={close} />}
+          {!remoteUi() && <WindowControls onClose={close} layoutKey={settingsOpen ? "settings" : "main"} />}
         </header>
+      )}
+      {/* macOS：常态下红绿灯嵌在侧栏/标题行内，进入应用内设置页时给顶栏留 36px 拖拽条，避免红绿灯压住「返回应用」。 */}
+      {isMac() && !compactChrome && !remoteListMode && settingsOpen && (
+        <header className="chat-topbar is-settings is-mac" data-tauri-drag-region />
       )}
       {/* 窄窗浮窗形态（Kimi 式全高抽屉）：挂在窗口层级、从最顶盖到最底——锚在 chat-body
           会被顶栏截一刀（实拍反馈「被分割」）。scrim 点外关；抽屉自带头部行放开关钮，
           与顶栏同高同位，视觉上按钮原地不动、抽屉从它底下展开；选中会话即收（抽屉惯例）。 */}
-      {narrow && drawerMounted && (
+      {narrow && drawerMounted && !settingsOpen && (
         <>
           <div className="chat-sidebar-scrim" hidden={!overlaySidebar} onClick={() => setOverlaySidebar(false)} />
           {/* 抽屉宽 = min(侧栏宽, 85vw)（CSS 读 --sidebar-w）：此前写死 244，宽窗拖宽过、调大缩放后
@@ -4842,13 +4914,29 @@ export function ChatWindow() {
               onPrefetch={prefetchSession}
               onCollapse={closeOverlaySidebar}
               onOpenAdmin={openAdminFromOverlay}
+              onOpenSettings={openSettingsPage}
             />
           </div>
         </>
       )}
+      {/* 应用内设置页：铺满顶栏下方整块区域；下方 .chat-body 仅 hidden 不卸载，完整保留会话与终端状态。 */}
+      {settingsOpen && (
+        <div className="chat-settings-page">
+          <Suspense fallback={null}>
+            <SettingsPage
+              requestedSection={settingsRequest}
+              onClose={closeSettingsPage}
+              teamDirtyRef={settingsTeamDirtyRef}
+              teamHoldRef={settingsTeamHoldRef}
+              onOpenSessionAdmin={openAdminDone}
+            />
+          </Suspense>
+        </div>
+      )}
       <div
         ref={chatBodyRef}
         className={"chat-body" + (shownPanelState.visible && (panelState.expanded || remoteUi()) ? " is-diff-max" : "")}
+        hidden={settingsOpen}
         // CSS 兜底（.side-panel 的 max-width）也要扣掉常驻侧栏，JS 还没量到的首帧就不会超。
         style={dockedSidebar ? { "--docked-sidebar-w": `${Math.round(shownSidebarWidth)}px` } as CSSProperties : undefined}
       >
@@ -4869,6 +4957,7 @@ export function ChatWindow() {
         onPrefetch={prefetchSession}
         onCollapse={collapseSidebar}
         onOpenAdmin={openAdmin}
+        onOpenSettings={openSettingsPage}
       />
       <div
         className="chat-sidebar-resizer"
@@ -6520,14 +6609,16 @@ export function ChatWindow() {
       </div>
       </div>
       {/* 窗口底部常驻状态条（照 Orca 的 StatusBar）：当前对话所用账号的额度。手机远程页、
-          会话管理页、新建会话页不放——没有「当前对话」。 */}
+          会话管理页、新建会话页不放——没有「当前对话」；设置页打开时仅隐藏不卸载，保留已加载用量与轮询状态。 */}
       {!remoteUi() && !adminOpen && !newSessionOpen && history && provider && (
-        <ChatStatusBar
-          provider={provider}
-          profile={history.profile ?? null}
-          agentName={agentDisplayName ?? provider}
-          supportsAccount={currentAgentDescriptor?.supports_account === true}
-        />
+        <div className="chat-statusbar-wrap" hidden={settingsOpen}>
+          <ChatStatusBar
+            provider={provider}
+            profile={history.profile ?? null}
+            agentName={agentDisplayName ?? provider}
+            supportsAccount={currentAgentDescriptor?.supports_account === true}
+          />
+        </div>
       )}
       {annotating && (
         <ImageAnnotator

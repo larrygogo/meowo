@@ -13,11 +13,11 @@ import { WindowErrorBoundary } from "./ErrorBoundary";
 import "./fonts"; // 内置字体集的唯一入口(取舍理由见 fonts.ts;demo/poster 也走它,不再各自 import)
 import "./styles.css";
 
-// 除常驻的贴纸窗(App)外,其余窗口全部懒加载:此前 7 个窗口共享一个 963KB 的静态 chunk,
+// 除常驻的贴纸窗(App)外,其余窗口全部懒加载:此前多窗口共享一个静态 chunk,
 // 贴纸窗启动要解析它根本用不到的 xterm(~250KB)与 react-markdown(~150KB)——它们只从
-// ChatWindow 可达,拆开后各窗口只付自己那份。窗口本就 visible:false、由前端量好再 show
+// ChatWindow 可达,拆开后各窗口只付自己那份。设置页已改为 ChatWindow 内的应用内页面,
+// 不再有独立的 about 窗口。窗口本就 visible:false、由前端量好再 show
 // (useShowWhenReady),懒加载多的一拍不产生可见闪烁。
-const About = React.lazy(() => import("./views/About").then((m) => ({ default: m.About })));
 const Updater = React.lazy(() => import("./views/Updater").then((m) => ({ default: m.Updater })));
 const Onboarding = React.lazy(() =>
   import("./views/Onboarding").then((m) => ({ default: m.Onboarding })),
@@ -55,7 +55,7 @@ if (/Mac/i.test(navigator.userAgent)) {
   document.documentElement.classList.add("platform-windows");
 }
 
-// 同一份前端按窗口 label 分流：about 窗口渲染设置页、updater 渲染更新页，其余渲染主贴纸。
+// 同一份前端按窗口 label 分流：updater 渲染更新页、onboarding 渲染引导页、chat 渲染主工作台（含应用内设置页），其余渲染主贴纸。
 const label = (() => {
   try {
     return getCurrentWindow().label;
@@ -81,9 +81,7 @@ void Promise.all([detectHostOs(), bootI18n(), bootWindowMaterial()]).then(() => 
         {/* 渲染崩溃时整窗换成「出错了 / 重新加载」，不白屏（ErrorBoundary.tsx）。 */}
         <WindowErrorBoundary>
           <React.Suspense fallback={null}>
-            {label === "about" ? (
-              <About />
-            ) : label === "updater" ? (
+            {label === "updater" ? (
               <Updater />
             ) : label === "onboarding" ? (
               <Onboarding />
