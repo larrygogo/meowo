@@ -128,7 +128,7 @@ export const zh = {
     openSession: "打开会话",
     resumeSession: "恢复会话",
     // 断开卡的单击会拉起 CLI 进程（1~3s），tip 把后果讲在点击之前。
-    cardResumeTip: "点击恢复会话，将重新拉起进程",
+    cardResumeTip: "点击恢复会话",
     renameTitle: "重命名",
     renamePlaceholder: "输入名称，回车保存",
     renameHint: "改名后需在该终端 /resume 生效",
@@ -185,7 +185,7 @@ export const zh = {
     // 「正在启动」占位卡（pending PTY，负 id）：PTY 已起、CLI 还没写库的新会话——
     // codex 要到首个 turn 才认领出真卡，没有占位卡就是「点了启动，什么反应都没有」。
     startingCard: "会话正在启动…",
-    startingTip: "终端已启动，等 Agent 首次上报",
+    startingTip: "正在启动，Agent 就绪后显示状态",
     // 首启历史导入的一次性提示（S-12）：导入曾全程零说明。由后端 first_import_notice
     // 保证只弹一次；只读导入，不改动原 CLI 的任何数据。
     importNotice: (n: number) => `已导入最近 7 天的 ${n} 个会话（只读）`,
@@ -237,11 +237,11 @@ export const zh = {
     hooksUnknown: "无法确认该 Agent 的接入状态",
     noAgents: "未检测到已安装的 AI CLI，请先安装",
     goInstall: "去安装",
-    installMore: "安装更多 agent",
+    installMore: "安装更多 Agent",
     // 预填的 agent 没装、被换成别家时的说明（7T-9）。
     agentSwapped: (want: string, used: string) => `${want} 未安装，已改用 ${used}`,
     detectingAgents: "正在检测已安装的 Agent…",
-    notLoggedIn: "该 agent 尚未登录",
+    notLoggedIn: "该 Agent 尚未登录",
     // 非默认账号活跃时，启动按钮旁的提示：新会话将写进那个隔离账号。
     activeProfile: (name: string) => `将使用账号：${name}`,
     login: "登录",
@@ -252,7 +252,7 @@ export const zh = {
     repairHooks: "修复连接",
     repairingHooks: "修复中…",
     // 按钮旁的说明（S-8：按钮凭空出现零解释）：它做什么 + 何时需要点。
-    repairHooksTip: "重写接入配置，新会话不显示状态时点它",
+    repairHooksTip: "新会话不显示状态时，点这里重新连接这个 Agent 和 Meowo",
     // 修复在后端进程内完成，没有「终端里的修复日志」可看——指向真实可行的下一步。
     repairFailed: "修复未生效，请重试或重装该 Agent",
     // 不叫人「去终端登录」（2026-11-12 第三轮 #13）：登录入口就在同一块提示里的「登录」按钮。
@@ -396,7 +396,7 @@ export const zh = {
       // rollout developer_instructions「may explore and execute non-mutating actions… must not perform mutating actions」
       "codex.collaboration.plan": "只探索和出方案，不做改动",
       // OpenCode API「The default agent. Executes tools based on configured permissions.」
-      "opencode.agent.build": "默认 agent，按配置的权限执行",
+      "opencode.agent.build": "默认 Agent，按配置的权限执行",
       // API「Plan mode. Disallows all edit tools.」；文档「shell commands remain permission-controlled」
       "opencode.agent.plan": "不能用编辑工具，命令按权限问",
       "claude.permission.plan": "只读分析，最后给出方案",
@@ -404,7 +404,7 @@ export const zh = {
       "claude.permission.bypassPermissions": "跳过所有权限确认",
     } as Record<string, string>,
     // 自定义 agent（opencode agent list）没有统一说法：权限由用户自己写。
-    customAgent: "自定义 agent，权限按你的配置",
+    customAgent: "自定义 Agent，权限按你的配置",
   },
   worktree: {
     remove: "删除 worktree",
@@ -471,7 +471,7 @@ export const zh = {
     notRepo: "这个目录不在 git 仓库里",
     hasSetup: "建好后在后台跑 setup",
     subDir: (dir: string) => `会话开在子目录 ${dir}`,
-    subDirMissing: (dir: string) => `基点里没有 ${dir}，会话开在根目录`,
+    subDirMissing: (dir: string) => `新分支里没有 ${dir}，会话在根目录打开`,
     creating: "正在建 worktree…",
     tag: "worktree",
     tagTip: (name: string) => `在 worktree ${name} 里`,
@@ -486,7 +486,7 @@ export const zh = {
     } as Record<string, string>,
     exitCode: (code: number) => `退出码 ${code}`,
     reason: {
-      "worktree/config_version": "配置版本较新，只复制了文件",
+      "worktree/config_version": "worktree.json 需要更新版本的 Meowo，这次只复制了文件，没有运行 setup",
       "worktree/config_invalid": "worktree.json 格式有误",
       "worktree/setup_shell_unsupported": "需要 PowerShell 7 或 Git Bash",
     } as Record<string, string>,
@@ -505,7 +505,7 @@ export const zh = {
     trustEnv: "同时注入这些环境变量：",
     trustRun: "信任并运行",
     settingsLocation: "新 worktree 的位置",
-    settingsLocationDesc: "勾选在新 worktree 里开时建在哪",
+    settingsLocationDesc: "新建 worktree 的存放位置",
     locationSibling: "和仓库并排",
     locationMeowo: "放在 ~/.meowo/worktrees",
     settingsPrefix: "分支前缀",
@@ -578,22 +578,22 @@ export const zh = {
     emptyStarting: "会话正在启动…",
     // 切模型 / 模式（任务 20261114-tui-model-switch）：运行中或有待批审批时不写终端、不重启，排到这一轮之后。
     // 队列存在 Meowo 进程里：Meowo 重启会清空，界面写明（复核 M3）。
-    settingsDeferredTip: "排在 Meowo 里，关闭 Meowo 会取消这次切换",
+    settingsDeferredTip: "关闭 Meowo 会取消这次切换",
     settingsDeferredCancel: "撤销",
     settingsDeferred: (name: string) => `这一轮结束后切换到「${name}」`,
     // Lead 关卡等待中：带参重启会杀掉会话内的关卡等待器，接回后没有回合、没人再起等待器，答复后不会自动
     // 继续（做空 N3；B7 真机探针在 Kimi 与当时的 gemini 插件上均证实，evidence/round3-n3），排到续跑那一轮跑完之后。
-    settingsDeferredLead: (name: string) => `关卡答复后那一轮跑完再切换到「${name}」`,
+    settingsDeferredLead: (name: string) => `回答关卡、Agent 完成这一轮后切换到「${name}」`,
     // 会话没在运行：Codex/OpenCode 恢复时不回放模型，打开后由宿主经会话服务补设（做空 N6）。
     settingsDeferredOpen: (name: string) => `打开会话后切换到「${name}」`,
     // 排了 30 分钟这一轮还没结束（或宿主一直没等到空闲）：出队，告诉用户（做空 N5）。
     // 对话页执行时会话服务 / TUI 还没就绪：交给宿主等就绪再切（做空 R5）。
     settingsDeferredReady: (name: string) => `会话就绪后切换到「${name}」`,
     // Codex 会话内首次切进要沙箱的档（必要时询问 / 自动审查）：带沙箱参数重开了会话（第五轮 P3），≤20 字。
-    settingsSandboxReopen: (name: string) => `已带沙箱重开会话，切到「${name}」`,
+    settingsSandboxReopen: (name: string) => `「${name}」需要沙箱，已重开会话并切换`,
     settingsQueueExpired: "等太久没切成，已取消，请重新选择",
     settingsApplying: "正在切换",
-    settingsComposerUnknown: "认不出终端输入框，为免丢字没有重启",
+    settingsComposerUnknown: "无法确认终端输入框是否为空，为免丢失内容，没有切换",
     settingsTerminalNotReady: "终端还没准备好，这次没有切换",
     // 终端输入框里的草稿（见 views/chat/nativeDraft）：Meowo 自己收，收不掉才说原因并给出路。
     nativeDraftMoved: "终端里的草稿已移到输入框",
@@ -605,20 +605,20 @@ export const zh = {
     composerModeRunning: "回合结束后才能退出终端的输入模式",
     composerDraftRunning: "回合结束后才能收起终端里的草稿",
     composerDraftNoClear: "这个终端里的草稿 Meowo 清不了",
-    composerDraftStuck: "终端里的草稿没能收起，消息没有发出",
-    composerDraftPaste: "终端草稿含粘贴内容，没有清掉",
-    composerDraftOverflow: "终端草稿没显示全，没有清掉",
-    composerDraftWrapped: "终端草稿有折行读不准，没有清掉",
-    composerDraftUnsure: "终端草稿读不准，没有清掉",
+    composerDraftStuck: "终端里的草稿没能收起，没有继续",
+    composerDraftPaste: "终端草稿里有粘贴内容，没有继续",
+    composerDraftOverflow: "终端里的草稿无法完整读取，没有继续",
+    composerDraftWrapped: "终端里的草稿无法完整读取，没有继续",
+    composerDraftUnsure: "终端里的草稿无法完整读取，没有继续",
     composerSendWithDraft: "连同草稿发送",
     composerDiscardDraft: "放弃草稿后发送",
     composerDiscardConfirm: "确认放弃草稿",
     settingsFirstTurn: "第一条消息正在处理，会话建好后再切",
     // 会话没在跑：选择记成下次打开的启动参数（做空 M4）。
     settingsNextOpen: "会话没在运行，下次打开时生效",
-    settingsNeedsNewSession: "接回会话只能放宽权限，收紧要新建会话",
+    settingsNeedsNewSession: "恢复的会话无法收紧权限，请新建会话",
     settingsModeUnsupported: "这个会话不能在对话里切这一项",
-    settingsUnconfirmed: "已切换，下一条消息时核对",
+    settingsUnconfirmed: "已切换，发送下一条消息时会确认是否生效",
     // Kimi 2.6 首条消息前不建会话（屏幕原文 No session yet），不是启动卡住。
     awaitingFirstMessage: "已就绪，发第一条消息后开始",
     pickSession: "从侧栏选择一个会话",
@@ -666,7 +666,7 @@ export const zh = {
     shortcutInterruptSend: "中断当前回合并发送",
     shortcutDeny: "拒绝待批准的请求（输入框为空时，按两次确认）",
     shortcutInterrupt: "中断当前回合（输入框为空时，按两次确认）",
-    shortcutApproveDigit: "允许待批准的请求（焦点在输入框外）。2 起持久放行",
+    shortcutApproveDigit: "选择审批卡上标着该数字的选项（焦点不在输入框时）",
     shortcutSlashComplete: "选中斜杠命令补全",
     shortcutHistory: "取回上一条消息（输入框为空时）",
     shortcutSheet: "打开本速查表",
@@ -674,7 +674,7 @@ export const zh = {
     shortcutGroupInput: "输入框",
     // 终端视图的让位说明（速查表底注）：静默失效的键必须有一处写明。
     // 被占用的键要写明原本的功能（调研 i4）：K 在 agent 输入框里是删到行尾，N 是下一条历史。
-    shortcutTerminalNote: (mod: string, ctrl = "Ctrl") => `终端里 ${mod}+K/N/1/2 归应用，删到行尾和下一条历史因此不可用。${ctrl}+B 交给 claude 转后台，${mod}+F 查找`,
+    shortcutTerminalNote: (mod: string, ctrl = "Ctrl") => `在终端里，${mod}+K/N/1/2 是 Meowo 的快捷键，不会传给终端。${ctrl}+B 让 Claude Code 转到后台运行，${mod}+F 查找`,
     // 终端内搜索条（Ctrl+F，xterm addon-search）。
     termSearchPlaceholder: "搜索终端输出",
     termSearchPrev: "上一个",
@@ -705,12 +705,12 @@ export const zh = {
     tableCopy: "复制表格",
     copyMessage: "复制消息",
     messageCopied: "已复制消息",
-    questionExpired: "提问卡已超时收起，表单就绪后可在此作答",
+    questionExpired: "提问卡已超时收起。还没回答的话，点「去终端页」作答",
     // 远程没有终端页：超时放行后终端表单经屏幕识别回到手机上作答，不必回桌面端。
-    questionExpiredRemote: "提问卡已超时收起，表单就绪后可在此作答",
+    questionExpiredRemote: "提问卡已超时收起。还没回答的话，点「操作终端」作答",
     questionSettledNotice: "该提问已在别处处理或已结束",
     questionTransferredNotice: "已转到终端页，请继续作答",
-    questionTransferredNoticeRemote: "已转为逐题作答，表单就绪后可继续",
+    questionTransferredNoticeRemote: "已改为逐题作答，终端显示题目后可以继续",
     terminalApprovalBanner: "有 1 条待批准的请求",
     terminalApprovalGo: "去处理",
     toolResult: "工具结果",
@@ -753,7 +753,7 @@ export const zh = {
     turnChangedLess: "收起",
     turnChangeHistory: "本回合的修改记录，按发生顺序显示",
     turnChangeStep: (index: number, total: number) => `第 ${index}/${total} 次修改`,
-    turnChangePending: "回执尚未到达，以下是请求的修改内容",
+    turnChangePending: "还没收到结果，下面是 Agent 请求的改动",
     turnChangeMissing: "这条记录未包含修改详情",
     checkTitle: "本轮检查",
     checkKind: { typecheck: "类型检查", test: "测试", lint: "代码检查", build: "构建" } as Record<"typecheck" | "test" | "lint" | "build", string>,
@@ -926,10 +926,10 @@ export const zh = {
     attentionGone: "终端里的选择框已经关了，这次没有替你按键",
     questionTitle: "Agent 正在等待你的回答",
     questionPending: vocab.request.question,
-    questionFormLoading: "点选答案，终端表单就绪后自动作答",
-    queuedAnswerHint: (label: string) => `已选「${label}」，表单就绪后自动作答`,
+    questionFormLoading: "点选答案，终端显示题目后自动作答",
+    queuedAnswerHint: (label: string) => `已选「${label}」，终端显示题目后自动作答`,
     questionExternalHint: "会话在外部终端运行，Meowo 无法代答。答完本卡自动关闭",
-    questionMultiHint: "没有可点选的选项，表单就绪后可在此作答",
+    questionMultiHint: "这道题没有可点选的选项，终端显示题目后可以在这里作答",
     answerOnDesktop: "会话在外部终端运行，Meowo 无法代答。答完本卡自动关闭",
     // 手机上认不出终端交互时的兜底作答面（RemoteTerminalKeys）。
     remoteKeysHint: "没认出选项，可直接操作终端",
@@ -996,7 +996,7 @@ export const zh = {
     // 远程没有终端视图：卡内答不了的题放行给终端表单，由屏幕识别的作答卡回到手机上。
     questionAnswerStepwise: "转为逐题作答",
     questionNeedsStepwiseRemote: "这组问题无法在卡片内作答，请转为逐题作答",
-    questionFormPendingRemote: "表单就绪后可在此作答，请稍候",
+    questionFormPendingRemote: "正在等终端显示这道题，稍后可以在这里作答",
     // 题面卡等了 8s，后端屏幕上也认不出终端表单（chat/useQuestionFormProbe）：说清楚，给出路。
     questionFormMissing: "没认出终端里的表单，可在终端页直接选",
     questionFormMissingRemote: "没认出终端里的表单，可用下方按键作答",
@@ -1114,7 +1114,7 @@ export const zh = {
     leadSection: { checks: "验收", spec: "规格", decisions: "决策", progress: "进度" },
     leadSectionEmpty: "暂无内容",
     leadGateWaiting: vocab.request.gate,
-    leadGateAnswered: "已答复·等 agent 接手",
+    leadGateAnswered: "已答复·等 Agent 接手",
     leadReviewRevision: (revision: string) => `验收版本：${revision}`,
     leadReviewScope: "本次签署的验收项",
     leadDataIssue: "数据待更新",
@@ -1125,7 +1125,7 @@ export const zh = {
     leadEvidenceLimitations: "未覆盖边界",
     leadDeliveryHandled: "Agent 已接手关卡",
     leadDeliveryRetry: "继续送达",
-    leadDeliveryState: (state: string) => ({ saved: "回答已保存，等待送达", queued: "回答已排队", waiting: "回答已保存，打开会话后会自动送达", sending: "正在送达回答", accepted: "原生会话已接收，等待模型确认", consumed: "模型已收到回答，等待接手关卡", failed: "回答未送达", uncertain: "送达结果不确定，请在会话中核对后处理", native_manual: "回答已保存，在会话里发一句话即可继续", native_offline: "回答已保存，打开会话后说一句继续", native_on_open: "回答已保存，打开会话后会自动送达", native_owner_unknown: "回答已保存，回到主会话说一句继续", queued_stalled: "回答在队列里，会话已停下，在会话里发一句话即可继续" }[state] ?? state),
+    leadDeliveryState: (state: string) => ({ saved: "回答已保存，等待送达", queued: "回答已排队", waiting: "回答已保存，打开会话后会自动送达", sending: "正在送达回答", accepted: "回答已送到会话，等待 Agent 读取", consumed: "Agent 已收到回答，即将继续", failed: "回答未送达", uncertain: "送达结果不确定，请在会话中核对后处理", native_manual: "回答已保存，在会话里发一句话即可继续", native_offline: "回答已保存，打开会话后发一句话即可继续", native_on_open: "回答已保存，打开会话后会自动送达", native_owner_unknown: "回答已保存，在主会话里发一句话即可继续", queued_stalled: "回答在队列里，会话已停下，在会话里发一句话即可继续" }[state] ?? state),
     // 不出现 A/B/C/D/Q：那是 skill 内部的代号，leader 看卡片只需要知道要自己做什么（2026-11-12 优化）。
     leadGateKind: { A: "确认规格", B: "拍板", C: "验收", D: "授权或操作", Q: "回答问题" },
     leadGateConfirm: "确认，开工",
@@ -1155,7 +1155,7 @@ export const zh = {
     leadDecisionQuote: "leader 原话",
     leadProgressLatest: "最新",
     leadReviewStaleTitle: (count: number, revision: string) => `${count} 项没在交付版本 ${revision} 上验证过`,
-    leadReviewStaleHint: "这些项标了通过，但证据来自更早的版本（比如审查之后又改过代码）。可以驳回让 agent 补验证，也可以照常验收。",
+    leadReviewStaleHint: "这些项标了通过，但证据来自更早的版本（比如审查之后又改过代码）。可以驳回让 Agent 补验证，也可以照常验收。",
     leadReviewStaleList: "证据版本与交付版本不一致的验收项",
     leadReviewStaleRevision: (revisions: string) => `证据版本 ${revisions}`,
     leadResumeTitle: "接续摘要",
@@ -1415,7 +1415,7 @@ export const zh = {
     dirGoneNew: "新建会话",
     dirGoneNoReopen: "目录已删除，放回进行中也没法继续",
     // 已删除的「Meowo 托管」会话在旧库里只读保留（对话依托官方 CLI，leader 2026-11-13）。
-    managedRetired: "这种会话已停用，对话改用官方 CLI",
+    managedRetired: "这类会话已停止支持",
     managedRetiredOpenCli: "用官方 CLI 打开",
     managedRetiredInputResumable: "已停用，用官方 CLI 打开后继续",
     managedRetiredInputUnbound: "已停用，无法继续",
@@ -1554,7 +1554,7 @@ export const zh = {
     scmDiscardedMixed: (n: number, trashed: number) => `已放弃 ${n} 个，${trashed} 个移到回收站`,
     scmUndoneMixed: (trashed: number) => `已撤销放弃，${trashed} 个仍在回收站`,
     // 冲突的出路：把一句现成的话放进输入框交给 agent（用户自己点发送）。
-    scmAskAgent: "交给 agent",
+    scmAskAgent: "交给 Agent",
     scmConflictPrompt: "仓库里有未解决的合并冲突，请解决冲突后提交。",
     scmRepoGone: (repo: string) => `${repo} 已不在列表里，没有放弃任何文件`,
     scmDiscardIn: (repo: string) => `仓库：${repo}`,
@@ -1676,7 +1676,7 @@ export const zh = {
     usageModeCompact: "精简",
     usageAccounts: "账号",
     usageRosterTitle: "使用量",
-    usageRosterScope: "所有代理",
+    usageRosterScope: "所有 Agent",
     /** 状态条放不下、收进「+N」的几家（Orca hiddenUsageProviders）。 */
     usageAlsoHidden: (names: string) => `另有：${names}`,
     usageModeDetailedTip: "完整使用情况，包含条形图、标签和百分比",
@@ -1836,7 +1836,7 @@ export const zh = {
     // 长回复的目录（ReplyOutline.tsx）。
     outline: (count: number) => `目录 · ${count}`,
     outlineLabel: "这条回复的目录",
-    sentImageUrlRejected: "只能发本地图片，网址要 agent 先下载到本地再发",
+    sentImageUrlRejected: "只能发本地图片，网址要 Agent 先下载到本地再发",
     sentImageOpen: "查看大图",
     imageLoading: "图片加载中",
     // 网络图片默认不下载（防追踪），点了才由 Meowo 下载；同一会话里这个域名之后的图自动加载。
@@ -1865,12 +1865,12 @@ export const zh = {
     modeUnreachable: "没能切到该模式，当前账号或参数下不可用",
     modelProbing: "正在读取模型清单…",
     sendSessionChanged: "会话已切换，已停止旧会话的发送。",
-    imagePasteUnconfirmed: "图片没贴完，消息未发出。这个输入框 Meowo 认不出，没法自动清掉残图",
+    imagePasteUnconfirmed: "图片没有粘贴完整，消息未发出。终端输入框里可能还留着这张图片",
     terminalMenuCleared: "已在终端完成选择，可以发送",
     closeTerminalMenu: "关闭终端里的菜单",
     imageDraftCleared: "已清理残图",
     interruptTimeout: "尚未确认任务已中断，草稿已保留。请稍后重试。",
-    busySendUnavailable: "当前 Agent 尚未验证运行中排队，请等待当前任务结束后发送。",
+    busySendUnavailable: "Meowo 暂不支持在这个 Agent 运行时发送，请等当前任务结束后再发送",
     errorRetry: "重试",
     // 入口此刻做不到时的说法（chat/availability.ts）：排队的写明什么时候自动执行，置灰的写明什么时候能用。
     availability: {
@@ -1884,7 +1884,7 @@ export const zh = {
     // 打开终端里的选择菜单（只能在终端里挑）：运行中打开会把命令打进正在跑的回合。选定的模型 / 模式
     // 运行中一律排到这一轮之后（SPEC 终态 2），只有「打开菜单」本身要等。
     menuBusyOpen: "这一轮结束后再打开菜单",
-    modelSwitchUnconfirmed: "没等到切换确认，模型可能没变。恢复配置未改",
+    modelSwitchUnconfirmed: "没有收到切换结果，模型可能没变",
     modelListUnavailable: (command: string) => `读不到模型清单，可直接发送 ${command} 再选`,
     modelListUnavailableRemote: (command: string) => `读不到模型清单，可直接发送 ${command} 再选`,
     // CLI 明确拒绝或放弃切换时转述原话（claude 2.1.322 `Kept model as …`、hook 拦截、别名校验失败）。
@@ -1953,7 +1953,7 @@ export const zh = {
     copyFailed: "复制失败，请重试",
     undoComposerBusy: "终端输入框有草稿且没能自动清空，未撤回",
     // 菜单式撤回（claude /rewind）每一步核对屏幕，选中项或引文与要撤的消息对不上就退出菜单。
-    undoMenuMismatch: "撤回菜单与所选消息对不上，已取消",
+    undoMenuMismatch: "无法确认要撤回的是这条消息，已取消撤回",
     // CLI 拒绝某档位时原样带出它的说法（如当前模型不支持 Max）。
     effortRejected: (line: string) => `思考程度未切换：${line}`,
     // 组织或设置封顶时 CLI 降到上限档（claude 2.1.322 `… set to 'high' instead`），显示值随之落到实际档位。
@@ -1992,7 +1992,7 @@ export const zh = {
       yolo: "YOLO",
       bypassPermissions: "跳过权限确认",
       dontAsk: "不询问",
-      untrusted: "仅信任命令免审",
+      untrusted: "只有可信命令无需批准",
       "on-request": "按需审批",
       never: "从不询问",
       // codex 0.163+ 的 approval_policy 对象形态（各类审批分开开关），见 codex telemetry approval_mode。
@@ -2226,7 +2226,7 @@ export const zh = {
     keepAwakeDesc: "有会话在跑时电脑不睡，屏幕照常熄灭",
     leadGroup: "Lead 工作流",
     leadWorkflow: "Lead 工作流",
-    leadWorkflowDesc: "装进 Claude Code，agent 做事，只在关卡找你",
+    leadWorkflowDesc: "安装到 Claude Code 后，Agent 自主推进任务，只在需要你决定时停下来",
     // 团队（team.rs）：Lead 的扩展，只支持 Claude Code（团队规则 R12）。
     team: "团队",
     teamDesc: "产品经理、设计师、开发、审查员分头干活。暂只支持 Claude Code",
@@ -2334,8 +2334,8 @@ export const zh = {
     leadProvidersDesc: "分别安装 Lead，卸载只删 Meowo 装的文件",
     leadRefresh: "刷新",
     leadLoading: "正在检查安装状态…",
-    leadInstalled: "已安装 · 可自动继续",
-    leadInstalledNoContinue: "已安装 · 暂不可自动继续",
+    leadInstalled: "已安装 · 答复后自动继续",
+    leadInstalledNoContinue: "已安装 · 答复后不会自动继续",
     leadNeedsConfiguration: "已有 Lead 文件 · 需配置",
     leadNotInstalled: "未安装",
     leadInstall: "安装",
@@ -2905,7 +2905,7 @@ export const zh = {
   // 设置 › 扩展（对照 Kimi「插件」页）：各 agent 装了什么，只读。
   extensions: {
     loadFailed: "扩展清单读取失败",
-    noAgents: "还没有装任何 agent",
+    noAgents: "还没有装任何 Agent",
     // Agent 页共用顶部选择器后，选中的 agent 可能没装（下拉里沉底的那些），它没有扩展可列。
     notInstalled: "这个 Agent 还没装，装好后这里列出它的技能和 MCP",
     empty: "没有装技能、MCP 或插件",
@@ -3105,9 +3105,9 @@ export const zh = {
     progress: {
       title: "Meowo 如何读到进度",
       points: [
-        "Meowo 会在各 CLI 的配置文件里写入接入项（如 ~/.claude/settings.json），用来上报会话状态。其余配置原样保留。",
+        "为了显示会话进度，Meowo 会在各 Agent 的配置文件（如 ~/.claude/settings.json）里添加几项设置，其他内容保持不变。",
         "首次写入前自动备份原文件（同目录的 .cckb-bak 文件）。",
-        "不再使用时，删掉配置里的接入项，或用 .cckb-bak 备份还原。",
+        "不再使用时，删掉 Meowo 添加的这几项设置，或用 .cckb-bak 备份还原。",
         "首次启动会把最近 7 天的历史会话只读导入会话列表，不改动原数据。",
       ],
     },

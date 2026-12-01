@@ -154,7 +154,7 @@ describe("Lead 入口", () => {
     await screen.findByRole("button", { name: /Lead/ });
     expect(screen.queryByText(/拍板 · 选机制/)).toBeNull();
     // 已答复、agent 还没接手：入口上要看得出来（第二轮 M2 的降级提示）
-    expect(screen.getByText("已答复·等 agent 接手")).toBeTruthy();
+    expect(screen.getByText("已答复·等 Agent 接手")).toBeTruthy();
   });
 });
 

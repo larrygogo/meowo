@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { zh } from "./zh";
 import { en } from "./en";
 import { ENTRIES } from "./errors";
+import zhSource from "./zh.ts?raw";
 
 // UI 调研 shell #3/#9/#12：界面早已换成灵动岛 + 对话窗，字典里还有「看板/贴纸」指向用户找不到的东西；
 // 「工作区/工作空间」同屏两种叫法（关卡 A 定案统一「工作区」）；用户否掉的「等你」造词回流。
@@ -66,5 +67,26 @@ describe("字典用词", () => {
   it("英文不再说 board/sticker、不用 waiting on/for you", () => {
     const bad = strings(en).filter(([, s]) => /\bboard\b|sticker|waiting (on|for) you\b/i.test(s));
     expect(bad).toEqual([]);
+  });
+  // 文案规范 docs/copy-style.md（2026-12-01）：同一个东西全产品一个叫法。中文界面里 Agent 只写「Agent」，
+  // 不写小写 agent，也不换成「智能体」。「子代理」是 Claude Code 扩展类型的名字，「代理」是网络代理，不在此列。
+  // 直接扫 zh.ts 源码里的字符串字面量：按键查表的文案函数（如 leadDeliveryState）遍历字典时调不出全部分支。
+  // 后端错误没有 zh 时中文界面原样显示 m，也一起扫。
+  it("中文界面指代 Agent 只写「Agent」", () => {
+    const literals = zhSource.split("\n").filter((line) => !line.trim().startsWith("//"))
+      .flatMap((line) => [...line.matchAll(/"((?:[^"\\]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)].map((m) => m[1] ?? m[2]));
+    const shown = [...literals, ...ENTRIES.map((e) => e.zh ?? e.m)];
+    const lower = /(?<![A-Za-z0-9_./${-])agents?(?![A-Za-z0-9_./}-])/;
+    expect(shown.filter((s) => lower.test(s) || /智能体/.test(s))).toEqual([]);
+    // 「代理」只指网络代理（句子里带网络、地址、协议、端口这类词）；「子代理」是 Claude Code 扩展类型名。
+    const NETWORK_PROXY = /网络 代理 network proxy|网络代理|网络或代理|代理(?:地址|协议|端口)|(?:SOCKS|HTTP) 代理|没有代理，当前是直连|自定义代理|上面的代理|代理已写进/;
+    expect(shown.filter((s) => /(?<!子)代理/.test(s) && !NETWORK_PROXY.test(s))).toEqual([]);
+  });
+  // 同上：切换模型、模式时用户点的是「切换」，不让「重启」这一实现细节露出来（审查 2026-12-01：
+  // 「为免丢字没有重启」「没有重启，打开模式菜单后再试」）。
+  it("切换失败的提示不说「没有重启」", () => {
+    const all = [...strings(zh), ...ENTRIES.filter((e) => e.zh).map((e) => [e.m, e.zh!] as [string, string])];
+    expect(all.filter(([, s]) => /没有重启|没重启/.test(s))).toEqual([]);
+    expect(strings(en).filter(([, s]) => /wasn't restarted/.test(s))).toEqual([]);
   });
 });
