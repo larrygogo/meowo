@@ -56,14 +56,18 @@ export function splitArgs(raw: string): string[] | null {
   return out;
 }
 
-/** 把一个参数写回能被 `splitArgs` 原样切回来的文本。 */
+/**
+ * 把一个参数写回能被 `splitArgs` 原样切回来的文本。以反斜杠结尾的（`C:\proj\`）也要加引号：
+ * 不加的话它和后面的空格会被读成「转义空白」，跟下一个参数并成一个（redteam-3 N5）。
+ * 一律用单引号（里面原样，结尾的反斜杠也安全）；参数里本身的单引号写成 `'"'"'`，
+ * 相邻的引号段会拼成同一个参数。
+ */
 export function quoteArg(arg: string): string {
-  if (arg !== "" && !/[\s'"]/.test(arg)) return arg;
-  if (!arg.includes("'")) return `'${arg}'`;
-  return `"${arg.replace(/"/g, '\\"')}"`;
+  if (arg !== "" && !/[\s'"]/.test(arg) && !arg.endsWith("\\")) return arg;
+  return `'${arg.replace(/'/g, `'"'"'`)}'`;
 }
 
-const joinArgs = (args: string[]) => args.map(quoteArg).join(" ");
+export const joinArgs = (args: string[]) => args.map(quoteArg).join(" ");
 
 const RemoveIcon = () => <Icon glyph={icClose} size={12} />;
 
@@ -78,11 +82,16 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
   const [newValue, setNewValue] = useState("");
   const [error, setError] = useState<{ field: "command" | "args" | "env"; text: string } | null>(null);
   const argInput = useRef<HTMLInputElement>(null);
+  // 参数的最新值和保存队列：失焦提交草稿紧接着点叉删除（或连按两次回车）时，第二次操作要基于
+  // 第一次的结果，且按顺序落盘，不能拿 props 里的旧值覆盖掉（redteam-3 N6）。
+  const argsLatest = useRef(saved.args);
+  const argsQueue = useRef<Promise<unknown>>(Promise.resolve());
   const envName = useRef<HTMLInputElement>(null);
   const envValue = useRef<HTMLInputElement>(null);
 
   // 别处（另一个设置窗、手机）改了，跟上。
   useEffect(() => setCommand(saved.command), [saved.command]);
+  useEffect(() => { argsLatest.current = saved.args; }, [saved.args]);
   useEffect(() => {
     let alive = true;
     agentLaunchInfo(id).then((next) => { if (alive) setInfo(next); }).catch(() => {});
@@ -99,18 +108,32 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
   };
 
   // 已存的参数切成标签块；后端存的文本万一切不开（手改过 settings.json），整串当一块显示。
-  const chips = splitArgs(saved.args) ?? (saved.args ? [saved.args] : []);
-  const saveArgs = (next: string) => {
-    if (next === saved.args) return;
+  const toChips = (text: string) => splitArgs(text) ?? (text ? [text] : []);
+  const chips = toChips(saved.args);
+  const saveArgs = (next: (current: string) => string, onSaved?: () => void) => {
+    const before = argsLatest.current;
+    const value = next(before);
+    if (value === before) return;
+    argsLatest.current = value;
     setError(null);
-    setAgentLaunchArgs(id, next).then(() => setArgDraft("")).catch(fail("args"));
+    argsQueue.current = argsQueue.current.then(() =>
+      setAgentLaunchArgs(id, value).then(onSaved, (e) => {
+        argsLatest.current = before;
+        fail("args")(e);
+      }),
+    );
   };
   const commitArgDraft = () => {
     const typed = argDraft.trim();
     if (!typed) return;
-    saveArgs([saved.args.trim(), typed].filter(Boolean).join(" "));
+    // 草稿能切开就按块拼回去（已有块里结尾的反斜杠会被加上引号）；切不开（引号没闭合）原样
+    // 接在后面，交给后端报错。
+    saveArgs((current) => {
+      const parts = splitArgs(typed);
+      return parts ? joinArgs([...toChips(current), ...parts]) : [current.trim(), typed].filter(Boolean).join(" ");
+    }, () => setArgDraft((d) => (d.trim() === typed ? "" : d)));
   };
-  const removeArg = (index: number) => saveArgs(joinArgs(chips.filter((_, i) => i !== index)));
+  const removeArg = (index: number) => saveArgs((current) => joinArgs(toChips(current).filter((_, i) => i !== index)));
 
   const addEnv = () => {
     const name = newName.trim();

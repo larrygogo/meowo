@@ -2228,6 +2228,10 @@ pub(crate) async fn takeover_managed_terminal(
             // 先做一次可恢复副本再结束外部进程；结束后 start_managed_resume_sized 会再同步
             // 最终增量。这样目标目录不可写/源文件缺失时不会先把用户仍可用的会话杀掉。
             prepare_session_for_active_profile(&provider, &session.cc_session_id)?;
+            // 自定义命令失效也要在结束仍可用的旧进程之前拦住（redteam-3 N7）。
+            if let Some(plugin) = meowo_agent::resolve(Some(&provider)) {
+                crate::agent_launch::check_command(plugin)?;
+            }
             if let Some(pid) = pid {
                 terminate_agent_for_restart(pid)?;
             }
@@ -3386,6 +3390,9 @@ pub(crate) async fn restart_session_supported(
         prepare_session_for_active_profile(&provider, &session_id)?;
         // 账号目录可能已被删除。必须在终止仍可用的原进程之前拦住，否则恢复失败还会顺手杀掉会话。
         ensure_session_profile_available(&provider, &session_id)?;
+        if let Some(plugin) = meowo_agent::resolve(Some(&provider)) {
+            crate::agent_launch::check_command(plugin)?;
+        }
         terminate_agent_for_restart(pid)?;
 
         // 原进程确认结束后由共用前置复活 DB 状态并直接在外部终端拉起。收编进

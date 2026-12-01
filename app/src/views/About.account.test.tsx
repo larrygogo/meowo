@@ -1151,7 +1151,19 @@ describe("AccountSection 自定义命令 / 启动参数 / 环境变量", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(api.setAgentLaunchArgs).toHaveBeenCalledWith("claude", `--foo 'a b' --bar --verbose`));
     fireEvent.click(screen.getByTestId("agent-arg-remove-claude-0"));
-    await waitFor(() => expect(api.setAgentLaunchArgs).toHaveBeenCalledWith("claude", `'a b' --bar`));
+    await waitFor(() => expect(api.setAgentLaunchArgs).toHaveBeenCalledWith("claude", `'a b' --bar --verbose`));
+  });
+
+  it("结尾带反斜杠的参数追加、删除后不和下一个并在一起；草稿没回车就点叉也不丢", async () => {
+    api.getSettings.mockResolvedValue({ sticker_quota_providers: [], agent_launch: { claude: { command: "", args: String.raw`--add-dir 'C:\proj\'`, env_names: [] } } });
+    render(<AccountSection />);
+    const input = await screen.findByTestId("agent-args-claude");
+    fireEvent.change(input, { target: { value: "--verbose" } });
+    fireEvent.blur(input);
+    fireEvent.click(screen.getByTestId("agent-arg-remove-claude-0"));
+    await waitFor(() => expect(api.setAgentLaunchArgs).toHaveBeenCalledTimes(2));
+    expect(api.setAgentLaunchArgs.mock.calls[0]).toEqual(["claude", String.raw`--add-dir 'C:\proj\' --verbose`]);
+    expect(api.setAgentLaunchArgs.mock.calls[1]).toEqual(["claude", String.raw`'C:\proj\' --verbose`]);
   });
 
   it("已保存的环境变量只显示名字和打码，不回显值；名字里打等号跳到值，添加、删除走 setAgentEnv", async () => {

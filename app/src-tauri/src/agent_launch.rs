@@ -352,6 +352,9 @@ mod tests {
         assert_eq!(split(r#""say \"hi\"""#), vec![r#"say "hi""#]);
         assert_eq!(split(r#"a\ b"#), vec!["a b"]);
         assert_eq!(split(r#""""#), vec![""]);
+        // 设置页写回参数的格式（quoteArg）：单引号包住，结尾反斜杠安全，单引号写成 '"'"'。
+        assert_eq!(split(r#"--add-dir 'C:\proj\' --verbose"#), vec!["--add-dir", r"C:\proj\", "--verbose"]);
+        assert_eq!(split(r#"'it'"'"'s C:\' --x"#), vec![r"it's C:\", "--x"]);
         assert!(split("").is_empty());
     }
 
