@@ -2286,6 +2286,7 @@ pub(crate) async fn fork_session(
                     plugin.display_name()
                 ));
             }
+            crate::agent_launch::check_command(plugin)?;
             ensure_session_profile_available(&provider, &session.cc_session_id)?;
             let (resolved, mut argv) =
                 resolve_resume_plan(&session.cc_session_id, cwd.as_deref(), &provider);
@@ -3005,6 +3006,9 @@ fn prepare_resume_launch(
                 plugin.display_name()
             ));
         }
+        // 设置里填的自定义命令找不到：同新建一样先报错（redteam-2 N2：.cmd 不存在时进程照样
+        // 「起得来」，终端闪一下就退，Meowo 收不到失败）。
+        crate::agent_launch::check_command(plugin)?;
     }
     if let Some(dir) = resolved.as_deref() {
         if !std::path::Path::new(dir).is_dir() {

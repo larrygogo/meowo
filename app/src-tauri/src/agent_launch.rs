@@ -145,19 +145,24 @@ fn resume_argv_with(
     Some(argv)
 }
 
-/// 起进程用的 argv：程序是 `.cmd`/`.bat` 时改成 `cmd.exe /d /c call <脚本> <参数…>`，其余原样。
+/// 起进程用的 argv：程序是**路径里带空白**的 `.cmd`/`.bat` 时改成 `cmd.exe /d /c call <脚本> <参数…>`，
+/// 其余原样。
 ///
 /// Why：Windows 直接起批处理时实际执行的是 `cmd /c <整条命令行>`；命令行以引号开头、且引号
 /// 不止一对时，cmd 会去掉第一个和最后一个引号，于是带空格目录里的脚本路径在空格处被截断
 /// （「'C:\…\dir' is not recognized」）。只要任一参数要加引号就会触发，`--foo "a b"`、
 /// 用户名带空格时 Meowo 自己的 `--mcp-config` 路径都算（审查 redteam-1 P1）。前面垫一个
-/// `call`，cmd 看到的命令行不再以引号开头，引号原样保留。`/d` 不跑 AutoRun，与 Rust 标准库
-/// 起批处理的做法一致。非 Windows 原样返回。
+/// `call`，cmd 看到的命令行不再以引号开头，引号原样保留。`/d` 不跑 AutoRun。
+///
+/// 只对带空白的路径这么做：`call` 会把引号里的 `^` 加倍、把单独的 `/?` 当成自己的帮助
+/// （redteam-2 N1）。路径不带空白时直接起本来就没问题（npm 装的 gemini/opencode/qwen shim
+/// 大多如此），保持改前行为；带空白的路径改前根本起不来，这两个残留是净改善里的已知限制。
+/// 非 Windows 原样返回。
 pub(crate) fn batch_safe_argv(argv: &[String]) -> std::borrow::Cow<'_, [String]> {
     let is_batch = cfg!(windows)
         && argv.first().is_some_and(|head| {
             let lower = head.to_ascii_lowercase();
-            lower.ends_with(".cmd") || lower.ends_with(".bat")
+            (lower.ends_with(".cmd") || lower.ends_with(".bat")) && head.chars().any(char::is_whitespace)
         });
     if !is_batch {
         return std::borrow::Cow::Borrowed(argv);
@@ -416,6 +421,11 @@ mod tests {
         }
         let exe: Vec<String> = [r"C:\bin\claude.exe", "--x"].map(String::from).to_vec();
         assert_eq!(batch_safe_argv(&exe).as_ref(), exe.as_slice());
+        // 不带空白的 npm shim 保持直接起（redteam-2 N1：call 会改写 `^` 和 `/?`）。
+        let shim: Vec<String> = [r"C:\Users\me\AppData\Roaming\npm\gemini.cmd", "--msg", "a^b c", "/?"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(batch_safe_argv(&shim).as_ref(), shim.as_slice());
     }
 
     /// redteam-1 P1 的真实复现：带空格目录里的 .cmd 包装脚本 + 需要加引号的参数，经 portable-pty

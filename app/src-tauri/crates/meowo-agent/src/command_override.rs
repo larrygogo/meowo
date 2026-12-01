@@ -96,7 +96,7 @@ pub fn resolve(raw: &str) -> Option<String> {
     let expanded = expand_home(raw);
     let path = Path::new(&expanded);
     if path.is_absolute() || path.components().count() > 1 {
-        return path.is_file().then(|| expanded.clone());
+        return (path.is_file() && directly_runnable(path)).then(|| expanded.clone());
     }
     if let Some(head) = crate::launch::resolve_on_path(raw) {
         return Some(head);
@@ -108,6 +108,18 @@ pub fn resolve(raw: &str) -> Option<String> {
             .find(|p| p.is_file())
             .map(|p| p.to_string_lossy().into_owned())
     })
+}
+
+/// Windows 上进程启动只认 .exe/.com 和（经 cmd 的）.cmd/.bat；.ps1、.py 之类填进来会在新建
+/// 会话时才报原始的 CreateProcessW 错误，这里当作「找不到能运行的程序」就地报（redteam-2 N3）。
+/// 其他平台靠可执行位，不在这里判断。
+fn directly_runnable(path: &Path) -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["exe", "com", "cmd", "bat"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
 fn expand_home(raw: &str) -> String {
@@ -148,6 +160,10 @@ mod tests {
         assert!(resolve(&dir.join("nope.exe").to_string_lossy()).is_none());
         // 目录不是程序。
         assert!(resolve(&dir.to_string_lossy()).is_none());
+        // Windows 上 .ps1 不能直接起，当作找不到。
+        let ps1 = dir.join("wrap.ps1");
+        std::fs::write(&ps1, "").unwrap();
+        assert_eq!(resolve(&ps1.to_string_lossy()).is_none(), cfg!(windows));
     }
 
     #[test]

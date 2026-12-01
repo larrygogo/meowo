@@ -1142,19 +1142,35 @@ describe("AccountSection 自定义命令 / 启动参数 / 环境变量", () => {
     expect(await screen.findByText("启动参数里有没闭合的引号")).toBeTruthy();
   });
 
-  it("已保存的环境变量只显示名字，值框是空的密码框；添加、删除走 setAgentEnv", async () => {
+  it("已存的参数切成标签块：后面接着打字是追加，点叉删掉一块后按原规则写回", async () => {
+    api.getSettings.mockResolvedValue({ sticker_quota_providers: [], agent_launch: { claude: { command: "", args: `--foo 'a b' --bar`, env_names: [] } } });
+    render(<AccountSection />);
+    expect((await screen.findByTestId("agent-arg-chip-claude-1")).textContent).toBe("a b");
+    const input = screen.getByTestId("agent-args-claude");
+    fireEvent.change(input, { target: { value: "--verbose" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(api.setAgentLaunchArgs).toHaveBeenCalledWith("claude", `--foo 'a b' --bar --verbose`));
+    fireEvent.click(screen.getByTestId("agent-arg-remove-claude-0"));
+    await waitFor(() => expect(api.setAgentLaunchArgs).toHaveBeenCalledWith("claude", `'a b' --bar`));
+  });
+
+  it("已保存的环境变量只显示名字和打码，不回显值；名字里打等号跳到值，添加、删除走 setAgentEnv", async () => {
     api.getSettings.mockResolvedValue({ sticker_quota_providers: [], agent_launch: { claude: { command: "", args: "", env_names: ["API_KEY"] } } });
     render(<AccountSection />);
-    const row = await screen.findByTestId("agent-env-row-claude-API_KEY");
-    const valueBox = row.querySelector("input") as HTMLInputElement;
-    expect(valueBox.type).toBe("password");
-    expect(valueBox.value).toBe("");
-    expect(valueBox.placeholder).toBe(zh.account.launchEnvSaved);
-    fireEvent.change(screen.getByTestId("agent-env-new-name-claude"), { target: { value: "LC_TEST_VAR" } });
-    fireEvent.change(screen.getByTestId("agent-env-new-value-claude"), { target: { value: "hello" } });
-    fireEvent.click(screen.getByTestId("agent-env-add-claude"));
+    const chip = await screen.findByTestId("agent-env-row-claude-API_KEY");
+    expect(chip.textContent).toBe("API_KEY=••••");
+    expect(chip.querySelector("input")).toBeNull();
+    const name = screen.getByTestId("agent-env-new-name-claude") as HTMLInputElement;
+    const value = screen.getByTestId("agent-env-new-value-claude") as HTMLInputElement;
+    expect(value.type).toBe("password");
+    name.focus();
+    fireEvent.change(name, { target: { value: "LC_TEST_VAR=" } });
+    expect(name.value).toBe("LC_TEST_VAR");
+    expect(document.activeElement).toBe(value);
+    fireEvent.change(value, { target: { value: "hello" } });
+    fireEvent.keyDown(value, { key: "Enter" });
     await waitFor(() => expect(api.setAgentEnv).toHaveBeenCalledWith("claude", "LC_TEST_VAR", "hello"));
-    await waitFor(() => expect((screen.getByTestId("agent-env-new-value-claude") as HTMLInputElement).value).toBe(""));
+    await waitFor(() => expect(value.value).toBe(""));
     fireEvent.click(screen.getByTestId("agent-env-remove-claude-API_KEY"));
     await waitFor(() => expect(api.setAgentEnv).toHaveBeenCalledWith("claude", "API_KEY", null));
   });

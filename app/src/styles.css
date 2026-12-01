@@ -3725,22 +3725,31 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 .agent-cfg-row .dd-btn { height: 28px; }
 /* 命令 / 启动参数 / 环境变量：三列网格（标签 | 输入框 | 动作），值框与报错都对齐输入框左边线。
    环境变量每行用 subgrid 共享这三列：变量名落在标签列。 */
-.agent-launch-grid { display: grid; grid-template-columns: 136px minmax(0, 1fr) auto; column-gap: var(--sp-8); row-gap: var(--sp-6, 6px); align-items: center; padding: var(--sp-4) 0; }
-.agent-launch-label { font-size: 13px; color: var(--stg-muted-fg); }
-.agent-launch-section { grid-column: 1 / -1; margin-top: var(--sp-8); }
-.agent-launch-input { height: 28px; padding: 0 var(--sp-8); font-family: var(--cc-mono); font-size: 12px; }
-.agent-launch-input.is-invalid { border-color: var(--cc-err); }
-.agent-launch-err { grid-column: 2 / -1; margin: calc(-1 * var(--sp-2, 2px)) 0 0; font-size: 12px; line-height: 16px; color: var(--cc-err-text); }
-.agent-launch-env-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; }
-.agent-launch-env-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--cc-mono); font-size: 12px; color: var(--cc-text); }
+/* 命令 / 启动参数 / 环境变量：标签在上、输入框占满整行，三项左边线一致，窄窗也不用另排。 */
+.agent-launch-field { display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-4) 0; }
+.agent-launch-label { font-size: 12px; line-height: 16px; color: var(--stg-muted-fg); }
+/* 「恢复默认」放在标签行右端，输入框和下面两个框右边线对齐。 */
+.agent-launch-head { display: flex; align-items: center; justify-content: space-between; min-height: 16px; }
+.agent-launch-head .agent-row-link { height: 16px; font-size: 12px; }
+.agent-launch-input { flex: none; height: 30px; padding: 0 var(--sp-8); font-family: var(--cc-mono); font-size: 12px; }
+.agent-launch-input.is-invalid, .agent-launch-box.is-invalid, .agent-launch-box.is-invalid:focus-within { border-color: var(--cc-err); }
+.agent-launch-err { margin: 0; font-size: 12px; line-height: 16px; color: var(--cc-err-text); }
+/* 参数、环境变量：一个框里装标签块，后面接着打字（外观与 .ns-input 一致）。 */
+.agent-launch-box { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-4); min-height: 30px; padding: 3px var(--sp-4); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-md); background: var(--cc-panel-raised); cursor: text; transition: border-color var(--dur-fast) var(--ease-in-out); }
+.agent-launch-box:hover:not(:focus-within) { border-color: var(--line-strong); }
+.agent-launch-box:focus-within { border-color: var(--cc-accent); }
+.agent-launch-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; height: 22px; padding: 0 2px 0 var(--sp-6); border-radius: var(--radius-xs); background: var(--stg-secondary); font-family: var(--cc-mono); font-size: 12px; color: var(--cc-text); cursor: default; }
+.agent-launch-chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-launch-chip-mask { color: var(--stg-muted-fg); letter-spacing: 0.5px; }
+.agent-launch-chip-x { display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: var(--radius-xs); background: none; color: var(--stg-muted-fg); cursor: pointer; }
+.agent-launch-chip-x:hover { background: var(--stg-accent); color: var(--cc-text); }
+.agent-launch-inline { flex: 1 1 120px; min-width: 80px; height: 22px; padding: 0 var(--sp-4); border: 0; outline: none; background: none; font-family: var(--cc-mono); font-size: 12px; color: var(--cc-text); }
+.agent-launch-inline::placeholder { color: var(--cc-text-faint); font-family: inherit; }
+.agent-launch-pair { display: inline-flex; flex: 1 1 220px; align-items: center; min-width: 0; }
+.agent-launch-inline-name { flex: 0 1 140px; min-width: 64px; }
+.agent-launch-eq { padding: 0 2px; font-family: var(--cc-mono); font-size: 12px; color: var(--stg-muted-fg); }
+.agent-launch-add { margin-left: auto; padding: 0 var(--sp-4); }
 .agent-launch .agent-row-link:disabled { opacity: 0.45; cursor: default; }
-/* 窄窗（展开行不到 520px）：标签挪到输入框上面，输入框占满整行，免得被挤成几个字宽。 */
-.agent-launch { container-type: inline-size; }
-@container (max-width: 520px) {
-  .agent-launch-grid { grid-template-columns: minmax(0, 1fr) auto; }
-  .agent-launch-label, .agent-launch-err, .agent-launch-env-name { grid-column: 1 / -1; }
-  .agent-launch-env-row > input:first-child:not([type="password"]) { grid-column: 1 / -1; }
-}
 .agent-cfg-note { margin: var(--sp-4) 0 var(--sp-4); font-size: 12px; line-height: 16px; color: var(--stg-muted-fg); }
 /* 名单行上的权限徽章：改成了危险档（跳过确认、全自动）时用警示色。 */
 .agent-row-name .provider-badge.agent-row-risky { color: var(--cc-warn); border-color: color-mix(in srgb, var(--cc-warn) 45%, transparent); }
