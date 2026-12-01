@@ -16,7 +16,7 @@ describe("模式胶囊图标按档变化", () => {
     ["claude", "work", { default: "lightbulb", plan: "lightbulb-on" }],
     ["codex", "approval", { ask: "hand", approveForMe: "shield-check", yolo: "shield-warn", readOnly: "shield-lock", default: "terminal" }],
     ["kimi", "permission", { manual: "hand", yolo: "shield-check", auto: "shield-warn" }],
-    ["antigravity", "approval", { "accept-edits": "file-pen", auto: "shield-check" }],
+    ["antigravity", "approval", { "accept-edits": "file-pen", auto: "shield-check", fullAccess: "shield-warn" }],
     ["antigravity", "work", { default: "lightbulb", plan: "lightbulb-on" }],
     ["opencode", "agent", { build: "agent", plan: "lightbulb-on" }],
 

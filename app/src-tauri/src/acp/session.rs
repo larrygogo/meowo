@@ -32,6 +32,8 @@ struct AcpSession {
     open_requests: Mutex<Vec<String>>,
     /// 撤卡要经审批表（中断时用）。
     broker: crate::pty::PtyBroker,
+    /// 完全访问且这家声明由宿主答权限请求：直接允许，不弹卡（照 Orca `fullAccessAnswersRequests`）。
+    auto_allow: bool,
 }
 
 fn sessions() -> &'static Mutex<HashMap<i64, Arc<AcpSession>>> {
@@ -64,11 +66,14 @@ pub(crate) fn start(
     exe: &str,
     cwd: &str,
     env: &[(String, String)],
+    tier: Option<meowo_agent::acp::AcpTier>,
 ) -> Result<i64, String> {
     let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
     let spec = agent.acp().ok_or("这个 agent 没有对话界面")?;
+    let full_access = tier == Some(meowo_agent::acp::AcpTier::FullAccess);
     let mut cmd = Command::new(exe);
     cmd.args(spec.args)
+        .args(if full_access { spec.full_access_args } else { &[] })
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -141,13 +146,15 @@ pub(crate) fn start(
     let Some(acp_id) = created.get("sessionId").and_then(Value::as_str).map(str::to_string) else {
         return Err(fail(&mut child, "ACP 建会话没有返回 sessionId".into()));
     };
-    // 默认档位「需要时询问」：权限请求弹卡。用户自己的 CLI 配置可能默认放行（本机实测 kimi
-    // 不发权限请求），对话界面的权限卡是这条路的核心能力，所以显式设一次。失败不致命。
-    let _ = peer.request(
-        "session/set_mode",
-        json!({"sessionId": acp_id, "modeId": spec.modes.ask}),
-        Some(SETUP_TIMEOUT),
-    );
+    // 权限档跟用户在设置 / 新建页选的那一档（照 Orca：新对话按 agent 的权限设置建）。没选、或选的是
+    // 「使用自己的设置」时不设，照 CLI 自己的配置走。这家没有对应 mode 时也不设。失败不致命。
+    if let Some(mode) = tier.and_then(|tier| spec.modes.mode_for(tier)) {
+        let _ = peer.request(
+            "session/set_mode",
+            json!({"sessionId": acp_id, "modeId": mode}),
+            Some(SETUP_TIMEOUT),
+        );
+    }
 
     let sid = match create_row(provider, cwd, &acp_id, pid) {
         Ok(sid) => sid,
@@ -160,6 +167,7 @@ pub(crate) fn start(
         reply: Mutex::default(),
         open_requests: Mutex::default(),
         broker: broker.clone(),
+        auto_allow: full_access && spec.full_access_answers_requests,
     });
     sessions()
         .lock()
@@ -322,8 +330,13 @@ fn ask_permission(
     sid: i64,
     params: &Value,
 ) -> Value {
-    let request = approval_request(provider, sid, params);
+    let options = params["options"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let session = get(sid);
+    // 完全访问：宿主替用户允许，不弹卡。
+    if session.as_ref().is_some_and(|s| s.auto_allow) {
+        return outcome_for(&ApprovalDecision::Allow, options);
+    }
+    let request = approval_request(provider, sid, params);
     if let Some(s) = &session {
         if let Ok(mut open) = s.open_requests.lock() {
             open.push(request.request_id.clone());
@@ -335,7 +348,7 @@ fn ask_permission(
             open.retain(|id| id != &request.request_id);
         }
     }
-    outcome_for(&decision, params["options"].as_array().map(Vec::as_slice).unwrap_or(&[]))
+    outcome_for(&decision, options)
 }
 
 pub(crate) fn approval_request(provider: &str, sid: i64, params: &Value) -> ApprovalRequest {

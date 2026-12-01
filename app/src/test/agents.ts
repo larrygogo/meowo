@@ -391,6 +391,7 @@ const LAUNCH_OPTIONS: Record<string, LaunchOption[]> = {
     opt("approval", "auto", [
       ch("accept-edits", "accept-edits", ["--mode", "accept-edits"], false, { traits: tr("never", "always"), desc: "antigravity.approval.acceptEdits" }),
       ch("auto", "auto", ["--mode", "auto"], false, { traits: tr("never", "risky"), desc: "antigravity.approval.auto" }),
+      ch("fullAccess", "dangerously-skip-permissions", ["--dangerously-skip-permissions"], true, { traits: tr("never", "never"), desc: "antigravity.approval.fullAccess" }),
     ], { switch: "restart" }),
     opt("work", "default", [
       ch("default", "Default", [], false, { desc: "antigravity.work.default" }),

@@ -2114,10 +2114,11 @@ pub(crate) async fn new_session_inner(
         // 预信任工作目录（与上面的 env 同一个账号），否则 kimi 会停在信任屏、hook 不来、会话不落库。
         prepare_launch_profile(&provider, active_profile.as_deref(), &dir);
         // 用户把这家切到了对话界面：拉起 `<cli> acp`，不起终端，直接返回真实会话 id（正数）。
-        // 启动选项（模型、权限档）在 ACP 下暂不回放，沿用 CLI 自己的默认（decisions D11）。
+        // 权限档按启动选择里的权限栏换算（acp_permission_tier），模型等其余启动选项在 ACP 下暂不回放。
         if crate::acp::session::chat_ui_selected(agent.id().as_str()) {
             let exe = argv.first().cloned().ok_or("找不到启动命令")?;
-            return crate::acp::session::start(app, broker, &provider, &exe, &dir, &env);
+            let tier = meowo_agent::acp::acp_permission_tier(agent.launch_options(), &selections);
+            return crate::acp::session::start(app, broker, &provider, &exe, &dir, &env, tier);
         }
         broker.start_pending(
             app,

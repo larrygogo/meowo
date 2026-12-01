@@ -472,10 +472,13 @@ static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
     env: &[("KIMI_CODE_NO_AUTO_UPDATE", "1")],
     min_version: "2.5.0",
     modes: crate::acp::AcpModes {
-        ask: "default",
-        auto: "auto",
-        full_access: "yolo",
+        ask: Some("default"),
+        accept_edits: None,
+        auto: Some("auto"),
+        full_access: Some("yolo"),
     },
+    full_access_args: &[],
+    full_access_answers_requests: false,
     extra_client_capabilities: r#"{"elicitation":{"form":{}}}"#,
 };
 

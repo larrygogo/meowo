@@ -124,7 +124,33 @@ static VARIANTS: [Variant; 1] = [Variant {
 
 pub struct Antigravity;
 
+/// 对话界面（照 Orca `antigravity-acp-launch-spec.ts`）：`agy acp`，ACP 会话与终端共用 agy 的对话库，
+/// 恢复用 `--conversation`。
+/// - `AGY_CLI_DISABLE_AUTO_UPDATE`：防 Windows 上后台自更新抢焦点、中途换二进制（Orca 同款）。
+/// - 最低 1.5.5（Orca `antigravity-host-acp.ts`）。
+/// - mode：请求批准 = default，接受编辑 = accept-edits；没有「替我批准」的 ACP mode。完全访问 = 启动时加
+///   `--dangerously-skip-permissions`，仍来问的权限请求由宿主直接允许（Orca `fullAccessAtLaunch` /
+///   `fullAccessAnswersRequests`）。
+static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
+    args: &["acp"],
+    env: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
+    min_version: "1.5.5",
+    modes: crate::acp::AcpModes {
+        ask: Some("default"),
+        accept_edits: Some("accept-edits"),
+        auto: None,
+        full_access: Some("default"),
+    },
+    full_access_args: &["--dangerously-skip-permissions"],
+    full_access_answers_requests: true,
+    extra_client_capabilities: r#"{"elicitation":{"form":{}}}"#,
+};
+
 impl AgentPlugin for Antigravity {
+    fn acp(&self) -> Option<&'static crate::acp::AcpLaunchSpec> {
+        Some(&ACP)
+    }
+
     fn id(&self) -> AgentId {
         id::ANTIGRAVITY
     }
@@ -235,6 +261,16 @@ impl AgentPlugin for Antigravity {
                     // 占位文字原文「Auto mode: edits & safe commands auto-approved」。
                     traits: Some(ModeTraits::new(Ask::Never, Ask::Risky, false)),
                     desc: Some("antigravity.approval.auto"),
+                    server: None,
+                },
+                // 完全访问（1.5.20 `agy --help` 顶层参数；Orca 的终端完全访问参数同此）。
+                LaunchChoice {
+                    id: "fullAccess",
+                    label: "dangerously-skip-permissions",
+                    args: &["--dangerously-skip-permissions"],
+                    risk: true,
+                    traits: Some(ModeTraits::new(Ask::Never, Ask::Never, false)),
+                    desc: Some("antigravity.approval.fullAccess"),
                     server: None,
                 },
             ],

@@ -26,6 +26,7 @@ export const PERMISSION_TIER_OF: Readonly<Record<string, PermissionTier>> = {
   // Antigravity（--mode）
   "antigravity.approval.auto": "auto",
   "antigravity.approval.acceptEdits": "acceptEdits",
+  "antigravity.approval.fullAccess": "fullAccess",
 };
 
 /** 这一档的统一名字；不是权限档（模型、工作模式……）返回 undefined，调用方照旧取别的文案。 */

@@ -182,7 +182,32 @@ static VARIANTS: [Variant; 1] = [Variant {
 
 pub struct Opencode;
 
+/// 对话界面（照 Orca `acp-launch-registry.ts` 的 opencode 项）：`opencode acp`，ACP sessionId 就是
+/// opencode.db 里的会话 id，对话页照旧读物化后的记录，恢复用 `--session`。
+/// - `OPENCODE_CLIENT=acp`；`OPENCODE_ENABLE_QUESTION_TOOL=false`：1.x 的提问工具在 ACP 下答不了（Orca 注释）。
+/// - 最低 1.18.31（Orca `acp-minimum-versions.ts`）。
+/// - 没有权限 mode：请求批准 = 每个权限请求弹卡；完全访问 = 宿主逐条直接允许（Orca 注释「No bypass flag;
+///   full access approves permission requests individually」）。
+static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
+    args: &["acp"],
+    env: &[("OPENCODE_CLIENT", "acp"), ("OPENCODE_ENABLE_QUESTION_TOOL", "false")],
+    min_version: "1.18.31",
+    modes: crate::acp::AcpModes {
+        ask: None,
+        accept_edits: None,
+        auto: None,
+        full_access: None,
+    },
+    full_access_args: &[],
+    full_access_answers_requests: true,
+    extra_client_capabilities: r#"{"elicitation":{"form":{}}}"#,
+};
+
 impl AgentPlugin for Opencode {
+    fn acp(&self) -> Option<&'static crate::acp::AcpLaunchSpec> {
+        Some(&ACP)
+    }
+
     /// 工作目录外的路径由 `permission.external_directory` 管，默认询问；按 glob 放行 Lead 目录。
     fn lead_dir_grant(&self, dir: &std::path::Path, _env: &[(String, String)]) -> Option<crate::lead_paths::LeadDirGrant> {
         let pattern = format!("{}/**", dir.to_string_lossy().replace('\\', "/"));

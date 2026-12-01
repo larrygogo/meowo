@@ -6,14 +6,37 @@
 //! 声明了这个能力槽的 agent 才出现「对话界面」选项。
 
 /// 界面上的权限档位到这家 agent 的 mode 值（`session/set_mode`）。照 Orca 的 `permissionModeConfig`。
+/// `None` = 这家没有对应的 mode：不发 set_mode，由下面的 `full_access_*` 或 CLI 自己的配置决定。
 #[derive(Debug, Clone, Copy)]
 pub struct AcpModes {
-    /// 需要时询问：权限请求弹卡片让人选。
-    pub ask: &'static str,
-    /// 自动放行编辑类操作。
-    pub auto: &'static str,
-    /// 完全放行。
-    pub full_access: &'static str,
+    /// 请求批准：权限请求弹卡片让人选。
+    pub ask: Option<&'static str>,
+    /// 接受编辑。
+    pub accept_edits: Option<&'static str>,
+    /// 替我批准：安全的放行、有风险的才问。
+    pub auto: Option<&'static str>,
+    /// 完全访问。
+    pub full_access: Option<&'static str>,
+}
+
+/// 新对话用哪一档权限（由启动选择里的权限栏换算，见 [`acp_permission_tier`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpTier {
+    Ask,
+    AcceptEdits,
+    Auto,
+    FullAccess,
+}
+
+impl AcpModes {
+    pub fn mode_for(&self, tier: AcpTier) -> Option<&'static str> {
+        match tier {
+            AcpTier::Ask => self.ask,
+            AcpTier::AcceptEdits => self.accept_edits,
+            AcpTier::Auto => self.auto,
+            AcpTier::FullAccess => self.full_access,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -25,9 +48,85 @@ pub struct AcpLaunchSpec {
     /// 支持 ACP 的最低版本（低于它不给「对话界面」选项）。
     pub min_version: &'static str,
     pub modes: AcpModes,
+    /// 完全访问时追加在 `args` 后的启动参数（Antigravity `--dangerously-skip-permissions`，照 Orca
+    /// `fullAccessAtLaunch`）。
+    pub full_access_args: &'static [&'static str],
+    /// 完全访问时宿主自己答权限请求（选「允许」，不弹卡）：没有放行 mode 的家（OpenCode）、或启动参数
+    /// 之外仍会来问的家（Antigravity），照 Orca `fullAccessAnswersRequests`。
+    pub full_access_answers_requests: bool,
     /// `initialize` 时附加声明的客户端能力（JSON 对象文本，合并进 `clientCapabilities`）。
     pub extra_client_capabilities: &'static str,
 }
 
+/// 启动选择里的权限栏换算成对话界面的档。没有权限栏、没选（跟 CLI 自己的设置）或选的是不带参数的
+/// 「使用自己的设置」档时返回 `None`：不设 mode，照 CLI 配置走（同 Orca 的 own）。
+pub fn acp_permission_tier(
+    options: &[crate::LaunchOption],
+    selections: &std::collections::HashMap<String, String>,
+) -> Option<AcpTier> {
+    let option = options
+        .iter()
+        .find(|o| o.id == "permission" || o.id == "approval")?;
+    let picked = selections.get(option.id)?;
+    let choice = option.choices.iter().find(|c| &c.id == picked)?;
+    if choice.risk {
+        return Some(AcpTier::FullAccess);
+    }
+    let traits = choice.traits?;
+    use crate::Ask;
+    Some(match (traits.edits, traits.commands) {
+        (Ask::Never, Ask::Always) => AcpTier::AcceptEdits,
+        (Ask::Never, Ask::Never) => AcpTier::FullAccess,
+        (Ask::Risky, _) | (_, Ask::Risky) => AcpTier::Auto,
+        _ => AcpTier::Ask,
+    })
+}
+
 // 「在终端继续」不单独声明：ACP 会话与终端会话共用 CLI 自己的会话存储，直接走现有的恢复会话
 // （AgentPlugin::resume_args，kimi 是 `-r <id>`）。
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::by_id;
+
+    fn tier(agent: &str, column: &str, choice: &str) -> Option<AcpTier> {
+        let selections = [(column.to_string(), choice.to_string())].into_iter().collect();
+        acp_permission_tier(by_id(agent).unwrap().launch_options(), &selections)
+    }
+
+    /// 启动选择里的权限档换算成对话界面的档：各家同名的档落到同一档，「使用自己的设置」不设。
+    #[test]
+    fn permission_column_maps_to_chat_tier() {
+        assert_eq!(tier("kimi", "permission", "manual"), Some(AcpTier::Ask));
+        assert_eq!(tier("kimi", "permission", "yolo"), Some(AcpTier::Auto));
+        assert_eq!(tier("kimi", "permission", "auto"), Some(AcpTier::FullAccess));
+        assert_eq!(tier("antigravity", "approval", "accept-edits"), Some(AcpTier::AcceptEdits));
+        assert_eq!(tier("antigravity", "approval", "auto"), Some(AcpTier::Auto));
+        assert_eq!(tier("antigravity", "approval", "fullAccess"), Some(AcpTier::FullAccess));
+        assert_eq!(tier("claude", "permission", "default"), Some(AcpTier::Ask));
+        assert_eq!(tier("claude", "permission", "acceptEdits"), Some(AcpTier::AcceptEdits));
+        assert_eq!(tier("claude", "permission", "auto"), Some(AcpTier::Auto));
+        assert_eq!(tier("claude", "permission", "bypassPermissions"), Some(AcpTier::FullAccess));
+        assert_eq!(tier("claude", "permission", "own"), None);
+        // 没选：跟 CLI 自己的设置。
+        let none = std::collections::HashMap::new();
+        assert_eq!(acp_permission_tier(by_id("kimi").unwrap().launch_options(), &none), None);
+    }
+
+    /// 声明了对话界面的几家（照 Orca 的 ACP 启动表）。
+    #[test]
+    fn chat_ui_agents_follow_orca_launch_specs() {
+        let spec = |id: &str| by_id(id).unwrap().acp().unwrap();
+        assert_eq!(spec("kimi").args, ["acp"]);
+        let opencode = spec("opencode");
+        assert_eq!(opencode.args, ["acp"]);
+        assert!(opencode.env.contains(&("OPENCODE_ENABLE_QUESTION_TOOL", "false")));
+        assert!(opencode.full_access_answers_requests);
+        let agy = spec("antigravity");
+        assert_eq!(agy.args, ["acp"]);
+        assert_eq!(agy.full_access_args, ["--dangerously-skip-permissions"]);
+        assert_eq!(agy.modes.mode_for(AcpTier::AcceptEdits), Some("accept-edits"));
+        assert_eq!(agy.modes.mode_for(AcpTier::Auto), None);
+    }
+}
