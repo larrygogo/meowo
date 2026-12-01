@@ -1853,6 +1853,8 @@ button.stab {
   background: rgba(245, 158, 11, 0.1);
   color: var(--stg-tag-fg);
 }
+/* 「可选」这类说明性标签：不抢眼，灰底灰字。 */
+.nav-tag.nav-tag-muted { border-color: var(--stg-border); background: transparent; color: var(--stg-muted-fg); }
 /* 搜索零命中的提示块（虚线框、文字居中）。 */
 .settings-noresults {
   min-height: 240px;

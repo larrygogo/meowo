@@ -258,11 +258,14 @@ describe("有意移除的项：哪个分区都没有，搜也搜不到", () => {
 });
 
 describe("分区结构", () => {
-  it("导航 10 项，按 通用、外观、通知、会话、Agent、账号、代码托管、手机远程、快捷键、关于 排列", async () => {
+  it("导航 10 项分四组：AI 能力（Agent、AI 提供商账号）→ 初始设置 → 界面 → 其他", async () => {
     render(<About />);
     await screen.findByPlaceholderText(zh.settings.searchPlaceholder);
     const labels = Array.from(document.querySelectorAll(".side-nav .nav-item span:not(.nav-tag)")).map((el) => el.textContent);
-    expect(labels).toEqual(["通用", "外观", "通知", "会话", "Agent", "账号", "代码托管", "手机远程", "快捷键", "关于"]);
+    expect(labels).toEqual(["Agent", "AI 提供商账号", "通用", "会话", "集成", "移动端", "外观", "通知", "快捷键", "关于"]);
+    expect(Array.from(document.querySelectorAll(".side-nav-group-title")).map((el) => el.textContent)).toEqual(["AI 能力", "初始设置", "界面", "其他"]);
+    // 「AI 提供商账号」带「可选」标签：不配也能用。
+    expect(document.querySelector(".side-nav .nav-item .nav-tag-muted")?.textContent).toBe(zh.settings.optionalTag);
   });
 
   it("旧分区 id 映射到新位置：network → 通用，extensions → Agent 页的扩展段，account → Agent 页账号段", () => {
@@ -288,7 +291,7 @@ describe("分区结构", () => {
       await waitFor(() => expect(typeof extra === "string" ? rowIn(sec, extra) : extra()).toBeTruthy());
       const visible = Array.from(document.querySelectorAll<HTMLElement>(".main-sec")).filter((el) => !el.hidden);
       expect(visible.map((el) => el.dataset.sec)).toEqual([sec]);
-      expect(document.querySelector(".side-nav .nav-item.on")?.textContent).toBe(zh.settings.nav[sec]);
+      expect(document.querySelector(".side-nav .nav-item.on span:not(.nav-tag)")?.textContent).toBe(zh.settings.nav[sec]);
     });
   }
 

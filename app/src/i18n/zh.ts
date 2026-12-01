@@ -2145,27 +2145,30 @@ export const zh = {
     backToApp: "返回应用",
     breadcrumbLabel: "设置导航",
     navGroups: {
-      general: "基础设置",
-      capabilities: "AI 与集成",
+      capabilities: "AI 能力",
+      setup: "初始设置",
+      interface: "界面",
       system: "其他",
     },
+    // 「AI 提供商账号」旁的小标签：不配也能用，Meowo 直接用各家本机的登录。
+    optionalTag: "可选",
     navDesc: {
       general: "语言、开机自启、自动更新、运行行为与网络代理。",
       appearance: "主题配色、界面缩放、对话宽度、灵动岛与终端外观。",
       notify: "桌面通知、灵动岛提醒、提示音、任务栏与手机推送。",
       sessions: "默认 Agent、启动选项、Worktree 与会话列表偏好。",
-      account: "安装、更新各家 AI Agent，选打开方式，管理状态上报与扩展。",
-      accounts: "各家 Agent 的登录、多账号、中转与用量配额。",
+      account: "安装、更新 AI Agent，设为默认，选打开方式，管理状态上报与扩展。",
+      accounts: "Meowo 默认直接用各家 Agent 在本机的登录。要切换多个账号、看用量或走中转时再来这里。",
       github: "Git 程序、提交身份与各代码托管平台账号。",
       remote: "开启局域网或 Tailscale 访问，在手机上远程查看和操作会话。",
       shortcuts: "窗口导航与对话输入框的常用快捷键。",
       about: "版本信息、软件更新、使用引导与诊断日志导出。",
     },
-    // account 分区实际内容是账号/配额/登录/安装/中转——曾叫「Agent」，想「看额度还剩多少」
-    // 「退出登录」的用户猜不到该点它（key 名 account 与显示名分裂也是自证）。
-    nav: { general: "通用", appearance: "外观", notify: "通知", sessions: "会话", account: "Agent", accounts: "账号", github: "代码托管", remote: "手机远程", shortcuts: "快捷键", about: "关于" },
+    // account = Agent 页（装、更新、打开方式）；登录、额度在 accounts「AI 提供商账号」页（2026-12 拆开）。
+    // 侧栏四组：AI 能力 / 初始设置 / 界面 / 其他。Agents 不译成「代理」：「代理」在通用页指网络代理。
+    nav: { general: "通用", appearance: "外观", notify: "通知", sessions: "会话", account: "Agent", accounts: "AI 提供商账号", github: "集成", remote: "移动端", shortcuts: "快捷键", about: "关于" },
     // 设置搜索额外匹配的词（不显示）：导航名为排版改短后，旧名里的词仍要能搜到对应分区。
-    navSearchExtra: { shortcuts: "键盘", notify: "提醒 推送 提示音", account: "安装 更新 扩展 技能 MCP 命令 插件 钩子 状态上报", accounts: "登录 退出 用量 配额 中转 API Key 多账号 灵动岛", github: "Git 提交身份 user.name user.email GitHub PR 登录 GitLab MR Gitea Forgejo Codeberg Bitbucket Gitee 企业版 令牌 账号" },
+    navSearchExtra: { shortcuts: "键盘", notify: "提醒 推送 提示音", account: "安装 更新 扩展 技能 MCP 命令 插件 钩子 状态上报", accounts: "账号 登录 退出 用量 配额 中转 API Key 多账号 灵动岛", remote: "手机远程 手机 远程", github: "代码托管 Git 提交身份 user.name user.email GitHub PR 登录 GitLab MR Gitea Forgejo Codeberg Bitbucket Gitee 企业版 令牌 账号" },
     searchPlaceholder: "搜索设置",
     searchResults: "搜索结果",
     searchNoResults: "没有匹配的设置项",
@@ -2553,7 +2556,7 @@ export const zh = {
     // GitLab 的合并方式由项目设置决定，API 只能选要不要压缩。
     gitlabMethods: { merge: "按项目设置合并", squash: "压缩成一个提交后合并" } as Record<string, string>,
   },
-  // 设置 › 代码托管 › 平台账号（ForgeAccountsSection）：github.com 与其他平台在同一个列表、同一个添加流程里。
+  // 设置 › 集成 › 平台账号（ForgeAccountsSection）：github.com 与其他平台在同一个列表、同一个添加流程里。
   forgeAccounts: {
     empty: "还没有平台账号",
     emptyDesc: "加了账号的平台才显示 PR 与检查，也才会发请求",
@@ -2607,7 +2610,7 @@ export const zh = {
     unsupported: "这个系统没有可用的凭据库，不能保存令牌。",
     note: "Meowo 按仓库远端的主机选用账号。",
   },
-  // 设置 › 代码托管（分区标题、两组的小标题与 Git 组，GitToolCard）。
+  // 设置 › 集成（分区标题、两组的小标题与 Git 组，GitToolCard）。
   codeHosting: {
     gitCaption: "Git",
     accountsCaption: "平台账号",
@@ -3079,8 +3082,8 @@ export const zh = {
       installed: "已安装",
       missing: "未安装",
       points: [
-        "在「设置 → 账号与用量」安装 Claude Code、Codex 等 Agent。",
-        "装好后点「登录」，在弹出的终端里完成授权。",
+        "在「设置 → Agent」安装 Claude Code、Codex 等 Agent。",
+        "装好后在「设置 → AI 提供商账号」点「登录」，在弹出的终端里完成授权。",
         "之后这些 CLI 启动的会话都会出现在灵动岛和会话列表里。",
       ],
     },

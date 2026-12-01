@@ -45,7 +45,7 @@ const openExt = (url: string) => invoke("open_url", { url }).catch((e) => consol
 // 通用 / 外观 / 手机远程三处，集中成「通知」。「手机远程」仍单独成区（对照 Kimi「远程控制」）。
 // account = Agent 页（装、更新、打开方式）；accounts = 账号页（登录、多账号、中转、配额），2026-12 从 Agent 页拆出。
 export type Section = "general" | "appearance" | "notify" | "sessions" | "account" | "accounts" | "github" | "remote" | "shortcuts" | "about";
-const SECTION_ORDER: Section[] = ["general", "appearance", "notify", "sessions", "account", "accounts", "github", "remote", "shortcuts", "about"];
+const SECTION_ORDER: Section[] = ["account", "accounts", "general", "sessions", "github", "remote", "appearance", "notify", "shortcuts", "about"];
 
 
 // 打开未连接会话用的终端：按平台给不同选项。WKWebView 的 UA 含 "Mac"/"Win"，与 main.tsx 同步判定一致。
@@ -1011,12 +1011,13 @@ const NAV_ICONS: Record<Section, () => React.JSX.Element> = {
   github: IconGithub, remote: IconPhone, shortcuts: IconKeyboard, about: IconInfo,
 };
 
-/** 左侧导航分组（基础设置 / AI 与集成 / 其他三组，9 个分区顺序不变）。 */
-type NavGroupId = "general" | "capabilities" | "system";
+/** 左侧导航分组：AI 能力（Agent、AI 提供商账号）在最上，其后初始设置、界面、其他。 */
+type NavGroupId = "capabilities" | "setup" | "interface" | "system";
 const NAV_GROUPS: ReadonlyArray<{ id: NavGroupId; sections: readonly Section[] }> = [
-  { id: "general", sections: ["general", "appearance", "notify", "sessions"] },
-  { id: "capabilities", sections: ["account", "accounts", "github", "remote"] },
-  { id: "system", sections: ["shortcuts", "about"] },
+  { id: "capabilities", sections: ["account", "accounts"] },
+  { id: "setup", sections: ["general", "sessions", "github", "remote"] },
+  { id: "interface", sections: ["appearance", "notify", "shortcuts"] },
+  { id: "system", sections: ["about"] },
 ];
 
 export interface SettingsPageProps {
@@ -1228,7 +1229,7 @@ export function About({
       account: `${t.settings.nav.account} ${t.settings.navSearchExtra.account}`,
       accounts: `${t.settings.nav.accounts} ${t.settings.navSearchExtra.accounts}`,
       github: `${t.settings.nav.github} ${t.settings.navSearchExtra.github}`,
-      remote: t.settings.nav.remote,
+      remote: `${t.settings.nav.remote} ${t.settings.navSearchExtra.remote}`,
       shortcuts: `${t.settings.nav.shortcuts} ${t.settings.navSearchExtra.shortcuts}`,
       about: t.settings.nav.about,
     };
@@ -1337,6 +1338,7 @@ export function About({
                     >
                       <NavIcon />
                       <span>{t.settings.nav[item]}</span>
+                      {item === "accounts" && <span className="nav-tag nav-tag-muted">{t.settings.optionalTag}</span>}
                       {item === "about" && (status === "available" || status === "downloading" || status === "ready") && (
                         <span className="nav-tag">{t.settings.updateTag}</span>
                       )}
