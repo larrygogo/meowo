@@ -582,6 +582,38 @@ export function setAgentHooks(agentId: string, enabled: boolean): Promise<void> 
   return invoke("set_agent_hooks", { agentId, enabled });
 }
 
+/** 一家 agent 的启动配置。全空 = Meowo 自己找程序、不加参数和变量。 */
+export type AgentLaunchConfig = {
+  /** 程序路径或名字；空 = 用 Meowo 找到的程序。 */
+  command: string;
+  /** 启动参数原文，按 shell 规则切分。 */
+  args: string;
+  /** 设了值的环境变量名。值在系统加密存储里，不下发到界面。 */
+  env_names: string[];
+};
+
+/** settings.json 里没有、展开行要显示的：不填命令时用的程序，和填了却找不到的程序原文。 */
+export type AgentLaunchInfo = { default_command: string; command_missing: string | null };
+
+export function agentLaunchInfo(agentId: string): Promise<AgentLaunchInfo> {
+  return invoke<AgentLaunchInfo>("agent_launch_info", { agentId });
+}
+
+/** 保存自定义命令；空串恢复默认。找不到程序也会保存，返回值里 command_missing 非空。 */
+export function setAgentCommand(agentId: string, command: string): Promise<AgentLaunchInfo> {
+  return invoke<AgentLaunchInfo>("set_agent_command", { agentId, command });
+}
+
+/** 保存启动参数；引号没闭合会被拒绝（agent_launch/unclosed_quote）。 */
+export function setAgentLaunchArgs(agentId: string, args: string): Promise<void> {
+  return invoke("set_agent_launch_args", { agentId, args });
+}
+
+/** 设置（value 非空）或删除（value 为 null）一个环境变量。 */
+export function setAgentEnv(agentId: string, name: string, value: string | null): Promise<void> {
+  return invoke("set_agent_env", { agentId, name, value });
+}
+
 /** 结束对话界面（ACP）的进程；之后对话页的「恢复」在终端里接着这个会话。 */
 export function stopAcpSession(sessionId: number): Promise<void> {
   return invoke("stop_acp_session", { sessionId });
@@ -1392,6 +1424,8 @@ export type Settings = {
   agent_ui: Record<string, string>;
   /** 关掉了「状态上报」的家族成员 id（由 setAgentHooks 维护）。缺省空。 */
   hooks_off: string[];
+  /** 每家的自定义命令、启动参数、设了值的环境变量名（值不下发）。由 setAgentCommand 等维护。缺省空。 */
+  agent_launch?: Record<string, AgentLaunchConfig>;
   /** 是否在卡片显示对话预览（你的提问 + AI 回复两行）。缺省开启。 */
   preview_enabled: boolean;
   /** 已停用的「点击穿透」（灵动岛上打开会点不动，2026-11-05 移除），只为兼容旧配置保留。 */

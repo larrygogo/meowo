@@ -46,6 +46,11 @@ const api = vi.hoisted(() => ({
   availableTerminals: vi.fn(),
   // 发图工具没接上的提示里「在文件夹中显示」。
   revealTerminalPath: vi.fn(),
+  // 每家的自定义命令 / 启动参数 / 环境变量
+  agentLaunchInfo: vi.fn(),
+  setAgentCommand: vi.fn(),
+  setAgentLaunchArgs: vi.fn(),
+  setAgentEnv: vi.fn(),
 }));
 vi.mock("../api", async (o) => ({ ...(await o<typeof import("../api")>()), ...api }));
 // 确认框统一走 appConfirm（应用主题原生小窗）；沿用 dialog.confirm 变量名以保住既有断言。
@@ -141,6 +146,10 @@ beforeEach(() => {
   api.listRelayModels.mockResolvedValue([]);
   api.setRelaySecret.mockResolvedValue(undefined);
   api.logoutAgent.mockResolvedValue(undefined);
+  api.agentLaunchInfo.mockResolvedValue({ default_command: "C:/bin/claude.exe", command_missing: null });
+  api.setAgentCommand.mockResolvedValue({ default_command: "claude", command_missing: null });
+  api.setAgentLaunchArgs.mockResolvedValue(undefined);
+  api.setAgentEnv.mockResolvedValue(undefined);
   dialog.confirm.mockReset();
   dialog.confirm.mockResolvedValue(true);
   // 默认：bin 目录都在 PATH 上（无提示条），个别用例再覆盖。
@@ -1109,6 +1118,54 @@ describe("AccountSection 新会话默认（每家一份）", () => {
     render(<AccountSection />);
     await screen.findByTestId("agent-launch-defaults-claude");
     expect(screen.queryByTestId("agent-perm-claude")).toBeNull();
+  });
+});
+
+describe("AccountSection 自定义命令 / 启动参数 / 环境变量", () => {
+  it("命令框占位是 Meowo 现在用的程序，失焦保存，找不到程序就地报错", async () => {
+    render(<AccountSection />);
+    const input = (await screen.findByTestId("agent-command-claude")) as HTMLInputElement;
+    await waitFor(() => expect(input.placeholder).toBe("C:/bin/claude.exe"));
+    api.setAgentCommand.mockResolvedValue({ default_command: "claude", command_missing: "D:/nope.exe" });
+    fireEvent.change(input, { target: { value: "  D:/nope.exe " } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(api.setAgentCommand).toHaveBeenCalledWith("claude", "D:/nope.exe"));
+    expect(await screen.findByTestId("agent-command-missing-claude")).toBeTruthy();
+  });
+
+  it("启动参数引号没闭合：后端拒收，提示在参数下面", async () => {
+    api.setAgentLaunchArgs.mockRejectedValue("agent_launch/unclosed_quote");
+    render(<AccountSection />);
+    const input = await screen.findByTestId("agent-args-claude");
+    fireEvent.change(input, { target: { value: '--foo "a b' } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(await screen.findByText("启动参数里有没闭合的引号")).toBeTruthy();
+  });
+
+  it("已保存的环境变量只显示名字，值框是空的密码框；添加、删除走 setAgentEnv", async () => {
+    api.getSettings.mockResolvedValue({ sticker_quota_providers: [], agent_launch: { claude: { command: "", args: "", env_names: ["API_KEY"] } } });
+    render(<AccountSection />);
+    const row = await screen.findByTestId("agent-env-row-claude-API_KEY");
+    const valueBox = row.querySelector("input") as HTMLInputElement;
+    expect(valueBox.type).toBe("password");
+    expect(valueBox.value).toBe("");
+    expect(valueBox.placeholder).toBe(zh.account.launchEnvSaved);
+    fireEvent.change(screen.getByTestId("agent-env-new-name-claude"), { target: { value: "LC_TEST_VAR" } });
+    fireEvent.change(screen.getByTestId("agent-env-new-value-claude"), { target: { value: "hello" } });
+    fireEvent.click(screen.getByTestId("agent-env-add-claude"));
+    await waitFor(() => expect(api.setAgentEnv).toHaveBeenCalledWith("claude", "LC_TEST_VAR", "hello"));
+    await waitFor(() => expect((screen.getByTestId("agent-env-new-value-claude") as HTMLInputElement).value).toBe(""));
+    fireEvent.click(screen.getByTestId("agent-env-remove-claude-API_KEY"));
+    await waitFor(() => expect(api.setAgentEnv).toHaveBeenCalledWith("claude", "API_KEY", null));
+  });
+
+  it("MEOWO_ 开头的变量被拒，提示原因", async () => {
+    api.setAgentEnv.mockRejectedValue("agent_launch/env_reserved: MEOWO_X");
+    render(<AccountSection />);
+    fireEvent.change(await screen.findByTestId("agent-env-new-name-claude"), { target: { value: "MEOWO_X" } });
+    fireEvent.change(screen.getByTestId("agent-env-new-value-claude"), { target: { value: "1" } });
+    fireEvent.click(screen.getByTestId("agent-env-add-claude"));
+    expect(await screen.findByText(/这个变量由 Meowo 自己设置，不能改/)).toBeTruthy();
   });
 });
 
