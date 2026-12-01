@@ -2116,8 +2116,22 @@ pub(crate) async fn new_session_inner(
         // 用户把这家切到了对话界面：拉起这家的结构化协议进程（ACP / Claude stream-json / Codex
         // app-server），不起终端，直接返回真实会话 id（正数）。权限档按启动选择里的权限栏换算；模型等其余
         // 启动选项 ACP 下暂不回放，Claude、Codex 去掉宿主占用的参数后照用。
-        if crate::acp::session::chat_ui_selected(agent.id().as_str()) {
-            return crate::acp::start(app, broker, &provider, &argv, &dir, &env, &selections);
+        // CLI 版本低于对话界面的最低版本时照旧开终端（设置页那一行也会写「仅终端」）。
+        if crate::acp::session::chat_ui_selected(agent.id().as_str())
+            && meowo_agent::acp::chat_version_ok(
+                agent.chat_protocol().and_then(|p| p.min_version()),
+                crate::probe_cli_version(agent).as_deref(),
+            )
+        {
+            let sid = crate::acp::start(app, broker, &provider, &argv, &dir, &env, &selections)?;
+            // 选择 map 照终端会话的做法落进 sessions.launch_args：「在终端继续」时
+            // splice_stored_launch_args 回放，权限档、模型不会因为转终端变回 CLI 默认。失败不致命。
+            if !selections.is_empty() {
+                if let (Ok(store), Ok(json)) = (open_store(&db_path()), serde_json::to_string(&selections)) {
+                    let _ = store.set_session_launch_args(sid, &json);
+                }
+            }
+            return Ok(sid);
         }
         broker.start_pending(
             app,

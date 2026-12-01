@@ -84,6 +84,17 @@ function displayVersion(raw: string): string {
   return raw.match(/\d+\.\d+(?:\.\d+)?(?:[-+][\w.]+)?/)?.[0] ?? raw.trim();
 }
 
+/** 已装版本够不够对话界面的最低版本。没有下限、或读不出版本时算够（后端同一规则：
+ *  `meowo_agent::acp::chat_version_ok`，不因探测失败挡掉）。 */
+export function chatVersionOk(min: string | null | undefined, installed: string | null | undefined): boolean {
+  const parse = (raw: string | null | undefined) => raw?.match(/(\d+)\.(\d+)\.(\d+)/)?.slice(1, 4).map(Number);
+  const floor = parse(min);
+  const have = parse(installed);
+  if (!floor || !have) return true;
+  for (let i = 0; i < 3; i++) if (have[i] !== floor[i]) return have[i] > floor[i];
+  return true;
+}
+
 export { sameAccountName } from "../../profileLabel";
 
 function UsageBar({ lane, label }: { lane: UsageLane; label: string }) {
@@ -1493,7 +1504,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
           </div>
           {/* 右侧控件各自处理点击，不冒泡成「展开/收起」。 */}
           <div className="agent-row-ctrls" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-            {a.supports_chat_ui ? (
+            {a.supports_chat_ui && chatVersionOk(a.chat_ui_min_version, info?.installed_version) ? (
               <Segmented
                 value={settings?.agent_ui?.[a.id] === "chat" ? "chat" : "terminal"}
                 options={[
@@ -1510,7 +1521,11 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
             ) : (
               <span
                 className="agent-row-seg-slot agent-row-term-only"
-                title={t.account.rosterTerminalOnlyHint(a.display_name)}
+                title={
+                  a.supports_chat_ui && a.chat_ui_min_version
+                    ? t.account.rosterChatNeedsVersion(a.display_name, a.chat_ui_min_version)
+                    : t.account.rosterTerminalOnlyHint(a.display_name)
+                }
                 data-testid={"agent-terminal-only-" + a.id}
               >
                 {t.account.rosterTerminalOnly}

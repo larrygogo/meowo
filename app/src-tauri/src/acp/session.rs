@@ -148,12 +148,17 @@ pub(crate) fn start(
     };
     // 权限档跟用户在设置 / 新建页选的那一档（照 Orca：新对话按 agent 的权限设置建）。没选、或选的是
     // 「使用自己的设置」时不设，照 CLI 自己的配置走。这家没有对应 mode 时也不设。失败不致命。
+    // CLI 在 session/new 里列了可用 mode 时先核对：声明的 mode 这一版没有，就记一笔，别悄悄停在默认档。
     if let Some(mode) = tier.and_then(|tier| spec.modes.mode_for(tier)) {
-        let _ = peer.request(
-            "session/set_mode",
-            json!({"sessionId": acp_id, "modeId": mode}),
-            Some(SETUP_TIMEOUT),
-        );
+        if mode_available(&created, mode) {
+            let _ = peer.request(
+                "session/set_mode",
+                json!({"sessionId": acp_id, "modeId": mode}),
+                Some(SETUP_TIMEOUT),
+            );
+        } else {
+            eprintln!("[acp] {provider} 没有 mode {mode}，权限照 CLI 自己的默认档");
+        }
     }
 
     let sid = match create_row(provider, cwd, &acp_id, pid) {
@@ -400,9 +405,25 @@ pub(crate) fn outcome_for(decision: &ApprovalDecision, options: &[Value]) -> Val
         .unwrap_or_else(|| json!({"outcome": "cancelled"}))
 }
 
+/// `session/new` 的回包里列了 `modes.availableModes` 时，`mode` 在不在里面；没列就当在（老 CLI 不报）。
+fn mode_available(created: &Value, mode: &str) -> bool {
+    match created.pointer("/modes/availableModes").and_then(Value::as_array) {
+        Some(list) => list.iter().any(|m| m.get("id").and_then(Value::as_str) == Some(mode)),
+        None => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_is_checked_against_available_modes() {
+        let created = json!({"sessionId": "s", "modes": {"currentModeId": "default", "availableModes": [{"id": "default"}, {"id": "auto"}]}});
+        assert!(mode_available(&created, "auto"));
+        assert!(!mode_available(&created, "yolo"));
+        assert!(mode_available(&json!({"sessionId": "s"}), "auto"), "没列可用 mode 的老 CLI 照常设");
+    }
 
     fn options() -> Vec<Value> {
         vec![

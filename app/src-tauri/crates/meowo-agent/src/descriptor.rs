@@ -43,6 +43,10 @@ pub struct AgentDescriptor {
     /// 「新会话用终端 / 对话界面」的选择；默认终端。
     #[serde(default)]
     pub supports_chat_ui: bool,
+    /// 对话界面要求的最低 CLI 版本（见 [`crate::acp::ChatProtocol::min_version`]）。设置页拿已装版本
+    /// 比：不够时不给切换，写「仅终端」并说要几版以上。
+    #[serde(default)]
+    pub chat_ui_min_version: Option<String>,
     /// Claude 兼容家族成员（见 [`crate::family`]）：设置页给「状态上报」开关，关掉即摘 hook、启动不再接
     /// （照 Orca 停用 agent 时 removeManagedAgentHooks）。深度档的 hook 是功能必需，不给开关。
     #[serde(default)]
@@ -150,6 +154,7 @@ impl AgentDescriptor {
             installed: plugin.is_installed(),
             supports_proxy: plugin.proxy().is_some(),
             supports_chat_ui: plugin.chat_protocol().is_some(),
+            chat_ui_min_version: plugin.chat_protocol().and_then(|p| p.min_version()).map(str::to_string),
             hook_toggle: crate::family::is_member(plugin.id().as_str()),
             // 没声明 ProxySpec 的 agent 这两项无意义（前端也不会给它代理行）。
             proxy_covers_all_launches: plugin.proxy().is_some_and(|spec| spec.config_env),

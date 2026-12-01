@@ -128,7 +128,8 @@ pub struct Antigravity;
 /// 恢复用 `--conversation`。
 /// - `AGY_CLI_DISABLE_AUTO_UPDATE`：防 Windows 上后台自更新抢焦点、中途换二进制（Orca 同款）。
 /// - 最低 1.5.5（Orca `antigravity-host-acp.ts`）。
-/// - mode：请求批准 = default，接受编辑 = accept-edits；没有「替我批准」的 ACP mode。完全访问 = 启动时加
+/// - mode：请求批准 = default，接受编辑 = accept-edits，替我批准 = auto（agy 1.5.21 的 availableModes 实有，
+///   「批准编辑和安全命令，不可逆操作前再问」）。完全访问 = 启动时加
 ///   `--dangerously-skip-permissions`，仍来问的权限请求由宿主直接允许（Orca `fullAccessAtLaunch` /
 ///   `fullAccessAnswersRequests`）。
 static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
@@ -138,7 +139,7 @@ static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
     modes: crate::acp::AcpModes {
         ask: Some("default"),
         accept_edits: Some("accept-edits"),
-        auto: None,
+        auto: Some("auto"),
         full_access: Some("default"),
     },
     full_access_args: &["--dangerously-skip-permissions"],

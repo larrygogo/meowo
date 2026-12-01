@@ -3186,11 +3186,17 @@ impl PtyBroker {
         }
         self.emit_pending_approval(request);
         match rx.recv_timeout(timeout) {
+            // 宿主撤回的（用户中断回合、进程退出）记成「已取消」，卡片提示照实说，不说成「在别处处理」。
+            Ok(decision) if take_withdrawn(&request.request_id) => {
+                finish(RuntimeRequestStatus::Cancelled, "withdrawn");
+                decision
+            }
             Ok(decision) => {
                 finish(RuntimeRequestStatus::Resolved, "answered");
                 decision
             }
             Err(_) => {
+                take_withdrawn(&request.request_id);
                 finish(RuntimeRequestStatus::Expired, "timed_out");
                 ApprovalDecision::Pass
             }
@@ -3206,6 +3212,7 @@ impl PtyBroker {
             .ok()
             .and_then(|mut a| a.remove(request_id));
         if let Some(pending) = removed {
+            mark_withdrawn(request_id);
             let _ = pending.response.send(ApprovalDecision::Pass);
         }
     }
@@ -4612,6 +4619,23 @@ fn answers_match_questions(
         && answers.iter().all(|(key, value)| {
             keys.contains(key.as_str()) && value.as_str().is_some_and(|s| !s.trim().is_empty())
         })
+}
+
+/// 宿主撤回（[`PtyBroker::cancel_external_approval`]）的外部审批 id：等待方据此把结局记成「已取消」。
+/// 用户作答与宿主撤回都会先把请求移出表再发决定，单看表分不出是谁了结的。
+fn withdrawn_external_approvals() -> &'static Mutex<std::collections::HashSet<String>> {
+    static SET: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
+fn mark_withdrawn(request_id: &str) {
+    if let Ok(mut set) = withdrawn_external_approvals().lock() {
+        set.insert(request_id.to_string());
+    }
+}
+
+fn take_withdrawn(request_id: &str) -> bool {
+    withdrawn_external_approvals().lock().is_ok_and(|mut set| set.remove(request_id))
 }
 
 #[cfg(test)]

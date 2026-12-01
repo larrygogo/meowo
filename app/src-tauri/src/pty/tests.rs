@@ -3127,3 +3127,12 @@ fn approval_transitions_are_not_counted_as_screen_overrides() {
         );
     }
 }
+
+/// redteam-1 P5：用户中断回合时宿主撤卡，结局要记成「已取消」，不能和「用户作答」混成一种。
+#[test]
+fn withdrawn_external_approval_is_told_apart_from_an_answer() {
+    assert!(!take_withdrawn("acp-x-1"), "没撤回过的就是作答");
+    mark_withdrawn("acp-x-1");
+    assert!(take_withdrawn("acp-x-1"));
+    assert!(!take_withdrawn("acp-x-1"), "取一次就清掉，同 id 下次作答不受影响");
+}

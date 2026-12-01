@@ -92,6 +92,29 @@ pub enum ChatProtocol {
     CodexAppServer,
 }
 
+impl ChatProtocol {
+    /// 对话界面要求的最低 CLI 版本。ACP 各家按插件声明；Claude、Codex 没有查证过的下限，不设
+    /// （已实测 claude 2.1.333、codex 0.169）。
+    pub fn min_version(&self) -> Option<&'static str> {
+        match self {
+            ChatProtocol::Acp(spec) if !spec.min_version.is_empty() => Some(spec.min_version),
+            _ => None,
+        }
+    }
+}
+
+/// 已装 CLI 的 `--version` 输出是否够得上对话界面的最低版本。没有下限、或读不出版本时放行：
+/// 不因为探测失败把用户选的对话界面挡掉，真不兼容会在握手时报错。
+pub fn chat_version_ok(min: Option<&str>, installed: Option<&str>) -> bool {
+    let Some(floor) = min.and_then(|m| crate::lead_install::parse_version(Some(m))) else {
+        return true;
+    };
+    match crate::lead_install::parse_version(installed) {
+        Some(v) => v >= floor,
+        None => true,
+    }
+}
+
 /// Claude stream-json 会话按档追加的启动参数（同 Orca `claudeStructuredPermissionOptions`）：
 /// 请求批准 `default`（2.1.333 帮助列的是 manual，default 仍被接受）、接受编辑 `acceptEdits`、
 /// 替我批准 `auto`、完全访问用 `--dangerously-skip-permissions`；没选（跟 Claude 自己的设置）不传。
@@ -156,6 +179,24 @@ pub fn codex_permission_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_ui_needs_the_declared_cli_version() {
+        assert!(chat_version_ok(Some("1.5.5"), Some("agy 1.5.21")));
+        assert!(chat_version_ok(Some("1.5.5"), Some("1.5.5")));
+        assert!(!chat_version_ok(Some("1.5.5"), Some("1.5.4")));
+        assert!(!chat_version_ok(Some("1.18.31"), Some("opencode 1.9.99")));
+        // 没有下限、或读不出版本：放行，不因探测失败挡掉对话界面。
+        assert!(chat_version_ok(None, Some("0.0.1")));
+        assert!(chat_version_ok(Some("1.5.5"), None));
+        assert!(chat_version_ok(Some("1.5.5"), Some("unknown")));
+        let floor = |id: &str| by_id(id).unwrap().chat_protocol().and_then(|p| p.min_version());
+        assert_eq!(floor("antigravity"), Some("1.5.5"));
+        assert_eq!(floor("opencode"), Some("1.18.31"));
+        assert_eq!(floor("kimi"), Some("2.5.0"));
+        assert_eq!(floor("claude"), None);
+        assert_eq!(floor("codex"), None);
+    }
     use crate::registry::by_id;
 
     fn tier(agent: &str, column: &str, choice: &str) -> Option<AcpTier> {
@@ -195,7 +236,7 @@ mod tests {
         assert_eq!(agy.args, ["acp"]);
         assert_eq!(agy.full_access_args, ["--dangerously-skip-permissions"]);
         assert_eq!(agy.modes.mode_for(AcpTier::AcceptEdits), Some("accept-edits"));
-        assert_eq!(agy.modes.mode_for(AcpTier::Auto), None);
+        assert_eq!(agy.modes.mode_for(AcpTier::Auto), Some("auto"));
     }
 
     /// Claude 走 stream-json，不走 ACP；名单行照样有「对话 / 终端」切换。

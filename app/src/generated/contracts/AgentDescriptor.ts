@@ -53,6 +53,11 @@ supports_account: boolean,
  */
 supports_chat_ui: boolean, 
 /**
+ * 对话界面要求的最低 CLI 版本（见 [`crate::acp::ChatProtocol::min_version`]）。设置页拿已装版本
+ * 比：不够时不给切换，写「仅终端」并说要几版以上。
+ */
+chat_ui_min_version: string | null, 
+/**
  * Claude 兼容家族成员（见 [`crate::family`]）：设置页给「状态上报」开关，关掉即摘 hook、启动不再接
  * （照 Orca 停用 agent 时 removeManagedAgentHooks）。深度档的 hook 是功能必需，不给开关。
  */
