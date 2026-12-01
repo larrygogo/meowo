@@ -1875,6 +1875,7 @@ pub fn run() {
             open_latest_chat
         ])
         .setup(move |app| {
+            crate::acp::prewarm_versions();
             // hook 事件服务先于任何托管终端启动：之后拉起的终端才拿得到端口（hook_server.rs）。
             hook_server::start();
             // 【临时测试后门，验证外部终端恢复链路，测完删除】

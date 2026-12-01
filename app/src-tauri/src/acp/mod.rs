@@ -36,6 +36,52 @@ pub(crate) fn rebind_row(sid: i64, new_id: &str) -> Result<(), String> {
     store.rebind_session_id(sid, new_id).map_err(|e| e.to_string())
 }
 
+/// 对话界面判版本用的 CLI 版本：有上次读到的就直接用，后台再刷新一次；没有才当场探测。
+/// `--version` 慢的要近 1 秒（opencode 实测 910 ms），探测缓存过期后每个新对话会话都要等它。
+/// 照 Orca 启动时预跑探测（claude-cli-flag-prewarm.ts），见 [`prewarm_versions`]。刚升级 CLI 的那一次
+/// 可能还按旧版本判，后台刷新后下一次就对。
+pub(crate) fn chat_cli_version(agent: &'static dyn meowo_agent::AgentPlugin) -> Option<String> {
+    let id = agent.id().as_str().to_string();
+    let known = last_known_versions().lock().ok().and_then(|m| m.get(&id).cloned());
+    match known {
+        Some(version) => {
+            let _ = std::thread::Builder::new()
+                .name("chat-version-refresh".into())
+                .spawn(move || remember_version(agent));
+            version
+        }
+        None => remember_version(agent),
+    }
+}
+
+fn last_known_versions() -> &'static std::sync::Mutex<std::collections::HashMap<String, Option<String>>> {
+    static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Option<String>>>> =
+        std::sync::OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+fn remember_version(agent: &'static dyn meowo_agent::AgentPlugin) -> Option<String> {
+    let version = crate::probe_cli_version(agent);
+    if let Ok(mut m) = last_known_versions().lock() {
+        m.insert(agent.id().as_str().to_string(), version.clone());
+    }
+    version
+}
+
+/// App 启动时在后台探测设置里选了对话界面的那几家，第一次新建对话会话不用等。
+pub(crate) fn prewarm_versions() {
+    let _ = std::thread::Builder::new().name("chat-version-prewarm".into()).spawn(|| {
+        for (id, ui) in crate::settings::load_settings().agent_ui {
+            if ui != "chat" {
+                continue;
+            }
+            if let Some(agent) = meowo_agent::registry::by_id(&id).filter(|a| a.chat_protocol().is_some()) {
+                remember_version(agent);
+            }
+        }
+    });
+}
+
 /// App 退出时收掉所有对话界面进程，连同它们拉起的子进程（MCP、正在跑的命令）。不收的话它们靠 stdin
 /// 断开才退，回合进行中会带着工具子进程在后台无人看着继续跑。Windows 上 Orca 同样在退出时杀整棵进程树。
 /// 会话行写成已结束，下次打开对话页可以「恢复」回到对话。

@@ -2104,7 +2104,7 @@ fn reopen_chat_session_blocking(
     }
     if !meowo_agent::acp::chat_version_ok(
         agent.chat_protocol().and_then(|p| p.min_version()),
-        crate::probe_cli_version(agent).as_deref(),
+        crate::acp::chat_cli_version(agent).as_deref(),
     ) {
         return Err(format!("{} 版本太低，用不了对话界面", agent.display_name()));
     }
@@ -2196,7 +2196,7 @@ pub(crate) async fn new_session_inner(
         if crate::acp::session::chat_ui_selected(agent.id().as_str())
             && meowo_agent::acp::chat_version_ok(
                 agent.chat_protocol().and_then(|p| p.min_version()),
-                crate::probe_cli_version(agent).as_deref(),
+                crate::acp::chat_cli_version(agent).as_deref(),
             )
         {
             let sid = crate::acp::start(app, broker, &provider, &argv, &dir, &env, &selections)?;
