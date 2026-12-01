@@ -93,11 +93,12 @@ pub enum ChatProtocol {
 }
 
 impl ChatProtocol {
-    /// 对话界面要求的最低 CLI 版本。ACP 各家按插件声明；Claude、Codex 没有查证过的下限，不设
-    /// （已实测 claude 2.1.333、codex 0.169）。
+    /// 对话界面要求的最低 CLI 版本。ACP 各家按插件声明；Codex app-server 的协议（thread/turn、
+    /// requestUserInput、availableDecisions）0.136.0 起才齐；Claude 不设统一下限，按单个参数判断。
     pub fn min_version(&self) -> Option<&'static str> {
         match self {
             ChatProtocol::Acp(spec) if !spec.min_version.is_empty() => Some(spec.min_version),
+            ChatProtocol::CodexAppServer => Some("0.136.0"),
             _ => None,
         }
     }
@@ -195,7 +196,9 @@ mod tests {
         assert_eq!(floor("opencode"), Some("1.18.31"));
         assert_eq!(floor("kimi"), Some("2.5.0"));
         assert_eq!(floor("claude"), None);
-        assert_eq!(floor("codex"), None);
+        assert_eq!(floor("codex"), Some("0.136.0"));
+        assert!(!chat_version_ok(floor("codex"), Some("codex-cli 0.135.9")));
+        assert!(chat_version_ok(floor("codex"), Some("codex-cli 0.169.0")));
     }
     use crate::registry::by_id;
 
