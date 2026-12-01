@@ -77,7 +77,7 @@ struct AcpSession {
     stopping: AtomicBool,
 }
 
-/// 子进程 stderr 的末尾（照 Orca 的 `stderrTail`）：后台线程一直读，只留最后 [`STDERR_TAIL_BYTES`] 字节。
+/// 子进程 stderr 的末尾：后台线程一直读，只留最后 [`STDERR_TAIL_BYTES`] 字节。
 /// 不读的话管道写满会把 CLI 卡住；全丢（以前的 `Stdio::null()`）则出错时什么线索都没有。
 #[derive(Clone, Default)]
 struct StderrTail {
@@ -200,8 +200,8 @@ impl Launched {
         let _ = self.child.wait();
     }
 
-    /// 启动途中某一步失败：结束子进程，把 ACP 错误和 stderr 末尾整理成给用户看的错误（照 Orca
-    /// `withAcpStartupDiagnostic`：RPC 原话 + stderr 末尾；未登录只说未登录）。
+    /// 启动途中某一步失败：结束子进程，把 ACP 错误和 stderr 末尾整理成给用户看的错误（RPC 原话 +
+    /// stderr 末尾；未登录只说未登录）。
     fn abort(&mut self, name: &str, what: &str, e: &AcpError) -> StartError {
         self.kill();
         startup_error(name, what, e, &self.stderr.settled_text(Duration::from_millis(500)))
@@ -230,7 +230,7 @@ fn startup_error(name: &str, what: &str, e: &AcpError, stderr: &str) -> StartErr
     }
 }
 
-/// ACP 错误里给人看的原话：`data` 是字符串或带 `details` 时用它（照 Orca `acpErrorDataWords`），否则用 message。
+/// ACP 错误里给人看的原话：`data` 是字符串或带 `details` 时用它，否则用 message。
 fn error_words(e: &AcpError) -> String {
     match e {
         AcpError::Rpc { message, data, .. } => {
@@ -248,7 +248,7 @@ fn error_words(e: &AcpError) -> String {
     }
 }
 
-/// `session/prompt` 失败的种类（照 Orca `acp-session-call.ts` 与 OpenCode dialect）：-32000 是未登录；
+/// `session/prompt` 失败的种类：-32000 是未登录；
 /// `data.errorName` 是服务商失败名的归服务商；其余按原话归类。
 fn prompt_failure_kind(e: &AcpError) -> Kind {
     match e {
@@ -428,14 +428,14 @@ pub(crate) fn start(
     Ok(sid)
 }
 
-/// 重新打开已结束的对话会话，回到对话里接着聊（照 Orca 对话进程退出后下次发消息时重新拉起、接上会话）。
+/// 重新打开已结束的对话会话，回到对话里接着聊：重新拉起进程、接上原会话。
 ///
 /// - 按 `initialize` 声明的能力接上 `prior_acp_id`：有 `sessionCapabilities.resume` 先用 `session/resume`，
 ///   接不上且有 `loadSession` 再用 `session/load`。优先 resume：对话页读 CLI 自己的存储（D11），不需要
 ///   load 回放历史（回放的通知在会话挂上之前到达，读线程不处理）。
 /// - 原会话找不到（-32002；kimi 2.8.1 报 -32602 并在 data 里带回这个 id）且这条会话没交换过回合：`session/new`
-///   新开，同一行改指新 id。交换过回合、或其他失败：报「会话没能恢复」，不悄悄新开（照 Orca
-///   `acp-session-reopen-failure.ts`；新开会让对话页读不到原来的内容）。
+///   新开，同一行改指新 id。交换过回合、或其他失败：报「会话没能恢复」，不悄悄新开（新开会让对话页
+///   读不到原来的内容）。
 /// - 权限档按 `tier` 重新设，设不上同样失败。
 /// - 沿用原会话行 `sid`，状态写回 waiting。失败时子进程结束、会话行保持已结束，失败原因经
 ///   [`failure::report`] 显示在这条对话的输入框上方，同时作为 `Err` 返回。
@@ -540,7 +540,7 @@ enum ReopenVerdict {
     Fail,
 }
 
-/// 接不上原会话时怎么办（照 Orca `acpReopenTakeover`）。`exchanged` 只在原会话确实不存在时才查。
+/// 接不上原会话时怎么办。`exchanged` 只在原会话确实不存在时才查。
 fn reopen_verdict(e: &AcpError, prior_acp_id: &str, exchanged: impl FnOnce() -> bool) -> ReopenVerdict {
     let not_found = match e {
         AcpError::Rpc { code: RESOURCE_NOT_FOUND, .. } => true,
@@ -574,7 +574,7 @@ fn tier_label(tier: AcpTier) -> &'static str {
 }
 
 /// 这一档要写的 mode。这家没声明对应 mode 时：完全访问且由宿主答请求的（OpenCode）不写；请求批准不写
-/// （照 CLI 默认就会问）；其余退回请求批准那一档（照 Orca：存下的档这家没有时按询问走，绝不放宽）。
+/// （照 CLI 默认就会问）；其余退回请求批准那一档（这家没有的档按询问走，绝不放宽）。
 fn wanted_mode(spec: &AcpLaunchSpec, tier: AcpTier) -> Option<&'static str> {
     spec.modes.mode_for(tier).or(match tier {
         AcpTier::Ask => None,
@@ -591,8 +591,8 @@ enum ModeWrite {
     SetMode,
 }
 
-/// 按 `session/new|resume|load` 的回包决定怎么写 mode：有 category 为 mode 的 `configOptions` 就用它
-/// （照 Orca `modeConfigId`），否则 `session/set_mode`。回包列了可选值而 `mode` 不在里面：`Err`。
+/// 按 `session/new|resume|load` 的回包决定怎么写 mode：有 category 为 mode 的 `configOptions` 就用
+/// `session/set_config_option`，否则 `session/set_mode`。回包列了可选值而 `mode` 不在里面：`Err`。
 fn plan_mode_write(opened: &Value, mode: &str) -> Result<ModeWrite, ()> {
     let option = opened["configOptions"]
         .as_array()
@@ -632,7 +632,7 @@ fn config_confirmed(reply: &Value, config_id: &str, mode: &str) -> bool {
         .is_some_and(|o| o["currentValue"] == mode)
 }
 
-/// 照用户选的档写 mode，设不上就失败（照 Orca `applyAcpHandshakePermissionMode`）：不悄悄停在 CLI 的
+/// 照用户选的档写 mode，设不上就失败：不悄悄停在 CLI 的
 /// 默认档，免得用户以为在「请求批准」，实际跑在更松的档上（或反过来）。
 fn apply_permission_mode(
     peer: &Peer,
@@ -720,7 +720,7 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
             );
             match &result {
                 Err(AcpError::Closed) => return, // 进程退出由 Closed 处理收尾
-                // 回合失败显示在输入框上方（照 Orca `acpPromptFailureEnding`），不再吞掉。
+                // 回合失败显示在输入框上方，不再吞掉。
                 Err(e) => failure::report(
                     session_id,
                     prompt_failure_kind(e),
@@ -804,8 +804,7 @@ fn on_incoming(
     }
 }
 
-/// 进程退出：撤卡、收尾会话行。不是用户结束的，把 stderr 末尾作为原因显示出来（照 Orca 会话意外结束时
-/// 附 `stderrTail`）。只对还在会话表里的会话做一次。
+/// 进程退出：撤卡、收尾会话行。不是用户结束的，把 stderr 末尾作为原因显示出来。只对还在会话表里的会话做一次。
 fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
     let Some(session) = sessions().lock().ok().and_then(|mut s| s.remove(&sid)) else {
         return;
@@ -868,8 +867,8 @@ fn ask_permission(
     params: &Value,
 ) -> Value {
     let options = params["options"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    // Antigravity 没有表单能力时把提问伪装成权限请求：做成提问卡，完全访问也不替用户答（照 Orca
-    // antigravity-dialect 「never auto-approve them, even in yolo mode」）。
+    // Antigravity 没有表单能力时把提问伪装成权限请求：做成提问卡，完全访问也不替用户答：
+    // 这是在问用户，不是在要权限。
     if let Some(card) = interaction_question(provider, sid, params) {
         let decision = hold(broker, sid, &card);
         return interaction_outcome(&decision, options);
@@ -988,8 +987,8 @@ fn interaction_outcome(decision: &ApprovalDecision, options: &[Value]) -> Value 
 }
 
 /// `elicitation/create` 的 form 模式 → 提问卡，作答后回 `{action:"accept", content}`；撤回或跳过回
-/// `{action:"cancel"}`，拒绝回 `{action:"decline"}`。表单看不懂时回 -32602（照 Orca
-/// `acp-form-elicitation.ts` 的 `Unsupported ACP elicitation form`）。
+/// `{action:"cancel"}`，拒绝回 `{action:"decline"}`。表单看不懂时回 -32602
+/// `Unsupported ACP elicitation form`。
 fn ask_form(
     broker: &crate::pty::PtyBroker,
     provider: &str,
@@ -1020,7 +1019,7 @@ struct FormField {
     question: String,
     header: Option<String>,
     kind: FieldKind,
-    /// 写自由文字的配套字段（`<key>_other` 这类，照 Orca 的 OTHER_SUFFIXES）。
+    /// 写自由文字的配套字段（`<key>_other`、`<key>__other`、`<key>_custom`）。
     other_key: Option<String>,
 }
 
