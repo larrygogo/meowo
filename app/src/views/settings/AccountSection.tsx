@@ -1507,7 +1507,15 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
                 }}
                 label={t.account.rosterOpenAs}
               />
-            ) : <span className="agent-row-seg-slot" />}
+            ) : (
+              <span
+                className="agent-row-seg-slot agent-row-term-only"
+                title={t.account.rosterTerminalOnlyHint(a.display_name)}
+                data-testid={"agent-terminal-only-" + a.id}
+              >
+                {t.account.rosterTerminalOnly}
+              </span>
+            )}
             <ActionMenu items={menuItems} label={t.account.rosterMenu} testId={"agent-menu-" + a.id} />
           </div>
           <ChevronIcon dir={open ? "down" : "right"} className="agent-row-chev" />

@@ -3681,6 +3681,8 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 .agent-row-ctrls .seg { height: 28px; }
 .agent-row-ctrls .seg-btn { font-size: 12px; padding: 0 var(--sp-10); }
 .agent-row-seg-slot { width: 96px; }
+/* 没有对话界面：切换的位置写「仅终端」，弱化显示，悬停看原因。 */
+.agent-row-term-only { font-size: 12px; color: var(--stg-muted-fg); text-align: center; cursor: help; }
 .agent-row-chev { flex: none; color: var(--stg-muted-fg); }
 .agent-row-sub > span + span::before { content: " · "; }
 .agent-row-detail { margin-top: var(--sp-8); padding-left: 40px; display: flex; flex-direction: column; }

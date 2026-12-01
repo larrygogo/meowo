@@ -240,8 +240,12 @@ describe("AccountSection agent 卡", () => {
     );
     render(<AccountSection />);
     const codexRow = await screen.findByTestId("agent-row-codex");
-    // claude 不支持对话界面：不给分段（留占位对齐）。
+    // claude 在这里设成不支持对话界面：不给分段，同一位置写「仅终端」，悬停说原因（不是静默没有）。
     expect(screen.getByTestId("agent-row-claude").querySelector(".agent-row-ctrls .seg")).toBeNull();
+    const termOnly = screen.getByTestId("agent-terminal-only-claude");
+    expect(termOnly.textContent).toBe(zh.account.rosterTerminalOnly);
+    expect(termOnly.getAttribute("title")).toBe(zh.account.rosterTerminalOnlyHint("Claude Code"));
+    expect(within(codexRow).queryByTestId("agent-terminal-only-codex")).toBeNull();
     fireEvent.click(within(codexRow).getByRole("radio", { name: zh.account.rosterOpenChat }));
     await waitFor(() => expect(api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ agent_ui: { codex: "chat" } })));
     // 分段在行头里，点它不展开这一行。

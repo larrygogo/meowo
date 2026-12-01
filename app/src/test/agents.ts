@@ -433,8 +433,8 @@ export function descriptors(installed: string[]): AgentDescriptor[] {
     proxy_covers_all_launches: PROXY_COVERS_ALL_LAUNCHES.has(id),
     proxy_accepts_socks: PROXY_ACCEPTS_SOCKS.has(id),
     supports_account: SUPPORTS_ACCOUNT.has(id),
-    // 与后端同源：声明了 ACP 的只有 kimi（plugins/kimi/mod.rs 的 ACP）。
-    supports_chat_ui: id === "kimi",
+    // 与后端同源：声明了对话协议的几家（ACP：kimi、opencode、antigravity；claude stream-json；codex app-server）。
+    supports_chat_ui: ["kimi", "opencode", "antigravity", "claude", "codex"].includes(id),
     hook_toggle: false,
     supports_api_key_login: SUPPORTS_API_KEY_LOGIN.has(id),
     // 现役有账号能力的几家都声明了登录入口、也能登出；antigravity 在测试环境不注册账号能力。

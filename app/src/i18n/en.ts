@@ -2372,6 +2372,8 @@ export const en: Dict = {
     rosterOpenAs: "Open as",
     rosterOpenChat: "Chat",
     rosterOpenTerminal: "Terminal",
+    rosterTerminalOnly: "Terminal only",
+    rosterTerminalOnlyHint: (name: string) => `${name} has no chat view yet; new sessions open in a terminal`,
     rosterExtensions: "Extensions",
     rosterExtensionsHint: "Skills, MCP servers and hooks",
     rosterExtensionsView: "View",
