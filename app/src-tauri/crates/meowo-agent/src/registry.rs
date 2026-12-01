@@ -213,6 +213,12 @@ pub trait AgentPlugin: Sync {
         None
     }
 
+    /// 对话界面走哪种结构化协议（见 [`crate::acp::ChatProtocol`]）。默认：声明了 ACP 就走 ACP；
+    /// Claude、Codex 各有自己的协议，在插件里覆盖。None = 只有终端。
+    fn chat_protocol(&self) -> Option<crate::acp::ChatProtocol> {
+        self.acp().map(crate::acp::ChatProtocol::Acp)
+    }
+
     /// 分叉会话的方式（见 [`ForkMode`]）。None = 不支持，前端不给入口。
     fn fork_mode(&self) -> Option<ForkMode> {
         None

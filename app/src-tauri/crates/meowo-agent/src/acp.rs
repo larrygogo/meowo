@@ -68,7 +68,7 @@ pub fn acp_permission_tier(
         .iter()
         .find(|o| o.id == "permission" || o.id == "approval")?;
     let picked = selections.get(option.id)?;
-    let choice = option.choices.iter().find(|c| &c.id == picked)?;
+    let choice = option.choices.iter().find(|c| c.id == picked)?;
     if choice.risk {
         return Some(AcpTier::FullAccess);
     }
@@ -80,6 +80,29 @@ pub fn acp_permission_tier(
         (Ask::Risky, _) | (_, Ask::Risky) => AcpTier::Auto,
         _ => AcpTier::Ask,
     })
+}
+
+/// 对话界面用哪种结构化协议。同 Orca：Claude 走 stream-json（Agent SDK 同款控制协议），Codex 走
+/// `codex app-server`，其余家走 ACP。三种协议的宿主都只管进程、回合状态与权限卡，对话内容照旧读
+/// CLI 自己的会话存储（decisions D11）。
+#[derive(Debug, Clone, Copy)]
+pub enum ChatProtocol {
+    Acp(&'static AcpLaunchSpec),
+    ClaudeStreamJson,
+    CodexAppServer,
+}
+
+/// Claude stream-json 会话按档追加的启动参数（同 Orca `claudeStructuredPermissionOptions`）：
+/// 请求批准 `default`（2.1.333 帮助列的是 manual，default 仍被接受）、接受编辑 `acceptEdits`、
+/// 替我批准 `auto`、完全访问用 `--dangerously-skip-permissions`；没选（跟 Claude 自己的设置）不传。
+pub fn claude_permission_args(tier: Option<AcpTier>) -> &'static [&'static str] {
+    match tier {
+        None => &[],
+        Some(AcpTier::Ask) => &["--permission-mode", "default"],
+        Some(AcpTier::AcceptEdits) => &["--permission-mode", "acceptEdits"],
+        Some(AcpTier::Auto) => &["--permission-mode", "auto"],
+        Some(AcpTier::FullAccess) => &["--dangerously-skip-permissions"],
+    }
 }
 
 // 「在终端继续」不单独声明：ACP 会话与终端会话共用 CLI 自己的会话存储，直接走现有的恢复会话
@@ -128,5 +151,20 @@ mod tests {
         assert_eq!(agy.full_access_args, ["--dangerously-skip-permissions"]);
         assert_eq!(agy.modes.mode_for(AcpTier::AcceptEdits), Some("accept-edits"));
         assert_eq!(agy.modes.mode_for(AcpTier::Auto), None);
+    }
+
+    /// Claude 走 stream-json，不走 ACP；名单行照样有「对话 / 终端」切换。
+    #[test]
+    fn claude_chat_uses_stream_json_with_orca_permission_args() {
+        let claude = by_id("claude").unwrap();
+        assert!(claude.acp().is_none());
+        assert!(matches!(claude.chat_protocol(), Some(ChatProtocol::ClaudeStreamJson)));
+        assert!(matches!(by_id("kimi").unwrap().chat_protocol(), Some(ChatProtocol::Acp(_))));
+        let args = |choice: &str| claude_permission_args(tier("claude", "permission", choice));
+        assert_eq!(args("default"), ["--permission-mode", "default"]);
+        assert_eq!(args("acceptEdits"), ["--permission-mode", "acceptEdits"]);
+        assert_eq!(args("auto"), ["--permission-mode", "auto"]);
+        assert_eq!(args("bypassPermissions"), ["--dangerously-skip-permissions"]);
+        assert!(args("own").is_empty());
     }
 }

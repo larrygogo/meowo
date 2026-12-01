@@ -47,7 +47,8 @@ proxy_accepts_socks: boolean,
  */
 supports_account: boolean, 
 /**
- * 有没有「对话界面」（＝插件声明了 ACP 启动信息，见 [`crate::acp`]）。为 true 时设置页给出
+ * 有没有「对话界面」（＝插件声明了对话协议：ACP、Claude stream-json 或 Codex app-server，见
+ * [`crate::acp::ChatProtocol`]）。为 true 时设置页给出
  * 「新会话用终端 / 对话界面」的选择；默认终端。
  */
 supports_chat_ui: boolean, 

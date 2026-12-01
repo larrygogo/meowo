@@ -51,7 +51,7 @@ pub(crate) fn is_active(session_id: i64) -> bool {
 
 /// 这家 agent 新建会话是否走对话界面：声明了 ACP 且用户在设置里选了「对话界面」。默认终端。
 pub(crate) fn chat_ui_selected(agent_id: &str) -> bool {
-    meowo_agent::registry::by_id(agent_id).is_some_and(|a| a.acp().is_some())
+    meowo_agent::registry::by_id(agent_id).is_some_and(|a| a.chat_protocol().is_some())
         && crate::settings::load_settings()
             .agent_ui
             .get(agent_id)
@@ -178,7 +178,7 @@ pub(crate) fn start(
     Ok(sid)
 }
 
-fn create_row(provider: &str, cwd: &str, acp_id: &str, pid: u32) -> Result<i64, String> {
+pub(super) fn create_row(provider: &str, cwd: &str, acp_id: &str, pid: u32) -> Result<i64, String> {
     let store = crate::open_store(&crate::db_path())?;
     let now = crate::now_ms();
     let (root, name) = meowo_reporter::dispatch::project_root_and_name_pub(cwd);

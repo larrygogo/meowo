@@ -466,6 +466,12 @@ static BROKER_QUESTION: crate::caps::BrokerQuestionCap = crate::caps::BrokerQues
 static BROKER_APPROVAL: crate::caps::BrokerApprovalCap = crate::caps::BrokerApprovalCap;
 
 impl AgentPlugin for Claude {
+    /// 对话界面走 stream-json（`claude -p --input-format stream-json --output-format stream-json`，
+    /// Agent SDK 同款控制协议），同 Orca；Claude 没有 ACP 子命令。
+    fn chat_protocol(&self) -> Option<crate::acp::ChatProtocol> {
+        Some(crate::acp::ChatProtocol::ClaudeStreamJson)
+    }
+
     /// `--add-dir` 把 Lead 目录算进工作区：default/acceptEdits 档写它不再弹审批。
     fn lead_dir_grant(&self, dir: &std::path::Path, _env: &[(String, String)]) -> Option<crate::lead_paths::LeadDirGrant> {
         Some(crate::lead_paths::LeadDirGrant::Args(vec!["--add-dir".into(), dir.to_string_lossy().into_owned()]))

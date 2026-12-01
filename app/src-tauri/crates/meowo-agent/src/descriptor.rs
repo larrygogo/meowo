@@ -38,7 +38,8 @@ pub struct AgentDescriptor {
     /// 当时没有账号概念的 agent（已移除的 gemini、早期的 opencode）因此被判成「未登录」，亮出一个必然失败的按钮。**给出走不通的入口，
     /// 比不给入口更糟**——用户会以为是自己的问题，反复去点。
     pub supports_account: bool,
-    /// 有没有「对话界面」（＝插件声明了 ACP 启动信息，见 [`crate::acp`]）。为 true 时设置页给出
+    /// 有没有「对话界面」（＝插件声明了对话协议：ACP、Claude stream-json 或 Codex app-server，见
+    /// [`crate::acp::ChatProtocol`]）。为 true 时设置页给出
     /// 「新会话用终端 / 对话界面」的选择；默认终端。
     #[serde(default)]
     pub supports_chat_ui: bool,
@@ -148,7 +149,7 @@ impl AgentDescriptor {
             usage_name: plugin.usage_name().to_string(),
             installed: plugin.is_installed(),
             supports_proxy: plugin.proxy().is_some(),
-            supports_chat_ui: plugin.acp().is_some(),
+            supports_chat_ui: plugin.chat_protocol().is_some(),
             hook_toggle: crate::family::is_member(plugin.id().as_str()),
             // 没声明 ProxySpec 的 agent 这两项无意义（前端也不会给它代理行）。
             proxy_covers_all_launches: plugin.proxy().is_some_and(|spec| spec.config_env),
