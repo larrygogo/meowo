@@ -1466,6 +1466,16 @@ impl Store {
     /// 旧守卫（`last_event_at <= now`）会把整次收尾静默丢掉,而 end 是**唯一没有自愈**的
     /// 转换,丢一次卡片就永远活着。误杀方向有自愈:resume 复活走 revive_for_resume/
     /// revive_if_ended,新活动走 revive_if_ended_running。last_event_at 取 MAX 防时钟倒退。
+    /// 对话界面重新打开时换了新的原生会话 id（原会话没交换过回合、CLI 没存下来，只能新开）：
+    /// 同一行改指新 id，左侧仍是这一行。新 id 已被别的行占用时报错，不并行。
+    pub fn rebind_session_id(&self, session_id: i64, new_cc_session_id: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE sessions SET cc_session_id=?2 WHERE id=?1",
+            rusqlite::params![session_id, new_cc_session_id],
+        )?;
+        Ok(())
+    }
+
     pub fn end_session(&self, session_id: i64, now_ms: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE sessions SET status = 'ended', pending_review = NULL, pid = NULL, \
