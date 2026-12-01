@@ -3188,11 +3188,23 @@ impl PtyBroker {
         timeout: std::time::Duration,
     ) -> ApprovalDecision {
         use meowo_protocol::runtime_request::RuntimeRequestStatus;
+        // 对话宿主转来的提问（Claude 的 AskUserQuestion、Codex 的 requestUserInput、ACP 的表单提问）
+        // 和 hook 的挂起代答走同一个出口：先入题面表，发 interactive-question，前端渲染可作答的
+        // 提问卡。只进审批表的话，审批出口按设计跳过提问、题面出口又读不到它，会话卡死在提问上。
+        let question = request.tool_name == "AskUserQuestion";
+        if question {
+            if let Ok(mut questions) = self.attach.interactive_questions.lock() {
+                questions.insert(request.session_id, (request.clone(), crate::now_ms()));
+            }
+        }
         let (tx, rx) = mpsc::channel();
         if self
             .insert_pending_approval(request, tx, &crate::db_path())
             .is_err()
         {
+            if question {
+                self.clear_interactive_question(request.session_id);
+            }
             return ApprovalDecision::Pass;
         }
         let hold = self.ensure_approval_window(request.session_id);
@@ -3201,14 +3213,23 @@ impl PtyBroker {
                 approvals.remove(&request.request_id);
             }
             self.record_runtime_request_outcome(request, status, reason, None);
-            self.emit_approval_ended(request, status);
+            if question {
+                // 答过、撤回或进程退出：题面一并收掉，轮询不会把它弹回来。
+                self.clear_interactive_question(request.session_id);
+            } else {
+                self.emit_approval_ended(request, status);
+            }
             self.clear_pending_review_if_no_requests(&crate::db_path(), request.session_id);
         };
         if matches!(hold, ApprovalHold::Reject) {
             finish(RuntimeRequestStatus::Cancelled, "consumer_unavailable");
             return ApprovalDecision::Pass;
         }
-        self.emit_pending_approval(request);
+        if question {
+            self.emit_question(request, true);
+        } else {
+            self.emit_pending_approval(request);
+        }
         match rx.recv_timeout(timeout) {
             // 宿主撤回的（用户中断回合、进程退出）记成「已取消」，卡片提示照实说，不说成「在别处处理」。
             Ok(decision) if take_withdrawn(&request.request_id) => {

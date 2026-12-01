@@ -9,7 +9,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { folderName, pathKey, unquotePath } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
 import { appConfirm } from "../confirm";
-import { forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, cancelAcpTurn, stopAcpSession, reopenChatSession, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow,  refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
+import { forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, cancelAcpTurn, stopAcpSession, reopenChatSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow,  refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
 import { hasEscLayers } from "../escLayers";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useVisibleInterval } from "../hooks/useVisibleInterval";
@@ -1634,10 +1634,6 @@ export function ChatWindow() {
   const [desktopFold, setDesktopFold] = useState(false);
   const [phoneFold, setPhoneFold] = useState(() => (remoteUi() ? remoteTurnFolding() : null));
   useSettingsEffect((settings) => setDesktopFold(settings.chat_turn_folding === true));
-  // 设置里这家选的是对话界面：已结束的会话「恢复」回到对话（照 Orca：对话会话下次发消息自动接上），
-  // 不再一律去终端。
-  const [chatUiAgents, setChatUiAgents] = useState<Record<string, string>>({});
-  useSettingsEffect((settings) => setChatUiAgents(settings.agent_ui ?? {}));
   useEffect(() => {
     if (!remoteUi()) return;
     const sync = () => setPhoneFold(remoteTurnFolding());
@@ -4186,13 +4182,17 @@ export function ChatWindow() {
     return () => { cancelled = true; };
   }, [endedHere, sessionId]);
   // 换了会话或会话恢复了就不再显示（id 对不上即作废，省一次清零的 effect）。
-  const crashShown = endedHere && crash?.id === sessionId ? crash : null;
+  // 对话进程自己报了失败（崩溃原因已在 acpFailure 里）：终端快照里那次退出是更早的一段，不再显示。
+  const crashShown = endedHere && crash?.id === sessionId && !history?.acpFailure ? crash : null;
   // 已被跨 provider 切换接替的会话：只读回看。禁发优先于其它门卡——「恢复会话」对它
   // 是错误动作（会让接续链分叉，store 层也会拒绝再次接替），唯一正确的出口是去链尾。
   const supersededTo = history?.supersededBy ?? null;
   // gate 态(外部占用/已结束/已被接替)禁用而非卸载:卸载会把输入框草稿整个藏起来,
   // 禁用则草稿原样可见,门卡横幅在上方给出唯一可行的动作(接管/恢复/去链尾)。
   const composerDisabled = composerLocked || composerGated || supersededTo != null;
+  // 同一条错误只显示一处：带按钮的（在终端打开、去登录、重试）在底部错误条，不带的在门卡里。
+  const sendErrorHasExits = !!sendErrorExit && (!!sendErrorExit.retry || !!sendErrorExit.terminal || !!sendErrorExit.actions?.length);
+  const gateShowsError = supersededTo == null && composerGated && !dirGone && !sendErrorHasExits && sendError !== t.chat.sendNeedsTakeover;
   // 终端页拖入文件 → 路径写进托管 PTY。后台/外部占用/已结束/已被接替的会话没有可写的
   // 终端,静默忽略(composer 同样被门卡锁着,此处不另起提示)。写失败走发送错误条,
   // 不许「拖了没反应」。
@@ -4219,18 +4219,21 @@ export function ChatWindow() {
   // 门卡上的「恢复会话」:只拉起托管终端(withSendGuard 里的 ensureWritableTerminal),
   // 不发任何内容;成功后轮询把 ptyManaged 翻真,门卡自动让位给 composer。
   const resumeForChat = () => void withSendGuard(async () => true);
-  // 门卡上的「恢复会话」：这家设成对话界面时在对话里重新打开；打不开（版本不够、CLI 报错）就说原因，
-  // 并给「在终端打开」的出口。其余照旧在终端里恢复。
+  // 门卡上的「恢复会话」按这条会话自己的形态走：对话里开的（launch_args 带对话标记）在对话里
+  // 重新打开，不看这家现在的设置；打不开（版本不够、CLI 报错）就说原因，并给「在终端打开」。
+  // 终端会话（包括「在终端继续」过的）照旧在终端里恢复。
   const [reopening, setReopening] = useState(false);
   const resumeEnded = () => {
-    if (!provider || chatUiAgents[provider] !== "chat") { resumeForChat(); return; }
     setReopening(true);
-    setSendError("");
-    reopenChatSession(sessionId)
-      .catch((error) => setSendError(formatBackendError(error, t.locale), {
-        actions: [{ label: t.chat.acpOpenInTerminal, run: () => { setSendError(""); resumeForChat(); } }],
-      }))
-      .finally(() => setReopening(false));
+    void sessionLaunchSelections(sessionId).then((selections) => {
+      if (selections[CHAT_SESSION_MARKER] !== "chat") { setReopening(false); resumeForChat(); return; }
+      setSendError("");
+      return reopenChatSession(sessionId)
+        .catch((error) => setSendError(formatBackendError(error, t.locale), {
+          actions: [{ label: t.chat.acpOpenInTerminal, run: () => { setSendError(""); resumeForChat(); } }],
+        }))
+        .finally(() => setReopening(false));
+    });
   };
   // 对话界面（ACP）→「在终端继续」（照 Orca：ACP 会话随时可回到 CLI 自己的终端界面）：先结束 ACP 进程，
   // 会话行收尾成 ended、history 不再带 acp 后，走与「恢复会话」同一条路在托管终端里接着这个会话
@@ -4260,18 +4263,19 @@ export function ChatWindow() {
   const shownFailureSeq = useRef<{ session: number; seq: number } | null>(null);
   const acpFailure = history?.acpFailure ?? null;
   useEffect(() => {
-    if (!acpFailure) return;
+    // 等 agent 名单到了再上屏：名单没到时 agentName 只能退回 id（「claude 没接受…」）。
+    if (!acpFailure || !agentsForOptions) return;
     const seen = shownFailureSeq.current;
     if (seen && seen.session === sessionId && seen.seq === acpFailure.seq) return;
     shownFailureSeq.current = { session: sessionId, seq: acpFailure.seq };
     setSendError(
-      chatFailureText(acpFailure, agentName(agentsForOptions ?? [], provider ?? ""), t),
+      chatFailureText(acpFailure, agentName(agentsForOptions, provider ?? ""), t),
       acpFailure.kind === "auth" && !remoteUi()
         ? { actions: [{ label: t.chat.acpFailureLogin, run: () => { if (provider) openAgentSettings(provider); } }] }
         : null,
     );
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [acpFailure?.seq, sessionId]);
+  }, [acpFailure?.seq, sessionId, agentsForOptions]);
   const composeRef = useRef<HTMLElement>(null);
 
   // 「仅收起」：零副作用地把卡收走（不向 PTY 写任何字节），同时留一条可再展开的折叠条。
@@ -5697,7 +5701,7 @@ export function ChatWindow() {
           <span>{retiredManaged ? t.chat.managedRetired : externalRunning ? t.chat.sendNeedsTakeover : crashShown ? t.chat.agentCrashed(crashShown.code) : t.chat.composerGateEnded}</span>
           {!retiredManaged && crashShown?.tail && <pre className="chat-compose-gate-tail">{crashShown.tail}</pre>}
           {/* 恢复失败的原因就地可见（接管态的主文案已是同一句，不重复）。 */}
-          {sendError && sendError !== t.chat.sendNeedsTakeover && (
+          {sendError && sendError !== t.chat.sendNeedsTakeover && !sendErrorHasExits && (
             <span className="chat-compose-gate-error" role="alert">{sendError}</span>
           )}
           {/* 恢复失败且这家 agent 没装（被卸载了）：给去设置装它的入口。手机上没有设置窗，不给。 */}
@@ -6516,7 +6520,7 @@ export function ChatWindow() {
           />}
           {/* 其余错误：带出路的给出路（重试 / 看终端画面），一律给「收起」——此前大多数错误
               既没按钮也没关闭钮，只能靠打字清掉（走查 C-4）。key 跟着文案走，换一条错误终端画面收起。 */}
-          {sendError && !imageDraftBlocked && !needsTakeover && !(terminalMenuOpen && !terminalAttention) && <SendErrorExits
+          {sendError && !imageDraftBlocked && !needsTakeover && !(terminalMenuOpen && !terminalAttention) && !(gateShowsError) && <SendErrorExits
             key={sendError}
             exit={sendErrorExit ?? {}}
             sessionId={sessionId}

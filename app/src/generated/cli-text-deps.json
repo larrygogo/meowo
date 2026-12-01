@@ -1152,105 +1152,105 @@
           "needle": "[paste #",
           "note": "2.6.1 真机 2026-11-14（tests/probe_draft_fidelity.rs）：粘贴 60 行后输入框里只剩这个占位，5120 字单行是 `[paste #1 5120 chars]`；kimi.exe 含模板 `[paste #${pasteId} +${n} lines]`",
           "rule": "composer.paste",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:836"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:838"
         },
         {
           "legacy": false,
           "needle": "",
           "note": "2.6.1 真机 2026-11-14（tests/probe_draft_fidelity.rs）：45 行草稿只画最后 12 行，上边框中间嵌 `↑ 33 more`。kimi.exe 里没搜到这段的原样模板（箭头、数字与 more 是运行时拼的），只做样例测试",
           "rule": "composer.overflow",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:815"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:817"
         },
         {
           "legacy": false,
           "needle": "thinking set to",
           "note": "2.5.1 kimi.EXE：`Thinking set to ` 2 处（/effort 成功后的回话）",
           "rule": "effort.confirm",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:719"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:721"
         },
         {
           "legacy": false,
           "needle": "unsupported thinking effort",
           "note": "2.5.1 kimi.EXE：`unsupported thinking effort` 1 处；同一规则里的 `cannot switch models while streaming` 0 处，留作旧版兼容",
           "rule": "effort.reject",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:720"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:722"
         },
         {
           "legacy": false,
           "needle": "cannot undo ",
           "note": "2.5.1 kimi.EXE formatUndoLimitMessage：`Cannot undo ` 4 处，后面的数字与原因是运行时拼的",
           "rule": "undo.reject",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:1094"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:1096"
         },
         {
           "legacy": false,
           "needle": "[image #",
           "note": "2.5.1 kimi.EXE：`[image #` 2 处（输入框里的贴图占位）；`[image:` 1 处是旧形态",
           "rule": "clipboard_image",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:877"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:879"
         },
         {
           "legacy": false,
           "needle": "",
           "note": "2.6.1 kimi.exe：提问表单末尾恒有的自定义答案项（`DEFAULT_OTHER_LABEL = \"Other\"`）。选项只有一个通用词，搜程序文件证明不了什么",
           "rule": "option:kimi:question#0",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:563"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:565"
         },
         {
           "legacy": false,
           "needle": "Type your answer, then press Enter to save.",
           "note": "2.6.1 真机屏幕 2026-11-15（probe_kimi_other：按 Other 的数字键之后题干下方的提示）；程序文件里是原句",
           "rule": "option-ready:kimi:question#0",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:568"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:570"
         },
         {
           "legacy": false,
           "needle": "Approve once",
           "note": "2.6.1 kimi.exe `DEFAULT_APPROVAL_CHOICES` 与真机屏幕 2026-11-14；计划审阅的 `Approve` 同规则",
           "rule": "option:kimi:command-approval#0",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:603"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:605"
         },
         {
           "legacy": false,
           "needle": "Approve for this session",
           "note": "2.6.1 kimi.exe `DEFAULT_APPROVAL_CHOICES` 与真机屏幕 2026-11-14",
           "rule": "option:kimi:command-approval#1",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:609"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:611"
         },
         {
           "legacy": false,
           "needle": "",
           "note": "2.6.1 真机屏幕 2026-11-14。选项只有一个通用词，搜程序文件证明不了什么；这一项在不在由同屏的问句规则盯着",
           "rule": "option:kimi:command-approval#2",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:615"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:617"
         },
         {
           "legacy": false,
           "needle": "Reject with feedback",
           "note": "2.6.1 kimi.exe `DEFAULT_APPROVAL_CHOICES`（requires_feedback）与真机屏幕 2026-11-14；计划审阅的 `Revise` 同规则",
           "rule": "option:kimi:command-approval#3",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:621"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:623"
         },
         {
           "legacy": false,
           "needle": "Type feedback · ↵ submit.",
           "note": "2.6.1 真机屏幕 2026-11-14（probe_deny_feedback：按 4 之后的页脚）；程序文件里是原句",
           "rule": "option-ready:kimi:command-approval#3",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:626"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:628"
         },
         {
           "legacy": false,
           "needle": "←/→/tab switch",
           "note": "2.5.1 kimi.EXE renderSubmitTab 的提示行；`←/→/tab switch` 2 处，`1-${n} / ↵ choose` 是运行时拼的",
           "rule": "attention:kimi:question",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:546"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:548"
         },
         {
           "legacy": false,
           "needle": "run this command?",
           "note": "2.5.1 kimi.EXE：`Run this command?` 在审批问句表里（与 Write this file? 等并列）",
           "rule": "attention:kimi:command-approval",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:579"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/kimi/mod.rs:581"
         },
         {
           "legacy": true,
@@ -1370,21 +1370,21 @@
           "needle": "do you trust the files in this folder",
           "note": "0.16x 之前的信任页标题；0.166.0 改为 `Trust this folder?`（codex.exe 里 `do you trust` 0 处）",
           "rule": "literal:do you trust the files in this folder",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:530"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:537"
         },
         {
           "legacy": true,
           "needle": "do you trust the contents of this directory",
           "note": "更早版本的信任页标题；0.166.0 已无",
           "rule": "literal:do you trust the contents of this directory",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:531"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:538"
         },
         {
           "legacy": false,
           "needle": "trust this folder?",
           "note": "",
           "rule": "literal:trust this folder?",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:532"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:539"
         },
         {
           "legacy": false,
@@ -1510,28 +1510,28 @@
           "needle": "Ask Codex to do anything",
           "note": "0.167.2 真机 2026-11-14（probe_tui_script cells）：空输入框的暗色占位",
           "rule": "composer.empty",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:449"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:456"
         },
         {
           "legacy": false,
           "needle": "Pasted Content ",
           "note": "0.167.2 真机 2026-11-14（tests/probe_draft_fidelity.rs）：粘贴 5120 字后输入框里只剩这个占位（60 行的粘贴是 `[Pasted Content 2219 chars]`）；codex.exe 含模板 `[Pasted Content ` + 字数 + ` chars]`",
           "rule": "composer.paste",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:464"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:471"
         },
         {
           "legacy": false,
           "needle": "",
           "note": "0.167.2 真机 2026-11-14（tests/probe_draft_fidelity.rs）：45 行草稿只画最后 22 行，首行最右一列画 `↑`。标记只有一个箭头字符，程序文件里没有可搜的原样片段，只做样例测试",
           "rule": "composer.overflow",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:465"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:472"
         },
         {
           "legacy": false,
           "needle": "[image #",
           "note": "0.166.0 codex.exe 含 `- [Image #…]` 模板（附件占位，与输入框里的贴图占位同一写法）",
           "rule": "clipboard_image",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:489"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:496"
         },
         {
           "legacy": false,
@@ -1675,28 +1675,28 @@
           "needle": "",
           "note": "运行时拼接：状态栏右侧的模式名、模型名、effort 分别渲染，中间点由模板插入；`auto` 在程序文件里是通用词，不搜",
           "rule": "literal:auto · ",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:320"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:326"
         },
         {
           "legacy": false,
           "needle": "",
           "note": "运行时拼接：同 auto · ",
           "rule": "literal:accept-edits · ",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:324"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:330"
         },
         {
           "legacy": false,
           "needle": "",
           "note": "运行时拼接：同 auto · ",
           "rule": "literal:plan · ",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:328"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:334"
         },
         {
           "legacy": false,
           "needle": "write-in",
           "note": "",
           "rule": "literal:write-in",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:477"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:483"
         },
         {
           "legacy": false,
@@ -1710,7 +1710,7 @@
           "needle": "auto mode: edits",
           "note": "1.5.18 真机 run2/27：auto 档空输入框的占位；plan / accept-edits 档各有一句，default 档没有占位",
           "rule": "composer.empty",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:364"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:370"
         },
         {
           "legacy": false,
@@ -1752,56 +1752,56 @@
           "needle": "run this command?",
           "note": "同 screen:approval_panel",
           "rule": "attention:antigravity:command-approval",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:386"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:392"
         },
         {
           "legacy": false,
           "needle": "yes, run command",
           "note": "1.5.18 真机 run2/05；agy.exe 1 处。文件审批 `Yes, allow creation`、访问 `Yes, allow access`、工具 `Yes, allow tool call` 各 1 处",
           "rule": "option:antigravity:command-approval#0",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:402"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:408"
         },
         {
           "legacy": false,
           "needle": "in this conversation for commands that start with",
           "note": "1.5.18 真机 run2/05；agy.exe 格式串 `Yes, and always allow in this conversation for commands that start with '%s'`",
           "rule": "option:antigravity:command-approval#1",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:408"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:414"
         },
         {
           "legacy": false,
           "needle": "(persist to %s)",
           "note": "1.5.18 真机 run2/05；agy.exe 里 4 个格式串都以 `(Persist to %s)` 结尾",
           "rule": "option:antigravity:command-approval#2",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:414"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:420"
         },
         {
           "legacy": false,
           "needle": "yes, and always allow non-workspace access",
           "note": "1.5.18 dev 实例实拍 2026-11-26（写 ~/.meowo 下的 Lead 任务文件时的文件审批）；agy.exe 1 处",
           "rule": "option:antigravity:command-approval#3",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:422"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:428"
         },
         {
           "legacy": false,
           "needle": "no, cancel",
           "note": "1.5.18 真机 run2/05；agy.exe 1 处。另有 `No, deny creation` / `No, deny access` / `No, deny tool call`",
           "rule": "option:antigravity:command-approval#4",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:428"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:434"
         },
         {
           "legacy": false,
           "needle": "",
           "note": "同 screen:question_form：格式串 `Question %d/%d`，不搜",
           "rule": "attention:antigravity:question",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:444"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:450"
         },
         {
           "legacy": false,
           "needle": "do you trust the contents of this project?",
           "note": "1.5.18 真机 run1/00_start；agy.exe 1 处",
           "rule": "attention:antigravity:trust",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:457"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:463"
         },
         {
           "legacy": false,
@@ -1837,14 +1837,14 @@
           "needle": "",
           "note": "运行时拼接：模式名与模型名在底栏分别渲染，中间点由模板插入；`build`、`plan` 在程序文件里是通用词，搜它们证明不了什么",
           "rule": "literal:build · ",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:507"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:513"
         },
         {
           "legacy": false,
           "needle": "",
           "note": "运行时拼接：同 build · ",
           "rule": "literal:plan · ",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:511"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:517"
         },
         {
           "legacy": false,
@@ -1970,56 +1970,56 @@
           "needle": "Ask anything",
           "note": "1.19.5 真机 2026-11-14（probe_tui_script cells）：空输入框的灰色占位，引号里的示例会轮换",
           "rule": "composer.empty",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:455"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:461"
         },
         {
           "legacy": false,
           "needle": "[Pasted ~",
           "note": "1.19.5 真机 2026-11-14（tests/probe_draft_fidelity.rs）：3 行的小粘贴就折成这个占位；opencode.exe 含模板 `[Pasted ~${n} lines]`",
           "rule": "composer.paste",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:472"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:478"
         },
         {
           "legacy": false,
           "needle": "[image ",
           "note": "1.19.3 opencode.exe 内嵌 JS：`[image ${n+1}]`（与 `[pdf ${n+1}]` 并列的附件占位）",
           "rule": "clipboard_image",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:532"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:538"
         },
         {
           "legacy": false,
           "needle": "Allow once",
           "note": "1.19.5 opencode.exe `options:{once:\"Allow once\",always:\"Allow always\",reject:\"Reject\"}` 与真机屏幕 2026-11-14",
           "rule": "option:opencode:command-approval#0",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:384"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:390"
         },
         {
           "legacy": false,
           "needle": "Allow always",
           "note": "1.19.5 opencode.exe 同上",
           "rule": "option:opencode:command-approval#1",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:390"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:396"
         },
         {
           "legacy": false,
           "needle": "",
           "note": "1.19.5 真机屏幕 2026-11-14。选项只有一个通用词，搜程序文件证明不了什么；这一项在不在由同屏的问句规则盯着",
           "rule": "option:opencode:command-approval#2",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:396"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:402"
         },
         {
           "legacy": false,
           "needle": "permission required",
           "note": "1.19.3 opencode.exe：`c(x,k(\"\\u25b3\")),c(j,k(\"permission required\"))`，三角符号与文字分开渲染",
           "rule": "attention:opencode:command-approval",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:367"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:373"
         },
         {
           "legacy": false,
           "needle": "always allow",
           "note": "1.19.5 opencode.exe：权限框第二段 `title:\"Always allow\"`，三角符号与文字分开渲染；真机屏幕见 probe_tui_script 2026-11-14",
           "rule": "attention:opencode:always-allow-confirm",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:413"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:419"
         },
         {
           "legacy": false,

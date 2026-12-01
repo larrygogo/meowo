@@ -78,6 +78,8 @@ struct ClaudeSession {
     full_access: bool,
     /// 是用户（或在终端继续）主动结束的：进程退出时不当成意外报错。
     stopping: std::sync::atomic::AtomicBool,
+    /// 用户点了中断，这一轮的 `result` 不算失败（CLI 会带 errors 收场）。
+    interrupted: std::sync::atomic::AtomicBool,
 }
 
 impl ClaudeSession {
@@ -359,6 +361,7 @@ fn spawn(
         stderr_tail,
         full_access: tier == Some(meowo_agent::acp::AcpTier::FullAccess),
         stopping: Default::default(),
+        interrupted: Default::default(),
     });
     sessions()
         .lock()
@@ -483,7 +486,9 @@ fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, ms
         // 一个回合结束（含被中断、出错）：回到等待，最后一句回复写进 last_ai_text。
         // 出错的回合（is_error、subtype=error_*）在输入框上方说清原因，不让失败无声。
         "result" => {
-            if let Some(text) = result_error(&msg) {
+            // 用户自己点的中断不是失败，不在输入框上方报错。
+            let interrupted = session.interrupted.swap(false, std::sync::atomic::Ordering::Relaxed);
+            if let Some(text) = result_error(&msg).filter(|_| !interrupted) {
                 super::failure::report(sid, super::failure::classify(&text), "这一轮没有完成", Some(text));
             }
             if let Ok(store) = crate::open_store(&crate::db_path()) {
@@ -546,6 +551,7 @@ pub(crate) fn user_message(claude_session_id: &str, text: &str) -> Value {
 /// 中断当前回合：控制请求 `interrupt`，挂着的卡一并撤掉（CLI 随后发 `result` 收回合）。
 pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
+    session.interrupted.store(true, std::sync::atomic::Ordering::Relaxed);
     session.cancel_open_cards();
     session
         .control(json!({"subtype": "interrupt"}), None)
@@ -630,9 +636,15 @@ pub(crate) fn approval_request(sid: i64, request: &Value) -> ApprovalRequest {
 /// `result` 消息是不是出错收场，是就返回给用户看的原话。中断（error_during_execution 且用户点了中断）
 /// 也会走到这里，但那时 CLI 不带 is_error，只有 subtype；只把带 is_error 或 errors 的当失败。
 fn result_error(msg: &Value) -> Option<String> {
+    // `[ede_diagnostic] …` 是 CLI 的内部诊断行（回合以 tool_use 收场等），不是给用户看的原因。
     let errors: Vec<&str> = msg["errors"]
         .as_array()
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .filter(|e| !e.trim_start().starts_with("[ede_diagnostic]"))
+                .collect()
+        })
         .unwrap_or_default();
     if msg["is_error"].as_bool() != Some(true) && errors.is_empty() {
         return None;
@@ -853,6 +865,10 @@ mod tests {
         assert_eq!(
             result_error(&json!({"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login"})).as_deref(),
             Some("Invalid API key · Please run /login")
+        );
+        assert_eq!(
+            result_error(&json!({"type":"result","subtype":"error_during_execution","errors":["[ede_diagnostic] result_type=user stop_reason=tool_use"]})),
+            None
         );
         assert_eq!(
             result_error(&json!({"type":"result","subtype":"error_during_execution","errors":["boom"]})).as_deref(),

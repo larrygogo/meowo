@@ -3137,3 +3137,47 @@ fn withdrawn_external_approval_is_told_apart_from_an_answer() {
     assert!(take_withdrawn("acp-x-1"));
     assert!(!take_withdrawn("acp-x-1"), "取一次就清掉，同 id 下次作答不受影响");
 }
+
+/// 对话宿主转来的提问（hold_external_approval）要从题面出口出来、可作答，答案送回宿主；
+/// 答完题面收掉。原来只进审批表，审批出口按设计跳过提问，题面出口又读不到，会话卡死在提问上。
+#[test]
+fn chat_host_question_is_answerable_through_the_question_channel() {
+    let broker = std::sync::Arc::new(PtyBroker::default());
+    // 不存在的会话行（id 远超实际）：insert_pending_approval 写 pending_review 只会更新 0 行。
+    let sid = 914_201_337;
+    broker.register_approval_consumer(sid, "remote:test".into()).unwrap();
+    let mut question = approval_request(sid, "AskUserQuestion");
+    question.request_id = "chat-q-regression".into();
+    question.input = r#"{"questions":[{"question":"Which animal?","options":[{"label":"Cat"},{"label":"Dog"}]}]}"#.into();
+    let held = {
+        let broker = broker.clone();
+        let question = question.clone();
+        std::thread::spawn(move || broker.hold_external_approval(&question, std::time::Duration::MAX))
+    };
+    let mut shown = None;
+    for _ in 0..200 {
+        shown = broker.runtime_question(sid);
+        if shown.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let shown = shown.expect("提问卡从题面出口出来");
+    assert_eq!(shown.request_id, question.request_id);
+    assert!(matches!(
+        shown.response_capability,
+        meowo_protocol::runtime_request::RuntimeResponseCapability::BrokerLive
+    ));
+    assert!(broker.pending_approval(sid).is_none(), "不当成审批卡");
+    assert_eq!(
+        broker
+            .respond_runtime_request(sid, &question.request_id, r#"answers:{"Which animal?":"Dog"}"#)
+            .unwrap(),
+        RuntimeResponseOutcome::Delivered
+    );
+    match held.join().unwrap() {
+        ApprovalDecision::Answer(answers) => assert_eq!(answers["Which animal?"], "Dog"),
+        other => panic!("宿主应收到答案，实际 {other:?}"),
+    }
+    assert!(broker.interactive_question(sid).is_none(), "答完题面收掉");
+}

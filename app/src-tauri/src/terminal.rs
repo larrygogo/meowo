@@ -1734,6 +1734,12 @@ fn splice_stored_launch_args(
         .flatten()
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
+    // 在终端里恢复了，这条会话从此是终端会话：去掉对话标记，之后「恢复」不再回到对话。
+    if selections.remove(CHAT_SESSION_MARKER).is_some() {
+        if let Ok(json) = serde_json::to_string(&selections) {
+            let _ = store.set_session_launch_args(sid, &json);
+        }
+    }
     if let Some(over) = overrides.filter(|o| !o.is_empty()) {
         for (option, choice) in over {
             selections.insert(option.clone(), choice.clone());
@@ -2072,6 +2078,10 @@ pub(crate) async fn new_session(
     Ok(temp_id)
 }
 
+/// 存在 sessions.launch_args 里的对话会话标记。键名不和任何启动选项重名，翻译成参数时被忽略。
+/// 对话界面新建时写入；这条会话在终端里恢复（含「在终端继续」）时删掉，之后就是终端会话。
+pub(crate) const CHAT_SESSION_MARKER: &str = "meowo.ui";
+
 /// 已结束的对话界面会话「恢复」回到对话：按会话存的启动选择重新拼 argv 与环境，交给这家的宿主
 /// 用原会话 id 接上（Claude `--resume`、Codex `thread/resume`、ACP `session/resume|load`）。
 /// 沿用原会话行，左侧仍是一行。这家已切回终端、或 CLI 版本不够时报错，由前端改走终端恢复。
@@ -2114,12 +2124,17 @@ fn reopen_chat_session_blocking(
         .clone()
         .filter(|d| std::path::Path::new(d).is_dir())
         .ok_or("项目目录已不存在，无法在原位置恢复会话")?;
-    let selections: std::collections::HashMap<String, String> = store
+    let mut selections: std::collections::HashMap<String, String> = store
         .session_launch_args(sid)
         .ok()
         .flatten()
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
+    // 只有对话里开的会话才回到对话。终端会话（包括「在终端继续」过的）这家即使改成了对话，
+    // 恢复也还在终端里，不悄悄换通道（Claude 的对话走 -p，计费口径和终端不同）。
+    if selections.remove(CHAT_SESSION_MARKER).as_deref() != Some("chat") {
+        return Err("这条会话是在终端里开的，恢复也在终端里".into());
+    }
     let profile = profile_of_session(&header.cc_session_id)
         .or_else(|| crate::profile::active_id(agent.id().as_str()));
     let env = launch_env_for_profile(Some(&provider), profile.as_deref());
@@ -2201,11 +2216,13 @@ pub(crate) async fn new_session_inner(
         {
             let sid = crate::acp::start(app, broker, &provider, &argv, &dir, &env, &selections)?;
             // 选择 map 照终端会话的做法落进 sessions.launch_args：「在终端继续」时
-            // splice_stored_launch_args 回放，权限档、模型不会因为转终端变回 CLI 默认。失败不致命。
-            if !selections.is_empty() {
-                if let (Ok(store), Ok(json)) = (open_store(&db_path()), serde_json::to_string(&selections)) {
-                    let _ = store.set_session_launch_args(sid, &json);
-                }
+            // splice_stored_launch_args 回放，权限档、模型不会因为转终端变回 CLI 默认。
+            // 另记一个对话会话标记：会话结束后「恢复」按这条会话自己的形态走，不看这家现在的设置。
+            // 失败不致命。
+            let mut stored = selections.clone();
+            stored.insert(CHAT_SESSION_MARKER.into(), "chat".into());
+            if let (Ok(store), Ok(json)) = (open_store(&db_path()), serde_json::to_string(&stored)) {
+                let _ = store.set_session_launch_args(sid, &json);
             }
             return Ok(sid);
         }

@@ -614,6 +614,9 @@ export function setAgentEnv(agentId: string, name: string, value: string | null)
   return invoke("set_agent_env", { agentId, name, value });
 }
 
+/** 会话启动选项里的对话会话标记（后端 terminal.rs 的 CHAT_SESSION_MARKER）。 */
+export const CHAT_SESSION_MARKER = "meowo.ui";
+
 /** 已结束的对话界面会话在对话里重新打开（沿用原会话行与原生会话 id）。 */
 export function reopenChatSession(sessionId: number): Promise<void> {
   return invoke("reopen_chat_session", { sessionId });

@@ -532,11 +532,11 @@ describe("ChatWindow", () => {
     )).toBe(false);
   });
 
-  // 这家设成对话界面：已结束的会话「恢复」在对话里重新打开，不拉终端；打不开时说原因，并给「在终端打开」。
+  // 对话里开的会话（启动选项带对话标记）：「恢复」在对话里重新打开，不拉终端；打不开时说原因，并给「在终端打开」。
   it("对话界面的会话结束后，恢复回到对话；失败时可改在终端打开", async () => {
     window.history.replaceState({}, "", "/?sessionId=21");
     invoke.mockImplementation((command: string) => {
-      if (command === "get_settings") return Promise.resolve({ agent_ui: { claude: "chat" } });
+      if (command === "session_launch_selections") return Promise.resolve({ "meowo.ui": "chat", permission: "default" });
       if (command === "get_chat_history") return Promise.resolve({
         sessionId: 21, title: "对话", status: "ended", provider: "claude", cwd: "C:/repo",
         supported: true, offset: 0, reset: false, pendingReview: null, items: [], connected: false,
@@ -556,6 +556,28 @@ describe("ChatWindow", () => {
     expect((await screen.findAllByText(/版本太低/)).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: zh.chat.acpOpenInTerminal }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_managed_terminal", expect.objectContaining({ sessionId: 21 })));
+  });
+
+  // 终端里开的会话（或「在终端继续」过的），这家改成对话以后，恢复仍在终端里，不换通道。
+  it("终端会话在这家改成对话后，恢复仍在终端", async () => {
+    window.history.replaceState({}, "", "/?sessionId=22");
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_settings") return Promise.resolve({ agent_ui: { claude: "chat" } });
+      if (command === "session_launch_selections") return Promise.resolve({ permission: "default" });
+      if (command === "get_chat_history") return Promise.resolve({
+        sessionId: 22, title: "终端", status: "ended", provider: "claude", cwd: "C:/repo",
+        supported: true, offset: 0, reset: false, pendingReview: null, items: [], connected: false,
+        ptyManaged: false,
+      });
+      if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
+      if (command === "managed_terminal_snapshot") return Promise.resolve({ sessionId: 22, active: false, managed: false, data: "", startOffset: 0, endOffset: 0, exited: false, exitCode: null });
+      return Promise.resolve();
+    });
+    render(<ChatWindow />);
+    expect(await screen.findByText(zh.chat.composerGateEnded)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "恢复会话" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_managed_terminal", expect.objectContaining({ sessionId: 22 })));
+    expect(invoke.mock.calls.some((call) => call[0] === "reopen_chat_session")).toBe(false);
   });
 
   // 恢复失败且这家 agent 已不在本机：门卡给「去安装」，点了去设置 › Agent 并选中它；手机远程页不给。
