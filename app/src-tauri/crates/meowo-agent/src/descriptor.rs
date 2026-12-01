@@ -99,7 +99,7 @@ pub struct AgentDescriptor {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub mcp_config_unreadable: Option<String>,
-    /// 官网或安装说明页（照 Orca 的 `homepageUrl`）。没装时设置页给「安装说明」链接。
+    /// 官网或安装说明页。没装时设置页给「安装说明」链接。
     pub homepage: Option<String>,
     /// 本机这个平台上怎么装，见 [`InstallMode`]。
     pub install_mode: InstallMode,

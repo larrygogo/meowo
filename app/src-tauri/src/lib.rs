@@ -786,7 +786,7 @@ async fn list_agents() -> Vec<meowo_agent::descriptor::AgentDescriptor> {
     .unwrap_or_default()
 }
 
-/// 全部 agent，含没装的基础档（照 Orca 的设置 › Agents）。只给设置 › 账号与用量：那里要给没装的
+/// 全部 agent，含没装的基础档。只给设置 › 账号与用量：那里要给没装的
 /// agent 安装入口；其余地方仍用 [`list_agents`]，免得几十家没装的 agent 冒进状态条、侧栏和引导页。
 #[tauri::command]
 async fn list_all_agents() -> Vec<meowo_agent::descriptor::AgentDescriptor> {

@@ -130,7 +130,7 @@ relay: RelayUi | null,
  */
 mcp_config_unreadable?: string, 
 /**
- * 官网或安装说明页（照 Orca 的 `homepageUrl`）。没装时设置页给「安装说明」链接。
+ * 官网或安装说明页。没装时设置页给「安装说明」链接。
  */
 homepage: string | null, 
 /**

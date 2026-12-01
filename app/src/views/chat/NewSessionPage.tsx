@@ -26,7 +26,6 @@ import { icArrowUp, icShield } from "../../icons/glyphs.chat";
 import { icPlus } from "../../icons/glyphs";
 import { openSettingsAt } from "../../settingsNav";
 import { busyProps } from "../../busyButton";
-import { openSettingsAt } from "../../settingsNav";
 
 /// 对话窗里的新建会话页（对照 Kimi Code：新建会话不弹窗，主区就地换成一个输入框，
 /// 上方是工作区选择，下面一排 Agent / 启动选项的小下拉，写下第一句话发出去就开聊）。
@@ -229,7 +228,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
                     return { value: id, label: agentName(agents ?? [], id), icon: <span className="nsp-agent-mark" style={tintStyle(id)}><Icon /></span> };
                   })}
                   onChange={(value) => { setProvider(value); setError(null); }}
-                  // 这里只列已装的（同 Orca 的选择器）；没装的去设置 › Agent 装。远程页没有设置窗口，不给。
+                  // 这里只列已装的；没装的去设置 › Agent 装。远程页没有设置窗口，不给。
                   footer={remoteUi() ? undefined : {
                     label: t.newSession.installMore,
                     icon: <Icon glyph={icPlus} size={14} />,

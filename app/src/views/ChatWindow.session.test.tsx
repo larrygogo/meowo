@@ -545,7 +545,7 @@ describe("ChatWindow", () => {
           supported: true, offset: 0, reset: false, pendingReview: null, items: [], connected: false,
           ptyManaged: false,
         });
-        if (command === "list_agents") return Promise.resolve(descriptors(["claude"]));
+        if (command === "list_agents" || command === "list_all_agents") return Promise.resolve(descriptors(["claude"]));
         if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
         if (command === "managed_terminal_snapshot") {
           return Promise.resolve({ sessionId: 21, active: false, managed: false, data: "", startOffset: 0, endOffset: 0, exited: false, exitCode: null });
@@ -566,7 +566,9 @@ describe("ChatWindow", () => {
       const install = await screen.findByTestId("chat-gate-install-agent");
       fireEvent.click(install);
       expect(localStorage.getItem("meowo-account-agent")).toBe("codebuddy");
-      await waitFor(() => expect(invoke).toHaveBeenCalledWith("open_settings"));
+      // 设置是主窗口里的整页：在本窗口原地切过去，不再走后端 open_settings 另开窗口。
+      await waitFor(() => expect(document.querySelector(".chat-settings-page")).not.toBeNull());
+      expect(invoke).not.toHaveBeenCalledWith("open_settings");
     } finally {
       delete flags.__MEOWO_REMOTE__;
     }

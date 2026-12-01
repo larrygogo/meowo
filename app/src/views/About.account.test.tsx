@@ -219,7 +219,7 @@ describe("AccountSection agent 卡", () => {
     expect(screen.queryByTestId("agent-install-claude")).toBeNull();
   });
 
-  // 基础档（照 Orca）：没装的也在下拉里，安装在终端里跑官方命令，Meowo 只能等它出现。
+  // 基础档：没装的也在下拉里，安装在终端里跑官方命令，Meowo 只能等它出现。
   const basic = (id: string, display_name: string, install_mode: "terminal" | "link", homepage: string) => ({
     ...descriptors([])[0],
     id,

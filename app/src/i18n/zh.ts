@@ -2789,7 +2789,7 @@ export const zh = {
     // 安装中的取消出口（S-8：安装曾是不可中断的黑盒）。
     cancelInstall: "取消安装",
     installRetry: "重试",
-    // 基础档在终端里装（照 Orca）：结果在终端里，Meowo 只能等它出现在 PATH 上。
+    // 基础档在终端里装：结果在终端里，Meowo 只能等它出现在 PATH 上。
     installGuide: "安装说明",
     installInTerminalHint: "在终端里用官方命令装",
     installLinkOnlyHint: "按官网说明安装",

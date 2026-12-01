@@ -1,4 +1,4 @@
-//! 每家 agent 怎么装：官网地址，和各平台的官方安装命令。照 Orca 的两张表搬来：
+//! 每家 agent 怎么装：官网地址，和各平台的官方安装命令。数据取自 Orca 开源仓库的两张表：
 //! 官网取自 `agent-catalog-entries*.ts` 的 `homepageUrl`，命令取自
 //! `agent-session-setup-commands.ts` 的 `installCommand` / `windowsInstallScript`。
 //!
@@ -18,8 +18,8 @@ pub struct InstallGuide {
     pub posix: Option<&'static str>,
     /// Windows 官方 PowerShell 安装脚本的地址；拼成 `irm … | iex` 跑。
     pub windows_script: Option<&'static str>,
-    /// Windows 上原样能跑的命令（npm 包）。Orca 在 Windows 只认官方 PowerShell 安装器，
-    /// npm 包因此只给链接；`npm install -g` 在 PowerShell 里一样能跑，这里照给（opencode 的
+    /// Windows 上原样能跑的命令（npm 包）。`npm install -g` 在 PowerShell 里原样能跑，所以这几家
+    /// 在 Windows 上也给「安装」，不只给链接（opencode 的
     /// Windows 一键安装早就这么做）。
     pub windows_command: Option<&'static str>,
 }
@@ -173,7 +173,7 @@ const IRM_PROXY_PRELUDE: &str = "if ($env:HTTPS_PROXY) { [System.Net.WebRequest]
 impl InstallGuide {
     /// 在 `windows` 平台（否则按 POSIX）上跑的一行安装命令；该平台没有官方命令时 None。
     ///
-    /// Why powershell.exe 包一层：同一行在 PowerShell、cmd、Git Bash 起的终端里都能跑（Orca 同款）。
+    /// Why powershell.exe 包一层：同一行在 PowerShell、cmd、Git Bash 起的终端里都能跑。
     pub fn command(&self, windows: bool) -> Option<String> {
         if windows {
             self.windows_script
@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(mode("qwen-code", true), InstallMode::Terminal);
     }
 
-    /// 照 Orca 抄的命令表钉住：哪几家有 POSIX 命令、哪几家有 Windows 安装（官方脚本或 npm）。
+    /// 把命令表钉住：哪几家有 POSIX 命令、哪几家有 Windows 安装（官方脚本或 npm）。
     /// 改动这张表（加一家、删一家的命令）要同时改这里，避免手滑把某家的命令删成只剩链接。
     #[test]
     fn command_bearing_agents_are_pinned() {

@@ -1108,7 +1108,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
   // 重查 agent 名单（安装态会变）。挂载、窗口聚焦、后台安装成功各处复用。
   // 名单到手后一并刷新版本/更新探测（后端有 10 分钟缓存，聚焦高频不会扇出；
   // 后端在安装成功后失效版本缓存，install-done 走到这里正好拿到新值）。
-  // 用 listAllAgents：下拉要列出没装的基础档，给它们安装入口（照 Orca 的设置 › Agents）。
+  // 用 listAllAgents：下拉要列出没装的基础档，给它们安装入口。
   const refreshInstalled = (): Promise<void> =>
     listAllAgents()
       .then((list) => {

@@ -1142,7 +1142,7 @@ pub(crate) async fn install_agent(app: tauri::AppHandle, provider: String) -> Re
     // 登记取消句柄（S-8）：同 agent 的上一轮被标志位静默。两条安装路径的 worker 都在
     // emit 前检查它——cancelled 的 install-done 由 cancel_install 代发。
     let handle = begin_install(id);
-    // 基础档：在看得见的终端里跑官方安装命令（照 Orca）。第三方安装脚本可能要交互，也不该在后台
+    // 基础档：在看得见的终端里跑官方安装命令。第三方安装脚本可能要交互，也不该在后台
     // 静默执行；深度档仍走下面的后台安装（直下 / 取脚本防验证页 / 日志 / 取消）。
     if meowo_agent::descriptor::InstallMode::of(agent, windows)
         == meowo_agent::descriptor::InstallMode::Terminal
