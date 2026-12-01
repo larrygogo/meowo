@@ -6,6 +6,10 @@ import { render, screen, fireEvent, cleanup, waitFor, act } from "@testing-libra
 const api = vi.hoisted(() => ({
   getAccounts: vi.fn(),
   listAgents: vi.fn(),
+  // 账号页改读全量名单（含没装的基础档）；既有用例照旧给 listAgents 喂数据，这里转过去。
+  listAllAgents: vi.fn(),
+  recheckAgents: vi.fn(),
+  openLink: vi.fn(),
   installAgent: vi.fn(),
   cancelInstall: vi.fn(),
   loginAgent: vi.fn(),
@@ -116,6 +120,9 @@ beforeEach(() => {
   Object.values(api).forEach((m) => m.mockReset());
   api.getAccounts.mockResolvedValue([{ provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: true }]);
   api.listAgents.mockResolvedValue(descriptors(["claude", "codex"]));
+  api.listAllAgents.mockImplementation(() => api.listAgents());
+  api.recheckAgents.mockResolvedValue(undefined);
+  api.openLink.mockResolvedValue(undefined);
   api.refreshUsage.mockResolvedValue({ lanes: [], note: null });
   api.refreshProfileUsage.mockResolvedValue({ lanes: [], note: null });
   api.getSettings.mockResolvedValue({ sticker_quota_providers: [] });
@@ -208,6 +215,74 @@ describe("AccountSection agent 卡", () => {
     await selectAgent("Claude Code");
     expect(await screen.findByTestId("agent-card-claude")).toBeTruthy();
     expect(screen.queryByTestId("agent-install-claude")).toBeNull();
+  });
+
+  // 基础档（照 Orca）：没装的也在下拉里，安装在终端里跑官方命令，Meowo 只能等它出现。
+  const basic = (id: string, display_name: string, install_mode: "terminal" | "link", homepage: string) => ({
+    ...descriptors([])[0],
+    id,
+    display_name,
+    usage_name: display_name,
+    installed: false,
+    supports_account: false,
+    supports_login: false,
+    supports_logout: false,
+    supports_profiles: false,
+    install_mode,
+    homepage,
+  });
+
+  it("基础档在终端安装：等待态、再检查一次、没检测到的提示", async () => {
+    api.installAgent.mockResolvedValue(undefined);
+    api.listAllAgents.mockResolvedValue([
+      ...descriptors(["claude", "codex"]),
+      basic("cline", "Cline", "terminal", "https://docs.cline.bot/cline-cli/overview"),
+    ]);
+    render(<AccountSection />);
+    await selectAgent("Cline");
+    fireEvent.click(await screen.findByTestId("agent-install-cline"));
+    await waitFor(() => expect(api.installAgent).toHaveBeenCalledWith("cline"));
+    const waiting = await screen.findByTestId("agent-installing-cline");
+    expect(waiting.textContent).toContain("正在终端里安装");
+    const calls = api.listAllAgents.mock.calls.length;
+    fireEvent.click(screen.getByTestId("agent-install-recheck-cline"));
+    await waitFor(() => expect(api.recheckAgents).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.listAllAgents.mock.calls.length).toBeGreaterThan(calls));
+    // 等满上限仍没出现：不说「安装失败」（终端里的结果看不到），提示去终端看完再检查。
+    fireDone("cline", false);
+    const error = await screen.findByTestId("agent-install-error-cline");
+    expect(error.textContent).toContain("还没检测到 Cline");
+    expect(screen.getByTestId("agent-install-recheck-cline")).toBeTruthy();
+    // 官网链接一直在。
+    fireEvent.click(screen.getByTestId("agent-install-guide-cline"));
+    await waitFor(() => expect(api.openLink).toHaveBeenCalledWith("https://docs.cline.bot/cline-cli/overview"));
+  });
+
+  it("本平台没有官方命令：只给安装说明，没有安装按钮", async () => {
+    api.listAllAgents.mockResolvedValue([
+      ...descriptors(["claude", "codex"]),
+      basic("aider", "Aider", "link", "https://aider.chat/docs/"),
+    ]);
+    render(<AccountSection />);
+    await selectAgent("Aider");
+    fireEvent.click(await screen.findByTestId("agent-install-guide-aider"));
+    await waitFor(() => expect(api.openLink).toHaveBeenCalledWith("https://aider.chat/docs/"));
+    expect(screen.queryByTestId("agent-install-aider")).toBeNull();
+    fireEvent.click(screen.getByTestId("agent-install-recheck-aider"));
+    await waitFor(() => expect(api.recheckAgents).toHaveBeenCalledTimes(1));
+  });
+
+  it("别的窗口指定 agent 时跟着切过去", async () => {
+    api.listAllAgents.mockResolvedValue([
+      ...descriptors(["claude", "codex"]),
+      basic("aider", "Aider", "link", "https://aider.chat/docs/"),
+    ]);
+    render(<AccountSection />);
+    await screen.findByTestId("agent-card-claude");
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: "meowo-account-agent", newValue: "aider" }));
+    });
+    expect(await screen.findByTestId("agent-card-aider")).toBeTruthy();
   });
 
   it("点安装调 installAgent", async () => {

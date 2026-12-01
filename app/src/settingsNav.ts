@@ -10,3 +10,13 @@ export function openSettingsAt(section: string): void {
   try { localStorage.setItem(SETTINGS_SECTION_KEY, section); } catch { /* 隐私模式禁写：退回打开上次的分区 */ }
   void invoke("open_settings").catch(() => {});
 }
+
+/// 设置 › 账号与用量当前选中哪个 agent 的 localStorage 键（AccountSection 读写）。
+export const SETTINGS_AGENT_KEY = "meowo-account-agent";
+
+/// 打开设置的账号与用量页并选中 `agent`（它没装时卡片上就是安装入口）。设置窗已开着时，
+/// AccountSection 订阅 storage 事件跟着切过去。
+export function openAgentSettings(agent: string): void {
+  try { localStorage.setItem(SETTINGS_AGENT_KEY, agent); } catch { /* 隐私模式禁写：仍打开账号页 */ }
+  openSettingsAt("account");
+}

@@ -1602,6 +1602,16 @@ export function listAgents(): Promise<AgentDescriptor[]> {
   return invoke("list_agents");
 }
 
+/** 全部 agent，含没装的基础档（listAgents 只给深度档 + 已装的）。只给设置 › 账号与用量的安装入口用。 */
+export function listAllAgents(): Promise<AgentDescriptor[]> {
+  return invoke("list_all_agents");
+}
+
+/** 「再检查一次」：后端先把持久 PATH 里新出现的目录补进进程，调用方随后重查名单。 */
+export function recheckAgents(): Promise<void> {
+  return invoke("recheck_agents");
+}
+
 /** 设置 › 扩展：每个已安装 agent 在用户级装的技能、MCP、命令、钩子、插件（只读，桌面专用）。 */
 export function listAgentExtensions(): Promise<AgentExtensionsDto[]> {
   return invoke("list_agent_extensions");
@@ -1909,7 +1919,7 @@ export function repairProviderHooks(provider: AgentId): Promise<RepairResult> {
   return invoke("repair_provider_hooks", { provider } satisfies RepairProviderHooksArgs);
 }
 
-/** 一键安装某 agent（在终端跑官方安装脚本）。装完在窗口重新聚焦/手动刷新时重检安装状态。 */
+/** 安装某 agent：深度档后台跑官方安装（结束发 install-done）；基础档在终端里跑官方命令，后端等它装好再发 install-done。 */
 export function installAgent(provider: AgentId): Promise<void> {
   return invoke("install_agent", { provider });
 }

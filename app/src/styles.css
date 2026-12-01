@@ -3098,6 +3098,8 @@ select.ns-input {
   transition: background var(--dur-fast) var(--ease-in-out), border-color var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out);
 }
 .ns-agent svg { flex: 0 0 auto; }
+/* 「安装更多 agent」：排在 agent 后面，虚线框表示它是入口、不是一个可选的 agent。 */
+.ns-agent-more { border-style: dashed; color: var(--cc-text-faint); }
 /* 徽标容器：承接 tintStyle 的品牌色（claude 的 logomark 以 currentColor 绘制）。 */
 .ns-agent-mark { display: inline-flex; align-items: center; flex: 0 0 auto; }
 .ns-agent svg { opacity: 0.8; transition: opacity var(--dur-fast) var(--ease-in-out); }

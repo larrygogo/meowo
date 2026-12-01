@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { appConfirm } from "../../confirm";
 import {
-  listAgents,
+  listAllAgents,
+  recheckAgents,
+  openLink,
   availableTerminals,
   setAgentHooks,
   type AgentId,
@@ -54,9 +56,11 @@ import { isWindows } from "../../platform";
 import { Icon } from "../../icons/Icon";
 import { icAlert, icDownload, icRefreshCw } from "../../icons/glyphs";
 import { remoteUi } from "../../remoteMode";
+import { SETTINGS_AGENT_KEY } from "../../settingsNav";
 import { icInfo } from "../../icons/glyphs.settings";
 import { busyProps } from "../../busyButton";
 import type { ShareTopic } from "../../generated/contracts/ShareTopic";
+import type { InstallMode } from "../../generated/contracts/InstallMode";
 
 function RefreshIcon({ spinning }: { spinning?: boolean }) {
   return (
@@ -109,7 +113,7 @@ function UsageBar({ lane, label }: { lane: UsageLane; label: string }) {
 
 // 单个 provider 卡片：安装/登录/用量三态。已装且登录 = 现有账号信息 + 用量泳道 + 刷新按钮 + 贴纸显示开关；
 // 已装未登录 = 提示语；未装 = 一键安装按钮。
-function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, hookToggle = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null }: {
+function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, hookToggle = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, installMode = "app", homepage = null, onRecheck, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null }: {
   provider: AgentId;
   /** 展示名，来自后端 list_agents()（产品名，不翻译）。 */
   name: string;
@@ -164,6 +168,12 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   onStartInstall: () => void;
   /** 取消进行中的安装（S-8：安装曾是不可中断的黑盒）。 */
   onCancelInstall: () => void;
+  /** 没装时怎么装：app = Meowo 后台装；terminal = 终端里跑官方命令；link = 只有官网。 */
+  installMode?: InstallMode;
+  /** 官网或安装说明页；没装时给「安装说明」。 */
+  homepage?: string | null;
+  /** 「再检查一次」：刷新 PATH 后重查名单。 */
+  onRecheck?: () => Promise<void>;
   /** 登录成功后重查账号（令卡片转「已登录」并显示身份/用量）。 */
   onLoggedIn: () => void;
   /** 页面级登录状态；切换 provider 导致卡片重挂载时仍会保留。 */
@@ -389,6 +399,23 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
 
   // 发起安装：状态机在页面级（useInstallOperations），卡片只是触发器。
   const startInstall = () => onStartInstall();
+  // 「再检查一次」：终端里装的、照官网装的，Meowo 看不到结果，只能刷新 PATH 再查。
+  const [rechecking, setRechecking] = useState(false);
+  const recheck = () => {
+    if (rechecking || !onRecheck) return;
+    setRechecking(true);
+    void onRecheck().finally(() => setRechecking(false));
+  };
+  const recheckButton = onRecheck && (
+    <button
+      type="button"
+      className="provider-card-action"
+      data-testid={"agent-install-recheck-" + provider}
+      {...busyProps(rechecking, recheck)}
+    >
+      {rechecking ? t.account.rechecking : t.account.recheckInstall}
+    </button>
+  );
 
   // 「更新」= 重跑幂等安装（五条安装通道装的都是 latest）。仿 U0-12：重装前先看该 provider
   // 有没有活跃托管会话——更新会重拉 agent 本体，正在跑的会话可能当场出事，n>0 必须过危险
@@ -522,7 +549,11 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
     : isLoggedIn
     ? acc?.email ?? acc?.display_name ?? acc?.login_label ?? ""
     : installed === false
-    ? t.account.installHint
+    ? installMode === "terminal"
+      ? t.account.installInTerminalHint
+      : installMode === "link"
+      ? t.account.installLinkOnlyHint
+      : t.account.installHint
     : isInstalled && supportsAccount
     ? t.account.notLoggedInHint
     : "";
@@ -598,7 +629,52 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
             </div>
           )}
         </div>
-        {installed === false &&
+        {installed === false && installMode === "terminal" && installState === "installing" && (
+          // 终端里装：进度在终端里，这里只说在等它、给「再检查一次」和不等了的出口。
+          <div className="agent-install-progress" data-testid={"agent-installing-" + provider}>
+            <RefreshIcon spinning />
+            <span className="agent-install-step">{t.account.installingInTerminal}</span>
+            {recheckButton}
+            <button
+              type="button"
+              className="provider-card-action"
+              data-testid={"agent-install-cancel-" + provider}
+              onClick={onCancelInstall}
+            >
+              {t.account.stopWaiting}
+            </button>
+          </div>
+        )}
+        {installed === false && installMode === "terminal" && installState !== "installing" && (
+          <>
+            <button
+              type="button"
+              className="provider-card-action btn-primary"
+              data-testid={"agent-install-" + provider}
+              onClick={startInstall}
+            >
+              <IconDownload />
+              {installState === "error" ? t.account.installRetry : t.account.install}
+            </button>
+            {installState === "error" && recheckButton}
+          </>
+        )}
+        {installed === false && installMode === "link" && (
+          <>
+            {homepage && (
+              <button
+                type="button"
+                className="provider-card-action btn-primary"
+                data-testid={"agent-install-guide-" + provider}
+                onClick={() => void openLink(homepage).catch(() => {})}
+              >
+                {t.account.installGuide}
+              </button>
+            )}
+            {recheckButton}
+          </>
+        )}
+        {installed === false && installMode === "app" &&
           (installState === "installing" ? (
             <div className="agent-install-progress" data-testid={"agent-installing-" + provider}>
               <RefreshIcon spinning />
@@ -628,6 +704,16 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
               {installState === "error" ? t.account.installRetry : t.account.install}
             </button>
           ))}
+        {installed === false && installMode !== "link" && homepage && (
+          <button
+            type="button"
+            className="provider-card-action"
+            data-testid={"agent-install-guide-" + provider}
+            onClick={() => void openLink(homepage).catch(() => {})}
+          >
+            {t.account.installGuide}
+          </button>
+        )}
         {/* 顶部这两个按钮作用于**当前活跃账号**（卡片头部显示的正是它的信息）。下面账号列表里的
             同名按钮则针对具体某一行——两者并存不是冗余：一个是「当前账号」的快捷方式，
             一个是「哪一个账号」的精确操作。 */}
@@ -745,7 +831,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
       {installState === "error" && (
         <div className="provider-card-body agent-install-error" data-testid={"agent-install-error-" + provider}>
           {/* 有后端诊断（被 CF 拦、取不到脚本）就显示它；否则脚本跑失败了，给通用文案 + 日志路径。 */}
-          {installMsg ?? t.account.installFailed}
+          {installMsg ?? (installMode === "terminal" ? t.account.installNotDetected(name) : t.account.installFailed)}
           {installLog && (
             <div className="agent-install-log" data-testid={"agent-install-log-" + provider}>
               {/* 可点按钮打开日志（S-8：纯文本路径没法点）；完整路径进 tooltip。 */}
@@ -940,7 +1026,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
 }
 
 /** 顶部模型切换记住上次选择的 localStorage 键。 */
-const SELECTED_AGENT_KEY = "meowo-account-agent";
+const SELECTED_AGENT_KEY = SETTINGS_AGENT_KEY;
 
 /** Agent 页的两段：账号与用量 / 扩展。共用顶部同一个 Agent 选择器（设置页精简 2026-11-19）。 */
 export type AgentView = "account" | "extensions";
@@ -965,6 +1051,15 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
     setSelectedAgent(id);
     try { localStorage.setItem(SELECTED_AGENT_KEY, id); } catch { /* 隐私模式禁写：仅失去记忆，不影响切换 */ }
   };
+  // 别的窗口（对话页「去安装」）经 openAgentSettings 指定 agent 时，设置窗若已开着只会被聚焦：
+  // 跟着 storage 事件切过去（只有别的窗口写才触发，本窗 pickAgent 不会自触发）。
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === SELECTED_AGENT_KEY && event.newValue) setSelectedAgent(event.newValue);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
   const [payloads, setPayloads] = useState<ProviderAccountPayload[]>([]);
   // usageMap: provider key → 最新 ProviderUsage（缓存先填，联网值覆盖）
   const [usageMap, setUsageMap] = useState<Record<string, ProviderUsage>>({});
@@ -1011,16 +1106,16 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
   // 重查 agent 名单（安装态会变）。挂载、窗口聚焦、后台安装成功各处复用。
   // 名单到手后一并刷新版本/更新探测（后端有 10 分钟缓存，聚焦高频不会扇出；
   // 后端在安装成功后失效版本缓存，install-done 走到这里正好拿到新值）。
-  const refreshInstalled = () => {
-    listAgents()
+  // 用 listAllAgents：下拉要列出没装的基础档，给它们安装入口（照 Orca 的设置 › Agents）。
+  const refreshInstalled = (): Promise<void> =>
+    listAllAgents()
       .then((list) => {
         setAgents(list);
         setAgentsError(false);
         refreshAgentUpdates();
       })
       .catch(() => setAgentsError(true));
-  };
-  useEffect(() => { refreshInstalled(); }, []);
+  useEffect(() => { void refreshInstalled(); }, []);
   // 窗口聚焦：重查安装态 + 账号态。用户常在外部终端完成登录后切回来——此前只查安装态，
   // 登录超时文案指向的「刷新」按钮在未登录态根本不渲染，登录完成只有重开设置窗才被看见。
   // 只回填缓存、不逐 provider 联网刷配额（那是挂载/登录成功时的事，聚焦高频不该扇出网络请求）。
@@ -1149,7 +1244,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
     return agentsError ? (
       <div className="sec-hint" role="alert">
         {t.account.agentsLoadFailed}
-        <button type="button" className="provider-card-action" style={{ marginLeft: 8 }} onClick={refreshInstalled}>
+        <button type="button" className="provider-card-action" style={{ marginLeft: 8 }} onClick={() => void refreshInstalled()}>
           {t.sticker.retry}
         </button>
       </div>
@@ -1252,6 +1347,9 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
         installOp={installOperations.states.get(cur.id)}
         onStartInstall={() => installOperations.start(cur.id)}
         onCancelInstall={() => installOperations.cancel(cur.id)}
+        installMode={cur.install_mode}
+        homepage={cur.homepage}
+        onRecheck={() => recheckAgents().catch(() => {}).then(refreshInstalled)}
         onLoggedIn={loadAccounts}
         loginState={loginOperations.states.get(cur.id)}
         onStartLogin={(profile) => loginOperations.start(cur.id, { profile })}

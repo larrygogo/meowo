@@ -237,6 +237,7 @@ export const zh = {
     hooksUnknown: "无法确认该 Agent 的接入状态",
     noAgents: "未检测到已安装的 AI CLI，请先安装",
     goInstall: "去安装",
+    installMore: "安装更多 agent",
     // 预填的 agent 没装、被换成别家时的说明（7T-9）。
     agentSwapped: (want: string, used: string) => `${want} 未安装，已改用 ${used}`,
     detectingAgents: "正在检测已安装的 Agent…",
@@ -2768,6 +2769,15 @@ export const zh = {
     // 安装中的取消出口（S-8：安装曾是不可中断的黑盒）。
     cancelInstall: "取消安装",
     installRetry: "重试",
+    // 基础档在终端里装（照 Orca）：结果在终端里，Meowo 只能等它出现在 PATH 上。
+    installGuide: "安装说明",
+    installInTerminalHint: "在终端里运行官方安装命令",
+    installLinkOnlyHint: "到官网按说明安装，装好后点「再检查一次」",
+    installingInTerminal: "正在终端里安装，装好后这里会自动更新",
+    installNotDetected: (name: string) => `还没检测到 ${name}。在终端里装好后点「再检查一次」`,
+    recheckInstall: "再检查一次",
+    rechecking: "检查中…",
+    stopWaiting: "不等了",
     installFailed: "安装失败",
     // 日志路径不再裸文本展示（没法点）：按钮打开，完整路径在按钮 tooltip。
     installLogOpen: "打开安装日志",

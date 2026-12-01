@@ -1029,8 +1029,99 @@ pub(crate) fn build_install_command(script_path: &str, unix_shell: &str) -> std:
     c
 }
 
-/// 一键安装某 agent：后台跑其官方安装脚本（不弹终端窗口），装完 emit install-done、
-/// 前端重查检测转「已装」。安装命令是受信硬编码串（Agent::install_script），非用户输入。
+/// 终端安装等 agent 出现的间隔与上限。上限到了只停止等待，「再检查一次」仍可用。
+const TERMINAL_INSTALL_POLL: std::time::Duration = std::time::Duration::from_secs(3);
+const TERMINAL_INSTALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// 在用户的终端里跑官方安装命令，再在后台等 agent 出现。
+///
+/// 终端拉起即返回 Ok；装好（检测到可执行）时发 `install-done{ok:true}`，等满上限仍没出现发
+/// `ok:false`（前端据此提示「还没检测到」，不是「安装失败」：终端里的结果我们看不到）。
+/// 取消（`cancel_install`）只停止等待，不碰用户的终端。
+async fn install_in_terminal(
+    app: tauri::AppHandle,
+    id: meowo_agent::AgentId,
+    provider: String,
+    handle: std::sync::Arc<InstallHandle>,
+    windows: bool,
+) -> Result<(), String> {
+    let Some(argv) =
+        meowo_agent::install_guide::guide_for(id).and_then(|guide| guide.terminal_argv(windows))
+    else {
+        finish_install(id, &handle);
+        return Err("该 agent 没有可用的一键安装命令".to_string());
+    };
+    // 安装命令要联网下载：带上 Meowo 给这个 agent 配的代理，和登录终端一致。
+    let env = crate::proxy::launch_env(id);
+    let term = load_settings().resume_terminal;
+    let ok = tauri::async_runtime::spawn_blocking(move || spawn_in_terminal(&argv, None, &term, &env))
+        .await
+        .map_err(|e| e.to_string())?;
+    if !ok {
+        finish_install(id, &handle);
+        return Err("启动终端失败：无法拉起安装命令".into());
+    }
+    std::thread::spawn(move || watch_terminal_install(app, id, provider, handle));
+    Ok(())
+}
+
+fn watch_terminal_install(
+    app: tauri::AppHandle,
+    id: meowo_agent::AgentId,
+    provider: String,
+    handle: std::sync::Arc<InstallHandle>,
+) {
+    use std::sync::atomic::Ordering;
+    use tauri::Emitter;
+    let started = std::time::Instant::now();
+    let mut round = 0u32;
+    loop {
+        std::thread::sleep(TERMINAL_INSTALL_POLL);
+        if handle.cancelled.load(Ordering::SeqCst) {
+            return;
+        }
+        // macOS 刷 PATH 要起一个登录 shell，不必每 3 秒一次；Windows 读注册表很便宜。
+        if cfg!(not(target_os = "macos")) || round.is_multiple_of(5) {
+            crate::path_refresh::refresh_process_path();
+        }
+        round += 1;
+        let installed = meowo_agent::resolve(Some(id.as_str())).is_some_and(|a| a.is_installed());
+        if !installed && started.elapsed() < TERMINAL_INSTALL_LIMIT {
+            continue;
+        }
+        // 与后台安装同序：先摘句柄再看取消标志，取消方晚到时由它自己清前端状态。
+        finish_install(id, &handle);
+        if handle.cancelled.load(Ordering::SeqCst) {
+            return;
+        }
+        if installed {
+            wire_hooks_best_effort(id, "安装");
+            crate::invalidate_cli_version_cache(id.as_str());
+            crate::agent_updates::invalidate_update_cache(id.as_str());
+        }
+        let _ = app.emit(
+            "install-done",
+            InstallDone {
+                provider,
+                ok: installed,
+                code: None,
+                log_path: None,
+                cancelled: false,
+            },
+        );
+        return;
+    }
+}
+
+/// 「再检查一次」：先把持久 PATH 里新出现的目录补进本进程，前端随后重查 agent 名单。
+#[tauri::command]
+pub(crate) async fn recheck_agents() {
+    let _ = tauri::async_runtime::spawn_blocking(crate::path_refresh::refresh_process_path).await;
+}
+
+/// 一键安装某 agent。深度档后台跑其官方安装脚本（不弹终端窗口）；基础档在终端里跑官方安装命令
+/// （见 [`install_in_terminal`]）。装完 emit install-done，前端重查检测转「已装」。安装命令是受信硬编码
+/// 串（`install_script` / `meowo_agent::install_guide`），非用户输入。
 #[tauri::command]
 pub(crate) async fn install_agent(app: tauri::AppHandle, provider: String) -> Result<(), String> {
     let agent = meowo_agent::resolve(Some(&provider)).ok_or("未知 agent")?;
@@ -1040,6 +1131,13 @@ pub(crate) async fn install_agent(app: tauri::AppHandle, provider: String) -> Re
     // 登记取消句柄（S-8）：同 agent 的上一轮被标志位静默。两条安装路径的 worker 都在
     // emit 前检查它——cancelled 的 install-done 由 cancel_install 代发。
     let handle = begin_install(id);
+    // 基础档：在看得见的终端里跑官方安装命令（照 Orca）。第三方安装脚本可能要交互，也不该在后台
+    // 静默执行；深度档仍走下面的后台安装（直下 / 取脚本防验证页 / 日志 / 取消）。
+    if meowo_agent::descriptor::InstallMode::of(agent, windows)
+        == meowo_agent::descriptor::InstallMode::Terminal
+    {
+        return install_in_terminal(app, id, provider, handle, windows).await;
+    }
 
     // 优先直下：绕开引导脚本，也就绕开它身后的 Cloudflare。plan() 只做两次小请求（版本号 + 清单），
     // 失败（发布物 schema 变了 / 下载服务本地区不可用）就回退到引导脚本，不让用户卡死在这条路上。

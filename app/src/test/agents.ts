@@ -442,5 +442,8 @@ export function descriptors(installed: string[]): AgentDescriptor[] {
     // 与后端事实对齐:目前只有 claude 声明了附加目录 flag(--add-dir)。
     launch_options: LAUNCH_OPTIONS[id] ?? [],
     relay: RELAYS[id],
+    // 夹具里都是深度档：与后端一致走 Meowo 后台安装。
+    homepage: null,
+    install_mode: "app" as const,
   }));
 }

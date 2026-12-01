@@ -361,6 +361,7 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "该 agent 未声明登录入口", exact: true, zh: "该 Agent 没有登录入口", en: "This agent has no sign-in method" },
   { m: "登录操作已结束或已被替换", exact: true, zh: "本次登录已结束或被新的登录替换", en: "The sign-in attempt has ended or was replaced" },
   { m: "启动终端失败：无法拉起登录流程", exact: true, zh: "无法打开终端进行登录", en: "Couldn't open a terminal to start sign-in" },
+  { m: "启动终端失败：无法拉起安装命令", exact: true, zh: "无法打开终端进行安装", en: "Couldn't open a terminal to run the installer" },
   { m: "解析不到该账号的目录", zh: "找不到该账号的数据目录", en: "Couldn't locate this account's data directory" },
   { m: "找不到该账号的数据目录", exact: true, zh: "找不到该账号的数据目录", en: "Couldn't locate this account's data directory" },
   { m: "找不到默认账号的数据目录", exact: true, zh: "找不到默认账号的数据目录", en: "Couldn't locate the default account's data directory" },

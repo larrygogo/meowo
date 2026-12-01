@@ -17,6 +17,7 @@ import { WorktreeOption } from "./WorktreeOption";
 import { Icon } from "../icons/Icon";
 import { icFolder } from "../icons/glyphs";
 import { busyProps } from "../busyButton";
+import { openSettingsAt } from "../settingsNav";
 
 function FolderIcon() {
   return (
@@ -286,6 +287,18 @@ export function NewSessionPanel({ onClose, prefill, onLaunched }: {
                   </button>
                 );
               })}
+              {/* 这里只列装好的 agent（照 Orca）；没装的在设置 › 账号与用量里能看到并安装。
+                  手机上没有设置窗，也装不了，不给入口。 */}
+              {!remoteUi() && (
+                <button
+                  type="button"
+                  data-testid="ns-agent-install-more"
+                  className="ns-agent ns-agent-more"
+                  onClick={() => openSettingsAt("account")}
+                >
+                  {t.newSession.installMore}
+                </button>
+              )}
             </div>
           )}
           {/* 7T-9：预填的 agent 没装、被悄悄换成别家时说一句。用户点开面板前就选好了

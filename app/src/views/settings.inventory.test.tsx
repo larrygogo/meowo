@@ -44,7 +44,7 @@ beforeAll(() => {
   setExtraMock((cmd, args) => {
     // demo mock 不接 set_settings：这里替后端落盘，拨开关后才能断言写回的是哪个字段。
     if (cmd === "set_settings") { store.settings = (args as { settings: typeof store.settings }).settings; return null; }
-    if (cmd === "list_agents") return AGENTS;
+    if (cmd === "list_agents" || cmd === "list_all_agents") return AGENTS;
     if (cmd === "list_agent_extensions") return EXTENSIONS;
     if (cmd === "available_terminals") return ["wt", "powershell"];
     // 装着 Lead：「有关卡待拍板时」防休眠子行只在装了 Lead 后出现（与改前同一条件）。
