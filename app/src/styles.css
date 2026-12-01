@@ -3718,6 +3718,14 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 /* 账号卡头已经写了是哪一家，下面账号列表自带的名字标题不再重复，只留说明。 */
 .account-page-item .acct-group-title { display: none; }
 .account-page-item .acct-group-head { margin-bottom: var(--sp-8); }
+/* 展开行里的「新会话默认」：每项一行，左灰标签右下拉，行高至少 44px，与上面的内容隔一条线。 */
+.agent-cfg { display: flex; flex-direction: column; border-top: var(--hairline) solid var(--stg-border); margin-top: var(--sp-8); padding-top: var(--sp-4); }
+.settings .agent-row-detail .agent-cfg > .row.agent-cfg-row { min-height: 44px; padding: var(--sp-4) 0; margin: 0; border: 0; background: transparent; }
+.agent-cfg-row .row-label { font-size: 13px; font-weight: var(--fw-regular); color: var(--stg-muted-fg); }
+.agent-cfg-row .dd-btn { height: 28px; }
+.agent-cfg-note { margin: var(--sp-4) 0 var(--sp-4); font-size: 12px; line-height: 16px; color: var(--stg-muted-fg); }
+/* 名单行上的权限徽章：改成了危险档（跳过确认、全自动）时用警示色。 */
+.agent-row-name .provider-badge.agent-row-risky { color: var(--cc-warn); border-color: color-mix(in srgb, var(--cc-warn) 45%, transparent); }
 .agent-show-more { width: 100%; height: 40px; display: flex; align-items: center; justify-content: center; gap: var(--sp-4); border: 0; background: transparent; color: var(--stg-muted-fg); font: inherit; font-size: 12.5px; cursor: pointer; }
 @media (hover: hover) { .agent-show-more:hover { color: var(--stg-fg); } }
 /* 扩展子页的头：返回「全部 Agent」+ 这一家的名字。 */

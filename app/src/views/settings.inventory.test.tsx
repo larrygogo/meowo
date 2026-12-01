@@ -107,8 +107,8 @@ const ITEMS: Item[] = [
   { before: "通用 · 通知 · 任务栏提醒", field: "attention_flash_enabled", sec: "notify", label: zh.settings.attentionFlash, toggle: zh.settings.attentionFlash },
   // ── 改前「会话」 ──
   { before: "会话 · 默认 Agent", field: "default_agent", sec: "sessions", label: zh.settings.defaultAgent },
-  { before: "会话 · 默认权限", field: "localStorage 新建会话选项", sec: "sessions", label: zh.newSession.defaultOf(zh.newSession.launchOption.permission ?? "permission") },
-  { before: "会话 · 默认模型", field: "localStorage 新建会话选项", sec: "sessions", label: zh.newSession.defaultOf(zh.newSession.launchOption.model ?? "model") },
+  { before: "会话 · 默认权限", field: "localStorage 新建会话选项", sec: "account", label: zh.newSession.launchOption.permission ?? "permission" },
+  { before: "会话 · 默认模型", field: "localStorage 新建会话选项", sec: "account", label: zh.newSession.launchOption.model ?? "model" },
   { before: "会话 · 打开会话", field: "session_open_in", sec: "sessions", label: zh.settings.sessionOpenIn },
   { before: "会话 · 新 worktree 的位置", field: "worktree.location", sec: "sessions", label: zh.wtnew.settingsLocation },
   { before: "会话 · 分支前缀", field: "worktree.branch_prefix", sec: "sessions", label: zh.wtnew.settingsPrefix },

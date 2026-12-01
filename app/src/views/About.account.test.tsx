@@ -1075,6 +1075,43 @@ describe("AccountSection 登录", () => {
   });
 });
 
+describe("AccountSection 新会话默认（每家一份）", () => {
+  const withPermission = () => descriptors(["claude", "codex"]).map((agent) => agent.id !== "claude" ? agent : {
+    ...agent,
+    launch_options: [
+      { id: "permission", default: "default", choices: [
+        { id: "default", label: "Default", args: [], risk: false },
+        { id: "bypassPermissions", label: "Bypass", args: [], risk: true },
+      ] },
+      { id: "only_in_session", default: "a", in_session_only: true, choices: [{ id: "a", label: "A", args: [], risk: false }] },
+    ],
+  });
+
+  it("展开行列出这家的启动选项（会话里才能切的不列），存过非默认的权限档时行上挂警示徽章", async () => {
+    localStorage.setItem("meowo-launch-selections", JSON.stringify({ claude: { permission: "bypassPermissions" } }));
+    api.listAgents.mockResolvedValue(withPermission());
+    render(<AccountSection />);
+    const block = await screen.findByTestId("agent-launch-defaults-claude");
+    expect(within(block).getByText(zh.newSession.launchOption.permission!)).toBeTruthy();
+    expect(within(block).queryByText("only_in_session")).toBeNull();
+    const badge = screen.getByTestId("agent-perm-claude");
+    expect(badge.className).toContain("agent-row-risky");
+    // 每家各管各的：codex 没存过，展开后是它自己的选项，行上不挂徽章。
+    await selectAgent("Codex");
+    await screen.findByTestId("agent-card-codex");
+    expect(screen.queryByTestId("agent-launch-defaults-claude")).toBeNull();
+    expect(screen.queryByTestId("agent-perm-codex")).toBeNull();
+  });
+
+  it("存的就是默认档时不挂徽章", async () => {
+    localStorage.setItem("meowo-launch-selections", JSON.stringify({ claude: { permission: "default" } }));
+    api.listAgents.mockResolvedValue(withPermission());
+    render(<AccountSection />);
+    await screen.findByTestId("agent-launch-defaults-claude");
+    expect(screen.queryByTestId("agent-perm-claude")).toBeNull();
+  });
+});
+
 describe("AccountSection 多账号", () => {
   /**
    * 登录**必须带上那个账号自己的 id**。

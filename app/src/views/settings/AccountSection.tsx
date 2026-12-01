@@ -43,6 +43,7 @@ import type { Dict } from "../../i18n/zh";
 import { Switch, SettingsError, Segmented } from "./widgets";
 import { ExtensionsSection } from "./ExtensionsSection";
 import { ActionMenu } from "../menu";
+import { AgentLaunchDefaults, permissionBadge } from "./AgentLaunchDefaults";
 import { useSettingsState } from "./state";
 import { RelayAccess } from "./RelayAccess";
 import { ProfileList } from "./ProfileAccounts";
@@ -1123,6 +1124,8 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
   const [accountsError, setAccountsError] = useState(false);
   const [recheckingAll, setRecheckingAll] = useState(false);
   const [showAllMissing, setShowAllMissing] = useState(false);
+  // 展开行里改了新会话默认值：行上的权限徽章跟着重算（值存在 localStorage，不在 React 状态里）。
+  const [, setLaunchTick] = useState(0);
   const installed = agents === null ? null : new Set(agents.filter((a) => a.installed).map((a) => a.id));
   // provider → 版本/更新探测结果。探测失败静默降级为空：版本与更新入口整块不出现，
   // 不红字、不显示任何错误——版本探测是锦上添花，不该打扰账号页主流程。
@@ -1448,6 +1451,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
     const version = info?.installed_version ? "v" + displayVersion(info.installed_version) : null;
     const hooksOff = (a.hook_toggle ?? false) && (settings?.hooks_off ?? []).includes(a.id);
     const hasAccount = a.supports_account || !!a.relay;
+    const perm = permissionBadge(a, t);
     const updating = installOperations.states.get(a.id)?.phase === "installing";
     const menuItems = [
       ...(defaultAgent !== a.id ? [{ key: "default", label: t.account.rosterSetDefault, onSelect: () => void patchSettings({ default_agent: a.id }) }] : []),
@@ -1473,6 +1477,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
             <div className="agent-row-name">
               <span className="agent-row-title">{a.display_name}</span>
               {defaultAgent === a.id && <span className="provider-badge" data-testid={"agent-default-" + a.id}>{t.account.rosterDefault}</span>}
+              {perm && <span className={"provider-badge" + (perm.risky ? " agent-row-risky" : "")} data-testid={"agent-perm-" + a.id}>{perm.label}</span>}
               {info?.update_available && info.latest_version != null && !updating && (
                 <span className="provider-badge agent-row-update" data-tip={`${info.installed_version ?? ""} → ${info.latest_version}`}>{t.account.rosterUpdate}</span>
               )}
@@ -1508,6 +1513,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
         {open && (
           <div className="agent-row-detail">
             {cardFor(a)}
+            <AgentLaunchDefaults agent={a} onChange={() => setLaunchTick((n) => n + 1)} />
             {hasAccount && onOpenAccounts && !showAll && (
               <div className="agent-row-line">
                 <span className="agent-row-line-label">{t.account.rosterAccounts}<em>{t.account.rosterAccountsHint}</em></span>

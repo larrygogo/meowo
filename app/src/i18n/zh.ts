@@ -2187,7 +2187,6 @@ export const zh = {
     networkGroup: "网络",
     // 设置页分组（对照 Kimi 设置的分节）。
     runGroup: "运行",
-    launchDefaultDesc: (agent: string) => `新建 ${agent} 会话时预选，改动会记住`,
     updateTag: "新版本",
     close: "关闭",
     autostart: "开机自启",
@@ -2697,6 +2696,7 @@ export const zh = {
     rosterAccountsHint: "登录、多账号、中转和配额",
     rosterAccountsOpen: "管理",
     rosterGoLogin: "去登录",
+    rosterLaunchNote: (agent: string) => `新建 ${agent} 会话时预选这些，新建页里还能临时改，改动会记住。`,
     accountsPageEmpty: "已装的 Agent 都不用登录。",
     accountsAgentLink: "Agent 设置",
     chatUiHint: "在对话页直接收发和审批，随时可回终端",

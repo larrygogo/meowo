@@ -17,7 +17,6 @@ import { Switch, Segmented, SwatchPicker, FontSizeSlider, SettingsError, SavedNo
 import { Dropdown } from "./menu";
 import { AccountSection, type AgentView } from "./settings/AccountSection";
 import { NotifySection } from "./settings/NotifySection";
-import { loadStoredOpts, saveStoredOpts } from "./useNewSessionForm";
 import { ProxyRows } from "./settings/NetworkSection";
 import { RemoteAccessCard } from "./settings/RemoteAccessCard";
 import { CodeHostingSection } from "./settings/ForgeAccountsSection";
@@ -426,43 +425,7 @@ function TeamRow({ leadOn, onOpenTeam }: { leadOn: boolean | null; onOpenTeam?: 
 }
 
 // 会话：新建/打开/归档等会话行为，外加看板卡片的展示与交互（独立成第二张卡）。
-/// 默认 Agent 的启动选项默认值（与新建会话的选项记忆同一份，见 useNewSessionForm）。
-function LaunchDefaultRows({ agent }: { agent: AgentDescriptor }) {
-  const t = useT();
-  const [stored, setStored] = useState(() => loadStoredOpts()[agent.id] ?? {});
-  useEffect(() => setStored(loadStoredOpts()[agent.id] ?? {}), [agent.id]);
-  return (
-    <>
-      {(agent.launch_options ?? []).map((option) => {
-        const optionLabel = t.newSession.launchOption[option.id] ?? option.id;
-        return (
-          <div className="row" key={option.id}>
-            <div className="row-text">
-              <div className="row-label">{t.newSession.defaultOf(optionLabel)}</div>
-              <div className="row-desc">{t.settings.launchDefaultDesc(agent.display_name)}</div>
-            </div>
-            <Dropdown
-              value={stored[option.id] ?? option.default}
-              options={option.choices.map((choice) => ({
-                value: choice.id,
-                label: t.newSession.launchChoice[`${option.id}.${choice.id}`] ?? choice.label,
-                risky: choice.risk,
-                sub: t.newSession.launchChoiceDesc[`${option.id}.${choice.id}`]
-                  ?? (choice.risk ? t.newSession.riskyChoiceSub : undefined),
-              }))}
-              onChange={(value) => {
-                const next = { ...stored, [option.id]: value };
-                setStored(next);
-                saveStoredOpts(agent.id, next);
-              }}
-            />
-          </div>
-        );
-      })}
-    </>
-  );
-}
-
+// 每家的新会话默认值（模型、权限……）在设置 › Agent 的展开行里（AgentLaunchDefaults）。
 export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: () => void } = {}) {
   const t = useT();
   const [settings, patch, patchError, clearPatchError] = useSettingsState();
@@ -518,12 +481,6 @@ export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: (
             onChange={(v) => patch({ default_agent: v })}
           />
         </div>
-        {/* 新建会话的默认权限 / 模型（对照 Kimi「Agent 默认值」）：此前只在新建时悄悄记住上一次
-            的选择，设置里看不到也改不了。按默认 Agent 声明的启动选项逐项给。 */}
-        {(() => {
-          const descriptor = agents.find((agent) => agent.id === defaultAgent);
-          return descriptor ? <LaunchDefaultRows agent={descriptor} /> : null;
-        })()}
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.settings.sessionOpenIn}</div>
