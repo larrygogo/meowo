@@ -859,6 +859,20 @@ fn apply_blocking(
     if plan.needs_new_session {
         return Ok(SettingsOutcome::new("needs_new_session", session_id));
     }
+    // 对话界面会话：没有终端可按键，也不走会话服务。选择写进会话存档；app-server 协议（Codex）的协作模式（计划）每回合
+    // 读存档带进 turn/start，下一句就生效，算已切换；其余（权限、模型）下次打开会话时生效，照实说。
+    if crate::acp::is_active(session_id) {
+        let mut next = modes.clone();
+        if let Some(model) = &model {
+            next.insert("model".into(), model.clone());
+        }
+        persist(&store, session_id, &next, None);
+        let per_turn = model.is_none()
+            && !modes.is_empty()
+            && modes.keys().all(|dimension| dimension == "collaboration")
+            && matches!(plugin.chat_protocol(), Some(meowo_agent::acp::ChatProtocol::CodexAppServer));
+        return Ok(SettingsOutcome::new(if per_turn { "applied" } else { "next_open" }, session_id));
+    }
     // 会话不在托管中（已退出、Meowo 重启后没恢复）：什么进程都动不了。把这次的选择记成下次打开的启动参数，
     // 不报成功（做空 M4）。
     if !broker.is_active(session_id) {

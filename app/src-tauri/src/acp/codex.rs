@@ -95,6 +95,8 @@ impl StderrTail {
 
 struct CodexSession {
     peer: Arc<Peer>,
+    /// thread 用的模型，计划模式的 `collaborationMode` 要带上。
+    model: Option<String>,
     child: Mutex<Child>,
     /// 当前 thread id。重新打开时原 thread 没存下来会换成新开的。
     thread_id: String,
@@ -348,6 +350,7 @@ fn launch(
         peer,
         child: Mutex::new(child),
         thread_id: opened.thread_id,
+        model: opened.model,
         turn_id: Mutex::default(),
         reply: Mutex::default(),
         open_requests: Mutex::default(),
@@ -384,6 +387,9 @@ fn with_stderr_tail(message: String, tail: &str) -> String {
 #[derive(Debug)]
 pub(crate) struct OpenedThread {
     pub(crate) thread_id: String,
+    /// thread 用的模型（`thread/start`、`thread/resume` 应答里的 `model`）：每回合的
+    /// `collaborationMode.settings.model` 要用它。
+    pub(crate) model: Option<String>,
     /// 原 thread 没存下来，换成了新开的 thread。
     pub(crate) superseded: bool,
 }
@@ -446,6 +452,7 @@ pub(crate) fn open_thread(
     }
     Ok(OpenedThread {
         thread_id,
+        model: opened["model"].as_str().map(str::to_string),
         superseded,
     })
 }
@@ -498,11 +505,18 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
         let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, now);
     }
     crate::watch::emit_board_changed(&app, "chat-codex-prompt");
-    let reply = match session.peer.request(
-        "turn/start",
-        turn_start_params(&session.thread_id, &text),
-        Some(RPC_TIMEOUT),
-    ) {
+    // 每回合带上协作模式（计划 / 默认），读这条会话存的选择：新建时选的计划、对话里切过的都算。
+    // codex 只在计划模式下给模型提问工具（request_user_input）。
+    let mut params = turn_start_params(&session.thread_id, &text);
+    let plan = crate::open_store(&crate::db_path())
+        .ok()
+        .and_then(|store| store.session_launch_args(session_id).ok().flatten())
+        .and_then(|json| serde_json::from_str::<HashMap<String, String>>(&json).ok())
+        .is_some_and(|selections| selections.get("collaboration").map(String::as_str) == Some("plan"));
+    if let Some(mode) = collaboration_mode(plan, session.model.as_deref()) {
+        params["collaborationMode"] = mode;
+    }
+    let reply = match session.peer.request("turn/start", params, Some(RPC_TIMEOUT)) {
         Ok(reply) => reply,
         Err(e) => {
             // 回合没起来：状态写回等待，不让会话行一直停在运行中。
@@ -525,6 +539,15 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
         }
     }
     Ok(())
+}
+
+/// `turn/start` 的 `collaborationMode`。codex 要求带模型；不知道 thread 的模型时不带（按 thread 原来的模式走）。
+fn collaboration_mode(plan: bool, model: Option<&str>) -> Option<Value> {
+    let model = model?;
+    Some(json!({
+        "mode": if plan { "plan" } else { "default" },
+        "settings": {"model": model, "reasoning_effort": null, "developer_instructions": null},
+    }))
 }
 
 pub(crate) fn turn_start_params(thread_id: &str, text: &str) -> Value {
@@ -1196,6 +1219,16 @@ fn ask_mcp_tool(sid: i64, params: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turns_carry_the_collaboration_mode_with_the_thread_model() {
+        let plan = collaboration_mode(true, Some("gpt-5.5")).unwrap();
+        assert_eq!(plan["mode"], "plan");
+        assert_eq!(plan["settings"]["model"], "gpt-5.5");
+        assert_eq!(collaboration_mode(false, Some("gpt-5.5")).unwrap()["mode"], "default");
+        // 不知道模型就不带：codex 要求 settings.model。
+        assert!(collaboration_mode(true, None).is_none());
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

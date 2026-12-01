@@ -4373,7 +4373,8 @@ export function ChatWindow() {
   };
   // 作答卡（broker 挂起代答）：题面来自挂起路径且会话托管时，卡片就是作答面——
   // 多选/多问题/自定义输入全部可答，不再依赖屏幕识别与排队落键。
-  const questionAnswerable = runtimeRequestBrokerLive(structuredQuestion) && history?.ptyManaged !== false;
+  // 对话界面会话没有托管终端（ptyManaged=false），提问由对话宿主收答案，同样可以在卡上答。
+  const questionAnswerable = runtimeRequestBrokerLive(structuredQuestion) && (history?.ptyManaged !== false || history?.acp === true);
   // 展示形态的题面卡在等终端表单：除了 xterm 可视区，再读后端按 PTY 尺寸重建的屏幕认表单。
   // xterm 网格漂移、可视区不在底部、手机上没有终端时，原先的识别永远等不到表单（11-03 实拍），
   // 见 chat/useQuestionFormProbe。桌面与手机同一条路径。
@@ -5416,7 +5417,8 @@ export function ChatWindow() {
         actions={<>
           {/* 远程：卡本身就是作答面，直接提交。卡内答不了时放行挂起，终端表单经屏幕识别
               变成作答卡回到手机上（此前一律「请在桌面端作答」，手机答不了题）。 */}
-          {remoteUi()
+          {/* 对话界面会话没有终端可交还：卡就是唯一的作答面，不给「去终端」（按了只会拒掉提问）。 */}
+          {history?.acp ? null : remoteUi()
             ? !questionCardRepresentable && (
               <button type="button" aria-disabled={resolvingApproval || undefined} onClick={() => void sendQuestionToTerminal()}>
                 {t.chat.questionAnswerStepwise}
