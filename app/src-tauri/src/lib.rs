@@ -291,6 +291,7 @@ async fn check_update(
         builder = builder.on_before_exit(move || {
             // Codex app-server 不在 TUI 的进程树里，收托管终端杀不到它（做空 R1）。
             lead_native::codex_app_server::retire_all();
+            crate::acp::retire_all();
             handle.state::<AppState>().ptys.shutdown();
             // 面板里的普通终端平时靠对话窗 Destroyed 回调收（window.rs 关窗兜底的 kill_all），
             // 可插件直接 process::exit，窗口销毁事件同样不会来：pwsh 及其子孙（dev server
@@ -1644,7 +1645,7 @@ pub fn run() {
             managed_terminal_pending_launch,
             write_managed_terminal,
             resize_managed_terminal, send_background_prompt,
-            acp::send_acp_prompt, acp::cancel_acp_turn, acp::stop_acp_session, setup::set_agent_hooks, agent_launch::agent_launch_info, agent_launch::set_agent_command,
+            acp::send_acp_prompt, acp::cancel_acp_turn, acp::stop_acp_session, terminal::reopen_chat_session, setup::set_agent_hooks, agent_launch::agent_launch_info, agent_launch::set_agent_command,
             agent_launch::set_agent_launch_args, agent_launch::set_agent_env,
             screen_detect_explain,
             screen_detect_explain_text,
@@ -2044,6 +2045,7 @@ pub fn run() {
                 // Codex app-server 由 Meowo 直接 spawn、不在 ConPTY 里：不收就会带着正在跑的回合在后台
                 // 无人看着继续（做空 R1）。
                 lead_native::codex_app_server::retire_all();
+                crate::acp::retire_all();
                 exit_ptys.shutdown();
                 // 面板终端也在这里收：托盘「退出」走 app.exit(0)，tauri-runtime-wry 直接把事件循环
                 // 设成 ExitWithCode 再发 RunEvent::Exit，不给窗口发 Destroyed（做空审查读

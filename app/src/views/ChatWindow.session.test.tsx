@@ -532,6 +532,32 @@ describe("ChatWindow", () => {
     )).toBe(false);
   });
 
+  // 这家设成对话界面：已结束的会话「恢复」在对话里重新打开，不拉终端；打不开时说原因，并给「在终端打开」。
+  it("对话界面的会话结束后，恢复回到对话；失败时可改在终端打开", async () => {
+    window.history.replaceState({}, "", "/?sessionId=21");
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_settings") return Promise.resolve({ agent_ui: { claude: "chat" } });
+      if (command === "get_chat_history") return Promise.resolve({
+        sessionId: 21, title: "对话", status: "ended", provider: "claude", cwd: "C:/repo",
+        supported: true, offset: 0, reset: false, pendingReview: null, items: [], connected: false,
+        ptyManaged: false,
+      });
+      if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
+      if (command === "reopen_chat_session") return Promise.reject("Claude Code 版本太低，用不了对话界面");
+      if (command === "managed_terminal_snapshot") return Promise.resolve({ sessionId: 21, active: false, managed: false, data: "", startOffset: 0, endOffset: 0, exited: false, exitCode: null });
+      return Promise.resolve();
+    });
+    render(<ChatWindow />);
+    expect(await screen.findByText(zh.chat.composerGateEnded)).toBeTruthy();
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    fireEvent.click(screen.getByRole("button", { name: "恢复会话" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("reopen_chat_session", { sessionId: 21 }));
+    expect(invoke.mock.calls.some((call) => call[0] === "start_managed_terminal")).toBe(false);
+    expect((await screen.findAllByText(/版本太低/)).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: zh.chat.acpOpenInTerminal }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_managed_terminal", expect.objectContaining({ sessionId: 21 })));
+  });
+
   // 恢复失败且这家 agent 已不在本机：门卡给「去安装」，点了去设置 › Agent 并选中它；手机远程页不给。
   it.each([false, true])("恢复失败且 agent 没装时给「去安装」，手机远程页不给（远程=%s）", async (remote) => {
     window.history.replaceState({}, "", "/?sessionId=21");

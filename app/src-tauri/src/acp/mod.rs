@@ -30,9 +30,30 @@ pub(crate) fn revive_row(sid: i64, pid: u32) -> Result<(), String> {
 }
 
 /// 重新打开时原会话没存下来、新开了一个：同一行改指新的原生会话 id。
+#[allow(dead_code)] // Codex、ACP 宿主的 reopen 接上后去掉
 pub(crate) fn rebind_row(sid: i64, new_id: &str) -> Result<(), String> {
     let store = crate::open_store(&crate::db_path())?;
     store.rebind_session_id(sid, new_id).map_err(|e| e.to_string())
+}
+
+/// App 退出时收掉所有对话界面进程，连同它们拉起的子进程（MCP、正在跑的命令）。不收的话它们靠 stdin
+/// 断开才退，回合进行中会带着工具子进程在后台无人看着继续跑。Windows 上 Orca 同样在退出时杀整棵进程树。
+/// 会话行写成已结束，下次打开对话页可以「恢复」回到对话。
+pub(crate) fn retire_all() {
+    let Ok(store) = crate::open_store(&crate::db_path()) else {
+        return;
+    };
+    let live = store.live_session_liveness().unwrap_or_default();
+    for (sid, pid, _) in live {
+        if !is_active(sid) {
+            continue;
+        }
+        if let Some(pid) = pid.and_then(|p| u32::try_from(p).ok()) {
+            crate::proc::kill_descendants(pid);
+        }
+        let _ = stop(sid);
+        let _ = store.end_session(sid, crate::now_ms());
+    }
 }
 
 /// 这条会话是不是对话界面会话（不论哪种协议）。
@@ -65,6 +86,35 @@ pub(crate) fn start(
             codex::start(app, broker, argv, cwd, env, policy)
         }
     }
+}
+
+/// 重新打开已结束的对话会话（恢复回到对话），沿用原会话行 `sid` 与原生会话 id `prior_id`。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reopen(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    sid: i64,
+    provider: &str,
+    argv: &[String],
+    prior_id: &str,
+    cwd: &str,
+    env: &[(String, String)],
+    selections: &std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    use meowo_agent::acp::{acp_permission_tier, ChatProtocol};
+    let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
+    let tier = acp_permission_tier(agent.launch_options(), selections);
+    failure::clear(sid);
+    let result = match agent.chat_protocol().ok_or("这个 agent 没有对话界面")? {
+        ChatProtocol::ClaudeStreamJson => {
+            claude::reopen(app.clone(), broker, sid, argv, prior_id, cwd, env, tier)
+        }
+        ChatProtocol::Acp(_) | ChatProtocol::CodexAppServer => {
+            Err(format!("{} 还不能在对话里恢复", agent.display_name()))
+        }
+    };
+    crate::watch::emit_board_changed(&app, "chat-reopen");
+    result
 }
 
 fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {

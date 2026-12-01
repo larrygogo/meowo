@@ -261,6 +261,7 @@ pub(crate) fn start(
 /// 重新打开已结束的对话会话（恢复回到对话）：沿用原会话行与会话 id。transcript 在就 `--resume`，
 /// 不在（没发过消息就结束）就 `--session-id <同一 id>` 新开（`--resume` 没文件必败、`--session-id`
 /// 撞上已有文件也会失败，两者按文件在不在二选一）。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn reopen(
     app: tauri::AppHandle,
     broker: crate::pty::PtyBroker,

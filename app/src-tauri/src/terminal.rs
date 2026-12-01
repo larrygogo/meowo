@@ -2072,6 +2072,71 @@ pub(crate) async fn new_session(
     Ok(temp_id)
 }
 
+/// 已结束的对话界面会话「恢复」回到对话：按会话存的启动选择重新拼 argv 与环境，交给这家的宿主
+/// 用原会话 id 接上（Claude `--resume`、Codex `thread/resume`、ACP `session/resume|load`）。
+/// 沿用原会话行，左侧仍是一行。这家已切回终端、或 CLI 版本不够时报错，由前端改走终端恢复。
+#[tauri::command]
+pub(crate) async fn reopen_chat_session(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    session_id: i64,
+) -> Result<(), String> {
+    let broker = state.ptys.clone();
+    tauri::async_runtime::spawn_blocking(move || reopen_chat_session_blocking(app, broker, session_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn reopen_chat_session_blocking(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    sid: i64,
+) -> Result<(), String> {
+    if crate::acp::is_active(sid) {
+        return Ok(());
+    }
+    let store = open_store(&db_path())?;
+    let header = store.session_header(sid).map_err(|e| e.to_string())?;
+    let provider = header.provider.clone();
+    let agent = meowo_agent::resolve(Some(&provider)).ok_or("未知 agent")?;
+    if agent.chat_protocol().is_none() {
+        return Err(format!("{} 没有对话界面", agent.display_name()));
+    }
+    if !meowo_agent::acp::chat_version_ok(
+        agent.chat_protocol().and_then(|p| p.min_version()),
+        crate::probe_cli_version(agent).as_deref(),
+    ) {
+        return Err(format!("{} 版本太低，用不了对话界面", agent.display_name()));
+    }
+    ensure_session_profile_available(&provider, &header.cc_session_id)?;
+    let dir = header
+        .cwd
+        .clone()
+        .filter(|d| std::path::Path::new(d).is_dir())
+        .ok_or("项目目录已不存在，无法在原位置恢复会话")?;
+    let selections: std::collections::HashMap<String, String> = store
+        .session_launch_args(sid)
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    let profile = profile_of_session(&header.cc_session_id)
+        .or_else(|| crate::profile::active_id(agent.id().as_str()));
+    let env = launch_env_for_profile(Some(&provider), profile.as_deref());
+    let profile_env = crate::profile::env_of(agent.id(), profile.as_deref());
+    crate::agent_launch::check_command(agent)?;
+    let mut argv = crate::agent_launch::session_argv(agent);
+    argv.extend(crate::session_settings::args_for_selections(
+        agent,
+        &selections,
+        &profile_env,
+        Some(std::path::Path::new(&dir)),
+        false,
+    ));
+    let argv = crate::relay::augment_argv(agent.id(), argv);
+    crate::acp::reopen(app, broker, sid, &provider, &argv, &header.cc_session_id, &dir, &env, &selections)
+}
+
 /// `new_session` 的启动段：校验 cwd、翻译启动选项、由托管 PTY 裸启动 CLI，返回临时
 /// 负 id。**不 reveal**——远程桥（remote.rs）也走这里：手机新建会话时不许在宿主机
 /// 弹对话窗/开外部终端，桌面命令在外层自行补 reveal_session。

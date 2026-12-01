@@ -9,7 +9,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { folderName, pathKey, unquotePath } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
 import { appConfirm } from "../confirm";
-import { forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, cancelAcpTurn, stopAcpSession, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow,  refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
+import { forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, cancelAcpTurn, stopAcpSession, reopenChatSession, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow,  refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
 import { hasEscLayers } from "../escLayers";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useVisibleInterval } from "../hooks/useVisibleInterval";
@@ -1634,6 +1634,10 @@ export function ChatWindow() {
   const [desktopFold, setDesktopFold] = useState(false);
   const [phoneFold, setPhoneFold] = useState(() => (remoteUi() ? remoteTurnFolding() : null));
   useSettingsEffect((settings) => setDesktopFold(settings.chat_turn_folding === true));
+  // 设置里这家选的是对话界面：已结束的会话「恢复」回到对话（照 Orca：对话会话下次发消息自动接上），
+  // 不再一律去终端。
+  const [chatUiAgents, setChatUiAgents] = useState<Record<string, string>>({});
+  useSettingsEffect((settings) => setChatUiAgents(settings.agent_ui ?? {}));
   useEffect(() => {
     if (!remoteUi()) return;
     const sync = () => setPhoneFold(remoteTurnFolding());
@@ -4215,6 +4219,19 @@ export function ChatWindow() {
   // 门卡上的「恢复会话」:只拉起托管终端(withSendGuard 里的 ensureWritableTerminal),
   // 不发任何内容;成功后轮询把 ptyManaged 翻真,门卡自动让位给 composer。
   const resumeForChat = () => void withSendGuard(async () => true);
+  // 门卡上的「恢复会话」：这家设成对话界面时在对话里重新打开；打不开（版本不够、CLI 报错）就说原因，
+  // 并给「在终端打开」的出口。其余照旧在终端里恢复。
+  const [reopening, setReopening] = useState(false);
+  const resumeEnded = () => {
+    if (!provider || chatUiAgents[provider] !== "chat") { resumeForChat(); return; }
+    setReopening(true);
+    setSendError("");
+    reopenChatSession(sessionId)
+      .catch((error) => setSendError(formatBackendError(error, t.locale), {
+        actions: [{ label: t.chat.acpOpenInTerminal, run: () => { setSendError(""); resumeForChat(); } }],
+      }))
+      .finally(() => setReopening(false));
+  };
   // 对话界面（ACP）→「在终端继续」（照 Orca：ACP 会话随时可回到 CLI 自己的终端界面）：先结束 ACP 进程，
   // 会话行收尾成 ended、history 不再带 acp 后，走与「恢复会话」同一条路在托管终端里接着这个会话
   // （CLI 的会话存储是同一份，kimi -r <id>）。
@@ -5699,7 +5716,7 @@ export function ChatWindow() {
               type="button"
               // 用官方 CLI 打开是正常主操作，用中性按钮（.sbtn）；红描边 .chat-send-takeover 留给接管这类破坏性动作。
               className={retiredManaged ? "sbtn" : "chat-send-takeover"}
-              {...busyProps(sending, () => { if (externalRunning && !retiredManaged) void takeoverAndRetry(() => {}); else resumeForChat(); })}
+              {...busyProps(sending || reopening, () => { if (externalRunning && !retiredManaged) void takeoverAndRetry(() => {}); else if (retiredManaged) resumeForChat(); else resumeEnded(); })}
             >{retiredManaged ? t.chat.managedRetiredOpenCli : externalRunning ? t.chat.terminalTakeover : t.chat.resumeSession}</button>
           </div>}
         </div>}

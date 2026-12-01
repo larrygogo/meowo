@@ -2808,8 +2808,12 @@ mod tests {
         let before_exit = lib.find("on_before_exit(").unwrap();
         let run_exit = lib.find("tauri::RunEvent::Exit)").unwrap();
         for start in [before_exit, run_exit] {
-            let window = &lib[start..(start + 1500).min(lib.len())];
-            assert!(window.contains("codex_app_server::retire_all()"), "{}", &window[..80]);
+            // 按字符截：按字节截会落在中文字中间。
+            let window: String = lib[start..].chars().take(1500).collect();
+            let head: String = window.chars().take(80).collect();
+            assert!(window.contains("codex_app_server::retire_all()"), "{head}");
+            // 对话界面的进程（ACP、Claude、Codex 对话）同样两条路径都要收。
+            assert!(window.contains("acp::retire_all()"), "{head}");
         }
     }
 

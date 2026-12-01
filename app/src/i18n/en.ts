@@ -1244,6 +1244,7 @@ export const en: Dict = {
     acpFailureAuth: (name: string) => `${name} isn't signed in, or the sign-in expired`,
     acpFailureProvider: (name: string) => `${name} didn't accept this message`,
     acpFailureLogin: "Sign in",
+    acpOpenInTerminal: "Open in terminal",
     sendEchoTimeout: "The message didn't reach the terminal and wasn't sent. It may be stuck on a startup prompt.",
     terminalStreamStalled: "The terminal screen is stuck and won't recover on its own. Click \"End & resume\" — the conversation is unaffected.",
     terminalInitTimeout: "No terminal output for a while — startup may have failed. You can end the session and retry; the conversation is unaffected.",
