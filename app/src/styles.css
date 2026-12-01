@@ -3706,7 +3706,9 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 .agent-row.is-missing .provider-card-title { opacity: 0.72; }
 .agent-row.is-missing .provider-name { font-size: 14px; font-weight: var(--fw-medium); }
 .agent-row.is-missing .provider-card-desc { font-size: 12px; }
-.agent-row.is-target { scroll-margin-top: 80px; }
+/* 从「去安装」跳来的那一家：底色淡淡闪一下，滚到中间也一眼认得出。 */
+.settings .agent-list > .agent-row.is-missing.is-target { animation: agent-row-flash var(--dur-orbit) var(--ease-out) 1; }
+@keyframes agent-row-flash { 0%, 40% { background: var(--fill-selected); } 100% { background: transparent; } }
 .settings .agent-list > .row-card.agent-row + .row-card.agent-row { margin-top: 0; }
 .provider-card-embedded .provider-usage { padding: var(--sp-12) 0 var(--sp-12); }
 .provider-card-embedded .provider-card-body { padding: 0 0 var(--sp-12); }

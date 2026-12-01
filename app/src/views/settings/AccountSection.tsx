@@ -662,7 +662,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
                 {t.account.installGuide}
               </button>
             )}
-            {recheckButton}
+            {!embedded && recheckButton}
           </>
         )}
         {installed === false && installMode === "app" &&
@@ -1284,8 +1284,8 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
   if (scrollPending.current && expanded) {
     scrollPending.current = false;
     const target = expanded;
-    // 等这一帧渲染完再滚；默认展开的首家本来就在顶上，滚了也不动。
-    window.setTimeout(() => document.getElementById("settings-agent-" + target)?.scrollIntoView?.({ block: "nearest" }), 0);
+    // 等这一帧渲染完再滚到视野中间；默认展开的首家本来就在顶上，滚了也不动。
+    window.setTimeout(() => document.getElementById("settings-agent-" + target)?.scrollIntoView?.({ block: "center" }), 0);
   }
   // 「可以安装」默认只露前几家；被跳转定位到的那家在折叠区里时自动展开全部。
   const missingFolded = !showAll && !showAllMissing && missingList.length > MISSING_PREVIEW
@@ -1356,6 +1356,22 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
     );
   }
 
+  // 重新检测：挂在第一组的组头。照官网装完、终端里装完没被认出来，都点它。
+  const recheckAll = (
+    <button
+      type="button"
+      className="agent-row-link"
+      data-tip={t.account.rosterRecheckTip}
+      data-testid="agent-recheck-all"
+      {...busyProps(recheckingAll, () => {
+        setRecheckingAll(true);
+        void recheckAgents().catch(() => {}).then(refreshInstalled).finally(() => setRecheckingAll(false));
+      })}
+    >
+      <RefreshIcon spinning={recheckingAll} />
+      {t.account.rosterRecheck}
+    </button>
+  );
   const defaultAgent = settings?.default_agent ?? null;
   const rowFor = (a: AgentDescriptor) => {
     const open = showAll || expanded === a.id;
@@ -1482,19 +1498,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
         <section className="agent-group" data-testid="agent-group-installed">
           <div className="agent-group-head">
             <h3 className="agent-group-title">{t.account.rosterInstalled}<span className="agent-group-count">{installedList.length}</span></h3>
-            <button
-              type="button"
-              className="agent-row-link"
-              data-tip={t.account.rosterRecheckTip}
-              data-testid="agent-recheck-all"
-              {...busyProps(recheckingAll, () => {
-                setRecheckingAll(true);
-                void recheckAgents().catch(() => {}).then(refreshInstalled).finally(() => setRecheckingAll(false));
-              })}
-            >
-              <RefreshIcon spinning={recheckingAll} />
-              {t.account.rosterRecheck}
-            </button>
+            {recheckAll}
           </div>
           <div className="agent-list">{installedList.map(rowFor)}</div>
         </section>
@@ -1503,6 +1507,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
         <section className="agent-group is-available" data-testid="agent-group-available">
           <div className="agent-group-head">
             <h3 className="agent-group-title is-muted">{t.account.rosterAvailable}<span className="agent-group-count">{missingList.length}</span></h3>
+            {installedList.length === 0 && recheckAll}
           </div>
           <div className="agent-list">
             {missingShown.map((a) => (

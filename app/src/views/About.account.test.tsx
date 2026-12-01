@@ -322,7 +322,9 @@ describe("AccountSection agent 卡", () => {
     fireEvent.click(await screen.findByTestId("agent-install-guide-aider"));
     await waitFor(() => expect(api.openLink).toHaveBeenCalledWith("https://aider.chat/docs/"));
     expect(screen.queryByTestId("agent-install-aider")).toBeNull();
-    fireEvent.click(screen.getByTestId("agent-install-recheck-aider"));
+    // 照官网装完后的「再检查」在组头（名单里每行都挂一个太吵）。
+    expect(screen.queryByTestId("agent-install-recheck-aider")).toBeNull();
+    fireEvent.click(screen.getByTestId("agent-recheck-all"));
     await waitFor(() => expect(api.recheckAgents).toHaveBeenCalledTimes(1));
   });
 
