@@ -3649,9 +3649,9 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 .agent-group-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-12); min-height: 28px; padding: 0 var(--sp-4); }
 .agent-group-title { margin: 0; display: flex; align-items: center; gap: var(--sp-8); font-size: 15px; font-weight: var(--fw-semibold); color: var(--stg-fg); }
 .agent-group-title.is-muted { color: var(--stg-muted-fg); }
-.agent-group-count { font-size: 11px; font-weight: var(--fw-medium); line-height: 18px; padding: 0 7px; border-radius: var(--radius-full); border: 1px solid var(--stg-border); color: var(--stg-muted-fg); font-variant-numeric: tabular-nums; }
+.agent-group-count { font-size: 11px; font-weight: var(--fw-medium); line-height: 18px; padding: 0 7px; border-radius: var(--radius-full); border: var(--hairline) solid var(--stg-border); color: var(--stg-muted-fg); font-variant-numeric: tabular-nums; }
 .agent-list {
-  border: 1px solid var(--stg-border);
+  border: var(--hairline) solid var(--stg-border);
   border-radius: 14px;
   background: color-mix(in srgb, var(--stg-card) 50%, transparent);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
@@ -3659,11 +3659,11 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 }
 /* 行沿用 .row-card（设置搜索按它判命中），但去掉卡片外观。 */
 .settings .agent-list > .row-card.agent-row { border: 0; border-radius: 0; background: transparent; box-shadow: none; padding: var(--sp-12) 0; }
-.settings .agent-list > .agent-row + .agent-row, .agent-list > .agent-show-more { border-top: 1px solid var(--stg-border); }
+.settings .agent-list > .agent-row + .agent-row, .agent-list > .agent-show-more { border-top: var(--hairline) solid var(--stg-border); }
 .agent-row-main { display: flex; align-items: center; gap: var(--sp-12); margin: 0 calc(-1 * var(--sp-8)); padding: var(--sp-4) var(--sp-8); border-radius: var(--radius-md); cursor: pointer; outline: none; }
 .agent-row-main:focus-visible { box-shadow: 0 0 0 2px var(--cc-accent); }
 @media (hover: hover) { .agent-row-main:hover { background: var(--fill-hover); } }
-.agent-row-icon { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; border: 1px solid var(--stg-border); background: color-mix(in srgb, var(--stg-bg) 50%, transparent); overflow: hidden; }
+.agent-row-icon { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; border: var(--hairline) solid var(--stg-border); background: color-mix(in srgb, var(--stg-bg) 50%, transparent); overflow: hidden; }
 .agent-row-icon .provider-card-icon { width: 18px; height: 18px; border-radius: 4px; }
 .agent-row-icon .provider-card-icon svg { width: 100%; height: 100%; }
 .agent-row-text { flex: 1; min-width: 0; }
@@ -3693,14 +3693,14 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 .provider-card-embedded .provider-chat-ui-row,
 .provider-card-embedded .usage-sticker-row { padding-left: 0; padding-right: 0; }
 .agent-row-detail > .acct-group-card, .agent-row-detail .row-card.acct-group-card { margin-top: var(--sp-8); }
-.agent-row-line { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-12); min-height: 40px; border-top: 1px solid var(--stg-border); margin-top: var(--sp-8); font-size: 13px; color: var(--stg-fg); }
+.agent-row-line { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-12); min-height: 40px; border-top: var(--hairline) solid var(--stg-border); margin-top: var(--sp-8); font-size: 13px; color: var(--stg-fg); }
 .agent-row-line-label em { font-style: normal; margin-left: var(--sp-10); font-size: 12px; color: var(--stg-muted-fg); }
 .agent-row-link { display: inline-flex; align-items: center; gap: var(--sp-4); height: 26px; padding: 0 var(--sp-8); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--stg-muted-fg); font: inherit; font-size: 12.5px; cursor: pointer; }
 @media (hover: hover) { .agent-row-link:hover:not(:disabled) { background: var(--fill-hover); color: var(--stg-fg); } }
 /* 没装的：整行淡一些，沿用账号卡头部的安装按钮与安装中状态。 */
 .settings .agent-list > .agent-row.is-missing { padding: var(--sp-8) 0; }
 .agent-row.is-missing .provider-card-head { padding: var(--sp-4) 0; gap: var(--sp-12); }
-.agent-row.is-missing .provider-card-head > .provider-card-icon { width: 28px; height: 28px; border-radius: 7px; padding: 4px; box-sizing: border-box; border: 1px solid var(--stg-border); }
+.agent-row.is-missing .provider-card-head > .provider-card-icon { width: 28px; height: 28px; border-radius: 7px; padding: 4px; box-sizing: border-box; border: var(--hairline) solid var(--stg-border); }
 .agent-row.is-missing .provider-card-head > .provider-card-icon svg { width: 100%; height: 100%; }
 .agent-row.is-missing .provider-card-head > .provider-card-icon,
 .agent-row.is-missing .provider-card-title { opacity: 0.72; }
