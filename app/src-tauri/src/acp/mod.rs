@@ -192,12 +192,13 @@ fn live_switch(
     let only = |allowed: &[&str]| changed.iter().all(|k| allowed.contains(k) || Some(*k) == permission_option);
     let options = agent.launch_options();
     let (was, now) = (acp_permission_tier(options, before), acp_permission_tier(options, after));
-    // 完全访问是启动参数（--dangerously-skip-permissions、宿主代答），进行中切不进也切不出。
-    let full_access_involved = was == Some(AcpTier::FullAccess) || now == Some(AcpTier::FullAccess);
+    let entering_full_access = now == Some(AcpTier::FullAccess) && was != Some(AcpTier::FullAccess);
     match agent.chat_protocol() {
-        Some(ChatProtocol::CodexAppServer) => Ok(changed.iter().all(|k| *k == "collaboration")),
+        // 计划、权限档每回合从存档读、带进 turn/start，下一句就生效；模型下次打开生效。
+        Some(ChatProtocol::CodexAppServer) => Ok(only(&["collaboration"])),
         Some(ChatProtocol::ClaudeStreamJson) => {
-            if !only(&["work"]) || full_access_involved || changed.contains(&"model") {
+            // 进完全访问要 --dangerously-skip-permissions 启动参数，下次打开生效；从完全访问收紧当场切。
+            if !only(&["work"]) || entering_full_access || changed.contains(&"model") {
                 return Ok(false);
             }
             // 权限档的取值就是 --permission-mode 的值（含动态读到的 dontAsk），计划开着时以计划为准。
@@ -218,7 +219,9 @@ fn live_switch(
             if !only(&[]) {
                 return Err(format!("对话界面里切不了这一项，「在终端继续」后可以在终端里切（{}）", agent.display_name()));
             }
-            if full_access_involved {
+            // 完全访问带启动参数或由宿主代答的家（Antigravity），进出都要重开；只靠 mode 的家（Kimi）当场切。
+            let full_access_involved = was == Some(AcpTier::FullAccess) || now == Some(AcpTier::FullAccess);
+            if full_access_involved && (!spec.full_access_args.is_empty() || spec.full_access_answers_requests) {
                 return Ok(false);
             }
             let Some(tier) = now else {
@@ -229,6 +232,24 @@ fn live_switch(
         }
         None => Ok(false),
     }
+}
+
+/// 对话会话里切不了的栏：ACP 宿主只按权限档设 mode，其余会话中可切的栏（计划等）对话里不生效。
+/// Claude、Codex 的宿主每回合或当场带上这些选择，没有切不了的栏（模型另算，下次打开生效）。
+pub(crate) fn fixed_modes(provider: &str) -> Vec<String> {
+    use meowo_agent::acp::ChatProtocol;
+    let Some(agent) = meowo_agent::registry::by_id(provider) else {
+        return Vec::new();
+    };
+    if !matches!(agent.chat_protocol(), Some(ChatProtocol::Acp(_))) {
+        return Vec::new();
+    }
+    agent
+        .launch_options()
+        .iter()
+        .filter(|o| o.id != "permission" && o.id != "approval" && o.id != "model")
+        .map(|o| o.id.to_string())
+        .collect()
 }
 
 /// 权限栏选「计划模式」改记成计划开关（`work=plan`），选别的档则把计划关掉。没有计划栏的家不动。

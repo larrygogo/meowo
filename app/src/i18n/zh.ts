@@ -611,6 +611,7 @@ export const zh = {
     settingsFirstTurn: "第一条消息正在处理，会话建好后再切",
     // 会话没在跑：选择记成下次打开的启动参数（做空 M4）。
     settingsNextOpen: "会话没在运行，下次打开时生效",
+    settingsNextOpenChat: "已记下，下次打开这个会话时生效",
     settingsNeedsNewSession: "接回会话只能放宽权限，收紧要新建会话",
     settingsModeUnsupported: "这个会话不能在对话里切这一项",
     settingsUnconfirmed: "已切换，下一条消息时核对",

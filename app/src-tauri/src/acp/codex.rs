@@ -98,6 +98,8 @@ struct CodexSession {
     /// thread 用的模型与思考档，每回合的 `collaborationMode.settings` 要带上（同 Orca 的 reportedOptions）。
     model: Option<String>,
     effort: Option<String>,
+    /// thread 打开时的沙箱（应答里的 `sandbox`）：每回合换回「可写工作区」档时原样带回它，不自己拼。
+    sandbox: Option<Value>,
     child: Mutex<Child>,
     /// 当前 thread id。重新打开时原 thread 没存下来会换成新开的。
     thread_id: String,
@@ -353,6 +355,7 @@ fn launch(
         thread_id: opened.thread_id,
         model: opened.model,
         effort: opened.effort,
+        sandbox: opened.sandbox,
         turn_id: Mutex::default(),
         reply: Mutex::default(),
         open_requests: Mutex::default(),
@@ -394,6 +397,8 @@ pub(crate) struct OpenedThread {
     pub(crate) model: Option<String>,
     /// thread 的思考档（应答里的 `reasoningEffort`）：协作模式的 settings 带上它，不把用户配置的档冲成默认。
     pub(crate) effort: Option<String>,
+    /// thread 的沙箱策略（应答里的 `sandbox`，对象形式）。
+    pub(crate) sandbox: Option<Value>,
     /// 原 thread 没存下来，换成了新开的 thread。
     pub(crate) superseded: bool,
 }
@@ -464,6 +469,7 @@ pub(crate) fn open_thread(
             .as_str()
             .or_else(|| opened["thread"]["reasoningEffort"].as_str())
             .map(str::to_string),
+        sandbox: opened.get("sandbox").filter(|v| v.is_object()).cloned(),
         superseded,
     })
 }
@@ -519,13 +525,28 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
     // 每回合带上协作模式（计划 / 默认），读这条会话存的选择：新建时选的计划、对话里切过的都算。
     // codex 只在计划模式下给模型提问工具（request_user_input）。
     let mut params = turn_start_params(&session.thread_id, &text);
-    let plan = crate::open_store(&crate::db_path())
-        .ok()
+    let store = crate::open_store(&crate::db_path()).ok();
+    let selections: HashMap<String, String> = store
+        .as_ref()
         .and_then(|store| store.session_launch_args(session_id).ok().flatten())
-        .and_then(|json| serde_json::from_str::<HashMap<String, String>>(&json).ok())
-        .is_some_and(|selections| selections.get("collaboration").map(String::as_str) == Some("plan"));
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    let plan = selections.get("collaboration").map(String::as_str) == Some("plan");
     if let Some(mode) = collaboration_mode(plan, session.model.as_deref(), session.effort.as_deref()) {
         params["collaborationMode"] = mode;
+    }
+    // 权限档也每回合带上（对话里切过的下一句就生效）：没选（跟 Codex 自己的配置）就不带。
+    let options = store
+        .as_ref()
+        .and_then(|store| store.session_header(session_id).ok())
+        .and_then(|header| meowo_agent::resolve(Some(&header.provider)))
+        .map(|agent| agent.launch_options())
+        .unwrap_or(&[]);
+    if let Some(policy) = meowo_agent::acp::codex_permission_policy(options, &selections) {
+        let fields = turn_permission(&policy, session.sandbox.as_ref());
+        if let (Some(fields), Some(map)) = (fields.as_object(), params.as_object_mut()) {
+            map.extend(fields.clone());
+        }
     }
     let reply = match session.peer.request("turn/start", params, Some(RPC_TIMEOUT)) {
         Ok(reply) => reply,
@@ -550,6 +571,28 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
         }
     }
     Ok(())
+}
+
+/// 权限档换成 `turn/start` 的字段：`approvalPolicy`、`approvalsReviewer` 原样带；沙箱写成对象形式的
+/// `sandboxPolicy`。只读、完全访问有固定写法；可写工作区要带可写目录等细节，用 thread 打开时 codex 报的那份，
+/// 报的不是可写工作区就不带（沿用 thread 当前的沙箱）。
+fn turn_permission(policy: &Value, launch_sandbox: Option<&Value>) -> Value {
+    let mut out = serde_json::Map::new();
+    for key in ["approvalPolicy", "approvalsReviewer"] {
+        if let Some(v) = policy.get(key).filter(|v| !v.is_null()) {
+            out.insert(key.into(), v.clone());
+        }
+    }
+    let sandbox = match policy["sandbox"].as_str() {
+        Some("read-only") => Some(json!({"type": "readOnly"})),
+        Some("danger-full-access") => Some(json!({"type": "dangerFullAccess"})),
+        Some("workspace-write") => launch_sandbox.filter(|s| s["type"] == "workspaceWrite").cloned(),
+        _ => None,
+    };
+    if let Some(sandbox) = sandbox {
+        out.insert("sandboxPolicy".into(), sandbox);
+    }
+    Value::Object(out)
 }
 
 /// `turn/start` 的 `collaborationMode`。codex 要求带模型；不知道 thread 的模型时不带（按 thread 原来的模式走）。
@@ -1241,6 +1284,26 @@ mod tests {
         assert_eq!(collaboration_mode(false, Some("gpt-5.5"), None).unwrap()["mode"], "default");
         // 不知道模型就不带：codex 要求 settings.model。
         assert!(collaboration_mode(true, None, Some("low")).is_none());
+    }
+
+    /// 权限档每回合带进 turn/start（redteam-5 N8）：只读、完全访问写固定对象，可写工作区沿用 thread 报的沙箱。
+    #[test]
+    fn turns_carry_the_permission_tier() {
+        let read_only = json!({"approvalPolicy": "on-request", "sandbox": "read-only", "approvalsReviewer": "user"});
+        assert_eq!(
+            turn_permission(&read_only, None),
+            json!({"approvalPolicy": "on-request", "approvalsReviewer": "user", "sandboxPolicy": {"type": "readOnly"}})
+        );
+        let full = json!({"approvalPolicy": "never", "sandbox": "danger-full-access"});
+        assert_eq!(
+            turn_permission(&full, None),
+            json!({"approvalPolicy": "never", "sandboxPolicy": {"type": "dangerFullAccess"}})
+        );
+        let auto = json!({"approvalPolicy": "on-request", "sandbox": "workspace-write", "approvalsReviewer": "auto_review"});
+        let launched = json!({"type": "workspaceWrite", "writableRoots": [], "networkAccess": false});
+        assert_eq!(turn_permission(&auto, Some(&launched))["sandboxPolicy"], launched);
+        // thread 开在只读：可写工作区的细节不知道，不带沙箱，只带审批策略。
+        assert!(turn_permission(&auto, Some(&json!({"type": "readOnly"}))).get("sandboxPolicy").is_none());
     }
 
     fn s(v: &[&str]) -> Vec<String> {

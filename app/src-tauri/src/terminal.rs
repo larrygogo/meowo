@@ -2461,12 +2461,14 @@ pub(crate) async fn fork_session(
                 }
             }
             // 选择随临时会话暂存，claim 时落到新会话行上——之后它自己的恢复也照此回放。
-            let selections: std::collections::HashMap<String, String> = store
+            // 分叉出来的是终端会话：不带原会话的对话标记，否则它结束后「恢复」会走对话通道。
+            let mut selections: std::collections::HashMap<String, String> = store
                 .session_launch_args(session_id)
                 .ok()
                 .flatten()
                 .and_then(|json| serde_json::from_str(&json).ok())
                 .unwrap_or_default();
+            selections.remove(CHAT_SESSION_MARKER);
             let temp_id = broker.start_pending(
                 app.clone(),
                 &argv,

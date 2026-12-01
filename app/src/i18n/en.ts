@@ -504,6 +504,7 @@ export const en: Dict = {
     composerDiscardDraft: "Discard draft and send",
     composerDiscardConfirm: "Confirm discard",
     settingsFirstTurn: "The first message is being handled. Switch after the session is created",
+    settingsNextOpenChat: "Saved. Takes effect next time this session opens",
     settingsNextOpen: "The session isn't running. This takes effect next time it opens",
     settingsNeedsNewSession: "Resumed sessions can only loosen permissions. Start a new session to tighten",
     settingsModeUnsupported: "This can't be switched inside this session",

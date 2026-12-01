@@ -74,8 +74,8 @@ struct ClaudeSession {
     broker: crate::pty::PtyBroker,
     /// stderr 的尾巴：启动失败（未登录、参数不认）时拿它说清原因。
     stderr_tail: Arc<Mutex<String>>,
-    /// 完全访问：除提问外的权限请求直接允许，不弹卡。
-    full_access: bool,
+    /// 完全访问：除提问外的权限请求直接允许，不弹卡。对话里收紧权限时随 [`set_permission_mode`] 清掉。
+    full_access: std::sync::atomic::AtomicBool,
     /// 是用户（或在终端继续）主动结束的：进程退出时不当成意外报错。
     stopping: std::sync::atomic::AtomicBool,
     /// 用户点了中断，这一轮的 `result` 不算失败（CLI 会带 errors 收场）。
@@ -359,7 +359,7 @@ fn spawn(
         open_requests: Mutex::default(),
         broker: broker.clone(),
         stderr_tail,
-        full_access: tier == Some(meowo_agent::acp::AcpTier::FullAccess),
+        full_access: std::sync::atomic::AtomicBool::new(tier == Some(meowo_agent::acp::AcpTier::FullAccess)),
         stopping: Default::default(),
         interrupted: Default::default(),
     });
@@ -562,12 +562,13 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
 /// 同 Orca 对话里切档。等 CLI 应答，失败报错。
 pub(crate) fn set_permission_mode(session_id: i64, mode: &str) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
-    session
-        .control(
-            json!({"subtype": "set_permission_mode", "mode": mode}),
-            Some(Duration::from_secs(10)),
-        )
-        .map(|_| ())
+    session.control(
+        json!({"subtype": "set_permission_mode", "mode": mode}),
+        Some(Duration::from_secs(10)),
+    )?;
+    // 切进来的都不是完全访问（进完全访问要启动参数，下次打开生效）：宿主不再替用户答权限请求。
+    session.full_access.store(false, Ordering::SeqCst);
+    Ok(())
 }
 
 /// 结束 Claude 进程。会话行由读线程收尾成 ended；之后「恢复」在终端里 `claude --resume <id>`。
@@ -583,7 +584,7 @@ pub(crate) fn stop(session_id: i64) -> Result<(), String> {
 /// 一个 `can_use_tool` 走现有审批卡，返回控制应答里的 `response`（`behavior` allow/deny）。
 fn ask_permission(session: &ClaudeSession, sid: i64, control_id: &str, request: &Value) -> Value {
     // 完全访问：除提问外直接允许（用户选了不再过问）；提问照样要人答。
-    if session.full_access && request["tool_name"].as_str() != Some("AskUserQuestion") {
+    if session.full_access.load(Ordering::SeqCst) && request["tool_name"].as_str() != Some("AskUserQuestion") {
         return permission_response(&ApprovalDecision::Allow, &request["input"]);
     }
     let card = approval_request(sid, request);

@@ -1,0 +1,18 @@
+import { describe, expect, it } from "vitest";
+import { chatModeStates } from "./chatModeStates";
+
+describe("对话界面会话底栏按存档显示（redteam-5 L7）", () => {
+  it("刚切的档盖过会话记录里的旧模式", () => {
+    expect(chatModeStates([{ dimension: "permission", value: "default" }], { permission: "acceptEdits", "meowo.ui": "chat" }, ["permission"]))
+      .toEqual([{ dimension: "permission", value: "acceptEdits" }]);
+  });
+  it("不凭存档多出底栏没有的栏", () => {
+    expect(chatModeStates([], { work: "default", model: "m", "meowo.ui": "chat" }, ["permission"])).toEqual([]);
+  });
+  it("计划开着时显示在权限栏；关了按权限档显示", () => {
+    expect(chatModeStates([{ dimension: "permission", value: "default" }], { permission: "default", work: "plan" }, ["permission"], "permission"))
+      .toEqual([{ dimension: "permission", value: "plan" }]);
+    expect(chatModeStates([{ dimension: "permission", value: "plan" }], { permission: "acceptEdits", work: "default" }, ["permission"], "permission"))
+      .toEqual([{ dimension: "permission", value: "acceptEdits" }]);
+  });
+});

@@ -615,6 +615,11 @@ pub struct ChatHistoryDto {
     /// 输入框回到既有的「恢复」门卡——恢复即在终端里接着这个会话（ACP 与 TUI 共用会话存储）。
     #[serde(default)]
     pub acp: bool,
+    /// 对话界面会话里切不了的栏（launch option id）：ACP 宿主只按权限档设 mode，计划等栏在对话里不生效，
+    /// 对话页不显示它们的开关。终端会话恒为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub acp_fixed_modes: Option<Vec<String>>,
     /// 对话界面最近一次失败（回合出错、未登录、服务商拒绝）。下一句发出时清掉。
     /// 把错误做成对话里可见的一行，不让用户只看到「什么都没发生」。
     #[serde(default, skip_serializing_if = "Option::is_none")]

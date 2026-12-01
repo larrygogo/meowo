@@ -20,6 +20,7 @@ import { useT } from "../i18n";
 import { deliveryStatusLabel } from "../i18n/statusVocab";
 import { runningPlaceholder, runningReceipt, runningSendMode, unrecognizedPromptNotice } from "./chat/sendCopy";
 import { logChatEvent, logShownError, maskScreenLine, useOutgoingDiag } from "./chat/chatDiag";
+import { chatModeStates } from "./chat/chatModeStates";
 import { controlAvailability, effortEntry, modeButtonMechanism, savesDefaultHint, modeMenuAvailability, modelListMechanism, modelMenuState, slashEntryAvailability, slashSendAvailability } from "./chat/availability";
 import { imeComposing } from "../ime";
 import { isHandoffInjectedPrompt, sameHistoryMeta } from "./chat/historyMeta";
@@ -1899,6 +1900,7 @@ export function ChatWindow() {
   const deferTerminalRef = useRef<(action: TerminalAction, label: string) => void>(() => {});
   // 切模型 / 模式（清单预先列好、选中按机制生效、在跑时排到这一轮之后，见 useSessionSettings）。
   const sessionSettings = useSessionSettings({
+    chatHost: history?.acp === true,
     sessionId,
     tone,
     history,
@@ -1965,6 +1967,17 @@ export function ChatWindow() {
     terminal: [action],
     ...(action.kind === "mode" ? { modes: { [action.dimension]: action.value } } : {}),
   });
+  // 对话界面会话：切换做完后重读存档，底栏按它显示（chatModeStates）。
+  const chatSettingsApplying = history?.acp === true && sessionSettings.applying;
+  const chatSettingsWasApplying = useRef(false);
+  useEffect(() => {
+    const was = chatSettingsWasApplying.current;
+    chatSettingsWasApplying.current = chatSettingsApplying;
+    if (!was || chatSettingsApplying) return;
+    let cancelled = false;
+    void sessionLaunchSelections(sessionId).then((map) => { if (!cancelled) setStoredSelections(map); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [chatSettingsApplying, sessionId]);
   // 识别窗口是个时间点，不是布尔——过期后要真的停下来，故用一个到点自灭的计时器驱动重渲染。
   const [menuWatching, setMenuWatching] = useState(false);
   useEffect(() => {
@@ -6094,16 +6107,27 @@ export function ChatWindow() {
             onMention={chatUi?.attachment_mention ? () => insertIntoPrompt("@") : undefined}
           />
           {(() => {
-            const states = history?.agentModes ?? [];
+            // 对话界面会话：底栏按存档显示。对话进程空闲时不写会话记录，记录里的模式会落后于刚切的档；
+            // 存档里的选择由宿主当场切过或照实提示了下次打开生效。
             const controls = new Map(modeControls.map((control) => [control.dimension, control]));
             // 插件声明在会话里能切、且带统一说法的栏（任务 20261114-tui-model-switch）：Codex 权限 / 协作模式经
             // 会话服务、Kimi 权限与 Antigravity 审批带参重启接回。菜单每档是统一说法 + 一句话说明 + CLI 原名小字。
             const switchable = (agentsForOptions?.find((agent) => agent.id === provider)?.launch_options ?? [])
               .filter((option) => option.switch !== "launch_only" && option.choices.some((choice) => choice.traits));
+            const states = history?.acp
+              ? chatModeStates(
+                history.agentModes,
+                storedSelections,
+                [...modeControls.map((control) => control.dimension), ...switchable.map((option) => option.id)],
+                modeControls.find((control) => (control.screen_markers ?? []).some((marker) => marker.value === "plan"))?.dimension,
+              )
+              : history?.agentModes ?? [];
             const dimensions = [...modeControls.map((control) => control.dimension)];
             for (const option of switchable) if (!dimensions.includes(option.id)) dimensions.push(option.id);
             for (const state of states) if (!dimensions.includes(state.dimension)) dimensions.push(state.dimension);
-            return dimensions.map((dimension) => {
+            // 对话里切不了的栏（ACP 家的计划开关）不显示：点了也只会报错。
+            const fixed = new Set(history?.acp ? history.acpFixedModes ?? [] : []);
+            return dimensions.filter((dimension) => !fixed.has(dimension)).map((dimension) => {
               const control = controls.get(dimension);
               const state = states.find((mode) => mode.dimension === dimension);
               const launchOption = switchable.find((option) => option.id === dimension);
