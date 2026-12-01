@@ -816,6 +816,38 @@ fn apply_blocking(
     let store = crate::open_store(db)?;
     let header = store.session_header(session_id).map_err(|e| e.to_string())?;
     let plugin = meowo_agent::resolve(Some(&header.provider)).ok_or("settings/unsupported")?;
+    // 对话界面会话：没有终端可按键，也不走会话服务。能当场切的照 Orca 当场切（acp::apply_selection_change），
+    // 切成了才写进存档；切不了当场的（模型、完全访问）写进存档，下次打开会话时生效，照实说。
+    if crate::acp::is_active(session_id) {
+        // 动态档（Claude 的「不询问」等）不在静态声明里，校验要带上运行时读到的清单。
+        let dynamic = if modes.iter().any(|(option, choice)| {
+            plugin
+                .launch_options()
+                .iter()
+                .find(|o| o.id == option)
+                .is_some_and(|o| !o.choices.iter().any(|c| c.id == choice))
+        }) {
+            dynamic_for(plugin, &session_env(&header.provider, session_id), header.cwd.as_deref().map(Path::new))
+        } else {
+            Vec::new()
+        };
+        // 终端 Shift+Tab 循环里才有的档（Claude 的「计划模式」「不询问」）不是启动选项，校验时放过，交给宿主判断能不能切。
+        let cycled = |option: &str, choice: &str| {
+            plugin.mode_controls().iter().any(|control| {
+                control.dimension == option && control.screen_markers.iter().any(|m| m.value == choice)
+            })
+        };
+        let declared: HashMap<String, String> = modes
+            .iter()
+            .filter(|(option, choice)| !cycled(option, choice))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        validate_modes(plugin, &declared, &dynamic)?;
+        let before = stored_selections(&store, session_id);
+        let (live, modes) = crate::acp::apply_selection_change(session_id, &header.provider, &before, &modes, model.as_deref())?;
+        persist(&store, session_id, &modes, model.as_deref());
+        return Ok(SettingsOutcome::new(if live { "applied" } else { "next_open" }, session_id));
+    }
     let env = session_env(&header.provider, session_id);
     let catalog = if model.is_some() || current.contains_key("model") {
         session_catalog(db, plugin, Some(session_id), &env, header.cwd.as_deref(), Some(app))
@@ -858,20 +890,6 @@ fn apply_blocking(
     )?;
     if plan.needs_new_session {
         return Ok(SettingsOutcome::new("needs_new_session", session_id));
-    }
-    // 对话界面会话：没有终端可按键，也不走会话服务。选择写进会话存档；app-server 协议（Codex）的协作模式（计划）每回合
-    // 读存档带进 turn/start，下一句就生效，算已切换；其余（权限、模型）下次打开会话时生效，照实说。
-    if crate::acp::is_active(session_id) {
-        let mut next = modes.clone();
-        if let Some(model) = &model {
-            next.insert("model".into(), model.clone());
-        }
-        persist(&store, session_id, &next, None);
-        let per_turn = model.is_none()
-            && !modes.is_empty()
-            && modes.keys().all(|dimension| dimension == "collaboration")
-            && matches!(plugin.chat_protocol(), Some(meowo_agent::acp::ChatProtocol::CodexAppServer));
-        return Ok(SettingsOutcome::new(if per_turn { "applied" } else { "next_open" }, session_id));
     }
     // 会话不在托管中（已退出、Meowo 重启后没恢复）：什么进程都动不了。把这次的选择记成下次打开的启动参数，
     // 不报成功（做空 M4）。

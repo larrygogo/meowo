@@ -3216,6 +3216,10 @@ impl PtyBroker {
             if question {
                 // 答过、撤回或进程退出：题面一并收掉，轮询不会把它弹回来。
                 self.clear_interactive_question(request.session_id);
+                // 撤回（中断）的提问也发结束事件，前端照实说「已取消」。答过的不发。
+                if matches!(status, RuntimeRequestStatus::Cancelled) {
+                    self.emit_approval_ended(request, status);
+                }
             } else {
                 self.emit_approval_ended(request, status);
             }

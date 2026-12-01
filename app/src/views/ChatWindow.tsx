@@ -1784,6 +1784,16 @@ export function ChatWindow() {
     setModelPickerOpen(false);
     setModelMarketOpen(false);
     const configured = modelCatalog.find((entry) => entry.id === id);
+    // 对话界面会话没有终端菜单可开：清单里的模型一律交给后端（写进存档，下次打开会话时生效；
+    // 对话里切不了的家照实报错）。
+    if (history?.acp) {
+      if (configured) sessionSettings.request({ model: { id: configured.id, label: configured.label }, label: configured.label });
+      else if (id.startsWith("provider:")) {
+        const agent = switchTargets.find((candidate) => candidate.id === id.slice("provider:".length));
+        if (agent) void startProviderCopy(agent);
+      }
+      return;
+    }
     // 主路线：清单里的模型交给后端按插件声明的机制切（会话服务 / 带参重启接回 / TUI 对话框 / 未建会话重开），
     // 在跑或有待批审批时排到这一轮之后（useSessionSettings）。
     if (configured && chatUi?.model_switch) {
@@ -1914,7 +1924,8 @@ export function ChatWindow() {
       if (!text) return;
       setPrompt((prev) => (prev === text ? "" : prev.endsWith(`\n${text}`) ? prev.slice(0, -(text.length + 1)) : prev));
     },
-    restarts: (request) => requestRestarts(request, {
+    // 对话界面会话没有终端进程可重启：切换由宿主当场做或记到下次打开，不搬草稿、不拦首回合。
+    restarts: (request) => history?.acp !== true && requestRestarts(request, {
       sessionId, modelSwitch: chatUi?.model_switch, currentModes: history?.agentModes,
       options: agentsForOptions?.find((agent) => agent.id === provider)?.launch_options,
     }),
@@ -1946,7 +1957,10 @@ export function ChatWindow() {
     },
     modelLabel: (id) => modelCatalog.find((entry) => entry.id === id)?.label ?? id,
   });
-  deferTerminalRef.current = (action, label) => sessionSettings.request({
+  // 对话界面会话没有终端：模式类的终端动作改成只交后端的选择，其余（TUI 模型菜单、思考档命令）不做。
+  deferTerminalRef.current = (action, label) => history?.acp
+    ? (action.kind === "mode" ? sessionSettings.request({ label, modes: { [action.dimension]: action.value } }) : undefined)
+    : sessionSettings.request({
     label,
     terminal: [action],
     ...(action.kind === "mode" ? { modes: { [action.dimension]: action.value } } : {}),
@@ -3938,7 +3952,8 @@ export function ChatWindow() {
   useEffect(() => { setSingleLinePaste(sessionId, chatUi?.single_line_paste_pattern); }, [sessionId, chatUi?.single_line_paste_pattern]);
   // 思考档入口只看能力声明（chat/availability 的 effortEntry）：打命令的两家照旧，经会话服务的
   // （Codex）随当前模型一起下发，回合中同样排到这一轮之后（走查输入 B7）。
-  const effortMenu = effortEntry(chatUi, modelCatalog.find((entry) => entry.id === currentPresetId(modelCatalog, history?.model)) ?? null);
+  // 对话界面会话不给思考档菜单：两条路线（终端命令、会话服务）对话进程都接不住。
+  const effortMenu = history?.acp ? null : effortEntry(chatUi, modelCatalog.find((entry) => entry.id === currentPresetId(modelCatalog, history?.model)) ?? null);
   const pickEffort = (level: string) => {
     if (effortMenu?.via === "service" && effortMenu.model) {
       sessionSettings.request({ model: { ...effortMenu.model, effort: level }, label: effortLabel(level) });
@@ -6148,9 +6163,10 @@ export function ChatWindow() {
               const canCycle = Boolean(control?.cycle_input);
               const interactive = options.length > 0 || canCycle || !!control?.menu_command;
               // 每一档此刻是 可用 / 排队 / 置灰（chat/availability）。休眠态的恢复改选只落状态、不碰终端，不参与。
+              // 对话界面会话不按终端的切换机制判（排队、收紧要新建会话）：宿主当场切或照实说不行。
               const menuAvailability = modeMenuAvailability(t, {
                 launchOption: resumePick ? null : launchOption, control, options, tone,
-                currentValue: state?.value ?? null, skip: resumePick,
+                currentValue: state?.value ?? null, skip: resumePick || history?.acp === true,
               });
               const buttonAvailability = options.length === 0 && interactive
                 ? controlAvailability(t, { mechanism: modeButtonMechanism(control), tone }) : null;
@@ -6285,7 +6301,9 @@ export function ChatWindow() {
                           return;
                         }
                         if (active) return; // 已经是这个模式，别白按一圈
-                        if (viaSettings) {
+                        // 对话界面会话：不按终端快捷键、不走会话服务，交给后端当场切（照 Orca），切不了当场的
+                        // 照实说下次打开生效（acp::apply_selection_change）。
+                        if (viaSettings || history?.acp) {
                           sessionSettings.request({ modes: { [dimension]: String(option.value) }, label: viewOf(String(option.value))?.short ?? option.label });
                           return;
                         }
@@ -6487,7 +6505,7 @@ export function ChatWindow() {
             textarea 的 onChange），但外部进程还活着，接管入口不能跟着一起消失——此前
             一敲键盘「接管」按钮就没了，needsTakeover 还悬着。错误文本被清掉时回落到
             接管原因本身。 */}
-        {(sendError || needsTakeover) && <div className="chat-send-error">
+        {(sendError || needsTakeover) && !(gateShowsError && !needsTakeover && !terminalMenuOpen) && <div className="chat-send-error">
           {/* role=alert 只罩文本部分：alert 容器内嵌交互按钮会让读屏把按钮一并当通报
               内容播报（G-16 同款教训），动作按钮留在容器里但在 alert 外。 */}
           <span role="alert">{sendError || t.chat.sendNeedsTakeover}</span>

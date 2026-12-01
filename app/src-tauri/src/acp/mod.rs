@@ -133,6 +133,122 @@ pub(crate) fn start(
     }
 }
 
+/// 对话会话进行中改了启动选择（权限档、计划、模型）：能当场生效的照 Orca 当场切，返回 `Ok(true)`；
+/// 当场切不了的（模型、跟完全访问之间来回，这些是启动参数）返回 `Ok(false)`，由调用方照实说「下次打开
+/// 会话时生效」（Claude、Codex 打开时按存档拼参数）。ACP 的计划、模型在对话里根本不生效，返回 `Err`。
+/// - Claude：权限档与计划都是 `--permission-mode`，用 `set_permission_mode`；
+/// - ACP：权限档写 mode（configOption 或 set_mode）；
+/// - Codex：计划每回合从存档读，下一句生效；权限档在建 thread 时定，下次打开生效。
+///
+/// 返回的第二项是调用方要写进存档的选择（Claude 权限栏里的「计划模式」改记成计划开关，见下）。
+pub(crate) fn apply_selection_change(
+    session_id: i64,
+    provider: &str,
+    before: &std::collections::HashMap<String, String>,
+    modes: &std::collections::HashMap<String, String>,
+    model: Option<&str>,
+) -> Result<(bool, std::collections::HashMap<String, String>), String> {
+    let mut modes = modes.clone();
+    let live = live_switch(session_id, provider, before, &mut modes, model)?;
+    Ok((live, modes))
+}
+
+fn live_switch(
+    session_id: i64,
+    provider: &str,
+    before: &std::collections::HashMap<String, String>,
+    modes: &mut std::collections::HashMap<String, String>,
+    model: Option<&str>,
+) -> Result<bool, String> {
+    use meowo_agent::acp::{acp_permission_tier, AcpTier, ChatProtocol};
+    let Some(agent) = meowo_agent::registry::by_id(provider) else {
+        return Ok(false);
+    };
+    let permission_option = agent
+        .launch_options()
+        .iter()
+        .find(|o| o.id == "permission" || o.id == "approval")
+        .map(|o| o.id);
+    // stream-json 宿主：权限栏里选「计划模式」（终端 Shift+Tab 循环里的那一档）记成计划开关，权限档不动；
+    // 在权限栏选了别的档就把计划关掉，免得下次打开又落回计划。两者都是 --permission-mode。
+    if matches!(agent.chat_protocol(), Some(ChatProtocol::ClaudeStreamJson)) {
+        fold_plan_into_work(agent.launch_options(), permission_option, modes);
+    }
+    let mut after = before.clone();
+    after.extend(modes.clone());
+    if let Some(model) = model {
+        after.insert("model".into(), model.to_string());
+    }
+    let after = &after;
+    let changed: Vec<&str> = after
+        .iter()
+        // 计划从「没记过」变成显式关：不算改动。
+        .filter(|(k, v)| before.get(*k) != Some(*v) && !(*k == "work" && *v == "default" && !before.contains_key("work")))
+        .map(|(k, _)| k.as_str())
+        .collect();
+    if changed.is_empty() {
+        return Ok(true);
+    }
+    let only = |allowed: &[&str]| changed.iter().all(|k| allowed.contains(k) || Some(*k) == permission_option);
+    let options = agent.launch_options();
+    let (was, now) = (acp_permission_tier(options, before), acp_permission_tier(options, after));
+    // 完全访问是启动参数（--dangerously-skip-permissions、宿主代答），进行中切不进也切不出。
+    let full_access_involved = was == Some(AcpTier::FullAccess) || now == Some(AcpTier::FullAccess);
+    match agent.chat_protocol() {
+        Some(ChatProtocol::CodexAppServer) => Ok(changed.iter().all(|k| *k == "collaboration")),
+        Some(ChatProtocol::ClaudeStreamJson) => {
+            if !only(&["work"]) || full_access_involved || changed.contains(&"model") {
+                return Ok(false);
+            }
+            // 权限档的取值就是 --permission-mode 的值（含动态读到的 dontAsk），计划开着时以计划为准。
+            // 「使用自己的设置」（own）或没选：没有对应的值，下次打开时按 CLI 配置走。
+            const LIVE: &[&str] = &["default", "acceptEdits", "auto", "dontAsk", "plan"];
+            let picked = permission_option.and_then(|id| after.get(id)).map(String::as_str);
+            let mode = if after.get("work").map(String::as_str) == Some("plan") {
+                Some("plan")
+            } else {
+                picked.filter(|p| LIVE.contains(p))
+            };
+            let Some(mode) = mode else { return Ok(false) };
+            claude::set_permission_mode(session_id, mode).map(|_| true)
+        }
+        Some(ChatProtocol::Acp(spec)) => {
+            // ACP 宿主只按权限档设 mode，别的启动选项（计划、模型）在对话里不生效，打开会话时也不会带上：
+            // 照实说切不了，不写存档。
+            if !only(&[]) {
+                return Err(format!("对话界面里切不了这一项，「在终端继续」后可以在终端里切（{}）", agent.display_name()));
+            }
+            if full_access_involved {
+                return Ok(false);
+            }
+            let Some(tier) = now else {
+                // 切到「使用 X 自己的设置」：没有对应的 mode，下次打开时不设 mode。
+                return Ok(false);
+            };
+            session::set_tier(session_id, spec, tier).map(|_| true)
+        }
+        None => Ok(false),
+    }
+}
+
+/// 权限栏选「计划模式」改记成计划开关（`work=plan`），选别的档则把计划关掉。没有计划栏的家不动。
+fn fold_plan_into_work(
+    options: &[meowo_agent::LaunchOption],
+    permission_option: Option<&str>,
+    modes: &mut std::collections::HashMap<String, String>,
+) {
+    let Some(id) = permission_option else { return };
+    if !options.iter().any(|o| o.id == "work") {
+        return;
+    }
+    if modes.get(id).map(String::as_str) == Some("plan") {
+        modes.remove(id);
+        modes.insert("work".into(), "plan".into());
+    } else if modes.contains_key(id) && !modes.contains_key("work") {
+        modes.insert("work".into(), "default".into());
+    }
+}
+
 /// 重新打开已结束的对话会话（恢复回到对话），沿用原会话行 `sid` 与原生会话 id `prior_id`。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn reopen(
@@ -278,5 +394,32 @@ mod tests {
         assert!(verdict("antigravity", "waiting", || true).is_ok());
         // Claude 没有会话文件也放行（终端改用 --session-id），而且不必去找文件。
         assert!(verdict("claude", "waiting", || panic!("不该查文件")).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::fold_plan_into_work;
+    use std::collections::HashMap;
+
+    fn modes(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    /// 对话里在权限栏选「计划模式」记成计划开关、权限档不动；切回别的档时计划一并关掉（redteam-4 N5）。
+    #[test]
+    fn plan_from_the_permission_menu_becomes_the_plan_switch() {
+        let claude = meowo_agent::registry::by_id("claude").unwrap();
+        let options = claude.launch_options();
+        let mut picked = modes(&[("permission", "plan")]);
+        fold_plan_into_work(options, Some("permission"), &mut picked);
+        assert_eq!(picked, modes(&[("work", "plan")]));
+        let mut picked = modes(&[("permission", "acceptEdits")]);
+        fold_plan_into_work(options, Some("permission"), &mut picked);
+        assert_eq!(picked, modes(&[("permission", "acceptEdits"), ("work", "default")]));
+        // 没有计划栏的家原样不动。
+        let mut picked = modes(&[("permission", "plan")]);
+        fold_plan_into_work(&[], Some("permission"), &mut picked);
+        assert_eq!(picked, modes(&[("permission", "plan")]));
     }
 }

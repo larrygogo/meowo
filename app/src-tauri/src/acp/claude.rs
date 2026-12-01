@@ -558,6 +558,18 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
         .map(|_| ())
 }
 
+/// 会话进行中改权限模式（`default`、`acceptEdits`、`auto`、`plan`）：控制请求 `set_permission_mode`，
+/// 同 Orca 对话里切档。等 CLI 应答，失败报错。
+pub(crate) fn set_permission_mode(session_id: i64, mode: &str) -> Result<(), String> {
+    let session = get(session_id).ok_or("对话界面会话已结束")?;
+    session
+        .control(
+            json!({"subtype": "set_permission_mode", "mode": mode}),
+            Some(Duration::from_secs(10)),
+        )
+        .map(|_| ())
+}
+
 /// 结束 Claude 进程。会话行由读线程收尾成 ended；之后「恢复」在终端里 `claude --resume <id>`。
 pub(crate) fn stop(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;

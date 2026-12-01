@@ -75,6 +75,8 @@ struct AcpSession {
     stderr: StderrTail,
     /// 用户主动结束（[`stop`]）：进程退出不算意外，不报错。
     stopping: AtomicBool,
+    /// `session/new|resume|load` 的回包：会话进行中改权限档时据它决定写 configOption 还是 set_mode。
+    opened: Value,
 }
 
 /// 子进程 stderr 的末尾：后台线程一直读，只留最后 [`STDERR_TAIL_BYTES`] 字节。
@@ -352,6 +354,7 @@ fn launch(
 }
 
 /// 握手、建会话、设好权限档之后挂到会话表上，从此读线程才处理这条会话的消息。
+#[allow(clippy::too_many_arguments)]
 fn register(
     app: &tauri::AppHandle,
     broker: &crate::pty::PtyBroker,
@@ -360,6 +363,7 @@ fn register(
     acp_id: String,
     name: &'static str,
     auto_allow: bool,
+    opened: Value,
 ) {
     let Launched { child, peer, slot, stderr, .. } = launched;
     let session = Arc::new(AcpSession {
@@ -373,6 +377,7 @@ fn register(
         auto_allow,
         stderr,
         stopping: AtomicBool::new(false),
+        opened,
     });
     if let Ok(mut table) = sessions().lock() {
         table.insert(sid, session);
@@ -424,7 +429,7 @@ pub(crate) fn start(
             return Err(e);
         }
     };
-    register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests);
+    register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, created);
     Ok(sid)
 }
 
@@ -515,8 +520,25 @@ pub(crate) fn reopen(
         return Err(fail(StartError::plain(format!("会话没能恢复：{e}"))));
     }
     failure::clear(sid);
-    register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests);
+    register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, opened);
     Ok(())
+}
+
+/// 会话进行中改权限档（照 Orca：对话里切档当场生效，不重开会话）。请求批准也照写（建会话时
+/// 不写是因为 CLI 默认就会问，进行中从别的档切回来就得写）。设不上报错，不假装切成了。
+pub(crate) fn set_tier(session_id: i64, spec: &AcpLaunchSpec, tier: AcpTier) -> Result<(), String> {
+    let session = get(session_id).ok_or("对话界面会话已结束")?;
+    let Some(mode) = wanted_mode(spec, tier).or(spec.modes.ask) else {
+        return Err(format!("{} 没有可切的档", session.name));
+    };
+    write_mode(
+        &session.peer,
+        session.name,
+        &session.acp_session_id,
+        &session.opened,
+        mode,
+        tier_label(tier),
+    )
 }
 
 /// 接上已有会话依次试哪些方法：声明了 `sessionCapabilities.resume` 先 resume，声明了 `loadSession` 再 load。
@@ -644,7 +666,18 @@ fn apply_permission_mode(
 ) -> Result<(), String> {
     let Some(tier) = tier else { return Ok(()) };
     let Some(mode) = wanted_mode(spec, tier) else { return Ok(()) };
-    let label = tier_label(tier);
+    write_mode(peer, name, acp_id, opened, mode, tier_label(tier))
+}
+
+/// 写一次 mode 并确认（configOption 的回包要带回新值）。
+fn write_mode(
+    peer: &Peer,
+    name: &str,
+    acp_id: &str,
+    opened: &Value,
+    mode: &str,
+    label: &str,
+) -> Result<(), String> {
     let write = plan_mode_write(opened, mode).map_err(|_| format!("{name} 这一版没有『{label}』档"))?;
     let refused = |e: AcpError| format!("{name} 没能切到『{label}』档：{e}");
     match write {

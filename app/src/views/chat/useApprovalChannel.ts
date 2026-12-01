@@ -319,6 +319,14 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
         }
         setApproval((current) => current?.requestId === event.payload.requestId ? null : current);
         setLiveQuestionId((current) => (current === event.payload.requestId ? null : current));
+        // 对话界面宿主的提问被中断（取消）：照实说「已取消」，不等轮询发现题面没了再说成「在别处处理」。
+        if (event.payload.endedStatus === "cancelled") {
+          setStructuredQuestion((current) => {
+            if (current?.requestId !== event.payload.requestId) return current;
+            setSendError(tRef.current.chat.questionCancelledNotice);
+            return null;
+          });
+        }
       }
     }).then((fn) => { if (cancelled) fn(); else unCleared = fn; }).catch(() => {});
     return () => { cancelled = true; unApproval?.(); unCleared?.(); };

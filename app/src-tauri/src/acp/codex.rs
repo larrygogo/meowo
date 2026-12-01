@@ -95,8 +95,9 @@ impl StderrTail {
 
 struct CodexSession {
     peer: Arc<Peer>,
-    /// thread 用的模型，计划模式的 `collaborationMode` 要带上。
+    /// thread 用的模型与思考档，每回合的 `collaborationMode.settings` 要带上（同 Orca 的 reportedOptions）。
     model: Option<String>,
+    effort: Option<String>,
     child: Mutex<Child>,
     /// 当前 thread id。重新打开时原 thread 没存下来会换成新开的。
     thread_id: String,
@@ -351,6 +352,7 @@ fn launch(
         child: Mutex::new(child),
         thread_id: opened.thread_id,
         model: opened.model,
+        effort: opened.effort,
         turn_id: Mutex::default(),
         reply: Mutex::default(),
         open_requests: Mutex::default(),
@@ -390,6 +392,8 @@ pub(crate) struct OpenedThread {
     /// thread 用的模型（`thread/start`、`thread/resume` 应答里的 `model`）：每回合的
     /// `collaborationMode.settings.model` 要用它。
     pub(crate) model: Option<String>,
+    /// thread 的思考档（应答里的 `reasoningEffort`）：协作模式的 settings 带上它，不把用户配置的档冲成默认。
+    pub(crate) effort: Option<String>,
     /// 原 thread 没存下来，换成了新开的 thread。
     pub(crate) superseded: bool,
 }
@@ -452,7 +456,14 @@ pub(crate) fn open_thread(
     }
     Ok(OpenedThread {
         thread_id,
-        model: opened["model"].as_str().map(str::to_string),
+        model: opened["model"]
+            .as_str()
+            .or_else(|| opened["thread"]["model"].as_str())
+            .map(str::to_string),
+        effort: opened["reasoningEffort"]
+            .as_str()
+            .or_else(|| opened["thread"]["reasoningEffort"].as_str())
+            .map(str::to_string),
         superseded,
     })
 }
@@ -513,7 +524,7 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
         .and_then(|store| store.session_launch_args(session_id).ok().flatten())
         .and_then(|json| serde_json::from_str::<HashMap<String, String>>(&json).ok())
         .is_some_and(|selections| selections.get("collaboration").map(String::as_str) == Some("plan"));
-    if let Some(mode) = collaboration_mode(plan, session.model.as_deref()) {
+    if let Some(mode) = collaboration_mode(plan, session.model.as_deref(), session.effort.as_deref()) {
         params["collaborationMode"] = mode;
     }
     let reply = match session.peer.request("turn/start", params, Some(RPC_TIMEOUT)) {
@@ -542,11 +553,11 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
 }
 
 /// `turn/start` 的 `collaborationMode`。codex 要求带模型；不知道 thread 的模型时不带（按 thread 原来的模式走）。
-fn collaboration_mode(plan: bool, model: Option<&str>) -> Option<Value> {
+fn collaboration_mode(plan: bool, model: Option<&str>, effort: Option<&str>) -> Option<Value> {
     let model = model?;
     Some(json!({
         "mode": if plan { "plan" } else { "default" },
-        "settings": {"model": model, "reasoning_effort": null, "developer_instructions": null},
+        "settings": {"model": model, "reasoning_effort": effort, "developer_instructions": null},
     }))
 }
 
@@ -1222,12 +1233,14 @@ mod tests {
 
     #[test]
     fn turns_carry_the_collaboration_mode_with_the_thread_model() {
-        let plan = collaboration_mode(true, Some("gpt-5.5")).unwrap();
+        let plan = collaboration_mode(true, Some("gpt-5.5"), Some("low")).unwrap();
         assert_eq!(plan["mode"], "plan");
         assert_eq!(plan["settings"]["model"], "gpt-5.5");
-        assert_eq!(collaboration_mode(false, Some("gpt-5.5")).unwrap()["mode"], "default");
+        // 思考档沿用 thread 报的，不冲成模型默认（redteam-4 N6）。
+        assert_eq!(plan["settings"]["reasoning_effort"], "low");
+        assert_eq!(collaboration_mode(false, Some("gpt-5.5"), None).unwrap()["mode"], "default");
         // 不知道模型就不带：codex 要求 settings.model。
-        assert!(collaboration_mode(true, None).is_none());
+        assert!(collaboration_mode(true, None, Some("low")).is_none());
     }
 
     fn s(v: &[&str]) -> Vec<String> {

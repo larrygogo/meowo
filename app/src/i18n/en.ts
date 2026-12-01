@@ -592,6 +592,7 @@ export const en: Dict = {
     questionExpired: "The question card timed out. You can answer here once the form is ready",
     questionExpiredRemote: "The question card timed out. You can answer here once the form is ready",
     questionSettledNotice: "This question was handled elsewhere or has ended",
+    questionCancelledNotice: "This question was cancelled",
     questionTransferredNotice: "Moved to the Terminal tab; continue answering there",
     questionTransferredNoticeRemote: "Moved to step-by-step answering; continue once the form is ready",
     terminalApprovalBanner: "1 request needs approval",

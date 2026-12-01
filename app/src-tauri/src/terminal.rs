@@ -1705,6 +1705,26 @@ fn resolve_resume_plan(
     (resolved, resume)
 }
 
+/// 在终端里恢复了，这条会话从此是终端会话：去掉对话标记，之后「恢复」不再回到对话。
+/// 只在真正恢复这条会话时调；分叉（另起一条新会话）不动原会话的形态。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn drop_chat_marker(sid: i64) {
+    let Ok(store) = open_store(&db_path()) else {
+        return;
+    };
+    let mut selections: std::collections::HashMap<String, String> = store
+        .session_launch_args(sid)
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    if selections.remove(CHAT_SESSION_MARKER).is_some() {
+        if let Ok(json) = serde_json::to_string(&selections) {
+            let _ = store.set_session_launch_args(sid, &json);
+        }
+    }
+}
+
 /// 把会话的启动选项拼回恢复 argv：读存的选择 map（sessions.launch_args，claim 时落库），
 /// 合并本次接管的覆盖（用户在恢复时改权限模式），按插件声明表现场翻译成 flag。
 /// 覆盖非空时把合并结果写回——本次选择成为会话新的持久形态，之后的恢复自动沿用；
@@ -1734,12 +1754,6 @@ fn splice_stored_launch_args(
         .flatten()
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
-    // 在终端里恢复了，这条会话从此是终端会话：去掉对话标记，之后「恢复」不再回到对话。
-    if selections.remove(CHAT_SESSION_MARKER).is_some() {
-        if let Ok(json) = serde_json::to_string(&selections) {
-            let _ = store.set_session_launch_args(sid, &json);
-        }
-    }
     if let Some(over) = overrides.filter(|o| !o.is_empty()) {
         for (option, choice) in over {
             selections.insert(option.clone(), choice.clone());
@@ -3140,6 +3154,7 @@ fn prepare_resume_launch(
     } else if let Some(id) = target_profile.as_deref() {
         crate::profile::sync_shared(provider, id);
     }
+    drop_chat_marker(sid);
     // 回放会话的启动选项（权限模式等；接管时的改选合并写回），按实际恢复账号解析配置。
     splice_stored_launch_args(
         &mut resume,
