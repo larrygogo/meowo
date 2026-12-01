@@ -42,6 +42,9 @@ const SHARED_BY_DESC: Record<string, string> = {};
  *  三维相同、同一栏里又必须分开的档由 `t.modes.short[说明键]` 单独命名（Codex 自动审查）。
  *  查不到的组合返回 undefined，调用方退回 CLI 原名。 */
 export function sharedShort(t: Dict, traits: ModeTraits, descKey?: string | null): string | undefined {
+  // 权限档用统一叫法（请求批准 / 接受编辑 / 替我批准 / 完全访问），查不到再按三维拼。
+  const tier = descKey ? t.modes.tier[descKey] : undefined;
+  if (tier) return tier;
   const own = descKey ? t.modes.short[descKey] : undefined;
   if (own) return own;
   const alias = descKey ? SHARED_BY_DESC[descKey] : undefined;
@@ -89,7 +92,7 @@ export function modeChoiceViews(
   const views = option.choices.flatMap((choice): ModeChoiceView[] => {
     // 胶囊短名：计划开关说开没开；其余用统一说法的短名（中文界面中文），CLI 原名只在菜单小字。
     const short = toggle ? t.modes.plan(choice.id === toggle.on)
-      : (choice.traits ? sharedShort(t, choice.traits, choice.desc) : choice.desc ? t.modes.short[choice.desc] : undefined)
+      : (choice.traits ? sharedShort(t, choice.traits, choice.desc) : choice.desc ? (t.modes.tier[choice.desc] ?? t.modes.short[choice.desc]) : undefined)
         ?? t.chat.modeShortNames[`${option.id}.${choice.id}`] ?? t.newSession.launchChoice[`${option.id}.${choice.id}`] ?? choice.label;
     const effective = resolved(choice);
     // 菜单主文字 = 胶囊短名（同一家各档互不重复，一眼分得清「越界才问」与「自动审查」）；

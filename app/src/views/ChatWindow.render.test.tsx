@@ -1077,11 +1077,11 @@ describe("ChatWindow", () => {
     // 模式按钮只显示当前值，维度名在 aria-label/tooltip 里。
     await screen.findByRole("button", { name: /^切换模式: 工作模式 · / });
     expect(screen.getByText("默认")).toBeTruthy();
-    expect(screen.getByText("手动确认")).toBeTruthy();
+    expect(screen.getByText("请求批准")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^切换模式: 权限模式 · / }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("write_managed_terminal", { sessionId: 41, data: "/permission" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("write_managed_terminal", { sessionId: 41, data: "\r" }));
-    expect(screen.getByText("手动确认")).toBeTruthy();
+    expect(screen.getByText("请求批准")).toBeTruthy();
     expect(invoke.mock.calls.some(([cmd, args]) => cmd === "write_managed_terminal" && String(args.data).includes("/yolo"))).toBe(false);
   });
 
@@ -1115,7 +1115,7 @@ describe("ChatWindow", () => {
       return Promise.resolve();
     });
     render(<ChatWindow />);
-    await screen.findByText("默认");
+    await screen.findByText("请求批准");
     // 空闲期：后续轮询不再带模式增量（真实后端普通增量的 agent_modes 就是空）。
     current = { ...base, agentModes: [] };
     // 只有 cycle 键的维度也给下拉：选项由屏幕回显标记派生，选中后循环按到位（cycleToMode）。
@@ -1123,11 +1123,11 @@ describe("ChatWindow", () => {
     // 每档名字是统一说法（任务 20261114-tui-model-switch），下一行一句话说明，行尾小字 CLI 原名；
     // 运行中才有的 auto 不在启动项里，按值补说明。说明不进名字，读屏名字只报统一说法。
     expect(await screen.findByText("自动改文件，跑命令仍先问")).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "自动改文件" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "接受编辑" })).toBeTruthy();
     expect(screen.getByText("Accept Edits")).toBeTruthy();
-    const autoItem = screen.getByRole("menuitem", { name: "自动" });
+    const autoItem = screen.getByRole("menuitem", { name: "替我批准" });
     expect(document.getElementById(autoItem.getAttribute("aria-describedby") ?? "")?.textContent).toBe("安全操作自动，有风险的才问你");
-    fireEvent.click(screen.getByRole("menuitem", { name: "计划" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "计划模式" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("write_managed_terminal", { sessionId: 51, data: "\u001b[Z" }));
     // transcript 静默，但屏幕是 CLI 自己画的权威状态——标签应据它回显为「计划」。
     await waitFor(() => expect(screen.getByRole("button", { name: /^切换模式: 权限模式 · / }).textContent).toContain("计划"));
@@ -1158,7 +1158,7 @@ describe("ChatWindow", () => {
     // 菜单是启动档位（含「沿用原设置」与循环够不着的 bypassPermissions）；等 list_agents
     // 就位后条目才换装——findByRole 的重试恰好吸收这次异步。
     await screen.findByRole("menuitem", { name: "权限：沿用原设置" });
-    fireEvent.click(screen.getByRole("menuitem", { name: "跳过权限确认" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "完全访问" }));
     // 选择只落状态:不发 cycle 键、不发模式命令。不断言「零写入」——前序用例
     // submitToTerminal 的延迟回车/撤销键/探测写在慢机上会跨用例落进共享的 invoke 记录
     // (sessionId 16 用例注释记载过同一竞态;泄漏字节形形色色,曾按 \r/\x15 枚举仍抖出
@@ -1167,8 +1167,8 @@ describe("ChatWindow", () => {
       command === "write_managed_terminal"
       && (args as { sessionId?: number } | undefined)?.sessionId === 61);
     expect(modeWrites).toEqual([]);
-    // 胶囊显示所选档（启动档位词「跳过权限确认」，非运行时模式词「跳过权限检查」）。
-    expect(await screen.findByText("跳过权限确认")).toBeTruthy();
+    // 胶囊显示所选档（启动档位词「完全访问」）。
+    expect(await screen.findByText("完全访问")).toBeTruthy();
     // 下一次发送把它作为启动选项带给 start_managed_terminal。
     const input = screen.getByRole("combobox", { name: "发送消息给 Agent" });
     fireEvent.change(input, { target: { value: "继续" } });
@@ -1196,15 +1196,15 @@ describe("ChatWindow", () => {
     });
     render(<ChatWindow />);
     // 胶囊直接显示存的档（启动档位词），不再是 transcript 回读的旧模式词。
-    expect(await screen.findByText("跳过权限确认")).toBeTruthy();
+    expect(await screen.findByText("完全访问")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^切换模式: 权限模式 · / }));
     // 菜单里没有黑盒占位项；存的那档带高亮。
-    const item = await screen.findByRole("menuitem", { name: "跳过权限确认" });
+    const item = await screen.findByRole("menuitem", { name: "完全访问" });
     expect(screen.queryByRole("menuitem", { name: "权限：沿用原设置" })).toBeNull();
     expect(item.className).toContain("is-active");
     // 高风险档（插件 risk 声明）：按钮与该菜单项都转危险色（对照 Kimi 的 perm-pill），普通档不带。
     expect(screen.getByRole("button", { name: /^切换模式: 权限模式 · / }).className).toContain("is-risk");
     expect(item.className).toContain("is-risk");
-    expect(screen.getByRole("menuitem", { name: /默认/ }).className).not.toContain("is-risk");
+    expect(screen.getByRole("menuitem", { name: "请求批准" }).className).not.toContain("is-risk");
   });
 });

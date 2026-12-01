@@ -11,21 +11,21 @@ const optionOf = (provider: string, id: string) => {
 };
 
 describe("模式统一说法", () => {
-  it("Kimi yolo 是「危险时才问」，Codex yolo 才是「都不问」：同名档不同说法", () => {
+  it("Kimi yolo 是「替我批准」，Kimi auto 和 Codex yolo 才是「完全访问」：同名档不同叫法", () => {
     const kimi = modeChoiceViews(zh, optionOf("kimi", "permission"));
     const codex = modeChoiceViews(zh, optionOf("codex", "approval"));
-    // 主文字是三维查表的短名，第二行一律是各家官方原文提炼的那句（第三轮 C1）。
-    expect(kimi.find((view) => view.value === "yolo")).toMatchObject({ label: "必要时询问", desc: zh.modes.desc["kimi.permission.yolo"] });
-    expect(codex.find((view) => view.value === "yolo")).toMatchObject({ label: "都不问", desc: zh.modes.desc["codex.approval.yolo"] });
+    // 主文字是统一的权限档叫法，第二行一律是各家官方原文提炼的那句（第三轮 C1）。
+    expect(kimi.find((view) => view.value === "yolo")).toMatchObject({ label: "替我批准", desc: zh.modes.desc["kimi.permission.yolo"] });
+    expect(codex.find((view) => view.value === "yolo")).toMatchObject({ label: "完全访问", desc: zh.modes.desc["codex.approval.yolo"] });
     // 小字是 CLI 原名，说明来自各家原文提炼。
     expect(kimi.find((view) => view.value === "yolo")?.detail).toBe("Ask When Needed");
-    expect(kimi.find((view) => view.value === "auto")?.label).toBe("都不问");
+    expect(kimi.find((view) => view.value === "auto")?.label).toBe("完全访问");
   });
 
   it("胶囊短名说中文统一说法，CLI 原名只在小字；计划维度说开没开", () => {
     const codex = modeChoiceViews(zh, optionOf("codex", "approval"));
-    expect(codex.find((view) => view.value === "ask")).toMatchObject({ short: "必要时询问", detail: "Ask for approval" });
-    expect(codex.find((view) => view.value === "approveForMe")?.short).toBe("自动审查");
+    expect(codex.find((view) => view.value === "ask")).toMatchObject({ short: "请求批准", detail: "Ask for approval" });
+    expect(codex.find((view) => view.value === "approveForMe")?.short).toBe("替我批准");
     expect(planToggle(optionOf("kimi", "work"))).toEqual({ on: "plan", off: "default" });
     expect(planToggle(optionOf("codex", "collaboration"))).toEqual({ on: "plan", off: "default" });
     // OpenCode 的 build / plan 各有自己的权限，不是开关；Antigravity 的 plan 是 --mode 三档之一。
@@ -50,34 +50,30 @@ describe("模式统一说法", () => {
     }
   });
 
-  /// 「统一解释」：三维相同的档跨家同一个短名（Kimi Never Ask / Codex Full Access 都是「都不问」）。
-  /// 例外只有同一栏里三维撞了、又必须分开的档（Codex 自动审查），它单独命名。
-  it("三维相同的档跨家短名相同", () => {
-    const byTraits = new Map<string, Set<string>>();
+  /// 权限档统一叫法（2026-12-01 用户要求与 Orca 一致）：每家声明过说明键的档都用 tier 表里的名字，
+  /// 中英两套覆盖同一批档；共用表里每个名字只代表一种语义。
+  it("权限档按统一叫法：请求批准 / 接受编辑 / 替我批准 / 完全访问", () => {
+    const short = (provider: string, option: string, value: string) =>
+      modeChoiceViews(zh, optionOf(provider, option)).find((view) => view.value === value)?.short;
+    expect([short("kimi", "permission", "manual"), short("kimi", "permission", "yolo"), short("kimi", "permission", "auto")]).toEqual(["请求批准", "替我批准", "完全访问"]);
+    expect([short("codex", "approval", "ask"), short("codex", "approval", "approveForMe"), short("codex", "approval", "yolo")]).toEqual(["请求批准", "替我批准", "完全访问"]);
+    expect([short("antigravity", "approval", "accept-edits"), short("antigravity", "approval", "auto")]).toEqual(["接受编辑", "替我批准"]);
     for (const agent of descriptors(["claude", "codex", "kimi", "antigravity", "opencode"])) {
       for (const option of agent.launch_options) {
-        if (planToggle(option)) continue; // 计划开关说开没开，另有测试
         for (const choice of option.choices) {
-          // 单独命名的（Codex 自动审查）另测。
-          if (!choice.traits || (choice.desc && zh.modes.short[choice.desc])) continue;
-          const key = JSON.stringify(choice.traits);
-          const short = modeChoiceViews(zh, option).find((view) => view.value === choice.id)!.short;
-          byTraits.set(key, new Set([...(byTraits.get(key) ?? []), short]));
+          const tier = choice.desc ? zh.modes.tier[choice.desc] : undefined;
+          if (!tier || planToggle(option)) continue;
+          expect(modeChoiceViews(zh, option).find((view) => view.value === choice.id)?.short, `${agent.id}.${option.id}.${choice.id}`).toBe(tier);
         }
       }
     }
-    for (const [traits, shorts] of byTraits) expect([...shorts], traits).toHaveLength(1);
-    const short = (provider: string, option: string, value: string) =>
-      modeChoiceViews(zh, optionOf(provider, option)).find((view) => view.value === value)?.short;
-    expect([short("kimi", "permission", "auto"), short("codex", "approval", "yolo")]).toEqual(["都不问", "都不问"]);
-
-    // 共用表里每个名字只代表一种语义：不同键不能同名（中英都查）。
+    expect(Object.keys(en.modes.tier).sort()).toEqual(Object.keys(zh.modes.tier).sort());
     for (const dict of [zh, en]) {
       const names = Object.values(dict.modes.shared);
       expect(new Set(names).size, names.join("/")).toBe(names.length);
     }
-    // Antigravity plan 与 Kimi / Codex 的计划档同叫「计划」，第二行如实区分：Antigravity 只调研出方案，Kimi 命令按权限档。
-    expect(short("antigravity", "approval", "plan")).toBe("计划");
+    // Antigravity plan 与 Kimi 的计划档：Antigravity 是 --mode 三档之一，Kimi 是开关；第二行如实区分。
+    expect(short("antigravity", "approval", "plan")).toBe("计划模式");
     const agyPlan = modeChoiceViews(zh, optionOf("antigravity", "approval")).find((view) => view.value === "plan");
     const kimiPlan = modeChoiceViews(zh, optionOf("kimi", "work")).find((view) => view.value === "plan");
     expect(agyPlan?.desc).toBe(zh.modes.desc["antigravity.approval.plan"]);
@@ -87,7 +83,7 @@ describe("模式统一说法", () => {
   /// 做空 M1：Kimi 没有改回「每步都问」的参数；CLI 配置默认是别的档时这一档选不到，说明原因。
   it("配置默认档不是它时，无参数的明确档选不到", () => {
     const kimi = modeChoiceViews(zh, optionOf("kimi", "permission"), { model: null, choices: { permission: "yolo" } });
-    expect(kimi.find((view) => view.value === "manual")).toMatchObject({ disabled: true, desc: zh.modes.configLocked("必要时询问") });
+    expect(kimi.find((view) => view.value === "manual")).toMatchObject({ disabled: true, desc: zh.modes.configLocked("替我批准") });
     expect(kimi.find((view) => view.value === "yolo")?.disabled).toBeUndefined();
     expect(modeChoiceViews(zh, optionOf("kimi", "permission"), { model: null, choices: { permission: "manual" } }).some((view) => view.disabled)).toBe(false);
     // Antigravity 三档都显式带 --mode，配置默认是什么都选得到。
@@ -102,7 +98,7 @@ describe("模式统一说法", () => {
   it("没有统一说法的「默认」档按 CLI 配置说：读得到配置就说成那一档", () => {
     const codex = optionOf("codex", "approval");
     const unknown = modeChoiceViews(zh, codex).find((view) => view.value === "default");
-    expect(unknown).toMatchObject({ label: "按配置", desc: zh.modes.desc["codex.approval.default"] });
+    expect(unknown).toMatchObject({ label: "使用 Codex 自己的设置", desc: zh.modes.desc["codex.approval.default"] });
     // 新建页读得到配置：不列「默认（只读）」与「只读」两行，只留「只读」并标「默认」（第三轮 C7）。
     const resolved = modeChoiceViews(zh, codex, { model: null, choices: { approval: "readOnly" } });
     expect(resolved.some((view) => view.value === "default")).toBe(false);
