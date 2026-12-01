@@ -1113,6 +1113,14 @@ fn watch_terminal_install(
     }
 }
 
+/// 正在安装的 agent（后台安装与终端安装都算）。设置窗口重开或页面重载后，前端据此接回
+/// 「安装中」状态；否则卡片回到「安装」按钮，再点一次会多拉起一个终端。
+#[tauri::command]
+pub(crate) fn installs_in_progress() -> Vec<String> {
+    let map = INSTALL_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
+    map.keys().map(|k| (*k).to_string()).collect()
+}
+
 /// 「再检查一次」：先把持久 PATH 里新出现的目录补进本进程，前端随后重查 agent 名单。
 #[tauri::command]
 pub(crate) async fn recheck_agents() {

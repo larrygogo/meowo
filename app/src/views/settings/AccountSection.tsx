@@ -629,22 +629,8 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
             </div>
           )}
         </div>
-        {installed === false && installMode === "terminal" && installState === "installing" && (
-          // 终端里装：进度在终端里，这里只说在等它、给「再检查一次」和不等了的出口。
-          <div className="agent-install-progress" data-testid={"agent-installing-" + provider}>
-            <RefreshIcon spinning />
-            <span className="agent-install-step">{t.account.installingInTerminal}</span>
-            {recheckButton}
-            <button
-              type="button"
-              className="provider-card-action"
-              data-testid={"agent-install-cancel-" + provider}
-              onClick={onCancelInstall}
-            >
-              {t.account.stopWaiting}
-            </button>
-          </div>
-        )}
+        {/* 终端里装：标题行只留「再检查一次」，等待说明在卡片下方单独一行（三个按钮挤在标题行会把字挤没）。 */}
+        {installed === false && installMode === "terminal" && installState === "installing" && recheckButton}
         {installed === false && installMode === "terminal" && installState !== "installing" && (
           <>
             <button
@@ -824,6 +810,22 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
           settings={settings}
           patch={patchSettings}
         />
+      )}
+
+      {installed === false && installMode === "terminal" && installState === "installing" && (
+        // 进度在终端里，Meowo 看不到；这里说清在等它，并给「不等了」的出口。
+        <div className="provider-card-body agent-install-waiting" data-testid={"agent-installing-" + provider}>
+          <RefreshIcon spinning />
+          <span className="agent-install-step">{t.account.installingInTerminal}</span>
+          <button
+            type="button"
+            className="agent-path-gap-btn"
+            data-testid={"agent-install-cancel-" + provider}
+            onClick={onCancelInstall}
+          >
+            {t.account.stopWaiting}
+          </button>
+        </div>
       )}
 
       {/* 安装/更新失败就地报错（无 toast 纪律）：未安装时是「安装」失败，已安装时是「更新」失败，

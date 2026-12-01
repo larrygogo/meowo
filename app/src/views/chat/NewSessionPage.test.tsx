@@ -19,6 +19,8 @@ vi.mock("@tauri-apps/plugin-dialog", () => dialog);
 // 附件缩略图（ImageRef）要把本地路径换成 asset URL；jsdom 里没有 Tauri 内核。
 vi.mock("@tauri-apps/api/core", async (orig) => ({ ...(await orig<typeof import("@tauri-apps/api/core")>()), convertFileSrc: (path: string) => `asset://${path}` }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => {}), emit: vi.fn() }));
+const nav = vi.hoisted(() => ({ openSettingsAt: vi.fn() }));
+vi.mock("../../settingsNav", async (orig) => ({ ...(await orig<typeof import("../../settingsNav")>()), ...nav }));
 
 import { NewSessionPage } from "./NewSessionPage";
 import { descriptors } from "../../test/agents";
@@ -55,6 +57,19 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(api.newSession).toHaveBeenCalled());
     expect(api.leadProviderInstallations).not.toHaveBeenCalled();
+  });
+
+  it("Agent 菜单底部有「安装更多 agent」，点了去设置 › Agent，不改当前选择", async () => {
+    nav.openSettingsAt.mockReset();
+    render(<NewSessionPage prefill={{ cwd: "C:/isolated", provider: "claude" }} onLaunched={vi.fn()} />);
+    const pill = await screen.findByTestId("nsp-agent");
+    fireEvent.click(pill.querySelector("button") as HTMLElement);
+    const more = await screen.findByTestId("nsp-agent-install-more");
+    expect(more.textContent).toContain(zh.newSession.installMore);
+    fireEvent.click(more);
+    expect(nav.openSettingsAt).toHaveBeenCalledWith("account");
+    expect(screen.queryByTestId("nsp-agent-install-more")).toBeNull();
+    expect(pill.textContent).toContain("Claude Code");
   });
 
   it("codex keeps its approval launch option", async () => {

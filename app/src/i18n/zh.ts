@@ -2771,8 +2771,8 @@ export const zh = {
     installRetry: "重试",
     // 基础档在终端里装（照 Orca）：结果在终端里，Meowo 只能等它出现在 PATH 上。
     installGuide: "安装说明",
-    installInTerminalHint: "在终端里运行官方安装命令",
-    installLinkOnlyHint: "到官网按说明安装，装好后点「再检查一次」",
+    installInTerminalHint: "在终端里用官方命令装",
+    installLinkOnlyHint: "按官网说明安装",
     installingInTerminal: "正在终端里安装，装好后这里会自动更新",
     installNotDetected: (name: string) => `还没检测到 ${name}。在终端里装好后点「再检查一次」`,
     recheckInstall: "再检查一次",

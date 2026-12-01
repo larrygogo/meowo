@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { cancelInstall, installAgent, type AgentId, type InstallDone } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { cancelInstall, installAgent, installsInProgress, type AgentId, type InstallDone } from "../api";
 import { useTauriEvent } from "./useTauriEvent";
 
 export type InstallOperationState =
@@ -37,6 +37,28 @@ export function useInstallOperations(onDone?: (event: InstallDone) => void) {
     setStates((current) => new Map(current).set(provider, { phase: "done", ok, logPath }));
     onDone?.(event.payload);
   });
+
+  // 窗口重开 / 页面重载后接回后端仍在进行的安装：install-done 是全局事件，接回后照常收尾。
+  useEffect(() => {
+    let alive = true;
+    installsInProgress()
+      .then((ids) => {
+        if (!alive || !Array.isArray(ids) || ids.length === 0) return;
+        setStates((current) => {
+          const next = new Map(current);
+          for (const id of ids) {
+            if (installingRef.current.has(id)) continue;
+            installingRef.current.add(id);
+            next.set(id, { phase: "installing", startedAt: Date.now() });
+          }
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const start = (provider: AgentId) => {
     if (installingRef.current.has(provider)) return;

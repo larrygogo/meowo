@@ -1612,6 +1612,11 @@ export function recheckAgents(): Promise<void> {
   return invoke("recheck_agents");
 }
 
+/** 正在安装的 agent id（后台安装和终端安装）。设置页打开时用它接回「安装中」状态。 */
+export function installsInProgress(): Promise<AgentId[]> {
+  return invoke("installs_in_progress");
+}
+
 /** 设置 › 扩展：每个已安装 agent 在用户级装的技能、MCP、命令、钩子、插件（只读，桌面专用）。 */
 export function listAgentExtensions(): Promise<AgentExtensionsDto[]> {
   return invoke("list_agent_extensions");

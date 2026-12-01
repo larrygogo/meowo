@@ -3099,7 +3099,6 @@ select.ns-input {
 }
 .ns-agent svg { flex: 0 0 auto; }
 /* 「安装更多 agent」：排在 agent 后面，虚线框表示它是入口、不是一个可选的 agent。 */
-.ns-agent-more { border-style: dashed; color: var(--cc-text-faint); }
 /* 徽标容器：承接 tintStyle 的品牌色（claude 的 logomark 以 currentColor 绘制）。 */
 .ns-agent-mark { display: inline-flex; align-items: center; flex: 0 0 auto; }
 .ns-agent svg { opacity: 0.8; transition: opacity var(--dur-fast) var(--ease-in-out); }
@@ -3250,6 +3249,18 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 }
 .agent-install-error {
   color: var(--cc-fail-text);
+}
+/* 终端安装等待行：卡片正文里单独一行，说明可折行，「不等了」贴右。 */
+.agent-install-waiting {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  font-size: var(--text-xs);
+  color: var(--cc-text-dim);
+}
+.agent-install-waiting .agent-install-step {
+  flex: 1;
+  white-space: normal;
 }
 /* 安装日志路径：次要信息，压小压淡；路径可能很长，允许折行而非撑破卡片。 */
 .agent-install-log {
@@ -9245,6 +9256,10 @@ button.btn-primary[aria-disabled="true"]:is(:hover, :active) { background: var(-
 .tp-menu .dd-item { width: 100%; }
 .tp-menu-cap { padding: var(--sp-4) var(--sp-10) var(--sp-2); font-size: var(--text-xs); color: var(--cc-text-faint); }
 .tp-menu-sep { height: var(--hairline); background: var(--cc-border); margin: var(--sp-4) var(--sp-6); }
+/* 胶囊菜单底部的动作项（新建会话 Agent 菜单的「安装更多 agent…」）：一条细线隔开，字色压淡，
+   读起来是「去别处做事」而不是又一个可选值。 */
+.chat-model-sep { height: var(--hairline); background: var(--cc-border); margin: var(--sp-4) var(--sp-6); }
+.chat-model-item.is-footer { color: var(--cc-text-dim); }
 
 /* ---------- 提示块：信息 / 提醒 / 出错 ---------- */
 .tp-note { padding: var(--sp-12) var(--sp-14); border-radius: var(--radius-lg); font-size: var(--text-sm); line-height: 1.55; margin-bottom: var(--sp-16); }

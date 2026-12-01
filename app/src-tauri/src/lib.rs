@@ -103,7 +103,7 @@ use git::{
 use handoff::{copy_session_to_provider, get_session_lineage};
 use install::{
     add_agent_to_user_path, agent_path_gap, api_key_login, cancel_install, cancel_login,
-    check_provider_hooks, install_agent, login_agent, recheck_agents, logout_agent, open_install_log,
+    check_provider_hooks, install_agent, login_agent, recheck_agents, installs_in_progress, logout_agent, open_install_log,
     repair_provider_hooks,
 };
 use lead::{
@@ -1825,6 +1825,7 @@ pub fn run() {
             get_session_lineage,
             install_agent,
             recheck_agents,
+            installs_in_progress,
             cancel_install,
             agent_path_gap,
             add_agent_to_user_path,

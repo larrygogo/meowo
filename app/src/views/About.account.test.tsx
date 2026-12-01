@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   // 账号页改读全量名单（含没装的基础档）；既有用例照旧给 listAgents 喂数据，这里转过去。
   listAllAgents: vi.fn(),
   recheckAgents: vi.fn(),
+  installsInProgress: vi.fn(),
   openLink: vi.fn(),
   installAgent: vi.fn(),
   cancelInstall: vi.fn(),
@@ -122,6 +123,7 @@ beforeEach(() => {
   api.listAgents.mockResolvedValue(descriptors(["claude", "codex"]));
   api.listAllAgents.mockImplementation(() => api.listAgents());
   api.recheckAgents.mockResolvedValue(undefined);
+  api.installsInProgress.mockResolvedValue([]);
   api.openLink.mockResolvedValue(undefined);
   api.refreshUsage.mockResolvedValue({ lanes: [], note: null });
   api.refreshProfileUsage.mockResolvedValue({ lanes: [], note: null });
@@ -230,6 +232,20 @@ describe("AccountSection agent 卡", () => {
     supports_profiles: false,
     install_mode,
     homepage,
+  });
+
+  it("页面重开时接回后端仍在进行的安装，不再显示「安装」按钮", async () => {
+    api.installsInProgress.mockResolvedValue(["cline"]);
+    api.listAllAgents.mockResolvedValue([
+      ...descriptors(["claude", "codex"]),
+      basic("cline", "Cline", "terminal", "https://docs.cline.bot/cline-cli/overview"),
+    ]);
+    render(<AccountSection />);
+    // 接回后下拉里这一项带「安装中」后缀，按前缀选。
+    await selectAgent(/^Cline/);
+    expect(await screen.findByTestId("agent-installing-cline")).toBeTruthy();
+    expect(screen.queryByTestId("agent-install-cline")).toBeNull();
+    expect(api.installAgent).not.toHaveBeenCalled();
   });
 
   it("基础档在终端安装：等待态、再检查一次、没检测到的提示", async () => {
