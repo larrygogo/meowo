@@ -2290,21 +2290,21 @@ mod tests {
         assert_eq!(perm.restart.get("model").map(String::as_str), Some("kimi-code/k3"));
     }
 
-    /// 做空 H1（原 Gemini 复现 c，换成 antigravity）：存档 plan、状态栏读到当前是 auto。读不到当前值、
-    /// 存档那一档又带参数时不重启。
+    /// 做空 H1（原 Gemini 复现 c，换成 antigravity）：存档 accept-edits、状态栏读到当前是 auto。读不到
+    /// 当前值、存档那一档又带参数时不重启。（计划已挪到工作模式栏，2026-12-01。）
     #[test]
     fn restart_refuses_when_current_value_is_unknown() {
         let agy = meowo_agent::by_id("antigravity").unwrap();
         let catalog = vec![ModelCatalogEntry::new("gemini-4-neon-high", "Gemini 4 Neon (High)")];
-        let stored = modes(&[("approval", "plan")]);
+        let stored = modes(&[("approval", "accept-edits")]);
         let known = plan(agy, Some("gemini-4-neon-high"), None, &none(), &catalog, &[], &modes(&[("approval", "auto")]), &stored).unwrap();
         assert_eq!(known.restart.get("approval").map(String::as_str), Some("auto"));
         let args = meowo_agent::resolve_session_args(agy, &known.restart, &catalog, &[], true);
-        assert!(!args.iter().any(|a| a == "plan"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "accept-edits"), "{args:?}");
         let unknown = plan(agy, Some("gemini-4-neon-high"), None, &none(), &catalog, &[], &none(), &stored);
         assert_eq!(unknown.unwrap_err(), "settings/current_unknown");
         // 存档里有模型、当前模型读不到：同样不重启（否则回放旧模型）。
-        let model_unknown = plan(agy, None, None, &modes(&[("approval", "plan")]), &catalog, &[], &none(), &modes(&[("model", "gemini-4-neon-high")]));
+        let model_unknown = plan(agy, None, None, &modes(&[("approval", "accept-edits")]), &catalog, &[], &none(), &modes(&[("model", "gemini-4-neon-high")]));
         assert_eq!(model_unknown.unwrap_err(), "settings/current_unknown");
     }
 
@@ -2788,8 +2788,8 @@ mod tests {
         let catalog = vec![ModelCatalogEntry::new("gemini-4-neon-high", "Gemini 4 Neon (High)")];
         assert!(plan(agy, Some("x; calc"), None, &none(), &catalog, &[], &none(), &none()).is_err());
         assert!(plan(agy, None, None, &modes(&[("approval", "bogus")]), &catalog, &[], &none(), &none()).is_err());
-        let ok = plan(agy, Some("gemini-4-neon-high"), None, &modes(&[("approval", "plan")]), &catalog, &[], &none(), &none()).unwrap();
-        assert_eq!(ok.restart, modes(&[("model", "gemini-4-neon-high"), ("approval", "plan")]));
+        let ok = plan(agy, Some("gemini-4-neon-high"), None, &modes(&[("approval", "accept-edits")]), &catalog, &[], &none(), &none()).unwrap();
+        assert_eq!(ok.restart, modes(&[("model", "gemini-4-neon-high"), ("approval", "accept-edits")]));
         let opencode = meowo_agent::by_id("opencode").unwrap();
         let oc_catalog = vec![ModelCatalogEntry::new("fake/fake-model-2", "Fake Two")];
         let oc = plan(opencode, Some("fake/fake-model-2"), None, &modes(&[("agent", "plan")]), &oc_catalog, &[], &none(), &none()).unwrap();
@@ -2798,6 +2798,6 @@ mod tests {
         assert!(oc.restart.is_empty() && oc.server.is_empty());
         // 做空 L5：临时会话的改选同样过声明表。
         assert!(validate_modes(agy, &modes(&[("approval", "bogus")]), &[]).is_err());
-        assert!(validate_modes(agy, &modes(&[("approval", "plan")]), &[]).is_ok());
+        assert!(validate_modes(agy, &modes(&[("work", "plan")]), &[]).is_ok());
     }
 }
