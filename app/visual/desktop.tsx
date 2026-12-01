@@ -70,7 +70,7 @@ function whenReady<T extends Element>(selector: string, act: (el: T) => void): v
 const AGENTS_WITH_OPTIONS = [
   // 多账号照 Orca 共用（2026-11-27）：账号区顶部「共用 / 各自」两排按 profile_shares 出，切换后运行中的会话那一行按
   // moves_sessions_across_accounts 出。
-  { id: "claude", display_name: "Claude Code", installed: true, supports_profiles: true, moves_sessions_across_accounts: true,
+  { id: "claude", display_name: "Claude Code", installed: true, supports_account: true, supports_profiles: true, moves_sessions_across_accounts: true,
     profile_shares: ["rules", "settings", "plugins", "skills", "commands", "mcp", "history"], launch_options: [
     { id: "permission", default: "default", choices: [
       { id: "default", label: "Default", args: [], risk: false },
@@ -84,10 +84,21 @@ const AGENTS_WITH_OPTIONS = [
     ] },
   ], supports_proxy: true, proxy_covers_all_launches: true, proxy_accepts_socks: false },
   // supports_proxy：通用页「各 Agent 单独设置」代理只列支持代理的已装 agent，缺了这三项那一行拍不出来。
-  { id: "codex", display_name: "Codex", installed: true, launch_options: [], supports_proxy: true, proxy_covers_all_launches: false, proxy_accepts_socks: false },
-  { id: "kimi", display_name: "Kimi Code", installed: true, launch_options: [], supports_proxy: true, proxy_covers_all_launches: false, proxy_accepts_socks: true },
+  { id: "codex", display_name: "Codex", installed: true, supports_account: true, supports_profiles: true, supports_chat_ui: true, homepage: "https://developers.openai.com/codex", launch_options: [], supports_proxy: true, proxy_covers_all_launches: false, proxy_accepts_socks: false },
+  { id: "kimi", display_name: "Kimi Code", installed: true, supports_account: true, supports_chat_ui: true, launch_options: [], supports_proxy: true, proxy_covers_all_launches: false, proxy_accepts_socks: true },
   { id: "antigravity", display_name: "Antigravity CLI", installed: false, launch_options: [] },
   { id: "opencode", display_name: "opencode", installed: false, launch_options: [] },
+];
+// 设置 › Agent 的「可以安装」组：三种安装方式各有几家，多于默认露出的 7 家，拍出「显示其余」。
+const MISSING_AGENTS = [
+  ["qwen-code", "Qwen Code", "terminal"], ["codebuddy", "CodeBuddy", "terminal"], ["cline", "Cline", "terminal"],
+  ["copilot", "GitHub Copilot", "terminal"], ["aider", "Aider", "link"], ["openclaude", "OpenClaude", "link"], ["goose", "Goose", "terminal"],
+].map(([id, display_name, install_mode]) => ({ id, display_name, installed: false, install_mode, homepage: `https://example.com/${id}`, launch_options: [] }));
+// 版本与更新：Claude 有新版，其余是最新。
+const AGENT_VERSIONS = [
+  { provider: "claude", installed_version: "2.1.317", latest_version: "2.1.320", update_available: true },
+  { provider: "codex", installed_version: "0.163.0", latest_version: "0.163.0", update_available: false },
+  { provider: "kimi", installed_version: "1.4.2", latest_version: "1.4.2", update_available: false },
 ];
 const RECENT_DIRS = ["C:\\Users\\demo\\workspace\\web-app", "C:\\Users\\demo\\workspace\\billing-service", "D:\\code\\infra\\a-very-long-monorepo-name\\packages\\export-api"];
 const EXTENSIONS = [
@@ -507,8 +518,9 @@ async function boot(): Promise<React.ReactNode> {
         return 1;
       }
       if (fail && cmd === "set_settings") throw new Error("settings/write_failed: C:\Users\demo\.meowo\settings.json is read-only");
-      if (cmd === "installed_agent_versions" || cmd === "check_agent_updates") return [];
+      if (cmd === "installed_agent_versions" || cmd === "check_agent_updates") return AGENT_VERSIONS;
       if (cmd === "list_agents") return agentList;
+      if (cmd === "list_all_agents") return [...agentList, ...MISSING_AGENTS];
       if (relayParam && cmd === "get_relay_secret_status") return { claude: true };
       if (relayParam && cmd === "get_relay_secrets") return { claude: "sk-demo-relay-token" };
       if (cmd === "list_agent_extensions") return EXTENSIONS;

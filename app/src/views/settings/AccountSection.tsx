@@ -1,9 +1,11 @@
 // 设置窗口「账号」页：每个 provider 的安装 / 登录 / 用量三态卡片。
 // 从 About.tsx 抽出（体量最大、最内聚，且已被 About.account.test.tsx 单独覆盖）。
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { appConfirm } from "../../confirm";
 import {
-  listAgents,
+  listAllAgents,
+  recheckAgents,
+  openLink,
   availableTerminals,
   setAgentHooks,
   type AgentId,
@@ -40,7 +42,8 @@ import { formatBackendError } from "../../i18n/errors";
 import type { Dict } from "../../i18n/zh";
 import { Switch, SettingsError, Segmented } from "./widgets";
 import { ExtensionsSection } from "./ExtensionsSection";
-import { Dropdown } from "../menu";
+import { ActionMenu } from "../menu";
+import { AgentLaunchDefaults, permissionBadge } from "./AgentLaunchDefaults";
 import { useSettingsState } from "./state";
 import { RelayAccess } from "./RelayAccess";
 import { ProfileList } from "./ProfileAccounts";
@@ -52,11 +55,15 @@ import { useLoginOperations, type LoginOperationState } from "../../hooks/useLog
 import { useInstallOperations, type InstallOperationState } from "../../hooks/useInstallOperations";
 import { isWindows } from "../../platform";
 import { Icon } from "../../icons/Icon";
-import { icAlert, icDownload, icRefreshCw } from "../../icons/glyphs";
+import { icAlert, icChevronDown, icDownload, icRefreshCw } from "../../icons/glyphs";
+import { icChevronLeft } from "../../icons/glyphs.chat";
+import { icChevronRight } from "../../icons/glyphs.scm";
 import { remoteUi } from "../../remoteMode";
+import { SETTINGS_AGENT_KEY } from "../../settingsNav";
 import { icInfo } from "../../icons/glyphs.settings";
 import { busyProps } from "../../busyButton";
 import type { ShareTopic } from "../../generated/contracts/ShareTopic";
+import type { InstallMode } from "../../generated/contracts/InstallMode";
 
 function RefreshIcon({ spinning }: { spinning?: boolean }) {
   return (
@@ -109,7 +116,7 @@ function UsageBar({ lane, label }: { lane: UsageLane; label: string }) {
 
 // 单个 provider 卡片：安装/登录/用量三态。已装且登录 = 现有账号信息 + 用量泳道 + 刷新按钮 + 贴纸显示开关；
 // 已装未登录 = 提示语；未装 = 一键安装按钮。
-function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, hookToggle = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null }: {
+function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, hookToggle = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, installMode = "app", homepage = null, onRecheck, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null, embedded = false, part, headExtra, onGoLogin }: {
   provider: AgentId;
   /** 展示名，来自后端 list_agents()（产品名，不翻译）。 */
   name: string;
@@ -164,6 +171,12 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   onStartInstall: () => void;
   /** 取消进行中的安装（S-8：安装曾是不可中断的黑盒）。 */
   onCancelInstall: () => void;
+  /** 没装时怎么装：app = Meowo 后台装；terminal = 终端里跑官方命令；link = 只有官网。 */
+  installMode?: InstallMode;
+  /** 官网或安装说明页；没装时给「安装说明」。 */
+  homepage?: string | null;
+  /** 「再检查一次」：刷新 PATH 后重查名单。 */
+  onRecheck?: () => Promise<void>;
   /** 登录成功后重查账号（令卡片转「已登录」并显示身份/用量）。 */
   onLoggedIn: () => void;
   /** 页面级登录状态；切换 provider 导致卡片重挂载时仍会保留。 */
@@ -181,6 +194,16 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   usageRefreshedAt?: number | null;
   /** 页面级探测的版本/更新信息（check_agent_updates）。null = 尚未探测或探测失败——整块不渲染。 */
   updateInfo: AgentUpdateInfo | null;
+  /** 嵌在 Agent 名单的行里：外层不画卡片框。已装的再省掉图标、名字和账号行（行头已经显示），
+   *  对话界面开关也不画（行头有「对话 | 终端」分段）。 */
+  embedded?: boolean;
+  /** 只画一半：agent 页只要 agent 本身（版本更新、安装、状态上报、能力说明），账号页只要账号
+   *  （登录退出、API Key、中转、配额、多账号）。不给就是整张卡。 */
+  part?: "agent" | "account";
+  /** Agent 页上装完还没登录时的「去登录」：登录按钮在账号页，跳过去。 */
+  onGoLogin?: () => void;
+  /** 卡片头最右侧再放一样东西（账号页的「Agent 设置」入口）。 */
+  headExtra?: ReactNode;
   /** 后端 `mcp_config_unreadable`：Meowo 发图工具要登记进这家 CLI 的配置文件，但那份文件读不懂（如带注释的 JSONC），
    *  这里是它的路径。有值就提示「发图工具没能接上」。只看字段有无，不看是哪家。 */
   mcpConfigUnreadable?: string | null;
@@ -278,7 +301,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   };
   // 后端在**跑脚本之前**就失败时的诊断（如引导脚本被 Cloudflare 人机校验拦截）。这是我们自己写的
   // 中文诊断，不是脚本的英文输出，故直接展示——此时还没有日志文件，不给这句话用户就一点线索都没有。
-  const installMsg = installOp?.phase === "error" ? installOp.message : null;
+  const installMsg = installOp?.phase === "error" ? formatBackendError(installOp.message, t.locale) : null;
   // 装好了但 bin 目录不在持久 PATH 上时，这里是那个目录——终端里敲命令会找不到。
   // 官方安装器不保证写 PATH（claude 在 Windows 上只打印一行提示就 exit 0），而 meowo 启动
   // agent 走绝对路径、察觉不到，故须显式检测并给用户一键写入。
@@ -389,6 +412,23 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
 
   // 发起安装：状态机在页面级（useInstallOperations），卡片只是触发器。
   const startInstall = () => onStartInstall();
+  // 「再检查一次」：终端里装的、照官网装的，Meowo 看不到结果，只能刷新 PATH 再查。
+  const [rechecking, setRechecking] = useState(false);
+  const recheck = () => {
+    if (rechecking || !onRecheck) return;
+    setRechecking(true);
+    void onRecheck().finally(() => setRechecking(false));
+  };
+  const recheckButton = onRecheck && (
+    <button
+      type="button"
+      className="provider-card-action"
+      data-testid={"agent-install-recheck-" + provider}
+      {...busyProps(rechecking, recheck)}
+    >
+      {rechecking ? t.account.rechecking : t.account.recheckInstall}
+    </button>
+  );
 
   // 「更新」= 重跑幂等安装（五条安装通道装的都是 latest）。仿 U0-12：重装前先看该 provider
   // 有没有活跃托管会话——更新会重拉 agent 本体，正在跑的会话可能当场出事，n>0 必须过危险
@@ -498,6 +538,8 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   // 安装态优先：未安装时一律按未安装展示（即使本地缓存了旧账号信息），
   // 只有「已安装且账号存在」才展示登录身份与用量。
   const isInstalled = installed === true;
+  const showAgent = part !== "account";
+  const showAccount = part !== "agent";
   // 设置页切换接入方式后应立即反映，不等待账号接口下一次刷新；老后端 payload 仍作为加载前回退。
   const relayEnabled = settings?.relay?.per_agent[provider]?.enabled ?? payload?.relay_enabled ?? false;
   // 有账号列表时，登录 / 退出都在列表的卡片上做（照 Orca：只有一处入口）。之前卡片头和列表各一套同名按钮，
@@ -522,19 +564,23 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
     : isLoggedIn
     ? acc?.email ?? acc?.display_name ?? acc?.login_label ?? ""
     : installed === false
-    ? t.account.installHint
+    ? installMode === "terminal"
+      ? t.account.installInTerminalHint
+      : installMode === "link"
+      ? t.account.installLinkOnlyHint
+      : t.account.installHint
     : isInstalled && supportsAccount
     ? t.account.notLoggedInHint
     : "";
 
   return (
     <>
-    <div className="row-card provider-card" data-testid={"agent-card-" + provider}>
+    <div className={embedded ? "provider-card provider-card-embedded" + (isInstalled ? " is-installed" : "") : "row-card provider-card"} data-testid={"agent-card-" + provider}>
       <div className="provider-card-head">
         {/* 与新建会话页、欢迎面板同一枚应用图标（AgentAppIcon），卡片里不套方底（44px 外框）。 */}
-        <AgentAppIcon provider={provider} />
+        {!(embedded && isInstalled) && <AgentAppIcon provider={provider} />}
         <div className="provider-card-title">
-          <div className="provider-card-title-row">
+          {!(embedded && isInstalled) && <div className="provider-card-title-row">
             <span className="provider-name">{name}</span>
             {!relayEnabled && isLoggedIn && acc?.plan && <span className="provider-badge provider-badge-plan">{acc.plan}</span>}
             {/* 活跃账号持续可见：切到过自定义账号就一直挂着这个徽章，防「切过一次就忘了」。
@@ -549,12 +595,12 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
                 {t.account.activeProfileBadge(payload.active_profile_name)}
               </span>
             )}
-            {statusBadge && <span className={"provider-badge" + (installed === false ? " provider-badge-off" : "")}>{statusBadge}</span>}
-          </div>
+            {statusBadge && !(embedded && installed === false) && <span className={"provider-badge" + (installed === false ? " provider-badge-off" : "")}>{statusBadge}</span>}
+          </div>}
           {/* 版本与更新入口紧贴标题行：低调一行小字。探测失败的降级全在这里收口——
               installed_version 为 null 整块不渲染；latest_version 为 null（unknown）只显当前版本、
               不给更新入口；check_agent_updates 整体失败时 updateInfo 为 null，同样什么都不显示。 */}
-          {isInstalled && updateInfo?.installed_version && (
+          {showAgent && isInstalled && updateInfo?.installed_version && (
             <div className="provider-card-version" data-testid={"agent-version-" + provider}>
               <span className="provider-card-version-current">{t.account.versionCurrent(displayVersion(updateInfo.installed_version))}</span>
               {updateInfo.update_available && updateInfo.latest_version != null && (
@@ -592,13 +638,44 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
             </div>
           )}
           {/* 账号信息紧贴标题下方。邮箱可能很长，单行省略；data-tip 兜住完整值。 */}
-          {desc && (
+          {desc && !(embedded && isInstalled) && (
             <div className="provider-card-desc" data-tip={desc} data-testid={"agent-desc-" + provider}>
               {desc}
             </div>
           )}
         </div>
-        {installed === false &&
+        {/* 终端里装：标题行只留「再检查一次」，等待说明在卡片下方单独一行（三个按钮挤在标题行会把字挤没）。 */}
+        {installed === false && installMode === "terminal" && installState === "installing" && recheckButton}
+        {installed === false && installMode === "terminal" && installState !== "installing" && (
+          <>
+            <button
+              type="button"
+              className="provider-card-action btn-primary"
+              data-testid={"agent-install-" + provider}
+              onClick={startInstall}
+            >
+              <IconDownload />
+              {installState === "error" ? t.account.installRetry : t.account.install}
+            </button>
+            {installState === "error" && recheckButton}
+          </>
+        )}
+        {installed === false && installMode === "link" && (
+          <>
+            {homepage && (
+              <button
+                type="button"
+                className="provider-card-action btn-primary"
+                data-testid={"agent-install-guide-" + provider}
+                onClick={() => void openLink(homepage).catch(() => {})}
+              >
+                {t.account.installGuide}
+              </button>
+            )}
+            {!embedded && recheckButton}
+          </>
+        )}
+        {installed === false && installMode === "app" &&
           (installState === "installing" ? (
             <div className="agent-install-progress" data-testid={"agent-installing-" + provider}>
               <RefreshIcon spinning />
@@ -628,10 +705,20 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
               {installState === "error" ? t.account.installRetry : t.account.install}
             </button>
           ))}
+        {installed === false && installMode !== "link" && homepage && (
+          <button
+            type="button"
+            className="provider-card-action"
+            data-testid={"agent-install-guide-" + provider}
+            onClick={() => void openLink(homepage).catch(() => {})}
+          >
+            {t.account.installGuide}
+          </button>
+        )}
         {/* 顶部这两个按钮作用于**当前活跃账号**（卡片头部显示的正是它的信息）。下面账号列表里的
             同名按钮则针对具体某一行——两者并存不是冗余：一个是「当前账号」的快捷方式，
             一个是「哪一个账号」的精确操作。 */}
-        {isInstalled && !isLoggedIn && !relayEnabled && supportsAccount && supportsLogin && !listsProfiles && (
+        {showAccount && isInstalled && !isLoggedIn && !relayEnabled && supportsAccount && supportsLogin && !listsProfiles && (
           <button
             type="button"
             className={"provider-card-action" + (justInstalled ? " btn-primary" : "")}
@@ -646,7 +733,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
         )}
         {/* API Key 登录：交互式 OAuth 之外的第二入口（给 OAuth 走不通的 CLI；最初为已移除的
             gemini 插件引入）。点击开合输入区，不打断旁边的交互式登录等待。 */}
-        {isInstalled && !isLoggedIn && !relayEnabled && supportsAccount && supportsApiKeyLogin && (
+        {showAccount && isInstalled && !isLoggedIn && !relayEnabled && supportsAccount && supportsApiKeyLogin && (
           <button
             type="button"
             className="provider-card-action"
@@ -659,7 +746,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
             {t.account.apiKeyLogin}
           </button>
         )}
-        {isInstalled && acc && !relayEnabled && supportsLogout && !listsProfiles && (
+        {showAccount && isInstalled && acc && !relayEnabled && supportsLogout && !listsProfiles && (
           <button
             type="button"
             className="provider-card-action"
@@ -669,8 +756,14 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
             {logoutBusy ? t.account.loggingOut : t.account.logout}
           </button>
         )}
+        {/* 刚装完、还没登录：下一步就是登录，按钮在账号页，这里给一个主要按钮跳过去。 */}
+        {part === "agent" && onGoLogin && justInstalled && isInstalled && !isLoggedIn && !relayEnabled && supportsAccount && supportsLogin && (
+          <button type="button" className="provider-card-action btn-primary" data-testid={"agent-go-login-" + provider} onClick={onGoLogin}>
+            {t.account.rosterGoLogin}
+          </button>
+        )}
         {/* 「状态上报」关着时 hook 本来就不该在，不给修复入口（修了也不会接，只会报「未生效」）。 */}
-        {isInstalled && !hooksSwitchedOff && hooksStatus && (hooksStatus === "missing" || hooksStatus === "unknown") && (
+        {showAgent && isInstalled && !hooksSwitchedOff && hooksStatus && (hooksStatus === "missing" || hooksStatus === "unknown") && (
           <button
             type="button"
             className="provider-card-action"
@@ -682,10 +775,11 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
             {repairingHooks ? t.newSession.repairingHooks : t.newSession.repairHooks}
           </button>
         )}
+        {headExtra}
       </div>
 
       {/* API Key 输入区：type=password——key 是机密，屏幕上不明示。Enter 提交、Esc 收起。 */}
-      {apiKeyOpen && isInstalled && !isLoggedIn && (
+      {showAccount && apiKeyOpen && isInstalled && !isLoggedIn && (
         <div className="provider-card-body" data-testid={"agent-api-key-form-" + provider}>
           <div className="profile-add-row">
             <input
@@ -732,7 +826,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
 
       {/* 未安装时不给「接入方式」——还没有可运行的 agent，配官方账号还是中转都无从谈起，
           先把它装上。装好后这一段才出现。 */}
-      {isInstalled && relay && (
+      {showAccount && isInstalled && relay && (
         <RelayAccess
           agent={{ id: provider, display_name: name, relay }}
           settings={settings}
@@ -740,12 +834,28 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
         />
       )}
 
+      {installed === false && installMode === "terminal" && installState === "installing" && (
+        // 进度在终端里，Meowo 看不到；这里说清在等它，并给「不等了」的出口。
+        <div className="provider-card-body agent-install-waiting" data-testid={"agent-installing-" + provider}>
+          <RefreshIcon spinning />
+          <span className="agent-install-step">{t.account.installingInTerminal}</span>
+          <button
+            type="button"
+            className="agent-path-gap-btn"
+            data-testid={"agent-install-cancel-" + provider}
+            onClick={onCancelInstall}
+          >
+            {t.account.stopWaiting}
+          </button>
+        </div>
+      )}
+
       {/* 安装/更新失败就地报错（无 toast 纪律）：未安装时是「安装」失败，已安装时是「更新」失败，
           同一呈现。更新入口在版本行里，失败后按钮回落可重试，错误原因必须有处可看。 */}
-      {installState === "error" && (
+      {showAgent && installState === "error" && (
         <div className="provider-card-body agent-install-error" data-testid={"agent-install-error-" + provider}>
           {/* 有后端诊断（被 CF 拦、取不到脚本）就显示它；否则脚本跑失败了，给通用文案 + 日志路径。 */}
-          {installMsg ?? t.account.installFailed}
+          {installMsg ?? (installMode === "terminal" ? t.account.installNotDetected(name) : t.account.installFailed)}
           {installLog && (
             <div className="agent-install-log" data-testid={"agent-install-log-" + provider}>
               {/* 可点按钮打开日志（S-8：纯文本路径没法点）；完整路径进 tooltip。 */}
@@ -767,7 +877,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
       {/* 装好了却不在 PATH 上：终端里敲不出来。
           **刻意低调**：对多数人这是背景噪音（装完就在 PATH 上），横一条长提示喧宾夺主。
           正文只留一句「为什么该点」，完整路径与后果进 tooltip；按钮做成文字链接的样子。 */}
-      {isInstalled && pathGapDir && (
+      {showAgent && isInstalled && pathGapDir && (
         <div
           className="provider-card-body agent-path-gap"
           data-testid={"agent-path-gap-" + provider}
@@ -785,34 +895,34 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
         </div>
       )}
 
-      {isInstalled && mcpConfigUnreadable && <McpConfigUnreadableNote provider={provider} path={mcpConfigUnreadable} />}
+      {showAgent && isInstalled && mcpConfigUnreadable && <McpConfigUnreadableNote provider={provider} path={mcpConfigUnreadable} />}
 
-      {pathMsg && (
+      {showAgent && pathMsg && (
         <div className="provider-card-body agent-path-msg" data-testid={"agent-path-msg-" + provider}>
           {pathMsg}
         </div>
       )}
 
-      {loginMsg && (
+      {showAccount && loginMsg && (
         <div className="provider-card-body agent-install-error" data-testid={"agent-login-error-" + provider}>
           {loginMsg}
         </div>
       )}
 
-      {logoutMsg && (
+      {showAccount && logoutMsg && (
         <div className={"provider-card-body " + (logoutOk ? "agent-path-msg" : "agent-install-error")} data-testid={"agent-logout-error-" + provider}>
           {logoutMsg}
         </div>
       )}
 
-      {repairMsg && (
+      {showAgent && repairMsg && (
         <div className="provider-card-body agent-install-error" data-testid={"agent-repair-failed-" + provider}>
           {repairMsg}
         </div>
       )}
 
 
-      {(isLoggedIn || viewingProfile) && !relayEnabled && (
+      {showAccount && (isLoggedIn || viewingProfile) && !relayEnabled && (
         <div className="provider-usage">
           <div className="usage-bar-head">
             <span className="usage-card-title">{viewingProfile ? t.account.usageFor(profileLabel(viewingProfile, t)) : t.account.quota}</span>
@@ -858,14 +968,14 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
 
       {/* 能力如实告知：上下文占用不支持时明写「不支持」，不留空白让用户以为是 bug。
           只在已装时显示——没装谈不上能力。 */}
-      {isInstalled && !supportsContext && (
+      {showAgent && isInstalled && !supportsContext && (
         <div className="provider-cap-note" data-testid={"agent-context-unsupported-" + provider}>
           <Icon glyph={icInfo} size={12} className="provider-cap-note-ico" />
           <span>{t.account.contextUnsupported}</span>
         </div>
       )}
       {/* 状态上报（Claude 兼容家族）：关 = 摘掉 Meowo 写的 hook，启动也不再接。后端先改、成功后再同步本地设置。 */}
-      {isInstalled && hookToggle && (
+      {showAgent && isInstalled && hookToggle && (
         <div className="provider-chat-ui-row" data-testid={"agent-hook-toggle-" + provider}>
           <div className="provider-chat-ui-text">
             <span className="usage-sticker-label">{t.account.hookReport}</span>
@@ -889,7 +999,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
         </div>
       )}
       {/* 对话界面（ACP，照 Orca）：声明了 ACP 的 agent 才有。默认终端，只影响之后新建的会话。 */}
-      {isInstalled && supportsChatUi && (
+      {showAgent && isInstalled && supportsChatUi && !embedded && (
         <div className="provider-chat-ui-row" data-testid={"agent-chat-ui-" + provider}>
           <div className="provider-chat-ui-text">
             <span className="usage-sticker-label">{t.account.chatUi}</span>
@@ -912,7 +1022,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
     {/* 多账号：已装且支持时才给。不支持的（antigravity）连列表都不显示——它只有一个账号，
         列一个孤零零的「默认账号」除了占地方没有任何信息。
         中转模式下也不给：账号列表管的是官方登录身份，中转与之互斥，列出来只会误导。 */}
-    {listsProfiles && (
+    {showAccount && listsProfiles && (
       <ProfileList
         provider={provider}
         agentName={name}
@@ -940,12 +1050,22 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
 }
 
 /** 顶部模型切换记住上次选择的 localStorage 键。 */
-const SELECTED_AGENT_KEY = "meowo-account-agent";
+const SELECTED_AGENT_KEY = SETTINGS_AGENT_KEY;
+/** 「可以安装」默认露出的家数，其余折叠。 */
+const MISSING_PREVIEW = 7;
 
 /** Agent 页的两段：账号与用量 / 扩展。共用顶部同一个 Agent 选择器（设置页精简 2026-11-19）。 */
 export type AgentView = "account" | "extensions";
 
-export function AccountSection({ view = "account", onViewChange, showAll = false }: {
+export function AccountSection({ view = "account", onViewChange, showAll = false, mode = "agents", focus = null, onOpenAccounts, onOpenAgents }: {
+  /** agents：Agent 页（装、更新、打开方式、状态上报、扩展）；accounts：账号页（登录、中转、配额、多账号）。 */
+  mode?: "agents" | "accounts";
+  /** 别的页要求定位到某一家（nonce 变了就滚过去；agent 页还会展开它）。 */
+  focus?: { id: string; nonce: number } | null;
+  /** Agent 页某一行的「账号 › 管理」：跳到账号页的这一家。 */
+  onOpenAccounts?: (id: string) => void;
+  /** 账号页某一家的「Agent 设置」：跳回 Agent 页并展开它。 */
+  onOpenAgents?: (id: string) => void;
   view?: AgentView;
   /// 给了才画分段控件（设置窗的 Agent 页）；单独渲染账号卡（测试、旧用法）时不画。
   onViewChange?: (view: AgentView) => void;
@@ -958,6 +1078,8 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
   const [settings, patchSettings, patchError, clearPatchError] = useSettingsState();
   // 顶部下拉选中的 agent id。模型一多，全部竖排要滚半天——改为一次只看一张卡。
   // 记进 localStorage，跨次打开设置页仍停在上次那个。
+  // 别处（对话页「去安装」）指定了某一家：名单出来后把那一行滚进视野。本页点行展开不滚。
+  const scrollPending = useRef(true);
   const [selectedAgent, setSelectedAgent] = useState<string | null>(() => {
     try { return localStorage.getItem(SELECTED_AGENT_KEY); } catch { return null; }
   });
@@ -965,6 +1087,28 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
     setSelectedAgent(id);
     try { localStorage.setItem(SELECTED_AGENT_KEY, id); } catch { /* 隐私模式禁写：仅失去记忆，不影响切换 */ }
   };
+  // 另一页要求定位到某一家：Agent 页展开它，两页都滚过去。放在 effect 里：渲染期改状态在
+  // 开发版 StrictMode 双渲染下会丢（ref 先记成已处理，状态更新被丢掉）。
+  useEffect(() => {
+    if (!focus) return;
+    if (mode === "agents") pickAgent(focus.id);
+    const anchor = (mode === "accounts" ? "settings-account-" : "settings-agent-") + focus.id;
+    const timer = window.setTimeout(() => document.getElementById(anchor)?.scrollIntoView?.({ block: "start" }), 0);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只认 nonce 变化，pickAgent 每次渲染新建
+  }, [focus?.nonce]);
+  // 别的窗口（对话页「去安装」）经 openAgentSettings 指定 agent 时，设置窗若已开着只会被聚焦：
+  // 跟着 storage 事件切过去（只有别的窗口写才触发，本窗 pickAgent 不会自触发）。
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === SELECTED_AGENT_KEY && event.newValue) {
+        setSelectedAgent(event.newValue);
+        scrollPending.current = true;
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
   const [payloads, setPayloads] = useState<ProviderAccountPayload[]>([]);
   // usageMap: provider key → 最新 ProviderUsage（缓存先填，联网值覆盖）
   const [usageMap, setUsageMap] = useState<Record<string, ProviderUsage>>({});
@@ -978,6 +1122,10 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
   const [agentsError, setAgentsError] = useState(false);
   // 账号数据（getAccounts）首读失败标记：失败曾静默，已登录会显示成「未登录」。
   const [accountsError, setAccountsError] = useState(false);
+  const [recheckingAll, setRecheckingAll] = useState(false);
+  const [showAllMissing, setShowAllMissing] = useState(false);
+  // 展开行里改了新会话默认值：行上的权限徽章跟着重算（值存在 localStorage，不在 React 状态里）。
+  const [, setLaunchTick] = useState(0);
   const installed = agents === null ? null : new Set(agents.filter((a) => a.installed).map((a) => a.id));
   // provider → 版本/更新探测结果。探测失败静默降级为空：版本与更新入口整块不出现，
   // 不红字、不显示任何错误——版本探测是锦上添花，不该打扰账号页主流程。
@@ -1011,16 +1159,16 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
   // 重查 agent 名单（安装态会变）。挂载、窗口聚焦、后台安装成功各处复用。
   // 名单到手后一并刷新版本/更新探测（后端有 10 分钟缓存，聚焦高频不会扇出；
   // 后端在安装成功后失效版本缓存，install-done 走到这里正好拿到新值）。
-  const refreshInstalled = () => {
-    listAgents()
+  // 用 listAllAgents：下拉要列出没装的基础档，给它们安装入口。
+  const refreshInstalled = (): Promise<void> =>
+    listAllAgents()
       .then((list) => {
         setAgents(list);
         setAgentsError(false);
         refreshAgentUpdates();
       })
       .catch(() => setAgentsError(true));
-  };
-  useEffect(() => { refreshInstalled(); }, []);
+  useEffect(() => { void refreshInstalled(); }, []);
   // 窗口聚焦：重查安装态 + 账号态。用户常在外部终端完成登录后切回来——此前只查安装态，
   // 登录超时文案指向的「刷新」按钮在未登录态根本不渲染，登录完成只有重开设置窗才被看见。
   // 只回填缓存、不逐 provider 联网刷配额（那是挂载/登录成功时的事，聚焦高频不该扇出网络请求）。
@@ -1149,7 +1297,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
     return agentsError ? (
       <div className="sec-hint" role="alert">
         {t.account.agentsLoadFailed}
-        <button type="button" className="provider-card-action" style={{ marginLeft: 8 }} onClick={refreshInstalled}>
+        <button type="button" className="provider-card-action" style={{ marginLeft: 8 }} onClick={() => void refreshInstalled()}>
           {t.sticker.retry}
         </button>
       </div>
@@ -1160,27 +1308,244 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
   const rawList = agents;
   if (rawList.length === 0) return <div className="sec-hint">{t.newSession.noAgents}</div>;
 
-  // 下拉里**已安装的排前面**，未安装的沉底——用户多半只装了一两个，没装的不该混在中间碍事。
-  // 用分区而非 sort：分区天然稳定，同组内保持后端注册顺序，不依赖引擎的 sort 稳定性。
-  const list = [
-    ...rawList.filter((a) => a.installed),
-    ...rawList.filter((a) => !a.installed),
-  ];
+  // 名单分两组：已装的在上，没装的在下。分区而非 sort：同组内保持后端注册顺序。
+  const installedList = rawList.filter((a) => a.installed);
+  const missingList = rawList.filter((a) => !a.installed);
 
-  // 默认选中项：优先用记住的那个；否则选**首个已安装**的（沉底的没装的不该被默认选中）；
-  // 一个都没装才退到第一个。只依赖 installed（同步可得），不掺登录态（异步）——否则账号加载完
-  // 默认项会跳变，正显示的卡片会莫名切换。
-  const eff =
-    (selectedAgent && list.some((a) => a.id === selectedAgent) ? selectedAgent : null) ??
-    list.find((a) => a.installed)?.id ??
-    list[0].id;
-  const cur = list.find((a) => a.id === eff)!;
-  const payload = payloads.find((x) => x.provider === eff) ?? null;
+  // 展开的那一家：记住的优先；从没选过（null）时展开首个已装的；收起全部时记成空串。
+  const expanded =
+    selectedAgent === null
+      ? installedList[0]?.id ?? ""
+      : rawList.some((a) => a.id === selectedAgent) ? selectedAgent : "";
+  const toggleRow = (id: string) => pickAgent(expanded === id ? "" : id);
+  if (mode === "agents" && scrollPending.current && expanded) {
+    scrollPending.current = false;
+    const target = expanded;
+    // 等这一帧渲染完再滚到视野中间；默认展开的首家本来就在顶上，滚了也不动。
+    window.setTimeout(() => document.getElementById("settings-agent-" + target)?.scrollIntoView?.({ block: "center" }), 0);
+  }
+  // 「可以安装」默认只露前几家；被跳转定位到的那家在折叠区里时自动展开全部。
+  const missingFolded = !showAll && !showAllMissing && missingList.length > MISSING_PREVIEW
+    && !missingList.slice(MISSING_PREVIEW).some((a) => a.id === expanded);
+  const missingShown = missingFolded ? missingList.slice(0, MISSING_PREVIEW) : missingList;
 
-  // 顶部下拉切换 + 仅渲染选中的那一张卡（每张卡按 installed/payload 自渲染未装/未登录/已登录三态）。
+  const cardFor = (cur: AgentDescriptor, part: "agent" | "account" = "agent", headExtra?: ReactNode) => (
+    <ProviderCard
+      key={cur.id}
+      embedded={part === "agent"}
+      part={part}
+      headExtra={headExtra}
+      onGoLogin={part === "agent" && onOpenAccounts ? () => onOpenAccounts(cur.id) : undefined}
+      provider={cur.id}
+      name={cur.display_name}
+      installed={installed === null ? null : installed.has(cur.id)}
+      supportsAccount={cur.supports_account}
+      supportsLogin={cur.supports_login}
+      supportsLogout={cur.supports_logout}
+      supportsApiKeyLogin={cur.supports_api_key_login ?? false}
+      supportsProfiles={cur.supports_profiles}
+      movesSessionsAcrossAccounts={cur.moves_sessions_across_accounts ?? false}
+      profileShares={cur.profile_shares ?? []}
+      supportsContext={cur.supports_context ?? true}
+      supportsChatUi={cur.supports_chat_ui ?? false}
+      hookToggle={cur.hook_toggle ?? false}
+      relay={cur.relay}
+      payload={payloads.find((x) => x.provider === cur.id) ?? null}
+      usage={usageMap[cur.id] ?? null}
+      err={errMap[cur.id] ?? null}
+      onRefresh={() => doRefresh(cur.id)}
+      installOp={installOperations.states.get(cur.id)}
+      // 从「可以安装」点安装时顺手记住这一家：装好移到已安装组后就是展开的，接着登录。
+      onStartInstall={() => { if (!cur.installed) pickAgent(cur.id); installOperations.start(cur.id); }}
+      onCancelInstall={() => installOperations.cancel(cur.id)}
+      installMode={cur.install_mode}
+      homepage={cur.homepage}
+      onRecheck={() => recheckAgents().catch(() => {}).then(refreshInstalled)}
+      onLoggedIn={loadAccounts}
+      loginState={loginOperations.states.get(cur.id)}
+      onStartLogin={(profile) => loginOperations.start(cur.id, { profile })}
+      onCancelLogin={() => loginOperations.cancel(cur.id)}
+      refreshing={refreshingSet.has(cur.id)}
+      settings={settings}
+      patchSettings={patchSettings}
+      onToggleQuota={() => toggleQuotaProvider(cur.id)}
+      usageRefreshedAt={usageRefreshedAt[cur.id] ?? null}
+      updateInfo={updateMap[cur.id] ?? null}
+      mcpConfigUnreadable={cur.mcp_config_unreadable ?? null}
+    />
+  );
+
+  // 扩展子页：从某一行的「扩展 › 查看」推进来，顶上给「全部 Agent」返回。
+  const extAgent = rawList.find((a) => a.id === expanded) ?? installedList[0] ?? rawList[0];
+  if (onViewChange && !showAll && view === "extensions") {
+    return (
+      <>
+        <div className="agent-subpage-head">
+          <button type="button" className="agent-back" data-testid="agent-ext-back" onClick={() => onViewChange("account")}>
+            <ChevronIcon dir="left" />
+            {t.account.rosterBack}
+          </button>
+          <span className="agent-subpage-title">
+            <span className="agent-row-icon"><AgentAppIcon provider={extAgent.id} /></span>
+            {extAgent.display_name}
+            <span className="agent-subpage-sub">{t.account.rosterExtensions}</span>
+          </span>
+        </div>
+        <ExtensionsSection agent={extAgent.id} />
+      </>
+    );
+  }
+
+  if (mode === "accounts") {
+    // 只列已装、而且有账号概念或能走中转的；不用登录的几家在这里没东西可管。
+    const withAccounts = installedList.filter((a) => a.supports_account || !!a.relay);
+    return (
+      <>
+        {accountsError && (
+          <div className="sec-hint proxy-err" role="alert">
+            {t.account.accountsLoadFailed}
+            <button type="button" className="provider-card-action" style={{ marginLeft: 8 }} onClick={loadAccounts}>
+              {t.sticker.retry}
+            </button>
+          </div>
+        )}
+        {withAccounts.length === 0 && <div className="sec-hint">{t.account.accountsPageEmpty}</div>}
+        <div className="account-page-list">
+          {withAccounts.map((a) => (
+            <div key={a.id} id={"settings-account-" + a.id} className="account-page-item" data-testid={"account-group-" + a.id}>
+              {cardFor(a, "account", onOpenAgents && (
+                <button type="button" className="agent-row-link" data-testid={"account-agent-open-" + a.id} onClick={() => onOpenAgents(a.id)}>
+                  {t.account.accountsAgentLink}
+                  <ChevronIcon dir="right" />
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+        <SettingsError preformatted error={patchError} onDismiss={clearPatchError} />
+      </>
+    );
+  }
+
+  // 重新检测：挂在第一组的组头。照官网装完、终端里装完没被认出来，都点它。
+  const recheckAll = (
+    <button
+      type="button"
+      className="agent-row-link"
+      data-tip={t.account.rosterRecheckTip}
+      data-testid="agent-recheck-all"
+      {...busyProps(recheckingAll, () => {
+        setRecheckingAll(true);
+        void recheckAgents().catch(() => {}).then(refreshInstalled).finally(() => setRecheckingAll(false));
+      })}
+    >
+      <RefreshIcon spinning={recheckingAll} />
+      {t.account.rosterRecheck}
+    </button>
+  );
+  const defaultAgent = settings?.default_agent ?? null;
+  const rowFor = (a: AgentDescriptor) => {
+    const open = showAll || expanded === a.id;
+    const info = updateMap[a.id] ?? null;
+    // 副标题只写 agent 本身：版本，状态上报关着时注明。账号在账号页。
+    const version = info?.installed_version ? "v" + displayVersion(info.installed_version) : null;
+    const hooksOff = (a.hook_toggle ?? false) && (settings?.hooks_off ?? []).includes(a.id);
+    const hasAccount = a.supports_account || !!a.relay;
+    const perm = permissionBadge(a, t);
+    const updating = installOperations.states.get(a.id)?.phase === "installing";
+    const menuItems = [
+      ...(defaultAgent !== a.id ? [{ key: "default", label: t.account.rosterSetDefault, onSelect: () => void patchSettings({ default_agent: a.id }) }] : []),
+      { key: "updates", label: t.account.rosterCheckUpdates, onSelect: refreshAgentUpdates },
+      ...(a.homepage ? [{ key: "docs", label: t.account.rosterDocs, onSelect: () => void openLink(a.homepage!).catch(() => {}) }] : []),
+    ];
+    return (
+      // .row-card：设置搜索按卡片判命中（名字命中整行保留）。名单里的行去掉卡片外观，见 .agent-row。
+      <div key={a.id} id={"settings-agent-" + a.id} className={"row-card agent-row" + (open ? " is-open" : "")} data-testid={"agent-row-" + a.id}>
+        <div
+          className="agent-row-main"
+          role="button"
+          tabIndex={0}
+          aria-expanded={open}
+          onClick={() => toggleRow(a.id)}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleRow(a.id); }
+          }}
+        >
+          <span className="agent-row-icon"><AgentAppIcon provider={a.id} /></span>
+          <div className="agent-row-text">
+            <div className="agent-row-name">
+              <span className="agent-row-title">{a.display_name}</span>
+              {defaultAgent === a.id && <span className="provider-badge" data-testid={"agent-default-" + a.id}>{t.account.rosterDefault}</span>}
+              {perm && <span className={"provider-badge" + (perm.risky ? " agent-row-risky" : "")} data-testid={"agent-perm-" + a.id}>{perm.label}</span>}
+              {info?.update_available && info.latest_version != null && !updating && (
+                <span className="provider-badge agent-row-update" data-tip={`${info.installed_version ?? ""} → ${info.latest_version}`}>{t.account.rosterUpdate}</span>
+              )}
+              {updating && <span className="provider-badge">{t.account.installing}</span>}
+            </div>
+            <div className="agent-row-sub">
+              {version && <span data-testid={"agent-version-row-" + a.id}>{version}</span>}
+              {hooksOff && <span>{t.account.rosterHooksOff}</span>}
+              {!version && !hooksOff && <span>{t.account.rosterInstalledHint}</span>}
+            </div>
+          </div>
+          {/* 右侧控件各自处理点击，不冒泡成「展开/收起」。 */}
+          <div className="agent-row-ctrls" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+            {a.supports_chat_ui ? (
+              <Segmented
+                value={settings?.agent_ui?.[a.id] === "chat" ? "chat" : "terminal"}
+                options={[
+                  { value: "chat" as const, label: t.account.rosterOpenChat },
+                  { value: "terminal" as const, label: t.account.rosterOpenTerminal },
+                ]}
+                onChange={(v) => {
+                  const rest = { ...(settings?.agent_ui ?? {}) };
+                  if (v === "chat") rest[a.id] = "chat"; else delete rest[a.id];
+                  void patchSettings({ agent_ui: rest });
+                }}
+                label={t.account.rosterOpenAs}
+              />
+            ) : <span className="agent-row-seg-slot" />}
+            <ActionMenu items={menuItems} label={t.account.rosterMenu} testId={"agent-menu-" + a.id} />
+          </div>
+          <ChevronIcon dir={open ? "down" : "right"} className="agent-row-chev" />
+        </div>
+        {open && (
+          <div className="agent-row-detail">
+            {cardFor(a)}
+            <AgentLaunchDefaults agent={a} onChange={() => setLaunchTick((n) => n + 1)} />
+            {hasAccount && onOpenAccounts && !showAll && (
+              <div className="agent-row-line">
+                <span className="agent-row-line-label">{t.account.rosterAccounts}<em>{t.account.rosterAccountsHint}</em></span>
+                <button type="button" className="agent-row-link" data-testid={"agent-accounts-open-" + a.id} onClick={() => onOpenAccounts(a.id)}>
+                  {t.account.rosterAccountsOpen}
+                  <ChevronIcon dir="right" />
+                </button>
+              </div>
+            )}
+            {onViewChange && !showAll && (
+              <div className="agent-row-line">
+                <span className="agent-row-line-label">{t.account.rosterExtensions}<em>{t.account.rosterExtensionsHint}</em></span>
+                <button
+                  type="button"
+                  className="agent-row-link"
+                  data-testid={"agent-ext-open-" + a.id}
+                  onClick={() => { pickAgent(a.id); onViewChange("extensions"); }}
+                >
+                  {t.account.rosterExtensionsView}
+                  <ChevronIcon dir="right" />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <>
-      {/* 账号数据首读失败的细横幅：不替换卡片内容（卡片按缓存/空态照常渲染），只给重试入口。 */}
+      {/* 账号数据首读失败的细横幅：不替换名单（按缓存/空态照常渲染），只给重试入口。 */}
       {accountsError && (
         <div className="sec-hint proxy-err" role="alert">
           {t.account.accountsLoadFailed}
@@ -1189,86 +1554,52 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
           </button>
         </div>
       )}
-      <div className="account-agent-switch">
-        {/* 7S-4 尾：账号分区一次只渲染**当前** agent 的卡，别家的名字在 DOM 里根本不存在，
-            于是搜「codex」时整个分区被判为零命中、连同切换器一起隐藏——有需求却没结果也
-            没入口（复核指出上一版只解决了「分区已可见时切换器被藏」）。把全部 agent 名
-            作为一行可搜索但视觉隐藏的文本挂进来：命中即保住分区，用户在切换器里切过去。
-            用 .row 是因为设置搜索的行级过滤只认这个类（见 searchFilter 的 FILTER_ROW）。 */}
-        <div className="row chat-sronly" aria-hidden="true">{list.map((a) => a.display_name).join(" ")}</div>
-        <Dropdown
-          value={eff}
-          options={list.map((a) => {
-            // claude 的徽标是 currentColor 绘制的裸 logomark，得由容器给它品牌色（--cc-claude），
-            // 否则在下拉里会继承文字色、变成灰白。自带固定色的（kimi/codex/antigravity/opencode）tint 为空。
-            const { Icon, tint } = agentAssets(a.id);
-            const icon = (
-              <span style={{ display: "flex", color: tint ? `var(${tint})` : undefined }}>
-                <Icon />
-              </span>
-            );
-            // 未安装的置灰：仍可选（点进去就是安装入口），但一眼看得出「还没配」。
-            // 后台安装中的在标签上注明——安装态在页面级，切去看别的 agent 也不会丢。
-            const installing = installOperations.states.get(a.id)?.phase === "installing";
-            const label = installing ? `${a.display_name} · ${t.account.installing}` : a.display_name;
-            // 7G-7 尾：淡化只剩图标之后，「为什么这条是灰的」没有任何文字交代。
-            // 用现成的 sub 槽写明「未安装」——它是安装入口，不是禁用项（复核建议）。
-            return { value: a.id, label, icon, muted: !a.installed, sub: a.installed || installing ? undefined : t.account.notInstalled };
-          })}
-          onChange={pickAgent}
-        />
-        {onViewChange && !showAll && (
-          <Segmented
-            value={view}
-            options={[
-              { value: "account" as const, label: t.settings.agentViewAccount },
-              { value: "extensions" as const, label: t.settings.agentViewExtensions },
-            ]}
-            onChange={onViewChange}
-            label={t.settings.nav.account}
-          />
-        )}
-      </div>
-      {(showAll || view === "account") && <ProviderCard
-        key={cur.id}
-        provider={cur.id}
-        name={cur.display_name}
-        installed={installed === null ? null : installed.has(cur.id)}
-        supportsAccount={cur.supports_account}
-        supportsLogin={cur.supports_login}
-        supportsLogout={cur.supports_logout}
-        supportsApiKeyLogin={cur.supports_api_key_login ?? false}
-        supportsProfiles={cur.supports_profiles}
-        movesSessionsAcrossAccounts={cur.moves_sessions_across_accounts ?? false}
-        profileShares={cur.profile_shares ?? []}
-        supportsContext={cur.supports_context ?? true}
-        supportsChatUi={cur.supports_chat_ui ?? false}
-        hookToggle={cur.hook_toggle ?? false}
-        relay={cur.relay}
-        payload={payload}
-        usage={usageMap[cur.id] ?? null}
-        err={errMap[cur.id] ?? null}
-        onRefresh={() => doRefresh(cur.id)}
-        installOp={installOperations.states.get(cur.id)}
-        onStartInstall={() => installOperations.start(cur.id)}
-        onCancelInstall={() => installOperations.cancel(cur.id)}
-        onLoggedIn={loadAccounts}
-        loginState={loginOperations.states.get(cur.id)}
-        onStartLogin={(profile) => loginOperations.start(cur.id, { profile })}
-        onCancelLogin={() => loginOperations.cancel(cur.id)}
-        refreshing={refreshingSet.has(cur.id)}
-        settings={settings}
-        patchSettings={patchSettings}
-        onToggleQuota={() => toggleQuotaProvider(cur.id)}
-        usageRefreshedAt={usageRefreshedAt[cur.id] ?? null}
-        updateInfo={updateMap[cur.id] ?? null}
-        mcpConfigUnreadable={cur.mcp_config_unreadable ?? null}
-      />}
-      {(showAll || view === "extensions") && <ExtensionsSection agent={cur.id} />}
+      {installedList.length > 0 && (
+        <section className="agent-group" data-testid="agent-group-installed">
+          <div className="agent-group-head">
+            <h3 className="agent-group-title">{t.account.rosterInstalled}<span className="agent-group-count">{installedList.length}</span></h3>
+            {recheckAll}
+          </div>
+          <div className="agent-list">{installedList.map(rowFor)}</div>
+        </section>
+      )}
+      {missingList.length > 0 && (
+        <section className="agent-group is-available" data-testid="agent-group-available">
+          <div className="agent-group-head">
+            <h3 className="agent-group-title is-muted">{t.account.rosterAvailable}<span className="agent-group-count">{missingList.length}</span></h3>
+            {installedList.length === 0 && recheckAll}
+          </div>
+          <div className="agent-list">
+            {missingShown.map((a) => (
+              <div
+                key={a.id}
+                id={"settings-agent-" + a.id}
+                className={"row-card agent-row is-missing" + (expanded === a.id ? " is-target" : "")}
+                data-testid={"agent-row-" + a.id}
+              >
+                {cardFor(a)}
+              </div>
+            ))}
+            {missingFolded && (
+              <button type="button" className="agent-show-more" data-testid="agent-show-more" onClick={() => setShowAllMissing(true)}>
+                {t.account.rosterShowMore(missingList.length - MISSING_PREVIEW)}
+                <ChevronIcon dir="down" />
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+      {showAll && extAgent && <ExtensionsSection agent={extAgent.id} />}
       {/* T-6 兄弟场景（2026-11-12）：此前是手写的红字 + 内联样式 ×，与其余分区的 SettingsError 两套样式。 */}
       <SettingsError preformatted error={patchError} onDismiss={clearPatchError} />
     </>
   );
+}
+
+/** 名单里的小箭头（行尾展开、返回、显示更多）。 */
+function ChevronIcon({ dir, className }: { dir: "left" | "right" | "down"; className?: string }) {
+  const glyph = dir === "left" ? icChevronLeft : dir === "down" ? icChevronDown : icChevronRight;
+  return <Icon glyph={glyph} size={14} className={className} />;
 }
 
 /// 发图工具没能接上：这家 CLI 的配置文件 Meowo 读不懂（如带注释的 JSONC），不敢改写，就没登记进去。

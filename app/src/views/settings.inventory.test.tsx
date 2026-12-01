@@ -44,7 +44,7 @@ beforeAll(() => {
   setExtraMock((cmd, args) => {
     // demo mock 不接 set_settings：这里替后端落盘，拨开关后才能断言写回的是哪个字段。
     if (cmd === "set_settings") { store.settings = (args as { settings: typeof store.settings }).settings; return null; }
-    if (cmd === "list_agents") return AGENTS;
+    if (cmd === "list_agents" || cmd === "list_all_agents") return AGENTS;
     if (cmd === "list_agent_extensions") return EXTENSIONS;
     if (cmd === "available_terminals") return ["wt", "powershell"];
     // 装着 Lead：「有关卡待拍板时」防休眠子行只在装了 Lead 后出现（与改前同一条件）。
@@ -107,8 +107,8 @@ const ITEMS: Item[] = [
   { before: "通用 · 通知 · 任务栏提醒", field: "attention_flash_enabled", sec: "notify", label: zh.settings.attentionFlash, toggle: zh.settings.attentionFlash },
   // ── 改前「会话」 ──
   { before: "会话 · 默认 Agent", field: "default_agent", sec: "sessions", label: zh.settings.defaultAgent },
-  { before: "会话 · 默认权限", field: "localStorage 新建会话选项", sec: "sessions", label: zh.newSession.defaultOf(zh.newSession.launchOption.permission ?? "permission") },
-  { before: "会话 · 默认模型", field: "localStorage 新建会话选项", sec: "sessions", label: zh.newSession.defaultOf(zh.newSession.launchOption.model ?? "model") },
+  { before: "会话 · 默认权限", field: "localStorage 新建会话选项", sec: "account", label: zh.newSession.launchOption.permission ?? "permission" },
+  { before: "会话 · 默认模型", field: "localStorage 新建会话选项", sec: "account", label: zh.newSession.launchOption.model ?? "model" },
   { before: "会话 · 打开会话", field: "session_open_in", sec: "sessions", label: zh.settings.sessionOpenIn },
   { before: "会话 · 新 worktree 的位置", field: "worktree.location", sec: "sessions", label: zh.wtnew.settingsLocation },
   { before: "会话 · 分支前缀", field: "worktree.branch_prefix", sec: "sessions", label: zh.wtnew.settingsPrefix },
@@ -147,8 +147,8 @@ const ITEMS: Item[] = [
   // ── 改前「代码托管」（本次未改，只验位置与搜索） ──
   { before: "代码托管 · user.name", field: "git config user.name", sec: "github", label: zh.codeHosting.userName },
   { before: "代码托管 · user.email", field: "git config user.email", sec: "github", label: zh.codeHosting.userEmail },
-  // ── 改前「账号与用量」「扩展」→ Agent 页 ──
-  { before: "账号与用量 · 账号卡 · 在灵动岛显示配额", field: "sticker_quota_providers", sec: "account", label: zh.settings.showQuotaOnSticker, toggle: zh.settings.showQuotaOnSticker },
+  // ── 改前「账号与用量」「扩展」→ 账号页 / Agent 页 ──
+  { before: "账号与用量 · 账号卡 · 在灵动岛显示配额", field: "sticker_quota_providers", sec: "accounts", label: zh.settings.showQuotaOnSticker, toggle: zh.settings.showQuotaOnSticker },
   { before: "扩展 · MCP / 技能 / 钩子（只读，在文件夹中显示）", field: "动作 reveal_path", sec: "account", label: "playwright" },
   // ── 改前「关于」 ──
   { before: "关于 · 版本信息（检查更新）", field: "动作 open_update_window", sec: "about", label: zh.about.versionInfo },
@@ -258,11 +258,14 @@ describe("有意移除的项：哪个分区都没有，搜也搜不到", () => {
 });
 
 describe("分区结构", () => {
-  it("导航 9 项，按 通用、外观、通知、会话、Agent、代码托管、手机远程、快捷键、关于 排列", async () => {
+  it("导航 10 项分四组：AI 能力（Agent、AI 提供商账号）→ 初始设置 → 界面 → 其他", async () => {
     render(<About />);
     await screen.findByPlaceholderText(zh.settings.searchPlaceholder);
     const labels = Array.from(document.querySelectorAll(".side-nav .nav-item span:not(.nav-tag)")).map((el) => el.textContent);
-    expect(labels).toEqual(["通用", "外观", "通知", "会话", "Agent", "代码托管", "手机远程", "快捷键", "关于"]);
+    expect(labels).toEqual(["Agent", "AI 提供商账号", "通用", "会话", "集成", "移动端", "外观", "通知", "快捷键", "关于"]);
+    expect(Array.from(document.querySelectorAll(".side-nav-group-title")).map((el) => el.textContent)).toEqual(["AI 能力", "初始设置", "界面", "其他"]);
+    // 「AI 提供商账号」带「可选」标签：不配也能用。
+    expect(document.querySelector(".side-nav .nav-item .nav-tag-muted")?.textContent).toBe(zh.settings.optionalTag);
   });
 
   it("旧分区 id 映射到新位置：network → 通用，extensions → Agent 页的扩展段，account → Agent 页账号段", () => {
@@ -270,23 +273,25 @@ describe("分区结构", () => {
     expect(resolveSection("extensions")).toEqual({ sec: "account", agentView: "extensions" });
     expect(resolveSection("account")).toEqual({ sec: "account", agentView: "account" });
     expect(resolveSection("github")).toEqual({ sec: "github" });
+    expect(resolveSection("accounts")).toEqual({ sec: "accounts" });
     expect(resolveSection("bogus")).toBeNull();
   });
 
   for (const [stored, sec, extra] of [
     ["network", "general", zh.proxy.mode],
     ["extensions", "account", "playwright"],
-    ["account", "account", zh.settings.showQuotaOnSticker],
+    ["account", "account", () => document.querySelector('.main-sec[data-sec="account"] [data-testid="agent-group-installed"]')],
+    ["accounts", "accounts", zh.settings.showQuotaOnSticker],
     ["github", "github", zh.codeHosting.userName],
     ["notify", "notify", zh.settings.notify],
   ] as const) {
     it(`记住的 / 外部入口给的分区「${stored}」进窗落在 ${sec}，不是空白页`, async () => {
       localStorage.setItem(SETTINGS_SECTION_KEY, stored);
       render(<About />);
-      await waitFor(() => expect(rowIn(sec, extra)).toBeTruthy());
+      await waitFor(() => expect(typeof extra === "string" ? rowIn(sec, extra) : extra()).toBeTruthy());
       const visible = Array.from(document.querySelectorAll<HTMLElement>(".main-sec")).filter((el) => !el.hidden);
       expect(visible.map((el) => el.dataset.sec)).toEqual([sec]);
-      expect(document.querySelector(".side-nav .nav-item.on")?.textContent).toBe(zh.settings.nav[sec]);
+      expect(document.querySelector(".side-nav .nav-item.on span:not(.nav-tag)")?.textContent).toBe(zh.settings.nav[sec]);
     });
   }
 
@@ -295,20 +300,26 @@ describe("分区结构", () => {
     await screen.findByPlaceholderText(zh.settings.searchPlaceholder);
     act(() => { window.dispatchEvent(new StorageEvent("storage", { key: SETTINGS_SECTION_KEY, newValue: "extensions" })); });
     await waitFor(() => expect(rowIn("account", "playwright")).toBeTruthy());
-    expect(screen.getByRole("radio", { name: zh.settings.agentViewExtensions }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("agent-ext-back")).toBeTruthy();
     act(() => { window.dispatchEvent(new StorageEvent("storage", { key: SETTINGS_SECTION_KEY, newValue: "account" })); });
     await waitFor(() => expect(rowIn("account", "playwright")).toBeNull());
-    expect(screen.getByRole("radio", { name: zh.settings.agentViewAccount }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("agent-group-installed")).toBeTruthy();
   });
 
-  it("Agent 页只有一个 Agent 选择器，账号与扩展两段共用；切段记进分区键", async () => {
+  it("Agent 名单：展开行里「扩展 › 查看」推进该家的扩展页，「全部 Agent」返回；切换记进分区键", async () => {
     localStorage.setItem(SETTINGS_SECTION_KEY, "account");
     render(<About />);
-    await waitFor(() => expect(screen.getByRole("radio", { name: zh.settings.agentViewExtensions })).toBeTruthy());
-    fireEvent.click(screen.getByRole("radio", { name: zh.settings.agentViewExtensions }));
+    const open = await waitFor(() => {
+      const btn = document.querySelector<HTMLElement>('.main-sec[data-sec=account] [data-testid^="agent-ext-open-"]');
+      if (!btn) throw new Error("没有展开的 agent 行");
+      return btn;
+    });
+    fireEvent.click(open);
     await waitFor(() => expect(rowIn("account", "playwright")).toBeTruthy());
-    expect(document.querySelectorAll(".main-sec[data-sec=account] .account-agent-switch .dd-btn")).toHaveLength(1);
     expect(localStorage.getItem(SETTINGS_SECTION_KEY)).toBe("extensions");
+    fireEvent.click(screen.getByTestId("agent-ext-back"));
+    await waitFor(() => expect(rowIn("account", "playwright")).toBeNull());
+    expect(localStorage.getItem(SETTINGS_SECTION_KEY)).toBe("account");
   });
 });
 

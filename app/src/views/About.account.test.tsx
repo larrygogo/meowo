@@ -1,11 +1,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, cleanup, waitFor, act } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, waitFor, act, within } from "@testing-library/react";
 
 // vi.mock 会被提升到文件顶部，工厂函数里引用的外部变量必须走 vi.hoisted
 // （否则 TDZ：ReferenceError: Cannot access 'api' before initialization，与 NewSessionPanel.test.tsx 同坑）。
 const api = vi.hoisted(() => ({
   getAccounts: vi.fn(),
   listAgents: vi.fn(),
+  // 账号页改读全量名单（含没装的基础档）；既有用例照旧给 listAgents 喂数据，这里转过去。
+  listAllAgents: vi.fn(),
+  recheckAgents: vi.fn(),
+  installsInProgress: vi.fn(),
+  openLink: vi.fn(),
   installAgent: vi.fn(),
   cancelInstall: vi.fn(),
   loginAgent: vi.fn(),
@@ -89,15 +94,21 @@ function findOption(name: string): HTMLElement {
   return hit;
 }
 
+/// 名单里「切到某家」：已装的点开它那一行（已展开就不动）；没装的一直摊在「可以安装」组里，不用点。
 async function selectAgent(name: string | RegExp) {
-  await waitFor(() => expect(document.querySelector(".account-agent-switch .dd-btn")).toBeTruthy());
-  fireEvent.click(document.querySelector(".account-agent-switch .dd-btn") as HTMLElement);
-  if (typeof name !== "string") {
-    fireEvent.click(await screen.findByRole("option", { name }));
-    return;
-  }
-  await waitFor(() => expect(findOption(name)).toBeTruthy());
-  fireEvent.click(findOption(name));
+  const matches = (text: string | null | undefined) => {
+    const v = (text ?? "").trim();
+    return typeof name === "string" ? v === name : name.test(v);
+  };
+  const row = await waitFor(() => {
+    const hit = Array.from(document.querySelectorAll<HTMLElement>(".agent-row, .account-page-item")).find((r) =>
+      matches(r.querySelector(".agent-row-title, .provider-name")?.textContent),
+    );
+    if (!hit) throw new Error(`名单里没有「${String(name)}」`);
+    return hit;
+  });
+  const main = row.querySelector<HTMLElement>(".agent-row-main");
+  if (main && main.getAttribute("aria-expanded") !== "true") fireEvent.click(main);
 }
 
 import { AccountSection, sameAccountName } from "./settings/AccountSection";
@@ -116,6 +127,10 @@ beforeEach(() => {
   Object.values(api).forEach((m) => m.mockReset());
   api.getAccounts.mockResolvedValue([{ provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: true }]);
   api.listAgents.mockResolvedValue(descriptors(["claude", "codex"]));
+  api.listAllAgents.mockImplementation(() => api.listAgents());
+  api.recheckAgents.mockResolvedValue(undefined);
+  api.installsInProgress.mockResolvedValue([]);
+  api.openLink.mockResolvedValue(undefined);
   api.refreshUsage.mockResolvedValue({ lanes: [], note: null });
   api.refreshProfileUsage.mockResolvedValue({ lanes: [], note: null });
   api.getSettings.mockResolvedValue({ sticker_quota_providers: [] });
@@ -161,7 +176,7 @@ describe("AccountSection agent 卡", () => {
         agent.id === "claude" ? { ...agent, relay: null } : agent,
       ),
     );
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     // claude（默认选中）relay 置空 → 不给中转入口。
     await screen.findByTestId("agent-card-claude");
     expect(screen.queryByTestId("agent-access-claude")).toBeNull();
@@ -186,28 +201,144 @@ describe("AccountSection agent 卡", () => {
     });
   });
 
-  it("下拉列出全部 agent，一次只渲染选中的那张卡；未装的标未安装 + 安装按钮", async () => {
+  it("名单分已安装、可以安装两组；点行就地展开那一家，同一时刻只展开一家", async () => {
     render(<AccountSection />);
-    // 默认渲染首个已安装的（claude），别家的卡此刻不在 DOM 里——这正是「不用滚」的由来。
+    // 默认展开首个已安装的（claude）；codex 只有行头，没有展开区。
     await screen.findByTestId("agent-card-claude");
+    expect(screen.getByTestId("agent-row-codex")).toBeTruthy();
     expect(screen.queryByTestId("agent-card-codex")).toBeNull();
-    expect(screen.queryByTestId("agent-card-kimi")).toBeNull();
-
-    // 下拉里五家都在（含未装的 kimi）。
-    fireEvent.click(document.querySelector(".account-agent-switch .dd-btn") as HTMLElement);
-    for (const name of ["Claude Code", "Codex", "Kimi Code", "Antigravity CLI", "OpenCode"]) {
-      await waitFor(() => expect(findOption(name)).toBeTruthy());
-    }
-
-    // 切到 kimi：它未装 → 卡片带安装按钮；此时 claude 卡已从 DOM 撤下。
-    fireEvent.click(findOption("Kimi Code"));
+    const installedGroup = screen.getByTestId("agent-group-installed");
+    const availableGroup = screen.getByTestId("agent-group-available");
+    expect(installedGroup.textContent).toContain("Claude Code");
+    expect(installedGroup.textContent).toContain("Codex");
+    // 没装的在下面一组，直接带安装按钮，不用先选中。
+    expect(availableGroup.textContent).toContain("Kimi Code");
     expect(await screen.findByTestId("agent-install-kimi")).toBeTruthy();
-    expect(screen.queryByTestId("agent-card-claude")).toBeNull();
+    expect(document.querySelector(".account-agent-switch")).toBeNull();
 
-    // 切回 claude：已装 → 无安装按钮。
-    await selectAgent("Claude Code");
-    expect(await screen.findByTestId("agent-card-claude")).toBeTruthy();
-    expect(screen.queryByTestId("agent-install-claude")).toBeNull();
+    // 点开 codex：claude 收起。
+    await selectAgent("Codex");
+    expect(await screen.findByTestId("agent-card-codex")).toBeTruthy();
+    expect(screen.queryByTestId("agent-card-claude")).toBeNull();
+    // 再点一次 codex 行：收起，谁都不展开。
+    fireEvent.click(screen.getByTestId("agent-row-codex").querySelector(".agent-row-main") as HTMLElement);
+    await waitFor(() => expect(screen.queryByTestId("agent-card-codex")).toBeNull());
+  });
+
+  it("行内：对话|终端分段写 agent_ui，⋯ 设为默认写 default_agent", async () => {
+    api.listAgents.mockResolvedValue(
+      descriptors(["claude", "codex"]).map((d) => ({ ...d, supports_chat_ui: d.id === "codex" })),
+    );
+    render(<AccountSection />);
+    const codexRow = await screen.findByTestId("agent-row-codex");
+    // claude 不支持对话界面：不给分段（留占位对齐）。
+    expect(screen.getByTestId("agent-row-claude").querySelector(".agent-row-ctrls .seg")).toBeNull();
+    fireEvent.click(within(codexRow).getByRole("radio", { name: zh.account.rosterOpenChat }));
+    await waitFor(() => expect(api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ agent_ui: { codex: "chat" } })));
+    // 分段在行头里，点它不展开这一行。
+    expect(screen.queryByTestId("agent-card-codex")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("agent-menu-codex"));
+    fireEvent.click(await screen.findByTestId("agent-menu-codex-default"));
+    await waitFor(() => expect(api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ default_agent: "codex" })));
+    expect(await screen.findByTestId("agent-default-codex")).toBeTruthy();
+  });
+
+  // 基础档：没装的也在下拉里，安装在终端里跑官方命令，Meowo 只能等它出现。
+  const basic = (id: string, display_name: string, install_mode: "terminal" | "link", homepage: string) => ({
+    ...descriptors([])[0],
+    id,
+    display_name,
+    usage_name: display_name,
+    installed: false,
+    supports_account: false,
+    supports_login: false,
+    supports_logout: false,
+    supports_profiles: false,
+    install_mode,
+    homepage,
+  });
+
+  it("终端拉不起来时报错走翻译，不原样显示后端的中文串", async () => {
+    api.installAgent.mockRejectedValue("启动终端失败：无法拉起安装命令");
+    api.listAllAgents.mockResolvedValue([
+      ...descriptors(["claude", "codex"]),
+      basic("cline", "Cline", "terminal", "https://docs.cline.bot/cline-cli/overview"),
+    ]);
+    render(<AccountSection />);
+    await selectAgent("Cline");
+    fireEvent.click(await screen.findByTestId("agent-install-cline"));
+    const error = await screen.findByTestId("agent-install-error-cline");
+    expect(error.textContent).toContain("无法打开终端进行安装");
+  });
+
+  it("页面重开时接回后端仍在进行的安装，不再显示「安装」按钮", async () => {
+    api.installsInProgress.mockResolvedValue(["cline"]);
+    api.listAllAgents.mockResolvedValue([
+      ...descriptors(["claude", "codex"]),
+      basic("cline", "Cline", "terminal", "https://docs.cline.bot/cline-cli/overview"),
+    ]);
+    render(<AccountSection />);
+    // 接回后下拉里这一项带「安装中」后缀，按前缀选。
+    await selectAgent(/^Cline/);
+    expect(await screen.findByTestId("agent-installing-cline")).toBeTruthy();
+    expect(screen.queryByTestId("agent-install-cline")).toBeNull();
+    expect(api.installAgent).not.toHaveBeenCalled();
+  });
+
+  it("基础档在终端安装：等待态、再检查一次、没检测到的提示", async () => {
+    api.installAgent.mockResolvedValue(undefined);
+    api.listAllAgents.mockResolvedValue([
+      ...descriptors(["claude", "codex"]),
+      basic("cline", "Cline", "terminal", "https://docs.cline.bot/cline-cli/overview"),
+    ]);
+    render(<AccountSection />);
+    await selectAgent("Cline");
+    fireEvent.click(await screen.findByTestId("agent-install-cline"));
+    await waitFor(() => expect(api.installAgent).toHaveBeenCalledWith("cline"));
+    const waiting = await screen.findByTestId("agent-installing-cline");
+    expect(waiting.textContent).toContain("正在终端里安装");
+    const calls = api.listAllAgents.mock.calls.length;
+    fireEvent.click(screen.getByTestId("agent-install-recheck-cline"));
+    await waitFor(() => expect(api.recheckAgents).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.listAllAgents.mock.calls.length).toBeGreaterThan(calls));
+    // 等满上限仍没出现：不说「安装失败」（终端里的结果看不到），提示去终端看完再检查。
+    fireDone("cline", false);
+    const error = await screen.findByTestId("agent-install-error-cline");
+    expect(error.textContent).toContain("还没检测到 Cline");
+    expect(screen.getByTestId("agent-install-recheck-cline")).toBeTruthy();
+    // 官网链接一直在。
+    fireEvent.click(screen.getByTestId("agent-install-guide-cline"));
+    await waitFor(() => expect(api.openLink).toHaveBeenCalledWith("https://docs.cline.bot/cline-cli/overview"));
+  });
+
+  it("本平台没有官方命令：只给安装说明，没有安装按钮", async () => {
+    api.listAllAgents.mockResolvedValue([
+      ...descriptors(["claude", "codex"]),
+      basic("aider", "Aider", "link", "https://aider.chat/docs/"),
+    ]);
+    render(<AccountSection />);
+    await selectAgent("Aider");
+    fireEvent.click(await screen.findByTestId("agent-install-guide-aider"));
+    await waitFor(() => expect(api.openLink).toHaveBeenCalledWith("https://aider.chat/docs/"));
+    expect(screen.queryByTestId("agent-install-aider")).toBeNull();
+    // 照官网装完后的「再检查」在组头（名单里每行都挂一个太吵）。
+    expect(screen.queryByTestId("agent-install-recheck-aider")).toBeNull();
+    fireEvent.click(screen.getByTestId("agent-recheck-all"));
+    await waitFor(() => expect(api.recheckAgents).toHaveBeenCalledTimes(1));
+  });
+
+  it("别的窗口指定 agent 时跟着切过去", async () => {
+    api.listAllAgents.mockResolvedValue([
+      ...descriptors(["claude", "codex"]),
+      basic("aider", "Aider", "link", "https://aider.chat/docs/"),
+    ]);
+    render(<AccountSection />);
+    await screen.findByTestId("agent-card-claude");
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: "meowo-account-agent", newValue: "aider" }));
+    });
+    expect(await screen.findByTestId("agent-card-aider")).toBeTruthy();
   });
 
   it("点安装调 installAgent", async () => {
@@ -314,7 +445,7 @@ describe("AccountSection agent 卡", () => {
     api.getAccounts.mockResolvedValue([
       { provider: "claude", account: { email: "a@b.c", display_name: "Larry", organization: "a@b.c's Organization" }, usage: null, usage_supported: true },
     ]);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     const desc = await screen.findByTestId("agent-desc-claude");
     expect(desc.textContent).toBe("a@b.c");
   });
@@ -324,7 +455,7 @@ describe("AccountSection agent 卡", () => {
     api.getAccounts.mockResolvedValue([
       { provider: "claude", account: { login_label: "API key" }, usage: null, usage_supported: true },
     ]);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     const desc = await screen.findByTestId("agent-desc-claude");
     expect(desc.textContent).toBe("API key");
   });
@@ -339,7 +470,7 @@ describe("AccountSection agent 卡", () => {
         relay_enabled: true,
       },
     ]);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     expect((await screen.findByTestId("agent-desc-claude")).textContent).toBe(zh.account.relayActive);
     expect(screen.queryByTestId("agent-login-claude")).toBeNull();
     expect(screen.queryByTestId("agent-logout-claude")).toBeNull();
@@ -350,7 +481,7 @@ describe("AccountSection agent 卡", () => {
 
   /** 照 Orca 只有一处入口：有账号列表的 agent，卡片头不再放登录 / 退出，登录在账号卡上。 */
   it("有账号列表的 agent，卡片头不放登录/退出按钮", async () => {
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await screen.findByTestId("profiles-claude");
     expect(screen.queryByTestId("agent-logout-claude")).toBeNull();
     expect(screen.queryByTestId("agent-login-claude")).toBeNull();
@@ -360,13 +491,13 @@ describe("AccountSection agent 卡", () => {
   // 其余账号仍在被状态条轮询，开关得看 usage_supported_any。
   it("当前账号查不了用量、别的账号能查：仍显示用量轮询开关", async () => {
     api.getAccounts.mockResolvedValue([{ provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: false, usage_supported_any: true }]);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     expect(await screen.findByTestId("profile-usage-polling-claude")).toBeTruthy();
   });
 
   it("没有一个账号能查用量：不显示用量轮询开关", async () => {
     api.getAccounts.mockResolvedValue([{ provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: false, usage_supported_any: false }]);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await screen.findByTestId("profiles-claude");
     expect(screen.queryByTestId("profile-usage-polling-claude")).toBeNull();
   });
@@ -377,7 +508,7 @@ describe("AccountSection agent 卡", () => {
    * 什么都不显示：没建过账号的用户零感知。
    */
   it("非默认账号活跃时卡片显示账号徽章，默认账号不显示", async () => {
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await screen.findByTestId("agent-card-claude");
     // 默认 mock 没有 active_profile_name（默认账号）→ 无徽章。
     expect(screen.queryByTestId("agent-profile-claude")).toBeNull();
@@ -386,7 +517,7 @@ describe("AccountSection agent 卡", () => {
       { provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: true, active_profile_name: "工作" },
     ]);
     cleanup();
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     const badge = await screen.findByTestId("agent-profile-claude");
     expect(badge.textContent).toBe(zh.account.activeProfileBadge("工作"));
 
@@ -395,7 +526,7 @@ describe("AccountSection agent 卡", () => {
       { provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: true, active_profile_name: "A@B.c" },
     ]);
     cleanup();
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await screen.findByTestId("agent-desc-claude");
     expect(screen.queryByTestId("agent-profile-claude")).toBeNull();
 
@@ -404,7 +535,7 @@ describe("AccountSection agent 卡", () => {
       { provider: "claude", account: { email: "arb@gmail.com" }, usage: null, usage_supported: true, active_profile_name: "Ar.B+x@gmail.com" },
     ]);
     cleanup();
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await screen.findByTestId("agent-desc-claude");
     expect(screen.queryByTestId("agent-profile-claude")).toBeNull();
   });
@@ -432,7 +563,7 @@ describe("AccountSection agent 卡", () => {
       },
     });
     api.getRelaySecretStatus.mockResolvedValue({ claude: true, codex: false, kimi: false });
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
 
     const card = await screen.findByTestId("agent-card-claude");
     const relayChoice = Array.from(card.querySelectorAll('[role="radio"]')).find(
@@ -472,7 +603,7 @@ describe("AccountSection agent 卡", () => {
       } } },
     });
     api.getRelaySecretStatus.mockResolvedValue({ claude: true, codex: false, kimi: false });
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     const card = await screen.findByTestId("agent-card-claude");
     // settings 异步加载后默认停在生效的一边（中转），能直接看到配置。
     expect(await screen.findByDisplayValue("claude-relay")).toBeTruthy();
@@ -503,7 +634,7 @@ describe("AccountSection agent 卡", () => {
       } } },
     });
     api.getRelaySecretStatus.mockResolvedValue({ claude: true, codex: false, kimi: false });
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     const card = await screen.findByTestId("agent-card-claude");
     await waitFor(() => expect(api.getRelaySecretStatus).toHaveBeenCalled());
     fireEvent.click(Array.from(card.querySelectorAll('[role="radio"]')).find(
@@ -523,7 +654,7 @@ describe("AccountSection agent 卡", () => {
   });
 
   it("中转密钥仍走独立命令，不进入 Settings", async () => {
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     const card = await screen.findByTestId("agent-card-claude");
     const relayChoice = Array.from(card.querySelectorAll('[role="radio"]')).find(
       (el) => el.textContent === zh.relay.title,
@@ -552,7 +683,7 @@ describe("AccountSection agent 卡", () => {
     });
     api.getRelaySecretStatus.mockResolvedValue({ claude: true, codex: false, kimi: false });
     api.getRelaySecrets.mockResolvedValue({ claude: "sk-visible-local" });
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     const secret = await screen.findByDisplayValue("sk-visible-local") as HTMLInputElement;
     // 令牌明文展示：粘贴错一个字符就是 401，用户需要肉眼核对，且仅本机可见。
     expect(secret.type).toBe("text");
@@ -578,7 +709,7 @@ describe("AccountSection agent 卡", () => {
       } } },
     });
     api.getRelaySecretStatus.mockResolvedValue({ claude: false, codex: false, kimi: true });
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await selectAgent("Kimi Code");
     const card = await screen.findByTestId("agent-card-kimi");
     const relayChoice = Array.from(card.querySelectorAll('[role="radio"]')).find(
@@ -608,7 +739,7 @@ describe("AccountSection agent 卡", () => {
     });
     api.getRelaySecretStatus.mockResolvedValue({ claude: true, codex: false, kimi: false });
     api.listRelayModels.mockResolvedValue(["relay-model-a", "relay-model-b"]);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
 
     const input = await screen.findByDisplayValue("old-model");
     await waitFor(() => expect(api.getRelaySecretStatus).toHaveBeenCalled());
@@ -727,16 +858,14 @@ describe("AccountSection agent 卡", () => {
 
 describe("AccountSection 登录", () => {
   it("已装未登录才显示登录按钮；已登录/未装都不显示", async () => {
-    render(<AccountSection />);
-    // claude（默认选中）已装且有账号 → 已登录，无登录按钮。
+    render(<AccountSection mode="accounts" />);
+    // claude 已装且有账号 → 已登录，无登录按钮。
     await screen.findByTestId("agent-card-claude");
     expect(screen.queryByTestId("agent-login-claude")).toBeNull();
     // codex 已装但 getAccounts 没返回它 → account 为 null → 未登录，给登录按钮。
-    await selectAgent("Codex");
     expect(await screen.findByTestId("profile-login-codex-__default__")).toBeTruthy();
-    // kimi 未装 → 该先安装，不给登录按钮。
-    await selectAgent("Kimi Code");
-    await screen.findByTestId("agent-install-kimi");
+    // kimi 未装 → 账号页根本不列它，该先去 Agent 页安装。
+    expect(screen.queryByTestId("account-group-kimi")).toBeNull();
     expect(screen.queryByTestId("profile-login-kimi-__default__")).toBeNull();
   });
 
@@ -757,23 +886,26 @@ describe("AccountSection 登录", () => {
       { id: "codex", display_name: "Codex", installed: true, supports_proxy: true, supports_account: true, supports_profiles: true },
       { id: "antigravity", display_name: "Antigravity CLI", installed: true, supports_proxy: true, supports_account: false, supports_profiles: false },
     ]);
-    render(<AccountSection />);
+    const { unmount } = render(<AccountSection mode="accounts" />);
 
     // 对照：codex 有账号能力但没登录 → 照旧给按钮。
-    await selectAgent("Codex");
     expect(await screen.findByTestId("profile-login-codex-__default__")).toBeTruthy();
+    // 已装，但没有账号概念 → 账号页不列它，也就没有登录按钮。
+    expect(screen.queryByTestId("account-group-antigravity")).toBeNull();
+    expect(screen.queryByTestId("agent-login-antigravity")).toBeNull();
+    unmount();
 
-    // 已装，但没有账号概念 → 卡片在，登录按钮不在。
+    // Agent 页照常列它，行上不写「未登录」，也没有去账号页的入口。
+    render(<AccountSection onOpenAccounts={() => {}} />);
     await selectAgent("Antigravity CLI");
     expect(await screen.findByTestId("agent-card-antigravity")).toBeTruthy();
-    expect(screen.queryByTestId("agent-login-antigravity")).toBeNull();
-    // 也不该显示「未登录」——它没有「登录」这回事。
-    expect(screen.queryByTestId("agent-desc-antigravity")).toBeNull();
+    expect(screen.getByTestId("agent-row-antigravity").textContent).not.toContain(zh.account.notLoggedIn);
+    expect(screen.queryByTestId("agent-accounts-open-antigravity")).toBeNull();
   });
 
   it("点登录调 loginAgent 并进入等待态", async () => {
     api.loginAgent.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await selectAgent("Codex");
     const btn = await screen.findByTestId("profile-login-codex-__default__");
     fireEvent.click(btn);
@@ -790,7 +922,7 @@ describe("AccountSection 登录", () => {
     api.getSettings.mockResolvedValue({ sticker_quota_providers: [], resume_terminal: "wt" });
     api.availableTerminals.mockResolvedValue(["wt", "powershell"]);
     api.loginAgent.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await selectAgent("Codex");
     fireEvent.click(await screen.findByTestId("profile-login-codex-__default__"));
     await waitFor(() =>
@@ -801,7 +933,7 @@ describe("AccountSection 登录", () => {
   it("切换 agent 后仍保留等待中的 operationId，并可用同一 id 取消", async () => {
     api.loginAgent.mockResolvedValue(undefined);
     api.cancelLogin.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await selectAgent("Codex");
     fireEvent.click(await screen.findByTestId("profile-login-codex-__default__"));
     await waitFor(() => expect(api.loginAgent).toHaveBeenCalled());
@@ -817,7 +949,7 @@ describe("AccountSection 登录", () => {
 
   it("login-done 成功 → 重查账号（卡片可转已登录）", async () => {
     api.loginAgent.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await selectAgent("Codex");
     fireEvent.click(await screen.findByTestId("profile-login-codex-__default__"));
     await waitFor(() => expect(api.loginAgent).toHaveBeenCalled());
@@ -834,7 +966,7 @@ describe("AccountSection 登录", () => {
 
   it("login-done 超时 → 落回可点 + 显示本地化提示（超时不是登录失败）", async () => {
     api.loginAgent.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await selectAgent("Codex");
     fireEvent.click(await screen.findByTestId("profile-login-codex-__default__"));
     await waitFor(() => expect(screen.getByTestId("profile-login-codex-__default__").textContent).toBe(zh.account.cancelLogin));
@@ -848,7 +980,7 @@ describe("AccountSection 登录", () => {
   it("等待中点按钮 → 调 cancel_login，落回可点并提示已取消（而非「未检测到登录完成」）", async () => {
     api.loginAgent.mockResolvedValue(undefined);
     api.cancelLogin.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await selectAgent("Codex");
     fireEvent.click(await screen.findByTestId("profile-login-codex-__default__"));
     await waitFor(() => expect(screen.getByTestId("profile-login-codex-__default__").textContent).toBe(zh.account.cancelLogin));
@@ -867,7 +999,7 @@ describe("AccountSection 登录", () => {
   it("取消时若其实已登录成功 → 转已登录，不显示取消提示", async () => {
     api.loginAgent.mockResolvedValue(undefined);
     api.cancelLogin.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await selectAgent("Codex");
     fireEvent.click(await screen.findByTestId("profile-login-codex-__default__"));
     await waitFor(() => expect(screen.getByTestId("profile-login-codex-__default__").textContent).toBe(zh.account.cancelLogin));
@@ -888,32 +1020,34 @@ describe("AccountSection 登录", () => {
   it("登录成功后重查 hooks：接上了则「未接入」提示条消失", async () => {
     // codex 已装，但 hooks 初始未接入；登录后端接线 → codex 的第二次查询返回 installed。
     // 按 provider 计数（mockResolvedValueOnce 是全局队列，claude 的挂载查询会抢走它）。
-    let codexChecks = 0;
+    // 两页各查各的，不能按次数算：登录成功前一律 missing，之后 installed。
+    let codexWired = false;
     api.checkProviderHooks.mockImplementation((p: string) => {
       if (p !== "codex") return Promise.resolve("installed");
-      codexChecks += 1;
-      return Promise.resolve(codexChecks === 1 ? "missing" : "installed");
+      return Promise.resolve(codexWired ? "installed" : "missing");
     });
     api.getAccounts.mockResolvedValue([
       { provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: true },
       { provider: "codex", account: null, usage: null, usage_supported: false }, // 未登录
     ]);
     api.loginAgent.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    // 修复按钮在 Agent 页，登录在账号页：两页同时挂着（设置里访问过的分区不卸载）。
+    render(<><AccountSection /><AccountSection mode="accounts" /></>);
     await selectAgent("Codex");
 
     // 未接入 → 提示条 + 修复按钮在。
     expect(await screen.findByTestId("agent-repair-hooks-codex")).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("profile-login-codex-__default__"));
+    codexWired = true;
     fireLogin("codex", "success");
-    // 登录成功 → 重查 hooks 得 installed → 提示条消失。
+    // 在账号页登录成功 → Agent 页那张卡也收到 login-done，重查 hooks 得 installed → 提示条消失。
     await waitFor(() => expect(screen.queryByTestId("agent-repair-hooks-codex")).toBeNull());
   });
 
   it("拉起登录失败 → 落回可点 + 显示提示", async () => {
     api.loginAgent.mockRejectedValue(new Error("启动终端失败"));
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await selectAgent("Codex");
     fireEvent.click(await screen.findByTestId("profile-login-codex-__default__"));
     await waitFor(() => expect(screen.getByTestId("agent-login-error-codex")).toBeTruthy());
@@ -924,16 +1058,57 @@ describe("AccountSection 登录", () => {
     api.installAgent.mockResolvedValue(undefined);
     // 初次未装 kimi；装完重查返回含 kimi（此时 kimi 无账号 → 未登录）
     api.listAgents.mockResolvedValueOnce(descriptors(["claude", "codex"])).mockResolvedValue(descriptors(["claude", "codex", "kimi"]));
-    render(<AccountSection />);
+    const openAccounts = vi.fn();
+    render(<AccountSection onOpenAccounts={openAccounts} />);
     await selectAgent("Kimi Code");
     fireEvent.click(await screen.findByTestId("agent-install-kimi"));
     fireDone("kimi", true);
-    const loginBtn = await screen.findByTestId("profile-login-kimi-__default__");
-    // 「装完 → 登录」串成一条链路：按钮升为 primary，而非埋在一堆次要按钮里。
-    expect(loginBtn.className).toContain("btn-primary");
-    // 未经安装流程的 codex 则是普通次要按钮（切过去看）。
+    // 「装完 → 登录」串成一条：Agent 页上给主要按钮「去登录」，点了跳到账号页的这一家。
+    const goLogin = await screen.findByTestId("agent-go-login-kimi");
+    expect(goLogin.className).toContain("btn-primary");
+    fireEvent.click(goLogin);
+    expect(openAccounts).toHaveBeenCalledWith("kimi");
+    // 未经安装流程的 codex 不给这个按钮（登录入口在账号页）。
     await selectAgent("Codex");
-    expect((await screen.findByTestId("profile-login-codex-__default__")).className).not.toContain("btn-primary");
+    await screen.findByTestId("agent-card-codex");
+    expect(screen.queryByTestId("agent-go-login-codex")).toBeNull();
+  });
+});
+
+describe("AccountSection 新会话默认（每家一份）", () => {
+  const withPermission = () => descriptors(["claude", "codex"]).map((agent) => agent.id !== "claude" ? agent : {
+    ...agent,
+    launch_options: [
+      { id: "permission", default: "default", choices: [
+        { id: "default", label: "Default", args: [], risk: false },
+        { id: "bypassPermissions", label: "Bypass", args: [], risk: true },
+      ] },
+      { id: "only_in_session", default: "a", in_session_only: true, choices: [{ id: "a", label: "A", args: [], risk: false }] },
+    ],
+  });
+
+  it("展开行列出这家的启动选项（会话里才能切的不列），存过非默认的权限档时行上挂警示徽章", async () => {
+    localStorage.setItem("meowo-launch-selections", JSON.stringify({ claude: { permission: "bypassPermissions" } }));
+    api.listAgents.mockResolvedValue(withPermission());
+    render(<AccountSection />);
+    const block = await screen.findByTestId("agent-launch-defaults-claude");
+    expect(within(block).getByText(zh.newSession.launchOption.permission!)).toBeTruthy();
+    expect(within(block).queryByText("only_in_session")).toBeNull();
+    const badge = screen.getByTestId("agent-perm-claude");
+    expect(badge.className).toContain("agent-row-risky");
+    // 每家各管各的：codex 没存过，展开后是它自己的选项，行上不挂徽章。
+    await selectAgent("Codex");
+    await screen.findByTestId("agent-card-codex");
+    expect(screen.queryByTestId("agent-launch-defaults-claude")).toBeNull();
+    expect(screen.queryByTestId("agent-perm-codex")).toBeNull();
+  });
+
+  it("存的就是默认档时不挂徽章", async () => {
+    localStorage.setItem("meowo-launch-selections", JSON.stringify({ claude: { permission: "default" } }));
+    api.listAgents.mockResolvedValue(withPermission());
+    render(<AccountSection />);
+    await screen.findByTestId("agent-launch-defaults-claude");
+    expect(screen.queryByTestId("agent-perm-claude")).toBeNull();
   });
 });
 
@@ -951,7 +1126,7 @@ describe("AccountSection 多账号", () => {
       { id: "work", name: "工作", active: false, account: null }, // 未登录
     ]);
     api.loginAgent.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     // claude 是默认选中卡，直接就在，不必切换。
 
     fireEvent.click(await screen.findByTestId("profile-login-claude-work"));
@@ -968,7 +1143,7 @@ describe("AccountSection 多账号", () => {
       { id: "work", name: "工作", active: false, account: { email: "w@b.c" } },
     ]);
     api.refreshProfileUsage.mockResolvedValue(usageAt(73));
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
 
     const activeView = await screen.findByTestId("profile-usage-claude-__default__");
     // 默认看当前账号时不标按下（当前行常亮底色像被选中）；点开别的账号才标。
@@ -996,7 +1171,7 @@ describe("AccountSection 多账号", () => {
       { id: "work", name: "工作", active: false, account: { email: "w@b.c" } },
     ]);
     api.refreshProfileUsage.mockResolvedValue(usageAt(33));
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
 
     expect(await screen.findByTestId("profile-usage-claude-work")).toBeTruthy();
     expect(screen.queryByRole("progressbar")).toBeNull();
@@ -1010,7 +1185,7 @@ describe("AccountSection 多账号", () => {
       { id: "work", name: "工作", active: false, account: { email: "w@b.c" } },
     ]);
     api.refreshProfileUsage.mockResolvedValueOnce(usageAt(45));
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
 
     fireEvent.click(await screen.findByTestId("profile-usage-claude-work"));
     await waitFor(() => expect(screen.getByRole("progressbar", { name: zh.account.laneFiveHour }).getAttribute("aria-valuenow")).toBe("45"));
@@ -1026,7 +1201,7 @@ describe("AccountSection 多账号", () => {
       { id: "work", name: "工作", active: false, account: { email: "w@b.c" } },
     ]);
     api.refreshProfileUsage.mockRejectedValue("USAGE_UNSUPPORTED");
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
 
     fireEvent.click(await screen.findByTestId("profile-usage-claude-work"));
     expect(await screen.findByText(zh.account.usageUnsupported)).toBeTruthy();
@@ -1045,7 +1220,7 @@ describe("AccountSection 多账号", () => {
       if (profile === "work") resolveWork = resolve;
       else resolvePersonal = resolve;
     }));
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
 
     fireEvent.click(await screen.findByTestId("profile-usage-claude-work"));
     fireEvent.click(screen.getByTestId("profile-usage-claude-personal"));
@@ -1068,7 +1243,7 @@ describe("AccountSection 多账号", () => {
       { id: "work", name: "工作", active: active === "work", account: { email: "w@b.c" } },
     ]);
     api.refreshProfileUsage.mockResolvedValue(usageAt(40));
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
 
     await waitFor(() => expect(screen.getByRole("progressbar", { name: zh.account.laneFiveHour }).getAttribute("aria-valuenow")).toBe("11"));
     // 桌面上正在看「工作」的用量
@@ -1096,12 +1271,14 @@ describe("AccountSection 多账号", () => {
       { id: null, name: "", active: true, account: { email: "a@b.c" } },
       { id: "work", name: "工作", active: false, account: { email: "w@b.c" } },
     ]);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await screen.findByTestId("profile-claude-work");
-    const lists = api.listProfiles.mock.calls.length;
+    // 账号页同时挂着几家的账号列表：codex 自己的列表该重查，claude 的不该。
+    const claudeLists = () => api.listProfiles.mock.calls.filter((c: unknown[]) => c[0] === "claude").length;
+    const lists = claudeLists();
     act(() => ev.profileCbs.forEach((cb) => cb({ payload: "codex" })));
     await new Promise((r) => setTimeout(r, 20));
-    expect(api.listProfiles.mock.calls.length).toBe(lists);
+    expect(claudeLists()).toBe(lists);
     expect(screen.getByRole("progressbar", { name: zh.account.laneFiveHour }).getAttribute("aria-valuenow")).toBe("11");
   });
 
@@ -1111,7 +1288,7 @@ describe("AccountSection 多账号", () => {
       { id: "work", name: "工作", active: false, account: { email: "w@b.c" } },
     ]);
     api.setActiveProfile.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
 
     const row = await screen.findByTestId("profile-claude-work");
     fireEvent.click(row.querySelector(".acct-main")!);
@@ -1140,7 +1317,7 @@ describe("AccountSection 多账号", () => {
     ]);
     api.sessionsOffActiveProfileCount.mockResolvedValue(1);
     api.setActiveProfile.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
 
     const row = await screen.findByTestId("profile-claude-work");
     fireEvent.click(row.querySelector(".acct-main")!);
@@ -1165,7 +1342,7 @@ describe("AccountSection 多账号", () => {
     api.sessionsOffActiveProfileCount.mockResolvedValue(1);
     api.setActiveProfile.mockResolvedValue(undefined);
     dialog.confirm.mockResolvedValue(false);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
 
     const row = await screen.findByTestId("profile-claude-work");
     fireEvent.click(row.querySelector(".acct-main")!);
@@ -1183,7 +1360,7 @@ describe("AccountSection 多账号", () => {
     api.sessionsOffActiveProfileCount.mockResolvedValue(2);
     api.setActiveProfile.mockResolvedValue(undefined);
     api.getSettings.mockResolvedValue({ sticker_quota_providers: [], profile_switch_running: "restart" });
-    const first = render(<AccountSection />);
+    const first = render(<AccountSection mode="accounts" />);
     let row = await screen.findByTestId("profile-claude-work");
     fireEvent.click(row.querySelector(".acct-main")!);
     await waitFor(() => expect(api.applyActiveProfileToSessions).toHaveBeenCalledWith("claude"));
@@ -1194,7 +1371,7 @@ describe("AccountSection 多账号", () => {
     api.sessionsOffActiveProfileCount.mockClear();
     api.setActiveProfile.mockClear();
     api.getSettings.mockResolvedValue({ sticker_quota_providers: [], profile_switch_running: "keep" });
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     row = await screen.findByTestId("profile-claude-work");
     // 设置读进来之后再点（与用户的实际顺序一致）。
     await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
@@ -1219,7 +1396,7 @@ describe("AccountSection 多账号", () => {
     ]);
     api.sessionsOffActiveProfileCount.mockResolvedValue(1); // 就算后端说有，也不该问到这一步
     api.setActiveProfile.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await selectAgent("OpenCode");
 
     expect((await screen.findByTestId("profiles-opencode")).textContent)
@@ -1244,7 +1421,7 @@ describe("AccountSection 多账号", () => {
       // 有账号、但不能多账号：现役几家没有这种组合，手造一个。
       { id: "single", display_name: "Single Account", installed: true, supports_proxy: false, supports_account: true, supports_profiles: false },
     ]);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
 
     await waitFor(() => expect(screen.getByTestId("profiles-claude")).toBeTruthy());
     expect(screen.queryByTestId("profiles-single")).toBeNull();
@@ -1279,7 +1456,7 @@ describe("AccountSection 多账号", () => {
       { id: "alt", name: "小号", active: true, account: { login_label: "d0ah…9x2k", plan: "Allegretto" } },
       { id: "account", name: "", active: false, account: { login_label: "e1bc…7z0q" } },
     ]);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
 
     const sys = await screen.findByTestId("profile-kimi-__default__");
     expect(sys.querySelector(".acct-name")?.textContent).toBe(zh.account.systemDefaultNamed("cnta…5a4g"));
@@ -1297,7 +1474,7 @@ describe("AccountSection 多账号", () => {
       { id: null, name: "", active: true, account: { email: "a@b.c" } },
       { id: "work", name: "工作", active: false, account: null },
     ]);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     const row = await screen.findByTestId("profile-claude-work");
     expect(row.querySelector(".acct-desc")?.textContent).toBe(zh.account.signInRequired);
     fireEvent.click(row.querySelector(".acct-main")!);
@@ -1312,7 +1489,7 @@ describe("AccountSection 多账号", () => {
       { id: null, name: "", active: false, account: { email: "a@b.c" } },
       { id: "qh", name: "", active: true, account: { email: "old@x.com", organization: "Org", plan: "Max 20x", login_expired: true } },
     ]);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     const row = await screen.findByTestId("profile-claude-qh");
     expect(row.querySelector(".acct-name")?.textContent).toBe("old@x.com");
     expect(row.querySelector(".acct-desc")?.textContent).toBe(zh.account.signInRequired);
@@ -1323,7 +1500,7 @@ describe("AccountSection 多账号", () => {
   });
 
   it("一个账号都没加时显示空状态", async () => {
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     expect((await screen.findByTestId("profiles-empty-claude")).textContent).toBe(zh.account.accountsEmpty("Claude Code"));
   });
 });
@@ -1333,7 +1510,7 @@ describe("AccountSection 添加账号（照 Orca：直接登录）", () => {
   it("建一个没名字的账号并立刻在它里面登录", async () => {
     api.createProfile.mockResolvedValue("account");
     api.loginAgent.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     fireEvent.click(await screen.findByTestId("profile-add-claude"));
     await waitFor(() => expect(api.createProfile).toHaveBeenCalledWith("claude", ""));
     await waitFor(() => expect(api.loginAgent).toHaveBeenCalledWith("claude", undefined, "account", expect.any(String)));
@@ -1346,7 +1523,7 @@ describe("AccountSection 添加账号（照 Orca：直接登录）", () => {
     api.loginAgent.mockResolvedValue(undefined);
     api.cancelLogin.mockResolvedValue(undefined);
     api.deleteProfile.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     fireEvent.click(await screen.findByTestId("profile-add-claude"));
     await waitFor(() => expect(api.loginAgent).toHaveBeenCalled());
     api.listProfiles.mockResolvedValue([
@@ -1364,7 +1541,7 @@ describe("AccountSection 添加账号（照 Orca：直接登录）", () => {
   it("登录成功不撤账号", async () => {
     api.createProfile.mockResolvedValue("account");
     api.loginAgent.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     fireEvent.click(await screen.findByTestId("profile-add-claude"));
     await waitFor(() => expect(api.loginAgent).toHaveBeenCalled());
     api.listProfiles.mockResolvedValue([
@@ -1381,7 +1558,7 @@ describe("AccountSection 添加账号（照 Orca：直接登录）", () => {
     api.createProfile.mockResolvedValue("account");
     api.loginAgent.mockResolvedValue(undefined);
     api.deleteProfile.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     fireEvent.click(await screen.findByTestId("profile-add-claude"));
     await waitFor(() => expect(api.loginAgent).toHaveBeenCalled());
     api.listProfiles.mockResolvedValue([
@@ -1400,7 +1577,7 @@ describe("AccountSection 添加账号（照 Orca：直接登录）", () => {
       { id: null, name: "", active: true, account: { email: "a@b.c" } },
       { id: "account", name: "", active: false, account: null },
     ]);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     fireEvent.click(await screen.findByTestId("profile-add-claude"));
     await waitFor(() => expect(api.deleteProfile).toHaveBeenCalledWith("claude", "account"));
     expect((await screen.findByRole("alert")).textContent).toContain(zh.account.loginFailed);
@@ -1418,7 +1595,7 @@ describe("AccountSection 移除与改名", () => {
   it("正在使用的账号也能移除，确认框说历史保留", async () => {
     twoProfiles();
     api.deleteProfile.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     fireEvent.click(await screen.findByTestId("profile-remove-claude-work"));
     await waitFor(() => expect(dialog.confirm).toHaveBeenCalled());
     expect(dialog.confirm.mock.calls[0][0]).toBe(zh.account.removeAccountConfirmShared("工作"));
@@ -1429,7 +1606,7 @@ describe("AccountSection 移除与改名", () => {
   it("确认框点取消 → 不删", async () => {
     twoProfiles();
     dialog.confirm.mockResolvedValue(false);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     fireEvent.click(await screen.findByTestId("profile-remove-claude-work"));
     await waitFor(() => expect(dialog.confirm).toHaveBeenCalled());
     expect(api.deleteProfile).not.toHaveBeenCalled();
@@ -1438,7 +1615,7 @@ describe("AccountSection 移除与改名", () => {
   /** 系统默认是 agent 自己的目录：没有移除、改名，也不再有退出登录（照 Orca）。 */
   it("系统默认卡没有移除和改名", async () => {
     twoProfiles();
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await screen.findByTestId("profile-claude-__default__");
     expect(screen.queryByTestId("profile-remove-claude-__default__")).toBeNull();
     expect(screen.queryByTestId("profile-rename-claude-__default__")).toBeNull();
@@ -1448,7 +1625,7 @@ describe("AccountSection 移除与改名", () => {
   it("改名弹窗：保存新名字", async () => {
     twoProfiles();
     api.renameProfile.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     fireEvent.click(await screen.findByTestId("profile-rename-claude-work"));
     const input = await screen.findByTestId("profile-rename-input");
     expect(screen.getByText(zh.account.renameHint("w@b.c"))).toBeTruthy();
@@ -1461,7 +1638,7 @@ describe("AccountSection 移除与改名", () => {
   it("改名弹窗：恢复默认存空名字", async () => {
     twoProfiles();
     api.renameProfile.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     fireEvent.click(await screen.findByTestId("profile-rename-claude-work"));
     fireEvent.click(await screen.findByTestId("profile-rename-reset"));
     await waitFor(() => expect(api.renameProfile).toHaveBeenCalledWith("claude", "work", ""));
@@ -1469,7 +1646,7 @@ describe("AccountSection 移除与改名", () => {
 
   it("改名可以取消——不调后端", async () => {
     twoProfiles();
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     fireEvent.click(await screen.findByTestId("profile-rename-claude-work"));
     const input = await screen.findByTestId("profile-rename-input");
     fireEvent.change(input, { target: { value: "别的名字" } });
@@ -1482,7 +1659,7 @@ describe("AccountSection 移除与改名", () => {
   it("共用/各自写成一句说明；没共用会话历史的归到各自", async () => {
     api.listAgents.mockResolvedValue(descriptors(["claude", "opencode"]));
     twoProfiles();
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     const claude = await screen.findByTestId("profile-share-claude");
     expect(claude.textContent).toBe(zh.account.shareLine(["规则", "设置", "插件", "skill", "命令", "MCP", "会话历史"], ["登录", "额度"]));
     expect(screen.getByTestId("profiles-claude").textContent).not.toContain("相互独立");
@@ -1504,7 +1681,7 @@ describe("AccountSection 移除与改名", () => {
       },
     ]);
     api.revealTerminalPath.mockResolvedValue(undefined);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     const note = await screen.findByTestId("profile-aside-claude-work");
     expect(note.textContent).toContain(zh.account.setAsideLine(2));
     // 紧跟在该账号行后面，不在列表底部。
@@ -1533,7 +1710,7 @@ describe("AccountSection 移除与改名", () => {
   /** 列表读失败不再静默当成空列表（看着像账号全丢了），就地报错。 */
   it("账号列表读取失败时就地报错", async () => {
     api.listProfiles.mockRejectedValue("boom");
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     expect((await screen.findByTestId("profiles-claude")).textContent).toContain("boom");
   });
 });
@@ -1637,7 +1814,7 @@ describe("AccountSection 版本与更新", () => {
 
   it("installed_version 为 null：版本行整块不渲染", async () => {
     updates([{ provider: "claude", installed_version: null, latest_version: "1.3.0", update_available: true }]);
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await screen.findByTestId("agent-card-claude");
     // 探测在 listAgents 之后串行触发，等它兑现后再断言「什么都没有」。
     await waitFor(() => expect(api.checkAgentUpdates).toHaveBeenCalled());
@@ -1647,7 +1824,7 @@ describe("AccountSection 版本与更新", () => {
 
   it("checkAgentUpdates 失败：页面正常渲染，无版本 UI、无红字", async () => {
     api.checkAgentUpdates.mockRejectedValue(new Error("boom"));
-    render(<AccountSection />);
+    render(<AccountSection mode="accounts" />);
     await screen.findByTestId("agent-card-claude");
     await waitFor(() => expect(api.checkAgentUpdates).toHaveBeenCalled());
     expect(screen.queryByTestId("agent-version-claude")).toBeNull();

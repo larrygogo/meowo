@@ -339,8 +339,30 @@ pub fn launch_env(id: meowo_agent::AgentId) -> Vec<(String, String)> {
 ///
 /// 与 [`launch_env`] 的差别：**claude 也要**。安装脚本是 shell 里的 `curl` / `irm` 在下载，
 /// 它当然不读 claude 的 `settings.json`——那个 `env` 块只作用于 claude 进程自己。
+///
+/// 没声明 [`meowo_agent::ProxySpec`] 的基础档 agent（Meowo 不替它们管代理）也要：安装脚本里的
+/// curl / npm 认通用的 `HTTPS_PROXY` / `ALL_PROXY`，不注入的话，靠 Meowo 代理才出得去网的用户
+/// 在终端里装到一半就下载失败。
 pub fn launch_env_for_install(id: meowo_agent::AgentId) -> Vec<(String, String)> {
-    proxy_env_of(id)
+    if meowo_agent::by_id(id.as_str()).and_then(|p| p.proxy()).is_some() {
+        return proxy_env_of(id);
+    }
+    crate::settings::load_settings()
+        .proxy
+        .resolve(Some(id.as_str()))
+        .map(|url| generic_install_env(&url))
+        .unwrap_or_default()
+}
+
+/// 通用下载工具认的代理变量：http(s) 代理给大小写两套 `HTTPS_PROXY` / `HTTP_PROXY`
+/// （curl 只认小写的 `http_proxy`），SOCKS 给 `ALL_PROXY`（curl 认，npm 不认，没有更通用的写法）。
+fn generic_install_env(url: &str) -> Vec<(String, String)> {
+    let keys: &[&str] = if meowo_agent::is_socks(url) {
+        &["ALL_PROXY", "all_proxy"]
+    } else {
+        &["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"]
+    };
+    keys.iter().map(|k| ((*k).to_string(), url.to_string())).collect()
 }
 
 /// 该 agent 生效的代理 → 它认得的环境变量。
@@ -596,6 +618,16 @@ fn env_proxy() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generic_install_env_covers_http_and_socks() {
+        let http = generic_install_env("http://127.0.0.1:7890");
+        assert!(http.contains(&("HTTPS_PROXY".into(), "http://127.0.0.1:7890".into())));
+        assert!(http.contains(&("http_proxy".into(), "http://127.0.0.1:7890".into())));
+        let socks = generic_install_env("socks5://127.0.0.1:1080");
+        assert_eq!(socks.len(), 2);
+        assert!(socks.iter().all(|(k, _)| k.eq_ignore_ascii_case("ALL_PROXY")));
+    }
 
     fn rule(mode: &str, url: &str) -> ProxyRule {
         ProxyRule {

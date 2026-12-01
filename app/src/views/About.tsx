@@ -17,7 +17,6 @@ import { Switch, Segmented, SwatchPicker, FontSizeSlider, SettingsError, SavedNo
 import { Dropdown } from "./menu";
 import { AccountSection, type AgentView } from "./settings/AccountSection";
 import { NotifySection } from "./settings/NotifySection";
-import { loadStoredOpts, saveStoredOpts } from "./useNewSessionForm";
 import { ProxyRows } from "./settings/NetworkSection";
 import { RemoteAccessCard } from "./settings/RemoteAccessCard";
 import { CodeHostingSection } from "./settings/ForgeAccountsSection";
@@ -30,7 +29,7 @@ import { Icon } from "../icons/Icon";
 import { icBell, icClose, icContrast, icSearch, icSettings } from "../icons/glyphs";
 import { icArrowLeft, icChevronRight } from "../icons/glyphs.scm";
 import { TeamSection, useTeamDraft } from "./settings/TeamSection";
-import { icBot, icCards, icGitPr, icInfo, icKeyboard, icSmartphone } from "../icons/glyphs.settings";
+import { icBot, icCards, icGitPr, icInfo, icKeyboard, icSmartphone, icUserCircle } from "../icons/glyphs.settings";
 import { busyProps } from "../busyButton";
 
 const REPO = "github.com/larrygogo/meowo";
@@ -43,8 +42,9 @@ const openExt = (url: string) => invoke("open_url", { url }).catch((e) => consol
 // 「网络」整页只有代理一项，并进通用；「扩展」和账号各有一个同样的 Agent 下拉，并进 Agent 页（id 沿用
 // account，外部入口 openSettingsAt("account") 不用改）；四个提醒事件、提示音、任务栏、手机推送原来散在
 // 通用 / 外观 / 手机远程三处，集中成「通知」。「手机远程」仍单独成区（对照 Kimi「远程控制」）。
-export type Section = "general" | "appearance" | "notify" | "sessions" | "account" | "github" | "remote" | "shortcuts" | "about";
-const SECTION_ORDER: Section[] = ["general", "appearance", "notify", "sessions", "account", "github", "remote", "shortcuts", "about"];
+// account = Agent 页（装、更新、打开方式）；accounts = 账号页（登录、多账号、中转、配额），2026-12 从 Agent 页拆出。
+export type Section = "general" | "appearance" | "notify" | "sessions" | "account" | "accounts" | "github" | "remote" | "shortcuts" | "about";
+const SECTION_ORDER: Section[] = ["account", "accounts", "general", "sessions", "github", "remote", "appearance", "notify", "shortcuts", "about"];
 
 
 // 打开未连接会话用的终端：按平台给不同选项。WKWebView 的 UA 含 "Mac"/"Win"，与 main.tsx 同步判定一致。
@@ -75,6 +75,10 @@ function IconInfo() {
 }
 
 // 机器人徽标：这一分区管的是各家 AI Agent，比人像更贴切。
+function IconAccounts() {
+  return <Icon glyph={icUserCircle} size={16} />;
+}
+
 function IconAgent() {
   return (
     <Icon glyph={icBot} size={16} />
@@ -421,43 +425,7 @@ function TeamRow({ leadOn, onOpenTeam }: { leadOn: boolean | null; onOpenTeam?: 
 }
 
 // 会话：新建/打开/归档等会话行为，外加看板卡片的展示与交互（独立成第二张卡）。
-/// 默认 Agent 的启动选项默认值（与新建会话的选项记忆同一份，见 useNewSessionForm）。
-function LaunchDefaultRows({ agent }: { agent: AgentDescriptor }) {
-  const t = useT();
-  const [stored, setStored] = useState(() => loadStoredOpts()[agent.id] ?? {});
-  useEffect(() => setStored(loadStoredOpts()[agent.id] ?? {}), [agent.id]);
-  return (
-    <>
-      {(agent.launch_options ?? []).map((option) => {
-        const optionLabel = t.newSession.launchOption[option.id] ?? option.id;
-        return (
-          <div className="row" key={option.id}>
-            <div className="row-text">
-              <div className="row-label">{t.newSession.defaultOf(optionLabel)}</div>
-              <div className="row-desc">{t.settings.launchDefaultDesc(agent.display_name)}</div>
-            </div>
-            <Dropdown
-              value={stored[option.id] ?? option.default}
-              options={option.choices.map((choice) => ({
-                value: choice.id,
-                label: t.newSession.launchChoice[`${option.id}.${choice.id}`] ?? choice.label,
-                risky: choice.risk,
-                sub: t.newSession.launchChoiceDesc[`${option.id}.${choice.id}`]
-                  ?? (choice.risk ? t.newSession.riskyChoiceSub : undefined),
-              }))}
-              onChange={(value) => {
-                const next = { ...stored, [option.id]: value };
-                setStored(next);
-                saveStoredOpts(agent.id, next);
-              }}
-            />
-          </div>
-        );
-      })}
-    </>
-  );
-}
-
+// 每家的新会话默认值（模型、权限……）在设置 › Agent 的展开行里（AgentLaunchDefaults）。
 export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: () => void } = {}) {
   const t = useT();
   const [settings, patch, patchError, clearPatchError] = useSettingsState();
@@ -513,12 +481,6 @@ export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: (
             onChange={(v) => patch({ default_agent: v })}
           />
         </div>
-        {/* 新建会话的默认权限 / 模型（对照 Kimi「Agent 默认值」）：此前只在新建时悄悄记住上一次
-            的选择，设置里看不到也改不了。按默认 Agent 声明的启动选项逐项给。 */}
-        {(() => {
-          const descriptor = agents.find((agent) => agent.id === defaultAgent);
-          return descriptor ? <LaunchDefaultRows agent={descriptor} /> : null;
-        })()}
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.settings.sessionOpenIn}</div>
@@ -1002,16 +964,17 @@ export function AboutSection({
 type GeneralView = "main" | "team";
 
 const NAV_ICONS: Record<Section, () => React.JSX.Element> = {
-  general: IconGear, appearance: IconAppearance, notify: IconBell, sessions: IconCards, account: IconAgent,
+  general: IconGear, appearance: IconAppearance, notify: IconBell, sessions: IconCards, account: IconAgent, accounts: IconAccounts,
   github: IconGithub, remote: IconPhone, shortcuts: IconKeyboard, about: IconInfo,
 };
 
-/** 左侧导航分组（基础设置 / AI 与集成 / 其他三组，9 个分区顺序不变）。 */
-type NavGroupId = "general" | "capabilities" | "system";
+/** 左侧导航分组：AI 能力（Agent、AI 提供商账号）在最上，其后初始设置、界面、其他。 */
+type NavGroupId = "capabilities" | "setup" | "interface" | "system";
 const NAV_GROUPS: ReadonlyArray<{ id: NavGroupId; sections: readonly Section[] }> = [
-  { id: "general", sections: ["general", "appearance", "notify", "sessions"] },
-  { id: "capabilities", sections: ["account", "github", "remote"] },
-  { id: "system", sections: ["shortcuts", "about"] },
+  { id: "capabilities", sections: ["account", "accounts"] },
+  { id: "setup", sections: ["general", "sessions", "github", "remote"] },
+  { id: "interface", sections: ["appearance", "notify", "shortcuts"] },
+  { id: "system", sections: ["about"] },
 ];
 
 export interface SettingsPageProps {
@@ -1032,7 +995,7 @@ export interface SettingsPageProps {
 export function resolveSection(raw: string | null): { sec: Section; agentView?: AgentView; generalView?: GeneralView } | null {
   switch (raw) {
     case "team": return { sec: "general", generalView: "team" };
-    case "general": case "appearance": case "notify": case "sessions": case "github": case "remote": case "shortcuts": case "about":
+    case "general": case "appearance": case "notify": case "sessions": case "accounts": case "github": case "remote": case "shortcuts": case "about":
       return { sec: raw };
     case "account": return { sec: "account", agentView: "account" };
     case "extensions": return { sec: "account", agentView: "extensions" };
@@ -1091,6 +1054,11 @@ export function About({
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- pickGeneralView 每次渲染新建，只看子页切换
   }, [generalView]);
+  // Agent 页与账号页互相跳：带上 agent id，目标页滚到（Agent 页还展开）那一家。
+  const [agentFocus, setAgentFocus] = useState<{ id: string; nonce: number } | null>(null);
+  const [accountsFocus, setAccountsFocus] = useState<{ id: string; nonce: number } | null>(null);
+  const openAccountsOf = (id: string) => { pickSec("accounts"); setAccountsFocus((f) => ({ id, nonce: (f?.nonce ?? 0) + 1 })); };
+  const openAgentOf = (id: string) => { pickAgentView("account"); pickSec("account"); setAgentFocus((f) => ({ id, nonce: (f?.nonce ?? 0) + 1 })); };
   const pickAgentView = (view: AgentView) => {
     setAgentView(view);
     try { localStorage.setItem(SETTINGS_SECTION_KEY, view === "extensions" ? "extensions" : "account"); } catch { /* 隐私模式禁写 */ }
@@ -1216,8 +1184,9 @@ export function About({
       notify: `${t.settings.nav.notify} ${t.settings.navSearchExtra.notify}`,
       sessions: t.settings.nav.sessions,
       account: `${t.settings.nav.account} ${t.settings.navSearchExtra.account}`,
+      accounts: `${t.settings.nav.accounts} ${t.settings.navSearchExtra.accounts}`,
       github: `${t.settings.nav.github} ${t.settings.navSearchExtra.github}`,
-      remote: t.settings.nav.remote,
+      remote: `${t.settings.nav.remote} ${t.settings.navSearchExtra.remote}`,
       shortcuts: `${t.settings.nav.shortcuts} ${t.settings.navSearchExtra.shortcuts}`,
       about: t.settings.nav.about,
     };
@@ -1326,6 +1295,7 @@ export function About({
                     >
                       <NavIcon />
                       <span>{t.settings.nav[item]}</span>
+                      {item === "accounts" && <span className="nav-tag nav-tag-muted">{t.settings.optionalTag}</span>}
                       {item === "about" && (status === "available" || status === "downloading" || status === "ready") && (
                         <span className="nav-tag">{t.settings.updateTag}</span>
                       )}
@@ -1415,7 +1385,9 @@ export function About({
                 ) : s === "sessions" ? (
                   <SessionsSection onOpenSessionAdmin={onOpenSessionAdmin} />
                 ) : s === "account" ? (
-                  <AccountSection view={agentView} onViewChange={pickAgentView} showAll={searching} />
+                  <AccountSection view={agentView} onViewChange={pickAgentView} showAll={searching} focus={agentFocus} onOpenAccounts={openAccountsOf} />
+                ) : s === "accounts" ? (
+                  <AccountSection mode="accounts" showAll={searching} focus={accountsFocus} onOpenAgents={openAgentOf} />
                 ) : s === "github" ? (
                   <CodeHostingSection />
                 ) : s === "remote" ? (

@@ -23,8 +23,9 @@ import { useSettingsEffect } from "../../hooks/useSettings";
 import { WorktreeOption } from "../WorktreeOption";
 import { Icon } from "../../icons/Icon";
 import { icArrowUp, icShield } from "../../icons/glyphs.chat";
-import { busyProps } from "../../busyButton";
+import { icPlus } from "../../icons/glyphs";
 import { openSettingsAt } from "../../settingsNav";
+import { busyProps } from "../../busyButton";
 
 /// 对话窗里的新建会话页（对照 Kimi Code：新建会话不弹窗，主区就地换成一个输入框，
 /// 上方是工作区选择，下面一排 Agent / 启动选项的小下拉，写下第一句话发出去就开聊）。
@@ -227,6 +228,13 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
                     return { value: id, label: agentName(agents ?? [], id), icon: <span className="nsp-agent-mark" style={tintStyle(id)}><Icon /></span> };
                   })}
                   onChange={(value) => { setProvider(value); setError(null); }}
+                  // 这里只列已装的；没装的去设置 › Agent 装。远程页没有设置窗口，不给。
+                  footer={remoteUi() ? undefined : {
+                    label: t.newSession.installMore,
+                    icon: <Icon glyph={icPlus} size={14} />,
+                    onSelect: () => openSettingsAt("account"),
+                    testId: "nsp-agent-install-more",
+                  }}
                 />
               )}
               {/* 模型清单来自 CLI 自己（配置文件或离线子命令），默认档写成配置里的那个模型（leader 2026-11-14：

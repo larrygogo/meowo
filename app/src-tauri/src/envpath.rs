@@ -98,6 +98,18 @@ fn read_path(root: winreg::HKEY, subkey: &str) -> Option<String> {
         .ok()
 }
 
+/// 机器级、用户级的持久 PATH 原值（未展开 `%VAR%`），按 Windows 自己拼 PATH 的顺序：机器在前。
+/// 缺的那一级不出现。
+pub(crate) fn persistent_path_values() -> Vec<String> {
+    [
+        read_path(HKEY_LOCAL_MACHINE, MACHINE_ENV),
+        read_path(HKEY_CURRENT_USER, USER_ENV),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// 该目录是否已在**持久** PATH（用户级或机器级任一即可）上。
 pub(crate) fn dir_on_persistent_path(dir: &str) -> bool {
     let user = read_path(HKEY_CURRENT_USER, USER_ENV).unwrap_or_default();

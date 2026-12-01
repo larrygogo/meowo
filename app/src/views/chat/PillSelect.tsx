@@ -28,11 +28,19 @@ export type PillOption<T extends string> = {
   icon?: ReactElement;
 };
 
+/** 菜单底部的动作项（不是可选值）：点了只做 onSelect，不改当前值。 */
+export type PillFooter = {
+  label: string;
+  icon?: ReactElement;
+  onSelect: () => void;
+  testId?: string;
+};
+
 const Chevron = () => (
   <Icon glyph={icChevronDown} size={12} className="chat-model-chevron" />
 );
 
-export function PillSelect<T extends string>({ value, options, onChange, label, icon, variant = "mode", disabled, tip, testId }: {
+export function PillSelect<T extends string>({ value, options, onChange, label, icon, variant = "mode", disabled, tip, testId, footer }: {
   value: T;
   options: readonly PillOption<T>[];
   onChange: (value: T) => void;
@@ -45,6 +53,7 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
   disabled?: boolean;
   tip?: string;
   testId?: string;
+  footer?: PillFooter;
 }) {
   const [open, setOpen] = useState(false);
   const ui = useMenuPopup({ cssPositioned: true, open, setOpen });
@@ -107,6 +116,27 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
         return (
           <div className={"dd-menu chat-model-menu" + (grouped ? " chat-model-quick" : "")} role="menu">
             {grouped ? <div className="chat-model-quick-section is-list">{rows}</div> : rows}
+            {footer && (
+              <>
+                <div className="chat-model-sep" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="chat-model-item is-footer"
+                  data-testid={footer.testId}
+                  onClick={() => {
+                    setOpen(false);
+                    footer.onSelect();
+                  }}
+                >
+                  {footer.icon && <span className="chat-model-icon" aria-hidden="true">{footer.icon}</span>}
+                  <span className="chat-model-item-text">
+                    <span className="chat-model-item-name">{footer.label}</span>
+                  </span>
+                  <span className="chat-model-check-slot" aria-hidden="true" />
+                </button>
+              </>
+            )}
           </div>
         );
       })()}

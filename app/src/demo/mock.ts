@@ -65,6 +65,19 @@ export const store: Store = {
   },
 };
 
+const DEMO_INSTALLED_AGENTS = [
+  { id: "claude", display_name: "Claude Code", installed: true, supports_profiles: true, supports_account: true, install_mode: "app" },
+  { id: "codex", display_name: "Codex", installed: true, install_mode: "app" },
+  { id: "kimi", display_name: "Kimi Code", installed: true, install_mode: "app" },
+  { id: "antigravity", display_name: "Antigravity CLI", installed: true, install_mode: "app" },
+];
+const DEMO_MISSING_AGENTS = [
+  { id: "opencode", display_name: "OpenCode", installed: false, install_mode: "app", homepage: "https://opencode.ai" },
+  { id: "qwen-code", display_name: "Qwen Code", installed: false, install_mode: "terminal", homepage: "https://qwenlm.github.io/qwen-code-docs/" },
+  { id: "codebuddy", display_name: "CodeBuddy", installed: false, install_mode: "terminal", homepage: "https://www.codebuddy.ai" },
+  { id: "openclaude", display_name: "OpenClaude", installed: false, install_mode: "link", homepage: "https://github.com/Gitlawb/openclaude" },
+];
+
 const subs = new Set<() => void>();
 export function subscribe(fn: () => void): () => void {
   subs.add(fn);
@@ -145,12 +158,12 @@ export function installMocks(windowLabel = "main"): void {
       case "list_agents":
         // 后端 list_agents:agent 名单(展示名 + 安装态),前端 useAgents 取展示名并交叉过滤底栏配额。
         // demo 演示多 Agent:装了 Claude Code / Codex / Kimi / Antigravity CLI（不独尊 Claude）。
-        return [
-          { id: "claude", display_name: "Claude Code", installed: true, supports_profiles: true, supports_account: true },
-          { id: "codex", display_name: "Codex", installed: true },
-          { id: "kimi", display_name: "Kimi Code", installed: true },
-          { id: "antigravity", display_name: "Antigravity CLI", installed: true },
-        ];
+        return DEMO_INSTALLED_AGENTS;
+      case "list_all_agents":
+        // 设置 › Agent 的下拉：已装的在前，再加几家没装的，三种安装方式（后台一键、终端、只给官网）各有一家。
+        return [...DEMO_INSTALLED_AGENTS, ...DEMO_MISSING_AGENTS];
+      case "installs_in_progress":
+        return [];
       case "installed_agent_versions":
       case "check_agent_updates":
       case "list_extensions":

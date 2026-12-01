@@ -127,6 +127,7 @@ import { WindowControls } from "./WindowControls";
 import { DevBadge } from "./DevBadge";
 import { isMac } from "../platform";
 import { remoteUi, SELECT_SESSION_EVENT } from "../remoteMode";
+import { openAgentSettings } from "../settingsNav";
 import { busyProps } from "../busyButton";
 import { REMOTE_PREFS_EVENT, remoteTurnFolding } from "../remotePrefs";
 import { RemoteSessionList } from "../mobile/RemoteSessionList";
@@ -1353,6 +1354,10 @@ export function ChatWindow() {
   useEffect(() => {
     listAgents().then(setAgentsForOptions).catch(() => {});
   }, []);
+  // 本会话的 agent 已不在本机（名单里没有它、或深度档标着没装）：恢复必然失败，给「去安装」。
+  // 名单没到手时不下结论。
+  const providerMissing = !!provider && Array.isArray(agentsForOptions)
+    && !agentsForOptions.some((agent) => agent.id === provider && agent.installed);
   // 运行时才知道的档（OpenCode 自定义 agent）：对话框的模式菜单与新建页同一份（第三轮 C6）。
   // 只有声明了对话框切换栏的 agent 才去读（opencode agent list 要起进程）。
   const [dynamicModeChoices, setDynamicModeChoices] = useState<DynamicModeChoice[]>([]);
@@ -5659,6 +5664,15 @@ export function ChatWindow() {
           {/* 恢复失败的原因就地可见（接管态的主文案已是同一句，不重复）。 */}
           {sendError && sendError !== t.chat.sendNeedsTakeover && (
             <span className="chat-compose-gate-error" role="alert">{sendError}</span>
+          )}
+          {/* 恢复失败且这家 agent 没装（被卸载了）：给去设置装它的入口。手机上没有设置窗，不给。 */}
+          {sendError && providerMissing && !remoteUi() && (
+            <button
+              type="button"
+              className="sbtn"
+              data-testid="chat-gate-install-agent"
+              onClick={() => openAgentSettings(provider)}
+            >{t.newSession.goInstall}</button>
           )}
           {/* 停用的托管会话没绑定过原生 id 时没有可恢复的 CLI 会话，只留说明。 */}
           {(!retiredManaged || retiredManaged.resumable) && <div className="chat-compose-gate-actions">

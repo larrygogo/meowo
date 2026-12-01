@@ -68,6 +68,7 @@ mod wezterm;
 // lib.rs 现只保留：托管状态、数据查询命令、会话读写命令、agent 解析 helper 与 run() 装配。
 mod handoff;
 mod install;
+mod path_refresh;
 mod managed_terminal;
 mod material;
 mod proc;
@@ -103,7 +104,7 @@ use git::{
 use handoff::{copy_session_to_provider, get_session_lineage};
 use install::{
     add_agent_to_user_path, agent_path_gap, api_key_login, cancel_install, cancel_login,
-    check_provider_hooks, install_agent, login_agent, logout_agent, open_install_log,
+    check_provider_hooks, install_agent, login_agent, recheck_agents, installs_in_progress, logout_agent, open_install_log,
     repair_provider_hooks,
 };
 use lead::{
@@ -778,6 +779,20 @@ async fn list_agents() -> Vec<meowo_agent::descriptor::AgentDescriptor> {
         meowo_agent::all()
             .iter()
             .filter(|a| deep.iter().any(|d| d.id() == a.id()) || a.is_installed())
+            .map(|a| meowo_agent::descriptor::AgentDescriptor::of(*a))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// 全部 agent，含没装的基础档。只给设置 › 账号与用量：那里要给没装的
+/// agent 安装入口；其余地方仍用 [`list_agents`]，免得几十家没装的 agent 冒进状态条、侧栏和引导页。
+#[tauri::command]
+async fn list_all_agents() -> Vec<meowo_agent::descriptor::AgentDescriptor> {
+    tauri::async_runtime::spawn_blocking(|| {
+        meowo_agent::all()
+            .iter()
             .map(|a| meowo_agent::descriptor::AgentDescriptor::of(*a))
             .collect::<Vec<_>>()
     })
@@ -1783,6 +1798,7 @@ pub fn run() {
             host_os,
             available_terminals,
             list_agents,
+            list_all_agents,
             list_agent_extensions,
             agent_chat_ui,
             agent_models,
@@ -1809,6 +1825,8 @@ pub fn run() {
             copy_session_to_provider,
             get_session_lineage,
             install_agent,
+            recheck_agents,
+            installs_in_progress,
             cancel_install,
             agent_path_gap,
             add_agent_to_user_path,

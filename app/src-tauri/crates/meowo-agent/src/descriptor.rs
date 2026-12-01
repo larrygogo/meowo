@@ -99,6 +99,39 @@ pub struct AgentDescriptor {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub mcp_config_unreadable: Option<String>,
+    /// 官网或安装说明页。没装时设置页给「安装说明」链接。
+    pub homepage: Option<String>,
+    /// 本机这个平台上怎么装，见 [`InstallMode`]。
+    pub install_mode: InstallMode,
+}
+
+/// 设置页「安装」按钮走哪条路。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "snake_case")]
+pub enum InstallMode {
+    /// Meowo 在后台装（深度档：直下或官方脚本，有进度、日志、取消）。
+    App,
+    /// 在看得见的终端里跑官方安装命令（见 [`crate::install_guide`]）。
+    Terminal,
+    /// 本平台没有官方命令，只给官网。
+    Link,
+}
+
+impl InstallMode {
+    /// `plugin` 在 `windows`（否则 POSIX）平台上的安装方式。
+    pub fn of(plugin: &dyn AgentPlugin, windows: bool) -> Self {
+        if plugin.direct_install().is_some() || plugin.install_script(windows).is_some() {
+            Self::App
+        } else if crate::install_guide::guide_for(plugin.id())
+            .is_some_and(|guide| guide.command(windows).is_some())
+        {
+            Self::Terminal
+        } else {
+            Self::Link
+        }
+    }
 }
 
 impl AgentDescriptor {
@@ -137,6 +170,8 @@ impl AgentDescriptor {
             launch_options: plugin.launch_options(),
             relay,
             mcp_config_unreadable: crate::mcp_config::unreadable(plugin.id().as_str()),
+            homepage: crate::install_guide::guide_for(plugin.id()).map(|g| g.homepage.to_string()),
+            install_mode: InstallMode::of(plugin, cfg!(windows)),
         }
     }
 }

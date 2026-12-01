@@ -61,6 +61,16 @@ ANTE = basic {
   把 `preflight_trust` 设成 false(kimi 旧 Python 版就是这样)。Orca 另有 claude、codex、antigravity、
   copilot、qoder、qwen 的预设,这里还没搬:这几家要么由屏幕识别出信任卡让用户点,要么写的是用户的
   主配置文件,改之前要先取证。
+- 安装信息写在 `install_guide.rs` 的 `GUIDES`,每家一行(测试守着「声明表里每家都有」):官网,加上
+  官方安装命令(数据取自 Orca 的 `agent-session-setup-commands.ts`)。没装的 agent 在设置 › 账号与用量里
+  列出:有本平台命令的点「安装」在终端里跑它,装好后 Meowo 刷新 PATH 自动识别;没有命令的只给官网。
+  ```rust
+  cmd("kilo", "https://kilo.ai/docs/cli", "curl -fsSL https://kilo.ai/cli/install | bash"),
+  npm("cline", "https://docs.cline.bot/cline-cli/overview", "npm install -g cline"), // Windows 也能跑
+  both("devin", "https://devin.ai/cli", "<POSIX 命令>", "<官方 install.ps1 地址>"),
+  row("aider", "https://aider.chat/docs/"), // 只有官网
+  ```
+  深度档插件声明了 `install_script` / `direct_install` 的,仍由 Meowo 在后台装,不走终端。
 
 ### Claude 兼容家族:再加 `family:`
 
