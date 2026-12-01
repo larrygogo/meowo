@@ -14,6 +14,27 @@ pub mod session;
 /// ACP 权限请求在审批表里的 request_id 前缀：运行时作答据此放行（见 pty.rs runtime_request_kind）。
 pub(crate) const REQUEST_PREFIX: &str = "acp-";
 
+/// 重新打开已结束的对话会话时沿用原会话行：复活成等待、记新进程 pid。各宿主的 `reopen` 共用。
+pub(crate) fn revive_row(sid: i64, pid: u32) -> Result<(), String> {
+    let store = crate::open_store(&crate::db_path())?;
+    let now = crate::now_ms();
+    store.revive_for_resume(sid, now, None).map_err(|e| e.to_string())?;
+    // revive_for_resume 只复活 ended / 没认领 pid 的行；写 pid 让存活判定认得新进程。
+    store
+        .set_session_shared_pid(sid, i64::from(pid), now)
+        .map_err(|e| e.to_string())?;
+    store
+        .set_session_status(sid, meowo_store::SessionStatus::Waiting, now)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 重新打开时原会话没存下来、新开了一个：同一行改指新的原生会话 id。
+pub(crate) fn rebind_row(sid: i64, new_id: &str) -> Result<(), String> {
+    let store = crate::open_store(&crate::db_path())?;
+    store.rebind_session_id(sid, new_id).map_err(|e| e.to_string())
+}
+
 /// 这条会话是不是对话界面会话（不论哪种协议）。
 pub(crate) fn is_active(session_id: i64) -> bool {
     session::is_active(session_id) || claude::is_active(session_id) || codex::is_active(session_id)
