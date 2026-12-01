@@ -362,3 +362,18 @@ describe("审批卡：说明并拒绝、在途、焦点（broker 通道的能力
     composer.remove();
   });
 });
+
+describe("Codex 对话卡：工作目录单列，没有倒计时", () => {
+  it("工作目录单列，徽章不挂倒计时，pwsh 路径不标工作区外", () => {
+    const request: RuntimeRequest = {
+      ...CODEX_BROKER_APPROVAL,
+      requestId: "acp-7-i1-1",
+      toolName: "shell",
+      input: JSON.stringify({ command: "Get-ChildItem", cwd: "C:\\work\\repo", availableDecisions: ["accept", "decline"] }),
+    };
+    render(<Card request={request} countdown="4:59" dirs={["C:\\work\\repo"]} />);
+    expect(screen.getByText(zh.chat.approvalCwd).nextElementSibling?.textContent).toBe("C:\\work\\repo");
+    expect(document.body.textContent).not.toContain("4:59");
+    expect(actionNames()).toEqual([zh.chat.deny, zh.chat.allowOnce]);
+  });
+});

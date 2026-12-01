@@ -104,11 +104,19 @@ export type ApprovalCardModel = {
   tool: string;
   /// 影响范围标签的判定输入（broker 是原始参数，屏幕是命令原文）。
   scopeInput: string;
+  /// 「工作区外」能不能从命令文本里推断。对话界面的卡（request_id 带 `acp-`）只认 agent 给的路径。
+  scopeFromCommand: boolean;
+  /// 有没有本地倒计时（hook 审批 300 秒交回终端）。对话界面的卡没有，徽章不挂倒计时。
+  deadline: boolean;
   description: string;
+  /// 命令在哪个目录跑（agent 给了才有，单列一行）。
+  cwd: string;
+  /// 改文件要求写入的根目录（Codex 的 grantRoot，「需要写入：<路径>」）。
+  writeRoot: string;
   /// 终端里的问句原文（屏幕通道才有）。
   question: string;
-  /// 详情区：认出是一条命令就标「命令」，否则标「完整参数」。
-  detail: { label: "command" | "input"; text: string } | null;
+  /// 详情区：认出是一条命令就标「命令」，改文件的改动清单标「改动」，否则标「完整参数」。
+  detail: { label: "command" | "changes" | "input"; text: string } | null;
   /// 破坏性命令：「允许一次」换成警示色。
   risky: boolean;
   /// 能力：有就出按钮，没有就不出。按钮的名称与顺序由卡片定，五家相同。
@@ -129,9 +137,57 @@ export type ApprovalCardModel = {
   };
 };
 
+/// 对话界面宿主（acp/session.rs、claude.rs、codex.rs）挂的权限卡：request_id 带 `acp-` 前缀。
+function isChatHostRequest(requestId: string): boolean {
+  return requestId.startsWith("acp-");
+}
+
+function parseInputObject(input: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(input);
+    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+/// Codex 改文件审批的改动清单：先列全部文件（种类、移到哪），再贴 diff，免得第一个大 diff 把后面的文件挡住。
+export function fileChangesDetail(changes: unknown[]): string | null {
+  const files = changes.flatMap((value) => {
+    if (!value || typeof value !== "object") return [];
+    const change = value as Record<string, unknown>;
+    if (typeof change.path !== "string" || !change.path) return [];
+    const kind = typeof change.kind === "string" ? `${change.kind} ` : "";
+    const move = typeof change.movePath === "string" && change.movePath ? ` -> ${change.movePath}` : "";
+    return [{ path: change.path, label: `${kind}${change.path}${move}`, diff: typeof change.diff === "string" ? change.diff : "" }];
+  });
+  if (files.length === 0) return null;
+  const patches = files.filter((file) => file.diff).map((file) => (files.length === 1 ? file.diff : `${file.path}\n${file.diff}`));
+  return [files.map((file) => file.label).join("\n"), ...patches].join("\n\n");
+}
+
+/// 完整参数里去掉只给卡片用的 `availableDecisions`（它决定按钮，不是 agent 要做的事）。
+function displayInput(input: string, parsed: Record<string, unknown> | null): string {
+  if (!parsed || !("availableDecisions" in parsed)) return input;
+  const { availableDecisions: _ignored, ...rest } = parsed;
+  return JSON.stringify(rest, null, 2);
+}
+
 function brokerApprovalModel(request: RuntimeRequest, t: Dict, timedOut: boolean): ApprovalCardModel {
   const command = commandOfInput(request.input);
-  const state = cardStateOf(request, timedOut);
+  // 对话界面的卡不设时限（等到作答、撤回或进程结束）：本地 300 秒计时不作数，过期只认后端给的终态。
+  const chat = isChatHostRequest(request.requestId);
+  const state = cardStateOf(request, timedOut && !chat);
+  const parsed = parseInputObject(request.input);
+  const text = (key: string) => (parsed && typeof parsed[key] === "string" ? parsed[key] as string : "");
+  const changes = parsed && Array.isArray(parsed.changes) ? fileChangesDetail(parsed.changes) : null;
+  // Codex 对话宿主按 codex 给的决定写了 availableDecisions：没给的按钮不出；它的拒绝带不回理由。
+  const offered = parsed && Array.isArray(parsed.availableDecisions) ? parsed.availableDecisions : null;
+  const detail = changes !== null
+    ? { label: "changes" as const, text: changes }
+    : command !== null
+      ? { label: "command" as const, text: command }
+      : request.input ? { label: "input" as const, text: displayInput(request.input, parsed) } : null;
   return {
     requestId: request.requestId,
     channel: "broker",
@@ -139,14 +195,18 @@ function brokerApprovalModel(request: RuntimeRequest, t: Dict, timedOut: boolean
     live: request.responseCapability.type === "broker_live",
     tool: request.toolName,
     scopeInput: request.input,
+    scopeFromCommand: !chat,
+    deadline: !chat,
     description: request.description ?? "",
+    cwd: command !== null ? text("cwd") : "",
+    writeRoot: text("grantRoot"),
     question: "",
-    detail: request.input ? { label: command !== null ? "command" : "input", text: command ?? request.input } : null,
+    detail,
     risky: isRiskyCommand(request.input),
     actions: {
-      allowOnce: true,
-      deny: true,
-      denyWithReason: true,
+      allowOnce: offered ? offered.includes("accept") : true,
+      deny: offered ? offered.includes("decline") : true,
+      denyWithReason: !offered,
       // `?? []`：类型上字段恒在，旧后端与新前端错配时负载可能缺它，一个可选按钮组不值得白屏。
       persistent: (request.permissionSuggestions ?? []).map((suggestion, index) => ({
         label: approvalSuggestionLabel(suggestion, index, t),
@@ -243,7 +303,11 @@ function terminalApprovalModel(request: RuntimeRequest, attention: TerminalAtten
     live: request.responseCapability.type === "terminal_live",
     tool: details.tool,
     scopeInput: details.command,
+    scopeFromCommand: true,
+    deadline: true,
     description: details.description,
+    cwd: "",
+    writeRoot: "",
     question: details.question,
     detail: details.command ? { label: details.isCommand ? "command" : "input", text: details.command } : null,
     risky: !!details.command && isRiskyCommand(details.command),

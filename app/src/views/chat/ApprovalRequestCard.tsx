@@ -17,7 +17,7 @@ import { cardBadge, cardTitle, type ApprovalCardModel, type ApprovalChoice } fro
 
 export function ApprovalRequestCard({ model, countdown, resolving, error, escArmed, dirs, returnFocusTo, onDecide, onCollapse }: {
   model: ApprovalCardModel;
-  /** 剩余时间（broker 请求 300 秒后交回终端）；没有时限的请求传 null。 */
+  /** 剩余时间（hook 审批 300 秒后交回终端）；没有时限的请求（对话界面的卡）传 null。 */
   countdown: string | null;
   resolving: boolean;
   error: string | null;
@@ -56,7 +56,7 @@ export function ApprovalRequestCard({ model, countdown, resolving, error, escArm
       // 截图脚本与测试用这个类名找屏幕通道的卡；没有对应样式，两条通道长相相同。
       className={model.channel === "terminal" ? "chat-screen-approval" : undefined}
       title={cardTitle("approval", t)}
-      badge={cardBadge("approval", model.state, t, countdown)}
+      badge={cardBadge("approval", model.state, t, model.deadline ? countdown : null)}
       // 左侧组放「不作本次决定」的动作：零副作用的仅收起、范围比这一次大的持久放行、
       // 认不出作用的其他选项（照终端原文列出，不带数字键，不放进右侧的允许与拒绝里）。
       sideActions={(actions.collapse || actions.persistent.length > 0 || actions.others.length > 0) ? <>
@@ -110,12 +110,15 @@ export function ApprovalRequestCard({ model, countdown, resolving, error, escArm
           把高度让给命令（做空审查：620×480 下命令被挤到折叠线下）。 */}
       <div className="chat-approval-meta">
         {model.tool && <div className="chat-approval-tool"><span>{t.chat.approvalTool}</span><code>{model.tool}</code></div>}
-        {model.scopeInput && <ApprovalScopeTags tool={model.tool} input={model.scopeInput} dirs={dirs} />}
+        {model.scopeInput && <ApprovalScopeTags tool={model.tool} input={model.scopeInput} dirs={dirs} fromCommand={model.scopeFromCommand} />}
         {model.description && <span className="chat-approval-desc">{model.description}</span>}
       </div>
+      {/* agent 给的工作目录、要写入的根目录各占一行，和「请求工具」同一副长相。 */}
+      {model.cwd && <div className="chat-approval-tool"><span>{t.chat.approvalCwd}</span><code>{model.cwd}</code></div>}
+      {model.writeRoot && <div className="chat-approval-tool"><span>{t.chat.approvalWriteRoot}</span><code>{model.writeRoot}</code></div>}
       {model.question && <span>{model.question}</span>}
       {model.detail && <ApprovalCommandDetail
-        label={model.detail.label === "command" ? t.chat.approvalCommand : t.chat.approvalInput}
+        label={model.detail.label === "command" ? t.chat.approvalCommand : model.detail.label === "changes" ? t.chat.approvalChanges : t.chat.approvalInput}
         command={model.detail.text}
         expandLabel={t.chat.approvalExpand}
         collapseLabel={t.chat.approvalCollapse}

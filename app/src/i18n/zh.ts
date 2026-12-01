@@ -952,6 +952,9 @@ export const zh = {
     approvalTool: "请求工具",
     approvalInput: "完整参数",
     approvalCommand: "命令",
+    approvalCwd: "工作目录",
+    approvalWriteRoot: "需要写入",
+    approvalChanges: "改动",
     // 长命令详情的两个出口:展开全部(摘掉 pre 限高)与复制命令(见 ApprovalCommandDetail)。
     approvalExpand: "展开全部",
     approvalCollapse: "收起",
