@@ -3660,7 +3660,8 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
   padding: 0 20px;
 }
 /* 行沿用 .row-card（设置搜索按它判命中），但去掉卡片外观。 */
-.settings .agent-list > .row-card.agent-row { border: 0; border-radius: 0; background: transparent; box-shadow: none; padding: var(--sp-12) 0; }
+.settings .agent-list > .row-card.agent-row { border: 0; border-radius: 0; background: transparent; box-shadow: none; padding: var(--sp-12) 0; overflow: visible; }
+/* overflow: visible：.row-card 的 overflow: hidden 会把行头悬停底色左右各伸出的 8px 和圆角裁掉，看起来成了贴着图标的直角框。 */
 .settings .agent-list > .agent-row + .agent-row, .agent-list > .agent-show-more { border-top: var(--hairline) solid var(--stg-border); }
 .agent-row-main { display: flex; align-items: center; gap: var(--sp-12); margin: 0 calc(-1 * var(--sp-8)); padding: var(--sp-4) var(--sp-8); border-radius: var(--radius-md); cursor: pointer; outline: none; }
 .agent-row-main:focus-visible { box-shadow: 0 0 0 2px var(--cc-accent); }
