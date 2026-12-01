@@ -3075,6 +3075,7 @@ fn prepare_resume_launch(
             .is_none_or(|header| header.last_user_text.as_deref().is_some_and(|text| !text.trim().is_empty()))
     };
     swap_unsent_resume(&mut resume, provider, session_id, user_spoke);
+    swap_claude_resume_without_transcript(&mut resume, provider, sid, session_id);
     let revived = prepare_resume(app, session_id);
     // 一律按 prepare 算出的**实际**账号取 env，不再按 agent 身份分支重新推导。
     // target_profile 已经涵盖三种情形：跨账号迁移成功 → 活跃账号；声明了迁移但找不到
@@ -3978,6 +3979,28 @@ fn swap_unsent_resume(resume: &mut [String], provider: &str, session_id: &str, u
     };
     if unsent {
         replace_resume_args(resume, plugin.resume_args(), unsent_args);
+    }
+}
+
+/// Claude 找不到 transcript 时 `--resume <id>` 必败（没发过消息就结束的对话会话，CLI 从没写过文件）。
+/// 照 Orca（claude-structured-launch-resolution.ts「--resume fails without a transcript; --session-id
+/// collides with an existing one」）：没有文件就换成 `--session-id <同一 id>`，左侧仍是同一行。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn swap_claude_resume_without_transcript(resume: &mut [String], provider: &str, sid: i64, session_id: &str) {
+    if provider != "claude" {
+        return;
+    }
+    let cwd = open_store(&db_path())
+        .ok()
+        .and_then(|store| store.session_header(sid).ok())
+        .and_then(|header| header.cwd);
+    let found = meowo_agent::by_id("claude")
+        .and_then(|agent| agent.telemetry())
+        .and_then(|telemetry| telemetry.transcript())
+        .and_then(|spec| spec.resolve_transcript_path(None, cwd.as_deref(), session_id))
+        .is_some();
+    if !found {
+        replace_resume_args(resume, &["--resume"], &["--session-id"]);
     }
 }
 

@@ -90,16 +90,70 @@ pub(crate) async fn cancel_acp_turn(session_id: i64) -> Result<(), String> {
 }
 
 /// 结束对话界面的进程；会话行收尾后，对话页的「恢复」即在终端里接着这个会话。
-/// `for_terminal`：「在终端继续」先核对这条会话能不能在终端恢复（所属账号还在），不能就报错、
-/// 不关进程，免得恢复失败时对话也没了（redteam-2 N1）。
+/// `for_terminal`：「在终端继续」先过 [`check_continue_in_terminal`]，不过就报错、不关进程，
+/// 免得恢复失败时对话也没了（照 Orca 的先校验后动作，decisions D9）。
 #[tauri::command]
 pub(crate) async fn stop_acp_session(session_id: i64, for_terminal: Option<bool>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         if for_terminal == Some(true) {
-            crate::terminal::ensure_resumable_profile(session_id)?;
+            check_continue_in_terminal(session_id)?;
         }
         stop(session_id)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// 「在终端继续」关进程前的校验。Orca 转终端前同样逐项核对（structured-chat-cli-fork.ts）：
+/// 所属账号还在、这一轮没在跑、这家有恢复参数、CLI 存了可接续的会话。
+/// Claude 没有会话文件也放行：终端那边改用 `--session-id <同一 id>` 新开（同 Orca 对话重启的做法）。
+fn check_continue_in_terminal(session_id: i64) -> Result<(), String> {
+    crate::terminal::ensure_resumable_profile(session_id)?;
+    let store = crate::open_store(&crate::db_path())?;
+    let header = store.session_header(session_id).map_err(|e| e.to_string())?;
+    continue_in_terminal_verdict(
+        &header.provider,
+        &header.status,
+        || {
+            meowo_agent::by_id(&header.provider)
+                .and_then(|agent| agent.telemetry())
+                .and_then(|telemetry| telemetry.transcript())
+                .and_then(|spec| spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id))
+                .is_some()
+        },
+    )
+}
+
+/// 纯判断（便于单测）：`has_saved` 只在需要时才去找会话文件。
+fn continue_in_terminal_verdict(
+    provider: &str,
+    status: &str,
+    has_saved: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    if status == "running" {
+        return Err("这一轮还在进行，等它结束或先点中断，再到终端继续".into());
+    }
+    let agent = meowo_agent::resolve(Some(provider)).ok_or("未知 agent")?;
+    if agent.resume_args().is_empty() {
+        return Err(format!("{} 不支持在终端恢复会话", agent.display_name()));
+    }
+    if provider != "claude" && !has_saved() {
+        return Err("这条对话还没有保存下来的内容，没法在终端接着；先在对话里发一句话".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::continue_in_terminal_verdict as verdict;
+
+    #[test]
+    fn continue_in_terminal_checks_before_stopping() {
+        assert!(verdict("claude", "running", || true).unwrap_err().contains("还在进行"));
+        assert!(verdict("codex", "waiting", || false).unwrap_err().contains("没有保存"));
+        assert!(verdict("codex", "waiting", || true).is_ok());
+        assert!(verdict("antigravity", "waiting", || true).is_ok());
+        // Claude 没有会话文件也放行（终端改用 --session-id），而且不必去找文件。
+        assert!(verdict("claude", "waiting", || panic!("不该查文件")).is_ok());
+    }
 }

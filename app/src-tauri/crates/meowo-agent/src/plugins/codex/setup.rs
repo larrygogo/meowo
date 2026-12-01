@@ -585,6 +585,26 @@ mod tests {
             .contains(r"C:\Users\larry\.codex\hooks.json:stop:0:0"));
     }
 
+    /// 对话界面（app-server）只关主 reporter 条目（会多弹一张审批卡、和宿主重复写状态），
+    /// Lead 的 stop / claim / session 必须留着：Codex 对话会话里验收未完成的拦截靠它（decisions D9）。
+    #[test]
+    fn chat_hooks_off_keeps_lead_entries() {
+        let exe = "C:/Users/x/AppData/Local/Meowo/meowo-reporter.exe";
+        let v = json!({ "hooks": {
+            "Stop": [
+                { "hooks": [{ "type": "command", "command": format!("{exe} --provider codex"), "timeout": 5 }] },
+                { "hooks": [{ "type": "command", "command": format!("{exe} lead stop --provider codex"), "timeout": 30 }] }
+            ],
+            "PostToolUse": [
+                { "hooks": [{ "type": "command", "command": format!("{exe} lead claim --provider codex"), "timeout": 5 }] }
+            ]
+        }});
+        let value = hooks_off_config_for(r"C:\h\hooks.json", &v).unwrap();
+        assert!(value.contains(":stop:0:0"), "{value}");
+        assert!(!value.contains(":stop:1:"), "Lead 的 Stop 不能关：{value}");
+        assert!(!value.contains("post_tool_use"), "Lead 的 claim 不能关：{value}");
+    }
+
     #[test]
     fn claimed_codex_entries_skips_group_shared_with_other_handler() {
         // C1 回归：我方 handler 与他人 handler 挤在同一组里——canon 哈希公式只支持单 handler
