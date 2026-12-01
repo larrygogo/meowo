@@ -2378,6 +2378,7 @@ export const en: Dict = {
     rosterOpenTerminal: "Terminal",
     rosterTerminalOnly: "Terminal only",
     rosterTerminalOnlyHint: (name: string) => `${name} has no chat view yet; new sessions open in a terminal`,
+    rosterChatNeedsVersionShort: (min: string) => `Chat view needs v${min}+`,
     rosterChatNeedsVersion: (name: string, min: string) => `Update ${name} to ${min} or later for the chat view; new sessions open in a terminal for now`,
     rosterExtensions: "Extensions",
     rosterExtensionsHint: "Skills, MCP servers and hooks",

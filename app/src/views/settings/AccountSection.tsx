@@ -1466,6 +1466,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
     const hasAccount = a.supports_account || !!a.relay;
     const perm = permissionBadge(a, t);
     const updating = installOperations.states.get(a.id)?.phase === "installing";
+    const chatTooOld = a.supports_chat_ui && !chatVersionOk(a.chat_ui_min_version, info?.installed_version);
     const menuItems = [
       ...(defaultAgent !== a.id ? [{ key: "default", label: t.account.rosterSetDefault, onSelect: () => void patchSettings({ default_agent: a.id }) }] : []),
       { key: "updates", label: t.account.rosterCheckUpdates, onSelect: refreshAgentUpdates },
@@ -1498,13 +1499,17 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
             </div>
             <div className="agent-row-sub">
               {version && <span data-testid={"agent-version-row-" + a.id}>{version}</span>}
+              {/* 版本不够用对话界面：原因写在看得见的地方（不只在悬停里），展开这一行有「更新」。 */}
+              {chatTooOld && a.chat_ui_min_version && (
+                <span className="agent-row-warn" data-testid={"agent-chat-too-old-" + a.id}>{t.account.rosterChatNeedsVersionShort(a.chat_ui_min_version)}</span>
+              )}
               {hooksOff && <span>{t.account.rosterHooksOff}</span>}
               {!version && !hooksOff && <span>{t.account.rosterInstalledHint}</span>}
             </div>
           </div>
           {/* 右侧控件各自处理点击，不冒泡成「展开/收起」。 */}
           <div className="agent-row-ctrls" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-            {a.supports_chat_ui && chatVersionOk(a.chat_ui_min_version, info?.installed_version) ? (
+            {a.supports_chat_ui && !chatTooOld ? (
               <Segmented
                 value={settings?.agent_ui?.[a.id] === "chat" ? "chat" : "terminal"}
                 options={[

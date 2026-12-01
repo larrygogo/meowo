@@ -2686,6 +2686,7 @@ export const zh = {
     // 没有对话界面的 agent：切换的位置上写明只能用终端，悬停说原因（2026-12-01，不再静默没有切换）。
     rosterTerminalOnly: "仅终端",
     rosterTerminalOnlyHint: (name: string) => `${name} 还没接对话界面，新会话在终端里打开`,
+    rosterChatNeedsVersionShort: (min: string) => `对话界面需要 v${min} 以上`,
     rosterChatNeedsVersion: (name: string, min: string) => `${name} 升到 ${min} 以上才能用对话界面，现在新会话在终端里打开`,
     rosterExtensions: "扩展",
     rosterExtensionsHint: "技能、MCP 服务和钩子",

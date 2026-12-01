@@ -1816,15 +1816,19 @@ describe("AccountSection 版本与更新", () => {
 
   it("CLI 低于对话界面的最低版本：不给切换，写「仅终端」并说要几版以上", async () => {
     api.listAgents.mockResolvedValue(descriptors(["antigravity", "kimi"]));
-    api.installedAgentVersions.mockResolvedValue([
+    const local = [
       { provider: "antigravity", installed_version: "agy 1.5.4", latest_version: null, update_available: false },
       { provider: "kimi", installed_version: "2.6.0", latest_version: null, update_available: false },
-    ]);
-    updates([]);
+    ];
+    api.installedAgentVersions.mockResolvedValue(local);
+    updates(local);
     render(<AccountSection />);
+    await waitFor(() => expect(api.checkAgentUpdates).toHaveBeenCalled());
     const low = await screen.findByTestId("agent-terminal-only-antigravity");
     expect(low.textContent).toBe(zh.account.rosterTerminalOnly);
     expect(low.getAttribute("title")).toBe(zh.account.rosterChatNeedsVersion("Antigravity CLI", "1.5.5"));
+    expect(screen.getByTestId("agent-chat-too-old-antigravity").textContent).toBe(zh.account.rosterChatNeedsVersionShort("1.5.5"));
+    expect(screen.queryByTestId("agent-chat-too-old-kimi")).toBeNull();
     expect(screen.getByTestId("agent-row-kimi").querySelector(".agent-row-ctrls .seg")).toBeTruthy();
   });
 
