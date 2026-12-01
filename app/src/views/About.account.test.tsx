@@ -1817,7 +1817,7 @@ describe("AccountSection 版本与更新", () => {
     let resolveFull!: (v: unknown) => void;
     api.checkAgentUpdates.mockReturnValue(new Promise((r) => { resolveFull = r; }));
     render(<AccountSection />);
-    const row = await screen.findByTestId("agent-version-claude");
+    const row = await screen.findByTestId("agent-version-row-claude");
     expect(row.textContent).toContain("1.2.3");
     expect(screen.queryByTestId("agent-update-claude")).toBeNull();
     resolveFull([{ provider: "claude", installed_version: "1.2.3", latest_version: "1.3.0", update_available: true }]);
@@ -1832,10 +1832,26 @@ describe("AccountSection 版本与更新", () => {
     expect(screen.getByTestId("agent-update-claude")).toBeTruthy();
   });
 
+  it("名单里展开的行不重复显示版本号：标题下已有，只在有新版时出更新入口", async () => {
+    updates([{ provider: "claude", installed_version: "1.2.3", latest_version: "1.2.3", update_available: false }]);
+    render(<AccountSection />);
+    await selectAgent("Claude Code");
+    const card = await screen.findByTestId("agent-card-claude");
+    await act(async () => {});
+    expect(card.textContent).not.toContain(zh.account.versionCurrent("1.2.3"));
+    expect(screen.queryByTestId("agent-version-claude")).toBeNull();
+    cleanup();
+    updates([{ provider: "claude", installed_version: "1.2.3", latest_version: "1.3.0", update_available: true }]);
+    render(<AccountSection />);
+    await selectAgent("Claude Code");
+    expect(await screen.findByTestId("agent-update-claude")).toBeTruthy();
+    expect(screen.getByTestId("agent-card-claude").textContent).not.toContain(zh.account.versionCurrent("1.2.3"));
+  });
+
   it("无新版：显示当前版本，无更新按钮", async () => {
     updates([{ provider: "claude", installed_version: "1.2.3", latest_version: "1.2.3", update_available: false }]);
     render(<AccountSection />);
-    const row = await screen.findByTestId("agent-version-claude");
+    const row = await screen.findByTestId("agent-version-row-claude");
     expect(row.textContent).toContain("1.2.3");
     expect(screen.queryByTestId("agent-update-claude")).toBeNull();
     expect(screen.queryByTestId("agent-update-available-claude")).toBeNull();
@@ -1891,7 +1907,7 @@ describe("AccountSection 版本与更新", () => {
   it("latest_version 为 null（unknown）：只显示当前版本，无更新入口", async () => {
     updates([{ provider: "claude", installed_version: "1.2.3", latest_version: null, update_available: false }]);
     render(<AccountSection />);
-    const row = await screen.findByTestId("agent-version-claude");
+    const row = await screen.findByTestId("agent-version-row-claude");
     expect(row.textContent).toContain("1.2.3");
     expect(screen.queryByTestId("agent-update-claude")).toBeNull();
     expect(screen.queryByTestId("agent-update-available-claude")).toBeNull();

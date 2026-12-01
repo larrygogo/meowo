@@ -601,9 +601,10 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
           {/* 版本与更新入口紧贴标题行：低调一行小字。探测失败的降级全在这里收口——
               installed_version 为 null 整块不渲染；latest_version 为 null（unknown）只显当前版本、
               不给更新入口；check_agent_updates 整体失败时 updateInfo 为 null，同样什么都不显示。 */}
-          {showAgent && isInstalled && updateInfo?.installed_version && (
+          {/* 嵌在 设置 › Agent 名单里时，行标题下已经写着版本号：这里不再重复「当前 vX」，只在有新版时出现更新入口。 */}
+          {showAgent && isInstalled && updateInfo?.installed_version && (!embedded || updateInfo.update_available) && (
             <div className="provider-card-version" data-testid={"agent-version-" + provider}>
-              <span className="provider-card-version-current">{t.account.versionCurrent(displayVersion(updateInfo.installed_version))}</span>
+              {!embedded && <span className="provider-card-version-current">{t.account.versionCurrent(displayVersion(updateInfo.installed_version))}</span>}
               {updateInfo.update_available && updateInfo.latest_version != null && (
                 installState === "installing" ? (
                   <div className="agent-install-progress" data-testid={"agent-installing-" + provider}>
