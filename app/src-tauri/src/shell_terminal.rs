@@ -284,6 +284,9 @@ impl ShellTerminals {
             })
             .map_err(|e| e.to_string())?;
         let (mut command, title) = shell_command();
+        // 剥离外层 Agent 会话标记，防止用户在面板终端里手打 claude 时继承 CLAUDE_CODE_CHILD_SESSION
+        // 导致会话不落盘；账号目录变量交由下面的 shell_claude::prepare 按活跃账号指针托管。
+        crate::clean_env::strip_inherited_agent_env_pty(&mut command, false);
         // 手打 claude 跟随 Meowo 当前选中的账号（照 Orca）。
         crate::shell_claude::prepare(&mut command, &title);
         command.cwd(cwd);

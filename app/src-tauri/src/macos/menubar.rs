@@ -138,7 +138,7 @@ pub fn build_app_menu(app: &AppHandle, lang: &str) -> tauri::Result<tauri::menu:
 pub fn setup_app_menu(app: &AppHandle, lang: &str) -> tauri::Result<()> {
     app.set_menu(build_app_menu(app, lang)?)?;
     app.on_menu_event(|app, event| match event.id().as_ref() {
-        APP_MENU_SETTINGS_ID => crate::open_settings_window(app),
+        APP_MENU_SETTINGS_ID => crate::open_settings_window(app, None),
         APP_MENU_ABOUT_ID => crate::open_update_window(app.clone()),
         _ => {}
     });
@@ -161,7 +161,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "chat" => crate::open_latest_chat_window(app),
             "guide" => crate::open_onboarding_window(app),
-            "settings" => crate::open_settings_window(app),
+            "settings" => crate::open_settings_window(app, None),
             "website" => {
                 let _ = crate::settings::open_url(crate::settings::SITE_URL.to_string());
             }
@@ -254,7 +254,7 @@ mod tests {
     #[test]
     fn regular_policy_reference_counting() {
         let mut set = HashSet::new();
-        track_regular_open(&mut set, "about");
+        track_regular_open(&mut set, "updater");
         track_regular_open(&mut set, "chat");
         // 已存在的窗口再次「打开」（聚焦路径）重入，不产生额外计数。
         track_regular_open(&mut set, "chat");
@@ -263,6 +263,6 @@ mod tests {
         // 同一窗口的 CloseRequested + Destroyed 双回调：第二次是空操作，不得提前归零。
         assert!(!track_regular_close(&mut set, "chat"));
         // 最后一个窗口关闭 → 归零，切回 Accessory。
-        assert!(track_regular_close(&mut set, "about"));
+        assert!(track_regular_close(&mut set, "updater"));
     }
 }

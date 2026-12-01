@@ -49,6 +49,15 @@ fn same_place(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// `source` 是否已是直接指向 `destination` 的目录链接（junction / symlink）。
+pub(crate) fn is_linked_to(source: &Path, destination: &Path) -> bool {
+    lstat(source)
+        .ok()
+        .flatten()
+        .is_some_and(|meta| is_link(&meta))
+        && same_place(source, destination)
+}
+
 fn err(path: &Path, e: impl std::fmt::Display) -> String {
     format!("{}: {e}", path.display())
 }

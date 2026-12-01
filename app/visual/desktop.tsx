@@ -574,11 +574,23 @@ async function boot(): Promise<React.ReactNode> {
       }
       return undefined;
     });
-    installMocks("about");
+    installMocks("chat");
     if (q.get("os")) await detectHostOs();
-    bootAppearance({ scale: false });
+    bootAppearance({ scale: true });
     const { About } = await import("../src/views/About");
-    return <About />;
+    const { WindowControls } = await import("../src/views/WindowControls");
+    const appLogoUrl = (await import("../src-tauri/icons/64x64.png")).default;
+    return (
+      <div className="chat-window" style={{ position: "fixed", inset: 0 }}>
+        <header className="chat-topbar is-settings">
+          <img className="chat-app-logo" src={appLogoUrl} width={16} height={16} alt="" aria-hidden="true" />
+          <WindowControls onClose={noop} layoutKey="settings" />
+        </header>
+        <div className="chat-settings-page">
+          <About onClose={noop} />
+        </div>
+      </div>
+    );
   }
 
   if (scene === "onboarding" || scene.startsWith("onboarding-")) {

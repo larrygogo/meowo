@@ -2141,12 +2141,32 @@ export const zh = {
     "回合出错": "回合出错",
   } as Record<string, string>,
   settings: {
+    title: "设置",
+    backToApp: "返回应用",
+    breadcrumbLabel: "设置导航",
+    navGroups: {
+      general: "基础设置",
+      capabilities: "AI 与集成",
+      system: "其他",
+    },
+    navDesc: {
+      general: "语言、开机自启、自动更新、运行行为与网络代理。",
+      appearance: "主题配色、界面缩放、对话宽度、灵动岛与终端外观。",
+      notify: "桌面通知、灵动岛提醒、提示音、任务栏与手机推送。",
+      sessions: "默认 Agent、启动选项、Worktree 与会话列表偏好。",
+      account: "管理各家 AI Agent 账号、配额、登录与扩展能力。",
+      github: "Git 程序、提交身份与各代码托管平台账号。",
+      remote: "开启局域网或 Tailscale 访问，在手机上远程查看和操作会话。",
+      shortcuts: "窗口导航与对话输入框的常用快捷键。",
+      about: "版本信息、软件更新、使用引导与诊断日志导出。",
+    },
     // account 分区实际内容是账号/配额/登录/安装/中转——曾叫「Agent」，想「看额度还剩多少」
     // 「退出登录」的用户猜不到该点它（key 名 account 与显示名分裂也是自证）。
     nav: { general: "通用", appearance: "外观", notify: "通知", sessions: "会话", account: "Agent", github: "代码托管", remote: "手机远程", shortcuts: "快捷键", about: "关于" },
     // 设置搜索额外匹配的词（不显示）：导航名为排版改短后，旧名里的词仍要能搜到对应分区。
     navSearchExtra: { shortcuts: "键盘", notify: "提醒 推送 提示音", account: "账号 用量 扩展 技能 MCP 命令 插件 钩子", github: "Git 提交身份 user.name user.email GitHub PR 登录 GitLab MR Gitea Forgejo Codeberg Bitbucket Gitee 企业版 令牌 账号" },
-    searchPlaceholder: "搜索设置…",
+    searchPlaceholder: "搜索设置",
+    searchResults: "搜索结果",
     searchNoResults: "没有匹配的设置项",
     searchClear: "清除搜索",
     // T-2（2026-11-12）：各分区保存失败统一一个主语（此前网络分区套「保存失败：」、其余只有原话）。

@@ -9,7 +9,7 @@ import { noteSessionMeta } from "./chat/historyCache";
 import { attentionTone } from "./chat/nextAttention";
 import { remoteUi } from "../remoteMode";
 import { useAgents } from "../useAgents";
-import { openSettingsAt } from "../settingsNav";
+import { openSettings, openSettingsAt } from "../settingsNav";
 import { useBoardRefresh } from "../hooks/useBoardRefresh";
 import { confirmMarkDone, markDoneEndsWork, pickNextAfterArchive, useSessionActions } from "../hooks/useSessionActions";
 import { useSettingsEffect } from "../hooks/useSettings";
@@ -229,7 +229,7 @@ function SidebarEmptyNext({ newSessionActive, t }: { newSessionActive: boolean; 
   );
 }
 
-function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visibleOrderRef, attentionIdsRef, searchInputRef, width, remoteSettings = false, onSelect, onPrefetch, onCollapse, onOpenAdmin }: {
+function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visibleOrderRef, attentionIdsRef, searchInputRef, width, remoteSettings = false, onSelect, onPrefetch, onCollapse, onOpenAdmin, onOpenSettings }: {
   activeId: number;
   /** 主区正开着新建会话页：「新建会话」行高亮（对照 Kimi），会话行都不高亮。 */
   newSessionActive?: boolean;
@@ -256,6 +256,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   onCollapse: () => void;
   /** 打开会话管理页（视图与排序菜单底部的「会话管理」）。不传就不显示这一项。 */
   onOpenAdmin?: () => void;
+  /** 打开应用内设置页（底栏「打开设置」按钮）。未传时经 openSettings 触发事件或后端命令。 */
+  onOpenSettings?: () => void;
 }) {
   const t = useT();
   // 悬停预取的延时：鼠标划过列表不该每条都读一遍，停留这么久才算「可能要点」。
@@ -1724,7 +1726,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
         <button
           type="button"
           className="chat-sidebar-settings"
-          onClick={() => void invoke("open_settings").catch(() => {})}
+          onClick={() => (onOpenSettings ? onOpenSettings() : openSettings())}
         >
           <Icon glyph={icSettings} size={14} />
           <span>{t.sticker.openSettings}</span>

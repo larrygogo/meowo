@@ -26,6 +26,7 @@ import { icArrowUp, icShield } from "../../icons/glyphs.chat";
 import { icPlus } from "../../icons/glyphs";
 import { openSettingsAt } from "../../settingsNav";
 import { busyProps } from "../../busyButton";
+import { openSettingsAt } from "../../settingsNav";
 
 /// 对话窗里的新建会话页（对照 Kimi Code：新建会话不弹窗，主区就地换成一个输入框，
 /// 上方是工作区选择，下面一排 Agent / 启动选项的小下拉，写下第一句话发出去就开聊）。

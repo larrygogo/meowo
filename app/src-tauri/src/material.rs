@@ -69,13 +69,13 @@ fn kill_switch_on(value: Option<&str>) -> bool {
 }
 
 /// 哪些窗口要材质。确认框 confirm-* 与灵动岛 main 不在其列：确认框是瞬时小窗，
-/// 灵动岛定案纯黑。macOS 只做对话窗与设置窗（SPEC 终态），其余小窗保持不透明。
+/// 灵动岛定案纯黑。设置已改为对话窗内页面（不再有独立 "about" 窗口）。macOS 只做对话窗。
 fn wants_material(label: &str) -> bool {
     if cfg!(target_os = "windows") {
-        // 独立新建会话小窗（new-session）随 2026-11-20 去掉轻量模式删除，不再列入。
-        matches!(label, "chat" | "about" | "onboarding" | "updater")
+        // 独立新建会话小窗（new-session）与独立设置窗（about）均已并入对话窗，不再列入。
+        matches!(label, "chat" | "onboarding" | "updater")
     } else if cfg!(target_os = "macos") {
-        matches!(label, "chat" | "about")
+        matches!(label, "chat")
     } else {
         false
     }
@@ -414,7 +414,7 @@ mod tests {
         assert_eq!(decide("main"), Material::None);
         assert_eq!(decide("confirm-3"), Material::None);
         if cfg!(any(target_os = "windows", target_os = "macos")) {
-            assert!(wants_material("chat") && wants_material("about"));
+            assert!(wants_material("chat") && !wants_material("about"));
         }
         if cfg!(target_os = "windows") {
             assert!(wants_material("onboarding") && wants_material("updater"));

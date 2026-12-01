@@ -1,14 +1,17 @@
-/// 对话窗主区的两张「页」（从 ChatWindow.tsx 拆出，行为不变）：新建会话页、会话管理页。
-/// 它们盖在对话主区上面（对话主区不卸载只藏起来），选任何会话都让位回到对话。
+/// 对话窗内的三张全页（从 ChatWindow.tsx 拆出）：新建会话页、会话管理页、应用内设置页。
+/// 它们盖在对话主区上面（对话工作区不卸载只藏起来），返回时会话、滚动位置、草稿与终端都完整保留。
 ///
-/// 入口：窗内窗外的「新建会话」经后端发 chat-new-session；设置页「已完成会话」经后端发
-/// chat-open-admin（未开窗时分别带 ?newSession=1 / ?admin=done 开窗）；侧栏菜单直接调 openAdmin。
+/// 入口：窗内窗外的「新建会话」经后端发 chat-new-session；设置页「已完成会话」直接调 openAdminDone
+/// 或经后端发 chat-open-admin；打开设置经同窗 OPEN_SETTINGS_EVENT、快捷键 Ctrl+, 或后端 chat-open-settings
+/// （未开窗时分别带 ?newSession=1 / ?admin=done / ?settings=… 开窗）；侧栏菜单直接调 openAdmin / openSettingsPage。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTauriEvent } from "../../hooks/useTauriEvent";
-import { SELECT_SESSION_EVENT } from "../../remoteMode";
+import { remoteUi, SELECT_SESSION_EVENT } from "../../remoteMode";
+import { OPEN_SETTINGS_EVENT } from "../../settingsNav";
 
 type NewSessionPrefill = { cwd?: string | null; provider?: string | null };
 type AdminStatus = "all" | "open" | "done";
+export type SettingsPageRequest = { section: string | null; nonce: number };
 
 /** 后端带 ?newSession=1 开窗（贴纸等窗外入口的「新建会话」）时首屏直接是新建会话页。 */
 function initialNewSession(): (NewSessionPrefill & { nonce: number }) | null {
@@ -19,11 +22,21 @@ function initialNewSession(): (NewSessionPrefill & { nonce: number }) | null {
 
 const initialAdminDone = () => new URLSearchParams(window.location.search).get("admin") === "done";
 
-export function useMainPages({ resetTo, closeOverlay }: {
+/** 后端带 ?settings=1 或 ?settings=<section> 开窗时首屏直接是应用内设置页。 */
+function initialSettings(): SettingsPageRequest | null {
+  if (remoteUi()) return null;
+  const raw = new URLSearchParams(window.location.search).get("settings");
+  if (raw === null) return null;
+  return { section: raw === "1" || raw === "" ? null : raw, nonce: 0 };
+}
+
+export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
   /** 切到某条会话（ChatWindow 的 resetTo）。 */
   resetTo: (id: number) => void;
   /** 收起窄窗的浮层侧栏（从浮层里选会话 / 开页面时）。 */
   closeOverlay: () => void;
+  /** 切入应用内设置页前调用（主工作区即将隐藏：抢先记录滚动位置并收起聊天浮层）。 */
+  onBeforeOpenSettings?: () => void;
 }) {
   // 会话管理页（对照 Kimi Code）：从侧栏菜单打开，在侧栏或管理页里选任何会话都回到对话。
   // 设置页「已完成会话」入口经后端开窗带 ?admin=done：首屏就是会话管理页、筛在已完成。
@@ -34,26 +47,51 @@ export function useMainPages({ resetTo, closeOverlay }: {
   // 新建会话页（对照 Kimi：不弹窗，主区就地换成新建页）。nonce 让再点一次「新建会话」
   // 换一份干净的表单（带上新的预填）。
   const [newSessionOpen, setNewSessionOpen] = useState(initialNewSession);
+  // 应用内设置页：覆盖整窗内容区，主工作区隐藏不卸载。
+  const [settingsRequest, setSettingsRequest] = useState<SettingsPageRequest | null>(initialSettings);
+  const [settingsOpen, setSettingsOpen] = useState(() => initialSettings() !== null);
+  const settingsOpenRef = useRef(settingsOpen);
+  settingsOpenRef.current = settingsOpen;
+  const settingsNonceRef = useRef(0);
+  const onBeforeOpenSettingsRef = useRef(onBeforeOpenSettings);
+  onBeforeOpenSettingsRef.current = onBeforeOpenSettings;
   // 新建页开着时拖进窗口的文件夹（交给新建页设为工作区）。拖拽订阅只挂一次，经 ref 读开合。
   const [newSessionDrop, setNewSessionDrop] = useState<{ path: string; nonce: number } | null>(null);
   const newSessionOpenRef = useRef(false);
   newSessionOpenRef.current = newSessionOpen != null;
 
+  const openSettingsPage = useCallback((section?: string | null) => {
+    if (remoteUi()) return;
+    if (!settingsOpenRef.current) onBeforeOpenSettingsRef.current?.();
+    closeOverlay();
+    settingsNonceRef.current += 1;
+    setSettingsRequest({ section: section ?? null, nonce: settingsNonceRef.current });
+    setSettingsOpen(true);
+  }, [closeOverlay]);
+
+  const closeSettingsPage = useCallback(() => {
+    setSettingsOpen(false);
+  }, []);
+
   const showAdmin = useCallback((status: AdminStatus, workspaces: string[]) => {
+    setSettingsOpen(false);
     setNewSessionOpen(null);
     setAdminWorkspaces(workspaces);
     setAdminStatus(status);
     setAdminOpen(true);
   }, []);
-  /** 被带去某个会话（点卡片、通知、快速切换…）时两张页都让位。 */
+  /** 被带去某个会话（点卡片、通知、快速切换…）时几张全页都让位。 */
   const leavePages = useCallback(() => {
+    setSettingsOpen(false);
     setNewSessionOpen(null);
     setAdminOpen(false);
   }, []);
 
   const openAdmin = useCallback(() => showAdmin("all", []), [showAdmin]);
+  const openAdminDone = useCallback(() => showAdmin("done", []), [showAdmin]);
   const openAdminFromOverlay = useCallback(() => {
     closeOverlay();
+    setSettingsOpen(false);
     setNewSessionOpen(null);
     setAdminOpen(true);
   }, [closeOverlay]);
@@ -65,6 +103,22 @@ export function useMainPages({ resetTo, closeOverlay }: {
     closeOverlay();
     showAdmin("done", []);
   });
+  // 窗外入口（托盘菜单、灵动岛、引导页、macOS 主菜单 Cmd+,）经后端发 chat-open-settings 到这里。
+  useTauriEvent<string | null>("chat-open-settings", (event) => {
+    openSettingsPage(typeof event.payload === "string" ? event.payload : null);
+  });
+  // 同窗口内所有设置入口（侧栏「去安装」、消息出错卡「去登录」、ForgeBar「添加账号」、新建页「去安装」等）
+  // 走 OPEN_SETTINGS_EVENT 直接原地切页，不绕后端。
+  useEffect(() => {
+    if (remoteUi()) return;
+    const onOpen = (e: Event) => {
+      e.preventDefault();
+      const detail = (e as CustomEvent<{ section?: string }>).detail;
+      openSettingsPage(detail?.section ?? null);
+    };
+    window.addEventListener(OPEN_SETTINGS_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_SETTINGS_EVENT, onOpen);
+  }, [openSettingsPage]);
 
   const selectSession = useCallback((id: number) => {
     leavePages();
@@ -79,6 +133,7 @@ export function useMainPages({ resetTo, closeOverlay }: {
   // 窗内窗外的「新建会话」都经后端发 chat-new-session 到这里（侧栏按钮、Ctrl+N、贴纸…）。
   useTauriEvent<NewSessionPrefill>("chat-new-session", (event) => {
     closeOverlay();
+    setSettingsOpen(false);
     setAdminOpen(false);
     setNewSessionDrop(null);
     setNewSessionOpen({ cwd: event.payload?.cwd, provider: event.payload?.provider, nonce: Date.now() });
@@ -100,6 +155,7 @@ export function useMainPages({ resetTo, closeOverlay }: {
 
   return {
     adminOpen, adminStatus, adminWorkspaces, newSessionOpen, newSessionDrop, newSessionOpenRef,
-    openAdmin, openAdminFromOverlay, openAdminFor, closeAdmin, leavePages, selectSession, selectFromOverlay, dropFolder,
+    settingsOpen, settingsRequest, settingsOpenRef, openSettingsPage, closeSettingsPage,
+    openAdmin, openAdminDone, openAdminFromOverlay, openAdminFor, closeAdmin, leavePages, selectSession, selectFromOverlay, dropFolder,
   };
 }

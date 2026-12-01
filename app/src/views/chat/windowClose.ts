@@ -73,11 +73,18 @@ export async function confirmCloseShells(ids: readonly number[], t: Dict): Promi
   });
 }
 
-/** 返回给标题栏关闭按钮用的 requestClose；同时接管系统原生关闭（见文件头）。 */
-export function useGuardedWindowClose(t: Dict): () => void {
+/** 返回给标题栏关闭按钮用的 requestClose；同时接管系统原生关闭（见文件头）。
+ *  extraGuard：额外的关窗守卫（如应用内设置页团队子页未保存草稿），只在 active 为 true 时才额外挂原生关闭监听。 */
+export function useGuardedWindowClose(
+  t: Dict,
+  extraGuard?: { active: boolean; canClose: () => boolean },
+): () => void {
   const tRef = useRef(t);
   tRef.current = t;
+  const extraRef = useRef(extraGuard);
+  extraRef.current = extraGuard;
   const hasShells = useSyncExternalStore(subscribe, hasTrackedShells, hasTrackedShells);
+  const needNativeHook = hasShells || !!extraGuard?.active;
   const unlistenRef = useRef<(() => void | Promise<void>) | null>(null);
   const inFlight = useRef(false);
   // 摘掉监听后 close() 却失败了（罕见）：重新挂上，别让之后的原生关闭失去确认。
@@ -87,6 +94,10 @@ export function useGuardedWindowClose(t: Dict): () => void {
     if (inFlight.current) return; // 确认框开着时再点关闭，不叠第二个
     inFlight.current = true;
     try {
+      if (extraRef.current && !extraRef.current.canClose()) {
+        if (native) window.dispatchEvent(new CustomEvent(WINDOW_CLOSE_CANCELLED_EVENT));
+        return;
+      }
       // 以后端为准：窗口销毁时收的是全部面板终端，本窗账本在整页重载后会缺别的会话的。
       // 后端查不到（旧后端没这条命令）才退回账本。
       const ids = await listAllShellTerminals()
@@ -125,7 +136,7 @@ export function useGuardedWindowClose(t: Dict): () => void {
   }, []);
 
   useEffect(() => {
-    if (remoteUi() || !hasShells) return;
+    if (remoteUi() || !needNativeHook) return;
     let disposed = false;
     let win: ReturnType<typeof getCurrentWindow>;
     try { win = getCurrentWindow(); } catch { return; }
@@ -144,7 +155,7 @@ export function useGuardedWindowClose(t: Dict): () => void {
       unlistenRef.current = null;
       if (unlisten) void Promise.resolve(unlisten()).catch(() => {});
     };
-  }, [hasShells, epoch, guard]);
+  }, [needNativeHook, epoch, guard]);
 
   return useCallback(() => void guard(false), [guard]);
 }

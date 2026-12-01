@@ -17,7 +17,7 @@ import { Icon } from "../icons/Icon";
 import { icMinus, icWindowMaximize, icWindowRestore } from "../icons/glyphs.chat";
 import { icClose } from "../icons/glyphs";
 
-export function WindowControls({ onClose }: { onClose: () => void }): ReactElement | null {
+export function WindowControls({ onClose, layoutKey }: { onClose: () => void; layoutKey?: string }): ReactElement | null {
   const t = useT();
   const mac = isMac();
   // 最大化态驱动 □/❐ 图标切换。除按钮外还有别的路径改变它（标题栏双击、Win+↑、
@@ -28,6 +28,7 @@ export function WindowControls({ onClose }: { onClose: () => void }): ReactEleme
   const minBtnRef = useRef<HTMLButtonElement>(null);
   const maxBtnRef = useRef<HTMLButtonElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const measureRectsRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     if (mac) return;
@@ -70,6 +71,7 @@ export function WindowControls({ onClose }: { onClose: () => void }): ReactEleme
         ].filter(Boolean);
         void invoke("set_caption_overlay_rects", { rects }).catch(() => {});
       };
+      measureRectsRef.current = measureRects;
       // 覆盖窗更新去抖到 resize 稳定后：拖拽期间没人悬停标题钮，逐帧跟随是白付的
       // FindWindowExW + SetWindowPos；停止缩放 150ms 后一次到位。
       const scheduleRects = () => {
@@ -87,6 +89,7 @@ export function WindowControls({ onClose }: { onClose: () => void }): ReactEleme
     } catch { /* noop */ }
     return () => {
       disposed = true;
+      measureRectsRef.current = () => {};
       cancelAnimationFrame(syncRaf);
       window.clearTimeout(rectTimer);
       unlisteners.forEach((u) => u());
@@ -95,6 +98,12 @@ export function WindowControls({ onClose }: { onClose: () => void }): ReactEleme
       }
     };
   }, [mac]);
+  // 顶栏形态变化（如进出应用内设置页，窗控钮从 40×32 切为 46×36）后同步重报 Windows 覆盖窗矩形。
+  useEffect(() => {
+    if (mac || !isWindows()) return;
+    const frame = requestAnimationFrame(() => measureRectsRef.current());
+    return () => cancelAnimationFrame(frame);
+  }, [mac, layoutKey]);
   if (mac) return null;
 
   const minimize = () => { try { void getCurrentWindow().minimize().catch(() => {}); } catch { /* noop */ } };
