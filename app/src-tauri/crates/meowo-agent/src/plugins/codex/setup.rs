@@ -213,12 +213,12 @@ fn snake_case(event: &str) -> String {
 mod hooks_off_tests {
     use super::*;
 
-    /// 只关我方的组（Orca 等别家的组不动），键与 trusted_hash 的位置一致，两种斜杠都关。
+    /// 只关我方的组（别家的组不动），键与 trusted_hash 的位置一致，两种斜杠都关。
     #[test]
     fn hooks_off_targets_only_meowo_groups() {
         let root = serde_json::json!({"hooks": {
             "PermissionRequest": [
-                {"hooks": [{"type": "command", "command": "C:/x/orca-hook.cmd"}]},
+                {"hooks": [{"type": "command", "command": "C:/x/other-hook.cmd"}]},
                 {"hooks": [{"type": "command", "command": "\"C:\\Users\\u\\AppData\\Local\\Meowo\\meowo-reporter.exe\" --provider codex"}]}
             ],
             "PreToolUse": [
