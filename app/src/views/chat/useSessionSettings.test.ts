@@ -104,7 +104,7 @@ describe("会话里切模型 / 模式的分派", () => {
     let current = deps();
     const { result, rerender } = renderHook(() => useSessionSettings(current));
     await act(async () => result.current.request({ model: { id: "fake/b", label: "Fake B" }, label: "Fake B" }));
-    await waitFor(() => expect(result.current.notice).toBe("关卡答复后那一轮跑完再切换到「Fake B」"));
+    await waitFor(() => expect(result.current.notice).toBe("回答关卡、Agent 完成这一轮后切换到「Fake B」"));
     current = deps({ tone: "running" });
     rerender();
     current = deps({ tone: "waiting" });
@@ -379,7 +379,7 @@ describe("会话里切模型 / 模式的分派", () => {
     apply.mockResolvedValue({ kind: "restarted", sessionId: 7, confirmed: true, reason: "settings/sandbox_reopen" });
     const { result } = renderHook(() => useSessionSettings(deps({ restarts: () => true })));
     await act(async () => result.current.request({ modes: { approval: "ask" }, label: "必要时询问" }));
-    await waitFor(() => expect(result.current.notice).toBe("已带沙箱重开会话，切到「必要时询问」"));
+    await waitFor(() => expect(result.current.notice).toBe("「必要时询问」需要沙箱，已重开会话并切换"));
   });
 
   /// 第七轮 R3：用户就在这个会话里，只含终端项的排队显示通常的「这一轮结束后切换」（离开会话时才由灵动岛
@@ -464,7 +464,7 @@ describe("会话里切模型 / 模式的分派", () => {
     const unknown = renderHook(() => useSessionSettings(deps({ rescueDraft: async () => "unknown", setSendError })));
     await act(async () => unknown.result.current.request({ modes: { permission: "yolo" }, label: "必要时询问" }));
     expect(apply).not.toHaveBeenCalled();
-    expect(setSendError).toHaveBeenCalledWith("认不出终端输入框，为免丢字没有重启");
+    expect(setSendError).toHaveBeenCalledWith("无法确认终端输入框是否为空，为免丢失内容，没有切换");
   });
 
   /// 做空 L4 / M4：未认领会话第一条消息已发出时不重开；会话没在跑时如实说「下次打开时生效」。
@@ -491,7 +491,7 @@ describe("会话里切模型 / 模式的分派", () => {
     expect(moveTo).toHaveBeenCalledWith(-4);
     apply.mockResolvedValueOnce({ kind: "needs_new_session", sessionId: -3, confirmed: false, reason: null });
     await act(async () => result.current.request({ modes: { permission: "manual" }, label: "每步都问" }));
-    expect(setSendError).toHaveBeenCalledWith("接回会话只能放宽权限，收紧要新建会话");
+    expect(setSendError).toHaveBeenCalledWith("恢复的会话无法收紧权限，请新建会话");
     apply.mockResolvedValueOnce({ kind: "unsupported", sessionId: -3, confirmed: false, reason: null });
     await act(async () => result.current.request({ model: { id: "gpt-5.5", label: "GPT-5.5" }, label: "GPT-5.5" }));
     expect(fallbackModel).toHaveBeenCalledWith("gpt-5.5");
@@ -509,7 +509,7 @@ describe("会话里切模型 / 模式的分派", () => {
     expect(setSendError).not.toHaveBeenCalled();
     apply.mockResolvedValueOnce({ kind: "applied", sessionId: 7, confirmed: false, reason: null });
     await act(async () => result.current.request({ modes: { agent: "build" }, label: "必要时询问" }));
-    expect(setSendError).toHaveBeenCalledWith("已切换，下一条消息时核对");
+    expect(setSendError).toHaveBeenCalledWith("已切换，发送下一条消息时会确认是否生效");
   });
 
   /// 回合结束（running → 空闲）读一次会话此刻的模型 / 模式并写回存档（做空 M5），不轮询。

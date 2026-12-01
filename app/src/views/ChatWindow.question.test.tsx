@@ -63,7 +63,7 @@ describe("ChatWindow", () => {
       invoke.mock.calls.filter((call) => call[0] === "write_managed_terminal").length;
     const before = writes();
     fireEvent.click(screen.getByRole("button", { name: /autopilot-v2/ }));
-    expect(screen.getByText("已选「autopilot-v2」，表单就绪后自动作答")).toBeTruthy();
+    expect(screen.getByText("已选「autopilot-v2」，终端显示题目后自动作答")).toBeTruthy();
     expect(writes()).toBe(before);
     fireEvent.click(screen.getByRole("button", { name: /autopilot-v2/ }));
     expect(screen.queryByText(/已选「/)).toBeNull();
@@ -764,7 +764,7 @@ describe("ChatWindow", () => {
     fireEvent.click(screen.getByRole("button", { name: /虾滑/ }));
     expect(screen.getByText(/已选「毛肚」/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /毛肚/ }));
-    expect(screen.getByText("点选答案，终端表单就绪后自动作答")).toBeTruthy();
+    expect(screen.getByText("点选答案，终端显示题目后自动作答")).toBeTruthy();
   });
 
   /**
