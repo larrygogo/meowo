@@ -1,4 +1,7 @@
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { renderToStaticMarkup } from "react-dom/server";
 import { agentAssets, tintStyle } from "./providers";
 
 // 这里**不再**守护「前端 key 集合 == Rust 枚举」：agent 名单由后端 list_agents() 下发，前端无从
@@ -21,6 +24,23 @@ describe("agent 视觉资产", () => {
     for (const id of ids) {
       expect(agentAssets(id).Icon, `${id} 落到了中性兜底`).not.toBe(fallback);
     }
+  });
+
+  it("目录里的每家都有真图标，不落到首字母方块", () => {
+    // 设置 › Agent 列出目录里的全部 agent（可安装的也列）。2026-12-01 用户：「很多 logo 都还没有」。
+    // 从后端目录源码读 id，新加一家忘了配图标时这里会失败。
+    const src = readFileSync(join(__dirname, "../src-tauri/crates/meowo-agent/src/catalog.rs"), "utf8");
+    const ids = [...new Set([...src.matchAll(/\bid: "([a-z0-9-]+)"/g)].map((m) => m[1]))];
+    expect(ids.length).toBeGreaterThan(30);
+    for (const id of ids) {
+      const { Icon } = agentAssets(id);
+      expect(renderToStaticMarkup(<Icon />), `${id} 没有图标，落到了首字母方块`).not.toContain("<text");
+    }
+  });
+
+  it("没有图标的 agent 显示首字母方块", () => {
+    const { Icon } = agentAssets("zz-new-agent");
+    expect(renderToStaticMarkup(<Icon />)).toContain(">Z</text>");
   });
 
   it("未知 agent 走中性兜底，绝不伪装成 claude", () => {
