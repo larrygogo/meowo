@@ -2166,12 +2166,11 @@ mod tests {
 
     #[test]
     fn broker_question_slot_is_explicit() {
-        for id in ["claude", "kimi"] {
+        // Antigravity、OpenCode：对话界面的 ACP 提问卡要走提问通道（acp/session.rs）。
+        for id in ["claude", "kimi", "antigravity", "opencode"] {
             assert!(by_id(id).unwrap().broker_question().is_some(), "{id}");
         }
-        for id in ["codex", "antigravity", "opencode"] {
-            assert!(by_id(id).unwrap().broker_question().is_none(), "{id}");
-        }
+        assert!(by_id("codex").unwrap().broker_question().is_none());
     }
 
     #[test]

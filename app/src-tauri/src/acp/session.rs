@@ -1,39 +1,164 @@
 //! 对话界面会话：宿主拉起 `<cli> acp` 子进程，一个进程一个会话（照 Orca 的 AcpSessionHost）。
 //!
 //! 对话内容不经这里转发：kimi 的 ACP 会话与 TUI 写同一套会话存储，对话页照旧用 kimi 的
-//! transcript 解析读出来（decisions D11）。这里只做四件事：
+//! transcript 解析读出来（decisions D11）。这里只做这几件事：
 //! 1. 建会话行（`cc_session_id` = ACP 的 sessionId，provider = agent id），写 pid 让存活判定认得它；
+//!    已结束的会话可以 [`reopen`]：重新拉起进程、接上原会话，沿用原来那一行；
 //! 2. 发消息（`session/prompt`）、中断（`session/cancel`），并把回合状态写进 sessions；
-//! 3. 把 `session/request_permission` 接到现有审批卡（[`crate::pty::PtyBroker::hold_external_approval`]）；
-//! 4. 进程退出时收尾会话行，撤掉挂着的卡。
+//! 3. 把 `session/request_permission` 接到现有审批卡，把 agent 的提问（`elicitation/create` 表单、
+//!    Antigravity 的 `interaction_` 请求）接到提问卡（[`crate::pty::PtyBroker::hold_external_approval`]）；
+//! 4. 出错不吞：回合失败、进程意外退出、握手失败都经 [`super::failure`] 显示给用户，附上 stderr 末尾；
+//! 5. 进程退出时收尾会话行，撤掉挂着的卡。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::io::Read;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use meowo_agent::acp::{AcpLaunchSpec, AcpTier};
 use meowo_protocol::broker::{ApprovalDecision, ApprovalRequest};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
+use super::failure::{self, Kind};
 use super::peer::{AcpError, Incoming, Peer};
 
 /// 握手、建会话这类短请求的等待上限。kimi 冷启动（含加载 MCP）实测数秒。
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
-/// 权限卡等人作答的上限，与 hook 审批同一口径。
-const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
+/// 权限卡、提问卡不设等待上限，一直等到作答、撤回（中断、退出）或进程结束。对话宿主的请求没有
+/// CLI 自己的时限，替用户超时只会在人离开时打断回合（decisions D9）。`Duration::MAX` 让 std 的
+/// `recv_timeout` 算截止时间溢出，退回不限时的 `recv`。
+const NO_DEADLINE: Duration = Duration::MAX;
+/// stderr 只留最后这么多字节，握手失败、进程意外退出时附在错误里。
+const STDERR_TAIL_BYTES: usize = 4096;
+/// 提问卡的 request_id 前缀：不带 ACP 权限前缀，审批表按这家插件的提问能力出表单（同 Claude 宿主）。
+const QUESTION_PREFIX: &str = "chat-q-";
+/// ACP 的「资源不存在」：重新打开时原会话找不到。
+const RESOURCE_NOT_FOUND: i64 = -32002;
+/// ACP 的「需要登录」。
+const AUTH_REQUIRED: i64 = -32000;
+/// OpenCode 给模型服务商失败起的名字（`error.data.errorName`），其余名字是它自己的拒绝。
+const PROVIDER_ERROR_NAMES: &[&str] = &[
+    "APIError",
+    "provider.error",
+    "provider.rate-limit",
+    "provider.quota",
+    "provider.chatgpt-limit",
+    "provider.free-limit",
+    "provider.budget-limit",
+    "provider.model-budget-limit",
+    "provider.go-limit",
+    "provider.transport",
+    "provider.internal",
+    "provider.invalid-output",
+    "provider.invalid-request",
+    "provider.unknown",
+    "provider.timeout",
+];
 
 struct AcpSession {
     peer: Arc<Peer>,
     child: Mutex<Child>,
     acp_session_id: String,
+    /// 显示名（「Kimi」），出错提示里用。
+    name: &'static str,
     /// 本回合 agent 回复的正文累积（agent_message_chunk），回合结束时写进 last_ai_text。
     reply: Mutex<String>,
-    /// 还没答的权限请求 id，中断或退出时撤卡。
+    /// 还没答的权限请求、提问 id，中断或退出时撤卡。
     open_requests: Mutex<Vec<String>>,
     /// 撤卡要经审批表（中断时用）。
     broker: crate::pty::PtyBroker,
     /// 完全访问且这家声明由宿主答权限请求：直接允许，不弹卡（照 Orca `fullAccessAnswersRequests`）。
+    /// 提问不在此列。
     auto_allow: bool,
+    stderr: StderrTail,
+    /// 用户主动结束（[`stop`]）：进程退出不算意外，不报错。
+    stopping: AtomicBool,
+}
+
+/// 子进程 stderr 的末尾（照 Orca 的 `stderrTail`）：后台线程一直读，只留最后 [`STDERR_TAIL_BYTES`] 字节。
+/// 不读的话管道写满会把 CLI 卡住；全丢（以前的 `Stdio::null()`）则出错时什么线索都没有。
+#[derive(Clone, Default)]
+struct StderrTail {
+    buf: Arc<Mutex<VecDeque<u8>>>,
+    ended: Arc<AtomicBool>,
+}
+
+impl StderrTail {
+    fn follow(mut reader: impl Read + Send + 'static) -> Self {
+        let tail = Self::default();
+        let sink = tail.clone();
+        let spawned = std::thread::Builder::new()
+            .name("acp-stderr".into())
+            .spawn(move || {
+                let mut chunk = [0u8; 1024];
+                loop {
+                    match reader.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => sink.push(&chunk[..n]),
+                    }
+                }
+                sink.ended.store(true, Ordering::Release);
+            });
+        if spawned.is_err() {
+            tail.ended.store(true, Ordering::Release);
+        }
+        tail
+    }
+
+    fn push(&self, bytes: &[u8]) {
+        if let Ok(mut buf) = self.buf.lock() {
+            buf.extend(bytes);
+            let over = buf.len().saturating_sub(STDERR_TAIL_BYTES);
+            buf.drain(..over);
+        }
+    }
+
+    fn text(&self) -> String {
+        let bytes: Vec<u8> = self.buf.lock().map(|b| b.iter().copied().collect()).unwrap_or_default();
+        // 截断处可能落在多字节字符中间，解出的替换符去掉。
+        String::from_utf8_lossy(&bytes)
+            .trim_start_matches('\u{FFFD}')
+            .trim()
+            .to_string()
+    }
+
+    /// 进程已经退出时，等 stderr 读到头再取（最多 `wait`），免得最后几行还在管道里。
+    fn settled_text(&self, wait: Duration) -> String {
+        let until = Instant::now() + wait;
+        while !self.ended.load(Ordering::Acquire) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.text()
+    }
+}
+
+/// 建会话、重新打开失败时给用户看的：种类决定出口（未登录给「去登录」），`detail` 是 CLI 原话。
+#[derive(Debug, Clone, PartialEq)]
+struct StartError {
+    kind: Kind,
+    message: String,
+    detail: Option<String>,
+}
+
+impl StartError {
+    fn plain(message: impl Into<String>) -> Self {
+        Self { kind: Kind::Other, message: message.into(), detail: None }
+    }
+
+    /// 新建会话没有会话行可挂失败提示，整段作为错误文本交给调用方。
+    fn into_text(self) -> String {
+        match self.detail {
+            Some(d) => format!("{}\n{}", self.message, tail_chars(&d, 600)),
+            None => self.message,
+        }
+    }
+}
+
+fn tail_chars(text: &str, n: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    chars[chars.len().saturating_sub(n)..].iter().collect()
 }
 
 fn sessions() -> &'static Mutex<HashMap<i64, Arc<AcpSession>>> {
@@ -58,26 +183,108 @@ pub(crate) fn chat_ui_selected(agent_id: &str) -> bool {
             .is_some_and(|ui| ui == "chat")
 }
 
-/// 拉起 ACP 子进程、握手、建会话，返回 sessions 表的行 id。
-pub(crate) fn start(
-    app: tauri::AppHandle,
-    broker: crate::pty::PtyBroker,
+/// 已拉起、握过手的子进程，还没挂到会话表上。
+struct Launched {
+    child: Child,
+    pid: u32,
+    peer: Arc<Peer>,
+    /// 读线程认会话行 id 的槽：挂上会话表之后才填，之前来的通知、反向请求不处理。
+    slot: Arc<OnceLock<i64>>,
+    stderr: StderrTail,
+    initialized: Value,
+}
+
+impl Launched {
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    /// 启动途中某一步失败：结束子进程，把 ACP 错误和 stderr 末尾整理成给用户看的错误（照 Orca
+    /// `withAcpStartupDiagnostic`：RPC 原话 + stderr 末尾；未登录只说未登录）。
+    fn abort(&mut self, name: &str, what: &str, e: &AcpError) -> StartError {
+        self.kill();
+        startup_error(name, what, e, &self.stderr.settled_text(Duration::from_millis(500)))
+    }
+}
+
+fn startup_error(name: &str, what: &str, e: &AcpError, stderr: &str) -> StartError {
+    if matches!(e, AcpError::Rpc { code: AUTH_REQUIRED, .. }) {
+        return StartError {
+            kind: Kind::Auth,
+            message: format!("{name} 没登录或登录已失效，先登录再开对话"),
+            detail: Some(error_words(e)),
+        };
+    }
+    let words = error_words(e);
+    let detail = [words.as_str(), stderr]
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    StartError {
+        kind: failure::classify(&detail),
+        message: format!("{name} {what}：{e}"),
+        detail: (!detail.is_empty()).then_some(detail),
+    }
+}
+
+/// ACP 错误里给人看的原话：`data` 是字符串或带 `details` 时用它（照 Orca `acpErrorDataWords`），否则用 message。
+fn error_words(e: &AcpError) -> String {
+    match e {
+        AcpError::Rpc { message, data, .. } => {
+            let words = match data {
+                Some(Value::String(s)) => Some(s.as_str()),
+                Some(d) => d.get("details").and_then(Value::as_str),
+                None => None,
+            };
+            words
+                .filter(|w| !w.trim().is_empty())
+                .unwrap_or(message)
+                .to_string()
+        }
+        other => other.to_string(),
+    }
+}
+
+/// `session/prompt` 失败的种类（照 Orca `acp-session-call.ts` 与 OpenCode dialect）：-32000 是未登录；
+/// `data.errorName` 是服务商失败名的归服务商；其余按原话归类。
+fn prompt_failure_kind(e: &AcpError) -> Kind {
+    match e {
+        AcpError::Rpc { code: AUTH_REQUIRED, .. } => Kind::Auth,
+        AcpError::Rpc { data: Some(data), .. }
+            if data
+                .get("errorName")
+                .and_then(Value::as_str)
+                .is_some_and(|n| PROVIDER_ERROR_NAMES.contains(&n)) =>
+        {
+            Kind::Provider
+        }
+        other => failure::classify(&format!("{other} {}", error_words(other))),
+    }
+}
+
+/// 拉起 `<cli> acp`、起读线程和 stderr 线程、握手。
+#[allow(clippy::too_many_arguments)]
+fn launch(
+    app: &tauri::AppHandle,
+    broker: &crate::pty::PtyBroker,
     provider: &str,
+    name: &str,
+    spec: &AcpLaunchSpec,
     exe: &str,
     cwd: &str,
     env: &[(String, String)],
-    tier: Option<meowo_agent::acp::AcpTier>,
-) -> Result<i64, String> {
-    let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
-    let spec = agent.acp().ok_or("这个 agent 没有对话界面")?;
-    let full_access = tier == Some(meowo_agent::acp::AcpTier::FullAccess);
+    full_access: bool,
+) -> Result<Launched, StartError> {
     let mut cmd = Command::new(exe);
     cmd.args(spec.args)
         .args(if full_access { spec.full_access_args } else { &[] })
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     // 外层会话的标记不能漏给它（与 Claude、Codex 宿主一致）：继承的 MEOWO_PROFILE 会让 reporter
     // 把这条会话记到外层账号上，「在终端继续」时按那个账号找目录，找不到就报「账号已被删除」（redteam-2 N1）。
     crate::clean_env::strip_inherited_agent_env_cmd(&mut cmd, true);
@@ -95,12 +302,18 @@ pub(crate) fn start(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = cmd.spawn().map_err(|e| format!("启动 {exe} acp 失败：{e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| StartError::plain(format!("启动 {exe} acp 失败：{e}")))?;
     let pid = child.id();
-    let stdin = child.stdin.take().ok_or("拿不到 ACP 进程的 stdin")?;
-    let stdout = child.stdout.take().ok_or("拿不到 ACP 进程的 stdout")?;
+    let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        let _ = child.kill();
+        return Err(StartError::plain("拿不到 ACP 进程的标准输入输出"));
+    };
+    let stderr = StderrTail::follow(stderr);
 
-    // 读线程先起来，握手期间来的通知也不丢；会话行建好之前不会有反向请求。
+    // 读线程先起来，握手期间来的通知也不丢；会话行挂上之前不处理反向请求。
     let slot: Arc<OnceLock<i64>> = Arc::default();
     let handler_slot = slot.clone();
     let handler_app = app.clone();
@@ -116,17 +329,14 @@ pub(crate) fn start(
     });
     let _ = peer_cell.set(peer.clone());
 
-    let fail = |child: &mut Child, e: String| {
-        let _ = child.kill();
-        e
-    };
+    let mut launched = Launched { child, pid, peer, slot, stderr, initialized: Value::Null };
     let mut caps = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
     if let Ok(Value::Object(extra)) = serde_json::from_str::<Value>(spec.extra_client_capabilities) {
         for (k, v) in extra {
             caps[k] = v;
         }
     }
-    let init = peer.request(
+    match launched.peer.request(
         "initialize",
         json!({
             "protocolVersion": 1,
@@ -134,56 +344,332 @@ pub(crate) fn start(
             "clientInfo": {"name": "meowo", "version": env!("CARGO_PKG_VERSION")},
         }),
         Some(SETUP_TIMEOUT),
-    );
-    if let Err(e) = init {
-        return Err(fail(&mut child, format!("ACP 握手失败：{e}")));
+    ) {
+        Ok(v) => launched.initialized = v,
+        Err(e) => return Err(launched.abort(name, "握手失败", &e)),
     }
-    let created = match peer.request(
+    Ok(launched)
+}
+
+/// 握手、建会话、设好权限档之后挂到会话表上，从此读线程才处理这条会话的消息。
+fn register(
+    app: &tauri::AppHandle,
+    broker: &crate::pty::PtyBroker,
+    launched: Launched,
+    sid: i64,
+    acp_id: String,
+    name: &'static str,
+    auto_allow: bool,
+) {
+    let Launched { child, peer, slot, stderr, .. } = launched;
+    let session = Arc::new(AcpSession {
+        peer: peer.clone(),
+        child: Mutex::new(child),
+        acp_session_id: acp_id,
+        name,
+        reply: Mutex::default(),
+        open_requests: Mutex::default(),
+        broker: broker.clone(),
+        auto_allow,
+        stderr,
+        stopping: AtomicBool::new(false),
+    });
+    if let Ok(mut table) = sessions().lock() {
+        table.insert(sid, session);
+    }
+    let _ = slot.set(sid);
+    // 挂上之前进程就退了：读线程的 Closed 因为槽还空被跳过，这里补一次收尾（收尾只对表里的会话生效一次）。
+    if peer.is_closed() {
+        on_closed(app, broker, sid);
+    }
+    crate::watch::emit_board_changed(app, "acp-start");
+}
+
+/// 拉起 ACP 子进程、握手、建会话，返回 sessions 表的行 id。
+pub(crate) fn start(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    provider: &str,
+    exe: &str,
+    cwd: &str,
+    env: &[(String, String)],
+    tier: Option<AcpTier>,
+) -> Result<i64, String> {
+    let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
+    let spec = agent.acp().ok_or("这个 agent 没有对话界面")?;
+    let name = agent.display_name();
+    let full_access = tier == Some(AcpTier::FullAccess);
+    let mut launched =
+        launch(&app, &broker, provider, name, spec, exe, cwd, env, full_access).map_err(StartError::into_text)?;
+    let created = match launched.peer.request(
         "session/new",
         json!({"cwd": cwd, "mcpServers": []}),
         Some(SETUP_TIMEOUT),
     ) {
         Ok(v) => v,
-        Err(e) => return Err(fail(&mut child, format!("ACP 建会话失败：{e}"))),
+        Err(e) => return Err(launched.abort(name, "建会话失败", &e).into_text()),
     };
     let Some(acp_id) = created.get("sessionId").and_then(Value::as_str).map(str::to_string) else {
-        return Err(fail(&mut child, "ACP 建会话没有返回 sessionId".into()));
+        launched.kill();
+        return Err(format!("{name} 建会话没有返回 sessionId"));
     };
-    // 权限档跟用户在设置 / 新建页选的那一档（照 Orca：新对话按 agent 的权限设置建）。没选、或选的是
-    // 「使用自己的设置」时不设，照 CLI 自己的配置走。这家没有对应 mode 时也不设。失败不致命。
-    // CLI 在 session/new 里列了可用 mode 时先核对：声明的 mode 这一版没有，就记一笔，别悄悄停在默认档。
-    if let Some(mode) = tier.and_then(|tier| spec.modes.mode_for(tier)) {
-        if mode_available(&created, mode) {
-            let _ = peer.request(
+    if let Err(e) = apply_permission_mode(&launched.peer, spec, name, &acp_id, &created, tier) {
+        launched.kill();
+        return Err(e);
+    }
+    let sid = match create_row(provider, cwd, &acp_id, launched.pid) {
+        Ok(sid) => sid,
+        Err(e) => {
+            launched.kill();
+            return Err(e);
+        }
+    };
+    register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests);
+    Ok(sid)
+}
+
+/// 重新打开已结束的对话会话，回到对话里接着聊（照 Orca 对话进程退出后下次发消息时重新拉起、接上会话）。
+///
+/// - 按 `initialize` 声明的能力接上 `prior_acp_id`：有 `sessionCapabilities.resume` 先用 `session/resume`，
+///   接不上且有 `loadSession` 再用 `session/load`。优先 resume：对话页读 CLI 自己的存储（D11），不需要
+///   load 回放历史（回放的通知在会话挂上之前到达，读线程不处理）。
+/// - 原会话找不到（-32002；kimi 2.8.1 报 -32602 并在 data 里带回这个 id）且这条会话没交换过回合：`session/new`
+///   新开，同一行改指新 id。交换过回合、或其他失败：报「会话没能恢复」，不悄悄新开（照 Orca
+///   `acp-session-reopen-failure.ts`；新开会让对话页读不到原来的内容）。
+/// - 权限档按 `tier` 重新设，设不上同样失败。
+/// - 沿用原会话行 `sid`，状态写回 waiting。失败时子进程结束、会话行保持已结束，失败原因经
+///   [`failure::report`] 显示在这条对话的输入框上方，同时作为 `Err` 返回。
+// 命令注册和前端入口另行接上；接上之前先放行未使用告警。
+#[allow(clippy::too_many_arguments, dead_code)]
+pub(crate) fn reopen(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    sid: i64,
+    provider: &str,
+    exe: &str,
+    prior_acp_id: &str,
+    cwd: &str,
+    env: &[(String, String)],
+    tier: Option<AcpTier>,
+) -> Result<(), String> {
+    if is_active(sid) {
+        return Err("这条对话还开着".into());
+    }
+    let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
+    let spec = agent.acp().ok_or("这个 agent 没有对话界面")?;
+    let name = agent.display_name();
+    let full_access = tier == Some(AcpTier::FullAccess);
+    let fail = |e: StartError| {
+        failure::report(sid, e.kind, e.message.clone(), e.detail);
+        e.message
+    };
+    let mut launched = launch(&app, &broker, provider, name, spec, exe, cwd, env, full_access).map_err(fail)?;
+    let params = json!({"sessionId": prior_acp_id, "cwd": cwd, "mcpServers": []});
+    let mut reopened = Err(AcpError::Rpc {
+        code: -32601,
+        message: "这一版不能接上已有的会话".into(),
+        data: None,
+    });
+    for method in reopen_methods(&launched.initialized) {
+        reopened = launched.peer.request(method, params.clone(), Some(SETUP_TIMEOUT));
+        // resume 接不上时再试 load：agy 1.5 的 resume 对找不到的会话只回 -32603「retry, or load it with
+        // session/load」，load 才明说 -32002。未登录、进程已退出就不必再试。
+        match &reopened {
+            Ok(_) | Err(AcpError::Rpc { code: AUTH_REQUIRED, .. }) | Err(AcpError::Closed) => break,
+            Err(_) => {}
+        }
+    }
+    let (acp_id, opened, rebound) = match reopened {
+        Ok(v) => (prior_acp_id.to_string(), v, false),
+        Err(e) => match reopen_verdict(&e, prior_acp_id, || exchanged_turns(sid)) {
+            ReopenVerdict::StartNew => {
+                let created = match launched.peer.request(
+                    "session/new",
+                    json!({"cwd": cwd, "mcpServers": []}),
+                    Some(SETUP_TIMEOUT),
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return Err(fail(launched.abort(name, "建会话失败", &e))),
+                };
+                let Some(id) = created.get("sessionId").and_then(Value::as_str).map(str::to_string) else {
+                    launched.kill();
+                    return Err(fail(StartError::plain(format!("{name} 建会话没有返回 sessionId"))));
+                };
+                (id, created, true)
+            }
+            ReopenVerdict::Fail => return Err(fail(launched.abort(name, "会话没能恢复", &e))),
+        },
+    };
+    if let Err(e) = apply_permission_mode(&launched.peer, spec, name, &acp_id, &opened, tier) {
+        launched.kill();
+        return Err(fail(StartError::plain(e)));
+    }
+    let row = if rebound {
+        super::rebind_row(sid, &acp_id)
+    } else {
+        Ok(())
+    }
+    .and_then(|_| super::revive_row(sid, launched.pid));
+    if let Err(e) = row {
+        launched.kill();
+        return Err(fail(StartError::plain(format!("会话没能恢复：{e}"))));
+    }
+    failure::clear(sid);
+    register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests);
+    Ok(())
+}
+
+/// 接上已有会话依次试哪些方法：声明了 `sessionCapabilities.resume` 先 resume，声明了 `loadSession` 再 load。
+fn reopen_methods(initialized: &Value) -> Vec<&'static str> {
+    let caps = &initialized["agentCapabilities"];
+    let mut out = Vec::new();
+    if caps.pointer("/sessionCapabilities/resume").is_some_and(|v| !v.is_null()) {
+        out.push("session/resume");
+    }
+    if caps["loadSession"] == true {
+        out.push("session/load");
+    }
+    out
+}
+
+#[derive(Debug, PartialEq)]
+enum ReopenVerdict {
+    /// 原会话不存在、也没交换过回合：新开一个顶上。
+    StartNew,
+    /// 报「会话没能恢复」。
+    Fail,
+}
+
+/// 接不上原会话时怎么办（照 Orca `acpReopenTakeover`）。`exchanged` 只在原会话确实不存在时才查。
+fn reopen_verdict(e: &AcpError, prior_acp_id: &str, exchanged: impl FnOnce() -> bool) -> ReopenVerdict {
+    let not_found = match e {
+        AcpError::Rpc { code: RESOURCE_NOT_FOUND, .. } => true,
+        // kimi 2.8.1 实测：不认识的 id 回 -32602「Unknown sessionId」，data 里带回这个 id。
+        AcpError::Rpc { code: -32602, data: Some(d), .. } => d["sessionId"] == prior_acp_id,
+        _ => false,
+    };
+    if not_found && !exchanged() {
+        ReopenVerdict::StartNew
+    } else {
+        ReopenVerdict::Fail
+    }
+}
+
+/// 这条会话交换过回合没有：发过一句或收过回复。读不到会话行时按交换过算，不悄悄换掉。
+fn exchanged_turns(sid: i64) -> bool {
+    crate::open_store(&crate::db_path())
+        .ok()
+        .and_then(|store| store.session_header(sid).ok())
+        .is_none_or(|h| h.last_user_text.is_some() || h.last_ai_text.is_some())
+}
+
+/// 权限档在界面上的名字（出错提示用）。
+fn tier_label(tier: AcpTier) -> &'static str {
+    match tier {
+        AcpTier::Ask => "请求批准",
+        AcpTier::AcceptEdits => "接受编辑",
+        AcpTier::Auto => "替我批准",
+        AcpTier::FullAccess => "完全访问",
+    }
+}
+
+/// 这一档要写的 mode。这家没声明对应 mode 时：完全访问且由宿主答请求的（OpenCode）不写；请求批准不写
+/// （照 CLI 默认就会问）；其余退回请求批准那一档（照 Orca：存下的档这家没有时按询问走，绝不放宽）。
+fn wanted_mode(spec: &AcpLaunchSpec, tier: AcpTier) -> Option<&'static str> {
+    spec.modes.mode_for(tier).or(match tier {
+        AcpTier::Ask => None,
+        AcpTier::FullAccess if spec.full_access_answers_requests => None,
+        _ => spec.modes.ask,
+    })
+}
+
+#[derive(Debug, PartialEq)]
+enum ModeWrite {
+    /// `session/set_config_option`，带 category 为 mode 的那一项的 id。
+    ConfigOption(String),
+    /// `session/set_mode`。
+    SetMode,
+}
+
+/// 按 `session/new|resume|load` 的回包决定怎么写 mode：有 category 为 mode 的 `configOptions` 就用它
+/// （照 Orca `modeConfigId`），否则 `session/set_mode`。回包列了可选值而 `mode` 不在里面：`Err`。
+fn plan_mode_write(opened: &Value, mode: &str) -> Result<ModeWrite, ()> {
+    let option = opened["configOptions"]
+        .as_array()
+        .and_then(|list| list.iter().find(|o| o["category"] == "mode"));
+    if let Some(option) = option {
+        let id = option["id"].as_str().unwrap_or("mode").to_string();
+        return if select_values(option).iter().any(|v| v == mode) {
+            Ok(ModeWrite::ConfigOption(id))
+        } else {
+            Err(())
+        };
+    }
+    match opened.pointer("/modes/availableModes").and_then(Value::as_array) {
+        Some(list) if !list.iter().any(|m| m["id"] == mode) => Err(()),
+        // 没列可用 mode：照写，以返回结果为准。
+        _ => Ok(ModeWrite::SetMode),
+    }
+}
+
+/// select 型配置项的全部取值（选项可以分组：`{group, options:[…]}`）。
+fn select_values(option: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in option["options"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        match item["options"].as_array() {
+            Some(group) => out.extend(group.iter().filter_map(|o| o["value"].as_str().map(str::to_string))),
+            None => out.extend(item["value"].as_str().map(str::to_string)),
+        }
+    }
+    out
+}
+
+/// `session/set_config_option` 的回包里，这一项的当前值是不是写进去的那个。
+fn config_confirmed(reply: &Value, config_id: &str, mode: &str) -> bool {
+    reply["configOptions"]
+        .as_array()
+        .and_then(|list| list.iter().find(|o| o["id"] == config_id))
+        .is_some_and(|o| o["currentValue"] == mode)
+}
+
+/// 照用户选的档写 mode，设不上就失败（照 Orca `applyAcpHandshakePermissionMode`）：不悄悄停在 CLI 的
+/// 默认档，免得用户以为在「请求批准」，实际跑在更松的档上（或反过来）。
+fn apply_permission_mode(
+    peer: &Peer,
+    spec: &AcpLaunchSpec,
+    name: &str,
+    acp_id: &str,
+    opened: &Value,
+    tier: Option<AcpTier>,
+) -> Result<(), String> {
+    let Some(tier) = tier else { return Ok(()) };
+    let Some(mode) = wanted_mode(spec, tier) else { return Ok(()) };
+    let label = tier_label(tier);
+    let write = plan_mode_write(opened, mode).map_err(|_| format!("{name} 这一版没有『{label}』档"))?;
+    let refused = |e: AcpError| format!("{name} 没能切到『{label}』档：{e}");
+    match write {
+        ModeWrite::ConfigOption(config_id) => {
+            let reply = peer
+                .request(
+                    "session/set_config_option",
+                    json!({"sessionId": acp_id, "configId": config_id, "value": mode}),
+                    Some(SETUP_TIMEOUT),
+                )
+                .map_err(refused)?;
+            if !config_confirmed(&reply, &config_id, mode) {
+                return Err(format!("{name} 没能确认已切到『{label}』档"));
+            }
+        }
+        ModeWrite::SetMode => {
+            peer.request(
                 "session/set_mode",
                 json!({"sessionId": acp_id, "modeId": mode}),
                 Some(SETUP_TIMEOUT),
-            );
-        } else {
-            eprintln!("[acp] {provider} 没有 mode {mode}，权限照 CLI 自己的默认档");
+            )
+            .map_err(refused)?;
         }
     }
-
-    let sid = match create_row(provider, cwd, &acp_id, pid) {
-        Ok(sid) => sid,
-        Err(e) => return Err(fail(&mut child, e)),
-    };
-    let session = Arc::new(AcpSession {
-        peer,
-        child: Mutex::new(child),
-        acp_session_id: acp_id,
-        reply: Mutex::default(),
-        open_requests: Mutex::default(),
-        broker: broker.clone(),
-        auto_allow: full_access && spec.full_access_answers_requests,
-    });
-    sessions()
-        .lock()
-        .map_err(|_| "ACP 会话表锁失效")?
-        .insert(sid, session);
-    let _ = slot.set(sid);
-    crate::watch::emit_board_changed(&app, "acp-start");
-    Ok(sid)
+    Ok(())
 }
 
 pub(super) fn create_row(provider: &str, cwd: &str, acp_id: &str, pid: u32) -> Result<i64, String> {
@@ -232,8 +718,16 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
                 }),
                 None,
             );
-            if matches!(result, Err(AcpError::Closed)) {
-                return; // 进程退出由 Closed 处理收尾
+            match &result {
+                Err(AcpError::Closed) => return, // 进程退出由 Closed 处理收尾
+                // 回合失败显示在输入框上方（照 Orca `acpPromptFailureEnding`），不再吞掉。
+                Err(e) => failure::report(
+                    session_id,
+                    prompt_failure_kind(e),
+                    format!("{} 这一轮出错了：{e}", session.name),
+                    Some(error_words(e)),
+                ),
+                Ok(_) => {}
             }
             let reply = session.reply.lock().map(|r| r.clone()).unwrap_or_default();
             if let Ok(store) = crate::open_store(&crate::db_path()) {
@@ -246,11 +740,11 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
     Ok(())
 }
 
-/// 中断当前回合（`session/cancel`），挂着的权限卡一并撤掉。
+/// 中断当前回合（`session/cancel`），挂着的权限卡、提问卡一并撤掉。
 ///
 /// ACP 要求客户端取消后对仍挂着的 `session/request_permission` 回 `cancelled`；只发 cancel 不撤卡，
-/// 卡片和 agent 的回合都会挂到 APPROVAL_TIMEOUT（redteam-1 D3）。撤卡让 hold_external_approval
-/// 立即返回 Pass，ask_permission 据此回 cancelled。
+/// 卡片和 agent 的回合都会一直挂着（redteam-1 D3）。撤卡让 hold_external_approval 立即返回 Pass，
+/// 权限请求据此回 cancelled、提问回 `{action:"cancel"}`。
 pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
     let sent = session
@@ -263,9 +757,10 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     sent
 }
 
-/// 结束 ACP 进程。会话行由 Closed 处理收尾成 ended；之后「恢复」即在终端里接着这个会话。
+/// 结束 ACP 进程。会话行由 Closed 处理收尾成 ended；之后可以 [`reopen`] 回到对话，或在终端里接着。
 pub(crate) fn stop(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
+    session.stopping.store(true, Ordering::Release);
     let mut child = session.child.lock().map_err(|_| "ACP 进程锁失效")?;
     child.kill().map_err(|e| e.to_string())?;
     let _ = child.wait();
@@ -287,37 +782,54 @@ fn on_incoming(
         Incoming::Notification { .. } => {}
         Incoming::Request { id, method, params } => {
             let Some(peer) = peer.get().cloned() else { return };
-            if method != "session/request_permission" {
+            if method != "session/request_permission" && method != "elicitation/create" {
                 let _ = peer.respond(id, Err((-32601, format!("Meowo 不支持 {method}"))));
                 return;
             }
-            // 等人作答可能要几分钟，不能占着读线程。
+            // 等人作答可能要很久，不能占着读线程。
             let broker = broker.clone();
             let provider = provider.to_string();
             let _ = std::thread::Builder::new()
-                .name("acp-permission".into())
+                .name("acp-request".into())
                 .spawn(move || {
-                    let outcome = ask_permission(&broker, &provider, sid, &params);
-                    let _ = peer.respond(id, Ok(json!({"outcome": outcome})));
+                    let reply = if method == "elicitation/create" {
+                        ask_form(&broker, &provider, sid, &params)
+                    } else {
+                        Ok(json!({"outcome": ask_permission(&broker, &provider, sid, &params)}))
+                    };
+                    let _ = peer.respond(id, reply);
                 });
         }
-        Incoming::Closed => {
-            let removed = sessions().lock().ok().and_then(|mut s| s.remove(&sid));
-            if let Some(session) = removed {
-                for request_id in session.open_requests.lock().map(|r| r.clone()).unwrap_or_default() {
-                    broker.cancel_external_approval(&request_id);
-                }
-                if let Ok(mut child) = session.child.lock() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            }
-            if let Ok(store) = crate::open_store(&crate::db_path()) {
-                let _ = store.end_session(sid, crate::now_ms());
-            }
-            crate::watch::emit_board_changed(app, "acp-closed");
-        }
+        Incoming::Closed => on_closed(app, broker, sid),
     }
+}
+
+/// 进程退出：撤卡、收尾会话行。不是用户结束的，把 stderr 末尾作为原因显示出来（照 Orca 会话意外结束时
+/// 附 `stderrTail`）。只对还在会话表里的会话做一次。
+fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
+    let Some(session) = sessions().lock().ok().and_then(|mut s| s.remove(&sid)) else {
+        return;
+    };
+    for request_id in session.open_requests.lock().map(|r| r.clone()).unwrap_or_default() {
+        broker.cancel_external_approval(&request_id);
+    }
+    if let Ok(mut child) = session.child.lock() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if !session.stopping.load(Ordering::Acquire) {
+        let tail = session.stderr.settled_text(Duration::from_millis(500));
+        failure::report(
+            sid,
+            failure::classify(&tail),
+            format!("{} 进程意外退出", session.name),
+            (!tail.is_empty()).then_some(tail),
+        );
+    }
+    if let Ok(store) = crate::open_store(&crate::db_path()) {
+        let _ = store.end_session(sid, crate::now_ms());
+    }
+    crate::watch::emit_board_changed(app, "acp-closed");
 }
 
 fn on_update(sid: i64, params: &Value) {
@@ -331,6 +843,23 @@ fn on_update(sid: i64, params: &Value) {
     }
 }
 
+/// 一张卡挂到审批表上等人作答，记进 open_requests 以便中断、退出时撤回。不设截止时间。
+fn hold(broker: &crate::pty::PtyBroker, sid: i64, request: &ApprovalRequest) -> ApprovalDecision {
+    let session = get(sid);
+    if let Some(s) = &session {
+        if let Ok(mut open) = s.open_requests.lock() {
+            open.push(request.request_id.clone());
+        }
+    }
+    let decision = broker.hold_external_approval(request, NO_DEADLINE);
+    if let Some(s) = &session {
+        if let Ok(mut open) = s.open_requests.lock() {
+            open.retain(|id| id != &request.request_id);
+        }
+    }
+    decision
+}
+
 /// 一个 ACP 权限请求走现有审批卡，返回 ACP 的 `outcome` 对象。
 fn ask_permission(
     broker: &crate::pty::PtyBroker,
@@ -339,23 +868,18 @@ fn ask_permission(
     params: &Value,
 ) -> Value {
     let options = params["options"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    let session = get(sid);
+    // Antigravity 没有表单能力时把提问伪装成权限请求：做成提问卡，完全访问也不替用户答（照 Orca
+    // antigravity-dialect 「never auto-approve them, even in yolo mode」）。
+    if let Some(card) = interaction_question(provider, sid, params) {
+        let decision = hold(broker, sid, &card);
+        return interaction_outcome(&decision, options);
+    }
     // 完全访问：宿主替用户允许，不弹卡。
-    if session.as_ref().is_some_and(|s| s.auto_allow) {
+    if get(sid).is_some_and(|s| s.auto_allow) {
         return outcome_for(&ApprovalDecision::Allow, options);
     }
     let request = approval_request(provider, sid, params);
-    if let Some(s) = &session {
-        if let Ok(mut open) = s.open_requests.lock() {
-            open.push(request.request_id.clone());
-        }
-    }
-    let decision = broker.hold_external_approval(&request, APPROVAL_TIMEOUT);
-    if let Some(s) = &session {
-        if let Ok(mut open) = s.open_requests.lock() {
-            open.retain(|id| id != &request.request_id);
-        }
-    }
+    let decision = hold(broker, sid, &request);
     outcome_for(&decision, options)
 }
 
@@ -408,11 +932,333 @@ pub(crate) fn outcome_for(decision: &ApprovalDecision, options: &[Value]) -> Val
         .unwrap_or_else(|| json!({"outcome": "cancelled"}))
 }
 
-/// `session/new` 的回包里列了 `modes.availableModes` 时，`mode` 在不在里面；没列就当在（老 CLI 不报）。
-fn mode_available(created: &Value, mode: &str) -> bool {
-    match created.pointer("/modes/availableModes").and_then(Value::as_array) {
-        Some(list) => list.iter().any(|m| m.get("id").and_then(Value::as_str) == Some(mode)),
-        None => true,
+/// 提问卡：和 Claude 的 AskUserQuestion 同一形状（`{questions:[{question, header, options, multiSelect}]}`），
+/// 前端的提问表单直接渲染，答案按问题原文回来（`ApprovalDecision::Answer`）。
+fn question_card(provider: &str, sid: i64, call_id: &str, questions: Vec<Value>) -> ApprovalRequest {
+    ApprovalRequest {
+        session_id: sid,
+        request_id: format!("{QUESTION_PREFIX}{sid}-{call_id}-{}", crate::now_ms()),
+        provider: provider.to_string(),
+        tool_name: "AskUserQuestion".into(),
+        description: None,
+        input: serde_json::to_string_pretty(&json!({"questions": questions})).unwrap_or_else(|_| "{}".into()),
+        permission_suggestions: Vec::new(),
+        pre_tool_use: true,
+    }
+}
+
+/// toolCallId 以 `interaction_` 开头的权限请求是 Antigravity 的提问：标题是问题，选项名是答案。
+fn interaction_question(provider: &str, sid: i64, params: &Value) -> Option<ApprovalRequest> {
+    let call = &params["toolCall"];
+    let call_id = call["toolCallId"].as_str().filter(|id| id.starts_with("interaction_"))?;
+    let question = call["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or("Question");
+    let options: Vec<Value> = params["options"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|o| o["name"].as_str())
+        .map(|label| json!({"label": label}))
+        .collect();
+    Some(question_card(
+        provider,
+        sid,
+        call_id,
+        vec![json!({"question": question, "header": null, "multiSelect": false, "options": options})],
+    ))
+}
+
+/// Antigravity 只认它给的某一个选项，不收自由文字（Orca 同样只接受一个给定选项）；其他情况回 cancelled。
+fn interaction_outcome(decision: &ApprovalDecision, options: &[Value]) -> Value {
+    let ApprovalDecision::Answer(answers) = decision else {
+        return json!({"outcome": "cancelled"});
+    };
+    answers
+        .values()
+        .next()
+        .and_then(Value::as_str)
+        .and_then(|answer| options.iter().find(|o| o["name"] == answer.trim()))
+        .and_then(|o| o["optionId"].as_str())
+        .map(|id| json!({"outcome": "selected", "optionId": id}))
+        .unwrap_or_else(|| json!({"outcome": "cancelled"}))
+}
+
+/// `elicitation/create` 的 form 模式 → 提问卡，作答后回 `{action:"accept", content}`；撤回或跳过回
+/// `{action:"cancel"}`，拒绝回 `{action:"decline"}`。表单看不懂时回 -32602（照 Orca
+/// `acp-form-elicitation.ts` 的 `Unsupported ACP elicitation form`）。
+fn ask_form(
+    broker: &crate::pty::PtyBroker,
+    provider: &str,
+    sid: i64,
+    params: &Value,
+) -> Result<Value, (i64, String)> {
+    let form = parse_form(params).map_err(|e| (-32602, e))?;
+    let call_id = params["toolCallId"].as_str().unwrap_or("form");
+    let card = question_card(provider, sid, call_id, form.questions());
+    let decision = hold(broker, sid, &card);
+    Ok(form.reply(&decision))
+}
+
+#[derive(Debug)]
+enum FieldKind {
+    /// 自由输入。
+    Text,
+    /// 是 / 否。
+    Bool,
+    /// 选项（`value`, 显示名, 说明）；`multi` = 数组字段可多选；`other` = 选项里有 `other`，自由文字记作它。
+    Choice { choices: Vec<(String, String, Option<String>)>, multi: bool, other: bool },
+}
+
+#[derive(Debug)]
+struct FormField {
+    key: String,
+    /// 卡片上的问题原文，也是答案的键：同一表单里各不相同。
+    question: String,
+    header: Option<String>,
+    kind: FieldKind,
+    /// 写自由文字的配套字段（`<key>_other` 这类，照 Orca 的 OTHER_SUFFIXES）。
+    other_key: Option<String>,
+}
+
+#[derive(Debug)]
+struct Form {
+    fields: Vec<FormField>,
+}
+
+const OTHER_SUFFIXES: [&str; 3] = ["__other", "_custom", "_other"];
+const OTHER_CHOICE: &str = "other";
+const YES: &str = "Yes";
+const NO: &str = "No";
+
+/// 键按自然顺序排（`q2` 在 `q10` 前）：serde_json 的对象不保留原顺序，表单里的题号是唯一可靠的次序。
+fn natural_key(key: &str) -> Vec<(String, u64)> {
+    let mut out = Vec::new();
+    let mut text = String::new();
+    let mut digits = String::new();
+    for c in key.chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+        } else {
+            if !digits.is_empty() {
+                out.push((std::mem::take(&mut text), digits.parse().unwrap_or(u64::MAX)));
+                digits.clear();
+            }
+            text.push(c);
+        }
+    }
+    out.push((text, digits.parse().unwrap_or(0)));
+    out
+}
+
+fn plain_text_field(p: &Value) -> bool {
+    p["type"] == "string" && p.get("enum").is_none() && p.get("oneOf").is_none() && p.get("format").is_none()
+}
+
+fn parse_form(params: &Value) -> Result<Form, String> {
+    const UNSUPPORTED: &str = "Unsupported ACP elicitation form";
+    if params.get("mode").is_some_and(|m| m != "form") {
+        return Err(UNSUPPORTED.into());
+    }
+    let schema = &params["requestedSchema"];
+    let properties = schema["properties"].as_object().ok_or(UNSUPPORTED)?;
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .map(|r| r.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut message = params["message"].as_str().unwrap_or_default().trim();
+    // Antigravity 的表单消息只是个数（「The agent has 2 questions.」），每个字段的标题才是问题。
+    if message.starts_with("The agent has ") && (message.ends_with(" questions.") || message.ends_with(" a question.")) {
+        message = "";
+    }
+    let choice_list = |p: &Value| -> Option<Vec<(String, String, Option<String>)>> {
+        let one_of = if p["type"] == "array" { &p["items"]["anyOf"] } else { &p["oneOf"] };
+        if let Some(list) = one_of.as_array() {
+            return Some(
+                list.iter()
+                    .filter_map(|c| {
+                        let value = c["const"].as_str()?.to_string();
+                        let label = c["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(&value).to_string();
+                        Some((value, label, c["description"].as_str().map(str::to_string)))
+                    })
+                    .collect(),
+            );
+        }
+        let values = if p["type"] == "array" { &p["items"]["enum"] } else { &p["enum"] };
+        values.as_array().map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(|v| (v.to_string(), v.to_string(), None))
+                .collect()
+        })
+    };
+    // 先认出配套的自由文字字段，它们不单独成题。
+    let mut other_keys: HashMap<String, String> = HashMap::new();
+    for (key, p) in properties {
+        if choice_list(p).is_none() {
+            continue;
+        }
+        if let Some(other) = OTHER_SUFFIXES
+            .iter()
+            .map(|s| format!("{key}{s}"))
+            .find(|k| properties.get(k).is_some_and(plain_text_field) && !required.contains(&k.as_str()))
+        {
+            other_keys.insert(key.clone(), other);
+        }
+    }
+    let companions: Vec<&String> = other_keys.values().collect();
+    let mut keys: Vec<&String> = properties.keys().filter(|k| !companions.contains(k)).collect();
+    keys.sort_by_key(|k| natural_key(k));
+    if keys.is_empty() {
+        return Err(UNSUPPORTED.into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut fields = Vec::new();
+    for (index, key) in keys.into_iter().enumerate() {
+        let p = &properties[key.as_str()];
+        let other_key = other_keys.get(key).cloned();
+        let kind = match p["type"].as_str() {
+            Some("boolean") => FieldKind::Bool,
+            Some("string") | Some("array") => match choice_list(p) {
+                Some(mut choices) => {
+                    let other = other_key.is_some() && choices.iter().any(|c| c.0 == OTHER_CHOICE);
+                    if other {
+                        choices.retain(|c| c.0 != OTHER_CHOICE);
+                    }
+                    if choices.is_empty() && other_key.is_none() {
+                        return Err(UNSUPPORTED.into());
+                    }
+                    FieldKind::Choice { choices, multi: p["type"] == "array", other }
+                }
+                None if p["type"] == "array" => return Err(UNSUPPORTED.into()),
+                None => FieldKind::Text,
+            },
+            _ => return Err(UNSUPPORTED.into()),
+        };
+        let own: Vec<&str> = ["title", "description"]
+            .iter()
+            .filter_map(|k| p[*k].as_str().map(str::trim).filter(|t| !t.is_empty()))
+            .collect();
+        // 表单消息是共同的背景：只放在第一题（或没有自己文字的题）前面。
+        let mut parts: Vec<&str> = Vec::new();
+        if !message.is_empty() && (index == 0 || own.is_empty()) {
+            parts.push(message);
+        }
+        for t in own {
+            if !parts.contains(&t) {
+                parts.push(t);
+            }
+        }
+        let mut question = parts.join("\n\n");
+        if question.is_empty() {
+            question = key.clone();
+        }
+        // 答案按问题原文对回字段：同文的题加上字段名区分。
+        if !seen.insert(question.clone()) {
+            question = format!("{question}（{key}）");
+            seen.insert(question.clone());
+        }
+        fields.push(FormField {
+            key: key.clone(),
+            question,
+            header: p["title"].as_str().map(str::to_string),
+            kind,
+            other_key,
+        });
+    }
+    Ok(Form { fields })
+}
+
+impl Form {
+    fn questions(&self) -> Vec<Value> {
+        self.fields
+            .iter()
+            .map(|f| {
+                let (options, multi) = match &f.kind {
+                    FieldKind::Text => (Vec::new(), false),
+                    FieldKind::Bool => (vec![json!({"label": YES}), json!({"label": NO})], false),
+                    FieldKind::Choice { choices, multi, .. } => (
+                        choices
+                            .iter()
+                            .map(|(_, label, desc)| json!({"label": label, "description": desc}))
+                            .collect(),
+                        *multi,
+                    ),
+                };
+                json!({"question": f.question, "header": f.header, "multiSelect": multi, "options": options})
+            })
+            .collect()
+    }
+
+    /// 提问卡的决定 → elicitation 的回包。卡片把每题答案拼成一个字符串：选中的选项名（多选用 ", " 连），
+    /// 自由文字接在后面。这里按选项名拆回取值，剩下的文字写进配套字段，没有配套字段就原样作为取值。
+    fn reply(&self, decision: &ApprovalDecision) -> Value {
+        let answers = match decision {
+            ApprovalDecision::Answer(answers) => answers,
+            ApprovalDecision::Deny | ApprovalDecision::DenyWith(_) => return json!({"action": "decline"}),
+            _ => return json!({"action": "cancel"}),
+        };
+        let mut content = Map::new();
+        for f in &self.fields {
+            let Some(answer) = answers.get(&f.question).and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            match &f.kind {
+                FieldKind::Text => {
+                    content.insert(f.key.clone(), json!(answer));
+                }
+                FieldKind::Bool => {
+                    if answer == YES || answer == NO {
+                        content.insert(f.key.clone(), json!(answer == YES));
+                    }
+                }
+                FieldKind::Choice { choices, multi, other } => {
+                    let value_of = |part: &str| choices.iter().find(|c| c.1 == part).map(|c| c.0.clone());
+                    let (mut values, rest): (Vec<String>, Vec<&str>) = if let Some(v) = value_of(answer) {
+                        (vec![v], Vec::new())
+                    } else if *multi {
+                        let mut values = Vec::new();
+                        let mut rest = Vec::new();
+                        for part in answer.split(", ") {
+                            match value_of(part.trim()) {
+                                Some(v) => values.push(v),
+                                None => rest.push(part),
+                            }
+                        }
+                        (values, rest)
+                    } else {
+                        // 单选：前面是选项名、后面跟了补充文字的，拆开。
+                        match choices.iter().find(|c| answer.starts_with(&format!("{}, ", c.1))) {
+                            Some(c) => (vec![c.0.clone()], vec![&answer[c.1.len() + 2..]]),
+                            None => (Vec::new(), vec![answer]),
+                        }
+                    };
+                    let custom = rest.join(", ");
+                    let custom = custom.trim();
+                    if !custom.is_empty() {
+                        match &f.other_key {
+                            Some(other_key) => {
+                                content.insert(other_key.clone(), json!(custom));
+                                if *other {
+                                    values.push(OTHER_CHOICE.into());
+                                }
+                            }
+                            None if *multi || values.is_empty() => values.push(custom.to_string()),
+                            None => {}
+                        }
+                    }
+                    if *multi {
+                        content.insert(f.key.clone(), json!(values));
+                    } else if let Some(v) = values.into_iter().next() {
+                        content.insert(f.key.clone(), json!(v));
+                    }
+                }
+            }
+        }
+        json!({"action": "accept", "content": content})
     }
 }
 
@@ -420,12 +1266,227 @@ fn mode_available(created: &Value, mode: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// kimi 2.8.1 `session/new` 回包的真实形状（2026-12-01 探针）：mode 同时出现在 configOptions 与 modes 里。
+    fn kimi_opened() -> Value {
+        json!({
+            "sessionId": "s",
+            "modes": {"currentModeId": "default", "availableModes": [{"id": "default"}, {"id": "plan"}, {"id": "auto"}, {"id": "yolo"}]},
+            "configOptions": [
+                {"type": "select", "id": "model", "category": "model", "currentValue": "m", "options": [{"value": "m", "name": "M"}]},
+                {"type": "select", "id": "mode", "category": "mode", "currentValue": "default", "options": [
+                    {"value": "default", "name": "Default"}, {"value": "auto", "name": "Auto"}, {"value": "yolo", "name": "YOLO"}
+                ]}
+            ]
+        })
+    }
+
     #[test]
-    fn mode_is_checked_against_available_modes() {
-        let created = json!({"sessionId": "s", "modes": {"currentModeId": "default", "availableModes": [{"id": "default"}, {"id": "auto"}]}});
-        assert!(mode_available(&created, "auto"));
-        assert!(!mode_available(&created, "yolo"));
-        assert!(mode_available(&json!({"sessionId": "s"}), "auto"), "没列可用 mode 的老 CLI 照常设");
+    fn mode_write_prefers_config_option_and_fails_when_missing() {
+        assert_eq!(plan_mode_write(&kimi_opened(), "yolo"), Ok(ModeWrite::ConfigOption("mode".into())));
+        assert_eq!(plan_mode_write(&kimi_opened(), "accept-edits"), Err(()), "这一版没有的档：失败，不退回默认档");
+        // 没有 mode 配置项：按 availableModes 核对后走 set_mode。
+        let modes_only = json!({"sessionId": "s", "modes": {"availableModes": [{"id": "default"}, {"id": "auto"}]}});
+        assert_eq!(plan_mode_write(&modes_only, "auto"), Ok(ModeWrite::SetMode));
+        assert_eq!(plan_mode_write(&modes_only, "yolo"), Err(()));
+        // 什么都没列：照写，以返回结果为准。
+        assert_eq!(plan_mode_write(&json!({"sessionId": "s"}), "auto"), Ok(ModeWrite::SetMode));
+        // 分组的选项也认。
+        let grouped = json!({"configOptions": [{"id": "perm", "category": "mode", "options": [{"group": "g", "options": [{"value": "auto"}]}]}]});
+        assert_eq!(plan_mode_write(&grouped, "auto"), Ok(ModeWrite::ConfigOption("perm".into())));
+    }
+
+    #[test]
+    fn config_option_write_is_confirmed_by_current_value() {
+        let reply = json!({"configOptions": [{"id": "mode", "currentValue": "yolo"}]});
+        assert!(config_confirmed(&reply, "mode", "yolo"));
+        assert!(!config_confirmed(&reply, "mode", "auto"));
+        assert!(!config_confirmed(&json!({}), "mode", "yolo"), "回包没带当前值：确认不了");
+    }
+
+    #[test]
+    fn undeclared_tiers_fall_back_to_ask_never_wider() {
+        let agent = |id: &str| meowo_agent::registry::by_id(id).unwrap().acp().unwrap();
+        let kimi = agent("kimi");
+        assert_eq!(wanted_mode(kimi, AcpTier::AcceptEdits), Some("default"), "kimi 没有接受编辑档：按请求批准");
+        assert_eq!(wanted_mode(kimi, AcpTier::Auto), Some("yolo"));
+        assert_eq!(wanted_mode(kimi, AcpTier::FullAccess), Some("auto"));
+        // OpenCode 没有任何 mode：请求批准照 CLI 默认会问，完全访问由宿主逐条允许，都不写。
+        let opencode = agent("opencode");
+        assert_eq!(wanted_mode(opencode, AcpTier::Ask), None);
+        assert_eq!(wanted_mode(opencode, AcpTier::FullAccess), None);
+        assert_eq!(wanted_mode(opencode, AcpTier::Auto), None);
+    }
+
+    #[test]
+    fn prompt_failures_are_classified() {
+        let rpc = |code: i64, message: &str, data: Option<Value>| AcpError::Rpc { code, message: message.into(), data };
+        assert_eq!(prompt_failure_kind(&rpc(-32000, "Authentication required", None)), Kind::Auth);
+        // OpenCode 1.x 实录（Orca fixture opencode-v1-provider-error.jsonl）。
+        let provider = rpc(-32603, "Internal error: CAPTURE_PROVIDER_400", Some(json!({"service": "session", "errorName": "APIError"})));
+        assert_eq!(prompt_failure_kind(&provider), Kind::Provider);
+        assert_eq!(error_words(&provider), "Internal error: CAPTURE_PROVIDER_400");
+        let local = rpc(-32603, "Internal error", Some(json!({"errorName": "session.busy"})));
+        assert_eq!(prompt_failure_kind(&local), Kind::Other);
+        // data 是原话时用它。
+        let worded = rpc(-32603, "Internal error", Some(json!({"details": "401 Unauthorized"})));
+        assert_eq!(error_words(&worded), "401 Unauthorized");
+        assert_eq!(prompt_failure_kind(&worded), Kind::Auth);
+        assert_eq!(prompt_failure_kind(&AcpError::Timeout), Kind::Other);
+    }
+
+    #[test]
+    fn startup_errors_carry_stderr_tail() {
+        let e = AcpError::Rpc { code: -32603, message: "boom".into(), data: None };
+        let got = startup_error("Kimi", "握手失败", &e, "line1\nfatal: config broken");
+        assert_eq!(got.kind, Kind::Other);
+        assert!(got.message.starts_with("Kimi 握手失败"));
+        assert_eq!(got.detail.as_deref(), Some("boom\nline1\nfatal: config broken"));
+        let auth = startup_error("Kimi", "建会话失败", &AcpError::Rpc { code: -32000, message: "Authentication required".into(), data: Some(json!("no auth method id provided")) }, "");
+        assert_eq!(auth.kind, Kind::Auth);
+        assert!(auth.message.contains("没登录"));
+        assert_eq!(auth.detail.as_deref(), Some("no auth method id provided"));
+        assert!(StartError::plain("x").into_text() == "x");
+    }
+
+    #[test]
+    fn stderr_tail_keeps_only_the_last_bytes() {
+        let data: Vec<u8> = (0..10_000u32).flat_map(|i| format!("{i}\n").into_bytes()).collect();
+        let tail = StderrTail::follow(std::io::Cursor::new(data));
+        let text = tail.settled_text(Duration::from_secs(5));
+        assert!(text.len() <= STDERR_TAIL_BYTES);
+        assert!(text.ends_with("9999"));
+        assert!(!text.contains("\n10\n"));
+    }
+
+    #[test]
+    fn reopen_prefers_resume_then_load() {
+        let kimi = json!({"agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}, "list": {}}}});
+        assert_eq!(reopen_methods(&kimi), ["session/resume", "session/load"]);
+        assert_eq!(reopen_methods(&json!({"agentCapabilities": {"loadSession": true}})), ["session/load"]);
+        assert!(reopen_methods(&json!({"agentCapabilities": {}})).is_empty());
+    }
+
+    #[test]
+    fn reopen_starts_new_only_for_missing_unexchanged_sessions() {
+        let missing = AcpError::Rpc { code: -32002, message: "Resource not found".into(), data: None };
+        assert_eq!(reopen_verdict(&missing, "s1", || false), ReopenVerdict::StartNew);
+        assert_eq!(reopen_verdict(&missing, "s1", || true), ReopenVerdict::Fail, "交换过回合：报没能恢复，不悄悄新开");
+        // kimi 2.8.1 的「不认识这个 id」。
+        let kimi = AcpError::Rpc { code: -32602, message: "Invalid params: Unknown sessionId: s1".into(), data: Some(json!({"sessionId": "s1"})) };
+        assert_eq!(reopen_verdict(&kimi, "s1", || false), ReopenVerdict::StartNew);
+        let other_params = AcpError::Rpc { code: -32602, message: "bad cwd".into(), data: None };
+        assert_eq!(reopen_verdict(&other_params, "s1", || panic!("不该查回合")), ReopenVerdict::Fail);
+        let auth = AcpError::Rpc { code: -32000, message: "Authentication required".into(), data: None };
+        assert_eq!(reopen_verdict(&auth, "s1", || false), ReopenVerdict::Fail);
+        assert_eq!(reopen_verdict(&AcpError::Timeout, "s1", || false), ReopenVerdict::Fail);
+    }
+
+    fn answer(pairs: &[(&str, &str)]) -> ApprovalDecision {
+        ApprovalDecision::Answer(pairs.iter().map(|(k, v)| (k.to_string(), json!(v))).collect())
+    }
+
+    fn questions_of(card: &ApprovalRequest) -> Vec<Value> {
+        serde_json::from_str::<Value>(&card.input).unwrap()["questions"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn kimi_form_becomes_a_question_card() {
+        // kimi 2.8.1 实录（2026-12-01 探针）。
+        let params = json!({"sessionId": "s", "toolCallId": "0:call_x", "mode": "form", "message": "Which color do you prefer?",
+            "requestedSchema": {"type": "object", "properties": {"q0": {"type": "string", "title": "Which color do you prefer?",
+                "oneOf": [{"const": "Red", "title": "Red"}, {"const": "Blue", "title": "Blue"}]}}, "required": ["q0"]}});
+        let form = parse_form(&params).unwrap();
+        let card = question_card("kimi", 3, "0:call_x", form.questions());
+        assert!(card.request_id.starts_with(QUESTION_PREFIX) && !card.request_id.starts_with(crate::acp::REQUEST_PREFIX));
+        assert_eq!(card.tool_name, "AskUserQuestion");
+        let qs = questions_of(&card);
+        assert_eq!(qs.len(), 1);
+        assert_eq!(qs[0]["question"], "Which color do you prefer?", "消息与标题相同只出现一次");
+        assert_eq!(qs[0]["options"][1]["label"], "Blue");
+        assert_eq!(
+            form.reply(&answer(&[("Which color do you prefer?", "Blue")])),
+            json!({"action": "accept", "content": {"q0": "Blue"}})
+        );
+        assert_eq!(form.reply(&ApprovalDecision::Pass), json!({"action": "cancel"}), "中断撤卡：取消");
+        assert_eq!(form.reply(&ApprovalDecision::Deny), json!({"action": "decline"}));
+    }
+
+    #[test]
+    fn form_fields_map_to_options_free_text_and_back() {
+        let params = json!({"mode": "form", "message": "The agent has 4 questions.", "requestedSchema": {"properties": {
+            "q10": {"type": "string", "title": "Anything else?"},
+            "q2": {"type": "array", "title": "Features", "items": {"enum": ["auth", "billing"]}},
+            "q1": {"type": "string", "title": "Region", "enum": ["us", "eu"]},
+            "q3": {"type": "boolean", "title": "Ship it?"},
+            "q4": {"type": "string", "title": "Color", "oneOf": [{"const": "c1", "title": "Blue"}, {"const": "other", "title": "Other"}]},
+            "q4_other": {"type": "string", "title": "Color: other"}
+        }, "required": ["q1"]}});
+        let form = parse_form(&params).unwrap();
+        let qs = form.questions();
+        let texts: Vec<&str> = qs.iter().map(|q| q["question"].as_str().unwrap()).collect();
+        // 题号按自然顺序；Antigravity 式的「N questions」消息不当题面；配套字段不单独成题。
+        assert_eq!(texts, ["Region", "Features", "Ship it?", "Color", "Anything else?"]);
+        assert_eq!(qs[1]["multiSelect"], true);
+        assert_eq!(qs[2]["options"][0]["label"], "Yes");
+        assert_eq!(qs[3]["options"].as_array().unwrap().len(), 1, "other 选项改成自由输入");
+        assert!(qs[4]["options"].as_array().unwrap().is_empty());
+        let got = form.reply(&answer(&[
+            ("Region", "eu"),
+            ("Features", "auth, billing, audit"),
+            ("Ship it?", "No"),
+            ("Color", "Green please"),
+            ("Anything else?", "nope"),
+        ]));
+        assert_eq!(got["action"], "accept");
+        assert_eq!(
+            got["content"],
+            json!({"q1": "eu", "q2": ["auth", "billing", "audit"], "q3": false, "q4": "other", "q4_other": "Green please", "q10": "nope"})
+        );
+    }
+
+    #[test]
+    fn antigravity_form_uses_titles_and_other_companion() {
+        // agy 1.5 实录（2026-12-01 探针）：消息只有个数，选项值是序号，自由文字写进 q1_other。
+        let params = json!({"toolCallId": "call_1", "mode": "form", "message": "The agent has a question.", "requestedSchema": {"type": "object", "properties": {
+            "q1": {"type": "string", "title": "Which color do you prefer?", "oneOf": [{"const": "1", "title": "Red"}, {"const": "2", "title": "Blue"}]},
+            "q1_other": {"type": "string", "title": "Other", "description": "Optional free-form answer to: Which color do you prefer?"}}}});
+        let form = parse_form(&params).unwrap();
+        let qs = form.questions();
+        assert_eq!(qs.len(), 1);
+        assert_eq!(qs[0]["question"], "Which color do you prefer?");
+        let q = "Which color do you prefer?";
+        assert_eq!(form.reply(&answer(&[(q, "Blue")]))["content"], json!({"q1": "2"}));
+        assert_eq!(form.reply(&answer(&[(q, "Green")]))["content"], json!({"q1_other": "Green"}));
+        assert_eq!(form.reply(&answer(&[(q, "Red, but darker")]))["content"], json!({"q1": "1", "q1_other": "but darker"}));
+    }
+
+    #[test]
+    fn unsupported_forms_are_refused() {
+        assert!(parse_form(&json!({"mode": "url", "url": "https://x"})).is_err());
+        assert!(parse_form(&json!({"mode": "form", "requestedSchema": {"properties": {}}})).is_err());
+        assert!(parse_form(&json!({"mode": "form", "requestedSchema": {"properties": {"n": {"type": "number"}}}})).is_err());
+    }
+
+    #[test]
+    fn antigravity_interaction_request_is_a_question_not_an_approval() {
+        let params = json!({"toolCall": {"toolCallId": "interaction_7", "title": "Which file should I edit?"},
+            "options": [{"optionId": "o1", "name": "a.ts", "kind": "allow_once"}, {"optionId": "o2", "name": "b.ts", "kind": "allow_once"}]});
+        let card = interaction_question("antigravity", 5, &params).unwrap();
+        assert_eq!(card.tool_name, "AskUserQuestion");
+        let qs = questions_of(&card);
+        assert_eq!(qs[0]["question"], "Which file should I edit?");
+        assert_eq!(qs[0]["options"][1]["label"], "b.ts");
+        let options = params["options"].as_array().unwrap();
+        assert_eq!(
+            interaction_outcome(&answer(&[("Which file should I edit?", "b.ts")]), options),
+            json!({"outcome": "selected", "optionId": "o2"})
+        );
+        // 自由文字、撤回、普通的允许都不替用户选。
+        assert_eq!(interaction_outcome(&answer(&[("Which file should I edit?", "c.ts")]), options)["outcome"], "cancelled");
+        assert_eq!(interaction_outcome(&ApprovalDecision::Pass, options)["outcome"], "cancelled");
+        assert_eq!(interaction_outcome(&ApprovalDecision::Allow, options)["outcome"], "cancelled");
+        // 普通权限请求不是提问。
+        assert!(interaction_question("antigravity", 5, &json!({"toolCall": {"toolCallId": "call_1"}})).is_none());
     }
 
     fn options() -> Vec<Value> {
@@ -513,6 +1574,96 @@ mod tests {
         assert!(asked.is_some(), "询问档下写文件应当发权限请求");
         assert!(!dir.join("hello.txt").exists(), "拒绝后不应写出文件");
         assert!(acp_id.starts_with("session_"));
+    }
+
+    /// 真机：`cargo test -p meowo-app --lib acp::session::tests::real_kimi_mode_question_reopen -- --ignored --nocapture`。
+    /// 走宿主同一套函数：权限档经 configOptions 写入并核对；表单提问按提问卡的答案回给 kimi，它收到了答案；
+    /// 结束进程后在新进程里按声明的能力接上原会话；不存在的 id 判成「新开」。
+    #[test]
+    #[ignore]
+    fn real_kimi_mode_question_reopen() {
+        let exe = which_kimi().expect("本机没装 kimi");
+        let dir = std::env::temp_dir().join(format!("meowo-acp-reopen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = meowo_agent::registry::by_id("kimi").unwrap().acp().unwrap();
+        let cwd = dir.to_string_lossy().to_string();
+        let open = |rx_tx: std::sync::mpsc::Sender<Incoming>| {
+            let mut child = Command::new(&exe)
+                .args(spec.args)
+                .envs(spec.env.iter().copied())
+                .current_dir(&dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let stderr = StderrTail::follow(child.stderr.take().unwrap());
+            let peer = Peer::start(Box::new(child.stdout.take().unwrap()), Box::new(child.stdin.take().unwrap()), move |m| {
+                let _ = rx_tx.send(m);
+            });
+            let init = peer
+                .request("initialize", json!({"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "elicitation": {"form": {}}}}), Some(SETUP_TIMEOUT))
+                .unwrap();
+            (child, peer, init, stderr)
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (mut child, peer, _, _) = open(tx);
+        let created = peer.request("session/new", json!({"cwd": cwd, "mcpServers": []}), Some(SETUP_TIMEOUT)).unwrap();
+        let acp_id = created["sessionId"].as_str().unwrap().to_string();
+        apply_permission_mode(&peer, spec, "Kimi", &acp_id, &created, Some(AcpTier::Auto)).expect("替我批准档应能写入并确认");
+        let wrong = json!({"configOptions": [{"id": "mode", "category": "mode", "options": [{"value": "default"}]}]});
+        assert_eq!(
+            apply_permission_mode(&peer, spec, "Kimi", &acp_id, &wrong, Some(AcpTier::Auto)).unwrap_err(),
+            "Kimi 这一版没有『替我批准』档"
+        );
+        let p2 = peer.clone();
+        let answering = std::thread::spawn(move || {
+            let mut card = None;
+            while let Ok(m) = rx.recv() {
+                if let Incoming::Request { id, method, params } = m {
+                    if method == "elicitation/create" {
+                        let form = parse_form(&params).unwrap();
+                        let qs = form.questions();
+                        eprintln!("提问：{}", serde_json::to_string(&qs).unwrap());
+                        let q = qs[0]["question"].as_str().unwrap().to_string();
+                        let pick = qs[0]["options"].as_array().unwrap().last().unwrap()["label"].as_str().unwrap().to_string();
+                        let reply = form.reply(&ApprovalDecision::Answer([(q, json!(pick.clone()))].into_iter().collect()));
+                        eprintln!("回答：{reply}");
+                        p2.respond(id, Ok(reply)).unwrap();
+                        card = Some(pick);
+                    } else {
+                        p2.respond(id, Ok(json!({"outcome": {"outcome": "cancelled"}}))).unwrap();
+                    }
+                } else if let Incoming::Closed = m {
+                    break;
+                }
+            }
+            card
+        });
+        let done = peer.request(
+            "session/prompt",
+            json!({"sessionId": acp_id, "prompt": [{"type": "text", "text": "Use your question tool to ask me which color I prefer, with options Red and Blue. After I answer, reply with only the color I picked."}]}),
+            Some(Duration::from_secs(240)),
+        );
+        eprintln!("回合结束：{done:?}");
+        let _ = child.kill();
+        let _ = child.wait();
+        let picked = answering.join().unwrap().expect("应当收到表单提问");
+        assert_eq!(picked, "Blue");
+        // 新进程接上原会话。
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (mut child, peer, init, _) = open(tx);
+        let method = reopen_methods(&init)[0];
+        let reopened = peer.request(method, json!({"sessionId": acp_id, "cwd": cwd, "mcpServers": []}), Some(SETUP_TIMEOUT));
+        eprintln!("{method} → {:?}", reopened.as_ref().map(|v| v.get("modes").cloned()));
+        assert!(reopened.is_ok());
+        let missing = peer
+            .request(method, json!({"sessionId": "session_meowo_missing", "cwd": cwd, "mcpServers": []}), Some(SETUP_TIMEOUT))
+            .unwrap_err();
+        eprintln!("不存在的 id → {missing:?}");
+        assert_eq!(reopen_verdict(&missing, "session_meowo_missing", || false), ReopenVerdict::StartNew);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     fn which_kimi() -> Option<std::path::PathBuf> {

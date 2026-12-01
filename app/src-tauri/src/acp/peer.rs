@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,8 +21,9 @@ const MAX_LINE: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AcpError {
-    /// 对端返回的 JSON-RPC 错误。
-    Rpc { code: i64, message: String },
+    /// 对端返回的 JSON-RPC 错误。`data` 是错误的附加信息（OpenCode 在里面写 `errorName`，
+    /// 别家常写一段 `details` 原话），按错误分类和给用户看的原话都要用到。
+    Rpc { code: i64, message: String, data: Option<Value> },
     /// 连接已断（进程退出或管道关闭）。
     Closed,
     /// 等应答超时。
@@ -34,7 +35,7 @@ pub enum AcpError {
 impl std::fmt::Display for AcpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Rpc { code, message } => write!(f, "ACP 错误 {code}：{message}"),
+            Self::Rpc { code, message, .. } => write!(f, "ACP 错误 {code}：{message}"),
             Self::Closed => write!(f, "ACP 连接已断开"),
             Self::Timeout => write!(f, "ACP 请求超时"),
             Self::Io(e) => write!(f, "ACP 写入失败：{e}"),
@@ -57,6 +58,8 @@ pub struct Peer {
     writer: Mutex<Box<dyn Write + Send>>,
     pending: Arc<Mutex<HashMap<u64, Sender<Reply>>>>,
     next_id: AtomicU64,
+    /// 读线程已经读到头（对端退出）。在 [`Incoming::Closed`] 交给处理函数之前置位。
+    closed: Arc<AtomicBool>,
 }
 
 impl Peer {
@@ -67,10 +70,12 @@ impl Peer {
         on_incoming: impl Fn(Incoming) + Send + 'static,
     ) -> Arc<Peer> {
         let pending: Arc<Mutex<HashMap<u64, Sender<Reply>>>> = Arc::default();
+        let closed: Arc<AtomicBool> = Arc::default();
         let peer = Arc::new(Peer {
             writer: Mutex::new(writer),
             pending: pending.clone(),
             next_id: AtomicU64::new(1),
+            closed: closed.clone(),
         });
         std::thread::Builder::new()
             .name("acp-reader".into())
@@ -100,6 +105,7 @@ impl Peer {
                     .lock()
                     .map(|mut p| p.drain().map(|(_, tx)| tx).collect())
                     .unwrap_or_default();
+                closed.store(true, Ordering::Release);
                 for tx in waiters {
                     let _ = tx.send(Err(AcpError::Closed));
                 }
@@ -107,6 +113,11 @@ impl Peer {
             })
             .expect("起 ACP 读线程");
         peer
+    }
+
+    /// 对端是否已断开。处理函数在某段时间里不接 Closed（如会话还没挂上）时，事后用它补查。
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
     }
 
     fn write(&self, msg: &Value) -> Result<(), AcpError> {
@@ -189,6 +200,7 @@ fn route(
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string(),
+                    data: err.get("data").filter(|d| !d.is_null()).cloned(),
                 }),
                 None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
             };
@@ -213,7 +225,7 @@ mod tests {
                 line.clear();
                 let out = match msg.get("method").and_then(Value::as_str) {
                     Some("initialize") => json!({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":1}}),
-                    Some("boom") => json!({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32601,"message":"no"}}),
+                    Some("boom") => json!({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32601,"message":"no","data":{"errorName":"x"}}}),
                     Some("session/prompt") => {
                         prompt_id = Some(msg["id"].clone());
                         writeln!(to_client, "{}", json!({"jsonrpc":"2.0","method":"session/update","params":{"x":1}})).unwrap();
@@ -246,7 +258,7 @@ mod tests {
         assert_eq!(init["protocolVersion"], 1);
         assert_eq!(
             peer.request("boom", json!({}), Some(Duration::from_secs(5))),
-            Err(AcpError::Rpc { code: -32601, message: "no".into() })
+            Err(AcpError::Rpc { code: -32601, message: "no".into(), data: Some(json!({"errorName": "x"})) })
         );
         // 回合进行中对端发来通知和反向请求；在另一个线程里答复反向请求，回合才结束。
         let p2 = peer.clone();
@@ -278,8 +290,10 @@ mod tests {
         let p2 = peer.clone();
         let waiting = std::thread::spawn(move || p2.request("session/prompt", json!({}), None));
         std::thread::sleep(Duration::from_millis(50));
+        assert!(!peer.is_closed());
         drop(a_write); // 对端退出
         assert_eq!(waiting.join().unwrap(), Err(AcpError::Closed));
+        assert!(peer.is_closed());
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Incoming::Closed));
     }
 }

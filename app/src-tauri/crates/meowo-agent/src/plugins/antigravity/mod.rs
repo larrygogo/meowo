@@ -152,6 +152,12 @@ impl AgentPlugin for Antigravity {
         Some(&ACP)
     }
 
+    /// 对话界面里 agent 的提问（ACP `elicitation/create` 表单、Antigravity 的 `interaction_` 请求）由宿主
+    /// 做成提问卡（acp/session.rs），走 broker 的提问通道作答。终端会话不经这条路。
+    fn broker_question(&self) -> Option<&'static crate::caps::BrokerQuestionCap> {
+        Some(&crate::caps::BrokerQuestionCap)
+    }
+
     fn id(&self) -> AgentId {
         id::ANTIGRAVITY
     }
