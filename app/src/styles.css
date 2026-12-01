@@ -3723,17 +3723,17 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 .settings .agent-row-detail .agent-cfg > .row.agent-cfg-row { min-height: 44px; padding: var(--sp-4) 0; margin: 0; border: 0; background: transparent; }
 .agent-cfg-row .row-label { font-size: 13px; font-weight: var(--fw-regular); color: var(--stg-muted-fg); }
 .agent-cfg-row .dd-btn { height: 28px; }
-/* 命令 / 启动参数 / 环境变量：输入框占右侧，标签固定宽，和上面「新会话默认」的下拉同一条右边线。 */
-.agent-launch .agent-launch-row .row-text { flex: 0 0 96px; }
-.agent-launch-control { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--sp-4); }
-.agent-launch-input { height: 28px; padding: 0 var(--sp-8); font-family: var(--cc-mono); }
+/* 命令 / 启动参数 / 环境变量：三列网格（标签 | 输入框 | 动作），值框与报错都对齐输入框左边线。
+   环境变量每行用 subgrid 共享这三列：变量名落在标签列。 */
+.agent-launch-grid { display: grid; grid-template-columns: 136px minmax(0, 1fr) auto; column-gap: var(--sp-8); row-gap: var(--sp-6, 6px); align-items: center; padding: var(--sp-4) 0; }
+.agent-launch-label { font-size: 13px; color: var(--stg-muted-fg); }
+.agent-launch-section { grid-column: 1 / -1; margin-top: var(--sp-8); }
+.agent-launch-input { height: 28px; padding: 0 var(--sp-8); font-family: var(--cc-mono); font-size: 12px; }
 .agent-launch-input.is-invalid { border-color: var(--cc-err); }
-.agent-launch-err { margin: 0 0 var(--sp-4) 96px; font-size: 12px; line-height: 16px; color: var(--cc-err-text); }
-.agent-launch-env { display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-8) 0 var(--sp-4); }
-.agent-launch-env-title { font-size: 13px; font-weight: var(--fw-regular); color: var(--stg-muted-fg); }
-.agent-launch-env-row { display: flex; align-items: center; gap: var(--sp-4); }
-.agent-launch-env-name { flex: 0 0 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--cc-text); }
-.agent-launch-env-row .agent-launch-input.agent-launch-env-name-input { flex: 0 0 160px; }
+.agent-launch-err { grid-column: 2 / -1; margin: calc(-1 * var(--sp-2, 2px)) 0 0; font-size: 12px; line-height: 16px; color: var(--cc-err-text); }
+.agent-launch-env-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; }
+.agent-launch-env-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--cc-mono); font-size: 12px; color: var(--cc-text); }
+.agent-launch .agent-row-link:disabled { opacity: 0.45; cursor: default; }
 .agent-cfg-note { margin: var(--sp-4) 0 var(--sp-4); font-size: 12px; line-height: 16px; color: var(--stg-muted-fg); }
 /* 名单行上的权限徽章：改成了危险档（跳过确认、全自动）时用警示色。 */
 .agent-row-name .provider-badge.agent-row-risky { color: var(--cc-warn); border-color: color-mix(in srgb, var(--cc-warn) 45%, transparent); }

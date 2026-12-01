@@ -78,72 +78,69 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
   const errorOf = (field: "command" | "args" | "env") =>
     error?.field === field ? <p className="agent-launch-err" role="alert">{error.text}</p> : null;
 
+  const clearReplacing = (name: string) => setReplacing(({ [name]: _, ...rest }) => rest);
+  const commitReplacing = (name: string) => {
+    const value = replacing[name];
+    if (value) saveEnv(name, value, () => clearReplacing(name));
+  };
+
+  // 三列网格：标签 | 输入框 | 动作。命令、参数、每个环境变量的值框都落在同一条左边线上，
+  // 报错写在输入框正下方。
   return (
     <div className="agent-cfg agent-launch" data-testid={"agent-launch-custom-" + id}>
-      <div className="row agent-cfg-row agent-launch-row">
-        <div className="row-text">
-          <div className="row-label">{t.account.launchCommand}</div>
-        </div>
-        <div className="agent-launch-control">
-          <input
-            className={"ns-input agent-launch-input" + (missing ? " is-invalid" : "")}
-            data-testid={"agent-command-" + id}
-            type="text"
-            autoComplete="off"
-            spellCheck={false}
-            aria-label={t.account.launchCommand}
-            placeholder={info?.default_command ?? ""}
-            value={command}
-            onChange={(e) => setCommand(e.target.value)}
-            onBlur={() => saveCommand(command)}
-            onKeyDown={submitKeys(() => saveCommand(command), () => setCommand(saved.command))}
-          />
-          {saved.command && (
-            <button
-              type="button"
-              className="agent-row-link"
-              data-testid={"agent-command-reset-" + id}
-              onClick={() => { setCommand(""); saveCommand(""); }}
-            >
-              {t.account.launchCommandReset}
-            </button>
-          )}
-        </div>
-      </div>
-      {missing && (
-        <p className="agent-launch-err" role="alert" data-testid={"agent-command-missing-" + id}>
-          {t.account.launchCommandMissing}
-        </p>
-      )}
-      {errorOf("command")}
+      <div className="agent-launch-grid">
+        <div className="agent-launch-label">{t.account.launchCommand}</div>
+        <input
+          className={"ns-input agent-launch-input" + (missing ? " is-invalid" : "")}
+          data-testid={"agent-command-" + id}
+          type="text"
+          autoComplete="off"
+          spellCheck={false}
+          aria-label={t.account.launchCommand}
+          placeholder={info?.default_command ?? ""}
+          value={command}
+          onChange={(e) => setCommand(e.target.value)}
+          onBlur={() => saveCommand(command)}
+          onKeyDown={submitKeys(() => saveCommand(command), () => setCommand(saved.command))}
+        />
+        {saved.command ? (
+          <button
+            type="button"
+            className="agent-row-link"
+            data-testid={"agent-command-reset-" + id}
+            onClick={() => { setCommand(""); saveCommand(""); }}
+          >
+            {t.account.launchCommandReset}
+          </button>
+        ) : <span />}
+        {missing && (
+          <p className="agent-launch-err" role="alert" data-testid={"agent-command-missing-" + id}>
+            {t.account.launchCommandMissing}
+          </p>
+        )}
+        {errorOf("command")}
 
-      <div className="row agent-cfg-row agent-launch-row">
-        <div className="row-text">
-          <div className="row-label">{t.account.launchArgs}</div>
-        </div>
-        <div className="agent-launch-control">
-          <input
-            className={"ns-input agent-launch-input" + (error?.field === "args" ? " is-invalid" : "")}
-            data-testid={"agent-args-" + id}
-            type="text"
-            autoComplete="off"
-            spellCheck={false}
-            aria-label={t.account.launchArgs}
-            placeholder={t.account.launchArgsPlaceholder}
-            value={args}
-            onChange={(e) => setArgs(e.target.value)}
-            onBlur={saveArgs}
-            onKeyDown={submitKeys(saveArgs, () => setArgs(saved.args))}
-          />
-        </div>
-      </div>
-      {errorOf("args")}
+        <div className="agent-launch-label">{t.account.launchArgs}</div>
+        <input
+          className={"ns-input agent-launch-input" + (error?.field === "args" ? " is-invalid" : "")}
+          data-testid={"agent-args-" + id}
+          type="text"
+          autoComplete="off"
+          spellCheck={false}
+          aria-label={t.account.launchArgs}
+          placeholder={t.account.launchArgsPlaceholder}
+          value={args}
+          onChange={(e) => setArgs(e.target.value)}
+          onBlur={saveArgs}
+          onKeyDown={submitKeys(saveArgs, () => setArgs(saved.args))}
+        />
+        <span />
+        {errorOf("args")}
 
-      <div className="agent-launch-env" data-testid={"agent-env-" + id}>
-        <div className="row-label agent-launch-env-title">{t.account.launchEnv}</div>
+        <div className="agent-launch-label agent-launch-section" data-testid={"agent-env-" + id}>{t.account.launchEnv}</div>
         {saved.env_names.map((name) => (
           <div className="agent-launch-env-row" key={name} data-testid={`agent-env-row-${id}-${name}`}>
-            <code className="agent-launch-env-name">{name}</code>
+            <code className="agent-launch-env-name" title={name}>{name}</code>
             <input
               className="ns-input agent-launch-input"
               type="password"
@@ -153,17 +150,8 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
               placeholder={t.account.launchEnvSaved}
               value={replacing[name] ?? ""}
               onChange={(e) => setReplacing({ ...replacing, [name]: e.target.value })}
-              onKeyDown={submitKeys(
-                () => {
-                  const value = replacing[name];
-                  if (value) saveEnv(name, value, () => setReplacing(({ [name]: _, ...rest }) => rest));
-                },
-                () => setReplacing(({ [name]: _, ...rest }) => rest),
-              )}
-              onBlur={() => {
-                const value = replacing[name];
-                if (value) saveEnv(name, value, () => setReplacing(({ [name]: _, ...rest }) => rest));
-              }}
+              onKeyDown={submitKeys(() => commitReplacing(name), () => clearReplacing(name))}
+              onBlur={() => commitReplacing(name)}
             />
             <button
               type="button"
@@ -175,9 +163,9 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
             </button>
           </div>
         ))}
-        <div className="agent-launch-env-row agent-launch-env-add">
+        <div className="agent-launch-env-row">
           <input
-            className="ns-input agent-launch-input agent-launch-env-name-input"
+            className="ns-input agent-launch-input"
             data-testid={"agent-env-new-name-" + id}
             type="text"
             autoComplete="off"
@@ -202,7 +190,7 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
           />
           <button
             type="button"
-            className="provider-card-action provider-card-action-sm"
+            className="agent-row-link"
             data-testid={"agent-env-add-" + id}
             disabled={!newName.trim() || !newValue}
             onClick={addEnv}
