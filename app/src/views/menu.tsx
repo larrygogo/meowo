@@ -189,7 +189,7 @@ export function Dropdown<T extends string | number>({
     tag?: string;
     /** 选不到：按钮禁用，文字用禁用色（说明写原因）。 */
     disabled?: boolean;
-    /** 分区：与上一项不同时中间画一条分隔线（权限菜单照 Orca 分三区）。 */
+    /** 分区：与上一项不同时中间画一条分隔线（权限菜单分三区）。 */
     section?: number;
     /** 图标前的灰字前缀（「与所有智能体相同 ·」），不跟着高风险档变色。 */
     prefix?: string;

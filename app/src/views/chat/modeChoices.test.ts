@@ -79,7 +79,7 @@ describe("模式统一说法", () => {
         for (const choice of option.choices) expect(choice.desc && PERMISSION_TIER_OF[choice.desc], `${agent.id}.${choice.id}`).toBeTruthy();
       }
     }
-    // Claude 照 Orca 的档位与顺序；Kimi 的 auto 是完全访问，Claude 的 auto 是替我批准，不混。
+    // Claude 的档位与顺序固定；Kimi 的 auto 是完全访问，Claude 的 auto 是替我批准，不混。
     expect(modeChoiceViews(zh, optionOf("claude", "permission")).map((view) => view.short))
       .toEqual(["请求批准", "接受编辑", "替我批准", "完全访问", "使用 Claude 自己的设置"]);
     // 计划模式不在权限里，单独一栏（2026-12-01 用户：「计划模式和上面的权限根本不冲突，而且也不互斥」）。

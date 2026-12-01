@@ -349,7 +349,7 @@ export function NewSessionPanel({ onClose, prefill, onLaunched }: {
                         sub: view.desc,
                         // CLI 原名放右侧小字列，与桌面一致（第三轮 C8）。
                         detail: view.detail,
-                        // 权限档配统一图标、按分区画分隔线（照 Orca 的权限菜单）。
+                        // 权限档配统一图标、按分区画分隔线。
                         icon: view.tier ? <Icon glyph={permissionTierGlyph(view.tier)} size={14} /> : undefined,
                         section: view.section,
                       }))

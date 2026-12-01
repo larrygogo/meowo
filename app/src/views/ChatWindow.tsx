@@ -4274,7 +4274,7 @@ export function ChatWindow() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [continuingInTerminal, sessionId, history]);
   // 对话界面的失败（回合出错、未登录、服务商拒绝）显示在输入框上方；同一条只上屏一次。
-  // 未登录给去设置登录的入口（照 Orca 的登录按钮；登录流程在设置 › Agent）。
+  // 未登录给去设置登录的入口（登录流程在设置 › Agent）。
   const shownFailureSeq = useRef<{ session: number; seq: number } | null>(null);
   const acpFailure = history?.acpFailure ?? null;
   useEffect(() => {
@@ -6268,7 +6268,7 @@ export function ChatWindow() {
                     const busyBlocked = blockedReason !== null;
                     // 置灰的档：说明行换成原因（什么时候能用、该去哪里做）。
                     const optionDesc = blockedReason ?? modeDesc(String(option.value));
-                    // 权限档照 Orca 的菜单：每档配统一图标，分区之间画分隔线（2026-12-01 用户要求）。
+                    // 权限档菜单：每档配统一图标，分区之间画分隔线（2026-12-01 用户要求）。
                     const optionView = viewOf(String(option.value));
                     const previousSection = optionIndex > 0 ? viewOf(String(options[optionIndex - 1].value))?.section : undefined;
                     const sep = optionIndex > 0 && optionView?.section !== undefined && optionView.section !== previousSection

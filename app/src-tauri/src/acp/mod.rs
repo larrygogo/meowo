@@ -1,4 +1,4 @@
-//! 对话界面的后端：照 Orca 按家选结构化协议（decisions D5、D11）。
+//! 对话界面的后端：按家选结构化协议（decisions D5、D11）。
 //! - [`session`]：ACP（Kimi、OpenCode、Antigravity）；
 //! - [`claude`]：Claude 的 stream-json 控制协议；
 //! - [`codex`]：`codex app-server`。
@@ -37,7 +37,7 @@ pub(crate) fn rebind_row(sid: i64, new_id: &str) -> Result<(), String> {
 
 /// 对话界面判版本用的 CLI 版本：有上次读到的就直接用，后台再刷新一次；没有才当场探测。
 /// `--version` 慢的要近 1 秒（opencode 实测 910 ms），探测缓存过期后每个新对话会话都要等它。
-/// 照 Orca 启动时预跑探测（claude-cli-flag-prewarm.ts），见 [`prewarm_versions`]。刚升级 CLI 的那一次
+/// 启动时预跑探测，见 [`prewarm_versions`]。刚升级 CLI 的那一次
 /// 可能还按旧版本判，后台刷新后下一次就对。
 pub(crate) fn chat_cli_version(agent: &'static dyn meowo_agent::AgentPlugin) -> Option<String> {
     let id = agent.id().as_str().to_string();
@@ -330,7 +330,7 @@ pub(crate) async fn cancel_acp_turn(session_id: i64) -> Result<(), String> {
 
 /// 结束对话界面的进程；会话行收尾后，对话页的「恢复」即在终端里接着这个会话。
 /// `for_terminal`：「在终端继续」先过 [`check_continue_in_terminal`]，不过就报错、不关进程，
-/// 免得恢复失败时对话也没了（照 Orca 的先校验后动作，decisions D9）。
+/// 免得恢复失败时对话也没了（先校验后动作，decisions D9）。
 #[tauri::command]
 pub(crate) async fn stop_acp_session(session_id: i64, for_terminal: Option<bool>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {

@@ -23,7 +23,7 @@ export type PillOption<T extends string> = {
   group?: string;
   /** 选不到（说明行写原因）。 */
   disabled?: boolean;
-  /** 分区：与上一项不同时中间画一条分隔线（权限菜单照 Orca 分三区）。 */
+  /** 分区：与上一项不同时中间画一条分隔线（权限菜单分三区）。 */
   section?: number;
   /** 高风险档：胶囊与菜单项用危险色（同对话页的 is-risk）。 */
   risk?: boolean;

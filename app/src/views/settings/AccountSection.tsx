@@ -1585,7 +1585,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
           </button>
         </div>
       )}
-      {/* 所有 agent 共用的权限（照 Orca 设置 › Agents 顶上的「权限」），各行展开后可单独设。 */}
+      {/* 所有 agent 共用的权限，各行展开后可单独设。 */}
       {installedList.length > 0 && <AllAgentsPermission onChange={() => setLaunchTick((n) => n + 1)} />}
       {installedList.length > 0 && (
         <section className="agent-group" data-testid="agent-group-installed">

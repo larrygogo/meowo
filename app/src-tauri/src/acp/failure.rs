@@ -1,6 +1,6 @@
 //! 对话界面的失败提示：各宿主遇到回合出错、未登录、服务商拒绝时调 [`report`]，
 //! 对话页在输入框上方显示（`ChatHistoryDto.acp_failure`），下一句发出时 [`clear`]。
-//! 照 Orca 把错误做成对话里可见的一行（agent-session-failure-copy.ts），不让失败无声。
+//! 把错误做成对话里可见的一行，不让失败无声。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -71,7 +71,7 @@ pub(crate) fn current(session_id: i64) -> Option<ChatFailureDto> {
     table().lock().ok().and_then(|t| t.get(&session_id).cloned())
 }
 
-/// 按 CLI 或服务商的错误原文归类。照 Orca：401、unauthorized、未登录、auth required 归未登录；
+/// 按 CLI 或服务商的错误原文归类：401、unauthorized、未登录、auth required 归未登录；
 /// 额度、限流、密钥无效、模型不可用归服务商。
 pub(crate) fn classify(text: &str) -> Kind {
     let t = text.to_ascii_lowercase();

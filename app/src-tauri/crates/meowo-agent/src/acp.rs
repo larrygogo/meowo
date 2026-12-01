@@ -48,11 +48,10 @@ pub struct AcpLaunchSpec {
     /// 支持 ACP 的最低版本（低于它不给「对话界面」选项）。
     pub min_version: &'static str,
     pub modes: AcpModes,
-    /// 完全访问时追加在 `args` 后的启动参数（Antigravity `--dangerously-skip-permissions`，照 Orca
-    /// `fullAccessAtLaunch`）。
+    /// 完全访问时追加在 `args` 后的启动参数（Antigravity `--dangerously-skip-permissions`）。
     pub full_access_args: &'static [&'static str],
     /// 完全访问时宿主自己答权限请求（选「允许」，不弹卡）：没有放行 mode 的家（OpenCode）、或启动参数
-    /// 之外仍会来问的家（Antigravity），照 Orca `fullAccessAnswersRequests`。
+    /// 之外仍会来问的家（Antigravity）。
     pub full_access_answers_requests: bool,
     /// `initialize` 时附加声明的客户端能力（JSON 对象文本，合并进 `clientCapabilities`）。
     pub extra_client_capabilities: &'static str,
@@ -229,7 +228,7 @@ mod tests {
         assert_eq!(acp_permission_tier(by_id("kimi").unwrap().launch_options(), &none), None);
     }
 
-    /// 声明了对话界面的几家（照 Orca 的 ACP 启动表）。
+    /// 声明了对话界面的几家。
     #[test]
     fn chat_ui_agents_follow_orca_launch_specs() {
         let spec = |id: &str| by_id(id).unwrap().acp().unwrap();

@@ -124,7 +124,7 @@ static VARIANTS: [Variant; 1] = [Variant {
 
 pub struct Antigravity;
 
-/// 对话界面（照 Orca `antigravity-acp-launch-spec.ts`）：`agy acp`，ACP 会话与终端共用 agy 的对话库，
+/// 对话界面：`agy acp`，ACP 会话与终端共用 agy 的对话库，
 /// 恢复用 `--conversation`。
 /// - `AGY_CLI_DISABLE_AUTO_UPDATE`：防 Windows 上后台自更新抢焦点、中途换二进制（Orca 同款）。
 /// - 最低 1.5.5（Orca `antigravity-host-acp.ts`）。

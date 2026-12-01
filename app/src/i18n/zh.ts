@@ -2669,7 +2669,7 @@ export const zh = {
     chatUi: "新会话用对话界面",
     // 设置 › Agent 名单：已装一组、没装一组，点行就地展开。
     rosterInstalled: "已安装",
-    // 所有 agent 共用的权限（照 Orca 设置 › Agents 顶上的「权限」），各行可单独设。
+    // 所有 agent 共用的权限，各行可单独设。
     permissionAll: "权限",
     permissionAllHint: "每个 agent 不经询问能做什么，下面可以给某个 agent 单独设",
     permissionSameAsAll: "与所有 agent 相同",

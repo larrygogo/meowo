@@ -182,7 +182,7 @@ static VARIANTS: [Variant; 1] = [Variant {
 
 pub struct Opencode;
 
-/// 对话界面（照 Orca `acp-launch-registry.ts` 的 opencode 项）：`opencode acp`，ACP sessionId 就是
+/// 对话界面：`opencode acp`，ACP sessionId 就是
 /// opencode.db 里的会话 id，对话页照旧读物化后的记录，恢复用 `--session`。
 /// - `OPENCODE_CLIENT=acp`；`OPENCODE_ENABLE_QUESTION_TOOL=false`：1.x 的提问工具在 ACP 下答不了（Orca 注释）。
 /// - 最低 1.18.31（Orca `acp-minimum-versions.ts`）。

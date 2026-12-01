@@ -616,7 +616,7 @@ pub struct ChatHistoryDto {
     #[serde(default)]
     pub acp: bool,
     /// 对话界面最近一次失败（回合出错、未登录、服务商拒绝）。下一句发出时清掉。
-    /// 照 Orca 把错误做成对话里可见的一行，不让用户只看到「什么都没发生」。
+    /// 把错误做成对话里可见的一行，不让用户只看到「什么都没发生」。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub acp_failure: Option<ChatFailureDto>,

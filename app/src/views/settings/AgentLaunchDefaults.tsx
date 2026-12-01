@@ -42,7 +42,7 @@ export function permissionBadge(agent: AgentDescriptor, t: ReturnType<typeof use
   return { label: launchChoiceName(t, option, choice), risky: choice.risk };
 }
 
-/** 设置 › Agent 名单上方：所有 agent 共用的权限（照 Orca）。改了以后没单独设过的 agent 都跟着变。 */
+/** 设置 › Agent 名单上方：所有 agent 共用的权限。改了以后没单独设过的 agent 都跟着变。 */
 export function AllAgentsPermission({ onChange }: { onChange?: () => void }) {
   const t = useT();
   const [tier, setTier] = useState(loadAllAgentsTier);
@@ -96,7 +96,7 @@ export function AgentLaunchDefaults({ agent, onChange }: { agent: AgentDescripto
       {options.map((option) => {
         const label = t.newSession.launchOption[option.id] ?? option.id;
         const permission = option.id === agentPermissionOption(agent)?.id;
-        // 权限栏照 Orca：第一项「与所有 agent 相同 · 那一档」，分隔线后是各档（统一图标），
+        // 权限栏：第一项「与所有 agent 相同 · 那一档」，分隔线后是各档（统一图标），
         // 「使用 X 自己的设置」单独一区放最后。没单独设过 = 跟全局。
         const followed = permission ? followedChoice(option, loadAllAgentsTier()) : undefined;
         const followItem = permission ? [{

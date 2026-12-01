@@ -4080,8 +4080,7 @@ fn swap_unsent_resume(resume: &mut [String], provider: &str, session_id: &str, u
 }
 
 /// Claude 找不到 transcript 时 `--resume <id>` 必败（没发过消息就结束的对话会话，CLI 从没写过文件）。
-/// 照 Orca（claude-structured-launch-resolution.ts「--resume fails without a transcript; --session-id
-/// collides with an existing one」）：没有文件就换成 `--session-id <同一 id>`，左侧仍是同一行。
+/// `--resume` 在没有会话文件时会失败，`--session-id` 又不能和已有会话重名：没有文件就换成 `--session-id <同一 id>`，左侧仍是同一行。
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn swap_claude_resume_without_transcript(resume: &mut [String], provider: &str, sid: i64, session_id: &str) {
     if provider != "claude" {

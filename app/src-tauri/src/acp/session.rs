@@ -69,7 +69,7 @@ struct AcpSession {
     open_requests: Mutex<Vec<String>>,
     /// 撤卡要经审批表（中断时用）。
     broker: crate::pty::PtyBroker,
-    /// 完全访问且这家声明由宿主答权限请求：直接允许，不弹卡（照 Orca `fullAccessAnswersRequests`）。
+    /// 完全访问且这家声明由宿主答权限请求：直接允许，不弹卡。
     /// 提问不在此列。
     auto_allow: bool,
     stderr: StderrTail,
