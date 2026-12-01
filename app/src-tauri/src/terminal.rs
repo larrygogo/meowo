@@ -461,7 +461,7 @@ pub(crate) fn resume_argv_for(provider: Option<&str>, session_id: Option<&str>) 
             if sub.is_empty() {
                 return None;
             }
-            let mut argv = crate::relay::augment_argv(a.id(), a.launch_argv());
+            let mut argv = crate::relay::augment_argv(a.id(), crate::agent_launch::session_argv(a));
             argv.extend(sub.iter().map(|s| s.to_string()));
             argv.push(session_id.to_string());
             Some(argv)
@@ -981,6 +981,17 @@ pub(crate) fn prepare_launch_profile(provider: &str, profile: Option<&str>, cwd:
 }
 
 pub(crate) fn launch_env_for_exact_profile(
+    agent: &'static dyn meowo_agent::AgentPlugin,
+    profile: Option<&str>,
+) -> Vec<(String, String)> {
+    // 用户在设置里给这家填的环境变量放最前：后面 Meowo 自己的变量同名时覆盖它（代理、中转、账号隔离）。
+    let mut env = crate::agent_launch::user_env(agent.id());
+    env.extend(base_launch_env(agent, profile));
+    env
+}
+
+/// 不含用户自填环境变量的那部分（worktree 的 setup 脚本用：那不是会话，见 decisions D2）。
+pub(crate) fn base_launch_env(
     agent: &'static dyn meowo_agent::AgentPlugin,
     profile: Option<&str>,
 ) -> Vec<(String, String)> {
@@ -1678,7 +1689,7 @@ fn resolve_resume_plan(
     // 未知 agent、或该 agent 未声明 resume 子命令 → 空 argv：调用方的 spawn 会失败并回滚复活，
     // 好过拿 claude 的参数去拉起别的 CLI。
     let resume = agent
-        .and_then(|a| a.resume_argv(session_id))
+        .and_then(|a| crate::agent_launch::resume_argv(a, session_id))
         .unwrap_or_default();
     (resolved, resume)
 }
@@ -2089,7 +2100,9 @@ pub(crate) async fn new_session_inner(
             &profile_env,
             Some(std::path::Path::new(&dir)),
         )?;
-        let mut argv = agent.launch_argv();
+        // 设置里填的自定义命令找不到：报错，不悄悄换回默认程序。
+        crate::agent_launch::check_command(agent)?;
+        let mut argv = crate::agent_launch::session_argv(agent);
         argv.extend(crate::session_settings::args_for_selections(
             agent,
             &selections,
@@ -3965,7 +3978,7 @@ pub(crate) fn reopen_pending_with(
     let active_profile = crate::profile::active_id(agent.id().as_str());
     let env = launch_env_for_profile(Some(&launch.provider), active_profile.as_deref());
     let profile_env = crate::profile::env_of(agent.id(), active_profile.as_deref());
-    let mut argv = agent.launch_argv();
+    let mut argv = crate::agent_launch::session_argv(agent);
     argv.extend(crate::session_settings::args_for_selections(
         agent,
         &selections,

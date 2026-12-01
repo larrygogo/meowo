@@ -98,6 +98,10 @@ impl Variant {
                 .find_map(crate::launch::resolve_on_path)
                 .map(|head| vec![head])
         });
+        // 用户在设置里给这家填了自定义命令：一律用它，找不到也不退回探测结果（见 command_override）。
+        let launch = crate::command_override::launch_head(id.as_str())
+            .map(|head| vec![head])
+            .or(launch);
         Installation {
             id,
             variant_tag: self.tag,

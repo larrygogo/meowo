@@ -479,6 +479,17 @@ fn update_secret_at(path: &std::path::Path, agent: &str, secret: &str) -> Result
     write_secrets_to(path, &secrets)
 }
 
+/// 按任意键读加密存储里的一条（每家 agent 的环境变量值用 `agent-env/<id>/<名字>` 作键，
+/// 与中转密钥共用一份存储，见 `agent_launch`）。
+pub(crate) fn named_secret(key: &str) -> Option<String> {
+    read_secrets().get(key).filter(|s| !s.is_empty()).cloned()
+}
+
+/// 写入或删除（空值）加密存储里的一条。
+pub(crate) fn set_named_secret(key: &str, value: &str) -> Result<(), String> {
+    update_secret(key, value)
+}
+
 fn has_secret(id: &str) -> bool {
     read_secrets().get(id).is_some_and(|s| !s.is_empty())
 }

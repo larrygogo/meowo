@@ -690,13 +690,16 @@ impl AgentPlugin for CatalogPlugin {
 
     /// 基础档的可执行可能叫别名（Orca `detectCmdAliases`）：主名不在 PATH 上时试别名。
     fn launch_argv(&self) -> Vec<String> {
+        if let Some(head) = crate::command_override::launch_head(self.config.id.as_str()) {
+            return vec![head];
+        }
         vec![self
             .first_on_path()
             .unwrap_or_else(|| self.config.detect_cmd.to_string())]
     }
 
     fn is_installed(&self) -> bool {
-        self.first_on_path().is_some()
+        crate::command_override::get(self.config.id.as_str()).is_some() || self.first_on_path().is_some()
     }
 
     fn extra_launch_args(
