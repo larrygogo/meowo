@@ -614,9 +614,10 @@ export function setAgentEnv(agentId: string, name: string, value: string | null)
   return invoke("set_agent_env", { agentId, name, value });
 }
 
-/** 结束对话界面（ACP）的进程；之后对话页的「恢复」在终端里接着这个会话。 */
-export function stopAcpSession(sessionId: number): Promise<void> {
-  return invoke("stop_acp_session", { sessionId });
+/** 结束对话界面（ACP）的进程；之后对话页的「恢复」在终端里接着这个会话。
+ *  forTerminal：先核对会话能在终端恢复（所属账号还在），不能就报错、不关进程。 */
+export function stopAcpSession(sessionId: number, opts?: { forTerminal?: boolean }): Promise<void> {
+  return invoke("stop_acp_session", { sessionId, forTerminal: opts?.forTerminal ?? false });
 }
 
 export function sendBackgroundPrompt(sessionId: number, text: string): Promise<void> {

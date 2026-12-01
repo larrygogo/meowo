@@ -90,9 +90,16 @@ pub(crate) async fn cancel_acp_turn(session_id: i64) -> Result<(), String> {
 }
 
 /// 结束对话界面的进程；会话行收尾后，对话页的「恢复」即在终端里接着这个会话。
+/// `for_terminal`：「在终端继续」先核对这条会话能不能在终端恢复（所属账号还在），不能就报错、
+/// 不关进程，免得恢复失败时对话也没了（redteam-2 N1）。
 #[tauri::command]
-pub(crate) async fn stop_acp_session(session_id: i64) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || stop(session_id))
-        .await
-        .map_err(|e| e.to_string())?
+pub(crate) async fn stop_acp_session(session_id: i64, for_terminal: Option<bool>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if for_terminal == Some(true) {
+            crate::terminal::ensure_resumable_profile(session_id)?;
+        }
+        stop(session_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

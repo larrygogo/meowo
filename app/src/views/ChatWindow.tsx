@@ -4222,7 +4222,7 @@ export function ChatWindow() {
     setContinuingInTerminal(sessionId);
     setSendError("");
     try {
-      await stopAcpSession(sessionId);
+      await stopAcpSession(sessionId, { forTerminal: true });
     } catch (error) {
       setContinuingInTerminal(null);
       setSendError(formatBackendError(error, t.locale));

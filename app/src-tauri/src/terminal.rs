@@ -498,6 +498,17 @@ fn profile_of_session(session_id: &str) -> Option<String> {
     store.session_profile(sid).ok().flatten()
 }
 
+/// 按会话行 id 核对：这条会话的所属账号还在，能在终端恢复。读不到会话行时放行，交给恢复本身报错。
+pub(crate) fn ensure_resumable_profile(sid: i64) -> Result<(), String> {
+    let Ok(store) = open_store(&db_path()) else {
+        return Ok(());
+    };
+    let Ok(header) = store.session_header(sid) else {
+        return Ok(());
+    };
+    ensure_session_profile_available(&header.provider, &header.cc_session_id)
+}
+
 fn ensure_session_profile_available(provider: &str, session_id: &str) -> Result<(), String> {
     // 跨账号迁移的 agent 恢复时用当前活跃账号；旧账号即使已删除，也不该阻止一个仍能在
     // 其他目录找到 transcript 的会话被接管。目标账号由 active_id 保证一定是已注册且

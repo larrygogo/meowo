@@ -78,6 +78,9 @@ pub(crate) fn start(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    // 外层会话的标记不能漏给它（与 Claude、Codex 宿主一致）：继承的 MEOWO_PROFILE 会让 reporter
+    // 把这条会话记到外层账号上，「在终端继续」时按那个账号找目录，找不到就报「账号已被删除」（redteam-2 N1）。
+    crate::clean_env::strip_inherited_agent_env_cmd(&mut cmd, true);
     for (k, v) in env {
         cmd.env(k, v);
     }
