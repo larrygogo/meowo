@@ -209,6 +209,12 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "remote/bind_failed", tail: true, zh: "无法监听这个端口", en: "Couldn't listen on this port" },
   // ── 设置落盘（settings.rs save_settings_unlocked）──
   // T-2（2026-11-12）：写盘失败此前是系统原话（「拒绝访问。 (os error 5)」），没主语也没下一步。
+  // ── 每家 Agent 的自定义命令 / 启动参数 / 环境变量（agent_launch.rs）──
+  { m: "agent_launch/command_missing", tail: true, zh: "找不到设置里填的程序", en: "Can't find the program set for this agent" },
+  { m: "agent_launch/unclosed_quote", exact: true, zh: "启动参数里有没闭合的引号", en: "The launch arguments have an unclosed quote" },
+  { m: "agent_launch/env_name_invalid", exact: true, zh: "变量名只能用字母、数字和下划线，不能以数字开头", en: "Use letters, digits and underscores only, not starting with a digit" },
+  { m: "agent_launch/env_value_empty", exact: true, zh: "值不能是空的", en: "The value can't be empty" },
+  { m: "agent_launch/env_reserved", tail: true, zh: "这个变量由 Meowo 自己设置，不能改", en: "Meowo sets this variable itself" },
   { m: "settings/write_failed", tail: true, zh: "配置文件可能只读或被占用", en: "The settings file may be read-only or locked" },
   // ── 诊断日志（diaglog.rs）──
   { m: "diag/bad_extension", exact: true, zh: "只能导出成 .txt 或 .log 文件", en: "Export only to .txt or .log files" },

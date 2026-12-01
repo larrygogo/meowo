@@ -46,6 +46,11 @@ const api = vi.hoisted(() => ({
   availableTerminals: vi.fn(),
   // 发图工具没接上的提示里「在文件夹中显示」。
   revealTerminalPath: vi.fn(),
+  // 每家的自定义命令 / 启动参数 / 环境变量
+  agentLaunchInfo: vi.fn(),
+  setAgentCommand: vi.fn(),
+  setAgentLaunchArgs: vi.fn(),
+  setAgentEnv: vi.fn(),
 }));
 vi.mock("../api", async (o) => ({ ...(await o<typeof import("../api")>()), ...api }));
 // 确认框统一走 appConfirm（应用主题原生小窗）；沿用 dialog.confirm 变量名以保住既有断言。
@@ -141,6 +146,10 @@ beforeEach(() => {
   api.listRelayModels.mockResolvedValue([]);
   api.setRelaySecret.mockResolvedValue(undefined);
   api.logoutAgent.mockResolvedValue(undefined);
+  api.agentLaunchInfo.mockResolvedValue({ default_command: "C:/bin/claude.exe", command_missing: null });
+  api.setAgentCommand.mockResolvedValue({ default_command: "claude", command_missing: null });
+  api.setAgentLaunchArgs.mockResolvedValue(undefined);
+  api.setAgentEnv.mockResolvedValue(undefined);
   dialog.confirm.mockReset();
   dialog.confirm.mockResolvedValue(true);
   // 默认：bin 目录都在 PATH 上（无提示条），个别用例再覆盖。
@@ -1109,6 +1118,82 @@ describe("AccountSection 新会话默认（每家一份）", () => {
     render(<AccountSection />);
     await screen.findByTestId("agent-launch-defaults-claude");
     expect(screen.queryByTestId("agent-perm-claude")).toBeNull();
+  });
+});
+
+describe("AccountSection 自定义命令 / 启动参数 / 环境变量", () => {
+  it("命令框占位是 Meowo 现在用的程序，失焦保存，找不到程序就地报错", async () => {
+    render(<AccountSection />);
+    const input = (await screen.findByTestId("agent-command-claude")) as HTMLInputElement;
+    await waitFor(() => expect(input.placeholder).toBe("C:/bin/claude.exe"));
+    api.setAgentCommand.mockResolvedValue({ default_command: "claude", command_missing: "D:/nope.exe" });
+    fireEvent.change(input, { target: { value: "  D:/nope.exe " } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(api.setAgentCommand).toHaveBeenCalledWith("claude", "D:/nope.exe"));
+    expect(await screen.findByTestId("agent-command-missing-claude")).toBeTruthy();
+  });
+
+  it("启动参数引号没闭合：后端拒收，提示在参数下面", async () => {
+    api.setAgentLaunchArgs.mockRejectedValue("agent_launch/unclosed_quote");
+    render(<AccountSection />);
+    const input = await screen.findByTestId("agent-args-claude");
+    fireEvent.change(input, { target: { value: '--foo "a b' } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(await screen.findByText("启动参数里有没闭合的引号")).toBeTruthy();
+  });
+
+  it("已存的参数切成标签块：后面接着打字是追加，点叉删掉一块后按原规则写回", async () => {
+    api.getSettings.mockResolvedValue({ sticker_quota_providers: [], agent_launch: { claude: { command: "", args: `--foo 'a b' --bar`, env_names: [] } } });
+    render(<AccountSection />);
+    expect((await screen.findByTestId("agent-arg-chip-claude-1")).textContent).toBe("a b");
+    const input = screen.getByTestId("agent-args-claude");
+    fireEvent.change(input, { target: { value: "--verbose" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(api.setAgentLaunchArgs).toHaveBeenCalledWith("claude", `--foo 'a b' --bar --verbose`));
+    fireEvent.click(screen.getByTestId("agent-arg-remove-claude-0"));
+    await waitFor(() => expect(api.setAgentLaunchArgs).toHaveBeenCalledWith("claude", `'a b' --bar --verbose`));
+  });
+
+  it("结尾带反斜杠的参数追加、删除后不和下一个并在一起；草稿没回车就点叉也不丢", async () => {
+    api.getSettings.mockResolvedValue({ sticker_quota_providers: [], agent_launch: { claude: { command: "", args: String.raw`--add-dir 'C:\proj\'`, env_names: [] } } });
+    render(<AccountSection />);
+    const input = await screen.findByTestId("agent-args-claude");
+    fireEvent.change(input, { target: { value: "--verbose" } });
+    fireEvent.blur(input);
+    fireEvent.click(screen.getByTestId("agent-arg-remove-claude-0"));
+    await waitFor(() => expect(api.setAgentLaunchArgs).toHaveBeenCalledTimes(2));
+    expect(api.setAgentLaunchArgs.mock.calls[0]).toEqual(["claude", String.raw`--add-dir 'C:\proj\' --verbose`]);
+    expect(api.setAgentLaunchArgs.mock.calls[1]).toEqual(["claude", String.raw`'C:\proj\' --verbose`]);
+  });
+
+  it("已保存的环境变量只显示名字和打码，不回显值；名字里打等号跳到值，添加、删除走 setAgentEnv", async () => {
+    api.getSettings.mockResolvedValue({ sticker_quota_providers: [], agent_launch: { claude: { command: "", args: "", env_names: ["API_KEY"] } } });
+    render(<AccountSection />);
+    const chip = await screen.findByTestId("agent-env-row-claude-API_KEY");
+    expect(chip.textContent).toBe("API_KEY=••••");
+    expect(chip.querySelector("input")).toBeNull();
+    const name = screen.getByTestId("agent-env-new-name-claude") as HTMLInputElement;
+    const value = screen.getByTestId("agent-env-new-value-claude") as HTMLInputElement;
+    expect(value.type).toBe("password");
+    name.focus();
+    fireEvent.change(name, { target: { value: "LC_TEST_VAR=" } });
+    expect(name.value).toBe("LC_TEST_VAR");
+    expect(document.activeElement).toBe(value);
+    fireEvent.change(value, { target: { value: "hello" } });
+    fireEvent.keyDown(value, { key: "Enter" });
+    await waitFor(() => expect(api.setAgentEnv).toHaveBeenCalledWith("claude", "LC_TEST_VAR", "hello"));
+    await waitFor(() => expect(value.value).toBe(""));
+    fireEvent.click(screen.getByTestId("agent-env-remove-claude-API_KEY"));
+    await waitFor(() => expect(api.setAgentEnv).toHaveBeenCalledWith("claude", "API_KEY", null));
+  });
+
+  it("MEOWO_ 开头的变量被拒，提示原因", async () => {
+    api.setAgentEnv.mockRejectedValue("agent_launch/env_reserved: MEOWO_X");
+    render(<AccountSection />);
+    fireEvent.change(await screen.findByTestId("agent-env-new-name-claude"), { target: { value: "MEOWO_X" } });
+    fireEvent.change(screen.getByTestId("agent-env-new-value-claude"), { target: { value: "1" } });
+    fireEvent.click(screen.getByTestId("agent-env-add-claude"));
+    expect(await screen.findByText(/这个变量由 Meowo 自己设置，不能改/)).toBeTruthy();
   });
 });
 

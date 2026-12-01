@@ -931,6 +931,9 @@ pub trait AgentPlugin: Sync {
     /// 快照，未必含刚装好的 agent（native installer 只改持久 PATH），裸名会让 wt/powershell 报
     /// 0x80070002。候选全不中时回退裸名交给 PATH 兜底。
     fn launch_argv(&self) -> Vec<String> {
+        if let Some(head) = crate::command_override::launch_head(self.id().as_str()) {
+            return vec![head];
+        }
         if let Some(i) = self.resolve() {
             return i.launch_argv();
         }
@@ -965,7 +968,9 @@ pub trait AgentPlugin: Sync {
     /// （给它们加上会让「候选全不中即回退裸名」的单测随跑测机器的 PATH 漂移），故在此统一兜底一次。
     /// 两条路径都命中不了才算未装，此时 `launch_argv` 回退的裸名确实解析不出可执行。
     fn is_installed(&self) -> bool {
-        self.resolve().is_some_and(|i| i.is_launchable())
+        // 自定义命令找不到时仍算「已装」：这家要留在已装列表里，用户才能在展开行看到报错、改回来。
+        crate::command_override::get(self.id().as_str()).is_some()
+            || self.resolve().is_some_and(|i| i.is_launchable())
             || self
                 .variants()
                 .first()

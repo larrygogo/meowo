@@ -254,6 +254,10 @@ pub(crate) mod test_version {
 /// 平时只在缓存失效后的第一次要求等待器时付一次探测。
 #[cfg(not(test))]
 fn cli_version(provider: &str) -> Option<String> {
+    // 用户在设置里给这家填了自定义命令时，探的是那个程序的版本（与宿主一致）。
+    if let Some(dir) = crate::db_path().and_then(|p| p.parent().map(std::path::Path::to_path_buf)) {
+        meowo_agent::command_override::load_from_settings_file(&dir.join("settings.json"));
+    }
     let plugin = meowo_agent::by_id(provider)?;
     let argv = plugin
         .resolve()

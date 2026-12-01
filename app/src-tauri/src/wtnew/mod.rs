@@ -739,7 +739,13 @@ fn desktop_options(provider: Option<&str>) -> Options {
         branch_prefix: wt.branch_prefix.clone().unwrap_or_else(|| "meowo/".into()),
         shells: setup::detect_shells(),
         log_dir: setup::log_dir(),
-        extra_env: crate::terminal::launch_env_for_profile(provider, None),
+        // 不带用户给会话填的环境变量：setup 脚本不是会话（decisions D2）。
+        extra_env: meowo_agent::resolve(provider)
+            .map(|a| {
+                let profile = crate::profile::active_id(a.id().as_str());
+                crate::terminal::base_launch_env(a, profile.as_deref())
+            })
+            .unwrap_or_default(),
     }
 }
 

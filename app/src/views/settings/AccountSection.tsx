@@ -44,6 +44,7 @@ import { Switch, SettingsError, Segmented } from "./widgets";
 import { ExtensionsSection } from "./ExtensionsSection";
 import { ActionMenu } from "../menu";
 import { AgentLaunchDefaults, permissionBadge } from "./AgentLaunchDefaults";
+import { AgentLaunchCustom } from "./AgentLaunchCustom";
 import { useSettingsState } from "./state";
 import { RelayAccess } from "./RelayAccess";
 import { ProfileList } from "./ProfileAccounts";
@@ -1514,6 +1515,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
           <div className="agent-row-detail">
             {cardFor(a)}
             <AgentLaunchDefaults agent={a} onChange={() => setLaunchTick((n) => n + 1)} />
+            <AgentLaunchCustom agent={a} config={settings?.agent_launch?.[a.id]} />
             {hasAccount && onOpenAccounts && !showAll && (
               <div className="agent-row-line">
                 <span className="agent-row-line-label">{t.account.rosterAccounts}<em>{t.account.rosterAccountsHint}</em></span>

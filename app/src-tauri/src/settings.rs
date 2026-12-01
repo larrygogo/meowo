@@ -291,6 +291,10 @@ pub(crate) struct Settings {
     /// （照 Orca 停用 agent 时 removeManagedAgentHooks）。由 `set_agent_hooks` 独立维护。
     #[serde(default)]
     pub(crate) hooks_off: std::collections::BTreeSet<String>,
+    /// 每家的自定义命令、启动参数、环境变量名（键＝agent id）。环境变量的值不在这里，
+    /// 见 `agent_launch`。由 `set_agent_command` 等独立命令维护。
+    #[serde(default)]
+    pub(crate) agent_launch: std::collections::BTreeMap<String, crate::agent_launch::AgentLaunchConfig>,
     /// 用户给**默认账号**起的名字（键＝agent id）。缺席 → 前端显示本地化的「默认账号」。
     ///
     /// 默认账号本身是隐式的（不在 `profiles` 里），但「不能改名」纯粹是当初的疏漏，不是设计：
@@ -405,6 +409,7 @@ impl Default for Settings {
             active_profile: Default::default(),
             agent_ui: Default::default(),
             hooks_off: Default::default(),
+            agent_launch: Default::default(),
             default_profile_names: Default::default(),
             relay: crate::relay::RelaySettings::default(),
             onboarding_seen: false,
@@ -569,6 +574,7 @@ fn load_settings_from(path: &std::path::Path) -> Settings {
         Ok(raw) => match serde_json::from_str::<Settings>(&raw) {
             Ok(mut settings) => {
                 sanitize_island(&mut settings);
+                crate::agent_launch::apply(&settings);
                 settings
             }
             Err(e) => {
@@ -605,6 +611,7 @@ pub(crate) fn load_settings() -> Settings {
 /// 落盘 settings.json（原子写）。**只管存**——不校验代理、不重建托盘、不 emit 事件，那些是
 /// [`set_settings`] 这条用户路径的事。profile 的增删/切换走它。
 fn save_settings_unlocked(s: &Settings) -> Result<(), String> {
+    crate::agent_launch::apply(s);
     let body = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
     let path = settings_path();
     // 写盘失败给结构化 reason（T-2，2026-11-12 走查）：此前是 `e.to_string()` 原话，设置页只显示
@@ -892,6 +899,8 @@ fn preserve_independently_managed_fields(incoming: &mut Settings, current: &Sett
     incoming.worktree.trusted = current.worktree.trusted.clone();
     // 「状态上报」开关由 set_agent_hooks 独立维护（它同时摘/接 hook），旧快照不得把它改回去。
     incoming.hooks_off = current.hooks_off.clone();
+    // 自定义命令/参数/环境变量由 set_agent_command 等独立维护，同理。
+    incoming.agent_launch = current.agent_launch.clone();
 }
 
 /// worktree 相关设置。

@@ -74,7 +74,8 @@ pub(crate) async fn copy_session_to_provider(
         // == 起新会话（与 new_session 同构）。刻意**不继承**旧 launch_args：不同 agent
         // 的 option id 会撞名，旧选择对新 provider 无意义甚至有害。==
         let selections = options.unwrap_or_default();
-        let mut argv = target.launch_argv();
+        crate::agent_launch::check_command(target)?;
+        let mut argv = crate::agent_launch::session_argv(target);
         argv.extend(meowo_agent::resolve_launch_args(
             target.launch_options(),
             &selections,

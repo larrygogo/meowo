@@ -461,7 +461,7 @@ pub(crate) fn resume_argv_for(provider: Option<&str>, session_id: Option<&str>) 
             if sub.is_empty() {
                 return None;
             }
-            let mut argv = crate::relay::augment_argv(a.id(), a.launch_argv());
+            let mut argv = crate::relay::augment_argv(a.id(), crate::agent_launch::session_argv(a));
             argv.extend(sub.iter().map(|s| s.to_string()));
             argv.push(session_id.to_string());
             Some(argv)
@@ -981,6 +981,17 @@ pub(crate) fn prepare_launch_profile(provider: &str, profile: Option<&str>, cwd:
 }
 
 pub(crate) fn launch_env_for_exact_profile(
+    agent: &'static dyn meowo_agent::AgentPlugin,
+    profile: Option<&str>,
+) -> Vec<(String, String)> {
+    // 用户在设置里给这家填的环境变量放最前：后面 Meowo 自己的变量同名时覆盖它（代理、中转、账号隔离）。
+    let mut env = crate::agent_launch::user_env(agent.id());
+    env.extend(base_launch_env(agent, profile));
+    env
+}
+
+/// 不含用户自填环境变量的那部分（worktree 的 setup 脚本用：那不是会话，见 decisions D2）。
+pub(crate) fn base_launch_env(
     agent: &'static dyn meowo_agent::AgentPlugin,
     profile: Option<&str>,
 ) -> Vec<(String, String)> {
@@ -1678,7 +1689,7 @@ fn resolve_resume_plan(
     // 未知 agent、或该 agent 未声明 resume 子命令 → 空 argv：调用方的 spawn 会失败并回滚复活，
     // 好过拿 claude 的参数去拉起别的 CLI。
     let resume = agent
-        .and_then(|a| a.resume_argv(session_id))
+        .and_then(|a| crate::agent_launch::resume_argv(a, session_id))
         .unwrap_or_default();
     (resolved, resume)
 }
@@ -2089,7 +2100,9 @@ pub(crate) async fn new_session_inner(
             &profile_env,
             Some(std::path::Path::new(&dir)),
         )?;
-        let mut argv = agent.launch_argv();
+        // 设置里填的自定义命令找不到：报错，不悄悄换回默认程序。
+        crate::agent_launch::check_command(agent)?;
+        let mut argv = crate::agent_launch::session_argv(agent);
         argv.extend(crate::session_settings::args_for_selections(
             agent,
             &selections,
@@ -2215,6 +2228,10 @@ pub(crate) async fn takeover_managed_terminal(
             // 先做一次可恢复副本再结束外部进程；结束后 start_managed_resume_sized 会再同步
             // 最终增量。这样目标目录不可写/源文件缺失时不会先把用户仍可用的会话杀掉。
             prepare_session_for_active_profile(&provider, &session.cc_session_id)?;
+            // 自定义命令失效也要在结束仍可用的旧进程之前拦住（redteam-3 N7）。
+            if let Some(plugin) = meowo_agent::resolve(Some(&provider)) {
+                crate::agent_launch::check_command(plugin)?;
+            }
             if let Some(pid) = pid {
                 terminate_agent_for_restart(pid)?;
             }
@@ -2273,6 +2290,7 @@ pub(crate) async fn fork_session(
                     plugin.display_name()
                 ));
             }
+            crate::agent_launch::check_command(plugin)?;
             ensure_session_profile_available(&provider, &session.cc_session_id)?;
             let (resolved, mut argv) =
                 resolve_resume_plan(&session.cc_session_id, cwd.as_deref(), &provider);
@@ -2306,6 +2324,8 @@ pub(crate) async fn fork_session(
                     cwd_flag,
                     new_id_pattern,
                 } => {
+                    // 分叉命令是 CLI 子命令，不带用户给会话填的环境变量（decisions D2）。
+                    let fork_env = base_launch_env(plugin, target_profile.as_deref());
                     let new_id = run_fork_command(
                         &plugin.launch_argv(),
                         args,
@@ -2313,7 +2333,7 @@ pub(crate) async fn fork_session(
                         new_id_pattern,
                         &dir,
                         &session.cc_session_id,
-                        &env,
+                        &fork_env,
                     )?;
                     argv.extend(plugin.resume_args().iter().map(|s| s.to_string()));
                     argv.push(new_id);
@@ -2990,6 +3010,9 @@ fn prepare_resume_launch(
                 plugin.display_name()
             ));
         }
+        // 设置里填的自定义命令找不到：同新建一样先报错（redteam-2 N2：.cmd 不存在时进程照样
+        // 「起得来」，终端闪一下就退，Meowo 收不到失败）。
+        crate::agent_launch::check_command(plugin)?;
     }
     if let Some(dir) = resolved.as_deref() {
         if !std::path::Path::new(dir).is_dir() {
@@ -3367,6 +3390,9 @@ pub(crate) async fn restart_session_supported(
         prepare_session_for_active_profile(&provider, &session_id)?;
         // 账号目录可能已被删除。必须在终止仍可用的原进程之前拦住，否则恢复失败还会顺手杀掉会话。
         ensure_session_profile_available(&provider, &session_id)?;
+        if let Some(plugin) = meowo_agent::resolve(Some(&provider)) {
+            crate::agent_launch::check_command(plugin)?;
+        }
         terminate_agent_for_restart(pid)?;
 
         // 原进程确认结束后由共用前置复活 DB 状态并直接在外部终端拉起。收编进
@@ -3965,7 +3991,7 @@ pub(crate) fn reopen_pending_with(
     let active_profile = crate::profile::active_id(agent.id().as_str());
     let env = launch_env_for_profile(Some(&launch.provider), active_profile.as_deref());
     let profile_env = crate::profile::env_of(agent.id(), active_profile.as_deref());
-    let mut argv = agent.launch_argv();
+    let mut argv = crate::agent_launch::session_argv(agent);
     argv.extend(crate::session_settings::args_for_selections(
         agent,
         &selections,

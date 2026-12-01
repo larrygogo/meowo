@@ -502,7 +502,19 @@ async function boot(): Promise<React.ReactNode> {
     // ?fail=1：保存设置失败（各分区的错误提示）；远程分区另报一条端口之外的启动错误。
     const upd = q.get("upd");
     const fail = !!q.get("fail");
+    // ?launch=filled|missing：Claude 展开行的命令 / 启动参数 / 环境变量填了值（missing = 命令找不到）。
+    const launch = q.get("launch");
+    if (launch) {
+      (store.settings as unknown as Record<string, unknown>).agent_launch = {
+        claude: { command: "D:\\tools\\claude-wrap.cmd", args: "--append-system-prompt \"Reply in Chinese\"", env_names: ["ANTHROPIC_LOG", "HTTPS_PROXY"] },
+      };
+    }
     setExtraMock((cmd, args) => {
+      if (cmd === "agent_launch_info") {
+        return launch === "missing"
+          ? { default_command: "claude", command_missing: "D:\\tools\\claude-wrap.cmd" }
+          : { default_command: launch ? "claude" : "C:\\Users\\demo\\.local\\bin\\claude.exe", command_missing: null };
+      }
       if (upd && cmd === "check_update") {
         if (upd === "checking") return new Promise(() => {});
         if (upd === "error") throw new Error("network");

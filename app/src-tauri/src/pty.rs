@@ -1710,12 +1710,14 @@ impl PtyBroker {
         // Lead 原生续跑（OpenCode）：TUI 开放带密码的本机服务端口，关卡答复经它送进同一会话
         // （lead_native::opencode_http）。
         let lead_plan = crate::lead_native::opencode_http::launch_plan(provider, argv, env);
-        let mut command = CommandBuilder::new(&argv[0]);
+        // .cmd/.bat（用户填的包装脚本、npm shim）换成 `cmd /d /c call …` 拉起，见 batch_safe_argv。
+        let spawn_argv = crate::agent_launch::batch_safe_argv(argv);
+        let mut command = CommandBuilder::new(&spawn_argv[0]);
         // 先剥离父进程继承的外层 Agent 会话标记与隔离目录变量，再叠加本次会话的目标 env：
         // 避免从外层 Claude 会话启动 Meowo 时透传 CLAUDE_CODE_CHILD_SESSION 导致 transcript 不落盘，
         // 也避免选「系统默认」账号时被父进程 CLAUDE_CONFIG_DIR 劫持（Item #21）。
         crate::clean_env::strip_inherited_agent_env_pty(&mut command, true);
-        command.args(&argv[1..]);
+        command.args(&spawn_argv[1..]);
         if let Some(plan) = &lead_plan {
             command.args(&plan.args);
             for (key, value) in &plan.env {
