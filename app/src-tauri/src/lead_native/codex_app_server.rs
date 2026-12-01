@@ -421,7 +421,7 @@ fn loaded_ids(loaded: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn meowo_client_info() -> Value {
+pub(crate) fn meowo_client_info() -> Value {
     json!({
         "clientInfo": { "name": "meowo", "title": "Meowo", "version": env!("CARGO_PKG_VERSION") },
         "capabilities": { "experimentalApi": true },

@@ -105,6 +105,51 @@ pub fn claude_permission_args(tier: Option<AcpTier>) -> &'static [&'static str] 
     }
 }
 
+/// Codex app-server 新对话的权限：`thread/start` 的 `approvalPolicy`、`sandbox`、`approvalsReviewer`
+/// 三个字段（JSON 对象，直接并进请求参数）。None = 跟 Codex 自己的配置。
+///
+/// 选中的档在启动选项里写了会话内的服务端取值（`server`，终端会话认领后也按它经 app-server 补设）时
+/// 原样用它：终端的「请求批准」（workspace-write + 你来批）与「替我批准」（+ 自动审查）换算成档都是
+/// [`AcpTier::Auto`]，按档走会把「请求批准」变成自动审查放行。没写的按档走 Orca
+/// `codexStructuredPermissionPolicy`：请求批准 = on-request + read-only + user，替我批准 = on-request +
+/// workspace-write + auto_review，完全访问 = never + danger-full-access，接受编辑没有对应档、按请求批准。
+/// 完全访问一律不带 reviewer（同 Orca：never 不问任何人，显式 reviewer 会撞上托管的审查要求）。
+pub fn codex_permission_policy(
+    options: &[crate::LaunchOption],
+    selections: &std::collections::HashMap<String, String>,
+) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let tier = acp_permission_tier(options, selections)?;
+    let server = options
+        .iter()
+        .find(|o| o.id == "permission" || o.id == "approval")
+        .and_then(|o| {
+            let picked = selections.get(o.id)?;
+            o.choices.iter().find(|c| c.id == picked)?.server
+        })
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+    let mut policy = match server {
+        Some(s) if s["approval"].is_string() && s["sandbox"].is_string() => json!({
+            "approvalPolicy": s["approval"],
+            "sandbox": s["sandbox"],
+            "approvalsReviewer": s.get("approvalsReviewer").cloned().unwrap_or(json!("user")),
+        }),
+        _ => match tier {
+            AcpTier::FullAccess => json!({"approvalPolicy": "never", "sandbox": "danger-full-access"}),
+            AcpTier::Auto => json!({"approvalPolicy": "on-request", "sandbox": "workspace-write", "approvalsReviewer": "auto_review"}),
+            AcpTier::Ask | AcpTier::AcceptEdits => {
+                json!({"approvalPolicy": "on-request", "sandbox": "read-only", "approvalsReviewer": "user"})
+            }
+        },
+    };
+    if tier == AcpTier::FullAccess {
+        if let Some(map) = policy.as_object_mut() {
+            map.remove("approvalsReviewer");
+        }
+    }
+    Some(policy)
+}
+
 // 「在终端继续」不单独声明：ACP 会话与终端会话共用 CLI 自己的会话存储，直接走现有的恢复会话
 // （AgentPlugin::resume_args，kimi 是 `-r <id>`）。
 
@@ -166,5 +211,28 @@ mod tests {
         assert_eq!(args("auto"), ["--permission-mode", "auto"]);
         assert_eq!(args("bypassPermissions"), ["--dangerously-skip-permissions"]);
         assert!(args("own").is_empty());
+    }
+
+    /// Codex 走 app-server；新对话的权限按终端同一档的服务端取值，完全访问不带 reviewer。
+    #[test]
+    fn codex_chat_uses_app_server_with_selected_policy() {
+        let codex = by_id("codex").unwrap();
+        assert!(matches!(codex.chat_protocol(), Some(ChatProtocol::CodexAppServer)));
+        let policy = |choice: &str| {
+            let selections = [("approval".to_string(), choice.to_string())].into_iter().collect();
+            codex_permission_policy(codex.launch_options(), &selections)
+        };
+        let ask = policy("ask").unwrap();
+        assert_eq!(ask["approvalPolicy"], "on-request");
+        assert_eq!(ask["sandbox"], "workspace-write");
+        assert_eq!(ask["approvalsReviewer"], "user");
+        assert_eq!(policy("approveForMe").unwrap()["approvalsReviewer"], "auto_review");
+        assert_eq!(policy("readOnly").unwrap()["sandbox"], "read-only");
+        let full = policy("yolo").unwrap();
+        assert_eq!(full["approvalPolicy"], "never");
+        assert_eq!(full["sandbox"], "danger-full-access");
+        assert!(full.get("approvalsReviewer").is_none());
+        // 默认档：跟 Codex 自己的配置。
+        assert_eq!(policy("default"), None);
     }
 }

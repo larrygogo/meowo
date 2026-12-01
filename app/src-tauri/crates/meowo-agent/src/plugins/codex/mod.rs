@@ -259,6 +259,12 @@ impl crate::RelayCap for CodexRelay {
 static BROKER_APPROVAL: crate::caps::BrokerApprovalCap = crate::caps::BrokerApprovalCap;
 
 impl AgentPlugin for Codex {
+    /// 对话界面走 `codex app-server`（stdio JSON-RPC），同 Orca；不走 ACP、不用 `codex exec`。
+    fn chat_protocol(&self) -> Option<crate::acp::ChatProtocol> {
+        Some(crate::acp::ChatProtocol::CodexAppServer)
+    }
+
+
     /// `--add-dir` 把 Lead 目录加进 workspace-write 沙箱的可写根（hook 进程继承同一沙箱，写 `.owner` 也靠它）。
     fn lead_dir_grant(&self, dir: &std::path::Path, env: &[(String, String)]) -> Option<crate::lead_paths::LeadDirGrant> {
         let home = env
@@ -1004,6 +1010,16 @@ fn main_checkout_for_trust(root: &std::path::Path) -> Option<std::path::PathBuf>
         gitdir_of(&main_dot_git)?
     };
     (canonical(&main_git_dir)? == common).then_some(main_root)
+}
+
+/// 对话界面（`codex app-server`）进程关掉 Meowo 自己的 hook 的启动参数（同 Orca `codexOrcaHooksOffArgs`）：
+/// 对话界面的状态、权限都由宿主直接管，hook 再上报只会多起一次 reporter，权限请求还会另弹一张卡。
+/// `env` 是这次启动的账号环境（决定读哪个 `CODEX_HOME/hooks.json`）。没有我方 hook 时返回空。
+pub fn chat_hooks_off_args(env: &[(String, String)]) -> Vec<String> {
+    codex_home(env)
+        .and_then(|home| setup::hooks_off_config(&home.join("hooks.json")))
+        .map(|value| vec!["-c".to_string(), value])
+        .unwrap_or_default()
 }
 
 fn codex_home(env: &[(String, String)]) -> Option<std::path::PathBuf> {
