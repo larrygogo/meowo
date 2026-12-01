@@ -524,7 +524,7 @@ pub(crate) fn reopen(
     Ok(())
 }
 
-/// 会话进行中改权限档（照 Orca：对话里切档当场生效，不重开会话）。请求批准也照写（建会话时
+/// 会话进行中改权限档：对话里切档当场生效，不重开会话。请求批准也照写（建会话时
 /// 不写是因为 CLI 默认就会问，进行中从别的档切回来就得写）。设不上报错，不假装切成了。
 pub(crate) fn set_tier(session_id: i64, spec: &AcpLaunchSpec, tier: AcpTier) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;

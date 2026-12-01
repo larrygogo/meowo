@@ -816,7 +816,7 @@ fn apply_blocking(
     let store = crate::open_store(db)?;
     let header = store.session_header(session_id).map_err(|e| e.to_string())?;
     let plugin = meowo_agent::resolve(Some(&header.provider)).ok_or("settings/unsupported")?;
-    // 对话界面会话：没有终端可按键，也不走会话服务。能当场切的照 Orca 当场切（acp::apply_selection_change），
+    // 对话界面会话：没有终端可按键，也不走会话服务。能当场切的当场切（acp::apply_selection_change），
     // 切成了才写进存档；切不了当场的（模型、完全访问）写进存档，下次打开会话时生效，照实说。
     if crate::acp::is_active(session_id) {
         // 动态档（Claude 的「不询问」等）不在静态声明里，校验要带上运行时读到的清单。

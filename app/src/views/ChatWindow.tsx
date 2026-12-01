@@ -6301,7 +6301,7 @@ export function ChatWindow() {
                           return;
                         }
                         if (active) return; // 已经是这个模式，别白按一圈
-                        // 对话界面会话：不按终端快捷键、不走会话服务，交给后端当场切（照 Orca），切不了当场的
+                        // 对话界面会话：不按终端快捷键、不走会话服务，交给后端当场切，切不了当场的
                         // 照实说下次打开生效（acp::apply_selection_change）。
                         if (viaSettings || history?.acp) {
                           sessionSettings.request({ modes: { [dimension]: String(option.value) }, label: viewOf(String(option.value))?.short ?? option.label });
