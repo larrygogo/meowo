@@ -228,6 +228,12 @@ mod tests {
     fn chat_ui_agents_follow_orca_launch_specs() {
         let spec = |id: &str| by_id(id).unwrap().acp().unwrap();
         assert_eq!(spec("kimi").args, ["acp"]);
+        // kimi 的 ACP mode 描述与实际行为相反（见 kimi 插件注释，2026-12-01 真机核实）：
+        // 替我批准 = yolo（有风险的仍会问），完全访问 = auto（从不问）。
+        let kimi = spec("kimi");
+        assert_eq!(kimi.modes.mode_for(AcpTier::Ask), Some("default"));
+        assert_eq!(kimi.modes.mode_for(AcpTier::Auto), Some("yolo"));
+        assert_eq!(kimi.modes.mode_for(AcpTier::FullAccess), Some("auto"));
         let opencode = spec("opencode");
         assert_eq!(opencode.args, ["acp"]);
         assert!(opencode.env.contains(&("OPENCODE_ENABLE_QUESTION_TOOL", "false")));
