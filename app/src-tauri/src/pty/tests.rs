@@ -1140,8 +1140,8 @@ fn runtime_request_refuses_observation_only_approvals_and_other_questions() {
         .is_err());
 
     let mut other = approval_request(39, "AskUserQuestion");
-    // 没有 broker 提问能力的家（codex 已为对话界面的问题卡声明了这项能力）。
-    other.provider = "opencode".into();
+    // 没有 broker 提问能力的家（内置五家都已声明，用未知 provider 代替）。
+    other.provider = "gemini".into();
     broker
         .attach
         .interactive_questions

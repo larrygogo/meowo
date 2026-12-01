@@ -158,7 +158,10 @@ pub(crate) fn reopen(
             let policy = codex_permission_policy(agent.launch_options(), selections);
             codex::reopen(app.clone(), broker, sid, argv, prior_id, cwd, env, policy)
         }
-        ChatProtocol::Acp(_) => Err(format!("{} 还不能在对话里恢复", agent.display_name())),
+        ChatProtocol::Acp(_) => {
+            let exe = argv.first().ok_or("找不到启动命令")?;
+            session::reopen(app.clone(), broker, sid, provider, exe, prior_id, cwd, env, tier)
+        }
     };
     crate::watch::emit_board_changed(&app, "chat-reopen");
     result

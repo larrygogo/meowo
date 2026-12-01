@@ -420,7 +420,7 @@ pub(crate) fn open_thread(
             }
             match result {
                 Ok(v) => (v, false),
-                Err(AcpError::Rpc { code, message }) if is_no_rollout_error(code, &message, prior) => {
+                Err(AcpError::Rpc { code, message, .. }) if is_no_rollout_error(code, &message, prior) => {
                     if exchanged {
                         return Err(format!(
                             "会话没能恢复：Codex 找不到这条对话的记录（{message}）"
@@ -1573,6 +1573,7 @@ mod tests {
         AcpError::Rpc {
             code,
             message: message.into(),
+            data: None,
         }
     }
 

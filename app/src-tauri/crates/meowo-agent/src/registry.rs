@@ -2166,11 +2166,9 @@ mod tests {
 
     #[test]
     fn broker_question_slot_is_explicit() {
-        for id in ["claude", "kimi", "codex"] {
+        // 五家都有提问通道：Claude 走 hook，Kimi、Antigravity、OpenCode 走 ACP 提问卡，Codex 走 app-server。
+        for id in ["claude", "kimi", "codex", "antigravity", "opencode"] {
             assert!(by_id(id).unwrap().broker_question().is_some(), "{id}");
-        }
-        for id in ["antigravity", "opencode"] {
-            assert!(by_id(id).unwrap().broker_question().is_none(), "{id}");
         }
     }
 
