@@ -30,7 +30,7 @@ import { Icon } from "../icons/Icon";
 import { icBell, icClose, icContrast, icSearch, icSettings } from "../icons/glyphs";
 import { icArrowLeft, icChevronRight } from "../icons/glyphs.scm";
 import { TeamSection, useTeamDraft } from "./settings/TeamSection";
-import { icBot, icCards, icGitPr, icInfo, icKeyboard, icSmartphone } from "../icons/glyphs.settings";
+import { icBot, icCards, icGitPr, icInfo, icKeyboard, icSmartphone, icUserCircle } from "../icons/glyphs.settings";
 import { busyProps } from "../busyButton";
 
 const REPO = "github.com/larrygogo/meowo";
@@ -43,8 +43,9 @@ const openExt = (url: string) => invoke("open_url", { url }).catch((e) => consol
 // 「网络」整页只有代理一项，并进通用；「扩展」和账号各有一个同样的 Agent 下拉，并进 Agent 页（id 沿用
 // account，外部入口 openSettingsAt("account") 不用改）；四个提醒事件、提示音、任务栏、手机推送原来散在
 // 通用 / 外观 / 手机远程三处，集中成「通知」。「手机远程」仍单独成区（对照 Kimi「远程控制」）。
-export type Section = "general" | "appearance" | "notify" | "sessions" | "account" | "github" | "remote" | "shortcuts" | "about";
-const SECTION_ORDER: Section[] = ["general", "appearance", "notify", "sessions", "account", "github", "remote", "shortcuts", "about"];
+// account = Agent 页（装、更新、打开方式）；accounts = 账号页（登录、多账号、中转、配额），2026-12 从 Agent 页拆出。
+export type Section = "general" | "appearance" | "notify" | "sessions" | "account" | "accounts" | "github" | "remote" | "shortcuts" | "about";
+const SECTION_ORDER: Section[] = ["general", "appearance", "notify", "sessions", "account", "accounts", "github", "remote", "shortcuts", "about"];
 
 
 // 打开未连接会话用的终端：按平台给不同选项。WKWebView 的 UA 含 "Mac"/"Win"，与 main.tsx 同步判定一致。
@@ -75,6 +76,10 @@ function IconInfo() {
 }
 
 // 机器人徽标：这一分区管的是各家 AI Agent，比人像更贴切。
+function IconAccounts() {
+  return <Icon glyph={icUserCircle} size={16} />;
+}
+
 function IconAgent() {
   return (
     <Icon glyph={icBot} size={16} />
@@ -1002,7 +1007,7 @@ export function AboutSection({
 type GeneralView = "main" | "team";
 
 const NAV_ICONS: Record<Section, () => React.JSX.Element> = {
-  general: IconGear, appearance: IconAppearance, notify: IconBell, sessions: IconCards, account: IconAgent,
+  general: IconGear, appearance: IconAppearance, notify: IconBell, sessions: IconCards, account: IconAgent, accounts: IconAccounts,
   github: IconGithub, remote: IconPhone, shortcuts: IconKeyboard, about: IconInfo,
 };
 
@@ -1010,7 +1015,7 @@ const NAV_ICONS: Record<Section, () => React.JSX.Element> = {
 type NavGroupId = "general" | "capabilities" | "system";
 const NAV_GROUPS: ReadonlyArray<{ id: NavGroupId; sections: readonly Section[] }> = [
   { id: "general", sections: ["general", "appearance", "notify", "sessions"] },
-  { id: "capabilities", sections: ["account", "github", "remote"] },
+  { id: "capabilities", sections: ["account", "accounts", "github", "remote"] },
   { id: "system", sections: ["shortcuts", "about"] },
 ];
 
@@ -1032,7 +1037,7 @@ export interface SettingsPageProps {
 export function resolveSection(raw: string | null): { sec: Section; agentView?: AgentView; generalView?: GeneralView } | null {
   switch (raw) {
     case "team": return { sec: "general", generalView: "team" };
-    case "general": case "appearance": case "notify": case "sessions": case "github": case "remote": case "shortcuts": case "about":
+    case "general": case "appearance": case "notify": case "sessions": case "accounts": case "github": case "remote": case "shortcuts": case "about":
       return { sec: raw };
     case "account": return { sec: "account", agentView: "account" };
     case "extensions": return { sec: "account", agentView: "extensions" };
@@ -1091,6 +1096,11 @@ export function About({
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- pickGeneralView 每次渲染新建，只看子页切换
   }, [generalView]);
+  // Agent 页与账号页互相跳：带上 agent id，目标页滚到（Agent 页还展开）那一家。
+  const [agentFocus, setAgentFocus] = useState<{ id: string; nonce: number } | null>(null);
+  const [accountsFocus, setAccountsFocus] = useState<{ id: string; nonce: number } | null>(null);
+  const openAccountsOf = (id: string) => { pickSec("accounts"); setAccountsFocus((f) => ({ id, nonce: (f?.nonce ?? 0) + 1 })); };
+  const openAgentOf = (id: string) => { pickAgentView("account"); pickSec("account"); setAgentFocus((f) => ({ id, nonce: (f?.nonce ?? 0) + 1 })); };
   const pickAgentView = (view: AgentView) => {
     setAgentView(view);
     try { localStorage.setItem(SETTINGS_SECTION_KEY, view === "extensions" ? "extensions" : "account"); } catch { /* 隐私模式禁写 */ }
@@ -1216,6 +1226,7 @@ export function About({
       notify: `${t.settings.nav.notify} ${t.settings.navSearchExtra.notify}`,
       sessions: t.settings.nav.sessions,
       account: `${t.settings.nav.account} ${t.settings.navSearchExtra.account}`,
+      accounts: `${t.settings.nav.accounts} ${t.settings.navSearchExtra.accounts}`,
       github: `${t.settings.nav.github} ${t.settings.navSearchExtra.github}`,
       remote: t.settings.nav.remote,
       shortcuts: `${t.settings.nav.shortcuts} ${t.settings.navSearchExtra.shortcuts}`,
@@ -1415,7 +1426,9 @@ export function About({
                 ) : s === "sessions" ? (
                   <SessionsSection onOpenSessionAdmin={onOpenSessionAdmin} />
                 ) : s === "account" ? (
-                  <AccountSection view={agentView} onViewChange={pickAgentView} showAll={searching} />
+                  <AccountSection view={agentView} onViewChange={pickAgentView} showAll={searching} focus={agentFocus} onOpenAccounts={openAccountsOf} />
+                ) : s === "accounts" ? (
+                  <AccountSection mode="accounts" showAll={searching} focus={accountsFocus} onOpenAgents={openAgentOf} />
                 ) : s === "github" ? (
                   <CodeHostingSection />
                 ) : s === "remote" ? (

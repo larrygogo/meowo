@@ -63,7 +63,7 @@ describe("Message turn_error", () => {
     );
     expect(screen.getByText("重新登录后点「继续」")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "去登录" }));
-    expect(localStorage.getItem("meowo-settings-section")).toBe("account");
+    expect(localStorage.getItem("meowo-settings-section")).toBe("accounts");
     expect(invokeMock).toHaveBeenCalledWith("open_settings");
     expect(screen.getByRole("button", { name: "继续" })).toBeTruthy();
   });

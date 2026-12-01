@@ -396,7 +396,7 @@ function Roster({ provider, profile, state, supportsAccount, others, display, mo
   const [refreshTick, setRefreshTick] = useState(0);
   const rosterRef = useRef<HTMLDivElement>(null);
   const hoverTimer = useRef<number | null>(null);
-  const manage = () => { onClose(); openSettingsAt("account"); };
+  const manage = () => { onClose(); openSettingsAt("accounts"); };
   const clearHover = () => { if (hoverTimer.current != null) { window.clearTimeout(hoverTimer.current); hoverTimer.current = null; } };
   useEffect(() => clearHover, []);
   const rowProps = {

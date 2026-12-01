@@ -3676,13 +3676,6 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 .agent-row-ctrls .seg { height: 28px; }
 .agent-row-ctrls .seg-btn { font-size: 12px; padding: 0 var(--sp-10); }
 .agent-row-seg-slot { width: 96px; }
-.agent-row-meter { width: 84px; display: inline-flex; align-items: center; gap: var(--sp-6); }
-.agent-row-meter.is-empty { visibility: hidden; }
-.agent-row-meter-bar { flex: 1; height: 4px; border-radius: var(--radius-full); background: var(--fill-selected); overflow: hidden; }
-.agent-row-meter-bar > span { display: block; height: 100%; border-radius: var(--radius-full); background: var(--cc-accent); }
-.agent-row-meter-bar > span.is-warn { background: var(--cc-warn); }
-.agent-row-meter-bar > span.is-full { background: var(--cc-err); }
-.agent-row-meter-pct { width: 30px; text-align: right; font-size: 11.5px; color: var(--stg-muted-fg); font-variant-numeric: tabular-nums; }
 .agent-row-chev { flex: none; color: var(--stg-muted-fg); }
 .agent-row-sub > span + span::before { content: " · "; }
 .agent-row-detail { margin-top: var(--sp-8); padding-left: 40px; display: flex; flex-direction: column; }
@@ -3717,6 +3710,12 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 .agent-row-detail .acct-group-head { padding-left: 0; padding-right: 0; }
 /* 「可以安装」一排排下来，按钮不用强调色，免得满屏高亮。 */
 .agent-row.is-missing .provider-card-action.btn-primary { background: var(--fill-selected); color: var(--stg-fg); border-color: transparent; }
+/* 设置 › 账号：每家一张账号卡，卡与卡之间留空；跳过来的那一家停在标题下面。 */
+.account-page-list { display: flex; flex-direction: column; gap: var(--sp-28); }
+.account-page-item { display: flex; flex-direction: column; gap: var(--sp-12); scroll-margin-top: var(--sp-16); }
+/* 账号卡头已经写了是哪一家，下面账号列表自带的名字标题不再重复，只留说明。 */
+.account-page-item .acct-group-title { display: none; }
+.account-page-item .acct-group-head { margin-bottom: var(--sp-8); }
 .agent-show-more { width: 100%; height: 40px; display: flex; align-items: center; justify-content: center; gap: var(--sp-4); border: 0; background: transparent; color: var(--stg-muted-fg); font: inherit; font-size: 12.5px; cursor: pointer; }
 @media (hover: hover) { .agent-show-more:hover { color: var(--stg-fg); } }
 /* 扩展子页的头：返回「全部 Agent」+ 这一家的名字。 */
@@ -3726,7 +3725,6 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 .agent-subpage-title { display: inline-flex; align-items: center; gap: var(--sp-8); font-size: 15px; font-weight: var(--fw-semibold); color: var(--stg-fg); }
 .agent-subpage-sub { font-weight: var(--fw-regular); color: var(--stg-muted-fg); }
 /* 窄窗口：用量细条让位，名字和副标题优先。 */
-@media (max-width: 900px) { .agent-row-meter { display: none; } }
 @media (max-width: 640px) {
   .agent-row-ctrls { gap: var(--sp-6); }
   .agent-row-seg-slot { display: none; }

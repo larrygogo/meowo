@@ -345,9 +345,9 @@ function TurnErrorCard({ item, latest }: { item: Extract<ChatItem, { type: "turn
       {latest && hint && <div className="chat-turn-error-hint">{hint}</div>}
       {latest && actions && (
         <div className="chat-turn-error-actions">
-          {/* 登录入口在设置的「账号与用量」。open_settings 是宿主命令，手机上点了没反应，不给。 */}
+          {/* 登录入口在设置的「账号」页。open_settings 是宿主命令，手机上点了没反应，不给。 */}
           {login && !remoteUi() && (
-            <button type="button" className="chat-turn-error-continue" onClick={() => openSettingsAt("account")}>
+            <button type="button" className="chat-turn-error-continue" onClick={() => openSettingsAt("accounts")}>
               {t.chat.turnErrorLoginGo}
             </button>
           )}

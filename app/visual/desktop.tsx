@@ -70,7 +70,7 @@ function whenReady<T extends Element>(selector: string, act: (el: T) => void): v
 const AGENTS_WITH_OPTIONS = [
   // 多账号照 Orca 共用（2026-11-27）：账号区顶部「共用 / 各自」两排按 profile_shares 出，切换后运行中的会话那一行按
   // moves_sessions_across_accounts 出。
-  { id: "claude", display_name: "Claude Code", installed: true, supports_profiles: true, moves_sessions_across_accounts: true,
+  { id: "claude", display_name: "Claude Code", installed: true, supports_account: true, supports_profiles: true, moves_sessions_across_accounts: true,
     profile_shares: ["rules", "settings", "plugins", "skills", "commands", "mcp", "history"], launch_options: [
     { id: "permission", default: "default", choices: [
       { id: "default", label: "Default", args: [], risk: false },
@@ -84,8 +84,8 @@ const AGENTS_WITH_OPTIONS = [
     ] },
   ], supports_proxy: true, proxy_covers_all_launches: true, proxy_accepts_socks: false },
   // supports_proxy：通用页「各 Agent 单独设置」代理只列支持代理的已装 agent，缺了这三项那一行拍不出来。
-  { id: "codex", display_name: "Codex", installed: true, supports_chat_ui: true, homepage: "https://developers.openai.com/codex", launch_options: [], supports_proxy: true, proxy_covers_all_launches: false, proxy_accepts_socks: false },
-  { id: "kimi", display_name: "Kimi Code", installed: true, supports_chat_ui: true, launch_options: [], supports_proxy: true, proxy_covers_all_launches: false, proxy_accepts_socks: true },
+  { id: "codex", display_name: "Codex", installed: true, supports_account: true, supports_profiles: true, supports_chat_ui: true, homepage: "https://developers.openai.com/codex", launch_options: [], supports_proxy: true, proxy_covers_all_launches: false, proxy_accepts_socks: false },
+  { id: "kimi", display_name: "Kimi Code", installed: true, supports_account: true, supports_chat_ui: true, launch_options: [], supports_proxy: true, proxy_covers_all_launches: false, proxy_accepts_socks: true },
   { id: "antigravity", display_name: "Antigravity CLI", installed: false, launch_options: [] },
   { id: "opencode", display_name: "opencode", installed: false, launch_options: [] },
 ];

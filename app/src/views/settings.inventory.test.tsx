@@ -147,8 +147,8 @@ const ITEMS: Item[] = [
   // ── 改前「代码托管」（本次未改，只验位置与搜索） ──
   { before: "代码托管 · user.name", field: "git config user.name", sec: "github", label: zh.codeHosting.userName },
   { before: "代码托管 · user.email", field: "git config user.email", sec: "github", label: zh.codeHosting.userEmail },
-  // ── 改前「账号与用量」「扩展」→ Agent 页 ──
-  { before: "账号与用量 · 账号卡 · 在灵动岛显示配额", field: "sticker_quota_providers", sec: "account", label: zh.settings.showQuotaOnSticker, toggle: zh.settings.showQuotaOnSticker },
+  // ── 改前「账号与用量」「扩展」→ 账号页 / Agent 页 ──
+  { before: "账号与用量 · 账号卡 · 在灵动岛显示配额", field: "sticker_quota_providers", sec: "accounts", label: zh.settings.showQuotaOnSticker, toggle: zh.settings.showQuotaOnSticker },
   { before: "扩展 · MCP / 技能 / 钩子（只读，在文件夹中显示）", field: "动作 reveal_path", sec: "account", label: "playwright" },
   // ── 改前「关于」 ──
   { before: "关于 · 版本信息（检查更新）", field: "动作 open_update_window", sec: "about", label: zh.about.versionInfo },
@@ -258,11 +258,11 @@ describe("有意移除的项：哪个分区都没有，搜也搜不到", () => {
 });
 
 describe("分区结构", () => {
-  it("导航 9 项，按 通用、外观、通知、会话、Agent、代码托管、手机远程、快捷键、关于 排列", async () => {
+  it("导航 10 项，按 通用、外观、通知、会话、Agent、账号、代码托管、手机远程、快捷键、关于 排列", async () => {
     render(<About />);
     await screen.findByPlaceholderText(zh.settings.searchPlaceholder);
     const labels = Array.from(document.querySelectorAll(".side-nav .nav-item span:not(.nav-tag)")).map((el) => el.textContent);
-    expect(labels).toEqual(["通用", "外观", "通知", "会话", "Agent", "代码托管", "手机远程", "快捷键", "关于"]);
+    expect(labels).toEqual(["通用", "外观", "通知", "会话", "Agent", "账号", "代码托管", "手机远程", "快捷键", "关于"]);
   });
 
   it("旧分区 id 映射到新位置：network → 通用，extensions → Agent 页的扩展段，account → Agent 页账号段", () => {
@@ -270,20 +270,22 @@ describe("分区结构", () => {
     expect(resolveSection("extensions")).toEqual({ sec: "account", agentView: "extensions" });
     expect(resolveSection("account")).toEqual({ sec: "account", agentView: "account" });
     expect(resolveSection("github")).toEqual({ sec: "github" });
+    expect(resolveSection("accounts")).toEqual({ sec: "accounts" });
     expect(resolveSection("bogus")).toBeNull();
   });
 
   for (const [stored, sec, extra] of [
     ["network", "general", zh.proxy.mode],
     ["extensions", "account", "playwright"],
-    ["account", "account", zh.settings.showQuotaOnSticker],
+    ["account", "account", () => document.querySelector('.main-sec[data-sec="account"] [data-testid="agent-group-installed"]')],
+    ["accounts", "accounts", zh.settings.showQuotaOnSticker],
     ["github", "github", zh.codeHosting.userName],
     ["notify", "notify", zh.settings.notify],
   ] as const) {
     it(`记住的 / 外部入口给的分区「${stored}」进窗落在 ${sec}，不是空白页`, async () => {
       localStorage.setItem(SETTINGS_SECTION_KEY, stored);
       render(<About />);
-      await waitFor(() => expect(rowIn(sec, extra)).toBeTruthy());
+      await waitFor(() => expect(typeof extra === "string" ? rowIn(sec, extra) : extra()).toBeTruthy());
       const visible = Array.from(document.querySelectorAll<HTMLElement>(".main-sec")).filter((el) => !el.hidden);
       expect(visible.map((el) => el.dataset.sec)).toEqual([sec]);
       expect(document.querySelector(".side-nav .nav-item.on")?.textContent).toBe(zh.settings.nav[sec]);
