@@ -2319,6 +2319,8 @@ pub(crate) async fn fork_session(
                     cwd_flag,
                     new_id_pattern,
                 } => {
+                    // 分叉命令是 CLI 子命令，不带用户给会话填的环境变量（decisions D2）。
+                    let fork_env = base_launch_env(plugin, target_profile.as_deref());
                     let new_id = run_fork_command(
                         &plugin.launch_argv(),
                         args,
@@ -2326,7 +2328,7 @@ pub(crate) async fn fork_session(
                         new_id_pattern,
                         &dir,
                         &session.cc_session_id,
-                        &env,
+                        &fork_env,
                     )?;
                     argv.extend(plugin.resume_args().iter().map(|s| s.to_string()));
                     argv.push(new_id);

@@ -3734,6 +3734,13 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 .agent-launch-env-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; }
 .agent-launch-env-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--cc-mono); font-size: 12px; color: var(--cc-text); }
 .agent-launch .agent-row-link:disabled { opacity: 0.45; cursor: default; }
+/* 窄窗（展开行不到 520px）：标签挪到输入框上面，输入框占满整行，免得被挤成几个字宽。 */
+.agent-launch { container-type: inline-size; }
+@container (max-width: 520px) {
+  .agent-launch-grid { grid-template-columns: minmax(0, 1fr) auto; }
+  .agent-launch-label, .agent-launch-err, .agent-launch-env-name { grid-column: 1 / -1; }
+  .agent-launch-env-row > input:first-child:not([type="password"]) { grid-column: 1 / -1; }
+}
 .agent-cfg-note { margin: var(--sp-4) 0 var(--sp-4); font-size: 12px; line-height: 16px; color: var(--stg-muted-fg); }
 /* 名单行上的权限徽章：改成了危险档（跳过确认、全自动）时用警示色。 */
 .agent-row-name .provider-badge.agent-row-risky { color: var(--cc-warn); border-color: color-mix(in srgb, var(--cc-warn) 45%, transparent); }

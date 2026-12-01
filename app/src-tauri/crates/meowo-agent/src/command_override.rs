@@ -5,7 +5,8 @@
 //! 安装后检测、会话启动、探针），漏一处就会出现「设置里改了命令、某个入口仍拉起原程序」。
 //!
 //! 只换程序，不带参数：参数和环境变量只用于交互会话，由宿主在会话启动处追加。
-//! reporter 等其它进程不调 [`set_all`]，表为空，行为与改前完全一致。
+//! 其它进程不调 [`set_all`]，表为空，行为与改前完全一致；reporter 的版本探测要与宿主一致，
+//! 探测前调 [`load_from_settings_file`]。
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -18,7 +19,7 @@ pub fn set_all(map: BTreeMap<String, String>) {
     let cleaned = map
         .into_iter()
         .filter_map(|(id, raw)| {
-            let raw = raw.trim().to_string();
+            let raw = clean(&raw);
             (!raw.is_empty()).then_some((id, raw))
         })
         .collect();
@@ -50,13 +51,45 @@ pub fn missing(id: &str) -> Option<String> {
     get(id).filter(|raw| resolve(raw).is_none())
 }
 
+/// 去首尾空白和一对包住整串的引号。资源管理器「复制为路径」（Ctrl+Shift+C）复制出来的路径
+/// 自带双引号，不去掉就会把存在的程序误报成「找不到」（审查 redteam-1 P2）。
+pub fn clean(raw: &str) -> String {
+    let t = raw.trim();
+    let unquoted = ['"', '\'']
+        .iter()
+        .find_map(|q| {
+            t.strip_prefix(*q)
+                .and_then(|rest| rest.strip_suffix(*q))
+                .filter(|inner| !inner.contains(*q))
+        })
+        .unwrap_or(t);
+    unquoted.trim().to_string()
+}
+
+/// 宿主之外的进程（reporter 的版本探测）从 settings.json 读自定义命令灌进表。读不到或没有就清空。
+pub fn load_from_settings_file(path: &Path) {
+    let map = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| v.get("agent_launch").and_then(|v| v.as_object()).cloned())
+        .map(|obj| {
+            obj.into_iter()
+                .filter_map(|(id, cfg)| Some((id, cfg.get("command")?.as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    set_all(map);
+}
+
 /// 把用户填的程序解析成能交给进程启动的形式；找不到返回 None。
 ///
 /// - 带目录（含路径分隔符或是绝对路径）：必须是存在的文件。`~/` 开头按用户主目录展开。
 /// - 裸名：按 PATH 找，规则与 Meowo 自己找 agent 时一致（`.exe`、npm 的 `.cmd` shim）；
 ///   用户写了扩展名（`foo.exe`、`foo.cmd`）也认。
+/// - 包住整串的一对引号先去掉（见 [`clean`]）。
 pub fn resolve(raw: &str) -> Option<String> {
-    let raw = raw.trim();
+    let cleaned = clean(raw);
+    let raw = cleaned.as_str();
     if raw.is_empty() {
         return None;
     }
@@ -115,6 +148,35 @@ mod tests {
         assert!(resolve(&dir.join("nope.exe").to_string_lossy()).is_none());
         // 目录不是程序。
         assert!(resolve(&dir.to_string_lossy()).is_none());
+    }
+
+    #[test]
+    fn quoted_paths_from_copy_as_path_resolve() {
+        let dir = tmp("quoted").join("dir with space");
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("wrap.cmd");
+        std::fs::write(&exe, "@echo off\r\n").unwrap();
+        let s = exe.to_string_lossy().into_owned();
+        assert_eq!(resolve(&format!("\"{s}\"")).as_deref(), Some(s.as_str()));
+        assert_eq!(resolve(&format!("  '{s}' ")).as_deref(), Some(s.as_str()));
+        // 不是一对包住整串的引号就不动。
+        assert_eq!(clean(r#""a" b "c""#), r#""a" b "c""#);
+    }
+
+    #[test]
+    fn settings_file_feeds_the_table() {
+        let _g = test_guard();
+        let dir = tmp("settingsfile");
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"agent_launch":{"meowo-test-agent":{"command":"\"Z:/x/y.exe\"","args":""}}}"#,
+        )
+        .unwrap();
+        load_from_settings_file(&path);
+        assert_eq!(get("meowo-test-agent").as_deref(), Some("Z:/x/y.exe"));
+        load_from_settings_file(&dir.join("missing.json"));
+        assert!(get("meowo-test-agent").is_none());
     }
 
     #[test]
