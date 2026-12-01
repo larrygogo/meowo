@@ -1006,7 +1006,7 @@ const NAV_ICONS: Record<Section, () => React.JSX.Element> = {
   github: IconGithub, remote: IconPhone, shortcuts: IconKeyboard, about: IconInfo,
 };
 
-/** 左侧导航分组（对标 Orca SettingsSidebar 的分组视觉层次，顺序保持原 9 项不变）。 */
+/** 左侧导航分组（基础设置 / AI 与集成 / 其他三组，9 个分区顺序不变）。 */
 type NavGroupId = "general" | "capabilities" | "system";
 const NAV_GROUPS: ReadonlyArray<{ id: NavGroupId; sections: readonly Section[] }> = [
   { id: "general", sections: ["general", "appearance", "notify", "sessions"] },
@@ -1163,7 +1163,7 @@ export function About({
     if (onClose) onClose();
     else void getCurrentWindow().close().catch(() => {});
   };
-  // 对标 Orca：Esc 退出设置页（子页先回上一层；内部下拉/弹层走 escLayers 优先消费 Esc）。
+  // Esc 退出设置页（子页先回上一层；内部下拉/弹层走 escLayers 优先消费 Esc）。
   const inTeamPage = sec === "general" && generalView === "team" && !searching;
   useEscClose(() => {
     if (hasEscLayers()) return;
@@ -1194,7 +1194,7 @@ export function About({
   // S-1 设置搜索：30+ 设置项按行文本过滤（逻辑在 settings/searchFilter.ts，可单测）；
   // MutationObserver 兜底异步内容（agent 名单/配额加载完成后新出现的行也要被过滤）。
   const navOn = (s: Section) => !searching && sec === s;
-  // Ctrl+F / Cmd+F 聚焦设置搜索框（对标 Orca settings.search）。
+  // Ctrl+F / Cmd+F 聚焦设置搜索框。
   const searchInputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1237,14 +1237,14 @@ export function About({
   return (
     <div className="settings">
       <aside className="side">
-        {/* 对标 Orca SettingsSidebar：48px 顶行与右侧 SettingsHeader 等高，底部分隔线对齐成一条线。 */}
+        {/* 48px「返回应用」顶行与右侧面包屑顶栏等高，底部分隔线对齐成一条线。 */}
         <div className="side-back-bar">
           <button type="button" className="side-back-btn" onClick={close}>
             <Icon glyph={icArrowLeft} size={16} />
             <span>{t.settings.backToApp}</span>
           </button>
         </div>
-        {/* 对标 Orca SettingsSearchField：12px 内边距、36px 输入框、左侧 16px 搜索图标、右侧 Ctrl+F 键帽或清空钮。 */}
+        {/* 搜索区：12px 内边距、36px 输入框、左侧 16px 搜索图标、右侧 Ctrl+F 键帽或清空钮。 */}
         <div className="side-search-wrap">
           <div className="side-search">
             <Icon glyph={icSearch} size={16} className="side-search-ico" />
@@ -1271,7 +1271,7 @@ export function About({
                 if (query) {
                   setQuery("");
                 } else if (!hasEscLayers()) {
-                  // 对标 Orca：空搜索框内按 Esc 直接退出设置页（子页先返回上一层）。
+                  // 空搜索框内按 Esc 直接退出设置页（子页先返回上一层）。
                   if (inTeamPage) leaveTeam();
                   else close();
                 }
@@ -1306,7 +1306,7 @@ export function About({
           </div>
         </div>
         <nav className="side-nav" aria-label={t.settings.title}>
-          {/* 对标 Orca 分组导航：uppercase 11px 组标题 + 4px 项间距 + 8px 圆角高亮态。
+          {/* 分组导航：大写 11px 组标题 + 4px 项间距 + 8px 圆角高亮态。
               搜索态点分区 = 清词并跳转；搜索态不高亮任何一项（navOn），与右侧平铺结果对齐。 */}
           {NAV_GROUPS.map((group) => (
             <div key={group.id} className="side-nav-group">
@@ -1339,7 +1339,7 @@ export function About({
       </aside>
 
       <main className="main">
-        {/* 对标 Orca SettingsHeader：48px 高，左侧面包屑「设置 / 当前分区（/ 子页）」，右侧关闭钮。 */}
+        {/* 右侧顶栏：48px 高，左侧面包屑「设置 / 当前分区（/ 子页）」，右侧关闭钮。 */}
         <header className="main-bar">
           <nav aria-label={t.settings.breadcrumbLabel} className="settings-breadcrumb">
             <span className="settings-crumb-muted">{t.settings.title}</span>
@@ -1393,7 +1393,7 @@ export function About({
                 不是遗漏，勿当 bug「修」掉。 */}
             {SECTION_ORDER.filter((s) => searching || visited.has(s)).map((s) => (
               <div key={s} className="main-sec" data-sec={s} hidden={searching ? false : s !== sec}>
-                {/* 对标 Orca SettingsSection：24px 粗体标题 + 14px 说明 + 底部分隔线。 */}
+                {/* 分区头：24px 粗体标题 + 14px 说明 + 底部分隔线。 */}
                 {!(s === "general" && inTeamPage) && (
                   <div className="sec-header">
                     <h1 className="sec-title">{t.settings.nav[s]}</h1>

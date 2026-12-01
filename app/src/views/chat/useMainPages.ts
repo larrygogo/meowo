@@ -47,7 +47,7 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
   // 新建会话页（对照 Kimi：不弹窗，主区就地换成新建页）。nonce 让再点一次「新建会话」
   // 换一份干净的表单（带上新的预填）。
   const [newSessionOpen, setNewSessionOpen] = useState(initialNewSession);
-  // 应用内设置页（对标 Orca）：覆盖整窗内容区，主工作区隐藏不卸载。
+  // 应用内设置页：覆盖整窗内容区，主工作区隐藏不卸载。
   const [settingsRequest, setSettingsRequest] = useState<SettingsPageRequest | null>(initialSettings);
   const [settingsOpen, setSettingsOpen] = useState(() => initialSettings() !== null);
   const settingsOpenRef = useRef(settingsOpen);

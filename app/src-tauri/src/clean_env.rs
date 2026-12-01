@@ -7,11 +7,11 @@
 //! `No conversation found`。同时，若父进程带有 `CLAUDE_CONFIG_DIR` 等目录变量，用户在 Meowo
 //! 选「系统默认」账号时也会被父进程环境静默劫持。
 //!
-//! 清理清单逐项对照 Orca：
+//! 变量清单的出处（外层 agent 新增变量时从这里跟进）：
 //! - `src/shared/agent-launch/startup/parent-agent-session-env.ts`（`PARENT_AGENT_SESSION_STAMP_ENV_KEYS`）
 //! - `src/main/claude/structured/launch/claude-config-dir-pin.ts`（`withoutInheritedClaudeConfigDir`）
 
-/// 父 Agent 会话身份/通道/运行态标记（23 项照 Orca 完整清单 + Meowo 自有会话通道变量）。
+/// 父 Agent 会话身份/通道/运行态标记（外层 Claude / Codex 等会话写入的 23 项 + Meowo 自有会话通道变量）。
 /// 任何独立启动的托管会话、面板 shell、外部终端或登录/探针子进程都不应继承外层会话的这些标记。
 pub(crate) const PARENT_AGENT_SESSION_STAMP_ENV_KEYS: &[&str] = &[
     "CLAUDECODE",
@@ -199,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn inherited_keys_cover_all_orca_stamps_and_profile_dirs() {
+    fn inherited_keys_cover_all_session_stamps_and_profile_dirs() {
         let keys = inherited_agent_env_keys(true);
         for required in [
             "CLAUDECODE",

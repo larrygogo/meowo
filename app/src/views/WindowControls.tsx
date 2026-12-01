@@ -98,7 +98,7 @@ export function WindowControls({ onClose, layoutKey }: { onClose: () => void; la
       }
     };
   }, [mac]);
-  // 顶栏形态变化（如进出应用内设置页，窗控钮从 40×32 切为 Orca 46×36）后同步重报 Windows 覆盖窗矩形。
+  // 顶栏形态变化（如进出应用内设置页，窗控钮从 40×32 切为 46×36）后同步重报 Windows 覆盖窗矩形。
   useEffect(() => {
     if (mac || !isWindows()) return;
     const frame = requestAnimationFrame(() => measureRectsRef.current());

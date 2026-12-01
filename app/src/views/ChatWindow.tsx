@@ -902,7 +902,7 @@ export function ChatWindow() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // Ctrl+, / Cmd+, 开合应用内设置页（对标 Orca；远程手机端无桌面设置页不拦截）。
+      // Ctrl+, / Cmd+, 开合应用内设置页（远程手机端无桌面设置页不拦截）。
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "Comma" && !remoteUi()) {
         e.preventDefault();
         if (settingsOpenRef.current) {
@@ -4838,7 +4838,7 @@ export function ChatWindow() {
           onPrefetch={prefetchSession}
         />
       )}
-      {/* Windows/Linux：独立顶栏（拖拽区 + 标准 − □ × 控制组），进入应用内设置页时切为 Orca 36px 顶栏形态并隐去侧栏开关。 */}
+      {/* Windows/Linux：独立顶栏（拖拽区 + 标准 − □ × 控制组），进入应用内设置页时切为 36px 顶栏（46×36 窗控钮）并隐去侧栏开关。 */}
       {!isMac() && !compactChrome && !remoteListMode && (
         <header className={"chat-topbar" + (settingsOpen ? " is-settings" : "")} data-tauri-drag-region>
           {appLogo}
@@ -4847,7 +4847,7 @@ export function ChatWindow() {
           {!remoteUi() && <WindowControls onClose={close} layoutKey={settingsOpen ? "settings" : "main"} />}
         </header>
       )}
-      {/* macOS：常态下红绿灯嵌在侧栏/标题行内，进入应用内设置页时给顶栏留 36px 拖拽条（对标 Orca），避免红绿灯压住「返回应用」。 */}
+      {/* macOS：常态下红绿灯嵌在侧栏/标题行内，进入应用内设置页时给顶栏留 36px 拖拽条，避免红绿灯压住「返回应用」。 */}
       {isMac() && !compactChrome && !remoteListMode && settingsOpen && (
         <header className="chat-topbar is-settings is-mac" data-tauri-drag-region />
       )}
@@ -4878,7 +4878,7 @@ export function ChatWindow() {
           </div>
         </>
       )}
-      {/* 应用内设置页（对标 Orca）：铺满顶栏下方整块区域；下方 .chat-body 仅 hidden 不卸载，完整保留会话与终端状态。 */}
+      {/* 应用内设置页：铺满顶栏下方整块区域；下方 .chat-body 仅 hidden 不卸载，完整保留会话与终端状态。 */}
       {settingsOpen && (
         <div className="chat-settings-page">
           <Suspense fallback={null}>

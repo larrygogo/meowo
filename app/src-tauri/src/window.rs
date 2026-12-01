@@ -13,7 +13,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::Emitter;
 
 /// 前端调用：打开应用内设置页（贴纸/灵动岛按钮、引导页「去安装」、外部入口等）。
-/// 不再弹出独立的 "about" 设置窗：直接切到主对话窗内的应用内设置页（对标 Orca）；
+/// 不再弹出独立的 "about" 设置窗：直接切到主对话窗内的应用内设置页；
 /// 窗口最小化或隐藏时先还原显示再聚焦。内部自起子线程（避免主线程查库/建窗阻塞消息泵）。
 #[tauri::command]
 pub(crate) fn open_settings(app: tauri::AppHandle, section: Option<String>) {
@@ -145,7 +145,7 @@ pub(crate) fn window_background_color(app: &tauri::AppHandle) -> tauri::webview:
     tauri::webview::Color(r, g, b, 0xff)
 }
 
-/// 打开（或聚焦）主窗口内的应用内设置页（对标 Orca，不再弹出独立 "about" 设置窗）。
+/// 打开（或聚焦）主窗口内的应用内设置页（不再弹出独立 "about" 设置窗）。
 /// 托盘菜单「设置」、macOS 主菜单 Cmd+,、灵动岛设置按钮、引导页「去安装」共用此路径。
 /// 内部自带子线程：避免在主线程查库或建窗阻塞 WebView2/AppKit 消息泵。
 pub(crate) fn open_settings_window(app: &tauri::AppHandle, section: Option<String>) {
@@ -537,7 +537,7 @@ pub(crate) enum ChatTarget {
     },
     /// 会话管理页，预选「已完成」（设置页「已完成会话」的入口：那里不再自带一份列表）。
     AdminDone,
-    /// 应用内设置页（对标 Orca）：可选指定分区与背后要挂载的最近会话（返回主界面直接落地）。
+    /// 应用内设置页：可选指定分区与背后要挂载的最近会话（返回主界面直接落地）。
     Settings {
         section: Option<String>,
         session_id: Option<i64>,
