@@ -284,6 +284,7 @@ fn load_chat_history(
         // 强制切回对话页。本 GUI 自己 spawn 的 PTY 是最强的「交互态」证据。
         background,
         acp: crate::acp::is_active(session_id),
+        acp_failure: crate::acp::failure::current(session_id),
         archived: header.archived,
         cwd_missing: false,
         origin_root: None,

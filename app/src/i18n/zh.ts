@@ -1421,6 +1421,9 @@ export const zh = {
     acpContinueInTerminal: "在终端继续",
     acpContinuing: "正在切到终端",
     acpContinueBusy: "这一轮结束后可切换",
+    acpFailureAuth: (name: string) => `${name} 没登录或登录已失效`,
+    acpFailureProvider: (name: string) => `${name} 没接受这条消息`,
+    acpFailureLogin: "去登录",
     sendEchoTimeout: "消息没进入终端，未发出。终端可能停在启动询问上",
     terminalStreamStalled: "终端画面卡住了，不会自行恢复。点「结束并恢复」即可，对话记录不受影响。",
     // 初始化 25s 超时（撤遮罩后的黑屏说明，见 ManagedTerminal 的 initTimedOut）。

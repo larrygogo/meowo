@@ -7,6 +7,7 @@
 
 pub mod claude;
 pub mod codex;
+pub mod failure;
 pub mod peer;
 pub mod session;
 
@@ -46,6 +47,7 @@ pub(crate) fn start(
 }
 
 fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
+    failure::clear(session_id);
     if claude::is_active(session_id) {
         return claude::prompt(app, session_id, text);
     }

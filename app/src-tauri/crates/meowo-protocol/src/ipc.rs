@@ -489,6 +489,25 @@ pub struct AgentModeDto {
     pub dimension: String,
     pub value: String,
 }
+/// 对话界面的一次失败（见 [`ChatHistoryDto::acp_failure`]）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct ChatFailureDto {
+    /// 单调递增：前端据此判断是不是新的一条。
+    pub seq: u32,
+    /// `auth` 未登录或凭据失效（给去登录的入口）；`provider` 服务商拒绝（额度、密钥、模型）；
+    /// `other` 其余（握手、进程退出等）。
+    pub kind: String,
+    /// 给用户看的一句话。
+    pub message: String,
+    /// CLI 或服务商的原话、stderr 末尾，折叠显示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub detail: Option<String>,
+}
+
 
 /// 已停用的「Meowo 托管」会话的对话页提示。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -596,6 +615,11 @@ pub struct ChatHistoryDto {
     /// 输入框回到既有的「恢复」门卡——恢复即在终端里接着这个会话（ACP 与 TUI 共用会话存储）。
     #[serde(default)]
     pub acp: bool,
+    /// 对话界面最近一次失败（回合出错、未登录、服务商拒绝）。下一句发出时清掉。
+    /// 照 Orca 把错误做成对话里可见的一行，不让用户只看到「什么都没发生」。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub acp_failure: Option<ChatFailureDto>,
     /// 已归档（与看板 `LiveItem.archived` 同一列）。对话窗标题栏据此在「归档 / 取消归档」
     /// 之间切换：归档只改看板可见性，不动会话本身——归档态的会话照样能继续对话。
     pub archived: bool,

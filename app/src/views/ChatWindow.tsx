@@ -146,13 +146,14 @@ import { useMainPages } from "./chat/useMainPages";
 import { AddMenu } from "./chat/AddMenu";
 import { focusAfterRemoval } from "./chat/focusAfterRemoval";
 import { SendErrorExits, type SendErrorExit } from "./chat/SendErrorExits";
+import { chatFailureText } from "./chat/chatFailure";
 import { DIFF_PANEL_MIN_WIDTH, useDiffPanelWidth } from "./chat/useDiffPanelWidth";
 import { fitPanes, surfaceGutter, useElementWidth } from "./chat/paneLayout";
 import { attachmentOf, base64OfBuffer, formatBytes, loadStoredDrafts, promptWithAttachments, saveStoredDraft, type Attachment } from "./chat/drafts";
 import { appendTerminalText, modeFromScreen, terminalAttention as detectTerminalAttention, visibleTerminalText, type AttentionGrammar, type TerminalAttention, type TerminalAttentionOption } from "../terminalAttention";
 import { Dropdown, useMenuPopup } from "./menu";
 // 恢复时的权限改选需要 agent 的启动选项声明表（与新建会话面板同源）。
-import { listAgents, type AgentDescriptor } from "../api";
+import { agentName, listAgents, type AgentDescriptor } from "../api";
 // 「切换引擎」分组的目标 agent 图标（前端资产表，未知 id 走中性兜底）。
 import { agentAssets, tintStyle } from "../providers";
 import appLogoUrl from "../../src-tauri/icons/64x64.png";
@@ -4237,6 +4238,23 @@ export function ChatWindow() {
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [continuingInTerminal, sessionId, history]);
+  // 对话界面的失败（回合出错、未登录、服务商拒绝）显示在输入框上方；同一条只上屏一次。
+  // 未登录给去设置登录的入口（照 Orca 的登录按钮；登录流程在设置 › Agent）。
+  const shownFailureSeq = useRef<{ session: number; seq: number } | null>(null);
+  const acpFailure = history?.acpFailure ?? null;
+  useEffect(() => {
+    if (!acpFailure) return;
+    const seen = shownFailureSeq.current;
+    if (seen && seen.session === sessionId && seen.seq === acpFailure.seq) return;
+    shownFailureSeq.current = { session: sessionId, seq: acpFailure.seq };
+    setSendError(
+      chatFailureText(acpFailure, agentName(agentsForOptions ?? [], provider ?? ""), t),
+      acpFailure.kind === "auth" && !remoteUi()
+        ? { actions: [{ label: t.chat.acpFailureLogin, run: () => { if (provider) openAgentSettings(provider); } }] }
+        : null,
+    );
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [acpFailure?.seq, sessionId]);
   const composeRef = useRef<HTMLElement>(null);
 
   // 「仅收起」：零副作用地把卡收走（不向 PTY 写任何字节），同时留一条可再展开的折叠条。
