@@ -836,12 +836,25 @@ pub(crate) fn run_cli_capture_in(
     env: &[(String, String)],
     cwd: Option<&std::path::Path>,
 ) -> Option<String> {
-    run_cli_capture_argv(&plugin.launch_argv(), extra_args, timeout, env, cwd)
+    run_cli_capture_argv(&plugin.launch_argv(), extra_args, None, timeout, env, cwd)
+}
+
+/// 同 [`run_cli_capture_in`]，但先往 stdin 写一段请求再关掉（claude 的 `list_models` 控制请求）。
+pub(crate) fn run_cli_capture_stdin_in(
+    plugin: &'static dyn meowo_agent::AgentPlugin,
+    extra_args: &[&str],
+    stdin: &str,
+    timeout: std::time::Duration,
+    env: &[(String, String)],
+    cwd: Option<&std::path::Path>,
+) -> Option<String> {
+    run_cli_capture_argv(&plugin.launch_argv(), extra_args, Some(stdin), timeout, env, cwd)
 }
 
 fn run_cli_capture_argv(
     argv: &[String],
     extra_args: &[&str],
+    stdin: Option<&str>,
     timeout: std::time::Duration,
     env: &[(String, String)],
     cwd: Option<&std::path::Path>,
@@ -849,7 +862,11 @@ fn run_cli_capture_argv(
     let mut cmd = std::process::Command::new(argv.first()?);
     cmd.args(&argv[1..])
         .args(extra_args)
-        .stdin(std::process::Stdio::null())
+        .stdin(if stdin.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
     cmd.envs(env.iter().cloned());
@@ -863,6 +880,15 @@ fn run_cli_capture_argv(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = cmd.spawn().ok()?;
+    // 请求在单独线程里写完就关：写满管道缓冲时不能堵住下面的排水与超时判断。关掉 stdin
+    // 后 CLI 读到 EOF，答完请求自己退出。
+    if let (Some(request), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        let request = request.to_owned();
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            let _ = pipe.write_all(request.as_bytes());
+        });
+    }
     // stdout 必须边跑边排水：不排水的话，子进程输出一超过管道缓冲（~64KB）写端就
     // 阻塞，进程永远退不出——轮询只会等到超时把它 kill，还把空结果错误地进了缓存。
     let mut stdout = child.stdout.take()?;
@@ -1104,6 +1130,7 @@ pub(crate) fn probe_cli_version_in(
     let version = run_cli_capture_argv(
         &key.argv,
         &["--version"],
+        None,
         std::time::Duration::from_secs(5),
         &[],
         None,

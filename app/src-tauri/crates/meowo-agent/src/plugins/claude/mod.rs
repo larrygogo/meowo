@@ -23,6 +23,7 @@
 pub mod account;
 mod catalog;
 mod cli_text;
+mod model_list;
 pub mod fleet;
 pub mod install;
 pub mod setup;
@@ -827,6 +828,21 @@ impl AgentPlugin for Claude {
             .and_then(|argv| argv.into_iter().next())
             .map(|exe| catalog::family_catalog(std::path::Path::new(&exe)))
             .unwrap_or_default()
+    }
+    /// 先问 CLI 要它 /model 菜单里的完整清单（含 Opus 4.8、Fable 5.1 这类具体型号），
+    /// 问不出（老 CLI、超时）再用上面读可执行文件的家族目录兜底。见 model_list.rs。
+    fn model_catalog_command(&self) -> Option<&'static [&'static str]> {
+        Some(model_list::ARGS)
+    }
+    fn model_catalog_stdin(&self) -> Option<&'static str> {
+        Some(model_list::REQUEST)
+    }
+    fn parse_model_catalog_output(&self, output: &str) -> Vec<crate::ModelCatalogEntry> {
+        model_list::parse(output)
+    }
+    /// 清单里有、静态模型栏没声明的型号（claude-opus-4-8）用它拼参数；声明过的档仍走声明表。
+    fn model_launch_flag(&self) -> Option<&'static str> {
+        Some("--model")
     }
     /// `/model <别名>` 的确认行原文是「Set model to … and saved as your default for new sessions」
     /// （见 model_select_reply 的取证）：对话页选模型会连新会话的默认模型一起改。

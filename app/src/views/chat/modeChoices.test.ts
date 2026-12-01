@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { zh } from "../../i18n/zh";
 import { en } from "../../i18n/en";
 import { descriptors } from "../../test/agents";
-import { initialChoice, modeChoiceViews, modelChoiceRows, planToggle, screenShowsAny, traitsSummary } from "./modeChoices";
+import { initialChoice, modeChoiceViews, modelChoiceRows, planToggle, screenShowsAny, traitsSummary, withModelCatalog } from "./modeChoices";
 
 const optionOf = (provider: string, id: string) => {
   const option = descriptors([provider]).find((agent) => agent.id === provider)?.launch_options.find((candidate) => candidate.id === id);
@@ -174,5 +174,28 @@ describe("模式统一说法", () => {
     expect(screenShowsAny(["  Session: session_abc"], [marker])).toBe(false);
     // 行首锚定：对话正文里引用这句不算（做空 L1）。
     expect(screenShowsAny(["  › 屏幕上写着 No session yet — one will be created on your first message."], [marker])).toBe(false);
+  });
+});
+
+describe("静态模型栏按 CLI 清单展开", () => {
+  const entry = (id: string, label: string) => ({ id, label, group: null, efforts: [], default_effort: null, is_default: false, uncertain: false });
+  const catalog = [entry("opus", "Opus 5.5"), entry("fable", "Fable 5.2"), entry("claude-opus-4-8", "Opus 4.8")];
+
+  it("默认档在前，其后照 CLI 顺序和名字，不再列写死的别名", () => {
+    const model = withModelCatalog(optionOf("claude", "model"), catalog);
+    expect(model.choices.map((choice) => [choice.id, choice.label])).toEqual([
+      ["default", "Default"], ["opus", "Opus 5.5"], ["fable", "Fable 5.2"], ["claude-opus-4-8", "Opus 4.8"],
+    ]);
+    expect(model.choices.find((choice) => choice.id === "claude-opus-4-8")?.args).toEqual(["--model", "claude-opus-4-8"]);
+  });
+
+  it("清单里没有的旧档只在正选着时补在末尾；清单为空或不是模型栏时原样返回", () => {
+    const option = optionOf("claude", "model");
+    expect(withModelCatalog(option, catalog, "opusplan").choices.at(-1)?.id).toBe("opusplan");
+    expect(withModelCatalog(option, catalog).choices.some((choice) => choice.id === "opusplan")).toBe(false);
+    expect(withModelCatalog(option, catalog, "opus").choices.filter((choice) => choice.id === "opus")).toHaveLength(1);
+    expect(withModelCatalog(option, [])).toBe(option);
+    const permission = optionOf("claude", "permission");
+    expect(withModelCatalog(permission, catalog)).toBe(permission);
   });
 });

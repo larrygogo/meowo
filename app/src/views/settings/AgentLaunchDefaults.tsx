@@ -2,8 +2,9 @@
 // 左边灰标签、右边下拉。和新建会话页读写同一份记忆（useNewSessionForm 的 meowo-launch-selections）：
 // 这里改了，下次新建就预选它；新建页里临时改的也会记回来。
 import { useEffect, useState } from "react";
-import type { AgentDescriptor } from "../../api";
+import { agentModelCatalog, type AgentDescriptor, type ModelCatalogEntry } from "../../api";
 import { useT } from "../../i18n";
+import { withModelCatalog } from "../chat/modeChoices";
 import { Dropdown } from "../menu";
 import { loadStoredOpts, saveStoredOpts } from "../useNewSessionForm";
 
@@ -25,9 +26,19 @@ export function permissionBadge(agent: AgentDescriptor, t: ReturnType<typeof use
 
 export function AgentLaunchDefaults({ agent, onChange }: { agent: AgentDescriptor; onChange?: () => void }) {
   const t = useT();
-  const options = launchDefaultOptions(agent);
   const [stored, setStored] = useState(() => loadStoredOpts()[agent.id] ?? {});
   useEffect(() => setStored(loadStoredOpts()[agent.id] ?? {}), [agent.id]);
+  // 有静态模型栏的（claude）问 CLI 要它 /model 菜单里的清单，下拉照它列（withModelCatalog）。
+  const hasModel = launchDefaultOptions(agent).some((option) => option.id === "model");
+  const [catalog, setCatalog] = useState<ModelCatalogEntry[]>([]);
+  useEffect(() => {
+    setCatalog([]);
+    if (!hasModel) return;
+    let cancelled = false;
+    agentModelCatalog(agent.id).then((models) => { if (!cancelled) setCatalog(models); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [agent.id, hasModel]);
+  const options = launchDefaultOptions(agent).map((option) => withModelCatalog(option, catalog, stored[option.id]));
   if (options.length === 0) return null;
   return (
     <div className="agent-cfg" data-testid={"agent-launch-defaults-" + agent.id}>

@@ -158,6 +158,20 @@ export function modelChoiceRows(
   return [{ value: "", label: t.modes.followConfig(t.modes.followConfigUnknown), group: null, detail: undefined }, ...rows];
 }
 
+/** 静态模型栏（claude）按 CLI 现列的清单展开：「默认」档在最前，后面照 CLI 的 /model 菜单原样排、
+ *  用它自己的显示名（Opus 5.5、Fable 5.2、Opus 4.8……）。清单里没有、但当前选着的旧档（opusplan、
+ *  opus[1m]）补在末尾，免得下拉显示不出已选的值。清单为空（老 CLI、还没读到）时原样用声明表。 */
+export function withModelCatalog(option: LaunchOption, catalog: readonly ModelCatalogEntry[], selected?: string): LaunchOption {
+  if (option.id !== "model" || catalog.length === 0) return option;
+  const fallback = option.choices.filter((choice) => choice.id === option.default);
+  const listed: LaunchChoice[] = catalog
+    .filter((entry) => entry.id !== option.default)
+    .map((entry) => ({ id: entry.id, label: entry.label, args: ["--model", entry.id], risk: false, traits: null, desc: null, server: null }));
+  const kept = option.choices.filter((choice) => choice.id === selected && choice.id !== option.default
+    && !catalog.some((entry) => entry.id === choice.id));
+  return { ...option, choices: [...fallback, ...listed, ...kept] };
+}
+
 /** 新建页显示哪一档：用户明确选过非默认档的用它；否则按 CLI 配置的默认档显示（不传参数时 CLI 本来
  *  就用它，显示与实际一致）；都没有退回插件声明的 default。 */
 export function initialChoice(option: LaunchOption, stored: string | undefined, defaults?: LaunchDefaults | null): string {

@@ -17,11 +17,16 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// 某 agent 的模型清单（不连会话服务）：插件读配置；读不到时问 CLI 的离线子命令。
+/// 要往 stdin 写请求的（claude `list_models`）反过来：先问 CLI，问不出再读配置兜底。
 pub(crate) fn catalog_for(
     plugin: &'static dyn AgentPlugin,
     env: &[(String, String)],
     cwd: Option<&Path>,
 ) -> Vec<ModelCatalogEntry> {
+    if let (Some(args), Some(request)) = (plugin.model_catalog_command(), plugin.model_catalog_stdin()) {
+        let probed = probed_catalog(plugin, args, request, env, cwd);
+        return if probed.is_empty() { plugin.model_catalog(env) } else { probed };
+    }
     let listed = plugin.model_catalog(env);
     if !listed.is_empty() {
         return listed;
@@ -32,6 +37,44 @@ pub(crate) fn catalog_for(
     crate::run_cli_capture_in(plugin, args, std::time::Duration::from_secs(15), env, cwd)
         .map(|output| plugin.parse_model_catalog_output(&output))
         .unwrap_or_default()
+}
+
+/// 问 CLI 要清单要起一次进程（claude 约 1~2 秒），新建页、设置页、对话页、每次启动都会用到：
+/// 按（agent、启动 argv、可执行文件大小与修改时间、环境）缓存。问到了 10 分钟内复用（换账号、
+/// 升级 CLI 会换环境或文件指纹）；没问到 1 分钟内不再重试，免得老 CLI 每次都白等。
+type ProbeKey = (String, Vec<String>, Option<(u64, Option<std::time::SystemTime>)>, Vec<(String, String)>);
+type ProbeCache = HashMap<ProbeKey, (std::time::Instant, Vec<ModelCatalogEntry>)>;
+static PROBE_CACHE: std::sync::Mutex<Option<ProbeCache>> = std::sync::Mutex::new(None);
+
+fn probed_catalog(
+    plugin: &'static dyn AgentPlugin,
+    args: &[&str],
+    request: &str,
+    env: &[(String, String)],
+    cwd: Option<&Path>,
+) -> Vec<ModelCatalogEntry> {
+    let argv = plugin.launch_argv();
+    let file = argv
+        .first()
+        .and_then(|exe| std::fs::metadata(exe).ok())
+        .map(|meta| (meta.len(), meta.modified().ok()));
+    let key: ProbeKey = (plugin.id().as_str().to_owned(), argv, file, env.to_vec());
+    let now = std::time::Instant::now();
+    if let Ok(cache) = PROBE_CACHE.lock() {
+        if let Some((at, entries)) = cache.as_ref().and_then(|map| map.get(&key)) {
+            let ttl = std::time::Duration::from_secs(if entries.is_empty() { 60 } else { 600 });
+            if now.duration_since(*at) < ttl {
+                return entries.clone();
+            }
+        }
+    }
+    let entries = crate::run_cli_capture_stdin_in(plugin, args, request, std::time::Duration::from_secs(20), env, cwd)
+        .map(|output| plugin.parse_model_catalog_output(&output))
+        .unwrap_or_default();
+    if let Ok(mut cache) = PROBE_CACHE.lock() {
+        cache.get_or_insert_with(HashMap::new).insert(key, (now, entries.clone()));
+    }
+    entries
 }
 
 /// 运行时才知道的模式选项（opencode 自定义 agent）。没声明的 agent 不起进程。
@@ -56,8 +99,11 @@ pub(crate) fn args_for_selections(
     cwd: Option<&Path>,
     resuming: bool,
 ) -> Vec<String> {
-    let static_model = plugin.launch_options().iter().any(|o| o.id == "model");
-    let catalog = if !static_model && selections.contains_key("model") {
+    // 静态模型栏里声明过的档参数由声明表给；其余（没有静态栏的 agent、claude 清单里才有的型号）查清单。
+    let catalog = if selections
+        .get("model")
+        .is_some_and(|model| !meowo_agent::declared_model(plugin, model))
+    {
         catalog_for(plugin, env, cwd)
     } else {
         Vec::new()
@@ -97,7 +143,7 @@ pub(crate) fn check_model_selection(
     let Some(model) = selections.get("model") else {
         return Ok(());
     };
-    if plugin.launch_options().iter().any(|o| o.id == "model") || plugin.model_launch_flag().is_none() {
+    if meowo_agent::declared_model(plugin, model) || plugin.model_launch_flag().is_none() {
         return Ok(());
     }
     if meowo_agent::model_id_allowed(model, &catalog_for(plugin, env, cwd)) {

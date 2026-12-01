@@ -26,7 +26,7 @@ import { useLoginOperations } from "../hooks/useLoginOperations";
 import { useT, repairFailMessage } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
 import { useWorktreeChoice } from "./useWorktreeChoice";
-import { initialChoice } from "./chat/modeChoices";
+import { initialChoice, withModelCatalog } from "./chat/modeChoices";
 
 /// 新建会话的表单状态与动作（目录、agent、启动选项、hook / 登录检查、启动）。
 /// 独立窗口面板（NewSessionPanel，手机页内浮层与关闭对话功能时用）和对话窗里的
@@ -202,12 +202,15 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   // 但优先回填本 provider 上次的选择——见 LAUNCH_OPTS_KEY。
   useEffect(() => setOpts(loadStoredOpts()[provider] ?? {}), [provider]);
   // 只在会话里能切的栏（Codex 协作模式）没有启动参数，新建页不显示。
-  const launchOptions = (agents?.find((a) => a.id === provider)?.launch_options ?? []).filter((option) => !option.in_session_only);
   // CLI 自己配置里的默认值、模型清单、自定义 agent：打开新建页、换 agent、换目录时现读
   // （leader 2026-11-14：新建页的选项与默认值来自 CLI 当前配置）。
   const [cliDefaults, setCliDefaults] = useState<LaunchDefaults | null>(null);
   const [modelCatalog, setModelCatalog] = useState<ModelCatalogEntry[]>([]);
   const [dynamicChoices, setDynamicChoices] = useState<DynamicModeChoice[]>([]);
+  // 静态模型栏（claude）按 CLI 现列的清单展开（withModelCatalog），不再只列插件写死的几个别名。
+  const launchOptions = (agents?.find((a) => a.id === provider)?.launch_options ?? [])
+    .filter((option) => !option.in_session_only)
+    .map((option) => withModelCatalog(option, modelCatalog, opts[option.id]));
   const staticModel = launchOptions.some((option) => option.id === "model");
   useEffect(() => {
     let cancelled = false;

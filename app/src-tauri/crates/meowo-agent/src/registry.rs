@@ -689,6 +689,13 @@ pub trait AgentPlugin: Sync {
         Vec::new()
     }
 
+    /// [`Self::model_catalog_command`] 要从 stdin 读的请求（claude `-p --input-format stream-json` 的
+    /// `list_models` 控制请求）。有它时先问 CLI，问不出再读 [`Self::model_catalog`]：CLI 现列的清单
+    /// 跟着账号和版本走，读文件拿到的只是兜底。
+    fn model_catalog_stdin(&self) -> Option<&'static str> {
+        None
+    }
+
     /// 会话里切模型的机制（见 [`crate::ModelSwitch`]）。None = 没有确定的方式（退回终端菜单兜底）。
     fn model_switch(&self) -> Option<crate::ModelSwitch> {
         None
@@ -1082,15 +1089,17 @@ pub fn resolve_session_args(
     let options = plugin.launch_options();
     let mut out = crate::resolve_launch_args(options, selections);
     let static_model = options.iter().any(|option| option.id == "model");
-    let replay_model = !resuming
+    // 静态模型栏（claude）恢复时一直回放 --model（声明表就是这么做的）；CLI 现列、声明表里没有的
+    // 型号（claude-opus-4-8）走下面这条，恢复时也要回放，否则恢复后掉回默认模型。
+    let replay_model = static_model
+        || !resuming
         || matches!(plugin.model_switch(), Some(crate::ModelSwitch::RestartResume { .. }));
-    if let (false, true, Some(flag), Some(model)) = (
-        static_model,
+    if let (true, Some(flag), Some(model)) = (
         replay_model,
         plugin.model_launch_flag(),
         selections.get("model"),
     ) {
-        if crate::model_id_allowed(model, catalog) {
+        if !declared_model(plugin, model) && crate::model_id_allowed(model, catalog) {
             out.push(flag.to_string());
             out.push(model.clone());
         }
@@ -1118,6 +1127,15 @@ pub fn resolve_session_args(
         }
     }
     out
+}
+
+/// 选的模型是不是插件静态模型栏里声明过的档（那些档的参数由声明表给，不再查清单）。
+pub fn declared_model(plugin: &dyn AgentPlugin, model: &str) -> bool {
+    plugin
+        .launch_options()
+        .iter()
+        .find(|option| option.id == "model")
+        .is_some_and(|option| option.choices.iter().any(|choice| choice.id == model))
 }
 
 #[cfg(test)]
@@ -2006,6 +2024,33 @@ mod tests {
         }
         assert_eq!(traits("antigravity", "approval", "auto").unwrap().commands, crate::Ask::Risky);
         assert!(traits("antigravity", "approval", "plan").unwrap().plan_only);
+    }
+
+    /// claude 有静态模型栏：声明过的档照声明表出一次 --model；CLI 清单里才有的型号（Opus 4.8）
+    /// 按清单补 --model，恢复时也回放（静态栏一直回放，不能因为换成了清单里的型号就掉回默认）。
+    #[test]
+    fn claude_listed_models_beyond_static_choices() {
+        let claude = by_id("claude").unwrap();
+        let catalog = vec![
+            ModelCatalogEntry::new("opus", "Opus 5.5"),
+            ModelCatalogEntry::new("claude-opus-4-8", "Opus 4.8"),
+        ];
+        let pick = |model: &str| {
+            let mut sel = std::collections::HashMap::new();
+            sel.insert("model".to_string(), model.to_string());
+            sel
+        };
+        for resuming in [false, true] {
+            assert_eq!(
+                resolve_session_args(claude, &pick("claude-opus-4-8"), &catalog, &[], resuming),
+                vec!["--model", "claude-opus-4-8"]
+            );
+            assert_eq!(resolve_session_args(claude, &pick("opus"), &catalog, &[], resuming), vec!["--model", "opus"]);
+        }
+        // 清单里没有的不进参数（按默认模型启动；新建时 check_model_selection 会先报错）。
+        assert!(resolve_session_args(claude, &pick("claude-opus-9"), &catalog, &[], false).is_empty());
+        assert!(declared_model(claude, "opusplan"));
+        assert!(!declared_model(claude, "claude-opus-4-8"));
     }
 
     /// 动态模型参数只认清单里的 id；恢复时只有「带参重启」机制的 agent 回放模型参数。
