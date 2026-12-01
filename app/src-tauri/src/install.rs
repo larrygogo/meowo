@@ -1051,8 +1051,9 @@ async fn install_in_terminal(
         finish_install(id, &handle);
         return Err("该 agent 没有可用的一键安装命令".to_string());
     };
-    // 安装命令要联网下载：带上 Meowo 给这个 agent 配的代理，和登录终端一致。
-    let env = crate::proxy::launch_env(id);
+    // 安装命令要联网下载：带上 Meowo 配的代理。用安装专用的那份：基础档没声明代理能力时
+    // launch_env 恒为空，安装专用的会退回通用的 HTTPS_PROXY / ALL_PROXY。
+    let env = crate::proxy::launch_env_for_install(id);
     let term = load_settings().resume_terminal;
     let ok = tauri::async_runtime::spawn_blocking(move || spawn_in_terminal(&argv, None, &term, &env))
         .await
@@ -1081,7 +1082,7 @@ fn watch_terminal_install(
             return;
         }
         // macOS 刷 PATH 要起一个登录 shell，不必每 3 秒一次；Windows 读注册表很便宜。
-        if cfg!(not(target_os = "macos")) || round.is_multiple_of(5) {
+        if cfg!(not(target_os = "macos")) || round.is_multiple_of(10) {
             crate::path_refresh::refresh_process_path();
         }
         round += 1;

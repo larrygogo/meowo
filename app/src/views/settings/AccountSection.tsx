@@ -288,7 +288,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   };
   // 后端在**跑脚本之前**就失败时的诊断（如引导脚本被 Cloudflare 人机校验拦截）。这是我们自己写的
   // 中文诊断，不是脚本的英文输出，故直接展示——此时还没有日志文件，不给这句话用户就一点线索都没有。
-  const installMsg = installOp?.phase === "error" ? installOp.message : null;
+  const installMsg = installOp?.phase === "error" ? formatBackendError(installOp.message, t.locale) : null;
   // 装好了但 bin 目录不在持久 PATH 上时，这里是那个目录——终端里敲命令会找不到。
   // 官方安装器不保证写 PATH（claude 在 Windows 上只打印一行提示就 exit 0），而 meowo 启动
   // agent 走绝对路径、察觉不到，故须显式检测并给用户一键写入。

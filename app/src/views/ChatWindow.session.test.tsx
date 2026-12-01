@@ -5,7 +5,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { invoke, eventListeners, terminalMounts, b64utf8, respondWithHistory } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";
 import { zh } from "../i18n/zh";
-import { chatUi } from "../test/agents";
+import { chatUi, descriptors } from "../test/agents";
 
 describe("ChatWindow", () => {
   it("offers to load earlier messages when the first read was truncated", async () => {
@@ -530,6 +530,46 @@ describe("ChatWindow", () => {
     expect(invoke.mock.calls.some(
       (call) => call[0] === "write_managed_terminal" && (call[1] as { sessionId?: number } | undefined)?.sessionId === 20,
     )).toBe(false);
+  });
+
+  // 恢复失败且这家 agent 已不在本机：门卡给「去安装」，点了去设置 › Agent 并选中它；手机远程页不给。
+  it.each([false, true])("恢复失败且 agent 没装时给「去安装」，手机远程页不给（远程=%s）", async (remote) => {
+    window.history.replaceState({}, "", "/?sessionId=21");
+    const flags = globalThis as Record<string, unknown>;
+    if (remote) flags.__MEOWO_REMOTE__ = true;
+    try {
+      localStorage.removeItem("meowo-account-agent");
+      invoke.mockImplementation((command: string) => {
+        if (command === "get_chat_history") return Promise.resolve({
+          sessionId: 21, title: "已结束", status: "ended", provider: "codebuddy", cwd: "C:/repo",
+          supported: true, offset: 0, reset: false, pendingReview: null, items: [], connected: false,
+          ptyManaged: false,
+        });
+        if (command === "list_agents") return Promise.resolve(descriptors(["claude"]));
+        if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
+        if (command === "managed_terminal_snapshot") {
+          return Promise.resolve({ sessionId: 21, active: false, managed: false, data: "", startOffset: 0, endOffset: 0, exited: false, exitCode: null });
+        }
+        if (command === "start_managed_terminal" || command === "resume_session") return Promise.reject("codebuddy 未安装");
+        return Promise.resolve();
+      });
+      render(<ChatWindow />);
+      expect(await screen.findByText(zh.chat.composerGateEnded)).toBeTruthy();
+      const resume = screen.queryByRole("button", { name: "恢复会话" });
+      if (resume) fireEvent.click(resume);
+      if (remote) {
+        // 先等到恢复失败的原因真的出现，再断言没有「去安装」，避免在报错前就断言。
+        await waitFor(() => expect(screen.queryAllByRole("alert").some((el) => el.textContent?.includes("未安装"))).toBe(true));
+        expect(screen.queryByTestId("chat-gate-install-agent")).toBeNull();
+        return;
+      }
+      const install = await screen.findByTestId("chat-gate-install-agent");
+      fireEvent.click(install);
+      expect(localStorage.getItem("meowo-account-agent")).toBe("codebuddy");
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith("open_settings"));
+    } finally {
+      delete flags.__MEOWO_REMOTE__;
+    }
   });
 
   /// Agent 自己派出的后台会话（Claude Code 的 FleetView）：它不消费 stdin，往它的 PTY 写

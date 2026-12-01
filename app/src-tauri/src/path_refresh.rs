@@ -70,22 +70,20 @@ fn persistent_path() -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-    let mut out = String::new();
-    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    // 另起线程边跑边读：rc 输出很多时管道会写满，不读子进程就卡住。用带超时的通道收结果，
+    // 不 join：rc 里拉起的后台进程可能一直攥着 stdout，读线程就永远读不到结尾。
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = String::new();
+        let _ = stdout.read_to_string(&mut out);
+        let _ = tx.send(out);
+    });
+    let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+    // 拿到了也收一下尸；超时就杀掉。
+    let _ = child.kill();
+    let _ = child.wait();
+    let out = got.ok()?;
     let start = out.rfind(START)? + START.len();
     let end = start + out[start..].find(END)?;
     let path = out[start..end].trim();

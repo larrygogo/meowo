@@ -167,6 +167,9 @@ pub fn guide_for(id: AgentId) -> Option<&'static InstallGuide> {
     GUIDES.iter().find(|row| row.id == id.as_str())
 }
 
+/// 见 [`InstallGuide::terminal_argv`]：有 HTTPS_PROXY 时让 irm 走它。
+const IRM_PROXY_PRELUDE: &str = "if ($env:HTTPS_PROXY) { [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy($env:HTTPS_PROXY) }; ";
+
 impl InstallGuide {
     /// 在 `windows` 平台（否则按 POSIX）上跑的一行安装命令；该平台没有官方命令时 None。
     ///
@@ -189,9 +192,11 @@ impl InstallGuide {
     /// `sh -c`（命令本身已带 `| bash` / `| sh`）。
     pub fn terminal_argv(&self, windows: bool) -> Option<Vec<String>> {
         if windows {
+            // Windows PowerShell 5.1 的 irm 不读 HTTPS_PROXY，只走系统代理；Meowo 注入了代理变量时
+            // 先把它设成默认代理，否则靠 Meowo 代理出网的用户下载会失败。没注入时这句什么都不做。
             let script = self
                 .windows_script
-                .map(|url| format!("irm {url} | iex"))
+                .map(|url| format!("{IRM_PROXY_PRELUDE}irm {url} | iex"))
                 .or_else(|| self.windows_command.map(str::to_string))?;
             Some(
                 ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]
@@ -232,7 +237,7 @@ mod tests {
             InstallMode::of(crate::resolve(Some(id)).expect(id), windows)
         };
         for windows in [true, false] {
-            for deep in ["claude", "codex", "kimi", "opencode"] {
+            for deep in ["claude", "codex", "kimi", "opencode", "antigravity"] {
                 assert_eq!(mode(deep, windows), InstallMode::App, "{deep} windows={windows}");
             }
             // npm 包两平台同一条命令。
@@ -243,6 +248,41 @@ mod tests {
         assert_eq!(mode("cursor", false), InstallMode::Terminal);
         assert_eq!(mode("cursor", true), InstallMode::Link);
         assert_eq!(mode("qwen-code", true), InstallMode::Terminal);
+    }
+
+    /// 照 Orca 抄的命令表钉住：哪几家有 POSIX 命令、哪几家有 Windows 安装（官方脚本或 npm）。
+    /// 改动这张表（加一家、删一家的命令）要同时改这里，避免手滑把某家的命令删成只剩链接。
+    #[test]
+    fn command_bearing_agents_are_pinned() {
+        let with = |f: fn(&InstallGuide) -> bool| {
+            let mut ids: Vec<&str> = GUIDES.iter().filter(|g| f(g)).map(|g| g.id).collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(
+            with(|g| g.posix.is_some()),
+            [
+                "aug", "claude", "cline", "codebuddy", "codex", "copilot", "cursor", "devin", "droid",
+                "goose", "hermes", "kilo", "kimi", "kiro", "mimo-code", "opencode", "qwen-code",
+            ]
+        );
+        assert_eq!(
+            with(|g| g.windows_script.is_some()),
+            ["claude", "codex", "devin", "goose", "mimo-code", "qwen-code"]
+        );
+        assert_eq!(with(|g| g.windows_command.is_some()), ["aug", "cline", "codebuddy"]);
+    }
+
+    #[test]
+    fn windows_irm_uses_the_injected_proxy() {
+        let goose = guide_for(AgentId::new("goose")).unwrap();
+        let argv = goose.terminal_argv(true).unwrap();
+        assert_eq!(argv[0], "powershell.exe");
+        let script = argv.last().unwrap();
+        assert!(script.starts_with("if ($env:HTTPS_PROXY)"), "{script}");
+        assert!(script.ends_with("irm https://raw.githubusercontent.com/aaif-goose/goose/main/download_cli.ps1 | iex"));
+        let posix = goose.terminal_argv(false).unwrap();
+        assert_eq!(&posix[..2], ["sh", "-c"]);
     }
 
     #[test]

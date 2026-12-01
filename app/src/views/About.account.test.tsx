@@ -234,6 +234,19 @@ describe("AccountSection agent 卡", () => {
     homepage,
   });
 
+  it("终端拉不起来时报错走翻译，不原样显示后端的中文串", async () => {
+    api.installAgent.mockRejectedValue("启动终端失败：无法拉起安装命令");
+    api.listAllAgents.mockResolvedValue([
+      ...descriptors(["claude", "codex"]),
+      basic("cline", "Cline", "terminal", "https://docs.cline.bot/cline-cli/overview"),
+    ]);
+    render(<AccountSection />);
+    await selectAgent("Cline");
+    fireEvent.click(await screen.findByTestId("agent-install-cline"));
+    const error = await screen.findByTestId("agent-install-error-cline");
+    expect(error.textContent).toContain("无法打开终端进行安装");
+  });
+
   it("页面重开时接回后端仍在进行的安装，不再显示「安装」按钮", async () => {
     api.installsInProgress.mockResolvedValue(["cline"]);
     api.listAllAgents.mockResolvedValue([
