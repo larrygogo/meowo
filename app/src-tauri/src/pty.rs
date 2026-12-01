@@ -1493,6 +1493,30 @@ impl PtyBroker {
         }
     }
 
+    /// 外部审批了结：同 `pending-approval-cleared`，另带 `endedStatus`（cancelled / expired），
+    /// 卡片还挂着就被收走时前端据此说清原因（用户中断回合 ≠ 在别处处理）。作答了结的不带。
+    fn emit_approval_ended(
+        &self,
+        request: &ApprovalRequest,
+        status: meowo_protocol::runtime_request::RuntimeRequestStatus,
+    ) {
+        use meowo_protocol::runtime_request::RuntimeRequestStatus;
+        let ended = match status {
+            RuntimeRequestStatus::Cancelled => Some("cancelled"),
+            RuntimeRequestStatus::Expired => Some("expired"),
+            _ => None,
+        };
+        let Some(app) = self.attach.app.lock().ok().and_then(|app| app.clone()) else {
+            return;
+        };
+        let mut payload = serde_json::to_value(meowo_protocol::ipc::PendingApprovalDto::from(request.clone()))
+            .unwrap_or_default();
+        if let (Some(ended), Some(obj)) = (ended, payload.as_object_mut()) {
+            obj.insert("endedStatus".into(), serde_json::Value::from(ended));
+        }
+        let _ = app.emit("pending-approval-cleared", payload);
+    }
+
     /// 新前端从同一事件取得 RuntimeRequest；旧前端忽略新增字段，仍读原有审批题面。
     fn emit_pending_approval(&self, request: &ApprovalRequest) {
         if let Some(app) = self.attach.app.lock().ok().and_then(|app| app.clone()) {
@@ -3177,7 +3201,7 @@ impl PtyBroker {
                 approvals.remove(&request.request_id);
             }
             self.record_runtime_request_outcome(request, status, reason, None);
-            self.emit_approval("pending-approval-cleared", request);
+            self.emit_approval_ended(request, status);
             self.clear_pending_review_if_no_requests(&crate::db_path(), request.session_id);
         };
         if matches!(hold, ApprovalHold::Reject) {

@@ -296,7 +296,8 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
         });
       }
     }).then((fn) => { if (cancelled) fn(); else unApproval = fn; }).catch(() => {});
-    listen<PendingApproval>("pending-approval-cleared", (event) => {
+    // endedStatus：外部审批（对话界面宿主）被撤回或超时时后端带上，提示条照实说「已取消 / 已过期」。
+    listen<PendingApproval & { endedStatus?: "cancelled" | "expired" }>("pending-approval-cleared", (event) => {
       pushProvenRef.current = true;
       setApprovalAwaitingIds((prev) => {
         if (!prev.has(event.payload.sessionId)) return prev;
@@ -312,7 +313,7 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
           approvalLiveRef.current?.requestId === event.payload.requestId
           && event.payload.requestId !== answeringApprovalIdRef.current
         ) {
-          setSendError(approvalEndedNotice(undefined, tRef.current));
+          setSendError(approvalEndedNotice(event.payload.endedStatus, tRef.current));
         }
         setApproval((current) => current?.requestId === event.payload.requestId ? null : current);
         setLiveQuestionId((current) => (current === event.payload.requestId ? null : current));

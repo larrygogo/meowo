@@ -1345,6 +1345,30 @@ describe("ChatWindow", () => {
     expect(screen.queryByText(zh.chat.approvalClearedNotice)).toBeNull();
   });
 
+  // redteam-1 P5：对话界面里用户中断回合，宿主撤卡时事件带 endedStatus=cancelled，提示条照实说「已取消」。
+  it("撤卡事件带了结局时照实提示，不说「在别处处理」", async () => {
+    window.history.replaceState({}, "", "/?sessionId=15");
+    const request = {
+      sessionId: 15, requestId: "request-15", provider: "claude", toolName: "Write",
+      description: "写文件", input: "{}", permissionSuggestions: [],
+    };
+    let pending: unknown = request;
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_chat_history") return Promise.resolve({
+        sessionId: 15, title: "审批", status: "running", provider: "claude", cwd: "C:/repo",
+        supported: true, offset: 0, reset: false, pendingReview: "approval", items: [],
+      });
+      if (command === "pending_interaction") return Promise.resolve({ approval: pending, question: null });
+      return Promise.resolve();
+    });
+    render(<ChatWindow />);
+    expect(await screen.findByText("写文件")).toBeTruthy();
+    pending = null;
+    act(() => { eventListeners.get("pending-approval-cleared")?.({ payload: { ...request, endedStatus: "cancelled" } }); });
+    expect(await screen.findByText(zh.chat.approvalCancelledNotice)).toBeTruthy();
+    expect(screen.queryByText(zh.chat.approvalClearedNotice)).toBeNull();
+  });
+
   /**
    * 审批卡上的 `Esc` 徽章必须说话算话——键真绑上,落点是「拒绝」。
    *
