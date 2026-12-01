@@ -433,3 +433,57 @@ describe("标题与徽章只由种类决定", () => {
     expect(cardKindOfAttention("menu")).toBe("choice");
   });
 });
+
+describe("Codex 对话卡：只摆 codex 给的事实，按钮按 availableDecisions 裁", () => {
+  const chat = (input: object, extra: Partial<RuntimeRequest> = {}): RuntimeRequest => ({
+    ...CODEX_BROKER_APPROVAL,
+    requestId: "acp-7-i1-1",
+    toolName: "shell",
+    input: JSON.stringify(input, null, 2),
+    ...extra,
+  });
+
+  it("命令卡：命令单独摆，cwd 单列；没给 decline 就不出拒绝，带不回理由就不出说明并拒绝", () => {
+    const model = approvalCardModel(chat({ command: "Remove-Item x", cwd: "D:/w", availableDecisions: ["accept"] }), zh);
+    expect(model.detail).toEqual({ label: "command", text: "Remove-Item x" });
+    expect(model.cwd).toBe("D:/w");
+    expect(model.scopeFromCommand).toBe(false);
+    expect(model.actions).toMatchObject({ allowOnce: true, deny: false, denyWithReason: false });
+  });
+
+  it("改文件卡：先列文件再贴 diff，grantRoot 是「需要写入」，本会话允许来自建议", () => {
+    const model = approvalCardModel(chat({
+      grantRoot: "D:/other",
+      changes: [
+        { path: "D:/w/hi.txt", kind: "add", movePath: null, diff: "+hi" },
+        { path: "D:/w/a.rs", kind: "update", movePath: "D:/w/b.rs", diff: "-a\n+b" },
+      ],
+      availableDecisions: ["accept", "acceptForSession", "decline"],
+    }, { toolName: "apply_patch", description: "写 hi.txt", permissionSuggestions: [{ destination: "session" }] }), zh);
+    expect(model.detail).toEqual({
+      label: "changes",
+      text: "add D:/w/hi.txt\nupdate D:/w/a.rs -> D:/w/b.rs\n\nD:/w/hi.txt\n+hi\n\nD:/w/a.rs\n-a\n+b",
+    });
+    expect(model.writeRoot).toBe("D:/other");
+    expect(model.cwd).toBe("");
+    expect(model.actions.persistent.map((p) => p.label)).toEqual([zh.chat.allowSession]);
+    expect(model.actions).toMatchObject({ allowOnce: true, deny: true, denyWithReason: false });
+  });
+
+  it("MCP 工具卡：完整参数里不出现 availableDecisions", () => {
+    const model = approvalCardModel(chat({ tool_params: { title: "x" }, availableDecisions: ["accept", "decline"] }, { toolName: "github" }), zh);
+    expect(model.detail?.label).toBe("input");
+    expect(model.detail?.text).not.toContain("availableDecisions");
+    expect(model.detail?.text).toContain("\"title\": \"x\"");
+  });
+
+  it("对话卡不设时限：本地 300 秒到了也不算过期、不挂倒计时；hook 卡照旧", () => {
+    const model = approvalCardModel(chat({ command: "ls" }), zh, true);
+    expect(model.state).toBe("pending");
+    expect(model.deadline).toBe(false);
+    const hook = approvalCardModel(CODEX_BROKER_APPROVAL, zh, true);
+    expect(hook.state).toBe("expired");
+    expect(hook.deadline).toBe(true);
+    expect(hook.scopeFromCommand).toBe(true);
+  });
+});

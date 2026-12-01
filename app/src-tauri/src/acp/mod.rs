@@ -30,7 +30,6 @@ pub(crate) fn revive_row(sid: i64, pid: u32) -> Result<(), String> {
 }
 
 /// 重新打开时原会话没存下来、新开了一个：同一行改指新的原生会话 id。
-#[allow(dead_code)] // Codex、ACP 宿主的 reopen 接上后去掉
 pub(crate) fn rebind_row(sid: i64, new_id: &str) -> Result<(), String> {
     let store = crate::open_store(&crate::db_path())?;
     store.rebind_session_id(sid, new_id).map_err(|e| e.to_string())
@@ -147,7 +146,7 @@ pub(crate) fn reopen(
     env: &[(String, String)],
     selections: &std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
-    use meowo_agent::acp::{acp_permission_tier, ChatProtocol};
+    use meowo_agent::acp::{acp_permission_tier, codex_permission_policy, ChatProtocol};
     let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
     let tier = acp_permission_tier(agent.launch_options(), selections);
     failure::clear(sid);
@@ -155,9 +154,11 @@ pub(crate) fn reopen(
         ChatProtocol::ClaudeStreamJson => {
             claude::reopen(app.clone(), broker, sid, argv, prior_id, cwd, env, tier)
         }
-        ChatProtocol::Acp(_) | ChatProtocol::CodexAppServer => {
-            Err(format!("{} 还不能在对话里恢复", agent.display_name()))
+        ChatProtocol::CodexAppServer => {
+            let policy = codex_permission_policy(agent.launch_options(), selections);
+            codex::reopen(app.clone(), broker, sid, argv, prior_id, cwd, env, policy)
         }
+        ChatProtocol::Acp(_) => Err(format!("{} 还不能在对话里恢复", agent.display_name())),
     };
     crate::watch::emit_board_changed(&app, "chat-reopen");
     result

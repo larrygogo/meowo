@@ -809,6 +809,9 @@ export const en: Dict = {
     approvalTool: "Requested tool",
     approvalInput: "Full parameters",
     approvalCommand: "Command",
+    approvalCwd: "Working folder",
+    approvalWriteRoot: "Needs write access",
+    approvalChanges: "Changes",
     // 长命令详情的两个出口:展开全部(摘掉 pre 限高)与复制命令(见 ApprovalCommandDetail)。
     approvalExpand: "Expand all",
     approvalCollapse: "Collapse",

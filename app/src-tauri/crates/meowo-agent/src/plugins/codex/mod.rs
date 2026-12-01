@@ -257,6 +257,7 @@ impl crate::RelayCap for CodexRelay {
 }
 
 static BROKER_APPROVAL: crate::caps::BrokerApprovalCap = crate::caps::BrokerApprovalCap;
+static BROKER_QUESTION: crate::caps::BrokerQuestionCap = crate::caps::BrokerQuestionCap;
 
 impl AgentPlugin for Codex {
     /// 对话界面走 `codex app-server`（stdio JSON-RPC），同 Orca；不走 ACP、不用 `codex exec`。
@@ -279,6 +280,12 @@ impl AgentPlugin for Codex {
 
     fn broker_approval(&self) -> Option<&'static crate::caps::BrokerApprovalCap> {
         Some(&BROKER_APPROVAL)
+    }
+
+    /// 对话界面的 `item/tool/requestUserInput` 做成 AskUserQuestion 同形状的问题卡（acp/codex.rs），
+    /// 由 broker 出表单、收答案。终端会话的 codex hook 不发 AskUserQuestion，不受影响。
+    fn broker_question(&self) -> Option<&'static crate::caps::BrokerQuestionCap> {
+        Some(&BROKER_QUESTION)
     }
 
 
