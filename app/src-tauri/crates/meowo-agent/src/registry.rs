@@ -2166,10 +2166,10 @@ mod tests {
 
     #[test]
     fn broker_question_slot_is_explicit() {
-        for id in ["claude", "kimi"] {
+        for id in ["claude", "kimi", "codex"] {
             assert!(by_id(id).unwrap().broker_question().is_some(), "{id}");
         }
-        for id in ["codex", "antigravity", "opencode"] {
+        for id in ["antigravity", "opencode"] {
             assert!(by_id(id).unwrap().broker_question().is_none(), "{id}");
         }
     }
