@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, cleanup, waitFor, act } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, waitFor, act, within } from "@testing-library/react";
 
 // vi.mock 会被提升到文件顶部，工厂函数里引用的外部变量必须走 vi.hoisted
 // （否则 TDZ：ReferenceError: Cannot access 'api' before initialization，与 NewSessionPanel.test.tsx 同坑）。
@@ -94,15 +94,21 @@ function findOption(name: string): HTMLElement {
   return hit;
 }
 
+/// 名单里「切到某家」：已装的点开它那一行（已展开就不动）；没装的一直摊在「可以安装」组里，不用点。
 async function selectAgent(name: string | RegExp) {
-  await waitFor(() => expect(document.querySelector(".account-agent-switch .dd-btn")).toBeTruthy());
-  fireEvent.click(document.querySelector(".account-agent-switch .dd-btn") as HTMLElement);
-  if (typeof name !== "string") {
-    fireEvent.click(await screen.findByRole("option", { name }));
-    return;
-  }
-  await waitFor(() => expect(findOption(name)).toBeTruthy());
-  fireEvent.click(findOption(name));
+  const matches = (text: string | null | undefined) => {
+    const v = (text ?? "").trim();
+    return typeof name === "string" ? v === name : name.test(v);
+  };
+  const row = await waitFor(() => {
+    const hit = Array.from(document.querySelectorAll<HTMLElement>(".agent-row")).find((r) =>
+      matches(r.querySelector(".agent-row-title, .provider-name")?.textContent),
+    );
+    if (!hit) throw new Error(`名单里没有「${String(name)}」`);
+    return hit;
+  });
+  const main = row.querySelector<HTMLElement>(".agent-row-main");
+  if (main && main.getAttribute("aria-expanded") !== "true") fireEvent.click(main);
 }
 
 import { AccountSection, sameAccountName } from "./settings/AccountSection";
@@ -195,28 +201,47 @@ describe("AccountSection agent 卡", () => {
     });
   });
 
-  it("下拉列出全部 agent，一次只渲染选中的那张卡；未装的标未安装 + 安装按钮", async () => {
+  it("名单分已安装、可以安装两组；点行就地展开那一家，同一时刻只展开一家", async () => {
     render(<AccountSection />);
-    // 默认渲染首个已安装的（claude），别家的卡此刻不在 DOM 里——这正是「不用滚」的由来。
+    // 默认展开首个已安装的（claude）；codex 只有行头，没有展开区。
     await screen.findByTestId("agent-card-claude");
+    expect(screen.getByTestId("agent-row-codex")).toBeTruthy();
     expect(screen.queryByTestId("agent-card-codex")).toBeNull();
-    expect(screen.queryByTestId("agent-card-kimi")).toBeNull();
-
-    // 下拉里五家都在（含未装的 kimi）。
-    fireEvent.click(document.querySelector(".account-agent-switch .dd-btn") as HTMLElement);
-    for (const name of ["Claude Code", "Codex", "Kimi Code", "Antigravity CLI", "OpenCode"]) {
-      await waitFor(() => expect(findOption(name)).toBeTruthy());
-    }
-
-    // 切到 kimi：它未装 → 卡片带安装按钮；此时 claude 卡已从 DOM 撤下。
-    fireEvent.click(findOption("Kimi Code"));
+    const installedGroup = screen.getByTestId("agent-group-installed");
+    const availableGroup = screen.getByTestId("agent-group-available");
+    expect(installedGroup.textContent).toContain("Claude Code");
+    expect(installedGroup.textContent).toContain("Codex");
+    // 没装的在下面一组，直接带安装按钮，不用先选中。
+    expect(availableGroup.textContent).toContain("Kimi Code");
     expect(await screen.findByTestId("agent-install-kimi")).toBeTruthy();
-    expect(screen.queryByTestId("agent-card-claude")).toBeNull();
+    expect(document.querySelector(".account-agent-switch")).toBeNull();
 
-    // 切回 claude：已装 → 无安装按钮。
-    await selectAgent("Claude Code");
-    expect(await screen.findByTestId("agent-card-claude")).toBeTruthy();
-    expect(screen.queryByTestId("agent-install-claude")).toBeNull();
+    // 点开 codex：claude 收起。
+    await selectAgent("Codex");
+    expect(await screen.findByTestId("agent-card-codex")).toBeTruthy();
+    expect(screen.queryByTestId("agent-card-claude")).toBeNull();
+    // 再点一次 codex 行：收起，谁都不展开。
+    fireEvent.click(screen.getByTestId("agent-row-codex").querySelector(".agent-row-main") as HTMLElement);
+    await waitFor(() => expect(screen.queryByTestId("agent-card-codex")).toBeNull());
+  });
+
+  it("行内：对话|终端分段写 agent_ui，⋯ 设为默认写 default_agent", async () => {
+    api.listAgents.mockResolvedValue(
+      descriptors(["claude", "codex"]).map((d) => ({ ...d, supports_chat_ui: d.id === "codex" })),
+    );
+    render(<AccountSection />);
+    const codexRow = await screen.findByTestId("agent-row-codex");
+    // claude 不支持对话界面：不给分段（留占位对齐）。
+    expect(screen.getByTestId("agent-row-claude").querySelector(".agent-row-ctrls .seg")).toBeNull();
+    fireEvent.click(within(codexRow).getByRole("radio", { name: zh.account.rosterOpenChat }));
+    await waitFor(() => expect(api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ agent_ui: { codex: "chat" } })));
+    // 分段在行头里，点它不展开这一行。
+    expect(screen.queryByTestId("agent-card-codex")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("agent-menu-codex"));
+    fireEvent.click(await screen.findByTestId("agent-menu-codex-default"));
+    await waitFor(() => expect(api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ default_agent: "codex" })));
+    expect(await screen.findByTestId("agent-default-codex")).toBeTruthy();
   });
 
   // 基础档：没装的也在下拉里，安装在终端里跑官方命令，Meowo 只能等它出现。
@@ -871,8 +896,8 @@ describe("AccountSection 登录", () => {
     await selectAgent("Antigravity CLI");
     expect(await screen.findByTestId("agent-card-antigravity")).toBeTruthy();
     expect(screen.queryByTestId("agent-login-antigravity")).toBeNull();
-    // 也不该显示「未登录」——它没有「登录」这回事。
-    expect(screen.queryByTestId("agent-desc-antigravity")).toBeNull();
+    // 也不该显示「未登录」——它没有「登录」这回事；名单行上写「不用登录」。
+    expect((await screen.findByTestId("agent-desc-antigravity")).textContent).toBe(zh.account.rosterNoLogin);
   });
 
   it("点登录调 loginAgent 并进入等待态", async () => {

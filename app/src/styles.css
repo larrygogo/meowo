@@ -3642,6 +3642,98 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 .account-agent-switch .dd-btn.open { border-color: transparent; }
 .account-agent-switch .dd-menu { min-width: 190px; }
 
+/* 设置 › Agent 名单：「已安装」「可以安装」两组，每家一行，点行就地展开该家的账号、配额与开关。
+   组标题在卡片外；行与行之间一条分隔线；右侧控件列宽固定，几行之间对得齐。 */
+.agent-group { display: flex; flex-direction: column; gap: var(--sp-10); }
+.agent-group + .agent-group { margin-top: var(--sp-28); }
+.agent-group-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-12); min-height: 28px; padding: 0 var(--sp-4); }
+.agent-group-title { margin: 0; display: flex; align-items: center; gap: var(--sp-8); font-size: 15px; font-weight: var(--fw-semibold); color: var(--stg-fg); }
+.agent-group-title.is-muted { color: var(--stg-muted-fg); }
+.agent-group-count { font-size: 11px; font-weight: var(--fw-medium); line-height: 18px; padding: 0 7px; border-radius: var(--radius-full); border: 1px solid var(--stg-border); color: var(--stg-muted-fg); font-variant-numeric: tabular-nums; }
+.agent-list {
+  border: 1px solid var(--stg-border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--stg-card) 50%, transparent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  padding: 0 20px;
+}
+/* 行沿用 .row-card（设置搜索按它判命中），但去掉卡片外观。 */
+.settings .agent-list > .row-card.agent-row { border: 0; border-radius: 0; background: transparent; box-shadow: none; padding: var(--sp-12) 0; }
+.settings .agent-list > .agent-row + .agent-row, .agent-list > .agent-show-more { border-top: 1px solid var(--stg-border); }
+.agent-row-main { display: flex; align-items: center; gap: var(--sp-12); margin: 0 calc(-1 * var(--sp-8)); padding: var(--sp-4) var(--sp-8); border-radius: var(--radius-md); cursor: pointer; outline: none; }
+.agent-row-main:focus-visible { box-shadow: 0 0 0 2px var(--cc-accent); }
+@media (hover: hover) { .agent-row-main:hover { background: var(--fill-hover); } }
+.agent-row-icon { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; border: 1px solid var(--stg-border); background: color-mix(in srgb, var(--stg-bg) 50%, transparent); overflow: hidden; }
+.agent-row-icon .provider-card-icon { width: 18px; height: 18px; border-radius: 4px; }
+.agent-row-icon .provider-card-icon svg { width: 100%; height: 100%; }
+.agent-row-text { flex: 1; min-width: 0; }
+.agent-row-name { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; }
+.agent-row-title { font-size: 14px; font-weight: var(--fw-medium); line-height: 18px; color: var(--stg-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-row-name .provider-badge { text-transform: none; }
+.agent-row-update { color: var(--cc-on-accent); background: var(--cc-accent); border-color: transparent; }
+.agent-row-sub { margin-top: 3px; font-size: 12px; line-height: 16px; color: var(--stg-muted-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-row-ctrls { flex: none; display: flex; align-items: center; gap: var(--sp-12); cursor: default; }
+.agent-row-ctrls .seg { height: 28px; }
+.agent-row-ctrls .seg-btn { font-size: 12px; padding: 0 var(--sp-10); }
+.agent-row-seg-slot { width: 96px; }
+.agent-row-meter { width: 84px; display: inline-flex; align-items: center; gap: var(--sp-6); }
+.agent-row-meter.is-empty { visibility: hidden; }
+.agent-row-meter-bar { flex: 1; height: 4px; border-radius: var(--radius-full); background: var(--fill-selected); overflow: hidden; }
+.agent-row-meter-bar > span { display: block; height: 100%; border-radius: var(--radius-full); background: var(--cc-accent); }
+.agent-row-meter-bar > span.is-warn { background: var(--cc-warn); }
+.agent-row-meter-bar > span.is-full { background: var(--cc-err); }
+.agent-row-meter-pct { width: 30px; text-align: right; font-size: 11.5px; color: var(--stg-muted-fg); font-variant-numeric: tabular-nums; }
+.agent-row-chev { flex: none; color: var(--stg-muted-fg); }
+.agent-row-sub > span + span::before { content: " · "; }
+.agent-row-detail { margin-top: var(--sp-8); padding-left: 40px; display: flex; flex-direction: column; }
+/* 展开区里的账号卡：不画框，内容直接排在行下面。 */
+.provider-card-embedded { background: transparent; border: 0; box-shadow: none; }
+.provider-card-embedded .provider-card-head { padding: var(--sp-4) 0; }
+.provider-card-embedded .provider-card-body,
+.provider-card-embedded .provider-chat-ui-row,
+.provider-card-embedded .usage-sticker-row { padding-left: 0; padding-right: 0; }
+.agent-row-detail > .acct-group-card, .agent-row-detail .row-card.acct-group-card { margin-top: var(--sp-8); }
+.agent-row-line { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-12); min-height: 40px; border-top: 1px solid var(--stg-border); margin-top: var(--sp-8); font-size: 13px; color: var(--stg-fg); }
+.agent-row-line-label em { font-style: normal; margin-left: var(--sp-10); font-size: 12px; color: var(--stg-muted-fg); }
+.agent-row-link { display: inline-flex; align-items: center; gap: var(--sp-4); height: 26px; padding: 0 var(--sp-8); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--stg-muted-fg); font: inherit; font-size: 12.5px; cursor: pointer; }
+@media (hover: hover) { .agent-row-link:hover:not(:disabled) { background: var(--fill-hover); color: var(--stg-fg); } }
+/* 没装的：整行淡一些，沿用账号卡头部的安装按钮与安装中状态。 */
+.settings .agent-list > .agent-row.is-missing { padding: var(--sp-8) 0; }
+.agent-row.is-missing .provider-card-head { padding: var(--sp-4) 0; gap: var(--sp-12); }
+.agent-row.is-missing .provider-card-head > .provider-card-icon { width: 28px; height: 28px; border-radius: 7px; padding: 4px; box-sizing: border-box; border: 1px solid var(--stg-border); }
+.agent-row.is-missing .provider-card-head > .provider-card-icon svg { width: 100%; height: 100%; }
+.agent-row.is-missing .provider-card-head > .provider-card-icon,
+.agent-row.is-missing .provider-card-title { opacity: 0.72; }
+.agent-row.is-missing .provider-name { font-size: 14px; font-weight: var(--fw-medium); }
+.agent-row.is-missing .provider-card-desc { font-size: 12px; }
+.agent-row.is-target { scroll-margin-top: 80px; }
+.settings .agent-list > .row-card.agent-row + .row-card.agent-row { margin-top: 0; }
+.provider-card-embedded .provider-usage { padding: var(--sp-12) 0 var(--sp-12); }
+.provider-card-embedded .provider-card-body { padding: 0 0 var(--sp-12); }
+/* 展开区里的账号列表：行头已经有图标和名字，组标题不再重复。 */
+.agent-row-detail .acct-group-title { display: none; }
+.agent-row-detail .acct-group-head { padding-left: 0; padding-right: 0; }
+/* 「可以安装」一排排下来，按钮不用强调色，免得满屏高亮。 */
+.agent-row.is-missing .provider-card-action.btn-primary { background: var(--fill-selected); color: var(--stg-fg); border-color: transparent; }
+.agent-show-more { width: 100%; height: 40px; display: flex; align-items: center; justify-content: center; gap: var(--sp-4); border: 0; background: transparent; color: var(--stg-muted-fg); font: inherit; font-size: 12.5px; cursor: pointer; }
+@media (hover: hover) { .agent-show-more:hover { color: var(--stg-fg); } }
+/* 扩展子页的头：返回「全部 Agent」+ 这一家的名字。 */
+.agent-subpage-head { display: flex; align-items: center; gap: var(--sp-12); margin-bottom: var(--sp-16); }
+.agent-back { display: inline-flex; align-items: center; gap: var(--sp-4); height: 28px; padding: 0 var(--sp-8) 0 var(--sp-4); margin-left: calc(-1 * var(--sp-4)); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--stg-muted-fg); font: inherit; font-size: 13px; cursor: pointer; }
+@media (hover: hover) { .agent-back:hover { background: var(--fill-hover); color: var(--stg-fg); } }
+.agent-subpage-title { display: inline-flex; align-items: center; gap: var(--sp-8); font-size: 15px; font-weight: var(--fw-semibold); color: var(--stg-fg); }
+.agent-subpage-sub { font-weight: var(--fw-regular); color: var(--stg-muted-fg); }
+/* 窄窗口：用量细条让位，名字和副标题优先。 */
+@media (max-width: 900px) { .agent-row-meter { display: none; } }
+@media (max-width: 640px) {
+  .agent-row-ctrls { gap: var(--sp-6); }
+  .agent-row-seg-slot { display: none; }
+  .agent-row-detail { padding-left: 0; }
+  .agent-row-name { flex-wrap: wrap; }
+  .agent-row-title { white-space: normal; }
+}
+
+
 /* 设置 › 扩展（ExtensionsSection）：顶部一行计数摘要，各组标题右侧挂「在文件夹中显示」。 */
 .ext-summary { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-12); margin: 0; font-size: var(--text-xs); color: var(--cc-text-dim); font-variant-numeric: tabular-nums; }
 .ext-caption { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-12); }

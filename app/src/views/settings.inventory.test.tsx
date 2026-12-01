@@ -295,20 +295,26 @@ describe("分区结构", () => {
     await screen.findByPlaceholderText(zh.settings.searchPlaceholder);
     act(() => { window.dispatchEvent(new StorageEvent("storage", { key: SETTINGS_SECTION_KEY, newValue: "extensions" })); });
     await waitFor(() => expect(rowIn("account", "playwright")).toBeTruthy());
-    expect(screen.getByRole("radio", { name: zh.settings.agentViewExtensions }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("agent-ext-back")).toBeTruthy();
     act(() => { window.dispatchEvent(new StorageEvent("storage", { key: SETTINGS_SECTION_KEY, newValue: "account" })); });
     await waitFor(() => expect(rowIn("account", "playwright")).toBeNull());
-    expect(screen.getByRole("radio", { name: zh.settings.agentViewAccount }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("agent-group-installed")).toBeTruthy();
   });
 
-  it("Agent 页只有一个 Agent 选择器，账号与扩展两段共用；切段记进分区键", async () => {
+  it("Agent 名单：展开行里「扩展 › 查看」推进该家的扩展页，「全部 Agent」返回；切换记进分区键", async () => {
     localStorage.setItem(SETTINGS_SECTION_KEY, "account");
     render(<About />);
-    await waitFor(() => expect(screen.getByRole("radio", { name: zh.settings.agentViewExtensions })).toBeTruthy());
-    fireEvent.click(screen.getByRole("radio", { name: zh.settings.agentViewExtensions }));
+    const open = await waitFor(() => {
+      const btn = document.querySelector<HTMLElement>('.main-sec[data-sec=account] [data-testid^="agent-ext-open-"]');
+      if (!btn) throw new Error("没有展开的 agent 行");
+      return btn;
+    });
+    fireEvent.click(open);
     await waitFor(() => expect(rowIn("account", "playwright")).toBeTruthy());
-    expect(document.querySelectorAll(".main-sec[data-sec=account] .account-agent-switch .dd-btn")).toHaveLength(1);
     expect(localStorage.getItem(SETTINGS_SECTION_KEY)).toBe("extensions");
+    fireEvent.click(screen.getByTestId("agent-ext-back"));
+    await waitFor(() => expect(rowIn("account", "playwright")).toBeNull());
+    expect(localStorage.getItem(SETTINGS_SECTION_KEY)).toBe("account");
   });
 });
 
