@@ -2,10 +2,31 @@ import type { ReactNode } from "react";
 // 英文字典：`Dict`（typeof zh）约束——缺 key、多 key、函数签名不符均编译报错。
 import type { Dict } from "./zh";
 import { attachmentInstructionEn } from "./attachmentInstruction";
+import { byChoice, type PermissionTier } from "./permissionTiers";
 import statusVocab from "./statusVocab.json";
 
 // 状态词表：词只在 statusVocab.json 里写一遍，这里挂成 t.vocab（同 zh.ts）。
 const vocab = statusVocab.en;
+
+// 权限档名字和说明按档只写一次，各家共用（见 permissionTiers.ts）。
+const tierName: Record<PermissionTier, string> = {
+  ask: "Ask for approval",
+  acceptEdits: "Accept edits",
+  auto: "Approve for me",
+  fullAccess: "Full access",
+  plan: "Plan mode",
+  readOnly: "Read only",
+  codexOwn: "Use Codex's own settings",
+};
+const tierDesc: Record<PermissionTier, string> = {
+  ask: "Asks before edits and commands your settings don't allow",
+  acceptEdits: "Approves file edits and file commands; asks for the rest",
+  auto: "Reviews approval requests for you",
+  fullAccess: "Never asks before edits or commands",
+  plan: "Researches and plans only; no file edits",
+  readOnly: "Reads the workspace; asks to edit or go online",
+  codexOwn: "Uses your Codex permission settings",
+};
 
 export const en: Dict = {
   locale: "en-US",
@@ -205,45 +226,21 @@ export const en: Dict = {
     launchOption: {
       model: "Model",
       permission: "Permissions",
-      approval: "Approvals",
+      approval: "Permissions",
       work: "Work mode",
       collaboration: "Collaboration",
       agent: "Agent",
     } as Record<string, string>,
     launchChoice: {
       "model.default": "Default",
-      "permission.default": "Ask for approval",
-      "permission.plan": "Plan mode",
-      "permission.acceptEdits": "Accept edits",
-      "permission.bypassPermissions": "Full access",
-      "approval.default": "Use Codex's own settings",
-      "approval.readOnly": "Read only",
-      "approval.fullAuto": "Full auto",
-      "approval.autoEdit": "Auto-accept edits",
-      "approval.yolo": "Full access",
-      "permission.auto": "Full access",
-      "permission.yolo": "Approve for me",
-      "approval.ask": "Ask for approval",
-      "approval.approveForMe": "Approve for me",
-      "approval.auto": "Approve for me",
-      "approval.accept-edits": "Accept edits",
-      "approval.plan": "Plan mode",
+      ...byChoice(tierName),
       "work.default": "Default",
       "work.plan": "Plan mode",
       "collaboration.default": "Default",
       "collaboration.plan": "Plan mode",
     } as Record<string, string>,
     launchChoiceDesc: {
-      "permission.default": "Reads run freely; edits and commands ask first",
-      "permission.plan": "Research and plan only; no file changes",
-      "permission.acceptEdits": "Edits run freely; commands ask first",
-      "permission.bypassPermissions": "Everything runs without asking",
-      "permission.yolo": "Routine actions run freely; risky ones still ask",
-      "permission.auto": "Everything runs on its own; only plans wait for review",
-      "approval.readOnly": "Read only; edits and commands are blocked",
-      "approval.fullAuto": "Runs freely inside the sandbox; asks to go beyond it",
-      "approval.autoEdit": "Edits run freely; commands ask first",
-      "approval.yolo": "Everything runs without asking",
+      ...byChoice(tierDesc),
     } as Record<string, string>,
     // Subtitle for risky tiers (contract LaunchChoice.risk=true): one line spelling out the cost.
     riskyChoiceSub: "Skips human confirmation — the Agent can run high-risk actions on its own",
@@ -280,24 +277,6 @@ export const en: Dict = {
       risky: "Ask when needed",
       never: "Never ask",
       plan: "Plan",
-    } as Record<string, string>,
-    // 权限档的统一叫法（2026-12-01 用户要求与 Orca 一致：请求批准 / 接受编辑 / 替我批准 / 完全访问）。
-    // 键同 desc，各家 CLI 原名仍在菜单行尾小字。优先于按三维拼的短名。
-    tier: {
-      "claude.permission.plan": "Plan mode",
-      "claude.permission.acceptEdits": "Accept edits",
-      "claude.permission.bypassPermissions": "Full access",
-      "kimi.permission.manual": "Ask for approval",
-      "kimi.permission.yolo": "Approve for me",
-      "kimi.permission.auto": "Full access",
-      "antigravity.approval.auto": "Approve for me",
-      "antigravity.approval.acceptEdits": "Accept edits",
-      "antigravity.approval.plan": "Plan mode",
-      "codex.approval.default": "Use Codex's own settings",
-      "codex.approval.readOnly": "Read only",
-      "codex.approval.ask": "Ask for approval",
-      "codex.approval.approveForMe": "Approve for me",
-      "codex.approval.yolo": "Full access",
     } as Record<string, string>,
     short: {
       "codex.approval.default": "Per config",
@@ -1747,18 +1726,18 @@ export const en: Dict = {
       collaboration: "Collaboration",
       agent: "Agent",
       work: "Work mode",
-      approval: "Approval policy",
+      approval: "Permissions",
       sandbox: "Sandbox",
     } as Record<string, string>,
     modeNames: {
       default: "Default",
-      manual: "Ask for approval",
-      acceptEdits: "Accept edits",
-      plan: "Plan mode",
+      manual: tierName.ask,
+      acceptEdits: tierName.acceptEdits,
+      plan: tierName.plan,
       build: "Build",
-      auto: "Approve for me",
+      auto: tierName.auto,
       yolo: "YOLO",
-      bypassPermissions: "Full access",
+      bypassPermissions: tierName.fullAccess,
       dontAsk: "Don't ask",
       untrusted: "Trusted commands only",
       "on-request": "On request",
@@ -1769,15 +1748,10 @@ export const en: Dict = {
       "danger-full-access": "Full access",
     } as Record<string, string>,
     modeShortNames: {
-      "permission.yolo": "Approve for me",
-      "permission.manual": "Ask for approval",
-      "permission.auto": "Full access",
-      "permission.default": "Ask for approval",
-      "permission.plan": "Plan mode",
-      "permission.bypassPermissions": "Full access",
+      ...byChoice(tierName),
     } as Record<string, string>,
     modeDesc: {
-      auto: "Safe actions run freely; risky ones ask",
+      auto: tierDesc.auto,
       dontAsk: "Anything not pre-allowed is denied",
     } as Record<string, string>,
     toolShortNames: {

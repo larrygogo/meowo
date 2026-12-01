@@ -2,6 +2,7 @@
 // 注意：「(未命名会话)」是数据库 sentinel 不在此处——展示层用 sticker.waitingFirstInput 映射。
 import type { ReactNode } from "react";
 import { attachmentInstructionZh } from "./attachmentInstruction";
+import { byChoice, type PermissionTier } from "./permissionTiers";
 import statusVocab from "./statusVocab.json";
 
 // 状态词表（会话状态、待处理请求、送达状态）：词只在 statusVocab.json 里写一遍，这里挂成 t.vocab。
@@ -42,6 +43,26 @@ function zhCountdown(text: string): string {
   if (m !== undefined) return `${m} 分${s !== undefined ? ` ${String(s).padStart(2, "0")} 秒` : ""}`;
   return s !== undefined ? `${s} 秒` : `${text} `;
 }
+
+// 权限档名字和说明按档只写一次，各家共用（见 permissionTiers.ts）。
+const tierName: Record<PermissionTier, string> = {
+  ask: "请求批准",
+  acceptEdits: "接受编辑",
+  auto: "替我批准",
+  fullAccess: "完全访问",
+  plan: "计划模式",
+  readOnly: "只读",
+  codexOwn: "使用 Codex 自己的设置",
+};
+const tierDesc: Record<PermissionTier, string> = {
+  ask: "在设置未允许的编辑和命令前询问",
+  acceptEdits: "批准文件编辑和文件命令，其余操作会询问",
+  auto: "代你审核批准请求",
+  fullAccess: "编辑或运行命令前从不询问",
+  plan: "只调研和出方案，不改文件",
+  readOnly: "只读工作区，改文件或联网要问",
+  codexOwn: "使用你的 Codex 权限设置",
+};
 
 export const zh = {
   // BCP-47 locale：日期/时刻格式化走 Intl（12/24 小时制、月日顺序随语言），不再手拼。
@@ -266,47 +287,22 @@ export const zh = {
     launchOption: {
       model: "模型",
       permission: "权限",
-      approval: "审批",
+      approval: "权限",
       work: "工作模式",
       collaboration: "协作模式",
       agent: "Agent",
     } as Record<string, string>,
     launchChoice: {
       "model.default": "默认",
-      "permission.default": "请求批准",
-      "permission.plan": "计划模式",
-      "permission.acceptEdits": "接受编辑",
-      "permission.bypassPermissions": "完全访问",
-      "approval.default": "使用 Codex 自己的设置",
-      "approval.readOnly": "只读",
-      "approval.fullAuto": "全自动",
-      "approval.autoEdit": "自动接受编辑",
-      "approval.yolo": "完全访问",
-      "permission.auto": "完全访问",
-      "permission.yolo": "替我批准",
-      "approval.ask": "请求批准",
-      "approval.approveForMe": "替我批准",
-      "approval.auto": "替我批准",
-      "approval.accept-edits": "接受编辑",
-      "approval.plan": "计划模式",
+      ...byChoice(tierName),
       "work.default": "默认",
       "work.plan": "计划模式",
       "collaboration.default": "默认",
       "collaboration.plan": "计划模式",
     } as Record<string, string>,
-    // 每档一行「什么自动做、什么仍会问你」（对照 Kimi 权限菜单的 *Desc）：档名只是代号，
-    // 选档时真正要比较的是后果。键同 launchChoice；codex 的默认审批档跟随 CLI 配置，不配。
+    // 每档一行说明，按权限档统一取（permissionTiers.ts）。
     launchChoiceDesc: {
-      "permission.default": "读取自动，修改和命令都先问你",
-      "permission.plan": "只调研和出计划，不改文件",
-      "permission.acceptEdits": "改文件自动，跑命令先问你",
-      "permission.bypassPermissions": "所有操作直接执行，不再询问",
-      "permission.yolo": "常规操作自动，高危操作仍会问你",
-      "permission.auto": "全部自动完成，只有计划仍需审阅",
-      "approval.readOnly": "只能读，修改和命令都被拦下",
-      "approval.fullAuto": "沙箱内自动执行，越界才问你",
-      "approval.autoEdit": "改文件自动，跑命令先问你",
-      "approval.yolo": "所有操作直接执行，不再询问",
+      ...byChoice(tierDesc),
     } as Record<string, string>,
     // 高风险档(契约 LaunchChoice.risk=true)的副标题:与普通档拉开视觉,一句话说清代价。
     riskyChoiceSub: "跳过人工确认，Agent 可自主执行高风险操作",
@@ -355,24 +351,6 @@ export const zh = {
     } as Record<string, string>,
     // 三维相同、但同一栏里必须分开的档（Codex Approve for me 与 Ask for approval 三维一样，差别在越界请求
     // 先交自动审查，0.167.2 `--help`），以及读不到配置的默认档。键同 desc。
-    // 权限档的统一叫法（2026-12-01 用户要求与 Orca 一致：请求批准 / 接受编辑 / 替我批准 / 完全访问）。
-    // 键同 desc，各家 CLI 原名仍在菜单行尾小字。优先于按三维拼的短名。
-    tier: {
-      "claude.permission.plan": "计划模式",
-      "claude.permission.acceptEdits": "接受编辑",
-      "claude.permission.bypassPermissions": "完全访问",
-      "kimi.permission.manual": "请求批准",
-      "kimi.permission.yolo": "替我批准",
-      "kimi.permission.auto": "完全访问",
-      "antigravity.approval.auto": "替我批准",
-      "antigravity.approval.acceptEdits": "接受编辑",
-      "antigravity.approval.plan": "计划模式",
-      "codex.approval.default": "使用 Codex 自己的设置",
-      "codex.approval.readOnly": "只读",
-      "codex.approval.ask": "请求批准",
-      "codex.approval.approveForMe": "替我批准",
-      "codex.approval.yolo": "完全访问",
-    } as Record<string, string>,
     short: {
       "codex.approval.default": "按配置",
       "codex.approval.approveForMe": "自动审查",
@@ -2002,18 +1980,18 @@ export const zh = {
       collaboration: "协作模式",
       agent: "Agent",
       work: "工作模式",
-      approval: "审批策略",
+      approval: "权限模式",
       sandbox: "沙箱",
     } as Record<string, string>,
     modeNames: {
       default: "默认",
-      manual: "请求批准",
-      acceptEdits: "接受编辑",
-      plan: "计划模式",
+      manual: tierName.ask,
+      acceptEdits: tierName.acceptEdits,
+      plan: tierName.plan,
       build: "构建",
-      auto: "替我批准",
+      auto: tierName.auto,
       yolo: "YOLO",
-      bypassPermissions: "完全访问",
+      bypassPermissions: tierName.fullAccess,
       dontAsk: "不询问",
       untrusted: "仅信任命令免审",
       "on-request": "按需审批",
@@ -2027,17 +2005,13 @@ export const zh = {
     // composer 权限 pill 的简短显示（对齐 Kimi 的「必要时询问」）：新会话菜单仍用
     // launchChoice 的完整说明，这里只负责按钮上的一行字。
     modeShortNames: {
-      "permission.yolo": "替我批准",
-      "permission.manual": "请求批准",
-      "permission.auto": "完全访问",
-      "permission.default": "请求批准",
-      "permission.plan": "计划模式",
-      "permission.bypassPermissions": "完全访问",
+      ...byChoice(tierName),
     } as Record<string, string>,
     // 只在运行中出现、启动项里没有的模式（Claude 的 auto / dontAsk）的一行说明，
     // 与 launchChoiceDesc 同一用途。按值取，只用于权限维度。
     modeDesc: {
-      auto: "安全操作自动，有风险的才问你",
+      // Claude 运行中才有的 auto 档 = 替我批准，说明与权限档表一致。
+      auto: tierDesc.auto,
       dontAsk: "未预先允许的操作一律拒绝",
     } as Record<string, string>,
     // 工具行的简短动作名（对齐 Kimi 的 tools.label.*）：运行/读取/写入/编辑…

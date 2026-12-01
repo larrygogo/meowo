@@ -6,6 +6,7 @@
  * 各家官方原文提炼的一句话（t.modes.desc，三维只管短名与分组，第三轮 C1），右边小字是 CLI 原名（任务 20261114-tui-model-switch，leader：「模式最好在交互界面能有一个统一的解释」）。
  */
 import type { DynamicModeChoice, LaunchChoice, LaunchDefaults, LaunchOption, ModelCatalogEntry, ModeTraits } from "../../api";
+import { PERMISSION_TIER_OF } from "../../i18n/permissionTiers";
 import type { Dict } from "../../i18n/zh";
 
 export type ModeChoiceView = {
@@ -42,9 +43,6 @@ const SHARED_BY_DESC: Record<string, string> = {};
  *  三维相同、同一栏里又必须分开的档由 `t.modes.short[说明键]` 单独命名（Codex 自动审查）。
  *  查不到的组合返回 undefined，调用方退回 CLI 原名。 */
 export function sharedShort(t: Dict, traits: ModeTraits, descKey?: string | null): string | undefined {
-  // 权限档用统一叫法（请求批准 / 接受编辑 / 替我批准 / 完全访问），查不到再按三维拼。
-  const tier = descKey ? t.modes.tier[descKey] : undefined;
-  if (tier) return tier;
   const own = descKey ? t.modes.short[descKey] : undefined;
   if (own) return own;
   const alias = descKey ? SHARED_BY_DESC[descKey] : undefined;
@@ -89,10 +87,16 @@ export function modeChoiceViews(
   const toggle = planToggle(option);
   const official = (choice: LaunchChoice) => (choice.desc ? t.modes.desc[choice.desc] : undefined);
   const configuredId = defaults?.choices[option.id];
+  // 权限档（请求批准 / 接受编辑 / 替我批准 / 完全访问……）名字和说明都按档取，各家一致（permissionTiers.ts）。
+  const tierName = (choice: LaunchChoice) =>
+    PERMISSION_TIER_OF[`${option.id}.${choice.id}`] ? t.newSession.launchChoice[`${option.id}.${choice.id}`] : undefined;
+  const tierDesc = (choice: LaunchChoice) =>
+    PERMISSION_TIER_OF[`${option.id}.${choice.id}`] ? t.newSession.launchChoiceDesc[`${option.id}.${choice.id}`] : undefined;
   const views = option.choices.flatMap((choice): ModeChoiceView[] => {
-    // 胶囊短名：计划开关说开没开；其余用统一说法的短名（中文界面中文），CLI 原名只在菜单小字。
+    // 胶囊短名：计划开关说开没开；权限档用统一叫法；其余用三维统一说法的短名，CLI 原名只在菜单小字。
     const short = toggle ? t.modes.plan(choice.id === toggle.on)
-      : (choice.traits ? sharedShort(t, choice.traits, choice.desc) : choice.desc ? (t.modes.tier[choice.desc] ?? t.modes.short[choice.desc]) : undefined)
+      : tierName(choice)
+        ?? (choice.traits ? sharedShort(t, choice.traits, choice.desc) : choice.desc ? t.modes.short[choice.desc] : undefined)
         ?? t.chat.modeShortNames[`${option.id}.${choice.id}`] ?? t.newSession.launchChoice[`${option.id}.${choice.id}`] ?? choice.label;
     const effective = resolved(choice);
     // 菜单主文字 = 胶囊短名（同一家各档互不重复，一眼分得清「越界才问」与「自动审查」）；
@@ -105,11 +109,11 @@ export function modeChoiceViews(
         ? option.choices.find((candidate) => candidate.id === configured && candidate.traits)
         : undefined;
       if (configuredChoice?.traits) {
-        const name = sharedShort(t, configuredChoice.traits, configuredChoice.desc) ?? configuredChoice.label;
+        const name = tierName(configuredChoice) ?? sharedShort(t, configuredChoice.traits, configuredChoice.desc) ?? configuredChoice.label;
         return [{ value: choice.id, label: short, short, desc: t.modes.configLocked(name), detail: choice.label, risk: choice.risk, disabled: true }];
       }
       const tag = defaults && configuredId === choice.id && option.choices.some((other) => !other.traits) ? t.modes.defaultTag : undefined;
-      return [{ value: choice.id, label: short, short, desc: official(choice) ?? traitsSummary(t, choice.traits), detail: choice.label, risk: choice.risk, ...(tag ? { tag } : {}) }];
+      return [{ value: choice.id, label: short, short, desc: tierDesc(choice) ?? official(choice) ?? traitsSummary(t, choice.traits), detail: choice.label, risk: choice.risk, ...(tag ? { tag } : {}) }];
     }
     // 「默认」档不传参数，行为由 CLI 配置决定：读得到配置就说成那一档；读不到用这档自己的说明
     // （「按权限档执行」「按 Codex 配置文件的设置」），连说明都没有才说「按 CLI 配置」。
@@ -119,7 +123,7 @@ export function modeChoiceViews(
       value: choice.id,
       label: short,
       short,
-      desc: official(choice) ?? t.modes.followConfigUnknown,
+      desc: tierDesc(choice) ?? official(choice) ?? t.modes.followConfigUnknown,
       detail: choice.label,
       risk: choice.risk,
     }];

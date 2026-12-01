@@ -208,12 +208,12 @@ describe("NewSessionPanel (独立窗口)", () => {
     // 名字是统一说法，副标题是官方原文提炼的一句话，CLI 原名在右侧小字列（与桌面一致，第三轮 C1/C8）。
     const risky = screen.getByRole("option", { name: /^完全访问/ });
     expect(risky.className).toContain("risk");
-    expect(within(risky).getByText("跳过所有权限确认")).toBeTruthy();
+    expect(within(risky).getByText("编辑或运行命令前从不询问")).toBeTruthy();
     expect(within(risky).getByText("Bypass Permissions").className).toContain("dd-detail");
     // 普通档不带警示样式，副标题是它自己的三维说法。
     const plain = screen.getByRole("option", { name: /^计划/ });
     expect(plain.className).not.toContain("risk");
-    expect(within(plain).getByText("只读分析，最后给出方案")).toBeTruthy();
+    expect(within(plain).getByText("只调研和出方案，不改文件")).toBeTruthy();
     expect(within(plain).getByText("Plan")).toBeTruthy();
   });
 
