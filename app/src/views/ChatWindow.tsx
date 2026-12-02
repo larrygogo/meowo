@@ -402,6 +402,7 @@ export function ChatWindow() {
   // 对话会话里用户按了停止：排着的消息不自动接着发（Agent 被叫停却又开始干活，redteam-4 N6）。
   // 宿主在停止时把它们改成 paused 存进库里（换窗口、切会话、手机页都认得，redteam-5 N10），
   // 留在排队卡片上，用户再发一句或点「现在交给 Agent」才放回等待。
+  // 不限对话会话：扣下的跟着会话 id 走，以后同一会话转到终端也不能让后面的插队（redteam-6 N14）。
   const queueHeldByStop = persistedQueue.some((item) => item.state === "paused");
   const queuedInterjections = useMemo(() => outgoing.filter((prompt) => prompt.kind === "queued"), [outgoing]);
   const pendingEchoes = useMemo(() => outgoing.filter((prompt) => prompt.kind === "echo"), [outgoing]);
@@ -4065,7 +4066,7 @@ export function ChatWindow() {
   };
   useEffect(() => {
     const connected = history?.connected ?? (sessionId < 0 && launchInfo != null);
-    if (tone === "running" || queueBusy || loading || !connected || (chatQueues && (queueHeldByStop || journalTurnRunning))) return;
+    if (tone === "running" || queueBusy || loading || !connected || queueHeldByStop || (chatQueues && journalTurnRunning)) return;
     const next = persistedQueue.find((item) => item.state === "held");
     if (next) void deliverQueued(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 投递函数读取当前会话快照；队列、忙闲与连接变化才触发
@@ -5655,7 +5656,7 @@ export function ChatWindow() {
           sessionId={sessionId}
           items={persistedQueueShown}
           busy={queueBusy}
-          heldByStop={chatQueues && queueHeldByStop && tone !== "running" && !journalTurnRunning}
+          heldByStop={queueHeldByStop && tone !== "running" && !journalTurnRunning}
           // 交出去之后这家 CLI 怎么处理，就怎么说：下一步就读到 = 插进当前回合；运行中不收输入就不给钮。
           deliverLabel={(() => {
             // 对话会话没法插进正在跑的回合：回合在跑时不给钮，按停止后才给「现在交给 Agent」。
