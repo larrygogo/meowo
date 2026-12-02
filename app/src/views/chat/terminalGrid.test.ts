@@ -16,6 +16,6 @@ describe("新起终端的初始尺寸", () => {
   it("对话窗不写死终端尺寸", () => {
     const source = readFileSync(resolve(__dirname, "../ChatWindow.tsx"), "utf8");
     expect(source).not.toMatch(/cols: 100|, 100, 30\)/);
-    expect(source.match(/launchGrid\(terminalGridRef\.current\)/g)?.length).toBe(3);
+    expect(source.match(/launchGrid\(terminalGridRef\.current\)/g)?.length).toBe(4);
   });
 });

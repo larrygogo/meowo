@@ -1422,14 +1422,12 @@ export const zh = {
     // CLI 意外退出（二期 #7）：与后端 exit_report::crash_label 同文，灵动岛/通知里也是这句。
     agentCrashed: (code: number) => `Agent 意外退出（退出码 ${code}）`,
     resumeSession: "恢复会话",
-    acpChatView: "对话界面",
-    acpContinueInTerminal: "在终端继续",
-    acpContinuing: "正在切到终端",
-    acpContinueBusy: "这一轮结束后可切换",
+    // 对话会话顶栏的「在终端中继续」：分叉出新的终端会话，原对话不变。
+    continueInTerminal: "在终端中继续",
+    continueInTerminalTip: "用这段对话的副本新开一个终端会话，这个对话不变",
     acpFailureAuth: (name: string) => `${name} 没登录或登录已失效`,
     acpFailureProvider: (name: string) => `${name} 没接受这条消息`,
     acpFailureLogin: "去登录",
-    acpOpenInTerminal: "在终端打开",
     // 对话界面会话里 Meowo 自己执行的斜杠命令（补全说明与执行失败的提示）。
     chatSlashModel: "换模型",
     chatSlashPlan: "切到计划模式",

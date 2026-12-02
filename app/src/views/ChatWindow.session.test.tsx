@@ -532,30 +532,65 @@ describe("ChatWindow", () => {
     )).toBe(false);
   });
 
-  // 对话里开的会话（启动选项带对话标记）：「恢复」在对话里重新打开，不拉终端；打不开时说原因，并给「在终端打开」。
-  it("对话界面的会话结束后，恢复回到对话；失败时可改在终端打开", async () => {
+  // 对话里开的会话（启动选项带对话标记，history.chatSession）：结束后没有恢复门卡，输入框照常可用；
+  // 发消息时先在对话里重新打开再发，不拉终端。打不开时说原因，并给「在终端中继续」（分叉，原对话不变）。
+  it("对话会话结束后不出门卡，发消息时重新打开对话再发", async () => {
     window.history.replaceState({}, "", "/?sessionId=21");
+    let reopened = false;
     invoke.mockImplementation((command: string) => {
-      if (command === "session_launch_selections") return Promise.resolve({ "meowo.ui": "chat", permission: "default" });
       if (command === "get_chat_history") return Promise.resolve({
-        sessionId: 21, title: "对话", status: "ended", provider: "claude", cwd: "C:/repo",
+        sessionId: 21, title: "对话", status: reopened ? "waiting" : "ended", provider: "claude", cwd: "C:/repo",
         supported: true, offset: 0, reset: false, pendingReview: null, items: [], connected: false,
-        ptyManaged: false,
+        ptyManaged: false, chatSession: true, acp: reopened,
       });
       if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
-      if (command === "reopen_chat_session") return Promise.reject("Claude Code 版本太低，用不了对话界面");
+      if (command === "reopen_chat_session") { reopened = true; return Promise.resolve(); }
       if (command === "managed_terminal_snapshot") return Promise.resolve({ sessionId: 21, active: false, managed: false, data: "", startOffset: 0, endOffset: 0, exited: false, exitCode: null });
       return Promise.resolve();
     });
     render(<ChatWindow />);
-    expect(await screen.findByText(zh.chat.composerGateEnded)).toBeTruthy();
+    const box = await screen.findByRole("combobox", { name: "发送消息给 Agent" });
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
-    fireEvent.click(screen.getByRole("button", { name: "恢复会话" }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("reopen_chat_session", { sessionId: 21 }));
-    expect(invoke.mock.calls.some((call) => call[0] === "start_managed_terminal")).toBe(false);
+    expect(screen.queryByText(zh.chat.composerGateEnded)).toBeNull();
+    expect(screen.queryByRole("button", { name: "恢复会话" })).toBeNull();
+    expect((box as HTMLTextAreaElement).disabled).toBe(false);
+    fireEvent.change(box, { target: { value: "接着说" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("send_acp_prompt", expect.objectContaining({ sessionId: 21, text: "接着说" })));
+    const order = invoke.mock.calls.map((call) => call[0]);
+    expect(order.indexOf("reopen_chat_session")).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf("reopen_chat_session")).toBeLessThan(order.indexOf("send_acp_prompt"));
+    expect(order.includes("start_managed_terminal")).toBe(false);
+  });
+
+  it("对话会话重新打开失败时说原因，并给「在终端中继续」（分叉）", async () => {
+    window.history.replaceState({}, "", "/?sessionId=23");
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_chat_history") return Promise.resolve({
+        sessionId: 23, title: "对话", status: "ended", provider: "claude", cwd: "C:/repo",
+        supported: true, offset: 0, reset: false, pendingReview: null, items: [], connected: false,
+        ptyManaged: false, chatSession: true, acp: false,
+      });
+      if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
+      if (command === "reopen_chat_session") return Promise.reject("Claude Code 版本太低，用不了对话界面");
+      if (command === "fork_session") return Promise.resolve(-5);
+      if (command === "agent_chat_ui") return Promise.resolve(chatUi("claude"));
+      if (command === "managed_terminal_snapshot") return Promise.resolve({ sessionId: 23, active: false, managed: false, data: "", startOffset: 0, endOffset: 0, exited: false, exitCode: null });
+      return Promise.resolve();
+    });
+    render(<ChatWindow />);
+    const box = await screen.findByRole("combobox", { name: "发送消息给 Agent" });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    fireEvent.change(box, { target: { value: "接着说" } });
+    fireEvent.keyDown(box, { key: "Enter" });
     expect((await screen.findAllByText(/版本太低/)).length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole("button", { name: zh.chat.acpOpenInTerminal }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_managed_terminal", expect.objectContaining({ sessionId: 21 })));
+    expect(invoke.mock.calls.some((call) => call[0] === "send_acp_prompt")).toBe(false);
+    // 顶栏和错误条上各有一个「在终端中继续」，点错误条上的（最后渲染的那个）。
+    const forkButtons = screen.getAllByRole("button", { name: zh.chat.continueInTerminal });
+    expect(forkButtons.length).toBe(2);
+    fireEvent.click(forkButtons[forkButtons.length - 1]);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("fork_session", expect.objectContaining({ sessionId: 23 })));
+    expect(invoke.mock.calls.some((call) => call[0] === "stop_acp_session" || call[0] === "start_managed_terminal")).toBe(false);
   });
 
   // 终端里开的会话（或「在终端继续」过的），这家改成对话以后，恢复仍在终端里，不换通道。

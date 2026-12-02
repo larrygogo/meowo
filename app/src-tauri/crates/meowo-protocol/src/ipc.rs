@@ -695,6 +695,10 @@ pub struct ChatHistoryDto {
     /// 这一段是对话里 `/clear` 接出来的：时间线里和上一段之间的分界线写「已清空上下文」。
     #[serde(default)]
     pub cleared_context: bool,
+    /// 这条会话是在对话里开的（启动选择里带对话标记），进程停了也是。对话页据此不给它
+    /// 「切到终端画面」和恢复门卡：发消息时自动重新打开对话进程。
+    #[serde(default)]
+    pub chat_session: bool,
     /// 已归档（与看板 `LiveItem.archived` 同一列）。对话窗标题栏据此在「归档 / 取消归档」
     /// 之间切换：归档只改看板可见性，不动会话本身——归档态的会话照样能继续对话。
     pub archived: bool,

@@ -162,7 +162,7 @@ function usePullRequest(cwd: string | null, branch: string | null, sessionPrUrl:
 
 export function ChatTitleBar({
   leading, title, archive, end, cwd, prCwd, gitSummary, changesOpen, panelOpen, terminalOn,
-  onToggleChanges, onTogglePanel, onToggleTerminal, onError, panelAgentBusy = false, panelWaiting = false, info = null,
+  onToggleChanges, onTogglePanel, onToggleTerminal, continueInTerminal, onError, panelAgentBusy = false, panelWaiting = false, info = null,
   onPullRequest, sessionPrUrl = null,
 }: {
   /** 标题前的侧栏开关（macOS 侧栏收起时 / 手机紧凑形态才有）。 */
@@ -183,7 +183,10 @@ export function ChatTitleBar({
   terminalOn: boolean;
   onToggleChanges: () => void;
   onTogglePanel: () => void;
-  onToggleTerminal: () => void;
+  /** 对话 / 终端视图切换；对话会话没有终端画面，不给（undefined）。 */
+  onToggleTerminal?: () => void;
+  /** 对话会话的「在终端中继续」：分叉出一条新的终端会话，原对话不变。这家不能分叉时不给。 */
+  continueInTerminal?: { busy: boolean; run: () => void };
   onError: (message: string) => void;
   /** 面板收起着，但 agent 正在操作这个会话的面板浏览器：开关上亮一个点（同 Kimi Code）。 */
   panelAgentBusy?: boolean;
@@ -216,7 +219,10 @@ export function ChatTitleBar({
     const url = pullRequest.url;
     overflow.push({ key: "pr", group: "pr", label: t.chat.prOpenTip(pullRequest.number, ""), icon: PR_ICON, onClick: () => void openLink(url).catch(() => {}) });
   }
-  if (!remoteUi() && hidden.has("terminal")) overflow.push({ key: "terminal", group: "terminal", label: t.chat.terminal, icon: terminalIcon(14), onClick: onToggleTerminal, checked: terminalOn });
+  if (!remoteUi() && hidden.has("terminal")) {
+    if (onToggleTerminal) overflow.push({ key: "terminal", group: "terminal", label: t.chat.terminal, icon: terminalIcon(14), onClick: onToggleTerminal, checked: terminalOn });
+    else if (continueInTerminal) overflow.push({ key: "terminal", group: "terminal", label: t.chat.continueInTerminal, icon: terminalIcon(14), onClick: continueInTerminal.run });
+  }
   if (info && hidden.has("info")) overflow.push({ key: "info", group: "info", label: info.open ? t.chat.sessionInfoHide : t.chat.sessionInfoShow, icon: infoIcon(14), onClick: info.onToggle });
   return (
     <TitleOverflowContext.Provider value={overflow}>
@@ -265,7 +271,7 @@ export function ChatTitleBar({
       {pullRequest && <OverflowSlot k="pr" hidden={hidden}><PullRequestChip pr={pullRequest} /></OverflowSlot>}
       {/* 终端：对话与终端两个视图之间切换（原「对话 | 终端」页签收成一颗开关，对照 Kimi）。
           远程没有终端视图（见 ChatWindow 的 setView 说明），不给死按钮。 */}
-      {!remoteUi() && (
+      {!remoteUi() && onToggleTerminal && (
         <OverflowSlot k="terminal" hidden={hidden}>
         <button
           type="button"
@@ -274,6 +280,23 @@ export function ChatTitleBar({
           aria-label={t.chat.terminal}
           aria-pressed={terminalOn}
           onClick={onToggleTerminal}
+        >
+          {terminalIcon(16)}
+        </button>
+        </OverflowSlot>
+      )}
+      {/* 对话会话：同一个位置是「在终端中继续」（分叉出新的终端会话，这个对话不变）。对话底下没有
+          终端进程，所以没有视图切换。 */}
+      {!remoteUi() && !onToggleTerminal && continueInTerminal && (
+        <OverflowSlot k="terminal" hidden={hidden}>
+        <button
+          type="button"
+          className="chat-todo-btn chat-terminal-toggle"
+          data-tip={t.chat.continueInTerminalTip}
+          aria-label={t.chat.continueInTerminal}
+          aria-busy={continueInTerminal.busy || undefined}
+          disabled={continueInTerminal.busy}
+          onClick={continueInTerminal.run}
         >
           {terminalIcon(16)}
         </button>

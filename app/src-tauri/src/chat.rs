@@ -297,6 +297,9 @@ fn load_chat_history(
         acp_fork: crate::acp::can_fork(session_id),
         cleared_context: crate::session_settings::stored_selections_of(session_id)
             .contains_key(crate::terminal::CHAT_CLEARED_MARKER),
+        chat_session: crate::session_settings::stored_selections_of(session_id)
+            .get(crate::terminal::CHAT_SESSION_MARKER)
+            .is_some_and(|ui| ui == "chat"),
         archived: header.archived,
         cwd_missing: false,
         origin_root: None,

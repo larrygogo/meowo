@@ -27,6 +27,8 @@ export interface PaletteContext {
   canSwitchModel: boolean;
   /** 底栏有权限模式按钮。 */
   canSwitchPermission: boolean;
+  /** 对话会话：没有终端画面，不给「对话页 / 终端页」两条。 */
+  chatSurface?: boolean;
   /** 当前分支的 PR（标题栏同一份）。 */
   pullRequest: { number: number; url: string } | null;
   openers: readonly PaletteOpener[];
@@ -40,8 +42,8 @@ export function buildPaletteCommands(t: T, ctx: PaletteContext): PaletteCommand[
   const panel = !ctx.remote && ctx.hasCwd;
   const list: Array<PaletteCommand | false> = [
     { id: "new-session", label: t.chat.shortcutNewSession, keys: "Ctrl+N" },
-    { id: "view-chat", label: t.chat.cmdViewChat, keys: "Ctrl+1" },
-    { id: "view-terminal", label: t.chat.cmdViewTerminal, keys: "Ctrl+2" },
+    !ctx.chatSurface && { id: "view-chat", label: t.chat.cmdViewChat, keys: "Ctrl+1" },
+    !ctx.chatSurface && { id: "view-terminal", label: t.chat.cmdViewTerminal, keys: "Ctrl+2" },
     { id: "toggle-sidebar", label: t.chat.shortcutSidebar, keys: "Ctrl+B" },
     // 搜会话没有单独的快捷键了：命令面板（Ctrl+K）本身就能搜会话（二期 #8）。
     { id: "focus-search", label: t.chat.shortcutSearch },

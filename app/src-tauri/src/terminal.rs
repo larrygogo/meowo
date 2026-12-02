@@ -2587,15 +2587,31 @@ pub(crate) async fn fork_session(
                 } => {
                     // 分叉命令是 CLI 子命令，不带用户给会话填的环境变量（decisions D2）。
                     let fork_env = base_launch_env(plugin, target_profile.as_deref());
-                    let new_id = run_fork_command(
-                        &plugin.launch_argv(),
-                        args,
-                        cwd_flag,
-                        new_id_pattern,
-                        &dir,
-                        &session.cc_session_id,
-                        &fork_env,
-                    )?;
+                    let fork = || {
+                        run_fork_command(
+                            &plugin.launch_argv(),
+                            args,
+                            cwd_flag,
+                            new_id_pattern,
+                            &dir,
+                            &session.cc_session_id,
+                            &fork_env,
+                        )
+                    };
+                    // 对话会话的「在终端中继续」：对话进程开着时，有的 CLI 不许另一个实例分叉它
+                    // （Kimi：「in use by another instance」）。只在这种报错时停掉对话进程再分叉一次；
+                    // 原对话内容不变，下次发消息时自动重新打开。
+                    let new_id = match fork() {
+                        Ok(id) => id,
+                        Err(e)
+                            if fork_blocked_by_live_session(&e)
+                                && crate::acp::is_active(session_id) =>
+                        {
+                            let _ = crate::acp::stop(session_id);
+                            fork()?
+                        }
+                        Err(e) => return Err(e),
+                    };
                     argv.extend(plugin.resume_args().iter().map(|s| s.to_string()));
                     argv.push(new_id);
                 }
