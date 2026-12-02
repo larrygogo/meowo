@@ -6,7 +6,8 @@
 use meowo_protocol::ipc::{
     AgentModeDto, ChatHistoryDto as ChatHistory, PendingReviewKind, SubagentProbeDto,
 };
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::State;
 
@@ -382,15 +383,23 @@ fn load_chat_history(
     // 对话会话、适配器写日志的：内容以日志为准（旧会话第一次打开时从会话文件导入一次）。
     if history.chat_session && writes_journal(&history.provider) {
         ensure_journal(session_id, spec, path.as_deref());
-        if let Ok(batch) = crate::journal::snapshot(session_id) {
+        if let Ok(cursor) = crate::journal::cursor(session_id) {
             history.journal = true;
-            // offset 借来记日志游标：游标没动就不重发；动了整份重发（reset）。
-            let cursor = u64::try_from(batch.cursor).unwrap_or(0);
-            if cursor != offset || before.is_some() {
+            // offset 借来记日志游标：游标没动就不重发；动了整份重发（reset）——旧时间线的合并只会追加，
+            // 更新过的条目只能整份换。
+            let cursor_u = u64::try_from(cursor).unwrap_or(0);
+            if cursor_u != offset || before.is_some() {
+                let batch = crate::journal::snapshot(session_id)?;
                 history.items = crate::journal::to_chat_items(&batch.items);
                 history.reset = offset > 0;
+                history.offset = u64::try_from(batch.cursor).unwrap_or(0);
+            } else {
+                history.offset = cursor_u;
             }
-            history.offset = cursor;
+            // 底栏的模式值（协作模式、权限档）以 CLI 自己记的为准：只从会话文件增量读模式记录，内容不从它读。
+            if let Some(path) = path.as_deref() {
+                history.agent_modes = journal_modes(session_id, spec, path);
+            }
             return Ok(history);
         }
     }
@@ -463,6 +472,32 @@ fn load_chat_history(
     Ok(history)
 }
 
+/// 日志会话的模式值缓存：会话 → (会话文件, 已读到的字节, mtime, 各维度最后的值)。
+type ModeCache = HashMap<i64, (PathBuf, u64, Option<std::time::SystemTime>, Vec<AgentModeDto>)>;
+static JOURNAL_MODES: std::sync::OnceLock<Mutex<ModeCache>> = std::sync::OnceLock::new();
+
+/// 日志会话的底栏模式值：增量读会话文件里的模式记录（第一次整读，之后只读新增的字节）。
+fn journal_modes(session_id: i64, spec: &dyn meowo_agent::TranscriptSpec, path: &Path) -> Vec<AgentModeDto> {
+    let cache = JOURNAL_MODES.get_or_init(Default::default);
+    let prev = cache.lock().ok().and_then(|c| c.get(&session_id).cloned()).filter(|(p, ..)| p == path);
+    let (offset, mtime, mut modes) = prev.map(|(_, o, m, modes)| (o, m, modes)).unwrap_or((0, None, Vec::new()));
+    let delta = meowo_agent::read_chat_delta_paged(spec, path, offset, mtime, 0);
+    if delta.reset || offset == 0 {
+        modes.clear();
+    }
+    for mode in delta.agent_modes {
+        let mode = AgentModeDto { dimension: mode.dimension, value: mode.value };
+        match modes.iter_mut().find(|m| m.dimension == mode.dimension) {
+            Some(slot) => *slot = mode,
+            None => modes.push(mode),
+        }
+    }
+    if let Ok(mut c) = cache.lock() {
+        c.insert(session_id, (path.to_path_buf(), delta.offset, delta.mtime.or(mtime), modes.clone()));
+    }
+    modes
+}
+
 /// 这家的对话适配器写不写对话日志（按协议的能力声明，不按名字）。
 pub(crate) fn writes_journal(provider: &str) -> bool {
     meowo_agent::registry::by_id(provider)
@@ -473,7 +508,7 @@ pub(crate) fn writes_journal(provider: &str) -> bool {
 /// 还没有日志的对话会话：从 CLI 会话文件整份导入一次。没有会话文件（新会话）就不导，
 /// 适配器写第一条时日志自然就有了。
 pub(crate) fn ensure_journal(session_id: i64, spec: &dyn meowo_agent::TranscriptSpec, path: Option<&Path>) {
-    if crate::journal::has_session(session_id) {
+    if crate::journal::imported(session_id) {
         return;
     }
     let Some(path) = path else { return };
@@ -487,7 +522,7 @@ pub(crate) fn ensure_journal(session_id: i64, spec: &dyn meowo_agent::Transcript
 /// 适配器发第一条之前调：按会话记录找到 CLI 会话文件，没导入过就先导入，免得新回合先占了日志、
 /// 旧内容再也导不进来。
 pub(crate) fn ensure_journal_for(session_id: i64) {
-    if crate::journal::has_session(session_id) {
+    if crate::journal::imported(session_id) {
         return;
     }
     let Ok(store) = super::open_store(&super::db_path()) else { return };

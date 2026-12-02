@@ -2643,7 +2643,8 @@ export function ChatWindow() {
   const journalCursor = history?.journal ? history.offset : 0;
   useEffect(() => {
     const timeline = journalRef.current;
-    if (timeline && journalCursor > timeline.cursor) void catchUpJournal(timeline);
+    // 快照还没回来时不补：快照本身就是全量，和它并发的 since(0) 会和它抢先后。
+    if (timeline?.ready && journalCursor > timeline.cursor) void catchUpJournal(timeline);
   }, [journalCursor, catchUpJournal]);
 
   useEffect(() => {

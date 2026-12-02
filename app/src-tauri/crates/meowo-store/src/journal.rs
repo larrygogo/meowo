@@ -132,6 +132,45 @@ impl JournalStore {
         Ok(out)
     }
 
+    /// 把一批条目排到现有条目前面（导入旧会话时，导入前已经有新回合写进来）：ord 取在现有最小
+    /// ord 之前，seq 照常递增（界面按游标补齐时能收到）。已存在的 item_id 不覆盖。
+    pub fn write_before(&self, session_id: i64, writes: &[JournalWrite]) -> Result<(), StoreError> {
+        if writes.is_empty() {
+            return Ok(());
+        }
+        let tx = crate::store::ImmediateTx::begin(&self.conn)?;
+        self.conn.execute(
+            "INSERT INTO journal_sessions(session_id, cursor) VALUES (?1, 0) ON CONFLICT(session_id) DO NOTHING",
+            params![session_id],
+        )?;
+        let mut cursor: i64 = self.conn.query_row(
+            "SELECT cursor FROM journal_sessions WHERE session_id = ?1",
+            params![session_id],
+            |r| r.get(0),
+        )?;
+        let first: i64 = self.conn.query_row(
+            "SELECT COALESCE(MIN(ord), 1) FROM journal_items WHERE session_id = ?1",
+            params![session_id],
+            |r| r.get(0),
+        )?;
+        let base = first - writes.len() as i64;
+        for (i, w) in writes.iter().enumerate() {
+            cursor += 1;
+            self.conn.execute(
+                "INSERT INTO journal_items(session_id, item_id, ord, seq, kind, turn_id, body, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+                 ON CONFLICT(session_id, item_id) DO NOTHING",
+                params![session_id, w.item_id, base + i as i64, cursor, w.kind, w.turn_id, w.body, w.at],
+            )?;
+        }
+        self.conn.execute(
+            "UPDATE journal_sessions SET cursor = ?2 WHERE session_id = ?1",
+            params![session_id, cursor],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     fn row(&self, session_id: i64, item_id: &str) -> Result<JournalRow, StoreError> {
         Ok(self.conn.query_row(
             "SELECT item_id, ord, seq, kind, turn_id, body, created_at, updated_at
@@ -264,6 +303,17 @@ mod tests {
         again.turn_id = None;
         s.write(1, &[again]).unwrap();
         assert_eq!(s.all(1).unwrap()[0].turn_id.as_deref(), Some("t1"));
+    }
+
+    #[test]
+    fn write_before_goes_ahead_of_live_rows() {
+        let s = JournalStore::open_in_memory().unwrap();
+        s.write(1, &[w("live", "x", 10)]).unwrap();
+        s.write_before(1, &[w("old1", "a", 1), w("old2", "b", 2)]).unwrap();
+        let ids: Vec<String> = s.all(1).unwrap().into_iter().map(|r| r.item_id).collect();
+        assert_eq!(ids, ["old1", "old2", "live"]);
+        assert_eq!(s.cursor(1).unwrap(), 3);
+        assert_eq!(s.since(1, 1).unwrap().len(), 2);
     }
 
     #[test]

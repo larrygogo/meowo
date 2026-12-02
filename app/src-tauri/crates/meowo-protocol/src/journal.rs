@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::ipc::{PatchFile, ToolDetail, ToolKind};
+
 /// 一条日志条目的内容。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -24,7 +26,16 @@ pub enum JournalBody {
     },
     /// 工具调用：跑命令、MCP 工具、网页搜索等。
     ToolCall {
+        /// 工具名。Meowo 自己的 MCP 工具用全名（`mcp__meowo__offer_choices`），界面据此认出方案卡等。
         name: String,
+        /// 语义类别（跑命令、编辑、网页、子任务……），和终端会话的解析同一套。
+        #[serde(rename = "toolKind", default)]
+        #[cfg_attr(test, ts(rename = "toolKind"))]
+        tool_kind: ToolKind,
+        /// 结构化详情（命令原文、补丁、图片……），界面展开时用；认不得的工具为 None。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        detail: Option<ToolDetail>,
         /// 给人看的一行：命令原文、工具名加参数摘要。
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -38,14 +49,18 @@ pub enum JournalBody {
         #[cfg_attr(test, ts(optional, type = "number", rename = "exitCode"))]
         exit_code: Option<i64>,
     },
-    /// 改文件：一次改动里每个文件一份补丁。
+    /// 改文件：一次改动里每个文件一份补丁（带分段和增删行数，和终端会话的改动卡同一结构）。
     Diff {
-        files: Vec<JournalFileChange>,
+        files: Vec<PatchFile>,
         state: JournalToolState,
     },
     /// 不属于对话本身的一行：清空上下文的分隔线、压缩、计划文档、失败、提示。
     Status {
         text: String,
+        /// 失败行的短标签（「回合出错」「需要重新登录」），由适配器按 provider 的错误分类给出；其余为 None。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        label: Option<String>,
         /// clear | compaction | plan | error | notice | retry；读不懂的按普通提示显示。
         presentation: String,
     },
@@ -91,6 +106,8 @@ pub enum JournalToolState {
     Running,
     Completed,
     Failed,
+    /// 没跑完就被停下（用户停止、进程退出）。是终态不是失败，界面显示「已中断」。
+    Interrupted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,18 +119,6 @@ pub enum JournalTurnState {
     Completed,
     Interrupted,
     Failed,
-}
-
-/// 一个文件的改动。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
-pub struct JournalFileChange {
-    pub path: String,
-    /// add | delete | update
-    pub kind: String,
-    /// 统一 diff 格式的补丁；新增文件是全部内容。
-    pub patch: String,
 }
 
 /// 日志里的一条。
@@ -166,7 +171,9 @@ mod tests {
     #[test]
     fn body_round_trips_with_kind_tag() {
         let body = JournalBody::ToolCall {
-            name: "commandExecution".into(),
+            name: "shell".into(),
+            tool_kind: ToolKind::Run,
+            detail: None,
             title: "ls".into(),
             input: None,
             output: Some("a\n".into()),
@@ -176,6 +183,7 @@ mod tests {
         let json = serde_json::to_value(&body).unwrap();
         assert_eq!(json["kind"], "tool_call");
         assert_eq!(json["exitCode"], 0);
+        assert_eq!(json["toolKind"], "run");
         assert_eq!(serde_json::from_value::<JournalBody>(json).unwrap(), body);
     }
 

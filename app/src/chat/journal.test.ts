@@ -1,36 +1,54 @@
 import { describe, expect, it } from "vitest";
 import type { JournalBatch } from "../generated/contracts/JournalBatch";
 import type { JournalItem } from "../generated/contracts/JournalItem";
+import { editOutcome } from "../views/chat/ToolActivity";
 import { JournalTimeline, journalToChatItems } from "./journal";
 
 const msg = (id: string, ord: number, seq: number, text: string, role: "user" | "assistant" = "assistant"): JournalItem => ({
   id, ord, seq, createdAt: 0, updatedAt: 0, body: { kind: "message", role, text },
 });
 const batch = (from: number, cursor: number, items: JournalItem[], reset = false): JournalBatch => ({ sessionId: 7, from, cursor, items, reset });
+const texts = (t: JournalTimeline) => t.list().map((i) => (i.body.kind === "message" ? i.body.text : i.id));
 
 describe("JournalTimeline", () => {
   it("同一条目按 id 更新，顺序按 ord", () => {
     const t = new JournalTimeline(7);
     expect(t.apply(batch(0, 2, [msg("u", 1, 1, "问", "user"), msg("a", 2, 2, "你")], true))).toBe("applied");
     expect(t.apply(batch(2, 3, [msg("a", 2, 3, "你好")]))).toBe("applied");
-    expect(t.list().map((i) => (i.body.kind === "message" ? i.body.text : ""))).toEqual(["问", "你好"]);
+    expect(texts(t)).toEqual(["问", "你好"]);
     expect(t.cursor).toBe(3);
   });
 
-  it("漏了一批时不收，等补齐", () => {
+  it("漏了一批时不收，等补齐；补齐后重复推来的不动", () => {
     const t = new JournalTimeline(7);
     t.apply(batch(0, 1, [msg("a", 1, 1, "你")], true));
     expect(t.apply(batch(3, 4, [msg("a", 1, 4, "你好啊")]))).toBe("gap");
     expect(t.cursor).toBe(1);
-    // since(1) 补回来的一批：游标前进，内容是最新的。
     expect(t.apply(batch(1, 4, [msg("a", 1, 4, "你好啊")]))).toBe("applied");
-    // 推送里同一批又来了：游标没前进，不动。
     expect(t.apply(batch(3, 4, [msg("a", 1, 4, "你好啊")]))).toBe("ignored");
+  });
+
+  it("快照到之前的推送先存着，快照到了按顺序补上", () => {
+    const t = new JournalTimeline(7);
+    // 推送先到（快照读库更早），不判漏批、不丢。
+    expect(t.apply(batch(2, 3, [msg("b", 3, 3, "第二句")]))).toBe("ignored");
+    expect(t.apply(batch(0, 2, [msg("u", 1, 1, "问", "user"), msg("a", 2, 2, "第一句")], true))).toBe("applied");
+    expect(texts(t)).toEqual(["问", "第一句", "第二句"]);
+    expect(t.cursor).toBe(3);
+  });
+
+  it("比手里旧的快照晚到时不回退（做空审查 1 的复现）", () => {
+    const t = new JournalTimeline(7);
+    t.apply(batch(0, 5, [msg("c", 1, 5, "进行中")], true));
+    t.apply(batch(5, 7, [msg("c", 1, 6, "完成"), msg("d", 2, 7, "新条目")]));
+    expect(t.apply(batch(0, 5, [msg("c", 1, 5, "进行中")], true))).toBe("ignored");
+    expect(texts(t)).toEqual(["完成", "新条目"]);
+    expect(t.cursor).toBe(7);
   });
 
   it("别的会话的批次不收", () => {
     const t = new JournalTimeline(7);
-    expect(t.apply({ ...batch(0, 1, [msg("a", 1, 1, "x")]), sessionId: 8 })).toBe("ignored");
+    expect(t.apply({ ...batch(0, 1, [msg("a", 1, 1, "x")], true), sessionId: 8 })).toBe("ignored");
   });
 });
 
@@ -40,20 +58,45 @@ describe("journalToChatItems", () => {
     expect(items.map((i) => i.type)).toEqual(["assistant_text", "assistant_text"]);
   });
 
-  it("命令跑完带结果和退出码，进行中只有调用", () => {
-    const done: JournalItem = { id: "c", ord: 1, seq: 1, createdAt: 0, updatedAt: 0, body: { kind: "tool_call", name: "shell", title: "ls", output: "a", state: "failed", exitCode: 2 } };
-    const running: JournalItem = { ...done, id: "d", body: { kind: "tool_call", name: "shell", title: "pwd", state: "running" } };
-    const items = journalToChatItems([done, running]);
-    expect(items.map((i) => i.type)).toEqual(["tool_use", "tool_result", "tool_use"]);
+  it("命令带类别和详情；跑完有结果和退出码，中断标已中断", () => {
+    const done: JournalItem = { id: "c", ord: 1, seq: 1, createdAt: 0, updatedAt: 0, body: { kind: "tool_call", name: "shell", toolKind: "run", detail: { kind: "command", command: "ls", description: null }, title: "ls", output: "a", state: "failed", exitCode: 2 } };
+    const stopped: JournalItem = { ...done, id: "d", body: { kind: "tool_call", name: "shell", toolKind: "run", title: "sleep 9", state: "interrupted" } };
+    const running: JournalItem = { ...done, id: "e", body: { kind: "tool_call", name: "shell", toolKind: "run", title: "pwd", state: "running" } };
+    const items = journalToChatItems([done, stopped, running]);
+    expect(items.map((i) => i.type)).toEqual(["tool_use", "tool_result", "tool_use", "tool_result", "tool_use"]);
+    expect(items[0]).toMatchObject({ kind: "run", detail: { kind: "command", command: "ls" } });
     expect(items[1]).toMatchObject({ tool_use_id: "c", is_error: true, exit_code: 2, text: "a" });
+    expect(items[3]).toMatchObject({ is_error: false, interrupted: true });
   });
 
-  it("改文件显示成编辑卡，回合条目不显示", () => {
-    const items = journalToChatItems([
-      { id: "f", ord: 1, seq: 1, createdAt: 0, updatedAt: 0, body: { kind: "diff", files: [{ path: "a.txt", kind: "add", patch: "hi" }], state: "completed" } },
-      { id: "turn:t", ord: 2, seq: 2, createdAt: 0, updatedAt: 0, body: { kind: "turn", turnId: "t", state: "completed" } },
-    ]);
+  it("改文件显示成带补丁和增删行数的改动卡（做空审查 1 的复现）", () => {
+    const diff: JournalItem = { id: "f", ord: 1, seq: 1, createdAt: 0, updatedAt: 0, body: { kind: "diff", state: "completed", files: [
+      { path: "a.txt", op: "update", hunks: [{ old_start: 3, new_start: 3, lines: [" ctx", "-old", "+new"] }], added: 1, removed: 1, truncated: false },
+    ] } };
+    const items = journalToChatItems([diff]);
     expect(items[0]).toMatchObject({ type: "tool_use", kind: "edit", summary: "a.txt" });
-    expect(items).toHaveLength(2);
+    const use = items[0] as Extract<typeof items[number], { type: "tool_use" }>;
+    const result = items[1] as Extract<typeof items[number], { type: "tool_result" }>;
+    const outcome = editOutcome(use, result);
+    expect(outcome.files.map((f) => [f.path, f.delta?.added, f.delta?.removed, f.patch?.length])).toEqual([["a.txt", 1, 1, 1]]);
+  });
+
+  it("只新建文件的是写入；Meowo 的工具保留全名", () => {
+    const add: JournalItem = { id: "w", ord: 1, seq: 1, createdAt: 0, updatedAt: 0, body: { kind: "diff", state: "completed", files: [
+      { path: "n.txt", op: "add", hunks: [{ old_start: 0, new_start: 1, lines: ["+hi"] }], added: 1, removed: 0, truncated: false },
+    ] } };
+    const choices: JournalItem = { id: "x", ord: 2, seq: 2, createdAt: 0, updatedAt: 0, body: { kind: "tool_call", name: "mcp__meowo__offer_choices", toolKind: "other", title: "mcp__meowo__offer_choices", output: "ok", state: "completed" } };
+    const items = journalToChatItems([add, choices]);
+    expect(items[0]).toMatchObject({ kind: "write" });
+    expect(items[2]).toMatchObject({ type: "tool_use", name: "mcp__meowo__offer_choices" });
+  });
+
+  it("中断和错误进时间线，回合条目不显示", () => {
+    const items = journalToChatItems([
+      { id: "i", ord: 1, seq: 1, createdAt: 0, updatedAt: 0, body: { kind: "status", text: "", presentation: "interrupted" } },
+      { id: "e", ord: 2, seq: 2, createdAt: 0, updatedAt: 0, body: { kind: "status", text: "额度用完", presentation: "error" } },
+      { id: "turn:t", ord: 3, seq: 3, createdAt: 0, updatedAt: 0, body: { kind: "turn", turnId: "t", state: "completed" } },
+    ]);
+    expect(items.map((i) => i.type)).toEqual(["meta", "turn_error"]);
   });
 });

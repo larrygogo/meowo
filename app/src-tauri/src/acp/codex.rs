@@ -198,7 +198,10 @@ pub(crate) fn start(
     env: &[(String, String)],
     policy: Option<Value>,
 ) -> Result<i64, String> {
-    launch(app, broker, argv, cwd, env, policy, None, None)
+    let sid = launch(app, broker, argv, cwd, env, policy, None, None)?;
+    // 新开的对话会话：内容从第一条起由适配器写进日志，不再从 rollout 导入（避免首条消息导入一份、写一份）。
+    crate::journal::mark_native(sid);
+    Ok(sid)
 }
 
 /// 对话里 `/fork`：拉起新的 app-server，`thread/fork` 从 `from_thread` 分出一个新 thread，建新会话行。
@@ -856,6 +859,9 @@ fn on_incoming(app: &tauri::AppHandle, sid: i64, peer: &OnceLock<Arc<Peer>>, msg
             super::options::forget(sid);
             if let Some(session) = removed {
                 session.cancel_open_cards();
+                // 日志里还开着的条目和回合按中断收尾，重开后不会一直转圈。
+                let outs = session.journal.lock().map(|mut j| j.on_stopped(crate::now_ms())).unwrap_or_default();
+                write_journal(app, sid, outs);
                 if let Ok(mut child) = session.child.lock() {
                     crate::proc::kill_descendants(child.id());
                     let _ = child.kill();
@@ -880,10 +886,7 @@ fn on_incoming(app: &tauri::AppHandle, sid: i64, peer: &OnceLock<Arc<Peer>>, msg
     }
 }
 
-fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Value) {
-    let Some(session) = get(sid) else { return };
-    // 先写日志（界面订阅它），再做原来的回合状态。
-    let outs = session.journal.lock().map(|mut j| j.on(method, params, crate::now_ms())).unwrap_or_default();
+fn write_journal(app: &tauri::AppHandle, sid: i64, outs: Vec<super::codex_journal::Out>) {
     for o in outs {
         if o.now {
             crate::journal::put_now(app, sid, o.id, o.turn_id.as_deref(), o.body);
@@ -891,6 +894,13 @@ fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Valu
             crate::journal::put(app, sid, o.id, o.turn_id.as_deref(), o.body);
         }
     }
+}
+
+fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Value) {
+    let Some(session) = get(sid) else { return };
+    // 先写日志（界面订阅它），再做原来的回合状态。
+    let outs = session.journal.lock().map(|mut j| j.on(method, params, crate::now_ms())).unwrap_or_default();
+    write_journal(app, sid, outs);
     match method {
         "turn/started" => {
             if let (Some(turn), Ok(mut t)) = (params["turn"]["id"].as_str(), session.turn_id.lock())
