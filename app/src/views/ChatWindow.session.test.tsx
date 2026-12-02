@@ -563,6 +563,34 @@ describe("ChatWindow", () => {
     expect(order.includes("start_managed_terminal")).toBe(false);
   });
 
+  it("对话会话里点方案卡：选择走对话发出，不写终端", async () => {
+    window.history.replaceState({}, "", "/?sessionId=22");
+    const receipt = `方案卡已显示给用户。
+[Choices: ${JSON.stringify({ question: "哪个颜色？", options: [{ label: "Red" }, { label: "Blue" }] })}]`;
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_chat_history") return Promise.resolve({
+        sessionId: 22, title: "对话", status: "waiting", provider: "codex", cwd: "C:/repo",
+        supported: true, offset: 1, reset: true, pendingReview: null, connected: false,
+        ptyManaged: false, chatSession: true, acp: true,
+        items: [
+          { type: "tool_use", id: "c1", timestamp: null, name: "mcp__meowo__offer_choices", kind: "other", summary: "" },
+          { type: "tool_result", id: "r-c1", timestamp: null, tool_use_id: "c1", text: receipt, is_error: false },
+        ],
+      });
+      if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
+      if (command === "managed_terminal_snapshot") return Promise.resolve({ sessionId: 22, active: false, managed: false, data: "", startOffset: 0, endOffset: 0, exited: false, exitCode: null });
+      return Promise.resolve();
+    });
+    render(<ChatWindow />);
+    const blue = await screen.findByRole("radio", { name: /Blue/ });
+    fireEvent.click(blue);
+    fireEvent.click(document.querySelector(".chat-choices-send")!);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("send_acp_prompt", expect.objectContaining({ sessionId: 22, text: expect.stringContaining("Blue") })));
+    const order = invoke.mock.calls.map((call) => call[0]);
+    expect(order.includes("write_managed_terminal")).toBe(false);
+    expect(order.includes("start_managed_terminal")).toBe(false);
+  });
+
   it("对话会话重新打开失败时说原因，并给「在终端中继续」（分叉）", async () => {
     window.history.replaceState({}, "", "/?sessionId=23");
     invoke.mockImplementation((command: string) => {

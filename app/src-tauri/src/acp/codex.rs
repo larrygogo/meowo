@@ -116,6 +116,8 @@ struct CodexSession {
     file_changes: Mutex<HashMap<String, Value>>,
     /// 通知 → 对话日志条目（流式累加）。
     journal: Mutex<super::codex_journal::CodexJournal>,
+    /// 这条会话线程配置里 Meowo MCP 用的 scoped token，进程退出时吊销。
+    mcp_token: Option<String>,
     /// 用户主动结束（[`stop`]）：进程退出不算意外，不报失败。
     stopping: AtomicBool,
     stderr: StderrTail,
@@ -344,6 +346,22 @@ fn launch(
         return Err(fail(&mut child, format!("Codex 对话界面握手失败：{e}")));
     }
     let _ = peer.notify("initialized", json!({}));
+    // Meowo 的 MCP（方案卡、表单、发图……）作为线程配置挂上，token 按这条会话签发。新会话还没有
+    // 会话行，先记占位、建好行再改绑。之前对话会话一直没挂，Codex 说「offer_choices 不可用」（实测）。
+    let mcp_token = broker.issue_chat_token(resume.as_ref().map_or(i64::MIN / 2 - i64::from(pid), |r| r.sid));
+    let mut policy = policy;
+    if let Some((endpoint, token)) = &mcp_token {
+        let session = crate::browser_agent::McpSessionEnv { endpoint, token, protocol: meowo_protocol::broker::CURRENT_PROTOCOL_VERSION };
+        if let Some(config) = crate::browser_agent::thread_config("codex", session) {
+            policy.get_or_insert_with(|| json!({}))["config"] = config;
+        }
+    }
+    let fail = |child: &mut Child, e: String| {
+        if let Some((_, token)) = &mcp_token {
+            broker.revoke_chat_token(token);
+        }
+        fail(child, e)
+    };
     let request = |method: &str, params: Value| peer.request(method, params, Some(SETUP_TIMEOUT));
     let opened = match &fork_from {
         Some(from) => fork_thread(request, cwd, policy.as_ref(), model.as_deref(), from),
@@ -379,9 +397,13 @@ fn launch(
             r.sid
         }
     };
+    if let Some((_, token)) = &mcp_token {
+        broker.rebind_chat_token(token, sid);
+    }
     let session = Arc::new(CodexSession {
         peer,
         child: Mutex::new(child),
+        mcp_token: mcp_token.map(|(_, token)| token),
         thread_id: opened.thread_id,
         model: opened.model,
         effort: opened.effort,
@@ -883,6 +905,9 @@ fn on_incoming(app: &tauri::AppHandle, sid: i64, peer: &OnceLock<Arc<Peer>>, msg
             super::commands::forget(sid);
             super::options::forget(sid);
             if let Some(session) = removed {
+                if let Some(token) = &session.mcp_token {
+                    session.broker.revoke_chat_token(token);
+                }
                 session.cancel_open_cards();
                 // 日志里还开着的条目和回合按中断收尾，重开后不会一直转圈。
                 let outs = session.journal.lock().map(|mut j| j.on_stopped(crate::now_ms())).unwrap_or_default();
@@ -917,6 +942,13 @@ fn write_journal(app: &tauri::AppHandle, sid: i64, outs: Vec<super::codex_journa
 
 fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Value) {
     let Some(session) = get(sid) else { return };
+    // 子代理的子线程也走同一个 app-server，它的回合和条目通知带的是子线程的 threadId。只认主线程的：
+    // 子线程的 turn/completed 进来会把主线程的回合提前收掉，条目会混进主时间线（实测：派子代理那条
+    // 丢了，子代理的命令和回复出现在主对话里）。子线程的内容在展开子任务块时从它自己的 rollout 读。
+    // 取自 Orca codex-structured-journal-translation-turns.ts（MIT）：回合生命周期只认 primaryThreadId。
+    if is_foreign_thread(params, &session.thread_id) {
+        return;
+    }
     // 先写日志（界面订阅它），再做原来的回合状态。
     let outs = session.journal.lock().map(|mut j| j.on(method, params, crate::now_ms())).unwrap_or_default();
     write_journal(app, sid, outs);
@@ -978,6 +1010,11 @@ fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Valu
         }
         _ => {}
     }
+}
+
+/// 通知带的 threadId 不是这条会话的主线程（子代理的子线程）。不带 threadId 的（技能变更、账号类）不算。
+pub(crate) fn is_foreign_thread(params: &Value, main: &str) -> bool {
+    params["threadId"].as_str().is_some_and(|t| t != main)
 }
 
 /// `codexErrorInfo`：新版是字符串，有的版本是单键对象（`{"httpConnectionFailed":{"httpStatusCode":401}}`）。
@@ -1478,6 +1515,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn child_thread_notifications_are_not_the_main_threads() {
+        assert!(is_foreign_thread(&json!({"threadId": "child", "turn": {"id": "t2"}}), "main"));
+        assert!(!is_foreign_thread(&json!({"threadId": "main", "turn": {"id": "t1"}}), "main"));
+        // 不带 threadId 的通知照旧处理
+        assert!(!is_foreign_thread(&json!({"skills": []}), "main"));
+    }
 
     #[test]
     fn turns_carry_the_collaboration_mode_with_the_thread_model() {

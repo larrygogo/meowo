@@ -533,6 +533,12 @@ pub trait SubagentSpec: Sync {
     /// （claude 的侧车行全部带 `isSidechain`，主流解析会主动丢弃它们）。
     fn parse_stream_line(&self, line: &str) -> Vec<TranscriptEvent>;
 
+    /// 侧车流里从第几行起才是子任务自己的：有的 provider 派子任务时把父会话的上下文整段复制进
+    /// 子任务的流（Codex 0.173 分叉出来的子线程），展开时只显示子任务自己做的。默认整条都是。
+    fn own_start(&self, _lines: &[&str]) -> usize {
+        0
+    }
+
     /// 主链上这条**工具结果**是不是某次委派的回执？是则给出各分支的结局统计。
     ///
     /// 状态就写在主 transcript 里，解析时顺手取到即可——因此折叠状态下也能显示进度，
@@ -736,12 +742,14 @@ fn read_stream(subagents: &dyn SubagentSpec, path: &Path) -> Option<Vec<ChatItem
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes);
-    let mut lines = text.lines();
+    let mut lines: Vec<&str> = text.lines().collect();
     // 超限时从中间切入，首行多半是半条 JSON，丢掉。
-    if truncated {
-        lines.next();
+    if truncated && !lines.is_empty() {
+        lines.remove(0);
     }
-    let mut items: Vec<ChatItem> = lines
+    let start = subagents.own_start(&lines).min(lines.len());
+    let mut items: Vec<ChatItem> = lines[start..]
+        .iter()
         .flat_map(|line| subagents.parse_stream_line(line))
         .map(ChatItem::from)
         .collect();

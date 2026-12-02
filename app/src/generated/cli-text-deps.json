@@ -1557,6 +1557,13 @@
         },
         {
           "legacy": false,
+          "needle": "parent_turn_id",
+          "note": "0.173.0 子线程 rollout 实样（分叉的子线程自己的第一个回合，之前是复制来的父会话历史；展开子任务块据此去掉继承段）",
+          "rule": "record:parent_turn_id",
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/subagents.rs:163"
+        },
+        {
+          "legacy": false,
           "needle": "ContextCompaction",
           "note": "0.162.1 rollout 实样（已压缩分隔条，research-cli-drift X3）；0.166.0 codex.exe 33 处",
           "rule": "record:ContextCompaction",

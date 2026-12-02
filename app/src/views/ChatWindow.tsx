@@ -3281,7 +3281,26 @@ export function ChatWindow() {
   const undoFromRef = useRef(undoFrom);
   undoFromRef.current = undoFrom;
   const sendTextRef = useRef(sendText);
-  sendTextRef.current = sendText;
+  /// 对话会话里卡片（方案卡、表单）以用户身份发的一句：和输入框同一条路——回合在跑（或停止后扣着）先进宿主
+  /// 队列，否则在对话里发出（进程停了先重新打开）。终端那条 sendText 要写终端，对话会话没有终端：点了方案卡
+  /// 显示「没发出去」，底栏还被带成「接管」（Codex 对话会话实测）。
+  const sendChatText = async (text: string): Promise<boolean> => {
+    try {
+      if (chatQueues && (toneRef.current === "running" || journalTurnRunningRef.current || queueHeldByStop)) {
+        if (queueHeldByStop) await promptQueueRelease(sessionId);
+        upsertPromptQueue(await promptQueueEnqueue(sessionId, { prompt: text, attachments: [] }));
+        await refreshPromptQueue();
+        return true;
+      }
+      await ensureChatOpen();
+      await sendAcpPrompt(sessionId, text);
+      return true;
+    } catch (error) {
+      if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
+      return false;
+    }
+  };
+  sendTextRef.current = chatSurface ? sendChatText : sendText;
   // 能撤回的用户消息：当前段（接续的前序段不在这个 CLI 进程的上下文里）、非插话、不是发给子代理的（不算主会话的一轮），且空闲时
   // （kimi 的 /undo 只在空闲可用）。运行中整个置空——流式期间 items 每轮都变，不必跟着重算。
   // 撤回命令不带轮数、也不是菜单式的（opencode）只能撤最近一轮，只挂最后一条。

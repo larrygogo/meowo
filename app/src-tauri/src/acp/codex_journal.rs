@@ -24,11 +24,14 @@ pub(crate) struct CodexJournal {
     streams: HashMap<String, (String, String)>,
     /// 进行中的条目最近一次 started 的原样：增量到达时补标题。
     started: HashMap<String, Value>,
+    /// 子代理活动：子线程 id → 它那一行的条目 id。started、completed 两条的条目 id 不同，按子线程认作一行；
+    /// 子代理在后面的回合才结束时也回到原来那一行。
+    subagents: HashMap<String, String>,
 }
 
 impl Default for CodexJournal {
     fn default() -> Self {
-        Self { asm: Assembler::new("codex"), streams: HashMap::new(), started: HashMap::new() }
+        Self { asm: Assembler::new("codex"), streams: HashMap::new(), started: HashMap::new(), subagents: HashMap::new() }
     }
 }
 
@@ -399,6 +402,9 @@ impl CodexJournal {
                 };
                 self.item(format!("plan:{turn}"), body, false)
             }
+            "item/started" | "item/completed" if params["item"]["type"] == "subAgentActivity" => {
+                self.subagent_activity(&params["item"])
+            }
             "item/started" | "item/completed" => {
                 let item = &params["item"];
                 let Some(item_id) = s(item, "id").map(str::to_string) else { return Vec::new() };
@@ -472,6 +478,44 @@ impl CodexJournal {
                 }
             }
         }
+    }
+}
+
+impl CodexJournal {
+    /// 派子代理（Codex 0.173 实测：派出不再发 collabAgentToolCall 的 spawnAgent，改发 subAgentActivity，
+    /// kind=started 带子线程 id 和路径，子代理结束再来一条 kind=completed，两条条目 id 不同）→ 一行子代理调用，
+    /// 子线程 id 记进 input（展开子任务块时按它读子线程 rollout）。路径就是 root 本身的不算子代理。
+    /// 取自 Orca codex-subagent-activity.ts、codex-agent-path.ts（MIT）。
+    fn subagent_activity(&mut self, item: &Value) -> Vec<Out> {
+        let Some(thread) = s(item, "agentThreadId").map(str::to_string) else { return Vec::new() };
+        let segments: Vec<&str> = item["agentPath"]
+            .as_str()
+            .map(|p| p.split('/').map(str::trim).filter(|x| !x.is_empty()).collect())
+            .unwrap_or_default();
+        if segments == ["root"] {
+            return Vec::new();
+        }
+        let label = segments.iter().skip(usize::from(segments.first() == Some(&"root"))).copied().collect::<Vec<_>>().join("/");
+        let done = s(item, "kind") == Some("completed");
+        let key = match self.subagents.get(&thread) {
+            Some(key) => key.clone(),
+            None => {
+                let key = self.key(&format!("subagent-{thread}"));
+                self.subagents.insert(thread.clone(), key.clone());
+                key
+            }
+        };
+        let body = JournalBody::ToolCall {
+            name: "spawn_agent".into(),
+            tool_kind: ToolKind::Agent,
+            detail: None,
+            title: label,
+            input: Some(serde_json::json!({ "receiverThreadIds": [thread] }).to_string()),
+            output: None,
+            state: if done { JournalToolState::Completed } else { JournalToolState::Running },
+            exit_code: None,
+        };
+        self.item(key, body, done)
     }
 }
 
@@ -628,6 +672,21 @@ mod tests {
         let mut j = CodexJournal::default();
         let p = j.on("turn/plan/updated", &json!({"turnId": "t1", "explanation": "分三步", "plan": [{"step": "读代码", "status": "completed"}]}), 1);
         assert!(matches!(&p[0].body, JournalBody::ToolCall { tool_kind: ToolKind::Todo, output: Some(o), .. } if o == "[completed] 读代码"));
+    }
+
+    #[test]
+    fn subagent_activity_is_one_spawn_row() {
+        let mut j = CodexJournal::default();
+        j.on("turn/started", &json!({"turn": {"id": "t"}}), 1);
+        let start = j.on("item/completed", &json!({"item": {"type": "subAgentActivity", "id": "call_1", "kind": "started", "agentThreadId": "th1", "agentPath": "/root/count_lines"}}), 2);
+        assert!(matches!(&start[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Agent, title, state: JournalToolState::Running, input: Some(i), .. }
+            if name == "spawn_agent" && title == "count_lines" && i == r#"{"receiverThreadIds":["th1"]}"#));
+        // completed 的条目 id 不同：落回同一行，标完成
+        let end = j.on("item/completed", &json!({"item": {"type": "subAgentActivity", "id": "subagent-completed-x", "kind": "completed", "agentThreadId": "th1"}}), 3);
+        assert_eq!(end[0].id, start[0].id);
+        assert!(matches!(&end[0].body, JournalBody::ToolCall { state: JournalToolState::Completed, .. }));
+        // root 自己的活动不是子代理
+        assert!(j.on("item/completed", &json!({"item": {"type": "subAgentActivity", "id": "r", "kind": "started", "agentThreadId": "main", "agentPath": "/root"}}), 4).is_empty());
     }
 
     #[test]
