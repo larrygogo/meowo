@@ -586,9 +586,10 @@ describe("ChatWindow", () => {
     fireEvent.click(blue);
     fireEvent.click(document.querySelector(".chat-choices-send")!);
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("send_acp_prompt", expect.objectContaining({ sessionId: 22, text: expect.stringContaining("Blue") })));
-    const order = invoke.mock.calls.map((call) => call[0]);
-    expect(order.includes("write_managed_terminal")).toBe(false);
-    expect(order.includes("start_managed_terminal")).toBe(false);
+    // 只看本会话（22）的调用：前面用例的异步写终端可能晚到，记在同一个 mock 上（CI 上实际出现过）。
+    const mine = invoke.mock.calls.filter((call) => (call[1] as { sessionId?: number } | undefined)?.sessionId === 22).map((call) => call[0]);
+    expect(mine.includes("write_managed_terminal")).toBe(false);
+    expect(mine.includes("start_managed_terminal")).toBe(false);
   });
 
   it("对话会话重新打开失败时说原因，并给「在终端中继续」（分叉）", async () => {
