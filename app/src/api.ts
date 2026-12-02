@@ -311,8 +311,9 @@ export function getChatHistory(sessionId: number, offset: number, full?: boolean
 }
 
 /** 对话日志的全部条目（快照，reset=true）。只有 history.journal 为 true 的会话有内容。 */
-export function chatJournalSnapshot(sessionId: number): Promise<JournalBatch> {
-  return invoke("chat_journal_snapshot", { sessionId });
+/** 首开取尾部一页（before 不给）；往上翻传当前窗口下沿的 ord，取它前面的一页。 */
+export function chatJournalSnapshot(sessionId: number, before?: number): Promise<JournalBatch> {
+  return invoke("chat_journal_snapshot", { sessionId, before: before ?? null });
 }
 
 /** 对话日志里游标之后改动过的条目：推送漏了一批时补齐用。 */

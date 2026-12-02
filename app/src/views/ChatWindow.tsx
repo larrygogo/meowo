@@ -2472,8 +2472,11 @@ export function ChatWindow() {
         setCapabilityOffset(next.offset);
         // hasMore 只有整读那一发才可能为 true，后续增量恒为 false——单独记下来。reset 重读
         // 按这一发重定（撤回后剩下的不满一屏时，「加载更早」不能还挂着）。
-        if (reset) setHasEarlier(next.hasMore);
-        else if (next.hasMore) setHasEarlier(true);
+        // 桌面的日志会话按自己的时间线窗口判断（快照和往上翻时设），轮询带回的是手机页的窗口。
+        if (!next.journal || remoteUi()) {
+          if (reset) setHasEarlier(next.hasMore);
+          else if (next.hasMore) setHasEarlier(true);
+        }
         // 整读（首读/reset 重读）才采信 earliest：增量响应里它无意义（恒 0）。
         if (reset || offsetRef.current === 0) earliestRef.current = next.earliest;
         offsetRef.current = next.offset;
@@ -2652,6 +2655,8 @@ export function ChatWindow() {
           const result = timeline.apply(batch);
           if (result !== "ignored") renderJournal(timeline);
           if (result === "gap") void catchUpJournal(timeline);
+          // 长会话只读了尾部一页：顶上给「加载更早」（6.14）。
+          setHasEarlier(timeline.hasMore);
           setJournalReady(true);
           setLoading(false);
         })
@@ -2915,27 +2920,38 @@ export function ChatWindow() {
     const prevHeight = el?.scrollHeight ?? 0;
     const prevTop = el?.scrollTop ?? 0;
     try {
-      const page = await getChatHistory(sessionId, 0, undefined, earliestRef.current);
-      if (activeSessionRef.current !== sessionId) {
-        if (page.items.length > 0) logChatEvent(activeSessionRef.current, { kind: "foreign_timeline", reason: "late_discarded", detail: { from: sessionId, count: page.items.length, via: "earlier" } });
-        return;
+      const timeline = journalRef.current;
+      if (timeline) {
+        // 桌面的日志会话：按时间线的窗口下沿取前一页，前插（6.14）。
+        if (timeline.floor === null) { setHasEarlier(false); return; }
+        const batch = await chatJournalSnapshot(sessionId, timeline.floor);
+        if (journalRef.current !== timeline || activeSessionRef.current !== sessionId) return;
+        timeline.prepend(batch);
+        setHasEarlier(timeline.hasMore);
+        renderJournal(timeline);
+      } else {
+        const page = await getChatHistory(sessionId, 0, undefined, earliestRef.current);
+        if (activeSessionRef.current !== sessionId) {
+          if (page.items.length > 0) logChatEvent(activeSessionRef.current, { kind: "foreign_timeline", reason: "late_discarded", detail: { from: sessionId, count: page.items.length, via: "earlier" } });
+          return;
+        }
+        if (page.sessionId !== sessionId) {
+          logChatEvent(sessionId, { kind: "foreign_timeline", reason: "response_mismatch", detail: { from: page.sessionId, count: page.items.length, via: "earlier" } });
+          return;
+        }
+        // 前插：本屏是现有头部之前的一段。两条 reduce 接缝处的相邻去重（同戳同文 user_text
+        // 等）由 reduceChatEvents 的既有规则顺带处理。
+        // 与轮询共用 busyRef，此处 items 闭包就是当前值，可以先算合并结果再一次性落。
+        const merged = reduceChatEvents(reduceChatEvents([], page.items, true), items, false);
+        setItemsFor(sessionId, merged);
+        // 前插的是旧消息，不算未读：未读快照同步抬高，否则「加载更早」会把徽章灌大。
+        // 增量按 countsAsUnseen 同一口径数，与徽章计数一致。
+        if (awayCountRef.current !== null) {
+          awayCountRef.current += merged.filter(countsAsUnseen).length - items.filter(countsAsUnseen).length;
+        }
+        earliestRef.current = page.earliest;
+        setHasEarlier(page.hasMore);
       }
-      if (page.sessionId !== sessionId) {
-        logChatEvent(sessionId, { kind: "foreign_timeline", reason: "response_mismatch", detail: { from: page.sessionId, count: page.items.length, via: "earlier" } });
-        return;
-      }
-      // 前插：本屏是现有头部之前的一段。两条 reduce 接缝处的相邻去重（同戳同文 user_text
-      // 等）由 reduceChatEvents 的既有规则顺带处理。
-      // 与轮询共用 busyRef，此处 items 闭包就是当前值，可以先算合并结果再一次性落。
-      const merged = reduceChatEvents(reduceChatEvents([], page.items, true), items, false);
-      setItemsFor(sessionId, merged);
-      // 前插的是旧消息，不算未读：未读快照同步抬高，否则「加载更早」会把徽章灌大。
-      // 增量按 countsAsUnseen 同一口径数，与徽章计数一致。
-      if (awayCountRef.current !== null) {
-        awayCountRef.current += merged.filter(countsAsUnseen).length - items.filter(countsAsUnseen).length;
-      }
-      earliestRef.current = page.earliest;
-      setHasEarlier(page.hasMore);
       // 跳过一次自动吸底，否则用户会被弹回最新消息。
       followRef.current = false;
       requestAnimationFrame(() => {

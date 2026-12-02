@@ -16,4 +16,8 @@ from: number, items: Array<JournalItem>,
 /**
  * true：界面丢掉手里的全部条目，以这一批为准（快照、清空）。
  */
-reset: boolean, };
+reset: boolean, 
+/**
+ * 分页取的（首开的尾部一页、往上翻的前一页）：这一页前面还有更早的条目。推送的批次恒为 false。
+ */
+hasMore?: boolean, };

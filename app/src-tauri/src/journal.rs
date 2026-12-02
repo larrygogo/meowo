@@ -99,7 +99,7 @@ impl Host {
             }
         };
         let cursor = rows.last().map(|r| r.seq).unwrap_or(from);
-        Ok(Some(JournalBatch { session_id: sid, cursor, from, items: rows.iter().filter_map(to_item).collect(), reset: false }))
+        Ok(Some(JournalBatch { session_id: sid, cursor, from, items: rows.iter().filter_map(to_item).collect(), reset: false, has_more: false }))
     }
 
     fn flush_all(&mut self) -> Vec<JournalBatch> {
@@ -224,7 +224,33 @@ pub(crate) fn snapshot(sid: i64) -> Result<JournalBatch, String> {
     let store = h.store()?;
     let cursor = store.cursor(sid).map_err(|e| e.to_string())?;
     let rows = store.all(sid).map_err(|e| e.to_string())?;
-    Ok(JournalBatch { session_id: sid, cursor, from: 0, items: rows.iter().filter_map(to_item).collect(), reset: true })
+    Ok(JournalBatch { session_id: sid, cursor, from: 0, items: rows.iter().filter_map(to_item).collect(), reset: true, has_more: false })
+}
+
+/// 长会话首开只取尾部这么多条，往上翻每次再取这么多（取自 Orca 的分页读取；条数同终端会话首读的
+/// FIRST_PAGE_ITEMS）。3000 条的会话整份读要 2.1 秒、JS 堆 56MB（6.14 基线）。
+pub(crate) const PAGE_ITEMS: usize = 200;
+
+/// 分页快照：`before` 为 None 是尾部一页（reset，界面以它为准）；否则是显示顺序在 `before` 之前的一页
+/// （不 reset，界面前插）。`has_more` 说明前面还有没有。
+pub(crate) fn page(sid: i64, before: Option<i64>) -> Result<JournalBatch, String> {
+    flush();
+    let Ok(mut h) = host().lock() else { return Err("日志库被锁住".into()) };
+    let store = h.store()?;
+    let cursor = store.cursor(sid).map_err(|e| e.to_string())?;
+    let (rows, has_more) = store.page(sid, before, PAGE_ITEMS).map_err(|e| e.to_string())?;
+    let items = rows.iter().filter_map(to_item).collect();
+    Ok(JournalBatch { session_id: sid, cursor, from: 0, items, reset: before.is_none(), has_more })
+}
+
+/// 从 `floor`（含）起的整份（界面已往上翻到这里，整份重发时不把翻出来的旧内容丢掉）。
+pub(crate) fn from_ord(sid: i64, floor: i64) -> Result<JournalBatch, String> {
+    flush();
+    let Ok(mut h) = host().lock() else { return Err("日志库被锁住".into()) };
+    let store = h.store()?;
+    let cursor = store.cursor(sid).map_err(|e| e.to_string())?;
+    let (rows, has_more) = store.from_ord(sid, floor).map_err(|e| e.to_string())?;
+    Ok(JournalBatch { session_id: sid, cursor, from: 0, items: rows.iter().filter_map(to_item).collect(), reset: true, has_more })
 }
 
 /// 游标之后改动过的条目。
@@ -234,7 +260,7 @@ pub(crate) fn since(sid: i64, cursor: i64) -> Result<JournalBatch, String> {
     let store = h.store()?;
     let now = store.cursor(sid).map_err(|e| e.to_string())?;
     let rows = store.since(sid, cursor).map_err(|e| e.to_string())?;
-    Ok(JournalBatch { session_id: sid, cursor: now, from: cursor, items: rows.iter().filter_map(to_item).collect(), reset: false })
+    Ok(JournalBatch { session_id: sid, cursor: now, from: cursor, items: rows.iter().filter_map(to_item).collect(), reset: false, has_more: false })
 }
 
 /// 这条会话的日志是否已经定了来源：从 CLI 会话文件导入过，或是对话模式新开的（[`mark_native`]）。
@@ -284,9 +310,10 @@ pub(crate) fn import_once(sid: i64, source: &str, items: Vec<ImportRow>) -> Resu
     Ok(true)
 }
 
+/// 桌面对话页取日志：`before` 为空是首开的尾部一页，否则是往上翻的前一页（见 [`page`]）。
 #[tauri::command]
-pub(crate) async fn chat_journal_snapshot(session_id: i64) -> Result<JournalBatch, String> {
-    tauri::async_runtime::spawn_blocking(move || snapshot(session_id)).await.map_err(|e| e.to_string())?
+pub(crate) async fn chat_journal_snapshot(session_id: i64, before: Option<i64>) -> Result<JournalBatch, String> {
+    tauri::async_runtime::spawn_blocking(move || page(session_id, before)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

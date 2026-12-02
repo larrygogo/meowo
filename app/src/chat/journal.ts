@@ -19,6 +19,13 @@ export class JournalTimeline {
   cursor = 0;
   /** 收到过快照：之后的漏批才需要补齐。 */
   ready = false;
+  /**
+   * 窗口下沿（显示顺序 ord）：长会话首开只取尾部一页，下沿以下的条目还没读进来；推送、补齐里
+   * 落在下沿以下的（更早条目的晚到更新）不收，免得孤零零插在顶上。null = 已经读到最早一条。
+   */
+  floor: number | null = null;
+  /** 下沿前面还有更早的条目（「加载更早」）。 */
+  hasMore = false;
   private items = new Map<string, JournalItem>();
   private early: JournalBatch[] = [];
 
@@ -35,7 +42,9 @@ export class JournalTimeline {
     if (batch.reset) {
       if (this.ready && batch.cursor < this.cursor) return "ignored";
       this.items = new Map();
+      this.floor = null;
       this.merge(batch);
+      this.setEdge(batch);
       this.cursor = batch.cursor;
       this.ready = true;
       // 存着的推送按游标先后重放（两条线程各自推送，到达顺序可能颠倒）；仍接不上的要补齐。
@@ -57,8 +66,24 @@ export class JournalTimeline {
     return "applied";
   }
 
+  /**
+   * 往上翻取回的前一页（不 reset）：前插，下沿往前推。游标不动（这一页是旧条目，不是新改动）。
+   */
+  prepend(batch: JournalBatch) {
+    if (batch.sessionId !== this.sessionId || batch.reset) return;
+    this.floor = null;
+    this.merge(batch);
+    this.setEdge(batch);
+  }
+
+  private setEdge(batch: JournalBatch) {
+    this.hasMore = !!batch.hasMore;
+    this.floor = this.hasMore && batch.items.length > 0 ? Math.min(...batch.items.map((item) => item.ord)) : null;
+  }
+
   private merge(batch: JournalBatch) {
     for (const item of batch.items) {
+      if (this.floor !== null && item.ord < this.floor) continue;
       const prev = this.items.get(item.id);
       if (!prev || prev.seq <= item.seq) this.items.set(item.id, item);
     }

@@ -34,9 +34,12 @@ CREATE TABLE IF NOT EXISTS journal_items (
     PRIMARY KEY (session_id, item_id)
 );
 CREATE INDEX IF NOT EXISTS ix_journal_items_seq ON journal_items(session_id, seq);
+CREATE INDEX IF NOT EXISTS ix_journal_items_ord ON journal_items(session_id, ord);
 ";
 
-const USER_VERSION: i64 = 1;
+/// 2：加 (session_id, ord) 索引，长会话首开按显示顺序只取尾部一页（6.14）。建表语句全是 IF NOT EXISTS，
+/// 旧库重跑一遍只补上索引。
+const USER_VERSION: i64 = 2;
 
 /// 要写入的一条。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +206,37 @@ impl JournalStore {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// 显示顺序上 `before`（不含）之前的最后 `limit` 条，按显示顺序；`before` 为 None 从末尾取。
+    /// 第二个值：这一页前面还有没有。长会话首开只读尾部一页，往上翻再读前一页（6.14）。
+    pub fn page(&self, session_id: i64, before: Option<i64>, limit: usize) -> Result<(Vec<JournalRow>, bool), StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT item_id, ord, seq, kind, turn_id, body, created_at, updated_at
+             FROM journal_items WHERE session_id = ?1 AND ord < ?2 ORDER BY ord DESC LIMIT ?3",
+        )?;
+        let take = i64::try_from(limit).unwrap_or(i64::MAX - 1) + 1;
+        let rows = stmt.query_map(params![session_id, before.unwrap_or(i64::MAX), take], read_row)?;
+        let mut rows = rows.collect::<Result<Vec<_>, _>>()?;
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        rows.reverse();
+        Ok((rows, more))
+    }
+
+    /// 显示顺序上从 `floor`（含）起的全部条目，以及前面还有没有。界面已经往上翻到 `floor` 时整份重发用。
+    pub fn from_ord(&self, session_id: i64, floor: i64) -> Result<(Vec<JournalRow>, bool), StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT item_id, ord, seq, kind, turn_id, body, created_at, updated_at
+             FROM journal_items WHERE session_id = ?1 AND ord >= ?2 ORDER BY ord",
+        )?;
+        let rows = stmt.query_map(params![session_id, floor], read_row)?.collect::<Result<Vec<_>, _>>()?;
+        let more: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM journal_items WHERE session_id = ?1 AND ord < ?2)",
+            params![session_id, floor],
+            |r| r.get(0),
+        )?;
+        Ok((rows, more))
+    }
+
     /// 游标之后改动过的条目，按改动顺序。
     pub fn since(&self, session_id: i64, cursor: i64) -> Result<Vec<JournalRow>, StoreError> {
         let mut stmt = self.conn.prepare(
@@ -265,6 +299,26 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<JournalRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pages_walk_back_in_display_order() {
+        let store = JournalStore::open_in_memory().unwrap();
+        let writes: Vec<JournalWrite> = (0..5)
+            .map(|i| JournalWrite { item_id: format!("i{i}"), kind: "message".into(), turn_id: None, body: "{}".into(), at: i })
+            .collect();
+        store.write(7, &writes).unwrap();
+        let ids = |rows: &[JournalRow]| rows.iter().map(|r| r.item_id.clone()).collect::<Vec<_>>();
+        let (tail, more) = store.page(7, None, 2).unwrap();
+        assert_eq!((ids(&tail), more), (vec!["i3".to_string(), "i4".to_string()], true));
+        let (prev, more) = store.page(7, Some(tail[0].ord), 2).unwrap();
+        assert_eq!((ids(&prev), more), (vec!["i1".to_string(), "i2".to_string()], true));
+        let (first, more) = store.page(7, Some(prev[0].ord), 2).unwrap();
+        assert_eq!((ids(&first), more), (vec!["i0".to_string()], false));
+        let (from, more) = store.from_ord(7, prev[0].ord).unwrap();
+        assert_eq!((ids(&from), more), (vec!["i1".into(), "i2".into(), "i3".into(), "i4".into()], true));
+        // 整页正好取完：前面没有了
+        assert!(!store.page(7, None, 5).unwrap().1);
+    }
 
     fn w(id: &str, body: &str, at: i64) -> JournalWrite {
         JournalWrite { item_id: id.into(), kind: "message".into(), turn_id: Some("t1".into()), body: body.into(), at }

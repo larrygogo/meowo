@@ -19,6 +19,21 @@ describe("JournalTimeline", () => {
     expect(t.cursor).toBe(3);
   });
 
+  it("长会话分页：尾部一页记下沿，往上翻前插；下沿以下的晚到更新不收", () => {
+    const t = new JournalTimeline(7);
+    t.apply({ ...batch(0, 9, [msg("c", 3, 3, "三"), msg("d", 4, 4, "四")], true), hasMore: true });
+    expect(t.floor).toBe(3);
+    expect(t.hasMore).toBe(true);
+    // 下沿以下的旧条目更新推来了：不收
+    t.apply(batch(9, 10, [msg("a", 1, 10, "一（改）")]));
+    expect(texts(t)).toEqual(["三", "四"]);
+    expect(t.cursor).toBe(10);
+    // 往上翻：前插，读到头了
+    t.prepend({ ...batch(0, 10, [msg("a", 1, 10, "一（改）"), msg("b", 2, 2, "二")]), hasMore: false });
+    expect(texts(t)).toEqual(["一（改）", "二", "三", "四"]);
+    expect([t.floor, t.hasMore, t.cursor]).toEqual([null, false, 10]);
+  });
+
   it("漏了一批时不收，等补齐；补齐后重复推来的不动", () => {
     const t = new JournalTimeline(7);
     t.apply(batch(0, 1, [msg("a", 1, 1, "你")], true));

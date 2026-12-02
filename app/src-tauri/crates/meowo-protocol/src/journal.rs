@@ -163,6 +163,10 @@ pub struct JournalBatch {
     /// true：界面丢掉手里的全部条目，以这一批为准（快照、清空）。
     #[serde(default)]
     pub reset: bool,
+    /// 分页取的（首开的尾部一页、往上翻的前一页）：这一页前面还有更早的条目。推送的批次恒为 false。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub has_more: bool,
 }
 
 /// 日志库是对话内容的唯一来源，条目结构只做加字段的兼容改动；改形状必须在这里兼容旧形状

@@ -389,11 +389,22 @@ fn load_chat_history(
         if let Ok(cursor) = crate::journal::cursor(session_id) {
             history.journal = true;
             // offset 借来记日志游标：游标没动就不重发；动了整份重发（reset）——旧时间线的合并只会追加，
-            // 更新过的条目只能整份换。
+            // 更新过的条目只能整份换。长会话分页（6.14）：首读只给尾部一页，「加载更早」的 before 是
+            // 日志 ord 的编码（见 encode_ord）；整份重发从已经翻到的下沿给起，翻出来的旧内容不被弹回去。
             let cursor_u = u64::try_from(cursor).unwrap_or(0);
-            if cursor_u != offset || before.is_some() {
-                let batch = crate::journal::snapshot(session_id)?;
+            if let Some(before) = before {
+                let batch = crate::journal::page(session_id, Some(decode_ord(before)))?;
                 history.items = crate::journal::to_chat_items(&batch.items);
+                window_edge(session_id, &batch, &mut history);
+                history.offset = cursor_u;
+            } else if cursor_u != offset {
+                let floor = (offset > 0).then(|| journal_floor(session_id)).flatten();
+                let batch = match floor {
+                    Some(floor) => crate::journal::from_ord(session_id, floor)?,
+                    None => crate::journal::page(session_id, None)?,
+                };
+                history.items = crate::journal::to_chat_items(&batch.items);
+                window_edge(session_id, &batch, &mut history);
                 history.reset = offset > 0;
                 history.offset = u64::try_from(batch.cursor).unwrap_or(0);
             } else {
@@ -471,6 +482,51 @@ fn load_chat_history(
     history.earliest = if full_read { delta.start } else { 0 };
     history.items = items;
     Ok(history)
+}
+
+/// 日志 ord 借 `earliest`/`before`（u64，0 表示没有更早的）传给界面：加 2^40 变成正数。ord 从 1 往上记，
+/// 导入时排到前面的会是 0 或负数，但远小于 2^40。
+const ORD_BIAS: i64 = 1 << 40;
+
+fn encode_ord(ord: i64) -> u64 {
+    u64::try_from(ord.saturating_add(ORD_BIAS)).unwrap_or(1).max(1)
+}
+
+fn decode_ord(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX).saturating_sub(ORD_BIAS)
+}
+
+/// 各会话手机页已经翻到的窗口下沿（日志 ord）。几台手机开同一会话时取最低的那个：整份重发多给几条无妨。
+fn journal_floors() -> &'static Mutex<std::collections::HashMap<i64, i64>> {
+    static FLOORS: std::sync::OnceLock<Mutex<std::collections::HashMap<i64, i64>>> = std::sync::OnceLock::new();
+    FLOORS.get_or_init(Default::default)
+}
+
+fn journal_floor(session_id: i64) -> Option<i64> {
+    journal_floors().lock().ok()?.get(&session_id).copied()
+}
+
+/// 记下这一页的下沿，并把「还有没有更早的」和下沿编码写进返回值。首读（reset 的尾部页）重置下沿，
+/// 往上翻的页只会把下沿往前推。
+fn window_edge(session_id: i64, batch: &meowo_protocol::journal::JournalBatch, history: &mut ChatHistory) {
+    history.has_more = batch.has_more;
+    let first = batch.items.first().map(|item| item.ord);
+    history.earliest = match (batch.has_more, first) {
+        (true, Some(ord)) => encode_ord(ord),
+        _ => 0,
+    };
+    if let Ok(mut floors) = journal_floors().lock() {
+        match first {
+            Some(ord) if batch.reset => {
+                floors.insert(session_id, ord);
+            }
+            Some(ord) => {
+                let slot = floors.entry(session_id).or_insert(ord);
+                *slot = (*slot).min(ord);
+            }
+            None => {}
+        }
+    }
 }
 
 /// 对话日志会话的底栏模式值（合并规则见 `adapter::current_modes`）。
@@ -1373,6 +1429,14 @@ pub(crate) async fn search_chat_transcripts(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn journal_ord_survives_the_earliest_encoding() {
+        for ord in [-5_i64, 0, 1, 3000] {
+            assert_eq!(super::decode_ord(super::encode_ord(ord)), ord);
+            assert!(super::encode_ord(ord) > 0, "0 留给「没有更早的」");
+        }
+    }
+
     /// 预览放行不对网络共享路径做任何文件系统操作（192.0.2.1 是文档保留地址，真去连要卡到超时）。
     #[test]
     fn preview_candidate_rejects_unc_without_touching_network() {
