@@ -889,13 +889,7 @@ fn on_incoming(app: &tauri::AppHandle, sid: i64, peer: &OnceLock<Arc<Peer>>, msg
 }
 
 fn write_journal(app: &tauri::AppHandle, sid: i64, outs: Vec<super::codex_journal::Out>) {
-    for o in outs {
-        if o.now {
-            crate::journal::put_now(app, sid, o.id, o.turn_id.as_deref(), o.body);
-        } else {
-            crate::journal::put(app, sid, o.id, o.turn_id.as_deref(), o.body);
-        }
-    }
+    crate::journal::write_outs(app, sid, outs);
 }
 
 fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Value) {

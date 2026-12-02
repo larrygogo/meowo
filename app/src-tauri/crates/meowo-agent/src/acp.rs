@@ -61,6 +61,18 @@ pub struct AcpLaunchSpec {
     /// 对话里切计划用的启动选项 id：它的档 id 就是 Agent 报的 mode 配置项的取值（OpenCode 的 `agent`：
     /// build / plan）。`None` = 这家的 mode 配置项当权限档用（Kimi、Antigravity），对话里不给切计划。
     pub plan_option: Option<&'static str>,
+    /// 对话日志用哪份方言：各家 `session/update` 里工具输出、失败提示的写法不同，宿主按这里挑规整规则。
+    pub dialect: AcpDialect,
+}
+
+/// ACP 方言（宿主侧的规整规则表，见 app 的 `acp_dialect`）。由插件声明，宿主不按 agent 名字分支。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpDialect {
+    /// 只走通用规则。
+    Generic,
+    Kimi,
+    Opencode,
+    Antigravity,
 }
 
 /// 启动选择里的权限栏换算成对话界面的档。没有权限栏、没选（跟 CLI 自己的设置）或选的是不带参数的

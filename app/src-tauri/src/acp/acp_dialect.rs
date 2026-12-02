@@ -1,0 +1,380 @@
+//! ACP 方言：各家 `session/update` 里工具输出、失败提示的写法不同，翻译成对话日志前先按这里规整。
+//! 钩子和每家的判断规则取自 Orca 的 `acp-dialect.ts`、`kimi-dialect.ts`、`opencode-dialect.ts`、
+//! `antigravity-dialect.ts`、`antigravity-executor-error.ts`、`antigravity-quota-notice.ts`（MIT），
+//! 只取第二期用得到的几个钩子（见任务 design-p2.md）。
+//!
+//! 用哪份由插件在 `AcpLaunchSpec::dialect` 声明，宿主不按 agent 名字分支。
+
+use std::sync::OnceLock;
+
+use meowo_agent::acp::AcpDialect;
+use regex::Regex;
+use serde_json::{json, Map, Value};
+
+pub(crate) struct Dialect {
+    /// 把工具更新规整成通用形状：`rawInput.command / cwd`、`rawOutput.stdout / exitCode`。
+    pub normalize_tool: fn(&mut Value),
+    /// 覆盖工具名。
+    pub tool_name: fn(&Value) -> Option<String>,
+    /// 回复正文里其实是失败提示：返回给人看的原因，这段正文不进回复。
+    pub reply_failure: fn(&str) -> Option<String>,
+    /// 回复正文里其实是重试提示：返回原因，这段正文不进回复。
+    pub reply_retry: fn(&str) -> Option<String>,
+    /// `session_info_update` 里的重试标记：`Some(Some(原因))` 在重试，`Some(None)` 重试结束，`None` 没有标记。
+    pub info_retry: fn(&Value) -> Option<Option<String>>,
+    /// `session/prompt` 出错时给人看的原因（`message`、`data`）。
+    pub prompt_error_detail: fn(&str, Option<&Value>) -> Option<String>,
+    /// 回合 `end_turn` 后工具可能还在后台跑（Orca 的 `reactiveWakeups`）：收尾时记完成而不是失败。
+    pub reactive: bool,
+}
+
+fn keep(_: &mut Value) {}
+fn none_name(_: &Value) -> Option<String> {
+    None
+}
+fn none_text(_: &str) -> Option<String> {
+    None
+}
+fn none_info(_: &Value) -> Option<Option<String>> {
+    None
+}
+fn none_error(_: &str, _: Option<&Value>) -> Option<String> {
+    None
+}
+
+static GENERIC: Dialect = Dialect {
+    normalize_tool: keep,
+    tool_name: none_name,
+    reply_failure: none_text,
+    reply_retry: none_text,
+    info_retry: none_info,
+    prompt_error_detail: none_error,
+    reactive: false,
+};
+
+static KIMI: Dialect = Dialect { normalize_tool: kimi_normalize, ..GENERIC };
+
+static OPENCODE: Dialect = Dialect {
+    normalize_tool: opencode_normalize,
+    info_retry: opencode_info_retry,
+    // Orca 启动表里 OpenCode 也开了 reactiveWakeups（acp-launch-registry.ts）。
+    reactive: true,
+    ..GENERIC
+};
+
+static ANTIGRAVITY: Dialect = Dialect {
+    normalize_tool: antigravity_normalize,
+    tool_name: antigravity_tool_name,
+    reply_failure: antigravity_reply_failure,
+    reply_retry: antigravity_reply_retry,
+    info_retry: none_info,
+    prompt_error_detail: antigravity_prompt_error_detail,
+    reactive: true,
+};
+
+pub(crate) fn of(dialect: AcpDialect) -> &'static Dialect {
+    match dialect {
+        AcpDialect::Generic => &GENERIC,
+        AcpDialect::Kimi => &KIMI,
+        AcpDialect::Opencode => &OPENCODE,
+        AcpDialect::Antigravity => &ANTIGRAVITY,
+    }
+}
+
+/// 通用：`error.data` 是字符串就用它，否则取 `data.details`（Orca `acpErrorDataWords`）。
+pub(crate) fn error_data_words(data: Option<&Value>) -> Option<String> {
+    let data = data?;
+    data.as_str().or_else(|| data["details"].as_str()).map(str::to_string).filter(|s| !s.trim().is_empty())
+}
+
+fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
+    cell.get_or_init(|| Regex::new(pattern).expect("方言正则"))
+}
+
+fn is_text_block(block: &Value) -> bool {
+    block["type"] == "content" && block["content"]["type"] == "text"
+}
+
+fn object(v: &Value) -> Option<&Map<String, Value>> {
+    v.as_object()
+}
+
+fn first_str<'a>(o: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|k| o.get(*k).and_then(Value::as_str))
+}
+
+fn first_int(o: &Map<String, Value>, keys: &[&str]) -> Option<i64> {
+    keys.iter().find_map(|k| o.get(*k).and_then(Value::as_i64))
+}
+
+// ---------- Kimi ----------
+
+/// Kimi 跑工具过程中发的文本块是流式参数，不是输出；跑完的 shell 输出是一句英文，规整成 stdout + 退出码。
+fn kimi_normalize(u: &mut Value) {
+    let status = u["status"].as_str().unwrap_or("").to_string();
+    if status == "pending" || status == "in_progress" {
+        if let Some(content) = u["content"].as_array_mut() {
+            content.retain(|b| !is_text_block(b));
+        }
+        return;
+    }
+    let Some(raw) = u["rawOutput"].as_str().map(str::to_string) else { return };
+    let Some((stdout, exit)) = kimi_shell_result(&raw, &status) else { return };
+    u["rawOutput"] = json!({"stdout": stdout, "exitCode": exit});
+    if let Some(content) = u["content"].as_array_mut() {
+        content.retain(|b| !(is_text_block(b) && b["content"]["text"].as_str() == Some(raw.as_str())));
+    }
+}
+
+fn kimi_shell_result(output: &str, status: &str) -> Option<(String, i64)> {
+    static FAILURE: OnceLock<Regex> = OnceLock::new();
+    match status {
+        "completed" if output == "Command executed successfully." => Some((String::new(), 0)),
+        "failed" => {
+            let caps = re(&FAILURE, r"^(?s:(?:(.*)\n)?)Command failed with exit code: (-?\d+)\.$").captures(output)?;
+            let exit: i64 = caps.get(2)?.as_str().parse().ok()?;
+            let mut stdout = caps.get(1).map_or("", |m| m.as_str()).to_string();
+            if stdout == format!("Process exited with code {exit}") {
+                stdout.clear();
+            }
+            Some((stdout, exit))
+        }
+        _ => None,
+    }
+}
+
+// ---------- OpenCode ----------
+
+/// OpenCode 的 shell 输出在 `rawOutput.output` 或 `metadata.output`，退出码在 `metadata.exit`。
+fn opencode_normalize(u: &mut Value) {
+    let Some(raw) = object(&u["rawOutput"]) else { return };
+    let output = raw
+        .get("output")
+        .and_then(Value::as_str)
+        .or_else(|| raw.get("metadata").and_then(|m| m["output"].as_str()))
+        .map(str::to_string);
+    let has_output = ["stdout", "stderr", "output_for_prompt"].iter().any(|k| raw.contains_key(*k));
+    let has_exit = raw.contains_key("exitCode") || raw.contains_key("exit_code");
+    let exit = raw.get("metadata").and_then(|m| m["exit"].as_i64());
+    if !has_output {
+        if let Some(output) = output {
+            u["rawOutput"]["stdout"] = Value::String(output);
+        }
+    }
+    if !has_exit {
+        if let Some(exit) = exit {
+            u["rawOutput"]["exitCode"] = json!(exit);
+        }
+    }
+}
+
+/// OpenCode 的重试通知藏在 `session_info_update._meta["opencode/retry"]`，值为 null 表示重试结束。
+fn opencode_info_retry(update: &Value) -> Option<Option<String>> {
+    let meta = update["_meta"].as_object()?;
+    let retry = meta.get("opencode/retry")?;
+    if retry.is_null() {
+        return Some(None);
+    }
+    let error = &retry["error"];
+    let cause = error["message"]
+        .as_str()
+        .or_else(|| error["type"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let attempt = retry["attempt"].as_u64().filter(|n| *n > 0);
+    Some(Some(match (cause, attempt) {
+        (Some(c), Some(n)) => format!("{c}（第 {n} 次重试）"),
+        (Some(c), None) => c,
+        (None, Some(n)) => format!("第 {n} 次重试"),
+        (None, None) => String::new(),
+    }))
+}
+
+// ---------- Antigravity ----------
+
+fn antigravity_normalize(u: &mut Value) {
+    if let Some(input) = object(&u["rawInput"]) {
+        if let Some(command) = first_str(input, &["CommandLine", "command_line", "commandLine"]).map(str::to_string) {
+            let cwd = first_str(input, &["Cwd", "WorkingDirectory", "working_dir", "workingDir", "cwd"]).map(str::to_string);
+            let mut next = json!({"command": command});
+            if let Some(cwd) = cwd {
+                next["cwd"] = Value::String(cwd);
+            }
+            u["rawInput"] = next;
+        }
+    }
+    if let Some(output) = object(&u["rawOutput"]) {
+        let stdout = first_str(output, &["combinedOutput", "combined_output"]).map(str::to_string);
+        let exit = first_int(output, &["exitCode", "exit_code"]);
+        if stdout.is_some() || exit.is_some() {
+            let mut next = json!({});
+            if let Some(stdout) = stdout {
+                next["stdout"] = Value::String(stdout);
+            }
+            if let Some(exit) = exit {
+                next["exitCode"] = json!(exit);
+            }
+            u["rawOutput"] = next;
+        }
+    }
+}
+
+/// 跑命令的工具名写死成 execute，免得整条命令行当工具名。
+fn antigravity_tool_name(u: &Value) -> Option<String> {
+    (u["kind"] == "execute").then(|| "execute".to_string())
+}
+
+const POISONED_MODEL: &str = "Antigravity 丢了模型配置，已重置这条会话。再发一次消息即可继续。";
+
+fn poisoned_model(text: &str) -> bool {
+    static KEY: OnceLock<Regex> = OnceLock::new();
+    re(&KEY, r"\bunknown model key MODEL_PLACEHOLDER_[A-Za-z0-9_]+\b").is_match(text)
+}
+
+fn quota_notice(text: &str) -> bool {
+    static LEAD: OnceLock<Regex> = OnceLock::new();
+    let t = text.trim();
+    text.chars().count() <= 2048
+        && !t.contains('\n')
+        && re(&LEAD, r"^⚠ (?:Individual quota reached|You have exhausted your (?:quota|capacity) on this model)\b").is_match(t)
+}
+
+/// 回复里的失败提示（未登录、执行器出错、配额用完）：整段命中才算。
+fn antigravity_reply_failure(text: &str) -> Option<String> {
+    static NOTICE: OnceLock<Regex> = OnceLock::new();
+    let t = text.trim();
+    let failure = re(
+        &NOTICE,
+        r"^(?:⚠ (?:UNAUTHENTICATED \(code 401\)|agent executor error|failed to construct executor): [^\n]*|API key not valid\. Please pass a valid API key\.|Agent execution error: failed to create Gemini client: [^\n]*|Agent connection was lost and could not be re-established: Failed to rebuild agent: (?s:.*))$",
+    )
+    .is_match(t);
+    if !failure && !quota_notice(text) {
+        return None;
+    }
+    Some(executor_error_words(t).unwrap_or_else(|| t.trim_start_matches('⚠').trim_start().to_string()))
+}
+
+/// 执行器报的 Google API 错误换成一句人话（Orca `antigravityExecutorErrorWords`）。
+fn executor_error_words(notice: &str) -> Option<String> {
+    static API: OnceLock<Regex> = OnceLock::new();
+    static KEY_REASON: OnceLock<Regex> = OnceLock::new();
+    if poisoned_model(notice) {
+        return Some(POISONED_MODEL.into());
+    }
+    if notice.len() > 16384 {
+        return None;
+    }
+    let caps = re(
+        &API,
+        r"^(⚠ agent executor error: [^\n]*?Error (\d{3}), Message: ([^\n]*?)), Status: ([A-Z_]+)(?:, Details: ([^\n]*))?$",
+    )
+    .captures(notice)?;
+    let code = caps.get(2)?.as_str();
+    let message = caps.get(3)?.as_str();
+    let status = caps.get(4)?.as_str();
+    let details = caps.get(5).map_or("", |m| m.as_str());
+    Some(if message.is_empty() {
+        format!("Google 返回错误 {code}（{status}）")
+    } else if re(&KEY_REASON, r"\breason:API_KEY_[A-Z_]+").is_match(details) {
+        format!("Google 拒绝了 API key：{message}")
+    } else {
+        format!("Google 返回错误：{message}")
+    })
+}
+
+fn antigravity_reply_retry(text: &str) -> Option<String> {
+    static RETRY: OnceLock<Regex> = OnceLock::new();
+    let caps = re(&RETRY, r"^\s*⚠ (Model produced invalid output\.)\s*$").captures(text)?;
+    Some(caps.get(1)?.as_str().to_string())
+}
+
+fn antigravity_prompt_error_detail(message: &str, data: Option<&Value>) -> Option<String> {
+    static CLOUD: OnceLock<Regex> = OnceLock::new();
+    let words = error_data_words(data);
+    if poisoned_model(message) || words.as_deref().is_some_and(poisoned_model) {
+        return Some(POISONED_MODEL.into());
+    }
+    let text = words.unwrap_or_else(|| message.to_string());
+    let m = re(&CLOUD, r"^Cloud Code Assist API error \(\d{3}\):\s*").find(&text)?;
+    let parsed: Value = serde_json::from_str(&text[m.end()..]).ok()?;
+    parsed["error"]["message"].as_str().filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kimi_running_drops_streamed_args_and_parses_shell_results() {
+        let mut u = json!({"status": "in_progress", "content": [
+            {"type": "content", "content": {"type": "text", "text": "{\"command\":"}},
+            {"type": "diff", "path": "a", "newText": "x"}
+        ]});
+        kimi_normalize(&mut u);
+        assert_eq!(u["content"].as_array().unwrap().len(), 1);
+
+        let mut ok = json!({"status": "completed", "rawOutput": "Command executed successfully.",
+            "content": [{"type": "content", "content": {"type": "text", "text": "Command executed successfully."}}]});
+        kimi_normalize(&mut ok);
+        assert_eq!(ok["rawOutput"], json!({"stdout": "", "exitCode": 0}));
+        assert!(ok["content"].as_array().unwrap().is_empty());
+
+        let mut failed = json!({"status": "failed", "rawOutput": "boom\nCommand failed with exit code: 2."});
+        kimi_normalize(&mut failed);
+        assert_eq!(failed["rawOutput"], json!({"stdout": "boom", "exitCode": 2}));
+
+        let mut bare = json!({"status": "failed", "rawOutput": "Process exited with code 1\nCommand failed with exit code: 1."});
+        kimi_normalize(&mut bare);
+        assert_eq!(bare["rawOutput"]["stdout"], "");
+    }
+
+    #[test]
+    fn opencode_fills_stdout_and_exit_from_metadata() {
+        let mut u = json!({"rawOutput": {"output": "hi\n", "metadata": {"exit": 3}}});
+        opencode_normalize(&mut u);
+        assert_eq!(u["rawOutput"]["stdout"], "hi\n");
+        assert_eq!(u["rawOutput"]["exitCode"], 3);
+        let mut shared = json!({"rawOutput": {"stdout": "keep", "metadata": {"output": "x", "exit": 0}}});
+        opencode_normalize(&mut shared);
+        assert_eq!(shared["rawOutput"]["stdout"], "keep");
+    }
+
+    #[test]
+    fn opencode_retry_marker() {
+        let on = json!({"_meta": {"opencode/retry": {"attempt": 2, "error": {"message": "overloaded"}}}});
+        assert_eq!(opencode_info_retry(&on), Some(Some("overloaded（第 2 次重试）".into())));
+        assert_eq!(opencode_info_retry(&json!({"_meta": {"opencode/retry": null}})), Some(None));
+        assert_eq!(opencode_info_retry(&json!({"_meta": {}})), None);
+    }
+
+    #[test]
+    fn antigravity_aliases_and_notices() {
+        let mut u = json!({"kind": "execute", "rawInput": {"CommandLine": "ls", "Cwd": "/w"},
+            "rawOutput": {"combinedOutput": "a\n", "exit_code": 0}});
+        antigravity_normalize(&mut u);
+        assert_eq!(u["rawInput"], json!({"command": "ls", "cwd": "/w"}));
+        assert_eq!(u["rawOutput"], json!({"stdout": "a\n", "exitCode": 0}));
+        assert_eq!(antigravity_tool_name(&u).as_deref(), Some("execute"));
+
+        assert!(antigravity_reply_failure("⚠ UNAUTHENTICATED (code 401): please sign in").is_some());
+        assert!(antigravity_reply_failure("⚠ Individual quota reached. Resets in 2h.").is_some());
+        assert!(antigravity_reply_failure("Sure, here is the plan.").is_none());
+        let words = antigravity_reply_failure(
+            "⚠ agent executor error: rpc Error 400, Message: API key expired, Status: INVALID_ARGUMENT, Details: reason:API_KEY_INVALID",
+        );
+        assert_eq!(words.as_deref(), Some("Google 拒绝了 API key：API key expired"));
+        assert_eq!(antigravity_reply_retry(" ⚠ Model produced invalid output. ").as_deref(), Some("Model produced invalid output."));
+    }
+
+    #[test]
+    fn antigravity_prompt_errors() {
+        let data = json!("Cloud Code Assist API error (429): {\"error\":{\"message\":\"Resource exhausted\"}}");
+        assert_eq!(antigravity_prompt_error_detail("x", Some(&data)).as_deref(), Some("Resource exhausted"));
+        assert_eq!(
+            antigravity_prompt_error_detail("unknown model key MODEL_PLACEHOLDER_M7", None).as_deref(),
+            Some(POISONED_MODEL)
+        );
+        assert_eq!(error_data_words(Some(&json!({"details": "why"}))).as_deref(), Some("why"));
+    }
+}

@@ -159,7 +159,7 @@ impl ChatAdapter for AcpAdapter {
         Kind::Acp
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { fork: ForkSupport::Declared, writes_journal: false }
+        Capabilities { fork: ForkSupport::Declared, writes_journal: true }
     }
     fn optional(&self) -> &'static [Optional] {
         &[Optional::Fork]

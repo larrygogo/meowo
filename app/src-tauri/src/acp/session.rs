@@ -86,6 +86,8 @@ struct AcpSession {
     plan_option: Option<&'static str>,
     /// `initialize` 声明了 `sessionCapabilities.fork`：对话里能 `/fork`（`session/fork`）。
     forkable: bool,
+    /// `session/update` → 对话日志条目（翻译 + 组装，按这家声明的方言规整）。
+    journal: Mutex<super::acp_journal::AcpJournal>,
 }
 
 /// 子进程 stderr 的末尾：后台线程一直读，只留最后 [`STDERR_TAIL_BYTES`] 字节。
@@ -207,6 +209,7 @@ struct Launched {
     early_commands: Arc<Mutex<Option<Value>>>,
     withheld: &'static [&'static str],
     plan_option: Option<&'static str>,
+    dialect: meowo_agent::acp::AcpDialect,
 }
 
 impl Launched {
@@ -363,6 +366,7 @@ fn launch(
         early_commands,
         withheld: spec.withheld_commands,
         plan_option: spec.plan_option,
+        dialect: spec.dialect,
     };
     let mut caps = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
     if let Ok(Value::Object(extra)) = serde_json::from_str::<Value>(spec.extra_client_capabilities) {
@@ -398,7 +402,7 @@ fn register(
     opened: Value,
 ) {
     let forkable = fork_supported(&launched.initialized);
-    let Launched { child, peer, slot, stderr, early_commands, withheld, plan_option, .. } = launched;
+    let Launched { child, peer, slot, stderr, early_commands, withheld, plan_option, dialect, .. } = launched;
     super::commands::forget(sid);
     super::options::forget(sid);
     let config: Vec<Value> = opened["configOptions"].as_array().cloned().unwrap_or_default();
@@ -427,6 +431,7 @@ fn register(
         config: Mutex::new(config),
         plan_option,
         forkable,
+        journal: Mutex::new(super::acp_journal::AcpJournal::new(super::acp_dialect::of(dialect))),
     });
     if let Ok(mut table) = sessions().lock() {
         table.insert(sid, session);
@@ -526,6 +531,8 @@ fn open_new(
             return Err(e);
         }
     };
+    // 新会话的内容从第一条起就由日志记，不再从 CLI 存储导入。
+    crate::journal::mark_native(sid);
     register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, created);
     Ok(sid)
 }
@@ -840,6 +847,10 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
     if let Ok(mut reply) = session.reply.lock() {
         reply.clear();
     }
+    // 老会话（改动前开的、终端转来的）先从 CLI 存储导入一次，免得新回合先占了日志、旧内容再也导不进来。
+    crate::chat::ensure_journal_for(session_id);
+    let outs = session.journal.lock().map(|mut j| j.begin_prompt(&text, crate::now_ms())).unwrap_or_default();
+    crate::journal::write_outs(&app, session_id, outs);
     std::thread::Builder::new()
         .name("acp-turn".into())
         .spawn(move || {
@@ -852,17 +863,23 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
                 }),
                 None,
             );
-            match &result {
+            let at = crate::now_ms();
+            let outs = match &result {
                 Err(AcpError::Closed) => return, // 进程退出由 Closed 处理收尾
-                // 回合失败显示在输入框上方，不再吞掉。
-                Err(e) => failure::report(
-                    session_id,
-                    prompt_failure_kind(e),
-                    format!("{} 这一轮出错：{e}", session.name),
-                    Some(error_words(e)),
-                ),
-                Ok(_) => {}
-            }
+                // 回合失败显示在输入框上方，不再吞掉；日志里同时记一行失败。
+                Err(e) => {
+                    let kind = prompt_failure_kind(e);
+                    failure::report(session_id, kind, format!("{} 这一轮出错：{e}", session.name), Some(error_words(e)));
+                    let label = if kind == Kind::Auth { "需要重新登录" } else { "回合出错" };
+                    let (message, data) = match e {
+                        AcpError::Rpc { message, data, .. } => (message.clone(), data.as_ref()),
+                        other => (other.to_string(), None),
+                    };
+                    session.journal.lock().map(|mut j| j.on_prompt_error(label, &message, data, at)).unwrap_or_default()
+                }
+                Ok(v) => session.journal.lock().map(|mut j| j.on_prompt_result(v["stopReason"].as_str(), at)).unwrap_or_default(),
+            };
+            crate::journal::write_outs(&app, session_id, outs);
             let reply = session.reply.lock().map(|r| r.clone()).unwrap_or_default();
             if let Ok(store) = crate::open_store(&crate::db_path()) {
                 let last = (!reply.trim().is_empty()).then_some(reply.as_str());
@@ -881,6 +898,9 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
 /// 权限请求据此回 cancelled、提问回 `{action:"cancel"}`。
 pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
+    if let Ok(mut journal) = session.journal.lock() {
+        journal.on_cancel(crate::now_ms());
+    }
     let sent = session
         .peer
         .notify("session/cancel", json!({"sessionId": session.acp_session_id}))
@@ -911,6 +931,11 @@ fn on_incoming(
 ) {
     match msg {
         Incoming::Notification { method, params } if method == "session/update" => {
+            // 先写日志（界面订阅它），再更新命令、配置和回复累积。
+            if let Some(session) = get(sid) {
+                let outs = session.journal.lock().map(|mut j| j.on_update(&params, crate::now_ms())).unwrap_or_default();
+                crate::journal::write_outs(app, sid, outs);
+            }
             on_update(sid, &params);
         }
         Incoming::Notification { .. } => {}
@@ -944,6 +969,8 @@ fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
         return;
     };
     super::adapter::unbind(sid, super::adapter::Kind::Acp);
+    let outs = session.journal.lock().map(|mut j| j.on_stopped(crate::now_ms())).unwrap_or_default();
+    crate::journal::write_outs(app, sid, outs);
     super::commands::forget(sid);
     super::options::forget(sid);
     for request_id in session.open_requests.lock().map(|r| r.clone()).unwrap_or_default() {

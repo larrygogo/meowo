@@ -2740,6 +2740,10 @@ impl TranscriptSpec for ClaudeTranscript {
         true
     }
 
+    fn records_agent_modes(&self) -> bool {
+        true
+    }
+
     /// 长会话首开只解析尾部一屏（本机最大的会话 285MB / 7.4 万行，整读一次数秒）。
     /// 模式只来自顶层 `permissionMode` 字段（见 agent_modes_from_line），子串必在行内；
     /// claude 从不产出计划（ToolCall.plan 恒 None，计划只有 kimi 带），无计划标记。

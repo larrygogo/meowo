@@ -1069,6 +1069,9 @@ pub(crate) fn analyze_transcript(
     cc_session_id: &str,
 ) -> Option<meowo_agent::transcript::TranscriptInfo> {
     let spec = super::agent_transcript(provider).filter(|spec| spec.supports_analysis())?;
+    if spec.locates_by_export() && journal_owns(cc_session_id) {
+        return None;
+    }
     // 看板/侧栏每 ~2s 刷新都会走到这里：用轮询版定位，「查不到」有短期负缓存（见 claude 实现），
     // 免得几十个没有 transcript 的会话每次都把 projects 下所有子目录扫一遍。
     let path = spec.resolve_transcript_path_polled(cwd, cc_session_id)?;
@@ -1076,6 +1079,34 @@ pub(crate) fn analyze_transcript(
     Some(meowo_agent::TranscriptCache::analyze_shared(
         tx_cache, spec, path,
     ))
+}
+
+/// 这条会话的内容由对话日志管（对话会话、已有日志）。只对「定位会话文件 = 数据库导出」的家
+/// （OpenCode、Antigravity）问：它们的对话会话不该再为看板刷新、标题、错误徽标去导出（验收 6）。
+/// 结果缓存 10 秒：看板 ~2s 一刷，每条会话一次查库 + 一次查日志库就够。
+fn journal_owns(cc_session_id: &str) -> bool {
+    use std::time::{Duration, Instant};
+    type Cache = std::collections::HashMap<String, (bool, Instant)>;
+    static CACHE: std::sync::OnceLock<Mutex<Cache>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((owns, at)) = cache.lock().ok().and_then(|c| c.get(cc_session_id).copied()) {
+        if at.elapsed() < Duration::from_secs(10) {
+            return owns;
+        }
+    }
+    let owns = super::open_store(&super::db_path())
+        .ok()
+        .and_then(|store| store.find_session_id_pub(cc_session_id).ok().flatten())
+        .is_some_and(|sid| {
+            crate::journal::imported(sid)
+                && crate::session_settings::stored_selections_of(sid)
+                    .get(crate::terminal::CHAT_SESSION_MARKER)
+                    .is_some_and(|ui| ui == "chat")
+        });
+    if let Ok(mut c) = cache.lock() {
+        c.insert(cc_session_id.to_string(), (owns, Instant::now()));
+    }
+    owns
 }
 
 /// 「后台还有子任务在跑」——tab 归属与卡片状态环的共用原料（[`tab_class`] 的懒参数）。

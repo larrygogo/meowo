@@ -661,6 +661,17 @@ pub trait TranscriptSpec: Sync {
         None
     }
 
+    /// 会话文件里记着模式切换（权限档、计划）：对话日志会话的底栏模式值仍从会话文件读。
+    fn records_agent_modes(&self) -> bool {
+        false
+    }
+
+    /// 定位会话文件就是从 CLI 的数据库导出一份（OpenCode、Antigravity）：对话日志会话已有日志后不再定位，
+    /// 免得每次打开、看板每次刷新都为它导出。
+    fn locates_by_export(&self) -> bool {
+        false
+    }
+
     /// 此 transcript 是否提供结构化对话。与解析入口分开声明，避免用假数据探测能力。
     fn supports_chat(&self) -> bool {
         false

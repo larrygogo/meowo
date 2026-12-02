@@ -146,6 +146,10 @@ impl TranscriptSpec for AntigravityTranscript {
         true
     }
 
+    fn locates_by_export(&self) -> bool {
+        true
+    }
+
     /// 长会话首开只解析尾部一屏：导出行逐行独立（parse_line 只看本行），不产出模式与计划。
     fn tail_read(&self) -> Option<crate::transcript::TailRead> {
         Some(crate::transcript::TailRead {

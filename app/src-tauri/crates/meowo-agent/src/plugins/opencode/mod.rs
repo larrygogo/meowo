@@ -205,6 +205,7 @@ static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
     // OpenCode 1.19.5 的 session/new 报 mode 配置项 build / plan（agents/probes/acp-opencode.txt），
     // 和 agent 栏的档 id 一致。
     plan_option: Some("agent"),
+    dialect: crate::acp::AcpDialect::Opencode,
 };
 
 impl AgentPlugin for Opencode {

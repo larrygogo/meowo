@@ -484,6 +484,7 @@ static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
     extra_client_capabilities: r#"{"elicitation":{"form":{}}}"#,
     withheld_commands: &[],
     plan_option: None,
+    dialect: crate::acp::AcpDialect::Kimi,
 };
 
 impl AgentPlugin for Kimi {

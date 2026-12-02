@@ -379,9 +379,12 @@ fn load_chat_history(
         return Ok(history);
     };
     history.supported = true;
-    let path = spec.resolve_transcript_path(None, history.cwd.as_deref(), &header.cc_session_id);
+    let cwd = history.cwd.clone();
+    let locate = || spec.resolve_transcript_path(None, cwd.as_deref(), &header.cc_session_id);
     // 对话会话、适配器写日志的：内容以日志为准（旧会话第一次打开时从会话文件导入一次）。
     if history.chat_session && writes_journal(&history.provider) {
+        // 已有日志的不再定位会话文件，除非底栏模式值要从它读：OpenCode、Antigravity 的定位就是一次数据库导出。
+        let path = (!crate::journal::imported(session_id) || spec.records_agent_modes()).then(locate).flatten();
         ensure_journal(session_id, spec, path.as_deref());
         if let Ok(cursor) = crate::journal::cursor(session_id) {
             history.journal = true;
@@ -397,13 +400,13 @@ fn load_chat_history(
                 history.offset = cursor_u;
             }
             // 底栏的模式值（协作模式、权限档）以 CLI 自己记的为准：只从会话文件增量读模式记录，内容不从它读。
-            if let Some(path) = path.as_deref() {
+            if let Some(path) = path.as_deref().filter(|_| spec.records_agent_modes()) {
                 history.agent_modes = journal_modes(session_id, spec, path);
             }
             return Ok(history);
         }
     }
-    let Some(path) = path else {
+    let Some(path) = locate() else {
         history.reset = offset > 0;
         return Ok(history);
     };

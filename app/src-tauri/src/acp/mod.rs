@@ -7,6 +7,8 @@
 
 pub mod claude;
 pub mod codex;
+pub mod acp_dialect;
+pub mod acp_journal;
 pub mod adapter;
 pub mod codex_journal;
 pub mod commands;

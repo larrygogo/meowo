@@ -188,6 +188,17 @@ pub(crate) fn put_now(app: &tauri::AppHandle, sid: i64, item_id: impl Into<Strin
 }
 
 /// 把所有待写的条目写库并推送。
+/// 适配器换算出的一批条目写进日志：回合起止立即写库推送，其余合并 60 毫秒。
+pub(crate) fn write_outs(app: &tauri::AppHandle, sid: i64, outs: Vec<crate::acp::codex_journal::Out>) {
+    for o in outs {
+        if o.now {
+            put_now(app, sid, o.id, o.turn_id.as_deref(), o.body);
+        } else {
+            put(app, sid, o.id, o.turn_id.as_deref(), o.body);
+        }
+    }
+}
+
 pub(crate) fn flush() {
     let (app, batches) = {
         let Ok(mut h) = host().lock() else { return };

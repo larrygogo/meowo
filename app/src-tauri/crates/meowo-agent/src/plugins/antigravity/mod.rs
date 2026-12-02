@@ -147,6 +147,7 @@ static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
     extra_client_capabilities: r#"{"elicitation":{"form":{}}}"#,
     withheld_commands: &["logout"],
     plan_option: None,
+    dialect: crate::acp::AcpDialect::Antigravity,
 };
 
 impl AgentPlugin for Antigravity {
