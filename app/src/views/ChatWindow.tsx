@@ -3868,11 +3868,12 @@ export function ChatWindow() {
       // 按先后在回合结束后发出（Orca 同样由宿主排队投递）。
       if (chatQueues && _queueId == null && (toneRef.current === "running" || journalTurnRunningRef.current || queueHeldByStop)) {
         try {
+          // 停止后再发一句 = 接着来：扣下的先放回等待，再把这句排到队尾，按先后发出。先入队后放行的话，
+          // 中间那一下这句已经能领、扣下的还领不走，别的窗口（手机页）会先把这句发出去（真机 jpause 实测）。
+          if (queueHeldByStop) await promptQueueRelease(sessionId);
           const queued = await promptQueueEnqueue(sessionId, { prompt, attachments });
           upsertPromptQueue(queued);
           clearSubmittedDraft();
-          // 停止后再发一句 = 接着来：扣下的放回等待，和这句一起按先后发出。
-          if (queueHeldByStop) await promptQueueRelease(sessionId);
           await refreshPromptQueue();
         } catch (error) {
           if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
@@ -4064,11 +4065,11 @@ export function ChatWindow() {
   };
   useEffect(() => {
     const connected = history?.connected ?? (sessionId < 0 && launchInfo != null);
-    if (tone === "running" || queueBusy || loading || !connected || (chatQueues && journalTurnRunning)) return;
+    if (tone === "running" || queueBusy || loading || !connected || (chatQueues && (queueHeldByStop || journalTurnRunning))) return;
     const next = persistedQueue.find((item) => item.state === "held");
     if (next) void deliverQueued(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 投递函数读取当前会话快照；队列、忙闲与连接变化才触发
-  }, [tone, persistedQueue, queueBusy, loading, history?.connected, sessionId, launchInfo, chatQueues, journalTurnRunning]);
+  }, [tone, persistedQueue, queueBusy, loading, history?.connected, sessionId, launchInfo, chatQueues, queueHeldByStop, journalTurnRunning]);
   /// 失败气泡的「重发」：收掉这条失败回执，用它当时的草稿重新走一遍发送。
   const retryOutgoing = (id: number) => {
     const entry = outgoingStore.get(sessionId).find((item) => item.id === id);

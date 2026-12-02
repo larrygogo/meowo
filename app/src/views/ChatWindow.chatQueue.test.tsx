@@ -90,7 +90,18 @@ describe("ChatWindow 对话会话排队", () => {
     await enter("DELTA");
     expect(calls("prompt_queue_enqueue").map(([, args]) => (args as { draft: { prompt: string } }).draft.prompt)).toEqual(["DELTA"]);
     expect(calls("prompt_queue_release")).toHaveLength(1);
+    // 先放行再入队：反过来的话中间那一下新消息能领、扣下的领不走，别的窗口会让新消息插队
+    const order = invoke.mock.calls.map(([command]) => command).filter((c) => c === "prompt_queue_release" || c === "prompt_queue_enqueue");
+    expect(order).toEqual(["prompt_queue_release", "prompt_queue_enqueue"]);
     expect(calls("send_acp_prompt")).toHaveLength(0);
+  });
+
+  it("扣下的排在前面、后面有等待中的：整体不自动发，不让后面的插队", async () => {
+    invoke.mockClear();
+    mount(9407, "waiting", "kimi", false, [{ id: 7, state: "paused", prompt: "Reply CHARLIE" }, { id: 9, state: "held", prompt: "Reply DELTA" }]);
+    await chatUiReady();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1500)); });
+    expect(calls("prompt_queue_claim")).toHaveLength(0);
   });
 
   it("等待中的（held）空闲时自动领走发出", async () => {
