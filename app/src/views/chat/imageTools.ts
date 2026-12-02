@@ -9,6 +9,14 @@ export const NOTIFY_TOOL = "mcp__meowo__notify_user";
 export const FORM_TOOL = "mcp__meowo__ask_form";
 /** HTML 视图卡（show_html）。 */
 export const VIEW_TOOL = "mcp__meowo__show_html";
+/** Agent 自己更新的计划（日志里 presentation=plan 的条目，前端和手机页都换成这个名字）。 */
+export const PLAN_NOTE_TOOL = "update_plan";
+
+/// 带正文的计划条目：是写给人看的计划，不是一次命令。排在正文里画成计划卡，不进过程块。
+/// 之前当普通工具行画，终端图标加两行「（无输出）」，正文只能去底栏面板看（redteam-7 N17）。
+export function isPlanNote(item: { name: string; plan?: string | null }): boolean {
+  return item.name === PLAN_NOTE_TOOL && !!item.plan?.trim();
+}
 
 /// 说给人看的消息卡（发图、改前改后对照、方案卡、交文件、提醒、表单、视图卡）：排在正文里，不收进过程块，运行条不露工具原名。
 export function isImageMessage(item: { kind: string; name: string }): boolean {

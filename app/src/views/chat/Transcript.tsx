@@ -26,7 +26,8 @@ import { FoldScopeContext, foldScope } from "./foldMemory";
 import { isSubagentDelegation, type ToolResultItem } from "./shared";
 import { liveTurnStart, SessionAliveContext, TurnLiveContext, type TurnActivity } from "./toolState";
 import { markEntering, trackEntering, type EnterTrack } from "./enterMotion";
-import { isChoicesTool, isCompareTool, isFileTool, isFormTool, isImageMessage, isNotifyTool, isViewTool } from "./imageTools";
+import { isChoicesTool, isCompareTool, isFileTool, isFormTool, isImageMessage, isNotifyTool, isPlanNote, isViewTool } from "./imageTools";
+import { PlanNote } from "./PlanPanel";
 import { ViewMessage } from "./ViewCard";
 import { FileMessage, NotifyMessage } from "./FileCard";
 import { ChoiceMessage, parseChoicesReceipt } from "./ChoiceCard";
@@ -267,11 +268,11 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
     // 回合折叠、过程块收起都不会把它藏起来。它的回执仍按调用配对（results），不单独成行。
     const processItems = turnItems.filter((entry): entry is Extract<ChatItem, { type: "reasoning" | "reasoning_delta" | "tool_use" | "tool_result" }> =>
       entry.type === "reasoning" || entry.type === "reasoning_delta" || entry.type === "tool_result"
-      || (entry.type === "tool_use" && !isImageMessage(entry)),
+      || (entry.type === "tool_use" && !isImageMessage(entry) && !isPlanNote(entry)),
     );
     const bodyItems = turnItems.filter((entry) =>
       entry.type === "assistant_text" || entry.type === "assistant_delta" || entry.type === "turn_error"
-      || (entry.type === "tool_use" && isImageMessage(entry)),
+      || (entry.type === "tool_use" && (isImageMessage(entry) || isPlanNote(entry))),
     );
     const isLive = next >= items.length;
     // 这一段此刻的活动态：会话在进行，且这一段属于当前回合（在末尾，或在当前回合起点之后）。
@@ -405,6 +406,10 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
     for (const entry of bodyItems) {
       // 出错卡只有在它就是时间线末尾时才给「继续」（后面已有新内容的旧错误不必再续）。
       const latest = entry.type === "turn_error" && next >= items.length && entry === bodyItems[bodyItems.length - 1];
+      if (entry.type === "tool_use" && isPlanNote(entry)) {
+        record.nodes.push(<PlanNote key={entry.id} item={entry} />);
+        continue;
+      }
       if (entry.type === "tool_use") {
         // 发图、对照的「正在发送」「已中断」取决于这一段的活动态，与工具行同一个来源。
         record.nodes.push(

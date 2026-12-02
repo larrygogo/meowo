@@ -7306,6 +7306,10 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .lead-gate-note::placeholder { color: var(--cc-text-faint); }
 .lead-gate-error { margin-top: var(--sp-4); color: var(--cc-warn-text); font-size: var(--text-xs); }
 .chat-plan-doc { font-size: var(--text-base); line-height: var(--leading-body); }
+/* 时间线里的计划卡：和提醒卡同一层级的浅底卡片，正文直接可读（redteam-7 N17）。 */
+.chat-plan-note { max-width: min(680px, 100%); padding: var(--sp-10) var(--sp-14); border-radius: var(--radius-lg); background: var(--fill-selected); }
+.chat-plan-note-head { display: flex; align-items: center; gap: var(--sp-6); margin-bottom: var(--sp-6); color: var(--cc-text-dim); font-size: var(--text-xs); font-weight: var(--fw-medium); }
+.chat-plan-note-icon { color: var(--cc-text-faint); }
 .chat-plan-doc h1 { font-size: calc(20px * var(--cc-ui)); }
 .chat-plan-doc h2 { font-size: calc(16px * var(--cc-ui)); }
 .chat-plan-doc h3 { font-size: var(--text-base); }

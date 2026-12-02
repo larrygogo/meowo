@@ -253,12 +253,17 @@ pub(crate) fn recover_prompt_deliveries(app: &tauri::AppHandle) {
     }
 }
 
-/// Meowo 被强退、崩溃时来不及走停止的扣下（cancel/on_closed 都没跑）。刚启动时没有哪个对话进程还活着，
-/// 回合中接不住话的对话会话里还排着的，只能是崩溃前留下的：和停止一样扣下，由用户决定（D9、6.11）。
+/// Meowo 被强退、崩溃时来不及走停止的扣下（cancel/on_closed 都没跑）。回合中接不住话的对话会话里
+/// 还排着的，Agent 进程又已经不在，只能是崩溃前留下的：和停止一样扣下，由用户决定（D9、6.11）。
 /// 终端会话和 Claude/Codex 对话会话不动（终端照旧自动发；Claude/Codex 不走宿主排队）。
+/// Agent 进程还活着的不动：dev 与安装版共用数据目录，那是另一个实例正在跑的回合，排着的要在它结束后
+/// 照常自动发（redteam-7 N16）。拿不准时当活着。
 fn pause_after_crash(store: &meowo_store::Store) {
     let now = crate::now_ms();
     for sid in store.sessions_with_held_prompts().unwrap_or_default() {
+        if agent_alive(store, sid) {
+            continue;
+        }
         let Ok(Some(provider)) = store.session_provider_opt(sid) else { continue };
         if !held_back_on_restart(&provider, &crate::session_settings::stored_selections_of(sid)) {
             continue;
@@ -272,10 +277,19 @@ fn pause_after_crash(store: &meowo_store::Store) {
 /// 日志里强退前没收尾的回合补成已中断（journal::settle_after_crash）。Agent 进程还活着的会话不动：
 /// dev 与安装版共用数据目录，那是另一个实例正在跑的回合。拿不准时当活着，宁可不收。
 fn settle_journal_after_crash(store: &meowo_store::Store) {
+    crate::journal::settle_after_crash(|sid| agent_alive(store, sid));
+}
+
+/// 会话的 Agent 进程此刻是否还活着；查不出来当活着（宁可不扣下、不收尾）。
+/// Linux 没有实时判活，沿用「刚启动时没有对话进程还活着」的原假设。
+fn agent_alive(store: &meowo_store::Store, sid: i64) -> bool {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    crate::journal::settle_after_crash(|sid| crate::terminal::session_agent_alive(store, sid).unwrap_or(true));
+    return crate::terminal::session_agent_alive(store, sid).unwrap_or(true);
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let _ = store;
+    {
+        let _ = (store, sid);
+        false
+    }
 }
 
 /// 重启时要扣下排队消息的会话：对话会话，且这家 Agent 回合中接不住话（走宿主排队）。

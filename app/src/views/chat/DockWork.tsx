@@ -10,7 +10,7 @@ import { buildTranscriptTodos, type TaskUpdateCache } from "../../chat/transcrip
 import { pushEscLayer } from "../../escLayers";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
-import { latestPlan, PlanPanel } from "./PlanPanel";
+import { latestPlan, latestPlanReviewed, PlanPanel } from "./PlanPanel";
 import { collectBackgroundTasks, TasksDockPanel, type TaskProbe } from "./TasksPanel";
 import { TodoListItems, type TodoRow } from "./TodoPanel";
 import { LeadGateCard, LeadPanel, LeadPill, useLeadTask, type LeadTaskState } from "./LeadPanel";
@@ -38,6 +38,7 @@ export function dockEntries({ items, plan, planMode, planPending, live = ASSUME_
   return {
     backgroundTasks,
     currentPlan,
+    planReviewed: latestPlanReviewed(items),
     showPlan: currentPlan !== null || planMode || planPending,
     bashRunning: backgroundTasks.bash.filter((task) => task.state === "run").length,
     subagentsRunning: backgroundTasks.subagents.filter((task) => task.state === "run").length,
@@ -153,7 +154,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items, history, loading,
 
   const planMode = (history?.agentModes ?? []).some((mode) => mode.value === "plan");
   const planPending = history?.pendingReview === "plan";
-  const { backgroundTasks, currentPlan, showPlan, bashRunning, subagentsRunning } = useMemo(
+  const { backgroundTasks, currentPlan, planReviewed, showPlan, bashRunning, subagentsRunning } = useMemo(
     () => dockEntries({ items, plan: history?.plan, planMode, planPending, live }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- live 是每次渲染新建的对象，按它的两个字段比
     [items, history?.plan, planMode, planPending, live?.activity, live?.alive],
@@ -212,7 +213,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items, history, loading,
   const close = () => setPanel(null);
   const openLeadInPanel = leadTab ? () => { setPanel(null); leadTab.onOpen(); } : undefined;
   const openPanel = panel === "lead" && leadTask && !leadInPanel ? <LeadPanel task={leadTask} onClose={close} onOpenInPanel={openLeadInPanel} />
-    : panel === "plan" && showPlan ? <PlanPanel plan={currentPlan} pending={planPending} onClose={close} />
+    : panel === "plan" && showPlan ? <PlanPanel plan={currentPlan} pending={planPending} reviewed={planReviewed} onClose={close} />
     : panel === "todos" && todos.length > 0 ? (
       <div className="dock-work-panel panel-todos">
         <div className="dock-work-head">
