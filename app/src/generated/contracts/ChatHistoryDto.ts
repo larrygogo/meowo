@@ -123,6 +123,10 @@ acpOptions?: ChatOptionsDto,
  */
 acpFork: boolean, 
 /**
+ * 对话会话回合进行中能直接收话（Claude、Codex）。false 的（ACP 各家）回合中发的话进宿主排队卡片。
+ */
+chatMidTurnInput: boolean, 
+/**
  * 这一段是对话里 `/clear` 接出来的：时间线里和上一段之间的分界线写「已清空上下文」。
  */
 clearedContext: boolean, 

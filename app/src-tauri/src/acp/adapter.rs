@@ -34,6 +34,9 @@ pub(crate) struct Capabilities {
     pub fork: ForkSupport,
     /// 对话内容由适配器写进 Meowo 的对话日志（界面订阅日志，不再读 CLI 的会话文件）。
     pub writes_journal: bool,
+    /// 回合进行中发的话 CLI 自己接得住（Claude 的 stream-json 下一步读到、Codex 并进当前回合）。
+    /// 没有这个能力的（ACP 一次只跑一个 session/prompt），界面把回合中发的话放进宿主排队卡片。
+    pub mid_turn_input: bool,
 }
 
 /// 可选方法。能力声明里打开的，适配器必须在 [`ChatAdapter::optional`] 里列出并真的实现。
@@ -96,7 +99,7 @@ impl ChatAdapter for ClaudeAdapter {
         Kind::Claude
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { fork: ForkSupport::Always, writes_journal: false }
+        Capabilities { fork: ForkSupport::Always, writes_journal: false, mid_turn_input: true }
     }
     fn optional(&self) -> &'static [Optional] {
         &[Optional::Fork]
@@ -126,7 +129,7 @@ impl ChatAdapter for CodexAdapter {
         Kind::Codex
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { fork: ForkSupport::Always, writes_journal: true }
+        Capabilities { fork: ForkSupport::Always, writes_journal: true, mid_turn_input: true }
     }
     fn optional(&self) -> &'static [Optional] {
         &[Optional::Fork]
@@ -159,7 +162,7 @@ impl ChatAdapter for AcpAdapter {
         Kind::Acp
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { fork: ForkSupport::Declared, writes_journal: true }
+        Capabilities { fork: ForkSupport::Declared, writes_journal: true, mid_turn_input: false }
     }
     fn optional(&self) -> &'static [Optional] {
         &[Optional::Fork]
@@ -206,6 +209,13 @@ pub(crate) fn for_protocol(protocol: &ChatProtocol) -> &'static dyn ChatAdapter 
 }
 
 /// 这家 Agent 的对话会话写不写对话日志。
+/// 这家的对话会话回合进行中能直接收话（见 [`Capabilities::mid_turn_input`]）。
+pub(crate) fn mid_turn_input(provider: &str) -> bool {
+    meowo_agent::registry::by_id(provider)
+        .and_then(|a| a.chat_protocol())
+        .is_some_and(|p| for_protocol(&p).capabilities().mid_turn_input)
+}
+
 pub(crate) fn writes_journal(provider: &str) -> bool {
     meowo_agent::registry::by_id(provider)
         .and_then(|a| a.chat_protocol())
@@ -277,7 +287,7 @@ mod tests {
                 Kind::Acp
             }
             fn capabilities(&self) -> Capabilities {
-                Capabilities { fork: ForkSupport::Always, writes_journal: false }
+                Capabilities { fork: ForkSupport::Always, writes_journal: false, mid_turn_input: true }
             }
             fn start(&self, _: &Launch) -> Result<i64, String> {
                 Err(String::new())

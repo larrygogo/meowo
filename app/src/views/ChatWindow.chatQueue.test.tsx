@@ -6,10 +6,10 @@ import { invoke, chatUiReady } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";
 import { chatUi } from "../test/agents";
 
-function mount(sessionId: number, status: string) {
+function mount(sessionId: number, status: string, provider = "kimi", midTurn = false) {
   window.history.replaceState({}, "", `/?sessionId=${sessionId}`);
   const history = {
-    sessionId, title: "对话", status, provider: "kimi", cwd: "C:/repo",
+    sessionId, title: "对话", status, provider, cwd: "C:/repo", chatMidTurnInput: midTurn,
     supported: true, offset: 1, reset: false, pendingReview: null, hasMore: false, earliest: 0,
     items: [{ type: "user_text", id: "u1", timestamp: null, text: "你好" }],
     acp: true, acpFork: false, clearedContext: false, ptyManaged: false, connected: true,
@@ -17,7 +17,7 @@ function mount(sessionId: number, status: string) {
   invoke.mockImplementation((command: string, args?: { offset?: number; draft?: { prompt: string } }) => {
     if (command === "get_chat_history") return Promise.resolve({ ...history, items: (args?.offset ?? 0) > 0 ? [] : history.items });
     if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
-    if (command === "agent_chat_ui") return Promise.resolve(chatUi("kimi"));
+    if (command === "agent_chat_ui") return Promise.resolve(chatUi(provider));
     if (command === "session_launch_selections") return Promise.resolve({ "meowo.ui": "chat" });
     if (command === "managed_terminal_binding") return Promise.resolve(null);
     if (command === "prompt_queue_enqueue") {
@@ -48,6 +48,15 @@ describe("ChatWindow 对话会话排队", () => {
     expect(calls("prompt_queue_enqueue").map(([, args]) => (args as { draft: { prompt: string } }).draft.prompt)).toEqual(["BRAVO"]);
     expect(calls("send_acp_prompt")).toHaveLength(0);
     expect(box().value).toBe("");
+  });
+
+  it("回合中接得住话的家（Claude、Codex）回合在跑时照旧直接发，CLI 自己并进当前回合", async () => {
+    invoke.mockClear();
+    mount(9403, "running", "claude", true);
+    await chatUiReady();
+    await enter("CHARLIE");
+    expect(calls("send_acp_prompt").map(([, args]) => (args as { text: string }).text)).toEqual(["CHARLIE"]);
+    expect(calls("prompt_queue_enqueue")).toHaveLength(0);
   });
 
   it("空闲时直接发给 Agent", async () => {

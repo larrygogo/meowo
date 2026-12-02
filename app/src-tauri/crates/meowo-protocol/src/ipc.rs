@@ -692,6 +692,9 @@ pub struct ChatHistoryDto {
     /// 对话界面会话能 `/fork`（Claude、Codex；ACP 看这家声明了分叉能力没有）。
     #[serde(default)]
     pub acp_fork: bool,
+    /// 对话会话回合进行中能直接收话（Claude、Codex）。false 的（ACP 各家）回合中发的话进宿主排队卡片。
+    #[serde(default)]
+    pub chat_mid_turn_input: bool,
     /// 这一段是对话里 `/clear` 接出来的：时间线里和上一段之间的分界线写「已清空上下文」。
     #[serde(default)]
     pub cleared_context: bool,

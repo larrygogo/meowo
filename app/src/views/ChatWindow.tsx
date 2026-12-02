@@ -239,6 +239,7 @@ export function ChatWindow() {
   const [history, setHistory] = useState<ChatHistory | null>(null);
   // 对话会话（在对话里开的，进程停了也是）：没有终端画面可切，结束后不出恢复门卡，发消息时自动重新打开。
   const chatSurface = history?.acp === true || history?.chatSession === true;
+  const chatQueues = chatSurface && history?.chatMidTurnInput !== true;
   const chatSurfaceRef = useRef(chatSurface);
   chatSurfaceRef.current = chatSurface;
   // 已停用的「Meowo 托管」会话（托管路线已删，旧库里的只读保留）：门卡换成停用说明，
@@ -1001,8 +1002,9 @@ export function ChatWindow() {
   // 按 provider+cwd 查询——换会话、换项目都重取，装了新命令下次打开就见。
   // 未知 provider / 查询未回时为空：不补全、不给菜单，宁缺毋滥。
   const [chatUi, setChatUi] = useState<ChatUi | null>(null);
-  // 回合在跑时发出的话去哪：对话会话一律进宿主队列、回合结束后发（chatUi 里的按键是终端用的）。
-  const sendMode = chatSurface ? "queue" as const : runningSendMode(chatUi);
+  // 回合在跑时发出的话去哪：回合中接不住话的对话会话（ACP 各家，适配器能力 mid_turn_input=false）进宿主
+  // 队列、回合结束后发；Claude、Codex 的对话照旧直接发，CLI 自己并进当前回合。
+  const sendMode = chatQueues ? "queue" as const : runningSendMode(chatUi);
   // 建议回复：Claude 回合结束后在终端输入框里画的「预测的下一句」，读出来放到输入框上方（只填不发）。
   // 只在主回合停下、终端由 Meowo 托管、没有待答的终端交互时读。
   // 终端一有输出就让建议回复去读一次（见下方 pty-output 监听），不用干等定时读。
@@ -2610,9 +2612,17 @@ export function ChatWindow() {
   const journalLive = !!history?.journal && history.sessionId === sessionId && !remoteUi();
   const journalRef = useRef<JournalTimeline | null>(null);
   const [journalReady, setJournalReady] = useState(false);
+  // 日志里有在跑的回合：宿主发出 prompt 时立刻写回合行并推送，比轮询带回的会话状态早一两秒。
+  // 对话会话判断「回合在跑、这句该排队」用它补上那段空档（真机：发出后马上再发一句，第二句没进排队卡片）。
+  const [journalTurnRunning, setJournalTurnRunning] = useState(false);
+  const journalTurnRunningRef = useRef(false);
   const renderJournal = useCallback((timeline: JournalTimeline) => {
     if (journalRef.current !== timeline || activeSessionRef.current !== timeline.sessionId) return;
-    const items = journalToChatItems(timeline.list());
+    const list = timeline.list();
+    const turnRunning = list.some((item) => item.body.kind === "turn" && item.body.state === "running");
+    journalTurnRunningRef.current = turnRunning;
+    setJournalTurnRunning(turnRunning);
+    const items = journalToChatItems(list);
     setItemsFor(timeline.sessionId, (prev) => reduceChatEvents(prev, items, true));
   }, [setItemsFor]);
   const catchUpJournal = useCallback(async (timeline: JournalTimeline) => {
@@ -2626,6 +2636,8 @@ export function ChatWindow() {
   useEffect(() => {
     if (!journalLive) {
       journalRef.current = null;
+      journalTurnRunningRef.current = false;
+      setJournalTurnRunning(false);
       return;
     }
     const timeline = new JournalTimeline(sessionId);
@@ -3855,7 +3867,7 @@ export function ChatWindow() {
       // 回合在跑（或停止后还有排着的）：先进宿主队列，和终端会话同一张排队卡片，能看、能改、能撤，
       // 按先后在回合结束后发出（Orca 同样由宿主排队投递）。
       const heldByStop = queueHeldByStop && persistedQueue.some((item) => item.state === "held");
-      if (_queueId == null && (toneRef.current === "running" || heldByStop)) {
+      if (chatQueues && _queueId == null && (toneRef.current === "running" || journalTurnRunningRef.current || heldByStop)) {
         try {
           const queued = await promptQueueEnqueue(sessionId, { prompt, attachments });
           upsertPromptQueue(queued);
@@ -4051,11 +4063,11 @@ export function ChatWindow() {
   };
   useEffect(() => {
     const connected = history?.connected ?? (sessionId < 0 && launchInfo != null);
-    if (tone === "running" || queueBusy || loading || !connected || (chatSurface && queueHeldByStop)) return;
+    if (tone === "running" || queueBusy || loading || !connected || (chatQueues && (queueHeldByStop || journalTurnRunning))) return;
     const next = persistedQueue.find((item) => item.state === "held");
     if (next) void deliverQueued(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 投递函数读取当前会话快照；队列、忙闲与连接变化才触发
-  }, [tone, persistedQueue, queueBusy, loading, history?.connected, sessionId, launchInfo, chatSurface, queueHeldByStop]);
+  }, [tone, persistedQueue, queueBusy, loading, history?.connected, sessionId, launchInfo, chatQueues, queueHeldByStop, journalTurnRunning]);
   /// 失败气泡的「重发」：收掉这条失败回执，用它当时的草稿重新走一遍发送。
   const retryOutgoing = (id: number) => {
     const entry = outgoingStore.get(sessionId).find((item) => item.id === id);
@@ -4097,7 +4109,7 @@ export function ChatWindow() {
   // 对话界面（ACP）没有终端可写：中断键换成 session/cancel。
   const writeInterruptData = (data: string) => {
     if (!chatSurface) return writeManagedTerminal(sessionId, data);
-    setQueueHeldByStop(true);
+    if (chatQueues) setQueueHeldByStop(true);
     return cancelAcpTurn(sessionId);
   };
   const writeInterrupt = (input: string) =>
@@ -5642,11 +5654,11 @@ export function ChatWindow() {
           sessionId={sessionId}
           items={persistedQueueShown}
           busy={queueBusy}
-          heldByStop={chatSurface && queueHeldByStop && tone !== "running"}
+          heldByStop={chatQueues && queueHeldByStop && tone !== "running" && !journalTurnRunning}
           // 交出去之后这家 CLI 怎么处理，就怎么说：下一步就读到 = 插进当前回合；运行中不收输入就不给钮。
           deliverLabel={(() => {
             // 对话会话没法插进正在跑的回合：回合在跑时不给钮，按停止后才给「现在交给 Agent」。
-            if (chatSurface) return tone === "running" ? null : t.chat.queueDeliver;
+            if (chatQueues) return tone === "running" || journalTurnRunning ? null : t.chat.queueDeliver;
             return sendMode === "unavailable" ? null : sendMode === "insert" ? t.chat.queueInsertNow : t.chat.queueDeliver;
           })()}
           onDeliver={(item) => void deliverQueued(item)}
