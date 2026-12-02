@@ -216,16 +216,22 @@ pub(crate) fn pause(app: &tauri::AppHandle, session_id: i64) {
     }
 }
 
-/// 宿主自己把一条没发出的消息放回队列（对话会话停止时退回的）。写不进库只能记一行诊断日志。
-pub(crate) fn hold(app: &tauri::AppHandle, session_id: i64, prompt: String) {
-    let draft = QueueDraftDto { prompt, attachments: Vec::new() };
-    let saved = serde_json::to_string(&draft).map_err(|e| e.to_string()).and_then(|json| {
+/// 后端兜底队列退回的几条，按发出先后插到排队卡片最前面（redteam-6 N15）。
+pub(crate) fn hold_front(app: &tauri::AppHandle, session_id: i64, prompts: Vec<String>) {
+    if prompts.is_empty() {
+        return;
+    }
+    let drafts: Result<Vec<String>, String> = prompts
+        .into_iter()
+        .map(|prompt| serde_json::to_string(&QueueDraftDto { prompt, attachments: vec![] }).map_err(|e| e.to_string()))
+        .collect();
+    let held = drafts.and_then(|drafts| {
         crate::open_store(&crate::db_path())
             .map_err(|e| e.to_string())?
-            .enqueue_prompt(session_id, &json, crate::now_ms())
+            .enqueue_prompts_front(session_id, &drafts, crate::now_ms())
             .map_err(|e| e.to_string())
     });
-    match saved {
+    match held {
         Ok(_) => emit(app, session_id),
         Err(e) => eprintln!("prompt_queue hold failed sid={session_id}: {e}"),
     }
@@ -242,5 +248,50 @@ pub(crate) fn recover_prompt_deliveries(app: &tauri::AppHandle) {
     let db = app.state::<crate::AppState>().db_path.clone();
     if let Ok(store) = crate::open_store(&db) {
         let _ = store.recover_prompt_deliveries();
+        pause_after_crash(&store);
+    }
+}
+
+/// Meowo 被强退、崩溃时来不及走停止的扣下（cancel/on_closed 都没跑）。刚启动时没有哪个对话进程还活着，
+/// 回合中接不住话的对话会话里还排着的，只能是崩溃前留下的：和停止一样扣下，由用户决定（D9、6.11）。
+/// 终端会话和 Claude/Codex 对话会话不动（终端照旧自动发；Claude/Codex 不走宿主排队）。
+fn pause_after_crash(store: &meowo_store::Store) {
+    let now = crate::now_ms();
+    for sid in store.sessions_with_held_prompts().unwrap_or_default() {
+        let Ok(Some(provider)) = store.session_provider_opt(sid) else { continue };
+        if !held_back_on_restart(&provider, &crate::session_settings::stored_selections_of(sid)) {
+            continue;
+        }
+        if let Err(e) = store.pause_queued_prompts(sid, now) {
+            eprintln!("prompt_queue pause after crash failed sid={sid}: {e}");
+        }
+    }
+}
+
+/// 重启时要扣下排队消息的会话：对话会话，且这家 Agent 回合中接不住话（走宿主排队）。
+fn held_back_on_restart(provider: &str, selections: &std::collections::HashMap<String, String>) -> bool {
+    selections.get(crate::terminal::CHAT_SESSION_MARKER).is_some_and(|ui| ui == "chat")
+        && crate::acp::adapter::writes_journal(provider)
+        && !crate::acp::adapter::mid_turn_input(provider)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::held_back_on_restart;
+    use std::collections::HashMap;
+
+    fn ui(v: &str) -> HashMap<String, String> {
+        HashMap::from([(crate::terminal::CHAT_SESSION_MARKER.to_string(), v.to_string())])
+    }
+
+    #[test]
+    fn restart_holds_back_only_chat_sessions_that_queue_on_the_host() {
+        for acp in ["kimi", "opencode", "antigravity"] {
+            assert!(held_back_on_restart(acp, &ui("chat")), "{acp} 对话会话重启后扣下");
+            assert!(!held_back_on_restart(acp, &HashMap::new()), "{acp} 终端会话照旧");
+        }
+        // Claude、Codex 回合中能接话，不走宿主排队
+        assert!(!held_back_on_restart("claude", &ui("chat")));
+        assert!(!held_back_on_restart("codex", &ui("chat")));
     }
 }

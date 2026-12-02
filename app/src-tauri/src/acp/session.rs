@@ -928,12 +928,7 @@ fn finish(app: &tauri::AppHandle, session_id: i64, reply: &str) {
 /// 没发出的消息退回宿主队列（停止、结束会话时）：在排队卡片上照样看得到、能改能删，不会自己发出去，
 /// 也不会悄悄丢掉（Orca 停止时同样把没发出的消息还给用户）。
 fn hold_back(session: &AcpSession, session_id: i64, texts: Vec<String>) {
-    if texts.is_empty() {
-        return;
-    }
-    for text in texts {
-        crate::prompt_queue::hold(&session.app, session_id, text);
-    }
+    crate::prompt_queue::hold_front(&session.app, session_id, texts);
 }
 
 /// 跑一个回合。

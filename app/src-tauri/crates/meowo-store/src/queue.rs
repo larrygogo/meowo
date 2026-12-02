@@ -34,6 +34,45 @@ impl Store {
             .ok_or_else(|| StoreError::InvalidInput("queue/not_found".into()))
     }
 
+    /// 按给定先后插到这个会话所有还没发的消息前面（后端兜底队列退回的：它们比卡片上排着的发得早，
+    /// 只是先被后端收下了，redteam-6 N15）。位置值取现有最小值往前排，不动别的条目。
+    pub fn enqueue_prompts_front(&self, session_id: i64, drafts: &[String], now_ms: i64) -> Result<Vec<QueuedPrompt>, StoreError> {
+        if drafts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tx = crate::store::ImmediateTx::begin(&self.conn)?;
+        let first: Option<i64> = self.conn.query_row(
+            "SELECT MIN(COALESCE(position, id)) FROM prompt_queue WHERE session_id = ?1 AND state IN ('held', 'paused', 'delivering', 'failed')",
+            [session_id],
+            |row| row.get(0),
+        )?;
+        let mut out = Vec::with_capacity(drafts.len());
+        for (i, draft) in drafts.iter().enumerate() {
+            self.conn.execute(
+                "INSERT INTO prompt_queue(session_id, draft_json, state, created_at, updated_at) VALUES (?1, ?2, 'held', ?3, ?3)",
+                rusqlite::params![session_id, draft, now_ms],
+            )?;
+            let id = self.conn.last_insert_rowid();
+            // 没有排着的就按 id 排（position 留空）；有就排到最前面那条之前。
+            if let Some(first) = first {
+                let position = first - (drafts.len() - i) as i64;
+                self.conn.execute("UPDATE prompt_queue SET position = ?2 WHERE id = ?1", [id, position])?;
+            }
+            out.push(id);
+        }
+        tx.commit()?;
+        out.into_iter()
+            .map(|id| self.queued_prompt(session_id, id)?.ok_or_else(|| StoreError::InvalidInput("queue/not_found".into())))
+            .collect()
+    }
+
+    /// 还有没发出（held）消息的会话 id。启动时据此把对话会话里崩溃前排着的扣下。
+    pub fn sessions_with_held_prompts(&self) -> Result<Vec<i64>, StoreError> {
+        let mut stmt = self.conn.prepare("SELECT DISTINCT session_id FROM prompt_queue WHERE state = 'held' AND session_id > 0 ORDER BY session_id")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn queued_prompt(&self, session_id: i64, id: i64) -> Result<Option<QueuedPrompt>, StoreError> {
         Ok(self
             .conn
@@ -182,6 +221,22 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_back_prompts_go_before_queued_ones_in_send_order() {
+        let store = Store::open_in_memory().unwrap();
+        let later = store.enqueue_prompt(7, "later", 100).unwrap();
+        let back = store.enqueue_prompts_front(7, &["first".into(), "second".into()], 200).unwrap();
+        let order: Vec<_> = store.queued_prompts(7).unwrap().into_iter().map(|q| q.draft_json).collect();
+        assert_eq!(order, vec!["first", "second", "later"]);
+        assert_eq!(back.len(), 2);
+        assert!(later.id < back[0].id, "id 更大也排在前面");
+        // 空队列：按 id 排
+        let only = store.enqueue_prompts_front(8, &["a".into(), "b".into()], 300).unwrap();
+        let order: Vec<_> = store.queued_prompts(8).unwrap().into_iter().map(|q| q.id).collect();
+        assert_eq!(order, only.iter().map(|q| q.id).collect::<Vec<_>>());
+        assert_eq!(store.sessions_with_held_prompts().unwrap(), vec![7, 8]);
+    }
 
     #[test]
     fn paused_prompts_stay_listed_but_cannot_be_claimed_until_released() {

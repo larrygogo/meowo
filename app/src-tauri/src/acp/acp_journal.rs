@@ -461,7 +461,8 @@ impl AcpJournal {
             }
         };
         let text = causes.last().cloned().unwrap_or_default();
-        let label = (causes.len() > 1).then(|| format!("重试 {} 次", causes.len()));
+        // 只存次数，界面按语言写成「第 N 次」：日志里不写死中文。
+        let label = (causes.len() > 1).then(|| causes.len().to_string());
         out.push(self.out(id.clone(), JournalBody::Status { text, label, presentation: "retry".into() }, false));
         self.retry = Some((id, causes));
     }
@@ -762,7 +763,7 @@ mod tests {
         outs.extend(j.on_update(&r(2), 3));
         let ids: HashSet<&str> = outs.iter().map(|o| o.id.as_str()).collect();
         assert_eq!(ids.len(), 1);
-        assert!(matches!(&outs[1].body, JournalBody::Status { label: Some(l), .. } if l == "重试 2 次"));
+        assert!(matches!(&outs[1].body, JournalBody::Status { label: Some(l), .. } if l == "2"));
     }
 
     #[test]

@@ -438,6 +438,16 @@ pub(crate) fn from_chat_items(items: &[ChatItem], fallback_at: i64) -> Vec<Impor
 
 /// 一次工具调用在旧时间线里是两条：调用（ToolUse）和结果（ToolResult，跑完才有）。
 fn tool_items(out: &mut Vec<ChatItem>, item: &JournalItem, use_: (String, ToolKind, String, Option<ToolDetail>), result: Option<(String, JournalToolState, Option<i64>)>) {
+    tool_items_with_plan(out, item, use_, result, None);
+}
+
+fn tool_items_with_plan(
+    out: &mut Vec<ChatItem>,
+    item: &JournalItem,
+    use_: (String, ToolKind, String, Option<ToolDetail>),
+    result: Option<(String, JournalToolState, Option<i64>)>,
+    plan: Option<String>,
+) {
     let timestamp = Some(ms_stamp(item.created_at));
     let (name, kind, summary, detail) = use_;
     out.push(ChatItem::ToolUse {
@@ -448,7 +458,7 @@ fn tool_items(out: &mut Vec<ChatItem>, item: &JournalItem, use_: (String, ToolKi
         summary,
         subagent: None,
         detail,
-        plan: None,
+        plan,
     });
     if let Some((text, state, exit_code)) = result.filter(|(_, state, _)| *state != JournalToolState::Running) {
         out.push(ChatItem::ToolResult {
@@ -464,6 +474,17 @@ fn tool_items(out: &mut Vec<ChatItem>, item: &JournalItem, use_: (String, ToolKi
             interrupted: state == JournalToolState::Interrupted,
         });
     }
+}
+
+/// 计划卡标题：正文第一行非空文字，去掉 Markdown 标题井号，过长截断。
+fn plan_title(text: &str) -> String {
+    let line = text.lines().map(|l| l.trim().trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("");
+    line.chars().take(80).collect()
+}
+
+/// 重试分隔行的 kind：`retry:` + JSON（label 可空、text 是最近一次原因）。前端 journal.ts 同样编码。
+pub(crate) fn retry_kind(label: Option<&str>, text: &str) -> String {
+    format!("retry:{}", serde_json::json!({ "label": label, "text": text }))
 }
 
 /// 日志 → ChatItem（历史接口用：手机页和还没换掉的旧时间线）。回合条目不出现在时间线里。
@@ -507,6 +528,16 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
                 "compaction" => out.push(ChatItem::Meta { id, timestamp, kind: "compact".into(), compaction: None }),
                 "interrupted" => out.push(ChatItem::Meta { id, timestamp, kind: "interrupted".into(), compaction: None }),
                 "error" => out.push(ChatItem::TurnError { id, timestamp, label: label.clone().unwrap_or_default(), text: text.clone() }),
+                // 计划：做成带计划正文的工具卡，底栏「计划」面板和 Claude/Kimi 的计划走同一个入口（latestPlan）。
+                "plan" => tool_items_with_plan(
+                    &mut out,
+                    item,
+                    ("update_plan".into(), ToolKind::Other, plan_title(text), None),
+                    Some((String::new(), JournalToolState::Completed, None)),
+                    Some(text.clone()),
+                ),
+                // 正在重试：分隔行，meta 只有 kind 一个字段，标签和原因编进去（同 handoff: 前缀的做法）。
+                "retry" => out.push(ChatItem::Meta { id, timestamp, kind: retry_kind(label.as_deref(), text), compaction: None }),
                 _ => {}
             },
             JournalBody::Turn { .. } => {}
@@ -524,6 +555,17 @@ mod tests {
         let ms = stamp_ms("2026-11-04T07:12:03.123Z").unwrap();
         assert_eq!(ms_stamp(ms), "2026-11-04T07:12:03Z");
         assert_eq!(stamp_ms("昨天"), None);
+    }
+
+    #[test]
+    fn plan_and_retry_reach_the_timeline() {
+        let item = |id: &str, body: JournalBody| JournalItem { id: id.into(), ord: 1, seq: 1, created_at: 0, updated_at: 0, turn_id: None, body };
+        let out = to_chat_items(&[
+            item("p", JournalBody::Status { text: "## 改登录页\n1. 拆表单".into(), label: None, presentation: "plan".into() }),
+            item("r", JournalBody::Status { text: "Backend down".into(), label: Some("2".into()), presentation: "retry".into() }),
+        ]);
+        assert!(matches!(&out[0], ChatItem::ToolUse { summary, plan: Some(p), .. } if summary == "改登录页" && p.starts_with("## 改登录页")));
+        assert!(matches!(&out[2], ChatItem::Meta { kind, .. } if kind == r#"retry:{"label":"2","text":"Backend down"}"#));
     }
 
     #[test]

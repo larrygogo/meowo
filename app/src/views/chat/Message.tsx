@@ -9,6 +9,7 @@ import { allowImagePreview, type ChatItem } from "../../api";
 import { ChatMarkdown, PlainMarkdown } from "../ChatMarkdown";
 import { ErrorBoundary } from "../../ErrorBoundary";
 import { parseUserText, type CrossMessage } from "./localCommand";
+import { parseRetryKind } from "../../chat/journal";
 import { copyPlainText } from "./clipboard";
 import { fmtSpan, stripAnsi } from "./shared";
 import { ChatActionsContext } from "./chatActions";
@@ -646,6 +647,12 @@ function MessageBody({ item, nextStamp = null, latest = false, compactSummary = 
   // 复制到其他引擎的新会话：开头那条「请读交接文件」换成一句来历说明，路径原文不上屏。
   if (item.type === "meta" && item.kind === "handoff-copied") {
     return <div className="chat-meta"><span />{t.chat.handoffCopied}<span /></div>;
+  }
+  // 正在重试：Agent 连不上模型服务、自己在重试（ACP session_info_update 或回复里的重试提示），
+  // 不是卡死；标签是累计次数，正文是最近一次原因。
+  const retry = item.type === "meta" ? parseRetryKind(item.kind) : null;
+  if (retry) {
+    return <div className="chat-meta is-retry" role="status"><span />{t.chat.retryDivider(retry.label ? Number(retry.label) || null : null, retry.text)}<span /></div>;
   }
   // 中断分隔条：CLI 记下的「用户按了 Esc」，标明上方那轮回复是被打断的、不是自然结束。
   if (item.type === "meta" && item.kind === "interrupted") {

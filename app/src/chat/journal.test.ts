@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { JournalBatch } from "../generated/contracts/JournalBatch";
 import type { JournalItem } from "../generated/contracts/JournalItem";
 import { editOutcome } from "../views/chat/ToolActivity";
-import { JournalTimeline, journalToChatItems } from "./journal";
+import { JournalTimeline, journalToChatItems, parseRetryKind } from "./journal";
 
 const msg = (id: string, ord: number, seq: number, text: string, role: "user" | "assistant" = "assistant"): JournalItem => ({
   id, ord, seq, createdAt: 0, updatedAt: 0, body: { kind: "message", role, text },
@@ -111,5 +111,16 @@ describe("journalToChatItems", () => {
       { id: "turn:t", ord: 3, seq: 3, createdAt: 0, updatedAt: 0, body: { kind: "turn", turnId: "t", state: "completed" } },
     ]);
     expect(items.map((i) => i.type)).toEqual(["meta", "turn_error"]);
+  });
+
+  it("计划变成带计划正文的工具卡、重试变成分隔行，不再丢掉", () => {
+    const items = journalToChatItems([
+      { id: "p", ord: 1, seq: 1, createdAt: 0, updatedAt: 0, body: { kind: "status", text: "# 改登录页\n1. 拆表单", presentation: "plan" } },
+      { id: "r", ord: 2, seq: 2, createdAt: 0, updatedAt: 0, body: { kind: "status", text: "Backend down", label: "2", presentation: "retry" } },
+    ] as never);
+    const plan = items.find((i) => i.type === "tool_use");
+    expect(plan).toMatchObject({ name: "update_plan", summary: "改登录页", plan: "# 改登录页\n1. 拆表单" });
+    const retry = items.find((i) => i.type === "meta");
+    expect(retry && retry.type === "meta" ? parseRetryKind(retry.kind) : null).toEqual({ label: "2", text: "Backend down" });
   });
 });

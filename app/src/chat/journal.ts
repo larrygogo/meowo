@@ -76,11 +76,11 @@ function stamp(ms: number): string {
 function pushTool(
   out: ChatItem[],
   item: JournalItem,
-  use: { name: string; kind: ToolKind; summary: string; detail?: ToolDetail },
+  use: { name: string; kind: ToolKind; summary: string; detail?: ToolDetail; plan?: string },
   result: { text: string; state: JournalToolState; exitCode?: number },
 ) {
   const timestamp = stamp(item.createdAt);
-  out.push({ type: "tool_use", id: item.id, timestamp, name: use.name, kind: use.kind, summary: use.summary, ...(use.detail ? { detail: use.detail } : {}) });
+  out.push({ type: "tool_use", id: item.id, timestamp, name: use.name, kind: use.kind, summary: use.summary, ...(use.detail ? { detail: use.detail } : {}), ...(use.plan ? { plan: use.plan } : {}) });
   if (result.state === "running") return;
   out.push({
     type: "tool_result",
@@ -92,6 +92,28 @@ function pushTool(
     ...(result.exitCode != null ? { exit_code: result.exitCode } : {}),
     ...(result.state === "interrupted" ? { interrupted: true } : {}),
   });
+}
+
+/** 计划卡标题：正文第一行非空文字，去掉 Markdown 标题井号，最多 80 字（同后端 plan_title）。 */
+function planTitle(text: string): string {
+  const line = text.split("\n").map((l) => l.trim().replace(/^#+/, "").trim()).find((l) => l.length > 0) ?? "";
+  return Array.from(line).slice(0, 80).join("");
+}
+
+/** 重试分隔行的 kind（同后端 journal::retry_kind）。 */
+export function retryKind(label: string | null, text: string): string {
+  return `retry:${JSON.stringify({ label, text })}`;
+}
+
+/** 反解重试分隔行；不是重试行返回 null。 */
+export function parseRetryKind(kind: string): { label: string | null; text: string } | null {
+  if (!kind.startsWith("retry:")) return null;
+  try {
+    const v = JSON.parse(kind.slice("retry:".length)) as { label?: unknown; text?: unknown };
+    return { label: typeof v.label === "string" ? v.label : null, text: typeof v.text === "string" ? v.text : "" };
+  } catch {
+    return { label: null, text: "" };
+  }
 }
 
 /**
@@ -135,6 +157,10 @@ export function journalToChatItems(items: JournalItem[]): ChatItem[] {
         if (body.presentation === "compaction") out.push({ type: "meta", id, timestamp, kind: "compact" });
         else if (body.presentation === "interrupted") out.push({ type: "meta", id, timestamp, kind: "interrupted" });
         else if (body.presentation === "error") out.push({ type: "turn_error", id, timestamp, label: body.label ?? "", text: body.text });
+        // 计划：带计划正文的工具卡，底栏「计划」面板照常读到（latestPlan）。
+        else if (body.presentation === "plan") pushTool(out, item, { name: "update_plan", kind: "other", summary: planTitle(body.text), plan: body.text }, { text: "", state: "completed" });
+        // 正在重试：分隔行，编码同后端 journal::retry_kind。
+        else if (body.presentation === "retry") out.push({ type: "meta", id, timestamp, kind: retryKind(body.label ?? null, body.text) });
         break;
       case "turn":
         break;
