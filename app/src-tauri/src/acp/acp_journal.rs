@@ -1,10 +1,10 @@
-//! ACP 会话 → 对话日志条目。字段读法、条目 id、回合收尾规则取自 Orca 的
+//! ACP 会话 → 中间事件（翻译层）。字段读法、条目 id、回合规则取自 Orca 的
 //! `acp-timeline-translator.ts`、`acp-session-update.ts`、`acp-tool-timeline.ts`、`acp-prompt-turns.ts`、
-//! `acp-turn-messages.ts`、`provider-timeline-text-streams.ts`、`provider-timeline-transition-layout.ts`（MIT）。
+//! `acp-turn-messages.ts`（MIT）。
 //!
 //! 纯换算，不碰进程和库：宿主把 `session/update`、prompt 的返回或出错、停止交给 [`AcpJournal`]，
-//! 拿回要写的条目。Orca 先翻成中间事件再交给组装器；Meowo 只有一个写入方、写入是同步 upsert，
-//! 两层合在这一个结构里（Orca 那层中间事件主要服务多写入方的准入和回压）。
+//! 这里翻成 [`TimelineEvent`] 交给公共组装器 [`Assembler`]（和 Codex 共用，见 `timeline.rs`），
+//! 拿回要写的条目。各家差异只在方言（`acp_dialect.rs`）里。
 //!
 //! 和 Orca 默认做法不同的两处：
 //! - 没有 messageId 的流式文本，思考和正文切换时也另起一行（Orca 只在它的编号模式里这样做）：
@@ -12,22 +12,21 @@
 //! - 工具 content 里的 diff 合在工具卡上（ToolDetail::Edit/Write），不另起一条：各家的编辑工具一次
 //!   改一个文件，拆开会让同一次编辑出两张卡。
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 
 use meowo_protocol::ipc::{ToolDetail, ToolKind};
 use meowo_protocol::journal::{JournalBody, JournalItemState, JournalRole, JournalToolState, JournalTurnState};
 use serde_json::Value;
 
 use super::acp_dialect::{error_data_words, Dialect};
-use super::codex_journal::Out;
+use super::timeline::{Assembler, Out, TextItem, TimelineEvent};
 
-/// 已收尾的工具最多记多少个（防迟到的更新把终态改回去），同 Orca 组装器的上限。
-const SETTLED_CAP: usize = 512;
 /// 用户点停止后这么久之内，回合外来的内容不再另开一个 agent 回合（Orca `STOP_GRACE_MS`）。
 const STOP_GRACE_MS: i64 = 5_000;
 /// 工具输出在日志里最多留多少字（整段命令输出可能很长）。
 const OUTPUT_MAX_CHARS: usize = 64 * 1024;
 
+/// 一个工具调用的合并快照：ACP 的增量更新常缺字段，沿用上一次的（翻译层的事，组装器只收完整快照）。
 #[derive(Debug, Clone)]
 struct Tool {
     name: String,
@@ -38,7 +37,6 @@ struct Tool {
     output: Option<String>,
     exit: Option<i64>,
     state: JournalToolState,
-    turn: Option<String>,
 }
 
 impl Tool {
@@ -58,24 +56,11 @@ impl Tool {
 
 pub(crate) struct AcpJournal {
     dialect: &'static Dialect,
-    turn: Option<String>,
-    turn_started: Option<i64>,
+    asm: Assembler,
     /// 这一回合已经写过失败行（方言认出的回复失败提示）：即使 agent 报 end_turn 也按失败收尾。
     turn_failed: bool,
-    /// 还没收尾的工具：toolCallId → 快照（增量更新常缺字段，沿用上一次的）。
+    /// 还没收尾的工具：toolCallId → 合并快照。
     tools: HashMap<String, Tool>,
-    /// 已收尾的工具，迟到的更新丢掉。
-    settled: VecDeque<String>,
-    settled_set: HashSet<String>,
-    /// 流式文本：行 id → (角色, 全文)。写出去的永远是全文，重复收到也不多字。
-    texts: HashMap<String, (JournalRole, String)>,
-    /// 回合内文本行的先后（收尾时按顺序写成已完成）。
-    text_order: Vec<String>,
-    /// 当前匿名流（没有 messageId 的文本）：(角色, 行 id)。遇到非文本事件、角色切换就断开。
-    anon: Option<(JournalRole, String)>,
-    anon_seq: u32,
-    /// messageId 第一次出现时所在的回合：回合已收尾后迟到的同一条消息丢掉。
-    msg_owner: HashMap<String, String>,
     /// 连续重试共用一行：(行 id, 原因列表)。
     retry: Option<(String, Vec<String>)>,
     retry_seq: u32,
@@ -189,17 +174,9 @@ impl AcpJournal {
     pub(crate) fn new(dialect: &'static Dialect) -> Self {
         Self {
             dialect,
-            turn: None,
-            turn_started: None,
+            asm: Assembler::new("acp"),
             turn_failed: false,
             tools: HashMap::new(),
-            settled: VecDeque::new(),
-            settled_set: HashSet::new(),
-            texts: HashMap::new(),
-            text_order: Vec::new(),
-            anon: None,
-            anon_seq: 0,
-            msg_owner: HashMap::new(),
             retry: None,
             retry_seq: 0,
             stopped_at: None,
@@ -207,55 +184,58 @@ impl AcpJournal {
         }
     }
 
-    fn out(&self, id: String, body: JournalBody, now: bool) -> Out {
-        Out { id, turn_id: self.turn.clone(), body, now }
+    fn turn(&self) -> Option<String> {
+        self.asm.turn().map(str::to_string)
     }
 
-    fn open_turn(&mut self, turn: String, at: i64) -> Out {
-        self.turn = Some(turn.clone());
-        self.turn_started = Some(at);
+    fn open_turn(&mut self, turn: String, at: i64) -> Vec<Out> {
         self.turn_failed = false;
-        self.anon = None;
         self.retry = None;
-        let body = JournalBody::Turn { turn_id: turn.clone(), state: JournalTurnState::Running, started_at: Some(at), completed_at: None };
-        Out { id: format!("turn:{turn}"), turn_id: Some(turn), body, now: true }
+        self.asm.apply(TimelineEvent::TurnOpen { turn, at })
+    }
+
+    fn item(&mut self, id: String, body: JournalBody, close: bool) -> Vec<Out> {
+        self.asm.apply(TimelineEvent::Item { id, body, close })
     }
 
     /// 发出一条消息：写用户消息和回合开始，返回回合 id（prompt 返回时凭它收尾）。宿主按回合排队投递，
     /// 这里还有回合开着只会是 agent 自己开的回合，按中断收尾（Orca 的 superseded）。
     pub(crate) fn begin_prompt(&mut self, text: &str, at: i64) -> (String, Vec<Out>) {
         let mut out = Vec::new();
-        if self.turn.is_some() {
+        if self.asm.turn().is_some() {
             out.extend(self.settle(JournalTurnState::Interrupted, false, at));
         }
         let turn = format!("prompt:{at}");
-        out.push(self.open_turn(turn.clone(), at));
+        out.extend(self.open_turn(turn.clone(), at));
         let body = JournalBody::Message { role: JournalRole::User, text: text.to_string(), state: Some(JournalItemState::Completed) };
-        out.push(self.out(format!("acp:user:{turn}"), body, true));
+        let mut user = self.item(format!("acp:user:{turn}"), body, false);
+        // 用户消息和回合起点一起立即写（界面马上看到自己发的话）。
+        user.iter_mut().for_each(|o| o.now = true);
+        out.extend(user);
         (turn, out)
     }
 
     /// prompt 的结果只收它自己的回合：那个回合已经被别的收尾过（停止、进程退出、被顶掉）就不动。
     fn owns(&self, turn: &str) -> bool {
-        self.turn.as_deref() == Some(turn)
+        self.asm.turn() == Some(turn)
     }
 
     /// 用户点了停止（`session/cancel`）：回合由 prompt 带 cancelled 返回时收尾，这里只记时间。
     pub(crate) fn on_cancel(&mut self, at: i64) {
         self.stopped_at = Some(at);
-        self.cancelled_turn = self.turn.clone();
+        self.cancelled_turn = self.turn();
     }
 
     /// 回合外来了实质内容（reactive 的家后台工具跑完、agent 自己接着说）：另开一个 agent 回合装。
     /// 刚点过停止的不开（多半是取消前就在路上的残余）。
     fn ensure_turn(&mut self, at: i64, out: &mut Vec<Out>) -> bool {
-        if self.turn.is_some() {
+        if self.asm.turn().is_some() {
             return true;
         }
         if self.stopped_at.is_some_and(|t| at - t < STOP_GRACE_MS) {
             return false;
         }
-        out.push(self.open_turn(format!("agent:{at}"), at));
+        out.extend(self.open_turn(format!("agent:{at}"), at));
         true
     }
 
@@ -282,7 +262,6 @@ impl AcpJournal {
             }
             "plan" => {
                 self.end_retry();
-                self.anon = None;
                 if !self.ensure_turn(at, &mut out) {
                     return out;
                 }
@@ -305,8 +284,8 @@ impl AcpJournal {
                     state: JournalToolState::Completed,
                     exit_code: None,
                 };
-                let id = format!("plan:{}", self.turn.clone().unwrap_or_default());
-                out.push(self.out(id, body, false));
+                let id = format!("plan:{}", self.turn().unwrap_or_default());
+                out.extend(self.item(id, body, false));
             }
             "session_info_update" => match (self.dialect.info_retry)(update) {
                 Some(Some(cause)) => self.push_retry(cause, &mut out),
@@ -336,71 +315,45 @@ impl AcpJournal {
         if text.is_empty() {
             return;
         }
-        // 带 messageId 的消息第一次出现时所在的回合已经收尾：迟到的残余，丢掉。
-        if let Some(mid) = message_id {
-            if let Some(owner) = self.msg_owner.get(mid) {
-                if self.turn.as_deref() != Some(owner.as_str()) {
-                    return;
-                }
+        let item = match message_id {
+            Some(mid) => {
+                let channel = if role == JournalRole::Reasoning { "reasoning" } else { "assistant" };
+                TextItem::Named(format!("acp:msg:{mid}:{channel}"))
+            }
+            None => TextItem::Anon,
+        };
+        // 回合已经收尾后迟到的同名残余，组装器会丢；这里先别为它另开回合。
+        if let TextItem::Named(id) = &item {
+            if self.asm.is_settled(id) {
+                return;
             }
         }
         if !self.ensure_turn(at, out) {
             return;
         }
         self.end_retry();
-        let turn = self.turn.clone().unwrap_or_default();
-        let id = match message_id {
-            Some(mid) => {
-                self.msg_owner.entry(mid.to_string()).or_insert_with(|| turn.clone());
-                let channel = if role == JournalRole::Reasoning { "reasoning" } else { "assistant" };
-                format!("acp:msg:{mid}:{channel}")
-            }
-            None => match &self.anon {
-                Some((r, id)) if *r == role => id.clone(),
-                _ => {
-                    // 纯空白的开头不建行。
-                    if text.trim().is_empty() {
-                        return;
-                    }
-                    self.anon_seq += 1;
-                    let id = format!("acp:text:{turn}:{}", self.anon_seq);
-                    self.anon = Some((role, id.clone()));
-                    id
-                }
-            },
-        };
-        if message_id.is_some() {
-            // 有名字的流不打断匿名流的判定，但匿名流此后要另起一行。
-            self.anon = None;
-        }
-        let entry = self.texts.entry(id.clone()).or_insert_with(|| {
-            self.text_order.push(id.clone());
-            (role, String::new())
-        });
-        entry.1.push_str(text);
-        let body = JournalBody::Message { role, text: entry.1.clone(), state: Some(JournalItemState::Running) };
-        out.push(self.out(id, body, false));
+        out.extend(self.asm.apply(TimelineEvent::TextDelta { item, role, text: text.to_string() }));
     }
 
     fn on_tool(&mut self, u: &Value, first: bool, at: i64, out: &mut Vec<Out>) {
         let Some(call_id) = s(u, "toolCallId").map(str::to_string) else { return };
-        if self.settled_set.contains(&call_id) {
+        let id = format!("acp:tool:{call_id}");
+        if self.asm.is_settled(&id) {
             return;
         }
         self.end_retry();
-        self.anon = None;
         // 回合已结束后才来的、没见过开头的工具更新：不为它另开回合（Orca 同样不造）。
-        if !self.tools.contains_key(&call_id) && self.turn.is_none() && !first {
+        if !self.tools.contains_key(&call_id) && self.asm.turn().is_none() && !first {
             return;
         }
         if !self.ensure_turn(at, out) {
             return;
         }
-        let turn = self.turn.clone();
         let prev = self.tools.get(&call_id).cloned();
+        let cancelled = self.cancelled_turn.is_some() && self.cancelled_turn.as_deref() == self.asm.turn();
         let state = match s(u, "status") {
             Some("completed") => JournalToolState::Completed,
-            Some("failed") if self.cancelled_turn.is_some() && self.cancelled_turn == self.turn => JournalToolState::Interrupted,
+            Some("failed") if cancelled => JournalToolState::Interrupted,
             Some("failed") => JournalToolState::Failed,
             Some("pending" | "in_progress") => JournalToolState::Running,
             _ => prev.as_ref().map_or(JournalToolState::Running, |p| p.state),
@@ -428,24 +381,13 @@ impl AcpJournal {
         }
         let output = output_text(u).map(cap).or_else(|| prev.as_ref().and_then(|p| p.output.clone()));
         let exit = u["rawOutput"]["exitCode"].as_i64().or_else(|| prev.as_ref().and_then(|p| p.exit));
-        let tool = Tool { name, kind, detail, title, input, output, exit, state, turn: prev.and_then(|p| p.turn).or(turn) };
-        out.push(self.out(format!("acp:tool:{call_id}"), tool.body(), false));
-        if state == JournalToolState::Running {
-            self.tools.insert(call_id, tool);
-        } else {
+        let tool = Tool { name, kind, detail, title, input, output, exit, state };
+        let done = state != JournalToolState::Running;
+        out.extend(self.item(id, tool.body(), done));
+        if done {
             self.tools.remove(&call_id);
-            self.remember_settled(call_id);
-        }
-    }
-
-    fn remember_settled(&mut self, call_id: String) {
-        if self.settled_set.insert(call_id.clone()) {
-            self.settled.push_back(call_id);
-            while self.settled.len() > SETTLED_CAP {
-                if let Some(old) = self.settled.pop_front() {
-                    self.settled_set.remove(&old);
-                }
-            }
+        } else {
+            self.tools.insert(call_id, tool);
         }
     }
 
@@ -457,13 +399,13 @@ impl AcpJournal {
             }
             None => {
                 self.retry_seq += 1;
-                (format!("retry:{}:{}", self.turn.clone().unwrap_or_default(), self.retry_seq), vec![cause])
+                (format!("retry:{}:{}", self.turn().unwrap_or_default(), self.retry_seq), vec![cause])
             }
         };
         let text = causes.last().cloned().unwrap_or_default();
         // 只存次数，界面按语言写成「第 N 次」：日志里不写死中文。
         let label = (causes.len() > 1).then(|| causes.len().to_string());
-        out.push(self.out(id.clone(), JournalBody::Status { text, label, presentation: "retry".into() }, false));
+        out.extend(self.item(id.clone(), JournalBody::Status { text, label, presentation: "retry".into() }, false));
         self.retry = Some((id, causes));
     }
 
@@ -472,49 +414,27 @@ impl AcpJournal {
     }
 
     fn push_error(&mut self, detail: String, out: &mut Vec<Out>) {
-        let id = format!("error:{}", self.turn.clone().unwrap_or_default());
+        let id = format!("error:{}", self.turn().unwrap_or_default());
         let body = JournalBody::Status { text: detail, label: Some("回合出错".into()), presentation: "error".into() };
-        out.push(self.out(id, body, false));
+        out.extend(self.item(id, body, false));
     }
 
-    /// 回合收尾：文本写成已完成，还在跑的工具按结局收，最后写回合行。
+    /// 回合收尾：交给组装器（文字写成已完成，还在跑的工具按结局收，被打断的补中断行，最后写回合行）。
     /// `end_turn` 为 true 是 agent 正常结束（reactive 的家这时工具可能还在后台跑，记完成）。
     fn settle(&mut self, state: JournalTurnState, end_turn: bool, at: i64) -> Vec<Out> {
-        let mut out = Vec::new();
-        for id in std::mem::take(&mut self.text_order) {
-            if let Some((role, text)) = self.texts.remove(&id) {
-                out.push(self.out(id, JournalBody::Message { role, text, state: Some(JournalItemState::Completed) }, false));
-            }
-        }
-        self.texts.clear();
         let reactive = self.dialect.reactive && end_turn;
-        let tool_end = match state {
+        let open_tools = match state {
             JournalTurnState::Interrupted => JournalToolState::Interrupted,
             _ if reactive => JournalToolState::Completed,
             // 回合结束了还没拿到结果的工具当失败（Orca 同样处理）。
             _ => JournalToolState::Failed,
         };
-        let mut open: Vec<(String, Tool)> = self.tools.drain().collect();
-        open.sort_by(|a, b| a.0.cmp(&b.0));
-        for (call_id, mut tool) in open {
-            tool.state = tool_end;
-            out.push(self.out(format!("acp:tool:{call_id}"), tool.body(), false));
-            // reactive 的家后台还在跑的工具，之后的更新丢掉（第二期不做后台任务，见 design-p2）。
-            self.remember_settled(call_id);
-        }
-        if state == JournalTurnState::Interrupted {
-            let id = format!("interrupted:{}", self.turn.clone().unwrap_or_default());
-            out.push(self.out(id, JournalBody::Status { text: String::new(), label: None, presentation: "interrupted".into() }, false));
-        }
-        if let Some(turn) = self.turn.take() {
-            let body = JournalBody::Turn { turn_id: turn.clone(), state, started_at: self.turn_started.take(), completed_at: Some(at) };
-            out.push(Out { id: format!("turn:{turn}"), turn_id: Some(turn), body, now: true });
-        }
-        self.anon = None;
+        // reactive 的家后台还在跑的工具，之后的更新由组装器丢掉（第二期不做后台任务，见 design-p2）。
+        self.tools.clear();
         self.retry = None;
         self.turn_failed = false;
         self.cancelled_turn = None;
-        out
+        self.asm.apply(TimelineEvent::TurnEnd { turn: None, at, state, open_tools, divider: true })
     }
 
     /// `session/prompt` 返回：按 stopReason 收尾（Orca `acp-prompt-turns.ts` 的映射）。
@@ -552,8 +472,8 @@ impl AcpJournal {
         let detail = (self.dialect.prompt_error_detail)(message, data)
             .or_else(|| error_data_words(data))
             .unwrap_or_else(|| message.to_string());
-        let id = format!("error:{}", self.turn.clone().unwrap_or_default());
-        out.push(self.out(id, JournalBody::Status { text: detail, label: Some(label.into()), presentation: "error".into() }, false));
+        let id = format!("error:{}", self.turn().unwrap_or_default());
+        out.extend(self.item(id, JournalBody::Status { text: detail, label: Some(label.into()), presentation: "error".into() }, false));
         self.turn_failed = true;
         out.extend(self.settle(JournalTurnState::Failed, false, at));
         out
@@ -561,7 +481,7 @@ impl AcpJournal {
 
     /// 进程停了（用户结束、退出）：还开着的条目和回合按中断收尾。
     pub(crate) fn on_stopped(&mut self, at: i64) -> Vec<Out> {
-        if self.turn.is_none() && self.tools.is_empty() && self.texts.is_empty() {
+        if self.asm.is_idle() {
             return Vec::new();
         }
         self.settle(JournalTurnState::Interrupted, false, at)
@@ -580,7 +500,7 @@ mod tests {
     }
 
     fn cur(j: &AcpJournal) -> String {
-        j.turn.clone().unwrap_or_default()
+        j.turn().unwrap_or_default()
     }
 
     #[test]
@@ -761,7 +681,7 @@ mod tests {
         let r = |n: u64| upd(json!({"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": {"attempt": n, "error": {"message": "busy"}}}}));
         let mut outs = j.on_update(&r(1), 2);
         outs.extend(j.on_update(&r(2), 3));
-        let ids: HashSet<&str> = outs.iter().map(|o| o.id.as_str()).collect();
+        let ids: std::collections::HashSet<&str> = outs.iter().map(|o| o.id.as_str()).collect();
         assert_eq!(ids.len(), 1);
         assert!(matches!(&outs[1].body, JournalBody::Status { label: Some(l), .. } if l == "2"));
     }

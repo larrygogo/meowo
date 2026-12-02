@@ -11,6 +11,7 @@ pub mod acp_dialect;
 pub mod acp_journal;
 pub mod adapter;
 pub mod codex_journal;
+pub mod timeline;
 pub mod commands;
 pub mod options;
 pub mod failure;

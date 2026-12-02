@@ -2,9 +2,8 @@
 //! codex-structured-item-translation.ts、codex-structured-item-stream-events.ts、
 //! codex-collab-agent-tool-call.ts（MIT）。
 //!
-//! 纯换算，不碰进程和库：宿主把每条通知交给 [`CodexJournal::on`]，拿回要写的条目。
-//! 流式增量（`item/agentMessage/delta` 等）在这里按条目累加成全文，写出去的永远是当前全文，
-//! 所以界面重复收到同一条也不会多字。工具的类别和结构化详情（命令、补丁、发图）与终端会话
+//! 纯换算，不碰进程和库：宿主把每条通知交给 [`CodexJournal::on`]，这里翻成中间事件交给公共组装器
+//! （`timeline.rs`，和 ACP 共用），拿回要写的条目。正文、思考的流式增量由组装器累加成全文。工具的类别和结构化详情（命令、补丁、发图）与终端会话
 //! 的解析用同一套结构，界面的改动卡、方案卡、发图卡照常认得。
 
 use std::collections::HashMap;
@@ -15,24 +14,22 @@ use meowo_protocol::journal::{
 };
 use serde_json::Value;
 
-/// 一条要写的条目。`now` 为 true 的立即写库推送（回合起止），其余合并 60 毫秒。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Out {
-    pub id: String,
-    pub turn_id: Option<String>,
-    pub body: JournalBody,
-    pub now: bool,
+pub(crate) use super::timeline::Out;
+use super::timeline::{Assembler, TextItem, TimelineEvent};
+
+/// Codex app-server 通知的翻译层：只把通知翻成中间事件，条目怎么写由公共组装器决定（和 ACP 共用）。
+pub(crate) struct CodexJournal {
+    asm: Assembler,
+    /// 命令输出、补丁进度、计划的增量：条目 id → (条目类型, 已收到的全文)。正文、思考由组装器累加。
+    streams: HashMap<String, (String, String)>,
+    /// 进行中的条目最近一次 started 的原样：增量到达时补标题。
+    started: HashMap<String, Value>,
 }
 
-#[derive(Default)]
-pub(crate) struct CodexJournal {
-    turn: Option<String>,
-    /// 当前回合开始的本机时间：收尾时整条重写，开始时间要带上。
-    turn_started: Option<i64>,
-    /// 流式累加中的条目：条目 id → (条目类型, 已收到的全文)。
-    streams: HashMap<String, (String, String)>,
-    /// 进行中的条目最近一次 started 的原样：增量到达时补标题，回合被打断时据此收尾。
-    started: HashMap<String, Value>,
+impl Default for CodexJournal {
+    fn default() -> Self {
+        Self { asm: Assembler::new("codex"), streams: HashMap::new(), started: HashMap::new() }
+    }
 }
 
 /// 增量通知 → 条目类型（取自 Orca 的 `CODEX_ITEM_STREAM_TYPES`，MIT）。
@@ -303,52 +300,30 @@ fn error_row(error: &Value) -> JournalBody {
 
 impl CodexJournal {
     fn key(&self, item_id: &str) -> String {
-        match &self.turn {
+        match self.asm.turn() {
             Some(turn) => format!("codex:{turn}:{item_id}"),
             None => format!("codex:{item_id}"),
         }
     }
 
-    fn out(&self, id: String, body: JournalBody, now: bool) -> Out {
-        Out { id, turn_id: self.turn.clone(), body, now }
+    fn item(&mut self, id: String, body: JournalBody, close: bool) -> Vec<Out> {
+        self.asm.apply(TimelineEvent::Item { id, body, close })
     }
 
-    /// 收尾还没结束的条目（回合结束、进程停止）：消息按已结束，工具按 `tool_end`。
-    fn close_open(&mut self, tool_end: JournalToolState) -> Vec<Out> {
-        let mut ids: Vec<String> = self.streams.keys().chain(self.started.keys()).cloned().collect();
-        ids.sort();
-        ids.dedup();
-        let mut out = Vec::new();
-        for item_id in ids {
-            let text = self.streams.get(&item_id).map(|(_, t)| t.clone());
-            let ty = self.streams.get(&item_id).map(|(ty, _)| ty.clone());
-            let mut item = self
-                .started
-                .get(&item_id)
-                .cloned()
-                .unwrap_or_else(|| serde_json::json!({"type": ty.unwrap_or_default()}));
-            let status = match tool_end {
-                JournalToolState::Interrupted => "interrupted",
-                _ => "completed",
-            };
-            item["status"] = Value::String(status.into());
-            if let Some(body) = item_body(&item, text.as_deref(), true) {
-                out.push(self.out(self.key(&item_id), body, false));
-            }
-        }
+    /// 进程停了（用户停止、退出）：还开着的条目和回合都按中断收尾（不补中断分隔行：没有收到 turn/completed）。
+    pub(crate) fn on_stopped(&mut self, at: i64) -> Vec<Out> {
         self.streams.clear();
         self.started.clear();
-        out
-    }
-
-    /// 进程停了（用户停止、退出）：还开着的条目和回合都按中断收尾。
-    pub(crate) fn on_stopped(&mut self, at: i64) -> Vec<Out> {
-        let mut out = self.close_open(JournalToolState::Interrupted);
-        if let Some(turn) = self.turn.take() {
-            let body = JournalBody::Turn { turn_id: turn.clone(), state: JournalTurnState::Interrupted, started_at: self.turn_started.take(), completed_at: Some(at) };
-            out.push(Out { id: format!("turn:{turn}"), turn_id: Some(turn), body, now: true });
+        if self.asm.is_idle() {
+            return Vec::new();
         }
-        out
+        self.asm.apply(TimelineEvent::TurnEnd {
+            turn: None,
+            at,
+            state: JournalTurnState::Interrupted,
+            open_tools: JournalToolState::Interrupted,
+            divider: false,
+        })
     }
 
     /// 一条通知 → 要写的条目。`at` 是收到通知的本机时间（毫秒）。
@@ -356,49 +331,46 @@ impl CodexJournal {
         match method {
             "turn/started" => {
                 let Some(turn) = s(&params["turn"], "id") else { return Vec::new() };
-                self.turn = Some(turn.to_string());
-                self.turn_started = Some(at);
                 self.streams.clear();
                 self.started.clear();
-                let body = JournalBody::Turn { turn_id: turn.to_string(), state: JournalTurnState::Running, started_at: Some(at), completed_at: None };
-                vec![self.out(format!("turn:{turn}"), body, true)]
+                self.asm.apply(TimelineEvent::TurnOpen { turn: turn.to_string(), at })
             }
             "turn/completed" => {
-                let turn = s(&params["turn"], "id").map(str::to_string).or_else(|| self.turn.clone());
+                let turn = s(&params["turn"], "id").map(str::to_string).or_else(|| self.asm.turn().map(str::to_string));
                 let Some(turn) = turn else { return Vec::new() };
                 let status = params["turn"]["status"].as_str();
-                let (state, tool_end) = match status {
+                let (state, open_tools) = match status {
                     Some("failed") => (JournalTurnState::Failed, JournalToolState::Interrupted),
                     Some("interrupted") => (JournalTurnState::Interrupted, JournalToolState::Interrupted),
                     _ => (JournalTurnState::Completed, JournalToolState::Completed),
                 };
-                // 没收到 completed 的条目（被打断）收尾，不留着转圈。
-                let mut out = self.close_open(tool_end);
-                match status {
-                    Some("interrupted") => out.push(self.out(
-                        format!("interrupted:{turn}"),
-                        JournalBody::Status { text: String::new(), label: None, presentation: "interrupted".into() },
-                        false,
-                    )),
-                    Some("failed") => out.push(self.out(format!("error:{turn}"), error_row(&params["turn"]["error"]), false)),
-                    _ => {}
+                let mut out = Vec::new();
+                if status == Some("failed") {
+                    out.extend(self.item(format!("error:{turn}"), error_row(&params["turn"]["error"]), false));
                 }
-                let body = JournalBody::Turn { turn_id: turn.clone(), state, started_at: self.turn_started.take(), completed_at: Some(at) };
-                out.push(Out { id: format!("turn:{turn}"), turn_id: Some(turn), body, now: true });
-                self.turn = None;
+                self.streams.clear();
+                self.started.clear();
+                // 没收到 completed 的条目（被打断）由组装器收尾，不留着转圈。
+                out.extend(self.asm.apply(TimelineEvent::TurnEnd {
+                    turn: Some(turn),
+                    at,
+                    state,
+                    open_tools,
+                    divider: status == Some("interrupted"),
+                }));
                 out
             }
             // 会重试的错误只是过程，不进时间线；不重试的是这一轮的失败（和 turn/completed 的 failed 同一条）。
             "error" if params["willRetry"] != true => {
-                let id = match &self.turn {
+                let id = match self.asm.turn() {
                     Some(turn) => format!("error:{turn}"),
                     None => format!("error:{at}"),
                 };
-                vec![self.out(id, error_row(&params["error"]), false)]
+                self.item(id, error_row(&params["error"]), false)
             }
             // 计划（待办）更新：同一回合一条，每次更新整条重写。
             "turn/plan/updated" => {
-                let turn = s(params, "turnId").map(str::to_string).or_else(|| self.turn.clone()).unwrap_or_default();
+                let turn = s(params, "turnId").map(str::to_string).or_else(|| self.asm.turn().map(str::to_string)).unwrap_or_default();
                 let steps: Vec<String> = params["plan"]
                     .as_array()
                     .map(|steps| {
@@ -419,49 +391,76 @@ impl CodexJournal {
                     state: JournalToolState::Completed,
                     exit_code: None,
                 };
-                vec![self.out(format!("plan:{turn}"), body, false)]
+                self.item(format!("plan:{turn}"), body, false)
             }
             "item/started" | "item/completed" => {
                 let item = &params["item"];
-                let Some(item_id) = s(item, "id") else { return Vec::new() };
+                let Some(item_id) = s(item, "id").map(str::to_string) else { return Vec::new() };
                 let done = method == "item/completed";
-                let stream = if done { self.streams.remove(item_id).map(|(_, t)| t) } else { None };
+                let stream = if done { self.streams.remove(&item_id).map(|(_, t)| t) } else { None };
                 if done {
-                    self.started.remove(item_id);
+                    self.started.remove(&item_id);
                 } else {
-                    self.started.insert(item_id.to_string(), item.clone());
+                    self.started.insert(item_id.clone(), item.clone());
                 }
-                // completed 的条目自带全文时以它为准；没带的（命令只给增量、思考摘要为空）用累加的。
+                let key = self.key(&item_id);
+                // 正文、思考：流式文字交给组装器累加；结束时自带全文的以它为准，没带的（思考摘要为空）用累加的。
+                if let Some(role) = text_role(item["type"].as_str()) {
+                    if !done {
+                        return Vec::new();
+                    }
+                    let own = match item["type"].as_str() {
+                        Some("agentMessage") => s(item, "text").map(str::to_string).or_else(|| text_content(item, "content")),
+                        _ => ["text", "summary", "content"].iter().find_map(|k| text_content(item, k)),
+                    };
+                    return self.asm.apply(TimelineEvent::TextClose { id: key, role, text: own });
+                }
+                // completed 的命令自带输出时以它为准；只给增量的用累加的。
                 let own_text = match item["type"].as_str() {
                     Some("commandExecution") => s(item, "aggregatedOutput").is_some(),
-                    Some("agentMessage") => s(item, "text").is_some() || text_content(item, "content").is_some(),
-                    Some("reasoning") => ["text", "summary", "content"].iter().any(|k| text_content(item, k).is_some()),
                     _ => true,
                 };
                 let use_stream = stream.as_deref().filter(|_| !own_text);
                 match item_body(item, use_stream, done) {
-                    Some(body) => vec![self.out(self.key(item_id), body, false)],
+                    Some(body) => self.item(key, body, done),
                     None => Vec::new(),
                 }
             }
             "thread/compacted" => {
                 let id = format!("compaction:{at}");
-                vec![self.out(id, JournalBody::Status { text: String::new(), label: None, presentation: "compaction".into() }, false)]
+                self.item(id, JournalBody::Status { text: String::new(), label: None, presentation: "compaction".into() }, false)
             }
             _ => {
                 let Some(ty) = stream_type(method) else { return Vec::new() };
-                let Some(item_id) = s(params, "itemId") else { return Vec::new() };
+                let Some(item_id) = s(params, "itemId").map(str::to_string) else { return Vec::new() };
                 let delta = params["delta"].as_str().unwrap_or("");
-                let entry = self.streams.entry(item_id.to_string()).or_insert_with(|| (ty.to_string(), String::new()));
+                let key = self.key(&item_id);
+                if let Some(role) = text_role(Some(ty)) {
+                    return self.asm.apply(TimelineEvent::TextDelta { item: TextItem::Named(key), role, text: delta.to_string() });
+                }
+                // 命令输出、补丁进度、计划：累加后重写整张卡（翻译层的事，组装器只收完整快照）。
+                if self.asm.is_settled(&key) {
+                    return Vec::new();
+                }
+                let entry = self.streams.entry(item_id.clone()).or_insert_with(|| (ty.to_string(), String::new()));
                 entry.1.push_str(delta);
                 let text = entry.1.clone();
-                let item = self.started.get(item_id).cloned().unwrap_or_else(|| serde_json::json!({"type": ty}));
+                let item = self.started.get(&item_id).cloned().unwrap_or_else(|| serde_json::json!({"type": ty}));
                 match item_body(&item, Some(&text), false) {
-                    Some(body) => vec![self.out(self.key(item_id), body, false)],
+                    Some(body) => self.item(key, body, false),
                     None => Vec::new(),
                 }
             }
         }
+    }
+}
+
+/// 流式文字类的条目（交给组装器累加）。
+fn text_role(ty: Option<&str>) -> Option<JournalRole> {
+    match ty {
+        Some("agentMessage") => Some(JournalRole::Assistant),
+        Some("reasoning") => Some(JournalRole::Reasoning),
+        _ => None,
     }
 }
 
