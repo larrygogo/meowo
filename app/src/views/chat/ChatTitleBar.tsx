@@ -295,8 +295,7 @@ export function ChatTitleBar({
           data-tip={t.chat.continueInTerminalTip}
           aria-label={t.chat.continueInTerminal}
           aria-busy={continueInTerminal.busy || undefined}
-          disabled={continueInTerminal.busy}
-          onClick={continueInTerminal.run}
+          {...busyProps(continueInTerminal.busy, continueInTerminal.run)}
         >
           {terminalIcon(16)}
         </button>
