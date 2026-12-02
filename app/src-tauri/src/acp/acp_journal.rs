@@ -534,7 +534,7 @@ impl AcpJournal {
                 Some("max_tokens") => "回复超出了长度上限",
                 Some("max_turn_requests") => "这一轮的请求次数到了上限",
                 Some("rate_limit") => "用量到了上限",
-                _ => "这一轮出错了",
+                _ => "回合出错",
             };
             self.push_error(detail.into(), &mut out);
         }
