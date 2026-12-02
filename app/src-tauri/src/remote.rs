@@ -202,6 +202,7 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "prompt_queue_finish",
     "prompt_queue_reorder",
     "prompt_queue_retry",
+    "prompt_queue_release",
     "prompt_queue_orphans",
     "prompt_queue_restore_orphan",
     // 回合快照：目录和文件只能从该会话已登记的 checkpoint 反查，恢复前服务端再查忙闲。
@@ -1734,6 +1735,10 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         "prompt_queue_retry" => {
             let a = args!(PromptQueueEntryArgs);
             reply(crate::prompt_queue::prompt_queue_retry(app.clone(), state, a.session_id, a.id))
+        }
+        "prompt_queue_release" => {
+            let a = args!(SessionArg);
+            reply(crate::prompt_queue::prompt_queue_release(app.clone(), state, a.session_id))
         }
         "list_agents" => reply_ok(crate::list_agents().await),
         "agent_chat_ui" => {
@@ -3311,6 +3316,7 @@ Connection: close
             "prompt_queue_cancel" | "prompt_queue_claim" | "prompt_queue_retry" => {
                 parse::<PromptQueueEntryArgs>(br#"{"sessionId":42,"id":1}"#).map(|_| ())
             }
+            "prompt_queue_release" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
             "prompt_queue_finish" => {
                 parse::<PromptQueueFinishArgs>(br#"{"sessionId":42,"id":1,"delivered":true}"#).map(|_| ())
             }

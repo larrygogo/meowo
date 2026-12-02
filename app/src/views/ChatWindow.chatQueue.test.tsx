@@ -6,7 +6,7 @@ import { invoke, chatUiReady } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";
 import { chatUi } from "../test/agents";
 
-function mount(sessionId: number, status: string, provider = "kimi", midTurn = false) {
+function mount(sessionId: number, status: string, provider = "kimi", midTurn = false, queue: Array<{ id: number; state: string; prompt: string }> = []) {
   window.history.replaceState({}, "", `/?sessionId=${sessionId}`);
   const history = {
     sessionId, title: "对话", status, provider, cwd: "C:/repo", chatMidTurnInput: midTurn,
@@ -23,6 +23,10 @@ function mount(sessionId: number, status: string, provider = "kimi", midTurn = f
     if (command === "prompt_queue_enqueue") {
       return Promise.resolve({ id: 1, sessionId, draft: { prompt: args?.draft?.prompt ?? "", attachments: [] }, state: "held", createdAt: 1, updatedAt: 1 });
     }
+    if (command === "prompt_queue_list") {
+      return Promise.resolve(queue.map((q) => ({ id: q.id, sessionId, draft: { prompt: q.prompt, attachments: [] }, state: q.state, createdAt: 1, updatedAt: 1 })));
+    }
+    if (command === "prompt_queue_claim") return Promise.resolve(null);
     if (command.startsWith("prompt_queue_")) return Promise.resolve([]);
     return Promise.resolve();
   });
@@ -66,5 +70,34 @@ describe("ChatWindow 对话会话排队", () => {
     await enter("ALPHA");
     expect(calls("send_acp_prompt").map(([, args]) => (args as { text: string }).text)).toEqual(["ALPHA"]);
     expect(calls("prompt_queue_enqueue")).toHaveLength(0);
+  });
+
+  it("停止时扣下的（paused）新开的窗口也不自动发出，标题照实说（redteam-5 N10）", async () => {
+    invoke.mockClear();
+    mount(9404, "waiting", "kimi", false, [{ id: 7, state: "paused", prompt: "Reply CHARLIE" }]);
+    await chatUiReady();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1500)); });
+    expect(calls("prompt_queue_claim")).toHaveLength(0);
+    expect(calls("send_acp_prompt")).toHaveLength(0);
+    expect(screen.getByText("已停止，1 条消息先不发送")).toBeTruthy();
+  });
+
+  it("扣下后再发一句：这句进队尾，扣下的放回等待", async () => {
+    invoke.mockClear();
+    mount(9405, "waiting", "kimi", false, [{ id: 7, state: "paused", prompt: "Reply CHARLIE" }]);
+    await chatUiReady();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+    await enter("DELTA");
+    expect(calls("prompt_queue_enqueue").map(([, args]) => (args as { draft: { prompt: string } }).draft.prompt)).toEqual(["DELTA"]);
+    expect(calls("prompt_queue_release")).toHaveLength(1);
+    expect(calls("send_acp_prompt")).toHaveLength(0);
+  });
+
+  it("等待中的（held）空闲时自动领走发出", async () => {
+    invoke.mockClear();
+    mount(9406, "waiting", "kimi", false, [{ id: 8, state: "held", prompt: "Reply ECHO" }]);
+    await chatUiReady();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1500)); });
+    expect(calls("prompt_queue_claim").length).toBeGreaterThan(0);
   });
 });

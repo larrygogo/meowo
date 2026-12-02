@@ -7,14 +7,17 @@ import { useT } from "../../i18n";
 import type { Attachment } from "./drafts";
 import { busyProps } from "../../busyButton";
 
+/** 还在等着发的：held，以及用户按停止后扣下的 paused（同样能改、能撤、能排序、能点发送）。 */
+const waiting = (item: QueuedPromptDto) => item.state === "held" || item.state === "paused";
+
 /** 按乐观顺序重排「等待中」的几条：其余状态（投递中、失败）留在原位，只在 held 的格子里换人。 */
 export function applyHeldOrder(items: readonly QueuedPromptDto[], order: readonly number[] | null): readonly QueuedPromptDto[] {
   if (!order) return items;
   const byId = new Map(items.map((item) => [item.id, item]));
-  const queue = order.filter((id) => byId.get(id)?.state === "held");
-  if (queue.length !== items.filter((item) => item.state === "held").length) return items;
+  const queue = order.filter((id) => { const item = byId.get(id); return !!item && waiting(item); });
+  if (queue.length !== items.filter(waiting).length) return items;
   let next = 0;
-  return items.map((item) => (item.state === "held" ? byId.get(queue[next++])! : item));
+  return items.map((item) => (waiting(item) ? byId.get(queue[next++])! : item));
 }
 
 export function QueuedPrompts({
@@ -54,7 +57,7 @@ export function QueuedPrompts({
   const stackRef = useRef<HTMLElement>(null);
   const touch = useRef<{ pointerId: number; id: number; x: number; y: number; startY: number; moved: boolean; target: { id: number; after: boolean } | null } | null>(null);
   const frame = useRef<number | null>(null);
-  const heldKey = incoming.filter((item) => item.state === "held").map((item) => item.id).join(",");
+  const heldKey = incoming.filter(waiting).map((item) => item.id).join(",");
   // 落点吸附（U7，2026-11-18）：松手那一刻就按新顺序摆好，不等后端回执。此前松手后拖动态立刻清掉、
   // 列表却要等 promptQueueReorder 往返加 onChanged 重读才换位，中间一两帧条目弹回原处再跳到新位置。
   // 后端的新顺序一到（heldKey 变了）就以它为准；排序被拒或出错时撤回乐观顺序。
@@ -112,10 +115,10 @@ export function QueuedPrompts({
 
   // 排在最前、还没交出去的那条：它左边的「现在交给 Agent」常显，其余几条悬停或聚焦时才出现
   // （对照 Kimi Code 客户端的队列：只有队首有立即发送，整列不堆一排主按钮）。
-  const firstHeld = items.find((item) => item.state === "held")?.id;
-  const heldCount = items.filter((item) => item.state === "held").length;
+  const firstHeld = items.find((item) => waiting(item))?.id;
+  const heldCount = items.filter((item) => waiting(item)).length;
   // 只有还在等待的能排：正在投递、投递失败的留在原位（后端同样只认 held）。
-  const heldIds = items.filter((item) => item.state === "held").map((item) => item.id);
+  const heldIds = items.filter((item) => waiting(item)).map((item) => item.id);
   const reorder = async (ids: number[]) => {
     if (ids.every((id, index) => id === heldIds[index])) return;
     setOptimistic(ids);
@@ -214,7 +217,7 @@ export function QueuedPrompts({
     {items.map((item) => <div
       key={item.id}
       data-queue-id={item.id}
-      data-queue-held={item.state === "held"}
+      data-queue-held={waiting(item)}
       className={"chat-queued-turn is-" + item.state
         + (dragging === item.id ? " is-dragging" : "")
         + (drop?.id === item.id && dragging !== item.id ? (drop.after ? " drop-after" : " drop-before") : "")}
@@ -243,7 +246,7 @@ export function QueuedPrompts({
           <button type="button" className="chat-user-action" onClick={() => void save()}>{t.chat.queueSave}</button>
         </div>
       </div> : <>
-        {item.state === "held" && sendLabel && <button
+        {waiting(item) && sendLabel && <button
           type="button"
           className={"chat-queue-send" + (item.id === firstHeld ? " is-first" : "")}
           aria-label={sendLabel}
@@ -252,7 +255,7 @@ export function QueuedPrompts({
         ><Icon glyph={icArrowUp} size={14} /></button>}
         <div className="chat-queued-bubble chat-queue-bubble">
           {/* 拖拽手柄（只有两条以上还在等时才有得排）。键盘：聚焦后上下方向键挪一格。 */}
-          {item.state === "held" && heldIds.length > 1 && <button
+          {waiting(item) && heldIds.length > 1 && <button
             type="button"
             className="chat-queue-grip"
             aria-label={t.chat.queueDragHandle}
@@ -272,7 +275,7 @@ export function QueuedPrompts({
           ><Icon glyph={icGrip} size={14} /></button>}
           <div className="chat-queue-text">
             {/* 点正文进编辑，与 Kimi 一致；读屏和键盘走旁边的编辑钮，这里不再做成按钮（免得两个「编辑」）。 */}
-            <div className="chat-queue-body" onClick={item.state === "held" && !busy ? () => startEdit(item) : undefined}>
+            <div className="chat-queue-body" onClick={waiting(item) && !busy ? () => startEdit(item) : undefined}>
               {item.draft.prompt || t.chat.queuedAttachmentOnly}
             </div>
             {/* 状态写在气泡里（附件行同一位置），不挤在气泡左边把它压窄。 */}
@@ -283,14 +286,14 @@ export function QueuedPrompts({
             </span>}
           </div>
           <span className="chat-queue-tools">
-            {item.state === "held" && <>
+            {waiting(item) && <>
               {tool(t.chat.queueEdit, icPencil, busyProps(busy, () => startEdit(item)))}
               {tool(t.chat.queueCancel, icClose, busyProps(busy, () => void promptQueueCancel(sessionId, item.id).then((cancelled) => {
                 if (!cancelled) onError("queue/not_cancellable");
               }).catch(onError).finally(onChanged)))}
             </>}
             {item.state === "failed" && tool(t.chat.echoRetry, icRefreshCw, busyProps(busy, () => onRetry(item)))}
-            {item.state !== "held" && <>
+            {!waiting(item) && <>
               {tool(t.chat.echoRestore, icUndo, busyProps(dismissing === item.id, () => void restore(item)))}
               {tool(t.chat.queuedDismiss, icClose, busyProps(dismissing === item.id, () => void dismiss(item)), t.chat.queuedDismissTip)}
             </>}

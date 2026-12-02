@@ -73,7 +73,7 @@ import { clearPartialImageDraft, createSendQueue, IMAGE_PASTE_LANDING_POLLS, LAT
 import { ComposerBlocked, composerBlockEvent, composerBlockExit, composerBlockNotice, useNativeDraft } from "./chat/nativeDraft";
 import { useSessionRef, useSessionScope, useSessionState, useSessionTimer } from "./chat/sessionScope";
 import { launchGrid } from "./chat/terminalGrid";
-import { managedTerminalFrame, agentDynamicModeChoices, promptQueueClaim, promptQueueEnqueue, promptQueueFinish, promptQueueRetry, type DynamicModeChoice, type QueuedPromptDto } from "../api";
+import { managedTerminalFrame, agentDynamicModeChoices, promptQueueClaim, promptQueueEnqueue, promptQueueFinish, promptQueueRelease, promptQueueRetry, type DynamicModeChoice, type QueuedPromptDto } from "../api";
 import { QueuedPrompts, queueAttachments } from "./chat/QueuedPrompts";
 import { SessionPrsContext, sessionPullRequestUrls } from "./chat/sessionPrs";
 import { usePromptQueue } from "./chat/usePromptQueue";
@@ -399,14 +399,14 @@ export function ChatWindow() {
   const outgoing = useOutgoingPrompts(sessionId);
   const { items: persistedQueue, refresh: refreshPromptQueue, upsert: upsertPromptQueue } = usePromptQueue(sessionId);
   const [queueBusy, setQueueBusy] = useState(false);
-  // 对话会话里用户按了停止：排着的消息不自动接着发（Agent 被叫停却又开始干活，redteam-4 N6），
-  // 留在排队卡片上，用户再发一句或点「现在交给 Agent」才继续。
-  const [queueHeldByStop, setQueueHeldByStop] = useState(false);
-  useEffect(() => setQueueHeldByStop(false), [sessionId]);
+  // 对话会话里用户按了停止：排着的消息不自动接着发（Agent 被叫停却又开始干活，redteam-4 N6）。
+  // 宿主在停止时把它们改成 paused 存进库里（换窗口、切会话、手机页都认得，redteam-5 N10），
+  // 留在排队卡片上，用户再发一句或点「现在交给 Agent」才放回等待。
+  const queueHeldByStop = persistedQueue.some((item) => item.state === "paused");
   const queuedInterjections = useMemo(() => outgoing.filter((prompt) => prompt.kind === "queued"), [outgoing]);
   const pendingEchoes = useMemo(() => outgoing.filter((prompt) => prompt.kind === "echo"), [outgoing]);
   const queuedPending = queuedInterjections.filter((prompt) => prompt.phase === "pending" || prompt.phase === "accepted").length
-    + persistedQueue.filter((prompt) => prompt.state === "held").length;
+    + persistedQueue.filter((prompt) => prompt.state === "held" || prompt.state === "paused").length;
   const persistedQueueShown = useMemo(() => persistedQueue.filter((queued) =>
     !outgoing.some((prompt) => prompt.queueId === queued.id)), [persistedQueue, outgoing]);
   // 排队区只放还没进对话的：已插入的那条此刻已经以「回合中插入」的气泡出现在对话里，
@@ -3866,20 +3866,19 @@ export function ChatWindow() {
     if (chatSurface) {
       // 回合在跑（或停止后还有排着的）：先进宿主队列，和终端会话同一张排队卡片，能看、能改、能撤，
       // 按先后在回合结束后发出（Orca 同样由宿主排队投递）。
-      const heldByStop = queueHeldByStop && persistedQueue.some((item) => item.state === "held");
-      if (chatQueues && _queueId == null && (toneRef.current === "running" || journalTurnRunningRef.current || heldByStop)) {
+      if (chatQueues && _queueId == null && (toneRef.current === "running" || journalTurnRunningRef.current || queueHeldByStop)) {
         try {
           const queued = await promptQueueEnqueue(sessionId, { prompt, attachments });
           upsertPromptQueue(queued);
           clearSubmittedDraft();
-          setQueueHeldByStop(false);
+          // 停止后再发一句 = 接着来：扣下的放回等待，和这句一起按先后发出。
+          if (queueHeldByStop) await promptQueueRelease(sessionId);
           await refreshPromptQueue();
         } catch (error) {
           if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
         }
         return;
       }
-      if (_queueId == null) setQueueHeldByStop(false);
       const text = [bare, ...attachments.map((file) => file.path)].filter(Boolean).join("\n");
       setSending(true);
       setSendError("");
@@ -4044,6 +4043,8 @@ export function ChatWindow() {
     let claimed = false;
     let handedOff = false;
     try {
+      // 停止时扣下的（paused）：点发送钮 = 接着来，先放回等待再领。
+      if (item.state === "paused") await promptQueueRelease(item.sessionId);
       const current = await promptQueueClaim(item.sessionId, item.id);
       if (!current) return;
       claimed = true;
@@ -4063,11 +4064,11 @@ export function ChatWindow() {
   };
   useEffect(() => {
     const connected = history?.connected ?? (sessionId < 0 && launchInfo != null);
-    if (tone === "running" || queueBusy || loading || !connected || (chatQueues && (queueHeldByStop || journalTurnRunning))) return;
+    if (tone === "running" || queueBusy || loading || !connected || (chatQueues && journalTurnRunning)) return;
     const next = persistedQueue.find((item) => item.state === "held");
     if (next) void deliverQueued(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 投递函数读取当前会话快照；队列、忙闲与连接变化才触发
-  }, [tone, persistedQueue, queueBusy, loading, history?.connected, sessionId, launchInfo, chatQueues, queueHeldByStop, journalTurnRunning]);
+  }, [tone, persistedQueue, queueBusy, loading, history?.connected, sessionId, launchInfo, chatQueues, journalTurnRunning]);
   /// 失败气泡的「重发」：收掉这条失败回执，用它当时的草稿重新走一遍发送。
   const retryOutgoing = (id: number) => {
     const entry = outgoingStore.get(sessionId).find((item) => item.id === id);
@@ -4109,7 +4110,6 @@ export function ChatWindow() {
   // 对话界面（ACP）没有终端可写：中断键换成 session/cancel。
   const writeInterruptData = (data: string) => {
     if (!chatSurface) return writeManagedTerminal(sessionId, data);
-    if (chatQueues) setQueueHeldByStop(true);
     return cancelAcpTurn(sessionId);
   };
   const writeInterrupt = (input: string) =>

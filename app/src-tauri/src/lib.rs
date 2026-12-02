@@ -1735,6 +1735,7 @@ pub fn run() {
             prompt_queue::prompt_queue_finish,
             prompt_queue::prompt_queue_reorder,
             prompt_queue::prompt_queue_retry,
+            prompt_queue::prompt_queue_release,
             prompt_queue::prompt_queue_orphans,
             prompt_queue::prompt_queue_restore_orphan,
             checkpoints::checkpoint_turns,

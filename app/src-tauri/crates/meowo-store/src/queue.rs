@@ -57,7 +57,7 @@ impl Store {
 
     pub fn queued_prompts(&self, session_id: i64) -> Result<Vec<QueuedPrompt>, StoreError> {
         let mut stmt = self.conn.prepare(&format!(
-            "{SELECT} WHERE session_id = ?1 AND state IN ('held', 'delivering', 'failed') ORDER BY COALESCE(position, id), id"
+            "{SELECT} WHERE session_id = ?1 AND state IN ('held', 'paused', 'delivering', 'failed') ORDER BY COALESCE(position, id), id"
         ))?;
         let rows = stmt.query_map([session_id], from_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -79,7 +79,7 @@ impl Store {
             let slot: Option<i64> = self
                 .conn
                 .query_row(
-                    "SELECT COALESCE(position, id) FROM prompt_queue WHERE session_id = ?1 AND id = ?2 AND state = 'held'",
+                    "SELECT COALESCE(position, id) FROM prompt_queue WHERE session_id = ?1 AND id = ?2 AND state IN ('held', 'paused')",
                     [session_id, *id],
                     |row| row.get(0),
                 )
@@ -102,22 +102,41 @@ impl Store {
 
     pub fn edit_queued_prompt(&self, session_id: i64, id: i64, draft_json: &str, now_ms: i64) -> Result<bool, StoreError> {
         let changed = self.conn.execute(
-            "UPDATE prompt_queue SET draft_json = ?3, updated_at = ?4 WHERE session_id = ?1 AND id = ?2 AND state = 'held'",
+            "UPDATE prompt_queue SET draft_json = ?3, updated_at = ?4 WHERE session_id = ?1 AND id = ?2 AND state IN ('held', 'paused')",
             rusqlite::params![session_id, id, draft_json, now_ms],
         )?;
         Ok(changed == 1)
     }
 
-    /// held/failed 可从列表清理；delivering 必须先结算，不能把可能在写的消息直接说成已取消。
+    /// held/paused/failed 可从列表清理；delivering 必须先结算，不能把可能在写的消息直接说成已取消。
     pub fn cancel_queued_prompt(&self, session_id: i64, id: i64, now_ms: i64) -> Result<bool, StoreError> {
         let changed = self.conn.execute(
-            "UPDATE prompt_queue SET state = 'cancelled', updated_at = ?3 WHERE session_id = ?1 AND id = ?2 AND state IN ('held', 'failed')",
+            "UPDATE prompt_queue SET state = 'cancelled', updated_at = ?3 WHERE session_id = ?1 AND id = ?2 AND state IN ('held', 'paused', 'failed')",
             rusqlite::params![session_id, id, now_ms],
         )?;
         Ok(changed == 1)
     }
 
-    /// 两个客户端可同时看到 held；只有完成这次状态迁移的一方可以写 CLI。
+    /// 用户按了停止（或结束了对话）：这个会话排着的消息改成 paused，任何客户端都不会自动领走发出，
+    /// 直到用户再发一句或点发送钮（[`Store::release_queued_prompts`]）。存在库里而不是界面状态里：
+    /// 换窗口、切会话、手机页同时开着都认得（redteam-5 N10）。不改表结构，旧版本只读 held 等三种状态，
+    /// 看不到 paused 的行，也不会误发。返回改了几条。
+    pub fn pause_queued_prompts(&self, session_id: i64, now_ms: i64) -> Result<usize, StoreError> {
+        Ok(self.conn.execute(
+            "UPDATE prompt_queue SET state = 'paused', updated_at = ?2 WHERE session_id = ?1 AND state = 'held'",
+            rusqlite::params![session_id, now_ms],
+        )?)
+    }
+
+    /// 用户要接着发：paused 的放回 held，按原来的先后自动发出。返回改了几条。
+    pub fn release_queued_prompts(&self, session_id: i64, now_ms: i64) -> Result<usize, StoreError> {
+        Ok(self.conn.execute(
+            "UPDATE prompt_queue SET state = 'held', updated_at = ?2 WHERE session_id = ?1 AND state = 'paused'",
+            rusqlite::params![session_id, now_ms],
+        )?)
+    }
+
+    /// 两个客户端可同时看到 held；只有完成这次状态迁移的一方可以写 CLI。paused 的领不走。
     pub fn claim_queued_prompt(&self, session_id: i64, id: i64, now_ms: i64) -> Result<Option<QueuedPrompt>, StoreError> {
         Ok(self
             .conn
@@ -150,7 +169,7 @@ impl Store {
     pub fn recover_prompt_deliveries(&self) -> Result<usize, StoreError> {
         let delivering = self.conn.execute("UPDATE prompt_queue SET state = 'failed' WHERE state = 'delivering'", [])?;
         // 临时负 id 跨重启会复用；启动时留下的 held 只能孤立保存，不能随下一次认领投进新会话。
-        let orphaned = self.conn.execute("UPDATE prompt_queue SET state = 'orphaned' WHERE session_id < 0 AND state IN ('held', 'failed', 'delivering')", [])?;
+        let orphaned = self.conn.execute("UPDATE prompt_queue SET state = 'orphaned' WHERE session_id < 0 AND state IN ('held', 'paused', 'failed', 'delivering')", [])?;
         Ok(delivering + orphaned)
     }
 
@@ -163,6 +182,26 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_prompts_stay_listed_but_cannot_be_claimed_until_released() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.enqueue_prompt(7, "a", 100).unwrap();
+        let b = store.enqueue_prompt(7, "b", 101).unwrap();
+        let other = store.enqueue_prompt(8, "c", 102).unwrap();
+        assert_eq!(store.pause_queued_prompts(7, 200).unwrap(), 2);
+        let listed: Vec<_> = store.queued_prompts(7).unwrap().into_iter().map(|q| (q.id, q.state)).collect();
+        assert_eq!(listed, vec![(a.id, "paused".to_string()), (b.id, "paused".to_string())]);
+        assert!(store.claim_queued_prompt(7, a.id, 201).unwrap().is_none(), "停止扣下的不能被领走");
+        assert!(store.edit_queued_prompt(7, b.id, "b2", 202).unwrap());
+        assert!(store.reorder_queued_prompts(7, &[b.id, a.id], 203).unwrap());
+        assert_eq!(store.queued_prompt(8, other.id).unwrap().unwrap().state, "held", "别的会话不受影响");
+        assert_eq!(store.release_queued_prompts(7, 300).unwrap(), 2);
+        let order: Vec<_> = store.queued_prompts(7).unwrap().into_iter().map(|q| q.id).collect();
+        assert_eq!(order, vec![b.id, a.id]);
+        assert!(store.claim_queued_prompt(7, b.id, 301).unwrap().is_some());
+        assert!(store.cancel_queued_prompt(7, a.id, 302).unwrap());
+    }
 
     #[test]
     fn reorder_moves_held_prompts_and_keeps_new_ones_last() {

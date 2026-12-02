@@ -879,12 +879,18 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
 
 /// 按先后发出排着的消息，一条跑完再发下一条；排空就退出。
 fn drain(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64) {
+    // 上一回合因为「后面还排着」没收尾成等待，留下的回复。排着的被停止取走、这里排空退出时补上收尾，
+    // 不让会话一直停在运行中（redteam-5 N11）。
+    let mut owed: Option<String> = None;
     loop {
         let Some(text) = session.outbox.lock().ok().and_then(|mut o| {
             let next = o.pending.pop_front();
             o.draining = next.is_some();
             next
         }) else {
+            if let Some(reply) = owed {
+                finish(app, session_id, &reply);
+            }
             return;
         };
         // 进程已经结束（结束会话、意外退出）：不往断开的管道发，退回宿主队列。
@@ -892,10 +898,31 @@ fn drain(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64) {
             hold_back(session, session_id, vec![text]);
             continue;
         }
-        if !run_turn(app, session, session_id, text) {
-            return;
+        match run_turn(app, session, session_id, text) {
+            Turn::Closed => return,
+            Turn::Finished => owed = None,
+            Turn::Deferred(reply) => owed = Some(reply),
         }
     }
+}
+
+/// 一个回合跑完的去向。
+enum Turn {
+    /// 进程退出，由 Closed 处理收尾。
+    Closed,
+    /// 已收尾成等待。
+    Finished,
+    /// 后面还排着，先不收尾（带着这回合的回复，排空时补收尾用）。
+    Deferred(String),
+}
+
+/// 回合收尾：会话写成等待、记下最后的回复。
+fn finish(app: &tauri::AppHandle, session_id: i64, reply: &str) {
+    if let Ok(store) = crate::open_store(&crate::db_path()) {
+        let last = (!reply.trim().is_empty()).then_some(reply);
+        let _ = store.finish_turn(session_id, last, crate::now_ms());
+    }
+    crate::watch::emit_board_changed(app, "acp-turn-done");
 }
 
 /// 没发出的消息退回宿主队列（停止、结束会话时）：在排队卡片上照样看得到、能改能删，不会自己发出去，
@@ -909,8 +936,8 @@ fn hold_back(session: &AcpSession, session_id: i64, texts: Vec<String>) {
     }
 }
 
-/// 跑一个回合。进程退出（Closed）时返回 false，由 Closed 处理收尾。
-fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, text: String) -> bool {
+/// 跑一个回合。
+fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, text: String) -> Turn {
     // 排队的回合开始时重新标「运行中」：上一回合的 finish_turn 已经把状态写成等待（redteam-4 N7）。
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, crate::now_ms());
@@ -935,7 +962,7 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
     );
     let at = crate::now_ms();
     let outs = match &result {
-        Err(AcpError::Closed) => return false, // 进程退出由 Closed 处理收尾
+        Err(AcpError::Closed) => return Turn::Closed, // 进程退出由 Closed 处理收尾
         // 回合失败显示在输入框上方，不再吞掉；日志里同时记一行失败。
         Err(e) => {
             let kind = prompt_failure_kind(e);
@@ -957,14 +984,12 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
     let reply = session.reply.lock().map(|r| r.clone()).unwrap_or_default();
     // 后面还排着消息就不收尾成等待：否则看板闪一下空闲、回合结束提醒提前发出。
     let more = session.outbox.lock().map(|o| !o.pending.is_empty()).unwrap_or(false);
-    if !more {
-        if let Ok(store) = crate::open_store(&crate::db_path()) {
-            let last = (!reply.trim().is_empty()).then_some(reply.as_str());
-            let _ = store.finish_turn(session_id, last, crate::now_ms());
-        }
+    if more {
+        crate::watch::emit_board_changed(app, "acp-turn-done");
+        return Turn::Deferred(reply);
     }
-    crate::watch::emit_board_changed(app, "acp-turn-done");
-    true
+    finish(app, session_id, &reply);
+    Turn::Finished
 }
 
 /// 把还没发出的消息全部取走（停止、进程退出时）。
@@ -974,8 +999,10 @@ fn take_pending(session: &AcpSession) -> Vec<String> {
 
 pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
-    // 用户按了停止：排着的消息不再接着发（redteam-4 N6），退回宿主队列由用户决定。
+    // 用户按了停止：排着的消息不再接着发（redteam-4 N6）。后端兜底队列里的退回宿主队列，宿主队列里
+    // 排着的整体改成 paused（存库里，换窗口、手机页都不会自动发出，redteam-5 N10），用户再发一句才放行。
     hold_back(&session, session_id, take_pending(&session));
+    crate::prompt_queue::pause(&session.app, session_id);
     if let Ok(mut journal) = session.journal.lock() {
         journal.on_cancel(crate::now_ms());
     }
@@ -1048,6 +1075,8 @@ fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
     };
     super::adapter::unbind(sid, super::adapter::Kind::Acp);
     hold_back(&session, sid, take_pending(&session));
+    // 结束对话（或进程退出）同样不自动发：重新打开后由用户决定（Orca 关闭对话时同样撤回没发出的消息）。
+    crate::prompt_queue::pause(app, sid);
     let outs = session.journal.lock().map(|mut j| j.on_stopped(crate::now_ms())).unwrap_or_default();
     crate::journal::write_outs(app, sid, outs);
     super::commands::forget(sid);

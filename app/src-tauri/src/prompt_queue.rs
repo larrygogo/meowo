@@ -191,6 +191,31 @@ pub(crate) fn prompt_queue_restore_orphan(state: tauri::State<'_, crate::AppStat
     item.map(dto).transpose()
 }
 
+/// 用户接着发（停止后再发一句、点发送钮）：停止时扣下的消息放回等待，按先后自动发出。
+#[tauri::command]
+pub(crate) fn prompt_queue_release(app: tauri::AppHandle, state: tauri::State<'_, crate::AppState>, session_id: i64) -> Result<(), String> {
+    let changed = crate::open_store(&state.db_path)
+        .map_err(|e| e.to_string())?
+        .release_queued_prompts(session_id, crate::now_ms())
+        .map_err(|e| e.to_string())?;
+    if changed > 0 {
+        emit(&app, session_id);
+    }
+    Ok(())
+}
+
+/// 用户按了停止、或对话进程结束：这个会话排着的消息先不发（存库里，所有窗口和手机页都认得）。
+pub(crate) fn pause(app: &tauri::AppHandle, session_id: i64) {
+    let paused = crate::open_store(&crate::db_path())
+        .map_err(|e| e.to_string())
+        .and_then(|store| store.pause_queued_prompts(session_id, crate::now_ms()).map_err(|e| e.to_string()));
+    match paused {
+        Ok(0) => {}
+        Ok(_) => emit(app, session_id),
+        Err(e) => eprintln!("prompt_queue pause failed sid={session_id}: {e}"),
+    }
+}
+
 /// 宿主自己把一条没发出的消息放回队列（对话会话停止时退回的）。写不进库只能记一行诊断日志。
 pub(crate) fn hold(app: &tauri::AppHandle, session_id: i64, prompt: String) {
     let draft = QueueDraftDto { prompt, attachments: Vec::new() };

@@ -120,7 +120,7 @@ export function queueFallback(command: string, args?: Record<string, unknown>): 
   const current = () => promptQueues.get(sessionId) ?? [];
   const put = (next: QueuedPromptDto[]) => promptQueues.set(sessionId, next);
   const id = Number(args?.id);
-  if (command === "prompt_queue_list") return Promise.resolve(current().filter((entry) => ["held", "delivering", "failed"].includes(entry.state)));
+  if (command === "prompt_queue_list") return Promise.resolve(current().filter((entry) => ["held", "paused", "delivering", "failed"].includes(entry.state)));
   if (command === "prompt_queue_enqueue") {
     nextPromptId += 1;
     const item: QueuedPromptDto = {

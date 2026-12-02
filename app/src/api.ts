@@ -457,6 +457,11 @@ export function promptQueueFinish(sessionId: number, id: number, delivered: bool
   return invoke("prompt_queue_finish", { sessionId, id, delivered } satisfies PromptQueueFinishArgs);
 }
 
+/** 停止时扣下的排队消息（paused）放回等待，按先后自动发出。 */
+export function promptQueueRelease(sessionId: number): Promise<void> {
+  return invoke("prompt_queue_release", { sessionId } satisfies SessionArg);
+}
+
 export function promptQueueRetry(sessionId: number, id: number): Promise<boolean> {
   return invoke("prompt_queue_retry", { sessionId, id } satisfies PromptQueueEntryArgs);
 }
