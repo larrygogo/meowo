@@ -35,7 +35,7 @@ pub(crate) struct CodexJournal {
     started: HashMap<String, Value>,
 }
 
-/// 增量通知 → 条目类型（同 Orca `CODEX_ITEM_STREAM_TYPES`）。
+/// 增量通知 → 条目类型（取自 Orca 的 `CODEX_ITEM_STREAM_TYPES`，MIT）。
 fn stream_type(method: &str) -> Option<&'static str> {
     Some(match method {
         "item/agentMessage/delta" => "agentMessage",
@@ -51,7 +51,7 @@ fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v[key].as_str().filter(|t| !t.is_empty())
 }
 
-/// 字符串，或字符串/`{text}` 的数组（换行拼起来）。同 Orca `readTextContent`。
+/// 字符串，或字符串/`{text}` 的数组（换行拼起来）。取自 Orca 的 `readTextContent`（MIT）。
 fn text_content(v: &Value, key: &str) -> Option<String> {
     if let Some(t) = s(v, key) {
         return Some(t.to_string());
