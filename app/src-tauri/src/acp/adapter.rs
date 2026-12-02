@@ -88,6 +88,11 @@ pub(crate) trait ChatAdapter: Sync {
     fn prompt(&self, app: tauri::AppHandle, sid: i64, text: String) -> Result<(), String>;
     fn cancel(&self, sid: i64) -> Result<(), String>;
     fn stop(&self, sid: i64) -> Result<(), String>;
+    /// CLI 自己报回的当前模式值（维度 = 启动选项 id）：Codex 打开 thread 时应答里的权限档、ACP 的 mode 配置项。
+    /// 会话没在跑、或这家不报的返回空。底栏的合并规则见 [`current_modes`]。
+    fn reported_modes(&self, _sid: i64) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 struct ClaudeAdapter;
@@ -155,6 +160,9 @@ impl ChatAdapter for CodexAdapter {
     fn stop(&self, sid: i64) -> Result<(), String> {
         super::codex::stop(sid)
     }
+    fn reported_modes(&self, sid: i64) -> Vec<(String, String)> {
+        super::codex::reported_modes(sid)
+    }
 }
 
 impl ChatAdapter for AcpAdapter {
@@ -187,6 +195,9 @@ impl ChatAdapter for AcpAdapter {
     }
     fn stop(&self, sid: i64) -> Result<(), String> {
         super::session::stop(sid)
+    }
+    fn reported_modes(&self, sid: i64) -> Vec<(String, String)> {
+        super::session::reported_modes(sid)
     }
 }
 
@@ -250,6 +261,25 @@ pub(crate) fn of(sid: i64) -> Option<&'static dyn ChatAdapter> {
     Some(by_kind(kind))
 }
 
+/// 对话会话底栏的当前模式值，不读 CLI 的会话文件（规则取自 Orca `reportedCodexSessionOptions`，MIT）：
+/// 每个启动选项，用户选过非默认档的用用户选的（宿主每回合都把它带给 CLI，设不上会报错）；
+/// 没选、或选的是默认档（「跟 CLI 自己的配置」）的，用 CLI 报回的；都没有就是默认档。
+pub(crate) fn current_modes(sid: i64, options: &[LaunchOption], selections: &HashMap<String, String>) -> Vec<(String, String)> {
+    let reported = of(sid).map(|a| a.reported_modes(sid)).unwrap_or_default();
+    merge_modes(options, selections, &reported)
+}
+
+fn merge_modes(options: &[LaunchOption], selections: &HashMap<String, String>, reported: &[(String, String)]) -> Vec<(String, String)> {
+    options
+        .iter()
+        .map(|o| {
+            let picked = selections.get(o.id).filter(|v| v.as_str() != o.default);
+            let cli = reported.iter().find(|(d, _)| d == o.id).map(|(_, v)| v);
+            (o.id.to_string(), picked.or(cli).cloned().unwrap_or_else(|| o.default.to_string()))
+        })
+        .collect()
+}
+
 /// 能力声明和可选方法要一一对应（同 Orca 注册表的校验）。
 pub(crate) fn validate(adapter: &dyn ChatAdapter) -> Result<(), String> {
     let has_fork = adapter.optional().contains(&Optional::Fork);
@@ -270,6 +300,25 @@ mod tests {
         for adapter in ADAPTERS {
             validate(adapter).unwrap();
         }
+    }
+
+    #[test]
+    fn modes_prefer_the_pick_then_what_the_cli_reports() {
+        let options = meowo_agent::registry::by_id("codex").unwrap().launch_options();
+        let pick = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<HashMap<_, _>>();
+        let reported = vec![("approval".to_string(), "yolo".to_string())];
+        let get = |modes: Vec<(String, String)>, d: &str| modes.into_iter().find(|(k, _)| k == d).map(|(_, v)| v);
+        // 没选：用 CLI 报的；CLI 不报的维度是默认档
+        let m = merge_modes(options, &pick(&[]), &reported);
+        assert_eq!(get(m.clone(), "approval").as_deref(), Some("yolo"));
+        assert_eq!(get(m, "collaboration").as_deref(), Some("default"));
+        // 选了：用选的
+        let m = merge_modes(options, &pick(&[("approval", "ask"), ("collaboration", "plan")]), &reported);
+        assert_eq!(get(m.clone(), "approval").as_deref(), Some("ask"));
+        assert_eq!(get(m, "collaboration").as_deref(), Some("plan"));
+        // 选的是默认档（跟 CLI 配置）：仍用 CLI 报的
+        let m = merge_modes(options, &pick(&[("approval", "default")]), &reported);
+        assert_eq!(get(m, "approval").as_deref(), Some("yolo"));
     }
 
     #[test]

@@ -255,7 +255,10 @@ pub(crate) fn item_body(item: &Value, stream: Option<&str>, done: bool) -> Optio
             let (tool_kind, title, detail) = if name == "mcp__meowo__send_image" {
                 meowo_agent::images::send_image_call(args)
             } else {
-                (ToolKind::Other, name.clone(), None)
+                // 标题是参数（紧凑 JSON，和终端会话的 Claude 工具摘要同一上限）：工具名卡片上另有，
+                // 再写一遍全名等于没说这次在做什么；前端从 JSON 里挑说明性的值显示（toolSummary）。
+                let title = if args.is_null() { String::new() } else { clip(&args.to_string(), 800) };
+                (ToolKind::Other, title, None)
             };
             let input = (!args.is_null()).then(|| args.to_string());
             let run = if failure.is_some() { JournalToolState::Failed } else { done_state(item, done) };
@@ -273,13 +276,16 @@ pub(crate) fn item_body(item: &Value, stream: Option<&str>, done: bool) -> Optio
             let call = s(item, "tool").unwrap_or("agent");
             let name = snake(call);
             let tool_kind = if call == "spawnAgent" { ToolKind::Agent } else { ToolKind::Other };
-            let title = s(item, "prompt").map(|p| clip(p, 200)).unwrap_or_default();
+            let title = s(item, "prompt").map(helper_label).unwrap_or_default();
             let states: Vec<String> = item["agentsStates"]
                 .as_object()
                 .map(|m| m.values().filter_map(|v| s(v, "message").map(str::to_string)).collect())
                 .unwrap_or_default();
             let output = (!states.is_empty()).then(|| states.join("\n"));
-            Some(tool(name, tool_kind, title, None, None, output, done_state(item, done), None))
+            // 子线程 id 记进 input：展开子任务块时按它找子线程的 rollout（对话会话没有 SubAgentActivity 可认）。
+            let threads = receiver_threads(item);
+            let input = (!threads.is_empty()).then(|| serde_json::json!({ "receiverThreadIds": threads }).to_string());
+            Some(tool(name, tool_kind, title, None, input, output, done_state(item, done), None))
         }
         "plan" => {
             let text = stream.map(str::to_string).or_else(|| text_content(item, "text"))?;
@@ -398,8 +404,22 @@ impl CodexJournal {
                 let Some(item_id) = s(item, "id").map(str::to_string) else { return Vec::new() };
                 let done = method == "item/completed";
                 let stream = if done { self.streams.remove(&item_id).map(|(_, t)| t) } else { None };
+                let mut merged = None;
                 if done {
-                    self.started.remove(&item_id);
+                    // 派子代理：completed 报的子线程可能比 started 少（等待超时时一个都不报），并上 started 的。
+                    if let Some(started) = self.started.remove(&item_id) {
+                        let mut threads = receiver_threads(&started);
+                        for t in receiver_threads(item) {
+                            if !threads.contains(&t) {
+                                threads.push(t);
+                            }
+                        }
+                        if !threads.is_empty() && item["type"] == "collabAgentToolCall" {
+                            let mut m = item.clone();
+                            m["receiverThreadIds"] = serde_json::json!(threads);
+                            merged = Some(m);
+                        }
+                    }
                 } else {
                     self.started.insert(item_id.clone(), item.clone());
                 }
@@ -421,7 +441,7 @@ impl CodexJournal {
                     _ => true,
                 };
                 let use_stream = stream.as_deref().filter(|_| !own_text);
-                match item_body(item, use_stream, done) {
+                match item_body(merged.as_ref().unwrap_or(item), use_stream, done) {
                     Some(body) => self.item(key, body, done),
                     None => Vec::new(),
                 }
@@ -453,6 +473,26 @@ impl CodexJournal {
             }
         }
     }
+}
+
+/// 子代理的标题：提示词压成一行，超过 80 字截断加省略号（取自 Orca codexCollabHelperLabel，MIT）。
+fn helper_label(prompt: &str) -> String {
+    let line = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= 80 {
+        return line;
+    }
+    format!("{}…", line.chars().take(79).collect::<String>())
+}
+
+/// collabAgentToolCall 的子线程 id（去重保序）。
+fn receiver_threads(item: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in item["receiverThreadIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        if !id.is_empty() && !out.iter().any(|o| o == id) {
+            out.push(id.to_string());
+        }
+    }
+    out
 }
 
 /// 流式文字类的条目（交给组装器累加）。
@@ -528,6 +568,9 @@ mod tests {
     fn meowo_mcp_tools_keep_full_name_and_image_detail() {
         let choices = item_body(&json!({"type": "mcpToolCall", "id": "x", "server": "meowo", "tool": "offer_choices", "status": "completed", "arguments": {"a": 1}, "result": {"content": [{"type": "text", "text": "ok"}]}}), None, true);
         assert!(matches!(choices, Some(JournalBody::ToolCall { name, output: Some(o), .. }) if name == "mcp__meowo__offer_choices" && o == "ok"));
+        // 别家 MCP 工具：标题是参数摘要，不是全名
+        let other = item_body(&json!({"type": "mcpToolCall", "id": "z", "server": "github", "tool": "search_issues", "status": "completed", "arguments": {"query": "bug"}}), None, true);
+        assert!(matches!(other, Some(JournalBody::ToolCall { name, title, .. }) if name == "mcp__github__search_issues" && title == r#"{"query":"bug"}"#));
         let image = item_body(&json!({"type": "mcpToolCall", "id": "y", "server": "meowo", "tool": "send_image", "status": "completed", "arguments": {"source": "C:/a.png", "caption": "图"}}), None, true);
         assert!(matches!(image, Some(JournalBody::ToolCall { tool_kind: ToolKind::Image, detail: Some(ToolDetail::Image { .. }), .. })), "{image:?}");
     }
@@ -572,7 +615,16 @@ mod tests {
     #[test]
     fn collab_spawn_and_plan_updates() {
         let spawn = item_body(&json!({"type": "collabAgentToolCall", "id": "s", "tool": "spawnAgent", "prompt": "查一下", "status": "completed"}), None, true);
-        assert!(matches!(spawn, Some(JournalBody::ToolCall { name, tool_kind: ToolKind::Agent, title, .. }) if name == "spawn_agent" && title == "查一下"));
+        assert!(matches!(spawn, Some(JournalBody::ToolCall { name, tool_kind: ToolKind::Agent, title, input: None, .. }) if name == "spawn_agent" && title == "查一下"));
+        assert_eq!(helper_label("  查一下
+  登录页 "), "查一下 登录页");
+        assert_eq!(helper_label(&"字".repeat(100)).chars().count(), 80);
+        // 子线程 id 记进 input；completed 没报的沿用 started 报过的
+        let mut j = CodexJournal::default();
+        j.on("turn/started", &json!({"turn": {"id": "t"}}), 1);
+        j.on("item/started", &json!({"item": {"type": "collabAgentToolCall", "id": "w", "tool": "spawnAgent", "prompt": "查", "status": "inProgress", "receiverThreadIds": ["th1"]}}), 2);
+        let done = j.on("item/completed", &json!({"item": {"type": "collabAgentToolCall", "id": "w", "tool": "spawnAgent", "prompt": "查", "status": "completed", "receiverThreadIds": []}}), 3);
+        assert!(matches!(&done[0].body, JournalBody::ToolCall { input: Some(i), .. } if i == r#"{"receiverThreadIds":["th1"]}"#));
         let mut j = CodexJournal::default();
         let p = j.on("turn/plan/updated", &json!({"turnId": "t1", "explanation": "分三步", "plan": [{"step": "读代码", "status": "completed"}]}), 1);
         assert!(matches!(&p[0].body, JournalBody::ToolCall { tool_kind: ToolKind::Todo, output: Some(o), .. } if o == "[completed] 读代码"));

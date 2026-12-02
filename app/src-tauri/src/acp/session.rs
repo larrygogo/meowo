@@ -493,6 +493,21 @@ pub(crate) fn forkable(session_id: i64) -> bool {
     get(session_id).is_some_and(|s| s.forkable)
 }
 
+/// 底栏用：Agent 报的 mode 配置项当前值，记在切计划的启动选项名下（OpenCode 的 `agent`：build / plan，
+/// 档 id 就是 mode 的取值）。mode 当权限档用的（Kimi、Antigravity）不报：宿主每条消息前把用户选的档
+/// 写过去、写不上就报错，选的就是当前值。
+pub(crate) fn reported_modes(session_id: i64) -> Vec<(String, String)> {
+    let Some(session) = get(session_id) else { return Vec::new() };
+    let Some(option) = session.plan_option else { return Vec::new() };
+    let Ok(config) = session.config.lock() else { return Vec::new() };
+    config
+        .iter()
+        .find(|o| o["category"] == "mode" || o["id"] == "mode")
+        .and_then(|o| o["currentValue"].as_str())
+        .map(|value| vec![(option.to_string(), value.to_string())])
+        .unwrap_or_default()
+}
+
 fn fork_supported(initialized: &Value) -> bool {
     initialized["agentCapabilities"]
         .pointer("/sessionCapabilities/fork")

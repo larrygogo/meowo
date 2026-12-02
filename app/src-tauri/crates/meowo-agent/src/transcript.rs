@@ -552,6 +552,12 @@ pub trait SubagentSpec: Sync {
     fn stream_description(&self, _stream: &Path) -> Option<String> {
         None
     }
+
+    /// 对话日志里的委派直接记着子线程 id（Codex app-server 的 `receiverThreadIds`），按 id 找侧车流，
+    /// 不必回主会话文件里认委派。`main_transcript` 找得到时先在它旁边找。默认空：这家的日志不记子线程。
+    fn streams_for_threads(&self, _main_transcript: Option<&Path>, _thread_ids: &[String]) -> Vec<SubagentStream> {
+        Vec::new()
+    }
 }
 
 /// 某 agent 的 transcript 规格：定位文件 + 解析标题 + 产出增量解析器。
@@ -758,12 +764,25 @@ pub fn read_subagent_chat(
     let Some(subagents) = spec.subagents() else {
         return Vec::new();
     };
-    subagents
-        .locate_streams(main_transcript, tool_use_id)
+    runs_of(subagents, subagents.locate_streams(main_transcript, tool_use_id), Some(tool_use_id))
+}
+
+/// 按子线程 id 读子任务时间线（对话日志里的委派，见 [`SubagentSpec::streams_for_threads`]）。按需调用。
+pub fn read_subagent_threads(spec: &dyn TranscriptSpec, main_transcript: Option<&Path>, thread_ids: &[String]) -> Vec<SubagentRun> {
+    let Some(subagents) = spec.subagents() else {
+        return Vec::new();
+    };
+    runs_of(subagents, subagents.streams_for_threads(main_transcript, thread_ids), None)
+}
+
+fn runs_of(subagents: &dyn SubagentSpec, streams: Vec<SubagentStream>, tool_use_id: Option<&str>) -> Vec<SubagentRun> {
+    streams
         .into_iter()
         .filter_map(|stream| {
             let mut items = read_stream(subagents, &stream.path)?;
-            items.retain(|item| !is_inherited_launch(item, tool_use_id));
+            if let Some(id) = tool_use_id {
+                items.retain(|item| !is_inherited_launch(item, id));
+            }
             Some(SubagentRun {
                 label: stream.label,
                 status: stream.status,

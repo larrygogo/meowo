@@ -149,12 +149,41 @@ impl SubagentSpec for CodexSubagents {
     fn parse_stream_line(&self, line: &str) -> Vec<TranscriptEvent> {
         super::telemetry::parse_transcript_events(line)
     }
+
+    /// 对话会话：app-server 的 collabAgentToolCall 直接给子线程 id，子线程各有自己的 rollout。
+    fn streams_for_threads(&self, main_transcript: Option<&Path>, thread_ids: &[String]) -> Vec<SubagentStream> {
+        thread_ids
+            .iter()
+            .filter_map(|thread| {
+                let path = match main_transcript {
+                    Some(main) => thread_rollout(main, thread),
+                    None => super::telemetry::find_rollout(thread),
+                }?;
+                Some(SubagentStream { label: None, status: None, finished_at: None, path })
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::transcript::ChatItem;
+
+    /// 对话会话按子线程 id 找 rollout：在主会话文件旁边找文件名以 `-<子线程 id>.jsonl` 结尾的。
+    #[test]
+    fn streams_for_threads_find_child_rollouts_beside_main() {
+        let dir = std::env::temp_dir().join(format!("meowo-codex-threads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join("rollout-2026-12-02T00-00-00-main.jsonl");
+        let child = dir.join("rollout-2026-12-02T00-00-01-th1.jsonl");
+        std::fs::write(&main, "").unwrap();
+        std::fs::write(&child, "").unwrap();
+        let streams = CodexSubagents.streams_for_threads(Some(&main), &["th1".into(), "missing".into()]);
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0].path, child);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     // 本机 rollout 01a1cea4 的 633、745、4010 行（时间戳与 id 原样，其余字段未删）。
     const STARTED: &str = r#"{"timestamp":"2026-11-12T08:59:07.391Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"01a1cea4-2a7b-7981-8f01-d75ef5130a74","turn_id":"01a1cef9-2d73-7e61-888c-a21e6ac116f0","item":{"type":"SubAgentActivity","model":"gpt-6.1-sol","reasoning_effort":"medium","id":"call_f415988e6e7e4fc78b4498daa7cde2e4","kind":"started","agent_thread_id":"01a1cefb-7030-74f2-ba1e-7c74e9e51051","agent_path":"/root/lead_design_one"},"started_at_ms":1794473947391,"completed_at_ms":1794473947391}}"#;

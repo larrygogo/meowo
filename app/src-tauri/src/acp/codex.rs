@@ -100,6 +100,8 @@ struct CodexSession {
     effort: Option<String>,
     /// thread 打开时的沙箱（应答里的 `sandbox`）：每回合换回「可写工作区」档时原样带回它，不自己拼。
     sandbox: Option<Value>,
+    /// thread 打开时 Codex 报的权限档（[`OpenedThread::permission`]）。
+    permission: Option<&'static str>,
     child: Mutex<Child>,
     /// 当前 thread id。重新打开时原 thread 没存下来会换成新开的。
     thread_id: String,
@@ -384,6 +386,7 @@ fn launch(
         model: opened.model,
         effort: opened.effort,
         sandbox: opened.sandbox,
+        permission: opened.permission,
         turn_id: Mutex::default(),
         reply: Mutex::default(),
         open_requests: Mutex::default(),
@@ -435,6 +438,9 @@ pub(crate) struct OpenedThread {
     pub(crate) effort: Option<String>,
     /// thread 的沙箱策略（应答里的 `sandbox`，对象形式）。
     pub(crate) sandbox: Option<Value>,
+    /// 应答里的审批策略 + 沙箱合成的权限档 id（同 TUI `/permissions` 四档；对不上任何一档为 None），
+    /// 底栏「没选过」时显示它（同 Orca reportedCodexPermissionMode）。
+    pub(crate) permission: Option<&'static str>,
     /// 原 thread 没存下来，换成了新开的 thread。
     pub(crate) superseded: bool,
 }
@@ -529,8 +535,25 @@ fn parse_opened(opened: &Value, superseded: bool) -> Result<OpenedThread, String
             .or_else(|| opened["thread"]["reasoningEffort"].as_str())
             .map(str::to_string),
         sandbox: opened.get("sandbox").filter(|v| v.is_object()).cloned(),
+        permission: reported_permission(opened),
         superseded,
     })
+}
+
+/// 应答的 `approvalPolicy`、`sandbox`（对象取 type，也认字符串）、`approvalsReviewer` → 权限档 id。
+fn reported_permission(opened: &Value) -> Option<&'static str> {
+    let sandbox = opened["sandbox"]["type"].as_str().or_else(|| opened["sandbox"].as_str());
+    meowo_agent::plugins::codex::telemetry::permission_tier(
+        opened["approvalPolicy"].as_str(),
+        sandbox,
+        opened["approvalsReviewer"].as_str(),
+    )
+}
+
+/// 底栏用：这条会话的 thread 打开时 Codex 报的权限档（会话没在跑为空）。
+pub(crate) fn reported_modes(sid: i64) -> Vec<(String, String)> {
+    let Some(session) = sessions().lock().ok().and_then(|s| s.get(&sid).cloned()) else { return Vec::new() };
+    session.permission.map(|tier| vec![("approval".to_string(), tier.to_string())]).unwrap_or_default()
 }
 
 /// 只有 thread/resume 针对这个 thread 的「没有 rollout」才证明没存下来；归档报的是 is archived。

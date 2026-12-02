@@ -476,6 +476,39 @@ fn tool_items_with_plan(
     }
 }
 
+/// 派子代理的工具卡画成子任务块：调用上挂任务描述，回执上挂结局（同前端 journal.ts 的 delegation）。
+/// 子线程数取 input 里记的 `receiverThreadIds`（Codex），没有按 1 个算。
+fn mark_delegation(items: &mut [ChatItem], title: &str, input: Option<&str>, state: JournalToolState) {
+    let count = input
+        .and_then(|i| serde_json::from_str::<serde_json::Value>(i).ok())
+        .and_then(|v| v["receiverThreadIds"].as_array().map(|a| a.len() as u32))
+        .filter(|n| *n > 0)
+        .unwrap_or(1);
+    for chat in items {
+        match chat {
+            ChatItem::ToolUse { subagent, .. } => {
+                *subagent = Some(meowo_protocol::ipc::SubagentRef { description: title.to_string(), agent_type: None, count });
+            }
+            ChatItem::ToolResult { subagent, .. } => {
+                let (completed, failed) = match state {
+                    JournalToolState::Completed => (count, 0),
+                    JournalToolState::Failed => (0, count),
+                    _ => (0, 0),
+                };
+                *subagent = Some(meowo_protocol::ipc::SubagentOutcome {
+                    running: 0,
+                    completed,
+                    failed,
+                    background_running: false,
+                    task_id: None,
+                    interrupted: state == JournalToolState::Interrupted,
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
 /// 计划卡标题：正文第一行非空文字，去掉 Markdown 标题井号，过长截断。
 fn plan_title(text: &str) -> String {
     let line = text.lines().map(|l| l.trim().trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("");
@@ -511,12 +544,18 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
                 Some(JournalItemState::Running) => ChatItem::ReasoningDelta { id, timestamp, text: text.clone() },
                 _ => ChatItem::Reasoning { id, timestamp, text: text.clone() },
             }),
-            JournalBody::ToolCall { name, tool_kind, detail, title, output, state, exit_code, .. } => tool_items(
-                &mut out,
-                item,
-                (name.clone(), *tool_kind, title.clone(), detail.clone()),
-                Some((output.clone().unwrap_or_default(), *state, *exit_code)),
-            ),
+            JournalBody::ToolCall { name, tool_kind, detail, title, input, output, state, exit_code } => {
+                let from = out.len();
+                tool_items(
+                    &mut out,
+                    item,
+                    (name.clone(), *tool_kind, title.clone(), detail.clone()),
+                    Some((output.clone().unwrap_or_default(), *state, *exit_code)),
+                );
+                if *tool_kind == ToolKind::Agent {
+                    mark_delegation(&mut out[from..], title, input.as_deref(), *state);
+                }
+            }
             JournalBody::Diff { files, state } => {
                 // 只新建文件的是「写入」，其余是「编辑」（与终端会话的 apply_patch 解析一致）。
                 let kind = if !files.is_empty() && files.iter().all(|f| f.op == "add") { ToolKind::Write } else { ToolKind::Edit };
@@ -566,6 +605,24 @@ mod tests {
         ]);
         assert!(matches!(&out[0], ChatItem::ToolUse { summary, plan: Some(p), .. } if summary == "改登录页" && p.starts_with("## 改登录页")));
         assert!(matches!(&out[2], ChatItem::Meta { kind, .. } if kind == r#"retry:{"label":"2","text":"Backend down"}"#));
+    }
+
+    /// 两端同一规则：前端 journal.test.ts 的同名用例。
+    #[test]
+    fn delegations_become_subagent_blocks() {
+        let item = |id: &str, state, input: Option<&str>| JournalItem {
+            id: id.into(), ord: 1, seq: 1, created_at: 0, updated_at: 0, turn_id: None,
+            body: JournalBody::ToolCall {
+                name: "spawn_agent".into(), tool_kind: ToolKind::Agent, detail: None, title: "查一下".into(),
+                input: input.map(str::to_string), output: None, state, exit_code: None,
+            },
+        };
+        let out = to_chat_items(&[item("a", JournalToolState::Completed, Some(r#"{"receiverThreadIds":["t1","t2"]}"#))]);
+        assert!(matches!(&out[0], ChatItem::ToolUse { subagent: Some(s), .. } if s.description == "查一下" && s.count == 2));
+        assert!(matches!(&out[1], ChatItem::ToolResult { subagent: Some(o), .. } if o.completed == 2 && !o.interrupted));
+        let out = to_chat_items(&[item("b", JournalToolState::Interrupted, None)]);
+        assert!(matches!(&out[1], ChatItem::ToolResult { subagent: Some(o), .. } if o.completed == 0 && o.interrupted));
+        assert_eq!(to_chat_items(&[item("c", JournalToolState::Running, None)]).len(), 1);
     }
 
     #[test]

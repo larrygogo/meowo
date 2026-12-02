@@ -123,4 +123,19 @@ describe("journalToChatItems", () => {
     const retry = items.find((i) => i.type === "meta");
     expect(retry && retry.type === "meta" ? parseRetryKind(retry.kind) : null).toEqual({ label: "2", text: "Backend down" });
   });
+
+  it("派子代理的工具卡变成子任务块：调用挂描述和子线程数，回执挂结局", () => {
+    const tool = (id: string, state: string, input?: string) => ({
+      id, ord: 1, seq: 1, createdAt: 0, updatedAt: 0,
+      body: { kind: "tool_call", name: "spawn_agent", toolKind: "agent", title: "查一下", state, ...(input ? { input } : {}) },
+    });
+    const done = journalToChatItems([tool("a", "completed", JSON.stringify({ receiverThreadIds: ["t1", "t2"] }))] as never);
+    expect(done[0]).toMatchObject({ type: "tool_use", subagent: { description: "查一下", count: 2 } });
+    expect(done[1]).toMatchObject({ type: "tool_result", subagent: { completed: 2, failed: 0 } });
+    const stopped = journalToChatItems([tool("b", "interrupted")] as never);
+    expect(stopped[0]).toMatchObject({ subagent: { count: 1 } });
+    expect(stopped[1]).toMatchObject({ subagent: { completed: 0, interrupted: true } });
+    // 还在跑：只有调用，没有回执（子任务块显示进行中）
+    expect(journalToChatItems([tool("c", "running")] as never)).toHaveLength(1);
+  });
 });

@@ -94,6 +94,35 @@ function pushTool(
   });
 }
 
+/**
+ * 派子代理的工具卡画成子任务块：调用上挂任务描述，回执上挂结局（同后端 journal::mark_delegation）。
+ * 子线程数取 input 里记的 receiverThreadIds（Codex），没有按 1 个算。
+ */
+function markDelegation(out: ChatItem[], from: number, title: string, input: string | null, state: JournalToolState) {
+  let count = 1;
+  try {
+    const ids = input ? (JSON.parse(input) as { receiverThreadIds?: unknown }).receiverThreadIds : undefined;
+    if (Array.isArray(ids) && ids.length > 0) count = ids.length;
+  } catch {
+    // input 不是 JSON：按 1 个算
+  }
+  for (let i = from; i < out.length; i++) {
+    const chat = out[i];
+    if (chat.type === "tool_use") out[i] = { ...chat, subagent: { description: title, agent_type: null, count } };
+    else if (chat.type === "tool_result") {
+      out[i] = {
+        ...chat,
+        subagent: {
+          running: 0,
+          completed: state === "completed" ? count : 0,
+          failed: state === "failed" ? count : 0,
+          ...(state === "interrupted" ? { interrupted: true } : {}),
+        },
+      };
+    }
+  }
+}
+
 /** 计划卡标题：正文第一行非空文字，去掉 Markdown 标题井号，最多 80 字（同后端 plan_title）。 */
 function planTitle(text: string): string {
   const line = text.split("\n").map((l) => l.trim().replace(/^#+/, "").trim()).find((l) => l.length > 0) ?? "";
@@ -138,14 +167,17 @@ export function journalToChatItems(items: JournalItem[]): ChatItem[] {
           out.push({ type: body.state === "running" ? "reasoning_delta" : "reasoning", id, timestamp, text: body.text });
         }
         break;
-      case "tool_call":
+      case "tool_call": {
+        const from = out.length;
         pushTool(
           out,
           item,
           { name: body.name, kind: body.toolKind ?? "other", summary: body.title, detail: body.detail },
           { text: body.output ?? "", state: body.state, exitCode: body.exitCode },
         );
+        if (body.toolKind === "agent") markDelegation(out, from, body.title, body.input ?? null, body.state);
         break;
+      }
       case "diff": {
         // 只新建文件的是「写入」，其余是「编辑」（与终端会话的 apply_patch 解析一致）。
         const kind: ToolKind = body.files.length > 0 && body.files.every((f) => f.op === "add") ? "write" : "edit";

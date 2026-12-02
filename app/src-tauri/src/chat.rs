@@ -6,8 +6,7 @@
 use meowo_protocol::ipc::{
     AgentModeDto, ChatHistoryDto as ChatHistory, PendingReviewKind, SubagentProbeDto,
 };
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tauri::State;
 
@@ -384,8 +383,8 @@ fn load_chat_history(
     let locate = || spec.resolve_transcript_path(None, cwd.as_deref(), &header.cc_session_id);
     // 对话会话、适配器写日志的：内容以日志为准（旧会话第一次打开时从会话文件导入一次）。
     if history.chat_session && writes_journal(&history.provider) {
-        // 已有日志的不再定位会话文件，除非底栏模式值要从它读：OpenCode、Antigravity 的定位就是一次数据库导出。
-        let path = (!crate::journal::imported(session_id) || spec.records_agent_modes()).then(locate).flatten();
+        // 已有日志的不再定位会话文件（OpenCode、Antigravity 的定位就是一次数据库导出）。
+        let path = (!crate::journal::imported(session_id)).then(locate).flatten();
         ensure_journal(session_id, spec, path.as_deref());
         if let Ok(cursor) = crate::journal::cursor(session_id) {
             history.journal = true;
@@ -400,10 +399,8 @@ fn load_chat_history(
             } else {
                 history.offset = cursor_u;
             }
-            // 底栏的模式值（协作模式、权限档）以 CLI 自己记的为准：只从会话文件增量读模式记录，内容不从它读。
-            if let Some(path) = path.as_deref().filter(|_| spec.records_agent_modes()) {
-                history.agent_modes = journal_modes(session_id, spec, path);
-            }
+            // 底栏的模式值：用户选的优先，否则 CLI 报回的（适配器接口），不读会话文件。
+            history.agent_modes = session_modes(session_id, &history.provider);
             return Ok(history);
         }
     }
@@ -476,30 +473,14 @@ fn load_chat_history(
     Ok(history)
 }
 
-/// 日志会话的模式值缓存：会话 → (会话文件, 已读到的字节, mtime, 各维度最后的值)。
-type ModeCache = HashMap<i64, (PathBuf, u64, Option<std::time::SystemTime>, Vec<AgentModeDto>)>;
-static JOURNAL_MODES: std::sync::OnceLock<Mutex<ModeCache>> = std::sync::OnceLock::new();
-
-/// 日志会话的底栏模式值：增量读会话文件里的模式记录（第一次整读，之后只读新增的字节）。
-fn journal_modes(session_id: i64, spec: &dyn meowo_agent::TranscriptSpec, path: &Path) -> Vec<AgentModeDto> {
-    let cache = JOURNAL_MODES.get_or_init(Default::default);
-    let prev = cache.lock().ok().and_then(|c| c.get(&session_id).cloned()).filter(|(p, ..)| p == path);
-    let (offset, mtime, mut modes) = prev.map(|(_, o, m, modes)| (o, m, modes)).unwrap_or((0, None, Vec::new()));
-    let delta = meowo_agent::read_chat_delta_paged(spec, path, offset, mtime, 0);
-    if delta.reset || offset == 0 {
-        modes.clear();
-    }
-    for mode in delta.agent_modes {
-        let mode = AgentModeDto { dimension: mode.dimension, value: mode.value };
-        match modes.iter_mut().find(|m| m.dimension == mode.dimension) {
-            Some(slot) => *slot = mode,
-            None => modes.push(mode),
-        }
-    }
-    if let Ok(mut c) = cache.lock() {
-        c.insert(session_id, (path.to_path_buf(), delta.offset, delta.mtime.or(mtime), modes.clone()));
-    }
-    modes
+/// 对话日志会话的底栏模式值（合并规则见 `adapter::current_modes`）。
+fn session_modes(session_id: i64, provider: &str) -> Vec<AgentModeDto> {
+    let options = meowo_agent::registry::by_id(provider).map(|a| a.launch_options()).unwrap_or(&[]);
+    let selections = crate::session_settings::stored_selections_of(session_id);
+    crate::acp::adapter::current_modes(session_id, options, &selections)
+        .into_iter()
+        .map(|(dimension, value)| AgentModeDto { dimension, value })
+        .collect()
 }
 
 /// 这家的对话适配器写不写对话日志（按协议的能力声明，不按名字）。
@@ -552,14 +533,38 @@ fn load_subagent_transcript(
         .and_then(|agent| agent.telemetry())
         .and_then(|telemetry| telemetry.transcript())
         .ok_or("该 Agent 不提供结构化会话记录")?;
-    let path = spec
-        .resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id)
-        .ok_or("找不到会话记录文件")?;
+    let path = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id);
+    // 对话日志里的委派记着子线程 id（Codex 对话会话），直接按 id 读子线程，不回主会话文件里认委派。
+    let threads = journal_threads(session_id, tool_use_id);
+    if !threads.is_empty() {
+        let runs = meowo_agent::transcript::read_subagent_threads(spec, path.as_deref(), &threads);
+        return if runs.is_empty() { Err("找不到该子任务的记录".into()) } else { Ok(runs) };
+    }
+    let path = path.ok_or("找不到会话记录文件")?;
     let runs = meowo_agent::transcript::read_subagent_chat(spec, &path, tool_use_id);
     if runs.is_empty() {
         return Err("找不到该子任务的记录".into());
     }
     Ok(runs)
+}
+
+/// 日志里这条工具卡记下的子线程 id（input 里的 `receiverThreadIds`）。不是日志会话、没记的返回空。
+fn journal_threads(session_id: i64, tool_use_id: &str) -> Vec<String> {
+    if !crate::journal::imported(session_id) {
+        return Vec::new();
+    }
+    let Ok(batch) = crate::journal::snapshot(session_id) else { return Vec::new() };
+    batch
+        .items
+        .iter()
+        .find(|item| item.id == tool_use_id)
+        .and_then(|item| match &item.body {
+            meowo_protocol::journal::JournalBody::ToolCall { input: Some(input), .. } => serde_json::from_str::<serde_json::Value>(input).ok(),
+            _ => None,
+        })
+        .and_then(|v| v["receiverThreadIds"].as_array().cloned())
+        .map(|ids| ids.iter().filter_map(|id| id.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
 }
 
 /// 实测若干条**未结**委派此刻的状态（用户展开进度面板时按需调用）。
