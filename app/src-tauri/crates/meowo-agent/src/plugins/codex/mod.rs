@@ -260,6 +260,18 @@ static BROKER_APPROVAL: crate::caps::BrokerApprovalCap = crate::caps::BrokerAppr
 static BROKER_QUESTION: crate::caps::BrokerQuestionCap = crate::caps::BrokerQuestionCap;
 
 impl AgentPlugin for Codex {
+    /// 对话里 `/plan`、`/default` 切协作模式（turn/start 的 collaborationMode），`/usage` 看账号用量。
+    fn chat_host_commands(&self) -> crate::chat_ui::ChatHostCommands {
+        use crate::chat_ui::{ChatHostCommands, ChatModeCommand};
+        ChatHostCommands {
+            modes: &[
+                ChatModeCommand { name: "plan", option: "collaboration", choice: "plan" },
+                ChatModeCommand { name: "default", option: "collaboration", choice: "default" },
+            ],
+            usage: true,
+        }
+    }
+
     /// 对话界面走 `codex app-server`（stdio JSON-RPC），同 Orca；不走 ACP、不用 `codex exec`。
     fn chat_protocol(&self) -> Option<crate::acp::ChatProtocol> {
         Some(crate::acp::ChatProtocol::CodexAppServer)

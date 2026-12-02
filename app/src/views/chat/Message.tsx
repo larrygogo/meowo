@@ -639,6 +639,10 @@ function MessageBody({ item, nextStamp = null, latest = false, compactSummary = 
     // prefixItems 组装）：前序段历史内联在上方，分隔条标明从哪一段起换了引擎。
     return <div className="chat-meta"><span />{t.chat.handoffDivider(item.kind.slice("handoff:".length))}<span /></div>;
   }
+  // `/clear` 接出来的一段：和上一段之间不带上下文。
+  if (item.type === "meta" && item.kind === "context-cleared") {
+    return <div className="chat-meta"><span />{t.chat.chatSlashCleared}<span /></div>;
+  }
   // 复制到其他引擎的新会话：开头那条「请读交接文件」换成一句来历说明，路径原文不上屏。
   if (item.type === "meta" && item.kind === "handoff-copied") {
     return <div className="chat-meta"><span />{t.chat.handoffCopied}<span /></div>;

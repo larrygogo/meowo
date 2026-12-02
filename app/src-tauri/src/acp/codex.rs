@@ -116,6 +116,10 @@ struct CodexSession {
     stopping: AtomicBool,
     stderr: StderrTail,
     broker: crate::pty::PtyBroker,
+    /// 会话目录：`skills/list` 按目录报技能。
+    cwd: String,
+    /// `skills/list` 报的技能名 → SKILL.md 路径：消息里用 `$名字` 点到时，`turn/start` 带上技能条目。
+    skills: Mutex<HashMap<String, String>>,
 }
 
 impl CodexSession {
@@ -192,7 +196,21 @@ pub(crate) fn start(
     env: &[(String, String)],
     policy: Option<Value>,
 ) -> Result<i64, String> {
-    launch(app, broker, argv, cwd, env, policy, None)
+    launch(app, broker, argv, cwd, env, policy, None, None)
+}
+
+/// 对话里 `/fork`：拉起新的 app-server，`thread/fork` 从 `from_thread` 分出一个新 thread，建新会话行。
+/// thread/fork 不继承原 thread 的模型，带上这条会话的模型。
+pub(crate) fn fork(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    argv: &[String],
+    cwd: &str,
+    env: &[(String, String)],
+    policy: Option<Value>,
+    from_thread: &str,
+) -> Result<i64, String> {
+    launch(app, broker, argv, cwd, env, policy, None, Some(from_thread.to_string()))
 }
 
 /// 重新打开一条已结束的 Codex 对话会话（「恢复」回到对话，decisions D9 ②）：拉起新的 app-server，
@@ -232,7 +250,7 @@ pub(crate) fn reopen(
         thread_id: prior_thread_id.to_string(),
         exchanged,
     };
-    launch(app, broker, argv, cwd, env, policy, Some(resume)).map(|_| ())
+    launch(app, broker, argv, cwd, env, policy, Some(resume), None).map(|_| ())
 }
 
 struct Resume {
@@ -241,6 +259,7 @@ struct Resume {
     exchanged: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn launch(
     app: tauri::AppHandle,
     broker: crate::pty::PtyBroker,
@@ -249,6 +268,7 @@ fn launch(
     env: &[(String, String)],
     policy: Option<Value>,
     resume: Option<Resume>,
+    fork_from: Option<String>,
 ) -> Result<i64, String> {
     let agent = meowo_agent::registry::by_id("codex").ok_or("未知 agent")?;
     let hooks_off = meowo_agent::plugins::codex::chat_hooks_off_args(env);
@@ -318,15 +338,18 @@ fn launch(
     }
     let _ = peer.notify("initialized", json!({}));
     let request = |method: &str, params: Value| peer.request(method, params, Some(SETUP_TIMEOUT));
-    let opened = open_thread(
-        request,
-        cwd,
-        policy.as_ref(),
-        model.as_deref(),
-        resume
-            .as_ref()
-            .map(|r| (r.thread_id.as_str(), r.exchanged)),
-    );
+    let opened = match &fork_from {
+        Some(from) => fork_thread(request, cwd, policy.as_ref(), model.as_deref(), from),
+        None => open_thread(
+            request,
+            cwd,
+            policy.as_ref(),
+            model.as_deref(),
+            resume
+                .as_ref()
+                .map(|r| (r.thread_id.as_str(), r.exchanged)),
+        ),
+    };
     let opened = match opened {
         Ok(o) => o,
         Err(e) => return Err(fail(&mut child, e)),
@@ -363,6 +386,8 @@ fn launch(
         stopping: AtomicBool::new(false),
         stderr,
         broker,
+        cwd: cwd.to_string(),
+        skills: Mutex::default(),
     });
     sessions()
         .lock()
@@ -370,6 +395,10 @@ fn launch(
         .insert(sid, session);
     let _ = slot.set(sid);
     failure::clear(sid);
+    super::commands::forget(sid);
+    super::options::forget(sid);
+    refresh_skills(sid, false);
+    refresh_models(sid);
     crate::watch::emit_board_changed(
         &app,
         if resume.is_some() {
@@ -450,15 +479,38 @@ pub(crate) fn open_thread(
             }
         }
     };
+    let parsed = parse_opened(&opened, superseded)?;
+    if let Some((prior, _)) = resume {
+        if !superseded && parsed.thread_id != prior {
+            return Err(format!("Codex 接上的是 {}，不是原来的 {prior}", parsed.thread_id));
+        }
+    }
+    Ok(parsed)
+}
+
+/// `thread/fork`：从 `from` 分出新 thread（参数同 thread/start，另带 threadId）。分出来的 id 和原来的一样算失败。
+pub(crate) fn fork_thread(
+    request: impl Fn(&str, Value) -> Result<Value, AcpError>,
+    cwd: &str,
+    policy: Option<&Value>,
+    model: Option<&str>,
+    from: &str,
+) -> Result<OpenedThread, String> {
+    let mut params = thread_start_params(cwd, policy, model);
+    params["threadId"] = json!(from);
+    let opened = request("thread/fork", params).map_err(|e| format!("Codex 没能分叉这段对话：{e}"))?;
+    let parsed = parse_opened(&opened, false)?;
+    if parsed.thread_id == from {
+        return Err("Codex 没能分叉这段对话：返回的还是原来的对话".into());
+    }
+    Ok(parsed)
+}
+
+fn parse_opened(opened: &Value, superseded: bool) -> Result<OpenedThread, String> {
     let thread_id = opened["thread"]["id"]
         .as_str()
         .map(str::to_string)
         .ok_or("Codex 没有返回 thread id")?;
-    if let Some((prior, _)) = resume {
-        if !superseded && thread_id != prior {
-            return Err(format!("Codex 接上的是 {thread_id}，不是原来的 {prior}"));
-        }
-    }
     Ok(OpenedThread {
         thread_id,
         model: opened["model"]
@@ -513,8 +565,69 @@ pub(crate) fn thread_resume_params(thread_id: &str, cwd: &str, policy: Option<&V
 
 /// 发一句话：`turn/start` 应答（带回合 id）就返回，回合结束由 `turn/completed` 收。回合进行中再发，
 /// codex 会把它并进当前回合（同终端里回合中途插话）。
+/// 后台读一次技能目录（`skills/list`）存进命令目录；`force` 让 codex 重新扫（收到 `skills/changed` 时）。
+/// 读不到（老版本没有这个请求）也给出宿主自己的 `clear`、`compact`。
+fn refresh_skills(sid: i64, force: bool) {
+    let Some(session) = get(sid) else { return };
+    let _ = std::thread::Builder::new()
+        .name("codex-chat-skills".into())
+        .spawn(move || {
+            let mut params = json!({"cwds": [session.cwd]});
+            if force {
+                params["forceReload"] = json!(true);
+            }
+            let response = session.peer.request("skills/list", params, Some(RPC_TIMEOUT)).unwrap_or(Value::Null);
+            if let Ok(mut skills) = session.skills.lock() {
+                *skills = super::commands::codex_skill_paths(&response);
+            }
+            super::commands::set(sid, super::commands::codex_skills(&response, &session.cwd));
+        });
+}
+
+/// 后台读一次模型清单（`model/list`，跟着 nextCursor 翻页）存进选项层：对话页的模型、思考档菜单用它。
+fn refresh_models(sid: i64) {
+    let Some(session) = get(sid) else { return };
+    let _ = std::thread::Builder::new()
+        .name("codex-chat-models".into())
+        .spawn(move || {
+            let mut pages = Vec::new();
+            let mut cursor = Value::Null;
+            for _ in 0..8 {
+                let Ok(page) = session.peer.request("model/list", json!({"cursor": cursor}), Some(RPC_TIMEOUT)) else {
+                    break;
+                };
+                cursor = page["nextCursor"].clone();
+                pages.push(page);
+                if !cursor.is_string() {
+                    break;
+                }
+            }
+            if let Some(options) =
+                super::options::codex_models(&pages, session.model.as_deref(), session.effort.as_deref())
+            {
+                super::options::set(sid, options);
+            }
+        });
+}
+
+/// 对话里的 `/compact`：app-server 不认斜杠命令，压缩走 `thread/compact/start`（进度照常经 turn/*、item/* 通知，
+/// 回合结束由 `turn/completed` 收）。只认整条消息就是这条命令。
+fn is_compact(text: &str) -> bool {
+    text.trim() == "/compact"
+}
+
+/// `/compact 说明`：`thread/compact/start` 不收说明，带了就拦下（原样发出去 Codex 会当成普通消息）。
+fn compact_with_args(text: &str) -> bool {
+    text.trim()
+        .strip_prefix("/compact")
+        .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+}
+
 pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
+    if compact_with_args(&text) {
+        return Err("/compact 后面不用加内容".into());
+    }
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let now = crate::now_ms();
         let _ = store.on_user_prompt(session_id, &text, now);
@@ -522,9 +635,28 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
         let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, now);
     }
     crate::watch::emit_board_changed(&app, "chat-codex-prompt");
+    if is_compact(&text) {
+        let params = json!({"threadId": session.thread_id});
+        if let Err(e) = session.peer.request("thread/compact/start", params, Some(RPC_TIMEOUT)) {
+            if let Ok(store) = crate::open_store(&crate::db_path()) {
+                let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Waiting, crate::now_ms());
+            }
+            let message = format!("Codex 没能压缩上下文：{e}");
+            failure::report(session_id, failure::classify(&e.to_string()), message.clone(), Some(e.to_string()));
+            crate::watch::emit_board_changed(&app, "chat-codex-prompt-failed");
+            return Err(message);
+        }
+        return Ok(());
+    }
     // 每回合带上协作模式（计划 / 默认），读这条会话存的选择：新建时选的计划、对话里切过的都算。
     // codex 只在计划模式下给模型提问工具（request_user_input）。
     let mut params = turn_start_params(&session.thread_id, &text);
+    // 消息里用 `$名字` 点到的技能：带上技能条目，codex 才按技能执行（只认 skills/list 报过的）。
+    if let (Ok(skills), Some(input)) = (session.skills.lock(), params["input"].as_array_mut()) {
+        for (name, path) in super::commands::mentioned_skills(&text, &skills) {
+            input.push(json!({"type": "skill", "name": name, "path": path}));
+        }
+    }
     let store = crate::open_store(&crate::db_path()).ok();
     let selections: HashMap<String, String> = store
         .as_ref()
@@ -532,7 +664,15 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
     let plan = selections.get("collaboration").map(String::as_str) == Some("plan");
-    if let Some(mode) = collaboration_mode(plan, session.model.as_deref(), session.effort.as_deref()) {
+    // 对话里选过的模型、思考档每回合带上（turn/start 的 model、effort），没选过沿用 thread 的。
+    let (model, effort) = turn_model(&selections, session.model.as_deref(), session.effort.as_deref());
+    if let Some(model) = selections.get("model") {
+        params["model"] = json!(model);
+    }
+    if let Some(effort) = selections.get("effort") {
+        params["effort"] = json!(effort);
+    }
+    if let Some(mode) = collaboration_mode(plan, model, effort) {
         params["collaborationMode"] = mode;
     }
     // 权限档也每回合带上（对话里切过的下一句就生效）：没选（跟 Codex 自己的配置）就不带。
@@ -593,6 +733,18 @@ fn turn_permission(policy: &Value, launch_sandbox: Option<&Value>) -> Value {
         out.insert("sandboxPolicy".into(), sandbox);
     }
     Value::Object(out)
+}
+
+/// 这一回合用的模型、思考档：对话里选过的优先，否则 thread 打开时报的。
+fn turn_model<'a>(
+    selections: &'a HashMap<String, String>,
+    thread_model: Option<&'a str>,
+    thread_effort: Option<&'a str>,
+) -> (Option<&'a str>, Option<&'a str>) {
+    (
+        selections.get("model").map(String::as_str).or(thread_model),
+        selections.get("effort").map(String::as_str).or(thread_effort),
+    )
 }
 
 /// `turn/start` 的 `collaborationMode`。codex 要求带模型；不知道 thread 的模型时不带（按 thread 原来的模式走）。
@@ -696,6 +848,8 @@ fn on_incoming(app: &tauri::AppHandle, sid: i64, peer: &OnceLock<Arc<Peer>>, msg
         }
         Incoming::Closed => {
             let removed = sessions().lock().ok().and_then(|mut s| s.remove(&sid));
+            super::commands::forget(sid);
+            super::options::forget(sid);
             if let Some(session) = removed {
                 session.cancel_open_cards();
                 if let Ok(mut child) = session.child.lock() {
@@ -754,6 +908,8 @@ fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Valu
                 *r = Some(text.to_string());
             }
         }
+        // 技能装了、删了：重新读目录。
+        "skills/changed" => refresh_skills(sid, true),
         // 会重试的错误只是过程（codex 自己会再连），不打扰；不重试的才是这一轮的失败。
         "error" if params["willRetry"] != true => {
             let (kind, message, detail) = turn_failure(&params["error"]);
@@ -1272,6 +1428,13 @@ fn ask_mcp_tool(sid: i64, params: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn compact_with_instructions_is_refused() {
+        assert!(super::compact_with_args("/compact keep the API notes"));
+        assert!(!super::compact_with_args("/compact"));
+        assert!(!super::compact_with_args("/compactor"));
+    }
+
     use super::*;
 
     #[test]

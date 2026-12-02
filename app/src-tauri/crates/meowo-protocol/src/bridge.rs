@@ -491,6 +491,19 @@ bridged_args!(TakeoverManagedTerminalArgs {
     options: Option<std::collections::HashMap<String, String>>
 });
 
+bridged_args!(SendAcpPromptArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    text: String
+});
+
+bridged_args!(StopAcpSessionArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    #[serde(default)]
+    for_terminal: Option<bool>
+});
+
 bridged_args!(SendBackgroundPromptArgs {
     #[cfg_attr(test, ts(type = "number"))]
     session_id: i64,

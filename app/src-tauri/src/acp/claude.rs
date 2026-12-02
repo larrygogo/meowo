@@ -80,6 +80,8 @@ struct ClaudeSession {
     stopping: std::sync::atomic::AtomicBool,
     /// 用户点了中断，这一轮的 `result` 不算失败（CLI 会带 errors 收场）。
     interrupted: std::sync::atomic::AtomicBool,
+    /// 已经写给 Claude 的模型、思考档（`model`、`effort`）：存档里选的和它不同，下一条消息前再写。
+    applied: Mutex<HashMap<String, String>>,
 }
 
 impl ClaudeSession {
@@ -282,10 +284,26 @@ pub(crate) fn reopen(
     spawn(app, broker, argv, cwd, env, tier, claude_id, Reopen::Row { sid, saved }).map(|_| ())
 }
 
+/// 对话里 `/fork`：`--resume <原会话> --fork-session --session-id <新 id>` 起一个新的对话进程，
+/// 带着原会话的上下文、写进新的会话文件，建新会话行（Claude 2.1.334 认这组参数）。
+pub(crate) fn fork(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    argv: &[String],
+    cwd: &str,
+    env: &[(String, String)],
+    tier: Option<meowo_agent::acp::AcpTier>,
+    from_claude_id: &str,
+) -> Result<i64, String> {
+    let claude_id = new_uuid()?;
+    spawn(app, broker, argv, cwd, env, tier, &claude_id, Reopen::Fork { from: from_claude_id })
+}
+
 #[derive(Clone, Copy)]
-enum Reopen {
+enum Reopen<'a> {
     No,
     Row { sid: i64, saved: bool },
+    Fork { from: &'a str },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -297,15 +315,23 @@ fn spawn(
     env: &[(String, String)],
     tier: Option<meowo_agent::acp::AcpTier>,
     claude_id: &str,
-    reopen: Reopen,
+    reopen: Reopen<'_>,
 ) -> Result<i64, String> {
     let exe = argv.first().ok_or("找不到启动命令")?;
     let claude_id = claude_id.to_string();
     let mut args = launch_args(&argv[1..], tier, &claude_id);
-    if let Reopen::Row { saved: true, .. } = reopen {
+    match reopen {
         // 末尾是 `--session-id <id>`：有 transcript 时换成 `--resume <id>` 接着原会话。
-        let n = args.len();
-        args[n - 2] = "--resume".into();
+        Reopen::Row { saved: true, .. } => {
+            let n = args.len();
+            args[n - 2] = "--resume".into();
+        }
+        Reopen::Fork { from } => {
+            let n = args.len();
+            args.truncate(n - 2);
+            args.extend(["--resume", from, "--fork-session", "--session-id", &claude_id].map(String::from));
+        }
+        _ => {}
     }
     let mut cmd = Command::new(exe);
     cmd.args(args)
@@ -340,7 +366,7 @@ fn spawn(
     // 会话 id 是我们定的，先建行再开读：hook 上报（SessionStart 等）按同一个 id 落到这一行。
     // 重新打开时沿用原行，只换 pid、回到等待。
     let row = match reopen {
-        Reopen::No => super::session::create_row("claude", cwd, &claude_id, pid),
+        Reopen::No | Reopen::Fork { .. } => super::session::create_row("claude", cwd, &claude_id, pid),
         Reopen::Row { sid, .. } => super::revive_row(sid, pid).map(|_| sid),
     };
     let sid = match row {
@@ -362,6 +388,7 @@ fn spawn(
         full_access: std::sync::atomic::AtomicBool::new(tier == Some(meowo_agent::acp::AcpTier::FullAccess)),
         stopping: Default::default(),
         interrupted: Default::default(),
+        applied: Mutex::new(launched_model(argv)),
     });
     sessions()
         .lock()
@@ -370,12 +397,26 @@ fn spawn(
     spawn_reader(app.clone(), sid, session.clone(), Box::new(stdout));
 
     // 握手：确认 CLI 起来了、认得这套协议。失败时进程退出由读线程收尾会话行。
-    if let Err(e) = session.control(
-        json!({"subtype": "initialize", "hooks": null}),
-        Some(SETUP_TIMEOUT),
-    ) {
-        let _ = stop(sid);
-        return Err(format!("Claude 对话界面启动失败：{e}"));
+    // 回复里带这次会话能用的命令目录（含用户自己的命令和技能），不花一个回合就有。
+    super::commands::forget(sid);
+    super::options::forget(sid);
+    match session.control(json!({"subtype": "initialize", "hooks": null}), Some(SETUP_TIMEOUT)) {
+        Ok(response) => {
+            if let Some(list) = super::commands::claude_initialize(&response) {
+                super::commands::set(sid, list);
+            }
+            // 同一份回复带模型清单（每个模型自己的思考档），对话页的模型、思考档菜单用它。
+            // 当前模型：启动时带了 --model 就是它，否则是清单第一项（Claude 把「默认（推荐）」排第一）。
+            if let Some(mut options) = super::options::claude_models(&response) {
+                let launched = session.applied.lock().ok().and_then(|a| a.get("model").cloned());
+                options.model = launched.or_else(|| options.models.first().map(|m| m.id.clone()));
+                super::options::set(sid, options);
+            }
+        }
+        Err(e) => {
+            let _ = stop(sid);
+            return Err(format!("Claude 对话界面启动失败：{e}"));
+        }
     }
     crate::watch::emit_board_changed(&app, "chat-claude-start");
     Ok(sid)
@@ -497,6 +538,13 @@ fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, ms
             }
             crate::watch::emit_board_changed(app, "chat-claude-turn-done");
         }
+        // 第一回合开始时的 init 与之后的 commands_changed：命令目录以它为准（分得清命令和技能）。
+        "system" => {
+            let known = super::commands::get(sid);
+            if let Some(list) = super::commands::claude_system(&msg, known.as_deref()) {
+                super::commands::set(sid, list);
+            }
+        }
         _ => {}
     }
 }
@@ -505,6 +553,8 @@ fn on_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>) {
     if let Ok(mut s) = sessions().lock() {
         s.remove(&sid);
     }
+    super::commands::forget(sid);
+    super::options::forget(sid);
     // 还在等应答的控制请求立即失败（drop 发送端），挂着的卡撤掉。
     if let Ok(mut p) = session.pending.lock() {
         p.clear();
@@ -536,7 +586,68 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
         let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, now);
     }
     crate::watch::emit_board_changed(&app, "chat-claude-prompt");
+    apply_selections(&session, session_id);
     session.write(&user_message(&session.claude_session_id, &text))
+}
+
+/// 启动参数里的 `--model`：进程起来时就是这个模型，存档里选的相同就不必再写。
+fn launched_model(argv: &[String]) -> HashMap<String, String> {
+    argv.windows(2)
+        .find(|pair| pair[0] == "--model")
+        .map(|pair| HashMap::from([("model".to_string(), pair[1].clone())]))
+        .unwrap_or_default()
+}
+
+/// 存档里选的模型、思考档与已写给 Claude 的不同：发消息前用控制请求写过去（`set_model`、
+/// `apply_flag_settings{effortLevel}`，Claude 2.1.334 实测，agents/probes/claude-set-model-effort.jsonl）。
+/// 写不进去的照实提示，这一句照常发出（选择留着，下一句再试）。
+fn apply_selections(session: &ClaudeSession, sid: i64) {
+    let selections = crate::session_settings::stored_selections_of(sid);
+    let applied = session.applied.lock().map(|a| a.clone()).unwrap_or_default();
+    for (key, request, label) in claude_writes(&selections, &applied) {
+        match session.control(request, Some(Duration::from_secs(10))) {
+            Ok(_) => {
+                if let (Some(value), Ok(mut applied)) = (selections.get(key), session.applied.lock()) {
+                    applied.insert(key.to_string(), value.clone());
+                }
+            }
+            Err(e) => {
+                let kind = super::failure::classify(&e);
+                super::failure::report(sid, kind, format!("Claude 没接受{label}的设置，这一句按原来的设置发出"), Some(e));
+            }
+        }
+    }
+}
+
+/// 要写的控制请求：(存档键, 请求, 提示里的叫法)。
+pub(crate) fn claude_writes(
+    selections: &HashMap<String, String>,
+    applied: &HashMap<String, String>,
+) -> Vec<(&'static str, Value, &'static str)> {
+    let mut out = Vec::new();
+    let changed = |key: &str| selections.get(key).filter(|v| applied.get(key) != Some(*v));
+    if let Some(model) = changed("model") {
+        out.push(("model", json!({"subtype": "set_model", "model": model}), "模型"));
+    }
+    if let Some(effort) = changed("effort") {
+        out.push(("effort", json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}}), "思考档"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod option_tests {
+    use super::*;
+
+    #[test]
+    fn only_changed_selections_become_control_requests() {
+        let picked = HashMap::from([("model".to_string(), "sonnet".to_string()), ("effort".to_string(), "low".to_string())]);
+        let applied = HashMap::from([("model".to_string(), "sonnet".to_string())]);
+        let writes = claude_writes(&picked, &applied);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].1, json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "low"}}));
+        assert_eq!(launched_model(&["claude".into(), "--model".into(), "opus".into()]).get("model").map(String::as_str), Some("opus"));
+    }
 }
 
 pub(crate) fn user_message(claude_session_id: &str, text: &str) -> Value {

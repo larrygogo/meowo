@@ -290,6 +290,13 @@ fn load_chat_history(
             None
         },
         acp_failure: crate::acp::failure::current(session_id),
+        acp_commands: crate::acp::commands(session_id),
+        acp_options: crate::acp::is_active(session_id)
+            .then(|| crate::acp::chat_options(session_id, &crate::session_settings::stored_selections_of(session_id)))
+            .flatten(),
+        acp_fork: crate::acp::can_fork(session_id),
+        cleared_context: crate::session_settings::stored_selections_of(session_id)
+            .contains_key(crate::terminal::CHAT_CLEARED_MARKER),
         archived: header.archived,
         cwd_missing: false,
         origin_root: None,

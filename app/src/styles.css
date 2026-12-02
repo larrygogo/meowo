@@ -4735,6 +4735,10 @@ body.remote-ui .chat-window .chat-surface { margin: 0; border-radius: 0; box-sha
 .chat-sidebar-search:focus-within .chat-sidebar-search-icon { color: var(--cc-text-dim); }
 .chat-sidebar-search-x { position: absolute; top: 50%; right: calc(var(--sp-8) + var(--sp-4)); transform: translateY(calc(-50% - 4px)); border: 0; background: none; color: var(--cc-text-faint); font-size: var(--text-base); line-height: 1; cursor: pointer; padding: var(--sp-2); }
 .chat-sidebar-search-x:hover { color: var(--cc-text); }
+/* 对话里 /resume 打开的「只看某家 Agent」筛选：搜索框下一行小标签，× 取消。 */
+.chat-sidebar-agent-filter { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); margin: 0 var(--sp-8) var(--sp-6); padding: var(--sp-3) var(--sp-4) var(--sp-3) var(--sp-8); border-radius: var(--radius-md); background: var(--fill-selected); color: var(--cc-text-dim); font-size: var(--text-xs); }
+.chat-sidebar-agent-filter-x { border: 0; background: none; color: var(--cc-text-faint); font-size: var(--text-base); line-height: 1; cursor: pointer; padding: var(--sp-2); }
+.chat-sidebar-agent-filter-x:hover { color: var(--cc-text); }
 /* 新建与设置都是侧栏的导航动作：轻表面、左对齐，不把品牌色浪费在常驻按钮上。 */
 .chat-sidebar-new {
   flex: 1;
@@ -7738,6 +7742,8 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-sheet-scrim.is-settling { transition: opacity var(--dur-slow) var(--ease-out); }
 @media (prefers-reduced-motion: reduce) { .chat-sheet-scrim, .chat-sheet-panel { animation: none; } .chat-sheet-scrim.is-settling, .chat-sheet-panel.is-settling { transition: none; } }
 .chat-slash-menu { position: absolute; bottom: calc(100% + var(--sp-8)); left: 0; width: 300px; max-height: 264px; overflow-y: auto; padding: var(--sp-6); border-radius: var(--radius-lg); }
+/* 对话界面会话的补全分「命令」「技能」两组：组头小字、不可选。 */
+.chat-slash-group { padding: var(--sp-6) var(--sp-8) var(--sp-3); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); }
 /* .chat-compose 前缀同模型菜单：压过 `.chat-compose button` 的 accent 皮肤。 */
 .chat-compose .chat-slash-item { display: flex; align-items: baseline; gap: var(--sp-12); width: 100%; height: auto; min-height: 0; padding: var(--sp-8) var(--sp-11); border: 0; border-radius: var(--radius-md); background: transparent; text-align: left; cursor: pointer; }
 .chat-compose .chat-slash-item:hover { background: var(--fill-hover); }

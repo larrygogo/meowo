@@ -111,6 +111,8 @@ import type { PrMonitorWakeArgs } from "./generated/contracts/bridge/PrMonitorWa
 import type { SearchChatTranscriptsArgs } from "./generated/contracts/bridge/SearchChatTranscriptsArgs";
 import type { SendBackgroundPromptArgs } from "./generated/contracts/bridge/SendBackgroundPromptArgs";
 import type { SessionArg } from "./generated/contracts/bridge/SessionArg";
+import type { SendAcpPromptArgs } from "./generated/contracts/bridge/SendAcpPromptArgs";
+import type { StopAcpSessionArgs } from "./generated/contracts/bridge/StopAcpSessionArgs";
 import type { SetArchivedArgs } from "./generated/contracts/bridge/SetArchivedArgs";
 import type { SetKeepAwakeArgs } from "./generated/contracts/bridge/SetKeepAwakeArgs";
 import type { SetPushPausedArgs } from "./generated/contracts/bridge/SetPushPausedArgs";
@@ -569,12 +571,12 @@ export function attachBackgroundSession(sessionId: number): Promise<void> {
  */
 /** 对话界面（ACP）会话发一句话：宿主转成 session/prompt，立即返回，回合在后台跑。 */
 export function sendAcpPrompt(sessionId: number, text: string): Promise<void> {
-  return invoke("send_acp_prompt", { sessionId, text });
+  return invoke("send_acp_prompt", { sessionId, text } satisfies SendAcpPromptArgs);
 }
 
 /** 中断对话界面（ACP）会话的当前回合（session/cancel）。 */
 export function cancelAcpTurn(sessionId: number): Promise<void> {
-  return invoke("cancel_acp_turn", { sessionId });
+  return invoke("cancel_acp_turn", { sessionId } satisfies SessionArg);
 }
 
 /** Claude 兼容家族成员的「状态上报」开关：关 = 摘掉 Meowo 的 hook、启动不再接；开 = 立即接线。 */
@@ -619,13 +621,23 @@ export const CHAT_SESSION_MARKER = "meowo.ui";
 
 /** 已结束的对话界面会话在对话里重新打开（沿用原会话行与原生会话 id）。 */
 export function reopenChatSession(sessionId: number): Promise<void> {
-  return invoke("reopen_chat_session", { sessionId });
+  return invoke("reopen_chat_session", { sessionId } satisfies SessionArg);
+}
+
+/** 对话会话里的 `/clear`：新开一个对话会话接替这一段，返回新会话 id。 */
+export function clearChatContext(sessionId: number): Promise<number> {
+  return invoke("clear_chat_context", { sessionId } satisfies SessionArg);
+}
+
+/** 对话会话里的 `/fork` 和「分叉」：从最新的回复分出一个新的对话会话（原会话不动），返回新会话 id。 */
+export function forkChatSession(sessionId: number): Promise<number> {
+  return invoke("fork_chat_session", { sessionId } satisfies SessionArg);
 }
 
 /** 结束对话界面（ACP）的进程；之后对话页的「恢复」在终端里接着这个会话。
  *  forTerminal：先核对会话能在终端恢复（所属账号还在），不能就报错、不关进程。 */
 export function stopAcpSession(sessionId: number, opts?: { forTerminal?: boolean }): Promise<void> {
-  return invoke("stop_acp_session", { sessionId, forTerminal: opts?.forTerminal ?? false });
+  return invoke("stop_acp_session", { sessionId, forTerminal: opts?.forTerminal ?? false } satisfies StopAcpSessionArgs);
 }
 
 export function sendBackgroundPrompt(sessionId: number, text: string): Promise<void> {

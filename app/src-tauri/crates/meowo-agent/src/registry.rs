@@ -491,6 +491,7 @@ pub trait AgentPlugin: Sync {
             undo: self.undo_control(),
             side_question: self.side_question(),
             fork: self.fork_mode().is_some(),
+            chat_host_commands: self.chat_host_commands(),
             resume_command: if self.resume_args().is_empty() {
                 Vec::new()
             } else {
@@ -575,6 +576,11 @@ pub trait AgentPlugin: Sync {
     /// 侧问（见 [`ChatUi::side_question`]）。默认不声明。
     fn side_question(&self) -> Option<crate::chat_ui::SideQuestion> {
         None
+    }
+
+    /// 对话界面会话里各家不同的宿主命令（见 [`ChatUi::chat_host_commands`]）。默认没有。
+    fn chat_host_commands(&self) -> crate::chat_ui::ChatHostCommands {
+        crate::chat_ui::ChatHostCommands::default()
     }
 
     /// 附件是否可用该 CLI 的 `@路径` 提及注入。

@@ -314,6 +314,13 @@ export function chatUi(provider: string, custom: SlashCommand[] = []): ChatUi | 
     effort_saves_default: provider === "kimi",
     // 与后端同源:原生分叉 claude/codex/opencode(启动参数)、kimi(fork 子命令后 -r 打开)。
     fork: ["claude", "codex", "opencode", "kimi"].includes(provider),
+    // 同插件声明（chat_host_commands）：/plan 给 Claude、Codex、OpenCode，/default 和 /usage 只给 Codex。
+    chat_host_commands: {
+      modes: provider === "claude" ? [{ name: "plan", option: "work", choice: "plan" }]
+        : provider === "codex" ? [{ name: "plan", option: "collaboration", choice: "plan" }, { name: "default", option: "collaboration", choice: "default" }]
+          : provider === "opencode" ? [{ name: "plan", option: "agent", choice: "plan" }] : [],
+      usage: provider === "codex",
+    },
     // 与后端同源:claude `/btw` 侧问(2.1.314 探针实测)。
     side_question: provider === "claude"
       ? { command: "/btw", footer_marker: "esc to close", ready_marker: "c to copy", scroll_input: "\x1b[B", close_input: "\x1b" }

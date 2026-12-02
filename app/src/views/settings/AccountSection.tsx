@@ -60,7 +60,7 @@ import { icAlert, icChevronDown, icDownload, icRefreshCw } from "../../icons/gly
 import { icChevronLeft } from "../../icons/glyphs.chat";
 import { icChevronRight } from "../../icons/glyphs.scm";
 import { remoteUi } from "../../remoteMode";
-import { SETTINGS_AGENT_KEY } from "../../settingsNav";
+import { SETTINGS_ACCOUNTS_FOCUS_KEY, SETTINGS_AGENT_KEY } from "../../settingsNav";
 import { icInfo } from "../../icons/glyphs.settings";
 import { busyProps } from "../../busyButton";
 import type { ShareTopic } from "../../generated/contracts/ShareTopic";
@@ -1331,6 +1331,15 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
       ? installedList[0]?.id ?? ""
       : rawList.some((a) => a.id === selectedAgent) ? selectedAgent : "";
   const toggleRow = (id: string) => pickAgent(expanded === id ? "" : id);
+  // 账号页：别处（对话里的 `/usage`）指定了某一家，名单出来后滚到它，只滚这一次。
+  if (mode === "accounts" && payloads.length > 0) {
+    let target: string | null = null;
+    try {
+      target = localStorage.getItem(SETTINGS_ACCOUNTS_FOCUS_KEY);
+      if (target) localStorage.removeItem(SETTINGS_ACCOUNTS_FOCUS_KEY);
+    } catch { /* 隐私模式禁写：不滚 */ }
+    if (target) window.setTimeout(() => document.getElementById("settings-account-" + target)?.scrollIntoView?.({ block: "start" }), 0);
+  }
   if (mode === "agents" && scrollPending.current && expanded) {
     scrollPending.current = false;
     const target = expanded;

@@ -145,6 +145,8 @@ static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
     full_access_args: &["--dangerously-skip-permissions"],
     full_access_answers_requests: true,
     extra_client_capabilities: r#"{"elicitation":{"form":{}}}"#,
+    withheld_commands: &["logout"],
+    plan_option: None,
 };
 
 impl AgentPlugin for Antigravity {

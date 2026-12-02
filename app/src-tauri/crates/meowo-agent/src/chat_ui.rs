@@ -543,6 +543,30 @@ pub struct UndoMenu {
     pub cancel_input: &'static str,
 }
 
+/// 对话界面会话里切模式的一条宿主命令（见 [`ChatHostCommands`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+pub struct ChatModeCommand {
+    /// 不带 `/` 的命令名（`plan`、`default`）。
+    pub name: &'static str,
+    /// 它切的启动选项 id 与档 id。
+    pub option: &'static str,
+    pub choice: &'static str,
+}
+
+/// 对话界面会话里由 Meowo 执行的命令中、各家不一样的那几条（`/plan` 只给计划在对话里切得了的家，
+/// `/default` 只给 Codex，`/usage` 只给 Codex）。插件声明，宿主不按身份判断。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+pub struct ChatHostCommands {
+    /// 切模式的命令（`/plan`、`/default`）。
+    pub modes: &'static [ChatModeCommand],
+    /// `/usage` 打开这家的账号用量。
+    pub usage: bool,
+}
+
 /// 侧问（对照 Kimi 的「侧边聊天」：基于当前会话上下文的只读问答，不进对话记录）：CLI 原生的
 /// 旁路提问，`<command> <问题>` 提交后弹覆盖层作答，**答案不写 transcript**，只在屏幕上
 /// （claude `/btw`，2.1.314 探针 probe_claude_rewind 实测）。前端从屏幕上把答案读下来显示在
@@ -746,6 +770,8 @@ pub struct ChatUi {
     pub side_question: Option<SideQuestion>,
     /// 能否分叉会话（插件声明了 [`crate::ForkMode`]）。分叉由后端 fork_session 完成，前端只管给不给入口。
     pub fork: bool,
+    /// 对话界面会话里各家不同的宿主命令（见 [`ChatHostCommands`]）。
+    pub chat_host_commands: ChatHostCommands,
     /// 在自己的终端里恢复本会话的命令前缀：裸可执行名 + resume 子命令（`["claude", "--resume"]`），
     /// 前端接上会话 id 供「复制恢复命令」（对照 Kimi 会话菜单的「复制 Session ID」：复制 id 几乎
     /// 都是为了到终端里接着跑，直接给命令省一步）。用裸名而非绝对路径：用户自己的终端有 PATH。

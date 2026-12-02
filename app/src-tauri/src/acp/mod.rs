@@ -7,6 +7,8 @@
 
 pub mod claude;
 pub mod codex;
+pub mod commands;
+pub mod options;
 pub mod failure;
 pub mod peer;
 pub mod session;
@@ -133,12 +135,14 @@ pub(crate) fn start(
     }
 }
 
-/// 对话会话进行中改了启动选择（权限档、计划、模型）：能当场生效的当场切，返回 `Ok(true)`；
-/// 当场切不了的（模型、跟完全访问之间来回，这些是启动参数）返回 `Ok(false)`，由调用方照实说「下次打开
-/// 会话时生效」（Claude、Codex 打开时按存档拼参数）。ACP 的计划、模型在对话里根本不生效，返回 `Err`。
-/// - Claude：权限档与计划都是 `--permission-mode`，用 `set_permission_mode`；
-/// - ACP：权限档写 mode（configOption 或 set_mode）；
-/// - Codex：计划每回合从存档读，下一句生效；权限档在建 thread 时定，下次打开生效。
+/// 对话会话进行中改了启动选择（权限档、计划、模型、思考档）。返回 `Ok(true)` = 已生效或下一条消息生效；
+/// `Ok(false)` = 下次打开会话时生效（跟完全访问之间来回，要启动参数）；这家对话里切不了这一项返回 `Err`。
+/// - 模型、思考档：三层都只存下，下一条消息前由宿主按协议写给 Agent（Claude 控制请求、Codex 的
+///   turn/start、ACP 的 set_config_option，见 [`options`]）；
+/// - Claude：权限档与计划都是 `--permission-mode`，用 `set_permission_mode` 当场切；
+/// - Codex：计划、权限档每回合从存档读，下一句生效；
+/// - ACP：权限档写 mode（configOption 或 set_mode）当场切；插件声明了计划选项的家（OpenCode），
+///   计划下一条消息前写 mode 配置项。
 ///
 /// 返回的第二项是调用方要写进存档的选择（Claude 权限栏里的「计划模式」改记成计划开关，见下）。
 pub(crate) fn apply_selection_change(
@@ -147,9 +151,10 @@ pub(crate) fn apply_selection_change(
     before: &std::collections::HashMap<String, String>,
     modes: &std::collections::HashMap<String, String>,
     model: Option<&str>,
+    effort: Option<&str>,
 ) -> Result<(bool, std::collections::HashMap<String, String>), String> {
     let mut modes = modes.clone();
-    let live = live_switch(session_id, provider, before, &mut modes, model)?;
+    let live = live_switch(session_id, provider, before, &mut modes, model, effort)?;
     Ok((live, modes))
 }
 
@@ -159,6 +164,7 @@ fn live_switch(
     before: &std::collections::HashMap<String, String>,
     modes: &mut std::collections::HashMap<String, String>,
     model: Option<&str>,
+    effort: Option<&str>,
 ) -> Result<bool, String> {
     use meowo_agent::acp::{acp_permission_tier, AcpTier, ChatProtocol};
     let Some(agent) = meowo_agent::registry::by_id(provider) else {
@@ -179,12 +185,17 @@ fn live_switch(
     if let Some(model) = model {
         after.insert("model".into(), model.to_string());
     }
+    if let Some(effort) = effort {
+        after.insert("effort".into(), effort.to_string());
+    }
     let after = &after;
     let changed: Vec<&str> = after
         .iter()
         // 计划从「没记过」变成显式关：不算改动。
         .filter(|(k, v)| before.get(*k) != Some(*v) && !(*k == "work" && *v == "default" && !before.contains_key("work")))
         .map(|(k, _)| k.as_str())
+        // 模型、思考档三层都是下一条消息前写给 Agent，不看这里。
+        .filter(|k| *k != "model" && *k != "effort")
         .collect();
     if changed.is_empty() {
         return Ok(true);
@@ -198,7 +209,7 @@ fn live_switch(
         Some(ChatProtocol::CodexAppServer) => Ok(only(&["collaboration"])),
         Some(ChatProtocol::ClaudeStreamJson) => {
             // 进完全访问要 --dangerously-skip-permissions 启动参数，下次打开生效；从完全访问收紧当场切。
-            if !only(&["work"]) || entering_full_access || changed.contains(&"model") {
+            if !only(&["work"]) || entering_full_access {
                 return Ok(false);
             }
             // 权限档的取值就是 --permission-mode 的值（含动态读到的 dontAsk），计划开着时以计划为准。
@@ -214,10 +225,14 @@ fn live_switch(
             claude::set_permission_mode(session_id, mode).map(|_| true)
         }
         Some(ChatProtocol::Acp(spec)) => {
-            // ACP 宿主只按权限档设 mode，别的启动选项（计划、模型）在对话里不生效，打开会话时也不会带上：
-            // 照实说切不了，不写存档。
-            if !only(&[]) {
-                return Err(format!("对话界面里切不了这一项，「在终端继续」后可以在终端里切（{}）", agent.display_name()));
+            // 权限档当场写 mode；插件声明的计划选项下一条消息前写 mode 配置项。别的启动选项
+            // Agent 没有对应的配置项，照实说切不了，不写存档。
+            let plan_only: Vec<&str> = spec.plan_option.into_iter().collect();
+            if !only(&plan_only) {
+                return Err(format!("{} 在对话里切不了这一项", agent.display_name()));
+            }
+            if changed.iter().all(|k| Some(*k) != permission_option) {
+                return Ok(true);
             }
             // 完全访问带启动参数或由宿主代答的家（Antigravity），进出都要重开；只靠 mode 的家（Kimi）当场切。
             let full_access_involved = was == Some(AcpTier::FullAccess) || now == Some(AcpTier::FullAccess);
@@ -234,22 +249,67 @@ fn live_switch(
     }
 }
 
-/// 对话会话里切不了的栏：ACP 宿主只按权限档设 mode，其余会话中可切的栏（计划等）对话里不生效。
-/// Claude、Codex 的宿主每回合或当场带上这些选择，没有切不了的栏（模型另算，下次打开生效）。
+/// 对话会话里切不了的栏：ACP 宿主按权限档设 mode，插件声明了计划选项的再写计划；其余会话中可切的栏
+/// Agent 没有对应的配置项，对话里不生效。Claude、Codex 的宿主每回合或当场带上这些选择，没有切不了的栏。
 pub(crate) fn fixed_modes(provider: &str) -> Vec<String> {
     use meowo_agent::acp::ChatProtocol;
     let Some(agent) = meowo_agent::registry::by_id(provider) else {
         return Vec::new();
     };
-    if !matches!(agent.chat_protocol(), Some(ChatProtocol::Acp(_))) {
+    let Some(ChatProtocol::Acp(spec)) = agent.chat_protocol() else {
         return Vec::new();
-    }
+    };
     agent
         .launch_options()
         .iter()
-        .filter(|o| o.id != "permission" && o.id != "approval" && o.id != "model")
+        .filter(|o| o.id != "permission" && o.id != "approval" && o.id != "model" && Some(o.id) != spec.plan_option)
         .map(|o| o.id.to_string())
         .collect()
+}
+
+/// 对话里 `/fork`：同一家、同一目录起新的对话进程，从 `native_id`（Claude 会话 id、Codex thread id、
+/// ACP 会话 id）分出一段新会话，返回新会话行 id。原会话不动。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fork(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    provider: &str,
+    argv: &[String],
+    native_id: &str,
+    cwd: &str,
+    env: &[(String, String)],
+    selections: &std::collections::HashMap<String, String>,
+) -> Result<i64, String> {
+    use meowo_agent::acp::{acp_permission_tier, codex_permission_policy, ChatProtocol};
+    let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
+    let tier = acp_permission_tier(agent.launch_options(), selections);
+    match agent.chat_protocol().ok_or("这个 agent 没有对话界面")? {
+        ChatProtocol::ClaudeStreamJson => claude::fork(app, broker, argv, cwd, env, tier, native_id),
+        ChatProtocol::CodexAppServer => {
+            let policy = codex_permission_policy(agent.launch_options(), selections);
+            codex::fork(app, broker, argv, cwd, env, policy, native_id)
+        }
+        ChatProtocol::Acp(_) => {
+            let exe = argv.first().ok_or("找不到启动命令")?;
+            session::fork(app, broker, provider, exe, cwd, env, tier, native_id)
+        }
+    }
+}
+
+/// 这条对话会话能不能 `/fork`：Claude、Codex 的协议都能分叉；ACP 看这家 `initialize` 声明了没有。
+pub(crate) fn can_fork(session_id: i64) -> bool {
+    claude::is_active(session_id) || codex::is_active(session_id) || session::forkable(session_id)
+}
+
+/// 对话会话里 Agent 报的模型、思考档（见 [`options`]），当前值以存档里用户选的为准。
+pub(crate) fn chat_options(
+    session_id: i64,
+    selections: &std::collections::HashMap<String, String>,
+) -> Option<meowo_protocol::ipc::ChatOptionsDto> {
+    if !is_active(session_id) {
+        return None;
+    }
+    options::get(session_id).map(|o| options::with_selections(o, selections))
 }
 
 /// 权限栏选「计划模式」改记成计划开关（`work=plan`），选别的档则把计划关掉。没有计划栏的家不动。
@@ -302,6 +362,14 @@ pub(crate) fn reopen(
     };
     crate::watch::emit_board_changed(&app, "chat-reopen");
     result
+}
+
+/// 对话会话里 Agent 自己报的命令目录（见 [`commands`]）。进程不在跑或还没报时为 None。
+pub(crate) fn commands(session_id: i64) -> Option<Vec<meowo_protocol::ipc::ChatCommandDto>> {
+    if !is_active(session_id) {
+        return None;
+    }
+    commands::get(session_id)
 }
 
 fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {

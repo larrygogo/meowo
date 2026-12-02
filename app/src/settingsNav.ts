@@ -32,6 +32,15 @@ export function openSettingsAt(section: string): void {
 /// 设置 › 账号与用量当前选中哪个 agent 的 localStorage 键（AccountSection 读写）。
 export const SETTINGS_AGENT_KEY = "meowo-account-agent";
 
+/// 账号页（AI 提供商账号）打开时要滚到哪一家：只用一次，账号页挂载时取走（见 AccountSection）。
+export const SETTINGS_ACCOUNTS_FOCUS_KEY = "meowo-accounts-focus";
+
+/// 打开账号页并滚到 `agent` 那一家（登录、用量、多账号都在那里）。对话里的 `/usage` 用它。
+export function openAgentUsage(agent: string): void {
+  try { localStorage.setItem(SETTINGS_ACCOUNTS_FOCUS_KEY, agent); } catch { /* 隐私模式禁写：仍打开账号页 */ }
+  openSettingsAt("accounts");
+}
+
 /// 打开设置的账号与用量页并选中 `agent`（它没装时卡片上就是安装入口）。设置窗已开着时，
 /// AccountSection 订阅 storage 事件跟着切过去。
 export function openAgentSettings(agent: string): void {

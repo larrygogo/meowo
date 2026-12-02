@@ -77,6 +77,15 @@ struct AcpSession {
     stopping: AtomicBool,
     /// `session/new|resume|load` 的回包：会话进行中改权限档时据它决定写 configOption 还是 set_mode。
     opened: Value,
+    /// 对话里不给用的命令（插件声明），不进命令目录。
+    withheld: &'static [&'static str],
+    /// Agent 报的配置项（`configOptions`），随 `config_option_update` 和 set_config_option 回包更新：
+    /// 存档里选的模型、思考档、计划与这里的当前值不同，就在下一条消息前写过去。
+    config: Mutex<Vec<Value>>,
+    /// 切计划用的启动选项 id（插件声明，见 `AcpLaunchSpec::plan_option`）。
+    plan_option: Option<&'static str>,
+    /// `initialize` 声明了 `sessionCapabilities.fork`：对话里能 `/fork`（`session/fork`）。
+    forkable: bool,
 }
 
 /// 子进程 stderr 的末尾：后台线程一直读，只留最后 [`STDERR_TAIL_BYTES`] 字节。
@@ -194,6 +203,10 @@ struct Launched {
     slot: Arc<OnceLock<i64>>,
     stderr: StderrTail,
     initialized: Value,
+    /// 挂上会话表之前就到了的命令目录（多数 agent 在 session/new 应答后立刻推一次）：挂上时补用。
+    early_commands: Arc<Mutex<Option<Value>>>,
+    withheld: &'static [&'static str],
+    plan_option: Option<&'static str>,
 }
 
 impl Launched {
@@ -323,15 +336,34 @@ fn launch(
     let handler_provider = provider.to_string();
     let peer_cell: Arc<OnceLock<Arc<Peer>>> = Arc::default();
     let handler_peer = peer_cell.clone();
+    let early_commands: Arc<Mutex<Option<Value>>> = Arc::default();
+    let handler_early = early_commands.clone();
     let peer = Peer::start(Box::new(stdout), Box::new(stdin), move |msg| {
         let Some(&sid) = handler_slot.get() else {
+            if let Incoming::Notification { method, params } = &msg {
+                if method == "session/update" && params["update"]["sessionUpdate"] == "available_commands_update" {
+                    if let Ok(mut early) = handler_early.lock() {
+                        *early = Some(params["update"].clone());
+                    }
+                }
+            }
             return;
         };
         on_incoming(&handler_app, &handler_broker, &handler_provider, sid, &handler_peer, msg);
     });
     let _ = peer_cell.set(peer.clone());
 
-    let mut launched = Launched { child, pid, peer, slot, stderr, initialized: Value::Null };
+    let mut launched = Launched {
+        child,
+        pid,
+        peer,
+        slot,
+        stderr,
+        initialized: Value::Null,
+        early_commands,
+        withheld: spec.withheld_commands,
+        plan_option: spec.plan_option,
+    };
     let mut caps = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
     if let Ok(Value::Object(extra)) = serde_json::from_str::<Value>(spec.extra_client_capabilities) {
         for (k, v) in extra {
@@ -365,7 +397,20 @@ fn register(
     auto_allow: bool,
     opened: Value,
 ) {
-    let Launched { child, peer, slot, stderr, .. } = launched;
+    let forkable = fork_supported(&launched.initialized);
+    let Launched { child, peer, slot, stderr, early_commands, withheld, plan_option, .. } = launched;
+    super::commands::forget(sid);
+    super::options::forget(sid);
+    let config: Vec<Value> = opened["configOptions"].as_array().cloned().unwrap_or_default();
+    match super::options::acp_options(&config, &opened["models"]) {
+        Some(options) => super::options::set(sid, options),
+        None => super::options::forget(sid),
+    }
+    if let Some(update) = early_commands.lock().ok().and_then(|mut e| e.take()) {
+        if let Some(list) = super::commands::acp_available(&update, withheld) {
+            super::commands::set(sid, list);
+        }
+    }
     let session = Arc::new(AcpSession {
         peer: peer.clone(),
         child: Mutex::new(child),
@@ -378,6 +423,10 @@ fn register(
         stderr,
         stopping: AtomicBool::new(false),
         opened,
+        withheld,
+        config: Mutex::new(config),
+        plan_option,
+        forkable,
     });
     if let Ok(mut table) = sessions().lock() {
         table.insert(sid, session);
@@ -400,19 +449,66 @@ pub(crate) fn start(
     env: &[(String, String)],
     tier: Option<AcpTier>,
 ) -> Result<i64, String> {
+    open_new(app, broker, provider, exe, cwd, env, tier, None)
+}
+
+/// 对话里 `/fork`：拉起新进程，`session/fork` 从 `from_acp_id` 分出一个新会话，建新会话行。
+/// 这家 `initialize` 没声明 `sessionCapabilities.fork` 时失败。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fork(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    provider: &str,
+    exe: &str,
+    cwd: &str,
+    env: &[(String, String)],
+    tier: Option<AcpTier>,
+    from_acp_id: &str,
+) -> Result<i64, String> {
+    open_new(app, broker, provider, exe, cwd, env, tier, Some(from_acp_id))
+}
+
+/// 这条对话会话能不能 `/fork`（进程在跑且这家声明了分叉能力）。
+pub(crate) fn forkable(session_id: i64) -> bool {
+    get(session_id).is_some_and(|s| s.forkable)
+}
+
+fn fork_supported(initialized: &Value) -> bool {
+    initialized["agentCapabilities"]
+        .pointer("/sessionCapabilities/fork")
+        .is_some_and(|v| !v.is_null())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_new(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    provider: &str,
+    exe: &str,
+    cwd: &str,
+    env: &[(String, String)],
+    tier: Option<AcpTier>,
+    fork_from: Option<&str>,
+) -> Result<i64, String> {
     let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
     let spec = agent.acp().ok_or("这个 agent 没有对话界面")?;
     let name = agent.display_name();
     let full_access = tier == Some(AcpTier::FullAccess);
     let mut launched =
         launch(&app, &broker, provider, name, spec, exe, cwd, env, full_access).map_err(StartError::into_text)?;
-    let created = match launched.peer.request(
-        "session/new",
-        json!({"cwd": cwd, "mcpServers": []}),
-        Some(SETUP_TIMEOUT),
-    ) {
+    let (method, params, what) = match fork_from {
+        Some(from) => {
+            if !fork_supported(&launched.initialized) {
+                launched.kill();
+                return Err(format!("{name} 不支持分叉对话"));
+            }
+            ("session/fork", json!({"sessionId": from, "cwd": cwd, "mcpServers": []}), "分叉对话失败")
+        }
+        None => ("session/new", json!({"cwd": cwd, "mcpServers": []}), "建会话失败"),
+    };
+    let created = match launched.peer.request(method, params, Some(SETUP_TIMEOUT)) {
         Ok(v) => v,
-        Err(e) => return Err(launched.abort(name, "建会话失败", &e).into_text()),
+        Err(e) => return Err(launched.abort(name, what, &e).into_text()),
     };
     let Some(acp_id) = created.get("sessionId").and_then(Value::as_str).map(str::to_string) else {
         launched.kill();
@@ -730,6 +826,9 @@ pub(super) fn create_row(provider: &str, cwd: &str, acp_id: &str, pid: u32) -> R
 /// 发一句话：立刻返回，回合在后台线程里跑完后把状态写回 waiting。
 pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
+    if let Some(command) = withheld_command(&text, session.withheld) {
+        return Err(format!("/{command} 在 {} 的对话里不能用，没有发出", session.name));
+    }
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let now = crate::now_ms();
         let _ = store.on_user_prompt(session_id, &text, now);
@@ -743,6 +842,7 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
     std::thread::Builder::new()
         .name("acp-turn".into())
         .spawn(move || {
+            apply_selections(&session, session_id);
             let result = session.peer.request(
                 "session/prompt",
                 json!({
@@ -842,6 +942,8 @@ fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
     let Some(session) = sessions().lock().ok().and_then(|mut s| s.remove(&sid)) else {
         return;
     };
+    super::commands::forget(sid);
+    super::options::forget(sid);
     for request_id in session.open_requests.lock().map(|r| r.clone()).unwrap_or_default() {
         broker.cancel_external_approval(&request_id);
     }
@@ -864,8 +966,126 @@ fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
     crate::watch::emit_board_changed(app, "acp-closed");
 }
 
+/// 整条消息是一条斜杠命令、且这家声明对话里不给用：返回命令名（带参数也算）。
+/// 下一条消息发出前，把存档里选的模型、思考档、计划写给 Agent（与 Agent 当前值相同的不写）。
+/// 写不进去的照实提示，这一轮按 Agent 原来的设置发出（选择留着，不拦这句话）。
+fn apply_selections(session: &AcpSession, sid: i64) {
+    let selections = crate::session_settings::stored_selections_of(sid);
+    let config = session.config.lock().map(|c| c.clone()).unwrap_or_default();
+    for (want, label) in pending_writes(&config, &session.opened["models"], &selections, session.plan_option) {
+        let result = match &want {
+            Write::Config { id, value } => session
+                .peer
+                .request(
+                    "session/set_config_option",
+                    json!({"sessionId": session.acp_session_id, "configId": id, "value": value}),
+                    Some(SETUP_TIMEOUT),
+                )
+                .map(|reply| {
+                    if let (Some(list), Ok(mut config)) = (reply["configOptions"].as_array(), session.config.lock()) {
+                        super::options::merge_config(&mut config, list);
+                    }
+                }),
+            Write::Model(model) => session
+                .peer
+                .request(
+                    "session/set_model",
+                    json!({"sessionId": session.acp_session_id, "modelId": model}),
+                    Some(SETUP_TIMEOUT),
+                )
+                .map(|_| ()),
+        };
+        if let Err(e) = result {
+            failure::report(
+                sid,
+                failure::classify(&e.to_string()),
+                format!("{} 没接受{label}的设置，这一轮按原来的设置发出：{e}", session.name),
+                Some(error_words(&e)),
+            );
+        }
+    }
+    refresh_options(session, sid);
+}
+
+#[derive(Debug, PartialEq)]
+enum Write {
+    /// `session/set_config_option`。
+    Config { id: String, value: String },
+    /// `session/set_model`（没有模型配置项、只报了 models 状态的家）。
+    Model(String),
+}
+
+/// 存档与 Agent 当前值的差：要写的项和它在提示里的叫法。存的值不在 Agent 报的可选值里就不写。
+fn pending_writes(
+    config: &[Value],
+    models_state: &Value,
+    selections: &HashMap<String, String>,
+    plan_option: Option<&str>,
+) -> Vec<(Write, &'static str)> {
+    use super::options::{config_option, select_choices};
+    let mut out = Vec::new();
+    let mut config_write = |category: &str, wanted: Option<&String>, label: &'static str| {
+        let Some(option) = config_option(config, category) else { return false };
+        if let Some(wanted) = wanted {
+            let offered = select_choices(option).iter().any(|(value, _)| value == wanted);
+            if offered && option["currentValue"].as_str() != Some(wanted.as_str()) {
+                let id = option["id"].as_str().unwrap_or(category).to_string();
+                out.push((Write::Config { id, value: wanted.clone() }, label));
+            }
+        }
+        true
+    };
+    let model = selections.get("model");
+    let has_model_config = config_write("model", model, "模型");
+    config_write("thought_level", selections.get("effort"), "思考档");
+    if let Some(option) = plan_option {
+        config_write("mode", selections.get(option), "计划");
+    }
+    if !has_model_config {
+        if let Some(model) = model {
+            let offered = models_state["availableModels"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|m| m["modelId"] == model.as_str()));
+            if offered && models_state["currentModelId"].as_str() != Some(model.as_str()) {
+                out.push((Write::Model(model.clone()), "模型"));
+            }
+        }
+    }
+    out
+}
+
+/// 配置项变了：重算推给前端的模型、思考档清单。
+fn refresh_options(session: &AcpSession, sid: i64) {
+    let config = session.config.lock().map(|c| c.clone()).unwrap_or_default();
+    match super::options::acp_options(&config, &session.opened["models"]) {
+        Some(options) => super::options::set(sid, options),
+        None => super::options::forget(sid),
+    }
+}
+
+fn withheld_command<'a>(text: &'a str, withheld: &[&str]) -> Option<&'a str> {
+    let name = text.trim_end().strip_prefix('/')?.split_whitespace().next()?;
+    withheld.iter().any(|w| w.eq_ignore_ascii_case(name)).then_some(name)
+}
+
 fn on_update(sid: i64, params: &Value) {
     let update = &params["update"];
+    if update["sessionUpdate"] == "available_commands_update" {
+        let withheld = get(sid).map(|s| s.withheld).unwrap_or_default();
+        if let Some(list) = super::commands::acp_available(update, withheld) {
+            super::commands::set(sid, list);
+        }
+        return;
+    }
+    if update["sessionUpdate"] == "config_option_update" {
+        if let (Some(list), Some(session)) = (update["configOptions"].as_array(), get(sid)) {
+            if let Ok(mut config) = session.config.lock() {
+                super::options::merge_config(&mut config, list);
+            }
+            refresh_options(&session, sid);
+        }
+        return;
+    }
     if update["sessionUpdate"] == "agent_message_chunk" {
         if let (Some(text), Some(session)) = (update["content"]["text"].as_str(), get(sid)) {
             if let Ok(mut reply) = session.reply.lock() {
@@ -1297,6 +1517,52 @@ impl Form {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selections_are_written_by_config_category() {
+        // OpenCode 1.19.5、Kimi 2.8.1 的配置项（agents/probes/）。
+        let config = vec![
+            json!({"id": "model", "category": "model", "currentValue": "a", "options": [{"value": "a"}, {"value": "b"}]}),
+            json!({"id": "thinking", "category": "thought_level", "currentValue": "high", "options": [{"value": "off"}, {"value": "high"}]}),
+            json!({"id": "mode", "category": "mode", "currentValue": "build", "options": [{"value": "build"}, {"value": "plan"}]}),
+        ];
+        let picked = HashMap::from([
+            ("model".to_string(), "b".to_string()),
+            ("effort".to_string(), "high".to_string()),
+            ("agent".to_string(), "plan".to_string()),
+        ]);
+        let writes: Vec<_> = pending_writes(&config, &Value::Null, &picked, Some("agent")).into_iter().map(|(w, _)| w).collect();
+        assert_eq!(writes, [
+            Write::Config { id: "model".into(), value: "b".into() },
+            Write::Config { id: "mode".into(), value: "plan".into() },
+        ]);
+        // 没声明计划选项的家（Kimi、Antigravity 的 mode 是权限档）不写计划；Agent 没报的值不写。
+        let odd = HashMap::from([("model".to_string(), "zzz".to_string()), ("agent".to_string(), "plan".to_string())]);
+        assert!(pending_writes(&config, &Value::Null, &odd, None).is_empty());
+    }
+
+    #[test]
+    fn model_falls_back_to_set_model_without_a_model_config() {
+        let state = json!({"availableModels": [{"modelId": "g1"}, {"modelId": "g2"}], "currentModelId": "g1"});
+        let picked = HashMap::from([("model".to_string(), "g2".to_string())]);
+        let writes: Vec<_> = pending_writes(&[], &state, &picked, None).into_iter().map(|(w, _)| w).collect();
+        assert_eq!(writes, [Write::Model("g2".into())]);
+    }
+
+    #[test]
+    fn fork_capability_is_read_from_initialize() {
+        // Kimi 2.8.1、OpenCode 1.19.5 报了 fork，Antigravity 没报（agents/probes/）。
+        assert!(fork_supported(&json!({"agentCapabilities": {"sessionCapabilities": {"fork": {}}}})));
+        assert!(!fork_supported(&json!({"agentCapabilities": {"sessionCapabilities": {"resume": {}}}})));
+    }
+
+    #[test]
+    fn withheld_commands_are_refused_only_as_a_whole_command() {
+        assert_eq!(withheld_command("/logout", &["logout"]), Some("logout"));
+        assert_eq!(withheld_command("/LOGOUT now", &["logout"]), Some("LOGOUT"));
+        assert_eq!(withheld_command("please /logout", &["logout"]), None);
+        assert_eq!(withheld_command("/compact", &["logout"]), None);
+    }
 
     /// kimi 2.8.1 `session/new` 回包的真实形状（2026-12-01 探针）：mode 同时出现在 configOptions 与 modes 里。
     fn kimi_opened() -> Value {

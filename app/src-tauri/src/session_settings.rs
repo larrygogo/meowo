@@ -725,6 +725,13 @@ pub(crate) fn restart_guard(tui: &TuiStateArg) -> Result<(), &'static str> {
     }
 }
 
+/// 会话存档里的启动选择（对话宿主发消息前对账用）。读不到当空。
+pub(crate) fn stored_selections_of(session_id: i64) -> HashMap<String, String> {
+    crate::open_store(&crate::db_path())
+        .map(|store| stored_selections(&store, session_id))
+        .unwrap_or_default()
+}
+
 fn stored_selections(store: &meowo_store::Store, session_id: i64) -> HashMap<String, String> {
     store
         .session_launch_args(session_id)
@@ -843,9 +850,22 @@ fn apply_blocking(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         validate_modes(plugin, &declared, &dynamic)?;
+        // 只换思考档时前端不知道当前模型（Agent 没报）会带空 id：当没改模型。
+        let model = model.filter(|m| !m.is_empty());
         let before = stored_selections(&store, session_id);
-        let (live, modes) = crate::acp::apply_selection_change(session_id, &header.provider, &before, &modes, model.as_deref())?;
+        let (live, modes) = crate::acp::apply_selection_change(
+            session_id,
+            &header.provider,
+            &before,
+            &modes,
+            model.as_deref(),
+            effort.as_deref(),
+        )?;
         persist(&store, session_id, &modes, model.as_deref());
+        // 思考档只有对话会话存（终端会话的思考档由 CLI 自己记），下一条消息前由宿主写给 Agent。
+        if let Some(effort) = effort.as_deref() {
+            persist(&store, session_id, &HashMap::from([("effort".to_string(), effort.to_string())]), None);
+        }
         return Ok(SettingsOutcome::new(if live { "applied" } else { "next_open" }, session_id));
     }
     let env = session_env(&header.provider, session_id);

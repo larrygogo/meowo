@@ -170,6 +170,13 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "stop_managed_terminal",
     "attach_background_session",
     "send_background_prompt",
+    // 对话界面会话（没有终端）：发消息、中断、结束 /「在终端继续」、恢复、/clear。
+    "send_acp_prompt",
+    "cancel_acp_turn",
+    "stop_acp_session",
+    "reopen_chat_session",
+    "clear_chat_context",
+    "fork_chat_session",
     "session_launch_selections",
     "set_session_launch_selection",
     // 审批/交互提问
@@ -1556,6 +1563,30 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         "attach_background_session" => {
             let a = args!(SessionArg);
             reply(crate::managed_terminal::attach_background_session(state, a.session_id).await)
+        }
+        "send_acp_prompt" => {
+            let a = args!(SendAcpPromptArgs);
+            reply(crate::acp::send_acp_prompt(app.clone(), a.session_id, a.text).await)
+        }
+        "cancel_acp_turn" => {
+            let a = args!(SessionArg);
+            reply(crate::acp::cancel_acp_turn(a.session_id).await)
+        }
+        "stop_acp_session" => {
+            let a = args!(StopAcpSessionArgs);
+            reply(crate::acp::stop_acp_session(a.session_id, a.for_terminal).await)
+        }
+        "reopen_chat_session" => {
+            let a = args!(SessionArg);
+            reply(crate::terminal::reopen_chat_session(app.clone(), state, a.session_id).await)
+        }
+        "clear_chat_context" => {
+            let a = args!(SessionArg);
+            reply(crate::terminal::clear_chat_context(app.clone(), state, a.session_id).await)
+        }
+        "fork_chat_session" => {
+            let a = args!(SessionArg);
+            reply(crate::terminal::fork_chat_session(app.clone(), state, a.session_id).await)
         }
         "send_background_prompt" => {
             let a = args!(SendBackgroundPromptArgs);
@@ -3219,6 +3250,13 @@ Connection: close
             "send_background_prompt" => {
                 parse::<SendBackgroundPromptArgs>(br#"{"sessionId":7,"text":"go on"}"#).map(|_| ())
             }
+            // api.ts sendAcpPrompt / stopAcpSession
+            "send_acp_prompt" => {
+                parse::<SendAcpPromptArgs>(br#"{"sessionId":7,"text":"/compact"}"#).map(|_| ())
+            }
+            "stop_acp_session" => {
+                parse::<StopAcpSessionArgs>(br#"{"sessionId":7,"forTerminal":true}"#).map(|_| ())
+            }
             // api.ts:355
             "set_session_launch_selection" => parse::<SetSessionLaunchSelectionArgs>(
                 br#"{"sessionId":7,"option":"model","choice":"opus"}"#,
@@ -3363,6 +3401,10 @@ Connection: close
             | "managed_terminal_binding"
             | "managed_terminal_pending_launch"
             | "attach_background_session"
+            | "cancel_acp_turn"
+            | "reopen_chat_session"
+            | "clear_chat_context"
+            | "fork_chat_session"
             | "session_launch_selections"
             | "pending_interaction"
             | "dismiss_interactive_question" => {

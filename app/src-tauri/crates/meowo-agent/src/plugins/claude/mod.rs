@@ -1157,6 +1157,15 @@ impl AgentPlugin for Claude {
 
     /// `/btw <问题>`：旁路作答、零写入 transcript（2.1.314 探针实测，见 chat_ui::SideQuestion）。
     /// 答案区每按一次 ↓ 下移 3 行。
+    /// 对话里 `/plan` 切计划（control `set_permission_mode plan`）。
+    fn chat_host_commands(&self) -> crate::chat_ui::ChatHostCommands {
+        use crate::chat_ui::{ChatHostCommands, ChatModeCommand};
+        ChatHostCommands {
+            modes: &[ChatModeCommand { name: "plan", option: "work", choice: "plan" }],
+            usage: false,
+        }
+    }
+
     fn side_question(&self) -> Option<crate::chat_ui::SideQuestion> {
         Some(crate::chat_ui::SideQuestion {
             command: "/btw",

@@ -2166,6 +2166,146 @@ fn reopen_chat_session_blocking(
     crate::acp::reopen(app, broker, sid, &provider, &argv, &header.cc_session_id, &dir, &env, &selections)
 }
 
+/// 对话会话里的 `/clear`：清空上下文。用同样的 agent、目录、账号和启动选择起一个新的对话会话，
+/// 旧会话结束并由新会话接替（与终端里 `/clear` 换代同一条接续链：旧行从看板收起，对话页跟到新段，
+/// 时间线头部写「由上一段会话接续」）。返回新会话 id。
+#[tauri::command]
+pub(crate) async fn clear_chat_context(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    session_id: i64,
+) -> Result<i64, String> {
+    let broker = state.ptys.clone();
+    tauri::async_runtime::spawn_blocking(move || clear_chat_context_blocking(app, broker, session_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// `/clear`、`/fork` 起新对话会话要的东西：同样的 agent、目录、账号和启动选择拼出的 argv。
+struct ChatRelaunch {
+    store: meowo_store::Store,
+    header: meowo_store::store::SessionHeader,
+    dir: String,
+    /// 存档原样（含对话标记），新会话照抄。
+    stored: std::collections::HashMap<String, String>,
+    selections: std::collections::HashMap<String, String>,
+    env: Vec<(String, String)>,
+    argv: Vec<String>,
+}
+
+/// `/clear`、`/fork` 都是另起一个进程，不要求原会话的进程还在（应用重启后也能直接用）。
+fn chat_relaunch(sid: i64, command: &str) -> Result<ChatRelaunch, String> {
+    let store = open_store(&db_path())?;
+    let header = store.session_header(sid).map_err(|e| e.to_string())?;
+    if header.status == meowo_store::SessionStatus::Running.as_str() {
+        return Err(format!("Agent 还在回复，这一轮结束后再用 {command}"));
+    }
+    let agent = meowo_agent::resolve(Some(&header.provider)).ok_or("未知 agent")?;
+    let dir = header
+        .cwd
+        .clone()
+        .filter(|d| std::path::Path::new(d).is_dir())
+        .ok_or("项目目录已不存在")?;
+    let mut stored: std::collections::HashMap<String, String> = store
+        .session_launch_args(sid)
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    stored.remove(CHAT_CLEARED_MARKER);
+    let mut selections = stored.clone();
+    selections.remove(CHAT_SESSION_MARKER);
+    let profile = profile_of_session(&header.cc_session_id)
+        .or_else(|| crate::profile::active_id(agent.id().as_str()));
+    let env = launch_env_for_profile(Some(&header.provider), profile.as_deref());
+    let profile_env = crate::profile::env_of(agent.id(), profile.as_deref());
+    crate::agent_launch::check_command(agent)?;
+    let mut argv = crate::agent_launch::session_argv(agent);
+    argv.extend(crate::session_settings::args_for_selections(
+        agent,
+        &selections,
+        &profile_env,
+        Some(std::path::Path::new(&dir)),
+        false,
+    ));
+    let argv = crate::relay::augment_argv(agent.id(), argv);
+    Ok(ChatRelaunch { store, header, dir, stored, selections, env, argv })
+}
+
+/// 分叉失败是不是因为原会话的进程还占着它（ACP 家报「in use」）。
+fn fork_blocked_by_live_session(error: &str) -> bool {
+    error.to_ascii_lowercase().contains("in use")
+}
+
+/// 存档里的标记：这一段是 `/clear` 接出来的（时间线分界线写「已清空上下文」）。
+pub(crate) const CHAT_CLEARED_MARKER: &str = meowo_store::store::CONTEXT_CLEARED_KEY;
+
+fn clear_chat_context_blocking(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    sid: i64,
+) -> Result<i64, String> {
+    let r = chat_relaunch(sid, "/clear")?;
+    let new_sid = crate::acp::start(app.clone(), broker, &r.header.provider, &r.argv, &r.dir, &r.env, &r.selections)?;
+    let _ = crate::acp::stop(sid);
+    r.store
+        .supersede_session(sid, new_sid, crate::now_ms())
+        .map_err(|e| e.to_string())?;
+    let _ = r.store.mark_context_cleared(new_sid);
+    crate::watch::emit_board_changed(&app, "chat-clear");
+    Ok(new_sid)
+}
+
+/// 对话会话里的 `/fork`：从最新的回复分出一个新的对话会话（Claude `--fork-session`、Codex
+/// `thread/fork`、ACP `session/fork`），原会话照常留着。返回新会话 id。
+#[tauri::command]
+pub(crate) async fn fork_chat_session(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    session_id: i64,
+) -> Result<i64, String> {
+    let broker = state.ptys.clone();
+    tauri::async_runtime::spawn_blocking(move || fork_chat_session_blocking(app, broker, session_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn fork_chat_session_blocking(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    sid: i64,
+) -> Result<i64, String> {
+    let r = chat_relaunch(sid, "/fork")?;
+    let fork = || {
+        crate::acp::fork(
+            app.clone(),
+            broker.clone(),
+            &r.header.provider,
+            &r.argv,
+            &r.header.cc_session_id,
+            &r.dir,
+            &r.env,
+            &r.selections,
+        )
+    };
+    // ACP 家可能不许别的进程分叉一个还开着的会话（Kimi 2.8.1：「session is in use by another
+    // instance」）。只在这种报错时停掉原会话的进程再分叉一次：原会话的内容不动，下次发消息时
+    // 照常接着。别的失败原样报，不动原会话。
+    let new_sid = match fork() {
+        Ok(id) => id,
+        Err(e) if fork_blocked_by_live_session(&e) && crate::acp::is_active(sid) => {
+            let _ = crate::acp::stop(sid);
+            fork()?
+        }
+        Err(e) => return Err(e),
+    };
+    if let Ok(json) = serde_json::to_string(&r.stored) {
+        let _ = r.store.set_session_launch_args(new_sid, &json);
+    }
+    crate::watch::emit_board_changed(&app, "chat-fork");
+    Ok(new_sid)
+}
+
 /// `new_session` 的启动段：校验 cwd、翻译启动选项、由托管 PTY 裸启动 CLI，返回临时
 /// 负 id。**不 reveal**——远程桥（remote.rs）也走这里：手机新建会话时不许在宿主机
 /// 弹对话窗/开外部终端，桌面命令在外层自行补 reveal_session。
@@ -4191,3 +4331,18 @@ mod settings_restart_tests {
 #[cfg(test)]
 #[path = "tms_probe_restart.rs"]
 mod tms_probe_restart;
+
+#[cfg(test)]
+mod chat_fork_retry_tests {
+    use super::fork_blocked_by_live_session;
+
+    #[test]
+    fn only_the_in_use_error_retries() {
+        // 原文取自 Kimi 2.8.1 的 session/fork 报错（经 AcpError 格式化）。
+        assert!(fork_blocked_by_live_session(
+            "Kimi Code 分叉对话失败：ACP 错误 -32603：Internal error This session is in use by another Kimi Code CLI instance."
+        ));
+        assert!(!fork_blocked_by_live_session("这个 Agent 不支持分叉对话"));
+        assert!(!fork_blocked_by_live_session("ACP 错误 -32603：Internal error"));
+    }
+}
