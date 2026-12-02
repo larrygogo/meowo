@@ -1302,6 +1302,7 @@ export const en: Dict = {
     queueRemoveAttachment: "Remove attachment",
     queueAttachmentCount: (n: number) => n === 1 ? "1 attachment" : `${n} attachments`,
     queueHeldHead: (n: number) => n === 1 ? "1 message sends after the current task" : `${n} messages send after the current task`,
+    queueHeldByStopHead: (n: number) => n === 1 ? "Stopped. 1 message is on hold" : `Stopped. ${n} messages are on hold`,
     interruptAndSendTip: "Ctrl+Enter: interrupt the turn and send",
     interruptNow: "Interrupt",
     interruptNowTip: "Interrupt the turn without sending",

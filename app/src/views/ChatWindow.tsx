@@ -5642,6 +5642,7 @@ export function ChatWindow() {
           sessionId={sessionId}
           items={persistedQueueShown}
           busy={queueBusy}
+          heldByStop={chatSurface && queueHeldByStop && tone !== "running"}
           // 交出去之后这家 CLI 怎么处理，就怎么说：下一步就读到 = 插进当前回合；运行中不收输入就不给钮。
           deliverLabel={(() => {
             // 对话会话没法插进正在跑的回合：回合在跑时不给钮，按停止后才给「现在交给 Agent」。

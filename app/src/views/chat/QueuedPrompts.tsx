@@ -27,6 +27,7 @@ export function QueuedPrompts({
   onChanged,
   onError,
   deliverLabel,
+  heldByStop = false,
 }: {
   sessionId: number;
   items: readonly QueuedPromptDto[];
@@ -39,6 +40,8 @@ export function QueuedPrompts({
   /** 队首发送钮的说法，按这家 CLI 收到运行中输入后怎么处理来定（下一步就读到 = 立即插入当前回合）。
    *  null = 这家运行中不收输入，交出去只会报错，不给这颗钮。缺省「现在交给 Agent」。 */
   deliverLabel?: string | null;
+  /** 用户按了停止：排着的不会自己发出，标题照实说，不再说「结束后发送」。 */
+  heldByStop?: boolean;
 }) {
   const t = useT();
   const sendLabel = deliverLabel === undefined ? t.chat.queueDeliver : deliverLabel;
@@ -207,7 +210,7 @@ export function QueuedPrompts({
 
   return <section ref={stackRef} className="chat-queued-stack chat-prompt-queue" aria-label={t.chat.queueLabel}>
     {/* 只数还会自动发出的；投递失败的不会自己走，不算进「结束后发送」。 */}
-    {heldCount > 0 && <div className="chat-queued-head"><span>{t.chat.queueHeldHead(heldCount)}</span></div>}
+    {heldCount > 0 && <div className="chat-queued-head"><span>{heldByStop ? t.chat.queueHeldByStopHead(heldCount) : t.chat.queueHeldHead(heldCount)}</span></div>}
     {items.map((item) => <div
       key={item.id}
       data-queue-id={item.id}
