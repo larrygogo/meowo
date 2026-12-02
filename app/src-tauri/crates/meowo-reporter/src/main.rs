@@ -196,7 +196,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let canonical_event = meowo_agent::by_id(&provider).map_or(ev.hook_event_name.as_str(), |p| {
         p.canonical_event(&ev.hook_event_name)
     });
-    let hook_decides = meowo_agent::by_id(&provider).is_some_and(|p| p.permission_hook_decides());
+    // 对话界面宿主拉起的进程（带 MEOWO_CHAT_HOST）由宿主经协议问权限、出提问卡：hook 这边再拦一次
+    // 会多出一张卡，或者抢在宿主前面把提问答掉。只留状态上报。
+    let hook_decides = meowo_agent::by_id(&provider).is_some_and(|p| p.permission_hook_decides())
+        && std::env::var_os(meowo_agent::acp::CHAT_HOST_ENV).is_none();
     // 会挂起等 GUI 作答的两类事件（审批、提问代答）声明了几分钟的时限，不能按普通事件掐断。
     let waits_for_user = hook_decides
         && (canonical_event == "PermissionRequest"

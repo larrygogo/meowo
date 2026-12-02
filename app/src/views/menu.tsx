@@ -189,6 +189,10 @@ export function Dropdown<T extends string | number>({
     tag?: string;
     /** 选不到：按钮禁用，文字用禁用色（说明写原因）。 */
     disabled?: boolean;
+    /** 分区：与上一项不同时中间画一条分隔线（权限菜单分三区）。 */
+    section?: number;
+    /** 图标前的灰字前缀（「与所有智能体相同 ·」），不跟着高风险档变色。 */
+    prefix?: string;
   }[];
   onChange: (v: T) => void;
   /** 水平对齐：默认右对齐（设置页行尾）；`"left"` 左对齐并钉成按钮宽（新建会话的整宽表单）。 */
@@ -212,7 +216,8 @@ export function Dropdown<T extends string | number>({
         disabled={disabled}
         onClick={toggle}
       >
-        <span className="dd-val">
+        <span className={"dd-val" + (cur?.risky ? " risk" : "")}>
+          {cur?.prefix && <span className="dd-prefix">{cur.prefix}</span>}
           {cur?.icon && <span className="dd-ico">{cur.icon}</span>}
           <span className="dd-label">{cur?.label ?? ""}</span>
         </span>
@@ -227,7 +232,10 @@ export function Dropdown<T extends string | number>({
       </span>
       {open && (
         <div className="dd-menu" role="listbox" ref={menuRef} style={{ position: "fixed", top: pos.top, bottom: pos.bottom, left: pos.left, right: pos.right, width: pos.width }}>
-          {options.map((o, index) => (
+          {options.map((o, index) => [
+            index > 0 && o.section !== undefined && o.section !== options[index - 1].section
+              ? <div className="dd-sep" role="separator" key={"sep:" + index} />
+              : null,
             <button
               type="button"
               role="option"
@@ -245,6 +253,7 @@ export function Dropdown<T extends string | number>({
               }}
             >
               <span className="dd-val">
+                {o.prefix && <span className="dd-prefix">{o.prefix}</span>}
                 {o.icon && <span className="dd-ico">{o.icon}</span>}
                 <span className="dd-label">
                   {o.label}
@@ -256,8 +265,8 @@ export function Dropdown<T extends string | number>({
               {columns
                 ? <span className="dd-check-slot" aria-hidden="true">{o.value === value && <CheckIcon className="dd-check" />}</span>
                 : o.value === value && <CheckIcon className="dd-check" />}
-            </button>
-          ))}
+            </button>,
+          ])}
         </div>
       )}
     </div>

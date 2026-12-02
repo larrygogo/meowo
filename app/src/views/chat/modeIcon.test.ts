@@ -9,10 +9,15 @@ const optionOf = (provider: string, id: string) => {
 };
 
 // 第四轮 L4：手机工具栏的模式胶囊只剩图标，图标必须按当前档变化；同一栏里每档图标不同。
+// 权限档按统一档位取图标，同一档在各家相同（2026-12-01 用户：「颜色和图标也要一致」）。
 describe("模式胶囊图标按档变化", () => {
   const cases: [string, string, Record<string, string>][] = [
-    ["codex", "approval", { default: "shield", readOnly: "shield-lock", ask: "shield-half", approveForMe: "shield-spark", yolo: "shield-warn" }],
-    ["kimi", "permission", { manual: "shield-check", yolo: "shield-half", auto: "shield-warn" }],
+    ["claude", "permission", { default: "hand", acceptEdits: "file-pen", auto: "shield-check", bypassPermissions: "shield-warn", own: "terminal" }],
+    ["claude", "work", { default: "lightbulb", plan: "lightbulb-on" }],
+    ["codex", "approval", { ask: "hand", approveForMe: "shield-check", yolo: "shield-warn", readOnly: "shield-lock", default: "terminal" }],
+    ["kimi", "permission", { manual: "hand", yolo: "shield-check", auto: "shield-warn" }],
+    ["antigravity", "approval", { "accept-edits": "file-pen", auto: "shield-check", fullAccess: "shield-warn" }],
+    ["antigravity", "work", { default: "lightbulb", plan: "lightbulb-on" }],
     ["opencode", "agent", { build: "agent", plan: "lightbulb-on" }],
 
     ["codex", "collaboration", { default: "lightbulb", plan: "lightbulb-on" }],
@@ -28,16 +33,6 @@ describe("模式胶囊图标按档变化", () => {
       for (const name of names) expect(modeIconGlyph(name)).toBeTruthy();
     });
   }
-
-  /// 生产缺口（2026-11-26 发现）：antigravity 的 auto（改文件不问、危险命令才问）与 accept-edits（改文件
-  /// 不问、命令都问）在 modeIconName 里都落到 `edits === "never"` → 笔形盾牌，同一栏两档同图标。
-  /// 这里写的是应有结果（auto 越界才问用半盾），用 it.fails 标住：修好 modeIcon.ts 后并回上面的表。
-  it("antigravity.approval：三档图标互不相同", () => {
-    const option = optionOf("antigravity", "approval");
-    const names = option.choices.map((choice) => modeIconName(option, "approval", choice.id));
-    expect(Object.fromEntries(option.choices.map((choice, index) => [choice.id, names[index]]))).toEqual({ auto: "shield-half", "accept-edits": "shield-pen", plan: "shield-plan" });
-    expect(new Set(names).size).toBe(names.length);
-  });
 
   it("高风险档一律叹号盾牌（按钮另配危险色）", () => {
 

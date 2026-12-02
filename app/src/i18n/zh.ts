@@ -2,6 +2,7 @@
 // 注意：「(未命名会话)」是数据库 sentinel 不在此处——展示层用 sticker.waitingFirstInput 映射。
 import type { ReactNode } from "react";
 import { attachmentInstructionZh } from "./attachmentInstruction";
+import type { PermissionTier } from "./permissionTiers";
 import statusVocab from "./statusVocab.json";
 
 // 状态词表（会话状态、待处理请求、送达状态）：词只在 statusVocab.json 里写一遍，这里挂成 t.vocab。
@@ -42,6 +43,18 @@ function zhCountdown(text: string): string {
   if (m !== undefined) return `${m} 分${s !== undefined ? ` ${String(s).padStart(2, "0")} 秒` : ""}`;
   return s !== undefined ? `${s} 秒` : `${text} `;
 }
+
+// 权限档名字按档只写一次，各家共用（见 permissionTiers.ts）；菜单里不配解释（2026-12-01 用户要求）。
+const tierName: Record<PermissionTier, string> = {
+  ask: "请求批准",
+  acceptEdits: "接受编辑",
+  auto: "替我批准",
+  fullAccess: "完全访问",
+  plan: "计划模式",
+  readOnly: "只读",
+  claudeOwn: "使用 Claude 自己的设置",
+  codexOwn: "使用 Codex 自己的设置",
+};
 
 export const zh = {
   // BCP-47 locale：日期/时刻格式化走 Intl（12/24 小时制、月日顺序随语言），不再手拼。
@@ -266,42 +279,22 @@ export const zh = {
     launchOption: {
       model: "模型",
       permission: "权限",
-      approval: "审批",
+      approval: "权限",
       work: "工作模式",
       collaboration: "协作模式",
       agent: "Agent",
     } as Record<string, string>,
+    // 权限档的统一名字（PERMISSION_TIER_OF 按档位的说明键查）。
+    permissionTier: tierName,
     launchChoice: {
       "model.default": "默认",
-      "permission.default": "默认",
-      "permission.plan": "计划模式",
-      "permission.acceptEdits": "自动接受编辑",
-      "permission.bypassPermissions": "跳过权限确认",
-      "approval.default": "默认",
-      "approval.readOnly": "只读沙箱",
-      "approval.fullAuto": "全自动",
-      "approval.autoEdit": "自动接受编辑",
-      "approval.yolo": "全自动（无沙箱）",
-      "permission.auto": "永不询问（自动决策）",
-      "permission.yolo": "按需询问（常规操作自动批准）",
       "work.default": "默认",
       "work.plan": "计划模式",
       "collaboration.default": "默认",
       "collaboration.plan": "计划模式",
     } as Record<string, string>,
-    // 每档一行「什么自动做、什么仍会问你」（对照 Kimi 权限菜单的 *Desc）：档名只是代号，
-    // 选档时真正要比较的是后果。键同 launchChoice；codex 的默认审批档跟随 CLI 配置，不配。
+    // 每档一行说明，按权限档统一取（permissionTiers.ts）。
     launchChoiceDesc: {
-      "permission.default": "读取自动，修改和命令都先问你",
-      "permission.plan": "只调研和出计划，不改文件",
-      "permission.acceptEdits": "改文件自动，跑命令先问你",
-      "permission.bypassPermissions": "所有操作直接执行，不再询问",
-      "permission.yolo": "常规操作自动，高危操作仍会问你",
-      "permission.auto": "全部自动完成，只有计划仍需审阅",
-      "approval.readOnly": "只能读，修改和命令都被拦下",
-      "approval.fullAuto": "沙箱内自动执行，越界才问你",
-      "approval.autoEdit": "改文件自动，跑命令先问你",
-      "approval.yolo": "所有操作直接执行，不再询问",
     } as Record<string, string>,
     // 高风险档(契约 LaunchChoice.risk=true)的副标题:与普通档拉开视觉,一句话说清代价。
     riskyChoiceSub: "跳过人工确认，Agent 可自主执行高风险操作",
@@ -382,7 +375,8 @@ export const zh = {
       // 「Accept-edits mode: file edits auto-approved」
       "antigravity.approval.acceptEdits": "自动改文件，跑命令仍先问",
       // 「Plan mode: research & plan only」
-      "antigravity.approval.plan": "只调研和出方案，不改文件",
+      "antigravity.work.plan": "只调研和出方案，不改文件",
+      "antigravity.work.default": "按权限档执行",
       "codex.approval.default": "按 Codex 配置文件的设置",
       // Codex 0.167 /permissions「Read workspace files, with approval required for edits or internet access」
       "codex.approval.readOnly": "只读工作区，改文件或联网要问",
@@ -399,7 +393,8 @@ export const zh = {
       "opencode.agent.build": "默认 Agent，按配置的权限执行",
       // API「Plan mode. Disallows all edit tools.」；文档「shell commands remain permission-controlled」
       "opencode.agent.plan": "不能用编辑工具，命令按权限问",
-      "claude.permission.plan": "只读分析，最后给出方案",
+      "claude.work.plan": "只读分析，最后给出方案",
+      "claude.work.default": "按权限档执行",
       "claude.permission.acceptEdits": "自动改文件，跑命令仍先问",
       "claude.permission.bypassPermissions": "跳过所有权限确认",
     } as Record<string, string>,
@@ -616,6 +611,7 @@ export const zh = {
     settingsFirstTurn: "第一条消息正在处理，会话建好后再切",
     // 会话没在跑：选择记成下次打开的启动参数（做空 M4）。
     settingsNextOpen: "会话没在运行，下次打开时生效",
+    settingsNextOpenChat: "已记下，下次打开这个会话时生效",
     settingsNeedsNewSession: "恢复的会话无法收紧权限，请新建会话",
     settingsModeUnsupported: "这个会话不能在对话里切这一项",
     settingsUnconfirmed: "已切换，发送下一条消息时会确认是否生效",
@@ -709,6 +705,7 @@ export const zh = {
     // 远程没有终端页：超时放行后终端表单经屏幕识别回到手机上作答，不必回桌面端。
     questionExpiredRemote: "提问卡已超时收起。还没回答的话，点「操作终端」作答",
     questionSettledNotice: "该提问已在别处处理或已结束",
+    questionCancelledNotice: "该提问已取消",
     questionTransferredNotice: "已转到终端页，请继续作答",
     questionTransferredNoticeRemote: "已改为逐题作答，终端显示题目后可以继续",
     terminalApprovalBanner: "有 1 条待批准的请求",
@@ -957,6 +954,9 @@ export const zh = {
     approvalTool: "请求工具",
     approvalInput: "完整参数",
     approvalCommand: "命令",
+    approvalCwd: "工作目录",
+    approvalWriteRoot: "需要写入",
+    approvalChanges: "改动",
     // 长命令详情的两个出口:展开全部(摘掉 pre 限高)与复制命令(见 ApprovalCommandDetail)。
     approvalExpand: "展开全部",
     approvalCollapse: "收起",
@@ -1426,6 +1426,10 @@ export const zh = {
     acpContinueInTerminal: "在终端继续",
     acpContinuing: "正在切到终端",
     acpContinueBusy: "这一轮结束后可切换",
+    acpFailureAuth: (name: string) => `${name} 没登录或登录已失效`,
+    acpFailureProvider: (name: string) => `${name} 没接受这条消息`,
+    acpFailureLogin: "去登录",
+    acpOpenInTerminal: "在终端打开",
     sendEchoTimeout: "消息没进入终端，未发出。终端可能停在启动询问上",
     terminalStreamStalled: "终端画面卡住了，不会自行恢复。点「结束并恢复」即可，对话记录不受影响。",
     // 初始化 25s 超时（撤遮罩后的黑屏说明，见 ManagedTerminal 的 initTimedOut）。
@@ -1979,18 +1983,18 @@ export const zh = {
       collaboration: "协作模式",
       agent: "Agent",
       work: "工作模式",
-      approval: "审批策略",
+      approval: "权限模式",
       sandbox: "沙箱",
     } as Record<string, string>,
     modeNames: {
       default: "默认",
-      manual: "手动确认",
-      acceptEdits: "自动接受编辑",
-      plan: "计划模式",
+      manual: tierName.ask,
+      acceptEdits: tierName.acceptEdits,
+      plan: tierName.plan,
       build: "构建",
-      auto: "自动",
+      auto: tierName.auto,
       yolo: "YOLO",
-      bypassPermissions: "跳过权限确认",
+      bypassPermissions: tierName.fullAccess,
       dontAsk: "不询问",
       untrusted: "只有可信命令无需批准",
       "on-request": "按需审批",
@@ -2004,17 +2008,10 @@ export const zh = {
     // composer 权限 pill 的简短显示（对齐 Kimi 的「必要时询问」）：新会话菜单仍用
     // launchChoice 的完整说明，这里只负责按钮上的一行字。
     modeShortNames: {
-      "permission.yolo": "必要时询问",
-      "permission.manual": "总是询问",
-      "permission.auto": "自动",
-      "permission.default": "默认",
-      "permission.plan": "计划模式",
-      "permission.bypassPermissions": "跳过权限确认",
     } as Record<string, string>,
     // 只在运行中出现、启动项里没有的模式（Claude 的 auto / dontAsk）的一行说明，
     // 与 launchChoiceDesc 同一用途。按值取，只用于权限维度。
     modeDesc: {
-      auto: "安全操作自动，有风险的才问你",
       dontAsk: "未预先允许的操作一律拒绝",
     } as Record<string, string>,
     // 工具行的简短动作名（对齐 Kimi 的 tools.label.*）：运行/读取/写入/编辑…
@@ -2673,6 +2670,11 @@ export const zh = {
     chatUi: "新会话用对话界面",
     // 设置 › Agent 名单：已装一组、没装一组，点行就地展开。
     rosterInstalled: "已安装",
+    // 所有 agent 共用的权限，各行可单独设。
+    permissionAll: "权限",
+    permissionAllHint: "每个 Agent 不经询问能做什么，下面可以给某个 Agent 单独设",
+    permissionSameAsAll: "与所有 Agent 相同",
+    permissionEachOwn: "各 Agent 自己的设置",
     rosterAvailable: "可以安装",
     rosterRecheck: "重新检测",
     rosterRecheckTip: "重新读取 PATH，再检测一遍装了哪些 Agent",
@@ -2686,6 +2688,11 @@ export const zh = {
     rosterOpenAs: "打开方式",
     rosterOpenChat: "对话",
     rosterOpenTerminal: "终端",
+    // 没有对话界面的 agent：切换的位置上写明只能用终端，悬停说原因（2026-12-01，不再静默没有切换）。
+    rosterTerminalOnly: "仅终端",
+    rosterTerminalOnlyHint: (name: string) => `${name} 还没接对话界面，新会话在终端里打开`,
+    rosterChatNeedsVersionShort: (min: string) => `对话界面需要 v${min} 以上`,
+    rosterChatNeedsVersion: (name: string, min: string) => `${name} 升到 ${min} 以上才能用对话界面，现在新会话在终端里打开`,
     rosterExtensions: "扩展",
     rosterExtensionsHint: "技能、MCP 服务和钩子",
     rosterExtensionsView: "查看",

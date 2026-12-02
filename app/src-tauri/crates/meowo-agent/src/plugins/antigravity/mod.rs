@@ -124,7 +124,40 @@ static VARIANTS: [Variant; 1] = [Variant {
 
 pub struct Antigravity;
 
+/// 对话界面：`agy acp`，ACP 会话与终端共用 agy 的对话库，
+/// 恢复用 `--conversation`。
+/// - `AGY_CLI_DISABLE_AUTO_UPDATE`：防 Windows 上后台自更新抢焦点、中途换二进制（Orca 同款）。
+/// - 最低 1.5.5（Orca `antigravity-host-acp.ts`）。
+/// - mode：请求批准 = default，接受编辑 = accept-edits，替我批准 = auto（agy 1.5.21 的 availableModes 实有，
+///   「批准编辑和安全命令，不可逆操作前再问」）。完全访问 = 启动时加
+///   `--dangerously-skip-permissions`，仍来问的权限请求由宿主直接允许（Orca `fullAccessAtLaunch` /
+///   `fullAccessAnswersRequests`）。
+static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
+    args: &["acp"],
+    env: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
+    min_version: "1.5.5",
+    modes: crate::acp::AcpModes {
+        ask: Some("default"),
+        accept_edits: Some("accept-edits"),
+        auto: Some("auto"),
+        full_access: Some("default"),
+    },
+    full_access_args: &["--dangerously-skip-permissions"],
+    full_access_answers_requests: true,
+    extra_client_capabilities: r#"{"elicitation":{"form":{}}}"#,
+};
+
 impl AgentPlugin for Antigravity {
+    fn acp(&self) -> Option<&'static crate::acp::AcpLaunchSpec> {
+        Some(&ACP)
+    }
+
+    /// 对话界面里 agent 的提问（ACP `elicitation/create` 表单、Antigravity 的 `interaction_` 请求）由宿主
+    /// 做成提问卡（acp/session.rs），走 broker 的提问通道作答。终端会话不经这条路。
+    fn broker_question(&self) -> Option<&'static crate::caps::BrokerQuestionCap> {
+        Some(&crate::caps::BrokerQuestionCap)
+    }
+
     fn id(&self) -> AgentId {
         id::ANTIGRAVITY
     }
@@ -213,20 +246,10 @@ impl AgentPlugin for Antigravity {
     /// Shift+Tab 切过去，所以不列（列了做不到）。
     fn launch_options(&self) -> &'static [crate::LaunchOption] {
         use crate::{Ask, LaunchChoice, LaunchOption, ModeSwitch, ModeTraits};
-        static OPTIONS: [LaunchOption; 1] = [LaunchOption {
+        static OPTIONS: [LaunchOption; 2] = [LaunchOption {
             id: "approval",
             default: "auto",
             choices: &[
-                LaunchChoice {
-                    id: "auto",
-                    label: "auto",
-                    args: &["--mode", "auto"],
-                    risk: false,
-                    // 占位文字原文「Auto mode: edits & safe commands auto-approved」。
-                    traits: Some(ModeTraits::new(Ask::Never, Ask::Risky, false)),
-                    desc: Some("antigravity.approval.auto"),
-                    server: None,
-                },
                 LaunchChoice {
                     id: "accept-edits",
                     label: "accept-edits",
@@ -238,13 +261,53 @@ impl AgentPlugin for Antigravity {
                     server: None,
                 },
                 LaunchChoice {
+                    id: "auto",
+                    label: "auto",
+                    args: &["--mode", "auto"],
+                    risk: false,
+                    // 占位文字原文「Auto mode: edits & safe commands auto-approved」。
+                    traits: Some(ModeTraits::new(Ask::Never, Ask::Risky, false)),
+                    desc: Some("antigravity.approval.auto"),
+                    server: None,
+                },
+                // 完全访问（1.5.20 `agy --help` 顶层参数；Orca 的终端完全访问参数同此）。
+                LaunchChoice {
+                    id: "fullAccess",
+                    label: "dangerously-skip-permissions",
+                    args: &["--dangerously-skip-permissions"],
+                    risk: true,
+                    traits: Some(ModeTraits::new(Ask::Never, Ask::Never, false)),
+                    desc: Some("antigravity.approval.fullAccess"),
+                    server: None,
+                },
+            ],
+            switch: ModeSwitch::Restart,
+            resume_upgrade_only: false,
+            in_session_only: false,
+        },
+        // 计划模式单独一栏（2026-12-01 用户：计划和权限不互斥）。CLI 里同是 `--mode` 的值：这一栏排在
+        // 权限栏之后，选了计划时同名参数后者覆盖前者（resolve_launch_args）。
+        LaunchOption {
+            id: "work",
+            default: "default",
+            choices: &[
+                LaunchChoice {
+                    id: "default",
+                    label: "Default",
+                    args: &[],
+                    risk: false,
+                    traits: None,
+                    desc: Some("antigravity.work.default"),
+                    server: None,
+                },
+                LaunchChoice {
                     id: "plan",
                     label: "plan",
                     args: &["--mode", "plan"],
                     risk: false,
                     // 「Plan mode: research & plan only」。
-                    traits: Some(ModeTraits::new(Ask::Blocked, Ask::Blocked, true)),
-                    desc: Some("antigravity.approval.plan"),
+                    traits: Some(ModeTraits::new(Ask::Blocked, Ask::Inherit, true)),
+                    desc: Some("antigravity.work.plan"),
                     server: None,
                 },
             ],

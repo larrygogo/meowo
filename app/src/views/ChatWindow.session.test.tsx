@@ -532,6 +532,54 @@ describe("ChatWindow", () => {
     )).toBe(false);
   });
 
+  // 对话里开的会话（启动选项带对话标记）：「恢复」在对话里重新打开，不拉终端；打不开时说原因，并给「在终端打开」。
+  it("对话界面的会话结束后，恢复回到对话；失败时可改在终端打开", async () => {
+    window.history.replaceState({}, "", "/?sessionId=21");
+    invoke.mockImplementation((command: string) => {
+      if (command === "session_launch_selections") return Promise.resolve({ "meowo.ui": "chat", permission: "default" });
+      if (command === "get_chat_history") return Promise.resolve({
+        sessionId: 21, title: "对话", status: "ended", provider: "claude", cwd: "C:/repo",
+        supported: true, offset: 0, reset: false, pendingReview: null, items: [], connected: false,
+        ptyManaged: false,
+      });
+      if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
+      if (command === "reopen_chat_session") return Promise.reject("Claude Code 版本太低，用不了对话界面");
+      if (command === "managed_terminal_snapshot") return Promise.resolve({ sessionId: 21, active: false, managed: false, data: "", startOffset: 0, endOffset: 0, exited: false, exitCode: null });
+      return Promise.resolve();
+    });
+    render(<ChatWindow />);
+    expect(await screen.findByText(zh.chat.composerGateEnded)).toBeTruthy();
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    fireEvent.click(screen.getByRole("button", { name: "恢复会话" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("reopen_chat_session", { sessionId: 21 }));
+    expect(invoke.mock.calls.some((call) => call[0] === "start_managed_terminal")).toBe(false);
+    expect((await screen.findAllByText(/版本太低/)).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: zh.chat.acpOpenInTerminal }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_managed_terminal", expect.objectContaining({ sessionId: 21 })));
+  });
+
+  // 终端里开的会话（或「在终端继续」过的），这家改成对话以后，恢复仍在终端里，不换通道。
+  it("终端会话在这家改成对话后，恢复仍在终端", async () => {
+    window.history.replaceState({}, "", "/?sessionId=22");
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_settings") return Promise.resolve({ agent_ui: { claude: "chat" } });
+      if (command === "session_launch_selections") return Promise.resolve({ permission: "default" });
+      if (command === "get_chat_history") return Promise.resolve({
+        sessionId: 22, title: "终端", status: "ended", provider: "claude", cwd: "C:/repo",
+        supported: true, offset: 0, reset: false, pendingReview: null, items: [], connected: false,
+        ptyManaged: false,
+      });
+      if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
+      if (command === "managed_terminal_snapshot") return Promise.resolve({ sessionId: 22, active: false, managed: false, data: "", startOffset: 0, endOffset: 0, exited: false, exitCode: null });
+      return Promise.resolve();
+    });
+    render(<ChatWindow />);
+    expect(await screen.findByText(zh.chat.composerGateEnded)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "恢复会话" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_managed_terminal", expect.objectContaining({ sessionId: 22 })));
+    expect(invoke.mock.calls.some((call) => call[0] === "reopen_chat_session")).toBe(false);
+  });
+
   // 恢复失败且这家 agent 已不在本机：门卡给「去安装」，点了去设置 › Agent 并选中它；手机远程页不给。
   it.each([false, true])("恢复失败且 agent 没装时给「去安装」，手机远程页不给（远程=%s）", async (remote) => {
     window.history.replaceState({}, "", "/?sessionId=21");
@@ -1342,6 +1390,30 @@ describe("ChatWindow", () => {
     expect(await screen.findByText("跑构建")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "允许一次" })).toBeNull());
+    expect(screen.queryByText(zh.chat.approvalClearedNotice)).toBeNull();
+  });
+
+  // redteam-1 P5：对话界面里用户中断回合，宿主撤卡时事件带 endedStatus=cancelled，提示条照实说「已取消」。
+  it("撤卡事件带了结局时照实提示，不说「在别处处理」", async () => {
+    window.history.replaceState({}, "", "/?sessionId=15");
+    const request = {
+      sessionId: 15, requestId: "request-15", provider: "claude", toolName: "Write",
+      description: "写文件", input: "{}", permissionSuggestions: [],
+    };
+    let pending: unknown = request;
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_chat_history") return Promise.resolve({
+        sessionId: 15, title: "审批", status: "running", provider: "claude", cwd: "C:/repo",
+        supported: true, offset: 0, reset: false, pendingReview: "approval", items: [],
+      });
+      if (command === "pending_interaction") return Promise.resolve({ approval: pending, question: null });
+      return Promise.resolve();
+    });
+    render(<ChatWindow />);
+    expect(await screen.findByText("写文件")).toBeTruthy();
+    pending = null;
+    act(() => { eventListeners.get("pending-approval-cleared")?.({ payload: { ...request, endedStatus: "cancelled" } }); });
+    expect(await screen.findByText(zh.chat.approvalCancelledNotice)).toBeTruthy();
     expect(screen.queryByText(zh.chat.approvalClearedNotice)).toBeNull();
   });
 

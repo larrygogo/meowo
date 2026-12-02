@@ -1,0 +1,956 @@
+//! Claude 的对话界面宿主：拉起 `claude -p --input-format stream-json --output-format stream-json`，
+//! 在 stdio 上说 Agent SDK 同款的控制协议（同 Orca 用 Agent SDK 驱动本机 claude）。一个进程一个会话。
+//!
+//! 和 ACP 宿主（[`super::session`]）同一个分工（decisions D11）：对话内容不经这里转发，对话页照旧读
+//! `~/.claude/projects/<cwd>/<id>.jsonl`。这里只做：
+//! 1. 用 `--session-id` 预先定下 Claude 的会话 id，建会话行（`cc_session_id` 就是它，transcript 文件名
+//!    也是它；hook 上报落到同一行，左侧只有一行）；
+//! 2. 发消息（`type: user`）、中断（控制请求 `interrupt`），按 `result` 收回合；
+//! 3. 权限请求（控制请求 `can_use_tool`，`--permission-prompt-tool stdio` 打开）接现有审批卡；
+//! 4. 进程退出时收尾会话行，撤掉挂着的卡。
+//!
+//! 协议形状（2.1.333 实测）：
+//! - 宿主 → CLI：`{"type":"control_request","request_id":…,"request":{"subtype":"initialize"|"interrupt"}}`、
+//!   `{"type":"user","message":{"role":"user","content":[…]},"parent_tool_use_id":null,"session_id":…}`、
+//!   `{"type":"control_response","response":{"subtype":"success","request_id":…,"response":{"behavior":…}}}`；
+//! - CLI → 宿主：`system`/`assistant`/`user`/`result` 消息，`control_request`（`can_use_tool`）、
+//!   `control_cancel_request`、`control_response`。
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use meowo_protocol::broker::{ApprovalDecision, ApprovalRequest};
+use serde_json::{json, Value};
+
+/// 握手的等待上限：claude 冷启动要跑 SessionStart hook、连 MCP，实测数秒。
+const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
+/// 权限卡等人作答的上限，与 hook 审批同一口径。
+/// 审批卡不设时限：一直等到作答、撤回（中断、退出）或进程结束。用户离开一会儿回来，卡还在、回合没被打断。
+const APPROVAL_TIMEOUT: Duration = Duration::MAX;
+/// 单行上限：超长行整行丢弃，防止对端写坏把内存吃光（同 ACP 传输层）。
+const MAX_LINE: usize = 16 * 1024 * 1024;
+/// 启动失败时报给用户的 stderr 尾巴长度。
+const STDERR_TAIL: usize = 2000;
+
+/// 宿主自己占用的参数：用户在设置里填的启动参数、启动选项翻出来的参数里有这些就丢掉（同 Orca
+/// `claude-structured-launch-args.ts` 的 OWNED_FLAGS）。权限档由 [`meowo_agent::acp::claude_permission_args`]
+/// 按档另给；唯一保留的是计划模式 `--permission-mode plan`（它不是权限档，单独一栏）。
+const OWNED_FLAGS: &[&str] = &[
+    "print",
+    "input-format",
+    "output-format",
+    "json-schema",
+    "verbose",
+    "resume",
+    "continue",
+    "session-id",
+    "fork-session",
+    "resume-session-at",
+    "no-session-persistence",
+    "permission-mode",
+    "dangerously-skip-permissions",
+    "allow-dangerously-skip-permissions",
+    "permission-prompt-tool",
+    "permission-prompts",
+    "replay-user-messages",
+    "include-partial-messages",
+];
+
+struct ClaudeSession {
+    stdin: Mutex<ChildStdin>,
+    child: Mutex<Child>,
+    /// Claude 自己的会话 id（`--session-id`），也是 transcript 文件名。
+    claude_session_id: String,
+    /// 宿主发出的控制请求（initialize、interrupt）在等的应答。
+    pending: Mutex<HashMap<String, Sender<Value>>>,
+    next_id: AtomicU64,
+    /// 还没答的权限请求：CLI 的控制请求 id → 审批表里的 request_id。中断、CLI 撤销或退出时撤卡。
+    open_requests: Mutex<HashMap<String, String>>,
+    broker: crate::pty::PtyBroker,
+    /// stderr 的尾巴：启动失败（未登录、参数不认）时拿它说清原因。
+    stderr_tail: Arc<Mutex<String>>,
+    /// 完全访问：除提问外的权限请求直接允许，不弹卡。对话里收紧权限时随 [`set_permission_mode`] 清掉。
+    full_access: std::sync::atomic::AtomicBool,
+    /// 是用户（或在终端继续）主动结束的：进程退出时不当成意外报错。
+    stopping: std::sync::atomic::AtomicBool,
+    /// 用户点了中断，这一轮的 `result` 不算失败（CLI 会带 errors 收场）。
+    interrupted: std::sync::atomic::AtomicBool,
+}
+
+impl ClaudeSession {
+    fn write(&self, msg: &Value) -> Result<(), String> {
+        let mut line = serde_json::to_vec(msg).map_err(|e| e.to_string())?;
+        line.push(b'\n');
+        let mut w = self
+            .stdin
+            .lock()
+            .map_err(|_| "Claude 进程的 stdin 锁失效")?;
+        w.write_all(&line)
+            .and_then(|_| w.flush())
+            .map_err(|e| format!("写入 Claude 进程失败：{e}"))
+    }
+
+    /// 发一个控制请求；`wait` 为 Some 时等应答（返回 response 字段），否则不等。
+    fn control(&self, request: Value, wait: Option<Duration>) -> Result<Value, String> {
+        let id = format!("meowo-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
+        let rx = wait.map(|_| {
+            let (tx, rx) = channel();
+            if let Ok(mut p) = self.pending.lock() {
+                p.insert(id.clone(), tx);
+            }
+            rx
+        });
+        self.write(&json!({"type": "control_request", "request_id": id, "request": request}))?;
+        let (Some(rx), Some(wait)) = (rx, wait) else {
+            return Ok(Value::Null);
+        };
+        let got = rx.recv_timeout(wait);
+        if let Ok(mut p) = self.pending.lock() {
+            p.remove(&id);
+        }
+        let response = got.map_err(|e| match e {
+            std::sync::mpsc::RecvTimeoutError::Timeout => "Claude 没有应答".to_string(),
+            std::sync::mpsc::RecvTimeoutError::Disconnected => self.exit_reason(),
+        })?;
+        if response["subtype"] == "error" {
+            return Err(format!(
+                "Claude 拒绝了请求：{}",
+                response["error"].as_str().unwrap_or_default()
+            ));
+        }
+        Ok(response["response"].clone())
+    }
+
+    fn exit_reason(&self) -> String {
+        let tail = self
+            .stderr_tail
+            .lock()
+            .map(|t| t.trim().to_string())
+            .unwrap_or_default();
+        if tail.is_empty() {
+            "Claude 进程已退出".into()
+        } else {
+            format!("Claude 进程已退出：{tail}")
+        }
+    }
+
+    fn cancel_open_cards(&self) {
+        let open: Vec<String> = self
+            .open_requests
+            .lock()
+            .map(|r| r.values().cloned().collect())
+            .unwrap_or_default();
+        for request_id in open {
+            self.broker.cancel_external_approval(&request_id);
+        }
+    }
+}
+
+fn sessions() -> &'static Mutex<HashMap<i64, Arc<ClaudeSession>>> {
+    static S: OnceLock<Mutex<HashMap<i64, Arc<ClaudeSession>>>> = OnceLock::new();
+    S.get_or_init(Mutex::default)
+}
+
+fn get(session_id: i64) -> Option<Arc<ClaudeSession>> {
+    sessions().lock().ok()?.get(&session_id).cloned()
+}
+
+pub(crate) fn is_active(session_id: i64) -> bool {
+    sessions().lock().is_ok_and(|s| s.contains_key(&session_id))
+}
+
+/// 随机 UUID v4（`--session-id` 只收 UUID）。
+fn new_uuid() -> Result<String, String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|e| e.to_string())?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    ))
+}
+
+/// 去掉宿主占用的参数（同 Orca `claudeStructuredLaunchArgs`）：`--flag value…`、`--flag=value`、短参数
+/// `-p/-r/-c` 都认；值 = 紧跟着的不以 `-` 开头的词。计划模式 `--permission-mode plan` 保留。
+pub(crate) fn strip_owned_args(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        let (raw, inline) = match arg.split_once('=') {
+            Some((f, v)) => (f, Some(v)),
+            None => (arg.as_str(), None),
+        };
+        let flag = match raw {
+            "-p" => Some("print"),
+            "-r" => Some("resume"),
+            "-c" => Some("continue"),
+            f => f.strip_prefix("--"),
+        };
+        let mut end = i + 1;
+        if inline.is_none() {
+            while end < args.len() && !args[end].starts_with('-') {
+                end += 1;
+            }
+        }
+        let owned = flag.is_some_and(|f| OWNED_FLAGS.contains(&f));
+        let value = inline.or_else(|| args.get(i + 1).filter(|_| end > i + 1).map(String::as_str));
+        let plan = flag == Some("permission-mode") && value == Some("plan");
+        if !owned || plan {
+            out.extend(args[i..end].iter().cloned());
+        }
+        i = end;
+    }
+    out
+}
+
+/// 拼出 stream-json 会话的参数（不含程序本身）：权限档参数在前，用户与启动选项的参数在后（计划模式的
+/// `--permission-mode plan` 排在权限档后面，后者覆盖前者），最后是协议参数与预定的会话 id。
+pub(crate) fn launch_args(
+    tail: &[String],
+    tier: Option<meowo_agent::acp::AcpTier>,
+    session_id: &str,
+) -> Vec<String> {
+    let mut args: Vec<String> = meowo_agent::acp::claude_permission_args(tier)
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    args.extend(strip_owned_args(tail));
+    args.extend(
+        [
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--permission-prompt-tool",
+            "stdio",
+            "--session-id",
+            session_id,
+        ]
+        .iter()
+        .map(|s| s.to_string()),
+    );
+    args
+}
+
+/// 拉起 claude、建会话行、握手，返回 sessions 表的行 id。`argv` 是终端会话本来要用的 argv（程序 +
+/// 用户启动参数 + 启动选项 + 中转），宿主去掉它占用的参数后沿用其余的（模型、`--add-dir` 等）。
+pub(crate) fn start(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    argv: &[String],
+    cwd: &str,
+    env: &[(String, String)],
+    tier: Option<meowo_agent::acp::AcpTier>,
+) -> Result<i64, String> {
+    let claude_id = new_uuid()?;
+    spawn(app, broker, argv, cwd, env, tier, &claude_id, Reopen::No)
+}
+
+/// 重新打开已结束的对话会话（恢复回到对话）：沿用原会话行与会话 id。transcript 在就 `--resume`，
+/// 不在（没发过消息就结束）就 `--session-id <同一 id>` 新开（`--resume` 没文件必败、`--session-id`
+/// 撞上已有文件也会失败，两者按文件在不在二选一）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reopen(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    sid: i64,
+    argv: &[String],
+    claude_id: &str,
+    cwd: &str,
+    env: &[(String, String)],
+    tier: Option<meowo_agent::acp::AcpTier>,
+) -> Result<(), String> {
+    let saved = meowo_agent::by_id("claude")
+        .and_then(|agent| agent.telemetry())
+        .and_then(|telemetry| telemetry.transcript())
+        .and_then(|spec| spec.resolve_transcript_path(None, Some(cwd), claude_id))
+        .is_some();
+    spawn(app, broker, argv, cwd, env, tier, claude_id, Reopen::Row { sid, saved }).map(|_| ())
+}
+
+#[derive(Clone, Copy)]
+enum Reopen {
+    No,
+    Row { sid: i64, saved: bool },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    argv: &[String],
+    cwd: &str,
+    env: &[(String, String)],
+    tier: Option<meowo_agent::acp::AcpTier>,
+    claude_id: &str,
+    reopen: Reopen,
+) -> Result<i64, String> {
+    let exe = argv.first().ok_or("找不到启动命令")?;
+    let claude_id = claude_id.to_string();
+    let mut args = launch_args(&argv[1..], tier, &claude_id);
+    if let Reopen::Row { saved: true, .. } = reopen {
+        // 末尾是 `--session-id <id>`：有 transcript 时换成 `--resume <id>` 接着原会话。
+        let n = args.len();
+        args[n - 2] = "--resume".into();
+    }
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // 外层会话的标记不能漏给它：继承 CLAUDE_CODE_CHILD_SESSION 时 claude 不落 transcript。
+    crate::clean_env::strip_inherited_agent_env_cmd(&mut cmd, true);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    // 托管终端的通道不给它：没有终端可认领，状态由这里直接写。
+    cmd.env_remove(meowo_reporter::hook_http::ENV_PORT)
+        .env_remove(meowo_reporter::hook_http::ENV_TOKEN)
+        .env_remove("MEOWO_PTY_LAUNCH")
+        .env_remove("MEOWO_PTY_DB")
+        .env(meowo_agent::acp::CHAT_HOST_ENV, "1");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("启动 {exe} 失败：{e}"))?;
+    let pid = child.id();
+    let stdin = child.stdin.take().ok_or("拿不到 Claude 进程的 stdin")?;
+    let stdout = child.stdout.take().ok_or("拿不到 Claude 进程的 stdout")?;
+    let stderr = child.stderr.take().ok_or("拿不到 Claude 进程的 stderr")?;
+    let stderr_tail: Arc<Mutex<String>> = Arc::default();
+    spawn_stderr_tail(stderr, stderr_tail.clone());
+
+    // 会话 id 是我们定的，先建行再开读：hook 上报（SessionStart 等）按同一个 id 落到这一行。
+    // 重新打开时沿用原行，只换 pid、回到等待。
+    let row = match reopen {
+        Reopen::No => super::session::create_row("claude", cwd, &claude_id, pid),
+        Reopen::Row { sid, .. } => super::revive_row(sid, pid).map(|_| sid),
+    };
+    let sid = match row {
+        Ok(sid) => sid,
+        Err(e) => {
+            let _ = child.kill();
+            return Err(e);
+        }
+    };
+    let session = Arc::new(ClaudeSession {
+        stdin: Mutex::new(stdin),
+        child: Mutex::new(child),
+        claude_session_id: claude_id,
+        pending: Mutex::default(),
+        next_id: AtomicU64::new(1),
+        open_requests: Mutex::default(),
+        broker: broker.clone(),
+        stderr_tail,
+        full_access: std::sync::atomic::AtomicBool::new(tier == Some(meowo_agent::acp::AcpTier::FullAccess)),
+        stopping: Default::default(),
+        interrupted: Default::default(),
+    });
+    sessions()
+        .lock()
+        .map_err(|_| "对话界面会话表锁失效")?
+        .insert(sid, session.clone());
+    spawn_reader(app.clone(), sid, session.clone(), Box::new(stdout));
+
+    // 握手：确认 CLI 起来了、认得这套协议。失败时进程退出由读线程收尾会话行。
+    if let Err(e) = session.control(
+        json!({"subtype": "initialize", "hooks": null}),
+        Some(SETUP_TIMEOUT),
+    ) {
+        let _ = stop(sid);
+        return Err(format!("Claude 对话界面启动失败：{e}"));
+    }
+    crate::watch::emit_board_changed(&app, "chat-claude-start");
+    Ok(sid)
+}
+
+fn spawn_stderr_tail(stderr: std::process::ChildStderr, tail: Arc<Mutex<String>>) {
+    let _ = std::thread::Builder::new()
+        .name("claude-chat-stderr".into())
+        .spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if let Ok(mut t) = tail.lock() {
+                    t.push_str(&line);
+                    if t.len() > STDERR_TAIL {
+                        let mut cut = t.len() - STDERR_TAIL;
+                        while !t.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        t.drain(..cut);
+                    }
+                }
+                line.clear();
+            }
+        });
+}
+
+fn spawn_reader(
+    app: tauri::AppHandle,
+    sid: i64,
+    session: Arc<ClaudeSession>,
+    stdout: Box<dyn Read + Send>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("claude-chat-reader".into())
+        .spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match reader
+                    .by_ref()
+                    .take(MAX_LINE as u64 + 1)
+                    .read_until(b'\n', &mut line)
+                {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                if line.len() > MAX_LINE {
+                    let mut rest = Vec::new();
+                    if reader.read_until(b'\n', &mut rest).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                let Ok(msg) = serde_json::from_slice::<Value>(&line) else {
+                    continue;
+                };
+                on_message(&app, sid, &session, msg);
+            }
+            on_closed(&app, sid, &session);
+        });
+}
+
+fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, msg: Value) {
+    match msg["type"].as_str().unwrap_or_default() {
+        "control_response" => {
+            let response = &msg["response"];
+            let id = response["request_id"].as_str().unwrap_or_default();
+            if let Some(tx) = session.pending.lock().ok().and_then(|mut p| p.remove(id)) {
+                let _ = tx.send(response.clone());
+            }
+        }
+        "control_request" => {
+            let request_id = msg["request_id"].as_str().unwrap_or_default().to_string();
+            let request = msg["request"].clone();
+            if request["subtype"] != "can_use_tool" {
+                // 没声明过的能力（hook 回调、SDK MCP 等）一律回错误，不让 CLI 干等。
+                let subtype = request["subtype"].as_str().unwrap_or_default();
+                let _ = session.write(&json!({"type": "control_response", "response": {
+                    "subtype": "error", "request_id": request_id, "error": format!("Meowo 不支持 {subtype}"),
+                }}));
+                return;
+            }
+            // 等人作答可能要几分钟，不能占着读线程。
+            let session = session.clone();
+            let _ = std::thread::Builder::new()
+                .name("claude-chat-permission".into())
+                .spawn(move || {
+                    let response = ask_permission(&session, sid, &request_id, &request);
+                    let _ = session.write(&json!({"type": "control_response", "response": {
+                        "subtype": "success", "request_id": request_id, "response": response,
+                    }}));
+                });
+        }
+        // CLI 自己撤回了还没答的权限请求（回合被中断等）：卡片随之消失。
+        "control_cancel_request" => {
+            let id = msg["request_id"].as_str().unwrap_or_default();
+            let card = session
+                .open_requests
+                .lock()
+                .ok()
+                .and_then(|mut r| r.remove(id));
+            if let Some(card) = card {
+                session.broker.cancel_external_approval(&card);
+            }
+        }
+        // 一个回合结束（含被中断、出错）：回到等待，最后一句回复写进 last_ai_text。
+        // 出错的回合（is_error、subtype=error_*）在输入框上方说清原因，不让失败无声。
+        "result" => {
+            // 用户自己点的中断不是失败，不在输入框上方报错。
+            let interrupted = session.interrupted.swap(false, std::sync::atomic::Ordering::Relaxed);
+            if let Some(text) = result_error(&msg).filter(|_| !interrupted) {
+                super::failure::report(sid, super::failure::classify(&text), "这一轮没有完成", Some(text));
+            }
+            if let Ok(store) = crate::open_store(&crate::db_path()) {
+                let text = msg["result"].as_str().filter(|t| !t.trim().is_empty());
+                let _ = store.finish_turn(sid, text, crate::now_ms());
+            }
+            crate::watch::emit_board_changed(app, "chat-claude-turn-done");
+        }
+        _ => {}
+    }
+}
+
+fn on_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>) {
+    if let Ok(mut s) = sessions().lock() {
+        s.remove(&sid);
+    }
+    // 还在等应答的控制请求立即失败（drop 发送端），挂着的卡撤掉。
+    if let Ok(mut p) = session.pending.lock() {
+        p.clear();
+    }
+    session.cancel_open_cards();
+    if let Ok(mut child) = session.child.lock() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    // 不是用户结束的：进程意外退出（崩溃、未登录、被杀），附上 stderr 末尾说清原因。
+    if !session.stopping.load(std::sync::atomic::Ordering::Relaxed) {
+        let tail = session.stderr_tail.lock().map(|t| t.clone()).unwrap_or_default();
+        let kind = super::failure::classify(&tail);
+        super::failure::report(sid, kind, "Claude 进程意外退出", Some(tail));
+    }
+    if let Ok(store) = crate::open_store(&crate::db_path()) {
+        let _ = store.end_session(sid, crate::now_ms());
+    }
+    crate::watch::emit_board_changed(app, "chat-claude-closed");
+}
+
+/// 发一句话：写进 stdin 就返回，回合结束由 `result` 消息收。
+pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
+    let session = get(session_id).ok_or("对话界面会话已结束")?;
+    if let Ok(store) = crate::open_store(&crate::db_path()) {
+        let now = crate::now_ms();
+        let _ = store.on_user_prompt(session_id, &text, now);
+        let _ = store.set_last_user_text(session_id, &text, now);
+        let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, now);
+    }
+    crate::watch::emit_board_changed(&app, "chat-claude-prompt");
+    session.write(&user_message(&session.claude_session_id, &text))
+}
+
+pub(crate) fn user_message(claude_session_id: &str, text: &str) -> Value {
+    json!({
+        "type": "user",
+        "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+        "parent_tool_use_id": null,
+        "session_id": claude_session_id,
+    })
+}
+
+/// 中断当前回合：控制请求 `interrupt`，挂着的卡一并撤掉（CLI 随后发 `result` 收回合）。
+pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
+    let session = get(session_id).ok_or("对话界面会话已结束")?;
+    session.interrupted.store(true, std::sync::atomic::Ordering::Relaxed);
+    session.cancel_open_cards();
+    session
+        .control(json!({"subtype": "interrupt"}), None)
+        .map(|_| ())
+}
+
+/// 会话进行中改权限模式（`default`、`acceptEdits`、`auto`、`plan`）：控制请求 `set_permission_mode`，
+/// 同 Orca 对话里切档。等 CLI 应答，失败报错。
+pub(crate) fn set_permission_mode(session_id: i64, mode: &str) -> Result<(), String> {
+    let session = get(session_id).ok_or("对话界面会话已结束")?;
+    session.control(
+        json!({"subtype": "set_permission_mode", "mode": mode}),
+        Some(Duration::from_secs(10)),
+    )?;
+    // 切进来的都不是完全访问（进完全访问要启动参数，下次打开生效）：宿主不再替用户答权限请求。
+    session.full_access.store(false, Ordering::SeqCst);
+    Ok(())
+}
+
+/// 结束 Claude 进程。会话行由读线程收尾成 ended；之后「恢复」在终端里 `claude --resume <id>`。
+pub(crate) fn stop(session_id: i64) -> Result<(), String> {
+    let session = get(session_id).ok_or("对话界面会话已结束")?;
+    session.stopping.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut child = session.child.lock().map_err(|_| "Claude 进程锁失效")?;
+    child.kill().map_err(|e| e.to_string())?;
+    let _ = child.wait();
+    Ok(())
+}
+
+/// 一个 `can_use_tool` 走现有审批卡，返回控制应答里的 `response`（`behavior` allow/deny）。
+fn ask_permission(session: &ClaudeSession, sid: i64, control_id: &str, request: &Value) -> Value {
+    // 完全访问：除提问外直接允许（用户选了不再过问）；提问照样要人答。
+    if session.full_access.load(Ordering::SeqCst) && request["tool_name"].as_str() != Some("AskUserQuestion") {
+        return permission_response(&ApprovalDecision::Allow, &request["input"]);
+    }
+    let card = approval_request(sid, request);
+    if let Ok(mut open) = session.open_requests.lock() {
+        open.insert(control_id.to_string(), card.request_id.clone());
+    }
+    let decision = session
+        .broker
+        .hold_external_approval(&card, APPROVAL_TIMEOUT);
+    if let Ok(mut open) = session.open_requests.lock() {
+        open.remove(control_id);
+    }
+    permission_response(&decision, &request["input"])
+}
+
+pub(crate) fn approval_request(sid: i64, request: &Value) -> ApprovalRequest {
+    let tool = request["tool_name"].as_str().unwrap_or("Tool");
+    let question = tool == "AskUserQuestion";
+    let input = &request["input"];
+    // 卡片只写 Claude 自己报的事实：说明、为什么要问（decision_reason）、要碰的路径（blocked_path）。
+    // 不从命令文本里猜路径。
+    let mut description = ["description", "title"]
+        .iter()
+        .find_map(|k| request[k].as_str())
+        .or_else(|| input["description"].as_str())
+        .or_else(|| request["decision_reason"].as_str())
+        .filter(|d| !d.trim().is_empty())
+        .map(str::to_string);
+    if let Some(path) = request["blocked_path"].as_str().filter(|p| !p.trim().is_empty()) {
+        let line = format!("需要访问：{path}");
+        description = Some(match description {
+            Some(d) => format!("{d}\n{line}"),
+            None => line,
+        });
+    }
+    ApprovalRequest {
+        session_id: sid,
+        // 普通权限请求带 ACP 前缀：运行时作答据此放行（pty.rs runtime_request_kind）。提问不带，按
+        // Claude 插件的提问能力出表单。
+        request_id: format!(
+            "{}{sid}-{}-{}",
+            if question {
+                "chat-q-"
+            } else {
+                super::REQUEST_PREFIX
+            },
+            request["tool_use_id"].as_str().unwrap_or_default(),
+            crate::now_ms()
+        ),
+        provider: "claude".into(),
+        tool_name: tool.to_string(),
+        description,
+        input: serde_json::to_string_pretty(input).unwrap_or_else(|_| "{}".into()),
+        permission_suggestions: request["permission_suggestions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default(),
+        pre_tool_use: question,
+    }
+}
+
+/// `result` 消息是不是出错收场，是就返回给用户看的原话。中断（error_during_execution 且用户点了中断）
+/// 也会走到这里，但那时 CLI 不带 is_error，只有 subtype；只把带 is_error 或 errors 的当失败。
+fn result_error(msg: &Value) -> Option<String> {
+    // `[ede_diagnostic] …` 是 CLI 的内部诊断行（回合以 tool_use 收场等），不是给用户看的原因。
+    let errors: Vec<&str> = msg["errors"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .filter(|e| !e.trim_start().starts_with("[ede_diagnostic]"))
+                .collect()
+        })
+        .unwrap_or_default();
+    if msg["is_error"].as_bool() != Some(true) && errors.is_empty() {
+        return None;
+    }
+    let text = if errors.is_empty() {
+        msg["result"].as_str().unwrap_or_default().to_string()
+    } else {
+        errors.join("\n")
+    };
+    let text = text.trim().to_string();
+    Some(if text.is_empty() {
+        msg["subtype"].as_str().unwrap_or("error").to_string()
+    } else {
+        text
+    })
+}
+
+/// 审批卡的决定 → `can_use_tool` 的应答。允许时把原参数原样交回（`updatedInput` 必填）；提问的答案
+/// 并进 `answers`（与 hook 代答同一形状）；没人答、被撤回按拒绝回，不替用户放行。
+pub(crate) fn permission_response(decision: &ApprovalDecision, input: &Value) -> Value {
+    let input = if input.is_object() {
+        input.clone()
+    } else {
+        json!({})
+    };
+    match decision {
+        ApprovalDecision::Allow => json!({"behavior": "allow", "updatedInput": input}),
+        ApprovalDecision::AllowWithPermissions(perms) => {
+            json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": perms})
+        }
+        ApprovalDecision::Answer(answers) => {
+            let mut input = input;
+            input["answers"] = Value::Object(answers.clone());
+            json!({"behavior": "allow", "updatedInput": input})
+        }
+        ApprovalDecision::Deny => json!({"behavior": "deny", "message": "Denied in Meowo."}),
+        ApprovalDecision::DenyWith(message) => json!({"behavior": "deny", "message": message}),
+        ApprovalDecision::Pass => {
+            json!({"behavior": "deny", "message": "No answer in Meowo.", "interrupt": true})
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn owned_flags_are_stripped_and_plan_kept() {
+        let tail = s(&[
+            "--model",
+            "opus",
+            "--permission-mode",
+            "default",
+            "--add-dir",
+            "D:/x",
+            "-p",
+            "--dangerously-skip-permissions",
+            "--resume=abc",
+            "--permission-mode",
+            "plan",
+            "--verbose",
+        ]);
+        assert_eq!(
+            strip_owned_args(&tail),
+            s(&[
+                "--model",
+                "opus",
+                "--add-dir",
+                "D:/x",
+                "--permission-mode",
+                "plan"
+            ])
+        );
+    }
+
+    #[test]
+    fn launch_args_put_tier_first_and_protocol_last() {
+        use meowo_agent::acp::AcpTier;
+        let args = launch_args(&s(&["--model", "opus"]), Some(AcpTier::FullAccess), "id-1");
+        assert_eq!(
+            &args[..3],
+            s(&["--dangerously-skip-permissions", "--model", "opus"]).as_slice()
+        );
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--input-format", "stream-json"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--permission-prompt-tool", "stdio"]));
+        assert_eq!(
+            &args[args.len() - 2..],
+            s(&["--session-id", "id-1"]).as_slice()
+        );
+        // 跟 Claude 自己的设置：不传权限参数。
+        let own = launch_args(&[], None, "id-2");
+        assert!(!own
+            .iter()
+            .any(|a| a.contains("permission-mode") || a.contains("dangerously")));
+    }
+
+    /// 真机：本机装了 claude 时手动跑
+    /// `cargo test -p meowo-app --lib acp::claude::tests::real_claude -- --ignored --nocapture`（会用掉一点订阅额度）。
+    /// 用宿主同一套参数拉起、握手、询问档下发一句要写文件的话：权限请求到达宿主、拒绝后文件没写、
+    /// `result` 收回合，transcript 文件名就是预定的会话 id。
+    #[test]
+    #[ignore]
+    fn real_claude_permission_round_trip() {
+        use meowo_agent::acp::AcpTier;
+        let dir =
+            std::env::temp_dir().join(format!("meowo-claude-chat-real-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = new_uuid().unwrap();
+        let mut cmd = Command::new(which("claude").expect("本机没装 claude"));
+        cmd.args(launch_args(&[], Some(AcpTier::Ask), &id))
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        crate::clean_env::strip_inherited_agent_env_cmd(&mut cmd, true);
+        cmd.env_remove("MEOWO_PTY_LAUNCH")
+            .env_remove("MEOWO_PTY_DB");
+        let mut child = cmd.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut send = move |v: Value| {
+            writeln!(stdin, "{v}").unwrap();
+            stdin.flush().unwrap();
+        };
+        let (tx, rx) = channel::<Value>();
+        let stdout = child.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                    let _ = tx.send(v);
+                }
+            }
+        });
+        send(
+            json!({"type": "control_request", "request_id": "init", "request": {"subtype": "initialize", "hooks": null}}),
+        );
+        send(user_message(
+            &id,
+            "Create file hi.txt containing hi. Use the Write tool, do not ask me.",
+        ));
+        let (mut asked, mut inited, mut result, mut hooks) = (None, false, None, Vec::new());
+        while let Ok(m) = rx.recv_timeout(Duration::from_secs(180)) {
+            match m["type"].as_str().unwrap_or_default() {
+                "control_response" if m["response"]["request_id"] == "init" => inited = true,
+                "control_request" if m["request"]["subtype"] == "can_use_tool" => {
+                    let card = approval_request(1, &m["request"]);
+                    eprintln!("权限请求：{} / {:?}", card.tool_name, card.description);
+                    let response =
+                        permission_response(&ApprovalDecision::Deny, &m["request"]["input"]);
+                    send(
+                        json!({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": response}}),
+                    );
+                    asked = Some(card);
+                }
+                "system" if m["subtype"] == "hook_started" => {
+                    hooks.push(m["hook_event"].as_str().unwrap_or_default().to_string())
+                }
+                "result" => {
+                    result = Some(m);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        eprintln!("触发的 hook：{hooks:?}");
+        eprintln!(
+            "回合结束：{}",
+            result
+                .as_ref()
+                .map(|r| r["subtype"].to_string())
+                .unwrap_or_default()
+        );
+        assert!(inited, "initialize 应当有应答");
+        assert!(result.is_some(), "回合应当以 result 结束");
+        assert!(asked.is_some(), "询问档下写文件应当发权限请求");
+        assert!(!dir.join("hi.txt").exists(), "拒绝后不应写出文件");
+        assert!(
+            !hooks.iter().any(|h| h == "PermissionRequest"),
+            "权限请求不应再走 hook 审批（会双弹卡）"
+        );
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .unwrap();
+        let found = std::fs::read_dir(std::path::Path::new(&home).join(".claude").join("projects"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|d| d.path().join(format!("{id}.jsonl")).is_file());
+        assert!(found, "transcript 应当以预定的会话 id 落盘");
+    }
+
+    fn which(name: &str) -> Option<std::path::PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path).find_map(|d| {
+            [
+                format!("{name}.exe"),
+                format!("{name}.cmd"),
+                name.to_string(),
+            ]
+            .iter()
+            .map(|n| d.join(n))
+            .find(|p| p.is_file())
+        })
+    }
+
+    #[test]
+    fn errored_results_are_reported() {
+        assert_eq!(result_error(&json!({"type":"result","subtype":"success","is_error":false,"result":"ok"})), None);
+        assert_eq!(
+            result_error(&json!({"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login"})).as_deref(),
+            Some("Invalid API key · Please run /login")
+        );
+        assert_eq!(
+            result_error(&json!({"type":"result","subtype":"error_during_execution","errors":["[ede_diagnostic] result_type=user stop_reason=tool_use"]})),
+            None
+        );
+        assert_eq!(
+            result_error(&json!({"type":"result","subtype":"error_during_execution","errors":["boom"]})).as_deref(),
+            Some("boom")
+        );
+    }
+
+    #[test]
+    fn cards_show_what_claude_reported() {
+        let card = approval_request(
+            1,
+            &json!({"tool_name":"Read","input":{"file_path":"C:/x"},"decision_reason":"outside the workspace","blocked_path":"C:/x"}),
+        );
+        assert_eq!(card.description.as_deref(), Some("outside the workspace\n需要访问：C:/x"));
+    }
+
+    #[test]
+    fn uuid_is_v4_shaped() {
+        let id = new_uuid().unwrap();
+        assert_eq!(id.len(), 36);
+        assert_eq!(&id[14..15], "4");
+        assert_ne!(id, new_uuid().unwrap());
+    }
+
+    /// 2.1.333 实测的 `can_use_tool` 形状变成审批卡。
+    #[test]
+    fn can_use_tool_becomes_a_card_and_decisions_map_back() {
+        let request = json!({"subtype": "can_use_tool", "tool_name": "Write", "display_name": "Write",
+            "input": {"file_path": "hi.txt", "content": "hi"}, "description": "hi.txt",
+            "permission_suggestions": [{"type": "setMode", "mode": "acceptEdits", "destination": "session"}],
+            "tool_use_id": "toolu_1"});
+        let card = approval_request(9, &request);
+        assert!(card.request_id.starts_with(crate::acp::REQUEST_PREFIX));
+        assert_eq!(card.tool_name, "Write");
+        assert_eq!(card.description.as_deref(), Some("hi.txt"));
+        assert_eq!(card.permission_suggestions.len(), 1);
+        assert!(!card.pre_tool_use);
+        let input = &request["input"];
+        assert_eq!(
+            permission_response(&ApprovalDecision::Allow, input)["updatedInput"]["content"],
+            "hi"
+        );
+        assert_eq!(
+            permission_response(&ApprovalDecision::Deny, input)["behavior"],
+            "deny"
+        );
+        let perms = vec![json!({"type": "setMode", "mode": "acceptEdits"})];
+        assert_eq!(
+            permission_response(&ApprovalDecision::AllowWithPermissions(perms), input)
+                ["updatedPermissions"][0]["mode"],
+            "acceptEdits"
+        );
+        // 没人答：拒绝，不放行。
+        assert_eq!(
+            permission_response(&ApprovalDecision::Pass, input)["behavior"],
+            "deny"
+        );
+        // 提问：出表单，答案并进 updatedInput。
+        let q = approval_request(
+            9,
+            &json!({"tool_name": "AskUserQuestion", "input": {"questions": []}}),
+        );
+        assert!(q.pre_tool_use && !q.request_id.starts_with(crate::acp::REQUEST_PREFIX));
+        let mut answers = serde_json::Map::new();
+        answers.insert("Q?".into(), json!("A"));
+        let r = permission_response(
+            &ApprovalDecision::Answer(answers),
+            &json!({"questions": []}),
+        );
+        assert_eq!(r["updatedInput"]["answers"]["Q?"], "A");
+    }
+}

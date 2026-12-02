@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { chatUi } from "../../test/agents";
-import { applyCatalogLabels, useModelPresets } from "./useModelPresets";
+import { applyCatalogLabels, mergeCatalogPresets, useModelPresets } from "./useModelPresets";
 
 const agentModels = vi.hoisted(() => vi.fn());
 const agentModelCatalog = vi.hoisted(() => vi.fn((): Promise<unknown[]> => Promise.resolve([])));
@@ -79,4 +79,12 @@ it("1M 变体跟随家族显示名", () => {
   expect(applyCatalogLabels(presets, [{ id: "opus", label: "Opus 5.5", group: null, efforts: [], default_effort: null, is_default: false, uncertain: false }]).map((p) => p.label))
     .toEqual(["Opus 5.5", "Opus 5.5 (1M)", "Opus Plan"]);
   expect(applyCatalogLabels(presets, [])).toBe(presets);
+});
+
+it("能内联选择的：CLI 清单在前（含具体型号），清单里没有的组合别名换好标签接在后面", () => {
+  const entry = (id: string, label: string) => ({ id, label, group: null, efforts: [], default_effort: null, is_default: false, uncertain: false });
+  const presets = [{ id: "opus", label: "Opus 5" }, { id: "opusplan", label: "Opus Plan" }, { id: "opus[1m]", label: "Opus 5 (1M)" }];
+  expect(mergeCatalogPresets(presets, [entry("opus", "Opus 5.5"), entry("claude-opus-4-8", "Opus 4.8")]))
+    .toEqual([{ id: "opus", label: "Opus 5.5" }, { id: "claude-opus-4-8", label: "Opus 4.8" }, { id: "opusplan", label: "Opus Plan" }, { id: "opus[1m]", label: "Opus 5.5 (1M)" }]);
+  expect(mergeCatalogPresets(presets, [])).toBe(presets);
 });

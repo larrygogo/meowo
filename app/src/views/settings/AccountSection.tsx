@@ -43,7 +43,7 @@ import type { Dict } from "../../i18n/zh";
 import { Switch, SettingsError, Segmented } from "./widgets";
 import { ExtensionsSection } from "./ExtensionsSection";
 import { ActionMenu } from "../menu";
-import { AgentLaunchDefaults, permissionBadge } from "./AgentLaunchDefaults";
+import { AgentLaunchDefaults, AllAgentsPermission, permissionBadge } from "./AgentLaunchDefaults";
 import { AgentLaunchCustom } from "./AgentLaunchCustom";
 import { useSettingsState } from "./state";
 import { RelayAccess } from "./RelayAccess";
@@ -82,6 +82,17 @@ function IconDownload() {
  *  在标题正下方重复一遍名字纯属噪音。抠不出数字段就原样返回，不吞信息。 */
 function displayVersion(raw: string): string {
   return raw.match(/\d+\.\d+(?:\.\d+)?(?:[-+][\w.]+)?/)?.[0] ?? raw.trim();
+}
+
+/** 已装版本够不够对话界面的最低版本。没有下限、或读不出版本时算够（后端同一规则：
+ *  `meowo_agent::acp::chat_version_ok`，不因探测失败挡掉）。 */
+export function chatVersionOk(min: string | null | undefined, installed: string | null | undefined): boolean {
+  const parse = (raw: string | null | undefined) => raw?.match(/(\d+)\.(\d+)\.(\d+)/)?.slice(1, 4).map(Number);
+  const floor = parse(min);
+  const have = parse(installed);
+  if (!floor || !have) return true;
+  for (let i = 0; i < 3; i++) if (have[i] !== floor[i]) return have[i] > floor[i];
+  return true;
 }
 
 export { sameAccountName } from "../../profileLabel";
@@ -601,9 +612,10 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
           {/* 版本与更新入口紧贴标题行：低调一行小字。探测失败的降级全在这里收口——
               installed_version 为 null 整块不渲染；latest_version 为 null（unknown）只显当前版本、
               不给更新入口；check_agent_updates 整体失败时 updateInfo 为 null，同样什么都不显示。 */}
-          {showAgent && isInstalled && updateInfo?.installed_version && (
+          {/* 嵌在 设置 › Agent 名单里时，行标题下已经写着版本号：这里不再重复「当前 vX」，只在有新版时出现更新入口。 */}
+          {showAgent && isInstalled && updateInfo?.installed_version && (!embedded || updateInfo.update_available) && (
             <div className="provider-card-version" data-testid={"agent-version-" + provider}>
-              <span className="provider-card-version-current">{t.account.versionCurrent(displayVersion(updateInfo.installed_version))}</span>
+              {!embedded && <span className="provider-card-version-current">{t.account.versionCurrent(displayVersion(updateInfo.installed_version))}</span>}
               {updateInfo.update_available && updateInfo.latest_version != null && (
                 installState === "installing" ? (
                   <div className="agent-install-progress" data-testid={"agent-installing-" + provider}>
@@ -1454,6 +1466,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
     const hasAccount = a.supports_account || !!a.relay;
     const perm = permissionBadge(a, t);
     const updating = installOperations.states.get(a.id)?.phase === "installing";
+    const chatTooOld = a.supports_chat_ui && !chatVersionOk(a.chat_ui_min_version, info?.installed_version);
     const menuItems = [
       ...(defaultAgent !== a.id ? [{ key: "default", label: t.account.rosterSetDefault, onSelect: () => void patchSettings({ default_agent: a.id }) }] : []),
       { key: "updates", label: t.account.rosterCheckUpdates, onSelect: refreshAgentUpdates },
@@ -1486,13 +1499,17 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
             </div>
             <div className="agent-row-sub">
               {version && <span data-testid={"agent-version-row-" + a.id}>{version}</span>}
+              {/* 版本不够用对话界面：原因写在看得见的地方（不只在悬停里），展开这一行有「更新」。 */}
+              {chatTooOld && a.chat_ui_min_version && (
+                <span className="agent-row-warn" data-testid={"agent-chat-too-old-" + a.id}>{t.account.rosterChatNeedsVersionShort(a.chat_ui_min_version)}</span>
+              )}
               {hooksOff && <span>{t.account.rosterHooksOff}</span>}
               {!version && !hooksOff && <span>{t.account.rosterInstalledHint}</span>}
             </div>
           </div>
           {/* 右侧控件各自处理点击，不冒泡成「展开/收起」。 */}
           <div className="agent-row-ctrls" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-            {a.supports_chat_ui ? (
+            {a.supports_chat_ui && !chatTooOld ? (
               <Segmented
                 value={settings?.agent_ui?.[a.id] === "chat" ? "chat" : "terminal"}
                 options={[
@@ -1506,7 +1523,19 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
                 }}
                 label={t.account.rosterOpenAs}
               />
-            ) : <span className="agent-row-seg-slot" />}
+            ) : (
+              <span
+                className="agent-row-seg-slot agent-row-term-only"
+                title={
+                  a.supports_chat_ui && a.chat_ui_min_version
+                    ? t.account.rosterChatNeedsVersion(a.display_name, a.chat_ui_min_version)
+                    : t.account.rosterTerminalOnlyHint(a.display_name)
+                }
+                data-testid={"agent-terminal-only-" + a.id}
+              >
+                {t.account.rosterTerminalOnly}
+              </span>
+            )}
             <ActionMenu items={menuItems} label={t.account.rosterMenu} testId={"agent-menu-" + a.id} />
           </div>
           <ChevronIcon dir={open ? "down" : "right"} className="agent-row-chev" />
@@ -1556,6 +1585,8 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
           </button>
         </div>
       )}
+      {/* 所有 agent 共用的权限，各行展开后可单独设。 */}
+      {installedList.length > 0 && <AllAgentsPermission onChange={() => setLaunchTick((n) => n + 1)} />}
       {installedList.length > 0 && (
         <section className="agent-group" data-testid="agent-group-installed">
           <div className="agent-group-head">

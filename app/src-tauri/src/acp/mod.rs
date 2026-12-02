@@ -1,31 +1,446 @@
-//! ACP（Agent Client Protocol）客户端：照 Orca 把 ACP 作为「对话界面」的后端（decisions D5、D11）。
+//! 对话界面的后端：按家选结构化协议（decisions D5、D11）。
+//! - [`session`]：ACP（Kimi、OpenCode、Antigravity）；
+//! - [`claude`]：Claude 的 stream-json 控制协议；
+//! - [`codex`]：`codex app-server`。
+//!
+//! 前端只认一组命令（`send_acp_prompt` 等），这里按会话属于哪个宿主分派。
 
+pub mod claude;
+pub mod codex;
+pub mod failure;
 pub mod peer;
 pub mod session;
-
-pub(crate) use session::is_active;
 
 /// ACP 权限请求在审批表里的 request_id 前缀：运行时作答据此放行（见 pty.rs runtime_request_kind）。
 pub(crate) const REQUEST_PREFIX: &str = "acp-";
 
+/// 重新打开已结束的对话会话时沿用原会话行：复活成等待、记新进程 pid。各宿主的 `reopen` 共用。
+pub(crate) fn revive_row(sid: i64, pid: u32) -> Result<(), String> {
+    let store = crate::open_store(&crate::db_path())?;
+    let now = crate::now_ms();
+    store.revive_for_resume(sid, now, None).map_err(|e| e.to_string())?;
+    // revive_for_resume 只复活 ended / 没认领 pid 的行；写 pid 让存活判定认得新进程。
+    store
+        .set_session_shared_pid(sid, i64::from(pid), now)
+        .map_err(|e| e.to_string())?;
+    store
+        .set_session_status(sid, meowo_store::SessionStatus::Waiting, now)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 重新打开时原会话没存下来、新开了一个：同一行改指新的原生会话 id。
+pub(crate) fn rebind_row(sid: i64, new_id: &str) -> Result<(), String> {
+    let store = crate::open_store(&crate::db_path())?;
+    store.rebind_session_id(sid, new_id).map_err(|e| e.to_string())
+}
+
+/// 对话界面判版本用的 CLI 版本：有上次读到的就直接用，后台再刷新一次；没有才当场探测。
+/// `--version` 慢的要近 1 秒（opencode 实测 910 ms），探测缓存过期后每个新对话会话都要等它。
+/// 启动时预跑探测，见 [`prewarm_versions`]。刚升级 CLI 的那一次
+/// 可能还按旧版本判，后台刷新后下一次就对。
+pub(crate) fn chat_cli_version(agent: &'static dyn meowo_agent::AgentPlugin) -> Option<String> {
+    let id = agent.id().as_str().to_string();
+    let known = last_known_versions().lock().ok().and_then(|m| m.get(&id).cloned());
+    match known {
+        Some(version) => {
+            let _ = std::thread::Builder::new()
+                .name("chat-version-refresh".into())
+                .spawn(move || remember_version(agent));
+            version
+        }
+        None => remember_version(agent),
+    }
+}
+
+fn last_known_versions() -> &'static std::sync::Mutex<std::collections::HashMap<String, Option<String>>> {
+    static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Option<String>>>> =
+        std::sync::OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+fn remember_version(agent: &'static dyn meowo_agent::AgentPlugin) -> Option<String> {
+    let version = crate::probe_cli_version(agent);
+    if let Ok(mut m) = last_known_versions().lock() {
+        m.insert(agent.id().as_str().to_string(), version.clone());
+    }
+    version
+}
+
+/// App 启动时在后台探测设置里选了对话界面的那几家，第一次新建对话会话不用等。
+pub(crate) fn prewarm_versions() {
+    let _ = std::thread::Builder::new().name("chat-version-prewarm".into()).spawn(|| {
+        for (id, ui) in crate::settings::load_settings().agent_ui {
+            if ui != "chat" {
+                continue;
+            }
+            if let Some(agent) = meowo_agent::registry::by_id(&id).filter(|a| a.chat_protocol().is_some()) {
+                remember_version(agent);
+            }
+        }
+    });
+}
+
+/// App 退出时收掉所有对话界面进程，连同它们拉起的子进程（MCP、正在跑的命令）。不收的话它们靠 stdin
+/// 断开才退，回合进行中会带着工具子进程在后台无人看着继续跑。Windows 上 Orca 同样在退出时杀整棵进程树。
+/// 会话行写成已结束，下次打开对话页可以「恢复」回到对话。
+pub(crate) fn retire_all() {
+    let Ok(store) = crate::open_store(&crate::db_path()) else {
+        return;
+    };
+    let live = store.live_session_liveness().unwrap_or_default();
+    for (sid, pid, _) in live {
+        if !is_active(sid) {
+            continue;
+        }
+        if let Some(pid) = pid.and_then(|p| u32::try_from(p).ok()) {
+            crate::proc::kill_descendants(pid);
+        }
+        let _ = stop(sid);
+        let _ = store.end_session(sid, crate::now_ms());
+    }
+}
+
+/// 这条会话是不是对话界面会话（不论哪种协议）。
+pub(crate) fn is_active(session_id: i64) -> bool {
+    session::is_active(session_id) || claude::is_active(session_id) || codex::is_active(session_id)
+}
+
+/// 拉起对话界面会话（用户在设置里把这家切到了「对话」）。`argv` 是终端会话本来的 argv，
+/// 各宿主取其程序、按需沿用其余参数；`selections` 是启动选择，权限档从它换算。
+pub(crate) fn start(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    provider: &str,
+    argv: &[String],
+    cwd: &str,
+    env: &[(String, String)],
+    selections: &std::collections::HashMap<String, String>,
+) -> Result<i64, String> {
+    use meowo_agent::acp::{acp_permission_tier, codex_permission_policy, ChatProtocol};
+    let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
+    let tier = acp_permission_tier(agent.launch_options(), selections);
+    match agent.chat_protocol().ok_or("这个 agent 没有对话界面")? {
+        ChatProtocol::Acp(_) => {
+            let exe = argv.first().ok_or("找不到启动命令")?;
+            session::start(app, broker, provider, exe, cwd, env, tier)
+        }
+        ChatProtocol::ClaudeStreamJson => claude::start(app, broker, argv, cwd, env, tier),
+        ChatProtocol::CodexAppServer => {
+            let policy = codex_permission_policy(agent.launch_options(), selections);
+            codex::start(app, broker, argv, cwd, env, policy)
+        }
+    }
+}
+
+/// 对话会话进行中改了启动选择（权限档、计划、模型）：能当场生效的当场切，返回 `Ok(true)`；
+/// 当场切不了的（模型、跟完全访问之间来回，这些是启动参数）返回 `Ok(false)`，由调用方照实说「下次打开
+/// 会话时生效」（Claude、Codex 打开时按存档拼参数）。ACP 的计划、模型在对话里根本不生效，返回 `Err`。
+/// - Claude：权限档与计划都是 `--permission-mode`，用 `set_permission_mode`；
+/// - ACP：权限档写 mode（configOption 或 set_mode）；
+/// - Codex：计划每回合从存档读，下一句生效；权限档在建 thread 时定，下次打开生效。
+///
+/// 返回的第二项是调用方要写进存档的选择（Claude 权限栏里的「计划模式」改记成计划开关，见下）。
+pub(crate) fn apply_selection_change(
+    session_id: i64,
+    provider: &str,
+    before: &std::collections::HashMap<String, String>,
+    modes: &std::collections::HashMap<String, String>,
+    model: Option<&str>,
+) -> Result<(bool, std::collections::HashMap<String, String>), String> {
+    let mut modes = modes.clone();
+    let live = live_switch(session_id, provider, before, &mut modes, model)?;
+    Ok((live, modes))
+}
+
+fn live_switch(
+    session_id: i64,
+    provider: &str,
+    before: &std::collections::HashMap<String, String>,
+    modes: &mut std::collections::HashMap<String, String>,
+    model: Option<&str>,
+) -> Result<bool, String> {
+    use meowo_agent::acp::{acp_permission_tier, AcpTier, ChatProtocol};
+    let Some(agent) = meowo_agent::registry::by_id(provider) else {
+        return Ok(false);
+    };
+    let permission_option = agent
+        .launch_options()
+        .iter()
+        .find(|o| o.id == "permission" || o.id == "approval")
+        .map(|o| o.id);
+    // stream-json 宿主：权限栏里选「计划模式」（终端 Shift+Tab 循环里的那一档）记成计划开关，权限档不动；
+    // 在权限栏选了别的档就把计划关掉，免得下次打开又落回计划。两者都是 --permission-mode。
+    if matches!(agent.chat_protocol(), Some(ChatProtocol::ClaudeStreamJson)) {
+        fold_plan_into_work(agent.launch_options(), permission_option, modes);
+    }
+    let mut after = before.clone();
+    after.extend(modes.clone());
+    if let Some(model) = model {
+        after.insert("model".into(), model.to_string());
+    }
+    let after = &after;
+    let changed: Vec<&str> = after
+        .iter()
+        // 计划从「没记过」变成显式关：不算改动。
+        .filter(|(k, v)| before.get(*k) != Some(*v) && !(*k == "work" && *v == "default" && !before.contains_key("work")))
+        .map(|(k, _)| k.as_str())
+        .collect();
+    if changed.is_empty() {
+        return Ok(true);
+    }
+    let only = |allowed: &[&str]| changed.iter().all(|k| allowed.contains(k) || Some(*k) == permission_option);
+    let options = agent.launch_options();
+    let (was, now) = (acp_permission_tier(options, before), acp_permission_tier(options, after));
+    let entering_full_access = now == Some(AcpTier::FullAccess) && was != Some(AcpTier::FullAccess);
+    match agent.chat_protocol() {
+        // 计划、权限档每回合从存档读、带进 turn/start，下一句就生效；模型下次打开生效。
+        Some(ChatProtocol::CodexAppServer) => Ok(only(&["collaboration"])),
+        Some(ChatProtocol::ClaudeStreamJson) => {
+            // 进完全访问要 --dangerously-skip-permissions 启动参数，下次打开生效；从完全访问收紧当场切。
+            if !only(&["work"]) || entering_full_access || changed.contains(&"model") {
+                return Ok(false);
+            }
+            // 权限档的取值就是 --permission-mode 的值（含动态读到的 dontAsk），计划开着时以计划为准。
+            // 「使用自己的设置」（own）或没选：没有对应的值，下次打开时按 CLI 配置走。
+            const LIVE: &[&str] = &["default", "acceptEdits", "auto", "dontAsk", "plan"];
+            let picked = permission_option.and_then(|id| after.get(id)).map(String::as_str);
+            let mode = if after.get("work").map(String::as_str) == Some("plan") {
+                Some("plan")
+            } else {
+                picked.filter(|p| LIVE.contains(p))
+            };
+            let Some(mode) = mode else { return Ok(false) };
+            claude::set_permission_mode(session_id, mode).map(|_| true)
+        }
+        Some(ChatProtocol::Acp(spec)) => {
+            // ACP 宿主只按权限档设 mode，别的启动选项（计划、模型）在对话里不生效，打开会话时也不会带上：
+            // 照实说切不了，不写存档。
+            if !only(&[]) {
+                return Err(format!("对话界面里切不了这一项，「在终端继续」后可以在终端里切（{}）", agent.display_name()));
+            }
+            // 完全访问带启动参数或由宿主代答的家（Antigravity），进出都要重开；只靠 mode 的家（Kimi）当场切。
+            let full_access_involved = was == Some(AcpTier::FullAccess) || now == Some(AcpTier::FullAccess);
+            if full_access_involved && (!spec.full_access_args.is_empty() || spec.full_access_answers_requests) {
+                return Ok(false);
+            }
+            let Some(tier) = now else {
+                // 切到「使用 X 自己的设置」：没有对应的 mode，下次打开时不设 mode。
+                return Ok(false);
+            };
+            session::set_tier(session_id, spec, tier).map(|_| true)
+        }
+        None => Ok(false),
+    }
+}
+
+/// 对话会话里切不了的栏：ACP 宿主只按权限档设 mode，其余会话中可切的栏（计划等）对话里不生效。
+/// Claude、Codex 的宿主每回合或当场带上这些选择，没有切不了的栏（模型另算，下次打开生效）。
+pub(crate) fn fixed_modes(provider: &str) -> Vec<String> {
+    use meowo_agent::acp::ChatProtocol;
+    let Some(agent) = meowo_agent::registry::by_id(provider) else {
+        return Vec::new();
+    };
+    if !matches!(agent.chat_protocol(), Some(ChatProtocol::Acp(_))) {
+        return Vec::new();
+    }
+    agent
+        .launch_options()
+        .iter()
+        .filter(|o| o.id != "permission" && o.id != "approval" && o.id != "model")
+        .map(|o| o.id.to_string())
+        .collect()
+}
+
+/// 权限栏选「计划模式」改记成计划开关（`work=plan`），选别的档则把计划关掉。没有计划栏的家不动。
+fn fold_plan_into_work(
+    options: &[meowo_agent::LaunchOption],
+    permission_option: Option<&str>,
+    modes: &mut std::collections::HashMap<String, String>,
+) {
+    let Some(id) = permission_option else { return };
+    if !options.iter().any(|o| o.id == "work") {
+        return;
+    }
+    if modes.get(id).map(String::as_str) == Some("plan") {
+        modes.remove(id);
+        modes.insert("work".into(), "plan".into());
+    } else if modes.contains_key(id) && !modes.contains_key("work") {
+        modes.insert("work".into(), "default".into());
+    }
+}
+
+/// 重新打开已结束的对话会话（恢复回到对话），沿用原会话行 `sid` 与原生会话 id `prior_id`。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reopen(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    sid: i64,
+    provider: &str,
+    argv: &[String],
+    prior_id: &str,
+    cwd: &str,
+    env: &[(String, String)],
+    selections: &std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    use meowo_agent::acp::{acp_permission_tier, codex_permission_policy, ChatProtocol};
+    let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
+    let tier = acp_permission_tier(agent.launch_options(), selections);
+    failure::clear(sid);
+    let result = match agent.chat_protocol().ok_or("这个 agent 没有对话界面")? {
+        ChatProtocol::ClaudeStreamJson => {
+            claude::reopen(app.clone(), broker, sid, argv, prior_id, cwd, env, tier)
+        }
+        ChatProtocol::CodexAppServer => {
+            let policy = codex_permission_policy(agent.launch_options(), selections);
+            codex::reopen(app.clone(), broker, sid, argv, prior_id, cwd, env, policy)
+        }
+        ChatProtocol::Acp(_) => {
+            let exe = argv.first().ok_or("找不到启动命令")?;
+            session::reopen(app.clone(), broker, sid, provider, exe, prior_id, cwd, env, tier)
+        }
+    };
+    crate::watch::emit_board_changed(&app, "chat-reopen");
+    result
+}
+
+fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
+    failure::clear(session_id);
+    if claude::is_active(session_id) {
+        return claude::prompt(app, session_id, text);
+    }
+    if codex::is_active(session_id) {
+        return codex::prompt(app, session_id, text);
+    }
+    session::prompt(app, session_id, text)
+}
+
+fn cancel(session_id: i64) -> Result<(), String> {
+    if claude::is_active(session_id) {
+        return claude::cancel(session_id);
+    }
+    if codex::is_active(session_id) {
+        return codex::cancel(session_id);
+    }
+    session::cancel(session_id)
+}
+
+pub(crate) fn stop(session_id: i64) -> Result<(), String> {
+    if claude::is_active(session_id) {
+        return claude::stop(session_id);
+    }
+    if codex::is_active(session_id) {
+        return codex::stop(session_id);
+    }
+    session::stop(session_id)
+}
+
 #[tauri::command]
 pub(crate) async fn send_acp_prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || session::prompt(app, session_id, text))
+    tauri::async_runtime::spawn_blocking(move || prompt(app, session_id, text))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 pub(crate) async fn cancel_acp_turn(session_id: i64) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || session::cancel(session_id))
+    tauri::async_runtime::spawn_blocking(move || cancel(session_id))
         .await
         .map_err(|e| e.to_string())?
 }
 
 /// 结束对话界面的进程；会话行收尾后，对话页的「恢复」即在终端里接着这个会话。
+/// `for_terminal`：「在终端继续」先过 [`check_continue_in_terminal`]，不过就报错、不关进程，
+/// 免得恢复失败时对话也没了（先校验后动作，decisions D9）。
 #[tauri::command]
-pub(crate) async fn stop_acp_session(session_id: i64) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || session::stop(session_id))
-        .await
-        .map_err(|e| e.to_string())?
+pub(crate) async fn stop_acp_session(session_id: i64, for_terminal: Option<bool>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if for_terminal == Some(true) {
+            check_continue_in_terminal(session_id)?;
+        }
+        stop(session_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 「在终端继续」关进程前的校验。Orca 转终端前同样逐项核对（structured-chat-cli-fork.ts）：
+/// 所属账号还在、这一轮没在跑、这家有恢复参数、CLI 存了可接续的会话。
+/// Claude 没有会话文件也放行：终端那边改用 `--session-id <同一 id>` 新开（同 Orca 对话重启的做法）。
+fn check_continue_in_terminal(session_id: i64) -> Result<(), String> {
+    crate::terminal::ensure_resumable_profile(session_id)?;
+    let store = crate::open_store(&crate::db_path())?;
+    let header = store.session_header(session_id).map_err(|e| e.to_string())?;
+    continue_in_terminal_verdict(
+        &header.provider,
+        &header.status,
+        || {
+            meowo_agent::by_id(&header.provider)
+                .and_then(|agent| agent.telemetry())
+                .and_then(|telemetry| telemetry.transcript())
+                .and_then(|spec| spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id))
+                .is_some()
+        },
+    )
+}
+
+/// 纯判断（便于单测）：`has_saved` 只在需要时才去找会话文件。
+fn continue_in_terminal_verdict(
+    provider: &str,
+    status: &str,
+    has_saved: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    if status == "running" {
+        return Err("这一轮还在进行，等它结束或先点中断，再到终端继续".into());
+    }
+    let agent = meowo_agent::resolve(Some(provider)).ok_or("未知 agent")?;
+    if agent.resume_args().is_empty() {
+        return Err(format!("{} 不支持在终端恢复会话", agent.display_name()));
+    }
+    if provider != "claude" && !has_saved() {
+        return Err("这条对话还没有保存下来的内容，没法在终端接着；先在对话里发一句话".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::continue_in_terminal_verdict as verdict;
+
+    #[test]
+    fn continue_in_terminal_checks_before_stopping() {
+        assert!(verdict("claude", "running", || true).unwrap_err().contains("还在进行"));
+        assert!(verdict("codex", "waiting", || false).unwrap_err().contains("没有保存"));
+        assert!(verdict("codex", "waiting", || true).is_ok());
+        assert!(verdict("antigravity", "waiting", || true).is_ok());
+        // Claude 没有会话文件也放行（终端改用 --session-id），而且不必去找文件。
+        assert!(verdict("claude", "waiting", || panic!("不该查文件")).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::fold_plan_into_work;
+    use std::collections::HashMap;
+
+    fn modes(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    /// 对话里在权限栏选「计划模式」记成计划开关、权限档不动；切回别的档时计划一并关掉（redteam-4 N5）。
+    #[test]
+    fn plan_from_the_permission_menu_becomes_the_plan_switch() {
+        let claude = meowo_agent::registry::by_id("claude").unwrap();
+        let options = claude.launch_options();
+        let mut picked = modes(&[("permission", "plan")]);
+        fold_plan_into_work(options, Some("permission"), &mut picked);
+        assert_eq!(picked, modes(&[("work", "plan")]));
+        let mut picked = modes(&[("permission", "acceptEdits")]);
+        fold_plan_into_work(options, Some("permission"), &mut picked);
+        assert_eq!(picked, modes(&[("permission", "acceptEdits"), ("work", "default")]));
+        // 没有计划栏的家原样不动。
+        let mut picked = modes(&[("permission", "plan")]);
+        fold_plan_into_work(&[], Some("permission"), &mut picked);
+        assert_eq!(picked, modes(&[("permission", "plan")]));
+    }
 }

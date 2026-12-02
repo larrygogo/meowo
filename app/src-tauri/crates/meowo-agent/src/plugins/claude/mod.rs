@@ -23,6 +23,7 @@
 pub mod account;
 mod catalog;
 mod cli_text;
+mod model_list;
 pub mod fleet;
 pub mod install;
 pub mod setup;
@@ -465,6 +466,12 @@ static BROKER_QUESTION: crate::caps::BrokerQuestionCap = crate::caps::BrokerQues
 static BROKER_APPROVAL: crate::caps::BrokerApprovalCap = crate::caps::BrokerApprovalCap;
 
 impl AgentPlugin for Claude {
+    /// 对话界面走 stream-json（`claude -p --input-format stream-json --output-format stream-json`，
+    /// Agent SDK 同款控制协议），同 Orca；Claude 没有 ACP 子命令。
+    fn chat_protocol(&self) -> Option<crate::acp::ChatProtocol> {
+        Some(crate::acp::ChatProtocol::ClaudeStreamJson)
+    }
+
     /// `--add-dir` 把 Lead 目录算进工作区：default/acceptEdits 档写它不再弹审批。
     fn lead_dir_grant(&self, dir: &std::path::Path, _env: &[(String, String)]) -> Option<crate::lead_paths::LeadDirGrant> {
         Some(crate::lead_paths::LeadDirGrant::Args(vec!["--add-dir".into(), dir.to_string_lossy().into_owned()]))
@@ -607,7 +614,7 @@ impl AgentPlugin for Claude {
     /// 行为由 CLI 自己决定，不替它猜。
     fn launch_options(&self) -> &'static [crate::LaunchOption] {
         use crate::{Ask, LaunchChoice, LaunchOption, ModeTraits};
-        static OPTIONS: [LaunchOption; 2] = [
+        static OPTIONS: [LaunchOption; 3] = [
             LaunchOption {
                 id: "model",
                 default: "default",
@@ -687,23 +694,20 @@ impl AgentPlugin for Claude {
             },
             LaunchOption {
                 id: "permission",
-                default: "default",
+                default: "own",
+                // 档位与顺序同 Orca 的权限菜单：请求批准 / 接受编辑 / 替我批准 / 完全访问 / 使用自己的设置。
+                // 计划模式不在这里：它管「先出方案再动手」，和放行多少是两回事，单独一栏 work（同 Kimi）。档位 id 与 CLI 运行时的
+                // permissionMode 值一致（对话页靠它把屏幕上的模式对回档位）：default = 请求批准，显式传
+                // `--permission-mode default`（2.1.333 帮助列的是 manual，default 仍作别名接受，旧版也认）；
+                // own 不带参数，跟 Claude 自己的配置（settings 的 defaultMode）走。
                 choices: &[
                     LaunchChoice {
                         id: "default",
                         label: "Default",
-                        args: &[],
+                        args: &["--permission-mode", "default"],
                         risk: false,
-                        ..LaunchChoice::PLAIN
-                    },
-                    LaunchChoice {
-                        id: "plan",
-                        label: "Plan",
-                        args: &["--permission-mode", "plan"],
-                        risk: false,
-                        // 官方 permission-modes 文档：plan 只读、只出方案。
-                        traits: Some(ModeTraits::new(Ask::Blocked, Ask::Blocked, true)),
-                        desc: Some("claude.permission.plan"),
+                        traits: Some(ModeTraits::new(Ask::Always, Ask::Always, false)),
+                        desc: Some("claude.permission.default"),
                         ..LaunchChoice::PLAIN
                     },
                     LaunchChoice {
@@ -715,6 +719,16 @@ impl AgentPlugin for Claude {
                         desc: Some("claude.permission.acceptEdits"),
                         ..LaunchChoice::PLAIN
                     },
+                    // auto：由分类器替你审核每个操作，危险的才拦下来问（官方 permission-modes 文档）。
+                    LaunchChoice {
+                        id: "auto",
+                        label: "Auto",
+                        args: &["--permission-mode", "auto"],
+                        risk: false,
+                        traits: Some(ModeTraits::new(Ask::Risky, Ask::Risky, false)),
+                        desc: Some("claude.permission.auto"),
+                        ..LaunchChoice::PLAIN
+                    },
                     LaunchChoice {
                         id: "bypassPermissions",
                         label: "Bypass Permissions",
@@ -724,9 +738,47 @@ impl AgentPlugin for Claude {
                         desc: Some("claude.permission.bypassPermissions"),
                         ..LaunchChoice::PLAIN
                     },
+                    LaunchChoice {
+                        id: "own",
+                        label: "Claude settings",
+                        args: &[],
+                        risk: false,
+                        desc: Some("claude.permission.own"),
+                        ..LaunchChoice::PLAIN
+                    },
                 ],
                 switch: crate::ModeSwitch::Control,
                 ..LaunchOption::PLAIN
+            },
+            // 计划模式（2026-12-01 用户：「计划模式和上面的权限根本不冲突，而且也不互斥」）。CLI 里它是
+            // `--permission-mode` 的一个值：选了计划时这一栏的参数排在权限栏之后，同名参数后者覆盖前者
+            // （resolve_launch_args），退出计划时 Claude 会问接下来用哪种权限。
+            LaunchOption {
+                id: "work",
+                default: "default",
+                choices: &[
+                    LaunchChoice {
+                        id: "default",
+                        label: "Default",
+                        args: &[],
+                        risk: false,
+                        desc: Some("claude.work.default"),
+                        ..LaunchChoice::PLAIN
+                    },
+                    LaunchChoice {
+                        id: "plan",
+                        label: "Plan",
+                        args: &["--permission-mode", "plan"],
+                        risk: false,
+                        // 官方 permission-modes 文档：plan 只读、只出方案。
+                        traits: Some(ModeTraits::new(Ask::Blocked, Ask::Inherit, true)),
+                        desc: Some("claude.work.plan"),
+                        ..LaunchChoice::PLAIN
+                    },
+                ],
+                switch: crate::ModeSwitch::LaunchOnly,
+                resume_upgrade_only: true,
+                in_session_only: false,
             },
         ];
         &OPTIONS
@@ -827,6 +879,21 @@ impl AgentPlugin for Claude {
             .and_then(|argv| argv.into_iter().next())
             .map(|exe| catalog::family_catalog(std::path::Path::new(&exe)))
             .unwrap_or_default()
+    }
+    /// 先问 CLI 要它 /model 菜单里的完整清单（含 Opus 4.8、Fable 5.1 这类具体型号），
+    /// 问不出（老 CLI、超时）再用上面读可执行文件的家族目录兜底。见 model_list.rs。
+    fn model_catalog_command(&self) -> Option<&'static [&'static str]> {
+        Some(model_list::ARGS)
+    }
+    fn model_catalog_stdin(&self) -> Option<&'static str> {
+        Some(model_list::REQUEST)
+    }
+    fn parse_model_catalog_output(&self, output: &str) -> Vec<crate::ModelCatalogEntry> {
+        model_list::parse(output)
+    }
+    /// 清单里有、静态模型栏没声明的型号（claude-opus-4-8）用它拼参数；声明过的档仍走声明表。
+    fn model_launch_flag(&self) -> Option<&'static str> {
+        Some("--model")
     }
     /// `/model <别名>` 的确认行原文是「Set model to … and saved as your default for new sessions」
     /// （见 model_select_reply 的取证）：对话页选模型会连新会话的默认模型一起改。

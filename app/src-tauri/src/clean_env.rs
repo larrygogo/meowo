@@ -41,6 +41,8 @@ pub(crate) const PARENT_AGENT_SESSION_STAMP_ENV_KEYS: &[&str] = &[
     "MEOWO_PTY_ENDPOINT",
     "MEOWO_PTY_TOKEN",
     "MEOWO_PTY_PROTOCOL",
+    "MEOWO_PTY_LAUNCH",
+    "MEOWO_PTY_DB",
     "MEOWO_PROFILE",
 ];
 
@@ -53,6 +55,11 @@ pub(crate) const INHERITED_PROFILE_DIR_ENV_KEYS: &[&str] = &[
     "KIMI_CODE_HOME",
     "OPENCODE_CONFIG_DIR",
     "XDG_DATA_HOME",
+    // OpenCode 的库与凭据位置（同 Orca 的 opencode-acp-environment）：外层设了的话，会话会落到别的库里，
+    // 对话页和「在终端继续」都找不到它。
+    "XDG_STATE_HOME",
+    "OPENCODE_DB",
+    "OPENCODE_AUTH_CONTENT",
 ];
 
 /// 返回需要清理的环境变量名序列。`strip_profile_dirs = true` 时一并清理账号隔离目录变量。

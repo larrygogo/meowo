@@ -163,6 +163,78 @@ pub fn claimed_codex_entries(root: &Value) -> Vec<ClaimedEntry> {
     out
 }
 
+/// 关掉 hooks.json 里我方全部 hook 的 `-c` 值：`hooks.state={'<路径>:<事件>:<组>:<handler>'={enabled=false},…}`。
+/// 键与 [`ensure_trusted_hashes`] 同一格式；路径的正反斜杠两种写法都关（同 Orca 的 keySourcePaths）。
+/// 只能写成一张内联表：codex 的 `-c` 按每个点拆键，路径里的 `hooks.json` 也会被拆开。
+pub fn hooks_off_config(hooks_json: &std::path::Path) -> Option<String> {
+    let root: Value = serde_json::from_slice(&std::fs::read(hooks_json).ok()?).ok()?;
+    hooks_off_config_for(&hooks_json.display().to_string(), &root)
+}
+
+fn hooks_off_config_for(display: &str, root: &Value) -> Option<String> {
+    if display.contains('\'') {
+        return None; // TOML 字面量字符串放不下单引号
+    }
+    let mut paths = vec![display.to_string()];
+    let slashed = display.replace('\\', "/");
+    if slashed != display {
+        paths.push(slashed);
+    }
+    let mut keys = Vec::new();
+    for entry in claimed_codex_entries(root) {
+        let event = snake_case(&entry.event);
+        for path in &paths {
+            keys.push(format!(
+                "'{path}:{event}:{}:{}'={{enabled=false}}",
+                entry.group_idx, entry.handler_idx
+            ));
+        }
+    }
+    (!keys.is_empty()).then(|| format!("hooks.state={{{}}}", keys.join(",")))
+}
+
+/// 任意 CamelCase 事件名 → snake_case（`PreToolUse` → `pre_tool_use`）。
+fn snake_case(event: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in event.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod hooks_off_tests {
+    use super::*;
+
+    /// 只关我方的组（别家的组不动），键与 trusted_hash 的位置一致，两种斜杠都关。
+    #[test]
+    fn hooks_off_targets_only_meowo_groups() {
+        let root = serde_json::json!({"hooks": {
+            "PermissionRequest": [
+                {"hooks": [{"type": "command", "command": "C:/x/other-hook.cmd"}]},
+                {"hooks": [{"type": "command", "command": "\"C:\\Users\\u\\AppData\\Local\\Meowo\\meowo-reporter.exe\" --provider codex"}]}
+            ],
+            "PreToolUse": [
+                {"hooks": [{"type": "command", "command": "\"C:\\Users\\u\\AppData\\Local\\Meowo\\meowo-reporter.exe\" --provider codex"}]}
+            ]
+        }});
+        let value = hooks_off_config_for(r"C:\h\hooks.json", &root).unwrap();
+        assert!(value.starts_with("hooks.state={"));
+        assert!(value.contains(r"'C:\h\hooks.json:permission_request:1:0'={enabled=false}"));
+        assert!(value.contains("'C:/h/hooks.json:permission_request:1:0'={enabled=false}"));
+        assert!(value.contains(r"'C:\h\hooks.json:pre_tool_use:0:0'={enabled=false}"));
+        assert!(!value.contains("permission_request:0:0"));
+        assert_eq!(hooks_off_config_for(r"C:\h\hooks.json", &serde_json::json!({})), None);
+    }
+}
+
 /// CamelCase 事件名 → codex hooks.state 键用的 snake_case 标签。未知返回 ""。
 pub(crate) fn snake_event(ev: &str) -> &'static str {
     match ev {
@@ -511,6 +583,26 @@ mod tests {
         assert!(!doc
             .to_string()
             .contains(r"C:\Users\larry\.codex\hooks.json:stop:0:0"));
+    }
+
+    /// 对话界面（app-server）只关主 reporter 条目（会多弹一张审批卡、和宿主重复写状态），
+    /// Lead 的 stop / claim / session 必须留着：Codex 对话会话里验收未完成的拦截靠它（decisions D9）。
+    #[test]
+    fn chat_hooks_off_keeps_lead_entries() {
+        let exe = "C:/Users/x/AppData/Local/Meowo/meowo-reporter.exe";
+        let v = json!({ "hooks": {
+            "Stop": [
+                { "hooks": [{ "type": "command", "command": format!("{exe} --provider codex"), "timeout": 5 }] },
+                { "hooks": [{ "type": "command", "command": format!("{exe} lead stop --provider codex"), "timeout": 30 }] }
+            ],
+            "PostToolUse": [
+                { "hooks": [{ "type": "command", "command": format!("{exe} lead claim --provider codex"), "timeout": 5 }] }
+            ]
+        }});
+        let value = hooks_off_config_for(r"C:\h\hooks.json", &v).unwrap();
+        assert!(value.contains(":stop:0:0"), "{value}");
+        assert!(!value.contains(":stop:1:"), "Lead 的 Stop 不能关：{value}");
+        assert!(!value.contains("post_tool_use"), "Lead 的 claim 不能关：{value}");
     }
 
     #[test]

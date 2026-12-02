@@ -9,7 +9,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { folderName, pathKey, unquotePath } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
 import { appConfirm } from "../confirm";
-import { forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, cancelAcpTurn, stopAcpSession, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow,  refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
+import { forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, cancelAcpTurn, stopAcpSession, reopenChatSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow,  refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
 import { hasEscLayers } from "../escLayers";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useVisibleInterval } from "../hooks/useVisibleInterval";
@@ -20,6 +20,7 @@ import { useT } from "../i18n";
 import { deliveryStatusLabel } from "../i18n/statusVocab";
 import { runningPlaceholder, runningReceipt, runningSendMode, unrecognizedPromptNotice } from "./chat/sendCopy";
 import { logChatEvent, logShownError, maskScreenLine, useOutgoingDiag } from "./chat/chatDiag";
+import { chatModeStates } from "./chat/chatModeStates";
 import { controlAvailability, effortEntry, modeButtonMechanism, savesDefaultHint, modeMenuAvailability, modelListMechanism, modelMenuState, slashEntryAvailability, slashSendAvailability } from "./chat/availability";
 import { imeComposing } from "../ime";
 import { isHandoffInjectedPrompt, sameHistoryMeta } from "./chat/historyMeta";
@@ -78,7 +79,7 @@ import { ModelPicker, readStarred, type ModelPickerItem } from "./chat/ModelPick
 import { currentPresetId } from "./chat/modelLabels";
 import { ModelMenu, effortLabel } from "./chat/ModelMenu";
 import { mustDefer, requestRestarts, useSessionSettings, type TerminalAction } from "./chat/useSessionSettings";
-import { modeChoiceViews, screenShowsAny } from "./chat/modeChoices";
+import { launchChoiceName, launchChoiceSub, modeChoiceViews, screenShowsAny } from "./chat/modeChoices";
 import { QuestionPanels } from "./chat/QuestionPanels";
 import { appendQuote, QuoteSelection } from "./chat/QuoteSelection";
 import { RemoteTerminalKeys } from "./chat/RemoteTerminalKeys";
@@ -146,18 +147,19 @@ import { useMainPages } from "./chat/useMainPages";
 import { AddMenu } from "./chat/AddMenu";
 import { focusAfterRemoval } from "./chat/focusAfterRemoval";
 import { SendErrorExits, type SendErrorExit } from "./chat/SendErrorExits";
+import { chatFailureText } from "./chat/chatFailure";
 import { DIFF_PANEL_MIN_WIDTH, useDiffPanelWidth } from "./chat/useDiffPanelWidth";
 import { fitPanes, surfaceGutter, useElementWidth } from "./chat/paneLayout";
 import { attachmentOf, base64OfBuffer, formatBytes, loadStoredDrafts, promptWithAttachments, saveStoredDraft, type Attachment } from "./chat/drafts";
 import { appendTerminalText, modeFromScreen, terminalAttention as detectTerminalAttention, visibleTerminalText, type AttentionGrammar, type TerminalAttention, type TerminalAttentionOption } from "../terminalAttention";
 import { Dropdown, useMenuPopup } from "./menu";
 // 恢复时的权限改选需要 agent 的启动选项声明表（与新建会话面板同源）。
-import { listAgents, type AgentDescriptor } from "../api";
+import { agentName, listAgents, type AgentDescriptor } from "../api";
 // 「切换引擎」分组的目标 agent 图标（前端资产表，未知 id 走中性兜底）。
 import { agentAssets, tintStyle } from "../providers";
 import appLogoUrl from "../../src-tauri/icons/64x64.png";
 import { Icon } from "../icons/Icon";
-import { modeIconGlyph, modeIconName } from "./chat/modeIcon";
+import { modeIconGlyph, modeIconName, permissionTierGlyph } from "./chat/modeIcon";
 import { icArrowLeftRight, icArrowUp, icChevronLeft, icClock, icCollapse, icExpand, icFile, icMessage, icShield, icSidebarLeft, icSparkles, icStop, icUndo } from "../icons/glyphs.chat";
 import { icAlert, icCheck, icChevronDown, icClose, icPencil, icRefreshCw } from "../icons/glyphs";
 
@@ -1393,8 +1395,8 @@ export function ChatWindow() {
       ...(storedPermission ? [] : [{ value: "", label: t.chat.resumeKeepOptions }]),
       ...permissionOption.choices.map((choice) => ({
         value: choice.id,
-        label: t.newSession.launchChoice[`${permissionOption.id}.${choice.id}`] ?? choice.label,
-        sub: t.newSession.launchChoiceDesc[`${permissionOption.id}.${choice.id}`],
+        label: launchChoiceName(t, permissionOption, choice),
+        sub: launchChoiceSub(t, permissionOption, choice, false),
       })),
     ];
   }, [permissionOption, storedPermission, t]);
@@ -1783,6 +1785,16 @@ export function ChatWindow() {
     setModelPickerOpen(false);
     setModelMarketOpen(false);
     const configured = modelCatalog.find((entry) => entry.id === id);
+    // 对话界面会话没有终端菜单可开：清单里的模型一律交给后端（写进存档，下次打开会话时生效；
+    // 对话里切不了的家照实报错）。
+    if (history?.acp) {
+      if (configured) sessionSettings.request({ model: { id: configured.id, label: configured.label }, label: configured.label });
+      else if (id.startsWith("provider:")) {
+        const agent = switchTargets.find((candidate) => candidate.id === id.slice("provider:".length));
+        if (agent) void startProviderCopy(agent);
+      }
+      return;
+    }
     // 主路线：清单里的模型交给后端按插件声明的机制切（会话服务 / 带参重启接回 / TUI 对话框 / 未建会话重开），
     // 在跑或有待批审批时排到这一轮之后（useSessionSettings）。
     if (configured && chatUi?.model_switch) {
@@ -1888,6 +1900,7 @@ export function ChatWindow() {
   const deferTerminalRef = useRef<(action: TerminalAction, label: string) => void>(() => {});
   // 切模型 / 模式（清单预先列好、选中按机制生效、在跑时排到这一轮之后，见 useSessionSettings）。
   const sessionSettings = useSessionSettings({
+    chatHost: history?.acp === true,
     sessionId,
     tone,
     history,
@@ -1913,7 +1926,8 @@ export function ChatWindow() {
       if (!text) return;
       setPrompt((prev) => (prev === text ? "" : prev.endsWith(`\n${text}`) ? prev.slice(0, -(text.length + 1)) : prev));
     },
-    restarts: (request) => requestRestarts(request, {
+    // 对话界面会话没有终端进程可重启：切换由宿主当场做或记到下次打开，不搬草稿、不拦首回合。
+    restarts: (request) => history?.acp !== true && requestRestarts(request, {
       sessionId, modelSwitch: chatUi?.model_switch, currentModes: history?.agentModes,
       options: agentsForOptions?.find((agent) => agent.id === provider)?.launch_options,
     }),
@@ -1945,11 +1959,25 @@ export function ChatWindow() {
     },
     modelLabel: (id) => modelCatalog.find((entry) => entry.id === id)?.label ?? id,
   });
-  deferTerminalRef.current = (action, label) => sessionSettings.request({
+  // 对话界面会话没有终端：模式类的终端动作改成只交后端的选择，其余（TUI 模型菜单、思考档命令）不做。
+  deferTerminalRef.current = (action, label) => history?.acp
+    ? (action.kind === "mode" ? sessionSettings.request({ label, modes: { [action.dimension]: action.value } }) : undefined)
+    : sessionSettings.request({
     label,
     terminal: [action],
     ...(action.kind === "mode" ? { modes: { [action.dimension]: action.value } } : {}),
   });
+  // 对话界面会话：切换做完后重读存档，底栏按它显示（chatModeStates）。
+  const chatSettingsApplying = history?.acp === true && sessionSettings.applying;
+  const chatSettingsWasApplying = useRef(false);
+  useEffect(() => {
+    const was = chatSettingsWasApplying.current;
+    chatSettingsWasApplying.current = chatSettingsApplying;
+    if (!was || chatSettingsApplying) return;
+    let cancelled = false;
+    void sessionLaunchSelections(sessionId).then((map) => { if (!cancelled) setStoredSelections(map); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [chatSettingsApplying, sessionId]);
   // 识别窗口是个时间点，不是布尔——过期后要真的停下来，故用一个到点自灭的计时器驱动重渲染。
   const [menuWatching, setMenuWatching] = useState(false);
   useEffect(() => {
@@ -3937,7 +3965,8 @@ export function ChatWindow() {
   useEffect(() => { setSingleLinePaste(sessionId, chatUi?.single_line_paste_pattern); }, [sessionId, chatUi?.single_line_paste_pattern]);
   // 思考档入口只看能力声明（chat/availability 的 effortEntry）：打命令的两家照旧，经会话服务的
   // （Codex）随当前模型一起下发，回合中同样排到这一轮之后（走查输入 B7）。
-  const effortMenu = effortEntry(chatUi, modelCatalog.find((entry) => entry.id === currentPresetId(modelCatalog, history?.model)) ?? null);
+  // 对话界面会话不给思考档菜单：两条路线（终端命令、会话服务）对话进程都接不住。
+  const effortMenu = history?.acp ? null : effortEntry(chatUi, modelCatalog.find((entry) => entry.id === currentPresetId(modelCatalog, history?.model)) ?? null);
   const pickEffort = (level: string) => {
     if (effortMenu?.via === "service" && effortMenu.model) {
       sessionSettings.request({ model: { ...effortMenu.model, effort: level }, label: effortLabel(level) });
@@ -4181,13 +4210,17 @@ export function ChatWindow() {
     return () => { cancelled = true; };
   }, [endedHere, sessionId]);
   // 换了会话或会话恢复了就不再显示（id 对不上即作废，省一次清零的 effect）。
-  const crashShown = endedHere && crash?.id === sessionId ? crash : null;
+  // 对话进程自己报了失败（崩溃原因已在 acpFailure 里）：终端快照里那次退出是更早的一段，不再显示。
+  const crashShown = endedHere && crash?.id === sessionId && !history?.acpFailure ? crash : null;
   // 已被跨 provider 切换接替的会话：只读回看。禁发优先于其它门卡——「恢复会话」对它
   // 是错误动作（会让接续链分叉，store 层也会拒绝再次接替），唯一正确的出口是去链尾。
   const supersededTo = history?.supersededBy ?? null;
   // gate 态(外部占用/已结束/已被接替)禁用而非卸载:卸载会把输入框草稿整个藏起来,
   // 禁用则草稿原样可见,门卡横幅在上方给出唯一可行的动作(接管/恢复/去链尾)。
   const composerDisabled = composerLocked || composerGated || supersededTo != null;
+  // 同一条错误只显示一处：带按钮的（在终端打开、去登录、重试）在底部错误条，不带的在门卡里。
+  const sendErrorHasExits = !!sendErrorExit && (!!sendErrorExit.retry || !!sendErrorExit.terminal || !!sendErrorExit.actions?.length);
+  const gateShowsError = supersededTo == null && composerGated && !dirGone && !sendErrorHasExits && sendError !== t.chat.sendNeedsTakeover;
   // 终端页拖入文件 → 路径写进托管 PTY。后台/外部占用/已结束/已被接替的会话没有可写的
   // 终端,静默忽略(composer 同样被门卡锁着,此处不另起提示)。写失败走发送错误条,
   // 不许「拖了没反应」。
@@ -4214,6 +4247,22 @@ export function ChatWindow() {
   // 门卡上的「恢复会话」:只拉起托管终端(withSendGuard 里的 ensureWritableTerminal),
   // 不发任何内容;成功后轮询把 ptyManaged 翻真,门卡自动让位给 composer。
   const resumeForChat = () => void withSendGuard(async () => true);
+  // 门卡上的「恢复会话」按这条会话自己的形态走：对话里开的（launch_args 带对话标记）在对话里
+  // 重新打开，不看这家现在的设置；打不开（版本不够、CLI 报错）就说原因，并给「在终端打开」。
+  // 终端会话（包括「在终端继续」过的）照旧在终端里恢复。
+  const [reopening, setReopening] = useState(false);
+  const resumeEnded = () => {
+    setReopening(true);
+    void sessionLaunchSelections(sessionId).then((selections) => {
+      if (selections[CHAT_SESSION_MARKER] !== "chat") { setReopening(false); resumeForChat(); return; }
+      setSendError("");
+      return reopenChatSession(sessionId)
+        .catch((error) => setSendError(formatBackendError(error, t.locale), {
+          actions: [{ label: t.chat.acpOpenInTerminal, run: () => { setSendError(""); resumeForChat(); } }],
+        }))
+        .finally(() => setReopening(false));
+    });
+  };
   // 对话界面（ACP）→「在终端继续」（照 Orca：ACP 会话随时可回到 CLI 自己的终端界面）：先结束 ACP 进程，
   // 会话行收尾成 ended、history 不再带 acp 后，走与「恢复会话」同一条路在托管终端里接着这个会话
   // （CLI 的会话存储是同一份，kimi -r <id>）。
@@ -4222,7 +4271,7 @@ export function ChatWindow() {
     setContinuingInTerminal(sessionId);
     setSendError("");
     try {
-      await stopAcpSession(sessionId);
+      await stopAcpSession(sessionId, { forTerminal: true });
     } catch (error) {
       setContinuingInTerminal(null);
       setSendError(formatBackendError(error, t.locale));
@@ -4237,6 +4286,24 @@ export function ChatWindow() {
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [continuingInTerminal, sessionId, history]);
+  // 对话界面的失败（回合出错、未登录、服务商拒绝）显示在输入框上方；同一条只上屏一次。
+  // 未登录给去设置登录的入口（登录流程在设置 › Agent）。
+  const shownFailureSeq = useRef<{ session: number; seq: number } | null>(null);
+  const acpFailure = history?.acpFailure ?? null;
+  useEffect(() => {
+    // 等 agent 名单到了再上屏：名单没到时 agentName 只能退回 id（「claude 没接受…」）。
+    if (!acpFailure || !agentsForOptions) return;
+    const seen = shownFailureSeq.current;
+    if (seen && seen.session === sessionId && seen.seq === acpFailure.seq) return;
+    shownFailureSeq.current = { session: sessionId, seq: acpFailure.seq };
+    setSendError(
+      chatFailureText(acpFailure, agentName(agentsForOptions, provider ?? ""), t),
+      acpFailure.kind === "auth" && !remoteUi()
+        ? { actions: [{ label: t.chat.acpFailureLogin, run: () => { if (provider) openAgentSettings(provider); } }] }
+        : null,
+    );
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [acpFailure?.seq, sessionId, agentsForOptions]);
   const composeRef = useRef<HTMLElement>(null);
 
   // 「仅收起」：零副作用地把卡收走（不向 PTY 写任何字节），同时留一条可再展开的折叠条。
@@ -4334,7 +4401,8 @@ export function ChatWindow() {
   };
   // 作答卡（broker 挂起代答）：题面来自挂起路径且会话托管时，卡片就是作答面——
   // 多选/多问题/自定义输入全部可答，不再依赖屏幕识别与排队落键。
-  const questionAnswerable = runtimeRequestBrokerLive(structuredQuestion) && history?.ptyManaged !== false;
+  // 对话界面会话没有托管终端（ptyManaged=false），提问由对话宿主收答案，同样可以在卡上答。
+  const questionAnswerable = runtimeRequestBrokerLive(structuredQuestion) && (history?.ptyManaged !== false || history?.acp === true);
   // 展示形态的题面卡在等终端表单：除了 xterm 可视区，再读后端按 PTY 尺寸重建的屏幕认表单。
   // xterm 网格漂移、可视区不在底部、手机上没有终端时，原先的识别永远等不到表单（11-03 实拍），
   // 见 chat/useQuestionFormProbe。桌面与手机同一条路径。
@@ -5377,7 +5445,8 @@ export function ChatWindow() {
         actions={<>
           {/* 远程：卡本身就是作答面，直接提交。卡内答不了时放行挂起，终端表单经屏幕识别
               变成作答卡回到手机上（此前一律「请在桌面端作答」，手机答不了题）。 */}
-          {remoteUi()
+          {/* 对话界面会话没有终端可交还：卡就是唯一的作答面，不给「去终端」（按了只会拒掉提问）。 */}
+          {history?.acp ? null : remoteUi()
             ? !questionCardRepresentable && (
               <button type="button" aria-disabled={resolvingApproval || undefined} onClick={() => void sendQuestionToTerminal()}>
                 {t.chat.questionAnswerStepwise}
@@ -5662,7 +5731,7 @@ export function ChatWindow() {
           <span>{retiredManaged ? t.chat.managedRetired : externalRunning ? t.chat.sendNeedsTakeover : crashShown ? t.chat.agentCrashed(crashShown.code) : t.chat.composerGateEnded}</span>
           {!retiredManaged && crashShown?.tail && <pre className="chat-compose-gate-tail">{crashShown.tail}</pre>}
           {/* 恢复失败的原因就地可见（接管态的主文案已是同一句，不重复）。 */}
-          {sendError && sendError !== t.chat.sendNeedsTakeover && (
+          {sendError && sendError !== t.chat.sendNeedsTakeover && !sendErrorHasExits && (
             <span className="chat-compose-gate-error" role="alert">{sendError}</span>
           )}
           {/* 恢复失败且这家 agent 没装（被卸载了）：给去设置装它的入口。手机上没有设置窗，不给。 */}
@@ -5681,7 +5750,7 @@ export function ChatWindow() {
               type="button"
               // 用官方 CLI 打开是正常主操作，用中性按钮（.sbtn）；红描边 .chat-send-takeover 留给接管这类破坏性动作。
               className={retiredManaged ? "sbtn" : "chat-send-takeover"}
-              {...busyProps(sending, () => { if (externalRunning && !retiredManaged) void takeoverAndRetry(() => {}); else resumeForChat(); })}
+              {...busyProps(sending || reopening, () => { if (externalRunning && !retiredManaged) void takeoverAndRetry(() => {}); else if (retiredManaged) resumeForChat(); else resumeEnded(); })}
             >{retiredManaged ? t.chat.managedRetiredOpenCli : externalRunning ? t.chat.terminalTakeover : t.chat.resumeSession}</button>
           </div>}
         </div>}
@@ -6038,16 +6107,27 @@ export function ChatWindow() {
             onMention={chatUi?.attachment_mention ? () => insertIntoPrompt("@") : undefined}
           />
           {(() => {
-            const states = history?.agentModes ?? [];
+            // 对话界面会话：底栏按存档显示。对话进程空闲时不写会话记录，记录里的模式会落后于刚切的档；
+            // 存档里的选择由宿主当场切过或照实提示了下次打开生效。
             const controls = new Map(modeControls.map((control) => [control.dimension, control]));
             // 插件声明在会话里能切、且带统一说法的栏（任务 20261114-tui-model-switch）：Codex 权限 / 协作模式经
             // 会话服务、Kimi 权限与 Antigravity 审批带参重启接回。菜单每档是统一说法 + 一句话说明 + CLI 原名小字。
             const switchable = (agentsForOptions?.find((agent) => agent.id === provider)?.launch_options ?? [])
               .filter((option) => option.switch !== "launch_only" && option.choices.some((choice) => choice.traits));
+            const states = history?.acp
+              ? chatModeStates(
+                history.agentModes,
+                storedSelections,
+                [...modeControls.map((control) => control.dimension), ...switchable.map((option) => option.id)],
+                modeControls.find((control) => (control.screen_markers ?? []).some((marker) => marker.value === "plan"))?.dimension,
+              )
+              : history?.agentModes ?? [];
             const dimensions = [...modeControls.map((control) => control.dimension)];
             for (const option of switchable) if (!dimensions.includes(option.id)) dimensions.push(option.id);
             for (const state of states) if (!dimensions.includes(state.dimension)) dimensions.push(state.dimension);
-            return dimensions.map((dimension) => {
+            // 对话里切不了的栏（ACP 家的计划开关）不显示：点了也只会报错。
+            const fixed = new Set(history?.acp ? history.acpFixedModes ?? [] : []);
+            return dimensions.filter((dimension) => !fixed.has(dimension)).map((dimension) => {
               const control = controls.get(dimension);
               const state = states.find((mode) => mode.dimension === dimension);
               const launchOption = switchable.find((option) => option.id === dimension);
@@ -6058,9 +6138,12 @@ export function ChatWindow() {
               // Kimi 2.2.0 的 auto/yolo 语义与通用模式名不同，运行中也须沿用启动项的校准文案。
               // 只认本 provider 启动项**声明过**的档位：Claude 运行时也有 auto，但启动项没有它，
               // 按维度名盲查会把它错标成 Kimi 的「永不询问」。
-              const declaredChoice = (value: string) => permissionOption?.id === dimension
-                && permissionOption.choices.some((choice) => choice.id === value)
-                ? t.newSession.launchChoice[`${dimension}.${value}`] : undefined;
+              const declaredOf = (value: string) => permissionOption?.id === dimension
+                ? permissionOption.choices.find((choice) => choice.id === value) : undefined;
+              const declaredChoice = (value: string) => {
+                const choice = declaredOf(value);
+                return choice && permissionOption ? launchChoiceName(t, permissionOption, choice) : undefined;
+              };
               // 按钮上只显示一行短文案（对齐 Kimi 的「必要时询问」），完整说明留给菜单。
               const shortChoice = (value: string) => permissionOption?.id === dimension
                 && permissionOption.choices.some((choice) => choice.id === value)
@@ -6069,8 +6152,8 @@ export function ChatWindow() {
               // 菜单项下的一行后果说明（对照 Kimi 权限菜单）：声明过的档用启动项说明，
               // Claude 运行中才有的 auto/dontAsk 按值补；其他维度不配。
               const modeDesc = (value: string) => viewOf(value) ? viewOf(value)?.desc : permissionOption?.id !== dimension ? undefined
-                : permissionOption.choices.some((choice) => choice.id === value)
-                  ? t.newSession.launchChoiceDesc[`${dimension}.${value}`]
+                : declaredOf(value)
+                  ? launchChoiceSub(t, permissionOption, declaredOf(value)!, false)
                   : t.chat.modeDesc[value];
               // 休眠态（connected=false，进程不在）的权限维度换一套语义：此时切「活进程的
               // 模式」意味着先把会话拉起来再循环按键，而且循环够不着 bypassPermissions 这类
@@ -6104,9 +6187,10 @@ export function ChatWindow() {
               const canCycle = Boolean(control?.cycle_input);
               const interactive = options.length > 0 || canCycle || !!control?.menu_command;
               // 每一档此刻是 可用 / 排队 / 置灰（chat/availability）。休眠态的恢复改选只落状态、不碰终端，不参与。
+              // 对话界面会话不按终端的切换机制判（排队、收紧要新建会话）：宿主当场切或照实说不行。
               const menuAvailability = modeMenuAvailability(t, {
                 launchOption: resumePick ? null : launchOption, control, options, tone,
-                currentValue: state?.value ?? null, skip: resumePick,
+                currentValue: state?.value ?? null, skip: resumePick || history?.acp === true,
               });
               const buttonAvailability = options.length === 0 && interactive
                 ? controlAvailability(t, { mechanism: modeButtonMechanism(control), tone }) : null;
@@ -6119,7 +6203,9 @@ export function ChatWindow() {
               // 回读的旧模式。存档比回读值更权威——恢复回放的就是它。
               const nextResume = resumePermission || storedPermission?.id || "";
               const value = resumePick && nextResume && permissionOption
-                ? (t.newSession.launchChoice[`${permissionOption.id}.${nextResume}`] ?? nextResume)
+                ? (permissionOption.choices.some((choice) => choice.id === nextResume)
+                  ? launchChoiceName(t, permissionOption, permissionOption.choices.find((choice) => choice.id === nextResume)!)
+                  : nextResume)
                 : state ? modeName(state.value) : label;
               // 高风险档（跳过权限确认一类，插件在启动选项里声明 risk）：按钮与菜单项用危险色
               // （对照 Kimi 的 perm-pill：完全放行=红）。权限给到多大，扫一眼底栏就该知道——
@@ -6206,7 +6292,13 @@ export function ChatWindow() {
                     const busyBlocked = blockedReason !== null;
                     // 置灰的档：说明行换成原因（什么时候能用、该去哪里做）。
                     const optionDesc = blockedReason ?? modeDesc(String(option.value));
-                    return <button
+                    // 权限档菜单：每档配统一图标，分区之间画分隔线（2026-12-01 用户要求）。
+                    const optionView = viewOf(String(option.value));
+                    const previousSection = optionIndex > 0 ? viewOf(String(options[optionIndex - 1].value))?.section : undefined;
+                    const sep = optionIndex > 0 && optionView?.section !== undefined && optionView.section !== previousSection
+                      ? <div className="chat-model-sep" role="separator" key={"sep:" + option.value} />
+                      : null;
+                    return [sep, <button
                       type="button"
                       key={option.value}
                       role="menuitem"
@@ -6233,7 +6325,9 @@ export function ChatWindow() {
                           return;
                         }
                         if (active) return; // 已经是这个模式，别白按一圈
-                        if (viaSettings) {
+                        // 对话界面会话：不按终端快捷键、不走会话服务，交给后端当场切，切不了当场的
+                        // 照实说下次打开生效（acp::apply_selection_change）。
+                        if (viaSettings || history?.acp) {
                           sessionSettings.request({ modes: { [dimension]: String(option.value) }, label: viewOf(String(option.value))?.short ?? option.label });
                           return;
                         }
@@ -6255,6 +6349,7 @@ export function ChatWindow() {
                         }
                       }}
                     >
+                      {optionView?.tier && <span className="chat-model-icon" aria-hidden="true"><Icon glyph={permissionTierGlyph(optionView.tier)} size={14} /></span>}
                       <span className="chat-model-item-text">
                         <span className="chat-model-item-name">{option.label}</span>
                         {optionDesc && <span className="chat-model-item-desc" id={`chat-mode-desc-${dimension}-${option.value}`}>{optionDesc}</span>}
@@ -6262,7 +6357,7 @@ export function ChatWindow() {
                       {!resumePick && viewOf(String(option.value))?.detail && <span className="chat-model-item-detail">{viewOf(String(option.value))?.detail}</span>}
                       {/* 对勾占固定槽位（未选中行也占），右侧 CLI 原名列各行右缘对齐（第三轮 C5）。 */}
                       <span className="chat-model-check-slot" aria-hidden="true">{active && <Icon glyph={icCheck} size={16} className="chat-model-check" />}</span>
-                    </button>;
+                    </button>];
                   })}
                 </div></SheetOnPhone>}
               </div>;
@@ -6434,7 +6529,7 @@ export function ChatWindow() {
             textarea 的 onChange），但外部进程还活着，接管入口不能跟着一起消失——此前
             一敲键盘「接管」按钮就没了，needsTakeover 还悬着。错误文本被清掉时回落到
             接管原因本身。 */}
-        {(sendError || needsTakeover) && <div className="chat-send-error">
+        {(sendError || needsTakeover) && !(gateShowsError && !needsTakeover && !terminalMenuOpen) && <div className="chat-send-error">
           {/* role=alert 只罩文本部分：alert 容器内嵌交互按钮会让读屏把按钮一并当通报
               内容播报（G-16 同款教训），动作按钮留在容器里但在 alert 外。 */}
           <span role="alert">{sendError || t.chat.sendNeedsTakeover}</span>
@@ -6469,7 +6564,7 @@ export function ChatWindow() {
           />}
           {/* 其余错误：带出路的给出路（重试 / 看终端画面），一律给「收起」——此前大多数错误
               既没按钮也没关闭钮，只能靠打字清掉（走查 C-4）。key 跟着文案走，换一条错误终端画面收起。 */}
-          {sendError && !imageDraftBlocked && !needsTakeover && !(terminalMenuOpen && !terminalAttention) && <SendErrorExits
+          {sendError && !imageDraftBlocked && !needsTakeover && !(terminalMenuOpen && !terminalAttention) && !(gateShowsError) && <SendErrorExits
             key={sendError}
             exit={sendErrorExit ?? {}}
             sessionId={sessionId}

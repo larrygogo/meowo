@@ -17,11 +17,16 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// 某 agent 的模型清单（不连会话服务）：插件读配置；读不到时问 CLI 的离线子命令。
+/// 要往 stdin 写请求的（claude `list_models`）反过来：先问 CLI，问不出再读配置兜底。
 pub(crate) fn catalog_for(
     plugin: &'static dyn AgentPlugin,
     env: &[(String, String)],
     cwd: Option<&Path>,
 ) -> Vec<ModelCatalogEntry> {
+    if let (Some(args), Some(request)) = (plugin.model_catalog_command(), plugin.model_catalog_stdin()) {
+        let probed = probed_catalog(plugin, args, request, env, cwd);
+        return if probed.is_empty() { plugin.model_catalog(env) } else { probed };
+    }
     let listed = plugin.model_catalog(env);
     if !listed.is_empty() {
         return listed;
@@ -32,6 +37,44 @@ pub(crate) fn catalog_for(
     crate::run_cli_capture_in(plugin, args, std::time::Duration::from_secs(15), env, cwd)
         .map(|output| plugin.parse_model_catalog_output(&output))
         .unwrap_or_default()
+}
+
+/// 问 CLI 要清单要起一次进程（claude 约 1~2 秒），新建页、设置页、对话页、每次启动都会用到：
+/// 按（agent、启动 argv、可执行文件大小与修改时间、环境）缓存。问到了 10 分钟内复用（换账号、
+/// 升级 CLI 会换环境或文件指纹）；没问到 1 分钟内不再重试，免得老 CLI 每次都白等。
+type ProbeKey = (String, Vec<String>, Option<(u64, Option<std::time::SystemTime>)>, Vec<(String, String)>);
+type ProbeCache = HashMap<ProbeKey, (std::time::Instant, Vec<ModelCatalogEntry>)>;
+static PROBE_CACHE: std::sync::Mutex<Option<ProbeCache>> = std::sync::Mutex::new(None);
+
+fn probed_catalog(
+    plugin: &'static dyn AgentPlugin,
+    args: &[&str],
+    request: &str,
+    env: &[(String, String)],
+    cwd: Option<&Path>,
+) -> Vec<ModelCatalogEntry> {
+    let argv = plugin.launch_argv();
+    let file = argv
+        .first()
+        .and_then(|exe| std::fs::metadata(exe).ok())
+        .map(|meta| (meta.len(), meta.modified().ok()));
+    let key: ProbeKey = (plugin.id().as_str().to_owned(), argv, file, env.to_vec());
+    let now = std::time::Instant::now();
+    if let Ok(cache) = PROBE_CACHE.lock() {
+        if let Some((at, entries)) = cache.as_ref().and_then(|map| map.get(&key)) {
+            let ttl = std::time::Duration::from_secs(if entries.is_empty() { 60 } else { 600 });
+            if now.duration_since(*at) < ttl {
+                return entries.clone();
+            }
+        }
+    }
+    let entries = crate::run_cli_capture_stdin_in(plugin, args, request, std::time::Duration::from_secs(20), env, cwd)
+        .map(|output| plugin.parse_model_catalog_output(&output))
+        .unwrap_or_default();
+    if let Ok(mut cache) = PROBE_CACHE.lock() {
+        cache.get_or_insert_with(HashMap::new).insert(key, (now, entries.clone()));
+    }
+    entries
 }
 
 /// 运行时才知道的模式选项（opencode 自定义 agent）。没声明的 agent 不起进程。
@@ -56,8 +99,11 @@ pub(crate) fn args_for_selections(
     cwd: Option<&Path>,
     resuming: bool,
 ) -> Vec<String> {
-    let static_model = plugin.launch_options().iter().any(|o| o.id == "model");
-    let catalog = if !static_model && selections.contains_key("model") {
+    // 静态模型栏里声明过的档参数由声明表给；其余（没有静态栏的 agent、claude 清单里才有的型号）查清单。
+    let catalog = if selections
+        .get("model")
+        .is_some_and(|model| !meowo_agent::declared_model(plugin, model))
+    {
         catalog_for(plugin, env, cwd)
     } else {
         Vec::new()
@@ -97,7 +143,7 @@ pub(crate) fn check_model_selection(
     let Some(model) = selections.get("model") else {
         return Ok(());
     };
-    if plugin.launch_options().iter().any(|o| o.id == "model") || plugin.model_launch_flag().is_none() {
+    if meowo_agent::declared_model(plugin, model) || plugin.model_launch_flag().is_none() {
         return Ok(());
     }
     if meowo_agent::model_id_allowed(model, &catalog_for(plugin, env, cwd)) {
@@ -770,6 +816,38 @@ fn apply_blocking(
     let store = crate::open_store(db)?;
     let header = store.session_header(session_id).map_err(|e| e.to_string())?;
     let plugin = meowo_agent::resolve(Some(&header.provider)).ok_or("settings/unsupported")?;
+    // 对话界面会话：没有终端可按键，也不走会话服务。能当场切的当场切（acp::apply_selection_change），
+    // 切成了才写进存档；切不了当场的（模型、完全访问）写进存档，下次打开会话时生效，照实说。
+    if crate::acp::is_active(session_id) {
+        // 动态档（Claude 的「不询问」等）不在静态声明里，校验要带上运行时读到的清单。
+        let dynamic = if modes.iter().any(|(option, choice)| {
+            plugin
+                .launch_options()
+                .iter()
+                .find(|o| o.id == option)
+                .is_some_and(|o| !o.choices.iter().any(|c| c.id == choice))
+        }) {
+            dynamic_for(plugin, &session_env(&header.provider, session_id), header.cwd.as_deref().map(Path::new))
+        } else {
+            Vec::new()
+        };
+        // 终端 Shift+Tab 循环里才有的档（Claude 的「计划模式」「不询问」）不是启动选项，校验时放过，交给宿主判断能不能切。
+        let cycled = |option: &str, choice: &str| {
+            plugin.mode_controls().iter().any(|control| {
+                control.dimension == option && control.screen_markers.iter().any(|m| m.value == choice)
+            })
+        };
+        let declared: HashMap<String, String> = modes
+            .iter()
+            .filter(|(option, choice)| !cycled(option, choice))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        validate_modes(plugin, &declared, &dynamic)?;
+        let before = stored_selections(&store, session_id);
+        let (live, modes) = crate::acp::apply_selection_change(session_id, &header.provider, &before, &modes, model.as_deref())?;
+        persist(&store, session_id, &modes, model.as_deref());
+        return Ok(SettingsOutcome::new(if live { "applied" } else { "next_open" }, session_id));
+    }
     let env = session_env(&header.provider, session_id);
     let catalog = if model.is_some() || current.contains_key("model") {
         session_catalog(db, plugin, Some(session_id), &env, header.cwd.as_deref(), Some(app))
@@ -2244,21 +2322,21 @@ mod tests {
         assert_eq!(perm.restart.get("model").map(String::as_str), Some("kimi-code/k3"));
     }
 
-    /// 做空 H1（原 Gemini 复现 c，换成 antigravity）：存档 plan、状态栏读到当前是 auto。读不到当前值、
-    /// 存档那一档又带参数时不重启。
+    /// 做空 H1（原 Gemini 复现 c，换成 antigravity）：存档 accept-edits、状态栏读到当前是 auto。读不到
+    /// 当前值、存档那一档又带参数时不重启。（计划已挪到工作模式栏，2026-12-01。）
     #[test]
     fn restart_refuses_when_current_value_is_unknown() {
         let agy = meowo_agent::by_id("antigravity").unwrap();
         let catalog = vec![ModelCatalogEntry::new("gemini-4-neon-high", "Gemini 4 Neon (High)")];
-        let stored = modes(&[("approval", "plan")]);
+        let stored = modes(&[("approval", "accept-edits")]);
         let known = plan(agy, Some("gemini-4-neon-high"), None, &none(), &catalog, &[], &modes(&[("approval", "auto")]), &stored).unwrap();
         assert_eq!(known.restart.get("approval").map(String::as_str), Some("auto"));
         let args = meowo_agent::resolve_session_args(agy, &known.restart, &catalog, &[], true);
-        assert!(!args.iter().any(|a| a == "plan"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "accept-edits"), "{args:?}");
         let unknown = plan(agy, Some("gemini-4-neon-high"), None, &none(), &catalog, &[], &none(), &stored);
         assert_eq!(unknown.unwrap_err(), "settings/current_unknown");
         // 存档里有模型、当前模型读不到：同样不重启（否则回放旧模型）。
-        let model_unknown = plan(agy, None, None, &modes(&[("approval", "plan")]), &catalog, &[], &none(), &modes(&[("model", "gemini-4-neon-high")]));
+        let model_unknown = plan(agy, None, None, &modes(&[("approval", "accept-edits")]), &catalog, &[], &none(), &modes(&[("model", "gemini-4-neon-high")]));
         assert_eq!(model_unknown.unwrap_err(), "settings/current_unknown");
     }
 
@@ -2742,8 +2820,8 @@ mod tests {
         let catalog = vec![ModelCatalogEntry::new("gemini-4-neon-high", "Gemini 4 Neon (High)")];
         assert!(plan(agy, Some("x; calc"), None, &none(), &catalog, &[], &none(), &none()).is_err());
         assert!(plan(agy, None, None, &modes(&[("approval", "bogus")]), &catalog, &[], &none(), &none()).is_err());
-        let ok = plan(agy, Some("gemini-4-neon-high"), None, &modes(&[("approval", "plan")]), &catalog, &[], &none(), &none()).unwrap();
-        assert_eq!(ok.restart, modes(&[("model", "gemini-4-neon-high"), ("approval", "plan")]));
+        let ok = plan(agy, Some("gemini-4-neon-high"), None, &modes(&[("approval", "accept-edits")]), &catalog, &[], &none(), &none()).unwrap();
+        assert_eq!(ok.restart, modes(&[("model", "gemini-4-neon-high"), ("approval", "accept-edits")]));
         let opencode = meowo_agent::by_id("opencode").unwrap();
         let oc_catalog = vec![ModelCatalogEntry::new("fake/fake-model-2", "Fake Two")];
         let oc = plan(opencode, Some("fake/fake-model-2"), None, &modes(&[("agent", "plan")]), &oc_catalog, &[], &none(), &none()).unwrap();
@@ -2752,6 +2830,6 @@ mod tests {
         assert!(oc.restart.is_empty() && oc.server.is_empty());
         // 做空 L5：临时会话的改选同样过声明表。
         assert!(validate_modes(agy, &modes(&[("approval", "bogus")]), &[]).is_err());
-        assert!(validate_modes(agy, &modes(&[("approval", "plan")]), &[]).is_ok());
+        assert!(validate_modes(agy, &modes(&[("work", "plan")]), &[]).is_ok());
     }
 }

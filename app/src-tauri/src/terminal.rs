@@ -498,6 +498,17 @@ fn profile_of_session(session_id: &str) -> Option<String> {
     store.session_profile(sid).ok().flatten()
 }
 
+/// 按会话行 id 核对：这条会话的所属账号还在，能在终端恢复。读不到会话行时放行，交给恢复本身报错。
+pub(crate) fn ensure_resumable_profile(sid: i64) -> Result<(), String> {
+    let Ok(store) = open_store(&db_path()) else {
+        return Ok(());
+    };
+    let Ok(header) = store.session_header(sid) else {
+        return Ok(());
+    };
+    ensure_session_profile_available(&header.provider, &header.cc_session_id)
+}
+
 fn ensure_session_profile_available(provider: &str, session_id: &str) -> Result<(), String> {
     // 跨账号迁移的 agent 恢复时用当前活跃账号；旧账号即使已删除，也不该阻止一个仍能在
     // 其他目录找到 transcript 的会话被接管。目标账号由 active_id 保证一定是已注册且
@@ -1694,6 +1705,26 @@ fn resolve_resume_plan(
     (resolved, resume)
 }
 
+/// 在终端里恢复了，这条会话从此是终端会话：去掉对话标记，之后「恢复」不再回到对话。
+/// 只在真正恢复这条会话时调；分叉（另起一条新会话）不动原会话的形态。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn drop_chat_marker(sid: i64) {
+    let Ok(store) = open_store(&db_path()) else {
+        return;
+    };
+    let mut selections: std::collections::HashMap<String, String> = store
+        .session_launch_args(sid)
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    if selections.remove(CHAT_SESSION_MARKER).is_some() {
+        if let Ok(json) = serde_json::to_string(&selections) {
+            let _ = store.set_session_launch_args(sid, &json);
+        }
+    }
+}
+
 /// 把会话的启动选项拼回恢复 argv：读存的选择 map（sessions.launch_args，claim 时落库），
 /// 合并本次接管的覆盖（用户在恢复时改权限模式），按插件声明表现场翻译成 flag。
 /// 覆盖非空时把合并结果写回——本次选择成为会话新的持久形态，之后的恢复自动沿用；
@@ -2061,6 +2092,80 @@ pub(crate) async fn new_session(
     Ok(temp_id)
 }
 
+/// 存在 sessions.launch_args 里的对话会话标记。键名不和任何启动选项重名，翻译成参数时被忽略。
+/// 对话界面新建时写入；这条会话在终端里恢复（含「在终端继续」）时删掉，之后就是终端会话。
+pub(crate) const CHAT_SESSION_MARKER: &str = "meowo.ui";
+
+/// 已结束的对话界面会话「恢复」回到对话：按会话存的启动选择重新拼 argv 与环境，交给这家的宿主
+/// 用原会话 id 接上（Claude `--resume`、Codex `thread/resume`、ACP `session/resume|load`）。
+/// 沿用原会话行，左侧仍是一行。这家已切回终端、或 CLI 版本不够时报错，由前端改走终端恢复。
+#[tauri::command]
+pub(crate) async fn reopen_chat_session(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    session_id: i64,
+) -> Result<(), String> {
+    let broker = state.ptys.clone();
+    tauri::async_runtime::spawn_blocking(move || reopen_chat_session_blocking(app, broker, session_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn reopen_chat_session_blocking(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    sid: i64,
+) -> Result<(), String> {
+    if crate::acp::is_active(sid) {
+        return Ok(());
+    }
+    let store = open_store(&db_path())?;
+    let header = store.session_header(sid).map_err(|e| e.to_string())?;
+    let provider = header.provider.clone();
+    let agent = meowo_agent::resolve(Some(&provider)).ok_or("未知 agent")?;
+    if agent.chat_protocol().is_none() {
+        return Err(format!("{} 没有对话界面", agent.display_name()));
+    }
+    if !meowo_agent::acp::chat_version_ok(
+        agent.chat_protocol().and_then(|p| p.min_version()),
+        crate::acp::chat_cli_version(agent).as_deref(),
+    ) {
+        return Err(format!("{} 版本太低，用不了对话界面", agent.display_name()));
+    }
+    ensure_session_profile_available(&provider, &header.cc_session_id)?;
+    let dir = header
+        .cwd
+        .clone()
+        .filter(|d| std::path::Path::new(d).is_dir())
+        .ok_or("项目目录已不存在，无法在原位置恢复会话")?;
+    let mut selections: std::collections::HashMap<String, String> = store
+        .session_launch_args(sid)
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    // 只有对话里开的会话才回到对话。终端会话（包括「在终端继续」过的）这家即使改成了对话，
+    // 恢复也还在终端里，不悄悄换通道（Claude 的对话走 -p，计费口径和终端不同）。
+    if selections.remove(CHAT_SESSION_MARKER).as_deref() != Some("chat") {
+        return Err("这条会话是在终端里开的，恢复也在终端里".into());
+    }
+    let profile = profile_of_session(&header.cc_session_id)
+        .or_else(|| crate::profile::active_id(agent.id().as_str()));
+    let env = launch_env_for_profile(Some(&provider), profile.as_deref());
+    let profile_env = crate::profile::env_of(agent.id(), profile.as_deref());
+    crate::agent_launch::check_command(agent)?;
+    let mut argv = crate::agent_launch::session_argv(agent);
+    argv.extend(crate::session_settings::args_for_selections(
+        agent,
+        &selections,
+        &profile_env,
+        Some(std::path::Path::new(&dir)),
+        false,
+    ));
+    let argv = crate::relay::augment_argv(agent.id(), argv);
+    crate::acp::reopen(app, broker, sid, &provider, &argv, &header.cc_session_id, &dir, &env, &selections)
+}
+
 /// `new_session` 的启动段：校验 cwd、翻译启动选项、由托管 PTY 裸启动 CLI，返回临时
 /// 负 id。**不 reveal**——远程桥（remote.rs）也走这里：手机新建会话时不许在宿主机
 /// 弹对话窗/开外部终端，桌面命令在外层自行补 reveal_session。
@@ -2113,11 +2218,27 @@ pub(crate) async fn new_session_inner(
         let argv = crate::relay::augment_argv(agent.id(), argv);
         // 预信任工作目录（与上面的 env 同一个账号），否则 kimi 会停在信任屏、hook 不来、会话不落库。
         prepare_launch_profile(&provider, active_profile.as_deref(), &dir);
-        // 用户把这家切到了对话界面：拉起 `<cli> acp`，不起终端，直接返回真实会话 id（正数）。
-        // 启动选项（模型、权限档）在 ACP 下暂不回放，沿用 CLI 自己的默认（decisions D11）。
-        if crate::acp::session::chat_ui_selected(agent.id().as_str()) {
-            let exe = argv.first().cloned().ok_or("找不到启动命令")?;
-            return crate::acp::session::start(app, broker, &provider, &exe, &dir, &env);
+        // 用户把这家切到了对话界面：拉起这家的结构化协议进程（ACP / Claude stream-json / Codex
+        // app-server），不起终端，直接返回真实会话 id（正数）。权限档按启动选择里的权限栏换算；模型等其余
+        // 启动选项 ACP 下暂不回放，Claude、Codex 去掉宿主占用的参数后照用。
+        // CLI 版本低于对话界面的最低版本时照旧开终端（设置页那一行也会写「仅终端」）。
+        if crate::acp::session::chat_ui_selected(agent.id().as_str())
+            && meowo_agent::acp::chat_version_ok(
+                agent.chat_protocol().and_then(|p| p.min_version()),
+                crate::acp::chat_cli_version(agent).as_deref(),
+            )
+        {
+            let sid = crate::acp::start(app, broker, &provider, &argv, &dir, &env, &selections)?;
+            // 选择 map 照终端会话的做法落进 sessions.launch_args：「在终端继续」时
+            // splice_stored_launch_args 回放，权限档、模型不会因为转终端变回 CLI 默认。
+            // 另记一个对话会话标记：会话结束后「恢复」按这条会话自己的形态走，不看这家现在的设置。
+            // 失败不致命。
+            let mut stored = selections.clone();
+            stored.insert(CHAT_SESSION_MARKER.into(), "chat".into());
+            if let (Ok(store), Ok(json)) = (open_store(&db_path()), serde_json::to_string(&stored)) {
+                let _ = store.set_session_launch_args(sid, &json);
+            }
+            return Ok(sid);
         }
         broker.start_pending(
             app,
@@ -2340,12 +2461,14 @@ pub(crate) async fn fork_session(
                 }
             }
             // 选择随临时会话暂存，claim 时落到新会话行上——之后它自己的恢复也照此回放。
-            let selections: std::collections::HashMap<String, String> = store
+            // 分叉出来的是终端会话：不带原会话的对话标记，否则它结束后「恢复」会走对话通道。
+            let mut selections: std::collections::HashMap<String, String> = store
                 .session_launch_args(session_id)
                 .ok()
                 .flatten()
                 .and_then(|json| serde_json::from_str(&json).ok())
                 .unwrap_or_default();
+            selections.remove(CHAT_SESSION_MARKER);
             let temp_id = broker.start_pending(
                 app.clone(),
                 &argv,
@@ -3033,6 +3156,7 @@ fn prepare_resume_launch(
     } else if let Some(id) = target_profile.as_deref() {
         crate::profile::sync_shared(provider, id);
     }
+    drop_chat_marker(sid);
     // 回放会话的启动选项（权限模式等；接管时的改选合并写回），按实际恢复账号解析配置。
     splice_stored_launch_args(
         &mut resume,
@@ -3050,6 +3174,7 @@ fn prepare_resume_launch(
             .is_none_or(|header| header.last_user_text.as_deref().is_some_and(|text| !text.trim().is_empty()))
     };
     swap_unsent_resume(&mut resume, provider, session_id, user_spoke);
+    swap_claude_resume_without_transcript(&mut resume, provider, sid, session_id);
     let revived = prepare_resume(app, session_id);
     // 一律按 prepare 算出的**实际**账号取 env，不再按 agent 身份分支重新推导。
     // target_profile 已经涵盖三种情形：跨账号迁移成功 → 活跃账号；声明了迁移但找不到
@@ -3953,6 +4078,27 @@ fn swap_unsent_resume(resume: &mut [String], provider: &str, session_id: &str, u
     };
     if unsent {
         replace_resume_args(resume, plugin.resume_args(), unsent_args);
+    }
+}
+
+/// Claude 找不到 transcript 时 `--resume <id>` 必败（没发过消息就结束的对话会话，CLI 从没写过文件）。
+/// `--resume` 在没有会话文件时会失败，`--session-id` 又不能和已有会话重名：没有文件就换成 `--session-id <同一 id>`，左侧仍是同一行。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn swap_claude_resume_without_transcript(resume: &mut [String], provider: &str, sid: i64, session_id: &str) {
+    if provider != "claude" {
+        return;
+    }
+    let cwd = open_store(&db_path())
+        .ok()
+        .and_then(|store| store.session_header(sid).ok())
+        .and_then(|header| header.cwd);
+    let found = meowo_agent::by_id("claude")
+        .and_then(|agent| agent.telemetry())
+        .and_then(|telemetry| telemetry.transcript())
+        .and_then(|spec| spec.resolve_transcript_path(None, cwd.as_deref(), session_id))
+        .is_some();
+    if !found {
+        replace_resume_args(resume, &["--resume"], &["--session-id"]);
     }
 }
 

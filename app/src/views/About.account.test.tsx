@@ -240,8 +240,12 @@ describe("AccountSection agent 卡", () => {
     );
     render(<AccountSection />);
     const codexRow = await screen.findByTestId("agent-row-codex");
-    // claude 不支持对话界面：不给分段（留占位对齐）。
+    // claude 在这里设成不支持对话界面：不给分段，同一位置写「仅终端」，悬停说原因（不是静默没有）。
     expect(screen.getByTestId("agent-row-claude").querySelector(".agent-row-ctrls .seg")).toBeNull();
+    const termOnly = screen.getByTestId("agent-terminal-only-claude");
+    expect(termOnly.textContent).toBe(zh.account.rosterTerminalOnly);
+    expect(termOnly.getAttribute("title")).toBe(zh.account.rosterTerminalOnlyHint("Claude Code"));
+    expect(within(codexRow).queryByTestId("agent-terminal-only-codex")).toBeNull();
     fireEvent.click(within(codexRow).getByRole("radio", { name: zh.account.rosterOpenChat }));
     await waitFor(() => expect(api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ agent_ui: { codex: "chat" } })));
     // 分段在行头里，点它不展开这一行。
@@ -1810,6 +1814,24 @@ describe("AccountSection 版本与更新", () => {
     }>,
   ) => api.checkAgentUpdates.mockResolvedValue(list);
 
+  it("CLI 低于对话界面的最低版本：不给切换，写「仅终端」并说要几版以上", async () => {
+    api.listAgents.mockResolvedValue(descriptors(["antigravity", "kimi"]));
+    const local = [
+      { provider: "antigravity", installed_version: "agy 1.5.4", latest_version: null, update_available: false },
+      { provider: "kimi", installed_version: "2.6.0", latest_version: null, update_available: false },
+    ];
+    api.installedAgentVersions.mockResolvedValue(local);
+    updates(local);
+    render(<AccountSection />);
+    await waitFor(() => expect(api.checkAgentUpdates).toHaveBeenCalled());
+    const low = await screen.findByTestId("agent-terminal-only-antigravity");
+    expect(low.textContent).toBe(zh.account.rosterTerminalOnly);
+    expect(low.getAttribute("title")).toBe(zh.account.rosterChatNeedsVersion("Antigravity CLI", "1.5.5"));
+    expect(screen.getByTestId("agent-chat-too-old-antigravity").textContent).toBe(zh.account.rosterChatNeedsVersionShort("1.5.5"));
+    expect(screen.queryByTestId("agent-chat-too-old-kimi")).toBeNull();
+    expect(screen.getByTestId("agent-row-kimi").querySelector(".agent-row-ctrls .seg")).toBeTruthy();
+  });
+
   it("两段式：联网未返回时先显示本机版本，返回后补上更新入口", async () => {
     api.installedAgentVersions.mockResolvedValue([
       { provider: "claude", installed_version: "1.2.3", latest_version: null, update_available: false },
@@ -1817,7 +1839,7 @@ describe("AccountSection 版本与更新", () => {
     let resolveFull!: (v: unknown) => void;
     api.checkAgentUpdates.mockReturnValue(new Promise((r) => { resolveFull = r; }));
     render(<AccountSection />);
-    const row = await screen.findByTestId("agent-version-claude");
+    const row = await screen.findByTestId("agent-version-row-claude");
     expect(row.textContent).toContain("1.2.3");
     expect(screen.queryByTestId("agent-update-claude")).toBeNull();
     resolveFull([{ provider: "claude", installed_version: "1.2.3", latest_version: "1.3.0", update_available: true }]);
@@ -1832,10 +1854,26 @@ describe("AccountSection 版本与更新", () => {
     expect(screen.getByTestId("agent-update-claude")).toBeTruthy();
   });
 
+  it("名单里展开的行不重复显示版本号：标题下已有，只在有新版时出更新入口", async () => {
+    updates([{ provider: "claude", installed_version: "1.2.3", latest_version: "1.2.3", update_available: false }]);
+    render(<AccountSection />);
+    await selectAgent("Claude Code");
+    const card = await screen.findByTestId("agent-card-claude");
+    await act(async () => {});
+    expect(card.textContent).not.toContain(zh.account.versionCurrent("1.2.3"));
+    expect(screen.queryByTestId("agent-version-claude")).toBeNull();
+    cleanup();
+    updates([{ provider: "claude", installed_version: "1.2.3", latest_version: "1.3.0", update_available: true }]);
+    render(<AccountSection />);
+    await selectAgent("Claude Code");
+    expect(await screen.findByTestId("agent-update-claude")).toBeTruthy();
+    expect(screen.getByTestId("agent-card-claude").textContent).not.toContain(zh.account.versionCurrent("1.2.3"));
+  });
+
   it("无新版：显示当前版本，无更新按钮", async () => {
     updates([{ provider: "claude", installed_version: "1.2.3", latest_version: "1.2.3", update_available: false }]);
     render(<AccountSection />);
-    const row = await screen.findByTestId("agent-version-claude");
+    const row = await screen.findByTestId("agent-version-row-claude");
     expect(row.textContent).toContain("1.2.3");
     expect(screen.queryByTestId("agent-update-claude")).toBeNull();
     expect(screen.queryByTestId("agent-update-available-claude")).toBeNull();
@@ -1891,7 +1929,7 @@ describe("AccountSection 版本与更新", () => {
   it("latest_version 为 null（unknown）：只显示当前版本，无更新入口", async () => {
     updates([{ provider: "claude", installed_version: "1.2.3", latest_version: null, update_available: false }]);
     render(<AccountSection />);
-    const row = await screen.findByTestId("agent-version-claude");
+    const row = await screen.findByTestId("agent-version-row-claude");
     expect(row.textContent).toContain("1.2.3");
     expect(screen.queryByTestId("agent-update-claude")).toBeNull();
     expect(screen.queryByTestId("agent-update-available-claude")).toBeNull();

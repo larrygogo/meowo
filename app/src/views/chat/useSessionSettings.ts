@@ -108,6 +108,8 @@ async function attempt<T>(run: () => Promise<T> | T | undefined, fallback: T): P
 
 export interface SessionSettingsDeps {
   sessionId: number;
+  /** 对话界面会话：没有终端可读，存档就是用户的选择，不拿进程状态回写；「下次打开生效」的说法也不同。 */
+  chatHost?: boolean;
   /** activityTone 阶梯的结果（sessionTone）。 */
   tone: string | null;
   history: ChatHistory | null;
@@ -471,6 +473,8 @@ export function useSessionSettings(deps: SessionSettingsDeps) {
   const syncLive = async () => {
     const { sessionId } = depsRef.current;
     if (sessionId <= 0) return;
+    // 对话界面会话：选择已由宿主当场切或记到下次打开，进程状态（会话记录里的旧模式）不能把它改回去。
+    if (depsRef.current.chatHost) return;
     const live = await attempt<LiveSettings | null>(() => sessionLiveSettings(sessionId), null);
     if (live && depsRef.current.sessionId === sessionId && (live.model || live.modes.length > 0)) {
       depsRef.current.setHistory((current) => {
@@ -511,7 +515,7 @@ export function useSessionSettings(deps: SessionSettingsDeps) {
     : request.waitFor === "ready" ? t.chat.settingsDeferredReady(request.label)
     : t.chat.settingsDeferred(request.label);
   const notice = queued && queued.sessionId === deps.sessionId ? deferredText(queued.request)
-    : nextOpen === deps.sessionId ? t.chat.settingsNextOpen
+    : nextOpen === deps.sessionId ? (deps.chatHost ? t.chat.settingsNextOpenChat : t.chat.settingsNextOpen)
     : info && info.sessionId === deps.sessionId ? info.text
     : null;
   /// 撤销排着的切换：先撤宿主那份（手机页、别的窗口也跟着没了），再清本地。已经执行了就什么都不做。

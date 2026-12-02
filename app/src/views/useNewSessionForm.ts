@@ -1,3 +1,4 @@
+import { withInheritedPermission, withoutInheritedPermission } from "./permissionDefault";
 import { useEffect, useRef, useState } from "react";
 import {
   type AgentId,
@@ -26,7 +27,7 @@ import { useLoginOperations } from "../hooks/useLoginOperations";
 import { useT, repairFailMessage } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
 import { useWorktreeChoice } from "./useWorktreeChoice";
-import { initialChoice } from "./chat/modeChoices";
+import { initialChoice, withModelCatalog } from "./chat/modeChoices";
 
 /// 新建会话的表单状态与动作（目录、agent、启动选项、hook / 登录检查、启动）。
 /// 独立窗口面板（NewSessionPanel，手机页内浮层与关闭对话功能时用）和对话窗里的
@@ -43,10 +44,43 @@ const LAUNCH_OPTS_KEY = "meowo-launch-selections";
 export function loadStoredOpts(): Record<string, Record<string, string>> {
   try {
     const raw = JSON.parse(localStorage.getItem(LAUNCH_OPTS_KEY) ?? "{}");
-    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? migrateStoredOpts(raw) : {};
   } catch {
     return {};
   }
+}
+
+/** 2026-12-01 权限栏改了两处，之前记下的选择迁一次：
+ *  - Claude 的 `default` 现在是「请求批准」（显式 `--permission-mode default`），原来的 `default`（不带参数、
+ *    跟 Claude 自己的配置）改名 `own`。旧记录里的 `default` 去掉，改为跟全局（全局默认就是各 agent
+ *    自己的设置），行为与改名前一样。
+ *  - 计划模式从权限栏拆成单独的计划栏（work）：Claude 权限栏的 `plan`、Antigravity 审批栏的 `plan`
+ *    挪到计划栏，权限改回跟全局。 */
+function migrateStoredOpts(raw: Record<string, Record<string, string>>): Record<string, Record<string, string>> {
+  const MARK = "meowo-launch-selections-v2";
+  try {
+    if (localStorage.getItem(MARK)) return raw;
+    localStorage.setItem(MARK, "1");
+  } catch {
+    return raw;
+  }
+  let next = raw;
+  const move = (agent: string, column: string, from: string, to: Record<string, string>) => {
+    if (next[agent]?.[column] !== from) return;
+    const opts = { ...next[agent], ...to };
+    delete opts[column];
+    next = { ...next, [agent]: opts };
+  };
+  move("claude", "permission", "default", {});
+  move("claude", "permission", "plan", { work: "plan" });
+  move("antigravity", "approval", "plan", { work: "plan" });
+  if (next === raw) return raw;
+  try {
+    localStorage.setItem(LAUNCH_OPTS_KEY, JSON.stringify(next));
+  } catch {
+    /* 隐私模式禁写 */
+  }
+  return next;
 }
 export function saveStoredOpts(provider: string, opts: Record<string, string>) {
   try {
@@ -76,7 +110,8 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   const avail = agents === null ? null : agents.filter((a) => a.installed).map((a) => a.id);
   // 启动选项的选择（option id → choice id）。选项表由插件经 descriptor 声明；换 agent 清空
   // ——不同 agent 的选项 id 可能撞名（如都叫 approval）但语义不同，残留会串。
-  const [opts, setOpts] = useState<Record<string, string>>({});
+  // 存的是这家单独设过的选择；权限没单独设过时，显示与启动用跟全局的那一档（permissionDefault.ts）。
+  const [ownOpts, setOpts] = useState<Record<string, string>>({});
   // null = 尚未拿到账号（或取不到）→ 不显示未登录提示，避免误闪/误报。
   const [loggedIn, setLoggedIn] = useState<Record<string, boolean> | null>(null);
   // 各 provider 当前活跃账号的展示名（null = 默认账号）。非默认账号活跃时在启动按钮旁提示，
@@ -202,12 +237,16 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   // 但优先回填本 provider 上次的选择——见 LAUNCH_OPTS_KEY。
   useEffect(() => setOpts(loadStoredOpts()[provider] ?? {}), [provider]);
   // 只在会话里能切的栏（Codex 协作模式）没有启动参数，新建页不显示。
-  const launchOptions = (agents?.find((a) => a.id === provider)?.launch_options ?? []).filter((option) => !option.in_session_only);
   // CLI 自己配置里的默认值、模型清单、自定义 agent：打开新建页、换 agent、换目录时现读
   // （leader 2026-11-14：新建页的选项与默认值来自 CLI 当前配置）。
   const [cliDefaults, setCliDefaults] = useState<LaunchDefaults | null>(null);
   const [modelCatalog, setModelCatalog] = useState<ModelCatalogEntry[]>([]);
   const [dynamicChoices, setDynamicChoices] = useState<DynamicModeChoice[]>([]);
+  // 静态模型栏（claude）按 CLI 现列的清单展开（withModelCatalog），不再只列插件写死的几个别名。
+  const launchOptions = (agents?.find((a) => a.id === provider)?.launch_options ?? [])
+    .filter((option) => !option.in_session_only)
+    .map((option) => withModelCatalog(option, modelCatalog, ownOpts[option.id]));
+  const opts = withInheritedPermission(launchOptions, ownOpts);
   const staticModel = launchOptions.some((option) => option.id === "model");
   useEffect(() => {
     let cancelled = false;
@@ -259,7 +298,8 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
         if (shown !== option.default || explicitDefault) sent[option.id] = shown;
       }
       const tempId = await newSession(dir, provider, sent);
-      saveStoredOpts(provider, opts); // 启动成功才记：失败的组合不该成为下次的默认
+      // 启动成功才记：失败的组合不该成为下次的默认。跟全局的权限不记，下次照旧跟全局。
+      saveStoredOpts(provider, withoutInheritedPermission(launchOptions, ownOpts, loadStoredOpts()[provider] ?? {}));
       return { tempId };
     } catch (e) {
       launchPendingRef.current = false;

@@ -59,7 +59,7 @@ export function useModelPresets(provider: string | null, chatUi: ChatUi | null, 
   }, [provider, sessionId, listKey, wantsCatalog, catalogNonce]);
   const modelPresets = useMemo<ModelPreset[]>(() => {
     if (listedModels.length > 0) return listedModels.map((id) => ({ id, label: id }));
-    return applyCatalogLabels(
+    return mergeCatalogPresets(
       applyLearnedLabels(chatUi?.model_presets ?? [], loadLearnedLabels(provider, version)),
       menuOnly ? [] : modelCatalog,
     );
@@ -75,6 +75,15 @@ export function useModelPresets(provider: string | null, chatUi: ChatUi | null, 
 
 /// 用目录里的家族显示名改写预设标签（claude：`opus` → `Opus 5.5`，`opus[1m]` → `Opus 5.5 (1M)`）。
 /// 目录里没有的预设（opusplan 这类组合别名）保留原标签。
+/** 能内联选择的（claude）：CLI 现列的清单排在前面（顺序和名字都照它的 /model 菜单，含 Opus 4.8
+ *  这类具体型号）；插件内置、清单里没有的组合别名（opusplan、opus[1m]）换好标签后接在后面。 */
+export function mergeCatalogPresets(presets: ModelPreset[], catalog: readonly ModelCatalogEntry[]): ModelPreset[] {
+  if (catalog.length === 0) return presets;
+  const listed = catalog.map((entry) => ({ id: entry.id, label: entry.label }));
+  const rest = applyCatalogLabels(presets, catalog).filter((preset) => !catalog.some((entry) => entry.id === preset.id));
+  return [...listed, ...rest];
+}
+
 export function applyCatalogLabels<T extends { id: string; label: string }>(presets: T[], catalog: readonly ModelCatalogEntry[]): T[] {
   if (catalog.length === 0) return presets;
   const byFamily = new Map(catalog.map((entry) => [entry.id, entry.label]));

@@ -3,9 +3,10 @@ import { useT } from "../../i18n";
 import { approvalScope } from "./approvalScope";
 
 /// 审批卡正文里的一行影响范围标签（判定见 approvalScope.ts）。一个标签都没有时不占位。
-export function ApprovalScopeTags({ tool, input, dirs }: { tool: string | null | undefined; input: string; dirs: readonly string[] }) {
+/// `fromCommand` 为 false（对话界面的卡）时只用 agent 给的路径判断，不从命令文本推断。
+export function ApprovalScopeTags({ tool, input, dirs, fromCommand = true }: { tool: string | null | undefined; input: string; dirs: readonly string[]; fromCommand?: boolean }) {
   const t = useT();
-  const tags = useMemo(() => approvalScope(tool, input, dirs), [tool, input, dirs]);
+  const tags = useMemo(() => approvalScope(tool, input, dirs, { commandPaths: fromCommand }), [tool, input, dirs, fromCommand]);
   if (tags.length === 0) return null;
   return (
     <div className="chat-approval-scope">

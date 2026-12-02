@@ -23,6 +23,8 @@ export type PillOption<T extends string> = {
   group?: string;
   /** 选不到（说明行写原因）。 */
   disabled?: boolean;
+  /** 分区：与上一项不同时中间画一条分隔线（权限菜单分三区）。 */
+  section?: number;
   /** 高风险档：胶囊与菜单项用危险色（同对话页的 is-risk）。 */
   risk?: boolean;
   icon?: ReactElement;
@@ -84,7 +86,10 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
           const head = grouped && option.group && option.group !== options[index - 1]?.group
             ? <div className="chat-model-quick-head" key={"head:" + option.group}>{option.group}</div>
             : null;
-          return [head, (
+          const sep = index > 0 && option.section !== undefined && option.section !== options[index - 1].section
+            ? <div className="chat-model-sep" role="separator" key={"sep:" + option.value} />
+            : null;
+          return [head, sep, (
             <button
               type="button"
               role="menuitem"

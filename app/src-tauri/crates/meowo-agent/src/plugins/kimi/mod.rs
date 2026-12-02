@@ -463,19 +463,24 @@ fn parse_launch_defaults(content: &str) -> crate::LaunchDefaults {
 ///
 /// - `KIMI_CODE_NO_AUTO_UPDATE`：防止对话开始时 kimi 自更新、换掉正在跑的二进制（Orca 同款）。
 /// - 最低 2.5.0：起始版本之前 initialize 会因启动期首请求失败（Orca 注释）。
-/// - mode 映射按 2.8.1 真机 `session/new` 返回的 availableModes（2026-11-30）：default「Manual
-///   approvals」、auto「Auto-approve safe operations」、yolo「Auto-approve everything」。Orca 的映射是
-///   auto→yolo、full→auto，注释说旧版两者描述是反的；2.8.1 已正过来，这里按真机描述走。
+/// - mode 映射：请求批准 = default，替我批准 = yolo，完全访问 = auto。ACP 回包里的描述（auto「Auto-approve
+///   safe operations」、yolo「Auto-approve everything」）和实际行为是反的：2.8.1 自己的权限面板写的是
+///   yolo「Ask When Needed：risky actions, questions, and plans still ask」、auto「Never Ask」，`acpModeToToggles`
+///   把 ACP 的 auto/yolo 原样映射到这两档。2026-12-01 真机核实：auto 下让它删测试文件，直接 `rm` 删掉、
+///   不问；yolo 下同一句它先停下来问「确认删除吗」。按实际行为映射，「替我批准」才不会变成全放行。
 /// - 声明表单提问能力：不声明时 kimi 只问第一个问题、且不给自由输入（Orca 注释）。
 static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
     args: &["acp"],
     env: &[("KIMI_CODE_NO_AUTO_UPDATE", "1")],
     min_version: "2.5.0",
     modes: crate::acp::AcpModes {
-        ask: "default",
-        auto: "auto",
-        full_access: "yolo",
+        ask: Some("default"),
+        accept_edits: None,
+        auto: Some("yolo"),
+        full_access: Some("auto"),
     },
+    full_access_args: &[],
+    full_access_answers_requests: false,
     extra_client_capabilities: r#"{"elicitation":{"form":{}}}"#,
 };
 

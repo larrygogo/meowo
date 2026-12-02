@@ -360,20 +360,25 @@ const LAUNCH_OPTIONS: Record<string, LaunchOption[]> = {
       ch("haiku", "Haiku", ["--model", "haiku"]),
       ch("opusplan", "Opus Plan", ["--model", "opusplan"]),
     ]),
-    opt("permission", "default", [
-      ch("default", "Default", []),
-      ch("plan", "Plan", ["--permission-mode", "plan"], false, { traits: tr("blocked", "blocked", true), desc: "claude.permission.plan" }),
+    opt("permission", "own", [
+      ch("default", "Default", ["--permission-mode", "default"], false, { traits: tr("always", "always"), desc: "claude.permission.default" }),
       ch("acceptEdits", "Accept Edits", ["--permission-mode", "acceptEdits"], false, { traits: tr("never", "always"), desc: "claude.permission.acceptEdits" }),
+      ch("auto", "Auto", ["--permission-mode", "auto"], false, { traits: tr("risky", "risky"), desc: "claude.permission.auto" }),
       ch("bypassPermissions", "Bypass Permissions", ["--permission-mode", "bypassPermissions"], true, { traits: tr("never", "never"), desc: "claude.permission.bypassPermissions" }),
+      ch("own", "Claude settings", [], false, { desc: "claude.permission.own" }),
     ], { switch: "control" }),
+    opt("work", "default", [
+      ch("default", "Default", [], false, { desc: "claude.work.default" }),
+      ch("plan", "Plan", ["--permission-mode", "plan"], false, { traits: tr("blocked", "inherit", true), desc: "claude.work.plan" }),
+    ], { resume_upgrade_only: true }),
   ],
   codex: [
     opt("approval", "default", [
-      ch("default", "Default", [], false, { desc: "codex.approval.default" }),
-      ch("readOnly", "Read Only", ["--sandbox", "read-only"], false, { traits: tr("always", "risky"), desc: "codex.approval.readOnly", server: '{"approval":"on-request","approvalsReviewer":"user","sandbox":"read-only"}' }),
       ch("ask", "Ask for approval", ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"], false, { traits: tr("risky", "risky"), desc: "codex.approval.ask", server: '{"approval":"on-request","approvalsReviewer":"user","sandbox":"workspace-write"}' }),
       ch("approveForMe", "Approve for me", ["--sandbox", "workspace-write", "--ask-for-approval", "on-request", "-c", "approvals_reviewer=auto_review"], false, { traits: tr("risky", "risky"), desc: "codex.approval.approveForMe", server: '{"approval":"on-request","approvalsReviewer":"auto_review","sandbox":"workspace-write"}' }),
       ch("yolo", "Full Access", ["--sandbox", "danger-full-access", "--ask-for-approval", "never"], true, { traits: tr("never", "never"), desc: "codex.approval.yolo", server: '{"approval":"never","approvalsReviewer":"user","sandbox":"danger-full-access"}' }),
+      ch("readOnly", "Read Only", ["--sandbox", "read-only"], false, { traits: tr("always", "risky"), desc: "codex.approval.readOnly", server: '{"approval":"on-request","approvalsReviewer":"user","sandbox":"read-only"}' }),
+      ch("default", "Default", [], false, { desc: "codex.approval.default" }),
     ], { switch: "server" }),
     opt("collaboration", "default", [
       ch("default", "Default", [], false, { traits: tr("inherit", "inherit"), desc: "codex.collaboration.default", server: '{"collaboration":"default"}' }),
@@ -384,9 +389,13 @@ const LAUNCH_OPTIONS: Record<string, LaunchOption[]> = {
   // 没有启动参数，不列。
   antigravity: [
     opt("approval", "auto", [
-      ch("auto", "auto", ["--mode", "auto"], false, { traits: tr("never", "risky"), desc: "antigravity.approval.auto" }),
       ch("accept-edits", "accept-edits", ["--mode", "accept-edits"], false, { traits: tr("never", "always"), desc: "antigravity.approval.acceptEdits" }),
-      ch("plan", "plan", ["--mode", "plan"], false, { traits: tr("blocked", "blocked", true), desc: "antigravity.approval.plan" }),
+      ch("auto", "auto", ["--mode", "auto"], false, { traits: tr("never", "risky"), desc: "antigravity.approval.auto" }),
+      ch("fullAccess", "dangerously-skip-permissions", ["--dangerously-skip-permissions"], true, { traits: tr("never", "never"), desc: "antigravity.approval.fullAccess" }),
+    ], { switch: "restart" }),
+    opt("work", "default", [
+      ch("default", "Default", [], false, { desc: "antigravity.work.default" }),
+      ch("plan", "plan", ["--mode", "plan"], false, { traits: tr("blocked", "inherit", true), desc: "antigravity.work.plan" }),
     ], { switch: "restart" }),
   ],
   kimi: [
@@ -424,8 +433,10 @@ export function descriptors(installed: string[]): AgentDescriptor[] {
     proxy_covers_all_launches: PROXY_COVERS_ALL_LAUNCHES.has(id),
     proxy_accepts_socks: PROXY_ACCEPTS_SOCKS.has(id),
     supports_account: SUPPORTS_ACCOUNT.has(id),
-    // 与后端同源：声明了 ACP 的只有 kimi（plugins/kimi/mod.rs 的 ACP）。
-    supports_chat_ui: id === "kimi",
+    // 与后端同源：声明了对话协议的几家（ACP：kimi、opencode、antigravity；claude stream-json；codex app-server）。
+    supports_chat_ui: ["kimi", "opencode", "antigravity", "claude", "codex"].includes(id),
+    // 与后端插件声明同源（ACP 各家的 min_version、Codex 0.136.0；Claude 没有下限）。
+    chat_ui_min_version: ({ kimi: "2.5.0", opencode: "1.18.31", antigravity: "1.5.5", codex: "0.136.0" } as Record<string, string>)[id] ?? null,
     hook_toggle: false,
     supports_api_key_login: SUPPORTS_API_KEY_LOGIN.has(id),
     // 现役有账号能力的几家都声明了登录入口、也能登出；antigravity 在测试环境不注册账号能力。

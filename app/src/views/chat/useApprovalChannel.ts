@@ -24,7 +24,7 @@ import {
   type RuntimeRequest,
 } from "../../api";
 import { asRuntimeApproval, asRuntimeRequest, runtimeRequestBrokerLive } from "./runtimeRequest";
-import { approvalEndedNotice } from "./requestCard";
+import { approvalEndedNotice, hasNoDeadline } from "./requestCard";
 import { useT } from "../../i18n";
 import { remoteUi } from "../../remoteMode";
 import { WINDOW_CLOSE_CANCELLED_EVENT } from "./windowClose";
@@ -83,15 +83,17 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
     // 也永远到不了「已过期」（2026-11-14 演示页推进时钟 302 秒实测）。
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 见上：有意只依赖请求 id
   }, [approval?.requestId]);
+  // 对话界面宿主的卡没有时限（一直等到作答、中断或进程结束），不显示倒计时、不判超时。
+  const approvalNoDeadline = !!approval && hasNoDeadline(approval.requestId);
   const approvalCountdown = (() => {
-    if (!approval || !approvalSeenRef.current) return null;
+    if (!approval || !approvalSeenRef.current || approvalNoDeadline) return null;
     const left = Math.max(0, APPROVAL_TIMEOUT_MS - (approvalNow - approvalSeenRef.current.at));
     const totalSeconds = Math.floor(left / 1000);
     return `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, "0")}`;
   })();
   // 归零后徽章切「已超时」态而不是定格 0:00：卡片还在是因为后端的回落结算事件
   // （pending-approval-cleared）尚未到达，定格的 0:00 读不出「正在回落终端处理」这层。
-  const approvalTimedOut = !!approval && !!approvalSeenRef.current
+  const approvalTimedOut = !!approval && !!approvalSeenRef.current && !approvalNoDeadline
     && approvalNow - approvalSeenRef.current.at >= APPROVAL_TIMEOUT_MS;
   // AskUserQuestion 的结构化题面（broker 自动放行后经 interactive-question 事件直达）。
   const [structuredQuestion, setStructuredQuestion] = useState<RuntimeRequest | null>(null);
@@ -296,7 +298,8 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
         });
       }
     }).then((fn) => { if (cancelled) fn(); else unApproval = fn; }).catch(() => {});
-    listen<PendingApproval>("pending-approval-cleared", (event) => {
+    // endedStatus：外部审批（对话界面宿主）被撤回或超时时后端带上，提示条照实说「已取消 / 已过期」。
+    listen<PendingApproval & { endedStatus?: "cancelled" | "expired" }>("pending-approval-cleared", (event) => {
       pushProvenRef.current = true;
       setApprovalAwaitingIds((prev) => {
         if (!prev.has(event.payload.sessionId)) return prev;
@@ -312,10 +315,18 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
           approvalLiveRef.current?.requestId === event.payload.requestId
           && event.payload.requestId !== answeringApprovalIdRef.current
         ) {
-          setSendError(approvalEndedNotice(undefined, tRef.current));
+          setSendError(approvalEndedNotice(event.payload.endedStatus, tRef.current));
         }
         setApproval((current) => current?.requestId === event.payload.requestId ? null : current);
         setLiveQuestionId((current) => (current === event.payload.requestId ? null : current));
+        // 对话界面宿主的提问被中断（取消）：照实说「已取消」，不等轮询发现题面没了再说成「在别处处理」。
+        if (event.payload.endedStatus === "cancelled") {
+          setStructuredQuestion((current) => {
+            if (current?.requestId !== event.payload.requestId) return current;
+            setSendError(tRef.current.chat.questionCancelledNotice);
+            return null;
+          });
+        }
       }
     }).then((fn) => { if (cancelled) fn(); else unCleared = fn; }).catch(() => {});
     return () => { cancelled = true; unApproval?.(); unCleared?.(); };

@@ -291,6 +291,7 @@ async fn check_update(
         builder = builder.on_before_exit(move || {
             // Codex app-server 不在 TUI 的进程树里，收托管终端杀不到它（做空 R1）。
             lead_native::codex_app_server::retire_all();
+            crate::acp::retire_all();
             handle.state::<AppState>().ptys.shutdown();
             // 面板里的普通终端平时靠对话窗 Destroyed 回调收（window.rs 关窗兜底的 kill_all），
             // 可插件直接 process::exit，窗口销毁事件同样不会来：pwsh 及其子孙（dev server
@@ -836,12 +837,25 @@ pub(crate) fn run_cli_capture_in(
     env: &[(String, String)],
     cwd: Option<&std::path::Path>,
 ) -> Option<String> {
-    run_cli_capture_argv(&plugin.launch_argv(), extra_args, timeout, env, cwd)
+    run_cli_capture_argv(&plugin.launch_argv(), extra_args, None, timeout, env, cwd)
+}
+
+/// 同 [`run_cli_capture_in`]，但先往 stdin 写一段请求再关掉（claude 的 `list_models` 控制请求）。
+pub(crate) fn run_cli_capture_stdin_in(
+    plugin: &'static dyn meowo_agent::AgentPlugin,
+    extra_args: &[&str],
+    stdin: &str,
+    timeout: std::time::Duration,
+    env: &[(String, String)],
+    cwd: Option<&std::path::Path>,
+) -> Option<String> {
+    run_cli_capture_argv(&plugin.launch_argv(), extra_args, Some(stdin), timeout, env, cwd)
 }
 
 fn run_cli_capture_argv(
     argv: &[String],
     extra_args: &[&str],
+    stdin: Option<&str>,
     timeout: std::time::Duration,
     env: &[(String, String)],
     cwd: Option<&std::path::Path>,
@@ -849,7 +863,11 @@ fn run_cli_capture_argv(
     let mut cmd = std::process::Command::new(argv.first()?);
     cmd.args(&argv[1..])
         .args(extra_args)
-        .stdin(std::process::Stdio::null())
+        .stdin(if stdin.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
     cmd.envs(env.iter().cloned());
@@ -863,6 +881,15 @@ fn run_cli_capture_argv(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = cmd.spawn().ok()?;
+    // 请求在单独线程里写完就关：写满管道缓冲时不能堵住下面的排水与超时判断。关掉 stdin
+    // 后 CLI 读到 EOF，答完请求自己退出。
+    if let (Some(request), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        let request = request.to_owned();
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            let _ = pipe.write_all(request.as_bytes());
+        });
+    }
     // stdout 必须边跑边排水：不排水的话，子进程输出一超过管道缓冲（~64KB）写端就
     // 阻塞，进程永远退不出——轮询只会等到超时把它 kill，还把空结果错误地进了缓存。
     let mut stdout = child.stdout.take()?;
@@ -1104,6 +1131,7 @@ pub(crate) fn probe_cli_version_in(
     let version = run_cli_capture_argv(
         &key.argv,
         &["--version"],
+        None,
         std::time::Duration::from_secs(5),
         &[],
         None,
@@ -1617,7 +1645,7 @@ pub fn run() {
             managed_terminal_pending_launch,
             write_managed_terminal,
             resize_managed_terminal, send_background_prompt,
-            acp::send_acp_prompt, acp::cancel_acp_turn, acp::stop_acp_session, setup::set_agent_hooks, agent_launch::agent_launch_info, agent_launch::set_agent_command,
+            acp::send_acp_prompt, acp::cancel_acp_turn, acp::stop_acp_session, terminal::reopen_chat_session, setup::set_agent_hooks, agent_launch::agent_launch_info, agent_launch::set_agent_command,
             agent_launch::set_agent_launch_args, agent_launch::set_agent_env,
             screen_detect_explain,
             screen_detect_explain_text,
@@ -1847,6 +1875,7 @@ pub fn run() {
             open_latest_chat
         ])
         .setup(move |app| {
+            crate::acp::prewarm_versions();
             // hook 事件服务先于任何托管终端启动：之后拉起的终端才拿得到端口（hook_server.rs）。
             hook_server::start();
             // 【临时测试后门，验证外部终端恢复链路，测完删除】
@@ -2017,6 +2046,7 @@ pub fn run() {
                 // Codex app-server 由 Meowo 直接 spawn、不在 ConPTY 里：不收就会带着正在跑的回合在后台
                 // 无人看着继续（做空 R1）。
                 lead_native::codex_app_server::retire_all();
+                crate::acp::retire_all();
                 exit_ptys.shutdown();
                 // 面板终端也在这里收：托盘「退出」走 app.exit(0)，tauri-runtime-wry 直接把事件循环
                 // 设成 ExitWithCode 再发 RunEvent::Exit，不给窗口发 Destroyed（做空审查读

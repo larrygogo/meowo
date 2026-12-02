@@ -213,6 +213,12 @@ pub trait AgentPlugin: Sync {
         None
     }
 
+    /// 对话界面走哪种结构化协议（见 [`crate::acp::ChatProtocol`]）。默认：声明了 ACP 就走 ACP；
+    /// Claude、Codex 各有自己的协议，在插件里覆盖。None = 只有终端。
+    fn chat_protocol(&self) -> Option<crate::acp::ChatProtocol> {
+        self.acp().map(crate::acp::ChatProtocol::Acp)
+    }
+
     /// 分叉会话的方式（见 [`ForkMode`]）。None = 不支持，前端不给入口。
     fn fork_mode(&self) -> Option<ForkMode> {
         None
@@ -689,6 +695,13 @@ pub trait AgentPlugin: Sync {
         Vec::new()
     }
 
+    /// [`Self::model_catalog_command`] 要从 stdin 读的请求（claude `-p --input-format stream-json` 的
+    /// `list_models` 控制请求）。有它时先问 CLI，问不出再读 [`Self::model_catalog`]：CLI 现列的清单
+    /// 跟着账号和版本走，读文件拿到的只是兜底。
+    fn model_catalog_stdin(&self) -> Option<&'static str> {
+        None
+    }
+
     /// 会话里切模型的机制（见 [`crate::ModelSwitch`]）。None = 没有确定的方式（退回终端菜单兜底）。
     fn model_switch(&self) -> Option<crate::ModelSwitch> {
         None
@@ -1082,15 +1095,17 @@ pub fn resolve_session_args(
     let options = plugin.launch_options();
     let mut out = crate::resolve_launch_args(options, selections);
     let static_model = options.iter().any(|option| option.id == "model");
-    let replay_model = !resuming
+    // 静态模型栏（claude）恢复时一直回放 --model（声明表就是这么做的）；CLI 现列、声明表里没有的
+    // 型号（claude-opus-4-8）走下面这条，恢复时也要回放，否则恢复后掉回默认模型。
+    let replay_model = static_model
+        || !resuming
         || matches!(plugin.model_switch(), Some(crate::ModelSwitch::RestartResume { .. }));
-    if let (false, true, Some(flag), Some(model)) = (
-        static_model,
+    if let (true, Some(flag), Some(model)) = (
         replay_model,
         plugin.model_launch_flag(),
         selections.get("model"),
     ) {
-        if crate::model_id_allowed(model, catalog) {
+        if !declared_model(plugin, model) && crate::model_id_allowed(model, catalog) {
             out.push(flag.to_string());
             out.push(model.clone());
         }
@@ -1120,9 +1135,39 @@ pub fn resolve_session_args(
     out
 }
 
+/// 选的模型是不是插件静态模型栏里声明过的档（那些档的参数由声明表给，不再查清单）。
+pub fn declared_model(plugin: &dyn AgentPlugin, model: &str) -> bool {
+    plugin
+        .launch_options()
+        .iter()
+        .find(|option| option.id == "model")
+        .is_some_and(|option| option.choices.iter().any(|choice| choice.id == model))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 计划栏与权限栏共用一个参数（Claude `--permission-mode`、Antigravity `--mode`）：选了计划时只传计划，
+    /// 没选计划时照旧传权限档（2026-12-01 计划模式从权限里拆出来）。
+    #[test]
+    fn plan_column_overrides_permission_flag() {
+        let claude = by_id("claude").unwrap();
+        let pick = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let args = resolve_session_args(claude, &pick(&[("permission", "acceptEdits"), ("work", "plan")]), &[], &[], false);
+        assert_eq!(args.iter().filter(|a| *a == "--permission-mode").count(), 1);
+        assert!(args.windows(2).any(|w| w[0] == "--permission-mode" && w[1] == "plan"));
+        let args = resolve_session_args(claude, &pick(&[("permission", "acceptEdits")]), &[], &[], false);
+        assert!(args.windows(2).any(|w| w[0] == "--permission-mode" && w[1] == "acceptEdits"));
+        let agy = by_id("antigravity").unwrap();
+        let args = resolve_session_args(agy, &pick(&[("approval", "accept-edits"), ("work", "plan")]), &[], &[], false);
+        assert_eq!(args, vec!["--mode".to_string(), "plan".to_string()]);
+    }
 
     #[test]
     fn by_id_matches_declared_id() {
@@ -1907,7 +1952,7 @@ mod tests {
         let opts = |id: &str| by_id(id).unwrap().launch_options();
         assert_eq!(
             opts("claude").iter().map(|o| o.id).collect::<Vec<_>>(),
-            vec!["model", "permission"]
+            vec!["model", "permission", "work"]
         );
         // codex 按 0.167.2 `/permissions` 四档 + 只在会话里切的协作模式；opencode 是 `--agent`
         // （research-codex-opencode §9）。
@@ -1917,7 +1962,7 @@ mod tests {
         );
         assert_eq!(
             opts("antigravity").iter().map(|o| o.id).collect::<Vec<_>>(),
-            vec!["approval"]
+            vec!["approval", "work"]
         );
         assert_eq!(
             opts("opencode").iter().map(|o| o.id).collect::<Vec<_>>(),
@@ -1950,7 +1995,7 @@ mod tests {
             vec!["--model", "opusplan"]
         );
         assert_eq!(
-            arg_of("claude", "permission", "plan"),
+            arg_of("claude", "work", "plan"),
             vec!["--permission-mode", "plan"]
         );
         assert_eq!(
@@ -1964,7 +2009,7 @@ mod tests {
         // agy 的 `--mode` 只收 accept-edits / auto / plan（`agy --help`）。
         assert_eq!(arg_of("antigravity", "approval", "auto"), vec!["--mode", "auto"]);
         assert_eq!(arg_of("antigravity", "approval", "accept-edits"), vec!["--mode", "accept-edits"]);
-        assert_eq!(arg_of("antigravity", "approval", "plan"), vec!["--mode", "plan"]);
+        assert_eq!(arg_of("antigravity", "work", "plan"), vec!["--mode", "plan"]);
         assert_eq!(arg_of("opencode", "agent", "plan"), vec!["--agent", "plan"]);
     }
 
@@ -2005,7 +2050,35 @@ mod tests {
             assert_eq!(traits("kimi", "permission", "auto").unwrap().commands, crate::Ask::Never);
         }
         assert_eq!(traits("antigravity", "approval", "auto").unwrap().commands, crate::Ask::Risky);
-        assert!(traits("antigravity", "approval", "plan").unwrap().plan_only);
+        assert!(traits("antigravity", "work", "plan").unwrap().plan_only);
+        assert!(traits("claude", "work", "plan").unwrap().plan_only);
+    }
+
+    /// claude 有静态模型栏：声明过的档照声明表出一次 --model；CLI 清单里才有的型号（Opus 4.8）
+    /// 按清单补 --model，恢复时也回放（静态栏一直回放，不能因为换成了清单里的型号就掉回默认）。
+    #[test]
+    fn claude_listed_models_beyond_static_choices() {
+        let claude = by_id("claude").unwrap();
+        let catalog = vec![
+            ModelCatalogEntry::new("opus", "Opus 5.5"),
+            ModelCatalogEntry::new("claude-opus-4-8", "Opus 4.8"),
+        ];
+        let pick = |model: &str| {
+            let mut sel = std::collections::HashMap::new();
+            sel.insert("model".to_string(), model.to_string());
+            sel
+        };
+        for resuming in [false, true] {
+            assert_eq!(
+                resolve_session_args(claude, &pick("claude-opus-4-8"), &catalog, &[], resuming),
+                vec!["--model", "claude-opus-4-8"]
+            );
+            assert_eq!(resolve_session_args(claude, &pick("opus"), &catalog, &[], resuming), vec!["--model", "opus"]);
+        }
+        // 清单里没有的不进参数（按默认模型启动；新建时 check_model_selection 会先报错）。
+        assert!(resolve_session_args(claude, &pick("claude-opus-9"), &catalog, &[], false).is_empty());
+        assert!(declared_model(claude, "opusplan"));
+        assert!(!declared_model(claude, "claude-opus-4-8"));
     }
 
     /// 动态模型参数只认清单里的 id；恢复时只有「带参重启」机制的 agent 回放模型参数。
@@ -2014,7 +2087,7 @@ mod tests {
         let catalog = vec![ModelCatalogEntry::new("gemini-4-neon-high", "Gemini 4 Neon (High)")];
         let mut sel = std::collections::HashMap::new();
         sel.insert("model".to_string(), "gemini-4-neon-high".to_string());
-        sel.insert("approval".to_string(), "plan".to_string());
+        sel.insert("work".to_string(), "plan".to_string());
         let antigravity = by_id("antigravity").unwrap();
         assert_eq!(
             resolve_session_args(antigravity, &sel, &catalog, &[], true),
@@ -2093,11 +2166,9 @@ mod tests {
 
     #[test]
     fn broker_question_slot_is_explicit() {
-        for id in ["claude", "kimi"] {
+        // 五家都有提问通道：Claude 走 hook，Kimi、Antigravity、OpenCode 走 ACP 提问卡，Codex 走 app-server。
+        for id in ["claude", "kimi", "codex", "antigravity", "opencode"] {
             assert!(by_id(id).unwrap().broker_question().is_some(), "{id}");
-        }
-        for id in ["codex", "antigravity", "opencode"] {
-            assert!(by_id(id).unwrap().broker_question().is_none(), "{id}");
         }
     }
 
