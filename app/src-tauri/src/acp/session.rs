@@ -88,9 +88,18 @@ struct AcpSession {
     forkable: bool,
     /// `session/update` → 对话日志条目（翻译 + 组装，按这家声明的方言规整）。
     journal: Mutex<super::acp_journal::AcpJournal>,
-    /// 同一时刻只投递一个 `session/prompt`：回合进行中再发的消息排在这里，上一回合结束才发出。
-    /// 并发投递会让两个回合的输出和结局对不上（redteam-3 N2）；Orca 同样由宿主排队投递。
-    turn_gate: Mutex<()>,
+    /// 还没发出的消息。同一时刻只投递一个 `session/prompt`，上一回合结束才发下一条：并发投递会让
+    /// 两个回合的输出和结局对不上（redteam-3 N2）。界面在回合进行中发的话先进宿主队列（能看、能改、
+    /// 能撤，同终端会话），这里只接住「回合已开始、界面还没见到」那一瞬间发来的。
+    outbox: Mutex<Outbox>,
+    app: tauri::AppHandle,
+}
+
+#[derive(Default)]
+struct Outbox {
+    pending: std::collections::VecDeque<String>,
+    /// 投递线程在跑：新消息只入列，由它按先后发出。
+    draining: bool,
 }
 
 /// 子进程 stderr 的末尾：后台线程一直读，只留最后 [`STDERR_TAIL_BYTES`] 字节。
@@ -435,7 +444,8 @@ fn register(
         plan_option,
         forkable,
         journal: Mutex::new(super::acp_journal::AcpJournal::new(super::acp_dialect::of(dialect))),
-        turn_gate: Mutex::new(()),
+        outbox: Mutex::default(),
+        app: app.clone(),
     });
     if let Ok(mut table) = sessions().lock() {
         table.insert(sid, session);
@@ -853,68 +863,119 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
     crate::watch::emit_board_changed(&app, "acp-prompt");
     // 老会话（改动前开的、终端转来的）先从 CLI 存储导入一次，免得新回合先占了日志、旧内容再也导不进来。
     crate::chat::ensure_journal_for(session_id);
-    std::thread::Builder::new()
-        .name("acp-turn".into())
-        .spawn(move || {
-            // 上一回合还在跑就等它结束（进程退出时 prompt 返回 Closed，锁随之释放）。
-            let _gate = session.turn_gate.lock();
-            if let Ok(mut reply) = session.reply.lock() {
-                reply.clear();
-            }
-            let (turn, outs) = session
-                .journal
-                .lock()
-                .map(|mut j| j.begin_prompt(&text, crate::now_ms()))
-                .unwrap_or_default();
-            crate::journal::write_outs(&app, session_id, outs);
-            apply_selections(&session, session_id);
-            let result = session.peer.request(
-                "session/prompt",
-                json!({
-                    "sessionId": session.acp_session_id,
-                    "prompt": [{"type": "text", "text": text}],
-                }),
-                None,
-            );
-            let at = crate::now_ms();
-            let outs = match &result {
-                Err(AcpError::Closed) => return, // 进程退出由 Closed 处理收尾
-                // 回合失败显示在输入框上方，不再吞掉；日志里同时记一行失败。
-                Err(e) => {
-                    let kind = prompt_failure_kind(e);
-                    failure::report(session_id, kind, format!("{} 这一轮出错：{e}", session.name), Some(error_words(e)));
-                    let label = if kind == Kind::Auth { "需要重新登录" } else { "回合出错" };
-                    let (message, data) = match e {
-                        AcpError::Rpc { message, data, .. } => (message.clone(), data.as_ref()),
-                        other => (other.to_string(), None),
-                    };
-                    session.journal.lock().map(|mut j| j.on_prompt_error(&turn, label, &message, data, at)).unwrap_or_default()
-                }
-                Ok(v) => session
-                    .journal
-                    .lock()
-                    .map(|mut j| j.on_prompt_result(&turn, v["stopReason"].as_str(), at))
-                    .unwrap_or_default(),
-            };
-            crate::journal::write_outs(&app, session_id, outs);
-            let reply = session.reply.lock().map(|r| r.clone()).unwrap_or_default();
-            if let Ok(store) = crate::open_store(&crate::db_path()) {
-                let last = (!reply.trim().is_empty()).then_some(reply.as_str());
-                let _ = store.finish_turn(session_id, last, crate::now_ms());
-            }
-            crate::watch::emit_board_changed(&app, "acp-turn-done");
-        })
-        .map_err(|e| e.to_string())?;
+    let spawn = {
+        let mut outbox = session.outbox.lock().map_err(|_| "对话发送队列失效")?;
+        outbox.pending.push_back(text);
+        !std::mem::replace(&mut outbox.draining, true)
+    };
+    if spawn {
+        std::thread::Builder::new()
+            .name("acp-turn".into())
+            .spawn(move || drain(&app, &session, session_id))
+            .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
-/// 中断当前回合（`session/cancel`），挂着的权限卡、提问卡一并撤掉。
-///
-/// ACP 要求客户端取消后对仍挂着的 `session/request_permission` 回 `cancelled`；只发 cancel 不撤卡，
-/// 卡片和 agent 的回合都会一直挂着（redteam-1 D3）。撤卡让 hold_external_approval 立即返回 Pass，
-/// 权限请求据此回 cancelled、提问回 `{action:"cancel"}`。
+/// 按先后发出排着的消息，一条跑完再发下一条；排空就退出。
+fn drain(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64) {
+    loop {
+        let Some(text) = session.outbox.lock().ok().and_then(|mut o| {
+            let next = o.pending.pop_front();
+            o.draining = next.is_some();
+            next
+        }) else {
+            return;
+        };
+        // 进程已经结束（结束会话、意外退出）：不往断开的管道发，退回宿主队列。
+        if session.stopping.load(Ordering::Acquire) || get(session_id).is_none() {
+            hold_back(session, session_id, vec![text]);
+            continue;
+        }
+        if !run_turn(app, session, session_id, text) {
+            return;
+        }
+    }
+}
+
+/// 没发出的消息退回宿主队列（停止、结束会话时）：在排队卡片上照样看得到、能改能删，不会自己发出去，
+/// 也不会悄悄丢掉（Orca 停止时同样把没发出的消息还给用户）。
+fn hold_back(session: &AcpSession, session_id: i64, texts: Vec<String>) {
+    if texts.is_empty() {
+        return;
+    }
+    for text in texts {
+        crate::prompt_queue::hold(&session.app, session_id, text);
+    }
+}
+
+/// 跑一个回合。进程退出（Closed）时返回 false，由 Closed 处理收尾。
+fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, text: String) -> bool {
+    // 排队的回合开始时重新标「运行中」：上一回合的 finish_turn 已经把状态写成等待（redteam-4 N7）。
+    if let Ok(store) = crate::open_store(&crate::db_path()) {
+        let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, crate::now_ms());
+    }
+    if let Ok(mut reply) = session.reply.lock() {
+        reply.clear();
+    }
+    let (turn, outs) = session
+        .journal
+        .lock()
+        .map(|mut j| j.begin_prompt(&text, crate::now_ms()))
+        .unwrap_or_default();
+    crate::journal::write_outs(app, session_id, outs);
+    apply_selections(session, session_id);
+    let result = session.peer.request(
+        "session/prompt",
+        json!({
+            "sessionId": session.acp_session_id,
+            "prompt": [{"type": "text", "text": text}],
+        }),
+        None,
+    );
+    let at = crate::now_ms();
+    let outs = match &result {
+        Err(AcpError::Closed) => return false, // 进程退出由 Closed 处理收尾
+        // 回合失败显示在输入框上方，不再吞掉；日志里同时记一行失败。
+        Err(e) => {
+            let kind = prompt_failure_kind(e);
+            failure::report(session_id, kind, format!("{} 这一轮出错：{e}", session.name), Some(error_words(e)));
+            let label = if kind == Kind::Auth { "需要重新登录" } else { "回合出错" };
+            let (message, data) = match e {
+                AcpError::Rpc { message, data, .. } => (message.clone(), data.as_ref()),
+                other => (other.to_string(), None),
+            };
+            session.journal.lock().map(|mut j| j.on_prompt_error(&turn, label, &message, data, at)).unwrap_or_default()
+        }
+        Ok(v) => session
+            .journal
+            .lock()
+            .map(|mut j| j.on_prompt_result(&turn, v["stopReason"].as_str(), at))
+            .unwrap_or_default(),
+    };
+    crate::journal::write_outs(app, session_id, outs);
+    let reply = session.reply.lock().map(|r| r.clone()).unwrap_or_default();
+    // 后面还排着消息就不收尾成等待：否则看板闪一下空闲、回合结束提醒提前发出。
+    let more = session.outbox.lock().map(|o| !o.pending.is_empty()).unwrap_or(false);
+    if !more {
+        if let Ok(store) = crate::open_store(&crate::db_path()) {
+            let last = (!reply.trim().is_empty()).then_some(reply.as_str());
+            let _ = store.finish_turn(session_id, last, crate::now_ms());
+        }
+    }
+    crate::watch::emit_board_changed(app, "acp-turn-done");
+    true
+}
+
+/// 把还没发出的消息全部取走（停止、进程退出时）。
+fn take_pending(session: &AcpSession) -> Vec<String> {
+    session.outbox.lock().map(|mut o| o.pending.drain(..).collect()).unwrap_or_default()
+}
+
 pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
+    // 用户按了停止：排着的消息不再接着发（redteam-4 N6），退回宿主队列由用户决定。
+    hold_back(&session, session_id, take_pending(&session));
     if let Ok(mut journal) = session.journal.lock() {
         journal.on_cancel(crate::now_ms());
     }
@@ -986,6 +1047,7 @@ fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
         return;
     };
     super::adapter::unbind(sid, super::adapter::Kind::Acp);
+    hold_back(&session, sid, take_pending(&session));
     let outs = session.journal.lock().map(|mut j| j.on_stopped(crate::now_ms())).unwrap_or_default();
     crate::journal::write_outs(app, sid, outs);
     super::commands::forget(sid);

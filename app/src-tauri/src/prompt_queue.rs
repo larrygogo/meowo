@@ -191,6 +191,21 @@ pub(crate) fn prompt_queue_restore_orphan(state: tauri::State<'_, crate::AppStat
     item.map(dto).transpose()
 }
 
+/// 宿主自己把一条没发出的消息放回队列（对话会话停止时退回的）。写不进库只能记一行诊断日志。
+pub(crate) fn hold(app: &tauri::AppHandle, session_id: i64, prompt: String) {
+    let draft = QueueDraftDto { prompt, attachments: Vec::new() };
+    let saved = serde_json::to_string(&draft).map_err(|e| e.to_string()).and_then(|json| {
+        crate::open_store(&crate::db_path())
+            .map_err(|e| e.to_string())?
+            .enqueue_prompt(session_id, &json, crate::now_ms())
+            .map_err(|e| e.to_string())
+    });
+    match saved {
+        Ok(_) => emit(app, session_id),
+        Err(e) => eprintln!("prompt_queue hold failed sid={session_id}: {e}"),
+    }
+}
+
 #[cfg(not(test))]
 pub(crate) fn move_prompt_queue(db: &std::path::Path, from: i64, to: i64) {
     if let Ok(store) = crate::open_store(db) {

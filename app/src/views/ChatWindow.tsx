@@ -398,6 +398,10 @@ export function ChatWindow() {
   const outgoing = useOutgoingPrompts(sessionId);
   const { items: persistedQueue, refresh: refreshPromptQueue, upsert: upsertPromptQueue } = usePromptQueue(sessionId);
   const [queueBusy, setQueueBusy] = useState(false);
+  // 对话会话里用户按了停止：排着的消息不自动接着发（Agent 被叫停却又开始干活，redteam-4 N6），
+  // 留在排队卡片上，用户再发一句或点「现在交给 Agent」才继续。
+  const [queueHeldByStop, setQueueHeldByStop] = useState(false);
+  useEffect(() => setQueueHeldByStop(false), [sessionId]);
   const queuedInterjections = useMemo(() => outgoing.filter((prompt) => prompt.kind === "queued"), [outgoing]);
   const pendingEchoes = useMemo(() => outgoing.filter((prompt) => prompt.kind === "echo"), [outgoing]);
   const queuedPending = queuedInterjections.filter((prompt) => prompt.phase === "pending" || prompt.phase === "accepted").length
@@ -997,6 +1001,8 @@ export function ChatWindow() {
   // 按 provider+cwd 查询——换会话、换项目都重取，装了新命令下次打开就见。
   // 未知 provider / 查询未回时为空：不补全、不给菜单，宁缺毋滥。
   const [chatUi, setChatUi] = useState<ChatUi | null>(null);
+  // 回合在跑时发出的话去哪：对话会话一律进宿主队列、回合结束后发（chatUi 里的按键是终端用的）。
+  const sendMode = chatSurface ? "queue" as const : runningSendMode(chatUi);
   // 建议回复：Claude 回合结束后在终端输入框里画的「预测的下一句」，读出来放到输入框上方（只填不发）。
   // 只在主回合停下、终端由 Meowo 托管、没有待答的终端交互时读。
   // 终端一有输出就让建议回复去读一次（见下方 pty-output 监听），不用干等定时读。
@@ -3846,6 +3852,22 @@ export function ChatWindow() {
     // 对话界面（ACP）会话没有终端：整句经 session/prompt 发给宿主持有的 `<cli> acp` 进程，回复照常
     // 落进 CLI 自己的会话存储，本页的轮询照常显示。附件以路径附在正文后（agent 自己去读文件）。
     if (chatSurface) {
+      // 回合在跑（或停止后还有排着的）：先进宿主队列，和终端会话同一张排队卡片，能看、能改、能撤，
+      // 按先后在回合结束后发出（Orca 同样由宿主排队投递）。
+      const heldByStop = queueHeldByStop && persistedQueue.some((item) => item.state === "held");
+      if (_queueId == null && (toneRef.current === "running" || heldByStop)) {
+        try {
+          const queued = await promptQueueEnqueue(sessionId, { prompt, attachments });
+          upsertPromptQueue(queued);
+          clearSubmittedDraft();
+          setQueueHeldByStop(false);
+          await refreshPromptQueue();
+        } catch (error) {
+          if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
+        }
+        return;
+      }
+      if (_queueId == null) setQueueHeldByStop(false);
       const text = [bare, ...attachments.map((file) => file.path)].filter(Boolean).join("\n");
       setSending(true);
       setSendError("");
@@ -3863,6 +3885,7 @@ export function ChatWindow() {
           return;
         }
         await sendAcpPrompt(sessionId, text);
+        onQueueSettled?.(true);
         clearSubmittedDraft();
       } catch (error) {
         if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
@@ -4028,11 +4051,11 @@ export function ChatWindow() {
   };
   useEffect(() => {
     const connected = history?.connected ?? (sessionId < 0 && launchInfo != null);
-    if (tone === "running" || queueBusy || loading || !connected) return;
+    if (tone === "running" || queueBusy || loading || !connected || (chatSurface && queueHeldByStop)) return;
     const next = persistedQueue.find((item) => item.state === "held");
     if (next) void deliverQueued(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 投递函数读取当前会话快照；队列、忙闲与连接变化才触发
-  }, [tone, persistedQueue, queueBusy, loading, history?.connected, sessionId, launchInfo]);
+  }, [tone, persistedQueue, queueBusy, loading, history?.connected, sessionId, launchInfo, chatSurface, queueHeldByStop]);
   /// 失败气泡的「重发」：收掉这条失败回执，用它当时的草稿重新走一遍发送。
   const retryOutgoing = (id: number) => {
     const entry = outgoingStore.get(sessionId).find((item) => item.id === id);
@@ -4072,7 +4095,11 @@ export function ChatWindow() {
   const echoActions = { retry: retryOutgoing, restore: restoreOutgoing, submit: submitStuckEcho, stuck: stuckEchoes };
   // 中断键的写法（按几次、隔多久）见 chat/terminalInput.writeInterruptKeys。
   // 对话界面（ACP）没有终端可写：中断键换成 session/cancel。
-  const writeInterruptData = (data: string) => chatSurface ? cancelAcpTurn(sessionId) : writeManagedTerminal(sessionId, data);
+  const writeInterruptData = (data: string) => {
+    if (!chatSurface) return writeManagedTerminal(sessionId, data);
+    setQueueHeldByStop(true);
+    return cancelAcpTurn(sessionId);
+  };
   const writeInterrupt = (input: string) =>
     writeInterruptKeys(writeInterruptData, input, chatUi?.interrupt_presses ?? 1);
   // 中断必须等状态确认回到可输入态；固定延时会把正文打进仍在收尾的 CLI。
@@ -5562,7 +5589,7 @@ export function ChatWindow() {
         {!loading && queuedShown.length > 0 && (
           <section className="chat-queued-stack" aria-label={t.chat.queueLabel}>
             <div className="chat-queued-head">
-              <span>{runningReceipt(t, runningSendMode(chatUi), queuedPending)}</span>
+              <span>{runningReceipt(t, sendMode, queuedPending)}</span>
               {/* 中断是升级动作：只在还有没读到的消息时给，整个栈一个。 */}
               {canInterrupt && queuedPending > 0 && (
                 <button type="button" className="chat-queued-interrupt" data-tip={t.chat.interjectNowTip} aria-disabled={interrupting || undefined}
@@ -5617,8 +5644,9 @@ export function ChatWindow() {
           busy={queueBusy}
           // 交出去之后这家 CLI 怎么处理，就怎么说：下一步就读到 = 插进当前回合；运行中不收输入就不给钮。
           deliverLabel={(() => {
-            const mode = runningSendMode(chatUi);
-            return mode === "unavailable" ? null : mode === "insert" ? t.chat.queueInsertNow : t.chat.queueDeliver;
+            // 对话会话没法插进正在跑的回合：回合在跑时不给钮，按停止后才给「现在交给 Agent」。
+            if (chatSurface) return tone === "running" ? null : t.chat.queueDeliver;
+            return sendMode === "unavailable" ? null : sendMode === "insert" ? t.chat.queueInsertNow : t.chat.queueDeliver;
           })()}
           onDeliver={(item) => void deliverQueued(item)}
           onRetry={(item) => void promptQueueRetry(sessionId, item.id).then(() => refreshPromptQueue()).catch((error) => setSendError(formatBackendError(error, t.locale)))}
@@ -6222,7 +6250,7 @@ export function ChatWindow() {
                 // 运行中把排队/插话语义写在占位里（对照 Kimi「输入会加入队列 · Ctrl+S 立即插入」），
                 // 此前只藏在发送钮的 tooltip 里。去向按 Agent 能力定，与排队栈回执同一个说法（chat/sendCopy）。
                 : tone === "running"
-                  ? runningPlaceholder(t, runningSendMode(chatUi), { canInterrupt, remote: remoteUi() })
+                  ? runningPlaceholder(t, sendMode, { canInterrupt, remote: remoteUi() })
                   : remoteUi() ? t.chat.inputPlaceholderRemote : t.chat.inputPlaceholder
           }
           onChange={(event) => {
