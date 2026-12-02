@@ -101,12 +101,6 @@ pub enum ChatProtocol {
 pub const CHAT_HOST_ENV: &str = "MEOWO_CHAT_HOST";
 
 impl ChatProtocol {
-    /// 适配器能力：对话内容由宿主写进 Meowo 的对话日志（界面订阅推送，不读 CLI 会话文件）。
-    /// 按期接入：第一期只有 Codex app-server。
-    pub fn writes_journal(&self) -> bool {
-        matches!(self, ChatProtocol::CodexAppServer)
-    }
-
     /// 对话界面要求的最低 CLI 版本。ACP 各家按插件声明；Codex app-server 的协议（thread/turn、
     /// requestUserInput、availableDecisions）0.136.0 起才齐；Claude 不设统一下限，按单个参数判断。
     pub fn min_version(&self) -> Option<&'static str> {

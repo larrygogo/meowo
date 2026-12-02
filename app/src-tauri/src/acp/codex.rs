@@ -399,6 +399,7 @@ fn launch(
         .lock()
         .map_err(|_| "对话界面会话表锁失效")?
         .insert(sid, session);
+    super::adapter::bind(sid, super::adapter::Kind::Codex);
     let _ = slot.set(sid);
     failure::clear(sid);
     super::commands::forget(sid);
@@ -855,6 +856,7 @@ fn on_incoming(app: &tauri::AppHandle, sid: i64, peer: &OnceLock<Arc<Peer>>, msg
         }
         Incoming::Closed => {
             let removed = sessions().lock().ok().and_then(|mut s| s.remove(&sid));
+            super::adapter::unbind(sid, super::adapter::Kind::Codex);
             super::commands::forget(sid);
             super::options::forget(sid);
             if let Some(session) = removed {

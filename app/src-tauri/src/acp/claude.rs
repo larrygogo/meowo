@@ -162,10 +162,6 @@ fn get(session_id: i64) -> Option<Arc<ClaudeSession>> {
     sessions().lock().ok()?.get(&session_id).cloned()
 }
 
-pub(crate) fn is_active(session_id: i64) -> bool {
-    sessions().lock().is_ok_and(|s| s.contains_key(&session_id))
-}
-
 /// 随机 UUID v4（`--session-id` 只收 UUID）。
 fn new_uuid() -> Result<String, String> {
     let mut b = [0u8; 16];
@@ -394,6 +390,7 @@ fn spawn(
         .lock()
         .map_err(|_| "对话界面会话表锁失效")?
         .insert(sid, session.clone());
+    super::adapter::bind(sid, super::adapter::Kind::Claude);
     spawn_reader(app.clone(), sid, session.clone(), Box::new(stdout));
 
     // 握手：确认 CLI 起来了、认得这套协议。失败时进程退出由读线程收尾会话行。
@@ -552,6 +549,7 @@ fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, ms
 fn on_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>) {
     if let Ok(mut s) = sessions().lock() {
         s.remove(&sid);
+        super::adapter::unbind(sid, super::adapter::Kind::Claude);
     }
     super::commands::forget(sid);
     super::options::forget(sid);

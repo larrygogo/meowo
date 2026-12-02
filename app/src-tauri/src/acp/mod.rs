@@ -7,6 +7,7 @@
 
 pub mod claude;
 pub mod codex;
+pub mod adapter;
 pub mod codex_journal;
 pub mod commands;
 pub mod options;
@@ -106,7 +107,7 @@ pub(crate) fn retire_all() {
 
 /// 这条会话是不是对话界面会话（不论哪种协议）。
 pub(crate) fn is_active(session_id: i64) -> bool {
-    session::is_active(session_id) || claude::is_active(session_id) || codex::is_active(session_id)
+    adapter::of(session_id).is_some()
 }
 
 /// 拉起对话界面会话（用户在设置里把这家切到了「对话」）。`argv` 是终端会话本来的 argv，
@@ -120,20 +121,10 @@ pub(crate) fn start(
     env: &[(String, String)],
     selections: &std::collections::HashMap<String, String>,
 ) -> Result<i64, String> {
-    use meowo_agent::acp::{acp_permission_tier, codex_permission_policy, ChatProtocol};
     let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
-    let tier = acp_permission_tier(agent.launch_options(), selections);
-    match agent.chat_protocol().ok_or("这个 agent 没有对话界面")? {
-        ChatProtocol::Acp(_) => {
-            let exe = argv.first().ok_or("找不到启动命令")?;
-            session::start(app, broker, provider, exe, cwd, env, tier)
-        }
-        ChatProtocol::ClaudeStreamJson => claude::start(app, broker, argv, cwd, env, tier),
-        ChatProtocol::CodexAppServer => {
-            let policy = codex_permission_policy(agent.launch_options(), selections);
-            codex::start(app, broker, argv, cwd, env, policy)
-        }
-    }
+    let protocol = agent.chat_protocol().ok_or("这个 agent 没有对话界面")?;
+    let launch = adapter::Launch { app, broker, provider, options: agent.launch_options(), argv, cwd, env, selections };
+    adapter::for_protocol(&protocol).start(&launch)
 }
 
 /// 对话会话进行中改了启动选择（权限档、计划、模型、思考档）。返回 `Ok(true)` = 已生效或下一条消息生效；
@@ -281,25 +272,19 @@ pub(crate) fn fork(
     env: &[(String, String)],
     selections: &std::collections::HashMap<String, String>,
 ) -> Result<i64, String> {
-    use meowo_agent::acp::{acp_permission_tier, codex_permission_policy, ChatProtocol};
     let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
-    let tier = acp_permission_tier(agent.launch_options(), selections);
-    match agent.chat_protocol().ok_or("这个 agent 没有对话界面")? {
-        ChatProtocol::ClaudeStreamJson => claude::fork(app, broker, argv, cwd, env, tier, native_id),
-        ChatProtocol::CodexAppServer => {
-            let policy = codex_permission_policy(agent.launch_options(), selections);
-            codex::fork(app, broker, argv, cwd, env, policy, native_id)
-        }
-        ChatProtocol::Acp(_) => {
-            let exe = argv.first().ok_or("找不到启动命令")?;
-            session::fork(app, broker, provider, exe, cwd, env, tier, native_id)
-        }
-    }
+    let protocol = agent.chat_protocol().ok_or("这个 agent 没有对话界面")?;
+    let launch = adapter::Launch { app, broker, provider, options: agent.launch_options(), argv, cwd, env, selections };
+    adapter::for_protocol(&protocol).fork(&launch, native_id)
 }
 
 /// 这条对话会话能不能 `/fork`：Claude、Codex 的协议都能分叉；ACP 看这家 `initialize` 声明了没有。
 pub(crate) fn can_fork(session_id: i64) -> bool {
-    claude::is_active(session_id) || codex::is_active(session_id) || session::forkable(session_id)
+    let Some(adapter) = adapter::of(session_id) else { return false };
+    match adapter.capabilities().fork {
+        adapter::ForkSupport::Always => true,
+        adapter::ForkSupport::Declared => adapter.forkable(session_id),
+    }
 }
 
 /// 对话会话里 Agent 报的模型、思考档（见 [`options`]），当前值以存档里用户选的为准。
@@ -344,23 +329,20 @@ pub(crate) fn reopen(
     env: &[(String, String)],
     selections: &std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
-    use meowo_agent::acp::{acp_permission_tier, codex_permission_policy, ChatProtocol};
     let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
-    let tier = acp_permission_tier(agent.launch_options(), selections);
     failure::clear(sid);
-    let result = match agent.chat_protocol().ok_or("这个 agent 没有对话界面")? {
-        ChatProtocol::ClaudeStreamJson => {
-            claude::reopen(app.clone(), broker, sid, argv, prior_id, cwd, env, tier)
-        }
-        ChatProtocol::CodexAppServer => {
-            let policy = codex_permission_policy(agent.launch_options(), selections);
-            codex::reopen(app.clone(), broker, sid, argv, prior_id, cwd, env, policy)
-        }
-        ChatProtocol::Acp(_) => {
-            let exe = argv.first().ok_or("找不到启动命令")?;
-            session::reopen(app.clone(), broker, sid, provider, exe, prior_id, cwd, env, tier)
-        }
+    let protocol = agent.chat_protocol().ok_or("这个 agent 没有对话界面")?;
+    let launch = adapter::Launch {
+        app: app.clone(),
+        broker,
+        provider,
+        options: agent.launch_options(),
+        argv,
+        cwd,
+        env,
+        selections,
     };
+    let result = adapter::for_protocol(&protocol).reopen(&launch, sid, prior_id);
     crate::watch::emit_board_changed(&app, "chat-reopen");
     result
 }
@@ -375,33 +357,15 @@ pub(crate) fn commands(session_id: i64) -> Option<Vec<meowo_protocol::ipc::ChatC
 
 fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
     failure::clear(session_id);
-    if claude::is_active(session_id) {
-        return claude::prompt(app, session_id, text);
-    }
-    if codex::is_active(session_id) {
-        return codex::prompt(app, session_id, text);
-    }
-    session::prompt(app, session_id, text)
+    adapter::of(session_id).ok_or("对话界面会话已结束")?.prompt(app, session_id, text)
 }
 
 fn cancel(session_id: i64) -> Result<(), String> {
-    if claude::is_active(session_id) {
-        return claude::cancel(session_id);
-    }
-    if codex::is_active(session_id) {
-        return codex::cancel(session_id);
-    }
-    session::cancel(session_id)
+    adapter::of(session_id).ok_or("对话界面会话已结束")?.cancel(session_id)
 }
 
 pub(crate) fn stop(session_id: i64) -> Result<(), String> {
-    if claude::is_active(session_id) {
-        return claude::stop(session_id);
-    }
-    if codex::is_active(session_id) {
-        return codex::stop(session_id);
-    }
-    session::stop(session_id)
+    adapter::of(session_id).ok_or("对话界面会话已结束")?.stop(session_id)
 }
 
 #[tauri::command]

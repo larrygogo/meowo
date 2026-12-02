@@ -430,6 +430,7 @@ fn register(
     });
     if let Ok(mut table) = sessions().lock() {
         table.insert(sid, session);
+        super::adapter::bind(sid, super::adapter::Kind::Acp);
     }
     let _ = slot.set(sid);
     // 挂上之前进程就退了：读线程的 Closed 因为槽还空被跳过，这里补一次收尾（收尾只对表里的会话生效一次）。
@@ -942,6 +943,7 @@ fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
     let Some(session) = sessions().lock().ok().and_then(|mut s| s.remove(&sid)) else {
         return;
     };
+    super::adapter::unbind(sid, super::adapter::Kind::Acp);
     super::commands::forget(sid);
     super::options::forget(sid);
     for request_id in session.open_requests.lock().map(|r| r.clone()).unwrap_or_default() {

@@ -500,9 +500,7 @@ fn journal_modes(session_id: i64, spec: &dyn meowo_agent::TranscriptSpec, path: 
 
 /// 这家的对话适配器写不写对话日志（按协议的能力声明，不按名字）。
 pub(crate) fn writes_journal(provider: &str) -> bool {
-    meowo_agent::registry::by_id(provider)
-        .and_then(|agent| agent.chat_protocol())
-        .is_some_and(|protocol| protocol.writes_journal())
+    crate::acp::adapter::writes_journal(provider)
 }
 
 /// 还没有日志的对话会话：从 CLI 会话文件整份导入一次。没有会话文件（新会话）就不导，
