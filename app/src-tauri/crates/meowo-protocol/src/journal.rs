@@ -1,0 +1,191 @@
+//! 对话日志（journal）：对话模式会话的内容由宿主写进 Meowo 自己的日志库，界面订阅推送，
+//! 不再读 CLI 的会话文件。条目种类取自 Orca 的 AgentJournalItemBody（MIT）。
+//!
+//! 每条条目有稳定的 `id`（同一个 id 再写就是更新）、首次写入时定下的 `ord`（显示顺序），
+//! 和每次改动都递增的 `seq`（游标）。推送的是改动过条目的完整当前状态，不是增量：
+//! 同一批重复收到，结果一样。
+
+use serde::{Deserialize, Serialize};
+
+/// 一条日志条目的内容。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JournalBody {
+    /// 用户消息、Agent 回复、思考过程。
+    Message {
+        role: JournalRole,
+        text: String,
+        /// 还在流式输出时是 running；读不到（历史导入）按 completed 处理。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        state: Option<JournalItemState>,
+    },
+    /// 工具调用：跑命令、MCP 工具、网页搜索等。
+    ToolCall {
+        name: String,
+        /// 给人看的一行：命令原文、工具名加参数摘要。
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        input: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        output: Option<String>,
+        state: JournalToolState,
+        #[serde(rename = "exitCode", default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional, type = "number", rename = "exitCode"))]
+        exit_code: Option<i64>,
+    },
+    /// 改文件：一次改动里每个文件一份补丁。
+    Diff {
+        files: Vec<JournalFileChange>,
+        state: JournalToolState,
+    },
+    /// 不属于对话本身的一行：清空上下文的分隔线、压缩、计划文档、失败、提示。
+    Status {
+        text: String,
+        /// clear | compaction | plan | error | notice | retry；读不懂的按普通提示显示。
+        presentation: String,
+    },
+    /// 一个回合的起止。
+    Turn {
+        #[serde(rename = "turnId")]
+        #[cfg_attr(test, ts(rename = "turnId"))]
+        turn_id: String,
+        state: JournalTurnState,
+        #[serde(rename = "startedAt", default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional, type = "number", rename = "startedAt"))]
+        started_at: Option<i64>,
+        #[serde(rename = "completedAt", default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional, type = "number", rename = "completedAt"))]
+        completed_at: Option<i64>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "snake_case")]
+pub enum JournalRole {
+    User,
+    Assistant,
+    Reasoning,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "snake_case")]
+pub enum JournalItemState {
+    Running,
+    Completed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "snake_case")]
+pub enum JournalToolState {
+    Running,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "snake_case")]
+pub enum JournalTurnState {
+    Running,
+    Completed,
+    Interrupted,
+    Failed,
+}
+
+/// 一个文件的改动。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+pub struct JournalFileChange {
+    pub path: String,
+    /// add | delete | update
+    pub kind: String,
+    /// 统一 diff 格式的补丁；新增文件是全部内容。
+    pub patch: String,
+}
+
+/// 日志里的一条。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct JournalItem {
+    pub id: String,
+    /// 显示顺序，首次写入时定下，之后不变。
+    #[cfg_attr(test, ts(type = "number"))]
+    pub ord: i64,
+    /// 最后一次改动时的游标。
+    #[cfg_attr(test, ts(type = "number"))]
+    pub seq: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub turn_id: Option<String>,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub created_at: i64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub updated_at: i64,
+    pub body: JournalBody,
+}
+
+/// 推送给界面的一批：改动过条目的完整当前状态。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct JournalBatch {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub session_id: i64,
+    /// 这一批之后的游标。界面记下它，断档时用 `chat_journal_since` 补齐。
+    #[cfg_attr(test, ts(type = "number"))]
+    pub cursor: i64,
+    /// 这一批之前的游标。界面手里的游标和它对不上就是漏了一批。
+    #[cfg_attr(test, ts(type = "number"))]
+    pub from: i64,
+    pub items: Vec<JournalItem>,
+    /// true：界面丢掉手里的全部条目，以这一批为准（快照、清空）。
+    #[serde(default)]
+    pub reset: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn body_round_trips_with_kind_tag() {
+        let body = JournalBody::ToolCall {
+            name: "commandExecution".into(),
+            title: "ls".into(),
+            input: None,
+            output: Some("a\n".into()),
+            state: JournalToolState::Completed,
+            exit_code: Some(0),
+        };
+        let json = serde_json::to_value(&body).unwrap();
+        assert_eq!(json["kind"], "tool_call");
+        assert_eq!(json["exitCode"], 0);
+        assert_eq!(serde_json::from_value::<JournalBody>(json).unwrap(), body);
+    }
+
+    #[test]
+    fn message_without_state_reads_back() {
+        let body: JournalBody =
+            serde_json::from_str(r#"{"kind":"message","role":"assistant","text":"hi"}"#).unwrap();
+        assert_eq!(
+            body,
+            JournalBody::Message { role: JournalRole::Assistant, text: "hi".into(), state: None }
+        );
+    }
+}
