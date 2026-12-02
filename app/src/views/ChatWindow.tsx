@@ -6673,7 +6673,8 @@ export function ChatWindow() {
                 onMore={switchTargets.length > 0 || modelPresets.length > 8
                   ? () => { setModelPickerOpen(false); setModelMarketOpen(true); }
                   : undefined}
-                onGoTerminal={remoteUi() ? undefined : () => { setModelPickerOpen(false); setView("terminal"); }}
+                // 对话会话没有终端画面可去（远程同理），不给死按钮。
+                onGoTerminal={remoteUi() || chatSurface ? undefined : () => { setModelPickerOpen(false); setView("terminal"); }}
                 phone={compactChrome}
                 onClose={() => { if (!compactChrome) modelButtonRef.current?.focus(); setModelPickerOpen(false); }}
               />
