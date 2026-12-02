@@ -247,6 +247,31 @@ impl JournalStore {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// 所有会话里还标着运行中的条目（会话 id, 条目）。Meowo 被强退时回合来不及收尾，启动时据此补上。
+    /// 条目体是紧凑 JSON，先按文本粗筛，调用方再解析确认。
+    pub fn running(&self) -> Result<Vec<(i64, JournalRow)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT session_id, item_id, ord, seq, kind, turn_id, body, created_at, updated_at
+             FROM journal_items WHERE body LIKE '%\"state\":\"running\"%' ORDER BY session_id, ord",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                JournalRow {
+                    item_id: r.get(1)?,
+                    ord: r.get(2)?,
+                    seq: r.get(3)?,
+                    kind: r.get(4)?,
+                    turn_id: r.get(5)?,
+                    body: r.get(6)?,
+                    created_at: r.get(7)?,
+                    updated_at: r.get(8)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// 这条会话有没有日志（写过任何一条，或导入过，哪怕导入时是空的）。
     pub fn has_session(&self, session_id: i64) -> Result<bool, StoreError> {
         Ok(self
@@ -318,6 +343,15 @@ mod tests {
         assert_eq!((ids(&from), more), (vec!["i1".into(), "i2".into(), "i3".into(), "i4".into()], true));
         // 整页正好取完：前面没有了
         assert!(!store.page(7, None, 5).unwrap().1);
+    }
+
+    #[test]
+    fn running_finds_only_items_still_marked_running() {
+        let s = JournalStore::open_in_memory().unwrap();
+        s.write(1, &[w("a", r#"{"kind":"turn","turnId":"t1","state":"running"}"#, 1), w("b", r#"{"kind":"turn","turnId":"t0","state":"completed"}"#, 2)]).unwrap();
+        s.write(2, &[w("c", r#"{"kind":"message","role":"assistant","text":"state running","state":"running"}"#, 3)]).unwrap();
+        let got: Vec<(i64, String)> = s.running().unwrap().into_iter().map(|(sid, r)| (sid, r.item_id)).collect();
+        assert_eq!(got, vec![(1, "a".to_string()), (2, "c".to_string())]);
     }
 
     fn w(id: &str, body: &str, at: i64) -> JournalWrite {

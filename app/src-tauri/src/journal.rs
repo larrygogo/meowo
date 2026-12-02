@@ -321,6 +321,66 @@ pub(crate) async fn chat_journal_since(session_id: i64, cursor: i64) -> Result<J
     tauri::async_runtime::spawn_blocking(move || since(session_id, cursor)).await.map_err(|e| e.to_string())?
 }
 
+/// Meowo 被强退、崩溃后启动时调用：把 Agent 进程已不在的会话里还标着运行中的条目收成终态。
+/// 停止和进程退出的收尾都在内存里的组装器上做，强退时来不及；不补的话回合一直显示在跑，
+/// 排队卡也以为任务没结束，标题写成「在当前任务结束后发送」（6.11 强退实测，jcrash.cjs）。
+/// `alive` 判断会话的 Agent 进程是否还活着：dev 与安装版共用数据目录，另一个实例正在跑的回合不能动。
+pub(crate) fn settle_after_crash(alive: impl Fn(i64) -> bool) {
+    let Ok(mut h) = host().lock() else { return };
+    let store = match h.store() {
+        Ok(store) => store,
+        Err(e) => return eprintln!("[journal] 启动收尾打不开日志库：{e}"),
+    };
+    let rows = match store.running() {
+        Ok(rows) => rows,
+        Err(e) => return eprintln!("[journal] 启动收尾读不出运行中条目：{e}"),
+    };
+    let mut live: HashMap<i64, bool> = HashMap::new();
+    let mut writes: std::collections::BTreeMap<i64, Vec<JournalWrite>> = std::collections::BTreeMap::new();
+    for (sid, row) in rows {
+        if *live.entry(sid).or_insert_with(|| alive(sid)) {
+            continue;
+        }
+        let Ok(body) = serde_json::from_str::<JournalBody>(&row.body) else { continue };
+        let Some(settled) = settle_stale(body, row.updated_at) else { continue };
+        let list = writes.entry(sid).or_default();
+        // 和停止一样留一行「已中断」，用户看得出这一回合是被打断的，不是正常结束。
+        if let JournalBody::Turn { turn_id, .. } = &settled {
+            let divider = JournalBody::Status { text: String::new(), label: None, presentation: "interrupted".into() };
+            if let Ok(body) = serde_json::to_string(&divider) {
+                list.push(JournalWrite { item_id: format!("interrupted:{turn_id}"), kind: "status".into(), turn_id: row.turn_id.clone(), body, at: row.updated_at });
+            }
+        }
+        let Ok(body) = serde_json::to_string(&settled) else { continue };
+        list.push(JournalWrite { item_id: row.item_id, kind: row.kind, turn_id: row.turn_id, body, at: row.updated_at });
+    }
+    for (sid, list) in writes {
+        if let Err(e) = store.write(sid, &list) {
+            eprintln!("[journal] 启动收尾写入会话 {sid} 失败：{e}");
+        }
+    }
+}
+
+/// 强退前没收尾的一条改成终态：回合、工具、改动记为已中断（时间取它最后一次更新），流式消息记为写完。
+/// 已经是终态的返回 None。
+fn settle_stale(mut body: JournalBody, at: i64) -> Option<JournalBody> {
+    use meowo_protocol::journal::JournalTurnState;
+    match &mut body {
+        JournalBody::ToolCall { state, .. } | JournalBody::Diff { state, .. } if *state == JournalToolState::Running => {
+            *state = JournalToolState::Interrupted;
+        }
+        JournalBody::Message { state, .. } if *state == Some(JournalItemState::Running) => {
+            *state = Some(JournalItemState::Completed);
+        }
+        JournalBody::Turn { state, completed_at, .. } if *state == JournalTurnState::Running => {
+            *state = JournalTurnState::Interrupted;
+            *completed_at = Some(at);
+        }
+        _ => return None,
+    }
+    Some(body)
+}
+
 // ─── 和旧的 ChatItem 互转 ───────────────────────────────────────────────────
 // 导入旧会话时 ChatItem → 日志；历史接口（手机页、旧时间线）读日志时 日志 → ChatItem。
 
@@ -615,6 +675,20 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_running_items_settle_as_interrupted() {
+        use meowo_protocol::journal::JournalTurnState;
+        let turn = JournalBody::Turn { turn_id: "t1".into(), state: JournalTurnState::Running, started_at: Some(1), completed_at: None };
+        assert_eq!(
+            settle_stale(turn, 9),
+            Some(JournalBody::Turn { turn_id: "t1".into(), state: JournalTurnState::Interrupted, started_at: Some(1), completed_at: Some(9) })
+        );
+        let msg = JournalBody::Message { role: JournalRole::Assistant, text: "半句".into(), state: Some(JournalItemState::Running) };
+        assert!(matches!(settle_stale(msg, 9), Some(JournalBody::Message { state: Some(JournalItemState::Completed), .. })));
+        let done = JournalBody::Turn { turn_id: "t0".into(), state: JournalTurnState::Completed, started_at: None, completed_at: Some(2) };
+        assert_eq!(settle_stale(done, 9), None);
+    }
 
     #[test]
     fn stamp_round_trips() {

@@ -249,6 +249,7 @@ pub(crate) fn recover_prompt_deliveries(app: &tauri::AppHandle) {
     if let Ok(store) = crate::open_store(&db) {
         let _ = store.recover_prompt_deliveries();
         pause_after_crash(&store);
+        settle_journal_after_crash(&store);
     }
 }
 
@@ -266,6 +267,15 @@ fn pause_after_crash(store: &meowo_store::Store) {
             eprintln!("prompt_queue pause after crash failed sid={sid}: {e}");
         }
     }
+}
+
+/// 日志里强退前没收尾的回合补成已中断（journal::settle_after_crash）。Agent 进程还活着的会话不动：
+/// dev 与安装版共用数据目录，那是另一个实例正在跑的回合。拿不准时当活着，宁可不收。
+fn settle_journal_after_crash(store: &meowo_store::Store) {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    crate::journal::settle_after_crash(|sid| crate::terminal::session_agent_alive(store, sid).unwrap_or(true));
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let _ = store;
 }
 
 /// 重启时要扣下排队消息的会话：对话会话，且这家 Agent 回合中接不住话（走宿主排队）。
