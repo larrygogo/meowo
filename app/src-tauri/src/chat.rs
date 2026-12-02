@@ -1261,6 +1261,23 @@ fn excerpt_around(line: &str, at: usize, len: usize) -> String {
 }
 
 /// 逐行扫一个 transcript 文件,返回首个命中处的摘录。
+/// 在对话日志里找：消息正文、工具标题和输出，按显示顺序取第一处命中。
+fn search_journal_excerpt(session_id: i64, needle: &str) -> Option<String> {
+    use meowo_protocol::journal::JournalBody;
+    let batch = crate::journal::snapshot(session_id).ok()?;
+    batch.items.iter().find_map(|item| {
+        let texts: Vec<&str> = match &item.body {
+            JournalBody::Message { text, .. } => vec![text.as_str()],
+            JournalBody::ToolCall { title, output, .. } => [Some(title.as_str()), output.as_deref()].into_iter().flatten().collect(),
+            JournalBody::Status { text, .. } => vec![text.as_str()],
+            _ => Vec::new(),
+        };
+        texts.into_iter().find_map(|t| {
+            t.lines().find_map(|line| find_ignore_ascii_case(line, needle).map(|at| excerpt_around(line, at, needle.len())))
+        })
+    })
+}
+
 fn search_file_excerpt(path: &Path, needle: &str) -> Option<String> {
     use std::io::{BufRead, BufReader, Read};
     let file = std::fs::File::open(path).ok()?;
@@ -1309,12 +1326,20 @@ fn search_transcripts_blocking(
         else {
             continue;
         };
-        let Some(path) =
+        // 内容归对话日志管的对话会话：搜日志，不定位会话文件（OpenCode、Antigravity 的定位就是导出；
+        // Codex、Kimi 的会话文件可能已被挪走，日志里还在。redteam-3 N3）。
+        let journal_owned = writes_journal(&row.provider)
+            && crate::journal::imported(row.session.id)
+            && crate::session_settings::stored_selections_of(row.session.id)
+                .get(crate::terminal::CHAT_SESSION_MARKER)
+                .is_some_and(|ui| ui == "chat");
+        let excerpt = if journal_owned {
+            search_journal_excerpt(row.session.id, needle)
+        } else {
             spec.resolve_transcript_path(None, row.cwd.as_deref(), &row.session.cc_session_id)
-        else {
-            continue;
+                .and_then(|path| search_file_excerpt(&path, needle))
         };
-        if let Some(excerpt) = search_file_excerpt(&path, needle) {
+        if let Some(excerpt) = excerpt {
             hits.push(TranscriptSearchHit {
                 session_id: row.session.id,
                 title: row.task_title.clone(),

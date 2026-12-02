@@ -88,6 +88,9 @@ struct AcpSession {
     forkable: bool,
     /// `session/update` → 对话日志条目（翻译 + 组装，按这家声明的方言规整）。
     journal: Mutex<super::acp_journal::AcpJournal>,
+    /// 同一时刻只投递一个 `session/prompt`：回合进行中再发的消息排在这里，上一回合结束才发出。
+    /// 并发投递会让两个回合的输出和结局对不上（redteam-3 N2）；Orca 同样由宿主排队投递。
+    turn_gate: Mutex<()>,
 }
 
 /// 子进程 stderr 的末尾：后台线程一直读，只留最后 [`STDERR_TAIL_BYTES`] 字节。
@@ -432,6 +435,7 @@ fn register(
         plan_option,
         forkable,
         journal: Mutex::new(super::acp_journal::AcpJournal::new(super::acp_dialect::of(dialect))),
+        turn_gate: Mutex::new(()),
     });
     if let Ok(mut table) = sessions().lock() {
         table.insert(sid, session);
@@ -531,8 +535,11 @@ fn open_new(
             return Err(e);
         }
     };
-    // 新会话的内容从第一条起就由日志记，不再从 CLI 存储导入。
-    crate::journal::mark_native(sid);
+    // 新会话的内容从第一条起就由日志记，不再从 CLI 存储导入。分叉出来的不标：它继承了原会话的历史，
+    // 第一次打开时从 CLI 存储导入一次（同 Codex 的 fork；redteam-3 N1）。
+    if fork_from.is_none() {
+        crate::journal::mark_native(sid);
+    }
     register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, created);
     Ok(sid)
 }
@@ -844,16 +851,22 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
         let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, now);
     }
     crate::watch::emit_board_changed(&app, "acp-prompt");
-    if let Ok(mut reply) = session.reply.lock() {
-        reply.clear();
-    }
     // 老会话（改动前开的、终端转来的）先从 CLI 存储导入一次，免得新回合先占了日志、旧内容再也导不进来。
     crate::chat::ensure_journal_for(session_id);
-    let outs = session.journal.lock().map(|mut j| j.begin_prompt(&text, crate::now_ms())).unwrap_or_default();
-    crate::journal::write_outs(&app, session_id, outs);
     std::thread::Builder::new()
         .name("acp-turn".into())
         .spawn(move || {
+            // 上一回合还在跑就等它结束（进程退出时 prompt 返回 Closed，锁随之释放）。
+            let _gate = session.turn_gate.lock();
+            if let Ok(mut reply) = session.reply.lock() {
+                reply.clear();
+            }
+            let (turn, outs) = session
+                .journal
+                .lock()
+                .map(|mut j| j.begin_prompt(&text, crate::now_ms()))
+                .unwrap_or_default();
+            crate::journal::write_outs(&app, session_id, outs);
             apply_selections(&session, session_id);
             let result = session.peer.request(
                 "session/prompt",
@@ -875,9 +888,13 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
                         AcpError::Rpc { message, data, .. } => (message.clone(), data.as_ref()),
                         other => (other.to_string(), None),
                     };
-                    session.journal.lock().map(|mut j| j.on_prompt_error(label, &message, data, at)).unwrap_or_default()
+                    session.journal.lock().map(|mut j| j.on_prompt_error(&turn, label, &message, data, at)).unwrap_or_default()
                 }
-                Ok(v) => session.journal.lock().map(|mut j| j.on_prompt_result(v["stopReason"].as_str(), at)).unwrap_or_default(),
+                Ok(v) => session
+                    .journal
+                    .lock()
+                    .map(|mut j| j.on_prompt_result(&turn, v["stopReason"].as_str(), at))
+                    .unwrap_or_default(),
             };
             crate::journal::write_outs(&app, session_id, outs);
             let reply = session.reply.lock().map(|r| r.clone()).unwrap_or_default();

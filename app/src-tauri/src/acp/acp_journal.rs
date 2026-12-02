@@ -221,8 +221,9 @@ impl AcpJournal {
         Out { id: format!("turn:{turn}"), turn_id: Some(turn), body, now: true }
     }
 
-    /// 发出一条消息：写用户消息和回合开始。上一回合还没结束就按中断收尾（Orca 的 superseded）。
-    pub(crate) fn begin_prompt(&mut self, text: &str, at: i64) -> Vec<Out> {
+    /// 发出一条消息：写用户消息和回合开始，返回回合 id（prompt 返回时凭它收尾）。宿主按回合排队投递，
+    /// 这里还有回合开着只会是 agent 自己开的回合，按中断收尾（Orca 的 superseded）。
+    pub(crate) fn begin_prompt(&mut self, text: &str, at: i64) -> (String, Vec<Out>) {
         let mut out = Vec::new();
         if self.turn.is_some() {
             out.extend(self.settle(JournalTurnState::Interrupted, false, at));
@@ -231,7 +232,12 @@ impl AcpJournal {
         out.push(self.open_turn(turn.clone(), at));
         let body = JournalBody::Message { role: JournalRole::User, text: text.to_string(), state: Some(JournalItemState::Completed) };
         out.push(self.out(format!("acp:user:{turn}"), body, true));
-        out
+        (turn, out)
+    }
+
+    /// prompt 的结果只收它自己的回合：那个回合已经被别的收尾过（停止、进程退出、被顶掉）就不动。
+    fn owns(&self, turn: &str) -> bool {
+        self.turn.as_deref() == Some(turn)
     }
 
     /// 用户点了停止（`session/cancel`）：回合由 prompt 带 cancelled 返回时收尾，这里只记时间。
@@ -511,9 +517,9 @@ impl AcpJournal {
     }
 
     /// `session/prompt` 返回：按 stopReason 收尾（Orca `acp-prompt-turns.ts` 的映射）。
-    pub(crate) fn on_prompt_result(&mut self, stop_reason: Option<&str>, at: i64) -> Vec<Out> {
+    pub(crate) fn on_prompt_result(&mut self, turn: &str, stop_reason: Option<&str>, at: i64) -> Vec<Out> {
         let mut out = Vec::new();
-        if self.turn.is_none() {
+        if !self.owns(turn) {
             return out;
         }
         let state = match stop_reason {
@@ -537,9 +543,9 @@ impl AcpJournal {
     }
 
     /// `session/prompt` 出错（RPC 错误）：写失败行，回合按失败收尾。
-    pub(crate) fn on_prompt_error(&mut self, label: &str, message: &str, data: Option<&Value>, at: i64) -> Vec<Out> {
+    pub(crate) fn on_prompt_error(&mut self, turn: &str, label: &str, message: &str, data: Option<&Value>, at: i64) -> Vec<Out> {
         let mut out = Vec::new();
-        if self.turn.is_none() {
+        if !self.owns(turn) {
             return out;
         }
         let detail = (self.dialect.prompt_error_detail)(message, data)
@@ -572,6 +578,21 @@ mod tests {
         AcpJournal::new(acp_dialect::of(d))
     }
 
+    fn cur(j: &AcpJournal) -> String {
+        j.turn.clone().unwrap_or_default()
+    }
+
+    #[test]
+    fn prompt_result_only_closes_its_own_turn() {
+        let mut j = journal(AcpDialect::Kimi);
+        let (old, _) = j.begin_prompt("a", 1);
+        j.on_stopped(2);
+        let (new, _) = j.begin_prompt("b", 3);
+        assert!(j.on_prompt_result(&old, Some("end_turn"), 4).is_empty(), "旧回合的返回不动新回合");
+        let end = j.on_prompt_result(&new, Some("end_turn"), 5);
+        assert!(matches!(end.last().unwrap().body, JournalBody::Turn { state: JournalTurnState::Completed, .. }));
+    }
+
     fn upd(update: Value) -> Value {
         json!({"sessionId": "s", "update": update})
     }
@@ -590,7 +611,7 @@ mod tests {
     #[test]
     fn prompt_streams_text_and_closes_turn() {
         let mut j = journal(AcpDialect::Kimi);
-        let begin = j.begin_prompt("hi", 1000);
+        let (_, begin) = j.begin_prompt("hi", 1000);
         assert_eq!(begin.len(), 2);
         assert!(begin.iter().all(|o| o.now));
         let turn = "prompt:1000";
@@ -598,7 +619,7 @@ mod tests {
         outs.extend(j.on_update(&chunk("agent_message_chunk", "lo"), 1002));
         let id = format!("acp:text:{turn}:1");
         assert_eq!(last_text(&outs, &id).as_deref(), Some("Hello"));
-        let end = j.on_prompt_result(Some("end_turn"), 1003);
+        let end = j.on_prompt_result(&cur(&j), Some("end_turn"), 1003);
         assert!(end.iter().any(|o| o.id == id && matches!(o.body, JournalBody::Message { state: Some(JournalItemState::Completed), .. })));
         assert!(matches!(end.last().unwrap().body, JournalBody::Turn { state: JournalTurnState::Completed, .. }));
     }
@@ -624,7 +645,7 @@ mod tests {
         outs.extend(j.on_update(&upd(json!({"sessionUpdate": "tool_call", "toolCallId": "t", "title": "x"})), 3));
         outs.extend(j.on_update(&with_id("b"), 4));
         assert_eq!(last_text(&outs, "acp:msg:m1:assistant").as_deref(), Some("ab"));
-        j.on_prompt_result(Some("end_turn"), 5);
+        j.on_prompt_result(&cur(&j), Some("end_turn"), 5);
         j.begin_prompt("y", 10);
         assert!(j.on_update(&with_id("late"), 11).is_empty());
     }
@@ -679,7 +700,7 @@ mod tests {
         j.on_cancel(3);
         let killed = j.on_update(&upd(json!({"sessionUpdate": "tool_call_update", "toolCallId": "k", "status": "failed"})), 3);
         assert!(matches!(killed[0].body, JournalBody::ToolCall { state: JournalToolState::Interrupted, .. }), "停止后才失败的算中断");
-        let outs = j.on_prompt_result(Some("cancelled"), 4);
+        let outs = j.on_prompt_result(&cur(&j), Some("cancelled"), 4);
         assert!(outs.iter().any(|o| o.id == "acp:tool:t" && matches!(o.body, JournalBody::ToolCall { state: JournalToolState::Interrupted, .. })));
         assert!(outs.iter().any(|o| o.id == "interrupted:prompt:1"));
         // 停止后 5 秒内的残余不另开回合。
@@ -692,12 +713,12 @@ mod tests {
         let mut kimi = journal(AcpDialect::Kimi);
         kimi.begin_prompt("x", 1);
         kimi.on_update(&tool, 2);
-        let outs = kimi.on_prompt_result(Some("end_turn"), 3);
+        let outs = kimi.on_prompt_result(&cur(&kimi), Some("end_turn"), 3);
         assert!(outs.iter().any(|o| matches!(o.body, JournalBody::ToolCall { state: JournalToolState::Failed, .. })));
         let mut agy = journal(AcpDialect::Antigravity);
         agy.begin_prompt("x", 1);
         agy.on_update(&tool, 2);
-        let outs = agy.on_prompt_result(Some("end_turn"), 3);
+        let outs = agy.on_prompt_result(&cur(&agy), Some("end_turn"), 3);
         assert!(outs.iter().any(|o| matches!(o.body, JournalBody::ToolCall { state: JournalToolState::Completed, .. })));
         // 后台工具迟到的更新丢掉，也不另开回合。
         assert!(agy.on_update(&upd(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"})), 10_000).is_empty());
@@ -727,7 +748,7 @@ mod tests {
         let outs = j.on_update(&chunk("agent_message_chunk", "⚠ UNAUTHENTICATED (code 401): sign in"), 2);
         assert!(outs.iter().any(|o| o.id == "error:prompt:1"));
         assert!(!outs.iter().any(|o| matches!(o.body, JournalBody::Message { .. })));
-        let end = j.on_prompt_result(Some("end_turn"), 3);
+        let end = j.on_prompt_result(&cur(&j), Some("end_turn"), 3);
         assert!(matches!(end.last().unwrap().body, JournalBody::Turn { state: JournalTurnState::Failed, .. }));
         assert_eq!(end.iter().filter(|o| o.id.starts_with("error:")).count(), 0, "失败行不重复写");
     }
@@ -749,7 +770,7 @@ mod tests {
         let mut j = journal(AcpDialect::Antigravity);
         j.begin_prompt("x", 1);
         let data = json!("Cloud Code Assist API error (500): {\"error\":{\"message\":\"Backend down\"}}");
-        let outs = j.on_prompt_error("回合出错", "Internal error", Some(&data), 2);
+        let outs = j.on_prompt_error(&cur(&j), "回合出错", "Internal error", Some(&data), 2);
         assert!(outs.iter().any(|o| matches!(&o.body, JournalBody::Status { text, .. } if text == "Backend down")));
         assert!(matches!(outs.last().unwrap().body, JournalBody::Turn { state: JournalTurnState::Failed, .. }));
     }

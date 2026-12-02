@@ -2492,7 +2492,9 @@ export function ChatWindow() {
       });
       // 从头读（offset 0）的这一发就是这个会话的全部内容：此前手上不该有任何消息（看过的会话走快照，
       // offset 不为 0）。真有，就是别处混进来的（串内容事故的兜底之二）——以这一发为准整段替换，并记一行。
-      const leftover = requested === 0 && timelineRef.current.owner === sessionId ? timelineRef.current.items.length : 0;
+      // 日志会话的内容由 chat-journal 推送先到，手上有条目是正常的，不算残留（redteam-3 N5）。
+      const journalOwned = next.journal && !remoteUi();
+      const leftover = !journalOwned && requested === 0 && timelineRef.current.owner === sessionId ? timelineRef.current.items.length : 0;
       if (leftover > 0) {
         // 残留的出处未知：记下这次是从哪个会话切过来的，以及残留首末两条的时间（不记正文），够对照 transcript 认出是谁的。
         const left = timelineRef.current.items;
@@ -2502,7 +2504,6 @@ export function ChatWindow() {
       }
       const replace = reset || leftover > 0;
       // 内容来自对话日志的会话：桌面订阅 chat-journal 推送拿内容（见下面的 journalRef），这里只收元数据。
-      const journalOwned = next.journal && !remoteUi();
       if (!journalOwned) {
         setItemsFor(sessionId, (prev) => next.items.length || replace ? reduceChatEvents(prev, next.items, replace) : prev);
         // reset 整读回来的是全量历史，不是新落盘的内容，计进去同样会误判「答案已送达」。
