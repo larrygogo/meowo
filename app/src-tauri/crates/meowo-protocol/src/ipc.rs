@@ -699,6 +699,10 @@ pub struct ChatHistoryDto {
     /// 「切到终端画面」和恢复门卡：发消息时自动重新打开对话进程。
     #[serde(default)]
     pub chat_session: bool,
+    /// 内容来自 Meowo 的对话日志（适配器写入、`chat-journal` 事件推送）。桌面对话页订阅推送拿内容，
+    /// 不用这里的 items；手机页没有事件通道，照旧用 items。
+    #[serde(default)]
+    pub journal: bool,
     /// 已归档（与看板 `LiveItem.archived` 同一列）。对话窗标题栏据此在「归档 / 取消归档」
     /// 之间切换：归档只改看板可见性，不动会话本身——归档态的会话照样能继续对话。
     pub archived: bool,

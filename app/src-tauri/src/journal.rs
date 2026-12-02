@@ -376,6 +376,7 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
         let id = item.id.clone();
         let timestamp = Some(ms_stamp(item.created_at));
         match &item.body {
+            JournalBody::Message { text, .. } if text.trim().is_empty() => {}
             JournalBody::Message { role: JournalRole::User, text, .. } => out.push(ChatItem::UserText {
                 id,
                 timestamp,
@@ -384,10 +385,10 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
                 turn_id: item.turn_id.clone(),
                 to_agent: None,
             }),
-            JournalBody::Message { role: JournalRole::Assistant, text, state } => out.push(match state {
-                Some(JournalItemState::Running) => ChatItem::AssistantDelta { id, timestamp, text: text.clone() },
-                _ => ChatItem::AssistantText { id, timestamp, text: text.clone() },
-            }),
+            // 正文进行中也给定稿类型：前端的 reducer 会把相邻的增量并进上一条正文，两条回复会粘成一条。
+            JournalBody::Message { role: JournalRole::Assistant, text, .. } => {
+                out.push(ChatItem::AssistantText { id, timestamp, text: text.clone() })
+            }
             JournalBody::Message { role: JournalRole::Reasoning, text, state } => out.push(match state {
                 Some(JournalItemState::Running) => ChatItem::ReasoningDelta { id, timestamp, text: text.clone() },
                 _ => ChatItem::Reasoning { id, timestamp, text: text.clone() },

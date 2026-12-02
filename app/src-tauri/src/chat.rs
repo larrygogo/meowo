@@ -300,6 +300,7 @@ fn load_chat_history(
         chat_session: crate::session_settings::stored_selections_of(session_id)
             .get(crate::terminal::CHAT_SESSION_MARKER)
             .is_some_and(|ui| ui == "chat"),
+        journal: false,
         archived: header.archived,
         cwd_missing: false,
         origin_root: None,
@@ -382,6 +383,7 @@ fn load_chat_history(
     if history.chat_session && writes_journal(&history.provider) {
         ensure_journal(session_id, spec, path.as_deref());
         if let Ok(batch) = crate::journal::snapshot(session_id) {
+            history.journal = true;
             // offset 借来记日志游标：游标没动就不重发；动了整份重发（reset）。
             let cursor = u64::try_from(batch.cursor).unwrap_or(0);
             if cursor != offset || before.is_some() {

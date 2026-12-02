@@ -25,6 +25,8 @@ pub(crate) struct Out {
 #[derive(Default)]
 pub(crate) struct CodexJournal {
     turn: Option<String>,
+    /// 当前回合开始的本机时间：收尾时整条重写，开始时间要带上。
+    turn_started: Option<i64>,
     /// 流式累加中的条目：条目 id → (条目类型, 已收到的全文)。
     streams: HashMap<String, (String, String)>,
     /// 进行中的条目最近一次 started 的原样，增量到达时用来补全标题等字段。
@@ -113,9 +115,7 @@ pub(crate) fn item_body(item: &Value, stream: Option<&str>, done: bool) -> Optio
                 .or_else(|| s(item, "text").map(str::to_string))
                 .or_else(|| text_content(item, "content"))
                 .unwrap_or_default();
-            if done && text.trim().is_empty() {
-                return None;
-            }
+            // 收尾时文本为空也要写：之前写过的进行中条目靠这一条才变成已结束（界面不显示空文本）。
             Some(JournalBody::Message { role: JournalRole::Assistant, text, state: state(done) })
         }
         "reasoning" => {
@@ -125,9 +125,7 @@ pub(crate) fn item_body(item: &Value, stream: Option<&str>, done: bool) -> Optio
                 .or_else(|| text_content(item, "summary"))
                 .or_else(|| text_content(item, "content"))
                 .unwrap_or_default();
-            if done && text.trim().is_empty() {
-                return None;
-            }
+            // 收尾时文本为空也要写：之前写过的进行中条目靠这一条才变成已结束（界面不显示空文本）。
             Some(JournalBody::Message { role: JournalRole::Reasoning, text, state: state(done) })
         }
         "commandExecution" => {
@@ -138,7 +136,7 @@ pub(crate) fn item_body(item: &Value, stream: Option<&str>, done: bool) -> Optio
             let run = if done && run == JournalToolState::Running { JournalToolState::Completed } else { run };
             Some(JournalBody::ToolCall {
                 name: "shell".into(),
-                title: command_line(item),
+                title: super::codex::unwrap_shell(&command_line(item)),
                 input: s(item, "cwd").map(str::to_string),
                 output,
                 state: run,
@@ -200,6 +198,7 @@ impl CodexJournal {
             "turn/started" => {
                 let Some(turn) = s(&params["turn"], "id") else { return Vec::new() };
                 self.turn = Some(turn.to_string());
+                self.turn_started = Some(at);
                 self.streams.clear();
                 self.started.clear();
                 let body = JournalBody::Turn { turn_id: turn.to_string(), state: JournalTurnState::Running, started_at: Some(at), completed_at: None };
@@ -223,7 +222,7 @@ impl CodexJournal {
                     })
                     .collect();
                 self.started.clear();
-                let body = JournalBody::Turn { turn_id: turn.clone(), state, started_at: None, completed_at: Some(at) };
+                let body = JournalBody::Turn { turn_id: turn.clone(), state, started_at: self.turn_started.take(), completed_at: Some(at) };
                 out.push(Out { id: format!("turn:{turn}"), turn_id: Some(turn), body, now: true });
                 self.turn = None;
                 out
@@ -239,7 +238,13 @@ impl CodexJournal {
                     self.started.insert(item_id.to_string(), item.clone());
                 }
                 // completed 的条目自带全文时以它为准；只有增量的（命令输出）才用累加的。
-                let use_stream = stream.as_deref().filter(|_| item["type"] == "commandExecution" && s(item, "aggregatedOutput").is_none());
+                let own_text = match item["type"].as_str() {
+                    Some("commandExecution") => s(item, "aggregatedOutput").is_some(),
+                    Some("agentMessage") => s(item, "text").is_some() || text_content(item, "content").is_some(),
+                    Some("reasoning") => ["text", "summary", "content"].iter().any(|k| text_content(item, k).is_some()),
+                    _ => true,
+                };
+                let use_stream = stream.as_deref().filter(|_| !own_text);
                 match item_body(item, use_stream, done) {
                     Some(body) => vec![self.out(self.key(item_id), body, false)],
                     None => Vec::new(),
@@ -339,6 +344,23 @@ mod tests {
     fn user_message_reads_content_parts() {
         let body = item_body(&json!({"type": "userMessage", "id": "u", "content": [{"type": "text", "text": "hi"}]}), None, true);
         assert_eq!(body, Some(JournalBody::Message { role: JournalRole::User, text: "hi".into(), state: None }));
+    }
+
+    #[test]
+    fn empty_reasoning_still_closes() {
+        let mut j = CodexJournal::default();
+        j.on("turn/started", &json!({"turn": {"id": "t1"}}), 1);
+        j.on("item/started", &json!({"item": {"type": "reasoning", "id": "r1", "summary": [], "content": []}}), 2);
+        let c = j.on("item/completed", &json!({"item": {"type": "reasoning", "id": "r1", "summary": [], "content": []}}), 3);
+        assert!(matches!(&c[0].body, JournalBody::Message { state: Some(JournalItemState::Completed), .. }));
+        let end = j.on("turn/completed", &json!({"turn": {"id": "t1", "status": "completed"}}), 9);
+        assert!(matches!(&end[0].body, JournalBody::Turn { started_at: Some(1), completed_at: Some(9), .. }));
+    }
+
+    #[test]
+    fn shell_wrapper_is_stripped_from_title() {
+        let body = item_body(&json!({"type": "commandExecution", "id": "c", "command": r#""C:\Program Files\PowerShell\7\pwsh.exe" -Command 'echo hi'"#, "status": "completed", "exitCode": 0}), None, true);
+        assert!(matches!(body, Some(JournalBody::ToolCall { title, .. }) if title == "echo hi"));
     }
 
     #[test]

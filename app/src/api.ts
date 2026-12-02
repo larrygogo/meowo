@@ -4,6 +4,7 @@ import { appConfirm } from "./confirm";
 import type { AgentDescriptor as AgentDescriptorDto } from "./generated/contracts/AgentDescriptor";
 import type { ChatUi as ChatUiDto } from "./generated/contracts/ChatUi";
 import type { ChatHistoryDto } from "./generated/contracts/ChatHistoryDto";
+import type { JournalBatch } from "./generated/contracts/JournalBatch";
 import type { AgentExtensionsDto } from "./generated/contracts/AgentExtensionsDto";
 import type { LaunchChoice } from "./generated/contracts/LaunchChoice";
 import type { LaunchOption } from "./generated/contracts/LaunchOption";
@@ -307,6 +308,16 @@ export type RuntimeRequest = RuntimeRequestDto;
  */
 export function getChatHistory(sessionId: number, offset: number, full?: boolean, before?: number): Promise<ChatHistory> {
   return invoke("get_chat_history", { sessionId, offset, full, before } satisfies GetChatHistoryArgs);
+}
+
+/** 对话日志的全部条目（快照，reset=true）。只有 history.journal 为 true 的会话有内容。 */
+export function chatJournalSnapshot(sessionId: number): Promise<JournalBatch> {
+  return invoke("chat_journal_snapshot", { sessionId });
+}
+
+/** 对话日志里游标之后改动过的条目：推送漏了一批时补齐用。 */
+export function chatJournalSince(sessionId: number, cursor: number): Promise<JournalBatch> {
+  return invoke("chat_journal_since", { sessionId, cursor });
 }
 
 /**

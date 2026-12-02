@@ -9,7 +9,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { folderName, pathKey, unquotePath } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
 import { appConfirm } from "../confirm";
-import { clearChatContext, forkChatSession, forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, cancelAcpTurn, stopAcpSession, reopenChatSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow,  refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
+import { clearChatContext, forkChatSession, forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, cancelAcpTurn, stopAcpSession, reopenChatSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, chatJournalSnapshot, chatJournalSince, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow,  refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
 import { hasEscLayers } from "../escLayers";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useVisibleInterval } from "../hooks/useVisibleInterval";
@@ -32,6 +32,8 @@ import { useMediaQuery } from "./chat/useMediaQuery";
 import { formatBackendError } from "../i18n/errors";
 import { useShowWhenReady } from "../useShowWhenReady";
 import { reduceChatEvents } from "../chat/reducer";
+import { JournalTimeline, journalToChatItems } from "../chat/journal";
+import type { JournalBatch } from "../generated/contracts/JournalBatch";
 import { ApprovalCard } from "./chat/ApprovalCard";
 import { ApprovalRequestCard } from "./chat/ApprovalRequestCard";
 import { TerminalPromptCard, TerminalQuestionCard } from "./chat/TerminalRequestCards";
@@ -2499,9 +2501,13 @@ export function ChatWindow() {
         } });
       }
       const replace = reset || leftover > 0;
-      setItemsFor(sessionId, (prev) => next.items.length || replace ? reduceChatEvents(prev, next.items, replace) : prev);
-      // reset 整读回来的是全量历史，不是新落盘的内容，计进去同样会误判「答案已送达」。
-      if (!reset) tailGrowthRef.current += next.items.length;
+      // 内容来自对话日志的会话：桌面订阅 chat-journal 推送拿内容（见下面的 journalRef），这里只收元数据。
+      const journalOwned = next.journal && !remoteUi();
+      if (!journalOwned) {
+        setItemsFor(sessionId, (prev) => next.items.length || replace ? reduceChatEvents(prev, next.items, replace) : prev);
+        // reset 整读回来的是全量历史，不是新落盘的内容，计进去同样会误判「答案已送达」。
+        if (!reset) tailGrowthRef.current += next.items.length;
+      }
       if (!emptyReset) {
         const acks = next.items.filter((item): item is PromptAck => item.type === "prompt_queued");
         if (reset) setQueueAcks(acks);
@@ -2590,6 +2596,55 @@ export function ChatWindow() {
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
   useEffect(() => () => window.clearTimeout(outputRefreshTimerRef.current), []);
+
+  // 对话日志（宿主写、chat-journal 推送）：适配器写日志的对话会话，内容只从这里来，不再读 CLI 会话文件。
+  // 先拿快照，之后每收到一批就按条目 id 合并；漏了批次（游标对不上）用 since 补齐。手机页没有事件
+  // 通道，仍走 get_chat_history 的 items（后端同一份日志换算）。
+  const journalLive = !!history?.journal && history.sessionId === sessionId && !remoteUi();
+  const journalRef = useRef<JournalTimeline | null>(null);
+  const renderJournal = useCallback((timeline: JournalTimeline) => {
+    if (journalRef.current !== timeline || activeSessionRef.current !== timeline.sessionId) return;
+    const items = journalToChatItems(timeline.list());
+    setItemsFor(timeline.sessionId, (prev) => reduceChatEvents(prev, items, true));
+  }, [setItemsFor]);
+  const catchUpJournal = useCallback(async (timeline: JournalTimeline) => {
+    try {
+      const batch = await chatJournalSince(timeline.sessionId, timeline.cursor);
+      if (timeline.apply(batch) === "applied") renderJournal(timeline);
+    } catch {
+      // 补不上就等下一批或兜底轮询发现游标落后再补。
+    }
+  }, [renderJournal]);
+  useEffect(() => {
+    if (!journalLive) {
+      journalRef.current = null;
+      return;
+    }
+    const timeline = new JournalTimeline(sessionId);
+    journalRef.current = timeline;
+    chatJournalSnapshot(sessionId)
+      .then((batch) => {
+        if (timeline.apply(batch) === "applied") renderJournal(timeline);
+        setLoading(false);
+      })
+      .catch(() => {});
+    return () => {
+      if (journalRef.current === timeline) journalRef.current = null;
+    };
+  }, [journalLive, sessionId, renderJournal]);
+  useTauriEvent<JournalBatch>("chat-journal", (event) => {
+    const timeline = journalRef.current;
+    if (!timeline) return;
+    const result = timeline.apply(event.payload);
+    if (result === "applied") renderJournal(timeline);
+    else if (result === "gap") void catchUpJournal(timeline);
+  });
+  // 兜底轮询带回的游标（history.offset 借来记日志游标）比手里的新：推送丢过，补齐。
+  const journalCursor = history?.journal ? history.offset : 0;
+  useEffect(() => {
+    const timeline = journalRef.current;
+    if (timeline && journalCursor > timeline.cursor) void catchUpJournal(timeline);
+  }, [journalCursor, catchUpJournal]);
 
   useEffect(() => {
     if (sessionId >= 0) return;
