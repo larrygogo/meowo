@@ -333,7 +333,41 @@ pub(crate) fn from_chat_items(items: &[ChatItem], fallback_at: i64) -> Vec<Impor
     let mut tools: HashMap<String, usize> = HashMap::new();
     let at = |ts: &Option<String>| ts.as_deref().and_then(stamp_ms).unwrap_or(fallback_at);
     let message = |role, text: &String| JournalBody::Message { role, text: text.clone(), state: None };
+    // 流式片段拼成的那一行：(行下标, 角色)。Kimi 的回复在会话文件里只有 content.part 片段、没有定稿
+    // （2026-12-02 读 wire.jsonl 确认），跳过片段就整段丢了；相邻片段拼成一条，同 reducer 的合并规则。
+    let mut open_delta: Option<(usize, JournalRole)> = None;
     for item in items {
+        let delta = match item {
+            ChatItem::AssistantDelta { id, timestamp, text } => Some((JournalRole::Assistant, id, timestamp, text)),
+            ChatItem::ReasoningDelta { id, timestamp, text } => Some((JournalRole::Reasoning, id, timestamp, text)),
+            _ => None,
+        };
+        if let Some((role, id, timestamp, text)) = delta {
+            match open_delta {
+                Some((i, r)) if r == role => {
+                    if let JournalBody::Message { text: acc, .. } = &mut out[i].2 {
+                        acc.push_str(text);
+                    }
+                }
+                _ => {
+                    open_delta = Some((out.len(), role));
+                    out.push((format!("import:{id}"), None, message(role, text), at(timestamp)));
+                }
+            }
+            continue;
+        }
+        // 片段后面紧跟同角色的定稿：定稿替换拼起来的那行，不重复。
+        let finished = match item {
+            ChatItem::AssistantText { text, .. } => Some((JournalRole::Assistant, text)),
+            ChatItem::Reasoning { text, .. } => Some((JournalRole::Reasoning, text)),
+            _ => None,
+        };
+        if let (Some((i, r)), Some((role, text))) = (open_delta.take(), finished) {
+            if r == role {
+                out[i].2 = message(role, text);
+                continue;
+            }
+        }
         match item {
             ChatItem::UserText { id, timestamp, text, turn_id, .. } => {
                 out.push((format!("import:{id}"), turn_id.clone(), message(JournalRole::User, text), at(timestamp)))
@@ -490,6 +524,28 @@ mod tests {
         let ms = stamp_ms("2026-11-04T07:12:03.123Z").unwrap();
         assert_eq!(ms_stamp(ms), "2026-11-04T07:12:03Z");
         assert_eq!(stamp_ms("昨天"), None);
+    }
+
+    #[test]
+    fn import_joins_stream_deltas() {
+        let d = |id: &str, text: &str| ChatItem::AssistantDelta { id: id.into(), timestamp: None, text: text.into() };
+        let items = vec![
+            ChatItem::UserText { id: "u".into(), timestamp: None, text: "q".into(), interjected: false, turn_id: None, to_agent: None },
+            d("a1", "PELI"),
+            d("a2", "CAN"),
+            ChatItem::UserText { id: "u2".into(), timestamp: None, text: "q2".into(), interjected: false, turn_id: None, to_agent: None },
+            d("b1", "par"),
+            ChatItem::AssistantText { id: "b".into(), timestamp: None, text: "partial done".into() },
+        ];
+        let rows = from_chat_items(&items, 0);
+        let texts: Vec<&str> = rows
+            .iter()
+            .filter_map(|r| match &r.2 {
+                JournalBody::Message { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["q", "PELICAN", "q2", "partial done"]);
     }
 
     #[test]

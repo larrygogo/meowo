@@ -1083,15 +1083,16 @@ pub(crate) fn analyze_transcript(
 
 /// 这条会话的内容由对话日志管（对话会话、已有日志）。只对「定位会话文件 = 数据库导出」的家
 /// （OpenCode、Antigravity）问：它们的对话会话不该再为看板刷新、标题、错误徽标去导出（验收 6）。
-/// 结果缓存 10 秒：看板 ~2s 一刷，每条会话一次查库 + 一次查日志库就够。
-fn journal_owns(cc_session_id: &str) -> bool {
+/// 「归日志管」缓存 10 秒（看板 ~2s 一刷）；「不归」不缓存：新建的对话会话在建行到标记之间会被问到，
+/// 缓存下来就会在头 10 秒里照样导出（真机 2026-12-02 见到）。
+pub(crate) fn journal_owns(cc_session_id: &str) -> bool {
     use std::time::{Duration, Instant};
     type Cache = std::collections::HashMap<String, (bool, Instant)>;
     static CACHE: std::sync::OnceLock<Mutex<Cache>> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Some((owns, at)) = cache.lock().ok().and_then(|c| c.get(cc_session_id).copied()) {
-        if at.elapsed() < Duration::from_secs(10) {
-            return owns;
+        if owns && at.elapsed() < Duration::from_secs(10) {
+            return true;
         }
     }
     let owns = super::open_store(&super::db_path())
@@ -1104,7 +1105,11 @@ fn journal_owns(cc_session_id: &str) -> bool {
                     .is_some_and(|ui| ui == "chat")
         });
     if let Ok(mut c) = cache.lock() {
-        c.insert(cc_session_id.to_string(), (owns, Instant::now()));
+        if owns {
+            c.insert(cc_session_id.to_string(), (true, Instant::now()));
+        } else {
+            c.remove(cc_session_id);
+        }
     }
     owns
 }

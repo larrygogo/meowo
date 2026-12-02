@@ -81,6 +81,9 @@ pub(crate) struct AcpJournal {
     retry_seq: u32,
     /// 用户最近一次点停止的时间。
     stopped_at: Option<i64>,
+    /// 用户点了停止的回合：之后才报失败的工具是被停下的，记「已中断」（Kimi 取消后把在跑的命令报成
+    /// failed，2026-12-02 真机）。
+    cancelled_turn: Option<String>,
 }
 
 fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -125,6 +128,8 @@ fn output_text(u: &Value) -> Option<String> {
     match raw {
         Value::Null => None,
         Value::String(text) => Some(text.clone()),
+        // Antigravity 写文件的 rawOutput 是空对象，显示成「{}」没有意义。
+        Value::Object(o) if o.is_empty() => None,
         Value::Object(o) if o.contains_key("stdout") || o.contains_key("stderr") => {
             let parts: Vec<&str> = ["stdout", "stderr"].iter().filter_map(|k| o.get(*k).and_then(Value::as_str)).filter(|t| !t.is_empty()).collect();
             Some(parts.join("\n"))
@@ -142,10 +147,19 @@ fn input_text(raw: &Value) -> Option<String> {
     }
 }
 
+/// Windows 路径写成 `/C:/x` 的（Antigravity 2026-12-02 实拍）去掉开头的斜杠。
+fn local_path(path: &str) -> String {
+    let b = path.as_bytes();
+    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        return path[1..].to_string();
+    }
+    path.to_string()
+}
+
 /// content 里第一份 diff → 编辑卡详情（oldText 为空是新建文件）。
 fn diff_detail(content: &Value) -> Option<(ToolKind, ToolDetail)> {
     let diff = content.as_array()?.iter().find(|b| b["type"] == "diff")?;
-    let path = s(diff, "path")?.to_string();
+    let path = local_path(s(diff, "path")?);
     let new = s(diff, "newText").unwrap_or("").to_string();
     match s(diff, "oldText").filter(|t| !t.is_empty()) {
         Some(old) => Some((ToolKind::Edit, ToolDetail::Edit { path, old: old.to_string(), new, replace_all: false, truncated: false })),
@@ -154,6 +168,21 @@ fn diff_detail(content: &Value) -> Option<(ToolKind, ToolDetail)> {
             Some((ToolKind::Write, ToolDetail::Write { path, content: new, lines, truncated: false }))
         }
     }
+}
+
+/// 没有 diff 的编辑工具：从工具参数里取路径和内容。Kimi 新建文件时 ACP 只发参数不发 diff
+/// （它的 `displayBlockToAcpContent` 只在有改前内容时出 diff，2026-12-02 读 kimi.exe 确认）。
+fn input_edit_detail(input: &Value) -> Option<(ToolKind, ToolDetail)> {
+    let o = input.as_object()?;
+    let text = |keys: &[&str]| keys.iter().find_map(|k| o.get(*k).and_then(Value::as_str)).map(str::to_string);
+    let path = local_path(&text(&["path", "file_path", "filePath"])?);
+    if let (Some(old), Some(new)) = (text(&["old_string", "oldString", "old"]), text(&["new_string", "newString", "new"])) {
+        let replace_all = o.get("replace_all").or_else(|| o.get("replaceAll")).and_then(Value::as_bool).unwrap_or(false);
+        return Some((ToolKind::Edit, ToolDetail::Edit { path, old, new, replace_all, truncated: false }));
+    }
+    let content = text(&["content"])?;
+    let lines = u32::try_from(content.lines().count()).unwrap_or(u32::MAX);
+    Some((ToolKind::Write, ToolDetail::Write { path, content, lines, truncated: false }))
 }
 
 impl AcpJournal {
@@ -174,6 +203,7 @@ impl AcpJournal {
             retry: None,
             retry_seq: 0,
             stopped_at: None,
+            cancelled_turn: None,
         }
     }
 
@@ -207,6 +237,7 @@ impl AcpJournal {
     /// 用户点了停止（`session/cancel`）：回合由 prompt 带 cancelled 返回时收尾，这里只记时间。
     pub(crate) fn on_cancel(&mut self, at: i64) {
         self.stopped_at = Some(at);
+        self.cancelled_turn = self.turn.clone();
     }
 
     /// 回合外来了实质内容（reactive 的家后台工具跑完、agent 自己接着说）：另开一个 agent 回合装。
@@ -363,6 +394,7 @@ impl AcpJournal {
         let prev = self.tools.get(&call_id).cloned();
         let state = match s(u, "status") {
             Some("completed") => JournalToolState::Completed,
+            Some("failed") if self.cancelled_turn.is_some() && self.cancelled_turn == self.turn => JournalToolState::Interrupted,
             Some("failed") => JournalToolState::Failed,
             Some("pending" | "in_progress") => JournalToolState::Running,
             _ => prev.as_ref().map_or(JournalToolState::Running, |p| p.state),
@@ -378,6 +410,9 @@ impl AcpJournal {
         let input = input_text(&u["rawInput"]).or_else(|| prev.as_ref().and_then(|p| p.input.clone()));
         let mut detail = prev.as_ref().and_then(|p| p.detail.clone());
         if let Some((k, d)) = diff_detail(&u["content"]) {
+            kind = k;
+            detail = Some(d);
+        } else if let Some((k, d)) = (kind == ToolKind::Edit && detail.is_none()).then(|| input_edit_detail(&u["rawInput"])).flatten() {
             kind = k;
             detail = Some(d);
         } else if let Some(command) = u["rawInput"]["command"].as_str().filter(|c| !c.is_empty()) {
@@ -471,6 +506,7 @@ impl AcpJournal {
         self.anon = None;
         self.retry = None;
         self.turn_failed = false;
+        self.cancelled_turn = None;
         out
     }
 
@@ -620,6 +656,18 @@ mod tests {
         let outs = j.on_update(&upd(json!({"sessionUpdate": "tool_call", "toolCallId": "w", "title": "Write b", "kind": "edit",
             "status": "completed", "content": [{"type": "diff", "path": "b", "newText": "1\n2\n"}]})), 3);
         assert!(matches!(&outs[0].body, JournalBody::ToolCall { tool_kind: ToolKind::Write, detail: Some(ToolDetail::Write { lines: 2, .. }), .. }));
+        let outs = j.on_update(&upd(json!({"sessionUpdate": "tool_call", "toolCallId": "g", "title": "Write", "kind": "edit",
+            "status": "completed", "rawOutput": {}, "content": [{"type": "diff", "path": "/C:/w/c.txt", "newText": "hi"}]})), 4);
+        assert!(matches!(&outs[0].body, JournalBody::ToolCall { output: None, detail: Some(ToolDetail::Write { path, .. }), .. } if path == "C:/w/c.txt"));
+    }
+
+    #[test]
+    fn edit_without_diff_reads_tool_input() {
+        let mut j = journal(AcpDialect::Kimi);
+        j.begin_prompt("x", 1);
+        let outs = j.on_update(&upd(json!({"sessionUpdate": "tool_call", "toolCallId": "w", "title": "WriteFile", "kind": "edit",
+            "status": "completed", "rawInput": {"path": "a.txt", "content": "hi\n"}})), 2);
+        assert!(matches!(&outs[0].body, JournalBody::ToolCall { tool_kind: ToolKind::Write, detail: Some(ToolDetail::Write { path, lines: 1, .. }), .. } if path == "a.txt"));
     }
 
     #[test]
@@ -627,7 +675,10 @@ mod tests {
         let mut j = journal(AcpDialect::Kimi);
         j.begin_prompt("x", 1);
         j.on_update(&upd(json!({"sessionUpdate": "tool_call", "toolCallId": "t", "title": "sleep", "status": "in_progress"})), 2);
+        j.on_update(&upd(json!({"sessionUpdate": "tool_call", "toolCallId": "k", "title": "ping", "status": "in_progress"})), 2);
         j.on_cancel(3);
+        let killed = j.on_update(&upd(json!({"sessionUpdate": "tool_call_update", "toolCallId": "k", "status": "failed"})), 3);
+        assert!(matches!(killed[0].body, JournalBody::ToolCall { state: JournalToolState::Interrupted, .. }), "停止后才失败的算中断");
         let outs = j.on_prompt_result(Some("cancelled"), 4);
         assert!(outs.iter().any(|o| o.id == "acp:tool:t" && matches!(o.body, JournalBody::ToolCall { state: JournalToolState::Interrupted, .. })));
         assert!(outs.iter().any(|o| o.id == "interrupted:prompt:1"));
