@@ -1,7 +1,7 @@
 // 「更改」面板第三轮（2026-11-12 walkthrough P-1/P-3/P-4/P-5/P-10/P-12/P-14）：失败有出路、进行中有字、
 // 放弃可撤销、键盘操作后焦点不掉到 body、方向键在行间移动。
 // 兄弟场景：暂存 / 取消暂存 / 放弃 / 加入 .gitignore 共用同一个 run 与焦点计划；单个行按钮与组头按钮；
-// 失败出路覆盖 git/identity（设置身份后重做）、git/conflict（交给 agent）、git/locked（重试）。
+// 失败出路覆盖 git/identity（设置身份后重做）、git/conflict（交给 Agent）、git/locked（重试）。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
@@ -240,7 +240,7 @@ describe("失败有出路（P-1 / P-14）", () => {
     expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "git_commit")).toHaveLength(2);
   });
 
-  it("有冲突：「交给 agent」把现成的一句话放进输入框；没人接（单测、老面板）就不出按钮", async () => {
+  it("有冲突：「交给 Agent」把现成的一句话放进输入框；没人接（单测、老面板）就不出按钮", async () => {
     handler = (command) => {
       if (command === "git_commit") throw "git/conflict";
       return [];
@@ -250,13 +250,13 @@ describe("失败有出路（P-1 / P-14）", () => {
     typeMessage("x");
     fireEvent.click(commitButton());
     const alert = await screen.findByRole("alert");
-    fireEvent.click(within(alert).getByRole("button", { name: "交给 agent" }));
+    fireEvent.click(within(alert).getByRole("button", { name: "交给 Agent" }));
     expect(insert).toHaveBeenCalledWith("仓库里有未解决的合并冲突，请解决冲突后提交。");
     cleanup();
     renderScm([repo([file("a.ts", "M", null)])]);
     typeMessage("x");
     fireEvent.click(commitButton());
-    expect(within(await screen.findByRole("alert")).queryByRole("button", { name: "交给 agent" })).toBeNull();
+    expect(within(await screen.findByRole("alert")).queryByRole("button", { name: "交给 Agent" })).toBeNull();
   });
 
   it("被别的 git 操作锁住：「重试」原样再跑；红字有关闭按钮", async () => {
