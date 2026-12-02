@@ -35,6 +35,7 @@ mod git_target;
 mod git_tool;
 mod hook_server;
 mod island;
+mod journal;
 mod lead;
 mod lead_conversation;
 mod lead_native;
@@ -1645,7 +1646,7 @@ pub fn run() {
             managed_terminal_pending_launch,
             write_managed_terminal,
             resize_managed_terminal, send_background_prompt,
-            acp::send_acp_prompt, acp::cancel_acp_turn, acp::stop_acp_session, terminal::reopen_chat_session, terminal::clear_chat_context, terminal::fork_chat_session, setup::set_agent_hooks, agent_launch::agent_launch_info, agent_launch::set_agent_command,
+            acp::send_acp_prompt, acp::cancel_acp_turn, journal::chat_journal_snapshot, journal::chat_journal_since, acp::stop_acp_session, terminal::reopen_chat_session, terminal::clear_chat_context, terminal::fork_chat_session, setup::set_agent_hooks, agent_launch::agent_launch_info, agent_launch::set_agent_command,
             agent_launch::set_agent_launch_args, agent_launch::set_agent_env,
             screen_detect_explain,
             screen_detect_explain_text,

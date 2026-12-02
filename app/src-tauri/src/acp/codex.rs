@@ -112,6 +112,8 @@ struct CodexSession {
     /// 改文件条目的改动清单（`item/started` 的 fileChange.changes，按 item id）：改文件审批请求本身
     /// 不带改动，卡片从这里取。
     file_changes: Mutex<HashMap<String, Value>>,
+    /// 通知 → 对话日志条目（流式累加）。
+    journal: Mutex<super::codex_journal::CodexJournal>,
     /// 用户主动结束（[`stop`]）：进程退出不算意外，不报失败。
     stopping: AtomicBool,
     stderr: StderrTail,
@@ -383,6 +385,7 @@ fn launch(
         reply: Mutex::default(),
         open_requests: Mutex::default(),
         file_changes: Mutex::default(),
+        journal: Mutex::default(),
         stopping: AtomicBool::new(false),
         stderr,
         broker,
@@ -625,6 +628,7 @@ fn compact_with_args(text: &str) -> bool {
 
 pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
+    crate::chat::ensure_journal_for(session_id);
     if compact_with_args(&text) {
         return Err("/compact 后面不用加内容".into());
     }
@@ -878,6 +882,15 @@ fn on_incoming(app: &tauri::AppHandle, sid: i64, peer: &OnceLock<Arc<Peer>>, msg
 
 fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Value) {
     let Some(session) = get(sid) else { return };
+    // 先写日志（界面订阅它），再做原来的回合状态。
+    let outs = session.journal.lock().map(|mut j| j.on(method, params, crate::now_ms())).unwrap_or_default();
+    for o in outs {
+        if o.now {
+            crate::journal::put_now(app, sid, o.id, o.turn_id.as_deref(), o.body);
+        } else {
+            crate::journal::put(app, sid, o.id, o.turn_id.as_deref(), o.body);
+        }
+    }
     match method {
         "turn/started" => {
             if let (Some(turn), Ok(mut t)) = (params["turn"]["id"].as_str(), session.turn_id.lock())

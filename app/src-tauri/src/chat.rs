@@ -377,9 +377,22 @@ fn load_chat_history(
         return Ok(history);
     };
     history.supported = true;
-    let Some(path) =
-        spec.resolve_transcript_path(None, history.cwd.as_deref(), &header.cc_session_id)
-    else {
+    let path = spec.resolve_transcript_path(None, history.cwd.as_deref(), &header.cc_session_id);
+    // 对话会话、适配器写日志的：内容以日志为准（旧会话第一次打开时从会话文件导入一次）。
+    if history.chat_session && writes_journal(&history.provider) {
+        ensure_journal(session_id, spec, path.as_deref());
+        if let Ok(batch) = crate::journal::snapshot(session_id) {
+            // offset 借来记日志游标：游标没动就不重发；动了整份重发（reset）。
+            let cursor = u64::try_from(batch.cursor).unwrap_or(0);
+            if cursor != offset || before.is_some() {
+                history.items = crate::journal::to_chat_items(&batch.items);
+                history.reset = offset > 0;
+            }
+            history.offset = cursor;
+            return Ok(history);
+        }
+    }
+    let Some(path) = path else {
         history.reset = offset > 0;
         return Ok(history);
     };
@@ -446,6 +459,43 @@ fn load_chat_history(
     history.earliest = if full_read { delta.start } else { 0 };
     history.items = items;
     Ok(history)
+}
+
+/// 这家的对话适配器写不写对话日志（按协议的能力声明，不按名字）。
+pub(crate) fn writes_journal(provider: &str) -> bool {
+    meowo_agent::registry::by_id(provider)
+        .and_then(|agent| agent.chat_protocol())
+        .is_some_and(|protocol| protocol.writes_journal())
+}
+
+/// 还没有日志的对话会话：从 CLI 会话文件整份导入一次。没有会话文件（新会话）就不导，
+/// 适配器写第一条时日志自然就有了。
+pub(crate) fn ensure_journal(session_id: i64, spec: &dyn meowo_agent::TranscriptSpec, path: Option<&Path>) {
+    if crate::journal::has_session(session_id) {
+        return;
+    }
+    let Some(path) = path else { return };
+    let delta = meowo_agent::read_chat_delta_paged(spec, path, 0, None, 0);
+    let rows = crate::journal::from_chat_items(&delta.items, super::now_ms());
+    if let Err(e) = crate::journal::import_once(session_id, &path.to_string_lossy(), rows) {
+        eprintln!("[journal] 导入会话 {session_id} 失败：{e}");
+    }
+}
+
+/// 适配器发第一条之前调：按会话记录找到 CLI 会话文件，没导入过就先导入，免得新回合先占了日志、
+/// 旧内容再也导不进来。
+pub(crate) fn ensure_journal_for(session_id: i64) {
+    if crate::journal::has_session(session_id) {
+        return;
+    }
+    let Ok(store) = super::open_store(&super::db_path()) else { return };
+    let Ok(header) = store.session_header(session_id) else { return };
+    let spec = meowo_agent::by_id(&header.provider)
+        .and_then(|agent| agent.telemetry())
+        .and_then(|telemetry| telemetry.transcript());
+    let Some(spec) = spec.filter(|spec| spec.supports_chat()) else { return };
+    let path = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id);
+    ensure_journal(session_id, spec, path.as_deref());
 }
 
 /// 不走 [`load_chat_history`] 的增量路径：侧车流是已经写完的独立文件，整读一次即可，

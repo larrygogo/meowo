@@ -7,6 +7,7 @@
 
 pub mod claude;
 pub mod codex;
+pub mod codex_journal;
 pub mod commands;
 pub mod options;
 pub mod failure;

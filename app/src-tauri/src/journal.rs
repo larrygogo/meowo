@@ -1,0 +1,454 @@
+//! 对话日志宿主：对话模式的适配器把内容交到这里，这里合并、写库、推送给界面。
+//!
+//! - 条目改动先进内存，60 毫秒合并一次再写库并推送（流式文本不至于每个字写一次库），
+//!   取自 Orca 的 agent-session-delta-coalescer（MIT）。回合起止这类用 [`put_now`] 立即写。
+//! - 推送事件 `chat-journal`，载荷是 [`JournalBatch`]：改动过条目的完整当前状态。界面记下
+//!   游标，发现 `from` 和手里的游标对不上就调 `chat_journal_since` 补齐。
+//! - 日志库是单独的文件（见 meowo_store::journal），和主库 board.db 放在同一个目录。
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use meowo_protocol::journal::{JournalBatch, JournalBody, JournalItem};
+use meowo_store::{JournalRow, JournalStore, JournalWrite};
+use tauri::Emitter;
+
+pub(crate) const EVENT: &str = "chat-journal";
+const COALESCE: Duration = Duration::from_millis(60);
+
+struct Pending {
+    turn_id: Option<String>,
+    body: JournalBody,
+    at: i64,
+}
+
+#[derive(Default)]
+struct Host {
+    store: Option<JournalStore>,
+    app: Option<tauri::AppHandle>,
+    /// 每条会话待写的条目，按第一次出现的顺序；同一条目多次改动只留最后一次。
+    pending: HashMap<i64, Vec<(String, Pending)>>,
+}
+
+static HOST: OnceLock<Mutex<Host>> = OnceLock::new();
+static SCHEDULED: AtomicBool = AtomicBool::new(false);
+
+fn host() -> &'static Mutex<Host> {
+    HOST.get_or_init(|| Mutex::new(Host::default()))
+}
+
+pub(crate) fn journal_path() -> std::path::PathBuf {
+    crate::db_path().with_file_name("chat-journal.db")
+}
+
+impl Host {
+    fn store(&mut self) -> Result<&JournalStore, String> {
+        if self.store.is_none() {
+            self.store = Some(JournalStore::open(journal_path()).map_err(|e| e.to_string())?);
+        }
+        Ok(self.store.as_ref().expect("刚打开"))
+    }
+
+    fn queue(&mut self, sid: i64, item_id: String, turn_id: Option<String>, body: JournalBody) {
+        let entry = Pending { turn_id, body, at: crate::now_ms() };
+        let list = self.pending.entry(sid).or_default();
+        match list.iter_mut().find(|(id, _)| *id == item_id) {
+            Some((_, slot)) => {
+                // 更新不带回合时沿用之前的回合。
+                let turn_id = entry.turn_id.or_else(|| slot.turn_id.take());
+                *slot = Pending { turn_id, ..entry };
+            }
+            None => list.push((item_id, entry)),
+        }
+    }
+
+    /// 把一条会话待写的条目写库，返回要推送的批次（没有待写的返回 None）。
+    fn flush_session(&mut self, sid: i64) -> Result<Option<JournalBatch>, String> {
+        let Some(list) = self.pending.remove(&sid) else { return Ok(None) };
+        if list.is_empty() {
+            return Ok(None);
+        }
+        let writes: Vec<JournalWrite> = list
+            .into_iter()
+            .filter_map(|(item_id, p)| {
+                let body = serde_json::to_string(&p.body).ok()?;
+                Some(JournalWrite { item_id, kind: kind_of(&p.body).to_string(), turn_id: p.turn_id, body, at: p.at })
+            })
+            .collect();
+        let store = self.store()?;
+        let from = store.cursor(sid).map_err(|e| e.to_string())?;
+        let rows = store.write(sid, &writes).map_err(|e| e.to_string())?;
+        let cursor = rows.last().map(|r| r.seq).unwrap_or(from);
+        Ok(Some(JournalBatch { session_id: sid, cursor, from, items: rows.iter().filter_map(to_item).collect(), reset: false }))
+    }
+
+    fn flush_all(&mut self) -> Vec<JournalBatch> {
+        let sids: Vec<i64> = self.pending.keys().copied().collect();
+        sids.into_iter()
+            .filter_map(|sid| match self.flush_session(sid) {
+                Ok(batch) => batch,
+                Err(e) => {
+                    eprintln!("[journal] 写入会话 {sid} 失败：{e}");
+                    None
+                }
+            })
+            .collect()
+    }
+}
+
+fn kind_of(body: &JournalBody) -> &'static str {
+    match body {
+        JournalBody::Message { .. } => "message",
+        JournalBody::ToolCall { .. } => "tool_call",
+        JournalBody::Diff { .. } => "diff",
+        JournalBody::Status { .. } => "status",
+        JournalBody::Turn { .. } => "turn",
+    }
+}
+
+fn to_item(row: &JournalRow) -> Option<JournalItem> {
+    // 读不懂的条目（更新版本写的新种类）跳过，不让整批失败。
+    let body = serde_json::from_str(&row.body).ok()?;
+    Some(JournalItem {
+        id: row.item_id.clone(),
+        ord: row.ord,
+        seq: row.seq,
+        turn_id: row.turn_id.clone(),
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        body,
+    })
+}
+
+fn emit(app: &tauri::AppHandle, batches: Vec<JournalBatch>) {
+    for batch in batches {
+        let _ = app.emit(EVENT, &batch);
+    }
+}
+
+/// 写一条（新增或按 id 更新），合并到下一个 60 毫秒窗口再写库推送。
+pub(crate) fn put(app: &tauri::AppHandle, sid: i64, item_id: impl Into<String>, turn_id: Option<&str>, body: JournalBody) {
+    {
+        let Ok(mut h) = host().lock() else { return };
+        if h.app.is_none() {
+            h.app = Some(app.clone());
+        }
+        h.queue(sid, item_id.into(), turn_id.map(str::to_string), body);
+    }
+    if !SCHEDULED.swap(true, Ordering::AcqRel) {
+        std::thread::spawn(|| {
+            std::thread::sleep(COALESCE);
+            SCHEDULED.store(false, Ordering::Release);
+            flush();
+        });
+    }
+}
+
+/// 写一条并立即写库推送（连同这条会话之前待写的）。
+pub(crate) fn put_now(app: &tauri::AppHandle, sid: i64, item_id: impl Into<String>, turn_id: Option<&str>, body: JournalBody) {
+    let batch = {
+        let Ok(mut h) = host().lock() else { return };
+        if h.app.is_none() {
+            h.app = Some(app.clone());
+        }
+        h.queue(sid, item_id.into(), turn_id.map(str::to_string), body);
+        h.flush_session(sid)
+    };
+    match batch {
+        Ok(Some(batch)) => emit(app, vec![batch]),
+        Ok(None) => {}
+        Err(e) => eprintln!("[journal] 写入会话 {sid} 失败：{e}"),
+    }
+}
+
+/// 把所有待写的条目写库并推送。
+pub(crate) fn flush() {
+    let (app, batches) = {
+        let Ok(mut h) = host().lock() else { return };
+        let batches = h.flush_all();
+        (h.app.clone(), batches)
+    };
+    if let Some(app) = app {
+        emit(&app, batches);
+    }
+}
+
+/// 这条会话有没有日志（适配器写过，或从 CLI 会话文件导入过）。
+pub(crate) fn has_session(sid: i64) -> bool {
+    let Ok(mut h) = host().lock() else { return false };
+    if h.pending.get(&sid).is_some_and(|l| !l.is_empty()) {
+        return true;
+    }
+    h.store().and_then(|s| s.has_session(sid).map_err(|e| e.to_string())).unwrap_or(false)
+}
+
+/// 全部条目（按显示顺序），先把待写的写进去。
+pub(crate) fn snapshot(sid: i64) -> Result<JournalBatch, String> {
+    flush();
+    let Ok(mut h) = host().lock() else { return Err("日志库被锁住".into()) };
+    let store = h.store()?;
+    let cursor = store.cursor(sid).map_err(|e| e.to_string())?;
+    let rows = store.all(sid).map_err(|e| e.to_string())?;
+    Ok(JournalBatch { session_id: sid, cursor, from: 0, items: rows.iter().filter_map(to_item).collect(), reset: true })
+}
+
+/// 游标之后改动过的条目。
+pub(crate) fn since(sid: i64, cursor: i64) -> Result<JournalBatch, String> {
+    flush();
+    let Ok(mut h) = host().lock() else { return Err("日志库被锁住".into()) };
+    let store = h.store()?;
+    let now = store.cursor(sid).map_err(|e| e.to_string())?;
+    let rows = store.since(sid, cursor).map_err(|e| e.to_string())?;
+    Ok(JournalBatch { session_id: sid, cursor: now, from: cursor, items: rows.iter().filter_map(to_item).collect(), reset: false })
+}
+
+/// 从 CLI 的会话文件导入（只导一次）：`items` 按显示顺序。导入过就什么都不做。
+pub(crate) fn import_once(sid: i64, source: &str, items: Vec<ImportRow>) -> Result<bool, String> {
+    let Ok(mut h) = host().lock() else { return Err("日志库被锁住".into()) };
+    let store = h.store()?;
+    if store.has_session(sid).map_err(|e| e.to_string())? {
+        return Ok(false);
+    }
+    let writes: Vec<JournalWrite> = items
+        .into_iter()
+        .filter_map(|(item_id, turn_id, body, at)| {
+            Some(JournalWrite { item_id, kind: kind_of(&body).to_string(), turn_id, body: serde_json::to_string(&body).ok()?, at })
+        })
+        .collect();
+    store.write(sid, &writes).map_err(|e| e.to_string())?;
+    store.mark_imported(sid, source, crate::now_ms()).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub(crate) async fn chat_journal_snapshot(session_id: i64) -> Result<JournalBatch, String> {
+    tauri::async_runtime::spawn_blocking(move || snapshot(session_id)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn chat_journal_since(session_id: i64, cursor: i64) -> Result<JournalBatch, String> {
+    tauri::async_runtime::spawn_blocking(move || since(session_id, cursor)).await.map_err(|e| e.to_string())?
+}
+
+// ─── 和旧的 ChatItem 互转 ───────────────────────────────────────────────────
+// 导入旧会话时 ChatItem → 日志；历史接口（手机页、旧时间线）读日志时 日志 → ChatItem。
+
+use meowo_protocol::ipc::{ChatItem, ToolKind};
+use meowo_protocol::journal::{JournalItemState, JournalRole, JournalToolState};
+
+/// 一条要导入的条目：(条目 id, 回合 id, 内容, 时间毫秒)。
+pub(crate) type ImportRow = (String, Option<String>, JournalBody, i64);
+
+/// `2026-11-04T07:12:03.123Z` 之类 → 毫秒。只认 UTC 的 `YYYY-MM-DDTHH:MM:SS` 前缀，读不懂返回 None。
+fn stamp_ms(ts: &str) -> Option<i64> {
+    let b = ts.as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[10] != b'T' {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| ts.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    let (hh, mm, ss) = (n(11..13)?, n(14..16)?, n(17..19)?);
+    // Howard Hinnant 的 days_from_civil。
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 86_400) + hh * 3_600 + mm * 60 + ss) * 1_000)
+}
+
+fn ms_stamp(ms: i64) -> String {
+    crate::diaglog::utc_stamp(std::time::UNIX_EPOCH + Duration::from_millis(ms.max(0) as u64))
+}
+
+/// 旧会话（CLI 会话文件解析出的 ChatItem）→ 日志条目，按原顺序。工具调用和它的结果合成一条。
+pub(crate) fn from_chat_items(items: &[ChatItem], fallback_at: i64) -> Vec<ImportRow> {
+    let mut out: Vec<ImportRow> = Vec::new();
+    let mut tools: HashMap<String, usize> = HashMap::new();
+    let at = |ts: &Option<String>| ts.as_deref().and_then(stamp_ms).unwrap_or(fallback_at);
+    let message = |role, text: &String| JournalBody::Message { role, text: text.clone(), state: None };
+    for item in items {
+        match item {
+            ChatItem::UserText { id, timestamp, text, turn_id, .. } => {
+                out.push((format!("import:{id}"), turn_id.clone(), message(JournalRole::User, text), at(timestamp)))
+            }
+            ChatItem::AssistantText { id, timestamp, text } => {
+                out.push((format!("import:{id}"), None, message(JournalRole::Assistant, text), at(timestamp)))
+            }
+            ChatItem::Reasoning { id, timestamp, text } => {
+                out.push((format!("import:{id}"), None, message(JournalRole::Reasoning, text), at(timestamp)))
+            }
+            ChatItem::TurnError { id, timestamp, label, text } => out.push((
+                format!("import:{id}"),
+                None,
+                JournalBody::Status { text: format!("{label}：{text}"), presentation: "error".into() },
+                at(timestamp),
+            )),
+            ChatItem::ToolUse { id, timestamp, name, summary, .. } => {
+                tools.insert(id.clone(), out.len());
+                out.push((
+                    format!("import:{id}"),
+                    None,
+                    JournalBody::ToolCall {
+                        name: name.clone(),
+                        title: summary.clone(),
+                        input: None,
+                        output: None,
+                        // 历史里没有结果的调用不会再跑完，按已结束显示。
+                        state: JournalToolState::Completed,
+                        exit_code: None,
+                    },
+                    at(timestamp),
+                ));
+            }
+            ChatItem::ToolResult { tool_use_id, text, is_error, exit_code, .. } => {
+                let Some(&i) = tool_use_id.as_ref().and_then(|t| tools.get(t)) else { continue };
+                if let JournalBody::ToolCall { output, state, exit_code: code, .. } = &mut out[i].2 {
+                    *output = Some(text.clone()).filter(|t| !t.is_empty());
+                    *state = if *is_error { JournalToolState::Failed } else { JournalToolState::Completed };
+                    *code = exit_code.map(i64::from);
+                }
+            }
+            ChatItem::Meta { id, timestamp, kind, .. } => {
+                let presentation = match kind.as_str() {
+                    "compact" => "compaction",
+                    "interrupted" => "interrupted",
+                    _ => continue,
+                };
+                out.push((
+                    format!("import:{id}"),
+                    None,
+                    JournalBody::Status { text: String::new(), presentation: presentation.into() },
+                    at(timestamp),
+                ));
+            }
+            ChatItem::AssistantDelta { .. } | ChatItem::ReasoningDelta { .. } | ChatItem::PromptQueued { .. } => {}
+        }
+    }
+    out
+}
+
+fn tool_kind(name: &str) -> ToolKind {
+    match name {
+        "shell" => ToolKind::Run,
+        "web_search" => ToolKind::Web,
+        "apply_patch" => ToolKind::Edit,
+        _ => ToolKind::Other,
+    }
+}
+
+fn tool_items(out: &mut Vec<ChatItem>, item: &JournalItem, name: &str, kind: ToolKind, summary: String, result: Option<(String, bool, Option<i64>)>) {
+    let timestamp = Some(ms_stamp(item.created_at));
+    out.push(ChatItem::ToolUse {
+        id: item.id.clone(),
+        timestamp: timestamp.clone(),
+        name: name.to_string(),
+        kind,
+        summary,
+        subagent: None,
+        detail: None,
+        plan: None,
+    });
+    if let Some((text, is_error, exit_code)) = result {
+        out.push(ChatItem::ToolResult {
+            id: format!("{}:result", item.id),
+            timestamp,
+            tool_use_id: Some(item.id.clone()),
+            text,
+            is_error,
+            subagent: None,
+            patch: None,
+            exit_code: exit_code.and_then(|c| i32::try_from(c).ok()),
+            count: None,
+            interrupted: false,
+        });
+    }
+}
+
+/// 日志 → ChatItem（历史接口用：手机页和还没换掉的旧时间线）。回合条目不出现在时间线里。
+pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
+    let mut out = Vec::new();
+    for item in items {
+        let id = item.id.clone();
+        let timestamp = Some(ms_stamp(item.created_at));
+        match &item.body {
+            JournalBody::Message { role: JournalRole::User, text, .. } => out.push(ChatItem::UserText {
+                id,
+                timestamp,
+                text: text.clone(),
+                interjected: false,
+                turn_id: item.turn_id.clone(),
+                to_agent: None,
+            }),
+            JournalBody::Message { role: JournalRole::Assistant, text, state } => out.push(match state {
+                Some(JournalItemState::Running) => ChatItem::AssistantDelta { id, timestamp, text: text.clone() },
+                _ => ChatItem::AssistantText { id, timestamp, text: text.clone() },
+            }),
+            JournalBody::Message { role: JournalRole::Reasoning, text, state } => out.push(match state {
+                Some(JournalItemState::Running) => ChatItem::ReasoningDelta { id, timestamp, text: text.clone() },
+                _ => ChatItem::Reasoning { id, timestamp, text: text.clone() },
+            }),
+            JournalBody::ToolCall { name, title, output, state, exit_code, .. } => {
+                let result = (*state != JournalToolState::Running)
+                    .then(|| (output.clone().unwrap_or_default(), *state == JournalToolState::Failed, *exit_code));
+                tool_items(&mut out, item, name, tool_kind(name), title.clone(), result);
+            }
+            JournalBody::Diff { files, state } => {
+                let summary = match files.as_slice() {
+                    [one] => one.path.clone(),
+                    many => format!("{} 个文件", many.len()),
+                };
+                let patch = files.iter().map(|f| f.patch.as_str()).collect::<Vec<_>>().join("\n");
+                let result = (*state != JournalToolState::Running).then(|| (patch, *state == JournalToolState::Failed, None));
+                tool_items(&mut out, item, "apply_patch", ToolKind::Edit, summary, result);
+            }
+            JournalBody::Status { presentation, text } => match presentation.as_str() {
+                "compaction" => out.push(ChatItem::Meta { id, timestamp, kind: "compact".into(), compaction: None }),
+                "interrupted" => out.push(ChatItem::Meta { id, timestamp, kind: "interrupted".into(), compaction: None }),
+                "error" => out.push(ChatItem::TurnError { id, timestamp, label: "出错".into(), text: text.clone() }),
+                _ => {}
+            },
+            JournalBody::Turn { .. } => {}
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stamp_round_trips() {
+        let ms = stamp_ms("2026-11-04T07:12:03.123Z").unwrap();
+        assert_eq!(ms_stamp(ms), "2026-11-04T07:12:03Z");
+        assert_eq!(stamp_ms("昨天"), None);
+    }
+
+    #[test]
+    fn import_pairs_tool_results_and_reads_back() {
+        let items = vec![
+            ChatItem::UserText { id: "u".into(), timestamp: Some("2026-12-01T00:00:00Z".into()), text: "跑一下".into(), interjected: false, turn_id: Some("t".into()), to_agent: None },
+            ChatItem::ToolUse { id: "c".into(), timestamp: None, name: "shell".into(), kind: ToolKind::Run, summary: "ls".into(), subagent: None, detail: None, plan: None },
+            ChatItem::ToolResult { id: "r".into(), timestamp: None, tool_use_id: Some("c".into()), text: "a".into(), is_error: true, subagent: None, patch: None, exit_code: Some(1), count: None, interrupted: false },
+            ChatItem::AssistantText { id: "a".into(), timestamp: None, text: "好了".into() },
+        ];
+        let rows = from_chat_items(&items, 5);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].3, stamp_ms("2026-12-01T00:00:00Z").unwrap());
+        assert!(matches!(&rows[1].2, JournalBody::ToolCall { state: JournalToolState::Failed, exit_code: Some(1), output: Some(o), .. } if o == "a"));
+        let journal: Vec<JournalItem> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, turn_id, body, at))| JournalItem { id, ord: i as i64, seq: i as i64, turn_id, created_at: at, updated_at: at, body })
+            .collect();
+        let back = to_chat_items(&journal);
+        assert!(matches!(&back[0], ChatItem::UserText { text, .. } if text == "跑一下"));
+        assert!(matches!(&back[2], ChatItem::ToolResult { is_error: true, exit_code: Some(1), .. }));
+        assert!(matches!(&back[3], ChatItem::AssistantText { text, .. } if text == "好了"));
+    }
+}
