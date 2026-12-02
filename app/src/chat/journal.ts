@@ -26,7 +26,10 @@ export class JournalTimeline {
     this.sessionId = sessionId;
   }
 
-  /** 收一批。返回 "applied" 收下了；"gap" 漏了前面的批次，没收，要先补齐；"ignored" 不是这条会话、旧批次，或快照前先存着。 */
+  /**
+   * 收一批。返回 "applied" 收下了；"gap" 漏了前面的批次要补齐（普通批次没收；快照收下了，
+   * 但它之前存着的推送有接不上的）；"ignored" 不是这条会话、旧批次，或快照前先存着。
+   */
   apply(batch: JournalBatch): "applied" | "gap" | "ignored" {
     if (batch.sessionId !== this.sessionId) return "ignored";
     if (batch.reset) {
@@ -35,10 +38,12 @@ export class JournalTimeline {
       this.merge(batch);
       this.cursor = batch.cursor;
       this.ready = true;
-      const early = this.early;
+      // 存着的推送按游标先后重放（两条线程各自推送，到达顺序可能颠倒）；仍接不上的要补齐。
+      const early = this.early.sort((a, b) => a.from - b.from);
       this.early = [];
-      for (const pending of early) this.apply(pending);
-      return "applied";
+      let gap = false;
+      for (const pending of early) gap = this.apply(pending) === "gap" || gap;
+      return gap ? "gap" : "applied";
     }
     if (!this.ready) {
       this.early.push(batch);

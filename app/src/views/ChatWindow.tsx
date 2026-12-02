@@ -2602,6 +2602,7 @@ export function ChatWindow() {
   // 通道，仍走 get_chat_history 的 items（后端同一份日志换算）。
   const journalLive = !!history?.journal && history.sessionId === sessionId && !remoteUi();
   const journalRef = useRef<JournalTimeline | null>(null);
+  const [journalReady, setJournalReady] = useState(false);
   const renderJournal = useCallback((timeline: JournalTimeline) => {
     if (journalRef.current !== timeline || activeSessionRef.current !== timeline.sessionId) return;
     const items = journalToChatItems(timeline.list());
@@ -2622,16 +2623,29 @@ export function ChatWindow() {
     }
     const timeline = new JournalTimeline(sessionId);
     journalRef.current = timeline;
-    chatJournalSnapshot(sessionId)
-      .then((batch) => {
-        if (timeline.apply(batch) === "applied") renderJournal(timeline);
-        setLoading(false);
-      })
-      .catch(() => {});
+    setJournalReady(false);
+    let retry: number | undefined;
+    const load = () => {
+      chatJournalSnapshot(sessionId)
+        .then((batch) => {
+          if (journalRef.current !== timeline) return;
+          const result = timeline.apply(batch);
+          if (result !== "ignored") renderJournal(timeline);
+          if (result === "gap") void catchUpJournal(timeline);
+          setJournalReady(true);
+          setLoading(false);
+        })
+        // 读库失败（锁、IO）：隔一秒再取，不让页面一直空着。
+        .catch(() => {
+          if (journalRef.current === timeline) retry = window.setTimeout(load, 1000);
+        });
+    };
+    load();
     return () => {
+      window.clearTimeout(retry);
       if (journalRef.current === timeline) journalRef.current = null;
     };
-  }, [journalLive, sessionId, renderJournal]);
+  }, [journalLive, sessionId, renderJournal, catchUpJournal]);
   useTauriEvent<JournalBatch>("chat-journal", (event) => {
     const timeline = journalRef.current;
     if (!timeline) return;
@@ -2645,7 +2659,8 @@ export function ChatWindow() {
     const timeline = journalRef.current;
     // 快照还没回来时不补：快照本身就是全量，和它并发的 since(0) 会和它抢先后。
     if (timeline?.ready && journalCursor > timeline.cursor) void catchUpJournal(timeline);
-  }, [journalCursor, catchUpJournal]);
+    // journalReady：轮询早于快照带回了最终游标时，快照到了也要补一次。
+  }, [journalCursor, journalReady, catchUpJournal]);
 
   useEffect(() => {
     if (sessionId >= 0) return;

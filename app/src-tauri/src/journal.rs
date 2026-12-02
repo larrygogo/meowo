@@ -127,8 +127,14 @@ fn kind_of(body: &JournalBody) -> &'static str {
 }
 
 fn to_item(row: &JournalRow) -> Option<JournalItem> {
-    // 读不懂的条目（更新版本写的新种类）跳过，不让整批失败。
-    let body = serde_json::from_str(&row.body).ok()?;
+    // 读不懂的条目（更新版本写的新种类）跳过，不让整批失败；记一行，免得缺条目没人知道。
+    let body = match serde_json::from_str(&row.body) {
+        Ok(body) => body,
+        Err(e) => {
+            eprintln!("[journal] 条目 {} 读不懂，跳过：{e}", row.item_id);
+            return None;
+        }
+    };
     Some(JournalItem {
         id: row.item_id.clone(),
         ord: row.ord,
@@ -253,6 +259,11 @@ pub(crate) fn import_once(sid: i64, source: &str, items: Vec<ImportRow>) -> Resu
             Some(JournalWrite { item_id, kind: kind_of(&body).to_string(), turn_id, body: serde_json::to_string(&body).ok()?, at })
         })
         .collect();
+    // 会话文件和日志都还是空的（刚建、还没发过）：先不标导入，等有内容再导；
+    // 日志里已有新条目时照常标记，免得每次轮询都重读会话文件。
+    if writes.is_empty() && live.is_empty() {
+        return Ok(false);
+    }
     if live.is_empty() {
         store.write(sid, &writes).map_err(|e| e.to_string())?;
     } else {

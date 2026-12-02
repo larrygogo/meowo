@@ -51,6 +51,7 @@ pub enum JournalBody {
     },
     /// 改文件：一次改动里每个文件一份补丁（带分段和增删行数，和终端会话的改动卡同一结构）。
     Diff {
+        #[serde(deserialize_with = "patch_files_compat")]
         files: Vec<PatchFile>,
         state: JournalToolState,
     },
@@ -164,8 +165,45 @@ pub struct JournalBatch {
     pub reset: bool,
 }
 
+/// 日志库是对话内容的唯一来源，条目结构只做加字段的兼容改动；改形状必须在这里兼容旧形状
+/// （或加版本号迁移），否则用户的旧对话会缺条目。
+///
+/// 旧形状（第一版）：`{path, kind, patch?}`，`patch` 是统一 diff 文本。读成没有分段的
+/// [`PatchFile`]，增删行数从文本里数。
+fn patch_files_compat<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<PatchFile>, D::Error> {
+    use serde::Deserialize;
+    let raw = Vec::<serde_json::Value>::deserialize(de)?;
+    raw.into_iter()
+        .map(|v| {
+            if v.get("op").is_some() {
+                return serde_json::from_value::<PatchFile>(v).map_err(serde::de::Error::custom);
+            }
+            let text = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let patch = text("patch");
+            let count = |sign: char, skip: &str| patch.lines().filter(|l| l.starts_with(sign) && !l.starts_with(skip)).count() as u32;
+            Ok(PatchFile {
+                path: text("path"),
+                op: Some(text("kind")).filter(|k| !k.is_empty()).unwrap_or_else(|| "update".into()),
+                move_to: None,
+                hunks: Vec::new(),
+                added: count('+', "+++"),
+                removed: count('-', "---"),
+                truncated: false,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn old_diff_shape_still_reads() {
+        let old = r#"{"kind":"diff","state":"completed","files":[{"path":"a.txt","kind":"update","patch":"--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n+z"}]}"#;
+        let body: JournalBody = serde_json::from_str(old).unwrap();
+        let JournalBody::Diff { files, .. } = body else { panic!() };
+        assert_eq!((files[0].path.as_str(), files[0].op.as_str(), files[0].added, files[0].removed), ("a.txt", "update", 2, 1));
+    }
+
     use super::*;
 
     #[test]

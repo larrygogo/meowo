@@ -46,6 +46,19 @@ describe("JournalTimeline", () => {
     expect(t.cursor).toBe(7);
   });
 
+  it("快照前存着的推送乱序到达：按先后重放，接不上的报 gap（做空审查 2 的复现）", () => {
+    const t = new JournalTimeline(7);
+    t.apply(batch(6, 7, [msg("d", 2, 7, "后")]));
+    t.apply(batch(5, 6, [msg("c", 1, 6, "前")]));
+    expect(t.apply(batch(0, 5, [msg("c", 1, 5, "旧")], true))).toBe("applied");
+    expect(texts(t)).toEqual(["前", "后"]);
+    expect(t.cursor).toBe(7);
+    const u = new JournalTimeline(7);
+    u.apply(batch(8, 9, [msg("e", 3, 9, "缺了 6~8")]));
+    expect(u.apply(batch(0, 5, [msg("c", 1, 5, "旧")], true))).toBe("gap");
+    expect(u.cursor).toBe(5);
+  });
+
   it("别的会话的批次不收", () => {
     const t = new JournalTimeline(7);
     expect(t.apply({ ...batch(0, 1, [msg("a", 1, 1, "x")], true), sessionId: 8 })).toBe("ignored");
