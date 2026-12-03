@@ -16,7 +16,7 @@ import { REMOTE_PREFS_EVENT, remoteTurnFolding } from "../remotePrefs";
 describe("RemoteSettings", () => {
   beforeEach(() => {
     localStorage.clear();
-    api.getSettings.mockResolvedValue({ keep_awake_while_running: true, bark_url: "", bark_paused: false, chat_turn_folding: false });
+    api.getSettings.mockResolvedValue({ keep_awake_while_running: true, bark_url: "", bark_paused: false, chat_fold_turns: false });
     api.getAccounts.mockResolvedValue([]);
     api.setKeepAwake.mockResolvedValue(undefined);
     api.setPushPaused.mockResolvedValue(undefined);

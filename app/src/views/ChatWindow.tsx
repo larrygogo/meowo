@@ -1679,7 +1679,7 @@ export function ChatWindow() {
   // 手机页优先用手机自己拨的那份（见 remotePrefs），没拨过跟电脑。
   const [desktopFold, setDesktopFold] = useState(false);
   const [phoneFold, setPhoneFold] = useState(() => (remoteUi() ? remoteTurnFolding() : null));
-  useSettingsEffect((settings) => setDesktopFold(settings.chat_turn_folding === true));
+  useSettingsEffect((settings) => setDesktopFold(settings.chat_fold_turns !== false));
   useEffect(() => {
     if (!remoteUi()) return;
     const sync = () => setPhoneFold(remoteTurnFolding());

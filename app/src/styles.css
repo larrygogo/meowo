@@ -6452,11 +6452,18 @@ button.chat-image-chip.is-gated:hover > .chat-image-chip-reason { color: var(--c
 .chat-meta { margin: var(--sp-28) 0; display: flex; align-items: center; gap: var(--sp-10); color: var(--cc-text-faint); font-size: var(--text-xs); }
 .chat-meta span { height: var(--hairline); flex: 1; background: var(--cc-border); }
 /* 答过、撤回的审批和提问：一行记录，结论在前、内容在后，比卡片轻，读得出这里曾经要过人。 */
-.chat-request-record { margin: var(--sp-10) 0; display: flex; align-items: baseline; gap: var(--sp-8); min-width: 0; font-size: var(--text-xs); color: var(--cc-text-faint); }
-.chat-request-record-verdict { flex: none; font-weight: var(--fw-semibold); color: var(--cc-text-muted); }
-.chat-request-record.is-deny .chat-request-record-verdict { color: var(--cc-err-text); }
-.chat-request-record.is-cancelled .chat-request-record-verdict { font-weight: var(--fw-medium); color: var(--cc-text-faint); }
-.chat-request-record-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--cc-mono); }
+/* 答过的审批、提问：盾牌 + 一行淡字，和工具行同一条左轴、同一档颜色；结论不加粗，内容放进小框。
+   原先结论加粗、紧跟等宽内容，读起来像 Agent 说的话（2026-12-03 实拍；答完缩成一行记录取自
+   Orca native-chat 的 NativeChatApprovalRecord，MIT）。拒绝仍用错误色。 */
+.chat-request-record { margin: var(--sp-2) 0; min-height: calc(30px * var(--cc-ui)); display: flex; align-items: center; gap: var(--sp-8); min-width: 0; font-size: var(--text-sm); color: var(--cc-text-faint); }
+.chat-request-record::before {
+  content: ""; flex: none; width: 20px; height: 15px; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.chat-request-record-verdict { flex: none; color: var(--cc-text-faint); }
+.chat-request-record.is-deny::before, .chat-request-record.is-deny .chat-request-record-verdict { color: var(--cc-err-text); }
+.chat-request-record-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px var(--sp-6); border-radius: var(--radius-sm); background: var(--fill-hover); color: var(--cc-text-dim); font: var(--text-xs) var(--cc-mono); }
 .chat-meta-sub { font-size: inherit; opacity: .8; }
 .chat-meta-link { padding: var(--sp-2) var(--sp-6); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-dim); font-size: inherit; cursor: pointer; }
 .chat-meta-link:hover { color: var(--cc-text); background: var(--fill-hover); }
@@ -6928,13 +6935,29 @@ button.chat-image-chip.is-gated:hover > .chat-image-chip-reason { color: var(--c
 .turn-fold-lead { color: var(--cc-text); }
 .turn-fold-faint { color: var(--cc-text-faint); }
 .turn-fold-head .chat-tool-chevron { flex: 0 0 auto; font-size: calc(17px * var(--cc-ui)); transition: transform var(--dur-fast) var(--ease-out); }
-.turn-fold.is-open .turn-fold-head .chat-tool-chevron { transform: rotate(90deg); }
+/* 只转自己的箭头：回合栏里还套着过程块，后代选择器会把里层没展开的箭头也转过来。 */
+.turn-fold.is-open > .turn-fold-head .chat-tool-chevron { transform: rotate(90deg); }
 .turn-fold-body { padding-top: var(--sp-4); }
 /* 摘要、思考与工具图标共享正文左轴；只有展开内容向内缩进。 */
 .turn-fold-body .chat-flat-steps > .chat-tool,
 .turn-fold-body > .chat-reasoning { margin-left: 0; }
 .turn-fold-body .chat-flat-steps > .chat-tool > summary,
 .turn-fold-body > .chat-reasoning > summary { padding-left: 0; }
+/* 回合栏（「用时 1 分 3 秒」）：紧贴用户消息，整行带底线，兼作回合分隔、用时与展开开关（回合状态栏的做法
+   取自 Orca native-chat 的 NativeChatWorkingStatus，MIT）。上移半个回合间距贴住用户消息：用户页脚
+   在桌面上是悬停才显示的空行，不收这段，栏和问题之间会空出一大截（2026-12-04 打样实拍）。 */
+.turn-fold.is-reply { margin: calc(var(--chat-turn-gap) / -2 - var(--sp-12)) 0 var(--chat-block-gap); border-bottom: var(--hairline) solid var(--cc-border); }
+.turn-fold.is-reply > .turn-fold-head { width: 100%; min-height: calc(32px * var(--cc-ui)); padding: var(--sp-4) 0; border-radius: 0; color: var(--cc-text-faint); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.turn-fold.is-reply > .turn-fold-head:hover { background: transparent; color: var(--cc-text-dim); }
+.turn-fold.is-reply > .turn-fold-head > .chat-tool-chevron { margin-left: auto; }
+.turn-fold.is-reply > .turn-fold-body { padding: var(--sp-6) 0 var(--sp-4); }
+/* 时间与复制：桌面上只有最新一回合常驻，其余悬停才出现。只调透明度、位置照留，鼠标移过时版面不跳。
+   触屏没有悬停，照旧常显。最新一回合 = 后面再没有回合页脚的那一个。 */
+@media (hover: hover) {
+  .chat-user-foot, .chat-turn-foot:has(~ .chat-turn-foot) { transition: opacity var(--dur-fast) var(--ease-out); }
+  .chat-message.is-user:not(:hover, :focus-within) > .chat-user-foot:not(:has(.chat-user-note)) { opacity: 0; }
+  .chat-turn-foot:has(~ .chat-turn-foot):not(:hover, :focus-within) { opacity: 0; }
+}
 
 /* Agent 的待办清单。不进时间线（它会被整份反复改写，进流里每改一次就多一条历史），
    固定在对话末尾；折叠时仍显示进度与当前项，收起来才不等于没有。 */

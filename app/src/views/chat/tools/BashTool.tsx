@@ -4,6 +4,7 @@ import { ToolDisclosure } from "../ToolDisclosure";
 import { toolKindLabel, toolShortName } from "../ToolIcon";
 import { ToolResultLine } from "../ToolResultLine";
 import { CommandLines } from "../terminalText";
+import { commandLabel } from "../commandLabel";
 import { ChatCwdContext, toolSummary } from "../ToolActivity";
 import { useToolRunState } from "../toolState";
 import { ToolBodyText } from "./ToolBodyText";
@@ -25,7 +26,8 @@ export const BashTool = memo(function BashTool({ item, result }: { item: ToolCal
         <>
           <span className="chat-tool-verb" data-kind="run">{toolShortName(item.name, "run", t)}</span>
           <span className="chat-tool-name chat-sronly">{toolKindLabel(item.name, "run", t)}</span>
-          <span className="chat-tool-summary" data-tip={detail?.description ?? undefined}>{command}</span>
+          {/* 行上去掉开头的 cd：完整命令在展开区和悬停提示里。 */}
+          <span className="chat-tool-summary" data-tip={detail?.description ?? (commandLabel(command) !== command ? command : undefined)}>{commandLabel(command)}</span>
         </>
       }
       body={

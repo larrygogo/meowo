@@ -1080,7 +1080,7 @@ export const zh = {
     // 已完成回合的折叠摘要（Kimi TurnFold）：工作了 Ns。
     turnWorked: "工作了",
     // 回合级折叠（设置「消息自动折叠」）的摘要行：工作了 2m13s。
-    replyWorked: (duration: string) => `工作了 ${duration}`,
+    replyWorked: (duration: string) => `用时 ${duration}`,
     unread: "有新回复",
     groupAttention: (count: number) => `${count} 项待处理`,
     // 任务面板（Kimi TasksPane）：后台 Bash / 子代理 / 待办。

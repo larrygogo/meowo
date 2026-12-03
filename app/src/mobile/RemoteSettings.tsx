@@ -51,7 +51,7 @@ function RemoteSettingsBody({ active }: { active: boolean }) {
     });
   };
 
-  const foldOn = fold ?? settings?.chat_turn_folding === true;
+  const foldOn = fold ?? settings?.chat_fold_turns !== false;
   const keepAwake = settings?.keep_awake_while_running ?? true;
   const pushOn = !(settings?.bark_paused ?? false);
   // 没配推送地址时开关没有意义（地址只能在电脑上填），不显示。

@@ -290,9 +290,9 @@ describe("回合级折叠", () => {
     expect(screen.getByText("先看看")).toBeTruthy();
   });
 
-  it("开着：中途的话和工具收进一行「工作了 2m13s」，默认收起，只露最终回答；点开能看到过程", () => {
+  it("开着：中途的话和工具收进一行「用时 2 分 13 秒」，默认收起，只露最终回答；点开能看到过程", () => {
     render(<Transcript sessionId={32} items={turn("on")} agent={agent} foldTurns />);
-    expect(replyFold()?.querySelector(".turn-fold-summary")?.textContent).toBe("工作了 2m13s");
+    expect(replyFold()?.querySelector(".turn-fold-summary")?.textContent).toBe("用时 2 分 13 秒");
     expect(replyFold()?.classList.contains("is-open")).toBe(false);
     expect(screen.queryByText("先看看")).toBeNull();
     expect(screen.getByText("改好了")).toBeTruthy();

@@ -7,7 +7,7 @@ import { ReplyFold, TurnFold } from "../../chat/TurnFold";
 import { isImageMessage } from "../../chat/imageTools";
 import type { ProcessStep } from "../../chat/toolSteps";
 import { TurnLiveContext, type TurnActivity } from "../../chat/toolState";
-import { journalProcessStep } from "../journalSteps";
+import { journalProcessStep, journalToolStep } from "../journalSteps";
 import { lastTextIndex, turnDurationMs, type TurnView } from "../projection";
 import type { RowRegistry } from "../rows/registry";
 import { turnTails } from "./tails";
@@ -30,7 +30,7 @@ function sameTurn(a: Props, b: Props): boolean {
 
 export const TurnFrame = memo(function TurnFrame({ turn, activity, foldTurns, renderRow }: Props) {
   const nodes: ReactNode[] = [];
-  const answerAt = lastTextIndex(turn.segments);
+  const answerAt = answerIndex(turn);
   let foldEnd = -1;
   let foldStart = -1;
   turn.segments.forEach((segment, index) => {
@@ -54,7 +54,7 @@ export const TurnFrame = memo(function TurnFrame({ turn, activity, foldTurns, re
 
 /** 相邻的工具与思考：两样以上收成一段（摘要写做了什么、用了多久，在跑时展开），一样就直接画。 */
 function ProcessSegment({ items, activity, renderRow }: { items: JournalItem[]; activity: TurnActivity; renderRow: (item: JournalItem) => ReactNode }) {
-  const rows = items.map((item) => <Fragment key={item.id}>{renderRow(item)}</Fragment>);
+  const rows = flatRows(items, renderRow);
   // 摘要要数工具、配回执：每条条目直接换成折叠认的一步（思考或带回执的工具）。发来的图片按正文算，不进过程。
   const steps = items.flatMap((item): ProcessStep[] => {
     const step = journalProcessStep(item);
@@ -68,4 +68,40 @@ function ProcessSegment({ items, activity, renderRow }: { items: JournalItem[]; 
       {rows}
     </TurnFold>
   );
+}
+
+/** 回合的「答案」：最后一段回答；没有回答、以报错收尾的回合，答案就是那条报错——过程照样收进回合栏，
+ *  报错留在外面（失败回合停在错误上，做法取自 Orca native-chat 的 native-chat-turn-fold，MIT）。 */
+function answerIndex(turn: TurnView): number {
+  const text = lastTextIndex(turn.segments);
+  if (text >= 0) return text;
+  for (let i = turn.segments.length - 1; i >= 0; i -= 1) {
+    const segment = turn.segments[i];
+    if (segment.kind === "notice" && segment.item.body.kind === "status" && segment.item.body.presentation === "error") return i;
+  }
+  return -1;
+}
+
+/** 相邻的工具行装进同一个平铺容器（.chat-flat-steps），和终端会话一样一行到底；思考、子任务块不进。
+ *  单独一条工具原先直接画在时间线上，落到通用的 .chat-tool 样式：会换行、比正文多缩进一截，
+ *  长命令折成「运行」「命令」「箭头」三行（2026-12-03 reverse-bot-gui 实拍）。 */
+function flatRows(items: JournalItem[], renderRow: (item: JournalItem) => ReactNode): ReactNode[] {
+  const out: ReactNode[] = [];
+  let run: JournalItem[] = [];
+  const flush = () => {
+    if (run.length === 0) return;
+    out.push(<div className="chat-flat-steps" key={`flat-${run[0].id}`}>{run.map((item) => <Fragment key={item.id}>{renderRow(item)}</Fragment>)}</div>);
+    run = [];
+  };
+  for (const item of items) {
+    const step = journalToolStep(item);
+    if (step && !step.call.subagent) {
+      run.push(item);
+      continue;
+    }
+    flush();
+    out.push(<Fragment key={item.id}>{renderRow(item)}</Fragment>);
+  }
+  flush();
+  return out;
 }

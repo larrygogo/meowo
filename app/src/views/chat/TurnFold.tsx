@@ -2,7 +2,7 @@ import { memo, useContext, useEffect, useRef, type ReactNode } from "react";
 import { FoldImageStrip } from "./ChatImage";
 import { useT } from "../../i18n";
 import type { Dict } from "../../i18n/zh";
-import { fmtSpan } from "./shared";
+import { durationText, fmtSpan } from "./shared";
 import type { ProcessStep, ToolStep } from "./toolSteps";
 import type { ToolKind } from "./ToolIcon";
 import type { TurnActivity } from "./toolState";
@@ -74,12 +74,13 @@ function interruptedCount(tools: ToolStep[]): number {
 }
 
 /// 回合级折叠（设置「消息自动折叠」，对照 Kimi 的 TurnFold）：一整段回复跑完后，最终回答
-/// 之前的全部工作过程（思考、工具、活动汇总、中途的话）收成「工作了 2m13s」一行。
+/// 之前的全部工作过程（思考、工具、活动汇总、中途的话）收成「用时 2 分 13 秒」一行，整行带底线，
+/// 兼作回合分隔（回合状态栏的做法取自 Orca native-chat 的 NativeChatWorkingStatus，MIT）。
 /// 只在回合结束后由 Transcript 套上；运行中不套，过程照常平铺。默认收起，开合按回复记忆。
 export function ReplyFold({ id, durationMs, children }: { id: string; durationMs: number | null; children: ReactNode }) {
   const t = useT();
   const [open, setOpen] = useRememberedOpen(`reply:${id}`, false);
-  const summary = durationMs !== null && durationMs >= 1000 ? t.chat.replyWorked(fmtSpan(durationMs)) : t.chat.turnWorked;
+  const summary = durationMs !== null && durationMs >= 1000 ? t.chat.replyWorked(durationText(durationMs, t)) : t.chat.turnWorked;
   return (
     <div className={"turn-fold is-reply" + (open ? " is-open" : "")}>
       <button type="button" className="turn-fold-head" aria-expanded={open} onClick={() => setOpen(!open)}>

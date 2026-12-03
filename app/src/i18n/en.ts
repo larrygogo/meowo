@@ -917,7 +917,7 @@ export const en: Dict = {
     todoProgress: (done: number, total: number) => `${done}/${total}`,
     todoStripProgress: (done: number, total: number) => `Progress ${done}/${total}`,
     turnWorked: "Worked",
-    replyWorked: (duration: string) => `Worked ${duration}`,
+    replyWorked: (duration: string) => `Worked for ${duration}`,
     unread: "New reply",
     groupAttention: (count: number) => `${count} to handle`,
     plan: "Plan",

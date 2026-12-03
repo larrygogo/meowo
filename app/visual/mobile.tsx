@@ -152,7 +152,7 @@ store.settings.language = lang;
 store.settings.theme = theme;
 // ?on=1：设置屏的开关全拍成「开」（消息自动折叠、防休眠、手机推送）。
 if (q.get("on")) {
-  store.settings.chat_turn_folding = true;
+  store.settings.chat_fold_turns = true;
   store.settings.bark_url = "https://api.day.app/visual";
 }
 bootAppearance({ scale: false });
