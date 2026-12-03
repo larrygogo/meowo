@@ -1743,6 +1743,11 @@ export const en: Dict = {
     supersededGo: "Go to new session",
     handoffContinued: "Continues an earlier session; context carried over",
     handoffDivider: (name: string) => `Switched to ${name} — full context carried over`,
+    requestRecord: (outcome: "allow" | "allow_always" | "deny" | "answered" | "cancelled", question: boolean, plan: boolean) =>
+      outcome === "cancelled" ? (question ? "Question withdrawn" : "Approval withdrawn")
+        : outcome === "answered" ? "Answered"
+        : plan ? (outcome === "deny" ? "Plan not approved" : "Plan approved")
+        : outcome === "deny" ? "Denied" : outcome === "allow_always" ? "Allowed, won't ask again" : "Allowed",
     retryDivider: (count: number | null, cause: string) => `Retrying${count ? ` (attempt ${count})` : ""}${cause ? `: ${cause}` : ""}`,
     modeDimensions: {
       permission: "Permissions",

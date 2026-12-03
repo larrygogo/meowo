@@ -126,6 +126,8 @@ struct CodexSession {
     cwd: String,
     /// `skills/list` 报的技能名 → SKILL.md 路径：消息里用 `$名字` 点到时，`turn/start` 带上技能条目。
     skills: Mutex<HashMap<String, String>>,
+    /// 审批、提问写进对话日志要用（[`super::requests::hold`]）。
+    app: tauri::AppHandle,
 }
 
 impl CodexSession {
@@ -145,7 +147,7 @@ impl CodexSession {
         if let Ok(mut open) = self.open_requests.lock() {
             open.push(card.request_id.clone());
         }
-        let decision = self.broker.hold_external_approval(card, APPROVAL_WAIT);
+        let decision = super::requests::hold(&self.app, &self.broker, card, super::requests::Subject::Tool, APPROVAL_WAIT);
         if let Ok(mut open) = self.open_requests.lock() {
             open.retain(|id| id != &card.request_id);
         }
@@ -419,6 +421,7 @@ fn launch(
         broker,
         cwd: cwd.to_string(),
         skills: Mutex::default(),
+        app: app.clone(),
     });
     sessions()
         .lock()

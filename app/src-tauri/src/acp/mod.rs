@@ -17,6 +17,7 @@ pub mod commands;
 pub mod options;
 pub mod failure;
 pub mod peer;
+pub mod requests;
 pub mod session;
 
 /// ACP 权限请求在审批表里的 request_id 前缀：运行时作答据此放行（见 pty.rs runtime_request_kind）。

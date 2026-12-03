@@ -78,6 +78,58 @@ pub enum JournalBody {
         #[cfg_attr(test, ts(optional, type = "number", rename = "completedAt"))]
         completed_at: Option<i64>,
     },
+    /// Agent 要人决定的一件事：审批（要不要放行一次工具调用）或提问。卡片由这一条驱动：等待时可作答，
+    /// 答过、撤回后留作记录，重开会话不会再弹出（条目种类取自 Orca 的 approval/question 条目，MIT）。
+    Request {
+        /// 审批表里的 request_id：作答走它（桌面、手机同一个）。
+        #[serde(rename = "requestId")]
+        #[cfg_attr(test, ts(rename = "requestId"))]
+        request_id: String,
+        /// 条目种类已占用 `kind`，这里叫 requestKind。
+        #[serde(rename = "requestKind")]
+        #[cfg_attr(test, ts(rename = "requestKind"))]
+        request_kind: JournalRequestKind,
+        /// Agent 报的工具名（提问是 AskUserQuestion）。
+        #[serde(rename = "toolName")]
+        #[cfg_attr(test, ts(rename = "toolName"))]
+        tool_name: String,
+        /// 给人看的一行：Agent 的说明，没有就是工具名。
+        title: String,
+        /// 工具参数原文（JSON）：卡片据此显示命令、路径、提问题面。
+        input: String,
+        /// 问的是什么：`plan` = 批准计划（`plan` 字段是计划正文）；其余为空。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        subject: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        plan: Option<String>,
+        state: JournalRequestState,
+        /// 结局：`allow`、`allow_always`、`deny`，提问是答案（JSON：问题 → 答案）。等待、撤回时为空。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        answer: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "snake_case")]
+pub enum JournalRequestKind {
+    Approval,
+    Question,
+}
+
+/// 请求的状态（三态取自 Orca 的 resolution，MIT）：等待作答、已作答、已撤回（回合被中断、进程退出、超时）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "snake_case")]
+pub enum JournalRequestState {
+    Pending,
+    Resolved,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

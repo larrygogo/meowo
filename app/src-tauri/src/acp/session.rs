@@ -1250,7 +1250,11 @@ fn hold(broker: &crate::pty::PtyBroker, sid: i64, request: &ApprovalRequest) -> 
             open.push(request.request_id.clone());
         }
     }
-    let decision = broker.hold_external_approval(request, NO_DEADLINE);
+    let decision = match &session {
+        Some(s) => super::requests::hold(&s.app, broker, request, super::requests::Subject::Tool, NO_DEADLINE),
+        // 会话已经不在表里（进程刚退出）：没有日志可写，照旧挂卡（随即被撤回）。
+        None => broker.hold_external_approval(request, NO_DEADLINE),
+    };
     if let Some(s) = &session {
         if let Ok(mut open) = s.open_requests.lock() {
             open.retain(|id| id != &request.request_id);

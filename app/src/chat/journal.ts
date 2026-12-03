@@ -1,5 +1,6 @@
 import type { ChatItem } from "../api";
 import type { JournalBatch } from "../generated/contracts/JournalBatch";
+import type { JournalBody } from "../generated/contracts/JournalBody";
 import type { JournalItem } from "../generated/contracts/JournalItem";
 import type { JournalToolState } from "../generated/contracts/JournalToolState";
 import type { ToolDetail } from "../generated/contracts/ToolDetail";
@@ -154,6 +155,55 @@ function planTitle(text: string): string {
   return Array.from(line).slice(0, 80).join("");
 }
 
+/** 审批/提问记录行的 kind：`request:` 加条目原文（同后端 journal::request_kind）。 */
+export function requestKind(body: JournalBody): string {
+  return `request:${JSON.stringify(body)}`;
+}
+
+export type RequestRecord = {
+  /** allow / allow_always / deny / answered / cancelled */
+  outcome: "allow" | "allow_always" | "deny" | "answered" | "cancelled";
+  question: boolean;
+  plan: boolean;
+  /** 一行摘要：Agent 的说明，没有就是命令、路径或工具名；提问是答案。 */
+  text: string;
+};
+
+/** 反解审批/提问记录行；不是记录行返回 null。 */
+export function parseRequestKind(kind: string): RequestRecord | null {
+  if (!kind.startsWith("request:")) return null;
+  let body: Extract<JournalBody, { kind: "request" }>;
+  try {
+    body = JSON.parse(kind.slice("request:".length));
+  } catch {
+    return null;
+  }
+  const question = body.requestKind === "question";
+  const plan = body.subject === "plan";
+  const outcome: RequestRecord["outcome"] = body.state === "cancelled" ? "cancelled"
+    : question ? "answered"
+    : body.answer === "allow_always" ? "allow_always"
+    : body.answer === "deny" ? "deny" : "allow";
+  // 计划审批：计划标题（正文第一行），工具名 ExitPlanMode 对人没有意义。
+  let text = plan && body.plan ? planTitle(body.plan) : body.title !== body.toolName ? body.title : "";
+  if (question && outcome === "answered") {
+    try {
+      text = Object.values(JSON.parse(body.answer ?? "{}") as Record<string, unknown>).map(String).join("；");
+    } catch {
+      // 答案不是 JSON：留标题
+    }
+  } else if (!text) {
+    try {
+      const input = JSON.parse(body.input) as Record<string, unknown>;
+      const hint = ["command", "file_path", "path", "url"].map((k) => input[k]).find((v) => typeof v === "string");
+      text = typeof hint === "string" ? hint : body.toolName;
+    } catch {
+      text = body.toolName;
+    }
+  }
+  return { outcome, question, plan, text: Array.from(text.split("\n")[0]).slice(0, 120).join("") };
+}
+
 /** 重试分隔行的 kind（同后端 journal::retry_kind）。 */
 export function retryKind(label: string | null, text: string): string {
   return `retry:${JSON.stringify({ label, text })}`;
@@ -218,6 +268,10 @@ export function journalToChatItems(items: JournalItem[]): ChatItem[] {
         else if (body.presentation === "plan") pushTool(out, item, { name: "update_plan", kind: "other", summary: planTitle(body.text), plan: body.text }, { text: "", state: "completed" });
         // 正在重试：分隔行，编码同后端 journal::retry_kind。
         else if (body.presentation === "retry") out.push({ type: "meta", id, timestamp, kind: retryKind(body.label ?? null, body.text) });
+        break;
+      // 答过、撤回的审批和提问：一行记录（同后端）。等待中的卡由审批表弹出，这里不重复画。
+      case "request":
+        if (body.state !== "pending") out.push({ type: "meta", id, timestamp, kind: requestKind(body) });
         break;
       case "turn":
         break;

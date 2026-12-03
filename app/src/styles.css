@@ -6451,6 +6451,12 @@ button.chat-image-chip.is-gated:hover > .chat-image-chip-reason { color: var(--c
 .chat-reasoning div { margin-top: var(--sp-8); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--cc-text-dim); line-height: var(--leading-body); user-select: text; }
 .chat-meta { margin: var(--sp-28) 0; display: flex; align-items: center; gap: var(--sp-10); color: var(--cc-text-faint); font-size: var(--text-xs); }
 .chat-meta span { height: var(--hairline); flex: 1; background: var(--cc-border); }
+/* 答过、撤回的审批和提问：一行记录，结论在前、内容在后，比卡片轻，读得出这里曾经要过人。 */
+.chat-request-record { margin: var(--sp-10) 0; display: flex; align-items: baseline; gap: var(--sp-8); min-width: 0; font-size: var(--text-xs); color: var(--cc-text-faint); }
+.chat-request-record-verdict { flex: none; font-weight: var(--fw-semibold); color: var(--cc-text-muted); }
+.chat-request-record.is-deny .chat-request-record-verdict { color: var(--cc-err-text); }
+.chat-request-record.is-cancelled .chat-request-record-verdict { font-weight: var(--fw-medium); color: var(--cc-text-faint); }
+.chat-request-record-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--cc-mono); }
 .chat-meta-sub { font-size: inherit; opacity: .8; }
 .chat-meta-link { padding: var(--sp-2) var(--sp-6); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-dim); font-size: inherit; cursor: pointer; }
 .chat-meta-link:hover { color: var(--cc-text); background: var(--fill-hover); }

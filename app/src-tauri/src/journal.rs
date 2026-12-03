@@ -123,6 +123,7 @@ fn kind_of(body: &JournalBody) -> &'static str {
         JournalBody::Diff { .. } => "diff",
         JournalBody::Status { .. } => "status",
         JournalBody::Turn { .. } => "turn",
+        JournalBody::Request { .. } => "request",
     }
 }
 
@@ -375,6 +376,10 @@ fn settle_stale(mut body: JournalBody, at: i64) -> Option<JournalBody> {
         JournalBody::Turn { state, completed_at, .. } if *state == JournalTurnState::Running => {
             *state = JournalTurnState::Interrupted;
             *completed_at = Some(at);
+        }
+        // 等人作答的卡：进程已经不在，卡不会再有人接，记成已撤回（不再弹出）。
+        JournalBody::Request { state, .. } if *state == meowo_protocol::journal::JournalRequestState::Pending => {
+            *state = meowo_protocol::journal::JournalRequestState::Cancelled;
         }
         _ => return None,
     }
@@ -666,10 +671,19 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
                 "retry" => out.push(ChatItem::Meta { id, timestamp, kind: retry_kind(label.as_deref(), text), compaction: None }),
                 _ => {}
             },
-            JournalBody::Turn { .. } => {}
+            // 答过、撤回的审批和提问：一行记录（重开会话也在）。等待中的卡由审批表弹出，这里不重复画。
+            JournalBody::Request { state, .. } if *state != meowo_protocol::journal::JournalRequestState::Pending => {
+                out.push(ChatItem::Meta { id, timestamp, kind: request_kind(&item.body), compaction: None });
+            }
+            JournalBody::Turn { .. } | JournalBody::Request { .. } => {}
         }
     }
     out
+}
+
+/// 审批/提问记录行的 kind：`request:` 加条目原文（同 retry: 的编码，meta 只有 kind 一个字段）。
+pub(crate) fn request_kind(body: &JournalBody) -> String {
+    format!("request:{}", serde_json::to_string(body).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -688,6 +702,20 @@ mod tests {
         assert!(matches!(settle_stale(msg, 9), Some(JournalBody::Message { state: Some(JournalItemState::Completed), .. })));
         let done = JournalBody::Turn { turn_id: "t0".into(), state: JournalTurnState::Completed, started_at: None, completed_at: Some(2) };
         assert_eq!(settle_stale(done, 9), None);
+        use meowo_protocol::journal::{JournalRequestKind, JournalRequestState};
+        let card = |state| JournalBody::Request {
+            request_id: "r1".into(), request_kind: JournalRequestKind::Approval, tool_name: "Bash".into(), title: "rm".into(),
+            input: "{}".into(), subject: None, plan: None, state, answer: None,
+        };
+        assert_eq!(settle_stale(card(JournalRequestState::Pending), 9), Some(card(JournalRequestState::Cancelled)));
+        assert_eq!(settle_stale(card(JournalRequestState::Resolved), 9), None);
+        // 时间线：等待的不画（审批表弹卡），答过的一行记录。
+        let item = |state| JournalItem { id: "request:r1".into(), ord: 1, seq: 1, turn_id: None, created_at: 5, updated_at: 5, body: card(state) };
+        assert!(to_chat_items(&[item(JournalRequestState::Pending)]).is_empty());
+        match &to_chat_items(&[item(JournalRequestState::Cancelled)])[..] {
+            [ChatItem::Meta { kind, .. }] => assert!(kind.starts_with("request:{") && kind.contains("\"state\":\"cancelled\"")),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

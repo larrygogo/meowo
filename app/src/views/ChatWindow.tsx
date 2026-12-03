@@ -2040,6 +2040,14 @@ export function ChatWindow() {
     void sessionLaunchSelections(sessionId).then((map) => { if (!cancelled) setStoredSelections(map); }).catch(() => {});
     return () => { cancelled = true; };
   }, [chatSettingsApplying, sessionId]);
+  // Agent 上报的模式变了（批准计划后宿主切回权限档、关掉存档里的计划开关）：存档也跟着重读，底栏不停在「计划」。
+  const reportedModesKey = chatSurface ? JSON.stringify(history?.agentModes ?? null) : "";
+  useEffect(() => {
+    if (!reportedModesKey || sessionId <= 0) return;
+    let cancelled = false;
+    void sessionLaunchSelections(sessionId).then((map) => { if (!cancelled) setStoredSelections(map); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [reportedModesKey, sessionId]);
   // 识别窗口是个时间点，不是布尔——过期后要真的停下来，故用一个到点自灭的计时器驱动重渲染。
   const [menuWatching, setMenuWatching] = useState(false);
   useEffect(() => {

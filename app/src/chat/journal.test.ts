@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { JournalBatch } from "../generated/contracts/JournalBatch";
 import type { JournalItem } from "../generated/contracts/JournalItem";
 import { editOutcome } from "../views/chat/ToolActivity";
-import { JournalTimeline, journalToChatItems, parseRetryKind } from "./journal";
+import { JournalTimeline, journalToChatItems, parseRequestKind, parseRetryKind } from "./journal";
 
 const msg = (id: string, ord: number, seq: number, text: string, role: "user" | "assistant" = "assistant"): JournalItem => ({
   id, ord, seq, createdAt: 0, updatedAt: 0, body: { kind: "message", role, text },
@@ -152,5 +152,26 @@ describe("journalToChatItems", () => {
     expect(stopped[1]).toMatchObject({ subagent: { completed: 0, interrupted: true } });
     // 还在跑：只有调用，没有回执（子任务块显示进行中）
     expect(journalToChatItems([tool("c", "running")] as never)).toHaveLength(1);
+  });
+});
+
+describe("审批与提问记录", () => {
+  const req = (state: "pending" | "resolved" | "cancelled", extra: Record<string, unknown> = {}): JournalItem => ({
+    id: "request:r1", ord: 1, seq: 1, createdAt: 0, updatedAt: 0,
+    body: { kind: "request", requestId: "r1", requestKind: "approval", toolName: "Bash", title: "Bash", input: JSON.stringify({ command: "rm a.txt" }), state, ...extra } as never,
+  });
+  const record = (item: JournalItem) => {
+    const out = journalToChatItems([item]);
+    return out.length === 1 && out[0].type === "meta" ? parseRequestKind(out[0].kind) : null;
+  };
+  it("等待中的不画（审批表弹卡），答过、撤回的留一行记录", () => {
+    expect(journalToChatItems([req("pending")])).toHaveLength(0);
+    expect(record(req("resolved", { answer: "deny" }))).toEqual({ outcome: "deny", question: false, plan: false, text: "rm a.txt" });
+    expect(record(req("cancelled"))?.outcome).toBe("cancelled");
+    expect(record(req("resolved", { answer: "allow", subject: "plan", plan: "1. 改", toolName: "ExitPlanMode", title: "ExitPlanMode", input: "{}" }))).toMatchObject({ outcome: "allow", plan: true, text: "1. 改" });
+  });
+  it("提问记录显示答案", () => {
+    const q = req("resolved", { requestKind: "question", toolName: "AskUserQuestion", title: "AskUserQuestion", answer: JSON.stringify({ "用哪个？": "方案 A" }) });
+    expect(record(q)).toMatchObject({ outcome: "answered", question: true, text: "方案 A" });
   });
 });

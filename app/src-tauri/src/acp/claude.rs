@@ -90,6 +90,8 @@ struct ClaudeSession {
     /// CLI 当前的权限模式（`default`、`acceptEdits`、`plan`…）：握手回复的 `current_permission_mode`、
     /// 每回合 `system/init` 的 `permissionMode`、切档成功后更新。底栏按它显示（以前从 transcript 读）。
     permission_mode: Mutex<Option<String>>,
+    /// 会话打开时的权限模式（握手回复的 `current_permission_mode`）：批准计划后切回它。
+    opened_mode: Mutex<Option<String>>,
 }
 
 impl ClaudeSession {
@@ -134,6 +136,23 @@ impl ClaudeSession {
             ));
         }
         Ok(response["response"].clone())
+    }
+
+    /// 计划批准了：Claude 自己不会离开计划模式（Orca 的 claude-plan-approval-mode.ts 记的行为，MIT），
+    /// 在回「允许」之前写 `set_permission_mode`，不等应答，切不成也不影响这次批准。存档里的计划开关一并关掉，
+    /// 底栏跟着变回来。
+    fn leave_plan(&self, sid: i64) {
+        let mut stored = crate::session_settings::stored_selections_of(sid);
+        let picked = stored.get("permission").cloned();
+        let target = mode_after_plan(picked.as_deref(), self.opened_mode.lock().ok().and_then(|m| m.clone()).as_deref());
+        let _ = self.control(json!({"subtype": "set_permission_mode", "mode": target}), None);
+        self.note_permission_mode(Some(&target));
+        if stored.get("work").map(String::as_str) == Some("plan") {
+            stored.insert("work".into(), "default".into());
+            if let (Ok(store), Ok(json)) = (crate::open_store(&crate::db_path()), serde_json::to_string(&stored)) {
+                let _ = store.set_session_launch_args(sid, &json);
+            }
+        }
     }
 
     fn note_permission_mode(&self, mode: Option<&str>) {
@@ -407,6 +426,7 @@ fn spawn(
         app: app.clone(),
         cancel_queued_supported: Default::default(),
         permission_mode: Mutex::default(),
+        opened_mode: Mutex::default(),
     });
     // 新开的会话：内容从第一条起由这里写进日志，不从 transcript 导入。恢复的、分叉出来的不标：
     // 它们带着旧内容，第一次打开或发消息前从 transcript 导入一次。
@@ -431,6 +451,9 @@ fn spawn(
                 .is_some_and(|c| c.iter().any(|v| v == "interrupt_cancel_queued_v1"));
             session.cancel_queued_supported.store(atomic, Ordering::Relaxed);
             session.note_permission_mode(response["current_permission_mode"].as_str());
+            if let Ok(mut opened) = session.opened_mode.lock() {
+                *opened = response["current_permission_mode"].as_str().map(String::from);
+            }
             if let Some(list) = super::commands::claude_initialize(&response) {
                 super::commands::set(sid, list);
             }
@@ -805,13 +828,29 @@ fn ask_permission(session: &ClaudeSession, sid: i64, control_id: &str, request: 
     if let Ok(mut open) = session.open_requests.lock() {
         open.insert(control_id.to_string(), card.request_id.clone());
     }
-    let decision = session
-        .broker
-        .hold_external_approval(&card, APPROVAL_TIMEOUT);
+    // 计划审批（ExitPlanMode）：卡片标明是计划，带计划正文。
+    let plan = (request["tool_name"].as_str() == Some("ExitPlanMode"))
+        .then(|| request["input"]["plan"].as_str().unwrap_or_default().to_string());
+    let subject = plan.clone().map_or(super::requests::Subject::Tool, super::requests::Subject::Plan);
+    let decision = super::requests::hold(&session.app, &session.broker, &card, subject, APPROVAL_TIMEOUT);
     if let Ok(mut open) = session.open_requests.lock() {
         open.remove(control_id);
     }
+    if plan.is_some() && matches!(decision, ApprovalDecision::Allow | ApprovalDecision::AllowWithPermissions(_)) {
+        session.leave_plan(sid);
+    }
     permission_response(&decision, &request["input"])
+}
+
+/// 批准计划后要切回的权限模式：存档里选的权限档（会话里能切的那几档），否则会话打开时的模式，
+/// 打开时就在计划里则回到 `default`（每次改动都问）。规则取自 Orca 的 claudePlanApprovalMode（MIT）。
+fn mode_after_plan(picked: Option<&str>, opened: Option<&str>) -> String {
+    const LIVE: &[&str] = &["default", "acceptEdits", "auto", "dontAsk"];
+    picked
+        .filter(|m| LIVE.contains(m))
+        .or(opened.filter(|m| LIVE.contains(m)))
+        .unwrap_or("default")
+        .to_string()
 }
 
 pub(crate) fn approval_request(sid: i64, request: &Value) -> ApprovalRequest {
@@ -918,6 +957,16 @@ pub(crate) fn permission_response(decision: &ApprovalDecision, input: &Value) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_approval_returns_to_the_picked_or_opened_mode() {
+        assert_eq!(mode_after_plan(Some("acceptEdits"), Some("default")), "acceptEdits");
+        // 存档里是「使用自己的设置」：按打开时的模式。
+        assert_eq!(mode_after_plan(Some("own"), Some("auto")), "auto");
+        // 打开时就在计划里、也没选过：回到每次改动都问。
+        assert_eq!(mode_after_plan(None, Some("plan")), "default");
+        assert_eq!(mode_after_plan(None, None), "default");
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

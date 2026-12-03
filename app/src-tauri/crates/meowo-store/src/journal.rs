@@ -247,12 +247,14 @@ impl JournalStore {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    /// 所有会话里还标着运行中的条目（会话 id, 条目）。Meowo 被强退时回合来不及收尾，启动时据此补上。
+    /// 所有会话里还标着运行中（或等人作答）的条目（会话 id, 条目）。Meowo 被强退时回合、卡片来不及收尾，
+    /// 启动时据此补上。
     /// 条目体是紧凑 JSON，先按文本粗筛，调用方再解析确认。
     pub fn running(&self) -> Result<Vec<(i64, JournalRow)>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT session_id, item_id, ord, seq, kind, turn_id, body, created_at, updated_at
-             FROM journal_items WHERE body LIKE '%\"state\":\"running\"%' ORDER BY session_id, ord",
+             FROM journal_items WHERE body LIKE '%\"state\":\"running\"%' OR body LIKE '%\"state\":\"pending\"%'
+             ORDER BY session_id, ord",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -350,8 +352,9 @@ mod tests {
         let s = JournalStore::open_in_memory().unwrap();
         s.write(1, &[w("a", r#"{"kind":"turn","turnId":"t1","state":"running"}"#, 1), w("b", r#"{"kind":"turn","turnId":"t0","state":"completed"}"#, 2)]).unwrap();
         s.write(2, &[w("c", r#"{"kind":"message","role":"assistant","text":"state running","state":"running"}"#, 3)]).unwrap();
+        s.write(2, &[w("d", r#"{"kind":"request","requestId":"r1","state":"pending"}"#, 4), w("e", r#"{"kind":"request","requestId":"r0","state":"resolved"}"#, 5)]).unwrap();
         let got: Vec<(i64, String)> = s.running().unwrap().into_iter().map(|(sid, r)| (sid, r.item_id)).collect();
-        assert_eq!(got, vec![(1, "a".to_string()), (2, "c".to_string())]);
+        assert_eq!(got, vec![(1, "a".to_string()), (2, "c".to_string()), (2, "d".to_string())]);
     }
 
     fn w(id: &str, body: &str, at: i64) -> JournalWrite {
