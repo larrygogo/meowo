@@ -26,7 +26,13 @@ pub(crate) struct Dialect {
     pub prompt_error_detail: fn(&str, Option<&Value>) -> Option<String>,
     /// 回合 `end_turn` 后工具可能还在后台跑（Orca 的 `reactiveWakeups`）：收尾时记完成而不是失败。
     pub reactive: bool,
+    /// 回合报 `end_turn` 却一个字没回：去这家自己的记录里查这一回合是不是其实失败了，返回给人看的原因。
+    /// 参数是 ACP 会话 id 和启动时给进程的环境变量（账号目录）。
+    pub silent_failure: SilentFailure,
 }
+
+/// 方言钩子：(ACP 会话 id, 启动环境变量) → 回合其实失败时的原因。
+pub(crate) type SilentFailure = fn(&str, &[(String, String)]) -> Option<String>;
 
 fn keep(_: &mut Value) {}
 fn none_name(_: &Value) -> Option<String> {
@@ -41,6 +47,9 @@ fn none_info(_: &Value) -> Option<Option<String>> {
 fn none_error(_: &str, _: Option<&Value>) -> Option<String> {
     None
 }
+fn none_silent(_: &str, _: &[(String, String)]) -> Option<String> {
+    None
+}
 
 static GENERIC: Dialect = Dialect {
     normalize_tool: keep,
@@ -50,9 +59,10 @@ static GENERIC: Dialect = Dialect {
     info_retry: none_info,
     prompt_error_detail: none_error,
     reactive: false,
+    silent_failure: none_silent,
 };
 
-static KIMI: Dialect = Dialect { normalize_tool: kimi_normalize, ..GENERIC };
+static KIMI: Dialect = Dialect { normalize_tool: kimi_normalize, silent_failure: kimi_silent_failure, ..GENERIC };
 
 static OPENCODE: Dialect = Dialect {
     normalize_tool: opencode_normalize,
@@ -70,6 +80,7 @@ static ANTIGRAVITY: Dialect = Dialect {
     info_retry: none_info,
     prompt_error_detail: antigravity_prompt_error_detail,
     reactive: true,
+    silent_failure: none_silent,
 };
 
 pub(crate) fn of(dialect: AcpDialect) -> &'static Dialect {
@@ -301,9 +312,92 @@ fn antigravity_prompt_error_detail(message: &str, data: Option<&Value>) -> Optio
     parsed["error"]["message"].as_str().filter(|s| !s.is_empty()).map(str::to_string)
 }
 
+/// Kimi 的 ACP 把模型报错的回合也报成 `end_turn`，不发任何错误通知。实测（kimi-code，2026-12-03）：
+/// 切到 Thinking Off 后所选模型回 400「"thinking.type.disabled" is not supported for this model」，
+/// `session/prompt` 回包仍是 `{"stopReason":"end_turn"}`。原因只写在它自己的
+/// `<KIMI_CODE_HOME 或 ~/.kimi-code>/sessions/<工作区>/<会话 id>/agents/main/wire.jsonl` 的 `turn.ended` 里。
+fn kimi_silent_failure(acp_session_id: &str, env: &[(String, String)]) -> Option<String> {
+    if acp_session_id.is_empty() || acp_session_id.contains(['/', '\\']) || acp_session_id.contains("..") {
+        return None;
+    }
+    let home = env
+        .iter()
+        .find(|(k, v)| k == "KIMI_CODE_HOME" && !v.is_empty())
+        .map(|(_, v)| std::path::PathBuf::from(v))
+        .or_else(|| meowo_agent::home_dir().map(|h| h.join(".kimi-code")))?;
+    let wire = std::fs::read_dir(home.join("sessions"))
+        .ok()?
+        .flatten()
+        .map(|dir| dir.path().join(acp_session_id).join("agents").join("main").join("wire.jsonl"))
+        .find(|wire| wire.is_file());
+    let Some(wire) = wire else {
+        eprintln!("[acp] Kimi 会话 {acp_session_id} 的 wire.jsonl 不在 {}", home.display());
+        return None;
+    };
+    // 回包和记录落盘不同步：回合结局可能晚几百毫秒才写进文件，短等几次。
+    for attempt in 0..5 {
+        if let Some(reason) = read_tail(&wire, 256 * 1024).and_then(|tail| kimi_last_turn_failure(&tail)) {
+            return Some(reason);
+        }
+        if attempt < 4 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    None
+}
+
+/// 文件末尾一段（会话记录可能很大，回合结局总在最后）。第一行可能被截断，解析时自然跳过。
+fn read_tail(path: &std::path::Path, max: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(max))).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// 最后一个 `turn.ended` 是 failed：返回它的错误原文。
+fn kimi_last_turn_failure(wire: &str) -> Option<String> {
+    let ended = wire
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|v| v["type"] == "turn.ended")?;
+    if ended["reason"] != "failed" {
+        return None;
+    }
+    Some(ended["error"]["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("回合出错").to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kimi_reads_the_failure_behind_a_silent_end_turn() {
+        let failed = concat!(
+            r#"{"type":"turn.prompt","turnId":0}"#, "\n",
+            r#"{"type":"turn.ended","agentId":"main","turnId":0,"reason":"failed","error":{"code":"provider.api_error","message":"\"thinking.type.disabled\" is not supported for this model."}}"#, "\n",
+            r#"{"type":"prompt.completed","reason":"failed"}"#, "\n",
+        );
+        assert_eq!(kimi_last_turn_failure(failed).as_deref(), Some("\"thinking.type.disabled\" is not supported for this model."));
+        let ok = concat!(r#"{"type":"turn.ended","turnId":0,"reason":"failed","error":{"message":"x"}}"#, "\n", r#"{"type":"turn.ended","turnId":1,"reason":"completed"}"#);
+        assert_eq!(kimi_last_turn_failure(ok), None, "只看最后一回合");
+        assert_eq!(kimi_last_turn_failure("{\"type\":\"turn.ended\",\"reason\":\"cancelled\"}"), None);
+    }
+
+    #[test]
+    fn kimi_silent_failure_finds_the_wire_under_the_account_home() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("sessions").join("wd_x_1").join("session_abc").join("agents").join("main");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("wire.jsonl"), r#"{"type":"turn.ended","reason":"failed","error":{"message":"400 bad"}}"#).unwrap();
+        let env = vec![("KIMI_CODE_HOME".to_string(), home.path().to_string_lossy().into_owned())];
+        assert_eq!(kimi_silent_failure("session_abc", &env).as_deref(), Some("400 bad"));
+        assert_eq!(kimi_silent_failure("session_other", &env), None);
+        assert_eq!(kimi_silent_failure("../session_abc", &env), None);
+    }
 
     #[test]
     fn kimi_running_drops_streamed_args_and_parses_shell_results() {

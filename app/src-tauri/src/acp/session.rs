@@ -88,6 +88,10 @@ struct AcpSession {
     forkable: bool,
     /// `session/update` → 对话日志条目（翻译 + 组装，按这家声明的方言规整）。
     journal: Mutex<super::acp_journal::AcpJournal>,
+    /// 这家的方言（回合静默失败时去哪儿找原因）。
+    dialect: &'static super::acp_dialect::Dialect,
+    /// 启动时给进程的环境变量。
+    launch_env: Vec<(String, String)>,
     /// 还没发出的消息。同一时刻只投递一个 `session/prompt`，上一回合结束才发下一条：并发投递会让
     /// 两个回合的输出和结局对不上（redteam-3 N2）。界面在回合进行中发的话先进宿主队列（能看、能改、
     /// 能撤，同终端会话），这里只接住「回合已开始、界面还没见到」那一瞬间发来的。
@@ -222,6 +226,8 @@ struct Launched {
     withheld: &'static [&'static str],
     plan_option: Option<&'static str>,
     dialect: meowo_agent::acp::AcpDialect,
+    /// 启动时给进程的环境变量（账号目录等）：方言去 Agent 自己的数据目录查回合结局时要用。
+    env: Vec<(String, String)>,
 }
 
 impl Launched {
@@ -379,6 +385,7 @@ fn launch(
         withheld: spec.withheld_commands,
         plan_option: spec.plan_option,
         dialect: spec.dialect,
+        env: env.to_vec(),
     };
     let mut caps = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
     if let Ok(Value::Object(extra)) = serde_json::from_str::<Value>(spec.extra_client_capabilities) {
@@ -414,7 +421,7 @@ fn register(
     opened: Value,
 ) {
     let forkable = fork_supported(&launched.initialized);
-    let Launched { child, peer, slot, stderr, early_commands, withheld, plan_option, dialect, .. } = launched;
+    let Launched { child, peer, slot, stderr, early_commands, withheld, plan_option, dialect, env, .. } = launched;
     super::commands::forget(sid);
     super::options::forget(sid);
     let config: Vec<Value> = opened["configOptions"].as_array().cloned().unwrap_or_default();
@@ -444,6 +451,8 @@ fn register(
         plan_option,
         forkable,
         journal: Mutex::new(super::acp_journal::AcpJournal::new(super::acp_dialect::of(dialect))),
+        dialect: super::acp_dialect::of(dialect),
+        launch_env: env,
         outbox: Mutex::default(),
         app: app.clone(),
     });
@@ -984,11 +993,23 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
             };
             session.journal.lock().map(|mut j| j.on_prompt_error(&turn, label, &message, data, at)).unwrap_or_default()
         }
-        Ok(v) => session
-            .journal
-            .lock()
-            .map(|mut j| j.on_prompt_result(&turn, v["stopReason"].as_str(), at))
-            .unwrap_or_default(),
+        Ok(v) => {
+            let stop = v["stopReason"].as_str();
+            // 正常结束却一个字没回：有的家把模型报错的回合也报成 end_turn（Kimi，见方言 silent_failure），
+            // 去它自己的记录里找原因，找到就按出错收尾，不让用户只看到一个空回合（redteam-9 R5）。
+            let silent = stop == Some("end_turn") && session.reply.lock().map(|r| r.trim().is_empty()).unwrap_or(false);
+            let hidden = if silent { (session.dialect.silent_failure)(&session.acp_session_id, &session.launch_env) } else { None };
+            if silent {
+                eprintln!("[acp] 会话 {session_id} 回合正常结束但没有回复；记录里的原因：{hidden:?}");
+            }
+            match hidden {
+                Some(message) => {
+                    failure::report(session_id, Kind::Provider, format!("{} 这一轮出错：{message}", session.name), Some(message.clone()));
+                    session.journal.lock().map(|mut j| j.on_prompt_error(&turn, "回合出错", &message, None, at)).unwrap_or_default()
+                }
+                None => session.journal.lock().map(|mut j| j.on_prompt_result(&turn, stop, at)).unwrap_or_default(),
+            }
+        }
     };
     crate::journal::write_outs(app, session_id, outs);
     let reply = session.reply.lock().map(|r| r.clone()).unwrap_or_default();
