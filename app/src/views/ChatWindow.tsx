@@ -9,7 +9,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { folderName, pathKey, unquotePath } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
 import { appConfirm } from "../confirm";
-import { clearChatContext, forkChatSession, forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, cancelAcpTurn, stopAcpSession, reopenChatSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, chatJournalSnapshot, chatJournalSince, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow,  refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
+import { clearChatContext, forkChatSession, forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, cancelAcpTurn, stopAcpSession, reopenChatSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow,  refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
 import { hasEscLayers } from "../escLayers";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useVisibleInterval } from "../hooks/useVisibleInterval";
@@ -32,8 +32,8 @@ import { useMediaQuery } from "./chat/useMediaQuery";
 import { formatBackendError } from "../i18n/errors";
 import { useShowWhenReady } from "../useShowWhenReady";
 import { reduceChatEvents } from "../chat/reducer";
-import { JournalTimeline, journalToChatItems } from "../chat/journal";
-import type { JournalBatch } from "../generated/contracts/JournalBatch";
+import { journalToChatItems } from "../chat/journal";
+import { useJournal } from "./chatsession/useJournal";
 import { ApprovalCard } from "./chat/ApprovalCard";
 import { ApprovalRequestCard } from "./chat/ApprovalRequestCard";
 import { TerminalPromptCard, TerminalQuestionCard } from "./chat/TerminalRequestCards";
@@ -243,8 +243,18 @@ export function ChatWindow() {
   const [history, setHistory] = useState<ChatHistory | null>(null);
   // 插件声明的对话页能力（斜杠命令、撤回、分叉等），按 provider 取；会话能力（下面 caps）也读它。
   const [chatUi, setChatUi] = useState<ChatUi | null>(null);
-  // 对话会话的日志副本（只读日志的新时间线画它；等待中的审批/提问卡也按它出不出）。终端会话为 null。
-  const [journalList, setJournalList] = useState<JournalItem[] | null>(null);
+  // 对话会话的日志（chatsession/useJournal）：只读日志的新时间线画它；等待中的审批/提问卡也按它出不出。
+  // 终端会话为 null。条目每变一次换算一份 ChatItem 给导航、计划面板这些按 ChatItem 读的地方。
+  const journal = useJournal({
+    sessionId,
+    live: !!history?.journal && history.sessionId === sessionId,
+    cursorHint: history?.journal ? history.offset : 0,
+    onRender: (list, sid) => setItemsFor(sid, (prev) => reduceChatEvents(prev, journalToChatItems(list), true)),
+    onLoaded: (hasMore) => { setHasEarlier(hasMore); setLoading(false); },
+  });
+  const journalList = journal.list;
+  const journalTurnRunning = journal.turnRunning;
+  const journalTurnRunningRef = journal.turnRunningRef;
   // 对话会话（在对话里开的，进程停了也是）：没有终端画面可切，结束后不出恢复门卡，发消息时自动重新打开。
   // 会话能做什么（session/capabilities）：下面按能力决定行为，不按会话种类分支。
   const caps = sessionCapabilities(history, chatUi);
@@ -2629,85 +2639,6 @@ export function ChatWindow() {
   refreshRef.current = refresh;
   useEffect(() => () => window.clearTimeout(outputRefreshTimerRef.current), []);
 
-  // 对话日志（宿主写、chat-journal 推送）：适配器写日志的对话会话，内容只从这里来，不再读 CLI 会话文件。
-  // 先拿快照，之后每收到一批就按条目 id 合并；漏了批次（游标对不上）用 since 补齐。手机页没有事件
-  // 通道：兜底轮询带回的游标比手里新时用 since 补（下面 journalCursor），时间线与桌面同一套。
-  const journalLive = !!history?.journal && history.sessionId === sessionId;
-  const journalRef = useRef<JournalTimeline | null>(null);
-  const [journalReady, setJournalReady] = useState(false);
-  // 日志里有在跑的回合：宿主发出 prompt 时立刻写回合行并推送，比轮询带回的会话状态早一两秒。
-  // 对话会话判断「回合在跑、这句该排队」用它补上那段空档（真机：发出后马上再发一句，第二句没进排队卡片）。
-  const [journalTurnRunning, setJournalTurnRunning] = useState(false);
-  const journalTurnRunningRef = useRef(false);
-  // 日志条目原样（新时间线 JournalTranscript 只读它）；下面换算出的 items 留给导航、计划面板这些按 ChatItem 读的地方。
-  const renderJournal = useCallback((timeline: JournalTimeline) => {
-    if (journalRef.current !== timeline || activeSessionRef.current !== timeline.sessionId) return;
-    const list = timeline.list();
-    setJournalList(list);
-    const turnRunning = list.some((item) => item.body.kind === "turn" && item.body.state === "running");
-    journalTurnRunningRef.current = turnRunning;
-    setJournalTurnRunning(turnRunning);
-    const items = journalToChatItems(list);
-    setItemsFor(timeline.sessionId, (prev) => reduceChatEvents(prev, items, true));
-  }, [setItemsFor]);
-  const catchUpJournal = useCallback(async (timeline: JournalTimeline) => {
-    try {
-      const batch = await chatJournalSince(timeline.sessionId, timeline.cursor);
-      if (timeline.apply(batch) === "applied") renderJournal(timeline);
-    } catch {
-      // 补不上就等下一批或兜底轮询发现游标落后再补。
-    }
-  }, [renderJournal]);
-  useEffect(() => {
-    setJournalList(null);
-    if (!journalLive) {
-      journalRef.current = null;
-      journalTurnRunningRef.current = false;
-      setJournalTurnRunning(false);
-      return;
-    }
-    const timeline = new JournalTimeline(sessionId);
-    journalRef.current = timeline;
-    setJournalReady(false);
-    let retry: number | undefined;
-    const load = () => {
-      chatJournalSnapshot(sessionId)
-        .then((batch) => {
-          if (journalRef.current !== timeline) return;
-          const result = timeline.apply(batch);
-          if (result !== "ignored") renderJournal(timeline);
-          if (result === "gap") void catchUpJournal(timeline);
-          // 长会话只读了尾部一页：顶上给「加载更早」（6.14）。
-          setHasEarlier(timeline.hasMore);
-          setJournalReady(true);
-          setLoading(false);
-        })
-        // 读库失败（锁、IO）：隔一秒再取，不让页面一直空着。
-        .catch(() => {
-          if (journalRef.current === timeline) retry = window.setTimeout(load, 1000);
-        });
-    };
-    load();
-    return () => {
-      window.clearTimeout(retry);
-      if (journalRef.current === timeline) journalRef.current = null;
-    };
-  }, [journalLive, sessionId, renderJournal, catchUpJournal]);
-  useTauriEvent<JournalBatch>("chat-journal", (event) => {
-    const timeline = journalRef.current;
-    if (!timeline) return;
-    const result = timeline.apply(event.payload);
-    if (result === "applied") renderJournal(timeline);
-    else if (result === "gap") void catchUpJournal(timeline);
-  });
-  // 兜底轮询带回的游标（history.offset 借来记日志游标）比手里的新：推送丢过，补齐。
-  const journalCursor = history?.journal ? history.offset : 0;
-  useEffect(() => {
-    const timeline = journalRef.current;
-    // 快照还没回来时不补：快照本身就是全量，和它并发的 since(0) 会和它抢先后。
-    if (timeline?.ready && journalCursor > timeline.cursor) void catchUpJournal(timeline);
-    // journalReady：轮询早于快照带回了最终游标时，快照到了也要补一次。
-  }, [journalCursor, journalReady, catchUpJournal]);
 
   useEffect(() => {
     if (sessionId >= 0) return;
@@ -2942,15 +2873,11 @@ export function ChatWindow() {
     const prevHeight = el?.scrollHeight ?? 0;
     const prevTop = el?.scrollTop ?? 0;
     try {
-      const timeline = journalRef.current;
-      if (timeline) {
-        // 桌面的日志会话：按时间线的窗口下沿取前一页，前插（6.14）。
-        if (timeline.floor === null) { setHasEarlier(false); return; }
-        const batch = await chatJournalSnapshot(sessionId, timeline.floor);
-        if (journalRef.current !== timeline || activeSessionRef.current !== sessionId) return;
-        timeline.prepend(batch);
-        setHasEarlier(timeline.hasMore);
-        renderJournal(timeline);
+      // 日志会话：按时间线的窗口下沿取前一页，前插（6.14）。
+      const more = await journal.loadEarlier();
+      if (more !== null) {
+        if (activeSessionRef.current !== sessionId) return;
+        setHasEarlier(more);
       } else {
         const page = await getChatHistory(sessionId, 0, undefined, earliestRef.current);
         if (activeSessionRef.current !== sessionId) {

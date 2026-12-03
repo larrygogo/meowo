@@ -1,0 +1,129 @@
+// 对话日志（宿主写、chat-journal 推送）的订阅：先拿快照，之后每收到一批就按条目 id 合并；漏了批次
+// （游标对不上）用 since 补齐。手机页没有事件通道：兜底轮询带回的游标比手里新时用 since 补（cursorHint），
+// 时间线与桌面同一套。对话会话页和终端会话页的「加载更早」都经这里往上翻。
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { chatJournalSince, chatJournalSnapshot } from "../../api";
+import { JournalTimeline } from "../../chat/journal";
+import type { JournalBatch } from "../../generated/contracts/JournalBatch";
+import type { JournalItem } from "../../generated/contracts/JournalItem";
+import { useTauriEvent } from "../../hooks/useTauriEvent";
+
+type Options = {
+  sessionId: number;
+  /** 这条会话的内容来自日志（历史接口报 journal，且是当前会话）。 */
+  live: boolean;
+  /** 兜底轮询带回的日志游标（history.offset）。 */
+  cursorHint: number;
+  /** 每次条目变化：调用方据此换算导航、计划面板要的数据。 */
+  onRender?: (list: JournalItem[], sessionId: number) => void;
+  /** 快照到了（首屏可以画了）：hasMore 表示顶上还有更早的。 */
+  onLoaded?: (hasMore: boolean) => void;
+};
+
+export type JournalState = {
+  /** 日志条目原样；不是日志会话或快照还没到时为 null。 */
+  list: JournalItem[] | null;
+  ready: boolean;
+  /** 日志里有在跑的回合：宿主发出 prompt 时立刻写回合行并推送，比轮询带回的会话状态早一两秒。 */
+  turnRunning: boolean;
+  turnRunningRef: { readonly current: boolean };
+  /** 往上翻一页。返回 null 表示不是日志会话；否则返回翻完之后顶上是否还有。 */
+  loadEarlier: () => Promise<boolean | null>;
+};
+
+export function useJournal({ sessionId, live, cursorHint, onRender, onLoaded }: Options): JournalState {
+  const [list, setList] = useState<JournalItem[] | null>(null);
+  const [ready, setReady] = useState(false);
+  const [turnRunning, setTurnRunning] = useState(false);
+  const turnRunningRef = useRef(false);
+  const timelineRef = useRef<JournalTimeline | null>(null);
+  const sessionRef = useRef(sessionId);
+  sessionRef.current = sessionId;
+  const onRenderRef = useRef(onRender);
+  onRenderRef.current = onRender;
+  const onLoadedRef = useRef(onLoaded);
+  onLoadedRef.current = onLoaded;
+
+  const render = useCallback((timeline: JournalTimeline) => {
+    if (timelineRef.current !== timeline || sessionRef.current !== timeline.sessionId) return;
+    const next = timeline.list();
+    setList(next);
+    const running = next.some((item) => item.body.kind === "turn" && item.body.state === "running");
+    turnRunningRef.current = running;
+    setTurnRunning(running);
+    onRenderRef.current?.(next, timeline.sessionId);
+  }, []);
+
+  const catchUp = useCallback(async (timeline: JournalTimeline) => {
+    try {
+      const batch = await chatJournalSince(timeline.sessionId, timeline.cursor);
+      if (timeline.apply(batch) === "applied") render(timeline);
+    } catch {
+      // 补不上就等下一批或兜底轮询发现游标落后再补。
+    }
+  }, [render]);
+
+  useEffect(() => {
+    setList(null);
+    if (!live) {
+      timelineRef.current = null;
+      turnRunningRef.current = false;
+      setTurnRunning(false);
+      return;
+    }
+    const timeline = new JournalTimeline(sessionId);
+    timelineRef.current = timeline;
+    setReady(false);
+    let retry: number | undefined;
+    const load = () => {
+      chatJournalSnapshot(sessionId)
+        .then((batch) => {
+          if (timelineRef.current !== timeline) return;
+          const result = timeline.apply(batch);
+          if (result !== "ignored") render(timeline);
+          if (result === "gap") void catchUp(timeline);
+          setReady(true);
+          // 长会话只读了尾部一页：顶上给「加载更早」（6.14）。
+          onLoadedRef.current?.(timeline.hasMore);
+        })
+        // 读库失败（锁、IO）：隔一秒再取，不让页面一直空着。
+        .catch(() => {
+          if (timelineRef.current === timeline) retry = window.setTimeout(load, 1000);
+        });
+    };
+    load();
+    return () => {
+      window.clearTimeout(retry);
+      if (timelineRef.current === timeline) timelineRef.current = null;
+    };
+  }, [live, sessionId, render, catchUp]);
+
+  useTauriEvent<JournalBatch>("chat-journal", (event) => {
+    const timeline = timelineRef.current;
+    if (!timeline) return;
+    const result = timeline.apply(event.payload);
+    if (result === "applied") render(timeline);
+    else if (result === "gap") void catchUp(timeline);
+  });
+
+  // 兜底轮询带回的游标比手里的新：推送丢过，补齐。快照还没回来时不补：快照本身就是全量，和它并发的
+  // since(0) 会和它抢先后；ready 在依赖里：轮询早于快照带回了最终游标时，快照到了也要补一次。
+  useEffect(() => {
+    const timeline = timelineRef.current;
+    if (timeline?.ready && cursorHint > timeline.cursor) void catchUp(timeline);
+  }, [cursorHint, ready, catchUp]);
+
+  const loadEarlier = useCallback(async () => {
+    const timeline = timelineRef.current;
+    if (!timeline) return null;
+    if (timeline.floor === null) return false;
+    const batch = await chatJournalSnapshot(timeline.sessionId, timeline.floor);
+    if (timelineRef.current !== timeline || sessionRef.current !== timeline.sessionId) return timeline.hasMore;
+    timeline.prepend(batch);
+    render(timeline);
+    return timeline.hasMore;
+  }, [render]);
+
+  return { list, ready, turnRunning, turnRunningRef, loadEarlier };
+}
