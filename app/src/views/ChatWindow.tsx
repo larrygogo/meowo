@@ -5614,7 +5614,7 @@ export function ChatWindow() {
             {/* 写日志的对话会话：只读日志条目的新时间线；其余会话照旧按 ChatItem 画。 */}
             {journalList
               ? <SessionAliveContext.Provider value={history?.connected ?? false}>
-                <JournalTranscript sessionId={sessionId} items={journalList} />
+                <JournalTranscript sessionId={sessionId} items={journalList} activity={turnActivityOf(tone)} />
               </SessionAliveContext.Provider>
               : <Transcript sessionId={sessionId} items={timelineItems} agent={transcriptAgent} activity={turnActivityOf(tone)} alive={history?.connected ?? false} foldTurns={foldTurns} />}
             {/* 上翻后回到底部的悬浮出口：sticky 钉在滚动视口底缘，贴底时不渲染。
