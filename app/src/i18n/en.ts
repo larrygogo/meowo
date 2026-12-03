@@ -1743,6 +1743,7 @@ export const en: Dict = {
     supersededGo: "Go to new session",
     handoffContinued: "Continues an earlier session; context carried over",
     handoffDivider: (name: string) => `Switched to ${name} — full context carried over`,
+    journalRowUnregistered: (kind: string) => `Not shown in the new timeline yet: ${kind}`,
     requestRecord: (outcome: "allow" | "allow_always" | "deny" | "answered" | "cancelled", question: boolean, plan: boolean) =>
       outcome === "cancelled" ? (question ? "Question withdrawn" : "Approval withdrawn")
         : outcome === "answered" ? "Answered"

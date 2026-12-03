@@ -1999,6 +1999,7 @@ export const zh = {
     handoffContinued: "由另一段会话切换而来，上下文已交接",
     // 时间线里的段间分隔条：前序段历史内联在上方，分隔条标明从哪一段起换了引擎。
     handoffDivider: (name: string) => `切换至 ${name} 继续，完整上下文已交接`,
+    journalRowUnregistered: (kind: string): string => `这一类内容还没接上新时间线：${kind}`,
     requestRecord: (outcome: "allow" | "allow_always" | "deny" | "answered" | "cancelled", question: boolean, plan: boolean): string =>
       outcome === "cancelled" ? (question ? "提问已撤回" : "审批已撤回")
         : outcome === "answered" ? "已回答"

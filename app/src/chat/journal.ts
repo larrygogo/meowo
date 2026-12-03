@@ -172,12 +172,15 @@ export type RequestRecord = {
 /** 反解审批/提问记录行；不是记录行返回 null。 */
 export function parseRequestKind(kind: string): RequestRecord | null {
   if (!kind.startsWith("request:")) return null;
-  let body: Extract<JournalBody, { kind: "request" }>;
   try {
-    body = JSON.parse(kind.slice("request:".length));
+    return requestRecord(JSON.parse(kind.slice("request:".length)));
   } catch {
     return null;
   }
+}
+
+/** 答过、撤回的请求条目 → 记录行的结论与摘要（新时间线直接拿条目用，手机页经 parseRequestKind）。 */
+export function requestRecord(body: Extract<JournalBody, { kind: "request" }>): RequestRecord {
   const question = body.requestKind === "question";
   const plan = body.subject === "plan";
   const outcome: RequestRecord["outcome"] = body.state === "cancelled" ? "cancelled"

@@ -10,6 +10,7 @@ import { ChatMarkdown, PlainMarkdown } from "../ChatMarkdown";
 import { ErrorBoundary } from "../../ErrorBoundary";
 import { parseUserText, type CrossMessage } from "./localCommand";
 import { parseRequestKind, parseRetryKind } from "../../chat/journal";
+import { RequestRecordRow } from "../chatsession/RequestRecord";
 import { copyPlainText } from "./clipboard";
 import { fmtSpan, stripAnsi } from "./shared";
 import { ChatActionsContext } from "./chatActions";
@@ -656,14 +657,7 @@ function MessageBody({ item, nextStamp = null, latest = false, compactSummary = 
   }
   // 答过、撤回的审批和提问：重开会话后留下的记录（卡片已经不能再答）。
   const request = item.type === "meta" ? parseRequestKind(item.kind) : null;
-  if (request) {
-    return (
-      <div className={"chat-request-record is-" + request.outcome} role="note">
-        <span className="chat-request-record-verdict">{t.chat.requestRecord(request.outcome, request.question, request.plan)}</span>
-        {request.text && <span className="chat-request-record-text">{request.text}</span>}
-      </div>
-    );
-  }
+  if (request) return <RequestRecordRow record={request} />;
   // 中断分隔条：CLI 记下的「用户按了 Esc」，标明上方那轮回复是被打断的、不是自然结束。
   if (item.type === "meta" && item.kind === "interrupted") {
     return <div className="chat-meta"><span />{t.chat.interrupted}<span /></div>;

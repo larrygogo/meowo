@@ -95,7 +95,9 @@ import { openFolderWith, useFolderOpeners } from "./chat/TitleBarTools";
 import { attentionTone, nextAttentionSession } from "./chat/nextAttention";
 import { isBackgroundShell, isSubagentDelegation } from "./chat/shared";
 import { Transcript, type TranscriptAgent } from "./chat/Transcript";
-import { turnActivityOf } from "./chat/toolState";
+import { SessionAliveContext, turnActivityOf } from "./chat/toolState";
+import { JournalTranscript } from "./chatsession/JournalTranscript";
+import type { JournalItem } from "../generated/contracts/JournalItem";
 import { UserMessageNav } from "./chat/UserMessageNav";
 import { TranscriptSearch } from "./chat/TranscriptSearch";
 import { formatReviewComments, type ReviewComment } from "./chat/diffComments";
@@ -2628,9 +2630,12 @@ export function ChatWindow() {
   // 对话会话判断「回合在跑、这句该排队」用它补上那段空档（真机：发出后马上再发一句，第二句没进排队卡片）。
   const [journalTurnRunning, setJournalTurnRunning] = useState(false);
   const journalTurnRunningRef = useRef(false);
+  // 日志条目原样（新时间线 JournalTranscript 只读它）；下面换算出的 items 留给导航、计划面板这些按 ChatItem 读的地方。
+  const [journalList, setJournalList] = useState<JournalItem[] | null>(null);
   const renderJournal = useCallback((timeline: JournalTimeline) => {
     if (journalRef.current !== timeline || activeSessionRef.current !== timeline.sessionId) return;
     const list = timeline.list();
+    setJournalList(list);
     const turnRunning = list.some((item) => item.body.kind === "turn" && item.body.state === "running");
     journalTurnRunningRef.current = turnRunning;
     setJournalTurnRunning(turnRunning);
@@ -2646,6 +2651,7 @@ export function ChatWindow() {
     }
   }, [renderJournal]);
   useEffect(() => {
+    setJournalList(null);
     if (!journalLive) {
       journalRef.current = null;
       journalTurnRunningRef.current = false;
@@ -5605,7 +5611,12 @@ export function ChatWindow() {
             {showHandoffNote && !hasEarlier && (
               <div className="chat-empty is-note">{t.chat.handoffContinued}</div>
             )}
-            <Transcript sessionId={sessionId} items={timelineItems} agent={transcriptAgent} activity={turnActivityOf(tone)} alive={history?.connected ?? false} foldTurns={foldTurns} />
+            {/* 写日志的对话会话：只读日志条目的新时间线；其余会话照旧按 ChatItem 画。 */}
+            {journalList
+              ? <SessionAliveContext.Provider value={history?.connected ?? false}>
+                <JournalTranscript sessionId={sessionId} items={journalList} />
+              </SessionAliveContext.Provider>
+              : <Transcript sessionId={sessionId} items={timelineItems} agent={transcriptAgent} activity={turnActivityOf(tone)} alive={history?.connected ?? false} foldTurns={foldTurns} />}
             {/* 上翻后回到底部的悬浮出口：sticky 钉在滚动视口底缘，贴底时不渲染。
                 附带未读计数——用户据此判断「值不值得现在跳下去」。 */}
             {!atBottom && (

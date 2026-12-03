@@ -71,7 +71,7 @@ type BlockRec = {
 /// 时间与整段复制统一收在回合末尾，对齐 Kimi 的大段回复结构。
 export type TranscriptAgent = { provider: string; name: string; model: string | null };
 
-function TurnFooter({ text, timestamp }: { text: string; timestamp: string | null }) {
+export function TurnFooter({ text, timestamp }: { text: string; timestamp: string | null }) {
   const date = timestamp ? new Date(timestamp) : null;
   const time = date && !Number.isNaN(date.getTime())
     ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })
