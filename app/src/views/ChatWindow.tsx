@@ -96,6 +96,7 @@ import { attentionTone, nextAttentionSession } from "./chat/nextAttention";
 import { isBackgroundShell, isSubagentDelegation } from "./chat/shared";
 import { Transcript, type TranscriptAgent } from "./chat/Transcript";
 import { SessionAliveContext, turnActivityOf } from "./chat/toolState";
+import { sessionCapabilities } from "./session/capabilities";
 import { JournalTranscript } from "./chatsession/JournalTranscript";
 import type { JournalItem } from "../generated/contracts/JournalItem";
 import { UserMessageNav } from "./chat/UserMessageNav";
@@ -242,8 +243,10 @@ export function ChatWindow() {
   // 对话会话（在对话里开的，进程停了也是）：没有终端画面可切，结束后不出恢复门卡，发消息时自动重新打开。
   const chatSurface = history?.acp === true || history?.chatSession === true;
   const chatQueues = chatSurface && history?.chatMidTurnInput !== true;
-  const chatSurfaceRef = useRef(chatSurface);
-  chatSurfaceRef.current = chatSurface;
+  // 会话能做什么（session/capabilities）：下面按能力决定行为，不按会话种类分支。
+  const caps = sessionCapabilities(history);
+  const hasTerminalRef = useRef(caps.terminal);
+  hasTerminalRef.current = caps.terminal;
   // 已停用的「Meowo 托管」会话（托管路线已删，旧库里的只读保留）：门卡换成停用说明，
   // 有原生会话 id 时给「用官方 CLI 打开」（走原生恢复路径）。
   const retiredManaged = history?.retiredManaged ?? null;
@@ -329,13 +332,13 @@ export function ChatWindow() {
     setViewState((prev) => {
       const resolved = typeof next === "function" ? next(prev) : next;
       // 对话会话底下没有终端进程：Ctrl+2、命令面板、各处的「去终端」都留在对话页。
-      return (remoteUi() || chatSurfaceRef.current) && resolved === "terminal" ? "chat" : resolved;
+      return (remoteUi() || !hasTerminalRef.current) && resolved === "terminal" ? "chat" : resolved;
     });
   }, []);
   // 从终端会话切到对话会话时，视图可能还停在终端上。
   useEffect(() => {
-    if (chatSurface) setViewState((prev) => (prev === "terminal" ? "chat" : prev));
-  }, [chatSurface]);
+    if (!caps.terminal) setViewState((prev) => (prev === "terminal" ? "chat" : prev));
+  }, [caps.terminal]);
   // 认领迟迟不来（信任目录询问/登录把 CLI 启动卡住，SessionStart hook 不触发）时，
   // 启动占位下亮「打开终端」出口——那些询问只在终端画面上，对话页看不见。
   // 计时器而非屏幕识别：认领前 provider 未知（history 还是 null），拿不到识别标记，
@@ -1991,7 +1994,7 @@ export function ChatWindow() {
       setPrompt((prev) => (prev === text ? "" : prev.endsWith(`\n${text}`) ? prev.slice(0, -(text.length + 1)) : prev));
     },
     // 对话界面会话没有终端进程可重启：切换由宿主当场做或记到下次打开，不搬草稿、不拦首回合。
-    restarts: (request) => !chatSurface && requestRestarts(request, {
+    restarts: (request) => caps.terminal && requestRestarts(request, {
       sessionId, modelSwitch: chatUi?.model_switch, currentModes: history?.agentModes,
       options: agentsForOptions?.find((agent) => agent.id === provider)?.launch_options,
     }),
@@ -2024,7 +2027,7 @@ export function ChatWindow() {
     modelLabel: (id) => modelCatalog.find((entry) => entry.id === id)?.label ?? id,
   });
   // 对话界面会话没有终端：模式类的终端动作改成只交后端的选择，其余（TUI 模型菜单、思考档命令）不做。
-  deferTerminalRef.current = (action, label) => chatSurface
+  deferTerminalRef.current = (action, label) => !caps.terminal
     ? (action.kind === "mode" ? sessionSettings.request({ label, modes: { [action.dimension]: action.value } }) : undefined)
     : sessionSettings.request({
     label,
@@ -3031,7 +3034,7 @@ export function ChatWindow() {
     // 与底栏模型按钮的可用条件同口径（见下方 .chat-model-select）。
     canSwitchModel: modelPresets.length > 0 || !!modelMenuCommand || switchTargets.length > 0,
     canSwitchPermission: !!permissionDimension,
-    chatSurface,
+    terminal: caps.terminal,
     pullRequest: titlePullRequest,
     openers: folderOpeners,
   });
@@ -3318,7 +3321,7 @@ export function ChatWindow() {
   // 能撤回的用户消息：当前段（接续的前序段不在这个 CLI 进程的上下文里）、非插话、不是发给子代理的（不算主会话的一轮），且空闲时
   // （kimi 的 /undo 只在空闲可用）。运行中整个置空——流式期间 items 每轮都变，不必跟着重算。
   // 撤回命令不带轮数、也不是菜单式的（opencode）只能撤最近一轮，只挂最后一条。
-  const undoAvailable = !!chatUi?.undo && !chatSurface && tone !== "running" && view === "chat";
+  const undoAvailable = !!chatUi?.undo && caps.terminal && tone !== "running" && view === "chat";
   const undoStepwise = chatUi?.undo ? !chatUi.undo.count_arg && !chatUi.undo.menu : false;
   const undoableIds = useMemo(() => {
     if (!undoAvailable) return undefined;
@@ -3874,13 +3877,13 @@ export function ChatWindow() {
     // 手敲撤回命令（OpenCode `/undo`、Kimi `/undo 2`）和消息上的「撤回」走同一条路：先确认（会连带
     // 还原文件的说清楚），撤完把原文放回对话页输入框、清掉 CLI 输入框里那份。原样发出去的话没有
     // 确认，CLI 放回它自己输入框的原文也没人清（走查输入 A4）。
-    const typedUndo = !chatSurface && attachments.length === 0 ? typedUndoTarget(bare, chatUi?.undo, itemsRef.current) : null;
+    const typedUndo = caps.terminal && attachments.length === 0 ? typedUndoTarget(bare, chatUi?.undo, itemsRef.current) : null;
     if (typedUndo) {
       clearSubmittedDraft();
       void undoFrom(typedUndo.id, typedUndo.text);
       return;
     }
-    if (!chatSurface && attachments.length === 0 && (chatUi?.menu_slash_commands ?? []).includes(bare)) {
+    if (caps.terminal && attachments.length === 0 && (chatUi?.menu_slash_commands ?? []).includes(bare)) {
       // 回合在跑时菜单打不开：说的是补全里置灰的那同一句，草稿留着，回合结束后再回车。
       const menu = slashSendAvailability(t, chatUi, bare, toneRef.current);
       if (menu.state === "disabled") { setSendError(menu.reason); return; }
@@ -3891,7 +3894,7 @@ export function ChatWindow() {
     // 下一条消息的按键。改走侧问通道：读下答案挂成卡片、收起覆盖层。运行中也可以问——
     // 这正是它的用处（2.1.314 实测：主任务照跑，侧问单独作答）。
     const sideSpec = chatUi?.side_question;
-    const sideQuestion = sideSpec && !chatSurface && attachments.length === 0 && !history?.background ? sideQuestionText(bare, sideSpec) : null;
+    const sideQuestion = sideSpec && caps.terminal && attachments.length === 0 && !history?.background ? sideQuestionText(bare, sideSpec) : null;
     if (sideSpec && sideQuestion) {
       await withSendGuard(async () => {
         if (!await leaveSubagentViewBeforeWrite()) return false;
@@ -4160,7 +4163,7 @@ export function ChatWindow() {
   // 中断键的写法（按几次、隔多久）见 chat/terminalInput.writeInterruptKeys。
   // 对话界面（ACP）没有终端可写：中断键换成 session/cancel。
   const writeInterruptData = (data: string) => {
-    if (!chatSurface) return writeManagedTerminal(sessionId, data);
+    if (caps.terminal) return writeManagedTerminal(sessionId, data);
     return cancelAcpTurn(sessionId);
   };
   const writeInterrupt = (input: string) =>
@@ -4554,7 +4557,7 @@ export function ChatWindow() {
   // 已停用的「Meowo 托管」会话不看 supported：没绑定原生 id 的读不到原生记录（supported=false），
   // 也得锁住输入框、给出停用说明——托管通道已删，消息发不出去。
   // 目录已删除同样锁住输入框，门卡换成只读说明（见 dirGone）。
-  const composerGated = dirGone || (!!history && !history.background && !chatSurface && history.ptyManaged === false
+  const composerGated = dirGone || (!!history && !history.background && caps.terminal && history.ptyManaged === false
     && (retiredManaged != null || (history.supported && (externalRunning || history.status === "ended"))));
   // CLI 意外退出（二期 #7）：已结束的会话问一次托管终端的定格快照，后端判定为意外退出
   //（退出码非 0、不是用户结束、不在重启窗口内）就把「会话已结束」换成退出码 + 最后几行输出。
@@ -4767,7 +4770,7 @@ export function ChatWindow() {
   // 作答卡（broker 挂起代答）：题面来自挂起路径且会话托管时，卡片就是作答面——
   // 多选/多问题/自定义输入全部可答，不再依赖屏幕识别与排队落键。
   // 对话界面会话没有托管终端（ptyManaged=false），提问由对话宿主收答案，同样可以在卡上答。
-  const questionAnswerable = runtimeRequestBrokerLive(structuredQuestion) && (history?.ptyManaged !== false || chatSurface);
+  const questionAnswerable = runtimeRequestBrokerLive(structuredQuestion) && (history?.ptyManaged !== false || !caps.terminal);
   // 展示形态的题面卡在等终端表单：除了 xterm 可视区，再读后端按 PTY 尺寸重建的屏幕认表单。
   // xterm 网格漂移、可视区不在底部、手机上没有终端时，原先的识别永远等不到表单（11-03 实拍），
   // 见 chat/useQuestionFormProbe。桌面与手机同一条路径。
@@ -5512,8 +5515,8 @@ export function ChatWindow() {
         panelAgentBusy={!panelState.visible && panel.agentBusy}
         panelWaiting={!panelState.visible && panel.permissionWaiting}
         info={!remoteUi() && liveCwd && !panelState.visible ? { open: infoWide ? infoOn : infoFloating, onToggle: toggleInfo } : null}
-        onToggleTerminal={chatSurface ? undefined : () => { const next = view === "terminal" ? "chat" : "terminal"; rememberViewPref(next); setView(next); }}
-        continueInTerminal={chatSurface && chatUi?.fork ? { busy: forkingToTerminal, run: () => void forkToTerminal() } : undefined}
+        onToggleTerminal={!caps.terminal ? undefined : () => { const next = view === "terminal" ? "chat" : "terminal"; rememberViewPref(next); setView(next); }}
+        continueInTerminal={!caps.terminal && chatUi?.fork ? { busy: forkingToTerminal, run: () => void forkToTerminal() } : undefined}
         onError={setSendError}
         onPullRequest={setTitlePullRequest}
       />
@@ -5819,7 +5822,7 @@ export function ChatWindow() {
           {/* 远程：卡本身就是作答面，直接提交。卡内答不了时放行挂起，终端表单经屏幕识别
               变成作答卡回到手机上（此前一律「请在桌面端作答」，手机答不了题）。 */}
           {/* 对话界面会话没有终端可交还：卡就是唯一的作答面，不给「去终端」（按了只会拒掉提问）。 */}
-          {chatSurface ? null : remoteUi()
+          {!caps.terminal ? null : remoteUi()
             ? !questionCardRepresentable && (
               <button type="button" aria-disabled={resolvingApproval || undefined} onClick={() => void sendQuestionToTerminal()}>
                 {t.chat.questionAnswerStepwise}
@@ -6843,7 +6846,7 @@ export function ChatWindow() {
                   ? () => { setModelPickerOpen(false); setModelMarketOpen(true); }
                   : undefined}
                 // 对话会话没有终端画面可去（远程同理），不给死按钮。
-                onGoTerminal={remoteUi() || chatSurface ? undefined : () => { setModelPickerOpen(false); setView("terminal"); }}
+                onGoTerminal={remoteUi() || !caps.terminal ? undefined : () => { setModelPickerOpen(false); setView("terminal"); }}
                 phone={compactChrome}
                 onClose={() => { if (!compactChrome) modelButtonRef.current?.focus(); setModelPickerOpen(false); }}
               />
