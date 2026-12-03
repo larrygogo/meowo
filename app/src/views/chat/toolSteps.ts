@@ -44,10 +44,17 @@ export type ProcessStep =
   | { kind: "thinking"; id: string; /** 还在写（逐块流进来的） */ streaming: boolean }
   | ({ kind: "tool"; id: string } & ToolStep);
 
-// ChatItem 的 tool_use / tool_result 必须能直接当 ToolCall / ToolOutcome 用：后端加字段时这里编译不过就提醒补上。
+// 两个方向都断言（redteam-f6-1 问题 3：只有「extends」一个方向时，后端给 ChatItem 加字段照样编译通过）：
+// - ChatItem 的 tool_use / tool_result 能直接当 ToolCall / ToolOutcome 用（删字段、改名时报错）；
+// - ChatItem 上除 type 外的每个字段 ToolCall / ToolOutcome 都有（加字段时报错，提醒去 journalSteps.ts 补上，
+//   不然终端会话用上新字段、日志会话的卡上没有，两边悄悄分叉）。
 type Assert<T extends true> = T;
-export type _ChatToolIsToolCall = Assert<Extract<ChatItem, { type: "tool_use" }> extends ToolCall ? true : false>;
-export type _ChatResultIsOutcome = Assert<Extract<ChatItem, { type: "tool_result" }> extends ToolOutcome ? true : false>;
+type ChatToolUse = Extract<ChatItem, { type: "tool_use" }>;
+type ChatToolResult = Extract<ChatItem, { type: "tool_result" }>;
+export type _ChatToolIsToolCall = Assert<ChatToolUse extends ToolCall ? true : false>;
+export type _ChatResultIsOutcome = Assert<ChatToolResult extends ToolOutcome ? true : false>;
+export type _ToolCallCoversChat = Assert<[Exclude<keyof ChatToolUse, "type" | keyof ToolCall>] extends [never] ? true : false>;
+export type _ToolOutcomeCoversChat = Assert<[Exclude<keyof ChatToolResult, "type" | keyof ToolOutcome>] extends [never] ? true : false>;
 
 /** 终端会话：一段 ChatItem 里的工具调用按出现顺序配上回执（回执按 tool_use_id 找，同一段里的）。 */
 export function toolStepsOfChat(items: ChatItem[]): ToolStep[] {
