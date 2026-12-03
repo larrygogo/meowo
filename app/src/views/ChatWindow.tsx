@@ -97,6 +97,7 @@ import { isBackgroundShell, isSubagentDelegation } from "./chat/shared";
 import { Transcript, type TranscriptAgent } from "./chat/Transcript";
 import { SessionAliveContext, turnActivityOf } from "./chat/toolState";
 import { sessionCapabilities } from "./session/capabilities";
+import { journalAdmits } from "./chatsession/projection";
 import { JournalTranscript } from "./chatsession/JournalTranscript";
 import type { JournalItem } from "../generated/contracts/JournalItem";
 import { UserMessageNav } from "./chat/UserMessageNav";
@@ -242,6 +243,8 @@ export function ChatWindow() {
   const [history, setHistory] = useState<ChatHistory | null>(null);
   // 插件声明的对话页能力（斜杠命令、撤回、分叉等），按 provider 取；会话能力（下面 caps）也读它。
   const [chatUi, setChatUi] = useState<ChatUi | null>(null);
+  // 对话会话的日志副本（只读日志的新时间线画它；等待中的审批/提问卡也按它出不出）。终端会话为 null。
+  const [journalList, setJournalList] = useState<JournalItem[] | null>(null);
   // 对话会话（在对话里开的，进程停了也是）：没有终端画面可切，结束后不出恢复门卡，发消息时自动重新打开。
   // 会话能做什么（session/capabilities）：下面按能力决定行为，不按会话种类分支。
   const caps = sessionCapabilities(history, chatUi);
@@ -622,12 +625,15 @@ export function ChatWindow() {
   // useApprovalChannel.ts;本组件保留「回应」侧——queuedAnswers 的排队作答（点选的答案
   // 先记下,等屏幕识别确认表单在屏后才落键,绝不向未确认就绪的表单盲写）与 decideApproval。
   const {
-    approval, setApproval, approvalCountdown, approvalTimedOut,
-    structuredQuestion, setStructuredQuestion, liveQuestionId,
+    approval: liveApproval, setApproval, approvalCountdown, approvalTimedOut,
+    structuredQuestion: liveStructuredQuestion, setStructuredQuestion, liveQuestionId,
     approvalAwaitingIds, setApprovalAwaitingIds,
     brokerOwnsReview, setBrokerOwnsReview,
     lastInteractiveQuestionRef, collapsedQuestionIdRef, answeringApprovalIdRef,
   } = useApprovalChannel({ sessionId, activeSessionRef, viewRef, setView, setSendError, onProcessRestart: () => processRestartedRef.current() });
+  // 有日志的会话：卡出不出看日志里这条请求还等不等（journalAdmits），活请求只管作答通道。
+  const approval = liveApproval && journalAdmits(journalList, liveApproval.requestId) ? liveApproval : null;
+  const structuredQuestion = liveStructuredQuestion && journalAdmits(journalList, liveStructuredQuestion.requestId) ? liveStructuredQuestion : null;
   // 有卡片待处理时输入框怎么办：五家、两条通道同一条规则，见 chat/composerCardLock。
   // 发送是否被拦、控件是否停用、说明用哪一句，都从这一个结果取。
   const screenCard = terminalAttention ?? dismissedAttention;
@@ -2634,7 +2640,6 @@ export function ChatWindow() {
   const [journalTurnRunning, setJournalTurnRunning] = useState(false);
   const journalTurnRunningRef = useRef(false);
   // 日志条目原样（新时间线 JournalTranscript 只读它）；下面换算出的 items 留给导航、计划面板这些按 ChatItem 读的地方。
-  const [journalList, setJournalList] = useState<JournalItem[] | null>(null);
   const renderJournal = useCallback((timeline: JournalTimeline) => {
     if (journalRef.current !== timeline || activeSessionRef.current !== timeline.sessionId) return;
     const list = timeline.list();

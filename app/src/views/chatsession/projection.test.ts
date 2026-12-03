@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JournalItem } from "../../generated/contracts/JournalItem";
-import { lastTextIndex, pendingRequests, projectTurns, turnCopyText, turnDurationMs } from "./projection";
+import { journalAdmits, lastTextIndex, pendingRequests, projectTurns, turnCopyText, turnDurationMs } from "./projection";
 
 let ord = 0;
 const item = (id: string, body: JournalItem["body"], turnId: string | null = "t1", at = 0): JournalItem => {
@@ -60,5 +60,15 @@ describe("对话时间线投影", () => {
   it("只有回合行、还没内容的在跑回合也保留（显示进行中）；结束了的空回合不画", () => {
     expect(projectTurns([turn("t1", "running")])).toHaveLength(1);
     expect(projectTurns([turn("t0", "completed")])).toHaveLength(0);
+  });
+
+  it("等待卡出不出看日志：还在等才出，答过/撤回就收；没有日志的会话照活请求", () => {
+    const req = (state: "pending" | "resolved" | "cancelled") =>
+      item("request:r1", { kind: "request", requestId: "r1", requestKind: "approval", toolName: "Bash", title: "rm", input: "{}", state });
+    expect(journalAdmits([req("pending")], "r1")).toBe(true);
+    expect(journalAdmits([req("resolved")], "r1")).toBe(false);
+    expect(journalAdmits([req("cancelled")], "r1")).toBe(false);
+    expect(journalAdmits([req("pending")], "r2")).toBe(false);
+    expect(journalAdmits(null, "r1")).toBe(true);
   });
 });

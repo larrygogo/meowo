@@ -130,3 +130,12 @@ export function lastTextIndex(segments: Segment[]): number {
 export function pendingRequests(list: JournalItem[]): JournalItem[] {
   return list.filter((item) => item.body.kind === "request" && item.body.state === "pending");
 }
+
+/** 等待作答的卡由日志决定出不出：日志里这条请求还在等才画卡，答过、撤回、在别处（手机）答掉的，
+ *  日志一推结局卡就收，不等活请求那边轮询。没有日志的会话（终端会话）不受影响。
+ *  活请求只提供作答通道，日志是出不出卡的唯一依据。 */
+export function journalAdmits(list: JournalItem[] | null, requestId: string | null | undefined): boolean {
+  if (!list) return true;
+  if (!requestId) return false;
+  return list.some((item) => item.body.kind === "request" && item.body.requestId === requestId && item.body.state === "pending");
+}
