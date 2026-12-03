@@ -6,7 +6,7 @@
 
 import { useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
 import { COMPACTING_ACTIVITY } from "../../activity";
-import { clearChatContext, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
+import { agentName as apiAgentName, clearChatContext, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
 import { busyProps } from "../../busyButton";
 import { journalToChatItems } from "../../chat/journal";
 import { formatBackendError } from "../../i18n/errors";
@@ -14,7 +14,10 @@ import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
 import { icClock } from "../../icons/glyphs.chat";
 import { remoteUi } from "../../remoteMode";
+import { openAgentSettings } from "../../settingsNav";
 import { CardAnnouncer } from "../chat/cardAnnouncer";
+import { chatFailureText } from "../chat/chatFailure";
+import { WelcomePanel, type WelcomeInfo } from "../chat/WelcomePanel";
 import { ChatActionsContext, type ChatActions } from "../chat/chatActions";
 import { chatHostCommand, chatSlashRows, matchEffort, type ChatHostCommand, type ChatSlashRow } from "../chat/chatSlashCommands";
 import { cardLockHint, composerCardLock } from "../chat/composerCardLock";
@@ -31,7 +34,7 @@ import { runningPlaceholder, runningSendMode } from "../chat/sendCopy";
 import { SessionAliveContext, turnActivityOf } from "../chat/toolState";
 import { TranscriptSearch } from "../chat/TranscriptSearch";
 import { useOverlayMetrics } from "../chat/useOverlayMetrics";
-import { countsAsUnseen, useStickToBottom } from "../chat/useStickToBottom";
+import { ANCHOR_PX, countsAsUnseen, useStickToBottom } from "../chat/useStickToBottom";
 import { UserMessageNav } from "../chat/UserMessageNav";
 import { ChevronDownIcon } from "../sticker/icons";
 import { ChatComposer, type ComposerDraft } from "./ChatComposer";
@@ -73,8 +76,9 @@ type Props = {
   foldTurns: boolean;
   searchOpen: boolean;
   onCloseSearch: () => void;
-  /** 一条都没有时显示什么（欢迎面板等由外壳给）。 */
-  empty: ReactNode;
+  /** 一条都没有时的欢迎面板（起手提示、命令）；没有就只说一句还没有内容。 */
+  welcome: WelcomeInfo | null;
+  onPickStarter: (text: string) => void;
   lead: LeadTaskState;
   leadTab: LeadTabLink | null;
   /** 目录已删：只读回看，输入区换成说明。 */
@@ -94,12 +98,14 @@ type Props = {
   starred?: { id: string; label: string; detail: string }[];
   onModelMore?: () => void;
   onPickOther?: (id: string) => void;
+  /** 外壳的模型市场选中了这家的模型：交给这里的设置。 */
+  pickModelRef: MutableRefObject<((id: string) => void) | null>;
 };
 
 export function ChatSessionPage(props: Props) {
   const {
     sessionId, history, setHistory, journal, tone, chatUi, provider, cwd, agents, agentName, draft,
-    sendError, sendErrorExit, setSendError, phone, active, foldTurns, searchOpen, onCloseSearch, empty,
+    sendError, sendErrorExit, setSendError, phone, active, foldTurns, searchOpen, onCloseSearch,
   } = props;
   const t = useT();
   const list = journal.list;
@@ -126,6 +132,26 @@ export function ChatSessionPage(props: Props) {
     setSendError: (message) => setSendError(message),
     moveTo: props.onReset,
   });
+
+  props.pickModelRef.current = settings.pickModel;
+
+  // 对话进程报的失败（回合出错、未登录、服务商拒绝）显示在输入框下的错误条；同一条只上屏一次。
+  // 未登录给去设置登录的入口（登录流程在设置 › Agent）。等 Agent 名单到了再上屏，免得名字退回成 id。
+  const shownFailureRef = useRef<{ session: number; seq: number } | null>(null);
+  const failure = history?.acpFailure ?? null;
+  useEffect(() => {
+    if (!failure || !agents) return;
+    const seen = shownFailureRef.current;
+    if (seen && seen.session === sessionId && seen.seq === failure.seq) return;
+    shownFailureRef.current = { session: sessionId, seq: failure.seq };
+    setSendError(
+      chatFailureText(failure, apiAgentName(agents, provider ?? ""), t),
+      failure.kind === "auth" && !remoteUi()
+        ? { actions: [{ label: t.chat.acpFailureLogin, run: () => { if (provider) openAgentSettings(provider); } }] }
+        : null,
+    );
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 按失败序号上屏一次，文案取当下
+  }, [failure?.seq, sessionId, agents]);
 
   // 斜杠列表：Meowo 自己执行的几条 + Agent 报的目录。切模式的命令由插件声明；把那一栏固定在启动时的不列。
   const slash: ChatSlashRow[] | null = history
@@ -267,7 +293,7 @@ export function ChatSessionPage(props: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const contentCount = useMemo(() => items.reduce((n, item) => n + (countsAsUnseen(item) ? 1 : 0), 0), [items]);
-  const { followRef, touchingRef, atBottom, onScroll, jumpToLatest, resetForSession, unseenCount } =
+  const { followRef, touchingRef, atBottom, setAtBottom, onScroll, jumpToLatest, resetForSession, unseenCount } =
     useStickToBottom({ scrollRef, visible: active, timelineItems: items, contentCount });
   useEffect(() => { resetForSession(); }, [sessionId, resetForSession]);
   useOverlayMetrics({ overlayRef, scrollRef, followRef, touchingRef });
@@ -278,12 +304,26 @@ export function ChatSessionPage(props: Props) {
   const loadEarlier = async () => {
     if (loadingEarlier) return;
     const el = scrollRef.current;
-    const before = el ? el.scrollHeight - el.scrollTop : 0;
+    const prevHeight = el?.scrollHeight ?? 0;
+    const prevTop = el?.scrollTop ?? 0;
     setLoadingEarlier(true);
     setEarlierError(false);
     try {
       await journal.loadEarlier();
-      requestAnimationFrame(() => { if (el) el.scrollTop = el.scrollHeight - before; });
+      // 跳过一次自动吸底，否则用户会被弹回最新消息；落位后按位置重算吸底状态（同终端会话的做法）。
+      followRef.current = false;
+      requestAnimationFrame(() => {
+        const node = scrollRef.current;
+        if (!node) return;
+        // 保位是程序化定位：必须瞬移，smooth 会把「保持原位」动画成一次上下滑动。
+        const behavior = node.style.scrollBehavior;
+        node.style.scrollBehavior = "auto";
+        node.scrollTop = prevTop + (node.scrollHeight - prevHeight);
+        node.style.scrollBehavior = behavior;
+        const at = node.scrollHeight - node.scrollTop - node.clientHeight <= ANCHOR_PX;
+        followRef.current = at;
+        setAtBottom(at);
+      });
     } catch {
       setEarlierError(true);
     } finally {
@@ -357,7 +397,9 @@ export function ChatSessionPage(props: Props) {
         {!ready ? (
           <div className="chat-loading" role="status"><span className="chat-model-spinner" aria-hidden="true" /><span>{t.chat.loadingConversation}</span></div>
         ) : shown.length === 0 && !running ? (
-          <div className="chat-empty">{empty}</div>
+          <div className="chat-empty">{props.welcome
+            ? <WelcomePanel info={props.welcome} commands={(slash ?? []).map((command) => command.name)} mention={chatUi?.attachment_mention ?? false} onPick={props.onPickStarter} />
+            : t.chat.empty}</div>
         ) : <>
           {journal.hasMore && <>
             <div ref={sentinelRef} className="chat-earlier-sentinel" aria-hidden="true" />
