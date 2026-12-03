@@ -1845,7 +1845,7 @@ export function ChatWindow() {
     const configured = modelCatalog.find((entry) => entry.id === id);
     // 对话界面会话没有终端菜单可开：清单里的模型一律交给后端（写进存档，下次打开会话时生效；
     // 对话里切不了的家照实报错）。
-    if (chatSurface) {
+    if (caps.settingsViaHost) {
       const reported = acpModels.find((entry) => entry.id === id);
       if (reported) sessionSettings.request({ model: { id: reported.id, label: reported.label }, label: reported.label });
       else if (configured) sessionSettings.request({ model: { id: configured.id, label: configured.label }, label: configured.label });
@@ -1967,7 +1967,7 @@ export function ChatWindow() {
   const deferTerminalRef = useRef<(action: TerminalAction, label: string) => void>(() => {});
   // 切模型 / 模式（清单预先列好、选中按机制生效、在跑时排到这一轮之后，见 useSessionSettings）。
   const sessionSettings = useSessionSettings({
-    chatHost: chatSurface,
+    chatHost: caps.settingsViaHost,
     sessionId,
     tone,
     history,
@@ -2035,7 +2035,7 @@ export function ChatWindow() {
     ...(action.kind === "mode" ? { modes: { [action.dimension]: action.value } } : {}),
   });
   // 对话界面会话：切换做完后重读存档，底栏按它显示（chatModeStates）。
-  const chatSettingsApplying = chatSurface && sessionSettings.applying;
+  const chatSettingsApplying = caps.settingsViaHost && sessionSettings.applying;
   const chatSettingsWasApplying = useRef(false);
   useEffect(() => {
     const was = chatSettingsWasApplying.current;
@@ -2046,7 +2046,7 @@ export function ChatWindow() {
     return () => { cancelled = true; };
   }, [chatSettingsApplying, sessionId]);
   // Agent 上报的模式变了（批准计划后宿主切回权限档、关掉存档里的计划开关）：存档也跟着重读，底栏不停在「计划」。
-  const reportedModesKey = chatSurface ? JSON.stringify(history?.agentModes ?? null) : "";
+  const reportedModesKey = caps.settingsViaHost ? JSON.stringify(history?.agentModes ?? null) : "";
   useEffect(() => {
     if (!reportedModesKey || sessionId <= 0) return;
     let cancelled = false;
@@ -4329,14 +4329,14 @@ export function ChatWindow() {
   const acpEffortLevels = acpCurrentModel?.efforts.length ? acpCurrentModel.efforts : acpOptions?.efforts ?? [];
   // Agent 没报（Codex 的模型清单走 model/list）时用清单里当前模型自带的档位。
   const catalogModel = modelCatalog.find((entry) => entry.id === currentPresetId(modelCatalog, history?.model)) ?? null;
-  const effortMenu = chatSurface
+  const effortMenu = caps.settingsViaHost
     ? acpEffortLevels.length > 0
       ? { via: "service" as const, levels: acpEffortLevels, model: { id: acpCurrentModel?.id ?? "", label: acpCurrentModel?.label ?? history?.model ?? "" } }
       : catalogModel && catalogModel.efforts.length > 1
         ? { via: "service" as const, levels: catalogModel.efforts, model: { id: catalogModel.id, label: catalogModel.label } }
         : null
     : effortEntry(chatUi, catalogModel);
-  const shownEffort = chatSurface ? acpOptions?.effort ?? history?.effort ?? null : history?.effort ?? null;
+  const shownEffort = caps.settingsViaHost ? acpOptions?.effort ?? history?.effort ?? null : history?.effort ?? null;
   const pickEffort = (level: string) => {
     if (effortMenu?.via === "service" && effortMenu.model) {
       sessionSettings.request({ model: { ...effortMenu.model, effort: level }, label: effortLabel(level) });
@@ -6493,9 +6493,9 @@ export function ChatWindow() {
             // 会话服务、Kimi 权限与 Antigravity 审批带参重启接回。菜单每档是统一说法 + 一句话说明 + CLI 原名小字。
             const switchable = (agentsForOptions?.find((agent) => agent.id === provider)?.launch_options ?? [])
               .filter((option) => option.switch !== "launch_only" && option.choices.some((choice) => choice.traits));
-            const states = chatSurface
+            const states = caps.settingsViaHost
               ? chatModeStates(
-                history?.agentModes,
+                history?.agentModes ?? [],
                 storedSelections,
                 [...modeControls.map((control) => control.dimension), ...switchable.map((option) => option.id)],
                 modeControls.find((control) => (control.screen_markers ?? []).some((marker) => marker.value === "plan"))?.dimension,
@@ -6505,7 +6505,7 @@ export function ChatWindow() {
             for (const option of switchable) if (!dimensions.includes(option.id)) dimensions.push(option.id);
             for (const state of states) if (!dimensions.includes(state.dimension)) dimensions.push(state.dimension);
             // 对话里切不了的栏（ACP 家的计划开关）不显示：点了也只会报错。
-            const fixed = new Set(chatSurface ? history?.acpFixedModes ?? [] : []);
+            const fixed = new Set(caps.settingsViaHost ? history?.acpFixedModes ?? [] : []);
             return dimensions.filter((dimension) => !fixed.has(dimension)).map((dimension) => {
               const control = controls.get(dimension);
               const state = states.find((mode) => mode.dimension === dimension);
@@ -6569,7 +6569,7 @@ export function ChatWindow() {
               // 对话界面会话不按终端的切换机制判（排队、收紧要新建会话）：宿主当场切或照实说不行。
               const menuAvailability = modeMenuAvailability(t, {
                 launchOption: resumePick ? null : launchOption, control, options, tone,
-                currentValue: state?.value ?? null, skip: resumePick || chatSurface,
+                currentValue: state?.value ?? null, skip: resumePick || caps.settingsViaHost,
               });
               const buttonAvailability = options.length === 0 && interactive
                 ? controlAvailability(t, { mechanism: modeButtonMechanism(control), tone }) : null;
@@ -6706,7 +6706,7 @@ export function ChatWindow() {
                         if (active) return; // 已经是这个模式，别白按一圈
                         // 对话界面会话：不按终端快捷键、不走会话服务，交给后端当场切，切不了当场的
                         // 照实说下次打开生效（acp::apply_selection_change）。
-                        if (viaSettings || chatSurface) {
+                        if (viaSettings || caps.settingsViaHost) {
                           sessionSettings.request({ modes: { [dimension]: String(option.value) }, label: viewOf(String(option.value))?.short ?? option.label });
                           return;
                         }
@@ -6781,7 +6781,7 @@ export function ChatWindow() {
                 // 开菜单顺带发起静默探测学清单;有「切换引擎」分组时不自动探测(跨 provider
                 // 切换不该被探测门槛拖住),菜单里保留显式的探测入口。
                 // 配置目录已列出模型（kimi）就不探测：清单现成，弹 CLI 菜单只会把就地菜单换掉。
-                if (opening && !chatSurface && !modelDropdownReady && !modelProbing && !modelProbeFailed
+                if (opening && !caps.settingsViaHost && !modelDropdownReady && !modelProbing && !modelProbeFailed
                   && modelMenuCommand && switchTargets.length === 0 && modelCatalog.length === 0
                   && controlAvailability(t, { mechanism: modelListMechanism(chatUi), tone }).state === "available") {
                   void probeModelMenu();
@@ -6824,7 +6824,7 @@ export function ChatWindow() {
                 } : undefined}
                 {...modelMenuAvailability}
                 // 对话界面会话切模型、思考档走协议请求，不改 CLI 的默认配置，不提示。
-                savesDefault={chatSurface ? undefined : savesDefaultHint(t, chatUi, { model: modelPresets.length > 0, effort: effortMenu?.via === "command" })}
+                savesDefault={caps.settingsViaHost ? undefined : savesDefaultHint(t, chatUi, { model: modelPresets.length > 0, effort: effortMenu?.via === "command" })}
                 // 模型市场里收藏过的其他引擎（对照 Kimi 菜单顶部的「已收藏」）：常用的跨引擎切换不必每次进市场找。
                 starred={(() => {
                   const marks = readStarred();
@@ -6840,7 +6840,7 @@ export function ChatWindow() {
                 onSelect={(id) => { if (!compactChrome) modelButtonRef.current?.focus(); onModelPick(id); }}
                 // 有切换目标时不自动探测（会往终端写 /model、弹 TUI 菜单），清单没学到就给显式入口：
                 // 点一次学会，按 CLI 版本缓存，之后打开即是现成清单（Kimi 同款体验）。
-                onLoad={!chatSurface && modelMenuCommand && modelCatalog.length === 0 && !modelDropdownReady && !modelProbeFailed ? () => void probeModelMenu() : undefined}
+                onLoad={!caps.settingsViaHost && modelMenuCommand && modelCatalog.length === 0 && !modelDropdownReady && !modelProbeFailed ? () => void probeModelMenu() : undefined}
                 // 其他引擎、或清单长到需要搜索时，才值得进模型市场；否则「更多」和眼前这份一模一样。
                 onMore={switchTargets.length > 0 || modelPresets.length > 8
                   ? () => { setModelPickerOpen(false); setModelMarketOpen(true); }
