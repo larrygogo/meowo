@@ -684,7 +684,14 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
                 ),
                 // 正在重试：分隔行，meta 只有 kind 一个字段，标签和原因编进去（同 handoff: 前缀的做法）。
                 "retry" => out.push(ChatItem::Meta { id, timestamp, kind: retry_kind(label.as_deref(), text), compaction: None }),
-                _ => {}
+                "clear" => out.push(ChatItem::Meta { id, timestamp, kind: "context-cleared".into(), compaction: None }),
+                // notice 和读不懂的 presentation：按普通提示行显示（契约 JournalBody 注释的约定），同前端 noticeKind。
+                _ => {
+                    let shown = if text.is_empty() { label.clone().unwrap_or_default() } else { text.clone() };
+                    if !shown.is_empty() {
+                        out.push(ChatItem::Meta { id, timestamp, kind: format!("notice:{shown}"), compaction: None });
+                    }
+                }
             },
             // 答过、撤回的审批和提问：一行记录（重开会话也在）。等待中的卡由审批表弹出，这里不重复画。
             JournalBody::Request { state, .. } if *state != meowo_protocol::journal::JournalRequestState::Pending => {
@@ -755,6 +762,23 @@ mod tests {
         let ms = stamp_ms("2026-11-04T07:12:03.123Z").unwrap();
         assert_eq!(ms_stamp(ms), "2026-11-04T07:12:03Z");
         assert_eq!(stamp_ms("昨天"), None);
+    }
+
+    /// 清空、普通提示和读不懂的 presentation 不丢（redteam-10 F2：契约注释写「按普通提示显示」，以前直接丢）。
+    #[test]
+    fn clear_notice_and_unknown_status_reach_the_timeline() {
+        let item = |id: &str, body: JournalBody| JournalItem { id: id.into(), ord: 1, seq: 1, created_at: 0, updated_at: 0, turn_id: None, body };
+        let status = |text: &str, label: Option<&str>, presentation: &str| JournalBody::Status { text: text.into(), label: label.map(Into::into), presentation: presentation.into() };
+        let kinds: Vec<String> = to_chat_items(&[
+            item("c", status("", None, "clear")),
+            item("n", status("已切到只读", None, "notice")),
+            item("u", status("", Some("新来的提示"), "someday")),
+            item("e", status("", None, "someday")),
+        ])
+        .into_iter()
+        .map(|i| match i { ChatItem::Meta { kind, .. } => kind, other => panic!("{other:?}") })
+        .collect();
+        assert_eq!(kinds, ["context-cleared", "notice:已切到只读", "notice:新来的提示"]);
     }
 
     #[test]

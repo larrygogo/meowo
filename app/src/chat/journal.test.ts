@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { JournalBatch } from "../generated/contracts/JournalBatch";
 import type { JournalItem } from "../generated/contracts/JournalItem";
 import { editOutcome } from "../views/chat/ToolActivity";
-import { JournalTimeline, journalToChatItems, parseRequestKind, parseRetryKind } from "./journal";
+import { JournalTimeline, journalToChatItems, parseNoticeKind, parseRequestKind, parseRetryKind } from "./journal";
 
 const msg = (id: string, ord: number, seq: number, text: string, role: "user" | "assistant" = "assistant"): JournalItem => ({
   id, ord, seq, createdAt: 0, updatedAt: 0, body: { kind: "message", role, text },
@@ -173,5 +173,23 @@ describe("审批与提问记录", () => {
   it("提问记录显示答案", () => {
     const q = req("resolved", { requestKind: "question", toolName: "AskUserQuestion", title: "AskUserQuestion", answer: JSON.stringify({ "用哪个？": "方案 A" }) });
     expect(record(q)).toMatchObject({ outcome: "answered", question: true, text: "方案 A" });
+  });
+});
+
+describe("状态条目：清空、普通提示、读不懂的", () => {
+  // redteam-10 F2：契约 JournalBody 注释写「读不懂的按普通提示显示」，以前直接丢。
+  it("清空画成已清空分隔行，提示和未知种类按文字分隔行，空的不画", () => {
+    const status = (id: string, text: string, presentation: string, label?: string): JournalItem => ({
+      id, ord: 1, seq: 1, createdAt: 0, updatedAt: 0, body: { kind: "status", text, presentation, ...(label ? { label } : {}) },
+    });
+    const kinds = journalToChatItems([
+      status("c", "", "clear"),
+      status("n", "已切到只读", "notice"),
+      status("u", "", "someday", "新来的提示"),
+      status("e", "", "someday"),
+    ]).map((item) => (item.type === "meta" ? item.kind : item.type));
+    expect(kinds).toEqual(["context-cleared", "notice:已切到只读", "notice:新来的提示"]);
+    expect(parseNoticeKind("notice:已切到只读")).toBe("已切到只读");
+    expect(parseNoticeKind("retry:{}")).toBeNull();
   });
 });

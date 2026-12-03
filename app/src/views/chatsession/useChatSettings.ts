@@ -124,10 +124,14 @@ export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, 
     : modelPresets.length > 0
       ? modelPresets.map((preset) => ({ id: preset.id, label: preset.label, desc: t.chat.modelDesc[preset.id] ?? undefined }))
       : modelCatalog.map((entry) => ({ id: entry.id, label: entry.label, group: entry.group, desc: entry.uncertain ? t.modes.uncertain : undefined }));
+  // 进程没开着时 Agent 没报、会话记录里也没有模型：退回存档里用户选的（redteam-10 F1：选了 Sonnet 按钮仍写「模型」）。
+  const storedModel = storedSelections.model || null;
   const currentModelId = acpModels.length > 0
     ? acpOptions?.model ?? null
-    : currentPresetId(modelPresets.length > 0 ? modelPresets : modelCatalog, history?.model, history?.contextWindow);
-  const modelLabel = acpCurrentModel?.label || history?.model || null;
+    : currentPresetId(modelPresets.length > 0 ? modelPresets : modelCatalog, history?.model, history?.contextWindow)
+      ?? (history?.model ? null : storedModel);
+  const modelLabel = acpCurrentModel?.label || history?.model
+    || (storedModel ? models.find((model) => model.id === storedModel)?.label ?? storedModel : null);
 
   return {
     settings, storedSelections, dynamicModeChoices, permissionOption, switchable, states, modeControls,

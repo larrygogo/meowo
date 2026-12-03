@@ -213,6 +213,15 @@ export function retryKind(label: string | null, text: string): string {
 }
 
 /** 反解重试分隔行；不是重试行返回 null。 */
+/** 普通提示行的 meta kind：`notice:` 加原文（meta 只有 kind 一个字段，同 retry:）。 */
+export function noticeKind(text: string): string {
+  return `notice:${text}`;
+}
+
+export function parseNoticeKind(kind: string): string | null {
+  return kind.startsWith("notice:") ? kind.slice("notice:".length) : null;
+}
+
 export function parseRetryKind(kind: string): { label: string | null; text: string } | null {
   if (!kind.startsWith("retry:")) return null;
   try {
@@ -271,6 +280,9 @@ export function journalToChatItems(items: JournalItem[]): ChatItem[] {
         else if (body.presentation === "plan") pushTool(out, item, { name: "update_plan", kind: "other", summary: planTitle(body.text), plan: body.text }, { text: "", state: "completed" });
         // 正在重试：分隔行，编码同后端 journal::retry_kind。
         else if (body.presentation === "retry") out.push({ type: "meta", id, timestamp, kind: retryKind(body.label ?? null, body.text) });
+        else if (body.presentation === "clear") out.push({ type: "meta", id, timestamp, kind: "context-cleared" });
+        // notice 和读不懂的 presentation：按普通提示行显示（契约 JournalBody 的约定），编码同后端 journal::notice_kind。
+        else if (body.text || body.label) out.push({ type: "meta", id, timestamp, kind: noticeKind(body.text || body.label || "") });
         break;
       // 答过、撤回的审批和提问：一行记录（同后端）。等待中的卡由审批表弹出，这里不重复画。
       case "request":

@@ -9,7 +9,7 @@ import { allowImagePreview, type ChatItem } from "../../api";
 import { ChatMarkdown, PlainMarkdown } from "../ChatMarkdown";
 import { ErrorBoundary } from "../../ErrorBoundary";
 import { parseUserText, type CrossMessage } from "./localCommand";
-import { parseRequestKind, parseRetryKind } from "../../chat/journal";
+import { parseNoticeKind, parseRequestKind, parseRetryKind } from "../../chat/journal";
 import { RequestRecordRow } from "../chatsession/RequestRecord";
 import { copyPlainText } from "./clipboard";
 import { fmtSpan, stripAnsi } from "./shared";
@@ -651,6 +651,10 @@ function MessageBody({ item, nextStamp = null, latest = false, compactSummary = 
   }
   // 正在重试：Agent 连不上模型服务、自己在重试（ACP session_info_update 或回复里的重试提示），
   // 不是卡死；标签是累计次数，正文是最近一次原因。
+  const notice = item.type === "meta" ? parseNoticeKind(item.kind) : null;
+  if (notice !== null) {
+    return <div className="chat-meta"><span />{notice}<span /></div>;
+  }
   const retry = item.type === "meta" ? parseRetryKind(item.kind) : null;
   if (retry) {
     return <div className="chat-meta is-retry" role="status"><span />{t.chat.retryDivider(retry.label ? Number(retry.label) || null : null, retry.text)}<span /></div>;
