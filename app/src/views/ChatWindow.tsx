@@ -240,11 +240,12 @@ export function ChatWindow() {
   useShowWhenReady();
   const [sessionId, setSessionId] = useState(initialSessionId);
   const [history, setHistory] = useState<ChatHistory | null>(null);
+  // 插件声明的对话页能力（斜杠命令、撤回、分叉等），按 provider 取；会话能力（下面 caps）也读它。
+  const [chatUi, setChatUi] = useState<ChatUi | null>(null);
   // 对话会话（在对话里开的，进程停了也是）：没有终端画面可切，结束后不出恢复门卡，发消息时自动重新打开。
-  const chatSurface = history?.acp === true || history?.chatSession === true;
-  const chatQueues = chatSurface && history?.chatMidTurnInput !== true;
   // 会话能做什么（session/capabilities）：下面按能力决定行为，不按会话种类分支。
-  const caps = sessionCapabilities(history);
+  const caps = sessionCapabilities(history, chatUi);
+  const chatQueues = caps.queuesMidTurn;
   const hasTerminalRef = useRef(caps.terminal);
   hasTerminalRef.current = caps.terminal;
   // 已停用的「Meowo 托管」会话（托管路线已删，旧库里的只读保留）：门卡换成停用说明，
@@ -1007,7 +1008,6 @@ export function ChatWindow() {
   // 对话页能力由安装实况组装（基础命令 ∪ 用户/项目命令 ∪ 当前会话 runtime skill 清单），
   // 按 provider+cwd 查询——换会话、换项目都重取，装了新命令下次打开就见。
   // 未知 provider / 查询未回时为空：不补全、不给菜单，宁缺毋滥。
-  const [chatUi, setChatUi] = useState<ChatUi | null>(null);
   // 回合在跑时发出的话去哪：回合中接不住话的对话会话（ACP 各家，适配器能力 mid_turn_input=false）进宿主
   // 队列、回合结束后发；Claude、Codex 的对话照旧直接发，CLI 自己并进当前回合。
   const sendMode = chatQueues ? "queue" as const : runningSendMode(chatUi);
@@ -1595,7 +1595,7 @@ export function ChatWindow() {
   const acpCurrentModel = acpModels.find((model) => model.id === acpOptions?.model) ?? null;
   // 对话界面会话的斜杠列表：Meowo 自己执行的几条 + Agent 自己报的目录（终端那份固定表不适用）。
   // 切模式的命令（`/plan`、`/default`）由插件声明；这家把那一栏固定在启动时的不列。
-  const chatSlash = history && chatSurface
+  const chatSlash = history && caps.agentSlashCatalog
     ? chatSlashRows(history.acpCommands, {
       modes: (chatUi?.chat_host_commands.modes ?? []).filter((mode) => !(history.acpFixedModes ?? []).includes(mode.option)),
       fork: history.acpFork || (!history.acp && !!chatUi?.fork),
@@ -1623,7 +1623,7 @@ export function ChatWindow() {
   /// 补全里的这一项此刻选不了的原因（回合在跑时要开 CLI 菜单的命令）；选得了回 null。
   /// 对话界面会话没有 CLI 菜单，一律选得了（回合中的 /clear、/compact 发送时再说明）。
   const slashBlocked = (name: string): string | null => {
-    if (chatSurface) return null;
+    if (caps.agentSlashCatalog) return null;
     const entry = slashEntryAvailability(t, chatUi, name, tone);
     return entry.state === "disabled" ? entry.reason : null;
   };
@@ -3317,7 +3317,7 @@ export function ChatWindow() {
       return false;
     }
   };
-  sendTextRef.current = chatSurface ? sendChatText : sendText;
+  sendTextRef.current = caps.hostSend ? sendChatText : sendText;
   // 能撤回的用户消息：当前段（接续的前序段不在这个 CLI 进程的上下文里）、非插话、不是发给子代理的（不算主会话的一轮），且空闲时
   // （kimi 的 /undo 只在空闲可用）。运行中整个置空——流式期间 items 每轮都变，不必跟着重算。
   // 撤回命令不带轮数、也不是菜单式的（opencode）只能撤最近一轮，只挂最后一条。
@@ -3570,7 +3570,7 @@ export function ChatWindow() {
     try {
       // 分叉出来的终端与当前终端同尺寸（写死的话首屏先按占位宽度排版，挂上后再整屏重排）。
       // 对话界面会话分出来的也是对话会话（Claude --fork-session、Codex thread/fork、ACP session/fork）。
-      if (chatSurface) {
+      if (caps.hostSend) {
         resetTo(await forkChatSession(sessionId));
         return;
       }
@@ -3860,9 +3860,9 @@ export function ChatWindow() {
     // 改走菜单识别通道——与「切换模型」按钮同一条路。只认精确命中（带参数的
     // `/model sonnet` 是内联执行，不弹菜单，照常发送）。
     const bare = prompt.trim();
-    // 对话会话：Meowo 自己执行的几条命令在这里处理，其余原样发给 Agent（下面的 chatSurface 分支）。
+    // 对话会话：Meowo 自己执行的几条命令在这里处理，其余原样发给 Agent（下面 hostSend 那段）。
     // 终端那套（手敲撤回、CLI 菜单识别、侧问）都要写终端，对话会话没有终端，一律不走。
-    if (chatSurface && attachments.length === 0 && chatSlash) {
+    if (caps.agentSlashCatalog && attachments.length === 0 && chatSlash) {
       // 进程停了（应用重启后）顺手在后台重新打开：模型、思考档这些要它报。/clear、/fork 不等它。
       if (!history?.acp) void ensureChatOpen().catch(() => {});
       const host = chatHostCommand(bare, chatSlash);
@@ -3916,7 +3916,7 @@ export function ChatWindow() {
     }
     // 对话界面（ACP）会话没有终端：整句经 session/prompt 发给宿主持有的 `<cli> acp` 进程，回复照常
     // 落进 CLI 自己的会话存储，本页的轮询照常显示。附件以路径附在正文后（agent 自己去读文件）。
-    if (chatSurface) {
+    if (caps.hostSend) {
       // 回合在跑（或停止后还有排着的）：先进宿主队列，和终端会话同一张排队卡片，能看、能改、能撤，
       // 按先后在回合结束后发出（Orca 同样由宿主排队投递）。
       if (chatQueues && _queueId == null && (toneRef.current === "running" || journalTurnRunningRef.current || queueHeldByStop)) {
@@ -5476,7 +5476,7 @@ export function ChatWindow() {
             onToggleStar={toggleStar}
             onRename={() => setRenaming(true)}
             // 目录已删：分叉与恢复命令都要在原目录里跑，注定失败，不给入口。
-            onFork={(chatSurface ? history.acpFork : chatUi?.fork) && sessionId > 0 && !dirGone ? () => void forkCurrent() : undefined}
+            onFork={caps.fork && sessionId > 0 && !dirGone ? () => void forkCurrent() : undefined}
             onCopyResume={resumeCommand && !remoteUi() && !dirGone ? () => copyResumeCommand(resumeCommand) : undefined}
             onCopyConversation={conversationExport.hasContent ? conversationExport.copyConversation : undefined}
             onCopyFinalAnswer={conversationExport.hasFinalAnswer ? conversationExport.copyFinalAnswer : undefined}
