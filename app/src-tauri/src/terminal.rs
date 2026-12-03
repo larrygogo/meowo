@@ -3116,7 +3116,9 @@ pub(crate) fn reveal_session(
     sid: i64,
 ) -> Result<(), String> {
     let settings = load_settings();
-    if prefers_external_terminal(&settings) {
+    // 对话会话没有 PTY，外部终端无从镜像：不论偏好都开对话窗。原先这里照偏好去 attach，
+    // 「会话打开方式=外部终端」时新建对话会话直接报「该会话尚未由 Meowo 接管」（2026-12-03 实测）。
+    if prefers_external_terminal(&settings) && !crate::acp::is_active(sid) {
         return attach_in_external_terminal(broker, sid);
     }
     // 同步等窗口创建结果：PTY 已经拉起、窗口却没开时，把错误交还调用方，
@@ -3228,7 +3230,7 @@ fn focus_existing_session_view(
     sid: i64,
 ) -> Result<(), String> {
     let settings = load_settings();
-    if !prefers_external_terminal(&settings) {
+    if !prefers_external_terminal(&settings) || crate::acp::is_active(sid) {
         return reveal_session(app, broker, sid);
     }
     for _ in 0..50 {
