@@ -30,7 +30,7 @@ import { useMediaQuery } from "./chat/useMediaQuery";
 import { formatBackendError } from "../i18n/errors";
 import { useShowWhenReady } from "../useShowWhenReady";
 import { reduceChatEvents } from "../chat/reducer";
-import { journalToChatItems } from "../chat/journal";
+import { journalCalls, journalConversationLines, journalRecentTexts, journalShowsAnything, journalTurnCalls } from "./chatsession/journalFacts";
 import { useJournal } from "./chatsession/useJournal";
 import { ApprovalCard } from "./chat/ApprovalCard";
 import { ApprovalRequestCard } from "./chat/ApprovalRequestCard";
@@ -74,7 +74,7 @@ import { useSessionRef, useSessionScope, useSessionState, useSessionTimer } from
 import { launchGrid } from "./chat/terminalGrid";
 import { managedTerminalFrame, agentDynamicModeChoices, promptQueueClaim, promptQueueEnqueue, promptQueueFinish, promptQueueRelease, promptQueueRetry, type DynamicModeChoice, type QueuedPromptDto } from "../api";
 import { QueuedPrompts, queueAttachments } from "./chat/QueuedPrompts";
-import { SessionPrsContext, sessionPullRequestUrls } from "./chat/sessionPrs";
+import { pullRequestUrlsOfSteps, SessionPrsContext, sessionPullRequestUrls } from "./chat/sessionPrs";
 import { usePromptQueue } from "./chat/usePromptQueue";
 import { BottomSheet, SheetOnPhone } from "./chat/BottomSheet";
 import { liveToolActivity, runningActivityView, RunningBar, SnakeSpinner, TurnAnnouncer, useCliStatusStore } from "./chat/RunningBar";
@@ -101,7 +101,7 @@ import type { JournalItem } from "../generated/contracts/JournalItem";
 import { UserMessageNav } from "./chat/UserMessageNav";
 import { TranscriptSearch } from "./chat/TranscriptSearch";
 import { formatReviewComments, type ReviewComment } from "./chat/diffComments";
-import { changedFileCount, sessionTouchedPaths } from "./chat/gitDiff";
+import { changedFileCount, sessionTouchedPaths, touchedPathsOfCalls } from "./chat/gitDiff";
 import { setPanelLinkHandler } from "./chat/panelLinks";
 import { setPreviewSession } from "./chat/phonePreview";
 import { absolutePath, RevealChangeContext } from "./chat/panelReveal";
@@ -232,12 +232,11 @@ export function ChatWindow() {
   // 插件声明的对话页能力（斜杠命令、撤回、分叉等），按 provider 取；会话能力（下面 caps）也读它。
   const [chatUi, setChatUi] = useState<ChatUi | null>(null);
   // 对话会话的日志（chatsession/useJournal）：只读日志的新时间线画它；等待中的审批/提问卡也按它出不出。
-  // 终端会话为 null。条目每变一次换算一份 ChatItem 给导航、计划面板这些按 ChatItem 读的地方。
+  // 终端会话为 null。页面级功能（导航、停靠栏、外壳的 PR 链接与改过的文件）同样直接读它，不再换算成 ChatItem。
   const journal = useJournal({
     sessionId,
     live: !!history?.journal && history.sessionId === sessionId,
     cursorHint: history?.journal ? history.offset : 0,
-    onRender: (list, sid) => setItemsFor(sid, (prev) => reduceChatEvents(prev, journalToChatItems(list), true)),
     onLoaded: (hasMore) => { setHasEarlier(hasMore); setLoading(false); },
   });
   // 对话会话（在对话里开的，进程停了也是）：没有终端画面可切，结束后不出恢复门卡，发消息时自动重新打开。
@@ -1013,7 +1012,13 @@ export function ChatWindow() {
   // 标题栏查到的 PR（ChatTitleBar 回报），命令面板的「打开 PR」用它。
   const [titlePullRequest, setTitlePullRequest] = useState<PullRequestDto | null>(null);
   // 会话里 agent 最近用 gh 建过、动过的 PR：标题栏先看它，不看目录分支（见 chat/sessionPrs）。
-  const sessionPrUrls = useMemo(() => sessionPullRequestUrls(items), [items]);
+  // 对话会话读日志条目（每条调用带着回执，见 chatsession/journalFacts），终端会话读 ChatItem。
+  const journalList = chatPage ? journal.list : null;
+  const journalSteps = useMemo(() => (journalList ? journalCalls(journalList) : null), [journalList]);
+  const sessionPrUrls = useMemo(
+    () => (journalSteps ? pullRequestUrlsOfSteps(journalSteps) : sessionPullRequestUrls(items)),
+    [journalSteps, items],
+  );
   const sessionPrUrl = sessionPrUrls[sessionPrUrls.length - 1] ?? null;
   // 对话页能力由安装实况组装（基础命令 ∪ 用户/项目命令 ∪ 当前会话 runtime skill 清单），
   // 按 provider+cwd 查询——换会话、换项目都重取，装了新命令下次打开就见。
@@ -1197,25 +1202,30 @@ export function ChatWindow() {
   // 「只看本会话改的」的依据。items 每轮轮询都换新引用,用拼接键稳住,别让 memo 的
   // GitDiffView 跟着每帧重渲染。只算已加载的这段时间线:很早以前改过、还没翻到的
   // 那部分历史不在里面。
-  const touchedKey = useMemo(() => sessionTouchedPaths(items, cwd).join("\0"), [items, cwd]);
+  const touchedKey = useMemo(
+    () => (journalSteps ? touchedPathsOfCalls(journalSteps.map((step) => step.call), cwd) : sessionTouchedPaths(items, cwd)).join("\0"),
+    [journalSteps, items, cwd],
+  );
   const touchedPaths = useMemo(() => (touchedKey ? touchedKey.split("\0") : NO_TOUCHED_PATHS), [touchedKey]);
   // 浏览器起始页的建议地址：最近 200 条里出现过的本机地址。拼成字符串当键，
   // 每轮轮询 items 换新引用时不让面板跟着重渲染。
   const browserSuggestionKey = useMemo(() => {
+    if (journalList) return localUrlsIn(journalRecentTexts(journalList)).join("\n");
     const texts: string[] = [];
     for (const item of items.slice(-200)) {
       if (item.type === "user_text" || item.type === "assistant_text" || item.type === "tool_result") texts.push(item.text);
     }
     return localUrlsIn(texts).join("\n");
-  }, [items]);
+  }, [journalList, items]);
   const browserSuggestions = useMemo(() => (browserSuggestionKey ? browserSuggestionKey.split("\n") : NO_URLS), [browserSuggestionKey]);
   // 「本轮」= 最后一条用户消息之后（对照 Kimi 的「本轮改动」）：跑着时是当前这轮，停下后是
   // 刚答完的那轮。回答「它刚才改了什么」，不必在整个会话的改动里自己挑。
   const turnTouchedKey = useMemo(() => {
+    if (journalList) return touchedPathsOfCalls(journalTurnCalls(journalList).map((step) => step.call), cwd).join("\0");
     let start = items.length;
     while (start > 0 && items[start - 1].type !== "user_text") start -= 1;
     return sessionTouchedPaths(items.slice(start), cwd).join("\0");
-  }, [items, cwd]);
+  }, [journalList, items, cwd]);
   const turnTouchedPaths = useMemo(() => (turnTouchedKey ? turnTouchedKey.split("\0") : NO_TOUCHED_PATHS), [turnTouchedKey]);
   // 会话可访问的目录（审批卡的范围标签用）。memo 稳住引用，审批卡不必每帧重算。
   const diffDirs = useMemo(() => (cwd ? [cwd] : []), [cwd]);
@@ -1257,12 +1267,19 @@ export function ChatWindow() {
   // 只认编辑记录就看不到这个 worktree。后端按命令里出现的路径认（绝对 / 相对 / Git Bash 写法）。
   const commandsKey = useMemo(() => {
     const out: string[] = [];
+    if (journalSteps) {
+      for (let i = journalSteps.length - 1; i >= 0 && out.length < 300; i--) {
+        const detail = journalSteps[i].call.detail;
+        if (detail?.kind === "command" && detail.command) out.push(detail.command.slice(0, 4096));
+      }
+      return out.reverse().join("\u0001");
+    }
     for (let i = items.length - 1; i >= 0 && out.length < 300; i--) {
       const item = items[i];
       if (item.type === "tool_use" && item.detail?.kind === "command" && item.detail.command) out.push(item.detail.command.slice(0, 4096));
     }
     return out.reverse().join("\u0001");
-  }, [items]);
+  }, [journalSteps, items]);
   // 上一轮还没回来就不发下一轮：仓库多时一轮可能超过 5 秒，不拦会越积越多（做空复现）。
   // 在途时又要拉（会话又改了文件、面板刚打开）：记一笔，这一轮回来后用最新参数补拉一次。只挡不记
   // 的话，被取消的那轮结果作废、新的又被挡掉，就再也不拉了（做空复现：入口因此又消失）。
@@ -2407,7 +2424,9 @@ export function ChatWindow() {
       // 从头读（offset 0）的这一发就是这个会话的全部内容：此前手上不该有任何消息（看过的会话走快照，
       // offset 不为 0）。真有，就是别处混进来的（串内容事故的兜底之二）——以这一发为准整段替换，并记一行。
       // 日志会话的内容由 chat-journal 推送先到，手上有条目是正常的，不算残留（redteam-3 N5）。
-      const journalOwned = next.journal && !remoteUi();
+      // 手机页没有推送，日志靠轮询带回的游标补齐（useJournal 的 cursorHint），内容同样只读日志：
+      // 轮询带回的 ChatItem 不再写进外壳的时间线（原先手机上 `&& !remoteUi()`，外壳拿它喂导航和停靠栏）。
+      const journalOwned = next.journal;
       const leftover = !journalOwned && requested === 0 && timelineRef.current.owner === sessionId ? timelineRef.current.items.length : 0;
       if (leftover > 0) {
         // 残留的出处未知：记下这次是从哪个会话切过来的，以及残留首末两条的时间（不记正文），够对照 transcript 认出是谁的。
@@ -3324,8 +3343,13 @@ export function ChatWindow() {
   // 会话还在这里跑着就去终端恢复，会有两个进程写同一份会话（对照 Kimi 的「会话已被其他进程
   // 更新」警告：它是事后发现，我们在复制这一刻就能提醒）。命令照给，只把回执换成提醒。
   // 会话菜单的导出（复制对话 / 最终回答 / 导出文件）：chat/useConversationExport。
+  const journalConversation = useMemo(
+    () => (journalList ? { lines: journalConversationLines(journalList), hasContent: journalShowsAnything(journalList) } : null),
+    [journalList],
+  );
   const conversationExport = useConversationExport({
     items: timelineItems,
+    conversation: journalConversation,
     title: history?.title,
     provider,
     agents: agentsForOptions,

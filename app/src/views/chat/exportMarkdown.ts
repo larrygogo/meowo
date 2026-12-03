@@ -22,17 +22,37 @@ function userBody(raw: string): string | null {
   return text || null;
 }
 
+/** 导出要的一句话：谁说的、原文。终端会话由 ChatItem 换（conversationLinesOfChat），对话会话由日志条目换
+ *  （chatsession/journalFacts 的 journalConversationLines）。 */
+export type ConversationLine = { role: "user" | "agent"; text: string };
+
+export function conversationLinesOfChat(items: readonly ChatItem[]): ConversationLine[] {
+  const out: ConversationLine[] = [];
+  for (const item of items) {
+    if (item.type === "user_text") out.push({ role: "user", text: item.text });
+    else if (item.type === "assistant_text") out.push({ role: "agent", text: item.text });
+  }
+  return out;
+}
+
 export function transcriptMarkdown(
   items: readonly ChatItem[],
   labels: { title: string; user: string; agent: string },
 ): string {
+  return linesMarkdown(conversationLinesOfChat(items), labels);
+}
+
+export function linesMarkdown(
+  lines: readonly ConversationLine[],
+  labels: { title: string; user: string; agent: string },
+): string {
   const blocks: string[] = [`# ${labels.title}`];
-  for (const item of items) {
-    if (item.type === "user_text") {
-      const body = userBody(item.text);
+  for (const line of lines) {
+    if (line.role === "user") {
+      const body = userBody(line.text);
       if (body) blocks.push(`**${labels.user}**\n\n${body}`);
-    } else if (item.type === "assistant_text") {
-      const text = item.text.trim();
+    } else {
+      const text = line.text.trim();
       if (text) blocks.push(`**${labels.agent}**\n\n${text}`);
     }
   }
@@ -41,9 +61,13 @@ export function transcriptMarkdown(
 
 /** 最后一条 agent 正文回复（「仅复制最终总结」）；还没有回复时 null。 */
 export function finalAnswer(items: readonly ChatItem[]): string | null {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    const item = items[index];
-    if (item.type === "assistant_text" && item.text.trim()) return item.text.trim();
+  return finalLine(conversationLinesOfChat(items));
+}
+
+export function finalLine(lines: readonly ConversationLine[]): string | null {
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index];
+    if (line.role === "agent" && line.text.trim()) return line.text.trim();
   }
   return null;
 }

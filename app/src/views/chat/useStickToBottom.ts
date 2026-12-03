@@ -59,7 +59,8 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
   scrollRef: RefObject<HTMLElement | null>;
   /** 对话视图在显示（终端视图时滚动区是 display:none）。 */
   visible: boolean;
-  timelineItems: readonly ChatItem[];
+  /** 时间线的条目（终端会话是 ChatItem，对话会话是日志条目）：只看它换没换、空不空。 */
+  timelineItems: readonly unknown[];
   /** 时间线里按 countsAsUnseen 计的消息数，未读数的口径。 */
   contentCount: number;
 }) {

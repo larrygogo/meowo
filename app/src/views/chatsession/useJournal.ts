@@ -15,8 +15,6 @@ type Options = {
   live: boolean;
   /** 兜底轮询带回的日志游标（history.offset）。 */
   cursorHint: number;
-  /** 每次条目变化：调用方据此换算导航、计划面板要的数据。 */
-  onRender?: (list: JournalItem[], sessionId: number) => void;
   /** 快照到了（首屏可以画了）：hasMore 表示顶上还有更早的。 */
   onLoaded?: (hasMore: boolean) => void;
 };
@@ -34,7 +32,7 @@ export type JournalState = {
   loadEarlier: () => Promise<boolean | null>;
 };
 
-export function useJournal({ sessionId, live, cursorHint, onRender, onLoaded }: Options): JournalState {
+export function useJournal({ sessionId, live, cursorHint, onLoaded }: Options): JournalState {
   const [list, setList] = useState<JournalItem[] | null>(null);
   const [ready, setReady] = useState(false);
   const [hasMore, setHasMore] = useState(false);
@@ -43,8 +41,6 @@ export function useJournal({ sessionId, live, cursorHint, onRender, onLoaded }: 
   const timelineRef = useRef<JournalTimeline | null>(null);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
-  const onRenderRef = useRef(onRender);
-  onRenderRef.current = onRender;
   const onLoadedRef = useRef(onLoaded);
   onLoadedRef.current = onLoaded;
 
@@ -55,7 +51,6 @@ export function useJournal({ sessionId, live, cursorHint, onRender, onLoaded }: 
     const running = next.some((item) => item.body.kind === "turn" && item.body.state === "running");
     turnRunningRef.current = running;
     setTurnRunning(running);
-    onRenderRef.current?.(next, timeline.sessionId);
   }, []);
 
   const catchUp = useCallback(async (timeline: JournalTimeline) => {

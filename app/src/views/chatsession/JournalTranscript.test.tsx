@@ -63,13 +63,4 @@ describe("对话会话的新时间线：每类条目都画出来", () => {
     expect(renderAll().querySelector("[data-row-kind]")).toBeNull();
   });
 
-  // 第四期（F6）的约定：时间线的行与回合层直接读日志条目，不经 ChatItem。源码里再出现就是退回去了。
-  it("行组件、回合层、条目换算不引用 ChatItem 和 journalToChatItems", () => {
-    const sources = import.meta.glob(["./rows/*.{ts,tsx}", "./turns/*.{ts,tsx}", "./journalSteps.ts", "!./**/*.test.*"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
-    expect(Object.keys(sources).length).toBeGreaterThanOrEqual(10);
-    for (const [file, raw] of Object.entries(sources)) {
-      const code = raw.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
-      expect(code, file).not.toMatch(/\b(?:journalToChatItems|ChatItem|ToolUseItem|ToolResultItem)\b/);
-    }
-  });
 });

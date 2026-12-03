@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { COMPACTING_ACTIVITY } from "../../activity";
 import type { ChatItem } from "../../api";
+import type { ToolCall } from "./toolSteps";
 import { useT } from "../../i18n";
 import { fmtElapsed, type CliRetry, type CliStatus } from "./cliStatus";
 import { liveTurnStart } from "./toolState";
@@ -50,26 +51,31 @@ export function liveToolActivity(items: ChatItem[], t: Dict): { text: string; ti
   for (let index = items.length - 1; index > turnStart; index -= 1) {
     const item = items[index];
     if (item.type !== "tool_use" || settled.has(item.id)) continue;
-    if (item.detail?.kind === "command") {
-      const description = item.detail.description?.trim();
-      const command = item.detail.command.trim();
-      if (description) return { text: description, tip: command };
-      return runningActivityView(`› ${command}`, "", "");
-    }
-    if (item.kind === "image") return { text: t.chat.turnToolDoing.image, tip: undefined };
-    if (isCompareTool(item)) return { text: t.chat.turnToolDoing.compare, tip: undefined };
-    if (isChoicesTool(item)) return { text: t.chat.turnToolDoing.choices, tip: undefined };
-    if (isFileTool(item)) return { text: t.chat.turnToolDoing.file, tip: undefined };
-    if (isNotifyTool(item)) return { text: t.chat.turnToolDoing.notify, tip: undefined };
-    if (isFormTool(item)) return { text: t.chat.turnToolDoing.form, tip: undefined };
-    if (isViewTool(item)) return { text: t.chat.turnToolDoing.view, tip: undefined };
-    const summary = item.summary.trim();
-    const name = toolShortName(item.name, item.kind, t);
-    // 认不得的工具摘要可能是整段参数 JSON，不上运行条。
-    const activity = summary && !summary.startsWith("{") ? `${name}: ${summary}` : name;
-    return { text: activity, tip: activity };
+    return liveCallActivity(item, t);
   }
   return null;
+}
+
+/// 运行条上怎么写这一步在跑的工具调用（终端会话按上面找出的那条，对话会话按日志里在跑的那条，同一套说法）。
+export function liveCallActivity(item: ToolCall, t: Dict): { text: string; tip: string | undefined } {
+  if (item.detail?.kind === "command") {
+    const description = item.detail.description?.trim();
+    const command = item.detail.command.trim();
+    if (description) return { text: description, tip: command };
+    return runningActivityView(`› ${command}`, "", "");
+  }
+  if (item.kind === "image") return { text: t.chat.turnToolDoing.image, tip: undefined };
+  if (isCompareTool(item)) return { text: t.chat.turnToolDoing.compare, tip: undefined };
+  if (isChoicesTool(item)) return { text: t.chat.turnToolDoing.choices, tip: undefined };
+  if (isFileTool(item)) return { text: t.chat.turnToolDoing.file, tip: undefined };
+  if (isNotifyTool(item)) return { text: t.chat.turnToolDoing.notify, tip: undefined };
+  if (isFormTool(item)) return { text: t.chat.turnToolDoing.form, tip: undefined };
+  if (isViewTool(item)) return { text: t.chat.turnToolDoing.view, tip: undefined };
+  const summary = item.summary.trim();
+  const name = toolShortName(item.name, item.kind, t);
+  // 认不得的工具摘要可能是整段参数 JSON，不上运行条。
+  const activity = summary && !summary.startsWith("{") ? `${name}: ${summary}` : name;
+  return { text: activity, tip: activity };
 }
 
 // 运行指示的「贪吃蛇」（用户指定形态，kimi TUI 同款）：2×4 盲文格内 3 个亮点沿

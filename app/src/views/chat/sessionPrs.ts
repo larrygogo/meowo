@@ -7,6 +7,7 @@
 /// 证据只取 agent 自己跑的 `gh pr …` 命令：命令行和它的输出里出现的 PR 链接。正文里提到的链接不算
 /// （回顾旧 PR、贴参考链接都会出现），`gh pr list` / `gh pr status` 列出的是一串别人的 PR，也不算。
 /// 五家都把命令类工具解析成同一种 command 详情（见 ToolDetail），这里不认任何一家的名字。
+import type { ToolStep } from "./toolSteps";
 import { createContext } from "react";
 import type { ChatItem } from "../../api";
 
@@ -45,6 +46,23 @@ export function sessionPullRequestUrls(items: readonly ChatItem[]): string[] {
     } else if (item.type === "tool_result" && item.tool_use_id && commands.has(item.tool_use_id) && !item.is_error) {
       note(item.text);
     }
+  }
+  return [...seen.entries()].sort((a, b) => a[1] - b[1]).map(([url]) => url);
+}
+
+/// 对话会话版：每条调用已经带着回执（chatsession/journalFacts 的 journalCalls），规则同上。
+export function pullRequestUrlsOfSteps(steps: readonly ToolStep[]): string[] {
+  const seen = new Map<string, number>();
+  let order = 0;
+  const note = (text: string) => {
+    for (const match of text.matchAll(PR_URL)) seen.set(match[0], order++);
+  };
+  for (const { call, result } of steps) {
+    const command = call.detail?.kind === "command" ? call.detail.command : null;
+    const sub = command ? GH_PR.exec(command)?.[1]?.toLowerCase() : undefined;
+    if (!command || !sub || LISTING.has(sub)) continue;
+    note(command);
+    if (result && !result.is_error) note(result.text);
   }
   return [...seen.entries()].sort((a, b) => a[1] - b[1]).map(([url]) => url);
 }

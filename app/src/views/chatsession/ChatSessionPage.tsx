@@ -8,7 +8,6 @@ import { useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObj
 import { COMPACTING_ACTIVITY } from "../../activity";
 import { agentName as apiAgentName, clearChatContext, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
 import { busyProps } from "../../busyButton";
-import { journalToChatItems } from "../../chat/journal";
 import { formatBackendError } from "../../i18n/errors";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
@@ -28,18 +27,24 @@ import { QuoteSelection } from "../chat/QuoteSelection";
 import { isHandoffInjectedPrompt } from "../chat/historyMeta";
 import { parseUserText } from "../chat/localCommand";
 import { splitUserText } from "../chat/Message";
-import { liveToolActivity, runningActivityView, RunningBar, SnakeSpinner, TurnAnnouncer, useCliStatusStore } from "../chat/RunningBar";
+import { runningActivityView, RunningBar, SnakeSpinner, TurnAnnouncer, useCliStatusStore } from "../chat/RunningBar";
 import { SendErrorExits, type SendErrorExit } from "../chat/SendErrorExits";
 import { runningPlaceholder, runningSendMode } from "../chat/sendCopy";
 import { SessionAliveContext, turnActivityOf } from "../chat/toolState";
 import { TranscriptSearch } from "../chat/TranscriptSearch";
 import { useOverlayMetrics } from "../chat/useOverlayMetrics";
-import { ANCHOR_PX, countsAsUnseen, useStickToBottom } from "../chat/useStickToBottom";
+import { ANCHOR_PX, useStickToBottom } from "../chat/useStickToBottom";
 import { UserMessageNav } from "../chat/UserMessageNav";
 import { ChevronDownIcon } from "../sticker/icons";
 import { ChatComposer, type ComposerDraft } from "./ChatComposer";
 import { ChatSettingsBar } from "./ChatSettingsBar";
+import {
+  journalContentCount, journalDockFacts, journalHasOutput, journalLastUserAt, journalLiveTool, journalNavEntries,
+  journalShowsAnything, journalUserMessages,
+} from "./journalFacts";
 import { JournalTranscript } from "./JournalTranscript";
+import type { TaskUpdateCache } from "../../chat/transcriptTodos";
+import type { JournalItem } from "../../generated/contracts/JournalItem";
 import { RequestDock, type RequestDockHandle, type RequestDockState } from "./RequestDock";
 import { useChatSend } from "./useChatSend";
 import { useChatSettings } from "./useChatSettings";
@@ -102,6 +107,9 @@ type Props = {
   pickModelRef: MutableRefObject<((id: string) => void) | null>;
 };
 
+/** 还没有日志时的空列表：引用固定，滚动跟随不至于每次渲染都当成换了内容。 */
+const NO_JOURNAL: JournalItem[] = [];
+
 export function ChatSessionPage(props: Props) {
   const {
     sessionId, history, setHistory, journal, tone, chatUi, provider, cwd, agents, agentName, draft,
@@ -111,9 +119,10 @@ export function ChatSessionPage(props: Props) {
   const list = journal.list;
   // 没有日志的对话会话（读日志游标失败等少见情形）按空会话显示，不一直转圈。
   const ready = (journal.ready && list !== null) || (history !== null && !history.journal);
-  const shown = list ?? [];
-  // 导航、搜索、停靠栏按 ChatItem 读：由日志条目换算，时间线本身只读日志条目。
-  const items = useMemo(() => (list ? journalToChatItems(list) : []), [list]);
+  // 页面级功能（滚动跟随、运行条、导航、停靠栏）和时间线一样直接读日志条目（见 journalFacts）。
+  const entries = list ?? NO_JOURNAL;
+  const shown = entries;
+  const showsAnything = useMemo(() => journalShowsAnything(entries), [entries]);
   const running = tone === "running" || journal.turnRunning;
 
   const send = useChatSend({
@@ -292,9 +301,9 @@ export function ChatSessionPage(props: Props) {
   // 滚动：跟着最新消息、回到最新与未读数（chat/useStickToBottom），卡片区尺寸回写（chat/useOverlayMetrics）。
   const scrollRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
-  const contentCount = useMemo(() => items.reduce((n, item) => n + (countsAsUnseen(item) ? 1 : 0), 0), [items]);
+  const contentCount = useMemo(() => journalContentCount(entries), [entries]);
   const { followRef, touchingRef, atBottom, setAtBottom, onScroll, jumpToLatest, resetForSession, unseenCount } =
-    useStickToBottom({ scrollRef, visible: active, timelineItems: items, contentCount });
+    useStickToBottom({ scrollRef, visible: active, timelineItems: entries, contentCount });
   useEffect(() => { resetForSession(); }, [sessionId, resetForSession]);
   useOverlayMetrics({ overlayRef, scrollRef, followRef, touchingRef });
 
@@ -347,39 +356,33 @@ export function ChatSessionPage(props: Props) {
   // 运行条：压缩中的说法顶替首行；次行是还没回执的那一步工具调用。
   const cliStatusStore = useCliStatusStore();
   const compacting = history?.currentActivity === COMPACTING_ACTIVITY;
-  const liveTool = useMemo(() => liveToolActivity(items, t), [items, t]);
+  const liveTool = useMemo(() => journalLiveTool(entries, t), [entries, t]);
   const runningActivity = compacting ? null
     : liveTool ?? (history?.currentActivity ? runningActivityView(history.currentActivity, t.chat.compacting, t.chat.running) : null);
-  const hasOutput = useMemo(() => {
-    for (let index = items.length - 1; index >= 0; index -= 1) {
-      if (items[index].type === "user_text") return false;
-      if (items[index].type !== "meta") return true;
-    }
-    return false;
-  }, [items]);
+  const hasOutput = useMemo(() => journalHasOutput(entries), [entries]);
   const runningSinceRef = useRef<number | null>(null);
   if (!running) runningSinceRef.current = null;
   else runningSinceRef.current ??= Date.now();
-  const lastUserAt = useMemo(() => {
-    for (let index = items.length - 1; index >= 0; index -= 1) {
-      const item = items[index];
-      if (item.type !== "user_text") continue;
-      const at = Date.parse(item.timestamp ?? "");
-      return Number.isNaN(at) ? null : at;
-    }
-    return null;
-  }, [items]);
+  const lastUserAt = useMemo(() => journalLastUserAt(entries), [entries]);
+  const navEntries = useMemo(() => journalNavEntries(entries), [entries]);
+  // 停靠栏：任务清单的 TaskUpdate 解析按条目 id 缓存（同终端会话 DockWork 里那份的理由），换会话整只丢。
+  const dockActivity = turnActivityOf(tone);
+  const dockAlive = history?.connected ?? false;
+  const dockLive = useMemo(() => ({ activity: dockActivity, alive: dockAlive }), [dockActivity, dockAlive]);
+  const taskUpdateCacheRef = useRef<TaskUpdateCache>(new Map());
+  useEffect(() => { taskUpdateCacheRef.current = new Map(); }, [sessionId]);
+  const dockFacts = useMemo(() => journalDockFacts(entries, dockLive, taskUpdateCacheRef.current), [entries, dockLive]);
 
   // ↑ 取回的历史：自己发过的消息正文。
   // 召回的是要再编辑的正文：附件指令头、图片路径不回输入框，纯图片消息退回文件名（同终端会话的口径）。
   const userHistory = useMemo(
-    () => items.flatMap((item) => {
-      if (item.type !== "user_text" || isHandoffInjectedPrompt(item.text)) return [];
-      const { body, images } = splitUserText(parseUserText(item.text).text);
+    () => journalUserMessages(entries).flatMap((message) => {
+      if (isHandoffInjectedPrompt(message.text)) return [];
+      const { body, images } = splitUserText(parseUserText(message.text).text);
       const text = body || images.map((image) => image.path.split(/[\\/]/).pop() ?? "").filter(Boolean).join(" ");
       return text ? [text] : [];
     }),
-    [items],
+    [entries],
   );
 
   const sendMode = send.queuesMidTurn ? "queue" as const : runningSendMode(chatUi);
@@ -446,8 +449,8 @@ export function ChatSessionPage(props: Props) {
         />
         <div className="chat-overlay-spacer" aria-hidden="true" />
       </main>
-      {searchOpen && active && ready && items.length > 0 && <TranscriptSearch scrollRef={scrollRef} onClose={onCloseSearch} />}
-      {active && ready && items.length > 0 && <UserMessageNav items={items} scrollRef={scrollRef} />}
+      {searchOpen && active && ready && showsAnything && <TranscriptSearch scrollRef={scrollRef} onClose={onCloseSearch} />}
+      {active && ready && showsAnything && <UserMessageNav entries={navEntries} scrollRef={scrollRef} />}
       <div ref={overlayRef} className={"chat-approval-overlay" + ((dockState.approval || dockState.question) && active ? " is-active" : "")}>
         <RequestDock
           ref={dockRef}
@@ -462,8 +465,8 @@ export function ChatSessionPage(props: Props) {
       </div>
       <div className="chat-dock">
         <DockWork sessionId={sessionId} cwd={cwd} ccSessionId={history ? history.ccSessionId ?? null : undefined} lead={props.lead} leadTab={props.leadTab}
-          items={items} history={history} loading={!ready} returnFocusTo={draft.inputRef}
-          live={{ activity: turnActivityOf(tone), alive: history?.connected ?? false }} />
+          facts={dockFacts} history={history} loading={!ready} returnFocusTo={draft.inputRef}
+          live={dockLive} />
         {props.dirGone ?? <ChatComposer
           draft={draft}
           slash={slash}

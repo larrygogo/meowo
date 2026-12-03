@@ -12,6 +12,7 @@
 // 刻意**不**改成增量累积：那要动对话页最核心的数据流，而这块注释里记着反复出过
 // 「静默不更新」的事故；再省下的约 2 ms/批换不来这个风险。
 import type { ChatItem } from "../api";
+import type { ToolCall, ToolOutcome } from "../views/chat/toolSteps";
 
 /// TaskUpdate 摘要里我们真正用到的三个字段。null = 解析不出或没有 taskId。
 export type ParsedTaskUpdate = { id: string; status?: string; subject?: string } | null;
@@ -95,5 +96,40 @@ export function buildTranscriptTodos(
   });
   return [...byId.values()]
     .filter((row) => row.status !== "completed" || row.touch > lastUserIdx)
+    .map(({ content, status }) => ({ content, status }));
+}
+
+/// 对话会话（日志条目）版：每条调用已经带着回执（见 chatsession/journalSteps），不用再按 tool_use_id 配。
+/// at 是这一步在时间线里的位置，和 lastUserAt 比（同上面的 index / lastUserIdx），规则与上面逐条相同。
+/// 终端会话那份不改走这里：它的回执要在整段里配，按上面文件头的记录，那条扫描动不得。
+export function buildStepTodos(
+  steps: readonly { call: ToolCall; result: ToolOutcome | undefined; at: number }[],
+  lastUserAt: number,
+  cache: TaskUpdateCache,
+): TranscriptTodo[] {
+  const byId = new Map<string, { content: string; status: string; touch: number }>();
+  for (const { call: item, result, at } of steps) {
+    if (item.name === "TaskCreate") {
+      const numbered = /Task #(\d+)/.exec(result?.text ?? "");
+      if (numbered) byId.set(numbered[1], { content: item.summary, status: "pending", touch: at });
+      continue;
+    }
+    const parsed = item.name === "TaskUpdate" ? parseTaskUpdate(item.id, item.summary, cache) : null;
+    if (!parsed) continue;
+    if (parsed.status === "deleted") {
+      byId.delete(parsed.id);
+      continue;
+    }
+    const row = byId.get(parsed.id);
+    if (row) {
+      if (parsed.status !== undefined) row.status = parsed.status;
+      if (parsed.subject !== undefined) row.content = parsed.subject;
+      row.touch = at;
+    } else if (parsed.subject !== undefined) {
+      byId.set(parsed.id, { content: parsed.subject, status: parsed.status ?? "pending", touch: at });
+    }
+  }
+  return [...byId.values()]
+    .filter((row) => row.status !== "completed" || row.touch > lastUserAt)
     .map(({ content, status }) => ({ content, status }));
 }
