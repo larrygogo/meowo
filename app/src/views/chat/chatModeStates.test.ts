@@ -19,4 +19,8 @@ describe("对话界面会话底栏按存档显示（redteam-5 L7）", () => {
     expect(chatModeStates([{ dimension: "permission", value: "default" }, { dimension: "work", value: "plan" }], { permission: "default", work: "plan" }, ["permission"], "permission"))
       .toEqual([{ dimension: "permission", value: "plan" }]);
   });
+  it("计划关着时上报的 work 栏照常带值（不留一颗没值的钮）", () => {
+    expect(chatModeStates([{ dimension: "approval", value: "auto" }, { dimension: "work", value: "default" }], {}, ["approval", "work"], "approval"))
+      .toEqual([{ dimension: "approval", value: "auto" }, { dimension: "work", value: "default" }]);
+  });
 });
