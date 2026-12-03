@@ -21,11 +21,12 @@ describe("对话时间线行注册表", () => {
     expect(rows.resolve(item({ kind: "message", role: "user", text: "" }))).toBeNull();
   });
 
-  it("对话页登记了消息、思考、工具与改动、回合行", () => {
+  it("对话页六种条目都有行：消息、思考、工具与改动、提示行、计划、请求", () => {
     expect(chatRows.resolve(item({ kind: "message", role: "user", text: "嗨" }))).not.toBeNull();
     expect(chatRows.resolve(item({ kind: "message", role: "assistant", text: "嗨" }))).not.toBeNull();
     expect(chatRows.resolve(item({ kind: "tool_call", name: "Bash", title: "ls", state: "completed" } as never))).not.toBeNull();
     expect(chatRows.resolve(item({ kind: "message", role: "reasoning", text: "想" }))).not.toBeNull();
-    expect(chatRows.resolve(item({ kind: "request", requestId: "r", requestKind: "approval", toolName: "Bash", title: "", input: "{}", state: "resolved" }))).toBeNull();
+    expect(chatRows.resolve(item({ kind: "request", requestId: "r", requestKind: "approval", toolName: "Bash", title: "", input: "{}", state: "resolved" }))).not.toBeNull();
+    expect(chatRows.resolve(item({ kind: "status", presentation: "plan", text: "1" }))).not.toBe(chatRows.resolve(item({ kind: "status", presentation: "retry", text: "" })));
   });
 });
