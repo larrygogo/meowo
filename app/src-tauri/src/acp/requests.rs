@@ -71,7 +71,9 @@ pub(crate) fn hold(
     timeout: Duration,
 ) -> ApprovalDecision {
     let id = item_id(&request.request_id);
-    crate::journal::put_now(app, request.session_id, id.clone(), None, body(request, &subject, JournalRequestState::Pending, None));
+    // 记进它发生的那个回合；结局沿用同一条（库里更新不带回合时保留原回合）。
+    let turn = crate::journal::open_turn(request.session_id);
+    crate::journal::put_now(app, request.session_id, id.clone(), turn.as_deref(), body(request, &subject, JournalRequestState::Pending, None));
     let decision = broker.hold_external_approval(request, timeout);
     let (state, answer) = outcome(&decision);
     crate::journal::put_now(app, request.session_id, id, None, body(request, &subject, state, answer));

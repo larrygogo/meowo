@@ -30,6 +30,9 @@ struct Host {
     app: Option<tauri::AppHandle>,
     /// 每条会话待写的条目，按第一次出现的顺序；同一条目多次改动只留最后一次。
     pending: HashMap<i64, Vec<(String, Pending)>>,
+    /// 每条会话此刻在跑的回合（最近写进来的 running 回合行）。审批、提问这类由宿主另写的条目
+    /// 据此记进它发生的那个回合，时间线才能把它排在回合里（7.6 新时间线实拍：没带回合的请求落到回合外）。
+    open_turns: HashMap<i64, String>,
 }
 
 static HOST: OnceLock<Mutex<Host>> = OnceLock::new();
@@ -52,6 +55,13 @@ impl Host {
     }
 
     fn queue(&mut self, sid: i64, item_id: String, turn_id: Option<String>, body: JournalBody) {
+        if let JournalBody::Turn { turn_id: id, state, .. } = &body {
+            if *state == meowo_protocol::journal::JournalTurnState::Running {
+                self.open_turns.insert(sid, id.clone());
+            } else if self.open_turns.get(&sid) == Some(id) {
+                self.open_turns.remove(&sid);
+            }
+        }
         let entry = Pending { turn_id, body, at: crate::now_ms() };
         let list = self.pending.entry(sid).or_default();
         match list.iter_mut().find(|(id, _)| *id == item_id) {
@@ -186,6 +196,11 @@ pub(crate) fn put_now(app: &tauri::AppHandle, sid: i64, item_id: impl Into<Strin
         Ok(None) => {}
         Err(e) => eprintln!("[journal] 写入会话 {sid} 失败：{e}"),
     }
+}
+
+/// 会话此刻在跑的回合 id（没有在跑的回合返回 None）。
+pub(crate) fn open_turn(sid: i64) -> Option<String> {
+    host().lock().ok().and_then(|h| h.open_turns.get(&sid).cloned())
 }
 
 /// 把所有待写的条目写库并推送。
@@ -689,6 +704,23 @@ pub(crate) fn request_kind(body: &JournalBody) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_tracks_the_running_turn_per_session() {
+        use meowo_protocol::journal::JournalTurnState;
+        let turn = |id: &str, state| JournalBody::Turn { turn_id: id.into(), state, started_at: Some(1), completed_at: None };
+        let mut h = Host::default();
+        h.queue(1, "turn:t1".into(), Some("t1".into()), turn("t1", JournalTurnState::Running));
+        h.queue(2, "turn:x".into(), Some("x".into()), turn("x", JournalTurnState::Running));
+        assert_eq!(h.open_turns.get(&1).map(String::as_str), Some("t1"));
+        // 旧回合的收尾晚到，不清掉新回合。
+        h.queue(1, "turn:t2".into(), Some("t2".into()), turn("t2", JournalTurnState::Running));
+        h.queue(1, "turn:t1".into(), Some("t1".into()), turn("t1", JournalTurnState::Completed));
+        assert_eq!(h.open_turns.get(&1).map(String::as_str), Some("t2"));
+        h.queue(1, "turn:t2".into(), Some("t2".into()), turn("t2", JournalTurnState::Interrupted));
+        assert_eq!(h.open_turns.get(&1), None);
+        assert_eq!(h.open_turns.get(&2).map(String::as_str), Some("x"));
+    }
 
     #[test]
     fn stale_running_items_settle_as_interrupted() {
