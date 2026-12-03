@@ -541,16 +541,19 @@ describe("ChatWindow", () => {
       if (command === "get_chat_history") return Promise.resolve({
         sessionId: 21, title: "对话", status: reopened ? "waiting" : "ended", provider: "claude", cwd: "C:/repo",
         supported: true, offset: 0, reset: false, pendingReview: null, items: [], connected: false,
-        ptyManaged: false, chatSession: true, acp: reopened,
+        ptyManaged: false, chatSession: true, acp: reopened, journal: true,
       });
+      if (command === "chat_journal_snapshot") return Promise.resolve({ sessionId: 21, cursor: 0, from: 0, items: [], reset: true });
       if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
       if (command === "reopen_chat_session") { reopened = true; return Promise.resolve(); }
       if (command === "managed_terminal_snapshot") return Promise.resolve({ sessionId: 21, active: false, managed: false, data: "", startOffset: 0, endOffset: 0, exited: false, exitCode: null });
       return Promise.resolve();
     });
     render(<ChatWindow />);
-    const box = await screen.findByRole("combobox", { name: "发送消息给 Agent" });
+    // 历史回来后主区域换成对话会话页（输入框是新的那一个），等它出现再取。
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("chat_journal_snapshot", expect.anything()));
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const box = screen.getByRole("combobox", { name: "发送消息给 Agent" });
     expect(screen.queryByText(zh.chat.composerGateEnded)).toBeNull();
     expect(screen.queryByRole("button", { name: "恢复会话" })).toBeNull();
     expect((box as HTMLTextAreaElement).disabled).toBe(false);
@@ -571,12 +574,15 @@ describe("ChatWindow", () => {
       if (command === "get_chat_history") return Promise.resolve({
         sessionId: 22, title: "对话", status: "waiting", provider: "codex", cwd: "C:/repo",
         supported: true, offset: 1, reset: true, pendingReview: null, connected: false,
-        ptyManaged: false, chatSession: true, acp: true,
+        ptyManaged: false, chatSession: true, acp: true, journal: true,
         items: [
           { type: "tool_use", id: "c1", timestamp: null, name: "mcp__meowo__offer_choices", kind: "other", summary: "" },
           { type: "tool_result", id: "r-c1", timestamp: null, tool_use_id: "c1", text: receipt, is_error: false },
         ],
       });
+      if (command === "chat_journal_snapshot") return Promise.resolve({ sessionId: 22, cursor: 1, from: 0, reset: true, items: [
+        { id: "c1", ord: 1, seq: 1, createdAt: 0, updatedAt: 0, body: { kind: "tool_call", name: "mcp__meowo__offer_choices", toolKind: "other", title: "", output: receipt, state: "completed" } },
+      ] });
       if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
       if (command === "managed_terminal_snapshot") return Promise.resolve({ sessionId: 22, active: false, managed: false, data: "", startOffset: 0, endOffset: 0, exited: false, exitCode: null });
       return Promise.resolve();
@@ -598,8 +604,9 @@ describe("ChatWindow", () => {
       if (command === "get_chat_history") return Promise.resolve({
         sessionId: 23, title: "对话", status: "ended", provider: "claude", cwd: "C:/repo",
         supported: true, offset: 0, reset: false, pendingReview: null, items: [], connected: false,
-        ptyManaged: false, chatSession: true, acp: false,
+        ptyManaged: false, chatSession: true, acp: false, journal: true,
       });
+      if (command === "chat_journal_snapshot") return Promise.resolve({ sessionId: 23, cursor: 0, from: 0, items: [], reset: true });
       if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
       if (command === "reopen_chat_session") return Promise.reject("Claude Code 版本太低，用不了对话界面");
       if (command === "fork_session") return Promise.resolve(-5);
@@ -608,8 +615,10 @@ describe("ChatWindow", () => {
       return Promise.resolve();
     });
     render(<ChatWindow />);
-    const box = await screen.findByRole("combobox", { name: "发送消息给 Agent" });
+    // 历史回来后主区域换成对话会话页（输入框是新的那一个），等它出现再取。
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("chat_journal_snapshot", expect.anything()));
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const box = screen.getByRole("combobox", { name: "发送消息给 Agent" });
     fireEvent.change(box, { target: { value: "接着说" } });
     fireEvent.keyDown(box, { key: "Enter" });
     expect((await screen.findAllByText(/版本太低/)).length).toBeGreaterThan(0);

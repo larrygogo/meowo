@@ -26,8 +26,9 @@ describe("主列窄时输入框的模型、权限按钮只留图标", () => {
     expect(css).toContain(".chat-main[data-narrow] .chat-compose .chat-model-narrow-icon { display: inline-flex; }");
   });
   it("判据只看主列自身的宽高与界面缩放（不看卡片与 dock，免得和卡高互相牵动）", () => {
-    expect(win).toContain('host.toggleAttribute("data-narrow", mainWidth > 0 && mainWidth < NARROW_MAIN_WIDTH * ui)');
-    expect(win).toContain('host.toggleAttribute("data-short", mainHeight > 0 && mainHeight < SHORT_MAIN_HEIGHT * ui)');
+    const metrics = read("./useOverlayMetrics.ts");
+    expect(metrics).toContain('host.toggleAttribute("data-narrow", mainWidth > 0 && mainWidth < NARROW_MAIN_WIDTH * ui)');
+    expect(metrics).toContain('host.toggleAttribute("data-short", mainHeight > 0 && mainHeight < SHORT_MAIN_HEIGHT * ui)');
   });
   it("只留图标时当前值在悬停提示里：模型名、权限模式的当前档", () => {
     expect(win).toContain("`${t.chat.switchModel}: ${history.model}`");

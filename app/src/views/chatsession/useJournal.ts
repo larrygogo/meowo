@@ -25,6 +25,8 @@ export type JournalState = {
   /** 日志条目原样；不是日志会话或快照还没到时为 null。 */
   list: JournalItem[] | null;
   ready: boolean;
+  /** 顶上还有更早的（长会话只读了尾部一页）。 */
+  hasMore: boolean;
   /** 日志里有在跑的回合：宿主发出 prompt 时立刻写回合行并推送，比轮询带回的会话状态早一两秒。 */
   turnRunning: boolean;
   turnRunningRef: { readonly current: boolean };
@@ -35,6 +37,7 @@ export type JournalState = {
 export function useJournal({ sessionId, live, cursorHint, onRender, onLoaded }: Options): JournalState {
   const [list, setList] = useState<JournalItem[] | null>(null);
   const [ready, setReady] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [turnRunning, setTurnRunning] = useState(false);
   const turnRunningRef = useRef(false);
   const timelineRef = useRef<JournalTimeline | null>(null);
@@ -66,6 +69,7 @@ export function useJournal({ sessionId, live, cursorHint, onRender, onLoaded }: 
 
   useEffect(() => {
     setList(null);
+    setHasMore(false);
     if (!live) {
       timelineRef.current = null;
       turnRunningRef.current = false;
@@ -84,6 +88,7 @@ export function useJournal({ sessionId, live, cursorHint, onRender, onLoaded }: 
           if (result !== "ignored") render(timeline);
           if (result === "gap") void catchUp(timeline);
           setReady(true);
+          setHasMore(timeline.hasMore);
           // 长会话只读了尾部一页：顶上给「加载更早」（6.14）。
           onLoadedRef.current?.(timeline.hasMore);
         })
@@ -122,8 +127,9 @@ export function useJournal({ sessionId, live, cursorHint, onRender, onLoaded }: 
     if (timelineRef.current !== timeline || sessionRef.current !== timeline.sessionId) return timeline.hasMore;
     timeline.prepend(batch);
     render(timeline);
+    setHasMore(timeline.hasMore);
     return timeline.hasMore;
   }, [render]);
 
-  return { list, ready, turnRunning, turnRunningRef, loadEarlier };
+  return { list, ready, hasMore, turnRunning, turnRunningRef, loadEarlier };
 }

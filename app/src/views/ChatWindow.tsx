@@ -65,6 +65,7 @@ import { anchorFrom, echoItemId, freshAnchor, EchoActionsContext, EchoPhaseConte
 import { DockWork, leadTabLink } from "./chat/DockWork";
 import { useLeadTask, type LeadTaskState } from "./chat/LeadPanel";
 import { ANCHOR_PX, countsAsUnseen, stickToBottom, useStickToBottom } from "./chat/useStickToBottom";
+import { useOverlayMetrics } from "./chat/useOverlayMetrics";
 import { useSidebarLayout } from "./chat/useSidebarLayout";
 import { pasteImagesNatively, useInterrupt, writeInterruptKeys } from "./chat/terminalInput";
 import { leaveSubagentView } from "./chat/subagentView";
@@ -99,6 +100,7 @@ import { SessionAliveContext, turnActivityOf } from "./chat/toolState";
 import { sessionCapabilities } from "./session/capabilities";
 import { journalAdmits } from "./chatsession/projection";
 import { JournalTranscript } from "./chatsession/JournalTranscript";
+import { ChatSessionPage, type ChatPageDraft } from "./chatsession/ChatSessionPage";
 import type { JournalItem } from "../generated/contracts/JournalItem";
 import { UserMessageNav } from "./chat/UserMessageNav";
 import { TranscriptSearch } from "./chat/TranscriptSearch";
@@ -213,15 +215,6 @@ const TERMINAL_WAIT_NOTICE_S = 20;
 /// 屏幕卡答完后压住「去终端处理」兜底卡的最长时间（见 screenAnswered）。transcript 推送一般 1 秒内
 /// 就把 pendingReview 清掉；过了这个时间还没清，多半是终端真的还在等，放出兜底卡。
 const SCREEN_ANSWER_GRACE_MS = 4_000;
-/// 主列（标题栏 + 消息区 + 输入区）矮于这个高度（按 100% 缩放计）算「矮窗」，卡片走紧凑排法。
-/// 580 取自实测：620×760、1280×800@100% 主列 712/752 不算矮；620×480 是 432、1280×800@150% 折合 501。
-const SHORT_MAIN_HEIGHT = 580;
-/// 主列窄于这个宽度（按 100% 缩放计）时输入框的模型、权限按钮只留图标。360 取自实测：620 宽开右侧
-/// 面板主列约 300；手机 375、1280×800@150% 开面板折合 368，名字都放得下，不算窄。
-const NARROW_MAIN_WIDTH = 360;
-/// 主列窄于这个宽度（按 100% 缩放计）时收掉子任务头的类型胶囊。620 宽的窗口主列 604：100% 下放得下，
-/// 124% 起折合不到 520，胶囊与描述抢位（做空实测 150% 下胶囊被硬裁一半）。
-const SLIM_MAIN_WIDTH = 520;
 
 /// 新建会话页发出的第一句话：回执编号、它落在哪个会话（临时 id → 认领后的真 id），以及
 /// 发完（成功/失败/过期）才放行的闸门——后面再发的消息排在它之后。
@@ -258,6 +251,8 @@ export function ChatWindow() {
   // 对话会话（在对话里开的，进程停了也是）：没有终端画面可切，结束后不出恢复门卡，发消息时自动重新打开。
   // 会话能做什么（session/capabilities）：下面按能力决定行为，不按会话种类分支。
   const caps = sessionCapabilities(history, chatUi);
+  // 路由点：对话会话（宿主驱动）的主区域由 chatsession/ChatSessionPage 渲染，下面这套终端会话的主区域不出场。
+  const chatPage = !caps.terminal;
   const chatQueues = caps.queuesMidTurn;
   const hasTerminalRef = useRef(caps.terminal);
   hasTerminalRef.current = caps.terminal;
@@ -642,8 +637,8 @@ export function ChatWindow() {
     lastInteractiveQuestionRef, collapsedQuestionIdRef, answeringApprovalIdRef,
   } = useApprovalChannel({ sessionId, activeSessionRef, viewRef, setView, setSendError, onProcessRestart: () => processRestartedRef.current() });
   // 有日志的会话：卡出不出看日志里这条请求还等不等（journalAdmits），活请求只管作答通道。
-  const approval = liveApproval && journalAdmits(journalList, liveApproval.requestId) ? liveApproval : null;
-  const structuredQuestion = liveStructuredQuestion && journalAdmits(journalList, liveStructuredQuestion.requestId) ? liveStructuredQuestion : null;
+  const approval = !chatPage && liveApproval && journalAdmits(journalList, liveApproval.requestId) ? liveApproval : null;
+  const structuredQuestion = !chatPage && liveStructuredQuestion && journalAdmits(journalList, liveStructuredQuestion.requestId) ? liveStructuredQuestion : null;
   // 有卡片待处理时输入框怎么办：五家、两条通道同一条规则，见 chat/composerCardLock。
   // 发送是否被拦、控件是否停用、说明用哪一句，都从这一个结果取。
   const screenCard = terminalAttention ?? dismissedAttention;
@@ -2109,71 +2104,9 @@ export function ChatWindow() {
   // 「加载更早」的顶部哨兵（观察者见 loadEarlier 下方的 effect）。
   const earlierSentinelRef = useRef<HTMLDivElement>(null);
 
-  // 7C-2：overlay 的卡片从锚点向上溢出，盖住 transcript 末尾约 500px——零位移的代价
-  // 本来「可接受」，但计划审批时刚写完的计划正文正好落在这一段，滚到底也露不出来。
-  // 把卡片实高回写成 --chat-overlay-h，喂给滚动内容末尾的占位块（.chat-overlay-spacer）：
-  // 文档流不动（overlay 仍 height:0），滚动区却多出一段可滚空白，被盖住的内容能滚出卡片上缘。
-  // 占位块不能换回 padding-bottom：padding 是滚动区的最小高度，flex:1 压不到它以下，矮窗/手机
-  // 键盘态下 dock 被挤、输入框掉出窗口（UI 优化 c2/m2：620×480 输入 14 行时 composer 落在
-  // 377–489，SE 键盘态 341–449/376，Playwright layout.js 实测）。
-  // 同时回写 --chat-overlay-room = 卡片能占的高度（锚点到滚动区上沿，即标题栏之下、composer
-  // 之上那一段，多卡并存时均分），卡片按它限高、超出卡内滚动。它只取决于 dock 与窗口，
-  // 不随卡高变，回写不会自激。
-  // 卡片高度随正文/按钮变，所以观察每张卡（ResizeObserver）+ 卡片增删（MutationObserver）；
-  // 区域高度随窗口、键盘、composer 变，所以也观察滚动区和主列本身。
+  // 卡片区尺寸回写（--chat-overlay-h / room、data-short / narrow / slim）：规则见 chat/useOverlayMetrics。
   const overlayRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = overlayRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const apply = () => {
-      const scroll = scrollRef.current;
-      // 变量写在 overlay 的父容器（.chat-main）上而不是滚动区自己：滚动区里的占位块、
-      // sticky 的「回到最新」浮钮、卡片自身都要读它，只有共同祖先能同时喂到（7C-2 / 7C-3）。
-      const host = el.parentElement;
-      if (!scroll || !host) return;
-      // 锚点 = overlay 在流中的位置（零高，等于 dock 上沿）；卡片向上溢出到 top。
-      const anchor = el.getBoundingClientRect().bottom;
-      let top = anchor;
-      const cards = Array.from(el.children).filter((child) => child.getBoundingClientRect().height > 0);
-      for (const child of cards) top = Math.min(top, child.getBoundingClientRect().top);
-      const height = Math.max(0, Math.round(anchor - top));
-      host.style.setProperty("--chat-overlay-h", `${height}px`);
-      // 可用区上沿：对话视图取滚动区上沿；终端视图滚动区 display:none，取标题栏下沿。
-      const bar = host.querySelector(":scope > .chat-bar");
-      const ceiling = !scroll.hidden ? scroll.getBoundingClientRect().top : bar ? bar.getBoundingClientRect().bottom : host.getBoundingClientRect().top;
-      const room = Math.max(0, Math.floor((anchor - ceiling) / Math.max(1, cards.length)));
-      host.style.setProperty("--chat-overlay-room", `${room}px`);
-      // 主列矮（620×480、150% 缩放的 1280×800、手机键盘弹出）时挂 data-short：卡片把次要行压成一行、
-      // 选项说明并到同一行，高度留给命令与选项（做空审查：这些尺寸下关键内容被挤到折叠线下）。
-      // 判据只看主列自身高度与界面缩放——不看卡片、也不看 dock（关卡卡片就在 dock 里，
-      // 拿 room 判会和卡高互相牵动，重蹈 dockCardHeight 那次自激闪烁）。
-      const ui = parseFloat(getComputedStyle(host).getPropertyValue("--cc-ui")) || 1;
-      const mainHeight = host.getBoundingClientRect().height;
-      host.toggleAttribute("data-short", mainHeight > 0 && mainHeight < SHORT_MAIN_HEIGHT * ui);
-      // 主列窄（620 宽开着右侧面板，只剩约 300px）时挂 data-narrow：输入框里的模型、权限按钮只留图标，
-      // 名字进悬停提示——否则被压成「O…」「权…」（做空审查）。同样只看主列自身宽度。
-      const mainWidth = host.getBoundingClientRect().width;
-      host.toggleAttribute("data-narrow", mainWidth > 0 && mainWidth < NARROW_MAIN_WIDTH * ui);
-      // 再宽一档的 data-slim：子任务头里的类型胶囊（general-purpose）让位给描述与状态。
-      host.toggleAttribute("data-slim", mainWidth > 0 && mainWidth < SLIM_MAIN_WIDTH * ui);
-      // 占位块变高不改变滚动容器自身的 border-box 尺寸，useStickToBottom 的尺寸观察者
-      // 不一定接得到——已吸底的用户在这里自己钉回去（走 stickToBottom，裸写会被 smooth 动画化）。
-      if (!scroll.hidden && followRef.current && !touchingRef.current) stickToBottom(scroll);
-    };
-    const sizes = new ResizeObserver(apply);
-    const rewatch = () => {
-      sizes.disconnect();
-      for (const child of Array.from(el.children)) sizes.observe(child);
-      if (scrollRef.current) sizes.observe(scrollRef.current);
-      if (el.parentElement) sizes.observe(el.parentElement);
-      apply();
-    };
-    const children = new MutationObserver(rewatch);
-    children.observe(el, { childList: true });
-    rewatch();
-    return () => { sizes.disconnect(); children.disconnect(); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- 来自聊天滚动 hook 的 ref 对象，引用稳定
-  }, []);
+  useOverlayMetrics({ overlayRef, scrollRef, followRef, touchingRef });
 
   /// claim=true:临时负 id 被认领成真 id。这不是换会话——同一个 PTY、同一个 CLI 进程,只是
   /// 换了编号。原先一律按换会话处理:输入框的字和已粘的图存进临时 id 名下、换上真 id 的
@@ -4050,11 +3983,11 @@ export function ChatWindow() {
   };
   useEffect(() => {
     const connected = history?.connected ?? (sessionId < 0 && launchInfo != null);
-    if (tone === "running" || queueBusy || loading || !connected || queueHeldByStop || (chatQueues && journalTurnRunning)) return;
+    if (chatPage || tone === "running" || queueBusy || loading || !connected || queueHeldByStop || (chatQueues && journalTurnRunning)) return;
     const next = persistedQueue.find((item) => item.state === "held");
     if (next) void deliverQueued(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 投递函数读取当前会话快照；队列、忙闲与连接变化才触发
-  }, [tone, persistedQueue, queueBusy, loading, history?.connected, sessionId, launchInfo, chatQueues, queueHeldByStop, journalTurnRunning]);
+  }, [chatPage, tone, persistedQueue, queueBusy, loading, history?.connected, sessionId, launchInfo, chatQueues, queueHeldByStop, journalTurnRunning]);
   /// 失败气泡的「重发」：收掉这条失败回执，用它当时的草稿重新走一遍发送。
   const retryOutgoing = (id: number) => {
     const entry = outgoingStore.get(sessionId).find((item) => item.id === id);
@@ -4520,6 +4453,61 @@ export function ChatWindow() {
   // gate 态(外部占用/已结束/已被接替)禁用而非卸载:卸载会把输入框草稿整个藏起来,
   // 禁用则草稿原样可见,门卡横幅在上方给出唯一可行的动作(接管/恢复/去链尾)。
   const composerDisabled = composerLocked || composerGated || supersededTo != null;
+  // 两张门卡两种会话共用：已被接替（去链尾）、目录已删（新开会话）。
+  const supersededGate = supersededTo != null ? (
+    <div className="chat-compose-gate">
+      <span>{t.chat.supersededBanner}</span>
+      <div className="chat-compose-gate-actions">
+        <button
+          type="button"
+          className="chat-send-takeover"
+          onClick={() => resetTo(supersededTo)}
+        >{t.chat.supersededGo}</button>
+      </div>
+    </div>
+  ) : null;
+  // 对话会话页的输入框读写的是同一份草稿（引用、面板「添加到对话」、审查评论都写这里）。
+  const chatPageDraft: ChatPageDraft = {
+    prompt, setPrompt, attachments, inputRef: promptInputRef, notice: attachmentNotice,
+    pasteFiles: (files) => void pasteAttachments(files),
+    chooseFiles: () => void chooseAttachments(),
+    removeAttachment,
+    annotate: (path) => setAnnotating({ path, replace: path }),
+    clearSent: (sent) => {
+      // 发送期间仍可编辑：只清掉本次提交的快照，不吞掉用户后来输入的新内容。
+      if (promptRef.current === sent.prompt) setPrompt("");
+      setAttachments((current) => current.filter((file) => !sent.attachments.some((done) => done.path === file.path)));
+      setAttachmentNotice("");
+    },
+    restore: (text, files) => {
+      setPrompt((current) => (current.trim() && text ? `${text}
+
+${current}` : current || text));
+      setAttachments((current) => [...files.filter((file) => !current.some((kept) => kept.path === file.path)), ...current]);
+    },
+    quote: quoteIntoPrompt,
+    fill: fillPromptText,
+  };
+  // 模型菜单顶上的「已收藏」其他引擎（模型市场里收藏的）。
+  const starredTargets = (() => {
+    const marks = readStarred();
+    return switchTargets
+      .filter((agent) => marks.has(`provider:${agent.id}`))
+      .map((agent) => ({ id: `provider:${agent.id}`, label: t.chat.switchProvider, detail: agent.display_name }));
+  })();
+  const dirGoneGate = (
+    <div className="chat-compose-gate is-dir-gone" data-testid="compose-dir-gone">
+      <span>{t.chat.dirGoneBanner}</span>
+      <div className="chat-compose-gate-actions">
+        <button
+          type="button"
+          className="sbtn"
+          data-tip={dirGoneOrigin ? t.chat.dirGoneNewInTip(dirGoneOrigin) : undefined}
+          onClick={() => void openNewSessionWindow({ cwd: dirGoneOrigin, provider: history?.provider }).catch(() => {})}
+        >{dirGoneOrigin ? t.chat.dirGoneNewIn(folderName(dirGoneOrigin) || dirGoneOrigin) : t.chat.dirGoneNew}</button>
+      </div>
+    </div>
+  );
   // 同一条错误只显示一处：带按钮的（在终端打开、去登录、重试）在底部错误条，不带的在门卡里。
   const sendErrorHasExits = !!sendErrorExit && (!!sendErrorExit.retry || !!sendErrorExit.terminal || !!sendErrorExit.actions?.length);
   const gateShowsError = supersededTo == null && composerGated && !dirGone && !sendErrorHasExits && sendError !== t.chat.sendNeedsTakeover;
@@ -5458,6 +5446,51 @@ export function ChatWindow() {
           dispose + new Terminal()，还要把整个 backlog 重传并让 xterm 重放一遍 ANSI。
           终端侧懒挂载（terminalMounted），纯对话的用户不用白付 xterm 的创建成本。 */}
       {/* 工具行里落在会话目录下的路径显示成相对路径（见 ToolActivity 的 relativize）。 */}
+      {chatPage ? (
+        <ChatCwdContext.Provider value={cwd ?? null}>
+        <ImageReplyContext.Provider value={replyWithImage}>
+        <RevealChangeContext.Provider value={revealChange}>
+        <ChatSessionPage
+          sessionId={sessionId}
+          history={history}
+          setHistory={setHistory}
+          journal={journal}
+          tone={tone}
+          chatUi={chatUi}
+          provider={provider ?? null}
+          cwd={cwd ?? null}
+          agents={agentsForOptions}
+          agentName={agentDisplayName}
+          draft={chatPageDraft}
+          sendError={sendError}
+          sendErrorExit={sendErrorExit}
+          setSendError={setSendError}
+          phone={compactChrome}
+          active={view === "chat" && !settingsOpen && !adminOpen && !newSessionOpen}
+          foldTurns={foldTurns}
+          searchOpen={searchOpen}
+          onCloseSearch={() => setSearchOpen(false)}
+          empty={welcomeInfo ? <WelcomePanel info={welcomeInfo} commands={welcomeCommands} mention={chatUi?.attachment_mention ?? false} onPick={pickStarter} /> : t.chat.empty}
+          lead={leadState}
+          leadTab={leadTab}
+          dirGone={dirGone && history ? <footer className="chat-compose is-dir-gone">{supersededGate ?? dirGoneGate}</footer> : null}
+          superseded={dirGone ? null : supersededGate}
+          onReset={(id) => resetTo(id)}
+          onFork={forkCurrent}
+          onForkToTerminal={() => void forkToTerminal()}
+          onResume={() => { if (provider) requestSidebarAgentFilter({ provider, name: agentDisplayName ?? provider }); focusSidebarSearch(); }}
+          onUsage={() => { if (provider) openAgentUsage(provider); }}
+          onNewSession={() => void openNewSessionWindow({ cwd: dirGone ? dirGoneOrigin : cwd, provider }).catch(() => {})}
+          modelButtonRef={modelButtonRef}
+          permissionButtonRef={permissionButtonRef}
+          starred={starredTargets}
+          onModelMore={switchTargets.length > 0 ? () => setModelMarketOpen(true) : undefined}
+          onPickOther={onModelPick}
+        />
+        </RevealChangeContext.Provider>
+        </ImageReplyContext.Provider>
+        </ChatCwdContext.Provider>
+      ) : <>
       <ChatCwdContext.Provider value={cwd ?? null}>
       <ImageReplyContext.Provider value={replyWithImage}>
       <RevealChangeContext.Provider value={revealChange}>
@@ -6002,27 +6035,8 @@ export function ChatWindow() {
         )}
         {/* 门卡(已被接替/外部占用/已结束)是 composer 上方的横幅而非替身:composer 保持
             挂载、整体禁用,输入框里的草稿不被藏起(此前 gate 整卡换掉 composer,草稿凭空消失)。 */}
-        {supersededTo != null && <div className="chat-compose-gate">
-          <span>{t.chat.supersededBanner}</span>
-          <div className="chat-compose-gate-actions">
-            <button
-              type="button"
-              className="chat-send-takeover"
-              onClick={() => resetTo(supersededTo)}
-            >{t.chat.supersededGo}</button>
-          </div>
-        </div>}
-        {supersededTo == null && dirGone && history && <div className="chat-compose-gate is-dir-gone" data-testid="compose-dir-gone">
-          <span>{t.chat.dirGoneBanner}</span>
-          <div className="chat-compose-gate-actions">
-            <button
-              type="button"
-              className="sbtn"
-              data-tip={dirGoneOrigin ? t.chat.dirGoneNewInTip(dirGoneOrigin) : undefined}
-              onClick={() => void openNewSessionWindow({ cwd: dirGoneOrigin, provider: history.provider }).catch(() => {})}
-            >{dirGoneOrigin ? t.chat.dirGoneNewIn(folderName(dirGoneOrigin) || dirGoneOrigin) : t.chat.dirGoneNew}</button>
-          </div>
-        </div>}
+        {supersededTo != null && supersededGate}
+        {supersededTo == null && dirGone && history && dirGoneGate}
         {supersededTo == null && composerGated && !dirGone && <div className="chat-compose-gate">
           <span>{retiredManaged ? t.chat.managedRetired : externalRunning ? t.chat.sendNeedsTakeover : crashShown ? t.chat.agentCrashed(crashShown.code) : t.chat.composerGateEnded}</span>
           {!retiredManaged && crashShown?.tail && <pre className="chat-compose-gate-tail">{crashShown.tail}</pre>}
@@ -6943,6 +6957,7 @@ export function ChatWindow() {
       </footer>
         </div>
       )}
+      </>}
       </div>
       {/* 「查看改动」停靠面板：与 .chat-main 并列的右列，对话区收缩让位（非覆盖层）。
           折叠只加 is-collapsed（display:none）不卸载，面板状态原样保留。
