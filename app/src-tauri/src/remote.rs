@@ -150,6 +150,9 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "set_push_paused",
     // 对话流
     "get_chat_history",
+    // 对话日志（只读）：手机页与桌面用同一条只读日志的时间线。
+    "chat_journal_snapshot",
+    "chat_journal_since",
     "get_subagent_transcript",
     // 子任务面板的 token 与最初委派的说明（只读侧车）：不放行时手机上续上的子代理名字退回消息正文。
     "probe_subagent_states",
@@ -1461,6 +1464,14 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
                 crate::chat::get_chat_history(state, a.session_id, a.offset, a.full, a.before)
                     .await,
             )
+        }
+        "chat_journal_snapshot" => {
+            let a = args!(ChatJournalSnapshotArgs);
+            reply(crate::journal::chat_journal_snapshot(a.session_id, a.before).await)
+        }
+        "chat_journal_since" => {
+            let a = args!(ChatJournalSinceArgs);
+            reply(crate::journal::chat_journal_since(a.session_id, a.cursor).await)
         }
         "get_subagent_transcript" => {
             let a = args!(GetSubagentTranscriptArgs);
@@ -3218,6 +3229,13 @@ Connection: close
                 br#"{"sessionId":7,"offset":0,"full":true,"before":100}"#,
             )
             .map(|_| ()),
+            // api.ts chatJournalSnapshot（before 缺省传 null）
+            "chat_journal_snapshot" => {
+                parse::<ChatJournalSnapshotArgs>(br#"{"sessionId":7,"before":null}"#).map(|_| ())
+            }
+            "chat_journal_since" => {
+                parse::<ChatJournalSinceArgs>(br#"{"sessionId":7,"cursor":12}"#).map(|_| ())
+            }
             // api.ts:193
             "get_subagent_transcript" => {
                 parse::<GetSubagentTranscriptArgs>(br#"{"sessionId":7,"toolUseId":"tu-1"}"#)

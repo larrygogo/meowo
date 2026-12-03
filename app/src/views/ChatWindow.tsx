@@ -2631,8 +2631,8 @@ export function ChatWindow() {
 
   // 对话日志（宿主写、chat-journal 推送）：适配器写日志的对话会话，内容只从这里来，不再读 CLI 会话文件。
   // 先拿快照，之后每收到一批就按条目 id 合并；漏了批次（游标对不上）用 since 补齐。手机页没有事件
-  // 通道，仍走 get_chat_history 的 items（后端同一份日志换算）。
-  const journalLive = !!history?.journal && history.sessionId === sessionId && !remoteUi();
+  // 通道：兜底轮询带回的游标比手里新时用 since 补（下面 journalCursor），时间线与桌面同一套。
+  const journalLive = !!history?.journal && history.sessionId === sessionId;
   const journalRef = useRef<JournalTimeline | null>(null);
   const [journalReady, setJournalReady] = useState(false);
   // 日志里有在跑的回合：宿主发出 prompt 时立刻写回合行并推送，比轮询带回的会话状态早一两秒。
