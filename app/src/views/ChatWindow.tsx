@@ -245,6 +245,14 @@ export function ChatWindow() {
   const caps = sessionCapabilities(history, chatUi);
   // 路由点：对话会话（宿主驱动）的主区域由 chatsession/ChatSessionPage 渲染，下面这套终端会话的主区域不出场。
   const chatPage = !caps.terminal;
+  const chatPageRef = useRef(chatPage);
+  chatPageRef.current = chatPage;
+  // 外壳的审批通道只给终端会话：对话会话的审批由 ChatSessionPage 的 RequestDock 作答，外壳这边看到
+  // 「卡片之外了结」会误报「该审批已在别处处理或已过期」（regreal5 claude-live 实测），它的提示不上屏。
+  const shellChannelError = useCallback<Dispatch<SetStateAction<string>>>((value) => {
+    if (!chatPageRef.current) setSendError(value);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- setSendError 是稳定的 state setter
+  }, []);
   const hasTerminalRef = useRef(caps.terminal);
   hasTerminalRef.current = caps.terminal;
   // 已停用的「Meowo 托管」会话（托管路线已删，旧库里的只读保留）：门卡换成停用说明，
@@ -626,7 +634,7 @@ export function ChatWindow() {
     approvalAwaitingIds, setApprovalAwaitingIds,
     brokerOwnsReview, setBrokerOwnsReview,
     lastInteractiveQuestionRef, collapsedQuestionIdRef, answeringApprovalIdRef,
-  } = useApprovalChannel({ sessionId, activeSessionRef, viewRef, setView, setSendError, onProcessRestart: () => processRestartedRef.current() });
+  } = useApprovalChannel({ sessionId, activeSessionRef, viewRef, setView, setSendError: shellChannelError, onProcessRestart: () => processRestartedRef.current() });
   // 对话会话的审批、提问卡由 ChatSessionPage 自己的通道出（日志驱动），这里的通道只给终端会话。
   const approval = !chatPage ? liveApproval : null;
   const structuredQuestion = !chatPage ? liveStructuredQuestion : null;
