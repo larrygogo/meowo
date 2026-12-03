@@ -3923,7 +3923,7 @@ export function ChatWindow() {
     // 落进 CLI 自己的会话存储，本页的轮询照常显示。附件以路径附在正文后（agent 自己去读文件）。
     if (caps.hostSend) {
       // 回合在跑（或停止后还有排着的）：先进宿主队列，和终端会话同一张排队卡片，能看、能改、能撤，
-      // 按先后在回合结束后发出（Orca 同样由宿主排队投递）。
+      // 按先后在回合结束后发出（宿主排队投递的做法取自 Orca native-chat，MIT）。
       if (chatQueues && _queueId == null && (toneRef.current === "running" || journalTurnRunningRef.current || queueHeldByStop)) {
         try {
           // 停止后再发一句 = 接着来：扣下的先放回等待，再把这句排到队尾，按先后发出。先入队后放行的话，

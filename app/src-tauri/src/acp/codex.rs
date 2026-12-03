@@ -464,7 +464,7 @@ pub(crate) struct OpenedThread {
     /// thread 的沙箱策略（应答里的 `sandbox`，对象形式）。
     pub(crate) sandbox: Option<Value>,
     /// 应答里的审批策略 + 沙箱合成的权限档 id（同 TUI `/permissions` 四档；对不上任何一档为 None），
-    /// 底栏「没选过」时显示它（同 Orca reportedCodexPermissionMode）。
+    /// 底栏「没选过」时显示它（取自 Orca codex 的上报权限档，MIT）。
     pub(crate) permission: Option<&'static str>,
     /// 原 thread 没存下来，换成了新开的 thread。
     pub(crate) superseded: bool,

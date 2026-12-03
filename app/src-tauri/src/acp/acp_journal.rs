@@ -342,7 +342,7 @@ impl AcpJournal {
             return;
         }
         self.end_retry();
-        // 回合已结束后才来的、没见过开头的工具更新：不为它另开回合（Orca 同样不造）。
+        // 回合已结束后才来的、没见过开头的工具更新：不为它另开回合：没有开头的回合画出来只有半截（取自 Orca acp/turns，MIT）。
         if !self.tools.contains_key(&call_id) && self.asm.turn().is_none() && !first {
             return;
         }
@@ -426,7 +426,7 @@ impl AcpJournal {
         let open_tools = match state {
             JournalTurnState::Interrupted => JournalToolState::Interrupted,
             _ if reactive => JournalToolState::Completed,
-            // 回合结束了还没拿到结果的工具当失败（Orca 同样处理）。
+            // 回合结束了还没拿到结果的工具当失败，不让它永远转圈（取自 Orca acp/turns，MIT）。
             _ => JournalToolState::Failed,
         };
         // reactive 的家后台还在跑的工具，之后的更新由组装器丢掉（第二期不做后台任务，见 design-p2）。

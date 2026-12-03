@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use meowo_protocol::journal::{JournalBody, JournalItemState, JournalRole, JournalToolState, JournalTurnState};
 
-/// 已收尾的条目最多记多少个（防迟到的更新把终态改回去），同 Orca 组装器的上限。
+/// 已收尾的条目最多记多少个（防迟到的更新把终态改回去），上限取自 Orca timeline 组装器（MIT）。
 pub(crate) const SETTLED_CAP: usize = 512;
 
 /// 一条要写的条目。`now` 为 true 的立即写库推送（回合起止），其余合并 60 毫秒。
