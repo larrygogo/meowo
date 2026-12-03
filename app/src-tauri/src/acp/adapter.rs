@@ -103,8 +103,11 @@ impl ChatAdapter for ClaudeAdapter {
     fn kind(&self) -> Kind {
         Kind::Claude
     }
+    fn reported_modes(&self, sid: i64) -> Vec<(String, String)> {
+        super::claude::reported_modes(sid)
+    }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { fork: ForkSupport::Always, writes_journal: false, mid_turn_input: true }
+        Capabilities { fork: ForkSupport::Always, writes_journal: true, mid_turn_input: true }
     }
     fn optional(&self) -> &'static [Optional] {
         &[Optional::Fork]
@@ -272,15 +275,21 @@ pub(crate) fn current_modes(sid: i64, options: &[LaunchOption], selections: &Has
 fn merge_modes(options: &[LaunchOption], selections: &HashMap<String, String>, reported: &[(String, String)]) -> Vec<(String, String)> {
     options
         .iter()
-        .map(|o| {
+        .filter_map(|o| {
             let picked = selections.get(o.id).filter(|v| v.as_str() != o.default);
             let cli = reported.iter().find(|(d, _)| d == o.id).map(|(_, v)| v);
-            (o.id.to_string(), picked.or(cli).cloned().unwrap_or_else(|| o.default.to_string()))
+            match picked.or(cli) {
+                Some(value) => Some((o.id.to_string(), value.clone())),
+                // 只能新建时选、没选也没报的栏（Claude 的模型、计划开关）不当成会话的模式：底栏多出一排
+                // 「默认」（第三期 Claude 改走日志后实拍）。会话里能切的栏照旧给默认档，底栏要显示它。
+                None if o.switch == meowo_agent::ModeSwitch::LaunchOnly => None,
+                None => Some((o.id.to_string(), o.default.to_string())),
+            }
         })
         .collect()
 }
 
-/// 能力声明和可选方法要一一对应（同 Orca 注册表的校验）。
+/// 能力声明和可选方法要一一对应（校验规则取自 Orca 的适配器注册表，MIT）。
 pub(crate) fn validate(adapter: &dyn ChatAdapter) -> Result<(), String> {
     let has_fork = adapter.optional().contains(&Optional::Fork);
     match (adapter.capabilities().fork, has_fork) {
@@ -319,6 +328,17 @@ mod tests {
         // 选的是默认档（跟 CLI 配置）：仍用 CLI 报的
         let m = merge_modes(options, &pick(&[("approval", "default")]), &reported);
         assert_eq!(get(m, "approval").as_deref(), Some("yolo"));
+    }
+
+    /// Claude：只能新建时选的模型、计划开关没选也没报时不进底栏；权限按 CLI 报的。
+    #[test]
+    fn launch_only_options_need_a_pick_or_a_report() {
+        let options = meowo_agent::registry::by_id("claude").unwrap().launch_options();
+        let reported = vec![("permission".to_string(), "default".to_string())];
+        let m = merge_modes(options, &HashMap::new(), &reported);
+        assert_eq!(m, vec![("permission".to_string(), "default".to_string())]);
+        let picked = HashMap::from([("work".to_string(), "plan".to_string())]);
+        assert!(merge_modes(options, &picked, &reported).contains(&("work".to_string(), "plan".to_string())));
     }
 
     #[test]

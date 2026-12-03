@@ -1,0 +1,555 @@
+//! Claude stream-json 的输出 → 对话日志条目。条目种类和读法取自 Orca 的 claude 结构化会话
+//! （`claude-stream-event-translation`、`claude-structured-item-translation`，MIT）；条目怎么写交给
+//! 公共组装器（`timeline.rs`，和 ACP、Codex 共用）。
+//!
+//! 纯换算，不碰进程和库：宿主把 stdout 的每条消息交给 [`ClaudeJournal::on`]，拿回要写的条目。
+//!
+//! 形状（2.1.335 实测，evidence/p3/claude-stream-partial.jsonl）：
+//! - 开了 `--include-partial-messages` 后，正文、思考先以 `stream_event` 的 `content_block_delta` 逐段到达，
+//!   块由 `message_start` 的消息 id 加块序号认；每个块结束后再来一条只含这个块的 `assistant` 定稿。
+//! - 思考在这一版是空串（只有签名），空的不建行。
+//! - 工具调用在 `assistant` 定稿里（`tool_use` 块），结果在随后的 `user` 消息里（`tool_result` 块），
+//!   旁边的 `tool_use_result` 是 transcript 里 `toolUseResult` 的同一份（编辑的 structuredPatch、命令是否被打断）。
+//! - 开了 `--replay-user-messages` 后，CLI 真正接收一句话时把它原样回显（`isReplay: true`，`uuid` 是宿主发时给的）。
+//!   回合进行中再发的一句，CLI 可能并进当前回合（只出一个 `result`，`user_message_uuids` 列出两句），也可能等
+//!   当前回合结束后另起一个回合（两个 `result`），两种都实测到过。所以回合归属按回显定（规则取自 Orca 的
+//!   `claude-replay-turn-resolution.ts`，MIT）：回显时有回合开着就并进去，没有就另开一个。
+//! - `parent_tool_use_id` 不为空的是子代理内部的消息：不进主时间线（子任务块展开时照旧读侧车文件）。
+//!
+//! 工具卡的类别、标题和详情直接用终端会话的 Claude 解析器（同一份 transcript 行格式），两种会话的卡片一致。
+
+use std::collections::HashMap;
+
+use meowo_protocol::ipc::{ChatItem, DiffHunk, PatchFile, ToolDetail};
+use meowo_protocol::journal::{JournalBody, JournalItemState, JournalRole, JournalToolState, JournalTurnState};
+use serde_json::Value;
+
+pub(crate) use super::timeline::Out;
+use super::timeline::{Assembler, TextItem, TimelineEvent};
+
+pub(crate) struct ClaudeJournal {
+    asm: Assembler,
+    /// 当前流式消息的 id（`message_start` 给）。
+    message: Option<String>,
+    /// 每条消息已经收到定稿的块数：定稿一次只带一个块，第 n 条定稿就是第 n 块。
+    finished_blocks: HashMap<String, usize>,
+    /// 还没收到结果的工具调用：tool_use id → 调用时的快照。
+    tools: HashMap<String, JournalBody>,
+    /// 用户点了停止：这一回合的 `result` 按中断收。
+    cancelled: bool,
+    /// 发出了、还没等到回显的话：uuid → (条目 id, 原文)。
+    unechoed: HashMap<String, (String, String)>,
+    /// 开回合的那句话的 uuid：它的回显到达时回合已经开着，不用再处理。
+    opener: Option<String>,
+}
+
+impl Default for ClaudeJournal {
+    fn default() -> Self {
+        Self {
+            asm: Assembler::new("claude"),
+            message: None,
+            finished_blocks: HashMap::new(),
+            tools: HashMap::new(),
+            cancelled: false,
+            unechoed: HashMap::new(),
+            opener: None,
+        }
+    }
+}
+
+/// 用终端会话的 Claude 解析器解析一行（工具调用、工具结果、出错行），拿到和终端会话一样的卡片字段。
+fn parse_line(msg: &Value) -> Vec<ChatItem> {
+    let Some(spec) = meowo_agent::by_id("claude").and_then(|a| a.telemetry()).and_then(|t| t.transcript()) else {
+        return Vec::new();
+    };
+    let mut line = msg.clone();
+    // stream-json 用蛇形名，transcript 用驼峰名，内容相同。
+    if let Some(result) = line.get("tool_use_result").cloned() {
+        line["toolUseResult"] = result;
+    }
+    let Ok(text) = serde_json::to_string(&line) else { return Vec::new() };
+    spec.parse_transcript_line(&text).into_iter().map(ChatItem::from).collect()
+}
+
+/// 编辑类工具的结果带了 structuredPatch：把详情换成带真实行号的补丁（和 Codex 的改动卡同一结构）。
+fn patched(detail: Option<ToolDetail>, hunks: Vec<DiffHunk>) -> Option<ToolDetail> {
+    let path = match &detail {
+        Some(ToolDetail::Edit { path, .. }) | Some(ToolDetail::Write { path, .. }) => path.clone(),
+        _ => return detail,
+    };
+    let count = |prefix: char| hunks.iter().flat_map(|h| &h.lines).filter(|l| l.starts_with(prefix)).count() as u32;
+    let (added, removed) = (count('+'), count('-'));
+    let op = if removed == 0 && hunks.first().is_some_and(|h| h.old_start == 0) { "add" } else { "update" };
+    Some(ToolDetail::Patch { files: vec![PatchFile { path, op: op.into(), move_to: None, hunks, added, removed, truncated: false }] })
+}
+
+fn tool_id(tool_use_id: &str) -> String {
+    format!("claude:tool:{tool_use_id}")
+}
+
+impl ClaudeJournal {
+    /// 用户发了一句（`uuid` 是写给 CLI 的那条消息的 uuid）。空闲时开一个回合，这句就是回合的开头；
+    /// 回合进行中（插话）先记在当前回合下面，等回显再定它属于哪个回合。
+    pub(crate) fn begin_prompt(&mut self, text: &str, uuid: &str, at: i64) -> Vec<Out> {
+        let mut out = Vec::new();
+        let id = format!("claude:user:{uuid}");
+        if self.asm.turn().is_none() && self.unechoed.is_empty() {
+            self.cancelled = false;
+            self.opener = Some(uuid.to_string());
+            out.extend(self.asm.apply(TimelineEvent::TurnOpen { turn: format!("prompt:{at}"), at }));
+        } else {
+            self.unechoed.insert(uuid.to_string(), (id.clone(), text.to_string()));
+        }
+        out.extend(self.user_row(id, text));
+        out
+    }
+
+    /// 用户消息一行。不收尾：回显后可能要改挂到新开的回合下面。立即写（界面马上看到自己发的话）。
+    fn user_row(&mut self, id: String, text: &str) -> Vec<Out> {
+        let body = JournalBody::Message { role: JournalRole::User, text: text.to_string(), state: Some(JournalItemState::Completed) };
+        let mut rows = self.asm.apply(TimelineEvent::Item { id, body, close: false });
+        rows.iter_mut().for_each(|o| o.now = true);
+        rows
+    }
+
+    /// 有内容到达但没有回合开着（回显丢了、CLI 自己续跑）：补开一个，内容不落在回合外面。
+    fn ensure_turn(&mut self, at: i64) -> Vec<Out> {
+        if self.asm.turn().is_some() {
+            return Vec::new();
+        }
+        self.cancelled = false;
+        self.asm.apply(TimelineEvent::TurnOpen { turn: format!("claude:{at}"), at })
+    }
+
+    /// 用户点了停止：回合由随后的 `result` 收尾，按中断记。
+    pub(crate) fn on_cancel(&mut self) {
+        if self.asm.turn().is_some() {
+            self.cancelled = true;
+        }
+    }
+
+    /// 进程退出：还开着的回合按中断收，还在跑的工具写成已中断。
+    pub(crate) fn on_closed(&mut self, at: i64) -> Vec<Out> {
+        if self.asm.is_idle() {
+            return Vec::new();
+        }
+        self.tools.clear();
+        self.asm.apply(TimelineEvent::TurnEnd {
+            turn: None,
+            at,
+            state: JournalTurnState::Interrupted,
+            open_tools: JournalToolState::Interrupted,
+            divider: true,
+        })
+    }
+
+    pub(crate) fn on(&mut self, msg: &Value, at: i64) -> Vec<Out> {
+        // 子代理内部的消息不进主时间线。
+        if !msg["parent_tool_use_id"].is_null() {
+            return Vec::new();
+        }
+        let kind = msg["type"].as_str().unwrap_or_default();
+        if kind == "user" && msg["isReplay"].as_bool() == Some(true) {
+            return self.on_replay(msg, at);
+        }
+        let content = match kind {
+            "stream_event" => msg.pointer("/event/type").and_then(Value::as_str) == Some("content_block_delta"),
+            "assistant" => true,
+            "user" => msg.pointer("/message/content").and_then(Value::as_array).is_some_and(|b| b.iter().any(|b| b["type"] == "tool_result")),
+            "system" => matches!(msg["subtype"].as_str(), Some("compact_boundary" | "api_retry")),
+            _ => false,
+        };
+        let mut out = if content { self.ensure_turn(at) } else { Vec::new() };
+        out.extend(match kind {
+            "stream_event" => self.on_stream(&msg["event"]),
+            "assistant" => self.on_assistant(msg),
+            "user" => self.on_user(msg),
+            "system" => self.on_system(msg),
+            "result" => self.on_result(msg, at),
+            _ => Vec::new(),
+        });
+        out
+    }
+
+    /// CLI 接收了一句话（回显）。开回合的那句不用管；插话这时才定归属：回合还开着就并进去，
+    /// 已经结束就另开一个回合，这句挂到新回合下面。
+    fn on_replay(&mut self, msg: &Value, at: i64) -> Vec<Out> {
+        let uuid = msg["uuid"].as_str().unwrap_or_default();
+        if self.opener.as_deref() == Some(uuid) {
+            self.opener = None;
+            return Vec::new();
+        }
+        let Some((id, text)) = self.unechoed.remove(uuid) else { return Vec::new() };
+        let mut out = Vec::new();
+        if self.asm.turn().is_none() {
+            self.cancelled = false;
+            out.extend(self.asm.apply(TimelineEvent::TurnOpen { turn: format!("prompt:{at}"), at }));
+        }
+        out.extend(self.user_row(id, &text));
+        out
+    }
+
+    /// 停止时从 CLI 的队列里撤下来的话（`withdrawn` 是撤下成功的 uuid）：从时间线收掉（写成空文字，
+    /// 界面不显示），原文交给宿主退回排队，不悄悄丢掉（同第二期 D9：停止后排着的消息先不发）。
+    pub(crate) fn take_dropped(&mut self, withdrawn: &[String]) -> (Vec<Out>, Vec<String>) {
+        let mut out = Vec::new();
+        let mut texts = Vec::new();
+        for uuid in withdrawn {
+            if let Some((id, text)) = self.unechoed.remove(uuid) {
+                let body = JournalBody::Message { role: JournalRole::User, text: String::new(), state: Some(JournalItemState::Completed) };
+                out.extend(self.asm.apply(TimelineEvent::Item { id, body, close: true }));
+                texts.push(text);
+            }
+        }
+        (out, texts)
+    }
+
+    fn on_stream(&mut self, event: &Value) -> Vec<Out> {
+        match event["type"].as_str().unwrap_or_default() {
+            "message_start" => {
+                self.message = event.pointer("/message/id").and_then(Value::as_str).map(String::from);
+                Vec::new()
+            }
+            "content_block_delta" => {
+                let (Some(message), Some(index)) = (self.message.as_deref(), event["index"].as_u64()) else {
+                    return Vec::new();
+                };
+                let delta = &event["delta"];
+                let (role, text) = match delta["type"].as_str().unwrap_or_default() {
+                    "text_delta" => (JournalRole::Assistant, delta["text"].as_str()),
+                    "thinking_delta" => (JournalRole::Reasoning, delta["thinking"].as_str()),
+                    _ => return Vec::new(),
+                };
+                let Some(text) = text.filter(|t| !t.is_empty()) else { return Vec::new() };
+                let item = TextItem::Named(format!("claude:{message}:{index}"));
+                self.asm.apply(TimelineEvent::TextDelta { item, role, text: text.to_string() })
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn on_assistant(&mut self, msg: &Value) -> Vec<Out> {
+        let Some(blocks) = msg.pointer("/message/content").and_then(Value::as_array) else { return Vec::new() };
+        let message = msg.pointer("/message/id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let base = self.finished_blocks.get(&message).copied().unwrap_or(0);
+        self.finished_blocks.insert(message.clone(), base + blocks.len());
+        let mut out = Vec::new();
+        let mut parsed: Option<Vec<ChatItem>> = None;
+        for (i, block) in blocks.iter().enumerate() {
+            let id = format!("claude:{message}:{}", base + i);
+            match block["type"].as_str().unwrap_or_default() {
+                "text" => {
+                    let text = block["text"].as_str().unwrap_or_default().to_string();
+                    out.extend(self.asm.apply(TimelineEvent::TextClose { id, role: JournalRole::Assistant, text: Some(text) }));
+                }
+                "thinking" => {
+                    let text = block["thinking"].as_str().unwrap_or_default();
+                    // 空思考（只有签名）不建行；流式时建过的行由定稿收成已完成。
+                    let streamed = !self.asm.is_settled(&id) && !text.is_empty();
+                    if streamed {
+                        out.extend(self.asm.apply(TimelineEvent::TextClose { id, role: JournalRole::Reasoning, text: Some(text.to_string()) }));
+                    }
+                }
+                "tool_use" => {
+                    let Some(tool_use_id) = block["id"].as_str() else { continue };
+                    let items = parsed.get_or_insert_with(|| parse_line(msg));
+                    let Some(ChatItem::ToolUse { name, kind, summary, detail, .. }) =
+                        items.iter().find(|item| matches!(item, ChatItem::ToolUse { id, .. } if id == tool_use_id))
+                    else {
+                        continue;
+                    };
+                    let body = JournalBody::ToolCall {
+                        name: name.clone(),
+                        tool_kind: *kind,
+                        detail: detail.clone(),
+                        title: summary.clone(),
+                        input: Some(block["input"].to_string()),
+                        output: None,
+                        state: JournalToolState::Running,
+                        exit_code: None,
+                    };
+                    self.tools.insert(tool_use_id.to_string(), body.clone());
+                    out.extend(self.asm.apply(TimelineEvent::Item { id: tool_id(tool_use_id), body, close: false }));
+                }
+                _ => {}
+            }
+        }
+        // API 出错时 CLI 写一条 model 为 <synthetic> 的正文：解析器认得出是出错，记成失败行。
+        if msg.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>") {
+            for item in parsed.unwrap_or_else(|| parse_line(msg)) {
+                if let ChatItem::TurnError { label, text, .. } = item {
+                    let body = JournalBody::Status { text, label: Some(label), presentation: "error".into() };
+                    out.extend(self.asm.apply(TimelineEvent::Item { id: format!("claude:error:{message}"), body, close: true }));
+                }
+            }
+        }
+        out
+    }
+
+    fn on_user(&mut self, msg: &Value) -> Vec<Out> {
+        let Some(blocks) = msg.pointer("/message/content").and_then(Value::as_array) else { return Vec::new() };
+        if !blocks.iter().any(|b| b["type"] == "tool_result") {
+            // 用户自己的话由 begin_prompt 记；CLI 回显的、注入的不再记一遍。
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for item in parse_line(msg) {
+            let ChatItem::ToolResult { tool_use_id: Some(tool_use_id), text, is_error, exit_code, interrupted, patch, .. } = item else {
+                continue;
+            };
+            let Some(JournalBody::ToolCall { name, tool_kind, detail, title, input, .. }) = self.tools.remove(&tool_use_id) else {
+                continue;
+            };
+            // 用户点了停止后 CLI 给还在跑的工具回一条出错结果（「The user doesn't want to proceed…」，
+            // 2.1.335 实测）：那是被打断，不是失败。
+            let state = if interrupted || (is_error && self.cancelled) {
+                JournalToolState::Interrupted
+            } else if is_error {
+                JournalToolState::Failed
+            } else {
+                JournalToolState::Completed
+            };
+            let detail = match patch {
+                Some(hunks) if !is_error => patched(detail, hunks),
+                _ => detail,
+            };
+            let body = JournalBody::ToolCall {
+                name,
+                tool_kind,
+                detail,
+                title,
+                input,
+                output: Some(text).filter(|t| !t.is_empty()),
+                state,
+                exit_code: exit_code.map(i64::from),
+            };
+            out.extend(self.asm.apply(TimelineEvent::Item { id: tool_id(&tool_use_id), body, close: true }));
+        }
+        out
+    }
+
+    fn on_system(&mut self, msg: &Value) -> Vec<Out> {
+        let uuid = msg["uuid"].as_str().unwrap_or_default();
+        let body = match msg["subtype"].as_str().unwrap_or_default() {
+            "compact_boundary" => JournalBody::Status { text: String::new(), label: None, presentation: "compaction".into() },
+            // API 临时出错、CLI 自己在重试：显示「正在重试（第 N 次）」和原因。
+            "api_retry" => {
+                let attempt = msg["attempt"].as_u64().map(|n| n.to_string());
+                let reason = msg["error"]
+                    .as_str()
+                    .map(String::from)
+                    .or_else(|| msg["error_status"].as_u64().map(|s| format!("HTTP {s}")))
+                    .unwrap_or_default();
+                JournalBody::Status { text: reason, label: attempt, presentation: "retry".into() }
+            }
+            _ => return Vec::new(),
+        };
+        self.asm.apply(TimelineEvent::Item { id: format!("claude:system:{uuid}"), body, close: true })
+    }
+
+    fn on_result(&mut self, msg: &Value, at: i64) -> Vec<Out> {
+        let cancelled = std::mem::take(&mut self.cancelled);
+        self.opener = None;
+        // 并进这个回合的插话：result 里列出了它们，不会再有回显，算接收了。
+        if let Some(listed) = msg["user_message_uuids"].as_array() {
+            for uuid in listed.iter().filter_map(Value::as_str) {
+                self.unechoed.remove(uuid);
+            }
+        }
+        let failed = msg["is_error"].as_bool() == Some(true) || msg["subtype"].as_str().is_some_and(|s| s.starts_with("error"));
+        let state = if cancelled {
+            JournalTurnState::Interrupted
+        } else if failed {
+            JournalTurnState::Failed
+        } else {
+            JournalTurnState::Completed
+        };
+        let mut out = Vec::new();
+        if failed && !cancelled {
+            if let Some(text) = super::claude::result_error(msg) {
+                let body = JournalBody::Status { text, label: Some("回合出错".into()), presentation: "error".into() };
+                let id = format!("claude:result:{}", msg["uuid"].as_str().unwrap_or_default());
+                out.extend(self.asm.apply(TimelineEvent::Item { id, body, close: true }));
+            }
+        }
+        let open_tools = if cancelled { JournalToolState::Interrupted } else { JournalToolState::Completed };
+        self.tools.clear();
+        out.extend(self.asm.apply(TimelineEvent::TurnEnd { turn: None, at, state, open_tools, divider: cancelled }));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn run(j: &mut ClaudeJournal, lines: &[Value]) -> Vec<Out> {
+        lines.iter().flat_map(|l| j.on(l, 100)).collect()
+    }
+
+    /// 每个条目 id 最后一次写的内容。
+    fn last(outs: &[Out]) -> HashMap<String, JournalBody> {
+        outs.iter().map(|o| (o.id.clone(), o.body.clone())).collect()
+    }
+
+    fn delta(index: u64, kind: &str, key: &str, text: &str) -> Value {
+        json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":index,"delta":{"type":kind,key:text}}})
+    }
+
+    /// 实测形状（evidence/p3/claude-stream-partial.jsonl）：空思考 → 逐段正文 → 定稿 → 工具调用 → 结果 → result。
+    #[test]
+    fn streams_text_then_tool_then_settles() {
+        let mut j = ClaudeJournal::default();
+        let mut outs = j.begin_prompt("介绍一下", "u1", 1);
+        outs.extend(run(&mut j, &[
+            json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"m1"}}}),
+            delta(0, "thinking_delta", "thinking", ""),
+            json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","model":"claude-haiku-5-5","content":[{"type":"thinking","thinking":"","signature":"x"}]}}),
+            delta(1, "text_delta", "text", "我是"),
+            delta(1, "text_delta", "text", " Claude"),
+        ]));
+        let growing: Vec<_> = outs.iter().filter(|o| o.id == "claude:m1:1").collect();
+        assert_eq!(growing.len(), 2, "正文逐段写出");
+        assert!(matches!(&growing[1].body, JournalBody::Message { text, state: Some(JournalItemState::Running), .. } if text == "我是 Claude"));
+        assert!(!outs.iter().any(|o| o.id == "claude:m1:0"), "空思考不建行");
+        outs.extend(run(&mut j, &[
+            json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"text","text":"我是 Claude。"}]}}),
+            json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"echo hi","description":"say hi"}}]}}),
+            json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"hi","is_error":false}]},"tool_use_result":{"stdout":"hi","stderr":"","interrupted":false}}),
+            json!({"type":"result","subtype":"success","is_error":false,"result":"ok"}),
+        ]));
+        let rows = last(&outs);
+        assert!(matches!(&rows["claude:m1:1"], JournalBody::Message { text, state: Some(JournalItemState::Completed), .. } if text == "我是 Claude。"));
+        match &rows["claude:tool:toolu_1"] {
+            JournalBody::ToolCall { name, title, output, state, detail, .. } => {
+                assert_eq!(name, "Bash");
+                assert_eq!(title, "echo hi");
+                assert_eq!(output.as_deref(), Some("hi"));
+                assert_eq!(*state, JournalToolState::Completed);
+                assert!(matches!(detail, Some(ToolDetail::Command { .. })));
+            }
+            other => panic!("{other:?}"),
+        }
+        let turn = outs.iter().rev().find(|o| o.id.starts_with("turn:")).unwrap();
+        assert!(matches!(turn.body, JournalBody::Turn { state: JournalTurnState::Completed, .. }));
+        assert!(j.asm.is_idle());
+    }
+
+    fn replay(uuid: &str) -> Value {
+        json!({"type":"user","isReplay":true,"uuid":uuid,"parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"text","text":"x"}]}})
+    }
+
+    /// 插话被并进当前回合（2.1.335 实测之一）：回显时回合还开着，留在当前回合；回合只收一次。
+    #[test]
+    fn mid_turn_prompt_folded_into_the_open_turn() {
+        let mut j = ClaudeJournal::default();
+        let first = j.begin_prompt("第一句", "u1", 1);
+        assert!(j.on(&replay("u1"), 2).is_empty(), "开回合那句的回显不再处理");
+        let second = j.begin_prompt("插一句", "u2", 3);
+        assert_eq!(first.iter().filter(|o| o.id.starts_with("turn:")).count(), 1);
+        assert_eq!(second.iter().filter(|o| o.id.starts_with("turn:")).count(), 0);
+        let echoed = j.on(&replay("u2"), 4);
+        assert_eq!(echoed[0].turn_id.as_deref(), Some("prompt:1"));
+        let end = j.on(&json!({"type":"result","subtype":"success","is_error":false,"user_message_uuids":["u1","u2"]}), 5);
+        assert_eq!(end.iter().filter(|o| o.id == "turn:prompt:1").count(), 1);
+        assert!(j.unechoed.is_empty());
+    }
+
+    /// 插话等到当前回合结束才被接收（2.1.335 实测之二）：另开回合，这句改挂到新回合下面，回复也在新回合里。
+    #[test]
+    fn mid_turn_prompt_echoed_after_the_turn_opens_a_new_one() {
+        let mut j = ClaudeJournal::default();
+        j.begin_prompt("第一句", "u1", 1);
+        j.begin_prompt("插一句", "u2", 2);
+        j.on(&json!({"type":"result","subtype":"success","is_error":false,"user_message_uuids":["u1"]}), 3);
+        let echoed = j.on(&replay("u2"), 4);
+        assert!(echoed.iter().any(|o| o.id == "turn:prompt:4"));
+        let row = echoed.iter().find(|o| o.id == "claude:user:u2").unwrap();
+        assert_eq!(row.turn_id.as_deref(), Some("prompt:4"));
+        let reply = j.on(&json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m2","content":[{"type":"text","text":"好"}]}}), 5);
+        assert_eq!(reply[0].turn_id.as_deref(), Some("prompt:4"));
+    }
+
+    /// 停止时还没回显的插话：从时间线撤下（空文字），原文交回宿主退回排队。
+    #[test]
+    fn dropped_prompts_handed_back_after_stop() {
+        let mut j = ClaudeJournal::default();
+        j.begin_prompt("第一句", "u1", 1);
+        j.begin_prompt("插一句", "u2", 2);
+        j.on_cancel();
+        j.on(&json!({"type":"result","subtype":"error_during_execution","is_error":true,"user_message_uuids":["u1"]}), 3);
+        let (outs, texts) = j.take_dropped(&["u2".to_string()]);
+        assert_eq!(texts, vec!["插一句".to_string()]);
+        assert!(matches!(&outs[0].body, JournalBody::Message { text, .. } if text.is_empty()));
+    }
+
+    /// 没有回合开着时到达的内容（回显丢了）：补开一个回合。
+    #[test]
+    fn content_without_a_turn_opens_one() {
+        let mut j = ClaudeJournal::default();
+        let outs = j.on(&json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m9","content":[{"type":"text","text":"自己续跑"}]}}), 7);
+        assert!(outs.iter().any(|o| o.id == "turn:claude:7"));
+        assert_eq!(outs.last().unwrap().turn_id.as_deref(), Some("claude:7"));
+    }
+
+    /// 停止：还在跑的工具收成已中断，补中断分隔行，回合记中断。
+    #[test]
+    fn cancel_interrupts_running_tools() {
+        let mut j = ClaudeJournal::default();
+        j.begin_prompt("跑个命令", "u1", 1);
+        j.on(&json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_9","name":"Bash","input":{"command":"sleep 100"}}]}}), 2);
+        j.on_cancel();
+        let mut outs = j.on(&json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"tool_use_id":"toolu_9","type":"tool_result","content":"The user doesn't want to proceed with this tool use.","is_error":true}]}}), 3);
+        outs.extend(j.on(&json!({"type":"result","subtype":"error_during_execution","is_error":true}), 3));
+        let rows = last(&outs);
+        assert!(matches!(rows["claude:tool:toolu_9"], JournalBody::ToolCall { state: JournalToolState::Interrupted, .. }));
+        assert!(rows.contains_key("interrupted:prompt:1"));
+        assert!(matches!(rows["turn:prompt:1"], JournalBody::Turn { state: JournalTurnState::Interrupted, .. }));
+        assert!(!rows.keys().any(|k| k.starts_with("claude:result:")), "用户点的停止不记失败行");
+    }
+
+    /// 编辑的结果带 structuredPatch：卡片详情换成带行号的补丁，增删行数照实。
+    #[test]
+    fn edit_result_carries_the_structured_patch() {
+        let mut j = ClaudeJournal::default();
+        j.begin_prompt("改文件", "u1", 1);
+        j.on(&json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_e","name":"Edit","input":{"file_path":"C:/w/a.txt","old_string":"a","new_string":"b"}}]}}), 2);
+        let outs = j.on(&json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"tool_use_id":"toolu_e","type":"tool_result","content":"ok"}]},
+            "tool_use_result":{"filePath":"C:/w/a.txt","structuredPatch":[{"oldStart":3,"oldLines":1,"newStart":3,"newLines":1,"lines":["-a","+b"," c"]}]}}), 3);
+        match &last(&outs)["claude:tool:toolu_e"] {
+            JournalBody::ToolCall { detail: Some(ToolDetail::Patch { files }), .. } => {
+                assert_eq!(files[0].path, "C:/w/a.txt");
+                assert_eq!((files[0].added, files[0].removed), (1, 1));
+                assert_eq!(files[0].hunks[0].old_start, 3);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// 子代理内部的消息不进主时间线；进程退出时开着的回合按中断收。
+    #[test]
+    fn sidechain_ignored_and_exit_settles() {
+        let mut j = ClaudeJournal::default();
+        j.begin_prompt("派个子代理", "u1", 1);
+        let side = j.on(&json!({"type":"assistant","parent_tool_use_id":"toolu_task","message":{"id":"s1","content":[{"type":"text","text":"子代理的话"}]}}), 2);
+        assert!(side.is_empty());
+        let outs = j.on_closed(3);
+        assert!(matches!(last(&outs)["turn:prompt:1"], JournalBody::Turn { state: JournalTurnState::Interrupted, .. }));
+        assert!(j.on_closed(4).is_empty());
+    }
+
+    /// 重试和压缩记成提示行。
+    #[test]
+    fn retry_and_compaction_rows() {
+        let mut j = ClaudeJournal::default();
+        j.begin_prompt("长任务", "u1", 1);
+        let outs = run(&mut j, &[
+            json!({"type":"system","subtype":"api_retry","uuid":"r1","attempt":2,"error_status":529,"parent_tool_use_id":null}),
+            json!({"type":"system","subtype":"compact_boundary","uuid":"c1","parent_tool_use_id":null}),
+        ]);
+        let rows = last(&outs);
+        assert_eq!(rows["claude:system:r1"], JournalBody::Status { text: "HTTP 529".into(), label: Some("2".into()), presentation: "retry".into() });
+        assert!(matches!(&rows["claude:system:c1"], JournalBody::Status { presentation, .. } if presentation == "compaction"));
+    }
+}
