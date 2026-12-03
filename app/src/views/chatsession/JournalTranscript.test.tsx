@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import { journalSampleItems } from "../../test/journalSamples";
 import { JournalTranscript } from "./JournalTranscript";
 import { zh } from "../../i18n/zh";
+import type { JournalItem } from "../../generated/contracts/JournalItem";
 
 afterEach(cleanup);
 
@@ -32,6 +33,27 @@ describe("对话会话的新时间线：每类条目都画出来", () => {
     expect(root.textContent).toContain("检查其他表单有没有同样的问题");
     expect(root.textContent).toContain(zh.chat.turnChangedFiles(2));
     expect(root.textContent).toContain("注册页校验");
+  });
+
+  // redteam-f6-1 指出样例只有「完成」一种子代理结局；四种各来一条，结局标记要各自对上（终端会话同一组件，类名同）。
+  it("子代理块：完成、失败、中断、在跑各有结局标记", () => {
+    const at = Date.now() - 60_000;
+    const agent = (id: string, ord: number, state: string, output?: string): JournalItem => ({
+      id, ord, seq: ord, turnId: "s", createdAt: at + ord, updatedAt: at + ord,
+      body: { kind: "tool_call", name: "Task", toolKind: "agent", title: `子代理${id}`, input: "{}", ...(output ? { output } : {}), state } as JournalItem["body"],
+    });
+    const items: JournalItem[] = [
+      { id: "turn:s", ord: 0, seq: 0, turnId: "s", createdAt: at, updatedAt: at, body: { kind: "turn", turnId: "s", state: "running", startedAt: at } },
+      { id: "su", ord: 1, seq: 1, turnId: "s", createdAt: at, updatedAt: at, body: { kind: "message", role: "user", text: "分头查", state: "completed" } },
+      agent("a", 2, "completed", "没问题"), agent("b", 3, "failed", "出错了"), agent("c", 4, "interrupted"), agent("d", 5, "running"),
+    ];
+    const root = render(<JournalTranscript sessionId={1} items={items} activity="running" />).container;
+    const status = (id: string) => root.querySelector(`.chat-subagent[data-enter-id="${id}"] .chat-subagent-status`)?.className;
+    expect(status("a")).toContain("is-completed");
+    expect(status("b")).toContain("is-failed");
+    expect(status("c")).toContain("is-interrupted");
+    expect(status("d")).toContain("is-running");
+    expect(root.querySelector('.chat-subagent[data-enter-id="d"] .chat-subagent-icon')?.className).toContain("is-running");
   });
 
   it("提示行：重试、出错卡、中断、压缩、普通提示、读不懂的种类、清空；审批与提问记录", () => {

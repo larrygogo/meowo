@@ -2286,7 +2286,9 @@ export function ChatWindow() {
       }
       rememberHistory(id, {
         history: { ...next, agentModes: next.agentModes ?? [] },
-        items: reduceChatEvents([], next.items, true),
+        // 对话会话的内容只读日志（useJournal 自己拉），预取不把后端换好的 ChatItem 记进快照，免得切过去时
+        // 写进外壳的时间线（同轮询处 journalOwned；redteam-f6-2 指出的残留）。
+        items: next.journal ? [] : reduceChatEvents([], next.items, true),
         offset: next.offset,
         earliest: next.earliest,
         hasEarlier: next.hasMore,

@@ -24,9 +24,6 @@ import { DockWork, type LeadTabLink } from "../chat/DockWork";
 import type { LeadTaskState } from "../chat/LeadPanel";
 import { QueuedPrompts, queueAttachments } from "../chat/QueuedPrompts";
 import { QuoteSelection } from "../chat/QuoteSelection";
-import { isHandoffInjectedPrompt } from "../chat/historyMeta";
-import { parseUserText } from "../chat/localCommand";
-import { splitUserText } from "../chat/Message";
 import { runningActivityView, RunningBar, SnakeSpinner, TurnAnnouncer, useCliStatusStore } from "../chat/RunningBar";
 import { SendErrorExits, type SendErrorExit } from "../chat/SendErrorExits";
 import { runningPlaceholder, runningSendMode } from "../chat/sendCopy";
@@ -40,7 +37,7 @@ import { ChatComposer, type ComposerDraft } from "./ChatComposer";
 import { ChatSettingsBar } from "./ChatSettingsBar";
 import {
   journalContentCount, journalDockFacts, journalHasOutput, journalLastUserAt, journalLiveTool, journalNavEntries,
-  journalShowsAnything, journalUserMessages,
+  journalPromptHistory, journalShowsAnything,
 } from "./journalFacts";
 import { JournalTranscript } from "./JournalTranscript";
 import type { TaskUpdateCache } from "../../chat/transcriptTodos";
@@ -373,17 +370,8 @@ export function ChatSessionPage(props: Props) {
   useEffect(() => { taskUpdateCacheRef.current = new Map(); }, [sessionId]);
   const dockFacts = useMemo(() => journalDockFacts(entries, dockLive, taskUpdateCacheRef.current), [entries, dockLive]);
 
-  // ↑ 取回的历史：自己发过的消息正文。
-  // 召回的是要再编辑的正文：附件指令头、图片路径不回输入框，纯图片消息退回文件名（同终端会话的口径）。
-  const userHistory = useMemo(
-    () => journalUserMessages(entries).flatMap((message) => {
-      if (isHandoffInjectedPrompt(message.text)) return [];
-      const { body, images } = splitUserText(parseUserText(message.text).text);
-      const text = body || images.map((image) => image.path.split(/[\\/]/).pop() ?? "").filter(Boolean).join(" ");
-      return text ? [text] : [];
-    }),
-    [entries],
-  );
+  // ↑ 取回的历史：自己发过的消息正文（规则见 journalPromptHistory）。
+  const userHistory = useMemo(() => journalPromptHistory(entries), [entries]);
 
   const sendMode = send.queuesMidTurn ? "queue" as const : runningSendMode(chatUi);
   const placeholder = running

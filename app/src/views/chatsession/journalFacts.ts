@@ -11,7 +11,10 @@ import type { Dict } from "../../i18n/zh";
 import { buildStepTodos, type TaskUpdateCache } from "../../chat/transcriptTodos";
 import type { ConversationLine } from "../chat/exportMarkdown";
 import type { DockFacts } from "../chat/DockWork";
+import { isHandoffInjectedPrompt } from "../chat/historyMeta";
 import { isPlanNote } from "../chat/imageTools";
+import { parseUserText } from "../chat/localCommand";
+import { splitUserText } from "../chat/Message";
 import { liveCallActivity } from "../chat/RunningBar";
 import type { BackgroundTask } from "../chat/TasksPanel";
 import type { SessionLive } from "../chat/toolState";
@@ -29,6 +32,17 @@ export function journalUserMessages(list: readonly JournalItem[]): UserMessage[]
     if (body.kind === "message" && body.role === "user" && body.text.trim()) out.push({ id: item.id, text: body.text, createdAt: item.createdAt });
   }
   return out;
+}
+
+/** ↑ 取回的历史：召回的是要再编辑的正文，附件指令头、图片路径不回输入框，纯图片消息退回文件名，
+ *  交接时注入的提示不算（同终端会话的口径）。 */
+export function journalPromptHistory(list: readonly JournalItem[]): string[] {
+  return journalUserMessages(list).flatMap((message) => {
+    if (isHandoffInjectedPrompt(message.text)) return [];
+    const { body, images } = splitUserText(parseUserText(message.text).text);
+    const text = body || images.map((image) => image.path.split(/[\/]/).pop() ?? "").filter(Boolean).join(" ");
+    return text ? [text] : [];
+  });
 }
 
 /** 未读计数的口径：用户的话、Agent 的回复、出错卡（同 countsAsUnseen）。 */

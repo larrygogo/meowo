@@ -7,6 +7,8 @@ import chatWindowSource from "../ChatWindow.tsx?raw";
 // 另按导入的名字拦吃 ChatItem 的入口，按 JSX 拦给 DockWork / UserMessageNav 传 items。
 
 const sources = import.meta.glob(["./**/*.{ts,tsx}", "!./**/*.test.{ts,tsx}"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+/** 整个前端源码：查在 chatsession 外把吃 ChatItem 的入口换名转出（redteam-f6-2 指出的绕法）。 */
+const allSources = import.meta.glob(["../../**/*.{ts,tsx}", "!../../**/*.test.{ts,tsx}", "!../../generated/**"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 
 /** 去掉整行注释（// 开头、块注释的 /* 与 * 行），保留代码行原样。 */
 function codeLines(raw: string): string[] {
@@ -59,6 +61,23 @@ describe("对话会话不经 ChatItem", () => {
     expect(importedNames(code).filter((name) => CHAT_ITEM_ENTRIES.includes(name)), file).toEqual([]);
   });
 
+  // 按名字拦不住的两种写法直接禁掉：命名空间导入（J.journalToChatItems）和动态 import()。目录里本来就没有。
+  it.each(Object.entries(sources))("%s 不用命名空间导入、不用动态 import", (file, raw) => {
+    const code = codeLines(raw).join("\n");
+    expect(code, file).not.toMatch(/\bimport\s+\*\s+as\b/);
+    expect(code, file).not.toMatch(/\bimport\s*\(/);
+  });
+
+  it("前端任何地方都不把吃 ChatItem 的入口换个名字转出去", () => {
+    const names = CHAT_ITEM_ENTRIES.join("|");
+    const reexport = new RegExp(String.raw`export\s*\{[^}]*\b(?:${names})\s+as\s+\w+|export\s+const\s+\w+\s*=\s*(?:${names})\b`);
+    expect(Object.keys(allSources).length).toBeGreaterThan(200);
+    const hits = Object.entries(allSources).filter(([, raw]) => reexport.test(codeLines(raw).join("\n"))).map(([file]) => file);
+    expect(hits).toEqual([]);
+    expect(reexport.test(`export { journalToChatItems as toRows } from "./journal";`)).toBe(true);
+    expect(reexport.test(`export const toRows = journalToChatItems;`)).toBe(true);
+  });
+
   it.each(Object.entries(sources))("%s 不给停靠栏、消息导航传 items", (file, raw) => {
     const code = codeLines(raw).join("\n");
     expect(code, file).not.toMatch(/<(?:DockWork|UserMessageNav)\b[^>]*\bitems=/);
@@ -68,6 +87,8 @@ describe("对话会话不经 ChatItem", () => {
     const code = codeLines(chatWindowSource).join("\n");
     expect(code).not.toMatch(/\bjournalToChatItems\b/);
     expect(code).toMatch(/const journalOwned = next\.journal;/);
+    // 预取快照对日志会话也不记 ChatItem。
+    expect(code).toMatch(/items: next\.journal \? \[\] : reduceChatEvents/);
     // 外壳在对话会话下的 PR 链接、改过的文件、导出都读日志条目。
     expect(code).toMatch(/pullRequestUrlsOfSteps\(journalSteps\)/);
     expect(code).toMatch(/conversation: journalConversation/);

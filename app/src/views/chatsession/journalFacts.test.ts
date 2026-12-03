@@ -17,8 +17,11 @@ import { countsAsUnseen } from "../chat/useStickToBottom";
 import { userNavEntries } from "../chat/UserMessageNav";
 import {
   journalCalls, journalContentCount, journalConversationLines, journalDockFacts, journalHasOutput, journalLastUserAt,
-  journalLiveTool, journalNavEntries, journalRecentTexts, journalShowsAnything, journalTurnCalls,
+  journalLiveTool, journalNavEntries, journalPromptHistory, journalRecentTexts, journalShowsAnything, journalTurnCalls,
 } from "./journalFacts";
+import { isHandoffInjectedPrompt } from "../chat/historyMeta";
+import { parseUserText } from "../chat/localCommand";
+import { splitUserText } from "../chat/Message";
 
 // 页面级功能改为直接读日志条目（第五期）。同一份内容，日志侧和原来的 ChatItem 侧（journalToChatItems 换出来
 // 再交给终端会话那套函数）逐项比；不一致的地方单独成例，写明为什么日志侧对。
@@ -78,6 +81,16 @@ function chatLastUserAt(items: ChatItem[]): number | null {
   return null;
 }
 
+// 终端会话那份 ↑ 历史（8641e23a 的 ChatSessionPage 原写法，照抄作对照）。
+function chatPromptHistory(items: ChatItem[]): string[] {
+  return items.flatMap((item) => {
+    if (item.type !== "user_text" || isHandoffInjectedPrompt(item.text)) return [];
+    const { body, images } = splitUserText(parseUserText(item.text).text);
+    const text = body || images.map((image) => image.path.split(/[\/]/).pop() ?? "").filter(Boolean).join(" ");
+    return text ? [text] : [];
+  });
+}
+
 describe.each(cases)("页面级功能直接读日志：%s", (_name, list) => {
   it("未读计数、有没有输出、有没有内容：每个前缀与 ChatItem 侧一致", () => {
     for (const prefix of prefixes(list)) {
@@ -94,6 +107,10 @@ describe.each(cases)("页面级功能直接读日志：%s", (_name, list) => {
       const old = chatLastUserAt(journalToChatItems(prefix));
       expect(at === null ? null : Math.floor(at / 1000) * 1000).toBe(old);
     }
+  });
+
+  it("↑ 取回的历史：每个前缀与 ChatItem 侧一致", () => {
+    for (const prefix of prefixes(list)) expect(journalPromptHistory(prefix)).toEqual(chatPromptHistory(journalToChatItems(prefix)));
   });
 
   it("用户消息导航与 ChatItem 侧一致", () => {
@@ -187,5 +204,35 @@ describe("日志侧与 ChatItem 侧不一样、日志侧对的地方", () => {
     const list = [image("p1", 1), image("p2", 2)];
     expect(journalNavEntries(list).map((entry) => entry.id)).toEqual(["p1", "p2"]);
     expect(userNavEntries(journalToChatItems(list)).map((entry) => entry.id)).toEqual(["p1"]);
+  });
+
+  it("↑ 历史的特殊消息：附件指令头、纯图片、交接注入与 ChatItem 侧一致", () => {
+    const msg = (id: string, ord: number, text: string): JournalItem => ({
+      id, ord, seq: ord, turnId: "h1", createdAt: JOURNAL_SAMPLE_T0 + ord, updatedAt: JOURNAL_SAMPLE_T0 + ord,
+      body: { kind: "message", role: "user", text, state: "completed" },
+    });
+    const list = [
+      msg("h1", 1, "[Image: source: C:/tmp/shot.png]"),
+      msg("h2", 2, "看看这张 [Image: source: C:/tmp/a.png]"),
+      msg("h3", 3, "   "),
+      msg("h4", 4, "普通一句"),
+    ];
+    expect(journalPromptHistory(list)).toEqual(chatPromptHistory(journalToChatItems(list)));
+    expect(journalPromptHistory(list)).toContain("普通一句");
+  });
+
+  it("导入的旧会话没有回合条目：末尾没收场的调用，日志侧不算在跑（ChatItem 侧按最后一条用户消息之后算在跑）", () => {
+    const at = JOURNAL_SAMPLE_T0;
+    const list: JournalItem[] = [
+      { id: "u", ord: 1, seq: 1, createdAt: at, updatedAt: at, body: { kind: "message", role: "user", text: "查一下", state: "completed" } },
+      { id: "s", ord: 2, seq: 2, createdAt: at + 1, updatedAt: at + 1, body: { kind: "tool_call", name: "Task", toolKind: "agent", title: "看设置页", input: "{}", state: "running" } },
+    ];
+    // 导入的会话是从 CLI 的会话文件读出来的，没有 Meowo 的回合条目，也就没人还在跑它：末尾那条调用是 CLI 退出时
+    // 留下的半截。日志侧不报在跑的工具、子代理按已停止算；ChatItem 侧会把它当成正在跑。
+    expect(journalLiveTool(list, zh)).toBeNull();
+    expect(liveToolActivity(journalToChatItems(list), zh)).not.toBeNull();
+    const live: SessionLive = { activity: "running", alive: true };
+    expect(journalDockFacts(list, live, new Map()).backgroundTasks.subagents.map((task) => task.state)).toEqual(["stop"]);
+    expect(chatDockTimeline(journalToChatItems(list), live).backgroundTasks.subagents.map((task) => task.state)).toEqual(["run"]);
   });
 });
