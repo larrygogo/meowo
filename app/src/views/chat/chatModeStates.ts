@@ -24,5 +24,6 @@ export function chatModeStates(
     if (value) put(dimension, value);
   }
   if (planShownIn && stored.work === "plan") put(planShownIn, "plan");
-  return out;
+  // 计划开关已经显示在权限栏里：宿主上报的 work 栏不再单独成一颗钮（redteam-8 N7：计划模式下底栏两颗「计划模式」）。
+  return planShownIn ? out.filter((mode) => mode.dimension !== "work") : out;
 }
