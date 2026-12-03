@@ -150,7 +150,7 @@ function markDelegation(out: ChatItem[], from: number, title: string, input: str
 }
 
 /** 计划卡标题：正文第一行非空文字，去掉 Markdown 标题井号，最多 80 字（同后端 plan_title）。 */
-function planTitle(text: string): string {
+export function planTitle(text: string): string {
   const line = text.split("\n").map((l) => l.trim().replace(/^#+/, "").trim()).find((l) => l.length > 0) ?? "";
   return Array.from(line).slice(0, 80).join("");
 }

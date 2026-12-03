@@ -1,0 +1,64 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, render } from "@testing-library/react";
+import { journalSampleItems } from "../../test/journalSamples";
+import { JournalTranscript } from "./JournalTranscript";
+import { zh } from "../../i18n/zh";
+
+afterEach(cleanup);
+
+// 新时间线逐类条目画出来的关键文字与状态（样例见 src/test/journalSamples.ts，每类一条）。
+describe("对话会话的新时间线：每类条目都画出来", () => {
+  const renderAll = () => render(<JournalTranscript sessionId={1} items={journalSampleItems("zh")} activity="running" />).container;
+
+  it("用户的话、回复、思考", () => {
+    const root = renderAll();
+    expect(root.querySelector('[data-msg-id="u1"]')?.textContent).toContain("登录页的表单校验有问题");
+    expect(root.querySelector(".chat-message.is-assistant")?.textContent).toContain("问题出在邮箱规则");
+    expect(root.querySelector('.chat-reasoning[data-enter-id="r1"]')?.textContent).toContain(zh.chat.reasoning);
+    // 最后一回合在跑：还在写的思考写「思考中」。
+    expect(root.querySelector('.chat-reasoning[data-enter-id="r4"]')?.textContent).toContain(zh.chat.reasoningLive);
+  });
+
+  it("工具卡：失败、完成、中断、在跑各有状态", () => {
+    const root = renderAll();
+    const states = [...root.querySelectorAll("[data-state]")].map((el) => el.getAttribute("data-state"));
+    expect(states).toEqual(expect.arrayContaining(["done", "error", "interrupted", "running"]));
+    expect(root.textContent).toContain("bun test src/LoginForm.test.tsx");
+    expect(root.textContent).toContain("phone number regex");
+  });
+
+  it("子代理块带结局，计划卡带标题，回合末有改动汇总", () => {
+    const root = renderAll();
+    expect(root.textContent).toContain("检查其他表单有没有同样的问题");
+    expect(root.textContent).toContain(zh.chat.turnChangedFiles(2));
+    expect(root.textContent).toContain("注册页校验");
+  });
+
+  it("提示行：重试、出错卡、中断、压缩、普通提示、读不懂的种类、清空；审批与提问记录", () => {
+    const root = renderAll();
+    const text = root.textContent ?? "";
+    expect(root.querySelector(".chat-meta.is-retry")?.textContent).toContain("overloaded_error");
+    expect(root.querySelector(".chat-message.is-turn-error")?.textContent).toContain("API Error: 529 overloaded");
+    expect(text).toContain(zh.chat.interrupted);
+    expect(text).toContain(zh.chat.compact);
+    expect(text).toContain("已切换到 Sonnet 5.5");
+    expect(text).toContain("Agent 报了一条新种类的提示");
+    expect(text).toContain(zh.chat.chatSlashCleared);
+    expect(text).toContain("npm run lint -- --fix");
+    expect(text).toContain("src/Signup.tsx");
+  });
+
+  it("样例里的每类条目都有登记的行，不出「未登记」占位", () => {
+    expect(renderAll().querySelector("[data-row-kind]")).toBeNull();
+  });
+
+  // 第四期（F6）的约定：时间线的行与回合层直接读日志条目，不经 ChatItem。源码里再出现就是退回去了。
+  it("行组件、回合层、条目换算不引用 ChatItem 和 journalToChatItems", () => {
+    const sources = import.meta.glob(["./rows/*.{ts,tsx}", "./turns/*.{ts,tsx}", "./journalSteps.ts", "!./**/*.test.*"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+    expect(Object.keys(sources).length).toBeGreaterThanOrEqual(10);
+    for (const [file, raw] of Object.entries(sources)) {
+      const code = raw.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+      expect(code, file).not.toMatch(/\b(?:journalToChatItems|ChatItem|ToolUseItem|ToolResultItem)\b/);
+    }
+  });
+});

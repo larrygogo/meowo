@@ -152,7 +152,7 @@ function patchDelta(patch: DiffHunk[]): { added: number; removed: number } {
 /// - kimi / opencode / antigravity：只有旧段新段，按它们现算 diff；
 /// - codex：调用就是补丁，一次可以改几个文件，diff 与增删行数随调用下发。
 /// 工具行与回合末尾的「文件已修改」卡片共用这一份口径，两处的增删数才对得上。
-export function editOutcome(item: import("./shared").ToolUseItem, result?: import("./shared").ToolResultItem) {
+export function editOutcome(item: import("./toolSteps").ToolCall, result?: import("./toolSteps").ToolOutcome) {
   const raw = item.detail ?? null;
   if (raw?.kind === "patch") {
     const files: FileEdit[] = raw.files.map((file) => ({
@@ -221,7 +221,7 @@ export function todoSummary(raw: string): { text: string; done: number; total: n
 
 /// 工具行的参数摘要（对齐 Kimi 的 BashTool/ReadTool/EditTool）：命令全文、文件路径、
 /// 搜索模式，而不是把 JSON 参数原样摊开。没有结构化 detail 时尝试从 JSON 摘要里提取。
-export function toolSummary(item: import("./shared").ToolUseItem, cwd: string | null): string {
+export function toolSummary(item: import("./toolSteps").ToolCall, cwd: string | null): string {
   const detail = item.detail;
   if (detail?.kind === "command") return detail.command;
   if (detail?.kind === "read" || detail?.kind === "write" || detail?.kind === "edit") {
@@ -320,7 +320,7 @@ export function UnifiedDiff({ hunks, lang }: { hunks: DiffHunk[]; lang: string |
 ///
 /// 图片在这里统一处理，不分工具类别：回执里的图片引用行（截图、读图）从正文里抽走，缩略图露在工具行下面，
 /// 不用展开；回执里没有图、但这次读写的是图片文件的，交给后端解析成持久副本再露缩略图。
-export const ToolActivity = memo(function ToolActivity({ item, result }: { item: import("./shared").ToolUseItem; result?: import("./shared").ToolResultItem }) {
+export const ToolActivity = memo(function ToolActivity({ item, result }: { item: import("./toolSteps").ToolCall; result?: import("./toolSteps").ToolOutcome }) {
   const media = useMemo(() => splitReceiptImages(result), [result]);
   const files = useMemo(() => (media.images.length > 0 ? [] : fileImages(item, result)), [item, result, media.images.length]);
   // agent 发来的图在时间线里排在正文区（Transcript）；子任务记录等直接渲染工具行的地方也按图片消息显示。

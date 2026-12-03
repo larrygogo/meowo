@@ -18,7 +18,7 @@ import { remoteUi } from "../../remoteMode";
 import { useFlash } from "../../hooks/useFlash";
 import { ImageFailure } from "./ChatImage";
 import { useToolRunState } from "./toolState";
-import type { ToolResultItem, ToolUseItem } from "./shared";
+import type { ToolCall, ToolOutcome } from "./toolSteps";
 
 export type DeliveredFile = { name: string; size: number; path: string; caption: string | null };
 export type NotifyLevel = "needs_you" | "done" | "info";
@@ -108,7 +108,7 @@ function Pending({ text }: { text: string }) {
 }
 
 /** 一条 send_file 调用：还在复制时转圈，失败给原因，成功出文件卡。 */
-export const FileMessage = memo(function FileMessage({ item, result }: { item: ToolUseItem; result?: ToolResultItem }) {
+export const FileMessage = memo(function FileMessage({ item, result }: { item: ToolCall; result?: ToolOutcome }) {
   const t = useT();
   const state = useToolRunState(result);
   const file = useMemo(() => (result && !result.is_error ? parseFileReceipt(result.text) : null), [result]);
@@ -220,7 +220,7 @@ export function FileCard({ file }: { file: DeliveredFile }) {
 }
 
 /** 一条 notify_user 调用：一行「提醒了你」，写明级别和实际去向（没弹出来的要说为什么）。 */
-export const NotifyMessage = memo(function NotifyMessage({ item, result }: { item: ToolUseItem; result?: ToolResultItem }) {
+export const NotifyMessage = memo(function NotifyMessage({ item, result }: { item: ToolCall; result?: ToolOutcome }) {
   const t = useT();
   const state = useToolRunState(result);
   const summary = useMemo(() => (result && !result.is_error ? parseNotifyReceipt(result.text) : null), [result]);

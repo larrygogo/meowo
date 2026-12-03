@@ -4,13 +4,14 @@ import { ToolDisclosure } from "../ToolDisclosure";
 import { toolShortName } from "../ToolIcon";
 import { ToolResultLine } from "../ToolResultLine";
 import { ChatCwdContext, todoSummary, toolSummary } from "../ToolActivity";
-import { outputLines, type ToolResultItem, type ToolUseItem } from "../shared";
+import { outputLines } from "../shared";
 import { ToolBodyText } from "./ToolBodyText";
 import { languageForPath } from "../highlight";
+import type { ToolCall, ToolOutcome } from "../toolSteps";
 
 /// 其他工具（对照 Kimi 的 GenericTool）：搜索/网络/待办/子任务/未识别工具的统一形态。
 /// 回执里的图片引用行已由 ToolActivity 抽走、缩略图露在行下（不分工具类别），这里拿到的是去掉引用行的回执。
-export const GenericTool = memo(function GenericTool({ item, result }: { item: ToolUseItem; result?: ToolResultItem }) {
+export const GenericTool = memo(function GenericTool({ item, result }: { item: ToolCall; result?: ToolOutcome }) {
   const t = useT();
   const cwd = useContext(ChatCwdContext);
   const kind = item.kind;

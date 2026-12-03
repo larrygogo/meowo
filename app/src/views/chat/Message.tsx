@@ -6,6 +6,7 @@ import { useT } from "../../i18n";
 import { deliveryStatusLabel } from "../../i18n/statusVocab";
 import { attachmentInstructionEn, attachmentInstructionZh } from "../../i18n/attachmentInstruction";
 import { allowImagePreview, type ChatItem } from "../../api";
+import type { CompactionDetail } from "../../generated/contracts/CompactionDetail";
 import { ChatMarkdown, PlainMarkdown } from "../ChatMarkdown";
 import { ErrorBoundary } from "../../ErrorBoundary";
 import { parseUserText, type CrossMessage } from "./localCommand";
@@ -267,12 +268,12 @@ export function UserImageGroup({ paths, anchorId }: { paths: string[]; anchorId?
 /** 思考过程块：恒为收起的一行灰字，点开看全文。2026-10 用户对照 Kimi 客户端实拍
  *  嫌对话区拥挤，定为「思考过程收成一行」——此前短思考摊开、长思考露 6 行预览，
  *  每轮都多出一段灰字。开合只随用户点击变（按会话记住），流式更新不会把它弹开。 */
-function ReasoningBlock({ item, nextStamp = null, live = false }: { item: Extract<ChatItem, { type: "reasoning" | "reasoning_delta" }>; nextStamp?: string | null; live?: boolean }) {
+export function ReasoningBlock({ id, text, timestamp, nextStamp = null, live = false }: { id: string; text: string; timestamp: string | null; nextStamp?: string | null; live?: boolean }) {
   const t = useT();
   // live 由时间线给：逐块流进来的思考排在最后、且会话在跑，才是「此刻正在想」。
   // 此前这里按条目类型判，而归并层把增量全转成了定稿类型，「思考中」从未出现过（走查 A3）。
-  const reasoningDetails = useRememberedDetails(`reasoning:${item.id}`);
-  const startedAt = Date.parse(item.timestamp ?? "");
+  const reasoningDetails = useRememberedDetails(`reasoning:${id}`);
+  const startedAt = Date.parse(timestamp ?? "");
   const [elapsed, setElapsed] = useState(() => (live && Number.isFinite(startedAt) ? Date.now() - startedAt : null));
 
   useEffect(() => {
@@ -295,7 +296,7 @@ function ReasoningBlock({ item, nextStamp = null, live = false }: { item: Extrac
   }
 
   return (
-    <details className="chat-reasoning" data-enter-id={item.id} {...reasoningDetails}>
+    <details className="chat-reasoning" data-enter-id={id} {...reasoningDetails}>
       <summary>
         <span className="chat-reasoning-icon" aria-hidden="true">
           <Icon glyph={icLightbulb} size={16} />
@@ -304,7 +305,7 @@ function ReasoningBlock({ item, nextStamp = null, live = false }: { item: Extrac
         {span && <span className="chat-reasoning-time">{span}</span>}
         <span className="chat-tool-chevron">›</span>
       </summary>
-      <div className="chat-md"><ChatMarkdown text={item.text} /></div>
+      <div className="chat-md"><ChatMarkdown text={text} /></div>
     </details>
   );
 }
@@ -326,24 +327,24 @@ const NETWORK_ERROR_LABELS = new Set(["无法连接 API"]);
 /// 同一段上下文又重试成功了，两种 400 的字段一模一样，分不出哪种是死路。
 const REJECTED_ERROR_LABELS = new Set([REJECTED_LABEL]);
 
-function TurnErrorCard({ item, latest }: { item: Extract<ChatItem, { type: "turn_error" }>; latest: boolean }) {
+export function TurnErrorCard({ id, label, text, latest }: { id: string; label: string; text: string; latest: boolean }) {
   const t = useT();
   const actions = useContext(ChatActionsContext);
   const [busy, setBusy] = useState(false);
-  const login = LOGIN_ERROR_LABELS.has(item.label);
-  const rejected = REJECTED_ERROR_LABELS.has(item.label);
+  const login = LOGIN_ERROR_LABELS.has(label);
+  const rejected = REJECTED_ERROR_LABELS.has(label);
   const hint = login ? t.chat.turnErrorLoginHint
     : rejected ? (actions?.undoRejected ? t.chat.turnErrorRejectedUndoHint : t.chat.turnErrorRejectedHint)
-    : NETWORK_ERROR_LABELS.has(item.label) ? t.chat.turnErrorNetworkHint
+    : NETWORK_ERROR_LABELS.has(label) ? t.chat.turnErrorNetworkHint
     : null;
   return (
-    <article className="chat-message is-turn-error" role="alert" data-enter-id={item.id}>
+    <article className="chat-message is-turn-error" role="alert" data-enter-id={id}>
       <div className="chat-turn-error-label">
         <Icon glyph={icAlert} size={14} />
         {/* 标签是后端写的中文 sentinel，英文界面要经 errorLabels 翻译（看板卡片同一张表）。 */}
-        {t.errorLabels[item.label] ?? item.label}
+        {t.errorLabels[label] ?? label}
       </div>
-      <div className="chat-text">{item.text}</div>
+      <div className="chat-text">{text}</div>
       {latest && hint && <div className="chat-turn-error-hint">{hint}</div>}
       {latest && actions && (
         <div className="chat-turn-error-actions">
@@ -431,11 +432,11 @@ function UserBubbleText({ id, body }: { id: string; body: string }) {
 /// 压缩分隔条（对照 Kimi 的「已自动压缩上下文（tokens）· 查看摘要」）：压缩后用户最想知道
 /// 它还记得什么，摘要就是答案。摘要默认收起、限高滚动（动辄上万字），开合按会话记住。
 /// provider 没给细节时退回一句「上下文已压缩」。
-function CompactDivider({ item, summary }: { item: Extract<ChatItem, { type: "meta" }>; summary: string | null }) {
+export function CompactDivider({ id, compaction, summary }: { id: string; compaction?: CompactionDetail | null; summary: string | null }) {
   const t = useT();
-  const [open, setOpen] = useRememberedOpen(`compact:${item.id}`, false);
-  const auto = item.compaction?.trigger === "auto";
-  const pre = item.compaction?.pre_tokens;
+  const [open, setOpen] = useRememberedOpen(`compact:${id}`, false);
+  const auto = compaction?.trigger === "auto";
+  const pre = compaction?.pre_tokens;
   return (
     <>
       <div className="chat-meta chat-compact">
@@ -500,6 +501,103 @@ function RememberedDetails({ memoryKey, className, children }: { memoryKey: stri
   return <details className={className} {...useRememberedDetails(memoryKey)}>{children}</details>;
 }
 
+/** 用户的一句话：气泡、附图、斜杠命令徽章、页脚（送达状态、复制、撤回、时间）。终端会话经 Message 从 ChatItem 传，
+ *  对话会话的新时间线从日志条目的字段直接传。 */
+export function UserMessage({ id, text, timestamp, interjected, toAgent }: {
+  id: string;
+  text: string;
+  timestamp: string | null;
+  /** 回复中途插进去的话（Claude 的 queued_command）。 */
+  interjected?: boolean;
+  /** 发给子代理的话：子代理名。 */
+  toAgent?: string | null;
+}) {
+  const t = useT();
+  const echoPhase = useContext(EchoPhaseContext).get(id);
+  const echoActions = useContext(EchoActionsContext);
+  // 不再挂悬停的完整时间浮层：时间已在回合页脚常显，整段正文一悬停就弹日期是噪音（用户要求）。
+  const stampDate = timestamp ? new Date(timestamp) : null;
+  const timeText = stampDate && !Number.isNaN(stampDate.getTime())
+    ? stampDate.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })
+    : null;
+  // 斜杠命令在 transcript 里是一条 XML 包裹的用户消息。渲染成命令徽章 + 可展开输出，
+  // 而不是把 <command-name> 这类标签摊在对话里让人自己读。
+  const parts = parseUserText(text);
+  const { body, images } = splitUserText(parts.text);
+  if (parts.local) {
+    // 只剩免责声明（写给模型的 caveat）的那条：对人零信息量，整条不渲染。
+    if (!parts.commands.length && !parts.blocks.length && !parts.crossMessages.length && !parts.text) return null;
+    return (
+      <article className="chat-message is-user is-command" data-msg-id={id}>
+        {parts.commands.map((command, index) => (
+          <span className="chat-command" key={`${command.name}-${index}`}>
+            <span className="chat-command-icon" aria-hidden="true">
+              <Icon glyph={icTerminal} size={12} />
+            </span>
+            <span className="chat-command-name">{command.name || t.chat.localCommand}</span>
+            {command.args && <span className="chat-command-args">{command.args}</span>}
+          </span>
+        ))}
+        {/* 跨会话消息：另一个 Claude 会话发来的话。它是**真的对话内容**，不是机器记录，
+            所以默认展开、正文按原样排（对方写的是自然语言，不是 markdown）；只把
+            来源标出来，好和用户自己说的话区分开。 */}
+        {parts.crossMessages.map((message, index) => (
+          <CrossMessageBlock message={message} key={`cross-${index}`} />
+        ))}
+        {images.length > 0 && <ImageRow images={images} />}
+        {body && <UserBubbleText id={id} body={body} />}
+        {/* 机器记录一律默认收起、按原文顺序排（命令输出 /cost、/status 能刷一屏；通知是整段
+            XML+JSON；兜底的系统记录、hook 反馈同理），一行摘要足够定位，想看细节再展开。
+            记忆键按类别各自计数，沿用旧前缀，用户此前展开过的不因改版全部收回。 */}
+        {(() => {
+          const seen: Record<string, number> = {};
+          return parts.blocks.map((block) => {
+            const n = (seen[block.kind] = (seen[block.kind] ?? -1) + 1);
+            const prefix = { stdout: "cmd", notification: "notify", record: "record", hook: "hook" }[block.kind];
+            const label = { stdout: t.chat.commandOutput, notification: t.chat.taskNotification, record: t.chat.systemRecord, hook: t.chat.hookFeedback }[block.kind];
+            return (
+              <RememberedDetails className="chat-tool chat-command-out" memoryKey={`${prefix}:${id}:${n}`} key={`${prefix}-${n}`}>
+                <summary>
+                  <span className="chat-tool-name">{label}</span>
+                  <span className="chat-tool-summary">{stripAnsi(block.summary)}</span>
+                  <span className="chat-tool-chevron">›</span>
+                </summary>
+                <pre>{stripAnsi(block.body)}</pre>
+              </RememberedDetails>
+            );
+          });
+        })()}
+      </article>
+    );
+  }
+  // 用户消息保持原文（用户不是在写 markdown，行首 # 变大标题只会失真）。
+  // 气泡只包正文；时间与复制在气泡外右下方（Kimi 的用户回合页脚）。
+  return (
+    // data-msg-id：右侧用户消息导航（UserMessageNav）按它定位、跳转。
+    <article className={"chat-message is-user" + (images.length ? " has-images" : "")} data-msg-id={id}>
+      {images.length > 0 && <ImageRow images={images} />}
+      {body && <UserBubbleText id={id} body={body} />}
+      {(body || timeText || echoPhase || interjected || toAgent) && <div className="chat-user-foot">
+        {/* 来源与送达是这条消息的事实，标在页脚：中途插入解释它为何出现在回复中间；
+            未确认是回显超时仍不见落盘，照实说，不悄悄撤掉。 */}
+        {interjected && <span className="chat-user-note" data-tip={t.chat.interjectedBadgeTip}>{deliveryStatusLabel(t, "inserted")}</span>}
+        {/* 发给子代理的话（Claude Code 里切到子代理视图发的）：正文只在子代理记录里，后端取回挂到主时间线。
+            标出去向，不然看着像对主会话说的，后面的回复也对不上（用户实拍 11-11）。 */}
+        {toAgent && <span className="chat-user-note" data-tip={t.chat.toAgentBadgeTip}>{t.chat.toAgentBadge(toAgent)}</span>}
+        {echoPhase === "uncertain" && <EchoUncertainActions itemId={id} actions={echoActions} />}
+        {/* 发出时以为空闲、其实 CLI 还在忙：它把这条收进了队列，照实说「已排队」。 */}
+        {echoPhase === "accepted" && <span className="chat-user-note" data-tip={t.chat.echoQueuedTip}>{deliveryStatusLabel(t, "accepted")}</span>}
+        {/* 先上屏再发送：写终端期间转一个小圈；没写进去就照实标失败，给重发与放回输入框。 */}
+        {echoPhase === "sending" && <span className="chat-user-note is-sending" role="status"><span className="chat-model-spinner" aria-hidden="true" />{deliveryStatusLabel(t, "sending")}</span>}
+        {echoPhase === "failed" && <EchoFailedActions itemId={id} actions={echoActions} />}
+        {body && <MessageCopyButton text={body} className="chat-turn-copy" />}
+        {body && <UndoButton id={id} text={body} />}
+        {timeText && <time className="chat-turn-time">{timeText}</time>}
+      </div>}
+    </article>
+  );
+}
+
 type MessageProps = {
   item: ChatItem;
   nextStamp?: string | null;
@@ -521,6 +619,19 @@ export const Message = memo(function Message(props: MessageProps) {
   );
 });
 
+/** 消息级兜底（不经 ChatItem 的入口用）：这一条渲染抛错时换成原文 fallbackText；resetText 变了重试一次。 */
+export function MessageGuard({ id, resetText, fallbackText, children }: { id: string; resetText: string; fallbackText: string; children: ReactNode }) {
+  return (
+    <ErrorBoundary scope="message" resetKey={`${id}\u0000${resetText}`} fallback={() => (
+      <article className="chat-message" data-msg-id={id}>
+        <div className="chat-text chat-md"><PlainMarkdown text={fallbackText} /></div>
+      </article>
+    )}>
+      {children}
+    </ErrorBoundary>
+  );
+}
+
 /** 原文：有正文的取正文，工具调用之类没有正文的把记录本身摊开（排障时也看得到是哪条）。 */
 function MessageFallback({ item }: { item: ChatItem }) {
   const raw = "text" in item && typeof item.text === "string" ? item.text : JSON.stringify(item, null, 2);
@@ -533,96 +644,14 @@ function MessageFallback({ item }: { item: ChatItem }) {
 
 function MessageBody({ item, nextStamp = null, latest = false, compactSummary = null, live = false }: MessageProps) {
   const t = useT();
-  const echoPhase = useContext(EchoPhaseContext).get(item.id);
-  const echoActions = useContext(EchoActionsContext);
-  // 不再挂悬停的完整时间浮层：时间已在回合页脚常显，整段正文一悬停就弹日期是噪音（用户要求）。
-  const stampDate = item.timestamp ? new Date(item.timestamp) : null;
-  const timeText = stampDate && !Number.isNaN(stampDate.getTime())
-    ? stampDate.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })
-    : null;
   if (item.type === "user_text") {
-    // 斜杠命令在 transcript 里是一条 XML 包裹的用户消息。渲染成命令徽章 + 可展开输出，
-    // 而不是把 <command-name> 这类标签摊在对话里让人自己读。
-    const parts = parseUserText(item.text);
-    const { body, images } = splitUserText(parts.text);
-    if (parts.local) {
-      // 只剩免责声明（写给模型的 caveat）的那条：对人零信息量，整条不渲染。
-      if (!parts.commands.length && !parts.blocks.length && !parts.crossMessages.length && !parts.text) return null;
-      return (
-        <article className="chat-message is-user is-command" data-msg-id={item.id}>
-          {parts.commands.map((command, index) => (
-            <span className="chat-command" key={`${command.name}-${index}`}>
-              <span className="chat-command-icon" aria-hidden="true">
-                <Icon glyph={icTerminal} size={12} />
-              </span>
-              <span className="chat-command-name">{command.name || t.chat.localCommand}</span>
-              {command.args && <span className="chat-command-args">{command.args}</span>}
-            </span>
-          ))}
-          {/* 跨会话消息：另一个 Claude 会话发来的话。它是**真的对话内容**，不是机器记录，
-              所以默认展开、正文按原样排（对方写的是自然语言，不是 markdown）；只把
-              来源标出来，好和用户自己说的话区分开。 */}
-          {parts.crossMessages.map((message, index) => (
-            <CrossMessageBlock message={message} key={`cross-${index}`} />
-          ))}
-          {images.length > 0 && <ImageRow images={images} />}
-          {body && <UserBubbleText id={item.id} body={body} />}
-          {/* 机器记录一律默认收起、按原文顺序排（命令输出 /cost、/status 能刷一屏；通知是整段
-              XML+JSON；兜底的系统记录、hook 反馈同理），一行摘要足够定位，想看细节再展开。
-              记忆键按类别各自计数，沿用旧前缀，用户此前展开过的不因改版全部收回。 */}
-          {(() => {
-            const seen: Record<string, number> = {};
-            return parts.blocks.map((block) => {
-              const n = (seen[block.kind] = (seen[block.kind] ?? -1) + 1);
-              const prefix = { stdout: "cmd", notification: "notify", record: "record", hook: "hook" }[block.kind];
-              const label = { stdout: t.chat.commandOutput, notification: t.chat.taskNotification, record: t.chat.systemRecord, hook: t.chat.hookFeedback }[block.kind];
-              return (
-                <RememberedDetails className="chat-tool chat-command-out" memoryKey={`${prefix}:${item.id}:${n}`} key={`${prefix}-${n}`}>
-                  <summary>
-                    <span className="chat-tool-name">{label}</span>
-                    <span className="chat-tool-summary">{stripAnsi(block.summary)}</span>
-                    <span className="chat-tool-chevron">›</span>
-                  </summary>
-                  <pre>{stripAnsi(block.body)}</pre>
-                </RememberedDetails>
-              );
-            });
-          })()}
-        </article>
-      );
-    }
-    // 用户消息保持原文（用户不是在写 markdown，行首 # 变大标题只会失真）。
-    // 气泡只包正文；时间与复制在气泡外右下方（Kimi 的用户回合页脚）。
-    return (
-      // data-msg-id：右侧用户消息导航（UserMessageNav）按它定位、跳转。
-      <article className={"chat-message is-user" + (images.length ? " has-images" : "")} data-msg-id={item.id}>
-        {images.length > 0 && <ImageRow images={images} />}
-        {body && <UserBubbleText id={item.id} body={body} />}
-        {(body || timeText || echoPhase || item.interjected || item.to_agent) && <div className="chat-user-foot">
-          {/* 来源与送达是这条消息的事实，标在页脚：中途插入解释它为何出现在回复中间；
-              未确认是回显超时仍不见落盘，照实说，不悄悄撤掉。 */}
-          {item.interjected && <span className="chat-user-note" data-tip={t.chat.interjectedBadgeTip}>{deliveryStatusLabel(t, "inserted")}</span>}
-          {/* 发给子代理的话（Claude Code 里切到子代理视图发的）：正文只在子代理记录里，后端取回挂到主时间线。
-              标出去向，不然看着像对主会话说的，后面的回复也对不上（用户实拍 11-11）。 */}
-          {item.to_agent && <span className="chat-user-note" data-tip={t.chat.toAgentBadgeTip}>{t.chat.toAgentBadge(item.to_agent)}</span>}
-          {echoPhase === "uncertain" && <EchoUncertainActions itemId={item.id} actions={echoActions} />}
-          {/* 发出时以为空闲、其实 CLI 还在忙：它把这条收进了队列，照实说「已排队」。 */}
-          {echoPhase === "accepted" && <span className="chat-user-note" data-tip={t.chat.echoQueuedTip}>{deliveryStatusLabel(t, "accepted")}</span>}
-          {/* 先上屏再发送：写终端期间转一个小圈；没写进去就照实标失败，给重发与放回输入框。 */}
-          {echoPhase === "sending" && <span className="chat-user-note is-sending" role="status"><span className="chat-model-spinner" aria-hidden="true" />{deliveryStatusLabel(t, "sending")}</span>}
-          {echoPhase === "failed" && <EchoFailedActions itemId={item.id} actions={echoActions} />}
-          {body && <MessageCopyButton text={body} className="chat-turn-copy" />}
-          {body && <UndoButton id={item.id} text={body} />}
-          {timeText && <time className="chat-turn-time">{timeText}</time>}
-        </div>}
-      </article>
-    );
+    return <UserMessage id={item.id} text={item.text} timestamp={item.timestamp} interjected={item.interjected} toAgent={item.to_agent} />;
   }
   if (item.type === "turn_error") {
     // 回合错误（API Error 等，CC 以 model=<synthetic> 写盘的系统插入文案）：这不是模型
     // 说的话，套错误皮而不是正文皮——红标签一眼可辨故障，原文保留供排查。原文是固定
     // 短句不是 markdown，直接平铺。
-    return <TurnErrorCard item={item} latest={latest} />;
+    return <TurnErrorCard id={item.id} label={item.label} text={item.text} latest={latest} />;
   }
   if (item.type === "assistant_text" || item.type === "assistant_delta") {
     return <AssistantReply id={item.id} text={item.text} done={item.type === "assistant_text"} />;
@@ -631,7 +660,7 @@ function MessageBody({ item, nextStamp = null, latest = false, compactSummary = 
     // 长推理默认收成**预览**（显示开头几行并渐隐），而不是整段藏起来——既能一眼看到
     // agent 在想什么，又不会让上百行把结论和后续对话挤出屏幕。短的直接摊开，
     // 没必要为几行内容加一次点击。开合定夺在 ReasoningBlock(首挂载一次,流式不翻转)。
-    return <ReasoningBlock item={item} nextStamp={nextStamp} live={live} />;
+    return <ReasoningBlock id={item.id} text={item.text} timestamp={item.timestamp} nextStamp={nextStamp} live={live} />;
   }
   // 工具调用与回执不经这里：时间线把它们交给 ToolActivity（调用行带着自己的回执）。
   // 这里曾留着一套旧样式（终端图标 + 原始工具名、「工具结果」行），与那套并存。
@@ -643,7 +672,7 @@ function MessageBody({ item, nextStamp = null, latest = false, compactSummary = 
   }
   // `/clear` 接出来的一段：和上一段之间不带上下文。
   if (item.type === "meta" && item.kind === "context-cleared") {
-    return <div className="chat-meta"><span />{t.chat.chatSlashCleared}<span /></div>;
+    return <ClearedDivider />;
   }
   // 复制到其他引擎的新会话：开头那条「请读交接文件」换成一句来历说明，路径原文不上屏。
   if (item.type === "meta" && item.kind === "handoff-copied") {
@@ -653,27 +682,50 @@ function MessageBody({ item, nextStamp = null, latest = false, compactSummary = 
   // 不是卡死；标签是累计次数，正文是最近一次原因。
   const notice = item.type === "meta" ? parseNoticeKind(item.kind) : null;
   if (notice !== null) {
-    return <div className="chat-meta"><span />{notice}<span /></div>;
+    return <NoticeDivider text={notice} />;
   }
   const retry = item.type === "meta" ? parseRetryKind(item.kind) : null;
   if (retry) {
-    return <div className="chat-meta is-retry" role="status"><span />{t.chat.retryDivider(retry.label ? Number(retry.label) || null : null, retry.text)}<span /></div>;
+    return <RetryDivider label={retry.label} text={retry.text} />;
   }
   // 答过、撤回的审批和提问：重开会话后留下的记录（卡片已经不能再答）。
   const request = item.type === "meta" ? parseRequestKind(item.kind) : null;
   if (request) return <RequestRecordRow record={request} />;
   // 中断分隔条：CLI 记下的「用户按了 Esc」，标明上方那轮回复是被打断的、不是自然结束。
   if (item.type === "meta" && item.kind === "interrupted") {
-    return <div className="chat-meta"><span />{t.chat.interrupted}<span /></div>;
+    return <InterruptedDivider />;
   }
   // 送达回执在 reduceChatEvents 就滤掉了，走到这里说明有绕过它的来源，不画。
   if (item.type === "prompt_queued") return null;
-  return <CompactDivider item={item} summary={compactSummary} />;
+  return <CompactDivider id={item.id} compaction={item.type === "meta" ? item.compaction : null} summary={compactSummary} />;
+}
+
+/** `/clear` 之后的分隔条。 */
+export function ClearedDivider() {
+  const t = useT();
+  return <div className="chat-meta"><span />{t.chat.chatSlashCleared}<span /></div>;
+}
+
+/** 普通提示行（Agent 报的提示、读不懂种类的状态），原文照写。 */
+export function NoticeDivider({ text }: { text: string }) {
+  return <div className="chat-meta"><span />{text}<span /></div>;
+}
+
+/** 正在重试：标签是累计次数（认不出数字就不写次数），正文是最近一次原因。 */
+export function RetryDivider({ label, text }: { label: string | null; text: string }) {
+  const t = useT();
+  return <div className="chat-meta is-retry" role="status"><span />{t.chat.retryDivider(label ? Number(label) || null : null, text)}<span /></div>;
+}
+
+/** 中断分隔条：上方那轮回复是被打断的。 */
+export function InterruptedDivider() {
+  const t = useT();
+  return <div className="chat-meta"><span />{t.chat.interrupted}<span /></div>;
 }
 
 /** AI 的一段正文。写完的长回复（够长、有两个以上小标题）在右上角给目录（ReplyOutline.tsx）；
  *  还在流式输出的不给，免得目录跟着字一起闪。 */
-function AssistantReply({ id, text, done }: { id: string; text: string; done: boolean }) {
+export function AssistantReply({ id, text, done }: { id: string; text: string; done: boolean }) {
   const body = useRef<HTMLDivElement>(null);
   const headings = useOutline(body, done ? text : "");
   return (

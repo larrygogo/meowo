@@ -5,7 +5,7 @@ import { ChatMarkdown } from "../ChatMarkdown";
 import { Icon } from "../../icons/Icon";
 import { icPencil } from "../../icons/glyphs";
 import { isPlanNote } from "./imageTools";
-import type { ToolUseItem } from "./shared";
+import type { ToolCall } from "./toolSteps";
 
 /// 最近一份计划正文：transcript 里最后一次 ExitPlanMode 提交的优先，历史窗口外的由后端
 /// 保留的 fallback 兜底。入口显隐与面板正文共用这一份判定。
@@ -29,7 +29,7 @@ export function latestPlanReviewed(items: ChatItem[]): boolean {
 }
 
 /// 时间线里的计划卡：标题加 Markdown 正文，直接读。
-export const PlanNote = memo(function PlanNote({ item }: { item: ToolUseItem }) {
+export const PlanNote = memo(function PlanNote({ item }: { item: ToolCall }) {
   const t = useT();
   return (
     <article className="chat-message chat-plan-note" data-enter-id={item.id}>

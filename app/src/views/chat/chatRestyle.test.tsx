@@ -83,8 +83,8 @@ describe("终端式工具行", () => {
 
   it("Read 报读了几行，Search 报找到几条", () => {
     render(<>
-      <ToolActivity item={{ type: "tool_use", id: "t5", timestamp: null, name: "Read", kind: "read", summary: "a.ts" }} result={result("t5", ["1\ta", "2\tb"].join("\n"))} />
-      <ToolActivity item={{ type: "tool_use", id: "t6", timestamp: null, name: "Grep", kind: "search", summary: "foo" }} result={result("t6", ["x.ts", "y.ts", "z.ts"].join("\n"))} />
+      <ToolActivity item={{ id: "t5", timestamp: null, name: "Read", kind: "read", summary: "a.ts" }} result={result("t5", ["1\ta", "2\tb"].join("\n"))} />
+      <ToolActivity item={{ id: "t6", timestamp: null, name: "Grep", kind: "search", summary: "foo" }} result={result("t6", ["x.ts", "y.ts", "z.ts"].join("\n"))} />
     </>);
     const outs = [...document.querySelectorAll(".chat-tool-out")].map((node) => node.textContent);
     expect(outs).toEqual(["读取了 2 行", "找到 3 条结果"]);
@@ -99,12 +99,12 @@ describe("终端式工具行", () => {
   });
 
   it("未识别的工具原样用工具 id 作动词", () => {
-    render(<ToolActivity item={{ type: "tool_use", id: "t2", timestamp: null, name: "SomeNewTool", kind: "other", summary: "" }} />);
+    render(<ToolActivity item={{ id: "t2", timestamp: null, name: "SomeNewTool", kind: "other", summary: "" }} />);
     expect(document.querySelector(".chat-tool-verb")?.textContent).toBe("SomeNewTool");
   });
 
   it("MCP 工具的动词去掉 mcp__ 前缀，显示成「服务 · 工具」", () => {
-    render(<ToolActivity item={{ type: "tool_use", id: "t3", timestamp: null, name: "mcp__x__do", kind: "other", summary: "" }} />);
+    render(<ToolActivity item={{ id: "t3", timestamp: null, name: "mcp__x__do", kind: "other", summary: "" }} />);
     expect(document.querySelector(".chat-tool-verb")?.textContent).toBe("x · do");
   });
 

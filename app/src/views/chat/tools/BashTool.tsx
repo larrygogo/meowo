@@ -7,10 +7,10 @@ import { CommandLines } from "../terminalText";
 import { ChatCwdContext, toolSummary } from "../ToolActivity";
 import { useToolRunState } from "../toolState";
 import { ToolBodyText } from "./ToolBodyText";
-import type { ToolResultItem, ToolUseItem } from "../shared";
+import type { ToolCall, ToolOutcome } from "../toolSteps";
 
 /// Bash 工具（对照 Kimi 的 BashTool）：摘要「运行 + 命令」，展开区是命令与完整输出。
-export const BashTool = memo(function BashTool({ item, result }: { item: ToolUseItem; result?: ToolResultItem }) {
+export const BashTool = memo(function BashTool({ item, result }: { item: ToolCall; result?: ToolOutcome }) {
   const t = useT();
   const cwd = useContext(ChatCwdContext);
   const state = useToolRunState(result);

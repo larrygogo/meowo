@@ -1,17 +1,31 @@
 import { memo } from "react";
-import { journalToChatItems } from "../../../chat/journal";
-import { Message } from "../../chat/Message";
+import { ClearedDivider, CompactDivider, InterruptedDivider, MessageGuard, NoticeDivider, RetryDivider, TurnErrorCard } from "../../chat/Message";
 import { PlanNote } from "../../chat/PlanPanel";
-import type { ToolUseItem } from "../../chat/shared";
+import { journalToolStep } from "../journalSteps";
 import type { RowProps } from "./registry";
 
-/** 提示行：重试、出错、中断、压缩、清空等，分隔条与出错卡沿用 Message 里的样式。 */
+/** 提示行：重试、出错、中断、压缩、清空，以及普通提示和读不懂的种类（按普通提示照写原文，契约 JournalBody 的约定）。 */
 export const NoticeRow = memo(function NoticeRow({ item }: RowProps) {
-  return <>{journalToChatItems([item]).map((entry) => <Message key={entry.id} item={entry} />)}</>;
+  const body = item.body;
+  if (body.kind !== "status") return null;
+  const row = (() => {
+    switch (body.presentation) {
+      case "compaction": return <CompactDivider id={item.id} summary={null} />;
+      case "interrupted": return <InterruptedDivider />;
+      case "error": return <TurnErrorCard id={item.id} label={body.label ?? ""} text={body.text} latest={false} />;
+      case "retry": return <RetryDivider label={body.label ?? null} text={body.text} />;
+      case "clear": return <ClearedDivider />;
+      default: {
+        const text = body.text || body.label || "";
+        return text ? <NoticeDivider text={text} /> : null;
+      }
+    }
+  })();
+  return row && <MessageGuard id={item.id} resetText={body.text} fallbackText={body.text || body.presentation}>{row}</MessageGuard>;
 });
 
-/** Agent 写的计划：计划卡沿用 PlanNote（底栏「计划」面板读的也是它）。 */
+/** Agent 写的计划：计划卡和终端会话共用 PlanNote（底栏「计划」面板读的也是它）。 */
 export const PlanRow = memo(function PlanRow({ item }: RowProps) {
-  const use = journalToChatItems([item]).find((entry): entry is ToolUseItem => entry.type === "tool_use");
-  return use ? <PlanNote item={use} /> : null;
+  const step = journalToolStep(item);
+  return step ? <PlanNote item={step.call} /> : null;
 });

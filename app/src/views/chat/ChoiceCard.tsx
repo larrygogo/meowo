@@ -19,7 +19,7 @@ import { looksLikeCardReply } from "./formReply";
 import { Lightbox, type GalleryItem } from "./Lightbox";
 import { ViewZoom, ViewThumb } from "./ViewCard";
 import { useToolRunState } from "./toolState";
-import type { ToolResultItem, ToolUseItem } from "./shared";
+import type { ToolCall, ToolOutcome } from "./toolSteps";
 
 export type ChoiceOption = { label: string; description: string | null; image: string | null; view: string | null };
 export type ChoicesReceipt = { question: string; options: ChoiceOption[] };
@@ -57,8 +57,8 @@ export function parseChoicesReceipt(text: string): ChoicesReceipt | null {
 }
 
 export const ChoiceMessage = memo(function ChoiceMessage({ item, result, followUps, sessionId }: {
-  item: ToolUseItem;
-  result?: ToolResultItem;
+  item: ToolCall;
+  result?: ToolOutcome;
   /** 所在会话：记发送状态的键带上它，不同会话的卡不会串（kimi 的调用 id 可能撞号）。 */
   sessionId?: number;
   /** 这张卡之后的用户消息（Transcript.choiceFollowUps）：用来认出当时选了哪个（回放旧会话也一样）。

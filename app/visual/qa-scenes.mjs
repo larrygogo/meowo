@@ -440,4 +440,11 @@ export const QA_SHOTS = [
   // 品红条是场景自己画的 home 横条区域（真机上是系统画的），只为在图上看清最后一行有没有被压住。
   { name: "qa-m-changes-safe", page: "mobile", scene: "mobile-changes", size: PHONE, sel: ".scm-row", themes: ["dark"], safeArea: { top: 47, bottom: 34, left: 0, right: 0 },
     steps: [["wait", ".scm-row"], ["eval", "(() => { const s = document.querySelector('.scm'); s.scrollTop = s.scrollHeight; const bar = document.createElement('div'); bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;height:34px;background:rgba(255,0,255,.35);pointer-events:none;z-index:99999'; document.body.appendChild(bar); })()"]] },
+  // ── 对话会话的新时间线（只读日志条目，样例 src/test/journalSamples.ts）：每类条目一条，拉高视口一屏拍完。
+  // 改行组件或展示组件前后各拍一份逐像素比（第四期 F6 改写就是这样验的）。
+  { name: "qa-journal", scene: "journal", size: [1100, 4200], sel: ".chat-scroll .chat-tool", langs: ["zh", "en"] },
+  { name: "qa-journal-open", scene: "journal", size: [1100, 5200], sel: ".chat-scroll .chat-tool", steps: [OPEN_FOLDS, ["tick", 400]] },
+  { name: "qa-journal-620", scene: "journal", size: [620, 5600], sel: ".chat-scroll .chat-tool", themes: ["light"] },
+  { name: "qa-journal-fold", scene: "journal-fold", size: [1100, 3600], sel: ".chat-scroll", themes: ["dark"] },
+  { name: "qa-journal-waiting", scene: "journal-waiting", size: [1100, 4200], sel: ".chat-scroll .chat-tool", themes: ["light"] },
 ];

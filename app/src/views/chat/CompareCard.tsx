@@ -10,7 +10,7 @@ import { useT } from "../../i18n";
 import { fileNameOf, ImageFailure, imageErrorText, lightboxActions, sentImageReceipt, useImageLoad, useInView } from "./ChatImage";
 import { Lightbox, type GalleryItem } from "./Lightbox";
 import { useToolRunState } from "./toolState";
-import type { ToolResultItem, ToolUseItem } from "./shared";
+import type { ToolCall, ToolOutcome } from "./toolSteps";
 
 export type CompareSummary = {
   changed: string;
@@ -59,7 +59,7 @@ function parseSummary(text: string): CompareSummary | null {
 /** 拖动多远才算拖（像素）。短于它的按下抬起是「点一下看大图」。 */
 const DRAG_PX = 4;
 
-export const CompareMessage = memo(function CompareMessage({ item, result }: { item: ToolUseItem; result?: ToolResultItem }) {
+export const CompareMessage = memo(function CompareMessage({ item, result }: { item: ToolCall; result?: ToolOutcome }) {
   const t = useT();
   const state = useToolRunState(result);
   const parsed = useMemo(() => (result && !result.is_error ? parseCompareReceipt(result.text) : null), [result]);

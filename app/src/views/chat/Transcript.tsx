@@ -22,6 +22,7 @@ import { ToolActivity } from "./ToolActivity";
 import { SentImageMessage } from "./ChatImage";
 import { TurnChanges } from "./TurnChanges";
 import { ReplyFold, TurnFold } from "./TurnFold";
+import { processStepsOfChat } from "./toolSteps";
 import { FoldScopeContext, foldScope } from "./foldMemory";
 import { isSubagentDelegation, type ToolResultItem } from "./shared";
 import { liveTurnStart, SessionAliveContext, TurnLiveContext, type TurnActivity } from "./toolState";
@@ -375,8 +376,7 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
         <TurnFold
           key={`fold-${turnItems[0].id}`}
           id={turnItems[0].id}
-          items={processItems}
-          results={results}
+          steps={processStepsOfChat(processItems, results)}
           durationMs={durationMs}
           activity={foldActivity}
         >

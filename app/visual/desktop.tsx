@@ -742,6 +742,27 @@ async function boot(): Promise<React.ReactNode> {
     );
   }
 
+  // 对话会话的新时间线（只读日志条目，views/chatsession）：样例每类条目各一条（src/test/journalSamples.ts）。
+  // journal 普通；journal-fold 开「消息自动折叠」；journal-waiting 在跑的回合停在审批上。
+  if (scene === "journal" || scene.startsWith("journal-")) {
+    installMocks("chat");
+    bootAppearance({ scale: false });
+    const { JournalTranscript } = await import("../src/views/chatsession/JournalTranscript");
+    const { SessionAliveContext } = await import("../src/views/chat/toolState");
+    const { journalSampleItems } = await import("../src/test/journalSamples");
+    const items = journalSampleItems(lang === "en" ? "en" : "zh");
+    return (
+      <div className="chat-window" style={{ position: "fixed", inset: 0 }}>
+        <main className="chat-scroll" style={{ height: "100%" }}>
+          <SessionAliveContext.Provider value={true}>
+            <JournalTranscript sessionId={CHAT_SESSION_ID} items={items} foldTurns={scene === "journal-fold"}
+              activity={scene === "journal-waiting" ? "waiting" : "running"} />
+          </SessionAliveContext.Provider>
+        </main>
+      </div>
+    );
+  }
+
   if (scene === "crash") {
     installMocks("about");
     bootAppearance({ scale: false });

@@ -20,8 +20,8 @@ import { collectGallery, galleryAttrs, Lightbox, type GalleryItem } from "./Ligh
 import { ChatCwdContext } from "./chatCwd";
 import { ChatSessionContext, useRemoteImageGate } from "./remoteImageGate";
 import { useToolRunState } from "./toolState";
-import type { ToolResultItem, ToolUseItem } from "./shared";
 import { isImageMessage } from "./imageTools";
+import type { ToolCall, ToolOutcome, ToolStep } from "./toolSteps";
 
 /** 回执里的图片引用行（与用户消息里的同一种写法，见 Message.tsx 的 IMAGE_REF）。 */
 const IMAGE_REF = /\[Image(?: #\d+)?: source: ([^\]]+?)\]/g;
@@ -39,7 +39,7 @@ export function fileNameOf(path: string): string {
 }
 
 /** 把回执拆成「去掉图片引用行的正文」和图片路径。没有图片时原样返回同一个对象（memo 友好）。 */
-export function splitReceiptImages(result: ToolResultItem | undefined): { result: ToolResultItem | undefined; images: string[] } {
+export function splitReceiptImages(result: ToolOutcome | undefined): { result: ToolOutcome | undefined; images: string[] } {
   if (!result || !result.text.includes("[Image")) return { result, images: [] };
   const images = [...result.text.matchAll(IMAGE_REF)].map((match) => match[1].trim());
   if (images.length === 0) return { result, images };
@@ -50,7 +50,7 @@ export function splitReceiptImages(result: ToolResultItem | undefined): { result
 }
 
 /** 发图工具的参数：后端在 detail（kind image）里给出 source、caption；没有 detail 的旧数据退回 summary 里的参数原文 JSON。 */
-export function sentImageArgs(item: ToolUseItem): { source: string | null; caption: string | null } {
+export function sentImageArgs(item: ToolCall): { source: string | null; caption: string | null } {
   const detail = item.detail;
   if (detail?.kind === "image") {
     const pick = (value: string | null) => (value && value.trim() ? value.trim() : null);
@@ -68,7 +68,7 @@ export function sentImageArgs(item: ToolUseItem): { source: string | null; capti
 }
 
 /** 发图工具的回执：成功时是图片引用行，失败时是带原因码的一句话。 */
-export function sentImageReceipt(result: ToolResultItem | undefined): { images: string[]; error: ChatImageError | null } {
+export function sentImageReceipt(result: ToolOutcome | undefined): { images: string[]; error: ChatImageError | null } {
   if (!result) return { images: [], error: null };
   const failed = IMAGE_ERROR.exec(result.text);
   if (failed) return { images: [], error: { code: failed[1], message: failed[2].trim() } };
@@ -266,7 +266,7 @@ const SentImageTile = memo(function SentImageTile({ path, caption, album }: { pa
 
 /// agent 发来的图片消息（ToolKind::Image 的调用）：不是一行收起的工具，而是像 IM 里收到的一张图——图直接可见，
 /// 下面是 agent 附的一句说明，点开看大图、保存、在文件夹中显示。没有回执时是「正在发送」，失败时说清原因。
-export const SentImageMessage = memo(function SentImageMessage({ item, result }: { item: ToolUseItem; result?: ToolResultItem }) {
+export const SentImageMessage = memo(function SentImageMessage({ item, result }: { item: ToolCall; result?: ToolOutcome }) {
   const t = useT();
   const state = useToolRunState(result);
   const { source, caption } = sentImageArgs(item);
@@ -305,7 +305,7 @@ export const SentImageMessage = memo(function SentImageMessage({ item, result }:
 /// 后端在第一次解析到写图调用时就把当时的文件存进 tool/，并在回执里补引用行，所以同一路径写三次是三张不同的图；
 /// 只有这条规则之前的旧数据才走到这里，按 detail.path 现解析（显示的是现在的文件内容）。
 /// 删除的不算；失败的调用不露图（文件多半没写成）。
-export function fileImages(item: ToolUseItem, result: ToolResultItem | undefined): string[] {
+export function fileImages(item: ToolCall, result: ToolOutcome | undefined): string[] {
   if (!result || result.is_error || result.interrupted) return [];
   const detail = item.detail;
   if (detail?.kind === "patch") return detail.files.filter((file) => file.op !== "delete").map((file) => file.move_to ?? file.path).filter(isImagePath);
@@ -314,12 +314,11 @@ export function fileImages(item: ToolUseItem, result: ToolResultItem | undefined
 }
 
 /// 收起的过程块（TurnFold）里各工具带的图：块收着时也把缩略图露在摘要行下面，不用展开两层才看到截图。
-export function FoldImageStrip({ tools, results }: { tools: ToolUseItem[]; results: Map<string, ToolResultItem> }) {
+export function FoldImageStrip({ tools }: { tools: ToolStep[] }) {
   const receipts: string[] = [];
   const files: string[] = [];
-  for (const tool of tools) {
+  for (const { call: tool, result } of tools) {
     if (isImageMessage(tool)) continue;
-    const result = results.get(tool.id);
     const { images } = splitReceiptImages(result);
     if (images.length > 0) receipts.push(...images);
     else files.push(...fileImages(tool, result));

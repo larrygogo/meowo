@@ -2,13 +2,12 @@
 // （tails.tsx），开了「消息自动折叠」时把最终回答之前的过程整个收起。回合层不认识具体条目种类。
 
 import { Fragment, memo, type ReactNode } from "react";
-import type { ChatItem } from "../../../api";
-import { journalToChatItems } from "../../../chat/journal";
 import type { JournalItem } from "../../../generated/contracts/JournalItem";
 import { ReplyFold, TurnFold } from "../../chat/TurnFold";
 import { isImageMessage } from "../../chat/imageTools";
-import type { ToolResultItem } from "../../chat/shared";
+import type { ProcessStep } from "../../chat/toolSteps";
 import { TurnLiveContext, type TurnActivity } from "../../chat/toolState";
+import { journalProcessStep } from "../journalSteps";
 import { lastTextIndex, turnDurationMs, type TurnView } from "../projection";
 import type { RowRegistry } from "../rows/registry";
 import { turnTails } from "./tails";
@@ -56,19 +55,16 @@ export const TurnFrame = memo(function TurnFrame({ turn, activity, foldTurns, re
 /** 相邻的工具与思考：两样以上收成一段（摘要写做了什么、用了多久，在跑时展开），一样就直接画。 */
 function ProcessSegment({ items, activity, renderRow }: { items: JournalItem[]; activity: TurnActivity; renderRow: (item: JournalItem) => ReactNode }) {
   const rows = items.map((item) => <Fragment key={item.id}>{renderRow(item)}</Fragment>);
-  // 摘要要数工具、配回执：按折叠组件认的形状换一次（只用于摘要，行本身仍由注册表画）。
-  const chat = journalToChatItems(items);
-  const process = chat.filter((entry): entry is Extract<ChatItem, { type: "reasoning" | "reasoning_delta" | "tool_use" | "tool_result" }> =>
-    entry.type === "reasoning" || entry.type === "reasoning_delta" || entry.type === "tool_result"
-    || (entry.type === "tool_use" && !isImageMessage(entry)));
-  const units = process.filter((entry) => entry.type !== "tool_result").length;
-  if (units <= 1) return <>{rows}</>;
-  const results = new Map<string, ToolResultItem>();
-  for (const entry of process) if (entry.type === "tool_result" && entry.tool_use_id) results.set(entry.tool_use_id, entry as ToolResultItem);
+  // 摘要要数工具、配回执：每条条目直接换成折叠认的一步（思考或带回执的工具）。发来的图片按正文算，不进过程。
+  const steps = items.flatMap((item): ProcessStep[] => {
+    const step = journalProcessStep(item);
+    return step && !(step.kind === "tool" && isImageMessage(step.call)) ? [step] : [];
+  });
+  if (steps.length <= 1) return <>{rows}</>;
   const first = items[0].createdAt;
   const last = items[items.length - 1].updatedAt;
   return (
-    <TurnFold id={items[0].id} items={process} results={results} durationMs={Math.max(0, last - first) || null} activity={activity}>
+    <TurnFold id={items[0].id} steps={steps} durationMs={Math.max(0, last - first) || null} activity={activity}>
       {rows}
     </TurnFold>
   );

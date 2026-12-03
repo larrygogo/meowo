@@ -5,9 +5,10 @@ import type { ToolDetail } from "../../generated/contracts/ToolDetail";
 import { fmtElapsed } from "./cliStatus";
 import { dedent } from "./terminalText";
 import { lineDelta } from "./ToolActivity";
-import { outputLines, type ToolResultItem, type ToolUseItem } from "./shared";
+import { outputLines } from "./shared";
 import type { ToolKind } from "./ToolIcon";
 import { useToolRunState } from "./toolState";
+import type { ToolCall, ToolOutcome } from "./toolSteps";
 
 /// 结果摘要行（对照 Kimi 各工具的 meta/chip）：运行中计时、编辑增删、读取行数、
 /// 搜索命中数、命令输出头几行。
@@ -23,8 +24,8 @@ function useSecondTick(active: boolean) {
 const OUTPUT_HEAD_LINES = 3;
 
 export const ToolResultLine = memo(function ToolResultLine({ item, result, kind, detail, patch }: {
-  item: ToolUseItem;
-  result?: ToolResultItem;
+  item: ToolCall;
+  result?: ToolOutcome;
   kind: ToolKind;
   detail: ToolDetail | null;
   patch: DiffHunk[] | null;
