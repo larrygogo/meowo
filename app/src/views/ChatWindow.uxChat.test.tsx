@@ -43,10 +43,10 @@ describe("对话窗：焦点", () => {
     const mode = await screen.findByRole("button", { name: /^切换模式: 权限模式/ });
     mode.focus();
     fireEvent.click(mode);
-    const item = screen.getByRole("menuitem", { name: /计划/ });
+    const item = screen.getByRole("menuitem", { name: /接受编辑/ });
     item.focus();
     fireEvent.click(item);
-    expect(screen.queryByRole("menuitem", { name: /计划/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /接受编辑/ })).toBeNull();
     expect(document.activeElement).toBe(mode);
     // 发送在途（循环按 Shift+Tab 到位）期间模式钮不被 disabled 踢走焦点。
     await waitFor(() => expect(writes(801)).toContain("\u001b[Z"));

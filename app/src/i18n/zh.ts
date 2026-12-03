@@ -1077,8 +1077,8 @@ export const zh = {
     todoProgress: (done: number, total: number) => `${done}/${total}`,
     // composer 上方的待办折叠条（Kimi 式）：收起时只显示进度，点开看完整清单。
     todoStripProgress: (done: number, total: number) => `当前进度 ${done}/${total}`,
-    // 已完成回合的折叠摘要（Kimi TurnFold）：工作了 Ns。
-    turnWorked: "工作了",
+    // 已完成回合的折叠摘要在拿不到时长时的兜底。原来是「工作了」，后面没有时长时读着是半句话（2026-12-04 截图）。
+    turnWorked: "工作过程",
     // 回合级折叠（设置「消息自动折叠」）的摘要行：工作了 2m13s。
     replyWorked: (duration: string) => `用时 ${duration}`,
     unread: "有新回复",
@@ -2039,6 +2039,10 @@ export const zh = {
     } as Record<string, string>,
     // 只在运行中出现、启动项里没有的模式（Claude 的 auto / dontAsk）的一行说明，
     // 与 launchChoiceDesc 同一用途。按值取，只用于权限维度。
+    // 转满一圈没到的档：菜单里这一行置灰，原因写在名字下面（转过一次才知道，见 ChatWindow unreachableModes）。
+    modeUnreachableHere: "这个会话切不到，账号或启动参数不支持",
+    // Claude 终端会话的计划开关：计划模式从权限菜单里拿出来单独一颗（计划和权限不互斥）。
+    planChipTip: (on: boolean): string => (on ? "关掉计划模式，回到之前的权限" : "切到计划模式：只出方案，不改文件"),
     modeDesc: {
       dontAsk: "未预先允许的操作一律拒绝",
     } as Record<string, string>,

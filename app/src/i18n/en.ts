@@ -1778,6 +1778,8 @@ export const en: Dict = {
     } as Record<string, string>,
     modeShortNames: {
     } as Record<string, string>,
+    modeUnreachableHere: "Not available in this session (account or launch flags)",
+    planChipTip: (on: boolean): string => (on ? "Turn off plan mode and go back to the previous permission" : "Switch to plan mode: plans only, no edits"),
     modeDesc: {
       dontAsk: "Anything not pre-allowed is denied",
     } as Record<string, string>,

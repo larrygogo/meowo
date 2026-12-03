@@ -994,6 +994,13 @@ export function ChatWindow() {
   /// 画的任何选择列表都变成弹卡片，噪声大于价值。
   const [menuWatchUntil, setMenuWatchUntil] = useState(0);
   const [modeMenu, setModeMenu] = useState<string | null>(null);
+  // 这个会话里 Shift+Tab 转满一圈都没到的档（`维度:值`）。Claude 能轮换到哪几档取决于账号和启动参数，
+  // 事先拿不到清单（插件 mode_controls 注释），只能转过一次才知道：记下来，菜单里这一行置灰、写原因，
+  // 别让用户再点一次、再等一圈（2026-12-04 手机实拍：选完只在输入框下面弹一条「无法切换到这个模式」）。
+  // 换会话、进程重启（启动参数可能变了）时清空。
+  const [unreachableModes, setUnreachableModes] = useState<ReadonlySet<string>>(() => new Set());
+  // 进计划模式之前的那档权限：计划开关关掉时切回它（计划和权限不互斥，2026-12-01 用户原话见 claude 插件 work 栏）。
+  const beforePlanRef = useRef<Record<string, string>>({});
   // 模型/模式菜单建在 menu.tsx 的 useMenuPopup 上（click-away、Esc+焦点归还、方向键导航）；
   // 定位交给 CSS（.chat-model-menu 绝对定位上弹），互斥写在受控 setOpen 里：开一个即关另一个。
   const modelPickerOpenUi = useMenuPopup({
@@ -2028,6 +2035,15 @@ export function ChatWindow() {
     ?? [...modeControls.map((control) => control.dimension), ...(history?.agentModes ?? []).map((mode) => mode.dimension)]
       .find((dimension) => dimension === "permission" || dimension === "approval")
     ?? null;
+  const connectedNow = history?.connected ?? false;
+  useEffect(() => {
+    setUnreachableModes((current) => (current.size ? new Set() : current));
+  }, [sessionId, connectedNow]);
+  useEffect(() => {
+    for (const mode of history?.agentModes ?? []) {
+      if (mode.value !== "plan") beforePlanRef.current[mode.dimension] = mode.value;
+    }
+  }, [history?.agentModes]);
   const offsetRef = useRef(0);
   // 轮询从 transcript 尾部累计读到的条目数，只增不减。「问题已了结」的收卡判定拿它
   // 判断有没有新内容落盘，不受「加载更早」前插旧历史影响（见 observeTranscriptForDismiss 调用处）。
@@ -6183,7 +6199,7 @@ ${current}` : current || text));
                 inputs: [],
               }));
               // 三个来源（恢复档位/插件直达项/回显标记派生）统一带 label，渲染处不再各自查表。
-              const options = resumeChoices ?? (viaSettings && views
+              const allOptions = resumeChoices ?? (viaSettings && views
                 ? views
                   // 经会话服务切的栏不列没有服务端片段的档（Codex「按配置」会话里做不到，做空 M6）。
                   .filter((view) => launchOption?.switch !== "server" || launchOption.choices.some((choice) => choice.id === view.value && choice.server))
@@ -6192,11 +6208,20 @@ ${current}` : current || text));
                   ? control.options.map((option) => ({ ...option, label: viewOf(option.value)?.label ?? modeName(option.value) }))
                   : control?.cycle_input ? derived : []);
               const canCycle = Boolean(control?.cycle_input);
+              // 只靠轮换键切、回显里有计划模式的权限栏（Claude 终端会话）：计划从权限菜单里拿出来，
+              // 旁边单独一颗「计划：开/关」，和 Kimi、Codex 的计划开关同一个样子。计划和权限不互斥
+              // （2026-12-01 用户原话见 claude 插件 work 栏），混在一张权限清单里像是二选一。
+              const planSplit = !resumePick && !viaSettings && !control?.options?.length && canCycle
+                && dimension === permissionDimension && derived.some((option) => option.value === "plan");
+              const options = planSplit ? allOptions.filter((option) => option.value !== "plan") : allOptions;
+              const planOn = planSplit && state?.value === "plan";
+              // 计划开着时，权限胶囊和菜单照旧显示进计划之前那一档（不知道时显示维度名）。
+              const shownValue = planOn ? beforePlanRef.current[dimension] : state?.value;
               const interactive = options.length > 0 || canCycle || !!control?.menu_command;
               // 每一档此刻是 可用 / 排队 / 置灰（chat/availability）。休眠态的恢复改选只落状态、不碰终端，不参与。
               const menuAvailability = modeMenuAvailability(t, {
                 launchOption: resumePick ? null : launchOption, control, options, tone,
-                currentValue: state?.value ?? null, skip: resumePick,
+                currentValue: shownValue ?? null, skip: resumePick,
               });
               const buttonAvailability = options.length === 0 && interactive
                 ? controlAvailability(t, { mechanism: modeButtonMechanism(control), tone }) : null;
@@ -6212,16 +6237,18 @@ ${current}` : current || text));
                 ? (permissionOption.choices.some((choice) => choice.id === nextResume)
                   ? launchChoiceName(t, permissionOption, permissionOption.choices.find((choice) => choice.id === nextResume)!)
                   : nextResume)
-                : state ? modeName(state.value) : label;
+                : state && shownValue ? modeName(shownValue) : label;
               // 高风险档（跳过权限确认一类，插件在启动选项里声明 risk）：按钮与菜单项用危险色
               // （对照 Kimi 的 perm-pill：完全放行=红）。权限给到多大，扫一眼底栏就该知道——
               // 与普通档同色的话，忘了自己开过「跳过权限检查」是常态。
               const riskOf = (id: string | undefined) => !!id && permissionOption?.id === dimension
                 && !!permissionOption.choices.find((choice) => choice.id === id)?.risk;
-              const risky = riskOf(resumePick ? nextResume : state?.value);
+              const risky = riskOf(resumePick ? nextResume : shownValue);
               // 图标按当前档变化（第四轮 L4）：手机上胶囊只剩图标，不点开也看得出现在是哪一档。
-              const iconName = modeIconName(launchOption ?? (permissionOption?.id === dimension ? permissionOption : undefined), dimension, resumePick ? nextResume : state?.value);
-              return <div className="chat-model" key={dimension} ref={modeMenu === dimension ? modeMenuUi.ref : undefined} onKeyDown={modeMenu === dimension ? modeMenuUi.onKeyDown : undefined}>
+              const iconName = modeIconName(launchOption ?? (permissionOption?.id === dimension ? permissionOption : undefined), dimension, resumePick ? nextResume : shownValue);
+              const unreachable = (value: string) => unreachableModes.has(`${dimension}:${value}`);
+              const markUnreachable = (value: string) => setUnreachableModes((current) => new Set(current).add(`${dimension}:${value}`));
+              const pill = <div className="chat-model" key={dimension} ref={modeMenu === dimension ? modeMenuUi.ref : undefined} onKeyDown={modeMenu === dimension ? modeMenuUi.onKeyDown : undefined}>
                 <button
                   ref={(node) => {
                     if (modeMenu === dimension) assignRef(modeMenuUi.btnRef, node);
@@ -6292,9 +6319,11 @@ ${current}` : current || text));
                     // 休眠态未改选时高亮存的那档（「沿用」的具象化）；没存值高亮空占位项。
                     const active = resumePick
                       ? (resumePermission || storedPermission?.id || "") === option.value
-                      : state?.value === option.value;
+                      : shownValue === option.value;
                     const availability = menuAvailability.items[optionIndex];
-                    const blockedReason = !active && availability.state === "disabled" ? availability.reason : null;
+                    const blockedReason = active ? null
+                      : unreachable(String(option.value)) ? t.chat.modeUnreachableHere
+                        : availability.state === "disabled" ? availability.reason : null;
                     const busyBlocked = blockedReason !== null;
                     // 置灰的档：说明行换成原因（什么时候能用、该去哪里做）。
                     const optionDesc = blockedReason ?? modeDesc(String(option.value));
@@ -6350,7 +6379,11 @@ ${current}` : current || text));
                         if (option.inputs.length > 0) {
                           void changeMode(dimension, option.inputs, option.value, control?.screen_markers ?? []);
                         } else if (control?.cycle_input) {
-                          void cycleToMode(dimension, option.value, control.cycle_input, control.screen_markers ?? []);
+                          // 转满一圈没到：记下这档，重开面板让它在原处置灰、写原因，不在输入框下报错。
+                          void cycleToMode(dimension, String(option.value), control.cycle_input, control.screen_markers ?? [], () => {
+                            markUnreachable(String(option.value));
+                            setModeMenu(dimension);
+                          });
                         }
                       }}
                     >
@@ -6366,6 +6399,32 @@ ${current}` : current || text));
                   })}
                 </div></SheetOnPhone>}
               </div>;
+              if (!planSplit || !control?.cycle_input) return pill;
+              const cycleInput = control.cycle_input;
+              const planBlocked = !planOn && unreachable("plan");
+              return [pill, <div className="chat-model" key={dimension + ":plan"}>
+                <button
+                  type="button"
+                  className="chat-model-button chat-mode-button"
+                  disabled={composerDisabled}
+                  aria-disabled={sending || planBlocked || undefined}
+                  aria-pressed={planOn}
+                  aria-label={t.modes.plan(planOn)}
+                  data-tip={planBlocked ? t.chat.modeUnreachableHere : t.chat.planChipTip(planOn)}
+                  onClick={() => {
+                    if (sending || planBlocked) return;
+                    setModeMenu(null);
+                    // 关：切回进计划之前那档；不知道是哪档时回到「请求批准」（Claude 的 default）。
+                    const target = planOn ? (beforePlanRef.current[dimension] ?? "default") : "plan";
+                    void cycleToMode(dimension, target, cycleInput, control.screen_markers ?? [], () => markUnreachable(target));
+                  }}
+                >
+                  <span className="chat-mode-icon" aria-hidden="true" data-icon={planOn ? "lightbulb-on" : "lightbulb"}>
+                    <Icon glyph={modeIconGlyph(planOn ? "lightbulb-on" : "lightbulb")} size={14} />
+                  </span>
+                  <span className="chat-model-label">{t.modes.plan(planOn)}</span>
+                </button>
+              </div>];
             });
           })()}
           {(history?.contextPct != null || currentAgentDescriptor?.supports_context === false) && (
