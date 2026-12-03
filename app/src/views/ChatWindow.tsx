@@ -57,6 +57,7 @@ import { ContextMeter } from "./chat/ContextMeter";
 import { ChatStatusBar } from "./chat/ChatStatusBar";
 import { ImageRef, splitUserText } from "./chat/Message";
 import { parseUserText } from "./chat/localCommand";
+import { promptRecallText } from "./chat/promptRecall";
 import { ChatActionsContext, type ChatActions } from "./chat/chatActions";
 import { rejectedUndoTarget } from "./chat/rejectedRecovery";
 import { anchorFrom, echoItemId, freshAnchor, EchoActionsContext, EchoPhaseContext, outgoingStore, useOutgoingPrompts, type PromptAck } from "./chat/outgoingPrompts";
@@ -1595,18 +1596,9 @@ export function ChatWindow() {
   // 一旦手动编辑退出浏览态(当前文本保留成草稿)。只浏览自己发过的 user_text。
   const historyNavRef = useRef<{ index: number } | null>(null);
   const userHistory = useMemo(
+    // 召回规则与对话会话共用（chat/promptRecall）。
     () => items
-      .filter((item) => item.type === "user_text" && !isHandoffInjectedPrompt(item.text))
-      .map((item) => {
-        // 召回的是「要再编辑的正文」，不是落盘原文：附件指令头、[Image: source: …] 路径
-        // 原文塞回输入框既脏又会二次误发。与气泡渲染同一条链路（parseUserText →
-        // splitUserText），口径永不漂移。
-        const { body, images } = splitUserText(parseUserText((item as { text: string }).text).text);
-        if (body) return body;
-        // 纯图片消息正文为空：退回文件名占位——路径任何形式都不进输入框（同 Message 的
-        // 「路径不上屏」纪律）。
-        return images.map((image) => image.path.split(/[\\/]/).pop() ?? "").filter(Boolean).join(" ");
-      })
+      .flatMap((item) => (item.type === "user_text" ? [promptRecallText(item.text)] : []))
       .filter((text) => text.length > 0),
     [items],
   );

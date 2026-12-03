@@ -19,9 +19,7 @@ import {
   journalCalls, journalContentCount, journalConversationLines, journalDockFacts, journalHasOutput, journalLastUserAt,
   journalLiveTool, journalNavEntries, journalPromptHistory, journalRecentTexts, journalShowsAnything, journalTurnCalls,
 } from "./journalFacts";
-import { isHandoffInjectedPrompt } from "../chat/historyMeta";
-import { parseUserText } from "../chat/localCommand";
-import { splitUserText } from "../chat/Message";
+import { promptRecallText } from "../chat/promptRecall";
 
 // 页面级功能改为直接读日志条目（第五期）。同一份内容，日志侧和原来的 ChatItem 侧（journalToChatItems 换出来
 // 再交给终端会话那套函数）逐项比；不一致的地方单独成例，写明为什么日志侧对。
@@ -81,14 +79,10 @@ function chatLastUserAt(items: ChatItem[]): number | null {
   return null;
 }
 
-// 终端会话那份 ↑ 历史（8641e23a 的 ChatSessionPage 原写法，照抄作对照）。
+// 终端会话那份 ↑ 历史（ChatWindow 的写法：user_text 逐条交给共用的 promptRecallText）。不再手抄规则：手抄曾把
+// 路径正则抄错、和被测代码错在同一处，测试照样过（redteam-f6-3）。
 function chatPromptHistory(items: ChatItem[]): string[] {
-  return items.flatMap((item) => {
-    if (item.type !== "user_text" || isHandoffInjectedPrompt(item.text)) return [];
-    const { body, images } = splitUserText(parseUserText(item.text).text);
-    const text = body || images.map((image) => image.path.split(/[\/]/).pop() ?? "").filter(Boolean).join(" ");
-    return text ? [text] : [];
-  });
+  return items.flatMap((item) => (item.type === "user_text" ? [promptRecallText(item.text)] : [])).filter((text) => text.length > 0);
 }
 
 describe.each(cases)("页面级功能直接读日志：%s", (_name, list) => {
@@ -219,6 +213,17 @@ describe("日志侧与 ChatItem 侧不一样、日志侧对的地方", () => {
     ];
     expect(journalPromptHistory(list)).toEqual(chatPromptHistory(journalToChatItems(list)));
     expect(journalPromptHistory(list)).toContain("普通一句");
+  });
+
+  // redteam-f6-3 抓到：分隔符正则少了反斜杠时，Windows 路径的纯图片消息取回的是整条路径；对照函数抄错同一处测不出来。
+  // 这里写死期望值，不靠对照函数。
+  it("↑ 历史：Windows 路径的纯图片消息取回文件名", () => {
+    const item: JournalItem = {
+      id: "w1", ord: 1, seq: 1, turnId: "w", createdAt: JOURNAL_SAMPLE_T0, updatedAt: JOURNAL_SAMPLE_T0,
+      body: { kind: "message", role: "user", text: "[Image: source: C:\\Users\\me\\Pictures\\shot.png]", state: "completed" },
+    };
+    expect(journalPromptHistory([item])).toEqual(["shot.png"]);
+    expect(chatPromptHistory(journalToChatItems([item]))).toEqual(["shot.png"]);
   });
 
   it("导入的旧会话没有回合条目：末尾没收场的调用，日志侧不算在跑（ChatItem 侧按最后一条用户消息之后算在跑）", () => {
