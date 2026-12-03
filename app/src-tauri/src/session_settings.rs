@@ -868,6 +868,10 @@ fn apply_blocking(
         }
         return Ok(SettingsOutcome::new(if live { "applied" } else { "next_open" }, session_id));
     }
+    // 对话会话的进程此刻没开着：写进存档，下次打开生效（见 apply_to_idle_chat）。
+    if let Some(outcome) = apply_to_idle_chat(&store, plugin, session_id, &modes, model.as_deref(), effort.as_deref()) {
+        return outcome;
+    }
     let env = session_env(&header.provider, session_id);
     let catalog = if model.is_some() || current.contains_key("model") {
         session_catalog(db, plugin, Some(session_id), &env, header.cwd.as_deref(), Some(app))
@@ -2043,6 +2047,50 @@ pub(crate) fn take_queued_session_settings(session_id: i64) -> Option<serde_json
 
 /// 经服务 / 对话框改过的也记进会话的启动选项：恢复时按它回放（模型是否回放由插件机制决定，见
 /// resolve_session_args 的 `resuming`），对话页回显也用它。
+/// 对话会话的进程此刻没开着（应用重启过、空闲后收掉了）：没有终端可按、也没有宿主可当场切。
+/// 选择写进存档，下一句话重开进程后、发出前由宿主写给 Agent（claude/acp 的 apply_selections）。
+/// 以前这种情况落到终端会话的路，Claude 这类没有终端切换机制的家报 settings/unsupported。
+/// 不是对话会话返回 None，交给终端会话的路。
+fn apply_to_idle_chat(
+    store: &meowo_store::Store,
+    plugin: &dyn AgentPlugin,
+    session_id: i64,
+    modes: &HashMap<String, String>,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Option<Result<SettingsOutcome, String>> {
+    let chat = stored_selections(store, session_id)
+        .get(crate::terminal::CHAT_SESSION_MARKER)
+        .is_some_and(|ui| ui == "chat");
+    if !chat {
+        return None;
+    }
+    // 同进程开着时的校验：Shift+Tab 循环里才有的档不是启动选项，放过；要问 Agent 的动态档（Claude 的「不询问」）
+    // 进程没开读不到，也放过，交给下次打开时的宿主判断。
+    let declared: HashMap<String, String> = modes
+        .iter()
+        .filter(|(option, choice)| {
+            let cycled = plugin.mode_controls().iter().any(|control| {
+                control.dimension == **option && control.screen_markers.iter().any(|m| m.value == **choice)
+            });
+            let dynamic = plugin.launch_options().iter().find(|o| o.id == **option).is_some_and(|o| {
+                o.switch == meowo_agent::ModeSwitch::Dialog && !o.choices.iter().any(|c| c.id == **choice)
+            });
+            !cycled && !dynamic
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if let Err(e) = validate_modes(plugin, &declared, &[]) {
+        return Some(Err(e));
+    }
+    let model = model.filter(|m| !m.is_empty());
+    persist(store, session_id, modes, model);
+    if let Some(effort) = effort {
+        persist(store, session_id, &HashMap::from([("effort".to_string(), effort.to_string())]), None);
+    }
+    Some(Ok(SettingsOutcome::new("next_open", session_id)))
+}
+
 fn persist(
     store: &meowo_store::Store,
     session_id: i64,
@@ -2546,6 +2594,32 @@ mod tests {
         assert_eq!(back["modes"]["permission"], "manual");
         assert_eq!(back["waitFor"], "lead");
         queue().remove(&sid);
+    }
+
+    /// 对话会话进程没开着时切模型、思考档、模式：写进存档、报下次打开生效（实测 Claude 对话会话
+    /// 以前报 settings/unsupported）；终端会话不走这条；未声明的档照旧拒绝。
+    #[test]
+    fn idle_chat_session_selection_goes_to_stored_selections() {
+        let store = meowo_store::Store::open_in_memory().unwrap();
+        let now = crate::now_ms();
+        let project = store.upsert_project_by_root("/tmp/idlechat", "idlechat", now).unwrap();
+        let (sid, _) = store.start_session(project, "cc-idlechat", now).unwrap();
+        let claude = meowo_agent::resolve(Some("claude")).unwrap();
+        let no_modes = HashMap::new();
+
+        // 终端会话：不归这里管。
+        assert!(apply_to_idle_chat(&store, claude, sid, &no_modes, Some("opus"), None).is_none());
+
+        store.set_session_launch_args(sid, r#"{"meowo.ui":"chat"}"#).unwrap();
+        let outcome = apply_to_idle_chat(&store, claude, sid, &no_modes, Some("sonnet"), Some("high")).unwrap().unwrap();
+        assert_eq!((outcome.kind, outcome.session_id), ("next_open", sid));
+        let stored = stored_selections(&store, sid);
+        assert_eq!(stored.get("model").map(String::as_str), Some("sonnet"));
+        assert_eq!(stored.get("effort").map(String::as_str), Some("high"));
+        assert_eq!(stored.get("meowo.ui").map(String::as_str), Some("chat"));
+
+        let bogus = HashMap::from([("permission".to_string(), "no-such-tier".to_string())]);
+        assert!(apply_to_idle_chat(&store, claude, sid, &bogus, None, None).unwrap().is_err());
     }
 
     /// 最终做空 P1/P2、第六轮 Q1/Q2 回归（scratchpad r6/pinprobe 的场景，宿主口径）：

@@ -30,7 +30,7 @@ type Options = {
 
 export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, provider, cwd, agents, setSendError, moveTo }: Options) {
   const t = useT();
-  const { modelCatalog } = useModelPresets(provider, chatUi, sessionId);
+  const { modelPresets, modelCatalog } = useModelPresets(provider, chatUi, sessionId);
   const acpOptions = history?.acp ? history.acpOptions : undefined;
   const acpModels = useMemo(() => acpOptions?.models ?? [], [acpOptions?.models]);
   const acpCurrentModel = acpModels.find((model) => model.id === acpOptions?.model) ?? null;
@@ -113,13 +113,20 @@ export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, 
   };
   /** 清单里的模型一律交给宿主（写进存档，对话里切不了的家照实报错）。 */
   const pickModel = (id: string) => {
-    const entry = acpModels.find((model) => model.id === id) ?? modelCatalog.find((model) => model.id === id);
+    const entry = acpModels.find((model) => model.id === id)
+      ?? modelPresets.find((model) => model.id === id)
+      ?? modelCatalog.find((model) => model.id === id);
     if (entry) settings.request({ model: { id: entry.id, label: entry.label }, label: entry.label });
   };
+  // 清单先用 Agent 报的；对话进程还没开（Agent 没报）时退回插件内置的预设（Claude），再退回配置目录里的清单。
   const models = acpModels.length > 0
     ? acpModels.map((model) => ({ id: model.id, label: model.label }))
-    : modelCatalog.map((entry) => ({ id: entry.id, label: entry.label, group: entry.group, desc: entry.uncertain ? t.modes.uncertain : undefined }));
-  const currentModelId = acpModels.length > 0 ? acpOptions?.model ?? null : currentPresetId(modelCatalog, history?.model, history?.contextWindow);
+    : modelPresets.length > 0
+      ? modelPresets.map((preset) => ({ id: preset.id, label: preset.label, desc: t.chat.modelDesc[preset.id] ?? undefined }))
+      : modelCatalog.map((entry) => ({ id: entry.id, label: entry.label, group: entry.group, desc: entry.uncertain ? t.modes.uncertain : undefined }));
+  const currentModelId = acpModels.length > 0
+    ? acpOptions?.model ?? null
+    : currentPresetId(modelPresets.length > 0 ? modelPresets : modelCatalog, history?.model, history?.contextWindow);
   const modelLabel = acpCurrentModel?.label || history?.model || null;
 
   return {
