@@ -9,6 +9,7 @@
 
 import { useRef, useState, type RefObject } from "react";
 import { useT } from "../../i18n";
+import { ChatMarkdown } from "../ChatMarkdown";
 import { remoteUi } from "../../remoteMode";
 import { ApprovalCard, ApprovalCommandDetail } from "./ApprovalCard";
 import { ApprovalScopeTags } from "./ApprovalScopeTags";
@@ -55,8 +56,8 @@ export function ApprovalRequestCard({ model, countdown, resolving, error, escArm
       returnFocusTo={returnFocusTo}
       // 截图脚本与测试用这个类名找屏幕通道的卡；没有对应样式，两条通道长相相同。
       className={model.channel === "terminal" ? "chat-screen-approval" : undefined}
-      title={cardTitle("approval", t)}
-      badge={cardBadge("approval", model.state, t, model.deadline ? countdown : null)}
+      title={cardTitle(model.plan ? "plan" : "approval", t)}
+      badge={cardBadge(model.plan ? "plan" : "approval", model.state, t, model.deadline ? countdown : null)}
       // 左侧组放「不作本次决定」的动作：零副作用的仅收起、范围比这一次大的持久放行、
       // 认不出作用的其他选项（照终端原文列出，不带数字键，不放进右侧的允许与拒绝里）。
       sideActions={(actions.collapse || actions.persistent.length > 0 || actions.others.length > 0) ? <>
@@ -117,6 +118,7 @@ export function ApprovalRequestCard({ model, countdown, resolving, error, escArm
       {model.cwd && <div className="chat-approval-tool"><span>{t.chat.approvalCwd}</span><code>{model.cwd}</code></div>}
       {model.writeRoot && <div className="chat-approval-tool"><span>{t.chat.approvalWriteRoot}</span><code>{model.writeRoot}</code></div>}
       {model.question && <span>{model.question}</span>}
+      {model.plan && <div className="chat-plan-doc chat-md"><ChatMarkdown text={model.plan} /></div>}
       {model.detail && <ApprovalCommandDetail
         label={model.detail.label === "command" ? t.chat.approvalCommand : model.detail.label === "changes" ? t.chat.approvalChanges : t.chat.approvalInput}
         command={model.detail.text}

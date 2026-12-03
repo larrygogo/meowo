@@ -125,6 +125,9 @@ export type ApprovalCardModel = {
   detail: { label: "command" | "changes" | "input"; text: string } | null;
   /// 破坏性命令：「允许一次」换成警示色。
   risky: boolean;
+  /// Agent 交来请批准的计划（Markdown）。有就是计划卡：标题写计划审批、正文画计划，不列工具和参数
+  ///（redteam-8 N3：之前是通用的「请求权限 · ExitPlanMode · 转义 JSON」，看不出是计划）。
+  plan?: string;
   /// 能力：有就出按钮，没有就不出。按钮的名称与顺序由卡片定，五家相同。
   actions: {
     allowOnce: boolean;
@@ -187,9 +190,13 @@ function brokerApprovalModel(request: RuntimeRequest, t: Dict, timedOut: boolean
   const parsed = parseInputObject(request.input);
   const text = (key: string) => (parsed && typeof parsed[key] === "string" ? parsed[key] as string : "");
   const changes = parsed && Array.isArray(parsed.changes) ? fileChangesDetail(parsed.changes) : null;
+  // 计划审批：参数里带计划正文（Claude ExitPlanMode 的 plan）。按参数形状认，不按工具名。
+  const plan = text("plan").trim();
   // Codex 对话宿主按 codex 给的决定写了 availableDecisions：没给的按钮不出；它的拒绝带不回理由。
   const offered = parsed && Array.isArray(parsed.availableDecisions) ? parsed.availableDecisions : null;
-  const detail = changes !== null
+  const detail = plan
+    ? null
+    : changes !== null
     ? { label: "changes" as const, text: changes }
     : command !== null
       ? { label: "command" as const, text: command }
@@ -199,8 +206,9 @@ function brokerApprovalModel(request: RuntimeRequest, t: Dict, timedOut: boolean
     channel: "broker",
     state,
     live: request.responseCapability.type === "broker_live",
-    tool: request.toolName,
-    scopeInput: request.input,
+    tool: plan ? "" : request.toolName,
+    scopeInput: plan ? "" : request.input,
+    plan: plan || undefined,
     scopeFromCommand: !chat,
     deadline: !chat,
     description: request.description ?? "",

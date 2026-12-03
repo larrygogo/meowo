@@ -62,13 +62,14 @@ describe("对话时间线投影", () => {
     expect(projectTurns([turn("t0", "completed")])).toHaveLength(0);
   });
 
-  it("等待卡出不出看日志：还在等才出，答过/撤回就收；没有日志的会话照活请求", () => {
+  it("等待卡出不出看日志：答过/撤回就收；日志里还没有这条时照活请求出（写库失败也不卡死）", () => {
     const req = (state: "pending" | "resolved" | "cancelled") =>
       item("request:r1", { kind: "request", requestId: "r1", requestKind: "approval", toolName: "Bash", title: "rm", input: "{}", state });
     expect(journalAdmits([req("pending")], "r1")).toBe(true);
     expect(journalAdmits([req("resolved")], "r1")).toBe(false);
     expect(journalAdmits([req("cancelled")], "r1")).toBe(false);
-    expect(journalAdmits([req("pending")], "r2")).toBe(false);
+    expect(journalAdmits([req("pending")], "r2")).toBe(true);
+    expect(journalAdmits([], "r1")).toBe(true);
     expect(journalAdmits(null, "r1")).toBe(true);
   });
 });
