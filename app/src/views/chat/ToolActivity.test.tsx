@@ -138,8 +138,8 @@ describe("ToolActivity 详情", () => {
       added: 1,
       removed: 1,
       hunks: [{
-        old_start: 1,
-        new_start: 1,
+        old_start: 0,
+        new_start: 0,
         lines: [" timestamp,", "-name,", "+name: name.clone(),", " // comment"],
       }],
     });

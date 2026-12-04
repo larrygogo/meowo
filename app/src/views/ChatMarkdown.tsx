@@ -3,6 +3,7 @@ import { useFlash } from "../hooks/useFlash";
 import { ChatCwdContext } from "./chat/chatCwd";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { PluggableList } from "unified";
 import { openLink, revealTerminalPath } from "../api";
 import { markPathMissing, usePathExists } from "./pathLinks";
 import { remoteUi } from "../remoteMode";
@@ -81,7 +82,9 @@ export function keepCjkTail(tree: MdNode): void {
 const remarkKeepCjkTail = () => (tree: MdNode) => keepCjkTail(tree);
 
 /** 文件面板的 FileMarkdown 复用同一份 remark 插件表——渲染规则两处不分叉。 */
-export const PLUGINS = [remarkGfm, remarkTrimCjkAutolinks, remarkKeepCjkTail];
+/// singleTilde:false：单个 `~` 不算删除线，只认 `~~…~~`。中文回复常写「11-02~11-06」「~/notes」这类范围和路径，
+/// 两个单 ~ 之间的整段会被划掉（做法取自 Orca native-chat 的 singleTildeStrikethrough 默认关，MIT）。
+export const PLUGINS: PluggableList = [[remarkGfm, { singleTilde: false }], remarkTrimCjkAutolinks, remarkKeepCjkTail];
 
 /// 超过这个规模的代码块不高亮：hljs 同步跑在渲染路径上，几百 KB 的日志粘贴会卡住
 /// 整窗；纯文本已有滚动限高，大块不上色是可接受的降级。

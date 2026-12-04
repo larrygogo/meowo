@@ -101,11 +101,12 @@ export function diffText(oldText: string, newText: string): TextDiff {
     }
     const start = Math.max(0, firstChange - DIFF_CONTEXT_LINES);
     const end = Math.min(operations.length, lastChange + DIFF_CONTEXT_LINES + 1);
-    const oldBefore = operations.slice(0, start).filter((line) => line.kind !== "+").length;
-    const newBefore = operations.slice(0, start).filter((line) => line.kind !== "-").length;
+    // 这里只有编辑前后的两段片段，不知道它们在文件第几行：片段内从 1 数起的行号看起来像文件行号，
+    //「第 1 行被改」和真实文件对不上。起始行号记 0 = 不带行号（UnifiedDiff 收掉行号列）；CLI 回执里
+    // 带真实行号的补丁（result.patch）照常显示。
     hunks.push({
-      old_start: oldBefore + 1,
-      new_start: newBefore + 1,
+      old_start: 0,
+      new_start: 0,
       lines: operations.slice(start, end).map((line) => `${line.kind}${line.text}`),
     });
     cursor = lastChange + 1;

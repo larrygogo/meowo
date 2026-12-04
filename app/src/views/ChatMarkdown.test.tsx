@@ -75,3 +75,15 @@ describe("行内代码在分隔符后可换行", () => {
     expect(container.querySelectorAll("pre wbr").length).toBe(0);
   });
 });
+
+// Orca native-chat 默认不认单个 ~ 为删除线：中文回复里「11-02~11-06」「~/notes」常见，两个单 ~ 之间会被整段划掉。
+describe("单个 ~ 不是删除线", () => {
+  it("日期范围和 ~ 开头的路径照常显示，~~两个~~ 才划掉", async () => {
+    const { render } = await import("@testing-library/react");
+    const { ChatMarkdown } = await import("./ChatMarkdown");
+    const { container } = render(<ChatMarkdown text={"第一周（11-02~11-06）没有周报，笔记在 ~/notes 里。~~作废~~"} />);
+    const struck = [...container.querySelectorAll("del")].map((el) => el.textContent);
+    expect(struck).toEqual(["作废"]);
+    expect(container.textContent).toContain("11-02~11-06");
+  });
+});

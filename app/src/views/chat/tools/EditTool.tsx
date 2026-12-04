@@ -55,7 +55,7 @@ export const EditTool = memo(function EditTool({ item, result }: { item: ToolCal
               <div className="chat-edit-card-head">
                 {pathView(relativize(file.path, cwd).replace(/\\/g, "/"), file.path)}
                 {deltaOf(file.delta)}
-                <button type="button" className="chat-edit-card-copy" aria-label={t.chat.codeCopy} data-tip={t.chat.codeCopy} onClick={() => void copyPlainText(file.path)}>
+                <button type="button" className="chat-edit-card-copy" aria-label={t.chat.diffCopyPath} data-tip={t.chat.diffCopyPath} onClick={() => void copyPlainText(file.path)}>
                   <Icon glyph={icCopy} size={12} />
                 </button>
               </div>
@@ -67,7 +67,7 @@ export const EditTool = memo(function EditTool({ item, result }: { item: ToolCal
               <div className="chat-edit-card-head">
                 {files[0] ? pathView(toolSummary(item, cwd), files[0].path) : <span className="chat-edit-card-path">{toolSummary(item, cwd)}</span>}
                 {deltaView}
-                <button type="button" className="chat-edit-card-copy" aria-label={t.chat.codeCopy} data-tip={t.chat.codeCopy} onClick={() => void copyPlainText(path)}>
+                <button type="button" className="chat-edit-card-copy" aria-label={t.chat.diffCopyPath} data-tip={t.chat.diffCopyPath} onClick={() => void copyPlainText(path)}>
                   <Icon glyph={icCopy} size={12} />
                 </button>
               </div>

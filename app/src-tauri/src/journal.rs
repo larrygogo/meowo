@@ -570,7 +570,8 @@ fn tool_items_with_plan(
     if let Some((text, state, exit_code)) = result.filter(|(_, state, _)| *state != JournalToolState::Running) {
         out.push(ChatItem::ToolResult {
             id: format!("{}:result", item.id),
-            timestamp,
+            // 回执的时间是条目最后一次更新（跑完那一刻）：和调用同一时刻的话耗时恒为 0，工具行不显示耗时。
+            timestamp: Some(ms_stamp(item.updated_at)),
             tool_use_id: Some(item.id.clone()),
             text,
             is_error: state == JournalToolState::Failed,

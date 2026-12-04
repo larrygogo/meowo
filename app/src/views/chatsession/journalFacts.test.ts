@@ -181,13 +181,14 @@ describe.each(cases)("页面级功能直接读日志：%s", (_name, list) => {
 });
 
 describe("日志侧与 ChatItem 侧不一样、日志侧对的地方", () => {
-  it("子代理时长：日志条目有真实的开始和收场时刻；换成 ChatItem 后调用与回执同一时刻，时长恒为 0", () => {
+  // 原先换成 ChatItem 后回执用调用的时刻，时长恒为 0；2026-12-04 回执改用条目跑完那一刻，两边一致了。
+  it("子代理时长：日志条目有真实的开始和收场时刻；换成 ChatItem 后回执用跑完那一刻，时长也对", () => {
     const list = journalSampleItems("zh");
     const facts = journalDockFacts(list, { activity: "idle", alive: false }, new Map()).backgroundTasks.subagents;
     const old = chatDockTimeline(journalToChatItems(list), { activity: "idle", alive: false }).backgroundTasks.subagents;
     // 样例里 c4 跑了 30 秒（journalSamples.ts 里 spanMs=30_000）。
     expect(facts.find((task) => task.id === "c4")?.durationMs).toBe(30_000);
-    expect(old.find((task) => task.id === "c4")?.durationMs).toBe(0);
+    expect(old.find((task) => task.id === "c4")?.durationMs).toBe(30_000);
   });
 
   it("连续纯图片消息：新时间线每条各有锚点，导航逐条列；终端会话把它们并成一组只列组首", () => {

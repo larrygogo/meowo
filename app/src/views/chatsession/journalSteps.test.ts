@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ChatItem } from "../../api";
 import { journalToChatItems } from "../../chat/journal";
 import { journalSampleItems } from "../../test/journalSamples";
+import type { JournalItem } from "../../generated/contracts/JournalItem";
 import { journalProcessStep, journalToolStep, journalToolSteps } from "./journalSteps";
 
 // 新时间线从条目直接拼卡片入参，页面级的导航、搜索和手机页还读 journalToChatItems（与后端 to_chat_items 同规则）。
@@ -63,5 +64,15 @@ describe("日志条目 → 工具卡入参", () => {
   it("一段条目里的工具调用按出现顺序", () => {
     expect(journalToolSteps(journalSampleItems()).map((step) => step.call.id)).toEqual(
       ["c1", "c2", "d1", "d2", "c3", "p1", "c4", "c5", "c6", "c7"]);
+  });
+});
+
+// 对话会话里工具耗时永远不显示：回执用了调用的 createdAt，耗时恒为 0。
+describe("工具回执的时间", () => {
+  it("回执用条目跑完那一刻（updatedAt），和调用之间的差就是耗时", () => {
+    const item = { id: "c", ord: 1, seq: 1, turnId: "t", createdAt: 1_000, updatedAt: 4_000,
+      body: { kind: "tool_call", name: "Bash", toolKind: "run", title: "ls", input: "{}", output: "ok", state: "completed" } } as unknown as JournalItem;
+    const step = journalToolStep(item)!;
+    expect(Date.parse(step.result!.timestamp!) - Date.parse(step.call.timestamp!)).toBe(3_000);
   });
 });

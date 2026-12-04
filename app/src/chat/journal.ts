@@ -111,7 +111,8 @@ function pushTool(
   out.push({
     type: "tool_result",
     id: `${item.id}:result`,
-    timestamp,
+    // 回执用跑完那一刻（同后端 journal::tool_items_with_plan）：和调用同一时刻的话耗时恒为 0、不显示。
+    timestamp: stamp(item.updatedAt),
     tool_use_id: item.id,
     text: result.text,
     is_error: result.state === "failed",

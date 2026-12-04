@@ -6864,6 +6864,8 @@ button.chat-image-chip.is-gated:hover > .chat-image-chip-reason { color: var(--c
 .chat-flat-steps > .chat-tool[open] > summary:not(:hover) { background: transparent; }
 .chat-flat-steps > .chat-tool > summary::-webkit-details-marker { display: none; }
 .chat-flat-steps > .chat-tool > summary > .chat-tool-icon { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 20px; color: var(--cc-text-faint); }
+/* 失败的平铺行图标变红：上一条的优先级（0,3,1）压过了通用的 .chat-tool.is-error .chat-tool-icon（0,3,0），失败行图标一直是灰的。 */
+.chat-flat-steps > .chat-tool.is-error > summary > .chat-tool-icon { color: var(--cc-err-text); }
 .chat-flat-steps > .chat-tool > summary > .chat-tool-verb { flex: 0 0 auto; color: var(--cc-text-dim); font-weight: var(--cc-tool-verb-weight); }
 /* 箭头紧跟摘要（Kimi 的 tl-car 在 tl-lead 里），耗时/状态点推到行尾（Kimi 的 tl-tail）。 */
 .chat-flat-steps > .chat-tool > summary > .chat-tool-summary { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-dim); font-family: inherit; font-size: inherit; }

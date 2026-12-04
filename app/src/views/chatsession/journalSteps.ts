@@ -28,7 +28,8 @@ function outcomeOf(item: JournalItem, state: JournalToolState, text: string, exi
   if (state === "running") return undefined;
   return {
     id: `${item.id}:result`,
-    timestamp: journalStamp(item.createdAt),
+    // 回执的时间是条目最后一次更新（完成那一刻）：原先用 createdAt，和调用同一时刻，耗时永远是 0、不显示。
+    timestamp: journalStamp(item.updatedAt),
     tool_use_id: item.id,
     text,
     is_error: state === "failed",
