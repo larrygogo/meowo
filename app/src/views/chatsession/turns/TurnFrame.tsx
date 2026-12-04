@@ -40,6 +40,12 @@ export const TurnFrame = memo(function TurnFrame({ turn, activity, foldTurns, re
   type Entry = { node: ReactNode; mode: Mode; segment: number; ask?: boolean; rank?: DeliverableKind };
   const entries: Entry[] = [];
   let foldStart = -1;
+  // 有提问请求记录的那几种提问工具：回执由请求那一行画（问了什么、你答了什么），发起提问的工具行不再画，
+  // 不然同一个问题上下各出现一次（2026-12-04 用户截图）。做法取自 Orca native-chat 的 NativeChatMessageRow：
+  // 答过的卡显示回执，告诉 Agent 答案的那一行什么都不画（MIT）。Meowo 自己的方案卡、小表单没有请求记录，照旧画。
+  const askedByRequest = new Set(turn.segments.flatMap((segment) =>
+    segment.kind === "request" && segment.item.body.kind === "request" && segment.item.body.requestKind === "question"
+      ? [segment.item.body.toolName] : []));
   turn.segments.forEach((segment, index) => {
     if (foldStart < 0 && segment.kind !== "user") foldStart = entries.length;
     if (segment.kind === "process") {
@@ -53,6 +59,7 @@ export const TurnFrame = memo(function TurnFrame({ turn, activity, foldTurns, re
         const step = journalToolStep(item);
         const rank = step && !step.call.subagent && done ? deliveredKind(step.call, step.result) : null;
         const ask = !!step && !step.call.subagent && isAskTool(step.call);
+        if (ask && askedByRequest.has(step.call.name)) continue;
         const delegated = !!step?.call.subagent;
         if (!rank && !ask && !delegated && !(step && isImageMessage(step.call))) {
           run.push(item);

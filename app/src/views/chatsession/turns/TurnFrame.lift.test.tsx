@@ -76,6 +76,22 @@ describe("对话会话：回合结束后交付卡和提问回执不跟过程一�
   });
 });
 
+describe("对话会话：同一个提问只画一次", () => {
+  it("有提问请求的回执时，发起提问的工具行不再画（2026-12-04 用户截图：上面一行「提问」、下面又一张回执）", () => {
+    const items = turn("completed");
+    const askAt = items.findIndex((item) => item.id === "ask");
+    const call: JournalItem = {
+      ...items[askAt], id: "ask-call", body: { kind: "tool_call", name: "AskUserQuestion", toolKind: "other", title: "AskUserQuestion",
+        input: JSON.stringify({ questions: [{ question: QUESTION, options: [{ label: "附" }, { label: "不附" }] }] }),
+        output: `Your questions have been answered: "${QUESTION}"="附". You can now continue.`, state: "completed" } as JournalItem["body"],
+    };
+    items.splice(askAt, 0, call);
+    const root = render(<JournalTranscript sessionId={9} items={items} activity="idle" />).container;
+    expect(root.querySelectorAll(".chat-ask-receipt")).toHaveLength(1);
+    expect(root.textContent!.split(QUESTION).length - 1).toBe(1);
+  });
+});
+
 describe("对话会话：被思考切开的回答不折前半段", () => {
   it("旁白收起，思考两边的两段回答都留着", () => {
     let ord = 0;

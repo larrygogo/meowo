@@ -275,6 +275,9 @@ pub(crate) fn current_modes(sid: i64, options: &[LaunchOption], selections: &Has
 fn merge_modes(options: &[LaunchOption], selections: &HashMap<String, String>, reported: &[(String, String)]) -> Vec<(String, String)> {
     options
         .iter()
+        // 模型不是模式：底栏右边的模型选择已经显示它。新建时选了模型（Claude 的 `model` 栏）的会话，原先底栏
+        // 多出一颗带盾牌图标的「opus」（2026-12-04 用户截图）。
+        .filter(|o| o.id != "model")
         .filter_map(|o| {
             let picked = selections.get(o.id).filter(|v| v.as_str() != o.default);
             let cli = reported.iter().find(|(d, _)| d == o.id).map(|(_, v)| v);
@@ -339,6 +342,9 @@ mod tests {
         assert_eq!(m, vec![("permission".to_string(), "default".to_string())]);
         let picked = HashMap::from([("work".to_string(), "plan".to_string())]);
         assert!(merge_modes(options, &picked, &reported).contains(&("work".to_string(), "plan".to_string())));
+        // 新建时选的模型不进底栏的模式：模型选择另有一颗按钮。
+        let picked = HashMap::from([("model".to_string(), "opus".to_string())]);
+        assert!(merge_modes(options, &picked, &reported).iter().all(|(dimension, _)| dimension != "model"));
     }
 
     #[test]
