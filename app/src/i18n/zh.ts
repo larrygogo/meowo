@@ -211,6 +211,12 @@ export const zh = {
   },
   newSession: {
     title: "新建会话",
+    surface: "打开方式",
+    surfaceChat: "对话",
+    surfaceChatDesc: "在 Meowo 里收发消息、审批，随时可以转到终端",
+    surfaceCli: "CLI",
+    surfaceCliDesc: "在终端里用这家 CLI 自己的界面，随时可以转成对话",
+    surfaceCliOnly: (name: string) => `${name} 只能在 CLI 里打开`,
     orphanedQueue: "上次启动时未交付的消息",
     orphanedRestore: "放回输入框",
     // 对话窗里的新建会话页（对照 Kimi：主区就地开，第一句话随会话一起发出）。
@@ -2717,7 +2723,7 @@ export const zh = {
     notLoggedInHint: "已安装未登录，点「登录」在终端完成授权",
     // 能力如实告知：官方不给数据 / 插件未实现，都明写「不支持」，不留空白让人以为是 bug。
     contextUnsupported: "上下文占用：该 Agent 不支持显示",
-    chatUi: "新会话用对话界面",
+    chatUi: "新会话用对话打开",
     // 设置 › Agent 名单：已装一组、没装一组，点行就地展开。
     rosterInstalled: "已安装",
     // 所有 agent 共用的权限，各行可单独设。
@@ -2737,10 +2743,12 @@ export const zh = {
     rosterDocs: "官网与文档",
     rosterOpenAs: "打开方式",
     rosterOpenChat: "对话",
-    rosterOpenTerminal: "终端",
+    rosterOpenTerminal: "CLI",
+    defaultSurface: "新会话默认打开方式",
+    defaultSurfaceHint: "对话在 Meowo 里收发和审批，CLI 是这家 CLI 自己的终端界面。下面每家可以单独改，新建时也能临时选",
     // 没有对话界面的 agent：切换的位置上写明只能用终端，悬停说原因（2026-12-01，不再静默没有切换）。
-    rosterTerminalOnly: "仅终端",
-    rosterTerminalOnlyHint: (name: string) => `${name} 还没接对话界面，新会话在终端里打开`,
+    rosterTerminalOnly: "仅 CLI",
+    rosterTerminalOnlyHint: (name: string) => `${name} 还没接对话界面，新会话用 CLI 打开`,
     rosterChatNeedsVersionShort: (min: string) => `对话界面需要 v${min} 以上`,
     rosterChatNeedsVersion: (name: string, min: string) => `${name} 升到 ${min} 以上才能用对话界面，现在新会话在终端里打开`,
     rosterExtensions: "扩展",
@@ -2769,7 +2777,7 @@ export const zh = {
     launchCustomNote: "参数和变量只用于会话，登录和检测只用命令。",
     accountsPageEmpty: "已装的 Agent 都不用登录。",
     accountsAgentLink: "Agent 设置",
-    chatUiHint: "在对话页直接收发和审批，随时可回终端",
+    chatUiHint: "关掉就用 CLI 打开。只影响之后新建的会话",
     hookReport: "状态上报",
     hookReportHint: "名单显示运行和等待靠它。关掉会撤掉接入",
     hookReportFailed: "没改成：",

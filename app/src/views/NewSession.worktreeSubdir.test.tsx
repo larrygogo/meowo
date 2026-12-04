@@ -86,7 +86,7 @@ describe("在仓库子目录里勾「在新 worktree 里开」", () => {
     await launchIn("C:/work/meowo/app");
     expect(screen.getByTestId("wt-meta").textContent).toContain(zh.wtnew.subDir("app"));
     fireEvent.click(screen.getByTestId("ns-launch"));
-    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/work/meowo-fix-login/app", "claude", {}));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/work/meowo-fix-login/app", "claude", { "meowo.ui": "chat" }));
   });
 
   it("子目录在基点里没有：预览说明会退回根目录，会话开在根目录", async () => {
@@ -95,7 +95,7 @@ describe("在仓库子目录里勾「在新 worktree 里开」", () => {
     await launchIn("C:/work/meowo/scratch");
     expect(screen.getByTestId("wt-subdir-missing").textContent).toBe(zh.wtnew.subDirMissing("scratch"));
     fireEvent.click(screen.getByTestId("ns-launch"));
-    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/work/meowo-fix-login", "claude", {}));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/work/meowo-fix-login", "claude", { "meowo.ui": "chat" }));
   });
 
   it("旧后端没下发 sessionCwd：照旧开在 worktree 根目录", async () => {
@@ -103,7 +103,7 @@ describe("在仓库子目录里勾「在新 worktree 里开」", () => {
     api.worktreeCreate.mockResolvedValue(created({ sessionCwd: undefined }));
     await launchIn("C:/work/meowo");
     fireEvent.click(screen.getByTestId("ns-launch"));
-    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/work/meowo-fix-login", "claude", {}));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/work/meowo-fix-login", "claude", { "meowo.ui": "chat" }));
   });
 
   it("文案中英都有，不超过 20 字", () => {

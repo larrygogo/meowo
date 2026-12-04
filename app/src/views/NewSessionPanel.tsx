@@ -48,7 +48,8 @@ export function NewSessionPanel({ onClose, prefill, onLaunched }: {
   useShowWhenReady();
   const form = useNewSessionForm(startCwd, startProvider);
   const { cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError, agents, avail, opts, setOpts,
-    activeProfiles, relayPins, loginOperations, swappedFrom, launchOptions, canLaunch, repairHooks, doLogin, cancelLoginWait, warn, needLogin, cliDefaults, modelCatalog, dynamicChoices } = form;
+    activeProfiles, relayPins, loginOperations, swappedFrom, launchOptions, canLaunch, repairHooks, doLogin, cancelLoginWait, warn, needLogin, cliDefaults, modelCatalog, dynamicChoices,
+    surface, setSurface, supportsChat } = form;
   // 7T-5：面板打开时没有任何初始焦点——目录已经预填好了，回车却什么都不发生（键盘用户
   // 得先 Tab 若干次才摸到控件）。挂载即聚焦目录框；已有预填时连带全选，一次输入就能整段
   // 改写，回车直接启动（Enter 与按钮共用 canLaunch 守卫，见 launch）。
@@ -294,6 +295,26 @@ export function NewSessionPanel({ onClose, prefill, onLaunched }: {
           {swappedFrom && avail && avail.length > 0 && (
             <div className="ns-hint" data-testid="ns-agent-swapped">
               {t.newSession.agentSwapped(agentName(agents ?? [], swappedFrom), agentName(agents ?? [], provider))}
+            </div>
+          )}
+          {/* 打开方式：对话或 CLI，默认按设置，这里只改这一次。不支持对话的那家只有 CLI。 */}
+          {avail && avail.length > 0 && (
+            <div className="ns-agents ns-surface" role="radiogroup" aria-label={t.newSession.surface} data-testid="ns-surface">
+              {(["chat", "terminal"] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={surface === value}
+                  data-testid={"ns-surface-" + value}
+                  className={"ns-agent" + (surface === value ? " is-on" : "")}
+                  disabled={value === "chat" && !supportsChat}
+                  title={value === "chat" ? (supportsChat ? t.newSession.surfaceChatDesc : t.newSession.surfaceCliOnly(agentName(agents ?? [], provider))) : t.newSession.surfaceCliDesc}
+                  onClick={() => setSurface(value)}
+                >
+                  {value === "chat" ? t.newSession.surfaceChat : t.newSession.surfaceCli}
+                </button>
+              ))}
             </div>
           )}
           {(launchOptions.length > 0 || modelCatalog.length > 0) && (() => {

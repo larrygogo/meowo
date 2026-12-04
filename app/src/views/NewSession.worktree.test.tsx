@@ -88,7 +88,7 @@ describe("新建会话页：在新 worktree 里开", () => {
     expect(screen.queryByTestId("wt-slug")).toBeNull();
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-7, "claude", "", []));
-    expect(api.newSession).toHaveBeenCalledWith(normalizePath("C:/work/meowo"), "claude", {});
+    expect(api.newSession).toHaveBeenCalledWith(normalizePath("C:/work/meowo"), "claude", { "meowo.ui": "chat" });
     expect(api.worktreePreview).not.toHaveBeenCalled();
     expect(api.worktreeCreate).not.toHaveBeenCalled();
   });
@@ -114,7 +114,7 @@ describe("新建会话页：在新 worktree 里开", () => {
       branch: null,
       provider: "claude",
     }));
-    expect(api.newSession).toHaveBeenCalledWith("C:/work/meowo-fix-login", "claude", {});
+    expect(api.newSession).toHaveBeenCalledWith("C:/work/meowo-fix-login", "claude", { "meowo.ui": "chat" });
   });
 
   /// N-2（走查 2026-11-12）：建 worktree 的那段（≤2s）原先只有发送钮在转圈，看不出在干什么。
@@ -181,7 +181,7 @@ describe("新建会话面板（独立窗、手机页内）：在新 worktree 里
     fireEvent.change(await screen.findByTestId("ns-dir"), { target: { value: "C:/proj" } });
     expect((screen.getByTestId("wt-toggle") as HTMLInputElement).checked).toBe(false);
     fireEvent.click(screen.getByTestId("ns-launch"));
-    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/proj", "claude", {}));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/proj", "claude", { "meowo.ui": "chat" }));
     expect(api.worktreeCreate).not.toHaveBeenCalled();
     cleanup();
 
@@ -190,7 +190,7 @@ describe("新建会话面板（独立窗、手机页内）：在新 worktree 里
     fireEvent.change(await screen.findByTestId("ns-dir"), { target: { value: "C:/proj" } });
     fireEvent.click(screen.getByTestId("wt-toggle"));
     fireEvent.click(screen.getByTestId("ns-launch"));
-    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/work/meowo-fix-login", "claude", {}));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/work/meowo-fix-login", "claude", { "meowo.ui": "chat" }));
     expect(api.worktreeCreate).toHaveBeenCalledWith(expect.objectContaining({ repoCwd: "C:/proj" }));
   });
 

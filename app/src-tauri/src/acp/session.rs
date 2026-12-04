@@ -203,13 +203,24 @@ pub(crate) fn is_active(session_id: i64) -> bool {
     sessions().lock().is_ok_and(|s| s.contains_key(&session_id))
 }
 
-/// 这家 agent 新建会话是否走对话界面：声明了 ACP 且用户在设置里选了「对话界面」。默认终端。
-pub(crate) fn chat_ui_selected(agent_id: &str) -> bool {
+/// 这家 agent 新建会话是否走对话界面：声明了结构化协议，且这次选的是对话。选法依次看：新建时临时选的
+/// （`launch` = `"chat"` / `"terminal"`），设置里这家单独选的，全局默认（默认对话）。
+pub(crate) fn chat_ui_selected(agent_id: &str, launch: Option<&str>) -> bool {
     meowo_agent::registry::by_id(agent_id).is_some_and(|a| a.chat_protocol().is_some())
-        && crate::settings::load_settings()
-            .agent_ui
-            .get(agent_id)
-            .is_some_and(|ui| ui == "chat")
+        && surface_of(&crate::settings::load_settings(), agent_id, launch) == "chat"
+}
+
+/// 这家这次用哪种界面（不看协议支不支持）：临时选的 > 这家单独选的 > 全局默认。只认 chat / terminal，
+/// 别的值当没选。
+pub(crate) fn surface_of<'a>(settings: &'a crate::settings::Settings, agent_id: &str, launch: Option<&'a str>) -> &'a str {
+    let valid = |value: &str| value == "chat" || value == "terminal";
+    if let Some(choice) = launch.filter(|value| valid(value)) {
+        return choice;
+    }
+    if let Some(choice) = settings.agent_ui.get(agent_id).map(String::as_str).filter(|value| valid(value)) {
+        return choice;
+    }
+    if settings.agent_default_ui == "terminal" { "terminal" } else { "chat" }
 }
 
 /// 已拉起、握过手的子进程，还没挂到会话表上。
@@ -1689,6 +1700,23 @@ impl Form {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_follows_launch_then_agent_then_global_default() {
+        let mut settings = crate::settings::Settings::default();
+        // 老用户什么都没选：默认对话（2026-12-04 改，原先缺席 = 终端）。
+        assert_eq!(surface_of(&settings, "claude", None), "chat");
+        settings.agent_default_ui = "terminal".into();
+        assert_eq!(surface_of(&settings, "claude", None), "terminal");
+        // 这家单独选的压过全局默认，认不出的值当没选。
+        settings.agent_ui.insert("claude".into(), "chat".into());
+        settings.agent_ui.insert("codex".into(), "bogus".into());
+        assert_eq!(surface_of(&settings, "claude", None), "chat");
+        assert_eq!(surface_of(&settings, "codex", None), "terminal");
+        // 新建时临时选的压过一切。
+        assert_eq!(surface_of(&settings, "claude", Some("terminal")), "terminal");
+        assert_eq!(surface_of(&settings, "claude", Some("weird")), "chat");
+    }
 
     #[test]
     fn selections_are_written_by_config_category() {

@@ -1465,8 +1465,10 @@ export type Settings = {
   profile_switch_running: ProfileSwitchRunning;
   /** 关掉了定时用量轮询的 agent：只在打开用量面板或手动刷新时取额度（照 Orca「Claude 用量轮询」）。缺省空。 */
   usage_polling_disabled: string[];
-  /** 每个 agent 新建会话用哪种界面：`"chat"` = 对话界面（ACP），缺席 = 终端。 */
+  /** 每个 agent 新建会话用哪种界面：`"chat"` = 对话、`"terminal"` = CLI；缺席 = 跟 agent_default_ui。 */
   agent_ui: Record<string, string>;
+  /** 新建会话的全局默认界面：`"chat"`（默认）或 `"terminal"`。规则见 views/sessionSurface.ts。 */
+  agent_default_ui: string;
   /** 关掉了「状态上报」的家族成员 id（由 setAgentHooks 维护）。缺省空。 */
   hooks_off: string[];
   /** 每家的自定义命令、启动参数、设了值的环境变量名（值不下发）。由 setAgentCommand 等维护。缺省空。 */

@@ -80,8 +80,20 @@ describe("NewSessionPanel (独立窗口)", () => {
     render(<NewSessionPanel />);
     fireEvent.change(await screen.findByTestId("ns-dir"), { target: { value: "C:/proj" } });
     fireEvent.click(screen.getByTestId("ns-launch"));
-    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/proj", "claude", {}));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/proj", "claude", { "meowo.ui": "chat" }));
     await waitFor(() => expect(closeMock).toHaveBeenCalled());
+  });
+
+  it("打开方式默认按设置，临时改成 CLI 只管这一次并随 newSession 传给后端", async () => {
+    api.newSession.mockResolvedValue(undefined);
+    api.getSettings.mockResolvedValue({ ...(await api.getSettings()), agent_ui: {}, agent_default_ui: "terminal" });
+    render(<NewSessionPanel />);
+    // 全局默认 CLI：打开就是 CLI。
+    await waitFor(() => expect(screen.getByTestId("ns-surface-terminal").getAttribute("aria-checked")).toBe("true"));
+    fireEvent.click(screen.getByTestId("ns-surface-chat"));
+    fireEvent.change(screen.getByTestId("ns-dir"), { target: { value: "C:/proj" } });
+    fireEvent.click(screen.getByTestId("ns-launch"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/proj", "claude", { "meowo.ui": "chat" }));
   });
 
   it("同一事件批次重复点击只启动一个终端", async () => {
@@ -151,7 +163,7 @@ describe("NewSessionPanel (独立窗口)", () => {
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
     expect(api.newSession).not.toHaveBeenCalled();
     fireEvent.keyDown(input, { key: "Enter", isComposing: false });
-    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/proj", "claude", {}));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/proj", "claude", { "meowo.ui": "chat" }));
   });
 
   it("启动失败后编辑目录/换 agent 清掉旧错误：错误不滞留到下一次动作", async () => {
@@ -194,7 +206,7 @@ describe("NewSessionPanel (独立窗口)", () => {
     fireEvent.click(screen.getByTestId("ns-launch"));
     // 只回传 choice id；翻译成 CLI flag 是后端按同一张声明表做的事。
     await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(
-      "C:/proj", "claude", { model: "opus", permission: "acceptEdits" },
+      "C:/proj", "claude", { model: "opus", permission: "acceptEdits", "meowo.ui": "chat" },
     ));
     // 换到 kimi：栏换成 kimi 自己声明的（权限 + 工作模式），claude 的模型栏与残留选择不带过去。
     fireEvent.click(screen.getByTestId("ns-agent-kimi"));
@@ -263,7 +275,7 @@ describe("NewSessionPanel (独立窗口)", () => {
     fireEvent.click(await screen.findByText("C:\\w\\api"), { ctrlKey: true });
     expect(screen.queryByText("附加目录")).toBeNull();
     fireEvent.click(screen.getByTestId("ns-launch"));
-    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:\\w\\api", "claude", {}));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:\\w\\api", "claude", { "meowo.ui": "chat" }));
   });
 
   it("一个都没装时提示 + 启动禁用", async () => {

@@ -18,6 +18,8 @@ import {
   type DynamicModeChoice,
   type LaunchDefaults,
   type ModelCatalogEntry,
+  type Settings,
+  CHAT_SESSION_MARKER,
 } from "../api";
 import { normalizePath, pathKey, unquotePath } from "../paths";
 import { useAgentListRefresh } from "../useAgents";
@@ -28,6 +30,7 @@ import { useT, repairFailMessage } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
 import { useWorktreeChoice } from "./useWorktreeChoice";
 import { initialChoice, withModelCatalog } from "./chat/modeChoices";
+import { agentSurface, type SessionSurface } from "./sessionSurface";
 
 /// 新建会话的表单状态与动作（目录、agent、启动选项、hook / 登录检查、启动）。
 /// 独立窗口面板（NewSessionPanel，手机页内浮层与关闭对话功能时用）和对话窗里的
@@ -122,6 +125,10 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   const [relayPins, setRelayPins] = useState<Record<string, string>>({});
   // 用户在设置里关掉了「状态上报」的家族成员：本来就不接 hook，不提示「尚未接入」，也不给修复入口。
   const [hooksOff, setHooksOff] = useState<string[]>([]);
+  // 打开方式（对话 / CLI）：默认按设置（这家单独选的 > 全局默认），新建时可以临时改，只管这一次。
+  // 换 agent 时清掉临时选的，回到那家的默认（做法取自 Orca 新建选择器的「以对话打开 / 在终端打开」）。
+  const [surfaceSettings, setSurfaceSettings] = useState<Pick<Settings, "agent_ui" | "agent_default_ui"> | null>(null);
+  const [surfacePick, setSurfacePick] = useState<{ provider: AgentId; surface: SessionSurface } | null>(null);
   // 「在新 worktree 里开」（包 5），默认不勾。
   const worktree = useWorktreeChoice(cwd);
   const loginOperations = useLoginOperations((event) => {
@@ -175,6 +182,7 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
             }
             setRelayPins(pins);
             setHooksOff(settings.hooks_off ?? []);
+            setSurfaceSettings({ agent_ui: settings.agent_ui ?? {}, agent_default_ui: settings.agent_default_ui });
           })
           .catch(() => setLoggedIn(null));
       })
@@ -297,6 +305,8 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
         // 显示的就是声明表默认、而默认档本就不带参数时不必回传（等价），其余一律回传。
         if (shown !== option.default || explicitDefault) sent[option.id] = shown;
       }
+      // 打开方式随启动选项一起传，键与后端的对话会话标记相同（后端取出后不落进终端会话的启动选择）。
+      sent[CHAT_SESSION_MARKER] = surface;
       const tempId = await newSession(dir, provider, sent);
       // 启动成功才记：失败的组合不该成为下次的默认。跟全局的权限不记，下次照旧跟全局。
       saveStoredOpts(provider, withoutInheritedPermission(launchOptions, ownOpts, loadStoredOpts()[provider] ?? {}));
@@ -357,6 +367,11 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     } catch { /* hook 已解锁该 provider，允许用户重试 */ }
   }
 
+  const supportsChat = agents?.find((a) => a.id === provider)?.supports_chat_ui ?? true;
+  const surface: SessionSurface = !supportsChat
+    ? "terminal"
+    : surfacePick?.provider === provider ? surfacePick.surface : agentSurface(surfaceSettings, provider, supportsChat);
+  const setSurface = (next: SessionSurface) => setSurfacePick({ provider, surface: next });
   const warn = !hooksOff.includes(provider) && (hooks[provider] === "missing" || hooks[provider] === "unknown");
   // 已装但未登录才提示（loggedIn 为 null = 拿不到账号，不打扰）。
   const needLogin = loggedIn?.[provider] === false;
@@ -366,6 +381,6 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     agents, avail, opts, setOpts, loggedIn, activeProfiles, relayPins, loginOperations,
     swappedFrom, launchOptions, canLaunch, launch, repairHooks, doLogin, cancelLoginWait, warn, needLogin,
     cliDefaults, modelCatalog: staticModel ? [] : modelCatalog, dynamicChoices,
-    worktree,
+    worktree, surface, setSurface, supportsChat,
   };
 }

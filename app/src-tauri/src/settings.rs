@@ -36,6 +36,12 @@ fn default_terminal_open_mode() -> String {
 /// terminal 只是改为用 attach 客户端把同一个 PTY 镜像到用户选的外部终端里。
 ///
 /// 缺省 terminal：点卡片去终端是终端托管之前就有的习惯，老用户升级不该被静默改掉落点。
+/// 新建会话默认用哪种界面：chat = 对话（结构化协议），terminal = CLI 原生终端。每家可以在 `agent_ui`
+/// 里单独改；没单独改的跟这里。默认对话（2026-12-04 用户决定取消「终端会话套对话页」、默认对话；
+/// 做法取自 Orca 的 agentDefaultSurface，Orca 默认 terminal，这里偏离）。
+fn default_agent_default_ui() -> String {
+    "chat".to_string()
+}
 fn default_session_open_in() -> String {
     "terminal".to_string()
 }
@@ -283,10 +289,13 @@ pub(crate) struct Settings {
     /// 每个 agent 当前**活跃**的 profile id。键缺席 = 用默认账号。
     #[serde(default)]
     pub(crate) active_profile: std::collections::BTreeMap<String, String>,
-    /// 每个 agent 新建会话用哪种界面（键＝agent id）：`"chat"` = 对话界面（ACP，宿主拉起
-    /// `<cli> acp`，不起终端）；缺席或其他值 = 终端（默认）。只对声明了 ACP 的 agent 生效。
+    /// 每个 agent 新建会话用哪种界面（键＝agent id）：`"chat"` = 对话界面（结构化协议，不起终端）、
+    /// `"terminal"` = CLI 原生终端；缺席或其他值 = 跟 `agent_default_ui`。对话只对声明了结构化协议的 agent 生效。
     #[serde(default)]
     pub(crate) agent_ui: std::collections::BTreeMap<String, String>,
+    /// 新建会话的全局默认界面（见 default_agent_default_ui）。老 settings.json 缺席 → chat。
+    #[serde(default = "default_agent_default_ui")]
+    pub(crate) agent_default_ui: String,
     /// 关掉了「状态上报」的 Claude 兼容家族成员（agent id）。在这里的不接 hook、已接的摘掉
     /// （照 Orca 停用 agent 时 removeManagedAgentHooks）。由 `set_agent_hooks` 独立维护。
     #[serde(default)]
@@ -409,6 +418,7 @@ impl Default for Settings {
             profiles: Default::default(),
             active_profile: Default::default(),
             agent_ui: Default::default(),
+            agent_default_ui: default_agent_default_ui(),
             hooks_off: Default::default(),
             agent_launch: Default::default(),
             default_profile_names: Default::default(),

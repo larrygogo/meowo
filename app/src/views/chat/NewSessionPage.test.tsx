@@ -88,7 +88,7 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     fireEvent.change(input, { target: { value: "  看看测试为什么挂了 " } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-7, "claude", "看看测试为什么挂了", []));
-    expect(api.newSession).toHaveBeenCalledWith(normalizePath("C:/work/meowo"), "claude", {});
+    expect(api.newSession).toHaveBeenCalledWith(normalizePath("C:/work/meowo"), "claude", { "meowo.ui": "chat" });
   });
 
   it("Shift+Enter 换行不启动；不写话直接点开始也能起会话", async () => {
@@ -101,7 +101,7 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-3, "codex", "", []));
     // 预填目录不在最近列表里也照用，不被最近一项顶掉。
-    expect(api.newSession).toHaveBeenCalledWith(normalizePath("D:/other"), "codex", {});
+    expect(api.newSession).toHaveBeenCalledWith(normalizePath("D:/other"), "codex", { "meowo.ui": "chat" });
   });
 
   it("粘贴截图成附件缩略图，可删除；纯文字粘贴不拦截；只有图片也能发出去", async () => {

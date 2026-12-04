@@ -2324,7 +2324,10 @@ pub(crate) async fn new_session_inner(
     // 选择 map 单独留一份：随临时 PTY 暂存、claim 认领时写进 sessions.launch_args，
     // resume/接管重启进程时经声明表翻译回放（权限模式等是启动参数，不回放每次重启都
     // 重置成 CLI 默认）。存选择而非 flag：接管时改权限只需按选项维度合并。
-    let selections = options.unwrap_or_default();
+    let mut selections = options.unwrap_or_default();
+    // 新建时临时选的界面（对话 / 终端）和启动选项一起传来，键就是对话会话标记。取出来不留在选择里：
+    // 终端会话的启动选择不该带着它，对话会话的标记下面另写。
+    let launch_surface = selections.remove(CHAT_SESSION_MARKER);
     // 代理 + 中转 **+ 当前活跃账号的隔离变量**（`CLAUDE_CONFIG_DIR` 等），三者都在
     // `launch_env_for_profile` 里。
     //
@@ -2362,7 +2365,7 @@ pub(crate) async fn new_session_inner(
         // app-server），不起终端，直接返回真实会话 id（正数）。权限档按启动选择里的权限栏换算；模型等其余
         // 启动选项 ACP 下暂不回放，Claude、Codex 去掉宿主占用的参数后照用。
         // CLI 版本低于对话界面的最低版本时照旧开终端（设置页那一行也会写「仅终端」）。
-        if crate::acp::session::chat_ui_selected(agent.id().as_str())
+        if crate::acp::session::chat_ui_selected(agent.id().as_str(), launch_surface.as_deref())
             && meowo_agent::acp::chat_version_ok(
                 agent.chat_protocol().and_then(|p| p.min_version()),
                 crate::acp::chat_cli_version(agent).as_deref(),

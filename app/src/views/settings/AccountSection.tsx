@@ -46,6 +46,7 @@ import { ActionMenu } from "../menu";
 import { AgentLaunchDefaults, AllAgentsPermission, permissionBadge } from "./AgentLaunchDefaults";
 import { AgentLaunchCustom } from "./AgentLaunchCustom";
 import { useSettingsState } from "./state";
+import { agentSurface, globalSurface, withAgentSurface } from "../sessionSurface";
 import { RelayAccess } from "./RelayAccess";
 import { ProfileList } from "./ProfileAccounts";
 import { fmtResetIn, laneLabel, renderNote, usageFailure, usageFailureText, usageTone, type UsageFailure } from "../usage/usageView";
@@ -1011,7 +1012,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
           />
         </div>
       )}
-      {/* 对话界面（ACP，照 Orca）：声明了 ACP 的 agent 才有。默认终端，只影响之后新建的会话。 */}
+      {/* 这家用对话打开（关 = CLI）：声明了结构化协议的 agent 才有。没单独改过时跟全局默认，只影响之后新建的会话。 */}
       {showAgent && isInstalled && supportsChatUi && !embedded && (
         <div className="provider-chat-ui-row" data-testid={"agent-chat-ui-" + provider}>
           <div className="provider-chat-ui-text">
@@ -1019,11 +1020,10 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
             <span className="provider-chat-ui-hint">{t.account.chatUiHint}</span>
           </div>
           <Switch
-            checked={settings?.agent_ui?.[provider] === "chat"}
+            checked={agentSurface(settings, provider, true) === "chat"}
             onChange={() => {
-              const rest = { ...(settings?.agent_ui ?? {}) };
-              if (rest[provider] === "chat") delete rest[provider]; else rest[provider] = "chat";
-              void patchSettings({ agent_ui: rest });
+              const next = agentSurface(settings, provider, true) === "chat" ? "terminal" : "chat";
+              void patchSettings({ agent_ui: withAgentSurface(settings, provider, next) });
             }}
             label={t.account.chatUi}
           />
@@ -1520,16 +1520,12 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
           <div className="agent-row-ctrls" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
             {a.supports_chat_ui && !chatTooOld ? (
               <Segmented
-                value={settings?.agent_ui?.[a.id] === "chat" ? "chat" : "terminal"}
+                value={agentSurface(settings, a.id, true)}
                 options={[
                   { value: "chat" as const, label: t.account.rosterOpenChat },
                   { value: "terminal" as const, label: t.account.rosterOpenTerminal },
                 ]}
-                onChange={(v) => {
-                  const rest = { ...(settings?.agent_ui ?? {}) };
-                  if (v === "chat") rest[a.id] = "chat"; else delete rest[a.id];
-                  void patchSettings({ agent_ui: rest });
-                }}
+                onChange={(v) => void patchSettings({ agent_ui: withAgentSurface(settings, a.id, v) })}
                 label={t.account.rosterOpenAs}
               />
             ) : (
@@ -1595,6 +1591,25 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
         </div>
       )}
       {/* 所有 agent 共用的权限，各行展开后可单独设。 */}
+      {/* 新会话默认用对话还是 CLI 打开（做法取自 Orca 设置 › Agents 的「Open as chat or CLI」）。
+          改它时，名单里没单独改过的那几家一起变。 */}
+      {installedList.length > 0 && (
+        <div className="row-card agent-surface-all" data-testid="agent-surface-default"><div className="row">
+          <div className="row-text">
+            <div className="row-label">{t.account.defaultSurface}</div>
+            <div className="row-desc">{t.account.defaultSurfaceHint}</div>
+          </div>
+          <Segmented
+            value={globalSurface(settings)}
+            options={[
+              { value: "chat" as const, label: t.account.rosterOpenChat },
+              { value: "terminal" as const, label: t.account.rosterOpenTerminal },
+            ]}
+            onChange={(v) => void patchSettings({ agent_default_ui: v })}
+            label={t.account.defaultSurface}
+          />
+        </div></div>
+      )}
       {installedList.length > 0 && <AllAgentsPermission onChange={() => setLaunchTick((n) => n + 1)} />}
       {installedList.length > 0 && (
         <section className="agent-group" data-testid="agent-group-installed">

@@ -79,12 +79,10 @@ fn remember_version(agent: &'static dyn meowo_agent::AgentPlugin) -> Option<Stri
 /// App 启动时在后台探测设置里选了对话界面的那几家，第一次新建对话会话不用等。
 pub(crate) fn prewarm_versions() {
     let _ = std::thread::Builder::new().name("chat-version-prewarm".into()).spawn(|| {
-        for (id, ui) in crate::settings::load_settings().agent_ui {
-            if ui != "chat" {
-                continue;
-            }
-            if let Some(agent) = meowo_agent::registry::by_id(&id).filter(|a| a.chat_protocol().is_some()) {
-                remember_version(agent);
+        let settings = crate::settings::load_settings();
+        for agent in meowo_agent::registry::all() {
+            if agent.chat_protocol().is_some() && session::surface_of(&settings, agent.id().as_str(), None) == "chat" {
+                remember_version(*agent);
             }
         }
     });
