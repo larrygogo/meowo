@@ -8655,7 +8655,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
    横向条同桌面隐藏。 */
 .chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical,
 .chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical .slider { width: 4px !important; }
-.chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical .slider { background: rgba(255, 255, 255, 0.28); border-radius: var(--radius-full); }
+.chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical .slider { background: rgba(255, 255, 255, 0.45); border-radius: var(--radius-full); }
 .chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.horizontal { display: none !important; }
 /* 整页时按键排成一行横向滑动，不折成两三行挤占画面。 */
 .chat-remote-keyscroll { display: contents; }

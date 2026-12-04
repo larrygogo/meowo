@@ -34,6 +34,10 @@ const KEYS: { label: string; data: string; aria?: string }[] = [
 
 /** 画面轮询间隔：按键后的回显要跟得上手指，又不至于把远程桥打满。 */
 const SCREEN_POLL_MS = 900;
+/** 手指滚动或按键送给 CLI 之后，画面要靠下一拍轮询才换。900ms 一拍时全屏 TUI 里拖动看着一顿一顿的
+ * （2026-12-04 用户：终端滚动起来非常卡顿）。写入后改成 120ms 一拍，停手 1.2 秒后回到常速。 */
+const SCREEN_FAST_POLL_MS = 120;
+const SCREEN_FAST_WINDOW_MS = 1200;
 /** 整页画面续占终端尺寸的间隔，要比后端的占用时长（15 秒）短得多。 */
 const FIT_RENEW_MS = 5000;
 /** 终端最少排多少列：再窄 CLI 自己的界面就挤坏了，宁可横向滚动。 */
@@ -210,6 +214,8 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
   /** xterm 量出的字格；建好 xterm 后按它重新算一次尺寸（refitRef）。 */
   const cellRef = useRef<Cell | null>(null);
   const refitRef = useRef<(() => void) | null>(null);
+  /** 画面轮询的「刚写过、加快取一阵」开关，按键发送也要用。 */
+  const kickRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -227,7 +233,7 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
       pendingLines = 0;
       if (!term || !lines) return;
       const input = scrollInput(modes, lines, term.cols, term.rows);
-      if (input) void writeManagedTerminal(sessionId, input).catch(() => {});
+      if (input) void writeManagedTerminal(sessionId, input).then(() => kick(), () => {});
     };
     const onLines = (lines: number) => {
       if (!term) return;
@@ -290,7 +296,21 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
       setPainting(false);
       setLines(screen);
     });
+    let inflight = false;
+    let fastUntil = 0;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(tick, Date.now() < fastUntil ? SCREEN_FAST_POLL_MS : SCREEN_POLL_MS);
+    };
+    /** 刚往终端写了东西：接下来一小段加快取画面；正在取的那一拍结束后自然按快节奏排下一拍。 */
+    const kick = () => {
+      if (cancelled) return;
+      fastUntil = Date.now() + SCREEN_FAST_WINDOW_MS;
+      if (!inflight) schedule();
+    };
+    kickRef.current = kick;
     const tick = () => {
+      inflight = true;
       const work: Promise<void> = full
         ? paint().catch(() => false).then((painted) => {
           if (!painted) return readText();
@@ -299,10 +319,10 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
         : readText();
       void work
         .catch(() => {})
-        .finally(() => { if (!cancelled) timer = window.setTimeout(tick, SCREEN_POLL_MS); });
+        .finally(() => { inflight = false; if (!cancelled) schedule(); });
     };
     tick();
-    return () => { cancelled = true; window.clearTimeout(timer); window.clearTimeout(flushTimer); stopTouch?.(); term?.dispose(); cellRef.current = null; };
+    return () => { cancelled = true; kickRef.current = null; window.clearTimeout(timer); window.clearTimeout(flushTimer); stopTouch?.(); term?.dispose(); cellRef.current = null; };
   }, [sessionId, full]);
 
   // 整页时让终端按手机屏幕的宽度排版（后端 fit_remote_terminal）。终端原本按电脑窗口排（一百多列），
@@ -341,7 +361,7 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
 
   const send = (data: string) => {
     setError(null);
-    void writeManagedTerminal(sessionId, data).catch(() => setError(t.chat.remoteKeyFailed));
+    void writeManagedTerminal(sessionId, data).then(() => kickRef.current?.(), () => setError(t.chat.remoteKeyFailed));
   };
 
   // 发图片和文件：先传到电脑上存好，发送时把路径和一句「请读取这些文件」一起写进终端（与对话页同一套

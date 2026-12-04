@@ -109,6 +109,19 @@ describe("手机 CLI 整页画面", () => {
     await waitFor(() => expect(terms[0]?.resets).toBe(2), { timeout: 2500 });
   });
 
+  it("往终端写了东西之后加快取画面，不等 900ms 那一拍（全屏 TUI 里拖动、按键不再一顿一顿）", async () => {
+    api.painted.mockResolvedValue({ cols: 42, rows: 18, data: "A", end: 4 });
+    api.snapshot.mockImplementation(async (_id: number, since?: number) => (since === undefined
+      ? snap({ endOffset: 4 }) : snap({ startOffset: since, endOffset: since })));
+    render(<RemoteTerminalKeys sessionId={7} full />);
+    await waitFor(() => expect(terms[0]?.writes.length).toBe(2));
+    const before = api.snapshot.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Esc" }));
+    // 常速下一拍要 900ms；写入后 120ms 一拍，400ms 内至少取两次。
+    await new Promise((r) => setTimeout(r, 400));
+    expect(api.snapshot.mock.calls.length - before).toBeGreaterThanOrEqual(2);
+  });
+
   it("后端给不出带样式的整屏时退回纯文字", async () => {
     api.painted.mockResolvedValue(null);
     api.snapshot.mockResolvedValue(snap({}));
