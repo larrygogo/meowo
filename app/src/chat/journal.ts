@@ -107,7 +107,8 @@ function pushTool(
 ) {
   const timestamp = stamp(item.createdAt);
   out.push({ type: "tool_use", id: item.id, timestamp, name: use.name, kind: use.kind, summary: use.summary, ...(use.detail ? { detail: use.detail } : {}), ...(use.plan ? { plan: use.plan } : {}) });
-  if (result.state === "running") return;
+  // 后台子代理在跑时已经有启动回执：照样给回执，由 markDelegation 记成在跑（同后端 journal::tool_items_with_plan）。
+  if (result.state === "running" && !(use.kind === "agent" && result.text)) return;
   out.push({
     type: "tool_result",
     id: `${item.id}:result`,
@@ -140,7 +141,7 @@ function markDelegation(out: ChatItem[], from: number, title: string, input: str
       out[i] = {
         ...chat,
         subagent: {
-          running: 0,
+          running: state === "running" ? count : 0,
           completed: state === "completed" ? count : 0,
           failed: state === "failed" ? count : 0,
           ...(state === "interrupted" ? { interrupted: true } : {}),

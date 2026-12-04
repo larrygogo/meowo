@@ -50,6 +50,9 @@ export const icShieldPen: Glyph = { body: <><path d="M12 22s8-4 8-10V5l-8-3-8 3v
 export const icShieldSpark: Glyph = { body: <><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="M12 8.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z" /></> };
 export const icShieldPlan: Glyph = { body: <><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="M9 10h6M9 13h6M9 16h3.5" /></> };
 /** 带笔的文件：权限档「接受编辑」。 */
+// 文件修改卡：新建、删除各用一个带 +/− 的文件图标（做法取自 Orca 的 FilePlus2/FileMinus2，MIT）。
+export const icFilePlus: Glyph = { body: <><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /><path d="M9 15h6M12 12v6" /></> };
+export const icFileMinus: Glyph = { body: <><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /><path d="M9 15h6" /></> };
 export const icFilePen: Glyph = { body: <><path d="M12.5 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8l5 5v3" /><path d="M14 3v5h5" /><path d="M20.4 13.6a1.4 1.4 0 0 1 2 2L17 21l-3 .8.8-3z" /></> };
 export const icShieldWarn: Glyph = { body: <><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="M12 8v4.5M12 15.6v.1" /></> };
 // 计划开着：实心灯泡（关着用 icLightbulb 空心）。实心图形不描边，底座两横改成小圆角块。

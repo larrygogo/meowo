@@ -3,7 +3,8 @@ import { formatBackendError } from "../i18n/errors";
 import type { WorktreeChoice } from "./useWorktreeChoice";
 
 /// 新建会话页 / 面板里的「在新 worktree 里开」（包 5）。两处共用，只管长相；状态在 useWorktreeChoice。
-export function WorktreeOption({ choice, disabled }: { choice: WorktreeChoice; disabled?: boolean }) {
+/// `part`：新建页把勾选框和目录摆在同一行、展开的卡片放在那一行下面，所以能只画其中一半。
+export function WorktreeOption({ choice, disabled, part = "all" }: { choice: WorktreeChoice; disabled?: boolean; part?: "all" | "toggle" | "body" }) {
   const t = useT();
   const p = choice.preview;
   const conflict = p
@@ -14,18 +15,23 @@ export function WorktreeOption({ choice, disabled }: { choice: WorktreeChoice; d
     : null;
   // 建议名：用户填了分支就建议分支，否则建议用途。
   const suggestion = p ? (choice.branch.trim() ? p.suggestedBranch : p.suggestedSlug) : null;
+  const toggle = (
+    <label className="wt-opt-toggle" data-tip={t.wtnew.toggleTip}>
+      <input
+        type="checkbox"
+        data-testid="wt-toggle"
+        checked={choice.enabled}
+        disabled={disabled}
+        onChange={(event) => choice.setEnabled(event.target.checked)}
+      />
+      <span>{t.wtnew.toggle}</span>
+    </label>
+  );
+  if (part === "toggle") return toggle;
+  if (part === "body" && !choice.enabled) return null;
   return (
     <div className="wt-opt" data-testid="wt-option">
-      <label className="wt-opt-toggle" data-tip={t.wtnew.toggleTip}>
-        <input
-          type="checkbox"
-          data-testid="wt-toggle"
-          checked={choice.enabled}
-          disabled={disabled}
-          onChange={(event) => choice.setEnabled(event.target.checked)}
-        />
-        <span>{t.wtnew.toggle}</span>
-      </label>
+      {part === "all" && toggle}
       {choice.enabled && (
         <div className="wt-opt-body">
           <div className="wt-opt-fields">

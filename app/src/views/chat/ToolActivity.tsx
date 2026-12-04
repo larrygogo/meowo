@@ -135,6 +135,8 @@ export type FileEdit = {
   path: string;
   /** 新建 / 修改 / 删除。删除没有 diff 可看，卡片上只有路径。 */
   op: "add" | "update" | "delete";
+  /** 改名前的路径（codex 补丁的 move_to）；没改名为 null。 */
+  from: string | null;
   patch: DiffHunk[] | null;
   delta: { added: number; removed: number } | null;
   /** diff 超过预览上限，后面的行没收进来（增删行数仍是完整的）。 */
@@ -159,6 +161,7 @@ export function editOutcome(item: import("./toolSteps").ToolCall, result?: impor
     const files: FileEdit[] = raw.files.map((file) => ({
       path: file.move_to ?? file.path,
       op: file.op === "add" || file.op === "delete" ? file.op : "update",
+      from: file.move_to ? file.path : null,
       patch: file.hunks.length ? file.hunks : null,
       delta: { added: file.added, removed: file.removed },
       truncated: file.truncated,
@@ -171,7 +174,7 @@ export function editOutcome(item: import("./toolSteps").ToolCall, result?: impor
   const delta = generated ? { added: generated.added, removed: generated.removed } : patch ? patchDelta(patch) : lineDelta(detail);
   const path = detail?.path ?? item.summary;
   const files: FileEdit[] = detail
-    ? [{ path, op: detail.kind === "write" ? "add" : "update", patch, delta, truncated: detail.truncated }]
+    ? [{ path, op: detail.kind === "write" ? "add" : "update", from: null, patch, delta, truncated: detail.truncated }]
     : [];
   return { detail, path, patch, delta, files };
 }

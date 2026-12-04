@@ -6,7 +6,7 @@
 //!   游标，发现 `from` 和手里的游标对不上就调 `chat_journal_since` 补齐。
 //! - 日志库是单独的文件（见 meowo_store::journal），和主库 board.db 放在同一个目录。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -341,20 +341,68 @@ pub(crate) async fn chat_journal_since(session_id: i64, cursor: i64) -> Result<J
 /// 停止和进程退出的收尾都在内存里的组装器上做，强退时来不及；不补的话回合一直显示在跑，
 /// 排队卡也以为任务没结束，标题写成「在当前任务结束后发送」（6.11 强退实测，jcrash.cjs）。
 /// `alive` 判断会话的 Agent 进程是否还活着：dev 与安装版共用数据目录，另一个实例正在跑的回合不能动。
-pub(crate) fn settle_after_crash(alive: impl Fn(i64) -> bool) {
-    let Ok(mut h) = host().lock() else { return };
+/// 返回因为「进程还活着」跳过的会话，交给 `settle_orphan` 稍后再看。
+pub(crate) fn settle_after_crash(alive: impl Fn(i64) -> bool) -> Vec<i64> {
+    let Ok(mut h) = host().lock() else { return Vec::new() };
     let store = match h.store() {
         Ok(store) => store,
-        Err(e) => return eprintln!("[journal] 启动收尾打不开日志库：{e}"),
+        Err(e) => {
+            eprintln!("[journal] 启动收尾打不开日志库：{e}");
+            return Vec::new();
+        }
     };
     let rows = match store.running() {
         Ok(rows) => rows,
-        Err(e) => return eprintln!("[journal] 启动收尾读不出运行中条目：{e}"),
+        Err(e) => {
+            eprintln!("[journal] 启动收尾读不出运行中条目：{e}");
+            return Vec::new();
+        }
     };
+    let (writes, kept) = settle_writes(rows, alive);
+    for (sid, list) in writes {
+        if let Err(e) = store.write(sid, &list) {
+            eprintln!("[journal] 启动收尾写入会话 {sid} 失败：{e}");
+        }
+    }
+    kept
+}
+
+/// 启动时因为进程还活着而没收的会话，确认它已经不归任何实例管、这一回合也停了之后补收尾，并推给前端。
+/// 2026-12-04 实拍：安装新版时 Meowo 重启，Claude 进程没跟着退出、把回合跑完了；新实例没接上它，
+/// 收不到回合结束，对话页一直显示「工作中」，侧栏却已经不亮（hook 记了停）。返回是否写了东西。
+pub(crate) fn settle_orphan(app: &tauri::AppHandle, sid: i64) -> bool {
+    let batch = {
+        let Ok(mut h) = host().lock() else { return false };
+        // 本实例的组装器手上还有这个会话没写完的条目：说明已经接上了，不动。
+        if h.pending.contains_key(&sid) || h.open_turns.contains_key(&sid) {
+            return false;
+        }
+        let Ok(store) = h.store() else { return false };
+        let Ok(rows) = store.running() else { return false };
+        let rows: Vec<_> = rows.into_iter().filter(|(s, _)| *s == sid).collect();
+        let (writes, _) = settle_writes(rows, |_| false);
+        let Some(list) = writes.get(&sid) else { return false };
+        let Ok(from) = store.cursor(sid) else { return false };
+        let rows = match store.write(sid, list) {
+            Ok(rows) => rows,
+            Err(e) => {
+                eprintln!("[journal] 收尾失联会话 {sid} 失败：{e}");
+                return false;
+            }
+        };
+        let cursor = rows.last().map(|r| r.seq).unwrap_or(from);
+        JournalBatch { session_id: sid, cursor, from, items: rows.iter().filter_map(to_item).collect(), reset: false, has_more: false }
+    };
+    emit(app, vec![batch]);
+    true
+}
+
+/// 运行中的条目按会话换算成收尾写入；`keep(sid)` 为真的会话不动，原样列在第二个返回值里。
+fn settle_writes(rows: Vec<(i64, JournalRow)>, keep: impl Fn(i64) -> bool) -> (BTreeMap<i64, Vec<JournalWrite>>, Vec<i64>) {
     let mut live: HashMap<i64, bool> = HashMap::new();
-    let mut writes: std::collections::BTreeMap<i64, Vec<JournalWrite>> = std::collections::BTreeMap::new();
+    let mut writes: BTreeMap<i64, Vec<JournalWrite>> = BTreeMap::new();
     for (sid, row) in rows {
-        if *live.entry(sid).or_insert_with(|| alive(sid)) {
+        if *live.entry(sid).or_insert_with(|| keep(sid)) {
             continue;
         }
         let Ok(body) = serde_json::from_str::<JournalBody>(&row.body) else { continue };
@@ -370,11 +418,9 @@ pub(crate) fn settle_after_crash(alive: impl Fn(i64) -> bool) {
         let Ok(body) = serde_json::to_string(&settled) else { continue };
         list.push(JournalWrite { item_id: row.item_id, kind: row.kind, turn_id: row.turn_id, body, at: row.updated_at });
     }
-    for (sid, list) in writes {
-        if let Err(e) = store.write(sid, &list) {
-            eprintln!("[journal] 启动收尾写入会话 {sid} 失败：{e}");
-        }
-    }
+    let mut kept: Vec<i64> = live.into_iter().filter_map(|(sid, keep)| keep.then_some(sid)).collect();
+    kept.sort_unstable();
+    (writes, kept)
 }
 
 /// 强退前没收尾的一条改成终态：回合、工具、改动记为已中断（时间取它最后一次更新），流式消息记为写完。
@@ -557,6 +603,7 @@ fn tool_items_with_plan(
 ) {
     let timestamp = Some(ms_stamp(item.created_at));
     let (name, kind, summary, detail) = use_;
+    let delegation = kind == ToolKind::Agent;
     out.push(ChatItem::ToolUse {
         id: item.id.clone(),
         timestamp: timestamp.clone(),
@@ -567,7 +614,8 @@ fn tool_items_with_plan(
         detail,
         plan,
     });
-    if let Some((text, state, exit_code)) = result.filter(|(_, state, _)| *state != JournalToolState::Running) {
+    // 后台子代理在跑时已经有启动回执（同前端 journal.ts、journalSteps.ts）：照样给回执，由 mark_delegation 记成在跑。
+    if let Some((text, state, exit_code)) = result.filter(|(text, state, _)| *state != JournalToolState::Running || (delegation && !text.is_empty())) {
         out.push(ChatItem::ToolResult {
             id: format!("{}:result", item.id),
             // 回执的时间是条目最后一次更新（跑完那一刻）：和调用同一时刻的话耗时恒为 0，工具行不显示耗时。
@@ -604,7 +652,7 @@ fn mark_delegation(items: &mut [ChatItem], title: &str, input: Option<&str>, sta
                     _ => (0, 0),
                 };
                 *subagent = Some(meowo_protocol::ipc::SubagentOutcome {
-                    running: 0,
+                    running: if state == JournalToolState::Running { count } else { 0 },
                     completed,
                     failed,
                     background_running: false,
@@ -731,6 +779,22 @@ mod tests {
     }
 
     #[test]
+    fn settle_writes_skips_kept_sessions_and_reports_them() {
+        use meowo_protocol::journal::JournalTurnState;
+        let row = |id: &str, body: &JournalBody| JournalRow {
+            item_id: id.into(), ord: 0, seq: 0, kind: kind_of(body).into(), turn_id: Some("t".into()),
+            body: serde_json::to_string(body).unwrap(), created_at: 1, updated_at: 5,
+        };
+        let turn = JournalBody::Turn { turn_id: "t".into(), state: JournalTurnState::Running, started_at: Some(1), completed_at: None };
+        let rows = vec![(1, row("turn:t", &turn)), (2, row("turn:t", &turn)), (2, row("turn:t", &turn))];
+        let (writes, kept) = settle_writes(rows, |sid| sid == 2);
+        assert_eq!(kept, vec![2]);
+        assert!(!writes.contains_key(&2));
+        let ids: Vec<&str> = writes[&1].iter().map(|w| w.item_id.as_str()).collect();
+        assert_eq!(ids, vec!["interrupted:t", "turn:t"]);
+    }
+
+    #[test]
     fn stale_running_items_settle_as_interrupted() {
         use meowo_protocol::journal::JournalTurnState;
         let turn = JournalBody::Turn { turn_id: "t1".into(), state: JournalTurnState::Running, started_at: Some(1), completed_at: None };
@@ -809,6 +873,13 @@ mod tests {
         let out = to_chat_items(&[item("b", JournalToolState::Interrupted, None)]);
         assert!(matches!(&out[1], ChatItem::ToolResult { subagent: Some(o), .. } if o.completed == 0 && o.interrupted));
         assert_eq!(to_chat_items(&[item("c", JournalToolState::Running, None)]).len(), 1);
+        // 后台子代理：在跑但已有启动回执，回执上记成在跑（同前端 journalSteps.test.ts）。
+        let mut bg = item("d", JournalToolState::Running, None);
+        if let JournalBody::ToolCall { output, .. } = &mut bg.body {
+            *output = Some("Async agent launched successfully.".into());
+        }
+        let out = to_chat_items(&[bg]);
+        assert!(matches!(&out[1], ChatItem::ToolResult { subagent: Some(o), .. } if o.running == 1 && o.completed == 0 && !o.interrupted));
     }
 
     #[test]

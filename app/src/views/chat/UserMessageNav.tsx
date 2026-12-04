@@ -37,11 +37,13 @@ export function userNavEntry(id: string, text: string): UserNavEntry | null {
     const command = name.startsWith("/") ? name : `/${name}`;
     return { id, label: args ? `${command} ${args}` : command, kind: "command" };
   }
-  const { body, images } = splitUserText(parts.text);
+  const { body, images, files } = splitUserText(parts.text);
   // CLI 粘贴图片在正文里留的 `[Image #N]` 占位符不是用户写的字，目录里去掉（用户实拍）。
   const label = body.replace(/\[Image #\d+\]/g, " ").replace(/\s+/g, " ").trim();
   if (label) return { id, label, kind: "text" };
   if (images.length > 0 || /\[Image #\d+\]/.test(body)) return { id, label: "", kind: "image" };
+  // 只发了文件：目录里写文件名。
+  if (files.length > 0) return { id, label: files.map((file) => file.path.split(/[\\/]/).pop()).join(" "), kind: "text" };
   return null;
 }
 

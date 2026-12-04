@@ -168,6 +168,16 @@ export const QA_SHOTS = [
   { name: "qa-tools-codex-agents-running", scene: "flow-tools-codex-agents-running", size: W620, sel: ".chat-subagent-status.is-running" },
   { name: "qa-m-tools-codex-agents-running", page: "mobile", scene: "mobile-tools-codex-agents-running", size: PHONE, sel: ".chat-subagent-status.is-running" },
   { name: "qa-image", scene: "flow-image", sel: ".chat-image-thumb-btn" },
+  // 手机终端的滚动条：xterm 自绘，平时滚动时才出现、截图场景没有回看。这里强制显示并给滑块一段高度，只为看宽度。
+  { name: "qa-m-cli-scroll", page: "mobile", scene: "mobile-cli", size: PHONE, steps: [["tick", 1200], ["eval", "document.querySelectorAll('.chat-remote-xterm .scrollbar.vertical').forEach(e => { e.classList.remove('invisible', 'fade'); e.classList.add('visible'); const s = e.querySelector('.slider'); if (s) { s.style.top = '120px'; s.style.height = '160px'; } })"], ["tick", 200]] },
+  // 文件修改卡：长 diff、写入、一次改四个文件（修改/新建/删除/改名）、改失败。展开全部看差异区的高度上限。
+  { name: "qa-edits", scene: "flow-images-edits", size: [1100, 900], sel: ".chat-tool", steps: [...OPEN_FOLDS, ["tick", 400]] },
+  { name: "qa-edits-open", scene: "flow-images-edits", size: [1100, 1800], sel: ".chat-tool", steps: [...OPEN_FOLDS, ["tick", 400], ["eval", "document.querySelectorAll('details.chat-tool').forEach(d => { d.open = true; })"], ["tick", 400], ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"], ["tick", 200]] },
+  { name: "qa-m-edits", page: "mobile", scene: "mobile-images-edits", size: PHONE, sel: ".chat-tool", steps: [...OPEN_FOLDS, ["tick", 600]] },
+  { name: "qa-m-edits-open", page: "mobile", scene: "mobile-images-edits", size: [375, 1600], sel: ".chat-tool", steps: [...OPEN_FOLDS, ["tick", 600], ["eval", "document.querySelectorAll('details.chat-tool').forEach(d => { d.open = true; })"], ["tick", 400], ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"], ["tick", 200]] },
+  // CLI 会话没在跑：两个按钮同高同宽，主次只靠填色区分。
+  { name: "qa-m-cli-ended", page: "mobile", scene: "mobile-cli", params: "ended=1", size: PHONE, sel: ".chat-remote-cli-ended button", steps: [["tick", 800]] },
+  { name: "qa-m-attach", page: "mobile", scene: "mobile-images-main", size: PHONE, steps: [["tick", 600], ["eval", "(document.querySelector('.chat-user-bubble.has-attachments')||document.querySelector('.chat-message.is-user')).scrollIntoView({ block: 'center' })"], ["tick", 200]] },
   // 工具回执里的截图：缩略图直接露在工具行下，不用展开。
   { name: "qa-browser-receipt", scene: "flow-browser-receipt", sel: ".chat-tool-media img" },
   // agent 发来的图片（imageScenes.ts）：单张带说明、相册、长图、小图标、正在发送；四种失败、工具行缩略图、正文图片；

@@ -83,6 +83,34 @@ const sid = inChat ? `&sessionId=${CHAT_SESSION_ID}` : "";
 window.history.replaceState({}, "", `${location.pathname}?${q.toString()}${sid}`);
 const chat = chatMock(lang);
 const panel = panelMock();
+let cliGrid = { cols: 40, rows: 24 };
+/** 仿一屏 Claude Code（审批框 + 底部输入框），配色取它的真实配色：橙色标题、灰色提示、蓝色选中项。 */
+function paintedCli(cols: number, rows: number) {
+  const E = "\x1b[";
+  const rule = "─".repeat(cols);
+  const body = [
+    `${E}38;5;208m✻${E}m ${E}1mWelcome to Claude Code${E}m`,
+    `${E}2m  /help for help, /status for setup${E}m`,
+    "",
+    `${E}38;5;208m⏺${E}m Bash(git push origin main)`,
+    `${E}2m  ⎿  Running…${E}m`,
+    "",
+    `${E}38;5;117m${rule}${E}m`,
+    ` ${E}1mBash command${E}m`,
+    "",
+    `   git push origin main`,
+    `${E}2m   Push the branch to origin${E}m`,
+    "",
+    ` Do you want to proceed?`,
+    ` ${E}38;5;117m❯ 1. Yes${E}m`,
+    `   2. Yes, and don't ask again`,
+    `   3. No ${E}2m(esc)${E}m`,
+    `${E}38;5;117m${rule}${E}m`,
+  ];
+  const lines = [...Array(Math.max(0, rows - body.length - 3)).fill(""), ...body, `${E}2m${rule}${E}m`, `${E}2m❯${E}m `, `${E}2m  ⏵⏵ accept edits on (shift+tab to cycle)${E}m`];
+  return { cols, rows, end: 0, data: `${E}H${E}J` + lines.slice(-rows).map((line, i) => `${E}${i + 1};1H${line}`).join("") };
+}
+
 const SCREEN = [
   "Do you want to proceed?",
   "❯ 1. Yes",
@@ -105,8 +133,26 @@ setExtraMock((cmd, args) => {
     return null;
   }
   if (cmd === "managed_terminal_screen" && (scene === "mobile-keys" || scene === "mobile-cli")) return SCREEN;
+  // 手机 CLI 整页：带颜色的整屏，按手机量出的尺寸排（fit_remote_terminal 记下的列数、行数）。
+  if (scene === "mobile-cli" && cmd === "fit_remote_terminal") {
+    const a = args as { cols: number; rows: number };
+    if (a.cols && a.rows) cliGrid = { cols: a.cols, rows: a.rows };
+    return null;
+  }
+  if (scene === "mobile-cli" && cmd === "managed_terminal_painted") return paintedCli(cliGrid.cols, cliGrid.rows);
+  // 全屏 TUI（备用屏 + SGR 鼠标上报）：手指拖动应转成滚轮事件写给 CLI。写入记在 __cliWrites，探针脚本读它。
+  if (scene === "mobile-cli" && cmd === "managed_terminal_snapshot") {
+    return { sessionId: 0, active: true, managed: true, data: "", startOffset: 0, endOffset: 0, exited: false, exitCode: null,
+      exitTail: null, cols: cliGrid.cols, rows: cliGrid.rows, modes: [1049, 1000, 1006], externalViewers: false, exitUnexpected: false };
+  }
+  if (scene === "mobile-cli" && cmd === "write_managed_terminal") {
+    const w = window as unknown as { __cliWrites?: string[] };
+    (w.__cliWrites ??= []).push((args as { data: string }).data);
+    return null;
+  }
   // mobile-cli：用 CLI 打开的会话在手机上是终端画面加按键（2026-12-04 取消「终端会话套对话页」）。
-  if (scene === "mobile-cli" && cmd === "get_chat_history") return { ...(chat(cmd) as object), chatSession: false, pendingReview: null };
+  // ended=1：这个 CLI 会话没在跑，拍「在终端里恢复 / 在对话中继续」两个按钮。
+  if (scene === "mobile-cli" && cmd === "get_chat_history") return { ...(chat(cmd) as object), chatSession: false, pendingReview: null, ...(q.get("ended") === "1" ? { ptyManaged: false, connected: false, status: "ended" } : {}) };
   if (scene === "mobile-cli" && cmd === "pending_interaction") return { approval: null, question: null };
   // Claude 有对话界面：CLI 画面顶上才有「在对话中继续」。
   if (scene === "mobile-cli" && cmd === "list_agents") return DEMO_INSTALLED_AGENTS.map((agent) => agent.id === "claude" ? { ...agent, supports_chat_ui: true } : agent);

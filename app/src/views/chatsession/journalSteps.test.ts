@@ -30,6 +30,21 @@ describe("日志条目 → 工具卡入参", () => {
     expect(tools).toBeGreaterThanOrEqual(20);
   });
 
+  it("后台子代理：有启动回执、结局未到时记成在跑，和 journalToChatItems 一致（2026-12-04 实拍「已完成 0 秒」）", () => {
+    const item: JournalItem = {
+      id: "claude:tool:toolu_bg", ord: 1, seq: 1, turnId: "t", createdAt: 1_000, updatedAt: 2_000,
+      body: { kind: "tool_call", name: "Agent", toolKind: "agent", title: "调研", input: "{}", output: "Async agent launched successfully.", state: "running" },
+    } as JournalItem;
+    const step = journalToolStep(item);
+    expect(step?.result?.subagent).toEqual({ running: 1, completed: 0, failed: 0 });
+    const chat = journalToChatItems([item]);
+    expect(step?.result).toEqual(strip(chat.find((entry) => entry.type === "tool_result")!));
+    // 普通在跑的委派（还没有回执）：照旧没有回执。
+    const plain = { ...item, body: { ...item.body, output: undefined } } as JournalItem;
+    expect(journalToolStep(plain)?.result).toBeUndefined();
+    expect(journalToChatItems([plain]).some((entry) => entry.type === "tool_result")).toBe(false);
+  });
+
   it("工具状态：在跑没有回执，失败、中断、退出码照实带上", () => {
     const byId = new Map(journalSampleItems().map((item) => [item.id, journalToolStep(item)]));
     expect(byId.get("c7")?.result).toBeUndefined();
