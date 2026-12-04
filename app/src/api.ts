@@ -134,6 +134,7 @@ import type { WriteManagedTerminalArgs } from "./generated/contracts/bridge/Writ
 import type { SubagentProbeDto } from "./generated/contracts/SubagentProbeDto";
 import type { TerminalScreenFrameDto } from "./generated/contracts/TerminalScreenFrameDto";
 export type { TerminalScreenFrameDto };
+import type { TerminalPaintDto } from "./generated/contracts/TerminalPaintDto";
 import type { ManagedTerminalSnapshotDto } from "./generated/contracts/ManagedTerminalSnapshotDto";
 import type { LineageEntryDto } from "./generated/contracts/LineageEntryDto";
 import type { PendingApprovalDto } from "./generated/contracts/PendingApprovalDto";
@@ -705,6 +706,11 @@ export function managedTerminalPendingLaunch(sessionId: number): Promise<Pending
 /** 托管 PTY 仿真后的整屏文本（自上而下）；null = 该会话无屏幕仿真。 */
 export function managedTerminalFrame(sessionId: number): Promise<TerminalScreenFrameDto | null> {
   return invoke("managed_terminal_frame", { sessionId } satisfies SessionArg);
+}
+
+/** 带颜色的整屏（写进同尺寸的 xterm 即还原这一屏）；null = 该会话无屏幕仿真。手机 CLI 页用。 */
+export function managedTerminalPainted(sessionId: number): Promise<TerminalPaintDto | null> {
+  return invoke("managed_terminal_painted", { sessionId } satisfies SessionArg);
 }
 
 export function managedTerminalScreen(sessionId: number): Promise<string[] | null> {

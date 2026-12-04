@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { fitRemoteTerminal, managedTerminalScreen, savePastedAttachment, writeManagedTerminal } from "../../api";
+import { fitRemoteTerminal, managedTerminalPainted, managedTerminalScreen, savePastedAttachment, writeManagedTerminal } from "../../api";
 import { useT } from "../../i18n";
 import { busyProps } from "../../busyButton";
 import { formatBackendError } from "../../i18n/errors";
 import { type Attachment, attachmentOf, base64OfBuffer, promptWithAttachments } from "./drafts";
 import { prepareUploadQueued, UploadPrepareError } from "./prepareUpload";
+import { terminalTheme } from "../terminalTheme";
 
 /// 手机上的终端画面 + 按键 + 输入框。两处用：CLI 会话的整页（RemoteCliView，`full`），以及审批/提问
 /// 认不出来时卡片里的兜底小窗。
@@ -38,18 +39,61 @@ const FIT_RENEW_MS = 5000;
 /** 终端最少排多少列：再窄 CLI 自己的界面就挤坏了，宁可横向滚动。 */
 const MIN_COLS = 40;
 
-/// 量出画面框按当前字体能放下多少列、多少行。
-function measureGrid(el: HTMLElement): { cols: number; rows: number } | null {
+type Cell = { width: number; height: number };
+
+/// 量出画面框能放下多少列、多少行。有 xterm 时用它实际排出的字格（`cell`），没有时按 CSS 字体估：
+/// xterm 的行高是按字形高度乘系数，比 CSS 行高大，照 CSS 估的行数会让底部几行被裁掉（截图实测）。
+function measureGrid(el: HTMLElement, cell: Cell | null): { cols: number; rows: number } | null {
   const style = getComputedStyle(el);
-  const ctx = document.createElement("canvas").getContext("2d");
-  if (!ctx) return null;
-  ctx.font = `${style.fontSize} ${style.fontFamily}`;
-  const charW = ctx.measureText("MMMMMMMMMM").width / 10;
-  const lineH = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.45;
+  let charW = cell?.width ?? 0;
+  let lineH = cell?.height ?? 0;
+  if (!charW || !lineH) {
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (!ctx) return null;
+    ctx.font = `${style.fontSize} ${style.fontFamily}`;
+    charW = ctx.measureText("MMMMMMMMMM").width / 10;
+    lineH = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.45;
+  }
   const width = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   const height = el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
   if (!charW || width <= 0 || height <= 0) return null;
   return { cols: Math.max(MIN_COLS, Math.floor(width / charW)), rows: Math.max(10, Math.floor(height / lineH)) };
+}
+
+/** 只读画面用到的那点 xterm 能力。 */
+type XtermLike = {
+  cols: number; rows: number; resize(cols: number, rows: number): void; write(data: string): void; dispose(): void;
+  _core?: { _renderService?: { dimensions?: { css?: { cell?: Cell } } } };
+};
+
+/** xterm 实际排出的字格尺寸（CSS 像素）。没有公开接口，读的是渲染层的内部字段；读不到就按 CSS 估。 */
+function cellOf(term: XtermLike): Cell | null {
+  const cell = term._core?._renderService?.dimensions?.css?.cell;
+  return cell && cell.width > 0 && cell.height > 0 ? cell : null;
+}
+
+/// 建一个只读的 xterm 画整屏。键盘输入不走它：iOS 上 xterm 的隐藏输入框弹键盘、选字都很别扭，
+/// 打字走下面的输入框和按键。按需加载，卡片里的兜底小窗用不到。不开 WebGL：手机上按 dpr=1
+/// 建画布会巨字且只见左边三分之一（xterm-webgl-dpr-canvas-bug）。字号、字体与画面框的 CSS 一致。
+async function createScreenTerminal(host: HTMLElement): Promise<XtermLike | null> {
+  try {
+    const [{ Terminal }] = await Promise.all([import("@xterm/xterm"), import("@xterm/xterm/css/xterm.css")]);
+    const style = getComputedStyle(host.parentElement ?? host);
+    const fontSize = parseFloat(style.fontSize) || 12;
+    const term = new Terminal({
+      disableStdin: true,
+      cursorBlink: false,
+      scrollback: 0,
+      fontSize,
+      fontFamily: style.fontFamily,
+      theme: terminalTheme(),
+      allowProposedApi: false,
+    });
+    term.open(host);
+    return term as unknown as XtermLike;
+  } catch {
+    return null;
+  }
 }
 
 /** `full`：CLI 会话的整页画面（RemoteCliView），画面占满剩余高度、新内容出来时贴底。默认是卡片里的兜底小窗。 */
@@ -60,21 +104,62 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const screenRef = useRef<HTMLPreElement>(null);
+  const screenRef = useRef<HTMLElement>(null);
+  const xtermHostRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  /** 整页画面交给 xterm 画（带颜色）；后端给不出带样式的整屏时退回纯文字。 */
+  const [painting, setPainting] = useState(false);
+  /** xterm 量出的字格；建好 xterm 后按它重新算一次尺寸（refitRef）。 */
+  const cellRef = useRef<Cell | null>(null);
+  const refitRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     let timer = 0;
+    let term: XtermLike | null = null;
+    let lastData = "";
+    // 整页取带颜色的整屏写进只读的 xterm：只取文字，CLI 的配色、粗体、暗色提示全丢，整屏一个颜色
+    // （2026-12-04 用户问「我们做的这个终端有颜色吗」）。手机收不到实时输出，所以每拍取整屏、
+    // 先清屏再画，变了才写。卡片里的兜底小窗照旧只取文字，省流量。
+    const paint = async (): Promise<boolean> => {
+      const frame = await managedTerminalPainted(sessionId);
+      const host = xtermHostRef.current;
+      if (!frame || !frame.cols || !frame.rows || !host || cancelled) return false;
+      if (!term) {
+        term = await createScreenTerminal(host);
+        if (!term || cancelled) { term?.dispose(); term = null; return false; }
+        cellRef.current = cellOf(term);
+        refitRef.current?.();
+      }
+      if (term.cols !== frame.cols || term.rows !== frame.rows) {
+        term.resize(frame.cols, frame.rows);
+        lastData = "";
+      }
+      if (frame.data !== lastData) {
+        lastData = frame.data;
+        term.write(frame.data);
+      }
+      return true;
+    };
+    const readText = () => managedTerminalScreen(sessionId).then((screen) => {
+      if (cancelled) return;
+      setPainting(false);
+      setLines(screen);
+    });
     const tick = () => {
-      void managedTerminalScreen(sessionId)
-        .then((screen) => { if (!cancelled) setLines(screen); })
+      const work: Promise<void> = full
+        ? paint().catch(() => false).then((painted) => {
+          if (!painted) return readText();
+          if (!cancelled) setPainting(true);
+        })
+        : readText();
+      void work
         .catch(() => {})
         .finally(() => { if (!cancelled) timer = window.setTimeout(tick, SCREEN_POLL_MS); });
     };
     tick();
-    return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [sessionId]);
+    return () => { cancelled = true; window.clearTimeout(timer); term?.dispose(); cellRef.current = null; };
+  }, [sessionId, full]);
 
   // 整页时让终端按手机屏幕的宽度排版（后端 fit_remote_terminal）。终端原本按电脑窗口排（一百多列），
   // 当文字放进手机屏幕每行都折成几行，横线和输入框全乱（2026-12-04 用户真机截图）。页面藏到后台或
@@ -85,7 +170,7 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
     let last = "";
     const fit = (force = false) => {
       if (document.visibilityState !== "visible") return;
-      const grid = measureGrid(el);
+      const grid = measureGrid(el, cellRef.current);
       if (!grid) return;
       const key = `${grid.cols}x${grid.rows}`;
       if (!force && key === last) return;
@@ -94,6 +179,7 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
     };
     const release = () => void fitRemoteTerminal(sessionId, 0, 0).catch(() => {});
     fit(true);
+    refitRef.current = () => fit(true);
     // 横竖屏切换、键盘弹起都会改画面框大小。老 WebView（和测试环境）没有 ResizeObserver 时只靠定时续占。
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => fit());
     observer?.observe(el);
@@ -101,6 +187,7 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
     const onVisibility = () => (document.visibilityState === "visible" ? fit(true) : release());
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      refitRef.current = null;
       observer?.disconnect();
       window.clearInterval(renew);
       document.removeEventListener("visibilitychange", onVisibility);
@@ -155,9 +242,17 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
 
   return (
     <div className={"chat-remote-keys" + (full ? " is-full" : "")}>
-      <pre ref={screenRef} className="chat-remote-screen" aria-label={t.chat.remoteScreenLabel}>
-        {visible.length ? screenText : t.chat.remoteScreenEmpty}
-      </pre>
+      {full ? (
+        <div ref={screenRef as React.RefObject<HTMLDivElement>} className={"chat-remote-screen" + (painting ? " is-xterm" : "")}
+          aria-label={t.chat.remoteScreenLabel}>
+          <div ref={xtermHostRef} className={"chat-remote-xterm" + (painting ? "" : " is-idle")} />
+          {!painting && (visible.length ? screenText : t.chat.remoteScreenEmpty)}
+        </div>
+      ) : (
+        <pre ref={screenRef as React.RefObject<HTMLPreElement>} className="chat-remote-screen" aria-label={t.chat.remoteScreenLabel}>
+          {visible.length ? screenText : t.chat.remoteScreenEmpty}
+        </pre>
+      )}
       {/* 整页时按键一行横向滑动，回车固定在最右：它最常用，不能被滑出屏幕。 */}
       <div className="chat-remote-keyrow">
         <div className="chat-remote-keyscroll">

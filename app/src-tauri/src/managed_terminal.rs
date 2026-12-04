@@ -428,6 +428,18 @@ pub(crate) async fn managed_terminal_frame(
         .map_err(|e| e.to_string())?
 }
 
+/// 带颜色的整屏，给手机的 CLI 页画终端用；None = 这个会话没有屏幕仿真。
+#[tauri::command]
+pub(crate) async fn managed_terminal_painted(
+    state: State<'_, super::AppState>,
+    session_id: i64,
+) -> Result<Option<meowo_protocol::ipc::TerminalPaintDto>, String> {
+    let ptys = state.ptys.clone();
+    tauri::async_runtime::spawn_blocking(move || Ok(ptys.screen_painted(session_id)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub(crate) async fn resize_managed_terminal(
     state: State<'_, super::AppState>,

@@ -163,6 +163,7 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "managed_terminal_grid",
     "managed_terminal_screen",
     "managed_terminal_frame",
+    "managed_terminal_painted",
     "managed_terminal_binding",
     "managed_terminal_pending_launch",
     "write_managed_terminal",
@@ -1501,6 +1502,10 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         "managed_terminal_frame" => {
             let a = args!(SessionArg);
             reply(crate::managed_terminal::managed_terminal_frame(state, a.session_id).await)
+        }
+        "managed_terminal_painted" => {
+            let a = args!(SessionArg);
+            reply(crate::managed_terminal::managed_terminal_painted(state, a.session_id).await)
         }
         "managed_terminal_screen" => {
             let a = args!(SessionArg);
@@ -3446,6 +3451,7 @@ Connection: close
             | "managed_terminal_grid"
             | "managed_terminal_screen"
             | "managed_terminal_frame"
+            | "managed_terminal_painted"
             | "managed_terminal_binding"
             | "managed_terminal_pending_launch"
             | "attach_background_session"

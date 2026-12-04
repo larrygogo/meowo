@@ -117,7 +117,7 @@ use team::{set_team_workflow, team_workflow_state};
 use team_personal::{create_team_taste, open_team_personal, save_team_personal_config, team_personal_config};
 use managed_terminal::{
     attach_background_session, awaiting_interaction_sessions, dismiss_interactive_question,
-    managed_terminal_binding, managed_terminal_frame, managed_terminal_grid,
+    managed_terminal_binding, managed_terminal_frame, managed_terminal_grid, managed_terminal_painted,
     managed_terminal_pending_launch, managed_terminal_screen, managed_terminal_snapshot,
     open_attached_terminal, pending_interaction, register_approval_consumer,
     register_terminal_viewer, resize_managed_terminal, fit_remote_terminal, resolve_pending_approval,
@@ -1642,6 +1642,7 @@ pub fn run() {
             managed_terminal_grid,
             managed_terminal_screen,
             managed_terminal_frame,
+            managed_terminal_painted,
             managed_terminal_binding,
             managed_terminal_pending_launch,
             write_managed_terminal,

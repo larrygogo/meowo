@@ -31,6 +31,19 @@ pub struct TerminalScreenFrameDto {
     pub rows: u16,
 }
 
+/// 手机看 CLI 会话的整屏画面，带颜色和粗体等样式。手机收不到实时输出，只能定时取整屏；
+/// 只取文字会丢掉颜色（2026-12-04 用户问「我们做的这个终端有颜色吗」）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+pub struct TerminalPaintDto {
+    pub cols: u16,
+    pub rows: u16,
+    /// 写进同尺寸终端就能还原这一屏的转义序列：先清屏，再逐行带样式写字，最后摆好光标。
+    pub data: String,
+}
+
 /// 一条待办。`status` 用字面量而非枚举：来源是各家 agent 的自由文本状态，
 /// 归一化后仍可能出现本版本不认识的值，前端按未知处理即可，不该让整份反序列化失败。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

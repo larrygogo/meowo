@@ -480,6 +480,28 @@ fn screen_frame_keeps_text_cursor_and_temporary_binding_together() {
         .is_none());
 }
 
+/// 手机画面取的整屏要带上颜色，写进同尺寸的终端能还原同一屏（文字、颜色、光标）。
+#[test]
+fn painted_screen_keeps_colors_and_replays_to_the_same_screen() {
+    let broker = PtyBroker::default();
+    let managed = dummy_managed(11);
+    feed_screen(&managed.probe, b"\x1b[2J\x1b[H\x1b[1;32mok\x1b[0m plain\r\n\x1b[31mred\x1b[0m");
+    broker.sessions.lock().unwrap().insert(11, managed.clone());
+    let painted = broker.screen_painted(11).unwrap();
+    // 先清屏再画：同一个手机终端反复写入整屏，不会叠出上一帧的残字。
+    assert!(painted.data.contains("\x1b[H\x1b[J"), "{:?}", painted.data);
+    assert!(painted.data.contains("\x1b[32;1m") && painted.data.contains("\x1b[31m"), "{:?}", painted.data);
+    let mut replay = vt100::Parser::new(painted.rows, painted.cols, 0);
+    replay.process(painted.data.as_bytes());
+    let frame = broker.screen_frame(11).unwrap();
+    let original: Vec<String> = replay.screen().rows(0, painted.cols).collect();
+    assert_eq!(original, frame.lines);
+    assert_eq!(replay.screen().cursor_position(), (frame.cursor_row, frame.cursor_col));
+    assert!(replay.screen().cell(0, 0).unwrap().bold());
+    assert_eq!(replay.screen().cell(1, 0).unwrap().fgcolor(), vt100::Color::Idx(1));
+    assert!(broker.screen_painted(404).is_none());
+}
+
 /// 并发实测：PTY reader 高频喂字节的同时检测线程持续扫描。二者共享 parser 锁
 /// （reader 每 chunk 写、ticker 每轮持锁导出整屏），锁序错了会死锁、导出期间
 /// panic 会毒化锁。这里用真实的两线程竞争跑一遍，并断言结束后状态仍正确——

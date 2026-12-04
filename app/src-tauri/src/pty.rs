@@ -307,6 +307,18 @@ impl ScreenProbe {
         })
     }
 
+    /// 带样式的整屏（手机终端画面用，按需调用，不进检测节拍）。
+    fn painted(&self) -> Option<meowo_protocol::ipc::TerminalPaintDto> {
+        let parser = self.parser.as_ref()?.lock().ok()?;
+        let screen = parser.screen();
+        let (rows, cols) = screen.size();
+        Some(meowo_protocol::ipc::TerminalPaintDto {
+            cols,
+            rows,
+            data: String::from_utf8_lossy(&screen.contents_formatted()).into_owned(),
+        })
+    }
+
     /// 跑一轮检测。`current_end` 是会话此刻的累计输出偏移（[`ManagedPty::output_end`]）。
     /// 返回 Some = 发布状态发生变化。
     fn tick(
@@ -2837,6 +2849,13 @@ impl PtyBroker {
     ) -> Option<meowo_protocol::ipc::TerminalScreenFrameDto> {
         // 与写入共用临时 sid 的绑定解析，认领前后不能读到不同会话的光标。
         self.lookup(session_id).ok().flatten()?.probe.frame()
+    }
+
+    pub(crate) fn screen_painted(
+        &self,
+        session_id: i64,
+    ) -> Option<meowo_protocol::ipc::TerminalPaintDto> {
+        self.lookup(session_id).ok().flatten()?.probe.painted()
     }
 
     /// 启动屏幕检测节拍线程（幂等）。每 [`DETECT_TICK`] 过一遍所有托管会话：

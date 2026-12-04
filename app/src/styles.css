@@ -8627,7 +8627,12 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-remote-cli-bar { display: flex; justify-content: flex-end; }
 .chat-remote-cli-bar button { min-height: 36px; padding: 0 var(--sp-12); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-md); background: transparent; color: var(--cc-text); font: inherit; font-size: var(--text-sm); cursor: pointer; }
 .chat-remote-keys.is-full { flex: 1; min-height: 0; }
-.chat-remote-keys.is-full .chat-remote-screen { flex: 1; min-height: 0; max-height: none; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
+.chat-remote-keys.is-full .chat-remote-screen { position: relative; flex: 1; min-height: 0; max-height: none; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
+/* xterm 画的整屏：底色与桌面终端一致（终端恒为深底）。xterm 还没画出第一帧前，挂载点不占位也不能 display:none，
+   否则它量不到字格尺寸。viewport 背景同桌面那条（xterm.css 默认纯黑会在底部露出一条）。 */
+.chat-remote-screen.is-xterm { background: var(--term-bg); }
+.chat-remote-xterm.is-idle { position: absolute; visibility: hidden; pointer-events: none; }
+.chat-remote-xterm .xterm-viewport { background-color: var(--term-bg) !important; }
 /* 整页时按键排成一行横向滑动，不折成两三行挤占画面。 */
 .chat-remote-keyscroll { display: contents; }
 .chat-remote-keys.is-full .chat-remote-keyrow { flex-wrap: nowrap; }
