@@ -485,9 +485,13 @@ fn screen_frame_keeps_text_cursor_and_temporary_binding_together() {
 fn painted_screen_keeps_colors_and_replays_to_the_same_screen() {
     let broker = PtyBroker::default();
     let managed = dummy_managed(11);
-    feed_screen(&managed.probe, b"\x1b[2J\x1b[H\x1b[1;32mok\x1b[0m plain\r\n\x1b[31mred\x1b[0m");
+    // 走 reader 的真实入口：喂 parser 的同时记下画到了哪（end），手机从这里接着取增量。
+    let mut front = ReaderFront::new();
+    let chunk: &[u8] = b"\x1b[2J\x1b[H\x1b[1;32mok\x1b[0m plain\r\n\x1b[31mred\x1b[0m";
+    let fed = front.process(&managed, chunk).expect("有可分发的字节").len() as u64;
     broker.sessions.lock().unwrap().insert(11, managed.clone());
     let painted = broker.screen_painted(11).unwrap();
+    assert_eq!(painted.end, fed);
     // 先清屏再画：同一个手机终端反复写入整屏，不会叠出上一帧的残字。
     assert!(painted.data.contains("\x1b[H\x1b[J"), "{:?}", painted.data);
     assert!(painted.data.contains("\x1b[32;1m") && painted.data.contains("\x1b[31m"), "{:?}", painted.data);

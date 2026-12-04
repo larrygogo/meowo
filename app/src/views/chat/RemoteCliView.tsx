@@ -49,8 +49,9 @@ export function RemoteCliView({ sessionId, live, continueInChat, resumeOptions }
           </button>
         </div>
       )}
+      {/* 按会话换一套：画面、回看区、草稿都是这条会话自己的，切会话不串。 */}
       {live ? (
-        <RemoteTerminalKeys sessionId={sessionId} full />
+        <RemoteTerminalKeys key={sessionId} sessionId={sessionId} full />
       ) : (
         <div className="chat-remote-cli-ended" role="status">
           <p>{t.chat.remoteCliNotRunning}</p>

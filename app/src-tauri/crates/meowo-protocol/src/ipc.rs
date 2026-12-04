@@ -42,6 +42,10 @@ pub struct TerminalPaintDto {
     pub rows: u16,
     /// 写进同尺寸终端就能还原这一屏的转义序列：先清屏，再逐行带样式写字，最后摆好光标。
     pub data: String,
+    /// 这一屏对应的输出位置（与快照的 endOffset 同一把尺子）。手机从这里接着取增量输出，
+    /// 往上滚出屏幕的行进 xterm 自己的回看区，画面才能往上翻（2026-12-04 用户：终端在手机上无法滚动）。
+    #[cfg_attr(test, ts(type = "number"))]
+    pub end: u64,
 }
 
 /// 一条待办。`status` 用字面量而非枚举：来源是各家 agent 的自由文本状态，

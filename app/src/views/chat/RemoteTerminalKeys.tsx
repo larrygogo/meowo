@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { fitRemoteTerminal, managedTerminalPainted, managedTerminalScreen, savePastedAttachment, writeManagedTerminal } from "../../api";
+import { fitRemoteTerminal, managedTerminalPainted, managedTerminalScreen, managedTerminalSnapshot, savePastedAttachment, writeManagedTerminal } from "../../api";
 import { useT } from "../../i18n";
 import { busyProps } from "../../busyButton";
 import { formatBackendError } from "../../i18n/errors";
-import { type Attachment, attachmentOf, base64OfBuffer, promptWithAttachments } from "./drafts";
+import { type Attachment, attachmentOf, base64OfBuffer, loadStoredDrafts, promptWithAttachments, saveStoredDraft } from "./drafts";
 import { prepareUploadQueued, UploadPrepareError } from "./prepareUpload";
 import { terminalTheme } from "../terminalTheme";
 
@@ -38,6 +38,18 @@ const SCREEN_POLL_MS = 900;
 const FIT_RENEW_MS = 5000;
 /** 终端最少排多少列：再窄 CLI 自己的界面就挤坏了，宁可横向滚动。 */
 const MIN_COLS = 40;
+/** 终端最少排多少行。键盘弹起后可视区只剩三百来像素，行数下限定高了，画面框装不下会把整页顶出屏幕
+ *  （2026-12-04 用户真机截图：输入框一出来页面被挤压）。 */
+const MIN_ROWS = 4;
+/** 手机 xterm 的回看行数。 */
+const SCROLLBACK_LINES = 2000;
+
+function decodeBase64(data: string): Uint8Array {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
 
 type Cell = { width: number; height: number };
 
@@ -57,12 +69,13 @@ function measureGrid(el: HTMLElement, cell: Cell | null): { cols: number; rows: 
   const width = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   const height = el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
   if (!charW || width <= 0 || height <= 0) return null;
-  return { cols: Math.max(MIN_COLS, Math.floor(width / charW)), rows: Math.max(10, Math.floor(height / lineH)) };
+  return { cols: Math.max(MIN_COLS, Math.floor(width / charW)), rows: Math.max(MIN_ROWS, Math.floor(height / lineH)) };
 }
 
 /** 只读画面用到的那点 xterm 能力。 */
 type XtermLike = {
-  cols: number; rows: number; resize(cols: number, rows: number): void; write(data: string): void; dispose(): void;
+  cols: number; rows: number; resize(cols: number, rows: number): void; write(data: string | Uint8Array): void; dispose(): void;
+  reset(): void; scrollLines(amount: number): void;
   _core?: { _renderService?: { dimensions?: { css?: { cell?: Cell } } } };
 };
 
@@ -83,7 +96,8 @@ async function createScreenTerminal(host: HTMLElement): Promise<XtermLike | null
     const term = new Terminal({
       disableStdin: true,
       cursorBlink: false,
-      scrollback: 0,
+      // 回看区：手机上往上翻看 CLI 之前的输出。
+      scrollback: SCROLLBACK_LINES,
       fontSize,
       fontFamily: style.fontFamily,
       theme: terminalTheme(),
@@ -96,12 +110,73 @@ async function createScreenTerminal(host: HTMLElement): Promise<XtermLike | null
   }
 }
 
+/// 手指上下拖动翻回看区。xterm 6 的滚动区是自绘的，iOS 上拖不动（2026-12-04 用户：终端在手机上无法滚动），
+/// 按拖动距离折算成行数交给 scrollLines；松手后带一点惯性，手感接近原生滚动。
+function attachTouchScroll(host: HTMLElement, term: XtermLike, lineHeight: () => number): () => void {
+  let lastY = 0;
+  let lastT = 0;
+  let carry = 0;
+  let velocity = 0;
+  let frame = 0;
+  const scrollBy = (px: number) => {
+    carry += px;
+    const lines = Math.trunc(carry / lineHeight());
+    if (lines) {
+      term.scrollLines(lines);
+      carry -= lines * lineHeight();
+    }
+  };
+  const onStart = (event: TouchEvent) => {
+    cancelAnimationFrame(frame);
+    lastY = event.touches[0]?.clientY ?? 0;
+    lastT = event.timeStamp;
+    carry = 0;
+    velocity = 0;
+  };
+  const onMove = (event: TouchEvent) => {
+    const y = event.touches[0]?.clientY ?? lastY;
+    const dy = lastY - y;
+    const dt = Math.max(1, event.timeStamp - lastT);
+    velocity = dy / dt;
+    lastY = y;
+    lastT = event.timeStamp;
+    scrollBy(dy);
+    // 拖的是终端回看区，不让整页跟着回弹。
+    if (event.cancelable) event.preventDefault();
+  };
+  const onEnd = () => {
+    let v = velocity * 16;
+    const glide = () => {
+      if (Math.abs(v) < 0.5) return;
+      scrollBy(v);
+      v *= 0.92;
+      frame = requestAnimationFrame(glide);
+    };
+    glide();
+  };
+  host.addEventListener("touchstart", onStart, { passive: true });
+  host.addEventListener("touchmove", onMove, { passive: false });
+  host.addEventListener("touchend", onEnd, { passive: true });
+  return () => {
+    cancelAnimationFrame(frame);
+    host.removeEventListener("touchstart", onStart);
+    host.removeEventListener("touchmove", onMove);
+    host.removeEventListener("touchend", onEnd);
+  };
+}
+
 /** `full`：CLI 会话的整页画面（RemoteCliView），画面占满剩余高度、新内容出来时贴底。默认是卡片里的兜底小窗。 */
 export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: number; full?: boolean }) {
   const t = useT();
   const [lines, setLines] = useState<string[] | null>(null);
-  const [text, setText] = useState("");
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  // 整页的草稿按会话存（与对话页共用同一份）：切到别的会话再回来，没发的字和附件还在，
+  // 也不会带到别的会话里（2026-12-04 用户：每个会话的终端还是对话页面状态单独保存）。
+  const [stored] = useState(() => (full ? loadStoredDrafts().get(sessionId) : undefined));
+  const [text, setText] = useState(stored?.prompt ?? "");
+  const [attachments, setAttachments] = useState<Attachment[]>(stored?.attachments ?? []);
+  useEffect(() => {
+    if (full) saveStoredDraft(sessionId, text, attachments);
+  }, [full, sessionId, text, attachments]);
   const [uploading, setUploading] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const screenRef = useRef<HTMLElement>(null);
@@ -117,27 +192,46 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
     let cancelled = false;
     let timer = 0;
     let term: XtermLike | null = null;
-    let lastData = "";
-    // 整页取带颜色的整屏写进只读的 xterm：只取文字，CLI 的配色、粗体、暗色提示全丢，整屏一个颜色
-    // （2026-12-04 用户问「我们做的这个终端有颜色吗」）。手机收不到实时输出，所以每拍取整屏、
-    // 先清屏再画，变了才写。卡片里的兜底小窗照旧只取文字，省流量。
-    const paint = async (): Promise<boolean> => {
-      const frame = await managedTerminalPainted(sessionId);
+    let stopTouch: (() => void) | null = null;
+    /** 已写进 xterm 的输出位置；null = 还没对齐，下一拍整屏重来。 */
+    let end: number | null = null;
+    // 整页用只读的 xterm 画，带颜色（2026-12-04 用户问「我们做的这个终端有颜色吗」），也能往上翻
+    // （同日用户：终端在手机上无法滚动）。对齐一次：先把电脑上留着的输出（backlog）写进去当回看区，
+    // 再写一屏带样式的整屏盖住可见区，记下这一屏画到的位置；之后每拍只取这之后的新输出写进去，
+    // 滚出屏幕的行自然进 xterm 的回看区。终端尺寸变了、或者增量接不上（backlog 被挤掉一截），就重新对齐。
+    // 卡片里的兜底小窗照旧只取文字，省流量。
+    const align = async (): Promise<boolean> => {
       const host = xtermHostRef.current;
-      if (!frame || !frame.cols || !frame.rows || !host || cancelled) return false;
+      if (!host) return false;
+      const history = await managedTerminalSnapshot(sessionId);
+      const frame = await managedTerminalPainted(sessionId);
+      if (!frame || !frame.cols || !frame.rows || cancelled) return false;
       if (!term) {
         term = await createScreenTerminal(host);
         if (!term || cancelled) { term?.dispose(); term = null; return false; }
         cellRef.current = cellOf(term);
         refitRef.current?.();
+        const created = term;
+        stopTouch = attachTouchScroll(host, created, () => cellOf(created)?.height ?? 17);
       }
-      if (term.cols !== frame.cols || term.rows !== frame.rows) {
-        term.resize(frame.cols, frame.rows);
-        lastData = "";
+      term.reset();
+      term.resize(frame.cols, frame.rows);
+      if (history.data && history.endOffset <= frame.end) term.write(decodeBase64(history.data));
+      term.write(frame.data);
+      end = frame.end;
+      return true;
+    };
+    const paint = async (): Promise<boolean> => {
+      if (!term || end === null) return align();
+      const next = await managedTerminalSnapshot(sessionId, end);
+      if (cancelled || !term) return false;
+      if (!next.active || next.startOffset > end || next.endOffset < end
+        || (next.cols && next.rows && (next.cols !== term.cols || next.rows !== term.rows))) {
+        return align();
       }
-      if (frame.data !== lastData) {
-        lastData = frame.data;
-        term.write(frame.data);
+      if (next.endOffset > end && next.data) {
+        term.write(decodeBase64(next.data));
+        end = next.endOffset;
       }
       return true;
     };
@@ -158,7 +252,7 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
         .finally(() => { if (!cancelled) timer = window.setTimeout(tick, SCREEN_POLL_MS); });
     };
     tick();
-    return () => { cancelled = true; window.clearTimeout(timer); term?.dispose(); cellRef.current = null; };
+    return () => { cancelled = true; window.clearTimeout(timer); stopTouch?.(); term?.dispose(); cellRef.current = null; };
   }, [sessionId, full]);
 
   // 整页时让终端按手机屏幕的宽度排版（后端 fit_remote_terminal）。终端原本按电脑窗口排（一百多列），

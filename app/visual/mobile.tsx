@@ -108,7 +108,7 @@ function paintedCli(cols: number, rows: number) {
     `${E}38;5;117m${rule}${E}m`,
   ];
   const lines = [...Array(Math.max(0, rows - body.length - 3)).fill(""), ...body, `${E}2m${rule}${E}m`, `${E}2m❯${E}m `, `${E}2m  ⏵⏵ accept edits on (shift+tab to cycle)${E}m`];
-  return { cols, rows, data: `${E}H${E}J` + lines.slice(-rows).map((line, i) => `${E}${i + 1};1H${line}`).join("") };
+  return { cols, rows, end: 0, data: `${E}H${E}J` + lines.slice(-rows).map((line, i) => `${E}${i + 1};1H${line}`).join("") };
 }
 
 const SCREEN = [

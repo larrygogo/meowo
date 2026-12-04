@@ -101,6 +101,10 @@ struct ScreenProbe {
     /// 门必须设在生产端：只在 tick 里判 provider 的话，无规则的会话照样每 chunk 跑完整
     /// VT 状态机、常驻一份 grid，产出全部丢弃——开销在 reader，不在 ticker。
     parser: Option<Mutex<vt100::Parser<ScreenTitle>>>,
+    /// 喂进 parser 的累计字节数，只在持 parser 锁时改。与 [`ManagedPty::output_end`] 是同一串字节
+    /// （reader 把同一块数据先喂 parser 再追加 backlog），但 output_end 要等追加后才前进；
+    /// 导出整屏时要的是「这一屏画到了哪」，只能在同一把锁里读这个数。
+    fed: AtomicU64,
     debounce: Mutex<crate::detect::ScreenDebounce>,
     /// 最近一轮扫描认出的自动重试行（不防抖：它跟着屏幕走，消失即清）。
     retry: Mutex<Option<crate::detect::ScreenRetry>>,
@@ -159,6 +163,7 @@ impl ScreenProbe {
         });
         Self {
             parser,
+            fed: AtomicU64::new(0),
             debounce: Mutex::new(crate::detect::ScreenDebounce::default()),
             retry: Mutex::new(None),
             scanned_end: AtomicU64::new(0),
@@ -316,6 +321,7 @@ impl ScreenProbe {
             cols,
             rows,
             data: String::from_utf8_lossy(&screen.contents_formatted()).into_owned(),
+            end: self.fed.load(Ordering::Acquire),
         })
     }
 
@@ -519,6 +525,7 @@ impl ReaderFront {
         if let Some(parser) = managed.probe.parser.as_ref() {
             if let Ok(mut parser) = parser.lock() {
                 parser.process(&data);
+                managed.probe.fed.fetch_add(data.len() as u64, Ordering::Release);
             }
         }
         Some(data)
