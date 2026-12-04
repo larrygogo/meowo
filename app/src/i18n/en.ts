@@ -1744,6 +1744,11 @@ export const en: Dict = {
     handoffContinued: "Continues an earlier session; context carried over",
     handoffDivider: (name: string) => `Switched to ${name} — full context carried over`,
     journalRowUnregistered: (kind: string) => `Not shown in the new timeline yet: ${kind}`,
+    liftedVerb: { image: "Image", view: "Page", file: "File", compare: "Before/after", choices: "Choices", form: "Form", ask: "Question" },
+    liftedBelow: "shown below",
+    askVerdict: (state: "pending" | "answered" | "cancelled" | "interrupted") => (state === "pending" ? "Waiting for you: " : state === "cancelled" ? "Question cancelled: " : state === "interrupted" ? "Question interrupted: " : "Asked: "),
+    askCount: (count: number) => `${count} questions`,
+    askEmptyAnswer: "(empty)",
     requestRecord: (outcome: "allow" | "allow_always" | "deny" | "answered" | "cancelled", question: boolean, plan: boolean) =>
       outcome === "cancelled" ? (question ? "Question withdrawn" : "Approval withdrawn")
         : outcome === "answered" ? "Answered"

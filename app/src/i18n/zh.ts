@@ -2000,6 +2000,12 @@ export const zh = {
     // 时间线里的段间分隔条：前序段历史内联在上方，分隔条标明从哪一段起换了引擎。
     handoffDivider: (name: string) => `切换至 ${name} 继续，完整上下文已交接`,
     journalRowUnregistered: (kind: string): string => `这一类内容还没接上新时间线：${kind}`,
+    // 回合结束后挪到折叠外面的卡片（turnOutputs.tsx）：原位留的一行，和提问回执。
+    liftedVerb: { image: "发图片", view: "嵌入页面", file: "发送文件", compare: "改前改后", choices: "方案卡", form: "表单", ask: "提问" },
+    liftedBelow: "见下方",
+    askVerdict: (state: "pending" | "answered" | "cancelled" | "interrupted"): string => (state === "pending" ? "等你回答：" : state === "cancelled" ? "提问已取消：" : state === "interrupted" ? "提问已中断：" : "问："),
+    askCount: (count: number) => `${count} 个问题`,
+    askEmptyAnswer: "（空）",
     requestRecord: (outcome: "allow" | "allow_always" | "deny" | "answered" | "cancelled", question: boolean, plan: boolean): string =>
       outcome === "cancelled" ? (question ? "提问已撤回" : "审批已撤回")
         : outcome === "answered" ? "已回答"

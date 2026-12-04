@@ -36,6 +36,7 @@ import { FormMessage, parseFormReceipt } from "./FormCard";
 import { looksLikeCardReply, parseFormAnswer, type FormCardText } from "./formReply";
 import { parseChoiceAnswer, type ChoiceCardText } from "./choiceReply";
 import { CompareMessage } from "./CompareCard";
+import { AskMessage, deliveredKind, isAskTool, LiftedStub, sortDeliverables, ASK_TOOL, type DeliverableKind } from "./turnOutputs";
 
 type SubagentOutcomeInfo = NonNullable<ToolResultItem["subagent"]>;
 
@@ -67,7 +68,17 @@ type BlockRec = {
   daySep: boolean;
   reply: number | null;
   fold: { at: number; id: string; durationMs: number | null } | null;
+  /// 回合折叠时要挪出折叠的节点（下标指 nodes）：交付卡挪到回答下面，提问回执和引出它的那段话留在回答前面，
+  /// 原位换成 stub 一行。text 只是候选：同一块里有提问时才跟着挪。见 turnOutputs.tsx。
+  lifts: Lift[];
+  /// 正文在 nodes 里到哪为止（之后是改动汇总与页脚）；只有整段回复的最后一块有意义。
+  bodyEnd: number;
 };
+
+type Lift =
+  | { at: number; kind: "deliver"; rank: DeliverableKind; stub: JSX.Element }
+  | { at: number; kind: "ask"; stub: JSX.Element }
+  | { at: number; kind: "text" };
 
 /// 时间与整段复制统一收在回合末尾，对齐 Kimi 的大段回复结构。
 export type TranscriptAgent = { provider: string; name: string; model: string | null };
@@ -209,7 +220,7 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
   for (let index = resume ? resume.start : 0; index < items.length;) {
     const item = items[index];
     const previous = blocks[blocks.length - 1];
-    const record: BlockRec = { start: index, lastDayBefore: lastDay, subagentId: null, unresolved: [], activity: null, trailing: false, awaitsReply: false, nodes: [], daySep: false, reply: null, fold: null };
+    const record: BlockRec = { start: index, lastDayBefore: lastDay, subagentId: null, unresolved: [], activity: null, trailing: false, awaitsReply: false, nodes: [], daySep: false, reply: null, fold: null, lifts: [], bodyEnd: 0 };
     blocks.push(record);
     pushDaySep(record, item);
     // 连续的纯图片用户消息合成一行：Claude Code 把一次多图粘贴记成连续多条独立消息，
@@ -267,13 +278,15 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
     }
     // agent 发来的图（ToolKind::Image）是说给人看的内容，不是工作过程：和正文一样排在过程块外面，
     // 回合折叠、过程块收起都不会把它藏起来。它的回执仍按调用配对（results），不单独成行。
+    // AskUserQuestion 同理：问了什么、你答了什么是对话的一部分，画成提问回执，不当一行工具收进过程。
+    const inBody = (entry: ToolUseItem) => isImageMessage(entry) || isPlanNote(entry) || entry.name === ASK_TOOL;
     const processItems = turnItems.filter((entry): entry is Extract<ChatItem, { type: "reasoning" | "reasoning_delta" | "tool_use" | "tool_result" }> =>
       entry.type === "reasoning" || entry.type === "reasoning_delta" || entry.type === "tool_result"
-      || (entry.type === "tool_use" && !isImageMessage(entry) && !isPlanNote(entry)),
+      || (entry.type === "tool_use" && !inBody(entry)),
     );
     const bodyItems = turnItems.filter((entry) =>
       entry.type === "assistant_text" || entry.type === "assistant_delta" || entry.type === "turn_error"
-      || (entry.type === "tool_use" && (isImageMessage(entry) || isPlanNote(entry))),
+      || (entry.type === "tool_use" && inBody(entry)),
     );
     const isLive = next >= items.length;
     // 这一段此刻的活动态：会话在进行，且这一段属于当前回合（在末尾，或在当前回合起点之后）。
@@ -411,6 +424,11 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
         continue;
       }
       if (entry.type === "tool_use") {
+        const deliver = deliveredKind(entry, results.get(entry.id));
+        // 放进平铺容器：和过程里的工具行同一档字体、同一条左轴（不放进去会落到通用 .chat-tool 样式，等宽、多缩进一截）。
+        const stub = <div className="chat-flat-steps" key={`stub-${entry.id}`}><TurnLiveContext.Provider value={blockActivity}><LiftedStub item={entry} result={results.get(entry.id)} /></TurnLiveContext.Provider></div>;
+        if (deliver) record.lifts.push({ at: record.nodes.length, kind: "deliver", rank: deliver, stub });
+        else if (isAskTool(entry)) record.lifts.push({ at: record.nodes.length, kind: "ask", stub });
         // 发图、对照的「正在发送」「已中断」取决于这一段的活动态，与工具行同一个来源。
         record.nodes.push(
           <TurnLiveContext.Provider key={entry.id} value={blockActivity}>
@@ -426,13 +444,17 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
               ? <NotifyMessage item={entry} result={results.get(entry.id)} />
               : isViewTool(entry)
               ? <ViewMessage item={entry} result={results.get(entry.id)} />
+              : entry.name === ASK_TOOL
+              ? <AskMessage item={entry} result={results.get(entry.id)} />
               : <SentImageMessage item={entry} result={results.get(entry.id)} />}
           </TurnLiveContext.Provider>,
         );
         continue;
       }
+      if (entry.type === "assistant_text" || entry.type === "assistant_delta") record.lifts.push({ at: record.nodes.length, kind: "text" });
       record.nodes.push(<Message key={entry.id} item={entry} latest={latest} />);
     }
+    record.bodyEnd = record.nodes.length;
     // 页脚只挂在整段回复的末尾（下一条是用户消息/meta 或到底）：一段回复被工具调用切成
     // 多节时，Kimi 也只在最后给一组时间与复制，逐节挂会把一屏刷成一串时间戳。
     // 复制取整段回复的全部正文、改动卡片汇总整段回复的编辑——往回扫到这段回复的起点，
@@ -458,7 +480,9 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
       const finalText = bodyItems.some((entry) => (entry.type === "assistant_text" || entry.type === "assistant_delta") && entry.text.trim());
       const replyStart = record.reply ?? index;
       const hasEarlier = replyStart < index;
-      if (foldTurns && settled && finalText && (hasEarlier || bodyAt > (record.daySep ? 1 : 0))) {
+      // 没有收尾的话、只交了文件或图的回复也折：交付卡就是这一回合的结果，过程照样收起来（挪卡见拼装）。
+      const delivered = !finalText && items.slice(replyStart, next).some((entry) => entry.type === "tool_use" && deliveredKind(entry, results.get(entry.id)) !== null);
+      if (foldTurns && settled && (finalText || delivered) && (hasEarlier || bodyAt > (record.daySep ? 1 : 0))) {
         // 时长从用户发出那句算起(没有就从回复第一条),到这段回复最后一条。
         const asked = items[replyStart - 1];
         const fromStamp = Date.parse((asked?.type === "user_text" ? asked.timestamp : null) ?? items[replyStart].timestamp ?? "");
@@ -487,20 +511,37 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
     }
     const seps: JSX.Element[] = [];
     const folded: JSX.Element[] = [];
+    // 挪出折叠的：提问（连同同一块里引出它的话）按先后排在回答前面；交付卡收齐后按种类排在回答下面。
+    const asks: JSX.Element[] = [];
+    const delivered: { node: JSX.Element; rank: DeliverableKind }[] = [];
     for (let k = at; k < end; k += 1) {
-      const own = k === end - 1 ? blocks[k].nodes.slice(0, last.fold.at) : blocks[k].nodes;
-      if (blocks[k].daySep) {
-        seps.push(own[0]);
-        folded.push(...own.slice(1));
-      } else {
-        folded.push(...own);
-      }
+      const block = blocks[k];
+      const own = k === end - 1 ? block.nodes.slice(0, last.fold.at) : block.nodes;
+      const lifts = new Map<number, Lift>();
+      for (const lift of block.lifts) if (lift.at < own.length) lifts.set(lift.at, lift);
+      const asksHere = block.lifts.some((lift) => lift.kind === "ask" && lift.at < own.length);
+      own.forEach((node, i) => {
+        if (i === 0 && block.daySep) { seps.push(node); return; }
+        const lift = lifts.get(i);
+        if (lift?.kind === "deliver") { folded.push(lift.stub); delivered.push({ node, rank: lift.rank }); return; }
+        if (lift?.kind === "ask") { folded.push(lift.stub); asks.push(node); return; }
+        if (lift?.kind === "text" && asksHere) { asks.push(node); return; }
+        folded.push(node);
+      });
+    }
+    // 留在外面的最后一块：正文里的交付卡也挪到回答后面（它可能排在收尾那段话前面），改动汇总和页脚之前。
+    const visible: JSX.Element[] = [];
+    const lastLifts = new Map(last.lifts.map((lift) => [lift.at, lift]));
+    for (let i = last.fold.at; i < last.bodyEnd; i += 1) {
+      const lift = lastLifts.get(i);
+      if (lift?.kind === "deliver") delivered.push({ node: last.nodes[i], rank: lift.rank });
+      else visible.push(last.nodes[i]);
     }
     nodes.push(...seps);
     if (folded.length > 0) {
       nodes.push(<ReplyFold key={`reply-${last.fold.id}`} id={last.fold.id} durationMs={last.fold.durationMs}>{folded}</ReplyFold>);
     }
-    nodes.push(...last.nodes.slice(last.fold.at));
+    nodes.push(...asks, ...visible, ...sortDeliverables(delivered, (entry) => entry.rank).map((entry) => entry.node), ...last.nodes.slice(last.bodyEnd));
     at = end;
   }
   // 折叠块的开合按会话各记一份（最近 4 个会话），切走再回来原样还原，见 foldMemory。

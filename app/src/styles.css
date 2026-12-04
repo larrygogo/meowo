@@ -6464,6 +6464,20 @@ button.chat-image-chip.is-gated:hover > .chat-image-chip-reason { color: var(--c
 .chat-request-record-verdict { flex: none; color: var(--cc-text-faint); }
 .chat-request-record.is-deny::before, .chat-request-record.is-deny .chat-request-record-verdict { color: var(--cc-err-text); }
 .chat-request-record-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px var(--sp-6); border-radius: var(--radius-sm); background: var(--fill-hover); color: var(--cc-text-dim); font: var(--text-xs) var(--cc-mono); }
+/* 提问回执（turnOutputs.tsx）：左边一道细线，问题一行、每题答案一行（最多 3 行），比正文小一档、淡一档。
+   回合折叠时它留在外面，读得出问了什么、答了什么（左线回执取自 Orca native-chat 的 NativeChatResolutionReceipt，MIT）。
+   等人回答时题目前的词呼吸闪烁：完整作答卡在输入框上方，这里只说「在等你」。 */
+.chat-ask-receipt { margin: var(--sp-8) 0 var(--sp-12); padding: var(--sp-2) 0 var(--sp-2) var(--sp-12); border-left: 2px solid var(--cc-border); display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; font-size: var(--text-sm); color: var(--cc-text-dim); }
+.chat-ask-receipt-q { display: flex; gap: var(--sp-4); min-width: 0; }
+.chat-ask-receipt-verdict { flex: none; color: var(--cc-text-faint); }
+.chat-ask-receipt-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-ask-receipt-a { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.chat-ask-receipt-sub { color: var(--cc-text-faint); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-ask-receipt-answer { color: var(--cc-text); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.chat-ask-receipt.is-pending .chat-ask-receipt-verdict { color: var(--cc-accent, var(--cc-text-dim)); animation: chat-ask-breathe 1.6s ease-in-out infinite; }
+.chat-ask-receipt.is-cancelled .chat-ask-receipt-title { color: var(--cc-text-faint); }
+@keyframes chat-ask-breathe { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .chat-ask-receipt.is-pending .chat-ask-receipt-verdict { animation: none; } }
 .chat-meta-sub { font-size: inherit; opacity: .8; }
 .chat-meta-link { padding: var(--sp-2) var(--sp-6); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-dim); font-size: inherit; cursor: pointer; }
 .chat-meta-link:hover { color: var(--cc-text); background: var(--fill-hover); }

@@ -202,6 +202,9 @@ export const QA_SHOTS = [
   // AI 交文件 + 主动提醒（FileCard.tsx）：桌面看文件卡的三个动作和「已清理」，手机看「下载」。
   { name: "qa-deliver", scene: "flow-images-deliver", size: [1100, 900], sel: ".chat-file", steps: [["tick", 600], ["eval", "[...document.querySelectorAll('.chat-file')].pop().scrollIntoView({ block: 'center' })"], ["tick", 200]] },
   { name: "qa-deliver-hover", scene: "flow-images-deliver", size: [1100, 900], sel: ".chat-file", steps: [["tick", 600], ["eval", "[...document.querySelectorAll('.chat-file')].pop().scrollIntoView({ block: 'center' })"], ["tick", 200], ["hover", ".chat-file-btn.is-icon >> nth=-1"], ["tick", 400]] },
+  { name: "qa-lift", scene: "flow-images-lift", size: [1100, 1000], sel: ".chat-message.is-assistant", steps: [["tick", 600]] },
+  { name: "qa-lift-open", scene: "flow-images-lift", size: [1100, 1400], sel: ".chat-message.is-assistant", steps: [["tick", 600], ...OPEN_FOLDS] },
+  { name: "qa-m-lift", page: "mobile", scene: "mobile-images-lift", size: PHONE, sel: ".chat-message.is-assistant", steps: [["tick", 600]] },
   { name: "qa-m-deliver", page: "mobile", scene: "mobile-images-deliver", size: PHONE, sel: ".chat-file", steps: [["tick", 600], ["eval", "[...document.querySelectorAll('.chat-file')].pop().scrollIntoView({ block: 'center' })"], ["tick", 200]] },
   // 选中 AI 回复一段 → 浮出「引用」→ 进输入框；前后各记一次对话区滚动位置，确认没被带走。
   { name: "qa-quote", scene: "flow-images-choices", size: [1100, 900], sel: ".chat-choices", steps: [["tick", 600], ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"], ["tick", 200], ["eval", "(() => { const p = document.querySelector('.chat-message.is-assistant .chat-text p'); const n = p.firstChild; const r = document.createRange(); r.setStart(n, 2); r.setEnd(n, Math.min(14, n.textContent.length)); const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.dispatchEvent(new Event('selectionchange')); })()"], ["tick", 200]] },

@@ -1,0 +1,76 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render } from "@testing-library/react";
+import type { JournalItem } from "../../../generated/contracts/JournalItem";
+
+vi.mock("../../../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../api")>()),
+  deliveredFileExists: vi.fn(async () => true),
+}));
+
+import { resetFoldMemory } from "../../chat/foldMemory";
+import { JournalTranscript } from "../JournalTranscript";
+
+/// 对话会话（日志时间线）：回合结束后交付卡挪到回答下面、答过的提问留在折叠外面（turnOutputs.tsx），
+/// 和终端会话同一套规则。原先交付卡排在过程块里，回合一结束跟着过程块收起。
+
+const t0 = Date.UTC(2026, 11, 4, 8, 0, 0);
+const FILE_RECEIPT = `已交给用户\n[File: ${JSON.stringify({ name: "report.pdf", size: 2048, path: "C:/sent/report.pdf", caption: null })}]`;
+const QUESTION = "报告要不要附原始数据？";
+
+function turn(state: "running" | "completed"): JournalItem[] {
+  let ord = 0;
+  const add = (id: string, body: JournalItem["body"]): JournalItem => {
+    ord += 1;
+    return { id, ord, seq: ord, turnId: "t", createdAt: t0 + ord * 1000, updatedAt: t0 + ord * 1000, body };
+  };
+  const tool = (id: string, name: string, toolKind: string, output: string) =>
+    add(id, { kind: "tool_call", name, toolKind, title: name, input: "{}", output, state: "completed" } as JournalItem["body"]);
+  return [
+    { id: "turn:t", ord: 0, seq: 0, turnId: "t", createdAt: t0, updatedAt: t0, body: { kind: "turn", turnId: "t", state, startedAt: t0, ...(state === "completed" ? { completedAt: t0 + 60_000 } : {}) } as JournalItem["body"] },
+    add("u", { kind: "message", role: "user", text: "出一份报告", state: "completed" }),
+    tool("c1", "Bash", "run", "ok"),
+    tool("c2", "Bash", "run", "ok"),
+    add("lead", { kind: "message", role: "assistant", text: "数据整理好了，问你一件事。", state: "completed" }),
+    add("ask", { kind: "request", requestId: "r1", requestKind: "question", toolName: "AskUserQuestion", title: "AskUserQuestion",
+      input: JSON.stringify({ questions: [{ question: QUESTION, options: [{ label: "附" }, { label: "不附" }] }] }), state: "resolved", answer: JSON.stringify({ [QUESTION]: "附" }) }),
+    tool("f1", "mcp__meowo__send_file", "other", FILE_RECEIPT),
+    tool("c3", "Bash", "run", "ok"),
+    add("end", { kind: "message", role: "assistant", text: "报告发你了。", state: "completed" }),
+  ];
+}
+
+const order = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>(".turn-fold.is-reply, .chat-message.is-assistant, .chat-file, .chat-ask-receipt")]
+  .filter((el) => !el.closest(".turn-fold-body"))
+  .map((el) => el.matches(".chat-file") ? "文件卡" : el.matches(".chat-ask-receipt") ? "提问" : el.matches(".turn-fold") ? "回合栏" : `正文:${el.textContent?.trim().slice(0, 4)}`);
+
+afterEach(() => {
+  cleanup();
+  resetFoldMemory();
+});
+
+describe("对话会话：回合结束后交付卡和提问回执不跟过程一起折叠", () => {
+  it("开着消息自动折叠：引出问题的话和回执在回合栏下面，文件卡在最后的回答下面", () => {
+    const root = render(<JournalTranscript sessionId={9} items={turn("completed")} activity="idle" foldTurns />).container;
+    expect(order(root)).toEqual(["回合栏", "正文:数据整理", "提问", "正文:报告发你", "文件卡"]);
+    const receipt = root.querySelector(".chat-ask-receipt")!;
+    expect(receipt.querySelector(".chat-ask-receipt-title")?.textContent).toBe(QUESTION);
+    expect(receipt.querySelector(".chat-ask-receipt-answer")?.textContent).toBe("附");
+    // 展开回合栏：文件卡原位只剩一行记录，同一张卡不画两遍。
+    fireEvent.click(root.querySelector<HTMLElement>(".turn-fold.is-reply > .turn-fold-head")!);
+    for (const head of root.querySelectorAll<HTMLElement>(".turn-fold-body .turn-fold:not(.is-open) > .turn-fold-head")) fireEvent.click(head);
+    expect(root.querySelectorAll(".chat-file")).toHaveLength(1);
+    expect(root.querySelector(".turn-fold-body")?.textContent).toContain("见下方");
+  });
+
+  it("没开折叠：文件卡也不再收在过程块里，排到回答下面", () => {
+    const root = render(<JournalTranscript sessionId={9} items={turn("completed")} activity="idle" />).container;
+    expect(order(root)).toEqual(["正文:数据整理", "提问", "正文:报告发你", "文件卡"]);
+  });
+
+  it("回合还在跑：文件卡原位显示，没有「见下方」", () => {
+    const root = render(<JournalTranscript sessionId={9} items={turn("running")} activity="running" foldTurns />).container;
+    expect(root.querySelector(".turn-fold.is-reply")).toBeNull();
+    expect(root.textContent).not.toContain("见下方");
+    expect(root.querySelectorAll(".chat-file")).toHaveLength(1);
+  });
+});

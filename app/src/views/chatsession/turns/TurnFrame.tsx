@@ -7,6 +7,7 @@ import { ReplyFold, TurnFold } from "../../chat/TurnFold";
 import { isImageMessage } from "../../chat/imageTools";
 import type { ProcessStep } from "../../chat/toolSteps";
 import { TurnLiveContext, type TurnActivity } from "../../chat/toolState";
+import { deliveredKind, isAskTool, LiftedStub, sortDeliverables, type DeliverableKind } from "../../chat/turnOutputs";
 import { journalProcessStep, journalToolStep } from "../journalSteps";
 import { lastTextIndex, turnDurationMs, type TurnView } from "../projection";
 import type { RowRegistry } from "../rows/registry";
@@ -29,28 +30,90 @@ function sameTurn(a: Props, b: Props): boolean {
 }
 
 export const TurnFrame = memo(function TurnFrame({ turn, activity, foldTurns, renderRow }: Props) {
-  const nodes: ReactNode[] = [];
+  const done = !turn.running;
   const answerAt = answerIndex(turn);
+  // 回合结束后挪到别处显示的卡片（见 turnOutputs.tsx）：交付卡挪到回答下面，提问回执留在折叠外面；
+  // 原位换成一行记录。还在跑时一律原位显示。
+  const lifted = new Map<string, { kind: "deliver"; rank: DeliverableKind } | { kind: "ask" }>();
+  if (done) {
+    for (const segment of turn.segments) {
+      if (segment.kind !== "process") continue;
+      for (const item of segment.items) {
+        const step = journalToolStep(item);
+        if (!step || step.call.subagent) continue;
+        const rank = deliveredKind(step.call, step.result);
+        if (rank) lifted.set(item.id, { kind: "deliver", rank });
+        else if (isAskTool(step.call)) lifted.set(item.id, { kind: "ask" });
+      }
+    }
+  }
+  const rowFor = (item: JournalItem): ReactNode => {
+    if (!lifted.has(item.id)) return renderRow(item);
+    const step = journalToolStep(item);
+    return step ? <LiftedStub item={step.call} result={step.result} /> : null;
+  };
+  // 每个节点记下能不能收进回合折叠：提问（答过的提问请求、方案卡、表单）和紧挨在它前面引出它的那段话不收。
+  type Entry = { node: ReactNode; keep: boolean; segment: number };
+  const entries: Entry[] = [];
+  const delivered: { node: ReactNode; rank: DeliverableKind }[] = [];
   let foldEnd = -1;
   let foldStart = -1;
   turn.segments.forEach((segment, index) => {
-    if (index === answerAt) foldEnd = nodes.length;
-    if (foldStart < 0 && segment.kind !== "user") foldStart = nodes.length;
-    if (segment.kind === "process") nodes.push(<ProcessSegment key={`p-${segment.items[0].id}`} items={segment.items} activity={activity} renderRow={renderRow} />);
-    else nodes.push(<Fragment key={segment.item.id}>{renderRow(segment.item)}</Fragment>);
+    if (index === answerAt) foldEnd = entries.length;
+    if (foldStart < 0 && segment.kind !== "user") foldStart = entries.length;
+    if (segment.kind === "process") {
+      entries.push({ node: <ProcessSegment key={`p-${segment.items[0].id}`} items={segment.items} activity={activity} renderRow={rowFor} />, keep: false, segment: index });
+      for (const item of segment.items) {
+        const lift = lifted.get(item.id);
+        if (lift?.kind === "deliver") delivered.push({ node: <Fragment key={`lift-${item.id}`}>{renderRow(item)}</Fragment>, rank: lift.rank });
+        else if (lift?.kind === "ask") entries.push({ node: <Fragment key={`lift-${item.id}`}>{renderRow(item)}</Fragment>, keep: true, segment: index });
+      }
+    } else {
+      entries.push({ node: <Fragment key={segment.item.id}>{renderRow(segment.item)}</Fragment>, keep: askedHere(segment), segment: index });
+    }
   });
-  const done = !turn.running;
+  // 引出提问的话：提问前面最近的一段正文（中间只隔着过程）。
+  for (const asked of entries.filter((entry) => entry.keep)) {
+    for (let back = asked.segment - 1; back >= 0; back -= 1) {
+      const kind = turn.segments[back].kind;
+      if (kind === "text") {
+        for (const entry of entries) if (entry.segment === back) entry.keep = true;
+        break;
+      }
+      if (kind !== "process") break;
+    }
+  }
   const tails = done ? turnTails.map(({ key, Component }) => <Component key={key} turn={turn} />) : [];
-  // 回合级折叠：已结束、有最终回答、回答之前确实有过程。用户的话留在外面。
-  const body = foldTurns && done && foldStart >= 0 && foldEnd > foldStart
-    ? [
-      ...nodes.slice(0, foldStart),
-      <ReplyFold key="reply-fold" id={turn.key} durationMs={turnDurationMs(turn)}>{nodes.slice(foldStart, foldEnd)}</ReplyFold>,
-      ...nodes.slice(foldEnd),
-    ]
-    : nodes;
+  const cards = sortDeliverables(delivered, (entry) => entry.rank).map((entry) => entry.node);
+  // 交付卡排在回答后面；没有回答的回合排在最后，交付卡就是这一回合的结果。
+  const answerEntry = foldEnd >= 0 ? foldEnd : -1;
+  const placeCards = (list: ReactNode[], afterIndex: number): ReactNode[] =>
+    afterIndex < 0 ? [...list, ...cards] : [...list.slice(0, afterIndex + 1), ...cards, ...list.slice(afterIndex + 1)];
+  // 回合级折叠：已结束、回答之前确实有过程。没有回答但交了东西的回合整段收起，只留交付卡。用户的话留在外面。
+  const cut = foldEnd >= 0 ? foldEnd : cards.length > 0 ? entries.length : -1;
+  let body: ReactNode[];
+  if (foldTurns && done && foldStart >= 0 && cut > foldStart) {
+    const inside = entries.slice(foldStart, cut);
+    const kept = inside.filter((entry) => entry.keep).map((entry) => entry.node);
+    const folded = inside.filter((entry) => !entry.keep).map((entry) => entry.node);
+    const head = entries.slice(0, foldStart).map((entry) => entry.node);
+    const rest = entries.slice(cut).map((entry) => entry.node);
+    const fold = folded.length > 0
+      ? [<ReplyFold key="reply-fold" id={turn.key} durationMs={turnDurationMs(turn)}>{folded}</ReplyFold>]
+      : [];
+    const before = [...head, ...fold, ...kept];
+    body = placeCards([...before, ...rest], foldEnd >= 0 ? before.length : -1);
+  } else {
+    body = placeCards(entries.map((entry) => entry.node), answerEntry >= 0 ? answerEntry : -1);
+  }
   return <TurnLiveContext.Provider value={turn.running ? activity : "idle"}>{body}{tails}</TurnLiveContext.Provider>;
 }, sameTurn);
+
+/** 答过的提问请求：回执不跟过程一起折叠。审批记录照旧收进去（一行记录，读过程时再看）。 */
+function askedHere(segment: TurnView["segments"][number]): boolean {
+  return segment.kind === "request" && segment.item.body.kind === "request"
+    && segment.item.body.requestKind === "question" && segment.item.body.state !== "pending";
+}
 
 /** 相邻的工具与思考：两样以上收成一段（摘要写做了什么、用了多久，在跑时展开），一样就直接画。 */
 function ProcessSegment({ items, activity, renderRow }: { items: JournalItem[]; activity: TurnActivity; renderRow: (item: JournalItem) => ReactNode }) {

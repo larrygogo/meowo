@@ -219,10 +219,10 @@ describe("真实会话里没跑完的调用", () => {
     // 会话此刻在不在跑都一样：这是记录里写明的终态。
     for (const activity of ["running", "idle"] as const) {
       const view = show(items, activity);
-      const row = lastRow(view.container);
-      expect(row.getAttribute("data-state")).toBe("interrupted");
-      expect(row.classList.contains("is-error")).toBe(false);
-      expect(row.querySelector(":scope > summary > .chat-tool-status")?.textContent).toBe("已中断");
+      // 提问画成提问回执（问了什么、答了什么），没等到回答的写「已中断」，不按拒答、也不标红。
+      const receipt = view.container.querySelector(".chat-ask-receipt")!;
+      expect(receipt.classList.contains("is-interrupted")).toBe(true);
+      expect(receipt.querySelector(".chat-ask-receipt-verdict")?.textContent).toBe("提问已中断：");
       expect(view.container.textContent).not.toContain("运行中…");
       cleanup();
       resetFoldMemory();

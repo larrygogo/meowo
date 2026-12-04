@@ -297,6 +297,36 @@ export function imageSceneItems(part: string, lang: Lang): { items: ChatItem[]; 
       ],
     };
   }
+  if (part === "lift") {
+    // 回合结束后交付卡与提问回执不跟过程一起折叠（turnOutputs.tsx；2026-12-04 用户实拍：安装包被收进「用时」栏）。
+    // 第一轮：中途用 AskUserQuestion 问了一句，答完接着干；第二轮：编译、交安装包、再说怎么试。消息自动折叠默认开。
+    const toolCall = (id: string, s: number, name: string, summary = "") => ({ type: "tool_use", id, timestamp: at(s), name, kind: "other", summary }) as unknown as ChatItem;
+    const cmd = (id: string, s: number, command: string) => ({
+      type: "tool_use", id, timestamp: at(s), name: "Bash", kind: "run", summary: command, detail: { kind: "command", command, description: null },
+    }) as unknown as ChatItem;
+    const question = zh ? "PR #259 要合并到 main 吗？推荐：等 CI 全绿后再合。" : "Merge PR #259 into main? Recommended: wait for CI to go green.";
+    const path = ["C:", "Users", "me", ".meowo", "files", "sent", "0123456789abcdef", "Meowo_0.9.0-beta.2_x64-setup.exe"].join("\\");
+    return {
+      running: false,
+      items: [
+        user("u1", 1500, zh ? "做完了吗？" : "Done yet?"),
+        cmd("c1", 1490, "gh pr checks 259"), receipt("c1", at(1480), "all checks passed"),
+        say("a1", 1470, zh ? "改完了，CI 也过了，有一件事要你定。" : "Done, and CI passed. One thing for you to decide."),
+        toolCall("q1", 1460, "AskUserQuestion", JSON.stringify({ questions: [{ question, header: zh ? "合并" : "Merge", options: [{ label: zh ? "先不合并" : "Not yet" }, { label: zh ? "合并" : "Merge" }] }] })),
+        receipt("q1", at(1400), `Your questions have been answered: "${question}"="${zh ? "先不合并" : "Not yet"}". You can now continue with these answers in mind.`),
+        cmd("c2", 1390, "git push"), receipt("c2", at(1385), ""),
+        say("a2", 1380, zh ? "好，先不合并，改动已经推上去了。" : "OK, not merging yet. The changes are pushed."),
+        user("u2", 900, zh ? "258、259 合在一起本地编译一下。" : "Build 258 and 259 together locally."),
+        cmd("c3", 890, "git merge --no-ff copy/ui-copy-batch2"), receipt("c3", at(885), "Merge made by the 'ort' strategy."),
+        cmd("c4", 880, "bun run tauri build"), receipt("c4", at(420), "Finished 1 bundle at: Meowo_0.9.0-beta.2_x64-setup.exe"),
+        say("a3", 410, zh ? "编好了，发给你。" : "Built. Sending it over."),
+        toolCall("f1", 405, "mcp__meowo__send_file"),
+        receipt("f1", at(404), [`文件已交给用户。`, `[File: ${JSON.stringify({ name: "Meowo_0.9.0-beta.2_x64-setup.exe", size: 22_246_679, path, sha256: "0123456789abcdef", caption: zh ? "#258 + #259 的本地安装包" : "Local installer for #258 + #259" })}]`].join("\n")),
+        cmd("c5", 400, "git status --short"), receipt("c5", at(399), ""),
+        say("a4", 390, zh ? "装好后打开一个 Claude 终端会话，输入框下面权限胶囊旁边多了一颗「计划：关」，点它切到计划模式。" : "After installing, open a Claude terminal session: next to the permission pill there is a new “Plan: off” chip."),
+      ],
+    };
+  }
   if (part === "preview") {
     // 手机预览：AI 起了前后端两个 dev server，手机上点前端链接能开；后端端口没在监听，就地说原因。
     return {
