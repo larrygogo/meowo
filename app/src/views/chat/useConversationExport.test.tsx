@@ -45,4 +45,35 @@ describe("useConversationExport（手机端）", () => {
     expect(invoke.mock.calls.some((call) => (call as unknown[])[0] === "export_text_file")).toBe(false);
     expect(onNotice).toHaveBeenCalledTimes(1);
   });
+
+  // 对话会话「清空」是另开一条会话接在后面（clear_chat_context_blocking + supersede_session）。外壳的 items 里还有
+  // 前序段，但对话页只画当前会话；导出跟画面走（decisions 2026-12-03 第五期「导出口径」）：不带清空前的内容，
+  // 刚清空还没说话时菜单不给导出。
+  it("对话会话：导出只取画面上的当前会话，不带清空前的前序段", async () => {
+    const createUrl = vi.fn(() => "blob:test");
+    Object.assign(URL, { createObjectURL: createUrl, revokeObjectURL: vi.fn() });
+    let blob: Blob | null = null;
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    vi.spyOn(globalThis, "Blob").mockImplementation(((parts: BlobPart[]) => {
+      blob = { text: () => Promise.resolve(parts.join("")) } as Blob;
+      return blob;
+    }) as never);
+    const prefix = [{ type: "user_text", text: "清空前说的话" }, { type: "assistant_text", text: "清空前的回答" }] as never[];
+    const empty = renderHook(() => useConversationExport({
+      items: prefix, conversation: { lines: [], hasContent: false },
+      title: "会话", provider: null, agents: null, onNotice: vi.fn(), onError: vi.fn(),
+    }), { wrapper });
+    expect(empty.result.current.hasContent).toBe(false);
+    expect(empty.result.current.hasFinalAnswer).toBe(false);
+    const after = renderHook(() => useConversationExport({
+      items: prefix, conversation: { lines: [{ role: "user", text: "新问题" }, { role: "agent", text: "新回答" }], hasContent: true },
+      title: "会话", provider: null, agents: null, onNotice: vi.fn(), onError: vi.fn(),
+    }), { wrapper });
+    expect(after.result.current.hasContent).toBe(true);
+    await act(() => after.result.current.exportConversation());
+    const text = await (blob as unknown as Blob).text();
+    expect(text).toContain("新问题");
+    expect(text).toContain("新回答");
+    expect(text).not.toContain("清空前");
+  });
 });

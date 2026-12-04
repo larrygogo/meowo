@@ -4,16 +4,16 @@ import { ToolDisclosure } from "../ToolDisclosure";
 import { toolShortName } from "../ToolIcon";
 import { ToolPreview } from "../ToolPreview";
 import { ChatCwdContext, editOutcome, relativize, toolSummary, UnifiedDiff } from "../ToolActivity";
-import type { ToolResultItem, ToolUseItem } from "../shared";
 import { ToolBodyText } from "./ToolBodyText";
 import { languageForPath } from "../highlight";
 import { copyPlainText } from "../clipboard";
 import { Icon } from "../../../icons/Icon";
 import { icCopy } from "../../../icons/glyphs.chat";
 import { RevealChangeContext } from "../panelReveal";
+import type { ToolCall, ToolOutcome } from "../toolSteps";
 
 /// Edit/Write 工具：收起时只有摘要行；展开后是「文件 + 增删 + 复制」卡片头与着色 diff。
-export const EditTool = memo(function EditTool({ item, result }: { item: ToolUseItem; result?: ToolResultItem }) {
+export const EditTool = memo(function EditTool({ item, result }: { item: ToolCall; result?: ToolOutcome }) {
   const t = useT();
   const cwd = useContext(ChatCwdContext);
   // 展开卡头的文件路径可点：跳到右侧面板「更改」里这个文件的 diff。手机远程页没有面板，路径保持纯文字。
@@ -55,7 +55,7 @@ export const EditTool = memo(function EditTool({ item, result }: { item: ToolUse
               <div className="chat-edit-card-head">
                 {pathView(relativize(file.path, cwd).replace(/\\/g, "/"), file.path)}
                 {deltaOf(file.delta)}
-                <button type="button" className="chat-edit-card-copy" aria-label={t.chat.codeCopy} data-tip={t.chat.codeCopy} onClick={() => void copyPlainText(file.path)}>
+                <button type="button" className="chat-edit-card-copy" aria-label={t.chat.diffCopyPath} data-tip={t.chat.diffCopyPath} onClick={() => void copyPlainText(file.path)}>
                   <Icon glyph={icCopy} size={12} />
                 </button>
               </div>
@@ -67,7 +67,7 @@ export const EditTool = memo(function EditTool({ item, result }: { item: ToolUse
               <div className="chat-edit-card-head">
                 {files[0] ? pathView(toolSummary(item, cwd), files[0].path) : <span className="chat-edit-card-path">{toolSummary(item, cwd)}</span>}
                 {deltaView}
-                <button type="button" className="chat-edit-card-copy" aria-label={t.chat.codeCopy} data-tip={t.chat.codeCopy} onClick={() => void copyPlainText(path)}>
+                <button type="button" className="chat-edit-card-copy" aria-label={t.chat.diffCopyPath} data-tip={t.chat.diffCopyPath} onClick={() => void copyPlainText(path)}>
                   <Icon glyph={icCopy} size={12} />
                 </button>
               </div>

@@ -1512,6 +1512,29 @@ fn supersede_session_is_atomic() {
     assert!(store.supersede_session(c, c, 600).is_err());
 }
 
+/// /clear 接出来的段带「清空上下文」标记:换代复制启动选项时,旧段的标记不跟过去,新段自己的留着。
+#[test]
+fn supersede_keeps_the_cleared_marker_with_its_own_segment() {
+    use meowo_store::store::CONTEXT_CLEARED_KEY;
+    let store = Store::open_in_memory().unwrap();
+    let pid = store.upsert_project_by_root("/p", "p", 100).unwrap();
+    let (a, _) = store.start_session(pid, "a", 100).unwrap();
+    store.set_session_launch_args(a, r#"{"permission":"plan"}"#).unwrap();
+    store.mark_context_cleared(a).unwrap();
+    let (b, _) = store.start_session(pid, "b", 200).unwrap();
+    store.mark_context_cleared(b).unwrap();
+    store.supersede_session(a, b, 300).unwrap();
+    let args: serde_json::Value = serde_json::from_str(&store.session_launch_args(b).unwrap().unwrap()).unwrap();
+    assert_eq!(args["permission"], "plan");
+    assert_eq!(args[CONTEXT_CLEARED_KEY], "1", "新段自己的标记留着");
+
+    let (c, _) = store.start_session(pid, "c", 400).unwrap();
+    store.supersede_session(b, c, 500).unwrap();
+    let args: serde_json::Value = serde_json::from_str(&store.session_launch_args(c).unwrap().unwrap()).unwrap();
+    assert_eq!(args["permission"], "plan");
+    assert!(args.get(CONTEXT_CLEARED_KEY).is_none(), "旧段的标记不随存档复制");
+}
+
 /// M10:被动重建(GUI 读侧)不推进 tasks.updated_at——它是 sync_todos 挡迟到快照的权威
 /// 时钟,重建顶到 now 会让同期在途的真实 TodoWrite 被整份丢弃(界面永远停在旧状态)。
 #[test]

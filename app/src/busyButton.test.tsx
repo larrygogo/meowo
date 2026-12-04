@@ -65,6 +65,7 @@ const ALLOW: Record<string, string> = {
   "views/NewSessionPanel.tsx::!canLaunch&&!busy": "启动中恰好不 disabled",
   // sending 只作「输入为空才禁」的豁免：发送中整项为 false，发送钮靠 aria-disabled（同一元素）。
   "views/ChatWindow.tsx::composerDisabled||(!stopMode&&!sending&&!prompt.trim()&&attachments.length===0)": "发送中恰好不 disabled",
+  "views/chatsession/ChatComposer.tsx::disabled||(!stopMode&&!sending&&!hasDraft)": "同上（对话会话的输入框）",
 };
 
 function tsxFiles(dir: string, out: string[] = []): string[] {

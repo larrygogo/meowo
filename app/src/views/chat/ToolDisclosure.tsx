@@ -1,17 +1,18 @@
 import { memo, useContext, type ReactNode } from "react";
 import { useT } from "../../i18n";
 import { useRememberedDetails } from "./foldMemory";
-import { fmtSpan, type ToolResultItem, type ToolUseItem } from "./shared";
+import { fmtSpan } from "./shared";
 import { ToolHasImageContext, ToolIcon } from "./ToolIcon";
 import { useToolRunState } from "./toolState";
+import type { ToolCall, ToolOutcome } from "./toolSteps";
 
 /// 工具行的公共折叠外壳（对照 Kimi 的 ToolDisclosure）：图标、状态点、耗时、展开区。
 /// 具体工具只提供 summary 与 body；复制集中在回合页脚，不在每行重复放按钮。
 /// body 为 null 时这一行没有可展开的内容（比如读图片：图已经露在行下面），不给箭头、点了也不展开——
 /// 原先照样展开出一个空的深色展开区，手机上看是一块黑框（leader 实拍 IMG_2426，2026-11-22）。
 export const ToolDisclosure = memo(function ToolDisclosure({ item, result, summary, body, defaultOpen = false }: {
-  item: ToolUseItem;
-  result?: ToolResultItem;
+  item: ToolCall;
+  result?: ToolOutcome;
   summary: ReactNode;
   body: ReactNode | null;
   defaultOpen?: boolean;

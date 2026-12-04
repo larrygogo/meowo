@@ -10,7 +10,7 @@
 // tsc 的 error TS、eslint 的 ✖ N problems），认不出就如实写「看不出结果」，不猜。
 // 宁可写「看不出」也不把没通过的写成「通过」：这一段存在的意义就是那个「✓」可信。
 import type { ChatItem } from "../../api";
-import type { ToolResultItem } from "./shared";
+import { toolStepsOfChat, type ToolCall, type ToolOutcome, type ToolStep } from "./toolSteps";
 
 export type CheckKind = "typecheck" | "test" | "lint" | "build";
 export type CheckStatus = "pass" | "fail" | "unknown";
@@ -30,7 +30,7 @@ export type TurnCheck = {
   parts: string[];
   /** 对应的 tool_use id：点这一行跳回过程里的那次命令。 */
   toolId: string;
-  /** 在 items 里的位置：和之后的改动比先后。 */
+  /** 在这一段工具调用里的位置（第几次调用）：和之后的改动比先后。 */
   at: number;
   /** 去重用：每类对应的「类别|工具|范围」（见 segmentKey、covers）。同一工具重跑全量或同样范围才算盖过；
    *  换了工具（cargo test 换成 vitest）、范围更窄（全量换成只跑一个文件）各留各的（做空第四、五轮）。 */
@@ -541,12 +541,12 @@ function unwrapShell(command: string): { text: string; cmd: boolean } {
   return { text: command, cmd: false };
 }
 
-function commandOf(item: Extract<ChatItem, { type: "tool_use" }>): string {
+function commandOf(item: ToolCall): string {
   return item.detail?.kind === "command" ? item.detail.command : item.summary;
 }
 
 /** 整条命令有没有失败：is_error，或者非零退出码（opencode 跑完的命令不标 is_error）。 */
-function runFailed(result: ToolResultItem): boolean {
+function runFailed(result: ToolOutcome): boolean {
   return result.is_error || (result.exit_code != null && result.exit_code !== 0);
 }
 
@@ -742,7 +742,7 @@ function echoedExit(segments: Segment[], index: number, output: string, verdicts
  * 3. 整条失败却归不到任何一段：如果这些检查段用 && 串成一条链、链外只有切目录这类不会失败的段，
  *    那一定是其中一项没过，写「其中一项没过」，不写「看不出」把失败藏掉。
  */
-function judgeCommand(segments: Segment[], kindsBySegment: CheckKind[][], result: ToolResultItem): (Verdict | null)[] {
+function judgeCommand(segments: Segment[], kindsBySegment: CheckKind[][], result: ToolOutcome): (Verdict | null)[] {
   const verdicts: (Verdict | null)[] = segments.map(() => null);
   const checks = kindsBySegment.flatMap((kinds, index) => (kinds.length > 0 ? [index] : []));
   const failed = runFailed(result);
@@ -847,11 +847,11 @@ const STASH_BACK = /^git\s+stash\s+(?:pop|apply)\b/i;
  */
 /// 跨命令也认：`git stash` 和 `stash pop` 常分成几条命令跑（藏掉 → 跑测试 → 放回）。返回「tool_use id → 段号」。
 /// 藏掉以后一直没放回的不算：那时工作区就是藏掉后的样子，检查测的就是现在的代码。
-function stashedSegments(items: ChatItem[]): Map<string, Set<number>> {
+function stashedSegments(steps: ToolStep[]): Map<string, Set<number>> {
   const inside = new Map<string, Set<number>>();
   let pending: [string, number][] | null = null;
-  for (const item of items) {
-    if (item.type !== "tool_use" || item.kind !== "run") continue;
+  for (const { call: item } of steps) {
+    if (item.kind !== "run") continue;
     const unwrapped = unwrapShell(commandOf(item).trim());
     splitCommand(unwrapped.text.trim(), unwrapped.cmd).forEach((segment, index) => {
       const text = segment.text.trim();
@@ -865,19 +865,21 @@ function stashedSegments(items: ChatItem[]): Map<string, Set<number>> {
   return inside;
 }
 
+/** 一段 ChatItem（终端会话的一段回复）里的检查。 */
 export function collectTurnChecks(items: ChatItem[]): TurnCheck[] {
-  const results = new Map<string, ToolResultItem>();
-  for (const item of items) {
-    if (item.type === "tool_result" && item.tool_use_id) results.set(item.tool_use_id, item);
-  }
+  return collectStepChecks(toolStepsOfChat(items));
+}
+
+/** 一段工具调用里跑过的检查（类型检查、测试、lint、构建）及结论。 */
+export function collectStepChecks(steps: ToolStep[]): TurnCheck[] {
   const all: TurnCheck[] = [];
   // 没过的 lint 命令输出里点名的文件（按 tool_use id）：之后同一工具把这些文件都查过、通过了，这一行就不再挂着红。
   const lintFailures = new Map<string, string[]>();
   // 没过的测试命令输出里列全了的失败测试文件：之后同一工具把它们都单独重跑、通过了，这一行同样不再挂红。
   const testFailures = new Map<string, string[]>();
-  const stashedAll = stashedSegments(items);
-  items.forEach((item, at) => {
-    if (item.type !== "tool_use" || item.kind !== "run") return;
+  const stashedAll = stashedSegments(steps);
+  steps.forEach(({ call: item, result }, at) => {
+    if (item.kind !== "run") return;
     const unwrapped = unwrapShell(commandOf(item).trim());
     const command = unwrapped.text.trim();
     if (!command) return;
@@ -885,7 +887,6 @@ export function collectTurnChecks(items: ChatItem[]): TurnCheck[] {
     const stashed = stashedAll.get(item.id);
     const kindsBySegment = segments.map((segment, index) => (stashed?.has(index) ? [] : checkKindsOf(segment.text)));
     if (kindsBySegment.every((kinds) => kinds.length === 0)) return;
-    const result = results.get(item.id);
     const whole: Verdict | null = !result ? { status: "unknown", note: { kind: "missing" } }
       : result.interrupted ? { status: "unknown", note: { kind: "interrupted" } }
       : !runFailed(result) && BACKGROUND.test(result.text) ? { status: "unknown", note: { kind: "background" } }
@@ -987,8 +988,12 @@ const NOT_A_CODE_EDIT = /^(?:git|prettier|eslint|oxlint|biome|dprint|black|ruff|
  * 的清单里（没有 diff 可看），只用来判断检查是不是过时了。路径相对命令当时所在的目录，原样给（正斜杠）。
  * 其余几家没有这句提示，读不到就是空。
  */
-export function filesModifiedByRun(item: ChatItem, result: ToolResultItem | undefined): string[] {
-  if (item.type !== "tool_use" || item.kind !== "run" || !result || result.interrupted) return [];
+export function filesModifiedByRun(item: ChatItem, result: ToolOutcome | undefined): string[] {
+  return item.type === "tool_use" ? filesModifiedByCall(item, result) : [];
+}
+
+export function filesModifiedByCall(item: ToolCall, result: ToolOutcome | undefined): string[] {
+  if (item.kind !== "run" || !result || result.interrupted) return [];
   const text = result.text;
   if (!text.includes("[This command modified")) return [];
   const unwrapped = unwrapShell(commandOf(item).trim());

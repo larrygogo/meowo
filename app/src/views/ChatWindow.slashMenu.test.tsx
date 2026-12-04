@@ -1,6 +1,8 @@
 // 菜单型斜杠命令在补全列表与发送路径上的表现（走查输入 B1、B9）：回合在跑时置灰并写明原因，
 // 点了、回车了都不往终端写；空闲时照常。夹具与 mock 见 chatWindow.harness.tsx（必须先于 ./ChatWindow 导入）。
-import { describe, expect, it } from "vitest";
+import { vi, describe, expect, it } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { invoke, adapter, chatUiReady, emptyComposerFrame } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";

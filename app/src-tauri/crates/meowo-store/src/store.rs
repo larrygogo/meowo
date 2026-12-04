@@ -3,7 +3,14 @@ use crate::migrations::SCHEMA;
 use crate::models::{
     PendingReview, Project, Session, SessionStatus, Task, TaskColumn, Todo, TodoInput, TodoStatus,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
+
+/// 启动选项存档里的「清空上下文」标记（见 [`Store::mark_context_cleared`]）。
+pub const CONTEXT_CLEARED_KEY: &str = "meowo.cleared";
+
+fn has_cleared_marker(launch_args: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(launch_args).is_ok_and(|v| v.get(CONTEXT_CLEARED_KEY).is_some())
+}
 use std::path::Path;
 
 /// Stop 置 waiting 后,这段窗口内到达的**活动类**事件按「同回合迟到尾巴」处理,不把
@@ -1795,13 +1802,53 @@ impl Store {
         // 旧段结束（end_session 本体,在本事务内执行：无时间戳守卫,清 pid,MAX 防时钟倒退）。
         self.end_session(old_sid, now_ms)?;
         // 启动选项跟着终端进程走：旧段有存档才覆盖,新段日后单独 resume 才能回放权限模式等参数。
-        self.conn.execute(
-            "UPDATE sessions SET launch_args = (SELECT launch_args FROM sessions WHERE id = ?1) \
-             WHERE id = ?2 AND (SELECT launch_args FROM sessions WHERE id = ?1) IS NOT NULL",
-            rusqlite::params![old_sid, new_sid],
-        )?;
+        // 「清空上下文」标记属于各段自己（/clear 接出来的那一段才有），不随存档复制：旧段的去掉，
+        // 新段已有的留着。
+        let args = |sid: i64| -> Result<Option<String>, StoreError> {
+            Ok(self
+                .conn
+                .query_row("SELECT launch_args FROM sessions WHERE id = ?1", [sid], |r| r.get::<_, Option<String>>(0))
+                .optional()?
+                .flatten())
+        };
+        if let Some(old) = args(old_sid)? {
+            let new_cleared = args(new_sid)?.is_some_and(|json| has_cleared_marker(&json));
+            let merged = match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&old) {
+                Ok(mut map) => {
+                    map.remove(CONTEXT_CLEARED_KEY);
+                    if new_cleared {
+                        map.insert(CONTEXT_CLEARED_KEY.into(), "1".into());
+                    }
+                    serde_json::Value::Object(map).to_string()
+                }
+                Err(_) => old,
+            };
+            self.conn.execute(
+                "UPDATE sessions SET launch_args = ?1 WHERE id = ?2",
+                rusqlite::params![merged, new_sid],
+            )?;
+        }
         self.link_lineage_in_tx(new_sid, old_sid)?;
         tx.commit()
+    }
+
+    /// 这一段是 `/clear` 接出来的（agent 的 SessionStart 报 source=clear，或对话里的 `/clear`）：
+    /// 在启动选项存档里记一笔，对话页和上一段之间的分界线据此写「已清空上下文」。
+    pub fn mark_context_cleared(&self, session_id: i64) -> Result<(), StoreError> {
+        let current: Option<String> = self
+            .conn
+            .query_row("SELECT launch_args FROM sessions WHERE id = ?1", [session_id], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten();
+        let mut map = current
+            .and_then(|json| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&json).ok())
+            .unwrap_or_default();
+        map.insert(CONTEXT_CLEARED_KEY.into(), "1".into());
+        self.conn.execute(
+            "UPDATE sessions SET launch_args = ?1 WHERE id = ?2",
+            rusqlite::params![serde_json::Value::Object(map).to_string(), session_id],
+        )?;
+        Ok(())
     }
 
     /// 返回 `session_id` 所在接续链的全部段，按 started_at 升序（链头最早）。

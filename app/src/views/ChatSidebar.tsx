@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type UIEvent } from "react";
+import { onSidebarAgentFilter, takePendingSidebarAgentFilter, type SidebarAgentFilter } from "./chat/sidebarAgentFilter";
 import { invoke } from "@tauri-apps/api/core";
 import { dropNeighbors, moveNextTo, orderKey, sidebarDirGroups, usePointerReorder, useSessionDrag, type DirGroup as SidebarDirGroup } from "./sidebarDrag";
 import { WorkspaceDirectory } from "./chat/WorkspaceDirectory";
@@ -356,6 +357,9 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     return q ? dirOptions.filter((option) => option.label.toLowerCase().includes(q) || option.value.toLowerCase().includes(q)) : dirOptions;
   }, [dirOptions, search]);
   const searchRef = useRef("");
+  // 「只看某家 Agent」（对话里 `/resume` 打开，见 chat/sidebarAgentFilter）：只筛已加载的会话，翻页照常。
+  const [agentFilter, setAgentFilter] = useState<SidebarAgentFilter | null>(takePendingSidebarAgentFilter);
+  useEffect(() => onSidebarAgentFilter(setAgentFilter), []);
   // 当前列表是按哪个词拉回来的（S-8 的 Enter 打开首条命中要它：词与结果对得上才开）。
   const loadedQueryRef = useRef("");
   // searchRef 是防抖后（300ms）才落的 load 读源;深度搜索判活性要的是**当前**词,故另用
@@ -819,15 +823,16 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   // 分组开着时排序发生在**分组之前**:组内置顶在前,而组序由「组内第一条的位置」派生,
   // 于是含置顶会话的目录也跟着上浮——两套顺序不打架。
   const ordered = useMemo(() => {
-    if (!sessions || starred.size === 0) return sessions;
+    const scoped = sessions && agentFilter ? sessions.filter((item) => item.provider === agentFilter.provider) : sessions;
+    if (!scoped || starred.size === 0) return scoped;
     const rank = (item: LiveSession) => (starred.has(item.session.cc_session_id) ? 0 : 1);
-    return [...sessions].sort((a, b) => {
+    return [...scoped].sort((a, b) => {
       const star = rank(a) - rank(b);
       if (star !== 0) return star;
       return 0;
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps -- sortMode 是重排信号，切排序方式时按置顶再排一次，保留原行为
-  }, [sessions, starred, sortMode]);
+  }, [sessions, starred, sortMode, agentFilter]);
   // 会话行的 PR / CI 与改动数（UI 优化 #54）：按已加载会话的工作目录批量取，同目录只算一次。
   const loadedCwds = useMemo(() => (ordered ?? []).map((item) => item.cwd), [ordered]);
   const gitBadges = useSidebarGitBadges(loadedCwds);
@@ -1424,6 +1429,12 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
           >×</button>
         )}
       </div>
+      {agentFilter && (
+        <div className="chat-sidebar-agent-filter">
+          <span>{t.chat.sidebarAgentFilter(agentFilter.name)}</span>
+          <button type="button" className="chat-sidebar-agent-filter-x" aria-label={t.chat.sidebarAgentFilterClear} onClick={() => setAgentFilter(null)}>×</button>
+        </div>
+      )}
       {/* 「进行中 / 已完成」两个标签页（对照 Kimi 的 tabOpen / tabDone）：已完成就是 archived，
           此前藏在「筛选 → 已归档会话」里、进去后还得靠一条状态条说明「换了一批会话」（7C-5）。
           做成常驻标签页，当前看的是哪一批一眼可见，取回也只要一击。 */}

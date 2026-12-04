@@ -201,9 +201,23 @@ static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
     full_access_args: &[],
     full_access_answers_requests: true,
     extra_client_capabilities: r#"{"elicitation":{"form":{}}}"#,
+    withheld_commands: &[],
+    // OpenCode 1.19.5 的 session/new 报 mode 配置项 build / plan（agents/probes/acp-opencode.txt），
+    // 和 agent 栏的档 id 一致。
+    plan_option: Some("agent"),
+    dialect: crate::acp::AcpDialect::Opencode,
 };
 
 impl AgentPlugin for Opencode {
+    /// 对话里 `/plan` 切到 plan agent（ACP mode 配置项，见 `AcpLaunchSpec::plan_option`）。
+    fn chat_host_commands(&self) -> crate::chat_ui::ChatHostCommands {
+        use crate::chat_ui::{ChatHostCommands, ChatModeCommand};
+        ChatHostCommands {
+            modes: &[ChatModeCommand { name: "plan", option: "agent", choice: "plan" }],
+            usage: false,
+        }
+    }
+
     fn acp(&self) -> Option<&'static crate::acp::AcpLaunchSpec> {
         Some(&ACP)
     }

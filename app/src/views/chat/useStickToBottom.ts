@@ -7,7 +7,7 @@
 /// 这条路没人管。规则全在这里；ChatWindow 只在自己也要动滚动位置的地方（加载更早的保位、
 /// 审批卡的底部留白）读写返回的 ref。
 
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ChatItem } from "../../api";
 
 /** 吸底判定：距底 ≤64px 算「跟着最新消息」（取自 Kimi 桌面版 ChatPane 的同名阈值）。 */
@@ -59,7 +59,8 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
   scrollRef: RefObject<HTMLElement | null>;
   /** 对话视图在显示（终端视图时滚动区是 display:none）。 */
   visible: boolean;
-  timelineItems: readonly ChatItem[];
+  /** 时间线的条目（终端会话是 ChatItem，对话会话是日志条目）：只看它换没换、空不空。 */
+  timelineItems: readonly unknown[];
   /** 时间线里按 countsAsUnseen 计的消息数，未读数的口径。 */
   contentCount: number;
 }) {
@@ -261,14 +262,17 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
     stickToBottom(el);
   };
   /// 换会话：旧会话的阅读位置、未读快照对新 transcript 无意义（7C-7 的恢复只跨视图，不跨会话）。
-  const resetForSession = () => {
+  /// 引用必须稳定：对话会话页把它放进 effect 依赖（[sessionId, resetForSession]），原先每次渲染都是新函数，
+  /// 每次渲染都重置一次、重新打开跟随，往上一滚（「回到最新」冒出来引起重渲染）就被钉回底部
+  ///（2026-12-04 用户：对话模式下一滚动就马上回到末尾）。只动 ref 和 setState，用 useCallback 固定。
+  const resetForSession = useCallback(() => {
     awayCountRef.current = null;
     followRef.current = true;
     savedScrollRef.current = null;
     lastScrollTopRef.current = 0;
     // 「回到最新」也一起收掉：新会话不足一屏时不会有滚动事件来纠正它，旧会话留下的钮会一直挂着。
     setAtBottom(true);
-  };
+  }, []);
   // 「回到最新」悬浮钮的未读数：脱离底部时的消息数为快照（口径见 countsAsUnseen），
   // 之后追加的算未读（前插的「加载更早」与接续段旧历史不算——调用方同步抬高 awayCountRef）。
   const unseenCount = !atBottom && awayCountRef.current !== null

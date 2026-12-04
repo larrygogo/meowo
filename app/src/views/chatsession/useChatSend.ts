@@ -1,0 +1,163 @@
+// 对话会话的发送、排队与停止：消息经宿主发给 Agent（sendAcpPrompt；Claude stream-json、Codex app-server、
+// ACP 三家同一个入口，后端按适配器分发）。回合在跑时先进宿主队列，回合结束按先后发出（宿主排队投递的
+// 做法取自 Orca native-chat，MIT）；用户按了停止，排着的扣下不自动发（redteam-4 N6）。
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  cancelAcpTurn, promptQueueClaim, promptQueueEnqueue, promptQueueFinish, promptQueueRelease, promptQueueRetry,
+  reopenChatSession, sendAcpPrompt, type ChatHistory, type QueuedPromptDto,
+} from "../../api";
+import { formatBackendError } from "../../i18n/errors";
+import { useT } from "../../i18n";
+import type { Attachment } from "../chat/drafts";
+import { queueAttachments } from "../chat/QueuedPrompts";
+import { usePromptQueue } from "../chat/usePromptQueue";
+
+export type ChatDraft = { prompt: string; attachments: Attachment[] };
+
+type Options = {
+  sessionId: number;
+  history: ChatHistory | null;
+  /** 会话在跑（轮询带回的状态）。 */
+  running: boolean;
+  /** 日志里有在跑的回合：宿主发出 prompt 时立刻写回合行，比轮询早一两秒。 */
+  turnRunningRef: { readonly current: boolean };
+  turnRunning: boolean;
+  onError: (message: string, retry?: { label: string; run: () => void } | null) => void;
+  /** 打不开对话进程时给的出路（能分叉的家：在终端中继续）。 */
+  reopenFallback?: { label: string; run: () => void } | null;
+};
+
+export function useChatSend({ sessionId, history, running, turnRunningRef, turnRunning, onError, reopenFallback }: Options) {
+  const t = useT();
+  const [sending, setSending] = useState(false);
+  const sessionRef = useRef(sessionId);
+  sessionRef.current = sessionId;
+  const runningRef = useRef(running);
+  runningRef.current = running;
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const fail = useCallback((error: unknown) => onErrorRef.current(formatBackendError(error, t.locale)), [t.locale]);
+
+  const { items: queue, refresh: refreshQueue, upsert } = usePromptQueue(sessionId);
+  const [queueBusy, setQueueBusy] = useState(false);
+  // 停止时宿主把排着的改成 paused（存库里，换窗口、手机页都认得），用户再发一句或点「现在交给 Agent」才放回。
+  const heldByStop = queue.some((item) => item.state === "paused");
+  const heldRef = useRef(heldByStop);
+  heldRef.current = heldByStop;
+
+  // 对话进程停着（应用重启、结束过）时重新打开：在跑就直接返回；同一条会话并发的几次共用一个请求，失败的不留。
+  const reopenRef = useRef<{ sid: number; promise: Promise<void> } | null>(null);
+  useEffect(() => { reopenRef.current = null; }, [sessionId]);
+  const ensureOpen = useCallback((): Promise<void> => {
+    const current = historyRef.current;
+    if (!current || current.acp || !current.chatSession) return Promise.resolve();
+    const pending = reopenRef.current;
+    if (pending && pending.sid === sessionRef.current) return pending.promise;
+    const promise = reopenChatSession(sessionRef.current).catch((error) => {
+      if (reopenRef.current?.promise === promise) reopenRef.current = null;
+      throw error;
+    });
+    reopenRef.current = { sid: sessionRef.current, promise };
+    return promise;
+  }, []);
+
+  const busyNow = () => runningRef.current || turnRunningRef.current || heldRef.current;
+  /** 回合在跑时这一句会进排队（Agent 不收回合中途的输入）。Claude、Codex 收：直接发，CLI 自己并进当前回合。 */
+  const queuesMidTurn = history?.chatMidTurnInput !== true;
+
+  /** 发一句。返回 true 表示已交出去（发出或进了排队），调用方据此清掉输入框里这份草稿。 */
+  const send = useCallback(async (draft: ChatDraft, queueId?: number): Promise<boolean> => {
+    const sid = sessionRef.current;
+    const text = [draft.prompt.trim(), ...draft.attachments.map((file) => file.path)].filter(Boolean).join("\n");
+    if (!text) return false;
+    if (queuesMidTurn && queueId == null && busyNow()) {
+      try {
+        // 停止后再发一句 = 接着来：扣下的先放回等待，再把这句排到队尾。先入队后放行的话，中间那一下这句
+        // 已经能领、扣下的还领不走，别的窗口（手机页）会先把这句发出去（真机 jpause 实测）。
+        if (heldRef.current) await promptQueueRelease(sid);
+        upsert(await promptQueueEnqueue(sid, { prompt: draft.prompt, attachments: draft.attachments }));
+        await refreshQueue();
+        return true;
+      } catch (error) {
+        if (sessionRef.current === sid) fail(error);
+        return false;
+      }
+    }
+    setSending(true);
+    try {
+      try {
+        await ensureOpen();
+      } catch (error) {
+        if (sessionRef.current === sid) onErrorRef.current(formatBackendError(error, t.locale), reopenFallback ?? null);
+        return false;
+      }
+      await sendAcpPrompt(sid, text);
+      return true;
+    } catch (error) {
+      if (sessionRef.current === sid) fail(error);
+      return false;
+    } finally {
+      if (sessionRef.current === sid) setSending(false);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 忙闲读 ref，取当下值
+  }, [queuesMidTurn, ensureOpen, upsert, refreshQueue, fail, t.locale, reopenFallback]);
+
+  /** 排队卡片上的「现在交给 Agent」与回合结束后的自动续发：领一条、发出、记结局。 */
+  const deliver = useCallback(async (item: QueuedPromptDto) => {
+    if (queueBusy || item.sessionId !== sessionRef.current) return;
+    setQueueBusy(true);
+    let claimed = false;
+    let handedOff = false;
+    try {
+      if (item.state === "paused") await promptQueueRelease(item.sessionId);
+      const current = await promptQueueClaim(item.sessionId, item.id);
+      if (!current) return;
+      claimed = true;
+      handedOff = await send({ prompt: current.draft.prompt, attachments: queueAttachments(current.draft) }, item.id);
+    } catch (error) {
+      fail(error);
+    } finally {
+      if (claimed) await promptQueueFinish(item.sessionId, item.id, handedOff).catch(() => {});
+      setQueueBusy(false);
+      await refreshQueue().catch(() => {});
+    }
+  }, [queueBusy, send, refreshQueue, fail]);
+
+  // 回合结束、没被停止扣下：排着的按先后自动发出。
+  useEffect(() => {
+    if (running || turnRunning || queueBusy || !history?.connected || heldByStop) return;
+    const next = queue.find((item) => item.state === "held");
+    if (next) void deliver(next);
+  }, [running, turnRunning, queueBusy, history?.connected, heldByStop, queue, deliver]);
+
+  const retryQueued = useCallback((item: QueuedPromptDto) => {
+    void promptQueueRetry(sessionRef.current, item.id).then(() => refreshQueue()).catch(fail);
+  }, [refreshQueue, fail]);
+
+  // 停止：session/cancel（后端按适配器分发：Claude 中断、Codex turn/interrupt、ACP session/cancel）。
+  const [interrupting, setInterrupting] = useState(false);
+  useEffect(() => { if (!running) setInterrupting(false); }, [running]);
+  const interrupt = useCallback(async () => {
+    if (interrupting) return;
+    setInterrupting(true);
+    try {
+      await cancelAcpTurn(sessionRef.current);
+    } catch (error) {
+      setInterrupting(false);
+      fail(error);
+    }
+  }, [interrupting, fail]);
+
+  return {
+    sending, setSending, send, ensureOpen,
+    queue, queueBusy, heldByStop, refreshQueue, deliver, retryQueued,
+    interrupt, interrupting,
+    /** 回合在跑时发的话进排队（界面上发送钮的说法跟着变）。 */
+    queuesMidTurn,
+  };
+}
+
+export type ChatSend = ReturnType<typeof useChatSend>;

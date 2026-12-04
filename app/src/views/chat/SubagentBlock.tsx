@@ -5,11 +5,12 @@ import { formatBackendError } from "../../i18n/errors";
 import { reduceChatEvents } from "../../chat/reducer";
 import { TodoBadge } from "./TodoBadge";
 import { Transcript } from "./Transcript";
-import { durationText, type ToolUseItem } from "./shared";
+import { durationText } from "./shared";
 import { useRememberedDetails, useRememberedOpen } from "./foldMemory";
 import { SessionAliveContext, TurnLiveContext } from "./toolState";
 import { Icon } from "../../icons/Icon";
 import { icAgents } from "../../icons/glyphs.chat";
+import type { ToolCall } from "./toolSteps";
 
 /// 一次子任务委派。子任务的过程不在主 transcript 里（住在 provider 的侧车流），
 /// 故这里只在**用户展开时**才去取——一个会话可能派出几十个子任务，跟着历史轮询一起读
@@ -91,7 +92,7 @@ function tallyBadge(
 /// outcome 是 tool_result 条目上的对象，条目不变则引用不变，浅比较可命中。
 type SubagentBlockProps = {
   sessionId: number;
-  item: ToolUseItem;
+  item: ToolCall;
   /// 主链回执带来的结局统计——**不必展开**就有，展开才拉的是时间线本身。
   outcome?: { running: number; completed: number; failed: number; interrupted?: boolean } | null;
   /// 主链上是否已有这次委派的回执。没有 = 还没回来 = 在跑。

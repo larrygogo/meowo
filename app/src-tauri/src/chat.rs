@@ -290,6 +290,18 @@ fn load_chat_history(
             None
         },
         acp_failure: crate::acp::failure::current(session_id),
+        acp_commands: crate::acp::commands(session_id),
+        acp_options: crate::acp::is_active(session_id)
+            .then(|| crate::acp::chat_options(session_id, &crate::session_settings::stored_selections_of(session_id)))
+            .flatten(),
+        acp_fork: crate::acp::can_fork(session_id),
+        chat_mid_turn_input: crate::acp::adapter::mid_turn_input(&header.provider),
+        cleared_context: crate::session_settings::stored_selections_of(session_id)
+            .contains_key(crate::terminal::CHAT_CLEARED_MARKER),
+        chat_session: crate::session_settings::stored_selections_of(session_id)
+            .get(crate::terminal::CHAT_SESSION_MARKER)
+            .is_some_and(|ui| ui == "chat"),
+        journal: false,
         archived: header.archived,
         cwd_missing: false,
         origin_root: None,
@@ -360,6 +372,13 @@ fn load_chat_history(
             history.title = title;
         }
     }
+    // CLI 会话（终端会话）的界面只有终端画面，轮询只要上面这些状态，不再读对话记录画对话页（2026-12-04 用户决定
+    // 取消「终端会话套对话页」）。标题、出错徽标、后台子任务数上面已经取过（侧栏和看板要用）。整份读取（full）
+    // 照旧：对话会话的接续链要把前面那段 CLI 会话的内容接在前面显示。只给终端画面的条件见 cli_terminal_only，
+    // 其余 CLI 会话（目录已删、外部终端在跑、后台、已被接替、已停用托管）照旧读记录做只读回看。
+    if !history.chat_session && !history.acp && !full && cli_terminal_only(&history) {
+        return Ok(history);
+    }
     let spec = meowo_agent::by_id(&history.provider)
         .and_then(|agent| agent.telemetry())
         .and_then(|telemetry| telemetry.transcript());
@@ -367,9 +386,43 @@ fn load_chat_history(
         return Ok(history);
     };
     history.supported = true;
-    let Some(path) =
-        spec.resolve_transcript_path(None, history.cwd.as_deref(), &header.cc_session_id)
-    else {
+    let cwd = history.cwd.clone();
+    let locate = || spec.resolve_transcript_path(None, cwd.as_deref(), &header.cc_session_id);
+    // 对话会话、适配器写日志的：内容以日志为准（旧会话第一次打开时从会话文件导入一次）。
+    if history.chat_session && writes_journal(&history.provider) {
+        // 已有日志的不再定位会话文件（OpenCode、Antigravity 的定位就是一次数据库导出）。
+        let path = (!crate::journal::imported(session_id)).then(locate).flatten();
+        ensure_journal(session_id, spec, path.as_deref());
+        if let Ok(cursor) = crate::journal::cursor(session_id) {
+            history.journal = true;
+            // offset 借来记日志游标：游标没动就不重发；动了整份重发（reset）——旧时间线的合并只会追加，
+            // 更新过的条目只能整份换。长会话分页（6.14）：首读只给尾部一页，「加载更早」的 before 是
+            // 日志 ord 的编码（见 encode_ord）；整份重发从已经翻到的下沿给起，翻出来的旧内容不被弹回去。
+            let cursor_u = u64::try_from(cursor).unwrap_or(0);
+            if let Some(before) = before {
+                let batch = crate::journal::page(session_id, Some(decode_ord(before)))?;
+                history.items = crate::journal::to_chat_items(&batch.items);
+                window_edge(session_id, &batch, &mut history);
+                history.offset = cursor_u;
+            } else if cursor_u != offset {
+                let floor = (offset > 0).then(|| journal_floor(session_id)).flatten();
+                let batch = match floor {
+                    Some(floor) => crate::journal::from_ord(session_id, floor)?,
+                    None => crate::journal::page(session_id, None)?,
+                };
+                history.items = crate::journal::to_chat_items(&batch.items);
+                window_edge(session_id, &batch, &mut history);
+                history.reset = offset > 0;
+                history.offset = u64::try_from(batch.cursor).unwrap_or(0);
+            } else {
+                history.offset = cursor_u;
+            }
+            // 底栏的模式值：用户选的优先，否则 CLI 报回的（适配器接口），不读会话文件。
+            history.agent_modes = session_modes(session_id, &history.provider);
+            return Ok(history);
+        }
+    }
+    let Some(path) = locate() else {
         history.reset = offset > 0;
         return Ok(history);
     };
@@ -438,6 +491,112 @@ fn load_chat_history(
     Ok(history)
 }
 
+/// 日志 ord 借 `earliest`/`before`（u64，0 表示没有更早的）传给界面：加 2^40 变成正数。ord 从 1 往上记，
+/// 导入时排到前面的会是 0 或负数，但远小于 2^40。
+const ORD_BIAS: i64 = 1 << 40;
+
+fn encode_ord(ord: i64) -> u64 {
+    u64::try_from(ord.saturating_add(ORD_BIAS)).unwrap_or(1).max(1)
+}
+
+fn decode_ord(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX).saturating_sub(ORD_BIAS)
+}
+
+/// 各会话手机页已经翻到的窗口下沿（日志 ord）。几台手机开同一会话时取最低的那个：整份重发多给几条无妨。
+fn journal_floors() -> &'static Mutex<std::collections::HashMap<i64, i64>> {
+    static FLOORS: std::sync::OnceLock<Mutex<std::collections::HashMap<i64, i64>>> = std::sync::OnceLock::new();
+    FLOORS.get_or_init(Default::default)
+}
+
+fn journal_floor(session_id: i64) -> Option<i64> {
+    journal_floors().lock().ok()?.get(&session_id).copied()
+}
+
+/// 记下这一页的下沿，并把「还有没有更早的」和下沿编码写进返回值。首读（reset 的尾部页）重置下沿，
+/// 往上翻的页只会把下沿往前推。
+fn window_edge(session_id: i64, batch: &meowo_protocol::journal::JournalBatch, history: &mut ChatHistory) {
+    history.has_more = batch.has_more;
+    let first = batch.items.first().map(|item| item.ord);
+    history.earliest = match (batch.has_more, first) {
+        (true, Some(ord)) => encode_ord(ord),
+        _ => 0,
+    };
+    if let Ok(mut floors) = journal_floors().lock() {
+        match first {
+            Some(ord) if batch.reset => {
+                floors.insert(session_id, ord);
+            }
+            Some(ord) => {
+                let slot = floors.entry(session_id).or_insert(ord);
+                *slot = (*slot).min(ord);
+            }
+            None => {}
+        }
+    }
+}
+
+/// 这个 CLI 会话能不能只给终端画面（前端 `cliTerminalOnly` 是它的镜像，改一端要同步）：Meowo 正托管着它的终端，
+/// 或者它已经停了、能在原目录恢复。目录已删、外部终端在跑、Agent 派出的后台会话、已被接替、已停用托管这几种，
+/// 终端画面要么开不起来、要么恢复必然失败，照旧给只读回看和原来的出口（redteam-1：一律给终端时这几类都成了死路，
+/// 目录已删的老会话历史在哪都看不到）。
+/// 前端还多一条：窗口见过它被托管时，刚退出那几秒不算外部在跑（后端没有窗口记忆，那几秒会多读一次记录，无害）。
+pub(crate) fn cli_terminal_only(history: &ChatHistory) -> bool {
+    // 外部终端在跑：进程连着、库里还没记结束（刚退出的会话宽限期内 connected 仍为真，状态已是 ended）。
+    let externally_running = history.connected && history.status != "ended";
+    history.pty_managed
+        || (!externally_running
+            && !history.cwd_missing
+            && !history.background
+            && history.superseded_by.is_none()
+            && history.retired_managed.is_none())
+}
+
+/// 对话日志会话的底栏模式值（合并规则见 `adapter::current_modes`）。
+fn session_modes(session_id: i64, provider: &str) -> Vec<AgentModeDto> {
+    let options = meowo_agent::registry::by_id(provider).map(|a| a.launch_options()).unwrap_or(&[]);
+    let selections = crate::session_settings::stored_selections_of(session_id);
+    crate::acp::adapter::current_modes(session_id, options, &selections)
+        .into_iter()
+        .map(|(dimension, value)| AgentModeDto { dimension, value })
+        .collect()
+}
+
+/// 这家的对话适配器写不写对话日志（按协议的能力声明，不按名字）。
+pub(crate) fn writes_journal(provider: &str) -> bool {
+    crate::acp::adapter::writes_journal(provider)
+}
+
+/// 还没有日志的对话会话：从 CLI 会话文件整份导入一次。没有会话文件（新会话）就不导，
+/// 适配器写第一条时日志自然就有了。
+pub(crate) fn ensure_journal(session_id: i64, spec: &dyn meowo_agent::TranscriptSpec, path: Option<&Path>) {
+    if crate::journal::imported(session_id) {
+        return;
+    }
+    let Some(path) = path else { return };
+    let delta = meowo_agent::read_chat_delta_paged(spec, path, 0, None, 0);
+    let rows = crate::journal::from_chat_items(&delta.items, super::now_ms());
+    if let Err(e) = crate::journal::import_once(session_id, &path.to_string_lossy(), rows) {
+        eprintln!("[journal] 导入会话 {session_id} 失败：{e}");
+    }
+}
+
+/// 适配器发第一条之前调：按会话记录找到 CLI 会话文件，没导入过就先导入，免得新回合先占了日志、
+/// 旧内容再也导不进来。
+pub(crate) fn ensure_journal_for(session_id: i64) {
+    if crate::journal::imported(session_id) {
+        return;
+    }
+    let Ok(store) = super::open_store(&super::db_path()) else { return };
+    let Ok(header) = store.session_header(session_id) else { return };
+    let spec = meowo_agent::by_id(&header.provider)
+        .and_then(|agent| agent.telemetry())
+        .and_then(|telemetry| telemetry.transcript());
+    let Some(spec) = spec.filter(|spec| spec.supports_chat()) else { return };
+    let path = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id);
+    ensure_journal(session_id, spec, path.as_deref());
+}
+
 /// 不走 [`load_chat_history`] 的增量路径：侧车流是已经写完的独立文件，整读一次即可，
 /// 也不该让历史轮询顺带承担它的成本。
 fn load_subagent_transcript(
@@ -453,14 +612,38 @@ fn load_subagent_transcript(
         .and_then(|agent| agent.telemetry())
         .and_then(|telemetry| telemetry.transcript())
         .ok_or("该 Agent 不提供结构化会话记录")?;
-    let path = spec
-        .resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id)
-        .ok_or("找不到会话记录文件")?;
+    let path = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id);
+    // 对话日志里的委派记着子线程 id（Codex 对话会话），直接按 id 读子线程，不回主会话文件里认委派。
+    let threads = journal_threads(session_id, tool_use_id);
+    if !threads.is_empty() {
+        let runs = meowo_agent::transcript::read_subagent_threads(spec, path.as_deref(), &threads);
+        return if runs.is_empty() { Err("找不到该子任务的记录".into()) } else { Ok(runs) };
+    }
+    let path = path.ok_or("找不到会话记录文件")?;
     let runs = meowo_agent::transcript::read_subagent_chat(spec, &path, tool_use_id);
     if runs.is_empty() {
         return Err("找不到该子任务的记录".into());
     }
     Ok(runs)
+}
+
+/// 日志里这条工具卡记下的子线程 id（input 里的 `receiverThreadIds`）。不是日志会话、没记的返回空。
+fn journal_threads(session_id: i64, tool_use_id: &str) -> Vec<String> {
+    if !crate::journal::imported(session_id) {
+        return Vec::new();
+    }
+    let Ok(batch) = crate::journal::snapshot(session_id) else { return Vec::new() };
+    batch
+        .items
+        .iter()
+        .find(|item| item.id == tool_use_id)
+        .and_then(|item| match &item.body {
+            meowo_protocol::journal::JournalBody::ToolCall { input: Some(input), .. } => serde_json::from_str::<serde_json::Value>(input).ok(),
+            _ => None,
+        })
+        .and_then(|v| v["receiverThreadIds"].as_array().cloned())
+        .map(|ids| ids.iter().filter_map(|id| id.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
 }
 
 /// 实测若干条**未结**委派此刻的状态（用户展开进度面板时按需调用）。
@@ -1163,6 +1346,23 @@ fn excerpt_around(line: &str, at: usize, len: usize) -> String {
 }
 
 /// 逐行扫一个 transcript 文件,返回首个命中处的摘录。
+/// 在对话日志里找：消息正文、工具标题和输出，按显示顺序取第一处命中。
+fn search_journal_excerpt(session_id: i64, needle: &str) -> Option<String> {
+    use meowo_protocol::journal::JournalBody;
+    let batch = crate::journal::snapshot(session_id).ok()?;
+    batch.items.iter().find_map(|item| {
+        let texts: Vec<&str> = match &item.body {
+            JournalBody::Message { text, .. } => vec![text.as_str()],
+            JournalBody::ToolCall { title, output, .. } => [Some(title.as_str()), output.as_deref()].into_iter().flatten().collect(),
+            JournalBody::Status { text, .. } => vec![text.as_str()],
+            _ => Vec::new(),
+        };
+        texts.into_iter().find_map(|t| {
+            t.lines().find_map(|line| find_ignore_ascii_case(line, needle).map(|at| excerpt_around(line, at, needle.len())))
+        })
+    })
+}
+
 fn search_file_excerpt(path: &Path, needle: &str) -> Option<String> {
     use std::io::{BufRead, BufReader, Read};
     let file = std::fs::File::open(path).ok()?;
@@ -1211,12 +1411,20 @@ fn search_transcripts_blocking(
         else {
             continue;
         };
-        let Some(path) =
+        // 内容归对话日志管的对话会话：搜日志，不定位会话文件（OpenCode、Antigravity 的定位就是导出；
+        // Codex、Kimi 的会话文件可能已被挪走，日志里还在。redteam-3 N3）。
+        let journal_owned = writes_journal(&row.provider)
+            && crate::journal::imported(row.session.id)
+            && crate::session_settings::stored_selections_of(row.session.id)
+                .get(crate::terminal::CHAT_SESSION_MARKER)
+                .is_some_and(|ui| ui == "chat");
+        let excerpt = if journal_owned {
+            search_journal_excerpt(row.session.id, needle)
+        } else {
             spec.resolve_transcript_path(None, row.cwd.as_deref(), &row.session.cc_session_id)
-        else {
-            continue;
+                .and_then(|path| search_file_excerpt(&path, needle))
         };
-        if let Some(excerpt) = search_file_excerpt(&path, needle) {
+        if let Some(excerpt) = excerpt {
             hits.push(TranscriptSearchHit {
                 session_id: row.session.id,
                 title: row.task_title.clone(),
@@ -1244,6 +1452,14 @@ pub(crate) async fn search_chat_transcripts(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn journal_ord_survives_the_earliest_encoding() {
+        for ord in [-5_i64, 0, 1, 3000] {
+            assert_eq!(super::decode_ord(super::encode_ord(ord)), ord);
+            assert!(super::encode_ord(ord) > 0, "0 留给「没有更早的」");
+        }
+    }
+
     /// 预览放行不对网络共享路径做任何文件系统操作（192.0.2.1 是文档保留地址，真去连要卡到超时）。
     #[test]
     fn preview_candidate_rejects_unc_without_touching_network() {
@@ -1320,6 +1536,52 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// CLI 会话（没有对话标记）的轮询只拿状态，不再按会话文件画对话页；整份读取照旧（接续链要用）。
+    /// 修复前普通轮询也会把 supported 置真、去定位并解析会话文件。
+    #[test]
+    fn cli_session_polling_skips_the_transcript_but_full_reads_still_work() {
+        let dir = std::env::temp_dir().join(format!(
+            "meowo-cli-meta-{}",
+            crate::remote::generate_token().unwrap()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let db = dir.join("board.db");
+        let store = super::super::open_store(&db).unwrap();
+        let project = store
+            .upsert_project_by_root(&dir.to_string_lossy(), "cli", 1)
+            .unwrap();
+        let (cli, _) = store.start_session(project, "cli-native", 1).unwrap();
+        store.set_session_provider(cli, "claude").unwrap();
+        let mtimes = Mutex::new(ChatMtimes::default());
+        let cache = Mutex::new(meowo_agent::TranscriptCache::default());
+        let read = |full| {
+            load_chat_history(
+                &db,
+                &mtimes,
+                &cache,
+                LiveSignals {
+                    alive: Default::default(),
+                    pty_live: true,
+                    broker_approval: false,
+                    runtimes: Default::default(),
+                    screen_state: None,
+                    screen_assumed: false,
+                    screen_blocked_kind: None,
+                },
+                cli,
+                ChatRead { offset: 0, full, before: None },
+            )
+            .unwrap()
+        };
+        let polled = read(false);
+        assert!(!polled.chat_session);
+        assert!(!polled.supported);
+        assert!(polled.items.is_empty());
+        assert!(read(true).supported);
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// 目录已删的会话：对话页拿到 cwd_missing 与推出来的原项目（只读回看 + 「在原项目新开会话」）；
     /// 进程还在跑的不算，目录还在的不带原项目。修复前 DTO 里没有这两个字段，对话页只会给「恢复会话」。
     #[test]
@@ -1364,6 +1626,8 @@ mod tests {
         };
         let history = read_with(gone, false);
         assert!(history.cwd_missing);
+        // 目录已删的 CLI 会话恢复不了，轮询照旧读记录做只读回看（cli_terminal_only，redteam-1）。
+        assert!(history.supported, "目录已删的 CLI 会话要读记录回看");
         assert_eq!(
             history.origin_root,
             Some(origin.to_string_lossy().replace('\\', "/"))

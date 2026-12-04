@@ -20,7 +20,9 @@ import { zh } from "../i18n/zh";
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe("手机新建会话卡在启动", () => {
-  it("超时后就地给终端画面和按键，能完成信任确认，不再说去桌面端", async () => {
+  it("手机上刚建的 CLI 会话直接是终端画面和按键，能完成信任确认，不再说去桌面端", async () => {
+    // 2026-12-04 起 CLI 会话在手机上就是终端画面 + 按键（RemoteCliView），不再先显示「启动中」的对话页、
+    // 等超时才给画面。
     vi.useFakeTimers({ shouldAdvanceTime: true });
     markRemoteUi();
     window.history.replaceState({}, "", "/?sessionId=-5");
@@ -31,10 +33,8 @@ describe("手机新建会话卡在启动", () => {
       return Promise.resolve(undefined);
     });
     render(<ChatWindow />);
-    await screen.findByText(zh.chat.emptyStarting);
-    await act(async () => { vi.advanceTimersByTime(8_100); });
     expect(await screen.findByText(/Do you trust the files in this folder/)).toBeTruthy();
-    expect(screen.getByText(zh.chat.startingStuckRemote)).toBeTruthy();
+    expect(screen.getByTestId("remote-cli-view")).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/桌面端/);
     fireEvent.click(screen.getByRole("button", { name: zh.chat.remoteKeyEnter }));
     expect(invoke).toHaveBeenCalledWith("write_managed_terminal", { sessionId: -5, data: "\r" });

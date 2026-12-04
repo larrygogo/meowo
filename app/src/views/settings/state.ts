@@ -24,6 +24,7 @@ export const SETTINGS_DEFAULTS: Settings = {
   profile_switch_running: "ask",
   usage_polling_disabled: [],
   agent_ui: {},
+  agent_default_ui: "chat",
   hooks_off: [],
   preview_enabled: true,
   click_through_enabled: false,
@@ -57,7 +58,7 @@ export const SETTINGS_DEFAULTS: Settings = {
   keep_awake_while_running: true,
   keep_awake_for_lead_gate: true,
   notification_sound: true,
-  chat_turn_folding: false,
+  chat_fold_turns: true,
 };
 
 // ── 模块级共享态（每个 webview 窗口一份）──

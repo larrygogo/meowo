@@ -150,6 +150,14 @@ describe("审批卡：五家同一张卡", () => {
     expect(screen.getByText("完整参数")).toBeTruthy();
   });
 
+  it("计划审批：标题写计划审批、正文按 Markdown 画计划，不列请求工具和转义参数", () => {
+    render(<Card request={{ ...CLAUDE_BROKER_APPROVAL, toolName: "ExitPlanMode", input: JSON.stringify({ plan: ["# 计划", "", "1. 新建 plan.txt"].join(String.fromCharCode(10)) }) }} />);
+    expect(screen.getByText("Agent 正在等待计划审批")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "计划" })).toBeTruthy();
+    expect(screen.queryByText("ExitPlanMode")).toBeNull();
+    expect(screen.queryByText("完整参数")).toBeNull();
+  });
+
   it("破坏性命令：两条通道的「允许一次」都换成警示色", () => {
     render(<Card request={{ ...CODEX_BROKER_APPROVAL, input: JSON.stringify({ command: "rm -rf build" }) }} />);
     expect(screen.getByRole("button", { name: /允许一次/ }).className).toContain("is-danger");

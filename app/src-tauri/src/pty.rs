@@ -3869,6 +3869,30 @@ impl PtyBroker {
             .is_ok_and(|bindings| bindings.get(&owner) == Some(&session_id))
     }
 
+    /// 对话模式的 app-server 线程挂 Meowo MCP 用：签发一张 scoped token，返回（本机端点, token）。
+    /// 新会话在 thread/start 时还没有会话行，`owner` 先记占位，建好行后 [`Self::rebind_chat_token`]；
+    /// 回合（也就是工具调用）只会在那之后开始。端点没起来（无头测试）返回 None，不挂 MCP。
+    pub(crate) fn issue_chat_token(&self, owner: i64) -> Option<(String, String)> {
+        let endpoint = (*self.attach.endpoint.lock().ok()?)?;
+        let token = random_token().ok()?;
+        self.attach.scoped_tokens.lock().ok()?.insert(token.clone(), owner);
+        Some((endpoint.to_string(), token))
+    }
+
+    /// 把对话 token 改记到真实会话上（见 [`Self::issue_chat_token`]）。
+    pub(crate) fn rebind_chat_token(&self, token: &str, owner: i64) {
+        if let Ok(mut tokens) = self.attach.scoped_tokens.lock() {
+            if let Some(slot) = tokens.get_mut(token) {
+                *slot = owner;
+            }
+        }
+    }
+
+    /// 对话进程退出或启动失败：吊销它的 token。
+    pub(crate) fn revoke_chat_token(&self, token: &str) {
+        self.revoke_scoped_token(token);
+    }
+
     /// 启动失败路径吊销单张 scoped token；正常退出由 finalize_exit 按会话批量清理。
     fn revoke_scoped_token(&self, token: &str) {
         if let Ok(mut tokens) = self.attach.scoped_tokens.lock() {

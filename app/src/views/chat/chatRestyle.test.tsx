@@ -83,8 +83,8 @@ describe("终端式工具行", () => {
 
   it("Read 报读了几行，Search 报找到几条", () => {
     render(<>
-      <ToolActivity item={{ type: "tool_use", id: "t5", timestamp: null, name: "Read", kind: "read", summary: "a.ts" }} result={result("t5", ["1\ta", "2\tb"].join("\n"))} />
-      <ToolActivity item={{ type: "tool_use", id: "t6", timestamp: null, name: "Grep", kind: "search", summary: "foo" }} result={result("t6", ["x.ts", "y.ts", "z.ts"].join("\n"))} />
+      <ToolActivity item={{ id: "t5", timestamp: null, name: "Read", kind: "read", summary: "a.ts" }} result={result("t5", ["1\ta", "2\tb"].join("\n"))} />
+      <ToolActivity item={{ id: "t6", timestamp: null, name: "Grep", kind: "search", summary: "foo" }} result={result("t6", ["x.ts", "y.ts", "z.ts"].join("\n"))} />
     </>);
     const outs = [...document.querySelectorAll(".chat-tool-out")].map((node) => node.textContent);
     expect(outs).toEqual(["读取了 2 行", "找到 3 条结果"]);
@@ -99,12 +99,12 @@ describe("终端式工具行", () => {
   });
 
   it("未识别的工具原样用工具 id 作动词", () => {
-    render(<ToolActivity item={{ type: "tool_use", id: "t2", timestamp: null, name: "SomeNewTool", kind: "other", summary: "" }} />);
+    render(<ToolActivity item={{ id: "t2", timestamp: null, name: "SomeNewTool", kind: "other", summary: "" }} />);
     expect(document.querySelector(".chat-tool-verb")?.textContent).toBe("SomeNewTool");
   });
 
   it("MCP 工具的动词去掉 mcp__ 前缀，显示成「服务 · 工具」", () => {
-    render(<ToolActivity item={{ type: "tool_use", id: "t3", timestamp: null, name: "mcp__x__do", kind: "other", summary: "" }} />);
+    render(<ToolActivity item={{ id: "t3", timestamp: null, name: "mcp__x__do", kind: "other", summary: "" }} />);
     expect(document.querySelector(".chat-tool-verb")?.textContent).toBe("x · do");
   });
 
@@ -234,7 +234,7 @@ describe("回合结构", () => {
     expect(folds[0].textContent).toContain("已运行 1 条命令 · 读取了 1 个文件（1 失败）");
   });
 
-  it("运行中的汇总块展开并写「正在做什么」，跑完（正文到达）自动收起", () => {
+  it("运行中的汇总块收着，组头写进行时的计数和最新调用，跑完（正文到达）换成完成态", () => {
     // 折叠记忆按块 id 存在模块里，id 不能和上一条用例撞。
     const running: ChatItem[] = [
       user("u1"),
@@ -244,16 +244,17 @@ describe("回合结构", () => {
     ];
     const { rerender } = render(<Transcript sessionId={2} items={running} agent={agent} activity="running" />);
     const fold = () => document.querySelector(".turn-fold")!;
-    expect(fold().classList.contains("is-open")).toBe(true);
-    expect(fold().querySelector(".turn-fold-lead")?.textContent).toBe("正在读取 src/a.ts");
-    expect(fold().textContent).toContain("已运行 1 条命令");
+    expect(fold().classList.contains("is-open")).toBe(false);
+    expect(fold().querySelector(".turn-fold-sentence")?.textContent).toBe("正在运行 1 条命令、读取 1 个文件");
+    expect(fold().querySelector(".turn-fold-latest")?.textContent).toBe("src/a.ts");
     rerender(<Transcript sessionId={2} items={[
       ...running,
       { type: "tool_result", id: "r2", timestamp: null, tool_use_id: "run-t2", text: "ok", is_error: false },
       reply("a1"),
     ]} agent={agent} activity="running" />);
     expect(fold().classList.contains("is-open")).toBe(false);
-    expect(fold().querySelector(".turn-fold-lead")).toBeNull();
+    expect(fold().querySelector(".turn-fold-sentence")).toBeNull();
+    expect(fold().querySelector(".turn-fold-summary")?.textContent).toContain("已运行 1 条命令");
   });
 
   it("连续工具渲染成扁平行，不包分组卡片也不逐行放复制钮", () => {
@@ -290,9 +291,9 @@ describe("回合级折叠", () => {
     expect(screen.getByText("先看看")).toBeTruthy();
   });
 
-  it("开着：中途的话和工具收进一行「工作了 2m13s」，默认收起，只露最终回答；点开能看到过程", () => {
+  it("开着：中途的话和工具收进一行「用时 2 分 13 秒」，默认收起，只露最终回答；点开能看到过程", () => {
     render(<Transcript sessionId={32} items={turn("on")} agent={agent} foldTurns />);
-    expect(replyFold()?.querySelector(".turn-fold-summary")?.textContent).toBe("工作了 2m13s");
+    expect(replyFold()?.querySelector(".turn-fold-summary")?.textContent).toBe("用时 2 分 13 秒");
     expect(replyFold()?.classList.contains("is-open")).toBe(false);
     expect(screen.queryByText("先看看")).toBeNull();
     expect(screen.getByText("改好了")).toBeTruthy();

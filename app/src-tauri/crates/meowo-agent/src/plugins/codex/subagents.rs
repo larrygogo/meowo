@@ -149,12 +149,76 @@ impl SubagentSpec for CodexSubagents {
     fn parse_stream_line(&self, line: &str) -> Vec<TranscriptEvent> {
         super::telemetry::parse_transcript_events(line)
     }
+
+    /// 对话会话：app-server 的 collabAgentToolCall 直接给子线程 id，子线程各有自己的 rollout。
+    /// 分叉出来的子线程（0.173 实测）：rollout 开头是复制来的父会话历史（父会话的 session_meta、
+    /// 各回合，直到父回合因派出而 turn_aborted），子线程自己的第一个回合的 task_started 带
+    /// `turn_attribution.parent_turn_id`（派出它的父回合）。从那一行起才是子任务自己的；没有这样的行
+    /// （旧版、不分叉的子线程）整条都是。按结构判，不认开头那句「inherited parent context」的提示文字。
+    fn own_start(&self, lines: &[&str]) -> usize {
+        lines
+            .iter()
+            .position(|line| {
+                line.contains("\"task_started\"")
+                    && line.contains("\"parent_turn_id\"")
+                    && serde_json::from_str::<serde_json::Value>(line).is_ok_and(|v| {
+                        v["payload"]["type"] == "task_started"
+                            && v["payload"]["turn_attribution"]["parent_turn_id"].as_str().is_some_and(|t| !t.is_empty())
+                    })
+            })
+            .unwrap_or(0)
+    }
+
+    fn streams_for_threads(&self, main_transcript: Option<&Path>, thread_ids: &[String]) -> Vec<SubagentStream> {
+        thread_ids
+            .iter()
+            .filter_map(|thread| {
+                let path = match main_transcript {
+                    Some(main) => thread_rollout(main, thread),
+                    None => super::telemetry::find_rollout(thread),
+                }?;
+                Some(SubagentStream { label: None, status: None, finished_at: None, path })
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::transcript::ChatItem;
+
+    /// 对话会话按子线程 id 找 rollout：在主会话文件旁边找文件名以 `-<子线程 id>.jsonl` 结尾的。
+    #[test]
+    fn streams_for_threads_find_child_rollouts_beside_main() {
+        let dir = std::env::temp_dir().join(format!("meowo-codex-threads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join("rollout-2026-12-02T00-00-00-main.jsonl");
+        let child = dir.join("rollout-2026-12-02T00-00-01-th1.jsonl");
+        std::fs::write(&main, "").unwrap();
+        std::fs::write(&child, "").unwrap();
+        let streams = CodexSubagents.streams_for_threads(Some(&main), &["th1".into(), "missing".into()]);
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0].path, child);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 分叉子线程只显示自己的部分：父会话复制来的回合（含父会话的问题）不算（0.173 rollout 结构，内容删减）。
+    #[test]
+    fn forked_child_skips_inherited_parent_context() {
+        let lines = [
+            r#"{"type":"session_meta","payload":{"id":"child","forked_from_id":"main"}}"#,
+            r#"{"type":"session_meta","payload":{"id":"main"}}"#,
+            r#"{"type":"event_msg","payload":{"type":"task_started","turn_attribution":{"turn_id":"p1","parent_turn_id":null},"turn_id":"p1"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"父会话的问题"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call","name":"spawn_agent","call_id":"c"}}"#,
+            r#"{"type":"event_msg","payload":{"type":"task_started","turn_attribution":{"turn_id":"c1","parent_turn_id":"p1","initiating_agent_path":"/root"},"turn_id":"c1"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"3"}]}}"#,
+        ];
+        assert_eq!(CodexSubagents.own_start(&lines), 5);
+        // 不分叉、没有派出回合标记的流：整条都是
+        assert_eq!(CodexSubagents.own_start(&lines[3..4]), 0);
+    }
 
     // 本机 rollout 01a1cea4 的 633、745、4010 行（时间戳与 id 原样，其余字段未删）。
     const STARTED: &str = r#"{"timestamp":"2026-11-12T08:59:07.391Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"01a1cea4-2a7b-7981-8f01-d75ef5130a74","turn_id":"01a1cef9-2d73-7e61-888c-a21e6ac116f0","item":{"type":"SubAgentActivity","model":"gpt-6.1-sol","reasoning_effort":"medium","id":"call_f415988e6e7e4fc78b4498daa7cde2e4","kind":"started","agent_thread_id":"01a1cefb-7030-74f2-ba1e-7c74e9e51051","agent_path":"/root/lead_design_one"},"started_at_ms":1794473947391,"completed_at_ms":1794473947391}}"#;

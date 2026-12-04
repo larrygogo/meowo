@@ -22,7 +22,7 @@ import { ImageFailure } from "./ChatImage";
 import { openInPanel } from "./panelLinks";
 import { openPhonePreview } from "./phonePreview";
 import { useToolRunState } from "./toolState";
-import type { ToolResultItem, ToolUseItem } from "./shared";
+import type { ToolCall, ToolOutcome } from "./toolSteps";
 
 export type ViewReceipt = { title: string; id: string; bytes: number; height: number | null };
 
@@ -274,7 +274,7 @@ function useZoomEsc(zoomed: boolean, close: () => void) {
 }
 
 /** 一条 show_html 调用：还在存时转圈，失败给原因，成功出视图卡。 */
-export const ViewMessage = memo(function ViewMessage({ item, result }: { item: ToolUseItem; result?: ToolResultItem }) {
+export const ViewMessage = memo(function ViewMessage({ item, result }: { item: ToolCall; result?: ToolOutcome }) {
   const t = useT();
   const state = useToolRunState(result);
   const receipt = useMemo(() => (result && !result.is_error ? parseViewReceipt(result.text) : null), [result]);

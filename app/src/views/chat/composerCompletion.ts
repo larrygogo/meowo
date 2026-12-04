@@ -105,20 +105,23 @@ export function useAtFileCompletion({ cwd, prompt, setPrompt, promptInputRef }: 
 }
 
 /** 斜杠补全候选：prompt 是单个 `/token`（无空白）时给子串匹配（大小写不敏感），
- *  前缀命中排在一般子串命中前面；已完整敲出的命令不再占位。 */
+ *  前缀命中排在一般子串命中前面；已完整敲出的命令不再占位。对话界面里 Codex 的技能用 `$` 起头，
+ *  `$token` 只在以 `$` 起头的候选里找。 */
 export function slashMatchesFor<C extends { name: string }>(commands: C[] | undefined, prompt: string): C[] {
-  if (!prompt.startsWith("/") || /\s/.test(prompt)) return [];
+  const trigger = prompt.charAt(0);
+  if ((trigger !== "/" && trigger !== "$") || /\s/.test(prompt)) return [];
   const query = prompt.slice(1).toLowerCase();
   const rank = (command: C) => (command.name.slice(1).toLowerCase().startsWith(query) ? 0 : 1);
   return (commands ?? [])
-    .filter((command) => command.name !== prompt && command.name.slice(1).toLowerCase().includes(query))
+    .filter((command) => command.name.startsWith(trigger) && command.name !== prompt
+      && command.name.slice(1).toLowerCase().includes(query))
     .sort((a, b) => rank(a) - rank(b));
 }
 
 /** 参数提示：prompt 已是 `/cmd 参数…` 形态且 `/cmd` 精确命中时返回该命令。
  *  带参数后补全菜单收起（没有候选可选），改用一行提示告诉用户正在给哪条命令填参数。 */
 export function slashArgCommand<C extends { name: string }>(commands: C[] | undefined, prompt: string): C | null {
-  const match = /^(\/\S+)\s/.exec(prompt);
+  const match = /^([/$]\S+)\s/.exec(prompt);
   if (!match) return null;
   return (commands ?? []).find((command) => command.name === match[1]) ?? null;
 }
@@ -126,11 +129,22 @@ export function slashArgCommand<C extends { name: string }>(commands: C[] | unde
 /** "/xx" 且尚未输入空格时给补全候选；带上参数后收成一行参数提示（slashArgHint）。
  *  键盘交互：默认高亮第一项，↑↓ 移动，Enter/Tab 选中写入（不是发送），Esc 收起本次
  *  （dismissed 期间不再弹出，继续输入即恢复）。高亮随每次输入重置回第一项。 */
-export function useSlashCompletion<C extends { name: string }>(prompt: string, commands: C[] | undefined) {
+export function useSlashCompletion<C extends { name: string }>(
+  prompt: string,
+  commands: C[] | undefined,
+  /** 换一种匹配（对话界面会话按名字和说明搜、分组限条数）。拿到的是 `/xx` 这段输入，已排除带空格的。 */
+  match?: (query: string) => C[],
+) {
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const slashMenuRef = useRef<HTMLDivElement>(null);
-  const slashMatches = slashDismissed ? [] : slashMatchesFor(commands, prompt);
+  const triggered = (prompt.charAt(0) === "/" || prompt.charAt(0) === "$") && !/\s/.test(prompt);
+  const slashMatches = slashDismissed
+    ? []
+    : match
+      // 换了匹配的（对话界面会话）保留和输入完全相同的那条并排在最前，回车直接发它。
+      ? triggered ? match(prompt).sort((a, b) => Number(b.name === prompt) - Number(a.name === prompt)) : []
+      : slashMatchesFor(commands, prompt);
   const slashArgHint = slashDismissed ? null : slashArgCommand(commands, prompt);
   // 候选变少时高亮可能越界（如退格删字后），钳回最后一项；无候选时无高亮。
   const slashActive = slashMatches.length ? Math.min(slashIndex, slashMatches.length - 1) : -1;

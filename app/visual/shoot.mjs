@@ -146,6 +146,7 @@ const MOBILE_EXTRA = [
   { scene: "mobile-gate-expired", sel: ".remote-gate-err", sizes: PHONE_SM },
   { scene: "mobile-boot", sel: ".remote-boot", sizes: PHONE_SM },
   { scene: "mobile-keys", sel: ".chat-remote-keyrow", sizes: PHONE_SM },
+  { scene: "mobile-cli", sel: ".chat-remote-cli .chat-remote-keyrow", sizes: PHONE_SM, langs: ["zh", "en"] },
   { scene: "mobile-list-empty", sel: ".chat-sidebar-empty", sizes: PHONE_SM },
   { scene: "mobile-list-error", sel: ".chat-sidebar-empty.is-error", sizes: PHONE_SM },
   { scene: "mobile-list", tag: "en", sel: ".remote-tabbar", sizes: PHONE_SM, langs: ["en"] },

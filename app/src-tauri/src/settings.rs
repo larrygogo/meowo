@@ -36,6 +36,12 @@ fn default_terminal_open_mode() -> String {
 /// terminal 只是改为用 attach 客户端把同一个 PTY 镜像到用户选的外部终端里。
 ///
 /// 缺省 terminal：点卡片去终端是终端托管之前就有的习惯，老用户升级不该被静默改掉落点。
+/// 新建会话默认用哪种界面：chat = 对话（结构化协议），terminal = CLI 原生终端。每家可以在 `agent_ui`
+/// 里单独改；没单独改的跟这里。默认对话（2026-12-04 用户决定取消「终端会话套对话页」、默认对话；
+/// 做法取自 Orca 的 agentDefaultSurface，Orca 默认 terminal，这里偏离）。
+fn default_agent_default_ui() -> String {
+    "chat".to_string()
+}
 fn default_session_open_in() -> String {
     "terminal".to_string()
 }
@@ -283,10 +289,13 @@ pub(crate) struct Settings {
     /// 每个 agent 当前**活跃**的 profile id。键缺席 = 用默认账号。
     #[serde(default)]
     pub(crate) active_profile: std::collections::BTreeMap<String, String>,
-    /// 每个 agent 新建会话用哪种界面（键＝agent id）：`"chat"` = 对话界面（ACP，宿主拉起
-    /// `<cli> acp`，不起终端）；缺席或其他值 = 终端（默认）。只对声明了 ACP 的 agent 生效。
+    /// 每个 agent 新建会话用哪种界面（键＝agent id）：`"chat"` = 对话界面（结构化协议，不起终端）、
+    /// `"terminal"` = CLI 原生终端；缺席或其他值 = 跟 `agent_default_ui`。对话只对声明了结构化协议的 agent 生效。
     #[serde(default)]
     pub(crate) agent_ui: std::collections::BTreeMap<String, String>,
+    /// 新建会话的全局默认界面（见 default_agent_default_ui）。老 settings.json 缺席 → chat。
+    #[serde(default = "default_agent_default_ui")]
+    pub(crate) agent_default_ui: String,
     /// 关掉了「状态上报」的 Claude 兼容家族成员（agent id）。在这里的不接 hook、已接的摘掉
     /// （照 Orca 停用 agent 时 removeManagedAgentHooks）。由 `set_agent_hooks` 独立维护。
     #[serde(default)]
@@ -357,11 +366,12 @@ pub(crate) struct Settings {
     /// toast 走 silent、macOS 不挂 sound。老 settings.json 缺席 = 开，与改之前的行为一致。
     #[serde(default = "default_true")]
     pub(crate) notification_sound: bool,
-    /// 对话里回合结束后，把最终回答之前的工作过程（思考、工具、中途的话）收成一行
-    /// （对照 Kimi「消息自动折叠」）。默认关：Kimi 也默认关，展开看过程是多数人的习惯。
-    /// 纯显示偏好，只有对话窗读（含手机页）。
-    #[serde(default)]
-    pub(crate) chat_turn_folding: bool,
+    /// 对话里回合结束后，把最终回答之前的工作过程（思考、工具、中途的话）收进「用时 X」一行
+    /// （设置「消息自动折叠」）。默认开：2026-12-04 用户确认按 Orca 的做法回合结束只露回答。
+    /// 原字段 `chat_turn_folding` 默认关、且整份落盘，老用户的文件里都写着 false，只改默认值
+    /// 到不了他们，所以换了新键；旧键读入即丢。纯显示偏好，只有对话窗读（含手机页）。
+    #[serde(default = "default_true")]
+    pub(crate) chat_fold_turns: bool,
     /// 贴纸主窗口几何（W-17，见 [`StickerWindowState`]）。兼容老 settings.json：缺席 →
     /// 全 None/false，前端启动时从 localStorage 旧键（及后端从 window-state 旧文件）一次性迁移。
     #[serde(default)]
@@ -408,6 +418,7 @@ impl Default for Settings {
             profiles: Default::default(),
             active_profile: Default::default(),
             agent_ui: Default::default(),
+            agent_default_ui: default_agent_default_ui(),
             hooks_off: Default::default(),
             agent_launch: Default::default(),
             default_profile_names: Default::default(),
@@ -425,7 +436,7 @@ impl Default for Settings {
             keep_awake_while_running: true,
             keep_awake_for_lead_gate: true,
             notification_sound: true,
-            chat_turn_folding: false,
+            chat_fold_turns: true,
             sticker_window: StickerWindowState::default(),
         }
     }
@@ -1264,18 +1275,22 @@ mod tests {
     }
 
     #[test]
-    fn old_settings_json_defaults_notification_sound_on_and_turn_folding_off() {
-        // 老 settings.json 无这两个字段：提示音保持原来的「有声」，回合折叠保持原来的「不折」。
+    fn old_settings_json_defaults_notification_sound_on_and_turn_folding_on() {
+        // 老 settings.json 无这两个字段：提示音保持原来的「有声」；回合折叠默认开。
         let v: Settings = serde_json::from_str("{}").unwrap();
         assert!(v.notification_sound);
-        assert!(!v.chat_turn_folding);
+        assert!(v.chat_fold_turns);
         assert!(Settings::default().notification_sound);
-        assert!(!Settings::default().chat_turn_folding);
+        assert!(Settings::default().chat_fold_turns);
+        // 旧键 chat_turn_folding（老版本整份落盘，人人都是 false）读入即丢，不压住新默认。
+        let legacy: Settings = serde_json::from_str(r#"{"chat_turn_folding":false}"#).unwrap();
+        assert!(legacy.chat_fold_turns);
+        assert!(!serde_json::to_string(&legacy).unwrap().contains("chat_turn_folding"));
         let flipped: Settings =
-            serde_json::from_str(r#"{"notification_sound":false,"chat_turn_folding":true}"#)
+            serde_json::from_str(r#"{"notification_sound":false,"chat_fold_turns":false}"#)
                 .unwrap();
         assert!(!flipped.notification_sound);
-        assert!(flipped.chat_turn_folding);
+        assert!(!flipped.chat_fold_turns);
     }
 
     #[test]

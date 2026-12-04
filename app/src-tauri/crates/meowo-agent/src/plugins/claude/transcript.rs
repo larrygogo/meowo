@@ -956,6 +956,23 @@ fn parse_events(line: &str, allow_sidechain: bool) -> Vec<TranscriptEvent> {
                 compaction: detail,
             }]
         }
+        // 本地命令（/context、/usage、/model…）的输出：2.1.312 起记成 system/local_command，正文是
+        // `<local-command-stdout>…</local-command-stdout>`，和旧版写在 user 行里的同一种标签。按 user
+        // 行交出去，对话页照旧画成命令输出；不解析的话对话模式里发了命令只剩一个命令徽章。
+        "system" if v.get("subtype").and_then(|x| x.as_str()) == Some("local_command") => v
+            .get("content")
+            .and_then(|x| x.as_str())
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| {
+                vec![TranscriptEvent::UserMessage {
+                    id: base_id.to_string(),
+                    timestamp,
+                    text: text.to_string(),
+                    interjected: false,
+                    turn_id: None,
+                }]
+            })
+            .unwrap_or_default(),
         // 运行中排队的插话被 CLI 送入时**不落普通 user 行**：记成 attachment/queued_command，
         // 正文在 attachment.prompt（字符串或 content blocks）。不解析它的话，被处理的插话
         // 在结构化对话里凭空消失——回执消解了、消息却哪儿都看不见（用户实拍反馈）。
@@ -2723,6 +2740,10 @@ impl TranscriptSpec for ClaudeTranscript {
         true
     }
 
+    fn records_agent_modes(&self) -> bool {
+        true
+    }
+
     /// 长会话首开只解析尾部一屏（本机最大的会话 285MB / 7.4 万行，整读一次数秒）。
     /// 模式只来自顶层 `permissionMode` 字段（见 agent_modes_from_line），子串必在行内；
     /// claude 从不产出计划（ToolCall.plan 恒 None，计划只有 kimi 带），无计划标记。
@@ -2978,6 +2999,19 @@ mod tests {
             [TranscriptEvent::Metadata { kind, compaction: Some(CompactionDetail { trigger: Some(trigger), pre_tokens: Some(592064), summary: None }), .. }]
                 if kind == "compact" && trigger == "auto"
         ));
+    }
+
+    /// 本地命令的输出（2.1.334 实拍 /context）记在 system/local_command 里，要交成 user 行。
+    #[test]
+    fn local_command_output_is_kept() {
+        let line = r###"{"type":"system","subtype":"local_command","uuid":"c1","timestamp":"2026-12-02T03:39:21.776Z","content":"<local-command-stdout>## Context Usage\n\n**Model:** claude-opus-5-5</local-command-stdout>"}"###;
+        assert!(matches!(
+            parse_transcript_events(line).as_slice(),
+            [TranscriptEvent::UserMessage { text, interjected: false, .. }]
+                if text.starts_with("<local-command-stdout>## Context Usage")
+        ));
+        let empty = r#"{"type":"system","subtype":"local_command","uuid":"c2","content":"  "}"#;
+        assert!(parse_transcript_events(empty).is_empty());
     }
 
     /// 会话在调用途中结束，CC 接续时给悬空的调用补一条回执（本机 16 次，文案一致）；回复被中途

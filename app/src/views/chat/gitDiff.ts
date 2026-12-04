@@ -93,9 +93,14 @@ export function normPath(path: string): string {
  * 相对路径按会话 cwd 补全。
  */
 export function sessionTouchedPaths(items: readonly { type: string; detail?: { kind: string; path?: string | null } | null }[], cwd: string | null): string[] {
+  return touchedPathsOfCalls(items.filter((item) => item.type === "tool_use"), cwd);
+}
+
+/** 同上，入参是工具调用本身（对话会话从日志条目拼的，见 chatsession/journalFacts）。 */
+export function touchedPathsOfCalls(calls: readonly { detail?: { kind: string; path?: string | null } | null }[], cwd: string | null): string[] {
   const out = new Set<string>();
-  for (const item of items) {
-    if (item.type !== "tool_use" || !item.detail) continue;
+  for (const item of calls) {
+    if (!item.detail) continue;
     const { kind, path } = item.detail;
     if ((kind !== "edit" && kind !== "write") || !path) continue;
     const absolute = /^([a-zA-Z]:)?[\\/]/.test(path) || !cwd ? path : `${cwd}/${path}`;

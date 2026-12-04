@@ -32,7 +32,8 @@ export const TOOL_PROVIDERS: ToolProvider[] = ["claude", "codex", "kimi", "openc
 /// todo：整份样本前插一条待办调用。
 /// midturn：运行中又发了一条——命令还在跑，后面跟着回合中途送进去的那句话（做空 ③ 的场景）。
 /// agents：子任务块（claude、kimi、codex）。agents-running：子任务刚派出、还在跑（codex）。
-export type ToolState = "all" | "running" | "waiting" | "stale" | "error" | "todo" | "midturn" | "agents" | "agents-running";
+/// long：长回合运行中——样本里工具最多的那一回合复制几轮，停在最后一条调用刚发出（过程块运行中收着时的组头）。
+export type ToolState = "all" | "running" | "waiting" | "stale" | "error" | "todo" | "midturn" | "agents" | "agents-running" | "long";
 
 const items = (json: unknown) => json as ChatItem[];
 type Sample = {
@@ -145,6 +146,33 @@ export function toolSceneItems(provider: ToolProvider, state: ToolState): ChatIt
     const live = liveSlice(sample);
     return restamp([...live, midTurnMessage(provider, live)]);
   }
+  if (state === "long") {
+    // 长回合运行中：工具最多的那一回合，停在最后一条调用发出、回执未到。看过程块运行中收着时的组头。
+    const starts = all.flatMap((item, index) => (item.type === "user_text" ? [index] : []));
+    let best = starts[0] ?? 0, bestCount = -1;
+    starts.forEach((from, k) => {
+      const to = starts[k + 1] ?? all.length;
+      const count = all.slice(from, to).filter((item) => item.type === "tool_use").length;
+      if (count > bestCount) { best = from; bestCount = count; }
+    });
+    const to = starts[starts.indexOf(best) + 1] ?? all.length;
+    const turn = all.slice(best, to);
+    let lastUse = -1;
+    turn.forEach((item, index) => { if (item.type === "tool_use") lastUse = index; });
+    // 样本回合只有几条调用：把这一回合的调用与回执复制几轮（换 id），凑出一个跑了几十步的长回合。
+    const user = turn[0];
+    const pairs = turn.slice(1, lastUse).filter((item) => item.type === "tool_use" || item.type === "tool_result");
+    const narration = turn.slice(1, lastUse).find((item) => item.type === "assistant_text");
+    const copies: ChatItem[] = [];
+    for (let k = 0; k < 7; k += 1) {
+      for (const item of pairs) {
+        const id = `${item.id}-x${k}`;
+        copies.push(item.type === "tool_result" ? ({ ...item, id, tool_use_id: `${item.tool_use_id}-x${k}` } as ChatItem) : ({ ...item, id } as ChatItem));
+      }
+      if (k === 3 && narration) copies.push({ ...narration, id: `${narration.id}-x${k}` } as ChatItem);
+    }
+    return restamp([user, ...copies, turn[lastUse]]);
+  }
   if (state === "agents" || state === "agents-running") {
     const source = sample.agents ?? all;
     if (provider !== "codex") return restamp(source);
@@ -160,7 +188,7 @@ export function toolSceneItems(provider: ToolProvider, state: ToolState): ChatIt
 }
 
 export function parseToolScene(name: string): { provider: ToolProvider; state: ToolState } | null {
-  const hit = /^(claude|codex|kimi|opencode)-(all|running|waiting|stale|error|todo|midturn|agents-running|agents)$/.exec(name);
+  const hit = /^(claude|codex|kimi|opencode)-(all|running|waiting|stale|error|todo|midturn|agents-running|agents|long)$/.exec(name);
   return hit ? { provider: hit[1] as ToolProvider, state: hit[2] as ToolState } : null;
 }
 
@@ -175,7 +203,7 @@ export function toolSceneMock(name: string, lang: Lang, chat: (cmd: string) => u
   return (cmd, args) => {
     if (cmd === "get_chat_history") {
       const base = (card?.(cmd, args) ?? chat(cmd)) as Record<string, unknown>;
-      const live = state === "running" || state === "waiting" || state === "midturn" || state === "agents-running";
+      const live = state === "running" || state === "waiting" || state === "midturn" || state === "agents-running" || state === "long";
       return {
         ...base, provider, cwd: CWD[provider], ptyManaged: true, items: timeline, todos: [], model: null,
         status: live ? "running" : "waiting",

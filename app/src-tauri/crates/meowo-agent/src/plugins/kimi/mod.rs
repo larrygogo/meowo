@@ -482,6 +482,9 @@ static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
     full_access_args: &[],
     full_access_answers_requests: false,
     extra_client_capabilities: r#"{"elicitation":{"form":{}}}"#,
+    withheld_commands: &[],
+    plan_option: None,
+    dialect: crate::acp::AcpDialect::Kimi,
 };
 
 impl AgentPlugin for Kimi {

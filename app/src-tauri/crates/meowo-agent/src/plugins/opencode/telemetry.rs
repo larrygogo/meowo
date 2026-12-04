@@ -136,6 +136,10 @@ impl TranscriptSpec for OpencodeTranscript {
         true
     }
 
+    fn locates_by_export(&self) -> bool {
+        true
+    }
+
     /// 长会话首开只解析尾部一屏。导出的 JSONL 逐行独立（parse_line 只看本行），没有撤回、
     /// 分叉记录，也不产出模式与计划，窗口前的内容不影响结果。
     fn tail_read(&self) -> Option<crate::transcript::TailRead> {

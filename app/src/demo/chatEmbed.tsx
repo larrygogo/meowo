@@ -13,6 +13,9 @@ import type { DemoLang } from "./strings";
 import "../fonts";
 import "../styles.css";
 import "./demo.css";
+import { enableLegacyTerminalChatPage } from "../views/legacyTerminalPage";
+// 演示数据是终端会话，迁到对话会话页之前仍画旧对话页（见 legacyTerminalPage）。
+enableLegacyTerminalChatPage();
 
 const params = new URLSearchParams(location.search);
 const lang: DemoLang = params.get("lang") === "en" ? "en" : "zh";

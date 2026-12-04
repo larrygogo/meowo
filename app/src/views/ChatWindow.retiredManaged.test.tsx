@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// 已停用的托管会话恢复不了，取消「终端会话套对话页」后照旧给只读回看（cliTerminalOnly）。这里走产品路径，不打开旧页开关。
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 // 「Meowo 托管」会话路线已删除（leader 2026-11-13：对话依托官方 CLI）。旧库里留下的这类会话打开时只说
@@ -89,15 +90,10 @@ describe("已停用的「Meowo 托管」会话", () => {
   it.each([
     ["后端已撤掉停用标记", { retiredManaged: null }],
     ["停用标记还残留（旧后端/轮询竞态）", { retiredManaged: { resumable: true } }],
-  ])("用官方 CLI 恢复后（%s）：占位与 + 菜单恢复正常", async (_label, extra) => {
+  ])("用官方 CLI 恢复后（%s）：就是普通 CLI 会话的终端画面，不再显示停用说明", async (_label, extra) => {
     history = { status: "running", connected: true, ptyManaged: true, ...extra };
     render(<ChatWindow />);
-    await waitFor(() => expect(document.querySelector(".chat-compose textarea")).toBeTruthy());
-    const input = document.querySelector(".chat-compose textarea") as HTMLTextAreaElement;
-    await waitFor(() => expect(input.placeholder).not.toBe(""));
+    await waitFor(() => expect(document.querySelector(".chat-window")!.className).toContain("is-terminal"));
     expect(screen.queryByText(zh.chat.managedRetired)).toBeNull();
-    expect(input.disabled).toBe(false);
-    expect([zh.chat.managedRetiredInputResumable, zh.chat.managedRetiredInputUnbound]).not.toContain(input.placeholder);
-    expect((document.querySelector(".chat-compose .chat-attach-button") as HTMLButtonElement).disabled).toBe(false);
   });
 });

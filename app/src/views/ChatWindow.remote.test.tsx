@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 // 复刻 ChatWindow.test.tsx 的夹具(mock 按文件隔离,不能跨文件共享)。覆盖远程能力门控

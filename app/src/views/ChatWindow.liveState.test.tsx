@@ -42,7 +42,7 @@ describe("ChatWindow 会话状态与侧栏同源", () => {
 });
 
 describe("ChatWindow 等待审批时的时间线", () => {
-  it("过程块不收起，未批准的调用写待批准、不计入已运行", async () => {
+  it("过程块收着、组头写待批准，未批准的调用写待批准、不计入已运行", async () => {
     // claude 真实样本截到写文件的调用为止：读文件、跑命令已完成，写文件正等审批。
     const cut = claude.findIndex((item) => item.type === "tool_use" && item.kind === "write");
     window.history.replaceState({}, "", "/?sessionId=63");
@@ -53,9 +53,12 @@ describe("ChatWindow 等待审批时的时间线", () => {
     render(<ChatWindow />);
     await waitFor(() => expect(document.querySelector(".turn-fold")).not.toBeNull());
     const fold = document.querySelector<HTMLElement>(".turn-fold")!;
-    expect(fold.classList.contains("is-open")).toBe(true);
+    // 等批准也收着（2026-12-04 改：原先进行中展开），组头说清卡在哪；点开看行。
+    expect(fold.classList.contains("is-open")).toBe(false);
     expect(fold.querySelector(".turn-fold-lead")?.textContent).toBe("待批准");
     expect(fold.querySelector(".turn-fold-summary")?.textContent).not.toContain("已写入");
+    fold.querySelector<HTMLElement>(".turn-fold-head")!.click();
+    await waitFor(() => expect(fold.classList.contains("is-open")).toBe(true));
     const rows = [...fold.querySelectorAll<HTMLElement>("details.chat-tool")];
     expect(rows[rows.length - 1].getAttribute("data-state")).toBe("waiting");
     expect(fold.textContent).not.toContain("运行中…");

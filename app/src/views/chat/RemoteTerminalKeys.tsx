@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { managedTerminalScreen, writeManagedTerminal } from "../../api";
 import { useT } from "../../i18n";
 
@@ -25,11 +25,13 @@ const KEYS: { label: string; data: string }[] = [
 /** 画面轮询间隔：按键后的回显要跟得上手指，又不至于把远程桥打满。 */
 const SCREEN_POLL_MS = 900;
 
-export function RemoteTerminalKeys({ sessionId }: { sessionId: number }) {
+/** `full`：CLI 会话的整页画面（RemoteCliView），画面占满剩余高度、新内容出来时贴底。默认是卡片里的兜底小窗。 */
+export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: number; full?: boolean }) {
   const t = useT();
   const [lines, setLines] = useState<string[] | null>(null);
   const [text, setText] = useState("");
   const [error, setError] = useState(false);
+  const screenRef = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -53,11 +55,17 @@ export function RemoteTerminalKeys({ sessionId }: { sessionId: number }) {
   const visible = (lines ?? []).map((line) => line.replace(/\s+$/, ""));
   while (visible.length && !visible[0]) visible.shift();
   while (visible.length && !visible[visible.length - 1]) visible.pop();
+  const screenText = visible.join("\n");
+  // 整页画面贴底：CLI 的输入框和最新输出在最下面，手机上先看到的应该是它们。
+  useEffect(() => {
+    const el = screenRef.current;
+    if (full && el) el.scrollTop = el.scrollHeight;
+  }, [full, screenText]);
 
   return (
-    <div className="chat-remote-keys">
-      <pre className="chat-remote-screen" aria-label={t.chat.remoteScreenLabel}>
-        {visible.length ? visible.join("\n") : t.chat.remoteScreenEmpty}
+    <div className={"chat-remote-keys" + (full ? " is-full" : "")}>
+      <pre ref={screenRef} className="chat-remote-screen" aria-label={t.chat.remoteScreenLabel}>
+        {visible.length ? screenText : t.chat.remoteScreenEmpty}
       </pre>
       <div className="chat-remote-keyrow">
         {KEYS.map((key) => (

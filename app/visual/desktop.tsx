@@ -27,6 +27,9 @@ import type { ProviderUsage } from "../src/api";
 import type { IslandAlertEvent } from "../src/generated/contracts/IslandAlertEvent";
 import "../src/fonts";
 import "../src/styles.css";
+import { enableLegacyTerminalChatPage } from "../src/views/legacyTerminalPage";
+// 截图场景的假会话是终端会话，迁到对话会话页之前仍拍旧对话页（见 legacyTerminalPage）。
+enableLegacyTerminalChatPage();
 
 const q = new URLSearchParams(location.search);
 const lang: "zh" | "en" = q.get("lang") === "en" ? "en" : "zh";
@@ -738,6 +741,27 @@ async function boot(): Promise<React.ReactNode> {
             <NewSessionPage prefill={{ cwd: RECENT_DIRS[0], provider: "claude" }} onLaunched={noop} onOpenSession={noop} onMoreSessions={noop} />
           </div>
         </div>
+      </div>
+    );
+  }
+
+  // 对话会话的新时间线（只读日志条目，views/chatsession）：样例每类条目各一条（src/test/journalSamples.ts）。
+  // journal 普通；journal-fold 开「消息自动折叠」；journal-waiting 在跑的回合停在审批上。
+  if (scene === "journal" || scene.startsWith("journal-")) {
+    installMocks("chat");
+    bootAppearance({ scale: false });
+    const { JournalTranscript } = await import("../src/views/chatsession/JournalTranscript");
+    const { SessionAliveContext } = await import("../src/views/chat/toolState");
+    const { journalSampleItems } = await import("../src/test/journalSamples");
+    const items = journalSampleItems(lang === "en" ? "en" : "zh");
+    return (
+      <div className="chat-window" style={{ position: "fixed", inset: 0 }}>
+        <main className="chat-scroll" style={{ height: "100%" }}>
+          <SessionAliveContext.Provider value={true}>
+            <JournalTranscript sessionId={CHAT_SESSION_ID} items={items} foldTurns={scene === "journal-fold"}
+              activity={scene === "journal-waiting" ? "waiting" : "running"} />
+          </SessionAliveContext.Provider>
+        </main>
       </div>
     );
   }

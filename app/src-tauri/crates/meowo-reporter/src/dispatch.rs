@@ -56,6 +56,11 @@ pub fn dispatch(
             // resume 一个已结束会话时，SessionStart 也要复活它（置 running、清 ended_at），否则卡片停在
             // 断开态直到用户发首条消息才重连。
             store.revive_if_ended(sid, now_ms)?;
+            // 终端里 `/clear` 开出来的新段：记下来，对话页和上一段之间写「已清空上下文」，
+            // 不写「完整上下文已交接」（换代时这个标记留在新段上，见 Store::supersede_session）。
+            if ev.source.as_deref() == Some("clear") {
+                store.mark_context_cleared(sid)?;
+            }
             if ev.source.as_deref() == Some("compact") {
                 // 压缩收尾。claude 交互模式手动 /compact 的上游 bug
                 // （github.com/anthropics/claude-code/issues/78760）：只发 PreCompact、

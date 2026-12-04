@@ -1,6 +1,8 @@
 // UI 优化 #53：Ctrl+K 里的「切换模型」「切换权限模式」等于点底栏那颗按钮，面板命令走面板快捷键同一组动作。
 // 夹具与 mock 见 chatWindow.harness.tsx（必须先于 ./ChatWindow 导入）。
-import { describe, expect, it } from "vitest";
+import { vi, describe, expect, it } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { adapter, chatUiReady } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";

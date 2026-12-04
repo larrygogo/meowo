@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import type { ChatItem, SessionTone } from "../../api";
-import type { ToolResultItem } from "./shared";
+import type { ToolOutcome } from "./toolSteps";
 
 /// 工具调用与子任务的运行态，以及它依据的「这一回合此刻还在不在进行」。
 ///
@@ -41,14 +41,14 @@ export function turnActivityOf(tone: SessionTone): TurnActivity {
   return "idle";
 }
 
-export function toolRunState(result: ToolResultItem | undefined, live: TurnActivity): ToolRunState {
+export function toolRunState(result: ToolOutcome | undefined, live: TurnActivity): ToolRunState {
   if (result) return result.interrupted ? "interrupted" : result.is_error ? "error" : "done";
   if (live === "running") return "running";
   if (live === "waiting") return "waiting";
   return "interrupted";
 }
 
-export function useToolRunState(result: ToolResultItem | undefined): ToolRunState {
+export function useToolRunState(result: ToolOutcome | undefined): ToolRunState {
   return toolRunState(result, useContext(TurnLiveContext));
 }
 

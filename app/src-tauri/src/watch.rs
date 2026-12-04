@@ -290,6 +290,10 @@ fn desired_transcript_watches(
         else {
             continue;
         };
+        // 内容归对话日志管、定位就是数据库导出的会话（OpenCode、Antigravity 对话会话）：不为它导出。
+        if spec.locates_by_export() && crate::session_query::journal_owns(&row.session.cc_session_id) {
+            continue;
+        }
         let Some(path) =
             spec.resolve_transcript_path(None, row.cwd.as_deref(), &row.session.cc_session_id)
         else {
@@ -1216,6 +1220,7 @@ pub(crate) fn spawn_liveness_watch(
 
                     let info = agent_transcript(&s.provider)
                         .filter(|spec| spec.supports_analysis())
+                        .filter(|spec| !(spec.locates_by_export() && crate::session_query::journal_owns(&sid)))
                         .and_then(|spec| {
                             // 与侧栏/对话窗的分析（session_query::analyze_transcript）走同一个定位入口：
                             // 同一份文件、同一份缓存，出错通知与侧栏状态点不会各读各的。轮询版对

@@ -509,6 +509,60 @@ pub struct ChatFailureDto {
 }
 
 
+/// 对话界面会话里 Agent 自己报的一条命令或技能（见 [`ChatHistoryDto::acp_commands`]）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct ChatCommandDto {
+    /// 不带前缀的名字，如 `compact`、`review`、`skill:docs`。
+    pub name: String,
+    /// `command` 命令（`/name` 发出）；`skill` 技能（输入时的前缀见 `token`）。
+    pub kind: String,
+    /// 输入框里调用它时写的前缀：多数是 `/`，Codex 的技能是 `$`。
+    pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub description: Option<String>,
+    /// 参数提示，如 `[instructions]`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub argument_hint: Option<String>,
+}
+
+/// 对话界面会话里 Agent 报的可选项（模型、思考档），见 [`ChatHistoryDto::acp_options`]。
+/// 选了以后存进会话的启动选择，下一条消息发出前由宿主按协议写给 Agent。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct ChatOptionsDto {
+    /// Agent 报的模型。空 = 没报（Codex 的模型清单另有来源）。
+    pub models: Vec<ChatModelDto>,
+    /// 当前模型：用户选过的优先，否则 Agent 报的当前值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub model: Option<String>,
+    /// 不随模型变的思考档（ACP 的 thought_level 配置项）。随模型变的写在各模型的 `efforts` 里。
+    pub efforts: Vec<String>,
+    /// 当前思考档：用户选过的优先，否则 Agent 报的当前值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub effort: Option<String>,
+}
+
+/// Agent 报的一个模型。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct ChatModelDto {
+    pub id: String,
+    pub label: String,
+    /// 这个模型可选的思考档（Claude 每个模型各报一份）。
+    pub efforts: Vec<String>,
+}
+
 /// 已停用的「Meowo 托管」会话的对话页提示。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -625,6 +679,33 @@ pub struct ChatHistoryDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub acp_failure: Option<ChatFailureDto>,
+    /// 对话界面会话里 Agent 自己报的命令目录（Claude 握手回复与 system 帧、ACP 的
+    /// available_commands_update、Codex 的 skills/list）。None = 还没报（进程刚起或不在跑）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub acp_commands: Option<Vec<ChatCommandDto>>,
+    /// 对话界面会话里 Agent 报的模型与思考档（Claude 握手回复的 models、ACP 的 configOptions）。
+    /// None = 不是对话会话、进程不在跑，或这家的清单另有来源（Codex）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub acp_options: Option<ChatOptionsDto>,
+    /// 对话界面会话能 `/fork`（Claude、Codex；ACP 看这家声明了分叉能力没有）。
+    #[serde(default)]
+    pub acp_fork: bool,
+    /// 对话会话回合进行中能直接收话（Claude、Codex）。false 的（ACP 各家）回合中发的话进宿主排队卡片。
+    #[serde(default)]
+    pub chat_mid_turn_input: bool,
+    /// 这一段是对话里 `/clear` 接出来的：时间线里和上一段之间的分界线写「已清空上下文」。
+    #[serde(default)]
+    pub cleared_context: bool,
+    /// 这条会话是在对话里开的（启动选择里带对话标记），进程停了也是。对话页据此不给它
+    /// 「切到终端画面」和恢复门卡：发消息时自动重新打开对话进程。
+    #[serde(default)]
+    pub chat_session: bool,
+    /// 内容来自 Meowo 的对话日志（适配器写入、`chat-journal` 事件推送）。桌面对话页订阅推送拿内容，
+    /// 不用这里的 items；手机页没有事件通道，照旧用 items。
+    #[serde(default)]
+    pub journal: bool,
     /// 已归档（与看板 `LiveItem.archived` 同一列）。对话窗标题栏据此在「归档 / 取消归档」
     /// 之间切换：归档只改看板可见性，不动会话本身——归档态的会话照样能继续对话。
     pub archived: bool,

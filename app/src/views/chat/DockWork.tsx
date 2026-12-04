@@ -6,12 +6,12 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { probeSubagentStates, type ChatItem, type ChatHistory } from "../../api";
-import { buildTranscriptTodos, type TaskUpdateCache } from "../../chat/transcriptTodos";
+import { buildTranscriptTodos, type TaskUpdateCache, type TranscriptTodo } from "../../chat/transcriptTodos";
 import { pushEscLayer } from "../../escLayers";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
-import { latestPlan, PlanPanel } from "./PlanPanel";
-import { collectBackgroundTasks, TasksDockPanel, type TaskProbe } from "./TasksPanel";
+import { latestPlan, latestPlanReviewed, PlanPanel } from "./PlanPanel";
+import { collectBackgroundTasks, TasksDockPanel, type BackgroundTask, type TaskProbe } from "./TasksPanel";
 import { TodoListItems, type TodoRow } from "./TodoPanel";
 import { LeadGateCard, LeadPanel, LeadPill, useLeadTask, type LeadTaskState } from "./LeadPanel";
 import { ASSUME_LIVE, type SessionLive } from "./toolState";
@@ -23,21 +23,43 @@ import { icPencil } from "../../icons/glyphs";
 
 type Panel = "plan" | "todos" | "tasks" | "subagents" | "lead";
 
+const NO_ITEMS: ChatItem[] = [];
+
+/// 停靠栏要从时间线里读的几样：任务清单、后台任务与子代理、最近一份计划和它审没审过。
+/// 终端会话由 ChatItem 算（chatDockTimeline）；对话会话由日志条目算（chatsession/journalFacts），交现成的进来。
+export type DockFacts = {
+  todos: TranscriptTodo[];
+  backgroundTasks: { bash: BackgroundTask[]; subagents: BackgroundTask[] };
+  /** 时间线里最近一份计划正文；没有为 null（后端兜底的计划由 dockEntries 补）。 */
+  plan: string | null;
+  planReviewed: boolean;
+};
+
+/// 终端会话：除任务清单外的几样（任务清单要带解析缓存，在 DockWork 里单独算）。
+export function chatDockTimeline(items: ChatItem[], live: SessionLive = ASSUME_LIVE): Omit<DockFacts, "todos"> {
+  return { backgroundTasks: collectBackgroundTasks(items, live), plan: latestPlan(items), planReviewed: latestPlanReviewed(items) };
+}
+
 /// 入口按需出现（对照 Kimi 的 ChatDock）：计划只在有计划、开着计划模式或正等计划审批时出；
 /// 后台 Bash/子代理只在确实派过时出——常驻的空入口点开只有「暂无」，是噪音。
-export function dockEntries({ items, plan, planMode, planPending, live = ASSUME_LIVE }: {
-  items: ChatItem[];
+export function dockEntries({ items, facts, plan, planMode, planPending, live = ASSUME_LIVE }: {
+  items?: ChatItem[];
+  /** 对话会话给现成的（见 DockFacts），给了就不读 items。 */
+  facts?: Omit<DockFacts, "todos">;
   plan: string | null | undefined;
   planMode: boolean;
   planPending: boolean;
   /** 会话此刻的活动态与存活：后台任务算不算「运行中」要看它（见 collectBackgroundTasks）。 */
   live?: SessionLive;
 }) {
-  const backgroundTasks = collectBackgroundTasks(items, live);
-  const currentPlan = latestPlan(items, plan ?? undefined);
+  const timeline = facts ?? chatDockTimeline(items ?? [], live);
+  const backgroundTasks = timeline.backgroundTasks;
+  // 时间线里没有时用后端保留的那份（历史窗口外的），同 latestPlan 的 fallback。
+  const currentPlan = timeline.plan ?? (plan?.trim() ? plan : null);
   return {
     backgroundTasks,
     currentPlan,
+    planReviewed: timeline.planReviewed,
     showPlan: currentPlan !== null || planMode || planPending,
     bashRunning: backgroundTasks.bash.filter((task) => task.state === "run").length,
     subagentsRunning: backgroundTasks.subagents.filter((task) => task.state === "run").length,
@@ -84,7 +106,7 @@ export function leadTabLink(state: PanelState, visible: boolean, onOpen: () => v
   return { open: !!tab, shown: !!tab && visible && state.active === tab.key, onOpen };
 }
 
-export function DockWork({ sessionId, cwd, ccSessionId, items, history, loading, returnFocusTo, live, lead, leadTab }: {
+export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts, history, loading, returnFocusTo, live, lead, leadTab }: {
   sessionId: number;
   /// 对话窗已经取好的 Lead 任务（和侧边面板的 Lead 页签共用一份）。不给就自己取（单测、旧调用）。
   lead?: LeadTaskState;
@@ -97,11 +119,15 @@ export function DockWork({ sessionId, cwd, ccSessionId, items, history, loading,
   cwd?: string | null;
   /// 会话的 cc_session_id：Lead 任务只给认领它的会话看。
   ccSessionId?: string | null;
-  items: ChatItem[];
+  /** 终端会话：时间线 ChatItem，下面现算。 */
+  items?: ChatItem[];
+  /** 对话会话：由日志条目算好的（chatsession/journalFacts），给了就不读 items。 */
+  facts?: DockFacts;
   history: Pick<ChatHistory, "plan" | "agentModes" | "pendingReview" | "todos"> | null;
   loading: boolean;
 }) {
   const t = useT();
+  const items = givenItems ?? NO_ITEMS;
   const [panel, setPanel] = useState<Panel | null>(null);
   const toggle = (next: Panel) => setPanel((current) => (current === next ? null : next));
   // 外面给了就不再自己轮询（cwd 传空，hook 不发请求）。
@@ -144,8 +170,8 @@ export function DockWork({ sessionId, cwd, ccSessionId, items, history, loading,
     return out;
   }), [sessionId]);
   const transcriptTodos = useMemo(
-    () => buildTranscriptTodos(items, lastUserIdx, taskUpdateCacheRef.current),
-    [items, lastUserIdx],
+    () => facts ? facts.todos : buildTranscriptTodos(items, lastUserIdx, taskUpdateCacheRef.current),
+    [facts, items, lastUserIdx],
   );
   // DB 快照(旧版 TodoWrite/kimi 的 TodoList,hook 路线仍通)优先;空则用 transcript 重建的
   // (claude 新版唯一来源)。
@@ -153,10 +179,10 @@ export function DockWork({ sessionId, cwd, ccSessionId, items, history, loading,
 
   const planMode = (history?.agentModes ?? []).some((mode) => mode.value === "plan");
   const planPending = history?.pendingReview === "plan";
-  const { backgroundTasks, currentPlan, showPlan, bashRunning, subagentsRunning } = useMemo(
-    () => dockEntries({ items, plan: history?.plan, planMode, planPending, live }),
+  const { backgroundTasks, currentPlan, planReviewed, showPlan, bashRunning, subagentsRunning } = useMemo(
+    () => dockEntries({ items, facts, plan: history?.plan, planMode, planPending, live }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- live 是每次渲染新建的对象，按它的两个字段比
-    [items, history?.plan, planMode, planPending, live?.activity, live?.alive],
+    [items, facts, history?.plan, planMode, planPending, live?.activity, live?.alive],
   );
 
   // 开着的面板：Esc 关（走层栈，审批卡的 Esc 不抢）；点面板外关（对照 Kimi 的 ChatDock）。
@@ -212,7 +238,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items, history, loading,
   const close = () => setPanel(null);
   const openLeadInPanel = leadTab ? () => { setPanel(null); leadTab.onOpen(); } : undefined;
   const openPanel = panel === "lead" && leadTask && !leadInPanel ? <LeadPanel task={leadTask} onClose={close} onOpenInPanel={openLeadInPanel} />
-    : panel === "plan" && showPlan ? <PlanPanel plan={currentPlan} pending={planPending} onClose={close} />
+    : panel === "plan" && showPlan ? <PlanPanel plan={currentPlan} pending={planPending} reviewed={planReviewed} onClose={close} />
     : panel === "todos" && todos.length > 0 ? (
       <div className="dock-work-panel panel-todos">
         <div className="dock-work-head">

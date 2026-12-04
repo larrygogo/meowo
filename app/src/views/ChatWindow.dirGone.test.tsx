@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// 目录已删的 CLI 会话恢复不了，取消「终端会话套对话页」后照旧给只读回看（cliTerminalOnly）。这里走产品路径，不打开旧页开关。
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 // 目录已删除的会话（worktree 合并后被清理、目录被手动删了；2026-11-18 手机实拍）：打开照常看历史，
@@ -136,11 +137,11 @@ describe("目录已删除的会话", () => {
     expect(reopen.getAttribute("title")).toBe(zh.chat.dirGoneNoReopen);
   });
 
-  it("进程还连着（目录被删时进程仍在）：照常可写，不显示只读说明", async () => {
+  it("进程还连着（Meowo 托管着终端，目录被删时进程仍在）：就是终端画面，不显示只读说明", async () => {
     history = { cwdMissing: true, status: "running", connected: true, ptyManaged: true };
     render(<ChatWindow />);
-    await waitFor(() => expect(document.querySelector(".chat-compose textarea")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".chat-window")!.className).toContain("is-terminal"));
     expect(screen.queryByText(zh.chat.dirGoneBanner)).toBeNull();
-    expect((document.querySelector(".chat-compose textarea") as HTMLTextAreaElement).disabled).toBe(false);
+    expect(screen.queryByTestId("compose-dir-gone")).toBeNull();
   });
 });

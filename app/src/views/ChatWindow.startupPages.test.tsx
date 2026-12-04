@@ -1,6 +1,8 @@
 // Claude 启动阶段的全屏确认页在对话页出选择卡（验收 27）；进程换代后上一个进程留下的提示条清掉。
 // 屏幕样本是真机抓的（test/fixtures/startup-frames.json，隔离配置目录，见文件里的 note）。
-import { describe, expect, it } from "vitest";
+import { vi, describe, expect, it } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { adapter, eventListeners, invoke, terminalProps } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";

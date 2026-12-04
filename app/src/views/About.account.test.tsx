@@ -240,14 +240,15 @@ describe("AccountSection agent 卡", () => {
     );
     render(<AccountSection />);
     const codexRow = await screen.findByTestId("agent-row-codex");
-    // claude 在这里设成不支持对话界面：不给分段，同一位置写「仅终端」，悬停说原因（不是静默没有）。
+    // claude 在这里设成不支持对话界面：不给分段，同一位置写「仅 CLI」，悬停说原因（不是静默没有）。
     expect(screen.getByTestId("agent-row-claude").querySelector(".agent-row-ctrls .seg")).toBeNull();
     const termOnly = screen.getByTestId("agent-terminal-only-claude");
     expect(termOnly.textContent).toBe(zh.account.rosterTerminalOnly);
     expect(termOnly.getAttribute("title")).toBe(zh.account.rosterTerminalOnlyHint("Claude Code"));
     expect(within(codexRow).queryByTestId("agent-terminal-only-codex")).toBeNull();
-    fireEvent.click(within(codexRow).getByRole("radio", { name: zh.account.rosterOpenChat }));
-    await waitFor(() => expect(api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ agent_ui: { codex: "chat" } })));
+    // 全局默认是对话：选 CLI 才单独记下这家，再选回对话就去掉这家的键、跟着全局默认走。
+    fireEvent.click(within(codexRow).getByRole("radio", { name: zh.account.rosterOpenTerminal }));
+    await waitFor(() => expect(api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ agent_ui: { codex: "terminal" } })));
     // 分段在行头里，点它不展开这一行。
     expect(screen.queryByTestId("agent-card-codex")).toBeNull();
 
@@ -1814,7 +1815,7 @@ describe("AccountSection 版本与更新", () => {
     }>,
   ) => api.checkAgentUpdates.mockResolvedValue(list);
 
-  it("CLI 低于对话界面的最低版本：不给切换，写「仅终端」并说要几版以上", async () => {
+  it("CLI 低于对话界面的最低版本：不给切换，写「仅 CLI」并说要几版以上", async () => {
     api.listAgents.mockResolvedValue(descriptors(["antigravity", "kimi"]));
     const local = [
       { provider: "antigravity", installed_version: "agy 1.5.4", latest_version: null, update_available: false },

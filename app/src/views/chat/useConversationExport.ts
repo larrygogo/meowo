@@ -2,15 +2,18 @@
 /// Markdown / 仅复制最终总结 / 导出会话」）。内容规则见 exportMarkdown。
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { agentName, exportTextFile, type AgentDescriptor, type ChatItem } from "../../api";
+import { useMemo } from "react";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { copyPlainText } from "./clipboard";
 import { remoteUi } from "../../remoteMode";
-import { finalAnswer, transcriptMarkdown } from "./exportMarkdown";
+import { conversationLinesOfChat, finalLine, linesMarkdown, type ConversationLine } from "./exportMarkdown";
 
-export function useConversationExport({ items, title, provider, agents, onNotice, onError }: {
-  /** 已渲染的时间线（含接续的前序段）。 */
+export function useConversationExport({ items, conversation, title, provider, agents, onNotice, onError }: {
+  /** 终端会话：已渲染的时间线（含接续的前序段）。 */
   items: readonly ChatItem[];
+  /** 对话会话：由日志条目换好的（chatsession/journalFacts），给了就不读 items。hasContent 是时间线上画没画出东西。 */
+  conversation?: { lines: readonly ConversationLine[]; hasContent: boolean } | null;
   title: string | null | undefined;
   provider: string | null | undefined;
   agents: readonly AgentDescriptor[] | null;
@@ -18,7 +21,8 @@ export function useConversationExport({ items, title, provider, agents, onNotice
   onError: (message: string) => void;
 }) {
   const t = useT();
-  const markdown = () => transcriptMarkdown(items, {
+  const lines = useMemo(() => conversation?.lines ?? conversationLinesOfChat(items), [conversation, items]);
+  const markdown = () => linesMarkdown(lines, {
     title: title || t.chat.title,
     user: t.chat.exportYou,
     agent: provider ? agentName([...(agents ?? [])], provider) : t.chat.title,
@@ -27,7 +31,7 @@ export function useConversationExport({ items, title, provider, agents, onNotice
     void copyPlainText(markdown()).then((ok) => onNotice(ok ? t.chat.conversationCopied : t.chat.copyFailed));
   };
   const copyFinalAnswer = () => {
-    const text = finalAnswer(items);
+    const text = finalLine(lines);
     if (!text) return;
     void copyPlainText(text).then((ok) => onNotice(ok ? t.chat.finalAnswerCopied : t.chat.copyFailed));
   };
@@ -61,8 +65,8 @@ export function useConversationExport({ items, title, provider, agents, onNotice
   };
   return {
     /** 有内容可复制 / 导出（菜单项据此显隐）。 */
-    hasContent: items.length > 0,
-    hasFinalAnswer: finalAnswer(items) !== null,
+    hasContent: conversation ? conversation.hasContent : items.length > 0,
+    hasFinalAnswer: finalLine(lines) !== null,
     copyConversation,
     copyFinalAnswer,
     exportConversation,

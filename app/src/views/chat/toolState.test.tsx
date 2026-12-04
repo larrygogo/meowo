@@ -90,17 +90,19 @@ describe("没有回执的工具调用", () => {
 });
 
 describe("等待审批时的过程块", () => {
-  it("不收起，未批准的调用不计入「已运行」，那一行写待批准；回合停掉后才收起并单列已中断", () => {
+  it("收着，组头写待批准，未批准的调用不计入「已运行」，那一行写待批准；回合停掉后单列已中断", () => {
     // claude 样本：读文件、跑命令都完成了，写文件的调用刚发出（正卡在审批上）。
     const items = upTo("claude", (item) => item.type === "tool_use" && item.kind === "write");
     const view = show(items, "waiting");
     const fold = () => view.container.querySelector<HTMLElement>(".turn-fold")!;
-    expect(fold().classList.contains("is-open")).toBe(true);
+    // 运行中、等批准都收着（2026-12-04 改：原先进行中展开），组头说清卡在哪。
+    expect(fold().classList.contains("is-open")).toBe(false);
     expect(fold().querySelector(".turn-fold-lead")?.textContent).toBe("待批准");
     const summary = () => fold().querySelector(".turn-fold-summary")?.textContent ?? "";
     expect(summary()).toContain("读取了 1 个文件");
     expect(summary()).toContain("已运行 1 条命令");
     expect(summary()).not.toContain("已写入");
+    openFolds(view.container);
     const row = lastTool(view.container);
     expect(row.getAttribute("data-state")).toBe("waiting");
     expect(row.querySelector(".chat-tool-verb")?.textContent).toBe("写入");
@@ -110,29 +112,32 @@ describe("等待审批时的过程块", () => {
     expect(view.container.textContent).not.toContain("运行中…");
     expect(view.container.textContent).not.toContain("正在执行");
 
-    // 用户拒绝、回合停了：这次调用没跑，过程块收起，摘要照实说 1 次已中断。
+    // 用户拒绝、回合停了：这次调用没跑，摘要照实说 1 次已中断（读者点开过的保持开着）。
     view.rerender(
       <ChatCwdContext.Provider value={null}>
         <Transcript sessionId={7} items={items} activity="idle" alive />
       </ChatCwdContext.Provider>,
     );
-    expect(fold().classList.contains("is-open")).toBe(false);
+    expect(fold().classList.contains("is-open")).toBe(true);
     expect(summary()).toContain("1 次已中断");
     expect(summary()).not.toContain("已写入");
   });
 
-  it("先说话再调用工具时同样算进行中：过程块不收起，不把在跑、待批准的调用写成已中断", () => {
+  it("先说话再调用工具时同样算进行中：组头写进行时，不把在跑、待批准的调用写成已中断", () => {
     // kimi 样本：先有一段正文，然后才是工具调用，截到第二条命令刚发出（最常见的顺序：先说要做什么再动手）。
     // 此前只看「这一段有没有正文」，有正文就当过程已结束：命令还在跑，过程块却收起并写着「1 次已中断」。
     const items = upTo("kimi", (item) => item.type === "tool_use" && item.kind === "run" && item.summary.includes("cargo test"));
     expect(items.findIndex((item) => item.type === "assistant_text" || item.type === "assistant_delta")).toBeLessThan(items.findIndex((item) => item.type === "tool_use"));
-    for (const [activity, lead, state] of [["running", "正在运行命令", "running"], ["waiting", "待批准", "waiting"]] as const) {
+    for (const [activity, head, state] of [["running", ".turn-fold-sentence", "running"], ["waiting", ".turn-fold-lead", "waiting"]] as const) {
       const view = show(items, activity);
       const fold = view.container.querySelector<HTMLElement>(".turn-fold")!;
-      expect(fold.classList.contains("is-open"), activity).toBe(true);
+      expect(fold.classList.contains("is-open"), activity).toBe(false);
       expect(fold.classList.contains("is-running"), activity).toBe(true);
-      expect(fold.querySelector(".turn-fold-lead")?.textContent).toBe(lead);
-      expect(fold.querySelector(".turn-fold-summary")?.textContent).not.toContain("已中断");
+      // 在跑：一句进行时的计数（在跑的那条也算进去）加最新调用；等批准：写待批准。
+      expect(fold.querySelector(head)?.textContent, activity).toMatch(activity === "running" ? /^正在.*运行 \d+ 条命令/ : /^待批准$/);
+      if (activity === "running") expect(fold.querySelector(".turn-fold-latest")?.textContent).toContain("cargo test");
+      expect(fold.querySelector(".turn-fold-head")?.textContent).not.toContain("已中断");
+      openFolds(view.container);
       expect(lastTool(view.container).getAttribute("data-state")).toBe(state);
       view.unmount();
       resetFoldMemory();
@@ -148,6 +153,7 @@ describe("等待审批时的过程块", () => {
     // 截图自验发现：这两个词原先只在展开区里，行默认是收起的，等于没说。
     const items = upTo("claude", (item) => item.type === "tool_use" && item.kind === "write");
     const waiting = show(items, "waiting");
+    openFolds(waiting.container);
     const label = (root: HTMLElement) => lastTool(root).querySelector(":scope > summary > .chat-tool-status");
     expect(lastTool(waiting.container).hasAttribute("open")).toBe(false);
     expect(label(waiting.container)?.textContent).toBe("待批准");
@@ -240,6 +246,7 @@ describe("思考中", () => {
         <Transcript sessionId={7} items={reduceChatEvents(thinking, all.slice(at + 1, at + 2), false)} activity="running" alive />
       </ChatCwdContext.Provider>,
     );
+    openFolds(view.container);
     expect(label()).toContain("思考过程");
     expect(label()).not.toContain("思考中");
 

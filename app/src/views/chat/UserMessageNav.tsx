@@ -23,20 +23,26 @@ export function userNavEntries(items: readonly ChatItem[]): UserNavEntry[] {
       out.push({ id: item.id, label: "", kind: "image" });
       continue;
     }
-    const parts = parseUserText(item.text);
-    if (parts.local && parts.commands.length > 0) {
-      const { name, args } = parts.commands[0];
-      const command = name.startsWith("/") ? name : `/${name}`;
-      out.push({ id: item.id, label: args ? `${command} ${args}` : command, kind: "command" });
-      continue;
-    }
-    const { body, images } = splitUserText(parts.text);
-    // CLI 粘贴图片在正文里留的 `[Image #N]` 占位符不是用户写的字，目录里去掉（用户实拍）。
-    const label = body.replace(/\[Image #\d+\]/g, " ").replace(/\s+/g, " ").trim();
-    if (label) out.push({ id: item.id, label, kind: "text" });
-    else if (images.length > 0 || /\[Image #\d+\]/.test(body)) out.push({ id: item.id, label: "", kind: "image" });
+    const entry = userNavEntry(item.id, item.text);
+    if (entry) out.push(entry);
   }
   return out;
+}
+
+/// 一条用户消息的导航项（纯图片消息不在这里并组，调用方按自己的时间线决定）。没东西可写返回 null。
+export function userNavEntry(id: string, text: string): UserNavEntry | null {
+  const parts = parseUserText(text);
+  if (parts.local && parts.commands.length > 0) {
+    const { name, args } = parts.commands[0];
+    const command = name.startsWith("/") ? name : `/${name}`;
+    return { id, label: args ? `${command} ${args}` : command, kind: "command" };
+  }
+  const { body, images } = splitUserText(parts.text);
+  // CLI 粘贴图片在正文里留的 `[Image #N]` 占位符不是用户写的字，目录里去掉（用户实拍）。
+  const label = body.replace(/\[Image #\d+\]/g, " ").replace(/\s+/g, " ").trim();
+  if (label) return { id, label, kind: "text" };
+  if (images.length > 0 || /\[Image #\d+\]/.test(body)) return { id, label: "", kind: "image" };
+  return null;
 }
 
 /// 竖条贴在阅读列右侧的最小留白：标题要在这段空白里滑出来，不够就改贴窗口右缘、
@@ -63,12 +69,14 @@ const navHiddenNow = () => typeof window.matchMedia === "function" && window.mat
 /// 弹出列表」的形态）：阅读列右侧一列 3px 竖条，平时半透明；悬停整列不透明，标题从竖条
 /// 旁原地滑出，不弹卡片；当前读到的那条竖条加深，悬停的那条变强调色。点一条跳到它。
 /// 绝对定位在 .chat-main（position: relative）里、贴着滚动区，不随内容滚走。
-export const UserMessageNav = memo(function UserMessageNav({ items, scrollRef }: {
-  items: readonly ChatItem[];
+/// 终端会话给 items（按上面的规则换算）；对话会话给已经算好的 entries（读日志条目，见 chatsession/journalFacts）。
+export const UserMessageNav = memo(function UserMessageNav({ items, entries: given, scrollRef }: {
+  items?: readonly ChatItem[];
+  entries?: readonly UserNavEntry[];
   scrollRef: RefObject<HTMLElement>;
 }) {
   const t = useT();
-  const entries = useMemo(() => userNavEntries(items), [items]);
+  const entries = useMemo(() => given ?? userNavEntries(items ?? []), [given, items]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [box, setBox] = useState<{ top: number; height: number; left: number | null; expand: number } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);

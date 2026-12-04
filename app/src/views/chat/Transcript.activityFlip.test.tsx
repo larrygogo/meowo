@@ -70,7 +70,8 @@ describe("活动态翻转", () => {
     expect(earlier.length).toBeGreaterThan(8);
     const view = render(ui(items, "running", foldTurns));
     // 首次渲染时之前的回合里确实有过程块与改动卡。
-    expect(renders.ids.filter((id) => !inLastTurn.has(id)).length).toBeGreaterThan(4);
+    // 开着消息自动折叠时之前的回合大多收起（只干活没说话的也收），过程块不画，数目少一些。
+    expect(renders.ids.filter((id) => !inLastTurn.has(id)).length).toBeGreaterThan(foldTurns ? 2 : 4);
     for (const next of ["waiting", "running", "idle", "running"] as const) {
       renders.ids = [];
       view.rerender(ui(items, next, foldTurns));

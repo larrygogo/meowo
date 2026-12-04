@@ -7,7 +7,7 @@ exports[`五家回放：真实会话样本 → 解析 → 归并 → 渲染 > cl
 工具[done]｜读取｜C:/Users/user/AppData/Local/Temp/claude/7d909b5a4c1b8b4f/152e4c8e-4b74-4…｜读取了 62 行｜读取了 62 行
 工具[done]｜运行｜gh issue view 24649 --repo pingdotgg/t3code --json title,state,createdAt…｜｜
 工具[done]｜写入｜.lead/20261114-chat-consistency/ SPEC.md｜+13｜
-工具[error]｜运行｜cd /c/Users/user/Desktop/workspace && ls -d meowo-chat-* 2>&1; cd meowo …｜｜退出码 128：meowo-chat-cards
+工具[error]｜运行｜ls -d meowo-chat-* 2>&1; cd meowo && git branch fix/chat-consistency ori…｜｜退出码 128：meowo-chat-cards
 助手｜Meowo 这一路盘点已回来，T3 Code 源码那一路还在跑。等它回来后我把两边按同一套维度对齐，再给结论。
 改动卡｜1 个文件已修改｜.lead/20261114-chat-consistency/SPEC.md+13›
 样本｜claude.15a3c5a2
@@ -20,7 +20,7 @@ exports[`五家回放：真实会话样本 → 解析 → 归并 → 渲染 > cl
 样本｜claude.83386c1d
 图片消息｜1 张｜探针测试图
 样本｜claude.a7bec18a
-工具[interrupted]｜提问｜手机推送用哪条通道？Meowo 手机页现在是普通 HTTP，浏览器通知和网页推送都要求 HTTPS，所以要换路。推送触发时机统一是：会话在等审批…｜｜已中断
+提问回执｜提问已中断：手机推送用哪条通道？Meowo 手机页现在是普通 HTTP，浏览器通知和网页推送都要求 HTTPS，所以要换路。推送触发时机统一是：会话在等审批…
 样本｜claude.b93ca755
 工具[done]｜搜索｜添加账号|运行中的会话可在切换后 app\\src｜找到 5 条结果｜找到 5 条结果
 样本｜claude.e903be8f

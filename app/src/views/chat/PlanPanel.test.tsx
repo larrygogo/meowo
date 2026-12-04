@@ -5,7 +5,7 @@ import type { ChatItem } from "../../api";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 
-import { latestPlan, PlanPanel } from "./PlanPanel";
+import { latestPlan, latestPlanReviewed, PlanNote, PlanPanel } from "./PlanPanel";
 import { visibleText } from "../../test/visibleText";
 
 const items: ChatItem[] = [
@@ -49,5 +49,24 @@ describe("PlanPanel 计划文档", () => {
     render(<PlanPanel plan={null} pending={false} onClose={() => {}} />);
     expect(screen.getByText("计划模式已开启，写出的计划会显示在这里")).toBeTruthy();
     expect(screen.queryByText("已通过")).toBeNull();
+  });
+});
+
+describe("Agent 自己更新的计划（update_plan）", () => {
+  const note = { type: "tool_use", id: "plan-n", timestamp: null, name: "update_plan", kind: "other", summary: "加 README", plan: "1. 加 README\n2. 写用法" } satisfies ChatItem;
+
+  it("面板不写「已通过」：没有审批这回事", () => {
+    expect(latestPlanReviewed([...items, note])).toBe(false);
+    expect(latestPlanReviewed(items)).toBe(true);
+    render(<PlanPanel plan={latestPlan([...items, note])} pending={false} reviewed={false} onClose={() => {}} />);
+    expect(screen.queryByText("已通过")).toBeNull();
+    expect(screen.getByText(visibleText("加 README"))).toBeTruthy();
+  });
+
+  it("时间线计划卡直接显示正文，不是命令行", () => {
+    const { container } = render(<PlanNote item={note} />);
+    expect(container.querySelector(".chat-plan-note")).toBeTruthy();
+    expect(screen.getByText(visibleText("写用法"))).toBeTruthy();
+    expect(container.textContent).not.toContain("无输出");
   });
 });

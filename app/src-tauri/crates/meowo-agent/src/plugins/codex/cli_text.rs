@@ -65,6 +65,12 @@ pub(super) static DEPS: &[D] = &[
         "0.167.2 `codex --version` 首行原样（2026-11-14 本机）；0.166.0 是 `codex-cli 0.166.0`（research-cli-drift X2）。parse_cli_semver 取首行里第一个 X.Y.Z 词，前缀变了也要回来确认版本号还取得到",
     ),
     D::record(
+        "record:parent_turn_id",
+        "parent_turn_id",
+        r#"{"type":"event_msg","payload":{"type":"task_started","turn_attribution":{"turn_id":"01a237bf-13ae","parent_turn_id":"01a237bf-011e","initiating_agent_path":"/root"},"turn_id":"01a237bf-13ae"}}"#,
+        "0.173.0 子线程 rollout 实样（分叉的子线程自己的第一个回合，之前是复制来的父会话历史；展开子任务块据此去掉继承段）",
+    ),
+    D::record(
         "record:ContextCompaction",
         "ContextCompaction",
         r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"ContextCompaction","id":"01a13e21"}}}"#,

@@ -1,7 +1,9 @@
 // 输入法确认候选词的那一下回车不能把消息发出去（走查输入 A7）。WebKit（macOS、iOS）上这一下回车的
 // isComposing 已经是 false，只有 keyCode 还是 229；对话窗输入框与贴纸输入共用 imeComposing 这个助手。
 // 夹具与 mock 见 chatWindow.harness.tsx（必须先于 ./ChatWindow 导入）。
-import { describe, expect, it } from "vitest";
+import { vi, describe, expect, it } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { adapter, chatUiReady } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";

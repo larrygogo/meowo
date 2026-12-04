@@ -30,6 +30,7 @@ export const store: Store = {
     profile_switch_running: "ask",
     usage_polling_disabled: [],
     agent_ui: {},
+    agent_default_ui: "chat",
     hooks_off: [],
     preview_enabled: true,
     click_through_enabled: false,
@@ -61,11 +62,11 @@ export const store: Store = {
     keep_awake_while_running: true,
     keep_awake_for_lead_gate: true,
     notification_sound: true,
-    chat_turn_folding: false,
+    chat_fold_turns: true,
   },
 };
 
-const DEMO_INSTALLED_AGENTS = [
+export const DEMO_INSTALLED_AGENTS = [
   { id: "claude", display_name: "Claude Code", installed: true, supports_profiles: true, supports_account: true, install_mode: "app" },
   { id: "codex", display_name: "Codex", installed: true, install_mode: "app" },
   { id: "kimi", display_name: "Kimi Code", installed: true, install_mode: "app" },

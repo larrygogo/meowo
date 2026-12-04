@@ -170,7 +170,7 @@ describe("agent 发来的图片消息", () => {
 
 describe("工具行的图片", () => {
   it("任何类别的回执里有图片引用行都露缩略图（不只其他类）", () => {
-    render(<ToolActivity item={{ type: "tool_use", id: "b", timestamp: null, name: "Bash", kind: "run", summary: "node shot.js" }} result={result("b", `saved\n[Image: source: ${IMG}]`)} />);
+    render(<ToolActivity item={{ id: "b", timestamp: null, name: "Bash", kind: "run", summary: "node shot.js" }} result={result("b", `saved\n[Image: source: ${IMG}]`)} />);
     expect(document.querySelector(".chat-tool-media img")?.getAttribute("src")).toBe(`asset://local/${IMG}`);
     expect(document.body.textContent).not.toContain("[Image: source:");
   });
@@ -178,7 +178,7 @@ describe("工具行的图片", () => {
   it("回执里指向网络共享的引用行不进 asset 协议（不发起 SMB），显示成读不到", () => {
     for (const forged of ["//attacker/s/x.png", "\\\\attacker\\s\\y.png", "file://attacker/s/z.png"]) {
       cleanup();
-      render(<ToolActivity item={{ type: "tool_use", id: "f", timestamp: null, name: "Bash", kind: "run", summary: "curl" }} result={result("f", `page
+      render(<ToolActivity item={{ id: "f", timestamp: null, name: "Bash", kind: "run", summary: "curl" }} result={result("f", `page
 [Image: source: ${forged}]`)} />);
       act(() => FakeObserver.all.forEach((o) => o.fire()));
       expect(document.querySelector("img[src*='attacker']"), forged).toBeNull();
@@ -188,7 +188,7 @@ describe("工具行的图片", () => {
 
   it("读图片：行尾写「图片」，显示图不露路径", () => {
     render(<ToolActivity
-      item={{ type: "tool_use", id: "r", timestamp: null, name: "Read", kind: "read", summary: "a.png", detail: { kind: "read", path: "C:\\dev\\a.png", offset: null, limit: null } }}
+      item={{ id: "r", timestamp: null, name: "Read", kind: "read", summary: "a.png", detail: { kind: "read", path: "C:\\dev\\a.png", offset: null, limit: null } }}
       result={result("r", `[Image: source: ${IMG}]`)} />);
     expect(document.querySelector(".chat-tool-count")?.textContent).toBe("图片");
     expect(document.querySelector(".chat-tool-media img")).toBeTruthy();
@@ -200,7 +200,7 @@ describe("工具行的图片", () => {
     render(
       <ChatCwdContext.Provider value={CWD}>
         <ToolActivity
-          item={{ type: "tool_use", id: "w", timestamp: null, name: "Write", kind: "write", summary: `icon.${ext}`, detail: { kind: "write", path: `C:\\dev\\icon.${ext}`, content: "", lines: 0, truncated: false } }}
+          item={{ id: "w", timestamp: null, name: "Write", kind: "write", summary: `icon.${ext}`, detail: { kind: "write", path: `C:\\dev\\icon.${ext}`, content: "", lines: 0, truncated: false } }}
           result={result("w", "ok")} />
       </ChatCwdContext.Provider>,
     );
@@ -238,14 +238,14 @@ describe("工具行的图片", () => {
   it("旧数据（回执没有引用行）才按 detail.path 现解析", async () => {
     vi.mocked(resolveChatImage).mockResolvedValue({ path: "C:\\Users\\me\\.meowo\\images\\local\\logo.png" });
     render(<ChatCwdContext.Provider value={CWD}><ToolActivity
-      item={{ type: "tool_use", id: "w0", timestamp: null, name: "Write", kind: "write", summary: "logo.png", detail: { kind: "write", path: "C:\\dev\\logo.png", content: "", lines: 0, truncated: false } }}
+      item={{ id: "w0", timestamp: null, name: "Write", kind: "write", summary: "logo.png", detail: { kind: "write", path: "C:\\dev\\logo.png", content: "", lines: 0, truncated: false } }}
       result={result("w0", "File written")} /></ChatCwdContext.Provider>);
     await act(async () => {});
     expect(resolveChatImage).toHaveBeenCalledWith("C:\\dev\\logo.png", "C:\\dev", null);
   });
 
   it("写 .ts 不露缩略图，失败的写入也不露", () => {
-    render(<ToolActivity item={{ type: "tool_use", id: "w2", timestamp: null, name: "Write", kind: "write", summary: "a.ts", detail: { kind: "write", path: "C:\\dev\\a.ts", content: "x", lines: 1, truncated: false } }} result={result("w2", "ok")} />);
+    render(<ToolActivity item={{ id: "w2", timestamp: null, name: "Write", kind: "write", summary: "a.ts", detail: { kind: "write", path: "C:\\dev\\a.ts", content: "x", lines: 1, truncated: false } }} result={result("w2", "ok")} />);
     expect(document.querySelector(".chat-tool-media")).toBeNull();
     expect(resolveChatImage).not.toHaveBeenCalled();
   });

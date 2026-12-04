@@ -73,7 +73,8 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
         onClick={() => setOpen(!open)}
       >
         {icon && <span className="chat-mode-icon" aria-hidden="true">{icon}</span>}
-        {current?.icon && <span className="chat-model-icon" aria-hidden="true">{current.icon}</span>}
+        {/* 按钮自带图标（模式类，随选中档变）时不再叠选中项的图标，否则会并排两个同类图标。 */}
+        {!icon && current?.icon && <span className="chat-model-icon" aria-hidden="true">{current.icon}</span>}
         <span className="chat-model-label">{current?.short ?? current?.label ?? ""}</span>
         <Chevron />
       </button>

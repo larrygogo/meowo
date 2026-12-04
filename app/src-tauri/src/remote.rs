@@ -150,6 +150,9 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "set_push_paused",
     // 对话流
     "get_chat_history",
+    // 对话日志（只读）：手机页与桌面用同一条只读日志的时间线。
+    "chat_journal_snapshot",
+    "chat_journal_since",
     "get_subagent_transcript",
     // 子任务面板的 token 与最初委派的说明（只读侧车）：不放行时手机上续上的子代理名字退回消息正文。
     "probe_subagent_states",
@@ -170,6 +173,14 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "stop_managed_terminal",
     "attach_background_session",
     "send_background_prompt",
+    // 对话界面会话（没有终端）：发消息、中断、结束 /「在终端继续」、恢复、/clear。
+    "send_acp_prompt",
+    "cancel_acp_turn",
+    "stop_acp_session",
+    "reopen_chat_session",
+    "continue_in_chat",
+    "clear_chat_context",
+    "fork_chat_session",
     "session_launch_selections",
     "set_session_launch_selection",
     // 审批/交互提问
@@ -195,6 +206,7 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "prompt_queue_finish",
     "prompt_queue_reorder",
     "prompt_queue_retry",
+    "prompt_queue_release",
     "prompt_queue_orphans",
     "prompt_queue_restore_orphan",
     // 回合快照：目录和文件只能从该会话已登记的 checkpoint 反查，恢复前服务端再查忙闲。
@@ -205,6 +217,8 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "checkpoint_undo",
     // 新建会话
     "list_agents",
+    // 本机 CLI 版本（只读、不联网）：新建面板判断「对话」能不能选，版本不够对话界面的那家只能 CLI（redteam-2）。
+    "installed_agent_versions",
     "agent_chat_ui",
     "agent_models",
     "agent_model_catalog",
@@ -1454,6 +1468,14 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
                     .await,
             )
         }
+        "chat_journal_snapshot" => {
+            let a = args!(ChatJournalSnapshotArgs);
+            reply(crate::journal::chat_journal_snapshot(a.session_id, a.before).await)
+        }
+        "chat_journal_since" => {
+            let a = args!(ChatJournalSinceArgs);
+            reply(crate::journal::chat_journal_since(a.session_id, a.cursor).await)
+        }
         "get_subagent_transcript" => {
             let a = args!(GetSubagentTranscriptArgs);
             reply(crate::chat::get_subagent_transcript(state, a.session_id, a.tool_use_id).await)
@@ -1556,6 +1578,34 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         "attach_background_session" => {
             let a = args!(SessionArg);
             reply(crate::managed_terminal::attach_background_session(state, a.session_id).await)
+        }
+        "send_acp_prompt" => {
+            let a = args!(SendAcpPromptArgs);
+            reply(crate::acp::send_acp_prompt(app.clone(), a.session_id, a.text).await)
+        }
+        "cancel_acp_turn" => {
+            let a = args!(SessionArg);
+            reply(crate::acp::cancel_acp_turn(a.session_id).await)
+        }
+        "stop_acp_session" => {
+            let a = args!(StopAcpSessionArgs);
+            reply(crate::acp::stop_acp_session(a.session_id, a.for_terminal).await)
+        }
+        "reopen_chat_session" => {
+            let a = args!(SessionArg);
+            reply(crate::terminal::reopen_chat_session(app.clone(), state, a.session_id).await)
+        }
+        "continue_in_chat" => {
+            let a = args!(SessionArg);
+            reply(crate::terminal::continue_in_chat(app.clone(), state, a.session_id).await)
+        }
+        "clear_chat_context" => {
+            let a = args!(SessionArg);
+            reply(crate::terminal::clear_chat_context(app.clone(), state, a.session_id).await)
+        }
+        "fork_chat_session" => {
+            let a = args!(SessionArg);
+            reply(crate::terminal::fork_chat_session(app.clone(), state, a.session_id).await)
         }
         "send_background_prompt" => {
             let a = args!(SendBackgroundPromptArgs);
@@ -1704,7 +1754,12 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
             let a = args!(PromptQueueEntryArgs);
             reply(crate::prompt_queue::prompt_queue_retry(app.clone(), state, a.session_id, a.id))
         }
+        "prompt_queue_release" => {
+            let a = args!(SessionArg);
+            reply(crate::prompt_queue::prompt_queue_release(app.clone(), state, a.session_id))
+        }
         "list_agents" => reply_ok(crate::list_agents().await),
+        "installed_agent_versions" => reply_ok(crate::agent_updates::installed_agent_versions().await),
         "agent_chat_ui" => {
             let a = args!(AgentChatUiArgs);
             reply_ok(crate::agent_chat_ui(a.provider, a.cwd, a.session_id).await)
@@ -2451,6 +2506,8 @@ Connection: close
             "save_delivered_file",
             // 终端路径定位不限 cwd，更不能让手机端触发。
             "reveal_terminal_path",
+            // 探宿主磁盘上任意路径在不在，同理只给桌面（手机端正文里的路径本来就不做成链接）。
+            "terminal_paths_exist",
             "open_attached_terminal",
             "open_chat_window",
             "confirm_dialog",
@@ -3182,6 +3239,13 @@ Connection: close
                 br#"{"sessionId":7,"offset":0,"full":true,"before":100}"#,
             )
             .map(|_| ()),
+            // api.ts chatJournalSnapshot（before 缺省传 null）
+            "chat_journal_snapshot" => {
+                parse::<ChatJournalSnapshotArgs>(br#"{"sessionId":7,"before":null}"#).map(|_| ())
+            }
+            "chat_journal_since" => {
+                parse::<ChatJournalSinceArgs>(br#"{"sessionId":7,"cursor":12}"#).map(|_| ())
+            }
             // api.ts:193
             "get_subagent_transcript" => {
                 parse::<GetSubagentTranscriptArgs>(br#"{"sessionId":7,"toolUseId":"tu-1"}"#)
@@ -3218,6 +3282,13 @@ Connection: close
             // api.ts:339
             "send_background_prompt" => {
                 parse::<SendBackgroundPromptArgs>(br#"{"sessionId":7,"text":"go on"}"#).map(|_| ())
+            }
+            // api.ts sendAcpPrompt / stopAcpSession
+            "send_acp_prompt" => {
+                parse::<SendAcpPromptArgs>(br#"{"sessionId":7,"text":"/compact"}"#).map(|_| ())
+            }
+            "stop_acp_session" => {
+                parse::<StopAcpSessionArgs>(br#"{"sessionId":7,"forTerminal":true}"#).map(|_| ())
             }
             // api.ts:355
             "set_session_launch_selection" => parse::<SetSessionLaunchSelectionArgs>(
@@ -3273,6 +3344,7 @@ Connection: close
             "prompt_queue_cancel" | "prompt_queue_claim" | "prompt_queue_retry" => {
                 parse::<PromptQueueEntryArgs>(br#"{"sessionId":42,"id":1}"#).map(|_| ())
             }
+            "prompt_queue_release" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
             "prompt_queue_finish" => {
                 parse::<PromptQueueFinishArgs>(br#"{"sessionId":42,"id":1,"delivered":true}"#).map(|_| ())
             }
@@ -3363,6 +3435,11 @@ Connection: close
             | "managed_terminal_binding"
             | "managed_terminal_pending_launch"
             | "attach_background_session"
+            | "cancel_acp_turn"
+            | "reopen_chat_session"
+            | "continue_in_chat"
+            | "clear_chat_context"
+            | "fork_chat_session"
             | "session_launch_selections"
             | "pending_interaction"
             | "dismiss_interactive_question" => {
@@ -3375,6 +3452,7 @@ Connection: close
             "get_live_sessions_counts"
             | "awaiting_interaction_sessions"
             | "list_agents"
+            | "installed_agent_versions"
             | "get_settings"
             | "host_os"
             | "file_access_token"

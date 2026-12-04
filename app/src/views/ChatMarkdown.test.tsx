@@ -75,3 +75,32 @@ describe("行内代码在分隔符后可换行", () => {
     expect(container.querySelectorAll("pre wbr").length).toBe(0);
   });
 });
+
+// Orca native-chat 默认不认单个 ~ 为删除线：中文回复里「11-02~11-06」「~/notes」常见，两个单 ~ 之间会被整段划掉。
+describe("单个 ~ 不是删除线", () => {
+  it("日期范围和 ~ 开头的路径照常显示，~~两个~~ 才划掉", async () => {
+    const { render } = await import("@testing-library/react");
+    const { ChatMarkdown } = await import("./ChatMarkdown");
+    const { container } = render(<ChatMarkdown text={"第一周（11-02~11-06）没有周报，笔记在 ~/notes 里。~~作废~~"} />);
+    const struck = [...container.querySelectorAll("del")].map((el) => el.textContent);
+    expect(struck).toEqual(["作废"]);
+    expect(container.textContent).toContain("11-02~11-06");
+  });
+});
+
+// 流式中写了一半的标记：没闭合的 ** 会让后面整段变粗，半截链接露出语法，下一段到了又变回去。
+describe("流式正文先补全半截标记", () => {
+  it("没闭合的粗体、行内代码补上；半截链接只留文字；写完的正文原样", async () => {
+    const { render } = await import("@testing-library/react");
+    const { ChatMarkdown, healStreaming } = await import("./ChatMarkdown");
+    expect(healStreaming("结论是 **加索引")).toBe("结论是 **加索引**");
+    expect(healStreaming("跑 `bun run")).toBe("跑 `bun run`");
+    const live = render(<ChatMarkdown text={"见 [文档](https://exam"} streaming />).container;
+    expect(live.querySelector("a")).toBeNull();
+    expect(live.textContent).toBe("见 文档");
+    const bold = render(<ChatMarkdown text={"结论是 **加索引"} streaming />).container;
+    expect(bold.querySelector("strong")?.textContent).toBe("加索引");
+    const done = render(<ChatMarkdown text={"结论是 **加索引"} />).container;
+    expect(done.querySelector("strong")).toBeNull();
+  });
+});

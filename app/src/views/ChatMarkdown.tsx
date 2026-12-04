@@ -3,7 +3,10 @@ import { useFlash } from "../hooks/useFlash";
 import { ChatCwdContext } from "./chat/chatCwd";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remend from "remend";
+import type { PluggableList } from "unified";
 import { openLink, revealTerminalPath } from "../api";
+import { markPathMissing, usePathExists } from "./pathLinks";
 import { remoteUi } from "../remoteMode";
 import { openInPanel } from "./chat/panelLinks";
 import { openPhonePreview } from "./chat/phonePreview";
@@ -80,7 +83,9 @@ export function keepCjkTail(tree: MdNode): void {
 const remarkKeepCjkTail = () => (tree: MdNode) => keepCjkTail(tree);
 
 /** 文件面板的 FileMarkdown 复用同一份 remark 插件表——渲染规则两处不分叉。 */
-export const PLUGINS = [remarkGfm, remarkTrimCjkAutolinks, remarkKeepCjkTail];
+/// singleTilde:false：单个 `~` 不算删除线，只认 `~~…~~`。中文回复常写「11-02~11-06」「~/notes」这类范围和路径，
+/// 两个单 ~ 之间的整段会被划掉（做法取自 Orca native-chat 的 singleTildeStrikethrough 默认关，MIT）。
+export const PLUGINS: PluggableList = [[remarkGfm, { singleTilde: false }], remarkTrimCjkAutolinks, remarkKeepCjkTail];
 
 /// 超过这个规模的代码块不高亮：hljs 同步跑在渲染路径上，几百 KB 的日志粘贴会卡住
 /// 整窗；纯文本已有滚动限高，大块不上色是可接受的降级。
@@ -373,6 +378,14 @@ export function breakableCode(text: string): ReactNode {
 function RelPathCode({ text }: { text: string }) {
   const cwd = useContext(ChatCwdContext);
   if (!cwd) return <code>{breakableCode(text)}</code>;
+  return <PathCode text={text} cwd={cwd} />;
+}
+
+/// 路径先问在不在（pathLinks.ts），存在才做成链接；不存在、还没问到的是普通代码。原先一律做成链接，点了才在
+/// 句子中间插「路径不存在 ×」（2026-12-04 用户实拍）。
+function PathCode({ text, cwd = "" }: { text: string; cwd?: string }) {
+  const exists = usePathExists(cwd, stripLineSuffix(text.trim()));
+  if (exists !== true) return <code>{breakableCode(text)}</code>;
   return <LinkCode text={text} kind="path" cwd={cwd} />;
 }
 
@@ -392,7 +405,11 @@ function LinkCode({ text, kind, cwd = "" }: { text: string; kind: "url" | "path"
     const preview = kind === "url" ? openPhonePreview(value, t.chat.previewOpening) : null;
     void (preview ?? (kind === "url" ? openLink(value) : revealTerminalPath(cwd, stripLineSuffix(value)))).then(
       () => setFailed(null),
-      (e) => setFailed(formatBackendError(e, t.locale)),
+      (e) => {
+        // 查过在、点开时已经没了（被删、被移走）：退回普通代码就说明了一切，不在句子里另插提示。
+        if (kind === "path" && String(e) === "路径不存在") markPathMissing(cwd, stripLineSuffix(value));
+        else setFailed(formatBackendError(e, t.locale));
+      },
     );
   };
   return (
@@ -459,7 +476,8 @@ export const components: Components = {
     // 电脑上的文件，点了也打不开，只给网址。
     if (!className && !text.includes("\n")) {
       const kind = codeLinkKind(text);
-      if (kind === "url" || (kind === "path" && !remoteUi())) return <LinkCode text={text} kind={kind} />;
+      if (kind === "url") return <LinkCode text={text} kind={kind} />;
+      if (kind === "path" && !remoteUi()) return <PathCode text={text} />;
       if (kind === "relpath" && !remoteUi()) return <RelPathCode text={text} />;
       return <code>{breakableCode(text)}</code>;
     }
@@ -535,7 +553,15 @@ function MarkdownLink({ href, children }: { href: string; children: ReactNode })
  * 两道保护：病态正文（超深嵌套、超长）预检后直接按原文显示，不去解析（markdownGuard.ts）；
  * 预检没拦住的渲染异常由 ErrorBoundary 接住，同样退回原文——一条消息坏了不连累整个窗口。
  */
-export const ChatMarkdown = memo(function ChatMarkdown({ text }: { text: string }) {
+/// 流式中的正文先补全写了一半的标记再排版（用 remend，Apache-2.0；Orca native-chat 也是这么做的）：
+/// 没闭合的 `**`、反引号、`[文字](网` 会让后面整段变粗、变代码或露出半截语法，下一段到了又变回去，正文一闪一闪。
+/// 半截链接只显示文字（text-only），不造假链接；不补数学公式（单个 $ 常是金额）。写完的正文原样排版。
+export function healStreaming(text: string): string {
+  return remend(text, { linkMode: "text-only", katex: false, inlineKatex: false });
+}
+
+export const ChatMarkdown = memo(function ChatMarkdown({ text: source, streaming = false }: { text: string; streaming?: boolean }) {
+  const text = streaming ? healStreaming(source) : source;
   if (markdownTooComplex(text)) return <PlainMarkdown text={text} />;
   return (
     <ErrorBoundary scope="markdown" resetKey={text} fallback={() => <PlainMarkdown text={text} />}>

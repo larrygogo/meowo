@@ -2,7 +2,9 @@
 //
 // 终端画面用共享样例里的实拍帧回放（test/fixtures/composer-frames.json，2026-11-14 本机真实 CLI），
 // 按键之后切到哪一帧照真机的反应写。夹具与 mock 见 chatWindow.harness.tsx（必须先于 ./ChatWindow 导入）。
-import { describe, expect, it } from "vitest";
+import { vi, describe, expect, it } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { emptyComposerFrame, invoke, eventListeners, adapter, chatUiReady } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";

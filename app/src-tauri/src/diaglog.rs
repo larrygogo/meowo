@@ -130,7 +130,7 @@ fn open_append(path: &Path) -> Option<std::fs::File> {
 }
 
 /// `2026-11-04T07:12:03Z`。不为一个时间戳引入日期库：按 Howard Hinnant 的 civil_from_days。
-fn utc_stamp(at: std::time::SystemTime) -> String {
+pub(crate) fn utc_stamp(at: std::time::SystemTime) -> String {
     let secs = at
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)

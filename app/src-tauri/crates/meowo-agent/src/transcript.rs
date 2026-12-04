@@ -533,6 +533,12 @@ pub trait SubagentSpec: Sync {
     /// （claude 的侧车行全部带 `isSidechain`，主流解析会主动丢弃它们）。
     fn parse_stream_line(&self, line: &str) -> Vec<TranscriptEvent>;
 
+    /// 侧车流里从第几行起才是子任务自己的：有的 provider 派子任务时把父会话的上下文整段复制进
+    /// 子任务的流（Codex 0.173 分叉出来的子线程），展开时只显示子任务自己做的。默认整条都是。
+    fn own_start(&self, _lines: &[&str]) -> usize {
+        0
+    }
+
     /// 主链上这条**工具结果**是不是某次委派的回执？是则给出各分支的结局统计。
     ///
     /// 状态就写在主 transcript 里，解析时顺手取到即可——因此折叠状态下也能显示进度，
@@ -551,6 +557,12 @@ pub trait SubagentSpec: Sync {
     /// 侧车元数据里这次委派的说明（见 `SubagentProbeDto::description`）。默认 None。
     fn stream_description(&self, _stream: &Path) -> Option<String> {
         None
+    }
+
+    /// 对话日志里的委派直接记着子线程 id（Codex app-server 的 `receiverThreadIds`），按 id 找侧车流，
+    /// 不必回主会话文件里认委派。`main_transcript` 找得到时先在它旁边找。默认空：这家的日志不记子线程。
+    fn streams_for_threads(&self, _main_transcript: Option<&Path>, _thread_ids: &[String]) -> Vec<SubagentStream> {
+        Vec::new()
     }
 }
 
@@ -661,6 +673,17 @@ pub trait TranscriptSpec: Sync {
         None
     }
 
+    /// 会话文件里记着模式切换（权限档、计划）：对话日志会话的底栏模式值仍从会话文件读。
+    fn records_agent_modes(&self) -> bool {
+        false
+    }
+
+    /// 定位会话文件就是从 CLI 的数据库导出一份（OpenCode、Antigravity）：对话日志会话已有日志后不再定位，
+    /// 免得每次打开、看板每次刷新都为它导出。
+    fn locates_by_export(&self) -> bool {
+        false
+    }
+
     /// 此 transcript 是否提供结构化对话。与解析入口分开声明，避免用假数据探测能力。
     fn supports_chat(&self) -> bool {
         false
@@ -719,12 +742,14 @@ fn read_stream(subagents: &dyn SubagentSpec, path: &Path) -> Option<Vec<ChatItem
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes);
-    let mut lines = text.lines();
+    let mut lines: Vec<&str> = text.lines().collect();
     // 超限时从中间切入，首行多半是半条 JSON，丢掉。
-    if truncated {
-        lines.next();
+    if truncated && !lines.is_empty() {
+        lines.remove(0);
     }
-    let mut items: Vec<ChatItem> = lines
+    let start = subagents.own_start(&lines).min(lines.len());
+    let mut items: Vec<ChatItem> = lines[start..]
+        .iter()
         .flat_map(|line| subagents.parse_stream_line(line))
         .map(ChatItem::from)
         .collect();
@@ -747,12 +772,25 @@ pub fn read_subagent_chat(
     let Some(subagents) = spec.subagents() else {
         return Vec::new();
     };
-    subagents
-        .locate_streams(main_transcript, tool_use_id)
+    runs_of(subagents, subagents.locate_streams(main_transcript, tool_use_id), Some(tool_use_id))
+}
+
+/// 按子线程 id 读子任务时间线（对话日志里的委派，见 [`SubagentSpec::streams_for_threads`]）。按需调用。
+pub fn read_subagent_threads(spec: &dyn TranscriptSpec, main_transcript: Option<&Path>, thread_ids: &[String]) -> Vec<SubagentRun> {
+    let Some(subagents) = spec.subagents() else {
+        return Vec::new();
+    };
+    runs_of(subagents, subagents.streams_for_threads(main_transcript, thread_ids), None)
+}
+
+fn runs_of(subagents: &dyn SubagentSpec, streams: Vec<SubagentStream>, tool_use_id: Option<&str>) -> Vec<SubagentRun> {
+    streams
         .into_iter()
         .filter_map(|stream| {
             let mut items = read_stream(subagents, &stream.path)?;
-            items.retain(|item| !is_inherited_launch(item, tool_use_id));
+            if let Some(id) = tool_use_id {
+                items.retain(|item| !is_inherited_launch(item, id));
+            }
             Some(SubagentRun {
                 label: stream.label,
                 status: stream.status,

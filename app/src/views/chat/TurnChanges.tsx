@@ -4,12 +4,12 @@ import { useT } from "../../i18n";
 import { ChatCwdContext, editOutcome, relativize, UnifiedDiff } from "./ToolActivity";
 import { ToolPreview } from "./ToolPreview";
 import { languageForPath } from "./highlight";
-import type { ToolResultItem, ToolUseItem } from "./shared";
+import { toolStepsOfChat, type ToolStep } from "./toolSteps";
 import { Icon } from "../../icons/Icon";
 import { icPencil } from "../../icons/glyphs";
 import { icSidebarRight } from "../../icons/glyphs.chat";
 import { RevealChangeContext } from "./panelReveal";
-import { collectTurnChecks, editAffectsCheck, filesModifiedByRun, isDocPath, normPath, type CheckKind, type TurnCheck } from "./turnChecks";
+import { collectStepChecks, editAffectsCheck, filesModifiedByCall, isDocPath, normPath, type CheckKind, type TurnCheck } from "./turnChecks";
 import { revealItem } from "./foldMemory";
 import { RELEASE_FOLLOW_EVENT } from "./useStickToBottom";
 import { ChatActionsContext } from "./chatActions";
@@ -28,18 +28,16 @@ type FileChange = { path: string; added: number; removed: number; details: {
 /// 按文件汇总一段回复里的 Edit/Write：同一文件多次编辑合并成一行、增删累加，顺序按首次出现。
 /// 失败的调用没落盘，不计。
 export function collectFileChanges(items: ChatItem[], cwd: string | null): FileChange[] {
-  const results = new Map<string, ToolResultItem>();
-  for (const item of items) {
-    if (item.type === "tool_result" && item.tool_use_id) results.set(item.tool_use_id, item);
-  }
+  return collectStepFileChanges(toolStepsOfChat(items), cwd);
+}
+
+function collectStepFileChanges(steps: ToolStep[], cwd: string | null): FileChange[] {
   const byPath = new Map<string, FileChange>();
-  for (const item of items) {
-    if (item.type !== "tool_use") continue;
+  for (const { call: item, result } of steps) {
     if (item.kind !== "edit" && item.kind !== "write") continue;
-    const result = results.get(item.id);
     // 失败、被打断的调用没落盘，不计。
     if (result?.is_error || result?.interrupted) continue;
-    const outcome = editOutcome(item as ToolUseItem, result);
+    const outcome = editOutcome(item, result);
     for (const file of outcome.files) {
       const path = relativize(file.path, cwd).replace(/\\/g, "/");
       const key = path.toLowerCase();
@@ -57,6 +55,16 @@ export function collectFileChanges(items: ChatItem[], cwd: string | null): FileC
 /// 回复末尾的「N 个文件已修改」卡片（对照 Kimi 的回合改动汇总）：目录弱化、文件名加粗，
 /// 增删数靠右；超过 3 个文件时折叠，点「还有 N 个文件」展开。
 export const TurnChanges = memo(function TurnChanges({ items }: { items: ChatItem[] }) {
+  return <TurnChangesView steps={toolStepsOfChat(items)} replyId={items[0]?.id ?? null} />;
+});
+
+/// 改动汇总本体：只认这一段的工具调用（带回执）。终端会话经上面的 TurnChanges 从 ChatItem 换，
+/// 对话会话的新时间线从日志条目直接拼（chatsession/turns/tails.tsx）。
+export const TurnChangesView = memo(function TurnChangesView({ steps, replyId }: {
+  steps: ToolStep[];
+  /** 这段回复第一条的 id：检查行的展开记忆按它分。 */
+  replyId: string | null;
+}) {
   const t = useT();
   const cwd = useContext(ChatCwdContext);
   const reveal = useContext(RevealChangeContext);
@@ -64,13 +72,13 @@ export const TurnChanges = memo(function TurnChanges({ items }: { items: ChatIte
   const [openFile, setOpenFile] = useState<string | null>(null);
   const detailId = useId();
   // 代码排前、文档和任务记录（.lead、README）排后：只露前三行时，真正改的代码不该被挤进「还有 N 个文件」。
-  const changed = collectFileChanges(items, cwd);
+  const changed = collectStepFileChanges(steps, cwd);
   const files = [...changed.filter((file) => !isDocPath(file.path)), ...changed.filter((file) => isDocPath(file.path))];
   // 只在命令或回执变了时重算：流式输出时每来一段字这张卡都会重渲染，命令多、输出长时一次要 5~20ms（实测 100~400 条）。
-  const runSignature = items.map((item) => (item.type === "tool_use" && item.kind === "run") ? item.id
-    : item.type === "tool_result" ? `${item.id}:${item.text.length}:${item.is_error ? 1 : 0}:${item.interrupted ? 1 : 0}:${item.exit_code ?? ""}` : "").join(",");
+  const runSignature = steps.map(({ call, result }) => `${call.kind === "run" ? call.id : ""}|${result
+    ? `${result.id}:${result.text.length}:${result.is_error ? 1 : 0}:${result.interrupted ? 1 : 0}:${result.exit_code ?? ""}` : ""}`).join(",");
   // eslint-disable-next-line react-hooks/exhaustive-deps -- runSignature 已覆盖 collectTurnChecks 用到的全部字段
-  const checks = useMemo(() => collectTurnChecks(items), [runSignature]);
+  const checks = useMemo(() => collectStepChecks(steps), [runSignature]);
   // 没改文件、检查又全都没有确定结果（多半是用户打断了）：这张卡说不出什么，不出。
   if (files.length === 0 && !checks.some((check) => check.status !== "unknown")) return null;
   const codeFiles = files.filter((file) => !isDocPath(file.path));
@@ -80,10 +88,10 @@ export const TurnChanges = memo(function TurnChanges({ items }: { items: ChatIte
   // 用命令改的文件（sed -i 之类）也算：只对它之前跑的检查算，命令自己里头跑的检查不算（先改后查）。
   // 工具改的文件带上绝对路径，和这一轮检查跑过的目录比，看它是不是落在别的子项目里（editAffectsCheck）。
   // 命令改的文件路径相对命令当时的目录，换算不出绝对路径，不参与这一项。
-  const runEdits = runEditsOf(items);
+  const runEdits = runEditsOf(steps);
   const roots = [...new Set(checks.flatMap((check) => (check.dir ? [check.dir] : [])))];
   const staleEdits = new Map(checks.map((check) => {
-    const tools = editedAfterIndex(items, check.at, cwd);
+    const tools = editedAfterIndex(steps, check.at, cwd);
     const edited = tools.filter((file) => !isDocPath(file.path) && editAffectsCheck(check, file.path, { abs: file.abs, roots })).map((file) => file.path);
     for (const run of runEdits) {
       if (run.at <= check.at || run.id === check.toolId) continue;
@@ -155,27 +163,24 @@ export const TurnChanges = memo(function TurnChanges({ items }: { items: ChatIte
           <span className="chat-turn-changes-caret" aria-hidden="true">›</span>
         </button>
       )}
-      <TurnChecks checks={checks} replyId={items[0]?.id ?? null} editedAfter={editedAfter} staleIds={staleIds} codeChanged={codeFiles.length > 0} />
+      <TurnChecks checks={checks} replyId={replyId} editedAfter={editedAfter} staleIds={staleIds} codeChanged={codeFiles.length > 0} />
     </div>
   );
 });
 
-/// 每条命令用命令改掉的文件（见 filesModifiedByRun），带上命令在 items 里的位置。
-function runEditsOf(items: ChatItem[]): { at: number; id: string; paths: string[] }[] {
-  const results = new Map<string, ToolResultItem>();
-  for (const item of items) if (item.type === "tool_result" && item.tool_use_id) results.set(item.tool_use_id, item);
+/// 每条命令用命令改掉的文件（见 filesModifiedByCall），带上命令在这段调用里的位置。
+function runEditsOf(steps: ToolStep[]): { at: number; id: string; paths: string[] }[] {
   const runs: { at: number; id: string; paths: string[] }[] = [];
-  items.forEach((item, at) => {
-    if (item.type !== "tool_use") return;
-    const paths = filesModifiedByRun(item, results.get(item.id));
+  steps.forEach(({ call: item, result }, at) => {
+    const paths = filesModifiedByCall(item, result);
     if (paths.length > 0) runs.push({ at, id: item.id, paths });
   });
   return runs;
 }
 
 /// 某个位置之后又改了哪些文件（显示用的相对路径 + 绝对路径，去重，按首次出现）。工具记的是相对路径时按会话目录补全。
-function editedAfterIndex(items: ChatItem[], after: number, cwd: string | null): { path: string; abs: string }[] {
-  return collectFileChanges(items.slice(after + 1), cwd).map((file) => {
+function editedAfterIndex(steps: ToolStep[], after: number, cwd: string | null): { path: string; abs: string }[] {
+  return collectStepFileChanges(steps.slice(after + 1), cwd).map((file) => {
     const raw = (file.details[0]?.file.path ?? file.path).replace(/\\/g, "/");
     const abs = /^(?:[A-Za-z]:)?\//.test(raw) || !cwd ? raw : `${cwd.replace(/\\/g, "/").replace(/\/+$/, "")}/${raw}`;
     return { path: file.path, abs };

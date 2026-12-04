@@ -15,7 +15,7 @@ import { RemoteSessionList } from "./RemoteSessionList";
 /** 手机列表页的底栏：设置和新建原先是右上角齿轮与侧栏里的一行，改成底栏后三个入口都要到得了。 */
 describe("RemoteSessionList 底栏", () => {
   beforeEach(() => {
-    api.getSettings.mockResolvedValue({ keep_awake_while_running: true, bark_url: "", bark_paused: false, chat_turn_folding: false });
+    api.getSettings.mockResolvedValue({ keep_awake_while_running: true, bark_url: "", bark_paused: false, chat_fold_turns: false });
     api.getAccounts.mockResolvedValue([]);
     api.openNewSessionWindow.mockResolvedValue(undefined);
   });

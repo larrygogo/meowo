@@ -3,7 +3,9 @@
 //
 // 兄弟场景：桌面对话页、桌面终端页（展示卡默认收成提示条，识别结果同一个 terminalAttention）、
 // 手机远程页（没有终端页，认出后作答卡直接出现在手机上；认不出时卡内给终端画面与按键）。
-import { afterEach, describe, expect, it } from "vitest";
+import { vi, afterEach, describe, expect, it } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { invoke, eventListeners, terminalProps } from "./chatWindow.harness";
 import { terminalAttention } from "../terminalAttention";

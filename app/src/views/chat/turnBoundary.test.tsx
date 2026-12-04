@@ -108,18 +108,21 @@ describe("回合进行中又发了一条", () => {
     const view = render(
       <ChatCwdContext.Provider value={null}><Transcript sessionId={33} items={timeline} activity="running" alive /></ChatCwdContext.Provider>,
     );
-    expect(fold(view.container).classList.contains("is-open")).toBe(true);
+    // 运行中收着（2026-12-04 改），组头是进行时的计数，后面是最新那条命令。
+    expect(fold(view.container).classList.contains("is-open")).toBe(false);
     expect(fold(view.container).classList.contains("is-running")).toBe(true);
-    expect(fold(view.container).querySelector(".turn-fold-lead")?.textContent).toBe("正在运行命令");
-    expect(fold(view.container).querySelector(".turn-fold-summary")?.textContent).not.toContain("已中断");
+    expect(fold(view.container).querySelector(".turn-fold-sentence")?.textContent).toMatch(/^正在.*运行 \d+ 条命令/);
+    expect(fold(view.container).querySelector(".turn-fold-latest")?.textContent).toContain("Get-Content app/src-tauri/CLAUDE.md");
+    expect(fold(view.container).querySelector(".turn-fold-head")?.textContent).not.toContain("已中断");
+    fireEvent.click(fold(view.container).querySelector(".turn-fold-head")!);
     expect(lastRow(view.container).getAttribute("data-state")).toBe("running");
-    // agent 接着说话了：这段过程到此结束，过程块收起；那条命令的回执也到了。
+    // agent 接着说话了：这段过程到此结束，组头换成完成态（读者点开过的保持开着）；那条命令的回执也到了。
     const receipt = all.find((item) => item.type === "tool_result" && item.tool_use_id === (all[at] as ToolUse).id)!;
     const reply: ChatItem = { type: "assistant_text", id: "reply", timestamp: null, text: "日志也看过了。" };
     view.rerender(
       <ChatCwdContext.Provider value={null}><Transcript sessionId={33} items={[...timeline, receipt, reply]} activity="running" alive /></ChatCwdContext.Provider>,
     );
-    expect(fold(view.container).classList.contains("is-open")).toBe(false);
+    expect(fold(view.container).classList.contains("is-running")).toBe(false);
     expect(fold(view.container).querySelector(".turn-fold-summary")?.textContent).not.toContain("已中断");
     cleanup();
     resetFoldMemory();
@@ -219,10 +222,10 @@ describe("真实会话里没跑完的调用", () => {
     // 会话此刻在不在跑都一样：这是记录里写明的终态。
     for (const activity of ["running", "idle"] as const) {
       const view = show(items, activity);
-      const row = lastRow(view.container);
-      expect(row.getAttribute("data-state")).toBe("interrupted");
-      expect(row.classList.contains("is-error")).toBe(false);
-      expect(row.querySelector(":scope > summary > .chat-tool-status")?.textContent).toBe("已中断");
+      // 提问画成提问回执（问了什么、答了什么），没等到回答的写「已中断」，不按拒答、也不标红。
+      const receipt = view.container.querySelector(".chat-ask-receipt")!;
+      expect(receipt.classList.contains("is-interrupted")).toBe(true);
+      expect(receipt.querySelector(".chat-ask-receipt-verdict")?.textContent).toBe("提问已中断：");
       expect(view.container.textContent).not.toContain("运行中…");
       cleanup();
       resetFoldMemory();

@@ -12,7 +12,7 @@ import { ChatActionsContext } from "./chatActions";
 import { ImageFailure } from "./ChatImage";
 import { formatFormAnswer, looksLikeCardReply, parseFormAnswer, type FormAnswer, type FormFieldType } from "./formReply";
 import { useToolRunState } from "./toolState";
-import type { ToolResultItem, ToolUseItem } from "./shared";
+import type { ToolCall, ToolOutcome } from "./toolSteps";
 
 export type FormField = {
   label: string;
@@ -66,8 +66,8 @@ export function parseFormReceipt(text: string): FormReceipt | null {
 }
 
 export const FormMessage = memo(function FormMessage({ item, result, followUps, sessionId }: {
-  item: ToolUseItem;
-  result?: ToolResultItem;
+  item: ToolCall;
+  result?: ToolOutcome;
   sessionId?: number;
   /** 这张卡之后的用户消息（Transcript.formFollowUps）：认出当时填了什么。没传 = 拿不到后续。 */
   followUps?: readonly string[];

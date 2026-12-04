@@ -276,7 +276,9 @@ export function useModelControls({
   /// 直达某个值的办法，但用户要的是「选那个模式」而不是「按 N 次」。每按一次读一次屏幕
   /// 回显确认落点，最多绕一圈（模式数）——转满一圈还没到说明该模式在当前账号/启动参数下
   /// 不可用（插件注释已声明模式集合会变），此时停手并说明，不再空转。
-  const cycleToMode = async (dimension: string, target: string, cycleInput: string, markers: ModeScreenMarker[]) => {
+  /// `onUnreachable`：转满一圈没到时由调用方处理（模式菜单把这档记下、置灰并重开面板，原因写在那一行，
+  /// 同 Orca 把原因放在选项面板里的做法）；不传则照旧在输入框下报错（回合后执行的排队项、回退通路）。
+  const cycleToMode = async (dimension: string, target: string, cycleInput: string, markers: ModeScreenMarker[], onUnreachable?: () => void) => {
     if (sending) return;
     // 循环快捷键（Claude Shift+Tab）在回合进行中照常可按（CLI 本来就支持），不排队。
     await withSendGuard(async () => {
@@ -290,7 +292,8 @@ export function useModelControls({
         if (value) applyModeValue(dimension, value);
         if (value === target) return true;
       }
-      setSendError(t.chat.modeUnreachable);
+      if (onUnreachable) onUnreachable();
+      else setSendError(t.chat.modeUnreachable);
       return true;
     });
   };

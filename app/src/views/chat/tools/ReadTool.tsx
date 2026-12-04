@@ -4,14 +4,15 @@ import { ToolDisclosure } from "../ToolDisclosure";
 import { toolShortName } from "../ToolIcon";
 import { ToolResultLine } from "../ToolResultLine";
 import { ChatCwdContext, toolSummary } from "../ToolActivity";
-import { outputLines, type ToolResultItem, type ToolUseItem } from "../shared";
+import { outputLines } from "../shared";
 import { ToolBodyText } from "./ToolBodyText";
 import { languageForPath } from "../highlight";
+import type { ToolCall, ToolOutcome } from "../toolSteps";
 
 /// Read 工具（对照 Kimi 的 ReadTool）：摘要「读取 + 文件 + 行号范围」，展开区是文件内容。
 /// image：读的是图片（回执带图片引用行，或文件本身是图片）。图由 ToolActivity 露在行下，这里行尾写「图片」，
 /// 不写「读取了 0 行」；这一行不能展开（展开区没有内容可放）。
-export const ReadTool = memo(function ReadTool({ item, result, image = false }: { item: ToolUseItem; result?: ToolResultItem; image?: boolean }) {
+export const ReadTool = memo(function ReadTool({ item, result, image = false }: { item: ToolCall; result?: ToolOutcome; image?: boolean }) {
   const t = useT();
   const cwd = useContext(ChatCwdContext);
   const detail = item.detail?.kind === "read" ? item.detail : null;

@@ -6,8 +6,10 @@ const TA = ".chat-compose textarea";
 const W620 = [620, 760];
 const PHONE = [375, 812];
 const SETTINGS = [620, 460];
-// 已结束回合的过程块默认收起：点开才看得到里面的工具行。
-const OPEN_FOLDS = ["eval", "document.querySelectorAll('.turn-fold:not(.is-open) > .turn-fold-head').forEach((b) => b.click())"];
+// 已结束回合的过程块默认收起：点开才看得到里面的工具行。回合栏（消息自动折叠，默认开）里还套着过程块，
+// 点开外层才挂出里层（挂载要等一拍），所以点两遍，中间走一下时钟；每遍只点当时收着的。
+const OPEN_ONCE = ["eval", "document.querySelectorAll('.turn-fold:not(.is-open) > .turn-fold-head').forEach((b) => b.click())"];
+const OPEN_FOLDS = [OPEN_ONCE, ["tick", 50], OPEN_ONCE, ["tick", 50]];
 const MODEL_BTN = ".chat-compose .chat-model-select .chat-model-button";
 // 设置窗里把「其他平台」那张卡 / 添加表单滚进视口。
 const FORGE_SCROLL = "document.querySelector('[data-testid=forge-accounts]')?.scrollIntoView({ block: 'start' })";
@@ -135,30 +137,33 @@ export const QA_SHOTS = [
   // ── 四家的工具行与运行状态（harness 见 toolScenes.ts，条目取自四家回放样本；antigravity 的样本待补）──
   // 整份时间线（过程块点开）、运行中、等待审批（工具行写待批准、过程块不收起）、回合出错。手机拍等待审批与整份时间线的底部。
   ...["claude", "codex", "kimi", "opencode"].flatMap((agent) => [
-    { name: `qa-tools-${agent}`, scene: `flow-tools-${agent}-all`, size: W620, sel: ".chat-flat-steps .chat-tool", steps: [OPEN_FOLDS, ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"]] },
-    { name: `qa-tools-${agent}-running`, scene: `flow-tools-${agent}-running`, size: W620, sel: '.chat-tool[data-state="running"]' },
-    { name: `qa-tools-${agent}-waiting`, scene: `flow-tools-${agent}-waiting`, size: W620, sel: ".chat-tool-status.is-waiting" },
+    { name: `qa-tools-${agent}`, scene: `flow-tools-${agent}-all`, size: W620, sel: ".chat-flat-steps .chat-tool", steps: [...OPEN_FOLDS, ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"]] },
+    { name: `qa-tools-${agent}-running`, scene: `flow-tools-${agent}-running`, size: W620, sel: '.turn-fold.is-live, .chat-tool[data-state="running"]' },
+    // 长回合运行中：过程块收着，组头写进行时的计数和最新调用（2026-12-04 改，原先运行中整段展开）。
+    { name: `qa-tools-${agent}-long`, scene: `flow-tools-${agent}-long`, size: W620, sel: ".turn-fold.is-live" },
+    { name: `qa-m-tools-${agent}-long`, page: "mobile", scene: `mobile-tools-${agent}-long`, size: PHONE, sel: ".turn-fold.is-live" },
+    { name: `qa-tools-${agent}-waiting`, scene: `flow-tools-${agent}-waiting`, size: W620, sel: ".chat-tool-status.is-waiting, .turn-fold.is-running .turn-fold-lead" },
     { name: `qa-tools-${agent}-error`, scene: `flow-tools-${agent}-error`, size: W620, sel: ".chat-message.is-turn-error" },
-    { name: `qa-m-tools-${agent}-waiting`, page: "mobile", scene: `mobile-tools-${agent}-waiting`, size: PHONE, sel: ".chat-tool-status.is-waiting" },
-    { name: `qa-m-tools-${agent}`, page: "mobile", scene: `mobile-tools-${agent}-all`, size: PHONE, sel: ".chat-flat-steps .chat-tool", steps: [OPEN_FOLDS] },
+    { name: `qa-m-tools-${agent}-waiting`, page: "mobile", scene: `mobile-tools-${agent}-waiting`, size: PHONE, sel: ".chat-tool-status.is-waiting, .turn-fold.is-running .turn-fold-lead" },
+    { name: `qa-m-tools-${agent}`, page: "mobile", scene: `mobile-tools-${agent}-all`, size: PHONE, sel: ".chat-flat-steps .chat-tool", steps: [...OPEN_FOLDS] },
   ]),
   // 展开一行 diff（codex 的补丁不带行号）、一行失败的命令；待办行（样本里没有，场景里按各家规则补的一条）。
-  { name: "qa-tools-codex-diff", scene: "flow-tools-codex-all", size: W620, sel: ".chat-tool[open] .chat-tool-udiff", steps: [OPEN_FOLDS, ["click", '.chat-tool[data-state="done"]:has(.chat-tool-verb[data-kind="edit"]) > summary']] },
-  { name: "qa-m-tools-claude-diff", page: "mobile", scene: "mobile-tools-claude-all", size: PHONE, sel: ".chat-tool[open] .chat-tool-udiff", steps: [OPEN_FOLDS, ["click", '.chat-tool[data-state="done"]:has(.chat-tool-verb[data-kind="edit"]) > summary']] },
-  { name: "qa-tools-claude-fail", scene: "flow-tools-claude-all", size: W620, sel: ".chat-tool.is-error[open]", steps: [OPEN_FOLDS, ["click", ".chat-tool.is-error > summary"]] },
-  { name: "qa-tools-claude-todo", scene: "flow-tools-claude-todo", size: W620, sel: '.chat-tool-icon[data-kind="todo"]', steps: [OPEN_FOLDS, ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"]] },
+  { name: "qa-tools-codex-diff", scene: "flow-tools-codex-all", size: W620, sel: ".chat-tool[open] .chat-tool-udiff", steps: [...OPEN_FOLDS, ["click", '.chat-tool[data-state="done"]:has(.chat-tool-verb[data-kind="edit"]) > summary']] },
+  { name: "qa-m-tools-claude-diff", page: "mobile", scene: "mobile-tools-claude-all", size: PHONE, sel: ".chat-tool[open] .chat-tool-udiff", steps: [...OPEN_FOLDS, ["click", '.chat-tool[data-state="done"]:has(.chat-tool-verb[data-kind="edit"]) > summary']] },
+  { name: "qa-tools-claude-fail", scene: "flow-tools-claude-all", size: W620, sel: ".chat-tool.is-error[open]", steps: [...OPEN_FOLDS, ["click", ".chat-tool.is-error > summary"]] },
+  { name: "qa-tools-claude-todo", scene: "flow-tools-claude-todo", size: W620, sel: '.chat-tool-icon[data-kind="todo"]', steps: [...OPEN_FOLDS, ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"]] },
   // 运行中又发了一条：命令还在跑，后面跟着回合中途送进去的那句话，那条命令仍是运行中（做空 ③）。
   // opencode 是真实的一场：那句话排在跑完的 ping 之后。
   ...["claude", "codex", "kimi"].flatMap((agent) => [
-    { name: `qa-tools-${agent}-midturn`, scene: `flow-tools-${agent}-midturn`, size: W620, sel: '.chat-tool[data-state="running"]' },
-    { name: `qa-m-tools-${agent}-midturn`, page: "mobile", scene: `mobile-tools-${agent}-midturn`, size: PHONE, sel: '.chat-tool[data-state="running"]' },
+    { name: `qa-tools-${agent}-midturn`, scene: `flow-tools-${agent}-midturn`, size: W620, sel: '.turn-fold.is-live, .chat-tool[data-state="running"]' },
+    { name: `qa-m-tools-${agent}-midturn`, page: "mobile", scene: `mobile-tools-${agent}-midturn`, size: PHONE, sel: '.turn-fold.is-live, .chat-tool[data-state="running"]' },
   ]),
-  { name: "qa-tools-opencode-midturn", scene: "flow-tools-opencode-midturn", size: W620, sel: '.chat-tool[data-state="done"]' },
-  { name: "qa-m-tools-opencode-midturn", page: "mobile", scene: "mobile-tools-opencode-midturn", size: PHONE, sel: '.chat-tool[data-state="done"]' },
+  { name: "qa-tools-opencode-midturn", scene: "flow-tools-opencode-midturn", size: W620, sel: '.turn-fold, .chat-tool[data-state="done"]' },
+  { name: "qa-m-tools-opencode-midturn", page: "mobile", scene: "mobile-tools-opencode-midturn", size: PHONE, sel: '.turn-fold, .chat-tool[data-state="done"]' },
   // 子任务块：claude、kimi、codex 同一个组件。codex 的状态取自记录里的开始与结局（在跑、跑完、被叫停）。
   ...["claude", "codex", "kimi"].flatMap((agent) => [
-    { name: `qa-tools-${agent}-agents`, scene: `flow-tools-${agent}-agents`, size: W620, sel: "details.chat-subagent", steps: [OPEN_FOLDS] },
-    { name: `qa-m-tools-${agent}-agents`, page: "mobile", scene: `mobile-tools-${agent}-agents`, size: PHONE, sel: "details.chat-subagent", steps: [OPEN_FOLDS] },
+    { name: `qa-tools-${agent}-agents`, scene: `flow-tools-${agent}-agents`, size: W620, sel: "details.chat-subagent", steps: [...OPEN_FOLDS] },
+    { name: `qa-m-tools-${agent}-agents`, page: "mobile", scene: `mobile-tools-${agent}-agents`, size: PHONE, sel: "details.chat-subagent", steps: [...OPEN_FOLDS] },
   ]),
   { name: "qa-tools-codex-agents-running", scene: "flow-tools-codex-agents-running", size: W620, sel: ".chat-subagent-status.is-running" },
   { name: "qa-m-tools-codex-agents-running", page: "mobile", scene: "mobile-tools-codex-agents-running", size: PHONE, sel: ".chat-subagent-status.is-running" },
@@ -200,6 +205,9 @@ export const QA_SHOTS = [
   // AI 交文件 + 主动提醒（FileCard.tsx）：桌面看文件卡的三个动作和「已清理」，手机看「下载」。
   { name: "qa-deliver", scene: "flow-images-deliver", size: [1100, 900], sel: ".chat-file", steps: [["tick", 600], ["eval", "[...document.querySelectorAll('.chat-file')].pop().scrollIntoView({ block: 'center' })"], ["tick", 200]] },
   { name: "qa-deliver-hover", scene: "flow-images-deliver", size: [1100, 900], sel: ".chat-file", steps: [["tick", 600], ["eval", "[...document.querySelectorAll('.chat-file')].pop().scrollIntoView({ block: 'center' })"], ["tick", 200], ["hover", ".chat-file-btn.is-icon >> nth=-1"], ["tick", 400]] },
+  { name: "qa-lift", scene: "flow-images-lift", size: [1100, 1000], sel: ".chat-message.is-assistant", steps: [["tick", 600]] },
+  { name: "qa-lift-open", scene: "flow-images-lift", size: [1100, 1400], sel: ".chat-message.is-assistant", steps: [["tick", 600], ...OPEN_FOLDS] },
+  { name: "qa-m-lift", page: "mobile", scene: "mobile-images-lift", size: PHONE, sel: ".chat-message.is-assistant", steps: [["tick", 600]] },
   { name: "qa-m-deliver", page: "mobile", scene: "mobile-images-deliver", size: PHONE, sel: ".chat-file", steps: [["tick", 600], ["eval", "[...document.querySelectorAll('.chat-file')].pop().scrollIntoView({ block: 'center' })"], ["tick", 200]] },
   // 选中 AI 回复一段 → 浮出「引用」→ 进输入框；前后各记一次对话区滚动位置，确认没被带走。
   { name: "qa-quote", scene: "flow-images-choices", size: [1100, 900], sel: ".chat-choices", steps: [["tick", 600], ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"], ["tick", 200], ["eval", "(() => { const p = document.querySelector('.chat-message.is-assistant .chat-text p'); const n = p.firstChild; const r = document.createRange(); r.setStart(n, 2); r.setEnd(n, Math.min(14, n.textContent.length)); const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.dispatchEvent(new Event('selectionchange')); })()"], ["tick", 200]] },
@@ -233,8 +241,8 @@ export const QA_SHOTS = [
   { name: "qa-images-gate-hover", scene: "flow-images-states", size: [1100, 1000], sel: "button.is-gated", steps: [["tick", 400], ["eval", "document.querySelector('button.is-gated').scrollIntoView({ block: 'center' })"], ["tick", 200], ["hover", "button.is-gated"], ["tick", 900]] },
   { name: "qa-images-gate-clicked", scene: "flow-images-states", size: [1100, 1000], sel: ".chat-md-image", steps: [["tick", 400], ["eval", "document.querySelector('button.is-gated').scrollIntoView({ block: 'center' })"], ["tick", 200], ["click", "button.is-gated"], ["tick", 400]] },
   { name: "qa-m-images-gate", page: "mobile", scene: "mobile-images-states", size: PHONE, sel: "button.is-gated", steps: [["tick", 400], ["eval", "document.querySelector('button.is-gated').scrollIntoView({ block: 'center' })"], ["tick", 300]] },
-  { name: "qa-images-states-open", scene: "flow-images-states", size: [1100, 1000], sel: ".chat-sent-failed", steps: [["tick", 400], OPEN_FOLDS, ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"], ["tick", 300]] },
-  { name: "qa-m-images-states-open", page: "mobile", scene: "mobile-images-states", size: PHONE, sel: ".chat-sent-failed", steps: [["tick", 400], OPEN_FOLDS, ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"], ["tick", 300]] },
+  { name: "qa-images-states-open", scene: "flow-images-states", size: [1100, 1000], sel: ".chat-sent-failed", steps: [["tick", 400], ...OPEN_FOLDS, ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"], ["tick", 300]] },
+  { name: "qa-m-images-states-open", page: "mobile", scene: "mobile-images-states", size: PHONE, sel: ".chat-sent-failed", steps: [["tick", 400], ...OPEN_FOLDS, ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"], ["tick", 300]] },
   { name: "qa-images-hover", scene: "flow-images-main", size: [1100, 900], sel: ".chat-sent", steps: [["tick", 400], ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"], ["tick", 300], ["hover", ".chat-sent-tile >> nth=0"]] },
   { name: "qa-images-lightbox", scene: "flow-images-main", size: [1100, 800], sel: ".chat-lightbox", steps: [["tick", 400], ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"], ["tick", 300], ["click", ".chat-sent-open >> nth=0"]] },
   { name: "qa-m-images", page: "mobile", scene: "mobile-images-main", size: PHONE, sel: ".chat-sent", steps: [["tick", 400], ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"], ["tick", 300]] },
@@ -243,8 +251,8 @@ export const QA_SHOTS = [
   { name: "qa-m-images-lightbox", page: "mobile", scene: "mobile-images-main", size: PHONE, sel: ".chat-lightbox", steps: [["tick", 400], ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"], ["tick", 300], ["click", ".chat-sent-open >> nth=0"]] },
   // 四家真机发图样本（后端真实解析的条目，imageScenes.ts 的 real-<家>；antigravity 的待补）：桌面深浅、手机浅色各一张，外加灯箱打开态。
   ...["claude", "codex", "kimi", "opencode"].flatMap((agent) => [
-    { name: `qa-images-real-${agent}`, scene: `flow-images-real-${agent}`, size: [1100, 760], sel: ".chat-sent img", steps: [["tick", 400], OPEN_FOLDS, ["tick", 300]] },
-    { name: `qa-m-images-real-${agent}`, page: "mobile", scene: `mobile-images-real-${agent}`, size: PHONE, themes: ["light"], sel: ".chat-sent img", steps: [["tick", 400], OPEN_FOLDS, ["tick", 300]] },
+    { name: `qa-images-real-${agent}`, scene: `flow-images-real-${agent}`, size: [1100, 760], sel: ".chat-sent img", steps: [["tick", 400], ...OPEN_FOLDS, ["tick", 300]] },
+    { name: `qa-m-images-real-${agent}`, page: "mobile", scene: `mobile-images-real-${agent}`, size: PHONE, themes: ["light"], sel: ".chat-sent img", steps: [["tick", 400], ...OPEN_FOLDS, ["tick", 300]] },
   ]),
   { name: "qa-images-real-lightbox", scene: "flow-images-real-opencode", size: [1100, 760], sel: ".chat-lightbox", steps: [["tick", 400], ["click", ".chat-sent-open >> nth=0"], ["tick", 300]] },
   { name: "qa-m-images-real-lightbox", page: "mobile", scene: "mobile-images-real-opencode", size: PHONE, themes: ["light"], sel: ".chat-lightbox", steps: [["tick", 400], ["click", ".chat-sent-open >> nth=0"], ["tick", 300]] },
@@ -440,4 +448,11 @@ export const QA_SHOTS = [
   // 品红条是场景自己画的 home 横条区域（真机上是系统画的），只为在图上看清最后一行有没有被压住。
   { name: "qa-m-changes-safe", page: "mobile", scene: "mobile-changes", size: PHONE, sel: ".scm-row", themes: ["dark"], safeArea: { top: 47, bottom: 34, left: 0, right: 0 },
     steps: [["wait", ".scm-row"], ["eval", "(() => { const s = document.querySelector('.scm'); s.scrollTop = s.scrollHeight; const bar = document.createElement('div'); bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;height:34px;background:rgba(255,0,255,.35);pointer-events:none;z-index:99999'; document.body.appendChild(bar); })()"]] },
+  // ── 对话会话的新时间线（只读日志条目，样例 src/test/journalSamples.ts）：每类条目一条，拉高视口一屏拍完。
+  // 改行组件或展示组件前后各拍一份逐像素比（第四期 F6 改写就是这样验的）。
+  { name: "qa-journal", scene: "journal", size: [1100, 4200], sel: ".chat-scroll .turn-fold, .chat-scroll .chat-tool", langs: ["zh", "en"] },
+  { name: "qa-journal-open", scene: "journal", size: [1100, 5200], sel: ".chat-scroll .turn-fold, .chat-scroll .chat-tool", steps: [...OPEN_FOLDS, ["tick", 400]] },
+  { name: "qa-journal-620", scene: "journal", size: [620, 5600], sel: ".chat-scroll .turn-fold, .chat-scroll .chat-tool", themes: ["light"] },
+  { name: "qa-journal-fold", scene: "journal-fold", size: [1100, 3600], sel: ".chat-scroll", themes: ["dark"] },
+  { name: "qa-journal-waiting", scene: "journal-waiting", size: [1100, 4200], sel: ".chat-scroll .turn-fold, .chat-scroll .chat-tool", themes: ["light"] },
 ];

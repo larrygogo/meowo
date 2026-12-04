@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（已不在任何入口上出现，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { adapter, invoke } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";

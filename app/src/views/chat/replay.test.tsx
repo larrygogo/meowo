@@ -38,7 +38,7 @@ const flat = (text: string | null | undefined, max = 72) => {
 function outline(root: HTMLElement): string[] {
   const selector = [
     ".chat-message.is-user", ".chat-message.is-assistant", ".chat-message.is-turn-error", ".chat-sent", "details.chat-reasoning",
-    "details.chat-tool", "details.chat-subagent", ".chat-meta", ".turn-fold-head", ".chat-turn-changes",
+    "details.chat-tool", "details.chat-subagent", ".chat-meta", ".turn-fold-head", ".chat-turn-changes", ".chat-ask-receipt",
   ].join(", ");
   return [...root.querySelectorAll<HTMLElement>(selector)].map((el) => {
     const text = (query: string) => flat(el.querySelector(query)?.textContent);
@@ -49,6 +49,7 @@ function outline(root: HTMLElement): string[] {
     if (el.matches("details.chat-reasoning")) return `思考｜${flat(el.querySelector("summary")?.textContent)}`;
     if (el.matches("details.chat-subagent")) return `子任务｜${text(".chat-subagent-desc")}｜${text(".chat-subagent-status")}`;
     if (el.matches(".chat-meta")) return `分隔｜${flat(el.textContent)}`;
+    if (el.matches(".chat-ask-receipt")) return `提问回执｜${text(".chat-ask-receipt-verdict")}${text(".chat-ask-receipt-title")}`;
     if (el.matches(".turn-fold-head")) return `过程块｜${text(".turn-fold-summary")}`;
     if (el.matches(".chat-turn-changes")) {
       const rows = [...el.querySelectorAll(".chat-turn-changes-row")].map((row) => flat(row.textContent, 60));
@@ -122,7 +123,7 @@ describe("五家回放：真实会话样本 → 解析 → 归并 → 渲染", (
     // 写文件与改文件在两场会话里，各有一张改动卡。
     expect(lines.filter((line) => line.startsWith("改动卡｜1 个文件已修改"))).toHaveLength(2);
     // 会话在调用途中结束、CC 补写了回执的那次提问：已中断，不是失败。
-    expect(lines.some((line) => line.startsWith("工具[interrupted]｜提问｜") && line.endsWith("｜已中断"))).toBe(true);
+    expect(lines.some((line) => line.startsWith("提问回执｜提问已中断：手机推送用哪条通道？"))).toBe(true);
   });
 
   it("codex：脚本解开成真实命令，非零退出标红，一次文件修改只显示一遍，补丁有 diff 与增删行数", () => {

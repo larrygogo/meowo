@@ -1,6 +1,8 @@
 // 渲染对话记录、附件发送、恢复与草稿、模型和模式胶囊。
 // 夹具与 mock 见 chatWindow.harness.tsx（必须先于 ./ChatWindow 导入）。
-import { describe, expect, it } from "vitest";
+import { vi, describe, expect, it } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { emptyComposerFrame, invoke, openDialog, setTitleMock, terminalProps, pickAttachments, b64utf8, respondWithHistory, deliverQueuedNow } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";
@@ -995,7 +997,7 @@ describe("ChatWindow", () => {
 
     // 权限模式现在是下拉（选项由屏幕回显标记派生）：点按钮开菜单、点某项才发 cycle 键。
     fireEvent.click(screen.getByRole("button", { name: /^切换模式: 权限模式 · / }));
-    fireEvent.click(screen.getByRole("menuitem", { name: /计划/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /接受编辑/ }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("write_managed_terminal", { sessionId: 21, data: "\u001b[Z" }));
 
     // 逐字段单独改：若合并成一次改动，任一字段触发的重渲染都会把其它字段的漏判一并掩盖，
@@ -1010,7 +1012,8 @@ describe("ChatWindow", () => {
     expect(await screen.findByText("改后标题")).toBeTruthy();
 
     current = { ...base, currentActivity: "Bash: 第二步", contextPct: 42, title: "改后标题", agentModes: [{ dimension: "permission", value: "plan" }] };
-    expect(await screen.findByText("计划模式")).toBeTruthy();
+    // 计划模式显示在单独的计划开关上（不再占权限胶囊）。
+    expect(await screen.findByRole("button", { name: "计划：开" })).toBeTruthy();
 
     // 兜底时间线读 lastUserText/lastAiText（transcript 空窗期渲染 hook 落库的最近往来），
     // 它们也在比较清单里——漏掉的话空窗期内容永远停在第一轮。
@@ -1125,10 +1128,57 @@ describe("ChatWindow", () => {
     expect(screen.getByText("Accept Edits")).toBeTruthy();
     expect(editsItem.getAttribute("aria-describedby")).toBeNull();
     expect(screen.getByRole("menuitem", { name: /^替我批准/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole("menuitem", { name: /^计划模式/ }));
+    // 计划不在权限菜单里：旁边单独一颗「计划：开/关」（计划和权限不互斥，2026-12-04）。
+    expect(screen.queryByRole("menuitem", { name: /^计划模式/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "计划：关" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("write_managed_terminal", { sessionId: 51, data: "\u001b[Z" }));
-    // transcript 静默，但屏幕是 CLI 自己画的权威状态——标签应据它回显为「计划」。
-    await waitFor(() => expect(screen.getByRole("button", { name: /^切换模式: 权限模式 · / }).textContent).toContain("计划"));
+    // transcript 静默，但屏幕是 CLI 自己画的权威状态——开关应据它回显为「开」，权限胶囊仍是进计划前那档。
+    await waitFor(() => expect(screen.getByRole("button", { name: "计划：开" })).toBeTruthy());
+    expect(screen.getByRole("button", { name: /^切换模式: 权限模式 · / }).textContent).toContain("请求批准");
+  });
+
+  it("轮换一圈都没到的档：面板重新弹出，这一行置灰、写原因，不在输入框下报错", async () => {
+    // Claude 能轮换到哪几档取决于账号和启动参数（没开 auto 的账号转不到「替我批准」），转过一次才知道。
+    window.history.replaceState({}, "", "/?sessionId=52");
+    const base = {
+      sessionId: 52, title: "转不到", status: "running", provider: "claude", cwd: "C:/repo", connected: true,
+      supported: true, offset: 0, reset: false, pendingReview: null, model: null,
+      agentModes: [{ dimension: "permission", value: "default" }],
+      contextPct: null, contextWindow: null, currentActivity: null, hasMore: false, items: [],
+    };
+    // 这个账号的轮换只有三档：接受编辑 → 计划 → 请求批准 → 接受编辑……
+    const ring = ["accept edits on", "plan mode on", "manual mode on"];
+    let presses = 0;
+    let out = "";
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "get_chat_history") return Promise.resolve(base);
+      if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
+      if (command === "agent_chat_ui") return Promise.resolve(chatUi("claude"));
+      if (command === "list_agents") return Promise.resolve(descriptors(["claude"]));
+      if (command === "write_managed_terminal" && (args as { data?: string } | undefined)?.data === "\x1b[Z") {
+        out += ring[presses % ring.length] + " (shift+tab to cycle)\r\n";
+        presses += 1;
+      }
+      if (command === "managed_terminal_snapshot") {
+        const since = Math.min(Number((args as { since?: number } | undefined)?.since ?? 0), out.length);
+        return Promise.resolve({ sessionId: 52, active: true, managed: true, data: btoa(out.slice(since)), startOffset: since, endOffset: out.length, exited: false, exitCode: null });
+      }
+      return Promise.resolve();
+    });
+    render(<ChatWindow />);
+    await screen.findByText("请求批准");
+    fireEvent.click(await screen.findByRole("button", { name: /^切换模式: 权限模式 · / }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^替我批准/ }));
+    // 转满一圈（按插件声明的档数）后停手，面板重新弹出，「替我批准」置灰并写原因。
+    const blocked = await screen.findByRole("menuitem", { name: /^替我批准/ }, { timeout: 5000 });
+    expect(blocked.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText("这个会话切不到，账号或启动参数不支持")).toBeTruthy();
+    expect(screen.queryByText("没能切到该模式，当前账号或参数下不可用")).toBeNull();
+    // 再点不会再转一圈。
+    const before = presses;
+    fireEvent.click(blocked);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(presses).toBe(before);
   });
 
   it("休眠会话的权限胶囊改卖「下一次恢复的权限」：选择只落启动参数，不碰终端", async () => {

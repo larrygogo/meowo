@@ -22,8 +22,8 @@ import { WorkspacePicker } from "./WorkspacePicker";
 import { useSettingsEffect } from "../../hooks/useSettings";
 import { WorktreeOption } from "../WorktreeOption";
 import { Icon } from "../../icons/Icon";
-import { icArrowUp, icShield } from "../../icons/glyphs.chat";
-import { icPlus } from "../../icons/glyphs";
+import { icArrowUp, icShield, icTerminalBox } from "../../icons/glyphs.chat";
+import { icChat, icPlus } from "../../icons/glyphs";
 import { openSettingsAt } from "../../settingsNav";
 import { busyProps } from "../../busyButton";
 
@@ -48,7 +48,8 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
   const t = useT();
   const form = useNewSessionForm(normalizePath(prefill.cwd ?? ""), (prefill.provider ?? null) as AgentId | null);
   const { cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError, agents, avail, opts, setOpts,
-    activeProfiles, relayPins, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, modelCatalog, dynamicChoices } = form;
+    activeProfiles, relayPins, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, modelCatalog, dynamicChoices,
+    surface, setSurface, supportsChat } = form;
   const [message, setMessage] = useState("");
   // 粘进来的截图/文件（用户反馈：新建页粘不了图，只能等会话起来再贴一次）。和对话页同一套
   // 落盘与附件形状，发出去后交给对话页的发送通道，原生贴图 / 附路径降级都在那边。
@@ -235,6 +236,24 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
                     onSelect: () => openSettingsAt("account"),
                     testId: "nsp-agent-install-more",
                   }}
+                />
+              )}
+              {/* 打开方式：对话或 CLI，默认按设置，这里临时改只管这一次（做法取自 Orca 新建选择器的
+                  「以对话打开 / 在终端打开」）。不支持对话的那家锁在 CLI，悬停写原因。 */}
+              {avail && avail.length > 0 && (
+                <PillSelect
+                  testId="nsp-surface"
+                  variant="mode"
+                  icon={<Icon glyph={surface === "chat" ? icChat : icTerminalBox} size={14} />}
+                  label={t.newSession.surface}
+                  tip={supportsChat ? t.newSession.surface : t.newSession.surfaceCliOnly(agentName(agents ?? [], provider))}
+                  disabled={!supportsChat}
+                  value={surface}
+                  options={[
+                    { value: "chat" as const, label: t.newSession.surfaceChat, desc: t.newSession.surfaceChatDesc, icon: <Icon glyph={icChat} size={14} /> },
+                    { value: "terminal" as const, label: t.newSession.surfaceCli, desc: t.newSession.surfaceCliDesc, icon: <Icon glyph={icTerminalBox} size={14} /> },
+                  ]}
+                  onChange={setSurface}
                 />
               )}
               {/* 模型清单来自 CLI 自己（配置文件或离线子命令），默认档写成配置里的那个模型（leader 2026-11-14：

@@ -440,6 +440,22 @@ bridged_args!(GetChatHistoryArgs {
     before: Option<u64>
 });
 
+// 对话日志：手机页没有推送通道，靠兜底轮询带回的游标发现落后，再用 since 补（与桌面同一套时间线）。
+bridged_args!(ChatJournalSnapshotArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    #[serde(default)]
+    #[cfg_attr(test, ts(type = "number | null"))]
+    before: Option<i64>
+});
+
+bridged_args!(ChatJournalSinceArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    #[cfg_attr(test, ts(type = "number"))]
+    cursor: i64
+});
+
 bridged_args!(GetSubagentTranscriptArgs {
     #[cfg_attr(test, ts(type = "number"))]
     session_id: i64,
@@ -489,6 +505,19 @@ bridged_args!(TakeoverManagedTerminalArgs {
     rows: u16,
     #[serde(default)]
     options: Option<std::collections::HashMap<String, String>>
+});
+
+bridged_args!(SendAcpPromptArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    text: String
+});
+
+bridged_args!(StopAcpSessionArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    #[serde(default)]
+    for_terminal: Option<bool>
 });
 
 bridged_args!(SendBackgroundPromptArgs {

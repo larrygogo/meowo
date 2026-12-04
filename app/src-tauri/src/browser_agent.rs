@@ -1156,6 +1156,42 @@ fn toml_mcp_args(
     out
 }
 
+/// 对话模式 app-server 线程的 Meowo MCP（McpAttach::TomlOverride 的 agent）：作为 thread/start、
+/// thread/resume、thread/fork 的 `config`。点号键是加到用户自己的服务器上，不替换整张表；token 只进
+/// 这个线程的配置，同一进程上的别的线程看不到（取自 Orca bots/bot-tools-codex.ts 的
+/// codexBotToolsThreadConfig，MIT）。没有 reporter、插件不走配置覆盖时返回 None。
+pub(crate) fn thread_config(provider: &str, session: McpSessionEnv<'_>) -> Option<Value> {
+    let plugin = meowo_agent::by_id(provider)?;
+    if !matches!(plugin.mcp_attach(), Some(meowo_agent::McpAttach::TomlOverride { .. })) {
+        return None;
+    }
+    let reporter = crate::setup::sibling_reporter()?;
+    Some(thread_config_with(&reporter, session, crate::settings::load_settings().browser_agent))
+}
+
+fn thread_config_with(reporter: &str, session: McpSessionEnv<'_>, browser: bool) -> Value {
+    let key = format!("mcp_servers.{SERVER_NAME}");
+    let mut config = serde_json::Map::new();
+    config.insert(format!("{key}.command"), json!(reporter));
+    config.insert(format!("{key}.args"), json!(server_args(browser)));
+    config.insert(
+        format!("{key}.env"),
+        json!({
+            "MEOWO_PTY_ENDPOINT": session.endpoint,
+            "MEOWO_PTY_TOKEN": session.token,
+            "MEOWO_PTY_PROTOCOL": session.protocol.to_string(),
+        }),
+    );
+    // 免审批、必审批的工具和终端会话的配置覆盖参数一致（toml_mcp_args）。
+    for tool in IMAGE_TOOLS {
+        config.insert(format!("{key}.tools.{tool}.approval_mode"), json!("approve"));
+    }
+    if browser {
+        config.insert(format!("{key}.tools.{ALWAYS_ASK}.approval_mode"), json!("prompt"));
+    }
+    Value::Object(config)
+}
+
 /// 数据目录配置文件里的服务器项。`expand_env` 见 McpAttach::DataDirJson。
 fn server_entry(reporter: &str, browser: bool, expand_env: bool) -> Value {
     let mut entry = json!({ "type": "stdio", "command": reporter, "args": server_args(browser) });
@@ -1478,6 +1514,16 @@ mod tests {
         };
         assert_ne!(env_of(&first), env_of(&second));
         assert!(toml_mcp_args("-c", "reporter.exe", None, true).is_empty());
+        // 对话模式的线程配置：同样的服务器、env 和审批规则，点号键（不替换用户自己的 mcp_servers 表）
+        let cfg = thread_config_with("C:/m/reporter.exe", binding("chat"), true);
+        assert_eq!(cfg["mcp_servers.meowo.command"], "C:/m/reporter.exe");
+        assert_eq!(cfg["mcp_servers.meowo.env"]["MEOWO_PTY_TOKEN"], "chat");
+        assert!(cfg["mcp_servers.meowo.args"].is_array());
+        for tool in IMAGE_TOOLS {
+            assert_eq!(cfg[format!("mcp_servers.meowo.tools.{tool}.approval_mode")], "approve");
+        }
+        assert_eq!(cfg[format!("mcp_servers.meowo.tools.{ALWAYS_ASK}.approval_mode")], "prompt");
+        assert!(thread_config_with("r.exe", binding("t"), false).get(format!("mcp_servers.meowo.tools.{ALWAYS_ASK}.approval_mode")).is_none());
         // 浏览器开关关掉：服务器带 --no-browser，只剩发图的免审批。
         let off = toml_mcp_args("-c", "r.exe", Some(binding("t")), false);
         let off_doc: toml_edit::DocumentMut = off

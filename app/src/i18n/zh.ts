@@ -211,6 +211,12 @@ export const zh = {
   },
   newSession: {
     title: "新建会话",
+    surface: "打开方式",
+    surfaceChat: "对话",
+    surfaceChatDesc: "在 Meowo 里收发消息、审批，随时可以转到终端",
+    surfaceCli: "CLI",
+    surfaceCliDesc: "在终端里用这家 CLI 自己的界面，随时可以转成对话",
+    surfaceCliOnly: (name: string) => `${name} 只能在 CLI 里打开`,
     orphanedQueue: "上次启动时未交付的消息",
     orphanedRestore: "放回输入框",
     // 对话窗里的新建会话页（对照 Kimi：主区就地开，第一句话随会话一起发出）。
@@ -745,6 +751,20 @@ export const zh = {
       image: (count: number) => `发来 ${count} 张图片`,
       other: (count: number) => `执行了 ${count} 次工具调用`,
     },
+    // 工具组在跑时的组头：进行时的分类计数，在跑的那条也算进去；拼成一句时第一句前加「正在」。
+    turnToolLive: {
+      run: (count: number) => `运行 ${count} 条命令`,
+      read: (count: number) => `读取 ${count} 个文件`,
+      write: (count: number) => `写入 ${count} 个文件`,
+      edit: (count: number) => `编辑 ${count} 处`,
+      search: (count: number) => `搜索 ${count} 个模式`,
+      web: (count: number) => `访问 ${count} 次网页`,
+      todo: (count: number) => `更新 ${count} 次清单`,
+      agent: (count: number) => `派出 ${count} 个子任务`,
+      image: (count: number) => `发送 ${count} 张图片`,
+      other: (count: number) => `调用 ${count} 次工具`,
+    },
+    turnToolLiveSentence: (clauses: string[]) => `正在${clauses.join("、")}`,
     turnChangedFiles: (count: number) => `${count} 个文件已修改`,
     turnChangedMore: (count: number) => `还有 ${count} 个文件`,
     turnChangedLess: "收起",
@@ -937,6 +957,9 @@ export const zh = {
     remoteTypePlaceholder: "输入文字，发送到终端",
     remoteTypeSend: "发到终端",
     remoteKeyFailed: "按键没送达，请重试",
+    remoteCliNotRunning: "这个 CLI 会话没在运行",
+    remoteCliResume: "在终端里恢复",
+    remoteCliResuming: "正在恢复…",
     // 远程启动久等（7M-8）：阻塞多半是桌面终端上的信任目录/登录询问。
     startingStuckRemote: "启动被卡住，可直接操作终端",
     customAnswerPlaceholder: "输入其他回答",
@@ -1077,10 +1100,10 @@ export const zh = {
     todoProgress: (done: number, total: number) => `${done}/${total}`,
     // composer 上方的待办折叠条（Kimi 式）：收起时只显示进度，点开看完整清单。
     todoStripProgress: (done: number, total: number) => `当前进度 ${done}/${total}`,
-    // 已完成回合的折叠摘要（Kimi TurnFold）：工作了 Ns。
-    turnWorked: "工作了",
+    // 已完成回合的折叠摘要在拿不到时长时的兜底。原来是「工作了」，后面没有时长时读着是半句话（2026-12-04 截图）。
+    turnWorked: "工作过程",
     // 回合级折叠（设置「消息自动折叠」）的摘要行：工作了 2m13s。
-    replyWorked: (duration: string) => `工作了 ${duration}`,
+    replyWorked: (duration: string) => `用时 ${duration}`,
     unread: "有新回复",
     groupAttention: (count: number) => `${count} 项待处理`,
     // 任务面板（Kimi TasksPane）：后台 Bash / 子代理 / 待办。
@@ -1422,14 +1445,35 @@ export const zh = {
     // CLI 意外退出（二期 #7）：与后端 exit_report::crash_label 同文，灵动岛/通知里也是这句。
     agentCrashed: (code: number) => `Agent 意外退出（退出码 ${code}）`,
     resumeSession: "恢复会话",
-    acpChatView: "对话界面",
-    acpContinueInTerminal: "在终端继续",
-    acpContinuing: "正在切到终端",
-    acpContinueBusy: "这一轮结束后可切换",
+    // 对话会话顶栏的「在终端中继续」：分叉出新的终端会话，原对话不变。
+    continueInTerminal: "在终端中继续",
+    continueInChat: "在对话中继续",
+    continueInChatTip: "接着这段对话在对话页里继续，终端里开着的 CLI 会先收掉",
+    continuingInChat: "正在转成对话…",
+    continueInTerminalTip: "用这段对话的副本新开一个终端会话，这个对话不变",
     acpFailureAuth: (name: string) => `${name} 没登录或登录已失效`,
     acpFailureProvider: (name: string) => `${name} 没接受这条消息`,
     acpFailureLogin: "去登录",
-    acpOpenInTerminal: "在终端打开",
+    // 对话界面会话里 Meowo 自己执行的斜杠命令（补全说明与执行失败的提示）。
+    chatSlashModel: "换模型",
+    chatSlashPlan: "切到计划模式",
+    chatSlashClear: "清空上下文，开始新的一段对话",
+    chatSlashCompact: "压缩上下文",
+    chatSlashNoModel: (name: string) => `没有叫「${name}」的模型`,
+    chatSlashNoModels: "Agent 还没报可选的模型，稍等几秒再试",
+    chatSlashNoFork: "这个 Agent 不支持分叉对话",
+    chatSlashNoArgs: (command: string) => `${command} 后面不用加内容`,
+    chatSlashBusy: (command: string) => `Agent 还在回复，这一轮结束后再用 ${command}`,
+    chatSlashEffort: "换思考档",
+    chatSlashDefault: "切回默认模式",
+    chatSlashFork: "从这里分出一个新对话",
+    chatSlashResume: "找这家 Agent 以前的会话",
+    chatSlashUsage: "看账号用量",
+    chatSlashNoEffort: "这个模型没有可选的思考档",
+    chatSlashNoEffortLevel: (name: string, levels: string) => `没有「${name}」这一档，可选：${levels}`,
+    chatSlashCommands: "命令",
+    chatSlashSkills: "技能",
+    chatSlashCleared: "已清空上下文",
     sendEchoTimeout: "消息没进入终端，未发出。终端可能停在启动询问上",
     terminalStreamStalled: "终端画面卡住了，不会自行恢复。点「结束并恢复」即可，对话记录不受影响。",
     // 初始化 25s 超时（撤遮罩后的黑屏说明，见 ManagedTerminal 的 initTimedOut）。
@@ -1474,6 +1518,7 @@ export const zh = {
     queueAttachmentCount: (n: number) => `${n} 个附件`,
     // Meowo 替你攒着、当前任务结束后才发的消息（还没交给 CLI）。队列上方一行，对照 Kimi Code 的「队列 · N 个任务等待发送」。
     queueHeldHead: (n: number) => `${n} 条消息在当前任务结束后发送`,
+    queueHeldByStopHead: (n: number) => `已停止，${n} 条消息先不发送`,
     interruptAndSendTip: "Ctrl+Enter 中断当前回合并发送",
     interruptNow: "中断",
     interruptNowTip: "中断当前回合，不发送",
@@ -1609,6 +1654,8 @@ export const zh = {
     wsEmpty: "暂无工作区",
     sidebarUnfoldAll: "全部展开",
     sidebarSearchClear: "清空搜索",
+    sidebarAgentFilter: (name: string) => `只看 ${name} 的会话`,
+    sidebarAgentFilterClear: "看全部会话",
     sidebarEmptySearch: "没有匹配的会话",
     // 对话内容全文搜索（显式动作：扫 transcript 文件，不随击键触发）。
     searchTranscripts: "搜索对话内容",
@@ -1978,6 +2025,17 @@ export const zh = {
     handoffContinued: "由另一段会话切换而来，上下文已交接",
     // 时间线里的段间分隔条：前序段历史内联在上方，分隔条标明从哪一段起换了引擎。
     handoffDivider: (name: string) => `切换至 ${name} 继续，完整上下文已交接`,
+    journalRowUnregistered: (kind: string): string => `这一类内容还没接上新时间线：${kind}`,
+    // 回合结束后挪到折叠外面的卡片（turnOutputs.tsx）：原位留的一行，和提问回执。
+    askVerdict: (state: "pending" | "answered" | "cancelled" | "interrupted"): string => (state === "pending" ? "等你回答：" : state === "cancelled" ? "提问已取消：" : state === "interrupted" ? "提问已中断：" : "问："),
+    askCount: (count: number) => `${count} 个问题`,
+    askEmptyAnswer: "（空）",
+    requestRecord: (outcome: "allow" | "allow_always" | "deny" | "answered" | "cancelled", question: boolean, plan: boolean): string =>
+      outcome === "cancelled" ? (question ? "提问已撤回" : "审批已撤回")
+        : outcome === "answered" ? "已回答"
+        : plan ? (outcome === "deny" ? "没批准计划" : "已批准计划")
+        : outcome === "deny" ? "已拒绝" : outcome === "allow_always" ? "已允许，以后不再问" : "已允许",
+    retryDivider: (count: number | null, cause: string) => `正在重试${count ? `（第 ${count} 次）` : ""}${cause ? `：${cause}` : ""}`,
     modeDimensions: {
       permission: "权限模式",
       collaboration: "协作模式",
@@ -2011,6 +2069,10 @@ export const zh = {
     } as Record<string, string>,
     // 只在运行中出现、启动项里没有的模式（Claude 的 auto / dontAsk）的一行说明，
     // 与 launchChoiceDesc 同一用途。按值取，只用于权限维度。
+    // 转满一圈没到的档：菜单里这一行置灰，原因写在名字下面（转过一次才知道，见 ChatWindow unreachableModes）。
+    modeUnreachableHere: "这个会话切不到，账号或启动参数不支持",
+    // Claude 终端会话的计划开关：计划模式从权限菜单里拿出来单独一颗（计划和权限不互斥）。
+    planChipTip: (on: boolean): string => (on ? "关掉计划模式，回到之前的权限" : "切到计划模式：只出方案，不改文件"),
     modeDesc: {
       dontAsk: "未预先允许的操作一律拒绝",
     } as Record<string, string>,
@@ -2667,7 +2729,7 @@ export const zh = {
     notLoggedInHint: "已安装未登录，点「登录」在终端完成授权",
     // 能力如实告知：官方不给数据 / 插件未实现，都明写「不支持」，不留空白让人以为是 bug。
     contextUnsupported: "上下文占用：该 Agent 不支持显示",
-    chatUi: "新会话用对话界面",
+    chatUi: "新会话用对话打开",
     // 设置 › Agent 名单：已装一组、没装一组，点行就地展开。
     rosterInstalled: "已安装",
     // 所有 agent 共用的权限，各行可单独设。
@@ -2687,10 +2749,12 @@ export const zh = {
     rosterDocs: "官网与文档",
     rosterOpenAs: "打开方式",
     rosterOpenChat: "对话",
-    rosterOpenTerminal: "终端",
+    rosterOpenTerminal: "CLI",
+    defaultSurface: "新会话默认打开方式",
+    defaultSurfaceHint: "对话在 Meowo 里收发和审批，CLI 是这家 CLI 自己的终端界面。下面每家可以单独改，新建时也能临时选",
     // 没有对话界面的 agent：切换的位置上写明只能用终端，悬停说原因（2026-12-01，不再静默没有切换）。
-    rosterTerminalOnly: "仅终端",
-    rosterTerminalOnlyHint: (name: string) => `${name} 还没接对话界面，新会话在终端里打开`,
+    rosterTerminalOnly: "仅 CLI",
+    rosterTerminalOnlyHint: (name: string) => `${name} 还没接对话界面，新会话用 CLI 打开`,
     rosterChatNeedsVersionShort: (min: string) => `对话界面需要 v${min} 以上`,
     rosterChatNeedsVersion: (name: string, min: string) => `${name} 升到 ${min} 以上才能用对话界面，现在新会话在终端里打开`,
     rosterExtensions: "扩展",
@@ -2719,7 +2783,7 @@ export const zh = {
     launchCustomNote: "参数和变量只用于会话，登录和检测只用命令。",
     accountsPageEmpty: "已装的 Agent 都不用登录。",
     accountsAgentLink: "Agent 设置",
-    chatUiHint: "在对话页直接收发和审批，随时可回终端",
+    chatUiHint: "关掉就用 CLI 打开。只影响之后新建的会话",
     hookReport: "状态上报",
     hookReportHint: "名单显示运行和等待靠它。关掉会撤掉接入",
     hookReportFailed: "没改成：",

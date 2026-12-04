@@ -4,13 +4,14 @@ import { ToolDisclosure } from "../ToolDisclosure";
 import { toolKindLabel, toolShortName } from "../ToolIcon";
 import { ToolResultLine } from "../ToolResultLine";
 import { CommandLines } from "../terminalText";
+import { commandLabel } from "../commandLabel";
 import { ChatCwdContext, toolSummary } from "../ToolActivity";
 import { useToolRunState } from "../toolState";
 import { ToolBodyText } from "./ToolBodyText";
-import type { ToolResultItem, ToolUseItem } from "../shared";
+import type { ToolCall, ToolOutcome } from "../toolSteps";
 
 /// Bash 工具（对照 Kimi 的 BashTool）：摘要「运行 + 命令」，展开区是命令与完整输出。
-export const BashTool = memo(function BashTool({ item, result }: { item: ToolUseItem; result?: ToolResultItem }) {
+export const BashTool = memo(function BashTool({ item, result }: { item: ToolCall; result?: ToolOutcome }) {
   const t = useT();
   const cwd = useContext(ChatCwdContext);
   const state = useToolRunState(result);
@@ -25,7 +26,8 @@ export const BashTool = memo(function BashTool({ item, result }: { item: ToolUse
         <>
           <span className="chat-tool-verb" data-kind="run">{toolShortName(item.name, "run", t)}</span>
           <span className="chat-tool-name chat-sronly">{toolKindLabel(item.name, "run", t)}</span>
-          <span className="chat-tool-summary" data-tip={detail?.description ?? undefined}>{command}</span>
+          {/* 行上去掉开头的 cd：完整命令在展开区和悬停提示里。 */}
+          <span className="chat-tool-summary" data-tip={detail?.description ?? (commandLabel(command) !== command ? command : undefined)}>{commandLabel(command)}</span>
         </>
       }
       body={

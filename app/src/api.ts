@@ -4,6 +4,7 @@ import { appConfirm } from "./confirm";
 import type { AgentDescriptor as AgentDescriptorDto } from "./generated/contracts/AgentDescriptor";
 import type { ChatUi as ChatUiDto } from "./generated/contracts/ChatUi";
 import type { ChatHistoryDto } from "./generated/contracts/ChatHistoryDto";
+import type { JournalBatch } from "./generated/contracts/JournalBatch";
 import type { AgentExtensionsDto } from "./generated/contracts/AgentExtensionsDto";
 import type { LaunchChoice } from "./generated/contracts/LaunchChoice";
 import type { LaunchOption } from "./generated/contracts/LaunchOption";
@@ -55,6 +56,8 @@ import type { GetChatHistoryArgs } from "./generated/contracts/bridge/GetChatHis
 import type { GetLiveSessionsPageArgs } from "./generated/contracts/bridge/GetLiveSessionsPageArgs";
 import type { GetSessionAdminPageArgs } from "./generated/contracts/bridge/GetSessionAdminPageArgs";
 import type { GetSubagentTranscriptArgs } from "./generated/contracts/bridge/GetSubagentTranscriptArgs";
+import type { ChatJournalSnapshotArgs } from "./generated/contracts/bridge/ChatJournalSnapshotArgs";
+import type { ChatJournalSinceArgs } from "./generated/contracts/bridge/ChatJournalSinceArgs";
 import type { ProbeSubagentStatesArgs } from "./generated/contracts/bridge/ProbeSubagentStatesArgs";
 import type { GhPrCreateArgs } from "./generated/contracts/bridge/GhPrCreateArgs";
 import type { GhPrMergeArgs } from "./generated/contracts/bridge/GhPrMergeArgs";
@@ -111,6 +114,8 @@ import type { PrMonitorWakeArgs } from "./generated/contracts/bridge/PrMonitorWa
 import type { SearchChatTranscriptsArgs } from "./generated/contracts/bridge/SearchChatTranscriptsArgs";
 import type { SendBackgroundPromptArgs } from "./generated/contracts/bridge/SendBackgroundPromptArgs";
 import type { SessionArg } from "./generated/contracts/bridge/SessionArg";
+import type { SendAcpPromptArgs } from "./generated/contracts/bridge/SendAcpPromptArgs";
+import type { StopAcpSessionArgs } from "./generated/contracts/bridge/StopAcpSessionArgs";
 import type { SetArchivedArgs } from "./generated/contracts/bridge/SetArchivedArgs";
 import type { SetKeepAwakeArgs } from "./generated/contracts/bridge/SetKeepAwakeArgs";
 import type { SetPushPausedArgs } from "./generated/contracts/bridge/SetPushPausedArgs";
@@ -307,6 +312,17 @@ export function getChatHistory(sessionId: number, offset: number, full?: boolean
   return invoke("get_chat_history", { sessionId, offset, full, before } satisfies GetChatHistoryArgs);
 }
 
+/** 对话日志的全部条目（快照，reset=true）。只有 history.journal 为 true 的会话有内容。 */
+/** 首开取尾部一页（before 不给）；往上翻传当前窗口下沿的 ord，取它前面的一页。 */
+export function chatJournalSnapshot(sessionId: number, before?: number): Promise<JournalBatch> {
+  return invoke("chat_journal_snapshot", { sessionId, before: before ?? null } satisfies ChatJournalSnapshotArgs);
+}
+
+/** 对话日志里游标之后改动过的条目：推送漏了一批时补齐用。 */
+export function chatJournalSince(sessionId: number, cursor: number): Promise<JournalBatch> {
+  return invoke("chat_journal_since", { sessionId, cursor } satisfies ChatJournalSinceArgs);
+}
+
 /**
  * 取一次子任务委派的完整时间线（用户展开那条 Agent 调用时才调用）。
  *
@@ -444,6 +460,11 @@ export function promptQueueFinish(sessionId: number, id: number, delivered: bool
   return invoke("prompt_queue_finish", { sessionId, id, delivered } satisfies PromptQueueFinishArgs);
 }
 
+/** 停止时扣下的排队消息（paused）放回等待，按先后自动发出。 */
+export function promptQueueRelease(sessionId: number): Promise<void> {
+  return invoke("prompt_queue_release", { sessionId } satisfies SessionArg);
+}
+
 export function promptQueueRetry(sessionId: number, id: number): Promise<boolean> {
   return invoke("prompt_queue_retry", { sessionId, id } satisfies PromptQueueEntryArgs);
 }
@@ -569,12 +590,12 @@ export function attachBackgroundSession(sessionId: number): Promise<void> {
  */
 /** 对话界面（ACP）会话发一句话：宿主转成 session/prompt，立即返回，回合在后台跑。 */
 export function sendAcpPrompt(sessionId: number, text: string): Promise<void> {
-  return invoke("send_acp_prompt", { sessionId, text });
+  return invoke("send_acp_prompt", { sessionId, text } satisfies SendAcpPromptArgs);
 }
 
 /** 中断对话界面（ACP）会话的当前回合（session/cancel）。 */
 export function cancelAcpTurn(sessionId: number): Promise<void> {
-  return invoke("cancel_acp_turn", { sessionId });
+  return invoke("cancel_acp_turn", { sessionId } satisfies SessionArg);
 }
 
 /** Claude 兼容家族成员的「状态上报」开关：关 = 摘掉 Meowo 的 hook、启动不再接；开 = 立即接线。 */
@@ -617,15 +638,30 @@ export function setAgentEnv(agentId: string, name: string, value: string | null)
 /** 会话启动选项里的对话会话标记（后端 terminal.rs 的 CHAT_SESSION_MARKER）。 */
 export const CHAT_SESSION_MARKER = "meowo.ui";
 
+/** CLI 会话「在对话中继续」：收掉终端里的 CLI、确认退出后用同一个原生会话 id 接成对话会话（会话行不变）。 */
+export function continueInChat(sessionId: number): Promise<void> {
+  return invoke("continue_in_chat", { sessionId } satisfies SessionArg);
+}
+
 /** 已结束的对话界面会话在对话里重新打开（沿用原会话行与原生会话 id）。 */
 export function reopenChatSession(sessionId: number): Promise<void> {
-  return invoke("reopen_chat_session", { sessionId });
+  return invoke("reopen_chat_session", { sessionId } satisfies SessionArg);
+}
+
+/** 对话会话里的 `/clear`：新开一个对话会话接替这一段，返回新会话 id。 */
+export function clearChatContext(sessionId: number): Promise<number> {
+  return invoke("clear_chat_context", { sessionId } satisfies SessionArg);
+}
+
+/** 对话会话里的 `/fork` 和「分叉」：从最新的回复分出一个新的对话会话（原会话不动），返回新会话 id。 */
+export function forkChatSession(sessionId: number): Promise<number> {
+  return invoke("fork_chat_session", { sessionId } satisfies SessionArg);
 }
 
 /** 结束对话界面（ACP）的进程；之后对话页的「恢复」在终端里接着这个会话。
  *  forTerminal：先核对会话能在终端恢复（所属账号还在），不能就报错、不关进程。 */
 export function stopAcpSession(sessionId: number, opts?: { forTerminal?: boolean }): Promise<void> {
-  return invoke("stop_acp_session", { sessionId, forTerminal: opts?.forTerminal ?? false });
+  return invoke("stop_acp_session", { sessionId, forTerminal: opts?.forTerminal ?? false } satisfies StopAcpSessionArgs);
 }
 
 export function sendBackgroundPrompt(sessionId: number, text: string): Promise<void> {
@@ -1302,6 +1338,11 @@ export function revealTerminalPath(cwd: string, path: string): Promise<void> {
   return invoke("reveal_terminal_path", { cwd, path });
 }
 
+/** 对话正文里的一批路径各自在不在（相对路径按 cwd 解析，与 revealTerminalPath 同一套）。 */
+export function terminalPathsExist(cwd: string, paths: string[]): Promise<boolean[]> {
+  return invoke("terminal_paths_exist", { cwd, paths });
+}
+
 /** 对话内容全文搜索的一条命中（后端 chat.rs 的 TranscriptSearchHit，serde camelCase）。 */
 export type TranscriptSearchHit = {
   sessionId: number;
@@ -1429,8 +1470,10 @@ export type Settings = {
   profile_switch_running: ProfileSwitchRunning;
   /** 关掉了定时用量轮询的 agent：只在打开用量面板或手动刷新时取额度（照 Orca「Claude 用量轮询」）。缺省空。 */
   usage_polling_disabled: string[];
-  /** 每个 agent 新建会话用哪种界面：`"chat"` = 对话界面（ACP），缺席 = 终端。 */
+  /** 每个 agent 新建会话用哪种界面：`"chat"` = 对话、`"terminal"` = CLI；缺席 = 跟 agent_default_ui。 */
   agent_ui: Record<string, string>;
+  /** 新建会话的全局默认界面：`"chat"`（默认）或 `"terminal"`。规则见 views/sessionSurface.ts。 */
+  agent_default_ui: string;
   /** 关掉了「状态上报」的家族成员 id（由 setAgentHooks 维护）。缺省空。 */
   hooks_off: string[];
   /** 每家的自定义命令、启动参数、设了值的环境变量名（值不下发）。由 setAgentCommand 等维护。缺省空。 */
@@ -1502,7 +1545,7 @@ export type Settings = {
   /** 系统通知带提示音（关掉只静音，通知照弹）。 */
   notification_sound: boolean;
   /** 回合结束后把最终回答之前的工作过程收成一行（对照 Kimi「消息自动折叠」）。 */
-  chat_turn_folding: boolean;
+  chat_fold_turns: boolean;
   /** 贴纸主窗口几何（W-17）。设置窗不编辑它；后端 set_settings 落盘前以磁盘值回填。
    *  读写走 windowState.ts 的 get/set_sticker_window_state，这里仅为快照对齐。 */
   sticker_window?: {
