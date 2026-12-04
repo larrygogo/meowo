@@ -603,6 +603,7 @@ fn tool_items_with_plan(
 ) {
     let timestamp = Some(ms_stamp(item.created_at));
     let (name, kind, summary, detail) = use_;
+    let delegation = kind == ToolKind::Agent;
     out.push(ChatItem::ToolUse {
         id: item.id.clone(),
         timestamp: timestamp.clone(),
@@ -613,7 +614,8 @@ fn tool_items_with_plan(
         detail,
         plan,
     });
-    if let Some((text, state, exit_code)) = result.filter(|(_, state, _)| *state != JournalToolState::Running) {
+    // 后台子代理在跑时已经有启动回执（同前端 journal.ts、journalSteps.ts）：照样给回执，由 mark_delegation 记成在跑。
+    if let Some((text, state, exit_code)) = result.filter(|(text, state, _)| *state != JournalToolState::Running || (delegation && !text.is_empty())) {
         out.push(ChatItem::ToolResult {
             id: format!("{}:result", item.id),
             // 回执的时间是条目最后一次更新（跑完那一刻）：和调用同一时刻的话耗时恒为 0，工具行不显示耗时。
@@ -650,7 +652,7 @@ fn mark_delegation(items: &mut [ChatItem], title: &str, input: Option<&str>, sta
                     _ => (0, 0),
                 };
                 *subagent = Some(meowo_protocol::ipc::SubagentOutcome {
-                    running: 0,
+                    running: if state == JournalToolState::Running { count } else { 0 },
                     completed,
                     failed,
                     background_running: false,
@@ -871,6 +873,13 @@ mod tests {
         let out = to_chat_items(&[item("b", JournalToolState::Interrupted, None)]);
         assert!(matches!(&out[1], ChatItem::ToolResult { subagent: Some(o), .. } if o.completed == 0 && o.interrupted));
         assert_eq!(to_chat_items(&[item("c", JournalToolState::Running, None)]).len(), 1);
+        // 后台子代理：在跑但已有启动回执，回执上记成在跑（同前端 journalSteps.test.ts）。
+        let mut bg = item("d", JournalToolState::Running, None);
+        if let JournalBody::ToolCall { output, .. } = &mut bg.body {
+            *output = Some("Async agent launched successfully.".into());
+        }
+        let out = to_chat_items(&[bg]);
+        assert!(matches!(&out[1], ChatItem::ToolResult { subagent: Some(o), .. } if o.running == 1 && o.completed == 0 && !o.interrupted));
     }
 
     #[test]

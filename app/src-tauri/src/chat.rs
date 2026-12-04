@@ -620,6 +620,9 @@ fn load_subagent_transcript(
         return if runs.is_empty() { Err("找不到该子任务的记录".into()) } else { Ok(runs) };
     }
     let path = path.ok_or("找不到会话记录文件")?;
+    // Claude 对话会话的工具卡 id 是日志条目 id（`claude:tool:<tool_use id>`），会话文件里认的是原始 id。
+    // 不剥的话对话会话里展开子任务一律「找不到该子任务的记录」（2026-12-04 实拍）。
+    let tool_use_id = tool_use_id.strip_prefix("claude:tool:").unwrap_or(tool_use_id);
     let runs = meowo_agent::transcript::read_subagent_chat(spec, &path, tool_use_id);
     if runs.is_empty() {
         return Err("找不到该子任务的记录".into());

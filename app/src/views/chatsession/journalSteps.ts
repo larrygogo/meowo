@@ -25,6 +25,12 @@ function delegatedCount(input: string | null | undefined): number {
 }
 
 function outcomeOf(item: JournalItem, state: JournalToolState, text: string, exitCode: number | undefined, delegated: number | null): ToolOutcome | undefined {
+  // 后台子代理：已经有启动回执、结局还没到（后端等 task_notification 才收）。给一份「在跑」的统计，
+  // 回合结束后子任务块照样显示进行中，不按「回合停了还没结果」判成已中断（2026-12-04 实拍）。
+  if (state === "running" && delegated != null && text) {
+    return { id: `${item.id}:result`, timestamp: journalStamp(item.updatedAt), tool_use_id: item.id, text, is_error: false,
+      subagent: { running: delegated, completed: 0, failed: 0 } };
+  }
   if (state === "running") return undefined;
   return {
     id: `${item.id}:result`,

@@ -41,6 +41,9 @@ pub(crate) struct ClaudeJournal {
     unechoed: HashMap<String, (String, String)>,
     /// 开回合的那句话的 uuid：它的回显到达时回合已经开着，不用再处理。
     opener: Option<String>,
+    /// 转到后台跑的工具（后台子代理、后台命令）：tool_use id → (进行中的快照, 所属回合)。
+    /// 结果里只是「已启动」回执，真正的结局等 `system/task_notification`。
+    background: HashMap<String, (JournalBody, Option<String>)>,
 }
 
 impl Default for ClaudeJournal {
@@ -53,6 +56,7 @@ impl Default for ClaudeJournal {
             cancelled: false,
             unechoed: HashMap::new(),
             opener: None,
+            background: HashMap::new(),
         }
     }
 }
@@ -85,6 +89,13 @@ fn patched(detail: Option<ToolDetail>, hunks: Vec<DiffHunk>) -> Option<ToolDetai
 
 fn tool_id(tool_use_id: &str) -> String {
     format!("claude:tool:{tool_use_id}")
+}
+
+/// 工具结果只是「转到后台」的回执：后台子代理（`status: async_launched`）或后台命令（带 `backgroundTaskId`）。
+/// 2026-12-04 实拍：后台子代理一启动就被画成「已完成 0 秒」，其实还在跑（2.1.336 的 tool_use_result 形状）。
+fn launched_in_background(msg: &Value) -> bool {
+    let result = &msg["tool_use_result"];
+    result["status"] == "async_launched" || result["isAsync"] == true || result["backgroundTaskId"].is_string()
 }
 
 impl ClaudeJournal {
@@ -130,17 +141,28 @@ impl ClaudeJournal {
 
     /// 进程退出：还开着的回合按中断收，还在跑的工具写成已中断。
     pub(crate) fn on_closed(&mut self, at: i64) -> Vec<Out> {
+        // 后台任务跟着进程一起没了：收成已中断。
+        let mut out: Vec<Out> = std::mem::take(&mut self.background)
+            .into_iter()
+            .map(|(tool_use_id, (mut body, turn))| {
+                if let JournalBody::ToolCall { state, .. } = &mut body {
+                    *state = JournalToolState::Interrupted;
+                }
+                Out { id: tool_id(&tool_use_id), turn_id: turn, body, now: false }
+            })
+            .collect();
         if self.asm.is_idle() {
-            return Vec::new();
+            return out;
         }
         self.tools.clear();
-        self.asm.apply(TimelineEvent::TurnEnd {
+        out.extend(self.asm.apply(TimelineEvent::TurnEnd {
             turn: None,
             at,
             state: JournalTurnState::Interrupted,
             open_tools: JournalToolState::Interrupted,
             divider: true,
-        })
+        }));
+        out
     }
 
     pub(crate) fn on(&mut self, msg: &Value, at: i64) -> Vec<Out> {
@@ -302,7 +324,10 @@ impl ClaudeJournal {
             };
             // 用户点了停止后 CLI 给还在跑的工具回一条出错结果（「The user doesn't want to proceed…」，
             // 2.1.335 实测）：那是被打断，不是失败。
-            let state = if interrupted || (is_error && self.cancelled) {
+            let background = !is_error && !interrupted && launched_in_background(msg);
+            let state = if background {
+                JournalToolState::Running
+            } else if interrupted || (is_error && self.cancelled) {
                 JournalToolState::Interrupted
             } else if is_error {
                 JournalToolState::Failed
@@ -323,12 +348,43 @@ impl ClaudeJournal {
                 state,
                 exit_code: exit_code.map(i64::from),
             };
+            if background {
+                // 不交给组装器：回合结束时它会把还开着的工具一并收成已完成。直接写一条进行中的，
+                // 记下来等结局通知。
+                let turn = self.asm.turn().map(String::from);
+                self.asm.detach(&tool_id(&tool_use_id));
+                self.background.insert(tool_use_id.clone(), (body.clone(), turn.clone()));
+                out.push(Out { id: tool_id(&tool_use_id), turn_id: turn, body, now: false });
+                continue;
+            }
             out.extend(self.asm.apply(TimelineEvent::Item { id: tool_id(&tool_use_id), body, close: true }));
         }
         out
     }
 
+    /// 后台任务结束（`system/task_notification`，带 `tool_use_id` 和 `status`，2.1.336 程序文件里的形状）。
+    /// 同一个子代理被续派后会再通知一次，第一次收尾后就不再管。
+    fn on_task_notification(&mut self, msg: &Value) -> Vec<Out> {
+        let Some(tool_use_id) = msg["tool_use_id"].as_str() else { return Vec::new() };
+        let Some((mut body, turn)) = self.background.remove(tool_use_id) else { return Vec::new() };
+        let end = match msg["status"].as_str().unwrap_or_default() {
+            "completed" => JournalToolState::Completed,
+            "failed" => JournalToolState::Failed,
+            _ => JournalToolState::Interrupted,
+        };
+        if let JournalBody::ToolCall { state, output, .. } = &mut body {
+            *state = end;
+            if let Some(summary) = msg["summary"].as_str().filter(|s| !s.is_empty()) {
+                *output = Some(summary.to_string());
+            }
+        }
+        vec![Out { id: tool_id(tool_use_id), turn_id: turn, body, now: false }]
+    }
+
     fn on_system(&mut self, msg: &Value) -> Vec<Out> {
+        if msg["subtype"] == "task_notification" {
+            return self.on_task_notification(msg);
+        }
         let uuid = msg["uuid"].as_str().unwrap_or_default();
         let body = match msg["subtype"].as_str().unwrap_or_default() {
             "compact_boundary" => JournalBody::Status { text: String::new(), label: None, presentation: "compaction".into() },
@@ -551,5 +607,50 @@ mod tests {
         let rows = last(&outs);
         assert_eq!(rows["claude:system:r1"], JournalBody::Status { text: "HTTP 529".into(), label: Some("2".into()), presentation: "retry".into() });
         assert!(matches!(&rows["claude:system:c1"], JournalBody::Status { presentation, .. } if presentation == "compaction"));
+    }
+
+    fn tool_state(outs: &[Out], id: &str) -> Option<JournalToolState> {
+        outs.iter().rev().find(|o| o.id == id).and_then(|o| match &o.body {
+            JournalBody::ToolCall { state, .. } => Some(*state),
+            _ => None,
+        })
+    }
+
+    /// 后台子代理：启动回执不算完成，回合结束也不收，等 task_notification 才定结局（2026-12-04 实拍
+    /// 「已完成 0 秒」）。重复的通知不再写。
+    #[test]
+    fn background_agent_stays_running_until_notified() {
+        let mut j = ClaudeJournal::default();
+        j.begin_prompt("后台调研", "u1", 1);
+        let mut outs = run(&mut j, &[
+            json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_bg","name":"Agent","input":{"description":"调研","prompt":"去查","run_in_background":true}}]}}),
+            json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"tool_use_id":"toolu_bg","type":"tool_result","content":[{"type":"text","text":"Async agent launched successfully.
+agentId: a1"}]}]},
+                "tool_use_result":{"isAsync":true,"status":"async_launched","agentId":"a1","description":"调研"}}),
+            json!({"type":"result","subtype":"success","is_error":false}),
+        ]);
+        assert_eq!(tool_state(&outs, "claude:tool:toolu_bg"), Some(JournalToolState::Running));
+        assert!(matches!(last(&outs)["turn:prompt:1"], JournalBody::Turn { state: JournalTurnState::Completed, .. }));
+        let row = outs.iter().rev().find(|o| o.id == "claude:tool:toolu_bg").unwrap();
+        assert_eq!(row.turn_id.as_deref(), Some("prompt:1"));
+        outs = j.on(&json!({"type":"system","subtype":"task_notification","task_id":"a1","tool_use_id":"toolu_bg","status":"completed","summary":"Agent \"调研\" finished"}), 9);
+        assert_eq!(tool_state(&outs, "claude:tool:toolu_bg"), Some(JournalToolState::Completed));
+        assert_eq!(outs[0].turn_id.as_deref(), Some("prompt:1"));
+        assert!(j.on(&json!({"type":"system","subtype":"task_notification","task_id":"a1","tool_use_id":"toolu_bg","status":"completed"}), 10).is_empty());
+    }
+
+    /// 后台命令同理；进程退出时还在后台的收成已中断。
+    #[test]
+    fn background_command_interrupted_when_process_exits() {
+        let mut j = ClaudeJournal::default();
+        j.begin_prompt("编译", "u1", 1);
+        run(&mut j, &[
+            json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_b","name":"Bash","input":{"command":"cargo build","run_in_background":true}}]}}),
+            json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"tool_use_id":"toolu_b","type":"tool_result","content":"Command running in background with ID: b1"}]},
+                "tool_use_result":{"stdout":"","stderr":"","interrupted":false,"backgroundTaskId":"b1"}}),
+            json!({"type":"result","subtype":"success","is_error":false}),
+        ]);
+        let outs = j.on_closed(5);
+        assert_eq!(tool_state(&outs, "claude:tool:toolu_b"), Some(JournalToolState::Interrupted));
     }
 }
