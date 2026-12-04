@@ -140,6 +140,16 @@ setExtraMock((cmd, args) => {
     return null;
   }
   if (scene === "mobile-cli" && cmd === "managed_terminal_painted") return paintedCli(cliGrid.cols, cliGrid.rows);
+  // 全屏 TUI（备用屏 + SGR 鼠标上报）：手指拖动应转成滚轮事件写给 CLI。写入记在 __cliWrites，探针脚本读它。
+  if (scene === "mobile-cli" && cmd === "managed_terminal_snapshot") {
+    return { sessionId: 0, active: true, managed: true, data: "", startOffset: 0, endOffset: 0, exited: false, exitCode: null,
+      exitTail: null, cols: cliGrid.cols, rows: cliGrid.rows, modes: [1049, 1000, 1006], externalViewers: false, exitUnexpected: false };
+  }
+  if (scene === "mobile-cli" && cmd === "write_managed_terminal") {
+    const w = window as unknown as { __cliWrites?: string[] };
+    (w.__cliWrites ??= []).push((args as { data: string }).data);
+    return null;
+  }
   // mobile-cli：用 CLI 打开的会话在手机上是终端画面加按键（2026-12-04 取消「终端会话套对话页」）。
   if (scene === "mobile-cli" && cmd === "get_chat_history") return { ...(chat(cmd) as object), chatSession: false, pendingReview: null };
   if (scene === "mobile-cli" && cmd === "pending_interaction") return { approval: null, question: null };

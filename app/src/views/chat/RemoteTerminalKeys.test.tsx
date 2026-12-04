@@ -3,7 +3,26 @@
 // 每个会话的终端还是对话页面状态单独保存）。
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { RemoteTerminalKeys } from "./RemoteTerminalKeys";
+import { RemoteTerminalKeys, scrollInput } from "./RemoteTerminalKeys";
+
+describe("手指滚动往哪送（scrollInput）", () => {
+  // 全屏 TUI 跑在备用屏上，没有回看区：开了鼠标上报发滚轮，没开发方向键；普通屏翻 xterm 自己的回看区（null）。
+  it("开了 SGR 鼠标上报：发滚轮事件，往上翻是 64、往下翻是 65，坐标在画面中间", () => {
+    expect(scrollInput([1049, 1000, 1006], -2, 40, 20)).toBe("\x1b[<64;20;10M\x1b[<64;20;10M");
+    expect(scrollInput([1049, 1000, 1006], 1, 40, 20)).toBe("\x1b[<65;20;10M");
+  });
+  it("开了鼠标上报但不是 SGR：用老编码", () => {
+    expect(scrollInput([1000], -1, 40, 20)).toBe("\x1b[M" + String.fromCharCode(96, 52, 42));
+  });
+  it("备用屏没开鼠标上报：发上下方向键", () => {
+    expect(scrollInput([1049], -3, 40, 20)).toBe("\x1b[A\x1b[A\x1b[A");
+    expect(scrollInput([1049], 1, 40, 20)).toBe("\x1b[B");
+  });
+  it("普通屏：交给 xterm 的回看区；一次最多送 10 行", () => {
+    expect(scrollInput([2004], -5, 40, 20)).toBeNull();
+    expect(scrollInput([1049], -50, 40, 20)).toBe("\x1b[A".repeat(10));
+  });
+});
 
 type FakeTerm = { cols: number; rows: number; writes: (string | Uint8Array)[]; resets: number };
 const terms = vi.hoisted(() => [] as FakeTerm[]);
@@ -64,15 +83,16 @@ describe("手机 CLI 整页画面", () => {
         ? snap({ data: btoa("more!"), startOffset: 10, endOffset: 15 })
         : snap({ startOffset: since, endOffset: since })));
     render(<RemoteTerminalKeys sessionId={7} full />);
-    await waitFor(() => expect(terms[0]?.writes.length).toBe(2));
-    expect(text(terms[0].writes[0])).toBe("old lines");
-    expect(terms[0].writes[1]).toBe(frame.data);
+    // 第一笔是回放基线（藏硬件光标 + 后端跟踪到的模式，这里没有模式），然后才是回看区和整屏。
+    await waitFor(() => expect(terms[0]?.writes.length).toBe(3));
+    expect(text(terms[0].writes[1])).toBe("old lines");
+    expect(terms[0].writes[2]).toBe(frame.data);
     expect([terms[0].cols, terms[0].rows]).toEqual([42, 18]);
-    await waitFor(() => expect(terms[0].writes.length).toBe(3), { timeout: 2000 });
-    expect(text(terms[0].writes[2])).toBe("more!");
+    await waitFor(() => expect(terms[0].writes.length).toBe(4), { timeout: 2000 });
+    expect(text(terms[0].writes[3])).toBe("more!");
     // 没有新输出：不重写，也不重新对齐。
     await tick();
-    expect(terms[0].writes).toHaveLength(3);
+    expect(terms[0].writes).toHaveLength(4);
     expect(terms[0].resets).toBe(1);
     expect(api.screen).not.toHaveBeenCalled();
   });

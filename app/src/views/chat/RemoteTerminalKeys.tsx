@@ -110,9 +110,32 @@ async function createScreenTerminal(host: HTMLElement): Promise<XtermLike | null
   }
 }
 
-/// 手指上下拖动翻回看区。xterm 6 的滚动区是自绘的，iOS 上拖不动（2026-12-04 用户：终端在手机上无法滚动），
-/// 按拖动距离折算成行数交给 scrollLines；松手后带一点惯性，手感接近原生滚动。
-function attachTouchScroll(host: HTMLElement, term: XtermLike, lineHeight: () => number): () => void {
+/// 滚动往哪送：全屏 TUI（Claude Code 的全屏界面、vim、less）跑在备用屏上，备用屏没有回看区，
+/// 翻的是 TUI 自己的内容。做法取自 Orca 手机端（mouse-input-encoding.ts，MIT）：TUI 开了鼠标上报就发
+/// 滚轮事件给它；在备用屏但没开鼠标上报就发上下方向键；只有普通屏才翻 xterm 自己的回看区。
+/// `modes` 是后端跟踪到的、此刻开着的私有模式（快照的 modes：1049 备用屏、1000-1003 鼠标上报、1006 SGR 编码）。
+/// `lines` 为负 = 往上翻（看更早的内容）。
+export function scrollInput(modes: readonly number[], lines: number, cols: number, rows: number): string | null {
+  const count = Math.min(Math.abs(lines), 10);
+  if (!count) return "";
+  const mouse = modes.some((mode) => mode === 1000 || mode === 1002 || mode === 1003);
+  if (mouse) {
+    const code = lines < 0 ? 64 : 65;
+    const col = Math.max(1, Math.ceil(cols / 2));
+    const row = Math.max(1, Math.ceil(rows / 2));
+    const one = modes.includes(1006)
+      ? `\x1b[<${code};${col};${row}M`
+      : `\x1b[M${String.fromCharCode(32 + code, 32 + Math.min(col, 223), 32 + Math.min(row, 223))}`;
+    return one.repeat(count);
+  }
+  if (modes.some((mode) => mode === 1049 || mode === 47 || mode === 1047)) return (lines < 0 ? "\x1b[A" : "\x1b[B").repeat(count);
+  return null;
+}
+
+/// 手指上下拖动翻页。xterm 6 的滚动区是自绘的，iOS 上拖不动（2026-12-04 用户：终端在手机上无法滚动），
+/// 按拖动距离折算成行数交给 `onLines`；松手后带一点惯性，手感接近原生滚动。用捕获阶段监听，
+/// 不让 xterm 自己的触摸处理先吞掉。
+function attachTouchScroll(host: HTMLElement, onLines: (lines: number) => void, lineHeight: () => number): () => void {
   let lastY = 0;
   let lastT = 0;
   let carry = 0;
@@ -122,7 +145,7 @@ function attachTouchScroll(host: HTMLElement, term: XtermLike, lineHeight: () =>
     carry += px;
     const lines = Math.trunc(carry / lineHeight());
     if (lines) {
-      term.scrollLines(lines);
+      onLines(lines);
       carry -= lines * lineHeight();
     }
   };
@@ -154,14 +177,14 @@ function attachTouchScroll(host: HTMLElement, term: XtermLike, lineHeight: () =>
     };
     glide();
   };
-  host.addEventListener("touchstart", onStart, { passive: true });
-  host.addEventListener("touchmove", onMove, { passive: false });
-  host.addEventListener("touchend", onEnd, { passive: true });
+  host.addEventListener("touchstart", onStart, { passive: true, capture: true });
+  host.addEventListener("touchmove", onMove, { passive: false, capture: true });
+  host.addEventListener("touchend", onEnd, { passive: true, capture: true });
   return () => {
     cancelAnimationFrame(frame);
-    host.removeEventListener("touchstart", onStart);
-    host.removeEventListener("touchmove", onMove);
-    host.removeEventListener("touchend", onEnd);
+    host.removeEventListener("touchstart", onStart, { capture: true });
+    host.removeEventListener("touchmove", onMove, { capture: true });
+    host.removeEventListener("touchend", onEnd, { capture: true });
   };
 }
 
@@ -193,6 +216,28 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
     let timer = 0;
     let term: XtermLike | null = null;
     let stopTouch: (() => void) | null = null;
+    /** 后端跟踪到的、此刻开着的私有模式（备用屏、鼠标上报），决定手指滚动往哪送。 */
+    let modes: number[] = [];
+    // 发给 TUI 的滚动攒 50ms 一批：拖动和惯性每帧都会折出一两行，逐帧一条请求会把远程桥塞满（探针实测一次拖动 15 条）。
+    let pendingLines = 0;
+    let flushTimer = 0;
+    const flushScroll = () => {
+      flushTimer = 0;
+      const lines = pendingLines;
+      pendingLines = 0;
+      if (!term || !lines) return;
+      const input = scrollInput(modes, lines, term.cols, term.rows);
+      if (input) void writeManagedTerminal(sessionId, input).catch(() => {});
+    };
+    const onLines = (lines: number) => {
+      if (!term) return;
+      if (scrollInput(modes, lines, term.cols, term.rows) === null) {
+        term.scrollLines(lines);
+        return;
+      }
+      pendingLines += lines;
+      if (!flushTimer) flushTimer = window.setTimeout(flushScroll, 50);
+    };
     /** 已写进 xterm 的输出位置；null = 还没对齐，下一拍整屏重来。 */
     let end: number | null = null;
     // 整页用只读的 xterm 画，带颜色（2026-12-04 用户问「我们做的这个终端有颜色吗」），也能往上翻
@@ -212,10 +257,14 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
         cellRef.current = cellOf(term);
         refitRef.current?.();
         const created = term;
-        stopTouch = attachTouchScroll(host, created, () => cellOf(created)?.height ?? 17);
+        stopTouch = attachTouchScroll(host, onLines, () => cellOf(created)?.height ?? 17);
       }
       term.reset();
       term.resize(frame.cols, frame.rows);
+      modes = history.modes ?? [];
+      // 回放基线同桌面终端（ManagedTerminal 的 replayBaseline）：backlog 只留最近 1 MiB，TUI 启动时只发一次的
+      // 备用屏、鼠标上报开关可能早被挤掉，先按后端跟踪到的模式补上，再回放。
+      term.write("\x1b[?25l" + modes.map((mode) => `\x1b[?${mode}h`).join(""));
       if (history.data && history.endOffset <= frame.end) term.write(decodeBase64(history.data));
       term.write(frame.data);
       end = frame.end;
@@ -229,6 +278,7 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
         || (next.cols && next.rows && (next.cols !== term.cols || next.rows !== term.rows))) {
         return align();
       }
+      modes = next.modes ?? modes;
       if (next.endOffset > end && next.data) {
         term.write(decodeBase64(next.data));
         end = next.endOffset;
@@ -252,7 +302,7 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
         .finally(() => { if (!cancelled) timer = window.setTimeout(tick, SCREEN_POLL_MS); });
     };
     tick();
-    return () => { cancelled = true; window.clearTimeout(timer); stopTouch?.(); term?.dispose(); cellRef.current = null; };
+    return () => { cancelled = true; window.clearTimeout(timer); window.clearTimeout(flushTimer); stopTouch?.(); term?.dispose(); cellRef.current = null; };
   }, [sessionId, full]);
 
   // 整页时让终端按手机屏幕的宽度排版（后端 fit_remote_terminal）。终端原本按电脑窗口排（一百多列），
