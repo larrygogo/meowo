@@ -225,7 +225,9 @@ export function ChatTitleBar({
   if (!remoteUi() && hidden.has("terminal")) {
     if (onToggleTerminal) overflow.push({ key: "terminal", group: "terminal", label: t.chat.terminal, icon: terminalIcon(14), onClick: onToggleTerminal, checked: terminalOn });
     else if (continueInTerminal) overflow.push({ key: "terminal", group: "terminal", label: t.chat.continueInTerminal, icon: terminalIcon(14), onClick: continueInTerminal.run });
-    else if (continueInChat) overflow.push({ key: "terminal", group: "terminal", label: t.chat.continueInChat, icon: <Icon glyph={icChat} size={14} />, onClick: continueInChat.run });
+  }
+  if (!onToggleTerminal && !continueInTerminal && continueInChat && hidden.has("terminal")) {
+    overflow.push({ key: "terminal", group: "terminal", label: t.chat.continueInChat, icon: <Icon glyph={icChat} size={14} />, onClick: continueInChat.run });
   }
   if (info && hidden.has("info")) overflow.push({ key: "info", group: "info", label: info.open ? t.chat.sessionInfoHide : t.chat.sessionInfoShow, icon: infoIcon(14), onClick: info.onToggle });
   return (
@@ -305,8 +307,9 @@ export function ChatTitleBar({
         </button>
         </OverflowSlot>
       )}
-      {/* CLI 会话：同一个位置是「在对话中继续」。CLI 会话只有终端画面，没有视图切换。 */}
-      {!remoteUi() && !onToggleTerminal && !continueInTerminal && continueInChat && (
+      {/* CLI 会话：同一个位置是「在对话中继续」。CLI 会话只有终端画面，没有视图切换。
+          手机上也放这里：原来在终端上方单占一行，挤掉一截画面（2026-12-04 用户：「这个很占空间」）。 */}
+      {!onToggleTerminal && !continueInTerminal && continueInChat && (
         <OverflowSlot k="terminal" hidden={hidden}>
         <button
           type="button"

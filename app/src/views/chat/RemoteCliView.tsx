@@ -7,7 +7,7 @@ import { RemoteTerminalKeys } from "./RemoteTerminalKeys";
 /**
  * 手机上的 CLI 会话：终端画面 + 按键 + 输入框（手机没有 xterm，画面取自后端的终端仿真）。
  * 桌面上 CLI 会话只有终端画面，手机上同样不再把对话记录和屏幕识别画成对话页（2026-12-04 取消
- * 「终端会话套对话页」）。想用对话就点「在对话中继续」。CLI 没在运行时给两个出口：在终端里恢复、在对话中继续，
+ * 「终端会话套对话页」）。想用对话就点标题栏的「在对话中继续」（和桌面同一个位置，不在画面上方占一行）。CLI 没在运行时给两个出口：在终端里恢复、在对话中继续，
  * 不把人推回电脑（remote-no-desktop-deadend）。
  */
 export function RemoteCliView({ sessionId, live, continueInChat, resumeOptions }: {
@@ -36,19 +36,6 @@ export function RemoteCliView({ sessionId, live, continueInChat, resumeOptions }
   };
   return (
     <section className="chat-remote-cli" data-testid="remote-cli-view">
-      {continueInChat && (
-        <div className="chat-remote-cli-bar">
-          <button
-            type="button"
-            data-testid="remote-continue-in-chat"
-            aria-busy={continueInChat.busy || undefined}
-            aria-disabled={continueInChat.busy || undefined}
-            onClick={() => { if (!continueInChat.busy) continueInChat.run(); }}
-          >
-            {continueInChat.busy ? t.chat.continuingInChat : t.chat.continueInChat}
-          </button>
-        </div>
-      )}
       {/* 按会话换一套：画面、回看区、草稿都是这条会话自己的，切会话不串。 */}
       {live ? (
         <RemoteTerminalKeys key={sessionId} sessionId={sessionId} full />
@@ -58,6 +45,17 @@ export function RemoteCliView({ sessionId, live, continueInChat, resumeOptions }
           <button type="button" className="btn-primary" aria-busy={resuming || undefined} onClick={() => void resume()}>
             {resuming ? t.chat.remoteCliResuming : t.chat.remoteCliResume}
           </button>
+          {continueInChat && (
+            <button
+              type="button"
+              data-testid="remote-continue-in-chat"
+              aria-busy={continueInChat.busy || undefined}
+              aria-disabled={continueInChat.busy || undefined}
+              onClick={() => { if (!continueInChat.busy) continueInChat.run(); }}
+            >
+              {continueInChat.busy ? t.chat.continuingInChat : t.chat.continueInChat}
+            </button>
+          )}
           {error && <span className="chat-remote-keys-error" role="alert">{error}</span>}
         </div>
       )}

@@ -111,7 +111,7 @@ describe("手机：CLI 会话是终端画面 + 按键", () => {
     });
   };
 
-  it("在跑的 CLI 会话：画面、按键、「在对话中继续」，不画对话记录", async () => {
+  it("在跑的 CLI 会话：画面、按键，「在对话中继续」在标题栏、不在画面上方占一行，不画对话记录", async () => {
     markRemoteUi();
     window.history.replaceState({}, "", "/?sessionId=61");
     respondWithHistory({ ...cliSession, sessionId: 61 }, null);
@@ -121,7 +121,9 @@ describe("手机：CLI 会话是终端画面 + 按键", () => {
     expect(screen.getByRole("button", { name: "回车" })).toBeTruthy();
     const line = screen.queryByText("对话记录里的一句话");
     expect(line === null || line.closest("[hidden]") !== null).toBe(true);
-    fireEvent.click(await screen.findByTestId("remote-continue-in-chat"));
+    // 2026-12-04 用户：「这个很占空间」。
+    expect(screen.queryByTestId("remote-continue-in-chat")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "在对话中继续" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("continue_in_chat", { sessionId: 61 }));
   });
 
