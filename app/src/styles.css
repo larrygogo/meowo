@@ -6344,6 +6344,24 @@ button.chat-image-chip.is-gated:hover > .chat-image-chip-reason { color: var(--c
   font-size: var(--text-base);
   line-height: var(--leading-body);
 }
+/* 带附件的用户气泡：附图在上、正文、文件卡在下，同一个气泡里竖排（Message.tsx 的 UserBubbleText）。
+   图片 80px 方块、6px 间距换行，文件卡最宽 288px，尺寸取自 Orca 的对话页（MIT）。
+   方块用 cover 裁：截图在这里只是「认出是哪张」，点开灯箱看全图。 */
+/* 文件卡宽度是 fit-content，长文件名的固有宽度会把气泡顶出 82% 的消息列（375 宽实测右边被裁 39px），气泡封顶 100%，卡片再按 100% 收住、文件名省略。 */
+.chat-message.is-user .chat-user-bubble.has-attachments { box-sizing: border-box; max-width: 100%; display: flex; flex-direction: column; gap: var(--sp-8); }
+.chat-user-images { display: flex; flex-wrap: wrap; gap: 6px; }
+.chat-user-images .chat-image-thumb-btn { border-radius: var(--radius-md); }
+.chat-user-images .chat-image-thumb { width: 80px; height: 80px; border-radius: var(--radius-md); box-shadow: none; }
+.chat-user-images .chat-image-thumb-btn:hover .chat-image-thumb { border-color: var(--cc-text-faint); }
+.chat-user-images .chat-image-chip { margin: 0; }
+.chat-user-files { display: flex; flex-direction: column; gap: 6px; }
+.chat-user-file { box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: fit-content; min-width: 160px; max-width: min(288px, 100%); padding: var(--sp-8) var(--sp-10); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-lg); background: var(--cc-bg); color: inherit; font: inherit; text-align: left; }
+button.chat-user-file { cursor: pointer; }
+button.chat-user-file:hover { background: var(--fill-hover); }
+.chat-user-file-icon { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--radius-md); background: var(--fill-selected); color: var(--cc-text-dim); }
+.chat-user-file-text { min-width: 0; display: flex; flex-direction: column; }
+.chat-user-file-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--cc-text); font-size: var(--text-sm); line-height: var(--leading-normal); }
+.chat-user-file-meta { color: var(--cc-text-faint); font-size: var(--text-xs); letter-spacing: .02em; }
 /* 长用户消息收到 10 行（对照 Kimi 的 is-clamped）：底色在气泡本身上，直接 mask 会把气泡
    底边也抹掉；原先叠一层「透明 → 气泡色」渐变，但深色气泡色是半透明 rgba，字照样透出来，
    实拍没有渐隐（UI 调研 chat #13）。改成限高与 mask 都放在包住正文的内层 .chat-user-clip，

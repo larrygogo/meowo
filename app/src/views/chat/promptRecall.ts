@@ -11,7 +11,7 @@ import { splitUserText } from "./Message";
  *  文件名占位，路径任何形式都不进输入框（同 Message 的「路径不上屏」纪律）。交接时注入的提示不算。 */
 export function promptRecallText(text: string): string {
   if (isHandoffInjectedPrompt(text)) return "";
-  const { body, images } = splitUserText(parseUserText(text).text);
+  const { body, images, files } = splitUserText(parseUserText(text).text);
   if (body) return body;
-  return images.map((image) => image.path.split(/[\\/]/).pop() ?? "").filter(Boolean).join(" ");
+  return [...images, ...files].map((image) => image.path.split(/[\\/]/).pop() ?? "").filter(Boolean).join(" ");
 }

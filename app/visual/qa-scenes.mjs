@@ -168,6 +168,7 @@ export const QA_SHOTS = [
   { name: "qa-tools-codex-agents-running", scene: "flow-tools-codex-agents-running", size: W620, sel: ".chat-subagent-status.is-running" },
   { name: "qa-m-tools-codex-agents-running", page: "mobile", scene: "mobile-tools-codex-agents-running", size: PHONE, sel: ".chat-subagent-status.is-running" },
   { name: "qa-image", scene: "flow-image", sel: ".chat-image-thumb-btn" },
+  { name: "qa-m-attach", page: "mobile", scene: "mobile-images-main", size: PHONE, steps: [["tick", 600], ["eval", "(document.querySelector('.chat-user-bubble.has-attachments')||document.querySelector('.chat-message.is-user')).scrollIntoView({ block: 'center' })"], ["tick", 200]] },
   // 工具回执里的截图：缩略图直接露在工具行下，不用展开。
   { name: "qa-browser-receipt", scene: "flow-browser-receipt", sel: ".chat-tool-media img" },
   // agent 发来的图片（imageScenes.ts）：单张带说明、相册、长图、小图标、正在发送；四种失败、工具行缩略图、正文图片；

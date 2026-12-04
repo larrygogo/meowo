@@ -841,7 +841,8 @@ describe("ChatWindow", () => {
     });
     render(<ChatWindow />);
     await screen.findByAltText("a.png");
-    const rows = document.querySelectorAll(".chat-image-row");
+    // 合并后的图片在同一个气泡里（2026-12-04 附件改进）。
+    const rows = document.querySelectorAll(".chat-user-images");
     expect(rows.length).toBe(1);
     expect(rows[0].querySelectorAll("img").length).toBe(2);
   });
@@ -922,7 +923,7 @@ describe("ChatWindow", () => {
 
   /** 混排非图附件行维持既有保留语义:图片路径行抽成 chip,指令头与「- <非图路径>」
    *  原文保留(头要留着解释那行附件是什么)。 */
-  it("kimi 式混排附件:图片行抽 chip,非图附件行与指令头保留", async () => {
+  it("kimi 式混排附件:图片行抽缩略图,非图附件行抽成文件卡,指令头剥掉", async () => {
     window.history.replaceState({}, "", "/?sessionId=48");
     respondWithHistory({
       sessionId: 48, title: "kimi 混排", status: "running", provider: "kimi", cwd: "C:/repo",
@@ -933,9 +934,44 @@ describe("ChatWindow", () => {
     });
     render(<ChatWindow />);
     await screen.findByAltText("a.png");
-    expect(screen.getByText(/本地附件/)).toBeTruthy();
-    expect(screen.getByText(/notes\.txt/)).toBeTruthy();
+    // 2026-12-04：非图片附件也成卡片，指令头没有实质附件行了，一起剥掉。
+    expect(screen.queryByText(/本地附件/)).toBeNull();
+    expect(screen.getByText("notes.txt").closest(".chat-user-file")).toBeTruthy();
+    expect(screen.getByText("TXT")).toBeTruthy();
     expect(screen.queryByText(/C:\\img/)).toBeNull();
+    expect(screen.queryByText(/C:\\docs/)).toBeNull();
+  });
+
+  it("对话会话的附件（正文后接裸路径行）：图片成缩略图、文件成卡片，和正文在同一个气泡", async () => {
+    window.history.replaceState({}, "", "/?sessionId=50");
+    respondWithHistory({
+      sessionId: 50, title: "裸路径", status: "running", provider: "claude", cwd: "C:/repo",
+      supported: true, offset: 1, reset: false, pendingReview: null,
+      items: [
+        { type: "user_text", id: "u1", timestamp: null, text: "按截图改\nC:\\Users\\me\\.meowo\\uploads\\shot.png\n/home/me/docs/spec v2.pdf" },
+      ],
+    });
+    render(<ChatWindow />);
+    await screen.findByAltText("shot.png");
+    const bubble = screen.getByText("按截图改").closest(".chat-user-bubble");
+    expect(screen.getByText("spec v2.pdf").closest(".chat-user-bubble")).toBe(bubble);
+    expect(screen.getByAltText("shot.png").closest(".chat-user-bubble")).toBe(bubble);
+    expect(screen.queryByText(/uploads/)).toBeNull();
+  });
+
+  it("正文中间提到的路径不当附件；斜杠命令不当路径", async () => {
+    window.history.replaceState({}, "", "/?sessionId=51");
+    respondWithHistory({
+      sessionId: 51, title: "正文路径", status: "running", provider: "claude", cwd: "C:/repo",
+      supported: true, offset: 1, reset: false, pendingReview: null,
+      items: [
+        { type: "user_text", id: "u1", timestamp: null, text: "C:\\repo\\a.ts\n这个文件里的函数有问题\n/compact" },
+      ],
+    });
+    render(<ChatWindow />);
+    await screen.findByText(/这个文件里的函数有问题/);
+    expect(screen.getByText(/C:\\repo\\a\.ts/)).toBeTruthy();
+    expect(document.querySelector(".chat-user-file")).toBeNull();
   });
 
   /** 无指令头时不动:用户手打的「- <路径>」列表是正文内容,不能当附件吃掉。 */

@@ -306,7 +306,10 @@ export function qaFlowMock(scene: string, lang: Lang, chat: (cmd: string) => unk
       }
       if (kind === "image") {
         const items = [...h.items];
-        items.splice(1, 0, { type: "user_text", id: "qa-img", timestamp: ts, text: (zh ? "这个报错是什么意思？" : "What does this error mean?") + "\n[Image #1: source: C:\\Users\\demo\\shot.png]" });
+        items.splice(1, 0, { type: "user_text", id: "qa-img", timestamp: ts, text: (zh ? "这个报错是什么意思？" : "What does this error mean?") + "\n[Image #1: source: C:\\Users\\demo\\shot.png]" },
+          // 对话会话发附件的写法：正文后接每行一个路径，几张图加两个文件。
+          { type: "user_text", id: "qa-img-files", timestamp: ts, text: (zh ? "按这两份文档和截图改一下登录流程" : "Update the login flow to match these docs and screenshots")
+            + "\nC:\\Users\\demo\\login-shot.png\nC:\\Users\\demo\\error-shot.png\nC:\\Users\\demo\\docs\\" + (zh ? "登录流程设计稿-v3-最终版-给开发的那份.pdf" : "login-flow-design-v3-final-for-dev.pdf") + "\nC:\\Users\\demo\\src\\auth.ts" });
         return { ...h, ...calm, items };
       }
       if (screenKind) return { ...h, status: "waiting", pendingReview: screenKind === "question" ? "question" : screenKind === "plan" ? "plan" : null };

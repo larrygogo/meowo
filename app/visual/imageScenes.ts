@@ -473,6 +473,14 @@ export function imageSceneItems(part: string, lang: Lang): { items: ChatItem[]; 
     return {
       running: true,
       items: [
+        // 用户随消息附了两张截图和两份文件：看图片在正文上方、文件卡在正文下方，375 宽不撑破。
+        user("u0", 320, [
+          zh ? "按这两张截图和需求文档改一下登录页。" : "Update the login page from these two screenshots and the spec.",
+          "C:\\dev\\web-app\\shots\\login.png",
+          "C:\\dev\\web-app\\shots\\palette.png",
+          "C:\\dev\\web-app\\docs\\login-redesign-requirements-final-v3.pdf",
+          "C:\\dev\\web-app\\src\\auth.ts",
+        ].join("\n")),
         user("u1", 300, zh ? "登录页改完了吗？截个图给我看看，顺便把三版配色和图标也发我。" : "Is the login page done? Send me a screenshot, plus the three palettes and the icon."),
         sendCall("s1", at(280), "C:\\dev\\web-app\\shots\\login.png", zh ? "登录页改好了：输入框加高到 48px，主按钮换成品牌蓝。" : "Login page is done: inputs are 48px tall and the primary button uses the brand blue."),
         receipt("s1", at(279), ref("sent", "login.png")),
