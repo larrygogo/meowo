@@ -19,6 +19,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: dialogOpen }));
 
 import { ChatSidebar } from "./ChatSidebar";
 import type { LiveSession } from "../api";
+import { zh } from "../i18n/zh";
 
 function session(id: number, title: string, extra: Partial<LiveSession> = {}): LiveSession {
   return {
@@ -93,7 +94,7 @@ describe("ChatSidebar", () => {
     await tick();
     expect(screen.queryByRole("alert")).toBeNull();
     await tick();
-    expect(await screen.findByRole("alert")).toHaveProperty("textContent", "同步中断，正在重连，显示的是缓存");
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", zh.chat.syncInterrupted);
     // 缓存的列表还在。
     expect(screen.getByRole("button", { name: /在跑的/ })).toBeTruthy();
     fail = false;
@@ -400,7 +401,7 @@ describe("ChatSidebar", () => {
       (await screen.findByRole("button", { name })).querySelector(".chat-sidebar-dot");
     const stalled = await dotOf(/卡网络/);
     expect(stalled?.className).toContain("is-retrying");
-    expect(stalled?.getAttribute("data-tip")).toBe("API 无响应，等待重试，检查网络");
+    expect(stalled?.getAttribute("data-tip")).toBe(zh.chat.sidebarRetryStalled);
     expect((await dotOf(/重试中/))?.getAttribute("data-tip")).toBe("请求失败，正在重试（第 2/10 次）");
     expect((await dotOf(/正常跑/))?.className).not.toContain("is-retrying");
   });

@@ -523,7 +523,7 @@ describe("ChatWindow", () => {
         permissionSuggestions: [],
       } });
     });
-    expect(await screen.findByText(/这组问题无法在卡片内作答/)).toBeTruthy();
+    expect(await screen.findByText(zh.chat.questionNeedsTerminal)).toBeTruthy();
     const release = screen.getByRole("button", { name: "在终端作答" });
     fireEvent.click(release);
     await waitFor(() => {

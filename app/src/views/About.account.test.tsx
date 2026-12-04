@@ -1968,7 +1968,7 @@ describe("AccountSection：发图工具没接上（mcp_config_unreadable）", ()
     render(<AccountSection />);
     const note = await screen.findByTestId("agent-mcp-unreadable-claude");
     expect(note.textContent).toContain(zh.account.mcpConfigUnreadable);
-    expect(note.textContent).toContain("读不懂");
+    expect(note.textContent).toContain(zh.account.mcpConfigUnreadableReason);
     expect(note.textContent).toContain(FILE);
     fireEvent.click(screen.getByTestId("agent-mcp-reveal-claude"));
     expect(api.revealTerminalPath).toHaveBeenCalledWith("", FILE);

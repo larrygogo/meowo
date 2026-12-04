@@ -158,7 +158,7 @@ describe("做空第 1 轮", () => {
     expect(isOff(screen.getByRole("button", { name: /^提交/ }))).toBe(false);
     fireEvent.change(container.querySelector(".chat-diff-search")!, { target: { value: "a.ts" } });
     expect(isOff(screen.getByRole("button", { name: /^提交/ }))).toBe(true);
-    expect(screen.getByText("筛选藏起了会被一起提交的文件")).toBeTruthy();
+    expect(screen.getByText("筛选隐藏了一些要提交的文件，清除筛选后才能提交")).toBeTruthy();
   });
 
   /// 做空第 2 轮：筛选下点「提交」（有暂存），被筛掉的暂存文件也进了提交。
@@ -167,7 +167,7 @@ describe("做空第 1 轮", () => {
     fireEvent.change(screen.getByRole("textbox", { name: /^消息/ }), { target: { value: "x" } });
     fireEvent.click(screen.getByRole("button", { name: /本会话/ }));
     expect(isOff(screen.getByRole("button", { name: /^提交/ }))).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: /本轮/ }));
+    fireEvent.click(screen.getByRole("button", { name: /本回合/ }));
     expect(isOff(screen.getByRole("button", { name: /^提交/ }))).toBe(true);
   });
 
@@ -271,7 +271,7 @@ describe("本分支已提交（未合入 main）", () => {
     const withCommitted = repo({ base: "0123abcd", baseLabel: "main", committed: [{ path: "done.rs", status: "A", additions: 2, deletions: 0 }] });
     const { container, unmount } = renderScm([withCommitted]);
     const group = screen.getByTestId("scm-group-committed");
-    expect(group.textContent).toContain("本分支已提交（未合入 main）");
+    expect(group.textContent).toContain("本分支已提交（尚未合并到 main）");
     expect(within(group).queryByText("done.rs")).toBeNull();
     fireEvent.click(within(group).getByRole("button", { expanded: false }));
     const row = within(group).getByText("done.rs").closest(".scm-row") as HTMLElement;
@@ -299,7 +299,7 @@ describe("沿用的功能", () => {
 
   it("本会话 / 本轮筛选", () => {
     renderScm(repos, { touchedPaths: ["C:/w/meowo/b.md", "C:/w/meowo/src/a.ts"], turnTouchedPaths: ["C:/w/meowo/b.md"] });
-    fireEvent.click(screen.getByRole("button", { name: /本轮/ }));
+    fireEvent.click(screen.getByRole("button", { name: /本回合/ }));
     expect(screen.queryByText("a.ts")).toBeNull();
     expect(screen.getByText("b.md")).toBeTruthy();
   });
@@ -380,7 +380,7 @@ describe("逐回合快照", () => {
     await waitFor(() => expect([...document.querySelectorAll(".chat-diff-code")].some((el) => el.textContent === "new")).toBe(true));
     fireEvent.click(screen.getByRole("button", { name: "恢复到回合前" }));
     const dialog = await screen.findByRole("dialog", { name: "恢复第 1 回合的文件" });
-    expect(dialog.textContent).toContain("不回滚 CLI 对话");
+    expect(dialog.textContent).toContain("对话记录保持不变");
     fireEvent.click(within(dialog).getByRole("button", { name: "恢复到回合前" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("checkpoint_restore", { sessionId: 42, turn: 1, phase: "start" }));
     fireEvent.click(await screen.findByRole("button", { name: "撤销" }));

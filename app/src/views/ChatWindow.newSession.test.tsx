@@ -143,7 +143,7 @@ describe("ChatWindow", () => {
   /// 会话还在这里跑时回执换成「先结束」的提醒，免得两个进程同写一份会话。
   it.each([
     [false, "已复制恢复命令"],
-    [true, "已复制，先在这里结束会话再运行"],
+    [true, zh.chat.resumeCommandCopiedLive],
   ])("复制恢复命令:标题菜单复制 cd + resume 命令并给回执(connected=%s)", async (connected, notice) => {
     window.history.replaceState({}, "", "/?sessionId=64");
     const writeText = vi.fn(() => Promise.resolve());
@@ -672,7 +672,7 @@ describe("ChatWindow", () => {
     // 旧内容仍可回看;composer 禁用而非卸载(输入框在、发不出去),「恢复会话」也不该
     // 出现——恢复它会分叉接续链。
     expect(await screen.findByText("旧内容")).toBeTruthy();
-    expect(await screen.findByText("本会话已切换引擎，在新会话中继续。此处仅供回看")).toBeTruthy();
+    expect(await screen.findByText(zh.chat.supersededBanner)).toBeTruthy();
     const roBox = screen.getByRole("combobox", { name: "发送消息给 Agent" });
     expect((roBox as HTMLTextAreaElement).disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "恢复会话" })).toBeNull();

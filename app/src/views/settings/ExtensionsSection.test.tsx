@@ -78,8 +78,8 @@ describe("设置 › 扩展", () => {
     render(<ExtensionsSection />);
     await screen.findByText("lark-doc");
     expect(document.querySelector(".ext-summary")?.textContent).toContain("2 个技能 · 1 个 MCP 服务 · 1 个插件 · 1 个钩子");
-    expect(screen.getByText("Meowo 状态上报")).toBeTruthy();
-    expect(screen.getByText("挂在 2 个事件上，用来上报会话状态")).toBeTruthy();
+    expect(screen.getByText("Meowo 会话进度")).toBeTruthy();
+    expect(screen.getByText("Meowo 用这 2 个钩子显示会话进度，请勿删除")).toBeTruthy();
     expect(screen.getByText("PreToolUse")).toBeTruthy();
     expect(screen.getByText("2 条命令")).toBeTruthy();
     expect(screen.queryByText("Stop")).toBeNull();
@@ -105,7 +105,7 @@ describe("设置 › 扩展", () => {
     localStorage.setItem("meowo-extensions-agent", "codex");
     api.listAgentExtensions.mockResolvedValue(SAMPLE);
     render(<ExtensionsSection />);
-    await waitFor(() => expect(document.querySelector(".ext-caption")?.textContent).toContain("几家共用"));
+    await waitFor(() => expect(document.querySelector(".ext-caption")?.textContent).toContain("多个 Agent 共用"));
     expect(screen.queryByText("kimi-cu")).toBeNull();
   });
 

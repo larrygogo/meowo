@@ -895,7 +895,7 @@ describe("ChatWindow", () => {
     const input = await screen.findByRole("combobox", { name: "发送消息给 Agent" }) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "不要丢失" } });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    expect(await screen.findByText(/Agent 启动后退出（退出码 1）：launch error/)).toBeTruthy();
+    expect(await screen.findByText(zh.chat.terminalStartExited(1, "launch error"))).toBeTruthy();
     expect(input.value).toBe("不要丢失");
     expect(invoke).not.toHaveBeenCalledWith("write_managed_terminal", expect.objectContaining({ sessionId: 14 }));
   });
@@ -1380,7 +1380,7 @@ describe("ChatWindow", () => {
     });
     render(<ChatWindow />);
     // 正例锚:外部会话 composer 让位给接管门卡——门卡在场说明首轮渲染已完成。
-    expect(await screen.findByText(/会话在外部终端运行/)).toBeTruthy();
+    expect(await screen.findByText(/会话正在外部终端运行/)).toBeTruthy();
     expect(screen.queryByText("Agent 正在等待你的回答")).toBeNull();
     expect(screen.queryByRole("button", { name: "去终端页" })).toBeNull();
   });
@@ -1431,7 +1431,7 @@ describe("ChatWindow", () => {
     expect(await screen.findByText("运行测试")).toBeTruthy();
     // Bash 参数只摆命令本身（commandOfInput），不摆 JSON 外壳。
     expect(screen.getByText("cargo test")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /^允许并记住（此项目、本机）/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^允许并记住（本项目，仅本机）/ }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("respond_runtime_request", {
       sessionId: 12, requestId: "request-1", choice: "suggestion:0",
     }));

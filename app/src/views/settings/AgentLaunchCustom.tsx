@@ -19,6 +19,7 @@ import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { Icon } from "../../icons/Icon";
 import { icClose } from "../../icons/glyphs";
+import { InfoTip } from "./InfoTip";
 
 const EMPTY: AgentLaunchConfig = { command: "", args: "", env_names: [] };
 
@@ -156,7 +157,10 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
     <div className="agent-cfg agent-launch" data-testid={"agent-launch-custom-" + id}>
       <div className="agent-launch-field">
         <div className="agent-launch-head">
-          <label className="agent-launch-label" htmlFor={"agent-command-" + id}>{t.account.launchCommand}</label>
+          <span className="agent-launch-title">
+            <label className="agent-launch-label" htmlFor={"agent-command-" + id}>{t.account.launchCommand}</label>
+            <InfoTip tip={t.account.launchCustomNote} />
+          </span>
           {saved.command && (
             <button
               type="button"
@@ -314,7 +318,6 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
         </div>
         {errorOf("env")}
       </div>
-      <p className="agent-cfg-note">{t.account.launchCustomNote}</p>
     </div>
   );
 }

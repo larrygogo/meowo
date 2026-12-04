@@ -95,7 +95,7 @@ describe("Message turn_error", () => {
       </ChatActionsContext.Provider>,
     );
     expect(screen.getByText("请求被拒")).toBeTruthy();
-    expect(screen.getByText("重发多半还会被拒，建议新开会话")).toBeTruthy();
+    expect(screen.getByText("重发很可能仍被拒绝，建议新开会话")).toBeTruthy();
     expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["新开会话", "继续"]);
     fireEvent.click(screen.getByRole("button", { name: "新开会话" }));
     expect(newSession).toHaveBeenCalledTimes(1);
@@ -111,7 +111,7 @@ describe("Message turn_error", () => {
         <Message item={{ ...item, label: "请求被拒", text: "Invalid request Error" }} latest />
       </ChatActionsContext.Provider>,
     );
-    expect(screen.getByText("重发多半还会被拒，建议撤回出错那轮")).toBeTruthy();
+    expect(screen.getByText("重发很可能仍被拒绝，建议撤回到出错前")).toBeTruthy();
     const buttons = screen.getAllByRole("button").map((b) => b.textContent);
     expect(buttons).toEqual(["撤回到出错前", "新开会话", "继续"]);
     fireEvent.click(screen.getByRole("button", { name: "撤回到出错前" }));

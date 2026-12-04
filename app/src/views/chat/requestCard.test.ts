@@ -56,7 +56,7 @@ describe("审批卡模型：五家各一份样本，能力集合对得上", () =
       allowOnce: true,
       deny: true,
       denyWithReason: true,
-      persistent: [{ label: "允许并记住（此项目、本机） · cargo test", tip: "允许并记住（此项目、本机） · cargo test" }],
+      persistent: [{ label: "允许并记住（本项目，仅本机） · cargo test", tip: "允许并记住（本项目，仅本机） · cargo test" }],
       others: [],
       collapse: false,
     });

@@ -101,7 +101,7 @@ describe("对照卡", () => {
     const text = [`[Image: source: ${DIR}before.png]`, `[Image: source: ${DIR}after.png]`].join("\n");
     render(<ToolActivity item={call("c8")} result={result("c8", text)} />);
     expect(document.querySelectorAll(".chat-compare-img")).toHaveLength(2);
-    expect(screen.queryByText("对照没能发过来")).toBeNull();
+    expect(screen.queryByText("对比图发送失败")).toBeNull();
     expect(document.querySelector(".chat-compare-stat")).toBeNull();
   });
 
@@ -131,7 +131,7 @@ describe("对照卡", () => {
 
   it("失败回执按原因给人话；没有回执时是正在对比", () => {
     const { unmount } = render(<ToolActivity item={call("c5")} result={result("c5", "[Image error: not_found] 找不到文件：C:\\a.png", true)} />);
-    expect(screen.getByText("对照没能发过来")).toBeTruthy();
+    expect(screen.getByText("对比图发送失败")).toBeTruthy();
     unmount();
     render(<TurnLiveContext.Provider value="running"><ToolActivity item={call("c6")} /></TurnLiveContext.Provider>);
     expect(screen.getByText("正在对比图片…")).toBeTruthy();

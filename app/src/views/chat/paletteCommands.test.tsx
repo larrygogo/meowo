@@ -63,7 +63,7 @@ describe("命令面板清单", () => {
   it("命令面板里每条有快捷键的命令右侧渲染键帽", async () => {
     const cmds = buildPaletteCommands(zh, full);
     render(<QuickSwitcher activeId={1} commands={cmds} onPick={() => {}} onCommand={() => {}} onClose={() => {}} />);
-    const row = await screen.findByRole("option", { name: /打开改动页签/ });
+    const row = await screen.findByRole("option", { name: new RegExp(zh.chat.cmdOpenChanges) });
     expect(row.querySelector("kbd")?.textContent).toBe("Ctrl+Shift+G");
     expect(screen.getByRole("option", { name: /面板终端/ }).querySelector("kbd")?.textContent).toBe("Ctrl+`");
   });

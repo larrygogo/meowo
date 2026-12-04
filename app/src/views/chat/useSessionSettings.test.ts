@@ -473,7 +473,7 @@ describe("会话里切模型 / 模式的分派", () => {
     const pending = renderHook(() => useSessionSettings(deps({ sessionId: -3, firstTurnPending: true, setSendError })));
     await act(async () => pending.result.current.request({ model: { id: "kimi-code/k3", label: "K3" }, label: "K3" }));
     expect(apply).not.toHaveBeenCalled();
-    expect(setSendError).toHaveBeenCalledWith("第一条消息正在处理，会话建好后再切");
+    expect(setSendError).toHaveBeenCalledWith("第一条消息还在处理，请在会话创建完成后再切换");
     apply.mockResolvedValueOnce({ kind: "next_open", sessionId: 7, confirmed: false, reason: null });
     const offline = renderHook(() => useSessionSettings(deps()));
     await act(async () => offline.result.current.request({ model: { id: "kimi-code/k3", label: "K3" }, label: "K3" }));

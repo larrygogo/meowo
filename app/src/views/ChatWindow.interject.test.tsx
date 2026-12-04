@@ -36,7 +36,7 @@ describe("ChatWindow", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     await deliverQueuedNow();
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("write_managed_terminal", { sessionId: 93, data: "插一句" }), { timeout: 3_000 });
-    expect(await screen.findByText("1 条插话等待插入当前回合")).toBeTruthy();
+    expect(await screen.findByText(zh.chat.runningSend.insert.receipt(1))).toBeTruthy();
     // 运行行照常显示 agent 在做的事，插话去向只由排队气泡交代，不顶掉运行行。
     expect(document.querySelector(".chat-running")?.textContent ?? "").not.toContain("插话");
     expect(document.querySelector(".chat-running")?.textContent ?? "").toMatch(/工作中|请求中/);
@@ -44,7 +44,7 @@ describe("ChatWindow", () => {
     const bubble = screen.getByText("插一句", { selector: ".chat-queue-body" });
     expect(bubble.closest(".chat-scroll")).toBeTruthy();
     expect(document.querySelector(".dock-workbar")?.textContent ?? "").not.toContain("等待插入");
-    fireEvent.click(screen.getByText("1 条插话等待插入当前回合"));
+    fireEvent.click(screen.getByText(zh.chat.runningSend.insert.receipt(1)));
 
     fireEvent.click(screen.getByRole("button", { name: "中断并处理" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("write_managed_terminal", { sessionId: 93, data: "\u001b" }));
@@ -79,7 +79,7 @@ describe("ChatWindow", () => {
     fireEvent.change(input, { target: { value: "插一句" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await deliverQueuedNow();
-    expect(await screen.findByText("1 条插话等待插入当前回合")).toBeTruthy();
+    expect(await screen.findByText(zh.chat.runningSend.insert.receipt(1))).toBeTruthy();
 
     current = {
       ...current,
@@ -119,7 +119,7 @@ describe("ChatWindow", () => {
     fireEvent.change(input, { target: { value: "ok" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await deliverQueuedNow();
-    expect(await screen.findByText("1 条插话等待插入当前回合")).toBeTruthy();
+    expect(await screen.findByText(zh.chat.runningSend.insert.receipt(1))).toBeTruthy();
     // 多轮轮询过去,旧证据不变:回执必须还在。
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     expect(screen.queryByText(/等待插入/)).toBeTruthy();
@@ -166,7 +166,7 @@ describe("ChatWindow", () => {
     await waitFor(() => expect(screen.getByAltText("shot.png")).toBeTruthy());
     fireEvent.keyDown(box(), { key: "Enter" });
     await deliverQueuedNow();
-    expect(await screen.findByText("1 条插话等待插入当前回合")).toBeTruthy();
+    expect(await screen.findByText(zh.chat.runningSend.insert.receipt(1))).toBeTruthy();
     // transcript 落盘的是图片引用行,不含占位文本——旧的包含匹配在此永不消解。
     current = {
       ...current,
@@ -364,12 +364,12 @@ describe("ChatWindow", () => {
     await deliverQueuedNow();
     await waitFor(() => expect(invoke.mock.calls.filter(([command, args]) => command === "prompt_queue_claim" && (args as { sessionId: number }).sessionId === 97)).toHaveLength(2));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("write_managed_terminal", { sessionId: 97, data: "第二句" }), { timeout: 3_000 });
-    expect(await screen.findByText("2 条插话等待插入当前回合")).toBeTruthy();
-    fireEvent.click(screen.getByText("2 条插话等待插入当前回合"));
+    expect(await screen.findByText(zh.chat.runningSend.insert.receipt(2))).toBeTruthy();
+    fireEvent.click(screen.getByText(zh.chat.runningSend.insert.receipt(2)));
 
     const writesBefore = invoke.mock.calls.filter(([command]) => command === "write_managed_terminal").length;
-    fireEvent.click(screen.getAllByRole("button", { name: "隐藏，不会取消" })[0]);
-    expect((await screen.findAllByText("1 条插话等待插入当前回合")).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getAllByRole("button", { name: zh.chat.queuedDismiss })[0]);
+    expect((await screen.findAllByText(zh.chat.runningSend.insert.receipt(1))).length).toBeGreaterThan(0);
     // 被移除的是第一条,第二条还挂着(按 id 删,不受重复文本/自动消解并发影响)。
     expect(screen.queryByText("第一句")).toBeNull();
     expect(screen.queryByText("第二句")).toBeTruthy();

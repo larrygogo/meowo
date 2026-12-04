@@ -357,7 +357,7 @@ describe("ManagedTerminal", () => {
     expect(await screen.findByText("无匹配")).toBeTruthy();
     // Enter(非 incremental)落空 → 自动反向找一次,命中则提示「已回绕」而不是「无匹配」。
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(await screen.findByText("已到末尾，回绕到第一个匹配")).toBeTruthy();
+    expect(await screen.findByText("已到末尾，从第一个匹配项继续")).toBeTruthy();
     expect(screen.queryByText("无匹配")).toBeNull();
     expect(searchFindPrevious).toHaveBeenCalledWith("error");
   });
@@ -671,7 +671,7 @@ describe("ManagedTerminal", () => {
       return Promise.resolve();
     });
     render(<ManagedTerminal sessionId={163} status="running" background />);
-    expect(await screen.findByText(/没接上后台会话的画面/)).toBeTruthy();
+    expect(await screen.findByText(/无法连接后台会话的画面/)).toBeTruthy();
     expect(screen.queryByText(/后台会话已结束/)).toBeNull();
     // 接管/恢复对后台会话必然失败，不给；能做的只有再接一次。
     expect(screen.queryByRole("button", { name: /接管|恢复会话/ })).toBeNull();

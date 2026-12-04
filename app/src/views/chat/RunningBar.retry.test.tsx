@@ -20,17 +20,17 @@ describe("运行条：自动重试", () => {
     const { container } = render(<I18nProvider initial="zh"><Bar onStore={(s) => { store = s; }} /></I18nProvider>);
     act(() => store!.setRetry({ kind: "stalled", retryIn: "1m 9s" }));
     const verb = container.querySelector(".chat-running-verb")!;
-    expect(verb.textContent).toBe("API 无响应，1 分 09 秒后重试，检查网络");
+    expect(verb.textContent).toBe("API 暂无响应，1 分 09 秒后自动重试，请检查网络");
     expect(verb.className).toContain("is-retry");
     act(() => store!.setRetry({ kind: "attempt", attempt: 2, max: 10 }));
     expect(verb.textContent).toBe("请求失败，正在重试（第 2/10 次）");
   });
 
   it("倒计时换算：秒、分秒、认不出照原样", () => {
-    expect(zh.chat.workingStalled("45s")).toBe("API 无响应，45 秒后重试，检查网络");
-    expect(zh.chat.workingStalled("5m")).toBe("API 无响应，5 分后重试，检查网络");
-    expect(zh.chat.workingStalled("1h 3m")).toBe("API 无响应，1 小时 3 分后重试，检查网络");
-    expect(zh.chat.workingStalled("soon")).toBe("API 无响应，soon 后重试，检查网络");
+    expect(zh.chat.workingStalled("45s")).toBe("API 暂无响应，45 秒后自动重试，请检查网络");
+    expect(zh.chat.workingStalled("5m")).toBe("API 暂无响应，5 分后自动重试，请检查网络");
+    expect(zh.chat.workingStalled("1h 3m")).toBe("API 暂无响应，1 小时 3 分后自动重试，请检查网络");
+    expect(zh.chat.workingStalled("soon")).toBe("API 暂无响应，soon 后自动重试，请检查网络");
     expect(en.chat.workingStalled("1m 9s")).toBe("No response from the API. Retrying in 1m 9s. Check your network.");
   });
 });

@@ -101,7 +101,7 @@ describe("折叠的未跟踪目录", () => {
     fireEvent.click(within(folderRow("target-x/")).getByRole("button", { name: "放弃更改" }));
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText("放弃 15000 个文件的更改？")).toBeTruthy();
-    expect(within(dialog).getByText("目录整个移到回收站，含其中被忽略的文件。")).toBeTruthy();
+    expect(within(dialog).getByText("整个目录会移到回收站，包括其中被 Git 忽略的文件。")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "放弃更改" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("git_discard", { cwd: "C:/w/meowo", paths: ["target-x/"] }));
   });

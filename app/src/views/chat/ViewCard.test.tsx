@@ -188,7 +188,7 @@ describe("视图卡沙箱与消息", () => {
     const { frame } = mount();
     post(frame.contentWindow, { jsonrpc: "2.0", method: "meowo/view-missing", params: {} });
     expect(document.querySelector("iframe")).toBeNull();
-    expect(screen.getByText("页面已被清理，可以让 AI 重新发一次")).toBeTruthy();
+    expect(screen.getByText(zh.chat.viewMissing)).toBeTruthy();
   });
 
   it("放大后 Esc 收回", () => {

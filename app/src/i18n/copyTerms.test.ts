@@ -3,6 +3,7 @@ import { zh } from "./zh";
 import { en } from "./en";
 import { ENTRIES } from "./errors";
 import zhSource from "./zh.ts?raw";
+import enSource from "./en.ts?raw";
 
 // UI 调研 shell #3/#9/#12：界面早已换成灵动岛 + 对话窗，字典里还有「看板/贴纸」指向用户找不到的东西；
 // 「工作区/工作空间」同屏两种叫法（关卡 A 定案统一「工作区」）；用户否掉的「等你」造词回流。
@@ -82,11 +83,28 @@ describe("字典用词", () => {
     const NETWORK_PROXY = /网络 代理 network proxy|网络代理|网络或代理|代理(?:地址|协议|端口)|(?:SOCKS|HTTP) 代理|没有代理，当前是直连|自定义代理|上面的代理|代理已写进/;
     expect(shown.filter((s) => /(?<!子)代理/.test(s) && !NETWORK_PROXY.test(s))).toEqual([]);
   });
+
+  it("英文界面 agent 是普通名词：句中小写，只在句首和导航名里大写", () => {
+    const literals = enSource.split("\n").filter((line) => !line.trim().startsWith("//"))
+      .flatMap((line) => [...line.matchAll(/"((?:[^"\\]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)].map((m) => m[1] ?? m[2]));
+    const shown = [...literals, ...ENTRIES.map((e) => e.en)];
+    const midSentence = /(?<!^|[.?!:]\s|→\s|\{\s?)\bAgents?\b/;
+    expect(shown.filter((s) => midSentence.test(s))).toEqual([]);
+  });
   // 同上：切换模型、模式时用户点的是「切换」，不让「重启」这一实现细节露出来（审查 2026-12-01：
   // 「为免丢字没有重启」「没有重启，打开模式菜单后再试」）。
   it("切换失败的提示不说「没有重启」", () => {
     const all = [...strings(zh), ...ENTRIES.filter((e) => e.zh).map((e) => [e.m, e.zh!] as [string, string])];
     expect(all.filter(([, s]) => /没有重启|没重启/.test(s))).toEqual([]);
     expect(strings(en).filter(([, s]) => /wasn't restarted/.test(s))).toEqual([]);
+  });
+  // 审查 2026-12-01（redteam-1 问题 3）：同一个开关曾叫「状态上报」和「Meowo 会话进度」两个名字，「上报」又是禁用词。
+  // 统一叫「会话进度」。只有设置搜索的隐藏关键词（navSearchExtra）留着旧词，老用户按旧名还能搜到。
+  it("会话进度只有一个叫法：界面不说「上报」或 status reporting", () => {
+    const SEARCH_ONLY = /^settings.navSearchExtra./;
+    expect(strings(zh).filter(([p, s]) => /上报/.test(s) && !SEARCH_ONLY.test(p))).toEqual([]);
+    expect(strings(en).filter(([p, s]) => /status report/i.test(s) && !SEARCH_ONLY.test(p))).toEqual([]);
+    expect(zh.settings.navSearchExtra.account).toContain("状态上报");
+    expect(en.settings.navSearchExtra.account).toContain("status reporting");
   });
 });
