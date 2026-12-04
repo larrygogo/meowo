@@ -483,12 +483,16 @@ function LeadStaleNotice({ stale, revision }: { stale: ReturnType<typeof staleRe
   );
 }
 
-export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: {
+export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo, onCollapse, collapsed }: {
   cwd: string;
   gate: LeadGateDto;
   onAnswered: () => void;
   onStale?: () => void;
   returnFocusTo?: RefObject<HTMLElement | null>;
+  /// 给了就在左动作组放「暂时收起」（停靠在输入框上方的那张用；侧边面板里的不用，面板本身能关）。
+  onCollapse?: () => void;
+  /// 暂时收起：只藏不卸（is-collapsed），写到一半的意见和选中的选项都留着。
+  collapsed?: boolean;
 }) {
   const t = useT();
   const direct = DIRECT_KINDS.has(gate.kind);
@@ -579,7 +583,8 @@ export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: 
     ));
   }
   return (
-    <ApprovalCard returnFocusTo={returnFocusTo} className={"lead-gate-card" + (direct ? " is-direct" : "")} title={`${kindLabel} · ${gate.title}`} actions={actions}>
+    <ApprovalCard returnFocusTo={returnFocusTo} className={"lead-gate-card" + (direct ? " is-direct" : "") + (collapsed ? " is-collapsed" : "")} title={`${kindLabel} · ${gate.title}`} actions={actions}
+      sideActions={onCollapse && <button type="button" className="chat-attention-dismiss is-inline" data-tip={t.chat.leadGateCollapseTip} onClick={onCollapse}>{t.chat.leadGateCollapse}</button>}>
       {gate.kind === "C" && !gate.review && (
         <div className="lead-gate-error" role="status">{formatBackendError("lead/review_reissue", t.locale)}</div>
       )}

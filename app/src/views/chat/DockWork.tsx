@@ -129,6 +129,9 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   const t = useT();
   const items = givenItems ?? NO_ITEMS;
   const [panel, setPanel] = useState<Panel | null>(null);
+  // 暂时收起的关卡 id：常驻的关卡卡片很高，会盖住正在读的对话（用户 2026-12-04 反馈）。
+  // 记 id 而不是布尔：agent 发来新关卡（id 变了）自动重新展开，新的决定不会被旧的「收起」藏掉。
+  const [collapsedGate, setCollapsedGate] = useState<string | null>(null);
   const toggle = (next: Panel) => setPanel((current) => (current === next ? null : next));
   // 外面给了就不再自己轮询（cwd 传空，hook 不发请求）。
   const [ownTask, ownRefresh, ownFailure] = useLeadTask(lead ? null : cwd, ccSessionId);
@@ -255,8 +258,19 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   return (
     <>
       {/* 关卡在等 leader 时常驻显示（不必先点开 Lead 面板）：这是 leader 要做的决定。 */}
+      {/* 收起只藏不卸：写到一半的驳回意见、选中的选项都留着，展开原样回来。藏起时焦点交还输入框
+          （卡片没卸载，ApprovalCard 的卸载归还不会触发）。 */}
       {cwd && leadTask?.gate?.status === "pending" && !leadInPanel && (
-        <LeadGateCard key={leadTask.gate.id} cwd={cwd} gate={leadTask.gate} onAnswered={refreshLead} onStale={refreshLead} returnFocusTo={returnFocusTo} />
+        <LeadGateCard key={leadTask.gate.id} cwd={cwd} gate={leadTask.gate} onAnswered={refreshLead} onStale={refreshLead} returnFocusTo={returnFocusTo}
+          collapsed={collapsedGate === leadTask.gate.id}
+          onCollapse={() => { setCollapsedGate(leadTask.gate!.id); returnFocusTo?.current?.focus({ preventScroll: true }); }} />
+      )}
+      {cwd && leadTask?.gate?.status === "pending" && !leadInPanel && collapsedGate === leadTask.gate.id && (
+        <button type="button" className="lead-gate-moved" onClick={() => setCollapsedGate(null)}>
+          <Icon glyph={icFlag} size={14} className="lead-gate-moved-icon" />
+          <span className="lead-gate-moved-text">{t.chat.leadGateCollapsed(t.chat.leadGateKind[leadTask.gate.kind as keyof typeof t.chat.leadGateKind] ?? leadTask.gate.kind, leadTask.gate.title)}</span>
+          <span className="lead-gate-moved-go">{t.chat.leadGateExpand}</span>
+        </button>
       )}
       {/* 关卡卡片挪进了侧边面板的 Lead 页签：页签不在眼前（面板收起或在看别的页签）时，这里留一行
           提醒，点了切过去作答。页签就在眼前时不留，免得同一件事在相邻两处各说一遍。 */}

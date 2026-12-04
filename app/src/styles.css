@@ -7200,6 +7200,8 @@ button.chat-image-chip.is-gated:hover > .chat-image-chip-reason { color: var(--c
 .lead-gate-moved-icon { flex: 0 0 auto; color: var(--cc-warn-text); }
 .lead-gate-moved-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lead-gate-moved-go { flex: 0 0 auto; color: var(--cc-text-dim); font-size: var(--text-xs); }
+/* 暂时收起的关卡卡片：不卸载（保住草稿），只是不显示；收起后由同款提示条（.lead-gate-moved）顶替。 */
+.lead-gate-card.is-collapsed { display: none; }
 .lead-checks { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--sp-2); }
 .lead-check { display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto; gap: var(--sp-8); align-items: start; padding: var(--sp-6) var(--sp-4); border-radius: var(--radius-md); color: var(--cc-text); font-size: var(--text-sm); line-height: 1.55; }
 .lead-check-id { padding-top: 1px; color: var(--cc-text-faint); font: var(--text-xs)/1.55 var(--cc-mono); font-variant-numeric: tabular-nums; }
