@@ -5,6 +5,7 @@ import { announceCard } from "./cardAnnouncer";
 import { Icon } from "../../icons/Icon";
 import { icCopy } from "../../icons/glyphs.chat";
 import { icCheck } from "../../icons/glyphs";
+import { useT } from "../../i18n";
 
 /// 卡片正文里「用户做决定必须看的那一块」：命令原文、题干与选项、关卡选项。正文被限高时
 /// 首屏要先露出它（见 useKeyContentInView），其余行（请求工具、标签、摘要）滚上去看。
@@ -92,7 +93,13 @@ function useKeyContentInView(copyRef: RefObject<HTMLDivElement | null>) {
 /// 写进 PTY——那些差异留在调用方的按钮 onClick 里。动作排布的约定也在这里定死:
 /// 左组(sideActions)放「不作本次决定」的动作(零副作用的仅收起、范围更大的持久放行),
 /// 右组(actions)只放本次的决定(拒绝/允许/确认),与 Esc=拒绝的落点对得上。
-export function ApprovalCard({ title, badge, className, children, sideActions, actions, returnFocusTo }: {
+/// 「暂时收起」：卡片缩成一行（标题 + 徽章 + 展开），正文和按钮只藏不卸——写到一半的理由、
+/// 选中的答案都留着。状态由调用方持有：收起的审批卡还得让 Esc=拒绝、数字键这些全局快捷键让位，
+/// 对着看不见的卡误拒比挡住对话糟得多。起因：常驻的卡片挡住正在读的对话（用户 2026-12-04）。
+/// 已有「仅收起」（卸卡留折叠条）的屏幕识别卡不用它，免得一张卡上两个意思相近的收起。
+export type ApprovalFold = { folded: boolean; onFold: () => void; onUnfold: () => void };
+
+export function ApprovalCard({ title, badge, className, children, sideActions, actions, returnFocusTo, fold }: {
   title: string;
   badge?: string;
   className?: string;
@@ -103,7 +110,9 @@ export function ApprovalCard({ title, badge, className, children, sideActions, a
   /// 收卡后的焦点归还目标(composer 输入框)。C-9 overlay 后卡片不再是输入框的
   /// 文档流邻居,浏览器不会自己找回去——拒/答/收起导致卸载时显式归还。
   returnFocusTo?: RefObject<HTMLElement | null>;
+  fold?: ApprovalFold;
 }) {
+  const t = useT();
   const ref = useRef<HTMLElement>(null);
   const copyRef = useRef<HTMLDivElement>(null);
   useKeyContentInView(copyRef);
@@ -158,8 +167,21 @@ export function ApprovalCard({ title, badge, className, children, sideActions, a
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- returnFocusTo 是父组件的 ref 容器，卸载时读它最新指向的元素；只在挂载卸载时跑，父组件重渲染不该重挂
   }, []);
+  const folded = !!fold?.folded;
+  const foldNow = () => {
+    // 卡片不卸载，ApprovalCard 的卸载归还不会触发：焦点在卡里时这里手动交还输入框，别留在隐藏的按钮上。
+    if (ref.current?.contains(document.activeElement)) returnFocusTo?.current?.focus({ preventScroll: true });
+    fold?.onFold();
+  };
   return (
-    <section ref={ref} className={"chat-approval" + (className ? ` ${className}` : "")} role="alertdialog" aria-modal="false" aria-label={title} onFocus={onFocus}>
+    <section ref={ref} className={"chat-approval" + (className ? ` ${className}` : "") + (folded ? " is-folded" : "")} role="alertdialog" aria-modal="false" aria-label={title} onFocus={onFocus}>
+      {folded && (
+        <button type="button" className="chat-approval-unfold" aria-expanded={false} onClick={fold?.onUnfold}>
+          <strong>{title}</strong>
+          {badge && <span className="chat-approval-badge">{badge}</span>}
+          <span className="chat-approval-unfold-go">{t.chat.cardUnfold}</span>
+        </button>
+      )}
       <div ref={copyRef} className="chat-approval-copy">
         <div className="chat-approval-head">
           <strong>{title}</strong>
@@ -168,8 +190,11 @@ export function ApprovalCard({ title, badge, className, children, sideActions, a
         {children}
       </div>
       {/* 左组为空时由 CSS 的 :empty 收掉,右组按钮天然靠右。 */}
-      {(sideActions || actions) && <div className="chat-approval-actions">
-        <div className="chat-approval-actions-side">{sideActions}</div>
+      {(sideActions || actions || fold) && <div className="chat-approval-actions">
+        <div className="chat-approval-actions-side">
+          {fold && <button type="button" className="chat-attention-dismiss is-inline" data-tip={t.chat.cardFoldTip} onClick={foldNow}>{t.chat.cardFold}</button>}
+          {sideActions}
+        </div>
         {actions}
       </div>}
     </section>

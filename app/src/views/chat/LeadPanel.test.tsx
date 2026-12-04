@@ -129,17 +129,15 @@ describe("Lead 入口", () => {
     fireEvent.click(await screen.findByRole("button", { name: "驳回" }));
     fireEvent.change(document.querySelector(".lead-gate-note")!, { target: { value: "写到一半" } });
     fireEvent.click(screen.getByRole("button", { name: "暂时收起" }));
-    expect(document.querySelector(".lead-gate-card")?.classList.contains("is-collapsed")).toBe(true);
-    const bar = screen.getByRole("button", { name: /待作答 · 验收 · 选机制/ });
-    fireEvent.click(bar);
-    expect(document.querySelector(".lead-gate-card")?.classList.contains("is-collapsed")).toBe(false);
+    expect(document.querySelector(".lead-gate-card")?.classList.contains("is-folded")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /验收 · 选机制.*展开/ }));
+    expect(document.querySelector(".lead-gate-card")?.classList.contains("is-folded")).toBe(false);
     expect((document.querySelector(".lead-gate-note") as HTMLTextAreaElement).value).toBe("写到一半");
 
     fireEvent.click(screen.getByRole("button", { name: "暂时收起" }));
     const next = task({ gate: gate("C", { id: "C-2", title: "第二轮" }) });
     rerender(<DockWork sessionId={1} cwd="C:/repo" ccSessionId="cc-1" items={[]} history={history} loading={false} lead={{ task: next, refresh: () => {}, failure: null }} />);
-    expect(document.querySelector(".lead-gate-card")?.classList.contains("is-collapsed")).toBe(false);
-    expect(screen.queryByRole("button", { name: /待作答/ })).toBeNull();
+    expect(document.querySelector(".lead-gate-card")?.classList.contains("is-folded")).toBe(false);
   });
 
   it("有任务时入口显示验收进度，点开面板显示阶段与逐条验收", async () => {
