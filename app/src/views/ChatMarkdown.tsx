@@ -3,6 +3,7 @@ import { useFlash } from "../hooks/useFlash";
 import { ChatCwdContext } from "./chat/chatCwd";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remend from "remend";
 import type { PluggableList } from "unified";
 import { openLink, revealTerminalPath } from "../api";
 import { markPathMissing, usePathExists } from "./pathLinks";
@@ -552,7 +553,15 @@ function MarkdownLink({ href, children }: { href: string; children: ReactNode })
  * 两道保护：病态正文（超深嵌套、超长）预检后直接按原文显示，不去解析（markdownGuard.ts）；
  * 预检没拦住的渲染异常由 ErrorBoundary 接住，同样退回原文——一条消息坏了不连累整个窗口。
  */
-export const ChatMarkdown = memo(function ChatMarkdown({ text }: { text: string }) {
+/// 流式中的正文先补全写了一半的标记再排版（用 remend，Apache-2.0；Orca native-chat 也是这么做的）：
+/// 没闭合的 `**`、反引号、`[文字](网` 会让后面整段变粗、变代码或露出半截语法，下一段到了又变回去，正文一闪一闪。
+/// 半截链接只显示文字（text-only），不造假链接；不补数学公式（单个 $ 常是金额）。写完的正文原样排版。
+export function healStreaming(text: string): string {
+  return remend(text, { linkMode: "text-only", katex: false, inlineKatex: false });
+}
+
+export const ChatMarkdown = memo(function ChatMarkdown({ text: source, streaming = false }: { text: string; streaming?: boolean }) {
+  const text = streaming ? healStreaming(source) : source;
   if (markdownTooComplex(text)) return <PlainMarkdown text={text} />;
   return (
     <ErrorBoundary scope="markdown" resetKey={text} fallback={() => <PlainMarkdown text={text} />}>

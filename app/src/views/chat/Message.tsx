@@ -725,13 +725,13 @@ export function InterruptedDivider() {
 
 /** AI 的一段正文。写完的长回复（够长、有两个以上小标题）在右上角给目录（ReplyOutline.tsx）；
  *  还在流式输出的不给，免得目录跟着字一起闪。 */
-export function AssistantReply({ id, text, done }: { id: string; text: string; done: boolean }) {
+export function AssistantReply({ id, text, done, streaming = !done }: { id: string; text: string; done: boolean; streaming?: boolean }) {
   const body = useRef<HTMLDivElement>(null);
   const headings = useOutline(body, done ? text : "");
   return (
     <article className={"chat-message is-assistant" + (headings.length > 0 ? " has-outline" : "")} data-enter-id={id}>
       {headings.length > 0 && <ReplyOutline headings={headings} />}
-      <div className="chat-text chat-md" ref={body}><ChatMarkdown text={text} /></div>
+      <div className="chat-text chat-md" ref={body}><ChatMarkdown text={text} streaming={streaming} /></div>
     </article>
   );
 }
