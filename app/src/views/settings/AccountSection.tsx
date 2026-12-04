@@ -1,5 +1,6 @@
 // 设置窗口「账号」页：每个 provider 的安装 / 登录 / 用量三态卡片。
 // 从 About.tsx 抽出（体量最大、最内聚，且已被 About.account.test.tsx 单独覆盖）。
+import { chatVersionOk } from "../sessionSurface";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { appConfirm } from "../../confirm";
 import {
@@ -85,16 +86,7 @@ function displayVersion(raw: string): string {
   return raw.match(/\d+\.\d+(?:\.\d+)?(?:[-+][\w.]+)?/)?.[0] ?? raw.trim();
 }
 
-/** 已装版本够不够对话界面的最低版本。没有下限、或读不出版本时算够（后端同一规则：
- *  `meowo_agent::acp::chat_version_ok`，不因探测失败挡掉）。 */
-export function chatVersionOk(min: string | null | undefined, installed: string | null | undefined): boolean {
-  const parse = (raw: string | null | undefined) => raw?.match(/(\d+)\.(\d+)\.(\d+)/)?.slice(1, 4).map(Number);
-  const floor = parse(min);
-  const have = parse(installed);
-  if (!floor || !have) return true;
-  for (let i = 0; i < 3; i++) if (have[i] !== floor[i]) return have[i] > floor[i];
-  return true;
-}
+export { chatVersionOk };
 
 export { sameAccountName } from "../../profileLabel";
 

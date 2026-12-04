@@ -20,6 +20,7 @@ import {
   type ModelCatalogEntry,
   type Settings,
   CHAT_SESSION_MARKER,
+  installedAgentVersions,
 } from "../api";
 import { normalizePath, pathKey, unquotePath } from "../paths";
 import { useAgentListRefresh } from "../useAgents";
@@ -30,7 +31,7 @@ import { useT, repairFailMessage } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
 import { useWorktreeChoice } from "./useWorktreeChoice";
 import { initialChoice, withModelCatalog } from "./chat/modeChoices";
-import { agentSurface, type SessionSurface } from "./sessionSurface";
+import { agentSurface, chatVersionOk, type SessionSurface } from "./sessionSurface";
 
 /// 新建会话的表单状态与动作（目录、agent、启动选项、hook / 登录检查、启动）。
 /// 独立窗口面板（NewSessionPanel，手机页内浮层与关闭对话功能时用）和对话窗里的
@@ -129,6 +130,16 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   // 换 agent 时清掉临时选的，回到那家的默认（做法取自 Orca 新建选择器的「以对话打开 / 在终端打开」）。
   const [surfaceSettings, setSurfaceSettings] = useState<Pick<Settings, "agent_ui" | "agent_default_ui"> | null>(null);
   const [surfacePick, setSurfacePick] = useState<{ provider: AgentId; surface: SessionSurface } | null>(null);
+  // 本机各家 CLI 的版本：版本不够用对话界面的那家只能 CLI，和设置页同一判定（redteam-1：新建页默认选中「对话」，
+  // 建出来却是 CLI，界面上没有原因）。纯本地探测，取不到时按够算（与后端同一规则）。
+  const [installedVersions, setInstalledVersions] = useState<Record<string, string | null>>({});
+  useEffect(() => {
+    let cancelled = false;
+    installedAgentVersions()
+      .then((list) => { if (!cancelled) setInstalledVersions(Object.fromEntries(list.map((info) => [info.provider, info.installed_version]))); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
   // 「在新 worktree 里开」（包 5），默认不勾。
   const worktree = useWorktreeChoice(cwd);
   const loginOperations = useLoginOperations((event) => {
@@ -306,7 +317,9 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
         if (shown !== option.default || explicitDefault) sent[option.id] = shown;
       }
       // 打开方式随启动选项一起传，键与后端的对话会话标记相同（后端取出后不落进终端会话的启动选择）。
-      sent[CHAT_SESSION_MARKER] = surface;
+      // 设置还没读回来、用户也没改选时不替用户做主：不传，交给后端按设置定（redteam-1：全局选了 CLI 的人
+      // 在设置回来之前点启动，会拿到对话会话）。
+      if (surfaceSettings || surfacePick?.provider === provider) sent[CHAT_SESSION_MARKER] = surface;
       const tempId = await newSession(dir, provider, sent);
       // 启动成功才记：失败的组合不该成为下次的默认。跟全局的权限不记，下次照旧跟全局。
       saveStoredOpts(provider, withoutInheritedPermission(launchOptions, ownOpts, loadStoredOpts()[provider] ?? {}));
@@ -367,7 +380,9 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     } catch { /* hook 已解锁该 provider，允许用户重试 */ }
   }
 
-  const supportsChat = agents?.find((a) => a.id === provider)?.supports_chat_ui ?? true;
+  const descriptor = agents?.find((a) => a.id === provider);
+  const supportsChat = (descriptor?.supports_chat_ui ?? true)
+    && chatVersionOk(descriptor?.chat_ui_min_version, installedVersions[provider]);
   const surface: SessionSurface = !supportsChat
     ? "terminal"
     : surfacePick?.provider === provider ? surfacePick.surface : agentSurface(surfaceSettings, provider, supportsChat);

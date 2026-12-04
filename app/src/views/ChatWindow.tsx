@@ -137,6 +137,7 @@ import { DevBadge } from "./DevBadge";
 import { isMac } from "../platform";
 import { remoteUi, SELECT_SESSION_EVENT } from "../remoteMode";
 import { legacyTerminalChatPage } from "./legacyTerminalPage";
+import { cliTerminalOnly } from "./cliSurface";
 import { openAgentSettings, openAgentUsage } from "../settingsNav";
 import { busyProps } from "../busyButton";
 import { REMOTE_PREFS_EVENT, remoteTurnFolding } from "../remotePrefs";
@@ -265,7 +266,8 @@ export function ChatWindow() {
   // 「对话 / 终端」切换（2026-12-04 用户决定取消「终端会话套对话页」，做法取自 Orca：CLI 打开的就是 xterm，
   // 想用对话就点「在对话中继续」）。history 取到之前还不知道是哪种会话，先不定；临时 id（负数）只会是 CLI
   // 会话，对话会话一建出来就是正数 id。手机上没有 xterm，CLI 会话是终端画面 + 按键（RemoteCliView）。
-  const cliView = !legacyTerminalChatPage() && caps.terminal && sessionId !== 0 && (sessionId < 0 || history != null);
+  // 没托管终端、又恢复不了的几种 CLI 会话（目录已删、外部在跑、后台、已接替、已停用）照旧走只读回看，见 cliTerminalOnly。
+  const cliView = !legacyTerminalChatPage() && caps.terminal && sessionId !== 0 && cliTerminalOnly(history, sessionId);
   const cliViewRef = useRef(cliView);
   cliViewRef.current = cliView;
   // 已停用的「Meowo 托管」会话（托管路线已删，旧库里的只读保留）：门卡换成停用说明，
@@ -4329,7 +4331,8 @@ ${current}` : current || text));
   // 不变（CLI 原生分叉，见 fork_session；对话和终端不会同时写同一份记录）。
   const [forkingToTerminal, setForkingToTerminal] = useState(false);
   // CLI 会话「在对话中继续」：后端收掉终端、接成对话会话后，下一次轮询 history 就带上 acp，
-  // 这个窗口随之换成对话页（会话 id 不变）。失败时终端照旧开着，原因写在终端上方。
+  // 这个窗口随之换成对话页（会话 id 不变）。收终端之前就查得出的问题（没有对话界面、账号或目录没了）终端照旧开着；
+  // 收掉以后对话才失败的，后端照实说并让用户在终端里恢复。原因写在终端上方。
   const [continuingInChat, setContinuingInChat] = useState(false);
   const supportsChat = !!provider && !!agentsForOptions?.some((agent) => agent.id === provider && agent.supports_chat_ui);
   const runContinueInChat = async () => {

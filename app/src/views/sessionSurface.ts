@@ -38,3 +38,14 @@ export function withAgentSurface(
   else rest[agentId] = surface;
   return rest;
 }
+
+/** 已装版本够不够对话界面的最低版本。没有下限、或读不出版本时算够（后端同一规则：
+ *  `meowo_agent::acp::chat_version_ok`，不因探测失败挡掉）。 */
+export function chatVersionOk(min: string | null | undefined, installed: string | null | undefined): boolean {
+  const parse = (raw: string | null | undefined) => raw?.match(/(\d+)\.(\d+)\.(\d+)/)?.slice(1, 4).map(Number);
+  const floor = parse(min);
+  const have = parse(installed);
+  if (!floor || !have) return true;
+  for (let i = 0; i < 3; i++) if (have[i] !== floor[i]) return have[i] > floor[i];
+  return true;
+}

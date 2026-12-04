@@ -137,3 +137,52 @@ describe("手机：CLI 会话是终端画面 + 按键", () => {
     expect(screen.queryByTestId("remote-continue-in-chat")).toBeNull();
   });
 });
+
+// 没托管终端、又恢复不了的 CLI 会话：照旧只读回看和原来的出口（redteam-1：一律给终端画面时，这几类在桌面和
+// 手机上都成了死路）。走产品路径，不打开旧页开关。判定见 cliSurface.ts 的 cliTerminalOnly。
+describe("恢复不了的 CLI 会话照旧只读回看", () => {
+  afterEach(() => {
+    (globalThis as Record<string, unknown>).__MEOWO_REMOTE__ = undefined;
+    document.body.classList.remove("remote-ui");
+  });
+  const old = { ...cliSession, status: "ended", ptyManaged: false, connected: false, items: [{ type: "user_text", id: "u1", timestamp: null, text: "历史里的一句话" }] };
+
+  it("桌面：已被接替的会话还有「前往新会话」，不给终端画面", async () => {
+    window.history.replaceState({}, "", "/?sessionId=71");
+    respondWithHistory({ ...old, sessionId: 71, supersededBy: 199 }, null);
+    const { container } = render(<ChatWindow />);
+    expect(await screen.findByRole("button", { name: "前往新会话" })).toBeTruthy();
+    expect(container.querySelector(".chat-window")!.className).not.toContain("is-terminal");
+  });
+
+  it("桌面：Agent 派出的后台会话还能经守护进程发消息", async () => {
+    window.history.replaceState({}, "", "/?sessionId=72");
+    respondWithHistory({ ...old, sessionId: 72, status: "waiting", connected: true, background: true }, null);
+    render(<ChatWindow />);
+    const input = await screen.findByRole("combobox", { name: "发送消息给 Agent" }) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "继续干活" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("send_background_prompt", { sessionId: 72, text: "继续干活" }));
+  });
+
+  it("手机：外部终端里在跑的会话能看到记录，不说「没在运行」、不给恢复", async () => {
+    markRemoteUi();
+    window.history.replaceState({}, "", "/?sessionId=73");
+    respondWithHistory({ ...old, sessionId: 73, status: "running", connected: true }, null);
+    render(<ChatWindow />);
+    expect(await screen.findByText("历史里的一句话")).toBeTruthy();
+    expect(screen.queryByTestId("remote-cli-view")).toBeNull();
+    expect(screen.queryByRole("button", { name: "在终端里恢复" })).toBeNull();
+  });
+
+  it("手机：目录已删的老会话能看到记录，有「在原项目新开会话」", async () => {
+    markRemoteUi();
+    window.history.replaceState({}, "", "/?sessionId=74");
+    respondWithHistory({ ...old, sessionId: 74, cwdMissing: true, originRoot: "C:/w/billing" }, null);
+    render(<ChatWindow />);
+    expect(await screen.findByText("历史里的一句话")).toBeTruthy();
+    expect(screen.queryByTestId("remote-cli-view")).toBeNull();
+    expect(screen.queryByRole("button", { name: "在终端里恢复" })).toBeNull();
+    expect(await screen.findByRole("button", { name: /billing/ })).toBeTruthy();
+  });
+});

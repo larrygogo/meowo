@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   loginAgent: vi.fn(),
   cancelLogin: vi.fn(),
   listSubdirectories: vi.fn(),
+  installedAgentVersions: vi.fn(),
 }));
 vi.mock("../api", async (orig) => ({ ...(await orig<typeof import("../api")>()), ...api }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
@@ -59,6 +60,7 @@ beforeEach(() => {
   api.availableTerminals.mockResolvedValue(["wt"]);
   api.getSettings.mockResolvedValue({ default_agent: "claude", resume_terminal: "wt" });
   api.listAgents.mockResolvedValue(descriptors(["claude", "codex", "kimi"]));
+  api.installedAgentVersions.mockResolvedValue([]);
   // 默认三家都已登录 → 不显示登录提示（各测试按需覆盖）。
   api.getAccounts.mockResolvedValue([
     { provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: true },
@@ -94,6 +96,19 @@ describe("NewSessionPanel (独立窗口)", () => {
     fireEvent.change(screen.getByTestId("ns-dir"), { target: { value: "C:/proj" } });
     fireEvent.click(screen.getByTestId("ns-launch"));
     await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/proj", "claude", { "meowo.ui": "chat" }));
+  });
+
+  it("CLI 版本不够用对话界面：打开方式锁在 CLI，传给后端的也是 CLI（与设置页同一判定）", async () => {
+    api.newSession.mockResolvedValue(undefined);
+    api.listAgents.mockResolvedValue(descriptors(["claude"]).map((d) => ({ ...d, supports_chat_ui: true, chat_ui_min_version: "9.0.0" })));
+    api.installedAgentVersions.mockResolvedValue([{ provider: "claude", installed_version: "2.1.0", latest_version: null, update_available: false }]);
+    render(<NewSessionPanel />);
+    await waitFor(() => expect(api.installedAgentVersions).toHaveBeenCalled());
+    await waitFor(() => expect((screen.getByTestId("ns-surface-chat") as HTMLButtonElement).disabled).toBe(true));
+    expect(screen.getByTestId("ns-surface-terminal").getAttribute("aria-checked")).toBe("true");
+    fireEvent.change(screen.getByTestId("ns-dir"), { target: { value: "C:/proj" } });
+    fireEvent.click(screen.getByTestId("ns-launch"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/proj", "claude", { "meowo.ui": "terminal" }));
   });
 
   it("同一事件批次重复点击只启动一个终端", async () => {

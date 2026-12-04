@@ -374,8 +374,9 @@ fn load_chat_history(
     }
     // CLI 会话（终端会话）的界面只有终端画面，轮询只要上面这些状态，不再读对话记录画对话页（2026-12-04 用户决定
     // 取消「终端会话套对话页」）。标题、出错徽标、后台子任务数上面已经取过（侧栏和看板要用）。整份读取（full）
-    // 照旧：对话会话的接续链要把前面那段 CLI 会话的内容接在前面显示。
-    if !history.chat_session && !history.acp && !full {
+    // 照旧：对话会话的接续链要把前面那段 CLI 会话的内容接在前面显示。只给终端画面的条件见 cli_terminal_only，
+    // 其余 CLI 会话（目录已删、外部终端在跑、后台、已被接替、已停用托管）照旧读记录做只读回看。
+    if !history.chat_session && !history.acp && !full && cli_terminal_only(&history) {
         return Ok(history);
     }
     let spec = meowo_agent::by_id(&history.provider)
@@ -533,6 +534,21 @@ fn window_edge(session_id: i64, batch: &meowo_protocol::journal::JournalBatch, h
             None => {}
         }
     }
+}
+
+/// 这个 CLI 会话能不能只给终端画面（前端 `cliTerminalOnly` 是它的镜像，改一端要同步）：Meowo 正托管着它的终端，
+/// 或者它已经停了、能在原目录恢复。目录已删、外部终端在跑、Agent 派出的后台会话、已被接替、已停用托管这几种，
+/// 终端画面要么开不起来、要么恢复必然失败，照旧给只读回看和原来的出口（redteam-1：一律给终端时这几类都成了死路，
+/// 目录已删的老会话历史在哪都看不到）。
+pub(crate) fn cli_terminal_only(history: &ChatHistory) -> bool {
+    // 外部终端在跑：进程连着、库里还没记结束（刚退出的会话宽限期内 connected 仍为真，状态已是 ended）。
+    let externally_running = history.connected && history.status != "ended";
+    history.pty_managed
+        || (!externally_running
+            && !history.cwd_missing
+            && !history.background
+            && history.superseded_by.is_none()
+            && history.retired_managed.is_none())
 }
 
 /// 对话日志会话的底栏模式值（合并规则见 `adapter::current_modes`）。
@@ -1609,6 +1625,8 @@ mod tests {
         };
         let history = read_with(gone, false);
         assert!(history.cwd_missing);
+        // 目录已删的 CLI 会话恢复不了，轮询照旧读记录做只读回看（cli_terminal_only，redteam-1）。
+        assert!(history.supported, "目录已删的 CLI 会话要读记录回看");
         assert_eq!(
             history.origin_root,
             Some(origin.to_string_lossy().replace('\\', "/"))

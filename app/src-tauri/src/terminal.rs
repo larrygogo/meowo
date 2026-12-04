@@ -2212,6 +2212,30 @@ pub(crate) async fn continue_in_chat(
 /// 等终端进程退出的上限。stop 之后 waiter 有两级升级（杀进程树、强制收尾），正常 1 秒内就退。
 const CONTINUE_IN_CHAT_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// 正在「在对话中继续」的会话。同一会话同时只转一次（做法取自 Orca cli-chat-resume-run 的单次锁，MIT）：
+/// 桌面和手机几乎同时点时，第二次如果也走进 reopen，会起两个对话进程去接同一个原生会话，先起的那个成了
+/// 没人管、还在写同一份记录的孤儿（redteam-1 A5）。
+static CONTINUING_IN_CHAT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<i64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// 占住一个会话的「在对话中继续」，离开作用域（成功、出错、panic）时放开。已被占住返回 None。
+struct ContinueInChatSlot(i64);
+
+impl ContinueInChatSlot {
+    fn take(sid: i64) -> Option<Self> {
+        let mut busy = CONTINUING_IN_CHAT.lock().unwrap_or_else(|e| e.into_inner());
+        // 用 then（闭包）而不是 then_some：后者先把 Self 造出来，占不到时它在持锁状态下被丢弃，Drop 再拿同一把锁
+        // 就死锁了，还会把别人占着的记录删掉。
+        busy.insert(sid).then(|| Self(sid))
+    }
+}
+
+impl Drop for ContinueInChatSlot {
+    fn drop(&mut self) {
+        CONTINUING_IN_CHAT.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
 fn continue_in_chat_blocking(app: tauri::AppHandle, broker: crate::pty::PtyBroker, sid: i64) -> Result<(), String> {
     if crate::acp::is_active(sid) {
         return Ok(());
@@ -2219,13 +2243,22 @@ fn continue_in_chat_blocking(app: tauri::AppHandle, broker: crate::pty::PtyBroke
     if sid <= 0 {
         return Err("会话还没启动完，稍后再转成对话".into());
     }
+    let Some(_slot) = ContinueInChatSlot::take(sid) else {
+        return Err("这条会话正在转成对话，稍等".into());
+    };
     let store = open_store(&db_path())?;
     let header = store.session_header(sid).map_err(|e| e.to_string())?;
     if header.cc_session_id.trim().is_empty() {
         return Err("会话还没启动完，稍后再转成对话".into());
     }
-    // 先查这家能不能开对话，再收终端：不能转的话终端照旧开着。
-    chat_agent_ready(&header.provider)?;
+    // 收终端之前，能查的都先查：这家能不能开对话、账号还在不在、目录还在不在、命令找不找得到。任何一项不行，
+    // 终端照旧开着（redteam-1 A5：原先只查了第一项，后几项在收掉终端之后才失败，终端没了对话也没起来）。
+    let agent = chat_agent_ready(&header.provider)?;
+    ensure_session_profile_available(&header.provider, &header.cc_session_id)?;
+    if !header.cwd.as_deref().is_some_and(|d| std::path::Path::new(d).is_dir()) {
+        return Err("项目目录已不存在，无法在原位置恢复会话".into());
+    }
+    crate::agent_launch::check_command(agent)?;
     if broker.is_active(sid) {
         broker.stop(sid)?;
         let deadline = std::time::Instant::now() + CONTINUE_IN_CHAT_EXIT_WAIT;
@@ -2239,7 +2272,25 @@ fn continue_in_chat_blocking(app: tauri::AppHandle, broker: crate::pty::PtyBroke
         // 在外部终端里跑的（不归 Meowo 管）：Meowo 收不掉它，两边同时写会把对话写乱。
         return Err("这条会话正在外部终端里运行，先在那边退出再转成对话".into());
     }
+    // 走到这里终端已经收掉了。对话进程起不来（resume 被拒、登录失效等）时照实说，并告诉用户怎么回到终端：
+    // 记录都在 CLI 的会话文件里，「恢复会话」会在终端里接上。
     reopen_as_chat(app, broker, sid, true)
+        .map_err(|e| format!("终端已经收掉，但对话没能接上：{e}。可以在终端里恢复会话"))
+}
+
+#[cfg(test)]
+mod continue_in_chat_tests {
+    use super::ContinueInChatSlot;
+
+    /// 同一会话同时只转一次；转完（或出错、panic）放开，下次能再转；别的会话不受影响。
+    #[test]
+    fn one_continue_in_chat_per_session_at_a_time() {
+        let first = ContinueInChatSlot::take(-9001).expect("第一次占得到");
+        assert!(ContinueInChatSlot::take(-9001).is_none(), "第二次要被拦下");
+        assert!(ContinueInChatSlot::take(-9002).is_some(), "别的会话不受影响");
+        drop(first);
+        assert!(ContinueInChatSlot::take(-9001).is_some(), "放开后能再转");
+    }
 }
 
 fn external_agent_alive(store: &meowo_store::Store, sid: i64) -> bool {
