@@ -404,17 +404,13 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
       if (delegations.length > 0) record.lifts.push({ at: record.nodes.length, kind: "keep" });
       record.nodes.push(...renderProcess());
     } else if (units > 1) {
-      for (const entry of delegations) {
-        record.lifts.push({
-          at: record.nodes.length,
-          kind: "keep",
-          alt: (
-            <TurnLiveContext.Provider key={`keep-${entry.id}`} value={blockActivity}>
-              <SubagentBlock sessionId={sessionId} item={entry} outcome={outcomes.get(entry.id)} settled={settledAt.has(entry.id)} finishedAt={finishedTs.get(entry.id) ?? null} />
-            </TurnLiveContext.Provider>
-          ),
-        });
-      }
+      // 收在过程块里的子任务另画一份：过程块收着（运行中也收着）时露在组头下面，回合折叠收起时露在栏外。
+      const asides = delegations.map((entry) => (
+        <TurnLiveContext.Provider key={`keep-${entry.id}`} value={blockActivity}>
+          <SubagentBlock sessionId={sessionId} item={entry} outcome={outcomes.get(entry.id)} settled={settledAt.has(entry.id)} finishedAt={finishedTs.get(entry.id) ?? null} />
+        </TurnLiveContext.Provider>
+      ));
+      for (const alt of asides) record.lifts.push({ at: record.nodes.length, kind: "keep", alt });
       record.nodes.push(
         <TurnFold
           key={`fold-${turnItems[0].id}`}
@@ -422,6 +418,7 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
           steps={processStepsOfChat(processItems, results)}
           durationMs={durationMs}
           activity={foldActivity}
+          aside={asides.length > 0 ? asides : null}
         >
           {renderProcess()}
         </TurnFold>,

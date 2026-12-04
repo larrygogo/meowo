@@ -6950,6 +6950,12 @@ button.chat-image-chip.is-gated:hover > .chat-image-chip-reason { color: var(--c
 .turn-fold-summary { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .turn-fold-lead { color: var(--cc-text); }
 .turn-fold-faint { color: var(--cc-text-faint); }
+/* 在跑的组头：计数句正文色、随运行条一起呼吸，最长占 72%，剩下给最新调用的小号灰字（数值取自 Orca native-chat
+   的 NativeChatToolRun：max-w-[72%] animate-pulse + text-xs faint truncate，MIT）。 */
+.turn-fold.is-live > .turn-fold-head { width: 100%; }
+.turn-fold-sentence { flex: 0 0 auto; max-width: 72%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text); animation: chat-running-breathe var(--dur-pulse-slow) ease-in-out infinite; }
+.turn-fold-latest { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-faint); font-size: var(--text-xs); }
+@media (prefers-reduced-motion: reduce) { .turn-fold-sentence { animation: none; } }
 .turn-fold-head .chat-tool-chevron { flex: 0 0 auto; font-size: calc(17px * var(--cc-ui)); transition: transform var(--dur-fast) var(--ease-out); }
 /* 只转自己的箭头：回合栏里还套着过程块，后代选择器会把里层没展开的箭头也转过来。 */
 .turn-fold.is-open > .turn-fold-head .chat-tool-chevron { transform: rotate(90deg); }

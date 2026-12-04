@@ -108,18 +108,21 @@ describe("回合进行中又发了一条", () => {
     const view = render(
       <ChatCwdContext.Provider value={null}><Transcript sessionId={33} items={timeline} activity="running" alive /></ChatCwdContext.Provider>,
     );
-    expect(fold(view.container).classList.contains("is-open")).toBe(true);
+    // 运行中收着（2026-12-04 改），组头是进行时的计数，后面是最新那条命令。
+    expect(fold(view.container).classList.contains("is-open")).toBe(false);
     expect(fold(view.container).classList.contains("is-running")).toBe(true);
-    expect(fold(view.container).querySelector(".turn-fold-lead")?.textContent).toBe("正在运行命令");
-    expect(fold(view.container).querySelector(".turn-fold-summary")?.textContent).not.toContain("已中断");
+    expect(fold(view.container).querySelector(".turn-fold-sentence")?.textContent).toMatch(/^正在.*运行 \d+ 条命令/);
+    expect(fold(view.container).querySelector(".turn-fold-latest")?.textContent).toContain("Get-Content app/src-tauri/CLAUDE.md");
+    expect(fold(view.container).querySelector(".turn-fold-head")?.textContent).not.toContain("已中断");
+    fireEvent.click(fold(view.container).querySelector(".turn-fold-head")!);
     expect(lastRow(view.container).getAttribute("data-state")).toBe("running");
-    // agent 接着说话了：这段过程到此结束，过程块收起；那条命令的回执也到了。
+    // agent 接着说话了：这段过程到此结束，组头换成完成态（读者点开过的保持开着）；那条命令的回执也到了。
     const receipt = all.find((item) => item.type === "tool_result" && item.tool_use_id === (all[at] as ToolUse).id)!;
     const reply: ChatItem = { type: "assistant_text", id: "reply", timestamp: null, text: "日志也看过了。" };
     view.rerender(
       <ChatCwdContext.Provider value={null}><Transcript sessionId={33} items={[...timeline, receipt, reply]} activity="running" alive /></ChatCwdContext.Provider>,
     );
-    expect(fold(view.container).classList.contains("is-open")).toBe(false);
+    expect(fold(view.container).classList.contains("is-running")).toBe(false);
     expect(fold(view.container).querySelector(".turn-fold-summary")?.textContent).not.toContain("已中断");
     cleanup();
     resetFoldMemory();

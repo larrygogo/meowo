@@ -234,7 +234,7 @@ describe("回合结构", () => {
     expect(folds[0].textContent).toContain("已运行 1 条命令 · 读取了 1 个文件（1 失败）");
   });
 
-  it("运行中的汇总块展开并写「正在做什么」，跑完（正文到达）自动收起", () => {
+  it("运行中的汇总块收着，组头写进行时的计数和最新调用，跑完（正文到达）换成完成态", () => {
     // 折叠记忆按块 id 存在模块里，id 不能和上一条用例撞。
     const running: ChatItem[] = [
       user("u1"),
@@ -244,16 +244,17 @@ describe("回合结构", () => {
     ];
     const { rerender } = render(<Transcript sessionId={2} items={running} agent={agent} activity="running" />);
     const fold = () => document.querySelector(".turn-fold")!;
-    expect(fold().classList.contains("is-open")).toBe(true);
-    expect(fold().querySelector(".turn-fold-lead")?.textContent).toBe("正在读取 src/a.ts");
-    expect(fold().textContent).toContain("已运行 1 条命令");
+    expect(fold().classList.contains("is-open")).toBe(false);
+    expect(fold().querySelector(".turn-fold-sentence")?.textContent).toBe("正在运行 1 条命令、读取 1 个文件");
+    expect(fold().querySelector(".turn-fold-latest")?.textContent).toBe("src/a.ts");
     rerender(<Transcript sessionId={2} items={[
       ...running,
       { type: "tool_result", id: "r2", timestamp: null, tool_use_id: "run-t2", text: "ok", is_error: false },
       reply("a1"),
     ]} agent={agent} activity="running" />);
     expect(fold().classList.contains("is-open")).toBe(false);
-    expect(fold().querySelector(".turn-fold-lead")).toBeNull();
+    expect(fold().querySelector(".turn-fold-sentence")).toBeNull();
+    expect(fold().querySelector(".turn-fold-summary")?.textContent).toContain("已运行 1 条命令");
   });
 
   it("连续工具渲染成扁平行，不包分组卡片也不逐行放复制钮", () => {

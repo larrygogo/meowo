@@ -633,6 +633,22 @@ export const en: Dict = {
       image: (count: number) => `Sent ${count} ${count === 1 ? "image" : "images"}`,
       other: (count: number) => `${count} tool ${count === 1 ? "call" : "calls"}`,
     },
+    turnToolLive: {
+      run: (count: number) => `running ${count} ${count === 1 ? "command" : "commands"}`,
+      read: (count: number) => `reading ${count} ${count === 1 ? "file" : "files"}`,
+      write: (count: number) => `writing ${count} ${count === 1 ? "file" : "files"}`,
+      edit: (count: number) => `editing ${count} ${count === 1 ? "place" : "places"}`,
+      search: (count: number) => `searching ${count} ${count === 1 ? "pattern" : "patterns"}`,
+      web: (count: number) => `visiting the web ${count} ${count === 1 ? "time" : "times"}`,
+      todo: (count: number) => `updating the to-do list ${count} ${count === 1 ? "time" : "times"}`,
+      agent: (count: number) => `launching ${count} ${count === 1 ? "subtask" : "subtasks"}`,
+      image: (count: number) => `sending ${count} ${count === 1 ? "image" : "images"}`,
+      other: (count: number) => `making ${count} tool ${count === 1 ? "call" : "calls"}`,
+    },
+    turnToolLiveSentence: (clauses: string[]) => {
+      const text = clauses.length <= 2 ? clauses.join(" and ") : `${clauses.slice(0, -1).join(", ")}, and ${clauses[clauses.length - 1]}`;
+      return text.charAt(0).toUpperCase() + text.slice(1);
+    },
     turnChangedFiles: (count: number) => `${count} ${count === 1 ? "file" : "files"} changed`,
     turnChangedMore: (count: number) => `${count} more ${count === 1 ? "file" : "files"}`,
     turnChangedLess: "Show less",

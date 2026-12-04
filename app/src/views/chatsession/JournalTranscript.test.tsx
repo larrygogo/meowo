@@ -9,7 +9,16 @@ afterEach(cleanup);
 
 // 新时间线逐类条目画出来的关键文字与状态（样例见 src/test/journalSamples.ts，每类一条）。
 describe("对话会话的新时间线：每类条目都画出来", () => {
-  const renderAll = () => render(<JournalTranscript sessionId={1} items={journalSampleItems("zh")} activity="running" />).container;
+  // 过程块运行中也收着（2026-12-04 改）：要看每类条目，先把收着的都点开。
+  const renderAll = () => {
+    const root = render(<JournalTranscript sessionId={1} items={journalSampleItems("zh")} activity="running" />).container;
+    for (let guard = 0; guard < 20; guard += 1) {
+      const closed = root.querySelector<HTMLElement>(".turn-fold:not(.is-open) > .turn-fold-head");
+      if (!closed) break;
+      fireEvent.click(closed);
+    }
+    return root;
+  };
 
   it("用户的话、回复、思考", () => {
     const root = renderAll();
