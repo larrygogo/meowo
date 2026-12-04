@@ -671,7 +671,6 @@ export const en: Dict = {
         : note.kind === "failed" ? (note.count ? `${note.count} ${note.unit === "errors" ? (note.count === 1 ? "error" : "errors") : note.unit === "problems" ? (note.count === 1 ? "problem" : "problems") : "failed"}` : "Failed")
         : note.kind === "interrupted" ? "Interrupted" : note.kind === "background" ? "Running in background" : note.kind === "missing" ? "No result" : note.kind === "notRun" ? "Didn't finish" : note.kind === "oneFailed" ? "One of these failed" : "Result unclear",
     checkJump: "Jump to this command",
-    checkStaleTag: "outdated",
     checkNone: "Code changed this turn, but no tests, type check, lint or build ran",
     suggestLabel: "Suggested",
     suggestTip: "The agent's guess at your next message. Click or press Tab to fill the box, then review it before sending",

@@ -781,7 +781,6 @@ export const zh = {
         : note.kind === "failed" ? (note.count ? `${note.count} 个${note.unit === "errors" ? "错误" : note.unit === "problems" ? "问题" : "失败"}` : "失败")
         : note.kind === "interrupted" ? "已中断" : note.kind === "background" ? "在后台运行" : note.kind === "missing" ? "没有结果" : note.kind === "notRun" ? "未运行完" : note.kind === "oneFailed" ? "有一项未通过" : "无法判断结果",
     checkJump: "跳到这条命令",
-    checkStaleTag: "已过时",
     checkNone: "这一轮改了代码，没有跑测试、类型检查、代码检查或构建",
     suggestLabel: "建议",
     suggestTip: "Agent 推测你接下来想说的话。点击或按 Tab 填入输入框，确认后再发送",

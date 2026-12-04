@@ -209,8 +209,9 @@ function TurnChecks({ checks, replyId, editedAfter, staleIds, codeChanged }: { c
       </div>
     ) : null;
   }
-  // 没过、之后也没再改代码的检查：肯定还没修。没过但之后改过的可能已经修了，不催（行尾已标「已过时」）。
-  // 「检查之后又改了代码，让 Agent 重新检查」那行提示和按钮已去掉（用户 2026-12-05：不要这个），只留行尾标记。
+  // 没过、之后也没再改代码的检查：肯定还没修。没过但之后改过的可能已经修了，不催。
+  // 「检查之后又改了代码」不再显示：提示行、重跑按钮、行尾「已过时」都去掉了（用户 2026-12-05：制造焦虑）。
+  // staleIds 只留给这里判断「之后改没改过」。
   const failed = checks.filter((check) => check.status === "fail" && !staleIds.has(check.toolId));
   const failedKinds = [...new Set(failed.flatMap((check) => check.kinds))].map((kind) => KIND_LABEL(t, kind));
   const jump = (toolId: string, from: HTMLElement) => {
@@ -252,13 +253,12 @@ function TurnChecks({ checks, replyId, editedAfter, staleIds, codeChanged }: { c
       <ul className={"chat-turn-checks" + (codeChanged || editedAfter.length ? "" : " is-only")} aria-label={t.chat.checkTitle}>
         {checks.map((check) => {
           const label = [...new Set(check.kinds)].map((kind) => KIND_LABEL(t, kind)).join(" + ");
-          const stale = staleIds.has(check.toolId);
-          const result = t.chat.checkResult(check.note) + (stale ? ` · ${t.chat.checkStaleTag}` : "");
+          const result = t.chat.checkResult(check.note);
           return (
             <li key={`${check.toolId}:${check.keys.join()}`}>
-              <button type="button" className={`chat-turn-check is-${check.status}` + (stale ? " is-stale" : "")} data-tip={check.command}
+              <button type="button" className={`chat-turn-check is-${check.status}`} data-tip={check.command}
                 aria-label={`${label} ${result} · ${t.chat.checkJump}`} onClick={(event) => jump(check.toolId, event.currentTarget)}>
-                <span className="chat-turn-check-icon" aria-hidden="true">{stale && check.status === "pass" ? "!" : check.status === "pass" ? "✓" : check.status === "fail" ? "✕" : "?"}</span>
+                <span className="chat-turn-check-icon" aria-hidden="true">{check.status === "pass" ? "✓" : check.status === "fail" ? "✕" : "?"}</span>
                 <span className="chat-turn-check-kind">{label}</span>
                 {/* 几段分开列，不拼成 `a && b`：原命令里可能是 `;` 或 `||`，拼错了反而误导。 */}
                 <code className="chat-turn-check-cmd">{[...new Set(check.parts)].join(" · ")}</code>
