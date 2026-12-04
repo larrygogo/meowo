@@ -153,3 +153,41 @@ describe("parseAskAnswers", () => {
     ]);
   });
 });
+
+describe("哪几段话留在回合栏外面（同 Orca 的 nativeChatTurnAnswerRows）", () => {
+  const think = (id: string, s: number): ChatItem => ({ type: "reasoning", id, timestamp: at(s), text: "想一下" } as ChatItem);
+
+  it("后面跟着干活的旁白收起；被思考切成两半的回答，前后两半都留着", () => {
+    const items: ChatItem[] = [
+      user("u1", 0, "看看哪里慢"),
+      say("a1", 1, "我先读一下日志。"),
+      ...run("b1", 2, "cat app.log"),
+      say("a2", 5, "慢在数据库查询，"),
+      think("r1", 6),
+      say("a3", 8, "加个索引就好。"),
+    ];
+    expect(order(show(items))).toEqual(["回合栏", "正文:慢在数据", "正文:加个索引"]);
+  });
+
+  it("连着说的两段话（中间没干活）都留着，之前干活前的旁白收起", () => {
+    const items: ChatItem[] = [
+      user("u1", 0, "做完了吗"),
+      say("a1", 1, "我跑一下测试。"),
+      ...run("b1", 2, "bun run test"),
+      say("a2", 9, "测试都过了。"),
+      say("a3", 10, "可以合并。"),
+    ];
+    expect(order(show(items))).toEqual(["回合栏", "正文:测试都过", "正文:可以合并"]);
+  });
+
+  it("思考之后又去干活：思考前那段是旁白，收起", () => {
+    const items: ChatItem[] = [
+      user("u1", 0, "修一下"),
+      say("a1", 1, "先看看代码，"),
+      think("r1", 2),
+      ...run("b1", 3, "rg login"),
+      say("a2", 6, "修好了。"),
+    ];
+    expect(order(show(items))).toEqual(["回合栏", "正文:修好了。"]);
+  });
+});

@@ -73,6 +73,9 @@ type BlockRec = {
   lifts: Lift[];
   /// 正文在 nodes 里到哪为止（之后是改动汇总与页脚）；只有整段回复的最后一块有意义。
   bodyEnd: number;
+  /// 这块的正文之后、下一段正文之前跟着什么：干了活（任何工具调用）还是只想了想。null = 这块没有正文。
+  /// 回合折叠据此决定前面几段话留不留：后面跟着干活的那段收起，连着说的、被思考切开的回答留在外面。
+  after: { work: boolean; thought: boolean } | null;
 };
 
 type Lift =
@@ -220,7 +223,7 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
   for (let index = resume ? resume.start : 0; index < items.length;) {
     const item = items[index];
     const previous = blocks[blocks.length - 1];
-    const record: BlockRec = { start: index, lastDayBefore: lastDay, subagentId: null, unresolved: [], activity: null, trailing: false, awaitsReply: false, nodes: [], daySep: false, reply: null, fold: null, lifts: [], bodyEnd: 0 };
+    const record: BlockRec = { start: index, lastDayBefore: lastDay, subagentId: null, unresolved: [], activity: null, trailing: false, awaitsReply: false, nodes: [], daySep: false, reply: null, fold: null, lifts: [], bodyEnd: 0, after: null };
     blocks.push(record);
     pushDaySep(record, item);
     // 连续的纯图片用户消息合成一行：Claude Code 把一次多图粘贴记成连续多条独立消息，
@@ -354,6 +357,14 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
     };
     for (const entry of turnItems) {
       if (entry.type === "tool_use" && !results.has(entry.id)) record.unresolved.push(entry.id);
+    }
+    const textAt = turnItems.findIndex((entry) => entry.type === "assistant_text" || entry.type === "assistant_delta");
+    if (textAt >= 0) {
+      const rest = turnItems.slice(textAt + 1);
+      record.after = {
+        work: rest.some((entry) => entry.type === "tool_use" || entry.type === "turn_error"),
+        thought: rest.some((entry) => entry.type === "reasoning" || entry.type === "reasoning_delta"),
+      };
     }
 
     // 只有一条思考/工具时原样平铺，≥2 条才收成汇总块（Kimi 的 ActivityRun 分组规则）：
@@ -511,7 +522,19 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
     }
     const seps: JSX.Element[] = [];
     const folded: JSX.Element[] = [];
-    // 挪出折叠的：提问（连同同一块里引出它的话）按先后排在回答前面；交付卡收齐后按种类排在回答下面。
+    // 前面几段话哪些留在外面（规则同 Orca native-chat 的 nativeChatTurnAnswerRows，MIT）：后面紧跟着干活的
+    // 那段是过程里的旁白，收起；紧接着又说了一段的（中间没干活）留着；被思考切成两半的回答，后半段留着
+    // 前半段也留着。从后往前推：最后一块就是回答。原先除最后一段外一律收起，回答被思考切开时前半截
+    // 跟着折进去了（2026-12-04 用户：「怎么还会把正文折叠」）。
+    const keptText = new Set<number>();
+    let nextKept = true;
+    for (let k = end - 2; k >= at; k -= 1) {
+      const after = blocks[k].after;
+      const kept: boolean = after !== null && !after.work && (!after.thought || nextKept);
+      if (kept) keptText.add(k);
+      nextKept = kept;
+    }
+    // 挪出折叠的：留着的话、提问（连同同一块里引出它的话）按先后排在回答前面；交付卡收齐后按种类排在回答下面。
     const asks: JSX.Element[] = [];
     const delivered: { node: JSX.Element; rank: DeliverableKind }[] = [];
     for (let k = at; k < end; k += 1) {
@@ -525,7 +548,7 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
         const lift = lifts.get(i);
         if (lift?.kind === "deliver") { folded.push(lift.stub); delivered.push({ node, rank: lift.rank }); return; }
         if (lift?.kind === "ask") { folded.push(lift.stub); asks.push(node); return; }
-        if (lift?.kind === "text" && asksHere) { asks.push(node); return; }
+        if (lift?.kind === "text" && (asksHere || keptText.has(k))) { asks.push(node); return; }
         folded.push(node);
       });
     }

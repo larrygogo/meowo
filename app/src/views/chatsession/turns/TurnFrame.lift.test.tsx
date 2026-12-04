@@ -74,3 +74,24 @@ describe("对话会话：回合结束后交付卡和提问回执不跟过程一�
     expect(root.querySelectorAll(".chat-file")).toHaveLength(1);
   });
 });
+
+describe("对话会话：被思考切开的回答不折前半段", () => {
+  it("旁白收起，思考两边的两段回答都留着", () => {
+    let ord = 0;
+    const add = (id: string, body: JournalItem["body"]): JournalItem => {
+      ord += 1;
+      return { id, ord, seq: ord, turnId: "k", createdAt: t0 + ord * 1000, updatedAt: t0 + ord * 1000, body };
+    };
+    const items: JournalItem[] = [
+      { id: "turn:k", ord: 0, seq: 0, turnId: "k", createdAt: t0, updatedAt: t0, body: { kind: "turn", turnId: "k", state: "completed", startedAt: t0, completedAt: t0 + 9000 } as JournalItem["body"] },
+      add("u", { kind: "message", role: "user", text: "哪里慢", state: "completed" }),
+      add("n", { kind: "message", role: "assistant", text: "我先读一下日志。", state: "completed" }),
+      add("c", { kind: "tool_call", name: "Bash", toolKind: "run", title: "cat app.log", input: "{}", output: "ok", state: "completed" } as JournalItem["body"]),
+      add("p1", { kind: "message", role: "assistant", text: "慢在数据库查询，", state: "completed" }),
+      add("r", { kind: "message", role: "reasoning", text: "想一下", state: "completed" }),
+      add("p2", { kind: "message", role: "assistant", text: "加个索引就好。", state: "completed" }),
+    ];
+    const root = render(<JournalTranscript sessionId={9} items={items} activity="idle" foldTurns />).container;
+    expect(order(root)).toEqual(["回合栏", "正文:慢在数据", "正文:加个索引"]);
+  });
+});

@@ -83,6 +83,10 @@ export const TurnFrame = memo(function TurnFrame({ turn, activity, foldTurns, re
       if (kind !== "process") break;
     }
   }
+  // 前面几段话里留在外面的：连着说的、被思考切开的回答（规则见 keptTexts）。放在提问之后标：它们不是提问，
+  // 不往前找引子。
+  const kept = keptTexts(turn.segments, answerAt);
+  for (const entry of entries) if (kept.has(entry.segment)) entry.keep = true;
   const tails = done ? turnTails.map(({ key, Component }) => <Component key={key} turn={turn} />) : [];
   const cards = sortDeliverables(delivered, (entry) => entry.rank).map((entry) => entry.node);
   // 交付卡排在回答后面；没有回答的回合排在最后，交付卡就是这一回合的结果。
@@ -108,6 +112,34 @@ export const TurnFrame = memo(function TurnFrame({ turn, activity, foldTurns, re
   }
   return <TurnLiveContext.Provider value={turn.running ? activity : "idle"}>{body}{tails}</TurnLiveContext.Provider>;
 }, sameTurn);
+
+/**
+ * 回答之前的哪几段话不收进回合折叠（规则同 Orca native-chat 的 nativeChatTurnAnswerRows，MIT）：
+ * 后面紧跟着干活（过程里有工具）的那段是旁白，收起；紧接着又说了一段（中间没干活）的留着；
+ * 被思考切开的，后半段留着前半段才留着。从后往前推，回答本身算留着。原先除最后一段外一律收起，
+ * 回答被思考切成两半时前半截折了进去（2026-12-04 用户：「怎么还会把正文折叠」）。
+ */
+export function keptTexts(segments: TurnView["segments"], answerAt: number): Set<number> {
+  const kept = new Set<number>();
+  if (answerAt < 0) return kept;
+  for (let i = answerAt - 1; i >= 0; i -= 1) {
+    if (segments[i].kind !== "text") continue;
+    let thought = false;
+    let target = -1;
+    for (let j = i + 1; j < segments.length; j += 1) {
+      const segment = segments[j];
+      if (segment.kind === "process" && segment.items.every(isThought)) { thought = true; continue; }
+      if (segment.kind === "text") target = j;
+      break;
+    }
+    if (target >= 0 && (!thought || target === answerAt || kept.has(target))) kept.add(i);
+  }
+  return kept;
+}
+
+function isThought(item: JournalItem): boolean {
+  return item.body.kind === "message" && item.body.role === "reasoning";
+}
 
 /** 答过的提问请求：回执不跟过程一起折叠。审批记录照旧收进去（一行记录，读过程时再看）。 */
 function askedHere(segment: TurnView["segments"][number]): boolean {
