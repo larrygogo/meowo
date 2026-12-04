@@ -372,6 +372,12 @@ fn load_chat_history(
             history.title = title;
         }
     }
+    // CLI 会话（终端会话）的界面只有终端画面，轮询只要上面这些状态，不再读对话记录画对话页（2026-12-04 用户决定
+    // 取消「终端会话套对话页」）。标题、出错徽标、后台子任务数上面已经取过（侧栏和看板要用）。整份读取（full）
+    // 照旧：对话会话的接续链要把前面那段 CLI 会话的内容接在前面显示。
+    if !history.chat_session && !history.acp && !full {
+        return Ok(history);
+    }
     let spec = meowo_agent::by_id(&history.provider)
         .and_then(|agent| agent.telemetry())
         .and_then(|telemetry| telemetry.transcript());
