@@ -163,10 +163,13 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "managed_terminal_grid",
     "managed_terminal_screen",
     "managed_terminal_frame",
+    "managed_terminal_painted",
     "managed_terminal_binding",
     "managed_terminal_pending_launch",
     "write_managed_terminal",
     "resize_managed_terminal",
+    // 手机打开 CLI 会话时让终端按手机宽度排版，期间挡住电脑的 resize（managed_terminal.rs RemoteFits）。
+    "fit_remote_terminal",
     "start_managed_terminal",
     "takeover_managed_terminal",
     // 结束会话：只杀本会话进程树（模块头注释记录了放行理由）。
@@ -1500,6 +1503,10 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
             let a = args!(SessionArg);
             reply(crate::managed_terminal::managed_terminal_frame(state, a.session_id).await)
         }
+        "managed_terminal_painted" => {
+            let a = args!(SessionArg);
+            reply(crate::managed_terminal::managed_terminal_painted(state, a.session_id).await)
+        }
         "managed_terminal_screen" => {
             let a = args!(SessionArg);
             reply(crate::managed_terminal::managed_terminal_screen(state, a.session_id).await)
@@ -1535,6 +1542,18 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
             let a = args!(ResizeManagedTerminalArgs);
             reply(
                 crate::managed_terminal::resize_managed_terminal(
+                    state,
+                    a.session_id,
+                    a.cols,
+                    a.rows,
+                )
+                .await,
+            )
+        }
+        "fit_remote_terminal" => {
+            let a = args!(ResizeManagedTerminalArgs);
+            reply(
+                crate::managed_terminal::fit_remote_terminal(
                     state,
                     a.session_id,
                     a.cols,
@@ -3265,7 +3284,7 @@ Connection: close
                 parse::<WriteManagedTerminalArgs>(br#"{"sessionId":7,"data":"ls\r"}"#).map(|_| ())
             }
             // api.ts:371
-            "resize_managed_terminal" => {
+            "resize_managed_terminal" | "fit_remote_terminal" => {
                 parse::<ResizeManagedTerminalArgs>(br#"{"sessionId":7,"cols":80,"rows":24}"#)
                     .map(|_| ())
             }
@@ -3432,6 +3451,7 @@ Connection: close
             | "managed_terminal_grid"
             | "managed_terminal_screen"
             | "managed_terminal_frame"
+            | "managed_terminal_painted"
             | "managed_terminal_binding"
             | "managed_terminal_pending_launch"
             | "attach_background_session"

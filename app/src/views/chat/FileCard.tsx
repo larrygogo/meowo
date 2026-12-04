@@ -93,6 +93,11 @@ const KIND_ICON: Partial<Record<FileKind, typeof icFile>> = {
   log: icTerminalBox,
 };
 
+/** 按文件名取类型图标（用户附件卡也用这一套）。 */
+export function fileKindIcon(name: string): typeof icFile {
+  return KIND_ICON[fileKind(name)] ?? icFile;
+}
+
 export function fileKind(name: string): FileKind {
   const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase() ?? "";
   return KIND_BY_EXT.find(([pattern]) => pattern.test(ext))?.[1] ?? "other";

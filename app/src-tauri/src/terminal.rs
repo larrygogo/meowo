@@ -2278,6 +2278,87 @@ fn continue_in_chat_blocking(app: tauri::AppHandle, broker: crate::pty::PtyBroke
         .map_err(|e| format!("终端已经收掉，但对话没能接上：{e}。可以在终端里恢复会话"))
 }
 
+/// 对话会话「在终端中继续」：收掉对话进程、确认它退出了，再用同一个原生会话 id 在终端里恢复
+/// （恢复时去掉对话标记，见 drop_chat_marker）。会话行不变，与「在对话中继续」对称。
+///
+/// 早先这里每点一次就分叉出一条新会话、原对话留着，点几次就多几条，用户问「为什么每次点终端切换，
+/// 就在原会话上开了一个新的分叉」（2026-12-04）。反方向本来就是同一条会话原地转，两边做成一样。
+/// 要副本的照旧有会话菜单里的「分叉会话」。
+#[tauri::command]
+pub(crate) async fn continue_in_terminal(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    session_id: i64,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    let broker = state.ptys.clone();
+    tauri::async_runtime::spawn_blocking(move || continue_in_terminal_blocking(app, broker, session_id, cols, rows))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn continue_in_terminal_blocking(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    sid: i64,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    if broker.is_active(sid) {
+        return Ok(());
+    }
+    if sid <= 0 {
+        return Err("会话还没启动完，稍后再转到终端".into());
+    }
+    // 和「在对话中继续」共用一把锁：同一会话同时只切一次，两个方向也不会撞在一起。
+    let Some(_slot) = ContinueInChatSlot::take(sid) else {
+        return Err("这条会话正在切换，稍等".into());
+    };
+    let store = open_store(&db_path())?;
+    let header = store.session_header(sid).map_err(|e| e.to_string())?;
+    if header.cc_session_id.trim().is_empty() {
+        return Err("会话还没启动完，稍后再转到终端".into());
+    }
+    // 收对话进程之前能查的都先查，任何一项不行对话照旧开着。
+    let agent = meowo_agent::resolve(Some(&header.provider)).ok_or("未知 agent")?;
+    ensure_session_profile_available(&header.provider, &header.cc_session_id)?;
+    if !header.cwd.as_deref().is_some_and(|d| std::path::Path::new(d).is_dir()) {
+        return Err("项目目录已不存在，无法在原位置恢复会话".into());
+    }
+    crate::agent_launch::check_command(agent)?;
+    if crate::acp::is_active(sid) {
+        crate::acp::stop(sid)?;
+        let deadline = std::time::Instant::now() + CONTINUE_IN_CHAT_EXIT_WAIT;
+        while crate::acp::is_active(sid) {
+            if std::time::Instant::now() > deadline {
+                return Err("对话进程没能退出，没有转到终端".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        start_managed_resume_sized(
+            app,
+            broker,
+            sid,
+            header.cwd.clone(),
+            header.cc_session_id.clone(),
+            header.provider.clone(),
+            crate::pty::TerminalSize::new(cols, rows),
+            None,
+        )
+        .map(|_| ())
+        .map_err(|e| format!("对话已经收掉，但终端没能接上：{e}。可以在对话中继续"))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (app, broker, cols, rows);
+        Err("当前平台暂不支持托管终端".into())
+    }
+}
+
 #[cfg(test)]
 mod continue_in_chat_tests {
     use super::ContinueInChatSlot;

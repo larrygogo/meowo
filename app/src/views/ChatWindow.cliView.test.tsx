@@ -111,7 +111,7 @@ describe("手机：CLI 会话是终端画面 + 按键", () => {
     });
   };
 
-  it("在跑的 CLI 会话：画面、按键、「在对话中继续」，不画对话记录", async () => {
+  it("在跑的 CLI 会话：画面、按键，「在对话中继续」在标题栏、不在画面上方占一行，不画对话记录", async () => {
     markRemoteUi();
     window.history.replaceState({}, "", "/?sessionId=61");
     respondWithHistory({ ...cliSession, sessionId: 61 }, null);
@@ -121,8 +121,33 @@ describe("手机：CLI 会话是终端画面 + 按键", () => {
     expect(screen.getByRole("button", { name: "回车" })).toBeTruthy();
     const line = screen.queryByText("对话记录里的一句话");
     expect(line === null || line.closest("[hidden]") !== null).toBe(true);
-    fireEvent.click(await screen.findByTestId("remote-continue-in-chat"));
+    // 2026-12-04 用户：「这个很占空间」。
+    expect(screen.queryByTestId("remote-continue-in-chat")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "在对话中继续" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("continue_in_chat", { sessionId: 61 }));
+  });
+
+  it("发文件：先传到电脑，发送时把路径包成一段粘贴写进终端，再单独回车；离开页面放开终端尺寸", async () => {
+    markRemoteUi();
+    window.history.replaceState({}, "", "/?sessionId=64");
+    respondWithHistory({ ...cliSession, sessionId: 64 }, null);
+    withAgents(true, ["", " ❯ 输入框", ""]);
+    const base = invoke.getMockImplementation()!;
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "save_pasted_attachment") return Promise.resolve("C:/Users/me/.meowo/uploads/notes.txt");
+      return base(command, args);
+    });
+    const view = render(<ChatWindow />);
+    await screen.findByText(/输入框/);
+    const input = screen.getByTestId("remote-file-input") as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File(["hi"], "notes.txt", { type: "text/plain" })] } });
+    expect(await screen.findByText("notes.txt")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "发到终端" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("write_managed_terminal",
+      expect.objectContaining({ sessionId: 64, data: expect.stringMatching(/^\x1b\[200~[\s\S]*notes\.txt[\s\S]*\x1b\[201~$/) })));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("write_managed_terminal", expect.objectContaining({ sessionId: 64, data: "\r" })));
+    view.unmount();
+    expect(invoke).toHaveBeenCalledWith("fit_remote_terminal", { sessionId: 64, cols: 0, rows: 0 });
   });
 
   it("没在运行的 CLI 会话：给「在终端里恢复」，点了在电脑上把它恢复起来", async () => {

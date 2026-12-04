@@ -5,7 +5,8 @@ import { safeFileSrc } from "../../assetSrc";
 import { useT } from "../../i18n";
 import { deliveryStatusLabel } from "../../i18n/statusVocab";
 import { attachmentInstructionEn, attachmentInstructionZh } from "../../i18n/attachmentInstruction";
-import { allowImagePreview, type ChatItem } from "../../api";
+import { allowImagePreview, revealTerminalPath, type ChatItem } from "../../api";
+import { fileKindIcon } from "./FileCard";
 import type { CompactionDetail } from "../../generated/contracts/CompactionDetail";
 import { ChatMarkdown, PlainMarkdown } from "../ChatMarkdown";
 import { ErrorBoundary } from "../../ErrorBoundary";
@@ -63,6 +64,12 @@ const IMAGE_PATH_LINE = /^- ([A-Za-z]:\\.+\.(?:png|jpe?g|gif|webp|bmp|svg))\s*$/
  *  派生（attachmentInstruction("") 去掉附件列表后 trim），不手抄原句：文案改动自动跟上，
  *  历史消息无论当时用哪种语言写下都认（评审：手抄字面量会在改文案时静默失效）。
  *  不引整份 zh/en 字典：那样会把按需加载的另一种语言又静态拖回来（i18n/index.tsx）。 */
+/** 本地绝对路径（Windows 盘符或 Unix 根），整行就是一个路径。用户附件的两种写法都用它认：
+ *  指令头下的「- 路径」行，以及对话会话发送时接在正文后面的裸路径行（useChatSend：正文 + 每行一个路径）。
+ *  Unix 路径至少两段（排除「/compact」这类斜杠命令）。 */
+const ABS_PATH = /^(?:[A-Za-z]:[\\/].*[^\s\\/]|\/[^\s/][^/]*\/.*[^\s/])$/;
+const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|bmp|svg)$/i;
+
 const ATTACHMENT_INSTRUCTION_HEADERS = new Set(
   [attachmentInstructionZh, attachmentInstructionEn].map((make) => make("").trim()),
 );
@@ -72,9 +79,10 @@ const ATTACHMENT_INSTRUCTION_HEADERS = new Set(
  *  图片来源有两种形态：claude 式 [Image: source: …] 引用行，以及 kimi 文本回退时
  *  的「- <图片绝对路径>」附件行（仅在有附件指令头时抽取，见下方 IMAGE_PATH_LINE）。
  *  导出给 ChatWindow 的 ↑ 召回复用：召回只回填正文，口径必须与气泡渲染一致。 */
-export function splitUserText(text: string): { body: string; images: { path: string; key: string }[] } {
+export function splitUserText(text: string): { body: string; images: { path: string; key: string }[]; files: { path: string; key: string }[] } {
   const matches = [...text.matchAll(IMAGE_REF)];
   const images = matches.map((match, index) => ({ path: match[1].trim(), key: `${match.index}:${index}` }));
+  const files: { path: string; key: string }[] = [];
   // 无图片引用也不能早退：CLI 会把附件行「- <路径>」里的图片路径吃掉、转成独立
   // image 块，文本只剩指令头 + 光杆「-」——这形状同样要剥（实拍回归）。
   // 逐行抽引用，只删「原行确实含图片引用、抽走后只剩空白或空弹头」的行——
@@ -109,10 +117,31 @@ export function splitUserText(text: string): { body: string; images: { path: str
         images.push({ path: match[1], key: `path:${i}` });
         continue;
       }
+      // 非图片的附件行同样抽成文件卡，不再把「- C:\…\a.pdf」原样摊在气泡里（2026-12-04 用户：
+      // 「发送的图片，文件等在气泡里的展示都还需要再优化」）。抽走后头没有实质附件行，跟着剥掉。
+      const line = kept[i].trim();
+      if (line.startsWith("- ") && ABS_PATH.test(line.slice(2).trim())) {
+        files.push({ path: line.slice(2).trim(), key: `file:${i}` });
+        continue;
+      }
       withoutImagePaths.push(kept[i]);
     }
     kept.length = 0;
     kept.push(...withoutImagePaths);
+  } else {
+    // 对话会话发附件是「正文 + 每行一个裸路径」（useChatSend），没有指令头：只认消息末尾连续的整行路径，
+    // 正文中间提到的路径照旧是正文。
+    let end = kept.length;
+    while (end > 0 && kept[end - 1].trim() === "") end--;
+    let start = end;
+    while (start > 0 && ABS_PATH.test(kept[start - 1].trim())) start--;
+    if (start < end) {
+      for (let i = start; i < end; i++) {
+        const path = kept[i].trim();
+        (IMAGE_EXT.test(path) ? images : files).push({ path, key: `tail:${i}` });
+      }
+      kept.length = start;
+    }
   }
   let inLeadingRefs = hasInstructionHeader;
   const body: string[] = [];
@@ -136,7 +165,7 @@ export function splitUserText(text: string): { body: string; images: { path: str
     if (kept[j]?.trim().startsWith("- ")) body.push(bareStripped);
     i = j - 1;
   }
-  return { body: body.join("\n").trim(), images };
+  return { body: body.join("\n").trim(), images, files };
 }
 
 /** 跨会话消息块：另一个 Claude 会话经 SendMessage 发来的一条消息。
@@ -252,15 +281,16 @@ function ImageRow({ images }: { images: { path: string; key: string }[] }) {
  *  纯图片消息合并成一行——Claude Code 把一次多图粘贴记成连续多条独立消息，逐条渲染
  *  就是竖着摞一列，而用户视角那是「一次发的几张图」。 */
 export function imageOnlyPaths(text: string): string[] | null {
-  const { body, images } = splitUserText(text);
-  return !body && images.length > 0 ? images.map((image) => image.path) : null;
+  const { body, images, files } = splitUserText(text);
+  // 带文件卡的不算纯图片：合并块只画图，文件会丢。
+  return !body && images.length > 0 && files.length === 0 ? images.map((image) => image.path) : null;
 }
 
 /** 连续纯图片消息合并后的展示块（Transcript 专用）。 */
 export function UserImageGroup({ paths, anchorId }: { paths: string[]; anchorId?: string }) {
   return (
     <article className="chat-message is-user has-images" data-msg-id={anchorId}>
-      <ImageRow images={paths.map((path, index) => ({ path, key: `${index}:${path}` }))} />
+      <UserBubbleText id={anchorId ?? paths.join("|")} body="" images={paths.map((path, index) => ({ path, key: `${index}:${path}` }))} />
     </article>
   );
 }
@@ -397,7 +427,40 @@ function UndoButton({ id, text }: { id: string; text: string }) {
 /// 用户气泡正文：超过 10 行收起并渐隐，底部给「展开全部」（对照 Kimi 的 u-text-wrap.is-clamped）。
 /// 贴进来的一大段日志、报错原样摊开能占好几屏，回答被挤到看不见的地方；用户自己写的
 /// 话通常一眼就认得，看开头足够。超没超按实测高度判（同 CrossMessageBlock），展开态按会话记住。
-function UserBubbleText({ id, body }: { id: string; body: string }) {
+/// 用户附件里的一个文件：类型图标 + 文件名 + 大写扩展名（做法取自 Orca 的 NativeChatFileCard，MIT）。
+/// 不显示大小：历史消息里只有路径，逐个去读文件大小不值得。点了在文件夹中定位；手机端宿主不放行
+/// 任意路径定位，只展示。路径不上屏（同 ImageRef：常含用户名）。
+function UserFileCard({ path }: { path: string }) {
+  const t = useT();
+  const name = path.split(/[\\/]/).pop() || path;
+  const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toUpperCase() ?? t.chat.attachmentFile;
+  const body = (
+    <>
+      <span className="chat-user-file-icon" aria-hidden="true"><Icon glyph={fileKindIcon(name)} size={16} /></span>
+      <span className="chat-user-file-text">
+        <span className="chat-user-file-name">{name}</span>
+        <span className="chat-user-file-meta">{ext}</span>
+      </span>
+    </>
+  );
+  if (remoteUi()) return <div className="chat-user-file">{body}</div>;
+  return (
+    <button type="button" className="chat-user-file" data-tip={t.chat.fileReveal} aria-label={`${name}，${t.chat.fileReveal}`}
+      onClick={() => void revealTerminalPath("", path).catch(() => {})}>
+      {body}
+    </button>
+  );
+}
+
+/// 用户气泡：附图在上、正文居中、文件卡在下，都在同一个气泡里（2026-12-04 用户要求优化附件展示，
+/// 三版样稿对照后定：图片、文件和这句话是一条消息，拆到气泡外会读成几条）。图片是 80px 方块，
+/// 点开看大图；做法取自 Orca 的 NativeChatUserMessageRow / NativeChatImageAttachments（MIT）。
+function UserBubbleText({ id, body, images = [], files = [] }: {
+  id: string;
+  body: string;
+  images?: { path: string; key: string }[];
+  files?: { path: string; key: string }[];
+}) {
   const t = useT();
   const [expanded, setExpanded] = useRememberedOpen(`user:${id}`, false);
   const textRef = useRef<HTMLDivElement>(null);
@@ -419,7 +482,15 @@ function UserBubbleText({ id, body }: { id: string; body: string }) {
       {/* 气泡（底色、内边距）在外层，限高与渐隐落在正文层：深色主题气泡色是半透明 rgba，
           「渐变到气泡色」的遮罩盖不住字（UI 调研 chat #13 实拍无渐隐），只能对文字层 mask。
           正文层保留 .chat-text：正文排版规则与按 .chat-text 找正文的地方都不用改。 */}
-      <div className="chat-user-bubble"><div ref={textRef} className={"chat-text chat-user-clip" + (clamped ? " is-clampable" : "")}>{body}</div></div>
+      <div className={"chat-user-bubble" + (images.length || files.length ? " has-attachments" : "")}>
+        {images.length > 0 && (
+          <div className="chat-user-images">{images.map((image) => <ImageRef path={image.path} key={image.key} />)}</div>
+        )}
+        {body && <div ref={textRef} className={"chat-text chat-user-clip" + (clamped ? " is-clampable" : "")}>{body}</div>}
+        {files.length > 0 && (
+          <div className="chat-user-files">{files.map((file) => <UserFileCard path={file.path} key={file.key} />)}</div>
+        )}
+      </div>
       {(overflowing || expanded) && (
         <button type="button" className="chat-user-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           {expanded ? t.chat.approvalCollapse : t.chat.approvalExpand}
@@ -523,7 +594,7 @@ export function UserMessage({ id, text, timestamp, interjected, toAgent }: {
   // 斜杠命令在 transcript 里是一条 XML 包裹的用户消息。渲染成命令徽章 + 可展开输出，
   // 而不是把 <command-name> 这类标签摊在对话里让人自己读。
   const parts = parseUserText(text);
-  const { body, images } = splitUserText(parts.text);
+  const { body, images, files } = splitUserText(parts.text);
   if (parts.local) {
     // 只剩免责声明（写给模型的 caveat）的那条：对人零信息量，整条不渲染。
     if (!parts.commands.length && !parts.blocks.length && !parts.crossMessages.length && !parts.text) return null;
@@ -575,8 +646,7 @@ export function UserMessage({ id, text, timestamp, interjected, toAgent }: {
   return (
     // data-msg-id：右侧用户消息导航（UserMessageNav）按它定位、跳转。
     <article className={"chat-message is-user" + (images.length ? " has-images" : "")} data-msg-id={id}>
-      {images.length > 0 && <ImageRow images={images} />}
-      {body && <UserBubbleText id={id} body={body} />}
+      {(body || images.length > 0 || files.length > 0) && <UserBubbleText id={id} body={body} images={images} files={files} />}
       {(body || timeText || echoPhase || interjected || toAgent) && <div className="chat-user-foot">
         {/* 来源与送达是这条消息的事实，标在页脚：中途插入解释它为何出现在回复中间；
             未确认是回显超时仍不见落盘，照实说，不悄悄撤掉。 */}

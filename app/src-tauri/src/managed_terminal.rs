@@ -428,6 +428,18 @@ pub(crate) async fn managed_terminal_frame(
         .map_err(|e| e.to_string())?
 }
 
+/// 带颜色的整屏，给手机的 CLI 页画终端用；None = 这个会话没有屏幕仿真。
+#[tauri::command]
+pub(crate) async fn managed_terminal_painted(
+    state: State<'_, super::AppState>,
+    session_id: i64,
+) -> Result<Option<meowo_protocol::ipc::TerminalPaintDto>, String> {
+    let ptys = state.ptys.clone();
+    tauri::async_runtime::spawn_blocking(move || Ok(ptys.screen_painted(session_id)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub(crate) async fn resize_managed_terminal(
     state: State<'_, super::AppState>,
@@ -439,6 +451,10 @@ pub(crate) async fn resize_managed_terminal(
     let bg = state.bg_ptys.clone();
     let db_path = state.db_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        // 手机正在看这个会话：终端按手机的宽度排版，这边的尺寸先记下，手机离开时恢复（见 RemoteFits）。
+        if !remote_fits().desktop_resize(session_id, cols, rows, std::time::Instant::now()) {
+            return Ok(());
+        }
         if ptys.is_managed(session_id) {
             return ptys.resize(session_id, cols, rows);
         }
@@ -462,6 +478,97 @@ pub(crate) async fn resize_managed_terminal(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// 手机看终端时占用尺寸的时长。手机每隔几秒续一次，页面关掉、手机锁屏后到期自动放开。
+const REMOTE_FIT_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// 手机正在看哪些会话的终端，以及电脑最近一次要的尺寸。
+///
+/// 为什么要它：终端按电脑窗口宽度排版（一百多列），手机上把这样的画面当文字显示，每行都比屏幕宽，
+/// 折成好几行，横线和输入框全乱了（2026-12-04 用户真机截图）。手机打开 CLI 会话时让终端按手机宽度
+/// 排版；这期间电脑窗口还开着、还会按自己的宽度发 resize，不拦住就会两边来回重排。所以手机占着期间
+/// 电脑的 resize 只记下不生效，手机放开时恢复电脑的尺寸；手机没放开就断了，到期后电脑下一次 resize 照常生效。
+#[derive(Default)]
+struct RemoteFits {
+    leases: std::collections::HashMap<i64, std::time::Instant>,
+    desktop: std::collections::HashMap<i64, (u16, u16)>,
+}
+
+impl RemoteFits {
+    /// 电脑要改尺寸：记下来；手机占着时返回 false（这次不生效）。
+    fn desktop_resize(&mut self, sid: i64, cols: u16, rows: u16, now: std::time::Instant) -> bool {
+        self.desktop.insert(sid, (cols, rows));
+        match self.leases.get(&sid) {
+            Some(until) if *until > now => false,
+            Some(_) => {
+                self.leases.remove(&sid);
+                true
+            }
+            None => true,
+        }
+    }
+
+    fn take(&mut self, sid: i64, now: std::time::Instant) {
+        self.leases.insert(sid, now + REMOTE_FIT_TTL);
+    }
+
+    /// 手机放开：返回要恢复的电脑尺寸（电脑这期间没开过这个终端就没有）。
+    fn release(&mut self, sid: i64) -> Option<(u16, u16)> {
+        self.leases.remove(&sid)?;
+        self.desktop.get(&sid).copied()
+    }
+}
+
+fn remote_fits() -> std::sync::MutexGuard<'static, RemoteFits> {
+    static FITS: std::sync::LazyLock<std::sync::Mutex<RemoteFits>> = std::sync::LazyLock::new(Default::default);
+    FITS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 手机打开 CLI 会话的终端画面：让终端按手机的列数、行数排版，并占住尺寸（每隔几秒再调一次续上）。
+/// cols 或 rows 为 0 = 手机不看了，放开并恢复电脑的尺寸。只给手机桥用。
+#[tauri::command]
+pub(crate) async fn fit_remote_terminal(
+    state: State<'_, super::AppState>,
+    session_id: i64,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    let ptys = state.ptys.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if cols == 0 || rows == 0 {
+            let restore = remote_fits().release(session_id);
+            if let Some((c, r)) = restore {
+                let _ = ptys.resize(session_id, c, r);
+            }
+            return Ok(());
+        }
+        remote_fits().take(session_id, std::time::Instant::now());
+        ptys.resize(session_id, cols, rows)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod remote_fit_tests {
+    use super::RemoteFits;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn phone_holds_the_size_until_it_lets_go_or_expires() {
+        let now = Instant::now();
+        let mut fits = RemoteFits::default();
+        assert!(fits.desktop_resize(1, 120, 40, now), "手机没看时电脑照常改");
+        fits.take(1, now);
+        assert!(!fits.desktop_resize(1, 130, 40, now), "手机占着时电脑的 resize 不生效");
+        assert!(fits.desktop_resize(2, 90, 30, now), "别的会话不受影响");
+        assert_eq!(fits.release(1), Some((130, 40)), "放开时恢复电脑最近要的尺寸");
+        assert!(fits.desktop_resize(1, 120, 40, now));
+        fits.take(1, now);
+        assert!(fits.desktop_resize(1, 120, 40, now + Duration::from_secs(60)), "手机断了，到期后电脑照常改");
+        assert_eq!(fits.release(1), None, "已经到期放开的不再恢复");
+    }
 }
 
 #[tauri::command]

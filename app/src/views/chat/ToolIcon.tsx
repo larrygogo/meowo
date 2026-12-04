@@ -64,10 +64,10 @@ export function toolGlyph(kind: ToolKind, name: string, hasImage: boolean): type
 /// 按工具类别分图标：搜索 / 读文件 / 改文件 / 网络 / 子任务 / 待办 / 图片，其余用终端图标。
 /// 一组操作若全是同一个 `>_`，用户在展开列表里无法一眼区分做了什么（网页截图曾顶着 >_，2026-11-21 做空）。
 /// 形状走共用注册表、线宽由 Icon 统一：放大镜曾是填充轮廓（内外两圈），与笔/文件并排时明显发粗。
-export function ToolIcon({ kind, name = "", hasImage = false }: { kind: ToolKind; name?: string; hasImage?: boolean }) {
+export function ToolIcon({ kind, name = "", hasImage = false, glyph }: { kind: ToolKind; name?: string; hasImage?: boolean; glyph?: typeof icSearch }) {
   return (
     <span className="chat-tool-icon" data-kind={kind}>
-      <Icon glyph={toolGlyph(kind, name, hasImage)} size={16} />
+      <Icon glyph={glyph ?? toolGlyph(kind, name, hasImage)} size={16} />
     </span>
   );
 }

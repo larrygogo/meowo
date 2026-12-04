@@ -147,6 +147,8 @@ const MOBILE_EXTRA = [
   { scene: "mobile-boot", sel: ".remote-boot", sizes: PHONE_SM },
   { scene: "mobile-keys", sel: ".chat-remote-keyrow", sizes: PHONE_SM },
   { scene: "mobile-cli", sel: ".chat-remote-cli .chat-remote-keyrow", sizes: PHONE_SM, langs: ["zh", "en"] },
+  // 键盘弹起时的可视高度（iPhone 竖屏约 380px）：终端画面不能被挤没，整页不能被顶出屏幕。
+  { scene: "mobile-cli", tag: "kbd", sel: ".chat-remote-cli .chat-remote-keyrow", sizes: [{ w: 375, h: 380 }], langs: ["zh"] },
   { scene: "mobile-list-empty", sel: ".chat-sidebar-empty", sizes: PHONE_SM },
   { scene: "mobile-list-error", sel: ".chat-sidebar-empty.is-error", sizes: PHONE_SM },
   { scene: "mobile-list", tag: "en", sel: ".remote-tabbar", sizes: PHONE_SM, langs: ["en"] },

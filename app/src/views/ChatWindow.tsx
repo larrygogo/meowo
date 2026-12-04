@@ -9,7 +9,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { folderName, pathKey, unquotePath } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
 import { appConfirm } from "../confirm";
-import { continueInChat, forkChatSession, forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
+import { continueInChat, continueInTerminal, forkChatSession, forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
 import { hasEscLayers } from "../escLayers";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useVisibleInterval } from "../hooks/useVisibleInterval";
@@ -4332,8 +4332,7 @@ ${current}` : current || text));
   const resumeForChat = () => void withSendGuard(async () => true);
   // 门卡上的「恢复会话」只给终端会话（对话会话没有门卡，发消息时自动重新打开）。
   const resumeEnded = () => resumeForChat();
-  // 对话会话的「在终端中继续」：用这段对话的副本分叉出一条新的终端会话并切过去，原对话不停、
-  // 不变（CLI 原生分叉，见 fork_session；对话和终端不会同时写同一份记录）。
+  // 对话会话的「在终端中继续」：与「在对话中继续」对称，同一条会话原地换通道（见 continue_in_terminal）。
   const [forkingToTerminal, setForkingToTerminal] = useState(false);
   // CLI 会话「在对话中继续」：后端收掉终端、接成对话会话后，下一次轮询 history 就带上 acp，
   // 这个窗口随之换成对话页（会话 id 不变）。收终端之前就查得出的问题（没有对话界面、账号或目录没了）终端照旧开着；
@@ -4358,12 +4357,11 @@ ${current}` : current || text));
     setForkingToTerminal(true);
     setSendError("");
     try {
+      // 同一条会话原地转到终端（后端收掉对话进程再在终端里恢复），不再分叉出新会话（2026-12-04 用户：
+      // 「为什么每次点终端切换，就直接在原会话上开了一个新的分叉」）。下一轮轮询这条会话就不是对话会话了，
+      // 窗口随之换成终端画面（cliView）。
       const grid = launchGrid(terminalGridRef.current);
-      const next = await forkSession(sessionId, grid.cols, grid.rows);
-      resetTo(next);
-      // 落在新终端会话的终端画面上。不走 setView：它此刻还按原对话会话拦着终端视图；
-      // 也不记成全局偏好，别的会话照旧从对话页进。
-      setViewState("terminal");
+      await continueInTerminal(sessionId, grid.cols, grid.rows);
     } catch (error) {
       setSendError(formatBackendError(error, t.locale));
     } finally {

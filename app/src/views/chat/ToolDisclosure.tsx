@@ -5,17 +5,20 @@ import { fmtSpan } from "./shared";
 import { ToolHasImageContext, ToolIcon } from "./ToolIcon";
 import { useToolRunState } from "./toolState";
 import type { ToolCall, ToolOutcome } from "./toolSteps";
+import type { Glyph } from "../../icons/Icon";
 
 /// 工具行的公共折叠外壳（对照 Kimi 的 ToolDisclosure）：图标、状态点、耗时、展开区。
 /// 具体工具只提供 summary 与 body；复制集中在回合页脚，不在每行重复放按钮。
 /// body 为 null 时这一行没有可展开的内容（比如读图片：图已经露在行下面），不给箭头、点了也不展开——
 /// 原先照样展开出一个空的深色展开区，手机上看是一块黑框（leader 实拍 IMG_2426，2026-11-22）。
-export const ToolDisclosure = memo(function ToolDisclosure({ item, result, summary, body, defaultOpen = false }: {
+export const ToolDisclosure = memo(function ToolDisclosure({ item, result, summary, body, defaultOpen = false, glyph }: {
   item: ToolCall;
   result?: ToolOutcome;
   summary: ReactNode;
   body: ReactNode | null;
   defaultOpen?: boolean;
+  /** 换掉按类别给的图标（文件修改卡按新建/删除换图标）。 */
+  glyph?: Glyph;
 }) {
   const t = useT();
   const details = useRememberedDetails(`tool:${item.id}`, defaultOpen);
@@ -35,7 +38,7 @@ export const ToolDisclosure = memo(function ToolDisclosure({ item, result, summa
       {...details}
     >
       <summary onClick={empty ? (event) => event.preventDefault() : undefined} data-static={empty || undefined}>
-        <ToolIcon kind={item.kind} name={item.name} hasImage={hasImage} />
+        <ToolIcon kind={item.kind} name={item.name} hasImage={hasImage} glyph={glyph} />
         {summary}
         {/* 等人、已中断写在行上：这两个词原先只在展开区里，而行默认收起，等审批时只看到一行没有任何标记的
             命令（2026-11-14 截图自验）。与会话状态、中断分隔用的是同一个词。 */}

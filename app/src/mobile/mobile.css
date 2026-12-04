@@ -938,6 +938,11 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
   body.remote-ui .chat-bar .chat-end-label { display: none; }
   body.remote-ui .chat-title { font-size: 16px; font-weight: var(--fw-semibold); }
   body.remote-ui .chat-title-project { display: none; }
+  /* 标题保底宽 12em（192px）在 375 宽手机上留不下「改动」胶囊：返回 + 标题 + 结束 + 胶囊要 369px，
+     栏里只有 351px，胶囊被挤出屏幕右边 18px（2026-12-04 用户真机截图，+33 -23 贴着屏幕边）。
+     胶囊在手机上不收（它是 push/PR 的入口），只能让标题保底宽让一点：9em 仍有 5 个字左右，
+     手机上是从列表点进来的，认得出是哪个会话。放不下的功能按钮照旧进 ⋯。 */
+  body.remote-ui .chat-title-menu { min-width: 9em; }
   body.remote-ui .chat-title-btn { padding-left: 6px; padding-right: 6px; margin-left: -6px; }
   body.remote-ui .chat-title-agent { width: 18px; height: 18px; }
   body.remote-ui .chat-compose { width: calc(100% - 24px); padding: 11px 10px 8px; }
@@ -1088,7 +1093,12 @@ body.remote-ui .chat-window.is-remote-compact .chat-form:has(:is(input, textarea
 .nsp-m-hero .wt-opt, .nsp-m-hero .nsp-notes, .nsp-m-hero .nsp-orphans { width: 100%; max-width: 480px; }
 .nsp-m-hero .wt-opt { align-items: center; }
 .nsp-m-hero .wt-opt-body { align-self: stretch; }
-.nsp-m-hero .wt-opt-toggle { height: 36px; padding: 0 14px; font-size: 14px; }
+/* 中间一行：打开方式 + worktree 开关并排居中，两枚同高同形的胶囊。 */
+.nsp-m-hero .nsp-m-where { align-self: center; justify-content: center; margin: 0; gap: 8px; }
+/* 选择器要压过 styles.css 的 .nsp-where .chat-model .chat-model-button（桌面那一行是灰底方角按钮）。 */
+.nsp-m-hero .wt-opt-toggle, .nsp-m-hero .nsp-m-where .chat-model .chat-model-button { height: 36px; padding: 0 14px; font-size: 14px; }
+.nsp-m-hero .nsp-m-where .chat-model .chat-model-button { border-radius: var(--radius-full); background: transparent; box-shadow: inset 0 0 0 var(--hairline) var(--cc-border); font-weight: var(--fw-regular); color: var(--cc-text-dim); }
+.nsp-m-hero .nsp-m-where > .wt-opt-toggle { margin-left: 0; height: 36px; border-radius: var(--radius-full); font-size: 14px; }
 .nsp-m-dock { flex: none; display: flex; flex-direction: column; gap: 10px; padding: 0 12px max(12px, env(safe-area-inset-bottom, 0px)); }
 /* 项目芯片一行横滑、右缘渐隐提示还有；左右各伸到屏边，滑动时不在 12px 处被截。 */
 /* overflow-y 必须显式 hidden：只写 overflow-x: auto 时纵向也变成 auto，芯片的触控外扩（::after inset -4px）

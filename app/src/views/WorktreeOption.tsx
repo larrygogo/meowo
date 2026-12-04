@@ -5,7 +5,8 @@ import { Icon } from "../icons/Icon";
 import { icGitBranch } from "../icons/glyphs.chat";
 
 /// 新建会话页 / 面板里的「在新 worktree 里开」（包 5）。两处共用，只管长相；状态在 useWorktreeChoice。
-export function WorktreeOption({ choice, disabled }: { choice: WorktreeChoice; disabled?: boolean }) {
+/// `part`：新建页把勾选框和目录摆在同一行、展开的卡片放在那一行下面，所以能只画其中一半。
+export function WorktreeOption({ choice, disabled, part = "all" }: { choice: WorktreeChoice; disabled?: boolean; part?: "all" | "toggle" | "body" }) {
   const t = useT();
   const p = choice.preview;
   const conflict = p
@@ -16,22 +17,27 @@ export function WorktreeOption({ choice, disabled }: { choice: WorktreeChoice; d
     : null;
   // 建议名：用户填了分支就建议分支，否则建议用途。
   const suggestion = p ? (choice.branch.trim() ? p.suggestedBranch : p.suggestedSlug) : null;
+  // 开关做成可点亮的胶囊（用户 2026-12-04：手机电脑都不要勾选框）：和输入框底部那排胶囊同一种控件，
+  // 点亮即选中色；aria-pressed 让读屏念「已按下」。
+  const toggle = (
+    <button
+      type="button"
+      className={"wt-opt-toggle" + (choice.enabled ? " is-on" : "")}
+      data-testid="wt-toggle"
+      aria-pressed={choice.enabled}
+      data-tip={t.wtnew.toggleTip}
+      disabled={disabled}
+      onClick={() => choice.setEnabled(!choice.enabled)}
+    >
+      <Icon glyph={icGitBranch} size={14} />
+      <span>{t.wtnew.toggle}</span>
+    </button>
+  );
+  if (part === "toggle") return toggle;
+  if (part === "body" && !choice.enabled) return null;
   return (
     <div className="wt-opt" data-testid="wt-option">
-      {/* 开关做成可点亮的胶囊（用户 2026-12-04：手机电脑都不要勾选框）：和输入框底部那排胶囊同一种控件，
-          点亮即选中色；aria-pressed 让读屏念「已按下」。 */}
-      <button
-        type="button"
-        className={"wt-opt-toggle" + (choice.enabled ? " is-on" : "")}
-        data-testid="wt-toggle"
-        aria-pressed={choice.enabled}
-        data-tip={t.wtnew.toggleTip}
-        disabled={disabled}
-        onClick={() => choice.setEnabled(!choice.enabled)}
-      >
-        <Icon glyph={icGitBranch} size={14} />
-        <span>{t.wtnew.toggle}</span>
-      </button>
+      {part === "all" && toggle}
       {choice.enabled && (
         <div className="wt-opt-body">
           <div className="wt-opt-fields">

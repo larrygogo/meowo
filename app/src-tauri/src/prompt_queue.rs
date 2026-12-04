@@ -249,7 +249,10 @@ pub(crate) fn recover_prompt_deliveries(app: &tauri::AppHandle) {
     if let Ok(store) = crate::open_store(&db) {
         let _ = store.recover_prompt_deliveries();
         pause_after_crash(&store);
-        settle_journal_after_crash(&store);
+        let orphans = settle_journal_after_crash(&store);
+        if !orphans.is_empty() {
+            watch_orphans(app.clone(), db, orphans);
+        }
     }
 }
 
@@ -276,8 +279,60 @@ fn pause_after_crash(store: &meowo_store::Store) {
 
 /// 日志里强退前没收尾的回合补成已中断（journal::settle_after_crash）。Agent 进程还活着的会话不动：
 /// dev 与安装版共用数据目录，那是另一个实例正在跑的回合。拿不准时当活着，宁可不收。
-fn settle_journal_after_crash(store: &meowo_store::Store) {
-    crate::journal::settle_after_crash(|sid| agent_alive(store, sid));
+/// 返回因进程还活着而跳过的会话。
+fn settle_journal_after_crash(store: &meowo_store::Store) -> Vec<i64> {
+    crate::journal::settle_after_crash(|sid| agent_alive(store, sid))
+}
+
+/// 盯着启动时跳过的会话，确认没人接管、回合也停了再收尾（journal::settle_orphan）。
+/// 跳过的会话可能是另一个实例（dev/安装版）正在跑的回合，也可能是 Meowo 重启后没跟着退出的孤儿进程；
+/// 两者分不清，所以只在「进程已退出」或「数据库里这一回合已经停了一会儿」时才收。
+fn watch_orphans(app: tauri::AppHandle, db: std::path::PathBuf, mut sids: Vec<i64>) {
+    std::thread::spawn(move || {
+        while !sids.is_empty() {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let Ok(store) = crate::open_store(&db) else { continue };
+            let now = crate::now_ms();
+            sids.retain(|&sid| match orphan_verdict(crate::acp::is_active(sid), || agent_alive(&store, sid), store.get_session(sid).ok().map(|s| (s.status, s.last_event_at)), now) {
+                OrphanVerdict::Settle => {
+                    crate::journal::settle_orphan(&app, sid);
+                    false
+                }
+                OrphanVerdict::Drop => false,
+                OrphanVerdict::Wait => true,
+            });
+        }
+    });
+}
+
+#[derive(Debug, PartialEq)]
+enum OrphanVerdict {
+    /// 收尾。
+    Settle,
+    /// 本实例已经接上了，不再管。
+    Drop,
+    /// 还在跑，下次再看。
+    Wait,
+}
+
+/// 回合停了多久才算真停：hook 的「停」和对话宿主的「等输入」都可能比最后一条输出先到一点。
+const ORPHAN_QUIET_MS: i64 = 10_000;
+
+/// `session` 是数据库里的（状态, 最后事件时间）；查不到会话当已删除，直接收。
+fn orphan_verdict(attached: bool, alive: impl FnOnce() -> bool, session: Option<(String, i64)>, now: i64) -> OrphanVerdict {
+    if attached {
+        return OrphanVerdict::Drop;
+    }
+    let Some((status, last_event_at)) = session else { return OrphanVerdict::Settle };
+    // 对话宿主开回合时把会话写成 running、结束时写回 waiting（acp/session.rs、claude.rs、codex.rs），
+    // Claude 的 hook 也会写；不是 running 且安静了一会儿，说明不管哪个实例在跑，这一回合都结束了。
+    if status != "running" && now - last_event_at > ORPHAN_QUIET_MS {
+        return OrphanVerdict::Settle;
+    }
+    if !alive() {
+        return OrphanVerdict::Settle;
+    }
+    OrphanVerdict::Wait
 }
 
 /// 会话的 Agent 进程此刻是否还活着；查不出来当活着（宁可不扣下、不收尾）。
@@ -301,8 +356,25 @@ fn held_back_on_restart(provider: &str, selections: &std::collections::HashMap<S
 
 #[cfg(test)]
 mod tests {
-    use super::held_back_on_restart;
+    use super::{held_back_on_restart, orphan_verdict, OrphanVerdict};
     use std::collections::HashMap;
+
+    #[test]
+    fn orphan_turns_settle_only_once_nobody_runs_them() {
+        let s = |status: &str, at: i64| Some((status.to_string(), at));
+        // 本实例接上了：交给组装器，不再管。
+        assert_eq!(orphan_verdict(true, || false, s("waiting", 0), 60_000), OrphanVerdict::Drop);
+        // 12-04 实拍：hook 已经记了停、安静超过 10 秒，进程还在也收。
+        assert_eq!(orphan_verdict(false, || true, s("waiting", 40_000), 60_000), OrphanVerdict::Settle);
+        // 刚停不到 10 秒：再等等，最后几条输出可能还在路上。
+        assert_eq!(orphan_verdict(false, || true, s("waiting", 55_000), 60_000), OrphanVerdict::Wait);
+        // 还在跑（可能是另一个实例的回合）：等。
+        assert_eq!(orphan_verdict(false, || true, s("running", 0), 60_000), OrphanVerdict::Wait);
+        // 进程退出了：收。
+        assert_eq!(orphan_verdict(false, || false, s("running", 59_000), 60_000), OrphanVerdict::Settle);
+        // 会话已删除：收。
+        assert_eq!(orphan_verdict(false, || true, None, 60_000), OrphanVerdict::Settle);
+    }
 
     fn ui(v: &str) -> HashMap<String, String> {
         HashMap::from([(crate::terminal::CHAT_SESSION_MARKER.to_string(), v.to_string())])

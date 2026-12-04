@@ -313,6 +313,11 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "项目目录已不存在，无法在原位置恢复会话", exact: true, en: "The project folder no longer exists, so the session can't be resumed there" },
   { m: "终端里的 CLI 没能退出，没有转成对话", exact: true, en: "The CLI in the terminal didn't exit, so the session wasn't switched to chat" },
   { m: "这条会话正在外部终端里运行，先在那边退出再转成对话", exact: true, en: "This session is running in an external terminal. Exit it there first, then continue in chat" },
+  // terminal.rs continue_in_terminal：反方向「在终端中继续」。
+  { m: "会话还没启动完，稍后再转到终端", exact: true, en: "The session is still starting. Try continuing in the terminal in a moment" },
+  { m: "这条会话正在切换，稍等", exact: true, en: "This session is already switching. Hold on" },
+  { m: "对话进程没能退出，没有转到终端", exact: true, en: "The chat process didn't exit, so the session wasn't moved to the terminal" },
+  { m: "对话已经收掉，但终端没能接上：", tail: true, en: "The chat was closed, but the terminal couldn't pick up the session: " },
   { m: "终端已经收掉，但对话没能接上：", tail: true, en: "The terminal was closed, but chat couldn't pick up the session: " },
   { m: " 没有对话界面", anywhere: true, en: "This agent has no chat view" },
   { m: " 版本太低，用不了对话界面", anywhere: true, en: "This agent's CLI is too old for the chat view. Update it first" },

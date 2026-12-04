@@ -120,6 +120,12 @@ impl Assembler {
         self.settled_set.contains(id)
     }
 
+    /// 这个条目改由翻译层自己管（转到后台的工具）：回合结束时不替它收尾，之后也不再接它的更新。
+    pub(crate) fn detach(&mut self, id: &str) {
+        self.open.remove(id);
+        self.remember_settled(id.to_string());
+    }
+
     /// 有没有还没收尾的东西（回合、文字、工具）。
     pub(crate) fn is_idle(&self) -> bool {
         self.turn.is_none() && self.texts.is_empty() && self.open.is_empty()
