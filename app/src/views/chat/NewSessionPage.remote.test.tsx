@@ -37,15 +37,33 @@ describe("手机新建会话页", () => {
     api.newSession.mockResolvedValue(-5);
     const onLaunched = vi.fn();
     render(<NewSessionPage prefill={{ cwd: "C:/work/web-app" }} onLaunched={onLaunched} onClose={vi.fn()} />);
-    const chips = await screen.findByRole("radiogroup");
-    await waitFor(() => expect(within(chips).getByRole("radio", { name: "billing" })).toBeTruthy());
+    const chips = await screen.findByRole("group", { name: zh.newSession.dir });
+    await waitFor(() => expect(within(chips).getByRole("button", { name: "billing" })).toBeTruthy());
     // 手机不抢焦点：一聚焦就弹软键盘盖住半屏。
     expect(document.activeElement).not.toBe(screen.getByTestId("nsp-input"));
-    fireEvent.click(within(chips).getByRole("radio", { name: "billing" }));
-    expect(within(chips).getByRole("radio", { name: "billing" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(within(chips).getByRole("button", { name: "billing" }));
+    // 选中的挪到打头那枚「当前目录」上，原来的当前目录退成快捷项。
+    expect(screen.getByTestId("nsp-m-workspace").textContent).toContain("billing");
+    expect(within(chips).getByRole("button", { name: "web-app" })).toBeTruthy();
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-5, "claude", "", []));
     expect(api.newSession.mock.calls[0][0]).toMatch(/billing$/);
+  });
+
+  it("最近目录多时，排在后面的从「当前目录」底部面板一下选中，不用横滑到底", async () => {
+    const many = ["a", "b", "c", "d", "e", "f", "g", "oldest"].map((name) => "C:/work/" + name);
+    api.recentCwds.mockResolvedValue(many);
+    render(<NewSessionPage prefill={{ cwd: "C:/work/a" }} onLaunched={vi.fn()} onClose={vi.fn()} />);
+    const chips = await screen.findByRole("group", { name: zh.newSession.dir });
+    await waitFor(() => expect(within(chips).getByRole("button", { name: "b" })).toBeTruthy());
+    // 一排只放当前 + 3 个快捷项，最老的不在芯片里。
+    expect(within(chips).getAllByRole("button").length).toBe(4);
+    expect(within(chips).queryByRole("button", { name: "oldest" })).toBeNull();
+    fireEvent.click(screen.getByTestId("nsp-m-workspace"));
+    const sheet = await screen.findByTestId("nsp-m-ws-sheet");
+    fireEvent.click(within(sheet).getByText("oldest"));
+    await waitFor(() => expect(screen.getByTestId("nsp-m-workspace").textContent).toContain("oldest"));
+    expect(screen.queryByTestId("nsp-m-ws-sheet")).toBeNull();
   });
 
   it("点 Agent 名字在底部面板里换一家", async () => {
@@ -57,16 +75,18 @@ describe("手机新建会话页", () => {
     expect(document.querySelectorAll('[data-testid="nsp-agent"]').length).toBe(1);
   });
 
-  it("「浏览…」逐级下钻后选中当前这一级", async () => {
+  it("「浏览其他目录」逐级下钻后选中当前这一级", async () => {
     api.listSubdirectories.mockImplementation(async (path?: string) => (path === "C:/work/web-app/packages"
       ? { path: "C:/work/web-app/packages", parent: "C:/work/web-app", dirs: [] }
       : { path: "C:/work/web-app", parent: "C:/work", dirs: [{ name: "packages", path: "C:/work/web-app/packages" }] }));
     render(<NewSessionPage prefill={{ cwd: "C:/work/web-app" }} onLaunched={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByTestId("nsp-m-workspace"));
     fireEvent.click(await screen.findByTestId("nsp-m-browse"));
+    // 不叠面板：工作区面板先收起，再出逐级浏览。
+    expect(screen.queryByTestId("nsp-m-ws-sheet")).toBeNull();
     fireEvent.click(await screen.findByText("packages"));
     fireEvent.click(await screen.findByText(zh.newSession.pickHere));
-    const chips = screen.getByRole("radiogroup");
-    await waitFor(() => expect(within(chips).getByRole("radio", { name: "packages" }).getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect(screen.getByTestId("nsp-m-workspace").textContent).toContain("packages"));
   });
 
   it("× 关掉新建页", async () => {

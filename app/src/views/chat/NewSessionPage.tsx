@@ -10,7 +10,7 @@ import { fmtShortAgo } from "../sticker/helpers";
 import { agentAssets, tintStyle } from "../../providers";
 import { normalizePath, pathKey } from "../../paths";
 import { PillSelect } from "./PillSelect";
-import { AgentNameButton, DirBrowseSheet, ProjectChips } from "./NewSessionPhone";
+import { AgentNameButton, DirBrowseSheet, ProjectChips, WorkspaceSheet } from "./NewSessionPhone";
 import { focusAfterRemoval } from "./focusAfterRemoval";
 import { modeIconGlyph, modeIconName, permissionTierGlyph } from "./modeIcon";
 import { initialChoice, launchChoiceName, launchChoiceSub, modeChoiceViews, modelChoiceRows, planToggle } from "./modeChoices";
@@ -52,6 +52,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
   // 手机竖屏和手机横屏 / 平板都按手机排：远程页的窄宽判断在 CSS 里做（宽屏把整页收成居中一列）。
   const phone = remoteUi();
   const [browsing, setBrowsing] = useState(false);
+  const [allDirsOpen, setAllDirsOpen] = useState(false);
   const form = useNewSessionForm(normalizePath(prefill.cwd ?? ""), (prefill.provider ?? null) as AgentId | null);
   const { cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError, agents, avail, opts, setOpts,
     activeProfiles, relayPins, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, modelCatalog, dynamicChoices,
@@ -377,6 +378,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
   );
 
   if (phone) {
+    const pickDir = (dir: string) => { setCwd(dir); setError(null); };
     // 手机（打样 A）：顶栏 × + 标题；中间 Agent 大图标、名字（点开底部面板换）与 worktree 开关；
     // 最近项目芯片和输入框压在拇指区。最近会话不列：会话列表就在这页底下，返回即是。
     return (
@@ -397,10 +399,11 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
           {notes}
         </div>
         <div className="nsp-m-dock">
-          <ProjectChips cwd={cwd} dirs={dirs} disabled={busy} onPick={(dir) => { setCwd(dir); setError(null); }} onBrowse={() => setBrowsing(true)} />
+          <ProjectChips cwd={cwd} dirs={dirs} pinned={pinnedWorkspaces} disabled={busy} onPick={pickDir} onOpenAll={() => setAllDirsOpen(true)} />
           {composer}
         </div>
-        {browsing && <DirBrowseSheet start={cwd} onPick={(dir) => { setCwd(dir); setError(null); }} onClose={() => setBrowsing(false)} />}
+        {allDirsOpen && <WorkspaceSheet cwd={cwd} dirs={dirs} pinned={pinnedWorkspaces} onPick={pickDir} onBrowse={() => setBrowsing(true)} onClose={() => setAllDirsOpen(false)} />}
+        {browsing && <DirBrowseSheet start={cwd} onPick={pickDir} onClose={() => setBrowsing(false)} />}
       </div>
     );
   }

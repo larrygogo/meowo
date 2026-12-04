@@ -244,6 +244,7 @@ export const zh = {
     // 手机上做不了的两件事，说清为什么（UI 调研 m10：原先一律「请在桌面端处理」）。
     loginOnHost: "登录要在电脑的浏览器里授权",
     installOnHost: "安装要在运行 Meowo 的电脑上进行",
+    browseOther: "浏览其他目录…",
     noSubdirs: "没有子目录",
     agent: "Agent",
     cancel: "取消",

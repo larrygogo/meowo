@@ -189,6 +189,7 @@ export const en: Dict = {
     drives: "Pick a drive",
     loginOnHost: "Sign-in needs the browser on the computer",
     installOnHost: "Install runs on the computer with Meowo",
+    browseOther: "Browse other folders…",
     noSubdirs: "No subfolders",
     agent: "Agent",
     cancel: "Cancel",
