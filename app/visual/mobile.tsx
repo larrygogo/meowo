@@ -151,7 +151,8 @@ setExtraMock((cmd, args) => {
     return null;
   }
   // mobile-cli：用 CLI 打开的会话在手机上是终端画面加按键（2026-12-04 取消「终端会话套对话页」）。
-  if (scene === "mobile-cli" && cmd === "get_chat_history") return { ...(chat(cmd) as object), chatSession: false, pendingReview: null };
+  // ended=1：这个 CLI 会话没在跑，拍「在终端里恢复 / 在对话中继续」两个按钮。
+  if (scene === "mobile-cli" && cmd === "get_chat_history") return { ...(chat(cmd) as object), chatSession: false, pendingReview: null, ...(q.get("ended") === "1" ? { ptyManaged: false, connected: false, status: "ended" } : {}) };
   if (scene === "mobile-cli" && cmd === "pending_interaction") return { approval: null, question: null };
   // Claude 有对话界面：CLI 画面顶上才有「在对话中继续」。
   if (scene === "mobile-cli" && cmd === "list_agents") return DEMO_INSTALLED_AGENTS.map((agent) => agent.id === "claude" ? { ...agent, supports_chat_ui: true } : agent);

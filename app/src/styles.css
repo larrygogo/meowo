@@ -8662,7 +8662,10 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-remote-keys-error { color: var(--cc-err-text); font-size: var(--text-xs); }
 /* 手机上的 CLI 会话整页（RemoteCliView）：画面占满按键和输入框以外的高度。 */
 .chat-remote-cli { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--sp-8); padding: var(--sp-8) var(--sp-12) var(--sp-12); }
-.chat-remote-cli-ended button:not(.btn-primary) { min-height: 36px; padding: 0 var(--sp-12); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-md); background: transparent; color: var(--cc-text); font: inherit; font-size: var(--text-sm); cursor: pointer; }
+/* 会话没在跑时的两个按钮：同高同宽、同一种圆角，主次只靠填色区分。此前尺寸只写给了次按钮，主按钮
+   「在终端里恢复」没有内边距和圆角，成了一块贴着字的绿色色块（2026-12-05 用户手机截图：格格不入）。 */
+.chat-remote-cli-ended button { box-sizing: border-box; min-width: 168px; min-height: 40px; padding: 0 var(--sp-16); border: var(--hairline) solid transparent; border-radius: var(--radius-md); font: inherit; font-size: var(--text-sm); cursor: pointer; }
+.chat-remote-cli-ended button:not(.btn-primary) { border-color: var(--cc-border); background: transparent; color: var(--cc-text); }
 .chat-remote-keys.is-full { flex: 1; min-height: 0; }
 .chat-remote-keys.is-full .chat-remote-screen { position: relative; flex: 1; min-height: 0; max-height: none; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
 /* xterm 画的整屏：底色与桌面终端一致（终端恒为深底）。xterm 还没画出第一帧前，挂载点不占位也不能 display:none，
