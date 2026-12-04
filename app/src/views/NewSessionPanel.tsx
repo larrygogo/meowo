@@ -298,8 +298,9 @@ export function NewSessionPanel({ onClose, prefill, onLaunched }: {
             </div>
           )}
           {/* 打开方式：对话或 CLI，默认按设置，这里只改这一次。不支持对话的那家只有 CLI。 */}
+          {avail && avail.length > 0 && <span className="ns-label" id="ns-surface-label">{t.newSession.surface}</span>}
           {avail && avail.length > 0 && (
-            <div className="ns-agents ns-surface" role="radiogroup" aria-label={t.newSession.surface} data-testid="ns-surface">
+            <div className="ns-agents ns-surface" role="radiogroup" aria-labelledby="ns-surface-label" data-testid="ns-surface">
               {(["chat", "terminal"] as const).map((value) => (
                 <button
                   key={value}
