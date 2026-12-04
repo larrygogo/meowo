@@ -79,7 +79,7 @@ describe("文件卡", () => {
   it("快照被清理了：写明已清理，不给按钮", async () => {
     api.deliveredFileExists.mockResolvedValue(false);
     render(<ToolActivity item={call("f2", "mcp__meowo__send_file")} result={result("f2", fileReceipt())} />);
-    await waitFor(() => expect(screen.getByText(/已清理/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/已被自动清理/)).toBeTruthy());
     expect(screen.queryByText("打开")).toBeNull();
   });
 
@@ -99,14 +99,14 @@ describe("文件卡", () => {
     vi.stubGlobal("fetch", fetchMock);
     render(<ToolActivity item={call("f5", "mcp__meowo__send_file")} result={result("f5", fileReceipt())} />);
     fireEvent.click(screen.getByText("下载"));
-    await waitFor(() => expect(screen.getByText(/已清理/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/已被自动清理/)).toBeTruthy());
     expect(fetchMock).toHaveBeenCalledWith(`/download?path=${encodeURIComponent(SNAP)}&token=t`, { method: "HEAD" });
     vi.unstubAllGlobals();
   });
 
   it("失败回执写原因；别的工具输出里同样格式的行不会画成文件卡", () => {
     render(<ToolActivity item={call("f4", "mcp__meowo__send_file")} result={result("f4", "这是一个文件夹：C:\\a。先把文件夹打成 zip 再交", true)} />);
-    expect(screen.getByText("文件没能交过来")).toBeTruthy();
+    expect(screen.getByText("文件发送失败")).toBeTruthy();
     expect(screen.getByText(/先把文件夹打成 zip/)).toBeTruthy();
     cleanup();
     render(<ToolActivity item={{ ...call("b1", "Bash", "run"), detail: { kind: "command", command: "cat x", description: null } } as Extract<ChatItem, { type: "tool_use" }>} result={result("b1", fileReceipt())} />);
@@ -121,17 +121,17 @@ describe("提醒行", () => {
     expect(line.textContent).toContain("提醒了你");
     expect(line.textContent).toContain("做完了");
     expect(line.textContent).toContain("打包好了，装上试试");
-    expect(line.textContent).not.toContain("没弹");
+    expect(line.textContent).not.toContain("没有弹出");
   });
 
   it("没弹出来的写明为什么；需要你决定的单独标出", () => {
     render(<ToolActivity item={call("n2", "mcp__meowo__notify_user")} result={result("n2", notifyReceipt("viewing", "done"))} />);
-    expect(screen.getByTestId("notify-line").textContent).toContain("你正在看，没弹通知");
+    expect(screen.getByTestId("notify-line").textContent).toContain("你正在查看这个会话，所以没有弹出通知");
     cleanup();
     render(<ToolActivity item={call("n3", "mcp__meowo__notify_user")} result={result("n3", notifyReceipt("shown", "needs_you"))} />);
     const line = screen.getByTestId("notify-line");
     expect(line.getAttribute("data-level")).toBe("needs_you");
     expect(line.textContent).toContain("需要你决定");
-    expect(line.textContent).not.toContain("没弹");
+    expect(line.textContent).not.toContain("没有弹出");
   });
 });

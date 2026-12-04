@@ -97,7 +97,7 @@ exports[`五家回放：真实会话样本 → 解析 → 归并 → 渲染 > ki
 思考｜思考过程›
 工具[done]｜运行｜tasklist | grep -i meowo-app; echo "---"; wmic process where "name='meow…｜｜
 样本｜kimi.658d0ccd
-过程块｜读取了 1 个文件 · 搜索了 1 个模式 · 已运行 2 条命令（1 失败） · 已写入 1 个文件 · 已编辑 1 处 · 已派出 1 个子…
+过程块｜读取了 1 个文件 · 搜索了 1 次 · 已运行 2 条命令（1 失败） · 已写入 1 个文件 · 已编辑 1 处 · 已派出 1 个子任务…
 思考｜思考过程25s›
 工具[done]｜读取｜C:/Users/user/Desktop/workspace/meowo-1114-0850/ README.md｜读取了 7 行｜读取了 7 行
 工具[done]｜搜索｜worktree|Worktree C:\\Users\\user\\Desktop\\workspace\\meowo-1114-0850\\app\\sr…｜找到 11 条结果｜找到 11 条结果

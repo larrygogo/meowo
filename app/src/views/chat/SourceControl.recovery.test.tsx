@@ -89,9 +89,9 @@ describe("做空第一轮：混合放弃、放弃到一半、撤销重试、提�
     renderScm([repo([file("a.ts", null, "M"), file("new.txt", null, "U")])]);
     discardAll();
     const notice = await screen.findByTestId("scm-notice");
-    expect(notice.textContent).toContain("已放弃 1 个，1 个移到回收站");
+    expect(notice.textContent).toContain("已放弃 1 个文件的更改，另有 1 个未跟踪文件已移到回收站");
     fireEvent.click(within(notice).getByTestId("scm-undo"));
-    await waitFor(() => expect(screen.getByTestId("scm-notice").textContent).toBe("已撤销放弃，1 个仍在回收站"));
+    await waitFor(() => expect(screen.getByTestId("scm-notice").textContent).toBe("已撤销放弃。1 个未跟踪文件仍在回收站，可以从回收站还原"));
   });
 
   it("放弃到一半失败：说只放弃了一部分和原因，给「撤销」把已放弃的写回去", async () => {

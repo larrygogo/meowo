@@ -11,6 +11,7 @@ import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { SETTINGS_DEFAULTS, useSettingsState } from "./state";
 import { Switch, SettingsError, SavedNote, useSavedFlash } from "./widgets";
+import { InfoTip, SearchHint } from "./InfoTip";
 
 // 与 About.tsx 同一判定：WKWebView 的 UA 含 "Mac"、WebView2 含 "Win"。
 const IS_MAC = typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
@@ -108,7 +109,7 @@ export function NotifySection() {
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.settings.notify}</div>
-            <div className="row-desc">{t.settings.notifyDesc}</div>
+            <SearchHint text={t.settings.searchHint.notify} />
           </div>
           <Switch checked={notifyOn} onChange={() => patch({ notifications_enabled: !notifyOn })} label={t.settings.notify} />
         </div>
@@ -127,15 +128,14 @@ export function NotifySection() {
         {notifyOn && <div className="row">
           <div className="row-text">
             <div className="row-label">{t.settings.notifySound}</div>
-            <div className="row-desc">{t.settings.notifySoundDesc}</div>
+            <SearchHint text={t.settings.searchHint.notifySound} />
           </div>
           <Switch checked={soundOn} onChange={() => patch({ notification_sound: !soundOn })} label={t.settings.notifySound} />
         </div>}
         {/* 任务栏闪烁仅 Windows 有效（macOS 由菜单栏徽章承担同一职责），别的平台不显示无效开关。 */}
         {IS_WIN && <div className="row">
           <div className="row-text">
-            <div className="row-label">{t.settings.attentionFlash}</div>
-            <div className="row-desc">{t.settings.attentionFlashDesc}</div>
+            <div className="row-label">{t.settings.attentionFlash}<InfoTip tip={t.settings.attentionFlashDesc} /></div>
           </div>
           <Switch checked={flashOn} onChange={() => patch({ attention_flash_enabled: !flashOn })} label={t.settings.attentionFlash} />
         </div>}

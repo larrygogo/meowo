@@ -71,7 +71,7 @@ describe("GitDiffView 行数与本会话过滤", () => {
     expect(screen.queryByRole("button", { name: /logo\.png/ })).toBeNull();
     expect(screen.getByRole("button", { name: /a\.ts/ })).toBeTruthy();
     // 本轮（最后一条用户消息之后）只碰了 b.ts。
-    fireEvent.click(screen.getByRole("button", { name: "本轮 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "本回合 1" }));
     expect(screen.queryByRole("button", { name: /a\.ts/ })).toBeNull();
     expect(screen.getByRole("button", { name: /b\.ts/ })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "全部" }));

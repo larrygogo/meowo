@@ -14,6 +14,7 @@ import logoUrl from "../../src-tauri/icons/128x128.png";
 import type { Dict } from "../i18n/zh";
 import { SETTINGS_DEFAULTS, useSettingsState } from "./settings/state";
 import { Switch, Segmented, SwatchPicker, FontSizeSlider, SettingsError, SavedNote, useSavedFlash } from "./settings/widgets";
+import { InfoTip, SearchHint } from "./settings/InfoTip";
 import { Dropdown } from "./menu";
 import { AccountSection, type AgentView } from "./settings/AccountSection";
 import { NotifySection } from "./settings/NotifySection";
@@ -208,8 +209,7 @@ export function LeadProviderRows({ onInstalledChange }: { onInstalledChange?: (i
     {/* 表头行：「其他 CLI」+ 一句说明 + 刷新；各家是它名下的 .row-sub（设置搜索按组显隐）。 */}
     <div className="row">
       <div className="row-text">
-        <div className="row-label">{t.settings.leadProviders}</div>
-        <div className="row-desc">{t.settings.leadProvidersDesc}</div>
+        <div className="row-label">{t.settings.leadProviders}<InfoTip tip={t.settings.leadProvidersDesc} /></div>
       </div>
       <button type="button" className="sbtn" {...busyProps(busy !== null, reload)}>{t.settings.leadRefresh}</button>
     </div>
@@ -284,7 +284,7 @@ export function GeneralSection({ searching = false, onOpenTeam }: { searching?: 
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.settings.language}</div>
-            <div className="row-desc">{t.settings.languageDesc}</div>
+            <SearchHint text={t.settings.searchHint.language} />
           </div>
           <Dropdown
             value={settings?.language ?? "auto"}
@@ -295,14 +295,13 @@ export function GeneralSection({ searching = false, onOpenTeam }: { searching?: 
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.settings.autostart}</div>
-            <div className="row-desc">{t.settings.autostartDesc}</div>
+            <SearchHint text={t.settings.searchHint.autostart} />
           </div>
           <Switch checked={autostart} onChange={toggleAutostart} disabled={autostartDisabled} label={t.settings.autostart} />
         </div>
         <div className="row">
           <div className="row-text">
-            <div className="row-label">{t.settings.autoUpdate}</div>
-            <div className="row-desc">{t.settings.autoUpdateDesc}</div>
+            <div className="row-label">{t.settings.autoUpdate}<InfoTip tip={t.settings.autoUpdateDesc} /></div>
           </div>
           <Switch checked={autoUpdateOn} onChange={() => patch({ auto_update_enabled: !autoUpdateOn })} label={t.settings.autoUpdate} />
         </div>
@@ -313,8 +312,7 @@ export function GeneralSection({ searching = false, onOpenTeam }: { searching?: 
         {/* 原「对话窗口功能」总开关（轻量模式）2026-11-20 删除：leader 决定产品只有完整工作台一种形态。 */}
         <div className="row">
           <div className="row-text">
-            <div className="row-label">{t.settings.browserAgent}</div>
-            <div className="row-desc">{t.settings.browserAgentDesc}</div>
+            <div className="row-label">{t.settings.browserAgent}<InfoTip tip={t.settings.browserAgentDesc} /></div>
           </div>
           <Switch checked={browserAgentOn} onChange={() => patch({ browser_agent: !browserAgentOn })} label={t.settings.browserAgent} />
         </div>
@@ -324,8 +322,7 @@ export function GeneralSection({ searching = false, onOpenTeam }: { searching?: 
         {(IS_WIN || IS_MAC) && <>
           <div className="row row-col">
             <div className="row-text">
-              <div className="row-label">{t.settings.keepAwakeGroup}</div>
-              <div className="row-desc">{t.settings.keepAwakeGroupDesc}</div>
+              <div className="row-label">{t.settings.keepAwakeGroup}<InfoTip tip={t.settings.keepAwakeGroupDesc} /></div>
             </div>
           </div>
           <div className="row row-sub">
@@ -415,7 +412,7 @@ function TeamRow({ leadOn, onOpenTeam }: { leadOn: boolean | null; onOpenTeam?: 
       <button type="button" className="row row-sub row-link" onClick={onOpenTeam}>
         <div className="row-text">
           <div className="row-label">{t.settings.teamSettings}</div>
-          <div className="row-desc">{t.settings.teamSettingsDesc}</div>
+          <SearchHint text={t.settings.searchHint.teamSettings} />
         </div>
         <Icon glyph={icChevronRight} size={14} />
       </button>
@@ -473,7 +470,7 @@ export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: (
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.settings.defaultAgent}</div>
-            <div className="row-desc">{t.settings.defaultAgentDesc}</div>
+            <SearchHint text={t.settings.searchHint.defaultAgent} />
           </div>
           <Dropdown
             value={defaultAgent}
@@ -484,7 +481,7 @@ export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: (
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.settings.sessionOpenIn}</div>
-            <div className="row-desc">{t.settings.sessionOpenInDesc}</div>
+            <SearchHint text={t.settings.searchHint.sessionOpenIn} />
           </div>
           <Dropdown
             value={settings?.session_open_in ?? "terminal"}
@@ -498,8 +495,7 @@ export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: (
         {showTermRow && (
           <div className="row">
             <div className="row-text">
-              <div className="row-label">{t.settings.resumeTerm}</div>
-              <div className="row-desc">{t.settings.resumeTermDesc}</div>
+              <div className="row-label">{t.settings.resumeTerm}<InfoTip tip={t.settings.resumeTermDesc} /></div>
             </div>
             <Dropdown value={resumeTerm} options={termOptions} onChange={changeResumeTerm} />
           </div>
@@ -512,7 +508,7 @@ export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: (
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.wtnew.settingsLocation}</div>
-            <div className="row-desc">{t.wtnew.settingsLocationDesc}</div>
+            <SearchHint text={t.settings.searchHint.worktreeLocation} />
           </div>
           <Dropdown
             value={settings?.worktree?.location === "meowo" ? "meowo" : "sibling"}
@@ -526,7 +522,7 @@ export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: (
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.wtnew.settingsPrefix}</div>
-            <div className="row-desc">{t.wtnew.settingsPrefixDesc}</div>
+            <SearchHint text={t.settings.searchHint.branchPrefix} />
           </div>
           <input
             // 受控草稿（不再用 key 重挂）：此前靠「值变了就换 key」跟上异步拉回的设置，可保存成功
@@ -554,7 +550,7 @@ export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: (
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.settings.cardMenu}</div>
-            <div className="row-desc">{t.settings.cardMenuDesc}</div>
+            <SearchHint text={t.settings.searchHint.cardMenu} />
           </div>
           <Dropdown
             value={settings?.card_menu_mode ?? "button"}
@@ -568,7 +564,7 @@ export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: (
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.settings.archivedSessions}</div>
-            <div className="row-desc">{t.settings.archivedInAdminDesc}</div>
+            <SearchHint text={t.settings.searchHint.archivedSessions} />
           </div>
           <button type="button" className="sbtn" onClick={() => (onOpenSessionAdmin ? onOpenSessionAdmin() : void invoke("open_session_admin").catch(() => {}))}>
             {t.settings.archivedOpenAdmin}
@@ -689,28 +685,26 @@ function AppearanceSection() {
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.settings.theme}</div>
-            <div className="row-desc">{t.settings.themeDesc}</div>
           </div>
           <Segmented value={theme} options={themeOptions(t)} onChange={(v) => patch({ theme: v })} label={t.settings.theme} />
         </div>
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.settings.fontSize}</div>
-            <div className="row-desc">{t.settings.fontSizeDesc}</div>
+            <SearchHint text={t.settings.searchHint.fontSize} />
           </div>
           <FontSizeSlider value={uiScale} options={fontSizeOptions(t)} onChange={(v) => patch({ ui_scale: v })} label={t.settings.fontSize} />
         </div>
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.settings.chatWidth}</div>
-            <div className="row-desc">{t.settings.chatWidthDesc}</div>
+            <SearchHint text={t.settings.searchHint.chatWidth} />
           </div>
           <Segmented value={chatWidth} options={chatWidthOptions(t)} onChange={(v) => patch({ chat_content_width: v })} label={t.settings.chatWidth} />
         </div>
         <div className="row">
           <div className="row-text">
-            <div className="row-label">{t.settings.turnFolding}</div>
-            <div className="row-desc">{t.settings.turnFoldingDesc}</div>
+            <div className="row-label">{t.settings.turnFolding}<InfoTip tip={t.settings.turnFoldingDesc} /></div>
           </div>
           <Switch checked={turnFolding} onChange={() => patch({ chat_fold_turns: !turnFolding })} label={t.settings.turnFolding} />
         </div>
@@ -726,23 +720,21 @@ function AppearanceSection() {
         <div className="row-card">
           {IS_WIN && <div className="row">
             <div className="row-text">
-              <div className="row-label">{t.settings.islandStrip}</div>
-              <div className="row-desc">{t.settings.islandStripDesc}</div>
+              <div className="row-label">{t.settings.islandStrip}<InfoTip tip={t.settings.islandStripDesc} /></div>
             </div>
             <Switch checked={islandStrip} onChange={() => patch({ island_strip: !islandStrip })} label={t.settings.islandStrip} />
           </div>}
           {/* 最大化窗口在前台时自动收细条（关卡 A 定案，i6）。只有 Windows：macOS 岛钉在刘海/菜单栏，不挡标题栏。 */}
           {IS_WIN && <div className="row">
             <div className="row-text">
-              <div className="row-label">{t.settings.islandAutoStrip}</div>
-              <div className="row-desc">{t.settings.islandAutoStripDesc}</div>
+              <div className="row-label">{t.settings.islandAutoStrip}<InfoTip tip={t.settings.islandAutoStripDesc} /></div>
             </div>
             <Switch checked={islandAutoStrip} onChange={() => patch({ island_auto_strip: !islandAutoStrip })} label={t.settings.islandAutoStrip} />
           </div>}
           <div className="row">
             <div className="row-text">
               <div className="row-label">{t.settings.islandCompact}</div>
-              <div className="row-desc">{t.settings.islandCompactDesc}</div>
+              <SearchHint text={t.settings.searchHint.islandCompact} />
             </div>
             <Segmented
               value={islandCompact}
@@ -754,7 +746,7 @@ function AppearanceSection() {
           <div className="row">
             <div className="row-text">
               <div className="row-label">{t.settings.islandAlertSeconds}</div>
-              <div className="row-desc">{t.settings.islandAlertSecondsDesc}</div>
+              <SearchHint text={t.settings.searchHint.islandAlertSeconds} />
             </div>
             <Segmented
               value={islandAlertSeconds}
@@ -774,7 +766,7 @@ function AppearanceSection() {
           <div className="row-head">
             <div className="row-text">
               <div className="row-label">{t.settings.termFontSize}</div>
-              <div className="row-desc">{t.settings.termFontSizeDesc}</div>
+              <SearchHint text={t.settings.searchHint.termFontSize} />
             </div>
             <span className="row-val">{termFontShown}px</span>
           </div>
@@ -793,7 +785,7 @@ function AppearanceSection() {
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.settings.termLineHeight}</div>
-            <div className="row-desc">{t.settings.termLineHeightDesc}</div>
+            <SearchHint text={t.settings.searchHint.termLineHeight} />
           </div>
           <Segmented value={termLine} options={lineHeightOptions(t)} onChange={(v) => patch({ terminal_line_height: v })} label={t.settings.termLineHeight} />
         </div>
@@ -801,7 +793,7 @@ function AppearanceSection() {
           <div className="row-head">
             <div className="row-text">
               <div className="row-label">{t.settings.termScrollback}</div>
-              <div className="row-desc">{t.settings.termScrollbackDesc}</div>
+              <SearchHint text={t.settings.searchHint.termScrollback} />
             </div>
             <span className="row-val">{termBackShown}</span>
           </div>
@@ -918,9 +910,7 @@ export function AboutSection({
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.about.guide}</div>
-            {/* 7S-9：副标此前直接借用引导页大标题「欢迎使用 Meowo」——在「关于」页里
-                读起来像在欢迎一个已经用了很久的人。说清这颗按钮会干什么。 */}
-            <div className="row-desc">{t.about.guideDesc}</div>
+            <SearchHint text={t.settings.searchHint.guide} />
           </div>
           <button className="sbtn" onClick={() => void invoke("open_onboarding").catch((e) => console.error("[about] 打开引导窗口失败：", e))}>
             {t.about.open}
@@ -928,8 +918,7 @@ export function AboutSection({
         </div>
         <div className="row">
           <div className="row-text">
-            <div className="row-label">{t.about.diagLog}</div>
-            <div className="row-desc">{t.about.diagLogDesc}</div>
+            <div className="row-label">{t.about.diagLog}<InfoTip tip={t.about.diagLogDesc} /></div>
           </div>
           <button className={"sbtn fb-press" + diagFx} onClick={() => void exportDiag()}>
             {diagExported ? t.about.diagLogExported : t.about.diagLogExport}
@@ -1363,11 +1352,12 @@ export function About({
                 不是遗漏，勿当 bug「修」掉。 */}
             {SECTION_ORDER.filter((s) => searching || visited.has(s)).map((s) => (
               <div key={s} className="main-sec" data-sec={s} hidden={searching ? false : s !== sec}>
-                {/* 分区头：24px 粗体标题 + 14px 说明 + 底部分隔线。 */}
+                {/* 分区头：24px 粗体标题 + 底部分隔线。原来标题下还有一句列举本页各项的说明，和下面的行重复，2026-12-01 删掉。 */}
                 {!(s === "general" && inTeamPage) && (
                   <div className="sec-header">
                     <h1 className="sec-title">{t.settings.nav[s]}</h1>
-                    <p className="sec-desc">{t.settings.navDesc[s]}</p>
+                    {/* 账号页可以不配：侧栏标着「可选」，为什么可选放进标题旁的 ⓘ（第一次来的人要靠它决定配不配）。
+                        放在 h1 外面，标题的可访问名称不带这句。 */}
                   </div>
                 )}
                 {s === "general" ? (

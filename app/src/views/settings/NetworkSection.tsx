@@ -33,6 +33,7 @@ import { useTauriEvent } from "../../hooks/useTauriEvent";
 import { useAgentListRefresh } from "../../useAgents";
 import { SETTINGS_DEFAULTS, useSettingsState } from "./state";
 import { Segmented, SavedNote, useSavedFlash } from "./widgets";
+import { InfoTip } from "./InfoTip";
 import { Dropdown } from "../menu";
 
 /// 每个模型行的模式，比全局多一个「跟随默认」（= per_agent 里没有该条目）。
@@ -261,8 +262,7 @@ export function ProxyRows({ expandAll = false, onError }: { expandAll?: boolean;
     <>
         <div className="row">
           <div className="row-text">
-            <div className="row-label">{t.proxy.mode}</div>
-            <div className="row-desc">{t.proxy.modeDesc}</div>
+            <div className="row-label">{t.proxy.mode}<InfoTip tip={t.proxy.modeDesc} /></div>
             {/* 不显示、只供设置搜索：搜旧分区名「网络」或英文 network / proxy 时命中这一行，整组子行随它显示，
                 通用页其余卡片照常滤掉（挂在分区名上会把整页都带出来，代理又在页尾，窄窗要滚三张卡才看得到）。 */}
             <span className="chat-sronly" aria-hidden="true">{t.proxy.searchExtra}</span>

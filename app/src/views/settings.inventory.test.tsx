@@ -24,6 +24,8 @@ import { installMocks, setExtraMock, store } from "../demo/mock";
 import { About, resolveSection, type Section } from "./About";
 import { SETTINGS_SECTION_KEY } from "../settingsNav";
 import { zh } from "../i18n/zh";
+import { en } from "../i18n/en";
+import { I18nProvider, loadDict } from "../i18n";
 
 const AGENTS = [
   { id: "claude", display_name: "Claude Code", installed: true, supports_profiles: true, supports_account: true, supports_proxy: true, proxy_covers_all_launches: true, proxy_accepts_socks: false, launch_options: [
@@ -40,8 +42,11 @@ const EXTENSIONS = [
   ] },
 ];
 
+/** 团队已装：「团队设置」入口行只在装好团队后出现，只有 search-keep 里搜「品味清单」的用例打开。 */
+let teamInstalled = false;
 beforeAll(() => {
   setExtraMock((cmd, args) => {
+    if (cmd === "team_workflow_state" && teamInstalled) return { installed: true, leadInstalled: true, conflict: null, personalDir: null, personalConfigError: null, blockedFiles: [] };
     // demo mock 不接 set_settings：这里替后端落盘，拨开关后才能断言写回的是哪个字段。
     if (cmd === "set_settings") { store.settings = (args as { settings: typeof store.settings }).settings; return null; }
     if (cmd === "list_agents" || cmd === "list_all_agents") return AGENTS;
@@ -62,6 +67,7 @@ beforeAll(() => {
 
 let baseSettings: Record<string, unknown>;
 beforeEach(() => {
+  teamInstalled = false;
   localStorage.clear();
   clearMocks();
   installMocks("about");
@@ -403,5 +409,90 @@ describe("按新结构搜索", () => {
     await waitFor(() => expect(shown(rowIn("general", zh.settings.keepAwakeRunning)!)).toBe(true));
     expect(shown(rowIn("general", zh.settings.keepAwakeLeadGate)!)).toBe(true);
     expect(shown(rowIn("general", zh.settings.keepAwakeGroup)!)).toBe(true);
+  });
+});
+
+// 2026-12-01 文案「先删」一轮删掉了 22 条行说明（e34bf00d）。说明原本在 .row 里，设置搜索按行文本命中；
+// 删掉后「字号」「行距」、text size 这类搜法一度找不到对应行（独立审查 redteam-1 问题 2）。
+// 现在每行挂了只供搜索的关键词（SearchHint）：每条被删说明挑一个代表词，搜它时原来那一行必须可见。
+describe("删掉说明后，说明里的词仍能搜到原来那一行（search-keep）", () => {
+  type Case = [query: string, sec: Section, label: string];
+  const ZH: Case[] = [
+    ["显示语言", "general", zh.settings.language],
+    ["开机启动", "general", zh.settings.autostart],
+    ["品味清单", "general", zh.settings.teamSettings],
+    ["系统通知", "notify", zh.settings.notify],
+    ["声音", "notify", zh.settings.notifySound],
+    ["预选", "sessions", zh.settings.defaultAgent],
+    ["打开方式", "sessions", zh.settings.sessionOpenIn],
+    ["存放位置", "sessions", zh.wtnew.settingsLocation],
+    ["分支名称", "sessions", zh.wtnew.settingsPrefix],
+    ["重命名", "sessions", zh.settings.cardMenu],
+    ["批量恢复", "sessions", zh.settings.archivedSessions],
+    ["字号", "appearance", zh.settings.fontSize],
+    ["文字大小", "appearance", zh.settings.fontSize],
+    ["居中", "appearance", zh.settings.chatWidth],
+    ["胶囊", "appearance", zh.settings.islandCompact],
+    ["缩回", "appearance", zh.settings.islandAlertSeconds],
+    ["文字大小", "appearance", zh.settings.termFontSize],
+    ["行距", "appearance", zh.settings.termLineHeight],
+    ["向上翻", "appearance", zh.settings.termScrollback],
+    ["首次引导", "about", zh.about.guide],
+  ];
+  const EN: Case[] = [
+    ["display language", "general", en.settings.language],
+    ["startup", "general", en.settings.autostart],
+    ["taste list", "general", en.settings.teamSettings],
+    ["system notifications", "notify", en.settings.notify],
+    ["preselected", "sessions", en.settings.defaultAgent],
+    ["branch name", "sessions", en.wtnew.settingsPrefix],
+    ["rename", "sessions", en.settings.cardMenu],
+    ["text size", "appearance", en.settings.fontSize],
+    ["text size", "appearance", en.settings.termFontSize],
+    ["line spacing", "appearance", en.settings.termLineHeight],
+    ["scroll back", "appearance", en.settings.termScrollback],
+    ["pill", "appearance", en.settings.islandCompact],
+    ["first-run guide", "about", en.about.guide],
+  ];
+  const check = async (placeholder: string, [query, sec, label]: Case) => {
+    const input = await screen.findByPlaceholderText(placeholder);
+    fireEvent.change(input, { target: { value: query } });
+    await waitFor(() => {
+      const row = rowIn(sec, label);
+      expect(row && shown(row), `搜「${query}」时 ${sec} 分区「${label}」不可见`).toBe(true);
+    });
+  };
+  for (const c of ZH) {
+    it(`中文搜「${c[0]}」→ ${c[2]}`, async () => {
+      teamInstalled = c[2] === zh.settings.teamSettings;
+      render(<About />);
+      await check(zh.settings.searchPlaceholder, c);
+    });
+  }
+  for (const c of EN) {
+    it(`英文搜 "${c[0]}" → ${c[2]}`, async () => {
+      await loadDict("en");
+      teamInstalled = c[2] === en.settings.teamSettings;
+      render(<I18nProvider initial="en"><About /></I18nProvider>);
+      await check(en.settings.searchPlaceholder, c);
+    });
+  }
+  it("只供搜索的关键词不显示、读屏也不念", async () => {
+    render(<About />);
+    navTo("appearance");
+    const row = await waitFor(() => { const r = rowIn("appearance", zh.settings.termLineHeight); expect(r).toBeTruthy(); return r!; });
+    const hint = row.querySelector(".chat-sronly")!;
+    expect(hint.textContent).toBe(zh.settings.searchHint.termLineHeight);
+    expect(hint.getAttribute("aria-hidden")).toBe("true");
+  });
+});
+
+describe("AI 提供商账号页：为什么可选（redteam-1 问题 4，redteam-2 问题 5 更正）", () => {
+  it("说明只在账号卡上方常驻一次，标题旁不再重复放 ⓘ", async () => {
+    render(<About />);
+    await screen.findByPlaceholderText(zh.settings.searchPlaceholder);
+    navTo("accounts");
+    const header = await waitFor(() => { const h = document.querySelector<HTMLElement>('.main-sec[data-sec="accounts"] .sec-header'); expect(h).toBeTruthy(); return h!; });
+    expect(header.querySelector(".info-tip")).toBeNull();
   });
 });

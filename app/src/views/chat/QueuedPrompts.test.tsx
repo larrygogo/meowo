@@ -209,7 +209,7 @@ describe("队首发送钮按这家 CLI 的处理方式说", () => {
 
   it("运行中不收输入：不给发送钮", () => {
     renderQueue(item(), { deliverLabel: null });
-    expect(screen.queryByRole("button", { name: "现在交给 Agent" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "立即发送" })).toBeNull();
     expect(screen.queryByRole("button", { name: "立即插入当前回合" })).toBeNull();
   });
 });
@@ -242,12 +242,12 @@ describe("持久排队消息", () => {
     const props = renderQueue(item({ state: "delivering" }));
     expect(screen.queryByRole("button", { name: "编辑" })).toBeNull();
     expect(screen.queryByRole("button", { name: "取消排队" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "现在交给 Agent" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "立即发送" })).toBeNull();
     expect(props.onDeliver).not.toHaveBeenCalled();
 
     vi.mocked(promptQueueFinish).mockResolvedValue(true);
     vi.mocked(promptQueueCancel).mockResolvedValue(true);
-    fireEvent.click(screen.getByRole("button", { name: "隐藏，不会取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "隐藏" }));
     await waitFor(() => expect(promptQueueCancel).toHaveBeenCalledWith(42, 1));
     expect(promptQueueFinish).toHaveBeenCalledWith(42, 1, false);
     expect(props.onError).not.toHaveBeenCalled();
@@ -267,7 +267,7 @@ describe("持久排队消息", () => {
   it("投递失败可清理，不必先重发", async () => {
     const props = renderQueue(item({ state: "failed" }));
     vi.mocked(promptQueueCancel).mockResolvedValue(true);
-    fireEvent.click(screen.getByRole("button", { name: "隐藏，不会取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "隐藏" }));
     await waitFor(() => expect(promptQueueCancel).toHaveBeenCalledWith(42, 1));
     expect(promptQueueFinish).not.toHaveBeenCalled();
     expect(props.onRetry).not.toHaveBeenCalled();

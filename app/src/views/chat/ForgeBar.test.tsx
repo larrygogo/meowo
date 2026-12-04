@@ -119,7 +119,7 @@ describe("#19 推送", () => {
       ["git/push_rejected", "远端有新提交，先拉取再推", "The remote has new commits. Pull first."],
       ["git/push_protected: GH006: Protected branch update failed", "分支受保护，推送被拒: GH006: Protected branch update failed", "The branch is protected. Push rejected.: GH006: Protected branch update failed"],
       ["git/push_hook: lint failed", "推送钩子没通过: lint failed", "A pre-push hook failed: lint failed"],
-      ["git/no_remote", "没有远端仓库，推不了", "No remote to push to"],
+      ["git/no_remote", "这个仓库还没有设置远端，无法推送", "This repository has no remote, so it can't be pushed"],
       ["git/push_network", "连不上远端，检查网络", "Can't reach the remote. Check the network."],
       ["git/push_timeout", "推送超时", "Push timed out"],
     ];

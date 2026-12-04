@@ -1,3 +1,4 @@
+import { zh } from "../../i18n/zh";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
@@ -42,7 +43,7 @@ describe("会话信息栏", () => {
   it("不是 git 仓库时没有改动一栏；没开页签时没有「已打开标签页」", () => {
     render(<SessionInfo mode="docked" state={state([])} actions={actions()} shells={new Map()} panes={new Map()} summary={null} />);
     expect(screen.queryByText("更改")).toBeNull();
-    expect(screen.queryByText("已打开标签页")).toBeNull();
+    expect(screen.queryByText(zh.chat.sessionInfoOpenTabs)).toBeNull();
     expect(screen.getByText("可打开")).toBeTruthy();
   });
 

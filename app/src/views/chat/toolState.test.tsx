@@ -71,7 +71,7 @@ describe("没有回执的工具调用", () => {
       </ChatCwdContext.Provider>,
     );
     expect(row().getAttribute("data-state")).toBe("running");
-    expect(row().querySelector(".chat-tool-out.is-running")?.textContent).toMatch(/^运行中… \(/);
+    expect(row().querySelector(".chat-tool-out.is-running")?.textContent).toMatch(/^运行中…（/);
     expect(row().querySelector(".chat-tool-state")).not.toBeNull();
   });
 

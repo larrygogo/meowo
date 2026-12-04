@@ -112,7 +112,7 @@ describe("方案卡", () => {
     const { sendText } = withActions(<ChoiceMessage item={call("c3")} result={result("c3", receipt())} />, vi.fn(async () => false));
     await act(async () => { fireEvent.click(document.querySelector(".chat-choices-none")!); });
     expect(sendText).toHaveBeenCalledWith("方案都不要：设置页用哪种布局？");
-    expect(screen.getByRole("alert").textContent).toContain("没发出去");
+    expect(screen.getByRole("alert").textContent).toContain("发送失败，请重试");
     expect(document.querySelector(".chat-choices-foot")).toBeTruthy();
   });
 
@@ -140,7 +140,7 @@ describe("方案卡", () => {
     expect(document.querySelector(".chat-choice.is-selected .chat-choice-text b")!.textContent).toBe("卡片式");
     cleanup();
     withActions(<ChoiceMessage item={call("c6")} result={result("c6", receipt())} followUps={["我想再看一版"]} />);
-    expect(document.querySelector(".chat-choices.is-settled")!.textContent).toContain("没有在卡上选");
+    expect(document.querySelector(".chat-choices.is-settled")!.textContent).toContain("你没有在方案卡上选择");
   });
 
   it("对话窗之外（子任务记录）拿不到发消息的动作：只展示，不出按钮", () => {
@@ -207,7 +207,7 @@ describe("方案卡", () => {
     withActions(<ChoiceMessage item={call("f1")} result={result("f1", receipt())} />, sendText);
     expect(document.querySelector(".chat-choices.is-settled")!.textContent).toContain("你选了 1 · 卡片式");
     await act(async () => { finish(false); });
-    expect(screen.getByRole("alert").textContent).toContain("没发出去");
+    expect(screen.getByRole("alert").textContent).toContain("发送失败，请重试");
     expect(screen.getAllByRole("radio")).toHaveLength(3);
   });
 

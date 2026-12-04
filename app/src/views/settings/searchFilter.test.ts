@@ -34,6 +34,18 @@ const shown = (el: Element | null) => (el as HTMLElement).style.display !== "non
 const sec = (body: HTMLElement, key: string) => body.querySelector(`[data-sec="${key}"]`);
 
 describe("applySettingsFilter（设置搜索过滤，S-1）", () => {
+  it("说明挪进 ⓘ 悬停提示后仍能搜到（2026-12-01 文案删减）", () => {
+    const body = build();
+    const card = body.querySelector('[data-sec="general"] .row-card')!;
+    card.insertAdjacentHTML("beforeend", '<div class="row"><div class="row-text"><div class="row-label">自动更新<button class="info-tip" data-tip="准备好后由你确认重启"></button></div></div><button class="pswitch">开关</button></div>');
+    expect(applySettingsFilter(body, "确认重启", NAV)).toBe(true);
+    const rows = body.querySelectorAll('[data-sec="general"] .row');
+    expect(shown(rows[2])).toBe(true); // 自动更新
+    expect(shown(rows[0])).toBe(false);
+    // 跳到命中行时落在开关上，不落在 ⓘ 上。
+    expect(firstHitControl(body)?.textContent).toBe("开关");
+  });
+
   it("按行文本过滤：命中行保留，未命中行/分区隐藏", () => {
     const body = build();
     const any = applySettingsFilter(body, "语言", NAV);

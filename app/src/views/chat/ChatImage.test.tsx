@@ -1,3 +1,4 @@
+import { zh } from "../../i18n/zh";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatItem } from "../../api";
@@ -110,9 +111,9 @@ describe("agent 发来的图片消息", () => {
   it("发图给了网址（现在一律拒）：说清只能发本地图片、要先下载到本地，不说成「位置不允许读取」", () => {
     render(<SentImageMessage item={send("s4", { source: "https://example.com/banner.png" })} result={result("s4", "[Image error: forbidden] send_image 只接受本地图片文件，不下载网址。", true)} />);
     const card = document.querySelector(".chat-sent-failed")?.textContent ?? "";
-    expect(card).toContain("只能发本地图片");
+    expect(card).toContain("只能发送本地图片");
     expect(card).toContain("banner.png");
-    expect(card).not.toContain("这个位置不允许读取");
+    expect(card).not.toContain(zh.chat.imageErrors.forbidden);
   });
 
   it("没回执：回合在跑是「正在发送」，回合停了是「已中断」", () => {
@@ -126,7 +127,7 @@ describe("agent 发来的图片消息", () => {
   it("图读不出来（文件被删）回退成说明卡", () => {
     render(<SentImageMessage item={send("s5", { source: "a.png" })} result={result("s5", `[Image: source: ${IMG}]`)} />);
     fireEvent.error(document.querySelector(".chat-sent img")!);
-    expect(document.querySelector(".chat-sent-failed")?.textContent).toContain("图片文件读不到了");
+    expect(document.querySelector(".chat-sent-failed")?.textContent).toContain("无法读取这个图片文件");
   });
 
   it("手机端保存走浏览器下载，不调宿主命令，也不给在文件夹中显示", async () => {

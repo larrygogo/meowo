@@ -119,8 +119,8 @@ describe("提问卡：后端屏幕识别终端表单", () => {
     await waitFor(() => expect(screen.getByText("提问识别")).toBeTruthy());
     ask(53);
     expect(await screen.findByText(/这个配置你指的是哪种用法/)).toBeTruthy();
-    expect(screen.queryByText(/没认出终端里的表单/)).toBeNull();
-    expect(await screen.findByText("没认出终端里的表单，可用下方按键作答", undefined, { timeout: 12_000 })).toBeTruthy();
+    expect(screen.queryByText(/无法读取终端里的问题/)).toBeNull();
+    expect(await screen.findByText("无法读取终端里的问题，请用下方按键作答", undefined, { timeout: 12_000 })).toBeTruthy();
     // 终端画面与按键就在卡里（RemoteTerminalKeys），手机上不是死路。
     expect(screen.getByLabelText("终端画面")).toBeTruthy();
   }, 20_000);
@@ -147,7 +147,7 @@ describe("提问卡：后端屏幕识别终端表单", () => {
     mount(54, () => IDLE_SCREEN);
     await waitFor(() => expect(screen.getByText("提问识别")).toBeTruthy());
     ask(54);
-    expect(await screen.findByText("没认出终端里的表单，可在终端页直接选", undefined, { timeout: 12_000 })).toBeTruthy();
+    expect(await screen.findByText("无法读取终端里的问题，可以在终端页直接选择", undefined, { timeout: 12_000 })).toBeTruthy();
     expect(screen.getByRole("button", { name: "去终端页" })).toBeTruthy();
   }, 20_000);
 });

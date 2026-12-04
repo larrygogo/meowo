@@ -207,7 +207,7 @@ describe("面板浏览器", () => {
 
     // 只显示最新一条。
     rerender(<BrowserPane info={pane({ downloads: [item(1, "done"), item(2, "failed")] })} visible suggestions={[]} />);
-    expect(screen.getByRole("status").textContent).toContain("下载失败 report.csv");
+    expect(screen.getByRole("status").textContent).toContain("report.csv 下载失败");
     expect(screen.queryByRole("button", { name: "打开文件夹" })).toBeNull();
   });
 

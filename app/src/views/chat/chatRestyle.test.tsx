@@ -33,7 +33,7 @@ describe("终端式工具行", () => {
     expect(verb.getAttribute("data-kind")).toBe("run");
     expect(document.querySelector(".chat-tool-summary")?.textContent).toBe("ls");
     expect(document.querySelector(".chat-tool")?.getAttribute("data-state")).toBe("running");
-    expect(document.querySelector(".chat-tool-out.is-running")?.textContent).toMatch(/^运行中… \(\d+s\)$/);
+    expect(document.querySelector(".chat-tool-out.is-running")?.textContent).toMatch(/^运行中…（\d+s）$/);
     expect(screen.getByText("运行终端").className).toContain("chat-sronly");
     rerender(live(<ToolActivity item={item} result={result("t1", ["boom", "more"].join("\n"), { is_error: true })} />));
     expect(document.querySelector(".chat-tool")?.getAttribute("data-state")).toBe("error");

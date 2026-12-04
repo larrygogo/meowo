@@ -102,7 +102,7 @@ describe("模式统一说法", () => {
 
   it("只规划的档把「只出方案」放在最前", () => {
     // 说明里一律中文逗号分隔（第三轮 C8）。
-    expect(traitsSummary(zh, { edits: "blocked", commands: "inherit", plan_only: true })).toBe("只出方案，不改文件，命令按权限档");
+    expect(traitsSummary(zh, { edits: "blocked", commands: "inherit", plan_only: true })).toBe("只出计划，不改文件，执行命令时按权限档询问");
   });
 
   it("没有统一说法的「默认」档按 CLI 配置说：读得到配置就说成那一档", () => {

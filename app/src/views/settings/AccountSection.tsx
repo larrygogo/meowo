@@ -1498,15 +1498,15 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
               )}
               {updating && <span className="provider-badge">{t.account.installing}</span>}
             </div>
-            <div className="agent-row-sub">
+            {/* 没有版本号时不再补一行「已安装」：它就在「已安装」分组里（2026-12-01 文案删减）。 */}
+            {(version || hooksOff) && <div className="agent-row-sub">
               {version && <span data-testid={"agent-version-row-" + a.id}>{version}</span>}
               {/* 版本不够用对话界面：原因写在看得见的地方（不只在悬停里），展开这一行有「更新」。 */}
               {chatTooOld && a.chat_ui_min_version && (
                 <span className="agent-row-warn" data-testid={"agent-chat-too-old-" + a.id}>{t.account.rosterChatNeedsVersionShort(a.chat_ui_min_version)}</span>
               )}
               {hooksOff && <span>{t.account.rosterHooksOff}</span>}
-              {!version && !hooksOff && <span>{t.account.rosterInstalledHint}</span>}
-            </div>
+            </div>}
           </div>
           {/* 右侧控件各自处理点击，不冒泡成「展开/收起」。 */}
           <div className="agent-row-ctrls" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
@@ -1544,7 +1544,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
             <AgentLaunchCustom agent={a} config={settings?.agent_launch?.[a.id]} />
             {hasAccount && onOpenAccounts && !showAll && (
               <div className="agent-row-line">
-                <span className="agent-row-line-label">{t.account.rosterAccounts}<em>{t.account.rosterAccountsHint}</em></span>
+                <span className="agent-row-line-label">{t.account.rosterAccounts}</span>
                 <button type="button" className="agent-row-link" data-testid={"agent-accounts-open-" + a.id} onClick={() => onOpenAccounts(a.id)}>
                   {t.account.rosterAccountsOpen}
                   <ChevronIcon dir="right" />

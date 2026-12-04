@@ -1,6 +1,7 @@
 // 焦点规则回归（UI 优化包 1：i1、c3/m11、c13）：隐藏终端不进 Tab 序列、开窗首焦点给 composer、
 // Tab 进审批卡先落「拒绝」、Esc 收理由框焦点回到「说明并拒绝」。
 // 夹具与 mock 见 chatWindow.harness.tsx（必须先于 ./ChatWindow 导入）。
+import { zh } from "../i18n/zh";
 import { vi, afterEach, describe, expect, it } from "vitest";
 // 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
 vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
@@ -88,9 +89,9 @@ describe("ChatWindow 焦点规则", () => {
     render(<ChatWindow />);
     await screen.findByText("要跑测试");
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
-    expect(screen.queryByText("没认出选项，可直接操作终端")).toBeNull();
+    expect(screen.queryByText(zh.chat.remoteKeysHint)).toBeNull();
     expect(await screen.findByRole("button", { name: "允许一次" }, { timeout: 2_000 })).toBeTruthy();
-    expect(screen.queryByText("没认出选项，可直接操作终端")).toBeNull();
+    expect(screen.queryByText(zh.chat.remoteKeysHint)).toBeNull();
   });
 
   it("键盘 Tab 进审批卡时首个落点是「拒绝」，不是「说明并拒绝」", async () => {

@@ -85,7 +85,7 @@ describe("Lead 入口", () => {
       sessionId: 1, cwd: "C:/repo", deliveryId: "stable", state: "saved", reason: null, canRetry: true,
     } })} onClose={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "继续送达" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("连不上 Codex 会话服务");
+    expect((await screen.findByRole("alert")).textContent).toContain("暂时连不上 Codex");
     expect(retryDelivery).toHaveBeenCalledWith("C:/repo", "Q-1");
   });
 
@@ -154,7 +154,7 @@ describe("Lead 入口", () => {
     await screen.findByRole("button", { name: /Lead/ });
     expect(screen.queryByText(/拍板 · 选机制/)).toBeNull();
     // 已答复、agent 还没接手：入口上要看得出来（第二轮 M2 的降级提示）
-    expect(screen.getByText("已答复·等 Agent 接手")).toBeTruthy();
+    expect(screen.getByText("已答复，等待 Agent 继续")).toBeTruthy();
   });
 });
 
@@ -338,7 +338,7 @@ describe("关卡卡片", () => {
   it("旧 C 不允许无范围签署，新 C 展示冻结条目和版本", () => {
     const { unmount } = render(<LeadGateCard cwd="C:/repo" gate={gate("C", { review: undefined })} onAnswered={() => {}} />);
     expect((screen.getByRole("button", { name: "验收通过" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText(/旧验收卡没有绑定清单和版本/)).toBeTruthy();
+    expect(screen.getByText(/这是旧版的验收卡/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "验收通过" }));
     expect(answer).not.toHaveBeenCalled();
     unmount();

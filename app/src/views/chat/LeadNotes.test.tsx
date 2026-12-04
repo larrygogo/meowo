@@ -123,7 +123,7 @@ describe("决定：解析真实 decisions.md", () => {
     render(<LeadDecisions text={sample("multi-forge.decisions.md")} />);
     const d3 = screen.getByRole("heading", { name: "取消本机 gh" }).closest(".lead-decision")!;
     const quote = d3.querySelector("blockquote.lead-decision-quote")!;
-    expect(quote.textContent).toBe("leader 原话「取消gh」");
+    expect(quote.textContent).toBe("你的原话「取消gh」");
     expect(d3.querySelector(".lead-decision-date")?.textContent).toBe("2026-11-18");
     // 要点是列表（ChatMarkdown 渲染），不在引文块里。
     const points = d3.querySelector(".lead-note-body ul")!;

@@ -16,6 +16,12 @@
 // [hidden] 的 UA 样式；且 .main-sec 的 hidden 归 React 管（分区切换），不能抢。
 const FILTER_ROW = ".row, .usage-sticker-row";
 
+/** 行的可搜文本：可见文字 + 标签旁 ⓘ 的悬停提示（说明挪进提示后仍要能搜到）。 */
+function rowText(row: HTMLElement): string {
+  const tips = Array.from(row.querySelectorAll(".info-tip"), (el) => el.getAttribute("data-tip") ?? "");
+  return [row.textContent ?? "", ...tips].join(" ").toLowerCase();
+}
+
 /**
  * 应用一次过滤；返回是否有可见行/卡（驱动「无结果」提示）。
  * q 为空白时清除全部过滤痕迹（返回 false，无搜索态该值不被使用）。
@@ -46,7 +52,7 @@ export function applySettingsFilter(body: HTMLElement, q: string, navLabels: Rec
       const cardHit = navHit || (ownClone.textContent ?? "").toLowerCase().includes(query);
       let cardVisible = cardHit;
       const rows = Array.from(card.querySelectorAll<HTMLElement>(FILTER_ROW));
-      const hits = rows.map((row) => cardHit || (row.textContent ?? "").toLowerCase().includes(query));
+      const hits = rows.map((row) => cardHit || rowText(row).includes(query));
       // 表头行和它的 .row-sub 子行是一组，不能逐行各判各的。实拍 settingswin-search（620×460）：
       // 搜「通知」留下一行 42px 高、右侧整段空着的「通知这些事」，它管的四个开关因为文字里
       // 没有「通知」全被藏掉，看上去像一行缺了开关的设置。
@@ -74,7 +80,7 @@ export function applySettingsFilter(body: HTMLElement, q: string, navLabels: Rec
     // 不在卡片里的散行（当前布局没有，兜底）。
     for (const row of secEl.querySelectorAll<HTMLElement>(FILTER_ROW)) {
       if (row.closest(".row-card")) continue;
-      const rowHit = navHit || (row.textContent ?? "").toLowerCase().includes(query);
+      const rowHit = navHit || rowText(row).includes(query);
       setDisplay(row, rowHit);
       if (rowHit) secVisible = true;
     }
@@ -131,7 +137,8 @@ export function firstHitControl(body: HTMLElement): HTMLElement | null {
   };
   for (const row of body.querySelectorAll<HTMLElement>(FILTER_ROW)) {
     if (!visible(row)) continue;
-    const control = Array.from(row.querySelectorAll<HTMLElement>(FOCUSABLE)).find(visible);
+    // 标签旁的 ⓘ 只是提示，不是这一行要操作的控件。
+    const control = Array.from(row.querySelectorAll<HTMLElement>(FOCUSABLE)).find((el) => visible(el) && !el.classList.contains("info-tip"));
     if (control) return control;
   }
   return null;

@@ -52,7 +52,7 @@ describe("controlAvailability 的规则", () => {
       expect(text).not.toMatch(/[—–；;]/);
     }
     for (const text of Object.values(en.chat.availability)) expect(text).not.toMatch(/[—–;]/);
-    expect(zh.chat.availability.afterTurn).toContain("这一轮结束后");
+    expect(zh.chat.availability.afterTurn).toContain("本回合结束后");
     expect(zh.chat.availability.queuedAfterTurn).toContain("自动");
     expect(zh.chat.availability.needsNewSession).toContain("新建会话");
   });

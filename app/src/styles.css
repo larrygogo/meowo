@@ -2011,6 +2011,8 @@ button.stab {
   margin-bottom: 24px;
   border-bottom: 1px solid color-mix(in srgb, var(--stg-border) 60%, transparent); /* 保留 1px：分区标题底线 */
 }
+.sec-header:has(> .info-tip) { display: flex; align-items: center; gap: 6px; }
+.sec-header > .info-tip { margin: 0; vertical-align: 0; }
 .sec-title {
   margin: 0;
   font-size: 24px;
@@ -4042,6 +4044,11 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
   transition: background var(--dur-fast) var(--ease-in-out);
 }
 .acct-info:hover { background: var(--ou-accent); }
+/* 设置行标签旁的 ⓘ（widgets InfoTip）：跟在标签文字后面，不撑高行；颜色用设置页自己的弱化色。 */
+.info-tip { width: 20px; height: 20px; margin: -2px 0 -2px 2px; vertical-align: -4px; border-radius: 6px; color: var(--stg-muted-fg, var(--ou-muted-fg)); }
+.info-tip:hover { background: var(--stg-ghost-hover, var(--ou-accent)); }
+.agent-launch-title { display: inline-flex; align-items: center; }
+.agent-launch-title .info-tip { vertical-align: 0; margin: -2px 0; }
 /* 开关照 Orca Switch：36×20 全圆，开 = 前景色轨 + 底色滑块（深色是白轨黑钮），关 = 输入框描边色轨。 */
 .acct-group .pswitch { width: 36px; height: 20px; background: var(--ou-input-border); }
 .acct-group .pswitch.on { background: var(--ou-fg); }

@@ -476,7 +476,7 @@ describe("ChatWindow", () => {
       supported: false, offset: 0, reset: false, pendingReview: null, items: [],
     });
     render(<ChatWindow />);
-    await waitFor(() => expect(screen.getByText("这个 Agent 暂未提供结构化对话记录")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(zh.chat.unsupported)).toBeTruthy());
   });
 
   it("running session with no entries says the agent is working, not that there is nothing", async () => {
@@ -520,7 +520,7 @@ describe("ChatWindow", () => {
     });
     render(<ChatWindow />);
     expect(await screen.findByText("整理下这份文档")).toBeTruthy();
-    expect(screen.getByText("这个 Agent 暂未提供结构化对话记录")).toBeTruthy();
+    expect(screen.getByText(zh.chat.unsupported)).toBeTruthy();
   });
 
   it("deduplicates adjacent equivalent Kimi user records", async () => {

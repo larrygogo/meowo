@@ -106,7 +106,7 @@ describe("ChatWindow 远程门控", () => {
       return runningSessionImpl(command, args);
     });
     render(<ChatWindow />);
-    expect(await screen.findByText("没认出选项，可直接操作终端")).toBeTruthy();
+    expect(await screen.findByText("无法读取终端里的选项，请用下方按键操作终端")).toBeTruthy();
     expect(screen.queryByText("请在桌面端作答，完成后本卡自动关闭")).toBeNull();
     expect(await screen.findByText(/1\. 深色界面/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "↓" }));
@@ -285,7 +285,7 @@ describe("ChatWindow 远程门控", () => {
     await screen.findByText("在跑");
     const box = await screen.findByRole("combobox", { name: "发送消息给 Agent" });
     await waitFor(() => expect(box.getAttribute("placeholder")).not.toBe("发消息给 Agent"));
-    expect(["发送会插入当前回合，不打断它", "发送后排队，当前任务结束再发", "当前任务结束后才能发送"]).toContain(box.getAttribute("placeholder"));
+    expect(["发送会插入当前回合，不打断它", "发送后排队，当前任务结束后再发出", "当前任务结束后才能发送"]).toContain(box.getAttribute("placeholder"));
   });
 
   // 手机没有 Ctrl+Shift+F 也没有命令面板：标题菜单是对话内搜索唯一的入口（Kimi 手机上可搜）。

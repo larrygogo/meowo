@@ -17,6 +17,7 @@ vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof i
 vi.mock("../confirm", async (importOriginal) => ({ ...(await importOriginal<typeof import("../confirm")>()), ...confirm }));
 
 import { RemoteUsage } from "./RemoteUsage";
+import { zh } from "../i18n/zh";
 
 function usage(pct: number): ProviderUsage {
   return { lanes: [{ kind: "five_hour", used_pct: pct, used: null, limit: null, unit: null, resets_at: null }], note: null };
@@ -123,7 +124,7 @@ describe("RemoteUsage", () => {
 
     api.refreshUsage.mockRejectedValueOnce("network down");
     fireEvent.click(button);
-    expect((await screen.findByRole("alert")).textContent).toContain("刷新失败，显示缓存值");
+    expect((await screen.findByRole("alert")).textContent).toContain(zh.account.refreshFailed);
     expect(screen.getByRole("progressbar", { name: "5 小时配额" }).getAttribute("aria-valuenow")).toBe("62");
   });
 

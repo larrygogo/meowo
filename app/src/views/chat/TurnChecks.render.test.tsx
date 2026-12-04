@@ -55,7 +55,7 @@ describe("本轮结果卡的检查段", () => {
     ]} />);
     const rows = [...document.querySelectorAll(".chat-turn-check")];
     expect(rows.map((row) => [row.querySelector(".chat-turn-check-cmd")?.textContent, row.querySelector(".chat-turn-check-result")?.textContent])).toEqual([
-      ["npx tsc --noEmit -p . 2>&1", "看不出结果 · 已过时"],
+      ["npx tsc --noEmit -p . 2>&1", "无法判断结果 · 已过时"],
       ["npx eslint --fix src/pages/cloud-host/balance.tsx", "通过"],
       ["npx vitest run src/pages/cloud-host 2>&1", "76 个通过"],
     ]);
@@ -187,7 +187,7 @@ describe("本轮结果卡的检查段", () => {
       run("c2", "npx eslint src/a.ts | tail -3; echo done"), ok("c2", "  3:1  warning  Unexpected console statement\ndone"),
       run("c3", "node gen.mjs && npx tsc -p app | tail -3; echo done"), ok("c3", "done"),
     ]} />);
-    expect([...document.querySelectorAll(".chat-turn-check-result")].map((el) => el.textContent)).toEqual(["看不出结果", "看不出结果", "看不出结果"]);
+    expect([...document.querySelectorAll(".chat-turn-check-result")].map((el) => el.textContent)).toEqual(["无法判断结果", "无法判断结果", "无法判断结果"]);
   });
 
   it("heredoc 正文里的命令字样不算跑过检查；喂给 bash 的照算", () => {
@@ -235,7 +235,7 @@ describe("本轮结果卡的检查段", () => {
       edit("e2", "src/derive.ts"), ok("e2"),
     ]} />);
     expect(document.querySelector(".chat-turn-check-cmd")?.textContent).toBe("bunx vitest run src/derive");
-    expect(document.querySelector(".chat-turn-checks-text")?.textContent).toBe("测试跑完后又改了 derive.ts，这处改动还没验证过");
+    expect(document.querySelector(".chat-turn-checks-text")?.textContent).toBe("测试运行后，Agent 又修改了 derive.ts，这处改动还没有验证");
   });
 
   it("「让 AI 重跑」只把要求填进输入框：点名改过的文件和要重跑的命令；没跑检查时给「让 AI 跑检查」", () => {
@@ -260,7 +260,7 @@ describe("本轮结果卡的检查段", () => {
     render(<ChatActionsContext.Provider value={actions}><TurnChanges items={[
       run("c1", "cargo test -p meowo-agent"), ok("c1", "test result: FAILED. 40 passed; 3 failed;", true),
     ]} /></ChatActionsContext.Provider>);
-    expect(document.querySelector(".chat-turn-checks-note.is-err .chat-turn-checks-text")?.textContent).toBe("测试没过，之后也没再改代码");
+    expect(document.querySelector(".chat-turn-checks-note.is-err .chat-turn-checks-text")?.textContent).toBe(zh.chat.checkFailed(["测试"]));
     fireEvent.click(screen.getByText(zh.chat.checkFix));
     expect(filled).toEqual([zh.chat.checkFixPrompt(["cargo test -p meowo-agent"])]);
     cleanup();
