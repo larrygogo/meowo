@@ -98,10 +98,13 @@ export function WorkspaceSheet({ cwd, dirs, pinned, onPick, onBrowse, onClose }:
         {pinnedDirs.map(row)}
         {recentDirs.length > 0 && <div className="nsp-m-ws-section">{t.newSession.recentFolders}</div>}
         {recentDirs.map(row)}
-        {/* 不叠面板：先关这一层再开逐级浏览。 */}
-        <button type="button" role="menuitem" className="chat-model-item" data-testid="nsp-m-browse" onClick={() => { onClose(); onBrowse(); }}>
-          <span className="chat-model-icon" aria-hidden="true"><Icon glyph={icFolderPlus} size={16} /></span>
-          <span className="chat-model-item-text"><span className="chat-model-item-name">{t.newSession.browseOther}</span></span>
+      </div>
+      {/* 钉在面板底部、不随列表滚（2026-12-05 用户：目录多了要一路滑到底才看到，而浏览其他目录很常用）。
+          不叠面板：先关这一层再开逐级浏览。 */}
+      <div className="nsp-m-ws-foot">
+        <button type="button" className="nsp-m-ws-browse" data-testid="nsp-m-browse" onClick={() => { onClose(); onBrowse(); }}>
+          <Icon glyph={icFolderPlus} size={16} />
+          <span>{t.newSession.browseOther}</span>
         </button>
       </div>
     </BottomSheet>

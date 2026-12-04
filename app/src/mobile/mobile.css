@@ -1091,7 +1091,10 @@ body.remote-ui .chat-window.is-remote-compact .chat-form:has(:is(input, textarea
 .nsp-m-hero .wt-opt-toggle { height: 36px; padding: 0 14px; font-size: 14px; }
 .nsp-m-dock { flex: none; display: flex; flex-direction: column; gap: 10px; padding: 0 12px max(12px, env(safe-area-inset-bottom, 0px)); }
 /* 项目芯片一行横滑、右缘渐隐提示还有；左右各伸到屏边，滑动时不在 12px 处被截。 */
-.nsp-m-projects { display: flex; gap: 8px; margin: 0 -12px; padding: 2px 16px; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent); mask-image: linear-gradient(90deg, #000 85%, transparent); }
+/* overflow-y 必须显式 hidden：只写 overflow-x: auto 时纵向也变成 auto，芯片的触控外扩（::after inset -4px）
+   和焦点环比这排高出几像素，手指一拖整排能上下晃（2026-12-05 用户反馈，实测可滚 2px / 5px）。
+   上下内边距补足外扩、负外边距抵回去：内容不再超高，外扩也不被 hidden 裁掉。 */
+.nsp-m-projects { display: flex; gap: 8px; margin: -2px -12px; padding: 4px 16px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent); mask-image: linear-gradient(90deg, #000 85%, transparent); }
 .nsp-m-projects::-webkit-scrollbar { display: none; }
 .nsp-m-chip { position: relative; flex: none; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 14px; border: 0; border-radius: var(--radius-full); background: var(--cc-panel-raised); box-shadow: inset 0 0 0 var(--hairline) var(--cc-border); color: var(--cc-text-dim); font-size: 15px; white-space: nowrap; cursor: pointer; }
 .nsp-m-chip.is-on { background: var(--cc-accent); color: var(--cc-on-accent); box-shadow: none; font-weight: var(--fw-semibold); }
@@ -1101,11 +1104,15 @@ body.remote-ui .chat-window.is-remote-compact .chat-form:has(:is(input, textarea
 .nsp-m-chip:not(.is-current) > span { max-width: 28vw; overflow: hidden; text-overflow: ellipsis; }
 /* 全部工作区面板：分节小标题 + 名字下一行路径（同名目录靠路径分）。 */
 .nsp-m-ws-section { padding: 12px 12px 4px; color: var(--cc-text-faint); font-size: 13px; }
+/* 「浏览其他目录」钉在面板底：sticky 贴住滚动区下沿；负外边距吃掉 .chat-sheet-body 的底部留白，
+   让底色一直铺到面板下沿，列表从它下面滚过去时不露字。 */
+.nsp-m-ws-foot { position: sticky; bottom: 0; margin: 8px calc(-1 * var(--sp-8)) calc(-1 * max(16px, env(safe-area-inset-bottom, 0px))); padding: 8px var(--sp-8) max(16px, env(safe-area-inset-bottom, 0px)); background: var(--cc-panel-raised, var(--cc-bg)); box-shadow: 0 calc(-1 * var(--hairline)) 0 var(--cc-border); }
+.nsp-m-ws-browse { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 44px; border: 0; border-radius: var(--radius-full); background: var(--fill-selected); color: var(--cc-text); font-size: 15px; cursor: pointer; }
 .nsp-m-ws-path { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; }
 .nsp-phone .nsp-composer { border-radius: 26px; padding: 12px 8px 8px; }
 /* 16px 以下 iOS 聚焦会整页放大。 */
 .nsp-phone .nsp-input { min-height: 48px; font-size: 17px; }
-.nsp-phone .nsp-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent); mask-image: linear-gradient(90deg, #000 88%, transparent); }
+.nsp-phone .nsp-chips { flex-wrap: nowrap; padding-block: 5px; margin-block: -5px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent); mask-image: linear-gradient(90deg, #000 88%, transparent); }
 .nsp-phone .nsp-chips::-webkit-scrollbar { display: none; }
 /* 胶囊的底部面板就挂在这一排里：遮罩会把它连同里面 fixed 定位的面板一起裁成一条（2026-12-05 用户反馈
    打开方式、模型下拉被挡住）。面板开着时去掉遮罩和滚动裁切。 */
