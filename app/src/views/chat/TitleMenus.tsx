@@ -3,7 +3,8 @@
  * - ChatTitleMenu：标题胶囊 + 会话动作菜单（置顶/打开目录/重命名/分叉/归档）。
  * 原标题栏任务进度入口（ChatTodoMenu）已按用户要求取消：待办走底部停靠栏，子任务在对话流里。
  */
-import { useContext } from "react";
+import { useContext, type ReactNode } from "react";
+import { SheetOnPhone } from "./BottomSheet";
 import { openProjectDir } from "../../api";
 import { TitleOverflowContext } from "./titleOverflow";
 import { remoteUi } from "../../remoteMode";
@@ -26,7 +27,7 @@ import { busyProps } from "../../busyButton";
 /** 标题胶囊 + 会话动作菜单（Kimi 式）：标题本身是触发钮（▾），置顶/打开目录/重命名/
  *  归档都收进菜单——标题栏只留「正在看哪条 + 状态 + 视图切换」。重命名走独立 modal
  *  （onRename 只负责打开它）。 */
-export function ChatTitleMenu({ title, provider, cwd, archived, archiving, starred, onToggleStar, onRename, onFork, forkDisabled, onCopyResume, onCopyConversation, onCopyFinalAnswer, onExportConversation, onToggleArchived, archiveDisabledReason, onSearch, t }: {
+export function ChatTitleMenu({ title, provider, cwd, archived, archiving, starred, onToggleStar, onRename, onFork, forkDisabled, onCopyResume, onCopyConversation, onCopyFinalAnswer, onExportConversation, onToggleArchived, archiveDisabledReason, onSearch, subtitle, t }: {
   title: string;
   provider: string;
   cwd: string | null;
@@ -51,30 +52,47 @@ export function ChatTitleMenu({ title, provider, cwd, archived, archiving, starr
   archiveDisabledReason?: string;
   /** 在对话中搜索。桌面另有 Ctrl+Shift+F，手机没有快捷键也没有命令面板，这里是唯一入口。 */
   onSearch?: () => void;
+  /** 手机标题下面那行小字：项目 · 分支（桌面的项目名在面包屑里，不用它）。 */
+  subtitle?: ReactNode;
   t: ReturnType<typeof useT>;
 }) {
+  const phone = remoteUi();
   const { open, setOpen, pos, ref, btnRef, menuRef, toggle, onKeyDown } = useMenuPopup({ align: "left" });
   const overflow = useContext(TitleOverflowContext);
   const { Icon: AgentIcon } = agentAssets(provider);
   // 先收菜单再执行动作：动作可能弹确认/切会话，菜单不该压在那些之上。
   const pick = (action: () => void) => { setOpen(false); btnRef.current?.focus(); action(); };
   return (
-    <div className="dd chat-title-menu" ref={ref} onKeyDown={onKeyDown}>
-      {/* 「项目 / 标题 ⋯」面包屑（对照 Kimi 标题栏）：标题与项目都是拖窗区，动作收在 ⋯ 里。
-          前面留一枚 agent 小图标：Meowo 托管多家 CLI，正在跟谁说话要一眼可见（Kimi 只有一家）。 */}
-      <span className="chat-title-agent" style={tintStyle(provider, true)} aria-hidden="true" data-tauri-drag-region><AgentIcon /></span>
-      {cwd && <>
-        <span className="chat-title-project" data-tip={cwd} data-tauri-drag-region>{folderName(cwd)}</span>
-        <span className="chat-title-sep" aria-hidden="true" data-tauri-drag-region>/</span>
+    <div className={"dd chat-title-menu" + (phone ? " is-phone" : "")} ref={ref} onKeyDown={onKeyDown}>
+      {phone ? (
+        /* 手机：标题块居中两行（标题 + 项目 · 分支），整块就是会话菜单的触发钮——做法取自 Orca 手机端
+           会话页顶栏（点标题出当前会话的操作）。⋯ 小钮在手机上点不准，也挤标题宽度，不单放。 */
+        <button ref={btnRef} type="button" className="chat-title-trigger" aria-label={`${title} · ${t.chat.sessionActions}`} aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
+          <span className="chat-title-line">
+            <span className="chat-title-agent" style={tintStyle(provider, true)} aria-hidden="true"><AgentIcon /></span>
+            <span className="chat-title">{title}</span>
+          </span>
+          {subtitle && <span className="chat-title-sub">{subtitle}</span>}
+        </button>
+      ) : <>
+        {/* 「项目 / 标题 ⋯」面包屑（对照 Kimi 标题栏）：标题与项目都是拖窗区，动作收在 ⋯ 里。
+            前面留一枚 agent 小图标：Meowo 托管多家 CLI，正在跟谁说话要一眼可见（Kimi 只有一家）。 */}
+        <span className="chat-title-agent" style={tintStyle(provider, true)} aria-hidden="true" data-tauri-drag-region><AgentIcon /></span>
+        {cwd && <>
+          <span className="chat-title-project" data-tip={cwd} data-tauri-drag-region>{folderName(cwd)}</span>
+          <span className="chat-title-sep" aria-hidden="true" data-tauri-drag-region>/</span>
+        </>}
+        <span className="chat-title" data-tauri-drag-region>{title}</span>
+        <button ref={btnRef} type="button" className="chat-title-btn" aria-label={t.chat.sessionActions} data-tip={t.chat.sessionActions} aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
+          <MoreIcon />
+        </button>
       </>}
-      <span className="chat-title" data-tauri-drag-region>{title}</span>
-      <button ref={btnRef} type="button" className="chat-title-btn" aria-label={t.chat.sessionActions} data-tip={t.chat.sessionActions} aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
-        <MoreIcon />
-      </button>
       {open && (
         /* 不铺 pos.width：菜单宽随内容（.dd .dd-menu 的 min-width: max-content），
            只沿用左对齐与视口钳制。 */
-        <div className="dd-menu chat-title-actions" role="menu" ref={menuRef} style={{ position: "fixed", top: pos.top, bottom: pos.bottom, left: pos.left }}>
+        // 手机上整份会话菜单从底部面板弹出（同输入框的模型 / + 菜单）。
+        <SheetOnPhone phone={phone} title={title} onClose={() => setOpen(false)} ownsEscape={false}>
+        <div className={phone ? "chat-sheet-list chat-title-actions" : "dd-menu chat-title-actions"} role="menu" ref={menuRef} style={phone ? undefined : { position: "fixed", top: pos.top, bottom: pos.bottom, left: pos.left }}>
           {/* 标题栏放不下而收起的功能（见 titleOverflow），排在最前、和会话动作隔一条线。 */}
           {overflow.map((item) => (
             <button
@@ -166,6 +184,7 @@ export function ChatTitleMenu({ title, provider, cwd, archived, archiving, starr
             <span className="dd-label">{archived ? t.sticker.unarchive : t.sticker.archive}</span>
           </button>
         </div>
+        </SheetOnPhone>
       )}
     </div>
   );

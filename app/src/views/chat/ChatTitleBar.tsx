@@ -238,7 +238,8 @@ export function ChatTitleBar({
           也不放任务进度入口（用户要求取消）：待办走底部停靠栏的「当前进度」，子任务在对话流里。 */}
       {/* 「标记完成」直达钮（对照 Kimi 标题栏的 markSessionDone）：做完一件事就勾掉，
           是对话页最高频的收尾动作，不该藏在标题菜单的第二层。「恢复进行中」仍在标题菜单里（低频）。 */}
-      {archive && (
+      {/* 手机顶栏右侧最多两枚圆钮（结束会话、改动），「标记完成」在标题菜单里本来就有，不再单放。 */}
+      {archive && !remoteUi() && (
         <OverflowSlot k="archive" hidden={hidden}>
         <button
           type="button"

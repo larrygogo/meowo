@@ -5186,6 +5186,8 @@ ${current}` : current || text));
             onToggleArchived={() => void toggleArchived()}
             archiveDisabledReason={history.archived && dirGone ? t.chat.dirGoneNoReopen : undefined}
             onSearch={() => { setView("chat"); setSearchOpen(true); }}
+            // 手机标题下的小字：在哪个项目、哪条分支上（取自 Orca 手机顶栏第二行）。桌面不用。
+            subtitle={remoteUi() ? [history.cwd ? folderName(history.cwd) : null, effectiveSummary?.isRepo ? effectiveSummary.branch : null].filter(Boolean).join(" · ") || undefined : undefined}
             t={t}
           />
         ) : (

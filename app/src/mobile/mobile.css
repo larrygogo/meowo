@@ -1225,3 +1225,92 @@ body.remote-ui .chat-remote-type button { min-height: 44px; padding: 0 14px; col
 /* HTML 视图卡（ViewCard.tsx）：手机卡宽只有 340px 左右，「页面」标签让给标题。 */
 body.remote-ui .chat-view-tag { display: none; }
 body.remote-ui .chat-view.is-zoomed { inset: 0; border-radius: 0; }
+
+/* 手机对话页顶栏（2026-12-04，结构取自 Orca 手机端会话页顶栏 NavBar）：
+   52 高，左返回、右最多两枚 36 圆钮（结束会话、改动），标题块两行居中（标题 16/600 + 项目 · 分支 12），
+   整块点开会话菜单。原先标题挤在返回钮右边，右侧四样东西把它压成「重构登录页表单…」，
+   改动胶囊「+33 -23」还被屏幕右缘截掉（用户实拍）。标题块绝对居中，左右按钮多少不影响它的位置。 */
+@media (max-width: 699px) {
+  body.remote-ui .chat-window.is-remote-compact .chat-bar {
+    position: sticky;
+    min-height: calc(52px + env(safe-area-inset-top, 0px));
+    height: auto;
+    padding: env(safe-area-inset-top, 0px) 12px 0;
+    gap: 8px;
+    --chat-bar-gap: 8px;
+  }
+  body.remote-ui .chat-window.is-remote-compact .chat-bar :is(.chat-sidebar-open, .chat-end, .tb-git) {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: var(--radius-full);
+    background: var(--fill-selected);
+    color: var(--cc-text);
+  }
+  /* 返回钮之后一律推到右边。 */
+  body.remote-ui .chat-window.is-remote-compact .chat-bar > .chat-title-menu.is-phone + * { margin-left: auto; }
+  body.remote-ui .chat-window.is-remote-compact .chat-bar .chat-end-label,
+  body.remote-ui .chat-window.is-remote-compact .chat-bar .tb-git > :not(svg) { display: none; }
+  body.remote-ui .chat-window.is-remote-compact .chat-bar .tb-git { position: relative; }
+  body.remote-ui .chat-window.is-remote-compact .chat-bar .tb-git.is-active { background: var(--cc-accent); color: var(--cc-on-accent); }
+  /* 有未提交改动：右上角一个点（同 Orca 计数钮的角标位置），不写行数。 */
+  body.remote-ui .chat-window.is-remote-compact .chat-bar .tb-git[data-dirty]::before {
+    content: "";
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--cc-ok-vivid);
+    box-shadow: 0 0 0 2px var(--cc-bg);
+  }
+  body.remote-ui .chat-window.is-remote-compact .chat-bar > .chat-title-menu.is-phone {
+    position: absolute;
+    top: env(safe-area-inset-top, 0px);
+    /* 左右各让出两枚圆钮（12 边距 + 36×2 + 8 间距 + 10 留白）的位置，标题永远不压按钮；margin:auto 居中。
+       不用 transform 居中：transform 会让里面 position:fixed 的底部面板改以标题块为参照，缩成一小块。 */
+    left: calc(12px + 36px * 2 + 8px + 10px);
+    right: calc(12px + 36px * 2 + 8px + 10px);
+    height: 52px;
+    width: fit-content;
+    /* 不写 max-width 时 fit-content 会按不换行文字的整宽撑开，压到右边按钮上。 */
+    max-width: calc(100% - 2 * (12px + 36px * 2 + 8px + 10px));
+    min-width: 0;
+    margin: 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  body.remote-ui .chat-title-trigger {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    max-width: 100%;
+    min-width: 0;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--cc-text);
+    font: inherit;
+    cursor: pointer;
+  }
+  body.remote-ui .chat-title-trigger:active { background: var(--fill-selected); }
+  body.remote-ui .chat-title-line { display: flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; }
+  body.remote-ui .chat-title-trigger .chat-title-agent { flex: none; width: 16px; height: 16px; }
+  body.remote-ui .chat-title-trigger .chat-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; font-weight: var(--fw-semibold); line-height: 1.25; }
+  body.remote-ui .chat-title-sub { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 1.3; color: var(--cc-text-faint); }
+}
+/* 会话菜单的底部面板挂在顶栏里，顶栏是 sticky 自成层叠上下文：开着时把整条顶栏提到面板层，
+   否则审批卡、输入框会盖在面板上面（同 .chat-compose:has(.chat-sheet)）。 */
+body.remote-ui .chat-bar:has(.chat-sheet) { z-index: var(--z-sheet); }
+/* 会话菜单进了底部面板：菜单项沿用桌面的 .dd-item，这里按触控行高排。 */
+.chat-sheet-list.chat-title-actions .dd-item { display: flex; align-items: center; gap: var(--sp-12); width: 100%; min-height: 44px; padding: var(--sp-8) var(--sp-12); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--cc-text); font: inherit; font-size: 15px; text-align: left; cursor: pointer; }
+.chat-sheet-list.chat-title-actions .dd-item:disabled { opacity: .45; cursor: default; }
+.chat-sheet-list.chat-title-actions .chat-title-actions-sep { height: var(--hairline); margin: var(--sp-4) var(--sp-12); background: var(--cc-border); }
