@@ -11,13 +11,17 @@ import type { ChatHistory } from "../api";
 export function cliTerminalOnly(
   history: Pick<ChatHistory, "ptyManaged" | "connected" | "status" | "cwdMissing" | "background" | "supersededBy" | "retiredManaged"> | null,
   sessionId: number,
+  /** 这个窗口见过它由 Meowo 托管终端。 */
+  managedHere = false,
 ): boolean {
   if (sessionId < 0) return true;
   if (!history) return false;
   if (history.ptyManaged) return true;
   // 外部终端在跑：进程连着、库里还没记结束。刚退出的会话在宽限期内 connected 仍为真，但状态已是 ended，
   // 不能因此闪一下只读页再切回终端。
-  const externallyRunning = history.connected && history.status !== "ended";
+  // 这个窗口见过它被托管：托管终端刚退出时 pty-exit 先到、库里过一会儿才记结束，这段时间进程看着还「连着」，
+  // 不是外部在跑，不能把画面翻成只读页（redteam-2）。
+  const externallyRunning = !managedHere && history.connected && history.status !== "ended";
   return !externallyRunning && !history.cwdMissing && !history.background
     && history.supersededBy == null && !history.retiredManaged;
 }

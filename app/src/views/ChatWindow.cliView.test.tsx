@@ -165,6 +165,17 @@ describe("恢复不了的 CLI 会话照旧只读回看", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("send_background_prompt", { sessionId: 72, text: "继续干活" }));
   });
 
+  it("桌面：托管终端刚退出、库里还没记结束时，画面不翻成只读页（redteam-2）", async () => {
+    window.history.replaceState({}, "", "/?sessionId=75");
+    respondWithHistory({ ...old, sessionId: 75, status: "running", connected: true, ptyManaged: true }, null);
+    const { container } = render(<ChatWindow />);
+    await waitFor(() => expect(container.querySelector(".chat-window")!.className).toContain("is-terminal"));
+    respondWithHistory({ ...old, sessionId: 75, status: "running", connected: true, ptyManaged: false, offset: 2 }, null);
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(container.querySelector(".chat-window")!.className).toContain("is-terminal");
+    expect(screen.queryByRole("button", { name: "终端" })).toBeNull();
+  });
+
   it("手机：外部终端里在跑的会话能看到记录，不说「没在运行」、不给恢复", async () => {
     markRemoteUi();
     window.history.replaceState({}, "", "/?sessionId=73");

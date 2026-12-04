@@ -267,7 +267,11 @@ export function ChatWindow() {
   // 想用对话就点「在对话中继续」）。history 取到之前还不知道是哪种会话，先不定；临时 id（负数）只会是 CLI
   // 会话，对话会话一建出来就是正数 id。手机上没有 xterm，CLI 会话是终端画面 + 按键（RemoteCliView）。
   // 没托管终端、又恢复不了的几种 CLI 会话（目录已删、外部在跑、后台、已接替、已停用）照旧走只读回看，见 cliTerminalOnly。
-  const cliView = !legacyTerminalChatPage() && caps.terminal && sessionId !== 0 && cliTerminalOnly(history, sessionId);
+  // 记下这个窗口见过哪个会话由 Meowo 托管终端（只增不减，换会话自然不命中）。
+  const managedSeenRef = useRef<number | null>(null);
+  if (history?.ptyManaged && sessionId > 0) managedSeenRef.current = sessionId;
+  const cliView = !legacyTerminalChatPage() && caps.terminal && sessionId !== 0
+    && cliTerminalOnly(history, sessionId, managedSeenRef.current === sessionId);
   const cliViewRef = useRef(cliView);
   cliViewRef.current = cliView;
   // 已停用的「Meowo 托管」会话（托管路线已删，旧库里的只读保留）：门卡换成停用说明，

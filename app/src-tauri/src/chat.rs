@@ -540,6 +540,7 @@ fn window_edge(session_id: i64, batch: &meowo_protocol::journal::JournalBatch, h
 /// 或者它已经停了、能在原目录恢复。目录已删、外部终端在跑、Agent 派出的后台会话、已被接替、已停用托管这几种，
 /// 终端画面要么开不起来、要么恢复必然失败，照旧给只读回看和原来的出口（redteam-1：一律给终端时这几类都成了死路，
 /// 目录已删的老会话历史在哪都看不到）。
+/// 前端还多一条：窗口见过它被托管时，刚退出那几秒不算外部在跑（后端没有窗口记忆，那几秒会多读一次记录，无害）。
 pub(crate) fn cli_terminal_only(history: &ChatHistory) -> bool {
     // 外部终端在跑：进程连着、库里还没记结束（刚退出的会话宽限期内 connected 仍为真，状态已是 ended）。
     let externally_running = history.connected && history.status != "ended";

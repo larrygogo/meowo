@@ -217,6 +217,8 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "checkpoint_undo",
     // 新建会话
     "list_agents",
+    // 本机 CLI 版本（只读、不联网）：新建面板判断「对话」能不能选，版本不够对话界面的那家只能 CLI（redteam-2）。
+    "installed_agent_versions",
     "agent_chat_ui",
     "agent_models",
     "agent_model_catalog",
@@ -1757,6 +1759,7 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
             reply(crate::prompt_queue::prompt_queue_release(app.clone(), state, a.session_id))
         }
         "list_agents" => reply_ok(crate::list_agents().await),
+        "installed_agent_versions" => reply_ok(crate::agent_updates::installed_agent_versions().await),
         "agent_chat_ui" => {
             let a = args!(AgentChatUiArgs);
             reply_ok(crate::agent_chat_ui(a.provider, a.cwd, a.session_id).await)
@@ -3449,6 +3452,7 @@ Connection: close
             "get_live_sessions_counts"
             | "awaiting_interaction_sessions"
             | "list_agents"
+            | "installed_agent_versions"
             | "get_settings"
             | "host_os"
             | "file_access_token"
