@@ -781,10 +781,8 @@ export const zh = {
         : note.kind === "failed" ? (note.count ? `${note.count} 个${note.unit === "errors" ? "错误" : note.unit === "problems" ? "问题" : "失败"}` : "失败")
         : note.kind === "interrupted" ? "已中断" : note.kind === "background" ? "在后台运行" : note.kind === "missing" ? "没有结果" : note.kind === "notRun" ? "未运行完" : note.kind === "oneFailed" ? "有一项未通过" : "无法判断结果",
     checkJump: "跳到这条命令",
-    checkStale: (kinds: string[], names: string[]) => `${kinds.join("、")}运行后，Agent 又修改了 ${names.length === 1 ? names[0] : `${names.length} 个文件（${names.slice(0, 3).join("、")}${names.length > 3 ? " 等" : ""}）`}，${names.length === 1 ? "这处改动" : "这些改动"}还没有验证`,
     checkStaleTag: "已过时",
     checkNone: "这一轮改了代码，没有跑测试、类型检查、代码检查或构建",
-    checkRerun: "让 Agent 重新检查",
     suggestLabel: "建议",
     suggestTip: "Agent 推测你接下来想说的话。点击或按 Tab 填入输入框，确认后再发送",
     checkRunNow: "让 Agent 运行检查",
@@ -792,7 +790,6 @@ export const zh = {
     checkFix: "让 Agent 修复",
     checkFixPrompt: (commands: string[]) => `这些检查没过：${commands.join("、")}。请找出原因修好，再重跑一遍，告诉我结果。`,
     checkFillTip: "填入输入框，确认后再发送",
-    checkRerunPrompt: (names: string[], commands: string[]) => `${names.join("、")} 是在检查跑完后才改的，还没验证过。请重新跑一遍：${commands.join("、")}，再告诉我结果。`,
     checkRunPrompt: "这一轮改了代码，但没有跑测试或类型检查。请跑一下相关的检查，再告诉我结果。",
     revealInChanges: "在「更改」中查看",
     revealNoChange: "这个文件现在没有未提交的改动",

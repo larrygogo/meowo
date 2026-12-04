@@ -9,7 +9,7 @@ import { Icon } from "../../icons/Icon";
 import { icPencil } from "../../icons/glyphs";
 import { icSidebarRight } from "../../icons/glyphs.chat";
 import { RevealChangeContext } from "./panelReveal";
-import { collectStepChecks, editAffectsCheck, filesModifiedByCall, isDocPath, normPath, type CheckKind, type TurnCheck } from "./turnChecks";
+import { collectStepChecks, editAffectsCheck, filesModifiedByCall, isDocPath, type CheckKind, type TurnCheck } from "./turnChecks";
 import { revealItem } from "./foldMemory";
 import { RELEASE_FOLLOW_EVENT } from "./useStickToBottom";
 import { ChatActionsContext } from "./chatActions";
@@ -187,46 +187,15 @@ function editedAfterIndex(steps: ToolStep[], after: number, cwd: string | null):
   });
 }
 
-/// 提示里点名的文件一般只写文件名；同名的会认错时带上上一级目录：改了几个同名文件，或检查命令里也出现了
-/// 这个名字（实拍 2026-11-24：eslint 查的是 activation-code/list/index.tsx，提示写「又改了 index.tsx」，
-/// 看着像在说同一个文件）。
-export function staleFileNames(paths: string[], checks: TurnCheck[], cwd: string | null = null): string[] {
-  const base = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-  const textOf = (check: TurnCheck) => check.parts.join("\n").replace(/\\/g, "/").toLowerCase();
-  const commands = checks.map(textOf).join("\n");
-  return paths.map((path) => {
-    const name = base(path);
-    const lower = name.toLowerCase();
-    const parts = path.split("/");
-    const abs = normPath(/^(?:[A-Za-z]:)?\//.test(path) || !cwd ? path : `${cwd}/${path}`);
-    // 命令里点名的就是这个文件不算撞名：带着同样的上一级目录，或检查跑在它所在的目录、命令里写的是相对那里的路径
-    // （实拍 2026-11-24：`cd web && tsc hello.ts` 之后改了 web/hello.ts，提示多写成「web/hello.ts」）。
-    const sameFile = (parts.length > 1 && commands.includes(parts.slice(-2).join("/").toLowerCase()))
-      || checks.some((check) => !!check.dir && abs.startsWith(`${check.dir}/`) && textOf(check).includes(abs.slice(check.dir.length + 1)));
-    const clash = paths.some((other) => other !== path && base(other).toLowerCase() === lower)
-      || (!sameFile && new RegExp(`(?:^|[\\s/"'])${lower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\\s"'])`, "m").test(commands));
-    return clash && parts.length > 1 ? parts.slice(-2).join("/") : name;
-  });
-}
-
 const KIND_LABEL =(t: ReturnType<typeof useT>, kind: CheckKind) => t.chat.checkKind[kind];
 /// 这几行检查各自跑的命令（去重，按出现先后）：「重跑 / 修」的要求里逐条列出。
 const commandsOf = (checks: TurnCheck[]) => [...new Set(checks.flatMap((check) => check.parts))];
-
-/// 提示里点名「哪些检查跑完后又改了代码」：过时行的类别，去掉之后又重跑过的（还有新鲜一行的类别不点名）。
-function staleKinds(t: ReturnType<typeof useT>, checks: TurnCheck[], staleIds: Set<string>): string[] {
-  const stale = new Set(checks.filter((check) => staleIds.has(check.toolId)).flatMap((check) => check.kinds));
-  const fresh = new Set(checks.filter((check) => !staleIds.has(check.toolId)).flatMap((check) => check.kinds));
-  const named = [...stale].filter((kind) => !fresh.has(kind));
-  return (named.length ? named : [...stale]).map((kind) => KIND_LABEL(t, kind));
-}
 
 /// 检查段（对照 GitHub PR 底部的检查区）：一行一项，状态、类别、命令原文、结果。数据全部来自会话记录。
 /// 点一行跳回过程里的那次命令：展开回合折叠和那一行，滚过去，看完整输出。
 function TurnChecks({ checks, replyId, editedAfter, staleIds, codeChanged }: { checks: TurnCheck[]; replyId: string | null; editedAfter: string[]; staleIds: Set<string>; codeChanged: boolean }) {
   const t = useT();
-  const cwd = useContext(ChatCwdContext);
-  // 「已过时」「没跑」的出路：一句现成的要求填进输入框，用户看过再发（只填不发，避免误发）。
+  // 「没过」「没跑」的出路：一句现成的要求填进输入框，用户看过再发（只填不发，避免误发）。
   const fill = useContext(ChatActionsContext)?.fillPrompt;
   const fillButton = (label: string, text: string) => fill && (
     <button type="button" className="chat-turn-checks-fill" data-tip={t.chat.checkFillTip} onClick={() => fill(text)}>{label}</button>
@@ -240,9 +209,8 @@ function TurnChecks({ checks, replyId, editedAfter, staleIds, codeChanged }: { c
       </div>
     ) : null;
   }
-  const staleNames = staleFileNames(editedAfter, checks, cwd);
-  const staleCommands = commandsOf(checks.filter((check) => staleIds.has(check.toolId)));
-  // 没过、之后也没再改代码的检查：肯定还没修。没过但之后改过的可能已经修了，归到上面的「重跑」里。
+  // 没过、之后也没再改代码的检查：肯定还没修。没过但之后改过的可能已经修了，不催（行尾已标「已过时」）。
+  // 「检查之后又改了代码，让 Agent 重新检查」那行提示和按钮已去掉（用户 2026-12-05：不要这个），只留行尾标记。
   const failed = checks.filter((check) => check.status === "fail" && !staleIds.has(check.toolId));
   const failedKinds = [...new Set(failed.flatMap((check) => check.kinds))].map((kind) => KIND_LABEL(t, kind));
   const jump = (toolId: string, from: HTMLElement) => {
@@ -304,12 +272,6 @@ function TurnChecks({ checks, replyId, editedAfter, staleIds, codeChanged }: { c
         <div className="chat-turn-checks-note is-err">
           <span className="chat-turn-checks-text">{t.chat.checkFailed(failedKinds)}</span>
           {fillButton(t.chat.checkFix, t.chat.checkFixPrompt(commandsOf(failed)))}
-        </div>
-      )}
-      {editedAfter.length > 0 && (
-        <div className="chat-turn-checks-note is-warn">
-          <span className="chat-turn-checks-text">{t.chat.checkStale(staleKinds(t, checks, staleIds), staleNames)}</span>
-          {fillButton(t.chat.checkRerun, t.chat.checkRerunPrompt(editedAfter, staleCommands))}
         </div>
       )}
     </>

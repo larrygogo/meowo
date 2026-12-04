@@ -30,8 +30,7 @@ describe("本轮结果卡的检查段", () => {
       ["chat-turn-check is-pass is-stale", "类型检查", "通过 · 已过时"],
       ["chat-turn-check is-pass is-stale", "测试", "162 个通过 · 已过时"],
     ]);
-    // README 是文档，不算「检查之后又改了」。
-    expect(screen.getByText(zh.chat.checkStale(["类型检查", "测试"], ["Row.tsx"]))).toBeTruthy();
+    // README 是文档，不算「检查之后又改了」：只有 Row.tsx 让两行过时（只改 README 的情形见下面「只改文档」）。
   });
 
   // 实拍（用户：「这些真的准吗？为什么经常显示出来」）：lint 点名了三个文件，之后改的是两个测试文件，
@@ -59,7 +58,6 @@ describe("本轮结果卡的检查段", () => {
       ["npx eslint --fix src/pages/cloud-host/balance.tsx", "通过"],
       ["npx vitest run src/pages/cloud-host 2>&1", "76 个通过"],
     ]);
-    expect(screen.getByText(zh.chat.checkStale(["类型检查"], ["CloudBalancePage.test.tsx", "feeCenter.test.ts"]))).toBeTruthy();
   });
 
   // 实拍同一轮：`eslint --fix balance.tsx` 通过之后，又用 `sed -i` 改了 balance.tsx。Edit 工具没记下，
@@ -87,7 +85,6 @@ describe("本轮结果卡的检查段", () => {
     const rows = [...document.querySelectorAll(".chat-turn-check")];
     // 改到的是第一条 lint 查过的文件；第二条查的是别的文件，不受影响。
     expect(rows.map((row) => row.querySelector(".chat-turn-check-result")?.textContent)).toEqual(["通过 · 已过时", "通过"]);
-    expect(screen.getByText(zh.chat.checkStale(["代码检查"], ["balance.tsx"]))).toBeTruthy();
   });
 
   // 实拍 2026-11-24（用户：「还是老是会误报」）：多仓根目录 cloud 下，先在 src-tauri 跑 cargo test / clippy、
@@ -112,31 +109,6 @@ describe("本轮结果卡的检查段", () => {
     ]} /></ChatCwdContext.Provider>);
     const rows = [...document.querySelectorAll(".chat-turn-check")];
     expect(rows.map((row) => row.querySelector(".chat-turn-check-result")?.textContent)).toEqual(["4 个通过 · 已过时", "10 个通过 · 已过时", "通过"]);
-  });
-
-  it("提示里点名的文件和检查命令里的文件同名时带上上一级目录，是同一个文件时不带", () => {
-    render(<TurnChanges items={[
-      run("c1", "cd front && npx eslint src/pages/activation-code/list/index.tsx"), ok("c1"),
-      run("c2", "cd front && npx eslint src/pages/cloud-host/balance.tsx"), ok("c2"),
-      edit("e1", "front/src/pages/subscription/index.tsx"), ok("e1"),
-      edit("e2", "front/src/pages/cloud-host/balance.tsx"), ok("e2"),
-      run("c3", "cd front && npx tsc --noEmit -p ."), ok("c3"),
-    ]} />);
-    expect(screen.getByText(zh.chat.checkStale(["代码检查"], ["balance.tsx"]))).toBeTruthy();
-    cleanup();
-    render(<TurnChanges items={[
-      run("c1", "cd front && npx eslint src/pages/activation-code/list/index.tsx"), ok("c1"),
-      run("c2", "cd front && npx vitest run src/pages/subscription"), ok("c2", " Tests  3 passed (3)"),
-      edit("e1", "front/src/pages/subscription/index.tsx"), ok("e1"),
-    ]} />);
-    expect(screen.getByText(zh.chat.checkStale(["测试"], ["subscription/index.tsx"]))).toBeTruthy();
-    cleanup();
-    // 实拍：`cd web && tsc hello.ts` 之后改了 web/hello.ts，命令里写的是相对 web 的路径，是同一个文件，不带目录。
-    render(<TurnChanges items={[
-      run("c1", "cd C:/demo/web && bunx tsc --noEmit hello.ts 2>&1 | tail -4"), ok("c1"),
-      edit("e1", "C:\\demo\\web\\hello.ts"), ok("e1"),
-    ]} />);
-    expect(screen.getByText(zh.chat.checkStale(["类型检查"], ["hello.ts"]))).toBeTruthy();
   });
 
   // 实拍：先通过，再 `git stash` 藏掉修复跑一遍确认用例会失败，再 pop 回来。卡片写「1 个没过」，用户让 AI 去修。
@@ -213,7 +185,6 @@ describe("本轮结果卡的检查段", () => {
     ]} />);
     const rows = [...document.querySelectorAll(".chat-turn-check")];
     expect(rows.map((row) => row.querySelector(".chat-turn-check-result")?.textContent)).toEqual(["2 个问题", "通过 · 已过时"]);
-    expect(screen.getByText(zh.chat.checkStale(["代码检查"], ["c.ts"]))).toBeTruthy();
   });
 
   it("类型检查之后改了文件、只重跑了测试：类型检查那一行标「已过时」，测试不标", () => {
@@ -225,36 +196,29 @@ describe("本轮结果卡的检查段", () => {
     ]} />);
     const rows = [...document.querySelectorAll(".chat-turn-check")];
     expect(rows.map((row) => row.querySelector(".chat-turn-check-result")?.textContent)).toEqual(["通过 · 已过时", "5 个通过"]);
-    expect(screen.getByText(zh.chat.checkStale(["类型检查"], ["b.ts"]))).toBeTruthy();
   });
 
-  it("提示写成人话：哪项检查之后改了哪个文件；命令显示真正跑检查的那段，不显示开头的变量赋值", () => {
+  it("命令显示真正跑检查的那段，不显示开头的变量赋值；检查之后又改了代码只在行尾标「已过时」，不另起提示", () => {
     render(<TurnChanges items={[
       edit("e1", "src/a.ts"), ok("e1"),
       run("c1", 'SP="C:/Users/x/Temp/claude/abc"; cd app && FORCE_COLOR=0 bunx vitest run src/derive'), ok("c1", "Tests  1 passed (1)"),
       edit("e2", "src/derive.ts"), ok("e2"),
     ]} />);
     expect(document.querySelector(".chat-turn-check-cmd")?.textContent).toBe("bunx vitest run src/derive");
-    expect(document.querySelector(".chat-turn-checks-text")?.textContent).toBe("测试运行后，Agent 又修改了 derive.ts，这处改动还没有验证");
+    expect(document.querySelector(".chat-turn-check-result")?.textContent).toBe("1 个通过 · 已过时");
+    // 用户 2026-12-05：不要「测试后又改了，让 Agent 重新检查」那行提示和按钮。
+    expect(document.querySelector(".chat-turn-checks-note")).toBeNull();
   });
 
-  it("「让 AI 重跑」只把要求填进输入框：点名改过的文件和要重跑的命令；没跑检查时给「让 AI 跑检查」", () => {
+  it("没跑检查时给「让 AI 跑检查」，只填进输入框", () => {
     const filled: string[] = [];
     const actions = { sendText: async () => true, fillPrompt: (text: string) => { filled.push(text); } };
-    render(<ChatActionsContext.Provider value={actions}><TurnChanges items={[
-      edit("e1", "src/a.ts"), ok("e1"),
-      run("c1", "bunx tsc --noEmit && bunx vitest run"), ok("c1", "Tests  3 passed (3)"),
-      edit("e2", "src/derive.ts"), ok("e2"),
-    ]} /></ChatActionsContext.Provider>);
-    fireEvent.click(screen.getByText(zh.chat.checkRerun));
-    expect(filled).toEqual([zh.chat.checkRerunPrompt(["src/derive.ts"], ["bunx tsc --noEmit", "bunx vitest run"])]);
-    cleanup();
     render(<ChatActionsContext.Provider value={actions}><TurnChanges items={[edit("e1", "src/a.ts"), ok("e1")]} /></ChatActionsContext.Provider>);
     fireEvent.click(screen.getByText(zh.chat.checkRunNow));
-    expect(filled[1]).toBe(zh.chat.checkRunPrompt);
+    expect(filled).toEqual([zh.chat.checkRunPrompt]);
   });
 
-  it("没过、之后也没改代码：出「让 AI 修」；没过但之后改过代码的归到「重跑」", () => {
+  it("没过、之后也没改代码：出「让 AI 修」；没过但之后改过代码的不催", () => {
     const filled: string[] = [];
     const actions = { sendText: async () => true, fillPrompt: (text: string) => { filled.push(text); } };
     render(<ChatActionsContext.Provider value={actions}><TurnChanges items={[
@@ -269,20 +233,17 @@ describe("本轮结果卡的检查段", () => {
       edit("e1", "src/lib.rs"), ok("e1"),
     ]} /></ChatActionsContext.Provider>);
     expect(screen.queryByText(zh.chat.checkFix)).toBeNull();
-    expect(screen.getByText(zh.chat.checkRerun)).toBeTruthy();
+    expect(document.querySelector(".chat-turn-checks-note")).toBeNull();
   });
 
-  it("合成一行的类型检查 + 测试，之后只重跑了测试：这一行只剩类型检查，重跑要求只列 tsc", () => {
-    const filled: string[] = [];
-    const actions = { sendText: async () => true, fillPrompt: (text: string) => { filled.push(text); } };
-    render(<ChatActionsContext.Provider value={actions}><TurnChanges items={[
+  it("合成一行的类型检查 + 测试，之后只重跑了测试：这一行只剩类型检查、标「已过时」", () => {
+    render(<TurnChanges items={[
       run("c1", "bunx tsc --noEmit && bunx vitest run"), ok("c1", "Tests  3 passed (3)"),
       edit("e1", "src/b.ts"), ok("e1"),
       run("c2", "bunx vitest run"), ok("c2", "Tests  3 passed (3)"),
-    ]} /></ChatActionsContext.Provider>);
+    ]} />);
     expect([...document.querySelectorAll(".chat-turn-check-cmd")].map((node) => node.textContent)).toEqual(["bunx tsc --noEmit", "bunx vitest run"]);
-    fireEvent.click(screen.getByText(zh.chat.checkRerun));
-    expect(filled).toEqual([zh.chat.checkRerunPrompt(["src/b.ts"], ["bunx tsc --noEmit"])]);
+    expect(document.querySelectorAll(".chat-turn-check.is-stale")).toHaveLength(1);
   });
 
   it("对话窗之外（没提供 fillPrompt）不出按钮", () => {
