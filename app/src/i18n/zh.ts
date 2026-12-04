@@ -1448,7 +1448,7 @@ export const zh = {
     // 对话会话顶栏的「在终端中继续」：分叉出新的终端会话，原对话不变。
     continueInTerminal: "在终端中继续",
     continueInChat: "在对话中继续",
-    continueInChatTip: "收掉这个终端，接着这段对话在对话页里继续",
+    continueInChatTip: "接着这段对话在对话页里继续，终端里开着的 CLI 会先收掉",
     continuingInChat: "正在转成对话…",
     continueInTerminalTip: "用这段对话的副本新开一个终端会话，这个对话不变",
     acpFailureAuth: (name: string) => `${name} 没登录或登录已失效`,

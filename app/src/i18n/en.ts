@@ -1269,7 +1269,7 @@ export const en: Dict = {
     resumeSession: "Resume session",
     continueInTerminal: "Continue in terminal",
     continueInChat: "Continue in chat",
-    continueInChatTip: "Close this terminal and pick up the same conversation in chat",
+    continueInChatTip: "Pick up the same conversation in chat. A running terminal is closed first",
     continuingInChat: "Moving to chat…",
     continueInTerminalTip: "Start a new terminal session with a copy of this conversation. This chat stays unchanged.",
     acpFailureAuth: (name: string) => `${name} isn't signed in, or the sign-in expired`,
