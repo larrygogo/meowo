@@ -4493,6 +4493,16 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 .nsp-chips .chat-model-menu { bottom: auto; top: calc(100% + var(--sp-8)); }
 /* 工作区选择：输入框上方左侧一枚小钮（对照 Kimi），菜单名字白、路径灰，选中整行底色加灰勾。 */
 .nsp-ws { align-self: flex-start; margin-left: var(--sp-10); }
+/* 输入框上方「会话怎么开」一行：目录钮、打开方式胶囊、worktree 勾选横排。行整体沿用目录钮原来的左边距，
+   里面的目录钮不再自带。打开方式胶囊和目录钮同高，菜单向下展开（向上会盖住标题）。 */
+.nsp-where { align-self: stretch; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-4) var(--sp-8); margin-left: var(--sp-10); }
+.nsp-where > .nsp-ws { margin-left: 0; }
+/* 和目录钮同一种浅底小钮，一行里看着是同一类东西；字号也跟目录钮一样。 */
+.nsp-where .chat-model .chat-model-button { height: var(--btn-h-lg); border-radius: var(--radius-md); background: var(--fill-hover); font-size: var(--text-sm); font-weight: var(--fw-semibold); }
+.nsp-where .chat-model .chat-model-button:hover:not(:disabled, [aria-disabled="true"]), .nsp-where .chat-model .chat-model-button[aria-expanded="true"] { background: var(--fill-selected); }
+.nsp-where .chat-model-menu { bottom: auto; top: calc(100% + var(--sp-8)); }
+.nsp-where > .wt-opt-toggle { margin-left: var(--sp-4); font-size: var(--text-xs); }
+.nsp-where > .wt-opt-toggle input { flex: none; width: 14px; height: 14px; }
 /* 新建页的对齐线（按视觉内容算，visual/ 截图量过）：输入框与 worktree 卡片的外框同宽；
    框内外的内容都落在离外框 20px 的一条竖线上——文件夹图标、勾选方框、worktree 卡片里的标签、
    输入框的文字、Agent 胶囊的图标、「最近会话」标题与各行图标；目录名与勾选文字落在再往右 20px 的第二条线上。
@@ -6787,8 +6797,8 @@ button.chat-image-chip.is-gated:hover > .chat-image-chip-reason { color: var(--c
    :not(.chat-image-thumb-btn)：图片附件的缩略图容器也是 <button>（ImageRef），
    这套绝对定位是「移除 ×」专属——不排除的话缩略图按钮被抽出文档流，
    芯片塌成 0×0，附件条只剩一条 2px 的缝（实拍反馈「显示不出来」的根因）。 */
-:is(.chat-compose, .nsp-composer) .chat-attachment button:not(.chat-image-thumb-btn) { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; min-height: 0; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: #fff; background: rgba(0, 0, 0, 0.55); font-size: var(--text-xs); line-height: 1; cursor: pointer; }
-:is(.chat-compose, .nsp-composer) .chat-attachment button:not(.chat-image-thumb-btn):hover { color: #fff; background: rgba(0, 0, 0, 0.78); }
+:is(.chat-compose, .nsp-composer, .nsp-where) .chat-attachment button:not(.chat-image-thumb-btn) { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; min-height: 0; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: #fff; background: rgba(0, 0, 0, 0.55); font-size: var(--text-xs); line-height: 1; cursor: pointer; }
+:is(.chat-compose, .nsp-composer, .nsp-where) .chat-attachment button:not(.chat-image-thumb-btn):hover { color: #fff; background: rgba(0, 0, 0, 0.78); }
 /* 图片附件：缩略图本体即卡片（点开进灯箱，ImageRef），移除钮悬浮右上角。
    宽度回落为内容宽（文件卡的 220px 定宽不适用于 76px 缩略图）。 */
 /* 图片附件左下角的「标注」：悬停才出，不和右上角的 × 抢位置。 */
@@ -6813,7 +6823,7 @@ button.chat-image-chip.is-gated:hover > .chat-image-chip-reason { color: var(--c
 .chat-attachment.is-image { position: relative; width: auto; max-width: none; height: auto; padding: 0; border: 0; background: transparent; }
 /* 缩略图容器按钮：压过 `.chat-compose button` 的 accent 皮肤（同 slash-item / model-button
    的老坑）——否则被强制 38px 高 + 14px 内边距 + accent 底，图片被按钮裁没。 */
-:is(.chat-compose, .nsp-composer) .chat-image-thumb-btn { width: auto; height: auto; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; overflow: hidden; cursor: zoom-in; }
+:is(.chat-compose, .nsp-composer, .nsp-where) .chat-image-thumb-btn { width: auto; height: auto; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; overflow: hidden; cursor: zoom-in; }
 .chat-attachment.is-image .chat-image-thumb { width: 76px; height: 56px; border-radius: var(--radius-md); box-shadow: none; }
 /* 工具行按钮统一 28px 高 + 常规小圆角（用户不要药丸/纯圆）：附件、模型、模式一排等高。 */
 .chat-compose .chat-attach-button { width: var(--icon-button-md); height: var(--icon-button-md); padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: var(--cc-text-dim); background: transparent; }
@@ -7837,9 +7847,9 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
    用更高特异性重置回中性，否则整个菜单被刷成大片主题色。 */
 /* 无描边（实拍反馈「不要圆框」）：静态是纯文字，hover 的胶囊底自己就是可点暗示。
    留 1px 透明边占位，hover 出现底色时尺寸不跳。 */
-:is(.chat-compose, .nsp-composer) .chat-model-button { display: inline-flex; align-items: center; gap: var(--sp-4); height: calc(32px * var(--cc-ui)); min-height: 0; max-width: 100%; padding: 0 var(--sp-10); border: var(--hairline) solid transparent; border-radius: var(--radius-md); color: var(--cc-text-dim); background: transparent; font-size: var(--text-base); cursor: pointer; }
-:is(.chat-compose, .nsp-composer) .chat-model-button:hover:not(:disabled, [aria-disabled="true"]) { color: var(--cc-text); background: var(--fill-hover); }
-:is(.chat-compose, .nsp-composer) .chat-model-button:is(:disabled, [aria-disabled="true"]) { cursor: default; opacity: .8; }
+:is(.chat-compose, .nsp-composer, .nsp-where) .chat-model-button { display: inline-flex; align-items: center; gap: var(--sp-4); height: calc(32px * var(--cc-ui)); min-height: 0; max-width: 100%; padding: 0 var(--sp-10); border: var(--hairline) solid transparent; border-radius: var(--radius-md); color: var(--cc-text-dim); background: transparent; font-size: var(--text-base); cursor: pointer; }
+:is(.chat-compose, .nsp-composer, .nsp-where) .chat-model-button:hover:not(:disabled, [aria-disabled="true"]) { color: var(--cc-text); background: var(--fill-hover); }
+:is(.chat-compose, .nsp-composer, .nsp-where) .chat-model-button:is(:disabled, [aria-disabled="true"]) { cursor: default; opacity: .8; }
 .chat-model-icon, .chat-mode-icon { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; color: var(--cc-text-dim); }
 /* 上下文用量：可见区域只留高亮圆环，详情在 tooltip。60% 起转黄、85% 起转红。 */
 .chat-context { display: inline-flex; align-items: center; flex: 0 0 auto; color: var(--cc-text-faint); }
@@ -8150,7 +8160,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 @media (hover: hover) {
   .chat-compose .chat-slash-menu .dd-item:hover { color: var(--cc-text); background: var(--fill-selected); }
 }
-:is(.chat-compose, .nsp-composer) .chat-model-item { height: auto; min-height: 0; padding: var(--sp-9) var(--sp-11); border: 0; border-radius: var(--radius-md); color: inherit; background: transparent; }
+:is(.chat-compose, .nsp-composer, .nsp-where) .chat-model-item { height: auto; min-height: 0; padding: var(--sp-9) var(--sp-11); border: 0; border-radius: var(--radius-md); color: inherit; background: transparent; }
 /* 模型菜单：双行卡片项（名称 + 描述），当前模型右侧打勾。表面/阴影仍继承 .dd-menu。 */
 /* 按内容定宽：浮层绝对定位在很窄的按钮容器里，只设 min-width 时长模型名会折成两行（托管会话截图，2026-11-13）。
    上限防止超长名字把菜单撑出窗口，超出才省略。 */
@@ -8166,9 +8176,9 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-model-select > .chat-model-menu { left: auto; right: 0; }
 /* 选中行铺底色（与模型菜单选中同一个 --fill-selected）；悬停用更浅的 --fill-hover，只在有悬停的指针下生效，
    触屏点过不残留（第三轮 C4）。此前悬停与选中同色，选中行只靠一个勾认。 */
-:is(.chat-compose, .nsp-composer) .chat-model-item.is-active { background: var(--fill-selected); }
+:is(.chat-compose, .nsp-composer, .nsp-where) .chat-model-item.is-active { background: var(--fill-selected); }
 @media (hover: hover) {
-  :is(.chat-compose, .nsp-composer) .chat-model-item:not(.is-active):not(:disabled, [aria-disabled="true"]):hover { background: var(--fill-hover); }
+  :is(.chat-compose, .nsp-composer, .nsp-where) .chat-model-item:not(.is-active):not(:disabled, [aria-disabled="true"]):hover { background: var(--fill-hover); }
 }
 .chat-model-item { display: flex; align-items: center; gap: var(--sp-14); width: 100%; padding: var(--sp-9) var(--sp-11); border: 0; background: transparent; text-align: left; cursor: pointer; }
 .chat-model-item-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
@@ -8213,15 +8223,15 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-model-pill-effort { color: var(--cc-text-dim); }
 /* 模型钮照 Kimi 的 model-pill：全圆角、正文色、中等字重；菜单开着时铺一层强调色浅底、箭头朝上——
    一眼看出这个菜单是从哪颗钮弹出来的。 */
-:is(.chat-compose, .nsp-composer) .chat-model-select .chat-model-button { border-radius: var(--radius-full); color: var(--cc-text); font-weight: var(--fw-medium); }
-:is(.chat-compose, .nsp-composer) .chat-model-select .chat-model-button[aria-expanded="true"] { background: var(--fill-selected); }
+:is(.chat-compose, .nsp-composer, .nsp-where) .chat-model-select .chat-model-button { border-radius: var(--radius-full); color: var(--cc-text); font-weight: var(--fw-medium); }
+:is(.chat-compose, .nsp-composer, .nsp-where) .chat-model-select .chat-model-button[aria-expanded="true"] { background: var(--fill-selected); }
 .chat-model-chevron { flex: none; transition: transform var(--dur-base) var(--ease-in-out); }
 .chat-model-button[aria-expanded="true"] .chat-model-chevron { transform: rotate(180deg); }
 /* 模式钮（权限等）与模型钮同一套胶囊（Kimi 的 perm-pill 与 model-pill 共用样式）。 */
-:is(.chat-compose, .nsp-composer) .chat-mode-button { border-radius: var(--radius-full); color: var(--cc-text); font-weight: var(--fw-medium); }
-:is(.chat-compose, .nsp-composer) .chat-mode-button[aria-expanded="true"] { background: var(--fill-selected); }
+:is(.chat-compose, .nsp-composer, .nsp-where) .chat-mode-button { border-radius: var(--radius-full); color: var(--cc-text); font-weight: var(--fw-medium); }
+:is(.chat-compose, .nsp-composer, .nsp-where) .chat-mode-button[aria-expanded="true"] { background: var(--fill-selected); }
 /* 高风险档：文字与盾牌图标都转危险色（Kimi 的 perm-auto）。 */
-:is(.chat-compose, .nsp-composer) .chat-mode-button.is-risk, :is(.chat-compose, .nsp-composer) .chat-mode-button.is-risk .chat-mode-icon { color: var(--cc-warn-text); }
+:is(.chat-compose, .nsp-composer, .nsp-where) .chat-mode-button.is-risk, :is(.chat-compose, .nsp-composer, .nsp-where) .chat-mode-button.is-risk .chat-mode-icon { color: var(--cc-warn-text); }
 .chat-model-item.is-risk :is(.chat-model-item-name, .chat-model-icon) { color: var(--cc-warn-text); }
 /* 「+」菜单：图标 + 名字 + 一行说明，与权限菜单同款项（对照 Kimi 的 addMenu）。 */
 .chat-add-menu { min-width: 240px; }

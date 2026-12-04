@@ -161,17 +161,39 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
           <AgentAppIcon provider={provider} className="nsp-hero-mark" tiled />
           <h1 className="nsp-hero-title">{t.newSession.title}</h1>
         </div>
-        {/* 工作区在输入框上方单列（对照 Kimi）：它决定会话在哪跑，分量比底部那排选项重。 */}
-        <WorkspacePicker
-          cwd={cwd}
-          dirs={dirs}
-          pinned={pinnedWorkspaces}
-          onTogglePin={(dir, pin) => void pinWorkspace(dir, pin).catch(() => {})}
-          onPick={(dir) => { setCwd(dir); setError(null); }}
-          onPickFolder={() => void pickFolder()}
-        />
-        {/* 包 5：在新 worktree 里开（默认不勾）。放在工作区下面：它是「在哪跑」的一部分。 */}
-        <WorktreeOption choice={form.worktree} disabled={busy} />
+        {/* 输入框上方一行放「会话怎么开」：在哪个目录、以对话还是 CLI 打开、要不要新开 worktree。这几项定的是
+            会话本身，不是这条消息，所以不放在输入框底栏（2026-12-04 用户实拍要求挪上来）。worktree 勾上后的
+            用途、分支卡片在这一行下面展开。 */}
+        <div className="nsp-where" data-testid="nsp-where">
+          <WorkspacePicker
+            cwd={cwd}
+            dirs={dirs}
+            pinned={pinnedWorkspaces}
+            onTogglePin={(dir, pin) => void pinWorkspace(dir, pin).catch(() => {})}
+            onPick={(dir) => { setCwd(dir); setError(null); }}
+            onPickFolder={() => void pickFolder()}
+          />
+          {/* 打开方式：对话或 CLI，默认按设置，这里临时改只管这一次（做法取自 Orca 新建选择器的
+              「以对话打开 / 在终端打开」）。不支持对话的那家锁在 CLI，悬停写原因。 */}
+          {avail && avail.length > 0 && (
+            <PillSelect
+              testId="nsp-surface"
+              variant="mode"
+              icon={<Icon glyph={surface === "chat" ? icChat : icTerminalBox} size={14} />}
+              label={t.newSession.surface}
+              tip={supportsChat ? t.newSession.surface : t.newSession.surfaceCliOnly(agentName(agents ?? [], provider))}
+              disabled={!supportsChat}
+              value={surface}
+              options={[
+                { value: "chat" as const, label: t.newSession.surfaceChat, desc: t.newSession.surfaceChatDesc, icon: <Icon glyph={icChat} size={14} /> },
+                { value: "terminal" as const, label: t.newSession.surfaceCli, desc: t.newSession.surfaceCliDesc, icon: <Icon glyph={icTerminalBox} size={14} /> },
+              ]}
+              onChange={setSurface}
+            />
+          )}
+          <WorktreeOption choice={form.worktree} disabled={busy} part="toggle" />
+        </div>
+        <WorktreeOption choice={form.worktree} disabled={busy} part="body" />
         {orphans.length > 0 && <section className="nsp-orphans" aria-label={t.newSession.orphanedQueue}>
           <span>{t.newSession.orphanedQueue}</span>
           {orphans.map((item) => <div key={item.id} className="nsp-orphan">
@@ -236,24 +258,6 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
                     onSelect: () => openSettingsAt("account"),
                     testId: "nsp-agent-install-more",
                   }}
-                />
-              )}
-              {/* 打开方式：对话或 CLI，默认按设置，这里临时改只管这一次（做法取自 Orca 新建选择器的
-                  「以对话打开 / 在终端打开」）。不支持对话的那家锁在 CLI，悬停写原因。 */}
-              {avail && avail.length > 0 && (
-                <PillSelect
-                  testId="nsp-surface"
-                  variant="mode"
-                  icon={<Icon glyph={surface === "chat" ? icChat : icTerminalBox} size={14} />}
-                  label={t.newSession.surface}
-                  tip={supportsChat ? t.newSession.surface : t.newSession.surfaceCliOnly(agentName(agents ?? [], provider))}
-                  disabled={!supportsChat}
-                  value={surface}
-                  options={[
-                    { value: "chat" as const, label: t.newSession.surfaceChat, desc: t.newSession.surfaceChatDesc, icon: <Icon glyph={icChat} size={14} /> },
-                    { value: "terminal" as const, label: t.newSession.surfaceCli, desc: t.newSession.surfaceCliDesc, icon: <Icon glyph={icTerminalBox} size={14} /> },
-                  ]}
-                  onChange={setSurface}
                 />
               )}
               {/* 模型清单来自 CLI 自己（配置文件或离线子命令），默认档写成配置里的那个模型（leader 2026-11-14：
