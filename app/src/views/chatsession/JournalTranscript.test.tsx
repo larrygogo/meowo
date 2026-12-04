@@ -79,17 +79,6 @@ describe("对话会话的新时间线：每类条目都画出来", () => {
     expect(text).toContain("src/Signup.tsx");
   });
 
-  // redteam-f6-1 问题 4：「消息自动折叠」开着时，点回合末尾的检查行要把回合折叠展开再跳过去。
-  it("自动折叠时点检查行，回合折叠展开", () => {
-    // jsdom 没有 CSS.escape：跳转在下一帧按 data-enter-id 找目标时要用。
-    if (!globalThis.CSS?.escape) vi.stubGlobal("CSS", { escape: (value: string) => value.replace(/["\\]/g, "\\$&") });
-    const root = render(<JournalTranscript sessionId={1} items={journalSampleItems("zh")} activity="idle" foldTurns />).container;
-    const fold = root.querySelector(".turn-fold.is-reply");
-    expect(fold?.classList.contains("is-open")).toBe(false);
-    fireEvent.click(root.querySelector(".chat-turn-check")!);
-    expect(root.querySelector(".turn-fold.is-reply")?.classList.contains("is-open")).toBe(true);
-  });
-
   it("样例里的每类条目都有登记的行，不出「未登记」占位", () => {
     expect(renderAll().querySelector("[data-row-kind]")).toBeNull();
   });

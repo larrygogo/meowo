@@ -102,21 +102,20 @@ function edit(id: string, path: string): ChatItem[] {
 }
 
 describe("对话里的入口", () => {
-  it("改动卡：行尾按钮把原路径交给面板，点行照旧展开修改记录", () => {
+  it("改动卡：点行把原路径交给面板，左边箭头才展开修改记录", () => {
     const reveal = vi.fn();
     render(
       <ChatCwdContext.Provider value="C:/repo">
         <RevealChangeContext.Provider value={reveal}><TurnChanges items={edit("e1", "C:/repo/src/a.ts")} /></RevealChangeContext.Provider>
       </ChatCwdContext.Provider>,
     );
-    const open = screen.getByRole("button", { name: `${zh.chat.revealInChanges} src/a.ts` });
-    expect(open.getAttribute("data-tip")).toBe(zh.chat.revealInChanges);
-    fireEvent.click(open);
-    expect(reveal).toHaveBeenCalledWith("C:/repo/src/a.ts");
-    // 点行本身仍是展开 / 收起，不跳面板。
-    const row = document.querySelector(".chat-turn-changes-row")!;
+    const row = screen.getByRole("button", { name: `${zh.chat.revealInChanges} src/a.ts` });
+    expect(row.getAttribute("data-tip")).toBe(zh.chat.revealInChanges);
     fireEvent.click(row);
-    expect(row.getAttribute("aria-expanded")).toBe("true");
+    expect(reveal).toHaveBeenCalledWith("C:/repo/src/a.ts");
+    const toggle = screen.getByRole("button", { name: zh.chat.turnShowDiff("src/a.ts") });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(reveal).toHaveBeenCalledTimes(1);
   });
 

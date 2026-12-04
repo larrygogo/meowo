@@ -20,7 +20,7 @@ function codeLines(raw: string): string[] {
 
 /** 终端会话那边吃 ChatItem 的入口：对话会话该用各自的日志版（journalSteps、journalFacts）或中性入参版。 */
 const CHAT_ITEM_ENTRIES = [
-  "journalToChatItems", "reduceChatEvents", "Message", "Transcript", "TurnChanges", "collectTurnChecks", "collectFileChanges",
+  "journalToChatItems", "reduceChatEvents", "Message", "Transcript", "TurnChanges", "collectFileChanges",
   "filesModifiedByRun", "toolStepsOfChat", "processStepsOfChat", "liveToolActivity", "userNavEntries", "countsAsUnseen",
   "collectBackgroundTasks", "collectSubagentReceipts", "latestPlan", "latestPlanReviewed", "buildTranscriptTodos",
   "chatDockTimeline", "sessionPullRequestUrls", "sessionTouchedPaths", "transcriptMarkdown", "finalAnswer",

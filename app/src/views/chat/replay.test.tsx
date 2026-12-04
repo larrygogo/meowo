@@ -175,7 +175,7 @@ describe("五家回放：真实会话样本 → 解析 → 归并 → 渲染", (
     expect(aborted[0].classList.contains("is-error")).toBe(false);
     expect(aborted[0].querySelector(".chat-tool-out")?.textContent).toBe("已中断");
     expect(lines).toContain("分隔｜已中断");
-    expect(container.querySelector(".chat-turn-changes-head")?.textContent).toMatch(/^\d+ 个文件已修改$/);
+    expect(container.querySelector(".chat-turn-changes-head")?.textContent).toMatch(/^\d+ 个文件已修改(\+\d+)?(-\d+)?$/);
     cleanup();
     // 只新建文件的补丁：动作词写「新建」（子线程 01a1cefb 那份；此前统称「写入」）。
     expect(replay("codex", "codex.01a1cefb").lines.some((line) => line.startsWith("工具[done]｜新建｜"))).toBe(true);
