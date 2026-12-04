@@ -1107,6 +1107,9 @@ body.remote-ui .chat-window.is-remote-compact .chat-form:has(:is(input, textarea
 .nsp-phone .nsp-input { min-height: 48px; font-size: 17px; }
 .nsp-phone .nsp-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent); mask-image: linear-gradient(90deg, #000 88%, transparent); }
 .nsp-phone .nsp-chips::-webkit-scrollbar { display: none; }
+/* 胶囊的底部面板就挂在这一排里：遮罩会把它连同里面 fixed 定位的面板一起裁成一条（2026-12-05 用户反馈
+   打开方式、模型下拉被挡住）。面板开着时去掉遮罩和滚动裁切。 */
+.nsp-phone .nsp-chips:has(.chat-sheet) { overflow: visible; -webkit-mask-image: none; mask-image: none; }
 /* 胶囊不压缩：挤成「对.」「请求…」认不出是什么，宁可横滑。 */
 .nsp-phone .nsp-chips > * { flex: none; }
 .nsp-phone .nsp-send { width: 40px; height: 40px; }
