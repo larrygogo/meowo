@@ -168,6 +168,9 @@ export function journalDockFacts(list: readonly JournalItem[], live: SessionLive
     const outcome = result?.subagent;
     const state: BackgroundTask["state"] = !result
       ? (live.activity !== "idle" && !!item.turnId && running.has(item.turnId) ? "run" : "stop")
+      // 后台子代理：启动回执已到、结局还没来（outcomeOf 记成 running）。回合可能早结束了，只要会话进程
+      // 还活着就算在跑；此前一律落到 done，面板显示「已完成 0 秒」（2026-12-04 用户手机截图）。
+      : (outcome?.running ?? 0) > 0 ? (live.alive ? "run" : "stop")
       : outcome?.interrupted ? "stop"
       : (outcome?.failed ?? 0) > 0 ? "fail" : "done";
     const finished = state !== "run" && !!result;

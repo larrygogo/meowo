@@ -191,6 +191,22 @@ describe("日志侧与 ChatItem 侧不一样、日志侧对的地方", () => {
     expect(old.find((task) => task.id === "c4")?.durationMs).toBe(30_000);
   });
 
+  // 2026-12-04 用户手机截图：时间线上两个后台子任务写着「运行中 1 分 20 秒」，子任务面板却是「已完成 0 秒」。
+  it("后台子代理：启动回执到了、结局没来，面板与时间线一样算在跑；进程退出后算已停止", () => {
+    const at = JOURNAL_SAMPLE_T0;
+    const list: JournalItem[] = [
+      { id: "u", ord: 1, seq: 1, turnId: "t1", createdAt: at, updatedAt: at, body: { kind: "message", role: "user", text: "去调研", state: "completed" } },
+      { id: "a", ord: 2, seq: 2, turnId: "t1", createdAt: at + 1, updatedAt: at + 2,
+        body: { kind: "tool_call", name: "Agent", toolKind: "agent", title: "调研 Orca", input: "{}", output: "Async agent launched successfully.", state: "running" } },
+    ];
+    // 回合已结束（idle），后台子代理照样在跑。
+    const alive = journalDockFacts(list, { activity: "idle", alive: true }, new Map()).backgroundTasks.subagents;
+    expect(alive.map((task) => [task.state, task.durationMs])).toEqual([["run", null]]);
+    expect(chatDockTimeline(journalToChatItems(list), { activity: "idle", alive: true }).backgroundTasks.subagents.map((task) => task.state)).toEqual(["run"]);
+    const gone = journalDockFacts(list, { activity: "idle", alive: false }, new Map()).backgroundTasks.subagents;
+    expect(gone.map((task) => task.state)).toEqual(["stop"]);
+  });
+
   it("连续纯图片消息：新时间线每条各有锚点，导航逐条列；终端会话把它们并成一组只列组首", () => {
     const image = (id: string, ord: number): JournalItem => ({
       id, ord, seq: ord, turnId: "i1", createdAt: JOURNAL_SAMPLE_T0 + ord, updatedAt: JOURNAL_SAMPLE_T0 + ord,
