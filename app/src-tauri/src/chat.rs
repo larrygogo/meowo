@@ -1519,6 +1519,52 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// CLI 会话（没有对话标记）的轮询只拿状态，不再按会话文件画对话页；整份读取照旧（接续链要用）。
+    /// 修复前普通轮询也会把 supported 置真、去定位并解析会话文件。
+    #[test]
+    fn cli_session_polling_skips_the_transcript_but_full_reads_still_work() {
+        let dir = std::env::temp_dir().join(format!(
+            "meowo-cli-meta-{}",
+            crate::remote::generate_token().unwrap()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let db = dir.join("board.db");
+        let store = super::super::open_store(&db).unwrap();
+        let project = store
+            .upsert_project_by_root(&dir.to_string_lossy(), "cli", 1)
+            .unwrap();
+        let (cli, _) = store.start_session(project, "cli-native", 1).unwrap();
+        store.set_session_provider(cli, "claude").unwrap();
+        let mtimes = Mutex::new(ChatMtimes::default());
+        let cache = Mutex::new(meowo_agent::TranscriptCache::default());
+        let read = |full| {
+            load_chat_history(
+                &db,
+                &mtimes,
+                &cache,
+                LiveSignals {
+                    alive: Default::default(),
+                    pty_live: true,
+                    broker_approval: false,
+                    runtimes: Default::default(),
+                    screen_state: None,
+                    screen_assumed: false,
+                    screen_blocked_kind: None,
+                },
+                cli,
+                ChatRead { offset: 0, full, before: None },
+            )
+            .unwrap()
+        };
+        let polled = read(false);
+        assert!(!polled.chat_session);
+        assert!(!polled.supported);
+        assert!(polled.items.is_empty());
+        assert!(read(true).supported);
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// 目录已删的会话：对话页拿到 cwd_missing 与推出来的原项目（只读回看 + 「在原项目新开会话」）；
     /// 进程还在跑的不算，目录还在的不带原项目。修复前 DTO 里没有这两个字段，对话页只会给「恢复会话」。
     #[test]
