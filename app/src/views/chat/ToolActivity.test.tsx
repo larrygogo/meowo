@@ -46,8 +46,7 @@ describe("ToolActivity 详情", () => {
       detail: { kind: "edit", path: "x.rs", old: "let a = 1;", new: "let a = 1;\nlet b = 2;\nlet c = 3;", replace_all: true, truncated: false },
     };
     render(<ToolActivity item={item} result={{ ...done, tool_use_id: "t2" }} />);
-    expect(document.querySelector(".chat-edit-card-head")?.textContent).toContain("+2");
-    expect(document.querySelector(".chat-edit-card-head")?.textContent).not.toContain("-1");
+    expect(document.querySelector("summary .chat-tool-delta")?.textContent).toBe("+2");
     expect(document.querySelector(".chat-tool-result")).toBeNull();
     expect(document.querySelectorAll(".chat-tool-udiff .chat-tool-line.is-del").length).toBe(0);
     expect(document.querySelectorAll(".chat-tool-udiff .chat-tool-line.is-add").length).toBe(2);

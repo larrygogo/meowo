@@ -6932,6 +6932,26 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .chat-edit-card-copy { flex: 0 0 auto; width: var(--icon-button-sm); height: var(--icon-button-sm); display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-faint); cursor: pointer; }
 .chat-edit-card-copy:hover, .chat-edit-card-copy:focus-visible { color: var(--cc-text); background: var(--fill-hover); }
 .chat-edit-card-code { min-width: 0; overflow: auto; }
+/* 文件修改卡（EditTool）：行上文件名用正文色、目录淡色跟在后面；展开后差异区限高 288px 在框里滚动，
+   一次 40 多行的修改不再展开就占满一屏（尺寸取自 Orca 的文件修改卡，MIT）。 */
+.chat-edit-summary { display: inline-flex; align-items: baseline; gap: var(--sp-6); }
+.chat-edit-file { display: inline-flex; align-items: baseline; gap: var(--sp-6); min-width: 0; overflow: hidden; }
+.chat-edit-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text); }
+.chat-edit-dir { flex: 0 10 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-faint); font-size: var(--text-xs); }
+.chat-edit-from { flex: 0 0 auto; color: var(--cc-text-faint); }
+.chat-edit-from > s { text-decoration-color: var(--cc-text-faint); }
+.chat-edit-link { display: inline-flex; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.chat-edit-link:hover .chat-edit-name, .chat-edit-link:focus-visible .chat-edit-name { text-decoration: underline 1px var(--cc-brand-line); text-underline-offset: 3px; }
+/* 只给差异限高：写入的正文预览自带「还有 N 行 · 展开全部」，再限高会把这个入口藏到滚动区底下。 */
+.chat-edit-card-code.is-diff { max-height: 288px; }
+/* 没改成的那份差异：压暗，和真正落地的修改区分开。 */
+.chat-edit-card-code.is-attempt { opacity: .6; }
+.chat-edit-file-block { display: flex; flex-direction: column; gap: var(--sp-6); min-width: 0; }
+.chat-edit-file-block + .chat-edit-file-block { padding-top: var(--sp-8); border-top: var(--hairline) solid var(--cc-border); }
+.chat-edit-file-head { display: flex; align-items: center; gap: var(--sp-8); min-width: 0; font-size: var(--text-sm); }
+.chat-edit-file-head > .chat-edit-file, .chat-edit-file-head > .chat-edit-link { flex: 0 1 auto; }
+.chat-edit-file-head > .chat-tool-delta { margin-right: auto; }
+.chat-edit-file-verb { flex: 0 0 auto; color: var(--cc-text-faint); }
 .chat-reasoning-icon { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 18px; color: var(--cc-text-dim); }
 
 /* 工作区分组头（对照 Kimi WorkspaceHome）：名称 + 附加目录 + 操作按钮。 */

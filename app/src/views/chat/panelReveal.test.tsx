@@ -120,7 +120,7 @@ describe("对话里的入口", () => {
     expect(reveal).toHaveBeenCalledTimes(1);
   });
 
-  it("工具行展开卡头的路径是按钮，点了交给面板", () => {
+  it("工具行上的文件名是按钮，点了交给面板、不展开这一行", () => {
     const reveal = vi.fn();
     const [use, result] = edit("e2", "C:/repo/src/b.ts");
     render(
@@ -130,8 +130,9 @@ describe("对话里的入口", () => {
         </RevealChangeContext.Provider>
       </ChatCwdContext.Provider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: `${zh.chat.revealInChanges} src/ b.ts` }));
+    fireEvent.click(screen.getByRole("button", { name: `${zh.chat.revealInChanges} C:/repo/src/b.ts` }));
     expect(reveal).toHaveBeenCalledWith("C:/repo/src/b.ts");
+    expect(document.querySelector("details.chat-tool")?.hasAttribute("open")).toBe(false);
   });
 
   it("手机远程页（不提供面板入口）：改动卡和工具行都不出可点的入口", () => {
@@ -144,8 +145,8 @@ describe("对话里的入口", () => {
     );
     expect(screen.queryByRole("button", { name: new RegExp(zh.chat.revealInChanges) })).toBeNull();
     expect(document.querySelector(".chat-turn-changes-open")).toBeNull();
-    expect(document.querySelector(".chat-edit-card-path.is-link")).toBeNull();
-    expect(document.querySelector(".chat-edit-card-path")?.textContent).toBe("src/ c.ts");
+    expect(document.querySelector(".chat-edit-link")).toBeNull();
+    expect(document.querySelector(".chat-edit-name")?.textContent).toBe("c.ts");
   });
 });
 

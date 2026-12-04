@@ -1175,6 +1175,8 @@ export const en: Dict = {
     diffOpenWith: "Open with",
     diffOpenWithDefault: "System default app",
     diffCopyPath: "Copy path",
+    editOp: { add: "Added", delete: "Deleted", move: "Renamed", failed: "Edit failed" } as Record<"add" | "delete" | "move" | "failed", string>,
+    editFiles: (n: number) => `${n} file${n === 1 ? "" : "s"}`,
     diffReveal: "Reveal in file manager",
     diffBack: "Back",
     screenshot: "Screenshot",

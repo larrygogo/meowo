@@ -66,10 +66,11 @@ describe("终端式工具行", () => {
       </ChatCwdContext.Provider>,
     );
     expect(document.querySelector(".chat-tool-verb")?.textContent).toBe("编辑");
-    // 会话目录下的路径显示成相对路径。
-    expect(document.querySelector(".chat-tool-summary")?.textContent).toBe("src/ a.ts");
-    expect(document.querySelector(".chat-edit-card-head")?.textContent).toContain("+1");
-    expect(document.querySelector(".chat-edit-card-head")?.textContent).toContain("-1");
+    // 文件名在前、目录淡色在后（会话目录下显示相对目录）；增删数在行上，展开不再重复一遍路径。
+    expect(document.querySelector(".chat-edit-name")?.textContent).toBe("a.ts");
+    expect(document.querySelector(".chat-edit-dir")?.textContent).toBe("src");
+    expect(document.querySelector(".chat-edit-file")?.getAttribute("title")).toBe("src/a.ts");
+    expect(document.querySelector("summary .chat-tool-delta")?.textContent).toBe("+1-1");
     expect(document.querySelector(".chat-tool-result")).toBeNull();
     expect(document.querySelector("details.chat-tool")?.hasAttribute("open")).toBe(false);
     fireEvent.click(document.querySelector(".chat-tool > summary")!);

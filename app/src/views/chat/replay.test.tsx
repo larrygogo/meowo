@@ -5,6 +5,7 @@ import { ChatCwdContext } from "./ToolActivity";
 import { Transcript } from "./Transcript";
 import { resetFoldMemory } from "./foldMemory";
 import { REPLAY_AGENTS, replaySamples, type ReplayAgent } from "../../test/replaySamples";
+import { zh } from "../../i18n/zh";
 
 /// 五家回放测试（前端半程）。
 ///
@@ -145,11 +146,11 @@ describe("五家回放：真实会话样本 → 解析 → 归并 → 渲染", (
     expect(joined).toHaveLength(1);
     expect(joined[0].querySelector(".chat-tool-summary")?.textContent).toContain("cargo test -p meowo-agent conversation --quiet");
     expect(joined[0].querySelector(".chat-tool-out.is-error")?.textContent).toContain("could not canonicalize path");
-    // 补丁校验失败（Script failed）同样标红。
-    expect(failed.some((tool) => tool.querySelector(".chat-tool-verb")?.textContent === "编辑")).toBe(true);
+    // 补丁校验失败（Script failed）同样标红，动作词写明没改成。
+    expect(failed.some((tool) => tool.querySelector(".chat-tool-verb")?.textContent === "编辑失败")).toBe(true);
     // 样本里 FileChange 记录与脚本里的 apply_patch 说的是同一次修改：只出一行。
     const progress = ".lead/20261112-lead-providers/progress.md";
-    const patches = tools.filter((tool) => tool.querySelector(".chat-tool-summary")?.textContent === progress);
+    const patches = tools.filter((tool) => tool.querySelector("summary .chat-edit-file")?.getAttribute("title") === progress);
     expect(patches).toHaveLength(1);
     const patch = patches[0];
     expect(patch.querySelector(".chat-tool-verb")?.textContent).toBe("编辑");
@@ -158,7 +159,7 @@ describe("五家回放：真实会话样本 → 解析 → 归并 → 渲染", (
     // 补丁不带行号：行号列收掉，不留一列空白。
     expect(patch.querySelector(".chat-tool-udiff")?.classList.contains("is-unnumbered")).toBe(true);
     // 一段脚本里先打补丁再跑命令：两行，各有各的回执。
-    expect(lines.some((line) => line.startsWith("工具[done]｜编辑｜app/src-tauri/tests/probe_lead_codex.rs"))).toBe(true);
+    expect(lines.some((line) => line.startsWith("工具[done]｜编辑｜probe_lead_codex.rsapp/src-tauri/tests"))).toBe(true);
     expect(lines.some((line) => line.startsWith("工具[done]｜运行｜rustfmt --edition 2021 --config max_width=120"))).toBe(true);
     // 派出子代理是子任务块（与 claude、kimi 同一个组件），标题是任务名，不是加密的 message；
     // 状态取自记录里的开始与结局。协作类的其它工具（等待、叫停）仍是普通工具行。
@@ -176,8 +177,8 @@ describe("五家回放：真实会话样本 → 解析 → 归并 → 渲染", (
     expect(lines).toContain("分隔｜已中断");
     expect(container.querySelector(".chat-turn-changes-head")?.textContent).toMatch(/^\d+ 个文件已修改$/);
     cleanup();
-    // 只新建文件的补丁是「写入」（子线程 01a1cefb 那份）。
-    expect(replay("codex", "codex.01a1cefb").lines.some((line) => line.startsWith("工具[done]｜写入｜"))).toBe(true);
+    // 只新建文件的补丁：动作词写「新建」（子线程 01a1cefb 那份；此前统称「写入」）。
+    expect(replay("codex", "codex.01a1cefb").lines.some((line) => line.startsWith("工具[done]｜新建｜"))).toBe(true);
   });
 
   it("kimi：失败的命令标红（isError 在 result 里），出错卡与中断分隔俱全", () => {
@@ -205,12 +206,15 @@ describe("五家回放：真实会话样本 → 解析 → 归并 → 渲染", (
     expect(lines).toContain("分隔｜已中断");
   });
 
+  const OP_VERBS = new Set(Object.values(zh.chat.editOp));
   it("五家同类工具落到同一个展示组件：动作词与类别标记一致", () => {
     const kinds = new Map<string, Set<string>>();
     for (const agent of REPLAY_AGENTS) {
       const { container } = replay(agent);
       for (const verb of container.querySelectorAll<HTMLElement>(".chat-tool-verb")) {
         const kind = verb.getAttribute("data-kind") ?? "";
+        // 文件修改卡按这次对文件做了什么另有动作词（新建/删除/改名/编辑失败），不算类别不一致。
+        if (OP_VERBS.has(verb.textContent ?? "")) continue;
         if (!kinds.has(kind)) kinds.set(kind, new Set());
         kinds.get(kind)!.add(verb.textContent ?? "");
       }

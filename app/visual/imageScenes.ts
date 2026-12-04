@@ -7,6 +7,7 @@
 //   main：单张带说明、多张相册、长图、小图标、正在发送
 //   states：四种失败、工具行缩略图（截图、读图、写出图片）、正文 Markdown 图片（成功、失败、加载中）
 //   real-<家>：五家真机发图（与截图）样本经后端真实解析的产物，见下方 REAL_SAMPLES。
+import { editSceneItems } from "./editScenes";
 import type { ChatItem } from "../src/api";
 import { FIXED_NOW } from "./fixtures";
 import composerFrames from "../src/test/fixtures/composer-frames.json";
@@ -218,6 +219,7 @@ const ref = (sub: string, name: string) => `[Image: source: ${ROOT}\\${sub}\\${n
 
 export function imageSceneItems(part: string, lang: Lang): { items: ChatItem[]; running: boolean } {
   if (part.startsWith("real-")) return { items: realItems(part.slice("real-".length)), running: false };
+  if (part === "edits") return { items: editSceneItems(lang, new Date(FIXED_NOW - 120_000).toISOString()) as ChatItem[], running: false };
   const zh = lang === "zh";
   const at = (s: number) => new Date(FIXED_NOW - s * 1000).toISOString();
   const say = (id: string, s: number, text: string) => ({ type: "assistant_text", id, timestamp: at(s), text }) as unknown as ChatItem;

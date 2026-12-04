@@ -1342,6 +1342,9 @@ export const zh = {
     diffOpenWith: "打开方式",
     diffOpenWithDefault: "系统默认应用",
     diffCopyPath: "复制路径",
+    // 文件修改卡的动作词：按这次修改对文件做了什么（新建/删除/改名），改失败的写明没改成。
+    editOp: { add: "新建", delete: "删除", move: "改名", failed: "编辑失败" } as Record<"add" | "delete" | "move" | "failed", string>,
+    editFiles: (n: number) => `${n} 个文件`,
     diffReveal: "在文件管理器中显示",
     diffBack: "返回",
     screenshot: "截图",
