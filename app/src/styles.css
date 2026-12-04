@@ -6962,8 +6962,9 @@ button.chat-image-chip.is-gated:hover > .chat-image-chip-reason { color: var(--c
 /* 回合栏（「用时 1 分 3 秒」）：紧贴用户消息，整行带底线，兼作回合分隔、用时与展开开关（回合状态栏的做法
    取自 Orca native-chat 的 NativeChatWorkingStatus，MIT）。上移半个回合间距贴住用户消息：用户页脚
    在桌面上是悬停才显示的空行，不收这段，栏和问题之间会空出一大截（2026-12-04 打样实拍）。 */
-.turn-fold.is-reply { margin: calc(var(--chat-turn-gap) / -2 - var(--sp-12)) 0 var(--chat-block-gap); border-bottom: var(--hairline) solid var(--cc-border); }
-.turn-fold.is-reply > .turn-fold-head { width: 100%; min-height: calc(32px * var(--cc-ui)); padding: var(--sp-4) 0; border-radius: 0; color: var(--cc-text-faint); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+/* 底线画在栏头下：展开后整个回合（含回答）排在栏里，线挂在容器上会跑到回答下面。 */
+.turn-fold.is-reply { margin: calc(var(--chat-turn-gap) / -2 - var(--sp-12)) 0 var(--chat-block-gap); }
+.turn-fold.is-reply > .turn-fold-head { border-bottom: var(--hairline) solid var(--cc-border); width: 100%; min-height: calc(32px * var(--cc-ui)); padding: var(--sp-4) 0; border-radius: 0; color: var(--cc-text-faint); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .turn-fold.is-reply > .turn-fold-head:hover { background: transparent; color: var(--cc-text-dim); }
 .turn-fold.is-reply > .turn-fold-head > .chat-tool-chevron { margin-left: auto; }
 .turn-fold.is-reply > .turn-fold-body { padding: var(--sp-6) 0 var(--sp-4); }

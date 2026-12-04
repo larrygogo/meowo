@@ -1,21 +1,16 @@
 // 回合的产出物与提问回执：回合结束后它们不跟过程一起折叠。
 //
-// 交付物（发来的图、嵌入的页面、交的文件、改前改后对照）是这一回合交给人的结果，挪到最后的回答下面；
-// 原来的位置只留一行记录，展开过程时不会把同一张卡再画一遍。提问（Claude 的 AskUserQuestion、方案卡、
+// 交付物（发来的图、嵌入的页面、交的文件、改前改后对照）是这一回合交给人的结果：回合栏收起时排到最后的回答下面，
+// 展开时回到原位。提问（Claude 的 AskUserQuestion、方案卡、
 // 小表单）的回执留在回答前面，带上引出问题的那段话：折起来以后读得出「问了什么、你答了什么、最后结论」。
 // 回合还在跑时一律原位显示，整理只发生在回合结束之后，只动显示、不动记录（终端会话与对话会话共用）。
-import { memo, useContext } from "react";
+import { memo } from "react";
 import { useT } from "../../i18n";
-import type { Dict } from "../../i18n/zh";
 import { parseAskUserQuestions } from "./askUserQuestion";
-import { ChatCwdContext, relativize } from "./ToolActivity";
-import { fileNameOf, sentImageArgs, sentImageReceipt } from "./ChatImage";
+import { sentImageReceipt } from "./ChatImage";
 import { parseCompareReceipt } from "./CompareCard";
-import { parseChoicesReceipt } from "./ChoiceCard";
 import { parseFileReceipt } from "./FileCard";
-import { parseFormReceipt } from "./FormCard";
 import { CHOICES_TOOL, COMPARE_TOOL, FILE_TOOL, FORM_TOOL, VIEW_TOOL } from "./imageTools";
-import { ToolDisclosure } from "./ToolDisclosure";
 import { useToolRunState } from "./toolState";
 import type { ToolCall, ToolOutcome } from "./toolSteps";
 import { parseViewReceipt } from "./ViewCard";
@@ -58,51 +53,6 @@ export function sortDeliverables<T>(list: readonly T[], kindOf: (entry: T) => De
 export function isAskTool(item: { name: string }): boolean {
   return item.name === ASK_TOOL || item.name === CHOICES_TOOL || item.name === FORM_TOOL;
 }
-
-/** 卡片挪走后原位那一行写什么：文件名、页面标题、图的说明。读不出就只留动作词。 */
-function stubSummary(item: ToolCall, result: ToolOutcome | undefined, cwd: string | null): string {
-  const text = result && !result.is_error ? result.text : "";
-  if (item.name === FILE_TOOL) return (text && parseFileReceipt(text)?.name) || "";
-  if (item.name === VIEW_TOOL) return (text && parseViewReceipt(text)?.title) || "";
-  if (item.name === COMPARE_TOOL) return (text && parseCompareReceipt(text)?.summary?.caption) || "";
-  if (item.name === CHOICES_TOOL) return (text && parseChoicesReceipt(text)?.question) || "";
-  if (item.name === FORM_TOOL) return (text && parseFormReceipt(text)?.title) || "";
-  if (item.name === ASK_TOOL) return askQuestions(item)[0] ?? "";
-  const { source, caption } = sentImageArgs(item);
-  return caption ?? (source ? fileNameOf(relativize(source, cwd)) : "");
-}
-
-function stubVerb(item: ToolCall, t: Dict): string {
-  const names = t.chat.liftedVerb;
-  if (item.name === FILE_TOOL) return names.file;
-  if (item.name === VIEW_TOOL) return names.view;
-  if (item.name === COMPARE_TOOL) return names.compare;
-  if (item.name === CHOICES_TOOL) return names.choices;
-  if (item.name === FORM_TOOL) return names.form;
-  if (item.name === ASK_TOOL) return names.ask;
-  return names.image;
-}
-
-/** 挪到别处显示的卡片在原位留下的一行：和工具行同一个外壳，不能展开，行尾注明「见下方」（挪到了折叠外面）。 */
-export const LiftedStub = memo(function LiftedStub({ item, result }: { item: ToolCall; result?: ToolOutcome }) {
-  const t = useT();
-  const cwd = useContext(ChatCwdContext);
-  const summary = stubSummary(item, result, cwd);
-  return (
-    <ToolDisclosure
-      item={item}
-      result={result}
-      summary={
-        <>
-          <span className="chat-tool-verb" data-kind={item.kind}>{stubVerb(item, t)}</span>
-          {summary && <span className="chat-tool-summary">{summary}</span>}
-          <span className="chat-tool-count">{t.chat.liftedBelow}</span>
-        </>
-      }
-      body={null}
-    />
-  );
-});
 
 /** AskUserQuestion 调用里的题目原文。参数被截断、解析不了时为空。 */
 export function askQuestions(item: { summary: string }): string[] {

@@ -37,7 +37,7 @@ import { FormMessage, parseFormReceipt } from "./FormCard";
 import { looksLikeCardReply, parseFormAnswer, type FormCardText } from "./formReply";
 import { parseChoiceAnswer, type ChoiceCardText } from "./choiceReply";
 import { CompareMessage } from "./CompareCard";
-import { AskMessage, deliveredKind, isAskTool, LiftedStub, sortDeliverables, ASK_TOOL, type DeliverableKind } from "./turnOutputs";
+import { AskMessage, deliveredKind, isAskTool, sortDeliverables, ASK_TOOL, type DeliverableKind } from "./turnOutputs";
 
 type SubagentOutcomeInfo = NonNullable<ToolResultItem["subagent"]>;
 
@@ -69,8 +69,9 @@ type BlockRec = {
   daySep: boolean;
   reply: number | null;
   fold: { at: number; id: string; durationMs: number | null } | null;
-  /// 回合折叠时要挪出折叠的节点（下标指 nodes）：交付卡挪到回答下面，提问回执和引出它的那段话留在回答前面，
-  /// 原位换成 stub 一行。text 只是候选：同一块里有提问时才跟着挪。见 turnOutputs.tsx。
+  /// 回合折叠收起时还要露出来的节点（下标指 nodes）：交付卡（排到回答下面）、提问回执、子任务块、计划卡；
+  /// text 只是候选：同一块里有提问、或按规则算回答的一部分时才露出。keep 带 alt 的是收在过程块里的子任务，
+  /// 收起时单独画一份（过程块本身不露出）。见文件末尾的拼装和 turnOutputs.tsx。
   lifts: Lift[];
   /// 正文在 nodes 里到哪为止（之后是改动汇总与页脚）；只有整段回复的最后一块有意义。
   bodyEnd: number;
@@ -80,8 +81,9 @@ type BlockRec = {
 };
 
 type Lift =
-  | { at: number; kind: "deliver"; rank: DeliverableKind; stub: JSX.Element }
-  | { at: number; kind: "ask"; stub: JSX.Element }
+  | { at: number; kind: "deliver"; rank: DeliverableKind }
+  | { at: number; kind: "ask" }
+  | { at: number; kind: "keep"; alt?: JSX.Element }
   | { at: number; kind: "text" };
 
 /// 时间与整段复制统一收在回合末尾，对齐 Kimi 的大段回复结构。
@@ -395,9 +397,24 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
       index = next;
       continue;
     }
+    // 子任务块不跟着回合折叠收起：派了几个、结果如何常常就是这一回合的主要产出（Orca native-chat 的
+    // outlivesTurn 同理，MIT）。单独一行的原样露出；收在过程块里的，收起时另画一份。
+    const delegations = processItems.filter((entry): entry is ToolUseItem => entry.type === "tool_use" && isSubagentDelegation(entry, outcomes));
     if (units === 1) {
+      if (delegations.length > 0) record.lifts.push({ at: record.nodes.length, kind: "keep" });
       record.nodes.push(...renderProcess());
     } else if (units > 1) {
+      for (const entry of delegations) {
+        record.lifts.push({
+          at: record.nodes.length,
+          kind: "keep",
+          alt: (
+            <TurnLiveContext.Provider key={`keep-${entry.id}`} value={blockActivity}>
+              <SubagentBlock sessionId={sessionId} item={entry} outcome={outcomes.get(entry.id)} settled={settledAt.has(entry.id)} finishedAt={finishedTs.get(entry.id) ?? null} />
+            </TurnLiveContext.Provider>
+          ),
+        });
+      }
       record.nodes.push(
         <TurnFold
           key={`fold-${turnItems[0].id}`}
@@ -433,15 +450,15 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
       // 出错卡只有在它就是时间线末尾时才给「继续」（后面已有新内容的旧错误不必再续）。
       const latest = entry.type === "turn_error" && next >= items.length && entry === bodyItems[bodyItems.length - 1];
       if (entry.type === "tool_use" && isPlanNote(entry)) {
+        // 计划卡说明这一回合要做什么，不收（同 Orca 的 explainsTurn）。
+        record.lifts.push({ at: record.nodes.length, kind: "keep" });
         record.nodes.push(<PlanNote key={entry.id} item={entry} />);
         continue;
       }
       if (entry.type === "tool_use") {
         const deliver = deliveredKind(entry, results.get(entry.id));
-        // 放进平铺容器：和过程里的工具行同一档字体、同一条左轴（不放进去会落到通用 .chat-tool 样式，等宽、多缩进一截）。
-        const stub = <div className="chat-flat-steps" key={`stub-${entry.id}`}><TurnLiveContext.Provider value={blockActivity}><LiftedStub item={entry} result={results.get(entry.id)} /></TurnLiveContext.Provider></div>;
-        if (deliver) record.lifts.push({ at: record.nodes.length, kind: "deliver", rank: deliver, stub });
-        else if (isAskTool(entry)) record.lifts.push({ at: record.nodes.length, kind: "ask", stub });
+        if (deliver) record.lifts.push({ at: record.nodes.length, kind: "deliver", rank: deliver });
+        else if (isAskTool(entry)) record.lifts.push({ at: record.nodes.length, kind: "ask" });
         // 发图、对照的「正在发送」「已中断」取决于这一段的活动态，与工具行同一个来源。
         record.nodes.push(
           <TurnLiveContext.Provider key={entry.id} value={blockActivity}>
@@ -486,16 +503,14 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
       if (copyText) {
         record.nodes.push(<TurnFooter key={`foot-${turnItems[0].id}`} text={copyText} timestamp={turnItems[turnItems.length - 1]?.timestamp ?? null} />);
       }
-      // 回合级折叠(对照 Kimi):回复已结束(运行中不折,过程要看得见)、最后一段有正文、
-      // 正文之前确实有东西可收(前面还有别的段,或本段有思考/工具)。
-      // 运行中不折：这段回复在末尾，或者它后面只隔着插话、仍属于正在进行的回合。
+      // 回合级折叠(对照 Kimi):回复已结束(运行中不折,过程要看得见)、正文之前确实有东西可收
+      //(前面还有别的段,或本段有思考/工具)。运行中不折：这段回复在末尾，或者它后面只隔着插话、仍属于正在进行的回合。
+      // 只干活没说话的回复也折（原先要求最后一段有正文）：一串命令铺开占半屏，收成「用时 …」一行，
+      // 前面说过的最后一段话照样留在外面（Orca native-chat 的 nativeChatTurnFold 同理，MIT）。
       const settled = blockActivity === "idle";
-      const finalText = bodyItems.some((entry) => (entry.type === "assistant_text" || entry.type === "assistant_delta") && entry.text.trim());
       const replyStart = record.reply ?? index;
       const hasEarlier = replyStart < index;
-      // 没有收尾的话、只交了文件或图的回复也折：交付卡就是这一回合的结果，过程照样收起来（挪卡见拼装）。
-      const delivered = !finalText && items.slice(replyStart, next).some((entry) => entry.type === "tool_use" && deliveredKind(entry, results.get(entry.id)) !== null);
-      if (foldTurns && settled && (finalText || delivered) && (hasEarlier || bodyAt > (record.daySep ? 1 : 0))) {
+      if (foldTurns && settled && (hasEarlier || bodyAt > (record.daySep ? 1 : 0))) {
         // 时长从用户发出那句算起(没有就从回复第一条),到这段回复最后一条。
         const asked = items[replyStart - 1];
         const fromStamp = Date.parse((asked?.type === "user_text" ? asked.timestamp : null) ?? items[replyStart].timestamp ?? "");
@@ -522,51 +537,58 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
       at = end;
       continue;
     }
-    const seps: JSX.Element[] = [];
-    const folded: JSX.Element[] = [];
-    // 前面几段话哪些留在外面（规则同 Orca native-chat 的 nativeChatTurnAnswerRows，MIT）：后面紧跟着干活的
-    // 那段是过程里的旁白，收起；紧接着又说了一段的（中间没干活）留着；被思考切成两半的回答，后半段留着
-    // 前半段也留着。从后往前推：最后一块就是回答。原先除最后一段外一律收起，回答被思考切开时前半截
-    // 跟着折进去了（2026-12-04 用户：「怎么还会把正文折叠」）。
+    // 前面几段话哪些留在外面（规则同 Orca native-chat 的 nativeChatTurnAnswerRows，MIT）：回答是最后一段话
+    //（最后一块没说话时，往前找最近说过话的那块）；它之前紧跟着干活的那段是旁白，收起；紧接着又说了一段的
+    //（中间没干活）留着；被思考切成两半的回答，后半段留着前半段也留着。原先除最后一段外一律收起，回答被思考
+    // 切开时前半截跟着折进去了（2026-12-04 用户：「怎么还会把正文折叠」）。
+    const textIn = (block: BlockRec, from: number, to: number) => block.lifts.some((lift) => lift.kind === "text" && lift.at >= from && lift.at < to);
+    let answer = textIn(last, last.fold.at, last.bodyEnd) ? end - 1 : -1;
+    if (answer < 0) for (let k = end - 1; k >= at && answer < 0; k -= 1) if (blocks[k].after !== null) answer = k;
     const keptText = new Set<number>();
-    let nextKept = true;
-    for (let k = end - 2; k >= at; k -= 1) {
-      const after = blocks[k].after;
-      const kept: boolean = after !== null && !after.work && (!after.thought || nextKept);
-      if (kept) keptText.add(k);
-      nextKept = kept;
+    if (answer >= 0) {
+      keptText.add(answer);
+      let nextKept = true;
+      for (let k = answer - 1; k >= at; k -= 1) {
+        const after = blocks[k].after;
+        const kept: boolean = after !== null && !after.work && (!after.thought || nextKept);
+        if (kept) keptText.add(k);
+        nextKept = kept;
+      }
     }
-    // 挪出折叠的：留着的话、提问（连同同一块里引出它的话）按先后排在回答前面；交付卡收齐后按种类排在回答下面。
-    const asks: JSX.Element[] = [];
-    const delivered: { node: JSX.Element; rank: DeliverableKind }[] = [];
+    // 展开时整段按原顺序画（full）；收起时只画露出来的（shown），交付卡收齐后按种类排在回答下面（cards）。
+    const seps: JSX.Element[] = [];
+    const full: JSX.Element[] = [];
+    const shown: JSX.Element[] = [];
+    const cards: { node: JSX.Element; rank: DeliverableKind }[] = [];
+    let hidden = 0;
     for (let k = at; k < end; k += 1) {
       const block = blocks[k];
-      const own = k === end - 1 ? block.nodes.slice(0, last.fold.at) : block.nodes;
-      const lifts = new Map<number, Lift>();
-      for (const lift of block.lifts) if (lift.at < own.length) lifts.set(lift.at, lift);
+      const own = k === end - 1 ? block.nodes.slice(0, block.bodyEnd) : block.nodes;
       const asksHere = block.lifts.some((lift) => lift.kind === "ask" && lift.at < own.length);
       own.forEach((node, i) => {
         if (i === 0 && block.daySep) { seps.push(node); return; }
-        const lift = lifts.get(i);
-        if (lift?.kind === "deliver") { folded.push(lift.stub); delivered.push({ node, rank: lift.rank }); return; }
-        if (lift?.kind === "ask") { folded.push(lift.stub); asks.push(node); return; }
-        if (lift?.kind === "text" && (asksHere || keptText.has(k))) { asks.push(node); return; }
-        folded.push(node);
+        full.push(node);
+        const lifts = block.lifts.filter((lift) => lift.at === i);
+        const deliver = lifts.find((lift) => lift.kind === "deliver");
+        if (deliver) { cards.push({ node, rank: deliver.rank }); return; }
+        const alts = lifts.flatMap((lift) => (lift.kind === "keep" && lift.alt ? [lift.alt] : []));
+        const keep = (k === end - 1 && i >= last.fold!.at)
+          || lifts.some((lift) => lift.kind === "ask" || (lift.kind === "keep" && !lift.alt)
+            || (lift.kind === "text" && (asksHere || keptText.has(k))));
+        if (keep) { shown.push(node); return; }
+        shown.push(...alts);
+        hidden += 1;
       });
     }
-    // 留在外面的最后一块：正文里的交付卡也挪到回答后面（它可能排在收尾那段话前面），改动汇总和页脚之前。
-    const visible: JSX.Element[] = [];
-    const lastLifts = new Map(last.lifts.map((lift) => [lift.at, lift]));
-    for (let i = last.fold.at; i < last.bodyEnd; i += 1) {
-      const lift = lastLifts.get(i);
-      if (lift?.kind === "deliver") delivered.push({ node: last.nodes[i], rank: lift.rank });
-      else visible.push(last.nodes[i]);
-    }
     nodes.push(...seps);
-    if (folded.length > 0) {
-      nodes.push(<ReplyFold key={`reply-${last.fold.id}`} id={last.fold.id} durationMs={last.fold.durationMs}>{folded}</ReplyFold>);
+    if (hidden === 0) {
+      // 没有要收的（只剩回答、卡片）：不出栏，原样排。
+      nodes.push(...full);
+    } else {
+      const outside = [...shown, ...sortDeliverables(cards, (entry) => entry.rank).map((entry) => entry.node)];
+      nodes.push(<ReplyFold key={`reply-${last.fold.id}`} id={last.fold.id} durationMs={last.fold.durationMs} outside={outside}>{full}</ReplyFold>);
     }
-    nodes.push(...asks, ...visible, ...sortDeliverables(delivered, (entry) => entry.rank).map((entry) => entry.node), ...last.nodes.slice(last.bodyEnd));
+    nodes.push(...last.nodes.slice(last.bodyEnd));
     at = end;
   }
   // 折叠块的开合按会话各记一份（最近 4 个会话），切走再回来原样还原，见 foldMemory。

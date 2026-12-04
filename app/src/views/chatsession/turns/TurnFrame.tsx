@@ -7,7 +7,7 @@ import { ReplyFold, TurnFold } from "../../chat/TurnFold";
 import { isImageMessage } from "../../chat/imageTools";
 import type { ProcessStep } from "../../chat/toolSteps";
 import { TurnLiveContext, type TurnActivity } from "../../chat/toolState";
-import { deliveredKind, isAskTool, LiftedStub, sortDeliverables, type DeliverableKind } from "../../chat/turnOutputs";
+import { deliveredKind, isAskTool, sortDeliverables, type DeliverableKind } from "../../chat/turnOutputs";
 import { journalProcessStep, journalToolStep } from "../journalSteps";
 import { lastTextIndex, turnDurationMs, type TurnView } from "../projection";
 import type { RowRegistry } from "../rows/registry";
@@ -32,83 +32,73 @@ function sameTurn(a: Props, b: Props): boolean {
 export const TurnFrame = memo(function TurnFrame({ turn, activity, foldTurns, renderRow }: Props) {
   const done = !turn.running;
   const answerAt = answerIndex(turn);
-  // 回合结束后挪到别处显示的卡片（见 turnOutputs.tsx）：交付卡挪到回答下面，提问回执留在折叠外面；
-  // 原位换成一行记录。还在跑时一律原位显示。
-  const lifted = new Map<string, { kind: "deliver"; rank: DeliverableKind } | { kind: "ask" }>();
-  if (done) {
-    for (const segment of turn.segments) {
-      if (segment.kind !== "process") continue;
-      for (const item of segment.items) {
-        const step = journalToolStep(item);
-        if (!step || step.call.subagent) continue;
-        const rank = deliveredKind(step.call, step.result);
-        if (rank) lifted.set(item.id, { kind: "deliver", rank });
-        else if (isAskTool(step.call)) lifted.set(item.id, { kind: "ask" });
-      }
-    }
-  }
-  const rowFor = (item: JournalItem): ReactNode => {
-    if (!lifted.has(item.id)) return renderRow(item);
-    const step = journalToolStep(item);
-    return step ? <LiftedStub item={step.call} result={step.result} /> : null;
-  };
-  // 每个节点记下能不能收进回合折叠：提问（答过的提问请求、方案卡、表单）和紧挨在它前面引出它的那段话不收。
-  type Entry = { node: ReactNode; keep: boolean; segment: number };
+  // 每个节点记下回合折叠收起时露不露出来：fold 收起；keep 露出（回答、提问回执和引出它的话、子任务、计划、
+  // 提示行）；card 是交付卡，收起时排到回答下面。展开时全部按原顺序画。
+  // 过程片段里的交付卡、提问、子任务从过程块里拆出来单独成行（和终端会话一样，它们不是工作过程）：
+  // 留在过程块里的话，过程块一收起它们就跟着看不见了。
+  type Mode = "fold" | "keep" | "card";
+  type Entry = { node: ReactNode; mode: Mode; segment: number; ask?: boolean; rank?: DeliverableKind };
   const entries: Entry[] = [];
-  const delivered: { node: ReactNode; rank: DeliverableKind }[] = [];
-  let foldEnd = -1;
   let foldStart = -1;
   turn.segments.forEach((segment, index) => {
-    if (index === answerAt) foldEnd = entries.length;
     if (foldStart < 0 && segment.kind !== "user") foldStart = entries.length;
     if (segment.kind === "process") {
-      entries.push({ node: <ProcessSegment key={`p-${segment.items[0].id}`} items={segment.items} activity={activity} renderRow={rowFor} />, keep: false, segment: index });
+      let run: JournalItem[] = [];
+      const flush = () => {
+        if (run.length === 0) return;
+        entries.push({ node: <ProcessSegment key={`p-${run[0].id}`} items={run} activity={activity} renderRow={renderRow} />, mode: "fold", segment: index });
+        run = [];
+      };
       for (const item of segment.items) {
-        const lift = lifted.get(item.id);
-        if (lift?.kind === "deliver") delivered.push({ node: <Fragment key={`lift-${item.id}`}>{renderRow(item)}</Fragment>, rank: lift.rank });
-        else if (lift?.kind === "ask") entries.push({ node: <Fragment key={`lift-${item.id}`}>{renderRow(item)}</Fragment>, keep: true, segment: index });
+        const step = journalToolStep(item);
+        const rank = step && !step.call.subagent && done ? deliveredKind(step.call, step.result) : null;
+        const ask = !!step && !step.call.subagent && isAskTool(step.call);
+        const delegated = !!step?.call.subagent;
+        if (!rank && !ask && !delegated && !(step && isImageMessage(step.call))) {
+          run.push(item);
+          continue;
+        }
+        flush();
+        const node = <Fragment key={`own-${item.id}`}>{renderRow(item)}</Fragment>;
+        entries.push(rank ? { node, mode: "card", segment: index, rank } : { node, mode: ask || delegated ? "keep" : "fold", segment: index, ask });
       }
+      flush();
     } else {
-      entries.push({ node: <Fragment key={segment.item.id}>{renderRow(segment.item)}</Fragment>, keep: askedHere(segment), segment: index });
+      const keep = index === answerAt || segment.kind === "plan" || segment.kind === "notice" || askedHere(segment);
+      entries.push({ node: <Fragment key={segment.item.id}>{renderRow(segment.item)}</Fragment>, mode: keep ? "keep" : "fold", segment: index, ask: askedHere(segment) });
     }
   });
   // 引出提问的话：提问前面最近的一段正文（中间只隔着过程）。
-  for (const asked of entries.filter((entry) => entry.keep)) {
+  for (const asked of entries.filter((entry) => entry.ask)) {
     for (let back = asked.segment - 1; back >= 0; back -= 1) {
       const kind = turn.segments[back].kind;
       if (kind === "text") {
-        for (const entry of entries) if (entry.segment === back) entry.keep = true;
+        for (const entry of entries) if (entry.segment === back) entry.mode = "keep";
         break;
       }
       if (kind !== "process") break;
     }
   }
-  // 前面几段话里留在外面的：连着说的、被思考切开的回答（规则见 keptTexts）。放在提问之后标：它们不是提问，
-  // 不往前找引子。
+  // 前面几段话里留在外面的：连着说的、被思考切开的回答（规则见 keptTexts）。
   const kept = keptTexts(turn.segments, answerAt);
-  for (const entry of entries) if (kept.has(entry.segment)) entry.keep = true;
+  for (const entry of entries) if (kept.has(entry.segment) && turn.segments[entry.segment].kind === "text") entry.mode = "keep";
   const tails = done ? turnTails.map(({ key, Component }) => <Component key={key} turn={turn} />) : [];
-  const cards = sortDeliverables(delivered, (entry) => entry.rank).map((entry) => entry.node);
-  // 交付卡排在回答后面；没有回答的回合排在最后，交付卡就是这一回合的结果。
-  const answerEntry = foldEnd >= 0 ? foldEnd : -1;
-  const placeCards = (list: ReactNode[], afterIndex: number): ReactNode[] =>
-    afterIndex < 0 ? [...list, ...cards] : [...list.slice(0, afterIndex + 1), ...cards, ...list.slice(afterIndex + 1)];
-  // 回合级折叠：已结束、回答之前确实有过程。没有回答但交了东西的回合整段收起，只留交付卡。用户的话留在外面。
-  const cut = foldEnd >= 0 ? foldEnd : cards.length > 0 ? entries.length : -1;
   let body: ReactNode[];
-  if (foldTurns && done && foldStart >= 0 && cut > foldStart) {
-    const inside = entries.slice(foldStart, cut);
-    const kept = inside.filter((entry) => entry.keep).map((entry) => entry.node);
-    const folded = inside.filter((entry) => !entry.keep).map((entry) => entry.node);
+  const inside = foldStart >= 0 ? entries.slice(foldStart) : [];
+  // 回合级折叠：已结束、确实有要收的。只干活没说话的回合也收（原先要有回答或交付卡）：一串命令铺开占半屏，
+  // 收成「用时 …」一行（Orca native-chat 的 nativeChatTurnFold 同理，MIT）。用户的话留在外面。
+  if (foldTurns && done && inside.some((entry) => entry.mode === "fold")) {
     const head = entries.slice(0, foldStart).map((entry) => entry.node);
-    const rest = entries.slice(cut).map((entry) => entry.node);
-    const fold = folded.length > 0
-      ? [<ReplyFold key="reply-fold" id={turn.key} durationMs={turnDurationMs(turn)}>{folded}</ReplyFold>]
-      : [];
-    const before = [...head, ...fold, ...kept];
-    body = placeCards([...before, ...rest], foldEnd >= 0 ? before.length : -1);
+    const shown = inside.filter((entry) => entry.mode === "keep");
+    const cards = sortDeliverables(inside.filter((entry) => entry.mode === "card"), (entry) => entry.rank!).map((entry) => entry.node);
+    // 交付卡排在回答后面；没有回答的回合排在最后，交付卡就是这一回合的结果。
+    const answer = shown.findIndex((entry) => entry.segment === answerAt);
+    const outside = answer < 0
+      ? [...shown.map((entry) => entry.node), ...cards]
+      : [...shown.slice(0, answer + 1).map((entry) => entry.node), ...cards, ...shown.slice(answer + 1).map((entry) => entry.node)];
+    body = [...head, <ReplyFold key="reply-fold" id={turn.key} durationMs={turnDurationMs(turn)} outside={outside}>{inside.map((entry) => entry.node)}</ReplyFold>];
   } else {
-    body = placeCards(entries.map((entry) => entry.node), answerEntry >= 0 ? answerEntry : -1);
+    body = entries.map((entry) => entry.node);
   }
   return <TurnLiveContext.Provider value={turn.running ? activity : "idle"}>{body}{tails}</TurnLiveContext.Provider>;
 }, sameTurn);

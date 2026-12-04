@@ -54,16 +54,15 @@ describe("交付卡不跟过程一起折叠", () => {
     say("a3", 20, "装好后这样试。"),
   ];
 
-  it("回合结束：文件卡挪到最后的回答下面，过程里原位只留一行「见下方」", () => {
+  it("回合结束：收起时文件卡在最后的回答下面；展开后整个回合按原顺序排回来，卡在原位", () => {
     const root = show(reply);
     expect(order(root)).toEqual(["回合栏", "正文:装好后这", "文件卡"]);
     fireEvent.click(root.querySelector<HTMLElement>(".turn-fold.is-reply > .turn-fold-head")!);
-    for (const head of root.querySelectorAll<HTMLElement>(".turn-fold-body .turn-fold:not(.is-open) > .turn-fold-head")) fireEvent.click(head);
-    const stub = [...root.querySelectorAll(".turn-fold-body details.chat-tool")].find((row) => row.textContent?.includes("Meowo_setup.exe"));
-    expect(stub?.textContent).toContain("发送文件");
-    expect(stub?.textContent).toContain("见下方");
-    // 展开过程时不会再画一张同样的卡。
+    const inside = [...root.querySelectorAll<HTMLElement>(".turn-fold.is-reply > .turn-fold-body > .chat-message.is-assistant, .turn-fold.is-reply > .turn-fold-body .chat-file")]
+      .map((el) => el.matches(".chat-file") ? "文件卡" : `正文:${el.textContent?.trim().slice(0, 4)}`);
+    expect(inside).toEqual(["正文:开始编译", "正文:编好了，", "文件卡", "正文:装好后这"]);
     expect(root.querySelectorAll(".chat-file")).toHaveLength(1);
+    expect(root.textContent).not.toContain("见下方");
   });
 
   it("回合还在跑：文件卡原位显示，不留「见下方」", () => {
@@ -89,7 +88,18 @@ describe("交付卡不跟过程一起折叠", () => {
     const failed = reply.map((entry) => entry.id === "f1-r" ? done("f1", 12, "文件不存在：C:/x/Meowo_setup.exe", true) : entry);
     const root = show(failed);
     expect(order(root)).toEqual(["回合栏", "正文:装好后这"]);
-    expect(root.textContent).not.toContain("见下方");
+  });
+
+  it("只干活没说话的回复也收起；之前说过的最后一段话留在外面", () => {
+    const items: ChatItem[] = [
+      user("u1", 0, "格式化一下"),
+      say("a1", 1, "我跑一下格式化。"),
+      ...run("b1", 2, "bun run fmt"),
+      ...run("b2", 5, "git diff --stat"),
+    ];
+    const root = show(items);
+    expect(order(root)).toEqual(["回合栏", "正文:我跑一下"]);
+    expect(root.querySelector(".turn-fold.is-reply .chat-flat-steps")).toBeNull();
   });
 
   it("没开「消息自动折叠」：文件卡照旧原位显示", () => {
@@ -189,5 +199,27 @@ describe("哪几段话留在回合栏外面（同 Orca 的 nativeChatTurnAnswerR
       say("a2", 6, "修好了。"),
     ];
     expect(order(show(items))).toEqual(["回合栏", "正文:修好了。"]);
+  });
+});
+
+// 子任务块不跟着回合折叠收起（Orca native-chat 的 outlivesTurn）：派了几个、结果如何常常就是这一回合的产出。
+describe("子任务块留在回合栏外面", () => {
+  it("收在过程块里的子任务，收起时单独露出来；展开后回到过程块里，不画两份", () => {
+    const task = { ...call("s1", 3, "Agent", "other", JSON.stringify({ description: "查调用方" })), subagent: { description: "查调用方", agent_type: null, count: 1 } } as ChatItem;
+    const items: ChatItem[] = [
+      user("u1", 0, "改个函数名"),
+      say("a1", 1, "先查一下谁在用。"),
+      ...run("b1", 2, "rg oldName"),
+      task,
+      done("s1", 20, "找到 3 处"),
+      ...run("b2", 21, "bun run test"),
+      say("a2", 30, "改好了。"),
+    ];
+    const root = show(items);
+    const outside = [...root.querySelectorAll(".chat-subagent")].filter((el) => !el.closest(".turn-fold-body"));
+    expect(outside).toHaveLength(1);
+    expect(order(root)).toEqual(["回合栏", "正文:改好了。"]);
+    fireEvent.click(root.querySelector<HTMLElement>(".turn-fold.is-reply > .turn-fold-head")!);
+    expect(root.querySelectorAll(".chat-subagent").length).toBeLessThanOrEqual(1);
   });
 });

@@ -77,11 +77,15 @@ function interruptedCount(tools: ToolStep[]): number {
 /// 之前的全部工作过程（思考、工具、活动汇总、中途的话）收成「用时 2 分 13 秒」一行，整行带底线，
 /// 兼作回合分隔（回合状态栏的做法取自 Orca native-chat 的 NativeChatWorkingStatus，MIT）。
 /// 只在回合结束后由 Transcript 套上；运行中不套，过程照常平铺。默认收起，开合按回复记忆。
-export function ReplyFold({ id, durationMs, children }: { id: string; durationMs: number | null; children: ReactNode }) {
+///
+/// 收起和展开画的是两份：收起时只画 `outside`（回答、提问回执、子任务、计划，交付卡排在回答下面），排在栏下面；
+/// 展开时画 `children`，整个回合按发生顺序原样排回来（卡片回到原位）。原先是把过程搬进栏里、留下的东西排在栏后，
+/// 展开后先后顺序是乱的（做法取自 Orca native-chat 的 native-chat-turn-fold：折叠只是不画某些行，行不挪位，MIT）。
+export function ReplyFold({ id, durationMs, outside = null, children }: { id: string; durationMs: number | null; outside?: ReactNode; children: ReactNode }) {
   const t = useT();
   const [open, setOpen] = useRememberedOpen(`reply:${id}`, false);
   const summary = durationMs !== null && durationMs >= 1000 ? t.chat.replyWorked(durationText(durationMs, t)) : t.chat.turnWorked;
-  return (
+  const fold = (
     <div className={"turn-fold is-reply" + (open ? " is-open" : "")}>
       <button type="button" className="turn-fold-head" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className="turn-fold-summary">{summary}</span>
@@ -90,6 +94,7 @@ export function ReplyFold({ id, durationMs, children }: { id: string; durationMs
       {open && <div className="turn-fold-body">{children}</div>}
     </div>
   );
+  return open ? fold : <>{fold}{outside}</>;
 }
 
 export const TurnFold = memo(function TurnFold({ id, steps, durationMs, activity = "idle", children }: {

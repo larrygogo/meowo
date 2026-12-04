@@ -55,16 +55,17 @@ describe("对话会话：回合结束后交付卡和提问回执不跟过程一�
     const receipt = root.querySelector(".chat-ask-receipt")!;
     expect(receipt.querySelector(".chat-ask-receipt-title")?.textContent).toBe(QUESTION);
     expect(receipt.querySelector(".chat-ask-receipt-answer")?.textContent).toBe("附");
-    // 展开回合栏：文件卡原位只剩一行记录，同一张卡不画两遍。
+    // 展开回合栏：整个回合按原顺序排回来，文件卡回到原位，同一张卡不画两遍。
     fireEvent.click(root.querySelector<HTMLElement>(".turn-fold.is-reply > .turn-fold-head")!);
-    for (const head of root.querySelectorAll<HTMLElement>(".turn-fold-body .turn-fold:not(.is-open) > .turn-fold-head")) fireEvent.click(head);
+    const inside = [...root.querySelectorAll<HTMLElement>(".turn-fold.is-reply > .turn-fold-body .chat-message.is-assistant, .turn-fold.is-reply > .turn-fold-body .chat-file, .turn-fold.is-reply > .turn-fold-body .chat-ask-receipt")]
+      .map((el) => el.matches(".chat-file") ? "文件卡" : el.matches(".chat-ask-receipt") ? "提问" : `正文:${el.textContent?.trim().slice(0, 4)}`);
+    expect(inside).toEqual(["正文:数据整理", "提问", "文件卡", "正文:报告发你"]);
     expect(root.querySelectorAll(".chat-file")).toHaveLength(1);
-    expect(root.querySelector(".turn-fold-body")?.textContent).toContain("见下方");
   });
 
-  it("没开折叠：文件卡也不再收在过程块里，排到回答下面", () => {
+  it("没开折叠：文件卡不收在过程块里，在原位单独成行", () => {
     const root = render(<JournalTranscript sessionId={9} items={turn("completed")} activity="idle" />).container;
-    expect(order(root)).toEqual(["正文:数据整理", "提问", "正文:报告发你", "文件卡"]);
+    expect(order(root)).toEqual(["正文:数据整理", "提问", "文件卡", "正文:报告发你"]);
   });
 
   it("回合还在跑：文件卡原位显示，没有「见下方」", () => {
