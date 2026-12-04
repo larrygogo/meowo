@@ -2498,6 +2498,8 @@ Connection: close
             "save_delivered_file",
             // 终端路径定位不限 cwd，更不能让手机端触发。
             "reveal_terminal_path",
+            // 探宿主磁盘上任意路径在不在，同理只给桌面（手机端正文里的路径本来就不做成链接）。
+            "terminal_paths_exist",
             "open_attached_terminal",
             "open_chat_window",
             "confirm_dialog",

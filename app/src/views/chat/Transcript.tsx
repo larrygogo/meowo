@@ -1,4 +1,5 @@
 import { memo, useContext, useLayoutEffect, useRef } from "react";
+import { useRecheckPathLinksWhenSettled } from "../pathLinks";
 import { type ChatItem } from "../../api";
 import { collectSubagentReceipts } from "../../chat/reducer";
 import { useT } from "../../i18n";
@@ -139,6 +140,7 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
   /** 设置「消息自动折叠」：已结束的回复只露最终回答，过程收成一行。 */
   foldTurns?: boolean;
 }) {
+  useRecheckPathLinksWhenSettled(activity);
   const t = useT();
   const outerAlive = useContext(SessionAliveContext);
   const sessionAlive = alive ?? outerAlive;

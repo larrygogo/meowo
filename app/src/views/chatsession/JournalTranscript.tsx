@@ -11,6 +11,7 @@ import { projectTurns } from "./projection";
 import { chatRows } from "./rows";
 import { rowKindOf, type RowRegistry } from "./rows/registry";
 import { TurnFrame } from "./turns/TurnFrame";
+import { useRecheckPathLinksWhenSettled } from "../pathLinks";
 
 type Props = {
   sessionId: number;
@@ -24,6 +25,7 @@ type Props = {
 };
 
 export const JournalTranscript = memo(function JournalTranscript({ sessionId, items, activity = "idle", foldTurns = false, rows = chatRows }: Props) {
+  useRecheckPathLinksWhenSettled(activity);
   const renderRow = useCallback((item: JournalItem) => <JournalRow item={item} sessionId={sessionId} rows={rows} />, [sessionId, rows]);
   return (
     <>

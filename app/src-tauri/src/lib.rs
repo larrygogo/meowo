@@ -97,7 +97,7 @@ use chat::{
 };
 use fsutil::{
     file_mention_candidates, list_dir_entries, list_file_openers, open_path_with, read_file_text,
-    read_image_preview, reveal_path_in_file_manager, reveal_terminal_path, search_project_files,
+    read_image_preview, reveal_path_in_file_manager, reveal_terminal_path, search_project_files, terminal_paths_exist,
 };
 use git::{
     git_changes_overview, git_commit, git_diff_summary, git_discard, git_file_diff, git_ignore_dir,
@@ -1765,6 +1765,7 @@ pub fn run() {
             editors::open_folder_in,
             reveal_path_in_file_manager,
             reveal_terminal_path,
+            terminal_paths_exist,
             browser_pane::browser_pane_open,
             browser_pane::browser_pane_list,
             browser_pane::browser_pane_set_bounds,

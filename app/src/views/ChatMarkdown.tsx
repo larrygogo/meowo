@@ -4,6 +4,7 @@ import { ChatCwdContext } from "./chat/chatCwd";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { openLink, revealTerminalPath } from "../api";
+import { markPathMissing, usePathExists } from "./pathLinks";
 import { remoteUi } from "../remoteMode";
 import { openInPanel } from "./chat/panelLinks";
 import { openPhonePreview } from "./chat/phonePreview";
@@ -373,6 +374,14 @@ export function breakableCode(text: string): ReactNode {
 function RelPathCode({ text }: { text: string }) {
   const cwd = useContext(ChatCwdContext);
   if (!cwd) return <code>{breakableCode(text)}</code>;
+  return <PathCode text={text} cwd={cwd} />;
+}
+
+/// 路径先问在不在（pathLinks.ts），存在才做成链接；不存在、还没问到的是普通代码。原先一律做成链接，点了才在
+/// 句子中间插「路径不存在 ×」（2026-12-04 用户实拍）。
+function PathCode({ text, cwd = "" }: { text: string; cwd?: string }) {
+  const exists = usePathExists(cwd, stripLineSuffix(text.trim()));
+  if (exists !== true) return <code>{breakableCode(text)}</code>;
   return <LinkCode text={text} kind="path" cwd={cwd} />;
 }
 
@@ -392,7 +401,11 @@ function LinkCode({ text, kind, cwd = "" }: { text: string; kind: "url" | "path"
     const preview = kind === "url" ? openPhonePreview(value, t.chat.previewOpening) : null;
     void (preview ?? (kind === "url" ? openLink(value) : revealTerminalPath(cwd, stripLineSuffix(value)))).then(
       () => setFailed(null),
-      (e) => setFailed(formatBackendError(e, t.locale)),
+      (e) => {
+        // 查过在、点开时已经没了（被删、被移走）：退回普通代码就说明了一切，不在句子里另插提示。
+        if (kind === "path" && String(e) === "路径不存在") markPathMissing(cwd, stripLineSuffix(value));
+        else setFailed(formatBackendError(e, t.locale));
+      },
     );
   };
   return (
@@ -459,7 +472,8 @@ export const components: Components = {
     // 电脑上的文件，点了也打不开，只给网址。
     if (!className && !text.includes("\n")) {
       const kind = codeLinkKind(text);
-      if (kind === "url" || (kind === "path" && !remoteUi())) return <LinkCode text={text} kind={kind} />;
+      if (kind === "url") return <LinkCode text={text} kind={kind} />;
+      if (kind === "path" && !remoteUi()) return <PathCode text={text} />;
       if (kind === "relpath" && !remoteUi()) return <RelPathCode text={text} />;
       return <code>{breakableCode(text)}</code>;
     }

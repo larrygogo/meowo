@@ -682,6 +682,22 @@ pub(crate) async fn reveal_terminal_path(cwd: String, path: String) -> Result<()
     .map_err(|e| e.to_string())?
 }
 
+/// 对话正文里提到的路径哪些真的存在（一次问一批）：只有存在的才画成可点的链接，不存在的留作普通代码，
+/// 免得点了才在句子中间冒出「路径不存在」（2026-12-04 用户实拍：`work-log/performance/2026-11.md` 相对的不是
+/// 会话目录）。解析与 reveal_terminal_path 同一套；只答存在与否，不返回解析后的路径。手机端不桥接。
+#[tauri::command]
+pub(crate) async fn terminal_paths_exist(cwd: String, paths: Vec<String>) -> Vec<bool> {
+    tauri::async_runtime::spawn_blocking(move || {
+        paths
+            .iter()
+            .take(256)
+            .map(|path| resolve_terminal_path(&cwd, path).is_ok())
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
 /// 终端里点到的路径：绝对路径照用，相对路径接在 cwd 后面；`..`/`.` 按字面折叠，不跟随链接
 /// （与 reveal_path_blocking 的字面判断同理：选中的是链接本身）。目标不存在就报「路径不存在」。
 fn resolve_terminal_path(cwd: &str, path: &str) -> Result<PathBuf, String> {

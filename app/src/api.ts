@@ -1333,6 +1333,11 @@ export function revealTerminalPath(cwd: string, path: string): Promise<void> {
   return invoke("reveal_terminal_path", { cwd, path });
 }
 
+/** 对话正文里的一批路径各自在不在（相对路径按 cwd 解析，与 revealTerminalPath 同一套）。 */
+export function terminalPathsExist(cwd: string, paths: string[]): Promise<boolean[]> {
+  return invoke("terminal_paths_exist", { cwd, paths });
+}
+
 /** 对话内容全文搜索的一条命中（后端 chat.rs 的 TranscriptSearchHit，serde camelCase）。 */
 export type TranscriptSearchHit = {
   sessionId: number;
