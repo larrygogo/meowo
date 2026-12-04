@@ -957,6 +957,9 @@ export const zh = {
     remoteTypePlaceholder: "输入文字，发送到终端",
     remoteTypeSend: "发到终端",
     remoteKeyFailed: "按键没送达，请重试",
+    remoteCliNotRunning: "这个 CLI 会话没在运行",
+    remoteCliResume: "在终端里恢复",
+    remoteCliResuming: "正在恢复…",
     // 远程启动久等（7M-8）：阻塞多半是桌面终端上的信任目录/登录询问。
     startingStuckRemote: "启动被卡住，可直接操作终端",
     customAnswerPlaceholder: "输入其他回答",

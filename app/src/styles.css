@@ -6474,7 +6474,7 @@ button.chat-image-chip.is-gated:hover > .chat-image-chip-reason { color: var(--c
 .chat-ask-receipt-a { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .chat-ask-receipt-sub { color: var(--cc-text-faint); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-ask-receipt-answer { color: var(--cc-text); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.chat-ask-receipt.is-pending .chat-ask-receipt-verdict { color: var(--cc-accent, var(--cc-text-dim)); animation: chat-ask-breathe 1.6s ease-in-out infinite; }
+.chat-ask-receipt.is-pending .chat-ask-receipt-verdict { color: var(--cc-accent, var(--cc-text-dim)); animation: chat-ask-breathe var(--dur-pulse-slow) ease-in-out infinite; }
 .chat-ask-receipt.is-cancelled .chat-ask-receipt-title { color: var(--cc-text-faint); }
 @keyframes chat-ask-breathe { 50% { opacity: .45; } }
 @media (prefers-reduced-motion: reduce) { .chat-ask-receipt.is-pending .chat-ask-receipt-verdict { animation: none; } }
@@ -8605,6 +8605,14 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-remote-type button { min-height: 40px; padding: 0 var(--sp-12); border: 0; border-radius: var(--radius-md); background: var(--cc-text); color: rgb(var(--cc-bg-rgb)); cursor: pointer; }
 .chat-remote-type button:disabled { opacity: .4; cursor: default; }
 .chat-remote-keys-error { color: var(--cc-err-text); font-size: var(--text-xs); }
+/* 手机上的 CLI 会话整页（RemoteCliView）：画面占满按键和输入框以外的高度。 */
+.chat-remote-cli { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--sp-8); padding: var(--sp-8) var(--sp-12) var(--sp-12); }
+.chat-remote-cli-bar { display: flex; justify-content: flex-end; }
+.chat-remote-cli-bar button { min-height: 36px; padding: 0 var(--sp-12); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-md); background: transparent; color: var(--cc-text); font: inherit; font-size: var(--text-sm); cursor: pointer; }
+.chat-remote-keys.is-full { flex: 1; min-height: 0; }
+.chat-remote-keys.is-full .chat-remote-screen { flex: 1; min-height: 0; max-height: none; }
+.chat-remote-cli-ended { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-10); color: var(--cc-text-dim); }
+.chat-remote-cli-ended p { margin: 0; }
 .chat-approval-options button { width: 100%; height: auto; min-height: calc(36px * var(--cc-ui)); padding: var(--sp-8) var(--copy-bleed, var(--sp-8)); display: flex; align-items: flex-start; gap: var(--sp-10); border: 0; border-radius: var(--radius-md); color: var(--cc-text); background: transparent; text-align: left; white-space: normal; cursor: pointer; }
 .chat-approval-options button:hover:not(:disabled) { background: var(--fill-hover); }
 /* 选中只用中性底（design.md 2）；「已选」由勾选格的 accent 填充交代。推荐项同一档底色，不再染绿——绿是运行态的颜色。 */

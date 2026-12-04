@@ -1,10 +1,11 @@
 // 桌面上用 CLI 打开的会话只有终端画面（2026-12-04 取消「终端会话套对话页」，做法取自 Orca）。
 // 旧对话页的行为测试仍在各 ChatWindow.*.test.tsx 里（它们显式打开 legacyTerminalPage，手机页还在用）。
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { invoke, respondWithHistory } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";
 import { descriptors } from "../test/agents";
+import { markRemoteUi } from "../remoteMode";
 
 const cliSession = {
   sessionId: 52, title: "CLI 会话", status: "running", provider: "claude", cwd: "C:/repo",
@@ -69,5 +70,48 @@ describe("桌面：CLI 会话只有终端画面", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("list_agents"));
     await waitFor(() => expect(container.querySelector(".chat-terminal-pane")).toBeTruthy());
     expect(screen.queryByRole("button", { name: "在对话中继续" })).toBeNull();
+  });
+});
+
+describe("手机：CLI 会话是终端画面 + 按键", () => {
+  afterEach(() => {
+    (globalThis as Record<string, unknown>).__MEOWO_REMOTE__ = undefined;
+    document.body.classList.remove("remote-ui");
+  });
+
+  const withAgents = (supportsChat: boolean, screenLines: string[] = ["", " ❯ 输入框", ""]) => {
+    const base = invoke.getMockImplementation()!;
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "list_agents") return Promise.resolve(descriptors(["claude"]).map((d) => ({ ...d, supports_chat_ui: supportsChat })));
+      if (command === "managed_terminal_screen") return Promise.resolve(screenLines);
+      if (command === "continue_in_chat" || command === "start_managed_terminal") return Promise.resolve();
+      return base(command, args);
+    });
+  };
+
+  it("在跑的 CLI 会话：画面、按键、「在对话中继续」，不画对话记录", async () => {
+    markRemoteUi();
+    window.history.replaceState({}, "", "/?sessionId=61");
+    respondWithHistory({ ...cliSession, sessionId: 61 }, null);
+    withAgents(true, ["", " 终端里的一行字", ""]);
+    render(<ChatWindow />);
+    expect(await screen.findByText(/终端里的一行字/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "回车" })).toBeTruthy();
+    const line = screen.queryByText("对话记录里的一句话");
+    expect(line === null || line.closest("[hidden]") !== null).toBe(true);
+    fireEvent.click(await screen.findByTestId("remote-continue-in-chat"));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("continue_in_chat", { sessionId: 61 }));
+  });
+
+  it("没在运行的 CLI 会话：给「在终端里恢复」，点了在电脑上把它恢复起来", async () => {
+    markRemoteUi();
+    window.history.replaceState({}, "", "/?sessionId=62");
+    respondWithHistory({ ...cliSession, sessionId: 62, status: "ended", ptyManaged: false }, null);
+    withAgents(false);
+    render(<ChatWindow />);
+    fireEvent.click(await screen.findByRole("button", { name: "在终端里恢复" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_managed_terminal", expect.objectContaining({ sessionId: 62 })));
+    // 这家没有对话界面：不给「在对话中继续」。
+    expect(screen.queryByTestId("remote-continue-in-chat")).toBeNull();
   });
 });
