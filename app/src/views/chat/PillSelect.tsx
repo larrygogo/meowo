@@ -1,5 +1,7 @@
 import { useState, type ReactElement } from "react";
 import { useMenuPopup } from "../menu";
+import { SheetOnPhone } from "./BottomSheet";
+import { remoteUi } from "../../remoteMode";
 import { Icon } from "../../icons/Icon";
 import { icCheck, icChevronDown } from "../../icons/glyphs";
 
@@ -58,6 +60,7 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
   footer?: PillFooter;
 }) {
   const [open, setOpen] = useState(false);
+  const phone = remoteUi();
   const ui = useMenuPopup({ cssPositioned: true, open, setOpen });
   const current = options.find((option) => option.value === value);
   return (
@@ -120,7 +123,9 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
           )];
         });
         return (
-          <div className={"dd-menu chat-model-menu" + (grouped ? " chat-model-quick" : "")} role="menu">
+          // 手机上包成底部面板（同对话页的模型 / + 菜单）：贴着输入框上弹的菜单在键盘弹起后只剩两三行。
+          <SheetOnPhone phone={phone} title={label} onClose={() => setOpen(false)} ownsEscape={false}>
+          <div className={phone ? "chat-sheet-list" : "dd-menu chat-model-menu" + (grouped ? " chat-model-quick" : "")} role="menu">
             {grouped ? <div className="chat-model-quick-section is-list">{rows}</div> : rows}
             {footer && (
               <>
@@ -144,6 +149,7 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
               </>
             )}
           </div>
+          </SheetOnPhone>
         );
       })()}
     </div>

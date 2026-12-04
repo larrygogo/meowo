@@ -1,6 +1,8 @@
 import { useT } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
 import type { WorktreeChoice } from "./useWorktreeChoice";
+import { Icon } from "../icons/Icon";
+import { icGitBranch } from "../icons/glyphs.chat";
 
 /// 新建会话页 / 面板里的「在新 worktree 里开」（包 5）。两处共用，只管长相；状态在 useWorktreeChoice。
 export function WorktreeOption({ choice, disabled }: { choice: WorktreeChoice; disabled?: boolean }) {
@@ -16,16 +18,20 @@ export function WorktreeOption({ choice, disabled }: { choice: WorktreeChoice; d
   const suggestion = p ? (choice.branch.trim() ? p.suggestedBranch : p.suggestedSlug) : null;
   return (
     <div className="wt-opt" data-testid="wt-option">
-      <label className="wt-opt-toggle" data-tip={t.wtnew.toggleTip}>
-        <input
-          type="checkbox"
-          data-testid="wt-toggle"
-          checked={choice.enabled}
-          disabled={disabled}
-          onChange={(event) => choice.setEnabled(event.target.checked)}
-        />
+      {/* 开关做成可点亮的胶囊（用户 2026-12-04：手机电脑都不要勾选框）：和输入框底部那排胶囊同一种控件，
+          点亮即选中色；aria-pressed 让读屏念「已按下」。 */}
+      <button
+        type="button"
+        className={"wt-opt-toggle" + (choice.enabled ? " is-on" : "")}
+        data-testid="wt-toggle"
+        aria-pressed={choice.enabled}
+        data-tip={t.wtnew.toggleTip}
+        disabled={disabled}
+        onClick={() => choice.setEnabled(!choice.enabled)}
+      >
+        <Icon glyph={icGitBranch} size={14} />
         <span>{t.wtnew.toggle}</span>
-      </label>
+      </button>
       {choice.enabled && (
         <div className="wt-opt-body">
           <div className="wt-opt-fields">

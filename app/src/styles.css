@@ -4501,8 +4501,8 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
    --nsp-inset = 按钮外边距 + 内边距；方框做成与图标同宽 14px、间距同为 --sp-6，文字就落在目录名同一竖线上。 */
 .nsp-center { --nsp-inset: calc(var(--sp-10) * 2); }
 .nsp-center > .wt-opt { margin-left: 0; margin-right: 0; }
-.nsp-center > .wt-opt .wt-opt-toggle { margin-left: var(--nsp-inset); }
-.nsp-center > .wt-opt .wt-opt-toggle input { flex: none; width: 14px; height: 14px; }
+/* 胶囊里的图标与上方工作区名、下方输入框文字对齐到同一条竖线。 */
+.nsp-center > .wt-opt .wt-opt-toggle { margin-left: calc(var(--nsp-inset) - var(--sp-10)); }
 /* 卡片有一圈细线，内边距扣掉它，标签才正好落在对齐线上（细线在排版里实测占 1px，高分屏也是）。 */
 .nsp-center > .wt-opt .wt-opt-body { padding: var(--sp-12) calc(var(--nsp-inset) - 1px); }
 .nsp-ws-btn { display: inline-flex; align-items: center; gap: var(--sp-6); max-width: 360px; height: var(--btn-h-lg); padding: 0 var(--sp-10); border: 0; border-radius: var(--radius-md); color: var(--cc-text); background: var(--fill-hover); font: inherit; font-size: var(--text-sm); font-weight: var(--fw-semibold); cursor: pointer; transition: background var(--dur-fast) var(--ease-in-out); }
@@ -9545,9 +9545,12 @@ pre.chat-md-plain {
 
 /* ── 包 5：新建会话「在新 worktree 里开」与会话页 setup 进度条 ── */
 .wt-opt { display: flex; flex-direction: column; gap: var(--sp-6); margin: var(--sp-6) 0; font-size: var(--text-xs); color: var(--cc-text-dim); }
-.wt-opt-toggle { display: inline-flex; align-items: center; gap: var(--sp-6); width: fit-content; cursor: pointer; color: var(--cc-text-dim); }
+.wt-opt-toggle { display: inline-flex; align-items: center; gap: var(--sp-6); width: fit-content; height: var(--btn-h-md); padding: 0 var(--sp-10); border: 0; border-radius: var(--radius-full); background: transparent; box-shadow: inset 0 0 0 var(--hairline) var(--cc-border); color: var(--cc-text-dim); font: inherit; font-size: var(--text-xs); cursor: pointer; transition: background var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out); }
+.wt-opt-toggle:hover:not(:disabled) { background: var(--fill-hover); color: var(--cc-text); }
+/* 点亮：选中色铺底，与新建页选中的项目芯片同一种「选中」。 */
+.wt-opt-toggle.is-on, .wt-opt-toggle.is-on:hover:not(:disabled) { background: var(--cc-accent); box-shadow: none; color: var(--cc-on-accent); }
+.wt-opt-toggle:disabled { opacity: .5; cursor: default; }
 /* 方框下移 1px：中文字的墨迹重心比行盒中线低，量出来方框中心比文字中心高 1px。 */
-.wt-opt-toggle input { margin: 0; accent-color: var(--cc-accent); transform: translateY(1px); }
 .wt-opt-body { display: flex; flex-direction: column; gap: var(--sp-8); padding: var(--sp-10) var(--sp-12); border: var(--hairline) solid transparent; border-radius: var(--radius-md); background: var(--cc-panel-raised); box-shadow: var(--shadow-card); }
 .wt-opt-fields { display: flex; gap: var(--sp-8); flex-wrap: wrap; }
 .wt-opt-field { display: flex; flex-direction: column; gap: var(--sp-3); flex: 1 1 140px; min-width: 0; }

@@ -295,10 +295,8 @@ body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .
      再多就压到邻居），左右扩到 10（合 44）。
      筛选生效时（.is-active）::after 是右上角的提示点，不能动它。 */
   body.remote-ui .remote-session-list .chat-sidebar-filter:not(.is-active)::after { inset: -8px -10px; }
-  /* 新建会话页：agent 选择钮之间隔 8px，各外扩 6px 会叠 4px；目录输入框右边的「浏览…」紧贴输入框，
-     左扩的 6px 盖在输入框上。 */
-  body.remote-ui .remote-new-session-overlay .ns-agent::after { inset: -4px; }
-  body.remote-ui .remote-new-session-overlay .ns-browse::after { left: 0; }
+  /* 新建会话页的项目芯片之间隔 8px，各外扩 6px 会叠 4px。 */
+  body.remote-ui .nsp-m-chip::after { inset: -4px; }
   /* 宽屏侧栏头：「新建会话」和设置齿轮只隔 2px，各外扩 6px 叠 10px。两钮之间在中线分界。 */
   body.remote-ui .chat-sidebar-head:has(.remote-settings) .chat-sidebar-new::after { right: -1px; }
   body.remote-ui .chat-sidebar-head .remote-settings-btn::after { left: -1px; }
@@ -479,6 +477,8 @@ body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .
    形态照 iOS 原生应用：大标题、一屏内容、浮在内容上的胶囊底栏（会话 / 新建 / 设置）。
    层级只有两层：页面底 L0（--cc-l0）和压在上面的 L2 卡（--cc-panel-raised）。 */
 body.remote-ui .chat-window.is-remote-list .chat-body { display: none; }
+/* 列表上开着新建页：新建页挂在 chat-body 里（fixed 盖满整屏），chat-body 得留着它；对话主区自己是 hidden。 */
+body.remote-ui .chat-window.is-remote-list .chat-body:has(.chat-newsession-main.is-remote) { display: flex; }
 .remote-session-list {
   /* 底栏占位：胶囊高 54 + 离底 max(12px, 安全区) + 与内容的间隙 14。滚动内容的末尾留这么多，
      最后一张卡才滚得出底栏。 */
@@ -964,33 +964,6 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
      不缩在右下角一小块。 */
   body.remote-ui .chat-window.is-remote-compact .chat-main .chat-approval-actions > button { flex: 1 1 auto; justify-content: center; text-align: center; }
 
-  /* 新建会话浮层（手机竖屏整屏）：L0 底，输入与选项是 L2 卡，底部一排等宽的大按钮。 */
-  .remote-new-session-overlay .ns-window { background: var(--cc-l0); }
-  .remote-new-session-overlay .ns-titlebar { padding: 10px 8px 10px 20px; border-bottom: 0; }
-  .remote-new-session-overlay .ns-title { font-size: 20px; letter-spacing: -0.01em; }
-  .remote-new-session-overlay .ns-close { width: 44px; height: 44px; border-radius: var(--radius-full); font-size: 22px; color: var(--cc-text-dim); }
-  .remote-new-session-overlay .ns-body { padding: 8px 16px 16px; gap: 22px; }
-  .remote-new-session-overlay .ns-field { gap: 8px; }
-  .remote-new-session-overlay .ns-label { padding-left: 4px; font-size: 13px; font-weight: var(--fw-medium); letter-spacing: 0; color: var(--cc-text-faint); }
-  .remote-new-session-overlay .ns-picker { border: 0; border-radius: var(--radius-lg); background: var(--cc-panel-raised); box-shadow: inset 0 0 0 var(--hairline) var(--cc-border); }
-  .remote-new-session-overlay .ns-picker:focus-within { box-shadow: inset 0 0 0 1px var(--cc-accent); }
-  .remote-new-session-overlay .ns-picker .ns-input { min-height: 48px; padding: 0 14px; }
-  .remote-new-session-overlay .ns-browse { min-height: 48px; padding: 0 16px; color: var(--cc-text); }
-  .remote-new-session-overlay .ns-agents { gap: 8px; }
-  .remote-new-session-overlay .ns-agent { min-height: 44px; padding: 0 14px; gap: 8px; border: 0; border-radius: var(--radius-lg); background: var(--cc-panel-raised); box-shadow: inset 0 0 0 var(--hairline) var(--cc-border); font-size: 15px; }
-  /* 选中：中性底色 + 一圈正文色细线（选中不用强调色铺底）。 */
-  .remote-new-session-overlay .ns-agent.is-on { background: var(--fill-selected); box-shadow: inset 0 0 0 1.5px var(--cc-text); color: var(--cc-text); }
-  .remote-new-session-overlay .ns-options { grid-template-columns: 1fr; margin-top: 4px; padding: 12px; }
-  .remote-new-session-overlay .ns-actions { padding: 12px 16px max(12px, env(safe-area-inset-bottom, 0px)); gap: 10px; border-top: 0; background: var(--cc-l0); flex-wrap: wrap; }
-  /* 安全区已由上一行的 padding-bottom 吃掉，浮层容器不再重复留。 */
-  .remote-new-session-overlay .ns-window { padding-bottom: 0; }
-  .remote-new-session-overlay .ns-btn { flex: 1 1 0; min-height: 48px; border-radius: var(--radius-lg); font-size: 16px; font-weight: var(--fw-medium); }
-  .remote-new-session-overlay .ns-btn.btn-primary { font-weight: var(--fw-semibold); }
-  /* 最近目录与浏览目录共用这一行：桌面行高约 23px，手指点下去常落到相邻一行。
-     列表上限跟着放高，手机上新建页下半屏本来就空着。 */
-  .remote-new-session-overlay .ns-recent-item { min-height: 44px; }
-  .remote-new-session-overlay .ns-dirbrowse-list { max-height: 45dvh; }
-  .remote-new-session-overlay .ns-profile-hint { flex: 1 0 100%; min-width: 0; }
 }
 
 /* 手机与平板竖屏（.is-remote-compact）的输入框是浮在对话底部的一张 L2 卡：离底 max(12px, 安全区)，半透明加模糊，
@@ -1075,45 +1048,68 @@ body.remote-ui .chat-window.is-remote-compact .chat-form:has(:is(input, textarea
   background: linear-gradient(var(--fill-selected), var(--fill-selected)), var(--cc-window-bg);
 }
 
-/* 新建会话浮层:桌面是独立窗口,远程改全屏 sheet 盖在会话列表上。
-   注意 .ns-window 桌面态是 100vw/100vh 填满自己的 OS 窗,在这里必须双双改掉——
-   之前只覆宽不覆高,sheet 恒撑 100vh(比手机可视区还高),底部按钮直接出屏。 */
-.remote-new-session-overlay {
+/* 新建会话页（2026-12-04 打样 A）：盖在会话列表上的整页。打开就是输入框，最近项目和输入框
+   压在拇指区，Agent 在中间、点名字换。宽屏（平板、横屏、桌面浏览器）收成居中一列，不拉满。 */
+.chat-newsession-main.is-remote {
   position: fixed;
   inset: 0;
-  /* 压过窄屏侧栏抽屉(scrim 60 / 抽屉 61):抽屉未收或再拉开时,sheet 仍在最上层。 */
+  /* 压过窄屏侧栏抽屉(scrim 60 / 抽屉 61)。 */
   z-index: var(--z-sheet);
-  background: var(--cc-window-bg);
+  display: flex;
+  justify-content: center;
+  height: 100dvh;
+  /* 对话主区在窄屏远程带顶栏留白（.chat-main 的 padding），这页自己有顶栏。 */
+  padding: 0;
+  background: var(--cc-l0);
 }
-
-.remote-new-session-overlay .ns-window {
+/* 桌面的 ::before 是把输入框压到 44% 高处的垫片，手机自己排上下。 */
+.nsp.nsp-phone::before { display: none; }
+.nsp.nsp-phone {
   width: 100%;
+  max-width: 640px;
   height: 100%;
-  padding-top: env(safe-area-inset-top, 0);
-  padding-bottom: env(safe-area-inset-bottom, 0);
-  box-sizing: border-box;
+  padding: env(safe-area-inset-top, 0px) 0 0;
+  align-items: stretch;
+  overflow: hidden;
+  background: var(--cc-l0);
 }
-
-/* 宽屏(桌面浏览器开远程页、平板/手机横屏):全屏 sheet 会大得离谱,还原桌面独立窗
-   的观感——460x520 固定居中卡(window.rs open_new_session_window 的原生尺寸)+ 压暗
-   背景。窄竖屏保持全屏 sheet。 */
-@media (min-width: 700px) {
-  .remote-new-session-overlay {
-    display: grid;
-    place-items: center;
-    padding: 24px;
-    background: rgba(0, 0, 0, 0.55);
-  }
-
-  .remote-new-session-overlay .ns-window {
-    width: 460px;
-    height: min(520px, 100%);
-    padding-top: 0;
-    padding-bottom: 0;
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-xl);
-  }
-}
+.nsp-m-top { flex: none; display: flex; align-items: center; height: 52px; padding: 0 12px; }
+.nsp-m-close { flex: none; width: 40px; height: 40px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-full); background: var(--fill-selected); color: var(--cc-text); cursor: pointer; }
+.nsp-m-title { flex: 1; margin: 0 40px 0 0; text-align: center; font-size: 17px; font-weight: var(--fw-semibold); color: var(--cc-text); }
+/* 中段可滚：勾上 worktree 展开设置、或警告条多时，不把输入框顶出屏。 */
+.nsp-m-hero { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px 20px; }
+/* 内容少时居中、多时从顶上排起（justify-content:center 溢出会把顶部切掉）。 */
+.nsp-m-hero > :first-child { margin-top: auto; }
+.nsp-m-hero > :last-child { margin-bottom: auto; }
+.nsp-phone .provider-card-icon.nsp-hero-mark { display: flex; width: 64px; height: 64px; border-radius: 18px; }
+.nsp-m-agent { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 12px; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--cc-text); font-size: 20px; font-weight: var(--fw-semibold); cursor: pointer; }
+.nsp-m-agent svg { color: var(--cc-text-faint); }
+.provider-card-icon.nsp-m-agent-icon { flex: none; width: 28px; height: 28px; border-radius: 8px; }
+.nsp-m-hero .wt-opt, .nsp-m-hero .nsp-notes, .nsp-m-hero .nsp-orphans { width: 100%; max-width: 480px; }
+.nsp-m-hero .wt-opt { align-items: center; }
+.nsp-m-hero .wt-opt-body { align-self: stretch; }
+.nsp-m-hero .wt-opt-toggle { height: 36px; padding: 0 14px; font-size: 14px; }
+.nsp-m-dock { flex: none; display: flex; flex-direction: column; gap: 10px; padding: 0 12px max(12px, env(safe-area-inset-bottom, 0px)); }
+/* 项目芯片一行横滑、右缘渐隐提示还有；左右各伸到屏边，滑动时不在 12px 处被截。 */
+.nsp-m-projects { display: flex; gap: 8px; margin: 0 -12px; padding: 2px 16px; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent); mask-image: linear-gradient(90deg, #000 85%, transparent); }
+.nsp-m-projects::-webkit-scrollbar { display: none; }
+.nsp-m-chip { position: relative; flex: none; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 14px; border: 0; border-radius: var(--radius-full); background: var(--cc-panel-raised); box-shadow: inset 0 0 0 var(--hairline) var(--cc-border); color: var(--cc-text-dim); font-size: 15px; white-space: nowrap; cursor: pointer; }
+.nsp-m-chip.is-on { background: var(--cc-accent); color: var(--cc-on-accent); box-shadow: none; font-weight: var(--fw-semibold); }
+.nsp-phone .nsp-composer { border-radius: 26px; padding: 12px 8px 8px; }
+/* 16px 以下 iOS 聚焦会整页放大。 */
+.nsp-phone .nsp-input { min-height: 48px; font-size: 17px; }
+.nsp-phone .nsp-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent); mask-image: linear-gradient(90deg, #000 88%, transparent); }
+.nsp-phone .nsp-chips::-webkit-scrollbar { display: none; }
+/* 胶囊不压缩：挤成「对.」「请求…」认不出是什么，宁可横滑。 */
+.nsp-phone .nsp-chips > * { flex: none; }
+.nsp-phone .nsp-send { width: 40px; height: 40px; }
+/* 「浏览…」底部面板：上一级 / 用这个目录两枚钮，下面是子目录列表。 */
+.nsp-m-browse-head { display: flex; justify-content: space-between; gap: 8px; padding: 0 4px 8px; }
+.nsp-m-browse-btn:not(.btn-primary) { background: var(--fill-selected); color: var(--cc-text); }
+.nsp-m-browse-btn { min-height: 36px; padding: 0 16px; border: 0; border-radius: var(--radius-full); font-size: 15px; cursor: pointer; }
+.nsp-m-browse-btn:disabled { opacity: 0.4; cursor: default; }
+.nsp-m-browse-empty { padding: 12px; color: var(--cc-text-faint); font-size: 14px; }
+.nsp-m-browse-empty.is-error { color: var(--cc-err-text); }
 
 /* 「更改」面板(SourceControl)在手机上的命中面与横溢(验收 #13 #30,调研 m8/m9/m13)。
    横溢:SE 上 .scm 的 scrollWidth 377 > 375,竖滑时带出横向橡皮筋。逐个元素量出来是仓库行
