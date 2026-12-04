@@ -178,6 +178,7 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "cancel_acp_turn",
     "stop_acp_session",
     "reopen_chat_session",
+    "continue_in_chat",
     "clear_chat_context",
     "fork_chat_session",
     "session_launch_selections",
@@ -1591,6 +1592,10 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         "reopen_chat_session" => {
             let a = args!(SessionArg);
             reply(crate::terminal::reopen_chat_session(app.clone(), state, a.session_id).await)
+        }
+        "continue_in_chat" => {
+            let a = args!(SessionArg);
+            reply(crate::terminal::continue_in_chat(app.clone(), state, a.session_id).await)
         }
         "clear_chat_context" => {
             let a = args!(SessionArg);
@@ -3429,6 +3434,7 @@ Connection: close
             | "attach_background_session"
             | "cancel_acp_turn"
             | "reopen_chat_session"
+            | "continue_in_chat"
             | "clear_chat_context"
             | "fork_chat_session"
             | "session_launch_selections"

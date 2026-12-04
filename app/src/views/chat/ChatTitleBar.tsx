@@ -137,7 +137,7 @@ const infoIcon = (size: IconSize) => <Icon glyph={icList} size={size} />;
 import { tipWithKeys } from "./WindowModals";
 import { Icon, type IconSize } from "../../icons/Icon";
 import { icGitBranch, icList, icPullRequest, icSidebarRight, icTerminalBox } from "../../icons/glyphs.chat";
-import { icStopCircle } from "../../icons/glyphs";
+import { icChat, icStopCircle } from "../../icons/glyphs";
 
 /// 标题栏的 PR（对照 Kimi 标题栏）：会话里 agent 用 gh 建过、动过 PR 时看最近的那个（按链接查，
 /// 见 sessionPrs：agent 常在临时 worktree 里另切分支建 PR，按目录分支只能查到旧的）；一个都没有、
@@ -162,7 +162,7 @@ function usePullRequest(cwd: string | null, branch: string | null, sessionPrUrl:
 
 export function ChatTitleBar({
   leading, title, archive, end, cwd, prCwd, gitSummary, changesOpen, panelOpen, terminalOn,
-  onToggleChanges, onTogglePanel, onToggleTerminal, continueInTerminal, onError, panelAgentBusy = false, panelWaiting = false, info = null,
+  onToggleChanges, onTogglePanel, onToggleTerminal, continueInTerminal, continueInChat, onError, panelAgentBusy = false, panelWaiting = false, info = null,
   onPullRequest, sessionPrUrl = null,
 }: {
   /** 标题前的侧栏开关（macOS 侧栏收起时 / 手机紧凑形态才有）。 */
@@ -187,6 +187,9 @@ export function ChatTitleBar({
   onToggleTerminal?: () => void;
   /** 对话会话的「在终端中继续」：分叉出一条新的终端会话，原对话不变。这家不能分叉时不给。 */
   continueInTerminal?: { busy: boolean; run: () => void };
+  /** CLI 会话的「在对话中继续」：收掉终端，用同一段对话接成对话会话（做法取自 Orca 的 Continue in chat）。
+   *  这家没有对话界面时不给。 */
+  continueInChat?: { busy: boolean; run: () => void };
   onError: (message: string) => void;
   /** 面板收起着，但 agent 正在操作这个会话的面板浏览器：开关上亮一个点（同 Kimi Code）。 */
   panelAgentBusy?: boolean;
@@ -222,6 +225,7 @@ export function ChatTitleBar({
   if (!remoteUi() && hidden.has("terminal")) {
     if (onToggleTerminal) overflow.push({ key: "terminal", group: "terminal", label: t.chat.terminal, icon: terminalIcon(14), onClick: onToggleTerminal, checked: terminalOn });
     else if (continueInTerminal) overflow.push({ key: "terminal", group: "terminal", label: t.chat.continueInTerminal, icon: terminalIcon(14), onClick: continueInTerminal.run });
+    else if (continueInChat) overflow.push({ key: "terminal", group: "terminal", label: t.chat.continueInChat, icon: <Icon glyph={icChat} size={14} />, onClick: continueInChat.run });
   }
   if (info && hidden.has("info")) overflow.push({ key: "info", group: "info", label: info.open ? t.chat.sessionInfoHide : t.chat.sessionInfoShow, icon: infoIcon(14), onClick: info.onToggle });
   return (
@@ -298,6 +302,21 @@ export function ChatTitleBar({
           {...busyProps(continueInTerminal.busy, continueInTerminal.run)}
         >
           {terminalIcon(16)}
+        </button>
+        </OverflowSlot>
+      )}
+      {/* CLI 会话：同一个位置是「在对话中继续」。CLI 会话只有终端画面，没有视图切换。 */}
+      {!remoteUi() && !onToggleTerminal && !continueInTerminal && continueInChat && (
+        <OverflowSlot k="terminal" hidden={hidden}>
+        <button
+          type="button"
+          className="chat-todo-btn chat-terminal-toggle"
+          data-tip={t.chat.continueInChatTip}
+          aria-label={t.chat.continueInChat}
+          aria-busy={continueInChat.busy || undefined}
+          {...busyProps(continueInChat.busy, continueInChat.run)}
+        >
+          <Icon glyph={icChat} size={16} />
         </button>
         </OverflowSlot>
       )}

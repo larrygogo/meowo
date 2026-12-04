@@ -9,7 +9,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { folderName, pathKey, unquotePath } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
 import { appConfirm } from "../confirm";
-import { forkChatSession, forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
+import { continueInChat, forkChatSession, forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
 import { hasEscLayers } from "../escLayers";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useVisibleInterval } from "../hooks/useVisibleInterval";
@@ -4319,6 +4319,23 @@ ${current}` : current || text));
   // 对话会话的「在终端中继续」：用这段对话的副本分叉出一条新的终端会话并切过去，原对话不停、
   // 不变（CLI 原生分叉，见 fork_session；对话和终端不会同时写同一份记录）。
   const [forkingToTerminal, setForkingToTerminal] = useState(false);
+  // CLI 会话「在对话中继续」：后端收掉终端、接成对话会话后，下一次轮询 history 就带上 acp，
+  // 这个窗口随之换成对话页（会话 id 不变）。失败时终端照旧开着，原因写在终端上方。
+  const [continuingInChat, setContinuingInChat] = useState(false);
+  const supportsChat = !!provider && !!agentsForOptions?.some((agent) => agent.id === provider && agent.supports_chat_ui);
+  const runContinueInChat = async () => {
+    if (sessionId <= 0 || continuingInChat) return;
+    setContinuingInChat(true);
+    setCopyNotice({ text: t.chat.continuingInChat, long: true });
+    try {
+      await continueInChat(sessionId);
+      setCopyNotice(null);
+    } catch (error) {
+      setCopyNotice({ text: formatBackendError(error, t.locale), long: true });
+    } finally {
+      setContinuingInChat(false);
+    }
+  };
   const forkToTerminal = async () => {
     if (sessionId <= 0 || forkingToTerminal) return;
     setForkingToTerminal(true);
@@ -5180,6 +5197,7 @@ ${current}` : current || text));
         info={!remoteUi() && liveCwd && !panelState.visible ? { open: infoWide ? infoOn : infoFloating, onToggle: toggleInfo } : null}
         onToggleTerminal={chatPage || cliView ? undefined : () => { const next = view === "terminal" ? "chat" : "terminal"; rememberViewPref(next); setView(next); }}
         continueInTerminal={chatPage && chatUi?.fork ? { busy: forkingToTerminal, run: () => void forkToTerminal() } : undefined}
+        continueInChat={cliView && supportsChat && sessionId > 0 ? { busy: continuingInChat, run: () => void runContinueInChat() } : undefined}
         onError={setSendError}
         onPullRequest={setTitlePullRequest}
       />

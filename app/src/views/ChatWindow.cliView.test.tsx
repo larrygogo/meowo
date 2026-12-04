@@ -1,9 +1,10 @@
 // 桌面上用 CLI 打开的会话只有终端画面（2026-12-04 取消「终端会话套对话页」，做法取自 Orca）。
 // 旧对话页的行为测试仍在各 ChatWindow.*.test.tsx 里（它们显式打开 legacyTerminalPage，手机页还在用）。
 import { describe, expect, it } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { invoke, respondWithHistory } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";
+import { descriptors } from "../test/agents";
 
 const cliSession = {
   sessionId: 52, title: "CLI 会话", status: "running", provider: "claude", cwd: "C:/repo",
@@ -40,5 +41,33 @@ describe("桌面：CLI 会话只有终端画面", () => {
     await waitFor(() => expect(container.querySelector(".chat-scroll")).toBeTruthy());
     expect(container.querySelector(".chat-window")!.className).not.toContain("is-terminal");
     expect(container.querySelector(".chat-terminal-pane")).toBeNull();
+  });
+
+  it("标题栏有「在对话中继续」，点了交给后端收掉终端、接成对话", async () => {
+    window.history.replaceState({}, "", "/?sessionId=54");
+    respondWithHistory({ ...cliSession, sessionId: 54 }, null);
+    const base = invoke.getMockImplementation()!;
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "list_agents") return Promise.resolve(descriptors(["claude"]).map((d) => ({ ...d, supports_chat_ui: true })));
+      if (command === "continue_in_chat") return Promise.resolve();
+      return base(command, args);
+    });
+    render(<ChatWindow />);
+    fireEvent.click(await screen.findByRole("button", { name: "在对话中继续" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("continue_in_chat", { sessionId: 54 }));
+  });
+
+  it("这家没有对话界面：不给「在对话中继续」", async () => {
+    window.history.replaceState({}, "", "/?sessionId=55");
+    respondWithHistory({ ...cliSession, sessionId: 55 }, null);
+    const base = invoke.getMockImplementation()!;
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "list_agents") return Promise.resolve(descriptors(["claude"]).map((d) => ({ ...d, supports_chat_ui: false })));
+      return base(command, args);
+    });
+    const { container } = render(<ChatWindow />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("list_agents"));
+    await waitFor(() => expect(container.querySelector(".chat-terminal-pane")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "在对话中继续" })).toBeNull();
   });
 });

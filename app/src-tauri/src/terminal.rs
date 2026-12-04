@@ -2116,13 +2116,12 @@ fn reopen_chat_session_blocking(
     broker: crate::pty::PtyBroker,
     sid: i64,
 ) -> Result<(), String> {
-    if crate::acp::is_active(sid) {
-        return Ok(());
-    }
-    let store = open_store(&db_path())?;
-    let header = store.session_header(sid).map_err(|e| e.to_string())?;
-    let provider = header.provider.clone();
-    let agent = meowo_agent::resolve(Some(&provider)).ok_or("未知 agent")?;
+    reopen_as_chat(app, broker, sid, false)
+}
+
+/// 这家能不能开对话会话：声明了结构化协议、CLI 版本够。
+fn chat_agent_ready(provider: &str) -> Result<&'static dyn meowo_agent::AgentPlugin, String> {
+    let agent = meowo_agent::resolve(Some(provider)).ok_or("未知 agent")?;
     if agent.chat_protocol().is_none() {
         return Err(format!("{} 没有对话界面", agent.display_name()));
     }
@@ -2132,6 +2131,24 @@ fn reopen_chat_session_blocking(
     ) {
         return Err(format!("{} 版本太低，用不了对话界面", agent.display_name()));
     }
+    Ok(agent)
+}
+
+/// 用原会话行和原生会话 id 把会话接成对话会话。`adopt` = 这条会话原来是 CLI 会话（「在对话中继续」）：
+/// 不要求它带对话标记，接上以后补写标记，之后恢复也回到对话。
+fn reopen_as_chat(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    sid: i64,
+    adopt: bool,
+) -> Result<(), String> {
+    if crate::acp::is_active(sid) {
+        return Ok(());
+    }
+    let store = open_store(&db_path())?;
+    let header = store.session_header(sid).map_err(|e| e.to_string())?;
+    let provider = header.provider.clone();
+    let agent = chat_agent_ready(&provider)?;
     ensure_session_profile_available(&provider, &header.cc_session_id)?;
     let dir = header
         .cwd
@@ -2145,8 +2162,9 @@ fn reopen_chat_session_blocking(
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
     // 只有对话里开的会话才回到对话。终端会话（包括「在终端继续」过的）这家即使改成了对话，
-    // 恢复也还在终端里，不悄悄换通道（Claude 的对话走 -p，计费口径和终端不同）。
-    if selections.remove(CHAT_SESSION_MARKER).as_deref() != Some("chat") {
+    // 恢复也还在终端里，不悄悄换通道（Claude 的对话走 -p，计费口径和终端不同）。用户在终端画面里
+    // 明确点了「在对话中继续」（adopt）才转。
+    if selections.remove(CHAT_SESSION_MARKER).as_deref() != Some("chat") && !adopt {
         return Err("这条会话是在终端里开的，恢复也在终端里".into());
     }
     let profile = profile_of_session(&header.cc_session_id)
@@ -2163,7 +2181,77 @@ fn reopen_chat_session_blocking(
         false,
     ));
     let argv = crate::relay::augment_argv(agent.id(), argv);
-    crate::acp::reopen(app, broker, sid, &provider, &argv, &header.cc_session_id, &dir, &env, &selections)
+    crate::acp::reopen(app, broker, sid, &provider, &argv, &header.cc_session_id, &dir, &env, &selections)?;
+    if adopt {
+        // 接上了才补标记：失败时这条会话还是 CLI 会话，恢复照旧回终端。写不进去不致命。
+        let mut stored = selections.clone();
+        stored.insert(CHAT_SESSION_MARKER.into(), "chat".into());
+        if let Ok(json) = serde_json::to_string(&stored) {
+            let _ = store.set_session_launch_args(sid, &json);
+        }
+    }
+    Ok(())
+}
+
+/// CLI 会话「在对话中继续」：收掉终端里的 CLI 进程、确认它退出了，再用同一个原生会话 id 接成对话会话
+/// （Claude `--resume`、Codex `thread/resume`、ACP `session/resume|load`）。会话行不变，左侧仍是一行；
+/// 之前的对话由对话页首次打开时从 CLI 的会话文件导入。做法取自 Orca 的 Continue in chat：先确认终端退出
+/// 再开对话，同一段对话不会有两个进程同时在写。
+#[tauri::command]
+pub(crate) async fn continue_in_chat(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    session_id: i64,
+) -> Result<(), String> {
+    let broker = state.ptys.clone();
+    tauri::async_runtime::spawn_blocking(move || continue_in_chat_blocking(app, broker, session_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// 等终端进程退出的上限。stop 之后 waiter 有两级升级（杀进程树、强制收尾），正常 1 秒内就退。
+const CONTINUE_IN_CHAT_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn continue_in_chat_blocking(app: tauri::AppHandle, broker: crate::pty::PtyBroker, sid: i64) -> Result<(), String> {
+    if crate::acp::is_active(sid) {
+        return Ok(());
+    }
+    if sid <= 0 {
+        return Err("会话还没启动完，稍后再转成对话".into());
+    }
+    let store = open_store(&db_path())?;
+    let header = store.session_header(sid).map_err(|e| e.to_string())?;
+    if header.cc_session_id.trim().is_empty() {
+        return Err("会话还没启动完，稍后再转成对话".into());
+    }
+    // 先查这家能不能开对话，再收终端：不能转的话终端照旧开着。
+    chat_agent_ready(&header.provider)?;
+    if broker.is_active(sid) {
+        broker.stop(sid)?;
+        let deadline = std::time::Instant::now() + CONTINUE_IN_CHAT_EXIT_WAIT;
+        while broker.is_active(sid) {
+            if std::time::Instant::now() > deadline {
+                return Err("终端里的 CLI 没能退出，没有转成对话".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    } else if external_agent_alive(&store, sid) {
+        // 在外部终端里跑的（不归 Meowo 管）：Meowo 收不掉它，两边同时写会把对话写乱。
+        return Err("这条会话正在外部终端里运行，先在那边退出再转成对话".into());
+    }
+    reopen_as_chat(app, broker, sid, true)
+}
+
+fn external_agent_alive(store: &meowo_store::Store, sid: i64) -> bool {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        session_agent_alive(store, sid).unwrap_or(false)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (store, sid);
+        false
+    }
 }
 
 /// 对话会话里的 `/clear`：清空上下文。用同样的 agent、目录、账号和启动选择起一个新的对话会话，
