@@ -535,7 +535,7 @@ describe("ChatWindow", () => {
   });
 
   // 对话里开的会话（启动选项带对话标记，history.chatSession）：结束后没有恢复门卡，输入框照常可用；
-  // 发消息时先在对话里重新打开再发，不拉终端。打不开时说原因，并给「在终端中继续」（分叉，原对话不变）。
+  // 发消息时先在对话里重新打开再发，不拉终端。打不开时说原因，并给「在终端中继续」（同一条会话转到终端）。
   it("对话会话结束后不出门卡，发消息时重新打开对话再发", async () => {
     window.history.replaceState({}, "", "/?sessionId=21");
     let reopened = false;
@@ -600,7 +600,7 @@ describe("ChatWindow", () => {
     expect(mine.includes("start_managed_terminal")).toBe(false);
   });
 
-  it("对话会话重新打开失败时说原因，并给「在终端中继续」（分叉）", async () => {
+  it("对话会话重新打开失败时说原因，「在终端中继续」原地转到终端，不分叉", async () => {
     window.history.replaceState({}, "", "/?sessionId=23");
     invoke.mockImplementation((command: string) => {
       if (command === "get_chat_history") return Promise.resolve({
@@ -611,7 +611,6 @@ describe("ChatWindow", () => {
       if (command === "chat_journal_snapshot") return Promise.resolve({ sessionId: 23, cursor: 0, from: 0, items: [], reset: true });
       if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
       if (command === "reopen_chat_session") return Promise.reject("Claude Code 版本太低，用不了对话界面");
-      if (command === "fork_session") return Promise.resolve(-5);
       if (command === "agent_chat_ui") return Promise.resolve(chatUi("claude"));
       if (command === "managed_terminal_snapshot") return Promise.resolve({ sessionId: 23, active: false, managed: false, data: "", startOffset: 0, endOffset: 0, exited: false, exitCode: null });
       return Promise.resolve();
@@ -629,8 +628,9 @@ describe("ChatWindow", () => {
     const forkButtons = screen.getAllByRole("button", { name: zh.chat.continueInTerminal });
     expect(forkButtons.length).toBe(2);
     fireEvent.click(forkButtons[forkButtons.length - 1]);
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("fork_session", expect.objectContaining({ sessionId: 23 })));
-    expect(invoke.mock.calls.some((call) => call[0] === "stop_acp_session" || call[0] === "start_managed_terminal")).toBe(false);
+    // 同一条会话转到终端（后端先收掉对话进程再接上），不新建分叉（2026-12-04 用户反馈每点一次就多一个分叉）。
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("continue_in_terminal", expect.objectContaining({ sessionId: 23 })));
+    expect(invoke.mock.calls.some((call) => call[0] === "fork_session")).toBe(false);
   });
 
   // 终端里开的会话（或「在终端继续」过的），这家改成对话以后，恢复仍在终端里，不换通道。

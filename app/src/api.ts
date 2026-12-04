@@ -643,6 +643,11 @@ export function continueInChat(sessionId: number): Promise<void> {
   return invoke("continue_in_chat", { sessionId } satisfies SessionArg);
 }
 
+/** 对话会话「在终端中继续」：收掉对话进程，同一条会话在终端里恢复（会话 id 不变）。只给桌面用。 */
+export function continueInTerminal(sessionId: number, cols: number, rows: number): Promise<void> {
+  return invoke("continue_in_terminal", { sessionId, cols, rows });
+}
+
 /** 已结束的对话界面会话在对话里重新打开（沿用原会话行与原生会话 id）。 */
 export function reopenChatSession(sessionId: number): Promise<void> {
   return invoke("reopen_chat_session", { sessionId } satisfies SessionArg);
@@ -715,6 +720,11 @@ export function writeManagedTerminal(sessionId: number, data: string): Promise<v
 }
 export function resizeManagedTerminal(sessionId: number, cols: number, rows: number): Promise<void> {
   return invoke("resize_managed_terminal", { sessionId, cols, rows } satisfies ResizeManagedTerminalArgs);
+}
+
+/** 手机看 CLI 会话时让终端按手机屏幕排版并占住尺寸；cols/rows 传 0 = 放开，电脑恢复原尺寸。只给手机页用。 */
+export function fitRemoteTerminal(sessionId: number, cols: number, rows: number): Promise<void> {
+  return invoke("fit_remote_terminal", { sessionId, cols, rows } satisfies ResizeManagedTerminalArgs);
 }
 
 /** 对话窗右侧面板的「终端」页签：会话目录下的普通 shell（后端 shell_terminal.rs）。
