@@ -252,7 +252,11 @@ export function ChatWindow() {
   // 外壳的审批通道只给终端会话：对话会话的审批由 ChatSessionPage 的 RequestDock 作答，外壳这边看到
   // 「卡片之外了结」会误报「该审批已在别处处理或已过期」（regreal5 claude-live 实测），它的提示不上屏。
   const shellChannelError = useCallback<Dispatch<SetStateAction<string>>>((value) => {
-    if (!chatPageRef.current) setSendError(value);
+    if (chatPageRef.current) return;
+    // CLI 画面里在终端答掉审批是正常路径，不是「卡片去哪了」：不留「已在别处处理」的提示，免得点「在对话中继续」
+    // 后带进对话页（2026-12-04 真机：终端里批准写文件、转对话后输入框下挂着这一句）。
+    if (cliViewRef.current && typeof value === "string" && isApprovalEndedNotice(value, tRef.current)) return;
+    setSendError(value);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- setSendError 是稳定的 state setter
   }, []);
   const hasTerminalRef = useRef(caps.terminal);

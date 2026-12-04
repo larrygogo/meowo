@@ -58,6 +58,28 @@ describe("桌面：CLI 会话只有终端画面", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("continue_in_chat", { sessionId: 54 }));
   });
 
+  it("审批在终端里答掉：不提示「已在别处处理」（2026-12-04 真机：转成对话后输入框下还挂着这一句）", async () => {
+    window.history.replaceState({}, "", "/?sessionId=56");
+    let history: Record<string, unknown> = { ...cliSession, sessionId: 56, pendingReview: "approval" };
+    let pending: unknown = {
+      sessionId: 56, requestId: "hook-1", provider: "claude", toolName: "Write",
+      description: "写 hello.txt", input: "{\"file_path\":\"hello.txt\"}",
+    };
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_chat_history") return Promise.resolve(history);
+      if (command === "pending_interaction") return Promise.resolve({ approval: pending, question: null });
+      return Promise.resolve();
+    });
+    render(<ChatWindow />);
+    expect(await screen.findByText("写 hello.txt")).toBeTruthy();
+    pending = null;
+    await waitFor(() => expect(screen.queryByText("写 hello.txt")).toBeNull(), { timeout: 4000 });
+    // 点了「在对话中继续」：同一个会话变成对话会话，对话页的输入框露出来。
+    history = { ...history, chatSession: true, ptyManaged: false, pendingReview: null };
+    await waitFor(() => expect(document.querySelector(".chat-window")!.className).not.toContain("is-terminal"), { timeout: 6000 });
+    expect(screen.queryByText("该审批已在别处处理或已过期")).toBeNull();
+  });
+
   it("这家没有对话界面：不给「在对话中继续」", async () => {
     window.history.replaceState({}, "", "/?sessionId=55");
     respondWithHistory({ ...cliSession, sessionId: 55 }, null);
