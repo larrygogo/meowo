@@ -1,0 +1,44 @@
+// 桌面上用 CLI 打开的会话只有终端画面（2026-12-04 取消「终端会话套对话页」，做法取自 Orca）。
+// 旧对话页的行为测试仍在各 ChatWindow.*.test.tsx 里（它们显式打开 legacyTerminalPage，手机页还在用）。
+import { describe, expect, it } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import { invoke, respondWithHistory } from "./chatWindow.harness";
+import { ChatWindow } from "./ChatWindow";
+
+const cliSession = {
+  sessionId: 52, title: "CLI 会话", status: "running", provider: "claude", cwd: "C:/repo",
+  supported: true, offset: 1, reset: false, pendingReview: null, ptyManaged: true,
+  items: [{ type: "assistant_text", id: "a1", timestamp: null, text: "对话记录里的一句话" }],
+};
+
+describe("桌面：CLI 会话只有终端画面", () => {
+  it("打开就是终端，没有对话页、没有「对话 / 终端」切换，对话记录不上屏", async () => {
+    window.history.replaceState({}, "", "/?sessionId=52");
+    respondWithHistory(cliSession, null);
+    const { container } = render(<ChatWindow />);
+    const pane = await waitFor(() => {
+      const el = container.querySelector(".chat-terminal-pane");
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    await waitFor(() => expect(pane.className).not.toContain("is-background"));
+    expect(pane.hasAttribute("inert")).toBe(false);
+    expect(container.querySelector(".chat-window")!.className).toContain("is-terminal");
+    // 标题栏没有切到对话页的开关，对话页的消息列表与输入框都不显示。
+    expect(screen.queryByRole("button", { name: "终端" })).toBeNull();
+    expect((container.querySelector("main.chat-scroll") as HTMLElement).hidden).toBe(true);
+    const line = screen.queryByText("对话记录里的一句话");
+    expect(line === null || line.closest("[hidden]") !== null).toBe(true);
+  });
+
+  it("对话会话照旧是对话页，不挂终端", async () => {
+    window.history.replaceState({}, "", "/?sessionId=53");
+    respondWithHistory({ ...cliSession, sessionId: 53, chatSession: true, ptyManaged: false }, null);
+    const { container } = render(<ChatWindow />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_chat_history", expect.objectContaining({ sessionId: 53 })));
+    // 等 history 落进组件、路由到对话页再看。
+    await waitFor(() => expect(container.querySelector(".chat-scroll")).toBeTruthy());
+    expect(container.querySelector(".chat-window")!.className).not.toContain("is-terminal");
+    expect(container.querySelector(".chat-terminal-pane")).toBeNull();
+  });
+});

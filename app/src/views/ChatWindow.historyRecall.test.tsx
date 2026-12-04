@@ -1,7 +1,9 @@
 // UI 调研 chat #12：召回一条多行提示词想改中间某一行，按 ↑ 就被换成另一条消息。
 // shell 与 Claude Code CLI 的惯例：光标在首行才翻上一条，↓ 同理只在末行生效。
 // 夹具与 mock 见 chatWindow.harness.tsx（必须先于 ./ChatWindow 导入）。
-import { describe, expect, it } from "vitest";
+import { vi, describe, expect, it } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { respondWithHistory } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";

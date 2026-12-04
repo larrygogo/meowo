@@ -1,6 +1,8 @@
 // 渲染对话记录、附件发送、恢复与草稿、模型和模式胶囊。
 // 夹具与 mock 见 chatWindow.harness.tsx（必须先于 ./ChatWindow 导入）。
-import { describe, expect, it } from "vitest";
+import { vi, describe, expect, it } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { emptyComposerFrame, invoke, openDialog, setTitleMock, terminalProps, pickAttachments, b64utf8, respondWithHistory, deliverQueuedNow } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";

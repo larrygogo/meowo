@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { cleanup, render, screen } from "@testing-library/react";
 
 // 二期 #7：CLI 意外退出时对话页不再只说「会话已结束」，要说明是意外退出、退出码多少，

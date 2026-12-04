@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 // 「Meowo 托管」会话路线已删除（leader 2026-11-13：对话依托官方 CLI）。旧库里留下的这类会话打开时只说

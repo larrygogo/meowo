@@ -1,6 +1,8 @@
 // 审批卡与提问卡在对话窗里的整体行为：五家同一张卡、同一套键、同一条输入框规则。
 // 卡片本体与视图模型的单测在 chat/ApprovalRequestCard.test.tsx、chat/requestCard.test.ts。
-import { describe, expect, it } from "vitest";
+import { vi, describe, expect, it } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { adapter, eventListeners, invoke, terminalProps } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";

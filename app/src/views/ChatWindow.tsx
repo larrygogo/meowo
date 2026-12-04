@@ -135,6 +135,7 @@ import { WindowControls } from "./WindowControls";
 import { DevBadge } from "./DevBadge";
 import { isMac } from "../platform";
 import { remoteUi, SELECT_SESSION_EVENT } from "../remoteMode";
+import { legacyTerminalChatPage } from "./legacyTerminalPage";
 import { openAgentSettings, openAgentUsage } from "../settingsNav";
 import { busyProps } from "../busyButton";
 import { REMOTE_PREFS_EVENT, remoteTurnFolding } from "../remotePrefs";
@@ -255,6 +256,13 @@ export function ChatWindow() {
   }, []);
   const hasTerminalRef = useRef(caps.terminal);
   hasTerminalRef.current = caps.terminal;
+  // 用 CLI 打开的会话（终端会话）在桌面上只有终端画面：不再把对话记录和屏幕识别画成对话页，也没有
+  // 「对话 / 终端」切换（2026-12-04 用户决定取消「终端会话套对话页」，做法取自 Orca：CLI 打开的就是 xterm，
+  // 想用对话就点「在对话中继续」）。history 取到之前还不知道是哪种会话，先不定；临时 id（负数）只会是 CLI
+  // 会话，对话会话一建出来就是正数 id。手机页暂时还是旧的对话页（见 legacyTerminalPage.ts）。
+  const cliView = !legacyTerminalChatPage() && caps.terminal && (sessionId < 0 || history != null);
+  const cliViewRef = useRef(cliView);
+  cliViewRef.current = cliView;
   // 已停用的「Meowo 托管」会话（托管路线已删，旧库里的只读保留）：门卡换成停用说明，
   // 有原生会话 id 时给「用官方 CLI 打开」（走原生恢复路径）。
   const retiredManaged = history?.retiredManaged ?? null;
@@ -340,6 +348,7 @@ export function ChatWindow() {
     setViewState((prev) => {
       const resolved = typeof next === "function" ? next(prev) : next;
       // 对话会话底下没有终端进程：Ctrl+2、命令面板、各处的「去终端」都留在对话页。
+      if (cliViewRef.current) return "terminal";
       return (remoteUi() || !hasTerminalRef.current) && resolved === "terminal" ? "chat" : resolved;
     });
   }, []);
@@ -347,6 +356,9 @@ export function ChatWindow() {
   useEffect(() => {
     if (!caps.terminal) setViewState((prev) => (prev === "terminal" ? "chat" : prev));
   }, [caps.terminal]);
+  useEffect(() => {
+    if (cliView) setViewState("terminal");
+  }, [cliView]);
   // 认领迟迟不来（信任目录询问/登录把 CLI 启动卡住，SessionStart hook 不触发）时，
   // 启动占位下亮「打开终端」出口——那些询问只在终端画面上，对话页看不见。
   // 计时器而非屏幕识别：认领前 provider 未知（history 还是 null），拿不到识别标记，
@@ -2861,7 +2873,7 @@ export function ChatWindow() {
     // 与底栏模型按钮的可用条件同口径（见下方 .chat-model-select）。
     canSwitchModel: modelPresets.length > 0 || !!modelMenuCommand || switchTargets.length > 0,
     canSwitchPermission: !!permissionDimension,
-    terminal: !chatPage,
+    terminal: !chatPage && !cliView,
     pullRequest: titlePullRequest,
     openers: folderOpeners,
   });
@@ -5166,7 +5178,7 @@ ${current}` : current || text));
         panelAgentBusy={!panelState.visible && panel.agentBusy}
         panelWaiting={!panelState.visible && panel.permissionWaiting}
         info={!remoteUi() && liveCwd && !panelState.visible ? { open: infoWide ? infoOn : infoFloating, onToggle: toggleInfo } : null}
-        onToggleTerminal={chatPage ? undefined : () => { const next = view === "terminal" ? "chat" : "terminal"; rememberViewPref(next); setView(next); }}
+        onToggleTerminal={chatPage || cliView ? undefined : () => { const next = view === "terminal" ? "chat" : "terminal"; rememberViewPref(next); setView(next); }}
         continueInTerminal={chatPage && chatUi?.fork ? { busy: forkingToTerminal, run: () => void forkToTerminal() } : undefined}
         onError={setSendError}
         onPullRequest={setTitlePullRequest}
@@ -5455,7 +5467,7 @@ ${current}` : current || text));
           终端视图里 TUI 提示框就在眼前，重复一张只会遮挡画面。is-active 的底部淡出
           渐变只作用于对话页（消息列表），终端视图不挂，免得在终端画面上糊一条底色。 ── */}
       <div ref={overlayRef} className={"chat-approval-overlay" + (hasOverlayCard && view === "chat" ? " is-active" : "")}>
-      {interactiveAttention && <TerminalQuestionCard
+      {interactiveAttention && !cliView && <TerminalQuestionCard
         attention={interactiveAttention}
         kind={history?.pendingReview === "plan" ? "plan" : "question"}
         live={terminalResponseReady}
@@ -5469,7 +5481,9 @@ ${current}` : current || text));
       {/* 审批卡只有一张：屏幕上认出的审批框与 broker 挂起的审批都渲染 ApprovalRequestCard，
           差异在 approvalModel 里（见 chat/requestCard）。按 requestId 挂载：换请求即新卡，
           「说明并拒绝」的草稿不串卡。 */}
-      {view === "chat" && approvalModel && (
+      {/* CLI 会话没有对话页：hook 挂起期间 TUI 不显示权限框的那几家（permission_prompt_races_hook=false），
+          把审批卡直接叠在终端上，不然用户什么都看不到、agent 干等到超时。屏幕认出来的审批不叠，TUI 上本来就有。 */}
+      {approvalModel && (view === "chat" || (cliView && approvalModel.channel === "broker" && !chatUi?.permission_prompt_races_hook)) && (
         <ApprovalRequestCard
           key={approvalModel.requestId}
           model={approvalModel}
@@ -5638,7 +5652,7 @@ ${current}` : current || text));
               用户什么都看不到，agent 干等到 300s 超时，须领回对话页。claude 相反：官方
               hooks 文档明载 TUI 权限框与 hook 并行竞速（实测同现），授权框就在眼前，
               横幅只会误导，不挂。屏幕识别类提示（TUI 上真有表单的）同理不挂。 */}
-          {view === "terminal" && approval && !chatUi?.permission_prompt_races_hook && (
+          {view === "terminal" && !cliView && approval && !chatUi?.permission_prompt_races_hook && (
             <div className="chat-terminal-approval" role="status">
               <span>{t.chat.terminalApprovalBanner}{approvalTimedOut ? ` · ${t.chat.approvalTimedOut}` : approvalCountdown ? ` · ${approvalCountdown}` : ""}</span>
               <button type="button" onClick={() => setView("chat")}>{t.chat.terminalApprovalGo}</button>

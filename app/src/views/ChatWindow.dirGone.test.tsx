@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 // 目录已删除的会话（worktree 合并后被清理、目录被手动删了；2026-11-18 手机实拍）：打开照常看历史，

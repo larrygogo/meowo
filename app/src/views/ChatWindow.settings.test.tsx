@@ -5,6 +5,8 @@
 // - 进出设置页期间主界面不卸载，选中会话、输入框草稿、消息滚动位置完整保留；
 // - 设置页打开时 Ctrl+F 归设置搜索、Esc 先清搜索再退设置页，不误触发对话页快捷键或审批拒绝。
 import { describe, expect, it, vi } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { adapter, chatUiReady, eventListeners, invoke } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";

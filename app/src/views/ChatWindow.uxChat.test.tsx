@@ -5,6 +5,8 @@
 // p3-att-remove 选完 / 点完 activeElement 均为 BODY）。
 // 夹具与 mock 见 chatWindow.harness.tsx（必须先于 ./ChatWindow 导入）。
 import { afterEach, describe, expect, it, vi } from "vitest";
+// 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
+vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { chatUiReady, invoke, openDialog, pickAttachments, respondWithHistory } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";
