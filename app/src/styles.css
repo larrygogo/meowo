@@ -8650,6 +8650,13 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-remote-screen.is-xterm { background: var(--term-bg); }
 .chat-remote-xterm.is-idle { position: absolute; visibility: hidden; pointer-events: none; }
 .chat-remote-xterm .xterm-viewport { background-color: var(--term-bg) !important; }
+/* xterm 自绘滚动条默认 14px（内联宽度，见下方 .managed-terminal-host 同类规则），手机上占掉快两列字、
+   用户嫌粗（2026-12-04）。手机靠手指翻，滚动条只当位置提示：收到 4px、半透明，和系统滚动指示条一样细；
+   横向条同桌面隐藏。 */
+.chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical,
+.chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical .slider { width: 4px !important; }
+.chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical .slider { background: rgba(255, 255, 255, 0.28); border-radius: var(--radius-full); }
+.chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.horizontal { display: none !important; }
 /* 整页时按键排成一行横向滑动，不折成两三行挤占画面。 */
 .chat-remote-keyscroll { display: contents; }
 .chat-remote-keys.is-full .chat-remote-keyrow { flex-wrap: nowrap; }
