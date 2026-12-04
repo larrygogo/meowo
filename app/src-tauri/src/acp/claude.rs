@@ -92,6 +92,8 @@ struct ClaudeSession {
     permission_mode: Mutex<Option<String>>,
     /// 会话打开时的权限模式（握手回复的 `current_permission_mode`）：批准计划后切回它。
     opened_mode: Mutex<Option<String>>,
+    /// 这条会话挂 Meowo MCP（面板浏览器、发图、方案卡……）用的 scoped token，进程退出时吊销。
+    mcp_token: Option<String>,
 }
 
 impl ClaudeSession {
@@ -366,6 +368,25 @@ fn spawn(
         }
         _ => {}
     }
+    // Meowo 的 MCP（面板浏览器、发图、方案卡、表单……）：和终端会话同一份 --mcp-config 与免审批清单，
+    // 会话凭据走环境变量交给 reporter 的 MCP 服务。之前对话会话一直没挂，Claude 说「这个会话操作不了
+    // Meowo 的面板浏览器」（2026-12-04 用户实拍）；Codex 的对话会话早已按线程配置挂上（codex.rs）。
+    // 新会话这时还没有会话行，token 先记占位，建好行再改绑；回合（工具调用）只会在那之后开始。
+    let placeholder = match reopen {
+        Reopen::Row { sid, .. } => sid,
+        _ => i64::MIN / 2 - i64::from(std::process::id()) - (crate::now_ms() & 0xFFFF_FFFF),
+    };
+    let mcp_token = broker.issue_chat_token(placeholder);
+    if let Some((endpoint, token)) = &mcp_token {
+        args.extend(crate::browser_agent::launch_args(
+            "claude",
+            Some(crate::browser_agent::McpSessionEnv {
+                endpoint,
+                token,
+                protocol: meowo_protocol::broker::CURRENT_PROTOCOL_VERSION,
+            }),
+        ));
+    }
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .current_dir(cwd)
@@ -383,12 +404,33 @@ fn spawn(
         .env_remove("MEOWO_PTY_LAUNCH")
         .env_remove("MEOWO_PTY_DB")
         .env(meowo_agent::acp::CHAT_HOST_ENV, "1");
+    if let Some((endpoint, token)) = &mcp_token {
+        cmd.env("MEOWO_PTY_ENDPOINT", endpoint)
+            .env("MEOWO_PTY_TOKEN", token)
+            .env(
+                "MEOWO_PTY_PROTOCOL",
+                meowo_protocol::broker::CURRENT_PROTOCOL_VERSION.to_string(),
+            );
+    } else {
+        cmd.env_remove("MEOWO_PTY_ENDPOINT").env_remove("MEOWO_PTY_TOKEN");
+    }
+    let revoke = |broker: &crate::pty::PtyBroker| {
+        if let Some((_, token)) = &mcp_token {
+            broker.revoke_chat_token(token);
+        }
+    };
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = cmd.spawn().map_err(|e| format!("启动 {exe} 失败：{e}"))?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            revoke(&broker);
+            return Err(format!("启动 {exe} 失败：{e}"));
+        }
+    };
     let pid = child.id();
     let stdin = child.stdin.take().ok_or("拿不到 Claude 进程的 stdin")?;
     let stdout = child.stdout.take().ok_or("拿不到 Claude 进程的 stdout")?;
@@ -406,9 +448,13 @@ fn spawn(
         Ok(sid) => sid,
         Err(e) => {
             let _ = child.kill();
+            revoke(&broker);
             return Err(e);
         }
     };
+    if let Some((_, token)) = &mcp_token {
+        broker.rebind_chat_token(token, sid);
+    }
     let session = Arc::new(ClaudeSession {
         stdin: Mutex::new(stdin),
         child: Mutex::new(child),
@@ -427,6 +473,7 @@ fn spawn(
         cancel_queued_supported: Default::default(),
         permission_mode: Mutex::default(),
         opened_mode: Mutex::default(),
+        mcp_token: mcp_token.as_ref().map(|(_, token)| token.clone()),
     });
     // 新开的会话：内容从第一条起由这里写进日志，不从 transcript 导入。恢复的、分叉出来的不标：
     // 它们带着旧内容，第一次打开或发消息前从 transcript 导入一次。
@@ -616,6 +663,9 @@ fn on_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>) {
         p.clear();
     }
     session.cancel_open_cards();
+    if let Some(token) = &session.mcp_token {
+        session.broker.revoke_chat_token(token);
+    }
     if let Ok(mut child) = session.child.lock() {
         let _ = child.kill();
         let _ = child.wait();
