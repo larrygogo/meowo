@@ -12,7 +12,7 @@ import { bootAppearance } from "../src/appearance";
 import { I18nProvider } from "../src/i18n";
 import { TooltipLayer } from "../src/Tooltip";
 import { installInputModality } from "../src/input-modality";
-import { demoChatUi, installMocks, setExtraMock, store } from "../src/demo/mock";
+import { DEMO_INSTALLED_AGENTS, demoChatUi, installMocks, setExtraMock, store } from "../src/demo/mock";
 import { patchChatUi, promptQueueScene } from "./qaFlow";
 import { checkpointSceneMock } from "./checkpointScene";
 import { reviewSceneMock } from "./reviewScene";
@@ -29,6 +29,7 @@ import "../src/fonts";
 import "../src/styles.css";
 import "../src/mobile/mobile.css";
 import { keepFormFieldInView } from "../src/mobile/formFieldInView";
+import { enableLegacyTerminalChatPage } from "../src/views/legacyTerminalPage";
 
 const q = new URLSearchParams(location.search);
 const lang: "zh" | "en" = q.get("lang") === "en" ? "en" : "zh";
@@ -40,6 +41,8 @@ const scene = q.get("scene") ?? "mobile-chat";
 if (q.get("clock") !== "live") Date.now = () => FIXED_NOW;
 
 markRemoteUi();
+// 截图场景的假会话是终端会话，迁到对话会话页之前仍拍旧对话页；mobile-cli 拍的就是新的终端画面（见 legacyTerminalPage）。
+if (scene !== "mobile-cli") enableLegacyTerminalChatPage();
 setHostOsUnknown();
 installInputModality();
 if (scene === "mobile-changes" || scene === "mobile-checkpoints" || scene === "mobile-pr-review") {
@@ -56,7 +59,7 @@ const cardScene = scene.startsWith("mobile-card-") ? scene.slice("mobile-card-".
 const toolScene = scene.startsWith("mobile-tools-") ? scene.slice("mobile-tools-".length) : null;
 // mobile-images-<段>：图片消息与缩略图（数据在 imageScenes.ts，与桌面 flow-images-* 同一份）。
 const imageScene = scene.startsWith("mobile-images-") ? scene.slice("mobile-images-".length) : null;
-const inChat = tmsChat || cardScene !== null || toolScene !== null || imageScene !== null || scene === "mobile-chat" || scene === "mobile-dir-gone" || scene === "mobile-changes" || scene === "mobile-idle" || scene === "mobile-lead" || scene === "mobile-lead-c" || scene === "mobile-lead-rich" || scene === "mobile-question" || scene === "mobile-tasks" || scene === "mobile-queued" || scene === "mobile-checkpoints" || scene === "mobile-pr-review";
+const inChat = tmsChat || cardScene !== null || toolScene !== null || imageScene !== null || scene === "mobile-chat" || scene === "mobile-cli" || scene === "mobile-dir-gone" || scene === "mobile-changes" || scene === "mobile-idle" || scene === "mobile-lead" || scene === "mobile-lead-c" || scene === "mobile-lead-rich" || scene === "mobile-question" || scene === "mobile-tasks" || scene === "mobile-queued" || scene === "mobile-checkpoints" || scene === "mobile-pr-review";
 /// 后台任务的假数据：判据是「回执带子任务结局」（与 TasksPanel 同口径），一条调用配一条回执。
 function taskItems(zh: boolean): unknown[] {
   const at = (minutes: number) => new Date(FIXED_NOW - minutes * 60_000).toISOString();
@@ -101,7 +104,12 @@ setExtraMock((cmd, args) => {
     window.dispatchEvent(new CustomEvent(NEW_SESSION_EVENT, { detail: args ?? {} }));
     return null;
   }
-  if (cmd === "managed_terminal_screen" && scene === "mobile-keys") return SCREEN;
+  if (cmd === "managed_terminal_screen" && (scene === "mobile-keys" || scene === "mobile-cli")) return SCREEN;
+  // mobile-cli：用 CLI 打开的会话在手机上是终端画面加按键（2026-12-04 取消「终端会话套对话页」）。
+  if (scene === "mobile-cli" && cmd === "get_chat_history") return { ...(chat(cmd) as object), chatSession: false, pendingReview: null };
+  if (scene === "mobile-cli" && cmd === "pending_interaction") return { approval: null, question: null };
+  // Claude 有对话界面：CLI 画面顶上才有「在对话中继续」。
+  if (scene === "mobile-cli" && cmd === "list_agents") return DEMO_INSTALLED_AGENTS.map((agent) => agent.id === "claude" ? { ...agent, supports_chat_ui: true } : agent);
   if (cmd === "file_mention_candidates") return MENTION_CANDIDATES;
   if (scene === "mobile-queued" && cmd === "prompt_queue_list") return promptQueueScene(lang);
   // 与桌面排队场景同一份声明（真实 Claude：回车排队、下一步就读到），队首钮才会出现。

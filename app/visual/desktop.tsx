@@ -27,6 +27,9 @@ import type { ProviderUsage } from "../src/api";
 import type { IslandAlertEvent } from "../src/generated/contracts/IslandAlertEvent";
 import "../src/fonts";
 import "../src/styles.css";
+import { enableLegacyTerminalChatPage } from "../src/views/legacyTerminalPage";
+// 截图场景的假会话是终端会话，迁到对话会话页之前仍拍旧对话页（见 legacyTerminalPage）。
+enableLegacyTerminalChatPage();
 
 const q = new URLSearchParams(location.search);
 const lang: "zh" | "en" = q.get("lang") === "en" ? "en" : "zh";

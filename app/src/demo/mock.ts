@@ -66,7 +66,7 @@ export const store: Store = {
   },
 };
 
-const DEMO_INSTALLED_AGENTS = [
+export const DEMO_INSTALLED_AGENTS = [
   { id: "claude", display_name: "Claude Code", installed: true, supports_profiles: true, supports_account: true, install_mode: "app" },
   { id: "codex", display_name: "Codex", installed: true, install_mode: "app" },
   { id: "kimi", display_name: "Kimi Code", installed: true, install_mode: "app" },
