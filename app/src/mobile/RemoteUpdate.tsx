@@ -138,7 +138,13 @@ export function RemoteUpdatePanel({ reload = reloadPage }: { reload?: () => void
         ? { kind: "available", version: r.available, notes: r.body?.trim() ? r.body.trim() : null }
         : { kind: "latest" });
     } catch (e) {
-      if (alive.current) setView({ kind: "failed", message: failMessage(String(e), t), retry: "check" });
+      // 检查失败几乎都是连不上 GitHub（后端已经重试过两次）：说「检查更新失败」，不把插件的英文原文
+      // 「Could not fetch a valid release JSON…」摆给用户（2026-12-06 用户实拍）。回到正式版进行中这种
+      // 有明确原因的照常说原因。
+      const raw = String(e);
+      if (alive.current) {
+        setView({ kind: "failed", message: raw.includes("update/") ? failMessage(raw, t) : t.updater.error, retry: "check" });
+      }
     }
   }, [learnCurrent, t]);
 

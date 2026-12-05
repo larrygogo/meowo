@@ -125,6 +125,18 @@ describe("RemoteUpdatePanel", () => {
     expect(screen.getByText(zh.updater.downloading)).toBeTruthy();
   });
 
+  // 2026-12-06 用户实拍：检查时 GitHub 抖了一下，页面上是「更新失败：Error: Could not fetch a valid release JSON from the remote」。
+  it("检查失败：说「检查更新失败」，不露插件的英文原文；点重试重新检查", async () => {
+    api.remoteUpdateCheck.mockRejectedValueOnce(new Error("Could not fetch a valid release JSON from the remote"));
+    render(<RemoteUpdatePanel reload={() => {}} />);
+    await tick(0);
+    expect(screen.getByText(zh.updater.error)).toBeTruthy();
+    expect(screen.queryByText(/Could not fetch/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: zh.updater.retry }));
+    await tick(0);
+    expect(screen.getByText(zh.remote.updateChipBeta)).toBeTruthy();
+  });
+
   it("失败：显示原因，更新窗口正在回到正式版时说清楚", async () => {
     render(<RemoteUpdatePanel reload={() => {}} />);
     await tick(0);

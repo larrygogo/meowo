@@ -266,6 +266,9 @@ struct DownloadedUpdate {
 /// None（updater.rs:735），下载不继承，几十 MB 的安装包不会被 30 秒误杀。
 const UPDATE_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// 检查更新失败后的重试次数（不含首次）。见 check_update_inner。
+const UPDATE_CHECK_RETRIES: u32 = 2;
+
 /// 下载连续这么久没有新字节就判失败。下载本身不设总超时（慢网下几十 MB 要好几分钟），
 /// 只防「连接还在、数据不来」：此前这种情况 update_downloading 永远是 true，之后每轮
 /// 检查都回 downloading，自动更新再也触发不了下载，只能重启 Meowo。
@@ -370,13 +373,25 @@ async fn check_update_inner(
     } else {
         builder = builder.no_proxy();
     }
-    let update = builder
+    let updater = builder
         .timeout(UPDATE_CHECK_TIMEOUT)
         .build()
-        .map_err(|e| e.to_string())?
-        .check()
-        .await
         .map_err(|e| e.to_string())?;
+    // 去 GitHub 拿清单偶尔会抖：2026-12-06 用户在手机上点检查报「Could not fetch a valid release JSON
+    // from the remote」，同一台电脑连发 3 次检查失败 2 次、随后连续 6 次都成功，清单和网络本身都没问题。
+    // 失败就隔 1 秒、2 秒再试，偶发抖动不再直接报给用户；真断网三次都失败，照常报错。
+    let mut attempt = 0;
+    let update = loop {
+        match updater.check().await {
+            Ok(update) => break update,
+            Err(error) if attempt < UPDATE_CHECK_RETRIES => {
+                attempt += 1;
+                eprintln!("Meowo update: 检查失败，第 {attempt} 次重试：{error}");
+                tokio::time::sleep(std::time::Duration::from_secs(attempt as u64)).await;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    };
     if keep_slots {
         return Ok(update.as_ref().map(|u| AvailableUpdate {
             version: u.version.clone(),
