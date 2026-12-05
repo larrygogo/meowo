@@ -241,7 +241,7 @@ export function WorkspaceDirectory({ options, pinned = [], onFilter, onHidden }:
         ))}
       {undo && (
         <div className="chat-sidebar-error is-undo chat-ws-undo" role="status">
-          <span>{t.chat.wsHidden(options.find((o) => o.value === undo)?.label ?? undo)}</span>
+          <span>{t.chat.wsHidden(workspaceOf(undo)?.name ?? options.find((o) => o.value === undo)?.label ?? undo)}</span>
           <button type="button" onClick={() => restore(undo)}>{t.sticker.archiveUndo}</button>
         </div>
       )}

@@ -8,6 +8,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(()
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 import { WorkspaceDirectory } from "./WorkspaceDirectory";
+import { __setWorkspacesForTest } from "../../workspaces";
 
 const OPTIONS = [{ value: "C:/w/meowo", label: "meowo" }, { value: "C:/w/old", label: "old" }];
 const removeOld = async () => {
@@ -39,5 +40,15 @@ describe("工作区移除可撤销", () => {
     act(() => { vi.advanceTimersByTime(5_000); });
     expect(screen.queryByRole("button", { name: "撤销" })).toBeNull();
     expect(screen.queryByText("C:/w/old")).toBeNull();
+  });
+
+  it("移除虚拟工作区时撤销条写工作区名，不写中枢目录路径", async () => {
+    const hub = "C:/Users/me/.meowo/workspaces/full-0001";
+    __setWorkspacesForTest([{ hub, name: "全栈", dirs: [], createdAt: 1, hidden: false }]);
+    render(<WorkspaceDirectory options={[OPTIONS[0], { value: hub, label: hub }]} onFilter={() => {}} />);
+    await removeOld();
+    expect(screen.getByRole("status").textContent).toContain("已移除 全栈");
+    expect(screen.getByRole("status").textContent).not.toContain(hub);
+    __setWorkspacesForTest([]);
   });
 });
