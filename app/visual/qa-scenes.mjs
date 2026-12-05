@@ -448,6 +448,9 @@ export const QA_SHOTS = [
   { name: "qa-m-list-reply", page: "mobile", scene: "mobile-list-reply", size: PHONE, sel: ".chat-sidebar-reply", langs: ["zh", "en"] },
   // 按工作区分组（2026-12-05 用户截图：一行一卡、标题被改动数和状态字挤断）：一组一张卡、未运行会话入口在卡内。
   { name: "qa-m-list-grouped", page: "mobile", scene: "mobile-list-grouped", size: PHONE, sel: ".chat-sidebar-group", langs: ["zh", "en"] },
+  // 不分组长列表：首屏 + 滚到底（滚得动、最后一张卡完整）。
+  { name: "qa-m-list-flat-long", page: "mobile", scene: "mobile-list-flat-long", size: PHONE, sel: ".remote-session-list", langs: ["zh"] },
+  { name: "qa-m-list-flat-long-end", page: "mobile", scene: "mobile-list-flat-long", size: PHONE, sel: ".remote-session-list", langs: ["zh"], themes: ["light"], steps: [["eval", "document.querySelector('.remote-session-list .chat-sidebar-list').scrollTop = 99999"], ["tick", 200]] },
   { name: "qa-m-dir-gone", page: "mobile", scene: "mobile-dir-gone", size: PHONE, sel: "[data-testid=compose-dir-gone]", langs: ["zh", "en"] },
   { name: "qa-m-dir-gone-continue", page: "mobile", scene: "mobile-dir-gone-continue", size: PHONE, sel: "[data-testid=dir-gone-continue]", langs: ["zh", "en"] },
   { name: "qa-m-slash", page: "mobile", scene: "mobile-idle", size: PHONE, steps: [["type", TA, "/"]], sel: ".chat-sheet" },
@@ -460,7 +463,7 @@ export const QA_SHOTS = [
   { name: "qa-m-lead", page: "mobile", scene: "mobile-lead", size: PHONE, sel: ".lead-gate-card", langs: ["zh", "en"] },
   { name: "qa-m-lead-open", page: "mobile", scene: "mobile-lead", size: PHONE, sel: ".lead-gate-card", steps: [["click", ".lead-gate-more"], ["click", ".lead-gate-option >> nth=1"]] },
   { name: "qa-m-lead-c", page: "mobile", scene: "mobile-lead-c", size: PHONE, sel: ".lead-gate-card", langs: ["zh", "en"] },
-  { name: "qa-m-lead-c-reject", page: "mobile", scene: "mobile-lead-c", size: PHONE, sel: ".lead-gate-card", steps: [["click", ".lead-gate-card .is-deny"]] },
+  { name: "qa-m-lead-c-reject", page: "mobile", scene: "mobile-lead-c", size: PHONE, sel: ".lead-note-sheet", steps: [["click", ".lead-gate-card .is-deny"], ["tick", 400]] },
   { name: "qa-m-lead-panel", page: "mobile", scene: "mobile-lead-c", size: PHONE, sel: ".panel-lead", steps: [["click", ".dock-workbar .ui-pill"]] },
   ...leadRichShots("qa-m-lead-rich", "mobile-lead-rich", ".dock-workbar .ui-pill", ".panel-lead", { page: "mobile", size: PHONE }),
   // 后台任务面板（一条在跑、三条跑完）：面板头两行（标题 + 关闭钮 / 整行分段筛选），转圈是运行绿。

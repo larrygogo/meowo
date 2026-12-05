@@ -7071,14 +7071,10 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .lead-stale-list li { margin: var(--sp-2) 0; overflow-wrap: anywhere; }
 .lead-stale-id { font-variant-numeric: tabular-nums; color: var(--cc-text-dim); }
 .lead-stale-rev { margin-left: var(--sp-6); color: var(--cc-text-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.lead-gate-summary { max-height: 7.5em; overflow: hidden; font-size: var(--text-sm); }
-.lead-gate-summary.is-expanded { max-height: none; }
+/* 摘要不再自己限高：卡片正文（.chat-approval-copy）已限高内滚，里面再收一层要点两次（2026-12-05 用户）。 */
+.lead-gate-summary { font-size: var(--text-sm); }
 /* 审批卡的标题圆点挂在 .chat-approval-copy strong 上；摘要是 markdown，加粗不该带圆点（实拍）。 */
 .lead-gate-summary strong::before { content: none; }
-/* 收起时底部渐隐，不要半行字被齐刷刷切掉（实拍）。 */
-/* 只在真的被截断时渐隐（is-clipped 由 LeadGateCard 按实测溢出挂上）。以前收起态一律渐隐：
-   摘要刚好放得下时最后一行也被淡掉，又因为没溢出不给「展开全部」，那行字读不全（实拍）。 */
-.lead-gate-summary.is-clipped { -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent); mask-image: linear-gradient(to bottom, #000 70%, transparent); }
 /* 审批卡外壳里的按钮会被统一成按钮条，展开钮要保持成文字链接（实拍）。 */
 .chat-approval .lead-gate-more { width: auto; height: auto; padding: 0; border: 0; background: none; color: var(--cc-accent-text); text-decoration: underline 2px var(--link-line); text-underline-offset: 3px; font-size: var(--text-xs); font-weight: var(--fw-regular); }
 .lead-gate-more { margin: var(--sp-4) 0; padding: 0; border: 0; background: none; color: var(--cc-accent-text); text-decoration: underline 2px var(--link-line); text-underline-offset: 3px; font-size: var(--text-xs); cursor: pointer; }
@@ -7092,7 +7088,6 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 /* 矮窗：摘要收到两行、说明并到选项名同一行、意见框收成一行，三个选项先露出来（做空审查
    620×480：只剩「提交」看不到选项）。 */
 /* 停靠面板开着、和关卡卡片分同一段高度时（见 .dock-work-anchor），卡片用同一套紧凑排法，三个选项和「提交」先露出来。 */
-.chat-main[data-short] .lead-gate-summary:not(.is-expanded), .chat-dock:has(> .dock-work-anchor) > .lead-gate-card .lead-gate-summary:not(.is-expanded) { max-height: 3.1em; }
 .chat-main[data-short] .lead-gate-options, .chat-dock:has(> .dock-work-anchor) > .lead-gate-card .lead-gate-options { margin-block: var(--sp-2); }
 .chat-main[data-short] .lead-gate-option, .chat-dock:has(> .dock-work-anchor) > .lead-gate-card .lead-gate-option { padding-block: var(--sp-5); }
 .chat-main[data-short] .lead-gate-option-detail, .chat-dock:has(> .dock-work-anchor) > .lead-gate-card .lead-gate-option-detail { flex: 1 1 8em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

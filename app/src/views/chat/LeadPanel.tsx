@@ -15,6 +15,9 @@ import { useVisibleInterval } from "../../hooks/useVisibleInterval";
 import { ChatMarkdown } from "../ChatMarkdown";
 import { LeadDecisions, LeadProgress } from "./LeadNotes";
 import { ApprovalCard, type ApprovalFold } from "./ApprovalCard";
+import { BottomSheet } from "./BottomSheet";
+import { createPortal } from "react-dom";
+import { remoteUi } from "../../remoteMode";
 import { useTablist } from "../useTablist";
 import { Icon } from "../../icons/Icon";
 import { icCircle, icClock, icFlag, icMinus, icSidebarRight } from "../../icons/glyphs.chat";
@@ -501,29 +504,17 @@ export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo, fo
   const [noteOpen, setNoteOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState(false);
   const noteRef = useRef<HTMLTextAreaElement>(null);
-  // 「展开全部」按实际是否溢出决定，不按字数：按字数判断时短段落多的摘要被截断却没有展开钮（实拍）。
-  const summaryRef = useRef<HTMLDivElement>(null);
-  const [overflows, setOverflows] = useState(false);
-  // 卡片宽度会变（面板拉宽拉窄、窗口缩放、手机横竖屏），只在摘要变化时量一次会漏判，
-  // 所以挂 ResizeObserver 跟着重量。
-  useLayoutEffect(() => {
-    const el = summaryRef.current;
-    if (!el || expanded) return;
-    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 1);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [gate.summary, expanded]);
   const choices = gateChoices(gate, t);
   // 哪个选项要求写意见由 gateChoices 一处决定，这里和提示语都只读这个标记（PR #156 审查：条件写了三遍）。
   const picked = choices.find((c) => c.id === choice);
   const needsNote = picked?.requiresNote === true;
   const writing = direct && picked?.negative === true;
   const showNote = noteOpen || needsNote || writing;
+  // 手机上驳回 / 不批准时，意见在底部面板里写：卡片正文限高 44vh 内滚，意见框排在最下面，键盘一弹只剩
+  // 一条缝能打字（2026-12-05 用户：「在手机上点了之后，输入理由很不方便」）。面板高度跟着键盘上方的可视区，
+  // 输入框大、按钮就在手边。关掉面板 = 取消驳回，写了的字留着，再点驳回还在。
+  const noteInSheet = writing && remoteUi();
   // 重读后选中的那项已不在新卡上（gate_bad_choice 之后最常见）：清掉选择，提交钮随之回到不可用，
   // 不让用户对着一个看不见的旧选项再提交一次。意见草稿保留。
   useEffect(() => {
@@ -596,15 +587,12 @@ export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo, fo
           <LeadStaleNotice stale={stale} revision={gate.review.revision} />
         </div>
       )}
+      {/* 摘要整段摊开，不再自己限高加「展开全部」：卡片正文外层已经限高内滚，里面再收一层，
+          每次点开还得在卡里再点一次展开（2026-12-05 用户）。 */}
       {gate.summary && (
-        <div ref={summaryRef} className={"lead-gate-summary chat-md" + (expanded ? " is-expanded" : overflows ? " is-clipped" : "")}>
+        <div className="lead-gate-summary chat-md">
           <ChatMarkdown text={gate.summary} />
         </div>
-      )}
-      {(overflows || expanded) && (
-        <button type="button" className="lead-gate-more" onClick={() => setExpanded((v) => !v)}>
-          {expanded ? t.chat.leadGateLess : t.chat.leadGateMore}
-        </button>
       )}
       {!direct && (
         <div className="lead-gate-options" role="radiogroup">
@@ -618,7 +606,23 @@ export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo, fo
           ))}
         </div>
       )}
-      {showNote ? (
+      {noteInSheet && picked ? createPortal(
+        // 挂到 body：留在卡片里会被停靠区的层叠上下文压在工作条和输入框下面，卡片的按钮样式也会串进来（截图实测）。
+        <BottomSheet title={picked.label} onClose={() => { setChoice(null); setError(null); }}>
+          <div className="lead-note-sheet">
+            <textarea ref={noteRef} className="lead-gate-note" rows={5} placeholder={placeholder} aria-label={placeholder} autoFocus
+              value={note} onChange={(e) => setNote(e.target.value)} />
+            {error && <div className="lead-gate-error" role="alert">{error}</div>}
+            <div className="lead-note-sheet-actions">
+              <button type="button" {...busyProps(busy, () => { setChoice(null); setError(null); })}>{t.chat.leadGateCancel}</button>
+              <button type="button" className="btn-primary" disabled={needsNote && !note.trim()} {...busyProps(busy, () => send(picked.id))}>
+                {busy ? t.chat.leadGateSending : t.chat.leadGateSend}
+              </button>
+            </div>
+          </div>
+        </BottomSheet>,
+        document.body,
+      ) : showNote ? (
         <>
           <textarea ref={noteRef} className="lead-gate-note" rows={2} placeholder={placeholder} aria-label={placeholder}
             value={note} onChange={(e) => setNote(e.target.value)} />

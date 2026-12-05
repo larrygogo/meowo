@@ -1160,8 +1160,6 @@ export const zh = {
     leadGateRecommended: "推荐",
     leadGateSubmit: "提交",
     leadGateSending: "提交中…",
-    leadGateMore: "展开全部",
-    leadGateLess: "收起",
     leadGateNoteRequired: "写下要改什么（必填）",
     leadGateNoteOptional: "附加意见（可选）",
     leadGateAddNote: "附加意见",

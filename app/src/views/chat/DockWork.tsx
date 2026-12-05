@@ -21,6 +21,23 @@ import { Icon } from "../../icons/Icon";
 import { icFlag, icList, icSparkles, icTerminalBox } from "../../icons/glyphs.chat";
 import { icPencil } from "../../icons/glyphs";
 
+/// 收起过的关卡卡片（项目目录 + 关卡 id）。存 localStorage 而不是组件 state：切到别的会话再回来、
+/// 手机切后台回来整页重载，组件都会重挂，state 一丢卡片又自己展开（2026-12-05 用户：「我都收起了，
+/// 每次点进来又自动展开」）。记的是关卡 id：agent 发来新关卡（id 变了）照样自动展开。只留最近几张。
+const FOLDED_GATES_KEY = "meowo-folded-gates";
+const FOLDED_GATES_LIMIT = 20;
+function readFoldedGates(): string[] {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(FOLDED_GATES_KEY) ?? "[]");
+    return Array.isArray(raw) ? raw.filter((key): key is string => typeof key === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function writeFoldedGates(keys: string[]) {
+  try { localStorage.setItem(FOLDED_GATES_KEY, JSON.stringify(keys.slice(-FOLDED_GATES_LIMIT))); } catch { /* 隐私模式写不进：退化为只在本次挂载内记住 */ }
+}
+
 type Panel = "plan" | "todos" | "tasks" | "subagents" | "lead";
 
 const NO_ITEMS: ChatItem[] = [];
@@ -129,9 +146,13 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   const t = useT();
   const items = givenItems ?? NO_ITEMS;
   const [panel, setPanel] = useState<Panel | null>(null);
-  // 暂时收起的关卡 id：常驻的关卡卡片很高，会盖住正在读的对话（用户 2026-12-04 反馈）。
-  // 记 id 而不是布尔：agent 发来新关卡（id 变了）自动重新展开，新的决定不会被旧的「收起」藏掉。
-  const [collapsedGate, setCollapsedGate] = useState<string | null>(null);
+  // 暂时收起的关卡：常驻的关卡卡片很高，会盖住正在读的对话（用户 2026-12-04 反馈）。记法见 readFoldedGates。
+  const [foldedGates, setFoldedGates] = useState<string[]>(readFoldedGates);
+  const foldGate = (key: string, folded: boolean) => setFoldedGates((keys) => {
+    const next = folded ? [...keys.filter((k) => k !== key), key] : keys.filter((k) => k !== key);
+    writeFoldedGates(next);
+    return next;
+  });
   const toggle = (next: Panel) => setPanel((current) => (current === next ? null : next));
   // 外面给了就不再自己轮询（cwd 传空，hook 不发请求）。
   const [ownTask, ownRefresh, ownFailure] = useLeadTask(lead ? null : cwd, ccSessionId);
@@ -260,7 +281,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
       {/* 关卡在等 leader 时常驻显示（不必先点开 Lead 面板）：这是 leader 要做的决定。 */}
       {cwd && leadTask?.gate?.status === "pending" && !leadInPanel && (
         <LeadGateCard key={leadTask.gate.id} cwd={cwd} gate={leadTask.gate} onAnswered={refreshLead} onStale={refreshLead} returnFocusTo={returnFocusTo}
-          fold={{ folded: collapsedGate === leadTask.gate.id, onFold: () => setCollapsedGate(leadTask.gate!.id), onUnfold: () => setCollapsedGate(null) }} />
+          fold={{ folded: foldedGates.includes(`${cwd}|${leadTask.gate.id}`), onFold: () => foldGate(`${cwd}|${leadTask.gate!.id}`, true), onUnfold: () => foldGate(`${cwd}|${leadTask.gate!.id}`, false) }} />
       )}
       {/* 关卡卡片挪进了侧边面板的 Lead 页签：页签不在眼前（面板收起或在看别的页签）时，这里留一行
           提醒，点了切过去作答。页签就在眼前时不留，免得同一件事在相邻两处各说一遍。 */}

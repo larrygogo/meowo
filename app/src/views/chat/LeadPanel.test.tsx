@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LeadGateDto, LeadTaskDto } from "../../api";
 import { zh } from "../../i18n/zh";
@@ -196,39 +196,52 @@ describe("网络抖动", () => {
 });
 
 describe("关卡卡片", () => {
-  it("摘要只在真被截断时渐隐并给「展开全部」；卡片宽度变了会重新量", () => {
-    // 实拍：摘要刚好放得下时最后一行也被淡掉，又没有「展开全部」，那行字读不全。
-    let contentHeight = 100;
-    const scroll = vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(() => contentHeight);
-    const client = vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(() => 100);
-    // 卡片外壳（ApprovalCard）也有自己的尺寸观察者（正文被裁的提示），所以把每个观察者都叫一遍，
-    // 不能只记最后构造的那个。
-    const observers: Array<() => void> = [];
-    const resize = () => observers.forEach((fire) => fire());
-    const original = globalThis.ResizeObserver;
-    globalThis.ResizeObserver = class {
-      constructor(callback: ResizeObserverCallback) { observers.push(() => callback([], this as unknown as ResizeObserver)); }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    } as unknown as typeof ResizeObserver;
+  it("摘要整段摊开，不再自己限高、没有「展开全部」：外层正文已经限高内滚", () => {
+    // 2026-12-05 用户：「卡片里面的内容就不要再做一个收起了，本来外面就可以限高」。
+    const { container } = render(<LeadGateCard cwd="C:/repo" gate={gate("B")} onAnswered={() => {}} />);
+    const summary = container.querySelector(".lead-gate-summary")!;
+    expect(summary.classList.contains("is-clipped")).toBe(false);
+    expect(screen.queryByRole("button", { name: "展开全部" })).toBeNull();
+  });
+
+  it("手机：点驳回在底部面板里写理由，发送带上意见；关掉面板等于取消、写的字留着", async () => {
+    (globalThis as Record<string, unknown>).__MEOWO_REMOTE__ = true;
     try {
-      const { container } = render(<LeadGateCard cwd="C:/repo" gate={gate("B")} onAnswered={() => {}} />);
-      const summary = container.querySelector(".lead-gate-summary")!;
-      expect(summary.classList.contains("is-clipped")).toBe(false);
-      expect(screen.queryByRole("button", { name: "展开全部" })).toBeNull();
-      // 卡片变窄，摘要折成更多行，超出了。
-      contentHeight = 300;
-      act(() => resize());
-      expect(summary.classList.contains("is-clipped")).toBe(true);
-      fireEvent.click(screen.getByRole("button", { name: "展开全部" }));
-      expect(summary.classList.contains("is-clipped")).toBe(false);
-      expect(summary.classList.contains("is-expanded")).toBe(true);
+      answer.mockResolvedValue();
+      render(<LeadGateCard cwd="C:/repo" gate={gate("C")} onAnswered={() => {}} />);
+      fireEvent.click(screen.getByRole("button", { name: "驳回" }));
+      const sheet = screen.getByRole("dialog", { name: "驳回" });
+      const box = sheet.querySelector("textarea")!;
+      fireEvent.change(box, { target: { value: "截图第二张对不上" } });
+      // 关掉（遮罩 / 右滑）= 取消驳回，字留着
+      fireEvent.click(document.querySelector(".chat-sheet-scrim")!);
+      expect(screen.queryByRole("dialog", { name: "驳回" })).toBeNull();
+      window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+      fireEvent.click(screen.getByRole("button", { name: "驳回" }));
+      const again = screen.getByRole("dialog", { name: "驳回" });
+      expect((again.querySelector("textarea") as HTMLTextAreaElement).value).toBe("截图第二张对不上");
+      fireEvent.click(within(again).getByRole("button", { name: "发送" }));
+      await waitFor(() => expect(answer).toHaveBeenCalledWith("C:/repo", expect.any(String), "reject", "截图第二张对不上", "frozen-v1"));
     } finally {
-      scroll.mockRestore();
-      client.mockRestore();
-      globalThis.ResizeObserver = original;
+      delete (globalThis as Record<string, unknown>).__MEOWO_REMOTE__;
     }
+  });
+
+  it("收起过的关卡重新进来仍是收起的；换了新关卡照常展开", async () => {
+    localStorage.clear();
+    snapshot.mockResolvedValue(task({ gate: gate("C") }));
+    const first = render(<DockWork sessionId={1} cwd="C:/repo" ccSessionId="cc-1" items={[]} history={history} loading={false} />);
+    fireEvent.click(await screen.findByRole("button", { name: "暂时收起" }));
+    first.unmount();
+    render(<DockWork sessionId={1} cwd="C:/repo" ccSessionId="cc-1" items={[]} history={history} loading={false} />);
+    await screen.findByRole("button", { name: /展开/ });
+    // 收起只藏不卸（背后在等决定），看卡片是不是收起态。
+    expect(document.querySelector(".lead-gate-card")?.classList.contains("is-folded")).toBe(true);
+    cleanup();
+    snapshot.mockResolvedValue(task({ gate: gate("C", { id: "C-new" }) }));
+    render(<DockWork sessionId={1} cwd="C:/repo" ccSessionId="cc-1" items={[]} history={history} loading={false} />);
+    await screen.findByRole("button", { name: "驳回" });
+    expect(document.querySelector(".lead-gate-card")?.classList.contains("is-folded")).toBe(false);
   });
 
   it("A：「确认，开工」一步提交；「要改」先展开意见框，必填，写完才发送", async () => {

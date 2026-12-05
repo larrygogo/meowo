@@ -993,8 +993,6 @@ export const en: Dict = {
     leadGateRecommended: "Recommended",
     leadGateSubmit: "Submit",
     leadGateSending: "Submitting…",
-    leadGateMore: "Show all",
-    leadGateLess: "Show less",
     leadGateNoteRequired: "What should change? (required)",
     leadGateNoteOptional: "Add a note (optional)",
     leadGateAddNote: "Add a note",

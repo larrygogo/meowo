@@ -627,6 +627,9 @@ body.remote-ui .remote-session-list .chat-sidebar-meta { font-size: 13px; }
    每条会话一张卡、组和组之间分不清）。「显示 N 个未运行会话」是卡里最后一行。平铺列表（不分组）仍是一行一卡。 */
 .remote-session-list .chat-sidebar-group { gap: 0; }
 .remote-session-list .chat-sidebar-group-card {
+  /* 不让 flex 压缩：不分组时卡片直接是滚动列表（纵向 flex）的子项，overflow:hidden 让它的最小高度归零，
+     被压到一屏高、多出的会话切掉，列表也就没得滚（2026-12-05 用户实拍「既不能滚动也无法拖拽」）。 */
+  flex: none;
   display: flex;
   flex-direction: column;
   border-radius: var(--radius-lg);
@@ -656,6 +659,11 @@ body.remote-ui .remote-session-list .chat-sidebar-meta { font-size: 13px; }
   border-top: var(--hairline) solid var(--cc-border);
   pointer-events: none;
 }
+/* 一张卡里没有一行带状态点或未读点时，圆点列整列收掉：否则每行左边空着 22px，标题和细线都往里缩一截
+   （2026-12-05 用户实拍：全是没在跑的会话时左边一大片空白）。卡里只要有一行带点就保留整列，同卡标题仍对齐。 */
+.remote-session-list .chat-sidebar-group-card:not(:has(.chat-sidebar-lead > *)) .chat-sidebar-lead { display: none; }
+.remote-session-list .chat-sidebar-group-card:not(:has(.chat-sidebar-lead > *)) > :is(.chat-sidebar-item, .chat-sidebar-more) + :is(.chat-sidebar-item, .chat-sidebar-more)::before { left: 16px; }
+body.remote-ui .remote-session-list .chat-sidebar-group-card:not(:has(.chat-sidebar-lead > *)) > .chat-sidebar-more { padding-left: 16px; }
 body.remote-ui .remote-session-list .chat-sidebar-group-card > .chat-sidebar-more {
   position: relative;
   display: flex;
@@ -1708,3 +1716,25 @@ body.remote-ui .remote-session-list .chat-sidebar-metaline .chat-sidebar-reply-s
 .m-subagent-page .chat-subagent-conclusion-body { padding-left: 0; padding-right: 0; font-size: 15px; }
 .m-subagent-page .chat-subagent-section { padding-left: 0; padding-right: 0; font-size: 13px; }
 .m-subagent-page .chat-subagent-hint { padding-left: 0; font-size: 14px; }
+
+/* ── Lead 关卡：手机上驳回 / 不批准时写意见的底部面板（LeadGateCard 的 noteInSheet）──
+   面板外壳 inset:0 贴的是布局视口底边，iOS 键盘弹起时那一截在键盘后面；这里改成从顶上铺 --app-height
+   （main.tsx 用 visualViewport 量的「键盘上方看得见的那块」），面板底边就落在键盘上沿。 */
+.chat-sheet:has(.lead-note-sheet) { bottom: auto; height: var(--app-height, 100dvh); }
+.lead-note-sheet { display: flex; flex-direction: column; gap: 12px; padding: 0 12px 4px; }
+body.remote-ui .lead-note-sheet .lead-gate-note { min-height: 132px; padding: 12px; border-radius: var(--radius-lg); font-size: 16px; line-height: 1.5; resize: none; }
+.lead-note-sheet-actions { display: flex; gap: 8px; }
+.lead-note-sheet-actions > button {
+  flex: 1;
+  min-height: 44px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--fill-selected);
+  color: var(--cc-text);
+  font: inherit;
+  font-size: 15px;
+  font-weight: var(--fw-medium);
+}
+/* 发送沿用全局主按钮（.btn-primary 的品牌色与禁用态），这里只管尺寸。 */
+.lead-note-sheet-actions > button.btn-primary { background: var(--cc-accent); color: var(--cc-on-accent); }
+.lead-note-sheet-actions > button.btn-primary:is(:disabled, [aria-disabled="true"]) { background: var(--fill-selected); color: var(--cc-text-faint); }
