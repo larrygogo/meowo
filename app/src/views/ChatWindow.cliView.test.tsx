@@ -33,6 +33,21 @@ describe("桌面：CLI 会话只有终端画面", () => {
     expect(line === null || line.closest("[hidden]") !== null).toBe(true);
   });
 
+  it("主回合停了、只剩后台命令：终端下方一条状态行交代后台还在跑；没有后台活时不出", async () => {
+    window.history.replaceState({}, "", "/?sessionId=57");
+    let history: Record<string, unknown> = { ...cliSession, sessionId: 57, status: "waiting", connected: true, busyShells: 1 };
+    invoke.mockImplementation((command: string) => command === "get_chat_history" ? Promise.resolve(history) : Promise.resolve());
+    const { container } = render(<ChatWindow />);
+    const status = await waitFor(() => {
+      const el = container.querySelector(".chat-terminal-status");
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(status.textContent).toBe("后台命令还在运行，发消息不受影响");
+    history = { ...history, busyShells: 0 };
+    await waitFor(() => expect(container.querySelector(".chat-terminal-status")).toBeNull(), { timeout: 6000 });
+  });
+
   it("对话会话照旧是对话页，不挂终端", async () => {
     window.history.replaceState({}, "", "/?sessionId=53");
     respondWithHistory({ ...cliSession, sessionId: 53, chatSession: true, ptyManaged: false }, null);

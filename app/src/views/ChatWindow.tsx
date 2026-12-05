@@ -5723,6 +5723,7 @@ ${current}` : current || text));
           live={sessionId < 0 || !!history?.ptyManaged}
           resumeOptions={resumeOptions}
           continueInChat={supportsChat && sessionId > 0 ? { busy: continuingInChat, run: () => void runContinueInChat() } : undefined}
+          backgroundNote={!loading && backgroundOnly ? (shellOnly ? t.chat.backgroundShellOnlyRunning : t.chat.backgroundOnlyRunning) : null}
         />
       )}
       {terminalMounted && (
@@ -5786,6 +5787,15 @@ ${current}` : current || text));
             findRef={terminalFindRef}
           />
           </Suspense>
+          {/* 主回合停了、后台还有活：终端画面里 CLI 只剩空闲提示符，看上去像卡死了（2026-12-05 用户实拍）。
+              对话时间线末尾的同一句提示在终端视图里看不到，这里在终端下方补一条细状态行：静态点、不计时，
+              不盖住终端内容；标题栏刻意不放运行徽标，所以不挪到那里。 */}
+          {view === "terminal" && !loading && sessionId !== 0 && backgroundOnly && (
+            <div className="chat-terminal-status" role="status">
+              <span className="chat-terminal-status-dot" aria-hidden="true" />
+              <span>{shellOnly ? t.chat.backgroundShellOnlyRunning : t.chat.backgroundOnlyRunning}</span>
+            </div>
+          )}
         </div>
       )}
       {/* Kimi ChatDock：workbar pill + 向上弹出的面板 + composer，整体作为底部 dock。 */}

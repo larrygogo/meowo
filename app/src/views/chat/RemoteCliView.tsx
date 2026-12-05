@@ -10,13 +10,15 @@ import { RemoteTerminalKeys } from "./RemoteTerminalKeys";
  * 「终端会话套对话页」）。想用对话就点标题栏的「在对话中继续」（和桌面同一个位置，不在画面上方占一行）。CLI 没在运行时给两个出口：在终端里恢复、在对话中继续，
  * 不把人推回电脑（remote-no-desktop-deadend）。
  */
-export function RemoteCliView({ sessionId, live, continueInChat, resumeOptions }: {
+export function RemoteCliView({ sessionId, live, continueInChat, resumeOptions, backgroundNote = null }: {
   sessionId: number;
   /** Meowo 正托管着这个会话的终端（history.ptyManaged）。 */
   live: boolean;
   /** 这家有对话界面时给；busy = 正在转。 */
   continueInChat?: { busy: boolean; run: () => void };
   resumeOptions?: Record<string, string>;
+  /** 主回合停了、后台还有活时的那句提示（同桌面终端下方的状态行）；没有就不出。 */
+  backgroundNote?: string | null;
 }) {
   const t = useT();
   const [resuming, setResuming] = useState(false);
@@ -37,6 +39,12 @@ export function RemoteCliView({ sessionId, live, continueInChat, resumeOptions }
   return (
     <section className="chat-remote-cli" data-testid="remote-cli-view">
       {/* 按会话换一套：画面、回看区、草稿都是这条会话自己的，切会话不串。 */}
+      {live && backgroundNote && (
+        <div className="chat-terminal-status" role="status">
+          <span className="chat-terminal-status-dot" aria-hidden="true" />
+          <span>{backgroundNote}</span>
+        </div>
+      )}
       {live ? (
         <RemoteTerminalKeys key={sessionId} sessionId={sessionId} full />
       ) : (
