@@ -183,7 +183,7 @@ fn with_virtual(rows: Vec<(String, i64)>, virtual_rows: Vec<(String, i64)>) -> V
             None => out.push((hub, created)),
         }
     }
-    out.sort_by(|a, b| b.1.cmp(&a.1));
+    out.sort_by_key(|row| std::cmp::Reverse(row.1));
     out
 }
 

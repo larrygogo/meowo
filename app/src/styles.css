@@ -3881,7 +3881,7 @@ select.ns-input {
 .ws-editor-path { color: var(--cc-text-faint); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-editor-row.is-missing .ws-editor-path { color: var(--cc-warn, var(--cc-text-dim)); }
 .ws-editor-remove { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 999px; background: transparent; color: var(--cc-text-dim); font-size: 18px; line-height: 1; cursor: pointer; }
-.ws-editor-remove:hover { background: color-mix(in srgb, var(--cc-err-vivid) 14%, transparent); color: var(--cc-err-vivid); }
+.ws-editor-remove:hover { background: color-mix(in srgb, var(--cc-err-vivid) 14%, transparent); color: var(--cc-err-text); }
 .ws-editor-add { display: flex; align-items: center; justify-content: center; gap: var(--sp-6); width: 100%; padding: var(--sp-8); border: var(--hairline) dashed var(--cc-border, color-mix(in srgb, var(--cc-text) 22%, transparent)); border-radius: var(--radius-md); background: transparent; color: var(--cc-text); font: inherit; font-size: var(--text-sm); cursor: pointer; }
 .ws-editor-add:hover { background: var(--fill-hover); }
 .ws-editor-add svg { color: var(--cc-text-dim); }
