@@ -297,6 +297,7 @@ mod tests {
             output: None,
             state,
             exit_code: None,
+            background: false,
         }
     }
 

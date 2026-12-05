@@ -24,12 +24,18 @@ function delegatedCount(input: string | null | undefined): number {
   return 1;
 }
 
-function outcomeOf(item: JournalItem, state: JournalToolState, text: string, exitCode: number | undefined, delegated: number | null): ToolOutcome | undefined {
+function outcomeOf(item: JournalItem, state: JournalToolState, text: string, exitCode: number | undefined, delegated: number | null, background: boolean): ToolOutcome | undefined {
   // 后台子代理：已经有启动回执、结局还没到（后端等 task_notification 才收）。给一份「在跑」的统计，
   // 回合结束后子任务块照样显示进行中，不按「回合停了还没结果」判成已中断（2026-12-04 实拍）。
   if (state === "running" && delegated != null && text) {
     return { id: `${item.id}:result`, timestamp: journalStamp(item.updatedAt), tool_use_id: item.id, text, is_error: false,
       subagent: { running: delegated, completed: 0, failed: 0 } };
+  }
+  // 后台命令：启动回执已到、结局还没来（后端标了 background）。回合停了也照样是「在跑」，此前落到下面的
+  // 「没有回执」，被 toolRunState 判成已中断（2026-12-05 手机实拍）。subagent 统计同终端会话的启动回执。
+  if (state === "running" && background && delegated == null) {
+    return { id: `${item.id}:result`, timestamp: journalStamp(item.updatedAt), tool_use_id: item.id, text, is_error: false,
+      subagent: { running: 1, completed: 0, failed: 0 }, background: true };
   }
   if (state === "running") return undefined;
   return {
@@ -56,7 +62,7 @@ export function journalToolStep(item: JournalItem): ToolStep | null {
       ...(body.detail ? { detail: body.detail } : {}),
       ...(delegated != null ? { subagent: { description: body.title, agent_type: null, count: delegated } } : {}),
     };
-    return { call, result: outcomeOf(item, body.state, body.output ?? "", body.exitCode, delegated) };
+    return { call, result: outcomeOf(item, body.state, body.output ?? "", body.exitCode, delegated, !!body.background) };
   }
   if (body.kind === "diff") {
     // 只新建文件的是「写入」，其余是「编辑」（与终端会话的 apply_patch 解析一致）。
@@ -65,12 +71,12 @@ export function journalToolStep(item: JournalItem): ToolStep | null {
       ...base, name: "apply_patch", kind, summary: body.files.map((f) => f.path).join(", "),
       ...(body.files.length > 0 ? { detail: { kind: "patch", files: body.files } } : {}),
     };
-    return { call, result: outcomeOf(item, body.state, "", undefined, null) };
+    return { call, result: outcomeOf(item, body.state, "", undefined, null, false) };
   }
   if (body.kind === "status" && body.presentation === "plan") {
     // 计划：带计划正文的卡（底栏「计划」面板读的是同一份正文）。
     const call: ToolCall = { ...base, name: "update_plan", kind: "other", summary: planTitle(body.text), ...(body.text ? { plan: body.text } : {}) };
-    return { call, result: outcomeOf(item, "completed", "", undefined, null) };
+    return { call, result: outcomeOf(item, "completed", "", undefined, null, false) };
   }
   return null;
 }

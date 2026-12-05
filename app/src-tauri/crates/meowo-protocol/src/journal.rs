@@ -48,6 +48,13 @@ pub enum JournalBody {
         #[serde(rename = "exitCode", default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(test, ts(optional, type = "number", rename = "exitCode"))]
         exit_code: Option<i64>,
+        /// 转到后台跑了：state 是 running 时，output 只是「已在后台启动」的回执（后台命令、后台子代理），
+        /// 结局要等后台任务结束的通知再写。界面据此把它画成「在跑」，而不是「回合停了还没结果 = 已中断」
+        /// （2026-12-05 手机实拍：后台命令还在跑，工具行写着已中断、停靠栏也没有它）。
+        /// 显式记一笔而不是看「running 且有输出」：Codex 的命令在跑时输出也是一段段流进来的。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(type = "boolean", optional))]
+        background: bool,
     },
     /// 改文件：一次改动里每个文件一份补丁（带分段和增删行数，和终端会话的改动卡同一结构）。
     Diff {
@@ -273,6 +280,7 @@ mod tests {
             output: Some("a\n".into()),
             state: JournalToolState::Completed,
             exit_code: Some(0),
+            background: false,
         };
         let json = serde_json::to_value(&body).unwrap();
         assert_eq!(json["kind"], "tool_call");

@@ -50,6 +50,7 @@ impl Tool {
             output: self.output.clone(),
             state: self.state,
             exit_code: self.exit,
+            background: false,
         }
     }
 }
@@ -283,6 +284,7 @@ impl AcpJournal {
                     output: Some(steps.join("\n")),
                     state: JournalToolState::Completed,
                     exit_code: None,
+                    background: false,
                 };
                 let id = format!("plan:{}", self.turn().unwrap_or_default());
                 out.extend(self.item(id, body, false));

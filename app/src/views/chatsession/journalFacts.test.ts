@@ -207,6 +207,23 @@ describe("日志侧与 ChatItem 侧不一样、日志侧对的地方", () => {
     expect(gone.map((task) => task.state)).toEqual(["stop"]);
   });
 
+  // 2026-12-05 手机实拍：后台命令还在跑，停靠栏却没有「后台命令」——日志侧原先写死了空数组。
+  it("后台命令：结局没来时停靠栏列出它，回合停了也算在跑；进程退出算已停止；定稿后不再列", () => {
+    const at = JOURNAL_SAMPLE_T0;
+    const bash = (body: Partial<Extract<JournalBody, { kind: "tool_call" }>>): JournalItem => ({ id: "b", ord: 2, seq: 2, turnId: "t1", createdAt: at + 1, updatedAt: at + 2,
+      body: { kind: "tool_call", name: "Bash", toolKind: "run", title: "sleep 180", detail: { kind: "command", command: "sleep 180", description: "起一个后台命令" },
+        output: "Command running in background with ID: bkprcziwu.", state: "running", background: true, ...body } });
+    const user: JournalItem = { id: "u", ord: 1, seq: 1, turnId: "t1", createdAt: at, updatedAt: at, body: { kind: "message", role: "user", text: "跑一下", state: "completed" } };
+    const live = { activity: "idle", alive: true } as const;
+    const tasks = journalDockFacts([user, bash({})], live, new Map()).backgroundTasks;
+    expect(tasks.bash.map((task) => [task.id, task.name, task.meta, task.state])).toEqual([["b", "起一个后台命令", "$ sleep 180", "run"]]);
+    expect(tasks.subagents).toEqual([]);
+    // 换成 ChatItem 后（手机页导航、旧时间线）终端会话那套同样认出它在跑。
+    expect(chatDockTimeline(journalToChatItems([user, bash({})]), live).backgroundTasks.bash.map((task) => task.state)).toEqual(["run"]);
+    expect(journalDockFacts([user, bash({})], { activity: "idle", alive: false }, new Map()).backgroundTasks.bash.map((task) => task.state)).toEqual(["stop"]);
+    expect(journalDockFacts([user, bash({ state: "completed", background: undefined })], live, new Map()).backgroundTasks.bash).toEqual([]);
+  });
+
   it("连续纯图片消息：新时间线每条各有锚点，导航逐条列；终端会话把它们并成一组只列组首", () => {
     const image = (id: string, ord: number): JournalItem => ({
       id, ord, seq: ord, turnId: "i1", createdAt: JOURNAL_SAMPLE_T0 + ord, updatedAt: JOURNAL_SAMPLE_T0 + ord,

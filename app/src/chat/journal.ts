@@ -103,12 +103,15 @@ function pushTool(
   out: ChatItem[],
   item: JournalItem,
   use: { name: string; kind: ToolKind; summary: string; detail?: ToolDetail; plan?: string },
-  result: { text: string; state: JournalToolState; exitCode?: number },
+  result: { text: string; state: JournalToolState; exitCode?: number; background?: boolean },
 ) {
   const timestamp = stamp(item.createdAt);
   out.push({ type: "tool_use", id: item.id, timestamp, name: use.name, kind: use.kind, summary: use.summary, ...(use.detail ? { detail: use.detail } : {}), ...(use.plan ? { plan: use.plan } : {}) });
   // 后台子代理在跑时已经有启动回执：照样给回执，由 markDelegation 记成在跑（同后端 journal::tool_items_with_plan）。
-  if (result.state === "running" && !(use.kind === "agent" && result.text)) return;
+  // 后台命令在跑：启动回执照样给，回执上记一个在跑的后台任务（和终端会话解析后台命令启动回执的形状一样），
+  // 停靠栏的「后台命令」据此认出它（同后端 journal::background_receipt）。
+  const background = result.state === "running" && !!result.background && use.kind !== "agent";
+  if (result.state === "running" && !(use.kind === "agent" && result.text) && !background) return;
   out.push({
     type: "tool_result",
     id: `${item.id}:result`,
@@ -119,6 +122,7 @@ function pushTool(
     is_error: result.state === "failed",
     ...(result.exitCode != null ? { exit_code: result.exitCode } : {}),
     ...(result.state === "interrupted" ? { interrupted: true } : {}),
+    ...(background ? { subagent: { running: 1, completed: 0, failed: 0 } } : {}),
   });
 }
 
@@ -262,7 +266,7 @@ export function journalToChatItems(items: JournalItem[]): ChatItem[] {
           out,
           item,
           { name: body.name, kind: body.toolKind ?? "other", summary: body.title, detail: body.detail },
-          { text: body.output ?? "", state: body.state, exitCode: body.exitCode },
+          { text: body.output ?? "", state: body.state, exitCode: body.exitCode, background: body.background },
         );
         if (body.toolKind === "agent") markDelegation(out, from, body.title, body.input ?? null, body.state);
         break;

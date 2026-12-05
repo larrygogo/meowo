@@ -6,7 +6,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
 import { COMPACTING_ACTIVITY } from "../../activity";
-import { agentName as apiAgentName, clearChatContext, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
+import { agentName as apiAgentName, clearChatContext, historyTone, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
 import { busyProps } from "../../busyButton";
 import { formatBackendError } from "../../i18n/errors";
 import { useT } from "../../i18n";
@@ -365,6 +365,12 @@ export function ChatSessionPage(props: Props) {
   const runningActivity = compacting ? null
     : liveTool ?? (history?.currentActivity ? runningActivityView(history.currentActivity, t.chat.compacting, t.chat.running) : null);
   const hasOutput = useMemo(() => journalHasOutput(entries), [entries]);
+  // 主回合停了、后台还有活（后台子代理，或只剩后台命令）：时间线末尾交代一句，口径同终端会话那条
+  // （ChatWindow 的 backgroundOnly / shellOnly）。此前对话会话页没有这一句，回合一停看上去就像全都结束了，
+  // 只能切去终端才看得出后台还在跑（2026-12-05 手机实拍）。
+  const sessionWideTone = historyTone(history);
+  const shellOnly = sessionWideTone === "background" && tone === "waiting";
+  const backgroundOnly = !running && ((sessionWideTone === "running" && tone === "waiting") || shellOnly);
   const runningSinceRef = useRef<number | null>(null);
   if (!running) runningSinceRef.current = null;
   else runningSinceRef.current ??= Date.now();
@@ -431,6 +437,15 @@ export function ChatSessionPage(props: Props) {
             fallbackVerb={hasOutput ? t.chat.working : t.chat.requesting}
             activity={runningActivity}
           />
+        )}
+        {ready && backgroundOnly && (
+          <div className="chat-running is-background">
+            <div className="chat-running-line">
+              {/* 只剩后台命令时不转圈、不计时：模型没在干活。 */}
+              {!shellOnly && <SnakeSpinner />}
+              <span className="chat-running-verb">{shellOnly ? t.chat.backgroundShellOnlyRunning : t.chat.backgroundOnlyRunning}</span>
+            </div>
+          </div>
         )}
         <QueuedPrompts
           sessionId={sessionId}

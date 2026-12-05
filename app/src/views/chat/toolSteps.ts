@@ -34,6 +34,9 @@ export type ToolOutcome = {
   exit_code?: number;
   count?: number;
   interrupted?: boolean;
+  /** 只是「已在后台启动」的回执，结局还没到（对话会话日志里标了 background 的调用）：会话活着就算在跑。
+   *  终端会话的 ChatItem 没有这个字段——那边的启动回执结局要靠后面的通知归并，回执本身不会改写。 */
+  background?: boolean;
 };
 
 /** 一次调用连同它的回执（还没回来是 undefined）。 */
