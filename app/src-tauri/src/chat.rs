@@ -286,6 +286,12 @@ fn load_chat_history(
         // （旧 bg worker 还在刷新时间戳），此时误判为后台会让前端吞掉终端按键并把用户
         // 强制切回对话页。本 GUI 自己 spawn 的 PTY 是最强的「交互态」证据。
         background,
+        external: super::session_query::is_external_session(
+            super::session_query::pid_alive(header.pid, &live.alive),
+            live.pty_live,
+            crate::acp::is_active(session_id),
+            store.launched_by_meowo(session_id).unwrap_or(false),
+        ),
         acp: crate::acp::is_active(session_id),
         acp_fixed_modes: if crate::acp::is_active(session_id) {
             Some(crate::acp::fixed_modes(&header.provider)).filter(|modes| !modes.is_empty())

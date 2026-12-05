@@ -1854,3 +1854,42 @@ fn migrate_adds_origin_root_and_roundtrips() {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
 }
+
+/// v32 老库 open 后补上 launched_by_meowo（v33）：Meowo 拉进外部终端的会话记一笔，
+/// 重启后外部判定仍认得它；已结束的不进在线集合，没记过的读回 false。
+#[test]
+fn migrate_adds_launched_by_meowo_and_roundtrips() {
+    let path = std::env::temp_dir().join(format!("meowo-mig-v32-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    {
+        let store = Store::open(&path).unwrap();
+        drop(store);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("ALTER TABLE sessions DROP COLUMN launched_by_meowo; PRAGMA user_version = 32;")
+            .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.user_version().unwrap(), Store::CURRENT_USER_VERSION);
+    let pid = store.upsert_project_by_root("/p", "p", 1).unwrap();
+    let (a, _) = store.start_session(pid, "resumed-outside", 1).unwrap();
+    let (b, _) = store.start_session(pid, "hand-started", 2).unwrap();
+    let (c, _) = store.start_session(pid, "resumed-then-ended", 3).unwrap();
+    assert!(!store.launched_by_meowo(a).unwrap());
+    store
+        .mark_launched_by_meowo(a)
+        .expect("v32 老库 open 后 launched_by_meowo 列应已补上");
+    store.mark_launched_by_meowo(c).unwrap();
+    store.end_session(c, 4).unwrap();
+    assert!(store.launched_by_meowo(a).unwrap());
+    assert!(!store.launched_by_meowo(b).unwrap());
+    assert!(!store.launched_by_meowo(9999).unwrap(), "会话不存在也不报错");
+    assert_eq!(
+        store.launched_by_meowo_live_ids().unwrap(),
+        std::collections::HashSet::from([a])
+    );
+
+    drop(store);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}

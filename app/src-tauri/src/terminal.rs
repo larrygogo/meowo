@@ -3376,6 +3376,14 @@ fn start_external_resume(
         emit_board_changed(app, "resume-failed");
         return Err("打开外部终端失败".into());
     }
+    // 进程归外部终端、不进托管表：不记这一笔，它会被判成「外部会话」——不再提醒、收进侧栏
+    // 底部分组，可这是用户在 Meowo 里点的恢复（见 session_query::is_external_session）。
+    // 落库失败只记日志：恢复已经成功，不能为一个标记回滚。
+    if let Err(e) = open_store(&db_path()).and_then(|store| {
+        store.mark_launched_by_meowo(sid).map_err(|e| e.to_string())
+    }) {
+        eprintln!("记录 Meowo 拉起标记失败（会话 {sid}）: {e}");
+    }
     if supports_cross_account_resume(Some(&provider)) {
         record_resumed_profile(&session_id, plan.target_profile.as_deref());
     }

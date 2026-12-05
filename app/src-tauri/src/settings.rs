@@ -169,6 +169,11 @@ pub(crate) struct Settings {
     /// 缺省开启,兼容老 settings.json。
     #[serde(default = "default_true")]
     pub(crate) attention_flash_enabled: bool,
+    /// 外部终端里的会话（用户在别处手起、被 Meowo 捕捉到的，判据见
+    /// session_query::is_external_session）也提醒：系统通知、灵动岛、Bark、任务栏、托盘计数、
+    /// 未读标记全按旧行为来。缺省关（2026-12-05 用户反馈常被外部会话打扰），老 settings.json 缺席 → 关。
+    #[serde(default)]
+    pub(crate) notify_external_sessions: bool,
     /// 自动检查并下载软件更新。缺省开启，兼容老 settings.json。
     #[serde(default = "default_true")]
     pub(crate) auto_update_enabled: bool,
@@ -383,6 +388,7 @@ impl Default for Settings {
         Settings {
             notifications_enabled: true,
             attention_flash_enabled: true,
+            notify_external_sessions: false,
             auto_update_enabled: true,
             theme: default_theme(),
             opacity: default_opacity(),

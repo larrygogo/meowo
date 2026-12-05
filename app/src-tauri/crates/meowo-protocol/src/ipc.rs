@@ -685,6 +685,12 @@ pub struct ChatHistoryDto {
     /// `LiveItem.background` 同源。这类会话既不在用户的终端里，也接管不了（杀进程会被
     /// supervisor 拉回来），输入框的引导文案必须换一套——让用户回终端的 FleetView。
     pub background: bool,
+    /// 外部会话：进程活着，但既不在本进程的托管终端里、也不是对话界面会话、也没有被 Meowo
+    /// 拉进外部终端过——即用户在别处手起、被 Meowo 捕捉到的会话（判据单点见 meowo-app
+    /// session_query::is_external_session，与看板 `LiveItem.external` 同口径）。前端只读它，
+    /// 不再拿 pty_managed / acp 自己拼。
+    #[serde(default)]
+    pub external: bool,
     /// 走对话界面（ACP）的会话：宿主持有 `<cli> acp` 子进程，没有终端。对话页发消息走
     /// `send_acp_prompt`、中断走 `cancel_acp_turn`，不去拉托管终端。进程退出后翻 false，
     /// 输入框回到既有的「恢复」门卡——恢复即在终端里接着这个会话（ACP 与 TUI 共用会话存储）。
