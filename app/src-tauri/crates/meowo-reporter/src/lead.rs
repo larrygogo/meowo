@@ -1720,6 +1720,9 @@ pub fn wait(
         }
     };
     match first.status.as_str() {
+        // 终端答的、hook 还没送达：leader 在 agent 忙时打的字会排队，回合结束后才触发 hook。进下面的循环
+        // 给它留 TERMINAL_GRACE，不抢着唤醒第二次。
+        "answered" if !on_start && read(&delivered).trim() != first.id && read(&task.join(TERMINAL_MARK)).trim() == first.id => {}
         "answered" if on_start || read(&delivered).trim() != first.id => return wake(&first),
         "pending" => {}
         _ => return Output::default(),
@@ -1735,6 +1738,7 @@ pub fn wait(
     // 答复没人接（lead_waiter 同类问题，2026-11-20 一并修）。
     let mut misses = 0;
     let mut first_miss: Option<std::time::Instant> = None;
+    let mut terminal_seen: Option<std::time::Instant> = None;
     let out = loop {
         std::thread::sleep(poll);
         if read(&waiter).trim() != mine || start.elapsed() > max {
@@ -1742,10 +1746,15 @@ pub fn wait(
         }
         let missing = match read_gate_checked(&task) {
             Err(reason) => Some(read_error(reason)),
-            // leader 在终端里回复的（prompt 模式）：答复已随那句话进了本回合，`.delivered` 已记下，不再唤醒第二次。
+            // leader 在终端里回复的（typed_input → answer_typed_line）：hook 已把答复随那句话交给 agent、
+            // 记了 `.delivered`，不再唤醒第二次。hook 还没来得及（或这个会话没装上 prompt hook）时，
+            // 等 TERMINAL_GRACE 再唤醒，保证答复总有人送到。
             Ok(Some(g)) if g.id == first.id && g.version == first.version && g.status == "answered" && read(&delivered).trim() == g.id => {
                 break Output::default()
             }
+            Ok(Some(g)) if g.id == first.id && g.version == first.version && g.status == "answered"
+                && read(&task.join(TERMINAL_MARK)).trim() == g.id
+                && terminal_seen.get_or_insert_with(std::time::Instant::now).elapsed() < TERMINAL_GRACE => None,
             Ok(Some(g)) if g.id == first.id && g.version == first.version && g.status == "answered" => break wake(&g),
             Ok(Some(g)) if g.id == first.id && g.version == first.version && g.status == "pending" => None,
             Ok(Some(_)) => break Output::default(),
@@ -1819,6 +1828,11 @@ fn judge_terminal_reply(cwd: Option<&str>, sid: &str, text: &str, registry: &Pat
     }
 }
 
+/// App 在 leader 按回车时写下的答复，标记文件里是关卡 id（answer_typed_line）。
+const TERMINAL_MARK: &str = ".terminal-answer";
+/// 终端答复写入后，wait 等 hook 送达的时长。hook 在回车后几十到几百毫秒内到；超时就由 wait 照常送。
+const TERMINAL_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// 选项在卡片上的说法：B、Q 给「第 N 项「名称」（id）」，A/C/D 的固定选项就是 id 本身。
 /// 只回 id 时 agent 会和 leader 的原话「选 2」对不上而起疑（redteam-1 P3）。
 fn choice_words(gate: &LeadGateDto, choice: &str) -> String {
@@ -1839,10 +1853,10 @@ pub fn answer_typed_line(cwd: Option<&str>, sid: &str, line: &str, registry: &Pa
         return None;
     };
     let text = line;
-    // 先标「已送达」再写：写成的同一刻，正在轮询的 wait 看到的就是「已答且已送达」，静默退出，不再送一次。
-    let delivered = task.join(".delivered");
-    let before = read(&delivered);
-    let _ = std::fs::write(&delivered, &gate.id);
+    // 先标「终端答的」再写：wait 看到它会给 hook 留几秒送达（TERMINAL_GRACE），不抢着唤醒第二次。
+    // `.delivered` 由 hook 真把话交给 agent 时才写——hook 没装上（会话在升级前开的）就由 wait 照常送。
+    let marker = task.join(TERMINAL_MARK);
+    let _ = std::fs::write(&marker, &gate.id);
     match answer_gate_checked(&task, &gate.id, &answer, gate.version.as_deref()) {
         Ok(()) => {
             let answered = read_gate(&task).unwrap_or(*gate);
@@ -1854,9 +1868,9 @@ pub fn answer_typed_line(cwd: Option<&str>, sid: &str, line: &str, registry: &Pa
             ))
         }
         Err(reason) => {
-            // 没写成：撤回送达标记，卡片作答时 wait 照常唤醒。
-            if read(&delivered).trim() == gate.id {
-                let _ = std::fs::write(&delivered, before);
+            // 没写成：撤回标记，之后卡片作答时 wait 照常立刻唤醒。
+            if read(&marker).trim() == gate.id {
+                let _ = std::fs::remove_file(&marker);
             }
             Some(format!(
                 "[lead] leader 在终端里回复了关卡 {}（{}），但没能记下：{reason}。关卡可能已在卡片上答过或已换成新卡。按 Lead 技能先用 reporter 的 status 查当前关卡再告诉 leader；不要自己改 gate.json 或替 leader 作答。",
@@ -1890,6 +1904,12 @@ fn prompt(data: &Value, registry: &Path, submit: &dyn Fn(&hook_http::LeadReplyRe
             db: db.to_string_lossy().into_owned(),
         };
         if let hook_http::LeadReplyOutcome::Done(hook_http::LeadReplyResponse { verified: true, context: Some(say) }) = submit(&req) {
+            // 话这就交给 agent 了：标已送达，挂着的 wait 看到后静默退出。
+            if let Some(task) = claimed_task(cwd, sid, registry) {
+                if let Some(g) = read_gate(&task).filter(|g| read(&task.join(TERMINAL_MARK)).trim() == g.id) {
+                    let _ = std::fs::write(task.join(".delivered"), &g.id);
+                }
+            }
             return Some(context(say));
         }
     }

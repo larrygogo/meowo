@@ -1886,3 +1886,23 @@ fn terminal_reply_silences_running_waiter() {
     assert_eq!(woke.exit, 0, "已在终端里送达，挂着的 wait 不再唤醒");
     assert_eq!(read_gate(&t).unwrap().answer.unwrap(), ans("confirm", ""));
 }
+
+/// App 回车时记了答复，但这个会话没装上 prompt hook（升级前开的）：没人写 `.delivered`，
+/// wait 等完宽限照常唤醒，答复不会被吞掉。
+#[test]
+fn terminal_answer_without_prompt_hook_still_wakes() {
+    use std::time::Duration;
+    let e = env();
+    let root = e.d.join("p");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let t = make_with(&root, "verify", &[json!(false)], SLUG);
+    claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
+    write_gate(&t, "g1", "A", "pending");
+    assert!(answer_typed_line(root.to_str(), "S", "确认", &e.reg).unwrap().contains("刚在终端里回答"));
+    assert_eq!(read_gate(&t).unwrap().status, "answered");
+    let stop = json!({"session_id": "S", "cwd": root});
+    let begun = std::time::Instant::now();
+    let woke = wait(&stop, &e.reg, Duration::from_millis(50), Duration::from_secs(20));
+    assert_eq!(woke.exit, 2, "宽限过后由 wait 送达");
+    assert!(begun.elapsed() >= TERMINAL_GRACE, "先给 hook 留时间");
+}
