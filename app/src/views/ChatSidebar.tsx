@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type UIEvent } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type UIEvent } from "react";
+import { createPortal } from "react-dom";
 import { onSidebarAgentFilter, takePendingSidebarAgentFilter, type SidebarAgentFilter } from "./chat/sidebarAgentFilter";
 import { invoke } from "@tauri-apps/api/core";
 import { dropNeighbors, moveNextTo, orderKey, sidebarDirGroups, usePointerReorder, useSessionDrag, type DirGroup as SidebarDirGroup } from "./sidebarDrag";
@@ -201,6 +202,11 @@ function readFolded(): Set<string> {
  */
 export const ChatSidebar = memo(ChatSidebarImpl);
 
+/// 手机列表页把小节右侧的图标钮（全部折叠、视图与排序）挂到大标题那一行的右边，小节标题本身不出：
+/// 大标题已经写着「会话」，下面再来一行小字「会话」是重复（2026-12-05 用户要求）。
+/// 提供方给一个容器元素；为 null 时照旧画小节行（桌面、宽屏远程页）。
+export const SidebarHeaderSlot = createContext<HTMLElement | null>(null);
+
 // 标题 hover 滚动的动画/复位定时器按内层 span 记账（WeakMap，条目卸载自动回收）。
 // 为什么不用纯 CSS 动画 + mouseenter 挂类：悬停过程中浏览器会因 transform 移动了
 // 命中目标、「⋯」按钮显隐、轮询重渲染等补发 mouseleave/mouseenter 对，每次都重启
@@ -262,6 +268,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   onOpenSettings?: () => void;
 }) {
   const t = useT();
+  const headerSlot = useContext(SidebarHeaderSlot);
   // 悬停预取的延时：鼠标划过列表不该每条都读一遍，停留这么久才算「可能要点」。
   const prefetchTimerRef = useRef(0);
   useEffect(() => () => window.clearTimeout(prefetchTimerRef.current), []);
@@ -1461,8 +1468,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
       </div>
       {/* 「会话」小节标题（对照 Kimi Code）：右侧两个小图标——全部折叠 / 展开（分组时才有）、
           视图与排序。 */}
-      <div className="chat-sidebar-section">
-        <span className="chat-sidebar-section-label">{workspacesView ? t.chat.sidebarWorkspaces : t.chat.sidebarTitle}</span>
+      {(() => {
+        const sectionButtons = <>
         {!workspacesView && groups && groups.length > 0 && (
           <button
             type="button"
@@ -1484,7 +1491,15 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
           onAdmin={onOpenAdmin}
           t={t}
         />}
-      </div>
+        </>;
+        if (headerSlot) return createPortal(<div className="chat-sidebar-section">{sectionButtons}</div>, headerSlot);
+        return (
+          <div className="chat-sidebar-section">
+            <span className="chat-sidebar-section-label">{workspacesView ? t.chat.sidebarWorkspaces : t.chat.sidebarTitle}</span>
+            {sectionButtons}
+          </div>
+        );
+      })()}
       {/* 工作区筛选生效时的标签（筛选从「工作空间」页签进入）：列表少了很多会话，界面上得有
           痕迹，也得有一键退出的地方（7C-5 的老问题，原先靠菜单钮上的小点）。 */}
       {dirFilter && !workspacesView && (

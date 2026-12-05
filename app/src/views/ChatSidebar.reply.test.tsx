@@ -57,7 +57,7 @@ describe("侧栏会话行的最后一句回复", () => {
     mount();
     const row = await screen.findByRole("button", { name: /alpha/ });
     const reply = row.querySelector(".chat-sidebar-reply");
-    expect(reply?.textContent).toBe("改完了，12 个测试通过。 规则收进 login.ts");
+    expect(reply?.textContent).toBe("改完了，12 个测试通过。规则收进 login.ts");
     expect(reply?.textContent).not.toContain(zh.vocab.session.running);
     expect(row.querySelector(".chat-sidebar-status")?.textContent).toBe(zh.vocab.session.running);
   });

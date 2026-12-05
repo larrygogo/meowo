@@ -1,5 +1,5 @@
 import { useState, type MutableRefObject } from "react";
-import { ChatSidebar } from "../views/ChatSidebar";
+import { ChatSidebar, SidebarHeaderSlot } from "../views/ChatSidebar";
 import { openNewSessionWindow } from "../api";
 import { useT } from "../i18n";
 import { RemoteSettingsScreen } from "./RemoteSettings";
@@ -21,6 +21,8 @@ export function RemoteSessionList({ hidden = false, activeId, approvalAwaitingId
   const t = useT();
   const [tab, setTab] = useState<RemoteTab>("sessions");
   const settings = tab === "settings";
+  // 列表小节的图标钮挂到大标题右边（见 SidebarHeaderSlot）。用 state 存元素：挂上后要重渲染一次才能 portal 进去。
+  const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
   return (
     <section hidden={hidden} className={"remote-session-list" + (settings ? " is-settings" : "")} aria-label={settings ? t.remote.settingsLabel : t.chat.sidebarTitle}>
       <header className="remote-session-list-head">
@@ -28,8 +30,10 @@ export function RemoteSessionList({ hidden = false, activeId, approvalAwaitingId
           <h1>{settings ? t.remote.settingsLabel : t.remote.sessionListTitle}</h1>
           {!settings && <p>{t.remote.sessionListSubtitle}</p>}
         </div>
+        <div className="remote-session-list-actions" ref={setHeaderSlot} hidden={settings} />
       </header>
       <div className="remote-session-list-pane" hidden={settings}>
+        <SidebarHeaderSlot.Provider value={headerSlot}>
         <ChatSidebar
           activeId={activeId}
           approvalAwaitingIds={approvalAwaitingIds}
@@ -39,6 +43,7 @@ export function RemoteSessionList({ hidden = false, activeId, approvalAwaitingId
           onPrefetch={onPrefetch}
           onCollapse={() => {}}
         />
+        </SidebarHeaderSlot.Provider>
       </div>
       {settings && <RemoteSettingsScreen />}
       <RemoteTabBar
