@@ -10,7 +10,14 @@ const SETTINGS = [620, 460];
 // 点开外层才挂出里层（挂载要等一拍），所以点两遍，中间走一下时钟；每遍只点当时收着的。
 const OPEN_ONCE = ["eval", "document.querySelectorAll('.turn-fold:not(.is-open) > .turn-fold-head').forEach((b) => b.click())"];
 const OPEN_FOLDS = [OPEN_ONCE, ["tick", 50], OPEN_ONCE, ["tick", 50]];
-const MODEL_BTN = ".chat-compose .chat-model-select .chat-model-button";
+// 窗口失焦、期间轮询带回新消息、再回到前台（新消息分隔线，chat/newRows.tsx）。
+const AWAY = [
+  ["eval", "document.hasFocus = () => false; window.dispatchEvent(new Event('blur')); window.__visualAway = true"],
+  ["tick", 4500],
+  ["eval", "document.hasFocus = () => true; window.dispatchEvent(new Event('focus'))"],
+  ["tick", 300],
+];
+const MODEL_BTN =".chat-compose .chat-model-select .chat-model-button";
 // 设置窗里把「其他平台」那张卡 / 添加表单滚进视口。
 const FORGE_SCROLL = "document.querySelector('[data-testid=forge-accounts]')?.scrollIntoView({ block: 'start' })";
 const FORGE_ACTIONS_SCROLL = "document.querySelector('[data-testid=forge-device-start]')?.scrollIntoView({ block: 'end' })";
@@ -64,6 +71,10 @@ export const QA_SHOTS = [
   // ── 对话流里靠后端状态出现的东西（harness 见 qaFlow.ts）──
   // 子代理发回来的话（<agent-message>）：改前整段当用户气泡摊开（leader 2026-11-12 截图），改后是「子代理消息」块。
   // 它在 flow-states 的中段偏下，滚到它露出来再拍。
+  // 离开期间来了新消息：窗口失焦 → 轮询带回几条（fixtures.ts 的 withAwayItems）→ 回到前台，停在「新消息」分隔线上。
+  // reasoning：再点开那段 40 行的思考，看展开后限高 320px、框内滚动。
+  { name: "qa-new-rows", scene: "chat", sel: ".chat-new-rows", langs: ["zh", "en"], steps: AWAY },
+  { name: "qa-reasoning-cap", scene: "chat", sel: ".chat-reasoning[open]", steps: [...AWAY, ...OPEN_FOLDS, ["click", ".chat-reasoning[data-enter-id='away-r1'] > summary"], ["eval", "document.querySelector('.chat-reasoning[open]').scrollIntoView({ block: 'center' })"]] },
   { name: "qa-agent-msg", scene: "flow-states", sel: ".chat-crossmsg", langs: ["zh", "en"], steps: [["eval", "(() => { const t0 = performance.now(); const id = setInterval(() => { const el = [...document.querySelectorAll('.chat-crossmsg')].pop(); el && el.scrollIntoView({ block: 'center' }); if (performance.now() - t0 > 1200) clearInterval(id); }, 100); })()"], ["tick", 1500]] },
   // Lead hook 与用户正文同条落盘：正文仍是气泡，hook 收成下面的系统记录（实拍 IMG_2252）。
   { name: "qa-mixed-user", scene: "flow-mixed-user", size: W620, sel: ".chat-user-bubble" },

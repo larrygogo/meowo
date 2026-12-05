@@ -637,6 +637,8 @@ export const zh = {
     // 与状态徽标里的「已断开」（agent 进程没了）是两种事实，措辞故意分开。
     syncInterrupted: "连接中断，正在重新连接，内容可能不是最新",
     jumpLatest: "回到最新",
+    // 离开期间第一条新消息上方的分隔线（chat/newRows.tsx）。
+    newRows: "新消息",
     messageNav: "用户消息导航",
     messageNavImage: "[图片]",
     switcherTitle: "命令面板",

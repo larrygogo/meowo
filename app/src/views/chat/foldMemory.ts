@@ -3,8 +3,8 @@
 /// 为什么按会话、为什么要记：此前记忆要么在组件 state 里（换会话、流式重建一重挂载就丢），
 /// 要么是一张全局表、换会话时整张清空——切到别的会话看一眼再回来，刚展开的工具输出全折回去。
 /// 对照 Kimi：对话区注入一份 history-state，组件按 `thinking:open`、`tool:<id>:open` 这类
-/// 键存取，最多留最近 4 个会话的那份。进会话仍然落在最新消息（见 useStickToBottom），
-/// 只是「怎么展开的」原样还给用户。
+/// 键存取，最多留最近 4 个会话的那份。进会话落在最新消息（见 useStickToBottom）；离开期间有新消息时
+/// 停在第一条新消息的分隔线上（见 newRows.tsx）。「怎么展开的」原样还给用户。
 
 import { createContext, useContext, useEffect, useRef, useState, type SyntheticEvent } from "react";
 

@@ -8290,6 +8290,10 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 /* 对话时间线的日期分隔条（Transcript 跨天处插入，含每天首条）。 */
 .chat-day-sep { display: flex; align-items: center; gap: var(--sp-8); margin: var(--sp-10) 0 var(--sp-4); color: var(--cc-text-faint); font-size: var(--text-xs); user-select: none; }
 .chat-day-sep::before, .chat-day-sep::after { content: ""; flex: 1 1 auto; height: var(--hairline); background: var(--cc-border); }
+/* 离开期间第一条新消息上方的分隔线（chat/newRows.tsx）：11px 大写字、左对齐，后面一条半透明青柠细线，
+   和居中的灰色日期分隔条一眼分得开。不接点击：盖在上一条的复制按钮上时不能挡住它。 */
+.chat-new-rows { display: flex; align-items: center; gap: var(--sp-8); margin: var(--sp-10) 0 var(--sp-6); color: var(--cc-accent-text); font-size: var(--text-2xs); font-weight: var(--fw-semibold); letter-spacing: 0.05em; text-transform: uppercase; user-select: none; pointer-events: none; }
+.chat-new-rows::after { content: ""; flex: 1 1 auto; height: var(--hairline); background: color-mix(in srgb, var(--cc-brand-line) 50%, transparent); }
 /* 对话正文代码块的 hljs 着色：与 .chat-diff-panel 的规则同一批 --cc-syn-* 变量，
    色板同源；作用域限 .chat-md（ChatMarkdown 容器）。 */
 .chat-md .hljs-keyword, .chat-md .hljs-doctag, .chat-md .hljs-template-tag, .chat-md .hljs-variable.language_, .chat-md .hljs-meta, .chat-md .hljs-meta .hljs-keyword { color: var(--cc-syn-keyword); }

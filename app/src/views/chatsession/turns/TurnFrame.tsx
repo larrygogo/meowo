@@ -37,7 +37,8 @@ export const TurnFrame = memo(function TurnFrame({ turn, activity, foldTurns, re
   // 过程片段里的交付卡、提问、子任务从过程块里拆出来单独成行（和终端会话一样，它们不是工作过程）：
   // 留在过程块里的话，过程块一收起它们就跟着看不见了。
   type Mode = "fold" | "keep" | "card";
-  type Entry = { node: ReactNode; mode: Mode; segment: number; ask?: boolean; rank?: DeliverableKind };
+  // ids：这个节点画的条目，收起时用来认「新消息」分隔线该不该画在折叠栏上方（newRows.tsx）。
+  type Entry = { node: ReactNode; mode: Mode; segment: number; ids: string[]; ask?: boolean; rank?: DeliverableKind };
   const entries: Entry[] = [];
   let foldStart = -1;
   // 有提问请求记录的那几种提问工具：回执由请求那一行画（问了什么、你答了什么），发起提问的工具行不再画，
@@ -52,7 +53,7 @@ export const TurnFrame = memo(function TurnFrame({ turn, activity, foldTurns, re
       let run: JournalItem[] = [];
       const flush = () => {
         if (run.length === 0) return;
-        entries.push({ node: <ProcessSegment key={`p-${run[0].id}`} items={run} activity={activity} renderRow={renderRow} />, mode: "fold", segment: index });
+        entries.push({ node: <ProcessSegment key={`p-${run[0].id}`} items={run} activity={activity} renderRow={renderRow} />, mode: "fold", segment: index, ids: run.map((entry) => entry.id) });
         run = [];
       };
       for (const item of segment.items) {
@@ -67,12 +68,12 @@ export const TurnFrame = memo(function TurnFrame({ turn, activity, foldTurns, re
         }
         flush();
         const node = <Fragment key={`own-${item.id}`}>{renderRow(item)}</Fragment>;
-        entries.push(rank ? { node, mode: "card", segment: index, rank } : { node, mode: ask || delegated ? "keep" : "fold", segment: index, ask });
+        entries.push(rank ? { node, mode: "card", segment: index, ids: [item.id], rank } : { node, mode: ask || delegated ? "keep" : "fold", segment: index, ids: [item.id], ask });
       }
       flush();
     } else {
       const keep = index === answerAt || segment.kind === "plan" || segment.kind === "notice" || askedHere(segment);
-      entries.push({ node: <Fragment key={segment.item.id}>{renderRow(segment.item)}</Fragment>, mode: keep ? "keep" : "fold", segment: index, ask: askedHere(segment) });
+      entries.push({ node: <Fragment key={segment.item.id}>{renderRow(segment.item)}</Fragment>, mode: keep ? "keep" : "fold", segment: index, ids: [segment.item.id], ask: askedHere(segment) });
     }
   });
   // 引出提问的话：提问前面最近的一段正文（中间只隔着过程）。
@@ -103,7 +104,8 @@ export const TurnFrame = memo(function TurnFrame({ turn, activity, foldTurns, re
     const outside = answer < 0
       ? [...shown.map((entry) => entry.node), ...cards]
       : [...shown.slice(0, answer + 1).map((entry) => entry.node), ...cards, ...shown.slice(answer + 1).map((entry) => entry.node)];
-    body = [...head, <ReplyFold key="reply-fold" id={turn.key} durationMs={turnDurationMs(turn)} outside={outside}>{inside.map((entry) => entry.node)}</ReplyFold>];
+    const markIds = inside.filter((entry) => entry.mode === "fold").flatMap((entry) => entry.ids);
+    body = [...head, <ReplyFold key="reply-fold" id={turn.key} durationMs={turnDurationMs(turn)} outside={outside} markIds={markIds}>{inside.map((entry) => entry.node)}</ReplyFold>];
   } else {
     body = entries.map((entry) => entry.node);
   }

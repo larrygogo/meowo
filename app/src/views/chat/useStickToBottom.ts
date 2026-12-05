@@ -52,6 +52,9 @@ export function countsAsUnseen(item: ChatItem): boolean {
   return item.type === "user_text" || item.type === "assistant_text" || item.type === "turn_error";
 }
 
+/** 停到新消息分隔线时，线上方留的空（见 revealAt）。 */
+const REVEAL_GAP_PX = 12;
+
 /** 派发到滚动区上：关掉自动跟随（见下面的监听）。 */
 export const RELEASE_FOLLOW_EVENT = "chat-release-follow";
 
@@ -273,11 +276,42 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
     // 「回到最新」也一起收掉：新会话不足一屏时不会有滚动事件来纠正它，旧会话留下的钮会一直挂着。
     setAtBottom(true);
   }, []);
+  /// 回到会话时停在第一条没看的消息（新消息分隔线，见 newRows.tsx）：只把原本跟着最新消息的人带到线上，
+  /// 已经上翻在看别处的不动。线离底部不到 FOLLOW_PX（新内容一屏放得下）就照旧停在底部，线在屏上看得见。
+  /// 带过去之后就是「脱离底部」：「回到最新」出现，未读数 = 线下面没看的条数。
+  const revealAt = useCallback((marker: HTMLElement, unseen: number) => {
+    const el = scrollRef.current;
+    if (!el || el.hidden || !followRef.current || touchingRef.current) return;
+    // 线上方留一点空，不贴着视口顶边。
+    const place = () => Math.max(0, Math.min(
+      marker.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - REVEAL_GAP_PX,
+      el.scrollHeight - el.clientHeight,
+    ));
+    const top = place();
+    if (el.scrollHeight - el.clientHeight - top <= FOLLOW_PX) return;
+    const jump = (to: number) => {
+      const behavior = el.style.scrollBehavior;
+      el.style.scrollBehavior = "auto";
+      el.scrollTop = to;
+      el.style.scrollBehavior = behavior;
+      lastScrollTopRef.current = to;
+    };
+    followRef.current = false;
+    awayCountRef.current = Math.max(0, contentCountRef.current - unseen);
+    setAtBottom(false);
+    jump(top);
+    // 屏外条目先按 60px 占位（content-visibility:auto），滚过去才长回实高，线会被挤开：下一帧按实际位置再校一次。
+    requestAnimationFrame(() => {
+      if (followRef.current || touchingRef.current) return;
+      const again = place();
+      if (Math.abs(again - el.scrollTop) > 1) jump(again);
+    });
+  }, [scrollRef]);
   // 「回到最新」悬浮钮的未读数：脱离底部时的消息数为快照（口径见 countsAsUnseen），
   // 之后追加的算未读（前插的「加载更早」与接续段旧历史不算——调用方同步抬高 awayCountRef）。
   const unseenCount = !atBottom && awayCountRef.current !== null
     ? Math.max(0, contentCount - awayCountRef.current)
     : 0;
 
-  return { followRef, touchingRef, awayCountRef, atBottom, setAtBottom, onScroll, jumpToLatest, resetForSession, unseenCount };
+  return { followRef, touchingRef, awayCountRef, atBottom, setAtBottom, onScroll, jumpToLatest, resetForSession, revealAt, unseenCount };
 }

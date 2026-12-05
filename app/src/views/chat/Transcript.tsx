@@ -584,7 +584,9 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
       nodes.push(...full);
     } else {
       const outside = [...shown, ...sortDeliverables(cards, (entry) => entry.rank).map((entry) => entry.node)];
-      nodes.push(<ReplyFold key={`reply-${last.fold.id}`} id={last.fold.id} durationMs={last.fold.durationMs} outside={outside}>{full}</ReplyFold>);
+      // 收起时看不见的节点：消息节点的 key 就是条目 id，离开期间的第一条新消息藏在里面时线画在折叠栏上方。
+      const markIds = full.filter((node) => !outside.includes(node)).map((node) => String(node.key));
+      nodes.push(<ReplyFold key={`reply-${last.fold.id}`} id={last.fold.id} durationMs={last.fold.durationMs} outside={outside} markIds={markIds}>{full}</ReplyFold>);
     }
     nodes.push(...last.nodes.slice(last.bodyEnd));
     at = end;

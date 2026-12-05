@@ -12,6 +12,7 @@ import { chatRows } from "./rows";
 import { rowKindOf, type RowRegistry } from "./rows/registry";
 import { TurnFrame } from "./turns/TurnFrame";
 import { useRecheckPathLinksWhenSettled } from "../pathLinks";
+import { NewRowsMark } from "../chat/newRows";
 
 type Props = {
   sessionId: number;
@@ -36,10 +37,15 @@ export const JournalTranscript = memo(function JournalTranscript({ sessionId, it
   );
 });
 
-/** 一条条目一行；条目对象没换就不重画。 */
+/** 一条条目一行；条目对象没换就不重画。离开期间的第一条新消息上方画「新消息」分隔线（chat/newRows.tsx）。 */
 const JournalRow = memo(function JournalRow({ item, sessionId, rows }: { item: JournalItem; sessionId: number; rows: RowRegistry }) {
   const Row = rows.resolve(item);
-  return Row ? <Row item={item} sessionId={sessionId} /> : <UnregisteredRow kind={rowKindOf(item)} />;
+  return (
+    <>
+      <NewRowsMark id={item.id} />
+      {Row ? <Row item={item} sessionId={sessionId} /> : <UnregisteredRow kind={rowKindOf(item)} />}
+    </>
+  );
 });
 
 function UnregisteredRow({ kind }: { kind: string }) {

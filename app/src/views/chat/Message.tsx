@@ -26,6 +26,7 @@ import { icCopy, icImage, icLightbulb, icSwap, icUndo } from "../../icons/glyphs
 import { icAlert, icCheck, icTerminal } from "../../icons/glyphs";
 import { busyProps } from "../../busyButton";
 import { ReplyOutline, useOutline } from "./ReplyOutline";
+import { NewRowsMark } from "./newRows";
 
 export function MessageCopyButton({ text, className = "chat-message-copy" }: { text: string; className?: string }) {
   const t = useT();
@@ -289,9 +290,12 @@ export function imageOnlyPaths(text: string): string[] | null {
 /** 连续纯图片消息合并后的展示块（Transcript 专用）。 */
 export function UserImageGroup({ paths, anchorId }: { paths: string[]; anchorId?: string }) {
   return (
+    <>
+    {anchorId && <NewRowsMark id={anchorId} />}
     <article className="chat-message is-user has-images" data-msg-id={anchorId}>
       <UserBubbleText id={anchorId ?? paths.join("|")} body="" images={paths.map((path, index) => ({ path, key: `${index}:${path}` }))} />
     </article>
+    </>
   );
 }
 
@@ -682,10 +686,14 @@ type MessageProps = {
 export const Message = memo(function Message(props: MessageProps) {
   const { item } = props;
   const resetKey = `${item.id}\u0000${"text" in item && typeof item.text === "string" ? item.text : ""}`;
+  // 离开期间的第一条新消息：上方画「新消息」分隔线（newRows.tsx），画在兜底外面，这一条渲染出错也照样有线。
   return (
-    <ErrorBoundary scope="message" resetKey={resetKey} fallback={() => <MessageFallback item={props.item} />}>
-      <MessageBody {...props} />
-    </ErrorBoundary>
+    <>
+      <NewRowsMark id={item.id} />
+      <ErrorBoundary scope="message" resetKey={resetKey} fallback={() => <MessageFallback item={props.item} />}>
+        <MessageBody {...props} />
+      </ErrorBoundary>
+    </>
   );
 });
 

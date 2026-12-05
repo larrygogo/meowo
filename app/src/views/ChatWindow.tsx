@@ -64,6 +64,7 @@ import { anchorFrom, echoItemId, freshAnchor, EchoActionsContext, EchoPhaseConte
 import { DockWork, leadTabLink } from "./chat/DockWork";
 import { useLeadTask, type LeadTaskState } from "./chat/LeadPanel";
 import { ANCHOR_PX, countsAsUnseen, useStickToBottom } from "./chat/useStickToBottom";
+import { NewRowsContext, useNewRowsMarker } from "./chat/newRows";
 import { useOverlayMetrics } from "./chat/useOverlayMetrics";
 import { useSidebarLayout } from "./chat/useSidebarLayout";
 import { pasteImagesNatively, useInterrupt, writeInterruptKeys } from "./chat/terminalInput";
@@ -227,6 +228,13 @@ const CLIPBOARD_PASTE_FALLBACK = String.fromCharCode(0x16);
 function assignRef<T>(ref: { readonly current: T | null }, node: T | null) {
   (ref as { current: T | null }).current = node;
 }
+
+const chatItemId = (item: ChatItem) => item.id;
+// 时间线条目的时间戳是 ISO 字符串；乐观回显没有，不按时间戳认（见 newRows.tsx）。
+const chatItemStamp = (item: ChatItem) => {
+  const at = Date.parse(item.timestamp ?? "");
+  return Number.isNaN(at) ? null : at;
+};
 
 export function ChatWindow() {
   const t = useT();
@@ -2097,7 +2105,7 @@ export function ChatWindow() {
   // 跟着最新消息（吸底、让路、视图往返恢复、回到最新与未读数）：规则见 chat/useStickToBottom。
   const {
     followRef, touchingRef, awayCountRef, atBottom, setAtBottom,
-    onScroll, jumpToLatest, resetForSession: resetScrollForSession, unseenCount,
+    onScroll, jumpToLatest, resetForSession: resetScrollForSession, revealAt, unseenCount,
   } = useStickToBottom({ scrollRef, visible: chatShown, timelineItems, contentCount: timelineContentCount });
   // 「加载更早」的顶部哨兵（观察者见 loadEarlier 下方的 effect）。
   const earlierSentinelRef = useRef<HTMLDivElement>(null);
@@ -2384,6 +2392,10 @@ export function ChatWindow() {
   // 走 visible=false 而不是藏 DOM，面板里的浏览器是原生 webview，只有收起态才会把它藏掉。
   const pageCovered = adminOpen || !!newSessionOpen || settingsOpen;
   const shownPanelState = useMemo(() => (pageCovered ? { ...panelState, visible: false } : panelState), [pageCovered, panelState]);
+  // 离开期间（切去别的会话、窗口失焦）的新消息：回来停在第一条上并画分隔线（chat/newRows.tsx），口径同未读数。
+  // 切去终端视图不算离开：终端里同样看得到新输出。对话会话（chatPage）由 ChatSessionPage 自己的那份管。
+  const rowsView = useMemo(() => ({ items: timelineItems, idOf: chatItemId, counts: countsAsUnseen, stampOf: chatItemStamp }), [timelineItems]);
+  const newRows = useNewRowsMarker({ memoryKey: `term:${sessionId}`, view: rowsView, visible: !chatPage && !pageCovered, scrollRef, reveal: revealAt });
 
   // Lead 任务在这里取一次，停靠区（DockWork）和侧边面板的 Lead 页签共用：两边各自轮询的话，
   // 一边作答后另一边要等下一拍才对上。只在用得着时取（对话视图，或面板里开着 Lead 页签），
@@ -5369,7 +5381,9 @@ ${current}` : current || text));
             {showHandoffNote && !hasEarlier && (
               <div className="chat-empty is-note">{t.chat.handoffContinued}</div>
             )}
-            <Transcript sessionId={sessionId} items={timelineItems} agent={transcriptAgent} activity={turnActivityOf(tone)} alive={history?.connected ?? false} foldTurns={foldTurns} />
+            <NewRowsContext.Provider value={newRows.id}>
+              <Transcript sessionId={sessionId} items={timelineItems} agent={transcriptAgent} activity={turnActivityOf(tone)} alive={history?.connected ?? false} foldTurns={foldTurns} />
+            </NewRowsContext.Provider>
             {/* 上翻后回到底部的悬浮出口：sticky 钉在滚动视口底缘，贴底时不渲染。
                 附带未读计数——用户据此判断「值不值得现在跳下去」。 */}
             {!atBottom && (

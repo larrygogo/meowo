@@ -531,6 +531,7 @@ export const en: Dict = {
     // the "Disconnected" status badge). Keep the two phrasings distinct.
     syncInterrupted: "Connection lost. Reconnecting. Content may be out of date.",
     jumpLatest: "Jump to latest",
+    newRows: "New",
     messageNav: "Message navigator",
     messageNavImage: "[Image]",
     switcherTitle: "Command palette",

@@ -8,6 +8,7 @@ import { toolTally, type ToolTally } from "./ToolIcon";
 import type { TurnActivity } from "./toolState";
 import { ChatCwdContext, toolSummary } from "./ToolActivity";
 import { useRememberedOpen } from "./foldMemory";
+import { NewRowsFoldMark } from "./newRows";
 import { isChoicesTool, isCompareTool, isFormTool, isViewTool } from "./imageTools";
 
 /// 连续活动的汇总块（对照 Kimi 的 ActivityRun）：两段正文之间 ≥2 条思考/工具收成一行摘要。
@@ -100,7 +101,9 @@ function interruptedCount(tools: ToolStep[]): number {
 /// 收起和展开画的是两份：收起时只画 `outside`（回答、提问回执、子任务、计划，交付卡排在回答下面），排在栏下面；
 /// 展开时画 `children`，整个回合按发生顺序原样排回来（卡片回到原位）。原先是把过程搬进栏里、留下的东西排在栏后，
 /// 展开后先后顺序是乱的（做法取自 Orca native-chat 的 native-chat-turn-fold：折叠只是不画某些行，行不挪位，MIT）。
-export function ReplyFold({ id, durationMs, outside = null, children }: { id: string; durationMs: number | null; outside?: ReactNode; children: ReactNode }) {
+const NO_IDS: readonly string[] = [];
+/** markIds：收起时看不见的条目 id。离开期间的第一条新消息藏在里面时，「新消息」分隔线画在折叠栏上方（newRows.tsx）。 */
+export function ReplyFold({ id, durationMs, outside = null, markIds = NO_IDS, children }: { id: string; durationMs: number | null; outside?: ReactNode; markIds?: readonly string[]; children: ReactNode }) {
   const t = useT();
   const [open, setOpen] = useRememberedOpen(`reply:${id}`, false);
   const summary = durationMs !== null && durationMs >= 1000 ? t.chat.replyWorked(durationText(durationMs, t)) : t.chat.turnWorked;
@@ -113,7 +116,7 @@ export function ReplyFold({ id, durationMs, outside = null, children }: { id: st
       {open && <div className="turn-fold-body">{children}</div>}
     </div>
   );
-  return open ? fold : <>{fold}{outside}</>;
+  return open ? fold : <><NewRowsFoldMark ids={markIds} />{fold}{outside}</>;
 }
 
 export const TurnFold = memo(function TurnFold({ id, steps, durationMs, activity = "idle", aside = null, children }: {

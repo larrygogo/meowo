@@ -20,7 +20,7 @@ import { reviewSceneMock } from "./reviewScene";
 import { makeSession } from "../src/demo/data";
 import { savePanel } from "../src/views/chat/panelTabs";
 import { SETTINGS_SECTION_KEY } from "../src/settingsNav";
-import { CHAT_SESSION_ID, FIXED_NOW, flowStateItems, markReady, questionInput, scmMock, withLongItems } from "./fixtures";
+import { CHAT_SESSION_ID, FIXED_NOW, flowStateItems, markReady, questionInput, scmMock, withAwayItems, withLongItems } from "./fixtures";
 import { qaFlowBoot, qaFlowMock } from "./qaFlow";
 import { tmsChatMock, tmsCommonMock, tmsProviderOf } from "./tmsFixtures";
 import type { ProviderUsage } from "../src/api";
@@ -188,7 +188,7 @@ async function boot(): Promise<React.ReactNode> {
         ] };
       }
       if (cmd === "get_chat_history") {
-        if (scene.startsWith("chat")) return withLongItems(chat(cmd), lang);
+        if (scene.startsWith("chat")) return withAwayItems(withLongItems(chat(cmd), lang), lang);
         // 最大化场景要让「全部 / 本会话 / 本轮」出现：它只在本会话改过文件时才显示，
         // 这里借一条现成的工具调用，改成对「更改」假数据里 LoginForm.tsx 的编辑。
         if (q.get("max") === "1") {

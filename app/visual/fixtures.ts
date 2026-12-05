@@ -62,6 +62,23 @@ export function withLongItems(history: unknown, lang: "zh" | "en"): unknown {
   return { ...h, items };
 }
 
+/// 「新消息」分隔线（chat/newRows.tsx）的补看场景：截图步骤先让窗口失焦、把 window.__visualAway 置真，
+/// 之后的轮询多带回几条「离开期间」写的消息（含一段长思考，拍展开后的限高），再让窗口回到前台。
+export function withAwayItems(history: unknown, lang: "zh" | "en"): unknown {
+  if (!(window as { __visualAway?: boolean }).__visualAway) return history;
+  const h = history as { items: unknown[] };
+  const ts = new Date(FIXED_NOW).toISOString();
+  const zh = lang === "zh";
+  const thought = Array.from({ length: 40 }, (_, i) => zh
+    ? `${i + 1}. 检查校验规则的第 ${i + 1} 个分支：邮箱与手机号两套正则要分开处理，空值先拦下。`
+    : `${i + 1}. Check branch ${i + 1} of the validation rules: email and phone patterns are handled separately, empty values first.`).join("\n");
+  return { ...h, items: [...h.items,
+    { type: "assistant_text", id: "away-a1", timestamp: ts, text: zh ? "测试全部通过。我再看一遍边界情况。" : "All tests pass. Let me look at the edge cases once more." },
+    { type: "reasoning", id: "away-r1", timestamp: ts, text: thought },
+    { type: "assistant_text", id: "away-a2", timestamp: ts, text: zh ? "边界情况也覆盖到了，可以合并。" : "Edge cases are covered too. Ready to merge." },
+  ] };
+}
+
 /// 「更改」面板：一个仓库、三个工作区改动 + 一个「本分支已提交」文件，带 PR 状态（git_forge_status）。
 export function scmMock(cmd: string): unknown {
   if (cmd === "git_changes_overview") {
