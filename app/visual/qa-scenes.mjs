@@ -302,6 +302,7 @@ export const QA_SHOTS = [
   { name: "qa-side-external-open", scene: "flow-side-external", sel: "[data-testid=sidebar-external-group]", steps: [["click", ".chat-sidebar-external-head"], ["hover", ".chat-sidebar-external .chat-sidebar-item >> nth=0"]] },
   { name: "qa-side-external-620", scene: "flow-side-external", size: W620, sel: "[data-testid=sidebar-external-group]", steps: [["click", ".chat-sidebar-open"], ["tick", 200], ["click", ".chat-sidebar-external-head"]], langs: ["en"] },
   { name: "qa-m-list-external", page: "mobile", scene: "mobile-list-external", size: PHONE, sel: "[data-testid=sidebar-external-group]", steps: [["click", ".chat-sidebar-external-head"]], langs: ["zh", "en"] },
+  { name: "qa-m-list-ws", page: "mobile", scene: "mobile-list-ws", size: PHONE, sel: ".chat-ws-dir", steps: [["click", ".chat-sidebar-tabs button >> nth=2"]], langs: ["zh", "en"] },
   { name: "qa-side-done", scene: "pop-idle", sel: ".chat-sidebar-cleanbar", steps: [["click", ".chat-sidebar-tabs button >> nth=1"], ["click", ".chat-sidebar-cleanbar button"]] },
   { name: "qa-side-ws", scene: "flow-plain", sel: ".chat-sidebar-tabs", steps: [["click", ".chat-sidebar-tabs button >> nth=2"]] },
   // 固定常用工作区：工作区页签里固定的那行标图钉；右键第一行看「取消固定」，右键第二行看「固定」。

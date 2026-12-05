@@ -637,6 +637,18 @@ body.remote-ui .remote-session-list .chat-workspace-head > .chat-sidebar-group-h
 .remote-session-list .chat-workspace-head { gap: 0; }
 .remote-session-list .chat-workspace-head > .chat-sidebar-group-head:is(:hover, :active, :focus),
 .remote-session-list .chat-workspace-head.is-menu-open > .chat-sidebar-group-head { background: transparent; }
+/* 「工作区」页签的目录行：桌面上图钉和悬停才出的「⋯」共用行尾一个位置，触屏上「⋯」常显，
+   两枚图标在行尾上下叠成一摞（2026-12-05 用户实拍「固定和更多两个图标叠在一起，看起来很奇怪」）。
+   触屏改成图钉紧跟在名字后面（和分组头「meowo 📌」同一种写法），行尾只留「⋯」；名字与路径给「⋯」让出位置。
+   名字不再撑满一行，末尾渐隐会把短名字的最后几个字也抹淡，换成省略号。 */
+body.remote-ui .chat-ws-dir-name { flex: 0 1 auto; -webkit-mask-image: none; mask-image: none; text-overflow: ellipsis; }
+body.remote-ui .chat-ws-dir-pin { margin-left: var(--sp-2); }
+body.remote-ui .chat-ws-dir:is(:hover, :focus-within, .is-menu-open) .chat-ws-dir-pin { visibility: visible; }
+body.remote-ui .chat-ws-dir .chat-ws-dir-row,
+body.remote-ui .chat-ws-dir .chat-ws-dir-sub { margin-right: calc(var(--icon-button-xs) + var(--sp-4)); }
+body.remote-ui .chat-ws-dir:is(:hover, .is-menu-open) .chat-ws-dir-name { margin-right: 0; }
+/* 同组头：iOS 点过后 :hover 常驻，行底灰块不跟着留下。 */
+body.remote-ui .chat-ws-dir:hover:not(.is-menu-open) { background: transparent; }
 /* 空态 / 加载 / 首载失败：一句话居中，下一步（新建、重试）是它下面一颗 44px 的次按钮。 */
 body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 56px 24px; font-size: 15px; line-height: 1.5; }
 .remote-session-list .chat-sidebar-retry { min-height: 44px; margin: 0; padding: 0 20px; border: 0; border-radius: var(--radius-lg); color: var(--cc-text); background: var(--fill-selected); font-size: 15px; font-weight: var(--fw-medium); }

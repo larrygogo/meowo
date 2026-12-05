@@ -191,6 +191,11 @@ setExtraMock((cmd, args) => {
   if (cmd === "get_live_sessions_page" && scene === "mobile-list-external") return externalSessions(lang);
   // 列表卡的「最后一句回复」：长文本、中文、Markdown 原文、没有回复各一条。
   if (cmd === "get_live_sessions_page" && scene === "mobile-list-reply") return replySessions(lang);
+  // 「工作区」页签：几条常见长短的目录，第一条是固定的（mock 设置里 pinned_workspaces 就是 web-app），
+  // 看图钉与常显的「⋯」在触屏上怎么排。
+  if (cmd === "recent_cwds" && scene === "mobile-list-ws") {
+    return ["C:\\Users\\demo\\workspace\\web-app", "C:\\Users\\demo\\workspace\\billing", "C:\\Users\\demo\\.meowo\\worktrees\\web-app\\login-form-validation-refactor", "C:\\Users\\demo\\Desktop"];
+  }
   // 目录已删除的会话点开：只读回看，输入区换成说明与「在原项目新开会话」。
   if (scene === "mobile-dir-gone" && cmd === "pending_interaction") return { approval: null, question: null };
   if (scene === "mobile-dir-gone" && cmd === "get_chat_history") return { ...(chat(cmd) as object), ...DIR_GONE_HISTORY };
