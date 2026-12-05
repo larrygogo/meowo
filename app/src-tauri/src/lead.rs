@@ -268,6 +268,9 @@ fn add_lead_hooks(settings: &mut Value, reporter: &str) {
     );
     // Stop：实施阶段拦截；有挂起关卡时 wait 在后台等答复，答了就唤醒。
     push_group(settings, "Stop", json!({"hooks": [h("stop"), wait]}));
+    // UserPromptSubmit：终端里没有关卡卡片，leader 直接打字回复（「通过」「驳回 理由」「选 2」）也算作答
+    // （reporter lead/reply.rs）。只认用户输入的原话，agent 写不出来。
+    push_group(settings, "UserPromptSubmit", json!({"hooks": [h("prompt")]}));
 }
 
 fn read_settings(path: &Path) -> Result<Value, String> {
@@ -1059,7 +1062,7 @@ mod install_tests {
         assert_eq!(std::fs::read_to_string(dir.join("agents/lead-redteam.md")).unwrap(), format!("{REDTEAM_HEADER}{}", meowo_agent::lead_install::REVIEW));
         let v = settings_of(&dir);
         let cmds = lead_cmds(&v);
-        for mode in ["session", "claim", "stop", "wait", "guard"] {
+        for mode in ["session", "claim", "stop", "wait", "guard", "prompt"] {
             assert!(
                 cmds.iter().any(|c| c.ends_with(&format!(" lead {mode}"))),
                 "{mode}: {cmds:?}"
@@ -1083,6 +1086,8 @@ mod install_tests {
         assert_eq!(waits.len(), 1);
         assert_eq!(waits[0]["asyncRewake"], true);
         assert!(waits[0]["timeout"].as_u64().unwrap() > 7 * 24 * 3600);
+        // 终端里直接回复关卡：UserPromptSubmit 上挂 prompt（reporter lead/reply.rs）。
+        assert!(v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"].as_str().unwrap().ends_with(" lead prompt"));
 
         install_into(&dir, "C:/m/meowo-reporter.exe", None).unwrap();
         assert_eq!(

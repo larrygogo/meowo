@@ -15,10 +15,13 @@
 
 pub mod command;
 mod guard;
+mod reply;
 pub mod migrate;
 pub(crate) mod ownership;
 pub mod publication;
+pub mod publisher;
 
+use crate::hook_http;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -64,8 +67,10 @@ pub fn run(mode: &str, raw: &str, registry: &Path) -> Output {
 }
 
 fn run_inner(mode: &str, raw: &str, registry: &Path) -> Output {
-    if mode == "claim" && !raw.contains(".lead") {
-        return Output::default(); // 快速路径：绝大多数工具调用直接返回
+    // 快速路径：绝大多数工具调用直接返回。发卡命令的 `--task` 可能是变量、命令里没有 `.lead`，
+    // 也要进去看，没绑上时得提示（publisher::note）。
+    if mode == "claim" && !raw.contains(".lead") && !raw.contains("publish") {
+        return Output::default();
     }
     if mode == "guard" && !raw.contains(guard::REVIEWER) {
         return Output::default(); // 同上：不是 redteam 的写入不解析 JSON
@@ -76,10 +81,17 @@ fn run_inner(mode: &str, raw: &str, registry: &Path) -> Output {
     let data = Value::Object(data);
     let stdout = match mode {
         "session" => session(&data, registry),
-        "claim" => claim(&data, registry),
+        "claim" => {
+            // 发卡命令跑完：把卡绑到发出它的会话（终端作答只认本会话的卡，见 publisher）。
+            let unbound = publisher::note(&data, &publisher::path_beside(registry));
+            claim(&data, registry).or_else(|| {
+                unbound.map(|hint| json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": hint}}).to_string())
+            })
+        }
         "stop" => stop(&data, registry),
         "guard" => guard::check(&data),
         "wait" => return wait(&data, registry, WAIT_POLL, WAIT_MAX),
+        "prompt" => prompt(&data, registry, &|req| hook_http::post_lead_reply(req, Path::new(&req.db))),
         _ => None,
     };
     Output {
@@ -218,9 +230,18 @@ pub(crate) fn windows_path(path: &str) -> String {
 /// 各做各的任务时它指着别人的（或早就做完的）任务；面板只看它，就一直停在那个任务上，看着像更新
 /// 很慢（用户 2026-11-09）。认领了的优先，没有再退回 active。
 fn own_task(cwd: &str, sid: &str) -> Option<PathBuf> {
+    own_tasks(cwd, sid).into_iter().max_by_key(|task| {
+        std::fs::metadata(task.join("progress.md"))
+            .and_then(|m| m.modified())
+            .ok()
+    })
+}
+
+/// 本会话在 cwd 所在项目里认领的、还没做完的全部任务。
+fn own_tasks(cwd: &str, sid: &str) -> Vec<PathBuf> {
     // 空会话 id 会匹配上所有没认领的任务（owner_of 返回空串）。
     if sid.is_empty() {
-        return None;
+        return Vec::new();
     }
     lead_dirs(Path::new(cwd))
         .iter()
@@ -234,11 +255,7 @@ fn own_task(cwd: &str, sid: &str) -> Option<PathBuf> {
                 .is_some_and(slug_ok)
         })
         .filter(|task| task.is_dir() && owner_of(task) == sid && phase_of(task) != "done")
-        .max_by_key(|task| {
-            std::fs::metadata(task.join("progress.md"))
-                .and_then(|m| m.modified())
-                .ok()
-        })
+        .collect()
 }
 
 /// 会话认领的任务：先在 cwd 所在项目里找（与面板 snapshot_for 同序），没有再查登记表——会话在
@@ -1717,6 +1734,9 @@ pub fn wait(
         }
     };
     match first.status.as_str() {
+        // 终端答的、hook 还没送达：leader 在 agent 忙时打的字会排队，回合结束后才触发 hook。进下面的循环
+        // 给它留 TERMINAL_GRACE，不抢着唤醒第二次。
+        "answered" if !on_start && read(&delivered).trim() != first.id && read(&task.join(TERMINAL_MARK)).trim() == first.id => {}
         "answered" if on_start || read(&delivered).trim() != first.id => return wake(&first),
         "pending" => {}
         _ => return Output::default(),
@@ -1732,6 +1752,7 @@ pub fn wait(
     // 答复没人接（lead_waiter 同类问题，2026-11-20 一并修）。
     let mut misses = 0;
     let mut first_miss: Option<std::time::Instant> = None;
+    let mut terminal_seen: Option<std::time::Instant> = None;
     let out = loop {
         std::thread::sleep(poll);
         if read(&waiter).trim() != mine || start.elapsed() > max {
@@ -1739,6 +1760,15 @@ pub fn wait(
         }
         let missing = match read_gate_checked(&task) {
             Err(reason) => Some(read_error(reason)),
+            // leader 在终端里回复的（typed_input → answer_typed_line）：hook 已把答复随那句话交给 agent、
+            // 记了 `.delivered`，不再唤醒第二次。hook 还没来得及（或这个会话没装上 prompt hook）时，
+            // 等 TERMINAL_GRACE 再唤醒，保证答复总有人送到。
+            Ok(Some(g)) if g.id == first.id && g.version == first.version && g.status == "answered" && read(&delivered).trim() == g.id => {
+                break Output::default()
+            }
+            Ok(Some(g)) if g.id == first.id && g.version == first.version && g.status == "answered"
+                && read(&task.join(TERMINAL_MARK)).trim() == g.id
+                && terminal_seen.get_or_insert_with(std::time::Instant::now).elapsed() < TERMINAL_GRACE => None,
             Ok(Some(g)) if g.id == first.id && g.version == first.version && g.status == "answered" => break wake(&g),
             Ok(Some(g)) if g.id == first.id && g.version == first.version && g.status == "pending" => None,
             Ok(Some(_)) => break Output::default(),
@@ -1762,6 +1792,194 @@ pub fn wait(
         let _ = std::fs::remove_file(&waiter);
     }
     out
+}
+
+/// leader 在终端里的一句话对当前关卡意味着什么（reporter 判一遍决定要不要找 App；App 核对过输入后
+/// 再从头判一遍才写，不信请求里带来的任何判定）。
+enum Judged {
+    Ignore,
+    /// 不写答复，只把这句话告诉 agent。
+    Say(String),
+    Answer { task: PathBuf, gate: Box<LeadGateDto>, answer: LeadGateAnswerDto },
+}
+
+/// 只看这个会话自己发出的卡（[`publisher`] 的绑定表 `store`），不看任务目录里 agent 能改的 `.owner`
+/// 和登记表：同项目另一个 agent 改 `.owner`、改登记表，都曾让 leader 的终端答复落到别人的卡上
+/// （redteam-3 P2b、redteam-6 P1）。leader 2026-12-05 定：一个会话的卡只盯着这个会话。
+fn judge_terminal_reply(sid: &str, text: &str, store: &Path) -> Judged {
+    if sid.is_empty() || text.trim().is_empty() {
+        return Judged::Ignore;
+    }
+    let cards = publisher::bound(sid, store);
+    let only = |status: &str| -> Option<(PathBuf, LeadGateDto)> {
+        match cards.iter().filter(|(_, g)| g.status == status).collect::<Vec<_>>().as_slice() {
+            [one] => Some((*one).clone()),
+            _ => None,
+        }
+    };
+    // 本会话同时挂着两张以上（在两个任务上各发了一张）：分不清在答哪张，不记，leader 去卡片上答。
+    let pending = cards.iter().filter(|(_, g)| g.status == "pending").count();
+    let picked = match pending {
+        0 => only("answered"),
+        1 => only("pending"),
+        _ => None,
+    };
+    let Some((task, gate)) = picked else {
+        return Judged::Ignore;
+    };
+    let reply = reply::parse(&gate, text);
+    if gate.status != "pending" {
+        // 卡片上已答过、agent 还没 consume 时，leader 又在终端回一句像答复的话：不覆盖，但要说清，
+        // 免得 agent 把这句当成新决定（SPEC T5）。consumed 之后就是普通聊天，不再提。
+        let Some(earlier) = gate.answer.as_ref().filter(|_| gate.status == "answered") else {
+            return Judged::Ignore;
+        };
+        return match reply {
+            reply::Reply::None => Judged::Ignore,
+            _ => Judged::Say(format!(
+                "[lead] 关卡 {}（{}）已经答过（选 {}），leader 这句终端回复没有再记成答复，以已记下的为准。若 leader 想改主意，请他明说，由你发新卡；不要自己替 leader 作答。",
+                gate.id, gate.title, earlier.choice
+            )),
+        };
+    }
+    match reply {
+        reply::Reply::None => Judged::Ignore,
+        reply::Reply::Unsure { label } => Judged::Say(format!(
+            "[lead] leader 这句话开头像是在答关卡 {}（{}）的「{label}」，但后面的话让意思拿不准，所以没有记成答复，关卡仍在等。先按普通对话回应；如果 leader 是要「{label}」，请他单独回一句「{label}」（带意见写成「{label}：意见」），或在 Meowo 的关卡卡片上作答。不要自己替 leader 作答。",
+            gate.id, gate.title
+        )),
+        reply::Reply::NeedsNote { label } => Judged::Say(format!(
+            "[lead] leader 这句话像是要「{label}」关卡 {}（{}），但没写理由，所以没有记下答复，关卡仍在等。请提醒 leader 按「{label}：理由」再回复一次（例：{label}：第二张截图不对），或在 Meowo 的关卡卡片上作答。不要自己替 leader 作答。",
+            gate.id, gate.title
+        )),
+        reply::Reply::Answer(answer) => Judged::Answer { task, gate: Box::new(gate), answer },
+    }
+}
+
+/// App 在 leader 按回车时写下的答复，标记文件里是关卡 id（answer_typed_line）。
+const TERMINAL_MARK: &str = ".terminal-answer";
+/// 终端答复写入后，wait 等 hook 送达的时长。hook 在回车后几十到几百毫秒内到；超时就由 wait 照常送。
+const TERMINAL_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// 选项在卡片上的说法：B、Q 给「第 N 项「名称」（id）」，A/C/D 的固定选项就是 id 本身。
+/// 只回 id 时 agent 会和 leader 的原话「选 2」对不上而起疑（redteam-1 P3）。
+fn choice_words(gate: &LeadGateDto, choice: &str) -> String {
+    match gate.options.iter().position(|o| o.id == choice) {
+        Some(i) => format!("第 {} 项「{}」（id {choice}）", i + 1, gate.options[i].label),
+        None => choice.to_owned(),
+    }
+}
+
+/// App 在 leader 经 Meowo 按下回车的那一刻调用（typed_input.rs）：这一行是对当时挂着的关卡的答复，
+/// 就写答复，返回要告诉 agent 的话（随后由 UserPromptSubmit hook 取走）。不是答复返回 None。
+///
+/// 只在这里写：入口是 App 的按键流，agent 碰不到。hook 拿原话来核对的做法挡不住重放——
+/// leader 早先说过的「允许」，agent 发卡后自己调 `lead prompt` 就能拿去用（redteam-2 P1）。
+/// 按回车时判，也就答的是 leader 当时看到的那张卡，卡后来换了不会套到新卡上（redteam-2 P3）。
+/// `store` 是发卡会话绑定表（[`publisher::path_beside`]），只答这个会话自己发出的卡。
+pub fn answer_typed_line(sid: &str, line: &str, store: &Path) -> Option<String> {
+    let Judged::Answer { task, gate, answer } = judge_terminal_reply(sid, line, store) else {
+        return None;
+    };
+    let text = line;
+    // 先标「终端答的」再写：wait 看到它会给 hook 留几秒送达（TERMINAL_GRACE），不抢着唤醒第二次。
+    // `.delivered` 由 hook 真把话交给 agent 时才写——hook 没装上（会话在升级前开的）就由 wait 照常送。
+    let marker = task.join(TERMINAL_MARK);
+    let _ = std::fs::write(&marker, &gate.id);
+    match answer_gate_checked(&task, &gate.id, &answer, gate.version.as_deref()) {
+        Ok(()) => {
+            let answered = read_gate(&task).unwrap_or(*gate);
+            let words = choice_words(&answered, &answer.choice);
+            // 终端里没有卡片，leader 只看得到 agent 转述的选项：让 agent 先原样复述记下了什么，记错了
+            // leader 当场能发现（redteam-6 P2）。
+            Some(format!(
+                "{} 选的是{words}；leader 在终端里的原话：「{}」。回复 leader 的第一句先原样告诉他：「已记下关卡 {} 的答复：{words}」，再继续。",
+                answer_message(&task, &answered).replacen("已在 Meowo 里回答", "刚在终端里回答", 1),
+                text.trim(),
+                answered.id
+            ))
+        }
+        Err(reason) => {
+            // 没写成：撤回标记，之后卡片作答时 wait 照常立刻唤醒。
+            if read(&marker).trim() == gate.id {
+                let _ = std::fs::remove_file(&marker);
+            }
+            Some(format!(
+                "[lead] leader 在终端里回复了关卡 {}（{}），但没能记下：{reason}。关卡可能已在卡片上答过或已换成新卡。按 Lead 技能先用 reporter 的 status 查当前关卡再告诉 leader；不要自己改 gate.json 或替 leader 作答。",
+                gate.id, choice_words(&gate, &answer.choice)
+            ))
+        }
+    }
+}
+
+/// UserPromptSubmit：把 leader 在终端里答关卡的结果告诉 agent（lead/reply.rs）。
+///
+/// 这里**不写答复**：`lead prompt` 是普通命令，agent 在自己的 Bash 里也能喂一段 JSON 调它
+/// （redteam-1 P2 实测伪造成功）。答复由 App 在 leader 按回车时写（[`answer_typed_line`]），
+/// 这里只向 App 取回那句「已记下」；App 没记（不在、或是在 Meowo 外的终端里输入的），就本地判一遍，
+/// 像答复的告诉 agent 没记下、请 leader 去卡片或在 Meowo 的终端里再答。
+fn prompt(data: &Value, registry: &Path, submit: &dyn Fn(&hook_http::LeadReplyRequest) -> hook_http::LeadReplyOutcome) -> Option<String> {
+    let text = data.get("prompt").and_then(Value::as_str)?;
+    let sid = data.get("session_id").and_then(Value::as_str).unwrap_or("");
+    let cwd = data.get("cwd").and_then(Value::as_str);
+    let context = |text: String| json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}).to_string();
+    if sid.is_empty() || text.trim().is_empty() {
+        return None;
+    }
+    let store = publisher::path_beside(registry);
+    let cards = publisher::bound(sid, &store);
+    if cards.is_empty() {
+        return unbound_reply(cwd, sid, text, registry).map(context);
+    }
+    // 先问 App：按回车那一刻 App 已经替 leader 记了答复的话，关卡此时已是 answered，本地再判会误报「已经答过」。
+    {
+        let db = crate::db_path().unwrap_or_else(|| registry.with_file_name("board.db"));
+        let req = hook_http::LeadReplyRequest {
+            session: sid.to_owned(),
+            cwd: cwd.map(str::to_owned),
+            prompt: text.to_owned(),
+            db: db.to_string_lossy().into_owned(),
+        };
+        if let hook_http::LeadReplyOutcome::Done(hook_http::LeadReplyResponse { verified: true, context: Some(say) }) = submit(&req) {
+            let Some((task, g)) = cards.into_iter().find(|(t, g)| read(&t.join(TERMINAL_MARK)).trim() == g.id) else {
+                return Some(context(say));
+            };
+            // wait 已经等过宽限、先送到了（agent 正忙、这句排队太久）：不再说一遍「刚记下」，免得重复执行
+            // （redteam-3 P3）。
+            if read(&task.join(".delivered")).trim() == g.id {
+                return Some(context(format!(
+                    "[lead] leader 这句「{}」是对关卡 {} 的答复，已经记下并送达过你了，别重复执行；照之前收到的答复继续。",
+                    text.trim(), g.id
+                )));
+            }
+            // 话这就交给 agent 了：标已送达，挂着的 wait 看到后静默退出。
+            let _ = std::fs::write(task.join(".delivered"), &g.id);
+            return Some(context(say));
+        }
+    }
+    match judge_terminal_reply(sid, text, &store) {
+        Judged::Ignore => None,
+        Judged::Say(say) => Some(context(say)),
+        Judged::Answer { gate, answer, .. } => Some(context(format!(
+            "[lead] leader 这句话像是在答关卡 {}（{}），但没有记下，关卡仍在等：终端答复只在 leader 于 Meowo 的终端、对话框或手机里按回车时由 Meowo 当场记下（Meowo 要开着）。这句不是这样来的，或输入时混进了别的按键。请 leader 在 Meowo 的关卡卡片上作答，或在 Meowo 的终端里单独再回一次。不要自己替 leader 作答。",
+            gate.id, choice_words(&gate, &answer.choice)
+        ))),
+    }
+}
+
+/// 本会话名下没有绑上的卡，但它认领的任务上挂着一张、leader 这句话又像在答它（卡发卡时没绑上、
+/// /clear 后会话 id 变了）：不记，只告诉 agent 没记下、请 leader 去卡片上答。此前什么都不说，
+/// leader 回了等于白回，agent 也不知道（redteam-7 P2）。这里只出提示、不写答复，所以可以按登记表找任务。
+fn unbound_reply(cwd: Option<&str>, sid: &str, text: &str, registry: &Path) -> Option<String> {
+    let task = claimed_task(cwd, sid, registry)?;
+    let gate = read_gate(&task).filter(|g| g.status == "pending")?;
+    if matches!(reply::parse(&gate, text), reply::Reply::None) {
+        return None;
+    }
+    Some(format!(
+        "[lead] leader 这句话像是在答关卡 {}（{}），但没有记下，关卡仍在等：终端答复只认本会话自己发出、并已和本会话绑定的卡，这张没绑上（发卡时 `--task` 不是字面路径、卡是别的会话发的，或会话 id 变过）。请 leader 在 Meowo 的关卡卡片上作答；不要自己替 leader 作答。",
+        gate.id, gate.title
+    ))
 }
 
 #[cfg(test)]

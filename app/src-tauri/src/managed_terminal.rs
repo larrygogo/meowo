@@ -357,8 +357,45 @@ pub(crate) fn managed_terminal_pending_launch(
         })
 }
 
+/// 前端（终端按键、对话框、手机）往托管终端写输入。只有这条入口算 leader 亲手输入：按回车的行交给
+/// typed_input 判断是不是在答 Lead 关卡；App 自己生成的文字（PR 唤醒等）走 [`write_pty`]，不算。
 #[tauri::command]
 pub(crate) async fn write_managed_terminal(
+    state: State<'_, super::AppState>,
+    session_id: i64,
+    data: String,
+) -> Result<(), String> {
+    // 先判再写：hook 进程起来要几十毫秒，答复得在 Claude Code 收到这一行、触发 UserPromptSubmit 之前写好。
+    if let Some(board) = state.ptys.board_id(session_id) {
+        let db = state.db_path.clone();
+        let typed = data.clone();
+        let ptys = state.ptys.clone();
+        // 按回车这一刻输入框里的草稿全文（还没把回车写进去，画面就是 leader 提交前看到的样子）。
+        let composer = move || {
+            let spec = meowo_agent::resolve(Some("claude"))?.composer(None)?;
+            let frame = ptys.screen_frame(session_id)?;
+            let cursor = meowo_agent::composer::Cursor {
+                row: frame.cursor_row as usize,
+                col: frame.cursor_col as usize,
+                visible: frame.cursor_visible,
+                dim: frame.cursor_dim,
+            };
+            let read = meowo_agent::composer::read(&frame.lines, Some(cursor), &spec)?;
+            // 折行的长句读出来是「不完整」（分不清是折行还是真截断），这时用画面文字比：真截断、粘贴占位
+            // 都和按键还原对不上，照样不记（typed_input::same_text）。
+            match read.draft {
+                Some(meowo_agent::composer::Draft::Complete(text)) if !read.empty && read.alt_mode.is_none() => Some(text),
+                Some(meowo_agent::composer::Draft::Incomplete(_)) if !read.empty && read.alt_mode.is_none() => Some(read.text),
+                _ => None,
+            }
+        };
+        let _ = tauri::async_runtime::spawn_blocking(move || crate::typed_input::feed(&db, board, &typed, composer)).await;
+    }
+    write_pty(state, session_id, data).await
+}
+
+/// 往托管终端写输入，不记作用户输入。
+pub(crate) async fn write_pty(
     state: State<'_, super::AppState>,
     session_id: i64,
     data: String,
