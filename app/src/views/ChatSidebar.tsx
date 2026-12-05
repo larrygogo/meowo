@@ -350,6 +350,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
       const parent = parentSegment(cwd);
       return { value: cwd, label: parent ? `${parent}/${name}` : name };
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- folderName 读虚拟工作区名册，名册变了要重算
   }, [dirs, workspaces]);
   // 分组方式默认不分组:不用的人一个像素都感知不到。旧布尔开关(只有按目录一档)自动迁移。
   const [groupMode, setGroupMode] = useState<GroupMode>(readSidebarGroupMode);
