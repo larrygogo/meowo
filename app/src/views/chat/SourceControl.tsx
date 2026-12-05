@@ -36,9 +36,9 @@ import { errorCode, PanelMessage, type PanelAction } from "./PanelMessage";
 import { PanelPromptContext } from "./panelPrompt";
 import type { ChangeTarget } from "./panelReveal";
 import { Icon } from "../../icons/Icon";
-import { icGitBranch, icMenu, icMinus, icUndo } from "../../icons/glyphs.chat";
+import { icChevronRight, icGitBranch, icMenu, icMinus, icUndo } from "../../icons/glyphs.chat";
 import { icCheck, icPlus } from "../../icons/glyphs";
-import { icBan, icBook, icChevronRight, icTree } from "../../icons/glyphs.scm";
+import { icBan, icBook, icTree } from "../../icons/glyphs.scm";
 
 /// 旧后端（手机页可能先于安装版更新）不下发两个新字段：按「全部是未暂存」处理。
 type ScmFile = GitChangedFileDto & { indexStatus?: string | null; worktreeStatus?: string | null; untrackedFiles?: number | null };

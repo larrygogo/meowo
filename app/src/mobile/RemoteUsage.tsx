@@ -21,7 +21,7 @@ import type { Dict } from "../i18n/zh";
 import { agentAssets, tintStyle } from "../providers";
 import { Icon } from "../icons/Icon";
 import { icRefreshCw } from "../icons/glyphs";
-import { icChevronRight } from "../icons/glyphs.scm";
+import { icChevronRight } from "../icons/glyphs.chat";
 import { busyProps } from "../busyButton";
 
 function providerLabel(provider: string): string {
