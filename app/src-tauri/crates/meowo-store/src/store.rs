@@ -231,7 +231,8 @@ impl Store {
     /// v30: 监控事件按 (monitor_key, id) 去重，避免不同 PR 的同 SHA 检查互相吞掉。
     /// v31: 持久排队消息可拖拽排序（prompt_queue.position）。
     /// v32: sessions 加 origin_root 列（worktree 会话的原项目，目录删掉后给「在原项目新开会话」用）。
-    const USER_VERSION: i64 = 32;
+    /// v33: sessions 加 launched_by_meowo 列（Meowo 拉进外部终端的会话不算「外部会话」）。
+    const USER_VERSION: i64 = 33;
 
     /// 一次性建表 + 迁移 + 建索引，用 `PRAGMA user_version` 门控：已是最新版直接返回，
     /// 避免 statusline/hook 每次 open 都重跑 DDL 与注定失败的 ALTER（hot-path 浪费）。
@@ -266,7 +267,7 @@ impl Store {
             tx.commit()?;
         }
         // 给旧库补列（新库 SCHEMA 已含这些列 → ALTER 必报 duplicate，忽略即可）。
-        const ALTERS: [&str; 25] = [
+        const ALTERS: [&str; 26] = [
             "ALTER TABLE managed_deliveries ADD COLUMN origin TEXT NOT NULL DEFAULT 'user'",
             "ALTER TABLE sessions ADD COLUMN pid INTEGER",
             "ALTER TABLE sessions ADD COLUMN pid_shared INTEGER NOT NULL DEFAULT 0",
@@ -308,6 +309,8 @@ impl Store {
             "ALTER TABLE prompt_queue ADD COLUMN position INTEGER",
             // worktree 会话的原项目（v32）：老库补齐后全是 NULL = 没记过，目录还在的照旧现场推算。
             "ALTER TABLE sessions ADD COLUMN origin_root TEXT",
+            // Meowo 拉进外部终端的标记（v33）：老库补齐后全是 0 = 没记过，按托管表与对话宿主判外部。
+            "ALTER TABLE sessions ADD COLUMN launched_by_meowo INTEGER NOT NULL DEFAULT 0",
         ];
         for sql in ALTERS {
             if let Err(e) = conn.execute(sql, []) {
@@ -2156,6 +2159,42 @@ impl Store {
             rusqlite::params![origin_root, session_id],
         )?;
         Ok(())
+    }
+
+    /// 记一笔「这条会话的进程是 Meowo 拉进外部终端的」（见 migrations.rs 的列注释）。
+    /// 只置不清：同一条会话之后再被谁恢复都还是用户经 Meowo 打开过的会话，不该被当成外部打扰。
+    pub fn mark_launched_by_meowo(&self, session_id: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE sessions SET launched_by_meowo = 1 WHERE id = ?1",
+            [session_id],
+        )?;
+        Ok(())
+    }
+
+    /// 带「Meowo 拉起」标记、且还没结束的会话 id。外部判定只对在线会话有意义，按未结束收窄，
+    /// 集合大小与在线会话同量级（列表查询、5 秒巡检每轮各取一次）。
+    pub fn launched_by_meowo_live_ids(&self) -> Result<std::collections::HashSet<i64>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM sessions WHERE launched_by_meowo = 1 AND status != 'ended'",
+        )?;
+        let ids = stmt
+            .query_map([], |row| row.get::<_, i64>(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
+
+    /// 单条版 [`Self::launched_by_meowo_live_ids`]（对话窗按会话取）。会话不存在按 false。
+    pub fn launched_by_meowo(&self, session_id: i64) -> Result<bool, StoreError> {
+        use rusqlite::OptionalExtension;
+        let r = self
+            .conn
+            .query_row(
+                "SELECT launched_by_meowo FROM sessions WHERE id = ?1",
+                [session_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        Ok(r.unwrap_or(0) != 0)
     }
 
     /// 记过的原项目；没记过（或会话不存在）为 None。

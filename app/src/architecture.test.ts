@@ -24,7 +24,7 @@ const AGENT_IDS = ["claude", "codex", "kimi", "antigravity", "opencode"];
 
 /**
  * 守卫覆盖面：src/ 下**全部**生产 ts/tsx，自动枚举——手工名单必然漂移（曾只列 6 个
- * 文件，RelayAccess/NewSessionPanel/AccountSection 都在盲区）。排除的目录各有理由：
+ * 文件，RelayAccess/新建会话面板/AccountSection 都在盲区）。排除的目录各有理由：
  * 测试与 test/（固件按 id 造数据是本分）、generated/（后端产物）、demo/ 与 poster/
  * （营销物料，用写死的 agent 数据演戏）。
  */

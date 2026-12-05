@@ -56,6 +56,7 @@ pub mod program_status;
 pub mod proxy;
 pub mod registry;
 pub mod relay;
+pub mod relocate;
 pub mod retired;
 pub mod rules;
 pub mod screen;

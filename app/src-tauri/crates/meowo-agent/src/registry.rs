@@ -800,6 +800,12 @@ pub trait AgentPlugin: Sync {
         None
     }
 
+    /// 目录已删的会话能否在原项目主目录里用原会话 id 续接（见 [`crate::relocate`] 的实测表）。
+    /// `None` = 不支持：对话页只给「在原项目新开会话」，不给一个点了注定续不上的按钮。
+    fn resume_elsewhere(&self) -> Option<&'static crate::relocate::ResumeElsewhere> {
+        None
+    }
+
     /// 该 agent TUI 的屏幕状态规则（见 [`crate::screen`]）。空 = 不做屏幕检测，
     /// 宿主连终端仿真都不会为它建（reader 热路径零开销）。
     ///

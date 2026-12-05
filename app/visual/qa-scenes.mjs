@@ -296,7 +296,18 @@ export const QA_SHOTS = [
   { name: "qa-side-empty", scene: "flow-side-empty", sel: ".chat-sidebar-empty" },
   { name: "qa-side-gone", scene: "flow-side-gone", sel: ".chat-sidebar-gone", steps: [["click", ".chat-sidebar-tabs button >> nth=1"]], langs: ["zh", "en"] },
   { name: "qa-dir-gone", scene: "flow-dir-gone", sel: "[data-testid=compose-dir-gone]", langs: ["zh", "en"] },
+  // 能在原项目续接的家：主按钮「在原项目里继续」+ 次按钮「新开会话」；英文 620 宽看按钮会不会挤掉说明。
+  { name: "qa-dir-gone-continue", scene: "flow-dir-gone-continue", sel: "[data-testid=dir-gone-continue]", langs: ["zh", "en"] },
+  { name: "qa-dir-gone-continue-620", scene: "flow-dir-gone-continue", size: W620, sel: "[data-testid=dir-gone-continue]", langs: ["en"] },
   { name: "qa-side-error", scene: "flow-side-error", sel: ".chat-sidebar-empty.is-error" },
+  // 「在外部终端运行」分组：收起 / 展开并悬停第一条外部会话（出「继续」）/ 英文 620 宽 / 手机展开。
+  { name: "qa-side-external", scene: "flow-side-external", sel: "[data-testid=sidebar-external-group]" },
+  { name: "qa-side-external-open", scene: "flow-side-external", sel: "[data-testid=sidebar-external-group]", steps: [["click", ".chat-sidebar-external-head"], ["hover", ".chat-sidebar-external .chat-sidebar-item >> nth=0"]] },
+  { name: "qa-side-external-620", scene: "flow-side-external", size: W620, sel: "[data-testid=sidebar-external-group]", steps: [["click", ".chat-sidebar-open"], ["tick", 200], ["click", ".chat-sidebar-external-head"]], langs: ["en"] },
+  { name: "qa-m-list-external", page: "mobile", scene: "mobile-list-external", size: PHONE, sel: "[data-testid=sidebar-external-group]", steps: [["click", ".chat-sidebar-external-head"]], langs: ["zh", "en"] },
+  { name: "qa-m-list-ws", page: "mobile", scene: "mobile-list-ws", size: PHONE, sel: ".chat-ws-dir", steps: [["click", ".chat-sidebar-tabs button >> nth=2"]], langs: ["zh", "en"] },
+  { name: "qa-m-thinking", page: "mobile", scene: "mobile-tools-kimi-thinking", size: PHONE, sel: ".chat-reasoning" },
+  { name: "qa-thinking", scene: "flow-tools-kimi-thinking", size: [900, 700], sel: ".chat-reasoning" },
   { name: "qa-side-done", scene: "pop-idle", sel: ".chat-sidebar-cleanbar", steps: [["click", ".chat-sidebar-tabs button >> nth=1"], ["click", ".chat-sidebar-cleanbar button"]] },
   { name: "qa-side-ws", scene: "flow-plain", sel: ".chat-sidebar-tabs", steps: [["click", ".chat-sidebar-tabs button >> nth=2"]] },
   // 固定常用工作区：工作区页签里固定的那行标图钉；右键第一行看「取消固定」，右键第二行看「固定」。
@@ -390,7 +401,7 @@ export const QA_SHOTS = [
   { name: "qa-updater-en", scene: "updater-available", size: [400, 500], sel: ".up-notes-body", langs: ["en"], themes: ["light"] },
   { name: "qa-updater-error-en", scene: "updater-error", size: [400, 252], sel: ".up-err", langs: ["en"], themes: ["dark"] },
   { name: "qa-confirm-en", scene: "confirm-danger", size: [420, 132], langs: ["en"] },
-  { name: "qa-newsession-en", scene: "newsession-window-full", size: [460, 520], sel: ".wt-opt-body", langs: ["en"] },
+  { name: "qa-newsession-en", scene: "newsession-page-full", size: W620, sel: ".wt-opt-body", langs: ["en"] },
   { name: "qa-confirm-kbd", scene: "confirm-danger", size: [420, 132], steps: [["key", "Tab"]] },
   { name: "qa-onboarding-hover", scene: "onboarding-1", size: [460, 600], themes: ["light"], steps: [["hover", ".onboarding .btn-primary"]] },
   // ── 其余状态维度：超宽、英文、键盘焦点 ──
@@ -436,9 +447,14 @@ export const QA_SHOTS = [
   // 列表卡第二行「最后一句回复」：两行省略、Markdown 符号清掉、没有回复的卡不留空行。
   { name: "qa-m-list-reply", page: "mobile", scene: "mobile-list-reply", size: PHONE, sel: ".chat-sidebar-reply", langs: ["zh", "en"] },
   { name: "qa-m-dir-gone", page: "mobile", scene: "mobile-dir-gone", size: PHONE, sel: "[data-testid=compose-dir-gone]", langs: ["zh", "en"] },
+  { name: "qa-m-dir-gone-continue", page: "mobile", scene: "mobile-dir-gone-continue", size: PHONE, sel: "[data-testid=dir-gone-continue]", langs: ["zh", "en"] },
   { name: "qa-m-slash", page: "mobile", scene: "mobile-idle", size: PHONE, steps: [["type", TA, "/"]], sel: ".chat-sheet" },
   { name: "qa-m-at", page: "mobile", scene: "mobile-idle", size: PHONE, steps: [["type", TA, "@src"], ["tick", 400]], sel: "#chat-at-listbox" },
   { name: "qa-m-add", page: "mobile", scene: "mobile-idle", size: PHONE, steps: [["click", ".chat-attach-button"]], sel: ".chat-sheet" },
+  // 对话文字大小：默认 14、最大 24，以及顶栏菜单里的面板（点滑杆中段，后面的对话跟着变大）。
+  { name: "qa-m-textsize-default", page: "mobile", scene: "mobile-idle", size: PHONE, sel: ".chat-message" },
+  { name: "qa-m-textsize-max", page: "mobile", scene: "mobile-idle", size: PHONE, sel: ".chat-message", steps: [["eval", "document.documentElement.style.setProperty('--m-chat-font', '24')"], ["tick", 200]] },
+  { name: "qa-m-textsize-sheet", page: "mobile", scene: "mobile-idle", size: PHONE, sel: ".m-text-size", steps: [["click", ".chat-title-trigger"], ["click", '.chat-title-actions .dd-item:has-text("文字大小")'], ["tick", 400], ["click", ".m-text-size .slider", { position: { x: 150, y: 2 } }], ["tick", 200]] },
   { name: "qa-m-lead", page: "mobile", scene: "mobile-lead", size: PHONE, sel: ".lead-gate-card", langs: ["zh", "en"] },
   { name: "qa-m-lead-open", page: "mobile", scene: "mobile-lead", size: PHONE, sel: ".lead-gate-card", steps: [["click", ".lead-gate-more"], ["click", ".lead-gate-option >> nth=1"]] },
   { name: "qa-m-lead-c", page: "mobile", scene: "mobile-lead-c", size: PHONE, sel: ".lead-gate-card", langs: ["zh", "en"] },
@@ -466,6 +482,9 @@ export const QA_SHOTS = [
   // 品红条是场景自己画的 home 横条区域（真机上是系统画的），只为在图上看清最后一行有没有被压住。
   { name: "qa-m-changes-safe", page: "mobile", scene: "mobile-changes", size: PHONE, sel: ".scm-row", themes: ["dark"], safeArea: { top: 47, bottom: 34, left: 0, right: 0 },
     steps: [["wait", ".scm-row"], ["eval", "(() => { const s = document.querySelector('.scm'); s.scrollTop = s.scrollHeight; const bar = document.createElement('div'); bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;height:34px;background:rgba(255,0,255,.35);pointer-events:none;z-index:99999'; document.body.appendChild(bar); })()"]] },
+  // 桌面浏览器开远程页（≥700 宽走宽屏布局）：顶栏标题一行排、无按钮边框；新建会话页内容居中（2026-12-05 用户实拍 1441×938）。
+  { name: "qa-m-wide-chat", page: "mobile", scene: "mobile-chat", size: [1441, 938], sel: ".chat-title-trigger", langs: ["zh"] },
+  { name: "qa-m-wide-new", page: "mobile", scene: "mobile-chat", size: [1441, 938], sel: ".nsp-phone .nsp-composer", langs: ["zh"], steps: [["click", ".chat-sidebar-new"]] },
   // ── 对话会话的新时间线（只读日志条目，样例 src/test/journalSamples.ts）：每类条目一条，拉高视口一屏拍完。
   // 改行组件或展示组件前后各拍一份逐像素比（第四期 F6 改写就是这样验的）。
   { name: "qa-journal", scene: "journal", size: [1100, 4200], sel: ".chat-scroll .turn-fold, .chat-scroll .chat-tool", langs: ["zh", "en"] },

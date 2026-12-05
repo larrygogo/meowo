@@ -744,6 +744,18 @@ fn set_unread(session_id: i64, unread: bool) {
     }
 }
 
+/// 外部会话（判据见 session_query::is_external_session）本轮是否不打扰：系统通知、灵动岛、
+/// Bark、未读标记、任务栏闪烁、托盘计数全部跳过。设置「外部终端的会话也提醒」打开即恢复旧行为。
+///
+/// 跳过时**不碰去重指纹**（不写也不清，调用方仍把它记进 present）：托管会话在认领前、
+/// 就地重启的几秒里会短暂判成外部，那时写指纹 = 这期间冒出的待交互/审批永久静音，清指纹 =
+/// 回到托管后把旧事重弹一遍。不碰的话最坏多弹一条，不会漏（宁可多弹，不可漏掉需关注）。
+/// 代价：一直在外部跑的会话被接管、或打开这个开关时，它当下的状态会补弹一次——那正是
+/// 「恢复提醒」的那一刻，可接受。
+pub(crate) fn quiet_external(external: bool, notify_external_sessions: bool) -> bool {
+    external && !notify_external_sessions
+}
+
 /// 用户正看着的会话一律清未读，不论它是否还在运行。原先只在扫运行中会话的循环里清，
 /// 结束的会话被提前 continue 跳过：会话关了、点进去看过，侧栏蓝点照亮（2026-11-11 实拍）。
 fn clear_viewed_unread(chat_focused: bool, viewed: &std::collections::HashSet<i64>) {
@@ -1199,6 +1211,8 @@ pub(crate) fn spawn_liveness_watch(
                     notified_pending.clear();
                     notified_blocked.clear();
                 }
+                // 外部会话判定的库内原料（「Meowo 拉起」标记），每轮取一次；读失败按空集。
+                let launched_ids = store.launched_by_meowo_live_ids().unwrap_or_default();
                 for mut s in store
                     .live_sessions(Some("all"), None, None, None, 1000)
                     .unwrap_or_default()
@@ -1239,6 +1253,19 @@ pub(crate) fn spawn_liveness_watch(
                     crate::bg_inventory::settle(&mut info, &sid);
                     if reconcile_transcript_completion(&store, &mut s, &info).unwrap_or(false) {
                         emit_board_changed(&app, "transcript-completed");
+                    }
+                    // 外部会话不打扰（见 quiet_external）。排在 transcript 收尾校正之后：
+                    // 那是改库里的状态，不是打扰，外部会话同样要。走到这里 pid 已在进程表命中。
+                    // dev 与安装版共库：dev 看安装版托管的会话会判成外部、不再提醒——安装版
+                    // 自己会提醒，这样正好不出双份。
+                    let external = crate::session_query::is_external_session(
+                        true,
+                        pty_live.contains(&s.session.id),
+                        crate::acp::is_active(s.session.id),
+                        launched_ids.contains(&s.session.id),
+                    );
+                    if quiet_external(external, settings.notify_external_sessions) {
+                        continue;
                     }
                     let meowo_agent::TranscriptInfo {
                         mut title,
@@ -1770,10 +1797,18 @@ mod unread_tests {
 
 #[cfg(test)]
 mod decision_toast_tests {
-    use super::{decision_toast, NotifyKind};
+    use super::{decision_toast, quiet_external, NotifyKind};
 
     /// 仅审批类（待审批/屏幕阻塞）用决策版 toast（Long 时长 + 「打开会话」按钮）；
     /// 错误/等待维持默认短时长——错误有卡片红态常驻，等待是完成信号不需要决策入口。
+    #[test]
+    fn external_sessions_are_quiet_unless_opted_in() {
+        assert!(quiet_external(true, false), "默认：外部会话不打扰");
+        assert!(!quiet_external(true, true), "打开「外部终端的会话也提醒」恢复旧行为");
+        assert!(!quiet_external(false, false), "Meowo 自己的会话照常提醒");
+        assert!(!quiet_external(false, true));
+    }
+
     #[test]
     fn only_approval_kinds_get_decision_toast() {
         assert!(decision_toast(NotifyKind::Pending));

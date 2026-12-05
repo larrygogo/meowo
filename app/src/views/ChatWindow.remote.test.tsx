@@ -322,7 +322,7 @@ describe("ChatWindow 远程门控", () => {
     render(<ChatWindow />);
     await screen.findByText("继续桌面上的工作");
 
-    // RemoteApp 在 NewSessionPanel 启动成功后派发:临时负 id 即导航句柄。
+    // 页内选中事件带临时负 id:认领前先显示占位,认领后原地重绑成真会话。
     window.dispatchEvent(new CustomEvent(SELECT_SESSION_EVENT, { detail: -3 }));
     await waitFor(() => expect(screen.getByText("会话正在启动…")).toBeTruthy());
     expect(document.querySelector(".chat-window.is-remote-list")).toBeNull();

@@ -56,13 +56,10 @@ const ALLOW: Record<string, string> = {
   // 「在新 worktree 里开」那组输入框/勾选：启动由发送按钮或输入框里的回车触发，焦点不在这组控件上；
   // 启动成功窗口即切走。输入框也不适合 aria-disabled（仍可输入），保留真 disabled。
   "views/chat/NewSessionPage.tsx::busy": "WorktreeOption 启动中锁表单，焦点不在其上",
-  "views/NewSessionPanel.tsx::busy": "同上（面板版新建会话）",
   // 别的账号正在登录时锁住本行「登录」：被锁的不是用户刚点的那颗（刚点的那颗变成「取消登录」）。
   "views/settings/ProfileAccounts.tsx::loginPending&&!mine": "锁的是其他行，不是刚点的按钮",
   // 别的账号正在登录时锁住「添加账号」；自己发起的添加由同一元素上的 busyProps 标 aria-disabled。
   "views/settings/ProfileAccounts.tsx::(loginPending&&!addingId)||undefined": "锁的是别处发起的登录，不是刚点的按钮",
-  // busy 只作豁免：启动中这一项恒为 false，进行中由同一元素上的 busyProps 标 aria-disabled。
-  "views/NewSessionPanel.tsx::!canLaunch&&!busy": "启动中恰好不 disabled",
   // sending 只作「输入为空才禁」的豁免：发送中整项为 false，发送钮靠 aria-disabled（同一元素）。
   "views/ChatWindow.tsx::composerDisabled||(!stopMode&&!sending&&!prompt.trim()&&attachments.length===0)": "发送中恰好不 disabled",
   "views/chatsession/ChatComposer.tsx::disabled||(!stopMode&&!sending&&!hasDraft)": "同上（对话会话的输入框）",

@@ -30,7 +30,7 @@ import { busyProps } from "../../busyButton";
 
 /// 对话窗里的新建会话页（对照 Kimi Code：新建会话不弹窗，主区就地换成一个输入框，
 /// 上方是工作区选择，下面一排 Agent / 启动选项的小下拉，写下第一句话发出去就开聊）。
-/// 表单逻辑与独立窗口面板共用 useNewSessionForm，这里只管长相与「第一句话」。
+/// 表单逻辑在 useNewSessionForm，这里只管长相与「第一句话」。
 
 /** 「最近会话」列几条（对照 Kimi 新建页输入框下的最近会话，更多去会话管理页）。 */
 const RECENT_LIMIT = 5;
@@ -78,7 +78,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
   const [pasting, setPasting] = useState(0);
   const textRef = useRef<HTMLTextAreaElement>(null);
   // 打开即可打字：九成场景目录已按最近一次预填好，第一步就是写第一句话。
-  // 手机不抢焦点：一聚焦就弹软键盘盖住半屏，而手机上第一步多半是点项目或换 Agent（旧浮层复核同理）。
+  // 手机不抢焦点：一聚焦就弹软键盘盖住半屏，而手机上第一步多半是点项目或换 Agent。
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在打开时聚焦一次，之后不随宽度变化重来
   useEffect(() => { if (!phone) textRef.current?.focus(); }, []);
 
@@ -340,17 +340,17 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
           {avail?.length === 0 && (
             <div className="nsp-note is-warn" data-testid="nsp-no-agents">
               <span>{t.newSession.noAgents}</span>
-              {/* 安装要在电脑上跑安装脚本，手机做不了：说明原因（m10，旧浮层同口径）。 */}
+              {/* 安装要在电脑上跑安装脚本，手机做不了：说明原因（m10）。 */}
               {phone ? <span>{t.newSession.installOnHost}</span> : (
                 <button type="button" className="nsp-note-btn" onClick={() => openSettingsAt("account")}>{t.newSession.goInstall}</button>
               )}
             </div>
           )}
           {swappedFrom && avail && avail.length > 0 && (
-            <div className="nsp-note">{t.newSession.agentSwapped(agentName(agents ?? [], swappedFrom), agentName(agents ?? [], provider))}</div>
+            <div className="nsp-note" data-testid="nsp-agent-swapped">{t.newSession.agentSwapped(agentName(agents ?? [], swappedFrom), agentName(agents ?? [], provider))}</div>
           )}
           {avail && avail.length > 0 && warn && (
-            <div className="nsp-note is-warn">
+            <div className="nsp-note is-warn" data-testid="nsp-hooks-warn">
               <span>{hooks[provider] === "unknown" ? t.newSession.hooksUnknown : t.newSession.hooksMissing}</span>
               <button type="button" className="nsp-note-btn" {...busyProps(repairing, () => void form.repairHooks())}>
                 {repairing ? t.newSession.repairingHooks : t.newSession.repairHooks}
@@ -358,17 +358,17 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
             </div>
           )}
           {avail && avail.length > 0 && needLogin && (
-            <div className="nsp-note is-warn">
+            <div className="nsp-note is-warn" data-testid="nsp-login-warn">
               <span>{loginOperations.isPending(provider) ? t.newSession.loggingIn : t.newSession.notLoggedIn}</span>
               {/* 登录要在电脑上拉起终端、在电脑的浏览器里授权，手机做不了：说明原因。 */}
               {phone ? <span>{t.newSession.loginOnHost}</span> : (
-                <button type="button" className="nsp-note-btn" onClick={() => void (loginOperations.isPending(provider) ? form.cancelLoginWait() : form.doLogin())}>
+                <button type="button" className="nsp-note-btn" data-testid="nsp-login" onClick={() => void (loginOperations.isPending(provider) ? form.cancelLoginWait() : form.doLogin())}>
                   {loginOperations.isPending(provider) ? t.newSession.cancelLogin : t.newSession.login}
                 </button>
               )}
             </div>
           )}
-          {activeProfiles[provider] && <div className="nsp-note">{t.newSession.activeProfile(activeProfiles[provider]!)}</div>}
+          {activeProfiles[provider] && <div className="nsp-note" data-testid="nsp-active-profile">{t.newSession.activeProfile(activeProfiles[provider]!)}</div>}
           {/* N-2：分步状态，读屏经 role=status 念出来。 */}
           {busy && phase && (
             <div className="nsp-note" role="status" data-testid="nsp-phase">

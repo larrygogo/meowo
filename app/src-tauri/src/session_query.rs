@@ -373,6 +373,9 @@ pub(crate) struct LiveItem {
     /// 在会话中途自行派生的，用户没开过它，界面必须标注出来，并收起接管/结束——那两条
     /// 路对它注定失败（supervisor 会把被杀的进程按 respawnFlags 拉回来）。
     background: bool,
+    /// 外部会话（判据见 [`is_external_session`]）。前端据此把它收进侧栏底部分组、
+    /// 不上灵动岛；由 live_sessions_blocking 与 endable 同处填充，外库卡恒 false。
+    external: bool,
     errored: bool,
     error_label: Option<String>,
     error_raw: Option<String>,
@@ -1020,6 +1023,7 @@ fn pending_placeholder_item(temp_id: i64, info: &super::pty::PendingLaunch) -> L
         // 占位卡的 PTY 刚由本进程拉起，结束入口恒开放（与 pty_managed 同真）。
         endable: true,
         background: false,
+        external: false,
         errored: false,
         error_label: None,
         error_raw: None,
@@ -1062,6 +1066,61 @@ pub(crate) fn session_endable(
     background: bool,
 ) -> bool {
     !background && process_alive(pid, alive, pty_live)
+}
+
+/// 「外部会话」的唯一判据：用户在别处手起、被 Meowo 捕捉到、此刻还在跑的会话。这类会话
+/// 不提醒（watch.rs）、在侧栏收进底部分组、不上灵动岛；看板 LiveItem.external、对话窗
+/// ChatHistoryDto.external、5 秒巡检三处共用它，口径不得分叉。
+///
+/// 四个条件缺一不可，后三条各对应一种 Meowo 自己起的、却不在托管终端表里的会话
+/// （2026-12-05 排查：只看托管表会把它们误判成外部，漏掉提醒）：
+/// - `pid_alive`：进程表里命中会话 pid。结束了的就是普通已结束会话，不再算外部。
+/// - `pty_managed`：本进程托管终端（PtyBroker::is_managed）。
+/// - `chat_hosted`：对话界面会话（acp::is_active）——ACP / stream-json / app-server 宿主
+///   持有子进程、没有终端；新会话默认就走这里（settings.rs agent_default_ui=chat）。
+/// - `launched_by_meowo`：库里的「Meowo 拉起」标记——「打开会话落到外部终端」偏好下的恢复
+///   把进程直接起在外部终端（terminal.rs start_external_resume），重启后也要认得。
+///
+/// dev 与安装版共用 `~/.meowo`：dev 看安装版托管的会话，托管表里没有，会判成外部、不再
+/// 重复提醒——这是想要的（安装版自己会提醒，两边都弹就是双份）。
+pub(crate) fn is_external_session(
+    pid_alive: bool,
+    pty_managed: bool,
+    chat_hosted: bool,
+    launched_by_meowo: bool,
+) -> bool {
+    pid_alive && !pty_managed && !chat_hosted && !launched_by_meowo
+}
+
+/// 只看进程表的 pid 判活（不并托管终端那一路）：外部判定要的正是「托管表之外还活着」。
+pub(crate) fn pid_alive(pid: Option<i64>, alive: &std::collections::HashSet<i64>) -> bool {
+    pid.is_some_and(|p| p > 0 && alive.contains(&p))
+}
+
+#[cfg(test)]
+mod external_session_tests {
+    use super::{is_external_session, pid_alive};
+
+    #[test]
+    fn only_live_unhosted_unmarked_sessions_are_external() {
+        // 用户在别处手起、Meowo 只是捕捉到：外部。
+        assert!(is_external_session(true, false, false, false));
+        // 已结束（pid 不在了）：普通已结束会话。
+        assert!(!is_external_session(false, false, false, false));
+        // Meowo 自己的三种会话都不算外部（只看托管表会把后两种误判）。
+        assert!(!is_external_session(true, true, false, false), "托管终端");
+        assert!(!is_external_session(true, false, true, false), "对话界面会话");
+        assert!(!is_external_session(true, false, false, true), "Meowo 拉进外部终端的恢复");
+    }
+
+    #[test]
+    fn pid_alive_ignores_missing_and_non_positive_pids() {
+        let alive = std::collections::HashSet::from([42]);
+        assert!(pid_alive(Some(42), &alive));
+        assert!(!pid_alive(Some(7), &alive));
+        assert!(!pid_alive(None, &alive));
+        assert!(!pid_alive(Some(0), &std::collections::HashSet::from([0])));
+    }
 }
 
 /// transcript 分析的唯一接线:supports_analysis 门控 + 路径解析 + 共享 mtime 缓存。
@@ -1322,6 +1381,9 @@ pub(crate) fn live_sessions_blocking(
         ..page
     };
     let store = super::open_store(db_path)?;
+    // 「Meowo 拉起」标记一次取全（外部判定用，见 is_external_session）。读失败按空集：
+    // 宁可把这类会话误收进外部分组，也不让整页列表报错。
+    let launched_ids = store.launched_by_meowo_live_ids().unwrap_or_default();
     let now = super::now_ms();
     // waiting|running 时 SQL 给的是候选并集（见 store 的谓词注释），真正的 tab 归属
     // 在下面按 tab_class 裁定——屏幕状态与审批校正只有这一层看得见。
@@ -1426,6 +1488,12 @@ pub(crate) fn live_sessions_blocking(
                     // 结束入口放宽到「进程还活着」：托管 PTY 被 broker 收掉但进程成孤儿的
                     // 会话，stop_managed_terminal 能按 pid 杀树兜底（见 session_endable）。
                     item.endable = session_endable(pid, live.alive, pty_managed, item.background);
+                    item.external = is_external_session(
+                        pid_alive(pid, live.alive),
+                        pty_managed,
+                        crate::acp::is_active(item.inner.session.id),
+                        launched_ids.contains(&item.inner.session.id),
+                    );
                     item.screen_state = screen_state;
                     item.screen_assumed = screen_sight.is_some_and(|sight| sight.fallback);
                     item.screen_retry = screen_sight.and_then(|sight| sight.retry);
@@ -1575,6 +1643,8 @@ fn enrich(
         // 「去 FleetView 找它」提示、结束会话入口）也就随之活过来。改隐藏规则的人请连带
         // 检查那几处：它们目前只被合成数据的测试覆盖，线上走不到。
         background: runtime.background,
+        // 由 live_sessions_blocking 拿到存活快照后填（enrich 看不见 live.alive）。
+        external: false,
         errored: error_label.is_some(),
         error_label,
         error_raw,

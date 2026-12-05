@@ -115,7 +115,7 @@ const MAX_BODY_BYTES: usize = 48 * 1024 * 1024;
 
 /// `/rpc` 放行名单（default-deny 的唯一事实源）。dispatch 的 match 漏了这里的项会
 /// 落 `_` 臂回 404——fail-closed；反向（match 有、名单没有）根本进不了 match。
-/// 名单按对话页组件树的实际调用集合收敛（ChatWindow/ChatSidebar/NewSessionPanel
+/// 名单按对话页组件树的实际调用集合收敛（ChatWindow/ChatSidebar/NewSessionPage
 /// /chat/*），不是「所有无害命令」——用不到就不开。
 pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     // 会话列表/侧栏
@@ -181,6 +181,8 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "cancel_acp_turn",
     "stop_acp_session",
     "reopen_chat_session",
+    // 目录已删的会话搬到原项目主目录接着聊（只复制会话记录、改库里的目录，不删任何东西）。
+    "continue_in_origin",
     "continue_in_chat",
     "clear_chat_context",
     "fork_chat_session",
@@ -1613,6 +1615,10 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         "reopen_chat_session" => {
             let a = args!(SessionArg);
             reply(crate::terminal::reopen_chat_session(app.clone(), state, a.session_id).await)
+        }
+        "continue_in_origin" => {
+            let a = args!(SessionArg);
+            reply(crate::origin_continue::continue_in_origin(app.clone(), state, a.session_id).await)
         }
         "continue_in_chat" => {
             let a = args!(SessionArg);
@@ -3457,6 +3463,7 @@ Connection: close
             | "attach_background_session"
             | "cancel_acp_turn"
             | "reopen_chat_session"
+            | "continue_in_origin"
             | "continue_in_chat"
             | "clear_chat_context"
             | "fork_chat_session"

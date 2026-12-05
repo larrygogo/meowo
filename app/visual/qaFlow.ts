@@ -1,7 +1,7 @@
 // 补看场景（scene=flow-<名字>，见 qa-scenes.mjs）：对话窗里要靠特定后端返回才出现的状态。
 // 都挂真实 ChatWindow，这里只决定各条 IPC 返回什么、挂载前往本地状态里放什么。
 // 出现条件逐条对过源码（ChatWindow.tsx / LeadPanel.tsx / WorktreeSetupBar.tsx / terminalAttention.ts）。
-import { CHAT_SESSION_ID, DIR_GONE_HISTORY, FIXED_NOW, goneSessions, leadTask, MENTION_CANDIDATES, MODE_MARKERS } from "./fixtures";
+import { CHAT_SESSION_ID, DIR_GONE_HISTORY, externalSessions, FIXED_NOW, goneSessions, leadTask, MENTION_CANDIDATES, MODE_MARKERS } from "./fixtures";
 import { cardSceneMock } from "./cardScenes";
 import { toolSceneMock } from "./toolScenes";
 import { imageSceneBoot, imageSceneMock } from "./imageScenes";
@@ -180,8 +180,10 @@ export function qaFlowMock(scene: string, lang: Lang, chat: (cmd: string) => unk
     if (cmd === "get_live_sessions_page" && kind === "side-error") throw new Error("offline");
     // 「已完成」页混着目录已删除的会话（卡片第三行的虚线标签）。
     if (cmd === "get_live_sessions_page" && kind === "side-gone") return goneSessions(lang);
+    // 「在外部终端运行」分组：三条 Meowo 里的会话 + 三条外部会话（含一条后台会话）。
+    if (cmd === "get_live_sessions_page" && kind === "side-external") return externalSessions(lang);
     // 目录已删的那条在侧栏里与后端同口径：进程不在、已结束、标着目录已删（没有运行圆点）。
-    if (cmd === "get_live_sessions_page" && kind === "dir-gone") {
+    if (cmd === "get_live_sessions_page" && (kind === "dir-gone" || kind === "dir-gone-continue")) {
       const rows = chat(cmd) as Array<Record<string, unknown> & { session: { id: number } }>;
       return rows.map((row) => row.session.id === CHAT_SESSION_ID ? { ...row, connected: false, pending_review: null, cwd_missing: true, session: { ...row.session, status: "ended" } } : row);
     }
@@ -297,6 +299,8 @@ export function qaFlowMock(scene: string, lang: Lang, chat: (cmd: string) => unk
       if (kind === "handoff") return { ...h, ...calm, predecessorId: 99 };
       // 目录已删除：只读回看，输入区换成说明与「在原项目新开会话」。
       if (kind === "dir-gone") return { ...h, ...DIR_GONE_HISTORY };
+      // 同上，这家 Agent 能在原项目续接：主按钮「在原项目里继续」，「新开会话」降为次按钮。
+      if (kind === "dir-gone-continue") return { ...h, ...DIR_GONE_HISTORY, originContinue: true };
       if (kind === "mixed-user") {
         const text = `<hook_result hook_event="UserPromptSubmit">[lead] ${zh ? "这个项目有进行中的任务" : "This project has an active task"}</hook_result>\n${zh ? "为什么本会话一直有一个 Lead 面板？" : "Why does this session keep showing a Lead panel?"}`;
         return { ...h, ...calm, items: [{ type: "user_text", id: "qa-mixed-user", timestamp: ts, text }] };

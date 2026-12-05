@@ -3,7 +3,7 @@
 // 场景：chat / chat-long / panel-changes / panel-diff / island-compact / island-panel / island-alert /
 //       settings-<分区> / settings-search / settings-noresults / settingswin-<分区>（真实窗口尺寸）/
 //       onboarding / onboarding-1..4 / updater-<状态> / confirm[-danger|-alert|-long] /
-//       newsession-window[-full] / newsession-page[-wt] / crash。主题 ?theme=dark|light，语言 ?lang=zh|en。
+//       newsession-page[-wt|-full] / crash。主题 ?theme=dark|light，语言 ?lang=zh|en。
 import "../src/demo/isolatedStorage"; // 必须第一个：内存 localStorage，每次打开都是干净起点
 import React from "react";
 import ReactDOM from "react-dom/client";
@@ -687,17 +687,7 @@ async function boot(): Promise<React.ReactNode> {
     const variant = scene.slice("newsession-".length);
     const full = variant.endsWith("-full");
     const withWorktree = variant.endsWith("-wt") || full;
-    // 独立窗会按表单高度申请加高（NewSessionPanel 的 fitWindowHeight）。浏览器里没有真窗口：
-    // 把它申请的尺寸记到 __visualWinSize，shoot.mjs 截图前照着改视口，拍出来的就是加高后的窗口。
-    // 无头浏览器的 screen 只有视口那么大，按真实桌面给一个 1080 高的工作区，否则「屏幕里还剩多少地方」恒为 0。
-    if (variant.startsWith("window")) Object.defineProperty(window.screen, "availHeight", { value: 1080, configurable: true });
-    setExtraMock((cmd, args) => {
-      if (cmd === "plugin:window|set_size") {
-        const v = JSON.parse(JSON.stringify((args as { value?: unknown })?.value ?? null)) as { Logical?: { width: number; height: number }; width?: number; height?: number } | null;
-        const size = v?.Logical ?? v;
-        if (size?.width && size.height) (window as unknown as { __visualWinSize?: { w: number; h: number } }).__visualWinSize = { w: Math.round(size.width), h: Math.round(size.height) };
-        return null;
-      }
+    setExtraMock((cmd) => {
       if (cmd === "list_agents") return AGENTS_WITH_OPTIONS;
       if (cmd === "recent_cwds") return RECENT_DIRS;
       // -full：把警告条也拍出来（接入项没装、目录重名）。
@@ -721,13 +711,6 @@ async function boot(): Promise<React.ReactNode> {
       return undefined;
     });
     const tick = () => { if (withWorktree) whenReady<HTMLButtonElement>('[data-testid="wt-toggle"]', (el) => { if (el.getAttribute("aria-pressed") !== "true") el.click(); }); };
-    if (variant.startsWith("window")) {
-      installMocks("new-session");
-      bootAppearance({ scale: false });
-      const { NewSessionPanel } = await import("../src/views/NewSessionPanel");
-      tick();
-      return <NewSessionPanel prefill={{ cwd: RECENT_DIRS[0], provider: "claude" }} onClose={noop} />;
-    }
     // 新建会话页长在对话窗的主列里：这里只搭它的外层容器（.chat-window > .chat-body > .chat-main），
     // 侧栏与标题栏归别的车道，不在这张图里。
     installMocks("chat");

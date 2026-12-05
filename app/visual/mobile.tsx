@@ -24,11 +24,12 @@ import { chatMock } from "../src/demo/chatData";
 import { panelMock } from "../src/demo/panelData";
 import { savePanel } from "../src/views/chat/panelTabs";
 import { NEW_SESSION_EVENT } from "../src/remoteMode";
-import { CHAT_SESSION_ID, DIR_GONE_HISTORY, FIXED_NOW, goneSessions, leadTask, markReady, MENTION_CANDIDATES, questionInput, replySessions, scmMock } from "./fixtures";
+import { CHAT_SESSION_ID, DIR_GONE_HISTORY, externalSessions, FIXED_NOW, goneSessions, leadTask, markReady, MENTION_CANDIDATES, questionInput, replySessions, scmMock } from "./fixtures";
 import "../src/fonts";
 import "../src/styles.css";
 import "../src/mobile/mobile.css";
 import { keepFormFieldInView } from "../src/mobile/formFieldInView";
+import { remoteChatText } from "../src/chatTextSize";
 import { enableLegacyTerminalChatPage } from "../src/views/legacyTerminalPage";
 
 const q = new URLSearchParams(location.search);
@@ -41,6 +42,7 @@ const scene = q.get("scene") ?? "mobile-chat";
 if (q.get("clock") !== "live") Date.now = () => FIXED_NOW;
 
 markRemoteUi();
+remoteChatText.boot();
 // 截图场景的假会话是终端会话，迁到对话会话页之前仍拍旧对话页；mobile-cli 拍的就是新的终端画面（见 legacyTerminalPage）。
 if (scene !== "mobile-cli") enableLegacyTerminalChatPage();
 setHostOsUnknown();
@@ -59,7 +61,7 @@ const cardScene = scene.startsWith("mobile-card-") ? scene.slice("mobile-card-".
 const toolScene = scene.startsWith("mobile-tools-") ? scene.slice("mobile-tools-".length) : null;
 // mobile-images-<段>：图片消息与缩略图（数据在 imageScenes.ts，与桌面 flow-images-* 同一份）。
 const imageScene = scene.startsWith("mobile-images-") ? scene.slice("mobile-images-".length) : null;
-const inChat = tmsChat || cardScene !== null || toolScene !== null || imageScene !== null || scene === "mobile-chat" || scene === "mobile-cli" || scene === "mobile-dir-gone" || scene === "mobile-changes" || scene === "mobile-idle" || scene === "mobile-lead" || scene === "mobile-lead-c" || scene === "mobile-lead-rich" || scene === "mobile-question" || scene === "mobile-tasks" || scene === "mobile-queued" || scene === "mobile-checkpoints" || scene === "mobile-pr-review";
+const inChat = tmsChat || cardScene !== null || toolScene !== null || imageScene !== null || scene === "mobile-chat" || scene === "mobile-cli" || scene === "mobile-dir-gone" || scene === "mobile-dir-gone-continue" || scene === "mobile-changes" || scene === "mobile-idle" || scene === "mobile-lead" || scene === "mobile-lead-c" || scene === "mobile-lead-rich" || scene === "mobile-question" || scene === "mobile-tasks" || scene === "mobile-queued" || scene === "mobile-checkpoints" || scene === "mobile-pr-review";
 /// 后台任务的假数据：判据是「回执带子任务结局」（与 TasksPanel 同口径），一条调用配一条回执。
 function taskItems(zh: boolean): unknown[] {
   const at = (minutes: number) => new Date(FIXED_NOW - minutes * 60_000).toISOString();
@@ -185,11 +187,20 @@ setExtraMock((cmd, args) => {
   if (cmd === "get_live_sessions_page" && scene === "mobile-list-error") throw new Error("offline");
   // 「已完成」列表混着目录已删除的会话，条数多过一屏（卡片不许被压扁、标签不许溢出到下一张卡）。
   if (cmd === "get_live_sessions_page" && scene === "mobile-list-gone") return goneSessions(lang);
+  // 「在外部终端运行」分组（展开态由场景步骤点开）。
+  if (cmd === "get_live_sessions_page" && scene === "mobile-list-external") return externalSessions(lang);
   // 列表卡的「最后一句回复」：长文本、中文、Markdown 原文、没有回复各一条。
   if (cmd === "get_live_sessions_page" && scene === "mobile-list-reply") return replySessions(lang);
+  // 「工作区」页签：几条常见长短的目录，第一条是固定的（mock 设置里 pinned_workspaces 就是 web-app），
+  // 看图钉与常显的「⋯」在触屏上怎么排。
+  if (cmd === "recent_cwds" && scene === "mobile-list-ws") {
+    return ["C:\\Users\\demo\\workspace\\web-app", "C:\\Users\\demo\\workspace\\billing", "C:\\Users\\demo\\.meowo\\worktrees\\web-app\\login-form-validation-refactor", "C:\\Users\\demo\\Desktop"];
+  }
   // 目录已删除的会话点开：只读回看，输入区换成说明与「在原项目新开会话」。
   if (scene === "mobile-dir-gone" && cmd === "pending_interaction") return { approval: null, question: null };
   if (scene === "mobile-dir-gone" && cmd === "get_chat_history") return { ...(chat(cmd) as object), ...DIR_GONE_HISTORY };
+  if (scene === "mobile-dir-gone-continue" && cmd === "pending_interaction") return { approval: null, question: null };
+  if (scene === "mobile-dir-gone-continue" && cmd === "get_chat_history") return { ...(chat(cmd) as object), ...DIR_GONE_HISTORY, originContinue: true };
   return checkpointSceneMock(cmd) ?? reviewSceneMock(cmd) ?? scmMock(cmd) ?? panel(cmd, args) ?? chat(cmd);
 });
 installMocks("chat");

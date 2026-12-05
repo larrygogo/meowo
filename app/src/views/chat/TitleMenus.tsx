@@ -3,7 +3,7 @@
  * - ChatTitleMenu：标题胶囊 + 会话动作菜单（置顶/打开目录/重命名/分叉/归档）。
  * 原标题栏任务进度入口（ChatTodoMenu）已按用户要求取消：待办走底部停靠栏，子任务在对话流里。
  */
-import { useContext, type ReactNode } from "react";
+import { useContext, useState, type ReactNode } from "react";
 import { SheetOnPhone } from "./BottomSheet";
 import { openProjectDir } from "../../api";
 import { TitleOverflowContext } from "./titleOverflow";
@@ -20,7 +20,8 @@ function MoreIcon() {
 import { agentAssets, tintStyle } from "../../providers";
 import { folderName } from "../../paths";
 import { Icon } from "../../icons/Icon";
-import { icCopy, icGitBranch, icText } from "../../icons/glyphs.chat";
+import { icCopy, icGitBranch, icText, icTextSize } from "../../icons/glyphs.chat";
+import { ChatTextSizeSheet } from "../../mobile/TextSizeSheet";
 import { icDownload, icFolder, icMore, icPencil, icSearch, icTerminal } from "../../icons/glyphs";
 import { busyProps } from "../../busyButton";
 
@@ -59,6 +60,7 @@ export function ChatTitleMenu({ title, provider, cwd, archived, archiving, starr
   const phone = remoteUi();
   const { open, setOpen, pos, ref, btnRef, menuRef, toggle, onKeyDown } = useMenuPopup({ align: "left" });
   const overflow = useContext(TitleOverflowContext);
+  const [textSizeOpen, setTextSizeOpen] = useState(false);
   const { Icon: AgentIcon } = agentAssets(provider);
   // 先收菜单再执行动作：动作可能弹确认/切会话，菜单不该压在那些之上。
   const pick = (action: () => void) => { setOpen(false); btnRef.current?.focus(); action(); };
@@ -120,6 +122,15 @@ export function ChatTitleMenu({ title, provider, cwd, archived, archiving, starr
                 <Icon glyph={icSearch} size={14} />
               </span>
               <span className="dd-label">{t.chat.searchTranscript}</span>
+            </button>
+          )}
+          {/* 手机上看对话的字号只在这台手机调（电脑上有界面密度设置），面板里拖动时后面的对话实时变。 */}
+          {phone && (
+            <button type="button" role="menuitem" className="dd-item" onClick={() => { setOpen(false); setTextSizeOpen(true); }}>
+              <span className="chat-title-action-ico">
+                <Icon glyph={icTextSize} size={14} />
+              </span>
+              <span className="dd-label">{t.remote.textSize}</span>
             </button>
           )}
           {/* open_project_dir 开的是宿主文件管理器,/rpc 拒绝项——远程隐藏(侧栏同款动作同款门控)。 */}
@@ -186,6 +197,7 @@ export function ChatTitleMenu({ title, provider, cwd, archived, archiving, starr
         </div>
         </SheetOnPhone>
       )}
+      {textSizeOpen && <ChatTextSizeSheet onClose={() => setTextSizeOpen(false)} />}
     </div>
   );
 }

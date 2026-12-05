@@ -21,11 +21,14 @@ import "../fonts";
 import "../styles.css";
 import "./mobile.css";
 import { keepFormFieldInView } from "./formFieldInView";
+import { remoteChatText } from "../chatTextSize";
 
 markRemoteUi();
 installRemoteTransport();
 installInputModality();
 bootAppearance({ scale: false });
+// 对话文字大小：套上这台手机存过的值。
+remoteChatText.boot();
 // 远程端 hostOs 语义未定义:显式钉死 unknown(isMac()/isWindows()/isMacPanel() 恒 false,
 // 与此前从未探测的隐式行为一致)。约定:不要用它们门控远程行为,远程布局门控一律用 remoteUi()。
 setHostOsUnknown();

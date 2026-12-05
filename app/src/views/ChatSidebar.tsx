@@ -6,7 +6,7 @@ import { dropNeighbors, moveNextTo, orderKey, sidebarDirGroups, usePointerReorde
 import { WorkspaceDirectory } from "./chat/WorkspaceDirectory";
 import { useTablist } from "./useTablist";
 import { tipWithKeys } from "./chat/WindowModals";
-import { confirmStopSession, getLiveSessionsPage, getSettings, moveSessionRank, setWorkspaceOrder as saveWorkspaceOrder, openNewSessionWindow, openProjectDir, recentCwds, renameSession, searchChatTranscripts, setArchived, type CardMenuMode, type LiveSession, type SessionTone, type TranscriptSearchHit, liveSessionTone } from "../api";
+import { confirmStopSession, takeoverManagedTerminal, getLiveSessionsPage, getSettings, moveSessionRank, setWorkspaceOrder as saveWorkspaceOrder, openNewSessionWindow, openProjectDir, recentCwds, renameSession, searchChatTranscripts, setArchived, type CardMenuMode, type LiveSession, type SessionTone, type TranscriptSearchHit, liveSessionTone } from "../api";
 import { noteSessionMeta } from "./chat/historyCache";
 import { attentionTone } from "./chat/nextAttention";
 import { remoteUi } from "../remoteMode";
@@ -35,8 +35,10 @@ import type { Dict } from "../i18n/zh";
 import { ArchivedWorktreePrompt, WorktreeRemoveButton, runBatchCleanup, type RemovalOutcome } from "../worktreeCleanup";
 import { Icon, type Glyph } from "../icons/Icon";
 import { icChevronsDownUp, icChevronsUpDown, icClock, icFilter, icFolderTree, icGrip, icMenu, icMinus, icPlusCircle, icSidebarLeft, icSliders } from "../icons/glyphs.chat";
-import { icCheck, icFolder, icFolderOpen, icSearch, icSettings } from "../icons/glyphs";
+import { icCheck, icChevronDown, icFolder, icFolderOpen, icSearch, icSettings, icTerminal } from "../icons/glyphs";
 import { busyProps } from "../busyButton";
+import { canContinueHere, confirmContinueHere, splitExternalSessions } from "../externalSessions";
+import { FALLBACK_GRID } from "./chat/terminalGrid";
 
 /** 每翻一页新增的会话数。滚到底自动加载下一页，直到后端带回 next_cursor = null 为止。 */
 const PAGE_LIMIT = 60;
@@ -48,6 +50,8 @@ const DIR_LIMIT = 24;
 const GROUP_MODE_KEY = SIDEBAR_GROUP_MODE_KEY;
 const SORT_MODE_KEY = SIDEBAR_SORT_MODE_KEY;
 const FOLDED_KEY = "meowo-chat-sidebar-folded-dirs";
+/** 「在外部终端运行」分组的展开状态。缺省收起：这些会话不是在 Meowo 里起的，平时不该占视野。 */
+const EXTERNAL_OPEN_KEY = "meowo-chat-sidebar-external-open";
 
 /** 分组方式（Claude Code 侧栏 Group by 同款）：不分组 / 按目录 / 按日期 / 按状态。 */
 type GroupMode = SidebarGroupMode;
@@ -831,7 +835,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   // connected-first——正在跑的会话有状态点可辨识)。
   // 分组开着时排序发生在**分组之前**:组内置顶在前,而组序由「组内第一条的位置」派生,
   // 于是含置顶会话的目录也跟着上浮——两套顺序不打架。
-  const ordered = useMemo(() => {
+  const orderedAll = useMemo(() => {
     const scoped = sessions && agentFilter ? sessions.filter((item) => item.provider === agentFilter.provider) : sessions;
     if (!scoped || starred.size === 0) return scoped;
     const rank = (item: LiveSession) => (starred.has(item.session.cc_session_id) ? 0 : 1);
@@ -842,8 +846,42 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps -- sortMode 是重排信号，切排序方式时按置顶再排一次，保留原行为
   }, [sessions, starred, sortMode, agentFilter]);
+  // 外部会话（用户在 Meowo 之外的终端里起的、还在跑的）不和 Meowo 里的会话混排，收进列表底部
+  // 一个默认收起的分组（2026-12-05 用户反馈常被外部会话打扰）。ordered 之后的一切（分组、拖拽、
+  // 键盘导航的「下一条」、待处理集合、读屏汇总）都只看正常会话：外部会话不该被催着处理。
+  // 结束后后端不再标 external，它自然回到正常列表的已结束会话里。
+  const { ordered, externalItems } = useMemo(() => {
+    if (!orderedAll) return { ordered: orderedAll, externalItems: [] as LiveSession[] };
+    const { local, external } = splitExternalSessions(orderedAll);
+    return { ordered: local, externalItems: external };
+  }, [orderedAll]);
+  const [externalOpen, setExternalOpen] = useState(() => localStorage.getItem(EXTERNAL_OPEN_KEY) === "1");
+  const toggleExternalOpen = () => setExternalOpen((open) => {
+    localStorage.setItem(EXTERNAL_OPEN_KEY, open ? "0" : "1");
+    return !open;
+  });
+  // 「继续」：与对话页门卡同一个接管（结束外部进程、在 Meowo 的终端里恢复），同一个确认框。
+  // 成功后后端把它当托管会话，下一次刷新它就回到正常列表、恢复提醒；随即打开它。
+  const [continuingId, setContinuingId] = useState<number | null>(null);
+  const continueHere = async (item: LiveSession) => {
+    if (continuingId != null || !(await confirmContinueHere(t))) return;
+    if (!mountedRef.current) return;
+    setActionError(null);
+    setContinuingId(item.session.id);
+    try {
+      // 首屏网格用默认值：侧栏拿不到对话页的终端尺寸，打开会话后终端会按实际大小重排。
+      await takeoverManagedTerminal(item.session.id, FALLBACK_GRID.cols, FALLBACK_GRID.rows);
+      if (!mountedRef.current) return;
+      onSelect(item.session.id);
+      void loadRef.current("refresh");
+    } catch (error) {
+      if (mountedRef.current) fail(t.chat.externalContinueFailed, error);
+    } finally {
+      if (mountedRef.current) setContinuingId(null);
+    }
+  };
   // 会话行的 PR / CI 与改动数（UI 优化 #54）：按已加载会话的工作目录批量取，同目录只算一次。
-  const loadedCwds = useMemo(() => (ordered ?? []).map((item) => item.cwd), [ordered]);
+  const loadedCwds = useMemo(() => (orderedAll ?? []).map((item) => item.cwd), [orderedAll]);
   const gitBadges = useSidebarGitBadges(loadedCwds);
 
   const groups = useMemo(() => {
@@ -1320,6 +1358,21 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
               {sessionRowLabel(t, tone, awaitingApproval)}
             </span>
           )}
+          {/* 外部分组里的「继续」：桌面悬停才出现（与「⋯」同一个触发条件），手机常显。条目是 role=button，
+              里面放真按钮会被 axe 判 nested-interactive；但这是一个不可撤销动作的唯一行内入口，
+              键盘用户另有对话页门卡上的同名按钮，这里按指针热区处理（与「⋯」同法）。 */}
+          {selectedIds.size === 0 && canContinueHere(item) && (
+            <span
+              className={"chat-sidebar-continue" + (continuingId === item.session.id ? " is-busy" : "")}
+              aria-hidden="true"
+              data-tip={t.chat.externalContinueTip}
+              data-testid="sidebar-external-continue"
+              onClick={(event) => {
+                event.stopPropagation(); // 点「继续」不先切会话：确认后接管成功再打开
+                void continueHere(item);
+              }}
+            >{t.chat.externalContinue}</span>
+          )}
           {selectedIds.size === 0 && Number.isFinite(item.session.last_event_at) && (
             <span className={"chat-sidebar-time" + (tone === "waiting" ? " is-waited" : "")} data-tip={tone === "waiting" ? fmtWaited(item.session.last_event_at, t) : undefined}>
               {/* 等待中也用紧凑写法（「6m」），只换警示色：「已等待 6 分钟」在这一列太长（用户实拍），
@@ -1655,6 +1708,24 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
               );
             })
           : (ordered ?? []).map(renderItem)}
+        {externalItems.length > 0 && (
+          <div className="chat-sidebar-group chat-sidebar-external" data-testid="sidebar-external-group">
+            <button
+              type="button"
+              className="chat-sidebar-external-head"
+              aria-expanded={externalOpen}
+              aria-label={t.chat.externalGroupToggle(externalItems.length, externalOpen)}
+              onClick={toggleExternalOpen}
+            >
+              <Icon glyph={icTerminal} size={14} className="chat-sidebar-external-icon" />
+              <span className="chat-sidebar-external-title">{t.chat.externalGroup}</span>
+              <span className="chat-sidebar-group-count">{externalItems.length}</span>
+              <Icon glyph={icChevronDown} size={14} className={"chat-sidebar-external-chevron" + (externalOpen ? " is-open" : "")} />
+            </button>
+            {/* 收着时当前打开的那条仍露出来：用户点进它（或从别处跳过来）后，不能在列表里找不到自己在哪。 */}
+            {(externalOpen ? externalItems : externalItems.filter((item) => item.session.id === activeId)).map(renderItem)}
+          </div>
+        )}
         {/* 下一页在路上。挂在真实在途状态上：翻页失败会清掉它，不会留下一个永远
             转不完的 loading 行。 */}
         {sessions !== null && sessions.length > 0 && growing && (

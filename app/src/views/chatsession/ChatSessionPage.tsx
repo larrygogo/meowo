@@ -44,6 +44,7 @@ import { JournalTranscript } from "./JournalTranscript";
 import type { TaskUpdateCache } from "../../chat/transcriptTodos";
 import type { JournalItem } from "../../generated/contracts/JournalItem";
 import { RequestDock, type RequestDockHandle, type RequestDockState } from "./RequestDock";
+import { ChatTextZoom } from "../chat/ChatTextZoom";
 import { useChatSend } from "./useChatSend";
 import { useChatSettings } from "./useChatSettings";
 import type { JournalState } from "./useJournal";
@@ -462,6 +463,7 @@ export function ChatSessionPage(props: Props) {
         />
         <div className="chat-overlay-spacer" aria-hidden="true" />
       </main>
+      <ChatTextZoom scrollRef={scrollRef} active={active} />
       {searchOpen && active && ready && showsAnything && <TranscriptSearch scrollRef={scrollRef} onClose={onCloseSearch} />}
       {active && ready && showsAnything && <UserMessageNav entries={navEntries} scrollRef={scrollRef} />}
       <div ref={overlayRef} className={"chat-approval-overlay" + ((dockState.approval || dockState.question) && active ? " is-active" : "")}>

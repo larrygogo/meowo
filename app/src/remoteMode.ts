@@ -1,5 +1,5 @@
 // 手机远程 UI 的唯一门控标志。移动端入口(src/mobile/main.tsx)在渲染任何组件前置位,
-// 桌面各窗永远读到 false——共享组件(ChatWindow/ChatSidebar/NewSessionPanel)据此裁掉
+// 桌面各窗永远读到 false——共享组件(ChatWindow/ChatSidebar/NewSessionPage)据此裁掉
 // 宿主执行类入口(终端视图/GitDiff/目录浏览/设置窗),桌面行为逐字不变。
 //
 // 单一标志刻意集中在这里:门控点散落在多个组件里,靠一个纯函数收口,便于审计「远程隐藏了什么」,
@@ -25,9 +25,9 @@ export function remoteUi(): boolean {
  *  不能反向 import 移动端模块。 */
 export const NEW_SESSION_EVENT = "meowo:remote-new-session";
 
-/** 远程新建会话启动成功后的页内导航事件（detail = 临时负 id）：NewSessionPanel 经
- *  RemoteApp 派发、ChatWindow 监听后走侧栏点选同一条 resetTo 通道选中新会话。
- *  没有它，新建后用户落回「去侧栏选会话」空态——桥不 reveal，新会话无从定位。 */
+/** 远程页内「选中这条会话」的导航事件（detail = 会话 id，可为临时负 id）：ChatWindow 监听后走侧栏
+ *  点选同一条 resetTo 通道。原先由手机旧表单浮层在启动成功后派发；2026-12-04 起手机新建也走
+ *  新建页（NewSessionPage），启动成功经 onLaunched 直接选中，眼下没有派发方。 */
 export const SELECT_SESSION_EVENT = "meowo:remote-select-session";
 
 /** settings-changed 的远程替身:Tauri push 事件到不了浏览器,mobile 入口轮询 get_settings

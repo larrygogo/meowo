@@ -718,6 +718,29 @@ fn record_resumed_profile(session_id: &str, profile: Option<&str>) {
 }
 
 #[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
+mod resume_cwd_flag_tests {
+    use super::insert_resume_cwd_flag;
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// codex 的 `-C <目录>` 插在 resume 子命令之前，末尾的「子命令 + id」不动；claude 不加。
+    #[test]
+    fn codex_gets_cwd_before_resume_and_claude_is_untouched() {
+        let codex = meowo_agent::resolve(Some("codex")).unwrap();
+        let mut resume = argv(&["codex", "-m", "gpt", "resume", "ID"]);
+        insert_resume_cwd_flag(&mut resume, codex, "C:/w/billing");
+        assert_eq!(resume, argv(&["codex", "-m", "gpt", "-C", "C:/w/billing", "resume", "ID"]));
+
+        let claude = meowo_agent::resolve(Some("claude")).unwrap();
+        let mut resume = argv(&["claude", "--resume", "ID"]);
+        insert_resume_cwd_flag(&mut resume, claude, "C:/w/billing");
+        assert_eq!(resume, argv(&["claude", "--resume", "ID"]));
+    }
+}
+
+#[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
 mod cross_account_resume_tests {
     use super::sync_session_files;
 
@@ -1699,10 +1722,39 @@ fn resolve_resume_plan(
     // 恢复命令按 provider 取（claude --resume / kimi -r …）；可执行名+参数均来自受信 agent 定义。
     // 未知 agent、或该 agent 未声明 resume 子命令 → 空 argv：调用方的 spawn 会失败并回滚复活，
     // 好过拿 claude 的参数去拉起别的 CLI。
-    let resume = agent
+    let mut resume = agent
         .and_then(|a| crate::agent_launch::resume_argv(a, session_id))
         .unwrap_or_default();
+    if let (Some(agent), Some(dir)) = (agent, resolved.as_deref()) {
+        insert_resume_cwd_flag(&mut resume, agent, dir);
+    }
     (resolved, resume)
+}
+
+/// 声明了 `resume_elsewhere.cwd_flag` 的家（codex `-C`）每次恢复都显式带上工作目录，插在 resume
+/// 子命令之前（不动末尾的「子命令 + id」，swap_unsent_resume 等按末尾改写）。
+///
+/// Why 每次都带而不只在「在原项目里继续」时带：codex 拿当前目录比会话**最近记录**的目录，不同就弹
+/// 选择（0.173.0 实测）。续接后用户没发话就退出，记录里仍是已删的旧目录，下次普通恢复照样会弹；
+/// 目录相同时带上它没有任何效果。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn insert_resume_cwd_flag(resume: &mut Vec<String>, agent: &dyn meowo_agent::AgentPlugin, dir: &str) {
+    let Some(flag) = agent.resume_elsewhere().and_then(|spec| spec.cwd_flag) else {
+        return;
+    };
+    let tail = agent.resume_args().len() + 1;
+    if resume.len() < tail {
+        return;
+    }
+    let at = resume.len() - tail;
+    resume.splice(at..at, [flag.to_string(), dir.to_string()]);
+}
+
+/// 这家 Agent 能不能在别的目录（原项目主目录）用原会话 id 续接：插件声明了 `resume_elsewhere`，
+/// 且有恢复参数。对话页据此决定给「在原项目里继续」还是只给「在原项目新开会话」。
+pub(crate) fn can_resume_elsewhere(provider: &str) -> bool {
+    meowo_agent::resolve(Some(provider))
+        .is_some_and(|agent| agent.resume_elsewhere().is_some() && !agent.resume_args().is_empty())
 }
 
 /// 在终端里恢复了，这条会话从此是终端会话：去掉对话标记，之后「恢复」不再回到对话。
@@ -3375,6 +3427,14 @@ fn start_external_resume(
         }
         emit_board_changed(app, "resume-failed");
         return Err("打开外部终端失败".into());
+    }
+    // 进程归外部终端、不进托管表：不记这一笔，它会被判成「外部会话」——不再提醒、收进侧栏
+    // 底部分组，可这是用户在 Meowo 里点的恢复（见 session_query::is_external_session）。
+    // 落库失败只记日志：恢复已经成功，不能为一个标记回滚。
+    if let Err(e) = open_store(&db_path()).and_then(|store| {
+        store.mark_launched_by_meowo(sid).map_err(|e| e.to_string())
+    }) {
+        eprintln!("记录 Meowo 拉起标记失败（会话 {sid}）: {e}");
     }
     if supports_cross_account_resume(Some(&provider)) {
         record_resumed_profile(&session_id, plan.target_profile.as_deref());

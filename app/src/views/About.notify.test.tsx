@@ -114,6 +114,16 @@ describe("通知页：事件 × 渠道矩阵", () => {
     fireEvent.click(screen.getByRole("switch", { name: zh.settings.attentionFlash }));
     await waitFor(() => expect(lastSaved().attention_flash_enabled).toBe(false));
   });
+
+  it("「外部终端的会话也提醒」缺省关，打开写 notify_external_sessions", async () => {
+    // 旧设置文件没有这个字段：按关显示，与后端 serde 缺省一致。
+    api.getSettings.mockResolvedValue({ notifications_enabled: true, notification_sound: true, attention_flash_enabled: true });
+    render(<NotifySection />);
+    const external = await screen.findByRole("switch", { name: zh.settings.notifyExternal });
+    await waitFor(() => expect(external.getAttribute("aria-checked")).toBe("false"));
+    fireEvent.click(external);
+    await waitFor(() => expect(lastSaved().notify_external_sessions).toBe(true));
+  });
 });
 
 // 手机推送(Bark)从「手机远程」搬来：远程访问关着也能配；测试用输入框里的草稿，不必先保存；失焦才落盘。

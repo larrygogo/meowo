@@ -125,8 +125,6 @@ const PANE_SCENES = [
   { scene: "confirm-danger", w: 420, h: 132, sel: ".app-confirm-actions .is-danger" },
   { scene: "confirm-alert", w: 420, h: 132, sel: ".app-confirm-actions" },
   { scene: "confirm-long", w: 420, h: 400, sel: ".app-confirm-actions" },
-  { scene: "newsession-window", w: 460, h: 520, sel: ".ns-agent" },
-  { scene: "newsession-window-full", w: 460, h: 520, sel: ".wt-opt-body" },
   { scene: "crash", w: 620, h: 460, sel: ".app-crash" },
 ];
 const MOBILE_SCENES = [

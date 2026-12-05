@@ -64,7 +64,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- 会话开在 linked worktree 里时的原项目（主检出根目录，v32）。平时由 cwd 现场推算，
     -- 用不着它；worktree 被删、.git 文件跟着没了以后就推不出来了——标记完成、删 worktree
     -- 时趁目录还在记一笔，目录没了的会话才能给出「在原项目新开会话」。NULL = 没记过。
-    origin_root    TEXT
+    origin_root    TEXT,
+    -- Meowo 自己把这条会话的进程拉进了外部终端（v33）：「打开会话落到外部终端」偏好下的恢复
+    -- 不建托管 PTY，进程归外部终端，光看托管表分不出它和用户在别处手起的会话。有这一笔的
+    -- 不算「外部会话」，照常提醒、留在正常列表（见 meowo-app session_query::is_external_session）。
+    -- 0 = 没记过（老库补齐后全是 0）。
+    launched_by_meowo INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS tasks (

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup, waitFor, act, within } from "@testing-library/react";
 
 // vi.mock 会被提升到文件顶部，工厂函数里引用的外部变量必须走 vi.hoisted
-// （否则 TDZ：ReferenceError: Cannot access 'api' before initialization，与 NewSessionPanel.test.tsx 同坑）。
+// （否则 TDZ：ReferenceError: Cannot access 'api' before initialization）。
 const api = vi.hoisted(() => ({
   getAccounts: vi.fn(),
   listAgents: vi.fn(),

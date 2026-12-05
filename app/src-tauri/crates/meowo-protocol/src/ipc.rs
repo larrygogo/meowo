@@ -685,6 +685,12 @@ pub struct ChatHistoryDto {
     /// `LiveItem.background` 同源。这类会话既不在用户的终端里，也接管不了（杀进程会被
     /// supervisor 拉回来），输入框的引导文案必须换一套——让用户回终端的 FleetView。
     pub background: bool,
+    /// 外部会话：进程活着，但既不在本进程的托管终端里、也不是对话界面会话、也没有被 Meowo
+    /// 拉进外部终端过——即用户在别处手起、被 Meowo 捕捉到的会话（判据单点见 meowo-app
+    /// session_query::is_external_session，与看板 `LiveItem.external` 同口径）。前端只读它，
+    /// 不再拿 pty_managed / acp 自己拼。
+    #[serde(default)]
+    pub external: bool,
     /// 走对话界面（ACP）的会话：宿主持有 `<cli> acp` 子进程，没有终端。对话页发消息走
     /// `send_acp_prompt`、中断走 `cancel_acp_turn`，不去拉托管终端。进程退出后翻 false，
     /// 输入框回到既有的「恢复」门卡——恢复即在终端里接着这个会话（ACP 与 TUI 共用会话存储）。
@@ -740,6 +746,11 @@ pub struct ChatHistoryDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub origin_root: Option<String>,
+    /// 目录已删、推得出原项目，且这家 Agent 实测能在原项目主目录里用原会话 id 续接（插件声明
+    /// `resume_elsewhere`）：对话页的主按钮换成「在原项目里继续」（`continue_in_origin`）。
+    /// 为 false 时照旧只给「在原项目新开会话」，不给点了注定续不上的按钮。
+    #[serde(default)]
+    pub origin_continue: bool,
     /// Agent 自己维护的待办清单（快照式待办工具经 hook 落库）。空 = 该会话没有清单，
     /// 或该 agent 的待办是增量事件而非快照（当前版本的 Claude Code 即如此）。
     pub todos: Vec<TodoDto>,
