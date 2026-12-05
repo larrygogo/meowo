@@ -1737,7 +1737,7 @@ mod tests {
         std::fs::create_dir_all(&a).unwrap();
         crate::workspace::set_test_root(Some(root.clone()));
         let a_s = a.to_string_lossy().into_owned();
-        let ws = crate::workspace::create_in(&root, "w", std::slice::from_ref(&a_s), 1, &Default::default()).unwrap();
+        let ws = crate::workspace::create_in(&root, "w", std::slice::from_ref(&a_s), 1).unwrap();
         let p = session_params(&ws.hub, Some("s1"));
         assert_eq!(p["additionalDirectories"], json!([a_s]));
         assert_eq!((p["cwd"].as_str(), p["sessionId"].as_str()), (Some(ws.hub.as_str()), Some("s1")));

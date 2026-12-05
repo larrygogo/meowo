@@ -250,11 +250,11 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "workspace/name_empty", exact: true, zh: "请给工作区起个名字", en: "Give the workspace a name" },
   { m: "workspace/name_too_long", exact: true, zh: "名字太长了，请控制在 60 个字以内", en: "The name is too long. Keep it under 60 characters." },
   { m: "workspace/no_dirs", exact: true, zh: "请至少添加一个文件夹", en: "Add at least one folder" },
-  { m: "workspace/name_taken", exact: true, zh: "已有同名的工作区，换个名字", en: "A workspace with this name already exists" },
+  { m: "workspace/name_taken", exact: true, zh: "已有同名的工作区（从列表中移除的也算），换个名字", en: "A workspace with this name already exists (including removed ones)" },
   { m: "workspace/not_found", exact: true, zh: "找不到这个工作区，可能已被移除。请关掉后重新打开", en: "This workspace wasn't found. It may have been removed. Close this and open it again." },
   { m: "workspace/dir_missing:", tail: true, zh: "这个文件夹不存在：", en: "This folder doesn't exist: " },
   { m: "workspace/dir_too_broad:", tail: true, zh: "不能添加整个磁盘或用户主目录，请选具体的项目文件夹：", en: "You can't add a whole drive or your home folder. Choose a project folder instead: " },
-  { m: "workspace/dir_inside_meowo:", tail: true, zh: "不能添加 Meowo 自己的工作区目录：", en: "You can't add Meowo's own workspace folder: " },
+  { m: "workspace/dir_inside_meowo:", tail: true, zh: "不能添加 Meowo 的数据目录，或包含它的文件夹：", en: "You can't add Meowo's data folder or a folder that contains it: " },
   { m: "workspace/write_failed:", tail: true, zh: "没能保存工作区：", en: "Couldn't save the workspace: " },
   // ── 已合并 worktree 的清理（worktree.rs）。判定原因码前端另有展示文案，这里兜删除时的失败 ──
   { m: "worktree/busy", exact: true, zh: "目录还被占用（可能有终端停在里面），什么都没删", en: "The folder is still in use (maybe a terminal is open in it). Nothing was deleted." },

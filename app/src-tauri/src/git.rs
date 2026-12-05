@@ -2451,7 +2451,7 @@ mod tests {
         let dirs = [s(&b), s(&plain), s(&a)];
         let root = sb.0.join("workspaces");
         crate::workspace::set_test_root(Some(root.clone()));
-        let ws = crate::workspace::create_in(&root, "全栈", &dirs, 1, &Default::default()).unwrap();
+        let ws = crate::workspace::create_in(&root, "全栈", &dirs, 1).unwrap();
         let repos = changes_overview_blocking(&ws.hub, &[], &[]).unwrap();
         let related = (is_related_root(&ws.hub, &s(&a)), is_related_root(&ws.hub, &s(&plain)));
         crate::workspace::set_test_root(None);

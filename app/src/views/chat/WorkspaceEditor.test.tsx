@@ -55,7 +55,10 @@ describe("虚拟工作区：新建 / 编辑弹窗", () => {
   });
 
   it("编辑：带出现有名字和文件夹，移除一个后保存走 workspace_update；后端报错就地显示、弹窗不关", async () => {
-    invoke.mockRejectedValueOnce("workspace/name_empty");
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "workspace_update") throw "workspace/name_empty";
+      return cmd === "workspace_list" ? [WS] : null;
+    });
     render(<WorkspaceEditorHost />);
     act(() => openWorkspaceEditor({ hub: HUB }));
     expect((screen.getByTestId("ws-editor-name") as HTMLInputElement).value).toBe("xbot 后台");
@@ -65,6 +68,15 @@ describe("虚拟工作区：新建 / 编辑弹窗", () => {
     expect(await screen.findByRole("alert")).toHaveProperty("textContent", "请给工作区起个名字");
     expect(invoke).toHaveBeenCalledWith("workspace_update", { hub: HUB, name: "xbot 后台", dirs: ["C:/w/xbot-front"] });
     expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("编辑：打开时重拉名册，刚被删掉的文件夹标成不在", async () => {
+    const gone = { ...WS, dirs: [WS.dirs[0], { ...WS.dirs[1], exists: false }] };
+    invoke.mockImplementation(async (cmd: string) => (cmd === "workspace_list" ? [gone] : null));
+    render(<WorkspaceEditorHost />);
+    act(() => openWorkspaceEditor({ hub: HUB }));
+    expect(invoke).toHaveBeenCalledWith("workspace_list");
+    await waitFor(() => expect(screen.getAllByText(zh.chat.wsEditorMissing).length).toBe(1));
   });
 
   it("没有文件夹时不能创建", () => {

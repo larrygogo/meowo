@@ -256,7 +256,7 @@ mod dir_grant_tests {
         std::fs::create_dir_all(&b).unwrap();
         crate::workspace::set_test_root(Some(root.clone()));
         let dirs = [a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()];
-        let ws = crate::workspace::create_in(&root, "w", &dirs, 1, &Default::default()).unwrap();
+        let ws = crate::workspace::create_in(&root, "w", &dirs, 1).unwrap();
         let run = |provider: &str| {
             let mut extra = Vec::new();
             let args = workspace_grant(provider, &[], Some(&ws.hub), &mut extra);

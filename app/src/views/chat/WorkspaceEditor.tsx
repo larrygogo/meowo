@@ -13,6 +13,7 @@ import { icFolderPlus } from "../../icons/glyphs.chat";
 import {
   closeWorkspaceEditor,
   createWorkspace,
+  refreshWorkspaces,
   updateWorkspace,
   useWorkspaceEditor,
   useWorkspaces,
@@ -37,6 +38,16 @@ function WorkspaceEditor({ req }: { req: EditorRequest }) {
     setRows(editing.dirs.map((d) => ({ path: d.path, missing: !d.exists })));
     setSeeded(true);
   }, [editing, seeded]);
+  // 名册里的「在不在」可能是很久以前拉的：打开时重拉一次，到了只更新已有行的标记，不动用户的增删。
+  useEffect(() => { if (req.hub) void refreshWorkspaces(); }, [req.hub]);
+  useEffect(() => {
+    if (!editing) return;
+    const exists = new Map(editing.dirs.map((d) => [pathKey(d.path), d.exists]));
+    setRows((prev) => prev.map((r) => {
+      const known = exists.get(pathKey(r.path));
+      return known === undefined || known === !r.missing ? r : { ...r, missing: !known };
+    }));
+  }, [editing]);
 
   const addFolders = async () => {
     const picked = await open({ directory: true, multiple: true }).catch(() => null);
