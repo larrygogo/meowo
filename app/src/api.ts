@@ -1453,6 +1453,7 @@ export type Settings = {
   attention_flash_enabled: boolean;
   /** 外部终端的会话也提醒（缺省 false：外部会话不弹通知、不上灵动岛）。可选：旧后端不带。 */
   notify_external_sessions?: boolean;
+  show_external_sessions?: boolean;
   /** 自动检查并在后台下载软件更新。 */
   auto_update_enabled: boolean;
   /** 更新通道。null / 缺省 = 没设过，按当前装的版本推断（见 updateChannel.ts）。可选：旧后端不带。 */
@@ -1683,6 +1684,36 @@ export function firstImportNotice(): Promise<number | null> {
 /** 安装已下载并通过签名校验的更新。Windows 会在安装前退出应用。 */
 export function installDownloadedUpdate(): Promise<void> {
   return invoke("install_downloaded_update");
+}
+
+/** 手机远程更新的进度（remote_update.rs）。installing = 安装器已拉起，电脑上的 Meowo 马上重启。 */
+export type RemoteUpdatePhase = "idle" | "checking" | "downloading" | "installing" | "latest" | "failed";
+export type RemoteUpdateStatus = {
+  current: string;
+  phase: RemoteUpdatePhase;
+  version: string | null;
+  downloaded: number;
+  total: number | null;
+  error: string | null;
+};
+export type RemoteUpdateCheck = { current: string; available: string | null; body: string | null };
+
+// 三条都只给手机桥用（桌面不登记）：手机收不到窗口事件，由后端一条龙跑完、手机轮询进度。
+export function remoteUpdateStatus(): Promise<RemoteUpdateStatus> {
+  return invoke<RemoteUpdateStatus>("remote_update_status");
+}
+
+export function remoteUpdateCheck(): Promise<RemoteUpdateCheck> {
+  return invoke<RemoteUpdateCheck>("remote_update_check");
+}
+
+export function remoteUpdateStart(): Promise<void> {
+  return invoke<void>("remote_update_start");
+}
+
+/** 电脑上的 Meowo 在不在线：host_os 是每个版本的手机桥都有的命令，装上的新版没有 remote_update_status 时靠它判断重启完成。 */
+export function remoteHostAlive(): Promise<unknown> {
+  return invoke("host_os");
 }
 
 

@@ -637,7 +637,7 @@ pub(crate) fn end_session_for_done(
 /// 判活走 agent 白名单快照（调用方传入，与看板同一份进程表口径）：Windows 会复用 pid，
 /// 只判「pid 存在」会把已结束的会话误判为活着、进而误杀无关进程。
 /// 返回 None = 兜底不适用（无记录 / 无 pid / 进程已死），调用方回退 broker 的原报错。
-fn stop_orphan_by_pid(
+pub(crate) fn stop_orphan_by_pid(
     db_path: &std::path::Path,
     session_id: i64,
     alive: &std::collections::HashSet<i64>,

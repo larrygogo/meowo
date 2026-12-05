@@ -174,6 +174,10 @@ pub(crate) struct Settings {
     /// 未读标记全按旧行为来。缺省关（2026-12-05 用户反馈常被外部会话打扰），老 settings.json 缺席 → 关。
     #[serde(default)]
     pub(crate) notify_external_sessions: bool,
+    /// 会话列表里显示外部终端的会话（判据同上）。缺省关：外部会话默认整组不出现在列表里，
+    /// 当前打开的那条除外（2026-12-05 用户要求「勾了才显示」）。老 settings.json 缺席 → 关。
+    #[serde(default)]
+    pub(crate) show_external_sessions: bool,
     /// 自动检查并下载软件更新。缺省开启，兼容老 settings.json。
     #[serde(default = "default_true")]
     pub(crate) auto_update_enabled: bool,
@@ -391,6 +395,7 @@ impl Default for Settings {
             notifications_enabled: true,
             attention_flash_enabled: true,
             notify_external_sessions: false,
+            show_external_sessions: false,
             auto_update_enabled: true,
             update_channel: None,
             theme: default_theme(),

@@ -64,6 +64,7 @@ import { anchorFrom, echoItemId, freshAnchor, EchoActionsContext, EchoPhaseConte
 import { DockWork, leadTabLink } from "./chat/DockWork";
 import { useLeadTask, type LeadTaskState } from "./chat/LeadPanel";
 import { ANCHOR_PX, countsAsUnseen, useStickToBottom } from "./chat/useStickToBottom";
+import { useDismissKeyboardOnDrag } from "./chat/useDismissKeyboardOnDrag";
 import { NewRowsContext, useNewRowsMarker } from "./chat/newRows";
 import { useOverlayMetrics } from "./chat/useOverlayMetrics";
 import { useSidebarLayout } from "./chat/useSidebarLayout";
@@ -2124,6 +2125,8 @@ export function ChatWindow() {
     followRef, touchingRef, awayCountRef, atBottom, setAtBottom,
     onScroll, jumpToLatest, resetForSession: resetScrollForSession, revealAt, unseenCount,
   } = useStickToBottom({ scrollRef, visible: chatShown, timelineItems, contentCount: timelineContentCount });
+  // 手机上键盘弹着时拖动对话就收键盘。
+  useDismissKeyboardOnDrag(scrollRef);
   // 「加载更早」的顶部哨兵（观察者见 loadEarlier 下方的 effect）。
   const earlierSentinelRef = useRef<HTMLDivElement>(null);
 

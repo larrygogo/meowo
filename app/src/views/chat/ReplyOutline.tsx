@@ -3,6 +3,7 @@
 //
 // 只在回复写完以后出现（assistant_text；流式中的 assistant_delta 不给）：边写边变的目录会一直闪。
 // 按钮 sticky 贴在这条回复的顶边，往下读的过程中一直够得着；不占正文的位置，只放图标和节数，尽量少压字。
+import { swallowDismissClick } from "../../dismissClick";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
@@ -38,7 +39,14 @@ export function ReplyOutline({ headings }: { headings: Heading[] }) {
   useEffect(() => {
     if (!open) return;
     const close = (event: Event) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !wrapRef.current?.contains(event.target as Node)) setOpen(false);
+      if (event instanceof KeyboardEvent) {
+        if (event.key === "Escape") setOpen(false);
+        return;
+      }
+      if (wrapRef.current?.contains(event.target as Node)) return;
+      // 关大纲的这一下不再点到下面的元素（见 dismissClick）。
+      swallowDismissClick();
+      setOpen(false);
     };
     document.addEventListener("pointerdown", close);
     document.addEventListener("keydown", close);

@@ -19,7 +19,8 @@
 //!    - 宿主执行类：`open_url` / `open_link` / `open_path_with` / `open_project_dir`
 //!      / `reveal_path_in_file_manager` / `open_attached_terminal`（在宿主机开程序）
 //!    - 窗口几何/桌面语义：`snap_*` / `open_chat_window` / `confirm_dialog` 等
-//!    - 登录/安装/更新类：`login_agent` / `install_agent` / `check_update` 等
+//!    - 登录/安装类：`login_agent` / `install_agent` 等；桌面的更新三命令 `check_update` /
+//!      `download_update` / `install_downloaded_update`（手机走下面「例外」里的 remote_update_*）
 //!    - 文件浏览类：`read_file_text` / `list_dir_entries` / `search_project_files`
 //!      / 其余 `git_*`（任意本地文件读，v1 砍掉）
 //!
@@ -65,6 +66,12 @@
 //! 放行，供手机看任务进度、回答关卡。两道收口：目录先过 `ensure_session_dir`；后端只按约定
 //! 读 `.lead/active` 指向的任务目录（slug 只允许字母数字与 `.-_`，拒绝 `..`），只写该目录下的
 //! `gate.json`。通用的 `read_file_text` 仍拒。
+//!
+//! 例外（2026-12-06 用户要求「在手机上也能够点击更新，然后远程把这个更新好」）：
+//! `remote_update_status` / `remote_update_check` / `remote_update_start` 放行（remote_update.rs）。
+//! 三条都不收参数：只装当前通道清单给出的版本，回退模式不生效，安装包照常过 updater 内嵌公钥的签名
+//! 校验——手机端指定不了版本、地址或安装包。后果是电脑上的 Meowo 重启、运行中的会话中断，和已放行的
+//! `stop_managed_terminal` 同级，界面上先确认。
 //!
 //! 注意：白名单内的 `write_managed_terminal` 本身就等于「在宿主机上执行任意命令」
 //! （往 agent CLI 的 PTY 写任意按键）——这是产品功能（远程发消息/打断/答题），
@@ -289,6 +296,10 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "lead_task_snapshot",
     "answer_lead_gate",
     "retry_lead_gate_delivery",
+    // 手机远程更新（模块头「例外（2026-12-06）」）：无参数，只装当前通道的官方签名包。
+    "remote_update_status",
+    "remote_update_check",
+    "remote_update_start",
     // 只读杂项
     "get_settings",
     "host_os",
@@ -1858,6 +1869,9 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
                 .map(strip_remote_token),
         ),
         "host_os" => reply_ok(crate::host_os()),
+        "remote_update_status" => reply_ok(crate::remote_update::remote_update_status(app)),
+        "remote_update_check" => reply(crate::remote_update::remote_update_check(app).await),
+        "remote_update_start" => reply(crate::remote_update::remote_update_start(app)),
         "file_access_token" => {
             let runtime = app.state::<RemoteRuntime>();
             let inner = runtime.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -3441,6 +3455,9 @@ Connection: close
             | "installed_agent_versions"
             | "get_settings"
             | "host_os"
+            | "remote_update_status"
+            | "remote_update_check"
+            | "remote_update_start"
             | "file_access_token"
             | "get_accounts"
             | "forge_accounts"

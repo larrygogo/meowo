@@ -1,5 +1,6 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { pushEscLayer } from "../escLayers";
+import { swallowDismissClick } from "../dismissClick";
 
 /**
  * 弹层「点外 / Esc / 滚动关闭」的统一实现（G-1）：卡片右键菜单与下拉菜单曾各维护一套
@@ -11,6 +12,9 @@ import { pushEscLayer } from "../escLayers";
  *   先于任何元素级监听——窗口拖拽区（data-tauri-drag-region）的 mousedown 拦截拦不住它；
  *   interceptOutsideClick 时把这次点击 stopPropagation 整个拦下，不再穿透到下层元素
  *   （右键菜单：点外部关菜单不能顺手触发卡片点击、把终端打开）。
+ *   pointerdown 判定时，同一次点击随后的 click 默认也吃掉（swallowOutsideClick，见 dismissClick）：
+ *   弹层在按下时就关了，不吃的话这一下还会落到下层元素上——点外面关菜单顺手展开了下面的折叠区
+ *   （2026-12-05 用户反馈）。不是弹层、点外关只是顺带的（如对话内搜索条）传 false。
  * - Esc：preventDefault 标记 + 关闭——document 冒泡在 window 之前，不标记的话后面窗口级
  *   监听（如「Esc=拒绝审批」）会把同一次按键当成自己的指令。escFocusReturn 给定时，焦点
  *   确在容器内才归还（鼠标开着弹层、焦点在输入框时按 Esc 不能抢焦点）。一律注册 Esc 层
@@ -27,6 +31,7 @@ export function useDismissable(
     onClose,
     outsideEvent = "pointerdown",
     interceptOutsideClick = false,
+    swallowOutsideClick = true,
     closeOnContextMenu = false,
     closeOnBlur = false,
     closeOnResize = false,
@@ -40,6 +45,8 @@ export function useDismissable(
     outsideEvent?: "pointerdown" | "click";
     /** 点外关闭时 stopPropagation 拦下这次点击，防止穿透到下层元素的 click 处理。 */
     interceptOutsideClick?: boolean;
+    /** pointerdown 点外关闭时，吃掉同一次点击随后的 click（默认 true，系统菜单同款）。 */
+    swallowOutsideClick?: boolean;
     /** 他处右键也关闭（不拦截事件，让落点的 onContextMenu 原地弹出新菜单）。 */
     closeOnContextMenu?: boolean;
     /** 窗口失焦关闭（右键菜单：切窗口后菜单不该还钉着）。 */
@@ -65,6 +72,7 @@ export function useDismissable(
     const onPointer = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) {
         if (interceptOutsideClick) e.stopPropagation();
+        if (outsideEvent === "pointerdown" && swallowOutsideClick) swallowDismissClick();
         onCloseRef.current();
       }
     };
@@ -98,5 +106,5 @@ export function useDismissable(
       if (closeOnResize) window.removeEventListener("resize", close);
       if (closeOnScroll) window.removeEventListener("scroll", closeOnOutsideScroll, true);
     };
-  }, [open, outsideEvent, interceptOutsideClick, closeOnContextMenu, closeOnBlur, closeOnResize, closeOnScroll, ref]);
+  }, [open, outsideEvent, interceptOutsideClick, swallowOutsideClick, closeOnContextMenu, closeOnBlur, closeOnResize, closeOnScroll, ref]);
 }
