@@ -2219,6 +2219,12 @@ fn reopen_as_chat(
     if selections.remove(CHAT_SESSION_MARKER).as_deref() != Some("chat") && !adopt {
         return Err("这条会话是在终端里开的，恢复也在终端里".into());
     }
+    // 账号与终端恢复同一条规则（prepare_session_for_active_profile）：声明了跨账号迁移的家
+    // 把会话资料同步到活跃账号、在活跃账号上接回；其余家回到会话原账号。此前这里固定取原账号，
+    // 切完账号重启对话会话也还落在旧账号上。
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    let profile = prepare_session_for_active_profile(&provider, &header.cc_session_id)?;
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let profile = profile_of_session(&header.cc_session_id)
         .or_else(|| crate::profile::active_id(agent.id().as_str()));
     let env = launch_env_for_profile(Some(&provider), profile.as_deref());
@@ -2234,6 +2240,9 @@ fn reopen_as_chat(
     ));
     let argv = crate::relay::augment_argv(agent.id(), argv);
     crate::acp::reopen(app, broker, sid, &provider, &argv, &header.cc_session_id, &dir, &env, &selections)?;
+    // 接上了再写回实际账号：切账号的计数按会话行的账号判，不写回会一直数成「还在旧账号上」。
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    record_resumed_profile(&header.cc_session_id, profile.as_deref());
     if adopt {
         // 接上了才补标记：失败时这条会话还是 CLI 会话，恢复照旧回终端。写不进去不致命。
         let mut stored = selections.clone();
@@ -3096,8 +3105,11 @@ fn sessions_off_active_profile(
         return Ok(Vec::new());
     }
     let target = crate::profile::active_id(provider);
+    // 对话通道的会话不在 PTY 托管表里，得一起数，否则它们切完账号还挂在旧账号上。
+    let mut ids = broker.active_session_ids();
+    ids.extend(crate::acp::active_session_ids());
     filter_sessions_off_profile(
-        broker.active_session_ids(),
+        ids,
         store,
         provider,
         target.as_deref(),
@@ -3164,6 +3176,33 @@ pub(crate) fn restart_session_checked(
     overrides: Option<std::collections::HashMap<String, String>>,
     before_stop: Option<&dyn Fn() -> Result<(), String>>,
 ) -> Result<bool, String> {
+    // 对话通道的会话：停对话进程 → 等它退出 → 按活跃账号接回同一会话，仍留在对话里。
+    // 切模型 / 模式不走这里（对话里由 acp::apply_selection_change 当场切或下次打开生效），
+    // 所以带 overrides 进来的不碰对话会话，照旧返回「没动它」。
+    if crate::acp::is_active(sid) {
+        if overrides.is_some() {
+            return Ok(false);
+        }
+        if let Some(check) = before_stop {
+            check()?;
+        }
+        if let Err(error) = crate::acp::stop(sid) {
+            // 恰好自己退出了：没什么可重启的。
+            if !crate::acp::is_active(sid) {
+                return Ok(false);
+            }
+            return Err(error);
+        }
+        let deadline = std::time::Instant::now() + CONTINUE_IN_CHAT_EXIT_WAIT;
+        while crate::acp::is_active(sid) {
+            if std::time::Instant::now() > deadline {
+                return Err("terminal/restart_stuck".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        reopen_as_chat(app.clone(), broker.clone(), sid, false)?;
+        return Ok(true);
+    }
     let session = store.get_session(sid).map_err(|e| e.to_string())?;
     let cwd = store.session_cwd(sid).map_err(|e| e.to_string())?;
     // 尺寸必须在杀之前取：PTY 记录一收走，grid 就只剩 (0,0)。取不到时退回与看板恢复
