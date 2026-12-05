@@ -468,6 +468,10 @@ export const QA_SHOTS = [
   { name: "qa-m-subagents", page: "mobile", scene: "mobile-tasks", size: PHONE, sel: ".panel-tasks", steps: [["click", ".dock-workbar .ui-pill >> nth=1"]], themes: ["dark"] },
   { name: "qa-m-approval-kbd", page: "mobile", scene: "mobile-chat", size: [375, 476], sel: ".chat-approval-actions", steps: [["click", TA]] },
   { name: "qa-m-settings-on", page: "mobile", scene: "mobile-settings", params: "on=1", size: PHONE, sel: ".pswitch.on", langs: ["zh", "en"] },
+  // 设置分层（2026-12-05）：首页导航行推进去的两种子页——某家的账号与用量、外观三选一。
+  { name: "qa-m-settings-usage", page: "mobile", scene: "mobile-settings", size: PHONE, sel: ".remote-settings-subpage", langs: ["zh", "en"], steps: [["click", ".remote-settings-nav:has-text(\"Claude\")"], ["tick", 400]] },
+  { name: "qa-m-settings-theme", page: "mobile", scene: "mobile-settings", size: PHONE, sel: ".remote-settings-subpage", langs: ["zh"], steps: [["click", ".remote-settings-nav >> nth=0"], ["tick", 400]] },
+  { name: "qa-m-settings-textsize", page: "mobile", scene: "mobile-settings", size: PHONE, sel: ".remote-settings-subpage", langs: ["zh"], steps: [["click", ".remote-settings-nav >> nth=1"], ["tick", 400]] },
   // Lead 关卡卡片的矮屏：SE 键盘态（375×376）正在写意见 / 焦点在输入框，以及横屏。标题吸顶、选项行 44。
   { name: "qa-m-lead-kbd-se", page: "mobile", scene: "mobile-lead", size: [375, 376], sel: ".lead-gate-card", steps: [["click", ".lead-gate-add-note"]] },
   { name: "qa-m-lead-se", page: "mobile", scene: "mobile-lead", size: [375, 376], sel: ".lead-gate-card", steps: [["click", TA]] },

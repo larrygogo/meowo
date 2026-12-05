@@ -2577,6 +2577,10 @@ export const zh = {
     settingFailed: "修改失败，请稍后再试",
     usageTitle: "账号与用量",
     usageEmpty: "暂无支持查询用量的 Agent",
+    usageNotLoggedIn: "未登录",
+    usageRelay: "API 中转",
+    usageUsedPct: (pct: number) => `已用 ${pct}%`,
+    settingsBack: "返回设置",
     usageNoCache: "还没有用量数据，点刷新按钮获取",
     usageRefreshProvider: (provider: string) => `刷新 ${provider} 用量`,
     // 手机「账号与用量」：只放开看与切换；登录要交互式终端，删除合并不可逆，留在电脑上。

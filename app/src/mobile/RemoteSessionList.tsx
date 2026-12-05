@@ -2,7 +2,7 @@ import { useState, type MutableRefObject } from "react";
 import { ChatSidebar, SidebarHeaderSlot } from "../views/ChatSidebar";
 import { openNewSessionWindow } from "../api";
 import { useT } from "../i18n";
-import { RemoteSettingsScreen } from "./RemoteSettings";
+import { RemoteSettingsScreen, type RemoteSettingsPage } from "./RemoteSettings";
 import { RemoteTabBar, type RemoteTab } from "./RemoteTabBar";
 
 /// 手机竖屏的首页：大标题 + 一屏内容 + 浮动胶囊底栏。底栏在「会话」「设置」两屏间切换，
@@ -21,6 +21,8 @@ export function RemoteSessionList({ hidden = false, activeId, approvalAwaitingId
   const t = useT();
   const [tab, setTab] = useState<RemoteTab>("sessions");
   const settings = tab === "settings";
+  // 设置里推进去的子页：盖住大标题和底栏（子页有自己的返回顶栏），切回会话页时收掉。
+  const [settingsPage, setSettingsPage] = useState<RemoteSettingsPage | null>(null);
   // 列表小节的图标钮挂到大标题右边（见 SidebarHeaderSlot）。用 state 存元素：挂上后要重渲染一次才能 portal 进去。
   const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
   return (
@@ -45,12 +47,12 @@ export function RemoteSessionList({ hidden = false, activeId, approvalAwaitingId
         />
         </SidebarHeaderSlot.Provider>
       </div>
-      {settings && <RemoteSettingsScreen />}
-      <RemoteTabBar
+      {settings && <RemoteSettingsScreen page={settingsPage} onPage={setSettingsPage} />}
+      {!(settings && settingsPage) && <RemoteTabBar
         tab={tab}
-        onTab={setTab}
+        onTab={(next) => { setTab(next); setSettingsPage(null); }}
         onNew={() => void openNewSessionWindow().catch(() => {})}
-      />
+      />}
     </section>
   );
 }

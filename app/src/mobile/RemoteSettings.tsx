@@ -2,26 +2,39 @@ import { useEffect, useRef, useState } from "react";
 import { getSettings, setKeepAwake, setPushPaused, type Settings, type ThemeMode } from "../api";
 import { remoteThemeMode, setRemoteThemeMode } from "../appearance";
 import { useDismissable } from "../hooks/useDismissable";
+import { useHistoryLayer } from "../hooks/useHistoryLayer";
 import { useT } from "../i18n";
 import { REMOTE_SETTINGS_EVENT } from "../remoteMode";
 import { remoteTurnFolding, setRemoteTurnFolding } from "../remotePrefs";
-import { Segmented, Switch } from "../views/settings/widgets";
+import { CHAT_TEXT_DEFAULT, remoteChatText, useChatTextPrefs } from "../chatTextSize";
+import { Switch } from "../views/settings/widgets";
 import { Icon } from "../icons/Icon";
-import { icSettings } from "../icons/glyphs";
-import { RemoteUsage } from "./RemoteUsage";
+import { icBell, icChat, icCheck, icContrast, icMonitor, icSettings } from "../icons/glyphs";
+import { icChevronLeft, icTextSize } from "../icons/glyphs.chat";
+import { RemoteUsage, SettingsNavRow } from "./RemoteUsage";
 import { ChatTextSizeControls } from "./TextSizeSheet";
+
+/** 设置里推进去的子页。首页只放开关和导航行，内容多的（外观三选一、某家的账号与用量）各占一页。 */
+export type RemoteSettingsPage = { kind: "theme" } | { kind: "textSize" } | { kind: "usage"; provider: string };
 
 /// 设置项本体。两处共用：手机竖屏是底栏「设置」进来的一整屏（RemoteSettingsScreen），
 /// 宽屏（平板横屏、电脑浏览器）是侧栏头齿轮下的小面板（RemoteSettings）。
-/// - 这台手机：明暗模式、对话文字大小、消息自动折叠。只存手机浏览器里，不碰电脑。
+/// 首页按 iOS 设置分组：开关就地拨，内容多的给导航行推进子页（2026-12-05 用户：「现在所有都堆在一起」，
+/// 原来几家的账号列表和用量条全摊在首页，一屏只看得到一家半）。
+/// - 这台手机：外观（子页三选一）、对话文字大小、消息自动折叠。只存手机浏览器里，不碰电脑。
 /// - 电脑：运行时防止休眠、暂停手机推送。各走一个只改该字段的接口，整份 set_settings 远程仍禁止。
-/// - 账号与用量：展示电脑缓存、单家刷新；多账号的家可看各账号用量并切换（2026-11-15 放开）。
+/// - 账号与用量：首页每家一行（用得最多的那条额度），点进去是这家的账号列表、用量与切换（2026-11-15 放开）。
 ///   登录、退出、新建、删除、改名、合并仍只在电脑上做。
 /// 代理、账号登录/退出、远程访问本身这些不放：手机令牌泄露时影响太大，改错了还可能连不回来。
 /// 每组的行包在 .remote-settings-card 里：整屏形态下它是一张 L2 分组卡，小面板里只是个透明容器。
-function RemoteSettingsBody({ active }: { active: boolean }) {
+function RemoteSettingsBody({ active, page, onPage }: {
+  active: boolean;
+  page: RemoteSettingsPage | null;
+  onPage: (page: RemoteSettingsPage | null) => void;
+}) {
   const t = useT();
   const [theme, setTheme] = useState<ThemeMode>(remoteThemeMode);
+  const textSize = useChatTextPrefs(remoteChatText);
   const [settings, setSettingsState] = useState<Settings | null>(null);
   const [fold, setFold] = useState<boolean | null>(remoteTurnFolding);
   const [error, setError] = useState(false);
@@ -52,6 +65,46 @@ function RemoteSettingsBody({ active }: { active: boolean }) {
     });
   };
 
+  const themeOptions: { value: ThemeMode; label: string }[] = [
+    { value: "system", label: t.settings.themeSystem },
+    { value: "light", label: t.settings.themeLight },
+    { value: "dark", label: t.settings.themeDark },
+  ];
+
+  if (page?.kind === "theme") {
+    return (
+      <div className="remote-settings-card" role="radiogroup" aria-label={t.remote.themeLabel}>
+        {themeOptions.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={theme === option.value}
+            className="remote-settings-row remote-settings-choice"
+            onClick={() => {
+              setTheme(option.value);
+              setRemoteThemeMode(option.value);
+            }}
+          >
+            <span className="remote-settings-text"><span className="remote-settings-label">{option.label}</span></span>
+            {theme === option.value && <Icon glyph={icCheck} size={20} className="remote-settings-check" />}
+          </button>
+        ))}
+      </div>
+    );
+  }
+  if (page?.kind === "textSize") {
+    return <div className="remote-settings-card remote-settings-textsize"><ChatTextSizeControls /></div>;
+  }
+  if (page?.kind === "usage") {
+    return (
+      <>
+        <RemoteUsage activeProfiles={settings?.active_profile} provider={page.provider} />
+        <div className="remote-usage-hint">{t.remote.profilesDesktopOnly}</div>
+      </>
+    );
+  }
+
   const foldOn = fold ?? settings?.chat_fold_turns !== false;
   const keepAwake = settings?.keep_awake_while_running ?? true;
   const pushOn = !(settings?.bark_paused ?? false);
@@ -62,28 +115,16 @@ function RemoteSettingsBody({ active }: { active: boolean }) {
     <>
     <div className="remote-settings-group">{t.remote.settingsPhone}</div>
     <div className="remote-settings-card">
+    <SettingsNavRow
+      icon={<Icon glyph={icContrast} size={20} />}
+      label={t.remote.themeLabel}
+      value={themeOptions.find((option) => option.value === theme)?.label}
+      onClick={() => onPage({ kind: "theme" })}
+    />
     <div className="remote-settings-row">
-      <div className="remote-settings-text">
-        <div className="remote-settings-label">{t.remote.themeLabel}</div>
-      </div>
-      <Segmented<ThemeMode>
-        value={theme}
-        options={[
-          { value: "system", label: t.settings.themeSystem },
-          { value: "light", label: t.settings.themeLight },
-          { value: "dark", label: t.settings.themeDark },
-        ]}
-        onChange={(mode) => {
-          setTheme(mode);
-          setRemoteThemeMode(mode);
-        }}
-        label={t.remote.themeLabel}
-      />
-    </div>
-    <div className="remote-settings-row">
+      <span className="remote-settings-icon" aria-hidden="true"><Icon glyph={icChat} size={20} /></span>
       <div className="remote-settings-text">
         <div className="remote-settings-label">{t.settings.turnFolding}</div>
-        <div className="remote-settings-desc">{t.remote.foldDesc}</div>
       </div>
       <Switch
         checked={foldOn}
@@ -94,21 +135,22 @@ function RemoteSettingsBody({ active }: { active: boolean }) {
         label={t.settings.turnFolding}
       />
     </div>
-    {/* 与会话页顶栏菜单里的文字大小面板是同一组控件、同一份值。 */}
-    <div className="remote-settings-row is-stacked">
-      <div className="remote-settings-text">
-        <div className="remote-settings-label">{t.remote.textSize}</div>
-      </div>
-      <ChatTextSizeControls />
-    </div>
+    {/* 滑杆加行距分段占三行高，摊在首页又会把「电脑」那组挤下去；同外观，首页只给当前值，点进去调。
+        子页与会话页顶栏菜单里的文字大小面板是同一组控件、同一份值。 */}
+    <SettingsNavRow
+      icon={<Icon glyph={icTextSize} size={20} />}
+      label={t.remote.textSize}
+      value={textSize.size === CHAT_TEXT_DEFAULT ? t.remote.textSizeDefault : t.remote.textSizePoints(textSize.size)}
+      onClick={() => onPage({ kind: "textSize" })}
+    />
     </div>
 
     <div className="remote-settings-group">{t.remote.settingsDesktop}</div>
     <div className="remote-settings-card">
     <div className="remote-settings-row">
+      <span className="remote-settings-icon" aria-hidden="true"><Icon glyph={icMonitor} size={20} /></span>
       <div className="remote-settings-text">
         <div className="remote-settings-label">{t.settings.keepAwake}</div>
-        <div className="remote-settings-desc">{t.remote.keepAwakeDesc}</div>
       </div>
       <Switch
         checked={keepAwake}
@@ -119,9 +161,9 @@ function RemoteSettingsBody({ active }: { active: boolean }) {
     </div>
     {hasPush && (
       <div className="remote-settings-row">
+        <span className="remote-settings-icon" aria-hidden="true"><Icon glyph={icBell} size={20} /></span>
         <div className="remote-settings-text">
           <div className="remote-settings-label">{t.remote.pushToggle}</div>
-          <div className="remote-settings-desc">{t.remote.pushToggleDesc}</div>
         </div>
         <Switch
           checked={pushOn}
@@ -132,19 +174,40 @@ function RemoteSettingsBody({ active }: { active: boolean }) {
       </div>
     )}
     </div>
-    <RemoteUsage activeProfiles={settings?.active_profile} />
     {error && <div className="remote-settings-error" role="alert">{t.remote.settingFailed}</div>}
+    <RemoteUsage activeProfiles={settings?.active_profile} onOpen={(provider) => onPage({ kind: "usage", provider })} />
     </>
   );
 }
 
-/// 宽屏远程页侧栏头的齿轮 + 小面板。
+/** 子页标题：外观 / 某家 Agent 的名字。 */
+function pageTitle(page: RemoteSettingsPage, t: ReturnType<typeof useT>): string {
+  if (page.kind === "theme") return t.remote.themeLabel;
+  if (page.kind === "textSize") return t.remote.textSize;
+  return page.provider ? page.provider[0].toUpperCase() + page.provider.slice(1) : page.provider;
+}
+
+/** 子页顶栏：左上返回 + 居中标题（同 iOS 推入页）。返回钮的读屏名说清回到哪。 */
+function SettingsPageBar({ page, onBack }: { page: RemoteSettingsPage; onBack: () => void }) {
+  const t = useT();
+  return (
+    <div className="remote-settings-pagebar">
+      <button type="button" className="remote-settings-back" aria-label={t.remote.settingsBack} onClick={onBack}>
+        <Icon glyph={icChevronLeft} size={20} />
+      </button>
+      <h2>{pageTitle(page, t)}</h2>
+    </div>
+  );
+}
+
+/// 宽屏远程页侧栏头的齿轮 + 小面板。子页在面板里原地换内容，顶上一行返回。
 export function RemoteSettings() {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const [page, setPage] = useState<RemoteSettingsPage | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
-  useDismissable(boxRef, { open, onClose: () => setOpen(false), escFocusReturn: () => buttonRef.current });
+  useDismissable(boxRef, { open, onClose: () => { setOpen(false); setPage(null); }, escFocusReturn: () => buttonRef.current });
 
   return (
     <div className="remote-settings" ref={boxRef}>
@@ -155,13 +218,14 @@ export function RemoteSettings() {
         aria-label={t.remote.settingsLabel}
         aria-expanded={open}
         aria-haspopup="dialog"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => { setOpen((v) => !v); setPage(null); }}
       >
         <Icon glyph={icSettings} size={20} />
       </button>
       {open && (
-        <div className="remote-settings-panel" role="dialog" aria-label={t.remote.settingsLabel}>
-          <RemoteSettingsBody active />
+        <div className="remote-settings-panel" role="dialog" aria-label={page ? pageTitle(page, t) : t.remote.settingsLabel}>
+          {page && <SettingsPageBar page={page} onBack={() => setPage(null)} />}
+          <RemoteSettingsBody active page={page} onPage={setPage} />
         </div>
       )}
     </div>
@@ -169,10 +233,30 @@ export function RemoteSettings() {
 }
 
 /// 手机竖屏的设置屏：列表页里由底栏「设置」切过来，和会话列表是同级的一屏，不是弹层。
-export function RemoteSettingsScreen() {
+/// 子页从右边推入、盖住整屏（含大标题和底栏），左上返回；浏览器返回（右滑）同样回到设置首页，
+/// 不会一滑离开 Meowo（useHistoryLayer）。
+export function RemoteSettingsScreen({ page, onPage }: {
+  page: RemoteSettingsPage | null;
+  onPage: (page: RemoteSettingsPage | null) => void;
+}) {
+  const t = useT();
+  useHistoryLayer(page != null, () => onPage(null));
   return (
-    <div className="remote-settings-screen">
-      <RemoteSettingsBody active />
-    </div>
+    <>
+      {/* 子页开着时首页卸掉：回来重新挂载，行尾的当前值（外观、额度）读的是子页里刚改过的。 */}
+      {!page && (
+        <div className="remote-settings-screen">
+          <RemoteSettingsBody active page={null} onPage={onPage} />
+        </div>
+      )}
+      {page && (
+        <div className="remote-settings-subpage" role="region" aria-label={pageTitle(page, t)}>
+          <SettingsPageBar page={page} onBack={() => onPage(null)} />
+          <div className="remote-settings-screen">
+            <RemoteSettingsBody active page={page} onPage={onPage} />
+          </div>
+        </div>
+      )}
+    </>
   );
 }

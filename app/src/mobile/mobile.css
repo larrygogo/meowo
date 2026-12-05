@@ -880,6 +880,92 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
    设置屏三个选项都是短词，手机宽度放得下。 */
 :where(body.remote-ui) .remote-settings-screen .seg-btn { overflow: visible; }
 
+/* 导航行与选项行（2026-12-05 设置分层）：行首 18px 图标、名字、灰色当前值、›。整行是按钮，按下给底色反馈。
+   卡内分隔线从文字起点画起（iOS 分组卡），不穿过图标列：图标列 28px = 18 图标 + 10 间距。 */
+.remote-settings-icon { display: grid; place-items: center; flex: 0 0 auto; width: 20px; height: 20px; color: var(--cc-text-dim); }
+.remote-settings-icon .remote-usage-logo { width: 18px; height: 18px; }
+.remote-settings-icon .remote-usage-logo svg, .remote-settings-icon .remote-usage-logo img { width: 18px; height: 18px; }
+.remote-settings-nav,
+.remote-settings-choice {
+  width: 100%;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.remote-settings-row:has(> .remote-settings-icon) { gap: 12px; }
+.remote-settings-value { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--cc-text-faint); font-size: 14px; white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.remote-settings-chevron { flex: 0 0 auto; margin-right: -4px; color: var(--cc-text-faint); }
+.remote-settings-check { flex: 0 0 auto; color: var(--cc-text); }
+.remote-settings-screen .remote-settings-value { font-size: 15px; }
+/* 分隔线：同卡相邻行之间画，起点让过图标列（有图标的行）。 */
+.remote-settings-screen .remote-settings-row + .remote-settings-row { border-top: 0; }
+.remote-settings-screen .remote-settings-row + .remote-settings-row { position: relative; }
+.remote-settings-screen .remote-settings-row + .remote-settings-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  border-top: var(--hairline) solid var(--cc-border);
+}
+.remote-settings-screen .remote-settings-row:has(> .remote-settings-icon) + .remote-settings-row::before { left: 32px; }
+/* 整行按钮按下的反馈：底色外扩到卡片边（行本身没有左右内边距，文字不跟着动）。 */
+.remote-settings-screen .remote-settings-nav:active,
+.remote-settings-screen .remote-settings-choice:active { background: var(--fill-selected); box-shadow: 0 0 0 16px var(--fill-selected); clip-path: inset(0 -16px); }
+.remote-settings-screen .remote-settings-card:has(.remote-settings-nav, .remote-settings-choice) { overflow: hidden; }
+.remote-settings-screen .remote-usage-hint { margin: 10px 4px 0; font-size: 13px; line-height: 1.4; }
+/* 首页「账号与用量」的空态/加载/失败那一句：与行同高、同左边。 */
+.remote-settings-screen .remote-settings-card > .usage-stale { min-height: 56px; display: flex; align-items: center; color: var(--cc-text-faint); font-size: 15px; }
+
+/* 子页：从右边推入、盖住整个列表页（大标题、底栏一起盖），顶上返回 + 居中标题（同 iOS 推入页）。 */
+.remote-settings-subpage {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-float);
+  display: flex;
+  flex-direction: column;
+  padding-top: env(safe-area-inset-top, 0px);
+  background: var(--cc-l0);
+  animation: remote-push-in 220ms var(--ease-out);
+}
+.remote-settings-subpage .remote-settings-screen { padding-top: 8px; }
+.remote-settings-pagebar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-height: 52px;
+  padding: 0 56px;
+}
+.remote-settings-pagebar h2 { margin: 0; overflow: hidden; font-size: 17px; font-weight: var(--fw-semibold); white-space: nowrap; text-overflow: ellipsis; }
+.remote-settings-back {
+  position: absolute;
+  top: 50%;
+  left: 8px;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  color: var(--cc-text);
+  background: transparent;
+  transform: translateY(-50%);
+}
+.remote-settings-back:active { background: var(--fill-selected); }
+.remote-settings-back::after { content: ""; position: absolute; inset: -4px; }
+/* 宽屏小面板里：返回那一行贴在面板顶上，不占 52px 大高度。 */
+.remote-settings-panel .remote-settings-pagebar { min-height: 40px; margin: 0 -6px 4px; padding: 0 40px; }
+.remote-settings-panel .remote-settings-back { left: 0; width: 32px; height: 32px; }
+.remote-settings-panel .remote-settings-pagebar h2 { font-size: 14px; }
+@keyframes remote-push-in { from { transform: translateX(24%); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .remote-settings-subpage { animation: none; } }
+
 /* 懒加载 ChatWindow 期间的占位(7M-1)。整屏同底色 + 一行说明:1.2MB 的 chunk 走
    中继要好几秒,白屏在手机上读起来就是「挂了」。 */
 .remote-boot {
@@ -1447,9 +1533,8 @@ body.remote-ui .chat-scroll {
 .m-text-size .slider::-moz-range-thumb { width: 28px; height: 28px; background: #fff; box-shadow: 0 0 0 var(--hairline) rgba(0, 0, 0, .08), 0 3px 8px rgba(0, 0, 0, .2); }
 .m-text-size .seg { display: flex; width: 100%; box-sizing: border-box; }
 .m-text-size .seg-btn { flex: 1 1 0; min-height: 32px; font-size: 14px; }
-/* 设置页里控件排在标题下面一整行，滑杆太宽放不进标题右侧。 */
-.remote-settings-row.is-stacked { flex-direction: column; align-items: stretch; gap: 8px; padding-bottom: 12px; }
-.remote-settings-row.is-stacked .m-text-size { padding: 0; }
+/* 设置里的文字大小子页：控件独占一张卡，左右与卡内行的文字对齐。 */
+.remote-settings-textsize .m-text-size { padding: 12px 16px 8px; }
 /* 「在外部终端运行」分组头沿用工作区组头的两条竖线：14px 终端图标中心对卡片状态点列（12 + 7 = 19），
    组名对卡片标题（12 + 14 + 8 = 34）；右侧箭头中心离卡片右缘 19。触屏不常驻 :hover 灰底，同工作区组头。 */
 body.remote-ui .remote-session-list .chat-sidebar-external-head { gap: 8px; min-height: 32px; padding-left: 12px; padding-right: 12px; font-size: 13px; }
@@ -1459,3 +1544,17 @@ body.remote-ui .remote-session-list .chat-sidebar-external-head { gap: 8px; min-
    时间在这里让位——可做的动作比「多久前」更要紧。⋯ 在手机上不绝对定位，不用给它让位。 */
 .remote-session-list .chat-sidebar-act:has(.chat-sidebar-continue) .chat-sidebar-time { display: none; }
 body.remote-ui .remote-session-list .chat-sidebar-continue { height: 22px; margin-right: 2px; font-size: 12px; }
+/* 某家的子页：顶栏已经写了 Agent 名字，卡片头不再重复图标和名字，只留「更新于」和刷新。 */
+.remote-settings-subpage .remote-usage-logo,
+.remote-settings-subpage .remote-usage-name { display: none; }
+.remote-settings-subpage .remote-usage-provider { padding-top: 6px; }
+/* 「更新于」和刷新钮挪到顶栏右上角（推入页右上的动作位），卡片里不为它单占一行。
+   包含块是子页本身（滚动区不定位），所以它不随内容滚走，也不被滚动区裁掉。 */
+.remote-settings-subpage .remote-usage-head {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 6px);
+  right: 8px;
+  min-height: 40px;
+  gap: 4px;
+}
+.remote-settings-subpage .remote-usage-refresh { width: 40px; height: 40px; border-radius: var(--radius-full); color: var(--cc-text); }

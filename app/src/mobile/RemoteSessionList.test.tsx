@@ -40,7 +40,8 @@ describe("RemoteSessionList 底栏", () => {
     fireEvent.click(screen.getByRole("button", { name: "设置" }));
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("设置");
     expect(screen.getByRole("button", { name: "设置" }).getAttribute("aria-current")).toBe("page");
-    expect(screen.getByRole("radiogroup", { name: "外观" })).toBeTruthy();
+    // 外观是导航行（当前值写在行尾），三选一在子页里。
+    expect(screen.getByRole("button", { name: /外观/ })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "消息自动折叠" })).toBeTruthy();
     expect(await screen.findByRole("switch", { name: "运行时防止休眠" })).toBeTruthy();
     expect(screen.getByTestId("sidebar").closest("[hidden]")).not.toBeNull();
@@ -48,6 +49,39 @@ describe("RemoteSessionList 底栏", () => {
     fireEvent.click(screen.getByRole("button", { name: "会话" }));
     expect(screen.queryByRole("switch", { name: "消息自动折叠" })).toBeNull();
     expect(screen.getByTestId("sidebar").closest("[hidden]")).toBeNull();
+  });
+
+  it("设置分层：导航行推进子页，子页盖住底栏；返回回到设置首页（浏览器返回同样）", async () => {
+    api.getAccounts.mockResolvedValue([{ provider: "claude", account: { email: "a@b.c" }, usage: { lanes: [{ kind: "five_hour", used_pct: 62 }, { kind: "seven_day", used_pct: 38 }] }, usage_supported: true, relay_enabled: false }]);
+    renderList();
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    // 首页每家一行，行尾是用得最多的那条额度；账号列表和用量条不在首页摊开。
+    const row = await screen.findByRole("button", { name: /Claude.*已用 62%/ });
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    fireEvent.click(row);
+    expect(screen.getByRole("region", { name: "Claude" })).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "导航" })).toBeNull();
+    expect((await screen.findAllByRole("progressbar")).length).toBe(2);
+    fireEvent.click(screen.getByRole("button", { name: "返回设置" }));
+    expect(screen.queryByRole("region", { name: "Claude" })).toBeNull();
+    expect(screen.getByRole("navigation", { name: "导航" })).toBeTruthy();
+    // 点返回会退掉子页那条历史；浏览器随后发 popstate，jsdom 不发。补上它，否则下一个子页会一直等这次退历史落地。
+    window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+
+    fireEvent.click(screen.getByRole("button", { name: /外观/ }));
+    const radios = screen.getAllByRole("radio");
+    expect(radios.map((r) => r.textContent)).toEqual(["跟随系统", "浅色", "深色"]);
+    fireEvent.click(radios[2]);
+    expect(radios[2].getAttribute("aria-checked")).toBe("true");
+    // 右滑返回 = popstate：回设置首页，不离开页面。
+    window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+    await screen.findByRole("button", { name: /外观.*深色/ });
+
+    // 文字大小：首页只是一行带当前值的导航行，滑杆在子页里。
+    expect(screen.queryByRole("slider")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /文字大小.*默认/ }));
+    expect(screen.getByRole("region", { name: "文字大小" })).toBeTruthy();
+    expect(screen.getByRole("slider", { name: "文字大小" })).toBeTruthy();
   });
 
   it("「新建」走新建会话接口，不切屏", () => {
