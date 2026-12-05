@@ -278,10 +278,8 @@ pub(crate) struct Settings {
     /// 2026-11-09）；之后这个目录里又有了新会话就自动回来。由 hide_workspace 单独维护。
     #[serde(default)]
     pub(crate) hidden_workspaces: std::collections::BTreeMap<String, i64>,
-    /// 「在新 worktree 里开」的位置、分支前缀和 setup 信任记录（包 5）。缺省 = 和主检出并排、
-    /// 分支 `meowo/<用途>`、一个都没信任过，兼容老 settings.json。
-    #[serde(default)]
-    pub(crate) worktree: WorktreeSettings,
+    // 原 `worktree`（「在新 worktree 里开」的位置、分支前缀、setup 信任记录）随该功能删除。
+    // 老 settings.json 里的该键同 chat_enabled，靠「忽略未知字段」读入即丢。
     /// 在贴纸底栏显示配额的 provider key 列表（如 "claude"/"kimi"/"codex"）。
     /// 缺省 ["claude"]，旧 settings.json 无此字段时反序列化给默认，不 panic。
     #[serde(default = "default_sticker_quota_providers")]
@@ -426,7 +424,6 @@ impl Default for Settings {
             notify_kinds: default_island_alerts(),
             island_alert_seconds: default_island_alert_seconds(),
             hidden_workspaces: Default::default(),
-            worktree: Default::default(),
             sticker_quota_providers: default_sticker_quota_providers(),
             default_agent: default_default_agent(),
             proxy: crate::proxy::ProxySettings::default(),
@@ -766,6 +763,28 @@ mod load_tests {
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// 删掉「在新 worktree 里开」后：老 settings.json 里的 `worktree` 段（位置、分支前缀、信任记录）
+    /// 读入即忽略，其余字段照常，再落盘不再写出。
+    #[test]
+    fn legacy_worktree_section_is_ignored_without_losing_fields() {
+        let dir = temp_dir("legacy-worktree");
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"worktree": {"location": "meowo", "branch_prefix": "wt/", "trusted": {"c:/r/.git": "abc"}},
+                "theme": "light", "remote_access_port": 23456}"#,
+        )
+        .unwrap();
+        let s: Settings = load_settings_from(&path);
+        assert_eq!(s.theme, "light");
+        assert_eq!(s.remote_access_port, 23456);
+        assert!(path.exists(), "不得被当成损坏文件隔离");
+        assert!(corrupt_backups(&dir).is_empty());
+        let out = serde_json::to_value(&s).unwrap();
+        assert!(out.get("worktree").is_none(), "序列化不再写 worktree");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 // 本文件的 command 一律 async + spawn_blocking：同步命令跑在主线程，settings.json 虽小，
@@ -922,26 +941,10 @@ fn preserve_independently_managed_fields(incoming: &mut Settings, current: &Sett
     incoming.hidden_workspaces = current.hidden_workspaces.clone();
     // 固定的工作区由 pin_workspace 独立维护，同理不让设置窗的旧快照盖掉。
     incoming.pinned_workspaces = current.pinned_workspaces.clone();
-    // setup 信任记录由 worktree_setup_trust 独立维护：设置窗打开期间刚点的信任不能被旧快照抹掉。
-    incoming.worktree.trusted = current.worktree.trusted.clone();
     // 「状态上报」开关由 set_agent_hooks 独立维护（它同时摘/接 hook），旧快照不得把它改回去。
     incoming.hooks_off = current.hooks_off.clone();
     // 自定义命令/参数/环境变量由 set_agent_command 等独立维护，同理。
     incoming.agent_launch = current.agent_launch.clone();
-}
-
-/// worktree 相关设置。
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) struct WorktreeSettings {
-    /// `sibling`（缺省，和主检出并排 `<父目录>/<仓库名>-<用途>`）| `meowo`（`~/.meowo/worktrees/<仓库名>/<用途>`）。
-    #[serde(default)]
-    pub(crate) location: String,
-    /// 分支前缀；None = `meowo/`。
-    #[serde(default)]
-    pub(crate) branch_prefix: Option<String>,
-    /// 仓库公共 .git 目录（归一后）→ 信任过的配置 hash。配置改了 hash 就对不上，要重新确认。
-    #[serde(default)]
-    pub(crate) trusted: std::collections::BTreeMap<String, String>,
 }
 
 #[tauri::command]

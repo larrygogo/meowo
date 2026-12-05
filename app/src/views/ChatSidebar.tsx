@@ -4,6 +4,7 @@ import { onSidebarAgentFilter, takePendingSidebarAgentFilter, type SidebarAgentF
 import { invoke } from "@tauri-apps/api/core";
 import { dropNeighbors, moveNextTo, orderKey, sidebarDirGroups, usePointerReorder, useSessionDrag, type DirGroup as SidebarDirGroup } from "./sidebarDrag";
 import { WorkspaceDirectory } from "./chat/WorkspaceDirectory";
+import { refreshWorkspaces, useWorkspaces } from "../workspaces";
 import { useTablist } from "./useTablist";
 import { tipWithKeys } from "./chat/WindowModals";
 import { confirmStopSession, takeoverManagedTerminal, getLiveSessionsPage, getSettings, moveSessionRank, setWorkspaceOrder as saveWorkspaceOrder, openNewSessionWindow, openProjectDir, recentCwds, renameSession, searchChatTranscripts, setArchived, type CardMenuMode, type LiveSession, type SessionTone, type TranscriptSearchHit, liveSessionTone } from "../api";
@@ -333,6 +334,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   const archivedViewRef = useRef(archivedView);
   archivedViewRef.current = archivedView;
   const [dirs, setDirs] = useState<string[]>([]);
+  // 虚拟工作区的名字（中枢目录显示成名字，见 workspaces.ts）：名册变了要重算标签。
+  const workspaces = useWorkspaces();
   // 目录筛选下拉的显示名：同名目录（路径不同）带上上一级目录消歧——不消歧时用户面对
   // 一排「codebase」无从分辨（实拍反馈）。上一级仍同名的（祖父级才不同）极罕见，不再加深。
   const dirOptions = useMemo(() => {
@@ -347,7 +350,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
       const parent = parentSegment(cwd);
       return { value: cwd, label: parent ? `${parent}/${name}` : name };
     });
-  }, [dirs]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- folderName 读虚拟工作区名册，名册变了要重算
+  }, [dirs, workspaces]);
   // 分组方式默认不分组:不用的人一个像素都感知不到。旧布尔开关(只有按目录一档)自动迁移。
   const [groupMode, setGroupMode] = useState<GroupMode>(readSidebarGroupMode);
   // 排序方式默认「创建时间」，同分组一样落盘。不默认「最近活跃」：几个会话同时在跑时，
@@ -475,6 +479,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   // 目录清单与会话列表同源于库。随 board-changed 一起刷（节流由 useBoardRefresh 统一做）:
   // 只在挂载取一次的话，新目录里刚建的会话在筛选下拉里找不到，直到重开侧栏。
   const refreshDirs = useCallback(() => {
+    // 手机收不到 workspaces-changed，随工作区清单一起重拉名册（桌面多一次轻量读，无妨）。
+    void refreshWorkspaces();
     recentCwds(DIR_LIMIT)
       .then((list) => {
         if (!mountedRef.current) return;

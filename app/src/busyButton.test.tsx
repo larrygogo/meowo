@@ -53,9 +53,8 @@ const BUSY_WORD = /(busy|sending|pending|loading|saving|starting|stopping|instal
  * 存量合理例外：`文件::表达式`（表达式去空白后比对）→ 理由。新增条目要写清楚为什么焦点不会被踢走。
  */
 const ALLOW: Record<string, string> = {
-  // 「在新 worktree 里开」那组输入框/勾选：启动由发送按钮或输入框里的回车触发，焦点不在这组控件上；
-  // 启动成功窗口即切走。输入框也不适合 aria-disabled（仍可输入），保留真 disabled。
-  "views/chat/NewSessionPage.tsx::busy": "WorktreeOption 启动中锁表单，焦点不在其上",
+  // 手机新建页的项目芯片：启动由发送按钮或输入框里的回车触发，焦点不在芯片上；启动成功窗口即切走。
+  "views/chat/NewSessionPage.tsx::busy": "项目芯片启动中锁住，焦点不在其上",
   // 别的账号正在登录时锁住本行「登录」：被锁的不是用户刚点的那颗（刚点的那颗变成「取消登录」）。
   "views/settings/ProfileAccounts.tsx::loginPending&&!mine": "锁的是其他行，不是刚点的按钮",
   // 别的账号正在登录时锁住「添加账号」；自己发起的添加由同一元素上的 busyProps 标 aria-disabled。

@@ -1738,7 +1738,7 @@ mod tests {
     fn lead_dir_grant_goes_to_server_not_tui() {
         let exe = if cfg!(windows) { r"C:\x\codex.exe" } else { "/x/codex" };
         let dir = std::path::Path::new(if cfg!(windows) { r"C:\d\.lead" } else { "/d/.lead" });
-        let grant = meowo_agent::plugins::codex::lead_writable_roots_arg(None, dir);
+        let grant = meowo_agent::plugins::codex::lead_writable_roots_arg(None, &[dir]);
         for head in [vec![exe], vec![exe, "resume", "019a-thread"]] {
             let mut argv = s(&head);
             argv.extend(grant.iter().cloned());

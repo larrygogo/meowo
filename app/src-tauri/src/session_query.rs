@@ -147,14 +147,21 @@ pub(crate) async fn recent_cwds(
     let db_path = state.db_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let store = super::open_store(&db_path)?;
+        let virtual_rows: Vec<(String, i64)> = crate::workspace::list_in(&crate::workspace::root())
+            .into_iter()
+            .map(|ws| (ws.hub, ws.created_at))
+            .collect();
         if include_hidden.unwrap_or(false) {
-            return store.recent_cwds(limit).map_err(|error| error.to_string());
+            let rows = store.recent_cwds(limit).map_err(|error| error.to_string())?;
+            let rows = rows.into_iter().map(|cwd| (cwd, i64::MAX)).collect();
+            return Ok(with_virtual(rows, virtual_rows).into_iter().map(|(cwd, _)| cwd).take(limit).collect());
         }
         let settings = crate::settings::load_settings();
         let hidden = settings.hidden_workspaces;
         let rows = store
             .recent_cwds_with_last(limit.saturating_add(hidden.len()))
             .map_err(|error| error.to_string())?;
+        let rows = with_virtual(rows, virtual_rows);
         Ok(with_pinned_first(
             &settings.pinned_workspaces,
             visible_workspaces(rows, &hidden, limit),
@@ -163,6 +170,21 @@ pub(crate) async fn recent_cwds(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+/// 并入虚拟工作区（任务 20261205-virtual-workspace）：没开过会话的也要出现在工作区列表和新建页（验收 1），
+/// 按建立时刻和会话活跃时刻一起排；已经有会话的中枢目录取两者中较晚的。纯函数便于单测。
+fn with_virtual(rows: Vec<(String, i64)>, virtual_rows: Vec<(String, i64)>) -> Vec<(String, i64)> {
+    let mut out = rows;
+    for (hub, created) in virtual_rows {
+        let key = workspace_key(&hub);
+        match out.iter_mut().find(|(cwd, _)| workspace_key(cwd) == key) {
+            Some(row) => row.1 = row.1.max(created),
+            None => out.push((hub, created)),
+        }
+    }
+    out.sort_by_key(|row| std::cmp::Reverse(row.1));
+    out
 }
 
 /// 工作空间的归一键：斜杠统一、去尾斜杠、不分大小写（Windows 路径；库里历史数据斜杠方向不一）。
@@ -275,6 +297,21 @@ mod restore_workspace_tests;
 #[cfg(test)]
 mod hidden_workspace_tests {
     use super::*;
+
+    #[test]
+    fn virtual_workspaces_join_the_list_without_sessions_and_keep_latest_time() {
+        let rows = vec![("C:/repo".to_string(), 300), (r"C:\M\ws\a-1".to_string(), 100)];
+        let virtual_rows = vec![("C:/m/ws/a-1".to_string(), 50), ("C:/m/ws/b-2".to_string(), 200)];
+        assert_eq!(
+            with_virtual(rows, virtual_rows),
+            vec![
+                ("C:/repo".to_string(), 300),
+                ("C:/m/ws/b-2".to_string(), 200),
+                (r"C:\M\ws\a-1".to_string(), 100),
+            ],
+            "没开过会话的 b 也在；a 已有会话不重复，按较晚时刻排"
+        );
+    }
 
     #[test]
     fn pinned_workspaces_come_first_even_when_not_recent() {

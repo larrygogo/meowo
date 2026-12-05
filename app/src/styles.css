@@ -594,7 +594,7 @@ html, body {
    Chromium 的 pretty 对中文本来不起作用，中文段尾孤字由 ChatMarkdown 的 keepCjkTail 处理，所以正文直接用普通断行。
    下面一行退回 auto 留着：防止以后有人给祖先加 pretty/balance 时连带影响代码与终端。 */
 :where(h1, h2, h3, h4, h5, h6, .sec-title, .app-confirm strong) { text-wrap-style: balance; }
-:where(pre, code, kbd, samp, table, textarea, input, .xterm, .chat-diff-text, .chat-tool-code, .pr-patch, .lead-evidence-command, .chat-compose-gate-tail, .chat-remote-screen, .wt-setup-log, .wt-trust-script) { text-wrap-style: auto; }
+:where(pre, code, kbd, samp, table, textarea, input, .xterm, .chat-diff-text, .chat-tool-code, .pr-patch, .lead-evidence-command, .chat-compose-gate-tail, .chat-remote-screen) { text-wrap-style: auto; }
 /* 对话正文的段尾四个字由 ChatMarkdown 的 keepCjkTail 包成一组不折行，末行不剩孤字。 */
 .chat-md-keep { white-space: nowrap; }
 /* 即时反馈的回弹（U3，2026-11-18）：复制、导出这类按钮按下缩到 .92，成功那一刻（.fb-flash，
@@ -3871,6 +3871,20 @@ select.ns-input {
 .chat-modal .ns-input { width: 100%; }
 .chat-modal-error { color: var(--cc-err); font-size: var(--text-xs); }
 .chat-modal-actions { display: flex; justify-content: flex-end; gap: var(--sp-8); }
+/* 新建 / 编辑虚拟工作区：路径要看得清，比默认弹窗宽；文件夹一项一块（taste I18）。 */
+.chat-modal.ws-editor { width: 460px; }
+.ws-editor-list { display: flex; flex-direction: column; gap: var(--sp-4); max-height: min(50vh, 320px); overflow-y: auto; }
+.ws-editor-row { display: flex; align-items: center; gap: var(--sp-8); padding: var(--sp-8) var(--sp-6) var(--sp-8) var(--sp-10); border-radius: var(--radius-md); background: var(--fill-hover); }
+.ws-editor-icon { flex: 0 0 16px; color: var(--cc-text-faint); }
+.ws-editor-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.ws-editor-name { color: var(--cc-text); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-editor-path { color: var(--cc-text-faint); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-editor-row.is-missing .ws-editor-path { color: var(--cc-warn, var(--cc-text-dim)); }
+.ws-editor-remove { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 999px; background: transparent; color: var(--cc-text-dim); font-size: 18px; line-height: 1; cursor: pointer; }
+.ws-editor-remove:hover { background: color-mix(in srgb, var(--cc-err-vivid) 14%, transparent); color: var(--cc-err-text); }
+.ws-editor-add { display: flex; align-items: center; justify-content: center; gap: var(--sp-6); width: 100%; padding: var(--sp-8); border: var(--hairline) dashed var(--cc-border, color-mix(in srgb, var(--cc-text) 22%, transparent)); border-radius: var(--radius-md); background: transparent; color: var(--cc-text); font: inherit; font-size: var(--text-sm); cursor: pointer; }
+.ws-editor-add:hover { background: var(--fill-hover); }
+.ws-editor-add svg { color: var(--cc-text-dim); }
 /* 恢复/接管时的权限改选下拉：跟随所在操作条排布（终端封面列 / 发送错误行）。
    background/border 必须显式写中性：在 compose 里会被 `.chat-compose button` 的
    accent 皮染成绿底，与提示条的中性灰和接管钮的红描边撞色（用户实拍反馈）。 */
@@ -4175,19 +4189,11 @@ select.ns-input {
 .nsp-where .chat-model .chat-model-button { height: var(--btn-h-lg); border-radius: var(--radius-md); background: var(--fill-hover); font-size: var(--text-sm); font-weight: var(--fw-semibold); }
 .nsp-where .chat-model .chat-model-button:hover:not(:disabled, [aria-disabled="true"]), .nsp-where .chat-model .chat-model-button[aria-expanded="true"] { background: var(--fill-selected); }
 .nsp-where .chat-model-menu { bottom: auto; top: calc(100% + var(--sp-8)); }
-/* 和同一行的目录、打开方式按钮同高同圆角，只是不铺底：没点亮时是描边，点亮才上选中色。 */
-.nsp-where > .wt-opt-toggle { height: var(--btn-h-lg); border-radius: var(--radius-md); font-size: var(--text-sm); }
-/* 新建页的对齐线（按视觉内容算，visual/ 截图量过）：输入框与 worktree 卡片的外框同宽；
-   框内外的内容都落在离外框 20px 的一条竖线上——文件夹图标、勾选方框、worktree 卡片里的标签、
-   输入框的文字、Agent 胶囊的图标、「最近会话」标题与各行图标；目录名与勾选文字落在再往右 20px 的第二条线上。
-   「在新 worktree 里开」对齐的是目录按钮里的内容而不是按钮的浅色底板：只对齐底板时方框比图标凸出 10px、
-   文字偏左 11px，眼睛看着仍是歪的（2026-11-11 leader 两次实拍，关卡 C 驳回）。
-   --nsp-inset = 按钮外边距 + 内边距；方框做成与图标同宽 14px、间距同为 --sp-6，文字就落在目录名同一竖线上。 */
+/* 新建页的对齐线（按视觉内容算，visual/ 截图量过）：框内外的内容都落在离外框 20px 的一条竖线上——
+   文件夹图标、输入框的文字、Agent 胶囊的图标、「最近会话」标题与各行图标。
+   --nsp-inset = 按钮外边距 + 内边距。 */
 .nsp-center { --nsp-inset: calc(var(--sp-10) * 2); }
-.nsp-center > .wt-opt { margin-left: 0; margin-right: 0; }
 /* 胶囊里的图标与上方工作区名、下方输入框文字对齐到同一条竖线。 */
-/* 卡片有一圈细线，内边距扣掉它，标签才正好落在对齐线上（细线在排版里实测占 1px，高分屏也是）。 */
-.nsp-center > .wt-opt .wt-opt-body { padding: var(--sp-12) calc(var(--nsp-inset) - 1px); }
 .nsp-ws-btn { display: inline-flex; align-items: center; gap: var(--sp-6); max-width: 360px; height: var(--btn-h-lg); padding: 0 var(--sp-10); border: 0; border-radius: var(--radius-md); color: var(--cc-text); background: var(--fill-hover); font: inherit; font-size: var(--text-sm); font-weight: var(--fw-semibold); cursor: pointer; transition: background var(--dur-fast) var(--ease-in-out); }
 .nsp-ws-btn:hover, .nsp-ws-btn.open { background: var(--fill-selected); }
 .nsp-ws-btn.is-empty { color: var(--cc-text-dim); font-weight: var(--fw-medium); }
@@ -9306,57 +9312,6 @@ pre.chat-md-plain {
   background: transparent;
 }
 
-/* ── 包 5：新建会话「在新 worktree 里开」与会话页 setup 进度条 ── */
-.wt-opt { display: flex; flex-direction: column; gap: var(--sp-6); margin: var(--sp-6) 0; font-size: var(--text-xs); color: var(--cc-text-dim); }
-.wt-opt-toggle { display: inline-flex; align-items: center; gap: var(--sp-6); width: fit-content; height: var(--btn-h-md); padding: 0 var(--sp-10); border: 0; border-radius: var(--radius-full); background: transparent; box-shadow: inset 0 0 0 var(--hairline) var(--cc-border); color: var(--cc-text-dim); font: inherit; font-size: var(--text-xs); cursor: pointer; transition: background var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out); }
-.wt-opt-toggle:hover:not(:disabled) { background: var(--fill-hover); color: var(--cc-text); }
-/* 点亮：选中色铺底，与新建页选中的项目芯片同一种「选中」。 */
-.wt-opt-toggle.is-on, .wt-opt-toggle.is-on:hover:not(:disabled) { background: var(--cc-accent); box-shadow: none; color: var(--cc-on-accent); }
-.wt-opt-toggle:disabled { opacity: .5; cursor: default; }
-/* 方框下移 1px：中文字的墨迹重心比行盒中线低，量出来方框中心比文字中心高 1px。 */
-.wt-opt-body { display: flex; flex-direction: column; gap: var(--sp-8); padding: var(--sp-10) var(--sp-12); border: var(--hairline) solid transparent; border-radius: var(--radius-md); background: var(--cc-panel-raised); box-shadow: var(--shadow-card); }
-.wt-opt-fields { display: flex; gap: var(--sp-8); flex-wrap: wrap; }
-.wt-opt-field { display: flex; flex-direction: column; gap: var(--sp-3); flex: 1 1 140px; min-width: 0; }
-.wt-opt-label { color: var(--cc-text-faint); }
-.wt-opt-input { height: var(--btn-h-md); box-sizing: border-box; padding: 0 var(--sp-8); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-md); background: transparent; color: var(--cc-text); font: inherit; min-width: 0; }
-.wt-opt-input:focus { outline: none; border-color: var(--cc-accent); }
-.wt-opt-meta { display: flex; flex-wrap: wrap; gap: var(--sp-4) var(--sp-10); color: var(--cc-text-faint); }
-.wt-opt-path { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wt-opt-warn { display: flex; align-items: center; gap: var(--sp-8); flex-wrap: wrap; color: var(--cc-warn-text); }
-.wt-opt-btn { height: var(--btn-h-sm); padding: 0 var(--sp-8); border: var(--hairline) solid; border-radius: var(--radius-sm); font: inherit; font-size: var(--text-xs); cursor: pointer; white-space: nowrap; }
-.wt-opt-btn:is(:disabled, [aria-disabled="true"]) { opacity: .5; cursor: default; }
-/* 警告行里的修复动作（「改用 login-form-2」）是这条警告唯一的出路，给次级按钮的底色：
-   并进幽灵按钮规则后它是灰字、无底无边，比旁边的琥珀色警告还弱一档，看不出能点。
-   写成 button.xxx 是为了压过文件末尾幽灵按钮那条 .wt-opt-btn（同特异度靠后者赢）。 */
-.wt-opt-warn button.wt-opt-btn { background: var(--fill-selected); color: var(--cc-text); }
-.wt-opt-warn button.wt-opt-btn:hover:not(:disabled, [aria-disabled="true"]) { background: var(--fill-selected-hover); color: var(--cc-text); }
-/* 跟消息列走：它在 .chat-scroll 外面，左右外边距照抄滚动区的留白算式。原来是固定 14px，
-   1280 宽时比消息列左右各凸出 22（254–1018 对 276–995），窗口越宽越长，2560 宽时横贯两千像素。
-   内边距 16 与列内各卡片同一条内容线。 */
-.wt-setup { margin: 0 max(34px, calc((100% - var(--chat-col)) / 2)) var(--sp-6); padding: var(--sp-8) var(--sp-16); border: var(--hairline) solid transparent; border-radius: var(--radius-md); font-size: var(--text-xs); color: var(--cc-text-dim); background: var(--fill-hover); }
-@media (max-width: 680px) { .wt-setup { margin-left: max(12px, env(safe-area-inset-left, 0px)); margin-right: max(12px, env(safe-area-inset-right, 0px)); } }
-.wt-setup.is-err { border-color: color-mix(in srgb, var(--cc-err-vivid) 70%, transparent); }
-.wt-setup.is-warn { border-color: color-mix(in srgb, var(--cc-warn-vivid) 70%, transparent); }
-.wt-setup-row { display: flex; align-items: center; gap: var(--sp-8); flex-wrap: wrap; }
-.wt-setup-label { color: var(--cc-text); }
-.wt-setup.is-err .wt-setup-label { color: var(--cc-fail-text); }
-.wt-setup-detail { color: var(--cc-text-faint); }
-.wt-setup-actions { display: inline-flex; gap: var(--sp-6); margin-left: auto; flex-wrap: wrap; }
-.wt-setup-progress { position: relative; height: 2px; margin-top: var(--sp-6); overflow: hidden; border-radius: 1px; background: var(--cc-border); }
-.wt-setup-progress span { position: absolute; top: 0; bottom: 0; width: 30%; background: var(--cc-brand-line); animation: wt-setup-indet var(--dur-indet) var(--ease-out) infinite; }
-@keyframes wt-setup-indet { 0% { left: -30%; } 100% { left: 100%; } }
-@media (prefers-reduced-motion: reduce) { .wt-setup-progress span { animation: none; left: 0; width: 100%; opacity: .5; } }
-.wt-setup-error { margin-top: var(--sp-4); color: var(--cc-fail-text); }
-.wt-setup-log { max-height: 200px; margin: var(--sp-6) 0 0; padding: var(--sp-6) var(--sp-8); overflow: auto; border-radius: var(--radius-sm); background: var(--cc-code-bg); color: var(--cc-text-dim); font-family: var(--cc-mono); font-size: var(--text-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
-.wt-trust { width: 460px; }
-.wt-trust-body { display: flex; flex-direction: column; gap: var(--sp-8); }
-.wt-trust-title { margin: 0; font-size: var(--text-base); font-weight: var(--fw-semibold); color: var(--cc-text); }
-.wt-trust-text { margin: 0; color: var(--cc-text-dim); font-size: var(--text-xs); }
-/* 脚本是代码：用下沉的代码底，不用「对话框底色 + 描边」再画一张卡（卡里套卡，浅色下白框压白底）。 */
-.wt-trust-script { max-height: 240px; margin: 0; padding: var(--sp-8) var(--sp-10); overflow: auto; border: 0; border-radius: var(--radius-md); background: var(--cc-code-bg); color: var(--cc-text); font-family: var(--cc-mono); font-size: var(--text-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
-.wt-trust-note { margin: 0; color: var(--cc-text-faint); font-size: var(--text-xs); }
-.wt-trust-actions { display: flex; justify-content: flex-end; gap: var(--sp-8); }
-.wt-trust-actions .wt-opt-btn { height: var(--btn-h-md); padding: 0 var(--sp-12); }
 .chat-sidebar-wt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-faint); font-size: var(--text-xs); }
 .chat-sidebar-wt::before { content: "⑂ "; }
 /* 侧栏会话行的 PR / CI 与改动数（UI 优化 #54）：跟在工作区名后，工作区名先省略、它不让位。
@@ -9375,7 +9330,6 @@ pre.chat-md-plain {
 .chat-sidebar-diff { display: inline-flex; gap: var(--sp-2); }
 .chat-sidebar-add { color: var(--cc-ok-text); }
 .chat-sidebar-del { color: var(--cc-fail-text); }
-.wt-prefix-input { width: 140px; height: 28px; }
 
 /* ===== 弹出菜单：一份外壳 + 一份条目（UI 调研 sys4）=====
    此前对话窗里五种菜单各写一套：路径右键菜单 6px 圆角 + 11.5px 字 + 写死阴影，标题栏菜单 12px + 13px，
@@ -9409,14 +9363,14 @@ pre.chat-md-plain {
    - 主按钮只有一种：--cc-accent 底配 --cc-on-accent（深色青柠底墨字，浅色墨底青柠字）。
      此前同一个窗里有三种主按钮写法，分不清主动作；每个视图最多放一个。
    - 次级：--fill-selected 底、无描边（.ns-btn 与它同一条规则）；幽灵：透明底、弱一档字色，悬停补 --fill-hover
-     （.wt-opt-btn / .nsp-note-btn / 审阅条 / diff 评论按钮原本各写一份同样的配色，并进来）。
+     （.nsp-note-btn / 审阅条 / diff 评论按钮原本各写一份同样的配色，并进来）。
      描边保留为透明：组件里按 border-box 算过的高度不变。
    - 按下统一缩到 .98；禁用统一变淡。减少动效时不缩放。
    灵动岛 .isl-btn 是固定黑底的系统浮层，白色胶囊是它自己的材质，不走这里。 */
 .btn-secondary:is(button, a), .ns-btn { border-color: transparent; background: var(--fill-selected); color: var(--cc-text); }
 .btn-secondary:is(button, a):hover:not(:disabled), .ns-btn:hover:not(:disabled) { background: var(--fill-selected-hover); }
-.btn-ghost:is(button, a), .wt-opt-btn, .nsp-note-btn, .chat-review-bar button, .chat-diff-cmt-actions button { border-color: transparent; background: transparent; color: var(--cc-text-dim); }
-.btn-ghost:is(button, a):hover:not(:disabled), .wt-opt-btn:hover:not(:disabled, [aria-disabled="true"]), .nsp-note-btn:hover:not(:disabled, [aria-disabled="true"]),
+.btn-ghost:is(button, a), .nsp-note-btn, .chat-review-bar button, .chat-diff-cmt-actions button { border-color: transparent; background: transparent; color: var(--cc-text-dim); }
+.btn-ghost:is(button, a):hover:not(:disabled), .nsp-note-btn:hover:not(:disabled, [aria-disabled="true"]),
 .chat-review-bar button:hover:not(:disabled), .chat-diff-cmt-actions button:hover:not(:disabled) { background: var(--fill-hover); color: var(--cc-text); }
 /* 主按钮写在次级/幽灵之后：组合在 .chat-review-bar button 这类幽灵基类上时，同特异度靠后者赢。 */
 .btn-primary:is(button, a) { border-color: transparent; background: var(--cc-accent); color: var(--cc-on-accent); font-weight: var(--fw-medium); }

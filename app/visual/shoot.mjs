@@ -60,7 +60,6 @@ const DESKTOP_SCENES = [
   { scene: "settings-search", sel: ".main-body.is-searching" },
   { scene: "settings-noresults", sel: ".settings-noresults" },
   { scene: "newsession-page", sel: ".nsp-composer" },
-  { scene: "newsession-page-wt", sel: ".wt-opt-body" },
   // 欢迎页插图已换成对话窗样张（UI 优化 #36），旧的 .obm-panel 不复存在。
   { scene: "onboarding", sel: ".obm-chat" },
 ];

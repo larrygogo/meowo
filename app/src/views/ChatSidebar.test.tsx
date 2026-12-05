@@ -653,9 +653,12 @@ describe("ChatSidebar", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "搜索" }), { target: { value: "" } });
     fireEvent.click(screen.getByText("C:/w/meowo"));
     expect(invoke).toHaveBeenCalledWith("open_new_session_window", { cwd: "C:/w/meowo", provider: undefined });
-    // 「添加工作区…」（对照 Kimi）：系统目录框选一个没开过会话的目录，直接带着它去新建会话。
+    // 「添加工作区…」出两条路：新建虚拟工作区，或「打开文件夹…」（对照 Kimi）——系统目录框选一个
+    // 没开过会话的目录，直接带着它去新建会话。
     dialogOpen.mockResolvedValueOnce("D:/new-project");
     fireEvent.click(screen.getByRole("button", { name: "添加工作区…" }));
+    expect(await screen.findByRole("menuitem", { name: "新建工作区…" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: "打开文件夹…" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("open_new_session_window", { cwd: "D:/new-project", provider: undefined }));
     expect(dialogOpen).toHaveBeenCalledWith({ directory: true });
     fireEvent.click(screen.getAllByRole("button", { name: "选项" })[1]);

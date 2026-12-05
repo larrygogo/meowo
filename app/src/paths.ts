@@ -56,10 +56,19 @@ export function tildePath(cwd: string): string {
   return m ? "~" + cwd.slice(m[0].length) : cwd;
 }
 
+/** 虚拟工作区的中枢目录显示成工作区名字（workspaces.ts 加载时注册，避免两个模块互相导入）。 */
+let nameOverride: ((cwd: string) => string | null) | null = null;
+export function registerFolderNameOverride(fn: (cwd: string) => string | null) {
+  nameOverride = fn;
+}
+
 /** cwd 末段目录名作展示，完整路径进 title。与贴纸 stk-repo 同款。
- *  主目录不取末段——那是用户名，当「仓库名」读毫无意义（7B-6）。 */
+ *  主目录不取末段——那是用户名，当「仓库名」读毫无意义（7B-6）。
+ *  虚拟工作区的中枢目录（`~/.meowo/workspaces/xbot-1a2b3c`）显示工作区名字，不显示目录名。 */
 export function folderName(cwd: string | null): string {
   if (!cwd) return "";
+  const named = nameOverride?.(cwd);
+  if (named) return named;
   if (isHomeDir(cwd)) return "~";
   return cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
 }
