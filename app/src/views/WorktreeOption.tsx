@@ -69,6 +69,7 @@ export function WorktreeOption({ choice, disabled, part = "all" }: { choice: Wor
             <div className="wt-opt-meta" data-testid="wt-meta">
               <span>{t.wtnew.base(p.base)}</span>
               <span className="wt-opt-path" data-tip={p.path}>{t.wtnew.path(p.path)}</span>
+              {(p.repos?.length ?? 0) > 0 && <span data-testid="wt-repos">{t.wtnew.repos(p.repos)}</span>}
               {p.hasSetup && <span>{t.wtnew.hasSetup}</span>}
               {p.subDir && !p.subDirMissing && <span>{t.wtnew.subDir(p.subDir)}</span>}
             </div>

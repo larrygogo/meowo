@@ -38,4 +38,8 @@ subDir: string | null,
  * 这个子目录在基点里没有（只在本地、没提交的目录）：新 worktree 里不会有它，会话退回根目录，
  * 预览里先说明。
  */
-subDirMissing: boolean, };
+subDirMissing: boolean, 
+/**
+ * 选的是虚拟工作区时，会各建一个 worktree 的仓库名（按工作区里的顺序）；单个仓库时为空。旧后端不下发。
+ */
+repos: Array<string>, };

@@ -258,6 +258,7 @@ export const ENTRIES: ErrorEntry[] = [
   // ── 已合并 worktree 的清理（worktree.rs）。判定原因码前端另有展示文案，这里兜删除时的失败 ──
   { m: "worktree/busy", exact: true, zh: "目录还被占用（可能有终端停在里面），什么都没删", en: "The folder is still in use (maybe a terminal is open in it). Nothing was deleted." },
   { m: "worktree/no_cwd", exact: true, zh: "这个会话没有记录工作目录", en: "This session has no working folder on record" },
+  { m: "worktree/workspace_no_repo", exact: true, zh: "这个工作区里没有 git 仓库", en: "This workspace has no git repository" },
   { m: "worktree/not_repo", exact: true, zh: "这个目录不在 git 仓库里", en: "This folder isn't in a git repository" },
   { m: "worktree/not_worktree", exact: true, zh: "这是仓库主目录，不是 worktree", en: "This is the main checkout, not a worktree" },
   { m: "worktree/dir_missing", exact: true, zh: "目录已经不在了", en: "The folder is already gone" },

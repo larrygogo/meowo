@@ -203,6 +203,20 @@ pub(crate) fn create_in(root: &Path, name: &str, dirs: &[String], now: i64) -> R
     Ok(to_dto(&hub, &manifest))
 }
 
+/// worktree 层（`~/.meowo/worktrees/<中枢目录名>/<用途>/`）的登记与说明：目录换成这一层里各仓库的
+/// worktree，记下所属中枢目录。会话 cwd 在这一层时，归组、附加目录、更改面板都按它走（验收 7）。
+pub(crate) fn write_layer(layer: &Path, hub: &Path, name: &str, dirs: Vec<String>, now: i64) -> Result<(), String> {
+    let manifest = Manifest {
+        version: 1,
+        name: name.to_string(),
+        dirs,
+        hub: Some(hub.to_string_lossy().into_owned()),
+        created_at: now,
+    };
+    write_agent_files(layer, &manifest)?;
+    write_manifest(layer, &manifest)
+}
+
 /// 改名、改目录列表。只改登记和说明文件，从不碰实体目录（验收 4：移除目录不删任何东西）。
 pub(crate) fn update_in(root: &Path, hub: &str, name: &str, dirs: &[String]) -> Result<WorkspaceDto, String> {
     let hub_path = PathBuf::from(hub.trim());

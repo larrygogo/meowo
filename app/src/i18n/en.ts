@@ -381,6 +381,7 @@ export const en: Dict = {
     notRepo: "This folder isn't in a git repository",
     hasSetup: "Setup runs in the background after creation",
     subDir: (dir: string) => `Session opens in ${dir}`,
+    repos: (names: readonly string[]) => `One worktree each for ${names.join(", ")}`,
     subDirMissing: (dir: string) => `${dir} doesn't exist in the new worktree, so it opens at the root`,
     creating: "Creating worktree…",
     tag: "worktree",

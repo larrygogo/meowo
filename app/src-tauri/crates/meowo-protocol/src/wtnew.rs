@@ -38,6 +38,9 @@ pub struct WorktreePreviewDto {
     /// 预览里先说明。
     #[serde(default)]
     pub sub_dir_missing: bool,
+    /// 选的是虚拟工作区时，会各建一个 worktree 的仓库名（按工作区里的顺序）；单个仓库时为空。旧后端不下发。
+    #[serde(default)]
+    pub repos: Vec<String>,
 }
 
 /// setup 脚本的进度。`state`：needs_trust | running | ok | failed | timeout | stopped | skipped。

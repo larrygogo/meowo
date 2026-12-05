@@ -12,6 +12,7 @@
 
 pub(crate) mod config;
 pub(crate) mod copy;
+mod multi;
 pub(crate) mod origin;
 pub(crate) mod setup;
 
@@ -334,6 +335,9 @@ pub(crate) fn preview(
     req: &Request,
     opts: &Options,
 ) -> Result<WorktreePreviewDto, String> {
+    if let Some(ws) = multi::Workspace::of(dir) {
+        return multi::preview(&ws, req, opts);
+    }
     let repo = repo_of(dir)?;
     let (base_ref, base) = base_of(&repo);
     let sub_dir = sub_dir_of(dir);
@@ -389,6 +393,7 @@ pub(crate) fn preview(
         has_setup,
         sub_dir,
         sub_dir_missing,
+        repos: Vec::new(),
     })
 }
 
@@ -410,35 +415,16 @@ pub(crate) fn create(
     trusted: &dyn Fn(&str, &str) -> bool,
     on_change: Arc<dyn Fn(&str) + Send + Sync>,
 ) -> Result<WorktreeCreateDto, String> {
+    if let Some(ws) = multi::Workspace::of(dir) {
+        return multi::create(&ws, req, opts, trusted, on_change);
+    }
     let repo = repo_of(dir)?;
     // 先清掉目录已经被手动删掉的 worktree 记录，否则同名分支会被误判成「已在别处检出」。
     let _ = git(&repo.top, &["worktree", "prune"]);
     let plan = plan(&repo, req, opts)?;
     let (base_ref, base) = base_of(&repo);
     let path_s = plan.path.to_string_lossy().into_owned();
-    // --no-track：基点是 origin/main 时 git 默认把新分支的上游设成 origin/main，之后推送、
-    // 领先落后的计数就全对着主分支算了。新分支第一次推送时再设自己的上游。
-    if let Err(stderr) = git(
-        &repo.top,
-        &[
-            "worktree",
-            "add",
-            "--no-track",
-            "-b",
-            &plan.branch,
-            &path_s,
-            &base_ref,
-        ],
-    ) {
-        // add -b 先建分支再建目录（git 2.55 实测：上级路径是个文件时报 could not create leading
-        // directories，分支 b1 却留下了），删掉这个孤儿分支。上级目录交给 git 自己建，这样失败只有一处。
-        // plan 已确认分支原来不存在，这里删的只可能是这次建的。
-        if branch_exists(&repo, &plan.branch) {
-            let _ = git(&repo.top, &["branch", "-D", &plan.branch]);
-        }
-        let _ = git(&repo.top, &["worktree", "prune"]);
-        return Err(format!("worktree/add_failed: {stderr}"));
-    }
+    add_worktree(&repo, &plan.branch, &path_s, &base_ref)?;
 
     // 会话开在 worktree 里的同一子目录。在复制被忽略文件之前判：复制 `apps/web/.env.local` 会顺手建出
     // 基点里没有的 apps/web，那样就和预览的判据（基点里有没有这棵树）对不上了。
@@ -449,10 +435,57 @@ pub(crate) fn create(
         .to_string_lossy()
         .into_owned();
 
+    let (task, report) = populate(&repo, &plan.path, &plan.branch, &base, opts, trusted, on_change);
+    let origin_s = repo.origin.to_string_lossy().into_owned();
+    origin::remember(&path_s, &origin_s);
+    Ok(WorktreeCreateDto {
+        task_id: task.id.clone(),
+        session_cwd,
+        path: path_s,
+        branch: plan.branch,
+        base,
+        origin_root: origin_s,
+        copied: report.copied.len() as u32,
+        copy_skipped: report.skipped.len() as u32,
+        setup: setup::dto(&task),
+    })
+}
+
+/// `git worktree add`，失败时把半途建出的分支删掉。
+fn add_worktree(repo: &Repo, branch: &str, path: &str, base_ref: &str) -> Result<(), String> {
+    // --no-track：基点是 origin/main 时 git 默认把新分支的上游设成 origin/main，之后推送、
+    // 领先落后的计数就全对着主分支算了。新分支第一次推送时再设自己的上游。
+    if let Err(stderr) = git(
+        &repo.top,
+        &["worktree", "add", "--no-track", "-b", branch, path, base_ref],
+    ) {
+        // add -b 先建分支再建目录（git 2.55 实测：上级路径是个文件时报 could not create leading
+        // directories，分支 b1 却留下了），删掉这个孤儿分支。上级目录交给 git 自己建，这样失败只有一处。
+        // plan 已确认分支原来不存在，这里删的只可能是这次建的。
+        if branch_exists(repo, branch) {
+            let _ = git(&repo.top, &["branch", "-D", branch]);
+        }
+        let _ = git(&repo.top, &["worktree", "prune"]);
+        return Err(format!("worktree/add_failed: {stderr}"));
+    }
+    Ok(())
+}
+
+/// 新 worktree 建好之后：复制被忽略的文件、登记并按配置启动 setup。
+fn populate(
+    repo: &Repo,
+    path: &Path,
+    branch: &str,
+    base: &str,
+    opts: &Options,
+    trusted: &dyn Fn(&str, &str) -> bool,
+    on_change: Arc<dyn Fn(&str) + Send + Sync>,
+) -> (Arc<setup::Task>, copy::CopyReport) {
+    let path_s = path.to_string_lossy().into_owned();
     let cfg = config::load(&repo.top);
     let rules = copy::Rules::new(&cfg.copy);
     let files = copy::plan(&repo.top, &rules);
-    let report = copy::copy_files(&repo.top, &plan.path, &files, copy::MAX_TOTAL_BYTES);
+    let report = copy::copy_files(&repo.top, path, &files, copy::MAX_TOTAL_BYTES);
 
     let (task_id, seq) = new_task_id();
     let log_path = opts.log_dir.join(format!("{task_id}.log"));
@@ -461,8 +494,8 @@ pub(crate) fn create(
     for (k, v) in [
         ("MEOWO_ROOT_PATH", origin_s.clone()),
         ("MEOWO_WORKTREE_PATH", path_s.clone()),
-        ("MEOWO_BRANCH", plan.branch.clone()),
-        ("MEOWO_BASE_REF", base.clone()),
+        ("MEOWO_BRANCH", branch.to_string()),
+        ("MEOWO_BASE_REF", base.to_string()),
         // Cursor / Conductor 脚本里常用的名字，兼容它们的配置时脚本不用改。
         ("ROOT_WORKTREE_PATH", origin_s.clone()),
         ("CONDUCTOR_ROOT_PATH", origin_s.clone()),
@@ -473,7 +506,7 @@ pub(crate) fn create(
     let task = Arc::new(setup::Task {
         id: task_id,
         seq,
-        path: plan.path.clone(),
+        path: path.to_path_buf(),
         repo_key,
         config_root: repo.top.clone(),
         log_path,
@@ -497,18 +530,7 @@ pub(crate) fn create(
     write_copy_log(&task.log_path, &report);
     setup::register(task.clone());
     arm(&task, &cfg, &opts.shells, trusted, on_change);
-    origin::remember(&path_s, &origin_s);
-    Ok(WorktreeCreateDto {
-        task_id: task.id.clone(),
-        session_cwd,
-        path: path_s,
-        branch: plan.branch,
-        base,
-        origin_root: origin_s,
-        copied: report.copied.len() as u32,
-        copy_skipped: report.skipped.len() as u32,
-        setup: setup::dto(&task),
-    })
+    (task, report)
 }
 
 fn write_copy_log(log: &Path, report: &copy::CopyReport) {

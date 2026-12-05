@@ -473,6 +473,7 @@ export const zh = {
     notRepo: "这个目录不在 git 仓库里",
     hasSetup: "创建完成后在后台运行 setup",
     subDir: (dir: string) => `会话将在子目录 ${dir} 中打开`,
+    repos: (names: readonly string[]) => `为 ${names.join("、")} 各建一个 worktree`,
     subDirMissing: (dir: string) => `新分支里没有 ${dir}，会话在根目录打开`,
     creating: "正在创建 worktree…",
     tag: "worktree",

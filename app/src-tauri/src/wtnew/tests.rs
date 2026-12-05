@@ -1024,3 +1024,81 @@ fn 标记完成时趁目录还在记下原项目() {
     );
     assert_eq!(store.session_origin_root(in_main).unwrap(), None, "主检出不是 worktree，不记");
 }
+
+// ═══ 虚拟工作区：每个仓库各建同名分支 worktree，集中在一层 ═══
+
+/// 沙箱里：`app`（带远端）、`api`（只有本地提交）、`notes`（不是仓库），挂进一个虚拟工作区。
+fn workspace_fixture() -> (Fx, PathBuf, PathBuf, PathBuf) {
+    let fx = fixture("ws");
+    let api = fx.root().join("api");
+    StdCommand::new("git").args(["init", "-q", "-b", "main"]).arg(&api).output().unwrap();
+    run(&api, &["config", "user.name", "t"]);
+    run(&api, &["config", "user.email", "t@t"]);
+    std::fs::write(api.join("b.txt"), "b\n").unwrap();
+    run(&api, &["add", "."]);
+    run(&api, &["commit", "-qm", "init"]);
+    let notes = fx.root().join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let dirs: Vec<String> = [&fx.main, &api, &notes].iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let ws = crate::workspace::create_in(&fx.root().join("meowo").join("workspaces"), "全栈", &dirs, 1).unwrap();
+    let hub = PathBuf::from(ws.hub);
+    (fx, api, notes, hub)
+}
+
+#[test]
+fn 虚拟工作区_每个仓库各建同名分支_worktree_集中放在一层_会话归回工作区() {
+    let (fx, _api, notes, hub) = workspace_fixture();
+    let layer = fx.root().join("meowo").join("worktrees").join(hub.file_name().unwrap()).join("feat");
+
+    let p = preview(&hub, &req(Some("feat"), None), &fx.opts()).unwrap();
+    assert_eq!(p.repos, vec!["app".to_string(), "api".to_string()], "不是仓库的 notes 不建 worktree");
+    assert_eq!(PathBuf::from(&p.path), layer);
+    assert_eq!(p.repo_name, "全栈");
+    assert_eq!(p.base, "origin/main, HEAD", "各仓基点去重后列出");
+
+    let dto = create(&hub, &req(Some("feat"), None), &fx.opts(), &never, quiet()).unwrap();
+    assert_eq!(PathBuf::from(&dto.path), layer);
+    assert_eq!(dto.session_cwd, dto.path, "会话开在 worktree 层");
+    assert_eq!(PathBuf::from(&dto.origin_root), hub);
+    for repo in ["app", "api"] {
+        assert_eq!(run(&layer.join(repo), &["symbolic-ref", "--short", "HEAD"]), "meowo/feat", "{repo}");
+    }
+    assert!(layer.join("app").join(".env").is_file(), "各仓被忽略的 .env 照样复制");
+
+    let m = crate::workspace::read_manifest(&layer).expect("worktree 层有登记");
+    assert_eq!(m.hub.as_deref().map(PathBuf::from), Some(hub.clone()));
+    let expect: Vec<String> = [layer.join("app"), layer.join("api"), notes.clone()]
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(m.dirs, expect, "仓库换成新 worktree，非仓库原样挂着，顺序不变");
+    assert_eq!(crate::workspace::grant_dirs(Some(&dto.path)).len(), 3);
+    assert!(std::fs::read_to_string(layer.join("AGENTS.md")).unwrap().contains(&layer.join("api").to_string_lossy().into_owned()));
+    assert_eq!(meowo_protocol::workspace::owner(&dto.path).map(|o| o.1), Some("全栈".to_string()));
+    assert_eq!(origin::origin_root_of(&layer), Some(hub.clone()), "侧栏把 worktree 会话归到工作区那组");
+    assert_eq!(origin::origin_root_of(&hub), None, "中枢目录自己不是 worktree");
+
+    // 再建同名：用户填的名撞了报错（同单仓：分支已检出先报）；自动名直接加 -2。
+    let err = create(&hub, &req(Some("feat"), None), &fx.opts(), &never, quiet()).unwrap_err();
+    assert!(err.starts_with("worktree/branch_checked_out:"), "{err}");
+    let a = create(&hub, &req(None, None), &fx.opts(), &never, quiet()).unwrap();
+    let b = create(&hub, &req(None, None), &fx.opts(), &never, quiet()).unwrap();
+    assert!(a.path.ends_with("auto") && b.path.ends_with("auto-2"), "{} {}", a.path, b.path);
+    assert_eq!(b.branch, "meowo/auto-2");
+    // worktree 层不能再套一层。
+    assert!(multi::Workspace::of(&layer).is_none());
+}
+
+#[test]
+fn 虚拟工作区_有一个仓库建不成就全部撤掉() {
+    let (fx, api, _notes, hub) = workspace_fixture();
+    // plan 查不出的失败：api 里已有分支 `meowo`，`meowo/x` 在它那里建不出来（引用目录和文件冲突）；
+    // app 先建成，轮到 api 时失败。
+    run(&api, &["branch", "meowo"]);
+    let err = create(&hub, &req(None, Some("meowo/x")), &fx.opts(), &never, quiet()).unwrap_err();
+    assert!(err.starts_with("worktree/add_failed"), "{err}");
+    let under = fx.root().join("meowo").join("worktrees").join(hub.file_name().unwrap());
+    assert_eq!(std::fs::read_dir(&under).map(|d| d.count()).unwrap_or(0), 0, "失败后层目录整个撤掉");
+    assert_eq!(run(&fx.main, &["worktree", "list", "--porcelain"]).matches("worktree ").count(), 1, "app 里建好的 worktree 也撤掉");
+    assert!(!ok(&fx.main, &["rev-parse", "--verify", "--quiet", "refs/heads/meowo/x"]), "app 里这次建的分支也删掉");
+}

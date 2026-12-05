@@ -18,6 +18,11 @@ use std::time::{Duration, Instant};
 
 /// 推算 `cwd` 的主检出根目录。不在 linked worktree 里返回 None。
 pub(crate) fn origin_root_of(cwd: &Path) -> Option<PathBuf> {
+    // 虚拟工作区的 worktree 层（登记里带 hub）：原项目就是中枢目录，会话归到工作区那一组。
+    if let Some((hub, _)) = meowo_protocol::workspace::owner(&cwd.to_string_lossy()) {
+        let is_layer = !crate::worktree::norm(Path::new(&hub)).eq(&crate::worktree::norm(cwd));
+        return (is_layer && Path::new(&hub).is_dir()).then(|| PathBuf::from(hub));
+    }
     let mut dir = cwd;
     loop {
         let dot_git = dir.join(".git");
