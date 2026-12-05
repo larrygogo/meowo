@@ -381,8 +381,11 @@ pub(crate) async fn write_managed_terminal(
                 dim: frame.cursor_dim,
             };
             let read = meowo_agent::composer::read(&frame.lines, Some(cursor), &spec)?;
+            // 折行的长句读出来是「不完整」（分不清是折行还是真截断），这时用画面文字比：真截断、粘贴占位
+            // 都和按键还原对不上，照样不记（typed_input::same_text）。
             match read.draft {
                 Some(meowo_agent::composer::Draft::Complete(text)) if !read.empty && read.alt_mode.is_none() => Some(text),
+                Some(meowo_agent::composer::Draft::Incomplete(_)) if !read.empty && read.alt_mode.is_none() => Some(read.text),
                 _ => None,
             }
         };

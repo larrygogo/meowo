@@ -119,6 +119,14 @@ fn normalize(text: &str) -> String {
     text.replace("\r\n", "\n").lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
+/// 输入框画面与按键还原是不是同一句话：去掉全部空白再比。长句在输入框里会折行（中文折行处没有空格，
+/// 英文折行处的空格被吃掉），按字比会把正常的长理由拒掉（redteam-5 实测）；空白不改变答复的意思。
+fn same_text(shown: &str, typed: &str) -> bool {
+    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let typed = squash(typed);
+    !typed.is_empty() && squash(shown) == typed
+}
+
 fn with<T>(session_id: i64, f: impl FnOnce(&mut Typed) -> T) -> T {
     let mut map = TYPED.lock().unwrap_or_else(|p| p.into_inner());
     f(map.get_or_insert_with(HashMap::new).entry(session_id).or_default())
@@ -141,7 +149,7 @@ pub(crate) fn feed(db: &Path, session_id: i64, data: &str, composer: impl FnOnce
     if header.provider != "claude" || header.cc_session_id.is_empty() {
         return;
     }
-    if composer().is_none_or(|shown| normalize(&shown) != normalize(&line)) {
+    if composer().is_none_or(|shown| !same_text(&shown, &line)) {
         return;
     }
     if let Some(say) = meowo_reporter::lead::answer_typed_line(header.cwd.as_deref(), &header.cc_session_id, &line) {
@@ -187,6 +195,14 @@ mod tests {
         assert_eq!(t.feed("\u{1b}[200~第二轮意见汇总\r通过\r其余见附件\u{1b}[201~"), None);
         assert_eq!(t.feed("通过\r"), None, "正文带回车的一次写入也不算按回车");
         assert_eq!(t.feed("\r").as_deref(), Some("第二轮意见汇总\n通过\n其余见附件通过\n"));
+    }
+
+    #[test]
+    fn wrapped_composer_text_still_matches() {
+        assert!(same_text("驳回：第二张截图里的按钮颜色和设计稿\n不一致需要改回来再验", "驳回：第二张截图里的按钮颜色和设计稿不一致需要改回来再验"));
+        assert!(!same_text("允许", "不允许"), "行内编辑过的仍对不上");
+        assert!(!same_text("驳回：[Pasted text #1]", "驳回：第二张截图不对"));
+        assert!(!same_text("", "   "));
     }
 
     #[test]
