@@ -13,6 +13,7 @@ import { formatBackendError } from "../../i18n/errors";
 import { latestPlan, latestPlanReviewed, PlanPanel } from "./PlanPanel";
 import { collectBackgroundTasks, TasksDockPanel, type BackgroundTask, type TaskProbe } from "./TasksPanel";
 import { TodoListItems, type TodoRow } from "./TodoPanel";
+import { requestOpenSubagent } from "./openSubagent";
 import { LeadGateCard, LeadPanel, LeadPill, useLeadTask, type LeadTaskState } from "./LeadPanel";
 import { ASSUME_LIVE, type SessionLive } from "./toolState";
 import type { PanelState } from "./panelTabs";
@@ -255,7 +256,8 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
     : panel === "tasks" && backgroundTasks.bash.length > 0
       ? <TasksDockPanel key="bash" title={t.chat.tasksBackground} icon={<TerminalPillIcon className="dock-work-title-icon" />} tasks={backgroundTasks.bash} onClose={close} />
     : panel === "subagents" && backgroundTasks.subagents.length > 0
-      ? <TasksDockPanel key="subagents" title={t.chat.tasksSubagents} icon={<SparklesPillIcon className="dock-work-title-icon" />} tasks={backgroundTasks.subagents} onClose={close} probe={probeSubagents} />
+      ? <TasksDockPanel key="subagents" title={t.chat.tasksSubagents} icon={<SparklesPillIcon className="dock-work-title-icon" />} tasks={backgroundTasks.subagents} onClose={close} probe={probeSubagents}
+          onOpen={(task) => { if (requestOpenSubagent(task.id)) close(); }} />
     : null;
   return (
     <>

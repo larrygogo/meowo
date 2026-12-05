@@ -184,3 +184,23 @@ describe("后台任务", () => {
     expect(screen.getByRole("img", { name: "失败" })).toBeTruthy();
   });
 });
+
+// 2026-12-05 用户：「这个面板里的子任务能不能点一下也能进入看详情」。
+describe("子任务面板的行可点进详情", () => {
+  const tasks: BackgroundTask[] = [{ id: "toolu_a", name: "调查终端会话里的 Lead 现状", meta: null, state: "done", durationMs: 10_000, sortKey: "1" }];
+
+  it("给了 onOpen：整行是按钮，点击、回车都交出这一行", () => {
+    const onOpen = vi.fn();
+    render(<TasksDockPanel title="子任务" icon={<span />} tasks={tasks} onClose={() => {}} onOpen={onOpen} />);
+    const row = screen.getByRole("button", { name: "调查终端会话里的 Lead 现状" });
+    fireEvent.click(row);
+    fireEvent.keyDown(row, { key: "Enter" });
+    expect(onOpen).toHaveBeenCalledTimes(2);
+    expect(onOpen.mock.calls[0][0].id).toBe("toolu_a");
+  });
+
+  it("后台 Bash 面板不给 onOpen：行不可点", () => {
+    render(<TasksDockPanel title="后台任务" icon={<span />} tasks={tasks} onClose={() => {}} />);
+    expect(screen.queryByRole("button", { name: "调查终端会话里的 Lead 现状" })).toBeNull();
+  });
+});

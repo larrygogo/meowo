@@ -6830,6 +6830,12 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .chat-task-row .chat-task-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text); font-weight: var(--fw-medium); }
 .chat-task-meta { flex: 1 1 0%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-dim); }
 .chat-task-time { flex: 0 0 auto; margin-left: auto; color: var(--cc-text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+/* 子任务面板的行可点进详情：整行是命中面，行尾一个箭头说明「点了会进去」。 */
+.chat-task-row.is-openable { margin-inline: calc(-1 * var(--sp-8)); padding-inline: var(--sp-8); border-radius: var(--radius-sm); cursor: pointer; }
+.chat-task-row.is-openable:hover, .chat-task-row.is-openable:active { background: var(--fill-hover); }
+:root[data-im="kbd"] .chat-task-row.is-openable:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.chat-task-go { flex: 0 0 auto; color: var(--cc-text-faint); font-size: calc(17px * var(--cc-ui)); line-height: 1; }
+.chat-task-row.is-openable .chat-task-time { margin-left: auto; }
 .chat-task-spin { display: inline-block; width: 11px; height: 11px; border: 1.5px solid color-mix(in srgb, var(--cc-ok-vivid) 25%, transparent); border-top-color: var(--cc-ok-vivid); border-radius: 50%; animation: spin var(--dur-spin) linear infinite; }
 @media (prefers-reduced-motion: reduce) { .chat-task-spin { animation: none; } }
 /* 停靠面板是从胶囊弹出的 L2 浮层：与输入框同宽、圆角 12、不透明卡面 + 菜单阴影，不用模糊。 */

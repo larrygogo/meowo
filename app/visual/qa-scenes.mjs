@@ -480,6 +480,9 @@ export const QA_SHOTS = [
   { name: "qa-m-settings-theme", page: "mobile", scene: "mobile-settings", size: PHONE, sel: ".remote-settings-subpage", langs: ["zh"], steps: [["click", ".remote-settings-nav >> nth=0"], ["tick", 400]] },
   { name: "qa-m-settings-textsize", page: "mobile", scene: "mobile-settings", size: PHONE, sel: ".remote-settings-subpage", langs: ["zh"], steps: [["click", ".remote-settings-nav >> nth=1"], ["tick", 400]] },
   // 手机子任务整页：点子任务卡推进整页（结论 + 完整过程一起滚），已结束与在跑各一张。
+  // 子任务行与正文左对齐（IMG_2788）；子任务面板点一行进同一个整页。
+  { name: "qa-m-subagent-align", page: "mobile", scene: "mobile-tools-claude-agents", size: PHONE, sel: ".chat-subagent", steps: [...OPEN_FOLDS] },
+  { name: "qa-m-subagents-open", page: "mobile", scene: "mobile-tools-codex-agents-running", size: PHONE, sel: ".m-subagent-page", steps: [["click", ".dock-workbar .ui-pill:has-text(\"子任务\")"], ["click", ".panel-tasks .chat-task-row >> nth=0"], ["tick", 500]], themes: ["dark"] },
   { name: "qa-m-subagent-page", page: "mobile", scene: "mobile-tools-claude-agents", size: PHONE, sel: ".m-subagent-page", steps: [...OPEN_FOLDS, ["click", ".chat-subagent > summary >> nth=0"], ["tick", 500]] },
   { name: "qa-m-subagent-page-running", page: "mobile", scene: "mobile-tools-codex-agents-running", size: PHONE, sel: ".m-subagent-page", steps: [["click", ".chat-subagent > summary >> nth=0"], ["tick", 500]] },
   // Lead 关卡卡片的矮屏：SE 键盘态（375×376）正在写意见 / 焦点在输入框，以及横屏。标题吸顶、选项行 44。

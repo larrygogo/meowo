@@ -14,6 +14,7 @@ import { Icon } from "../../icons/Icon";
 import { icAgents, icChevronLeft } from "../../icons/glyphs.chat";
 import { remoteUi } from "../../remoteMode";
 import { useHistoryLayer } from "../../hooks/useHistoryLayer";
+import { OPEN_SUBAGENT_EVENT, type OpenSubagentDetail } from "./openSubagent";
 import type { ToolCall } from "./toolSteps";
 
 /// 一次子任务委派。子任务的过程不在主 transcript 里（住在 provider 的侧车流），
@@ -134,6 +135,27 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt, conc
   const asPage = remoteUi();
   const [page, setPage] = useState(false);
   useHistoryLayer(page, () => setPage(false), asPage);
+  // 子任务面板点了这一行：手机推整页，桌面就地展开并滚到眼前（见 openSubagent）。
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  const openRef = useRef<() => void>(() => {});
+  openRef.current = () => {
+    if (asPage) setPage(true);
+    else {
+      setOpen(true);
+      detailsRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+    }
+    load();
+  };
+  useEffect(() => {
+    const onOpen = (event: Event) => {
+      const detail = (event as CustomEvent<OpenSubagentDetail>).detail;
+      if (detail?.id !== item.id || detail.handled) return;
+      detail.handled = true;
+      openRef.current();
+    };
+    window.addEventListener(OPEN_SUBAGENT_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_SUBAGENT_EVENT, onOpen);
+  }, [item.id]);
   // 卸载后晚到的拉取结果不得再 setState（同文件 3s 轮询路径用局部 cancelled；
   // onToggle 触发的首次拉取在 effect 之外，只能用 ref）。
   const mountedRef = useRef(true);
@@ -253,7 +275,7 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt, conc
   const title = subagent?.description || item.summary;
   return (
     <>
-    <details className="chat-subagent" data-enter-id={item.id} open={open || undefined} onToggle={(event) => {
+    <details ref={detailsRef} className="chat-subagent" data-enter-id={item.id} open={open || undefined} onToggle={(event) => {
       // 带着记忆里的展开态挂载时浏览器也会派发一次 toggle（next === open），不重复拉取。
       const next = event.currentTarget.open;
       if (next === open) return;

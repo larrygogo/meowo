@@ -4,6 +4,7 @@ import { getSubagentTranscript } from "../../api";
 import { I18nProvider } from "../../i18n";
 import { resetFoldMemory } from "./foldMemory";
 import { SubagentBlock } from "./SubagentBlock";
+import { requestOpenSubagent } from "./openSubagent";
 import type { ToolCall } from "./toolSteps";
 
 vi.mock("../../api", async (importOriginal) => ({
@@ -62,6 +63,28 @@ describe("子任务整页（手机）", () => {
     act(() => { window.dispatchEvent(new PopStateEvent("popstate", { state: null })); });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(view.container.querySelector(".chat-subagent")).not.toBeNull();
+  });
+
+  // 2026-12-05 用户：「这个面板里的子任务能不能点一下也能进入看详情」——面板只发事件，卡自己打开。
+  it("手机：子任务面板点这一行，推进同一个整页", async () => {
+    (globalThis as Record<string, unknown>)[REMOTE_FLAG] = true;
+    mount();
+    let handled = false;
+    act(() => { handled = requestOpenSubagent("toolu_a"); });
+    expect(handled).toBe(true);
+    expect(await screen.findByRole("dialog", { name: "复核边界情况" })).toBeTruthy();
+    expect(requestOpenSubagent("toolu_other")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "返回对话" }));
+    window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+  });
+
+  it("桌面：子任务面板点这一行，就地展开", () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    const view = mount();
+    act(() => { requestOpenSubagent("toolu_a"); });
+    expect(view.container.querySelector("details.chat-subagent")?.hasAttribute("open")).toBe(true);
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("桌面：仍在对话流里就地展开，不推整页", () => {
