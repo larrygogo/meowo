@@ -1061,6 +1061,8 @@ button.stab {
    在线空闲与等你打字都静止、要你按钮决策闪。曾用空心环/方块做形状通道，撤了（见侧栏注释）。 */
 .cstrip-on { background: var(--cc-ok-vivid); opacity: 0.55; }
 .cstrip-running { background: var(--cc-ok-vivid); animation: cstrip-pulse var(--dur-pulse) ease-in-out infinite; }
+/* 后台运行（只剩后台命令）= 运行中的静态版：同色、不呼吸。 */
+.cstrip-background { background: var(--cc-ok-vivid); }
 .cstrip-waiting { background: var(--cc-warn-vivid); }
 .cstrip-pending { background: var(--cc-warn-vivid); animation: cstrip-pulse var(--dur-pulse-slow) ease-in-out infinite; }
 .cstrip-error { background: var(--cc-err-vivid); }
@@ -4894,6 +4896,8 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 /* 尺寸取 8px：150%（本机常见）/100%/200% 缩放下落整物理像素——7px 奇数尺寸在 150% 下取整不对称。 */
 .chat-sidebar-dot { position: absolute; right: -3px; bottom: -2px; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 2px var(--cc-bg); }
 .chat-sidebar-dot.is-running { background: var(--cc-ok-vivid); animation: chat-running-pulse var(--dur-pulse) ease-in-out infinite; }
+/* 后台运行（只剩后台命令）：运行色、不呼吸——不算闲着，但也不是在干活（11-17 与 12-05 两次反馈）。 */
+.chat-sidebar-dot.is-background { background: var(--cc-ok-vivid); }
 .chat-sidebar-dot.is-waiting { background: var(--cc-warn-vivid); }
 .chat-sidebar-dot.is-pending { background: var(--cc-warn-vivid); animation: chat-running-pulse var(--dur-pulse-slow) ease-in-out infinite; }
 .chat-sidebar-dot.is-error { background: var(--cc-err-vivid); }
@@ -9134,6 +9138,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .isl-dots { display: inline-flex; align-items: center; gap: 6px; }
 .isl-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--isl-faint); }
 .isl-dot.is-running { background: var(--isl-ok); animation: isl-pulse var(--dur-pulse) ease-in-out infinite; }
+.isl-dot.is-background { background: var(--isl-ok); }
 .isl-dot.is-pending { background: var(--isl-pending); animation: isl-pulse var(--dur-pulse-slow) ease-in-out infinite; }
 .isl-dot.is-waiting { background: var(--isl-waiting); }
 .isl-dot.is-error { background: var(--isl-err); }
@@ -9144,6 +9149,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 /* 状态文字的颜色 */
 .isl-state { font-size: 12px; font-weight: 500; color: var(--isl-text-2); flex: none; }
 .isl-state.is-running { color: var(--isl-ok); }
+.isl-state.is-background { color: var(--isl-ok); }
 .isl-state.is-pending { color: var(--isl-pending); }
 .isl-state.is-waiting { color: var(--isl-waiting); }
 .isl-state.is-error { color: var(--isl-err); }

@@ -717,6 +717,7 @@ export const en: Dict = {
     liveWorking: "Working",
     liveReplyDone: "Reply finished",
     backgroundOnlyRunning: "Background tasks are still running. You can keep sending messages.",
+    backgroundShellOnlyRunning: "A background command is still running. You can keep sending messages.",
     slashSheetTitle: "Commands",
     slashSheetSearch: "Search commands",
     slashSheetEmpty: "No matching commands",

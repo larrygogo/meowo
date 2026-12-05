@@ -621,7 +621,8 @@ body.remote-ui .remote-session-list .chat-sidebar-meta { font-size: 13px; }
   white-space: nowrap;
   color: var(--cc-text-faint);
 }
-.chat-sidebar-status.is-running { color: var(--cc-ok-text); }
+.chat-sidebar-status.is-running,
+.chat-sidebar-status.is-background { color: var(--cc-ok-text); }
 .chat-sidebar-status.is-waiting,
 .chat-sidebar-status.is-pending,
 .chat-sidebar-status.is-approval { color: var(--cc-warn-text); }

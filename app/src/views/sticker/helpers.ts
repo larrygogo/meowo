@@ -1,7 +1,7 @@
 // 贴纸看板的纯逻辑 helper：行内编辑键盘处理、相对时间、置顶持久化、tab 过滤。
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { Dict } from "../../i18n/zh";
-import { activityTone } from "../../activity";
+import { activityTone, type ActivityTone } from "../../activity";
 import { STAR_KEY, type Item, type Tab } from "./types";
 import { imeComposing } from "../../ime";
 
@@ -144,13 +144,14 @@ export function useStarred(): { starred: Set<string>; toggleStar: (ccSessionId: 
  *  `api.ts` 的 [`activityTone`]，与对话窗侧栏的 `sessionTone`、后端
  *  `session_query.rs` 的 tab_class 共用同一份判定（三处曾各有一套，见那里的注释）。
  *  这里只负责把看板的 `Item` 摊平成阶梯认识的字段。 */
-function activity(l: Item): "pending" | "running" | "waiting" | null {
+function activity(l: Item): ActivityTone | null {
   return activityTone({
     status: l.session.status,
     pendingReview: l.pending_review,
     screenState: l.screen_state,
     screenAssumed: l.screen_assumed,
     busySubagents: l.busy_subagents,
+    busyShells: l.busy_shells,
   });
 }
 
@@ -161,7 +162,7 @@ function activity(l: Item): "pending" | "running" | "waiting" | null {
  *  区分（无 screen_state 回落 DB status 的 assumed、fallback idle 降中性点，T-15）
  *  活动态和 tab 同样忽略未识别屏幕，呈现置信度仍由下方 toneConfidence 回答。
  *  assumed 的区分只走文案层，不降透明度（实拍反馈，见 toneConfidence 注释）。 */
-export type CardTone = "offline" | "error" | "pending" | "running" | "waiting" | "on";
+export type CardTone = "offline" | "error" | "pending" | "running" | "background" | "waiting" | "on";
 export function cardTone(l: Item): CardTone {
   if (!l.connected) return "offline";
   // 待交互压过出错，与侧栏 sessionTone 同序：侧栏先改了这档而这里没跟，同一个挂着审批的
@@ -200,6 +201,7 @@ export function match(tab: Tab, l: Item): boolean {
   if (!l.connected) return false;
   const a = activity(l);
   if (tab === "waiting") return a === "waiting" || a === "pending";
-  if (tab === "running") return a === "running";
+  // 「后台运行」归运行中 tab：后端 tab_class 的 background_busy 含后台命令，两边要分到同一组。
+  if (tab === "running") return a === "running" || a === "background";
   return true;
 }

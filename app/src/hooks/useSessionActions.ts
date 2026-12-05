@@ -8,9 +8,10 @@ import type { Dict } from "../i18n/zh";
  * 顺带结束托管终端（session_command.rs end_session_for_done，用户定的「完成即结束」不翻案），
  * 而「恢复进行中」只改标记、拉不回进程。在跑的（running）与卡在审批/提问上的（pending，回合
  * 还没走完）结束了就丢了这一回合；停在提示符上的（waiting/空闲/已断开）勾掉就是勾掉，不打扰。
+ * 只剩后台命令在跑的（background）也问一句：结束终端会连那条命令一起停掉（盯 CI、跑构建的那种）。
  */
 export function markDoneEndsWork(tone: SessionTone): boolean {
-  return tone === "running" || tone === "pending";
+  return tone === "running" || tone === "background" || tone === "pending";
 }
 
 /**

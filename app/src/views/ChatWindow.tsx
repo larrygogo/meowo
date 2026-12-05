@@ -720,7 +720,9 @@ export function ChatWindow() {
   // 主回合停了、只剩后台子代理在跑时，终端输入框照常可用，对话页也要能直接发。
   const sessionWideTone = historyTone(history);
   const tone = historyTurnTone(history);
-  const backgroundOnly = sessionWideTone === "running" && tone === "waiting";
+  // shellOnly：只剩后台命令（sessionWideTone = background）——同一条后台提示，但不转圈，词也换成「后台命令」。
+  const shellOnly = sessionWideTone === "background" && tone === "waiting";
+  const backgroundOnly = (sessionWideTone === "running" && tone === "waiting") || shellOnly;
   // 要在终端里答的交互。Lead 关卡（gate）不算：它有自己的卡片（DockWork 的 LeadGateCard），
   // 不能再冒出一张「Agent 请求权限 / 去终端批准」的降级卡和发送软拦（做空审查 M2）。
   const terminalReview = history?.pendingReview && history.pendingReview !== "gate" ? history.pendingReview : null;
@@ -785,7 +787,7 @@ export function ChatWindow() {
   // 任务栏,宜短。▶=在跑,●=等待/待处理,离线不加记号。
   useEffect(() => {
     const name = history?.title || t.chat.title;
-    const marker = sessionWideTone === "running" ? "▶ " : tone === "pending" || tone === "waiting" ? "● " : "";
+    const marker = sessionWideTone === "running" || sessionWideTone === "background" ? "▶ " : tone === "pending" || tone === "waiting" ? "● " : "";
     // 非 Tauri 环境(测试/浏览器)下 getCurrentWindow 会抛错,吞掉即可(同 Sticker 的置顶写法)。
     try { void getCurrentWindow().setTitle(`${marker}${name} · Meowo`).catch(() => {}); } catch { /* noop */ }
   }, [tone, sessionWideTone, history?.title, t]);
@@ -5431,8 +5433,9 @@ ${current}` : current || text));
         {!loading && sessionId !== 0 && backgroundOnly && (
           <div className="chat-running is-background">
             <div className="chat-running-line">
-              <SnakeSpinner />
-              <span className="chat-running-verb">{t.chat.backgroundOnlyRunning}</span>
+              {/* 只剩后台命令时不转圈：模型没在干活，转圈就是 11-17 用户嫌的「一直在工作」。 */}
+              {!shellOnly && <SnakeSpinner />}
+              <span className="chat-running-verb">{shellOnly ? t.chat.backgroundShellOnlyRunning : t.chat.backgroundOnlyRunning}</span>
             </div>
           </div>
         )}

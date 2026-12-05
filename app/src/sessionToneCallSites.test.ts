@@ -52,5 +52,13 @@ describe("会话状态的调用点", () => {
     expect(liveSessionTone(row({ busy_subagents: 1 }))).toBe("running");
     expect(liveSessionTone(row({ screen_state: "idle", screen_assumed: true }, "running"))).toBe("running");
     expect(liveSessionTone(row({ screen_state: "idle", screen_assumed: false }, "running"))).toBe("waiting");
+
+    // 只剩后台命令：会话口径是「后台运行」，主回合口径照旧是等待（发送不排队）。
+    expect(historyTone(history({ busyShells: 1 }))).toBe("background");
+    expect(historyTurnTone(history({ busyShells: 1 }))).toBe("waiting");
+    expect(liveSessionTone(row({ busy_shells: 1 }))).toBe("background");
+    expect(liveSessionTone(row({ busy_shells: 1, busy_subagents: 1 }))).toBe("running");
+    // 出错压过后台运行（与压过运行中同理）。
+    expect(liveSessionTone(row({ busy_shells: 1, errored: true }))).toBe("error");
   });
 });

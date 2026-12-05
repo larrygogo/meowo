@@ -393,11 +393,13 @@ pub(crate) struct LiveItem {
     /// 分开说（用户实拍 2026-11-18：TUI 红字「Waiting for API response · will retry in …」，
     /// 侧栏、对话页却只是普通的运行中）。与 screen_state 同一份快照填充；外库卡恒 None。
     screen_retry: Option<crate::detect::ScreenRetry>,
-    /// 还在跑的后台工作数：子任务、定时唤醒与后台命令（transcript 分析，见 TranscriptInfo 的
-    /// busy_subagents 与 busy_shells）。
+    /// 还在跑的后台子任务数，含定时唤醒（transcript 分析，见 TranscriptInfo::busy_subagents）。
     /// 前端卡片状态环与 tab 分组按它把「主回合停了但后台在干活」的会话画成运行中——
     /// 必须与后端 tab_class 的 background_busy 同口径，否则环色与所在 tab 打架。
     busy_subagents: u32,
+    /// 还在跑的后台命令数（TranscriptInfo::busy_shells）。没有子任务、只剩它时前端画「后台运行」
+    /// （运行色的静态点，不呼吸）；tab 归属仍是「运行中」，与 tab_class 的 background_busy 一致。
+    busy_shells: u32,
     /// 回合结束时用户没在看它（见 watch::is_unread）；打开该会话即清。
     unread: bool,
     /// 来自**另一个实例的库**（dev 构建只读聚合安装版 `~/.meowo/board.db` 的会话，
@@ -1027,6 +1029,7 @@ fn pending_placeholder_item(temp_id: i64, info: &super::pty::PendingLaunch) -> L
         screen_assumed: false,
         screen_retry: None,
         busy_subagents: 0,
+        busy_shells: 0,
         unread: false,
         foreign: false,
         cwd_missing: false,
@@ -1117,7 +1120,8 @@ pub(crate) fn journal_owns(cc_session_id: &str) -> bool {
 }
 
 /// 「后台还有活儿在跑」（子任务、定时唤醒或后台命令）——tab 归属与卡片状态环的共用原料
-/// （[`tab_class`] 的懒参数），与 LiveItem / ChatHistoryDto 的 busy_subagents 同口径。
+/// （[`tab_class`] 的懒参数），与 LiveItem / ChatHistoryDto 的 busy_subagents + busy_shells 同口径：
+/// 前端把「只剩后台命令」画成「后台运行」，归属仍在「运行中」tab。
 /// 走 [`analyze_transcript`] 的共享 mtime 缓存：文件没动就是纯内存读。
 pub(crate) fn background_busy(
     tx_cache: &Mutex<meowo_agent::TranscriptCache>,
@@ -1521,6 +1525,7 @@ fn enrich(
     let mut error_raw = None;
     let mut preview = None;
     let mut busy_subagents = 0;
+    let mut busy_shells = 0;
     let info = analyze_transcript(
         tx_cache,
         &session.provider,
@@ -1538,7 +1543,8 @@ fn enrich(
             error_raw = Some(error.raw);
         }
         preview = info.preview;
-        busy_subagents = info.busy_subagents + info.busy_shells;
+        busy_subagents = info.busy_subagents;
+        busy_shells = info.busy_shells;
     }
     if dropped_from_list(db_title.trim(), connected, &session.todos) {
         return None;
@@ -1580,6 +1586,7 @@ fn enrich(
         screen_assumed: false,
         screen_retry: None,
         busy_subagents,
+        busy_shells,
         unread,
         // 外库标记由 foreign_live_items 在聚合时置真，本库路径恒为 false。
         foreign: false,

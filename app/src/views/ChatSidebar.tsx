@@ -64,7 +64,8 @@ type SortMode = SidebarSortMode;
  *  定，对照 Kimi 的优先级，取代此前「出错排第一」）。组折起来时用户只剩这一个点可看,
  *  取组内最强的那个,否则「折叠即失明」。 */
 const TONE_RANK: Record<SessionTone, number> = {
-  pending: 4, error: 3, waiting: 2, running: 1, offline: 0, ended: 0,
+  // 后台运行排在运行中之后：组里有在干活的，组头点就该是呼吸的运行点。
+  pending: 4, error: 3, waiting: 2, running: 1, background: 0.5, offline: 0, ended: 0,
 };
 
 type DirGroup = SidebarDirGroup<LiveSession>;
@@ -1084,7 +1085,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     // 对齐,不再出现「贴纸报错、侧栏亮绿点」)。offline/ended 不加点——图标置灰
     // (is-off)已表达「不活跃」,再叠一个灰点是噪声。
     const tone = liveSessionTone(item);
-    const showDot = tone === "running" || tone === "pending" || tone === "waiting" || tone === "error";
+    const showDot = tone === "running" || tone === "background" || tone === "pending" || tone === "waiting" || tone === "error";
     // 回合在跑、屏幕上却挂着自动重试（请求出错 / API 无响应）：与对话页运行条同一句话，
     // 点换成警示色——不是在正常干活（实拍 2026-11-18：TUI 红字等待重试，侧栏只是普通绿点）。
     const retry = tone === "running" ? item.screen_retry : null;

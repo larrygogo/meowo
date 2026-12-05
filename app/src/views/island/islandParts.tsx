@@ -276,7 +276,8 @@ export function useEyeCue(sessions: readonly Item[]): { cue: EyeCue | null; poke
     let fired: EyeCue | null = null;
     for (const [id, tone] of next) {
       const was = before.get(id);
-      if (was === "running" && tone === "waiting") fired = "star";
+      // 主回合跑完、只剩后台命令也算「跑完」（与回合完成提醒同口径：后台命令不压提醒）。
+      if (was === "running" && (tone === "waiting" || tone === "background")) fired = "star";
       else if (was === undefined && !fired) fired = "surprised";
     }
     if (fired) poke(fired);
@@ -496,6 +497,7 @@ const BRAND_COLORS: Record<string, string> = {
 // （2026-11-09），橙色在一排图标里和品牌橙（Claude）分不太开。
 const STATE_COLORS: Record<string, string> = {
   running: "var(--cc-ok-vivid)",
+  background: "var(--cc-ok-vivid)",
   pending: "var(--isl-pending)",
   error: "var(--isl-err)",
 };
@@ -509,7 +511,8 @@ function ringColor(item: Item, tone: string): string {
 /// 2026-11-09——此前有待办时按完成比例画一段静止的弧，看不出在跑）；跑完不画亮弧（只剩淡淡的底轨）。
 /// 返回 undefined = 不画亮弧，null = 转圈。
 function arcOf(tone: string): number | null | undefined {
-  if (tone === "pending" || tone === "error") return 1;
+  // 后台运行 = 运行中的静态版：同色整圈、不转（只剩后台命令时没有在干活，转圈会让人以为在忙）。
+  if (tone === "pending" || tone === "error" || tone === "background") return 1;
   if (tone === "running") return null;
   return undefined;
 }

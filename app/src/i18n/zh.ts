@@ -837,8 +837,10 @@ export const zh = {
     // 读屏播报的回合状态句（运行条本身不播报，见 RunningBar 的 TurnAnnouncer）。
     liveWorking: "工作中",
     liveReplyDone: "回复完成",
-    // 主回合停了、只剩后台子代理或后台命令在跑（对话窗运行条位置）：说清后台在干活，也说清发消息不受影响。
-    backgroundOnlyRunning: "后台任务还在运行，发消息不受影响",
+    // 主回合停了、只剩后台子代理在跑（对话窗运行条位置）：说清后台在干活，也说清发消息不受影响。
+    backgroundOnlyRunning: "后台子任务还在运行，发消息不受影响",
+    // 只剩后台命令在跑（盯 CI、dev server）：同一位置、不转圈。
+    backgroundShellOnlyRunning: "后台命令还在运行，发消息不受影响",
     // 手机上的底部面板（斜杠命令）
     slashSheetTitle: "命令",
     slashSheetSearch: "搜索命令",

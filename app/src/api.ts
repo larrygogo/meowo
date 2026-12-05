@@ -268,6 +268,11 @@ export type LiveSession = Omit<LiveSessionDto, "session" | "todos" | "column" | 
    */
   busy_subagents: number;
   /**
+   * 还在跑的后台命令数。没有子任务、只剩它时活动态是「后台运行」（运行色静态点、不计时），
+   * 分组仍归「运行中」。旧后端不带这个字段，按 0 处理。
+   */
+  busy_shells?: number;
+  /**
    * 屏幕上正挂着的自动重试（后端 detect.rs retry_note，与对话页运行条同一串正则）：
    * attempt = 请求出错按次数重试；stalled = 请求发出后迟迟没回应，等倒计时重发。
    * 缺省/null = 没有在重试，或非托管会话（读不到屏幕）。
@@ -523,7 +528,8 @@ export function isExternallyHeld(status?: string): boolean {
 // 从 ./api 取它也仍然成立。
 export { activityTone };
 
-export type SessionTone = "running" | "pending" | "waiting" | "offline" | "ended" | "error";
+/** background = 只剩后台命令在跑（见 activityTone）：画法是运行中的静态版——同色、不呼吸、不计时。 */
+export type SessionTone = "running" | "background" | "pending" | "waiting" | "offline" | "ended" | "error";
 export function sessionTone(
   connected: boolean,
   status?: string,
@@ -532,9 +538,10 @@ export function sessionTone(
   busySubagents?: number,
   screenState?: string | null,
   screenAssumed?: boolean,
+  busyShells?: number,
 ): SessionTone {
   if (!connected) return status === "ended" ? "ended" : "offline";
-  const activity = activityTone({ status, pendingReview, screenState, screenAssumed, busySubagents });
+  const activity = activityTone({ status, pendingReview, screenState, screenAssumed, busySubagents, busyShells });
   // 需要人做决定的（审批/提问/屏幕阻塞）压过出错（对照 Kimi 的优先级：待审批 > 待回答 > 失败）：
   // 出错只是「上一轮断了」，而审批挂着时 Agent 正卡在那里等你，先处理它才能继续。
   if (activity === "pending") return activity;
@@ -549,8 +556,8 @@ export function sessionTone(
 /// LiveSession），不再逐个字段手传：手传的地方漏过字段——对话窗发送路径没传后台子任务数（主回合停了、
 /// 后台子任务还在跑时，标题栏说运行中、发送却按空闲处理），两处「标记完成」的确认没传 screen_assumed
 /// （做空 ⑩）。`sessionToneCallSites.test.ts` 扫描源码，保证没有别处再直接调 sessionTone。
-export function historyTone(history: Pick<ChatHistory, "connected" | "status" | "pendingReview" | "errored" | "busySubagents" | "screenState" | "screenAssumed"> | null | undefined): SessionTone {
-  return sessionTone(history?.connected ?? false, history?.status, history?.pendingReview, history?.errored, history?.busySubagents, history?.screenState, history?.screenAssumed);
+export function historyTone(history: Pick<ChatHistory, "connected" | "status" | "pendingReview" | "errored" | "busySubagents" | "screenState" | "screenAssumed"> & Partial<Pick<ChatHistory, "busyShells">> | null | undefined): SessionTone {
+  return sessionTone(history?.connected ?? false, history?.status, history?.pendingReview, history?.errored, history?.busySubagents, history?.screenState, history?.screenAssumed, history?.busyShells);
 }
 
 /// 主回合此刻的状态：与 historyTone 同一批事实，只是后台子任务不算「在跑」。
@@ -565,8 +572,8 @@ export function historyTurnTone(history: Pick<ChatHistory, "connected" | "status
   return sessionTone(history?.connected ?? false, history?.status, history?.pendingReview, history?.errored, 0, history?.screenState, history?.screenAssumed);
 }
 
-export function liveSessionTone(row: Pick<LiveSession, "connected" | "session" | "pending_review" | "errored" | "busy_subagents" | "screen_state" | "screen_assumed">): SessionTone {
-  return sessionTone(row.connected, row.session.status, row.pending_review, row.errored, row.busy_subagents, row.screen_state, row.screen_assumed);
+export function liveSessionTone(row: Pick<LiveSession, "connected" | "session" | "pending_review" | "errored" | "busy_subagents" | "busy_shells" | "screen_state" | "screen_assumed">): SessionTone {
+  return sessionTone(row.connected, row.session.status, row.pending_review, row.errored, row.busy_subagents, row.screen_state, row.screen_assumed, row.busy_shells);
 }
 
 export type ManagedTerminalSnapshot = ManagedTerminalSnapshotDto;

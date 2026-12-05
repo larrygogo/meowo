@@ -533,7 +533,7 @@ pub(crate) fn should_notify(prev: Option<&str>, cur: Option<&str>) -> bool {
 /// (原料为 TranscriptInfo::busy_subagents)。后台跑完后 CLI 自动续跑的那一回合结束时才发,
 /// 一次任务只提醒一次(对照 Kimi:后台工作只在原地留痕,不打断)。
 /// 后台命令(busy_shells)不压提醒:它可能是开着不关的 dev server,压住就再也等不到这条提醒;
-/// 状态点照样按「运行中」显示(activityTone 看的是子任务与后台命令之和)。
+/// 状态点按「后台运行」显示(activityTone 的 background 档:运行色静态点,不呼吸不计时)。
 pub(crate) fn waiting_fingerprint(
     errored: bool,
     has_pending: bool,
