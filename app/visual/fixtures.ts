@@ -410,3 +410,44 @@ export function externalSessions(lang: "zh" | "en"): unknown[] {
     return { ...one, external, background };
   });
 }
+
+/** 手机列表按工作区分组（2026-12-05 用户截图的样子）：一个工作区两条在跑 + 五条没在跑（收进「显示 N 个未运行会话」），
+ *  另一个工作区三条都没在跑；带改动数与最后一句回复。配 sidebar_git_badges 的假数据（groupedGitBadges）。 */
+export function groupedSessions(lang: "zh" | "en"): unknown[] {
+  const zh = lang === "zh";
+  const rows: [string, string, "running" | "waiting" | "ended", boolean, string | null, number][] = zh
+    ? [
+      ["手机的设置页面还需要进一步优化", "meowo", "running", true, "正在拍设置页的改前截图，接着把账号与用量拆成子页。", 0],
+      ["手机上新建会话的界面还要再打磨", "meowo", "waiting", true, "还没合并：Windows 上挂了一条测试，我已经重跑，等它转绿就合并 #264。", 1],
+      ["对话页不再显示别的会话的内容", "meowo", "ended", false, "已合并 #241。", 60],
+      ["点长链接不再打开「文档」文件夹", "meowo", "ended", false, "已合并 #240。", 90],
+      ["团队设置子页", "meowo", "ended", false, "已合并 #238。", 120],
+      ["Lead 停止钩子", "meowo", "ended", false, "已合并 #236。", 200],
+      ["一键装团队", "meowo", "ended", false, "已合并 #237。", 260],
+      ["找一下我们之前有一个优化是关于登录失败的", "reverse-bot-gui", "ended", false, "v0.3.893 的更新日志已经发出去了，推送到了 Discord 的 update-log 频道。后台记录也补上了。", 1200],
+      ["PR #2205 的本地 internal 版", "reverse-bot-gui", "ended", false, "PR #2205 的本地 internal 版编好了。GUI 安装包和配套的 dev 引擎都编译通过，还差一次冒烟测试。", 1380],
+      ["两件都做完了", "reverse-bot-gui", "ended", false, "两件都做完了。风险表的两格已经填上，#30 也关了。", 1500],
+    ]
+    : [
+      ["Polish the phone settings page", "meowo", "running", true, "Taking before shots of the settings page, then moving accounts and usage into subpages.", 0],
+      ["The new-session screen on the phone needs more polish", "meowo", "waiting", true, "Not merged yet: one test failed on Windows. I reran it and will merge #264 once it's green.", 1],
+      ["Chat no longer shows another session's content", "meowo", "ended", false, "Merged #241.", 60],
+      ["Long links no longer open the Documents folder", "meowo", "ended", false, "Merged #240.", 90],
+      ["Team settings page", "meowo", "ended", false, "Merged #238.", 120],
+      ["Lead stop hook", "meowo", "ended", false, "Merged #236.", 200],
+      ["Install the team in one click", "meowo", "ended", false, "Merged #237.", 260],
+      ["Find the earlier fix for failed logins", "reverse-bot-gui", "ended", false, "The v0.3.893 changelog is out and posted to the Discord update-log channel.", 1200],
+      ["Local internal build for PR #2205", "reverse-bot-gui", "ended", false, "The internal build for PR #2205 is ready. The GUI installer and the dev engine both compiled; a smoke test is still pending.", 1380],
+      ["Both are done", "reverse-bot-gui", "ended", false, "Both are done. The two cells in the risk table are filled in and #30 is closed.", 1500],
+    ];
+  return rows.map(([title, project, status, connected, lastAi, agoMin], i) => {
+    const one = makeSession({ title, project, status, connected, lastAi, agoMin, provider: (["claude", "claude", "codex"] as const)[i % 3] });
+    one.session.id = 500 + i;
+    return one;
+  });
+}
+
+export const groupedGitBadges = [
+  { cwd: "C:/dev/meowo", additions: 0, deletions: 0, files: 1 },
+  { cwd: "C:/dev/reverse-bot-gui", additions: 5459, deletions: 154, files: 37 },
+];

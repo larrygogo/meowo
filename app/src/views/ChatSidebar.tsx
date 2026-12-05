@@ -895,8 +895,9 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     enabled: sortMode === "manual" && groupMode === "dir" && selectedIds.size === 0,
     attr: "groupKey",
     parse: (raw) => raw || null,
-    bucketOf: (key) => (groupKeys.includes(key) ? "groups" : null),
-    listOf: () => groupKeys,
+    // 置顶组与其余组各成一桶：置顶组总排在最前，拖进非置顶区松手也会弹回去，干脆不让落过去。
+    bucketOf: (key) => (groupKeys.includes(key) ? (pinnedKeys.has(key) ? "pinned" : "groups") : null),
+    listOf: (bucket) => groupKeys.filter((key) => pinnedKeys.has(key) === (bucket === "pinned")),
     onMove: (key, above, below) => {
       const next = moveNextTo(groupKeys, (entry) => entry, key, above, below).map(orderKey);
       setWorkspaceOrder(next);
@@ -1135,7 +1136,25 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     // 目录已删的会话不挂（点进去也恢复不了，下面另有「目录已删除」）。
     const badgeCwd = item.cwd && !item.cwd_missing ? item.cwd : null;
     // 只有手机列表卡显示，桌面不白算这段清洗。
-    const replyPreview = remoteUi() ? replyPreviewText(item.last_ai_text) : null;
+    // last_ai_text 只在回合结束时落库，运行中的会话第二行一直停在上一轮甚至空着（2026-12-05 用户：
+    // 「之前说会显示最近的一个消息，但是并没有显示」）。运行中先用 preview：列表接口每次现扫 transcript
+    // 得到的最近一条 AI 正文，回合中途说的话也在里面；不在跑的以落库的 last_ai_text 为准（Stop hook 给的
+    // 是整轮最后一句，比扫描截断的更完整），缺了再用 preview。
+    // 都没有时退回你发的最后一句，前面标「你：」。和标题一样也照样显示：第一轮里标题就取自这句话，
+    // 隐藏的话第一轮的会话永远没有第二行（独立审查 redteam-1）；标题只占一行、长句被截，第二行能把整句读完。
+    const aiPreview = !remoteUi() ? null : item.session.status === "running"
+      ? replyPreviewText(item.preview) ?? replyPreviewText(item.last_ai_text)
+      : replyPreviewText(item.last_ai_text) ?? replyPreviewText(item.preview);
+    const userPreview = remoteUi() && !aiPreview ? replyPreviewText(item.last_user_text) : null;
+    const replyPreview = aiPreview ?? (userPreview ? t.chat.sidebarYouSaid(userPreview) : null);
+    // 手机列表卡的状态词：只给要你出手的几种（等待输入、待授权、出错），写在最后一句回复前面；运行中只靠圆点。
+    // 原来状态词单占标题右侧，「运行中 / 后台运行中」把标题挤成半句（2026-12-05 用户截图）。
+    const attentionWord = remoteUi() && selectedIds.size === 0 && (awaitingApproval || (showDot && (tone === "waiting" || tone === "pending" || tone === "error")))
+      ? sessionRowLabel(t, tone, awaitingApproval) : null;
+    // 没有回复可写时，状态词并进下面的工作区行（「待处理 · web-app」），不单占一行把卡片撑高。
+    const hasMetaline = !!(dir && groupMode !== "dir") || (groupMode === "dir" && !!worktreeNameOf(item)) || !!item.cwd_missing;
+    const statusInMeta = !!attentionWord && !replyPreview && hasMetaline;
+    const statusWord = attentionWord && <span className={"chat-sidebar-reply-status is-" + (awaitingApproval ? "approval" : tone)}>{attentionWord}</span>;
     // 目录已删除（worktree 清理掉了、目录被手动删了）：不管按不按目录分组都要显示——点进去只能看历史。
     // 跟在目录名后面同一行（对照 Kimi / Linear：状态标签与次要信息同排），不单开第三行：
     // 第三行让这张卡比别的卡高一截，手机列表里还曾被压扁的卡片挤到下一张卡上（2026-11-18 实拍）。
@@ -1247,6 +1266,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
           if (!nameEl || !inner || typeof inner.animate !== "function") return;
           // 减少动效：不做跑马灯位移，完整标题看悬停提示（UI 优化 fix1 排查内联动画时一并补上）。
           if (typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+          // 触屏没有悬停：点一下也会补发 mouseenter，标题滚到一半就停住不回来（2026-12-05 手机截图里标题被推走半截）。
+          if (typeof window.matchMedia === "function" && window.matchMedia("(hover: none)").matches) return;
           const pendingLeave = titleScrollTimers.get(inner);
           if (pendingLeave) {
             window.clearTimeout(pendingLeave);
@@ -1314,15 +1335,20 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                 <span className="chat-sidebar-name-inner">{item.task_title || t.sticker.waitingFirstInput}</span>
               </span>
               {/* 按工作区分组、本行没有副行（不是 worktree）时，PR/CI 与改动数跟在标题末尾，不单开一行。 */}
-              {groupMode === "dir" && !worktreeNameOf(item) && badgeCwd && <SidebarGitBadgeSlot store={gitBadges} cwd={badgeCwd} />}
+              {/* 手机上改动数按目录算，同组每行都一样（2026-12-05 截图里同一组三行都是 +5459 −154），挪到组头只写一次。 */}
+              {groupMode === "dir" && !worktreeNameOf(item) && badgeCwd && !remoteUi() && <SidebarGitBadgeSlot store={gitBadges} cwd={badgeCwd} />}
             </span>
           )}
           {/* 手机列表卡：标题下一行淡色的「最后一句回复」，两行省略。手机上点进会话要整页切换，
               不先看一眼就分不清哪条值得点。状态词已在右列，这里不再拼「状态 · 」，免得一张卡说两遍；
               也不用 current_activity（原始工具串，用户嫌丑）。桌面侧栏窄、行密，不渲染（CSS 只在
               手机列表里放出来，宽屏远程页的侧栏同桌面）。 */}
-          {!editing && replyPreview && (
-            <span className="chat-sidebar-reply" data-testid="sidebar-reply-preview">{replyPreview}</span>
+          {!editing && (replyPreview || (attentionWord && !statusInMeta)) && (
+            <span className="chat-sidebar-reply" data-testid="sidebar-reply-preview">
+              {statusWord}
+              {attentionWord && replyPreview && " · "}
+              {replyPreview}
+            </span>
           )}
           {/* 目录行 = 目录名 + 附加目录标(+N,与贴纸卡同款) + 最后活跃时间同排——前两者曾是
               纵排容器里的块级兄弟,+N 会掉到下一行(用户实拍)。按目录分组时目录名让位组头,但
@@ -1334,6 +1360,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
           {/* 摘要位自己订阅结果（SidebarGitBadgeSlot），回来时不重渲染整张列表。 */}
           {(dir && groupMode !== "dir" ? (
             <span className="chat-sidebar-metaline">
+              {statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}
               <span className="chat-sidebar-meta" data-tip={item.cwd ?? undefined}>{dir}</span>
               {badgeCwd && <SidebarGitBadgeSlot store={gitBadges} cwd={badgeCwd} />}
               {goneTag}
@@ -1341,11 +1368,12 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
           ) : groupMode === "dir" && worktreeNameOf(item) ? (
             /* 包 5：按工作区分组时 worktree 会话归在原项目的组里，组内标出它开在哪个 worktree。 */
             <span className="chat-sidebar-metaline">
+              {statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}
               <span className="chat-sidebar-wt" data-testid="sidebar-worktree-tag" data-tip={t.wtnew.tagTip(worktreeNameOf(item)!)}>{worktreeNameOf(item)}</span>
               {badgeCwd && <SidebarGitBadgeSlot store={gitBadges} cwd={badgeCwd} />}
               {goneTag}
             </span>
-          ) : goneTag && <span className="chat-sidebar-metaline">{goneTag}</span>)}
+          ) : goneTag && <span className="chat-sidebar-metaline">{statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}{goneTag}</span>)}
         </span>
         {/* 右侧：时间（对照 Kimi 的紧凑「3d」），等待中换成「已等待 X」警示色；悬停时让位给「⋯」。
             旧库/合成数据可能缺 last_event_at：NaN 会让 Intl 直接抛错炸掉整棵侧栏，缺失时不显示。 */}
@@ -1353,11 +1381,6 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
           {/* 手机列表卡把状态写成字（样张：标题右侧「待批准 / 运行中 / 出错了」）：触屏没有悬停提示，
               只靠 7px 圆点的颜色分不清「等待输入」和「待处理」。文案与圆点的读屏名同源；圆点已有
               读屏名，这里对读屏隐藏免得念两遍。桌面侧栏不渲染。 */}
-          {remoteUi() && selectedIds.size === 0 && (awaitingApproval || showDot) && (
-            <span className={"chat-sidebar-status is-" + (awaitingApproval ? "approval" : tone)} aria-hidden="true">
-              {sessionRowLabel(t, tone, awaitingApproval)}
-            </span>
-          )}
           {/* 外部分组里的「继续」：桌面悬停才出现（与「⋯」同一个触发条件），手机常显。条目是 role=button，
               里面放真按钮会被 axe 判 nested-interactive；但这是一个不可撤销动作的唯一行内入口，
               键盘用户另有对话页门卡上的同名按钮，这里按指针热区处理（与「⋯」同法）。 */}
@@ -1685,10 +1708,13 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                         // 对照 Kimi 的分组头：文件夹图标代替折叠箭头，折着是合上的文件夹。
                         <Icon glyph={isFolded ? icFolder : icFolderOpen} size={16} className="chat-workspace-folder" />
                       }
-                      summary={groupDot}
+                      summary={<>{groupDot}{remoteUi() && group.cwd && <SidebarGitBadgeSlot store={gitBadges} cwd={group.cwd} />}</>}
                       onFilter={setDirFilter}
                       pinned={pinnedKeys.has(group.key)}
                     />
+                  {/* 组内的行和「显示 N 个未运行会话」包一层：手机列表里它是一张分组卡（一组一张、行间细线），
+                      别处 display: contents，布局与不包时逐像素一样。 */}
+                  <div className="chat-sidebar-group-card">
                   {shown.map(renderItem)}
                   {/* 未运行的会话默认收起：一个跑了一阵的目录里，历史会话能堆到几十条，
                       把当前真正在跑的那一两条挤出视野。折起来但不丢——点一下就回来。 */}
@@ -1704,10 +1730,12 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                         : t.chat.sidebarShowIdle(idleCount)}
                     </button>
                   )}
+                  </div>
                 </div>
               );
             })
-          : (ordered ?? []).map(renderItem)}
+          // 不分组时整份列表也是一张卡（同分组卡），不再一行一卡。
+          : <div className="chat-sidebar-group-card">{(ordered ?? []).map(renderItem)}</div>}
         {externalItems.length > 0 && (
           <div className="chat-sidebar-group chat-sidebar-external" data-testid="sidebar-external-group">
             <button
@@ -1723,7 +1751,9 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
               <Icon glyph={icChevronDown} size={14} className={"chat-sidebar-external-chevron" + (externalOpen ? " is-open" : "")} />
             </button>
             {/* 收着时当前打开的那条仍露出来：用户点进它（或从别处跳过来）后，不能在列表里找不到自己在哪。 */}
-            {(externalOpen ? externalItems : externalItems.filter((item) => item.session.id === activeId)).map(renderItem)}
+            <div className="chat-sidebar-group-card">
+              {(externalOpen ? externalItems : externalItems.filter((item) => item.session.id === activeId)).map(renderItem)}
+            </div>
           </div>
         )}
         {/* 下一页在路上。挂在真实在途状态上：翻页失败会清掉它，不会留下一个永远

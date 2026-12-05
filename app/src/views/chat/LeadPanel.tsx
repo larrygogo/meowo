@@ -14,7 +14,10 @@ import { formatBackendError } from "../../i18n/errors";
 import { useVisibleInterval } from "../../hooks/useVisibleInterval";
 import { ChatMarkdown } from "../ChatMarkdown";
 import { LeadDecisions, LeadProgress } from "./LeadNotes";
-import { ApprovalCard, type ApprovalFold } from "./ApprovalCard";
+import { ApprovalCard } from "./ApprovalCard";
+import { BottomSheet } from "./BottomSheet";
+import { createPortal } from "react-dom";
+import { remoteUi } from "../../remoteMode";
 import { useTablist } from "../useTablist";
 import { Icon } from "../../icons/Icon";
 import { icCircle, icClock, icFlag, icMinus, icSidebarRight } from "../../icons/glyphs.chat";
@@ -118,8 +121,10 @@ export function LeadPill({ task, active, onClick, inPanel = false }: { task: Lea
       {t.chat.leadEntry}
       {!!task.issues?.length && <span className="ui-pill-meta" title={task.issues.map((issue) => formatBackendError(issue, t.locale)).join("\n")}>{t.chat.leadDataIssue}</span>}
       <span className="ui-pill-meta">{total > 0 ? `${passed}/${total}` : t.chat.leadPhase(task.phase)}</span>
-      {blockedCount > 0 && <span className="ui-pill-meta">{t.chat.leadPillBlocked(blockedCount)}</span>}
-      {gateWaiting(task) && <span className="lead-pill-dot" role="img" aria-label={t.chat.leadGateWaiting} />}
+      {/* 待拍板时让位给「待拍板」：手机上三段字把胶囊行挤成两行；待实测的数在面板头部还看得到。 */}
+      {blockedCount > 0 && !gateWaiting(task) && <span className="ui-pill-meta">{t.chat.leadPillBlocked(blockedCount)}</span>}
+      {/* 验收卡收进了面板（用户 2026-12-05：常驻卡挡对话），胶囊就是唯一的提醒：写出字，不只一个小点。 */}
+      {gateWaiting(task) && <span className="ui-pill-meta lead-pill-waiting"><span className="lead-pill-dot" aria-hidden="true" />{t.chat.leadGateWaiting}</span>}
       {/* 已答复、agent 还没接手：答复已落盘，agent 醒来或会话被恢复后会接着做。会话没能自动恢复时
           （安装器杀了等待进程、外部终端会话），这就是界面上的降级提示（做空审查第二轮 M2）。 */}
       {task.gate?.status === "answered" && <span className="ui-pill-meta lead-pill-answered">{t.chat.leadGateAnswered}</span>}
@@ -273,9 +278,11 @@ function LeadStages({ phase }: { phase: string }) {
 /// onClose：停靠浮层的「×」；侧边面板的页签自己有关闭叉，不给。
 /// onOpenInPanel：「在侧边面板打开」。只有桌面端对话窗给（手机远程页没有右侧面板，给了就是点了没反应的按钮）。
 /// inPanel：渲染在侧边面板页签里，高度跟面板走（见 styles.css 的 .panel-lead.is-in-panel）。
-export const LeadPanel = memo(function LeadPanel({ task, onClose, onOpenInPanel, inPanel = false }: {
+export const LeadPanel = memo(function LeadPanel({ task, onClose, onOpenInPanel, inPanel = false, gate }: {
   task: LeadTaskDto;
   onClose?: () => void;
+  /** 停靠浮层里等作答的关卡卡片：放在验收清单最上面，和清单一起滚。 */
+  gate?: ReactNode;
   onOpenInPanel?: () => void;
   inPanel?: boolean;
 }) {
@@ -356,6 +363,7 @@ export const LeadPanel = memo(function LeadPanel({ task, onClose, onOpenInPanel,
         ))}
       </div>
       <div className="dock-work-body" {...tabs.panelProps}>
+        {section === "checks" && gate}
         {section === "checks" && (
           checks.length === 0
             ? <div className="chat-tasks-empty">{t.chat.leadChecksEmpty}</div>
@@ -483,47 +491,42 @@ function LeadStaleNotice({ stale, revision }: { stale: ReturnType<typeof staleRe
   );
 }
 
-export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo, fold }: {
+/// 关卡意见草稿，按「项目目录|关卡 id」记在内存里。卡片收在 Lead 面板里，关面板就卸载了卡片：
+/// 写了一半的驳回理由不能跟着丢（此前常驻卡的「暂时收起」只藏不卸，靠这个保住草稿）。答完即清。
+const gateNoteDrafts = new Map<string, string>();
+
+export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: {
   cwd: string;
   gate: LeadGateDto;
   onAnswered: () => void;
   onStale?: () => void;
   returnFocusTo?: RefObject<HTMLElement | null>;
-  /// 停靠在输入框上方的那张给「暂时收起」；侧边面板里的不给，面板本身能关。
-  fold?: ApprovalFold;
 }) {
   const t = useT();
   const direct = DIRECT_KINDS.has(gate.kind);
   const stale = gate.kind === "C" && gate.review ? staleReviewChecks(gate.review) : [];
   // B、Q：选中的选项；A、C、D：点了否定按钮、正在写意见的那一项。不预选推荐项：复盘里关卡多是一路点过去的。
   const [choice, setChoice] = useState<string | null>(null);
-  const [note, setNote] = useState("");
+  const draftKey = `${cwd}|${gate.id}`;
+  const [note, setNoteState] = useState(() => gateNoteDrafts.get(draftKey) ?? "");
+  const setNote = (value: string) => {
+    setNoteState(value);
+    if (value) gateNoteDrafts.set(draftKey, value); else gateNoteDrafts.delete(draftKey);
+  };
   const [noteOpen, setNoteOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState(false);
   const noteRef = useRef<HTMLTextAreaElement>(null);
-  // 「展开全部」按实际是否溢出决定，不按字数：按字数判断时短段落多的摘要被截断却没有展开钮（实拍）。
-  const summaryRef = useRef<HTMLDivElement>(null);
-  const [overflows, setOverflows] = useState(false);
-  // 卡片宽度会变（面板拉宽拉窄、窗口缩放、手机横竖屏），只在摘要变化时量一次会漏判，
-  // 所以挂 ResizeObserver 跟着重量。
-  useLayoutEffect(() => {
-    const el = summaryRef.current;
-    if (!el || expanded) return;
-    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 1);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [gate.summary, expanded]);
   const choices = gateChoices(gate, t);
   // 哪个选项要求写意见由 gateChoices 一处决定，这里和提示语都只读这个标记（PR #156 审查：条件写了三遍）。
   const picked = choices.find((c) => c.id === choice);
   const needsNote = picked?.requiresNote === true;
   const writing = direct && picked?.negative === true;
   const showNote = noteOpen || needsNote || writing;
+  // 手机上驳回 / 不批准时，意见在底部面板里写：卡片正文限高 44vh 内滚，意见框排在最下面，键盘一弹只剩
+  // 一条缝能打字（2026-12-05 用户：「在手机上点了之后，输入理由很不方便」）。面板高度跟着键盘上方的可视区，
+  // 输入框大、按钮就在手边。关掉面板 = 取消驳回，写了的字留着，再点驳回还在。
+  const noteInSheet = writing && remoteUi();
   // 重读后选中的那项已不在新卡上（gate_bad_choice 之后最常见）：清掉选择，提交钮随之回到不可用，
   // 不让用户对着一个看不见的旧选项再提交一次。意见草稿保留。
   useEffect(() => {
@@ -544,7 +547,7 @@ export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo, fo
     // 只发看得见的意见。意见框藏起来时（取消驳回后点通过、改选了不需要意见的项）文字还留在状态里，
     // 原先照发：「通过 + 别合」「允许 + 别花钱」这种自相矛盾的答复会送到 agent（做空审查复现）。
     answerLeadGate(cwd, gate.id, id, showNote ? note.trim() : "", gate.version)
-      .then(onAnswered)
+      .then(() => { gateNoteDrafts.delete(draftKey); onAnswered(); })
       .catch((e) => {
         setError(formatBackendError(e, t.locale));
         if (STALE_GATE.test(e instanceof Error ? e.message : String(e ?? ""))) onStale?.();
@@ -581,7 +584,7 @@ export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo, fo
     ));
   }
   return (
-    <ApprovalCard returnFocusTo={returnFocusTo} className={"lead-gate-card" + (direct ? " is-direct" : "")} title={`${kindLabel} · ${gate.title}`} actions={actions} fold={fold}>
+    <ApprovalCard returnFocusTo={returnFocusTo} className={"lead-gate-card" + (direct ? " is-direct" : "")} title={`${kindLabel} · ${gate.title}`} actions={actions}>
       {gate.kind === "C" && !gate.review && (
         <div className="lead-gate-error" role="status">{formatBackendError("lead/review_reissue", t.locale)}</div>
       )}
@@ -596,15 +599,12 @@ export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo, fo
           <LeadStaleNotice stale={stale} revision={gate.review.revision} />
         </div>
       )}
+      {/* 摘要整段摊开，不再自己限高加「展开全部」：卡片正文外层已经限高内滚，里面再收一层，
+          每次点开还得在卡里再点一次展开（2026-12-05 用户）。 */}
       {gate.summary && (
-        <div ref={summaryRef} className={"lead-gate-summary chat-md" + (expanded ? " is-expanded" : overflows ? " is-clipped" : "")}>
+        <div className="lead-gate-summary chat-md">
           <ChatMarkdown text={gate.summary} />
         </div>
-      )}
-      {(overflows || expanded) && (
-        <button type="button" className="lead-gate-more" onClick={() => setExpanded((v) => !v)}>
-          {expanded ? t.chat.leadGateLess : t.chat.leadGateMore}
-        </button>
       )}
       {!direct && (
         <div className="lead-gate-options" role="radiogroup">
@@ -618,7 +618,23 @@ export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo, fo
           ))}
         </div>
       )}
-      {showNote ? (
+      {noteInSheet && picked ? createPortal(
+        // 挂到 body：留在卡片里会被停靠区的层叠上下文压在工作条和输入框下面，卡片的按钮样式也会串进来（截图实测）。
+        <BottomSheet title={picked.label} onClose={() => { setChoice(null); setError(null); }}>
+          <div className="lead-note-sheet">
+            <textarea ref={noteRef} className="lead-gate-note" rows={5} placeholder={placeholder} aria-label={placeholder} autoFocus
+              value={note} onChange={(e) => setNote(e.target.value)} />
+            {error && <div className="lead-gate-error" role="alert">{error}</div>}
+            <div className="lead-note-sheet-actions">
+              <button type="button" {...busyProps(busy, () => { setChoice(null); setError(null); })}>{t.chat.leadGateCancel}</button>
+              <button type="button" className="btn-primary" disabled={needsNote && !note.trim()} {...busyProps(busy, () => send(picked.id))}>
+                {busy ? t.chat.leadGateSending : t.chat.leadGateSend}
+              </button>
+            </div>
+          </div>
+        </BottomSheet>,
+        document.body,
+      ) : showNote ? (
         <>
           <textarea ref={noteRef} className="lead-gate-note" rows={2} placeholder={placeholder} aria-label={placeholder}
             value={note} onChange={(e) => setNote(e.target.value)} />

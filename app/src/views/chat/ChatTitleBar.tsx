@@ -222,8 +222,8 @@ export function ChatTitleBar({
     const url = pullRequest.url;
     overflow.push({ key: "pr", group: "pr", label: t.chat.prOpenTip(pullRequest.number, ""), icon: PR_ICON, onClick: () => void openLink(url).catch(() => {}) });
   }
-  if (!remoteUi() && hidden.has("terminal")) {
-    if (onToggleTerminal) overflow.push({ key: "terminal", group: "terminal", label: t.chat.terminal, icon: terminalIcon(14), onClick: onToggleTerminal, checked: terminalOn });
+  if (hidden.has("terminal")) {
+    if (onToggleTerminal) { if (!remoteUi()) overflow.push({ key: "terminal", group: "terminal", label: t.chat.terminal, icon: terminalIcon(14), onClick: onToggleTerminal, checked: terminalOn }); }
     else if (continueInTerminal) overflow.push({ key: "terminal", group: "terminal", label: t.chat.continueInTerminal, icon: terminalIcon(14), onClick: continueInTerminal.run });
   }
   if (!onToggleTerminal && !continueInTerminal && continueInChat && hidden.has("terminal")) {
@@ -292,9 +292,10 @@ export function ChatTitleBar({
         </button>
         </OverflowSlot>
       )}
-      {/* 对话会话：同一个位置是「在终端中继续」（分叉出新的终端会话，这个对话不变）。对话底下没有
-          终端进程，所以没有视图切换。 */}
-      {!remoteUi() && !onToggleTerminal && continueInTerminal && (
+      {/* 对话会话：同一个位置是「在终端中继续」（同一条会话原地转成终端）。对话底下没有终端进程，
+          所以没有视图切换。手机上也给：转过去是手机的终端画面（RemoteCliView），原来手机只能
+          终端转对话、不能反过来（2026-12-05 用户：「为什么只能终端转对话，不能对话转终端」）。 */}
+      {!onToggleTerminal && continueInTerminal && (
         <OverflowSlot k="terminal" hidden={hidden}>
         <button
           type="button"

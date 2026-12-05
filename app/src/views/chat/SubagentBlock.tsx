@@ -1,4 +1,5 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { getSubagentTranscript, type ChatItem, type SubagentRun } from "../../api";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
@@ -10,7 +11,10 @@ import { durationText } from "./shared";
 import { useRememberedDetails, useRememberedOpen } from "./foldMemory";
 import { SessionAliveContext, TurnLiveContext } from "./toolState";
 import { Icon } from "../../icons/Icon";
-import { icAgents } from "../../icons/glyphs.chat";
+import { icAgents, icChevronLeft } from "../../icons/glyphs.chat";
+import { remoteUi } from "../../remoteMode";
+import { useHistoryLayer } from "../../hooks/useHistoryLayer";
+import { OPEN_SUBAGENT_EVENT, type OpenSubagentDetail } from "./openSubagent";
 import type { ToolCall } from "./toolSteps";
 
 /// 一次子任务委派。子任务的过程不在主 transcript 里（住在 provider 的侧车流），
@@ -125,6 +129,33 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt, conc
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [open, setOpen] = useRememberedOpen(`subagent:${item.id}`, false);
+  // 手机上不在对话流里就地展开，而是推进一整页（2026-12-05 用户：「只能在创建的那个位置上看到里面的内容，
+  // 看起来很不方便」）：卡内时间线限高 50vh、结论限高 30vh，手机屏上只剩一条小窗在滚，读不完一段报告；
+  // 整页里结论与过程都按自然高度铺开、一起滚。右滑或左上返回回到对话原位。桌面宽度够，仍就地展开。
+  const asPage = remoteUi();
+  const [page, setPage] = useState(false);
+  useHistoryLayer(page, () => setPage(false), asPage);
+  // 子任务面板点了这一行：手机推整页，桌面就地展开并滚到眼前（见 openSubagent）。
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  const openRef = useRef<() => void>(() => {});
+  openRef.current = () => {
+    if (asPage) setPage(true);
+    else {
+      setOpen(true);
+      detailsRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+    }
+    load();
+  };
+  useEffect(() => {
+    const onOpen = (event: Event) => {
+      const detail = (event as CustomEvent<OpenSubagentDetail>).detail;
+      if (detail?.id !== item.id || detail.handled) return;
+      detail.handled = true;
+      openRef.current();
+    };
+    window.addEventListener(OPEN_SUBAGENT_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_SUBAGENT_EVENT, onOpen);
+  }, [item.id]);
   // 卸载后晚到的拉取结果不得再 setState（同文件 3s 轮询路径用局部 cancelled；
   // onToggle 触发的首次拉取在 effect 之外，只能用 ref）。
   const mountedRef = useRef(true);
@@ -157,13 +188,13 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt, conc
   // 收起或全部结束就停——不给已完结的子任务留一个永动的轮询。
   const hasRunning = runs?.some((run) => run.status === "running") ?? false;
   useEffect(() => {
-    if (!open || !hasRunning) return;
+    if (!(open || page) || !hasRunning) return;
     let cancelled = false;
     const timer = window.setInterval(() => {
       void fetchRuns().then((fresh) => { if (!cancelled) setRuns(fresh); }).catch(() => {});
     }, 3_000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [open, hasRunning, fetchRuns]);
+  }, [open, page, hasRunning, fetchRuns]);
   const count = subagent?.count ?? 1;
   // 展开取过时用逐分支的实时状态；没展开则用主链回执带来的统计（这正是「不展开也能看状态」）。
   const summary = (() => {
@@ -209,31 +240,8 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt, conc
   const duration = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs
     ? durationText(endMs - startMs, t)
     : null;
-  return (
-    <details className="chat-subagent" data-enter-id={item.id} open={open || undefined} onToggle={(event) => {
-      // 带着记忆里的展开态挂载时浏览器也会派发一次 toggle（next === open），不重复拉取。
-      const next = event.currentTarget.open;
-      if (next === open) return;
-      setOpen(next);
-      if (next) load();
-    }}>
-      <summary className={summary?.note ? "has-note" : undefined}>
-        {/* 在跑时图标本体脉冲:折叠状态下扫一眼就能看出「里面有活儿」,不必凑近读徽标小字。 */}
-        <span className={"chat-subagent-icon" + (isRunning ? " is-running" : "")}>
-          <Icon glyph={icAgents} size={16} />
-        </span>
-        <span className="chat-subagent-label">{count > 1 ? t.chat.subagentBatch(count) : t.chat.subagent}</span>
-        <span className="chat-subagent-desc">{subagent?.description || item.summary}</span>
-        {/* 汇总状态要展开取过一次才有（状态与时间线同源，都在侧车流里）。 */}
-        {summary && <StatusBadge tone={summary.tone} text={summary.text} />}
-        {/* 执行时长:在跑=已耗时(逐秒),结束=委派到最终回执的用时。 */}
-        {duration && <span className="chat-subagent-time">{duration}</span>}
-        {subagent?.agent_type && <span className="chat-subagent-type">{subagent.agent_type}</span>}
-        <span className="chat-tool-chevron">›</span>
-        {/* 次行小字：结论已交、后台仍在运行（之后 finished 到了就没有了）。 */}
-        {summary?.note && <span className="chat-subagent-note">{summary.note}</span>}
-      </summary>
-      <div className="chat-subagent-body">
+  const body = (
+    <>
         {/* 已结束的先给结论：展开子任务多半是想知道它查出了什么，结论就在主链回执里、不用等侧车拉取；
             过程（侧车时间线）排在下面。结论自己限高内滚，长报告不把过程挤出视野。 */}
         {showConclusion && (
@@ -262,8 +270,67 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt, conc
               <SubagentTimeline sessionId={sessionId} items={run.items} launchId={item.id} running={run.status === "running" && alive} />
             </SubagentBranch>
           )))}
-      </div>
+    </>
+  );
+  const title = subagent?.description || item.summary;
+  return (
+    <>
+    <details ref={detailsRef} className="chat-subagent" data-enter-id={item.id} open={open || undefined} onToggle={(event) => {
+      // 带着记忆里的展开态挂载时浏览器也会派发一次 toggle（next === open），不重复拉取。
+      const next = event.currentTarget.open;
+      if (next === open) return;
+      setOpen(next);
+      if (next) load();
+    }}>
+      <summary
+        className={summary?.note ? "has-note" : undefined}
+        onClick={asPage ? (event) => {
+          // 手机：不开合 details，改推整页；首次推入时拉侧车。
+          event.preventDefault();
+          setPage(true);
+          load();
+        } : undefined}
+      >
+        {/* 在跑时图标本体脉冲:折叠状态下扫一眼就能看出「里面有活儿」,不必凑近读徽标小字。 */}
+        <span className={"chat-subagent-icon" + (isRunning ? " is-running" : "")}>
+          <Icon glyph={icAgents} size={16} />
+        </span>
+        <span className="chat-subagent-label">{count > 1 ? t.chat.subagentBatch(count) : t.chat.subagent}</span>
+        <span className="chat-subagent-desc">{title}</span>
+        {/* 汇总状态要展开取过一次才有（状态与时间线同源，都在侧车流里）。 */}
+        {summary && <StatusBadge tone={summary.tone} text={summary.text} />}
+        {/* 执行时长:在跑=已耗时(逐秒),结束=委派到最终回执的用时。 */}
+        {duration && <span className="chat-subagent-time">{duration}</span>}
+        {subagent?.agent_type && <span className="chat-subagent-type">{subagent.agent_type}</span>}
+        <span className="chat-tool-chevron">›</span>
+        {/* 次行小字：结论已交、后台仍在运行（之后 finished 到了就没有了）。 */}
+        {summary?.note && <span className="chat-subagent-note">{summary.note}</span>}
+      </summary>
+      {!asPage && <div className="chat-subagent-body">{body}</div>}
     </details>
+    {page && createPortal(
+      // 挂到 body：对话滚动区是滚动容器，fixed 定位的整页放在里面会被裁、会跟着滚。
+      <section className="m-subagent-page" role="dialog" aria-modal="true" aria-label={title}>
+        <header className="m-subagent-page-bar">
+          <button type="button" className="m-subagent-page-back" aria-label={t.chat.subagentBack} onClick={() => setPage(false)}>
+            <Icon glyph={icChevronLeft} size={20} />
+          </button>
+          <div className="m-subagent-page-head">
+            <h2 className="m-subagent-page-title">{title}</h2>
+            <div className="m-subagent-page-meta">
+              <span className="chat-subagent-label">{count > 1 ? t.chat.subagentBatch(count) : t.chat.subagent}</span>
+              {summary && <StatusBadge tone={summary.tone} text={summary.text} />}
+              {duration && <span className="chat-subagent-time">{duration}</span>}
+              {subagent?.agent_type && <span className="chat-subagent-type">{subagent.agent_type}</span>}
+            </div>
+            {summary?.note && <div className="m-subagent-page-note">{summary.note}</div>}
+          </div>
+        </header>
+        <div className="m-subagent-page-scroll chat-subagent-body">{body}</div>
+      </section>,
+      document.body,
+    )}
+    </>
   );
 }
 

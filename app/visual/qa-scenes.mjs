@@ -78,14 +78,14 @@ export const QA_SHOTS = [
   { name: "qa-agent-msg", scene: "flow-states", sel: ".chat-crossmsg", langs: ["zh", "en"], steps: [["eval", "(() => { const t0 = performance.now(); const id = setInterval(() => { const el = [...document.querySelectorAll('.chat-crossmsg')].pop(); el && el.scrollIntoView({ block: 'center' }); if (performance.now() - t0 > 1200) clearInterval(id); }, 100); })()"], ["tick", 1500]] },
   // Lead hook 与用户正文同条落盘：正文仍是气泡，hook 收成下面的系统记录（实拍 IMG_2252）。
   { name: "qa-mixed-user", scene: "flow-mixed-user", size: W620, sel: ".chat-user-bubble" },
-  { name: "qa-lead", scene: "flow-lead", sel: ".lead-gate-card", langs: ["zh", "en"] },
-  { name: "qa-lead-open", scene: "flow-lead", sel: ".lead-gate-card", steps: [["click", ".lead-gate-more"], ["click", ".lead-gate-option >> nth=1"]] },
-  { name: "qa-lead-620", scene: "flow-lead", sel: ".lead-gate-card", size: W620 },
+  { name: "qa-lead", scene: "flow-lead", sel: ".lead-gate-card", langs: ["zh", "en"], steps: [["click", ".dock-workbar .ui-pill"]] },
+  { name: "qa-lead-open", scene: "flow-lead", sel: ".lead-gate-card", steps: [["click", ".dock-workbar .ui-pill"], ["click", ".lead-gate-more"], ["click", ".lead-gate-option >> nth=1"]] },
+  { name: "qa-lead-620", scene: "flow-lead", sel: ".lead-gate-card", size: W620, steps: [["click", ".dock-workbar .ui-pill"]] },
   { name: "qa-lead-panel", scene: "flow-lead", sel: ".panel-lead", steps: [["click", ".dock-workbar .ui-pill"]] },
   // 验收关卡：固定选项直接是按钮；点「驳回」展开必填意见框（2026-11-12 Lead 交互优化）。面板里有一条「待实测」。
-  { name: "qa-lead-c", scene: "flow-lead-c", sel: ".lead-gate-card", langs: ["zh", "en"] },
-  { name: "qa-lead-c-reject", scene: "flow-lead-c", sel: ".lead-gate-card", steps: [["click", ".lead-gate-card .is-deny"]] },
-  { name: "qa-lead-c-620", scene: "flow-lead-c", sel: ".lead-gate-card", size: W620 },
+  { name: "qa-lead-c", scene: "flow-lead-c", sel: ".lead-gate-card", langs: ["zh", "en"], steps: [["click", ".dock-workbar .ui-pill"]] },
+  { name: "qa-lead-c-reject", scene: "flow-lead-c", sel: ".lead-gate-card", steps: [["click", ".dock-workbar .ui-pill"], ["click", ".lead-gate-card .is-deny"]] },
+  { name: "qa-lead-c-620", scene: "flow-lead-c", sel: ".lead-gate-card", size: W620, steps: [["click", ".dock-workbar .ui-pill"]] },
   { name: "qa-lead-c-panel", scene: "flow-lead-c", sel: ".panel-lead", steps: [["click", ".dock-workbar .ui-pill"]], langs: ["zh", "en"] },
   // Lead 面板三个页签用真实任务目录的内容（2026-11-19 面板打磨）：验收只有有内容的行可展开（悬停第一行：无证据），
   // 决定是一张张卡，进度是倒序时间线。停靠面板与侧边面板各拍一组。
@@ -406,7 +406,7 @@ export const QA_SHOTS = [
   { name: "qa-onboarding-hover", scene: "onboarding-1", size: [460, 600], themes: ["light"], steps: [["hover", ".onboarding .btn-primary"]] },
   // ── 其余状态维度：超宽、英文、键盘焦点 ──
   { name: "qa-flow-2560", scene: "flow-states", size: [2560, 1440] },
-  { name: "qa-lead-2560", scene: "flow-lead", size: [2560, 1440], sel: ".lead-gate-card", themes: ["light"] },
+  { name: "qa-lead-2560", scene: "flow-lead", size: [2560, 1440], sel: ".lead-gate-card", themes: ["light"], steps: [["click", ".dock-workbar .ui-pill"]] },
   // 对话区顶部横幅在超宽窗里要跟消息列走（界面打磨第二轮 chat-5 / windows-5：setup 条原来按整块内容面撑开，
   // 2560 宽时横贯两千像素，当时没有对应截图，是按规则推算的）。
   { name: "qa-wt-running-2560", scene: "flow-wt-running", size: [2560, 1440], sel: ".wt-setup" },
@@ -440,12 +440,17 @@ export const QA_SHOTS = [
   // ── 手机页 ──
   { name: "qa-m-model", page: "mobile", scene: "mobile-idle", size: PHONE, sel: ".chat-sheet", steps: [["click", MODEL_BTN]] },
   { name: "qa-m-mode", page: "mobile", scene: "mobile-idle", size: PHONE, sel: ".chat-sheet", steps: [["click", ".chat-compose .chat-mode-button"]] },
-  { name: "qa-m-lead-kbd", page: "mobile", scene: "mobile-lead", size: [375, 476], sel: ".lead-gate-card", steps: [["click", ".lead-gate-add-note"]] },
+  { name: "qa-m-lead-kbd", page: "mobile", scene: "mobile-lead", size: [375, 476], sel: ".lead-gate-card", steps: [["click", ".dock-workbar .ui-pill"], ["click", ".lead-gate-add-note"]] },
   { name: "qa-m-list-hover", page: "mobile", scene: "mobile-list", size: PHONE, sel: ".remote-session-list", langs: ["en"] },
   // 目录已删除的会话：「已完成」列表多过一屏时卡片不许被压扁、标签不许压到下一张卡上（2026-11-18 手机实拍）；点开是只读门卡。
   { name: "qa-m-list-gone", page: "mobile", scene: "mobile-list-gone", size: PHONE, sel: ".chat-sidebar-gone", steps: [["click", ".chat-sidebar-tabs button >> nth=1"]], langs: ["zh", "en"] },
   // 列表卡第二行「最后一句回复」：两行省略、Markdown 符号清掉、没有回复的卡不留空行。
   { name: "qa-m-list-reply", page: "mobile", scene: "mobile-list-reply", size: PHONE, sel: ".chat-sidebar-reply", langs: ["zh", "en"] },
+  // 按工作区分组（2026-12-05 用户截图：一行一卡、标题被改动数和状态字挤断）：一组一张卡、未运行会话入口在卡内。
+  { name: "qa-m-list-grouped", page: "mobile", scene: "mobile-list-grouped", size: PHONE, sel: ".chat-sidebar-group", langs: ["zh", "en"] },
+  // 不分组长列表：首屏 + 滚到底（滚得动、最后一张卡完整）。
+  { name: "qa-m-list-flat-long", page: "mobile", scene: "mobile-list-flat-long", size: PHONE, sel: ".remote-session-list", langs: ["zh"] },
+  { name: "qa-m-list-flat-long-end", page: "mobile", scene: "mobile-list-flat-long", size: PHONE, sel: ".remote-session-list", langs: ["zh"], themes: ["light"], steps: [["eval", "document.querySelector('.remote-session-list .chat-sidebar-list').scrollTop = 99999"], ["tick", 200]] },
   { name: "qa-m-dir-gone", page: "mobile", scene: "mobile-dir-gone", size: PHONE, sel: "[data-testid=compose-dir-gone]", langs: ["zh", "en"] },
   { name: "qa-m-dir-gone-continue", page: "mobile", scene: "mobile-dir-gone-continue", size: PHONE, sel: "[data-testid=dir-gone-continue]", langs: ["zh", "en"] },
   { name: "qa-m-slash", page: "mobile", scene: "mobile-idle", size: PHONE, steps: [["type", TA, "/"]], sel: ".chat-sheet" },
@@ -455,11 +460,13 @@ export const QA_SHOTS = [
   { name: "qa-m-textsize-default", page: "mobile", scene: "mobile-idle", size: PHONE, sel: ".chat-message" },
   { name: "qa-m-textsize-max", page: "mobile", scene: "mobile-idle", size: PHONE, sel: ".chat-message", steps: [["eval", "document.documentElement.style.setProperty('--m-chat-font', '24')"], ["tick", 200]] },
   { name: "qa-m-textsize-sheet", page: "mobile", scene: "mobile-idle", size: PHONE, sel: ".m-text-size", steps: [["click", ".chat-title-trigger"], ["click", '.chat-title-actions .dd-item:has-text("文字大小")'], ["tick", 400], ["click", ".m-text-size .slider", { position: { x: 150, y: 2 } }], ["tick", 200]] },
-  { name: "qa-m-lead", page: "mobile", scene: "mobile-lead", size: PHONE, sel: ".lead-gate-card", langs: ["zh", "en"] },
-  { name: "qa-m-lead-open", page: "mobile", scene: "mobile-lead", size: PHONE, sel: ".lead-gate-card", steps: [["click", ".lead-gate-more"], ["click", ".lead-gate-option >> nth=1"]] },
-  { name: "qa-m-lead-c", page: "mobile", scene: "mobile-lead-c", size: PHONE, sel: ".lead-gate-card", langs: ["zh", "en"] },
-  { name: "qa-m-lead-c-reject", page: "mobile", scene: "mobile-lead-c", size: PHONE, sel: ".lead-gate-card", steps: [["click", ".lead-gate-card .is-deny"]] },
+  { name: "qa-m-lead", page: "mobile", scene: "mobile-lead", size: PHONE, sel: ".lead-gate-card", langs: ["zh", "en"], steps: [["click", ".dock-workbar .ui-pill"]] },
+  { name: "qa-m-lead-open", page: "mobile", scene: "mobile-lead", size: PHONE, sel: ".lead-gate-card", steps: [["click", ".dock-workbar .ui-pill"], ["click", ".lead-gate-more"], ["click", ".lead-gate-option >> nth=1"]] },
+  { name: "qa-m-lead-c", page: "mobile", scene: "mobile-lead-c", size: PHONE, sel: ".lead-gate-card", langs: ["zh", "en"], steps: [["click", ".dock-workbar .ui-pill"]] },
+  { name: "qa-m-lead-c-reject", page: "mobile", scene: "mobile-lead-c", size: PHONE, sel: ".lead-note-sheet", steps: [["click", ".dock-workbar .ui-pill"], ["click", ".lead-gate-card .is-deny"], ["tick", 400]] },
   { name: "qa-m-lead-panel", page: "mobile", scene: "mobile-lead-c", size: PHONE, sel: ".panel-lead", steps: [["click", ".dock-workbar .ui-pill"]] },
+  // 长任务名（真机 IMG_2782：标题占满一行后，进度和关闭钮被挤到第二行，叉漂在中间）。
+  { name: "qa-m-lead-panel-longtitle", page: "mobile", scene: "mobile-lead-c", size: PHONE, sel: ".panel-lead", steps: [["click", ".dock-workbar .ui-pill"], ["eval", "document.querySelector('.panel-lead .lead-title-text').textContent = '手机端：设置分层、会话列表分组、对话转终端'"]] },
   ...leadRichShots("qa-m-lead-rich", "mobile-lead-rich", ".dock-workbar .ui-pill", ".panel-lead", { page: "mobile", size: PHONE }),
   // 后台任务面板（一条在跑、三条跑完）：面板头两行（标题 + 关闭钮 / 整行分段筛选），转圈是运行绿。
   { name: "qa-m-tasks", page: "mobile", scene: "mobile-tasks", size: PHONE, sel: ".panel-tasks", steps: [["click", ".dock-workbar .ui-pill >> nth=0"]], langs: ["zh", "en"] },
@@ -468,10 +475,20 @@ export const QA_SHOTS = [
   { name: "qa-m-subagents", page: "mobile", scene: "mobile-tasks", size: PHONE, sel: ".panel-tasks", steps: [["click", ".dock-workbar .ui-pill >> nth=1"]], themes: ["dark"] },
   { name: "qa-m-approval-kbd", page: "mobile", scene: "mobile-chat", size: [375, 476], sel: ".chat-approval-actions", steps: [["click", TA]] },
   { name: "qa-m-settings-on", page: "mobile", scene: "mobile-settings", params: "on=1", size: PHONE, sel: ".pswitch.on", langs: ["zh", "en"] },
+  // 设置分层（2026-12-05）：首页导航行推进去的两种子页——某家的账号与用量、外观三选一。
+  { name: "qa-m-settings-usage", page: "mobile", scene: "mobile-settings", size: PHONE, sel: ".remote-settings-subpage", langs: ["zh", "en"], steps: [["click", ".remote-settings-nav:has-text(\"Claude\")"], ["tick", 400]] },
+  { name: "qa-m-settings-theme", page: "mobile", scene: "mobile-settings", size: PHONE, sel: ".remote-settings-subpage", langs: ["zh"], steps: [["click", ".remote-settings-nav >> nth=0"], ["tick", 400]] },
+  { name: "qa-m-settings-textsize", page: "mobile", scene: "mobile-settings", size: PHONE, sel: ".remote-settings-subpage", langs: ["zh"], steps: [["click", ".remote-settings-nav >> nth=1"], ["tick", 400]] },
+  // 手机子任务整页：点子任务卡推进整页（结论 + 完整过程一起滚），已结束与在跑各一张。
+  // 子任务行与正文左对齐（IMG_2788）；子任务面板点一行进同一个整页。
+  { name: "qa-m-subagent-align", page: "mobile", scene: "mobile-tools-claude-agents", size: PHONE, sel: ".chat-subagent", steps: [...OPEN_FOLDS] },
+  { name: "qa-m-subagents-open", page: "mobile", scene: "mobile-tools-codex-agents-running", size: PHONE, sel: ".m-subagent-page", steps: [["click", ".dock-workbar .ui-pill:has-text(\"子任务\")"], ["click", ".panel-tasks .chat-task-row >> nth=0"], ["tick", 500]], themes: ["dark"] },
+  { name: "qa-m-subagent-page", page: "mobile", scene: "mobile-tools-claude-agents", size: PHONE, sel: ".m-subagent-page", steps: [...OPEN_FOLDS, ["click", ".chat-subagent > summary >> nth=0"], ["tick", 500]] },
+  { name: "qa-m-subagent-page-running", page: "mobile", scene: "mobile-tools-codex-agents-running", size: PHONE, sel: ".m-subagent-page", steps: [["click", ".chat-subagent > summary >> nth=0"], ["tick", 500]] },
   // Lead 关卡卡片的矮屏：SE 键盘态（375×376）正在写意见 / 焦点在输入框，以及横屏。标题吸顶、选项行 44。
-  { name: "qa-m-lead-kbd-se", page: "mobile", scene: "mobile-lead", size: [375, 376], sel: ".lead-gate-card", steps: [["click", ".lead-gate-add-note"]] },
-  { name: "qa-m-lead-se", page: "mobile", scene: "mobile-lead", size: [375, 376], sel: ".lead-gate-card", steps: [["click", TA]] },
-  { name: "qa-m-lead-land", page: "mobile", scene: "mobile-lead", size: [812, 375], sel: ".lead-gate-card" },
+  { name: "qa-m-lead-kbd-se", page: "mobile", scene: "mobile-lead", size: [375, 376], sel: ".lead-gate-card", steps: [["click", ".dock-workbar .ui-pill"], ["click", ".lead-gate-add-note"]] },
+  { name: "qa-m-lead-se", page: "mobile", scene: "mobile-lead", size: [375, 376], sel: ".lead-gate-card", steps: [["click", ".dock-workbar .ui-pill"]] },
+  { name: "qa-m-lead-land", page: "mobile", scene: "mobile-lead", size: [812, 375], sel: ".lead-gate-card", steps: [["click", ".dock-workbar .ui-pill"]] },
   // 问答卡的矮屏（横屏）：选项行不被压到 44 以下。
   { name: "qa-m-question-land", page: "mobile", scene: "mobile-question", size: [812, 375], sel: ".chat-approval-options" },
   // 有任务在跑时的输入框底栏（多一个中断钮）：375 宽下权限模式文字要完整，中英各一。
@@ -483,6 +500,9 @@ export const QA_SHOTS = [
   { name: "qa-m-changes-safe", page: "mobile", scene: "mobile-changes", size: PHONE, sel: ".scm-row", themes: ["dark"], safeArea: { top: 47, bottom: 34, left: 0, right: 0 },
     steps: [["wait", ".scm-row"], ["eval", "(() => { const s = document.querySelector('.scm'); s.scrollTop = s.scrollHeight; const bar = document.createElement('div'); bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;height:34px;background:rgba(255,0,255,.35);pointer-events:none;z-index:99999'; document.body.appendChild(bar); })()"]] },
   // 桌面浏览器开远程页（≥700 宽走宽屏布局）：顶栏标题一行排、无按钮边框；新建会话页内容居中（2026-12-05 用户实拍 1441×938）。
+  // 手机顶栏右边三枚圆钮（对话页「在终端中继续」/ 终端页「在对话中继续」）：标题不压按钮。
+  { name: "qa-m-bar-chat", page: "mobile", scene: "mobile-chat", size: PHONE, sel: ".chat-bar", langs: ["zh"] },
+  { name: "qa-m-bar-cli", page: "mobile", scene: "mobile-cli", size: PHONE, sel: ".chat-bar", langs: ["zh"], steps: [["tick", 800]] },
   { name: "qa-m-wide-chat", page: "mobile", scene: "mobile-chat", size: [1441, 938], sel: ".chat-title-trigger", langs: ["zh"] },
   { name: "qa-m-wide-new", page: "mobile", scene: "mobile-chat", size: [1441, 938], sel: ".nsp-phone .nsp-composer", langs: ["zh"], steps: [["click", ".chat-sidebar-new"]] },
   // ── 对话会话的新时间线（只读日志条目，样例 src/test/journalSamples.ts）：每类条目一条，拉高视口一屏拍完。

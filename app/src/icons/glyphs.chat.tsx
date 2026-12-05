@@ -10,6 +10,7 @@ export const icArrowUp: Glyph = { body: <path d="M12 19V5M5 12l7-7 7 7" /> };
 export const icArrowUpRight: Glyph = { body: <path d="M7 17 17 7M9 7h8v8" /> };
 export const icAt: Glyph = { body: <><circle cx="12" cy="12" r="4" /><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" /></> };
 export const icChevronLeft: Glyph = { body: <path d="M15 18l-6-6 6-6" /> };
+export const icChevronRight: Glyph = { body: <path d="M9 6l6 6-6 6" /> };
 export const icChevronUp: Glyph = { body: <path d="m18 15-6-6-6 6" /> };
 export const icChevronsDownUp: Glyph = { body: <path d="M8 5l4 4 4-4M8 19l4-4 4 4" /> };
 export const icChevronsUpDown: Glyph = { body: <path d="M8 9l4-4 4 4M8 15l4 4 4-4" /> };

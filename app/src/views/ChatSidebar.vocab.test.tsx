@@ -64,12 +64,13 @@ describe.each([["zh", zh], ["en", en]] as const)("侧栏状态词取自词表（
     }
   });
 
-  it("手机：行尾状态字与桌面同词", async () => {
+  it("手机：要你出手的状态写成字，与桌面同词；运行中只有圆点", async () => {
     (globalThis as Record<string, unknown>)[REMOTE_FLAG] = true;
     mount();
     for (const [title, word] of Object.entries(expected)) {
       const row = await screen.findByRole("button", { name: new RegExp(title) });
-      expect(row.querySelector(".chat-sidebar-status")?.textContent, title).toBe(word);
+      const status = row.querySelector(".chat-sidebar-reply-status")?.textContent ?? null;
+      expect(status, title).toBe(title === "alpha" ? null : word);
     }
   });
 });

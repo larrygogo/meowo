@@ -59,8 +59,7 @@ import { useInstallOperations, type InstallOperationState } from "../../hooks/us
 import { isWindows } from "../../platform";
 import { Icon } from "../../icons/Icon";
 import { icAlert, icChevronDown, icDownload, icRefreshCw } from "../../icons/glyphs";
-import { icChevronLeft } from "../../icons/glyphs.chat";
-import { icChevronRight } from "../../icons/glyphs.scm";
+import { icChevronLeft, icChevronRight } from "../../icons/glyphs.chat";
 import { remoteUi } from "../../remoteMode";
 import { SETTINGS_ACCOUNTS_FOCUS_KEY, SETTINGS_AGENT_KEY } from "../../settingsNav";
 import { icInfo } from "../../icons/glyphs.settings";

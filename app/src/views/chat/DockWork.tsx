@@ -13,6 +13,7 @@ import { formatBackendError } from "../../i18n/errors";
 import { latestPlan, latestPlanReviewed, PlanPanel } from "./PlanPanel";
 import { collectBackgroundTasks, TasksDockPanel, type BackgroundTask, type TaskProbe } from "./TasksPanel";
 import { TodoListItems, type TodoRow } from "./TodoPanel";
+import { requestOpenSubagent } from "./openSubagent";
 import { LeadGateCard, LeadPanel, LeadPill, useLeadTask, type LeadTaskState } from "./LeadPanel";
 import { ASSUME_LIVE, type SessionLive } from "./toolState";
 import type { PanelState } from "./panelTabs";
@@ -129,9 +130,6 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   const t = useT();
   const items = givenItems ?? NO_ITEMS;
   const [panel, setPanel] = useState<Panel | null>(null);
-  // 暂时收起的关卡 id：常驻的关卡卡片很高，会盖住正在读的对话（用户 2026-12-04 反馈）。
-  // 记 id 而不是布尔：agent 发来新关卡（id 变了）自动重新展开，新的决定不会被旧的「收起」藏掉。
-  const [collapsedGate, setCollapsedGate] = useState<string | null>(null);
   const toggle = (next: Panel) => setPanel((current) => (current === next ? null : next));
   // 外面给了就不再自己轮询（cwd 传空，hook 不发请求）。
   const [ownTask, ownRefresh, ownFailure] = useLeadTask(lead ? null : cwd, ccSessionId);
@@ -240,7 +238,12 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   const done = todos.filter((todo) => todo.status === "completed").length;
   const close = () => setPanel(null);
   const openLeadInPanel = leadTab ? () => { setPanel(null); leadTab.onOpen(); } : undefined;
-  const openPanel = panel === "lead" && leadTask && !leadInPanel ? <LeadPanel task={leadTask} onClose={close} onOpenInPanel={openLeadInPanel} />
+  // 等作答的关卡收在 Lead 面板里、不在对话底部常驻（用户 2026-12-05：「lead 的验收卡能不能收到 lead 面板里」，
+  // 此前常驻卡挡住正在读的对话，收起了又要记状态）。提醒靠胶囊上的「待拍板」。
+  const gateCard = cwd && leadTask?.gate?.status === "pending"
+    ? <LeadGateCard key={leadTask.gate.id} cwd={cwd} gate={leadTask.gate} onAnswered={refreshLead} onStale={refreshLead} returnFocusTo={returnFocusTo} />
+    : null;
+  const openPanel = panel === "lead" && leadTask && !leadInPanel ? <LeadPanel task={leadTask} onClose={close} onOpenInPanel={openLeadInPanel} gate={gateCard} />
     : panel === "plan" && showPlan ? <PlanPanel plan={currentPlan} pending={planPending} reviewed={planReviewed} onClose={close} />
     : panel === "todos" && todos.length > 0 ? (
       <div className="dock-work-panel panel-todos">
@@ -253,15 +256,11 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
     : panel === "tasks" && backgroundTasks.bash.length > 0
       ? <TasksDockPanel key="bash" title={t.chat.tasksBackground} icon={<TerminalPillIcon className="dock-work-title-icon" />} tasks={backgroundTasks.bash} onClose={close} />
     : panel === "subagents" && backgroundTasks.subagents.length > 0
-      ? <TasksDockPanel key="subagents" title={t.chat.tasksSubagents} icon={<SparklesPillIcon className="dock-work-title-icon" />} tasks={backgroundTasks.subagents} onClose={close} probe={probeSubagents} />
+      ? <TasksDockPanel key="subagents" title={t.chat.tasksSubagents} icon={<SparklesPillIcon className="dock-work-title-icon" />} tasks={backgroundTasks.subagents} onClose={close} probe={probeSubagents}
+          onOpen={(task) => { if (requestOpenSubagent(task.id)) close(); }} />
     : null;
   return (
     <>
-      {/* 关卡在等 leader 时常驻显示（不必先点开 Lead 面板）：这是 leader 要做的决定。 */}
-      {cwd && leadTask?.gate?.status === "pending" && !leadInPanel && (
-        <LeadGateCard key={leadTask.gate.id} cwd={cwd} gate={leadTask.gate} onAnswered={refreshLead} onStale={refreshLead} returnFocusTo={returnFocusTo}
-          fold={{ folded: collapsedGate === leadTask.gate.id, onFold: () => setCollapsedGate(leadTask.gate!.id), onUnfold: () => setCollapsedGate(null) }} />
-      )}
       {/* 关卡卡片挪进了侧边面板的 Lead 页签：页签不在眼前（面板收起或在看别的页签）时，这里留一行
           提醒，点了切过去作答。页签就在眼前时不留，免得同一件事在相邻两处各说一遍。 */}
       {leadTask?.gate?.status === "pending" && leadTab && leadInPanel && !leadTab.shown && (

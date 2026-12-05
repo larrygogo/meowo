@@ -1160,8 +1160,6 @@ export const zh = {
     leadGateRecommended: "推荐",
     leadGateSubmit: "提交",
     leadGateSending: "提交中…",
-    leadGateMore: "展开全部",
-    leadGateLess: "收起",
     leadGateNoteRequired: "写下要改什么（必填）",
     leadGateNoteOptional: "附加意见（可选）",
     leadGateAddNote: "附加意见",
@@ -1421,6 +1419,7 @@ export const zh = {
     subagentDurationMin: (m: number, s: number) => `${m} 分 ${s} 秒`,
     subagentDurationHour: (h: number, m: number) => `${h} 小时 ${m} 分`,
     subagentConclusion: "结论",
+    subagentBack: "返回对话",
     subagentProcess: "过程",
     subagentLoading: "正在读取子任务记录…",
     subagentEmpty: "该子任务还没有留下记录",
@@ -1687,6 +1686,7 @@ export const zh = {
     // 首载失败的独立错误行（P1-1）：不降级成「暂无会话」，故障不能被读成「会话全没了」。
     sidebarLoadFailed: "加载会话失败",
     sidebarRetry: "重试",
+    sidebarYouSaid: (text: string) => `你：${text}`,
     sidebarShowIdle: (n: number) => `显示 ${n} 个未运行会话`,
     sidebarHideIdle: "收起未运行会话",
     externalGroup: "在外部终端运行",
@@ -2552,7 +2552,6 @@ export const zh = {
     gateErrInvalid: "令牌不对，请核对后重试",
     gateErrUnreachable: "无法连接电脑。请检查网络，并确认电脑上的 Meowo 已开启远程访问",
     sessionListTitle: "会话",
-    sessionListSubtitle: "继续桌面上的工作",
     // 手机页的明暗模式只存在这台手机上，与桌面设置无关。
     themeLabel: "外观",
     // 手机设置面板：分两组，让人一眼分清哪些只改这台手机、哪些改的是电脑。
@@ -2577,6 +2576,10 @@ export const zh = {
     settingFailed: "修改失败，请稍后再试",
     usageTitle: "账号与用量",
     usageEmpty: "暂无支持查询用量的 Agent",
+    usageNotLoggedIn: "未登录",
+    usageRelay: "API 中转",
+    usageUsedPct: (pct: number) => `已用 ${pct}%`,
+    settingsBack: "返回设置",
     usageNoCache: "还没有用量数据，点刷新按钮获取",
     usageRefreshProvider: (provider: string) => `刷新 ${provider} 用量`,
     // 手机「账号与用量」：只放开看与切换；登录要交互式终端，删除合并不可逆，留在电脑上。

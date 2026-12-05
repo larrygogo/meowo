@@ -185,13 +185,15 @@ function taskStats(task: BackgroundTask, now: number, tokens: number | undefined
 /** 侧车实测：已用 token 与最初委派的说明（见 probe_subagent_states），拿不到的字段缺省。 */
 export type TaskProbe = { tokens?: number; description?: string | null };
 
-export const TasksPanel = memo(function TasksPanel({ tasks, filter, now = Date.now(), probes }: {
+export const TasksPanel = memo(function TasksPanel({ tasks, filter, now = Date.now(), probes, onOpen }: {
   tasks: BackgroundTask[];
   filter: TaskFilter;
   /** 运行中的行走表用的「此刻」（面板每秒推一次）。 */
   now?: number;
   /** 各任务的侧车实测，键是 probeId（缺省为 id）。 */
   probes?: Record<string, TaskProbe>;
+  /** 给了就整行可点：子任务面板点进对话里那张卡的详情。 */
+  onOpen?: (task: BackgroundTask) => void;
 }) {
   const t = useT();
   const shown = filterTasks(tasks, filter);
@@ -204,7 +206,12 @@ export const TasksPanel = memo(function TasksPanel({ tasks, filter, now = Date.n
         // 由续上它的调用代表的子代理：有最初委派的说明就用它（与终端子代理行同名），否则用续上时那句话。
         const name = (task.resumed && probe?.description?.trim()) || task.name;
         return (
-        <li key={task.id} className={"chat-task-row is-" + task.state} data-tip={task.meta ?? name}>
+        <li key={task.id} className={"chat-task-row is-" + task.state + (onOpen ? " is-openable" : "")} data-tip={onOpen ? undefined : task.meta ?? name}
+          {...(onOpen ? {
+            role: "button", tabIndex: 0, "aria-label": name,
+            onClick: () => onOpen(task),
+            onKeyDown: (event: React.KeyboardEvent) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(task); } },
+          } : {})}>
           <span className="chat-task-glyph" role="img" aria-label={t.chat.taskStates[task.state]}>
             {task.state === "run" ? <span className="chat-task-spin" aria-hidden="true" />
               : task.state === "done"
@@ -217,6 +224,7 @@ export const TasksPanel = memo(function TasksPanel({ tasks, filter, now = Date.n
           {task.meta && <span className="chat-task-meta">{task.meta}</span>}
           {task.backgroundRunning && <span className="chat-task-meta">{t.chat.subagentBackgroundRunning}</span>}
           {stats && <span className="chat-task-time">{stats}</span>}
+          {onOpen && <span className="chat-task-go" aria-hidden="true">›</span>}
         </li>
         );
       })}
@@ -229,11 +237,12 @@ const TOKEN_POLL_MS = 5000;
 
 /// 面板头 + 筛选 + 列表的整块（后台 Bash 与子代理共用；筛选状态各自独立）。
 /// `probe` 只给子代理面板：向侧车查各子代理用掉的 token 与最初委派的说明（拿不到的不出现在结果里）。
-export function TasksDockPanel({ title, icon, tasks, onClose, probe }: {
+export function TasksDockPanel({ title, icon, tasks, onClose, probe, onOpen }: {
   title: string;
   icon: JSX.Element;
   tasks: BackgroundTask[];
   onClose: () => void;
+  onOpen?: (task: BackgroundTask) => void;
   probe?: (ids: string[]) => Promise<Record<string, TaskProbe>>;
 }) {
   const t = useT();
@@ -277,7 +286,7 @@ export function TasksDockPanel({ title, icon, tasks, onClose, probe }: {
           <button type="button" className="dock-work-close" aria-label={t.chat.close} onClick={onClose}>×</button>
         </span>
       </div>
-      <div className="dock-work-body" id={ids.panelId} role="tabpanel" aria-labelledby={ids.tabId(filter)}><TasksPanel tasks={tasks} filter={filter} now={now} probes={probes} /></div>
+      <div className="dock-work-body" id={ids.panelId} role="tabpanel" aria-labelledby={ids.tabId(filter)}><TasksPanel tasks={tasks} filter={filter} now={now} probes={probes} onOpen={onOpen} /></div>
     </div>
   );
 }

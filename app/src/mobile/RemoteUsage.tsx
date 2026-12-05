@@ -21,6 +21,7 @@ import type { Dict } from "../i18n/zh";
 import { agentAssets, tintStyle } from "../providers";
 import { Icon } from "../icons/Icon";
 import { icRefreshCw } from "../icons/glyphs";
+import { icChevronRight } from "../icons/glyphs.chat";
 import { busyProps } from "../busyButton";
 
 function providerLabel(provider: string): string {
@@ -125,9 +126,14 @@ function UsageLanes({ usage }: { usage: ProviderUsage }) {
 /// 用户点刷新或点开非当前账号才查用量（后端仍有 60s 限频）。
 /// 账号切换在手机上放开（2026-11-15 leader：「手机上也能看到多个账号，以及切换」）；
 /// 登录、退出、新建、删除、改名、合并要交互式终端或不可逆，仍只在电脑上做。
-export function RemoteUsage({ activeProfiles }: {
+export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
   /** 电脑设置里各家的活跃账号 id（设置轮询带来）。别处切了账号时据此重载那一家。 */
   activeProfiles?: Partial<Record<string, string>>;
+  /** 只显示这一家（设置里点进某家的子页）。 */
+  provider?: string;
+  /** 给了就只画每家一行的入口（设置首页）：图标、名字、用得最多的那条额度，点进去是这家的子页。
+   *  原来所有家的账号和用量条都摊在设置首页，三四家就占满几屏（2026-12-05 用户：「现在所有都堆在一起」）。 */
+  onOpen?: (provider: string) => void;
 } = {}) {
   const t = useT();
   const mounted = useRef(true);
@@ -201,17 +207,46 @@ export function RemoteUsage({ activeProfiles }: {
     remount(provider, error);
   };
 
+  if (onOpen) {
+    return (
+      <>
+        <div className="remote-settings-group">{t.remote.usageTitle}</div>
+        <div className="remote-settings-card">
+          {loadFailed ? (
+            <div className="usage-stale" role="alert">{t.account.accountsLoadFailed}</div>
+          ) : accounts == null ? (
+            <div className="usage-stale">{t.account.loading}</div>
+          ) : accounts.length === 0 ? (
+            <div className="usage-stale">{t.remote.usageEmpty}</div>
+          ) : accounts.map((account) => {
+            const { Icon: ProviderIcon } = agentAssets(account.provider);
+            return (
+              <SettingsNavRow
+                key={account.provider}
+                icon={<span className="remote-usage-logo" style={tintStyle(account.provider)}><ProviderIcon /></span>}
+                label={providerLabel(account.provider)}
+                value={usageSummary(account, t)}
+                onClick={() => onOpen(account.provider)}
+              />
+            );
+          })}
+        </div>
+      </>
+    );
+  }
+
+  const shown = only ? accounts?.filter((account) => account.provider === only) ?? null : accounts;
   return (
     <>
-      <div className="remote-settings-group">{t.remote.usageTitle}</div>
+      {!only && <div className="remote-settings-group">{t.remote.usageTitle}</div>}
       <div className="remote-settings-card remote-usage-card">
         {loadFailed ? (
           <div className="usage-stale" role="alert">{t.account.accountsLoadFailed}</div>
         ) : accounts == null ? (
           <div className="usage-stale">{t.account.loading}</div>
-        ) : accounts.length === 0 ? (
+        ) : !shown || shown.length === 0 ? (
           <div className="usage-stale">{t.remote.usageEmpty}</div>
-        ) : accounts.map((account) => (
+        ) : shown.map((account) => (
           <ProviderUsageSection
             key={`${account.provider}#${generation[account.provider] ?? 0}`}
             account={account}
@@ -222,8 +257,34 @@ export function RemoteUsage({ activeProfiles }: {
           />
         ))}
       </div>
-      <div className="remote-usage-hint">{t.remote.profilesDesktopOnly}</div>
+      {!only && <div className="remote-usage-hint">{t.remote.profilesDesktopOnly}</div>}
     </>
+  );
+}
+
+/** 首页行尾的一句摘要：用得最多的那条额度（百分比），没有就说明为什么没有。只读缓存，不联网。 */
+function usageSummary(account: ProviderAccountPayload, t: Dict): string | undefined {
+  if (account.account == null) return t.remote.usageNotLoggedIn;
+  if (account.relay_enabled) return t.remote.usageRelay;
+  const pcts = (account.usage?.lanes ?? []).map((lane) => lane.used_pct).filter((pct): pct is number => pct != null);
+  if (pcts.length === 0) return undefined;
+  return t.remote.usageUsedPct(Math.round(Math.max(0, Math.min(100, Math.max(...pcts)))));
+}
+
+/** 设置里的导航行：图标 + 名字 + 当前值 + ›，点了进子页（同 iOS 设置）。 */
+export function SettingsNavRow({ icon, label, value, onClick }: {
+  icon: ReactNode;
+  label: string;
+  value?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" className="remote-settings-row remote-settings-nav" onClick={onClick}>
+      <span className="remote-settings-icon" aria-hidden="true">{icon}</span>
+      <span className="remote-settings-text"><span className="remote-settings-label">{label}</span></span>
+      {value && <span className="remote-settings-value">{value}</span>}
+      <Icon glyph={icChevronRight} size={16} className="remote-settings-chevron" />
+    </button>
   );
 }
 

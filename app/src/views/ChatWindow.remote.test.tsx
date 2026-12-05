@@ -157,7 +157,7 @@ describe("ChatWindow 远程门控", () => {
     render(<ChatWindow />);
 
     const item = await screen.findByRole("button", { name: /门控用例/ });
-    expect(screen.getByText("继续桌面上的工作")).toBeTruthy();
+    expect(document.querySelector(".remote-session-list:not([hidden])")).not.toBeNull();
     expect(document.querySelector(".chat-window.is-remote-list")).not.toBeNull();
     fireEvent.click(item);
     await screen.findByRole("combobox", { name: "发送消息给 Agent" });
@@ -320,7 +320,7 @@ describe("ChatWindow 远程门控", () => {
       return runningSessionImpl(command, args);
     });
     render(<ChatWindow />);
-    await screen.findByText("继续桌面上的工作");
+    await waitFor(() => expect(document.querySelector(".remote-session-list:not([hidden])")).not.toBeNull());
 
     // 页内选中事件带临时负 id:认领前先显示占位,认领后原地重绑成真会话。
     window.dispatchEvent(new CustomEvent(SELECT_SESSION_EVENT, { detail: -3 }));

@@ -29,18 +29,6 @@ describe("手机上外扩的命中面不被 overflow 裁掉", () => {
   });
 });
 
-describe("有待拍板卡时打开 Lead 面板的让位顺序", () => {
-  it("挤占只在主列不矮时生效；矮窗面板回到浮层", () => {
-    expect(rule(styles, ".chat-main:not([data-short]) > .chat-dock:has(> .lead-gate-card) > .dock-work-anchor")).toContain("height: auto");
-    expect(styles).not.toMatch(/^\.chat-dock:has\(> \.lead-gate-card\) > \.dock-work-anchor \{/m);
-  });
-  it("面板先让、最少留标题行；对话区留 3～4 行，不再被压到 18px 的半行", () => {
-    expect(rule(styles, ".chat-main:not([data-short]) > .chat-dock:has(> .lead-gate-card) > .dock-work-anchor:has(> .dock-work-panel)")).toContain("flex-shrink: 8");
-    expect(styles).toContain("> .chat-scroll { min-height: clamp(0px, calc(100vh - 480px), 88px); }");
-    expect(styles).toContain(".chat-main[data-short]:has(> .chat-dock > .lead-gate-card) > .chat-scroll { visibility: hidden; }");
-  });
-});
-
 describe("矮窗新建页勾上 worktree 后输入框不出窗口", () => {
   it("窗口不到 500 高时收掉大图标、收紧标题间距（1000×428 改前输入框 346–478）", () => {
     const at = styles.indexOf("@media (max-height: 500px) {");

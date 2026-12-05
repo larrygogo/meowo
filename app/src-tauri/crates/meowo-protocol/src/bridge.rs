@@ -151,6 +151,14 @@ bridged_args!(ForkSessionArgs {
     rows: u16
 });
 
+// 对话会话「在终端中继续」：手机上没有真实终端尺寸，前端按默认网格发，打开终端画面后再按手机宽度重排。
+bridged_args!(ContinueInTerminalArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    cols: u16,
+    rows: u16
+});
+
 bridged_args!(GitFileDiffArgs {
     cwd: String,
     path: String,
