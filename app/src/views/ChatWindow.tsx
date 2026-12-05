@@ -75,6 +75,7 @@ import { useSessionRef, useSessionScope, useSessionState, useSessionTimer } from
 import { launchGrid } from "./chat/terminalGrid";
 import { managedTerminalFrame, agentDynamicModeChoices, promptQueueClaim, promptQueueEnqueue, promptQueueFinish, promptQueueRelease, promptQueueRetry, type DynamicModeChoice, type QueuedPromptDto } from "../api";
 import { QueuedPrompts, queueAttachments } from "./chat/QueuedPrompts";
+import { useTypingRedirect } from "./chat/typingRedirect";
 import { pullRequestUrlsOfSteps, SessionPrsContext, sessionPullRequestUrls } from "./chat/sessionPrs";
 import { usePromptQueue } from "./chat/usePromptQueue";
 import { BottomSheet, SheetOnPhone } from "./chat/BottomSheet";
@@ -1013,6 +1014,11 @@ export function ChatWindow() {
     return () => window.removeEventListener("keydown", onKey);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- setView 是本组件 useCallback([]) 包出来的，引用稳定
   }, []);
+  // 焦点不在输入控件上时直接打字，字进输入框（终端会话的对话页、对话会话共用 promptInputRef）。
+  // 终端视图、设置页让位；手机页没有物理键盘，聚焦还会弹出软键盘，不接。
+  const chatMainRef = useRef<HTMLDivElement>(null);
+  useTypingRedirect(chatMainRef, promptInputRef, () =>
+    !remoteUi() && !settingsOpenRef.current && !cliViewRef.current && (chatPageRef.current || viewRef.current === "chat"));
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   // 模型市场（完整清单：搜索、收藏、切换引擎）。模型按钮先开就地菜单，「更多模型…」才进这里。
   const [modelMarketOpen, setModelMarketOpen] = useState(false);
@@ -5161,7 +5167,7 @@ ${current}` : current || text));
           />
         </div>
       )}
-      <div className="chat-main" hidden={adminOpen || !!newSessionOpen}>
+      <div ref={chatMainRef} className="chat-main" hidden={adminOpen || !!newSessionOpen}>
       <ChatTitleBar
         leading={((isMac() && !sidebarVisible) || compactChrome) && sidebarToggleButton}
         title={history ? (
