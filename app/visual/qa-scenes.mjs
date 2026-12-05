@@ -482,6 +482,9 @@ export const QA_SHOTS = [
   // 品红条是场景自己画的 home 横条区域（真机上是系统画的），只为在图上看清最后一行有没有被压住。
   { name: "qa-m-changes-safe", page: "mobile", scene: "mobile-changes", size: PHONE, sel: ".scm-row", themes: ["dark"], safeArea: { top: 47, bottom: 34, left: 0, right: 0 },
     steps: [["wait", ".scm-row"], ["eval", "(() => { const s = document.querySelector('.scm'); s.scrollTop = s.scrollHeight; const bar = document.createElement('div'); bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;height:34px;background:rgba(255,0,255,.35);pointer-events:none;z-index:99999'; document.body.appendChild(bar); })()"]] },
+  // 桌面浏览器开远程页（≥700 宽走宽屏布局）：顶栏标题一行排、无按钮边框；新建会话页内容居中（2026-12-05 用户实拍 1441×938）。
+  { name: "qa-m-wide-chat", page: "mobile", scene: "mobile-chat", size: [1441, 938], sel: ".chat-title-trigger", langs: ["zh"] },
+  { name: "qa-m-wide-new", page: "mobile", scene: "mobile-chat", size: [1441, 938], sel: ".nsp-phone .nsp-composer", langs: ["zh"], steps: [["click", ".chat-sidebar-new"]] },
   // ── 对话会话的新时间线（只读日志条目，样例 src/test/journalSamples.ts）：每类条目一条，拉高视口一屏拍完。
   // 改行组件或展示组件前后各拍一份逐像素比（第四期 F6 改写就是这样验的）。
   { name: "qa-journal", scene: "journal", size: [1100, 4200], sel: ".chat-scroll .turn-fold, .chat-scroll .chat-tool", langs: ["zh", "en"] },

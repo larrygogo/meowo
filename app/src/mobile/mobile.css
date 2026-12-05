@@ -1118,6 +1118,17 @@ body.remote-ui .chat-window.is-remote-compact .chat-form:has(:is(input, textarea
   overflow: hidden;
   background: var(--cc-l0);
 }
+/* 宽屏（≥700：平板竖屏、桌面浏览器）：原先只写了 justify-content:center，可 .chat-main 是纵向 flex，
+   它居中的是上下方向，640 宽的页面贴在左边、右边大片空白（2026-12-05 用户实拍 1441 宽）。
+   改成：顶栏铺满整宽（× 留在窗口左上角），中段与输入区收成居中一列，宽度同电脑新建页的 .nsp-center（680）；
+   拇指区只对手机有意义，宽屏把 Agent 和输入框聚在一起放在中间偏上，同电脑新建页的排布。
+   底部多留一个顶栏高度，让这一组在顶栏以下的区域里居中。 */
+@media (min-width: 700px) {
+  .nsp.nsp-phone { max-width: none; }
+  .nsp-phone > .nsp-m-hero, .nsp-phone > .nsp-m-dock { align-self: center; width: 100%; max-width: 680px; }
+  .nsp-phone > .nsp-m-hero { flex: 0 1 auto; margin-top: auto; }
+  .nsp-phone > .nsp-m-dock { margin-bottom: auto; padding-bottom: calc(52px + 12px); }
+}
 .nsp-m-top { flex: none; display: flex; align-items: center; height: 52px; padding: 0 12px; }
 .nsp-m-close { flex: none; width: 40px; height: 40px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-full); background: var(--fill-selected); color: var(--cc-text); cursor: pointer; }
 .nsp-m-title { flex: 1; margin: 0 40px 0 0; text-align: center; font-size: 17px; font-weight: var(--fw-semibold); color: var(--cc-text); }
@@ -1354,25 +1365,48 @@ body.remote-ui .chat-view.is-zoomed { inset: 0; border-radius: 0; }
     justify-content: center;
   }
   body.remote-ui .chat-title-trigger {
-    display: flex;
     flex-direction: column;
     align-items: center;
     gap: 1px;
-    max-width: 100%;
-    min-width: 0;
     padding: 4px 8px;
-    border: 0;
-    border-radius: var(--radius-md);
-    background: transparent;
-    color: var(--cc-text);
-    font: inherit;
-    cursor: pointer;
   }
   body.remote-ui .chat-title-trigger:active { background: var(--fill-selected); }
-  body.remote-ui .chat-title-line { display: flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; }
   body.remote-ui .chat-title-trigger .chat-title-agent { flex: none; width: 16px; height: 16px; }
-  body.remote-ui .chat-title-trigger .chat-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; font-weight: var(--fw-semibold); line-height: 1.25; }
-  body.remote-ui .chat-title-sub { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 1.3; color: var(--cc-text-faint); }
+  body.remote-ui .chat-title-trigger .chat-title { font-size: 16px; line-height: 1.25; }
+  body.remote-ui .chat-title-sub { max-width: 100%; font-size: 12px; line-height: 1.3; }
+}
+/* 标题触发钮不分宽窄都在：TitleMenus 按 remoteUi() 渲染它，不看窗口宽。以前这些基础样式只写在上面的
+   ≤699 媒体查询里，桌面浏览器开远程页（2026-12-05 用户实拍 1441 宽）拿到的是浏览器原生按钮：
+   灰边框、灰底，标题和「项目 · 分支」两段文字紧贴在一起。基础重置提到媒体查询外，宽屏再按电脑对话窗排成一行。 */
+body.remote-ui .chat-title-trigger {
+  display: flex;
+  max-width: 100%;
+  min-width: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--cc-text);
+  font: inherit;
+  cursor: pointer;
+}
+body.remote-ui .chat-title-line { display: flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; }
+body.remote-ui .chat-title-trigger .chat-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-semibold); }
+body.remote-ui .chat-title-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-faint); }
+/* 宽屏：同电脑对话窗标题栏——Agent 图标、标题（同 .chat-title 字号字重），后面淡色的「项目 · 分支」，
+   两段之间一条细竖线隔开；标题优先占宽，项目分支先省略。 */
+@media (min-width: 700px) {
+  body.remote-ui .chat-title-trigger { flex-direction: row; align-items: center; gap: var(--sp-10); height: var(--icon-button-sm); padding: 0 var(--sp-6); }
+  body.remote-ui .chat-title-trigger:hover { background: var(--fill-hover); }
+  body.remote-ui .chat-title-trigger[aria-expanded="true"] { background: var(--fill-selected); }
+  body.remote-ui .chat-title-trigger .chat-title-line { flex: 0 1 auto; }
+  /* 竖线画在背景上而不是 ::before + flex：副标题是一段纯文本，改成 flex 容器后 text-overflow 省略号就失效了。 */
+  body.remote-ui .chat-title-sub {
+    flex: 0 10 auto;
+    min-width: 3em;
+    padding-left: var(--sp-10);
+    background: linear-gradient(var(--cc-border), var(--cc-border)) no-repeat left center / var(--hairline) 12px;
+    font-size: var(--text-base);
+  }
 }
 /* 会话菜单的底部面板挂在顶栏里，顶栏是 sticky 自成层叠上下文：开着时把整条顶栏提到面板层，
    否则审批卡、输入框会盖在面板上面（同 .chat-compose:has(.chat-sheet)）。 */
