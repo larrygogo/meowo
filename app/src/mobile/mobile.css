@@ -625,6 +625,15 @@ body.remote-ui .remote-session-list .chat-sidebar-meta { font-size: 13px; }
 .remote-session-list .chat-sidebar-act .chat-sidebar-check-btn { grid-row: 1 / span 2; grid-column: 1 / -1; align-self: center; }
 /* 分组头（按工作区分组、「工作区」页签）：不是卡片，是卡片组上方的一行小标题。 */
 body.remote-ui .remote-session-list .chat-sidebar-group-head { padding-left: 4px; padding-right: 4px; min-height: 32px; font-size: 13px; }
+/* 按工作区分组的组头和下面的卡片对成两条竖线（2026-12-05 用户实拍「这里都没对齐」）：
+   文件夹图标中心对卡片状态点列（卡片内边距 12 + 14px 点列的中心 = 19），组名对卡片标题（12 + 14 + 8 = 34）；
+   右侧 + / ⋯ 的中心对卡片 ⋯ 的中心（离卡片右缘 19）。 */
+body.remote-ui .remote-session-list .chat-workspace-head > .chat-sidebar-group-head { gap: 7px; padding-left: 11px; padding-right: 12px; }
+.remote-session-list .chat-workspace-action:last-of-type { right: calc(19px - var(--icon-button-xs) / 2); }
+.remote-session-list .chat-workspace-action:nth-last-of-type(2) { right: calc(19px + var(--icon-button-xs) / 2 + 2px); }
+/* 触屏点过的组头会一直留着 :hover：灰底只给按下那一下，不常驻（实拍「cloud」组头点过后一直带底色）。 */
+.remote-session-list .chat-workspace-head > .chat-sidebar-group-head:hover { background: transparent; }
+.remote-session-list .chat-workspace-head > .chat-sidebar-group-head:active { background: var(--fill-hover); }
 /* 空态 / 加载 / 首载失败：一句话居中，下一步（新建、重试）是它下面一颗 44px 的次按钮。 */
 body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 56px 24px; font-size: 15px; line-height: 1.5; }
 .remote-session-list .chat-sidebar-retry { min-height: 44px; margin: 0; padding: 0 20px; border: 0; border-radius: var(--radius-lg); color: var(--cc-text); background: var(--fill-selected); font-size: 15px; font-weight: var(--fw-medium); }

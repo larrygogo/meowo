@@ -29,7 +29,7 @@ import "../src/fonts";
 import "../src/styles.css";
 import "../src/mobile/mobile.css";
 import { keepFormFieldInView } from "../src/mobile/formFieldInView";
-import { bootChatText } from "../src/mobile/chatTextSize";
+import { remoteChatText } from "../src/chatTextSize";
 import { enableLegacyTerminalChatPage } from "../src/views/legacyTerminalPage";
 
 const q = new URLSearchParams(location.search);
@@ -42,7 +42,7 @@ const scene = q.get("scene") ?? "mobile-chat";
 if (q.get("clock") !== "live") Date.now = () => FIXED_NOW;
 
 markRemoteUi();
-bootChatText();
+remoteChatText.boot();
 // 截图场景的假会话是终端会话，迁到对话会话页之前仍拍旧对话页；mobile-cli 拍的就是新的终端画面（见 legacyTerminalPage）。
 if (scene !== "mobile-cli") enableLegacyTerminalChatPage();
 setHostOsUnknown();
