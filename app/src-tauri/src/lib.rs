@@ -17,6 +17,7 @@ mod chat_choices;
 mod chat_forms;
 mod chat_views;
 mod chat_files;
+mod chat_orphans;
 mod chat_images;
 mod checkpoints;
 mod clean_env;
@@ -63,9 +64,11 @@ mod macos;
 pub mod proxy;
 mod remote;
 mod remote_preview;
+mod remote_update;
 mod settings;
 pub mod snap;
 mod term_script;
+mod update_channel;
 #[cfg(target_os = "windows")]
 mod wezterm;
 
@@ -90,6 +93,7 @@ mod terminal;
 mod watch;
 mod window;
 mod worktree;
+mod workspace;
 mod wtnew;
 
 // run() 的 generate_handler 以裸标识符登记这些命令，须在 crate 根作用域可见。
@@ -230,6 +234,17 @@ struct AppState {
     /// 下载取消信号（S-13：插件的 download 无取消 API，用 select! 丢未来实现）。
     /// false→true 即请求取消；每次开始下载前重置回 false。
     update_download_cancel: tokio::sync::watch::Sender<bool>,
+    /// 这次取消是 Meowo 自己发的（通道没有可装版本、回退窗口关了），不是用户点「取消下载」。
+    /// 取消事件带上它，前端就不会把检查已经给出的「已是最新」改回「发现新版本」。
+    update_cancel_superseded: AtomicBool,
+    /// 「回到正式版」模式：设置页按钮打开更新窗口时置位，更新窗口关闭时清。只对更新窗口发起的
+    /// 检查生效（update_channel::plan）；其他窗口的自动检查在此期间不碰 `update` 槽、也下载不了
+    /// 回退包——否则主窗每 12 小时的检查会把回退目标冲成 None，或者反过来把它当新版本自动下载。
+    update_rollback: AtomicBool,
+    /// `update` 槽里放的是回退目标（由回退模式下的检查写入）。
+    update_slot_rollback: AtomicBool,
+    /// 最近一次下载的进度（已下字节、总字节）。窗口靠事件拿进度，手机远程更新靠轮询读这里。
+    update_progress: Mutex<(u64, Option<u64>)>,
     /// 由 Meowo 持有的交互式 PTY。对话窗口与后续 attach 客户端共享同一 broker。
     ptys: pty::PtyBroker,
     /// 搭在 agent 自己托管的后台会话上的旁路连接（claude FleetView）。与 ptys 平行:
@@ -240,6 +255,9 @@ struct AppState {
 struct DownloadedUpdate {
     update: tauri_plugin_updater::Update,
     bytes: Vec<u8>,
+    /// 「回到正式版」下载的降级包。只在更新窗口里点「重启并更新」时安装：退出时的静默安装
+    /// 跳过它，更新窗口一关就丢弃——用户关窗即放弃回退，不能退出时被悄悄降级（redteam-2 问题 1）。
+    rollback: bool,
 }
 
 /// 检查更新的请求超时。插件默认不设超时：代理半死不活（握手成功后不回包）时 check
@@ -248,6 +266,9 @@ struct DownloadedUpdate {
 /// ClientBuilder::timeout（整个请求含读完响应体），而 check 产出的 Update.timeout 固定为
 /// None（updater.rs:735），下载不继承，几十 MB 的安装包不会被 30 秒误杀。
 const UPDATE_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// 检查更新失败后的重试次数（不含首次）。见 check_update_inner。
+const UPDATE_CHECK_RETRIES: u32 = 2;
 
 /// 下载连续这么久没有新字节就判失败。下载本身不设总超时（慢网下几十 MB 要好几分钟），
 /// 只防「连接还在、数据不来」：此前这种情况 update_downloading 永远是 true，之后每轮
@@ -272,6 +293,8 @@ struct AvailableUpdate {
     version: String,
     body: Option<String>,
     download_state: String,
+    /// 这是「回到正式版」的目标（版本可能比当前旧）。更新窗口据此换标题和说明。
+    rollback: bool,
 }
 
 /// 自更新不能直接调用插件的前端 `check()`：其 IPC API 没有暴露 `no_proxy`，传空代理会回退
@@ -279,8 +302,18 @@ struct AvailableUpdate {
 #[tauri::command]
 async fn check_update(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
+    window: tauri::Window,
 ) -> Result<Option<AvailableUpdate>, String> {
+    check_update_inner(&app, window.label() == "updater").await
+}
+
+/// `from_updater`：是不是更新窗口发起的。只有它的检查受回退模式影响（update_channel::plan）；
+/// 手机远程更新（remote_update.rs）按 false 走，永远只装当前通道的版本。
+async fn check_update_inner(
+    app: &tauri::AppHandle,
+    from_updater: bool,
+) -> Result<Option<AvailableUpdate>, String> {
+    let state = app.state::<AppState>();
     let mut builder = app.updater_builder();
     // 「重启并更新」的退出收尾。Windows 上插件装完包直接 `std::process::exit(0)`
     // (tauri-plugin-updater 2.10.1 updater.rs:865)——`RunEvent::Exit` **永不触发**,
@@ -306,6 +339,29 @@ async fn check_update(
             }
         });
     }
+    // 通道与回退模式（见 update_channel.rs）。正式通道不调 endpoints()，沿用 tauri.conf.json 的默认地址；
+    // 回退模式固定读正式清单，并放开比较器允许降级。
+    let rollback_mode = state.update_rollback.load(Ordering::Acquire);
+    let plan = update_channel::plan(
+        settings::load_settings().update_channel.as_deref(),
+        &app.package_info().version.to_string(),
+        rollback_mode,
+        from_updater,
+    );
+    let rollback = plan.rollback;
+    // 回退进行中、本次是别的窗口的普通检查：只报结果，不改 update / downloaded_update 两个槽，
+    // 免得把更新窗口的回退目标冲掉（之后点下载会报「请先检查更新」）。
+    let keep_slots = rollback_mode && !from_updater;
+    if rollback {
+        builder = builder.version_comparator(|_current, remote| {
+            update_channel::rollback_accepts(&remote.version.to_string())
+        });
+    } else if let Some(manifest) = plan.manifest {
+        let url = manifest
+            .parse()
+            .map_err(|e| format!("试用通道地址无效：{e}"))?;
+        builder = builder.endpoints(vec![url]).map_err(|e| e.to_string())?;
+    }
     if let Some(proxy) = ports::resolve_proxy(None) {
         if meowo_agent::is_socks(&proxy) {
             return Err(
@@ -318,27 +374,57 @@ async fn check_update(
     } else {
         builder = builder.no_proxy();
     }
-    let update = builder
+    let updater = builder
         .timeout(UPDATE_CHECK_TIMEOUT)
         .build()
-        .map_err(|e| e.to_string())?
-        .check()
-        .await
         .map_err(|e| e.to_string())?;
+    // 去 GitHub 拿清单偶尔会抖：2026-12-06 用户在手机上点检查报「Could not fetch a valid release JSON
+    // from the remote」，同一台电脑连发 3 次检查失败 2 次、随后连续 6 次都成功，清单和网络本身都没问题。
+    // 失败就隔 1 秒、2 秒再试，偶发抖动不再直接报给用户；真断网三次都失败，照常报错。
+    let mut attempt = 0;
+    let update = loop {
+        match updater.check().await {
+            Ok(update) => break update,
+            Err(error) if attempt < UPDATE_CHECK_RETRIES => {
+                attempt += 1;
+                eprintln!("Meowo update: 检查失败，第 {attempt} 次重试：{error}");
+                tokio::time::sleep(std::time::Duration::from_secs(attempt as u64)).await;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    };
+    if keep_slots {
+        return Ok(update.as_ref().map(|u| AvailableUpdate {
+            version: u.version.clone(),
+            body: u.body.clone(),
+            download_state: "available".to_string(),
+            rollback: false,
+        }));
+    }
     let ready = if let Some(update) = update.as_ref() {
         let mut slot = state
             .downloaded_update
             .lock()
             .map_err(|_| "内部状态异常，请重启 Meowo".to_string())?;
-        if slot
-            .as_ref()
-            .is_some_and(|downloaded| downloaded.update.version != update.version)
-        {
+        // 版本不同，或同版本但一个是回退包一个不是（不该发生，防御），都丢掉旧包。
+        if slot.as_ref().is_some_and(|downloaded| {
+            downloaded.update.version != update.version || downloaded.rollback != rollback
+        }) {
             *slot = None;
         }
         slot.as_ref()
             .is_some_and(|downloaded| downloaded.update.version == update.version)
     } else {
+        // 当前通道没有可装的版本（典型：刚关掉「接收试用版」）：之前下好的包、正在下的包都作废，
+        // 否则界面说「已是最新」，退出时却把它静默装上（redteam-3 问题 A）。
+        *state
+            .downloaded_update
+            .lock()
+            .map_err(|_| "内部状态异常，请重启 Meowo".to_string())? = None;
+        if state.update_downloading.load(Ordering::Acquire) {
+            state.update_cancel_superseded.store(true, Ordering::Release);
+            let _ = state.update_download_cancel.send(true);
+        }
         false
     };
     let result = update.as_ref().map(|u| {
@@ -353,20 +439,63 @@ async fn check_update(
             version: u.version.clone(),
             body: u.body.clone(),
             download_state: download_state.to_string(),
+            rollback,
         }
     });
     *state
         .update
         .lock()
         .map_err(|_| "内部状态异常，请重启 Meowo".to_string())? = update;
+    state.update_slot_rollback.store(rollback, Ordering::Release);
     Ok(result)
 }
 
+/// 设置页「回到正式版」：进入回退模式后打开更新窗口。窗口已开着时通知它按新模式重查
+/// （只有更新窗口听这个事件，自动检查的窗口不受回退模式影响）。
 #[tauri::command]
-async fn download_update(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> Result<String, String> {
+fn open_stable_rollback(app: tauri::AppHandle, state: State<'_, AppState>) {
+    state.update_rollback.store(true, Ordering::Release);
+    let _ = app.emit("update-mode-changed", ());
+    open_update_window(app);
+}
+
+/// 更新窗口销毁时调用（window.rs）：退出回退模式，丢掉回退目标和已下载的回退包——关窗即放弃回退。
+/// 关窗时回退包还在下载的话，下完落进槽里也带着 rollback 标记，退出时的静默安装会跳过它。
+pub(crate) fn end_update_rollback(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    state.update_rollback.store(false, Ordering::Release);
+    if state.update_slot_rollback.swap(false, Ordering::AcqRel) {
+        if let Ok(mut slot) = state.update.lock() {
+            *slot = None;
+        }
+        // 回退包还在下：一并取消。下载事件带 rollback 标记，主窗、设置窗的自动检查不理会，
+        // 不会停在「更新已下载」（redteam-3 问题 B）。
+        if state.update_downloading.load(Ordering::Acquire) {
+            state.update_cancel_superseded.store(true, Ordering::Release);
+            let _ = state.update_download_cancel.send(true);
+        }
+    }
+    if let Ok(mut slot) = state.downloaded_update.lock() {
+        if slot.as_ref().is_some_and(|downloaded| downloaded.rollback) {
+            *slot = None;
+        }
+    };
+}
+
+#[tauri::command]
+async fn download_update(app: tauri::AppHandle, window: tauri::Window) -> Result<String, String> {
+    download_update_inner(&app, window.label() == "updater").await
+}
+
+async fn download_update_inner(app: &tauri::AppHandle, from_updater: bool) -> Result<String, String> {
+    let state = app.state::<AppState>();
+    let rollback = state.update_slot_rollback.load(Ordering::Acquire);
+    // 槽里是回退目标时只有更新窗口能下：主窗的自动下载（拿到「有新版」就下）不能替用户把降级包备好。
+    if rollback && !from_updater {
+        return Ok("available".to_string());
+    }
     let update = state
         .update
         .lock()
@@ -393,6 +522,10 @@ async fn download_update(
     let mut downloaded = 0u64;
     // 每次下载前重置取消信号（上次取消/残留状态不能误杀本次下载）。
     let _ = state.update_download_cancel.send(false);
+    state.update_cancel_superseded.store(false, Ordering::Release);
+    if let Ok(mut p) = state.update_progress.lock() {
+        *p = (0, None);
+    }
     let mut cancel_rx = state.update_download_cancel.subscribe();
     let progress = tokio::sync::Notify::new();
     // tauri-plugin-updater（2.x）的 download 没有取消 API：用 select! 赛跑取消信号，
@@ -403,11 +536,16 @@ async fn download_update(
             |chunk, total| {
                 progress.notify_one();
                 downloaded = downloaded.saturating_add(chunk as u64);
+                // 手机收不到窗口事件，远程更新靠轮询这份进度（remote_update_status）。
+                if let Ok(mut p) = state.update_progress.lock() {
+                    *p = (downloaded, total);
+                }
                 let _ = app.emit(
                     "update-download-progress",
                     serde_json::json!({
                         "downloaded": downloaded,
                         "contentLength": total,
+                        "rollback": rollback,
                     }),
                 );
             },
@@ -415,15 +553,24 @@ async fn download_update(
         ) => result,
         _ = cancel_rx.changed() => {
             state.update_downloading.store(false, Ordering::Release);
-            let _ = app.emit("update-download-cancelled", ());
-            return Ok("available".to_string());
+            let superseded = state.update_cancel_superseded.swap(false, Ordering::AcqRel);
+            let _ = app.emit(
+                "update-download-cancelled",
+                serde_json::json!({ "rollback": rollback, "superseded": superseded }),
+            );
+            // Meowo 自己取消的（通道里没有可装版本了）：回 "superseded"，发起下载的窗口不据此改状态。
+            // 回 "available" 的话，它常晚于检查结果到达，把刚显示的「已是最新」改成「发现新版本」（redteam-4 问题 F）。
+            return Ok(if superseded { "superseded" } else { "available" }.to_string());
         }
         _ = stall_watchdog(&progress, UPDATE_STALL_LIMIT) => {
             // 复位 downloading，下一轮 check_update 才会回 available，前端
             // （useUpdate 自动检查拿到 available 就 download）得以重新发起下载。
             state.update_downloading.store(false, Ordering::Release);
             let message = "update/stalled".to_string();
-            let _ = app.emit("update-download-failed", &message);
+            let _ = app.emit(
+                "update-download-failed",
+                serde_json::json!({ "message": message, "rollback": rollback }),
+            );
             return Err(message);
         }
     };
@@ -436,16 +583,19 @@ async fn download_update(
                 .downloaded_update
                 .lock()
                 .map_err(|_| "内部状态异常，请重启 Meowo".to_string())? =
-                Some(DownloadedUpdate { update, bytes });
+                Some(DownloadedUpdate { update, bytes, rollback });
             let _ = app.emit(
                 "update-download-finished",
-                serde_json::json!({ "version": version }),
+                serde_json::json!({ "version": version, "rollback": rollback }),
             );
             Ok("ready".to_string())
         }
         Err(error) => {
             let message = error.to_string();
-            let _ = app.emit("update-download-failed", &message);
+            let _ = app.emit(
+                "update-download-failed",
+                serde_json::json!({ "message": message, "rollback": rollback }),
+            );
             Err(message)
         }
     }
@@ -503,12 +653,23 @@ async fn install_downloaded_update(app: tauri::AppHandle) -> Result<(), String> 
 /// 下次手动启动即新版。任何一步失败都放弃——包只驻内存，下次启动照常重走下载。
 fn install_downloaded_on_exit(app: &tauri::AppHandle) {
     // take：用户已点「重启并更新」的话 slot 为空，不会装第二遍。
+    // 回退包（降级）不在退出时装：降级只在更新窗口里明确点「重启并更新」时发生。
     let Some(downloaded) = app
         .state::<AppState>()
         .downloaded_update
         .lock()
         .ok()
         .and_then(|mut slot| slot.take())
+        .filter(|downloaded| {
+            // 下好的是试用版、而现在选的是正式通道（下载后关了「接收试用版」，还没来得及重查）：不装。
+            // 按包本身的版本判断，不按下载时读的清单：试用清单里的转正版也是正式版，照装（redteam-4 问题 H）。
+            let stable_now = update_channel::effective(
+                settings::load_settings().update_channel.as_deref(),
+                &app.package_info().version.to_string(),
+            ) == update_channel::Channel::Stable;
+            !downloaded.rollback
+                && !(stable_now && update_channel::is_prerelease(&downloaded.update.version))
+        })
     else {
         return;
     };
@@ -1606,6 +1767,10 @@ pub fn run() {
             downloaded_update: Mutex::new(None),
             update_downloading: AtomicBool::new(false),
             update_download_cancel: tokio::sync::watch::channel(false).0,
+            update_cancel_superseded: AtomicBool::new(false),
+            update_rollback: AtomicBool::new(false),
+            update_slot_rollback: AtomicBool::new(false),
+            update_progress: Mutex::new((0, None)),
             ptys,
         })
         .invoke_handler(tauri::generate_handler![
@@ -1705,10 +1870,6 @@ pub fn run() {
             worktree::worktree_status,
             worktree::remove_session_worktree,
             worktree::list_cleanable_worktrees,
-            wtnew::worktree_preview,
-            wtnew::worktree_create,
-            wtnew::worktree_setup,
-            wtnew::worktree_setup_trust,
             forge::git_push,
             forge::git_push_start,
             forge::git_pull_start,
@@ -1815,6 +1976,7 @@ pub fn run() {
             list_relay_models,
             set_relay_secret,
             check_update,
+            open_stable_rollback,
             download_update,
             cancel_update_download,
             install_downloaded_update,
@@ -1877,6 +2039,9 @@ pub fn run() {
             recent_cwds,
             hide_workspace,
             pin_workspace,
+            workspace::workspace_list,
+            workspace::workspace_create,
+            workspace::workspace_update,
             open_new_session_window,
             window::open_session_admin,
             open_latest_chat
@@ -1898,6 +2063,8 @@ pub fn run() {
             agent_state_rules::spawn();
             // 收掉上次运行遗留的 codex app-server（Lead 原生续跑，TUI 已不在）；放后台线程，不卡启动。
             std::thread::spawn(lead_native::codex_app_server::sweep_on_startup);
+            // 上一个 Meowo 被强制结束时留下的对话宿主孤儿进程：收掉并落 ended，免得被看板当成外部会话。
+            chat_orphans::reap_on_startup();
             // 已停用的「Meowo 托管」会话：驱动它们的 worker 已删除，还挂着运行/等待的收尾为已结束，
             // 否则看板上永远「运行中」。只改状态列，对话数据保留。后台线程，不卡启动。
             // 用官方 CLI 恢复过、正在跑的（本实例刚启动没有 PTY，只可能在共库的另一个实例或外部终端里）
@@ -1996,6 +2163,7 @@ pub fn run() {
             app.manage(browser_pane::BrowserPanes::default());
             browser_agent::init(app.handle());
             app.manage(remote::RemoteRuntime::default());
+            app.manage(remote_update::RemoteUpdate::default());
             remote::apply(app.handle());
             // 先起合流线程：其余几个 spawn_* 都经 emit_board_changed 发事件，晚起会让它们的
             // 首批事件退化成直接 emit。

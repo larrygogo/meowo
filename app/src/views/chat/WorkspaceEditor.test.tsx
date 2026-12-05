@@ -1,0 +1,130 @@
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
+import { render, screen, fireEvent, cleanup, waitFor, act } from "@testing-library/react";
+import { WorkspaceEditorHost } from "./WorkspaceEditor";
+import { WorkspacePicker } from "./WorkspacePicker";
+import { WorkspaceHeader } from "./WorkspaceHeader";
+import { ProjectChips, WorkspaceSheet } from "./NewSessionPhone";
+import { __setWorkspacesForTest, openWorkspaceEditor, closeWorkspaceEditor, type Workspace } from "../../workspaces";
+import { zh } from "../../i18n/zh";
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+const dialogOpen = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: dialogOpen }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
+
+const HUB = "C:/Users/me/.meowo/workspaces/xbot-0003e8";
+const WS: Workspace = {
+  hub: HUB,
+  name: "xbot 后台",
+  dirs: [
+    { path: "C:/w/xbot-front", exists: true, isGit: true },
+    { path: "C:/w/xbot-api", exists: true, isGit: true },
+  ],
+  createdAt: 1000,
+  hidden: false,
+};
+
+beforeEach(() => {
+  invoke.mockReset();
+  dialogOpen.mockReset();
+  __setWorkspacesForTest([WS]);
+});
+afterEach(() => { act(() => closeWorkspaceEditor()); cleanup(); });
+
+describe("虚拟工作区：新建 / 编辑弹窗", () => {
+  it("新建：一次选多个文件夹，名字先用第一个文件夹名，创建后回调拿到新工作区", async () => {
+    const created = { ...WS, hub: "C:/m/ws/front-1", name: "xbot-front" };
+    invoke.mockImplementation(async (cmd: string) => (cmd === "workspace_create" ? created : cmd === "workspace_list" ? [WS, created] : null));
+    dialogOpen.mockResolvedValueOnce(["C:/w/xbot-front", "C:/w/xbot-api", "C:\\w\\xbot-front"]);
+    const onSaved = vi.fn();
+    render(<WorkspaceEditorHost />);
+    act(() => openWorkspaceEditor({ hub: null, onSaved }));
+    expect(screen.getByRole("dialog", { name: zh.chat.wsEditorNewTitle })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("ws-editor-add"));
+    await screen.findByText("xbot-api");
+    expect(dialogOpen).toHaveBeenCalledWith({ directory: true, multiple: true });
+    expect((screen.getByTestId("ws-editor-name") as HTMLInputElement).value).toBe("xbot-front");
+    // 同一文件夹斜杠方向不同只算一个。
+    expect(screen.getAllByRole("button", { name: /^移除 / })).toHaveLength(2);
+    fireEvent.change(screen.getByTestId("ws-editor-name"), { target: { value: "xbot 后台" } });
+    fireEvent.click(screen.getByTestId("ws-editor-save"));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(created));
+    expect(invoke).toHaveBeenCalledWith("workspace_create", { name: "xbot 后台", dirs: ["C:/w/xbot-front", "C:/w/xbot-api"] });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("编辑：带出现有名字和文件夹，移除一个后保存走 workspace_update；后端报错就地显示、弹窗不关", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "workspace_update") throw "workspace/name_empty";
+      return cmd === "workspace_list" ? [WS] : null;
+    });
+    render(<WorkspaceEditorHost />);
+    act(() => openWorkspaceEditor({ hub: HUB }));
+    expect((screen.getByTestId("ws-editor-name") as HTMLInputElement).value).toBe("xbot 后台");
+    expect(screen.getByText(zh.chat.wsEditorRemoveNote)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "移除 xbot-api" }));
+    fireEvent.click(screen.getByTestId("ws-editor-save"));
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", "请给工作区起个名字");
+    expect(invoke).toHaveBeenCalledWith("workspace_update", { hub: HUB, name: "xbot 后台", dirs: ["C:/w/xbot-front"] });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("编辑：打开时重拉名册，刚被删掉的文件夹标成不在", async () => {
+    const gone = { ...WS, dirs: [WS.dirs[0], { ...WS.dirs[1], exists: false }] };
+    invoke.mockImplementation(async (cmd: string) => (cmd === "workspace_list" ? [gone] : null));
+    render(<WorkspaceEditorHost />);
+    act(() => openWorkspaceEditor({ hub: HUB }));
+    expect(invoke).toHaveBeenCalledWith("workspace_list");
+    await waitFor(() => expect(screen.getAllByText(zh.chat.wsEditorMissing).length).toBe(1));
+  });
+
+  it("没有文件夹时不能创建", () => {
+    render(<WorkspaceEditorHost />);
+    act(() => openWorkspaceEditor({ hub: null }));
+    fireEvent.change(screen.getByTestId("ws-editor-name"), { target: { value: "x" } });
+    fireEvent.click(screen.getByTestId("ws-editor-save"));
+    expect(invoke).not.toHaveBeenCalledWith("workspace_create", expect.anything());
+  });
+});
+
+describe("虚拟工作区：显示名字而不是中枢目录", () => {
+  it("新建页下拉：显示工作区名和「N 个文件夹」，菜单底部有「新建工作区…」", () => {
+    const onCreate = vi.fn();
+    render(<WorkspacePicker cwd={HUB} dirs={[HUB, "C:/w/meowo"]} onPick={vi.fn()} onPickFolder={vi.fn()} onCreateWorkspace={onCreate} />);
+    fireEvent.click(screen.getByRole("button", { name: "xbot 后台" }));
+    expect(screen.getByText(zh.chat.wsFolderCount(2))).toBeTruthy();
+    expect(screen.getByText("C:/w/meowo")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("nsp-ws-create"));
+    expect(onCreate).toHaveBeenCalled();
+  });
+
+  it("侧栏组头：显示工作区名，不给「打开文件夹」", () => {
+    render(<WorkspaceHeader cwd={HUB} count={1} folded={false} onToggle={vi.fn()} />);
+    expect(screen.getByText("xbot 后台")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: zh.sticker.openProjectDir })).toBeNull();
+  });
+
+  it("手机新建页：芯片显示工作区名；全部目录面板里工作区单列一节、带「N 个文件夹」，即使不在最近目录里", () => {
+    const onPick = vi.fn();
+    render(<ProjectChips cwd={HUB} dirs={[HUB, "C:/w/other"]} pinned={[]} onPick={onPick} onOpenAll={vi.fn()} />);
+    expect(screen.getByTestId("nsp-m-workspace").textContent).toContain("xbot 后台");
+    cleanup();
+    render(<WorkspaceSheet cwd="C:/w/other" dirs={["C:/w/other"]} pinned={[]} onPick={onPick} onBrowse={vi.fn()} onClose={vi.fn()} />);
+    const sheet = screen.getByTestId("nsp-m-ws-sheet");
+    expect(sheet.textContent).toContain(zh.chat.sidebarWorkspaces);
+    expect(sheet.textContent).toContain(zh.chat.wsFolderCount(2));
+    fireEvent.click(screen.getByText("xbot 后台"));
+    expect(onPick).toHaveBeenCalledWith(HUB);
+  });
+
+  it("「从列表中移除」过的工作区不出现在新建页下拉和手机面板里", () => {
+    __setWorkspacesForTest([{ ...WS, hidden: true }]);
+    render(<WorkspacePicker cwd="" dirs={["C:/w/other"]} onPick={vi.fn()} onPickFolder={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("nsp-workspace").querySelector("button")!);
+    expect(screen.queryByText("xbot 后台")).toBeNull();
+    cleanup();
+    render(<WorkspaceSheet cwd="" dirs={["C:/w/other"]} pinned={[]} onPick={vi.fn()} onBrowse={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId("nsp-m-ws-sheet").textContent).not.toContain("xbot 后台");
+  });
+});

@@ -87,6 +87,7 @@ export function NotifySection() {
   const soundOn = settings?.notification_sound ?? true;
   const flashOn = settings?.attention_flash_enabled ?? true;
   const externalOn = settings?.notify_external_sessions ?? false;
+  const externalShown = settings?.show_external_sessions ?? false;
   // 旧设置文件缺字段时按默认（四类全开）显示，与后端 serde 默认一致。
   const notifyKinds = settings?.notify_kinds ?? SETTINGS_DEFAULTS.notify_kinds;
   const islandAlerts = settings?.island_alerts ?? SETTINGS_DEFAULTS.island_alerts;
@@ -140,6 +141,13 @@ export function NotifySection() {
           </div>
           <Switch checked={flashOn} onChange={() => patch({ attention_flash_enabled: !flashOn })} label={t.settings.attentionFlash} />
         </div>}
+        {/* 外部会话缺省不进会话列表（侧栏与手机列表同一个组件 ChatSidebar），勾上才出现在列表顶部的分组里。 */}
+        <div className="row">
+          <div className="row-text">
+            <div className="row-label">{t.settings.showExternal}<InfoTip tip={t.settings.showExternalDesc} /></div>
+          </div>
+          <Switch checked={externalShown} onChange={() => patch({ show_external_sessions: !externalShown })} label={t.settings.showExternal} />
+        </div>
         {/* 外部会话（在 Meowo 之外的终端里起的）缺省什么提醒都不发：系统通知、灵动岛、Bark、任务栏、托盘计数
             （后端 watch.rs quiet_external）。不随总开关隐藏：灵动岛与 Bark 不受总开关管，这一行对它们同样生效。 */}
         <div className="row">

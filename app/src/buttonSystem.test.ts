@@ -68,7 +68,7 @@ describe("文字按钮三档高度 24/28/32", () => {
     ".nsp-ws-btn", ".nsp-note-btn", ".sa-btn-q", ".chat-diff-layout button",
     ".chat-diff-cmt-actions button", ".scm-commit-btn", ".scm-forge-btn", ".files-roots button",
     ".chat-approval-reason button", ".chat-approval button", ".chat-review-bar button", ".managed-terminal-cover-actions > button",
-    ".wt-opt-btn", ".wt-trust-actions .wt-opt-btn", ".chat-resume-permission .dd-btn",
+    ".chat-resume-permission .dd-btn",
   ];
   it.each(TEXT_BUTTONS)("%s 的高度取 --btn-h-*", (sel) => {
     const body = ruleBody(sel);

@@ -64,6 +64,7 @@ import { anchorFrom, echoItemId, freshAnchor, EchoActionsContext, EchoPhaseConte
 import { DockWork, leadTabLink } from "./chat/DockWork";
 import { useLeadTask, type LeadTaskState } from "./chat/LeadPanel";
 import { ANCHOR_PX, countsAsUnseen, useStickToBottom } from "./chat/useStickToBottom";
+import { useDismissKeyboardOnDrag } from "./chat/useDismissKeyboardOnDrag";
 import { NewRowsContext, useNewRowsMarker } from "./chat/newRows";
 import { useOverlayMetrics } from "./chat/useOverlayMetrics";
 import { useSidebarLayout } from "./chat/useSidebarLayout";
@@ -92,6 +93,7 @@ import { RemoteTerminalKeys } from "./chat/RemoteTerminalKeys";
 import { RemoteCliView } from "./chat/RemoteCliView";
 import { forgetHistory, peekSessionMeta, prefetchPending, recallHistory, rememberHistory, takePrefetch, trackPrefetch } from "./chat/historyCache";
 import { ChatTitleMenu, ChatTitlePlaceholder } from "./chat/TitleMenus";
+import { WorkspaceEditorHost } from "./chat/WorkspaceEditor";
 import { displayKeys, QuickSwitcher, RenameModal, ShortcutSheet, tipWithKeys, type PaletteCommand } from "./chat/WindowModals";
 import { buildPaletteCommands, OPEN_WITH_PREFIX } from "./chat/paletteCommands";
 import { openFolderWith, useFolderOpeners } from "./chat/TitleBarTools";
@@ -153,7 +155,6 @@ import { SessionAdmin } from "./chat/SessionAdmin";
 import { NewSessionPage } from "./chat/NewSessionPage";
 import { ChatTitleBar } from "./chat/ChatTitleBar";
 import { openLink, revealTerminalPath, type PullRequestDto } from "../api";
-import { WorktreeSetupBar } from "./chat/WorktreeSetupBar";
 import { useConversationExport } from "./chat/useConversationExport";
 import { useMainPages } from "./chat/useMainPages";
 import { AddMenu } from "./chat/AddMenu";
@@ -2124,6 +2125,8 @@ export function ChatWindow() {
     followRef, touchingRef, awayCountRef, atBottom, setAtBottom,
     onScroll, jumpToLatest, resetForSession: resetScrollForSession, revealAt, unseenCount,
   } = useStickToBottom({ scrollRef, visible: chatShown, timelineItems, contentCount: timelineContentCount });
+  // 手机上键盘弹着时拖动对话就收键盘。
+  useDismissKeyboardOnDrag(scrollRef);
   // 「加载更早」的顶部哨兵（观察者见 loadEarlier 下方的 effect）。
   const earlierSentinelRef = useRef<HTMLDivElement>(null);
 
@@ -5311,8 +5314,6 @@ ${current}` : current || text));
         onError={setSendError}
         onPullRequest={setTitlePullRequest}
       />
-      {/* 包 5：在新 worktree 里开的会话，setup 后台跑的进度（看日志、跳过、重跑）。 */}
-      <WorktreeSetupBar cwd={sessionId !== 0 ? cwd ?? null : null} />
       {/* 两个视图都留在树上、用 CSS 切换可见性：此前三元表达式会在每次切 tab 时
           dispose + new Terminal()，还要把整个 backlog 重传并让 xterm 重放一遍 ANSI。
           终端侧懒挂载（terminalMounted），纯对话的用户不用白付 xterm 的创建成本。 */}
@@ -6993,6 +6994,7 @@ ${current}` : current || text));
         />
       )}
       {shortcutsOpen && <ShortcutSheet onClose={() => setShortcutsOpen(false)} />}
+      <WorkspaceEditorHost />
       {modelMarketOpen && (
         <ModelPicker
           items={modelPickerItems}

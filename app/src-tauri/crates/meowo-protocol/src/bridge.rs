@@ -374,43 +374,6 @@ bridged_args!(RemoveSessionWorktreeArgs {
     confirmed_pids: Vec<u32>
 });
 
-bridged_args!(WorktreePreviewArgs {
-    repo_cwd: String,
-    #[serde(default)]
-    slug: Option<String>,
-    #[serde(default)]
-    branch: Option<String>,
-    #[serde(default)]
-    fallback_slug: Option<String>
-});
-
-bridged_args!(WorktreeCreateArgs {
-    repo_cwd: String,
-    #[serde(default)]
-    slug: Option<String>,
-    #[serde(default)]
-    branch: Option<String>,
-    #[serde(default)]
-    fallback_slug: Option<String>,
-    #[serde(default)]
-    provider: Option<String>,
-    request_id: String
-});
-
-bridged_args!(WorktreeSetupArgs {
-    #[serde(default)]
-    task_id: Option<String>,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    action: Option<String>
-});
-
-bridged_args!(WorktreeSetupTrustArgs {
-    path: String,
-    hash: String
-});
-
 bridged_args!(MoveSessionRankArgs {
     #[cfg_attr(test, ts(type = "number"))]
     session_id: i64,
@@ -721,6 +684,11 @@ bridged_args!(RefreshProfileUsageArgs {
 bridged_args!(CheckProviderHooksArgs { provider: String });
 
 bridged_args!(RepairProviderHooksArgs { provider: String });
+
+// 手机上新建、编辑虚拟工作区（2026-12-06 用户在手机上找不到新建入口）。目录照样走后端 dir_rule 校验。
+bridged_args!(WorkspaceCreateArgs { name: String, dirs: Vec<String> });
+
+bridged_args!(WorkspaceUpdateArgs { hub: String, name: String, dirs: Vec<String> });
 
 bridged_args!(ListSubdirectoriesArgs {
     #[serde(default)]

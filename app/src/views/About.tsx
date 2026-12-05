@@ -13,7 +13,7 @@ import { appAlert } from "../confirm";
 import logoUrl from "../../src-tauri/icons/128x128.png";
 import type { Dict } from "../i18n/zh";
 import { SETTINGS_DEFAULTS, useSettingsState } from "./settings/state";
-import { Switch, Segmented, SwatchPicker, FontSizeSlider, SettingsError, SavedNote, useSavedFlash } from "./settings/widgets";
+import { Switch, Segmented, SwatchPicker, FontSizeSlider, SettingsError } from "./settings/widgets";
 import { InfoTip, SearchHint } from "./settings/InfoTip";
 import { Dropdown } from "./menu";
 import { AccountSection, type AgentView } from "./settings/AccountSection";
@@ -33,6 +33,8 @@ import { icChevronRight } from "../icons/glyphs.chat";
 import { TeamSection, useTeamDraft } from "./settings/TeamSection";
 import { icBot, icCards, icGitPr, icInfo, icKeyboard, icSmartphone, icUserCircle } from "../icons/glyphs.settings";
 import { busyProps } from "../busyButton";
+import { effectiveChannel, isPrerelease } from "../updateChannel";
+import { openStableRollback } from "../api";
 
 const REPO = "github.com/larrygogo/meowo";
 const REPO_URL = "https://github.com/larrygogo/meowo";
@@ -436,17 +438,6 @@ export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: (
   const reloadAgents = () => {
     listAgents().then(setAgents).catch(() => {});
   };
-  // worktree 分支前缀：本地草稿，磁盘值变了（首帧拉回 / 别处改动 / 保存成功）再同步。
-  const diskPrefix = settings?.worktree?.branch_prefix ?? "";
-  const [prefixDraft, setPrefixDraft] = useState(diskPrefix);
-  useEffect(() => setPrefixDraft(diskPrefix), [diskPrefix]);
-  const prefixSaved = useSavedFlash();
-  const commitPrefix = (raw: string) => {
-    const value = raw.trim();
-    if (value === diskPrefix) return;
-    void patch({ worktree: { location: settings?.worktree?.location ?? "sibling", branch_prefix: value || null, trusted: settings?.worktree?.trusted ?? {} } })
-      .then((err) => { if (!err) prefixSaved.flash(); });
-  };
   useEffect(reloadAgents, []);
   useAgentListRefresh(reloadAgents); // 装完新 agent 立刻反映
   // 终端选项按平台给，再用后端探测到的「本机实际可用」列表过滤（未装的不列出）。
@@ -501,45 +492,6 @@ export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: (
             <Dropdown value={resumeTerm} options={termOptions} onChange={changeResumeTerm} />
           </div>
         )}
-      </div>
-
-      {/* 包 5：「在新 worktree 里开」建在哪、分支名用什么开头——两项管同一件事，成一组（设置页精简 2026-11-19）。 */}
-      <div className="sec-caption">{t.settings.worktreeGroup}</div>
-      <div className="row-card">
-        <div className="row">
-          <div className="row-text">
-            <div className="row-label">{t.wtnew.settingsLocation}</div>
-            <SearchHint text={t.settings.searchHint.worktreeLocation} />
-          </div>
-          <Dropdown
-            value={settings?.worktree?.location === "meowo" ? "meowo" : "sibling"}
-            options={[
-              { value: "sibling", label: t.wtnew.locationSibling },
-              { value: "meowo", label: t.wtnew.locationMeowo },
-            ]}
-            onChange={(v: string) => patch({ worktree: { location: v, branch_prefix: settings?.worktree?.branch_prefix ?? null, trusted: settings?.worktree?.trusted ?? {} } })}
-          />
-        </div>
-        <div className="row">
-          <div className="row-text">
-            <div className="row-label">{t.wtnew.settingsPrefix}</div>
-            <SearchHint text={t.settings.searchHint.branchPrefix} />
-          </div>
-          <input
-            // 受控草稿（不再用 key 重挂）：此前靠「值变了就换 key」跟上异步拉回的设置，可保存成功
-            // 也会换 key，回车提交后输入框整个重挂，焦点掉到 body（T-5）。
-            className="ns-input wt-prefix-input"
-            aria-label={t.wtnew.settingsPrefix}
-            value={prefixDraft}
-            placeholder="meowo/"
-            onChange={(e) => { setPrefixDraft(e.target.value); prefixSaved.hide(); }}
-            onBlur={(e) => commitPrefix(e.currentTarget.value)}
-            // T-5（2026-11-12 走查）：此前只在失焦时保存，回车毫无反应，用户分不清改动生效没有。
-            // 回车同样提交、焦点留在框里。
-            onKeyDown={(e) => { if (e.key === "Enter") commitPrefix(e.currentTarget.value); }}
-          />
-          <SavedNote shown={prefixSaved.shown} fx={prefixSaved.fx} />
-        </div>
       </div>
 
       {/* 「列表」组：原「会话列表」（只剩会话菜单一行）和「已完成会话」（只有去会话管理一行）两个单行分组合并。
@@ -827,10 +779,22 @@ export function AboutSection({
 }) {
   const t = useT();
   const [version, setVersion] = useState("");
+  const [settings, patch, patchError, clearPatchError] = useSettingsState();
 
   useEffect(() => {
     getVersion().then(setVersion).catch(() => {});
   }, []);
+
+  // 更新通道（docs/releasing.md）：没设过时按当前装的版本推断，开关显示的就是实际生效的通道。
+  // 版本号没拿到前不渲染开关，免得试用版用户先看到「关」再跳成「开」。
+  const betaOn = effectiveChannel(settings?.update_channel, version) === "beta";
+  const toggleBeta = () => patch({ update_channel: betaOn ? "stable" : "beta" });
+  // 装着试用版却选了正式通道：默认等正式版追上自动更新，另给一个现在就换回去的入口。
+  const showRollback = !!version && isPrerelease(version) && !betaOn;
+  const startRollback = () => openStableRollback().catch((e) => {
+    console.error("[about] 打开回到正式版失败：", e);
+    void appAlert(formatBackendError(e, t.locale), { title: t.about.rollback });
+  });
 
   // 「检查更新」与「更新到 vX」都直接打开更新窗口——检查/下载/安装全在那边完成并可视反馈
   // （内联 recheck 在检查失败时界面毫无动静）。本节的后台检查只驱动按钮文案与导航角标。
@@ -888,6 +852,22 @@ export function AboutSection({
             {updateBtn.label}
           </button>
         </div>
+        {version && settings && (
+          <div className="row">
+            <div className="row-text">
+              <div className="row-label">{t.about.betaChannel}<InfoTip tip={t.about.betaChannelDesc} /></div>
+            </div>
+            <Switch checked={betaOn} onChange={toggleBeta} label={t.about.betaChannel} />
+          </div>
+        )}
+        {showRollback && settings && (
+          <div className="row">
+            <div className="row-text">
+              <div className="row-desc">{t.about.rollbackDesc}</div>
+            </div>
+            <button className="sbtn" onClick={() => void startRollback()}>{t.about.rollback}</button>
+          </div>
+        )}
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.about.website}</div>
@@ -926,6 +906,8 @@ export function AboutSection({
           </button>
         </div>
       </div>
+
+      <SettingsError preformatted error={patchError} onDismiss={clearPatchError} />
 
       <p className="about-blurb">{t.about.blurb}</p>
 

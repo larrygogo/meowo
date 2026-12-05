@@ -387,6 +387,9 @@ fn spawn(
             }),
         ));
     }
+    // 虚拟工作区的实体目录（任务 20261205-virtual-workspace）：与托管终端同一套 --add-dir 与环境变量。
+    let mut grant_env = Vec::new();
+    args.extend(crate::lead_runtime::workspace_grant("claude", env, Some(cwd), &mut grant_env));
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .current_dir(cwd)
@@ -395,7 +398,7 @@ fn spawn(
         .stderr(Stdio::piped());
     // 外层会话的标记不能漏给它：继承 CLAUDE_CODE_CHILD_SESSION 时 claude 不落 transcript。
     crate::clean_env::strip_inherited_agent_env_cmd(&mut cmd, true);
-    for (k, v) in env {
+    for (k, v) in env.iter().chain(grant_env.iter()) {
         cmd.env(k, v);
     }
     // 托管终端的通道不给它：没有终端可认领，状态由这里直接写。
@@ -432,6 +435,8 @@ fn spawn(
         }
     };
     let pid = child.id();
+    // Meowo 被强制结束时一并结束，不留孤儿进程（见 chat_orphans）。
+    crate::chat_orphans::bind_to_app(&child);
     let stdin = child.stdin.take().ok_or("拿不到 Claude 进程的 stdin")?;
     let stdout = child.stdout.take().ok_or("拿不到 Claude 进程的 stdout")?;
     let stderr = child.stderr.take().ok_or("拿不到 Claude 进程的 stderr")?;

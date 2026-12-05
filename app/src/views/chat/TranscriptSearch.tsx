@@ -160,7 +160,8 @@ export function TranscriptSearch({ scrollRef, onClose }: { scrollRef: RefObject<
   }, [measure, scrollRef]);
 
   // Esc 关闭走统一弹层实现（栈注册 + preventDefault，避免同一次按键顺手拒了审批）。
-  useDismissable(hostRef, { onClose });
+  // 搜索条不是弹层：点对话里的链接、折叠区时顺带关掉它即可，那一下点击照常生效。
+  useDismissable(hostRef, { onClose, swallowOutsideClick: false });
 
   const step = (delta: number) => {
     const el = scrollRef.current;

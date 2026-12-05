@@ -8,6 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { probeSubagentStates, type ChatItem, type ChatHistory } from "../../api";
 import { buildTranscriptTodos, type TaskUpdateCache, type TranscriptTodo } from "../../chat/transcriptTodos";
 import { pushEscLayer } from "../../escLayers";
+import { swallowDismissClick } from "../../dismissClick";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { latestPlan, latestPlanReviewed, PlanPanel } from "./PlanPanel";
@@ -201,7 +202,12 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
     };
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
-      if (target instanceof Element && target.closest(".dock-work-panel, .dock-workbar .ui-pill")) return;
+      // 面板里弹出、挂到 body 的层（手机上的底部面板、确认框、看大图）也算面板里面：2026-12-06 用户在手机上
+      // 驳回 Lead 关卡，理由写在底部面板里，点「发送」被当成点了外面，面板连同底部面板一起收掉，消息没发出去，
+      // 那一下点击还落到露出来的模型按钮上弹出了选模型的抽屉。
+      if (target instanceof Element && target.closest(".dock-work-panel, .dock-workbar .ui-pill, .chat-sheet, .chat-modal-overlay, .chat-lightbox")) return;
+      // 这一下只用来关面板：别让同一次点击再展开下面的折叠区、点开链接（见 dismissClick）。
+      swallowDismissClick();
       setPanel(null);
     };
     window.addEventListener("keydown", onKey, true);

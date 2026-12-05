@@ -29,7 +29,6 @@ import { ACTIVE_PROFILE_CHANGED } from "./island/useIslandUsage";
 import { useLoginOperations } from "../hooks/useLoginOperations";
 import { useT, repairFailMessage } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
-import { useWorktreeChoice } from "./useWorktreeChoice";
 import { initialChoice, withModelCatalog } from "./chat/modeChoices";
 import { agentSurface, chatVersionOk, type SessionSurface } from "./sessionSurface";
 
@@ -102,9 +101,8 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   const [recent, setRecent] = useState<string[]>([]);
   const [hooks, setHooks] = useState<Record<string, HooksStatus>>({});
   const [busy, setBusy] = useState(false);
-  // 启动进行到哪一步（N-2，走查 2026-11-12）：勾了 worktree 时先同步建 worktree（≤2s）再起 agent，
-  // 原先这段只有发送钮在转圈，看不出是在建 worktree 还是卡住了。null = 没在启动。
-  const [phase, setPhase] = useState<"worktree" | "starting" | null>(null);
+  // 启动进行到哪一步（N-2，走查 2026-11-12）：原先只有发送钮在转圈，看不出是在启动还是卡住了。null = 没在启动。
+  const [phase, setPhase] = useState<"starting" | null>(null);
   // state 要到下一次 render 才更新；同一事件批次里的双击必须用 ref 同步挡住第二次 IPC。
   const launchPendingRef = useRef(false);
   const [repairing, setRepairing] = useState(false);
@@ -140,8 +138,6 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
       .catch(() => {});
     return () => { cancelled = true; };
   }, []);
-  // 「在新 worktree 里开」（包 5），默认不勾。
-  const worktree = useWorktreeChoice(cwd);
   const loginOperations = useLoginOperations((event) => {
     const p = event.provider;
     // 登录成功与否是该 provider 的客观事实，与当前选中谁无关。
@@ -296,16 +292,7 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     try {
       // 输入框里躺的是用户原样粘的串:资源管理器「复制为路径」带引号,后端按字面
       // 找不到(7T-4)。只剥引号,不动斜杠方向——发给后端的 cwd 保持用户写法。
-      let dir = unquotePath(cwd);
-      // 勾了「在新 worktree 里开」：先建 worktree（同步，≤2s），会话照常开在新目录里；
-      // setup 在后台跑，进度在会话页顶部看。不勾时这一步不走，与改前完全一样。
-      // 选的是仓库子目录（repo/app）时会话开在 worktree 里同一子目录，后端给的 sessionCwd；
-      // 旧后端没有这个字段时退回 worktree 根目录。
-      if (worktree.enabled) {
-        setPhase("worktree");
-        const wt = await worktree.create(dir, provider);
-        dir = wt.sessionCwd || wt.path;
-      }
+      const dir = unquotePath(cwd);
       setPhase("starting");
       // 每栏显式回传界面上显示的那一档（含按 CLI 配置预选的）：「每步都问」现在是带参数的明确档，
       // 不回传就会落到声明表的 default，与界面显示的配置默认档不一致（做空 M1）。
@@ -396,6 +383,6 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     agents, avail, opts, setOpts, loggedIn, activeProfiles, relayPins, loginOperations,
     swappedFrom, launchOptions, canLaunch, launch, repairHooks, doLogin, cancelLoginWait, warn, needLogin,
     cliDefaults, modelCatalog: staticModel ? [] : modelCatalog, dynamicChoices,
-    worktree, surface, setSurface, supportsChat,
+    surface, setSurface, supportsChat,
   };
 }

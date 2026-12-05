@@ -31,6 +31,7 @@ import { SessionAliveContext, turnActivityOf } from "../chat/toolState";
 import { TranscriptSearch } from "../chat/TranscriptSearch";
 import { useOverlayMetrics } from "../chat/useOverlayMetrics";
 import { ANCHOR_PX, useStickToBottom } from "../chat/useStickToBottom";
+import { useDismissKeyboardOnDrag } from "../chat/useDismissKeyboardOnDrag";
 import { NewRowsContext, useNewRowsMarker } from "../chat/newRows";
 import { UserMessageNav } from "../chat/UserMessageNav";
 import { ChevronDownIcon } from "../sticker/icons";
@@ -306,6 +307,8 @@ export function ChatSessionPage(props: Props) {
   const contentCount = useMemo(() => journalContentCount(entries), [entries]);
   const { followRef, touchingRef, atBottom, setAtBottom, onScroll, jumpToLatest, resetForSession, revealAt, unseenCount } =
     useStickToBottom({ scrollRef, visible: active, timelineItems: entries, contentCount });
+  // 手机上键盘弹着时拖动对话就收键盘。
+  useDismissKeyboardOnDrag(scrollRef);
   // layout 而不是普通 effect：下面的「新消息」分隔线要在复位之后才把视口停到线上，普通 effect 晚于它，
   // 会把刚停好的位置重新打开跟随、钉回底部。
   useLayoutEffect(() => { resetForSession(); }, [sessionId, resetForSession]);

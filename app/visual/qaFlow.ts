@@ -1,6 +1,6 @@
 // 补看场景（scene=flow-<名字>，见 qa-scenes.mjs）：对话窗里要靠特定后端返回才出现的状态。
 // 都挂真实 ChatWindow，这里只决定各条 IPC 返回什么、挂载前往本地状态里放什么。
-// 出现条件逐条对过源码（ChatWindow.tsx / LeadPanel.tsx / WorktreeSetupBar.tsx / terminalAttention.ts）。
+// 出现条件逐条对过源码（ChatWindow.tsx / LeadPanel.tsx / terminalAttention.ts）。
 import { CHAT_SESSION_ID, DIR_GONE_HISTORY, externalSessions, FIXED_NOW, goneSessions, leadTask, MENTION_CANDIDATES, MODE_MARKERS } from "./fixtures";
 import { cardSceneMock } from "./cardScenes";
 import { toolSceneMock } from "./toolScenes";
@@ -59,19 +59,6 @@ const ATTENTION_PATTERNS = [
   { id: "claude:command-approval", patterns: ["this command requires approval", "do you want to proceed\\?"], last: true, details: "proceed_box", kind: "approval", confirms: null },
   { id: "claude:plan-approval", patterns: ["written\\s+up\\s+a\\s+plan\\s+and\\s+is\\s+ready\\s+to\\s+execute"], last: true, details: "none", kind: "plan", confirms: null },
 ];
-
-function worktreeSetup(state: string): unknown {
-  return {
-    taskId: "wt-1", path: "C:/dev/web-app", state, exitCode: state === "failed" ? 1 : null,
-    logTail: state === "failed"
-      ? "$ bun install\n+ 312 packages installed [4.21s]\n$ bun run build\nerror: Could not resolve \"./generated/contracts\"\n    at src/api.ts:3:28\nerror: script \"build\" exited with code 1"
-      : "$ bun install\n+ 312 packages installed [4.21s]\n$ bun run build",
-    logPath: "C:\\Users\\demo\\.meowo\\worktree-setup\\wt-1.log",
-    startedAt: FIXED_NOW - 42_000, finishedAt: state === "failed" ? FIXED_NOW - 2_000 : null, reason: null,
-    script: "bun install\nbun run build\ncp ../web-app/.env.local .env.local", configHash: "9f2c1a7e", configSource: "meowo", runner: "pwsh",
-    setupEnv: [["NODE_OPTIONS", "--max-old-space-size=4096"]],
-  };
-}
 
 /// 挂载 ChatWindow 之前要做的事：本地排队消息、图片地址换算。installMocks 之后调。
 export function qaFlowBoot(scene: string, lang: Lang): void {
@@ -237,7 +224,6 @@ export function qaFlowMock(scene: string, lang: Lang, chat: (cmd: string) => unk
     if (cmd === "lead_task_snapshot" && kind === "lead-c") return leadTask(lang, "C");
     if (cmd === "lead_task_snapshot" && (kind === "lead-rich" || kind === "lead-rich-panel")) return leadTask(lang, "rich");
     if (cmd === "lead_task_snapshot" && (kind === "lead-rich" || kind === "lead-rich-panel")) return leadTask(lang, "rich");
-    if (cmd === "worktree_setup" && kind.startsWith("wt-")) return worktreeSetup(kind === "wt-failed" ? "failed" : kind === "wt-trust" ? "needs_trust" : "running");
     if (cmd === "pending_interaction") {
       if (kind === "term-approval") return chat(cmd);
       if (kind === "broker" || kind === "broker-danger") {

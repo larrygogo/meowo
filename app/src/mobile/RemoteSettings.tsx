@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { getSettings, setKeepAwake, setPushPaused, type Settings, type ThemeMode } from "../api";
+import { getSettings, remoteUpdateStatus, setKeepAwake, setPushPaused, type Settings, type ThemeMode } from "../api";
 import { remoteThemeMode, setRemoteThemeMode } from "../appearance";
 import { useDismissable } from "../hooks/useDismissable";
 import { useHistoryLayer } from "../hooks/useHistoryLayer";
@@ -9,13 +9,14 @@ import { remoteTurnFolding, setRemoteTurnFolding } from "../remotePrefs";
 import { CHAT_TEXT_DEFAULT, remoteChatText, useChatTextPrefs } from "../chatTextSize";
 import { Switch } from "../views/settings/widgets";
 import { Icon } from "../icons/Icon";
-import { icBell, icChat, icCheck, icContrast, icMonitor, icSettings } from "../icons/glyphs";
+import { icBell, icChat, icCheck, icContrast, icDownload, icMonitor, icSettings } from "../icons/glyphs";
 import { icChevronLeft, icTextSize } from "../icons/glyphs.chat";
 import { RemoteUsage, SettingsNavRow } from "./RemoteUsage";
 import { ChatTextSizeControls } from "./TextSizeSheet";
+import { RemoteUpdatePanel } from "./RemoteUpdate";
 
 /** 设置里推进去的子页。首页只放开关和导航行，内容多的（外观三选一、某家的账号与用量）各占一页。 */
-export type RemoteSettingsPage = { kind: "theme" } | { kind: "textSize" } | { kind: "usage"; provider: string };
+export type RemoteSettingsPage = { kind: "theme" } | { kind: "textSize" } | { kind: "update" } | { kind: "usage"; provider: string };
 
 /// 设置项本体。两处共用：手机竖屏是底栏「设置」进来的一整屏（RemoteSettingsScreen），
 /// 宽屏（平板横屏、电脑浏览器）是侧栏头齿轮下的小面板（RemoteSettings）。
@@ -23,6 +24,7 @@ export type RemoteSettingsPage = { kind: "theme" } | { kind: "textSize" } | { ki
 /// 原来几家的账号列表和用量条全摊在首页，一屏只看得到一家半）。
 /// - 这台手机：外观（子页三选一）、对话文字大小、消息自动折叠。只存手机浏览器里，不碰电脑。
 /// - 电脑：运行时防止休眠、暂停手机推送。各走一个只改该字段的接口，整份 set_settings 远程仍禁止。
+///   软件更新（子页，remote_update.rs）：行尾是电脑上的版本号，点进去检查、更新并重启。
 /// - 账号与用量：首页每家一行（用得最多的那条额度），点进去是这家的账号列表、用量与切换（2026-11-15 放开）。
 ///   登录、退出、新建、删除、改名、合并仍只在电脑上做。
 /// 代理、账号登录/退出、远程访问本身这些不放：手机令牌泄露时影响太大，改错了还可能连不回来。
@@ -38,6 +40,8 @@ function RemoteSettingsBody({ active, page, onPage }: {
   const [settings, setSettingsState] = useState<Settings | null>(null);
   const [fold, setFold] = useState<boolean | null>(remoteTurnFolding);
   const [error, setError] = useState(false);
+  // 电脑上 Meowo 的版本号，「软件更新」行尾显示。读不到（旧版电脑没有这条命令）就不显示。
+  const [hostVersion, setHostVersion] = useState<string | null>(null);
 
   // 打开时取一次最新设置；开着期间电脑那边改了（12s 轮询发现变化）也跟上。
   useEffect(() => {
@@ -45,6 +49,7 @@ function RemoteSettingsBody({ active, page, onPage }: {
     let alive = true;
     setError(false);
     getSettings().then((s) => { if (alive) setSettingsState(s); }).catch(() => {});
+    remoteUpdateStatus().then((s) => { if (alive) setHostVersion(s.current); }).catch(() => {});
     const onRemote = (e: Event) => setSettingsState((e as CustomEvent<Settings>).detail);
     window.addEventListener(REMOTE_SETTINGS_EVENT, onRemote);
     return () => {
@@ -95,6 +100,9 @@ function RemoteSettingsBody({ active, page, onPage }: {
   }
   if (page?.kind === "textSize") {
     return <div className="remote-settings-card remote-settings-textsize"><ChatTextSizeControls /></div>;
+  }
+  if (page?.kind === "update") {
+    return <RemoteUpdatePanel />;
   }
   if (page?.kind === "usage") {
     return (
@@ -173,6 +181,12 @@ function RemoteSettingsBody({ active, page, onPage }: {
         />
       </div>
     )}
+    <SettingsNavRow
+      icon={<Icon glyph={icDownload} size={20} />}
+      label={t.remote.update}
+      value={hostVersion ? `v${hostVersion}` : undefined}
+      onClick={() => onPage({ kind: "update" })}
+    />
     </div>
     {error && <div className="remote-settings-error" role="alert">{t.remote.settingFailed}</div>}
     <RemoteUsage activeProfiles={settings?.active_profile} onOpen={(provider) => onPage({ kind: "usage", provider })} />
@@ -184,6 +198,7 @@ function RemoteSettingsBody({ active, page, onPage }: {
 function pageTitle(page: RemoteSettingsPage, t: ReturnType<typeof useT>): string {
   if (page.kind === "theme") return t.remote.themeLabel;
   if (page.kind === "textSize") return t.remote.textSize;
+  if (page.kind === "update") return t.remote.update;
   return page.provider ? page.provider[0].toUpperCase() + page.provider.slice(1) : page.provider;
 }
 

@@ -10,7 +10,9 @@ const mocks = vi.hoisted(() => ({
   cancelImpl: vi.fn(async () => {}),
   installImpl: async () => {},
   listeners: {} as Record<string, ((e: { payload: unknown }) => void) | undefined>,
+  current: "0.8.8",
 }));
+vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => mocks.current }));
 vi.mock("../api", async (original) => ({
   ...(await original<typeof import("../api")>()),
   checkUpdate: () => mocks.checkImpl?.(),
@@ -33,6 +35,7 @@ afterEach(() => {
   mocks.cancelImpl.mockReset();
   mocks.installImpl = async () => {};
   mocks.listeners = {};
+  mocks.current = "0.8.8";
 });
 
 const mkUpdate = (over: Record<string, unknown> = {}) => ({
@@ -66,7 +69,7 @@ describe("Updater", () => {
   });
 
   // 「取消下载」和「下载更新」在同一个位置（三态按钮不跳）：双击「下载更新」的第二下不能把刚开始的下载取消掉。
-  it("双击下载更新：第二下落在「取消下载」上也不取消；单独点一下才取消", async () => {
+  it("双击立即更新：第二下落在「取消下载」上也不取消；单独点一下才取消", async () => {
     mocks.checkImpl = async () => mkUpdate();
     mocks.downloadImpl = async () => await new Promise<"downloading" | "ready">(() => {});
     render(<Updater />);
@@ -79,7 +82,7 @@ describe("Updater", () => {
     await waitFor(() => expect(mocks.cancelImpl).toHaveBeenCalledTimes(1));
   });
 
-  it("下载中：取消按钮排在进度与提示之后，和「下载更新」同处最后一行", async () => {
+  it("下载中：取消按钮排在进度与提示之后，和「立即更新」同处最后一行", async () => {
     mocks.checkImpl = async () => mkUpdate();
     mocks.downloadImpl = async () => await new Promise<"downloading" | "ready">(() => {});
     const { container } = render(<Updater />);
@@ -125,7 +128,8 @@ describe("Updater", () => {
     await waitFor(() => expect(screen.getByText(zh.updater.downloadingPct(50))).toBeTruthy());
     const fill = container.querySelector(".up-prog-fill") as HTMLElement;
     expect(fill.style.width).toBe("50%");
-    expect(screen.getByText(zh.updater.restartHint)).toBeTruthy();
+    // 用户亲手点的「立即更新」：提示下完会自动装，而不是「安装时会重启」。
+    expect(screen.getByText(zh.updater.autoInstallHint)).toBeTruthy();
   });
 
   it("总大小未知(无 Content-Length)时显示不带百分比的下载中与呼吸进度条", async () => {
@@ -153,6 +157,32 @@ describe("Updater", () => {
     expect(await screen.findByText(zh.updater.download)).toBeTruthy();
   });
 
+  // 一键更新（2026-12-06 用户：「点击更新之后能够自动地安装好」）：不用下完再点「重启并更新」。
+  it("点「立即更新」：下载完直接安装重启，不用再点第二下", async () => {
+    let installed = false;
+    mocks.installImpl = async () => { installed = true; };
+    mocks.checkImpl = async () => mkUpdate();
+    render(<Updater />);
+    fireEvent.click(await screen.findByText(zh.updater.download));
+    await waitFor(() => expect(installed).toBe(true));
+  });
+
+  it("下载中途取消：撤掉自动安装，回到可重新更新", async () => {
+    let installed = false;
+    mocks.installImpl = async () => { installed = true; };
+    mocks.checkImpl = async () => mkUpdate();
+    mocks.downloadImpl = async () => await new Promise<"downloading" | "ready">(() => {});
+    render(<Updater />);
+    fireEvent.click(await screen.findByText(zh.updater.download));
+    expect(await screen.findByText(zh.updater.autoInstallHint)).toBeTruthy();
+    act(() => mocks.listeners["update-download-cancelled"]?.({ payload: null }));
+    await screen.findByText(zh.updater.download);
+    // 之后别的窗口把包下好了（ready 事件），也不能替用户装。
+    act(() => mocks.listeners["update-download-finished"]?.({ payload: {} }));
+    await screen.findByText(zh.updater.ready);
+    expect(installed).toBe(false);
+  });
+
   it("后台下载完成后显示重启更新按钮", async () => {
     let installed = false;
     mocks.installImpl = async () => { installed = true; };
@@ -163,5 +193,36 @@ describe("Updater", () => {
     expect(screen.getByText(zh.updater.readyHint)).toBeTruthy();
     fireEvent.click(screen.getByText(zh.updater.restart));
     await waitFor(() => expect(installed).toBe(true));
+  });
+
+  it("更新通道：试用版、转正、回到正式版各用各的标题", async () => {
+    mocks.checkImpl = async () => mkUpdate({ version: "0.9.0-beta.3" });
+    render(<Updater />);
+    expect(await screen.findByText(zh.updater.foundBeta("0.9.0-beta.3"))).toBeTruthy();
+    cleanup();
+
+    mocks.current = "0.9.0-beta.2";
+    mocks.checkImpl = async () => mkUpdate({ version: "0.9.0" });
+    render(<Updater />);
+    expect(await screen.findByText(zh.updater.foundPromoted("0.9.0"))).toBeTruthy();
+    cleanup();
+
+    mocks.checkImpl = async () => mkUpdate({ version: "0.8.8", rollback: true });
+    render(<Updater />);
+    expect(await screen.findByText(zh.updater.foundRollback("0.8.8"))).toBeTruthy();
+    expect(screen.getByText(zh.updater.rollbackHint)).toBeTruthy();
+    expect(screen.getByRole("button", { name: zh.updater.downloadStable })).toBeTruthy();
+    // 回退时不列目标正式版的「更新内容」（那是它相对上一版的新功能，对试用用户是误导）。
+    expect(screen.queryByText(zh.updater.notes)).toBeNull();
+  });
+
+  it("回退包下好后提示关窗即取消，不说退出时会自动安装", async () => {
+    mocks.current = "0.9.0-beta.2";
+    mocks.checkImpl = async () => mkUpdate({ version: "0.8.8", rollback: true, downloadState: "ready" });
+    render(<Updater />);
+    expect(await screen.findByText(zh.updater.rollbackReadyHint)).toBeTruthy();
+    expect(screen.queryByText(zh.updater.readyHint)).toBeNull();
+    expect(screen.getByRole("button", { name: zh.updater.cancelRollback })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: zh.updater.later })).toBeNull();
   });
 });

@@ -1357,7 +1357,10 @@ describe("ChatWindow", () => {
     fireEvent.pointerDown(hint);
     expect(screen.getByText("计划模式已开启，写出的计划会显示在这里")).toBeTruthy();
     fireEvent.pointerDown(document.body);
+    // 一次完整的点击：关面板的那一下点击被吞掉（dismissClick），松手后撤掉，不影响后面的用例。
+    fireEvent.pointerUp(document.body);
     await waitFor(() => expect(screen.queryByText("计划模式已开启，写出的计划会显示在这里")).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 0));
   });
 
   it("计划与后台 Bash 入口按需出现：没有数据不出入口，计划模式开着才出计划入口", async () => {

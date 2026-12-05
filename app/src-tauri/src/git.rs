@@ -620,6 +620,13 @@ pub(crate) fn changes_overview_detail(
     }
     let cwd_root = repo_root(dir);
     let mut roots: Vec<String> = cwd_root.iter().cloned().collect();
+    // 虚拟工作区（cwd 是中枢目录）：它挂的每个 git 仓库都列出来，按工作区里的先后，不等 agent 碰过才出现
+    // （任务 20261205-virtual-workspace 验收 6）。
+    for root in workspace_repo_roots(dir) {
+        if !roots.iter().any(|known| same_path(known, &root)) {
+            roots.push(root);
+        }
+    }
     // 5 秒轮询里每个文件都跑一次 rev-parse 会很重（做空实测 100 个文件 3 秒）：同一目录只查一次，
     // 总共最多查 MAX_ROOT_LOOKUPS 个目录。不能按「落在已认出的仓库里」跳过：Claude Code 默认把
     // worktree 建在仓库里面（.claude/worktrees/<名字>），子模块、嵌套仓库同理，跳过就认不出（做空复现）。
@@ -712,8 +719,32 @@ fn changed_children(dir: &str) -> Vec<String> {
 
 /// 和会话目录相关的仓库：它所在仓库、这个仓库的各个 worktree、它下面两层的仓库及这些仓库各自的
 /// worktree。手机远程页只放行这些（远程端传什么路径都进得来，不能借面板去看任意仓库）。
+/// 虚拟工作区挂的文件夹里，是 git 仓库（或在仓库里）的那些的仓库根。cwd 不是中枢目录时为空。
+pub(crate) fn workspace_repo_roots(cwd: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for dir in crate::workspace::grant_dirs(Some(cwd)) {
+        if let Some(root) = repo_root(&dir.to_string_lossy()) {
+            if !out.iter().any(|known| same_path(known, &root)) {
+                out.push(root);
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn related_roots(cwd: &str) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out: Vec<String> = Vec::new();
+    // 虚拟工作区挂的仓库及其 worktree 也算这个会话的相关仓库（手机端 git 操作的收口、命令里提到的仓库都靠它）。
+    for root in workspace_repo_roots(cwd) {
+        for wt in linked_worktrees(&root) {
+            if !out.iter().any(|known| same_path(known, &wt)) {
+                out.push(wt);
+            }
+        }
+        if !out.iter().any(|known| same_path(known, &root)) {
+            out.push(root);
+        }
+    }
     if let Some(root) = repo_root(cwd) {
         if let Ok(output) = git_output(&root, &["worktree", "list", "--porcelain"]) {
             if output.status.success() {
@@ -2405,6 +2436,27 @@ mod tests {
     }
     fn s(path: &Path) -> String {
         norm_slashes(&path.to_string_lossy())
+    }
+
+    /// 虚拟工作区：会话开在中枢目录，挂的每个 git 仓库都列出（没改动的也列），非 git 文件夹不列；
+    /// 挂的仓库算相关仓库（手机端 git 操作收口靠它）。
+    #[test]
+    fn overview_in_virtual_workspace_lists_every_attached_repo() {
+        let sb = Sandbox::new("vws");
+        let a = sb.repo("a");
+        let b = sb.repo("b");
+        let plain = sb.0.join("notes");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(b.join("x.txt"), "changed\n").unwrap();
+        let dirs = [s(&b), s(&plain), s(&a)];
+        let root = sb.0.join("workspaces");
+        crate::workspace::set_test_root(Some(root.clone()));
+        let ws = crate::workspace::create_in(&root, "全栈", &dirs, 1).unwrap();
+        let repos = changes_overview_blocking(&ws.hub, &[], &[]).unwrap();
+        let related = (is_related_root(&ws.hub, &s(&a)), is_related_root(&ws.hub, &s(&plain)));
+        crate::workspace::set_test_root(None);
+        assert_eq!(repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+        assert_eq!(related, (true, false));
     }
 
     /// 会话开在父目录（不是仓库），下面两个项目：没动过文件时列有改动的那个；动过 a 就只列 a。

@@ -8,6 +8,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(()
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 import { WorkspaceDirectory } from "./WorkspaceDirectory";
+import { registerWorkspaces } from "../../test/workspaces";
 import { orderKey, pinnedFirst, sidebarDirGroups } from "../sidebarDrag";
 import { pathKey } from "../../paths";
 
@@ -16,7 +17,7 @@ const OPTIONS = [{ value: "D:/tools/old", label: "old" }, { value: "C:/w/meowo",
 const openMenu = (index: number) => fireEvent.click(screen.getAllByRole("button", { name: "选项" })[index]);
 
 describe("固定常用工作区", () => {
-  beforeEach(() => { invoke.mockReset(); invoke.mockResolvedValue(undefined); });
+  beforeEach(() => { invoke.mockReset(); invoke.mockResolvedValue(undefined); registerWorkspaces(["D:/tools/old", "C:/w/meowo", "C:/w/a", "C:/w/b", "C:/w/c"]); });
   afterEach(cleanup);
 
   it("固定的行标图钉；斜杠方向、大小写不同也认得是同一个", () => {

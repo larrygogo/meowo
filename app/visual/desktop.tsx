@@ -3,7 +3,7 @@
 // 场景：chat / chat-long / panel-changes / panel-diff / island-compact / island-panel / island-alert /
 //       settings-<分区> / settings-search / settings-noresults / settingswin-<分区>（真实窗口尺寸）/
 //       onboarding / onboarding-1..4 / updater-<状态> / confirm[-danger|-alert|-long] /
-//       newsession-page[-wt|-full] / crash。主题 ?theme=dark|light，语言 ?lang=zh|en。
+//       newsession-page[-full] / crash。主题 ?theme=dark|light，语言 ?lang=zh|en。
 import "../src/demo/isolatedStorage"; // 必须第一个：内存 localStorage，每次打开都是干净起点
 import React from "react";
 import ReactDOM from "react-dom/client";
@@ -51,6 +51,9 @@ store.settings.language = lang;
 store.settings.theme = theme;
 // ?ui=1.5：界面缩放（只有对话窗与灵动岛吃，设置等定尺寸窗口的 bootAppearance 不下发）。
 if (Number(q.get("ui")) > 0) store.settings.ui_scale = Math.round(Number(q.get("ui")) * 100);
+// 更新通道（docs/releasing.md）：?ver= 当前版本（拍试用版用户看到的样子），?channel=stable|beta 设置里存的通道。
+const appVersion = q.get("ver") ?? "0.6.20";
+if (q.get("channel") === "stable" || q.get("channel") === "beta") store.settings.update_channel = q.get("channel") as "stable" | "beta";
 
 const noop = () => {};
 
@@ -547,7 +550,7 @@ async function boot(): Promise<React.ReactNode> {
         return [row("codex", "Codex", true), row("kimi", "Kimi Code", false)];
       }
       if (cmd === "check_provider_hooks") return "installed";
-      if (cmd === "plugin:app|version") return "0.6.20";
+      if (cmd === "plugin:app|version") return appVersion;
       // ?os=windows：账号行带运行时徽章（照 Orca 的「Windows」）；缺省不给，其余场景的基线不受影响。
       if (cmd === "host_os" && q.get("os")) return q.get("os");
       // 账号区照 Orca 开发实例里的假账号摆：系统默认 + 三个托管账号（起过名的当前账号、带留存项的、没登录的）。
@@ -638,9 +641,10 @@ async function boot(): Promise<React.ReactNode> {
     const notes = lang === "en"
       ? "## What's new\n\n- The composer is always fully visible, even in narrow windows\n- Keyboard and screen reader support across the chat window\n- Long sessions open about 14x faster\n\n## Fixes\n\n- Discarding changes now moves files to the recycle bin\n- The changes panel no longer freezes with tens of thousands of untracked files"
       : "## 新功能\n\n- 输入框永远完整可见，窄窗下也不会被挤掉\n- 对话窗全面支持键盘与读屏\n- 长会话首次打开快约 14 倍\n\n## 修复\n\n- 放弃更改改为进回收站，不再直接删除\n- 「更改」面板扛住上万个未跟踪文件，不再白屏卡死\n- 灵动岛在最大化窗口前台时自动收成细条";
-    const found = (downloadState: string) => ({ version: "0.7.0", body: notes, downloadState });
+    // ?newver= 发现的版本（试用版 / 转正），?rollback=1 拍「回到正式版」。
+    const found = (downloadState: string) => ({ version: q.get("newver") ?? "0.7.0", body: notes, downloadState, rollback: q.get("rollback") === "1" });
     setExtraMock((cmd, args) => {
-      if (cmd === "plugin:app|version") return "0.6.20";
+      if (cmd === "plugin:app|version") return appVersion;
       if (cmd === "check_update") {
         if (state === "checking") return never;
         if (state === "latest") return null;
@@ -686,19 +690,11 @@ async function boot(): Promise<React.ReactNode> {
   if (scene.startsWith("newsession-")) {
     const variant = scene.slice("newsession-".length);
     const full = variant.endsWith("-full");
-    const withWorktree = variant.endsWith("-wt") || full;
     setExtraMock((cmd) => {
       if (cmd === "list_agents") return AGENTS_WITH_OPTIONS;
       if (cmd === "recent_cwds") return RECENT_DIRS;
-      // -full：把警告条也拍出来（接入项没装、目录重名）。
+      // -full：把警告条也拍出来（接入项没装）。
       if (cmd === "check_provider_hooks") return full ? "missing" : "installed";
-      if (cmd === "worktree_preview") {
-        return {
-          repoRoot: RECENT_DIRS[0], originRoot: RECENT_DIRS[0], repoName: "web-app", slug: "login-form", branch: "meowo/login-form",
-          path: "C:\\Users\\demo\\workspace\\web-app-login-form", base: "origin/main", dirExists: full, branchExists: false,
-          branchCheckedOut: false, suggestedSlug: "login-form-2", suggestedBranch: "meowo/login-form-2", hasSetup: true, subDir: null, subDirMissing: false,
-        };
-      }
       if (cmd === "get_session_admin_page") {
         const titles = lang === "en" ? ["Refactor login form validation", "Fix duplicate charge in payment callback", "Add tests for the export API"] : ["重构登录页表单校验", "修支付回调的重复扣款", "补齐导出接口的单测，顺带把超长标题在这一行里的省略也验一下看看效果到底怎么样"];
         const items = titles.map((title, i) => {
@@ -710,13 +706,11 @@ async function boot(): Promise<React.ReactNode> {
       }
       return undefined;
     });
-    const tick = () => { if (withWorktree) whenReady<HTMLButtonElement>('[data-testid="wt-toggle"]', (el) => { if (el.getAttribute("aria-pressed") !== "true") el.click(); }); };
     // 新建会话页长在对话窗的主列里：这里只搭它的外层容器（.chat-window > .chat-body > .chat-main），
     // 侧栏与标题栏归别的车道，不在这张图里。
     installMocks("chat");
     bootAppearance({ scale: true });
     const { NewSessionPage } = await import("../src/views/chat/NewSessionPage");
-    tick();
     return (
       <div className="chat-window" style={{ position: "fixed", inset: 0 }}>
         <div className="chat-body">

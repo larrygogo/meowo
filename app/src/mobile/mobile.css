@@ -909,6 +909,58 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
 .remote-usage-for { margin-top: 10px; color: var(--cc-text-faint); font-size: 12px; }
 .remote-usage-hint { margin: 8px 4px 0; color: var(--cc-text-faint); font-size: 12px; }
 
+/* 设置 › 软件更新（RemoteUpdate.tsx）：居中的 logo、版本、状态签，主按钮压在底部，和电脑上的更新窗口同一个构图。
+   2026-12-06 用户看了第一版（一张卡里塞版本、状态、灰按钮）说「太丑了」；对比系统设置式、纯列表行后选这版：
+   有新版时整宽的品牌色胶囊一眼可见，已是最新时只剩一枚绿色状态签。 */
+.remote-update {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 100%;
+  box-sizing: border-box;
+  padding: 32px 0 0;
+  text-align: center;
+}
+.remote-update-logo { width: 88px; height: 88px; border-radius: 22px; box-shadow: 0 10px 40px color-mix(in srgb, var(--cc-accent) 18%, transparent); }
+.remote-update-name { margin-top: 18px; font-size: 24px; font-weight: var(--fw-semibold); color: var(--cc-text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.remote-update-ver { margin-top: 4px; font-size: 15px; color: var(--cc-text-faint); font-variant-numeric: tabular-nums; }
+.remote-update-chip { margin-top: 18px; padding: 6px 12px; border-radius: var(--radius-full); background: var(--fill-selected); font-size: 14px; color: var(--cc-text-dim); }
+.remote-update-chip.is-ok { color: var(--cc-ok-text); }
+.remote-update-chip.is-new { background: var(--cc-accent-soft); color: var(--cc-accent-text); }
+.remote-update-err { margin-top: 18px; max-width: 32ch; font-size: 14px; line-height: 1.45; color: var(--cc-fail-text); }
+.remote-update-prog { width: 70%; margin-top: 24px; }
+.remote-update-notes {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 20px;
+  padding: 14px 16px;
+  border-radius: var(--radius-lg);
+  background: var(--cc-panel-raised);
+  box-shadow: var(--shadow-card);
+  text-align: left;
+  font-size: 14px;
+}
+.remote-update-foot { display: flex; flex-direction: column; align-items: stretch; gap: 10px; width: 100%; margin-top: auto; padding: 28px 0 24px; }
+.remote-update-btn {
+  min-height: 50px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--cc-accent);
+  color: var(--cc-on-accent);
+  font: inherit;
+  font-size: 17px;
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+}
+.remote-update-btn[aria-disabled="true"] { opacity: 0.6; }
+.remote-update-btn.is-quiet { background: var(--fill-selected); color: var(--cc-text); font-weight: var(--fw-medium); }
+.remote-update-hint { font-size: 13px; line-height: 1.45; color: var(--cc-text-faint); }
+/* 宽屏侧栏头的小面板里放不下大图标：整体缩一档。 */
+.remote-settings-panel .remote-update { padding-top: 12px; }
+.remote-settings-panel .remote-update-logo { width: 56px; height: 56px; border-radius: 14px; }
+.remote-settings-panel .remote-update-name { margin-top: 12px; font-size: 18px; }
+.remote-settings-panel .remote-update-foot { padding: 16px 0 4px; }
+
 /* 手机确认层（remoteConfirm）：桌面确认卡 .app-confirm 本体靠独立小窗铺底，这里补卡面。
    按钮保持桌面同档的视觉高度，触屏命中面用看不见的外扩热区补（standards 2026-11-11）。 */
 .remote-confirm {
@@ -1301,15 +1353,12 @@ body.remote-ui .chat-window.is-remote-compact .chat-form:has(:is(input, textarea
 .nsp-m-agent { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 12px; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--cc-text); font-size: 20px; font-weight: var(--fw-semibold); cursor: pointer; }
 .nsp-m-agent svg { color: var(--cc-text-faint); }
 .provider-card-icon.nsp-m-agent-icon { flex: none; width: 28px; height: 28px; border-radius: 8px; }
-.nsp-m-hero .wt-opt, .nsp-m-hero .nsp-notes, .nsp-m-hero .nsp-orphans { width: 100%; max-width: 480px; }
-.nsp-m-hero .wt-opt { align-items: center; }
-.nsp-m-hero .wt-opt-body { align-self: stretch; }
-/* 中间一行：打开方式 + worktree 开关并排居中，两枚同高同形的胶囊。 */
+.nsp-m-hero .nsp-notes, .nsp-m-hero .nsp-orphans { width: 100%; max-width: 480px; }
+/* 中间一行：打开方式胶囊居中。 */
 .nsp-m-hero .nsp-m-where { align-self: center; justify-content: center; margin: 0; gap: 8px; }
 /* 选择器要压过 styles.css 的 .nsp-where .chat-model .chat-model-button（桌面那一行是灰底方角按钮）。 */
-.nsp-m-hero .wt-opt-toggle, .nsp-m-hero .nsp-m-where .chat-model .chat-model-button { height: 36px; padding: 0 14px; font-size: 14px; }
+.nsp-m-hero .nsp-m-where .chat-model .chat-model-button { height: 36px; padding: 0 14px; font-size: 14px; }
 .nsp-m-hero .nsp-m-where .chat-model .chat-model-button { border-radius: var(--radius-full); background: transparent; box-shadow: inset 0 0 0 var(--hairline) var(--cc-border); font-weight: var(--fw-regular); color: var(--cc-text-dim); }
-.nsp-m-hero .nsp-m-where > .wt-opt-toggle { margin-left: 0; height: 36px; border-radius: var(--radius-full); font-size: 14px; }
 .nsp-m-dock { flex: none; display: flex; flex-direction: column; gap: 10px; padding: 0 12px max(12px, env(safe-area-inset-bottom, 0px)); }
 /* 项目芯片一行横滑、右缘渐隐提示还有；左右各伸到屏边，滑动时不在 12px 处被截。 */
 /* overflow-y 必须显式 hidden：只写 overflow-x: auto 时纵向也变成 auto，芯片的触控外扩（::after inset -4px）
@@ -1327,8 +1376,8 @@ body.remote-ui .chat-window.is-remote-compact .chat-form:has(:is(input, textarea
 .nsp-m-ws-section { padding: 12px 12px 4px; color: var(--cc-text-faint); font-size: 13px; }
 /* 「浏览其他目录」钉在面板底：sticky 贴住滚动区下沿；负外边距吃掉 .chat-sheet-body 的底部留白，
    让底色一直铺到面板下沿，列表从它下面滚过去时不露字。 */
-.nsp-m-ws-foot { position: sticky; bottom: 0; margin: 8px calc(-1 * var(--sp-8)) calc(-1 * max(16px, env(safe-area-inset-bottom, 0px))); padding: 8px var(--sp-8) max(16px, env(safe-area-inset-bottom, 0px)); background: var(--cc-panel-raised, var(--cc-bg)); box-shadow: 0 calc(-1 * var(--hairline)) 0 var(--cc-border); }
-.nsp-m-ws-browse { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 44px; border: 0; border-radius: var(--radius-full); background: var(--fill-selected); color: var(--cc-text); font-size: 15px; cursor: pointer; }
+.nsp-m-ws-foot { display: flex; gap: 8px; position: sticky; bottom: 0; margin: 8px calc(-1 * var(--sp-8)) calc(-1 * max(16px, env(safe-area-inset-bottom, 0px))); padding: 8px var(--sp-8) max(16px, env(safe-area-inset-bottom, 0px)); background: var(--cc-panel-raised, var(--cc-bg)); box-shadow: 0 calc(-1 * var(--hairline)) 0 var(--cc-border); }
+.nsp-m-ws-browse { display: flex; flex: 1 1 0; min-width: 0; align-items: center; justify-content: center; gap: 8px; min-height: 44px; border: 0; border-radius: var(--radius-full); background: var(--fill-selected); color: var(--cc-text); font-size: 15px; cursor: pointer; }
 .nsp-m-ws-path { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; }
 .nsp-phone .nsp-composer { border-radius: 26px; padding: 12px 8px 8px; }
 /* 16px 以下 iOS 聚焦会整页放大。 */

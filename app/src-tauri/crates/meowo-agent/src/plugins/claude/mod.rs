@@ -480,8 +480,20 @@ impl AgentPlugin for Claude {
     }
 
     /// `--add-dir` 把 Lead 目录算进工作区：default/acceptEdits 档写它不再弹审批。
-    fn lead_dir_grant(&self, dir: &std::path::Path, _env: &[(String, String)]) -> Option<crate::lead_paths::LeadDirGrant> {
-        Some(crate::lead_paths::LeadDirGrant::Args(vec!["--add-dir".into(), dir.to_string_lossy().into_owned()]))
+    fn dir_grant(&self, dirs: &[&std::path::Path], _env: &[(String, String)]) -> Option<crate::lead_paths::LeadDirGrant> {
+        Some(crate::lead_paths::LeadDirGrant::Args(crate::lead_paths::add_dir_args(dirs)))
+    }
+
+    fn dir_grant_env(&self) -> &'static [(&'static str, &'static str)] {
+        &[("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1")]
+    }
+
+    fn pretrust_meowo_workspace(&self, inst: Option<&crate::variant::Installation>, dirs: &[String]) {
+        for dir in dirs {
+            if let Err(e) = account::pretrust_meowo_dir(inst, dir) {
+                eprintln!("Meowo trust[claude]: 预写工作区信任失败（{dir}）: {e}");
+            }
+        }
     }
 
     fn broker_question(&self) -> Option<&'static crate::caps::BrokerQuestionCap> {

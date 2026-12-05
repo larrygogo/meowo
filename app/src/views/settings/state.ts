@@ -10,6 +10,7 @@ export const SETTINGS_DEFAULTS: Settings = {
   notifications_enabled: true,
   attention_flash_enabled: true,
   notify_external_sessions: false,
+  show_external_sessions: false,
   auto_update_enabled: true,
   theme: "dark",
   // 与后端 settings.rs 的 default_opacity() 一致：曾占位 94，设置页读数先显 94% 再跳 100。

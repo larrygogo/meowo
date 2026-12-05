@@ -8,14 +8,14 @@ afterEach(() => cleanup());
 describe("新建会话页工作区下拉：固定常用工作区", () => {
   const dirs = ["C:/w/web", "C:/w/api", "C:/w/infra"];
 
-  it("固定的单列「已固定」一节排最前（斜杠方向不同也认），其余在「最近的文件夹」", () => {
+  it("固定的在「文件夹」一节里排最前（斜杠方向不同也认），图钉亮着", () => {
     render(<WorkspacePicker cwd="" dirs={dirs} pinned={["C:\\w\\api"]} onTogglePin={vi.fn()} onPick={vi.fn()} onPickFolder={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: zh.newSession.chooseWorkspace }));
     const menu = screen.getByRole("listbox");
     const text = menu.textContent ?? "";
-    expect(text.indexOf(zh.chat.wsPinned)).toBeLessThan(text.indexOf("api"));
-    expect(text.indexOf("api")).toBeLessThan(text.indexOf(zh.newSession.recentFolders));
-    expect(text.indexOf(zh.newSession.recentFolders)).toBeLessThan(text.indexOf("web"));
+    expect(text.indexOf(zh.newSession.folders)).toBeLessThan(text.indexOf("api"));
+    expect(text.indexOf("api")).toBeLessThan(text.indexOf("web"));
+    expect(text).not.toContain(zh.chat.wsPinned);
     expect(within(menu).getByRole("button", { name: `${zh.chat.wsUnpin} api` }).getAttribute("aria-pressed")).toBe("true");
   });
 

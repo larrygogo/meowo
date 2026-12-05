@@ -2,8 +2,9 @@ import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRe
 import { createPortal } from "react-dom";
 import { onSidebarAgentFilter, takePendingSidebarAgentFilter, type SidebarAgentFilter } from "./chat/sidebarAgentFilter";
 import { invoke } from "@tauri-apps/api/core";
-import { dropNeighbors, moveNextTo, orderKey, sidebarDirGroups, usePointerReorder, useSessionDrag, type DirGroup as SidebarDirGroup } from "./sidebarDrag";
+import { dropNeighbors, moveNextTo, orderKey, OTHER_SESSIONS, sidebarDirGroups, usePointerReorder, useSessionDrag, type DirGroup as SidebarDirGroup } from "./sidebarDrag";
 import { WorkspaceDirectory } from "./chat/WorkspaceDirectory";
+import { refreshWorkspaces, useWorkspaces, workspaceOf } from "../workspaces";
 import { useTablist } from "./useTablist";
 import { tipWithKeys } from "./chat/WindowModals";
 import { confirmStopSession, takeoverManagedTerminal, getLiveSessionsPage, getSettings, moveSessionRank, setWorkspaceOrder as saveWorkspaceOrder, openNewSessionWindow, openProjectDir, recentCwds, renameSession, searchChatTranscripts, setArchived, type CardMenuMode, type LiveSession, type SessionTone, type TranscriptSearchHit, liveSessionTone } from "../api";
@@ -333,21 +334,28 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   const archivedViewRef = useRef(archivedView);
   archivedViewRef.current = archivedView;
   const [dirs, setDirs] = useState<string[]>([]);
+  // 虚拟工作区的名字（中枢目录显示成名字，见 workspaces.ts）：名册变了要重算标签。
+  const workspaces = useWorkspaces();
   // 目录筛选下拉的显示名：同名目录（路径不同）带上上一级目录消歧——不消歧时用户面对
   // 一排「codebase」无从分辨（实拍反馈）。上一级仍同名的（祖父级才不同）极罕见，不再加深。
   const dirOptions = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const cwd of dirs) {
+    // 名册里有、清单里还没有的工作区（刚建好、还没开过会话）接在后面：清单只在会话变动时重拉，
+    // 不补的话新建完工作区页签里看不到，要刷新才出来（开发版实测）。
+    const listed = new Set(dirs.map(pathKey));
+    const all = [...dirs, ...workspaces.filter((ws) => !ws.hidden && !listed.has(pathKey(ws.hub))).map((ws) => ws.hub)];
+    for (const cwd of all) {
       const name = folderName(cwd);
       counts.set(name, (counts.get(name) ?? 0) + 1);
     }
-    return dirs.map((cwd) => {
+    return all.map((cwd) => {
       const name = folderName(cwd);
       if ((counts.get(name) ?? 0) <= 1) return { value: cwd, label: name };
       const parent = parentSegment(cwd);
       return { value: cwd, label: parent ? `${parent}/${name}` : name };
     });
-  }, [dirs]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- folderName 读虚拟工作区名册，名册变了要重算
+  }, [dirs, workspaces]);
   // 分组方式默认不分组:不用的人一个像素都感知不到。旧布尔开关(只有按目录一档)自动迁移。
   const [groupMode, setGroupMode] = useState<GroupMode>(readSidebarGroupMode);
   // 排序方式默认「创建时间」，同分组一样落盘。不默认「最近活跃」：几个会话同时在跑时，
@@ -475,6 +483,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   // 目录清单与会话列表同源于库。随 board-changed 一起刷（节流由 useBoardRefresh 统一做）:
   // 只在挂载取一次的话，新目录里刚建的会话在筛选下拉里找不到，直到重开侧栏。
   const refreshDirs = useCallback(() => {
+    // 手机收不到 workspaces-changed，随工作区清单一起重拉名册（桌面多一次轻量读，无妨）。
+    void refreshWorkspaces();
     recentCwds(DIR_LIMIT)
       .then((list) => {
         if (!mountedRef.current) return;
@@ -619,7 +629,10 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   // 固定的常用工作区（设置里的 pinned_workspaces）：工作区页签标图钉，按工作区分组时这些组排最前。
   const [pinnedWorkspaces, setPinnedWorkspaces] = useState<readonly string[]>([]);
   const pinnedKeys = useMemo(() => new Set(pinnedWorkspaces.map(pathKey)), [pinnedWorkspaces]);
+  // 外部会话默认不进列表（设置 show_external_sessions，勾了才显示）。
+  const [showExternal, setShowExternal] = useState(false);
   useSettingsEffect((s) => {
+    setShowExternal(s.show_external_sessions ?? false);
     setMenuMode(remoteUi() ? "button" : (s.card_menu_mode ?? "button"));
     setWorkspaceOrder(s.workspace_order ?? []);
     setPinnedWorkspaces(s.pinned_workspaces ?? []);
@@ -886,11 +899,13 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
 
   const groups = useMemo(() => {
     if (!ordered || groupMode !== "dir") return null;
-    return sidebarDirGroups(ordered, sortMode, workspaceOrder, pinnedWorkspaces);
-  }, [groupMode, ordered, sortMode, workspaceOrder, pinnedWorkspaces]);
+    return sidebarDirGroups(ordered, sortMode, workspaceOrder, pinnedWorkspaces, (dir) => !!workspaceOf(dir));
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- workspaces 是名册变化信号：workspaceOf 读的就是它
+  }, [groupMode, ordered, sortMode, workspaceOrder, pinnedWorkspaces, workspaces]);
   // 拖分组头调整工作区顺序（手动排序、按工作区分组、非多选态；手机长按后拖）。落下即本地先排，
   // 再把整份顺序写进设置；写失败报错并回到设置里原来的顺序。
-  const groupKeys = useMemo(() => (groups ?? []).map((group) => group.key), [groups]);
+  // 「其他会话」不参与拖动：它不是工作区，永远排在最后。
+  const groupKeys = useMemo(() => (groups ?? []).map((group) => group.key).filter((key) => key !== OTHER_SESSIONS), [groups]);
   const groupDrag = usePointerReorder<string>({
     enabled: sortMode === "manual" && groupMode === "dir" && selectedIds.size === 0,
     attr: "groupKey",
@@ -1658,6 +1673,35 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
             >{cleaning ? t.worktree.batchScanning : t.worktree.batch}</button>
           </div>
         )}
+        {/* 外部会话分组放在最上面、默认收起成一行：列表滚到底会自动翻页，放在底部的话
+            永远滑不到（2026-12-05 用户在手机上反馈）。 */}
+        {/* 设置里没勾「显示外部终端的会话」时整组不出现；只有当前打开的那条外部会话照常露出，
+            用户从别处跳进它时不至于在列表里找不到自己在哪。 */}
+        {!showExternal && externalItems.some((item) => item.session.id === activeId) && (
+          <div className="chat-sidebar-group-card chat-sidebar-external-active">
+            {externalItems.filter((item) => item.session.id === activeId).map(renderItem)}
+          </div>
+        )}
+        {showExternal && externalItems.length > 0 && (
+          <div className="chat-sidebar-group chat-sidebar-external" data-testid="sidebar-external-group">
+            <button
+              type="button"
+              className="chat-sidebar-external-head"
+              aria-expanded={externalOpen}
+              aria-label={t.chat.externalGroupToggle(externalItems.length, externalOpen)}
+              onClick={toggleExternalOpen}
+            >
+              <Icon glyph={icTerminal} size={14} className="chat-sidebar-external-icon" />
+              <span className="chat-sidebar-external-title">{t.chat.externalGroup}</span>
+              <span className="chat-sidebar-group-count">{externalItems.length}</span>
+              <Icon glyph={icChevronDown} size={14} className={"chat-sidebar-external-chevron" + (externalOpen ? " is-open" : "")} />
+            </button>
+            {/* 收着时当前打开的那条仍露出来：用户点进它（或从别处跳过来）后，不能在列表里找不到自己在哪。 */}
+            <div className="chat-sidebar-group-card">
+              {(externalOpen ? externalItems : externalItems.filter((item) => item.session.id === activeId)).map(renderItem)}
+            </div>
+          </div>
+        )}
         {renderedGroups
           ? renderedGroups.map(({ group, isFolded, canCollapse, idleCount, shown }) => {
               // 组头汇总点:折起来时它是这一组唯一的状态出口,取组内最强的召唤。
@@ -1698,9 +1742,10 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                 >
                     <WorkspaceHeader
                       cwd={group.cwd}
+                      label={group.key === OTHER_SESSIONS ? t.chat.otherSessions : undefined}
                       count={group.items.length}
                       attention={attention}
-                      trailing={renderGroupCheck(group.items, folderName(group.cwd) || t.chat.sidebarNoDir)}
+                      trailing={renderGroupCheck(group.items, group.key === OTHER_SESSIONS ? t.chat.otherSessions : folderName(group.cwd) || t.chat.sidebarNoDir)}
                       folded={isFolded}
                       // 刚拖完分组头松手的那次 click 不算折叠。
                       onToggle={() => { if (!groupDrag.swallowClick()) toggleFolded(group.key); }}
@@ -1736,26 +1781,6 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
             })
           // 不分组时整份列表也是一张卡（同分组卡），不再一行一卡。
           : <div className="chat-sidebar-group-card">{(ordered ?? []).map(renderItem)}</div>}
-        {externalItems.length > 0 && (
-          <div className="chat-sidebar-group chat-sidebar-external" data-testid="sidebar-external-group">
-            <button
-              type="button"
-              className="chat-sidebar-external-head"
-              aria-expanded={externalOpen}
-              aria-label={t.chat.externalGroupToggle(externalItems.length, externalOpen)}
-              onClick={toggleExternalOpen}
-            >
-              <Icon glyph={icTerminal} size={14} className="chat-sidebar-external-icon" />
-              <span className="chat-sidebar-external-title">{t.chat.externalGroup}</span>
-              <span className="chat-sidebar-group-count">{externalItems.length}</span>
-              <Icon glyph={icChevronDown} size={14} className={"chat-sidebar-external-chevron" + (externalOpen ? " is-open" : "")} />
-            </button>
-            {/* 收着时当前打开的那条仍露出来：用户点进它（或从别处跳过来）后，不能在列表里找不到自己在哪。 */}
-            <div className="chat-sidebar-group-card">
-              {(externalOpen ? externalItems : externalItems.filter((item) => item.session.id === activeId)).map(renderItem)}
-            </div>
-          </div>
-        )}
         {/* 下一页在路上。挂在真实在途状态上：翻页失败会清掉它，不会留下一个永远
             转不完的 loading 行。 */}
         {sessions !== null && sessions.length > 0 && growing && (

@@ -283,7 +283,11 @@ fn launch(
 ) -> Result<i64, String> {
     let agent = meowo_agent::registry::by_id("codex").ok_or("未知 agent")?;
     let hooks_off = meowo_agent::plugins::codex::chat_hooks_off_args(env);
-    let (server, model) = server_argv(argv, |name| agent.owns_process(name), &hooks_off)
+    // 虚拟工作区的实体目录：可写根的 `-c` 由 split_argv 分到 app-server 一侧（任务 20261205-virtual-workspace）。
+    let mut grant_env = Vec::new();
+    let mut argv = argv.to_vec();
+    argv.extend(crate::lead_runtime::workspace_grant("codex", env, Some(cwd), &mut grant_env));
+    let (server, model) = server_argv(&argv, |name| agent.owns_process(name), &hooks_off)
         .ok_or("这条 Codex 启动命令带了对话界面不支持的参数（如 --profile、--oss），请改用终端")?;
     let mut cmd = Command::new(&server[0]);
     cmd.args(&server[1..])
@@ -292,7 +296,7 @@ fn launch(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::clean_env::strip_inherited_agent_env_cmd(&mut cmd, true);
-    for (k, v) in env {
+    for (k, v) in env.iter().chain(grant_env.iter()) {
         cmd.env(k, v);
     }
     cmd.env_remove(meowo_reporter::hook_http::ENV_PORT)
@@ -308,6 +312,8 @@ fn launch(
         .spawn()
         .map_err(|e| format!("启动 codex app-server 失败：{e}"))?;
     let pid = child.id();
+    // Meowo 被强制结束时一并结束，不留孤儿进程（见 chat_orphans）。
+    crate::chat_orphans::bind_to_app(&child);
     let stdin = child.stdin.take().ok_or("拿不到 Codex 进程的 stdin")?;
     let stdout = child.stdout.take().ok_or("拿不到 Codex 进程的 stdout")?;
     let stderr = StderrTail::default();

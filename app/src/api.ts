@@ -13,9 +13,6 @@ import type { LiveSessionCounts } from "./generated/contracts/LiveSessionCounts"
 import type { WorktreeStatusDto } from "./generated/contracts/WorktreeStatusDto";
 import type { WorktreeRemovalDto } from "./generated/contracts/WorktreeRemovalDto";
 import type { CleanableWorktreeDto } from "./generated/contracts/CleanableWorktreeDto";
-import type { WorktreeCreateDto } from "./generated/contracts/WorktreeCreateDto";
-import type { WorktreePreviewDto } from "./generated/contracts/WorktreePreviewDto";
-import type { WorktreeSetupDto } from "./generated/contracts/WorktreeSetupDto";
 import type { LeadTaskDto } from "./generated/contracts/LeadTaskDto";
 import type { Session as SessionDto } from "./generated/contracts/Session";
 import type { Todo as TodoRowDto } from "./generated/contracts/Todo";
@@ -126,10 +123,6 @@ import type { StartManagedTerminalArgs } from "./generated/contracts/bridge/Star
 import type { StopManagedTerminalArgs } from "./generated/contracts/bridge/StopManagedTerminalArgs";
 import type { TakeoverManagedTerminalArgs } from "./generated/contracts/bridge/TakeoverManagedTerminalArgs";
 import type { UnregisterApprovalConsumerArgs } from "./generated/contracts/bridge/UnregisterApprovalConsumerArgs";
-import type { WorktreeCreateArgs } from "./generated/contracts/bridge/WorktreeCreateArgs";
-import type { WorktreePreviewArgs } from "./generated/contracts/bridge/WorktreePreviewArgs";
-import type { WorktreeSetupArgs } from "./generated/contracts/bridge/WorktreeSetupArgs";
-import type { WorktreeSetupTrustArgs } from "./generated/contracts/bridge/WorktreeSetupTrustArgs";
 import type { WorktreeStatusArgs } from "./generated/contracts/bridge/WorktreeStatusArgs";
 import type { WriteManagedTerminalArgs } from "./generated/contracts/bridge/WriteManagedTerminalArgs";
 import type { SubagentProbeDto } from "./generated/contracts/SubagentProbeDto";
@@ -1002,26 +995,6 @@ export function listCleanableWorktrees(): Promise<CleanableWorktreeDto[]> {
 }
 export type { WorktreeStatusDto, WorktreeRemovalDto, CleanableWorktreeDto };
 
-// ── 在新 worktree 里开会话（包 5）。改这几处的 invoke 传参必须同步 remote.rs 的桥臂与样例 payload ──
-
-/** 新建会话页的实时预览：建议的用途名、分支、目录、基点，以及有没有撞名。 */
-export function worktreePreview(repoCwd: string, slug: string | null, branch: string | null, fallbackSlug: string): Promise<WorktreePreviewDto> {
-  return invoke("worktree_preview", { repoCwd, slug, branch, fallbackSlug } satisfies WorktreePreviewArgs);
-}
-/** 建 worktree 并复制被忽略的 .env* 等文件（同步，≤2s），setup 在后台跑。requestId 相同只建一次。 */
-export function worktreeCreate(args: WorktreeCreateArgs): Promise<WorktreeCreateDto> {
-  return invoke("worktree_create", args satisfies WorktreeCreateArgs);
-}
-/** setup 进度与操作。按会话 cwd 查（path），不是 Meowo 建的 worktree 时回 null。 */
-export function worktreeSetup(path: string, action: "status" | "rerun" | "skip" | "stop" = "status"): Promise<WorktreeSetupDto | null> {
-  return invoke("worktree_setup", { taskId: null, path, action } satisfies WorktreeSetupArgs);
-}
-/** 用户看过脚本原文后信任它（hash 必须是确认框里展示的那份），随即开跑。 */
-export function worktreeSetupTrust(path: string, hash: string): Promise<WorktreeSetupDto> {
-  return invoke("worktree_setup_trust", { path, hash } satisfies WorktreeSetupTrustArgs);
-}
-export type { WorktreeCreateDto, WorktreePreviewDto, WorktreeSetupDto };
-
 /** 在系统文件管理器里打开会话的工作目录。 */
 export function openProjectDir(cwd: string): Promise<void> {
   return invoke("open_project_dir", { cwd });
@@ -1480,8 +1453,11 @@ export type Settings = {
   attention_flash_enabled: boolean;
   /** 外部终端的会话也提醒（缺省 false：外部会话不弹通知、不上灵动岛）。可选：旧后端不带。 */
   notify_external_sessions?: boolean;
+  show_external_sessions?: boolean;
   /** 自动检查并在后台下载软件更新。 */
   auto_update_enabled: boolean;
+  /** 更新通道。null / 缺省 = 没设过，按当前装的版本推断（见 updateChannel.ts）。可选：旧后端不带。 */
+  update_channel?: "stable" | "beta" | null;
   /** 外观模式：深色 / 浅色 / 跟随系统。 */
   theme: ThemeMode;
   /** 贴纸背景不透明度（百分比 25–100）。 */
@@ -1546,9 +1522,6 @@ export type Settings = {
   notify_kinds: string[];
   /** 提醒停留秒数（4 / 6 / 10）。 */
   island_alert_seconds: number;
-  /** 「在新 worktree 里开」：位置（sibling = 和主检出并排，meowo = ~/.meowo/worktrees）、分支前缀、
-   *  setup 信任记录（后端单独维护）。可选：旧后端不带。 */
-  worktree?: { location: string; branch_prefix: string | null; trusted: Record<string, string> };
   /** 在贴纸底栏显示配额的 agent id 列表（后端给默认值）。 */
   sticker_quota_providers: AgentId[];
   /** 「新建会话」面板默认选中的 agent（后端给默认值）。 */
@@ -1672,6 +1645,8 @@ export type AvailableUpdate = {
   version: string;
   body?: string | null;
   downloadState: "available" | "downloading" | "ready";
+  /** 这是「回到正式版」的目标（可能比当前版本旧）。可选：旧后端不带。 */
+  rollback?: boolean;
 };
 
 /** 检查更新。后端会显式执行「自定义代理」或「直连」，不回退到系统环境代理。 */
@@ -1679,9 +1654,15 @@ export function checkUpdate(): Promise<AvailableUpdate | null> {
   return invoke("check_update");
 }
 
+/** 设置页「回到正式版」：后端进入回退模式（允许装比当前试用版旧的正式版）并打开更新窗口。 */
+export function openStableRollback(): Promise<void> {
+  return invoke("open_stable_rollback");
+}
+
 /** 下载最近一次 checkUpdate() 返回的更新；进度经 update-download-progress 事件通知。
  *  被取消时 resolve "available"（回到可重新下载状态）。 */
-export function downloadUpdate(): Promise<"available" | "downloading" | "ready"> {
+/** "superseded"：Meowo 自己取消了这次下载（当前通道里已没有可装的版本），调用方不据此改状态。 */
+export function downloadUpdate(): Promise<"available" | "downloading" | "ready" | "superseded"> {
   return invoke("download_update");
 }
 
@@ -1703,6 +1684,36 @@ export function firstImportNotice(): Promise<number | null> {
 /** 安装已下载并通过签名校验的更新。Windows 会在安装前退出应用。 */
 export function installDownloadedUpdate(): Promise<void> {
   return invoke("install_downloaded_update");
+}
+
+/** 手机远程更新的进度（remote_update.rs）。installing = 安装器已拉起，电脑上的 Meowo 马上重启。 */
+export type RemoteUpdatePhase = "idle" | "checking" | "downloading" | "installing" | "latest" | "failed";
+export type RemoteUpdateStatus = {
+  current: string;
+  phase: RemoteUpdatePhase;
+  version: string | null;
+  downloaded: number;
+  total: number | null;
+  error: string | null;
+};
+export type RemoteUpdateCheck = { current: string; available: string | null; body: string | null };
+
+// 三条都只给手机桥用（桌面不登记）：手机收不到窗口事件，由后端一条龙跑完、手机轮询进度。
+export function remoteUpdateStatus(): Promise<RemoteUpdateStatus> {
+  return invoke<RemoteUpdateStatus>("remote_update_status");
+}
+
+export function remoteUpdateCheck(): Promise<RemoteUpdateCheck> {
+  return invoke<RemoteUpdateCheck>("remote_update_check");
+}
+
+export function remoteUpdateStart(): Promise<void> {
+  return invoke<void>("remote_update_start");
+}
+
+/** 电脑上的 Meowo 在不在线：host_os 是每个版本的手机桥都有的命令，装上的新版没有 remote_update_status 时靠它判断重启完成。 */
+export function remoteHostAlive(): Promise<unknown> {
+  return invoke("host_os");
 }
 
 

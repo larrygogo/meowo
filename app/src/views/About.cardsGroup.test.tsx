@@ -50,18 +50,10 @@ describe("设置：列表组", () => {
     // 已完成会话是同一张卡里的一行，不再自成一组（2026-11-20 起没有轻量模式，这是唯一形态）。
     const admin = screen.getByRole("button", { name: zh.settings.archivedOpenAdmin });
     expect(admin.closest(".row-card")).toBe(cardMenu.closest(".row-card"));
-    expect(Array.from(document.querySelectorAll(".sec-caption")).map((el) => el.textContent)).toEqual([zh.settings.worktreeGroup, "列表"]);
+    expect(Array.from(document.querySelectorAll(".sec-caption")).map((el) => el.textContent)).toEqual(["列表"]);
     expect(screen.queryByText("对话预览")).toBeNull();
     expect(screen.queryByText("打开方式")).toBeNull();
     expect(screen.queryByText(zh.settings.browserAgent)).toBeNull();
-  });
-
-  it("worktree 位置与分支前缀成一组", async () => {
-    render(<SessionsSection />);
-    const location = await screen.findByText(zh.wtnew.settingsLocation);
-    const prefix = screen.getByText(zh.wtnew.settingsPrefix);
-    expect(location.closest(".row-card")).toBe(prefix.closest(".row-card"));
-    expect(captionBefore(location)).toBe(zh.settings.worktreeGroup);
   });
 
   it("浏览器开关在通用分区的「运行」组，拨它时旧配置的死字段原样写回", async () => {
