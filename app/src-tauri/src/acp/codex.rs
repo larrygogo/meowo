@@ -308,6 +308,8 @@ fn launch(
         .spawn()
         .map_err(|e| format!("启动 codex app-server 失败：{e}"))?;
     let pid = child.id();
+    // Meowo 被强制结束时一并结束，不留孤儿进程（见 chat_orphans）。
+    crate::chat_orphans::bind_to_app(&child);
     let stdin = child.stdin.take().ok_or("拿不到 Codex 进程的 stdin")?;
     let stdout = child.stdout.take().ok_or("拿不到 Codex 进程的 stdout")?;
     let stderr = StderrTail::default();

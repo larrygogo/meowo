@@ -1658,6 +1658,28 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
             >{cleaning ? t.worktree.batchScanning : t.worktree.batch}</button>
           </div>
         )}
+        {/* 外部会话分组放在最上面、默认收起成一行：列表滚到底会自动翻页，放在底部的话
+            永远滑不到（2026-12-05 用户在手机上反馈）。 */}
+        {externalItems.length > 0 && (
+          <div className="chat-sidebar-group chat-sidebar-external" data-testid="sidebar-external-group">
+            <button
+              type="button"
+              className="chat-sidebar-external-head"
+              aria-expanded={externalOpen}
+              aria-label={t.chat.externalGroupToggle(externalItems.length, externalOpen)}
+              onClick={toggleExternalOpen}
+            >
+              <Icon glyph={icTerminal} size={14} className="chat-sidebar-external-icon" />
+              <span className="chat-sidebar-external-title">{t.chat.externalGroup}</span>
+              <span className="chat-sidebar-group-count">{externalItems.length}</span>
+              <Icon glyph={icChevronDown} size={14} className={"chat-sidebar-external-chevron" + (externalOpen ? " is-open" : "")} />
+            </button>
+            {/* 收着时当前打开的那条仍露出来：用户点进它（或从别处跳过来）后，不能在列表里找不到自己在哪。 */}
+            <div className="chat-sidebar-group-card">
+              {(externalOpen ? externalItems : externalItems.filter((item) => item.session.id === activeId)).map(renderItem)}
+            </div>
+          </div>
+        )}
         {renderedGroups
           ? renderedGroups.map(({ group, isFolded, canCollapse, idleCount, shown }) => {
               // 组头汇总点:折起来时它是这一组唯一的状态出口,取组内最强的召唤。
@@ -1736,26 +1758,6 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
             })
           // 不分组时整份列表也是一张卡（同分组卡），不再一行一卡。
           : <div className="chat-sidebar-group-card">{(ordered ?? []).map(renderItem)}</div>}
-        {externalItems.length > 0 && (
-          <div className="chat-sidebar-group chat-sidebar-external" data-testid="sidebar-external-group">
-            <button
-              type="button"
-              className="chat-sidebar-external-head"
-              aria-expanded={externalOpen}
-              aria-label={t.chat.externalGroupToggle(externalItems.length, externalOpen)}
-              onClick={toggleExternalOpen}
-            >
-              <Icon glyph={icTerminal} size={14} className="chat-sidebar-external-icon" />
-              <span className="chat-sidebar-external-title">{t.chat.externalGroup}</span>
-              <span className="chat-sidebar-group-count">{externalItems.length}</span>
-              <Icon glyph={icChevronDown} size={14} className={"chat-sidebar-external-chevron" + (externalOpen ? " is-open" : "")} />
-            </button>
-            {/* 收着时当前打开的那条仍露出来：用户点进它（或从别处跳过来）后，不能在列表里找不到自己在哪。 */}
-            <div className="chat-sidebar-group-card">
-              {(externalOpen ? externalItems : externalItems.filter((item) => item.session.id === activeId)).map(renderItem)}
-            </div>
-          </div>
-        )}
         {/* 下一页在路上。挂在真实在途状态上：翻页失败会清掉它，不会留下一个永远
             转不完的 loading 行。 */}
         {sessions !== null && sessions.length > 0 && growing && (

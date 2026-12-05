@@ -432,6 +432,8 @@ fn spawn(
         }
     };
     let pid = child.id();
+    // Meowo 被强制结束时一并结束，不留孤儿进程（见 chat_orphans）。
+    crate::chat_orphans::bind_to_app(&child);
     let stdin = child.stdin.take().ok_or("拿不到 Claude 进程的 stdin")?;
     let stdout = child.stdout.take().ok_or("拿不到 Claude 进程的 stdout")?;
     let stderr = child.stderr.take().ok_or("拿不到 Claude 进程的 stderr")?;

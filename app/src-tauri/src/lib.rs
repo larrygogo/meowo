@@ -16,6 +16,7 @@ mod chat_choices;
 mod chat_forms;
 mod chat_views;
 mod chat_files;
+mod chat_orphans;
 mod chat_images;
 mod checkpoints;
 mod clean_env;
@@ -2026,6 +2027,8 @@ pub fn run() {
             agent_state_rules::spawn();
             // 收掉上次运行遗留的 codex app-server（Lead 原生续跑，TUI 已不在）；放后台线程，不卡启动。
             std::thread::spawn(lead_native::codex_app_server::sweep_on_startup);
+            // 上一个 Meowo 被强制结束时留下的对话宿主孤儿进程：收掉并落 ended，免得被看板当成外部会话。
+            chat_orphans::reap_on_startup();
             // 已停用的「Meowo 托管」会话：驱动它们的 worker 已删除，还挂着运行/等待的收尾为已结束，
             // 否则看板上永远「运行中」。只改状态列，对话数据保留。后台线程，不卡启动。
             // 用官方 CLI 恢复过、正在跑的（本实例刚启动没有 PTY，只可能在共库的另一个实例或外部终端里）

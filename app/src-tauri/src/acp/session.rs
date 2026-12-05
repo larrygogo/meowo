@@ -353,6 +353,8 @@ fn launch(
         .spawn()
         .map_err(|e| StartError::plain(format!("启动 {exe} acp 失败：{e}")))?;
     let pid = child.id();
+    // Meowo 被强制结束时一并结束，不留孤儿进程（见 chat_orphans）。
+    crate::chat_orphans::bind_to_app(&child);
     let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
         let _ = child.kill();

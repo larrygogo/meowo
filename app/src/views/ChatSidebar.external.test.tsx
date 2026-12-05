@@ -31,7 +31,7 @@ const ROWS = [
   session(3, "外部后台会话", { external: true, background: true }),
 ];
 
-/// 外部会话（在 Meowo 之外的终端里起的、还在跑的）收进列表底部默认收起的分组，展开状态记住；
+/// 外部会话（在 Meowo 之外的终端里起的、还在跑的）收进列表顶部默认收起的分组（放底部的话，滚到底会自动翻页，永远滑不到），展开状态记住；
 /// 分组里的「继续」走接管，先确认。
 describe("ChatSidebar 外部会话分组", () => {
   afterEach(cleanup);
@@ -55,9 +55,9 @@ describe("ChatSidebar 外部会话分组", () => {
     fireEvent.click(head);
     expect(await screen.findByRole("button", { name: /外部会话甲/ })).toBeTruthy();
     expect(localStorage.getItem("meowo-chat-sidebar-external-open")).toBe("1");
-    // 外部行排在正常会话之后（分组在列表底部）。
+    // 外部分组在列表顶部：翻页加载追加在底部，不会把它推下去。
     const titles = [...document.querySelectorAll(".chat-sidebar-item .chat-sidebar-name-inner")].map((el) => el.textContent);
-    expect(titles).toEqual(["Meowo 里的会话", "外部会话甲", "外部后台会话"]);
+    expect(titles).toEqual(["外部会话甲", "外部后台会话", "Meowo 里的会话"]);
   });
 
   it("没有外部会话时不显示分组", async () => {
