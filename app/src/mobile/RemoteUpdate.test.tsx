@@ -7,6 +7,7 @@ const api = vi.hoisted(() => ({
   remoteUpdateStatus: vi.fn(),
   remoteUpdateCheck: vi.fn(),
   remoteUpdateStart: vi.fn(),
+  remoteHostAlive: vi.fn(),
 }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
 const restart = vi.hoisted(() => ({ running: 0 }));
@@ -39,6 +40,8 @@ describe("RemoteUpdatePanel", () => {
     api.remoteUpdateStatus.mockResolvedValue(status());
     api.remoteUpdateCheck.mockResolvedValue({ current: "0.9.0-beta.2", available: "0.9.0-beta.3", body: "- 修了一个 bug" });
     api.remoteUpdateStart.mockResolvedValue(undefined);
+    // 默认电脑不在线：重连期间的探测失败。
+    api.remoteHostAlive.mockRejectedValue(new Error("Failed to fetch"));
   });
   afterEach(() => {
     cleanup();
@@ -102,6 +105,25 @@ describe("RemoteUpdatePanel", () => {
     await tick();
     expect(screen.getByText(zh.remote.updateDone("0.9.0-beta.3"))).toBeTruthy();
     expect(reload).not.toHaveBeenCalled();
+    await tick(1500);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  // 2026-12-06 实测：更新到的 beta.3 没有 remote_update_status，手机一直等到超时。
+  it("装上的新版没有进度命令：电脑能应答就当重启完成，显示新版本并刷新", async () => {
+    const reload = vi.fn();
+    render(<RemoteUpdatePanel reload={reload} />);
+    await tick(0);
+    api.remoteUpdateStatus.mockResolvedValue(status({ phase: "installing", version: "0.9.0-beta.3" }));
+    fireEvent.click(screen.getByRole("button", { name: zh.remote.updateNow }));
+    await tick(0);
+    api.remoteUpdateStatus.mockRejectedValue(new Error("remote/not_found"));
+    await tick();
+    // 电脑还没回来：等。
+    expect(screen.getByText(zh.remote.updateReconnecting)).toBeTruthy();
+    api.remoteHostAlive.mockResolvedValue("windows");
+    await tick();
+    expect(screen.getByText(zh.remote.updateDone("0.9.0-beta.3"))).toBeTruthy();
     await tick(1500);
     expect(reload).toHaveBeenCalledTimes(1);
   });

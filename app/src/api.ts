@@ -1711,6 +1711,11 @@ export function remoteUpdateStart(): Promise<void> {
   return invoke<void>("remote_update_start");
 }
 
+/** 电脑上的 Meowo 在不在线：host_os 是每个版本的手机桥都有的命令，装上的新版没有 remote_update_status 时靠它判断重启完成。 */
+export function remoteHostAlive(): Promise<unknown> {
+  return invoke("host_os");
+}
+
 
 export type ResumeTerminal = "terminal" | "iterm" | "ghostty" | "wt" | "wezterm" | "powershell" | "cmd";
 export type LangSetting = "auto" | "zh" | "en";

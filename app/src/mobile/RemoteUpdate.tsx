@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import logoUrl from "../../src-tauri/icons/128x128.png";
-import { remoteUpdateCheck, remoteUpdateStart, remoteUpdateStatus, type RemoteUpdateStatus } from "../api";
+import { remoteHostAlive, remoteUpdateCheck, remoteUpdateStart, remoteUpdateStatus, type RemoteUpdateStatus } from "../api";
 import { appConfirm } from "../confirm";
 import { busyProps } from "../busyButton";
 import { useT } from "../i18n";
@@ -69,6 +69,13 @@ export function RemoteUpdatePanel({ reload = reloadPage }: { reload?: () => void
   const follow = useCallback((base: string) => {
     stopPolling();
     let installingSince: number | null = null;
+    let target: string | null = null;
+    const finish = (version: string) => {
+      stopPolling();
+      learnCurrent(version);
+      setView({ kind: "done", version });
+      window.setTimeout(() => reloadRef.current(), RELOAD_DELAY_MS);
+    };
     const tick = async () => {
       let s: RemoteUpdateStatus;
       try {
@@ -76,6 +83,14 @@ export function RemoteUpdatePanel({ reload = reloadPage }: { reload?: () => void
       } catch {
         // 安装器拉起后电脑上的服务断开是预期的：等它回来。之前就断（网络抖动）也接着等，下一跳再看。
         if (!alive.current || installingSince === null) return;
+        // 电脑已经回来了、只是装上的版本没有这条命令（2026-12-06 实测：从带本功能的本地包更新到 beta.3，
+        // 手机停在「正在等…重新连上」直到超时）。用每个版本都有的 host_os 探一下，应答了就当重启完成，刷新整页。
+        const back = await remoteHostAlive().then(() => true, () => false);
+        if (!alive.current) return;
+        if (back && target) {
+          finish(target);
+          return;
+        }
         if (Date.now() - installingSince > RECONNECT_GIVE_UP_MS) {
           stopPolling();
           setView({ kind: "failed", message: t.remote.updateReconnectTimeout, retry: "check" });
@@ -86,12 +101,10 @@ export function RemoteUpdatePanel({ reload = reloadPage }: { reload?: () => void
       }
       if (!alive.current) return;
       if (s.current !== base) {
-        stopPolling();
-        learnCurrent(s.current);
-        setView({ kind: "done", version: s.current });
-        window.setTimeout(() => reloadRef.current(), RELOAD_DELAY_MS);
+        finish(s.current);
         return;
       }
+      if (s.version) target = s.version;
       switch (s.phase) {
         case "checking":
           setView({ kind: "checking" });
