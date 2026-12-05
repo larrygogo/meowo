@@ -314,6 +314,7 @@ fn load_chat_history(
         archived: header.archived,
         cwd_missing: false,
         origin_root: None,
+        origin_continue: false,
         last_user_text: header.last_user_text.clone(),
         last_ai_text: header.last_ai_text.clone(),
         predecessor_id: header.predecessor_id,
@@ -331,6 +332,8 @@ fn load_chat_history(
             history.cwd_missing = true;
             let recorded = store.session_origin_root(session_id).ok().flatten();
             history.origin_root = crate::wtnew::origin::origin_for_missing(recorded.as_deref(), cwd);
+            history.origin_continue =
+                history.origin_root.is_some() && crate::terminal::can_resume_elsewhere(&header.provider);
         }
     }
     history.retired_managed = retired_marker(
@@ -1646,11 +1649,18 @@ mod tests {
             history.origin_root,
             Some(origin.to_string_lossy().replace('\\', "/"))
         );
+        // 能不能「在原项目里继续」按插件声明：codex 实测能续，kimi 续不上（只给新开会话）。
+        store.set_session_provider(gone, "codex").unwrap();
+        assert!(read_with(gone, false).origin_continue, "codex 能在原项目续接");
+        store.set_session_provider(gone, "kimi").unwrap();
+        assert!(!read_with(gone, false).origin_continue, "kimi 续不上，不给继续按钮");
         let running = read_with(gone, true);
         assert!(!running.cwd_missing, "进程在跑时由它自己说了算");
+        assert!(!running.origin_continue);
         let fine = read_with(here, false);
         assert!(!fine.cwd_missing);
         assert_eq!(fine.origin_root, None);
+        assert!(!fine.origin_continue, "目录还在的照常恢复，不出继续按钮");
         drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }

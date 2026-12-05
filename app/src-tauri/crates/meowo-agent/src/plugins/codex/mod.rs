@@ -125,6 +125,13 @@ static CROSS_ACCOUNT: crate::profile::CrossAccountSession = crate::profile::Cros
     subagents_beside_transcript: false,
 };
 
+/// 目录已删的会话在原项目里继续：rollout 全局按日期存，不用复制。终端界面在当前目录与会话最近
+/// 记录的目录不同时会弹选择，`-C <目录>` 直接定下（0.173.0 实测，见 [`crate::relocate`]）。
+static RESUME_ELSEWHERE: crate::relocate::ResumeElsewhere = crate::relocate::ResumeElsewhere {
+    cwd_flag: Some("-C"),
+    copy_record: None,
+};
+
 static AUTH: AuthScheme = AuthScheme {
     credentials: CredentialSource::File("auth.json"),
     refresh: None,
@@ -316,6 +323,9 @@ impl AgentPlugin for Codex {
     }
     fn cross_account_session(&self) -> Option<&'static crate::profile::CrossAccountSession> {
         Some(&CROSS_ACCOUNT)
+    }
+    fn resume_elsewhere(&self) -> Option<&'static crate::relocate::ResumeElsewhere> {
+        Some(&RESUME_ELSEWHERE)
     }
     fn proxy(&self) -> Option<&'static crate::proxy::ProxySpec> {
         Some(&PROXY)

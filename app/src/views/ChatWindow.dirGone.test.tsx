@@ -28,6 +28,12 @@ import { zh } from "../i18n/zh";
 
 const SESSION = 94;
 let history: Record<string, unknown> = {};
+// 「在原项目里继续」的后端：默认搬家成功（库里目录换成原项目，之后的 history 不再标目录已删）。
+let continueInOrigin: () => Promise<unknown> = () => {
+  history = { ...history, cwd: "C:/w/billing", cwdMissing: false, originRoot: undefined, originContinue: false, archived: false };
+  return Promise.resolve("C:/w/billing");
+};
+const defaultContinue = continueInOrigin;
 
 beforeEach(() => {
   Object.defineProperty(window, "matchMedia", {
@@ -48,6 +54,7 @@ beforeEach(() => {
     if (command === "shell_terminal_list" || command === "browser_pane_list") return Promise.resolve([]);
     if (command === "start_managed_terminal") return Promise.reject(new Error("stop here"));
     if (command === "open_new_session_window") return Promise.resolve();
+    if (command === "continue_in_origin") return continueInOrigin();
     // 目录还在时这几条会把改动数胶囊、「更改」入口、会话信息栏点亮；目录已删的会话一条都不该发。
     if (command === "git_diff_summary") return Promise.resolve({ isRepo: true, branch: "feat/x", files: [] });
     return Promise.resolve();
@@ -58,6 +65,7 @@ afterEach(() => {
   localStorage.clear();
   invoke.mockReset();
   history = {};
+  continueInOrigin = defaultContinue;
 });
 
 describe("目录已删除的会话", () => {
@@ -72,6 +80,61 @@ describe("目录已删除的会话", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("open_new_session_window", { cwd: "C:/w/billing", provider: "codex" }));
     // 不在别的目录偷偷恢复：整个过程没有发起过任何启动。
     expect(invoke.mock.calls.some(([command]) => command === "start_managed_terminal" || command === "takeover_managed_terminal")).toBe(false);
+  });
+
+  it("这家 Agent 能在原项目续接：主按钮「在原项目里继续」，点了先搬家再在原项目恢复终端", async () => {
+    history = { cwdMissing: true, originRoot: "C:/w/billing", originContinue: true, archived: true };
+    render(<ChatWindow />);
+    const gate = await screen.findByTestId("compose-dir-gone");
+    expect(within(gate).getByText(zh.chat.dirGoneContinueBanner("billing"))).toBeTruthy();
+    // 「新开会话」还在，降为次按钮。
+    expect(within(gate).getByRole("button", { name: zh.chat.dirGoneNew })).toBeTruthy();
+    const primary = within(gate).getByRole("button", { name: zh.chat.dirGoneContinueIn("billing") });
+    expect(primary.className).toContain("btn-primary");
+    fireEvent.click(primary);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("continue_in_origin", { sessionId: SESSION }));
+    // 搬完走现有恢复入口：托管终端在库里的新目录（原项目）里用原会话 id 续接。
+    await waitFor(() => expect(invoke.mock.calls.some(([command]) => command === "start_managed_terminal")).toBe(true));
+    const order = invoke.mock.calls.map(([command]) => command);
+    expect(order.indexOf("continue_in_origin")).toBeLessThan(order.indexOf("start_managed_terminal"));
+  });
+
+  it("对话界面的会话：只搬家，不拉终端（发第一句话时照常重新打开）", async () => {
+    history = { cwdMissing: true, originRoot: "C:/w/billing", originContinue: true, chatSession: true };
+    render(<ChatWindow />);
+    const gate = await screen.findByTestId("compose-dir-gone");
+    fireEvent.click(within(gate).getByRole("button", { name: zh.chat.dirGoneContinueIn("billing") }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("continue_in_origin", { sessionId: SESSION }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(invoke.mock.calls.some(([command]) => command === "start_managed_terminal")).toBe(false);
+  });
+
+  it("搬家失败：门卡里说清结果，会话保持只读，不起终端", async () => {
+    continueInOrigin = () => Promise.reject("relocate/copy_failed");
+    history = { cwdMissing: true, originRoot: "C:/w/billing", originContinue: true };
+    render(<ChatWindow />);
+    const gate = await screen.findByTestId("compose-dir-gone");
+    fireEvent.click(within(gate).getByRole("button", { name: zh.chat.dirGoneContinueIn("billing") }));
+    expect(await within(gate).findByRole("alert")).toBeTruthy();
+    expect(within(gate).getByRole("alert").textContent).toContain("没能把对话记录带到原项目");
+    expect(invoke.mock.calls.some(([command]) => command === "start_managed_terminal")).toBe(false);
+  });
+
+  it("续不上的家（没声明能力）：不出继续按钮，只给「在原项目新开会话」", async () => {
+    history = { cwdMissing: true, originRoot: "C:/w/billing", originContinue: false };
+    render(<ChatWindow />);
+    const gate = await screen.findByTestId("compose-dir-gone");
+    expect(within(gate).queryByRole("button", { name: zh.chat.dirGoneContinueIn("billing") })).toBeNull();
+    expect(within(gate).getByRole("button", { name: zh.chat.dirGoneNewIn("billing") })).toBeTruthy();
+    expect(within(gate).getByText(zh.chat.dirGoneBanner)).toBeTruthy();
+  });
+
+  it("原项目也不在：就算这家能续也不出继续按钮", async () => {
+    history = { cwdMissing: true, originContinue: true };
+    render(<ChatWindow />);
+    const gate = await screen.findByTestId("compose-dir-gone");
+    expect(gate.querySelectorAll("button").length).toBe(1);
+    expect(within(gate).getByRole("button", { name: zh.chat.dirGoneNew })).toBeTruthy();
   });
 
   it("门卡就是整块输入区：不留输入框、+、权限、模型、上下文圈和发送键", async () => {

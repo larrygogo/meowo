@@ -1845,6 +1845,20 @@ pub fn find_transcript_by_session(session_id: &str) -> Option<std::path::PathBuf
     pick_live_copy(candidates)
 }
 
+/// 把会话正文复制到 `new_cwd` 对应的项目目录（与原件同一个 projects 根，即同一个账号），
+/// 子任务侧车目录一并复制。只复制：原件不动，目标已有的不覆盖（见 [`crate::relocate::copy_record_into`]）。
+///
+/// 不复制也能 `--resume`（2.1.337 实测会全局找到旧目录那份），但新内容写回旧目录，而 Meowo 按会话的
+/// 新目录重建路径，对话页就停在续接之前；复制后 CLI 优先续写当前目录这份（实测原件字节不变）。
+pub(crate) fn copy_record_for_cwd(session_id: &str, new_cwd: &str) -> Result<(), String> {
+    let source = find_transcript_by_session(session_id).ok_or("relocate/record_missing")?;
+    let projects = source
+        .parent()
+        .and_then(std::path::Path::parent)
+        .ok_or("relocate/record_path")?;
+    crate::relocate::copy_record_into(&source, &projects.join(encode_cwd(new_cwd)))
+}
+
 /// 「全局找不到」负缓存的有效期。看板活跃时每 ~2s 刷新一次，没有 transcript 的 claude 会话
 /// （本机实测 102 个未归档里 93 个：只起过进程没发过消息、或已被 cleanupPeriodDays 清掉）
 /// 每次都要把各账号 projects 下所有子目录 stat 一遍，合起来约 200ms/次。30s 内文件真冒出来的

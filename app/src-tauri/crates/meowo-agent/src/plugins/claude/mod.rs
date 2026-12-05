@@ -304,6 +304,13 @@ static CROSS_ACCOUNT: crate::profile::CrossAccountSession = crate::profile::Cros
     subagents_beside_transcript: true,
 };
 
+/// 目录已删的会话在原项目里继续：正文按工作目录分目录存（`projects/<编码后的目录>/<id>.jsonl`），
+/// 续接前复制一份到新目录对应的位置，CLI 便续写这份副本。实测见 [`crate::relocate`]。
+static RESUME_ELSEWHERE: crate::relocate::ResumeElsewhere = crate::relocate::ResumeElsewhere {
+    cwd_flag: None,
+    copy_record: Some(transcript::copy_record_for_cwd),
+};
+
 static AUTH: AuthScheme = AuthScheme {
     credentials: CredentialSource::KeychainOrFile {
         service: "Claude Code-credentials",
@@ -515,6 +522,9 @@ impl AgentPlugin for Claude {
     }
     fn cross_account_session(&self) -> Option<&'static crate::profile::CrossAccountSession> {
         Some(&CROSS_ACCOUNT)
+    }
+    fn resume_elsewhere(&self) -> Option<&'static crate::relocate::ResumeElsewhere> {
+        Some(&RESUME_ELSEWHERE)
     }
 
     fn id(&self) -> AgentId {

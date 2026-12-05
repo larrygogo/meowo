@@ -9,7 +9,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { folderName, pathKey, unquotePath } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
 import { appConfirm } from "../confirm";
-import { continueInChat, continueInTerminal, forkChatSession, forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
+import { continueInChat, continueInOrigin, continueInTerminal, forkChatSession, forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
 import { hasEscLayers } from "../escLayers";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useVisibleInterval } from "../hooks/useVisibleInterval";
@@ -4323,16 +4323,33 @@ ${current}` : current || text));
       .filter((agent) => marks.has(`provider:${agent.id}`))
       .map((agent) => ({ id: `provider:${agent.id}`, label: t.chat.switchProvider, detail: agent.display_name }));
   })();
+  // 原项目还在、这家 Agent 实测能换到原项目主目录用原会话 id 续接（后端 origin_continue）：主按钮是「在原项目里继续」，
+  // 「新开会话」降为次按钮。续不上的家照旧只给「在原项目新开会话」，不给一个点了注定失败的按钮。
+  const [continuingInOrigin, setContinuingInOrigin] = useState(false);
+  const [originContinueError, setOriginContinueError] = useState("");
+  useEffect(() => { setOriginContinueError(""); }, [sessionId]);
+  const dirGoneOriginName = dirGoneOrigin ? folderName(dirGoneOrigin) || dirGoneOrigin : "";
+  const dirGoneContinue = !!dirGoneOrigin && !!history?.originContinue;
   const dirGoneGate = (
     <div className="chat-compose-gate is-dir-gone" data-testid="compose-dir-gone">
-      <span>{t.chat.dirGoneBanner}</span>
+      <span>{dirGoneContinue ? t.chat.dirGoneContinueBanner(dirGoneOriginName) : t.chat.dirGoneBanner}</span>
+      {originContinueError && <span className="chat-compose-gate-error" role="alert">{originContinueError}</span>}
       <div className="chat-compose-gate-actions">
+        {dirGoneContinue && dirGoneOrigin && (
+          <button
+            type="button"
+            className="sbtn btn-primary"
+            data-testid="dir-gone-continue"
+            data-tip={t.chat.dirGoneContinueTip(dirGoneOrigin)}
+            {...busyProps(continuingInOrigin, () => void runContinueInOrigin())}
+          >{t.chat.dirGoneContinueIn(dirGoneOriginName)}</button>
+        )}
         <button
           type="button"
           className="sbtn"
           data-tip={dirGoneOrigin ? t.chat.dirGoneNewInTip(dirGoneOrigin) : undefined}
           onClick={() => void openNewSessionWindow({ cwd: dirGoneOrigin, provider: history?.provider }).catch(() => {})}
-        >{dirGoneOrigin ? t.chat.dirGoneNewIn(folderName(dirGoneOrigin) || dirGoneOrigin) : t.chat.dirGoneNew}</button>
+        >{dirGoneContinue ? t.chat.dirGoneNew : dirGoneOrigin ? t.chat.dirGoneNewIn(dirGoneOriginName) : t.chat.dirGoneNew}</button>
       </div>
     </div>
   );
@@ -4367,6 +4384,25 @@ ${current}` : current || text));
   const resumeForChat = () => void withSendGuard(async () => true);
   // 门卡上的「恢复会话」只给终端会话（对话会话没有门卡，发消息时自动重新打开）。
   const resumeEnded = () => resumeForChat();
+  // 「在原项目里继续」：后端只复制会话记录、把目录改成原项目并放回进行中；接着走与目录从没删过时同一套恢复。
+  // 终端会话就地拉起托管终端（恢复计划按插件声明带上新目录）；对话会话不用拉，输入框随 history 解锁，
+  // 发第一句话时照常重新打开。
+  const runContinueInOrigin = async () => {
+    if (sessionId <= 0 || continuingInOrigin) return;
+    const id = sessionId;
+    const chatSession = !!history?.chatSession || !!history?.acp;
+    setContinuingInOrigin(true);
+    setOriginContinueError("");
+    try {
+      await continueInOrigin(id);
+      await refresh();
+      if (!chatSession && activeSessionRef.current === id) resumeForChat();
+    } catch (error) {
+      if (activeSessionRef.current === id) setOriginContinueError(formatBackendError(error, t.locale));
+    } finally {
+      setContinuingInOrigin(false);
+    }
+  };
   // 对话会话的「在终端中继续」：与「在对话中继续」对称，同一条会话原地换通道（见 continue_in_terminal）。
   const [forkingToTerminal, setForkingToTerminal] = useState(false);
   // CLI 会话「在对话中继续」：后端收掉终端、接成对话会话后，下一次轮询 history 就带上 acp，

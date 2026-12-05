@@ -296,6 +296,9 @@ export const QA_SHOTS = [
   { name: "qa-side-empty", scene: "flow-side-empty", sel: ".chat-sidebar-empty" },
   { name: "qa-side-gone", scene: "flow-side-gone", sel: ".chat-sidebar-gone", steps: [["click", ".chat-sidebar-tabs button >> nth=1"]], langs: ["zh", "en"] },
   { name: "qa-dir-gone", scene: "flow-dir-gone", sel: "[data-testid=compose-dir-gone]", langs: ["zh", "en"] },
+  // 能在原项目续接的家：主按钮「在原项目里继续」+ 次按钮「新开会话」；英文 620 宽看按钮会不会挤掉说明。
+  { name: "qa-dir-gone-continue", scene: "flow-dir-gone-continue", sel: "[data-testid=dir-gone-continue]", langs: ["zh", "en"] },
+  { name: "qa-dir-gone-continue-620", scene: "flow-dir-gone-continue", size: W620, sel: "[data-testid=dir-gone-continue]", langs: ["en"] },
   { name: "qa-side-error", scene: "flow-side-error", sel: ".chat-sidebar-empty.is-error" },
   // 「在外部终端运行」分组：收起 / 展开并悬停第一条外部会话（出「继续」）/ 英文 620 宽 / 手机展开。
   { name: "qa-side-external", scene: "flow-side-external", sel: "[data-testid=sidebar-external-group]" },
@@ -444,6 +447,7 @@ export const QA_SHOTS = [
   // 列表卡第二行「最后一句回复」：两行省略、Markdown 符号清掉、没有回复的卡不留空行。
   { name: "qa-m-list-reply", page: "mobile", scene: "mobile-list-reply", size: PHONE, sel: ".chat-sidebar-reply", langs: ["zh", "en"] },
   { name: "qa-m-dir-gone", page: "mobile", scene: "mobile-dir-gone", size: PHONE, sel: "[data-testid=compose-dir-gone]", langs: ["zh", "en"] },
+  { name: "qa-m-dir-gone-continue", page: "mobile", scene: "mobile-dir-gone-continue", size: PHONE, sel: "[data-testid=dir-gone-continue]", langs: ["zh", "en"] },
   { name: "qa-m-slash", page: "mobile", scene: "mobile-idle", size: PHONE, steps: [["type", TA, "/"]], sel: ".chat-sheet" },
   { name: "qa-m-at", page: "mobile", scene: "mobile-idle", size: PHONE, steps: [["type", TA, "@src"], ["tick", 400]], sel: "#chat-at-listbox" },
   { name: "qa-m-add", page: "mobile", scene: "mobile-idle", size: PHONE, steps: [["click", ".chat-attach-button"]], sel: ".chat-sheet" },

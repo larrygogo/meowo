@@ -652,6 +652,12 @@ export function setAgentEnv(agentId: string, name: string, value: string | null)
 /** 会话启动选项里的对话会话标记（后端 terminal.rs 的 CHAT_SESSION_MARKER）。 */
 export const CHAT_SESSION_MARKER = "meowo.ui";
 
+/** 目录已删的会话「在原项目里继续」：只复制会话记录、把会话目录改成原项目并放回进行中，返回原项目目录。
+ *  续接照常走恢复入口（终端会话拉起托管终端，对话会话发第一句话时重新打开）。 */
+export function continueInOrigin(sessionId: number): Promise<string> {
+  return invoke("continue_in_origin", { sessionId } satisfies SessionArg);
+}
+
 /** CLI 会话「在对话中继续」：收掉终端里的 CLI、确认退出后用同一个原生会话 id 接成对话会话（会话行不变）。 */
 export function continueInChat(sessionId: number): Promise<void> {
   return invoke("continue_in_chat", { sessionId } satisfies SessionArg);

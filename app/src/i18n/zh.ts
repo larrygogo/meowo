@@ -1438,6 +1438,9 @@ export const zh = {
     dirGoneNewIn: (name: string) => `在 ${name} 新开会话`,
     dirGoneNewInTip: (path: string) => `在原项目 ${path} 里新开一个会话`,
     dirGoneNew: "新建会话",
+    dirGoneContinueBanner: (name: string) => `原目录已删除，继续后会在 ${name} 里接着这段对话。`,
+    dirGoneContinueIn: (name: string) => `在 ${name} 里继续`,
+    dirGoneContinueTip: (path: string) => `在原项目 ${path} 里接着这段对话`,
     dirGoneNoReopen: "目录已删除，放回进行中也无法继续对话",
     // 已删除的「Meowo 托管」会话在旧库里只读保留（对话依托官方 CLI，leader 2026-11-13）。
     managedRetired: "这类会话已停止支持",

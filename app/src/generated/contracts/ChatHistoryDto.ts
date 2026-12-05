@@ -169,6 +169,12 @@ cwdMissing: boolean,
  */
 originRoot?: string, 
 /**
+ * 目录已删、推得出原项目，且这家 Agent 实测能在原项目主目录里用原会话 id 续接（插件声明
+ * `resume_elsewhere`）：对话页的主按钮换成「在原项目里继续」（`continue_in_origin`）。
+ * 为 false 时照旧只给「在原项目新开会话」，不给点了注定续不上的按钮。
+ */
+originContinue: boolean, 
+/**
  * Agent 自己维护的待办清单（快照式待办工具经 hook 落库）。空 = 该会话没有清单，
  * 或该 agent 的待办是增量事件而非快照（当前版本的 Claude Code 即如此）。
  */

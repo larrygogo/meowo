@@ -238,6 +238,14 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "editor/spawn_failed", tail: true, zh: "编辑器没能打开", en: "Couldn't open the editor" },
   // ── 会话标记（session_command.rs apply_archived）：目录已删的会话不放回进行中 ──
   { m: "session/dir_missing", exact: true, zh: "这个会话的目录已经删掉了，无法继续。它会留在「已完成」里，你仍然可以查看记录", en: "This session's folder has been deleted, so it can't continue. It stays in Done, where you can still read its history." },
+  // ── 在原项目里继续（origin_continue.rs）：目录已删的会话搬到原项目主目录续接 ──
+  { m: "relocate/unsupported", exact: true, zh: "这个 Agent 无法在原项目里接着这段对话。可以在原项目新开会话", en: "This agent can't continue this conversation in the original project. Start a new session there instead." },
+  { m: "relocate/origin_missing", exact: true, zh: "原项目也不在了，无法继续。你仍然可以查看记录", en: "The original project is gone too, so this session can't continue. You can still read its history." },
+  { m: "relocate/not_missing", exact: true, zh: "这个会话的目录还在，直接恢复即可", en: "This session's folder still exists. Resume it as usual." },
+  { m: "relocate/still_running", exact: true, zh: "这个会话还在运行，等它结束后再继续", en: "This session is still running. Wait for it to finish, then continue." },
+  { m: "relocate/record_missing", exact: true, zh: "找不到这段对话的记录，无法接着聊。可以在原项目新开会话", en: "This conversation's history wasn't found, so it can't continue. Start a new session in the original project instead." },
+  { m: "relocate/copy_failed", exact: true, zh: "没能把对话记录带到原项目，会话保持原样。可以重试，或在原项目新开会话", en: "Couldn't bring the conversation into the original project, so nothing changed. Try again, or start a new session there." },
+  { m: "relocate/record_path", exact: true, zh: "没能把对话记录带到原项目，会话保持原样。可以重试，或在原项目新开会话", en: "Couldn't bring the conversation into the original project, so nothing changed. Try again, or start a new session there." },
   // ── 已合并 worktree 的清理（worktree.rs）。判定原因码前端另有展示文案，这里兜删除时的失败 ──
   { m: "worktree/busy", exact: true, zh: "目录还被占用（可能有终端停在里面），什么都没删", en: "The folder is still in use (maybe a terminal is open in it). Nothing was deleted." },
   { m: "worktree/no_cwd", exact: true, zh: "这个会话没有记录工作目录", en: "This session has no working folder on record" },

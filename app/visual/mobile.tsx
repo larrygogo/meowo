@@ -61,7 +61,7 @@ const cardScene = scene.startsWith("mobile-card-") ? scene.slice("mobile-card-".
 const toolScene = scene.startsWith("mobile-tools-") ? scene.slice("mobile-tools-".length) : null;
 // mobile-images-<段>：图片消息与缩略图（数据在 imageScenes.ts，与桌面 flow-images-* 同一份）。
 const imageScene = scene.startsWith("mobile-images-") ? scene.slice("mobile-images-".length) : null;
-const inChat = tmsChat || cardScene !== null || toolScene !== null || imageScene !== null || scene === "mobile-chat" || scene === "mobile-cli" || scene === "mobile-dir-gone" || scene === "mobile-changes" || scene === "mobile-idle" || scene === "mobile-lead" || scene === "mobile-lead-c" || scene === "mobile-lead-rich" || scene === "mobile-question" || scene === "mobile-tasks" || scene === "mobile-queued" || scene === "mobile-checkpoints" || scene === "mobile-pr-review";
+const inChat = tmsChat || cardScene !== null || toolScene !== null || imageScene !== null || scene === "mobile-chat" || scene === "mobile-cli" || scene === "mobile-dir-gone" || scene === "mobile-dir-gone-continue" || scene === "mobile-changes" || scene === "mobile-idle" || scene === "mobile-lead" || scene === "mobile-lead-c" || scene === "mobile-lead-rich" || scene === "mobile-question" || scene === "mobile-tasks" || scene === "mobile-queued" || scene === "mobile-checkpoints" || scene === "mobile-pr-review";
 /// 后台任务的假数据：判据是「回执带子任务结局」（与 TasksPanel 同口径），一条调用配一条回执。
 function taskItems(zh: boolean): unknown[] {
   const at = (minutes: number) => new Date(FIXED_NOW - minutes * 60_000).toISOString();
@@ -199,6 +199,8 @@ setExtraMock((cmd, args) => {
   // 目录已删除的会话点开：只读回看，输入区换成说明与「在原项目新开会话」。
   if (scene === "mobile-dir-gone" && cmd === "pending_interaction") return { approval: null, question: null };
   if (scene === "mobile-dir-gone" && cmd === "get_chat_history") return { ...(chat(cmd) as object), ...DIR_GONE_HISTORY };
+  if (scene === "mobile-dir-gone-continue" && cmd === "pending_interaction") return { approval: null, question: null };
+  if (scene === "mobile-dir-gone-continue" && cmd === "get_chat_history") return { ...(chat(cmd) as object), ...DIR_GONE_HISTORY, originContinue: true };
   return checkpointSceneMock(cmd) ?? reviewSceneMock(cmd) ?? scmMock(cmd) ?? panel(cmd, args) ?? chat(cmd);
 });
 installMocks("chat");
