@@ -67,8 +67,10 @@ pub fn run(mode: &str, raw: &str, registry: &Path) -> Output {
 }
 
 fn run_inner(mode: &str, raw: &str, registry: &Path) -> Output {
-    if mode == "claim" && !raw.contains(".lead") {
-        return Output::default(); // 快速路径：绝大多数工具调用直接返回
+    // 快速路径：绝大多数工具调用直接返回。发卡命令的 `--task` 可能是变量、命令里没有 `.lead`，
+    // 也要进去看，没绑上时得提示（publisher::note）。
+    if mode == "claim" && !raw.contains(".lead") && !raw.contains("publish") {
+        return Output::default();
     }
     if mode == "guard" && !raw.contains(guard::REVIEWER) {
         return Output::default(); // 同上：不是 redteam 的写入不解析 JSON
@@ -81,8 +83,10 @@ fn run_inner(mode: &str, raw: &str, registry: &Path) -> Output {
         "session" => session(&data, registry),
         "claim" => {
             // 发卡命令跑完：把卡绑到发出它的会话（终端作答只认本会话的卡，见 publisher）。
-            publisher::note(&data, &publisher::path_beside(registry));
-            claim(&data, registry)
+            let unbound = publisher::note(&data, &publisher::path_beside(registry));
+            claim(&data, registry).or_else(|| {
+                unbound.map(|hint| json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": hint}}).to_string())
+            })
         }
         "stop" => stop(&data, registry),
         "guard" => guard::check(&data),
@@ -1923,10 +1927,9 @@ fn prompt(data: &Value, registry: &Path, submit: &dyn Fn(&hook_http::LeadReplyRe
         return None;
     }
     let store = publisher::path_beside(registry);
-    // 本会话没发过卡（或卡已换掉）：这句话与 Lead 无关，不问 App、不提示。
     let cards = publisher::bound(sid, &store);
     if cards.is_empty() {
-        return None;
+        return unbound_reply(cwd, sid, text, registry).map(context);
     }
     // 先问 App：按回车那一刻 App 已经替 leader 记了答复的话，关卡此时已是 answered，本地再判会误报「已经答过」。
     {
@@ -1962,6 +1965,21 @@ fn prompt(data: &Value, registry: &Path, submit: &dyn Fn(&hook_http::LeadReplyRe
             gate.id, choice_words(&gate, &answer.choice)
         ))),
     }
+}
+
+/// 本会话名下没有绑上的卡，但它认领的任务上挂着一张、leader 这句话又像在答它（卡发卡时没绑上、
+/// /clear 后会话 id 变了）：不记，只告诉 agent 没记下、请 leader 去卡片上答。此前什么都不说，
+/// leader 回了等于白回，agent 也不知道（redteam-7 P2）。这里只出提示、不写答复，所以可以按登记表找任务。
+fn unbound_reply(cwd: Option<&str>, sid: &str, text: &str, registry: &Path) -> Option<String> {
+    let task = claimed_task(cwd, sid, registry)?;
+    let gate = read_gate(&task).filter(|g| g.status == "pending")?;
+    if matches!(reply::parse(&gate, text), reply::Reply::None) {
+        return None;
+    }
+    Some(format!(
+        "[lead] leader 这句话像是在答关卡 {}（{}），但没有记下，关卡仍在等：终端答复只认本会话自己发出、并已和本会话绑定的卡，这张没绑上（发卡时 `--task` 不是字面路径、卡是别的会话发的，或会话 id 变过）。请 leader 在 Meowo 的关卡卡片上作答；不要自己替 leader 作答。",
+        gate.id, gate.title
+    ))
 }
 
 #[cfg(test)]

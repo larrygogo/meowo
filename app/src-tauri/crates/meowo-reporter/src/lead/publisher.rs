@@ -19,8 +19,10 @@ use std::time::{Duration, SystemTime};
 
 /// 与 `lead-sessions.json`（会话 → 任务登记表）放在同一个目录。
 pub const FILE: &str = "lead-publishers.json";
-/// 工具耗时之外再放宽的余量：hook 进程启动、文件系统时间戳精度。
-const SLACK: Duration = Duration::from_secs(2);
+/// 工具耗时之外再放宽的余量：hook 进程启动、文件系统时间戳精度。真实载荷 duration_ms 只有一两百毫秒，
+/// Windows 上 hook 进程起得慢（杀毒扫描、负载高）就会超出 2 秒而绑不上（redteam-7 P3）；改绑已由
+/// 「先绑先得」挡住，时间窗放宽不再给抢卡留口子。
+const SLACK: Duration = Duration::from_secs(15);
 /// 载荷没带 `duration_ms` 时的时间窗。
 const DEFAULT_WINDOW: Duration = Duration::from_secs(5);
 /// 发布记录文件（publication.rs 的 STATE_FILE）。
@@ -31,20 +33,26 @@ pub fn path_beside(file: &Path) -> PathBuf {
     file.with_file_name(FILE)
 }
 
+/// 发卡命令没能绑上时告诉 agent 的话：leader 在终端里回了不会被记下，得让他去卡片上答（redteam-7 P2）。
+const UNBOUND: &str = "[lead] 刚才这张关卡没能和本会话绑定（发卡命令里 `--task` 不是字面路径，或这张卡已绑在别的会话上），leader 在终端里回复不会被记下。告诉 leader 这张卡请在 Meowo 的关卡卡片上作答；下次发卡在本会话里直接运行 publish，`--task` 写字面的绝对路径。";
+
 /// PostToolUse：这次调用若是发卡命令且确实发出了新卡，把卡绑到这个会话上。
-pub(super) fn note(data: &Value, store: &Path) {
-    let Some(sid) = data.get("session_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-        return;
-    };
+/// 认出是发卡命令却一张都没绑上时返回给 agent 的提示。
+pub(super) fn note(data: &Value, store: &Path) -> Option<&'static str> {
+    let sid = data.get("session_id").and_then(Value::as_str).filter(|s| !s.is_empty())?;
     if !matches!(data.get("tool_name").and_then(Value::as_str), Some("Bash" | "PowerShell")) {
-        return;
+        return None;
     }
-    let Some(command) = data.pointer("/tool_input/command").and_then(Value::as_str) else {
-        return;
-    };
-    if !command.contains("lead") || !command.contains("publish") {
-        return;
+    let command = data.pointer("/tool_input/command").and_then(Value::as_str)?;
+    if !command.contains("lead") || !command.contains("publish") || !command.contains("--task") {
+        return None;
     }
+    // 命令没成功（publish 报错时 stdout 里没有挂起的卡）就不提示：agent 看得到错误，会重发。
+    let succeeded = data
+        .pointer("/tool_response/stdout")
+        .and_then(Value::as_str)
+        .is_some_and(|out| out.contains("\"snapshotAvailable\":true") && out.contains("\"pending\""));
+    let mut bound_any = false;
     let cwd = data.get("cwd").and_then(Value::as_str);
     let took = data.get("duration_ms").and_then(Value::as_u64).map(Duration::from_millis);
     let since = SystemTime::now()
@@ -69,8 +77,9 @@ pub(super) fn note(data: &Value, store: &Path) {
         let Some(version) = gate.version.clone().filter(|_| fresh) else {
             continue;
         };
-        record(store, &task, &gate.id, &version, sid);
+        bound_any |= record(store, &task, &gate.id, &version, sid);
     }
+    (!bound_any && succeeded).then_some(UNBOUND)
 }
 
 /// 命令里所有 `--task <值>` 的值（去掉一层引号）。
@@ -103,20 +112,25 @@ fn task_args(command: &str) -> Vec<String> {
     out
 }
 
-fn record(store: &Path, task: &Path, gate: &str, version: &str, sid: &str) {
+/// 记下绑定；同一张卡（id 和版本相同）已绑在别的会话上就不改绑（先绑先得）：发卡会话自己的 hook
+/// 在发卡后几百毫秒内就绑上了，别的会话事后 touch 发布记录再 echo 一条 publish 抢不走（redteam-7 P1c）。
+fn record(store: &Path, task: &Path, gate: &str, version: &str, sid: &str) -> bool {
     let Some(_lock) = lock_registry(store) else {
-        return;
+        return false;
     };
     let mut map = load_map(store);
-    map.retain(|k, _| Path::new(k).is_dir());
-    map.insert(
-        task.to_string_lossy().into_owned(),
-        json!({"gate": gate, "version": version, "session": sid}),
-    );
-    let tmp = store.with_extension(format!("tmp{}", std::process::id()));
-    if std::fs::write(&tmp, Value::Object(map).to_string()).is_ok() {
-        let _ = std::fs::rename(&tmp, store);
+    let key = task.to_string_lossy().into_owned();
+    if let Some(old) = map.get(&key) {
+        let same_card = old.get("gate").and_then(Value::as_str) == Some(gate)
+            && old.get("version").and_then(Value::as_str) == Some(version);
+        if same_card {
+            return old.get("session").and_then(Value::as_str) == Some(sid);
+        }
     }
+    map.retain(|k, _| Path::new(k).is_dir());
+    map.insert(key, json!({"gate": gate, "version": version, "session": sid}));
+    let tmp = store.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::write(&tmp, Value::Object(map).to_string()).is_ok() && std::fs::rename(&tmp, store).is_ok()
 }
 
 /// 这个会话发出、且现在仍是任务当前卡（id 和版本都对得上）的卡，不论是否已答复。

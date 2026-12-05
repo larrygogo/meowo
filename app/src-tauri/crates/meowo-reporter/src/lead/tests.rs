@@ -1858,7 +1858,7 @@ fn terminal_reply_answers_pending_gate_once() {
     claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
     // 任务归 S，但卡不是 S 发的（直接写的草稿、没走发卡命令）：不碰。
     write_gate(&t, "g0", "B", "pending");
-    assert!(typed(&e, data("选 2")).is_none());
+    assert!(typed(&e, data("选 2")).unwrap().to_string().contains("没有记下，关卡仍在等"));
     assert_eq!(read_gate(&t).unwrap().status, "pending");
     publish_as(&e, "S", &t, "g1", "B");
     let other = json!({"session_id": "OTHER", "cwd": root, "prompt": "选 2"});
@@ -1952,7 +1952,8 @@ fn terminal_answer_ignores_cards_published_by_other_sessions() {
     reg["S"] = json!(t.to_string_lossy());
     fs::write(&e.reg, reg.to_string()).unwrap();
     assert!(answer_typed_line("S", "确认", &store(&e)).is_none(), "leader 自己没挂卡时也不能落到别人的卡上");
-    assert!(typed(&e, json!({"session_id": "S", "cwd": root, "prompt": "确认"})).is_none());
+    let said = typed(&e, json!({"session_id": "S", "cwd": root, "prompt": "确认"})).unwrap();
+    assert!(said.to_string().contains("没有记下，关卡仍在等"), "只提示没记下：{said}");
     assert_eq!(read_gate(&t).unwrap().status, "pending");
     // 发卡会话 X 的终端里回复照常记。
     assert!(answer_typed_line("X", "确认", &store(&e)).unwrap().contains("已记下关卡 x1 的答复"));
@@ -2021,4 +2022,47 @@ fn terminal_answer_skips_when_two_cards_hang_on_one_session() {
     command::run(&["withdraw".into(), "--task".into(), task, "--id".into(), "h1".into(), "--version".into(), v]).unwrap();
     let say = answer_typed_line("S", "确认", &store(&e)).unwrap();
     assert!(say.contains("已记下关卡 g1 的答复"), "{say}");
+}
+
+/// redteam-7 P1c：发卡会话的 hook 先绑上之后，别的会话 touch 发布记录再 echo 一条 publish 命令抢不走。
+#[test]
+fn bound_card_is_not_rebound_by_another_session() {
+    let e = env();
+    let root = e.d.join("p");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let t = make_with(&root, "verify", &[json!(false)], SLUG);
+    publish_as(&e, "X", &t, "x1", "A");
+    let state = t.join(".gate-publications.json");
+    fs::File::options().write(true).open(&state).unwrap().set_modified(std::time::SystemTime::now()).unwrap();
+    let task = t.to_string_lossy();
+    call(&e, "claim", json!({"cwd": root, "session_id": "L", "tool_name": "Bash",
+        "tool_input": {"command": format!("echo lead publish --task '{task}' --version none")}, "duration_ms": 80}));
+    assert!(answer_typed_line("L", "确认", &store(&e)).is_none());
+    assert_eq!(read_gate(&t).unwrap().status, "pending");
+    assert!(answer_typed_line("X", "确认", &store(&e)).is_some(), "原发卡会话照常能答");
+}
+
+/// redteam-7 P2：发卡命令成功了却没绑上（`--task` 用变量）：当场告诉 agent 让 leader 去卡片上答；
+/// leader 仍在终端里回了，也告诉 agent 这句没记下，而不是什么都不说。
+#[test]
+fn unbound_card_tells_agent_and_leader_to_use_the_card() {
+    let e = env();
+    let root = e.d.join("p");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let t = make_with(&root, "verify", &[json!(false)], SLUG);
+    claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
+    let task = t.to_string_lossy().into_owned();
+    command::run(&["initialize".into(), "--task".into(), task.clone()]).unwrap();
+    write_gate(&t, "g1", "A", "pending");
+    let out = command::run(&["publish".into(), "--task".into(), task, "--version".into(), "none".into()]).unwrap();
+    let hint = call(&e, "claim", json!({"cwd": root, "session_id": "S", "tool_name": "Bash",
+        "tool_input": {"command": "T=$(r.exe lead root)/x; r.exe lead publish --task \"$T\" --version none"},
+        "tool_response": {"stdout": out.to_string()}, "duration_ms": 80}))
+        .unwrap();
+    assert!(hint.to_string().contains("没能和本会话绑定"), "{hint}");
+    assert!(answer_typed_line("S", "确认", &store(&e)).is_none());
+    let said = typed(&e, json!({"session_id": "S", "cwd": root, "prompt": "确认"})).unwrap();
+    assert!(said.to_string().contains("没有记下，关卡仍在等"), "{said}");
+    assert!(typed(&e, json!({"session_id": "S", "cwd": root, "prompt": "顺便看看列表"})).is_none());
+    assert_eq!(read_gate(&t).unwrap().status, "pending");
 }
