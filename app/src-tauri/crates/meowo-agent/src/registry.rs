@@ -730,15 +730,23 @@ pub trait AgentPlugin: Sync {
         Vec::new()
     }
 
-    /// 让这家 CLI 能写本项目 Lead 目录的办法（见 [`crate::lead_paths::LeadDirGrant`]）。宿主只在这家装了
-    /// Lead 时才用。None = 这家不需要或没有办法。`env` 是这次启动的环境（多账号的数据目录变量在里面）。
-    fn lead_dir_grant(&self, _dir: &Path, _env: &[(String, String)]) -> Option<crate::lead_paths::LeadDirGrant> {
+    /// 让这家 CLI 能访问 cwd 之外一组目录的办法（见 [`crate::lead_paths::LeadDirGrant`]）：本项目的 Lead 目录
+    /// （这家装了 Lead 时）和虚拟工作区的实体目录（任务 20261205-virtual-workspace）一起交进来，一次给全：
+    /// codex 的可写根是一个 `-c` 覆盖，分开调用后一个会盖掉前一个。None = 这家不需要或没有办法。
+    /// `env` 是这次启动的环境（多账号的数据目录变量在里面）。`dirs` 非空。
+    fn dir_grant(&self, _dirs: &[&Path], _env: &[(String, String)]) -> Option<crate::lead_paths::LeadDirGrant> {
         None
     }
 
-    /// [`Self::lead_dir_grant`] 的参数只在这个版本起实测过时返回下限：更老的 CLI 不认这个参数会直接退出
+    /// 交了附加目录时一并设的环境变量。claude 的 `--add-dir` 默认不读那些目录里的 CLAUDE.md，
+    /// 设 `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1` 才读（官方 memory 文档；2.1.337 实测读到了附加目录的规则）。
+    fn dir_grant_env(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
+    /// [`Self::dir_grant`] 的参数只在这个版本起实测过时返回下限：更老的 CLI 不认这个参数会直接退出
     /// （redteam-1 问题 1 同类风险），宿主读不出版本或版本不到就不加。None = 不看版本。
-    fn lead_dir_grant_floor(&self) -> Option<(u32, u32, u32)> {
+    fn dir_grant_floor(&self) -> Option<(u32, u32, u32)> {
         None
     }
 
@@ -937,6 +945,13 @@ pub trait AgentPlugin: Sync {
             false
         })
     }
+
+    /// 虚拟工作区（Meowo 建的中枢目录、worktree 层，以及用户挂进工作区的文件夹）起进程前预写信任。
+    /// 与 [`pretrust_workspace`](Self::pretrust_workspace) 分开：那条是各家通用的「cwd 信任」机制，
+    /// 这条只覆盖用户在 Meowo 里亲手建的工作区——有些 agent 对普通目录不预写、对这里要写
+    /// （claude 对中枢目录和每个 --add-dir 都会问一次，默认选项是退出）。`inst` 是本次生效账号的实况，
+    /// None = 默认账号。默认不做。
+    fn pretrust_meowo_workspace(&self, _inst: Option<&Installation>, _dirs: &[String]) {}
 
     /// 未安装时的默认落点（首选变体的默认目录）。不保证目录存在。
     fn default_installation(&self) -> Option<Installation> {

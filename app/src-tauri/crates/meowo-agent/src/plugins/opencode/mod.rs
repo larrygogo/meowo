@@ -228,11 +228,14 @@ impl AgentPlugin for Opencode {
         Some(&crate::caps::BrokerQuestionCap)
     }
 
-    /// 工作目录外的路径由 `permission.external_directory` 管，默认询问；按 glob 放行 Lead 目录。
-    fn lead_dir_grant(&self, dir: &std::path::Path, _env: &[(String, String)]) -> Option<crate::lead_paths::LeadDirGrant> {
-        let pattern = format!("{}/**", dir.to_string_lossy().replace('\\', "/"));
+    /// 工作目录外的路径由 `permission.external_directory` 管，默认询问；按 glob 放行 Lead 目录和工作区目录。
+    fn dir_grant(&self, dirs: &[&std::path::Path], _env: &[(String, String)]) -> Option<crate::lead_paths::LeadDirGrant> {
+        let rules: serde_json::Map<String, serde_json::Value> = dirs
+            .iter()
+            .map(|dir| (format!("{}/**", dir.to_string_lossy().replace('\\', "/")), serde_json::json!("allow")))
+            .collect();
         Some(crate::lead_paths::LeadDirGrant::InlineConfig(
-            serde_json::json!({ "permission": { "external_directory": { pattern: "allow" } } }),
+            serde_json::json!({ "permission": { "external_directory": rules } }),
         ))
     }
 

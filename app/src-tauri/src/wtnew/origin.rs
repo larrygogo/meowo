@@ -86,20 +86,11 @@ pub(crate) fn origin_root_cached(cwd: &str) -> Option<String> {
     value
 }
 
-/// 新建 worktree 时直接记下：不用等缓存过期，也不再读盘。
-pub(crate) fn remember(cwd: &str, origin: &str) {
-    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    guard.get_or_insert_with(HashMap::new).insert(
-        cwd.to_string(),
-        (Instant::now(), Some(origin.replace('\\', "/"))),
-    );
-}
-
 /// 目录已经删掉的会话原来属于哪个项目（给「在原项目新开会话」）。目录没了，`.git` 文件跟着没了，
 /// [`origin_root_of`] 推不出来，只能靠别的线索，依次：
 /// 1. 库里记过的原项目（标记完成、删 worktree 时趁目录还在记下的，见 store 的 origin_root 列）；
-/// 2. 路径形状：Claude Code 自己开的 worktree 在 `<仓库>/.claude/worktrees/<名字>`；Meowo 默认把
-///    worktree 开在原项目旁边，叫 `<仓库名>-<用途>`（wtnew::target_dir 的 Sibling）。
+/// 2. 路径形状：Claude Code 自己开的 worktree 在 `<仓库>/.claude/worktrees/<名字>`；Meowo 早先的
+///    「在新 worktree 里开」把 worktree 开在原项目旁边，叫 `<仓库名>-<用途>`，老会话仍按这个形状猜。
 ///
 /// 只认仍在磁盘上的主检出（`.git` 是目录）：推出来的目录不存在或不是仓库，宁可返回 None 让前端
 /// 给普通的「新建会话」，也不把用户带到一个猜错的地方。结果只用来预填新建会话的目录，用户看得到、改得了。

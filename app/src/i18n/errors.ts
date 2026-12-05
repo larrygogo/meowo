@@ -246,6 +246,16 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "relocate/record_missing", exact: true, zh: "找不到这段对话的记录，无法接着聊。可以在原项目新开会话", en: "This conversation's history wasn't found, so it can't continue. Start a new session in the original project instead." },
   { m: "relocate/copy_failed", exact: true, zh: "没能把对话记录带到原项目，会话保持原样。可以重试，或在原项目新开会话", en: "Couldn't bring the conversation into the original project, so nothing changed. Try again, or start a new session there." },
   { m: "relocate/record_path", exact: true, zh: "没能把对话记录带到原项目，会话保持原样。可以重试，或在原项目新开会话", en: "Couldn't bring the conversation into the original project, so nothing changed. Try again, or start a new session there." },
+  // ── 虚拟工作区（workspace.rs）：带路径的几条按前缀匹配，把出问题的那个文件夹接在后面 ──
+  { m: "workspace/name_empty", exact: true, zh: "请给工作区起个名字", en: "Give the workspace a name" },
+  { m: "workspace/name_too_long", exact: true, zh: "名字太长了，请控制在 60 个字以内", en: "The name is too long. Keep it under 60 characters." },
+  { m: "workspace/no_dirs", exact: true, zh: "请至少添加一个文件夹", en: "Add at least one folder" },
+  { m: "workspace/name_taken", exact: true, zh: "已有同名的工作区（从列表中移除的也算），换个名字", en: "A workspace with this name already exists (including removed ones)" },
+  { m: "workspace/not_found", exact: true, zh: "找不到这个工作区，可能已被移除。请关掉后重新打开", en: "This workspace wasn't found. It may have been removed. Close this and open it again." },
+  { m: "workspace/dir_missing:", tail: true, zh: "这个文件夹不存在：", en: "This folder doesn't exist: " },
+  { m: "workspace/dir_too_broad:", tail: true, zh: "不能添加整个磁盘或用户主目录，请选具体的项目文件夹：", en: "You can't add a whole drive or your home folder. Choose a project folder instead: " },
+  { m: "workspace/dir_inside_meowo:", tail: true, zh: "不能添加 Meowo 的数据目录，或包含它的文件夹：", en: "You can't add Meowo's data folder or a folder that contains it: " },
+  { m: "workspace/write_failed:", tail: true, zh: "没能保存工作区：", en: "Couldn't save the workspace: " },
   // ── 已合并 worktree 的清理（worktree.rs）。判定原因码前端另有展示文案，这里兜删除时的失败 ──
   { m: "worktree/busy", exact: true, zh: "目录还被占用（可能有终端停在里面），什么都没删", en: "The folder is still in use (maybe a terminal is open in it). Nothing was deleted." },
   { m: "worktree/no_cwd", exact: true, zh: "这个会话没有记录工作目录", en: "This session has no working folder on record" },
@@ -276,16 +286,6 @@ export const ENTRIES: ErrorEntry[] = [
   // 做空第二轮 R10（2026-11-12）：原句只说了现名，没说删除停在哪一步。改名试探在动任何文件之前（worktree.rs
   // rename_probe），所以如实说「没删任何文件」，用户知道文件都在、只是换了名字。
   { m: "worktree/probe_restore", tail: true, zh: "没有删除任何文件。目录被临时改名后没能改回，现在的名字以 .meowo-probe 加数字结尾", en: "Nothing was deleted. The folder was renamed for a lock check and couldn't be renamed back. Its name now ends in .meowo-probe and a number" },
-  // ── 在新 worktree 里开会话（wtnew）。撞名时后缀是建议名，新建页会单独给「改用」按钮 ──
-  { m: "worktree/dir_exists", tail: true, zh: "目录已存在，可改用", en: "The folder already exists. Try" },
-  { m: "worktree/branch_exists", tail: true, zh: "分支已存在，可改用", en: "The branch already exists. Try" },
-  { m: "worktree/branch_checked_out", tail: true, zh: "这个分支已在别处检出", en: "This branch is checked out in another folder" },
-  { m: "worktree/branch_invalid", exact: true, zh: "分支名不合法", en: "Invalid branch name" },
-  { m: "worktree/add_failed", tail: true, zh: "worktree 没建成", en: "Couldn't create the worktree" },
-  { m: "worktree/trust_stale", exact: true, zh: "配置刚被改过，请重新查看", en: "The config just changed; review it again" },
-  { m: "worktree/no_task", exact: true, zh: "找不到这次 setup 任务，可能是 Meowo 重启过。脚本没有运行", en: "This setup run can't be found, possibly because Meowo restarted. The script didn't run" },
-  { m: "worktree/bad_action", exact: true, zh: "不支持的操作", en: "Unsupported action" },
-  { m: "worktree/setup_shell_unsupported", exact: true, zh: "需要 PowerShell 7 或 Git Bash", en: "Needs PowerShell 7 or Git Bash" },
   // ── 手机推送（push.rs）──
   { m: "push/invalid_url", exact: true, zh: "推送地址无效，请从 Bark App 里复制", en: "Invalid push URL; copy it from the Bark app" },
   { m: "push/missing_key", exact: true, zh: "推送地址缺少设备密钥，请从 Bark App 里重新复制完整地址", en: "The push URL is missing the device key. Copy the full URL from the Bark app again" },

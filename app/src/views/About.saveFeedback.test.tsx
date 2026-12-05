@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-// 第三轮走查（2026-11-12，research-walkthrough.md 第 4 部分）T-4 / T-5 / T-6：
+// 第三轮走查（2026-11-12，research-walkthrough.md 第 4 部分）T-4 / T-6（T-5 的分支前缀框随「在新 worktree 里开」删除）：
 // - T-4 设置搜索后 Enter/↓ 焦点停在搜索框，要按约 11 下 Tab 才进结果；无结果只有一行字。
-// - T-5 worktree 分支前缀框只在失焦时保存，回车无反应；文本框提交没有「已保存」反馈。
 // - T-6 开机自启失败是另一套红字、没有 ×。
 const api = vi.hoisted(() => ({
   getSettings: vi.fn(),
@@ -30,7 +29,7 @@ import { zh } from "../i18n/zh";
 
 beforeEach(() => {
   localStorage.clear();
-  api.getSettings.mockResolvedValue({ worktree: { location: "sibling", branch_prefix: "meowo/", trusted: {} } });
+  api.getSettings.mockResolvedValue({});
   api.setSettings.mockResolvedValue(undefined);
   api.leadWorkflowInstalled.mockResolvedValue(false);
   api.availableTerminals.mockResolvedValue([]);
@@ -48,9 +47,10 @@ describe("T-4 设置搜索的键盘出路", () => {
     render(<About />);
     const input = await screen.findByPlaceholderText(zh.settings.searchPlaceholder);
     input.focus();
-    fireEvent.change(input, { target: { value: zh.wtnew.settingsPrefix } });
+    fireEvent.change(input, { target: { value: zh.settings.cardMenu } });
     fireEvent.keyDown(input, { key: "ArrowDown" });
-    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: zh.wtnew.settingsPrefix }));
+    const row = (await screen.findByText(zh.settings.cardMenu)).closest(".row");
+    expect(row?.contains(document.activeElement)).toBe(true);
 
     input.focus();
     fireEvent.change(input, { target: { value: "zzz-没有这个设置" } });
@@ -63,21 +63,6 @@ describe("T-4 设置搜索的键盘出路", () => {
     fireEvent.click(clear);
     expect((input as HTMLInputElement).value).toBe("");
     expect(document.activeElement).toBe(input);
-  });
-});
-
-describe("T-5 分支前缀框回车提交", () => {
-  it("回车即保存、焦点留在框里、给出已保存", async () => {
-    render(<SessionsSection />);
-    const box = (await screen.findByRole("textbox", { name: zh.wtnew.settingsPrefix })) as HTMLInputElement;
-    await waitFor(() => expect(box.value).toBe("meowo/"));
-    box.focus();
-    fireEvent.change(box, { target: { value: "larry/" } });
-    fireEvent.keyDown(box, { key: "Enter" });
-    await waitFor(() => expect(api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ worktree: expect.objectContaining({ branch_prefix: "larry/" }) })));
-    expect(await screen.findByText(zh.settings.saved)).toBeTruthy();
-    expect(document.activeElement).toBe(box);
-    expect(box.value).toBe("larry/");
   });
 });
 

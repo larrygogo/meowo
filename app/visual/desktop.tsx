@@ -3,7 +3,7 @@
 // 场景：chat / chat-long / panel-changes / panel-diff / island-compact / island-panel / island-alert /
 //       settings-<分区> / settings-search / settings-noresults / settingswin-<分区>（真实窗口尺寸）/
 //       onboarding / onboarding-1..4 / updater-<状态> / confirm[-danger|-alert|-long] /
-//       newsession-page[-wt|-full] / crash。主题 ?theme=dark|light，语言 ?lang=zh|en。
+//       newsession-page[-full] / crash。主题 ?theme=dark|light，语言 ?lang=zh|en。
 import "../src/demo/isolatedStorage"; // 必须第一个：内存 localStorage，每次打开都是干净起点
 import React from "react";
 import ReactDOM from "react-dom/client";
@@ -690,19 +690,11 @@ async function boot(): Promise<React.ReactNode> {
   if (scene.startsWith("newsession-")) {
     const variant = scene.slice("newsession-".length);
     const full = variant.endsWith("-full");
-    const withWorktree = variant.endsWith("-wt") || full;
     setExtraMock((cmd) => {
       if (cmd === "list_agents") return AGENTS_WITH_OPTIONS;
       if (cmd === "recent_cwds") return RECENT_DIRS;
-      // -full：把警告条也拍出来（接入项没装、目录重名）。
+      // -full：把警告条也拍出来（接入项没装）。
       if (cmd === "check_provider_hooks") return full ? "missing" : "installed";
-      if (cmd === "worktree_preview") {
-        return {
-          repoRoot: RECENT_DIRS[0], originRoot: RECENT_DIRS[0], repoName: "web-app", slug: "login-form", branch: "meowo/login-form",
-          path: "C:\\Users\\demo\\workspace\\web-app-login-form", base: "origin/main", dirExists: full, branchExists: false,
-          branchCheckedOut: false, suggestedSlug: "login-form-2", suggestedBranch: "meowo/login-form-2", hasSetup: true, subDir: null, subDirMissing: false,
-        };
-      }
       if (cmd === "get_session_admin_page") {
         const titles = lang === "en" ? ["Refactor login form validation", "Fix duplicate charge in payment callback", "Add tests for the export API"] : ["重构登录页表单校验", "修支付回调的重复扣款", "补齐导出接口的单测，顺带把超长标题在这一行里的省略也验一下看看效果到底怎么样"];
         const items = titles.map((title, i) => {
@@ -714,13 +706,11 @@ async function boot(): Promise<React.ReactNode> {
       }
       return undefined;
     });
-    const tick = () => { if (withWorktree) whenReady<HTMLButtonElement>('[data-testid="wt-toggle"]', (el) => { if (el.getAttribute("aria-pressed") !== "true") el.click(); }); };
     // 新建会话页长在对话窗的主列里：这里只搭它的外层容器（.chat-window > .chat-body > .chat-main），
     // 侧栏与标题栏归别的车道，不在这张图里。
     installMocks("chat");
     bootAppearance({ scale: true });
     const { NewSessionPage } = await import("../src/views/chat/NewSessionPage");
-    tick();
     return (
       <div className="chat-window" style={{ position: "fixed", inset: 0 }}>
         <div className="chat-body">

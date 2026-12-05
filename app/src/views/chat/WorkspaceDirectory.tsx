@@ -1,8 +1,9 @@
 /// 侧栏「工作区」页签（对照 Kimi Code 的 WorkspaceDirectory）：一行一个工作区，合上的文件夹
 /// 图标 + 名称，下面一行是路径；点一下就在这个工作区新建会话，悬停出现「⋯」，右键出同一个菜单。
 ///
-/// Meowo 没有单独的工作区登记表：工作区就是会话用过的目录（recent_cwds，最近用过的在前）。
-/// 所以 Kimi 的「重命名」这里不做——没有可改的记录。菜单里换成 Meowo 用得上的：
+/// 工作区有两种：会话用过的文件夹（recent_cwds，最近用过的在前），和在 Meowo 里新建、挂了若干文件夹的
+/// 虚拟工作区（workspaces.ts，任务 20261205-virtual-workspace）。文件夹工作区没有可改的记录，不给重命名；
+/// 虚拟工作区菜单里多一项「编辑工作区…」（改名、增删文件夹）。其余菜单项两种一样：
 /// 只看这个工作区的会话（切回进行中并按它筛选）、打开文件夹（桌面）、从列表中移除（用户要求，
 /// 2026-11-09：只是不显示，磁盘不动；之后又在这里开会话会自动回来，见 hide_workspace）。
 
@@ -12,6 +13,7 @@ import { useT } from "../../i18n";
 import { hideWorkspace, openNewSessionWindow, openProjectDir, pinWorkspace, restoreWorkspace } from "../../api";
 import { remoteUi } from "../../remoteMode";
 import { pathKey, tildePath } from "../../paths";
+import { openWorkspaceEditor, useWorkspaces, workspaceOf } from "../../workspaces";
 import { useMenuPopup } from "../menu";
 import { Icon } from "../../icons/Icon";
 import { icFolderPlus } from "../../icons/glyphs.chat";
@@ -28,6 +30,8 @@ export function useWorkspaceMenu(
   pin: { pinned: boolean; onChange?: () => void } | null = null,
 ) {
   const t = useT();
+  useWorkspaces();
+  const virtual = workspaceOf(cwd);
   const { open, setOpen, pos, ref, btnRef, menuRef, toggle, onKeyDown } = useMenuPopup({});
   // 右键打开时的鼠标位置；null = 从「⋯」按钮打开，用 hook 按按钮算的坐标。
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
@@ -75,7 +79,11 @@ export function useWorkspaceMenu(
           {onFilter && (
             <button type="button" role="menuitem" className="dd-item" onClick={() => pick(() => onFilter(cwd))}>{t.chat.wsShowSessions}</button>
           )}
-          {!remoteUi() && (
+          {virtual && !remoteUi() && (
+            <button type="button" role="menuitem" className="dd-item" onClick={() => pick(() => openWorkspaceEditor({ hub: virtual.hub }))}>{t.chat.wsEdit}</button>
+          )}
+          {/* 虚拟工作区的中枢目录里只有 Meowo 写的说明文件，打开它没有用处。 */}
+          {!remoteUi() && !virtual && (
             <button type="button" role="menuitem" className="dd-item" onClick={() => pick(() => void openProjectDir(cwd).catch(() => {}))}>{t.sticker.openProjectDir}</button>
           )}
           {onHide && (
@@ -100,6 +108,7 @@ function WorkspaceRow({ cwd, label, pinned, onFilter, onHide, onPinChange }: {
 }) {
   const t = useT();
   const menu = useWorkspaceMenu(cwd, onFilter, onHide, { pinned, onChange: onPinChange });
+  const virtual = workspaceOf(cwd);
   const create = () => void openNewSessionWindow({ cwd }).catch(() => {});
   return (
     <div
@@ -121,23 +130,60 @@ function WorkspaceRow({ cwd, label, pinned, onFilter, onHide, onPinChange }: {
       </div>
       {/* 尾部优先：同一 monorepo 下有区分度的是路径末尾（shell #10）。path-tail 用 rtl 让省略号落在开头，
           bdi 保住路径本身的书写顺序；完整路径进 tip。 */}
-      <div className="chat-ws-dir-sub path-tail" data-tip={cwd}><bdi>{tildePath(cwd)}</bdi></div>
+      {virtual
+        ? <div className="chat-ws-dir-sub" data-tip={virtual.dirs.map((d) => d.path).join("\n")}>{t.chat.wsFolderCount(virtual.dirs.length)}</div>
+        : <div className="chat-ws-dir-sub path-tail" data-tip={cwd}><bdi>{tildePath(cwd)}</bdi></div>}
       {/* 「⋯」：点它不触发整行的新建会话。 */}
       <div className="chat-ws-dir-act">{menu.render(MORE)}</div>
     </div>
   );
 }
 
-/// 「添加工作区…」（对照 Kimi 的 addWorkspace）：Meowo 的工作区就是会话用过的目录，没开过会话的
-/// 新项目在这个页签里没有入口。桌面弹系统目录框、选好直接进新建会话页（预填它）；手机弹不出
-/// 系统目录框，打开新建会话面板，用它的逐级目录浏览选。
-async function addWorkspace() {
+/// 「打开文件夹…」（对照 Kimi 的 addWorkspace）：没开过会话的文件夹在这个页签里没有入口。桌面弹系统
+/// 目录框、选好直接进新建会话页（预填它）；手机弹不出系统目录框，打开新建会话面板，用它的逐级目录浏览选。
+async function addFolderWorkspace() {
   if (remoteUi()) {
     void openNewSessionWindow().catch(() => {});
     return;
   }
   const picked = await open({ directory: true }).catch(() => null);
   if (typeof picked === "string") void openNewSessionWindow({ cwd: picked }).catch(() => {});
+}
+
+/// 「添加工作区…」：桌面给两条路——新建虚拟工作区（起名字、挂多个文件夹），或照旧直接打开一个文件夹。
+/// 手机本期不做新建虚拟工作区（任务 SPEC「不做」），点了照旧走新建会话面板。
+function AddWorkspaceButton() {
+  const t = useT();
+  const { open: menuOpen, setOpen, pos, ref, btnRef, menuRef, toggle, onKeyDown } = useMenuPopup({ align: "left" });
+  if (remoteUi()) {
+    return (
+      <button type="button" className="chat-ws-add" onClick={() => void addFolderWorkspace()}>
+        <Icon glyph={icFolderPlus} size={16} />
+        <span>{t.chat.wsAdd}</span>
+      </button>
+    );
+  }
+  const pick = (action: () => void) => { setOpen(false); action(); };
+  return (
+    <div className="dd chat-ws-add-wrap" ref={ref} onKeyDown={onKeyDown}>
+      <button ref={btnRef} type="button" className="chat-ws-add" aria-haspopup="menu" aria-expanded={menuOpen} data-testid="ws-add" onClick={toggle}>
+        <Icon glyph={icFolderPlus} size={16} />
+        <span>{t.chat.wsAdd}</span>
+      </button>
+      {menuOpen && (
+        <div className="dd-menu" role="menu" ref={menuRef} style={{ position: "fixed", top: pos.top, bottom: pos.bottom, left: pos.left }}>
+          <button
+            type="button"
+            role="menuitem"
+            className="dd-item"
+            data-testid="ws-add-virtual"
+            onClick={() => pick(() => openWorkspaceEditor({ hub: null, onSaved: (ws) => void openNewSessionWindow({ cwd: ws.hub }).catch(() => {}) }))}
+          >{t.chat.wsCreate}</button>
+          <button type="button" role="menuitem" className="dd-item" onClick={() => pick(() => void addFolderWorkspace())}>{t.chat.wsOpenFolder}</button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function WorkspaceDirectory({ options, pinned = [], onFilter, onHidden }: {
@@ -179,10 +225,7 @@ export function WorkspaceDirectory({ options, pinned = [], onFilter, onHidden }:
   const pinnedKeys = new Set(pinned.map(pathKey));
   return (
     <>
-      <button type="button" className="chat-ws-add" onClick={() => void addWorkspace()}>
-        <Icon glyph={icFolderPlus} size={16} />
-        <span>{t.chat.wsAdd}</span>
-      </button>
+      <AddWorkspaceButton />
       {shown.length === 0
         ? <div className="chat-sidebar-empty">{t.chat.wsEmpty}</div>
         : shown.map((option) => (
@@ -198,7 +241,7 @@ export function WorkspaceDirectory({ options, pinned = [], onFilter, onHidden }:
         ))}
       {undo && (
         <div className="chat-sidebar-error is-undo chat-ws-undo" role="status">
-          <span>{t.chat.wsHidden(options.find((o) => o.value === undo)?.label ?? undo)}</span>
+          <span>{t.chat.wsHidden(workspaceOf(undo)?.name ?? options.find((o) => o.value === undo)?.label ?? undo)}</span>
           <button type="button" onClick={() => restore(undo)}>{t.sticker.archiveUndo}</button>
         </div>
       )}

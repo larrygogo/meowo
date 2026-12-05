@@ -1012,6 +1012,16 @@ pub(crate) fn prepare_launch_profile(provider: &str, profile: Option<&str>, cwd:
             agent.pretrust_workspace(cwd);
         }
     }
+    // 虚拟工作区（cwd 是 Meowo 建的中枢目录或其 worktree 层）：中枢目录和挂进来的文件夹一并交给插件预写信任
+    // （claude 2.1.337 交互模式对中枢目录、每个 --add-dir 目录各问一次，默认选项是退出/不加，dev 实例实拍
+    // 12-05）；这些文件夹是用户在工作区编辑器里亲手加的，同一个授权。哪家要写、怎么写由插件决定。
+    if crate::workspace::owner(cwd).is_some() {
+        let inst = profile.and_then(|id| crate::profile::installation_of(agent.id(), id));
+        let dirs: Vec<String> = std::iter::once(cwd.to_string())
+            .chain(crate::workspace::grant_dirs(Some(cwd)).into_iter().map(|p| p.to_string_lossy().into_owned()))
+            .collect();
+        agent.pretrust_meowo_workspace(inst.as_ref(), &dirs);
+    }
 }
 
 pub(crate) fn launch_env_for_exact_profile(

@@ -374,43 +374,6 @@ bridged_args!(RemoveSessionWorktreeArgs {
     confirmed_pids: Vec<u32>
 });
 
-bridged_args!(WorktreePreviewArgs {
-    repo_cwd: String,
-    #[serde(default)]
-    slug: Option<String>,
-    #[serde(default)]
-    branch: Option<String>,
-    #[serde(default)]
-    fallback_slug: Option<String>
-});
-
-bridged_args!(WorktreeCreateArgs {
-    repo_cwd: String,
-    #[serde(default)]
-    slug: Option<String>,
-    #[serde(default)]
-    branch: Option<String>,
-    #[serde(default)]
-    fallback_slug: Option<String>,
-    #[serde(default)]
-    provider: Option<String>,
-    request_id: String
-});
-
-bridged_args!(WorktreeSetupArgs {
-    #[serde(default)]
-    task_id: Option<String>,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    action: Option<String>
-});
-
-bridged_args!(WorktreeSetupTrustArgs {
-    path: String,
-    hash: String
-});
-
 bridged_args!(MoveSessionRankArgs {
     #[cfg_attr(test, ts(type = "number"))]
     session_id: i64,

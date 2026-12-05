@@ -4,6 +4,7 @@ import { folderName } from "../../paths";
 import { openProjectDir, openNewSessionWindow } from "../../api";
 import { remoteUi } from "../../remoteMode";
 import { useWorkspaceMenu } from "./WorkspaceDirectory";
+import { useWorkspaces, workspaceOf } from "../../workspaces";
 import { Icon } from "../../icons/Icon";
 import { icFolder, icPin, icPlus } from "../../icons/glyphs";
 
@@ -28,19 +29,24 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, attention = 
   pinned?: boolean;
 }) {
   const t = useT();
+  // 订阅名册：组头是 memo 的，虚拟工作区改名后要自己重渲染。
+  useWorkspaces();
+  const virtual = workspaceOf(cwd);
   const name = folderName(cwd);
+  // 虚拟工作区的提示列出它挂的文件夹（中枢目录路径对用户没有意义）。
+  const tip = virtual ? virtual.dirs.map((d) => d.path).join("\n") : cwd ?? undefined;
   // 右键组头出工作区菜单（对照 Kimi 分组头的 onContextmenu），与工作空间页签同一个菜单。
   const menu = useWorkspaceMenu(cwd, onFilter ?? null, null, { pinned });
   return (
     <div className={"chat-workspace-head" + (menu.open ? " is-menu-open" : "")} onContextMenu={menu.onContextMenu}>
-      <button type="button" className="chat-sidebar-group-head" aria-expanded={!folded} data-tip={cwd ?? undefined} onClick={onToggle}>
+      <button type="button" className="chat-sidebar-group-head" aria-expanded={!folded} data-tip={tip} onClick={onToggle}>
         {leading}
         <span className="chat-workspace-name">{name || t.chat.sidebarNoDir}</span>
         {pinned && <span className="chat-workspace-pin" role="img" aria-label={t.chat.wsPinned}><Icon glyph={icPin} size={12} /></span>}
         {summary}
         {attention > 0 && <span className="chat-workspace-attention">{t.chat.groupAttention(attention)}</span>}
       </button>
-      {cwd && !remoteUi() && (
+      {cwd && !remoteUi() && !virtual && (
         <button
           type="button"
           className="chat-workspace-action"

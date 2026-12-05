@@ -167,11 +167,11 @@ impl AgentPlugin for Antigravity {
     /// `--add-dir`（agy 1.5.18 `--help`：Add a directory to the workspace）。Lead 任务目录在 `~/.meowo` 下，
     /// 不加进工作区的话 agy 连 auto 档也要为每个任务文件弹一次「outside workspace」审批（dev 实例走查
     /// 2026-11-26，#7 真机测试里写 SPEC/acceptance/progress 各弹一次）。
-    fn lead_dir_grant_floor(&self) -> Option<(u32, u32, u32)> {
+    fn dir_grant_floor(&self) -> Option<(u32, u32, u32)> {
         Some((1, 5, 18))
     }
-    fn lead_dir_grant(&self, dir: &std::path::Path, _env: &[(String, String)]) -> Option<crate::lead_paths::LeadDirGrant> {
-        Some(crate::lead_paths::LeadDirGrant::Args(vec!["--add-dir".into(), dir.to_string_lossy().into_owned()]))
+    fn dir_grant(&self, dirs: &[&std::path::Path], _env: &[(String, String)]) -> Option<crate::lead_paths::LeadDirGrant> {
+        Some(crate::lead_paths::LeadDirGrant::Args(crate::lead_paths::add_dir_args(dirs)))
     }
     fn usage_name(&self) -> &'static str {
         "Antigravity"
