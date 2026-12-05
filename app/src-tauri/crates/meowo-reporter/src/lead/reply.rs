@@ -121,8 +121,9 @@ fn option_reply(gate: &LeadGateDto, text: &str) -> Reply {
         Some((n, rest, prefixed.is_some()))
     };
     if let Some((n, rest, prefixed)) = digits() {
-        // 没有「选 / 方案 / 第」前缀的数字只认整句：「2 天后再说」「1 个问题」不是在选方案。
-        if !prefixed && !rest.trim().is_empty() {
+        // 没有「选 / 方案 / 第」前缀的数字不认：「2 天后再说」不是在选方案，聊别的事时回的「2」也不是
+        // （redteam-6 P3）。
+        if !prefixed {
             return Reply::None;
         }
         return match gate.options.get(n.wrapping_sub(1)) {
@@ -273,11 +274,11 @@ mod tests {
     #[test]
     fn 方案关卡按序号或名字() {
         assert_eq!(parse(&gate("B"), "选 2"), ok("back", ""));
-        assert_eq!(parse(&gate("B"), "2"), ok("back", ""));
+        assert_eq!(parse(&gate("B"), "2"), Reply::None, "光一个数字不算，要带「选」");
         assert_eq!(parse(&gate("B"), "方案1，但要加缓存"), Reply::Unsure { label: "选 1".into() });
         assert_eq!(parse(&gate("B"), "第二个"), ok("back", ""));
         assert_eq!(parse(&gate("B"), "方案二"), ok("back", ""));
-        assert_eq!(parse(&gate("B"), "２"), ok("back", ""));
+        assert_eq!(parse(&gate("B"), "选２"), ok("back", ""));
         assert_eq!(parse(&gate("B"), "放后端"), Reply::None, "选项名不认，只认序号");
         assert_eq!(parse(&gate("B"), "back"), Reply::None);
         assert_eq!(parse(&gate("B"), "选 3"), Reply::None);

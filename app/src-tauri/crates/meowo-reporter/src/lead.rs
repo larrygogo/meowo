@@ -221,9 +221,18 @@ pub(crate) fn windows_path(path: &str) -> String {
 /// 各做各的任务时它指着别人的（或早就做完的）任务；面板只看它，就一直停在那个任务上，看着像更新
 /// 很慢（用户 2026-11-09）。认领了的优先，没有再退回 active。
 fn own_task(cwd: &str, sid: &str) -> Option<PathBuf> {
+    own_tasks(cwd, sid).into_iter().max_by_key(|task| {
+        std::fs::metadata(task.join("progress.md"))
+            .and_then(|m| m.modified())
+            .ok()
+    })
+}
+
+/// 本会话在 cwd 所在项目里认领的、还没做完的全部任务。
+fn own_tasks(cwd: &str, sid: &str) -> Vec<PathBuf> {
     // 空会话 id 会匹配上所有没认领的任务（owner_of 返回空串）。
     if sid.is_empty() {
-        return None;
+        return Vec::new();
     }
     lead_dirs(Path::new(cwd))
         .iter()
@@ -237,11 +246,7 @@ fn own_task(cwd: &str, sid: &str) -> Option<PathBuf> {
                 .is_some_and(slug_ok)
         })
         .filter(|task| task.is_dir() && owner_of(task) == sid && phase_of(task) != "done")
-        .max_by_key(|task| {
-            std::fs::metadata(task.join("progress.md"))
-                .and_then(|m| m.modified())
-                .ok()
-        })
+        .collect()
 }
 
 /// 会话认领的任务：先在 cwd 所在项目里找（与面板 snapshot_for 同序），没有再查登记表——会话在
@@ -1797,7 +1802,19 @@ fn judge_terminal_reply(cwd: Option<&str>, sid: &str, text: &str, registry: Opti
     }
     let task = match registry {
         Some(registry) => claimed_task(cwd, sid, registry),
-        None => cwd.and_then(|c| own_task(c, sid)),
+        None => {
+            // 同一会话名下挂着不止一张卡：分不清 leader 在答哪张，不记。`.owner` agent 能改，同项目另一个
+            // agent 把自己的任务挂到 leader 的会话上，曾让 leader 的「确认」落到劫持的卡上、自己的卡还挂着
+            // （redteam-6 P1）。
+            let tasks = cwd.map(|c| own_tasks(c, sid)).unwrap_or_default();
+            let pending: Vec<&PathBuf> = tasks.iter().filter(|t| read_gate(t).is_some_and(|g| g.status == "pending")).collect();
+            match pending.as_slice() {
+                [] => cwd.and_then(|c| own_task(c, sid)),
+                // 正好一张挂着：答它，不管哪个任务最近更新过。
+                [one] => Some((*one).clone()),
+                _ => return Judged::Ignore,
+            }
+        }
     };
     let Some(task) = task else {
         return Judged::Ignore;
@@ -1867,10 +1884,13 @@ pub fn answer_typed_line(cwd: Option<&str>, sid: &str, line: &str) -> Option<Str
         Ok(()) => {
             let answered = read_gate(&task).unwrap_or(*gate);
             let words = choice_words(&answered, &answer.choice);
+            // 终端里没有卡片，leader 只看得到 agent 转述的选项：让 agent 先原样复述记下了什么，记错了
+            // leader 当场能发现（redteam-6 P2）。
             Some(format!(
-                "{} 选的是{words}；leader 在终端里的原话：「{}」。",
+                "{} 选的是{words}；leader 在终端里的原话：「{}」。回复 leader 的第一句先原样告诉他：「已记下关卡 {} 的答复：{words}」，再继续。",
                 answer_message(&task, &answered).replacen("已在 Meowo 里回答", "刚在终端里回答", 1),
-                text.trim()
+                text.trim(),
+                answered.id
             ))
         }
         Err(reason) => {

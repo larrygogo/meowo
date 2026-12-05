@@ -1946,3 +1946,28 @@ fn late_prompt_hook_does_not_deliver_twice() {
     let out = prompt(&json!({"session_id": "S", "cwd": root, "prompt": "确认"}), &e.reg, &submit).unwrap();
     assert!(out.contains("已经记下并送达过") && !out.contains("刚在终端里回答"), "{out}");
 }
+
+/// redteam-6 P1：同项目另一个任务把 `.owner` 改成 leader 的会话，两张卡都挂着：分不清在答哪张，不记。
+#[test]
+fn terminal_answer_skips_when_two_cards_hang_on_one_session() {
+    let e = env();
+    let root = e.d.join("p");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let mine = make_with(&root, "verify", &[json!(false)], SLUG);
+    claim_as(&e, &root, "S", "Edit", json!({"file_path": mine.join("progress.md").to_string_lossy()}));
+    write_gate(&mine, "g1", "A", "pending");
+    let hijack = mine.with_file_name("20261205-hijack");
+    fs::create_dir_all(&hijack).unwrap();
+    for f in ["SPEC.md", "progress.md", "acceptance.json"] {
+        fs::copy(mine.join(f), hijack.join(f)).unwrap();
+    }
+    fs::write(hijack.join(".owner"), "S").unwrap();
+    write_gate(&hijack, "h1", "A", "pending");
+    assert!(answer_typed_line(root.to_str(), "S", "确认").is_none());
+    assert_eq!(read_gate(&mine).unwrap().status, "pending");
+    assert_eq!(read_gate(&hijack).unwrap().status, "pending");
+    // 只剩一张挂着时照常记，并要求 agent 复述记下了什么。
+    fs::remove_file(hijack.join("gate.json")).unwrap();
+    let say = answer_typed_line(root.to_str(), "S", "确认").unwrap();
+    assert!(say.contains("已记下关卡 g1 的答复"), "{say}");
+}
