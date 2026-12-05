@@ -88,6 +88,30 @@ describe("DockWork", () => {
     }
   });
 
+  // 2026-12-06 用户实拍：手机上驳回 Lead 关卡，理由写在底部面板里（挂在 body 上），点「发送」把停靠面板收了，没发出去。
+  it("面板里弹出、挂在 body 上的底部面板和确认框，在上面点按不算点外面", () => {
+    render(<DockWork sessionId={1} items={[]} history={history} loading={false} />);
+    fireEvent.click(screen.getByRole("button", { name: /计划/ }));
+    for (const cls of ["chat-sheet", "chat-modal-overlay"]) {
+      const layer = document.createElement("div");
+      layer.className = cls;
+      const send = document.createElement("button");
+      let sent = 0;
+      send.addEventListener("click", () => { sent += 1; });
+      layer.appendChild(send);
+      document.body.appendChild(layer);
+      try {
+        fireEvent.pointerDown(send);
+        fireEvent.pointerUp(send);
+        fireEvent.click(send);
+        expect(document.querySelector(".dock-work-panel")).toBeTruthy();
+        expect(sent).toBe(1);
+      } finally {
+        layer.remove();
+      }
+    }
+  });
+
   it("按下后没产生点击（比如拖动），不会吃掉下一次点击", () => {
     render(<DockWork sessionId={1} items={[]} history={history} loading={false} />);
     let underneath = 0;
