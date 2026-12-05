@@ -351,7 +351,7 @@ fn load_chat_history(
                 );
                 let value = TranscriptSample {
                     errored: info.as_ref().is_some_and(|info| info.error.is_some()),
-                    busy_subagents: info.as_ref().map_or(0, |info| info.busy_subagents),
+                    busy_subagents: info.as_ref().map_or(0, |info| info.busy_subagents + info.busy_shells),
                     title: info
                         .and_then(|info| info.title)
                         .filter(|_| super::agent_resolves_transcript_title(&history.provider)),

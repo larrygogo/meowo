@@ -34,8 +34,9 @@ export function activityTone(input: {
   // 黄环在等待区躺了 12 分钟(实拍)。恢复窗口期靠下面有可见证据的 working 仍然成立。
   if (status === "ended" && screenState === "idle") return null;
   if (screenState === "working") return "running";
-  // 屏幕 idle / DB waiting 只说明**主回合**停了——后台子任务还在跑时是「运行中」,
-  // 不该催人(与后端 tab_class 的 background_busy 同口径,原料同为 busy_subagents)。
+  // 屏幕 idle / DB waiting 只说明**主回合**停了——后台子任务、定时唤醒或后台命令还在跑时是
+  // 「运行中」,不该催人,也不该让人以为它停了(与后端 tab_class 的 background_busy 同口径,
+  // 原料同为 busy_subagents:后端已把三者合计,Stop 时 CLI 报的在途清单对过账,不会永挂)。
   const busy = (busySubagents ?? 0) > 0;
   if (screenState === "idle") return busy ? "running" : "waiting";
   if (status === "running") return "running";

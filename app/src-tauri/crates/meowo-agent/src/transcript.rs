@@ -441,8 +441,55 @@ pub struct TranscriptInfo {
     /// （含排队形态）/ TaskOutput 拉取都算结局）。主回合 Stop 后它们仍在独立干活，
     /// 状态判定据此把「等待中」翻成「运行中」。不支持后台委派的 agent 恒 0。
     pub busy_subagents: u32,
+    /// 还在跑的后台命令数（claude 的 `run_in_background` Bash）。与子任务分开记：主回合停了、
+    /// 只剩后台命令时会话也不算闲着（状态判定照样翻成「运行中」），但它可能是开着不关的 dev
+    /// server，「回合完成」提醒和改设置的重启拦截不该被它一直压住，所以这两处只看 busy_subagents。
+    pub busy_shells: u32,
+    /// busy_subagents / busy_shells 里**有任务 id**的那部分明细（定时唤醒不在内）。CLI 在 Stop
+    /// hook 里报的在途清单会拿它对账，见 [`TranscriptInfo::settle_by_inventory`]。
+    pub background_tasks: Vec<BackgroundTask>,
     /// 最近主回合的正式完成时间；新回合开始即清空，不能用旧完成记录压掉新活动。
     pub completed_at: Option<i64>,
+}
+
+/// 一件还在跑的后台工作（transcript 里有启动回执、还没见到结局）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct BackgroundTask {
+    /// CLI 的任务 id：Agent 委派是 agentId，后台命令是 shell id，与 task-notification 的 task-id 同值。
+    pub id: String,
+    /// 后台命令（而不是子代理）。
+    pub shell: bool,
+    /// 启动回执那一行的时间（Unix 毫秒）；行上没有时间戳时为 None。
+    pub since_ms: Option<i64>,
+}
+
+impl TranscriptInfo {
+    /// 后台还有活儿在跑（子任务、定时唤醒或后台命令）——会话状态不算闲着。
+    pub fn background_busy(&self) -> bool {
+        self.busy_subagents > 0 || self.busy_shells > 0
+    }
+
+    /// 拿 CLI 在主回合 Stop 时报的在途清单（`in_flight`：那一刻还在跑的任务 id，`at_ms`：收到
+    /// Stop 的时刻）对账：Stop 之前就启动、却不在清单里的任务已经结束，从计数里去掉。
+    ///
+    /// 为什么要它：transcript 只能靠结局信号（task-notification、TaskOutput 回执、TaskStop 回执）
+    /// 出账，哪种形态没认出来，这件任务就永远算在跑，会话从此挂着「运行中」。CLI 的清单是它自己
+    /// 的任务表，每个主回合结束都会重报一次，任务一结束就不在里面。
+    ///
+    /// 只减不加：清单里有、transcript 不认识的任务（Monitor 之类）不计入，免得多出一条需要另找
+    /// 结局的来源。Stop 之后才启动的任务（比如被 Esc 打断、没有 Stop 的那一轮里派的）清单管不着，留着。
+    pub fn settle_by_inventory(&mut self, in_flight: &std::collections::HashSet<String>, at_ms: i64) {
+        let (subagents, shells) = (&mut self.busy_subagents, &mut self.busy_shells);
+        self.background_tasks.retain(|task| {
+            let before_stop = task.since_ms.is_none_or(|since| since <= at_ms);
+            let ended = before_stop && !in_flight.contains(&task.id);
+            if ended {
+                let count = if task.shell { &mut *shells } else { &mut *subagents };
+                *count = count.saturating_sub(1);
+            }
+            !ended
+        });
+    }
 }
 
 /// 增量解析单元：逐行 fold、按需产出 TranscriptInfo。
@@ -2375,6 +2422,37 @@ mod tests {
             std::env::temp_dir().join(format!("meowo_cache_{}_{}.jsonl", std::process::id(), name));
         std::fs::write(&p, content).unwrap();
         p
+    }
+
+    /// Stop 在途清单对账：Stop 之前启动、清单里没有的出账（分别减子任务/后台命令）；清单里有的、
+    /// Stop 之后才启动的、没有启动时间的但在清单里的都留着；定时唤醒（不在明细里）不受影响。
+    #[test]
+    fn settle_by_inventory_drops_only_tasks_the_cli_no_longer_runs() {
+        let task = |id: &str, shell: bool, since_ms: Option<i64>| BackgroundTask { id: id.into(), shell, since_ms };
+        let mut info = TranscriptInfo {
+            // 3 个子代理 + 1 个定时唤醒。
+            busy_subagents: 4,
+            busy_shells: 2,
+            background_tasks: vec![
+                task("a_live", false, Some(100)),
+                task("a_done", false, Some(100)),
+                task("a_after", false, Some(900)),
+                task("b_done", true, Some(100)),
+                task("b_nots", true, None),
+            ],
+            ..TranscriptInfo::default()
+        };
+        let in_flight: std::collections::HashSet<String> = ["a_live".to_string()].into();
+        info.settle_by_inventory(&in_flight, 500);
+        let left: Vec<_> = info.background_tasks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(left, ["a_live", "a_after"]);
+        assert_eq!((info.busy_subagents, info.busy_shells), (3, 0));
+        assert!(info.background_busy(), "子代理与唤醒还在");
+
+        // 清单为空（CLI 说什么都不在跑）：Stop 前启动的全部出账。
+        info.settle_by_inventory(&Default::default(), 1_000);
+        assert!(info.background_tasks.is_empty());
+        assert_eq!((info.busy_subagents, info.busy_shells), (1, 0), "只剩定时唤醒");
     }
 
     /// 测试用最小 spec：`m<N>:<tag>` 产出 N 条 Meta 消息（id 为 `<tag>-<i>`），

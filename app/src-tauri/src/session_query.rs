@@ -393,7 +393,8 @@ pub(crate) struct LiveItem {
     /// 分开说（用户实拍 2026-11-18：TUI 红字「Waiting for API response · will retry in …」，
     /// 侧栏、对话页却只是普通的运行中）。与 screen_state 同一份快照填充；外库卡恒 None。
     screen_retry: Option<crate::detect::ScreenRetry>,
-    /// 还在跑的后台子任务数（transcript 分析，见 TranscriptInfo::busy_subagents）。
+    /// 还在跑的后台工作数：子任务、定时唤醒与后台命令（transcript 分析，见 TranscriptInfo 的
+    /// busy_subagents 与 busy_shells）。
     /// 前端卡片状态环与 tab 分组按它把「主回合停了但后台在干活」的会话画成运行中——
     /// 必须与后端 tab_class 的 background_busy 同口径，否则环色与所在 tab 打架。
     busy_subagents: u32,
@@ -674,7 +675,7 @@ fn counts_for_store(
                 .get(&candidate.id)
                 .and_then(|sight| sight.confirmed_state()),
             || {
-                subagents_busy(
+                background_busy(
                     tx_cache,
                     provider,
                     candidate.cwd.as_deref(),
@@ -1076,9 +1077,10 @@ pub(crate) fn analyze_transcript(
     // 免得几十个没有 transcript 的会话每次都把 projects 下所有子目录扫一遍。
     let path = spec.resolve_transcript_path_polled(cwd, cc_session_id)?;
     let path = path.to_str()?;
-    Some(meowo_agent::TranscriptCache::analyze_shared(
-        tx_cache, spec, path,
-    ))
+    let mut info = meowo_agent::TranscriptCache::analyze_shared(tx_cache, spec, path);
+    // 后台计数拿 CLI 最近一次 Stop 报的在途清单对账，结局信号漏认的任务不会永挂「运行中」。
+    crate::bg_inventory::settle(&mut info, cc_session_id);
+    Some(info)
 }
 
 /// 这条会话的内容由对话日志管（对话会话、已有日志）。只对「定位会话文件 = 数据库导出」的家
@@ -1114,8 +1116,20 @@ pub(crate) fn journal_owns(cc_session_id: &str) -> bool {
     owns
 }
 
-/// 「后台还有子任务在跑」——tab 归属与卡片状态环的共用原料（[`tab_class`] 的懒参数）。
+/// 「后台还有活儿在跑」（子任务、定时唤醒或后台命令）——tab 归属与卡片状态环的共用原料
+/// （[`tab_class`] 的懒参数），与 LiveItem / ChatHistoryDto 的 busy_subagents 同口径。
 /// 走 [`analyze_transcript`] 的共享 mtime 缓存：文件没动就是纯内存读。
+pub(crate) fn background_busy(
+    tx_cache: &Mutex<meowo_agent::TranscriptCache>,
+    provider: &str,
+    cwd: Option<&str>,
+    cc_session_id: &str,
+) -> bool {
+    analyze_transcript(tx_cache, provider, cwd, cc_session_id).is_some_and(|info| info.background_busy())
+}
+
+/// 只看子任务（含定时唤醒），不看后台命令：改设置要重启会话时的拦截用。后台命令可能是开着不关的
+/// dev server，算进来的话这个会话就永远改不了设置。
 pub(crate) fn subagents_busy(
     tx_cache: &Mutex<meowo_agent::TranscriptCache>,
     provider: &str,
@@ -1389,7 +1403,7 @@ pub(crate) fn live_sessions_blocking(
                     session.pending_review.as_deref(),
                     screen_sight.and_then(|sight| sight.confirmed_state()),
                     || {
-                        subagents_busy(
+                        background_busy(
                             tx_cache,
                             &session.provider,
                             session.cwd.as_deref(),
@@ -1524,7 +1538,7 @@ fn enrich(
             error_raw = Some(error.raw);
         }
         preview = info.preview;
-        busy_subagents = info.busy_subagents;
+        busy_subagents = info.busy_subagents + info.busy_shells;
     }
     if dropped_from_list(db_title.trim(), connected, &session.todos) {
         return None;
@@ -1675,7 +1689,7 @@ fn foreign_live_items(
                     session.pending_review.as_deref(),
                     None,
                     || {
-                        subagents_busy(
+                        background_busy(
                             tx_cache,
                             &session.provider,
                             session.cwd.as_deref(),

@@ -69,8 +69,8 @@ screenBlockedKind?: string,
  */
 errored: boolean, 
 /**
- * 还在跑的后台子任务数（与侧栏/贴纸的 `LiveItem.busy_subagents` 同源）。主回合停了但
- * 后台子任务还在跑时，活动态是「运行中」：此前对话窗拿不到这个数，侧栏和灵动岛是
+ * 还在跑的后台工作数：子任务、定时唤醒与后台命令（与侧栏/贴纸的 `LiveItem.busy_subagents`
+ * 同源）。主回合停了但后台还在跑时，活动态是「运行中」：此前对话窗拿不到这个数，侧栏和灵动岛是
  * 「运行中」，对话窗里却没有运行条，撤回、分叉、发送键都按空闲处理（走查 A9）。
  */
 busySubagents: number, 

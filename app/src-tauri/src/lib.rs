@@ -5,6 +5,7 @@ mod agent_state_rules;
 mod agent_updates;
 #[cfg(any(target_os = "macos", test))]
 mod app_bundle;
+mod bg_inventory;
 mod bgpty;
 mod browser_agent;
 mod browser_emulation;

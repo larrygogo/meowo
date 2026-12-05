@@ -8,7 +8,7 @@
 #[cfg(test)]
 use crate::transcript::ChatItem;
 use crate::transcript::{
-    preview_text, CompactionDetail, DiffHunk, SubagentOutcome, SubagentRef, SubagentSpec,
+    preview_text, BackgroundTask, CompactionDetail, DiffHunk, SubagentOutcome, SubagentRef, SubagentSpec,
     SubagentStream, ToolDetail, ToolFacts, ToolKind, TranscriptEvent, TranscriptInfo,
     TranscriptParser, TranscriptSpec, TurnError,
 };
@@ -1216,7 +1216,8 @@ struct ParseState {
     /// shell id）。结局信号有三形:
     /// user 行的 task-notification、排队送入的通知(queue-operation/attachment)、
     /// TaskOutput 拉取回执。主回合结束后这里非空 = 后台还有活儿在跑。
-    running_tasks: std::collections::HashSet<String>,
+    /// 值：(是不是后台命令, 启动回执那一行的时间)。
+    running_tasks: std::collections::HashMap<String, (bool, Option<i64>)>,
     /// 定好的下次唤醒（ScheduleWakeup，即 /loop 自定节奏）的到点时刻，Unix 毫秒。
     /// Claude 定完唤醒就结束本回合，到点再自己接着干——这段空档和后台任务在跑同理，
     /// 不是「等你」。按回执里的「(in Ns)」加该行时间戳算，`stop` 回执清掉。
@@ -1338,6 +1339,10 @@ impl ParseState {
         if v.get("isSidechain").and_then(|x| x.as_bool()) == Some(true) {
             return;
         }
+        let line_ms = v
+            .get("timestamp")
+            .and_then(|x| x.as_str())
+            .and_then(crate::codec::iso8601_to_unix_ms);
         match v.get("type").and_then(|t| t.as_str()) {
             Some("user") => {
                 let content = v.pointer("/message/content");
@@ -1345,17 +1350,13 @@ impl ParseState {
                     self.settle_from_notification(text);
                     return;
                 }
-                let line_ms = v
-                    .get("timestamp")
-                    .and_then(|x| x.as_str())
-                    .and_then(crate::codec::iso8601_to_unix_ms);
                 for block in content.and_then(|x| x.as_array()).into_iter().flatten() {
                     match block.get("type").and_then(|x| x.as_str()) {
                         Some("tool_result") => {
                             let text = text_from_content(
                                 block.get("content").unwrap_or(&serde_json::Value::Null),
                             );
-                            self.fold_tool_result_text(&text);
+                            self.fold_tool_result_text(&text, line_ms);
                             self.fold_wakeup_receipt(&text, line_ms);
                         }
                         Some("text") => {
@@ -1373,7 +1374,7 @@ impl ParseState {
                     if let Some(text) = v.get("content").and_then(|x| x.as_str()) {
                         // 被用户续上：入队这一刻子代理又在跑，重新入集，等这一段的完成通知出集。
                         if let Some(id) = super::subagent_prompt::resumed_task_id(text) {
-                            self.running_tasks.insert(id.to_string());
+                            self.running_tasks.insert(id.to_string(), (false, line_ms));
                             return;
                         }
                         self.settle_from_notification(text);
@@ -1413,23 +1414,21 @@ impl ParseState {
     }
 
     /// 工具回执正文:启动回执入集,TaskOutput 拉取的终态回执出集(running/timeout 保持)。
-    fn fold_tool_result_text(&mut self, text: &str) {
+    fn fold_tool_result_text(&mut self, text: &str, line_ms: Option<i64>) {
         if is_launch_receipt(text) {
-            // 后台 Bash 不入集：它跑着时模型并没有在干活，Claude 自己的画面也是空闲提示符加
-            // 「1 shell still running」。入集会让主回合停了的会话一直算「运行中」——实拍（2026-11-17）
-            // 盯 CI 的 shell 跑了 17 分钟，对话页一直「工作中…」、侧栏亮着运行点。它在停靠栏的
-            // 「后台 Bash」里照常显示；跑完的通知若让模型接着干，那一轮自有运行信号。
-            if text.trim_start().starts_with(BACKGROUND_SHELL_PREFIX) {
-                return;
-            }
+            // 后台 Bash 也入集，但单独记成「后台命令」(busy_shells)：主回合停了、在等 CI 跑完时
+            // 会话不该显示成等你输入（2026-12-05 用户反馈：盯 CI 的后台命令跑着，Meowo 上看不到
+            // 状态，以为它停了）。11-17 曾因对话页挂着「工作中…(16m)」把它剔除；对话页如今按主回合
+            // 判运行条，只剩后台在跑时显示「后台任务还在运行」、不计时，那个症状不会回来。
+            let shell = text.trim_start().starts_with(BACKGROUND_SHELL_PREFIX);
             if let Some(id) = launch_agent_id(text) {
-                self.running_tasks.insert(id);
+                self.running_tasks.insert(id, (shell, line_ms));
             }
             return;
         }
         // 续上已结束的子代理:重新入集,等它下一条完成通知出集(见 resumed_agent_id)。
         if let Some(id) = resumed_agent_id(text) {
-            self.running_tasks.insert(id);
+            self.running_tasks.insert(id, (false, line_ms));
             return;
         }
         // TaskStop 停掉的任务不会再有通知,停成功即出集。
@@ -1501,8 +1500,19 @@ impl ParseState {
             context_pct,
             preview: self.last_text.as_ref().and_then(|(t, _)| preview_text(t)),
             // 没到点的唤醒按一件后台工作计：状态判定只看「有没有」，不展示具体数目。
-            busy_subagents: self.running_tasks.len() as u32
+            busy_subagents: self.running_tasks.values().filter(|(shell, _)| !shell).count() as u32
                 + u32::from(self.wakeup_until_ms.is_some_and(|at| at > now_ms)),
+            busy_shells: self.running_tasks.values().filter(|(shell, _)| *shell).count() as u32,
+            background_tasks: {
+                let mut tasks: Vec<_> = self
+                    .running_tasks
+                    .iter()
+                    .map(|(id, (shell, since_ms))| BackgroundTask { id: id.clone(), shell: *shell, since_ms: *since_ms })
+                    .collect();
+                // HashMap 迭代无序；排一下，TranscriptInfo 的相等比较（缓存与测试）才稳定。
+                tasks.sort_by(|a, b| a.id.cmp(&b.id));
+                tasks
+            },
             completed_at: None,
         }
     }
@@ -4737,12 +4747,10 @@ mod tests {
         std::fs::remove_file(&p).ok();
     }
 
-    /// 后台 Bash(`run_in_background`)不计入后台运行数。08-27 曾为「主回合停了、`gh run watch` 还在
-    /// 后台跑,子任务面板空白」把它入集;面板如今由停靠栏「后台 Bash」单独显示(不看这个数),
-    /// 入集只剩副作用:2026-11-17 实拍盯 CI 的 shell 跑 17 分钟,模型早停在提示符上,对话页一直
-    /// 「工作中…」、侧栏亮运行点。Claude 自己的画面同样是空闲提示符加「1 shell still running」。
+    /// 后台 Bash(`run_in_background`)单独计入 busy_shells,不混进 busy_subagents:主回合停了、
+    /// 在等 CI 的会话不算闲着(2026-12-05 用户反馈),但「回合完成」提醒与改设置的重启拦截只看子任务。
     #[test]
-    fn analyzer_ignores_background_shell() {
+    fn analyzer_counts_background_shell_separately() {
         // 真机回执原文(id 后紧跟句点,不是空格)。
         let mut content = String::from(
             r#"{"type":"user","uuid":"l1","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Command running in background with ID: b78nfkj1v. Output is being written to: C:\tmp\tasks\b78nfkj1v.output. You will be notified when it completes."}]}}"#,
@@ -4753,13 +4761,19 @@ mod tests {
         content.push_str(r#"{"type":"user","uuid":"srcread","message":{"content":[{"type":"tool_result","tool_use_id":"t9","content":"1296  /// Command running in background with ID: ghost1. …"}]}}"#);
         content.push('\n');
         let p = write_tmp("busy_bg_shell", &content);
-        assert_eq!(analyze_transcript(p.to_str().unwrap()).busy_subagents, 0);
+        let info = analyze_transcript(p.to_str().unwrap());
+        assert_eq!((info.busy_subagents, info.busy_shells), (0, 1), "引用的那句不能记成第二个任务");
+        assert_eq!(info.background_tasks.len(), 1);
+        assert!(info.background_tasks[0].shell);
+        assert_eq!(info.background_tasks[0].id, "b78nfkj1v");
 
-        // 完成通知出集一个不在集里的 id:无事发生。
+        // 完成通知出集。
         content.push_str(r#"{"type":"user","uuid":"n1","message":{"content":"<task-notification>\n<task-id>b78nfkj1v</task-id>\n<tool-use-id>t1</tool-use-id>\n<status>completed</status>\n<summary>Background command \"gh run watch\" completed (exit code 0)</summary>\n</task-notification>"}}"#);
         content.push('\n');
         std::fs::write(&p, &content).unwrap();
-        assert_eq!(analyze_transcript(p.to_str().unwrap()).busy_subagents, 0);
+        let info = analyze_transcript(p.to_str().unwrap());
+        assert_eq!((info.busy_subagents, info.busy_shells), (0, 0));
+        assert!(info.background_tasks.is_empty());
         std::fs::remove_file(&p).ok();
     }
 

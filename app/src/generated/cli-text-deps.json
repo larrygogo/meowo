@@ -390,6 +390,13 @@
         },
         {
           "legacy": false,
+          "needle": "background_tasks",
+          "note": "2.1.337 程序文件里 Stop hook 输入 schema 的这一段原文（2026-12-05，还没抓到真实 hook 负载）；构造清单的函数每项给 {id,type,status,description}，local_bash 另带 command、local_agent 另带 agent_type",
+          "rule": "record:stop-hook-background-tasks",
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/claude/telemetry.rs:49"
+        },
+        {
+          "legacy": false,
           "needle": "[Tool call interrupted: the session ended before this call's result was recorded",
           "note": "2.1.316 transcript 实样（meowo 项目会话 a7bec18a 第 19706 行，2026-10-31）；本机 2.1.303 到 2.1.323 共 16 次，文案一致",
           "rule": "record:tool-interrupted-session-ended",

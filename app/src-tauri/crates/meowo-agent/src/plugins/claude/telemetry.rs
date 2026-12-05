@@ -30,6 +30,43 @@ impl TelemetryCap for ClaudeTelemetry {
     fn write_rename(&self, session_id: &str, cwd: Option<&str>, title: &str) -> bool {
         write_custom_title(session_id, cwd, title)
     }
+
+    /// Stop hook 的 `background_tasks`：CLI 自己任务表里还在跑 / 排队 / 转后台的项，什么都没有时是
+    /// 空数组（字段说明原文见 cli_text.rs 的 record:stop-hook-background-tasks）。每项 id 即任务 id，
+    /// 与 task-notification 的 task-id、transcript 启动回执里的 agentId / shell id 同值。
+    /// 子代理自己的 Stop（带 agent_id）不算：那是子代理的清单，不是主会话的。
+    fn stop_background_inventory(
+        &self,
+        payload: &serde_json::Value,
+    ) -> Option<(String, std::collections::HashSet<String>)> {
+        if payload.get("hook_event_name").and_then(|x| x.as_str()) != Some("Stop") {
+            return None;
+        }
+        if payload.get("agent_id").and_then(|x| x.as_str()).is_some_and(|s| !s.is_empty()) {
+            return None;
+        }
+        let session_id = payload.get("session_id").and_then(|x| x.as_str()).filter(|s| !s.is_empty())?;
+        let tasks = payload.get("background_tasks")?.as_array()?;
+        let in_flight = tasks
+            .iter()
+            .filter(|task| !task.get("status").and_then(|x| x.as_str()).is_some_and(is_terminal_task_status))
+            .filter_map(|task| task.get("id").and_then(|x| x.as_str()))
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .collect();
+        Some((session_id.to_string(), in_flight))
+    }
+}
+
+/// 明确的终态。CLI 只报在途项（2.1.337 程序文件里构造清单前先按「在途」过滤），这里再挡一道：
+/// 哪天它连已结束的也报进来，带终态的不算在跑。
+fn is_terminal_task_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "completed" | "complete" | "done" | "finished" | "success" | "succeeded" | "failed" | "error"
+            | "killed" | "stopped" | "cancelled" | "canceled" | "aborted" | "terminated" | "exited"
+            | "timed_out" | "expired"
+    )
 }
 
 /// 往会话 transcript 追加一条 custom-title 记录（与 Claude Code `/rename` 写入格式一致），
@@ -63,4 +100,38 @@ fn write_custom_title(session_id: &str, cwd: Option<&str>, title: &str) -> bool 
     let mut line = record.to_string();
     line.push('\n');
     f.write_all(line.as_bytes()).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn stop_background_inventory_reads_only_main_stop() {
+        let inv = |payload: serde_json::Value| TELEMETRY.stop_background_inventory(&payload);
+        // 字段形态取自 CC 2.1.337 程序文件里构造清单的函数：id/type/status/description，
+        // 后台命令另带 command，子代理另带 agent_type。
+        let (sid, ids) = inv(serde_json::json!({
+            "hook_event_name": "Stop",
+            "session_id": "s1",
+            "background_tasks": [
+                {"id": "a6e19629d0552878c", "type": "local_agent", "status": "running", "agent_type": "general-purpose"},
+                {"id": "baxnnnlvr", "type": "local_bash", "status": "running", "command": "gh run watch"},
+                {"id": "bdone0000", "type": "local_bash", "status": "completed"},
+            ],
+        }))
+        .unwrap();
+        assert_eq!(sid, "s1");
+        assert_eq!(ids, HashSet::from(["a6e19629d0552878c".to_string(), "baxnnnlvr".to_string()]));
+
+        // 空数组是「什么都不在跑」，要报出来。
+        let empty = inv(serde_json::json!({"hook_event_name": "Stop", "session_id": "s1", "background_tasks": []}));
+        assert!(empty.unwrap().1.is_empty());
+
+        // 没带字段（老版本）、子代理的 Stop、别的事件：都不当清单。
+        assert!(inv(serde_json::json!({"hook_event_name": "Stop", "session_id": "s1"})).is_none());
+        assert!(inv(serde_json::json!({"hook_event_name": "Stop", "session_id": "s1", "agent_id": "a1", "background_tasks": []})).is_none());
+        assert!(inv(serde_json::json!({"hook_event_name": "SubagentStop", "session_id": "s1", "background_tasks": []})).is_none());
+    }
 }
