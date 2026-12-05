@@ -41,6 +41,11 @@ describe("侧栏会话行的最后一句回复", () => {
         // 第一轮还没跑完：last_ai_text 要等回合结束才落库，只有你发的话。
         session(4, "delta", "running", { last_ai_text: null, last_user_text: "顺便把子任务的展示也看看" }),
         session(5, "epsilon", "running", { last_ai_text: null, last_user_text: "epsilon" }),
+        // 回合中途：落库的还是上一轮的话，transcript 现扫的 preview 已经是这一轮刚说的。
+        session(6, "zeta", "running", { last_ai_text: "上一轮的结论", preview: "正在拍改前截图" }),
+        // 不在跑：以落库的整句为准；落库缺失时用 preview。
+        session(7, "eta", "waiting", { last_ai_text: "整轮最后一句", preview: "截断的扫描结果" }),
+        session(8, "theta", "waiting", { last_ai_text: null, preview: "只有扫描结果" }),
       ])
       : Promise.resolve());
   });
@@ -81,6 +86,17 @@ describe("侧栏会话行的最后一句回复", () => {
     expect(delta.querySelector(".chat-sidebar-reply")?.textContent).toBe("你：顺便把子任务的展示也看看");
     const epsilon = await screen.findByRole("button", { name: /epsilon/ });
     expect(epsilon.querySelector(".chat-sidebar-reply")?.textContent).toBe("你：epsilon");
+  });
+
+  it("手机：运行中先显示 transcript 里 AI 刚说的话，不在跑的以落库的整句为准", async () => {
+    (globalThis as Record<string, unknown>)[REMOTE_FLAG] = true;
+    mount();
+    const cases: [string, string][] = [["zeta", "正在拍改前截图"], ["eta", "整轮最后一句"], ["theta", "只有扫描结果"]];
+    for (const [title, text] of cases) {
+      const row = await screen.findByRole("button", { name: new RegExp(`(^|[^a-z])${title}`) });
+      // 等待中的行前面带「等待输入 · 」，只核对回复本身。
+      expect(row.querySelector(".chat-sidebar-reply")?.textContent, title).toMatch(new RegExp(`${text}$`));
+    }
   });
 
   it("桌面：侧栏行不渲染回复", async () => {

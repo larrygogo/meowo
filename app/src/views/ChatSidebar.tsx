@@ -1135,11 +1135,15 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     // 目录已删的会话不挂（点进去也恢复不了，下面另有「目录已删除」）。
     const badgeCwd = item.cwd && !item.cwd_missing ? item.cwd : null;
     // 只有手机列表卡显示，桌面不白算这段清洗。
-    // last_ai_text 只在回合结束时落库：第一轮还没跑完的会话没有这一列，卡片上就空着（2026-12-05 用户：
-    // 「之前说会显示最近的一个消息，但是并没有显示」）。没有 AI 回复时退回你发的最后一句，前面标「你：」。
-    // 和标题一样也照样显示：第一轮里标题就取自这句话，隐藏的话第一轮的会话永远没有第二行（独立审查 redteam-1）；
-    // 标题只占一行、长句被截，第二行能把整句读完，极短的提问重复一次也比空着强。
-    const aiPreview = remoteUi() ? replyPreviewText(item.last_ai_text) : null;
+    // last_ai_text 只在回合结束时落库，运行中的会话第二行一直停在上一轮甚至空着（2026-12-05 用户：
+    // 「之前说会显示最近的一个消息，但是并没有显示」）。运行中先用 preview：列表接口每次现扫 transcript
+    // 得到的最近一条 AI 正文，回合中途说的话也在里面；不在跑的以落库的 last_ai_text 为准（Stop hook 给的
+    // 是整轮最后一句，比扫描截断的更完整），缺了再用 preview。
+    // 都没有时退回你发的最后一句，前面标「你：」。和标题一样也照样显示：第一轮里标题就取自这句话，
+    // 隐藏的话第一轮的会话永远没有第二行（独立审查 redteam-1）；标题只占一行、长句被截，第二行能把整句读完。
+    const aiPreview = !remoteUi() ? null : item.session.status === "running"
+      ? replyPreviewText(item.preview) ?? replyPreviewText(item.last_ai_text)
+      : replyPreviewText(item.last_ai_text) ?? replyPreviewText(item.preview);
     const userPreview = remoteUi() && !aiPreview ? replyPreviewText(item.last_user_text) : null;
     const replyPreview = aiPreview ?? (userPreview ? t.chat.sidebarYouSaid(userPreview) : null);
     // 手机列表卡的状态词：只给要你出手的几种（等待输入、待授权、出错），写在最后一句回复前面；运行中只靠圆点。
