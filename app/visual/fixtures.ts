@@ -417,7 +417,7 @@ export function groupedSessions(lang: "zh" | "en"): unknown[] {
   const zh = lang === "zh";
   const rows: [string, string, "running" | "waiting" | "ended", boolean, string | null, number][] = zh
     ? [
-      ["手机的设置页面还需要进一步优化，参考 Orca", "meowo", "running", true, "正在拍设置页的改前截图，接着对照 Orca 的分组设置。", 0],
+      ["手机的设置页面还需要进一步优化", "meowo", "running", true, "正在拍设置页的改前截图，接着把账号与用量拆成子页。", 0],
       ["手机上新建会话的界面还要再打磨", "meowo", "waiting", true, "还没合并：Windows 上挂了一条测试，我已经重跑，等它转绿就合并 #264。", 1],
       ["对话页不再显示别的会话的内容", "meowo", "ended", false, "已合并 #241。", 60],
       ["点长链接不再打开「文档」文件夹", "meowo", "ended", false, "已合并 #240。", 90],
@@ -429,7 +429,7 @@ export function groupedSessions(lang: "zh" | "en"): unknown[] {
       ["两件都做完了", "reverse-bot-gui", "ended", false, "两件都做完了。风险表的两格已经填上，#30 也关了。", 1500],
     ]
     : [
-      ["Polish the phone settings page, following Orca", "meowo", "running", true, "Taking before shots of the settings page, then comparing with Orca's grouped settings.", 0],
+      ["Polish the phone settings page", "meowo", "running", true, "Taking before shots of the settings page, then moving accounts and usage into subpages.", 0],
       ["The new-session screen on the phone needs more polish", "meowo", "waiting", true, "Not merged yet: one test failed on Windows. I reran it and will merge #264 once it's green.", 1],
       ["Chat no longer shows another session's content", "meowo", "ended", false, "Merged #241.", 60],
       ["Long links no longer open the Documents folder", "meowo", "ended", false, "Merged #240.", 90],
