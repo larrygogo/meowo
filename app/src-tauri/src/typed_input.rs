@@ -152,7 +152,7 @@ pub(crate) fn feed(db: &Path, session_id: i64, data: &str, composer: impl FnOnce
     if composer().is_none_or(|shown| !same_text(&shown, &line)) {
         return;
     }
-    if let Some(say) = meowo_reporter::lead::answer_typed_line(header.cwd.as_deref(), &header.cc_session_id, &line) {
+    if let Some(say) = meowo_reporter::lead::answer_typed_line(&header.cc_session_id, &line, &meowo_reporter::lead::publisher::path_beside(db)) {
         with(session_id, |t| t.save(&line, say, Instant::now()));
     }
 }

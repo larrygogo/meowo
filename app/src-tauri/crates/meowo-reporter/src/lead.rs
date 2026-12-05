@@ -19,6 +19,7 @@ mod reply;
 pub mod migrate;
 pub(crate) mod ownership;
 pub mod publication;
+pub mod publisher;
 
 use crate::hook_http;
 use serde_json::{json, Value};
@@ -78,7 +79,11 @@ fn run_inner(mode: &str, raw: &str, registry: &Path) -> Output {
     let data = Value::Object(data);
     let stdout = match mode {
         "session" => session(&data, registry),
-        "claim" => claim(&data, registry),
+        "claim" => {
+            // 发卡命令跑完：把卡绑到发出它的会话（终端作答只认本会话的卡，见 publisher）。
+            publisher::note(&data, &publisher::path_beside(registry));
+            claim(&data, registry)
+        }
         "stop" => stop(&data, registry),
         "guard" => guard::check(&data),
         "wait" => return wait(&data, registry, WAIT_POLL, WAIT_MAX),
@@ -1794,32 +1799,28 @@ enum Judged {
     Answer { task: PathBuf, gate: Box<LeadGateDto>, answer: LeadGateAnswerDto },
 }
 
-/// `registry` 为 None：只认会话 cwd 所在项目里、`.owner` 是这个会话的任务，不信登记表
-/// （App 写答复时用；登记表 agent 能改，曾被用来把任务认领到 leader 的另一个会话，redteam-3 P2b）。
-fn judge_terminal_reply(cwd: Option<&str>, sid: &str, text: &str, registry: Option<&Path>) -> Judged {
+/// 只看这个会话自己发出的卡（[`publisher`] 的绑定表 `store`），不看任务目录里 agent 能改的 `.owner`
+/// 和登记表：同项目另一个 agent 改 `.owner`、改登记表，都曾让 leader 的终端答复落到别人的卡上
+/// （redteam-3 P2b、redteam-6 P1）。leader 2026-12-05 定：一个会话的卡只盯着这个会话。
+fn judge_terminal_reply(sid: &str, text: &str, store: &Path) -> Judged {
     if sid.is_empty() || text.trim().is_empty() {
         return Judged::Ignore;
     }
-    let task = match registry {
-        Some(registry) => claimed_task(cwd, sid, registry),
-        None => {
-            // 同一会话名下挂着不止一张卡：分不清 leader 在答哪张，不记。`.owner` agent 能改，同项目另一个
-            // agent 把自己的任务挂到 leader 的会话上，曾让 leader 的「确认」落到劫持的卡上、自己的卡还挂着
-            // （redteam-6 P1）。
-            let tasks = cwd.map(|c| own_tasks(c, sid)).unwrap_or_default();
-            let pending: Vec<&PathBuf> = tasks.iter().filter(|t| read_gate(t).is_some_and(|g| g.status == "pending")).collect();
-            match pending.as_slice() {
-                [] => cwd.and_then(|c| own_task(c, sid)),
-                // 正好一张挂着：答它，不管哪个任务最近更新过。
-                [one] => Some((*one).clone()),
-                _ => return Judged::Ignore,
-            }
+    let cards = publisher::bound(sid, store);
+    let only = |status: &str| -> Option<(PathBuf, LeadGateDto)> {
+        match cards.iter().filter(|(_, g)| g.status == status).collect::<Vec<_>>().as_slice() {
+            [one] => Some((*one).clone()),
+            _ => None,
         }
     };
-    let Some(task) = task else {
-        return Judged::Ignore;
+    // 本会话同时挂着两张以上（在两个任务上各发了一张）：分不清在答哪张，不记，leader 去卡片上答。
+    let pending = cards.iter().filter(|(_, g)| g.status == "pending").count();
+    let picked = match pending {
+        0 => only("answered"),
+        1 => only("pending"),
+        _ => None,
     };
-    let Some(gate) = read_gate(&task) else {
+    let Some((task, gate)) = picked else {
         return Judged::Ignore;
     };
     let reply = reply::parse(&gate, text);
@@ -1871,8 +1872,9 @@ fn choice_words(gate: &LeadGateDto, choice: &str) -> String {
 /// 只在这里写：入口是 App 的按键流，agent 碰不到。hook 拿原话来核对的做法挡不住重放——
 /// leader 早先说过的「允许」，agent 发卡后自己调 `lead prompt` 就能拿去用（redteam-2 P1）。
 /// 按回车时判，也就答的是 leader 当时看到的那张卡，卡后来换了不会套到新卡上（redteam-2 P3）。
-pub fn answer_typed_line(cwd: Option<&str>, sid: &str, line: &str) -> Option<String> {
-    let Judged::Answer { task, gate, answer } = judge_terminal_reply(cwd, sid, line, None) else {
+/// `store` 是发卡会话绑定表（[`publisher::path_beside`]），只答这个会话自己发出的卡。
+pub fn answer_typed_line(sid: &str, line: &str, store: &Path) -> Option<String> {
+    let Judged::Answer { task, gate, answer } = judge_terminal_reply(sid, line, store) else {
         return None;
     };
     let text = line;
@@ -1920,8 +1922,14 @@ fn prompt(data: &Value, registry: &Path, submit: &dyn Fn(&hook_http::LeadReplyRe
     if sid.is_empty() || text.trim().is_empty() {
         return None;
     }
+    let store = publisher::path_beside(registry);
+    // 本会话没发过卡（或卡已换掉）：这句话与 Lead 无关，不问 App、不提示。
+    let cards = publisher::bound(sid, &store);
+    if cards.is_empty() {
+        return None;
+    }
     // 先问 App：按回车那一刻 App 已经替 leader 记了答复的话，关卡此时已是 answered，本地再判会误报「已经答过」。
-    if claimed_task(cwd, sid, registry).is_some() {
+    {
         let db = crate::db_path().unwrap_or_else(|| registry.with_file_name("board.db"));
         let req = hook_http::LeadReplyRequest {
             session: sid.to_owned(),
@@ -1930,10 +1938,7 @@ fn prompt(data: &Value, registry: &Path, submit: &dyn Fn(&hook_http::LeadReplyRe
             db: db.to_string_lossy().into_owned(),
         };
         if let hook_http::LeadReplyOutcome::Done(hook_http::LeadReplyResponse { verified: true, context: Some(say) }) = submit(&req) {
-            let Some(task) = claimed_task(cwd, sid, registry) else {
-                return Some(context(say));
-            };
-            let Some(g) = read_gate(&task).filter(|g| read(&task.join(TERMINAL_MARK)).trim() == g.id) else {
+            let Some((task, g)) = cards.into_iter().find(|(t, g)| read(&t.join(TERMINAL_MARK)).trim() == g.id) else {
                 return Some(context(say));
             };
             // wait 已经等过宽限、先送到了（agent 正忙、这句排队太久）：不再说一遍「刚记下」，免得重复执行
@@ -1949,7 +1954,7 @@ fn prompt(data: &Value, registry: &Path, submit: &dyn Fn(&hook_http::LeadReplyRe
             return Some(context(say));
         }
     }
-    match judge_terminal_reply(cwd, sid, text, Some(registry)) {
+    match judge_terminal_reply(sid, text, &store) {
         Judged::Ignore => None,
         Judged::Say(say) => Some(context(say)),
         Judged::Answer { gate, answer, .. } => Some(context(format!(

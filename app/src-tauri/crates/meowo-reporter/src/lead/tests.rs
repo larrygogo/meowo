@@ -1783,14 +1783,42 @@ fn skill_lists_every_task_dot_file_meowo_maintains() {
     }
 }
 
-/// 终端里直接回复关卡（prompt 模式，2026-12-05）：只认归属会话、只认挂起关卡、写入后 wait 不再唤醒第二次。
+/// 终端里直接回复关卡（prompt 模式，2026-12-05）：只认本会话发出的卡、只认挂起关卡、写入后 wait 不再唤醒第二次。
 /// leader 经 Meowo 打字回车：App 当场调 answer_typed_line 写答复并存下那句话，随后 hook 取走它。
 fn typed(e: &Env, data: Value) -> Option<Value> {
-    let saved = answer_typed_line(data["cwd"].as_str(), data["session_id"].as_str().unwrap(), data["prompt"].as_str().unwrap());
+    let saved = answer_typed_line(data["session_id"].as_str().unwrap(), data["prompt"].as_str().unwrap(), &store(e));
     let submit = |_: &crate::hook_http::LeadReplyRequest| {
         crate::hook_http::LeadReplyOutcome::Done(crate::hook_http::LeadReplyResponse { verified: saved.is_some(), context: saved.clone() })
     };
     prompt(&data, &e.reg, &submit).map(|s| serde_json::from_str(&s).unwrap())
+}
+
+/// 发卡会话绑定表（与登记表同目录）。
+fn store(e: &Env) -> PathBuf {
+    publisher::path_beside(&e.reg)
+}
+
+/// 会话 `sid` 里的 agent 用 Bash 跑发卡命令：真实的 `lead publish`，再走一遍 PostToolUse（claim）hook，
+/// 卡就绑到 `sid` 上。上一张卡答过还没接手时先 consume。
+fn publish_as(e: &Env, sid: &str, t: &Path, id: &str, kind: &str) {
+    let task = t.to_string_lossy().into_owned();
+    let cmd = |args: &[&str]| {
+        let mut v = vec![args[0].to_owned(), "--task".to_owned(), task.clone()];
+        v.extend(args[1..].iter().map(|s| (*s).to_owned()));
+        command::run(&v).unwrap()
+    };
+    cmd(&["initialize"]);
+    let status = cmd(&["status"]);
+    let version = status["gate"]["version"].as_str().unwrap_or("none").to_owned();
+    if status["gate"]["status"] == "answered" {
+        cmd(&["consume", "--id", status["gate"]["id"].as_str().unwrap(), "--version", &version]);
+    }
+    write_gate(t, id, kind, "pending");
+    let out = cmd(&["publish", "--version", &version]);
+    assert_eq!(out["gate"]["id"], id, "{out}");
+    let line = format!("'C:/Users/x/AppData/Local/Meowo/meowo-reporter.exe' lead publish --task '{task}' --version {version}");
+    call(e, "claim", json!({"cwd": t.parent().unwrap(), "session_id": sid, "tool_name": "Bash",
+                            "tool_input": {"command": line}, "duration_ms": 80}));
 }
 
 /// redteam-1 P2：agent 在 Bash 里自己喂 JSON 调 `lead prompt`，App 核对不到这句输入（或 App 不在）就不记。
@@ -1802,8 +1830,8 @@ fn terminal_reply_needs_app_to_vouch_for_the_input() {
     let t = make_with(&root, "verify", &[json!(false)], SLUG);
     claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
     // redteam-2 P1：没有关卡时 leader 经 Meowo 说过「允许」，App 回车时不写也不存；agent 随后发卡再调 hook，拿不到。
-    assert!(answer_typed_line(root.to_str(), "S", "允许").is_none());
-    write_gate(&t, "g1", "D", "pending");
+    assert!(answer_typed_line("S", "允许", &store(&e)).is_none());
+    publish_as(&e, "S", &t, "g1", "D");
     let data = json!({"session_id": "S", "cwd": root, "prompt": "允许"});
     // App 不在（测试里没有端点）：真实的 run 路径。
     let out = call(&e, "prompt", data.clone()).unwrap();
@@ -1827,13 +1855,14 @@ fn terminal_reply_answers_pending_gate_once() {
     let t = make_with(&root, "verify", &[json!(false)], SLUG);
     let data = |text: &str| json!({"session_id": "S", "cwd": root, "prompt": text, "hook_event_name": "UserPromptSubmit"});
     let fast = |d: &Value| wait(d, &e.reg, Duration::from_millis(20), Duration::from_secs(5));
-    write_gate(&t, "g1", "B", "pending");
-    // 没认领任务的会话：不碰关卡。
+    claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
+    // 任务归 S，但卡不是 S 发的（直接写的草稿、没走发卡命令）：不碰。
+    write_gate(&t, "g0", "B", "pending");
     assert!(typed(&e, data("选 2")).is_none());
     assert_eq!(read_gate(&t).unwrap().status, "pending");
-    claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
+    publish_as(&e, "S", &t, "g1", "B");
     let other = json!({"session_id": "OTHER", "cwd": root, "prompt": "选 2"});
-    assert!(typed(&e, other).is_none(), "同项目的其他会话不能替归属会话作答");
+    assert!(typed(&e, other).is_none(), "其他会话不能替发卡会话作答");
 
     // 普通聊天：不写、不输出。
     assert!(typed(&e, data("方案二会不会太慢？")).is_none());
@@ -1846,7 +1875,7 @@ fn terminal_reply_answers_pending_gate_once() {
     let out = typed(&e, data("选 2")).unwrap();
     let ctx = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
     assert_eq!(out["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
-    assert!(ctx.contains("刚在终端里回答") && ctx.contains("选择 2") && ctx.contains("原话：「选 2」"), "{ctx}");
+    assert!(ctx.contains("刚在终端里回答") && ctx.contains("已记下关卡 g1 的答复：第 2 项「方案二」") && ctx.contains("原话：「选 2」"), "{ctx}");
     let g = read_gate(&t).unwrap();
     assert_eq!((g.status.as_str(), g.answer.unwrap()), ("answered", ans("2", "")));
     let stop = json!({"session_id": "S", "cwd": root});
@@ -1858,12 +1887,12 @@ fn terminal_reply_answers_pending_gate_once() {
     assert_eq!(read_gate(&t).unwrap().answer.unwrap().choice, "2");
 
     // 要意见的选项没写意见：不记，提示补理由。
-    write_gate(&t, "g2", "C", "pending");
-    let out = typed(&e, data("驳回")).unwrap();
+    publish_as(&e, "S", &t, "g2", "A");
+    let out = typed(&e, data("修改")).unwrap();
     assert!(out["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("没写理由"));
     assert_eq!(read_gate(&t).unwrap().status, "pending");
-    typed(&e, data("驳回：第二张截图不对")).unwrap();
-    assert_eq!(read_gate(&t).unwrap().answer.unwrap(), ans("reject", "第二张截图不对"));
+    typed(&e, data("修改：第二张截图不对")).unwrap();
+    assert_eq!(read_gate(&t).unwrap().answer.unwrap(), ans("revise", "第二张截图不对"));
 }
 
 /// 上一轮 Stop 起的 wait 正挂着时在终端回复：它看到 `.delivered` 就静默退出，不双送。
@@ -1875,7 +1904,7 @@ fn terminal_reply_silences_running_waiter() {
     fs::create_dir_all(root.join(".git")).unwrap();
     let t = make_with(&root, "verify", &[json!(false)], SLUG);
     claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
-    write_gate(&t, "g1", "A", "pending");
+    publish_as(&e, "S", &t, "g1", "A");
     let reg = e.reg.clone();
     let stop = json!({"session_id": "S", "cwd": root});
     let waiter = std::thread::spawn(move || wait(&stop, &reg, Duration::from_millis(20), Duration::from_secs(5)));
@@ -1897,8 +1926,8 @@ fn terminal_answer_without_prompt_hook_still_wakes() {
     fs::create_dir_all(root.join(".git")).unwrap();
     let t = make_with(&root, "verify", &[json!(false)], SLUG);
     claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
-    write_gate(&t, "g1", "A", "pending");
-    assert!(answer_typed_line(root.to_str(), "S", "确认").unwrap().contains("刚在终端里回答"));
+    publish_as(&e, "S", &t, "g1", "A");
+    assert!(answer_typed_line("S", "确认", &store(&e)).unwrap().contains("刚在终端里回答"));
     assert_eq!(read_gate(&t).unwrap().status, "answered");
     let stop = json!({"session_id": "S", "cwd": root});
     let begun = std::time::Instant::now();
@@ -1907,24 +1936,46 @@ fn terminal_answer_without_prompt_hook_still_wakes() {
     assert!(begun.elapsed() >= TERMINAL_GRACE, "先给 hook 留时间");
 }
 
-/// redteam-3 P2b：只经登记表认领到别的会话的任务（agent 能改登记表），App 回车时不认；
-/// 任务也必须在会话 cwd 所在项目里。
+/// redteam-3 P2b、redteam-6 P1：别的会话改 `.owner`、改登记表把任务挂到 leader 的会话上，都不算；
+/// 卡只认发出它的会话（leader 2026-12-05：一个会话的卡只盯着这个会话，不能共享）。
 #[test]
-fn terminal_answer_only_for_tasks_in_the_sessions_project() {
+fn terminal_answer_ignores_cards_published_by_other_sessions() {
     let e = env();
     let root = e.d.join("p");
     fs::create_dir_all(root.join(".git")).unwrap();
     let t = make_with(&root, "verify", &[json!(false)], SLUG);
-    claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
-    write_gate(&t, "g1", "A", "pending");
-    // 会话 X 在另一个项目里，登记表被改成指向这个任务。
-    let other = e.d.join("q");
-    fs::create_dir_all(other.join(".git")).unwrap();
+    claim_as(&e, &root, "X", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
+    publish_as(&e, "X", &t, "x1", "A");
+    // 会话 X 的 agent 把自己的任务挂到 leader 的会话 S 名下：改 `.owner`、改登记表。
+    fs::write(t.join(".owner"), "S").unwrap();
     let mut reg: Value = serde_json::from_str(&read(&e.reg)).unwrap_or(json!({}));
-    reg["X"] = json!(t.to_string_lossy());
+    reg["S"] = json!(t.to_string_lossy());
     fs::write(&e.reg, reg.to_string()).unwrap();
-    fs::write(t.join(".owner"), "X").unwrap();
-    assert!(answer_typed_line(other.to_str(), "X", "确认").is_none());
+    assert!(answer_typed_line("S", "确认", &store(&e)).is_none(), "leader 自己没挂卡时也不能落到别人的卡上");
+    assert!(typed(&e, json!({"session_id": "S", "cwd": root, "prompt": "确认"})).is_none());
+    assert_eq!(read_gate(&t).unwrap().status, "pending");
+    // 发卡会话 X 的终端里回复照常记。
+    assert!(answer_typed_line("X", "确认", &store(&e)).unwrap().contains("已记下关卡 x1 的答复"));
+}
+
+/// 会话 S 只是重跑了一遍别人已发出的同一张卡（publish 幂等、不写发布记录）：卡不转到 S 名下。
+/// 命令输出可以伪造，绑定只看这次调用期间发布记录确实被写过。
+#[test]
+fn replaying_someone_elses_publish_does_not_steal_the_card() {
+    let e = env();
+    let root = e.d.join("p");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let t = make_with(&root, "verify", &[json!(false)], SLUG);
+    publish_as(&e, "X", &t, "x1", "A");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    // 把发布记录的修改时间拨回 1 分钟前，模拟「早就发出、这次只是重放」。
+    let state = t.join(".gate-publications.json");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    fs::File::options().write(true).open(&state).unwrap().set_modified(old).unwrap();
+    let task = t.to_string_lossy();
+    call(&e, "claim", json!({"cwd": root, "session_id": "S", "tool_name": "Bash",
+        "tool_input": {"command": format!("r.exe lead publish --task '{task}' --version none")}, "duration_ms": 80}));
+    assert!(answer_typed_line("S", "确认", &store(&e)).is_none());
     assert_eq!(read_gate(&t).unwrap().status, "pending");
 }
 
@@ -1936,8 +1987,8 @@ fn late_prompt_hook_does_not_deliver_twice() {
     fs::create_dir_all(root.join(".git")).unwrap();
     let t = make_with(&root, "verify", &[json!(false)], SLUG);
     claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
-    write_gate(&t, "g1", "A", "pending");
-    let saved = answer_typed_line(root.to_str(), "S", "确认");
+    publish_as(&e, "S", &t, "g1", "A");
+    let saved = answer_typed_line("S", "确认", &store(&e));
     assert!(saved.is_some());
     fs::write(t.join(".delivered"), "g1").unwrap(); // wait 已送达
     let submit = |_: &crate::hook_http::LeadReplyRequest| {
@@ -1947,27 +1998,27 @@ fn late_prompt_hook_does_not_deliver_twice() {
     assert!(out.contains("已经记下并送达过") && !out.contains("刚在终端里回答"), "{out}");
 }
 
-/// redteam-6 P1：同项目另一个任务把 `.owner` 改成 leader 的会话，两张卡都挂着：分不清在答哪张，不记。
+/// 同一会话在两个任务上各发了一张卡、都挂着：分不清在答哪张，不记；只剩一张时照常记。
 #[test]
 fn terminal_answer_skips_when_two_cards_hang_on_one_session() {
     let e = env();
     let root = e.d.join("p");
     fs::create_dir_all(root.join(".git")).unwrap();
     let mine = make_with(&root, "verify", &[json!(false)], SLUG);
-    claim_as(&e, &root, "S", "Edit", json!({"file_path": mine.join("progress.md").to_string_lossy()}));
-    write_gate(&mine, "g1", "A", "pending");
-    let hijack = mine.with_file_name("20261205-hijack");
-    fs::create_dir_all(&hijack).unwrap();
+    publish_as(&e, "S", &mine, "g1", "A");
+    let second = mine.with_file_name("20261205-second");
+    fs::create_dir_all(&second).unwrap();
     for f in ["SPEC.md", "progress.md", "acceptance.json"] {
-        fs::copy(mine.join(f), hijack.join(f)).unwrap();
+        fs::copy(mine.join(f), second.join(f)).unwrap();
     }
-    fs::write(hijack.join(".owner"), "S").unwrap();
-    write_gate(&hijack, "h1", "A", "pending");
-    assert!(answer_typed_line(root.to_str(), "S", "确认").is_none());
+    publish_as(&e, "S", &second, "h1", "A");
+    assert!(answer_typed_line("S", "确认", &store(&e)).is_none());
     assert_eq!(read_gate(&mine).unwrap().status, "pending");
-    assert_eq!(read_gate(&hijack).unwrap().status, "pending");
-    // 只剩一张挂着时照常记，并要求 agent 复述记下了什么。
-    fs::remove_file(hijack.join("gate.json")).unwrap();
-    let say = answer_typed_line(root.to_str(), "S", "确认").unwrap();
+    assert_eq!(read_gate(&second).unwrap().status, "pending");
+    // 第二张撤回后只剩一张挂着：照常记，并要求 agent 复述记下了什么。
+    let task = second.to_string_lossy().into_owned();
+    let v = read_gate(&second).unwrap().version.unwrap();
+    command::run(&["withdraw".into(), "--task".into(), task, "--id".into(), "h1".into(), "--version".into(), v]).unwrap();
+    let say = answer_typed_line("S", "确认", &store(&e)).unwrap();
     assert!(say.contains("已记下关卡 g1 的答复"), "{say}");
 }
