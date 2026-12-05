@@ -79,6 +79,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
   const textRef = useRef<HTMLTextAreaElement>(null);
   // 打开即可打字：九成场景目录已按最近一次预填好，第一步就是写第一句话。
   // 手机不抢焦点：一聚焦就弹软键盘盖住半屏，而手机上第一步多半是点项目或换 Agent（旧浮层复核同理）。
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在打开时聚焦一次，之后不随宽度变化重来
   useEffect(() => { if (!phone) textRef.current?.focus(); }, []);
 
   useEffect(() => {
