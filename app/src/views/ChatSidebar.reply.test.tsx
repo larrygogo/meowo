@@ -74,13 +74,13 @@ describe("侧栏会话行的最后一句回复", () => {
     }
   });
 
-  it("手机：还没有 AI 回复时退回你发的最后一句，和标题一样就不重复", async () => {
+  it("手机：还没有 AI 回复时退回你发的最后一句，和标题一样也显示（第一轮标题就取自它）", async () => {
     (globalThis as Record<string, unknown>)[REMOTE_FLAG] = true;
     mount();
     const delta = await screen.findByRole("button", { name: /delta/ });
     expect(delta.querySelector(".chat-sidebar-reply")?.textContent).toBe("你：顺便把子任务的展示也看看");
     const epsilon = await screen.findByRole("button", { name: /epsilon/ });
-    expect(epsilon.querySelector(".chat-sidebar-reply")).toBeNull();
+    expect(epsilon.querySelector(".chat-sidebar-reply")?.textContent).toBe("你：epsilon");
   });
 
   it("桌面：侧栏行不渲染回复", async () => {

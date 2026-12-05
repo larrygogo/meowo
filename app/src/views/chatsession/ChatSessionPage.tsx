@@ -133,7 +133,8 @@ export function ChatSessionPage(props: Props) {
     turnRunning: journal.turnRunning,
     turnRunningRef: journal.turnRunningRef,
     onError: (message, fallback) => setSendError(message, fallback ? { actions: [fallback] } : null),
-    reopenFallback: props.onForkToTerminal && chatUi?.fork && !remoteUi()
+    // 手机上同样给：远程桥已放行 continue_in_terminal，转过去是手机的终端画面（2026-12-05）。
+    reopenFallback: props.onForkToTerminal && chatUi?.fork
       ? { label: t.chat.continueInTerminal, run: () => { setSendError(""); props.onForkToTerminal?.(); } }
       : null,
   });

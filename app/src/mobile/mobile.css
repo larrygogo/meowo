@@ -1629,3 +1629,13 @@ body.remote-ui .remote-session-list .chat-sidebar-continue { height: 22px; margi
 .remote-settings-subpage .remote-usage-refresh { width: 40px; height: 40px; border-radius: var(--radius-full); color: var(--cc-text); }
 /* 工作区行里的状态词与工作区名同一字号（13），只换颜色。 */
 body.remote-ui .remote-session-list .chat-sidebar-metaline .chat-sidebar-reply-status { font-size: 13px; line-height: inherit; }
+/* 状态词并进工作区行只在手机列表里做；宽屏远程页的侧栏同桌面，只用圆点（独立审查 redteam-1：
+   宽屏侧栏多出一个比标题还大的「待处理」，且有回复的行没有，前后不一致）。 */
+.chat-sidebar-metaline .chat-sidebar-reply-status,
+.chat-sidebar-metaline .chat-sidebar-status-sep { display: none; }
+.remote-session-list .chat-sidebar-metaline .chat-sidebar-reply-status,
+.remote-session-list .chat-sidebar-metaline .chat-sidebar-status-sep { display: inline; }
+/* 宽屏小面板里的子页：面板顶栏已写 Agent 名字，小节头不再重复（手机整屏子页同样处理）。 */
+.remote-settings-panel .remote-settings-pagebar ~ .remote-settings-card .remote-usage-logo,
+.remote-settings-panel .remote-settings-pagebar ~ .remote-settings-card .remote-usage-name { display: none; }
+.remote-settings-panel:has(> .remote-settings-pagebar) .remote-usage-head { position: absolute; top: 6px; right: 8px; min-height: 40px; gap: 4px; }

@@ -1136,11 +1136,12 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     const badgeCwd = item.cwd && !item.cwd_missing ? item.cwd : null;
     // 只有手机列表卡显示，桌面不白算这段清洗。
     // last_ai_text 只在回合结束时落库：第一轮还没跑完的会话没有这一列，卡片上就空着（2026-12-05 用户：
-    // 「之前说会显示最近的一个消息，但是并没有显示」）。没有 AI 回复时退回你发的最后一句，前面标「你：」；
-    // 和标题一样就不重复（标题本来就取自第一句话）。
+    // 「之前说会显示最近的一个消息，但是并没有显示」）。没有 AI 回复时退回你发的最后一句，前面标「你：」。
+    // 和标题一样也照样显示：第一轮里标题就取自这句话，隐藏的话第一轮的会话永远没有第二行（独立审查 redteam-1）；
+    // 标题只占一行、长句被截，第二行能把整句读完，极短的提问重复一次也比空着强。
     const aiPreview = remoteUi() ? replyPreviewText(item.last_ai_text) : null;
     const userPreview = remoteUi() && !aiPreview ? replyPreviewText(item.last_user_text) : null;
-    const replyPreview = aiPreview ?? (userPreview && userPreview !== item.task_title?.trim() ? t.chat.sidebarYouSaid(userPreview) : null);
+    const replyPreview = aiPreview ?? (userPreview ? t.chat.sidebarYouSaid(userPreview) : null);
     // 手机列表卡的状态词：只给要你出手的几种（等待输入、待授权、出错），写在最后一句回复前面；运行中只靠圆点。
     // 原来状态词单占标题右侧，「运行中 / 后台运行中」把标题挤成半句（2026-12-05 用户截图）。
     const attentionWord = remoteUi() && selectedIds.size === 0 && (awaitingApproval || (showDot && (tone === "waiting" || tone === "pending" || tone === "error")))
@@ -1354,7 +1355,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
           {/* 摘要位自己订阅结果（SidebarGitBadgeSlot），回来时不重渲染整张列表。 */}
           {(dir && groupMode !== "dir" ? (
             <span className="chat-sidebar-metaline">
-              {statusInMeta && <>{statusWord}<span className="chat-sidebar-meta" aria-hidden="true">·</span></>}
+              {statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}
               <span className="chat-sidebar-meta" data-tip={item.cwd ?? undefined}>{dir}</span>
               {badgeCwd && <SidebarGitBadgeSlot store={gitBadges} cwd={badgeCwd} />}
               {goneTag}
@@ -1362,12 +1363,12 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
           ) : groupMode === "dir" && worktreeNameOf(item) ? (
             /* 包 5：按工作区分组时 worktree 会话归在原项目的组里，组内标出它开在哪个 worktree。 */
             <span className="chat-sidebar-metaline">
-              {statusInMeta && <>{statusWord}<span className="chat-sidebar-meta" aria-hidden="true">·</span></>}
+              {statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}
               <span className="chat-sidebar-wt" data-testid="sidebar-worktree-tag" data-tip={t.wtnew.tagTip(worktreeNameOf(item)!)}>{worktreeNameOf(item)}</span>
               {badgeCwd && <SidebarGitBadgeSlot store={gitBadges} cwd={badgeCwd} />}
               {goneTag}
             </span>
-          ) : goneTag && <span className="chat-sidebar-metaline">{statusInMeta && <>{statusWord}<span className="chat-sidebar-meta" aria-hidden="true">·</span></>}{goneTag}</span>)}
+          ) : goneTag && <span className="chat-sidebar-metaline">{statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}{goneTag}</span>)}
         </span>
         {/* 右侧：时间（对照 Kimi 的紧凑「3d」），等待中换成「已等待 X」警示色；悬停时让位给「⋯」。
             旧库/合成数据可能缺 last_event_at：NaN 会让 Intl 直接抛错炸掉整棵侧栏，缺失时不显示。 */}
