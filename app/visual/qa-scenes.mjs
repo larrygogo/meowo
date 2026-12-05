@@ -175,6 +175,8 @@ export const QA_SHOTS = [
   { name: "qa-edits-open", scene: "flow-images-edits", size: [1100, 1800], sel: ".chat-tool", steps: [...OPEN_FOLDS, ["tick", 400], ["eval", "document.querySelectorAll('details.chat-tool').forEach(d => { d.open = true; })"], ["tick", 400], ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"], ["tick", 200]] },
   { name: "qa-m-edits", page: "mobile", scene: "mobile-images-edits", size: PHONE, sel: ".chat-tool", steps: [...OPEN_FOLDS, ["tick", 600]] },
   { name: "qa-m-edits-open", page: "mobile", scene: "mobile-images-edits", size: [375, 1600], sel: ".chat-tool", steps: [...OPEN_FOLDS, ["tick", 600], ["eval", "document.querySelectorAll('details.chat-tool').forEach(d => { d.open = true; })"], ["tick", 400], ["eval", "document.querySelector('.chat-scroll').scrollTop = 0"], ["tick", 200]] },
+  // CLI 会话没在跑：两个按钮同高同宽，主次只靠填色区分。
+  { name: "qa-m-cli-ended", page: "mobile", scene: "mobile-cli", params: "ended=1", size: PHONE, sel: ".chat-remote-cli-ended button", steps: [["tick", 800]] },
   { name: "qa-m-attach", page: "mobile", scene: "mobile-images-main", size: PHONE, steps: [["tick", 600], ["eval", "(document.querySelector('.chat-user-bubble.has-attachments')||document.querySelector('.chat-message.is-user')).scrollIntoView({ block: 'center' })"], ["tick", 200]] },
   // 工具回执里的截图：缩略图直接露在工具行下，不用展开。
   { name: "qa-browser-receipt", scene: "flow-browser-receipt", sel: ".chat-tool-media img" },
