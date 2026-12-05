@@ -357,8 +357,24 @@ pub(crate) fn managed_terminal_pending_launch(
         })
 }
 
+/// 前端（终端按键、对话框、手机）往托管终端写输入。只有这条入口算 leader 亲手输入，记进
+/// typed_input 给 Lead 终端答复核对来源；App 自己生成的文字（PR 唤醒等）走 [`write_pty`]，不记。
 #[tauri::command]
 pub(crate) async fn write_managed_terminal(
+    state: State<'_, super::AppState>,
+    session_id: i64,
+    data: String,
+) -> Result<(), String> {
+    let ptys = state.ptys.clone();
+    write_pty(state, session_id, data.clone()).await?;
+    if let Some(board) = ptys.board_id(session_id) {
+        crate::typed_input::feed(board, &data);
+    }
+    Ok(())
+}
+
+/// 往托管终端写输入，不记作用户输入。
+pub(crate) async fn write_pty(
     state: State<'_, super::AppState>,
     session_id: i64,
     data: String,

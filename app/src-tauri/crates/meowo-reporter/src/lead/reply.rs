@@ -13,6 +13,9 @@ use meowo_protocol::ipc::{LeadGateAnswerDto, LeadGateDto};
 pub(crate) enum Reply {
     /// 不是答复：照常进对话，什么都不写。
     None,
+    /// 开头是答复词，但后面的话让意思拿不准（「通过，不行」「选 2 不行」「确认 一下进度」）：不记，
+    /// 请 leader 单独再回一句。`label` 是认出的答复词。
+    Unsure { label: String },
     /// 是答复，选项需要意见但没写。`label` 是认出的答复词，用来提示 leader 怎么补。
     NeedsNote { label: String },
     Answer(LeadGateAnswerDto),
@@ -38,78 +41,108 @@ fn needs_note(kind: &str, choice: &str) -> bool {
     matches!((kind, choice), ("A", "revise") | ("C", "reject") | ("Q", "other"))
 }
 
-const SEPARATORS: &[char] = &[' ', '\t', '\n', '\r', '：', ':', '，', ',', '、', '-', '—', '\u{3000}'];
-const TRAILING: &[char] = &['。', '.', '!', '！', '~', '～'];
+/// 「不」的一方：认错了代价小（不会签掉验收、放行花钱的事），意见可以用空格引出（「驳回 截图不对」）。
+fn negative(choice: &str) -> bool {
+    matches!(choice, "revise" | "reject" | "deny")
+}
 
-/// `text` 以 `word` 开头且后面是结尾或分隔符：返回去掉分隔符的余下部分（意见）。
+/// 引出意见的明确分隔符。只有空格不算：「通过 不了」「确认 一下进度」都是空格接着别的话。
+const STRONG: &[char] = &['：', ':', '，', ',', '、', '；', ';', '\n', '\r'];
+const SPACES: &[char] = &[' ', '\t', '\u{3000}'];
+const TRAILING: &[char] = &['。', '.', '!', '！', '~', '～'];
+/// 意见以这些开头：答复词其实是半句话（「通过 吗」「拒绝 不了」「确认 一下」「通过 还是 驳回」）。
+const HEDGE_START: &[&str] = &["不", "没", "别", "吗", "呢", "么", "嘛", "了", "一下", "还是", "的", "得", "能", "可以"];
+/// 同意类答复的意见里出现这些：意思可能反过来（「通过，不行」「选 2，不对还是 1」），宁可不记。
+const DOUBT: &[&str] = &["吗", "呢", "么", "嘛", "还是", "不行", "不了", "不要", "不对", "不好", "不能", "不可能", "不用", "别", "等等", "等一下", "算了"];
+
+/// `text` 以 `word` 开头且后面是结尾或分隔符：返回余下部分（未去分隔符）。
 fn after_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
     let head = text.get(..word.len())?;
     if !head.eq_ignore_ascii_case(word) {
         return None;
     }
     let rest = &text[word.len()..];
-    if !rest.is_empty() && !rest.starts_with(SEPARATORS) {
+    if !rest.is_empty() && !rest.starts_with(STRONG) && !rest.starts_with(SPACES) {
         return None; // 「通过这个方案」：答复词后面直接接了别的字，不是答复
     }
-    Some(rest.trim_start_matches(SEPARATORS).trim())
+    Some(rest)
 }
 
-fn answer(kind: &str, choice: &str, note: &str, label: &str) -> Reply {
+/// 答复词 + 余下部分 → 判定。`whole_only`：英文词、单字选项只认整句（「no, I mean…」「a lot of…」）。
+fn judge(kind: &str, choice: &str, rest: &str, label: &str, whole_only: bool) -> Reply {
+    let note = rest.trim_start_matches(|c| STRONG.contains(&c) || SPACES.contains(&c)).trim();
+    if !note.is_empty() {
+        if whole_only {
+            return Reply::None;
+        }
+        let strong = rest.trim_start_matches(SPACES).starts_with(STRONG);
+        let unsure = HEDGE_START.iter().any(|h| note.starts_with(h))
+            || (!negative(choice) && (!strong || DOUBT.iter().any(|d| note.contains(d))))
+            // 「其他」是自由作答，空格后面多半是在聊别的（「其他 问题我们晚点聊」）。
+            || (choice == "other" && !strong);
+        if unsure {
+            return Reply::Unsure { label: label.to_owned() };
+        }
+    }
     if needs_note(kind, choice) && note.is_empty() {
         return Reply::NeedsNote { label: label.to_owned() };
     }
     Reply::Answer(LeadGateAnswerDto { choice: choice.to_owned(), note: note.to_owned() })
 }
 
-/// B、Q：「选 2」「2」「方案2」按卡片上的顺序（从 1 数）；也认选项 id 和选项名。Q 另认「其他 + 意见」。
+fn whole_only(word: &str) -> bool {
+    word.is_ascii() || word.chars().count() < 2
+}
+
+/// B、Q：「选 2」「2」「方案2」按卡片上的顺序（从 1 数）；也认选项 id 和选项名。Q 另认「其他：意见」。
 fn option_reply(gate: &LeadGateDto, text: &str) -> Reply {
-    let digits_from = |s: &str| -> Option<(usize, String)> {
-        let prefixed = ["选择", "选", "方案", "第"].iter().find_map(|p| s.strip_prefix(p));
-        let s = prefixed.unwrap_or(s).trim_start();
+    let digits = || -> Option<(usize, &str, bool)> {
+        let prefixed = ["选择", "选", "方案", "第"].iter().find_map(|p| text.strip_prefix(p));
+        let s = prefixed.unwrap_or(text).trim_start();
         let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
         if end == 0 {
             return None;
         }
         let n: usize = s[..end].parse().ok()?;
         let rest = s[end..].trim_start_matches(['个', '项', '号']);
-        // 没有「选 / 方案 / 第」前缀的数字只认整句：「2 天后再说」「1 个问题」不是在选方案。
-        if prefixed.is_none() && !rest.trim().is_empty() {
+        if !rest.is_empty() && !rest.starts_with(STRONG) && !rest.starts_with(SPACES) {
             return None;
         }
-        if !rest.is_empty() && !rest.starts_with(SEPARATORS) {
-            return None;
-        }
-        Some((n, rest.trim_start_matches(SEPARATORS).trim().to_owned()))
+        Some((n, rest, prefixed.is_some()))
     };
-    if let Some((n, note)) = digits_from(text) {
+    if let Some((n, rest, prefixed)) = digits() {
+        // 没有「选 / 方案 / 第」前缀的数字只认整句：「2 天后再说」「1 个问题」不是在选方案。
+        if !prefixed && !rest.trim().is_empty() {
+            return Reply::None;
+        }
         return match gate.options.get(n.wrapping_sub(1)) {
-            Some(option) => answer(&gate.kind, &option.id, &note, &option.label),
+            Some(option) => judge(&gate.kind, &option.id, rest, &format!("选 {n}"), false),
             None => Reply::None,
         };
     }
     // 先比长的：选项名可能互为前缀。
-    let mut named: Vec<(&str, &str, &str)> = gate.options.iter()
-        .flat_map(|o| [(o.id.as_str(), o.id.as_str(), o.label.as_str()), (o.label.as_str(), o.id.as_str(), o.label.as_str())])
+    let mut named: Vec<(&str, &str)> = gate.options.iter()
+        .flat_map(|o| [(o.id.as_str(), o.id.as_str()), (o.label.as_str(), o.id.as_str())])
         // 纯数字的 id（agent 常写 "1"/"2"）只走上面的序号规则，否则「2 天后再说」会被当成选 2。
-        .filter(|(word, _, _)| !word.trim().is_empty() && !word.chars().all(|c| c.is_ascii_digit()))
+        .filter(|(word, _)| !word.trim().is_empty() && !word.chars().all(|c| c.is_ascii_digit()))
         .collect();
-    named.sort_by_key(|(word, _, _)| std::cmp::Reverse(word.len()));
-    for (word, id, label) in named {
-        if let Some(note) = after_word(text, word) {
-            return answer(&gate.kind, id, note, label);
+    named.sort_by_key(|(word, _)| std::cmp::Reverse(word.len()));
+    for (word, id) in named {
+        if let Some(rest) = after_word(text, word) {
+            return judge(&gate.kind, id, rest, word, whole_only(word));
         }
     }
     if gate.kind == "Q" && !gate.options.iter().any(|o| o.id == "other") {
         for word in ["其他", "其它", "other"] {
-            if let Some(note) = after_word(text, word) {
-                return answer("Q", "other", note, word);
+            if let Some(rest) = after_word(text, word) {
+                return judge("Q", "other", rest, word, false);
             }
         }
     }
     Reply::None
 }
 
-/// 把 leader 的一句话解读成对 `gate` 的答复。只对挂起的关卡调用。
+/// 把 leader 的一句话解读成对 `gate` 的答复。
 pub(crate) fn parse(gate: &LeadGateDto, text: &str) -> Reply {
     let text = text.trim().trim_end_matches(TRAILING).trim();
     // 太长的是在聊别的；带问号的是在问，不是在答。
@@ -122,8 +155,8 @@ pub(crate) fn parse(gate: &LeadGateDto, text: &str) -> Reply {
     }
     words.sort_by_key(|(word, _)| std::cmp::Reverse(word.len()));
     for (word, choice) in words {
-        if let Some(note) = after_word(text, word) {
-            return answer(&gate.kind, choice, note, word);
+        if let Some(rest) = after_word(text, word) {
+            return judge(&gate.kind, choice, rest, word, word.is_ascii());
         }
     }
     Reply::None
@@ -175,6 +208,42 @@ mod tests {
         assert_eq!(parse(&gate("A"), "要改"), Reply::NeedsNote { label: "要改".into() });
         assert_eq!(parse(&gate("C"), "驳回 截图第二张不对"), ok("reject", "截图第二张不对"));
         assert_eq!(parse(&gate("C"), "通过，下次注意文案"), ok("accept", "下次注意文案"));
+        assert_eq!(parse(&gate("C"), "驳回：截图不对"), ok("reject", "截图不对"));
+    }
+
+    /// redteam-1 P1 实测被认成同意的句子：一律不记（拿不准或不是答复）。
+    #[test]
+    fn 否定和半句话不当同意() {
+        let not_answer = |g: &str, t: &str| !matches!(parse(&gate(g), t), Reply::Answer(_));
+        for t in ["通过，不行", "通过 不了，还得改", "通过 是不可能的", "接受 不了这种质量", "通过 还是 驳回 你先给我讲讲区别",
+                  "通过 吗", "accept the risk later, first tell me what changed"] {
+            assert!(not_answer("C", t), "C {t}");
+        }
+        for t in ["确认 一下现在做到哪了", "Confirm the build first then ping me"] {
+            assert!(not_answer("A", t), "A {t}");
+        }
+        for t in ["完成了 吗", "done reading, now explain", "拒绝 不了", "允许，等等"] {
+            assert!(not_answer("D", t), "D {t}");
+        }
+        for t in ["方案 2 不行，还是 1 吧", "选 2 不行", "第 1，2 都不要", "放后端 和 放前端 都不好", "back 一下，先别做"] {
+            assert!(not_answer("B", t), "B {t}");
+        }
+        assert!(not_answer("Q", "其他 问题我们晚点聊"));
+        assert_eq!(parse(&gate("C"), "通过，不行"), Reply::Unsure { label: "通过".into() });
+        assert_eq!(parse(&gate("B"), "选 2 不行"), Reply::Unsure { label: "选 2".into() });
+    }
+
+    #[test]
+    fn 英文和单字选项只认整句() {
+        let opt = |id: &str, label: &str| serde_json::from_value::<LeadGateOptionDto>(serde_json::json!({"id": id, "label": label, "detail": ""})).unwrap();
+        let mut q = gate("Q");
+        q.options = vec![opt("yes", "是"), opt("no", "否"), opt("a", "甲方案")];
+        assert_eq!(parse(&q, "是"), ok("yes", ""));
+        assert_eq!(parse(&q, "no"), ok("no", ""));
+        assert_eq!(parse(&q, "是，这样的，我先说一下背景"), Reply::None);
+        assert_eq!(parse(&q, "no, I mean the other thing"), Reply::None);
+        assert_eq!(parse(&q, "a lot of people asked me about this"), Reply::None);
+        assert_eq!(parse(&q, "甲方案：但要加缓存"), ok("a", "但要加缓存"));
     }
 
     #[test]

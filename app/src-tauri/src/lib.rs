@@ -1,4 +1,5 @@
 mod account;
+mod typed_input;
 mod agent_launch;
 mod acp;
 mod agent_state_rules;

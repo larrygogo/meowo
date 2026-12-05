@@ -20,6 +20,7 @@ pub mod migrate;
 pub(crate) mod ownership;
 pub mod publication;
 
+use crate::hook_http;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -81,7 +82,7 @@ fn run_inner(mode: &str, raw: &str, registry: &Path) -> Output {
         "stop" => stop(&data, registry),
         "guard" => guard::check(&data),
         "wait" => return wait(&data, registry, WAIT_POLL, WAIT_MAX),
-        "prompt" => prompt(&data, registry),
+        "prompt" => prompt(&data, registry, &|req| hook_http::post_lead_reply(req, Path::new(&req.db))),
         _ => None,
     };
     Output {
@@ -1770,59 +1771,133 @@ pub fn wait(
     out
 }
 
-/// 终端里直接回复关卡（Claude Code 的 UserPromptSubmit，见 lead/reply.rs）。
-/// 只处理本会话认领的任务里挂起的关卡；认不出是答复就什么都不输出，那句话照常进对话。
-/// 认出后先记 `.delivered` 再写答复：后台的 wait 看到它就不再唤醒第二次（同一答复不双送）。
-fn prompt(data: &Value, registry: &Path) -> Option<String> {
-    let text = data.get("prompt").and_then(Value::as_str)?;
-    let sid = data.get("session_id").and_then(Value::as_str).unwrap_or("");
+/// leader 在终端里的一句话对当前关卡意味着什么（reporter 判一遍决定要不要找 App；App 核对过输入后
+/// 再从头判一遍才写，不信请求里带来的任何判定）。
+enum Judged {
+    Ignore,
+    /// 不写答复，只把这句话告诉 agent。
+    Say(String),
+    Answer { task: PathBuf, gate: Box<LeadGateDto>, answer: LeadGateAnswerDto },
+}
+
+fn judge_terminal_reply(cwd: Option<&str>, sid: &str, text: &str, registry: &Path) -> Judged {
     if sid.is_empty() || text.trim().is_empty() {
-        return None;
+        return Judged::Ignore;
     }
-    let cwd = data.get("cwd").and_then(Value::as_str);
-    let task = claimed_task(cwd, sid, registry)?;
-    let gate = read_gate(&task)?;
-    let context = |text: String| json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}).to_string();
+    let Some(task) = claimed_task(cwd, sid, registry) else {
+        return Judged::Ignore;
+    };
+    let Some(gate) = read_gate(&task) else {
+        return Judged::Ignore;
+    };
+    let reply = reply::parse(&gate, text);
     if gate.status != "pending" {
         // 卡片上已答过、agent 还没 consume 时，leader 又在终端回一句像答复的话：不覆盖，但要说清，
         // 免得 agent 把这句当成新决定（SPEC T5）。consumed 之后就是普通聊天，不再提。
-        let earlier = gate.answer.as_ref().filter(|_| gate.status == "answered")?;
-        return match reply::parse(&gate, text) {
-            reply::Reply::None => None,
-            _ => Some(context(format!(
+        let Some(earlier) = gate.answer.as_ref().filter(|_| gate.status == "answered") else {
+            return Judged::Ignore;
+        };
+        return match reply {
+            reply::Reply::None => Judged::Ignore,
+            _ => Judged::Say(format!(
                 "[lead] 关卡 {}（{}）已经答过（选 {}），leader 这句终端回复没有再记成答复，以已记下的为准。若 leader 想改主意，请他明说，由你发新卡；不要自己替 leader 作答。",
                 gate.id, gate.title, earlier.choice
-            ))),
+            )),
         };
     }
-    match reply::parse(&gate, text) {
-        reply::Reply::None => None,
-        reply::Reply::NeedsNote { label } => Some(context(format!(
-            "[lead] leader 这句话像是要「{label}」关卡 {}（{}），但没写理由，所以没有记下答复，关卡仍在等。请提醒 leader 按「{label} 理由」再回复一次（例：{label} 第二张截图不对），或在 Meowo 的关卡卡片上作答。不要自己替 leader 作答。",
+    match reply {
+        reply::Reply::None => Judged::Ignore,
+        reply::Reply::Unsure { label } => Judged::Say(format!(
+            "[lead] leader 这句话开头像是在答关卡 {}（{}）的「{label}」，但后面的话让意思拿不准，所以没有记成答复，关卡仍在等。先按普通对话回应；如果 leader 是要「{label}」，请他单独回一句「{label}」（带意见写成「{label}：意见」），或在 Meowo 的关卡卡片上作答。不要自己替 leader 作答。",
             gate.id, gate.title
-        ))),
-        reply::Reply::Answer(answer) => {
-            let delivered = task.join(".delivered");
-            let before = read(&delivered);
-            let _ = std::fs::write(&delivered, &gate.id);
-            match answer_gate_checked(&task, &gate.id, &answer, gate.version.as_deref()) {
-                Ok(()) => {
-                    let answered = read_gate(&task).unwrap_or(gate);
-                    Some(context(answer_message(&task, &answered).replacen("已在 Meowo 里回答", "刚在终端里回答", 1)))
-                }
-                Err(reason) => {
-                    // 没写成：撤回送达标记，卡片作答时 wait 照常唤醒。
-                    if read(&delivered).trim() == gate.id {
-                        let _ = std::fs::write(&delivered, before);
-                    }
-                    Some(context(format!(
-                        "[lead] leader 在终端里回复了关卡 {}（选 {}），但没能记下：{reason}。关卡可能已在卡片上答过或已换成新卡。按 Lead 技能先用 reporter 的 status 查当前关卡再告诉 leader；不要自己改 gate.json 或替 leader 作答。",
-                        gate.id, answer.choice
-                    )))
-                }
+        )),
+        reply::Reply::NeedsNote { label } => Judged::Say(format!(
+            "[lead] leader 这句话像是要「{label}」关卡 {}（{}），但没写理由，所以没有记下答复，关卡仍在等。请提醒 leader 按「{label}：理由」再回复一次（例：{label}：第二张截图不对），或在 Meowo 的关卡卡片上作答。不要自己替 leader 作答。",
+            gate.id, gate.title
+        )),
+        reply::Reply::Answer(answer) => Judged::Answer { task, gate: Box::new(gate), answer },
+    }
+}
+
+/// 选项在卡片上的说法：B、Q 给「第 N 项「名称」（id）」，A/C/D 的固定选项就是 id 本身。
+/// 只回 id 时 agent 会和 leader 的原话「选 2」对不上而起疑（redteam-1 P3）。
+fn choice_words(gate: &LeadGateDto, choice: &str) -> String {
+    match gate.options.iter().position(|o| o.id == choice) {
+        Some(i) => format!("第 {} 项「{}」（id {choice}）", i + 1, gate.options[i].label),
+        None => choice.to_owned(),
+    }
+}
+
+/// App 核对过「这句话是 leader 刚在 Meowo 里亲手输入的」之后调用：从头判定，是答复就写，返回给 agent 的话。
+pub fn commit_terminal_reply(cwd: Option<&str>, sid: &str, text: &str, registry: &Path) -> Option<String> {
+    let (task, gate, answer) = match judge_terminal_reply(cwd, sid, text, registry) {
+        Judged::Ignore => return None,
+        Judged::Say(say) => return Some(say),
+        Judged::Answer { task, gate, answer } => (task, gate, answer),
+    };
+    // 先标「已送达」再写：写成的同一刻，正在轮询的 wait 看到的就是「已答且已送达」，静默退出，不再送一次。
+    let delivered = task.join(".delivered");
+    let before = read(&delivered);
+    let _ = std::fs::write(&delivered, &gate.id);
+    match answer_gate_checked(&task, &gate.id, &answer, gate.version.as_deref()) {
+        Ok(()) => {
+            let answered = read_gate(&task).unwrap_or(*gate);
+            let words = choice_words(&answered, &answer.choice);
+            Some(format!(
+                "{} 选的是{words}；leader 在终端里的原话：「{}」。",
+                answer_message(&task, &answered).replacen("已在 Meowo 里回答", "刚在终端里回答", 1),
+                text.trim()
+            ))
+        }
+        Err(reason) => {
+            // 没写成：撤回送达标记，卡片作答时 wait 照常唤醒。
+            if read(&delivered).trim() == gate.id {
+                let _ = std::fs::write(&delivered, before);
             }
+            Some(format!(
+                "[lead] leader 在终端里回复了关卡 {}（{}），但没能记下：{reason}。关卡可能已在卡片上答过或已换成新卡。按 Lead 技能先用 reporter 的 status 查当前关卡再告诉 leader；不要自己改 gate.json 或替 leader 作答。",
+                gate.id, choice_words(&gate, &answer.choice)
+            ))
         }
     }
+}
+
+/// UserPromptSubmit：leader 在终端里回复挂起的关卡（lead/reply.rs）。
+///
+/// 这里**不写答复**：`lead prompt` 是普通命令，agent 在自己的 Bash 里也能喂一段 JSON 调它
+/// （redteam-1 P2 实测伪造成功）。认出是答复后交给 App：App 记着经它写进托管终端的输入
+/// （终端按键、对话框、手机），核对这句话确实是 leader 刚输入的，才写答复。App 不在、或不是在
+/// Meowo 里输入的（外部终端），就不记，请 leader 去卡片上作答。
+fn prompt(data: &Value, registry: &Path, submit: &dyn Fn(&hook_http::LeadReplyRequest) -> hook_http::LeadReplyOutcome) -> Option<String> {
+    let text = data.get("prompt").and_then(Value::as_str)?;
+    let sid = data.get("session_id").and_then(Value::as_str).unwrap_or("");
+    let cwd = data.get("cwd").and_then(Value::as_str);
+    let context = |text: String| json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}).to_string();
+    let (gate, answer) = match judge_terminal_reply(cwd, sid, text, registry) {
+        Judged::Ignore => return None,
+        Judged::Say(say) => return Some(context(say)),
+        Judged::Answer { gate, answer, .. } => (gate, answer),
+    };
+    let db = crate::db_path().unwrap_or_else(|| registry.with_file_name("board.db"));
+    let req = hook_http::LeadReplyRequest {
+        session: sid.to_owned(),
+        cwd: cwd.map(str::to_owned),
+        prompt: text.to_owned(),
+        db: db.to_string_lossy().into_owned(),
+    };
+    let unverified = || format!(
+        "[lead] leader 这句话像是在答关卡 {}（{}），但 Meowo 没能核实它是 leader 刚在 Meowo 里亲手输入的（只认 Meowo 的终端、对话框和手机里输入的，且 Meowo 要开着），所以没有记下，关卡仍在等。请 leader 在 Meowo 的关卡卡片上作答，或在 Meowo 的终端里再回一次。不要自己替 leader 作答。",
+        gate.id, choice_words(&gate, &answer.choice)
+    );
+    let say = match submit(&req) {
+        hook_http::LeadReplyOutcome::Done(r) if r.verified => r.context?,
+        hook_http::LeadReplyOutcome::Done(_) | hook_http::LeadReplyOutcome::Unreachable => unverified(),
+        hook_http::LeadReplyOutcome::Lost => format!(
+            "[lead] leader 在终端里回复了关卡 {}（{}），交给 Meowo 记录时没等到回音，可能已经记下。按 Lead 技能先用 reporter 的 status 查当前关卡再继续；不要自己替 leader 作答。",
+            gate.id, choice_words(&gate, &answer.choice)
+        ),
+    };
+    Some(context(say))
 }
 
 #[cfg(test)]

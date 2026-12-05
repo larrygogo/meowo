@@ -1784,6 +1784,40 @@ fn skill_lists_every_task_dot_file_meowo_maintains() {
 }
 
 /// 终端里直接回复关卡（prompt 模式，2026-12-05）：只认归属会话、只认挂起关卡、写入后 wait 不再唤醒第二次。
+/// 终端答复走「App 核对过输入」的路径：submit 直接调 App 那一侧会调的 commit_terminal_reply。
+fn typed(e: &Env, data: Value) -> Option<Value> {
+    let submit = |req: &crate::hook_http::LeadReplyRequest| {
+        crate::hook_http::LeadReplyOutcome::Done(crate::hook_http::LeadReplyResponse {
+            verified: true,
+            context: commit_terminal_reply(req.cwd.as_deref(), &req.session, &req.prompt, &e.reg),
+        })
+    };
+    prompt(&data, &e.reg, &submit).map(|s| serde_json::from_str(&s).unwrap())
+}
+
+/// redteam-1 P2：agent 在 Bash 里自己喂 JSON 调 `lead prompt`，App 核对不到这句输入（或 App 不在）就不记。
+#[test]
+fn terminal_reply_needs_app_to_vouch_for_the_input() {
+    let e = env();
+    let root = e.d.join("p");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let t = make_with(&root, "verify", &[json!(false)], SLUG);
+    claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
+    write_gate(&t, "g1", "D", "pending");
+    let data = json!({"session_id": "S", "cwd": root, "prompt": "允许"});
+    // App 不在（测试里没有端点）：真实的 run 路径。
+    let out = call(&e, "prompt", data.clone()).unwrap();
+    assert!(out.to_string().contains("没能核实"), "{out}");
+    // App 在，但这句不是经 Meowo 输入的。
+    let refuse = |_: &crate::hook_http::LeadReplyRequest| {
+        crate::hook_http::LeadReplyOutcome::Done(crate::hook_http::LeadReplyResponse::default())
+    };
+    let out = prompt(&data, &e.reg, &refuse).unwrap();
+    assert!(out.contains("没能核实"), "{out}");
+    assert_eq!(read_gate(&t).unwrap().status, "pending");
+    assert!(read(&t.join(".delivered")).is_empty());
+}
+
 #[test]
 fn terminal_reply_answers_pending_gate_once() {
     use std::time::Duration;
@@ -1795,19 +1829,19 @@ fn terminal_reply_answers_pending_gate_once() {
     let fast = |d: &Value| wait(d, &e.reg, Duration::from_millis(20), Duration::from_secs(5));
     write_gate(&t, "g1", "B", "pending");
     // 没认领任务的会话：不碰关卡。
-    assert!(call(&e, "prompt", data("选 2")).is_none());
+    assert!(typed(&e, data("选 2")).is_none());
     assert_eq!(read_gate(&t).unwrap().status, "pending");
     claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
     let other = json!({"session_id": "OTHER", "cwd": root, "prompt": "选 2"});
-    assert!(call(&e, "prompt", other).is_none(), "同项目的其他会话不能替归属会话作答");
+    assert!(typed(&e, other).is_none(), "同项目的其他会话不能替归属会话作答");
 
     // 普通聊天：不写、不输出。
-    assert!(call(&e, "prompt", data("方案二会不会太慢？")).is_none());
-    assert!(call(&e, "prompt", data("2 天后再说")).is_none());
+    assert!(typed(&e, data("方案二会不会太慢？")).is_none());
+    assert!(typed(&e, data("2 天后再说")).is_none());
     assert_eq!(read_gate(&t).unwrap().status, "pending");
 
     // 认出答复：写入，告诉 agent 已答复；wait 不再唤醒第二次。
-    let out = call(&e, "prompt", data("选 2，先上线再说")).unwrap();
+    let out = typed(&e, data("选 2，先上线再说")).unwrap();
     let ctx = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
     assert_eq!(out["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
     assert!(ctx.contains("刚在终端里回答") && ctx.contains("选择 2") && ctx.contains("先上线再说"), "{ctx}");
@@ -1816,17 +1850,17 @@ fn terminal_reply_answers_pending_gate_once() {
     let stop = json!({"session_id": "S", "cwd": root});
     assert_eq!(fast(&stop).exit, 0, "答复已随那句话进了本回合，Stop 的 wait 不再送一次");
     // 已答过：终端再回复不覆盖。
-    let out = call(&e, "prompt", data("选 1")).unwrap();
+    let out = typed(&e, data("选 1")).unwrap();
     assert!(out.to_string().contains("已经答过（选 2）"), "{out}");
-    assert!(call(&e, "prompt", data("顺便看看列表")).is_none(), "不像答复的照常聊天");
+    assert!(typed(&e, data("顺便看看列表")).is_none(), "不像答复的照常聊天");
     assert_eq!(read_gate(&t).unwrap().answer.unwrap().choice, "2");
 
     // 要意见的选项没写意见：不记，提示补理由。
     write_gate(&t, "g2", "C", "pending");
-    let out = call(&e, "prompt", data("驳回")).unwrap();
+    let out = typed(&e, data("驳回")).unwrap();
     assert!(out["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("没写理由"));
     assert_eq!(read_gate(&t).unwrap().status, "pending");
-    call(&e, "prompt", data("驳回：第二张截图不对")).unwrap();
+    typed(&e, data("驳回：第二张截图不对")).unwrap();
     assert_eq!(read_gate(&t).unwrap().answer.unwrap(), ans("reject", "第二张截图不对"));
 }
 
@@ -1844,7 +1878,7 @@ fn terminal_reply_silences_running_waiter() {
     let stop = json!({"session_id": "S", "cwd": root});
     let waiter = std::thread::spawn(move || wait(&stop, &reg, Duration::from_millis(20), Duration::from_secs(5)));
     std::thread::sleep(Duration::from_millis(100));
-    let out = call(&e, "prompt", json!({"session_id": "S", "cwd": root, "prompt": "确认"}));
+    let out = typed(&e, json!({"session_id": "S", "cwd": root, "prompt": "确认"}));
     assert!(out.is_some());
     let woke = waiter.join().unwrap();
     assert_eq!(woke.exit, 0, "已在终端里送达，挂着的 wait 不再唤醒");
