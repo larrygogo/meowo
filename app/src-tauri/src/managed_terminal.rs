@@ -357,20 +357,21 @@ pub(crate) fn managed_terminal_pending_launch(
         })
 }
 
-/// 前端（终端按键、对话框、手机）往托管终端写输入。只有这条入口算 leader 亲手输入，记进
-/// typed_input 给 Lead 终端答复核对来源；App 自己生成的文字（PR 唤醒等）走 [`write_pty`]，不记。
+/// 前端（终端按键、对话框、手机）往托管终端写输入。只有这条入口算 leader 亲手输入：按回车的行交给
+/// typed_input 判断是不是在答 Lead 关卡；App 自己生成的文字（PR 唤醒等）走 [`write_pty`]，不算。
 #[tauri::command]
 pub(crate) async fn write_managed_terminal(
     state: State<'_, super::AppState>,
     session_id: i64,
     data: String,
 ) -> Result<(), String> {
-    let ptys = state.ptys.clone();
-    write_pty(state, session_id, data.clone()).await?;
-    if let Some(board) = ptys.board_id(session_id) {
-        crate::typed_input::feed(board, &data);
+    // 先判再写：hook 进程起来要几十毫秒，答复得在 Claude Code 收到这一行、触发 UserPromptSubmit 之前写好。
+    if let Some(board) = state.ptys.board_id(session_id) {
+        let db = state.db_path.clone();
+        let typed = data.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || crate::typed_input::feed(&db, board, &typed)).await;
     }
-    Ok(())
+    write_pty(state, session_id, data).await
 }
 
 /// 往托管终端写输入，不记作用户输入。

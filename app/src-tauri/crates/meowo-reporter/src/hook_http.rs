@@ -70,9 +70,9 @@ pub enum Outcome {
     Lost,
 }
 
-/// Lead 终端答复（lead/reply.rs）：reporter 认出 leader 在终端里回了关卡，交给 App 核对这句话确实是
-/// leader 刚在 Meowo 里亲手输入的（App 记着经它写进托管终端的按键），核对通过才由 App 写答复。
-/// reporter 自己不写：`lead prompt` 是普通命令，agent 在 Bash 里也能调（redteam-1 P2 实测伪造成功）。
+/// Lead 终端答复（lead/reply.rs）：leader 经 Meowo 在托管终端里按回车时，App 当场判定并写答复
+/// （`lead::answer_typed_line`），把要告诉 agent 的话按「会话 + 这一行」存着；UserPromptSubmit hook
+/// 拿 prompt 原文来取。这个接口**只读**：agent 也拿得到 token，调它最多取走一句话，写不了答复。
 pub const LEAD_REPLY_PATH: &str = "/lead/reply";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -81,7 +81,7 @@ pub struct LeadReplyRequest {
     /// CLI 的会话 id（Claude Code 的 session_id）。
     pub session: String,
     pub cwd: Option<String>,
-    /// hook 收到的用户输入原文。App 拿它比对自己记下的按键，再从头判一遍答复，不信 reporter 的判定。
+    /// hook 收到的用户输入原文，用来找 App 在回车时存下的那句话。
     pub prompt: String,
     pub db: String,
 }
@@ -89,9 +89,9 @@ pub struct LeadReplyRequest {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeadReplyResponse {
-    /// 这句话确实是 leader 刚在 Meowo 里输入的。
+    /// App 在 leader 按回车时为这句话记过答复。
     pub verified: bool,
-    /// 核对通过后写答复的结果，原样作为 hook 的 additionalContext 交给 agent。
+    /// 记答复的结果，原样作为 hook 的 additionalContext 交给 agent。
     pub context: Option<String>,
 }
 
@@ -104,7 +104,7 @@ pub enum LeadReplyOutcome {
     Lost,
 }
 
-/// 把终端答复交给 App 核对并写入。端点发现与 [`post`] 相同。
+/// 向 App 取回回车时记答复的结果。端点发现与 [`post`] 相同。
 pub fn post_lead_reply(req: &LeadReplyRequest, db: &Path) -> LeadReplyOutcome {
     let Ok(body) = serde_json::to_string(req) else {
         return LeadReplyOutcome::Unreachable;
@@ -121,9 +121,8 @@ pub fn post_lead_reply(req: &LeadReplyRequest, db: &Path) -> LeadReplyOutcome {
     LeadReplyOutcome::Unreachable
 }
 
-/// App 侧：`typed` 回答「这个看板会话最近有没有经 Meowo 输入过这句话」（并消费掉那条记录）。
-/// 通过才写答复；写什么由 [`crate::lead::commit_terminal_reply`] 从头判定。
-pub fn serve_lead_reply(db: &Path, body: &str, typed: impl FnOnce(i64, &str) -> bool) -> (u16, String) {
+/// App 侧：`take` 取走这个看板会话为这句话存下的结果（App 回车时写答复后存的）。
+pub fn serve_lead_reply(db: &Path, body: &str, take: impl FnOnce(i64, &str) -> Option<String>) -> (u16, String) {
     let Ok(req) = serde_json::from_str::<LeadReplyRequest>(body) else {
         return (400, "{}".into());
     };
@@ -135,12 +134,8 @@ pub fn serve_lead_reply(db: &Path, body: &str, typed: impl FnOnce(i64, &str) -> 
     };
     let board = store.find_session_id_pub(&req.session).ok().flatten();
     drop(store);
-    let verified = board.is_some_and(|sid| typed(sid, &req.prompt));
-    let context = verified.then(|| {
-        let registry = db.parent().unwrap_or(Path::new(".")).join("lead-sessions.json");
-        crate::lead::commit_terminal_reply(req.cwd.as_deref(), &req.session, &req.prompt, &registry)
-    });
-    let reply = LeadReplyResponse { verified, context: context.flatten() };
+    let context = board.and_then(|sid| take(sid, &req.prompt));
+    let reply = LeadReplyResponse { verified: context.is_some(), context };
     (200, serde_json::to_string(&reply).unwrap_or_else(|_| "{}".into()))
 }
 

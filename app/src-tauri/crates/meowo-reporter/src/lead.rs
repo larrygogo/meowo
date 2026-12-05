@@ -1828,13 +1828,17 @@ fn choice_words(gate: &LeadGateDto, choice: &str) -> String {
     }
 }
 
-/// App 核对过「这句话是 leader 刚在 Meowo 里亲手输入的」之后调用：从头判定，是答复就写，返回给 agent 的话。
-pub fn commit_terminal_reply(cwd: Option<&str>, sid: &str, text: &str, registry: &Path) -> Option<String> {
-    let (task, gate, answer) = match judge_terminal_reply(cwd, sid, text, registry) {
-        Judged::Ignore => return None,
-        Judged::Say(say) => return Some(say),
-        Judged::Answer { task, gate, answer } => (task, gate, answer),
+/// App 在 leader 经 Meowo 按下回车的那一刻调用（typed_input.rs）：这一行是对当时挂着的关卡的答复，
+/// 就写答复，返回要告诉 agent 的话（随后由 UserPromptSubmit hook 取走）。不是答复返回 None。
+///
+/// 只在这里写：入口是 App 的按键流，agent 碰不到。hook 拿原话来核对的做法挡不住重放——
+/// leader 早先说过的「允许」，agent 发卡后自己调 `lead prompt` 就能拿去用（redteam-2 P1）。
+/// 按回车时判，也就答的是 leader 当时看到的那张卡，卡后来换了不会套到新卡上（redteam-2 P3）。
+pub fn answer_typed_line(cwd: Option<&str>, sid: &str, line: &str, registry: &Path) -> Option<String> {
+    let Judged::Answer { task, gate, answer } = judge_terminal_reply(cwd, sid, line, registry) else {
+        return None;
     };
+    let text = line;
     // 先标「已送达」再写：写成的同一刻，正在轮询的 wait 看到的就是「已答且已送达」，静默退出，不再送一次。
     let delivered = task.join(".delivered");
     let before = read(&delivered);
@@ -1862,42 +1866,41 @@ pub fn commit_terminal_reply(cwd: Option<&str>, sid: &str, text: &str, registry:
     }
 }
 
-/// UserPromptSubmit：leader 在终端里回复挂起的关卡（lead/reply.rs）。
+/// UserPromptSubmit：把 leader 在终端里答关卡的结果告诉 agent（lead/reply.rs）。
 ///
 /// 这里**不写答复**：`lead prompt` 是普通命令，agent 在自己的 Bash 里也能喂一段 JSON 调它
-/// （redteam-1 P2 实测伪造成功）。认出是答复后交给 App：App 记着经它写进托管终端的输入
-/// （终端按键、对话框、手机），核对这句话确实是 leader 刚输入的，才写答复。App 不在、或不是在
-/// Meowo 里输入的（外部终端），就不记，请 leader 去卡片上作答。
+/// （redteam-1 P2 实测伪造成功）。答复由 App 在 leader 按回车时写（[`answer_typed_line`]），
+/// 这里只向 App 取回那句「已记下」；App 没记（不在、或是在 Meowo 外的终端里输入的），就本地判一遍，
+/// 像答复的告诉 agent 没记下、请 leader 去卡片或在 Meowo 的终端里再答。
 fn prompt(data: &Value, registry: &Path, submit: &dyn Fn(&hook_http::LeadReplyRequest) -> hook_http::LeadReplyOutcome) -> Option<String> {
     let text = data.get("prompt").and_then(Value::as_str)?;
     let sid = data.get("session_id").and_then(Value::as_str).unwrap_or("");
     let cwd = data.get("cwd").and_then(Value::as_str);
     let context = |text: String| json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}).to_string();
-    let (gate, answer) = match judge_terminal_reply(cwd, sid, text, registry) {
-        Judged::Ignore => return None,
-        Judged::Say(say) => return Some(context(say)),
-        Judged::Answer { gate, answer, .. } => (gate, answer),
-    };
-    let db = crate::db_path().unwrap_or_else(|| registry.with_file_name("board.db"));
-    let req = hook_http::LeadReplyRequest {
-        session: sid.to_owned(),
-        cwd: cwd.map(str::to_owned),
-        prompt: text.to_owned(),
-        db: db.to_string_lossy().into_owned(),
-    };
-    let unverified = || format!(
-        "[lead] leader 这句话像是在答关卡 {}（{}），但 Meowo 没能核实它是 leader 刚在 Meowo 里亲手输入的（只认 Meowo 的终端、对话框和手机里输入的，且 Meowo 要开着），所以没有记下，关卡仍在等。请 leader 在 Meowo 的关卡卡片上作答，或在 Meowo 的终端里再回一次。不要自己替 leader 作答。",
-        gate.id, choice_words(&gate, &answer.choice)
-    );
-    let say = match submit(&req) {
-        hook_http::LeadReplyOutcome::Done(r) if r.verified => r.context?,
-        hook_http::LeadReplyOutcome::Done(_) | hook_http::LeadReplyOutcome::Unreachable => unverified(),
-        hook_http::LeadReplyOutcome::Lost => format!(
-            "[lead] leader 在终端里回复了关卡 {}（{}），交给 Meowo 记录时没等到回音，可能已经记下。按 Lead 技能先用 reporter 的 status 查当前关卡再继续；不要自己替 leader 作答。",
+    if sid.is_empty() || text.trim().is_empty() {
+        return None;
+    }
+    // 先问 App：按回车那一刻 App 已经替 leader 记了答复的话，关卡此时已是 answered，本地再判会误报「已经答过」。
+    if claimed_task(cwd, sid, registry).is_some() {
+        let db = crate::db_path().unwrap_or_else(|| registry.with_file_name("board.db"));
+        let req = hook_http::LeadReplyRequest {
+            session: sid.to_owned(),
+            cwd: cwd.map(str::to_owned),
+            prompt: text.to_owned(),
+            db: db.to_string_lossy().into_owned(),
+        };
+        if let hook_http::LeadReplyOutcome::Done(hook_http::LeadReplyResponse { verified: true, context: Some(say) }) = submit(&req) {
+            return Some(context(say));
+        }
+    }
+    match judge_terminal_reply(cwd, sid, text, registry) {
+        Judged::Ignore => None,
+        Judged::Say(say) => Some(context(say)),
+        Judged::Answer { gate, answer, .. } => Some(context(format!(
+            "[lead] leader 这句话像是在答关卡 {}（{}），但没有记下，关卡仍在等：终端答复只在 leader 于 Meowo 的终端、对话框或手机里按回车时由 Meowo 当场记下（Meowo 要开着）。这句不是这样来的，或输入时混进了别的按键。请 leader 在 Meowo 的关卡卡片上作答，或在 Meowo 的终端里单独再回一次。不要自己替 leader 作答。",
             gate.id, choice_words(&gate, &answer.choice)
-        ),
-    };
-    Some(context(say))
+        ))),
+    }
 }
 
 #[cfg(test)]

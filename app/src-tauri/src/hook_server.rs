@@ -126,8 +126,8 @@ fn log_handled(body: &str, code: u16) {
     eprintln!("[hook-server] POST {} {provider} {event} → {code}", hook_http::PATH);
 }
 
-/// Lead 终端答复：核对这句话确实是 leader 刚经 Meowo 输入的（typed_input），通过才写答复。
-/// token 同 `/hook`——agent 的 Bash 也拿得到它，所以真正的凭据是 typed_input 里那一行，不是 token。
+/// Lead 终端答复：hook 取回 leader 按回车时 App 已经写好的答复结果（typed_input）。只读：
+/// token 同 `/hook`，agent 的 Bash 也拿得到，所以这里不能有写答复的能力。
 async fn lead_reply(State(ctx): State<Ctx>, headers: HeaderMap, body: String) -> (StatusCode, String) {
     let ok = headers
         .get(hook_http::HEADER_TOKEN)
@@ -292,7 +292,7 @@ mod tests {
         assert_eq!(reply.session_id, store.find_session_id_pub("s-axum").unwrap());
         assert!(reply.session_id.is_some());
 
-        // Lead 终端答复：这句话没经 Meowo 输入过就不认；输入过的认一次。
+        // Lead 终端答复：App 没在回车时为这句话记过答复就取不到；记过的取一次。
         let lead = hook_http::LeadReplyRequest {
             session: "s-axum".into(),
             cwd: None,
@@ -304,9 +304,12 @@ mod tests {
             other => panic!("应由 App 处理：{other:?}"),
         };
         assert!(!verified(), "agent 自己发的请求：没有对应的输入");
-        crate::typed_input::feed(reply.session_id.unwrap(), "允许\r");
+        // 回车时没有挂起的关卡：不写也不存，事后发卡再取也取不到（redteam-2 P1 的重放）。
+        crate::typed_input::feed(&db, reply.session_id.unwrap(), "允许\r");
+        assert!(!verified());
+        crate::typed_input::save_for_test(reply.session_id.unwrap(), "允许", "已记下");
         assert!(verified());
-        assert!(!verified(), "同一行输入只能证明一次");
+        assert!(!verified(), "只取一次");
 
         // 超过上限的请求体被 axum 拒掉（4xx），reporter 退回本地。
         let huge = format!(r#"{{"hook_event_name":"Notification","session_id":"s-axum","message":"{}"}}"#, "x".repeat(hook_http::MAX_BODY));
