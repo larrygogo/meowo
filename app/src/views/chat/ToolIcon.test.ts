@@ -70,7 +70,7 @@ describe("toolGlyph", () => {
 
 describe("toolTally", () => {
   it("Meowo 浏览器工具算浏览器，五家名字形态同一个结果", () => {
-    for (const tool of ["mcp__meowo__browser_open", "browser_click", "mcp__meowo__browser_snapshot"]) expect(toolTally("other", tool)).toBe("browser");
+    for (const tool of ["mcp__meowo__browser_open", "browser_click", "mcp__meowo__browser_snapshot", "mcp__meowo__browser_screenshot"]) expect(toolTally("other", tool)).toBe("browser");
   });
 
   it("第三方 MCP 工具算集成；Meowo 自己的其它工具与非 MCP 工具仍是其他", () => {

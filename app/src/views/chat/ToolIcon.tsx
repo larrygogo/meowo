@@ -73,7 +73,8 @@ export function toolTally(kind: ToolKind, name: string): ToolTally {
   if (kind !== "other") return kind;
   const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
   const segment = mcp?.[2] ?? name;
-  if (OTHER_GLYPH[segment] === icGlobe) return "browser";
+  // 网页截图换了图片图标，但仍是面板浏览器的一步：按名字前缀归「浏览器」，不落进「其他」。
+  if (OTHER_GLYPH[segment] === icGlobe || segment.startsWith("browser_")) return "browser";
   if (mcp && mcp[1] !== "meowo") return "mcp";
   return kind;
 }
