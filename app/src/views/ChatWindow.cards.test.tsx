@@ -142,6 +142,33 @@ describe("审批卡在对话窗里：五家同一套", () => {
     await waitFor(() => expect(delivered(id)).toEqual([DELIVERY[name].deny]));
   });
 
+  // 用户 2026-12-04：卡片挡住对话，要能暂时收起。broker 卡没有「仅收起」，给「暂时收起」；收起后看不见卡，
+  // Esc 与数字键都不能替用户作答；展开后按钮照常。屏幕通道已有「仅收起」，不再叠一个。
+  it.each(CARDS.slice(0, 2))("%s：暂时收起后 Esc、数字键都不作答，展开回到原卡", async (_name, id, open) => {
+    await open(id);
+    await screen.findByRole("button", { name: "允许一次" });
+    fireEvent.click(screen.getByRole("button", { name: "暂时收起" }));
+    const card = document.querySelector(".chat-approval-overlay .chat-approval")!;
+    expect(card.classList.contains("is-folded")).toBe(true);
+    adapter.box().blur();
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "1" });
+    const input = adapter.box();
+    input.focus();
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(delivered(id)).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: /Agent 请求权限.*展开/ }));
+    expect(card.classList.contains("is-folded")).toBe(false);
+  });
+
+  it.each(CARDS.slice(2))("%s：屏幕通道只有「仅收起」，没有第二个收起", async (_name, id, open) => {
+    await open(id);
+    await screen.findByRole("button", { name: "允许一次" });
+    expect(screen.queryByRole("button", { name: "暂时收起" })).toBeNull();
+  });
+
   it.each(CARDS)("%s：空输入框里的 Esc 同样是两段式拒绝", async (name, id, open) => {
     await open(id);
     await screen.findByRole("button", { name: "拒绝" });

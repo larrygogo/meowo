@@ -14,7 +14,7 @@ import { formatBackendError } from "../../i18n/errors";
 import { useVisibleInterval } from "../../hooks/useVisibleInterval";
 import { ChatMarkdown } from "../ChatMarkdown";
 import { LeadDecisions, LeadProgress } from "./LeadNotes";
-import { ApprovalCard } from "./ApprovalCard";
+import { ApprovalCard, type ApprovalFold } from "./ApprovalCard";
 import { useTablist } from "../useTablist";
 import { Icon } from "../../icons/Icon";
 import { icCircle, icClock, icFlag, icMinus, icSidebarRight } from "../../icons/glyphs.chat";
@@ -483,12 +483,14 @@ function LeadStaleNotice({ stale, revision }: { stale: ReturnType<typeof staleRe
   );
 }
 
-export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: {
+export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo, fold }: {
   cwd: string;
   gate: LeadGateDto;
   onAnswered: () => void;
   onStale?: () => void;
   returnFocusTo?: RefObject<HTMLElement | null>;
+  /// 停靠在输入框上方的那张给「暂时收起」；侧边面板里的不给，面板本身能关。
+  fold?: ApprovalFold;
 }) {
   const t = useT();
   const direct = DIRECT_KINDS.has(gate.kind);
@@ -579,7 +581,7 @@ export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: 
     ));
   }
   return (
-    <ApprovalCard returnFocusTo={returnFocusTo} className={"lead-gate-card" + (direct ? " is-direct" : "")} title={`${kindLabel} · ${gate.title}`} actions={actions}>
+    <ApprovalCard returnFocusTo={returnFocusTo} className={"lead-gate-card" + (direct ? " is-direct" : "")} title={`${kindLabel} · ${gate.title}`} actions={actions} fold={fold}>
       {gate.kind === "C" && !gate.review && (
         <div className="lead-gate-error" role="status">{formatBackendError("lead/review_reissue", t.locale)}</div>
       )}

@@ -32,7 +32,7 @@ import { useShowWhenReady } from "../useShowWhenReady";
 import { reduceChatEvents } from "../chat/reducer";
 import { journalCalls, journalConversationLines, journalRecentTexts, journalShowsAnything, journalTurnCalls } from "./chatsession/journalFacts";
 import { useJournal } from "./chatsession/useJournal";
-import { ApprovalCard } from "./chat/ApprovalCard";
+import { ApprovalCard, type ApprovalFold } from "./chat/ApprovalCard";
 import { ApprovalRequestCard } from "./chat/ApprovalRequestCard";
 import { TerminalPromptCard, TerminalQuestionCard } from "./chat/TerminalRequestCards";
 import { approvalCardModel, cardBadge, cardTitle, denyReasonOf, isApprovalEndedNotice, isPersistentChoice, terminalFeedbackFor, terminalInputForChoice, terminalOptionForChoice, type ApprovalChoice } from "./chat/requestCard";
@@ -4584,6 +4584,24 @@ ${current}` : current || text));
   }, [terminalFallbackKey]);
   const terminalFallbackShown = terminalFallbackCandidate
     && (!remoteUi() || terminalFallbackReadyKey === terminalFallbackKey);
+  // 暂时收起的卡（ApprovalCard 的 fold，用户 2026-12-04：卡片总挡住对话）。只给没有「仅收起」的几张：
+  // broker 审批、提问作答卡、终端兜底卡——它们背后是 agent 挂起在等，卸卡会丢入口，所以只藏不卸。
+  // 记卡的身份而不是布尔：换了请求自动展开，新的决定不会被旧的收起藏掉；卡退场即从表里清掉。
+  const [foldedCards, setFoldedCards] = useState<string[]>([]);
+  const approvalFoldKey = approvalModel && !approvalModel.actions.collapse ? `approval:${approvalModel.requestId}` : null;
+  const questionFoldKey = structuredQuestions.length > 0 ? `question:${structuredQuestion?.requestId ?? ""}` : null;
+  const fallbackFoldKey = terminalFallbackShown ? `fallback:${sessionId}:${terminalReview}` : null;
+  useEffect(() => {
+    const live = [approvalFoldKey, questionFoldKey, fallbackFoldKey];
+    setFoldedCards((cards) => (cards.every((card) => live.includes(card)) ? cards : cards.filter((card) => live.includes(card))));
+  }, [approvalFoldKey, questionFoldKey, fallbackFoldKey]);
+  // 收起的审批卡不接 Esc/数字键（窗口级与输入框里两处）：用户看不见卡，Esc 本意多半是别的事，不能替他递出拒绝。
+  const approvalFolded = !!approvalFoldKey && foldedCards.includes(approvalFoldKey);
+  const foldFor = (key: string | null): ApprovalFold | undefined => key ? {
+    folded: foldedCards.includes(key),
+    onFold: () => setFoldedCards((cards) => (cards.includes(key) ? cards : [...cards, key])),
+    onUnfold: () => setFoldedCards((cards) => cards.filter((card) => card !== key)),
+  } : undefined;
 
   // C-9：overlay 层是否有卡在场(供 wrapper 挂 is-active,消息列表底部淡出过渡随之启停)。
   // 条件镜像下方渲染分支:屏幕识别三卡互斥,题面两形态互斥,三类之间可并存(overlay 内纵向堆叠)。
@@ -4767,7 +4785,7 @@ ${current}` : current || text));
   // 用 layout effect：监听要和卡片（连同卡上的数字徽标）在同一次提交里生效。被动 effect 晚一个调度任务才跑，
   // 那一小段时间里徽标已经亮着、按键却没人接（机器忙时测试稳定撞上：按键返回未处理、此后不再重试）。
   useLayoutEffect(() => {
-    const model = !settingsOpen && chatShown && approvalModel?.live && approvalModel.state === "pending" ? approvalModel : null;
+    const model = !settingsOpen && chatShown && !approvalFolded && approvalModel?.live && approvalModel.state === "pending" ? approvalModel : null;
     if (!model) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -5534,6 +5552,7 @@ ${current}` : current || text));
           returnFocusTo={promptInputRef}
           onDecide={decideCardApproval}
           onCollapse={collapseAttention}
+          fold={foldFor(approvalFoldKey)}
         />
       )}
       {chatShown && terminalAttention && !commandAttention && !interactiveAttention && <TerminalPromptCard
@@ -5557,6 +5576,7 @@ ${current}` : current || text));
           画面上没有表单，终端视图不渲染卡的话用户对「agent 在等」毫无感知。 */}
       {structuredQuestions.length > 0 && !terminalAttention && !approval && questionAnswerable && <ApprovalCard
         returnFocusTo={promptInputRef}
+        fold={foldFor(questionFoldKey)}
         className="chat-screen-approval"
         title={cardTitle("question", t)}
         badge={cardBadge("question", "pending", t)}
@@ -5646,6 +5666,7 @@ ${current}` : current || text));
           === false（与 composerGated 同哲学）：DTO 必填，信号缺失只可能是错配，退回旧路径。 */}
       {terminalFallbackShown && <ApprovalCard
         returnFocusTo={promptInputRef}
+        fold={foldFor(fallbackFoldKey)}
         title={cardTitle(terminalReview, t)}
         badge={cardBadge(terminalReview, "pending", t)}
         // 远程没有终端页可去：直接把终端画面和按键摆进卡里（RemoteTerminalKeys），
@@ -6159,6 +6180,8 @@ ${current}` : current || text));
             // 放行同一语义；有草稿不动（Esc 另有清心流/收 IME 的含义，不能顺手拒了审批）。
             if (event.key === "Escape" && !prompt.trim() && !imeComposing(event) && chatShown) {
               // 两条通道同一条规则：审批卡在场、能作答、有拒绝项，空输入框里的 Esc 就是两段式拒绝。
+              // 审批卡收起着：既不拒绝也不落到下面的「中断回合」——agent 正挂在这张审批上，两样都不是用户此刻的本意。
+              if (approvalFolded) return;
               if (approvalModel?.live && approvalModel.state === "pending" && approvalModel.actions.deny && !resolvingApproval) {
                 event.preventDefault();
                 denyViaEsc(() => decideCardApproval("deny"));

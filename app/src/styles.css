@@ -6602,6 +6602,16 @@ button.chat-user-file:hover { background: var(--fill-hover); }
    伪元素，标题换行时点仍钉在第一行行首。 */
 .chat-approval-copy strong::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: var(--sp-8); border-radius: 50%; background: var(--cc-warn-vivid); vertical-align: middle; }
 .chat-approval-badge { flex: 0 0 auto; padding: 1px var(--sp-7); border-radius: var(--radius-full); background: color-mix(in srgb, var(--cc-warn-vivid) 14%, transparent); color: var(--cc-warn-text); font-variant-numeric: tabular-nums; font-size: var(--text-2xs); line-height: var(--leading-body); white-space: nowrap; }
+/* 暂时收起（ApprovalCard 的 fold）：正文与按钮只藏不卸，整张卡缩成一行可点的标题条。
+   .chat-dock 里的关卡卡片有 104px 下限（见下方 .chat-dock > .lead-gate-card），收起时一并放掉。 */
+.chat-approval.is-folded { padding: 0; gap: 0; }
+.chat-approval.is-folded > .chat-approval-copy, .chat-approval.is-folded > .chat-approval-actions { display: none; }
+.chat-dock > .lead-gate-card.is-folded { min-height: 0; }
+.chat-approval .chat-approval-unfold { display: flex; align-items: center; gap: var(--sp-10); width: 100%; height: auto; min-height: 40px; padding: var(--sp-8) var(--sp-16); border: 0; border-radius: inherit; background: transparent; color: var(--cc-text); font: inherit; font-size: var(--text-sm); text-align: left; cursor: pointer; }
+.chat-approval .chat-approval-unfold:hover:not(:disabled, [aria-disabled="true"]) { background: var(--fill-hover); }
+.chat-approval-unfold strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-semibold); }
+.chat-approval-unfold strong::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: var(--sp-8); border-radius: 50%; background: var(--cc-warn-vivid); vertical-align: middle; }
+.chat-approval-unfold-go { flex: 0 0 auto; color: var(--cc-text-dim); font-size: var(--text-xs); }
 .chat-approval-copy > span, .chat-approval-desc { color: var(--cc-text-dim); font-size: var(--text-sm); line-height: var(--leading-normal); overflow-wrap: anywhere; }
 /* 次要信息组（请求工具、影响范围标签、说明）：工具与标签同一行，说明另起一行。 */
 .chat-approval-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-6) var(--sp-8); min-width: 0; }

@@ -122,6 +122,24 @@ describe("Lead 入口", () => {
     expect(await screen.findByRole("button", { name: /Lead.*数据待更新/ })).toBeTruthy();
   });
 
+  // 用户 2026-12-04：常驻的关卡卡片挡住对话，要能暂时收起。
+  it("停靠的关卡卡片能暂时收起：草稿保留，展开原样回来；新关卡自动重新展开", async () => {
+    snapshot.mockResolvedValue(task({ gate: gate("C") }));
+    const { rerender } = render(<DockWork sessionId={1} cwd="C:/repo" ccSessionId="cc-1" items={[]} history={history} loading={false} />);
+    fireEvent.click(await screen.findByRole("button", { name: "驳回" }));
+    fireEvent.change(document.querySelector(".lead-gate-note")!, { target: { value: "写到一半" } });
+    fireEvent.click(screen.getByRole("button", { name: "暂时收起" }));
+    expect(document.querySelector(".lead-gate-card")?.classList.contains("is-folded")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /验收 · 选机制.*展开/ }));
+    expect(document.querySelector(".lead-gate-card")?.classList.contains("is-folded")).toBe(false);
+    expect((document.querySelector(".lead-gate-note") as HTMLTextAreaElement).value).toBe("写到一半");
+
+    fireEvent.click(screen.getByRole("button", { name: "暂时收起" }));
+    const next = task({ gate: gate("C", { id: "C-2", title: "第二轮" }) });
+    rerender(<DockWork sessionId={1} cwd="C:/repo" ccSessionId="cc-1" items={[]} history={history} loading={false} lead={{ task: next, refresh: () => {}, failure: null }} />);
+    expect(document.querySelector(".lead-gate-card")?.classList.contains("is-folded")).toBe(false);
+  });
+
   it("有任务时入口显示验收进度，点开面板显示阶段与逐条验收", async () => {
     snapshot.mockResolvedValue(task());
     render(<DockWork sessionId={1} cwd="C:/repo" ccSessionId="cc-1" items={[]} history={history} loading={false} />);

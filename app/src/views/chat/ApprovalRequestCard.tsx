@@ -11,12 +11,12 @@ import { useRef, useState, type RefObject } from "react";
 import { useT } from "../../i18n";
 import { ChatMarkdown } from "../ChatMarkdown";
 import { remoteUi } from "../../remoteMode";
-import { ApprovalCard, ApprovalCommandDetail } from "./ApprovalCard";
+import { ApprovalCard, ApprovalCommandDetail, type ApprovalFold } from "./ApprovalCard";
 import { ApprovalScopeTags } from "./ApprovalScopeTags";
 import { useDigitKeysLive } from "./BrokerApprovalCard";
 import { cardBadge, cardTitle, type ApprovalCardModel, type ApprovalChoice } from "./requestCard";
 
-export function ApprovalRequestCard({ model, countdown, resolving, error, escArmed, dirs, returnFocusTo, onDecide, onCollapse }: {
+export function ApprovalRequestCard({ model, countdown, resolving, error, escArmed, dirs, returnFocusTo, onDecide, onCollapse, fold }: {
   model: ApprovalCardModel;
   /** 剩余时间（hook 审批 300 秒后交回终端）；没有时限的请求（对话界面的卡）传 null。 */
   countdown: string | null;
@@ -29,6 +29,8 @@ export function ApprovalRequestCard({ model, countdown, resolving, error, escArm
   onDecide: (choice: ApprovalChoice) => void;
   /** 仅收起（模型声明了 collapse 能力才会用到）。 */
   onCollapse?: () => void;
+  /// 暂时收起（只藏不卸）：调用方只在卡上没有「仅收起」时给（broker 审批）。
+  fold?: ApprovalFold;
 }) {
   const t = useT();
   const [reasonOpen, setReasonOpen] = useState(false);
@@ -54,6 +56,7 @@ export function ApprovalRequestCard({ model, countdown, resolving, error, escArm
   return (
     <ApprovalCard
       returnFocusTo={returnFocusTo}
+      fold={fold}
       // 截图脚本与测试用这个类名找屏幕通道的卡；没有对应样式，两条通道长相相同。
       className={model.channel === "terminal" ? "chat-screen-approval" : undefined}
       title={cardTitle(model.plan ? "plan" : "approval", t)}
