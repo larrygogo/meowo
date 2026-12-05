@@ -308,11 +308,29 @@ export function sidebarDirGroups<T extends { cwd: string | null; origin_root?: s
   sortMode: "manual" | "recent",
   workspaceOrder: readonly string[],
   pinned: readonly string[] = [],
+  isWorkspace?: (dir: string) => boolean,
 ): DirGroup<T>[] {
-  const groups = groupByDir(ordered);
+  // 只有 Meowo 里建的工作区算工作区（2026-12-06 用户：「之前其他的目录都不再被认为是工作区……只能算作
+  // 会话」）：直接在文件夹里开的会话不再各占一组，统一收进最后一组「其他会话」。
+  const others: T[] = [];
+  let rest: readonly T[] = ordered;
+  if (isWorkspace) {
+    const inWorkspace: T[] = [];
+    for (const item of ordered) {
+      const dir = groupDirOf(item);
+      (dir && isWorkspace(dir) ? inWorkspace : others).push(item);
+    }
+    rest = inWorkspace;
+  }
+  const groups = groupByDir(rest);
   const sorted = sortMode === "manual" ? applyGroupOrder(groups, workspaceOrder, (group) => orderKey(group.key)) : groups;
-  return pinnedFirst(sorted, pinned, sortMode === "manual");
+  const result = pinnedFirst(sorted, pinned, sortMode === "manual");
+  if (others.length > 0) result.push({ key: OTHER_SESSIONS, cwd: null, label: "", items: others });
+  return result;
 }
+
+/** 「其他会话」组的键：不对应任何路径，排不动、固定不了，永远在最后。 */
+export const OTHER_SESSIONS = String.fromCharCode(0) + "other-sessions";
 
 /** 固定的常用工作区（设置里的 pinned_workspaces）排在最前；其余保持原来的相对顺序。
  *  置顶组之间：手动排序时跟拖出来的顺序走（keepOrder，groups 已按 workspace_order 排好），否则按固定的先后。

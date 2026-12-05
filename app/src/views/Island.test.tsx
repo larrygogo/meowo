@@ -11,6 +11,8 @@ import { act } from "@testing-library/react";
 import type { Item } from "./sticker/types";
 import type { ProviderUsage } from "../api";
 import { zh } from "../i18n/zh";
+import { registerWorkspaces } from "../test/workspaces";
+import { __setWorkspacesForTest } from "../workspaces";
 
 afterEach(() => {
   cleanup();
@@ -321,10 +323,19 @@ describe("岛上会话头像的顺序跟侧栏一致", () => {
       .toEqual([x.session.id, z.session.id, y.session.id]);
   });
 
+  it("按工作区分组时，不在工作区里的会话排在所有工作区之后（同侧栏「其他会话」）", () => {
+    const loose = mk({ cwd: "/w/loose", manual_key: 900 } as Partial<Item>);
+    const a1 = mk({ cwd: "/w/A", manual_key: 100 } as Partial<Item>);
+    const isWs = (dir: string) => dir === "/w/A";
+    expect(ids(sidebarOrder([loose, a1], new Set(), "manual", "dir", [], isWs))).toEqual([a1.session.id, loose.session.id]);
+  });
+
   it("胶囊读侧栏存的分组方式和设置里的工作区顺序", async () => {
     const a1 = mk({ cwd: "/w/A", manual_key: 100 } as Partial<Item>);
     const b1 = mk({ cwd: "/w/B", manual_key: 200 } as Partial<Item>);
     localStorage.setItem("meowo-chat-sidebar-group-mode", "dir");
+    // 侧栏只给 Meowo 里建的工作区分组（D10）：岛要拿同一份名册。
+    registerWorkspaces(["/w/A", "/w/B"]);
     invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "get_settings" ? { workspace_order: ["/w/A", "/w/B"] } : null));
     try {
       const { container } = renderIsland({ sessions: [b1, a1] });
@@ -332,6 +343,7 @@ describe("岛上会话头像的顺序跟侧栏一致", () => {
       await vi.waitFor(() => expect(shown()).toEqual([a1.session.id, b1.session.id]));
     } finally {
       localStorage.removeItem("meowo-chat-sidebar-group-mode");
+      __setWorkspacesForTest([]);
       invoke.mockImplementation(() => Promise.resolve(null));
     }
   });

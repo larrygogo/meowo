@@ -1376,8 +1376,8 @@ body.remote-ui .chat-window.is-remote-compact .chat-form:has(:is(input, textarea
 .nsp-m-ws-section { padding: 12px 12px 4px; color: var(--cc-text-faint); font-size: 13px; }
 /* 「浏览其他目录」钉在面板底：sticky 贴住滚动区下沿；负外边距吃掉 .chat-sheet-body 的底部留白，
    让底色一直铺到面板下沿，列表从它下面滚过去时不露字。 */
-.nsp-m-ws-foot { position: sticky; bottom: 0; margin: 8px calc(-1 * var(--sp-8)) calc(-1 * max(16px, env(safe-area-inset-bottom, 0px))); padding: 8px var(--sp-8) max(16px, env(safe-area-inset-bottom, 0px)); background: var(--cc-panel-raised, var(--cc-bg)); box-shadow: 0 calc(-1 * var(--hairline)) 0 var(--cc-border); }
-.nsp-m-ws-browse { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 44px; border: 0; border-radius: var(--radius-full); background: var(--fill-selected); color: var(--cc-text); font-size: 15px; cursor: pointer; }
+.nsp-m-ws-foot { display: flex; gap: 8px; position: sticky; bottom: 0; margin: 8px calc(-1 * var(--sp-8)) calc(-1 * max(16px, env(safe-area-inset-bottom, 0px))); padding: 8px var(--sp-8) max(16px, env(safe-area-inset-bottom, 0px)); background: var(--cc-panel-raised, var(--cc-bg)); box-shadow: 0 calc(-1 * var(--hairline)) 0 var(--cc-border); }
+.nsp-m-ws-browse { display: flex; flex: 1 1 0; min-width: 0; align-items: center; justify-content: center; gap: 8px; min-height: 44px; border: 0; border-radius: var(--radius-full); background: var(--fill-selected); color: var(--cc-text); font-size: 15px; cursor: pointer; }
 .nsp-m-ws-path { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; }
 .nsp-phone .nsp-composer { border-radius: 26px; padding: 12px 8px 8px; }
 /* 16px 以下 iOS 聚焦会整页放大。 */

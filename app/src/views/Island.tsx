@@ -11,6 +11,7 @@ import { requestStatusLabel, sessionStatusLabel, sessionToneLabels } from "../i1
 import { useSettingsEffect } from "../hooks/useSettings";
 import { cardTone, readSidebarGroupMode, readSidebarSortMode, useStarred, type SidebarGroupMode, type SidebarSortMode } from "./sticker/helpers";
 import { sidebarDirGroups } from "./sidebarDrag";
+import { useWorkspaces, workspaceOf } from "../workspaces";
 import { type Item, UNNAMED_SESSION_SENTINEL } from "./sticker/types";
 import { AgentRing, Clock, Eyes, EYES_BLUSH_AFTER_MS, EYES_BUSY_AT, UsageRing, useEyeCue, useNow, type IslandTone } from "./island/islandParts";
 
@@ -157,6 +158,7 @@ export function sidebarOrder(
   sortMode: SidebarSortMode,
   groupMode: SidebarGroupMode = "none",
   workspaceOrder: readonly string[] = [],
+  isWorkspace?: (dir: string) => boolean,
 ): Item[] {
   const recent = sortMode === "recent";
   const key = (item: Item) => (recent ? item.session.last_event_at : item.manual_key ?? item.session.started_at * 1024);
@@ -165,7 +167,7 @@ export function sidebarOrder(
     || key(b) - key(a)
     || b.session.id - a.session.id);
   if (groupMode !== "dir") return flat;
-  return sidebarDirGroups(flat, sortMode, workspaceOrder).flatMap((group) => group.items);
+  return sidebarDirGroups(flat, sortMode, workspaceOrder, [], isWorkspace).flatMap((group) => group.items);
 }
 
 /// 岛上按侧栏顺序排会话：收起的胶囊和展开面板共用（用户 2026-11-06：面板里的列表也要和侧栏一致）。
@@ -176,9 +178,12 @@ export function useSidebarOrder(sessions: readonly Item[]): Item[] {
   const { starred } = useStarred();
   const [workspaceOrder, setWorkspaceOrder] = useState<readonly string[]>([]);
   useSettingsEffect((settings) => setWorkspaceOrder(settings?.workspace_order ?? []));
+  // 侧栏只把 Meowo 里建的工作区分组、其余归「其他会话」：岛要同一份名册才排得一样。
+  const workspaces = useWorkspaces();
   return useMemo(
-    () => sidebarOrder(sessions, starred, readSidebarSortMode(), readSidebarGroupMode(), workspaceOrder),
-    [sessions, starred, workspaceOrder],
+    () => sidebarOrder(sessions, starred, readSidebarSortMode(), readSidebarGroupMode(), workspaceOrder, (dir) => !!workspaceOf(dir)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- workspaces 是名册变化信号：workspaceOf 读的就是它
+    [sessions, starred, workspaceOrder, workspaces],
   );
 }
 

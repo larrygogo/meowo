@@ -10,8 +10,10 @@ import { icFolder, icPin, icPlus } from "../../icons/glyphs";
 
 /// 工作区分组头（对照 Kimi 的 WorkspaceHome）：工作区名 + 主目录 +
 /// 操作入口（打开目录、新建会话）。
-export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, attention = 0, folded, onToggle, leading, summary, trailing, onFilter, pinned = false }: {
+export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, label, attention = 0, folded, onToggle, leading, summary, trailing, onFilter, pinned = false }: {
   cwd: string | null;
+  /// 不按路径取名的组（「其他会话」）用的组名。
+  label?: string;
   /// 组内会话数。对照 Kimi 的分组头不显示，调用方仍传着，留作以后的读屏标签。
   count: number;
   /// 组内待处理（审批/提问/阻塞）的会话数，>0 时组头显示「N 项待处理」。
@@ -41,7 +43,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, attention = 
     <div className={"chat-workspace-head" + (menu.open ? " is-menu-open" : "")} onContextMenu={menu.onContextMenu}>
       <button type="button" className="chat-sidebar-group-head" aria-expanded={!folded} data-tip={tip} onClick={onToggle}>
         {leading}
-        <span className="chat-workspace-name">{name || t.chat.sidebarNoDir}</span>
+        <span className="chat-workspace-name">{label ?? (name || t.chat.sidebarNoDir)}</span>
         {pinned && <span className="chat-workspace-pin" role="img" aria-label={t.chat.wsPinned}><Icon glyph={icPin} size={12} /></span>}
         {summary}
         {attention > 0 && <span className="chat-workspace-attention">{t.chat.groupAttention(attention)}</span>}
