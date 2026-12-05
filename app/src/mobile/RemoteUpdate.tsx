@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import logoUrl from "../../src-tauri/icons/128x128.png";
 import { remoteUpdateCheck, remoteUpdateStart, remoteUpdateStatus, type RemoteUpdateStatus } from "../api";
 import { appConfirm } from "../confirm";
 import { busyProps } from "../busyButton";
 import { useT } from "../i18n";
 import { updateKind } from "../updateChannel";
 import { sessionsInterruptedByRestart } from "../updateRestart";
+
+// 更新说明是 Markdown，和电脑上的更新窗口同一套 ChatMarkdown 渲染；懒加载，取回来前先按原文显示。
+const NotesMarkdown = lazy(() => import("../views/ChatMarkdown").then((m) => ({ default: m.ChatMarkdown })));
 
 /** 轮询间隔：下载进度一秒一跳够看，也不给电脑添负担。 */
 const POLL_MS = 1000;
@@ -177,74 +181,83 @@ export function RemoteUpdatePanel({ reload = reloadPage }: { reload?: () => void
     }
   };
 
-  const titleFor = (version: string) => {
+  // 有新版时状态签按版本类型说（同电脑上的更新窗口，updateChannel.ts）。
+  const chipFor = (version: string) => {
     const kind = updateKind(version, current, false);
-    return kind === "beta" ? t.updater.foundBeta(version)
-      : kind === "promoted" ? t.updater.foundPromoted(version)
-        : t.updater.found(version);
+    return kind === "beta" ? t.remote.updateChipBeta
+      : kind === "promoted" ? t.remote.updateChipPromoted
+        : t.remote.updateChipNew;
   };
+  const target = view.kind === "available" || view.kind === "downloading" ? view.version
+    : view.kind === "done" ? view.version : null;
 
   return (
-    <>
-      <div className="remote-settings-card remote-update-card">
-        <div className="remote-update-head">
-          <div className="remote-update-name">Meowo</div>
-          <div className="remote-update-cur">{t.updater.current(current || "—")}</div>
+    <div className="remote-update">
+      <img className="remote-update-logo" src={logoUrl} width={88} height={88} alt="" />
+      <div className="remote-update-name">{target ? `Meowo ${target}` : "Meowo"}</div>
+      <div className="remote-update-ver" role="status">
+        {view.kind === "downloading"
+          ? (view.pct != null ? t.updater.downloadingPct(view.pct) : t.updater.downloading)
+          : view.kind === "installing" ? t.remote.updateInstalling
+            : view.kind === "reconnecting" ? t.remote.updateReconnecting
+              : view.kind === "available" ? t.remote.updateFrom(current)
+                : current}
+      </div>
+
+      {view.kind === "checking" && <div className="remote-update-chip">{t.updater.checking}</div>}
+      {view.kind === "latest" && <div className="remote-update-chip is-ok">{t.updater.latest}</div>}
+      {view.kind === "available" && <div className="remote-update-chip is-new">{chipFor(view.version)}</div>}
+      {view.kind === "done" && <div className="remote-update-chip is-ok">{t.remote.updateDone(view.version)}</div>}
+      {view.kind === "failed" && <div className="remote-update-err" role="alert">{view.message}</div>}
+
+      {view.kind === "downloading" && (
+        <div
+          className={"up-prog remote-update-prog" + (view.pct == null ? " up-prog-indet" : "")}
+          role="progressbar"
+          aria-label={t.updater.downloading}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={view.pct ?? undefined}
+        >
+          <div className="up-prog-fill" style={{ width: `${view.pct ?? 100}%` }} />
         </div>
-        <div className="remote-update-body" role="status">
-          {view.kind === "checking" && <div className="remote-update-status">{t.updater.checking}</div>}
-          {view.kind === "latest" && <div className="remote-update-status">{t.updater.latest}</div>}
-          {view.kind === "available" && (
-            <>
-              <div className="remote-update-status remote-update-new">{titleFor(view.version)}</div>
-              {view.notes && <div className="remote-update-notes">{view.notes}</div>}
-            </>
-          )}
-          {view.kind === "downloading" && (
-            <>
-              <div className="remote-update-status">
-                {view.pct != null ? t.updater.downloadingPct(view.pct) : t.updater.downloading}
-              </div>
-              <div
-                className={"up-prog" + (view.pct == null ? " up-prog-indet" : "")}
-                role="progressbar"
-                aria-label={t.updater.downloading}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={view.pct ?? undefined}
-              >
-                <div className="up-prog-fill" style={{ width: `${view.pct ?? 100}%` }} />
-              </div>
-            </>
-          )}
-          {view.kind === "installing" && <div className="remote-update-status">{t.remote.updateInstalling}</div>}
-          {view.kind === "reconnecting" && <div className="remote-update-status">{t.remote.updateReconnecting}</div>}
-          {view.kind === "done" && <div className="remote-update-status remote-update-new">{t.remote.updateDone(view.version)}</div>}
-          {view.kind === "failed" && <div className="remote-update-status remote-update-err">{view.message}</div>}
+      )}
+
+      {view.kind === "available" && view.notes && (
+        <div className="remote-update-notes chat-md">
+          <Suspense fallback={<pre className="chat-md-plain">{view.notes}</pre>}>
+            <NotesMarkdown text={view.notes} />
+          </Suspense>
         </div>
+      )}
+
+      <div className="remote-update-foot">
         {view.kind === "available" && (
-          <button type="button" className="remote-update-btn" {...busyProps(starting, () => void start())}>
-            {t.remote.updateNow}
-          </button>
+          <>
+            <button type="button" className="remote-update-btn" {...busyProps(starting, () => void start())}>
+              {t.remote.updateNow}
+            </button>
+            <div className="remote-update-hint">{t.remote.updateNowHint}</div>
+          </>
+        )}
+        {(view.kind === "downloading" || view.kind === "installing" || view.kind === "reconnecting") && (
+          <div className="remote-update-hint">{t.remote.updateProgressHint}</div>
         )}
         {view.kind === "latest" && (
-          <button type="button" className="remote-update-btn remote-update-btn-quiet" onClick={() => void check()}>
+          <button type="button" className="remote-update-btn is-quiet" onClick={() => void check()}>
             {t.updater.recheck}
           </button>
         )}
         {view.kind === "failed" && (
           <button
             type="button"
-            className="remote-update-btn remote-update-btn-quiet"
+            className="remote-update-btn is-quiet"
             {...busyProps(starting, () => void (view.retry === "start" ? start() : check()))}
           >
             {t.updater.retry}
           </button>
         )}
       </div>
-      {(view.kind === "available" || view.kind === "downloading" || view.kind === "installing") && (
-        <div className="remote-usage-hint">{t.remote.updateNowHint}</div>
-      )}
-    </>
+    </div>
   );
 }

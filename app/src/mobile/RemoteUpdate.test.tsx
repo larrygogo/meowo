@@ -49,9 +49,10 @@ describe("RemoteUpdatePanel", () => {
   it("打开即检查：显示电脑上的版本、新版本号和更新说明", async () => {
     render(<RemoteUpdatePanel reload={() => {}} />);
     await tick(0);
-    expect(screen.getByText(zh.updater.current("0.9.0-beta.2"))).toBeTruthy();
-    expect(screen.getByText(zh.updater.foundBeta("0.9.0-beta.3"))).toBeTruthy();
-    expect(screen.getByText("- 修了一个 bug")).toBeTruthy();
+    expect(screen.getByText("Meowo 0.9.0-beta.3")).toBeTruthy();
+    expect(screen.getByText(zh.remote.updateFrom("0.9.0-beta.2"))).toBeTruthy();
+    expect(screen.getByText(zh.remote.updateChipBeta)).toBeTruthy();
+    expect(screen.getByText(/修了一个 bug/)).toBeTruthy();
     expect(screen.getByRole("button", { name: zh.remote.updateNow })).toBeTruthy();
   });
 
