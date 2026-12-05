@@ -9,6 +9,8 @@ import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { WorkspaceDto } from "./generated/contracts/WorkspaceDto";
+import type { WorkspaceCreateArgs } from "./generated/contracts/bridge/WorkspaceCreateArgs";
+import type { WorkspaceUpdateArgs } from "./generated/contracts/bridge/WorkspaceUpdateArgs";
 import { pathKey, registerFolderNameOverride } from "./paths";
 
 export type Workspace = WorkspaceDto;
@@ -68,11 +70,11 @@ export function __setWorkspacesForTest(next: readonly Workspace[]) {
 }
 
 export function createWorkspace(name: string, dirs: string[]): Promise<Workspace> {
-  return invoke<Workspace>("workspace_create", { name, dirs }).then((ws) => { void refreshWorkspaces(); return ws; });
+  return invoke<Workspace>("workspace_create", { name, dirs } satisfies WorkspaceCreateArgs).then((ws) => { void refreshWorkspaces(); return ws; });
 }
 
 export function updateWorkspace(hub: string, name: string, dirs: string[]): Promise<Workspace> {
-  return invoke<Workspace>("workspace_update", { hub, name, dirs }).then((ws) => { void refreshWorkspaces(); return ws; });
+  return invoke<Workspace>("workspace_update", { hub, name, dirs } satisfies WorkspaceUpdateArgs).then((ws) => { void refreshWorkspaces(); return ws; });
 }
 
 // ═══ 编辑弹窗的打开通道：侧栏、新建页、组头菜单都能叫出同一个弹窗，由窗口里唯一的 WorkspaceEditorHost 渲染。

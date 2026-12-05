@@ -685,6 +685,11 @@ bridged_args!(CheckProviderHooksArgs { provider: String });
 
 bridged_args!(RepairProviderHooksArgs { provider: String });
 
+// 手机上新建、编辑虚拟工作区（2026-12-06 用户在手机上找不到新建入口）。目录照样走后端 dir_rule 校验。
+bridged_args!(WorkspaceCreateArgs { name: String, dirs: Vec<String> });
+
+bridged_args!(WorkspaceUpdateArgs { hub: String, name: String, dirs: Vec<String> });
+
 bridged_args!(ListSubdirectoriesArgs {
     #[serde(default)]
     path: Option<String>

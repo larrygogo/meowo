@@ -46,17 +46,21 @@ export function WorkspacePicker({ cwd, dirs, pinned = [], onTogglePin, onPick, o
     btnRef.current?.focus();
     action();
   };
-  // 固定的按设置里的先后单列一节（对照 VS Code「打开最近」、Windows 跳转列表的固定区）；
-  // 其余仍按最近用过排。预填目录不在清单里时 dirs 已把它补在最前。
+  // 只有 Meowo 里建的才叫工作区（2026-12-06 用户），所以菜单分「工作区」「文件夹」两节，不再按
+  // 固定与否另起一节；固定的在各自节里排最前（行尾图钉亮着）。预填目录不在清单里时 dirs 已把它补在最前。
   const pinnedKeys = new Set(pinned.map(pathKey));
-  const pinnedDirs = dirs.filter((dir) => pinnedKeys.has(pathKey(dir)));
-  // 虚拟工作区是用户在 Meowo 里建的，单列一节、始终列全，不跟最近用过的文件夹抢那几个名额
-  // （最近目录只取前 8 个，久不用的工作区会被挤掉）；直接读名册，新建后立刻出现。
+  const pinRank = new Map(pinned.map((dir, index) => [pathKey(dir), index]));
+  const pinnedFirst = (list: readonly string[]) => [
+    ...list.filter((dir) => pinnedKeys.has(pathKey(dir))).sort((a, b) => pinRank.get(pathKey(a))! - pinRank.get(pathKey(b))!),
+    ...list.filter((dir) => !pinnedKeys.has(pathKey(dir))),
+  ];
+  // 工作区直接读名册、始终列全，不跟最近用过的文件夹抢那几个名额（最近目录只取前 8 个）；新建后立刻出现。
   // 「从列表中移除」过的不列（又用过就重新显示，后端算好 hidden）。
-  const virtualDirs = workspaces.filter((ws) => !ws.hidden).map((ws) => ws.hub).filter((hub) => !pinnedKeys.has(pathKey(hub)));
+  const virtualDirs = pinnedFirst(workspaces.filter((ws) => !ws.hidden).map((ws) => ws.hub));
   const virtualKeys = new Set(workspaces.map((ws) => pathKey(ws.hub)));
-  const recentDirs = dirs.filter((dir) => !pinnedKeys.has(pathKey(dir)) && !virtualKeys.has(pathKey(dir)));
-  const row = (dir: string, isPinned: boolean) => {
+  const folderDirs = pinnedFirst(dirs.filter((dir) => !virtualKeys.has(pathKey(dir))));
+  const row = (dir: string) => {
+    const isPinned = pinnedKeys.has(pathKey(dir));
     const selected = pathKey(dir) === current;
     const virtual = workspaceOf(dir);
     // 图钉是行内第二个按钮，不能嵌进选项按钮里：外面包一层，图钉绝对定位在行尾。
@@ -112,23 +116,23 @@ export function WorkspacePicker({ cwd, dirs, pinned = [], onTogglePin, onPick, o
       {open && (
         // 宽度随内容（路径要看全），不钉成按钮宽：pos.width 不用。
         <div className="nsp-ws-menu" role="listbox" ref={menuRef} style={{ position: "fixed", top: pos.top, bottom: pos.bottom, left: pos.left }}>
-          {pinnedDirs.length > 0 && <div className="nsp-ws-section">{t.chat.wsPinned}</div>}
-          {pinnedDirs.map((dir) => row(dir, true))}
-          {virtualDirs.length > 0 && <div className="nsp-ws-section">{t.chat.sidebarWorkspaces}</div>}
-          {virtualDirs.map((dir) => row(dir, false))}
-          {recentDirs.length > 0 && <div className="nsp-ws-section">{t.newSession.recentFolders}</div>}
-          {recentDirs.map((dir) => row(dir, false))}
-          {(dirs.length > 0 || virtualDirs.length > 0) && <div className="nsp-ws-sep" role="separator" />}
-          <button type="button" role="option" aria-selected={false} className="nsp-ws-item is-action" onClick={() => choose(onPickFolder)}>
-            <FolderIcon plus />
-            <span className="nsp-ws-text"><span className="nsp-ws-item-name">{t.newSession.pickFolder}</span></span>
-          </button>
+          {/* 两个新建动作放最上面：放在列表底下要滚过一长串目录才看得到，用户找不到新建工作区
+              （2026-12-06：「在新建会话里面都没有看到」）。顺序与侧栏工作区页签一致。 */}
           {onCreateWorkspace && (
             <button type="button" role="option" aria-selected={false} className="nsp-ws-item is-action" data-testid="nsp-ws-create" onClick={() => choose(onCreateWorkspace)}>
               <FolderIcon plus />
               <span className="nsp-ws-text"><span className="nsp-ws-item-name">{t.chat.wsCreate}</span></span>
             </button>
           )}
+          <button type="button" role="option" aria-selected={false} className="nsp-ws-item is-action" onClick={() => choose(onPickFolder)}>
+            <FolderIcon />
+            <span className="nsp-ws-text"><span className="nsp-ws-item-name">{t.newSession.pickFolder}</span></span>
+          </button>
+          {(folderDirs.length > 0 || virtualDirs.length > 0) && <div className="nsp-ws-sep" role="separator" />}
+          {virtualDirs.length > 0 && <div className="nsp-ws-section">{t.chat.sidebarWorkspaces}</div>}
+          {virtualDirs.map(row)}
+          {folderDirs.length > 0 && <div className="nsp-ws-section">{t.newSession.folders}</div>}
+          {folderDirs.map(row)}
         </div>
       )}
     </div>

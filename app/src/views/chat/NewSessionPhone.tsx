@@ -60,26 +60,32 @@ export function ProjectChips({ cwd, dirs, pinned, disabled, onPick, onOpenAll }:
   );
 }
 
-/** 全部工作区：已固定、最近的文件夹两节，名字下面一行路径（同名目录靠它分）；末行「浏览其他目录」。 */
-export function WorkspaceSheet({ cwd, dirs, pinned, onPick, onBrowse, onClose }: {
+/** 选位置：「工作区」「文件夹」两节（固定的各自排前），名字下面一行路径（同名目录靠它分）；底部新建工作区、浏览其他目录。 */
+export function WorkspaceSheet({ cwd, dirs, pinned, onPick, onBrowse, onCreate, onClose }: {
   cwd: string;
   dirs: readonly string[];
   pinned: readonly string[];
   onPick: (dir: string) => void;
   onBrowse: () => void;
+  /// 新建虚拟工作区（2026-12-06 用户在手机上找不到新建）；不给就不显示。
+  onCreate?: () => void;
   onClose: () => void;
 }) {
   const t = useT();
   // 名册变了要重渲染（名字、文件夹数）。
   const workspaces = useWorkspaces();
   const current = cwd.trim() ? pathKey(cwd) : null;
+  // 同桌面新建页：只有 Meowo 里建的叫工作区（2026-12-06 用户），分「工作区」「文件夹」两节，固定的在节内排前。
   const pinnedKeys = new Set(pinned.map(pathKey));
-  const pinnedDirs = dirs.filter((dir) => pinnedKeys.has(pathKey(dir)));
-  // 虚拟工作区单列一节、始终列全（同桌面新建页：最近目录只取前几个，久不用的工作区会被挤掉）。
-  // 「从列表中移除」过的不列（又用过就重新显示，后端算好 hidden）。
-  const virtualDirs = workspaces.filter((ws) => !ws.hidden).map((ws) => ws.hub).filter((hub) => !pinnedKeys.has(pathKey(hub)));
+  const pinRank = new Map(pinned.map((dir, index) => [pathKey(dir), index]));
+  const pinnedFirst = (list: readonly string[]) => [
+    ...list.filter((dir) => pinnedKeys.has(pathKey(dir))).sort((a, b) => pinRank.get(pathKey(a))! - pinRank.get(pathKey(b))!),
+    ...list.filter((dir) => !pinnedKeys.has(pathKey(dir))),
+  ];
+  // 工作区始终列全（最近目录只取前几个，久不用的工作区会被挤掉）；「从列表中移除」过的不列（后端算好 hidden）。
+  const virtualDirs = pinnedFirst(workspaces.filter((ws) => !ws.hidden).map((ws) => ws.hub));
   const virtualKeys = new Set(workspaces.map((ws) => pathKey(ws.hub)));
-  const recentDirs = dirs.filter((dir) => !pinnedKeys.has(pathKey(dir)) && !virtualKeys.has(pathKey(dir)));
+  const folderDirs = pinnedFirst(dirs.filter((dir) => !virtualKeys.has(pathKey(dir))));
   const row = (dir: string) => {
     const active = pathKey(dir) === current;
     const virtual = workspaceOf(dir);
@@ -105,18 +111,22 @@ export function WorkspaceSheet({ cwd, dirs, pinned, onPick, onBrowse, onClose }:
   return (
     <BottomSheet title={t.newSession.chooseWorkspace} onClose={onClose}>
       <div className="chat-sheet-list" role="menu" data-testid="nsp-m-ws-sheet">
-        {pinnedDirs.length > 0 && <div className="nsp-m-ws-section">{t.chat.wsPinned}</div>}
-        {pinnedDirs.map(row)}
         {virtualDirs.length > 0 && <div className="nsp-m-ws-section">{t.chat.sidebarWorkspaces}</div>}
         {virtualDirs.map(row)}
-        {recentDirs.length > 0 && <div className="nsp-m-ws-section">{t.newSession.recentFolders}</div>}
-        {recentDirs.map(row)}
+        {folderDirs.length > 0 && <div className="nsp-m-ws-section">{t.newSession.folders}</div>}
+        {folderDirs.map(row)}
       </div>
       {/* 钉在面板底部、不随列表滚（2026-12-05 用户：目录多了要一路滑到底才看到，而浏览其他目录很常用）。
           不叠面板：先关这一层再开逐级浏览。 */}
       <div className="nsp-m-ws-foot">
+        {onCreate && (
+          <button type="button" className="nsp-m-ws-browse" data-testid="nsp-m-ws-create" onClick={() => { onClose(); onCreate(); }}>
+            <Icon glyph={icFolderPlus} size={16} />
+            <span>{t.chat.wsCreate}</span>
+          </button>
+        )}
         <button type="button" className="nsp-m-ws-browse" data-testid="nsp-m-browse" onClick={() => { onClose(); onBrowse(); }}>
-          <Icon glyph={icFolderPlus} size={16} />
+          <Icon glyph={icFolder} size={16} />
           <span>{t.newSession.browseOther}</span>
         </button>
       </div>

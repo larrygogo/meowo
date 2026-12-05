@@ -126,8 +126,11 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "get_session_lineage",
     "search_chat_transcripts",
     "recent_cwds",
-    // 虚拟工作区名册（只读）：手机侧栏、新建页显示工作区名字和「N 个文件夹」。新建、编辑本期只在电脑上。
+    // 虚拟工作区：手机侧栏、新建页显示名字和「N 个文件夹」，也能新建、编辑（2026-12-06 用户在手机上
+    // 找不到新建入口）。挂的目录照样过后端 dir_rule；手机本来就能在任意目录开会话，不多给能力。
     "workspace_list",
+    "workspace_create",
+    "workspace_update",
     "hide_workspace",
     "pin_workspace",
     "rename_session",
@@ -1047,6 +1050,14 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
             reply(crate::session_query::get_live_sessions_counts(app.clone()).await)
         }
         "workspace_list" => reply(crate::workspace::workspace_list().await),
+        "workspace_create" => {
+            let a = args!(WorkspaceCreateArgs);
+            reply(crate::workspace::workspace_create(app.clone(), a.name, a.dirs).await)
+        }
+        "workspace_update" => {
+            let a = args!(WorkspaceUpdateArgs);
+            reply(crate::workspace::workspace_update(app.clone(), a.hub, a.name, a.dirs).await)
+        }
         "get_session_lineage" => {
             let a = args!(SessionArg);
             reply(crate::handoff::get_session_lineage(state, a.session_id).await)
@@ -3400,6 +3411,14 @@ Connection: close
             "repair_provider_hooks" => {
                 parse::<RepairProviderHooksArgs>(br#"{"provider":"claude"}"#).map(|_| ())
             }
+            // workspaces.ts createWorkspace / updateWorkspace
+            "workspace_create" => {
+                parse::<WorkspaceCreateArgs>(br#"{"name":"fullstack","dirs":["C:/w/a","C:/w/b"]}"#).map(|_| ())
+            }
+            "workspace_update" => parse::<WorkspaceUpdateArgs>(
+                br#"{"hub":"C:/m/workspaces/a-1","name":"fullstack","dirs":["C:/w/a"]}"#,
+            )
+            .map(|_| ()),
             // api.ts:885（path 键恒发、无参发 null）
             "list_subdirectories" => {
                 parse::<ListSubdirectoriesArgs>(br#"{"path":"C:/"}"#).map(|_| ())

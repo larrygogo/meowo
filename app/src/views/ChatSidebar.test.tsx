@@ -20,6 +20,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: dialogOpen }));
 import { ChatSidebar } from "./ChatSidebar";
 import type { LiveSession } from "../api";
 import { zh } from "../i18n/zh";
+import { registerWorkspaces, wsRow } from "../test/workspaces";
 
 function session(id: number, title: string, extra: Partial<LiveSession> = {}): LiveSession {
   return {
@@ -40,6 +41,8 @@ describe("ChatSidebar", () => {
     invoke.mockReset();
     isMacMock.mockReturnValue(false);
     localStorage.clear();
+    // 老用例拿这些目录当工作区；D10 起要先登记（只有 Meowo 里建的才算工作区）。
+    registerWorkspaces(["C:/w/meowo", "C:/w/old", "D:/tmp/scratch", "C:/Users/me/workspace/meowo", "C:/w/demo-app", "C:/w/a", "C:/w/b", "C:/w/c", "C:/w/live"]);
   });
 
   it("lists sessions and switches on click", async () => {
@@ -475,6 +478,32 @@ describe("ChatSidebar", () => {
    * connected-first + 时间倒序原样透过来——用户原来靠什么找会话，分组后还靠什么找。
    * 组折起来时，组头的汇总点是这一组唯一的状态出口，必须取组内最强的召唤。
    */
+  // D10（2026-12-06 用户：「只有我们自己创建的这个才叫工作区，他们之前的那个只能算作会话」）。
+  it("按工作区分组:只有 Meowo 里建的工作区各成一组,直接在文件夹里开的会话都归最后的「其他会话」", async () => {
+    registerWorkspaces(["C:/w/meowo"]);
+    invoke.mockImplementation((command: string) => {
+      if (command === "recent_cwds") return Promise.resolve([]);
+      if (command !== "get_live_sessions_page") return Promise.resolve();
+      return Promise.resolve([
+        // 文件夹会话排在最前也不抢组序：「其他会话」永远在最后。
+        session(1, "散活一", { cwd: "D:/tmp/scratch", connected: true }),
+        session(2, "工作区里的", { cwd: "C:/w/meowo" }),
+        session(3, "散活二", { cwd: "C:/w/old", connected: true }),
+      ]);
+    });
+    localStorage.setItem("meowo-chat-sidebar-group-mode", "dir");
+    render(<ChatSidebar activeId={0} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
+    await screen.findByRole("button", { name: /工作区里的/ });
+    const list = screen.getByRole("navigation");
+    const heads = within(list).getAllByRole("button").filter((b) => b.className.includes("group-head"));
+    expect(heads.map((h) => h.textContent)).toEqual(["meowo", "其他会话"]);
+    const other = heads[1].closest(".chat-sidebar-group")!;
+    expect(within(other as HTMLElement).getByRole("button", { name: /散活一/ })).toBeTruthy();
+    expect(within(other as HTMLElement).getByRole("button", { name: /散活二/ })).toBeTruthy();
+    // 「其他会话」不是工作区：组头没有「在此新建会话」「打开目录」。
+    expect(within(heads[1].parentElement!).queryByRole("button", { name: zh.sticker.newSession })).toBeNull();
+  });
+
   it("分组开关:组序由已有排序派生,组头汇总最强状态,可折叠并记住,当前组切入时展开一次", async () => {
     invoke.mockImplementation((command: string) => {
       if (command === "recent_cwds") return Promise.resolve([]);
@@ -645,22 +674,18 @@ describe("ChatSidebar", () => {
     render(<ChatSidebar activeId={0} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
     await screen.findByRole("button", { name: /甲/ });
     fireEvent.click(screen.getByRole("tab", { name: "工作区" }));
-    expect(screen.getByText("C:/w/meowo")).toBeTruthy();
+    expect(wsRow("C:/w/meowo")!).toBeTruthy();
     expect(screen.queryByRole("button", { name: /甲/ })).toBeNull();
     // 搜索框在这个页签里过滤工作区。
     fireEvent.change(screen.getByRole("textbox", { name: "搜索" }), { target: { value: "reverse" } });
-    expect(screen.queryByText("C:/w/meowo")).toBeNull();
+    expect(wsRow("C:/w/meowo")).toBeNull();
     fireEvent.change(screen.getByRole("textbox", { name: "搜索" }), { target: { value: "" } });
-    fireEvent.click(screen.getByText("C:/w/meowo"));
+    fireEvent.click(wsRow("C:/w/meowo")!);
     expect(invoke).toHaveBeenCalledWith("open_new_session_window", { cwd: "C:/w/meowo", provider: undefined });
-    // 「添加工作区…」出两条路：新建虚拟工作区，或「打开文件夹…」（对照 Kimi）——系统目录框选一个
-    // 没开过会话的目录，直接带着它去新建会话。
-    dialogOpen.mockResolvedValueOnce("D:/new-project");
-    fireEvent.click(screen.getByRole("button", { name: "添加工作区…" }));
-    expect(await screen.findByRole("menuitem", { name: "新建工作区…" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("menuitem", { name: "打开文件夹…" }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("open_new_session_window", { cwd: "D:/new-project", provider: undefined }));
-    expect(dialogOpen).toHaveBeenCalledWith({ directory: true });
+    // 页签顶上直接摆「新建工作区…」，不收进菜单（2026-12-06 用户找不到新建工作区）；文件夹不算工作区，
+    // 所以没有「打开文件夹…」（同日用户定）。
+    expect(screen.getByRole("button", { name: "新建工作区…" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "打开文件夹…" })).toBeNull();
     fireEvent.click(screen.getAllByRole("button", { name: "选项" })[1]);
     fireEvent.click(await screen.findByRole("menuitem", { name: "只看这个工作区的会话" }));
     expect(screen.getByRole("tab", { name: "进行中" }).getAttribute("aria-selected")).toBe("true");
@@ -681,13 +706,13 @@ describe("ChatSidebar", () => {
     render(<ChatSidebar activeId={0} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
     await screen.findByRole("button", { name: /甲/ });
     fireEvent.click(screen.getByRole("tab", { name: "工作区" }));
-    expect(screen.getByText("C:/w/old")).toBeTruthy();
+    expect(wsRow("C:/w/old")!).toBeTruthy();
     fireEvent.click(screen.getAllByRole("button", { name: "选项" })[1]);
     fireEvent.click(await screen.findByRole("menuitem", { name: "从列表中移除" }));
-    expect(screen.queryByText("C:/w/old")).toBeNull();
+    expect(wsRow("C:/w/old")).toBeNull();
     expect(invoke).toHaveBeenCalledWith("hide_workspace", { cwd: "C:/w/old" });
     await waitFor(() => expect(invoke.mock.calls.filter(([c]) => c === "recent_cwds").length).toBeGreaterThan(1));
-    expect(screen.getByText("C:/w/meowo")).toBeTruthy();
+    expect(wsRow("C:/w/meowo")!).toBeTruthy();
   });
 
   /** 工作区右键菜单（对照 Kimi 的 onContextmenu）：工作空间页签的目录行、会话列表的分组头都能右键，
@@ -709,7 +734,7 @@ describe("ChatSidebar", () => {
     await waitFor(() => expect(pages[pages.length - 1]).toMatchObject({ cwd: "C:/w/meowo" }));
     // 工作空间页签的目录行右键 → 同一个菜单，选「在此工作区新建会话」。
     fireEvent.click(screen.getByRole("tab", { name: "工作区" }));
-    fireEvent.contextMenu(screen.getByText("C:/w/meowo"), { clientX: 40, clientY: 60 });
+    fireEvent.contextMenu(wsRow("C:/w/meowo")!, { clientX: 40, clientY: 60 });
     fireEvent.click(await screen.findByRole("menuitem", { name: "在此工作区新建会话" }));
     expect(invoke).toHaveBeenCalledWith("open_new_session_window", { cwd: "C:/w/meowo", provider: undefined });
   });

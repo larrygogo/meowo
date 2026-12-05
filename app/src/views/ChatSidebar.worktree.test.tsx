@@ -10,6 +10,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 import { ChatSidebar } from "./ChatSidebar";
 import { WorkspaceDirectory } from "./chat/WorkspaceDirectory";
 import { groupByDir } from "./sidebarDrag";
+import { registerWorkspaces, wsRow } from "../test/workspaces";
 import type { LiveSession } from "../api";
 
 /// 包 5：worktree 会话在侧栏 / 灵动岛 / 看板归到原项目下（分组键 origin_root ?? cwd），组内标出
@@ -76,6 +77,7 @@ describe("worktree 会话归组", () => {
 
   it("隐藏 worktree 那个工作区不连带主仓库", async () => {
     invoke.mockResolvedValue(undefined);
+    registerWorkspaces(["C:/w/app", "C:/w/app-feat"]);
     const onHidden = vi.fn();
     render(
       <WorkspaceDirectory
@@ -89,7 +91,7 @@ describe("worktree 会话归组", () => {
     expect(invoke).toHaveBeenCalledWith("hide_workspace", { cwd: "C:/w/app-feat" });
     expect(invoke).not.toHaveBeenCalledWith("hide_workspace", { cwd: "C:/w/app" });
     await waitFor(() => expect(onHidden).toHaveBeenCalled());
-    expect(screen.getByText("C:/w/app")).toBeTruthy();
-    expect(screen.queryByText("C:/w/app-feat")).toBeNull();
+    expect(wsRow("C:/w/app")).toBeTruthy();
+    expect(wsRow("C:/w/app-feat")).toBeNull();
   });
 });
