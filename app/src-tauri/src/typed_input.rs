@@ -135,7 +135,7 @@ fn with<T>(session_id: i64, f: impl FnOnce(&mut Typed) -> T) -> T {
 /// `write_managed_terminal` 写入前调用：还原行；这次写入是按回车、且提交的行与输入框画面一致、又是对
 /// Lead 关卡的答复，就当场写。`session_id` 是看板会话 id；`composer` 读这一刻输入框里的草稿全文
 /// （认不出返回 None）。只管 Claude Code：其它 CLI 没有 UserPromptSubmit 接回这句话。
-pub(crate) fn feed(db: &Path, session_id: i64, data: &str, composer: impl FnOnce() -> Option<String>) {
+pub(crate) fn feed(db: &Path, session_id: i64, data: &str, composer: impl FnOnce(&'static dyn meowo_agent::AgentPlugin) -> Option<String>) {
     let Some(line) = with(session_id, |t| t.feed(data)).filter(|l| !l.trim().is_empty()) else {
         return;
     };
@@ -146,10 +146,14 @@ pub(crate) fn feed(db: &Path, session_id: i64, data: &str, composer: impl FnOnce
         return;
     };
     drop(store);
-    if header.provider != "claude" || header.cc_session_id.is_empty() {
+    // 只有装了 `lead prompt` hook 的那家能把记下的答复送到 agent（插件能力，不按名字判）。
+    let Some(plugin) = meowo_agent::resolve(Some(&header.provider)).filter(|p| p.lead_terminal_answer()) else {
+        return;
+    };
+    if header.cc_session_id.is_empty() {
         return;
     }
-    if composer().is_none_or(|shown| !same_text(&shown, &line)) {
+    if composer(plugin).is_none_or(|shown| !same_text(&shown, &line)) {
         return;
     }
     if let Some(say) = meowo_reporter::lead::answer_typed_line(&header.cc_session_id, &line, &meowo_reporter::lead::publisher::path_beside(db)) {

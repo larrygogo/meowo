@@ -371,8 +371,8 @@ pub(crate) async fn write_managed_terminal(
         let typed = data.clone();
         let ptys = state.ptys.clone();
         // 按回车这一刻输入框里的草稿全文（还没把回车写进去，画面就是 leader 提交前看到的样子）。
-        let composer = move || {
-            let spec = meowo_agent::resolve(Some("claude"))?.composer(None)?;
+        let composer = move |plugin: &'static dyn meowo_agent::AgentPlugin| {
+            let spec = plugin.composer(None)?;
             let frame = ptys.screen_frame(session_id)?;
             let cursor = meowo_agent::composer::Cursor {
                 row: frame.cursor_row as usize,

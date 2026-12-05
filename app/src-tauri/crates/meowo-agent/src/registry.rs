@@ -776,6 +776,13 @@ pub trait AgentPlugin: Sync {
         &[]
     }
 
+    /// leader 在托管终端里打字回车能否直接答 Lead 关卡（宿主 typed_input）。前提是这一家装了 Meowo 的
+    /// UserPromptSubmit `lead prompt` hook，把记下的答复随那句话交给 agent；目前只有 Claude Code 装
+    /// （任务 20261205-lead-terminal-answer）。宿主按这个能力判，不按 provider 身份分支。
+    fn lead_terminal_answer(&self) -> bool {
+        false
+    }
+
     /// PermissionRequest hook 的决策输出会被该 agent **采纳**（阻塞式审批，如 claude/codex 的
     /// 310s hook）。GUI 审批桥只对声明它的 agent 生效：observation-only 的 PermissionRequest
     /// （kimi，5s 超时、忽略 hookSpecificOutput）若也弹 GUI 审批卡，卡片既控制不了真实审批，

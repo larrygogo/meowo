@@ -1073,6 +1073,10 @@ impl AgentPlugin for Claude {
     ///   （tests/probe_claude_rewind.rs）。运行中 Esc 是中断，所以运行中不清，只用暂存。
     /// - 认不出输入框时照发：这一家另有提示识别、子代理视图、启动标记兜着，认不出多半是画面
     ///   被别的东西盖住了一角，拦发送只会让对话页发不出去。
+    fn lead_terminal_answer(&self) -> bool {
+        true // App 给 Claude Code 装了 UserPromptSubmit `lead prompt` hook（app lead.rs add_lead_hooks）
+    }
+
     fn composer(&self, _version: Option<&str>) -> Option<crate::chat_ui::ComposerSpec> {
         Some(crate::chat_ui::ComposerSpec {
             prompt_footer: false,
