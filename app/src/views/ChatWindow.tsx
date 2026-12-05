@@ -92,6 +92,7 @@ import { RemoteTerminalKeys } from "./chat/RemoteTerminalKeys";
 import { RemoteCliView } from "./chat/RemoteCliView";
 import { forgetHistory, peekSessionMeta, prefetchPending, recallHistory, rememberHistory, takePrefetch, trackPrefetch } from "./chat/historyCache";
 import { ChatTitleMenu, ChatTitlePlaceholder } from "./chat/TitleMenus";
+import { WorkspaceEditorHost } from "./chat/WorkspaceEditor";
 import { displayKeys, QuickSwitcher, RenameModal, ShortcutSheet, tipWithKeys, type PaletteCommand } from "./chat/WindowModals";
 import { buildPaletteCommands, OPEN_WITH_PREFIX } from "./chat/paletteCommands";
 import { openFolderWith, useFolderOpeners } from "./chat/TitleBarTools";
@@ -6993,6 +6994,7 @@ ${current}` : current || text));
         />
       )}
       {shortcutsOpen && <ShortcutSheet onClose={() => setShortcutsOpen(false)} />}
+      <WorkspaceEditorHost />
       {modelMarketOpen && (
         <ModelPicker
           items={modelPickerItems}

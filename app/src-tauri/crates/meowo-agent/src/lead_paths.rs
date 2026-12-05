@@ -119,6 +119,13 @@ pub enum LeadDirGrant {
     InlineConfig(serde_json::Value),
 }
 
+/// `--add-dir <目录>` 逐个展开（claude、kimi、antigravity 都是可重复的单值参数）。
+pub fn add_dir_args(dirs: &[&Path]) -> Vec<String> {
+    dirs.iter()
+        .flat_map(|dir| ["--add-dir".to_string(), dir.to_string_lossy().into_owned()])
+        .collect()
+}
+
 /// Windows 上 canonicalize 会带 `\\?\` 前缀（真机实测登记表里出现过），登记表和界面里都不该出现它。
 pub fn strip_verbatim(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();

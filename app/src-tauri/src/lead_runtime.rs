@@ -41,8 +41,12 @@ pub(crate) fn enabled(provider: &str, env: &[(String, String)]) -> bool {
         .is_ok_and(|cache| cache.contains(&(provider.to_owned(), profile)))
 }
 
-/// 让 CLI 能写本项目的 Lead 目录：任务文件改存 Meowo 数据目录后在工作目录之外（任务
-/// 20261124-lead-store-in-meowo）。只在这家装了 Lead 时放行，且只放行本项目这一个目录。
+/// 让 CLI 能访问 cwd 之外的目录（托管终端的统一注入点，新建与恢复都走这里）：
+/// - 本项目的 Lead 目录：任务文件改存 Meowo 数据目录后在工作目录之外（任务 20261124-lead-store-in-meowo），
+///   只在这家装了 Lead 时放行；
+/// - 虚拟工作区的实体目录：cwd 是中枢目录时现读登记（任务 20261205-virtual-workspace），编辑后恢复按新列表。
+///
+/// 两类一次交给插件（codex 的可写根是单个 `-c` 覆盖，分两次后一次会盖掉前一次）。
 /// 返回要追加的启动参数；走内联配置的 agent（opencode）改写 `extra_env` 里的配置变量，与浏览器 MCP
 /// 已合并好的内容叠在一起。
 pub(crate) fn dir_grant(
@@ -51,27 +55,56 @@ pub(crate) fn dir_grant(
     cwd: Option<&str>,
     extra_env: &mut Vec<(String, String)>,
 ) -> Vec<String> {
+    grant(provider, env, cwd, extra_env, true)
+}
+
+/// 对话界面宿主用：只交虚拟工作区的目录。对话宿主从来没挂过 Lead 目录授权，这里不顺带改它的行为。
+pub(crate) fn workspace_grant(
+    provider: &str,
+    env: &[(String, String)],
+    cwd: Option<&str>,
+    extra_env: &mut Vec<(String, String)>,
+) -> Vec<String> {
+    grant(provider, env, cwd, extra_env, false)
+}
+
+fn grant(
+    provider: &str,
+    env: &[(String, String)],
+    cwd: Option<&str>,
+    extra_env: &mut Vec<(String, String)>,
+    with_lead: bool,
+) -> Vec<String> {
     use meowo_agent::lead_paths::LeadDirGrant;
-    if !enabled(provider, env) {
-        return Vec::new();
-    }
     let (Some(plugin), Some(cwd)) = (
         meowo_agent::by_id(provider),
         cwd.filter(|c| !c.trim().is_empty()),
     ) else {
         return Vec::new();
     };
-    let Some(dir) = meowo_agent::lead_paths::ensure_lead_home(std::path::Path::new(cwd)) else {
+    let lead_dir = (with_lead && enabled(provider, env))
+        .then(|| meowo_agent::lead_paths::ensure_lead_home(std::path::Path::new(cwd)))
+        .flatten();
+    let workspace_dirs = crate::workspace::grant_dirs(Some(cwd));
+    let dirs: Vec<&std::path::Path> = lead_dir
+        .iter()
+        .chain(workspace_dirs.iter())
+        .map(|p| p.as_path())
+        .collect();
+    if dirs.is_empty() {
         return Vec::new();
-    };
-    if let Some(floor) = plugin.lead_dir_grant_floor() {
+    }
+    if let Some(floor) = plugin.dir_grant_floor() {
         // 单测不探测真实 CLI（CI 上没装），按「读不出版本」处理。
         let version = if cfg!(test) { None } else { crate::probe_cli_version(plugin) };
         if !meowo_agent::lead_install::version_at_least(version.as_deref(), floor) {
             return Vec::new();
         }
     }
-    match plugin.lead_dir_grant(&dir, env) {
+    if !workspace_dirs.is_empty() {
+        extra_env.extend(plugin.dir_grant_env().iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    }
+    match plugin.dir_grant(&dirs, env) {
         Some(LeadDirGrant::Args(args)) => args,
         Some(LeadDirGrant::InlineConfig(fragment)) => {
             if let Some(meowo_agent::McpAttach::InlineConfigEnv { env: key }) = plugin.mcp_attach() {

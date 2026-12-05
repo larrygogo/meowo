@@ -90,6 +90,7 @@ mod terminal;
 mod watch;
 mod window;
 mod worktree;
+mod workspace;
 mod wtnew;
 
 // run() 的 generate_handler 以裸标识符登记这些命令，须在 crate 根作用域可见。
@@ -2005,6 +2006,9 @@ pub fn run() {
             recent_cwds,
             hide_workspace,
             pin_workspace,
+            workspace::workspace_list,
+            workspace::workspace_create,
+            workspace::workspace_update,
             open_new_session_window,
             window::open_session_admin,
             open_latest_chat

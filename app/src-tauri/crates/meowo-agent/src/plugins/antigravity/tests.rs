@@ -94,11 +94,11 @@ fn resume_uses_conversation_flag() {
 #[test]
 fn lead_dir_joins_workspace_via_add_dir() {
     let dir = std::path::Path::new("C:/Users/user/.meowo/projects/p/.lead");
-    match Antigravity.lead_dir_grant(dir, &[]) {
+    match Antigravity.dir_grant(&[dir], &[]) {
         Some(crate::lead_paths::LeadDirGrant::Args(args)) => {
             assert_eq!(args, ["--add-dir", "C:/Users/user/.meowo/projects/p/.lead"]);
         }
         _ => panic!("应当给 --add-dir 参数"),
     }
-    assert_eq!(Antigravity.lead_dir_grant_floor(), Some((1, 5, 18)));
+    assert_eq!(Antigravity.dir_grant_floor(), Some((1, 5, 18)));
 }

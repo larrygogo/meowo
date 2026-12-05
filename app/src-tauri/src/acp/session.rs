@@ -312,6 +312,25 @@ fn prompt_failure_kind(e: &AcpError) -> Kind {
     }
 }
 
+/// session/new、load、resume、fork 的参数。cwd 是虚拟工作区的中枢目录时带上 `additionalDirectories`
+/// （ACP 会话的附加工作目录；kimi 2.9 的 `kimi acp` 没有 `--add-dir`，只能走协议字段），
+/// 不认这个字段的 agent 会忽略它，中枢目录里的 AGENTS.md 仍会告诉模型各目录的绝对路径。
+/// 每次现读登记：编辑工作区后接上旧对话也按新列表（任务 20261205-virtual-workspace 验收 4）。
+fn session_params(cwd: &str, session_id: Option<&str>) -> Value {
+    let mut params = json!({"cwd": cwd, "mcpServers": []});
+    if let Some(id) = session_id {
+        params["sessionId"] = json!(id);
+    }
+    let dirs: Vec<String> = crate::workspace::grant_dirs(Some(cwd))
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    if !dirs.is_empty() {
+        params["additionalDirectories"] = json!(dirs);
+    }
+    params
+}
+
 /// 拉起 `<cli> acp`、起读线程和 stderr 线程、握手。
 #[allow(clippy::too_many_arguments)]
 fn launch(
@@ -339,6 +358,13 @@ fn launch(
         cmd.env(k, v);
     }
     for (k, v) in spec.env {
+        cmd.env(k, v);
+    }
+    // 虚拟工作区：opencode 靠内联配置放行各目录（external_directory），这里只取环境变量；
+    // 参数形式的授权（--add-dir）`<cli> acp` 不收，目录改由 session_params 的协议字段交过去。
+    let mut grant_env = Vec::new();
+    let _ = crate::lead_runtime::workspace_grant(provider, env, Some(cwd), &mut grant_env);
+    for (k, v) in &grant_env {
         cmd.env(k, v);
     }
     // 托管终端注入的 hook 端点不给 ACP 进程：它没有终端，状态由这里直接写。
@@ -557,9 +583,9 @@ fn open_new(
                 launched.kill();
                 return Err(format!("{name} 不支持分叉对话"));
             }
-            ("session/fork", json!({"sessionId": from, "cwd": cwd, "mcpServers": []}), "分叉对话失败")
+            ("session/fork", session_params(cwd, Some(from)), "分叉对话失败")
         }
-        None => ("session/new", json!({"cwd": cwd, "mcpServers": []}), "建会话失败"),
+        None => ("session/new", session_params(cwd, None), "建会话失败"),
     };
     let created = match launched.peer.request(method, params, Some(SETUP_TIMEOUT)) {
         Ok(v) => v,
@@ -625,7 +651,7 @@ pub(crate) fn reopen(
         e.message
     };
     let mut launched = launch(&app, &broker, provider, name, spec, exe, cwd, env, full_access).map_err(fail)?;
-    let params = json!({"sessionId": prior_acp_id, "cwd": cwd, "mcpServers": []});
+    let params = session_params(cwd, Some(prior_acp_id));
     let mut reopened = Err(AcpError::Rpc {
         code: -32601,
         message: "这一版不能接上已有的会话".into(),
@@ -646,7 +672,7 @@ pub(crate) fn reopen(
             ReopenVerdict::StartNew => {
                 let created = match launched.peer.request(
                     "session/new",
-                    json!({"cwd": cwd, "mcpServers": []}),
+                    session_params(cwd, None),
                     Some(SETUP_TIMEOUT),
                 ) {
                     Ok(v) => v,

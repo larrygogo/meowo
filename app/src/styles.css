@@ -3871,6 +3871,20 @@ select.ns-input {
 .chat-modal .ns-input { width: 100%; }
 .chat-modal-error { color: var(--cc-err); font-size: var(--text-xs); }
 .chat-modal-actions { display: flex; justify-content: flex-end; gap: var(--sp-8); }
+/* 新建 / 编辑虚拟工作区：路径要看得清，比默认弹窗宽；文件夹一项一块（taste I18）。 */
+.chat-modal.ws-editor { width: 460px; }
+.ws-editor-list { display: flex; flex-direction: column; gap: var(--sp-4); max-height: min(50vh, 320px); overflow-y: auto; }
+.ws-editor-row { display: flex; align-items: center; gap: var(--sp-8); padding: var(--sp-8) var(--sp-6) var(--sp-8) var(--sp-10); border-radius: var(--radius-md); background: var(--fill-hover); }
+.ws-editor-icon { flex: 0 0 16px; color: var(--cc-text-faint); }
+.ws-editor-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.ws-editor-name { color: var(--cc-text); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-editor-path { color: var(--cc-text-faint); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-editor-row.is-missing .ws-editor-path { color: var(--cc-warn, var(--cc-text-dim)); }
+.ws-editor-remove { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 999px; background: transparent; color: var(--cc-text-dim); font-size: 18px; line-height: 1; cursor: pointer; }
+.ws-editor-remove:hover { background: color-mix(in srgb, var(--cc-err-vivid) 14%, transparent); color: var(--cc-err-vivid); }
+.ws-editor-add { display: flex; align-items: center; justify-content: center; gap: var(--sp-6); width: 100%; padding: var(--sp-8); border: var(--hairline) dashed var(--cc-border, color-mix(in srgb, var(--cc-text) 22%, transparent)); border-radius: var(--radius-md); background: transparent; color: var(--cc-text); font: inherit; font-size: var(--text-sm); cursor: pointer; }
+.ws-editor-add:hover { background: var(--fill-hover); }
+.ws-editor-add svg { color: var(--cc-text-dim); }
 /* 恢复/接管时的权限改选下拉：跟随所在操作条排布（终端封面列 / 发送错误行）。
    background/border 必须显式写中性：在 compose 里会被 `.chat-compose button` 的
    accent 皮染成绿底，与提示条的中性灰和接管钮的红描边撞色（用户实拍反馈）。 */

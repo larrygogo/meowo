@@ -246,6 +246,15 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "relocate/record_missing", exact: true, zh: "找不到这段对话的记录，无法接着聊。可以在原项目新开会话", en: "This conversation's history wasn't found, so it can't continue. Start a new session in the original project instead." },
   { m: "relocate/copy_failed", exact: true, zh: "没能把对话记录带到原项目，会话保持原样。可以重试，或在原项目新开会话", en: "Couldn't bring the conversation into the original project, so nothing changed. Try again, or start a new session there." },
   { m: "relocate/record_path", exact: true, zh: "没能把对话记录带到原项目，会话保持原样。可以重试，或在原项目新开会话", en: "Couldn't bring the conversation into the original project, so nothing changed. Try again, or start a new session there." },
+  // ── 虚拟工作区（workspace.rs）：带路径的几条按前缀匹配，把出问题的那个文件夹接在后面 ──
+  { m: "workspace/name_empty", exact: true, zh: "请给工作区起个名字", en: "Give the workspace a name" },
+  { m: "workspace/name_too_long", exact: true, zh: "名字太长了，请控制在 60 个字以内", en: "The name is too long. Keep it under 60 characters." },
+  { m: "workspace/no_dirs", exact: true, zh: "请至少添加一个文件夹", en: "Add at least one folder" },
+  { m: "workspace/not_found", exact: true, zh: "找不到这个工作区，可能已被移除。请关掉后重新打开", en: "This workspace wasn't found. It may have been removed. Close this and open it again." },
+  { m: "workspace/dir_missing:", tail: true, zh: "这个文件夹不存在：", en: "This folder doesn't exist: " },
+  { m: "workspace/dir_too_broad:", tail: true, zh: "不能添加整个磁盘或用户主目录，请选具体的项目文件夹：", en: "You can't add a whole drive or your home folder. Choose a project folder instead: " },
+  { m: "workspace/dir_inside_meowo:", tail: true, zh: "不能添加 Meowo 自己的工作区目录：", en: "You can't add Meowo's own workspace folder: " },
+  { m: "workspace/write_failed:", tail: true, zh: "没能保存工作区：", en: "Couldn't save the workspace: " },
   // ── 已合并 worktree 的清理（worktree.rs）。判定原因码前端另有展示文案，这里兜删除时的失败 ──
   { m: "worktree/busy", exact: true, zh: "目录还被占用（可能有终端停在里面），什么都没删", en: "The folder is still in use (maybe a terminal is open in it). Nothing was deleted." },
   { m: "worktree/no_cwd", exact: true, zh: "这个会话没有记录工作目录", en: "This session has no working folder on record" },

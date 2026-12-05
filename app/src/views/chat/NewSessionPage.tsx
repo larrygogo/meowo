@@ -20,6 +20,7 @@ import { useT } from "../../i18n";
 import { imeComposing } from "../../ime";
 import { useNewSessionForm } from "../useNewSessionForm";
 import { WorkspacePicker } from "./WorkspacePicker";
+import { openWorkspaceEditor } from "../../workspaces";
 import { useSettingsEffect } from "../../hooks/useSettings";
 import { WorktreeOption } from "../WorktreeOption";
 import { Icon } from "../../icons/Icon";
@@ -437,6 +438,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
             onTogglePin={(dir, pin) => void pinWorkspace(dir, pin).catch(() => {})}
             onPick={(dir) => { setCwd(dir); setError(null); }}
             onPickFolder={() => void pickFolder()}
+            onCreateWorkspace={() => openWorkspaceEditor({ hub: null, onSaved: (ws) => { setCwd(ws.hub); setError(null); } })}
           />
           {surfacePill}
           <WorktreeOption choice={form.worktree} disabled={busy} part="toggle" />
