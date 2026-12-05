@@ -4,7 +4,11 @@ import type { ChatItem } from "../../api";
 import { ChatMarkdown } from "../ChatMarkdown";
 import { Message } from "./Message";
 
-afterEach(cleanup);
+afterEach(async () => {
+  cleanup();
+  // 点外关目录会挂一次「吃掉这一下点击」，松手后下一个任务才撤（dismissClick）；等它撤完再进下一个用例。
+  await new Promise((resolve) => setTimeout(resolve, 0));
+});
 
 const longReply = [
   "## 问题一：按钮圆角",
@@ -50,6 +54,7 @@ describe("长回复目录", () => {
     expect(document.querySelector(".chat-outline-menu")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "目录 · 3" }));
     fireEvent.pointerDown(document.body);
+    fireEvent.pointerUp(document.body);
     expect(document.querySelector(".chat-outline-menu")).toBeNull();
   });
 });
