@@ -55,6 +55,19 @@ describe("RemoteUpdatePanel", () => {
     expect(screen.getByRole("button", { name: zh.remote.updateNow })).toBeTruthy();
   });
 
+  // 2026-12-06 用户实拍：页面一打开就一直闪。默认 reload 是内联箭头函数，每次渲染都变，带着打开时的检查反复重跑。
+  it("不传 reload（真实用法）、父组件反复重渲染：只检查一次，不循环", async () => {
+    const { rerender } = render(<RemoteUpdatePanel />);
+    await tick(0);
+    for (let i = 0; i < 3; i++) {
+      rerender(<RemoteUpdatePanel reload={() => {}} />);
+      await tick(1000);
+    }
+    expect(api.remoteUpdateStatus).toHaveBeenCalledTimes(1);
+    expect(api.remoteUpdateCheck).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: zh.remote.updateNow })).toBeTruthy();
+  });
+
   it("已是最新：不显示更新按钮，给「重新检查」", async () => {
     api.remoteUpdateCheck.mockResolvedValue({ current: "0.9.0-beta.3", available: null, body: null });
     render(<RemoteUpdatePanel reload={() => {}} />);

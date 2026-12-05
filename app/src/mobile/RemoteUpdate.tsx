@@ -40,7 +40,9 @@ function failMessage(error: string | null | undefined, t: ReturnType<typeof useT
  * 安装、重启，这里每秒拉一次进度。安装器起来后电脑上的服务会断一阵，断开期间显示「正在等…重新连上」，
  * 连上后版本号变了就刷新整页：手机页的静态资源是电脑上那个 Meowo 发的，不刷新还是旧版页面。
  */
-export function RemoteUpdatePanel({ reload = () => window.location.reload() }: { reload?: () => void } = {}) {
+const reloadPage = () => window.location.reload();
+
+export function RemoteUpdatePanel({ reload = reloadPage }: { reload?: () => void } = {}) {
   const t = useT();
   const [current, setCurrent] = useState("");
   const [view, setView] = useState<View>({ kind: "checking" });
@@ -49,6 +51,10 @@ export function RemoteUpdatePanel({ reload = () => window.location.reload() }: {
   const alive = useRef(true);
 
   const learnCurrent = setCurrent;
+  // reload 走 ref、不进 follow 的依赖：调用方传个内联函数（每次渲染都是新的）也不会让打开时的
+  // 「查状态 → 检查」反复重跑。2026-12-06 用户实拍：默认值写成内联箭头函数，页面一打开就循环检查、一直闪。
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
 
   const stopPolling = () => {
     if (pollRef.current !== undefined) window.clearInterval(pollRef.current);
@@ -79,7 +85,7 @@ export function RemoteUpdatePanel({ reload = () => window.location.reload() }: {
         stopPolling();
         learnCurrent(s.current);
         setView({ kind: "done", version: s.current });
-        window.setTimeout(reload, RELOAD_DELAY_MS);
+        window.setTimeout(() => reloadRef.current(), RELOAD_DELAY_MS);
         return;
       }
       switch (s.phase) {
@@ -116,7 +122,7 @@ export function RemoteUpdatePanel({ reload = () => window.location.reload() }: {
     };
     void tick();
     pollRef.current = window.setInterval(() => void tick(), POLL_MS);
-  }, [learnCurrent, reload, t]);
+  }, [learnCurrent, t]);
 
   const check = useCallback(async () => {
     setView({ kind: "checking" });
