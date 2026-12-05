@@ -239,8 +239,6 @@ struct AppState {
     update_rollback: AtomicBool,
     /// `update` 槽里放的是回退目标（由回退模式下的检查写入）。
     update_slot_rollback: AtomicBool,
-    /// `update` 槽里的版本来自试用通道清单。
-    update_slot_beta: AtomicBool,
     /// 由 Meowo 持有的交互式 PTY。对话窗口与后续 attach 客户端共享同一 broker。
     ptys: pty::PtyBroker,
     /// 搭在 agent 自己托管的后台会话上的旁路连接（claude FleetView）。与 ptys 平行:
@@ -254,9 +252,6 @@ struct DownloadedUpdate {
     /// 「回到正式版」下载的降级包。只在更新窗口里点「重启并更新」时安装：退出时的静默安装
     /// 跳过它，更新窗口一关就丢弃——用户关窗即放弃回退，不能退出时被悄悄降级（redteam-2 问题 1）。
     rollback: bool,
-    /// 下载时读的是不是试用通道。退出静默安装前和当前生效的通道比对，不一致就不装：
-    /// 用户关掉「接收试用版」后，后台已下好的试用版不能在退出时被装上（redteam-3 问题 A）。
-    beta: bool,
 }
 
 /// 检查更新的请求超时。插件默认不设超时：代理半死不活（握手成功后不回包）时 check
@@ -377,7 +372,6 @@ async fn check_update(
             rollback: false,
         }));
     }
-    let beta = plan.manifest.is_some();
     let ready = if let Some(update) = update.as_ref() {
         let mut slot = state
             .downloaded_update
@@ -424,7 +418,6 @@ async fn check_update(
         .lock()
         .map_err(|_| "内部状态异常，请重启 Meowo".to_string())? = update;
     state.update_slot_rollback.store(rollback, Ordering::Release);
-    state.update_slot_beta.store(beta, Ordering::Release);
     Ok(result)
 }
 
@@ -469,7 +462,6 @@ async fn download_update(
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let rollback = state.update_slot_rollback.load(Ordering::Acquire);
-    let beta = state.update_slot_beta.load(Ordering::Acquire);
     // 槽里是回退目标时只有更新窗口能下：主窗的自动下载（拿到「有新版」就下）不能替用户把降级包备好。
     if rollback && window.label() != "updater" {
         return Ok("available".to_string());
@@ -529,7 +521,9 @@ async fn download_update(
                 "update-download-cancelled",
                 serde_json::json!({ "rollback": rollback, "superseded": superseded }),
             );
-            return Ok("available".to_string());
+            // Meowo 自己取消的（通道里没有可装版本了）：回 "superseded"，发起下载的窗口不据此改状态。
+            // 回 "available" 的话，它常晚于检查结果到达，把刚显示的「已是最新」改成「发现新版本」（redteam-4 问题 F）。
+            return Ok(if superseded { "superseded" } else { "available" }.to_string());
         }
         _ = stall_watchdog(&progress, UPDATE_STALL_LIMIT) => {
             // 复位 downloading，下一轮 check_update 才会回 available，前端
@@ -552,7 +546,7 @@ async fn download_update(
                 .downloaded_update
                 .lock()
                 .map_err(|_| "内部状态异常，请重启 Meowo".to_string())? =
-                Some(DownloadedUpdate { update, bytes, rollback, beta });
+                Some(DownloadedUpdate { update, bytes, rollback });
             let _ = app.emit(
                 "update-download-finished",
                 serde_json::json!({ "version": version, "rollback": rollback }),
@@ -630,12 +624,14 @@ fn install_downloaded_on_exit(app: &tauri::AppHandle) {
         .ok()
         .and_then(|mut slot| slot.take())
         .filter(|downloaded| {
-            // 下载后又换了通道（关掉/打开「接收试用版」）且还没来得及重查：按现在的选择不装。
-            let beta_now = update_channel::effective(
+            // 下好的是试用版、而现在选的是正式通道（下载后关了「接收试用版」，还没来得及重查）：不装。
+            // 按包本身的版本判断，不按下载时读的清单：试用清单里的转正版也是正式版，照装（redteam-4 问题 H）。
+            let stable_now = update_channel::effective(
                 settings::load_settings().update_channel.as_deref(),
                 &app.package_info().version.to_string(),
-            ) == update_channel::Channel::Beta;
-            !downloaded.rollback && downloaded.beta == beta_now
+            ) == update_channel::Channel::Stable;
+            !downloaded.rollback
+                && !(stable_now && update_channel::is_prerelease(&downloaded.update.version))
         })
     else {
         return;
@@ -1737,7 +1733,6 @@ pub fn run() {
             update_cancel_superseded: AtomicBool::new(false),
             update_rollback: AtomicBool::new(false),
             update_slot_rollback: AtomicBool::new(false),
-            update_slot_beta: AtomicBool::new(false),
             ptys,
         })
         .invoke_handler(tauri::generate_handler![

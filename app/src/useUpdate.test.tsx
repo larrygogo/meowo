@@ -185,4 +185,62 @@ describe("automatic updater", () => {
     });
     expect(view.getByTestId("status").textContent).toBe("ready");
   });
+
+  it("关掉接收试用版：被 Meowo 取消的下载晚于检查结果返回，也不把「已是最新」改回「发现新版本」", async () => {
+    vi.useFakeTimers();
+    const handlers: Record<string, (e: { payload: unknown }) => void> = {};
+    mocks.listen.mockImplementation((async (name: string, fn: (e: { payload: unknown }) => void) => {
+      handlers[name] = fn;
+      return () => {};
+    }) as never);
+    let finishDownload: (v: string) => void = () => {};
+    mocks.check.mockResolvedValueOnce({ version: "0.9.0-beta.3", body: null, downloadState: "available" });
+    mocks.download.mockImplementation(() => new Promise((r) => { finishDownload = r; }));
+    const view = render(<Probe />);
+    await act(async () => {
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(view.getByTestId("status").textContent).toBe("downloading");
+    // 关掉开关：重查走正式通道，结果为空（后端同时取消了下载）。
+    mocks.check.mockResolvedValueOnce(null);
+    await act(async () => {
+      handlers["settings-changed"]({ payload: { auto_update_enabled: true, update_channel: "stable" } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(view.getByTestId("status").textContent).toBe("latest");
+    await act(async () => {
+      finishDownload("superseded");
+      await Promise.resolve();
+    });
+    expect(view.getByTestId("status").textContent).toBe("latest");
+  });
+
+  it("更新窗口旁观的下载被 Meowo 取消时重查，不卡在下载中", async () => {
+    const handlers: Record<string, (e: { payload: unknown }) => void> = {};
+    mocks.listen.mockImplementation((async (name: string, fn: (e: { payload: unknown }) => void) => {
+      handlers[name] = fn;
+      return () => {};
+    }) as never);
+    mocks.check.mockResolvedValueOnce({ version: "0.9.0-beta.3", body: null, downloadState: "downloading" });
+    function Manual() {
+      const { status } = useUpdate();
+      return <div data-testid="status">{status}</div>;
+    }
+    const view = render(<Manual />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(view.getByTestId("status").textContent).toBe("downloading");
+    mocks.check.mockResolvedValueOnce(null);
+    await act(async () => {
+      handlers["update-download-cancelled"]({ payload: { rollback: false, superseded: true } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.check).toHaveBeenCalledTimes(2);
+    expect(view.getByTestId("status").textContent).toBe("latest");
+  });
 });

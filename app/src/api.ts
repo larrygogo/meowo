@@ -1689,7 +1689,8 @@ export function openStableRollback(): Promise<void> {
 
 /** 下载最近一次 checkUpdate() 返回的更新；进度经 update-download-progress 事件通知。
  *  被取消时 resolve "available"（回到可重新下载状态）。 */
-export function downloadUpdate(): Promise<"available" | "downloading" | "ready"> {
+/** "superseded"：Meowo 自己取消了这次下载（当前通道里已没有可装的版本），调用方不据此改状态。 */
+export function downloadUpdate(): Promise<"available" | "downloading" | "ready" | "superseded"> {
   return invoke("download_update");
 }
 

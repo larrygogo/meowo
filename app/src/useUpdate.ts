@@ -61,13 +61,20 @@ export function useUpdate(options: { automatic?: boolean; delayMs?: number } = {
     setErrorKind(null);
     setProgress(0);
     try {
-      setStatus(await downloadUpdate());
+      const next = await downloadUpdate();
+      // Meowo 自己取消的（关掉「接收试用版」后通道里没有可装版本）：检查结果已经给了状态，不覆盖。
+      // 更新窗口不听 settings-changed，没有那次检查，自己重查一次（redteam-4 问题 F、G）。
+      if (next === "superseded") {
+        if (!automatic) void recheck();
+        return;
+      }
+      setStatus(next);
     } catch (err) {
       console.error("[update] 下载失败：", err);
       setErrorKind("download");
       setStatus("error");
     }
-  }, []);
+  }, [automatic, recheck]);
 
   // 取消进行中的下载（S-13）：后端丢弃下载 future 并广播 update-download-cancelled，
   // 状态由该事件的监听统一落回 available（多窗口一致）。
@@ -136,8 +143,13 @@ export function useUpdate(options: { automatic?: boolean; delayMs?: number } = {
       }));
     }
     register(listen<{ rollback?: boolean; superseded?: boolean } | null>("update-download-cancelled", ({ payload }) => {
-      // superseded：Meowo 自己取消的（通道里没有可装版本了），检查结果已经给出状态，这里不改回「发现新版本」。
-      if (disposed || ignore(payload) || payload?.superseded) return;
+      if (disposed || ignore(payload)) return;
+      // superseded：Meowo 自己取消的（通道里没有可装版本了）。自动检查的窗口已由那次检查给出状态，不改回
+      // 「发现新版本」；更新窗口（可能正在旁观别的窗口发起的下载）没做那次检查，重查一次，免得卡在「下载中」。
+      if (payload?.superseded) {
+        if (!automatic) void recheck();
+        return;
+      }
       // 取消 = 回到「发现新版本」：checkedRef 仍在，可立即重新下载。
       setProgress(0);
       setStatus("available");
