@@ -694,6 +694,21 @@ describe("ChatSidebar", () => {
 
   /** 用户要求（2026-11-09）：工作区可以「从列表中移除」——只是不显示，磁盘不动；点了立刻消失，
    *  后端记下后重拉清单。分组头上的同一个菜单不出这一项（那里移除了也看不出效果）。 */
+  it("工作空间页签:刚建好、还没开过会话的工作区立刻出现,搜索照样能滤掉", async () => {
+    registerWorkspaces(["C:/w/meowo", "C:/m/workspaces/fresh-1"]);
+    invoke.mockImplementation((command: string) => {
+      if (command === "recent_cwds") return Promise.resolve(["C:/w/meowo"]);
+      if (command === "get_live_sessions_page") return Promise.resolve([session(1, "甲")]);
+      return Promise.resolve();
+    });
+    render(<ChatSidebar activeId={0} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
+    await screen.findByRole("button", { name: /甲/ });
+    fireEvent.click(screen.getByRole("tab", { name: "工作区" }));
+    expect(wsRow("C:/m/workspaces/fresh-1")).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索" }), { target: { value: "meowo" } });
+    expect(wsRow("C:/m/workspaces/fresh-1")).toBeNull();
+  });
+
   it("工作空间页签:从列表中移除一个工作区,立刻消失并通知后端", async () => {
     let listed = ["C:/w/meowo", "C:/w/old"];
     invoke.mockImplementation((command: string, args?: unknown) => {

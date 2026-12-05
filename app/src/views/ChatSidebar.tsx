@@ -340,11 +340,15 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   // 一排「codebase」无从分辨（实拍反馈）。上一级仍同名的（祖父级才不同）极罕见，不再加深。
   const dirOptions = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const cwd of dirs) {
+    // 名册里有、清单里还没有的工作区（刚建好、还没开过会话）接在后面：清单只在会话变动时重拉，
+    // 不补的话新建完工作区页签里看不到，要刷新才出来（开发版实测）。
+    const listed = new Set(dirs.map(pathKey));
+    const all = [...dirs, ...workspaces.filter((ws) => !ws.hidden && !listed.has(pathKey(ws.hub))).map((ws) => ws.hub)];
+    for (const cwd of all) {
       const name = folderName(cwd);
       counts.set(name, (counts.get(name) ?? 0) + 1);
     }
-    return dirs.map((cwd) => {
+    return all.map((cwd) => {
       const name = folderName(cwd);
       if ((counts.get(name) ?? 0) <= 1) return { value: cwd, label: name };
       const parent = parentSegment(cwd);
