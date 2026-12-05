@@ -142,7 +142,7 @@ export function modeChoiceViews(
   });
 }
 
-/** 新建页的模型清单行（桌面 NewSessionPage 与手机 NewSessionPanel 共用，第三轮 C3/C7、第四轮 M1）。
+/** 新建页的模型清单行（新建页 NewSessionPage 桌面与手机共用，第三轮 C3/C7、第四轮 M1）。
  *  默认那一行的值是「不传 -m」（空串），名字旁标「默认」，只标一行：
  *  - CLI 配置写了模型、且在清单里：标那一行。
  *  - CLI 配置写了模型、却不在清单里（第三方 / 旧模型）：单独列一行「<配置里的模型名>」标默认；清单里的

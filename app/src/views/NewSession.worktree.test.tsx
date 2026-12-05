@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 
 /// 包 5：新建会话「在新 worktree 里开」。默认不勾，不勾时行为与改前完全一致（不多调任何命令）；
-/// 勾上后先建 worktree，再把会话开在新目录里。新建页（对话窗）和面板（独立窗、手机）共用一套。
+/// 勾上后先建 worktree，再把会话开在新目录里。桌面和手机是同一张新建页（chat/NewSessionPage），共用一套。
 
 const api = vi.hoisted(() => ({
   newSession: vi.fn(),
@@ -21,11 +21,8 @@ vi.mock("../api", async (orig) => ({ ...(await orig<typeof import("../api")>()),
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/api/core", async (orig) => ({ ...(await orig<typeof import("@tauri-apps/api/core")>()), convertFileSrc: (path: string) => `asset://${path}` }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => {}), emit: vi.fn() }));
-const closeMock = vi.hoisted(() => vi.fn());
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ close: closeMock }) }));
 
 import { NewSessionPage } from "./chat/NewSessionPage";
-import { NewSessionPanel } from "./NewSessionPanel";
 import { descriptors } from "../test/agents";
 import { zh } from "../i18n/zh";
 import { normalizePath } from "../paths";
@@ -60,7 +57,6 @@ const created = {
 
 beforeEach(() => {
   Object.values(api).forEach((m) => m.mockReset());
-  closeMock.mockReset();
   api.recentCwds.mockResolvedValue(["C:/work/meowo"]);
   api.checkProviderHooks.mockResolvedValue("installed");
   api.getSettings.mockResolvedValue({ default_agent: "claude" });
@@ -117,7 +113,6 @@ describe("新建会话页：在新 worktree 里开", () => {
   });
 
   /// N-2（走查 2026-11-12）：建 worktree 的那段（≤2s）原先只有发送钮在转圈，看不出在干什么。
-  /// 兄弟场景：独立新建窗同一套分步状态（见下一组）。
   it("启动时分步说明：先「正在创建 worktree」，再「正在启动 Claude Code」", async () => {
     let created: (value: unknown) => void = () => {};
     const result = await api.worktreeCreate();
@@ -171,28 +166,4 @@ describe("新建会话页：在新 worktree 里开", () => {
     expect(error.textContent).toContain("feature/z-2");
     expect(api.newSession).not.toHaveBeenCalled();
   });
-});
-
-describe("新建会话面板（独立窗、手机页内）：在新 worktree 里开", () => {
-  it("默认不勾，启动只调 newSession；勾上后先建 worktree", async () => {
-    api.newSession.mockResolvedValue(undefined);
-    render(<NewSessionPanel />);
-    fireEvent.change(await screen.findByTestId("ns-dir"), { target: { value: "C:/proj" } });
-    expect(screen.getByTestId("wt-toggle").getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(screen.getByTestId("ns-launch"));
-    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/proj", "claude", { "meowo.ui": "chat" }));
-    expect(api.worktreeCreate).not.toHaveBeenCalled();
-    cleanup();
-
-    api.newSession.mockClear();
-    render(<NewSessionPanel />);
-    fireEvent.change(await screen.findByTestId("ns-dir"), { target: { value: "C:/proj" } });
-    fireEvent.click(screen.getByTestId("wt-toggle"));
-    fireEvent.click(screen.getByTestId("ns-launch"));
-    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/work/meowo-fix-login", "claude", { "meowo.ui": "chat" }));
-    expect(api.worktreeCreate).toHaveBeenCalledWith(expect.objectContaining({ repoCwd: "C:/proj" }));
-  });
-
-  // 原「独立窗勾上后加高窗口」「加高有上限（fitWindowHeight）」两条用例随独立小窗（label=new-session）
-  // 在 2026-11-20 删除而删除。
 });

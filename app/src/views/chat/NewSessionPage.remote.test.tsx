@@ -89,6 +89,19 @@ describe("手机新建会话页", () => {
     await waitFor(() => expect(screen.getByTestId("nsp-m-workspace").textContent).toContain("packages"));
   });
 
+  // 原在旧表单浮层上验（2026-12-05 随浮层删除迁来）：两级都列不了时把原因说出来，此前纯静默，点了「浏览」像卡死（自审 L12）。
+  it("浏览时当前目录和磁盘列表都列不了：面板里说出原因", async () => {
+    api.listSubdirectories.mockRejectedValue("权限拒绝");
+    render(<NewSessionPage prefill={{ cwd: "C:/work/web-app" }} onLaunched={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByTestId("nsp-m-workspace"));
+    fireEvent.click(await screen.findByTestId("nsp-m-browse"));
+    const browser = await screen.findByTestId("ns-dirbrowse");
+    expect((await within(browser).findByRole("alert")).textContent).toContain("权限拒绝");
+    // 先试当前目录，再退到磁盘列表，两级都试过才报。
+    expect(api.listSubdirectories).toHaveBeenCalledWith("C:\\work\\web-app");
+    expect(api.listSubdirectories).toHaveBeenCalledWith(undefined);
+  });
+
   it("× 关掉新建页", async () => {
     const onClose = vi.fn();
     render(<NewSessionPage prefill={{}} onLaunched={vi.fn()} onClose={onClose} />);

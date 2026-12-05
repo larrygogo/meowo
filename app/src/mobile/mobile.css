@@ -456,21 +456,11 @@ body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .
   body.remote-ui .chat-modal-title { font-size: 14px; }
   body.remote-ui .chat-modal-error { font-size: 12px; }
 
-  /* 通用下拉与新建会话 sheet:基准 14,主动作/浏览钮与 16px 输入框协调,标题对齐会话标题 16。 */
+  /* 通用下拉与表单控件:基准 13~14,按钮与 16px 输入框协调。 */
   body.remote-ui .dd-btn,
   body.remote-ui .dd-item { font-size: 13px; }
-  body.remote-ui .ns-window { font-size: 14px; }
-  body.remote-ui .ns-title { font-size: 16px; }
-  body.remote-ui .ns-label,
-  body.remote-ui .ns-option-label { font-size: 12px; }
-  body.remote-ui .ns-browse,
+  body.remote-ui .ns-label { font-size: 12px; }
   body.remote-ui .ns-btn { font-size: 14px; }
-  body.remote-ui .ns-agent { font-size: 13px; }
-  body.remote-ui .ns-recent-name,
-  body.remote-ui .ns-dirbrowse-path { font-size: 13px; }
-  body.remote-ui .ns-recent-path,
-  body.remote-ui .ns-dirbrowse-empty,
-  body.remote-ui .ns-profile-hint { font-size: 12px; }
 }
 
 /* 手机远程的列表页是一等页面，不再是盖在空对话上的抽屉。宽屏不会进入这个形态。

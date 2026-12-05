@@ -115,7 +115,7 @@ const MAX_BODY_BYTES: usize = 48 * 1024 * 1024;
 
 /// `/rpc` 放行名单（default-deny 的唯一事实源）。dispatch 的 match 漏了这里的项会
 /// 落 `_` 臂回 404——fail-closed；反向（match 有、名单没有）根本进不了 match。
-/// 名单按对话页组件树的实际调用集合收敛（ChatWindow/ChatSidebar/NewSessionPanel
+/// 名单按对话页组件树的实际调用集合收敛（ChatWindow/ChatSidebar/NewSessionPage
 /// /chat/*），不是「所有无害命令」——用不到就不开。
 pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     // 会话列表/侧栏

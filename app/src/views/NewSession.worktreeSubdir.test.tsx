@@ -22,12 +22,12 @@ vi.mock("../api", async (orig) => ({ ...(await orig<typeof import("../api")>()),
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/api/core", async (orig) => ({ ...(await orig<typeof import("@tauri-apps/api/core")>()), convertFileSrc: (path: string) => `asset://${path}` }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => {}), emit: vi.fn() }));
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ close: vi.fn() }) }));
 
-import { NewSessionPanel } from "./NewSessionPanel";
+import { NewSessionPage } from "./chat/NewSessionPage";
 import { descriptors } from "../test/agents";
 import { zh } from "../i18n/zh";
 import { en } from "../i18n/en";
+import { normalizePath } from "../paths";
 
 const preview = (extra: Record<string, unknown> = {}) => ({
   repoRoot: "C:/work/meowo",
@@ -68,13 +68,13 @@ beforeEach(() => {
   api.listAgents.mockResolvedValue(descriptors(["claude"]));
   api.getAccounts.mockResolvedValue([]);
   api.getSessionAdminPage.mockResolvedValue({ items: [], total: 0 });
-  api.newSession.mockResolvedValue(undefined);
+  api.newSession.mockResolvedValue(-1);
 });
 afterEach(() => cleanup());
 
 async function launchIn(dir: string) {
-  render(<NewSessionPanel />);
-  fireEvent.change(await screen.findByTestId("ns-dir"), { target: { value: dir } });
+  render(<NewSessionPage prefill={{ cwd: dir }} onLaunched={vi.fn()} />);
+  await waitFor(() => expect(screen.getByTestId("nsp-workspace").textContent).toContain(normalizePath(dir).split("\\").pop()!));
   fireEvent.click(screen.getByTestId("wt-toggle"));
   await waitFor(() => expect(screen.getByTestId("wt-meta")).toBeTruthy());
 }
@@ -85,7 +85,7 @@ describe("在仓库子目录里勾「在新 worktree 里开」", () => {
     api.worktreeCreate.mockResolvedValue(created());
     await launchIn("C:/work/meowo/app");
     expect(screen.getByTestId("wt-meta").textContent).toContain(zh.wtnew.subDir("app"));
-    fireEvent.click(screen.getByTestId("ns-launch"));
+    fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/work/meowo-fix-login/app", "claude", { "meowo.ui": "chat" }));
   });
 
@@ -94,7 +94,7 @@ describe("在仓库子目录里勾「在新 worktree 里开」", () => {
     api.worktreeCreate.mockResolvedValue(created({ sessionCwd: "C:/work/meowo-fix-login" }));
     await launchIn("C:/work/meowo/scratch");
     expect(screen.getByTestId("wt-subdir-missing").textContent).toBe(zh.wtnew.subDirMissing("scratch"));
-    fireEvent.click(screen.getByTestId("ns-launch"));
+    fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/work/meowo-fix-login", "claude", { "meowo.ui": "chat" }));
   });
 
@@ -102,7 +102,7 @@ describe("在仓库子目录里勾「在新 worktree 里开」", () => {
     api.worktreePreview.mockResolvedValue(preview({ subDir: undefined, subDirMissing: undefined }));
     api.worktreeCreate.mockResolvedValue(created({ sessionCwd: undefined }));
     await launchIn("C:/work/meowo");
-    fireEvent.click(screen.getByTestId("ns-launch"));
+    fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/work/meowo-fix-login", "claude", { "meowo.ui": "chat" }));
   });
 

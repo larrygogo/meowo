@@ -36,14 +36,14 @@ describe("品牌色守护", () => {
 
   it("每个独立窗口的根容器都坐在 --cc-l0 上，确认框是一张不透明卡", () => {
     // 材质生效时 html / body 透明，根容器的底就是窗口底：写成 --cc-window-bg 会把 Mica 整个盖住，
-    // 写成半透明又会让确认框这类没有材质的窗口透出桌面。拿材质的是对话、引导、更新、
-    // 新建会话四扇窗（material.rs wants_material；设置已并入对话窗成为应用内页面）；确认框与崩溃页不拿，确认框整窗是一张 L2 卡。
+    // 写成半透明又会让确认框这类没有材质的窗口透出桌面。拿材质的是对话、引导、更新三扇窗
+    // （material.rs wants_material；设置、新建会话都已并入对话窗成为应用内页面）；确认框与崩溃页不拿，确认框整窗是一张 L2 卡。
     const css = readFileSync(resolve(__dirname, "styles.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
     // 取「选择器恰好等于 sel」的所有规则体（同一个选择器可以分几处写）。
     const bodies = (sel: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
       .filter((m) => m[1].trim().replace(/\s+/g, " ") === sel)
       .map((m) => m[2]);
-    for (const root of [".updater", ".onboarding", ".chat-window", "body:not(.remote-ui) .ns-window", ".app-crash"]) {
+    for (const root of [".updater", ".onboarding", ".chat-window", ".app-crash"]) {
       const own = bodies(root).filter((b) => /(^|[;\s])background(-color)?\s*:/.test(b));
       expect(own.length, root).toBeGreaterThan(0);
       for (const b of own) expect(b, root).toMatch(/background(-color)?\s*:\s*var\(--cc-l0\)/);

@@ -1919,9 +1919,7 @@ button.stab {
 }
 /* 独立小窗（引导/更新）在 macOS 仍隐藏自绘关闭钮（系统红绿灯在左上）；应用内设置页的 .winclose
    负责退出设置页回主界面，全平台常显。 */
-:root.platform-macos :not(.settings) .winclose,
-:root.platform-macos .ns-close { display: none; }
-:root.platform-macos .ns-titlebar { padding-left: 76px; }
+:root.platform-macos :not(.settings) .winclose { display: none; }
 /* macOS：红绿灯行（.chat-sidebar-mac-strip）独立于按钮行，头部不再左缩进让位。
    84px 左 padding 给红绿灯让位，折叠钮紧随其后（Finder 式侧栏开关位）。 */
 .chat-sidebar-mac-strip { height: 52px; flex: 0 0 auto; display: flex; align-items: center; padding-left: 84px; }
@@ -3148,58 +3146,8 @@ button.stab {
   to { opacity: 1; transform: none; }
 }
 
-/* ===== 新建会话独立窗口 ===== */
-.ns-window {
-  width: 100vw;
-  height: 100vh;
-  display: flex;
-  flex-direction: column;
-  /* 不透明独立窗口统一底色（同设置/更新/引导/对话窗）。不能直接用 --cc-bg：
-     它带 --cc-opacity（给贴纸的半透明），独立窗口用了会透出桌面。 */
-  background: var(--cc-window-bg);
-  color: var(--cc-text);
-  overflow: hidden;
-  font-size: var(--text-base);
-}
-/* 标题栏：底部一道分隔线拉开与内容的层次；整条可拖动。 */
-.ns-titlebar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--sp-11) var(--sp-14);
-  border-bottom: var(--hairline) solid var(--cc-border);
-  user-select: none;
-  -webkit-user-select: none;
-}
-.ns-title { font-weight: var(--fw-semibold); font-size: var(--text-base); letter-spacing: 0.01em; }
-.ns-close {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border: none;
-  background: transparent;
-  color: var(--cc-text-faint);
-  cursor: pointer;
-  font-size: 17px;
-  line-height: 1;
-  border-radius: var(--radius-sm);
-  transition: background var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out);
-}
-.ns-close:hover { background: var(--fill-selected); color: var(--cc-text); }
-
-.ns-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: var(--sp-10) var(--sp-14);
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-10);
-}
-
+/* ===== 表单通用控件（字段、输入框、次要按钮）：对话窗弹窗、设置页、浏览器面板共用。
+   原先和新建会话独立窗 / 手机旧表单浮层写在一处，那两处删掉后只留这些共用规则。 ===== */
 .ns-field { display: flex; flex-direction: column; gap: var(--sp-5); }
 .ns-label {
   font-size: var(--text-xs);
@@ -3208,93 +3156,12 @@ button.stab {
   letter-spacing: 0.02em;
 }
 
-/* 目录选择器：combobox 一体式——输入框 + 浏览按钮 + 最近项目列表包进一个面板，
-   整体 focus 时强调色描边；输入实时过滤下方最近项。 */
-.ns-picker {
-  border: var(--hairline) solid var(--cc-border);
-  border-radius: var(--radius-md);
-  background: var(--cc-panel-raised);
-  overflow: hidden;
-  transition: border-color var(--dur-fast) var(--ease-in-out);
-}
-/* 聚焦只加深细线（同新建页 .nsp-composer）：目录框一打开就带焦点，常亮一圈强调色太抢——
-   浅色下是一圈纯墨 #151618，旁边卡片的边线只有 #e0e0e1。 */
-.ns-picker:focus-within { border-color: var(--line-strong); }
-.ns-dir-row { display: flex; align-items: center; }
-.ns-picker .ns-input {
-  border: none;
-  background: transparent;
-  border-radius: 0;
-}
-.ns-picker .ns-input:focus { background: transparent; }
-/* 独立窗框内内容左缘一条线：最近目录的图标、worktree 卡片的标签、Agent 钮的图标、权限 / 模型的标签都在 x=37
-   （外框 24 + 细线 1 + 12），只有路径文字在 35，比正下方的文件夹图标偏左 2px。手机页另有自己的内边距，不套。 */
-body:not(.remote-ui) .ns-picker .ns-input { padding-left: var(--sp-12); }
-/* 目录行（输入框 + 「浏览…」）原来靠内边距撑高，「浏览…」中文 33、英文 31（2026-11-12 做空实测），换语言跟着变。
-   钉成同一档，两个子项撑满行高。 */
-body:not(.remote-ui) .ns-window .ns-dir-row { height: var(--btn-h-lg); }
-body:not(.remote-ui) .ns-window .ns-dir-row > :is(.ns-input, .ns-browse) { box-sizing: border-box; height: 100%; padding-top: 0; padding-bottom: 0; }
-.ns-browse {
-  flex: none;
-  border: none;
-  border-left: var(--hairline) solid var(--cc-border);
-  background: transparent;
-  color: var(--cc-text-dim);
-  padding: var(--sp-8) var(--sp-12);
-  cursor: pointer;
-  font-size: var(--text-xs);
-  font-family: inherit;
-  transition: background var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out);
-}
-.ns-browse:hover { background: var(--fill-selected); color: var(--cc-text); }
-
 /* 远程端替代「去终端」类按钮的指路说明(卡片 actions 槽位里的短句)。 */
 .chat-remote-hint {
   font-size: var(--text-xs);
   color: var(--cc-text-faint);
   align-self: center;
 }
-
-/* 远程端页内目录浏览(系统目录对话框在浏览器里弹不起来,改逐级下钻的就地列表)。
-   融入 ns-picker 容器,与「最近」列表同构:不自带外框,展开时顶掉最近列表。 */
-.ns-dirbrowse { border-top: var(--hairline) solid var(--cc-border); }
-.ns-dirbrowse-head {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-4);
-  border-bottom: var(--hairline) solid var(--cc-border);
-}
-.ns-dirbrowse-head .ns-browse { border-left: none; }
-.ns-dirbrowse-head .ns-browse:disabled { opacity: 0.4; cursor: default; }
-.ns-dirbrowse-pick,
-.ns-dirbrowse-pick:hover { color: var(--cc-accent-text); }
-.ns-dirbrowse-path {
-  flex: 1;
-  min-width: 0;
-  text-align: center;
-  font-size: var(--text-xs);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ns-dirbrowse-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
-  max-height: 200px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: var(--sp-2) var(--sp-3);
-}
-.ns-dirbrowse-empty {
-  padding: var(--sp-8) var(--sp-10);
-  font-size: var(--text-xs);
-  color: var(--cc-text-faint);
-}
-.ns-dirbrowse-err { color: var(--cc-err); }
-/* 远程新建会话:hook/登录警告的动作位改成一句「去桌面处理」的次要说明。 */
-.ns-warn-remote { font-size: var(--text-xs); color: var(--cc-text-faint); flex: none; }
 
 /* 文本输入 / 下拉：统一的深色控件，focus 时强调色描边。 */
 .ns-input {
@@ -3328,11 +3195,7 @@ select.ns-input {
   cursor: pointer;
 }
 
-/* 新建面板里的终端下拉撑满字段宽度（按钮 + 弹出菜单等宽）；设置页的 .dd 不在 .ns-field 内，不受影响。 */
-.ns-field .dd { width: 100%; }
-.ns-field .dd-btn { width: 100%; min-width: 0; }
-
-/* 次要按钮（浏览 / 取消），配色走 .btn-secondary 那条共用规则；主按钮（启动）组合 .btn-primary。 */
+/* 次要按钮，配色走 .btn-secondary 那条共用规则；主按钮组合 .btn-primary。 */
 .ns-btn {
   flex: none;
   padding: var(--sp-8) var(--sp-14);
@@ -3344,202 +3207,6 @@ select.ns-input {
   transition: background var(--dur-fast) var(--ease-in-out), border-color var(--dur-fast) var(--ease-in-out);
 }
 .ns-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-
-/* 最近项目列表：融合在 picker 内，顶部一道分隔线接在输入行下方。每行 图标 + 名 + 完整路径。 */
-.ns-recent-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
-  max-height: 96px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: var(--sp-4);
-  border-top: var(--hairline) solid var(--cc-border);
-}
-.ns-recent-item {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-8);
-  width: 100%;
-  min-height: 26px;
-  padding: var(--sp-3) var(--sp-8);
-  border: none;
-  background: transparent;
-  color: var(--cc-text);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  text-align: left;
-  transition: background var(--dur-fast) var(--ease-in-out);
-}
-.ns-recent-item > svg { flex: none; color: var(--cc-text-faint); }
-.ns-recent-item:hover { background: var(--fill-selected); }
-/* 选中的最近目录：只换中性底色，字与图标不染强调色。 */
-.ns-recent-item.is-on { background: var(--fill-selected); }
-.ns-recent-item.is-on > svg { color: var(--cc-text-dim); }
-/* 名字可收缩省略：flex:none 时长目录名会先把整条路径压没、再顶出横向滚动条。
-   最少保 8ch，剩余空间让给路径。 */
-.ns-recent-name { flex: 0 1 auto; min-width: 8ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); font-weight: var(--fw-medium); }
-.ns-recent-path {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--text-xs);
-  color: var(--cc-text-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* Agent：横向紧凑条（图标+名一行），选中强调色高亮。
-   按内容自适应宽度、放不下自动换行——不做等宽平摊（flex: 1）：那会让每多装一个
-   agent 都把整排卡挤瘦一截，agent 增多后名字先被压省略；换行则天然可扩展。 */
-.ns-agents { display: flex; flex-wrap: wrap; gap: var(--sp-8); }
-.ns-agent {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-6);
-  height: var(--btn-h-lg);
-  box-sizing: border-box;
-  padding: 0 var(--sp-12);
-  border: var(--hairline) solid var(--cc-border);
-  background: transparent;
-  color: var(--cc-text-dim);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  font-size: var(--text-xs);
-  white-space: nowrap;
-  transition: background var(--dur-fast) var(--ease-in-out), border-color var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out);
-}
-.ns-agent svg { flex: 0 0 auto; }
-/* 「安装更多 agent」：排在 agent 后面，虚线框表示它是入口、不是一个可选的 agent。 */
-/* 徽标容器：承接 tintStyle 的品牌色（claude 的 logomark 以 currentColor 绘制）。 */
-.ns-agent-mark { display: inline-flex; align-items: center; flex: 0 0 auto; }
-.ns-agent svg { opacity: 0.8; transition: opacity var(--dur-fast) var(--ease-in-out); }
-.ns-agent:hover { background: var(--fill-hover); color: var(--cc-text); }
-/* 选中的 agent：中性选中底 + 正文色，不描强调色边。 */
-.ns-agent.is-on {
-  background: var(--fill-selected);
-  color: var(--cc-text);
-}
-.ns-agent.is-on svg { opacity: 1; }
-
-/* 启动选项：插件声明才出现（选择 → CLI flag）。
-   不再是单行列表，而是包裹在带背景的网格容器内，使「配置区」更有整体感。
-   下拉用自绘 Dropdown（.dd）：WebView2 的原生 select 跟随系统主题画白底，无视 color-scheme。 */
-.ns-options {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: var(--sp-12);
-  margin-top: var(--sp-10);
-  padding: var(--sp-12);
-  background: var(--cc-panel-raised);
-  border: var(--hairline) solid transparent;
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-card);
-}
-/* 只有一个选项时（或屏幕极窄），退化回单列。 */
-.ns-options:has(> :only-child) {
-  grid-template-columns: 1fr;
-}
-.ns-option {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-6);
-  min-width: 0;
-}
-.ns-option-label {
-  font-size: var(--text-xs);
-  font-weight: var(--fw-semibold);
-  color: var(--cc-text-dim);
-  letter-spacing: 0.02em;
-}
-.ns-option .dd { width: 100%; }
-.ns-option .dd-btn { width: 100%; min-width: 0; }
-/* 选项行下的一行说明（如 relay 固定模型的原因）：比 label 弱、比 placeholder 实。 */
-.ns-option-note { font-size: var(--text-xs); color: var(--cc-text-faint); }
-
-/* 状态条：hooks 未装警告 / 启动错误，soft 底色 + 同色描边，比裸彩字更醒目。 */
-.ns-warn,
-.ns-error {
-  padding: var(--sp-8) var(--sp-10);
-  border-radius: var(--radius-md);
-  font-size: var(--text-xs);
-  line-height: 1.45;
-}
-.ns-warn {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-10);
-  color: var(--cc-warn-text);
-  background: color-mix(in srgb, var(--cc-warn-vivid) 10%, transparent);
-  border: var(--hairline) solid transparent;
-}
-/* 「未装 CLI」警示里的去安装按钮（7T-8）：与 .ns-repair 同款描边钮，但它是 ns-btn，
-   不吃警示色——所以在警示行里显式压回 currentColor。 */
-.ns-warn .ns-btn { flex: none; padding: var(--sp-4) var(--sp-10); border: var(--hairline) solid currentColor; border-radius: var(--radius-sm); background: transparent; color: inherit; font-size: var(--text-xs); }
-/* Agent 被换掉的说明行（7T-9）。 */
-.ns-hint { margin-top: var(--sp-6); color: var(--cc-text-faint); font-size: var(--text-xs); }
-.ns-repair {
-  flex: none;
-  padding: var(--sp-4) var(--sp-10);
-  border: var(--hairline) solid currentColor;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: inherit;
-  font-size: var(--text-xs);
-  font-family: inherit;
-  cursor: pointer;
-  opacity: 0.9;
-  transition: opacity var(--dur-fast) var(--ease-in-out), background var(--dur-fast) var(--ease-in-out);
-}
-.ns-repair:hover:not(:disabled, [aria-disabled="true"]) { opacity: 1; background: color-mix(in srgb, var(--cc-warn-vivid) 15%, transparent); }
-.ns-repair:is(:disabled, [aria-disabled="true"]) { opacity: 0.5; cursor: not-allowed; }
-.ns-error {
-  color: var(--cc-fail-text);
-  background: color-mix(in srgb, var(--cc-err-vivid) 10%, transparent);
-  border: var(--hairline) solid transparent;
-}
-
-/* 底部操作栏：顶部分隔线，与标题栏对称。 */
-.ns-actions {
-  flex: none;
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: var(--sp-8);
-  padding: var(--sp-12) var(--sp-16);
-  border-top: var(--hairline) solid var(--cc-border);
-}
-
-/* 桌面独立窗的三层：标题条坐在 L0 上，「表单 + 底部操作栏」合成一张 L1 内容面（::before 垫在两者后面，
-   不多包一层）。手机页内浮层（body.remote-ui）也用这个面板，它是整屏浮层、另有自己的排版，不套这一组。 */
-body:not(.remote-ui) .ns-window { position: relative; background: var(--cc-l0); }
-body:not(.remote-ui) .ns-window::before {
-  content: "";
-  position: absolute;
-  inset: 40px var(--sp-8) var(--sp-8);
-  border-radius: var(--radius-lg);
-  background: var(--cc-panel-bg);
-  box-shadow: 0 0 0 var(--hairline) var(--cc-border), var(--shadow-sm);
-  pointer-events: none;
-}
-body:not(.remote-ui) .ns-titlebar { position: relative; height: 40px; box-sizing: border-box; padding: 0 var(--sp-8) 0 var(--sp-16); border-bottom: 0; }
-body:not(.remote-ui) .ns-title { font-size: var(--text-sm); letter-spacing: 0; }
-body:not(.remote-ui) .ns-close { width: 30px; height: 30px; }
-body:not(.remote-ui) .ns-body { position: relative; margin: 0 var(--sp-8); padding: var(--sp-16); gap: var(--sp-14); }
-body:not(.remote-ui) .ns-actions { position: relative; margin: 0 var(--sp-8) var(--sp-8); padding: var(--sp-12) var(--sp-16); }
-/* 底部按钮与引导、更新、确认框同一档高度（--btn-h-lg）：原来靠上下内边距撑，中文 35px、英文更矮，宽只有 54px。 */
-body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 72px; padding: 0 var(--sp-14); }
-
-/* 活跃账号提示：启动按钮旁的一行小字，刻意低调（非警告），默认账号时根本不渲染。 */
-.ns-profile-hint {
-  margin-right: auto;
-  font-size: var(--text-xs);
-  color: var(--cc-text-dim);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 /* 账号页 agent 卡：后台安装进度（转圈 + 最新步骤行） */
 .agent-install-progress {
@@ -3814,10 +3481,9 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
 .settings :is(.sbtn, .dd-btn, .ns-input) { box-sizing: border-box; height: var(--btn-h-lg); padding-top: 0; padding-bottom: 0; }
 .settings .seg { box-sizing: border-box; height: var(--btn-h-lg); }
 .settings .seg-btn { padding-top: 0; padding-bottom: 0; }
-/* 引导窗的语言下拉、主题分段，新建会话窗的两个「默认」下拉：同一个病根（靠内边距撑高，中文回退字体行高大），
-   做空实测中文 33 / 29、英文 30 / 26，换语言就换高度。照设置窗钉同一档；新建会话窗的目录框
-  （.ns-picker 里的输入框 + 「浏览…」）是一体的复合控件，另由 .ns-picker 定高，不在这里动。 */
-.ob-set :is(.sbtn, .dd-btn), .ns-window .dd-btn { box-sizing: border-box; height: var(--btn-h-lg); padding-top: 0; padding-bottom: 0; }
+/* 引导窗的语言下拉、主题分段：同一个病根（靠内边距撑高，中文回退字体行高大），
+   做空实测中文 33 / 29、英文 30 / 26，换语言就换高度。照设置窗钉同一档。 */
+.ob-set :is(.sbtn, .dd-btn) { box-sizing: border-box; height: var(--btn-h-lg); padding-top: 0; padding-bottom: 0; }
 .ob-set .seg { box-sizing: border-box; height: var(--btn-h-lg); }
 .ob-set .seg-btn { padding-top: 0; padding-bottom: 0; }
 /* 下拉菜单的文字与按钮里的文字同一条竖线：按钮是 边 + 12，菜单是 边 + 4（外壳内边距）+ 条目内边距，
@@ -4291,7 +3957,7 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
    data-tauri-drag-region 让空白处拖动整窗。默认焦点在取消上,Enter 不触发破坏性动作。
    整窗就是一张对话框卡面(L2,--cc-panel-raised)。底色不能走 --cc-bg:后者带 --cc-opacity(贴纸半透明),bootAppearance
    又对窗口套 opacity——贴纸不透明度调低后,删除账号/结束会话的确认框会变透明幽灵窗
-   (同 .ns-window 注释写明的约定,settings/updater/onboarding/chat-window 均遵守,此处曾漏)。 */
+   (独立窗口统一的约定,settings/updater/onboarding/chat-window 均遵守,此处曾漏)。 */
 .app-confirm.is-window { width: 100vw; height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; padding: var(--sp-16) var(--sp-16) var(--sp-12); border: var(--hairline) solid var(--cc-border); background: var(--cc-panel-raised); overflow: hidden; }
 /* macOS：无边框窗口不自动圆角，配合 Rust 端 transparent 由此呈现（同 .updater/.settings）。
    Windows 不画 CSS 圆角：窗口圆角由 DWM 裁（round_window_corners），CSS 再画一套半径
@@ -7354,7 +7020,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
    离滚到底还差几像素，渐隐带正好压在框的下半截（量到框底 278.6、可视区底 278，底边 16px 被淡掉）。
    scroll-margin 让聚焦时多滚一段、框底离可视区留出间距。 */
 .lead-gate-card .chat-approval-copy:has(.lead-gate-note:focus) { -webkit-mask-image: none; mask-image: none; }
-/* 证据版本与交付版本对不上的验收项（2026-11-24 第四轮）：提醒色底块（同 .ns-warn）+ 图标标题（同 .agent-mcp-unreadable-head），
+/* 证据版本与交付版本对不上的验收项（2026-11-24 第四轮）：提醒色底块（--cc-warn-vivid 10%）+ 图标标题（同 .agent-mcp-unreadable-head），
    明细直接摊开。提醒不是报错：不用报错红、不加彩色竖条（standards.md），也不拦「验收通过」。 */
 .lead-stale { margin-top: var(--sp-8); padding: var(--sp-8) var(--sp-10); border-radius: var(--radius-md); background: color-mix(in srgb, var(--cc-warn-vivid) 10%, transparent); color: var(--cc-text); font-size: var(--text-xs); line-height: var(--leading-normal); }
 .lead-stale p { margin: 0; }

@@ -140,7 +140,7 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
     setNewSessionOpen({ cwd: event.payload?.cwd, provider: event.payload?.provider, nonce: Date.now() });
   });
   // 手机远程页：open_new_session_window 被桥转成页内事件（transport.ts），这里同样打开新建页。
-  // 2026-12-04 起手机不再叠旧的表单浮层（NewSessionPanel），和桌面用同一张「写第一句话就开聊」的页。
+  // 2026-12-04 起手机不再叠旧的表单浮层，和桌面用同一张「写第一句话就开聊」的页。
   useEffect(() => {
     if (!remoteUi()) return;
     const open = (event: Event) => {
@@ -159,9 +159,9 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
   /** 新建页开着时拖进窗口的路径（是不是文件夹由新建页去核实）。 */
   const dropFolder = useCallback((path: string) => setNewSessionDrop({ path, nonce: Date.now() }), []);
 
-  // 远程新建会话启动成功:RemoteApp 把临时负 id 经页内事件送回来(桥不 reveal,这是移动端
-  // 唯一的导航通路)。选中走侧栏点选同一条 resetTo 通道;负 id 由 ChatWindow 的 binding 轮询
-  // (managed_terminal_binding 在远程白名单内)在认领后原地重绑成真 id。桌面此事件永不派发。
+  // 远程页内选中某条会话(SELECT_SESSION_EVENT,见 remoteMode.ts):选中走侧栏点选同一条 resetTo 通道;
+  // 负 id 由 ChatWindow 的 binding 轮询(managed_terminal_binding 在远程白名单内)在认领后原地重绑成真 id。
+  // 原派发方是手机旧表单浮层,已删;手机新建页启动成功走 onLaunched,不经这里。桌面此事件永不派发。
   useEffect(() => {
     const select = (e: Event) => {
       const id = (e as CustomEvent<unknown>).detail;

@@ -236,8 +236,6 @@ export const zh = {
     defaultOf: (option: string) => `默认${option}`,
     firstPromptFailed: "第一条消息发送失败，已放回输入框",
     dir: "工作区",
-    dirPlaceholder: "选择或输入工作区路径",
-    browse: "浏览…",
     up: "上一级",
     pickHere: "用这个目录",
     drives: "选择磁盘",
@@ -248,7 +246,6 @@ export const zh = {
     noSubdirs: "没有子目录",
     agent: "Agent",
     cancel: "取消",
-    launch: "启动",
     launching: "正在启动…",
     // 启动分步状态（N-2，走查 2026-11-12）：勾了 worktree 时先建 worktree 再起 agent。
     phaseWorktree: "正在创建 worktree…",

@@ -34,8 +34,8 @@ import { initialChoice, withModelCatalog } from "./chat/modeChoices";
 import { agentSurface, chatVersionOk, type SessionSurface } from "./sessionSurface";
 
 /// 新建会话的表单状态与动作（目录、agent、启动选项、hook / 登录检查、启动）。
-/// 独立窗口面板（NewSessionPanel，手机页内浮层与关闭对话功能时用）和对话窗里的
-/// 新建会话页（NewSessionPage，对照 Kimi：不弹窗，主区就地开）共用这一份，两边只管长相。
+/// 对话窗里的新建会话页（chat/NewSessionPage，桌面与手机两种排法）用它；状态与动作抽在这里，
+/// 页面只管长相。行为测试见 chat/NewSessionPage.form.test.tsx。
 
 
 /** 启动选项记忆（provider → {option id → choice id}）。常用「跳过权限确认 / 指定模型」的
