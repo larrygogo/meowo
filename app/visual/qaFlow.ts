@@ -153,6 +153,10 @@ export function qaFlowMock(scene: string, lang: Lang, chat: (cmd: string) => unk
       const rank = (id: number) => { const at = order.indexOf(id); return at < 0 ? order.length + id : at; };
       return [...items].sort((a, b) => rank(a.id) - rank(b.id));
     }
+    // 按停止后扣下的排队：标题行出「全部清空」「全部继续」。会话已停（历史走下面的 calm）。
+    if (cmd === "prompt_queue_list" && kind === "queued-paused") {
+      return (promptQueueScene(lang) as { state: string }[]).map((item) => item.state === "held" ? { ...item, state: "paused" } : item);
+    }
     if (cmd === "prompt_queue_reorder" && kind === "queued") {
       queueOrder = (args as { ids: number[] }).ids;
       return true;

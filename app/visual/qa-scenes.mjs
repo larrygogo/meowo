@@ -88,6 +88,8 @@ export const QA_SHOTS = [
   // 重试行从终端画面里认：先切到终端页让画面落进来，再切回对话页（3 秒内都算新鲜）。
   { name: "qa-api-stalled", scene: "flow-api-stalled", sel: ".chat-running-verb.is-retry", steps: [["tick", 600], ["key", "Control+2"], ["tick", 900], ["key", "Control+1"], ["tick", 300]] },
   { name: "qa-queued-edit", scene: "flow-queued", sel: ".chat-queue-edit", steps: [["click", ".chat-prompt-queue .chat-queue-tool[aria-label=\"编辑\"] >> nth=0"]] },
+  { name: "qa-queued-paused", scene: "flow-queued-paused", sel: ".chat-queue-head-action" },
+  { name: "qa-queued-folded", scene: "flow-queued-paused", sel: ".chat-queue-fold[aria-expanded=\"false\"]", steps: [["click", ".chat-queue-fold"]] },
   { name: "qa-m-queued", page: "mobile", scene: "mobile-queued", size: PHONE, sel: ".chat-queued-turn" },
   // 悬停第二条：拖拽手柄、发送钮、编辑与取消图标一起亮出来。
   { name: "qa-queued-hover", scene: "flow-queued", sel: ".chat-queue-grip", steps: [["hover", ".chat-prompt-queue .chat-queue-bubble >> nth=1"]] },

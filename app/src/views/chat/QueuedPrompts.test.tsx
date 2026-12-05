@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { QueuedPromptDto } from "../../api";
-import { promptQueueCancel, promptQueueEdit, promptQueueFinish, promptQueueReorder } from "../../api";
+import { promptQueueCancel, promptQueueEdit, promptQueueFinish, promptQueueRelease, promptQueueReorder } from "../../api";
 import { QueuedPrompts } from "./QueuedPrompts";
 
 vi.mock("../../api", async (importOriginal) => ({
@@ -10,6 +10,7 @@ vi.mock("../../api", async (importOriginal) => ({
   promptQueueCancel: vi.fn(),
   promptQueueFinish: vi.fn(),
   promptQueueReorder: vi.fn(),
+  promptQueueRelease: vi.fn(),
 }));
 
 const item = (over: Partial<QueuedPromptDto> = {}): QueuedPromptDto => ({
@@ -22,7 +23,7 @@ const item = (over: Partial<QueuedPromptDto> = {}): QueuedPromptDto => ({
   ...over,
 });
 
-function renderQueue(entry: QueuedPromptDto | QueuedPromptDto[] = item(), extra: { deliverLabel?: string | null } = {}) {
+function renderQueue(entry: QueuedPromptDto | QueuedPromptDto[] = item(), extra: { deliverLabel?: string | null; heldByStop?: boolean } = {}) {
   const props = {
     sessionId: 42,
     items: Array.isArray(entry) ? entry : [entry],
@@ -272,5 +273,69 @@ describe("持久排队消息", () => {
     expect(promptQueueFinish).not.toHaveBeenCalled();
     expect(props.onRetry).not.toHaveBeenCalled();
     expect(props.onError).not.toHaveBeenCalled();
+  });
+});
+
+describe("排队标题行：折叠、全部继续、全部清空", () => {
+  const paused = (): QueuedPromptDto[] => three().map((entry) => ({ ...entry, state: "paused" }));
+
+  it("排多条时点标题行收起整块，再点展开", () => {
+    renderQueue(three());
+    const fold = screen.getByRole("button", { name: /3 条消息在当前任务结束后发送/ });
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("二")).toBeNull();
+    expect(screen.getByText("3 条消息在当前任务结束后发送")).toBeTruthy();
+    fireEvent.click(fold);
+    expect(screen.getByText("二")).toBeTruthy();
+  });
+
+  it("只有一条时标题行不可折叠", () => {
+    renderQueue(item());
+    expect(screen.queryByRole("button", { name: /条消息在当前任务结束后发送/ })).toBeNull();
+    expect(screen.getByText("1 条消息在当前任务结束后发送")).toBeTruthy();
+  });
+
+  it("没按停止时不给全部继续、全部清空", () => {
+    renderQueue(three());
+    expect(screen.queryByRole("button", { name: "全部继续" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "全部清空" })).toBeNull();
+  });
+
+  it("全部继续走单条发送的路径，只交队首，其余留给自动续发按序发出", () => {
+    const props = renderQueue(paused(), { heldByStop: true });
+    fireEvent.click(screen.getByRole("button", { name: "全部继续" }));
+    expect(props.onDeliver).toHaveBeenCalledTimes(1);
+    expect(props.onDeliver).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }));
+    expect(promptQueueRelease).not.toHaveBeenCalled();
+  });
+
+  it("队首已放回、后面还有扣下的：先整批放回再交队首", async () => {
+    const entries = paused();
+    entries[0] = { ...entries[0], state: "held" };
+    vi.mocked(promptQueueRelease).mockResolvedValue();
+    const props = renderQueue(entries, { heldByStop: true });
+    fireEvent.click(screen.getByRole("button", { name: "全部继续" }));
+    await waitFor(() => expect(props.onDeliver).toHaveBeenCalledWith(expect.objectContaining({ id: 1 })));
+    expect(promptQueueRelease).toHaveBeenCalledWith(42);
+  });
+
+  it("全部清空逐条取消还在等的，不弹确认", async () => {
+    vi.mocked(promptQueueCancel).mockResolvedValue(true);
+    const entries = [...paused(), item({ id: 4, state: "failed", draft: { prompt: "四", attachments: [] } })];
+    const props = renderQueue(entries, { heldByStop: true });
+    fireEvent.click(screen.getByRole("button", { name: "全部清空" }));
+    await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
+    expect(vi.mocked(promptQueueCancel).mock.calls).toEqual([[42, 1], [42, 2], [42, 3]]);
+    expect(props.onError).not.toHaveBeenCalled();
+  });
+
+  it("全部清空有被拒的报错，但其余照样清掉", async () => {
+    vi.mocked(promptQueueCancel).mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const props = renderQueue(paused(), { heldByStop: true });
+    fireEvent.click(screen.getByRole("button", { name: "全部清空" }));
+    await waitFor(() => expect(props.onError).toHaveBeenCalledWith("queue/not_cancellable"));
+    expect(promptQueueCancel).toHaveBeenCalledTimes(3);
   });
 });

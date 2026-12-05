@@ -1514,6 +1514,12 @@ export const zh = {
     // Meowo 替你攒着、当前任务结束后才发的消息（还没交给 CLI）。队列上方一行，对照 Kimi Code 的「队列 · N 个任务等待发送」。
     queueHeldHead: (n: number) => `${n} 条消息在当前任务结束后发送`,
     queueHeldByStopHead: (n: number) => `已停止，${n} 条消息先不发送`,
+    // 只剩发送失败的几条时，标题行没有「何时发送」可说，只报条数。
+    queueCountHead: (n: number) => `${n} 条排队消息`,
+    queueFold: "收起排队消息",
+    queueUnfold: "展开排队消息",
+    queueResumeAll: "全部继续",
+    queueClearAll: "全部清空",
     interruptAndSendTip: "Ctrl+Enter 中断当前回合并发送",
     interruptNow: "中断",
     interruptNowTip: "中断当前回合，不发送",
