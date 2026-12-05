@@ -38,7 +38,7 @@ export function WorkspacePicker({ cwd, dirs, pinned = [], onTogglePin, onPick, o
 }) {
   const t = useT();
   // 虚拟工作区显示名字和「N 个文件夹」；名册变了要重渲染。
-  useWorkspaces();
+  const workspaces = useWorkspaces();
   const { open, setOpen, pos, ref, btnRef, menuRef, toggle, onKeyDown } = useMenuPopup({ align: "left" });
   const current = cwd ? pathKey(cwd) : null;
   const choose = (action: () => void) => {
@@ -50,7 +50,11 @@ export function WorkspacePicker({ cwd, dirs, pinned = [], onTogglePin, onPick, o
   // 其余仍按最近用过排。预填目录不在清单里时 dirs 已把它补在最前。
   const pinnedKeys = new Set(pinned.map(pathKey));
   const pinnedDirs = dirs.filter((dir) => pinnedKeys.has(pathKey(dir)));
-  const recentDirs = dirs.filter((dir) => !pinnedKeys.has(pathKey(dir)));
+  // 虚拟工作区是用户在 Meowo 里建的，单列一节、始终列全，不跟最近用过的文件夹抢那几个名额
+  // （最近目录只取前 8 个，久不用的工作区会被挤掉）；直接读名册，新建后立刻出现。
+  const virtualDirs = workspaces.map((ws) => ws.hub).filter((hub) => !pinnedKeys.has(pathKey(hub)));
+  const virtualKeys = new Set(workspaces.map((ws) => pathKey(ws.hub)));
+  const recentDirs = dirs.filter((dir) => !pinnedKeys.has(pathKey(dir)) && !virtualKeys.has(pathKey(dir)));
   const row = (dir: string, isPinned: boolean) => {
     const selected = pathKey(dir) === current;
     const virtual = workspaceOf(dir);
@@ -109,9 +113,11 @@ export function WorkspacePicker({ cwd, dirs, pinned = [], onTogglePin, onPick, o
         <div className="nsp-ws-menu" role="listbox" ref={menuRef} style={{ position: "fixed", top: pos.top, bottom: pos.bottom, left: pos.left }}>
           {pinnedDirs.length > 0 && <div className="nsp-ws-section">{t.chat.wsPinned}</div>}
           {pinnedDirs.map((dir) => row(dir, true))}
+          {virtualDirs.length > 0 && <div className="nsp-ws-section">{t.chat.sidebarWorkspaces}</div>}
+          {virtualDirs.map((dir) => row(dir, false))}
           {recentDirs.length > 0 && <div className="nsp-ws-section">{t.newSession.recentFolders}</div>}
           {recentDirs.map((dir) => row(dir, false))}
-          {dirs.length > 0 && <div className="nsp-ws-sep" role="separator" />}
+          {(dirs.length > 0 || virtualDirs.length > 0) && <div className="nsp-ws-sep" role="separator" />}
           <button type="button" role="option" aria-selected={false} className="nsp-ws-item is-action" onClick={() => choose(onPickFolder)}>
             <FolderIcon plus />
             <span className="nsp-ws-text"><span className="nsp-ws-item-name">{t.newSession.pickFolder}</span></span>

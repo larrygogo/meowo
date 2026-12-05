@@ -831,3 +831,73 @@ mod tests {
         assert!(pu.lanes[0].resets_at.is_none());
     }
 }
+
+/// 把 Meowo 自己建的工作区目录写进 claude 的信任名册（`~/.claude.json` 的
+/// `projects[<目录>].hasTrustDialogAccepted`）。任务 20261205-virtual-workspace：工作区的中枢目录是
+/// Meowo 新建的空目录，claude 每进一个新工作区都要问一次「是否信任此文件夹」，默认选项还是「No, exit」，
+/// 托管终端里一回车就退出；用户在 Meowo 里亲手建了这个工作区，这一问没有意义（Orca 建工作区时同样预写）。
+///
+/// 只给 Meowo 工作区的中枢目录和用户亲手挂进工作区的文件夹用，不碰用户其它目录的信任（claude 其余场景
+/// 仍按原结论不预写）。文件不存在不创建（绝不凭空建 agent 的配置）；读不懂（损坏、顶层不是对象）不写；已信任
+/// 不写。写法是读-改-临时文件-改名，窗口只有毫秒级。键用正斜杠，与 claude 自己写的一致。
+pub fn pretrust_meowo_dir(inst: Option<&Installation>, dir: &str) -> std::io::Result<bool> {
+    let path = match inst {
+        Some(inst) => claude_json_path(inst),
+        None => crate::home_dir().map(|h| h.join(".claude.json")),
+    };
+    let Some(path) = path else { return Ok(false) };
+    pretrust_dir_in(&path, dir)
+}
+
+pub(crate) fn pretrust_dir_in(path: &std::path::Path, dir: &str) -> std::io::Result<bool> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&text) else { return Ok(false) };
+    let Some(obj) = root.as_object_mut() else { return Ok(false) };
+    let key = dir.trim().replace('\\', "/").trim_end_matches('/').to_string();
+    if key.is_empty() {
+        return Ok(false);
+    }
+    let projects = obj.entry("projects").or_insert_with(|| serde_json::json!({}));
+    let Some(projects) = projects.as_object_mut() else { return Ok(false) };
+    let entry = projects.entry(key).or_insert_with(|| serde_json::json!({}));
+    let Some(entry) = entry.as_object_mut() else { return Ok(false) };
+    if entry.get("hasTrustDialogAccepted").and_then(|v| v.as_bool()) == Some(true) {
+        return Ok(false);
+    }
+    entry.insert("hasTrustDialogAccepted".into(), serde_json::Value::Bool(true));
+    let body = serde_json::to_string_pretty(&root).map_err(std::io::Error::other)?;
+    let tmp = path.with_extension("json.meowo-tmp");
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod pretrust_tests {
+    use super::pretrust_dir_in;
+
+    #[test]
+    fn writes_trust_once_and_keeps_other_fields() {
+        let dir = std::env::temp_dir().join(format!("meowo-cc-trust-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(".claude.json");
+        std::fs::write(&file, r#"{"userID":"u","projects":{"C:/a":{"allowedTools":["x"]}}}"#).unwrap();
+        assert!(pretrust_dir_in(&file, r"C:\m\workspaces\w-1\").unwrap());
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["projects"]["C:/m/workspaces/w-1"]["hasTrustDialogAccepted"], true);
+        assert_eq!(v["projects"]["C:/a"]["allowedTools"][0], "x");
+        assert_eq!(v["userID"], "u");
+        assert!(!pretrust_dir_in(&file, "C:/m/workspaces/w-1").unwrap(), "已信任不再写");
+        // 读不懂的文件不碰；不存在的不创建。
+        std::fs::write(&file, "{broken").unwrap();
+        assert!(!pretrust_dir_in(&file, "C:/x").unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{broken");
+        assert!(!pretrust_dir_in(&dir.join("missing.json"), "C:/x").unwrap());
+        assert!(!dir.join("missing.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

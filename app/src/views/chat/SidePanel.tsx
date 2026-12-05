@@ -20,6 +20,8 @@ import { tabTitle, type PanelActions } from "./usePanel";
 import { Icon } from "../../icons/Icon";
 import { icCollapse, icExpand, icSidebarRight } from "../../icons/glyphs.chat";
 import { icChevronDown, icClose, icPlus } from "../../icons/glyphs";
+import { useWorkspaces, workspaceOf } from "../../workspaces";
+import { folderName } from "../../paths";
 
 const CLOSE_ICON = <Icon glyph={icClose} size={12} />;
 
@@ -77,7 +79,13 @@ export const SidePanel = memo(function SidePanel(props: Props) {
   // 工作目录本身——它可能是仓库的子目录，也可能根本不是仓库（会话开在 workspace）。
   const workdirPicked = !props.selectedRoot || sameDir(props.selectedRoot, cwd);
   const pickedRepo = !workdirPicked && props.repos && props.repos.length > 0 ? pickRepo(props.repos, props.selectedRoot) : null;
-  const filesRoot = pickedRepo && !pickedRepo.isCwdRepo ? pickedRepo.root : cwd;
+  // 虚拟工作区（cwd 是中枢目录，里面只有 Meowo 写的说明文件）：「文件」默认打开它挂的第一个文件夹，
+  // 顶上列出它挂的全部文件夹，非 git 的也能切过去（任务 20261205-virtual-workspace 验收 6）。
+  useWorkspaces();
+  const wsDirs = (workspaceOf(cwd)?.dirs ?? []).filter((d) => d.exists).map((d) => d.path);
+  const pickedWsDir = props.selectedRoot ? wsDirs.find((d) => sameDir(d, props.selectedRoot!)) ?? null : null;
+  const filesRoot = pickedWsDir
+    ?? (pickedRepo && !pickedRepo.isCwdRepo ? pickedRepo.root : wsDirs.length > 0 && workdirPicked ? wsDirs[0] : cwd);
 
   // 对话里点过来的定位请求（panelReveal.ts）。交给对应的页签处理；处理不了的在这里收尾，不留着以后乱跳。
   const reveal = state.reveal ?? null;
@@ -300,8 +308,27 @@ export const SidePanel = memo(function SidePanel(props: Props) {
       {active?.type === "files" && (() => {
         // 「文件」跟着「更改」选中的仓库走（filesRoot）：worktree 不在工作目录下，不切过去就看不到它的文件。
         // 顶上一排可切换，与「更改」共用同一个选中（做空：此前「文件」里切不了，工作目录不是仓库时还再也回不去）。
-        const others = (props.repos ?? []).filter((repo) => !repo.isCwdRepo);
         const root = filesRoot;
+        if (wsDirs.length > 0) {
+          // 虚拟工作区：先列挂的文件夹，再列不在其中的仓库（agent 新开的 worktree 等）。
+          const extra = (props.repos ?? []).filter((repo) => !wsDirs.some((d) => sameDir(d, repo.root)));
+          return (
+            <>
+              <div className="files-roots" role="group" aria-label={t.chat.filesRepoSwitch}>
+                {wsDirs.map((dir) => (
+                  <button key={dir} type="button" aria-pressed={sameDir(dir, root)} data-tip={dir} onClick={() => props.onSelectRoot(dir)}>{folderName(dir)}</button>
+                ))}
+                {extra.map((repo) => (
+                  <button key={repo.root} type="button" aria-pressed={sameDir(repo.root, root)} data-tip={repo.root} onClick={() => props.onSelectRoot(repo.root)}>{repo.name}</button>
+                ))}
+              </div>
+              <FilesView key={root} cwd={root} live={!collapsed}
+                reveal={reveal && revealFiles && sameDir(revealFiles.root, root) ? { rel: revealFiles.rel, nonce: reveal.nonce, line: reveal.line ?? null } : null}
+                onRevealed={actions.consumeReveal} />
+            </>
+          );
+        }
+        const others = (props.repos ?? []).filter((repo) => !repo.isCwdRepo);
         return (
           <>
             {others.length > 0 && (
