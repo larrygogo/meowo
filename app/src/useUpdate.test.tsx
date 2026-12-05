@@ -78,7 +78,7 @@ describe("automatic updater", () => {
     mocks.listen.mockImplementation(() => new Promise((resolve) => resolvers.push(resolve)));
 
     const view = render(<Probe />);
-    expect(resolvers).toHaveLength(5);
+    expect(resolvers).toHaveLength(6);
     view.unmount();
 
     await act(async () => {
@@ -86,6 +86,57 @@ describe("automatic updater", () => {
       await Promise.resolve();
     });
 
-    expect(unlisten).toHaveBeenCalledTimes(5);
+    expect(unlisten).toHaveBeenCalledTimes(6);
+  });
+
+  it("只换了更新通道时立即按新通道重查，不等下一轮", async () => {
+    vi.useFakeTimers();
+    const handlers: Record<string, (e: { payload: unknown }) => void> = {};
+    mocks.listen.mockImplementation((async (name: string, fn: (e: { payload: unknown }) => void) => {
+      handlers[name] = fn;
+      return () => {};
+    }) as never);
+    mocks.check.mockResolvedValue(null);
+    render(<Probe />);
+    await act(async () => {
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(mocks.check).toHaveBeenCalledTimes(1);
+
+    // 同一通道再推一次设置（改了别的项）：不重查。
+    await act(async () => {
+      handlers["settings-changed"]({ payload: { auto_update_enabled: true, update_channel: null } });
+      await Promise.resolve();
+    });
+    expect(mocks.check).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      handlers["settings-changed"]({ payload: { auto_update_enabled: true, update_channel: "beta" } });
+      await Promise.resolve();
+    });
+    expect(mocks.check).toHaveBeenCalledTimes(2);
+  });
+
+  it("设置页进入回到正式版模式时，已开着的窗口按新模式重查", async () => {
+    const handlers: Record<string, (e: { payload: unknown }) => void> = {};
+    mocks.listen.mockImplementation((async (name: string, fn: (e: { payload: unknown }) => void) => {
+      handlers[name] = fn;
+      return () => {};
+    }) as never);
+    mocks.enabled = false;
+    mocks.check.mockResolvedValue({ version: "0.8.8", body: null, downloadState: "available", rollback: true });
+    const view = render(<Probe />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocks.check).not.toHaveBeenCalled();
+    await act(async () => {
+      handlers["update-mode-changed"]({ payload: null });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.check).toHaveBeenCalledTimes(1);
+    expect(view.getByTestId("status").textContent).toBe("available");
   });
 });

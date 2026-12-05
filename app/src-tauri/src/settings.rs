@@ -177,6 +177,10 @@ pub(crate) struct Settings {
     /// 自动检查并下载软件更新。缺省开启，兼容老 settings.json。
     #[serde(default = "default_true")]
     pub(crate) auto_update_enabled: bool,
+    /// 更新通道："stable" / "beta"；None = 没设过，按当前装的版本推断（见 update_channel::effective）。
+    /// 存 None 而不是缺省填 "stable"：填死的话，手动装了试用版的老用户会被默认成正式通道。
+    #[serde(default)]
+    pub(crate) update_channel: Option<String>,
     /// 外观模式：dark / light / system（跟随系统）。缺省 dark，兼容老 settings.json。
     #[serde(default = "default_theme")]
     pub(crate) theme: String,
@@ -390,6 +394,7 @@ impl Default for Settings {
             attention_flash_enabled: true,
             notify_external_sessions: false,
             auto_update_enabled: true,
+            update_channel: None,
             theme: default_theme(),
             opacity: default_opacity(),
             ui_scale: default_ui_scale(),
@@ -955,6 +960,8 @@ pub(crate) async fn set_settings(
     settings.proxy.validate()?;
     settings.relay.normalize();
     settings.relay.validate()?;
+    // 只认 stable/beta，其余当没设过（按装的版本推断），不让怪值把检查更新指到不存在的通道。
+    settings.update_channel = crate::update_channel::normalize_setting(settings.update_channel.take());
     // 落盘 + 写各 agent 配置都是文件 IO，且 apply_to_agent_configs 要排队等启动线程的同一把
     // 锁——同步命令会拿这些卡主线程消息泵，故整段挪进 blocking 池。
     let io_app = app.clone();

@@ -34,7 +34,13 @@ export function length(text) {
   return cjk + words;
 }
 
-export function check(markdown) {
+// 试用版（文件名 vX.Y.Z-beta.N.md）的说明必须有「注意」小节：试用用户要知道怎么回到正式版、
+// 会不会自动更新（docs/releasing.md）。
+export function isPrereleaseNotes(file) {
+  return /-beta\.\d+\.md$/.test(file);
+}
+
+export function check(markdown, { prerelease = false } = {}) {
   const errors = [];
   // HTML 注释（草稿说明）不显示，不计入。
   const body = markdown.replace(/<!--[\s\S]*?-->/g, "").trim();
@@ -59,6 +65,9 @@ export function check(markdown) {
       if (re.test(line)) errors.push(`第 ${i + 1} 行：${why}：${line.trim().slice(0, 40)}`);
     }
   }
+  if (prerelease && !lines.some((l) => /^##\s+(注意|Notes?)\s*$/.test(l.trim()))) {
+    errors.push("试用版要有「## 注意」小节，写清怎么回到正式版、会不会自动更新");
+  }
   return errors;
 }
 
@@ -71,7 +80,7 @@ function main(files) {
   const inActions = process.env.GITHUB_ACTIONS === "true";
   let failed = false;
   for (const file of files) {
-    const errors = check(readFileSync(file, "utf8"));
+    const errors = check(readFileSync(file, "utf8"), { prerelease: isPrereleaseNotes(file) });
     if (errors.length === 0) {
       console.log(`✓ ${file}`);
       continue;

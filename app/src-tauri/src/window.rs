@@ -285,6 +285,15 @@ pub(crate) fn open_update_window_impl(app: &tauri::AppHandle) {
         Ok(_update_window) => {
             round_window_corners(&_update_window);
             show_after_grace(&_update_window, true);
+            // 「回到正式版」只在这次更新窗口里有效：关窗即退出回退模式，之后的自动检查照常只升不降。
+            {
+                let app_handle = app.clone();
+                _update_window.on_window_event(move |e| {
+                    if matches!(e, tauri::WindowEvent::Destroyed) {
+                        crate::end_update_rollback(&app_handle);
+                    }
+                });
+            }
             // macOS：更新窗口关闭后归还激活策略计数，最后一个窗口关闭才切回 Accessory（同设置窗口）。
             #[cfg(target_os = "macos")]
             {

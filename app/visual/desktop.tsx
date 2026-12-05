@@ -51,6 +51,9 @@ store.settings.language = lang;
 store.settings.theme = theme;
 // ?ui=1.5：界面缩放（只有对话窗与灵动岛吃，设置等定尺寸窗口的 bootAppearance 不下发）。
 if (Number(q.get("ui")) > 0) store.settings.ui_scale = Math.round(Number(q.get("ui")) * 100);
+// 更新通道（docs/releasing.md）：?ver= 当前版本（拍试用版用户看到的样子），?channel=stable|beta 设置里存的通道。
+const appVersion = q.get("ver") ?? "0.6.20";
+if (q.get("channel") === "stable" || q.get("channel") === "beta") store.settings.update_channel = q.get("channel") as "stable" | "beta";
 
 const noop = () => {};
 
@@ -547,7 +550,7 @@ async function boot(): Promise<React.ReactNode> {
         return [row("codex", "Codex", true), row("kimi", "Kimi Code", false)];
       }
       if (cmd === "check_provider_hooks") return "installed";
-      if (cmd === "plugin:app|version") return "0.6.20";
+      if (cmd === "plugin:app|version") return appVersion;
       // ?os=windows：账号行带运行时徽章（照 Orca 的「Windows」）；缺省不给，其余场景的基线不受影响。
       if (cmd === "host_os" && q.get("os")) return q.get("os");
       // 账号区照 Orca 开发实例里的假账号摆：系统默认 + 三个托管账号（起过名的当前账号、带留存项的、没登录的）。
@@ -638,9 +641,10 @@ async function boot(): Promise<React.ReactNode> {
     const notes = lang === "en"
       ? "## What's new\n\n- The composer is always fully visible, even in narrow windows\n- Keyboard and screen reader support across the chat window\n- Long sessions open about 14x faster\n\n## Fixes\n\n- Discarding changes now moves files to the recycle bin\n- The changes panel no longer freezes with tens of thousands of untracked files"
       : "## 新功能\n\n- 输入框永远完整可见，窄窗下也不会被挤掉\n- 对话窗全面支持键盘与读屏\n- 长会话首次打开快约 14 倍\n\n## 修复\n\n- 放弃更改改为进回收站，不再直接删除\n- 「更改」面板扛住上万个未跟踪文件，不再白屏卡死\n- 灵动岛在最大化窗口前台时自动收成细条";
-    const found = (downloadState: string) => ({ version: "0.7.0", body: notes, downloadState });
+    // ?newver= 发现的版本（试用版 / 转正），?rollback=1 拍「回到正式版」。
+    const found = (downloadState: string) => ({ version: q.get("newver") ?? "0.7.0", body: notes, downloadState, rollback: q.get("rollback") === "1" });
     setExtraMock((cmd, args) => {
-      if (cmd === "plugin:app|version") return "0.6.20";
+      if (cmd === "plugin:app|version") return appVersion;
       if (cmd === "check_update") {
         if (state === "checking") return never;
         if (state === "latest") return null;

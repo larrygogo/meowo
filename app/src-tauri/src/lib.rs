@@ -65,6 +65,7 @@ mod remote_preview;
 mod settings;
 pub mod snap;
 mod term_script;
+mod update_channel;
 #[cfg(target_os = "windows")]
 mod wezterm;
 
@@ -229,6 +230,11 @@ struct AppState {
     /// 下载取消信号（S-13：插件的 download 无取消 API，用 select! 丢未来实现）。
     /// false→true 即请求取消；每次开始下载前重置回 false。
     update_download_cancel: tokio::sync::watch::Sender<bool>,
+    /// 「回到正式版」模式：设置页按钮打开更新窗口时置位，更新窗口关闭时清。放后端而不是只给
+    /// 更新窗口传参，是因为主窗每 12 小时的自动检查也走 check_update：模式不共享的话，它会按
+    /// 普通规则查一遍（试用版用户在正式通道查不到更新）把 `update` 槽冲成 None，更新窗口随后
+    /// 点「下载」就报「请先检查更新」。
+    update_rollback: AtomicBool,
     /// 由 Meowo 持有的交互式 PTY。对话窗口与后续 attach 客户端共享同一 broker。
     ptys: pty::PtyBroker,
     /// 搭在 agent 自己托管的后台会话上的旁路连接（claude FleetView）。与 ptys 平行:
@@ -271,6 +277,8 @@ struct AvailableUpdate {
     version: String,
     body: Option<String>,
     download_state: String,
+    /// 这是「回到正式版」的目标（版本可能比当前旧）。更新窗口据此换标题和说明。
+    rollback: bool,
 }
 
 /// 自更新不能直接调用插件的前端 `check()`：其 IPC API 没有暴露 `no_proxy`，传空代理会回退
@@ -304,6 +312,24 @@ async fn check_update(
                 shells.kill_all();
             }
         });
+    }
+    // 通道与回退模式（见 update_channel.rs）。正式通道不调 endpoints()，沿用 tauri.conf.json 的默认地址；
+    // 回退模式固定读正式清单，并放开比较器允许降级。
+    let rollback = state.update_rollback.load(Ordering::Acquire);
+    let current_version = app.package_info().version.to_string();
+    let channel = update_channel::effective(
+        settings::load_settings().update_channel.as_deref(),
+        &current_version,
+    );
+    if rollback {
+        builder = builder.version_comparator(|_current, remote| {
+            update_channel::rollback_accepts(&remote.version.to_string())
+        });
+    } else if channel == update_channel::Channel::Beta {
+        let url = update_channel::BETA_MANIFEST_URL
+            .parse()
+            .map_err(|e| format!("试用通道地址无效：{e}"))?;
+        builder = builder.endpoints(vec![url]).map_err(|e| e.to_string())?;
     }
     if let Some(proxy) = ports::resolve_proxy(None) {
         if meowo_agent::is_socks(&proxy) {
@@ -352,6 +378,7 @@ async fn check_update(
             version: u.version.clone(),
             body: u.body.clone(),
             download_state: download_state.to_string(),
+            rollback,
         }
     });
     *state
@@ -359,6 +386,22 @@ async fn check_update(
         .lock()
         .map_err(|_| "内部状态异常，请重启 Meowo".to_string())? = update;
     Ok(result)
+}
+
+/// 设置页「回到正式版」：进入回退模式后打开更新窗口。窗口已开着时通知它按新模式重查。
+#[tauri::command]
+fn open_stable_rollback(app: tauri::AppHandle, state: State<'_, AppState>) {
+    state.update_rollback.store(true, Ordering::Release);
+    let _ = app.emit("update-mode-changed", ());
+    open_update_window(app);
+}
+
+/// 更新窗口销毁时调用（window.rs）：退出回退模式。已下载的回退包留在 downloaded_update 里，
+/// 下次检查若不是同一版本会被清掉（check_update 里的版本比对），不会被误装。
+pub(crate) fn end_update_rollback(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.update_rollback.store(false, Ordering::Release);
+    }
 }
 
 #[tauri::command]
@@ -1605,6 +1648,7 @@ pub fn run() {
             downloaded_update: Mutex::new(None),
             update_downloading: AtomicBool::new(false),
             update_download_cancel: tokio::sync::watch::channel(false).0,
+            update_rollback: AtomicBool::new(false),
             ptys,
         })
         .invoke_handler(tauri::generate_handler![
@@ -1814,6 +1858,7 @@ pub fn run() {
             list_relay_models,
             set_relay_secret,
             check_update,
+            open_stable_rollback,
             download_update,
             cancel_update_download,
             install_downloaded_update,

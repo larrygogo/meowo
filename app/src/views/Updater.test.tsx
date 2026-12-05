@@ -10,7 +10,9 @@ const mocks = vi.hoisted(() => ({
   cancelImpl: vi.fn(async () => {}),
   installImpl: async () => {},
   listeners: {} as Record<string, ((e: { payload: unknown }) => void) | undefined>,
+  current: "0.8.8",
 }));
+vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => mocks.current }));
 vi.mock("../api", async (original) => ({
   ...(await original<typeof import("../api")>()),
   checkUpdate: () => mocks.checkImpl?.(),
@@ -33,6 +35,7 @@ afterEach(() => {
   mocks.cancelImpl.mockReset();
   mocks.installImpl = async () => {};
   mocks.listeners = {};
+  mocks.current = "0.8.8";
 });
 
 const mkUpdate = (over: Record<string, unknown> = {}) => ({
@@ -163,5 +166,24 @@ describe("Updater", () => {
     expect(screen.getByText(zh.updater.readyHint)).toBeTruthy();
     fireEvent.click(screen.getByText(zh.updater.restart));
     await waitFor(() => expect(installed).toBe(true));
+  });
+
+  it("更新通道：试用版、转正、回到正式版各用各的标题", async () => {
+    mocks.checkImpl = async () => mkUpdate({ version: "0.9.0-beta.3" });
+    render(<Updater />);
+    expect(await screen.findByText(zh.updater.foundBeta("0.9.0-beta.3"))).toBeTruthy();
+    cleanup();
+
+    mocks.current = "0.9.0-beta.2";
+    mocks.checkImpl = async () => mkUpdate({ version: "0.9.0" });
+    render(<Updater />);
+    expect(await screen.findByText(zh.updater.foundPromoted("0.9.0"))).toBeTruthy();
+    cleanup();
+
+    mocks.checkImpl = async () => mkUpdate({ version: "0.8.8", rollback: true });
+    render(<Updater />);
+    expect(await screen.findByText(zh.updater.foundRollback("0.8.8"))).toBeTruthy();
+    expect(screen.getByText(zh.updater.rollbackHint)).toBeTruthy();
+    expect(screen.getByRole("button", { name: zh.updater.download })).toBeTruthy();
   });
 });

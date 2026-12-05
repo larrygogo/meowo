@@ -24,6 +24,8 @@ export function useUpdate(options: { automatic?: boolean; delayMs?: number } = {
   const [progress, setProgress] = useState<number | null>(0);
   // status==="error" 时的来源（见 UpdateErrorKind）；离开 error 态即清。
   const [errorKind, setErrorKind] = useState<UpdateErrorKind | null>(null);
+  // 本次检查结果是「回到正式版」的目标（后端回退模式，见 lib.rs update_rollback）。
+  const [rollback, setRollback] = useState(false);
   const checkedRef = useRef(false);
 
   // 返回本次检查的结果状态（调用方拿结果不能依赖异步 state）。
@@ -37,10 +39,12 @@ export function useUpdate(options: { automatic?: boolean; delayMs?: number } = {
         checkedRef.current = true;
         setVersion(up.version);
         setNotes(up.body?.trim() ? up.body : null);
+        setRollback(up.rollback === true);
         setStatus(up.downloadState);
         return up.downloadState;
       }
       checkedRef.current = false;
+      setRollback(false);
       setStatus("latest");
       return "latest";
     } catch {
@@ -119,6 +123,11 @@ export function useUpdate(options: { automatic?: boolean; delayMs?: number } = {
       setErrorKind("download");
       setStatus("error");
     }));
+    // 设置页点了「回到正式版」而更新窗口早已开着：后端换了检查模式，这边按新模式重查。
+    register(listen("update-mode-changed", () => {
+      if (disposed) return;
+      void recheck();
+    }));
     register(listen("update-download-cancelled", () => {
       if (disposed) return;
       // 取消 = 回到「发现新版本」：checkedRef 仍在，可立即重新下载。
@@ -129,7 +138,7 @@ export function useUpdate(options: { automatic?: boolean; delayMs?: number } = {
       disposed = true;
       unlisteners.forEach((fn) => fn());
     };
-  }, []);
+  }, [recheck]);
 
   // 更新窗口/设置页沿用即时手动检查；主窗则服从“自动更新”设置并延迟启动网络请求。
   useEffect(() => {
@@ -143,6 +152,7 @@ export function useUpdate(options: { automatic?: boolean; delayMs?: number } = {
     let timer: number | undefined;
     let interval: number | undefined;
     let enabled: boolean | undefined;
+    let channel: string | null | undefined;
     let unlisten: (() => void) | undefined;
     const run = () => {
       void recheck().then((next) => {
@@ -150,7 +160,16 @@ export function useUpdate(options: { automatic?: boolean; delayMs?: number } = {
       });
     };
     const applySettings = (settings: Settings) => {
-      if (enabled === settings.auto_update_enabled) return;
+      const nextChannel = settings.update_channel ?? null;
+      // 只换了通道：立即按新通道重查一次，不等下一轮 12 小时。首次读设置（channel 仍是 undefined）不算。
+      if (enabled === settings.auto_update_enabled) {
+        if (channel !== undefined && channel !== nextChannel) {
+          channel = nextChannel;
+          if (enabled) run();
+        }
+        return;
+      }
+      channel = nextChannel;
       enabled = settings.auto_update_enabled;
       if (timer != null) window.clearTimeout(timer);
       if (interval != null) window.clearInterval(interval);
@@ -190,5 +209,5 @@ export function useUpdate(options: { automatic?: boolean; delayMs?: number } = {
     };
   }, [automatic, delayMs, download, recheck]);
 
-  return { status, version, notes, progress, errorKind, download, cancelDownload, install, recheck };
+  return { status, version, notes, rollback, progress, errorKind, download, cancelDownload, install, recheck };
 }

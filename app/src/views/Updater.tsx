@@ -13,6 +13,7 @@ import { useEscClose } from "../hooks/useEscClose";
 import { Icon } from "../icons/Icon";
 import { icClose } from "../icons/glyphs";
 import { busyProps } from "../busyButton";
+import { updateKind } from "../updateChannel";
 
 // 更新说明是 Markdown（release notes），按对话页同一套 ChatMarkdown 渲染，不另写解析。
 // 懒加载：react-markdown 那一坨（对话窗本来就要用的公共 chunk）只在真有更新说明要显示时才取，
@@ -32,7 +33,7 @@ export function Updater() {
   const t = useT();
   // 窗口以 visible:false 创建（window.rs），首帧渲染后再显示，消除打开瞬间的白框闪烁。
   useShowWhenReady();
-  const { status, version, notes, progress, errorKind, download, cancelDownload, install, recheck } = useUpdate();
+  const { status, version, notes, rollback, progress, errorKind, download, cancelDownload, install, recheck } = useUpdate();
   const [current, setCurrent] = useState("");
   useEffect(() => {
     getVersion().then(setCurrent).catch(() => {});
@@ -101,6 +102,14 @@ export function Updater() {
     void recheck();
   };
 
+  // 标题按版本类型说（updateChannel.ts）：试用版用户收到正式版要能看出是「转正」，不是又一个试用版。
+  const kind = updateKind(version ?? "", current, rollback);
+  const foundTitle =
+    kind === "rollback" ? t.updater.foundRollback(version ?? "")
+      : kind === "beta" ? t.updater.foundBeta(version ?? "")
+      : kind === "promoted" ? t.updater.foundPromoted(version ?? "")
+      : t.updater.found(version ?? "");
+
   return (
     <div className="updater">
       <div className="up-bar" data-tauri-drag-region>
@@ -155,7 +164,8 @@ export function Updater() {
 
         {(status === "available" || status === "downloading" || status === "ready") && (
           <>
-            <div className="up-status up-new" role="status">{t.updater.found(version ?? "")}</div>
+            <div className="up-status up-new" role="status">{foundTitle}</div>
+            {rollback && <div className="up-hint">{t.updater.rollbackHint}</div>}
             {notes && (
               <div className="up-notes">
                 <div className="up-notes-title">{t.updater.notes}</div>
