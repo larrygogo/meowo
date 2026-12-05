@@ -8,6 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { probeSubagentStates, type ChatItem, type ChatHistory } from "../../api";
 import { buildTranscriptTodos, type TaskUpdateCache, type TranscriptTodo } from "../../chat/transcriptTodos";
 import { pushEscLayer } from "../../escLayers";
+import { swallowDismissClick } from "../../dismissClick";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { latestPlan, latestPlanReviewed, PlanPanel } from "./PlanPanel";
@@ -202,6 +203,8 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (target instanceof Element && target.closest(".dock-work-panel, .dock-workbar .ui-pill")) return;
+      // 这一下只用来关面板：别让同一次点击再展开下面的折叠区、点开链接（见 dismissClick）。
+      swallowDismissClick();
       setPanel(null);
     };
     window.addEventListener("keydown", onKey, true);

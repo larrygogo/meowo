@@ -3,7 +3,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ChatItem } from "../../api";
 import { DockWork, dockEntries, dockPanelRoom } from "./DockWork";
 
-afterEach(cleanup);
+afterEach(async () => {
+  cleanup();
+  // 点面板外关面板会挂一次「吃掉这一下点击」，松手后下一个任务才撤（dismissClick）；等它撤完再进下一个用例。
+  await new Promise((resolve) => setTimeout(resolve, 0));
+});
 
 /// 后台 Bash 的判据是「回执带子任务结局」（与 TasksPanel 同口径）：一条调用 + 一条回执。
 const bash = (id: string): ChatItem[] => [
@@ -56,7 +60,50 @@ describe("DockWork", () => {
 
     fireEvent.click(pill);
     fireEvent.pointerDown(document.body);
+    fireEvent.pointerUp(document.body);
     expect(document.querySelector(".dock-work-panel")).toBeNull();
+  });
+
+  it("点面板外关面板的那一下不会再点到下面的元素", async () => {
+    render(<DockWork sessionId={1} items={[]} history={history} loading={false} />);
+    let underneath = 0;
+    const fold = document.createElement("button");
+    fold.addEventListener("click", () => { underneath += 1; });
+    document.body.appendChild(fold);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: /计划/ }));
+      fireEvent.pointerDown(fold);
+      fireEvent.pointerUp(fold);
+      fireEvent.click(fold);
+      expect(document.querySelector(".dock-work-panel")).toBeNull();
+      expect(underneath).toBe(0);
+      // 面板关着时的下一次点击照常生效。
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      fireEvent.pointerDown(fold);
+      fireEvent.pointerUp(fold);
+      fireEvent.click(fold);
+      expect(underneath).toBe(1);
+    } finally {
+      fold.remove();
+    }
+  });
+
+  it("按下后没产生点击（比如拖动），不会吃掉下一次点击", () => {
+    render(<DockWork sessionId={1} items={[]} history={history} loading={false} />);
+    let underneath = 0;
+    const fold = document.createElement("button");
+    fold.addEventListener("click", () => { underneath += 1; });
+    document.body.appendChild(fold);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: /计划/ }));
+      fireEvent.pointerDown(document.body);
+      // 没有 pointerup / click：下一次按下先把上一回撤掉。
+      fireEvent.pointerDown(fold);
+      fireEvent.click(fold);
+      expect(underneath).toBe(1);
+    } finally {
+      fold.remove();
+    }
   });
 
   it("派过后台 Bash 才出后台入口", () => {
