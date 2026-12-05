@@ -52,6 +52,7 @@ import type { SetActiveProfileArgs } from "./generated/contracts/bridge/SetActiv
 import type { RefreshProfileUsageArgs } from "./generated/contracts/bridge/RefreshProfileUsageArgs";
 import type { FileMentionCandidatesArgs } from "./generated/contracts/bridge/FileMentionCandidatesArgs";
 import type { ForkSessionArgs } from "./generated/contracts/bridge/ForkSessionArgs";
+import type { ContinueInTerminalArgs } from "./generated/contracts/bridge/ContinueInTerminalArgs";
 import type { GetChatHistoryArgs } from "./generated/contracts/bridge/GetChatHistoryArgs";
 import type { GetLiveSessionsPageArgs } from "./generated/contracts/bridge/GetLiveSessionsPageArgs";
 import type { GetSessionAdminPageArgs } from "./generated/contracts/bridge/GetSessionAdminPageArgs";
@@ -663,9 +664,9 @@ export function continueInChat(sessionId: number): Promise<void> {
   return invoke("continue_in_chat", { sessionId } satisfies SessionArg);
 }
 
-/** 对话会话「在终端中继续」：收掉对话进程，同一条会话在终端里恢复（会话 id 不变）。只给桌面用。 */
+/** 对话会话「在终端中继续」：收掉对话进程，同一条会话在终端里恢复（会话 id 不变）。手机经桥同样可用。 */
 export function continueInTerminal(sessionId: number, cols: number, rows: number): Promise<void> {
-  return invoke("continue_in_terminal", { sessionId, cols, rows });
+  return invoke("continue_in_terminal", { sessionId, cols, rows } satisfies ContinueInTerminalArgs);
 }
 
 /** 已结束的对话界面会话在对话里重新打开（沿用原会话行与原生会话 id）。 */

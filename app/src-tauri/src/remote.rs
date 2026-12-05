@@ -184,6 +184,8 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     // 目录已删的会话搬到原项目主目录接着聊（只复制会话记录、改库里的目录，不删任何东西）。
     "continue_in_origin",
     "continue_in_chat",
+    // 反方向「在终端中继续」：和 continue_in_chat 同类，只收本会话的对话进程、在托管终端里恢复同一会话。
+    "continue_in_terminal",
     "clear_chat_context",
     "fork_chat_session",
     "session_launch_selections",
@@ -1623,6 +1625,10 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         "continue_in_chat" => {
             let a = args!(SessionArg);
             reply(crate::terminal::continue_in_chat(app.clone(), state, a.session_id).await)
+        }
+        "continue_in_terminal" => {
+            let a = args!(ContinueInTerminalArgs);
+            reply(crate::terminal::continue_in_terminal(app.clone(), state, a.session_id, a.cols, a.rows).await)
         }
         "clear_chat_context" => {
             let a = args!(SessionArg);
@@ -3406,6 +3412,8 @@ Connection: close
             // api.ts:941（options 可选、extraDirs 恒发——空也发 []，2026-08-31 事故的字段）
             // api.ts forkSession
             "fork_session" => parse::<ForkSessionArgs>(br#"{"sessionId":42,"cols":100,"rows":30}"#).map(|_| ()),
+            // 出处：api.ts continueInTerminal
+            "continue_in_terminal" => parse::<ContinueInTerminalArgs>(br#"{"sessionId":42,"cols":100,"rows":30}"#).map(|_| ()),
             // api.ts fileMentionCandidates
             "preview_open" => parse::<PreviewOpenArgs>(br#"{"sessionId":7,"url":"http://localhost:5173/"}"#).map(|_| ()),
             "file_mention_candidates" => parse::<FileMentionCandidatesArgs>(br#"{"cwd":"C:/repo","query":"src/ma"}"#).map(|_| ()),
