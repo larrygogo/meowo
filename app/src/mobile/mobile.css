@@ -623,6 +623,75 @@ body.remote-ui .remote-session-list .chat-sidebar-meta { font-size: 13px; }
 /* ⋯ 排在时间后面；18px 高与时间同行，命中面由触屏块的 ::after 外扩 12px 补到 44。 */
 .remote-session-list .chat-sidebar-act .chat-sidebar-item-menu { position: static; transform: none; width: 22px; height: 18px; margin-right: -4px; opacity: 1; visibility: visible; color: var(--cc-text-faint); }
 .remote-session-list .chat-sidebar-act .chat-sidebar-check-btn { grid-row: 1 / span 2; grid-column: 1 / -1; align-self: center; }
+/* 按工作区分组：一组一张卡（iOS 分组列表），行间细线从文字起点画起，不再一行一卡（2026-12-05 用户截图：
+   每条会话一张卡、组和组之间分不清）。「显示 N 个未运行会话」是卡里最后一行。平铺列表（不分组）仍是一行一卡。 */
+.remote-session-list .chat-sidebar-group { gap: 0; }
+.remote-session-list .chat-sidebar-group-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  background: var(--cc-panel-raised);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+.remote-session-list .chat-sidebar-group-card:empty { display: none; }
+.remote-session-list .chat-sidebar-group-card > .chat-sidebar-item {
+  position: relative;
+  padding: 12px 16px;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.remote-session-list .chat-sidebar-group-card > .chat-sidebar-item:hover { background: transparent; }
+.remote-session-list .chat-sidebar-group-card > .chat-sidebar-item:active,
+.remote-session-list .chat-sidebar-group-card > .chat-sidebar-item.is-active,
+.remote-session-list .chat-sidebar-group-card > .chat-sidebar-item.is-checked { background: var(--fill-selected); }
+/* 细线起点 = 卡内边距 16 + 圆点列 14 + 间距 8，与标题左边对齐。 */
+.remote-session-list .chat-sidebar-group-card > :is(.chat-sidebar-item, .chat-sidebar-more) + :is(.chat-sidebar-item, .chat-sidebar-more)::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 38px;
+  border-top: var(--hairline) solid var(--cc-border);
+  pointer-events: none;
+}
+body.remote-ui .remote-session-list .chat-sidebar-group-card > .chat-sidebar-more {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  margin: 0;
+  padding: 0 16px 0 38px;
+  border: 0;
+  border-radius: 0;
+  color: var(--cc-text-dim);
+  background: transparent;
+  font-size: 14px;
+  text-align: left;
+}
+.remote-session-list .chat-sidebar-group-card > .chat-sidebar-more:active { background: var(--fill-selected); }
+/* 右列只剩时间和 ⋯，与标题同一行；状态词改写在最后一句回复前面（见 ChatSidebar attentionWord）。 */
+/* 时间和 ⋯ 贴在标题行右上角（绝对定位），下面的回复占满整行宽度，不被右列竖着让出一条空白。
+   标题行右侧留出它们的位置（时间最长约「23h」「刚刚」+ ⋯）。 */
+.remote-session-list .chat-sidebar-group-card > .chat-sidebar-item .chat-sidebar-act {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  height: calc(16px * 1.35);
+  gap: 2px;
+}
+.remote-session-list .chat-sidebar-group-card > .chat-sidebar-item .chat-sidebar-name { padding-right: 62px; }
+.remote-session-list .chat-sidebar-reply { margin-top: 2px; }
+.chat-sidebar-reply-status { font-weight: var(--fw-medium); }
+.chat-sidebar-reply-status.is-waiting,
+.chat-sidebar-reply-status.is-pending,
+.chat-sidebar-reply-status.is-approval { color: var(--cc-warn-text); }
+.chat-sidebar-reply-status.is-error { color: var(--cc-fail-text); }
+/* 组头：改动数按目录算，在这里写一次；字号随组头。 */
+.remote-session-list .chat-sidebar-group-head .chat-sidebar-git { margin-left: 4px; font-size: 12px; font-weight: var(--fw-medium); }
 /* 分组头（按工作区分组、「工作区」页签）：不是卡片，是卡片组上方的一行小标题。 */
 body.remote-ui .remote-session-list .chat-sidebar-group-head { padding-left: 4px; padding-right: 4px; min-height: 32px; font-size: 13px; }
 /* 按工作区分组的组头和下面的卡片对成两条竖线（2026-12-05 用户实拍「这里都没对齐」）：
@@ -1533,8 +1602,8 @@ body.remote-ui .chat-scroll {
 .m-text-size .slider::-moz-range-thumb { width: 28px; height: 28px; background: #fff; box-shadow: 0 0 0 var(--hairline) rgba(0, 0, 0, .08), 0 3px 8px rgba(0, 0, 0, .2); }
 .m-text-size .seg { display: flex; width: 100%; box-sizing: border-box; }
 .m-text-size .seg-btn { flex: 1 1 0; min-height: 32px; font-size: 14px; }
-/* 设置里的文字大小子页：控件独占一张卡，左右与卡内行的文字对齐。 */
-.remote-settings-textsize .m-text-size { padding: 12px 16px 8px; }
+/* 设置里的文字大小子页：控件独占一张卡，左右内边距交给卡片（与其它行同一条竖线），自身不再缩进。 */
+.remote-settings-textsize .m-text-size { padding: 12px 0 8px; }
 /* 「在外部终端运行」分组头沿用工作区组头的两条竖线：14px 终端图标中心对卡片状态点列（12 + 7 = 19），
    组名对卡片标题（12 + 14 + 8 = 34）；右侧箭头中心离卡片右缘 19。触屏不常驻 :hover 灰底，同工作区组头。 */
 body.remote-ui .remote-session-list .chat-sidebar-external-head { gap: 8px; min-height: 32px; padding-left: 12px; padding-right: 12px; font-size: 13px; }
@@ -1558,3 +1627,5 @@ body.remote-ui .remote-session-list .chat-sidebar-continue { height: 22px; margi
   gap: 4px;
 }
 .remote-settings-subpage .remote-usage-refresh { width: 40px; height: 40px; border-radius: var(--radius-full); color: var(--cc-text); }
+/* 工作区行里的状态词与工作区名同一字号（13），只换颜色。 */
+body.remote-ui .remote-session-list .chat-sidebar-metaline .chat-sidebar-reply-status { font-size: 13px; line-height: inherit; }

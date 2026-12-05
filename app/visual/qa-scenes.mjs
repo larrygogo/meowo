@@ -446,6 +446,8 @@ export const QA_SHOTS = [
   { name: "qa-m-list-gone", page: "mobile", scene: "mobile-list-gone", size: PHONE, sel: ".chat-sidebar-gone", steps: [["click", ".chat-sidebar-tabs button >> nth=1"]], langs: ["zh", "en"] },
   // 列表卡第二行「最后一句回复」：两行省略、Markdown 符号清掉、没有回复的卡不留空行。
   { name: "qa-m-list-reply", page: "mobile", scene: "mobile-list-reply", size: PHONE, sel: ".chat-sidebar-reply", langs: ["zh", "en"] },
+  // 按工作区分组（2026-12-05 用户截图：一行一卡、标题被改动数和状态字挤断）：一组一张卡、未运行会话入口在卡内。
+  { name: "qa-m-list-grouped", page: "mobile", scene: "mobile-list-grouped", size: PHONE, sel: ".chat-sidebar-group", langs: ["zh", "en"] },
   { name: "qa-m-dir-gone", page: "mobile", scene: "mobile-dir-gone", size: PHONE, sel: "[data-testid=compose-dir-gone]", langs: ["zh", "en"] },
   { name: "qa-m-dir-gone-continue", page: "mobile", scene: "mobile-dir-gone-continue", size: PHONE, sel: "[data-testid=dir-gone-continue]", langs: ["zh", "en"] },
   { name: "qa-m-slash", page: "mobile", scene: "mobile-idle", size: PHONE, steps: [["type", TA, "/"]], sel: ".chat-sheet" },

@@ -1474,6 +1474,7 @@ export const en: Dict = {
     // must not read as "all sessions gone".
     sidebarLoadFailed: "Could not load sessions",
     sidebarRetry: "Retry",
+    sidebarYouSaid: (text: string) => `You: ${text}`,
     sidebarShowIdle: (n: number) => `Show ${n} not running`,
     sidebarHideIdle: "Hide not running",
     externalGroup: "In external terminals",
@@ -2251,7 +2252,6 @@ export const en: Dict = {
     gateErrInvalid: "That token is not valid. Check it and try again.",
     gateErrUnreachable: "Can't reach your computer. Check the network and make sure remote access is on in Meowo on your computer.",
     sessionListTitle: "Sessions",
-    sessionListSubtitle: "Pick up where you left off on desktop",
     themeLabel: "Appearance",
     settingsLabel: "Settings",
     tabNew: "New",

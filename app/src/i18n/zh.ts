@@ -1687,6 +1687,7 @@ export const zh = {
     // 首载失败的独立错误行（P1-1）：不降级成「暂无会话」，故障不能被读成「会话全没了」。
     sidebarLoadFailed: "加载会话失败",
     sidebarRetry: "重试",
+    sidebarYouSaid: (text: string) => `你：${text}`,
     sidebarShowIdle: (n: number) => `显示 ${n} 个未运行会话`,
     sidebarHideIdle: "收起未运行会话",
     externalGroup: "在外部终端运行",
@@ -2552,7 +2553,6 @@ export const zh = {
     gateErrInvalid: "令牌不对，请核对后重试",
     gateErrUnreachable: "无法连接电脑。请检查网络，并确认电脑上的 Meowo 已开启远程访问",
     sessionListTitle: "会话",
-    sessionListSubtitle: "继续桌面上的工作",
     // 手机页的明暗模式只存在这台手机上，与桌面设置无关。
     themeLabel: "外观",
     // 手机设置面板：分两组，让人一眼分清哪些只改这台手机、哪些改的是电脑。

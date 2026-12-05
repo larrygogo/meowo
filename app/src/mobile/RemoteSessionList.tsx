@@ -30,7 +30,6 @@ export function RemoteSessionList({ hidden = false, activeId, approvalAwaitingId
       <header className="remote-session-list-head">
         <div>
           <h1>{settings ? t.remote.settingsLabel : t.remote.sessionListTitle}</h1>
-          {!settings && <p>{t.remote.sessionListSubtitle}</p>}
         </div>
         <div className="remote-session-list-actions" ref={setHeaderSlot} hidden={settings} />
       </header>

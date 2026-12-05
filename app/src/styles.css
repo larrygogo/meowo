@@ -4520,6 +4520,8 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 }
 /* 分组:组头是折叠开关,组内条目原样复用 .chat-sidebar-item。 */
 .chat-sidebar-group { display: flex; flex-direction: column; gap: var(--sp-3); }
+/* 组内行的包裹层只为手机列表的分组卡存在（mobile.css）；别处不参与布局。 */
+.chat-sidebar-group-card { display: contents; }
 .chat-sidebar-group-head { display: flex; align-items: center; gap: var(--sp-6); padding: var(--sp-5) var(--sp-8) var(--sp-5) var(--sp-6); border: 0; border-radius: var(--radius-sm); color: var(--cc-text-faint); background: transparent; font: inherit; font-size: var(--text-xs); font-weight: var(--fw-semibold); letter-spacing: .02em; text-align: left; cursor: pointer; }
 .chat-sidebar-group-head:hover { color: var(--cc-text-dim); background: var(--fill-hover); }
 .chat-sidebar-caret { flex: 0 0 auto; transition: transform var(--dur-fast) var(--ease-out); }

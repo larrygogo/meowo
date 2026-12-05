@@ -24,7 +24,7 @@ import { chatMock } from "../src/demo/chatData";
 import { panelMock } from "../src/demo/panelData";
 import { savePanel } from "../src/views/chat/panelTabs";
 import { NEW_SESSION_EVENT } from "../src/remoteMode";
-import { CHAT_SESSION_ID, DIR_GONE_HISTORY, externalSessions, FIXED_NOW, goneSessions, leadTask, markReady, MENTION_CANDIDATES, questionInput, replySessions, scmMock } from "./fixtures";
+import { CHAT_SESSION_ID, DIR_GONE_HISTORY, externalSessions, FIXED_NOW, goneSessions, groupedGitBadges, groupedSessions, leadTask, markReady, MENTION_CANDIDATES, questionInput, replySessions, scmMock } from "./fixtures";
 import "../src/fonts";
 import "../src/styles.css";
 import "../src/mobile/mobile.css";
@@ -196,6 +196,9 @@ setExtraMock((cmd, args) => {
   if (cmd === "recent_cwds" && scene === "mobile-list-ws") {
     return ["C:\\Users\\demo\\workspace\\web-app", "C:\\Users\\demo\\workspace\\billing", "C:\\Users\\demo\\.meowo\\worktrees\\web-app\\login-form-validation-refactor", "C:\\Users\\demo\\Desktop"];
   }
+  // 按工作区分组的列表（2026-12-05 用户截图）：组内在跑的在前，没在跑的收进「显示 N 个未运行会话」。
+  if (cmd === "get_live_sessions_page" && scene === "mobile-list-grouped") return groupedSessions(lang);
+  if (cmd === "sidebar_git_badges" && scene === "mobile-list-grouped") return groupedGitBadges;
   // 目录已删除的会话点开：只读回看，输入区换成说明与「在原项目新开会话」。
   if (scene === "mobile-dir-gone" && cmd === "pending_interaction") return { approval: null, question: null };
   if (scene === "mobile-dir-gone" && cmd === "get_chat_history") return { ...(chat(cmd) as object), ...DIR_GONE_HISTORY };
@@ -215,6 +218,7 @@ if (imageScene !== null) imageSceneBoot();
       /[\\/]files[\\/]sent[\\/]/.test(path) ? `/file?path=${encodeURIComponent(path)}&token=demo` : original(path, protocol);
   }
 }
+if (scene === "mobile-list-grouped") localStorage.setItem("meowo-chat-sidebar-group-mode", "dir");
 store.settings.language = lang;
 store.settings.theme = theme;
 // ?on=1：设置屏的开关全拍成「开」（消息自动折叠、防休眠、手机推送）。

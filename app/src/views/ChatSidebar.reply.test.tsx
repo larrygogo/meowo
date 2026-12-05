@@ -38,6 +38,9 @@ describe("侧栏会话行的最后一句回复", () => {
         session(1, "alpha", "running", { last_ai_text: "改完了，**12 个测试**通过。\n\n- 规则收进 `login.ts`" }),
         session(2, "beta", "waiting", { last_ai_text: null }),
         session(3, "gamma", "waiting", { last_ai_text: "```\n```" }),
+        // 第一轮还没跑完：last_ai_text 要等回合结束才落库，只有你发的话。
+        session(4, "delta", "running", { last_ai_text: null, last_user_text: "顺便把子任务的展示也看看" }),
+        session(5, "epsilon", "running", { last_ai_text: null, last_user_text: "epsilon" }),
       ])
       : Promise.resolve());
   });
@@ -52,14 +55,14 @@ describe("侧栏会话行的最后一句回复", () => {
     </I18nProvider>,
   );
 
-  it("手机：显示清洗后的回复，状态词只在右列出现一次", async () => {
+  it("手机：显示清洗后的回复；运行中只靠圆点，不写状态词（不再挤标题）", async () => {
     (globalThis as Record<string, unknown>)[REMOTE_FLAG] = true;
     mount();
     const row = await screen.findByRole("button", { name: /alpha/ });
     const reply = row.querySelector(".chat-sidebar-reply");
     expect(reply?.textContent).toBe("改完了，12 个测试通过。规则收进 login.ts");
-    expect(reply?.textContent).not.toContain(zh.vocab.session.running);
-    expect(row.querySelector(".chat-sidebar-status")?.textContent).toBe(zh.vocab.session.running);
+    expect(row.textContent).not.toContain(zh.vocab.session.running);
+    expect(row.querySelector(".chat-sidebar-status")).toBeNull();
   });
 
   it("手机：没有回复或清完为空的会话不出这一行", async () => {
@@ -69,6 +72,15 @@ describe("侧栏会话行的最后一句回复", () => {
       const row = await screen.findByRole("button", { name: new RegExp(title) });
       expect(row.querySelector(".chat-sidebar-reply"), title).toBeNull();
     }
+  });
+
+  it("手机：还没有 AI 回复时退回你发的最后一句，和标题一样就不重复", async () => {
+    (globalThis as Record<string, unknown>)[REMOTE_FLAG] = true;
+    mount();
+    const delta = await screen.findByRole("button", { name: /delta/ });
+    expect(delta.querySelector(".chat-sidebar-reply")?.textContent).toBe("你：顺便把子任务的展示也看看");
+    const epsilon = await screen.findByRole("button", { name: /epsilon/ });
+    expect(epsilon.querySelector(".chat-sidebar-reply")).toBeNull();
   });
 
   it("桌面：侧栏行不渲染回复", async () => {
