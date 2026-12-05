@@ -22,6 +22,7 @@ const WS: Workspace = {
     { path: "C:/w/xbot-api", exists: true, isGit: true },
   ],
   createdAt: 1000,
+  hidden: false,
 };
 
 beforeEach(() => {
@@ -103,5 +104,15 @@ describe("虚拟工作区：显示名字而不是中枢目录", () => {
     expect(sheet.textContent).toContain(zh.chat.wsFolderCount(2));
     fireEvent.click(screen.getByText("xbot 后台"));
     expect(onPick).toHaveBeenCalledWith(HUB);
+  });
+
+  it("「从列表中移除」过的工作区不出现在新建页下拉和手机面板里", () => {
+    __setWorkspacesForTest([{ ...WS, hidden: true }]);
+    render(<WorkspacePicker cwd="" dirs={["C:/w/other"]} onPick={vi.fn()} onPickFolder={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("nsp-workspace").querySelector("button")!);
+    expect(screen.queryByText("xbot 后台")).toBeNull();
+    cleanup();
+    render(<WorkspaceSheet cwd="" dirs={["C:/w/other"]} pinned={[]} onPick={vi.fn()} onBrowse={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId("nsp-m-ws-sheet").textContent).not.toContain("xbot 后台");
   });
 });

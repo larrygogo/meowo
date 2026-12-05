@@ -245,6 +245,56 @@ mod tests {
 mod dir_grant_tests {
     use super::*;
 
+    /// 虚拟工作区（redteam-1 验收 3）：cwd 是中枢目录时，各家拿到的附加目录参数。本机没法真跑的
+    /// opencode、antigravity、kimi 靠这里把注入形状钉住。
+    #[test]
+    fn workspace_dirs_reach_every_agent_in_its_own_form() {
+        let base = std::env::temp_dir().join(format!("meowo-wsgrant-{}-{}", std::process::id(), crate::now_ms()));
+        let root = base.join("workspaces");
+        let (a, b) = (base.join("front"), base.join("api"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        crate::workspace::set_test_root(Some(root.clone()));
+        let dirs = [a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()];
+        let ws = crate::workspace::create_in(&root, "w", &dirs, 1, &Default::default()).unwrap();
+        let run = |provider: &str| {
+            let mut extra = Vec::new();
+            let args = workspace_grant(provider, &[], Some(&ws.hub), &mut extra);
+            (args, extra)
+        };
+
+        let (args, extra) = run("claude");
+        assert_eq!(args, ["--add-dir", &dirs[0], "--add-dir", &dirs[1]].map(String::from).to_vec());
+        assert!(extra.contains(&("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD".into(), "1".into())));
+
+        let (args, _) = run("codex");
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], "-c");
+        assert!(args[1].starts_with("sandbox_workspace_write.writable_roots=["), "{}", args[1]);
+        let fwd = |p: &str| p.replace('\\', "/");
+        assert!(fwd(&args[1].replace("\\\\", "\\")).contains(&fwd(&dirs[0])) && fwd(&args[1].replace("\\\\", "\\")).contains(&fwd(&dirs[1])), "{}", args[1]);
+
+        // opencode 没有附加目录参数：内联配置放行这些目录。
+        let (args, extra) = run("opencode");
+        assert!(args.is_empty());
+        let (_, inline) = extra.iter().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT").expect("内联配置");
+        let inline: serde_json::Value = serde_json::from_str(inline).unwrap();
+        let allowed = inline["permission"]["external_directory"].as_object().expect("放行规则");
+        assert_eq!(allowed.len(), 2, "{inline}");
+        assert!(allowed.values().all(|v| v == "allow"));
+
+        // kimi、antigravity 有版本下限：读不出版本（单测不探测 CLI）就不注入，免得旧版因不认识参数起不来。
+        for provider in ["kimi", "antigravity"] {
+            assert!(run(provider).0.is_empty(), "{provider}");
+        }
+
+        // 不是工作区的目录什么都不加。
+        let mut extra = Vec::new();
+        assert!(workspace_grant("claude", &[], Some(&dirs[0]), &mut extra).is_empty() && extra.is_empty());
+        crate::workspace::set_test_root(None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn inline_merge_keeps_user_values_and_adds_lead_dir() {
         let fragment = serde_json::json!({"permission": {"external_directory": {"C:/d/**": "allow"}}});

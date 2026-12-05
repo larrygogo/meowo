@@ -870,9 +870,7 @@ pub(crate) fn pretrust_dir_in(path: &std::path::Path, dir: &str) -> std::io::Res
     }
     entry.insert("hasTrustDialogAccepted".into(), serde_json::Value::Bool(true));
     let body = serde_json::to_string_pretty(&root).map_err(std::io::Error::other)?;
-    let tmp = path.with_extension("json.meowo-tmp");
-    std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, path)?;
+    crate::fsutil::write_atomic(path, &body)?;
     Ok(true)
 }
 

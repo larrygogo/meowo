@@ -9,4 +9,3 @@ pub mod ipc;
 pub mod journal;
 pub mod runtime_request;
 pub mod workspace;
-pub mod wtnew;

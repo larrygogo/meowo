@@ -1727,6 +1727,25 @@ impl Form {
 mod tests {
     use super::*;
 
+    /// 对话界面宿主：cwd 是虚拟工作区的中枢目录时，new/load/resume/fork 都带 additionalDirectories；
+    /// 其余目录不带（redteam-1 验收 3）。
+    #[test]
+    fn session_params_carry_workspace_dirs_only_for_workspaces() {
+        let base = std::env::temp_dir().join(format!("meowo-acpws-{}-{}", std::process::id(), crate::now_ms()));
+        let root = base.join("workspaces");
+        let a = base.join("front");
+        std::fs::create_dir_all(&a).unwrap();
+        crate::workspace::set_test_root(Some(root.clone()));
+        let a_s = a.to_string_lossy().into_owned();
+        let ws = crate::workspace::create_in(&root, "w", std::slice::from_ref(&a_s), 1, &Default::default()).unwrap();
+        let p = session_params(&ws.hub, Some("s1"));
+        assert_eq!(p["additionalDirectories"], json!([a_s]));
+        assert_eq!((p["cwd"].as_str(), p["sessionId"].as_str()), (Some(ws.hub.as_str()), Some("s1")));
+        assert!(session_params(&a_s, None).get("additionalDirectories").is_none());
+        crate::workspace::set_test_root(None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn surface_follows_launch_then_agent_then_global_default() {
         let mut settings = crate::settings::Settings::default();

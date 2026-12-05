@@ -5,44 +5,55 @@
 //! 中枢目录路径同时是它的身份：置顶、隐藏、排序、侧栏分组都沿用按路径的老机制（决定 D3）。
 
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// 登记文件名，放在中枢目录（及 worktree 层）里。登记不进数据库：hook、导入、对话宿主、终端里手动起的
-/// 会话只要 cwd 是中枢目录就自动归到这个工作区（决定 D3），也省掉一次 schema 迁移。
-pub const MANIFEST: &str = ".meowo-workspace.json";
+/// 中枢目录的父目录名（`<Meowo 数据目录>/workspaces`，与 board.db 同级）。
+pub const ROOT_DIR: &str = "workspaces";
 
+/// 登记：不进数据库，hook、导入、对话宿主、终端里手动起的会话只要 cwd 是中枢目录就自动归到这个工作区
+/// （决定 D3），也省掉一次 schema 迁移。
+///
+/// 登记放在中枢目录**旁边**（`<工作区根>/<中枢目录名>.json`），不放进中枢目录（决定 D6）：中枢目录是
+/// agent 的 cwd，放在里面 agent 能改自己的目录清单；而且「cwd 里有登记文件就当工作区」会让任何仓库塞一个
+/// 登记文件冒充工作区，骗 Meowo 预写信任、把任意目录交给 agent。现在只认工作区根下的中枢目录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
     pub version: u32,
     pub name: String,
     pub dirs: Vec<String>,
-    /// worktree 层（`~/.meowo/worktrees/<工作区>/<用途>/`）记它属于哪个中枢目录；中枢目录自己为 None。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hub: Option<String>,
     pub created_at: i64,
 }
 
-pub fn read_manifest(dir: &Path) -> Option<Manifest> {
-    let text = std::fs::read_to_string(dir.join(MANIFEST)).ok()?;
+/// 路径比较键：斜杠统一、去尾斜杠，Windows 不分大小写（cwd 来自 hook、库、前端，写法不一）。
+fn key(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let s = s.trim_end_matches('/');
+    if cfg!(windows) { s.to_lowercase() } else { s.to_string() }
+}
+
+/// `hub` 是工作区根下的一个中枢目录时，返回它的登记文件路径；其余路径一律 None。
+pub fn manifest_path(root: &Path, hub: &Path) -> Option<PathBuf> {
+    let name = hub.file_name()?.to_str()?;
+    if name.is_empty() || name.starts_with('.') || key(hub.parent()?) != key(root) {
+        return None;
+    }
+    Some(root.join(format!("{name}.json")))
+}
+
+pub fn read_manifest(root: &Path, hub: &Path) -> Option<Manifest> {
+    let text = std::fs::read_to_string(manifest_path(root, hub)?).ok()?;
     serde_json::from_str(&text).ok()
 }
 
-/// 这个 cwd 属于哪个虚拟工作区：返回（中枢目录, 工作区当前名字）。cwd 是中枢目录本身，或是登记了 hub
-/// 的 worktree 层（名字取中枢目录里的最新登记，改名后 worktree 会话也跟着变）。
-pub fn owner(cwd: &str) -> Option<(String, String)> {
+/// 这个 cwd 属于哪个虚拟工作区：返回（中枢目录, 工作区当前名字）。只有工作区根下、有登记的中枢目录算。
+pub fn owner(root: &Path, cwd: &str) -> Option<(String, String)> {
     let cwd = cwd.trim();
     if cwd.is_empty() {
         return None;
     }
-    let manifest = read_manifest(Path::new(cwd))?;
-    match manifest.hub {
-        Some(hub) => {
-            let name = read_manifest(Path::new(&hub)).map(|m| m.name).unwrap_or(manifest.name);
-            Some((hub, name))
-        }
-        None => Some((cwd.to_string(), manifest.name)),
-    }
+    let manifest = read_manifest(root, Path::new(cwd))?;
+    Some((cwd.to_string(), manifest.name))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,4 +78,35 @@ pub struct WorkspaceDto {
     pub dirs: Vec<WorkspaceDirDto>,
     #[cfg_attr(test, ts(type = "number"))]
     pub created_at: i64,
+    /// 「从列表中移除」过、之后再没用过：新建页、手机面板不列它（名字照样能查，旧会话仍显示工作区名）。
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_hubs_directly_under_root_have_a_manifest() {
+        let root = Path::new("C:/Users/me/.meowo/workspaces");
+        assert_eq!(
+            manifest_path(root, Path::new("C:/Users/me/.meowo/workspaces/xbot-0003e8")),
+            Some(root.join("xbot-0003e8.json"))
+        );
+        // 斜杠、大小写不同也认（cwd 来源写法不一）。
+        if cfg!(windows) {
+            assert!(manifest_path(root, Path::new("c:\\users\\me\\.meowo\\workspaces\\xbot-0003e8\\")).is_some());
+        }
+        for other in [
+            "C:/Users/me/.meowo/workspaces",
+            "C:/Users/me/.meowo/workspaces/a/b",
+            "C:/repo/workspaces/evil",
+            "C:/repo",
+            "C:/Users/me/.meowo/workspaces/.hidden",
+        ] {
+            assert_eq!(manifest_path(root, Path::new(other)), None, "{other}");
+        }
+        assert_eq!(owner(root, "  "), None);
+    }
 }

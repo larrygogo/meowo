@@ -7,12 +7,10 @@
 //!
 //! 「取消gh」之后：PR 全程走 github.com 账号 + 内置实现（与正式版同一条路），关掉故意失败的 PR 也改用 REST，不再调 gh。
 //! 演练仓库要求：main 上有一个必跑的 CI 检查；另有一个 `ci-fail` 分支会让检查失败。
-//! 不碰 ~/.meowo：合并方式偏好写到临时目录，setup 日志也写临时目录。
+//! 不碰 ~/.meowo：合并方式偏好写到临时目录。
 
 use super::tests::{live_token, LiveGithub};
 use super::*;
-use crate::wtnew::{self, Location, Options, Request};
-use std::sync::Arc;
 
 fn sh(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
@@ -82,23 +80,15 @@ fn drill_real_github_end_to_end() {
         .unwrap()
         .as_secs();
 
-    // 1. 建 worktree（同步部分：分支、目录、复制）。
-    let opts = Options {
-        location: Location::Sibling,
-        branch_prefix: "meowo/".into(),
-        shells: Default::default(),
-        log_dir: tmp.clone(),
-        extra_env: vec![],
-    };
-    let req = Request {
-        slug: Some(format!("drill-{stamp}")),
-        branch: None,
-        fallback_slug: None,
-    };
-    let created =
-        wtnew::create(&repo, &req, &opts, &|_, _| true, Arc::new(|_| {})).expect("建 worktree");
-    eprintln!("[drill] worktree {} 分支 {}", created.path, created.branch);
-    let wt = PathBuf::from(&created.path);
+    // 1. 建 worktree：和主检出并排 `<仓库名>-drill-<时间>`，新分支从 origin/main 起、不跟踪它
+    //    （第一次推送时才设自己的上游，下面第 2 步要验这一点）。
+    let branch = format!("meowo/drill-{stamp}");
+    let name = repo.file_name().unwrap().to_string_lossy().into_owned();
+    let path = repo.parent().unwrap().join(format!("{name}-drill-{stamp}"));
+    let path_s = path.to_string_lossy().into_owned();
+    sh(&repo, &["worktree", "add", "-q", "--no-track", "-b", &branch, &path_s, "origin/main"]);
+    eprintln!("[drill] worktree {path_s} 分支 {branch}");
+    let wt = path;
 
     // 2. 提交一个改动，push（无上游，应自动设上游）。
     std::fs::write(wt.join(format!("drill-{stamp}.txt")), "drill\n").unwrap();
@@ -115,11 +105,11 @@ fn drill_real_github_end_to_end() {
             "drill: 演练提交",
         ],
     );
-    let pushed = push_with(&created.path, ctx.env, PUSH_TIMEOUT).expect("push");
+    let pushed = push_with(&path_s, ctx.env, PUSH_TIMEOUT).expect("push");
     assert!(pushed.set_upstream, "第一次推送应设上游: {pushed:?}");
 
     // 3. 开 PR（已推过，push 回调不该再被要求做事，但照样给真实实现）。
-    let pr = pr_create_with(&ctx, &created.path, None, None, None, false, &|c| {
+    let pr = pr_create_with(&ctx, &path_s, None, None, None, false, &|c| {
         push_with(c, &[], PUSH_TIMEOUT)
     })
     .expect("开 PR");
@@ -192,7 +182,7 @@ fn drill_real_github_end_to_end() {
     );
 
     // 5. 等自己的 PR CI 通过后合并（squash，校验 head 提交）。
-    let status = wait_checks(&ctx, &created.path);
+    let status = wait_checks(&ctx, &path_s);
     let mine = status.pr.expect("PR 状态");
     assert_eq!(mine.checks_summary.as_deref(), Some("pass"), "{mine:?}");
     assert!(
@@ -202,7 +192,7 @@ fn drill_real_github_end_to_end() {
     );
     let merged = pr_merge_with(
         &ctx,
-        &created.path,
+        &path_s,
         mine.number,
         "squash",
         mine.head_oid.as_deref().unwrap(),

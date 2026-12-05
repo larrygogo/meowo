@@ -5,4 +5,8 @@ export type WorkspaceDto = {
 /**
  * 中枢目录（会话 cwd、置顶/隐藏/排序的键）。
  */
-hub: string, name: string, dirs: Array<WorkspaceDirDto>, createdAt: number, };
+hub: string, name: string, dirs: Array<WorkspaceDirDto>, createdAt: number, 
+/**
+ * 「从列表中移除」过、之后再没用过：新建页、手机面板不列它（名字照样能查，旧会话仍显示工作区名）。
+ */
+hidden: boolean, };

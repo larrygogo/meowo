@@ -2449,11 +2449,14 @@ mod tests {
         std::fs::create_dir_all(&plain).unwrap();
         std::fs::write(b.join("x.txt"), "changed\n").unwrap();
         let dirs = [s(&b), s(&plain), s(&a)];
-        let ws = crate::workspace::create_in(&sb.0.join("workspaces"), "全栈", &dirs, 1).unwrap();
+        let root = sb.0.join("workspaces");
+        crate::workspace::set_test_root(Some(root.clone()));
+        let ws = crate::workspace::create_in(&root, "全栈", &dirs, 1, &Default::default()).unwrap();
         let repos = changes_overview_blocking(&ws.hub, &[], &[]).unwrap();
+        let related = (is_related_root(&ws.hub, &s(&a)), is_related_root(&ws.hub, &s(&plain)));
+        crate::workspace::set_test_root(None);
         assert_eq!(repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["b", "a"]);
-        assert!(is_related_root(&ws.hub, &s(&a)));
-        assert!(!is_related_root(&ws.hub, &s(&plain)));
+        assert_eq!(related, (true, false));
     }
 
     /// 会话开在父目录（不是仓库），下面两个项目：没动过文件时列有改动的那个；动过 a 就只列 a。

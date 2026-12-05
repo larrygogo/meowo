@@ -22,7 +22,6 @@ import { useNewSessionForm } from "../useNewSessionForm";
 import { WorkspacePicker } from "./WorkspacePicker";
 import { openWorkspaceEditor } from "../../workspaces";
 import { useSettingsEffect } from "../../hooks/useSettings";
-import { WorktreeOption } from "../WorktreeOption";
 import { Icon } from "../../icons/Icon";
 import { icArrowUp, icShield, icTerminalBox } from "../../icons/glyphs.chat";
 import { icChat, icClose, icPlus } from "../../icons/glyphs";
@@ -373,7 +372,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
           {/* N-2：分步状态，读屏经 role=status 念出来。 */}
           {busy && phase && (
             <div className="nsp-note" role="status" data-testid="nsp-phase">
-              {phase === "worktree" ? t.newSession.phaseWorktree : t.newSession.phaseStarting(agentName(agents ?? [], provider))}
+              {t.newSession.phaseStarting(agentName(agents ?? [], provider))}
             </div>
           )}
           {error && <div className="nsp-note is-error" role="alert" data-testid="nsp-error">{error}</div>}
@@ -382,7 +381,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
 
   if (phone) {
     const pickDir = (dir: string) => { setCwd(dir); setError(null); };
-    // 手机（打样 A）：顶栏 × + 标题；中间 Agent 大图标、名字（点开底部面板换）与 worktree 开关；
+    // 手机（打样 A）：顶栏 × + 标题；中间 Agent 大图标、名字（点开底部面板换）与打开方式；
     // 最近项目芯片和输入框压在拇指区。最近会话不列：会话列表就在这页底下，返回即是。
     return (
       <div className="nsp nsp-phone" data-testid="new-session-page">
@@ -399,9 +398,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
           )}
           <div className="nsp-where nsp-m-where" data-testid="nsp-where">
             {surfacePill}
-            <WorktreeOption choice={form.worktree} disabled={busy} part="toggle" />
           </div>
-          <WorktreeOption choice={form.worktree} disabled={busy} part="body" />
           {orphansBlock}
           {notes}
         </div>
@@ -428,8 +425,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
           <AgentAppIcon provider={provider} className="nsp-hero-mark" tiled />
           <h1 className="nsp-hero-title">{t.newSession.title}</h1>
         </div>
-        {/* 输入框上方一行放「会话怎么开」：在哪个目录、以对话还是 CLI 打开、要不要新开 worktree。worktree
-            打开后的用途、分支卡片在这一行下面展开。 */}
+        {/* 输入框上方一行放「会话怎么开」：在哪个目录、以对话还是 CLI 打开。 */}
         <div className="nsp-where" data-testid="nsp-where">
           <WorkspacePicker
             cwd={cwd}
@@ -441,9 +437,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
             onCreateWorkspace={() => openWorkspaceEditor({ hub: null, onSaved: (ws) => { setCwd(ws.hub); setError(null); } })}
           />
           {surfacePill}
-          <WorktreeOption choice={form.worktree} disabled={busy} part="toggle" />
         </div>
-        <WorktreeOption choice={form.worktree} disabled={busy} part="body" />
         {orphansBlock}
         {composer}
 

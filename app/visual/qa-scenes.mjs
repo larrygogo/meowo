@@ -120,9 +120,6 @@ export const QA_SHOTS = [
   { name: "qa-unsupported", scene: "flow-unsupported", sel: ".chat-empty" },
   { name: "qa-earlier", scene: "flow-earlier", sel: ".chat-load-earlier", steps: [["eval", "document.querySelector('.chat-scroll').scrollTop = 0"]] },
   { name: "qa-handoff", scene: "flow-handoff", sel: ".chat-window", steps: [["eval", "document.querySelector('.chat-scroll').scrollTop = 0"]] },
-  { name: "qa-wt-running", scene: "flow-wt-running", sel: ".wt-setup" },
-  { name: "qa-wt-failed", scene: "flow-wt-failed", sel: ".wt-setup", steps: [["click", '[data-testid="wt-setup-log"]']] },
-  { name: "qa-wt-trust", scene: "flow-wt-trust", sel: ".wt-trust", steps: [["click", '[data-testid="wt-setup-review"]']] },
   { name: "qa-broker", scene: "flow-broker", sel: ".chat-approval-actions", langs: ["zh", "en"] },
   { name: "qa-broker-danger", scene: "flow-broker-danger", sel: ".chat-approval-actions" },
   { name: "qa-broker-reason", scene: "flow-broker", sel: ".chat-approval-reason", steps: [["click", ".chat-approval .is-deny-reason"]] },
@@ -401,15 +398,12 @@ export const QA_SHOTS = [
   { name: "qa-updater-en", scene: "updater-available", size: [400, 500], sel: ".up-notes-body", langs: ["en"], themes: ["light"] },
   { name: "qa-updater-error-en", scene: "updater-error", size: [400, 252], sel: ".up-err", langs: ["en"], themes: ["dark"] },
   { name: "qa-confirm-en", scene: "confirm-danger", size: [420, 132], langs: ["en"] },
-  { name: "qa-newsession-en", scene: "newsession-page-full", size: W620, sel: ".wt-opt-body", langs: ["en"] },
+  { name: "qa-newsession-en", scene: "newsession-page-full", size: W620, sel: ".nsp-composer", langs: ["en"] },
   { name: "qa-confirm-kbd", scene: "confirm-danger", size: [420, 132], steps: [["key", "Tab"]] },
   { name: "qa-onboarding-hover", scene: "onboarding-1", size: [460, 600], themes: ["light"], steps: [["hover", ".onboarding .btn-primary"]] },
   // ── 其余状态维度：超宽、英文、键盘焦点 ──
   { name: "qa-flow-2560", scene: "flow-states", size: [2560, 1440] },
   { name: "qa-lead-2560", scene: "flow-lead", size: [2560, 1440], sel: ".lead-gate-card", themes: ["light"], steps: [["click", ".dock-workbar .ui-pill"]] },
-  // 对话区顶部横幅在超宽窗里要跟消息列走（界面打磨第二轮 chat-5 / windows-5：setup 条原来按整块内容面撑开，
-  // 2560 宽时横贯两千像素，当时没有对应截图，是按规则推算的）。
-  { name: "qa-wt-running-2560", scene: "flow-wt-running", size: [2560, 1440], sel: ".wt-setup" },
   { name: "qa-sync-2560", scene: "flow-sync", size: [2560, 1440], sel: ".chat-sync-warn", steps: [["tick", 9000]] },
   // 英文审批卡带「允许并记住」的窄窗：一行放不下时掉行的该是左边的旁支，主按钮和「拒绝」不分开（chat-3）。
   { name: "qa-broker-620", scene: "flow-broker", size: W620, sel: ".chat-approval-actions", langs: ["zh", "en"] },
@@ -420,10 +414,7 @@ export const QA_SHOTS = [
   { name: "qa-kbd-sidebar", scene: "pop-idle", steps: [["click", ".chat-sidebar-search input"], ["keys", "Tab", 2]] },
   { name: "qa-hover-send", scene: "pop-idle", steps: [["type", TA, "hi"], ["hover", ".chat-send-button"]] },
   { name: "qa-nsp-focus", scene: "newsession-page", sel: ".nsp-composer", steps: [["click", ".nsp-input"]] },
-  { name: "qa-nsp-en-620", scene: "newsession-page-wt", size: W620, sel: ".nsp-composer", langs: ["en"] },
-  // 矮窗口里勾上 worktree：内容比窗口高。整列垂直居中时图标会被裁到滚动区上方、滚不回来（2026-11-12 用户实拍 2000×855@2x）。
-  { name: "qa-nsp-wt-short", scene: "newsession-page-wt", size: [1280, 560], sel: ".wt-opt-body" },
-  { name: "qa-nsp-wt-short-1000", scene: "newsession-page-wt", size: [1000, 428], sel: ".wt-opt-body" },
+  { name: "qa-nsp-en-620", scene: "newsession-page", size: W620, sel: ".nsp-composer", langs: ["en"] },
   { name: "qa-nsp-ws-pin", scene: "newsession-page", steps: [["click", ".nsp-ws-btn"], ["hover", ".nsp-ws-row >> nth=1"], ["tick", 200]] },
   // ── 灵动岛：缩放 150%、悬停 ──
   { name: "qa-island-panel-ui150", scene: "island-panel", params: "ui=1.5", size: [1000, 460], sel: ".island-shell", langs: ["zh", "en"], themes: ["dark"] },

@@ -76,7 +76,8 @@ export function WorkspaceSheet({ cwd, dirs, pinned, onPick, onBrowse, onClose }:
   const pinnedKeys = new Set(pinned.map(pathKey));
   const pinnedDirs = dirs.filter((dir) => pinnedKeys.has(pathKey(dir)));
   // 虚拟工作区单列一节、始终列全（同桌面新建页：最近目录只取前几个，久不用的工作区会被挤掉）。
-  const virtualDirs = workspaces.map((ws) => ws.hub).filter((hub) => !pinnedKeys.has(pathKey(hub)));
+  // 「从列表中移除」过的不列（又用过就重新显示，后端算好 hidden）。
+  const virtualDirs = workspaces.filter((ws) => !ws.hidden).map((ws) => ws.hub).filter((hub) => !pinnedKeys.has(pathKey(hub)));
   const virtualKeys = new Set(workspaces.map((ws) => pathKey(ws.hub)));
   const recentDirs = dirs.filter((dir) => !pinnedKeys.has(pathKey(dir)) && !virtualKeys.has(pathKey(dir)));
   const row = (dir: string) => {

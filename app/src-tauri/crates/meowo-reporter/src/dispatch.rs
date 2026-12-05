@@ -549,9 +549,10 @@ fn lookup_or_create(
 
 /// cwd 的 git 根（向上找 .git）作为项目 root；无 git 则用 cwd 本身。
 /// name 优先取 git remote origin 的 owner/repo，否则用末段目录名。
-/// 虚拟工作区（cwd 是 Meowo 的中枢目录或其 worktree 层）以中枢目录为 root、工作区名字为 name。
+/// 虚拟工作区（cwd 是工作区根下的中枢目录）以中枢目录为 root、工作区名字为 name。
 pub(crate) fn project_root_and_name(cwd: &str) -> (String, String) {
-    if let Some(owned) = meowo_protocol::workspace::owner(cwd) {
+    let ws_root = crate::db_path().and_then(|p| p.parent().map(|d| d.join(meowo_protocol::workspace::ROOT_DIR)));
+    if let Some(owned) = ws_root.and_then(|root| meowo_protocol::workspace::owner(&root, cwd)) {
         return owned;
     }
     let root = find_git_root(cwd).unwrap_or_else(|| cwd.to_string());

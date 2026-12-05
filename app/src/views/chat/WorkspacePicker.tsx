@@ -52,7 +52,8 @@ export function WorkspacePicker({ cwd, dirs, pinned = [], onTogglePin, onPick, o
   const pinnedDirs = dirs.filter((dir) => pinnedKeys.has(pathKey(dir)));
   // 虚拟工作区是用户在 Meowo 里建的，单列一节、始终列全，不跟最近用过的文件夹抢那几个名额
   // （最近目录只取前 8 个，久不用的工作区会被挤掉）；直接读名册，新建后立刻出现。
-  const virtualDirs = workspaces.map((ws) => ws.hub).filter((hub) => !pinnedKeys.has(pathKey(hub)));
+  // 「从列表中移除」过的不列（又用过就重新显示，后端算好 hidden）。
+  const virtualDirs = workspaces.filter((ws) => !ws.hidden).map((ws) => ws.hub).filter((hub) => !pinnedKeys.has(pathKey(hub)));
   const virtualKeys = new Set(workspaces.map((ws) => pathKey(ws.hub)));
   const recentDirs = dirs.filter((dir) => !pinnedKeys.has(pathKey(dir)) && !virtualKeys.has(pathKey(dir)));
   const row = (dir: string, isPinned: boolean) => {

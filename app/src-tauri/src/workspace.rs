@@ -1,27 +1,52 @@
 //! 虚拟工作区（任务 20261205-virtual-workspace）：Meowo 里起的名字 + 一个或多个实体目录。
 //!
 //! 每个虚拟工作区在 `~/.meowo/workspaces/` 下有一个中枢目录，会话 cwd 就是它（决定 D2）。
-//! 登记信息就放在中枢目录里的 `.meowo-workspace.json`，不进数据库：hook、导入、对话宿主、终端里手动
-//! 起的会话只要 cwd 是中枢目录就自动归到这个工作区（决定 D3），也省掉一次 schema 迁移（dev 与安装版
-//! 共用 `~/.meowo`，版本门控出过事）。
+//! 登记放在中枢目录旁边的 `<中枢目录名>.json`，不进数据库：hook、导入、对话宿主、终端里手动起的会话只要
+//! cwd 是中枢目录就自动归到这个工作区（决定 D3），也省掉一次 schema 迁移（dev 与安装版共用 `~/.meowo`，
+//! 版本门控出过事）。登记不放进中枢目录、只认工作区根下的中枢目录，见决定 D6。
 //!
 //! 为什么不用 junction 把实体目录挂进中枢目录：实测 ripgrep 默认不跟随 junction（`rg needle` 返回 2，
 //! 加 `--follow` 才命中），Claude Code 的 Grep/Glob 搜不到代码。改为各家 CLI 的附加目录机制
 //! （见 [`grant_dirs`] 与 `lead_runtime::dir_grant`），中枢目录里写一份 AGENTS.md 告诉 agent 有哪些目录。
 
-use meowo_protocol::workspace::{WorkspaceDirDto, WorkspaceDto};
+use meowo_protocol::workspace::{manifest_path, WorkspaceDirDto, WorkspaceDto};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-pub(crate) use meowo_protocol::workspace::{read_manifest, Manifest, MANIFEST};
+pub(crate) use meowo_protocol::workspace::Manifest;
 
 const NAME_MAX_CHARS: usize = 60;
 
-/// 所有中枢目录的父目录，与数据库同级（`MEOWO_DB` 指到别处时跟着走，测试隔离靠它）。
-pub(crate) fn root() -> PathBuf {
-    crate::db_path().with_file_name("workspaces")
+#[cfg(test)]
+thread_local! {
+    static TEST_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-/// 启动时要交给 agent 的实体目录：cwd 是中枢目录或 worktree 层时，取登记里磁盘上还在的目录。
+/// 测试里把本线程的工作区根指到沙箱（不改进程环境变量，并行测试互不干扰）。
+#[cfg(test)]
+pub(crate) fn set_test_root(root: Option<PathBuf>) {
+    TEST_ROOT.with(|r| *r.borrow_mut() = root);
+}
+
+/// 所有中枢目录的父目录，与数据库同级（`MEOWO_DB` 指到别处时跟着走）。
+pub(crate) fn root() -> PathBuf {
+    #[cfg(test)]
+    if let Some(r) = TEST_ROOT.with(|r| r.borrow().clone()) {
+        return r;
+    }
+    crate::db_path().with_file_name(meowo_protocol::workspace::ROOT_DIR)
+}
+
+pub(crate) fn read_manifest(hub: &Path) -> Option<Manifest> {
+    meowo_protocol::workspace::read_manifest(&root(), hub)
+}
+
+/// 这个 cwd 属于哪个虚拟工作区：（中枢目录, 名字）。
+pub(crate) fn owner(cwd: &str) -> Option<(String, String)> {
+    meowo_protocol::workspace::owner(&root(), cwd)
+}
+
+/// 启动时要交给 agent 的实体目录：cwd 是中枢目录时，取登记里磁盘上还在的目录。
 /// 新建与恢复都在启动时现读，编辑工作区后恢复旧会话就按新列表（验收 4）。
 pub(crate) fn grant_dirs(cwd: Option<&str>) -> Vec<PathBuf> {
     let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) else {
@@ -55,10 +80,11 @@ fn to_dto(hub: &Path, manifest: &Manifest) -> WorkspaceDto {
             })
             .collect(),
         created_at: manifest.created_at,
+        hidden: false,
     }
 }
 
-/// 全部虚拟工作区（只列中枢目录，不列 worktree 层），新建的在前。读坏的登记文件跳过，不让一个坏文件拖垮列表。
+/// 全部虚拟工作区，新建的在前。读坏的登记跳过，不让一个坏文件拖垮列表。
 pub(crate) fn list_in(root: &Path) -> Vec<WorkspaceDto> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
@@ -68,12 +94,23 @@ pub(crate) fn list_in(root: &Path) -> Vec<WorkspaceDto> {
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| {
             let dir = e.path();
-            let manifest = read_manifest(&dir)?;
-            manifest.hub.is_none().then(|| to_dto(&dir, &manifest))
+            let manifest = meowo_protocol::workspace::read_manifest(root, &dir)?;
+            Some(to_dto(&dir, &manifest))
         })
         .collect();
     out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.name.cmp(&b.name)));
     out
+}
+
+/// 标出「从列表中移除」过、之后再没用过的工作区（同 `recent_cwds` 的判据：移除时刻之后有建立或会话
+/// 活动才重新显示）。新建页、手机面板据此不列它们（redteam-1 问题 2）。`last` 是各目录最近会话活动。
+pub(crate) fn mark_hidden(list: &mut [WorkspaceDto], hidden: &BTreeMap<String, i64>, last: &HashMap<String, i64>) {
+    for ws in list.iter_mut() {
+        let key = crate::session_query::workspace_key(&ws.hub);
+        let Some(hidden_at) = hidden.get(&key) else { continue };
+        let latest = last.get(&key).copied().unwrap_or(i64::MIN).max(ws.created_at);
+        ws.hidden = latest <= *hidden_at;
+    }
 }
 
 fn clean_name(name: &str) -> Result<String, String> {
@@ -87,6 +124,19 @@ fn clean_name(name: &str) -> Result<String, String> {
     Ok(name.to_string())
 }
 
+/// 名字不能和其它（没被移除的）工作区重名：侧栏同名项靠上一级目录区分，而中枢目录的上一级都是
+/// `workspaces`，重名就分不出来了（redteam-1 问题 4）。
+fn check_unique(root: &Path, name: &str, except: Option<&Path>, hidden: &HashSet<String>) -> Result<(), String> {
+    let lower = name.to_lowercase();
+    let taken = list_in(root).into_iter().any(|ws| {
+        let key = crate::session_query::workspace_key(&ws.hub);
+        ws.name.to_lowercase() == lower
+            && except.is_none_or(|e| crate::session_query::workspace_key(&e.to_string_lossy()) != key)
+            && !hidden.contains(&key)
+    });
+    if taken { Err("workspace/name_taken".into()) } else { Ok(()) }
+}
+
 fn path_key(p: &Path) -> String {
     let s = p.to_string_lossy().replace('\\', "/");
     let s = s.trim_end_matches('/');
@@ -95,10 +145,13 @@ fn path_key(p: &Path) -> String {
 
 /// 校验并规整目录列表：必须是已存在的绝对路径目录、去重（Windows 不分大小写）、不能是盘根或家目录
 /// （kimi 拒绝把它们加为额外目录，整个家目录交给 agent 也不是工作区的本意）、不能在 Meowo 的工作区目录里。
-fn clean_dirs(dirs: &[String], root: &Path) -> Result<Vec<String>, String> {
+/// `keep` 是原登记里已有的目录：它们暂时不在（被删、盘没插）也允许留着，改名不必先移除它们（redteam-1 问题 3）；
+/// 启动时 [`grant_dirs`] 照样跳过不在的。
+fn clean_dirs(dirs: &[String], root: &Path, keep: &[String]) -> Result<Vec<String>, String> {
     let home = meowo_agent::home_dir().map(|h| path_key(&h));
     let root_key = path_key(root);
-    let mut seen = std::collections::HashSet::new();
+    let keep: HashSet<String> = keep.iter().map(|d| path_key(Path::new(d))).collect();
+    let mut seen = HashSet::new();
     let mut out = Vec::new();
     for raw in dirs {
         let raw = raw.trim().trim_matches('"');
@@ -106,10 +159,11 @@ fn clean_dirs(dirs: &[String], root: &Path) -> Result<Vec<String>, String> {
             continue;
         }
         let path = PathBuf::from(raw);
-        if !path.is_absolute() || !path.is_dir() {
+        let key = path_key(&path);
+        let kept = keep.contains(&key);
+        if !path.is_absolute() || (!path.is_dir() && !kept) {
             return Err(format!("workspace/dir_missing:{raw}"));
         }
-        let key = path_key(&path);
         if path.parent().is_none() || home.as_deref() == Some(key.as_str()) {
             return Err(format!("workspace/dir_too_broad:{raw}"));
         }
@@ -144,11 +198,12 @@ fn slug(name: &str) -> String {
     if s.is_empty() { "workspace".into() } else { s }
 }
 
-fn write_manifest(dir: &Path, manifest: &Manifest) -> Result<(), String> {
+fn write_manifest(root: &Path, hub: &Path, manifest: &Manifest) -> Result<(), String> {
+    let path = manifest_path(root, hub).ok_or("workspace/not_found")?;
     let text = serde_json::to_string_pretty(manifest).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{MANIFEST}.tmp"));
+    let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text).map_err(|e| format!("workspace/write_failed:{e}"))?;
-    std::fs::rename(&tmp, dir.join(MANIFEST)).map_err(|e| format!("workspace/write_failed:{e}"))
+    std::fs::rename(&tmp, &path).map_err(|e| format!("workspace/write_failed:{e}"))
 }
 
 /// 中枢目录里给 agent 看的说明。agent 从 cwd 读到它，才知道这些附加目录是这个工作区的项目
@@ -182,9 +237,10 @@ fn write_agent_files(dir: &Path, manifest: &Manifest) -> Result<(), String> {
     write("GEMINI.md", "@AGENTS.md\n")
 }
 
-pub(crate) fn create_in(root: &Path, name: &str, dirs: &[String], now: i64) -> Result<WorkspaceDto, String> {
+pub(crate) fn create_in(root: &Path, name: &str, dirs: &[String], now: i64, hidden: &HashSet<String>) -> Result<WorkspaceDto, String> {
     let name = clean_name(name)?;
-    let dirs = clean_dirs(dirs, root)?;
+    let dirs = clean_dirs(dirs, root, &[])?;
+    check_unique(root, &name, None, hidden)?;
     std::fs::create_dir_all(root).map_err(|e| format!("workspace/write_failed:{e}"))?;
     let base = slug(&name);
     // 时间戳尾巴防撞名；同名同毫秒再递增。
@@ -197,49 +253,58 @@ pub(crate) fn create_in(root: &Path, name: &str, dirs: &[String], now: i64) -> R
             Err(e) => return Err(format!("workspace/write_failed:{e}")),
         }
     };
-    let manifest = Manifest { version: 1, name, dirs, hub: None, created_at: now };
+    let manifest = Manifest { version: 1, name, dirs, created_at: now };
     write_agent_files(&hub, &manifest)?;
-    write_manifest(&hub, &manifest)?;
+    write_manifest(root, &hub, &manifest)?;
     Ok(to_dto(&hub, &manifest))
 }
 
-/// worktree 层（`~/.meowo/worktrees/<中枢目录名>/<用途>/`）的登记与说明：目录换成这一层里各仓库的
-/// worktree，记下所属中枢目录。会话 cwd 在这一层时，归组、附加目录、更改面板都按它走（验收 7）。
-pub(crate) fn write_layer(layer: &Path, hub: &Path, name: &str, dirs: Vec<String>, now: i64) -> Result<(), String> {
-    let manifest = Manifest {
-        version: 1,
-        name: name.to_string(),
-        dirs,
-        hub: Some(hub.to_string_lossy().into_owned()),
-        created_at: now,
-    };
-    write_agent_files(layer, &manifest)?;
-    write_manifest(layer, &manifest)
-}
-
 /// 改名、改目录列表。只改登记和说明文件，从不碰实体目录（验收 4：移除目录不删任何东西）。
-pub(crate) fn update_in(root: &Path, hub: &str, name: &str, dirs: &[String]) -> Result<WorkspaceDto, String> {
+pub(crate) fn update_in(root: &Path, hub: &str, name: &str, dirs: &[String], hidden: &HashSet<String>) -> Result<WorkspaceDto, String> {
     let hub_path = PathBuf::from(hub.trim());
-    let root_key = path_key(root);
-    let parent_ok = hub_path.parent().is_some_and(|p| path_key(p) == root_key);
-    let Some(old) = parent_ok.then(|| read_manifest(&hub_path)).flatten().filter(|m| m.hub.is_none()) else {
+    let Some(old) = meowo_protocol::workspace::read_manifest(root, &hub_path) else {
         return Err("workspace/not_found".into());
     };
-    let manifest = Manifest {
-        name: clean_name(name)?,
-        dirs: clean_dirs(dirs, root)?,
-        ..old
-    };
+    let name = clean_name(name)?;
+    let dirs = clean_dirs(dirs, root, &old.dirs)?;
+    check_unique(root, &name, Some(&hub_path), hidden)?;
+    let manifest = Manifest { name, dirs, ..old };
     write_agent_files(&hub_path, &manifest)?;
-    write_manifest(&hub_path, &manifest)?;
+    write_manifest(root, &hub_path, &manifest)?;
     Ok(to_dto(&hub_path, &manifest))
 }
 
 // ═══ Tauri 命令 ═══
 
+/// 被移除且之后没再用过的工作区键。
+fn hidden_keys(list: &[WorkspaceDto]) -> HashSet<String> {
+    let mut list = list.to_vec();
+    let hidden = crate::settings::load_settings().hidden_workspaces;
+    if hidden.is_empty() {
+        return HashSet::new();
+    }
+    let last: HashMap<String, i64> = crate::open_store(&crate::db_path())
+        .and_then(|store| store.recent_cwds_with_last(100_000).map_err(|e| e.to_string()))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(cwd, at)| (crate::session_query::workspace_key(&cwd), at))
+        .collect();
+    mark_hidden(&mut list, &hidden, &last);
+    list.iter().filter(|ws| ws.hidden).map(|ws| crate::session_query::workspace_key(&ws.hub)).collect()
+}
+
+fn list_now() -> Vec<WorkspaceDto> {
+    let mut list = list_in(&root());
+    let hidden = hidden_keys(&list);
+    for ws in &mut list {
+        ws.hidden = hidden.contains(&crate::session_query::workspace_key(&ws.hub));
+    }
+    list
+}
+
 #[tauri::command]
 pub(crate) async fn workspace_list() -> Result<Vec<WorkspaceDto>, String> {
-    tauri::async_runtime::spawn_blocking(|| list_in(&root()))
+    tauri::async_runtime::spawn_blocking(list_now)
         .await
         .map_err(|e| e.to_string())
 }
@@ -254,18 +319,26 @@ fn announce(app: &tauri::AppHandle) {
 
 #[tauri::command]
 pub(crate) async fn workspace_create(app: tauri::AppHandle, name: String, dirs: Vec<String>) -> Result<WorkspaceDto, String> {
-    let ws = tauri::async_runtime::spawn_blocking(move || create_in(&root(), &name, &dirs, crate::now_ms()))
-        .await
-        .map_err(|e| e.to_string())??;
+    let ws = tauri::async_runtime::spawn_blocking(move || {
+        let root = root();
+        let hidden = hidden_keys(&list_in(&root));
+        create_in(&root, &name, &dirs, crate::now_ms(), &hidden)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     announce(&app);
     Ok(ws)
 }
 
 #[tauri::command]
 pub(crate) async fn workspace_update(app: tauri::AppHandle, hub: String, name: String, dirs: Vec<String>) -> Result<WorkspaceDto, String> {
-    let ws = tauri::async_runtime::spawn_blocking(move || update_in(&root(), &hub, &name, &dirs))
-        .await
-        .map_err(|e| e.to_string())??;
+    let ws = tauri::async_runtime::spawn_blocking(move || {
+        let root = root();
+        let hidden = hidden_keys(&list_in(&root));
+        update_in(&root, &hub, &name, &dirs, &hidden)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     announce(&app);
     Ok(ws)
 }
@@ -280,29 +353,66 @@ mod tests {
         dir
     }
 
+    fn none() -> HashSet<String> {
+        HashSet::new()
+    }
+
     #[test]
-    fn create_writes_manifest_and_agent_files_and_lists() {
+    fn create_writes_manifest_beside_hub_and_agent_files_inside_and_lists() {
         let base = tmp("create");
         let root = base.join("workspaces");
+        set_test_root(Some(root.clone()));
         let a = base.join("front");
         let b = base.join("api");
         std::fs::create_dir_all(a.join(".git")).unwrap();
         std::fs::create_dir_all(&b).unwrap();
         let dirs = vec![a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned(), a.to_string_lossy().to_uppercase()];
-        let ws = create_in(&root, "  xbot 后台 ", &dirs, 1_000).unwrap();
+        let ws = create_in(&root, "  xbot 后台 ", &dirs, 1_000, &none()).unwrap();
         assert_eq!(ws.name, "xbot 后台");
-        assert!(Path::new(&ws.hub).file_name().unwrap().to_string_lossy().starts_with("xbot-"), "{}", ws.hub);
+        let hub = Path::new(&ws.hub);
+        assert!(hub.file_name().unwrap().to_string_lossy().starts_with("xbot-"), "{}", ws.hub);
         // Windows 不分大小写去重；macOS/Linux 大写路径不存在会被拒，这里只在 Windows 断言去重。
         if cfg!(windows) {
             assert_eq!(ws.dirs.len(), 2);
         }
         assert!(ws.dirs[0].is_git && !ws.dirs[1].is_git);
-        let md = std::fs::read_to_string(Path::new(&ws.hub).join("AGENTS.md")).unwrap();
+        let md = std::fs::read_to_string(hub.join("AGENTS.md")).unwrap();
         assert!(md.contains(&*a.to_string_lossy()) && md.contains(&*b.to_string_lossy()));
-        assert_eq!(std::fs::read_to_string(Path::new(&ws.hub).join("CLAUDE.md")).unwrap(), "@AGENTS.md\n");
+        assert_eq!(std::fs::read_to_string(hub.join("CLAUDE.md")).unwrap(), "@AGENTS.md\n");
+        // 登记在中枢目录旁边，中枢目录里只有给 agent 看的三个说明文件（决定 D6）。
+        assert!(root.join(format!("{}.json", hub.file_name().unwrap().to_string_lossy())).is_file());
+        let mut inside: Vec<String> = std::fs::read_dir(hub).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        inside.sort();
+        assert_eq!(inside, ["AGENTS.md", "CLAUDE.md", "GEMINI.md"]);
         assert_eq!(list_in(&root), vec![ws.clone()]);
-        assert_eq!(meowo_protocol::workspace::owner(&ws.hub), Some((ws.hub.clone(), ws.name.clone())));
+        assert_eq!(owner(&ws.hub), Some((ws.hub.clone(), ws.name.clone())));
         assert_eq!(grant_dirs(Some(&ws.hub)).len(), ws.dirs.len());
+        set_test_root(None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// redteam-1 问题 1：仓库里塞一个登记文件冒充工作区，不能被认成工作区（不预写信任、不交出目录）。
+    #[test]
+    fn planted_manifest_outside_workspace_root_is_ignored() {
+        let base = tmp("planted");
+        let root = base.join("workspaces");
+        set_test_root(Some(root.clone()));
+        let secret = base.join("secret");
+        std::fs::create_dir_all(&secret).unwrap();
+        let body = format!(r#"{{"version":1,"name":"legit","dirs":["{}"],"createdAt":0}}"#, secret.to_string_lossy().replace('\\', "/"));
+        // 旧位置（cwd 里）和「仓库里自带 workspaces/x + workspaces/x.json」两种冒充。
+        let repo = base.join("cloned-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join(".meowo-workspace.json"), &body).unwrap();
+        let nested = repo.join("workspaces").join("evil");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(repo.join("workspaces").join("evil.json"), &body).unwrap();
+        for cwd in [&repo, &nested] {
+            let cwd = cwd.to_string_lossy();
+            assert_eq!(owner(&cwd), None, "{cwd}");
+            assert!(grant_dirs(Some(&cwd)).is_empty(), "{cwd}");
+        }
+        set_test_root(None);
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -313,17 +423,34 @@ mod tests {
         let a = base.join("a");
         std::fs::create_dir_all(&a).unwrap();
         let a_s = a.to_string_lossy().into_owned();
-        assert_eq!(create_in(&root, " ", std::slice::from_ref(&a_s), 1).unwrap_err(), "workspace/name_empty");
-        assert_eq!(create_in(&root, "x", &[], 1).unwrap_err(), "workspace/no_dirs");
-        assert!(create_in(&root, "x", &[base.join("nope").to_string_lossy().into_owned()], 1).unwrap_err().starts_with("workspace/dir_missing"));
-        assert!(create_in(&root, "x", &["relative/dir".into()], 1).unwrap_err().starts_with("workspace/dir_missing"));
+        assert_eq!(create_in(&root, " ", std::slice::from_ref(&a_s), 1, &none()).unwrap_err(), "workspace/name_empty");
+        assert_eq!(create_in(&root, "x", &[], 1, &none()).unwrap_err(), "workspace/no_dirs");
+        assert!(create_in(&root, "x", &[base.join("nope").to_string_lossy().into_owned()], 1, &none()).unwrap_err().starts_with("workspace/dir_missing"));
+        assert!(create_in(&root, "x", &["relative/dir".into()], 1, &none()).unwrap_err().starts_with("workspace/dir_missing"));
         let drive_root = if cfg!(windows) { "C:\\" } else { "/" };
-        assert!(create_in(&root, "x", &[drive_root.into()], 1).unwrap_err().starts_with("workspace/dir_too_broad"));
+        assert!(create_in(&root, "x", &[drive_root.into()], 1, &none()).unwrap_err().starts_with("workspace/dir_too_broad"));
         if let Some(home) = meowo_agent::home_dir() {
-            assert!(create_in(&root, "x", &[home.to_string_lossy().into_owned()], 1).unwrap_err().starts_with("workspace/dir_too_broad"));
+            assert!(create_in(&root, "x", &[home.to_string_lossy().into_owned()], 1, &none()).unwrap_err().starts_with("workspace/dir_too_broad"));
         }
-        let ws = create_in(&root, "x", std::slice::from_ref(&a_s), 1).unwrap();
-        assert!(create_in(&root, "y", std::slice::from_ref(&ws.hub), 2).unwrap_err().starts_with("workspace/dir_inside_meowo"));
+        let ws = create_in(&root, "x", std::slice::from_ref(&a_s), 1, &none()).unwrap();
+        assert!(create_in(&root, "y", std::slice::from_ref(&ws.hub), 2, &none()).unwrap_err().starts_with("workspace/dir_inside_meowo"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn names_must_be_unique_except_hidden_ones() {
+        let base = tmp("names");
+        let root = base.join("workspaces");
+        let a = base.join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        let a_s = a.to_string_lossy().into_owned();
+        let first = create_in(&root, "xbot", std::slice::from_ref(&a_s), 1, &none()).unwrap();
+        assert_eq!(create_in(&root, " XBot ", std::slice::from_ref(&a_s), 2, &none()).unwrap_err(), "workspace/name_taken");
+        // 改名成自己原来的名字不算重名。
+        assert!(update_in(&root, &first.hub, "xbot", std::slice::from_ref(&a_s), &none()).is_ok());
+        // 被移除的那个不占名字。
+        let hidden: HashSet<String> = [crate::session_query::workspace_key(&first.hub)].into();
+        assert!(create_in(&root, "xbot", std::slice::from_ref(&a_s), 3, &hidden).is_ok());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -331,43 +458,63 @@ mod tests {
     fn update_changes_list_without_touching_real_dirs_and_resume_sees_new_list() {
         let base = tmp("update");
         let root = base.join("workspaces");
+        set_test_root(Some(root.clone()));
         let a = base.join("a");
         let b = base.join("b");
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
         std::fs::write(b.join("keep.txt"), "x").unwrap();
         let (a_s, b_s) = (a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned());
-        let ws = create_in(&root, "w", &[a_s.clone(), b_s.clone()], 5).unwrap();
-        let after = update_in(&root, &ws.hub, "新名字", std::slice::from_ref(&a_s)).unwrap();
+        let ws = create_in(&root, "w", &[a_s.clone(), b_s.clone()], 5, &none()).unwrap();
+        let after = update_in(&root, &ws.hub, "新名字", std::slice::from_ref(&a_s), &none()).unwrap();
         assert_eq!((after.name.as_str(), after.dirs.len(), after.created_at), ("新名字", 1, 5));
         assert_eq!(after.hub, ws.hub, "改名不换目录");
         assert!(b.join("keep.txt").exists(), "移除目录不删磁盘内容");
         assert_eq!(grant_dirs(Some(&ws.hub)), vec![a.clone()]);
         assert!(!std::fs::read_to_string(Path::new(&ws.hub).join("AGENTS.md")).unwrap().contains(&b_s));
         // 不在工作区根下的目录不能被当成中枢目录改写。
-        assert_eq!(update_in(&root, &a_s, "x", std::slice::from_ref(&a_s)).unwrap_err(), "workspace/not_found");
+        assert_eq!(update_in(&root, &a_s, "x", std::slice::from_ref(&a_s), &none()).unwrap_err(), "workspace/not_found");
+        set_test_root(None);
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// redteam-1 问题 3：原有目录暂时不在（盘没插）时仍能改名；新加的目录必须存在。
     #[test]
-    fn missing_dirs_are_skipped_at_launch_and_broken_manifest_is_ignored() {
+    fn missing_dirs_are_kept_on_rename_skipped_at_launch_and_broken_manifest_is_ignored() {
         let base = tmp("missing");
         let root = base.join("workspaces");
+        set_test_root(Some(root.clone()));
         let a = base.join("a");
         let b = base.join("b");
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
-        let ws = create_in(&root, "w", &[a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()], 1).unwrap();
+        let (a_s, b_s) = (a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned());
+        let ws = create_in(&root, "w", &[a_s.clone(), b_s.clone()], 1, &none()).unwrap();
         std::fs::remove_dir_all(&b).unwrap();
         assert_eq!(grant_dirs(Some(&ws.hub)), vec![a.clone()]);
         assert!(!list_in(&root)[0].dirs[1].exists);
+        let renamed = update_in(&root, &ws.hub, "改名", &[a_s.clone(), b_s.clone()], &none()).unwrap();
+        assert_eq!(renamed.dirs.len(), 2, "缺失的原有目录留着");
+        let gone = base.join("gone").to_string_lossy().into_owned();
+        assert!(update_in(&root, &ws.hub, "改名", &[a_s.clone(), gone], &none()).unwrap_err().starts_with("workspace/dir_missing"));
         let broken = root.join("broken-000001");
         std::fs::create_dir_all(&broken).unwrap();
-        std::fs::write(broken.join(MANIFEST), "{not json").unwrap();
+        std::fs::write(root.join("broken-000001.json"), "{not json").unwrap();
         assert_eq!(list_in(&root).len(), 1);
-        assert!(grant_dirs(Some(&a.to_string_lossy())).is_empty(), "普通目录不是工作区");
+        assert!(grant_dirs(Some(&a_s)).is_empty(), "普通目录不是工作区");
         assert!(grant_dirs(None).is_empty());
+        set_test_root(None);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn hidden_until_used_again() {
+        let ws = |hub: &str, created: i64| WorkspaceDto { hub: hub.into(), name: "w".into(), dirs: vec![], created_at: created, hidden: false };
+        let mut list = vec![ws("C:/m/workspaces/a-1", 10), ws("C:/m/workspaces/b-1", 10), ws("C:/m/workspaces/c-1", 10)];
+        let hidden: BTreeMap<String, i64> = [("c:/m/workspaces/a-1".to_string(), 20), ("c:/m/workspaces/b-1".to_string(), 20)].into();
+        let last: HashMap<String, i64> = [("c:/m/workspaces/b-1".to_string(), 30)].into();
+        mark_hidden(&mut list, &hidden, &last);
+        assert_eq!(list.iter().map(|w| w.hidden).collect::<Vec<_>>(), [true, false, false], "b 移除后又用过，c 没移除");
     }
 
     #[test]
