@@ -2,9 +2,9 @@ import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRe
 import { createPortal } from "react-dom";
 import { onSidebarAgentFilter, takePendingSidebarAgentFilter, type SidebarAgentFilter } from "./chat/sidebarAgentFilter";
 import { invoke } from "@tauri-apps/api/core";
-import { dropNeighbors, moveNextTo, orderKey, sidebarDirGroups, usePointerReorder, useSessionDrag, type DirGroup as SidebarDirGroup } from "./sidebarDrag";
+import { dropNeighbors, moveNextTo, orderKey, OTHER_SESSIONS, sidebarDirGroups, usePointerReorder, useSessionDrag, type DirGroup as SidebarDirGroup } from "./sidebarDrag";
 import { WorkspaceDirectory } from "./chat/WorkspaceDirectory";
-import { refreshWorkspaces, useWorkspaces } from "../workspaces";
+import { refreshWorkspaces, useWorkspaces, workspaceOf } from "../workspaces";
 import { useTablist } from "./useTablist";
 import { tipWithKeys } from "./chat/WindowModals";
 import { confirmStopSession, takeoverManagedTerminal, getLiveSessionsPage, getSettings, moveSessionRank, setWorkspaceOrder as saveWorkspaceOrder, openNewSessionWindow, openProjectDir, recentCwds, renameSession, searchChatTranscripts, setArchived, type CardMenuMode, type LiveSession, type SessionTone, type TranscriptSearchHit, liveSessionTone } from "../api";
@@ -340,11 +340,15 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   // 一排「codebase」无从分辨（实拍反馈）。上一级仍同名的（祖父级才不同）极罕见，不再加深。
   const dirOptions = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const cwd of dirs) {
+    // 名册里有、清单里还没有的工作区（刚建好、还没开过会话）接在后面：清单只在会话变动时重拉，
+    // 不补的话新建完工作区页签里看不到，要刷新才出来（开发版实测）。
+    const listed = new Set(dirs.map(pathKey));
+    const all = [...dirs, ...workspaces.filter((ws) => !ws.hidden && !listed.has(pathKey(ws.hub))).map((ws) => ws.hub)];
+    for (const cwd of all) {
       const name = folderName(cwd);
       counts.set(name, (counts.get(name) ?? 0) + 1);
     }
-    return dirs.map((cwd) => {
+    return all.map((cwd) => {
       const name = folderName(cwd);
       if ((counts.get(name) ?? 0) <= 1) return { value: cwd, label: name };
       const parent = parentSegment(cwd);
@@ -895,11 +899,13 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
 
   const groups = useMemo(() => {
     if (!ordered || groupMode !== "dir") return null;
-    return sidebarDirGroups(ordered, sortMode, workspaceOrder, pinnedWorkspaces);
-  }, [groupMode, ordered, sortMode, workspaceOrder, pinnedWorkspaces]);
+    return sidebarDirGroups(ordered, sortMode, workspaceOrder, pinnedWorkspaces, (dir) => !!workspaceOf(dir));
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- workspaces 是名册变化信号：workspaceOf 读的就是它
+  }, [groupMode, ordered, sortMode, workspaceOrder, pinnedWorkspaces, workspaces]);
   // 拖分组头调整工作区顺序（手动排序、按工作区分组、非多选态；手机长按后拖）。落下即本地先排，
   // 再把整份顺序写进设置；写失败报错并回到设置里原来的顺序。
-  const groupKeys = useMemo(() => (groups ?? []).map((group) => group.key), [groups]);
+  // 「其他会话」不参与拖动：它不是工作区，永远排在最后。
+  const groupKeys = useMemo(() => (groups ?? []).map((group) => group.key).filter((key) => key !== OTHER_SESSIONS), [groups]);
   const groupDrag = usePointerReorder<string>({
     enabled: sortMode === "manual" && groupMode === "dir" && selectedIds.size === 0,
     attr: "groupKey",
@@ -1736,9 +1742,10 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                 >
                     <WorkspaceHeader
                       cwd={group.cwd}
+                      label={group.key === OTHER_SESSIONS ? t.chat.otherSessions : undefined}
                       count={group.items.length}
                       attention={attention}
-                      trailing={renderGroupCheck(group.items, folderName(group.cwd) || t.chat.sidebarNoDir)}
+                      trailing={renderGroupCheck(group.items, group.key === OTHER_SESSIONS ? t.chat.otherSessions : folderName(group.cwd) || t.chat.sidebarNoDir)}
                       folded={isFolded}
                       // 刚拖完分组头松手的那次 click 不算折叠。
                       onToggle={() => { if (!groupDrag.swallowClick()) toggleFolded(group.key); }}

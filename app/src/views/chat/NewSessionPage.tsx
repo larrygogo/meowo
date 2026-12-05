@@ -406,7 +406,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
           <ProjectChips cwd={cwd} dirs={dirs} pinned={pinnedWorkspaces} disabled={busy} onPick={pickDir} onOpenAll={() => setAllDirsOpen(true)} />
           {composer}
         </div>
-        {allDirsOpen && <WorkspaceSheet cwd={cwd} dirs={dirs} pinned={pinnedWorkspaces} onPick={pickDir} onBrowse={() => setBrowsing(true)} onClose={() => setAllDirsOpen(false)} />}
+        {allDirsOpen && <WorkspaceSheet cwd={cwd} dirs={dirs} pinned={pinnedWorkspaces} onPick={pickDir} onBrowse={() => setBrowsing(true)} onCreate={() => openWorkspaceEditor({ hub: null, onSaved: (ws) => { pickDir(ws.hub); } })} onClose={() => setAllDirsOpen(false)} />}
         {browsing && <DirBrowseSheet start={cwd} onPick={pickDir} onClose={() => setBrowsing(false)} />}
       </div>
     );

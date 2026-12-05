@@ -7,6 +7,8 @@ import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { folderName, pathKey, tildePath } from "../../paths";
 import { AppModal } from "../AppModal";
+import { remoteUi } from "../../remoteMode";
+import { DirBrowseSheet } from "./NewSessionPhone";
 import { Icon } from "../../icons/Icon";
 import { icFolder } from "../../icons/glyphs";
 import { icFolderPlus } from "../../icons/glyphs.chat";
@@ -21,6 +23,13 @@ import {
 } from "../../workspaces";
 
 type Row = { path: string; missing: boolean };
+
+/** 逐级浏览的起点：最后加的那个文件夹的上一级（多个仓库通常放在一起），没有就从磁盘列表开始。 */
+function browseStart(rows: readonly Row[]): string {
+  const last = rows[rows.length - 1]?.path.replace(/[\\/]+$/, "") ?? "";
+  const cut = Math.max(last.lastIndexOf("/"), last.lastIndexOf("\\"));
+  return cut > 0 ? last.slice(0, cut) : "";
+}
 
 function WorkspaceEditor({ req }: { req: EditorRequest }) {
   const t = useT();
@@ -49,9 +58,14 @@ function WorkspaceEditor({ req }: { req: EditorRequest }) {
     }));
   }, [editing]);
 
+  // 手机弹不出系统目录框：用新建会话页同一个逐级浏览面板，选一个加一个（2026-12-06 用户在手机上找不到新建）。
+  const [browsing, setBrowsing] = useState(false);
   const addFolders = async () => {
+    if (remoteUi()) { setBrowsing(true); return; }
     const picked = await open({ directory: true, multiple: true }).catch(() => null);
-    const list = Array.isArray(picked) ? picked : typeof picked === "string" ? [picked] : [];
+    addPaths(Array.isArray(picked) ? picked : typeof picked === "string" ? [picked] : []);
+  };
+  const addPaths = (list: readonly string[]) => {
     if (list.length === 0) return;
     setRows((prev) => {
       const seen = new Set(prev.map((r) => pathKey(r.path)));
@@ -87,6 +101,7 @@ function WorkspaceEditor({ req }: { req: EditorRequest }) {
   const title = req.hub ? t.chat.wsEditorEditTitle : t.chat.wsEditorNewTitle;
   const close = () => { if (!saving) closeWorkspaceEditor(); };
   return (
+    <>
     <AppModal label={title} className="ws-editor" onClose={close}>
       <div className="chat-modal-title">{title}</div>
       <label className="ns-field">
@@ -141,6 +156,8 @@ function WorkspaceEditor({ req }: { req: EditorRequest }) {
         </button>
       </div>
     </AppModal>
+    {browsing && <DirBrowseSheet start={browseStart(rows)} onPick={(dir) => addPaths([dir])} onClose={() => setBrowsing(false)} />}
+    </>
   );
 }
 

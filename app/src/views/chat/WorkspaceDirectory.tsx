@@ -8,11 +8,10 @@
 /// 2026-11-09：只是不显示，磁盘不动；之后又在这里开会话会自动回来，见 hide_workspace）。
 
 import { useEffect, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
 import { useT } from "../../i18n";
 import { hideWorkspace, openNewSessionWindow, openProjectDir, pinWorkspace, restoreWorkspace } from "../../api";
 import { remoteUi } from "../../remoteMode";
-import { pathKey, tildePath } from "../../paths";
+import { pathKey } from "../../paths";
 import { openWorkspaceEditor, useWorkspaces, workspaceOf } from "../../workspaces";
 import { useMenuPopup } from "../menu";
 import { Icon } from "../../icons/Icon";
@@ -79,7 +78,7 @@ export function useWorkspaceMenu(
           {onFilter && (
             <button type="button" role="menuitem" className="dd-item" onClick={() => pick(() => onFilter(cwd))}>{t.chat.wsShowSessions}</button>
           )}
-          {virtual && !remoteUi() && (
+          {virtual && (
             <button type="button" role="menuitem" className="dd-item" onClick={() => pick(() => openWorkspaceEditor({ hub: virtual.hub }))}>{t.chat.wsEdit}</button>
           )}
           {/* 虚拟工作区的中枢目录里只有 Meowo 写的说明文件，打开它没有用处。 */}
@@ -128,61 +127,25 @@ function WorkspaceRow({ cwd, label, pinned, onFilter, onHide, onPinChange }: {
         <span className="chat-ws-dir-name">{label}</span>
         {pinned && <span className="chat-ws-dir-pin" role="img" aria-label={t.chat.wsPinned} data-tip={t.chat.wsPinned}><Icon glyph={icPin} size={12} /></span>}
       </div>
-      {/* 尾部优先：同一 monorepo 下有区分度的是路径末尾（shell #10）。path-tail 用 rtl 让省略号落在开头，
-          bdi 保住路径本身的书写顺序；完整路径进 tip。 */}
-      {virtual
-        ? <div className="chat-ws-dir-sub" data-tip={virtual.dirs.map((d) => d.path).join("\n")}>{t.chat.wsFolderCount(virtual.dirs.length)}</div>
-        : <div className="chat-ws-dir-sub path-tail" data-tip={cwd}><bdi>{tildePath(cwd)}</bdi></div>}
+      {/* 页签只列 Meowo 里建的工作区（D10）：副标题是文件夹数，挂了哪些文件夹进 tip。 */}
+      {virtual && <div className="chat-ws-dir-sub" data-tip={virtual.dirs.map((d) => d.path).join("\n")}>{t.chat.wsFolderCount(virtual.dirs.length)}</div>}
       {/* 「⋯」：点它不触发整行的新建会话。 */}
       <div className="chat-ws-dir-act">{menu.render(MORE)}</div>
     </div>
   );
 }
 
-/// 「打开文件夹…」（对照 Kimi 的 addWorkspace）：没开过会话的文件夹在这个页签里没有入口。桌面弹系统
-/// 目录框、选好直接进新建会话页（预填它）；手机弹不出系统目录框，打开新建会话面板，用它的逐级目录浏览选。
-async function addFolderWorkspace() {
-  if (remoteUi()) {
-    void openNewSessionWindow().catch(() => {});
-    return;
-  }
-  const picked = await open({ directory: true }).catch(() => null);
-  if (typeof picked === "string") void openNewSessionWindow({ cwd: picked }).catch(() => {});
-}
-
-/// 「添加工作区…」：桌面给两条路——新建虚拟工作区（起名字、挂多个文件夹），或照旧直接打开一个文件夹。
-/// 手机本期不做新建虚拟工作区（任务 SPEC「不做」），点了照旧走新建会话面板。
+/// 页签顶上直接摆「新建工作区…」，不收进菜单（2026-12-06：「我没有看到可以新建工作区的地方」）。
+/// 只有在 Meowo 里新建的才叫工作区，文件夹不算（同日用户定），所以这里不再有「打开文件夹…」：
+/// 在文件夹里开会话走新建会话页。手机同样一行，新建用同一个编辑表单、加文件夹走逐级浏览。
 function AddWorkspaceButton() {
   const t = useT();
-  const { open: menuOpen, setOpen, pos, ref, btnRef, menuRef, toggle, onKeyDown } = useMenuPopup({ align: "left" });
-  if (remoteUi()) {
-    return (
-      <button type="button" className="chat-ws-add" onClick={() => void addFolderWorkspace()}>
-        <Icon glyph={icFolderPlus} size={16} />
-        <span>{t.chat.wsAdd}</span>
-      </button>
-    );
-  }
-  const pick = (action: () => void) => { setOpen(false); action(); };
+  const createVirtual = () => openWorkspaceEditor({ hub: null, onSaved: (ws) => void openNewSessionWindow({ cwd: ws.hub }).catch(() => {}) });
   return (
-    <div className="dd chat-ws-add-wrap" ref={ref} onKeyDown={onKeyDown}>
-      <button ref={btnRef} type="button" className="chat-ws-add" aria-haspopup="menu" aria-expanded={menuOpen} data-testid="ws-add" onClick={toggle}>
-        <Icon glyph={icFolderPlus} size={16} />
-        <span>{t.chat.wsAdd}</span>
-      </button>
-      {menuOpen && (
-        <div className="dd-menu" role="menu" ref={menuRef} style={{ position: "fixed", top: pos.top, bottom: pos.bottom, left: pos.left }}>
-          <button
-            type="button"
-            role="menuitem"
-            className="dd-item"
-            data-testid="ws-add-virtual"
-            onClick={() => pick(() => openWorkspaceEditor({ hub: null, onSaved: (ws) => void openNewSessionWindow({ cwd: ws.hub }).catch(() => {}) }))}
-          >{t.chat.wsCreate}</button>
-          <button type="button" role="menuitem" className="dd-item" onClick={() => pick(() => void addFolderWorkspace())}>{t.chat.wsOpenFolder}</button>
-        </div>
-      )}
-    </div>
+    <button type="button" className="chat-ws-add" data-testid="ws-add-virtual" onClick={createVirtual}>
+      <Icon glyph={icFolderPlus} size={16} />
+      <span>{t.chat.wsCreate}</span>
+    </button>
   );
 }
 
@@ -221,7 +184,9 @@ export function WorkspaceDirectory({ options, pinned = [], onFilter, onHidden }:
     unGone(cwd);
     restoreWorkspace(cwd).then(() => onHidden?.()).catch(() => {});
   };
-  const shown = options.filter((option) => !gone.has(option.value));
+  // 只列虚拟工作区：普通文件夹不算工作区（2026-12-06 用户定），它们只在新建会话的「文件夹」一节里。
+  useWorkspaces();
+  const shown = options.filter((option) => !gone.has(option.value) && workspaceOf(option.value));
   const pinnedKeys = new Set(pinned.map(pathKey));
   return (
     <>

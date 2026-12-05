@@ -222,20 +222,21 @@ export const zh = {
     // 对话窗里的新建会话页（对照 Kimi：主区就地开，第一句话随会话一起发出）。
     pagePlaceholder: "输入消息开始新对话…",
     pickFolder: "选择文件夹…",
-    chooseWorkspace: "选择工作区",
-    recentFolders: "最近的文件夹",
-    workspaceRequired: "请先选择工作区",
+    chooseWorkspace: "选择工作区或文件夹",
+    workspaceRequired: "请先选择工作区或文件夹",
     start: "开始",
     recentSessions: "最近会话",
     moreSessions: "查看更多",
-    moreSessionsTip: "在会话管理页查看这个工作区的全部会话",
+    moreSessionsTip: "在会话管理页查看这里的全部会话",
     // 新建页开着时往窗口里拖文件夹 = 选它当工作区（对照 Kimi「松开鼠标添加工作区」）。
-    dropToWorkspace: "松开鼠标设为工作区",
+    dropToWorkspace: "松开鼠标在这个文件夹里开会话",
     dropNotFolder: "拖进来的不是文件夹",
     // 新建页的小下拉只显示选中项，几个「默认」并排分不清是谁的默认，带上选项名。
     defaultOf: (option: string) => `默认${option}`,
     firstPromptFailed: "第一条消息发送失败，已放回输入框",
-    dir: "工作区",
+    dir: "位置",
+    // 新建页目录下拉里「文件夹」一节：直接在文件夹里开会话（与「工作区」一节并列）。
+    folders: "文件夹",
     up: "上一级",
     pickHere: "用这个目录",
     drives: "选择磁盘",
@@ -465,13 +466,13 @@ export const zh = {
     subtitle: "查看和管理所有会话。按更新时间筛选出旧会话，可以批量标记完成。",
     back: "返回",
     entry: "会话管理",
-    filterWorkspace: "工作区",
+    filterWorkspace: "位置",
     filterStatus: "状态",
     filterTime: "更新时间",
-    allWorkspaces: "全部工作区",
+    allWorkspaces: "全部位置",
     selectAll: "全选",
-    searchWorkspace: "搜索工作区",
-    noWorkspaceMatch: "没有匹配的工作区",
+    searchWorkspace: "搜索位置",
+    noWorkspaceMatch: "没有匹配的位置",
     removeTag: (name: string) => `移除 ${name}`,
     statusAll: "全部状态",
     statusOpen: "进行中",
@@ -482,7 +483,7 @@ export const zh = {
     reset: "重置",
     colStatus: "状态",
     colTitle: "会话名",
-    colWorkspace: "工作区",
+    colWorkspace: "位置",
     colPrompt: "最后一条消息",
     colUpdated: "最后更新",
     colCompleted: "完成时间",
@@ -1592,7 +1593,7 @@ export const zh = {
     hookFeedback: "Hook 反馈",
     sidebarExpand: "展开会话列表",
     sidebarEmpty: "暂无会话",
-    sidebarEmptyDir: "这个工作区还没有会话",
+    sidebarEmptyDir: "这里还没有会话",
     // 已完成视图的专属空态：沿用「暂无会话」会把「还没完成过」读成「会话全没了」。
     sidebarEmptyArchived: "还没有已完成的会话",
     // 侧栏顶部的两个标签页（对照 Kimi 的 tabOpen / tabDone）。
@@ -1602,15 +1603,14 @@ export const zh = {
     sidebarFoldAll: "全部折叠",
     sidebarScopeOnly: (name: string) => `只看 ${name}`,
     sidebarScopeClear: "取消筛选",
-    // 「工作区」页签（对照 Kimi Code）：工作区就是会话用过的目录。关卡 A 定案统一叫「工作区」，
-    // 原先页签写「工作空间」、下面小节写「工作区」同屏两种叫法（UI 调研 shell #9）。
+    // 「工作区」只指在 Meowo 里建的工作区（2026-12-06 用户：直接在文件夹里开的「只能算作会话」）；
+    // 文件夹、会话目录统称「位置」。
     sidebarTabWorkspaces: "工作区",
     sidebarWorkspaces: "工作区",
     wsNewHere: "在此工作区新建会话",
-    wsAdd: "添加工作区…",
     wsShowSessions: "只看这个工作区的会话",
     wsOptions: "选项",
-    wsEmpty: "暂无工作区",
+    wsEmpty: "还没有工作区。新建一个，把几个文件夹放在一起，在它下面开的会话能同时改这些文件夹。",
     // 虚拟工作区（任务 20261205-virtual-workspace）：在 Meowo 里起名字、挂一个或多个文件夹。
     wsCreate: "新建工作区…",
     wsOpenFolder: "打开文件夹…",
@@ -1667,6 +1667,8 @@ export const zh = {
     // 对照 Kimi Code 侧栏菜单的说法（平铺列表 / 按工作区分组 / 按最近活动）。
     groupNone: "平铺列表",
     groupByDir: "按工作区分组",
+    // 按工作区分组时，直接在文件夹里开的会话都归这一组，排在最后。
+    otherSessions: "其他会话",
     sortRecent: "按最近活动",
     // 手动排序：没拖过时就是创建时间倒序（新会话在最上面），桌面可拖动调整。
     sortManual: "手动排序",
