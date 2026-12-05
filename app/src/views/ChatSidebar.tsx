@@ -619,7 +619,10 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   // 固定的常用工作区（设置里的 pinned_workspaces）：工作区页签标图钉，按工作区分组时这些组排最前。
   const [pinnedWorkspaces, setPinnedWorkspaces] = useState<readonly string[]>([]);
   const pinnedKeys = useMemo(() => new Set(pinnedWorkspaces.map(pathKey)), [pinnedWorkspaces]);
+  // 外部会话默认不进列表（设置 show_external_sessions，勾了才显示）。
+  const [showExternal, setShowExternal] = useState(false);
   useSettingsEffect((s) => {
+    setShowExternal(s.show_external_sessions ?? false);
     setMenuMode(remoteUi() ? "button" : (s.card_menu_mode ?? "button"));
     setWorkspaceOrder(s.workspace_order ?? []);
     setPinnedWorkspaces(s.pinned_workspaces ?? []);
@@ -1660,7 +1663,14 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
         )}
         {/* 外部会话分组放在最上面、默认收起成一行：列表滚到底会自动翻页，放在底部的话
             永远滑不到（2026-12-05 用户在手机上反馈）。 */}
-        {externalItems.length > 0 && (
+        {/* 设置里没勾「显示外部终端的会话」时整组不出现；只有当前打开的那条外部会话照常露出，
+            用户从别处跳进它时不至于在列表里找不到自己在哪。 */}
+        {!showExternal && externalItems.some((item) => item.session.id === activeId) && (
+          <div className="chat-sidebar-group-card chat-sidebar-external-active">
+            {externalItems.filter((item) => item.session.id === activeId).map(renderItem)}
+          </div>
+        )}
+        {showExternal && externalItems.length > 0 && (
           <div className="chat-sidebar-group chat-sidebar-external" data-testid="sidebar-external-group">
             <button
               type="button"

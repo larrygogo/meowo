@@ -1480,6 +1480,7 @@ export type Settings = {
   attention_flash_enabled: boolean;
   /** 外部终端的会话也提醒（缺省 false：外部会话不弹通知、不上灵动岛）。可选：旧后端不带。 */
   notify_external_sessions?: boolean;
+  show_external_sessions?: boolean;
   /** 自动检查并在后台下载软件更新。 */
   auto_update_enabled: boolean;
   /** 更新通道。null / 缺省 = 没设过，按当前装的版本推断（见 updateChannel.ts）。可选：旧后端不带。 */
