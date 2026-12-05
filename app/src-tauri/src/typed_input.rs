@@ -13,6 +13,10 @@
 //! 记之前还要和屏幕对账：按回车那一刻读 Claude Code 输入框的实际画面（meowo_agent::composer），和按键
 //! 还原的行一字不差才记。按键还原处理不了行内编辑（Home/Delete/Ctrl+W）、菜单里按的数字等，两边对不上
 //! 就不记（redteam-3 P4 曾记成相反的答复）——不记只会请 leader 去卡片上答或再回一次，不会记错。
+//!
+//! 对话界面会话（Claude Code 以 `-p --input-format stream-json` 跑，没有终端）走 [`submitted`]：App 把
+//! leader 在对话框里发的整句写进 CLI 的 stdin，这条管道 agent 碰不到，整句就是 leader 发出的，不用按键
+//! 还原和屏幕对账。实测时 leader 在对话界面回「确认」没记下，就是漏了这条路（2026-12-06）。
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -139,25 +143,37 @@ pub(crate) fn feed(db: &Path, session_id: i64, data: &str, composer: impl FnOnce
     let Some(line) = with(session_id, |t| t.feed(data)).filter(|l| !l.trim().is_empty()) else {
         return;
     };
-    let Ok(store) = meowo_store::Store::open(db) else {
+    let Some((plugin, cc_session)) = lead_session(db, session_id) else {
         return;
     };
-    let Ok(header) = store.session_header(session_id) else {
-        return;
-    };
-    drop(store);
-    // 只有装了 `lead prompt` hook 的那家能把记下的答复送到 agent（插件能力，不按名字判）。
-    let Some(plugin) = meowo_agent::resolve(Some(&header.provider)).filter(|p| p.lead_terminal_answer()) else {
-        return;
-    };
-    if header.cc_session_id.is_empty() {
-        return;
-    }
     if composer(plugin).is_none_or(|shown| !same_text(&shown, &line)) {
         return;
     }
-    if let Some(say) = meowo_reporter::lead::answer_typed_line(&header.cc_session_id, &line, &meowo_reporter::lead::publisher::path_beside(db)) {
-        with(session_id, |t| t.save(&line, say, Instant::now()));
+    answer(db, session_id, &cc_session, &line);
+}
+
+/// 对话界面会话里 leader 发出的一整句（`send_acp_prompt` 写进 CLI 之前调用）：是对本会话关卡的答复
+/// 就当场写，同终端回车。
+pub(crate) fn submitted(db: &Path, session_id: i64, text: &str) {
+    if text.trim().is_empty() {
+        return;
+    }
+    if let Some((_, cc_session)) = lead_session(db, session_id) {
+        answer(db, session_id, &cc_session, text);
+    }
+}
+
+/// 这个看板会话能在输入里答 Lead 关卡吗：只有装了 `lead prompt` hook 的那家能把记下的答复送到 agent
+/// （插件能力，不按名字判）。能就返回插件和 CLI 的会话 id。
+fn lead_session(db: &Path, session_id: i64) -> Option<(&'static dyn meowo_agent::AgentPlugin, String)> {
+    let header = meowo_store::Store::open(db).ok()?.session_header(session_id).ok()?;
+    let plugin = meowo_agent::resolve(Some(&header.provider)).filter(|p| p.lead_terminal_answer())?;
+    (!header.cc_session_id.is_empty()).then_some((plugin, header.cc_session_id))
+}
+
+fn answer(db: &Path, session_id: i64, cc_session: &str, line: &str) {
+    if let Some(say) = meowo_reporter::lead::answer_typed_line(cc_session, line, &meowo_reporter::lead::publisher::path_beside(db)) {
+        with(session_id, |t| t.save(line, say, Instant::now()));
     }
 }
 
@@ -174,6 +190,40 @@ pub(crate) fn take(session_id: i64, prompt: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 对话界面会话：leader 在对话框里发「确认」，App 写进 CLI 之前就记下本会话发出的那张卡，hook 取得到；
+    /// 普通聊天不记。实测漏掉这条路时 leader 回了「确认」没记下（2026-12-06）。
+    #[test]
+    fn chat_session_line_answers_its_own_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let db = root.join("board.db");
+        let store = meowo_store::Store::open(&db).unwrap();
+        let project = store.upsert_project_by_root(&root.to_string_lossy(), "p", 1).unwrap();
+        let (sid, _) = store.start_session(project, "cc-chat", 1).unwrap();
+        store.set_session_provider(sid, "claude").unwrap();
+        drop(store);
+        let task = root.join(".lead").join("20261206-chat");
+        std::fs::create_dir_all(&task).unwrap();
+        for (name, body) in [("SPEC.md", "# s\n"), ("progress.md", "phase: verify\n"), ("decisions.md", "# d\n"), ("acceptance.json", "[]")] {
+            std::fs::write(task.join(name), body).unwrap();
+        }
+        let path = task.to_string_lossy().into_owned();
+        let run = |args: &[&str]| meowo_reporter::lead::command::run(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+        run(&["initialize", "--task", &path]);
+        std::fs::write(task.join("gate.json"), r#"{"id":"A-1","type":"A","title":"t","summary":"s","options":[],"status":"pending"}"#).unwrap();
+        let out = run(&["publish", "--task", &path, "--version", "none"]);
+        let version = out["gate"]["version"].as_str().unwrap().to_owned();
+        let binding = serde_json::json!({ path.clone(): {"gate": "A-1", "version": version, "session": "cc-chat"} });
+        std::fs::write(meowo_reporter::lead::publisher::path_beside(&db), binding.to_string()).unwrap();
+
+        submitted(&db, sid, "顺便看看列表");
+        assert_eq!(meowo_reporter::lead::read_gate(&task).unwrap().status, "pending");
+        submitted(&db, sid, "确认");
+        let gate = meowo_reporter::lead::read_gate(&task).unwrap();
+        assert_eq!((gate.status.as_str(), gate.answer.unwrap().choice.as_str()), ("answered", "confirm"));
+        assert!(take(sid, "确认").unwrap().contains("已记下关卡 A-1 的答复"));
+    }
 
     #[test]
     fn rebuilds_submitted_lines() {
