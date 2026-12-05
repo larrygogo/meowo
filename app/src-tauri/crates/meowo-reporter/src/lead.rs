@@ -15,6 +15,7 @@
 
 pub mod command;
 mod guard;
+mod reply;
 pub mod migrate;
 pub(crate) mod ownership;
 pub mod publication;
@@ -80,6 +81,7 @@ fn run_inner(mode: &str, raw: &str, registry: &Path) -> Output {
         "stop" => stop(&data, registry),
         "guard" => guard::check(&data),
         "wait" => return wait(&data, registry, WAIT_POLL, WAIT_MAX),
+        "prompt" => prompt(&data, registry),
         _ => None,
     };
     Output {
@@ -1739,6 +1741,10 @@ pub fn wait(
         }
         let missing = match read_gate_checked(&task) {
             Err(reason) => Some(read_error(reason)),
+            // leader 在终端里回复的（prompt 模式）：答复已随那句话进了本回合，`.delivered` 已记下，不再唤醒第二次。
+            Ok(Some(g)) if g.id == first.id && g.version == first.version && g.status == "answered" && read(&delivered).trim() == g.id => {
+                break Output::default()
+            }
             Ok(Some(g)) if g.id == first.id && g.version == first.version && g.status == "answered" => break wake(&g),
             Ok(Some(g)) if g.id == first.id && g.version == first.version && g.status == "pending" => None,
             Ok(Some(_)) => break Output::default(),
@@ -1762,6 +1768,52 @@ pub fn wait(
         let _ = std::fs::remove_file(&waiter);
     }
     out
+}
+
+/// 终端里直接回复关卡（Claude Code 的 UserPromptSubmit，见 lead/reply.rs）。
+/// 只处理本会话认领的任务里挂起的关卡；认不出是答复就什么都不输出，那句话照常进对话。
+/// 认出后先记 `.delivered` 再写答复：后台的 wait 看到它就不再唤醒第二次（同一答复不双送）。
+fn prompt(data: &Value, registry: &Path) -> Option<String> {
+    let text = data.get("prompt").and_then(Value::as_str)?;
+    let sid = data.get("session_id").and_then(Value::as_str).unwrap_or("");
+    if sid.is_empty() || text.trim().is_empty() {
+        return None;
+    }
+    let cwd = data.get("cwd").and_then(Value::as_str);
+    let task = claimed_task(cwd, sid, registry)?;
+    let gate = read_gate(&task)?;
+    if gate.status != "pending" {
+        return None;
+    }
+    let context = |text: String| json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}).to_string();
+    match reply::parse(&gate, text) {
+        reply::Reply::None => None,
+        reply::Reply::NeedsNote { label } => Some(context(format!(
+            "[lead] leader 这句话像是要「{label}」关卡 {}（{}），但没写理由，所以没有记下答复，关卡仍在等。请提醒 leader 按「{label} 理由」再回复一次（例：{label} 第二张截图不对），或在 Meowo 的关卡卡片上作答。不要自己替 leader 作答。",
+            gate.id, gate.title
+        ))),
+        reply::Reply::Answer(answer) => {
+            let delivered = task.join(".delivered");
+            let before = read(&delivered);
+            let _ = std::fs::write(&delivered, &gate.id);
+            match answer_gate_checked(&task, &gate.id, &answer, gate.version.as_deref()) {
+                Ok(()) => {
+                    let answered = read_gate(&task).unwrap_or(gate);
+                    Some(context(answer_message(&task, &answered).replacen("已在 Meowo 里回答", "刚在终端里回答", 1)))
+                }
+                Err(reason) => {
+                    // 没写成：撤回送达标记，卡片作答时 wait 照常唤醒。
+                    if read(&delivered).trim() == gate.id {
+                        let _ = std::fs::write(&delivered, before);
+                    }
+                    Some(context(format!(
+                        "[lead] leader 在终端里回复了关卡 {}（选 {}），但没能记下：{reason}。关卡可能已在卡片上答过或已换成新卡。按 Lead 技能先用 reporter 的 status 查当前关卡再告诉 leader；不要自己改 gate.json 或替 leader 作答。",
+                        gate.id, answer.choice
+                    )))
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

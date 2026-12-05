@@ -1782,3 +1782,69 @@ fn skill_lists_every_task_dot_file_meowo_maintains() {
         assert!(skill.contains(&format!("`{name}`")), "skill 没列出 {name}");
     }
 }
+
+/// 终端里直接回复关卡（prompt 模式，2026-12-05）：只认归属会话、只认挂起关卡、写入后 wait 不再唤醒第二次。
+#[test]
+fn terminal_reply_answers_pending_gate_once() {
+    use std::time::Duration;
+    let e = env();
+    let root = e.d.join("p");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let t = make_with(&root, "verify", &[json!(false)], SLUG);
+    let data = |text: &str| json!({"session_id": "S", "cwd": root, "prompt": text, "hook_event_name": "UserPromptSubmit"});
+    let fast = |d: &Value| wait(d, &e.reg, Duration::from_millis(20), Duration::from_secs(5));
+    write_gate(&t, "g1", "B", "pending");
+    // 没认领任务的会话：不碰关卡。
+    assert!(call(&e, "prompt", data("选 2")).is_none());
+    assert_eq!(read_gate(&t).unwrap().status, "pending");
+    claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
+    let other = json!({"session_id": "OTHER", "cwd": root, "prompt": "选 2"});
+    assert!(call(&e, "prompt", other).is_none(), "同项目的其他会话不能替归属会话作答");
+
+    // 普通聊天：不写、不输出。
+    assert!(call(&e, "prompt", data("方案二会不会太慢？")).is_none());
+    assert!(call(&e, "prompt", data("2 天后再说")).is_none());
+    assert_eq!(read_gate(&t).unwrap().status, "pending");
+
+    // 认出答复：写入，告诉 agent 已答复；wait 不再唤醒第二次。
+    let out = call(&e, "prompt", data("选 2，先上线再说")).unwrap();
+    let ctx = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert_eq!(out["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
+    assert!(ctx.contains("刚在终端里回答") && ctx.contains("选择 2") && ctx.contains("先上线再说"), "{ctx}");
+    let g = read_gate(&t).unwrap();
+    assert_eq!((g.status.as_str(), g.answer.unwrap()), ("answered", ans("2", "先上线再说")));
+    let stop = json!({"session_id": "S", "cwd": root});
+    assert_eq!(fast(&stop).exit, 0, "答复已随那句话进了本回合，Stop 的 wait 不再送一次");
+    // 已答过：终端再回复不覆盖。
+    assert!(call(&e, "prompt", data("选 1")).is_none());
+    assert_eq!(read_gate(&t).unwrap().answer.unwrap().choice, "2");
+
+    // 要意见的选项没写意见：不记，提示补理由。
+    write_gate(&t, "g2", "C", "pending");
+    let out = call(&e, "prompt", data("驳回")).unwrap();
+    assert!(out["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("没写理由"));
+    assert_eq!(read_gate(&t).unwrap().status, "pending");
+    call(&e, "prompt", data("驳回：第二张截图不对")).unwrap();
+    assert_eq!(read_gate(&t).unwrap().answer.unwrap(), ans("reject", "第二张截图不对"));
+}
+
+/// 上一轮 Stop 起的 wait 正挂着时在终端回复：它看到 `.delivered` 就静默退出，不双送。
+#[test]
+fn terminal_reply_silences_running_waiter() {
+    use std::time::Duration;
+    let e = env();
+    let root = e.d.join("p");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let t = make_with(&root, "verify", &[json!(false)], SLUG);
+    claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
+    write_gate(&t, "g1", "A", "pending");
+    let reg = e.reg.clone();
+    let stop = json!({"session_id": "S", "cwd": root});
+    let waiter = std::thread::spawn(move || wait(&stop, &reg, Duration::from_millis(20), Duration::from_secs(5)));
+    std::thread::sleep(Duration::from_millis(100));
+    let out = call(&e, "prompt", json!({"session_id": "S", "cwd": root, "prompt": "确认"}));
+    assert!(out.is_some());
+    let woke = waiter.join().unwrap();
+    assert_eq!(woke.exit, 0, "已在终端里送达，挂着的 wait 不再唤醒");
+    assert_eq!(read_gate(&t).unwrap().answer.unwrap(), ans("confirm", ""));
+}
