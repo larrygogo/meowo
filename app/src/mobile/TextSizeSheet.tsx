@@ -6,14 +6,14 @@ import {
   CHAT_TEXT_DEFAULT,
   CHAT_TEXT_MAX,
   CHAT_TEXT_MIN,
-  setChatTextPrefs,
+  remoteChatText,
   useChatTextPrefs,
   type ChatLineSpacing,
-} from "./chatTextSize";
+} from "../chatTextSize";
 
 export function ChatTextSizeControls() {
   const t = useT();
-  const { size, spacing } = useChatTextPrefs();
+  const { size, spacing } = useChatTextPrefs(remoteChatText);
   const fill = ((size - CHAT_TEXT_MIN) / (CHAT_TEXT_MAX - CHAT_TEXT_MIN)) * 100;
   return (
     <div className="m-text-size">
@@ -34,7 +34,7 @@ export function ChatTextSizeControls() {
           step={1}
           value={size}
           // 每一档都立即存：面板不遮对话，拖动时后面的文字跟着变。
-          onChange={(e) => setChatTextPrefs({ size: Number(e.target.value) })}
+          onChange={(e) => remoteChatText.set({ size: Number(e.target.value) })}
           aria-label={t.remote.textSize}
           aria-valuetext={t.remote.textSizePoints(size)}
           style={{ background: `linear-gradient(90deg, var(--cc-accent) ${fill}%, var(--cc-border) ${fill}%)` }}
@@ -51,7 +51,7 @@ export function ChatTextSizeControls() {
           { value: "default", label: t.remote.textSizeDefault },
           { value: "relaxed", label: t.remote.lineSpacingRelaxed },
         ]}
-        onChange={(v) => setChatTextPrefs({ spacing: v })}
+        onChange={(v) => remoteChatText.set({ spacing: v })}
         label={t.remote.lineSpacing}
       />
     </div>

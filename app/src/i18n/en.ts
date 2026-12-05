@@ -476,6 +476,8 @@ export const en: Dict = {
     empty: "No conversation entries to display yet",
     welcomeSub: "Describe a task to start. Drop in screenshots or files",
     welcomeChanges: (count: number) => `${count} changed`,
+    textZoom: (size: number) => `Text size ${size}`,
+    textZoomDefault: "Default text size",
     welcomeMention: "Mention a file",
     welcomeReview: "Review uncommitted changes",
     welcomeReviewPrompt: "Review my current uncommitted changes",

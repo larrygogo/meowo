@@ -4836,6 +4836,39 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 .chat-window :is(button, a, summary, [role="button"], [role="tab"], [role="menuitem"], [tabindex]):focus-visible { outline: none; }
 :root[data-im="kbd"] .chat-window :is(button, a, summary, [role="button"], [role="tab"], [role="menuitem"], [tabindex]):focus-visible { box-shadow: var(--focus-ring); }
 .chat-scroll::before { content: ""; display: block; height: var(--chat-section-gap); }
+/* 对话文字大小（Ctrl/⌘+滚轮，ChatTextZoom.tsx；chatTextSize.ts 把字号写成根上的 --chat-font，无单位数字）。
+   2026-12-05 用户要的是只放大对话内容：在滚动区里按「字号/14」把整条 --text-* 梯再乘一层，--cc-ui 照乘，
+   界面缩放设置照常生效；代码块、工具行、markdown 标题（em）随正文同比例变，层级不乱。默认 14 时系数恰为 1，
+   与原值逐像素相同。输入框、标题栏、审批卡在滚动区外，不跟着变。手机远程页在 mobile.css 里用 --m-chat-* 另算，
+   选择器更具体，盖过这里。 */
+.chat-scroll {
+  --chat-k: calc(var(--chat-font, 14) / 14);
+  --text-2xs: calc(11px * var(--cc-ui) * var(--chat-k));
+  --text-xs: calc(12px * var(--cc-ui) * var(--chat-k));
+  --text-sm: calc(13px * var(--cc-ui) * var(--chat-k));
+  --text-base: calc(14px * var(--cc-ui) * var(--chat-k));
+  --text-lg: calc(16px * var(--cc-ui) * var(--chat-k));
+}
+/* 缩放时对话区上沿居中闪一下「文字大小 16」：不拦鼠标、不挡操作，停 1 秒后淡出。字号写死在根上的梯，
+   不随对话字号变（在滚动区外，取的就是原梯）。left/top 由组件按滚动区位置写入。 */
+.chat-text-zoom-hint {
+  position: absolute; top: 0; left: 50%;
+  transform: translate(-50%, var(--sp-12));
+  padding: var(--sp-6) var(--sp-12);
+  border-radius: var(--radius-md);
+  background: var(--cc-menu-bg);
+  box-shadow: var(--edge-float), var(--shadow-menu);
+  color: var(--cc-text);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: var(--z-float);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--dur-slow) var(--ease-in-out), visibility 0s var(--ease-in-out) var(--dur-slow);
+}
+.chat-text-zoom-hint.is-shown { opacity: 1; visibility: visible; transition: opacity var(--dur-fast) var(--ease-out); }
 /* 对话滚动区不画原生滚动条（用户要求）：定位交给右侧的消息目录竖条，两列竖线并排既重复又抢眼。
    滚轮/触控板/键盘滚动不受影响。 */
 .chat-scroll { scrollbar-width: none; }

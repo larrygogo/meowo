@@ -6,6 +6,7 @@ import { TooltipLayer } from "./Tooltip";
 import { lockdownInProduction, suppressNativeFind } from "./devtools-guard";
 import { installInputModality } from "./input-modality";
 import { bootAppearance } from "./appearance";
+import { desktopChatText } from "./chatTextSize";
 import { detectHostOs } from "./platform";
 import { bootWindowMaterial } from "./windowMaterial";
 import { bootI18n, I18nProvider } from "./i18n";
@@ -66,6 +67,8 @@ const label = (() => {
 
 // 套用外观设置（明暗/不透明度各窗都套；界面缩放下发贴纸窗与对话窗）。
 bootAppearance({ scale: label === "main" || label === "chat", panel: label === "main" });
+// 对话文字大小（对话区 Ctrl/⌘+滚轮调的值）：首帧前套上，打开对话不会先按 14 排一遍再跳。
+desktopChatText.boot();
 
 // 渲染前先探测宿主平台：isMacPanel 等同步判定在首帧与各 effect 中即正确，
 // 消除「effect 跑在探测 resolve 前、guard 固化为 false」的竞态。

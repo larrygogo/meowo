@@ -171,6 +171,7 @@ import { agentAssets, tintStyle } from "../providers";
 import appLogoUrl from "../../src-tauri/icons/64x64.png";
 import { Icon } from "../icons/Icon";
 import { modeIconGlyph, modeIconName, permissionTierGlyph } from "./chat/modeIcon";
+import { ChatTextZoom } from "./chat/ChatTextZoom";
 import { icArrowLeftRight, icArrowUp, icChevronLeft, icClock, icCollapse, icExpand, icFile, icMessage, icShield, icSidebarLeft, icSparkles, icStop, icUndo } from "../icons/glyphs.chat";
 import { icAlert, icCheck, icChevronDown, icClose, icPencil, icRefreshCw } from "../icons/glyphs";
 
@@ -5534,6 +5535,7 @@ ${current}` : current || text));
             不抬高滚动区的最小高度。必须是滚动内容的最后一个子块。 */}
         <div className="chat-overlay-spacer" aria-hidden="true" />
       </main>
+      <ChatTextZoom scrollRef={scrollRef} active={chatShown} />
       </EchoActionsContext.Provider>
       </EchoPhaseContext.Provider>
       </ChatActionsContext.Provider>

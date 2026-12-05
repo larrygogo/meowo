@@ -570,6 +570,9 @@ export const zh = {
     // 空会话欢迎面板（A+B 改版）：替代整屏一行灰字，给出路而不是只报「没有」。
     welcomeSub: "描述任务开始对话，截图和文件可直接拖入",
     welcomeChanges: (count: number) => `${count} 处改动`,
+    // 对话区 Ctrl/⌘+滚轮缩放字号时上沿闪一下的提示（ChatTextZoom）。
+    textZoom: (size: number) => `文字大小 ${size}`,
+    textZoomDefault: "文字大小 默认",
     welcomeMention: "引用文件",
     welcomeReview: "审查未提交改动",
     welcomeReviewPrompt: "帮我审查当前未提交的改动",
