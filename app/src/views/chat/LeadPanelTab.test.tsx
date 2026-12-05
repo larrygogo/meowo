@@ -88,9 +88,8 @@ describe("Lead 面板在侧边面板打开", () => {
     snapshot.mockResolvedValue(task({ gate: gateA }));
     render(<Harness />);
     const pill = await dock().findByRole("button", { name: /Lead/ });
-    // 关卡在等：页签开之前，停靠区照常有关卡卡片。
-    expect(document.querySelectorAll(".lead-gate-card")).toHaveLength(1);
-    expect(screen.getByTestId("dock").querySelector(".lead-gate-card")).toBeTruthy();
+    // 关卡在等：页签开之前，卡片收在停靠的 Lead 面板里，对话底部不常驻。
+    expect(document.querySelectorAll(".lead-gate-card")).toHaveLength(0);
     // 面板一开始是收起的（没有页签）。
     expect(document.querySelector(".side-panel.is-collapsed")).toBeTruthy();
 
@@ -159,7 +158,7 @@ describe("Lead 面板在侧边面板打开", () => {
     expect(side().getAllByRole("tab", { name: "Lead" })).toHaveLength(1);
   });
 
-  it("关掉 Lead 页签：停靠区恢复原样（关卡卡片回来，胶囊重新弹停靠浮层）", async () => {
+  it("关掉 Lead 页签：停靠区恢复原样（胶囊重新弹停靠浮层，卡片在浮层里）", async () => {
     snapshot.mockResolvedValue(task({ gate: gateA }));
     render(<Harness />);
     fireEvent.click(await dock().findByRole("button", { name: /Lead/ }));
@@ -169,12 +168,11 @@ describe("Lead 面板在侧边面板打开", () => {
     const tab = side().getByRole("tab", { name: "Lead" });
     await act(async () => { fireEvent.click(tab.querySelector(".side-panel-tab-close") as Element); });
     await waitFor(() => expect(side().queryByRole("tab", { name: "Lead" })).toBeNull());
-    expect(screen.getByTestId("dock").querySelector(".lead-gate-card")).toBeTruthy();
     expect(screen.getByTestId("dock").querySelector(".lead-gate-moved")).toBeNull();
     const pill = dock().getAllByRole("button").find((b) => b.classList.contains("ui-pill")) as HTMLElement;
     expect(pill.getAttribute("data-tip")).toBeNull();
     fireEvent.click(pill);
-    expect(screen.getByTestId("dock").querySelector(".dock-work-panel")).toBeTruthy();
+    expect(screen.getByTestId("dock").querySelector(".dock-work-panel .lead-gate-card")).toBeTruthy();
   });
 
   it("有任务时面板的「+」菜单也能开 Lead 页签", async () => {

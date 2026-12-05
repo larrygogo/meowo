@@ -48,4 +48,19 @@ describe("keepFormFieldInView：键盘弹起后把表单里聚焦的框挪回可
     keepFormFieldInView();
     expect(scrollTo).not.toHaveBeenCalled();
   });
+
+  it("弹窗里的框（图片标注的说明）落到键盘后面：滚弹窗本身，挪到弹窗中间", () => {
+    vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => { fn(0); return 0; });
+    document.body.innerHTML = `<div class="chat-modal"><ol class="chat-annotator-notes"><li><input /></li></ol></div>`;
+    const modal = document.querySelector<HTMLElement>(".chat-modal")!;
+    const input = document.querySelector("input")!;
+    modal.getBoundingClientRect = () => rect(12, 388);
+    input.getBoundingClientRect = () => rect(500, 540);
+    const scrollTo = vi.fn();
+    modal.scrollTo = scrollTo as unknown as HTMLElement["scrollTo"];
+    input.focus();
+    keepFormFieldInView();
+    // 框中心 520，弹窗中心 200：往下滚 320。
+    expect(scrollTo).toHaveBeenCalledWith({ top: 320, behavior: "instant" });
+  });
 });

@@ -5,9 +5,13 @@ import { resolve } from "node:path";
 // dock 里的卡（Lead 关卡）按 --chat-overlay-room 限高会自激闪烁：room = 消息区高度，dock 卡越高
 // 消息区越矮。2026-11-11 leader 录屏，最小复现卡高 104↔483px 来回跳（scratchpad flicker/repro）。
 const read = (p: string) => readFileSync(resolve(__dirname, p), "utf8");
+// 选择器按行首（可带缩进）匹配：只按子串找，「.x > .dock-work-body {」这类复合选择器会被当成「.dock-work-body {」。
 const rule = (css: string, selector: string) => {
-  const at = css.indexOf(`${selector} {`);
-  return at < 0 ? "" : css.slice(at, css.indexOf("}", at));
+  const lines = css.split("\n");
+  const index = lines.findIndex((line) => line.trimStart().startsWith(`${selector} {`));
+  if (index < 0) return "";
+  const at = lines.slice(0, index).reduce((sum, line) => sum + line.length + 1, 0);
+  return css.slice(at, css.indexOf("}", at));
 };
 
 // 停靠面板（Lead/计划/进度/后台任务/子代理）曾挂在 dock 上沿、只按 min(300px, 50vh) 限高：dock 里有
@@ -33,23 +37,17 @@ describe("停靠面板不越过标题栏", () => {
   });
 });
 
-// 有待拍板卡时面板从胶囊行向上弹，正好盖住卡片的下半张：后两个选项、意见框、「提交」都看不到
-// （qa-lead-panel 1280×800：面板 y=436–626，卡片 159–618）。改成排进文档流、和卡片分高度。
-describe("有待拍板卡时停靠面板挤占而不是覆盖", () => {
+// 待拍板卡收进了 Lead 面板（用户 2026-12-05）：对话底部不再常驻，面板放卡时放宽高度，仍钳在锚点到标题栏之间。
+describe("待拍板卡在 Lead 面板里", () => {
   const css = read("../../styles.css");
-  const panel = rule(css, ".chat-main:not([data-short]) > .chat-dock:has(> .lead-gate-card) > .dock-work-anchor > .dock-work-panel");
-  it("面板进文档流，限高不读 --dock-panel-room（进了流再读会自己影响自己）", () => {
-    expect(panel).toContain("position: relative");
-    expect(panel).toContain("bottom: auto");
-    expect(panel).toContain("max-height");
-    expect(panel).not.toContain("--dock-panel-room");
+  it("放卡时面板放宽限高，仍读 --dock-panel-room 不越过标题栏", () => {
+    const body = rule(css, ".dock-work-panel.panel-lead:has(.lead-gate-card)");
+    expect(body).toMatch(/max-height:[^;]*--dock-panel-room/);
   });
-  it("锚点和面板都能被压缩，输入框不会被挤出窗口", () => {
-    const anchor = rule(css, ".chat-main:not([data-short]) > .chat-dock:has(> .lead-gate-card) > .dock-work-anchor");
-    expect(anchor).toContain("height: auto");
-    expect(anchor).toContain("min-height: 0");
-    expect(anchor).toContain("flex-shrink: 1");
-    expect(panel).toContain("min-height: 0");
+  it("对话底部不再常驻卡片：DockWork 只把卡片交给 Lead 面板", () => {
+    const src = read("./DockWork.tsx");
+    expect(src).toContain("gate={gateCard}");
+    expect(src.match(/<LeadGateCard/g)).toHaveLength(1);
   });
 });
 
@@ -63,14 +61,5 @@ describe("dock 里的卡不按浮层剩余高度限高", () => {
     const body = rule(read("../../mobile/mobile.css"), "body.remote-ui .chat-dock > .chat-approval");
     expect(body).toContain("max-height");
     expect(body).not.toContain("--chat-overlay-room");
-  });
-  it("浮层卡在场时，dock 里的关卡整张让出，不分屏幕高矮（否则审批卡被挤到 30px、压到标题栏上）", () => {
-    const css = read("../../styles.css");
-    expect(css).toContain(".chat-main:has(> .chat-approval-overlay.is-active) > .chat-dock > .lead-gate-card { display: none; }");
-    // 曾只在 max-height:640 断点让位，1280×720、1366×768 照样挤坏（做空第二轮）：不许再套断点。
-    const at = css.indexOf(".lead-gate-card { display: none; }");
-    // 规则所在行之前最近的一段（到上一个规则结束为止）里不能有 @media。
-    const before = css.slice(Math.max(0, css.lastIndexOf("}", at - 2)), at);
-    expect(before).not.toContain("@media");
   });
 });

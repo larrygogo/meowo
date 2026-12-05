@@ -6,7 +6,20 @@ const FOOT_ROOM = 72;
 
 export function keepFormFieldInView(): void {
   const active = document.activeElement;
-  if (!(active instanceof HTMLElement) || !active.closest(".chat-form")) return;
+  if (!(active instanceof HTMLElement)) return;
+  // 弹窗里的输入框（图片标注的逐框说明）：弹窗自己内滚，把框挪到弹窗可视区中间（2026-12-05 用户：
+  // 「图片标注的时候在手机上，输入也会被挡住」——说明框排在图下面，键盘一弹正好落在键盘后面）。
+  const modal = active.closest<HTMLElement>(".chat-modal");
+  if (modal) {
+    requestAnimationFrame(() => {
+      const box = modal.getBoundingClientRect();
+      const field = active.getBoundingClientRect();
+      if (field.top >= box.top && field.bottom <= box.bottom - FOOT_ROOM) return;
+      modal.scrollTo({ top: modal.scrollTop + field.top + field.height / 2 - (box.top + box.height / 2), behavior: "instant" });
+    });
+    return;
+  }
+  if (!active.closest(".chat-form")) return;
   const scroller = active.closest<HTMLElement>(".chat-scroll");
   if (!scroller) return;
   requestAnimationFrame(() => {

@@ -1209,20 +1209,17 @@ body.remote-ui:has(.chat-approval-overlay.is-active) .chat-compose textarea {
    这时把进度胶囊那一排收掉，腾出的高度让命令露出来（「复制命令」已并进「命令」标签那一行，不再占行）。
    键盘不改布局视口，媒体查询认不出来，只能拿 --app-height 算：差值乘一个大数再夹到 [0, 上限]，
    可视高度够时是原高度，不够时是 0。 */
-body.remote-ui:has(.chat-approval-overlay.is-active) .chat-window.is-remote-compact .dock-workbar,
-body.remote-ui .chat-window.is-remote-compact .chat-dock:has(> .lead-gate-card) .dock-workbar {
+body.remote-ui:has(.chat-approval-overlay.is-active) .chat-window.is-remote-compact .dock-workbar {
   max-height: clamp(0px, calc((var(--app-height, 100dvh) - 560px) * 999), 80px);
   overflow: hidden;
 }
-body.remote-ui:has(.chat-approval-overlay.is-active) .chat-window.is-remote-compact .dock-workbar,
-body.remote-ui .chat-window.is-remote-compact .chat-dock:has(> .lead-gate-card) .dock-workbar {
+body.remote-ui:has(.chat-approval-overlay.is-active) .chat-window.is-remote-compact .dock-workbar {
   margin-bottom: clamp(0px, calc((var(--app-height, 100dvh) - 560px) * 999), 9px);
 }
 /* 上面的 overflow: hidden 是为了键盘态把这一排收成 0，但平时也把胶囊 ::after 上下各 8px 的外扩裁掉了，
    有审批卡或 Lead 卡时胶囊命中只剩 28（2026-11-12 做空实测）。给这一排上下各垫 8px 内边距把外扩包进来，
    再用等量负外边距抵掉，排版不动；收起时垫子和抵消跟着归零。 */
-body.remote-ui:has(.chat-approval-overlay.is-active) .chat-window.is-remote-compact .dock-workbar,
-body.remote-ui .chat-window.is-remote-compact .chat-dock:has(> .lead-gate-card) .dock-workbar {
+body.remote-ui:has(.chat-approval-overlay.is-active) .chat-window.is-remote-compact .dock-workbar {
   --dock-hit-room: clamp(0px, calc((var(--app-height, 100dvh) - 560px) * 999), 8px);
   padding-top: var(--dock-hit-room);
   padding-bottom: var(--dock-hit-room);
@@ -1480,7 +1477,7 @@ body.remote-ui .chat-view.is-zoomed { inset: 0; border-radius: 0; }
     gap: 8px;
     --chat-bar-gap: 8px;
   }
-  body.remote-ui .chat-window.is-remote-compact .chat-bar :is(.chat-sidebar-open, .chat-end, .tb-git) {
+  body.remote-ui .chat-window.is-remote-compact .chat-bar :is(.chat-sidebar-open, .chat-end, .tb-git, .chat-terminal-toggle) {
     flex: none;
     width: 36px;
     height: 36px;
@@ -1526,6 +1523,14 @@ body.remote-ui .chat-view.is-zoomed { inset: 0; border-radius: 0; }
     display: flex;
     align-items: center;
     justify-content: center;
+  }
+  /* 右边三枚圆钮（多了「在终端中继续」/「在对话中继续」）：对称让位只剩八十多像素，标题被挤成两三个字；
+     按两枚算又会压到第三枚上（2026-12-05 用户实拍「这里挡住了」）。改成左边只让返回钮、右边让三枚，
+     在两者之间居中、放不下就省略（iOS 导航栏标题放不下时也是这样偏移）。 */
+  body.remote-ui .chat-window.is-remote-compact .chat-bar:has(.chat-terminal-toggle) > .chat-title-menu.is-phone {
+    left: calc(12px + 36px + 10px);
+    right: calc(12px + 36px * 3 + 8px * 2 + 10px);
+    max-width: calc(100% - (12px + 36px + 10px) - (12px + 36px * 3 + 8px * 2 + 10px));
   }
   body.remote-ui .chat-title-trigger {
     flex-direction: column;
@@ -1738,3 +1743,12 @@ body.remote-ui .lead-note-sheet .lead-gate-note { min-height: 132px; padding: 12
 /* 发送沿用全局主按钮（.btn-primary 的品牌色与禁用态），这里只管尺寸。 */
 .lead-note-sheet-actions > button.btn-primary { background: var(--cc-accent); color: var(--cc-on-accent); }
 .lead-note-sheet-actions > button.btn-primary:is(:disabled, [aria-disabled="true"]) { background: var(--fill-selected); color: var(--cc-text-faint); }
+
+/* ── 手机上的居中弹窗（图片标注等）跟着键盘让位 ──
+   遮罩 inset:0 贴的是布局视口，iOS 键盘弹起后下半截在键盘后面，弹窗按整屏居中，图下面的说明框就被键盘盖住
+   （2026-12-05 用户：「图片标注的时候在手机上，输入也会被挡住」）。改成从顶上铺 --app-height（键盘上方看得见的那块），
+   弹窗最高不超过它、内滚；聚焦后由 keepFormFieldInView 把框挪到弹窗中间。 */
+body.remote-ui .chat-modal-overlay { bottom: auto; height: var(--app-height, 100dvh); }
+body.remote-ui .chat-modal.chat-annotator { max-height: calc(var(--app-height, 100dvh) - 24px); }
+/* 16px：iOS 对 <16px 的输入框聚焦即整页放大，放大态下 --app-height 停止同步（main.tsx），弹窗就跟不上键盘了。 */
+body.remote-ui .chat-annotator-notes input { height: 40px; font-size: 16px; }
