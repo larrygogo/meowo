@@ -167,6 +167,11 @@ export const getLatestRelease = cache(async (): Promise<Release | null> => {
   };
 });
 
+// 试用通道的清单条目（update-channel workflow 维护，docs/releasing.md）不是一个版本：
+// 不进更新日志，也不算进发版次数。
+const CHANNEL_TAGS = new Set(["channel-beta"]);
+const isVersionRelease = (r: ApiRelease) => !CHANNEL_TAGS.has(r.tag_name);
+
 // tauri-action 不带 releaseBody 时塞的默认正文——不是发布说明，别展示。
 const PLACEHOLDER_BODY = /^see the assets to download/i;
 
@@ -178,7 +183,7 @@ export const getReleaseNotes = cache(async (): Promise<ReleaseNote[]> => {
   const list = await gh<ApiRelease[]>("/releases?per_page=50");
   if (!list) return [];
   return list
-    .filter((r) => !r.draft)
+    .filter((r) => !r.draft && isVersionRelease(r))
     .map((r) => {
       const body = (r.body ?? "").trim();
       const hasNotes = body.length > 0 && !PLACEHOLDER_BODY.test(body);
@@ -206,7 +211,7 @@ export type ReleaseStats = { count: number; since: string };
 export const getReleaseStats = cache(async (): Promise<ReleaseStats | null> => {
   const list = await gh<ApiRelease[]>("/releases?per_page=100");
   if (!list) return null;
-  const published = list.filter((r) => !r.draft && r.published_at);
+  const published = list.filter((r) => !r.draft && r.published_at && isVersionRelease(r));
   if (published.length === 0) return null;
   const first = published.map((r) => r.published_at as string).sort()[0];
   return { count: published.length, since: first.slice(0, 7) };

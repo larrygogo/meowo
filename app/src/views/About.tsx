@@ -33,6 +33,8 @@ import { icChevronRight } from "../icons/glyphs.chat";
 import { TeamSection, useTeamDraft } from "./settings/TeamSection";
 import { icBot, icCards, icGitPr, icInfo, icKeyboard, icSmartphone, icUserCircle } from "../icons/glyphs.settings";
 import { busyProps } from "../busyButton";
+import { effectiveChannel, isPrerelease } from "../updateChannel";
+import { openStableRollback } from "../api";
 
 const REPO = "github.com/larrygogo/meowo";
 const REPO_URL = "https://github.com/larrygogo/meowo";
@@ -827,10 +829,22 @@ export function AboutSection({
 }) {
   const t = useT();
   const [version, setVersion] = useState("");
+  const [settings, patch, patchError, clearPatchError] = useSettingsState();
 
   useEffect(() => {
     getVersion().then(setVersion).catch(() => {});
   }, []);
+
+  // 更新通道（docs/releasing.md）：没设过时按当前装的版本推断，开关显示的就是实际生效的通道。
+  // 版本号没拿到前不渲染开关，免得试用版用户先看到「关」再跳成「开」。
+  const betaOn = effectiveChannel(settings?.update_channel, version) === "beta";
+  const toggleBeta = () => patch({ update_channel: betaOn ? "stable" : "beta" });
+  // 装着试用版却选了正式通道：默认等正式版追上自动更新，另给一个现在就换回去的入口。
+  const showRollback = !!version && isPrerelease(version) && !betaOn;
+  const startRollback = () => openStableRollback().catch((e) => {
+    console.error("[about] 打开回到正式版失败：", e);
+    void appAlert(formatBackendError(e, t.locale), { title: t.about.rollback });
+  });
 
   // 「检查更新」与「更新到 vX」都直接打开更新窗口——检查/下载/安装全在那边完成并可视反馈
   // （内联 recheck 在检查失败时界面毫无动静）。本节的后台检查只驱动按钮文案与导航角标。
@@ -888,6 +902,22 @@ export function AboutSection({
             {updateBtn.label}
           </button>
         </div>
+        {version && settings && (
+          <div className="row">
+            <div className="row-text">
+              <div className="row-label">{t.about.betaChannel}<InfoTip tip={t.about.betaChannelDesc} /></div>
+            </div>
+            <Switch checked={betaOn} onChange={toggleBeta} label={t.about.betaChannel} />
+          </div>
+        )}
+        {showRollback && settings && (
+          <div className="row">
+            <div className="row-text">
+              <div className="row-desc">{t.about.rollbackDesc}</div>
+            </div>
+            <button className="sbtn" onClick={() => void startRollback()}>{t.about.rollback}</button>
+          </div>
+        )}
         <div className="row">
           <div className="row-text">
             <div className="row-label">{t.about.website}</div>
@@ -926,6 +956,8 @@ export function AboutSection({
           </button>
         </div>
       </div>
+
+      <SettingsError preformatted error={patchError} onDismiss={clearPatchError} />
 
       <p className="about-blurb">{t.about.blurb}</p>
 

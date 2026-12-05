@@ -3028,6 +3028,16 @@ export const zh = {
     latest: "当前已是最新版本",
     current: (v: string) => `当前版本 v${v}`,
     found: (v: string) => `发现新版本 v${v}`,
+    // 更新通道（updateChannel.ts updateKind）：试用版、试用版转正、回到正式版各说各的。
+    foundBeta: (v: string) => `发现试用版 v${v}`,
+    foundPromoted: (v: string) => `正式版 v${v} 已发布`,
+    foundRollback: (v: string) => `回到正式版 v${v}`,
+    // 不承诺「设置保留」：旧版本保存设置时会丢掉它不认识的项（试用版新加的设置）。
+    rollbackHint: "会话和对话记录都会保留。",
+    downloadStable: "下载正式版",
+    // 回退包不在退出时静默安装（lib.rs DownloadedUpdate.rollback），关窗即放弃。
+    rollbackReadyHint: "关闭这个窗口就取消回退。",
+    cancelRollback: "取消",
     notes: "更新内容",
     download: "下载更新",
     ready: "更新已下载，可以重启安装",
@@ -3157,6 +3167,10 @@ export const zh = {
     downloadingUpdate: "正在下载新版本",
     updateReady: "更新已下载，可安装",
     installUpdate: "安装更新",
+    betaChannel: "接收试用版",
+    betaChannelDesc: "提前用上还在试用的新功能，可能不如正式版稳定。关掉后，正式版发布时会自动更新到正式版。",
+    rollbackDesc: "正式版发布后会自动更新，也可以现在换回。",
+    rollback: "回到正式版",
     versionInfo: "版本信息",
     website: "官方网站",
     source: "源码仓库",

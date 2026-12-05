@@ -51,8 +51,8 @@ jobs:
         run: bunx vitest run
       - name: Agent 桥接契约
         run: node scripts/test-agent-contracts.mjs
-      - name: 发布说明检查脚本
-        run: node --test scripts/check-release-notes.test.mjs
+      - name: 发布说明与试用通道脚本
+        run: node --test scripts/check-release-notes.test.mjs scripts/update-channel.test.mjs
       # 团队托管文件随 Meowo 公开发布，推上去就收不回：本机路径、出处日期、邮箱命中就失败。
       # 项目名、公司名这类词不能写进公开仓库：私有词表放在仓库密钥 TEAM_PRIVATE_TERMS 里（一行一个），
       # 命中时日志只打印第几个词。fork 来的 PR 拿不到密钥，只跑通用规则；本仓库的 PR 和 main 上缺密钥直接失败，

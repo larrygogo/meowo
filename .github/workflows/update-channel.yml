@@ -1,0 +1,38 @@
+name: Update channel
+
+# 试用通道的 updater 清单：Release 点 Publish 后，把该版本的 latest.json 同步到固定 tag
+# `channel-beta` 的预发布条目（只升不降，条目不存在时自建）。设置里勾了「接收试用版」的客户端读它，
+# 正式通道仍读 releases/latest/download/latest.json。规范和原因见 docs/releasing.md、
+# scripts/update-channel.mjs。
+#
+# 手动重跑：Actions → Update channel → Run workflow，填 tag（如 v0.9.0-beta.2）。第一次上线
+# 本 workflow 时用它给已发布的试用版补一次。
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要同步的已发布版本 tag，如 v0.9.0-beta.2"
+        required: true
+
+permissions:
+  contents: write
+
+# 两次 Publish 挨得很近时串行跑，后一个读到的是前一个写完的清单，不会互相覆盖。
+concurrency:
+  group: update-channel
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: 同步试用通道清单
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: node scripts/update-channel.mjs "$TAG"

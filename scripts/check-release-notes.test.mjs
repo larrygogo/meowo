@@ -52,3 +52,17 @@ test("长度超限和 Windows 换行", () => {
   assert.ok(check(`一句话。\r\n\r\n${long}\r\n`).some((e) => e.includes("上限 50")));
   assert.ok(check("开".repeat(121)).some((e) => e.includes("开头一段")));
 });
+
+test("试用版说明必须有「注意」小节", async () => {
+  const { isPrereleaseNotes } = await import("./check-release-notes.mjs");
+  assert.ok(isPrereleaseNotes("docs/release-notes/v0.9.0-beta.3.md"));
+  assert.ok(!isPrereleaseNotes("docs/release-notes/v0.9.0.md"));
+  const noNotice = "一句话。\n\n## 新功能\n\n- 新东西\n";
+  assert.notDeepEqual(check(noNotice, { prerelease: true }), []);
+  assert.deepEqual(check(noNotice), [], "正式版不强制");
+  assert.deepEqual(check(noNotice + "\n## 注意\n\n- 在设置里关掉接收试用版，可以回到正式版\n", { prerelease: true }), []);
+  // 仓库里已有的试用版说明都满足。
+  for (const f of readdirSync(dir).filter(isPrereleaseNotes)) {
+    assert.deepEqual(check(readFileSync(new URL(f, dir), "utf8"), { prerelease: true }), [], f);
+  }
+});

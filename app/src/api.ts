@@ -1482,6 +1482,8 @@ export type Settings = {
   notify_external_sessions?: boolean;
   /** 自动检查并在后台下载软件更新。 */
   auto_update_enabled: boolean;
+  /** 更新通道。null / 缺省 = 没设过，按当前装的版本推断（见 updateChannel.ts）。可选：旧后端不带。 */
+  update_channel?: "stable" | "beta" | null;
   /** 外观模式：深色 / 浅色 / 跟随系统。 */
   theme: ThemeMode;
   /** 贴纸背景不透明度（百分比 25–100）。 */
@@ -1672,6 +1674,8 @@ export type AvailableUpdate = {
   version: string;
   body?: string | null;
   downloadState: "available" | "downloading" | "ready";
+  /** 这是「回到正式版」的目标（可能比当前版本旧）。可选：旧后端不带。 */
+  rollback?: boolean;
 };
 
 /** 检查更新。后端会显式执行「自定义代理」或「直连」，不回退到系统环境代理。 */
@@ -1679,9 +1683,15 @@ export function checkUpdate(): Promise<AvailableUpdate | null> {
   return invoke("check_update");
 }
 
+/** 设置页「回到正式版」：后端进入回退模式（允许装比当前试用版旧的正式版）并打开更新窗口。 */
+export function openStableRollback(): Promise<void> {
+  return invoke("open_stable_rollback");
+}
+
 /** 下载最近一次 checkUpdate() 返回的更新；进度经 update-download-progress 事件通知。
  *  被取消时 resolve "available"（回到可重新下载状态）。 */
-export function downloadUpdate(): Promise<"available" | "downloading" | "ready"> {
+/** "superseded"：Meowo 自己取消了这次下载（当前通道里已没有可装的版本），调用方不据此改状态。 */
+export function downloadUpdate(): Promise<"available" | "downloading" | "ready" | "superseded"> {
   return invoke("download_update");
 }
 
