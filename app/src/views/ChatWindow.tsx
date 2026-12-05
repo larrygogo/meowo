@@ -2335,6 +2335,7 @@ export function ChatWindow() {
     adminOpen, adminStatus, adminWorkspaces, newSessionOpen, newSessionDrop, newSessionOpenRef,
     settingsOpen, settingsRequest, openSettingsPage, closeSettingsPage,
     openAdmin, openAdminDone, openAdminFromOverlay, openAdminFor, closeAdmin, leavePages, selectSession, selectFromOverlay, dropFolder,
+    closeNewSession, handOffToChat,
   } = useMainPages({
     resetTo,
     closeOverlay: closeOverlaySidebar,
@@ -5117,14 +5118,18 @@ ${current}` : current || text));
         </div>
       )}
       {newSessionOpen && !adminOpen && (
-        <div className="chat-main chat-newsession-main">
+        <div className={"chat-main chat-newsession-main" + (remoteUi() ? " is-remote" : "")}>
           <NewSessionPage
             key={newSessionOpen.nonce}
             prefill={newSessionOpen}
             droppedPath={newSessionDrop}
             onOpenSession={selectSession}
             onMoreSessions={openAdminFor}
+            // 手机是盖在列表上的整页，要有自己的关闭钮；桌面靠侧栏选会话让位，不传。
+            onClose={remoteUi() ? closeNewSession : undefined}
             onLaunched={(tempId, launchedProvider, message, files) => {
+              // 手机：新建页那条历史原地换成对话记录，右滑从新会话直接回列表，不先「白退一步」。
+              handOffToChat();
               // 对话界面（ACP）的新会话：后端已经建好真实会话（正数 id），没有终端要等，第一句话直接发。
               if (tempId > 0) {
                 const text = [message, ...files.map((file) => file.path)].filter(Boolean).join("\n");
@@ -5179,6 +5184,8 @@ ${current}` : current || text));
             onToggleArchived={() => void toggleArchived()}
             archiveDisabledReason={history.archived && dirGone ? t.chat.dirGoneNoReopen : undefined}
             onSearch={() => { setView("chat"); setSearchOpen(true); }}
+            // 手机标题下的小字：在哪个项目、哪条分支上（取自 Orca 手机顶栏第二行）。桌面不用。
+            subtitle={remoteUi() ? [history.cwd ? folderName(history.cwd) : null, effectiveSummary?.isRepo ? effectiveSummary.branch : null].filter(Boolean).join(" · ") || undefined : undefined}
             t={t}
           />
         ) : (

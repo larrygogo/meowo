@@ -384,7 +384,7 @@ export function installRemoteTransport(): void {
         return null;
       }
       case "open_new_session_window": {
-        // 桌面开独立新建窗;远程转页内导航事件,mobile 入口叠加渲染 NewSessionPanel。
+        // 远程转页内事件,ChatWindow 收到后打开新建页(useMainPages)。
         window.dispatchEvent(new CustomEvent(NEW_SESSION_EVENT, { detail: args ?? {} }));
         return null;
       }

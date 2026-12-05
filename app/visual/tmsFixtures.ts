@@ -99,7 +99,8 @@ export function tmsCommonMock(provider: TmsProvider, cfg?: string | null) {
       case "check_provider_hooks":
         return "installed";
       case "recent_cwds":
-        return ["C:\\Users\\demo\\workspace\\web-app", "C:\\Users\\demo\\workspace\\billing-service"];
+        // 给满 6 个：手机新建页一排只放当前 + 3 个快捷项，其余要从底部面板选，少了拍不出这一层。
+        return ["web-app", "billing-service", "design-system", "infra", "mobile-shell", "docs-site"].map((name) => "C:\\Users\\demo\\workspace\\" + name);
       default:
         return undefined;
     }

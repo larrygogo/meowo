@@ -3,7 +3,7 @@
 //
 // 顺序要害:markRemoteUi + installRemoteTransport 必须先于任何会 invoke 的组件求值。故:
 //  - 这两个副作用在模块体最早期同步执行(它们的 import 无副作用);
-//  - ChatWindow / NewSessionPanel 用 React.lazy 延迟到渲染期加载(RemoteApp.tsx),那时桥早已就位。
+//  - ChatWindow 用 React.lazy 延迟到渲染期加载(RemoteApp.tsx),那时桥早已就位。
 import React, { useEffect } from "react";
 import ReactDOM from "react-dom/client";
 import { markRemoteUi, REMOTE_SETTINGS_EVENT } from "../remoteMode";

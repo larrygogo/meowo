@@ -83,8 +83,7 @@ describe("新建会话页：在新 worktree 里开", () => {
   it("默认不勾，不勾时和改前一样：不查预览、不建 worktree，会话开在选中的目录", async () => {
     api.newSession.mockResolvedValue(-7);
     const onLaunched = await openPage();
-    const toggle = screen.getByTestId("wt-toggle") as HTMLInputElement;
-    expect(toggle.checked).toBe(false);
+    expect(screen.getByTestId("wt-toggle").getAttribute("aria-pressed")).toBe("false");
     expect(screen.queryByTestId("wt-slug")).toBeNull();
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-7, "claude", "", []));
@@ -179,7 +178,7 @@ describe("新建会话面板（独立窗、手机页内）：在新 worktree 里
     api.newSession.mockResolvedValue(undefined);
     render(<NewSessionPanel />);
     fireEvent.change(await screen.findByTestId("ns-dir"), { target: { value: "C:/proj" } });
-    expect((screen.getByTestId("wt-toggle") as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByTestId("wt-toggle").getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(screen.getByTestId("ns-launch"));
     await waitFor(() => expect(api.newSession).toHaveBeenCalledWith("C:/proj", "claude", { "meowo.ui": "chat" }));
     expect(api.worktreeCreate).not.toHaveBeenCalled();

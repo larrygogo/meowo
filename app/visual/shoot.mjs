@@ -138,7 +138,7 @@ const MOBILE_SCENES = [
 const PHONE_SM = [{ w: 375, h: 812 }];
 const MOBILE_EXTRA = [
   { scene: "mobile-settings", sel: ".remote-settings-screen .pswitch", sizes: PHONE, langs: ["zh", "en"] },
-  { scene: "mobile-new", sel: ".remote-new-session-overlay .ns-window", sizes: PHONE, langs: ["zh", "en"] },
+  { scene: "mobile-new", sel: ".nsp-phone .nsp-composer", sizes: PHONE, langs: ["zh", "en"] },
   { scene: "mobile-gate", sel: ".remote-gate-card", sizes: PHONE_SM, langs: ["zh", "en"] },
   { scene: "mobile-gate-filled", sel: ".remote-gate-card", sizes: PHONE_SM },
   { scene: "mobile-gate-invalid", sel: ".remote-gate-err", sizes: PHONE_SM },

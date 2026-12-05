@@ -10,6 +10,7 @@ import { fmtShortAgo } from "../sticker/helpers";
 import { agentAssets, tintStyle } from "../../providers";
 import { normalizePath, pathKey } from "../../paths";
 import { PillSelect } from "./PillSelect";
+import { AgentNameButton, DirBrowseSheet, ProjectChips, WorkspaceSheet } from "./NewSessionPhone";
 import { focusAfterRemoval } from "./focusAfterRemoval";
 import { modeIconGlyph, modeIconName, permissionTierGlyph } from "./modeIcon";
 import { initialChoice, launchChoiceName, launchChoiceSub, modeChoiceViews, modelChoiceRows, planToggle } from "./modeChoices";
@@ -23,7 +24,7 @@ import { useSettingsEffect } from "../../hooks/useSettings";
 import { WorktreeOption } from "../WorktreeOption";
 import { Icon } from "../../icons/Icon";
 import { icArrowUp, icShield, icTerminalBox } from "../../icons/glyphs.chat";
-import { icChat, icPlus } from "../../icons/glyphs";
+import { icChat, icClose, icPlus } from "../../icons/glyphs";
 import { openSettingsAt } from "../../settingsNav";
 import { busyProps } from "../../busyButton";
 
@@ -34,7 +35,7 @@ import { busyProps } from "../../busyButton";
 /** 「最近会话」列几条（对照 Kimi 新建页输入框下的最近会话，更多去会话管理页）。 */
 const RECENT_LIMIT = 5;
 
-export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession, onMoreSessions }: {
+export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession, onMoreSessions, onClose }: {
   prefill: { cwd?: string | null; provider?: string | null };
   /** 点「最近会话」里的一条：直接回到那条会话接着聊。 */
   onOpenSession?: (sessionId: number) => void;
@@ -42,10 +43,16 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
   onMoreSessions?: (cwd: string) => void;
   /** 拖进窗口的路径（nonce 区分同一路径的两次拖入）。是文件夹就设为工作区。 */
   droppedPath?: { path: string; nonce: number } | null;
+  /** 关掉新建页（手机顶栏的 ×）。桌面靠侧栏选会话让位，不传。 */
+  onClose?: () => void;
   /** 启动成功：临时负 id、用的 agent、第一句话（可为空）及粘进来的附件。 */
   onLaunched: (tempId: number, provider: AgentId, message: string, attachments: Attachment[]) => void;
 }) {
   const t = useT();
+  // 手机竖屏和手机横屏 / 平板都按手机排：远程页的窄宽判断在 CSS 里做（宽屏把整页收成居中一列）。
+  const phone = remoteUi();
+  const [browsing, setBrowsing] = useState(false);
+  const [allDirsOpen, setAllDirsOpen] = useState(false);
   const form = useNewSessionForm(normalizePath(prefill.cwd ?? ""), (prefill.provider ?? null) as AgentId | null);
   const { cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError, agents, avail, opts, setOpts,
     activeProfiles, relayPins, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, modelCatalog, dynamicChoices,
@@ -71,7 +78,9 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
   const [pasting, setPasting] = useState(0);
   const textRef = useRef<HTMLTextAreaElement>(null);
   // 打开即可打字：九成场景目录已按最近一次预填好，第一步就是写第一句话。
-  useEffect(() => textRef.current?.focus(), []);
+  // 手机不抢焦点：一聚焦就弹软键盘盖住半屏，而手机上第一步多半是点项目或换 Agent（旧浮层复核同理）。
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在打开时聚焦一次，之后不随宽度变化重来
+  useEffect(() => { if (!phone) textRef.current?.focus(); }, []);
 
   useEffect(() => {
     if (!droppedPath) return;
@@ -148,59 +157,35 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
   useSettingsEffect((s) => setPinnedWorkspaces(s.pinned_workspaces ?? []));
   const dirs = cwd && !recent.some((dir) => pathKey(dir) === pathKey(cwd)) ? [cwd, ...recent] : recent;
 
-  return (
-    <div className="nsp" data-testid="new-session-page">
-      <div className="nsp-drag" data-tauri-drag-region />
-      <div className="nsp-center">
-        {/* 头部标识是「要起哪家 agent」：Meowo 托管多家 CLI，图标跟着下面的 Agent 下拉变（与空会话
-            欢迎面板同一套标识）。名字不再写一遍，下拉里已经有了。Kimi 在这放品牌字标，它只有一家。 */}
-        <div className="nsp-hero">
-          {/* 与设置页 agent 卡片同一套应用图标外框（provider-card-icon）：自带方块的（codex /
-              opencode / kimi）铺满，裸 logomark（claude / antigravity）留一圈边。此前一律套一块着色
-              方底，codex 的黑方块被套成方中方、几家大小都不一样（用户实拍）。 */}
-          <AgentAppIcon provider={provider} className="nsp-hero-mark" tiled />
-          <h1 className="nsp-hero-title">{t.newSession.title}</h1>
-        </div>
-        {/* 输入框上方一行放「会话怎么开」：在哪个目录、以对话还是 CLI 打开、要不要新开 worktree。这几项定的是
-            会话本身，不是这条消息，所以不放在输入框底栏（2026-12-04 用户实拍要求挪上来）。worktree 勾上后的
-            用途、分支卡片在这一行下面展开。 */}
-        <div className="nsp-where" data-testid="nsp-where">
-          <WorkspacePicker
-            cwd={cwd}
-            dirs={dirs}
-            pinned={pinnedWorkspaces}
-            onTogglePin={(dir, pin) => void pinWorkspace(dir, pin).catch(() => {})}
-            onPick={(dir) => { setCwd(dir); setError(null); }}
-            onPickFolder={() => void pickFolder()}
-          />
-          {/* 打开方式：对话或 CLI，默认按设置，这里临时改只管这一次（做法取自 Orca 新建选择器的
-              「以对话打开 / 在终端打开」）。不支持对话的那家锁在 CLI，悬停写原因。 */}
-          {avail && avail.length > 0 && (
-            <PillSelect
-              testId="nsp-surface"
-              variant="mode"
-              icon={<Icon glyph={surface === "chat" ? icChat : icTerminalBox} size={14} />}
-              label={t.newSession.surface}
-              tip={supportsChat ? t.newSession.surface : t.newSession.surfaceCliOnly(agentName(agents ?? [], provider))}
-              disabled={!supportsChat}
-              value={surface}
-              options={[
-                { value: "chat" as const, label: t.newSession.surfaceChat, desc: t.newSession.surfaceChatDesc, icon: <Icon glyph={icChat} size={14} /> },
-                { value: "terminal" as const, label: t.newSession.surfaceCli, desc: t.newSession.surfaceCliDesc, icon: <Icon glyph={icTerminalBox} size={14} /> },
-              ]}
-              onChange={setSurface}
-            />
-          )}
-          <WorktreeOption choice={form.worktree} disabled={busy} part="toggle" />
-        </div>
-        <WorktreeOption choice={form.worktree} disabled={busy} part="body" />
-        {orphans.length > 0 && <section className="nsp-orphans" aria-label={t.newSession.orphanedQueue}>
+  const orphansBlock = orphans.length > 0 && (
+        <section className="nsp-orphans" aria-label={t.newSession.orphanedQueue}>
           <span>{t.newSession.orphanedQueue}</span>
           {orphans.map((item) => <div key={item.id} className="nsp-orphan">
             <span>{item.draft.prompt || t.chat.queuedAttachmentOnly}</span>
             <button type="button" className="nsp-note-btn" onClick={() => void restoreOrphan(item)}>{t.newSession.orphanedRestore}</button>
           </div>)}
-        </section>}
+        </section>
+  );
+  // 打开方式：对话或 CLI，默认按设置，这里临时改只管这一次（做法取自 Orca 新建选择器的
+  // 「以对话打开 / 在终端打开」）。不支持对话的那家锁在 CLI，悬停写原因。它定的是会话本身、不是这条消息，
+  // 所以不放输入框底栏（2026-12-04 用户实拍要求挪上来）：桌面在目录那一行，手机在中间和 worktree 开关并排。
+  const surfacePill = avail && avail.length > 0 && (
+    <PillSelect
+      testId="nsp-surface"
+      variant="mode"
+      icon={<Icon glyph={surface === "chat" ? icChat : icTerminalBox} size={14} />}
+      label={t.newSession.surface}
+      tip={supportsChat ? t.newSession.surface : t.newSession.surfaceCliOnly(agentName(agents ?? [], provider))}
+      disabled={!supportsChat}
+      value={surface}
+      options={[
+        { value: "chat" as const, label: t.newSession.surfaceChat, desc: t.newSession.surfaceChatDesc, icon: <Icon glyph={icChat} size={14} /> },
+        { value: "terminal" as const, label: t.newSession.surfaceCli, desc: t.newSession.surfaceCliDesc, icon: <Icon glyph={icTerminalBox} size={14} /> },
+      ]}
+      onChange={setSurface}
+    />
+  );
+  const composer = (
         <div className={"nsp-composer" + (busy ? " is-busy" : "")}>
           <textarea
             ref={textRef}
@@ -240,7 +225,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
             <div className="nsp-chips">
               {/* 底部这排与对话页 composer 的权限 / 模型胶囊同一套（PillSelect）：短名上胶囊、
                   完整名 + 灰色说明进菜单，高风险档才标红。 */}
-              {avail && avail.length > 0 && (
+              {!phone && avail && avail.length > 0 && (
                 <PillSelect
                   testId="nsp-agent"
                   variant="model"
@@ -348,13 +333,17 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
             </button>
           </div>
         </div>
-
+  );
+  const notes = (
         <div className="nsp-notes">
           {avail === null && <div className="nsp-note">{t.newSession.detectingAgents}</div>}
           {avail?.length === 0 && (
             <div className="nsp-note is-warn" data-testid="nsp-no-agents">
               <span>{t.newSession.noAgents}</span>
-              <button type="button" className="nsp-note-btn" onClick={() => openSettingsAt("account")}>{t.newSession.goInstall}</button>
+              {/* 安装要在电脑上跑安装脚本，手机做不了：说明原因（m10，旧浮层同口径）。 */}
+              {phone ? <span>{t.newSession.installOnHost}</span> : (
+                <button type="button" className="nsp-note-btn" onClick={() => openSettingsAt("account")}>{t.newSession.goInstall}</button>
+              )}
             </div>
           )}
           {swappedFrom && avail && avail.length > 0 && (
@@ -371,9 +360,12 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
           {avail && avail.length > 0 && needLogin && (
             <div className="nsp-note is-warn">
               <span>{loginOperations.isPending(provider) ? t.newSession.loggingIn : t.newSession.notLoggedIn}</span>
-              <button type="button" className="nsp-note-btn" onClick={() => void (loginOperations.isPending(provider) ? form.cancelLoginWait() : form.doLogin())}>
-                {loginOperations.isPending(provider) ? t.newSession.cancelLogin : t.newSession.login}
-              </button>
+              {/* 登录要在电脑上拉起终端、在电脑的浏览器里授权，手机做不了：说明原因。 */}
+              {phone ? <span>{t.newSession.loginOnHost}</span> : (
+                <button type="button" className="nsp-note-btn" onClick={() => void (loginOperations.isPending(provider) ? form.cancelLoginWait() : form.doLogin())}>
+                  {loginOperations.isPending(provider) ? t.newSession.cancelLogin : t.newSession.login}
+                </button>
+              )}
             </div>
           )}
           {activeProfiles[provider] && <div className="nsp-note">{t.newSession.activeProfile(activeProfiles[provider]!)}</div>}
@@ -385,6 +377,75 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
           )}
           {error && <div className="nsp-note is-error" role="alert" data-testid="nsp-error">{error}</div>}
         </div>
+  );
+
+  if (phone) {
+    const pickDir = (dir: string) => { setCwd(dir); setError(null); };
+    // 手机（打样 A）：顶栏 × + 标题；中间 Agent 大图标、名字（点开底部面板换）与 worktree 开关；
+    // 最近项目芯片和输入框压在拇指区。最近会话不列：会话列表就在这页底下，返回即是。
+    return (
+      <div className="nsp nsp-phone" data-testid="new-session-page">
+        <header className="nsp-m-top">
+          <button type="button" className="nsp-m-close" aria-label={t.newSession.cancel} onClick={onClose}>
+            <Icon glyph={icClose} size={20} />
+          </button>
+          <h1 className="nsp-m-title">{t.newSession.title}</h1>
+        </header>
+        <div className="nsp-m-hero">
+          <AgentAppIcon provider={provider} className="nsp-hero-mark" tiled />
+          {avail && avail.length > 0 && (
+            <AgentNameButton provider={provider} agents={agents} avail={avail} onPick={(id) => { setProvider(id); setError(null); }} />
+          )}
+          <div className="nsp-where nsp-m-where" data-testid="nsp-where">
+            {surfacePill}
+            <WorktreeOption choice={form.worktree} disabled={busy} part="toggle" />
+          </div>
+          <WorktreeOption choice={form.worktree} disabled={busy} part="body" />
+          {orphansBlock}
+          {notes}
+        </div>
+        <div className="nsp-m-dock">
+          <ProjectChips cwd={cwd} dirs={dirs} pinned={pinnedWorkspaces} disabled={busy} onPick={pickDir} onOpenAll={() => setAllDirsOpen(true)} />
+          {composer}
+        </div>
+        {allDirsOpen && <WorkspaceSheet cwd={cwd} dirs={dirs} pinned={pinnedWorkspaces} onPick={pickDir} onBrowse={() => setBrowsing(true)} onClose={() => setAllDirsOpen(false)} />}
+        {browsing && <DirBrowseSheet start={cwd} onPick={pickDir} onClose={() => setBrowsing(false)} />}
+      </div>
+    );
+  }
+
+  return (
+    <div className="nsp" data-testid="new-session-page">
+      <div className="nsp-drag" data-tauri-drag-region />
+      <div className="nsp-center">
+        {/* 头部标识是「要起哪家 agent」：Meowo 托管多家 CLI，图标跟着下面的 Agent 下拉变（与空会话
+            欢迎面板同一套标识）。名字不再写一遍，下拉里已经有了。Kimi 在这放品牌字标，它只有一家。 */}
+        <div className="nsp-hero">
+          {/* 与设置页 agent 卡片同一套应用图标外框（provider-card-icon）：自带方块的（codex /
+              opencode / kimi）铺满，裸 logomark（claude / antigravity）留一圈边。此前一律套一块着色
+              方底，codex 的黑方块被套成方中方、几家大小都不一样（用户实拍）。 */}
+          <AgentAppIcon provider={provider} className="nsp-hero-mark" tiled />
+          <h1 className="nsp-hero-title">{t.newSession.title}</h1>
+        </div>
+        {/* 输入框上方一行放「会话怎么开」：在哪个目录、以对话还是 CLI 打开、要不要新开 worktree。worktree
+            打开后的用途、分支卡片在这一行下面展开。 */}
+        <div className="nsp-where" data-testid="nsp-where">
+          <WorkspacePicker
+            cwd={cwd}
+            dirs={dirs}
+            pinned={pinnedWorkspaces}
+            onTogglePin={(dir, pin) => void pinWorkspace(dir, pin).catch(() => {})}
+            onPick={(dir) => { setCwd(dir); setError(null); }}
+            onPickFolder={() => void pickFolder()}
+          />
+          {surfacePill}
+          <WorktreeOption choice={form.worktree} disabled={busy} part="toggle" />
+        </div>
+        <WorktreeOption choice={form.worktree} disabled={busy} part="body" />
+        {orphansBlock}
+        {composer}
+
+        {notes}
 
         {recentSessions && recentSessions.items.length > 0 && onOpenSession && (
           <section className="nsp-recent" aria-label={t.newSession.recentSessions} data-testid="nsp-recent">

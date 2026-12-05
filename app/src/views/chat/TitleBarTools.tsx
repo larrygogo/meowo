@@ -182,6 +182,8 @@ export function GitStatusChip({ summary, active, onToggle }: {
     <button
       type="button"
       className={"tb-git" + (active ? " is-active" : "")}
+      // 手机顶栏把它收成一枚圆钮，有未提交改动时右上角亮一个点（行数进改动页里看）。
+      data-dirty={files > 0 || undefined}
       aria-label={t.chat.diff}
       aria-pressed={active}
       data-tip={tip}

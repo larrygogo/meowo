@@ -289,6 +289,7 @@ describe("ChatWindow 远程门控", () => {
   });
 
   // 手机没有 Ctrl+Shift+F 也没有命令面板：标题菜单是对话内搜索唯一的入口（Kimi 手机上可搜）。
+  // 手机顶栏的标题块整块就是会话菜单的触发钮（取自 Orca 手机顶栏），菜单从底部面板弹出。
   it("手机远程:标题菜单可打开对话内搜索", async () => {
     markRemoteUi();
     setNarrow(true);
@@ -296,7 +297,8 @@ describe("ChatWindow 远程门控", () => {
     render(<ChatWindow />);
     fireEvent.click(await screen.findByRole("button", { name: /门控用例/ }));
     await screen.findByText("在跑");
-    fireEvent.click(document.querySelector(".chat-bar .chat-title-btn") as HTMLElement);
+    fireEvent.click(document.querySelector(".chat-bar .chat-title-trigger") as HTMLElement);
+    expect(document.querySelector(".chat-bar .chat-sheet")).toBeTruthy();
     fireEvent.click(await screen.findByRole("menuitem", { name: "在对话中搜索" }));
     expect(await screen.findByLabelText("在对话中搜索")).toBeTruthy();
   });

@@ -720,7 +720,7 @@ async function boot(): Promise<React.ReactNode> {
       }
       return undefined;
     });
-    const tick = () => { if (withWorktree) whenReady<HTMLInputElement>('[data-testid="wt-toggle"]', (el) => { if (!el.checked) el.click(); }); };
+    const tick = () => { if (withWorktree) whenReady<HTMLButtonElement>('[data-testid="wt-toggle"]', (el) => { if (el.getAttribute("aria-pressed") !== "true") el.click(); }); };
     if (variant.startsWith("window")) {
       installMocks("new-session");
       bootAppearance({ scale: false });

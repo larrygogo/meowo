@@ -462,7 +462,7 @@ const STALE_GATE = /^lead\/gate_(?:changed|bad_choice|missing|closed)$/;
 /// onStale：提交被拒且原因是卡片过时（STALE_GATE），就地重读关卡。不复用 onAnswered：那是「答上了」。
 /// 证据版本与交付版本对不上的提醒（2026-11-24 第四轮，对照过三版，见 PR #224）：整块提醒色底 + 图标 + 一句结论当标题，
 /// 下面一句怎么办、逐项列出。跟 GitHub 合并框里「审查之后又有新提交」、Primer 的 warning Flash 一样，内容直接摊开，
-/// 不收进「查看」（leader 不点开就不知道是哪项）。颜色复用 .ns-warn 与本轮检查 is-stale 的提醒色，不用报错红；
+/// 不收进「查看」（leader 不点开就不知道是哪项）。颜色复用 .ns-warn 的提醒色，不用报错红；
 /// 不拦「验收通过」：这是提醒，接受与否由 leader 定。role="note" + 文字结论，读屏和色弱都不靠颜色。
 function LeadStaleNotice({ stale, revision }: { stale: ReturnType<typeof staleReviewChecks>; revision: string }) {
   const t = useT();

@@ -6,7 +6,8 @@
 /// （未开窗时分别带 ?newSession=1 / ?admin=done / ?settings=… 开窗）；侧栏菜单直接调 openAdmin / openSettingsPage。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTauriEvent } from "../../hooks/useTauriEvent";
-import { remoteUi, SELECT_SESSION_EVENT } from "../../remoteMode";
+import { NEW_SESSION_EVENT, remoteUi, SELECT_SESSION_EVENT } from "../../remoteMode";
+import { useHistoryLayer } from "../../hooks/useHistoryLayer";
 import { OPEN_SETTINGS_EVENT } from "../../settingsNav";
 
 type NewSessionPrefill = { cwd?: string | null; provider?: string | null };
@@ -138,6 +139,23 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
     setNewSessionDrop(null);
     setNewSessionOpen({ cwd: event.payload?.cwd, provider: event.payload?.provider, nonce: Date.now() });
   });
+  // 手机远程页：open_new_session_window 被桥转成页内事件（transport.ts），这里同样打开新建页。
+  // 2026-12-04 起手机不再叠旧的表单浮层（NewSessionPanel），和桌面用同一张「写第一句话就开聊」的页。
+  useEffect(() => {
+    if (!remoteUi()) return;
+    const open = (event: Event) => {
+      const detail = (event as CustomEvent<NewSessionPrefill | undefined>).detail;
+      closeOverlay();
+      setAdminOpen(false);
+      setNewSessionDrop(null);
+      setNewSessionOpen({ cwd: detail?.cwd, provider: detail?.provider, nonce: Date.now() });
+    };
+    window.addEventListener(NEW_SESSION_EVENT, open);
+    return () => window.removeEventListener(NEW_SESSION_EVENT, open);
+  }, [closeOverlay]);
+  // 手机上新建页压一条历史（走查 M-2 同理）：右滑 / 返回键关新建页回列表，而不是离开 Meowo 页面。
+  const { handOffToChat } = useHistoryLayer(newSessionOpen != null, () => setNewSessionOpen(null), remoteUi());
+  const closeNewSession = useCallback(() => setNewSessionOpen(null), []);
   /** 新建页开着时拖进窗口的路径（是不是文件夹由新建页去核实）。 */
   const dropFolder = useCallback((path: string) => setNewSessionDrop({ path, nonce: Date.now() }), []);
 
@@ -157,5 +175,6 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
     adminOpen, adminStatus, adminWorkspaces, newSessionOpen, newSessionDrop, newSessionOpenRef,
     settingsOpen, settingsRequest, settingsOpenRef, openSettingsPage, closeSettingsPage,
     openAdmin, openAdminDone, openAdminFromOverlay, openAdminFor, closeAdmin, leavePages, selectSession, selectFromOverlay, dropFolder,
+    closeNewSession, handOffToChat,
   };
 }

@@ -9,12 +9,12 @@ exports[`五家回放：真实会话样本 → 解析 → 归并 → 渲染 > cl
 工具[done]｜写入｜SPEC.md.lead/20261114-chat-consistency｜+13｜
 工具[error]｜运行｜ls -d meowo-chat-* 2>&1; cd meowo && git branch fix/chat-consistency ori…｜｜退出码 128：meowo-chat-cards
 助手｜Meowo 这一路盘点已回来，T3 Code 源码那一路还在跑。等它回来后我把两边按同一套维度对齐，再给结论。
-改动卡｜1 个文件已修改｜.lead/20261114-chat-consistency/SPEC.md+13›
+改动卡｜1 个文件已修改+13｜›SPEC.md.lead/20261114-chat-consistency/+13· MD
 样本｜claude.15a3c5a2
 出错卡｜需要重新登录｜Not logged in · Please run /login
 样本｜claude.5c2d4856
 工具[done]｜编辑｜ChatWindow.tsxapp/src/views｜+10｜
-改动卡｜1 个文件已修改｜app/src/views/ChatWindow.tsx+10›
+改动卡｜1 个文件已修改+10｜›ChatWindow.tsxapp/src/views/+10· TSX
 样本｜claude.7ec5560a
 分隔｜已中断
 样本｜claude.83386c1d
@@ -45,7 +45,7 @@ exports[`五家回放：真实会话样本 → 解析 → 归并 → 渲染 > co
 过程块｜已编辑 1 处 · 已运行 1 条命令 · 12s
 工具[done]｜编辑｜probe_lead_codex.rsapp/src-tauri/tests｜+16-8｜
 工具[done]｜运行｜rustfmt --edition 2021 --config max_width=120 tests/probe_lead_codex.rs;…｜｜
-改动卡｜1 个文件已修改｜app/src-tauri/tests/probe_lead_codex.rs+16-8›
+改动卡｜1 个文件已修改+16-8｜›probe_lead_codex.rsapp/src-tauri/tests/+16-8· RS
 用户｜- 完整闭环
 过程块｜已派出 2 个子任务 · 访问了 1 次网页 · 已运行 1 条命令 · 10m52s
 子任务｜lead_design_one｜已中断
@@ -76,10 +76,10 @@ exports[`五家回放：真实会话样本 → 解析 → 归并 → 渲染 > co
 工具[done]｜编辑｜progress.md.lead/20261112-lead-providers｜+1｜
 工具[done]｜运行｜$env:CARGO_TARGET_DIR='C:\\Users\\user\\Desktop\\workspace\\meowo\\target\\prov…｜｜
 工具[error]｜运行｜rustfmt --check --edition 2021 src/conversation/probe.rs; $env:CARGO_TAR…｜｜退出码 1：Diff in \\\\?\\C:\\Users\\user\\Desktop\\workspace\\meowo\\target\\provider-…
-改动卡｜1 个文件已修改｜.lead/20261112-lead-providers/progress.md+1›
+改动卡｜1 个文件已修改+1｜›progress.md.lead/20261112-lead-providers/+1· MD
 样本｜codex.01a1cefb
 工具[done]｜新建｜task_write.rstarget/provider-compat-lead/app/src-tauri/crates/meowo-agen…｜+11｜
-改动卡｜1 个文件已修改｜target/provider-compat-lead/app/src-tauri/crates/meowo-agent…
+改动卡｜1 个文件已修改+11｜›task_write.rstarget/provider-compat-lead/app/src-tauri/crat…
 样本｜codex.01a1f9bf
 图片消息｜1 张｜静默发图
 样本｜codex.probe-send-image
@@ -107,7 +107,7 @@ exports[`五家回放：真实会话样本 → 解析 → 归并 → 渲染 > ki
 工具[error]｜运行｜cargo test -p meowo-app pty::tests::runtime_request｜｜Compiling proc-macro2 v1.0.106
 子任务｜独立审查 RuntimeRequest｜已完成
 助手｜我先确认你说的 T3 是哪家组织、找到对应产品的官方资料，再从功能定位、技术架构和与 Meowo 的差异几个方面做对比。
-改动卡｜2 个文件已修改｜C:/Users/user/Desktop/workspace/meowo-1114-0850/.lead/2026-1…；C:/Users/user/Desktop/workspace/meowo-1114-0850/.lead/2026-1…
+改动卡｜2 个文件已修改+14-1｜›SPEC.mdC:/Users/user/Desktop/workspace/meowo-1114-0850/.lea…；›gate.jsonC:/Users/user/Desktop/workspace/meowo-1114-0850/.l…
 分隔｜已中断
 样本｜kimi.aa711c07
 出错卡｜API 请求出错｜Model "local-provider/Qwen3.8-Flash-Next" is not configured in config.to…
@@ -140,7 +140,7 @@ exports[`五家回放：真实会话样本 → 解析 → 归并 → 渲染 > op
 工具[done]｜编辑｜opencode.jsoncC:/Users/user/.config/opencode｜+7-1｜
 思考｜思考过程›
 助手｜已在 ~/.config/opencode/opencode.jsonc 中添加 permission，将 edit、bash、read、tas…
-改动卡｜1 个文件已修改｜C:/Users/user/.config/opencode/opencode.jsonc+7-1›
+改动卡｜1 个文件已修改+7-1｜›opencode.jsoncC:/Users/user/.config/opencode/+7-1· JSONC
 样本｜opencode.KbLGZo
 用户｜run the shell command: ping -n 20 127.0.0.1 and then say DONE1
 工具[done]｜运行｜ping -n 20 127.0.0.1｜｜
@@ -183,7 +183,7 @@ exports[`五家回放：真实会话样本 → 解析 → 归并 → 渲染 > op
 思考｜思考过程1s›
 工具[done]｜写入｜probe.txtC:/Users/user/AppData/Local/Temp/meowo-oc-undo-probe-18280｜+1｜
 助手｜行
-改动卡｜1 个文件已修改｜C:/Users/user/AppData/Local/Temp/meowo-oc-undo-probe-18280/p…
+改动卡｜1 个文件已修改+1｜›probe.txtC:/Users/user/AppData/Local/Temp/meowo-oc-undo-pro…
 样本｜opencode.probe-screenshot
 工具[done]｜网页截图｜｜｜面板浏览器截图（探针）｜缩略图 1
 样本｜opencode.probe-send-image
