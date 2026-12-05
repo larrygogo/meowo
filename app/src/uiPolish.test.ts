@@ -75,6 +75,8 @@ describe("U2 断行", () => {
     const PROSE = new Set([".app-confirm p > span", ".chat-queued-bubble", ".sa-toast > span", ".chat-sidebar-error.is-multiline span",
       ".chat-diff-text > .chat-diff-cmt", ".pr-comment p, .pr-event p", ".pr-confirm-body", ".chat-text", ".chat-reasoning div",
       ".chat-tool-out", ".chat-approval-prewrap", ".chat-side-answer-body", ".up-notes-body",
+      // 手机 设置 › 软件更新 的更新说明（RemoteUpdate.tsx）：release notes 原文，保留换行。
+      ".remote-update-notes",
       // 发图时 agent 附的那句说明（ChatImage.tsx）：是 agent 说的话，保留它的换行。
       ".chat-sent-caption",
       // 小表单收起后展开看的回答（FormCard.tsx）：用户自己填的多行文字。

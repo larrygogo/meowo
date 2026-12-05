@@ -2582,6 +2582,18 @@ export const zh = {
     usageRelay: "API 中转",
     usageUsedPct: (pct: number) => `已用 ${pct}%`,
     settingsBack: "返回设置",
+    // 手机远程更新（remote_update.rs，2026-12-06 用户要求）。
+    update: "软件更新",
+    updateNow: "更新并重启",
+    updateNowHint: "电脑上的 Meowo 会下载新版、安装并重启，对话记录保留",
+    updateInstalling: "正在安装，电脑上的 Meowo 即将重启",
+    updateReconnecting: "正在等电脑上的 Meowo 重新连上…",
+    updateDone: (v: string) => `已更新到 v${v}`,
+    updateFailed: "更新失败",
+    updateRollbackBusy: "电脑上正在回到正式版，先在电脑上完成或关掉那个窗口",
+    updateCancelled: "下载在电脑上被取消了",
+    updateGone: "这个版本已经撤下，重新检查一下",
+    updateReconnectTimeout: "电脑还没重新连上，稍后刷新这个页面看看",
     usageNoCache: "还没有用量数据，点刷新按钮获取",
     usageRefreshProvider: (provider: string) => `刷新 ${provider} 用量`,
     // 手机「账号与用量」：只放开看与切换；登录要交互式终端，删除合并不可逆，留在电脑上。
@@ -3036,12 +3048,13 @@ export const zh = {
     foundRollback: (v: string) => `回到正式版 v${v}`,
     // 不承诺「设置保留」：旧版本保存设置时会丢掉它不认识的项（试用版新加的设置）。
     rollbackHint: "会话和对话记录都会保留。",
-    downloadStable: "下载正式版",
+    downloadStable: "安装正式版",
     // 回退包不在退出时静默安装（lib.rs DownloadedUpdate.rollback），关窗即放弃。
     rollbackReadyHint: "关闭这个窗口就取消回退。",
     cancelRollback: "取消",
     notes: "更新内容",
-    download: "下载更新",
+    // 一键更新（2026-12-06）：点一次就下载、安装、重启，不再分「下载」「重启」两步。
+    download: "立即更新",
     ready: "更新已下载，可以重启安装",
     // 退出时静默安装（lib.rs install_downloaded_on_exit）：点「稍后」的用户也要知道
     // 更新不会丢，退出应用即完成。
@@ -3059,6 +3072,7 @@ export const zh = {
     cancelDownload: "取消下载",
     // 只承诺下载阶段：安装需要重启，托管中的会话会被中断（曾写「不会打断当前工作」误导用户）。
     restartHint: "下载期间可以照常工作。安装时 Meowo 会重启，正在运行的会话会中断。",
+    autoInstallHint: "下载完会自动安装并重启，期间可以照常工作",
     error: "检查更新失败，请检查网络后重试",
     retry: "重试",
     // 下载/安装失败各有专属文案与重试动作（P1-4：此前三态混用上面这一句）。

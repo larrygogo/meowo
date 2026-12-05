@@ -1716,6 +1716,31 @@ export function installDownloadedUpdate(): Promise<void> {
   return invoke("install_downloaded_update");
 }
 
+/** 手机远程更新的进度（remote_update.rs）。installing = 安装器已拉起，电脑上的 Meowo 马上重启。 */
+export type RemoteUpdatePhase = "idle" | "checking" | "downloading" | "installing" | "latest" | "failed";
+export type RemoteUpdateStatus = {
+  current: string;
+  phase: RemoteUpdatePhase;
+  version: string | null;
+  downloaded: number;
+  total: number | null;
+  error: string | null;
+};
+export type RemoteUpdateCheck = { current: string; available: string | null; body: string | null };
+
+// 三条都只给手机桥用（桌面不登记）：手机收不到窗口事件，由后端一条龙跑完、手机轮询进度。
+export function remoteUpdateStatus(): Promise<RemoteUpdateStatus> {
+  return invoke<RemoteUpdateStatus>("remote_update_status");
+}
+
+export function remoteUpdateCheck(): Promise<RemoteUpdateCheck> {
+  return invoke<RemoteUpdateCheck>("remote_update_check");
+}
+
+export function remoteUpdateStart(): Promise<void> {
+  return invoke<void>("remote_update_start");
+}
+
 
 export type ResumeTerminal = "terminal" | "iterm" | "ghostty" | "wt" | "wezterm" | "powershell" | "cmd";
 export type LangSetting = "auto" | "zh" | "en";

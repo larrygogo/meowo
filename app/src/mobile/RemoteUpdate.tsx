@@ -1,0 +1,244 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { remoteUpdateCheck, remoteUpdateStart, remoteUpdateStatus, type RemoteUpdateStatus } from "../api";
+import { appConfirm } from "../confirm";
+import { busyProps } from "../busyButton";
+import { useT } from "../i18n";
+import { updateKind } from "../updateChannel";
+import { sessionsInterruptedByRestart } from "../updateRestart";
+
+/** 轮询间隔：下载进度一秒一跳够看，也不给电脑添负担。 */
+const POLL_MS = 1000;
+/** 安装器拉起后多久还连不上就不再干等：NSIS 静默安装加重启通常十几秒，慢盘也在一分钟内。 */
+const RECONNECT_GIVE_UP_MS = 3 * 60 * 1000;
+/** 确认新版本起来后停一下再刷新页面：让人看到「已更新到 vX」，不是页面突然闪一下。 */
+const RELOAD_DELAY_MS = 1500;
+
+type View =
+  | { kind: "checking" }
+  | { kind: "latest" }
+  | { kind: "available"; version: string; notes: string | null }
+  | { kind: "downloading"; version: string | null; pct: number | null }
+  | { kind: "installing" }
+  | { kind: "reconnecting" }
+  | { kind: "done"; version: string }
+  | { kind: "failed"; message: string; retry: "check" | "start" };
+
+/** 后端失败原因 → 手机上的一句话。update/* 是 remote_update.rs 自己的代码，其余（网络、签名）原样带上。 */
+function failMessage(error: string | null | undefined, t: ReturnType<typeof useT>): string {
+  if (!error) return t.remote.updateFailed;
+  if (error.includes("update/rollback_in_progress")) return t.remote.updateRollbackBusy;
+  if (error.includes("update/download_available")) return t.remote.updateCancelled;
+  if (error.includes("update/download_superseded")) return t.remote.updateGone;
+  if (error.includes("update/stalled")) return t.updater.downloadFailed;
+  return `${t.remote.updateFailed}：${error}`;
+}
+
+/**
+ * 手机设置 › 软件更新（2026-12-06 用户：「希望在手机上也能够点击更新，然后远程把这个更新好」）。
+ *
+ * 打开就检查（同 iOS 软件更新页）；有新版点「更新并重启」→ 有运行中的会话先确认 → 电脑那边下载、
+ * 安装、重启，这里每秒拉一次进度。安装器起来后电脑上的服务会断一阵，断开期间显示「正在等…重新连上」，
+ * 连上后版本号变了就刷新整页：手机页的静态资源是电脑上那个 Meowo 发的，不刷新还是旧版页面。
+ */
+export function RemoteUpdatePanel({ reload = () => window.location.reload() }: { reload?: () => void } = {}) {
+  const t = useT();
+  const [current, setCurrent] = useState("");
+  const [view, setView] = useState<View>({ kind: "checking" });
+  const [starting, setStarting] = useState(false);
+  const pollRef = useRef<number | undefined>(undefined);
+  const alive = useRef(true);
+
+  const learnCurrent = setCurrent;
+
+  const stopPolling = () => {
+    if (pollRef.current !== undefined) window.clearInterval(pollRef.current);
+    pollRef.current = undefined;
+  };
+
+  /** 跟着电脑上的进度走。`base` 是开始更新前电脑上的版本，重连后版本变了即成功。 */
+  const follow = useCallback((base: string) => {
+    stopPolling();
+    let installingSince: number | null = null;
+    const tick = async () => {
+      let s: RemoteUpdateStatus;
+      try {
+        s = await remoteUpdateStatus();
+      } catch {
+        // 安装器拉起后电脑上的服务断开是预期的：等它回来。之前就断（网络抖动）也接着等，下一跳再看。
+        if (!alive.current || installingSince === null) return;
+        if (Date.now() - installingSince > RECONNECT_GIVE_UP_MS) {
+          stopPolling();
+          setView({ kind: "failed", message: t.remote.updateReconnectTimeout, retry: "check" });
+        } else {
+          setView({ kind: "reconnecting" });
+        }
+        return;
+      }
+      if (!alive.current) return;
+      if (s.current !== base) {
+        stopPolling();
+        learnCurrent(s.current);
+        setView({ kind: "done", version: s.current });
+        window.setTimeout(reload, RELOAD_DELAY_MS);
+        return;
+      }
+      switch (s.phase) {
+        case "checking":
+          setView({ kind: "checking" });
+          return;
+        case "downloading":
+          setView({
+            kind: "downloading",
+            version: s.version,
+            pct: s.total ? Math.min(100, Math.round((s.downloaded / s.total) * 100)) : null,
+          });
+          return;
+        case "installing":
+          installingSince ??= Date.now();
+          setView({ kind: "installing" });
+          return;
+        case "latest":
+          stopPolling();
+          setView({ kind: "latest" });
+          return;
+        case "failed":
+          stopPolling();
+          setView({ kind: "failed", message: failMessage(s.error, t), retry: "start" });
+          return;
+        case "idle":
+          // 装过了却还是旧版本、电脑上的更新状态也清空了：安装器没装成（比如被杀软拦了）。
+          if (installingSince !== null) {
+            stopPolling();
+            setView({ kind: "failed", message: t.updater.installFailed, retry: "start" });
+          }
+          return;
+      }
+    };
+    void tick();
+    pollRef.current = window.setInterval(() => void tick(), POLL_MS);
+  }, [learnCurrent, reload, t]);
+
+  const check = useCallback(async () => {
+    setView({ kind: "checking" });
+    try {
+      const r = await remoteUpdateCheck();
+      if (!alive.current) return;
+      learnCurrent(r.current);
+      setView(r.available
+        ? { kind: "available", version: r.available, notes: r.body?.trim() ? r.body.trim() : null }
+        : { kind: "latest" });
+    } catch (e) {
+      if (alive.current) setView({ kind: "failed", message: failMessage(String(e), t), retry: "check" });
+    }
+  }, [learnCurrent, t]);
+
+  // 打开时先看电脑上是不是已经在更新（另一台手机点过、或刚才离开了这页）：在更新就接着看进度，没有才去检查。
+  useEffect(() => {
+    alive.current = true;
+    void remoteUpdateStatus()
+      .then((s) => {
+        if (!alive.current) return;
+        learnCurrent(s.current);
+        if (s.phase === "checking" || s.phase === "downloading" || s.phase === "installing") follow(s.current);
+        else void check();
+      })
+      .catch(() => { if (alive.current) void check(); });
+    return () => {
+      alive.current = false;
+      stopPolling();
+    };
+  }, [check, follow, learnCurrent]);
+
+  const start = async () => {
+    if (starting) return;
+    setStarting(true);
+    try {
+      const running = await sessionsInterruptedByRestart();
+      if (running > 0) {
+        const ok = await appConfirm(t.updater.restartConfirm(running), {
+          title: t.remote.updateNow,
+          danger: true,
+          confirmLabel: t.remote.updateNow,
+        });
+        if (!ok) return;
+      }
+      await remoteUpdateStart();
+      follow(current);
+    } catch (e) {
+      setView({ kind: "failed", message: failMessage(String(e), t), retry: "start" });
+    } finally {
+      if (alive.current) setStarting(false);
+    }
+  };
+
+  const titleFor = (version: string) => {
+    const kind = updateKind(version, current, false);
+    return kind === "beta" ? t.updater.foundBeta(version)
+      : kind === "promoted" ? t.updater.foundPromoted(version)
+        : t.updater.found(version);
+  };
+
+  return (
+    <>
+      <div className="remote-settings-card remote-update-card">
+        <div className="remote-update-head">
+          <div className="remote-update-name">Meowo</div>
+          <div className="remote-update-cur">{t.updater.current(current || "—")}</div>
+        </div>
+        <div className="remote-update-body" role="status">
+          {view.kind === "checking" && <div className="remote-update-status">{t.updater.checking}</div>}
+          {view.kind === "latest" && <div className="remote-update-status">{t.updater.latest}</div>}
+          {view.kind === "available" && (
+            <>
+              <div className="remote-update-status remote-update-new">{titleFor(view.version)}</div>
+              {view.notes && <div className="remote-update-notes">{view.notes}</div>}
+            </>
+          )}
+          {view.kind === "downloading" && (
+            <>
+              <div className="remote-update-status">
+                {view.pct != null ? t.updater.downloadingPct(view.pct) : t.updater.downloading}
+              </div>
+              <div
+                className={"up-prog" + (view.pct == null ? " up-prog-indet" : "")}
+                role="progressbar"
+                aria-label={t.updater.downloading}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={view.pct ?? undefined}
+              >
+                <div className="up-prog-fill" style={{ width: `${view.pct ?? 100}%` }} />
+              </div>
+            </>
+          )}
+          {view.kind === "installing" && <div className="remote-update-status">{t.remote.updateInstalling}</div>}
+          {view.kind === "reconnecting" && <div className="remote-update-status">{t.remote.updateReconnecting}</div>}
+          {view.kind === "done" && <div className="remote-update-status remote-update-new">{t.remote.updateDone(view.version)}</div>}
+          {view.kind === "failed" && <div className="remote-update-status remote-update-err">{view.message}</div>}
+        </div>
+        {view.kind === "available" && (
+          <button type="button" className="remote-update-btn" {...busyProps(starting, () => void start())}>
+            {t.remote.updateNow}
+          </button>
+        )}
+        {view.kind === "latest" && (
+          <button type="button" className="remote-update-btn remote-update-btn-quiet" onClick={() => void check()}>
+            {t.updater.recheck}
+          </button>
+        )}
+        {view.kind === "failed" && (
+          <button
+            type="button"
+            className="remote-update-btn remote-update-btn-quiet"
+            {...busyProps(starting, () => void (view.retry === "start" ? start() : check()))}
+          >
+            {t.updater.retry}
+          </button>
+        )}
+      </div>
+      {(view.kind === "available" || view.kind === "downloading" || view.kind === "installing") && (
+        <div className="remote-usage-hint">{t.remote.updateNowHint}</div>
+      )}
+    </>
+  );
+}
