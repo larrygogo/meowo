@@ -113,6 +113,11 @@ pub(crate) fn is_active(session_id: i64) -> bool {
     adapter::of(session_id).is_some()
 }
 
+/// 本进程正在跑的对话界面会话（不论哪种协议）。
+pub(crate) fn active_session_ids() -> Vec<i64> {
+    adapter::live_ids()
+}
+
 /// 拉起对话界面会话（用户在设置里把这家切到了「对话」）。`argv` 是终端会话本来的 argv，
 /// 各宿主取其程序、按需沿用其余参数；`selections` 是启动选择，权限档从它换算。
 pub(crate) fn start(

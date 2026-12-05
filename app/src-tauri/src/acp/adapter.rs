@@ -258,6 +258,12 @@ pub(crate) fn unbind(sid: i64, kind: Kind) {
     }
 }
 
+/// 正在跑的全部对话会话行 id。切账号时要把它们和终端托管的会话一起重启到新账号：
+/// 只数 PTY 的话，对话通道的会话数成 0，不弹确认也不重启（用户报障 2026-12-05：「切换账号之后，会话还是原来那个账号下」）。
+pub(crate) fn live_ids() -> Vec<i64> {
+    live().lock().map(|live| live.keys().copied().collect()).unwrap_or_default()
+}
+
 /// 正在跑的对话会话的适配器。
 pub(crate) fn of(sid: i64) -> Option<&'static dyn ChatAdapter> {
     let kind = *live().lock().ok()?.get(&sid)?;
@@ -306,6 +312,16 @@ pub(crate) fn validate(adapter: &dyn ChatAdapter) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 切账号要靠它把对话会话数进「待重启」：登记了就在，移出后就不在。用大负数 id 避开别的测试。
+    #[test]
+    fn live_ids_lists_bound_chat_sessions() {
+        let sid = -9_100_001;
+        bind(sid, Kind::Claude);
+        assert!(live_ids().contains(&sid));
+        unbind(sid, Kind::Claude);
+        assert!(!live_ids().contains(&sid));
+    }
 
     #[test]
     fn every_adapter_declares_what_it_implements() {
