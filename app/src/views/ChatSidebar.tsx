@@ -895,8 +895,9 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     enabled: sortMode === "manual" && groupMode === "dir" && selectedIds.size === 0,
     attr: "groupKey",
     parse: (raw) => raw || null,
-    bucketOf: (key) => (groupKeys.includes(key) ? "groups" : null),
-    listOf: () => groupKeys,
+    // 置顶组与其余组各成一桶：置顶组总排在最前，拖进非置顶区松手也会弹回去，干脆不让落过去。
+    bucketOf: (key) => (groupKeys.includes(key) ? (pinnedKeys.has(key) ? "pinned" : "groups") : null),
+    listOf: (bucket) => groupKeys.filter((key) => pinnedKeys.has(key) === (bucket === "pinned")),
     onMove: (key, above, below) => {
       const next = moveNextTo(groupKeys, (entry) => entry, key, above, below).map(orderKey);
       setWorkspaceOrder(next);

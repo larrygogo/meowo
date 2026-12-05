@@ -311,13 +311,16 @@ export function sidebarDirGroups<T extends { cwd: string | null; origin_root?: s
 ): DirGroup<T>[] {
   const groups = groupByDir(ordered);
   const sorted = sortMode === "manual" ? applyGroupOrder(groups, workspaceOrder, (group) => orderKey(group.key)) : groups;
-  return pinnedFirst(sorted, pinned);
+  return pinnedFirst(sorted, pinned, sortMode === "manual");
 }
 
-/** 固定的常用工作区（设置里的 pinned_workspaces）排在最前，按固定的先后；其余保持原来的相对顺序。 */
-export function pinnedFirst<T extends { key: string }>(groups: readonly T[], pinned: readonly string[]): T[] {
+/** 固定的常用工作区（设置里的 pinned_workspaces）排在最前；其余保持原来的相对顺序。
+ *  置顶组之间：手动排序时跟拖出来的顺序走（keepOrder，groups 已按 workspace_order 排好），否则按固定的先后。
+ *  此前一律按固定的先后，拖置顶组只改了 workspace_order、松手又弹回原位（2026-12-05 用户：「已经置顶的工作区为何不能排序」）。 */
+export function pinnedFirst<T extends { key: string }>(groups: readonly T[], pinned: readonly string[], keepOrder = false): T[] {
   if (pinned.length === 0) return [...groups];
   const rank = new Map(pinned.map((cwd, index) => [pathKey(cwd), index]));
-  const top = groups.filter((group) => rank.has(group.key)).sort((a, b) => rank.get(a.key)! - rank.get(b.key)!);
+  const top = groups.filter((group) => rank.has(group.key));
+  if (!keepOrder) top.sort((a, b) => rank.get(a.key)! - rank.get(b.key)!);
   return [...top, ...groups.filter((group) => !rank.has(group.key))];
 }

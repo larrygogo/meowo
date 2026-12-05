@@ -8,7 +8,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(()
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 import { WorkspaceDirectory } from "./WorkspaceDirectory";
-import { pinnedFirst } from "../sidebarDrag";
+import { orderKey, pinnedFirst, sidebarDirGroups } from "../sidebarDrag";
 import { pathKey } from "../../paths";
 
 // 后端已把固定的排在最前（session_query::with_pinned_first），这里按它给的顺序。
@@ -47,5 +47,15 @@ describe("按工作区分组时固定的组排最前", () => {
     // 固定先后是 b 再 c（b 用反斜杠写，归一后同一个）；a 没固定，留在后面。
     expect(pinnedFirst(groups, ["C:\\w\\b\\", "C:/w/c"]).map((g) => g.key)).toEqual(["C:/w/b", "C:/w/c", "C:/w/a"].map(pathKey));
     expect(pinnedFirst(groups, [])).toEqual(groups);
+  });
+
+  // 2026-12-05 用户：「已经置顶的工作区为何不能排序」——拖置顶组只改了 workspace_order，置顶组却按固定先后排，松手弹回。
+  it("手动排序：置顶组之间跟拖出来的顺序走；按最近排序仍按固定先后", () => {
+    const sessions = ["C:/w/a", "C:/w/b", "C:/w/c"].map((cwd) => ({ cwd }));
+    const pinned = ["C:/w/b", "C:/w/c"];
+    // 拖过之后 workspace_order 里 c 在 b 前面。
+    const order = ["C:/w/c", "C:/w/b", "C:/w/a"].map((cwd) => orderKey(pathKey(cwd)));
+    expect(sidebarDirGroups(sessions, "manual", order, pinned).map((g) => g.key)).toEqual(["C:/w/c", "C:/w/b", "C:/w/a"].map(pathKey));
+    expect(sidebarDirGroups(sessions, "recent", order, pinned).map((g) => g.key)).toEqual(["C:/w/b", "C:/w/c", "C:/w/a"].map(pathKey));
   });
 });
