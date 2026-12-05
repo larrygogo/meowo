@@ -305,7 +305,8 @@ mod tests {
         };
         assert!(!verified(), "agent 自己发的请求：没有对应的输入");
         // 回车时没有挂起的关卡：不写也不存，事后发卡再取也取不到（redteam-2 P1 的重放）。
-        crate::typed_input::feed(&db, reply.session_id.unwrap(), "允许\r");
+        crate::typed_input::feed(&db, reply.session_id.unwrap(), "允许", || None);
+        crate::typed_input::feed(&db, reply.session_id.unwrap(), "\r", || Some("允许".into()));
         assert!(!verified());
         crate::typed_input::save_for_test(reply.session_id.unwrap(), "允许", "已记下");
         assert!(verified());

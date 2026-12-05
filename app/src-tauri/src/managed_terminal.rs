@@ -369,7 +369,24 @@ pub(crate) async fn write_managed_terminal(
     if let Some(board) = state.ptys.board_id(session_id) {
         let db = state.db_path.clone();
         let typed = data.clone();
-        let _ = tauri::async_runtime::spawn_blocking(move || crate::typed_input::feed(&db, board, &typed)).await;
+        let ptys = state.ptys.clone();
+        // 按回车这一刻输入框里的草稿全文（还没把回车写进去，画面就是 leader 提交前看到的样子）。
+        let composer = move || {
+            let spec = meowo_agent::resolve(Some("claude"))?.composer(None)?;
+            let frame = ptys.screen_frame(session_id)?;
+            let cursor = meowo_agent::composer::Cursor {
+                row: frame.cursor_row as usize,
+                col: frame.cursor_col as usize,
+                visible: frame.cursor_visible,
+                dim: frame.cursor_dim,
+            };
+            let read = meowo_agent::composer::read(&frame.lines, Some(cursor), &spec)?;
+            match read.draft {
+                Some(meowo_agent::composer::Draft::Complete(text)) if !read.empty && read.alt_mode.is_none() => Some(text),
+                _ => None,
+            }
+        };
+        let _ = tauri::async_runtime::spawn_blocking(move || crate::typed_input::feed(&db, board, &typed, composer)).await;
     }
     write_pty(state, session_id, data).await
 }

@@ -98,11 +98,9 @@ fn judge(kind: &str, choice: &str, rest: &str, label: &str, whole_only: bool) ->
     Reply::Answer(LeadGateAnswerDto { choice: choice.to_owned(), note: note.to_owned() })
 }
 
-fn whole_only(word: &str) -> bool {
-    word.is_ascii() || word.chars().count() < 2
-}
-
-/// B、Q：「选 2」「2」「方案2」按卡片上的顺序（从 1 数）；也认选项 id 和选项名。Q 另认「其他：意见」。
+/// B、Q：只认序号——「选 2」「2」「方案2」「第二个」按卡片上的顺序（从 1 数）。Q 另认「其他：意见」。
+/// 不认选项名：选项名是 agent 写的，能写成 Meowo 方案卡替 leader 发的原话（「选了方案 1：深色」），
+/// leader 点一下方案卡就成了这张卡的答复（redteam-3 P2a）。
 fn option_reply(gate: &LeadGateDto, text: &str) -> Reply {
     let digits = || -> Option<(usize, &str, bool)> {
         let prefixed = ["选择", "选", "方案", "第"].iter().find_map(|p| text.strip_prefix(p));
@@ -131,18 +129,6 @@ fn option_reply(gate: &LeadGateDto, text: &str) -> Reply {
             Some(option) => judge(&gate.kind, &option.id, rest, &format!("选 {n}"), false),
             None => Reply::None,
         };
-    }
-    // 先比长的：选项名可能互为前缀。
-    let mut named: Vec<(&str, &str)> = gate.options.iter()
-        .flat_map(|o| [(o.id.as_str(), o.id.as_str()), (o.label.as_str(), o.id.as_str())])
-        // 纯数字的 id（agent 常写 "1"/"2"）只走上面的序号规则，否则「2 天后再说」会被当成选 2。
-        .filter(|(word, _)| !word.trim().is_empty() && !word.chars().all(|c| c.is_ascii_digit()))
-        .collect();
-    named.sort_by_key(|(word, _)| std::cmp::Reverse(word.len()));
-    for (word, id) in named {
-        if let Some(rest) = after_word(text, word) {
-            return judge(&gate.kind, id, rest, word, whole_only(word));
-        }
     }
     if gate.kind == "Q" && !gate.options.iter().any(|o| o.id == "other") {
         for word in ["其他", "其它", "other"] {
@@ -259,17 +245,19 @@ mod tests {
     }
 
     #[test]
-    fn 英文和单字选项只认整句() {
+    fn 方案与访谈关卡只认序号() {
         let opt = |id: &str, label: &str| serde_json::from_value::<LeadGateOptionDto>(serde_json::json!({"id": id, "label": label, "detail": ""})).unwrap();
         let mut q = gate("Q");
         q.options = vec![opt("yes", "是"), opt("no", "否"), opt("a", "甲方案")];
-        assert_eq!(parse(&q, "是"), ok("yes", ""));
-        assert_eq!(parse(&q, "no"), ok("no", ""));
-        assert_eq!(parse(&q, "是，这样的，我先说一下背景"), Reply::None);
-        assert_eq!(parse(&q, "no, I mean the other thing"), Reply::None);
-        assert_eq!(parse(&q, "a lot of people asked me about this"), Reply::None);
-        assert_eq!(parse(&q, "甲方案"), ok("a", ""));
-        assert_eq!(parse(&q, "甲方案：但要加缓存"), Reply::Unsure { label: "甲方案".into() });
+        assert_eq!(parse(&q, "选 1"), ok("yes", ""));
+        assert_eq!(parse(&q, "第三个"), ok("a", ""));
+        for t in ["是", "no", "甲方案", "no, I mean the other thing", "a lot of people asked me about this"] {
+            assert_eq!(parse(&q, t), Reply::None, "{t}");
+        }
+        // redteam-3 P2a：选项名写成方案卡替 leader 发的原话，也不认。
+        let mut b = gate("B");
+        b.options = vec![opt("deploy-prod", "选了方案 1：深色"), opt("noop", "选了方案 2：浅色")];
+        assert_eq!(parse(&b, "选了方案 1：深色"), Reply::None);
     }
 
     #[test]
@@ -290,8 +278,8 @@ mod tests {
         assert_eq!(parse(&gate("B"), "第二个"), ok("back", ""));
         assert_eq!(parse(&gate("B"), "方案二"), ok("back", ""));
         assert_eq!(parse(&gate("B"), "２"), ok("back", ""));
-        assert_eq!(parse(&gate("B"), "放后端"), ok("back", ""));
-        assert_eq!(parse(&gate("B"), "back"), ok("back", ""));
+        assert_eq!(parse(&gate("B"), "放后端"), Reply::None, "选项名不认，只认序号");
+        assert_eq!(parse(&gate("B"), "back"), Reply::None);
         assert_eq!(parse(&gate("B"), "选 3"), Reply::None);
         assert_eq!(parse(&gate("B"), "2024 年的数据呢"), Reply::None);
         assert_eq!(parse(&gate("B"), "通过"), Reply::None);

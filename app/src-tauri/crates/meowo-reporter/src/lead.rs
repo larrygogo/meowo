@@ -1789,11 +1789,17 @@ enum Judged {
     Answer { task: PathBuf, gate: Box<LeadGateDto>, answer: LeadGateAnswerDto },
 }
 
-fn judge_terminal_reply(cwd: Option<&str>, sid: &str, text: &str, registry: &Path) -> Judged {
+/// `registry` 为 None：只认会话 cwd 所在项目里、`.owner` 是这个会话的任务，不信登记表
+/// （App 写答复时用；登记表 agent 能改，曾被用来把任务认领到 leader 的另一个会话，redteam-3 P2b）。
+fn judge_terminal_reply(cwd: Option<&str>, sid: &str, text: &str, registry: Option<&Path>) -> Judged {
     if sid.is_empty() || text.trim().is_empty() {
         return Judged::Ignore;
     }
-    let Some(task) = claimed_task(cwd, sid, registry) else {
+    let task = match registry {
+        Some(registry) => claimed_task(cwd, sid, registry),
+        None => cwd.and_then(|c| own_task(c, sid)),
+    };
+    let Some(task) = task else {
         return Judged::Ignore;
     };
     let Some(gate) = read_gate(&task) else {
@@ -1848,8 +1854,8 @@ fn choice_words(gate: &LeadGateDto, choice: &str) -> String {
 /// 只在这里写：入口是 App 的按键流，agent 碰不到。hook 拿原话来核对的做法挡不住重放——
 /// leader 早先说过的「允许」，agent 发卡后自己调 `lead prompt` 就能拿去用（redteam-2 P1）。
 /// 按回车时判，也就答的是 leader 当时看到的那张卡，卡后来换了不会套到新卡上（redteam-2 P3）。
-pub fn answer_typed_line(cwd: Option<&str>, sid: &str, line: &str, registry: &Path) -> Option<String> {
-    let Judged::Answer { task, gate, answer } = judge_terminal_reply(cwd, sid, line, registry) else {
+pub fn answer_typed_line(cwd: Option<&str>, sid: &str, line: &str) -> Option<String> {
+    let Judged::Answer { task, gate, answer } = judge_terminal_reply(cwd, sid, line, None) else {
         return None;
     };
     let text = line;
@@ -1904,16 +1910,26 @@ fn prompt(data: &Value, registry: &Path, submit: &dyn Fn(&hook_http::LeadReplyRe
             db: db.to_string_lossy().into_owned(),
         };
         if let hook_http::LeadReplyOutcome::Done(hook_http::LeadReplyResponse { verified: true, context: Some(say) }) = submit(&req) {
-            // 话这就交给 agent 了：标已送达，挂着的 wait 看到后静默退出。
-            if let Some(task) = claimed_task(cwd, sid, registry) {
-                if let Some(g) = read_gate(&task).filter(|g| read(&task.join(TERMINAL_MARK)).trim() == g.id) {
-                    let _ = std::fs::write(task.join(".delivered"), &g.id);
-                }
+            let Some(task) = claimed_task(cwd, sid, registry) else {
+                return Some(context(say));
+            };
+            let Some(g) = read_gate(&task).filter(|g| read(&task.join(TERMINAL_MARK)).trim() == g.id) else {
+                return Some(context(say));
+            };
+            // wait 已经等过宽限、先送到了（agent 正忙、这句排队太久）：不再说一遍「刚记下」，免得重复执行
+            // （redteam-3 P3）。
+            if read(&task.join(".delivered")).trim() == g.id {
+                return Some(context(format!(
+                    "[lead] leader 这句「{}」是对关卡 {} 的答复，已经记下并送达过你了，别重复执行；照之前收到的答复继续。",
+                    text.trim(), g.id
+                )));
             }
+            // 话这就交给 agent 了：标已送达，挂着的 wait 看到后静默退出。
+            let _ = std::fs::write(task.join(".delivered"), &g.id);
             return Some(context(say));
         }
     }
-    match judge_terminal_reply(cwd, sid, text, registry) {
+    match judge_terminal_reply(cwd, sid, text, Some(registry)) {
         Judged::Ignore => None,
         Judged::Say(say) => Some(context(say)),
         Judged::Answer { gate, answer, .. } => Some(context(format!(

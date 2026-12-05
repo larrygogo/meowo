@@ -1786,7 +1786,7 @@ fn skill_lists_every_task_dot_file_meowo_maintains() {
 /// 终端里直接回复关卡（prompt 模式，2026-12-05）：只认归属会话、只认挂起关卡、写入后 wait 不再唤醒第二次。
 /// leader 经 Meowo 打字回车：App 当场调 answer_typed_line 写答复并存下那句话，随后 hook 取走它。
 fn typed(e: &Env, data: Value) -> Option<Value> {
-    let saved = answer_typed_line(data["cwd"].as_str(), data["session_id"].as_str().unwrap(), data["prompt"].as_str().unwrap(), &e.reg);
+    let saved = answer_typed_line(data["cwd"].as_str(), data["session_id"].as_str().unwrap(), data["prompt"].as_str().unwrap());
     let submit = |_: &crate::hook_http::LeadReplyRequest| {
         crate::hook_http::LeadReplyOutcome::Done(crate::hook_http::LeadReplyResponse { verified: saved.is_some(), context: saved.clone() })
     };
@@ -1802,7 +1802,7 @@ fn terminal_reply_needs_app_to_vouch_for_the_input() {
     let t = make_with(&root, "verify", &[json!(false)], SLUG);
     claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
     // redteam-2 P1：没有关卡时 leader 经 Meowo 说过「允许」，App 回车时不写也不存；agent 随后发卡再调 hook，拿不到。
-    assert!(answer_typed_line(root.to_str(), "S", "允许", &e.reg).is_none());
+    assert!(answer_typed_line(root.to_str(), "S", "允许").is_none());
     write_gate(&t, "g1", "D", "pending");
     let data = json!({"session_id": "S", "cwd": root, "prompt": "允许"});
     // App 不在（测试里没有端点）：真实的 run 路径。
@@ -1898,11 +1898,51 @@ fn terminal_answer_without_prompt_hook_still_wakes() {
     let t = make_with(&root, "verify", &[json!(false)], SLUG);
     claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
     write_gate(&t, "g1", "A", "pending");
-    assert!(answer_typed_line(root.to_str(), "S", "确认", &e.reg).unwrap().contains("刚在终端里回答"));
+    assert!(answer_typed_line(root.to_str(), "S", "确认").unwrap().contains("刚在终端里回答"));
     assert_eq!(read_gate(&t).unwrap().status, "answered");
     let stop = json!({"session_id": "S", "cwd": root});
     let begun = std::time::Instant::now();
     let woke = wait(&stop, &e.reg, Duration::from_millis(50), Duration::from_secs(20));
     assert_eq!(woke.exit, 2, "宽限过后由 wait 送达");
     assert!(begun.elapsed() >= TERMINAL_GRACE, "先给 hook 留时间");
+}
+
+/// redteam-3 P2b：只经登记表认领到别的会话的任务（agent 能改登记表），App 回车时不认；
+/// 任务也必须在会话 cwd 所在项目里。
+#[test]
+fn terminal_answer_only_for_tasks_in_the_sessions_project() {
+    let e = env();
+    let root = e.d.join("p");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let t = make_with(&root, "verify", &[json!(false)], SLUG);
+    claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
+    write_gate(&t, "g1", "A", "pending");
+    // 会话 X 在另一个项目里，登记表被改成指向这个任务。
+    let other = e.d.join("q");
+    fs::create_dir_all(other.join(".git")).unwrap();
+    let mut reg: Value = serde_json::from_str(&read(&e.reg)).unwrap_or(json!({}));
+    reg["X"] = json!(t.to_string_lossy());
+    fs::write(&e.reg, reg.to_string()).unwrap();
+    fs::write(t.join(".owner"), "X").unwrap();
+    assert!(answer_typed_line(other.to_str(), "X", "确认").is_none());
+    assert_eq!(read_gate(&t).unwrap().status, "pending");
+}
+
+/// redteam-3 P3：wait 等完宽限先送到了，排队的那句随后才触发 hook：不再说一遍「刚记下」。
+#[test]
+fn late_prompt_hook_does_not_deliver_twice() {
+    let e = env();
+    let root = e.d.join("p");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let t = make_with(&root, "verify", &[json!(false)], SLUG);
+    claim_as(&e, &root, "S", "Edit", json!({"file_path": t.join("progress.md").to_string_lossy()}));
+    write_gate(&t, "g1", "A", "pending");
+    let saved = answer_typed_line(root.to_str(), "S", "确认");
+    assert!(saved.is_some());
+    fs::write(t.join(".delivered"), "g1").unwrap(); // wait 已送达
+    let submit = |_: &crate::hook_http::LeadReplyRequest| {
+        crate::hook_http::LeadReplyOutcome::Done(crate::hook_http::LeadReplyResponse { verified: true, context: saved.clone() })
+    };
+    let out = prompt(&json!({"session_id": "S", "cwd": root, "prompt": "确认"}), &e.reg, &submit).unwrap();
+    assert!(out.contains("已经记下并送达过") && !out.contains("刚在终端里回答"), "{out}");
 }

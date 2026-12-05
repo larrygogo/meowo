@@ -6,8 +6,13 @@
 //! 为什么在这里写而不在 hook 里写：hook 命令 agent 在 Bash 里也能调；拿原话回来核对也挡不住重放
 //! （redteam-1 P2、redteam-2 P1）。这条 Tauri 命令 agent 碰不到，按键流就是 leader 亲手输入的凭据。
 //!
-//! 行重建是尽力而为：退格、Ctrl+U、Ctrl+C、Esc、方向键处理，光标移动后的插入不处理——还原错了只会
-//! 认不出答复，hook 会请 leader 去卡片上答或再回一次，不会记错。
+//! 什么算「按回车」：整次写入恰好是一个 `\r`。键盘回车、对话框发送都是正文和回车分两次写
+//! （terminalSubmit.ts，TUI 把一次写入当一个输入事件）；粘贴里夹带的换行不算（redteam-3 P1：粘贴一段
+//! 含「通过」的多行文字曾被记成答复）。
+//!
+//! 记之前还要和屏幕对账：按回车那一刻读 Claude Code 输入框的实际画面（meowo_agent::composer），和按键
+//! 还原的行一字不差才记。按键还原处理不了行内编辑（Home/Delete/Ctrl+W）、菜单里按的数字等，两边对不上
+//! 就不记（redteam-3 P4 曾记成相反的答复）——不记只会请 leader 去卡片上答或再回一次，不会记错。
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -33,9 +38,12 @@ struct Typed {
 static TYPED: Mutex<Option<HashMap<i64, Typed>>> = Mutex::new(None);
 
 impl Typed {
-    /// 返回这次写入里按回车提交的行。
-    fn feed(&mut self, data: &str) -> Vec<String> {
-        let mut submitted = Vec::new();
+    /// 这次写入是按回车：返回提交的那一行。
+    fn feed(&mut self, data: &str) -> Option<String> {
+        if data == "\r" {
+            self.esc = 0;
+            return Some(std::mem::take(&mut self.line));
+        }
         for c in data.chars() {
             match (self.esc, c) {
                 (1, '[') => {
@@ -69,7 +77,8 @@ impl Typed {
             }
             match c {
                 '\u{1b}' => self.esc = 1,
-                '\r' => submitted.push(std::mem::take(&mut self.line)),
+                // 一次写入里的回车：粘贴或一串按键里的换行，不是提交。
+                '\r' => self.push('\n'),
                 '\n' => self.push('\n'),
                 '\u{7f}' | '\u{8}' => {
                     self.line.pop();
@@ -80,7 +89,7 @@ impl Typed {
                 c => self.push(c),
             }
         }
-        submitted
+        None
     }
 
     fn save(&mut self, line: &str, say: String, now: Instant) {
@@ -115,14 +124,13 @@ fn with<T>(session_id: i64, f: impl FnOnce(&mut Typed) -> T) -> T {
     f(map.get_or_insert_with(HashMap::new).entry(session_id).or_default())
 }
 
-/// `write_managed_terminal` 写入前调用：还原行，按回车的行若是对 Lead 关卡的答复就当场写。
-/// `session_id` 是看板会话 id。只管 Claude Code：其它 CLI 没有 UserPromptSubmit 接回这句话，
-/// 它们的送达也不认这里写的 `.delivered`。
-pub(crate) fn feed(db: &Path, session_id: i64, data: &str) {
-    let lines = with(session_id, |t| t.feed(data));
-    if lines.iter().all(|l| l.trim().is_empty()) {
+/// `write_managed_terminal` 写入前调用：还原行；这次写入是按回车、且提交的行与输入框画面一致、又是对
+/// Lead 关卡的答复，就当场写。`session_id` 是看板会话 id；`composer` 读这一刻输入框里的草稿全文
+/// （认不出返回 None）。只管 Claude Code：其它 CLI 没有 UserPromptSubmit 接回这句话。
+pub(crate) fn feed(db: &Path, session_id: i64, data: &str, composer: impl FnOnce() -> Option<String>) {
+    let Some(line) = with(session_id, |t| t.feed(data)).filter(|l| !l.trim().is_empty()) else {
         return;
-    }
+    };
     let Ok(store) = meowo_store::Store::open(db) else {
         return;
     };
@@ -133,11 +141,11 @@ pub(crate) fn feed(db: &Path, session_id: i64, data: &str) {
     if header.provider != "claude" || header.cc_session_id.is_empty() {
         return;
     }
-    let registry = db.with_file_name("lead-sessions.json");
-    for line in lines {
-        if let Some(say) = meowo_reporter::lead::answer_typed_line(header.cwd.as_deref(), &header.cc_session_id, &line, &registry) {
-            with(session_id, |t| t.save(&line, say, Instant::now()));
-        }
+    if composer().is_none_or(|shown| normalize(&shown) != normalize(&line)) {
+        return;
+    }
+    if let Some(say) = meowo_reporter::lead::answer_typed_line(header.cwd.as_deref(), &header.cc_session_id, &line) {
+        with(session_id, |t| t.save(&line, say, Instant::now()));
     }
 }
 
@@ -158,15 +166,27 @@ mod tests {
     #[test]
     fn rebuilds_submitted_lines() {
         let mut t = Typed::default();
-        assert!(t.feed("通过x\u{7f}，截图OK").is_empty(), "没按回车不算提交");
-        assert_eq!(t.feed("\r"), ["通过，截图OK"]);
+        assert_eq!(t.feed("通过x\u{7f}，截图OK"), None, "没按回车不算提交");
+        assert_eq!(t.feed("\r").as_deref(), Some("通过，截图OK"));
         // 括号粘贴、方向键（CSI 与 SS3）被丢掉；Ctrl+U 清行。
-        assert_eq!(t.feed("乱打\u{15}\u{1b}[200~选 2\u{1b}[201~\u{1b}[D\u{1b}OA\r"), ["选 2"]);
+        t.feed("乱打\u{15}\u{1b}[200~选 2\u{1b}[201~\u{1b}[D\u{1b}OA");
+        assert_eq!(t.feed("\r").as_deref(), Some("选 2"));
         // ESC CR 是输入框里换行。
-        assert_eq!(t.feed("驳回\u{1b}\r截图不对\r"), ["驳回\n截图不对"]);
+        t.feed("驳回\u{1b}\r截图不对");
+        assert_eq!(t.feed("\r").as_deref(), Some("驳回\n截图不对"));
         // 单按 Esc 不吞后面的字（redteam-2 P4：曾把「通过」还原成「过」）。
-        assert_eq!(t.feed("\u{1b}"), Vec::<String>::new());
-        assert_eq!(t.feed("通过\r"), ["通过"]);
+        t.feed("\u{1b}");
+        t.feed("通过");
+        assert_eq!(t.feed("\r").as_deref(), Some("通过"));
+    }
+
+    /// redteam-3 P1：粘贴里的换行不是提交，含「通过」的多行粘贴不会冒出一行「通过」。
+    #[test]
+    fn pasted_newlines_are_not_submissions() {
+        let mut t = Typed::default();
+        assert_eq!(t.feed("\u{1b}[200~第二轮意见汇总\r通过\r其余见附件\u{1b}[201~"), None);
+        assert_eq!(t.feed("通过\r"), None, "正文带回车的一次写入也不算按回车");
+        assert_eq!(t.feed("\r").as_deref(), Some("第二轮意见汇总\n通过\n其余见附件通过\n"));
     }
 
     #[test]
