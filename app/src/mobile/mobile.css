@@ -631,9 +631,12 @@ body.remote-ui .remote-session-list .chat-sidebar-group-head { padding-left: 4px
 body.remote-ui .remote-session-list .chat-workspace-head > .chat-sidebar-group-head { gap: 7px; padding-left: 11px; padding-right: 12px; }
 .remote-session-list .chat-workspace-action:last-of-type { right: calc(19px - var(--icon-button-xs) / 2); }
 .remote-session-list .chat-workspace-action:nth-last-of-type(2) { right: calc(19px + var(--icon-button-xs) / 2 + 2px); }
-/* 触屏点过的组头会一直留着 :hover：灰底只给按下那一下，不常驻（实拍「cloud」组头点过后一直带底色）。 */
-.remote-session-list .chat-workspace-head > .chat-sidebar-group-head:hover { background: transparent; }
-.remote-session-list .chat-workspace-head > .chat-sidebar-group-head:active { background: var(--fill-hover); }
+/* 组头在手机上是一行小标题，不铺灰底：iOS 点过后 :hover/:active 会一直挂着，灰底就常驻在点过的那组上
+   （实拍「cloud」「meowo」组头点过后一直带底色），而且那块底比卡片窄一截，右缘对不齐。
+   gap 归零：组头里排在按钮后面的零宽菜单锚点也占一份 gap，按钮因此比卡片短 6px。 */
+.remote-session-list .chat-workspace-head { gap: 0; }
+.remote-session-list .chat-workspace-head > .chat-sidebar-group-head:is(:hover, :active, :focus),
+.remote-session-list .chat-workspace-head.is-menu-open > .chat-sidebar-group-head { background: transparent; }
 /* 空态 / 加载 / 首载失败：一句话居中，下一步（新建、重试）是它下面一颗 44px 的次按钮。 */
 body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 56px 24px; font-size: 15px; line-height: 1.5; }
 .remote-session-list .chat-sidebar-retry { min-height: 44px; margin: 0; padding: 0 20px; border: 0; border-radius: var(--radius-lg); color: var(--cc-text); background: var(--fill-selected); font-size: 15px; font-weight: var(--fw-medium); }
