@@ -6,6 +6,7 @@ import { ToolResultLine } from "../ToolResultLine";
 import { ChatCwdContext, toolSummary } from "../ToolActivity";
 import { outputLines } from "../shared";
 import { ToolBodyText } from "./ToolBodyText";
+import { FileTarget } from "../FileTarget";
 import { languageForPath } from "../highlight";
 import type { ToolCall, ToolOutcome } from "../toolSteps";
 
@@ -27,7 +28,10 @@ export const ReadTool = memo(function ReadTool({ item, result, image = false }: 
       summary={
         <>
           <span className="chat-tool-verb" data-kind="read">{toolShortName(item.name, "read", t)}</span>
-          <span className="chat-tool-summary">{toolSummary(item, cwd)}{range}</span>
+          {/* 路径可点：在右侧面板打开这个文件，从读的那一行起（FileTarget；手机上、文件不在时是纯文字）。 */}
+          <span className="chat-tool-summary">
+            {detail ? <FileTarget path={detail.path} line={detail.offset || null}>{toolSummary(item, cwd)}</FileTarget> : toolSummary(item, cwd)}{range}
+          </span>
           {/* 失败时回执是错误信息，按行数算会写成「读取了 1 行」，把失败说成成功（UI 调研 chat #11）。 */}
           {result && !result.interrupted && <span className="chat-tool-count">{result.is_error ? t.chat.toolReadFailed : image ? t.chat.toolReadImage : t.chat.toolReadLines(lines)}</span>}
         </>

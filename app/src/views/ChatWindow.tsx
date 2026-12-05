@@ -108,7 +108,7 @@ import { formatReviewComments, type ReviewComment } from "./chat/diffComments";
 import { changedFileCount, sessionTouchedPaths, touchedPathsOfCalls } from "./chat/gitDiff";
 import { setPanelLinkHandler } from "./chat/panelLinks";
 import { setPreviewSession } from "./chat/phonePreview";
-import { absolutePath, RevealChangeContext } from "./chat/panelReveal";
+import { absolutePath, filesTarget, RevealChangeContext, RevealFileContext, type RevealFile } from "./chat/panelReveal";
 import { localUrlsIn } from "./chat/localUrls";
 import { useGuardedWindowClose } from "./chat/windowClose";
 import { usePanel } from "./chat/usePanel";
@@ -152,7 +152,7 @@ import { useQuestionFormProbe } from "./chat/useQuestionFormProbe";
 import { SessionAdmin } from "./chat/SessionAdmin";
 import { NewSessionPage } from "./chat/NewSessionPage";
 import { ChatTitleBar } from "./chat/ChatTitleBar";
-import { openLink, type PullRequestDto } from "../api";
+import { openLink, revealTerminalPath, type PullRequestDto } from "../api";
 import { WorktreeSetupBar } from "./chat/WorktreeSetupBar";
 import { useConversationExport } from "./chat/useConversationExport";
 import { useMainPages } from "./chat/useMainPages";
@@ -1285,6 +1285,20 @@ export function ChatWindow() {
   diffCwdRef.current = diffCwd;
   // 「更改」「文件」共用的选中仓库（SourceControl）。
   const [scmRoot, setScmRoot] = useState<string | null>(null);
+  // 对话里点了回复、读取/搜索行上的文件路径（panelReveal.ts 的 RevealFileContext）：在面板「文件」里打开，
+  // 有行号就定位。面板浏览不到的位置（会话目录和「更改」列出的仓库之外）退回在文件夹中选中，同行内代码路径。
+  // 手机远程页没有右侧面板，不提供，路径保持纯文字。
+  const revealFile = useMemo<RevealFile | null>(() => {
+    if (remoteUi() || !cwd) return null;
+    const inPanel = (path: string) => filesTarget(absolutePath(path, cwd), cwd, repoChanges ?? []) !== null;
+    return {
+      inPanel,
+      open: (path, line) => {
+        if (inPanel(path)) panelActions.revealFile(absolutePath(path, cwd), line);
+        else void revealTerminalPath(cwd, path).catch(() => {});
+      },
+    };
+  }, [panelActions, cwd, repoChanges]);
   const scmRootRef = useRef(scmRoot);
   scmRootRef.current = scmRoot;
   // 认出过的仓库 / worktree 粘住：命令和编辑记录会随翻页滑出加载窗口，滑出去就又认不出来，
@@ -5250,6 +5264,7 @@ ${current}` : current || text));
         <ChatCwdContext.Provider value={cwd ?? null}>
         <ImageReplyContext.Provider value={replyWithImage}>
         <RevealChangeContext.Provider value={revealChange}>
+        <RevealFileContext.Provider value={revealFile}>
         <ChatSessionPage
           sessionId={sessionId}
           history={history}
@@ -5289,6 +5304,7 @@ ${current}` : current || text));
           welcome={welcomeInfo}
           onPickStarter={pickStarter}
         />
+        </RevealFileContext.Provider>
         </RevealChangeContext.Provider>
         </ImageReplyContext.Provider>
         </ChatCwdContext.Provider>
@@ -5296,6 +5312,7 @@ ${current}` : current || text));
       <ChatCwdContext.Provider value={cwd ?? null}>
       <ImageReplyContext.Provider value={replyWithImage}>
       <RevealChangeContext.Provider value={revealChange}>
+      <RevealFileContext.Provider value={revealFile}>
       <ChatActionsContext.Provider value={chatActions}>
       <EchoPhaseContext.Provider value={echoPhases}>
       <EchoActionsContext.Provider value={echoActions}>
@@ -5499,6 +5516,7 @@ ${current}` : current || text));
       </EchoActionsContext.Provider>
       </EchoPhaseContext.Provider>
       </ChatActionsContext.Provider>
+      </RevealFileContext.Provider>
       </RevealChangeContext.Provider>
       </ImageReplyContext.Provider>
       </ChatCwdContext.Provider>

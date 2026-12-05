@@ -313,7 +313,7 @@ export const SidePanel = memo(function SidePanel(props: Props) {
               </div>
             )}
             <FilesView key={root} cwd={root} live={!collapsed}
-              reveal={reveal && revealFiles && sameDir(revealFiles.root, root) ? { rel: revealFiles.rel, nonce: reveal.nonce } : null}
+              reveal={reveal && revealFiles && sameDir(revealFiles.root, root) ? { rel: revealFiles.rel, nonce: reveal.nonce, line: reveal.line ?? null } : null}
               onRevealed={actions.consumeReveal} />
           </>
         );

@@ -16,8 +16,59 @@ import { normPath } from "./gitDiff";
  */
 export const RevealChangeContext = createContext<((path: string) => void) | null>(null);
 
+/**
+ * 「打开对话里提到的这个文件」：回复里指向本地文件的链接、读取/搜索行上的路径。path 绝对或相对会话目录，
+ * line 有就定位到那一行。inPanel 为真时在右侧面板「文件」里打开；文件不在面板浏览得到的目录里（会话目录或
+ * 「更改」列出的仓库之外）时，open 退回在文件夹中选中它（同行内代码路径）。
+ * 只在桌面端提供：手机远程页没有右侧面板，路径保持纯文字。
+ */
+export type RevealFile = { open: (path: string, line: number | null) => void; inPanel: (path: string) => boolean };
+export const RevealFileContext = createContext<RevealFile | null>(null);
+
 /** 是不是绝对路径（盘符、UNC、以 / 开头）。 */
-const isAbsolute = (path: string) => /^([a-zA-Z]:)?[\\/]/.test(path);
+export const isAbsolute = (path: string) => /^([a-zA-Z]:)?[\\/]/.test(path);
+
+/**
+ * markdown 链接的目标是不是本地文件：相对路径、绝对路径（盘符、/ 开头、UNC）、file: 网址，可带行号——
+ * `a.ts:42`、`a.ts:42:5`、`a.cpp(12,5)`、`a.ts#L42`。网址、mailto: 之类别的 scheme、只有锚点的（`#安装`）、
+ * 以斜杠结尾的目录都不算。返回去掉行号后的路径。
+ */
+export function localFileTarget(href: string): { path: string; line: number | null } | null {
+  let value = href.trim();
+  if (!value || value.startsWith("#") || value.startsWith("//")) return null;
+  if (/^file:/i.test(value)) {
+    try {
+      value = decodeURIComponent(new URL(value).pathname);
+    } catch {
+      return null;
+    }
+    // file:///C:/a.ts 的 pathname 是 /C:/a.ts。
+    if (/^\/[a-zA-Z]:/.test(value)) value = value.slice(1);
+  } else {
+    try {
+      value = decodeURIComponent(value);
+    } catch {
+      // 不是合法的百分号编码：按原文当路径。
+    }
+  }
+  let line: number | null = null;
+  const anchor = /#L(\d+)(?:-L?\d+)?$/.exec(value);
+  if (anchor) {
+    line = Number(anchor[1]);
+    value = value.slice(0, anchor.index);
+  } else if (value.includes("#")) {
+    value = value.slice(0, value.indexOf("#"));
+  }
+  const suffix = /(?::(\d+)(?::\d+)?|\((\d+)(?:,\d+)?\))$/.exec(value);
+  if (suffix) {
+    line ??= Number(suffix[1] ?? suffix[2]);
+    value = value.slice(0, suffix.index);
+  }
+  // 剥掉行号后还带 scheme 的（mailto:、vscode:、http:）不是本地文件；盘符 C: 除外。
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value) && !/^[a-zA-Z]:[\\/]/.test(value)) return null;
+  if (!value || /[\\/]$/.test(value)) return null;
+  return { path: value, line: line && line > 0 ? line : null };
+}
 
 /** 工具记录里的路径换成绝对路径：相对路径按会话目录补全（各家 agent 有的给相对路径）。 */
 export function absolutePath(path: string, cwd: string | null): string {

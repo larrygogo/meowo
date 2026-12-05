@@ -9,6 +9,8 @@ import { openLink, revealTerminalPath } from "../api";
 import { markPathMissing, usePathExists } from "./pathLinks";
 import { remoteUi } from "../remoteMode";
 import { openInPanel } from "./chat/panelLinks";
+import { localFileTarget } from "./chat/panelReveal";
+import { FileTarget } from "./chat/FileTarget";
 import { openPhonePreview } from "./chat/phonePreview";
 import { useT } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
@@ -503,7 +505,13 @@ export const components: Components = {
     // 后端 open_link 只放行 http/https：mailto:/xmpp: 这类链接点了必然被拒，
     // 「可点却必失败」比不可点更糟——渲染层直接降级为纯文本（终端侧另有显示
     // 拒绝原因的通道，见 ManagedTerminal；消息气泡里没有错误展示位）。
-    if (!href || !/^https?:\/\//i.test(href)) return <>{children}</>;
+    // 指向本地文件的（`[x.ts](src/x.ts:42)`）：文件在，就点了在右侧面板打开、有行号定位到那一行；
+    // 手机上、文件不在时照旧是纯文字（见 chat/FileTarget）。
+    if (!href) return <>{children}</>;
+    if (!/^https?:\/\//i.test(href)) {
+      const file = localFileTarget(href);
+      return file ? <FileTarget path={file.path} line={file.line} className="chat-md-file-link">{children}</FileTarget> : <>{children}</>;
+    }
     return <MarkdownLink href={href}>{children}</MarkdownLink>;
   },
 };

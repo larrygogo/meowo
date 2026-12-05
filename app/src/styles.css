@@ -6911,6 +6911,11 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .chat-edit-from > s { text-decoration-color: var(--cc-text-faint); }
 .chat-edit-link { display: inline-flex; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .chat-edit-link:hover .chat-edit-name, .chat-edit-link:focus-visible .chat-edit-name { text-decoration: underline 1px var(--cc-brand-line); text-underline-offset: 3px; }
+/* 读取、搜索行上可点的路径（FileTarget）：平时和行里的字一样，悬停才出下划线，同改动行的文件名。 */
+.chat-file-link { color: inherit; text-decoration: none; cursor: pointer; }
+.chat-file-link:hover, .chat-file-link:focus-visible { text-decoration: underline 1px var(--cc-brand-line); text-underline-offset: 3px; }
+/* 回复里指向本地文件的链接：样式沿用 .chat-md a，没有 href，指针要自己给。 */
+.chat-md-file-link { cursor: pointer; }
 /* 只给差异限高：写入的正文预览自带「还有 N 行 · 展开全部」，再限高会把这个入口藏到滚动区底下。 */
 .chat-edit-card-code.is-diff { max-height: 288px; }
 /* 没改成的那份差异：压暗，和真正落地的修改区分开。 */
