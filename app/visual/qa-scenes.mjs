@@ -390,7 +390,7 @@ export const QA_SHOTS = [
   { name: "qa-updater-en", scene: "updater-available", size: [400, 500], sel: ".up-notes-body", langs: ["en"], themes: ["light"] },
   { name: "qa-updater-error-en", scene: "updater-error", size: [400, 252], sel: ".up-err", langs: ["en"], themes: ["dark"] },
   { name: "qa-confirm-en", scene: "confirm-danger", size: [420, 132], langs: ["en"] },
-  { name: "qa-newsession-en", scene: "newsession-window-full", size: [460, 520], sel: ".wt-opt-body", langs: ["en"] },
+  { name: "qa-newsession-en", scene: "newsession-page-full", size: W620, sel: ".wt-opt-body", langs: ["en"] },
   { name: "qa-confirm-kbd", scene: "confirm-danger", size: [420, 132], steps: [["key", "Tab"]] },
   { name: "qa-onboarding-hover", scene: "onboarding-1", size: [460, 600], themes: ["light"], steps: [["hover", ".onboarding .btn-primary"]] },
   // ── 其余状态维度：超宽、英文、键盘焦点 ──

@@ -50,13 +50,12 @@ bun run visual:compare <基线目录> <新目录>
 | `settings-<分区>` | 设置窗九个分区：`general`（`?proxy=custom` 拍自定义代理）`appearance` `notify`（`?notify=off` 拍总开关关闭）`sessions` `account`（带多账号列表）`extensions`（Agent 页的扩展段）`github` `remote`（开着，带二维码）`shortcuts` `about` | 620 / 1280 / 2560 |
 | `settings-search` / `-noresults` | 设置搜索：有命中（各分区平铺）/ 无结果 | 620 / 1280 / 2560 |
 | `onboarding` | 引导页第一步（拉宽拉高的压力测试） | 620 / 1280 / 2560 |
-| `newsession-page` / `-page-wt` | 对话窗里的新建会话页（只搭主列容器，不含侧栏与标题栏）；`-wt` 勾上「在新 worktree 里开」 | 620 / 1280 / 2560 |
+| `newsession-page` / `-page-wt` | 对话窗里的新建会话页（只搭主列容器，不含侧栏与标题栏）；`-wt` 勾上「在新 worktree 里开」；`-full` 再带重名警告与接入项警告 | 620 / 1280 / 2560 |
 | `settingswin-<分区>` | 同 `settings-*`，按真实窗口尺寸拍 | 620×460 |
 | `onboarding-1` ～ `-4` | 引导四步，真实窗口尺寸 | 460×600 |
 | `updater-checking` / `-latest` / `-error` | 更新窗紧凑态：检查中 / 已最新 / 失败 | 400×252 |
 | `updater-available` / `-downloading` / `-installing` | 更新窗增高态：发现新版（带更新说明）/ 下载中 42% / 安装中 | 400×500 |
 | `confirm` / `-danger` / `-alert` / `-long` | 确认框：普通 / 危险 / 单按钮提示 / 多行长文 | 420×132（长文 420×400） |
-| `newsession-window` / `-window-full` | 新建会话独立窗；`-full` 带 worktree 选项、重名警告与接入项警告 | 460×520 |
 | `crash` | 窗口级崩溃兜底页 + DEV 角标 | 620×460 |
 | `island-compact` / `-panel` / `-alert` | 灵动岛收起 / 展开面板 / 审批提醒，垫在固定灰底上 | 700 |
 | `island-compact-calm` / `-many` / `-idle` / `-notch` | 收起（概览样式）：只有在跑和跑完的 / 十二个会话折成 +N / 没有会话 / macOS 刘海两翼 | 700 |
