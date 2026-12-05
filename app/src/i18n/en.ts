@@ -1545,6 +1545,7 @@ export const en: Dict = {
         : removed ? `${removed} ${removed === 1 ? "removal" : "removals"}` : `${added} ${added === 1 ? "addition" : "additions"}`,
     toolReadLines: (count: number) => `Read ${count} ${count === 1 ? "line" : "lines"}`,
     toolReadFailed: "Read failed",
+    toolExitShort: (code: number) => `exit ${code}`,
     toolExitCode: (code: number, first: string) => (first ? `Exit code ${code}: ${first}` : `Exit code ${code}`),
     toolMoreTargets: (count: number) => `${count} more`,
     toolReadImage: "Image",

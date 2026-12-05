@@ -1764,6 +1764,7 @@ export const zh = {
     toolReadFailed: "读取失败",
     toolFoundLines: (count: number) => `找到 ${count} 条结果`,
     // 命令非零退出：退出码放在最前，后面跟输出的第一行。
+    toolExitShort: (code: number) => `退出码 ${code}`,
     toolExitCode: (code: number, first: string) => (first ? `退出码 ${code}：${first}` : `退出码 ${code}`),
     // 一次调用带了几个地址或查询时，摘要只列第一个。
     toolMoreTargets: (count: number) => `另有 ${count} 个`,

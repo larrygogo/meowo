@@ -6869,6 +6869,8 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .chat-flat-steps > .chat-tool > summary > .chat-tool-time { order: 2; margin-left: auto; font-family: inherit; }
 .chat-flat-steps > .chat-tool > summary > .chat-tool-state { order: 3; }
 .chat-tool-time { flex: 0 0 auto; color: var(--cc-text-faint); font: var(--text-xs) var(--cc-mono); font-variant-numeric: tabular-nums; }
+/* 行尾的非 0 退出码用失败红：和失败状态点同一个意思，耗时仍是灰字。 */
+.chat-tool-exit { color: var(--cc-err-text); }
 .chat-tool-count { flex: 0 0 auto; color: var(--cc-text-faint); font-size: var(--text-xs); }
 /* 行上的状态词（待批准、已中断）：与行数、条数同一档字号与位置；等人用运行条同款的琥珀字，已中断是静止的事实，不上色。 */
 .chat-tool-status { flex: 0 0 auto; color: var(--cc-text-faint); font-size: var(--text-xs); white-space: nowrap; }

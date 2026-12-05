@@ -209,3 +209,39 @@ describe("未归类工具的摘要", () => {
     expect(toolSummary(other("TaskList", "{}"), null)).toBe("");
   });
 });
+
+/** 命令行收起时行尾写非 0 退出码与耗时（不用展开看回执）。 */
+describe("命令行行尾的退出码与耗时", () => {
+  const bash = (): ToolUseItem => ({
+    type: "tool_use", id: "b1", timestamp: "2026-12-05T01:00:00.000Z", name: "Bash", kind: "run", summary: "cargo test",
+    detail: { kind: "command", command: "cargo test", description: null },
+  });
+  const ran = (over: Partial<ToolResultItem>): ToolResultItem => ({
+    type: "tool_result", id: "r1", timestamp: "2026-12-05T01:00:00.320Z", tool_use_id: "b1", text: "", is_error: false, ...over,
+  });
+  const tail = () => document.querySelector(".chat-tool > summary .chat-tool-time");
+
+  it("失败：红字退出码 + 毫秒耗时，收着也看得到", () => {
+    render(<ToolActivity item={bash()} result={ran({ is_error: true, exit_code: 1, text: "Exit code 1\nerror" })} />);
+    expect(document.querySelector("details.chat-tool")?.hasAttribute("open")).toBe(false);
+    expect(tail()?.textContent).toBe("退出码 1 · 320ms");
+    expect(tail()?.querySelector(".chat-tool-exit")?.textContent).toBe("退出码 1");
+  });
+
+  it("成功：退出码 0 不写，只写耗时；超过 1 秒按秒写", () => {
+    render(<ToolActivity item={bash()} result={ran({ exit_code: 0 })} />);
+    expect(tail()?.textContent).toBe("320ms");
+    expect(tail()?.querySelector(".chat-tool-exit")).toBeNull();
+    cleanup();
+    render(<ToolActivity item={bash()} result={ran({ timestamp: "2026-12-05T01:00:03.400Z" })} />);
+    expect(tail()?.textContent).toBe("3s");
+  });
+
+  it("被打断的不写退出码；别的工具不到 1 秒仍不报耗时", () => {
+    render(<ToolActivity item={bash()} result={ran({ interrupted: true, exit_code: 130, is_error: true })} />);
+    expect(document.querySelector(".chat-tool-exit")).toBeNull();
+    cleanup();
+    render(<ToolActivity item={{ ...write("a", 1), timestamp: "2026-12-05T01:00:00.000Z" }} result={{ ...done, timestamp: "2026-12-05T01:00:00.320Z" }} />);
+    expect(document.querySelector(".chat-tool-time")).toBeNull();
+  });
+});
