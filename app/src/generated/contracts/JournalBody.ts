@@ -32,7 +32,14 @@ detail?: ToolDetail,
 /**
  * 给人看的一行：命令原文、工具名加参数摘要。
  */
-title: string, input?: string, output?: string, state: JournalToolState, exitCode?: number, } | { "kind": "diff", files: Array<PatchFile>, state: JournalToolState, } | { "kind": "status", text: string, 
+title: string, input?: string, output?: string, state: JournalToolState, exitCode?: number, 
+/**
+ * 转到后台跑了：state 是 running 时，output 只是「已在后台启动」的回执（后台命令、后台子代理），
+ * 结局要等后台任务结束的通知再写。界面据此把它画成「在跑」，而不是「回合停了还没结果 = 已中断」
+ * （2026-12-05 手机实拍：后台命令还在跑，工具行写着已中断、停靠栏也没有它）。
+ * 显式记一笔而不是看「running 且有输出」：Codex 的命令在跑时输出也是一段段流进来的。
+ */
+background?: boolean, } | { "kind": "diff", files: Array<PatchFile>, state: JournalToolState, } | { "kind": "status", text: string, 
 /**
  * 失败行的短标签（「回合出错」「需要重新登录」），由适配器按 provider 的错误分类给出；其余为 None。
  */

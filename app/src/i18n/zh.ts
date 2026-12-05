@@ -637,6 +637,8 @@ export const zh = {
     // 与状态徽标里的「已断开」（agent 进程没了）是两种事实，措辞故意分开。
     syncInterrupted: "连接中断，正在重新连接，内容可能不是最新",
     jumpLatest: "回到最新",
+    // 离开期间第一条新消息上方的分隔线（chat/newRows.tsx）。
+    newRows: "新消息",
     messageNav: "用户消息导航",
     messageNavImage: "[图片]",
     switcherTitle: "命令面板",
@@ -752,6 +754,9 @@ export const zh = {
       agent: (count: number) => `已派出 ${count} 个子任务`,
       image: (count: number) => `发来 ${count} 张图片`,
       other: (count: number) => `执行了 ${count} 次工具调用`,
+      // 浏览器、集成（第三方 MCP）单独成句：原先都算「工具调用」，看不出这一段是在点网页还是在调外部服务。
+      browser: (count: number) => `用了 ${count} 次浏览器`,
+      mcp: (count: number) => `调用了 ${count} 次集成`,
     },
     // 工具组在跑时的组头：进行时的分类计数，在跑的那条也算进去；拼成一句时第一句前加「正在」。
     turnToolLive: {
@@ -765,6 +770,8 @@ export const zh = {
       agent: (count: number) => `派出 ${count} 个子任务`,
       image: (count: number) => `发送 ${count} 张图片`,
       other: (count: number) => `调用 ${count} 次工具`,
+      browser: (count: number) => `使用 ${count} 次浏览器`,
+      mcp: (count: number) => `调用 ${count} 次集成`,
     },
     turnToolLiveSentence: (clauses: string[]) => `正在${clauses.join("、")}`,
     turnChangedFiles: (count: number) => `${count} 个文件已修改`,
@@ -832,6 +839,8 @@ export const zh = {
     liveReplyDone: "回复完成",
     // 主回合停了、只剩后台子代理在跑（对话窗运行条位置）：说清后台在干活，也说清发消息不受影响。
     backgroundOnlyRunning: "后台子任务还在运行，发消息不受影响",
+    // 只剩后台命令在跑（盯 CI、dev server）：同一位置、不转圈。
+    backgroundShellOnlyRunning: "后台命令还在运行，发消息不受影响",
     // 手机上的底部面板（斜杠命令）
     slashSheetTitle: "命令",
     slashSheetSearch: "搜索命令",
@@ -1411,6 +1420,8 @@ export const zh = {
     taskTokens: (count: string) => `↓ ${count} tokens`,
     subagentDurationMin: (m: number, s: number) => `${m} 分 ${s} 秒`,
     subagentDurationHour: (h: number, m: number) => `${h} 小时 ${m} 分`,
+    subagentConclusion: "结论",
+    subagentProcess: "过程",
     subagentLoading: "正在读取子任务记录…",
     subagentEmpty: "该子任务还没有留下记录",
     terminalStartExited: (code: number | null, tail?: string) => `Agent 启动后立即退出了${code == null ? "" : `（退出码 ${code}）`}${tail ? `：${tail}` : ""}`,
@@ -1510,6 +1521,12 @@ export const zh = {
     // Meowo 替你攒着、当前任务结束后才发的消息（还没交给 CLI）。队列上方一行，对照 Kimi Code 的「队列 · N 个任务等待发送」。
     queueHeldHead: (n: number) => `${n} 条消息在当前任务结束后发送`,
     queueHeldByStopHead: (n: number) => `已停止，${n} 条消息先不发送`,
+    // 只剩发送失败的几条时，标题行没有「何时发送」可说，只报条数。
+    queueCountHead: (n: number) => `${n} 条排队消息`,
+    queueFold: "收起排队消息",
+    queueUnfold: "展开排队消息",
+    queueResumeAll: "全部继续",
+    queueClearAll: "全部清空",
     interruptAndSendTip: "Ctrl+Enter 中断当前回合并发送",
     interruptNow: "中断",
     interruptNowTip: "中断当前回合，不发送",
@@ -1765,6 +1782,7 @@ export const zh = {
     toolReadFailed: "读取失败",
     toolFoundLines: (count: number) => `找到 ${count} 条结果`,
     // 命令非零退出：退出码放在最前，后面跟输出的第一行。
+    toolExitShort: (code: number) => `退出码 ${code}`,
     toolExitCode: (code: number, first: string) => (first ? `退出码 ${code}：${first}` : `退出码 ${code}`),
     // 一次调用带了几个地址或查询时，摘要只列第一个。
     toolMoreTargets: (count: number) => `另有 ${count} 个`,

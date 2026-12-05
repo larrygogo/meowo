@@ -95,6 +95,8 @@ async fn handle(State(ctx): State<Ctx>, headers: HeaderMap, body: String) -> (St
     let res = tauri::async_runtime::spawn_blocking(move || {
         let lock = session_lock(&body);
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        // Stop 自带的在途后台清单只在这里看得到（落库不存它），先记下来给状态判定对账。
+        crate::bg_inventory::record_hook_request(&body, crate::now_ms());
         let out = hook_http::serve(&db, &body, crate::now_ms());
         if cfg!(debug_assertions) {
             log_handled(&body, out.0);

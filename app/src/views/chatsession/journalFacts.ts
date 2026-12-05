@@ -143,7 +143,8 @@ function runningTurns(list: readonly JournalItem[]): Set<string> {
  * - 计划：最近一份计划正文；日志里的计划都是 Agent 自己更新的（update_plan），没有审批这回事。
  * - 子代理：派子代理的调用（toolKind agent）。还没收场的，所在回合在跑且会话不是空闲才算在跑，否则是已中断；
  *   收场的按状态算完成 / 失败 / 已中断，时长用条目自己的开始、结束时刻。
- * - 后台命令：日志里的调用收场即定稿，没有「启动回执说在跑」这一态，所以没有（终端会话从 ChatItem 换出来也没有）。
+ * - 后台命令：转到后台、结局还没到的调用（后端标了 background，回执是启动回执）。会话进程还活着就是在跑，
+ *   没了就是已中断；结局通知回来、条目定稿后它就是一条普通命令，不再列（2026-12-05 手机实拍：停靠栏没有它）。
  */
 export function journalDockFacts(list: readonly JournalItem[], live: SessionLive, cache: TaskUpdateCache): DockFacts {
   const steps = stepsWithPosition(list);
@@ -163,7 +164,22 @@ export function journalDockFacts(list: readonly JournalItem[], live: SessionLive
 
   const running = runningTurns(list);
   const subagents: BackgroundTask[] = [];
+  const bash: BackgroundTask[] = [];
   for (const { item, call, result } of steps) {
+    if (result?.background && !call.subagent) {
+      const command = call.detail?.kind === "command" ? call.detail.command : call.summary;
+      const description = call.detail?.kind === "command" ? call.detail.description?.trim() : null;
+      bash.push({
+        id: call.id,
+        name: description || `$ ${command}`,
+        meta: description ? `$ ${command}` : null,
+        state: live.alive ? "run" : "stop",
+        startedAt: item.createdAt,
+        durationMs: null,
+        sortKey: journalStamp(item.createdAt),
+      });
+      continue;
+    }
     if (!call.subagent) continue;
     const outcome = result?.subagent;
     const state: BackgroundTask["state"] = !result
@@ -186,7 +202,7 @@ export function journalDockFacts(list: readonly JournalItem[], live: SessionLive
       sortKey: journalStamp(finished ? item.updatedAt : item.createdAt),
     });
   }
-  return { todos, backgroundTasks: { bash: [], subagents }, plan, planReviewed };
+  return { todos, backgroundTasks: { bash, subagents }, plan, planReviewed };
 }
 
 /** 外壳用的工具调用（PR 链接、改过的文件、命令文本），按出现顺序。 */

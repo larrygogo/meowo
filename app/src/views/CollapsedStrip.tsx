@@ -142,6 +142,8 @@ export function CollapsedStrip({
               ? "cstrip-pending"
               : tone === "running"
               ? "cstrip-running"
+              : tone === "background"
+              ? "cstrip-background"
               : tone === "waiting"
               ? "cstrip-waiting"
               : "cstrip-on") + (confidence ? ` is-${confidence}` : "");
@@ -149,7 +151,7 @@ export function CollapsedStrip({
               ? t.sticker.sessionError
               : tone === "pending"
               ? requestStatusLabel(t, l.pending_review)
-              : tone === "running" || tone === "waiting"
+              : tone === "running" || tone === "background" || tone === "waiting"
               ? sessionStatusLabel(t, tone)
               : t.sticker.online;
             // 弱化判定不配「自信」文案（与卡片徽标同口径，P2-11）：assumed 标「推断」，

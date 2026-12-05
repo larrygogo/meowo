@@ -33,7 +33,7 @@ const MAX_AGENTS = 4;
 /// 圆点样式最多画几个点，再多折成「+N」（i13：此前多出来的直接不画，看不出后面还有人在等）。
 const MAX_DOTS = 6;
 
-export type IslandCounts = { pending: number; error: number; running: number; waiting: number };
+export type IslandCounts = { pending: number; error: number; running: number; background: number; waiting: number };
 type Counts = IslandCounts;
 
 export function liveSessions(items: readonly Item[]): Item[] {
@@ -41,10 +41,10 @@ export function liveSessions(items: readonly Item[]): Item[] {
 }
 
 export function islandCounts(items: readonly Item[]): Counts {
-  const counts: Counts = { pending: 0, error: 0, running: 0, waiting: 0 };
+  const counts: Counts = { pending: 0, error: 0, running: 0, background: 0, waiting: 0 };
   for (const item of liveSessions(items)) {
     const tone = cardTone(item);
-    if (tone === "pending" || tone === "error" || tone === "running" || tone === "waiting") counts[tone] += 1;
+    if (tone === "pending" || tone === "error" || tone === "running" || tone === "background" || tone === "waiting") counts[tone] += 1;
   }
   return counts;
 }
@@ -93,7 +93,8 @@ export function islandTone(counts: Counts): IslandTone {
   if (counts.error > 0) return "error";
   if (counts.pending > 0) return "pending";
   if (counts.running > 0) return "running";
-  if (counts.waiting > 0) return "waiting";
+  // 只剩后台命令：眼睛没有「在跑但不动」的神态，按跑完等输入的神态画（转圈、闪光都是「在干活」的意思）。
+  if (counts.waiting > 0 || counts.background > 0) return "waiting";
   return "idle";
 }
 
@@ -106,7 +107,7 @@ export function groupTone(items: readonly Item[]): IslandTone {
 /// 收起态给读屏的名字（i8）：按要紧程度报各状态的会话数。此前固定一句「点击展开会话列表」，
 /// 里面的会话、状态全被盖掉，读屏用户只知道这是个按钮。
 export function islandAriaSummary(counts: Counts, t: ReturnType<typeof useT>): string {
-  const order = ["pending", "error", "running", "waiting"] as const;
+  const order = ["pending", "error", "running", "background", "waiting"] as const;
   return t.island.ariaSummary(
     order.filter((tone) => counts[tone] > 0).map((tone) => t.island.ariaCount(counts[tone], sessionStatusLabel(t, tone))),
   );
@@ -132,7 +133,7 @@ function urgency(item: Item): number {
   if (tone === "pending") return 0;
   if (tone === "error") return 1;
   if (tone === "waiting") return item.unread ? 2 : 3;
-  if (tone === "running") return 4;
+  if (tone === "running" || tone === "background") return 4;
   return 9;
 }
 

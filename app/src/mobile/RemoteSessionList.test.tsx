@@ -8,7 +8,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
 // 侧栏本体有自己的测试，这里只看列表页的导航：换成一个占位，免得拉起整套会话数据。
-vi.mock("../views/ChatSidebar", () => ({ ChatSidebar: () => <div data-testid="sidebar" /> }));
+vi.mock("../views/ChatSidebar", async () => ({ ChatSidebar: () => <div data-testid="sidebar" />, SidebarHeaderSlot: (await import("react")).createContext<HTMLElement | null>(null) }));
 
 import { RemoteSessionList } from "./RemoteSessionList";
 

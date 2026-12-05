@@ -17,15 +17,22 @@ export const COMPACTING_ACTIVITY = "__meowo_compacting__";
  *  同一时刻左边写 3、右边写 2(实拍)。判定必须住在一处。
  *
  *  顺序与后端 tab_class **逐字对齐**:审批/屏幕 blocked > ended 的残留 idle 屏 >
- *  屏幕 working/idle > DB status。返回 null = 连着但阶梯说不出在干嘛,由调用方兜底。 */
+ *  屏幕 working/idle > DB status。返回 null = 连着但阶梯说不出在干嘛,由调用方兜底。
+ *
+ *  "background" = 主回合停了、没有子任务、只剩后台命令在跑(盯 CI 的 gh run watch、dev server)。
+ *  两次用户反馈夹出来的一档:11-17 实拍只剩盯 CI 的 shell 时侧栏亮着运行点、对话页写「工作中…16 分钟」;
+ *  12-05 同样场景显示成等待输入,以为它停了。所以它不算闲着,但也不画成在干活:运行色的静态点,
+ *  不呼吸、不计时,状态词「后台运行中」。tab 归属算「运行中」(后端 tab_class 同口径)。 */
+export type ActivityTone = "pending" | "running" | "background" | "waiting";
 export function activityTone(input: {
   status?: string;
   pendingReview?: unknown;
   screenState?: string | null;
   screenAssumed?: boolean;
   busySubagents?: number;
-}): "pending" | "running" | "waiting" | null {
-  const { status, pendingReview, busySubagents } = input;
+  busyShells?: number;
+}): ActivityTone | null {
+  const { status, pendingReview, busySubagents, busyShells } = input;
   // 未命中规则的 idle 只表示认不出来，不能拿它覆盖 hook 的运行记录并改变发送按键。
   const screenState = input.screenAssumed ? null : input.screenState;
   if (pendingReview || screenState === "blocked") return "pending";
@@ -34,11 +41,12 @@ export function activityTone(input: {
   // 黄环在等待区躺了 12 分钟(实拍)。恢复窗口期靠下面有可见证据的 working 仍然成立。
   if (status === "ended" && screenState === "idle") return null;
   if (screenState === "working") return "running";
-  // 屏幕 idle / DB waiting 只说明**主回合**停了——后台子任务还在跑时是「运行中」,
-  // 不该催人(与后端 tab_class 的 background_busy 同口径,原料同为 busy_subagents)。
-  const busy = (busySubagents ?? 0) > 0;
-  if (screenState === "idle") return busy ? "running" : "waiting";
+  // 屏幕 idle / DB waiting 只说明**主回合**停了——后台子任务或定时唤醒还在跑时是「运行中」,
+  // 只剩后台命令时是「后台运行」;都不该催人,也不该让人以为它停了(与后端 tab_class 的
+  // background_busy 同口径,原料是 busy_subagents 与 busy_shells,Stop 时 CLI 报的在途清单对过账,不会永挂)。
+  const idleTone = (busySubagents ?? 0) > 0 ? "running" : (busyShells ?? 0) > 0 ? "background" : "waiting";
+  if (screenState === "idle") return idleTone;
   if (status === "running") return "running";
-  if (status === "waiting") return busy ? "running" : "waiting";
+  if (status === "waiting") return idleTone;
   return null;
 }

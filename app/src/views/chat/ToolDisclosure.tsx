@@ -26,9 +26,14 @@ export const ToolDisclosure = memo(function ToolDisclosure({ item, result, summa
   const hasImage = useContext(ToolHasImageContext);
   const startedAt = Date.parse(item.timestamp ?? "");
   const endedAt = Date.parse(result?.timestamp ?? "");
-  const span = result && Number.isFinite(startedAt) && Number.isFinite(endedAt) && endedAt - startedAt >= 1000
-    ? fmtSpan(endedAt - startedAt)
-    : null;
+  const elapsed = result && Number.isFinite(startedAt) && Number.isFinite(endedAt) ? endedAt - startedAt : NaN;
+  const command = item.kind === "run";
+  // 别的工具不到 1 秒不报耗时（读文件、搜索都是瞬间的事，报了只是噪声）；命令行连毫秒也报：
+  // 一条命令 40ms 还是 900ms 是读者判断它干了什么的线索。等于 0 多半是两头时间戳同一刻（日志条目没更新），不报。
+  const span = elapsed >= 1000 ? fmtSpan(elapsed) : command && elapsed > 0 ? `${Math.round(elapsed)}ms` : null;
+  // 命令行收着也写非 0 退出码：原先要展开看回执首行才知道它为什么算失败。0 不写——claude 只在失败时
+  // 给退出码，写出 exit 0 的只有部分 CLI，同一屏里时有时无反而让人以为没写的那几条失败了。
+  const exitCode = command && result && !result.interrupted && result.exit_code ? result.exit_code : null;
   const empty = body === null;
   return (
     <details
@@ -44,7 +49,13 @@ export const ToolDisclosure = memo(function ToolDisclosure({ item, result, summa
             命令（2026-11-14 截图自验）。与会话状态、中断分隔用的是同一个词。 */}
         {state === "waiting" && <span className="chat-tool-status is-waiting">{t.vocab.request.approval}</span>}
         {state === "interrupted" && <span className="chat-tool-status">{t.chat.interrupted}</span>}
-        {span && <span className="chat-tool-time">{span}</span>}
+        {(span || exitCode !== null) && (
+          <span className="chat-tool-time">
+            {exitCode !== null && <span className="chat-tool-exit">{t.chat.toolExitShort(exitCode)}</span>}
+            {exitCode !== null && span && " · "}
+            {span}
+          </span>
+        )}
         {/* 状态点只给「在跑」和「失败」：等人、已中断是静止的事实，不需要一个亮点去抢眼。 */}
         {(state === "running" || state === "error") && <span className="chat-tool-state" aria-hidden="true" />}
         {!empty && <span className="chat-tool-chevron">›</span>}

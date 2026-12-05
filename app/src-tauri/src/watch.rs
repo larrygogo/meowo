@@ -529,10 +529,11 @@ pub(crate) fn should_notify(prev: Option<&str>, cur: Option<&str>) -> bool {
 /// 跨 provider 接替等)都会让掺了时间戳的指纹漂移,同一次等待反复弹通知。同一次等待
 /// 只发一条,status 离开 waiting 后条目被清掉,下一回合再等待才重新通知。
 ///
-/// `background_busy`:主回合停了但后台子任务/后台 Bash 还在跑——此时不是「等你」,不发
-/// (与前端 activityTone 的 busySubagents 同口径,原料同为 TranscriptInfo::busy_subagents)。
-/// 后台跑完后 CLI 自动续跑的那一回合结束时才发,一次任务只提醒一次(对照 Kimi:后台工作
-/// 只在原地留痕,不打断)。
+/// `background_busy`:主回合停了但后台子任务还在跑——此时不是「等你」,不发
+/// (原料为 TranscriptInfo::busy_subagents)。后台跑完后 CLI 自动续跑的那一回合结束时才发,
+/// 一次任务只提醒一次(对照 Kimi:后台工作只在原地留痕,不打断)。
+/// 后台命令(busy_shells)不压提醒:它可能是开着不关的 dev server,压住就再也等不到这条提醒;
+/// 状态点按「后台运行」显示(activityTone 的 background 档:运行色静态点,不呼吸不计时)。
 pub(crate) fn waiting_fingerprint(
     errored: bool,
     has_pending: bool,
@@ -1218,7 +1219,7 @@ pub(crate) fn spawn_liveness_watch(
                     let sid = s.session.cc_session_id.clone();
                     present.insert(sid.clone(), String::new()); // 标记本轮已扫描；retain 只清理本轮彻底消失的会话
 
-                    let info = agent_transcript(&s.provider)
+                    let mut info = agent_transcript(&s.provider)
                         .filter(|spec| spec.supports_analysis())
                         .filter(|spec| !(spec.locates_by_export() && crate::session_query::journal_owns(&sid)))
                         .and_then(|spec| {
@@ -1235,6 +1236,7 @@ pub(crate) fn spawn_liveness_watch(
                                 })
                         })
                         .unwrap_or_default();
+                    crate::bg_inventory::settle(&mut info, &sid);
                     if reconcile_transcript_completion(&store, &mut s, &info).unwrap_or(false) {
                         emit_board_changed(&app, "transcript-completed");
                     }

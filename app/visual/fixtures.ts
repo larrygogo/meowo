@@ -62,6 +62,23 @@ export function withLongItems(history: unknown, lang: "zh" | "en"): unknown {
   return { ...h, items };
 }
 
+/// 「新消息」分隔线（chat/newRows.tsx）的补看场景：截图步骤先让窗口失焦、把 window.__visualAway 置真，
+/// 之后的轮询多带回几条「离开期间」写的消息（含一段长思考，拍展开后的限高），再让窗口回到前台。
+export function withAwayItems(history: unknown, lang: "zh" | "en"): unknown {
+  if (!(window as { __visualAway?: boolean }).__visualAway) return history;
+  const h = history as { items: unknown[] };
+  const ts = new Date(FIXED_NOW).toISOString();
+  const zh = lang === "zh";
+  const thought = Array.from({ length: 40 }, (_, i) => zh
+    ? `${i + 1}. 检查校验规则的第 ${i + 1} 个分支：邮箱与手机号两套正则要分开处理，空值先拦下。`
+    : `${i + 1}. Check branch ${i + 1} of the validation rules: email and phone patterns are handled separately, empty values first.`).join("\n");
+  return { ...h, items: [...h.items,
+    { type: "assistant_text", id: "away-a1", timestamp: ts, text: zh ? "测试全部通过。我再看一遍边界情况。" : "All tests pass. Let me look at the edge cases once more." },
+    { type: "reasoning", id: "away-r1", timestamp: ts, text: thought },
+    { type: "assistant_text", id: "away-a2", timestamp: ts, text: zh ? "边界情况也覆盖到了，可以合并。" : "Edge cases are covered too. Ready to merge." },
+  ] };
+}
+
 /// 「更改」面板：一个仓库、三个工作区改动 + 一个「本分支已提交」文件，带 PR 状态（git_forge_status）。
 export function scmMock(cmd: string): unknown {
   if (cmd === "git_changes_overview") {
@@ -337,5 +354,31 @@ export function goneSessions(lang: "zh" | "en"): unknown[] {
     one.session.id = 300 + i;
     one.archived_at = FIXED_NOW - i * 3_600_000;
     return gone ? { ...one, cwd_missing: true } : one;
+  });
+}
+
+/// 手机列表卡的「最后一句回复」：长文本两行省略、中文、带 Markdown 符号（加粗、行内代码、列表、
+/// 代码围栏、链接）的原文都要清成干净的一段；没有回复的会话不出这一行。
+export function replySessions(lang: "zh" | "en"): unknown[] {
+  const zh = lang === "zh";
+  const rows: [string, string, "running" | "waiting" | "ended", string | null, boolean?][] = zh
+    ? [
+      ["重构登录页表单校验", "web-app", "running", "改完了，**12 个测试全部通过**。规则都收进了 `src/schemas/login.ts`，`LoginForm` 里的重复判断删掉了。接下来推到远端分支，再开 PR 给你看。"],
+      ["修支付回调的重复扣款", "billing", "waiting", "## 结论\n\n- 重复扣款来自回调**重试**没有幂等键\n- 已在 `payment_callback` 加唯一约束\n\n要我顺手补一条回归测试吗？"],
+      ["排查夜间构建失败", "infra", "waiting", "```bash\nnpm ci\n```\n缓存目录权限不对，详见 [构建日志](https://ci.example/run/42)。", true],
+      ["补齐导出接口的单测", "api", "ended", "Done."],
+      ["新会话", "docs", "ended", null],
+    ]
+    : [
+      ["Refactor login form validation", "web-app", "running", "Done, **all 12 tests pass**. The rules now live in `src/schemas/login.ts` and the duplicate checks in `LoginForm` are gone. Next I'll push to the remote branch and open a PR for you to review."],
+      ["Fix duplicate charge in payment callback", "billing", "waiting", "## Findings\n\n- The duplicate charge comes from callback **retries** without an idempotency key\n- Added a unique constraint on `payment_callback`\n\nWant me to add a regression test too?"],
+      ["Investigate the nightly build failure", "infra", "waiting", "```bash\nnpm ci\n```\nThe cache directory has the wrong permissions, see [the build log](https://ci.example/run/42).", true],
+      ["Add tests for the export API", "api", "ended", "Done."],
+      ["New session", "docs", "ended", null],
+    ];
+  return rows.map(([title, project, status, lastAi, errored], i) => {
+    const one = makeSession({ title, project, status, lastAi, agoMin: 1 + i * 7, provider: (["claude", "kimi", "codex"] as const)[i % 3] });
+    one.session.id = 400 + i;
+    return errored ? { ...one, errored: true } : one;
   });
 }

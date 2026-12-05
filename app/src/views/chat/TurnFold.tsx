@@ -4,10 +4,11 @@ import { useT } from "../../i18n";
 import type { Dict } from "../../i18n/zh";
 import { durationText, fmtSpan } from "./shared";
 import type { ProcessStep, ToolStep } from "./toolSteps";
-import type { ToolKind } from "./ToolIcon";
+import { toolTally, type ToolTally } from "./ToolIcon";
 import type { TurnActivity } from "./toolState";
 import { ChatCwdContext, toolSummary } from "./ToolActivity";
 import { useRememberedOpen } from "./foldMemory";
+import { NewRowsFoldMark } from "./newRows";
 import { isChoicesTool, isCompareTool, isFormTool, isViewTool } from "./imageTools";
 
 /// 连续活动的汇总块（对照 Kimi 的 ActivityRun）：两段正文之间 ≥2 条思考/工具收成一行摘要。
@@ -55,8 +56,11 @@ function currentClause(steps: ProcessStep[], cwd: string | null, t: Dict, waitin
 /// 完成态的「读取了 7 个文件 · 已运行 8 条命令」，字不跳行；后面一截小号灰字是最新那次调用，命令写命令本身
 ///（剥掉「cd 目录 &&」前缀，同运行条），别的工具写对象。组收着也看得出此刻在干什么。
 function liveHead(tools: ToolStep[], cwd: string | null, t: Dict): { sentence: string; latest: string | null } {
-  const counts = new Map<ToolKind, number>();
-  for (const { call } of tools) counts.set(call.kind, (counts.get(call.kind) ?? 0) + 1);
+  const counts = new Map<ToolTally, number>();
+  for (const { call } of tools) {
+    const tally = toolTally(call.kind, call.name);
+    counts.set(tally, (counts.get(tally) ?? 0) + 1);
+  }
   const sentence = t.chat.turnToolLiveSentence([...counts].map(([kind, count]) => t.chat.turnToolLive[kind](count)));
   const last = tools[tools.length - 1].call;
   const latest = last.detail?.kind === "command"
@@ -70,14 +74,15 @@ function liveHead(tools: ToolStep[], cwd: string | null, t: Dict): { sentence: s
 /// 还在跑、还在等批准，要么被打断了——此前段一结束就把它们全算成已完成，等审批的那次
 /// 调用也被写进「已运行 N 条命令」（走查 A4）。被打断的另起一句交代。
 function doneClauses(tools: ToolStep[], skip: string | null, t: Dict): string[] {
-  const counts = new Map<ToolKind, { done: number; failed: number }>();
+  const counts = new Map<ToolTally, { done: number; failed: number }>();
   for (const { call: tool, result } of tools) {
     if (tool.id === skip) continue;
     if (!result || result.interrupted) continue;
-    const entry = counts.get(tool.kind) ?? { done: 0, failed: 0 };
+    const tally = toolTally(tool.kind, tool.name);
+    const entry = counts.get(tally) ?? { done: 0, failed: 0 };
     entry.done += 1;
     if (result.is_error) entry.failed += 1;
-    counts.set(tool.kind, entry);
+    counts.set(tally, entry);
   }
   return [...counts.entries()].map(([kind, { done, failed }]) =>
     t.chat.turnToolSummaries[kind](done) + (failed > 0 ? t.chat.turnToolFailed(failed) : ""));
@@ -96,7 +101,9 @@ function interruptedCount(tools: ToolStep[]): number {
 /// 收起和展开画的是两份：收起时只画 `outside`（回答、提问回执、子任务、计划，交付卡排在回答下面），排在栏下面；
 /// 展开时画 `children`，整个回合按发生顺序原样排回来（卡片回到原位）。原先是把过程搬进栏里、留下的东西排在栏后，
 /// 展开后先后顺序是乱的（做法取自 Orca native-chat 的 native-chat-turn-fold：折叠只是不画某些行，行不挪位，MIT）。
-export function ReplyFold({ id, durationMs, outside = null, children }: { id: string; durationMs: number | null; outside?: ReactNode; children: ReactNode }) {
+const NO_IDS: readonly string[] = [];
+/** markIds：收起时看不见的条目 id。离开期间的第一条新消息藏在里面时，「新消息」分隔线画在折叠栏上方（newRows.tsx）。 */
+export function ReplyFold({ id, durationMs, outside = null, markIds = NO_IDS, children }: { id: string; durationMs: number | null; outside?: ReactNode; markIds?: readonly string[]; children: ReactNode }) {
   const t = useT();
   const [open, setOpen] = useRememberedOpen(`reply:${id}`, false);
   const summary = durationMs !== null && durationMs >= 1000 ? t.chat.replyWorked(durationText(durationMs, t)) : t.chat.turnWorked;
@@ -109,7 +116,7 @@ export function ReplyFold({ id, durationMs, outside = null, children }: { id: st
       {open && <div className="turn-fold-body">{children}</div>}
     </div>
   );
-  return open ? fold : <>{fold}{outside}</>;
+  return open ? fold : <><NewRowsFoldMark ids={markIds} />{fold}{outside}</>;
 }
 
 export const TurnFold = memo(function TurnFold({ id, steps, durationMs, activity = "idle", aside = null, children }: {

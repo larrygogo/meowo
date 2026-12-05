@@ -494,6 +494,10 @@ body.remote-ui .chat-window.is-remote-list .chat-body:has(.chat-newsession-main.
    iOS 大标题同样比列表内容靠外。 */
 .remote-session-list-head {
   flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
   padding: calc(20px + env(safe-area-inset-top, 0px)) 20px 14px;
 }
 .remote-session-list-head h1 { margin: 0; font-size: 30px; font-weight: var(--fw-semibold); line-height: 1.2; letter-spacing: -0.02em; }
@@ -544,8 +548,15 @@ body.remote-ui .chat-window.is-remote-list .chat-body:has(.chat-newsession-main.
 /* 小节标题与右侧的筛选钮：左缘对齐大标题的 20px；右边让筛选图标和卡内内容（⋯、时间那一列）的右缘同线，
    不对卡片外框（对齐按墨迹算）。量 375 宽：图标墨迹右缘 353，卡内 ⋯ 墨迹右缘 346.5，卡片外缘 359，
    两条线都没对上；右内边距 14 → 21 后图标墨迹右缘落在 346.5，和 ⋯ 同线。 */
-.remote-session-list .chat-sidebar-section { padding: 0 21px 6px 20px; }
-.remote-session-list .chat-sidebar-section-label { font-size: 13px; }
+/* 小节的图标钮（全部折叠、视图与排序）挂在大标题行右侧，小节标题那行不再出（2026-12-05 用户要求：
+   大标题已写「会话」，小字「会话」重复）。钮放大到 36px 触控尺寸，和大标题首行垂直居中。 */
+.remote-session-list-actions { flex: 0 0 auto; display: flex; align-items: center; margin-right: -8px; }
+.remote-session-list-actions[hidden] { display: none; }
+.remote-session-list-actions .chat-sidebar-section { padding: 0; gap: 4px; }
+.remote-session-list-actions .chat-sidebar-section-btn,
+.remote-session-list-actions .chat-sidebar-filter { width: 36px; height: 36px; border-radius: var(--radius-full); color: var(--cc-text-dim); }
+.remote-session-list-actions .chat-sidebar-section-btn svg,
+.remote-session-list-actions .chat-sidebar-filter svg { width: 18px; height: 18px; }
 .remote-session-list .chat-sidebar-scope { margin: 0 16px 8px; }
 /* 会话卡：一张 L2 卡一条会话，卡间 8px。不描边（U4，2026-11-18）：卡面抬一档 + 很淡的卡片阴影，浅色白卡压在浅灰底上也分得开。
    末尾留出底栏的位置：列表滚到底时最后一张卡停在底栏上方。 */
@@ -573,6 +584,20 @@ body.remote-ui .remote-session-list .chat-sidebar-name { font-size: 16px; font-w
 .remote-session-list .chat-sidebar-item.is-active .chat-sidebar-name { font-weight: var(--fw-medium); }
 .remote-session-list .chat-sidebar-metaline { margin-top: 3px; }
 body.remote-ui .remote-session-list .chat-sidebar-meta { font-size: 13px; }
+/* 最后一句回复：标题 16 / 回复 14 / 工作区 13 三档往下淡。最多两行省略：一行常常只够半句，
+   三行起卡片高低差太大，一屏少放一张。宽屏远程页的侧栏行窄（同桌面侧栏），不显示。 */
+.chat-sidebar-reply { display: none; }
+.remote-session-list .chat-sidebar-reply {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--cc-text-dim);
+}
 /* 右列两行：上面状态文字，下面时间和 ⋯。与左列的「标题 / 项目」两行逐行对齐。 */
 .remote-session-list .chat-sidebar-act {
   display: grid;
@@ -596,7 +621,8 @@ body.remote-ui .remote-session-list .chat-sidebar-meta { font-size: 13px; }
   white-space: nowrap;
   color: var(--cc-text-faint);
 }
-.chat-sidebar-status.is-running { color: var(--cc-ok-text); }
+.chat-sidebar-status.is-running,
+.chat-sidebar-status.is-background { color: var(--cc-ok-text); }
 .chat-sidebar-status.is-waiting,
 .chat-sidebar-status.is-pending,
 .chat-sidebar-status.is-approval { color: var(--cc-warn-text); }

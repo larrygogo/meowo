@@ -187,4 +187,14 @@ pub trait TelemetryCap: Sync {
     fn write_rename(&self, _session_id: &str, _cwd: Option<&str>, _title: &str) -> bool {
         false
     }
+
+    /// 主回合 Stop 的 hook 负载里带的「在途后台工作」清单：(会话 id, 此刻还在跑的任务 id)。
+    /// 宿主拿它给 transcript 记的后台任务对账（见 `TranscriptInfo::settle_by_inventory`）。
+    /// None = 不是主回合的 Stop、或这家 / 这个版本不报清单——没报不等于什么都不在跑，不能拿来对账。
+    fn stop_background_inventory(
+        &self,
+        _payload: &serde_json::Value,
+    ) -> Option<(String, std::collections::HashSet<String>)> {
+        None
+    }
 }

@@ -145,8 +145,9 @@ impl ClaudeJournal {
         let mut out: Vec<Out> = std::mem::take(&mut self.background)
             .into_iter()
             .map(|(tool_use_id, (mut body, turn))| {
-                if let JournalBody::ToolCall { state, .. } = &mut body {
+                if let JournalBody::ToolCall { state, background, .. } = &mut body {
                     *state = JournalToolState::Interrupted;
+                    *background = false;
                 }
                 Out { id: tool_id(&tool_use_id), turn_id: turn, body, now: false }
             })
@@ -289,6 +290,7 @@ impl ClaudeJournal {
                         output: None,
                         state: JournalToolState::Running,
                         exit_code: None,
+                        background: false,
                     };
                     self.tools.insert(tool_use_id.to_string(), body.clone());
                     out.extend(self.asm.apply(TimelineEvent::Item { id: tool_id(tool_use_id), body, close: false }));
@@ -347,6 +349,7 @@ impl ClaudeJournal {
                 output: Some(text).filter(|t| !t.is_empty()),
                 state,
                 exit_code: exit_code.map(i64::from),
+                background,
             };
             if background {
                 // 不交给组装器：回合结束时它会把还开着的工具一并收成已完成。直接写一条进行中的，
@@ -372,8 +375,9 @@ impl ClaudeJournal {
             "failed" => JournalToolState::Failed,
             _ => JournalToolState::Interrupted,
         };
-        if let JournalBody::ToolCall { state, output, .. } = &mut body {
+        if let JournalBody::ToolCall { state, output, background, .. } = &mut body {
             *state = end;
+            *background = false;
             if let Some(summary) = msg["summary"].as_str().filter(|s| !s.is_empty()) {
                 *output = Some(summary.to_string());
             }
@@ -652,5 +656,33 @@ agentId: a1"}]}]},
         ]);
         let outs = j.on_closed(5);
         assert_eq!(tool_state(&outs, "claude:tool:toolu_b"), Some(JournalToolState::Interrupted));
+        assert!(!is_background(&outs, "claude:tool:toolu_b"), "收成已中断后不再是在跑的后台任务");
+    }
+
+    fn is_background(outs: &[Out], id: &str) -> bool {
+        outs.iter().rev().find(|o| o.id == id).is_some_and(|o| matches!(&o.body, JournalBody::ToolCall { background: true, .. }))
+    }
+
+    /// 2026-12-05 手机实拍那一条（2.1.337，transcript d7c55001 第 6238/6240 行裁掉无关字段；stream-json 的
+    /// tool_use_result 就是 transcript 的 toolUseResult）：后台命令的启动回执到了、回合结束后，条目仍是
+    /// running 且标着 background——界面靠它画「在跑」、停靠栏出后台命令；3 分钟后 task_notification
+    /// 回来才定稿成已完成并撤掉标记。此前条目只是 running 没有标记，界面当成「回合停了还没结果」画已中断。
+    #[test]
+    fn background_command_marked_until_notified() {
+        let mut j = ClaudeJournal::default();
+        j.begin_prompt("装好了", "u1", 1);
+        let outs = run(&mut j, &[
+            json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_011Chi1WRskBKEdy1xtS6qHu","role":"assistant","content":[{"type":"tool_use","id":"toolu_01KyecK9pugXuf7KM1hEigaQ","name":"Bash","input":{"command":"for i in $(seq 1 18); do sleep 10; done; echo done","description":"起一个约 3 分钟的后台命令用于验证终端状态行","timeout":300000,"run_in_background":true}}]}}),
+            json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"tool_use_id":"toolu_01KyecK9pugXuf7KM1hEigaQ","type":"tool_result","content":"Command running in background with ID: bkprcziwu. Output is being written to: C:/tasks/bkprcziwu.output. You will be notified when it completes. To check interim output, use Read on that file path.","is_error":false}]},
+                "tool_use_result":{"stdout":"","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false,"backgroundTaskId":"bkprcziwu","backgroundOutputPath":"C:/tasks/bkprcziwu.output"}}),
+            json!({"type":"result","subtype":"success","is_error":false}),
+        ]);
+        let id = "claude:tool:toolu_01KyecK9pugXuf7KM1hEigaQ";
+        assert_eq!(tool_state(&outs, id), Some(JournalToolState::Running));
+        assert!(is_background(&outs, id));
+        let done = j.on(&json!({"type":"system","subtype":"task_notification","task_id":"bkprcziwu","tool_use_id":"toolu_01KyecK9pugXuf7KM1hEigaQ","status":"completed",
+            "summary":"Background command \"起一个约 3 分钟的后台命令用于验证终端状态行\" completed (exit code 0)"}), 9);
+        assert_eq!(tool_state(&done, id), Some(JournalToolState::Completed));
+        assert!(!is_background(&done, id));
     }
 }

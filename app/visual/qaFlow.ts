@@ -146,12 +146,18 @@ export function qaFlowMock(scene: string, lang: Lang, chat: (cmd: string) => unk
     const cardHit = card?.(cmd, args);
     if (cardHit !== undefined) return cardHit;
     if (cmd === "file_mention_candidates") return MENTION_CANDIDATES;
+    // 工具行演示：回复里的文件链接要先确认文件在，才画成可点。
+    if (cmd === "terminal_paths_exist" && kind === "demo-tools") return ((args as { paths: string[] }).paths ?? []).map(() => true);
     if (cmd === "prompt_queue_list" && kind === "queued") {
       const items = promptQueueScene(lang) as { id: number }[];
       const order = queueOrder;
       if (!order) return items;
       const rank = (id: number) => { const at = order.indexOf(id); return at < 0 ? order.length + id : at; };
       return [...items].sort((a, b) => rank(a.id) - rank(b.id));
+    }
+    // 按停止后扣下的排队：标题行出「全部清空」「全部继续」。会话已停（历史走下面的 calm）。
+    if (cmd === "prompt_queue_list" && kind === "queued-paused") {
+      return (promptQueueScene(lang) as { state: string }[]).map((item) => item.state === "held" ? { ...item, state: "paused" } : item);
     }
     if (cmd === "prompt_queue_reorder" && kind === "queued") {
       queueOrder = (args as { ids: number[] }).ids;
@@ -294,6 +300,24 @@ export function qaFlowMock(scene: string, lang: Lang, chat: (cmd: string) => unk
       if (kind === "mixed-user") {
         const text = `<hook_result hook_event="UserPromptSubmit">[lead] ${zh ? "这个项目有进行中的任务" : "This project has an active task"}</hook_result>\n${zh ? "为什么本会话一直有一个 Lead 面板？" : "Why does this session keep showing a Lead panel?"}`;
         return { ...h, ...calm, items: [{ type: "user_text", id: "qa-mixed-user", timestamp: ts, text }] };
+      }
+      // 工具行演示：第三方 MCP（插头图标）、面板浏览器（折叠摘要单列「用了 N 次浏览器」）、回复里可点的文件链接。
+      if (kind === "demo-tools") {
+        const tool = (id: string, name: string, summary: string, text: string) => [
+          { type: "tool_use", id, timestamp: ts, name, kind: "other", summary },
+          { type: "tool_result", id: `${id}-r`, timestamp: ts, tool_use_id: id, text, is_error: false },
+        ];
+        const items = [
+          { type: "user_text", id: "demo-user", timestamp: ts, text: zh ? "把登录页的校验问题记个 issue，再看看页面现在什么样" : "File an issue for the login validation bug, then check the page" },
+          ...tool("demo-gh", "mcp__github__create_issue", "login validation", "Created issue #128"),
+          ...tool("demo-linear", "mcp__linear__search_issues", "login", "2 issues"),
+          ...tool("demo-nav", "mcp__meowo__browser_navigate", "http://localhost:5173/login", "ok"),
+          ...tool("demo-shot", "mcp__meowo__browser_screenshot", "", zh ? "面板浏览器截图（18 KB）" : "Panel browser screenshot (18 KB)"),
+          { type: "assistant_text", id: "demo-reply", timestamp: ts, text: zh
+            ? "已建 issue #128。问题在 [login.ts](src/schemas/login.ts:42) 的手机号分支，空值没拦住；页面上表单显示正常。"
+            : "Filed issue #128. The bug is in the phone branch of [login.ts](src/schemas/login.ts:42): empty values slip through. The form renders fine." },
+        ];
+        return { ...h, ...calm, items };
       }
       if (kind === "browser-receipt") {
         const items = [

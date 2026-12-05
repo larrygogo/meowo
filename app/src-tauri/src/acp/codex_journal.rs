@@ -202,7 +202,7 @@ pub(crate) fn item_body(item: &Value, stream: Option<&str>, done: bool) -> Optio
     let ty = item["type"].as_str()?;
     let state = Some(if done { JournalItemState::Completed } else { JournalItemState::Running });
     let tool = |name: String, tool_kind: ToolKind, title: String, detail: Option<ToolDetail>, input: Option<String>, output: Option<String>, state: JournalToolState, exit_code: Option<i64>| {
-        JournalBody::ToolCall { name, tool_kind, detail, title, input, output, state, exit_code }
+        JournalBody::ToolCall { name, tool_kind, detail, title, input, output, state, exit_code, background: false }
     };
     match ty {
         "userMessage" => {
@@ -399,6 +399,7 @@ impl CodexJournal {
                     output: Some(steps.join("\n")),
                     state: JournalToolState::Completed,
                     exit_code: None,
+                    background: false,
                 };
                 self.item(format!("plan:{turn}"), body, false)
             }
@@ -514,6 +515,7 @@ impl CodexJournal {
             output: None,
             state: if done { JournalToolState::Completed } else { JournalToolState::Running },
             exit_code: None,
+            background: false,
         };
         self.item(key, body, done)
     }

@@ -1043,7 +1043,7 @@ export function FilesView({ cwd, live = false, reveal = null, onRevealed }: {
   /** 面板正显示着：这时才在后台查打开的文件过期没有。 */
   live?: boolean;
   /** 从对话里点过来、要打开的文件（相对 cwd）。已经没有改动的文件从「更改」退到这里看（见 panelReveal.ts）。 */
-  reveal?: { rel: string; nonce: number } | null;
+  reveal?: { rel: string; nonce: number; line?: number | null } | null;
   onRevealed?: (nonce: number) => void;
 }) {
   const t = useT();
@@ -1293,7 +1293,9 @@ export function FilesView({ cwd, live = false, reveal = null, onRevealed }: {
     const slash = reveal.rel.lastIndexOf("/");
     if (slash > 0) revealDirFromSearch(reveal.rel.slice(0, slash));
     else setSearch("");
-    openFile(reveal.rel);
+    openFile(reveal.rel, reveal.line ?? null);
+    // 带行号点过来的 markdown 直接看源码：预览里没有行，定位不到那一行。
+    if (reveal.line && previewKindOf(reveal.rel) === "markdown") setSourceMode(true);
     onRevealed?.(reveal.nonce);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 只按请求号触发，openFile 等每次渲染新建
   }, [reveal?.nonce]);

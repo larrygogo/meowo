@@ -1061,6 +1061,8 @@ button.stab {
    在线空闲与等你打字都静止、要你按钮决策闪。曾用空心环/方块做形状通道，撤了（见侧栏注释）。 */
 .cstrip-on { background: var(--cc-ok-vivid); opacity: 0.55; }
 .cstrip-running { background: var(--cc-ok-vivid); animation: cstrip-pulse var(--dur-pulse) ease-in-out infinite; }
+/* 后台运行（只剩后台命令）= 运行中的静态版：同色、不呼吸。 */
+.cstrip-background { background: var(--cc-ok-vivid); }
 .cstrip-waiting { background: var(--cc-warn-vivid); }
 .cstrip-pending { background: var(--cc-warn-vivid); animation: cstrip-pulse var(--dur-pulse-slow) ease-in-out infinite; }
 .cstrip-error { background: var(--cc-err-vivid); }
@@ -4331,6 +4333,12 @@ body:not(.remote-ui) .ns-actions .ns-btn { height: var(--btn-h-lg); min-width: 7
    编辑、取消是气泡里的小图标（悬停或聚焦才亮，触屏常亮），只有队首左边常显一颗「现在交给 Agent」。
    此前每条后面跟一排品牌色文字链接，三条就是三排，手机上还折行。 */
 .chat-prompt-queue .chat-queued-turn { position: relative; }
+/* 标题行固定 32px：折叠钮和「全部清空 / 全部继续」同排，收起后整块只剩这一行，不随按钮出现而跳高。 */
+.chat-queue-head { min-height: 32px; padding-right: 0; }
+.chat-queue-fold { height: 24px; padding: 0 var(--sp-6); display: inline-flex; align-items: center; gap: var(--sp-4); border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.chat-queue-fold:hover { background: var(--fill-selected); color: var(--cc-text); }
+/* 配色走按钮基件（btn-secondary / btn-primary），这里只定尺寸：24px 一档，和折叠钮同高。 */
+.chat-queue-head-action { height: var(--btn-h-sm); padding: 0 var(--sp-8); display: inline-flex; align-items: center; gap: var(--sp-4); border: 0; border-radius: var(--radius-sm); font: inherit; white-space: nowrap; cursor: pointer; }
 .chat-queue-bubble { display: flex; align-items: flex-end; gap: var(--sp-6); padding-right: var(--sp-6); opacity: 1; }
 .chat-queue-text { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-4); }
 .chat-queue-body { min-width: 0; opacity: .72; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; transition: opacity var(--dur-fast) var(--ease-out); }
@@ -4888,6 +4896,8 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 /* 尺寸取 8px：150%（本机常见）/100%/200% 缩放下落整物理像素——7px 奇数尺寸在 150% 下取整不对称。 */
 .chat-sidebar-dot { position: absolute; right: -3px; bottom: -2px; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 2px var(--cc-bg); }
 .chat-sidebar-dot.is-running { background: var(--cc-ok-vivid); animation: chat-running-pulse var(--dur-pulse) ease-in-out infinite; }
+/* 后台运行（只剩后台命令）：运行色、不呼吸——不算闲着，但也不是在干活（11-17 与 12-05 两次反馈）。 */
+.chat-sidebar-dot.is-background { background: var(--cc-ok-vivid); }
 .chat-sidebar-dot.is-waiting { background: var(--cc-warn-vivid); }
 .chat-sidebar-dot.is-pending { background: var(--cc-warn-vivid); animation: chat-running-pulse var(--dur-pulse-slow) ease-in-out infinite; }
 .chat-sidebar-dot.is-error { background: var(--cc-err-vivid); }
@@ -6879,6 +6889,8 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .chat-flat-steps > .chat-tool > summary > .chat-tool-time { order: 2; margin-left: auto; font-family: inherit; }
 .chat-flat-steps > .chat-tool > summary > .chat-tool-state { order: 3; }
 .chat-tool-time { flex: 0 0 auto; color: var(--cc-text-faint); font: var(--text-xs) var(--cc-mono); font-variant-numeric: tabular-nums; }
+/* 行尾的非 0 退出码用失败红：和失败状态点同一个意思，耗时仍是灰字。 */
+.chat-tool-exit { color: var(--cc-err-text); }
 .chat-tool-count { flex: 0 0 auto; color: var(--cc-text-faint); font-size: var(--text-xs); }
 /* 行上的状态词（待批准、已中断）：与行数、条数同一档字号与位置；等人用运行条同款的琥珀字，已中断是静止的事实，不上色。 */
 .chat-tool-status { flex: 0 0 auto; color: var(--cc-text-faint); font-size: var(--text-xs); white-space: nowrap; }
@@ -6913,6 +6925,11 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .chat-edit-from > s { text-decoration-color: var(--cc-text-faint); }
 .chat-edit-link { display: inline-flex; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .chat-edit-link:hover .chat-edit-name, .chat-edit-link:focus-visible .chat-edit-name { text-decoration: underline 1px var(--cc-brand-line); text-underline-offset: 3px; }
+/* 读取、搜索行上可点的路径（FileTarget）：平时和行里的字一样，悬停才出下划线，同改动行的文件名。 */
+.chat-file-link { color: inherit; text-decoration: none; cursor: pointer; }
+.chat-file-link:hover, .chat-file-link:focus-visible { text-decoration: underline 1px var(--cc-brand-line); text-underline-offset: 3px; }
+/* 回复里指向本地文件的链接：样式沿用 .chat-md a，没有 href，指针要自己给。 */
+.chat-md-file-link { cursor: pointer; }
 /* 只给差异限高：写入的正文预览自带「还有 N 行 · 展开全部」，再限高会把这个入口藏到滚动区底下。 */
 .chat-edit-card-code.is-diff { max-height: 288px; }
 /* 没改成的那份差异：压暗，和真正落地的修改区分开。 */
@@ -7512,6 +7529,12 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 /* 左右 16（扣掉卡自己的 1px 边框）：正文与审批卡文字同一条内容线（原 12，偏左 3）。 */
 .chat-subagent-body { padding: var(--sp-8) calc(var(--sp-16) - var(--hairline)) var(--sp-2); }
 .chat-subagent-hint { padding: var(--sp-8) var(--sp-4) var(--sp-12); color: var(--cc-text-faint); font-size: var(--text-xs); }
+/* 已结束子任务的结论与过程两段的小标题：和提示语同一档灰色小字，只用来分段，不抢正文。 */
+.chat-subagent-section { padding: var(--sp-4) var(--sp-4) var(--sp-2); color: var(--cc-text-faint); font-size: var(--text-xs); }
+/* 结论限高内滚：报告可能有几屏长，30vh 让下面的过程标题和收起入口留在同一屏内。 */
+.chat-subagent-conclusion-body { max-height: 30vh; overflow-y: auto; padding: 0 var(--sp-4) var(--sp-8); color: var(--cc-text); font-size: var(--text-base); }
+/* 结论与过程之间一条细线：结论内滚到底时，读者分得清哪里是报告的结尾、哪里起是过程。 */
+.chat-subagent-conclusion + .chat-subagent-section { margin-top: var(--sp-4); padding-top: var(--sp-8); border-top: var(--hairline) solid var(--line-subtle); }
 /* 子任务时间线限高内滚：一个子任务可以有上百条，全铺开会把主对话推到几屏之外。
    50vh 留出足够上下文，又保证收起入口始终在同一屏内。 */
 .chat-subagent-scroll {
@@ -8286,6 +8309,10 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 /* 对话时间线的日期分隔条（Transcript 跨天处插入，含每天首条）。 */
 .chat-day-sep { display: flex; align-items: center; gap: var(--sp-8); margin: var(--sp-10) 0 var(--sp-4); color: var(--cc-text-faint); font-size: var(--text-xs); user-select: none; }
 .chat-day-sep::before, .chat-day-sep::after { content: ""; flex: 1 1 auto; height: var(--hairline); background: var(--cc-border); }
+/* 离开期间第一条新消息上方的分隔线（chat/newRows.tsx）：11px 大写字、左对齐，后面一条半透明青柠细线，
+   和居中的灰色日期分隔条一眼分得开。不接点击：盖在上一条的复制按钮上时不能挡住它。 */
+.chat-new-rows { display: flex; align-items: center; gap: var(--sp-8); margin: var(--sp-10) 0 var(--sp-6); color: var(--cc-accent-text); font-size: var(--text-2xs); font-weight: var(--fw-semibold); letter-spacing: 0.05em; text-transform: uppercase; user-select: none; pointer-events: none; }
+.chat-new-rows::after { content: ""; flex: 1 1 auto; height: var(--hairline); background: color-mix(in srgb, var(--cc-brand-line) 50%, transparent); }
 /* 对话正文代码块的 hljs 着色：与 .chat-diff-panel 的规则同一批 --cc-syn-* 变量，
    色板同源；作用域限 .chat-md（ChatMarkdown 容器）。 */
 .chat-md .hljs-keyword, .chat-md .hljs-doctag, .chat-md .hljs-template-tag, .chat-md .hljs-variable.language_, .chat-md .hljs-meta, .chat-md .hljs-meta .hljs-keyword { color: var(--cc-syn-keyword); }
@@ -8411,9 +8438,11 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
    white-space 必须在这个更高特异性的选择器里再写一次——上面通用的 `.chat-reasoning div`
    带 pre-wrap，会盖过单类名的 .chat-md。 */
 .chat-reasoning .chat-md { margin-top: var(--sp-4); padding-left: var(--sp-12); white-space: normal; user-select: text; }
-/* 展开后也限高内滚：思考过程可以有上百行，全铺开会把结论顶出屏幕，收起时还得一路往回滚。 */
+/* 展开后也限高内滚：思考过程可以有上百行，全铺开会把结论顶出屏幕，收起时还得一路往回滚。
+   高度定死 320px（约 14 行正文）：原先 40vh 随窗口变，大屏上一展开仍占半屏，矮窗里又只剩几行。
+   流式时框内跟着最新一行走，见 Message.tsx 的 ReasoningBlock。 */
 /* 同 .chat-tool pre：不设 overscroll-behavior，让到边界后能带动对话区。 */
-.chat-reasoning[open] .chat-md { max-height: 40vh; overflow-y: auto; padding-right: var(--sp-6); }
+.chat-reasoning[open] .chat-md { max-height: 320px; overflow-y: auto; padding-right: var(--sp-6); }
 
 /* 侧栏底部的设置入口：与列表分隔，列表滚动时它固定在底部。 */
 /* 不带分割线：外壳区域是一整片安静的底色，设置入口靠间距与 hover 自证是按钮。
@@ -8594,6 +8623,9 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-terminal-approval button { flex: none; padding: var(--sp-3) var(--sp-10); min-height: var(--btn-h-sm); border: 0; border-radius: var(--radius-sm); background: rgba(255,255,255,.1); color: var(--term-fg); font-size: var(--text-xs); cursor: pointer; }
 .chat-terminal-approval button:hover { background: rgba(255,255,255,.14); }
 .chat-scroll[hidden] { display: none; }
+/* 终端下方的后台状态行：和终端同底色，一行小字，不抢终端的视线。点用运行色但不呼吸（后台命令不是模型在干活）。 */
+.chat-terminal-status { flex: none; display: flex; align-items: center; gap: var(--sp-8); min-height: 28px; padding: 0 var(--sp-12); background: var(--term-bg); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06); color: rgba(255, 255, 255, 0.6); font-size: var(--text-xs); }
+.chat-terminal-status-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--cc-ok-vivid); }
 .chat-terminal-pane.is-background { position: fixed; left: -12000px; top: 0; width: 1000px; height: 700px; opacity: 0; pointer-events: none; }
 /* ── 统一审批卡(ApprovalCard)──
    外壳/头部/徽章/左右动作组直接复用上面的 .chat-approval 一族;这里只放屏幕识别卡
@@ -9119,6 +9151,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .isl-dots { display: inline-flex; align-items: center; gap: 6px; }
 .isl-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--isl-faint); }
 .isl-dot.is-running { background: var(--isl-ok); animation: isl-pulse var(--dur-pulse) ease-in-out infinite; }
+.isl-dot.is-background { background: var(--isl-ok); }
 .isl-dot.is-pending { background: var(--isl-pending); animation: isl-pulse var(--dur-pulse-slow) ease-in-out infinite; }
 .isl-dot.is-waiting { background: var(--isl-waiting); }
 .isl-dot.is-error { background: var(--isl-err); }
@@ -9129,6 +9162,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 /* 状态文字的颜色 */
 .isl-state { font-size: 12px; font-weight: 500; color: var(--isl-text-2); flex: none; }
 .isl-state.is-running { color: var(--isl-ok); }
+.isl-state.is-background { color: var(--isl-ok); }
 .isl-state.is-pending { color: var(--isl-pending); }
 .isl-state.is-waiting { color: var(--isl-waiting); }
 .isl-state.is-error { color: var(--isl-err); }

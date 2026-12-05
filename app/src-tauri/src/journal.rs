@@ -552,6 +552,7 @@ pub(crate) fn from_chat_items(items: &[ChatItem], fallback_at: i64) -> Vec<Impor
                         // 历史里没有结果的调用不会再跑完，按已结束显示。
                         state: JournalToolState::Completed,
                         exit_code: None,
+                        background: false,
                     },
                     at(timestamp),
                 ));
@@ -665,6 +666,31 @@ fn mark_delegation(items: &mut [ChatItem], title: &str, input: Option<&str>, sta
     }
 }
 
+/// 还在后台跑的命令：启动回执照样给，回执上记一个在跑的后台任务——和终端会话解析后台命令启动回执的形状一样
+/// （meowo-agent claude 插件的 detect_result），停靠栏的「后台命令」和工具行据此认出它还在跑。
+/// 同前端 journal.ts、journalSteps.ts。
+fn background_receipt(item: &JournalItem, text: &str) -> ChatItem {
+    ChatItem::ToolResult {
+        id: format!("{}:result", item.id),
+        timestamp: Some(ms_stamp(item.updated_at)),
+        tool_use_id: Some(item.id.clone()),
+        text: text.to_string(),
+        is_error: false,
+        subagent: Some(meowo_protocol::ipc::SubagentOutcome {
+            running: 1,
+            completed: 0,
+            failed: 0,
+            background_running: false,
+            task_id: None,
+            interrupted: false,
+        }),
+        patch: None,
+        exit_code: None,
+        count: None,
+        interrupted: false,
+    }
+}
+
 /// 计划卡标题：正文第一行非空文字，去掉 Markdown 标题井号，过长截断。
 fn plan_title(text: &str) -> String {
     let line = text.lines().map(|l| l.trim().trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("");
@@ -700,7 +726,7 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
                 Some(JournalItemState::Running) => ChatItem::ReasoningDelta { id, timestamp, text: text.clone() },
                 _ => ChatItem::Reasoning { id, timestamp, text: text.clone() },
             }),
-            JournalBody::ToolCall { name, tool_kind, detail, title, input, output, state, exit_code } => {
+            JournalBody::ToolCall { name, tool_kind, detail, title, input, output, state, exit_code, background } => {
                 let from = out.len();
                 tool_items(
                     &mut out,
@@ -710,6 +736,8 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
                 );
                 if *tool_kind == ToolKind::Agent {
                     mark_delegation(&mut out[from..], title, input.as_deref(), *state);
+                } else if *background && *state == JournalToolState::Running {
+                    out.push(background_receipt(item, output.as_deref().unwrap_or_default()));
                 }
             }
             JournalBody::Diff { files, state } => {
@@ -864,7 +892,7 @@ mod tests {
             id: id.into(), ord: 1, seq: 1, created_at: 0, updated_at: 0, turn_id: None,
             body: JournalBody::ToolCall {
                 name: "spawn_agent".into(), tool_kind: ToolKind::Agent, detail: None, title: "查一下".into(),
-                input: input.map(str::to_string), output: None, state, exit_code: None,
+                input: input.map(str::to_string), output: None, state, exit_code: None, background: false,
             },
         };
         let out = to_chat_items(&[item("a", JournalToolState::Completed, Some(r#"{"receiverThreadIds":["t1","t2"]}"#))]);
@@ -880,6 +908,25 @@ mod tests {
         }
         let out = to_chat_items(&[bg]);
         assert!(matches!(&out[1], ChatItem::ToolResult { subagent: Some(o), .. } if o.running == 1 && o.completed == 0 && !o.interrupted));
+    }
+
+    /// 后台命令在跑：给启动回执，回执上记一个在跑的后台任务；跑完（background 撤掉、state 定稿）就是普通回执。
+    /// Codex 那种在跑时输出一段段流进来的命令不带 background，仍然没有回执。同前端 journal.test.ts。
+    #[test]
+    fn background_command_gets_running_receipt() {
+        let item = |state, background: bool| JournalItem {
+            id: "claude:tool:t1".into(), ord: 1, seq: 1, created_at: 0, updated_at: 0, turn_id: None,
+            body: JournalBody::ToolCall {
+                name: "Bash".into(), tool_kind: ToolKind::Run, detail: None, title: "sleep 180".into(), input: None,
+                output: Some("Command running in background with ID: b1.".into()), state, exit_code: None, background,
+            },
+        };
+        let out = to_chat_items(&[item(JournalToolState::Running, true)]);
+        assert_eq!(out.len(), 2);
+        assert!(matches!(&out[1], ChatItem::ToolResult { subagent: Some(o), interrupted: false, is_error: false, .. } if o.running == 1));
+        assert_eq!(to_chat_items(&[item(JournalToolState::Running, false)]).len(), 1, "流式输出中的命令不算后台");
+        let out = to_chat_items(&[item(JournalToolState::Completed, false)]);
+        assert!(matches!(&out[1], ChatItem::ToolResult { subagent: None, interrupted: false, .. }));
     }
 
     #[test]

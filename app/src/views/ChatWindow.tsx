@@ -64,6 +64,7 @@ import { anchorFrom, echoItemId, freshAnchor, EchoActionsContext, EchoPhaseConte
 import { DockWork, leadTabLink } from "./chat/DockWork";
 import { useLeadTask, type LeadTaskState } from "./chat/LeadPanel";
 import { ANCHOR_PX, countsAsUnseen, useStickToBottom } from "./chat/useStickToBottom";
+import { NewRowsContext, useNewRowsMarker } from "./chat/newRows";
 import { useOverlayMetrics } from "./chat/useOverlayMetrics";
 import { useSidebarLayout } from "./chat/useSidebarLayout";
 import { pasteImagesNatively, useInterrupt, writeInterruptKeys } from "./chat/terminalInput";
@@ -75,6 +76,7 @@ import { useSessionRef, useSessionScope, useSessionState, useSessionTimer } from
 import { launchGrid } from "./chat/terminalGrid";
 import { managedTerminalFrame, agentDynamicModeChoices, promptQueueClaim, promptQueueEnqueue, promptQueueFinish, promptQueueRelease, promptQueueRetry, type DynamicModeChoice, type QueuedPromptDto } from "../api";
 import { QueuedPrompts, queueAttachments } from "./chat/QueuedPrompts";
+import { useTypingRedirect } from "./chat/typingRedirect";
 import { pullRequestUrlsOfSteps, SessionPrsContext, sessionPullRequestUrls } from "./chat/sessionPrs";
 import { usePromptQueue } from "./chat/usePromptQueue";
 import { BottomSheet, SheetOnPhone } from "./chat/BottomSheet";
@@ -106,7 +108,7 @@ import { formatReviewComments, type ReviewComment } from "./chat/diffComments";
 import { changedFileCount, sessionTouchedPaths, touchedPathsOfCalls } from "./chat/gitDiff";
 import { setPanelLinkHandler } from "./chat/panelLinks";
 import { setPreviewSession } from "./chat/phonePreview";
-import { absolutePath, RevealChangeContext } from "./chat/panelReveal";
+import { absolutePath, filesTarget, RevealChangeContext, RevealFileContext, type RevealFile } from "./chat/panelReveal";
 import { localUrlsIn } from "./chat/localUrls";
 import { useGuardedWindowClose } from "./chat/windowClose";
 import { usePanel } from "./chat/usePanel";
@@ -150,7 +152,7 @@ import { useQuestionFormProbe } from "./chat/useQuestionFormProbe";
 import { SessionAdmin } from "./chat/SessionAdmin";
 import { NewSessionPage } from "./chat/NewSessionPage";
 import { ChatTitleBar } from "./chat/ChatTitleBar";
-import { openLink, type PullRequestDto } from "../api";
+import { openLink, revealTerminalPath, type PullRequestDto } from "../api";
 import { WorktreeSetupBar } from "./chat/WorktreeSetupBar";
 import { useConversationExport } from "./chat/useConversationExport";
 import { useMainPages } from "./chat/useMainPages";
@@ -226,6 +228,13 @@ const CLIPBOARD_PASTE_FALLBACK = String.fromCharCode(0x16);
 function assignRef<T>(ref: { readonly current: T | null }, node: T | null) {
   (ref as { current: T | null }).current = node;
 }
+
+const chatItemId = (item: ChatItem) => item.id;
+// 时间线条目的时间戳是 ISO 字符串；乐观回显没有，不按时间戳认（见 newRows.tsx）。
+const chatItemStamp = (item: ChatItem) => {
+  const at = Date.parse(item.timestamp ?? "");
+  return Number.isNaN(at) ? null : at;
+};
 
 export function ChatWindow() {
   const t = useT();
@@ -711,7 +720,9 @@ export function ChatWindow() {
   // 主回合停了、只剩后台子代理在跑时，终端输入框照常可用，对话页也要能直接发。
   const sessionWideTone = historyTone(history);
   const tone = historyTurnTone(history);
-  const backgroundOnly = sessionWideTone === "running" && tone === "waiting";
+  // shellOnly：只剩后台命令（sessionWideTone = background）——同一条后台提示，但不转圈，词也换成「后台命令」。
+  const shellOnly = sessionWideTone === "background" && tone === "waiting";
+  const backgroundOnly = (sessionWideTone === "running" && tone === "waiting") || shellOnly;
   // 要在终端里答的交互。Lead 关卡（gate）不算：它有自己的卡片（DockWork 的 LeadGateCard），
   // 不能再冒出一张「Agent 请求权限 / 去终端批准」的降级卡和发送软拦（做空审查 M2）。
   const terminalReview = history?.pendingReview && history.pendingReview !== "gate" ? history.pendingReview : null;
@@ -776,7 +787,7 @@ export function ChatWindow() {
   // 任务栏,宜短。▶=在跑,●=等待/待处理,离线不加记号。
   useEffect(() => {
     const name = history?.title || t.chat.title;
-    const marker = sessionWideTone === "running" ? "▶ " : tone === "pending" || tone === "waiting" ? "● " : "";
+    const marker = sessionWideTone === "running" || sessionWideTone === "background" ? "▶ " : tone === "pending" || tone === "waiting" ? "● " : "";
     // 非 Tauri 环境(测试/浏览器)下 getCurrentWindow 会抛错,吞掉即可(同 Sticker 的置顶写法)。
     try { void getCurrentWindow().setTitle(`${marker}${name} · Meowo`).catch(() => {}); } catch { /* noop */ }
   }, [tone, sessionWideTone, history?.title, t]);
@@ -1013,6 +1024,11 @@ export function ChatWindow() {
     return () => window.removeEventListener("keydown", onKey);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- setView 是本组件 useCallback([]) 包出来的，引用稳定
   }, []);
+  // 焦点不在输入控件上时直接打字，字进输入框（终端会话的对话页、对话会话共用 promptInputRef）。
+  // 终端视图、设置页让位；手机页没有物理键盘，聚焦还会弹出软键盘，不接。
+  const chatMainRef = useRef<HTMLDivElement>(null);
+  useTypingRedirect(chatMainRef, promptInputRef, () =>
+    !remoteUi() && !settingsOpenRef.current && !cliViewRef.current && (chatPageRef.current || viewRef.current === "chat"));
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   // 模型市场（完整清单：搜索、收藏、切换引擎）。模型按钮先开就地菜单，「更多模型…」才进这里。
   const [modelMarketOpen, setModelMarketOpen] = useState(false);
@@ -1271,6 +1287,20 @@ export function ChatWindow() {
   diffCwdRef.current = diffCwd;
   // 「更改」「文件」共用的选中仓库（SourceControl）。
   const [scmRoot, setScmRoot] = useState<string | null>(null);
+  // 对话里点了回复、读取/搜索行上的文件路径（panelReveal.ts 的 RevealFileContext）：在面板「文件」里打开，
+  // 有行号就定位。面板浏览不到的位置（会话目录和「更改」列出的仓库之外）退回在文件夹中选中，同行内代码路径。
+  // 手机远程页没有右侧面板，不提供，路径保持纯文字。
+  const revealFile = useMemo<RevealFile | null>(() => {
+    if (remoteUi() || !cwd) return null;
+    const inPanel = (path: string) => filesTarget(absolutePath(path, cwd), cwd, repoChanges ?? []) !== null;
+    return {
+      inPanel,
+      open: (path, line) => {
+        if (inPanel(path)) panelActions.revealFile(absolutePath(path, cwd), line);
+        else void revealTerminalPath(cwd, path).catch(() => {});
+      },
+    };
+  }, [panelActions, cwd, repoChanges]);
   const scmRootRef = useRef(scmRoot);
   scmRootRef.current = scmRoot;
   // 认出过的仓库 / worktree 粘住：命令和编辑记录会随翻页滑出加载窗口，滑出去就又认不出来，
@@ -2091,7 +2121,7 @@ export function ChatWindow() {
   // 跟着最新消息（吸底、让路、视图往返恢复、回到最新与未读数）：规则见 chat/useStickToBottom。
   const {
     followRef, touchingRef, awayCountRef, atBottom, setAtBottom,
-    onScroll, jumpToLatest, resetForSession: resetScrollForSession, unseenCount,
+    onScroll, jumpToLatest, resetForSession: resetScrollForSession, revealAt, unseenCount,
   } = useStickToBottom({ scrollRef, visible: chatShown, timelineItems, contentCount: timelineContentCount });
   // 「加载更早」的顶部哨兵（观察者见 loadEarlier 下方的 effect）。
   const earlierSentinelRef = useRef<HTMLDivElement>(null);
@@ -2378,6 +2408,10 @@ export function ChatWindow() {
   // 走 visible=false 而不是藏 DOM，面板里的浏览器是原生 webview，只有收起态才会把它藏掉。
   const pageCovered = adminOpen || !!newSessionOpen || settingsOpen;
   const shownPanelState = useMemo(() => (pageCovered ? { ...panelState, visible: false } : panelState), [pageCovered, panelState]);
+  // 离开期间（切去别的会话、窗口失焦）的新消息：回来停在第一条上并画分隔线（chat/newRows.tsx），口径同未读数。
+  // 切去终端视图不算离开：终端里同样看得到新输出。对话会话（chatPage）由 ChatSessionPage 自己的那份管。
+  const rowsView = useMemo(() => ({ items: timelineItems, idOf: chatItemId, counts: countsAsUnseen, stampOf: chatItemStamp }), [timelineItems]);
+  const newRows = useNewRowsMarker({ memoryKey: `term:${sessionId}`, view: rowsView, visible: !chatPage && !pageCovered, scrollRef, reveal: revealAt });
 
   // Lead 任务在这里取一次，停靠区（DockWork）和侧边面板的 Lead 页签共用：两边各自轮询的话，
   // 一边作答后另一边要等下一拍才对上。只在用得着时取（对话视图，或面板里开着 Lead 页签），
@@ -5179,7 +5213,7 @@ ${current}` : current || text));
           />
         </div>
       )}
-      <div className="chat-main" hidden={adminOpen || !!newSessionOpen}>
+      <div ref={chatMainRef} className="chat-main" hidden={adminOpen || !!newSessionOpen}>
       <ChatTitleBar
         leading={((isMac() && !sidebarVisible) || compactChrome) && sidebarToggleButton}
         title={history ? (
@@ -5250,6 +5284,7 @@ ${current}` : current || text));
         <ChatCwdContext.Provider value={cwd ?? null}>
         <ImageReplyContext.Provider value={replyWithImage}>
         <RevealChangeContext.Provider value={revealChange}>
+        <RevealFileContext.Provider value={revealFile}>
         <ChatSessionPage
           sessionId={sessionId}
           history={history}
@@ -5289,6 +5324,7 @@ ${current}` : current || text));
           welcome={welcomeInfo}
           onPickStarter={pickStarter}
         />
+        </RevealFileContext.Provider>
         </RevealChangeContext.Provider>
         </ImageReplyContext.Provider>
         </ChatCwdContext.Provider>
@@ -5296,6 +5332,7 @@ ${current}` : current || text));
       <ChatCwdContext.Provider value={cwd ?? null}>
       <ImageReplyContext.Provider value={replyWithImage}>
       <RevealChangeContext.Provider value={revealChange}>
+      <RevealFileContext.Provider value={revealFile}>
       <ChatActionsContext.Provider value={chatActions}>
       <EchoPhaseContext.Provider value={echoPhases}>
       <EchoActionsContext.Provider value={echoActions}>
@@ -5381,7 +5418,9 @@ ${current}` : current || text));
             {showHandoffNote && !hasEarlier && (
               <div className="chat-empty is-note">{t.chat.handoffContinued}</div>
             )}
-            <Transcript sessionId={sessionId} items={timelineItems} agent={transcriptAgent} activity={turnActivityOf(tone)} alive={history?.connected ?? false} foldTurns={foldTurns} />
+            <NewRowsContext.Provider value={newRows.id}>
+              <Transcript sessionId={sessionId} items={timelineItems} agent={transcriptAgent} activity={turnActivityOf(tone)} alive={history?.connected ?? false} foldTurns={foldTurns} />
+            </NewRowsContext.Provider>
             {/* 上翻后回到底部的悬浮出口：sticky 钉在滚动视口底缘，贴底时不渲染。
                 附带未读计数——用户据此判断「值不值得现在跳下去」。 */}
             {!atBottom && (
@@ -5412,8 +5451,9 @@ ${current}` : current || text));
         {!loading && sessionId !== 0 && backgroundOnly && (
           <div className="chat-running is-background">
             <div className="chat-running-line">
-              <SnakeSpinner />
-              <span className="chat-running-verb">{t.chat.backgroundOnlyRunning}</span>
+              {/* 只剩后台命令时不转圈：模型没在干活，转圈就是 11-17 用户嫌的「一直在工作」。 */}
+              {!shellOnly && <SnakeSpinner />}
+              <span className="chat-running-verb">{shellOnly ? t.chat.backgroundShellOnlyRunning : t.chat.backgroundOnlyRunning}</span>
             </div>
           </div>
         )}
@@ -5497,6 +5537,7 @@ ${current}` : current || text));
       </EchoActionsContext.Provider>
       </EchoPhaseContext.Provider>
       </ChatActionsContext.Provider>
+      </RevealFileContext.Provider>
       </RevealChangeContext.Provider>
       </ImageReplyContext.Provider>
       </ChatCwdContext.Provider>
@@ -5703,6 +5744,7 @@ ${current}` : current || text));
           live={sessionId < 0 || !!history?.ptyManaged}
           resumeOptions={resumeOptions}
           continueInChat={supportsChat && sessionId > 0 ? { busy: continuingInChat, run: () => void runContinueInChat() } : undefined}
+          backgroundNote={!loading && backgroundOnly ? (shellOnly ? t.chat.backgroundShellOnlyRunning : t.chat.backgroundOnlyRunning) : null}
         />
       )}
       {terminalMounted && (
@@ -5766,6 +5808,15 @@ ${current}` : current || text));
             findRef={terminalFindRef}
           />
           </Suspense>
+          {/* 主回合停了、后台还有活：终端画面里 CLI 只剩空闲提示符，看上去像卡死了（2026-12-05 用户实拍）。
+              对话时间线末尾的同一句提示在终端视图里看不到，这里在终端下方补一条细状态行：静态点、不计时，
+              不盖住终端内容；标题栏刻意不放运行徽标，所以不挪到那里。 */}
+          {view === "terminal" && !loading && sessionId !== 0 && backgroundOnly && (
+            <div className="chat-terminal-status" role="status">
+              <span className="chat-terminal-status-dot" aria-hidden="true" />
+              <span>{shellOnly ? t.chat.backgroundShellOnlyRunning : t.chat.backgroundOnlyRunning}</span>
+            </div>
+          )}
         </div>
       )}
       {/* Kimi ChatDock：workbar pill + 向上弹出的面板 + composer，整体作为底部 dock。 */}

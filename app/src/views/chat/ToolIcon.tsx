@@ -4,7 +4,7 @@ import type { Dict } from "../../i18n/zh";
 import type { ToolKind } from "../../generated/contracts/ToolKind";
 import { Icon } from "../../icons/Icon";
 import { icGlobe, icPencil, icSearch, icTerminal } from "../../icons/glyphs";
-import { icAgents, icFile, icImage, icList } from "../../icons/glyphs.chat";
+import { icAgents, icFile, icImage, icList, icPlug } from "../../icons/glyphs.chat";
 
 /// 工具的语义类别。它由后端各家插件按自己的工具名表给出（ChatItem 的 `kind`），这里只消费：
 /// 前端不看工具名去猜类别。此前按名字子串猜，规则是照 Claude 的命名调的，当时 gemini 的
@@ -48,17 +48,35 @@ const OTHER_GLYPH: Record<string, typeof icSearch> = {
   browser_emulate: icGlobe,
 };
 
-/// 工具行图标：先看类别；未归类的再看收录表；回执里带图（任何 MCP 截图工具）用图片图标；其余是终端。
+/// 工具行图标：先看类别；未归类的再看收录表；回执里带图（任何 MCP 截图工具）用图片图标；
+/// 其余 MCP 工具是插头（原先落到终端图标，一行调外部服务顶着 >_，和命令行分不开）；剩下的才是终端。
 export function toolGlyph(kind: ToolKind, name: string, hasImage: boolean): typeof icSearch {
   const byKind = KIND_GLYPH[kind];
   if (byKind) return byKind;
   if (kind === "other") {
-    const segment = /^mcp__.+?__(.+)$/.exec(name)?.[1] ?? name;
-    const listed = OTHER_GLYPH[segment];
+    const mcp = /^mcp__.+?__(.+)$/.exec(name);
+    const listed = OTHER_GLYPH[mcp?.[1] ?? name];
     if (listed) return listed;
     if (hasImage) return icImage;
+    if (mcp) return icPlug;
   }
   return icTerminal;
+}
+
+/// 折叠摘要的计数类别：在工具类别之外，从「其他」里再分出浏览器与集成，各自成句。
+export type ToolTally = ToolKind | "browser" | "mcp";
+
+/// 未归类的工具里，Meowo 自己的浏览器工具算「浏览器」，第三方 MCP 工具算「集成」；其余照工具类别。
+/// Meowo 自己的其它 MCP 工具（通知、发图、表单）是本应用的功能，不算外部集成，仍归「其他」。
+/// 同 toolGlyph 按原名精确查表，不按子串猜类别。
+export function toolTally(kind: ToolKind, name: string): ToolTally {
+  if (kind !== "other") return kind;
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
+  const segment = mcp?.[2] ?? name;
+  // 网页截图换了图片图标，但仍是面板浏览器的一步：按名字前缀归「浏览器」，不落进「其他」。
+  if (OTHER_GLYPH[segment] === icGlobe || segment.startsWith("browser_")) return "browser";
+  if (mcp && mcp[1] !== "meowo") return "mcp";
+  return kind;
 }
 
 /// 按工具类别分图标：搜索 / 读文件 / 改文件 / 网络 / 子任务 / 待办 / 图片，其余用终端图标。

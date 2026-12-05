@@ -63,15 +63,18 @@ describe("islandCounts / islandTone", () => {
       mk({ connected: false }),
       mk({ archived: true }),
     ]);
-    expect(counts).toEqual({ pending: 1, error: 1, running: 2, waiting: 1 });
+    expect(counts).toEqual({ pending: 1, error: 1, running: 2, background: 0, waiting: 1 });
   });
 
   it("整体情绪：出错 > 待处理 > 在跑 > 等待输入 > 闲着", () => {
-    expect(islandTone({ pending: 1, error: 1, running: 1, waiting: 1 })).toBe("error");
-    expect(islandTone({ pending: 1, error: 0, running: 3, waiting: 0 })).toBe("pending");
-    expect(islandTone({ pending: 0, error: 0, running: 1, waiting: 2 })).toBe("running");
-    expect(islandTone({ pending: 0, error: 0, running: 0, waiting: 2 })).toBe("waiting");
-    expect(islandTone({ pending: 0, error: 0, running: 0, waiting: 0 })).toBe("idle");
+    expect(islandTone({ pending: 1, error: 1, running: 1, background: 0, waiting: 1 })).toBe("error");
+    expect(islandTone({ pending: 1, error: 0, running: 3, background: 0, waiting: 0 })).toBe("pending");
+    expect(islandTone({ pending: 0, error: 0, running: 1, background: 0, waiting: 2 })).toBe("running");
+    expect(islandTone({ pending: 0, error: 0, running: 0, background: 0, waiting: 2 })).toBe("waiting");
+    expect(islandTone({ pending: 0, error: 0, running: 0, background: 0, waiting: 0 })).toBe("idle");
+    // 只剩后台命令：眼睛没有静态的「在跑」神态，按等待输入画（不转圈、不闪光）。
+    expect(islandTone({ pending: 0, error: 0, running: 0, background: 1, waiting: 0 })).toBe("waiting");
+    expect(islandTone({ pending: 0, error: 0, running: 1, background: 1, waiting: 0 })).toBe("running");
   });
 });
 

@@ -152,7 +152,7 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
   // collectSubagentReceipts——与标题栏进度面板同一份。没有回执 = 派出去了还没回来 = 在跑。
   // 每轮全量重扫:O(n) 的纯 Map 构建很便宜,贵的是按块生成 JSX——那部分走下面的缓存。
   // results：调用与回执按整份时间线配对，与委派结局同一趟扫描建出来。
-  const { outcomes, settledAt, finishedTs, results } = collectSubagentReceipts(items);
+  const { outcomes, settledAt, finishedTs, results, conclusions } = collectSubagentReceipts(items);
   const cacheRef = useRef<BlockCache | null>(null);
   const cache = cacheRef.current;
   // 实时追加的条目渐显一次（U6，判法见 enterMotion）。放在提交后的 layout effect 里比对：
@@ -330,6 +330,7 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
             outcome={outcomes.get(entry.id)}
             settled={settledAt.has(entry.id)}
             finishedAt={finishedTs.get(entry.id) ?? null}
+            conclusion={conclusions.get(entry.id) ?? null}
           />);
           cursor += 1;
           continue;
@@ -407,7 +408,7 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
       // 收在过程块里的子任务另画一份：过程块收着（运行中也收着）时露在组头下面，回合折叠收起时露在栏外。
       const asides = delegations.map((entry) => (
         <TurnLiveContext.Provider key={`keep-${entry.id}`} value={blockActivity}>
-          <SubagentBlock sessionId={sessionId} item={entry} outcome={outcomes.get(entry.id)} settled={settledAt.has(entry.id)} finishedAt={finishedTs.get(entry.id) ?? null} />
+          <SubagentBlock sessionId={sessionId} item={entry} outcome={outcomes.get(entry.id)} settled={settledAt.has(entry.id)} finishedAt={finishedTs.get(entry.id) ?? null} conclusion={conclusions.get(entry.id) ?? null} />
         </TurnLiveContext.Provider>
       ));
       for (const alt of asides) record.lifts.push({ at: record.nodes.length, kind: "keep", alt });
@@ -583,7 +584,9 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
       nodes.push(...full);
     } else {
       const outside = [...shown, ...sortDeliverables(cards, (entry) => entry.rank).map((entry) => entry.node)];
-      nodes.push(<ReplyFold key={`reply-${last.fold.id}`} id={last.fold.id} durationMs={last.fold.durationMs} outside={outside}>{full}</ReplyFold>);
+      // 收起时看不见的节点：消息节点的 key 就是条目 id，离开期间的第一条新消息藏在里面时线画在折叠栏上方。
+      const markIds = full.filter((node) => !outside.includes(node)).map((node) => String(node.key));
+      nodes.push(<ReplyFold key={`reply-${last.fold.id}`} id={last.fold.id} durationMs={last.fold.durationMs} outside={outside} markIds={markIds}>{full}</ReplyFold>);
     }
     nodes.push(...last.nodes.slice(last.bodyEnd));
     at = end;

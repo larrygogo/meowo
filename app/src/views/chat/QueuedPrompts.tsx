@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { Icon, type Glyph } from "../../icons/Icon";
-import { icClose, icPencil, icRefreshCw } from "../../icons/glyphs";
-import { icArrowUp, icGrip, icPaperclip, icUndo } from "../../icons/glyphs.chat";
-import { promptQueueCancel, promptQueueEdit, promptQueueFinish, promptQueueReorder, type QueueDraftDto, type QueuedPromptDto } from "../../api";
+import { icChevronDown, icClose, icPencil, icRefreshCw, icTrash } from "../../icons/glyphs";
+import { icArrowUp, icChevronUp, icGrip, icPaperclip, icUndo } from "../../icons/glyphs.chat";
+import { promptQueueCancel, promptQueueEdit, promptQueueFinish, promptQueueRelease, promptQueueReorder, type QueueDraftDto, type QueuedPromptDto } from "../../api";
 import { useT } from "../../i18n";
 import type { Attachment } from "./drafts";
 import { busyProps } from "../../busyButton";
@@ -54,6 +54,10 @@ export function QueuedPrompts({
   const [editing, setEditing] = useState<number | null>(null);
   const [draft, setDraft] = useState<QueueDraftDto | null>(null);
   const [dismissing, setDismissing] = useState<number | null>(null);
+  // 排多条时整块可折叠。只记在组件里、换会话就展开：排队是临时的，收起后忘了展开会以为消息丢了。
+  const [expanded, setExpanded] = useState(true);
+  const [clearing, setClearing] = useState(false);
+  useEffect(() => { setExpanded(true); }, [sessionId]);
   const stackRef = useRef<HTMLElement>(null);
   const touch = useRef<{ pointerId: number; id: number; x: number; y: number; startY: number; moved: boolean; target: { id: number; after: boolean } | null } | null>(null);
   const frame = useRef<number | null>(null);
@@ -205,6 +209,44 @@ export function QueuedPrompts({
     endDrag();
   };
 
+  // 全部继续：复用单条发送钮的路径（onDeliver 先把扣下的整批放回等待，再领队首发出），其余几条由回合结束后的
+  // 自动续发按原顺序一条条领走。不在这里逐条发：几条一起交出去会抢在同一回合里，顺序也无法保证。
+  const resumeAll = async () => {
+    const first = items.find((item) => waiting(item));
+    if (!first) return;
+    try {
+      // 队首若是放回过的 held、后面还有扣下的，单条发送路径不会放行后面那些，先整批放回。
+      if (first.state !== "paused" && items.some((item) => item.state === "paused")) await promptQueueRelease(sessionId);
+    } catch (error) {
+      onError(error);
+      onChanged();
+      return;
+    }
+    onDeliver(first);
+  };
+  // 全部清空：逐条走单条取消的接口（后端只认得一条条撤），只撤还在等的。投递中、失败的另有自己的收尾按钮。
+  // 删的是用户自己的输入，不弹确认。
+  const clearAll = async () => {
+    if (clearing) return;
+    setClearing(true);
+    let refused = false;
+    try {
+      for (const id of heldIds) {
+        if (!await promptQueueCancel(sessionId, id)) refused = true;
+      }
+      if (refused) onError("queue/not_cancellable");
+    } catch (error) {
+      onError(error);
+    } finally {
+      setClearing(false);
+      onChanged();
+    }
+  };
+  const foldable = items.length > 1;
+  const showRows = !foldable || expanded;
+  const headText = heldCount === 0 ? t.chat.queueCountHead(items.length)
+    : heldByStop ? t.chat.queueHeldByStopHead(heldCount) : t.chat.queueHeldHead(heldCount);
+
   const tool = (label: string, glyph: Glyph, props: { "aria-disabled"?: true; onClick: (event: MouseEvent<HTMLButtonElement>) => void }, tip = label) => (
     <button type="button" className="chat-queue-tool" aria-label={label} data-tip={tip} {...props}>
       <Icon glyph={glyph} size={14} />
@@ -213,8 +255,24 @@ export function QueuedPrompts({
 
   return <section ref={stackRef} className="chat-queued-stack chat-prompt-queue" aria-label={t.chat.queueLabel}>
     {/* 只数还会自动发出的；投递失败的不会自己走，不算进「结束后发送」。 */}
-    {heldCount > 0 && <div className="chat-queued-head"><span>{heldByStop ? t.chat.queueHeldByStopHead(heldCount) : t.chat.queueHeldHead(heldCount)}</span></div>}
-    {items.map((item) => <div
+    {(heldCount > 0 || foldable) && <div className="chat-queued-head chat-queue-head">
+      {foldable ? <button
+        type="button"
+        className="chat-queue-fold"
+        aria-expanded={expanded}
+        data-tip={expanded ? t.chat.queueFold : t.chat.queueUnfold}
+        onClick={() => setExpanded(!expanded)}
+      ><span>{headText}</span><Icon glyph={expanded ? icChevronUp : icChevronDown} size={12} /></button> : <span>{headText}</span>}
+      {heldByStop && heldCount > 0 && <>
+        <button type="button" className="chat-queue-head-action btn-secondary" {...busyProps(busy || clearing, () => void clearAll())}>
+          <Icon glyph={icTrash} size={12} />{t.chat.queueClearAll}
+        </button>
+        <button type="button" className="chat-queue-head-action btn-primary" {...busyProps(busy || clearing, () => void resumeAll())}>
+          <Icon glyph={icArrowUp} size={12} />{t.chat.queueResumeAll}
+        </button>
+      </>}
+    </div>}
+    {showRows && items.map((item) => <div
       key={item.id}
       data-queue-id={item.id}
       data-queue-held={waiting(item)}

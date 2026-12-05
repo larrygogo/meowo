@@ -45,6 +45,28 @@ describe("日志条目 → 工具卡入参", () => {
     expect(journalToChatItems([plain]).some((entry) => entry.type === "tool_result")).toBe(false);
   });
 
+  // 2026-12-05 手机实拍：后台命令还在跑，工具行写着「已中断」——条目 running、没有回执，被当成回合停了没结果。
+  it("后台命令：标了 background 的在跑调用给启动回执、记成在后台跑，和 journalToChatItems 一致；流式输出中的命令不算", () => {
+    const item: JournalItem = {
+      id: "claude:tool:toolu_01KyecK9pugXuf7KM1hEigaQ", ord: 1, seq: 1, turnId: "t", createdAt: 1_000, updatedAt: 2_000,
+      body: { kind: "tool_call", name: "Bash", toolKind: "run", title: "sleep 180",
+        detail: { kind: "command", command: "sleep 180", description: "起一个后台命令" },
+        output: "Command running in background with ID: bkprcziwu.", state: "running", background: true },
+    } as JournalItem;
+    const result = journalToolStep(item)?.result;
+    expect(result).toMatchObject({ background: true, is_error: false, subagent: { running: 1, completed: 0, failed: 0 } });
+    const { background: _background, ...rest } = result!;
+    expect(rest).toEqual(strip(journalToChatItems([item]).find((entry) => entry.type === "tool_result")!));
+    // Codex 的命令在跑时输出一段段流进来，没有 background：照旧没有回执。
+    const streaming = { ...item, body: { ...item.body, background: undefined } } as JournalItem;
+    expect(journalToolStep(streaming)?.result).toBeUndefined();
+    expect(journalToChatItems([streaming]).some((entry) => entry.type === "tool_result")).toBe(false);
+    // 结局通知回来：条目定稿、标记撤掉，就是一条普通的已完成命令。
+    const done = { ...item, body: { ...item.body, state: "completed", background: undefined } } as JournalItem;
+    expect(journalToolStep(done)?.result).toMatchObject({ is_error: false });
+    expect(journalToolStep(done)?.result?.background).toBeUndefined();
+  });
+
   it("工具状态：在跑没有回执，失败、中断、退出码照实带上", () => {
     const byId = new Map(journalSampleItems().map((item) => [item.id, journalToolStep(item)]));
     expect(byId.get("c7")?.result).toBeUndefined();

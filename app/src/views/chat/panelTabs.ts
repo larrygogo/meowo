@@ -32,7 +32,8 @@ export type PanelState = {
   reveal?: PanelReveal | null;
 };
 
-export type PanelReveal = { tab: "diff" | "files"; path: string; nonce: number };
+/** line：对话里点的是带行号的路径（`a.ts:42`）时，「文件」打开后滚到这一行并标出来；没有就只打开。 */
+export type PanelReveal = { tab: "diff" | "files"; path: string; nonce: number; line?: number | null };
 
 export const EMPTY_PANEL: PanelState = { tabs: [], active: null, visible: false, expanded: false };
 
@@ -60,9 +61,9 @@ export function openSingleton(state: PanelState, type: "diff" | "files" | "lead"
 let revealSeq = 0;
 /** 打开「更改」/「文件」并要求定位到 path（绝对路径）。面板收起着也一并展开。
  *  nonce 每次都换：同一个文件连点两次（中间用户在面板里点去了别处）也要再定位一次。 */
-export function revealIn(state: PanelState, tab: "diff" | "files", path: string): PanelState {
+export function revealIn(state: PanelState, tab: "diff" | "files", path: string, line: number | null = null): PanelState {
   revealSeq += 1;
-  return { ...openSingleton(state, tab), reveal: { tab, path, nonce: revealSeq } };
+  return { ...openSingleton(state, tab), reveal: { tab, path, nonce: revealSeq, line } };
 }
 
 /** 页签处理完定位请求。只清自己处理的那一个：处理期间又来了新的点击，不能被一起清掉。 */

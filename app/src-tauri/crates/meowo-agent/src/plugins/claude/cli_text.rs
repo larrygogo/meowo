@@ -7,6 +7,13 @@
 use crate::cli_text::CliTextDep as D;
 
 pub(super) static DEPS: &[D] = &[
+    // ── 记录格式：Stop hook 负载里的在途后台清单（telemetry.rs 的 stop_background_inventory）──
+    D::record(
+        "record:stop-hook-background-tasks",
+        "background_tasks",
+        "background_tasks:P(re()).optional().describe('In-flight background work (running/pending + backgrounded) registered in this session. Lets hooks distinguish \"session is done\" from \"session is paused waiting for background work to wake it\". Empty array when nothing is in flight.')",
+        "2.1.337 程序文件里 Stop hook 输入 schema 的这一段原文（2026-12-05，还没抓到真实 hook 负载）；构造清单的函数每项给 {id,type,status,description}，local_bash 另带 command、local_agent 另带 agent_type",
+    ),
     // ── 记录格式：CC 给没跑完的调用补写的回执（transcript.rs 的 unfinished_receipt）──
     D::record(
         "record:tool-interrupted-session-ended",

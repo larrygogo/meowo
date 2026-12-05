@@ -101,3 +101,46 @@ describe("对话会话页的换会话重置", () => {
     expect(api.followRef.current).toBe(true);
   });
 });
+
+// 回到会话停在「新消息」分隔线（newRows.tsx）：revealAt 只带原本跟着最新消息的人。
+describe("revealAt：停到新消息分隔线", () => {
+  const marker = (scroll: HTMLElement, top: number) => {
+    const el = document.createElement("div");
+    scroll.appendChild(el);
+    el.getBoundingClientRect = () => ({ top, bottom: top + 20, left: 0, right: 0, width: 0, height: 20, x: 0, y: top, toJSON: () => ({}) });
+    scroll.getBoundingClientRect = () => ({ top: 0, bottom: 400, left: 0, right: 0, width: 0, height: 400, x: 0, y: 0, toJSON: () => ({}) });
+    return el;
+  };
+
+  it("跟着最新消息：停到线上方一点，「回到最新」出现、未读数是线下面的条数", () => {
+    const view = render(<Harness items={[say("a1"), say("a2"), say("a3"), say("a4")]} />);
+    const scroll = view.getByTestId("scroll");
+    geometry(scroll, { scrollHeight: 3000, clientHeight: 400, scrollTop: 0 });
+    const line = marker(scroll, 1200);
+    act(() => { api.revealAt(line, 3); });
+    expect(scroll.scrollTop).toBe(1188);
+    expect(api.followRef.current).toBe(false);
+    expect(view.getByRole("button").textContent).toBe("回到最新 3");
+  });
+
+  it("新内容一屏放得下（线离底部很近）：照旧停在底部", () => {
+    const view = render(<Harness items={[say("a1")]} />);
+    const scroll = view.getByTestId("scroll");
+    geometry(scroll, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
+    const line = marker(scroll, 650 - 600);
+    act(() => { api.revealAt(line, 1); });
+    expect(scroll.scrollTop).toBe(600);
+    expect(api.followRef.current).toBe(true);
+  });
+
+  it("已经上翻在看别处：不动", () => {
+    const view = render(<Harness items={[say("a1")]} />);
+    const scroll = view.getByTestId("scroll");
+    geometry(scroll, { scrollHeight: 3000, clientHeight: 400, scrollTop: 100 });
+    act(() => { scroll.dispatchEvent(new Event("scroll", { bubbles: true })); });
+    expect(api.followRef.current).toBe(false);
+    const line = marker(scroll, 1500);
+    act(() => { api.revealAt(line, 1); });
+    expect(scroll.scrollTop).toBe(100);
+  });
+});

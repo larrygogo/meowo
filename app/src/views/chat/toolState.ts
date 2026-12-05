@@ -41,7 +41,9 @@ export function turnActivityOf(tone: SessionTone): TurnActivity {
   return "idle";
 }
 
-export function toolRunState(result: ToolOutcome | undefined, live: TurnActivity): ToolRunState {
+export function toolRunState(result: ToolOutcome | undefined, live: TurnActivity, alive = true): ToolRunState {
+  // 转到后台跑的命令：回合早停了也还在跑，只看会话进程还在不在（同停靠栏后台任务的口径）。
+  if (result?.background) return alive ? "running" : "interrupted";
   if (result) return result.interrupted ? "interrupted" : result.is_error ? "error" : "done";
   if (live === "running") return "running";
   if (live === "waiting") return "waiting";
@@ -49,7 +51,7 @@ export function toolRunState(result: ToolOutcome | undefined, live: TurnActivity
 }
 
 export function useToolRunState(result: ToolOutcome | undefined): ToolRunState {
-  return toolRunState(result, useContext(TurnLiveContext));
+  return toolRunState(result, useContext(TurnLiveContext), useContext(SessionAliveContext));
 }
 
 /// 当前回合从哪条之后算起。回合边界只认记录里的显式信号，不靠「后面又出现了一条用户消息」反推：

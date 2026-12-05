@@ -79,12 +79,16 @@ export function collectSubagentReceipts(items: ChatItem[]): {
   /** 各委派**这一轮**开跑的时刻：最近一次从「没在跑」变成「在跑」的那条回执（启动回执，或
    *  SendMessage 续上的回执）的时间戳。子任务面板的运行时长从这里算——续上的子代理按本轮计。 */
   runningSince: Map<string, string | null>;
+  /** 各委派结束时交回的结论：归到它名下的最后一条「不在跑」的回执正文（失败时就是报错）。
+   *  启动回执（running>0）只说「派出去了」，不算；被叫停的没有结论。子任务块展开时先给它看。 */
+  conclusions: Map<string, string>;
 } {
   const outcomes = new Map<string, SubagentOutcome>();
   const settledAt = new Map<string, number>();
   const finishedTs = new Map<string, string | null>();
   const results = new Map<string, Extract<ChatItem, { type: "tool_result" }>>();
   const runningSince = new Map<string, string | null>();
+  const conclusions = new Map<string, string>();
   const taskOwner = new Map<string, string>();
   items.forEach((item, index) => {
     if (item.type !== "tool_result" || !item.tool_use_id) return;
@@ -101,10 +105,13 @@ export function collectSubagentReceipts(items: ChatItem[]): {
     }
     if (sub.running > 0 && !((outcomes.get(owner)?.running ?? 0) > 0)) runningSince.set(owner, item.timestamp ?? null);
     outcomes.set(owner, sub);
+    // 取最后一条：claude 同步委派先回一条「报告另行送达」的说明，真正的报告随后以子代理回报的合成回执到达。
+    if (sub.running === 0 && !sub.interrupted && item.text.trim()) conclusions.set(owner, item.text);
+    else if (sub.running > 0 || sub.interrupted) conclusions.delete(owner);
     if (owner !== item.tool_use_id) {
       settledAt.set(owner, index);
       finishedTs.set(owner, item.timestamp ?? null);
     }
   });
-  return { outcomes, settledAt, finishedTs, results, runningSince };
+  return { outcomes, settledAt, finishedTs, results, runningSince, conclusions };
 }

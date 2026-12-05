@@ -4,9 +4,9 @@
 // 两种会话共用；终端会话的主区域不经过这里。
 // 渲染成片段挂在 .chat-main 下：卡片区的尺寸变量写在 overlay 的父容器上（useOverlayMetrics）。
 
-import { useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
 import { COMPACTING_ACTIVITY } from "../../activity";
-import { agentName as apiAgentName, clearChatContext, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
+import { agentName as apiAgentName, clearChatContext, historyTone, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
 import { busyProps } from "../../busyButton";
 import { formatBackendError } from "../../i18n/errors";
 import { useT } from "../../i18n";
@@ -31,12 +31,13 @@ import { SessionAliveContext, turnActivityOf } from "../chat/toolState";
 import { TranscriptSearch } from "../chat/TranscriptSearch";
 import { useOverlayMetrics } from "../chat/useOverlayMetrics";
 import { ANCHOR_PX, useStickToBottom } from "../chat/useStickToBottom";
+import { NewRowsContext, useNewRowsMarker } from "../chat/newRows";
 import { UserMessageNav } from "../chat/UserMessageNav";
 import { ChevronDownIcon } from "../sticker/icons";
 import { ChatComposer, type ComposerDraft } from "./ChatComposer";
 import { ChatSettingsBar } from "./ChatSettingsBar";
 import {
-  journalContentCount, journalDockFacts, journalHasOutput, journalLastUserAt, journalLiveTool, journalNavEntries,
+  journalContentCount, journalCountsAsUnseen, journalDockFacts, journalHasOutput, journalLastUserAt, journalLiveTool, journalNavEntries,
   journalPromptHistory, journalShowsAnything,
 } from "./journalFacts";
 import { JournalTranscript } from "./JournalTranscript";
@@ -105,6 +106,8 @@ type Props = {
 };
 
 /** 还没有日志时的空列表：引用固定，滚动跟随不至于每次渲染都当成换了内容。 */
+const journalRowId = (item: JournalItem) => item.id;
+const journalRowStamp = (item: JournalItem) => item.createdAt;
 const NO_JOURNAL: JournalItem[] = [];
 
 export function ChatSessionPage(props: Props) {
@@ -299,9 +302,14 @@ export function ChatSessionPage(props: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const contentCount = useMemo(() => journalContentCount(entries), [entries]);
-  const { followRef, touchingRef, atBottom, setAtBottom, onScroll, jumpToLatest, resetForSession, unseenCount } =
+  const { followRef, touchingRef, atBottom, setAtBottom, onScroll, jumpToLatest, resetForSession, revealAt, unseenCount } =
     useStickToBottom({ scrollRef, visible: active, timelineItems: entries, contentCount });
-  useEffect(() => { resetForSession(); }, [sessionId, resetForSession]);
+  // layout 而不是普通 effect：下面的「新消息」分隔线要在复位之后才把视口停到线上，普通 effect 晚于它，
+  // 会把刚停好的位置重新打开跟随、钉回底部。
+  useLayoutEffect(() => { resetForSession(); }, [sessionId, resetForSession]);
+  // 离开期间的新消息：回来停在第一条上并画分隔线（chat/newRows.tsx），口径同未读数。
+  const rowsView = useMemo(() => ({ items: entries, idOf: journalRowId, counts: journalCountsAsUnseen, stampOf: journalRowStamp }), [entries]);
+  const newRows = useNewRowsMarker({ memoryKey: `chat:${sessionId}`, view: rowsView, visible: active, scrollRef, reveal: revealAt });
   useOverlayMetrics({ overlayRef, scrollRef, followRef, touchingRef });
 
   // 加载更早：顶部哨兵滚到离顶不到 200px 自动翻一页（人已离开底部时），按钮兜底。前插后保持当前看的那一行不动。
@@ -357,6 +365,12 @@ export function ChatSessionPage(props: Props) {
   const runningActivity = compacting ? null
     : liveTool ?? (history?.currentActivity ? runningActivityView(history.currentActivity, t.chat.compacting, t.chat.running) : null);
   const hasOutput = useMemo(() => journalHasOutput(entries), [entries]);
+  // 主回合停了、后台还有活（后台子代理，或只剩后台命令）：时间线末尾交代一句，口径同终端会话那条
+  // （ChatWindow 的 backgroundOnly / shellOnly）。此前对话会话页没有这一句，回合一停看上去就像全都结束了，
+  // 只能切去终端才看得出后台还在跑（2026-12-05 手机实拍）。
+  const sessionWideTone = historyTone(history);
+  const shellOnly = sessionWideTone === "background" && tone === "waiting";
+  const backgroundOnly = !running && ((sessionWideTone === "running" && tone === "waiting") || shellOnly);
   const runningSinceRef = useRef<number | null>(null);
   if (!running) runningSinceRef.current = null;
   else runningSinceRef.current ??= Date.now();
@@ -402,7 +416,9 @@ export function ChatSessionPage(props: Props) {
             </div>
           </>}
           <SessionAliveContext.Provider value={history?.connected ?? false}>
-            <JournalTranscript sessionId={sessionId} items={shown} activity={turnActivityOf(tone)} foldTurns={foldTurns} />
+            <NewRowsContext.Provider value={newRows.id}>
+              <JournalTranscript sessionId={sessionId} items={shown} activity={turnActivityOf(tone)} foldTurns={foldTurns} />
+            </NewRowsContext.Provider>
           </SessionAliveContext.Provider>
           {!atBottom && (
             <button type="button" className={"chat-jump-latest" + (running ? " is-running" : "")} onClick={jumpToLatest}>
@@ -421,6 +437,15 @@ export function ChatSessionPage(props: Props) {
             fallbackVerb={hasOutput ? t.chat.working : t.chat.requesting}
             activity={runningActivity}
           />
+        )}
+        {ready && backgroundOnly && (
+          <div className="chat-running is-background">
+            <div className="chat-running-line">
+              {/* 只剩后台命令时不转圈、不计时：模型没在干活。 */}
+              {!shellOnly && <SnakeSpinner />}
+              <span className="chat-running-verb">{shellOnly ? t.chat.backgroundShellOnlyRunning : t.chat.backgroundOnlyRunning}</span>
+            </div>
+          </div>
         )}
         <QueuedPrompts
           sessionId={sessionId}

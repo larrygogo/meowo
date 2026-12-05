@@ -10,7 +10,14 @@ const SETTINGS = [620, 460];
 // 点开外层才挂出里层（挂载要等一拍），所以点两遍，中间走一下时钟；每遍只点当时收着的。
 const OPEN_ONCE = ["eval", "document.querySelectorAll('.turn-fold:not(.is-open) > .turn-fold-head').forEach((b) => b.click())"];
 const OPEN_FOLDS = [OPEN_ONCE, ["tick", 50], OPEN_ONCE, ["tick", 50]];
-const MODEL_BTN = ".chat-compose .chat-model-select .chat-model-button";
+// 窗口失焦、期间轮询带回新消息、再回到前台（新消息分隔线，chat/newRows.tsx）。
+const AWAY = [
+  ["eval", "document.hasFocus = () => false; window.dispatchEvent(new Event('blur')); window.__visualAway = true"],
+  ["tick", 4500],
+  ["eval", "document.hasFocus = () => true; window.dispatchEvent(new Event('focus'))"],
+  ["tick", 300],
+];
+const MODEL_BTN =".chat-compose .chat-model-select .chat-model-button";
 // 设置窗里把「其他平台」那张卡 / 添加表单滚进视口。
 const FORGE_SCROLL = "document.querySelector('[data-testid=forge-accounts]')?.scrollIntoView({ block: 'start' })";
 const FORGE_ACTIONS_SCROLL = "document.querySelector('[data-testid=forge-device-start]')?.scrollIntoView({ block: 'end' })";
@@ -64,6 +71,10 @@ export const QA_SHOTS = [
   // ── 对话流里靠后端状态出现的东西（harness 见 qaFlow.ts）──
   // 子代理发回来的话（<agent-message>）：改前整段当用户气泡摊开（leader 2026-11-12 截图），改后是「子代理消息」块。
   // 它在 flow-states 的中段偏下，滚到它露出来再拍。
+  // 离开期间来了新消息：窗口失焦 → 轮询带回几条（fixtures.ts 的 withAwayItems）→ 回到前台，停在「新消息」分隔线上。
+  // reasoning：再点开那段 40 行的思考，看展开后限高 320px、框内滚动。
+  { name: "qa-new-rows", scene: "chat", sel: ".chat-new-rows", langs: ["zh", "en"], steps: AWAY },
+  { name: "qa-reasoning-cap", scene: "chat", sel: ".chat-reasoning[open]", steps: [...AWAY, ...OPEN_FOLDS, ["click", ".chat-reasoning[data-enter-id='away-r1'] > summary"], ["eval", "document.querySelector('.chat-reasoning[open]').scrollIntoView({ block: 'center' })"]] },
   { name: "qa-agent-msg", scene: "flow-states", sel: ".chat-crossmsg", langs: ["zh", "en"], steps: [["eval", "(() => { const t0 = performance.now(); const id = setInterval(() => { const el = [...document.querySelectorAll('.chat-crossmsg')].pop(); el && el.scrollIntoView({ block: 'center' }); if (performance.now() - t0 > 1200) clearInterval(id); }, 100); })()"], ["tick", 1500]] },
   // Lead hook 与用户正文同条落盘：正文仍是气泡，hook 收成下面的系统记录（实拍 IMG_2252）。
   { name: "qa-mixed-user", scene: "flow-mixed-user", size: W620, sel: ".chat-user-bubble" },
@@ -88,6 +99,8 @@ export const QA_SHOTS = [
   // 重试行从终端画面里认：先切到终端页让画面落进来，再切回对话页（3 秒内都算新鲜）。
   { name: "qa-api-stalled", scene: "flow-api-stalled", sel: ".chat-running-verb.is-retry", steps: [["tick", 600], ["key", "Control+2"], ["tick", 900], ["key", "Control+1"], ["tick", 300]] },
   { name: "qa-queued-edit", scene: "flow-queued", sel: ".chat-queue-edit", steps: [["click", ".chat-prompt-queue .chat-queue-tool[aria-label=\"编辑\"] >> nth=0"]] },
+  { name: "qa-queued-paused", scene: "flow-queued-paused", sel: ".chat-queue-head-action" },
+  { name: "qa-queued-folded", scene: "flow-queued-paused", sel: ".chat-queue-fold[aria-expanded=\"false\"]", steps: [["click", ".chat-queue-fold"]] },
   { name: "qa-m-queued", page: "mobile", scene: "mobile-queued", size: PHONE, sel: ".chat-queued-turn" },
   // 悬停第二条：拖拽手柄、发送钮、编辑与取消图标一起亮出来。
   { name: "qa-queued-hover", scene: "flow-queued", sel: ".chat-queue-grip", steps: [["hover", ".chat-prompt-queue .chat-queue-bubble >> nth=1"]] },
@@ -420,6 +433,8 @@ export const QA_SHOTS = [
   { name: "qa-m-list-hover", page: "mobile", scene: "mobile-list", size: PHONE, sel: ".remote-session-list", langs: ["en"] },
   // 目录已删除的会话：「已完成」列表多过一屏时卡片不许被压扁、标签不许压到下一张卡上（2026-11-18 手机实拍）；点开是只读门卡。
   { name: "qa-m-list-gone", page: "mobile", scene: "mobile-list-gone", size: PHONE, sel: ".chat-sidebar-gone", steps: [["click", ".chat-sidebar-tabs button >> nth=1"]], langs: ["zh", "en"] },
+  // 列表卡第二行「最后一句回复」：两行省略、Markdown 符号清掉、没有回复的卡不留空行。
+  { name: "qa-m-list-reply", page: "mobile", scene: "mobile-list-reply", size: PHONE, sel: ".chat-sidebar-reply", langs: ["zh", "en"] },
   { name: "qa-m-dir-gone", page: "mobile", scene: "mobile-dir-gone", size: PHONE, sel: "[data-testid=compose-dir-gone]", langs: ["zh", "en"] },
   { name: "qa-m-slash", page: "mobile", scene: "mobile-idle", size: PHONE, steps: [["type", TA, "/"]], sel: ".chat-sheet" },
   { name: "qa-m-at", page: "mobile", scene: "mobile-idle", size: PHONE, steps: [["type", TA, "@src"], ["tick", 400]], sel: "#chat-at-listbox" },

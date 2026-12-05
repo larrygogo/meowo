@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { zh } from "../../i18n/zh";
 import { en } from "../../i18n/en";
-import { fmtAgo } from "./helpers";
+import { cardTone, fmtAgo, match } from "./helpers";
+import type { Item } from "./types";
 
 // fmtAgo 走 Intl.RelativeTimeFormat（G-13）：按界面语言生成相对时间，不再手拼。
 describe("fmtAgo", () => {
@@ -32,5 +33,30 @@ describe("fmtAgo", () => {
 
   it("falls back to days beyond 24 hours instead of large hour counts", () => {
     expect(fmtAgo(now - 30 * 3_600_000, en)).not.toContain("hour");
+  });
+});
+
+describe("cardTone / match：只剩后台命令", () => {
+  const item = (extra: Record<string, unknown>) => ({
+    connected: true,
+    archived: false,
+    errored: false,
+    pending_review: null,
+    screen_state: "idle",
+    screen_assumed: false,
+    busy_subagents: 0,
+    busy_shells: 0,
+    session: { status: "waiting" },
+    ...extra,
+  }) as unknown as Item;
+
+  it("画成后台运行，归运行中 tab（与后端 tab_class 同组）", () => {
+    const shell = item({ busy_shells: 1 });
+    expect(cardTone(shell)).toBe("background");
+    expect(match("running", shell)).toBe(true);
+    expect(match("waiting", shell)).toBe(false);
+    // 有子任务就是运行中；什么都没有就是等待输入。
+    expect(cardTone(item({ busy_shells: 1, busy_subagents: 1 }))).toBe("running");
+    expect(cardTone(item({}))).toBe("waiting");
   });
 });

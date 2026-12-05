@@ -3,6 +3,7 @@ import { getSubagentTranscript, type ChatItem, type SubagentRun } from "../../ap
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { reduceChatEvents } from "../../chat/reducer";
+import { ChatMarkdown } from "../ChatMarkdown";
 import { TodoBadge } from "./TodoBadge";
 import { Transcript } from "./Transcript";
 import { durationText } from "./shared";
@@ -100,6 +101,8 @@ type SubagentBlockProps = {
   /// 最终回执的时间戳(TaskOutput 拉取的结局已按 task_id 归回)。与委派时刻相减得
   /// 执行时长;在跑时不用它,用滴答的当前时刻算已耗时。
   finishedAt?: string | null;
+  /// 结束时交回的结论（主链回执正文，见 collectSubagentReceipts 的 conclusions）。在跑时不用。
+  conclusion?: string | null;
 };
 
 export const SubagentBlock = memo(function SubagentBlock(props: SubagentBlockProps) {
@@ -113,7 +116,7 @@ function SubagentBranch({ memoryKey, children }: { memoryKey: string; children: 
   return <details className="chat-subagent-branch" {...useRememberedDetails(memoryKey)}>{children}</details>;
 }
 
-function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt }: SubagentBlockProps) {
+function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt, conclusion }: SubagentBlockProps) {
   const t = useT();
   // 所在回合此刻的活动态，与会话进程是否还活着（Transcript 注入）。
   const live = useContext(TurnLiveContext);
@@ -189,6 +192,9 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt }: Su
     return null;
   })();
   const isRunning = summary?.tone === "running";
+  // 在跑、被叫停的没有结论可给；回执正文为空也不占位。
+  const conclusionText = conclusion ? conclusionBody(conclusion) : "";
+  const showConclusion = !!conclusionText && settled !== false && !isRunning && summary?.tone !== "interrupted";
   const startMs = item.timestamp ? Date.parse(item.timestamp) : NaN;
   // 在跑时的已耗时滴答:定时器只为触发重渲染去取新的 Date.now(),结束/卸载即停,
   // 不给已完结的子任务留常驻定时器;没有委派时间戳时算不出时长,同样不起。
@@ -228,6 +234,15 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt }: Su
         {summary?.note && <span className="chat-subagent-note">{summary.note}</span>}
       </summary>
       <div className="chat-subagent-body">
+        {/* 已结束的先给结论：展开子任务多半是想知道它查出了什么，结论就在主链回执里、不用等侧车拉取；
+            过程（侧车时间线）排在下面。结论自己限高内滚，长报告不把过程挤出视野。 */}
+        {showConclusion && (
+          <div className="chat-subagent-conclusion" data-testid="subagent-conclusion">
+            <div className="chat-subagent-section">{t.chat.subagentConclusion}</div>
+            <div className="chat-subagent-conclusion-body chat-md"><ChatMarkdown text={conclusionText} /></div>
+          </div>
+        )}
+        {showConclusion && <div className="chat-subagent-section">{t.chat.subagentProcess}</div>}
         {loading && <div className="chat-subagent-hint">{t.chat.subagentLoading}</div>}
         {error && <div className="chat-subagent-hint is-error" role="alert">{error}</div>}
         {runs && (runs.length === 0
@@ -250,4 +265,17 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt }: Su
       </div>
     </details>
   );
+}
+
+/// 回执正文里给主 agent 看的机器字段不是结论，去掉再显示：
+/// - kimi 的子任务回执开头是 `agent_id: … status: … stop_reason: …` 几行，再一行 `[summary]`，之后才是报告（实拍回执）。
+/// - claude 的 Agent 回执末尾可能附 `agentId: …（续接用）` 一行和 `<usage>…</usage>` 用量块。
+/// 一律按行首锚定认：报告正文里引用到这些字样（比如在讲这段协议）时不能被误删。
+export function conclusionBody(raw: string): string {
+  let text = raw.replace(/\r\n/g, "\n");
+  const head = /^(?:[ \t]*(?:[a-z_]+:[^\n]*)?\n)+[ \t]*\[summary\][ \t]*\n/.exec(text);
+  if (head && /^[ \t]*agent_id:/.test(text)) text = text.slice(head[0].length);
+  text = text.replace(/\n[ \t]*<usage>[\s\S]*?<\/usage>[ \t]*$/, "");
+  text = text.replace(/\n[ \t]*agentId: [^\n]*$/, "");
+  return text.trim();
 }

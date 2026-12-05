@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type UIEvent } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type UIEvent } from "react";
+import { createPortal } from "react-dom";
 import { onSidebarAgentFilter, takePendingSidebarAgentFilter, type SidebarAgentFilter } from "./chat/sidebarAgentFilter";
 import { invoke } from "@tauri-apps/api/core";
 import { dropNeighbors, moveNextTo, orderKey, sidebarDirGroups, usePointerReorder, useSessionDrag, type DirGroup as SidebarDirGroup } from "./sidebarDrag";
@@ -9,6 +10,7 @@ import { confirmStopSession, getLiveSessionsPage, getSettings, moveSessionRank, 
 import { noteSessionMeta } from "./chat/historyCache";
 import { attentionTone } from "./chat/nextAttention";
 import { remoteUi } from "../remoteMode";
+import { replyPreviewText } from "./chat/replyPreview";
 import { useAgents } from "../useAgents";
 import { openSettings, openSettingsAt } from "../settingsNav";
 import { useBoardRefresh } from "../hooks/useBoardRefresh";
@@ -62,7 +64,8 @@ type SortMode = SidebarSortMode;
  *  定，对照 Kimi 的优先级，取代此前「出错排第一」）。组折起来时用户只剩这一个点可看,
  *  取组内最强的那个,否则「折叠即失明」。 */
 const TONE_RANK: Record<SessionTone, number> = {
-  pending: 4, error: 3, waiting: 2, running: 1, offline: 0, ended: 0,
+  // 后台运行排在运行中之后：组里有在干活的，组头点就该是呼吸的运行点。
+  pending: 4, error: 3, waiting: 2, running: 1, background: 0.5, offline: 0, ended: 0,
 };
 
 type DirGroup = SidebarDirGroup<LiveSession>;
@@ -200,6 +203,11 @@ function readFolded(): Set<string> {
  */
 export const ChatSidebar = memo(ChatSidebarImpl);
 
+/// 手机列表页把小节右侧的图标钮（全部折叠、视图与排序）挂到大标题那一行的右边，小节标题本身不出：
+/// 大标题已经写着「会话」，下面再来一行小字「会话」是重复（2026-12-05 用户要求）。
+/// 提供方给一个容器元素；为 null 时照旧画小节行（桌面、宽屏远程页）。
+export const SidebarHeaderSlot = createContext<HTMLElement | null>(null);
+
 // 标题 hover 滚动的动画/复位定时器按内层 span 记账（WeakMap，条目卸载自动回收）。
 // 为什么不用纯 CSS 动画 + mouseenter 挂类：悬停过程中浏览器会因 transform 移动了
 // 命中目标、「⋯」按钮显隐、轮询重渲染等补发 mouseleave/mouseenter 对，每次都重启
@@ -261,6 +269,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   onOpenSettings?: () => void;
 }) {
   const t = useT();
+  const headerSlot = useContext(SidebarHeaderSlot);
   // 悬停预取的延时：鼠标划过列表不该每条都读一遍，停留这么久才算「可能要点」。
   const prefetchTimerRef = useRef(0);
   useEffect(() => () => window.clearTimeout(prefetchTimerRef.current), []);
@@ -1076,7 +1085,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     // 对齐,不再出现「贴纸报错、侧栏亮绿点」)。offline/ended 不加点——图标置灰
     // (is-off)已表达「不活跃」,再叠一个灰点是噪声。
     const tone = liveSessionTone(item);
-    const showDot = tone === "running" || tone === "pending" || tone === "waiting" || tone === "error";
+    const showDot = tone === "running" || tone === "background" || tone === "pending" || tone === "waiting" || tone === "error";
     // 回合在跑、屏幕上却挂着自动重试（请求出错 / API 无响应）：与对话页运行条同一句话，
     // 点换成警示色——不是在正常干活（实拍 2026-11-18：TUI 红字等待重试，侧栏只是普通绿点）。
     const retry = tone === "running" ? item.screen_retry : null;
@@ -1087,6 +1096,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     const editing = editingId === item.session.id;
     // 目录已删的会话不挂（点进去也恢复不了，下面另有「目录已删除」）。
     const badgeCwd = item.cwd && !item.cwd_missing ? item.cwd : null;
+    // 只有手机列表卡显示，桌面不白算这段清洗。
+    const replyPreview = remoteUi() ? replyPreviewText(item.last_ai_text) : null;
     // 目录已删除（worktree 清理掉了、目录被手动删了）：不管按不按目录分组都要显示——点进去只能看历史。
     // 跟在目录名后面同一行（对照 Kimi / Linear：状态标签与次要信息同排），不单开第三行：
     // 第三行让这张卡比别的卡高一截，手机列表里还曾被压扁的卡片挤到下一张卡上（2026-11-18 实拍）。
@@ -1267,6 +1278,13 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
               {/* 按工作区分组、本行没有副行（不是 worktree）时，PR/CI 与改动数跟在标题末尾，不单开一行。 */}
               {groupMode === "dir" && !worktreeNameOf(item) && badgeCwd && <SidebarGitBadgeSlot store={gitBadges} cwd={badgeCwd} />}
             </span>
+          )}
+          {/* 手机列表卡：标题下一行淡色的「最后一句回复」，两行省略。手机上点进会话要整页切换，
+              不先看一眼就分不清哪条值得点。状态词已在右列，这里不再拼「状态 · 」，免得一张卡说两遍；
+              也不用 current_activity（原始工具串，用户嫌丑）。桌面侧栏窄、行密，不渲染（CSS 只在
+              手机列表里放出来，宽屏远程页的侧栏同桌面）。 */}
+          {!editing && replyPreview && (
+            <span className="chat-sidebar-reply" data-testid="sidebar-reply-preview">{replyPreview}</span>
           )}
           {/* 目录行 = 目录名 + 附加目录标(+N,与贴纸卡同款) + 最后活跃时间同排——前两者曾是
               纵排容器里的块级兄弟,+N 会掉到下一行(用户实拍)。按目录分组时目录名让位组头,但
@@ -1451,8 +1469,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
       </div>
       {/* 「会话」小节标题（对照 Kimi Code）：右侧两个小图标——全部折叠 / 展开（分组时才有）、
           视图与排序。 */}
-      <div className="chat-sidebar-section">
-        <span className="chat-sidebar-section-label">{workspacesView ? t.chat.sidebarWorkspaces : t.chat.sidebarTitle}</span>
+      {(() => {
+        const sectionButtons = <>
         {!workspacesView && groups && groups.length > 0 && (
           <button
             type="button"
@@ -1474,7 +1492,15 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
           onAdmin={onOpenAdmin}
           t={t}
         />}
-      </div>
+        </>;
+        if (headerSlot) return createPortal(<div className="chat-sidebar-section">{sectionButtons}</div>, headerSlot);
+        return (
+          <div className="chat-sidebar-section">
+            <span className="chat-sidebar-section-label">{workspacesView ? t.chat.sidebarWorkspaces : t.chat.sidebarTitle}</span>
+            {sectionButtons}
+          </div>
+        );
+      })()}
       {/* 工作区筛选生效时的标签（筛选从「工作空间」页签进入）：列表少了很多会话，界面上得有
           痕迹，也得有一键退出的地方（7C-5 的老问题，原先靠菜单钮上的小点）。 */}
       {dirFilter && !workspacesView && (

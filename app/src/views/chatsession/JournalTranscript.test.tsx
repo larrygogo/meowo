@@ -44,6 +44,33 @@ describe("对话会话的新时间线：每类条目都画出来", () => {
     expect(root.textContent).toContain("注册页校验");
   });
 
+  // 2026-12-05 手机实拍：主回合已停、后台命令还在跑，工具行写着「已中断」。
+  it("后台命令：回合停了、会话还活着时工具行是运行中；会话进程没了才是已中断", async () => {
+    const { SessionAliveContext } = await import("../chat/toolState");
+    const at = Date.now() - 60_000;
+    const items: JournalItem[] = [
+      { id: "turn:b", ord: 0, seq: 0, turnId: "b", createdAt: at, updatedAt: at + 5, body: { kind: "turn", turnId: "b", state: "completed", startedAt: at, completedAt: at + 5 } },
+      { id: "bu", ord: 1, seq: 1, turnId: "b", createdAt: at, updatedAt: at, body: { kind: "message", role: "user", text: "跑个后台命令", state: "completed" } },
+      { id: "bt", ord: 2, seq: 2, turnId: "b", createdAt: at + 1, updatedAt: at + 2,
+        body: { kind: "tool_call", name: "Bash", toolKind: "run", title: "sleep 180", detail: { kind: "command", command: "sleep 180", description: null },
+          output: "Command running in background with ID: bkprcziwu.", state: "running", background: true } },
+      { id: "bm", ord: 3, seq: 3, turnId: "b", createdAt: at + 3, updatedAt: at + 3, body: { kind: "message", role: "assistant", text: "起好了", state: "completed" } },
+    ];
+    const open = (root: HTMLElement) => {
+      for (let guard = 0; guard < 20; guard += 1) {
+        const closed = root.querySelector<HTMLElement>(".turn-fold:not(.is-open) > .turn-fold-head");
+        if (!closed) break;
+        fireEvent.click(closed);
+      }
+      return [...root.querySelectorAll("details.chat-tool[data-state]")].map((el) => el.getAttribute("data-state"));
+    };
+    const alive = render(<SessionAliveContext.Provider value><JournalTranscript sessionId={1} items={items} activity="idle" /></SessionAliveContext.Provider>).container;
+    expect(open(alive)).toEqual(["running"]);
+    cleanup();
+    const gone = render(<SessionAliveContext.Provider value={false}><JournalTranscript sessionId={1} items={items} activity="idle" /></SessionAliveContext.Provider>).container;
+    expect(open(gone)).toEqual(["interrupted"]);
+  });
+
   // redteam-f6-1 指出样例只有「完成」一种子代理结局；四种各来一条，结局标记要各自对上（终端会话同一组件，类名同）。
   it("子代理块：完成、失败、中断、在跑各有结局标记", () => {
     const at = Date.now() - 60_000;
