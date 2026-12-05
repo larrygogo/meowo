@@ -382,3 +382,31 @@ export function replySessions(lang: "zh" | "en"): unknown[] {
     return errored ? { ...one, errored: true } : one;
   });
 }
+
+/// 侧栏「在外部终端运行」分组（2026-12-05）：三条 Meowo 里的会话（在跑、等待输入、已结束）+ 三条在外部终端里跑的会话
+/// （一条在跑、一条等待输入、一条是 Claude Code 自己的后台会话——后者不给「继续」）。第一条是对话区打开的那条。
+export function externalSessions(lang: "zh" | "en"): unknown[] {
+  const zh = lang === "zh";
+  const rows: [string, string, "running" | "waiting" | "ended", boolean, boolean, "claude" | "codex" | "kimi"][] = zh
+    ? [
+      ["重构登录页表单校验", "web-app", "running", false, false, "claude"],
+      ["修支付回调的重复扣款", "billing", "waiting", false, false, "codex"],
+      ["补齐导出接口的单测", "api", "ended", false, false, "kimi"],
+      ["排查夜间构建失败", "infra", "running", true, false, "claude"],
+      ["给发布脚本加回滚", "deploy", "waiting", true, false, "codex"],
+      ["整理依赖升级清单", "web-app", "running", true, true, "claude"],
+    ]
+    : [
+      ["Refactor login form validation", "web-app", "running", false, false, "claude"],
+      ["Fix duplicate charge in payment callback", "billing", "waiting", false, false, "codex"],
+      ["Add tests for the export API", "api", "ended", false, false, "kimi"],
+      ["Investigate the nightly build failure", "infra", "running", true, false, "claude"],
+      ["Add rollback to the release script", "deploy", "waiting", true, false, "codex"],
+      ["Collect the dependency upgrade list", "web-app", "running", true, true, "claude"],
+    ];
+  return rows.map(([title, project, status, external, background, provider], i) => {
+    const one = makeSession({ title, project, status, connected: status !== "ended", agoMin: 2 + i * 11, provider });
+    one.session.id = i === 0 ? CHAT_SESSION_ID : 400 + i;
+    return { ...one, external, background };
+  });
+}

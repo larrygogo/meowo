@@ -32,6 +32,7 @@ import { FLOATING_HOST, isMac, type IslandHost } from "./platform";
 import { reconcileRows, sameRefs, type RowCache as SharedRowCache } from "./rowCache";
 import { reconcilePendings, type PendingRegistry } from "./views/sticker/pending";
 import { pushEscLayer } from "./escLayers";
+import { isExternalSession } from "./externalSessions";
 import {
   initStickerWindowState,
   updateStickerWindowState,
@@ -155,6 +156,9 @@ export function App() {
   // 故独立于分页 items 单独加载（按状态查，覆盖旧但仍连接的会话，不受 tab/分页窗口影响）。
   const [stripSessions, setStripSessions] = useState<Item[]>([]);
   const stripRowCacheRef = useRef<RowCache>(new Map());
+  // 设置「外部终端的会话也提醒」：关着（缺省）时灵动岛不显示外部会话——它们不是在 Meowo 里起的，
+  // 后端也不为它们弹提醒（watch.rs quiet_external），岛上挂着反而是另一种打扰。打开即恢复旧行为。
+  const notifyExternalRef = useRef(false);
   const loadStrip = useCallback(() => {
     Promise.all([
       // includeForeign:折叠条与主列表同视野——dev 构建下安装版的连接中会话也计入。
@@ -163,7 +167,9 @@ export function App() {
     ])
       .then(([r, w]) => {
         const map = new Map<number, Item>();
-        [...r.items, ...w.items].forEach((s) => map.set(s.session.id, s as Item));
+        [...r.items, ...w.items]
+          .filter((s) => notifyExternalRef.current || !isExternalSession(s))
+          .forEach((s) => map.set(s.session.id, s as Item));
         const next = reconcileRows(stripRowCacheRef.current, [...map.values()]);
         setStripSessions((prev) => (sameRefs(prev, next) ? prev : next));
       })
@@ -541,6 +547,11 @@ export function App() {
     root.classList.toggle("island-menubar", host.kind === "menubar");
   }, [host]);
   useSettingsEffect((settings) => {
+    const notifyExternal = settings.notify_external_sessions ?? false;
+    if (notifyExternalRef.current !== notifyExternal) {
+      notifyExternalRef.current = notifyExternal;
+      loadStrip();
+    }
     setIslandStrip(settings.island_strip ?? false);
     setAutoStripEnabled(settings.island_auto_strip ?? true);
     if (settings.island_compact) setIslandCompact(settings.island_compact);

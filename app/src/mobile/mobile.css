@@ -1401,3 +1401,12 @@ body.remote-ui .chat-scroll {
 /* 设置页里控件排在标题下面一整行，滑杆太宽放不进标题右侧。 */
 .remote-settings-row.is-stacked { flex-direction: column; align-items: stretch; gap: 8px; padding-bottom: 12px; }
 .remote-settings-row.is-stacked .m-text-size { padding: 0; }
+/* 「在外部终端运行」分组头沿用工作区组头的两条竖线：14px 终端图标中心对卡片状态点列（12 + 7 = 19），
+   组名对卡片标题（12 + 14 + 8 = 34）；右侧箭头中心离卡片右缘 19。触屏不常驻 :hover 灰底，同工作区组头。 */
+body.remote-ui .remote-session-list .chat-sidebar-external-head { gap: 8px; min-height: 32px; padding-left: 12px; padding-right: 12px; font-size: 13px; }
+.remote-session-list .chat-sidebar-external-head:hover { background: transparent; }
+.remote-session-list .chat-sidebar-external-head:active { background: var(--fill-hover); }
+/* 外部分组卡片的「继续」常显：占下一行时间的位置（继续 + ⋯），卡片不因多一个按钮长高一截；
+   时间在这里让位——可做的动作比「多久前」更要紧。⋯ 在手机上不绝对定位，不用给它让位。 */
+.remote-session-list .chat-sidebar-act:has(.chat-sidebar-continue) .chat-sidebar-time { display: none; }
+body.remote-ui .remote-session-list .chat-sidebar-continue { height: 22px; margin-right: 2px; font-size: 12px; }

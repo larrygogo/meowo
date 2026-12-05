@@ -1,7 +1,7 @@
 // 补看场景（scene=flow-<名字>，见 qa-scenes.mjs）：对话窗里要靠特定后端返回才出现的状态。
 // 都挂真实 ChatWindow，这里只决定各条 IPC 返回什么、挂载前往本地状态里放什么。
 // 出现条件逐条对过源码（ChatWindow.tsx / LeadPanel.tsx / WorktreeSetupBar.tsx / terminalAttention.ts）。
-import { CHAT_SESSION_ID, DIR_GONE_HISTORY, FIXED_NOW, goneSessions, leadTask, MENTION_CANDIDATES, MODE_MARKERS } from "./fixtures";
+import { CHAT_SESSION_ID, DIR_GONE_HISTORY, externalSessions, FIXED_NOW, goneSessions, leadTask, MENTION_CANDIDATES, MODE_MARKERS } from "./fixtures";
 import { cardSceneMock } from "./cardScenes";
 import { toolSceneMock } from "./toolScenes";
 import { imageSceneBoot, imageSceneMock } from "./imageScenes";
@@ -180,6 +180,8 @@ export function qaFlowMock(scene: string, lang: Lang, chat: (cmd: string) => unk
     if (cmd === "get_live_sessions_page" && kind === "side-error") throw new Error("offline");
     // 「已完成」页混着目录已删除的会话（卡片第三行的虚线标签）。
     if (cmd === "get_live_sessions_page" && kind === "side-gone") return goneSessions(lang);
+    // 「在外部终端运行」分组：三条 Meowo 里的会话 + 三条外部会话（含一条后台会话）。
+    if (cmd === "get_live_sessions_page" && kind === "side-external") return externalSessions(lang);
     // 目录已删的那条在侧栏里与后端同口径：进程不在、已结束、标着目录已删（没有运行圆点）。
     if (cmd === "get_live_sessions_page" && kind === "dir-gone") {
       const rows = chat(cmd) as Array<Record<string, unknown> & { session: { id: number } }>;

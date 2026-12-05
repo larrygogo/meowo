@@ -24,7 +24,7 @@ import { chatMock } from "../src/demo/chatData";
 import { panelMock } from "../src/demo/panelData";
 import { savePanel } from "../src/views/chat/panelTabs";
 import { NEW_SESSION_EVENT } from "../src/remoteMode";
-import { CHAT_SESSION_ID, DIR_GONE_HISTORY, FIXED_NOW, goneSessions, leadTask, markReady, MENTION_CANDIDATES, questionInput, replySessions, scmMock } from "./fixtures";
+import { CHAT_SESSION_ID, DIR_GONE_HISTORY, externalSessions, FIXED_NOW, goneSessions, leadTask, markReady, MENTION_CANDIDATES, questionInput, replySessions, scmMock } from "./fixtures";
 import "../src/fonts";
 import "../src/styles.css";
 import "../src/mobile/mobile.css";
@@ -187,6 +187,8 @@ setExtraMock((cmd, args) => {
   if (cmd === "get_live_sessions_page" && scene === "mobile-list-error") throw new Error("offline");
   // 「已完成」列表混着目录已删除的会话，条数多过一屏（卡片不许被压扁、标签不许溢出到下一张卡）。
   if (cmd === "get_live_sessions_page" && scene === "mobile-list-gone") return goneSessions(lang);
+  // 「在外部终端运行」分组（展开态由场景步骤点开）。
+  if (cmd === "get_live_sessions_page" && scene === "mobile-list-external") return externalSessions(lang);
   // 列表卡的「最后一句回复」：长文本、中文、Markdown 原文、没有回复各一条。
   if (cmd === "get_live_sessions_page" && scene === "mobile-list-reply") return replySessions(lang);
   // 目录已删除的会话点开：只读回看，输入区换成说明与「在原项目新开会话」。

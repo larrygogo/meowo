@@ -294,6 +294,12 @@ export type LiveSession = Omit<LiveSessionDto, "session" | "todos" | "column" | 
   cwd_missing?: boolean;
   /** 会话开在 linked worktree 里时主检出的根目录；分组键 = origin_root ?? cwd。可选：旧后端不带。 */
   origin_root?: string | null;
+  /**
+   * 外部会话：用户在 Meowo 之外的终端里起的、此刻还在跑的会话（后端 session_query::is_external_session
+   * 是唯一口径）。侧栏收进底部分组、不上灵动岛、不提醒。只经 externalSessions.ts 读，不自己拼。
+   * 可选：旧后端不带，按 false。
+   */
+  external?: boolean;
 };
 
 export type { LiveSessionCounts };
@@ -1465,6 +1471,8 @@ export type Settings = {
   notifications_enabled: boolean;
   /** 需要关注且 Meowo 都不在前台时,请求任务栏注意力(Windows 任务栏闪烁)。 */
   attention_flash_enabled: boolean;
+  /** 外部终端的会话也提醒（缺省 false：外部会话不弹通知、不上灵动岛）。可选：旧后端不带。 */
+  notify_external_sessions?: boolean;
   /** 自动检查并在后台下载软件更新。 */
   auto_update_enabled: boolean;
   /** 外观模式：深色 / 浅色 / 跟随系统。 */

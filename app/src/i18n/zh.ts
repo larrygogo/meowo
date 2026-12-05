@@ -1048,10 +1048,10 @@ export const zh = {
     // 没接上旁路 ≠ 会话结束：worker 可能还在跑，只是花名册/socket 暂时查不到。
     terminalBackgroundLost: "无法连接后台会话的画面。它可能仍在运行，请尝试重新接入。",
     terminalBackgroundRetry: "重新接入",
-    terminalTakeover: "结束并接管",
+    terminalTakeover: "在这里继续",
     resumeKeepOptions: "权限：沿用原设置",
     resumePermissionTip: "恢复时的权限模式，选择后会记住",
-    terminalTakeoverConfirm: "将结束外部终端的进程，在此继续。对话记录保留。",
+    terminalTakeoverConfirm: "会结束外部终端里的进程，在这里继续这个会话。对话记录保留。",
     terminalStarting: "正在启动终端…",
     terminalInitializing: "正在初始化 Agent…",
     // 正常退出（码 0）不标退出码：那是常态不是异常，退出卡片描边同规（ManagedTerminal is-clean）。
@@ -1431,7 +1431,7 @@ export const zh = {
     // 两位秒数时原句 21 字超出 ≤20 的规范（做空第二轮 R10，2026-11-12），先说已等多久再说现状。
     terminalWaitingReady: (seconds: number) => `终端还没有准备好，已等待 ${seconds} 秒`,
     // 一句说清现状与代价（用户实拍：两句长文把按钮挤到第二行）。点按钮后的确认框再写细节。
-    sendNeedsTakeover: "会话正在外部终端运行，接管会结束外部终端里的会话",
+    sendNeedsTakeover: "会话正在外部终端运行。在这里继续会结束外部终端里的进程，对话记录保留。",
     composerGateEnded: "会话已结束。恢复后即可继续对话。",
     // 目录已删除的会话（worktree 被清理、目录被手动删了）：只读回看，不给恢复——agent 按目录找会话记录，换目录续不上。
     dirGoneBanner: "这个会话所在的目录已被删除，只能查看历史记录。",
@@ -1686,6 +1686,11 @@ export const zh = {
     sidebarRetry: "重试",
     sidebarShowIdle: (n: number) => `显示 ${n} 个未运行会话`,
     sidebarHideIdle: "收起未运行会话",
+    externalGroup: "在外部终端运行",
+    externalGroupToggle: (n: number, open: boolean) => `${open ? "收起" : "展开"}在外部终端运行的 ${n} 个会话`,
+    externalContinue: "继续",
+    externalContinueTip: "在这里继续，会结束外部终端里的进程",
+    externalContinueFailed: "没能在这里继续这个会话",
     // G-16：视觉隐藏的侧栏状态汇总播报（全侧栏唯一的 live region）。
     sidebarLiveSummary: (approval: number, waiting: number, error: number) =>
       `会话状态汇总：${approval} 个待批准，${waiting} 个等待输入，${error} 个出错`,
@@ -2280,6 +2285,8 @@ export const zh = {
     openSystemSettings: "打开系统设置",
     attentionFlash: "任务栏提醒",
     attentionFlashDesc: "需要你时高亮任务栏图标，不受桌面通知影响",
+    notifyExternal: "外部终端的会话也提醒",
+    notifyExternalDesc: "在 Meowo 之外的终端里运行的会话，默认不弹通知、不显示在灵动岛上，收在会话列表底部。打开后和其他会话一样提醒。",
     autoUpdate: "自动更新",
     autoUpdateDesc: "自动检查并下载新版本，准备好后由你确认重启",
     resumeTerm: "默认终端",
