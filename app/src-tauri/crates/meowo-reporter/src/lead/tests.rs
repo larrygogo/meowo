@@ -1816,7 +1816,9 @@ fn terminal_reply_answers_pending_gate_once() {
     let stop = json!({"session_id": "S", "cwd": root});
     assert_eq!(fast(&stop).exit, 0, "答复已随那句话进了本回合，Stop 的 wait 不再送一次");
     // 已答过：终端再回复不覆盖。
-    assert!(call(&e, "prompt", data("选 1")).is_none());
+    let out = call(&e, "prompt", data("选 1")).unwrap();
+    assert!(out.to_string().contains("已经答过（选 2）"), "{out}");
+    assert!(call(&e, "prompt", data("顺便看看列表")).is_none(), "不像答复的照常聊天");
     assert_eq!(read_gate(&t).unwrap().answer.unwrap().choice, "2");
 
     // 要意见的选项没写意见：不记，提示补理由。

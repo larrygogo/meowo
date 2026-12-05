@@ -1782,10 +1782,19 @@ fn prompt(data: &Value, registry: &Path) -> Option<String> {
     let cwd = data.get("cwd").and_then(Value::as_str);
     let task = claimed_task(cwd, sid, registry)?;
     let gate = read_gate(&task)?;
-    if gate.status != "pending" {
-        return None;
-    }
     let context = |text: String| json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}).to_string();
+    if gate.status != "pending" {
+        // 卡片上已答过、agent 还没 consume 时，leader 又在终端回一句像答复的话：不覆盖，但要说清，
+        // 免得 agent 把这句当成新决定（SPEC T5）。consumed 之后就是普通聊天，不再提。
+        let earlier = gate.answer.as_ref().filter(|_| gate.status == "answered")?;
+        return match reply::parse(&gate, text) {
+            reply::Reply::None => None,
+            _ => Some(context(format!(
+                "[lead] 关卡 {}（{}）已经答过（选 {}），leader 这句终端回复没有再记成答复，以已记下的为准。若 leader 想改主意，请他明说，由你发新卡；不要自己替 leader 作答。",
+                gate.id, gate.title, earlier.choice
+            ))),
+        };
+    }
     match reply::parse(&gate, text) {
         reply::Reply::None => None,
         reply::Reply::NeedsNote { label } => Some(context(format!(
