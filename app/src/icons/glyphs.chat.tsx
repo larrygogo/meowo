@@ -67,6 +67,8 @@ export const icStop: Glyph = { body: <rect x="4" y="4" width="16" height="16" rx
 export const icSwap: Glyph = { body: <path d="M7 8h10l-3-3M17 16H7l3 3" /> };
 export const icTerminalBox: Glyph = { body: <><rect x="3" y="4.5" width="18" height="15" rx="3" /><path d="m7.5 9.5 3 2.5-3 2.5M13 15h4" /></> };
 export const icText: Glyph = { body: <path d="M4 6h16M4 12h10M4 18h7" /> };
+/** 大 A 配小 a：文字大小入口。 */
+export const icTextSize: Glyph = { body: <path d="M3 16l4.5-9 4.5 9M4.5 13h6M16 16v-3.5a2.5 2.5 0 0 1 5 0V16M21 14h-5" /> };
 export const icUndo: Glyph = { body: <><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></> };
 export const icWindowMaximize: Glyph = { body: <rect x="5.5" y="5.5" width="13" height="13" rx="1.5" /> };
 export const icWindowRestore: Glyph = { body: <><rect x="5" y="8.5" width="10.5" height="10.5" rx="1.5" /><path d="M8.8 8.5V6.6A1.6 1.6 0 0 1 10.4 5h7A1.6 1.6 0 0 1 19 6.6v7a1.6 1.6 0 0 1-1.6 1.6h-1.9" /></> };

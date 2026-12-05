@@ -439,6 +439,10 @@ export const QA_SHOTS = [
   { name: "qa-m-slash", page: "mobile", scene: "mobile-idle", size: PHONE, steps: [["type", TA, "/"]], sel: ".chat-sheet" },
   { name: "qa-m-at", page: "mobile", scene: "mobile-idle", size: PHONE, steps: [["type", TA, "@src"], ["tick", 400]], sel: "#chat-at-listbox" },
   { name: "qa-m-add", page: "mobile", scene: "mobile-idle", size: PHONE, steps: [["click", ".chat-attach-button"]], sel: ".chat-sheet" },
+  // 对话文字大小：默认 14、最大 24，以及顶栏菜单里的面板（点滑杆中段，后面的对话跟着变大）。
+  { name: "qa-m-textsize-default", page: "mobile", scene: "mobile-idle", size: PHONE, sel: ".chat-message" },
+  { name: "qa-m-textsize-max", page: "mobile", scene: "mobile-idle", size: PHONE, sel: ".chat-message", steps: [["eval", "document.documentElement.style.setProperty('--m-chat-font', '24')"], ["tick", 200]] },
+  { name: "qa-m-textsize-sheet", page: "mobile", scene: "mobile-idle", size: PHONE, sel: ".m-text-size", steps: [["click", ".chat-title-trigger"], ["click", '.chat-title-actions .dd-item:has-text("文字大小")'], ["tick", 400], ["click", ".m-text-size .slider", { position: { x: 150, y: 2 } }], ["tick", 200]] },
   { name: "qa-m-lead", page: "mobile", scene: "mobile-lead", size: PHONE, sel: ".lead-gate-card", langs: ["zh", "en"] },
   { name: "qa-m-lead-open", page: "mobile", scene: "mobile-lead", size: PHONE, sel: ".lead-gate-card", steps: [["click", ".lead-gate-more"], ["click", ".lead-gate-option >> nth=1"]] },
   { name: "qa-m-lead-c", page: "mobile", scene: "mobile-lead-c", size: PHONE, sel: ".lead-gate-card", langs: ["zh", "en"] },

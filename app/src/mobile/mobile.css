@@ -1367,3 +1367,40 @@ body.remote-ui .chat-bar:has(.chat-sheet) { z-index: var(--z-sheet); }
 .chat-sheet-list.chat-title-actions .dd-item { display: flex; align-items: center; gap: var(--sp-12); width: 100%; min-height: 44px; padding: var(--sp-8) var(--sp-12); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--cc-text); font: inherit; font-size: 15px; text-align: left; cursor: pointer; }
 .chat-sheet-list.chat-title-actions .dd-item:disabled { opacity: .45; cursor: default; }
 .chat-sheet-list.chat-title-actions .chat-title-actions-sep { height: var(--hairline); margin: var(--sp-4) var(--sp-12); background: var(--cc-border); }
+
+/* ── 对话文字大小（手机本地设置，chatTextSize.ts 把字号写成根上的 --m-chat-font、行距倍数写成 --m-chat-line）──
+   对话内容的字号全部走 --text-* 梯（正文/气泡 14、过程行与代码块 13、注脚 12、角标 11），在滚动区里按
+   字号/14 等比重算这一梯，代码块、工具行、markdown 标题（em）随正文同比例变，层级不乱。默认 14 时
+   各档与原值逐像素相同。不放进触屏块：宽屏浏览器里设置页同样给出这组控件，放进去它会变成摆设。
+   只覆盖滚动区：顶栏、输入框、审批卡不跟着变（输入框 16px 是 iOS 防聚焦放大的地板）。 */
+body.remote-ui .chat-scroll {
+  --m-chat-k: calc(var(--m-chat-font, 14) / 14);
+  --text-2xs: calc(11px * var(--m-chat-k));
+  --text-xs: calc(12px * var(--m-chat-k));
+  --text-sm: calc(13px * var(--m-chat-k));
+  --text-base: calc(14px * var(--m-chat-k));
+  --text-lg: calc(16px * var(--m-chat-k));
+  --leading-body: calc(22 / 14 * var(--m-chat-line, 1));
+  /* 双指捏合在这里改字号（chatPinch.ts），不做整页缩放；单指上下左右滚动照常。别处捏合仍是整页缩放。 */
+  touch-action: pan-x pan-y;
+}
+
+/* 文字大小面板不压暗背景：边拖边看后面的对话。 */
+.chat-sheet-scrim.is-clear { background: transparent; }
+.m-text-size { display: flex; flex-direction: column; gap: 6px; padding: 0 12px 8px; }
+.m-text-size-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; }
+.m-text-size-label { color: var(--cc-text); font-size: 15px; }
+.m-text-size-value { color: var(--cc-text-faint); font-size: 15px; font-variant-numeric: tabular-nums; }
+.m-text-size-slider { display: flex; align-items: center; gap: 12px; min-height: 44px; margin-bottom: 6px; }
+.m-text-size-a { flex: none; color: var(--cc-text-dim); line-height: 1; }
+.m-text-size-a.is-small { font-size: 13px; }
+.m-text-size-a.is-large { font-size: 22px; }
+/* 拇指 28px（iOS 系统滑杆同尺寸），桌面设置的 16px 小圆点在手机上按不准。 */
+.m-text-size .slider { flex: 1; min-width: 0; height: 4px; margin: 0; }
+.m-text-size .slider::-webkit-slider-thumb { width: 28px; height: 28px; background: #fff; box-shadow: 0 0 0 var(--hairline) rgba(0, 0, 0, .08), 0 3px 8px rgba(0, 0, 0, .2); }
+.m-text-size .slider::-moz-range-thumb { width: 28px; height: 28px; background: #fff; box-shadow: 0 0 0 var(--hairline) rgba(0, 0, 0, .08), 0 3px 8px rgba(0, 0, 0, .2); }
+.m-text-size .seg { display: flex; width: 100%; box-sizing: border-box; }
+.m-text-size .seg-btn { flex: 1 1 0; min-height: 32px; font-size: 14px; }
+/* 设置页里控件排在标题下面一整行，滑杆太宽放不进标题右侧。 */
+.remote-settings-row.is-stacked { flex-direction: column; align-items: stretch; gap: 8px; padding-bottom: 12px; }
+.remote-settings-row.is-stacked .m-text-size { padding: 0; }

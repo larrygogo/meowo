@@ -9,10 +9,11 @@ import { Segmented, Switch } from "../views/settings/widgets";
 import { Icon } from "../icons/Icon";
 import { icSettings } from "../icons/glyphs";
 import { RemoteUsage } from "./RemoteUsage";
+import { ChatTextSizeControls } from "./TextSizeSheet";
 
 /// 设置项本体。两处共用：手机竖屏是底栏「设置」进来的一整屏（RemoteSettingsScreen），
 /// 宽屏（平板横屏、电脑浏览器）是侧栏头齿轮下的小面板（RemoteSettings）。
-/// - 这台手机：明暗模式、消息自动折叠。只存手机浏览器里，不碰电脑。
+/// - 这台手机：明暗模式、对话文字大小、消息自动折叠。只存手机浏览器里，不碰电脑。
 /// - 电脑：运行时防止休眠、暂停手机推送。各走一个只改该字段的接口，整份 set_settings 远程仍禁止。
 /// - 账号与用量：展示电脑缓存、单家刷新；多账号的家可看各账号用量并切换（2026-11-15 放开）。
 ///   登录、退出、新建、删除、改名、合并仍只在电脑上做。
@@ -92,6 +93,15 @@ function RemoteSettingsBody({ active }: { active: boolean }) {
         }}
         label={t.settings.turnFolding}
       />
+    </div>
+    {/* 与会话页顶栏菜单里的文字大小面板是同一组控件、同一份值。这里看不到对话，提示一句捏合，
+        让人知道在对话里能边看边调。 */}
+    <div className="remote-settings-row is-stacked">
+      <div className="remote-settings-text">
+        <div className="remote-settings-label">{t.remote.textSize}</div>
+        <div className="remote-settings-desc">{t.remote.textSizePinchHint}</div>
+      </div>
+      <ChatTextSizeControls />
     </div>
     </div>
 
