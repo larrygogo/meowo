@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useFlash } from "../../hooks/useFlash";
 import { collectGallery, galleryAttrs, Lightbox, type GalleryItem } from "./Lightbox";
 import { safeFileSrc } from "../../assetSrc";
@@ -329,6 +329,21 @@ export function ReasoningBlock({ id, text, timestamp, nextStamp = null, live = f
     }
   }
 
+  // 展开的正文限高 320px、框内滚动（styles.css）：还在想的时候框里跟着最新一行走，不然新写的字都落在框外，
+  // 要自己去框里往下滚。人在框里往上翻过就不再拽（同对话区的吸底规则），翻回框底接着跟。
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const followBodyRef = useRef(true);
+  const open = !!reasoningDetails.open;
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (!live || !open || !el || !followBodyRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [text, live, open]);
+  const onBodyScroll = () => {
+    const el = bodyRef.current;
+    if (el) followBodyRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 8;
+  };
+
   return (
     <details className="chat-reasoning" data-enter-id={id} {...reasoningDetails}>
       <summary>
@@ -339,7 +354,7 @@ export function ReasoningBlock({ id, text, timestamp, nextStamp = null, live = f
         {span && <span className="chat-reasoning-time">{span}</span>}
         <span className="chat-tool-chevron">›</span>
       </summary>
-      <div className="chat-md"><ChatMarkdown text={text} /></div>
+      <div className="chat-md" ref={bodyRef} onScroll={onBodyScroll}><ChatMarkdown text={text} /></div>
     </details>
   );
 }

@@ -8424,9 +8424,11 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
    white-space 必须在这个更高特异性的选择器里再写一次——上面通用的 `.chat-reasoning div`
    带 pre-wrap，会盖过单类名的 .chat-md。 */
 .chat-reasoning .chat-md { margin-top: var(--sp-4); padding-left: var(--sp-12); white-space: normal; user-select: text; }
-/* 展开后也限高内滚：思考过程可以有上百行，全铺开会把结论顶出屏幕，收起时还得一路往回滚。 */
+/* 展开后也限高内滚：思考过程可以有上百行，全铺开会把结论顶出屏幕，收起时还得一路往回滚。
+   高度定死 320px（约 14 行正文）：原先 40vh 随窗口变，大屏上一展开仍占半屏，矮窗里又只剩几行。
+   流式时框内跟着最新一行走，见 Message.tsx 的 ReasoningBlock。 */
 /* 同 .chat-tool pre：不设 overscroll-behavior，让到边界后能带动对话区。 */
-.chat-reasoning[open] .chat-md { max-height: 40vh; overflow-y: auto; padding-right: var(--sp-6); }
+.chat-reasoning[open] .chat-md { max-height: 320px; overflow-y: auto; padding-right: var(--sp-6); }
 
 /* 侧栏底部的设置入口：与列表分隔，列表滚动时它固定在底部。 */
 /* 不带分割线：外壳区域是一整片安静的底色，设置入口靠间距与 hover 自证是按钮。
