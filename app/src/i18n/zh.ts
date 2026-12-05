@@ -1408,6 +1408,8 @@ export const zh = {
     taskTokens: (count: string) => `↓ ${count} tokens`,
     subagentDurationMin: (m: number, s: number) => `${m} 分 ${s} 秒`,
     subagentDurationHour: (h: number, m: number) => `${h} 小时 ${m} 分`,
+    subagentConclusion: "结论",
+    subagentProcess: "过程",
     subagentLoading: "正在读取子任务记录…",
     subagentEmpty: "该子任务还没有留下记录",
     terminalStartExited: (code: number | null, tail?: string) => `Agent 启动后立即退出了${code == null ? "" : `（退出码 ${code}）`}${tail ? `：${tail}` : ""}`,

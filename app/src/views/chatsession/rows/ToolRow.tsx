@@ -15,7 +15,8 @@ export const ToolRow = memo(function ToolRow({ item, sessionId }: RowProps) {
   const { call, result } = step;
   if (call.subagent) {
     return <SubagentBlock sessionId={sessionId} item={call} outcome={result?.subagent ?? undefined}
-      settled={!!result} finishedAt={result?.timestamp ?? null} />;
+      settled={!!result} finishedAt={result?.timestamp ?? null}
+      conclusion={result?.subagent && result.subagent.running === 0 && !result.subagent.interrupted ? result.text : null} />;
   }
   return <ToolActivity item={call} result={result} />;
 });

@@ -7502,6 +7502,12 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 /* 左右 16（扣掉卡自己的 1px 边框）：正文与审批卡文字同一条内容线（原 12，偏左 3）。 */
 .chat-subagent-body { padding: var(--sp-8) calc(var(--sp-16) - var(--hairline)) var(--sp-2); }
 .chat-subagent-hint { padding: var(--sp-8) var(--sp-4) var(--sp-12); color: var(--cc-text-faint); font-size: var(--text-xs); }
+/* 已结束子任务的结论与过程两段的小标题：和提示语同一档灰色小字，只用来分段，不抢正文。 */
+.chat-subagent-section { padding: var(--sp-4) var(--sp-4) var(--sp-2); color: var(--cc-text-faint); font-size: var(--text-xs); }
+/* 结论限高内滚：报告可能有几屏长，30vh 让下面的过程标题和收起入口留在同一屏内。 */
+.chat-subagent-conclusion-body { max-height: 30vh; overflow-y: auto; padding: 0 var(--sp-4) var(--sp-8); color: var(--cc-text); font-size: var(--text-base); }
+/* 结论与过程之间一条细线：结论内滚到底时，读者分得清哪里是报告的结尾、哪里起是过程。 */
+.chat-subagent-conclusion + .chat-subagent-section { margin-top: var(--sp-4); padding-top: var(--sp-8); border-top: var(--hairline) solid var(--line-subtle); }
 /* 子任务时间线限高内滚：一个子任务可以有上百条，全铺开会把主对话推到几屏之外。
    50vh 留出足够上下文，又保证收起入口始终在同一屏内。 */
 .chat-subagent-scroll {

@@ -1234,6 +1234,8 @@ export const en: Dict = {
     subagentDurationSec: (s: number) => `${s}s`,
     subagentDurationMin: (m: number, s: number) => `${m}m ${s}s`,
     subagentDurationHour: (h: number, m: number) => `${h}h ${m}m`,
+    subagentConclusion: "Result",
+    subagentProcess: "Steps",
     subagentLoading: "Loading the subtask's record…",
     subagentEmpty: "This subtask left no record",
     terminalStartExited: (code: number | null, tail?: string) => `The agent exited during startup${code == null ? "" : ` (exit code ${code})`}${tail ? `: ${tail}` : ""}`,
