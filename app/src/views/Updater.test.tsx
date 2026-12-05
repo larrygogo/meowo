@@ -184,6 +184,16 @@ describe("Updater", () => {
     render(<Updater />);
     expect(await screen.findByText(zh.updater.foundRollback("0.8.8"))).toBeTruthy();
     expect(screen.getByText(zh.updater.rollbackHint)).toBeTruthy();
-    expect(screen.getByRole("button", { name: zh.updater.download })).toBeTruthy();
+    expect(screen.getByRole("button", { name: zh.updater.downloadStable })).toBeTruthy();
+    // 回退时不列目标正式版的「更新内容」（那是它相对上一版的新功能，对试用用户是误导）。
+    expect(screen.queryByText(zh.updater.notes)).toBeNull();
+  });
+
+  it("回退包下好后提示关窗即取消，不说退出时会自动安装", async () => {
+    mocks.current = "0.9.0-beta.2";
+    mocks.checkImpl = async () => mkUpdate({ version: "0.8.8", rollback: true, downloadState: "ready" });
+    render(<Updater />);
+    expect(await screen.findByText(zh.updater.rollbackReadyHint)).toBeTruthy();
+    expect(screen.queryByText(zh.updater.readyHint)).toBeNull();
   });
 });

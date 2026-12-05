@@ -3029,7 +3029,11 @@ export const zh = {
     foundBeta: (v: string) => `发现试用版 v${v}`,
     foundPromoted: (v: string) => `正式版 v${v} 已发布`,
     foundRollback: (v: string) => `回到正式版 v${v}`,
-    rollbackHint: "会话、设置和对话记录都会保留。",
+    // 不承诺「设置保留」：旧版本保存设置时会丢掉它不认识的项（试用版新加的设置）。
+    rollbackHint: "会话和对话记录都会保留。",
+    downloadStable: "下载正式版",
+    // 回退包不在退出时静默安装（lib.rs DownloadedUpdate.rollback），关窗即放弃。
+    rollbackReadyHint: "关闭这个窗口就取消回退。",
     notes: "更新内容",
     download: "下载更新",
     ready: "更新已下载，可以重启安装",

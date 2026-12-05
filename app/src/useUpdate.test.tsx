@@ -78,7 +78,7 @@ describe("automatic updater", () => {
     mocks.listen.mockImplementation(() => new Promise((resolve) => resolvers.push(resolve)));
 
     const view = render(<Probe />);
-    expect(resolvers).toHaveLength(6);
+    expect(resolvers).toHaveLength(5);
     view.unmount();
 
     await act(async () => {
@@ -86,7 +86,7 @@ describe("automatic updater", () => {
       await Promise.resolve();
     });
 
-    expect(unlisten).toHaveBeenCalledTimes(6);
+    expect(unlisten).toHaveBeenCalledTimes(5);
   });
 
   it("只换了更新通道时立即按新通道重查，不等下一轮", async () => {
@@ -118,25 +118,42 @@ describe("automatic updater", () => {
     expect(mocks.check).toHaveBeenCalledTimes(2);
   });
 
-  it("设置页进入回到正式版模式时，已开着的窗口按新模式重查", async () => {
+  it("自动检查的窗口不听回退模式切换：回退只在更新窗口里发生，主窗不跟着重查", async () => {
     const handlers: Record<string, (e: { payload: unknown }) => void> = {};
     mocks.listen.mockImplementation((async (name: string, fn: (e: { payload: unknown }) => void) => {
       handlers[name] = fn;
       return () => {};
     }) as never);
-    mocks.enabled = false;
-    mocks.check.mockResolvedValue({ version: "0.8.8", body: null, downloadState: "available", rollback: true });
-    const view = render(<Probe />);
+    render(<Probe />);
     await act(async () => {
       await Promise.resolve();
     });
-    expect(mocks.check).not.toHaveBeenCalled();
+    expect(handlers["update-mode-changed"]).toBeUndefined();
+  });
+
+  it("更新窗口（手动模式）收到回退模式切换就重查", async () => {
+    const handlers: Record<string, (e: { payload: unknown }) => void> = {};
+    mocks.listen.mockImplementation((async (name: string, fn: (e: { payload: unknown }) => void) => {
+      handlers[name] = fn;
+      return () => {};
+    }) as never);
+    mocks.check.mockResolvedValue(null);
+    function Manual() {
+      const { status, rollback } = useUpdate();
+      return <div data-testid="status">{status}|{String(rollback)}</div>;
+    }
+    const view = render(<Manual />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocks.check).toHaveBeenCalledTimes(1);
+    mocks.check.mockResolvedValue({ version: "0.8.8", body: null, downloadState: "available", rollback: true });
     await act(async () => {
       handlers["update-mode-changed"]({ payload: null });
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(mocks.check).toHaveBeenCalledTimes(1);
-    expect(view.getByTestId("status").textContent).toBe("available");
+    expect(mocks.check).toHaveBeenCalledTimes(2);
+    expect(view.getByTestId("status").textContent).toBe("available|true");
   });
 });

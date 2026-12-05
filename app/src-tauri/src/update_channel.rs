@@ -45,9 +45,56 @@ pub(crate) fn rollback_accepts(remote_version: &str) -> bool {
     !is_prerelease(remote_version)
 }
 
+/// 一次检查更新怎么做：读哪份清单（None = tauri.conf.json 的默认正式清单）、是否允许降级到正式版。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CheckPlan {
+    pub(crate) manifest: Option<&'static str>,
+    pub(crate) rollback: bool,
+}
+
+/// 回退模式只给更新窗口用：设置页点「回到正式版」后，只有更新窗口发起的检查放开降级。
+/// 主窗、设置窗的自动检查照常按通道只升不降——否则它们会把回退目标当成「新版本」自动下载
+/// （redteam-2 实测：回退窗口开着时切换通道即触发），退出时再被静默装上。
+pub(crate) fn plan(
+    setting: Option<&str>,
+    current_version: &str,
+    rollback_mode: bool,
+    from_updater_window: bool,
+) -> CheckPlan {
+    if rollback_mode && from_updater_window {
+        return CheckPlan { manifest: None, rollback: true };
+    }
+    match effective(setting, current_version) {
+        Channel::Beta => CheckPlan { manifest: Some(BETA_MANIFEST_URL), rollback: false },
+        Channel::Stable => CheckPlan { manifest: None, rollback: false },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_picks_manifest_by_channel() {
+        let beta = plan(Some("beta"), "0.8.8", false, false);
+        assert_eq!(beta, CheckPlan { manifest: Some(BETA_MANIFEST_URL), rollback: false });
+        let stable = plan(Some("stable"), "0.9.0-beta.2", false, true);
+        assert_eq!(stable, CheckPlan { manifest: None, rollback: false }, "正式通道沿用默认清单，只请求一个地址");
+    }
+
+    #[test]
+    fn rollback_only_applies_to_the_updater_window() {
+        assert_eq!(
+            plan(Some("stable"), "0.9.0-beta.2", true, true),
+            CheckPlan { manifest: None, rollback: true }
+        );
+        // 回退窗口开着时，主窗的自动检查不放开降级，也不改读正式清单（勾着试用版就还读试用清单）。
+        assert!(!plan(Some("stable"), "0.9.0-beta.2", true, false).rollback);
+        assert_eq!(
+            plan(Some("beta"), "0.9.0-beta.2", true, false).manifest,
+            Some(BETA_MANIFEST_URL)
+        );
+    }
 
     #[test]
     fn unset_channel_follows_installed_build() {

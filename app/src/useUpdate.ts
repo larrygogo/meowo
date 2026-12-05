@@ -124,10 +124,13 @@ export function useUpdate(options: { automatic?: boolean; delayMs?: number } = {
       setStatus("error");
     }));
     // 设置页点了「回到正式版」而更新窗口早已开着：后端换了检查模式，这边按新模式重查。
-    register(listen("update-mode-changed", () => {
-      if (disposed) return;
-      void recheck();
-    }));
+    // 只有更新窗口（非 automatic）听：回退模式只对更新窗口生效，主窗、设置窗跟着重查只会多发请求。
+    if (!automatic) {
+      register(listen("update-mode-changed", () => {
+        if (disposed) return;
+        void recheck();
+      }));
+    }
     register(listen("update-download-cancelled", () => {
       if (disposed) return;
       // 取消 = 回到「发现新版本」：checkedRef 仍在，可立即重新下载。
@@ -138,7 +141,7 @@ export function useUpdate(options: { automatic?: boolean; delayMs?: number } = {
       disposed = true;
       unlisteners.forEach((fn) => fn());
     };
-  }, [recheck]);
+  }, [automatic, recheck]);
 
   // 更新窗口/设置页沿用即时手动检查；主窗则服从“自动更新”设置并延迟启动网络请求。
   useEffect(() => {

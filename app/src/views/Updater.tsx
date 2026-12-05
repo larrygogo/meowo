@@ -33,8 +33,11 @@ export function Updater() {
   const t = useT();
   // 窗口以 visible:false 创建（window.rs），首帧渲染后再显示，消除打开瞬间的白框闪烁。
   useShowWhenReady();
-  const { status, version, notes, rollback, progress, errorKind, download, cancelDownload, install, recheck } = useUpdate();
+  const { status, version, notes: rawNotes, rollback, progress, errorKind, download, cancelDownload, install, recheck } = useUpdate();
   const [current, setCurrent] = useState("");
+  // 回到正式版时不展示目标版本的「更新内容」：那是正式版相对它上一版的新功能，对试用用户来说
+  // 这次是拿掉试用功能，照常列出来会误导（redteam-2 问题 7）。
+  const notes = rollback ? null : rawNotes;
   useEffect(() => {
     getVersion().then(setCurrent).catch(() => {});
   }, []);
@@ -179,7 +182,7 @@ export function Updater() {
               </div>
             )}
             {status === "available" ? (
-              <button className="sbtn btn-primary" onClick={() => void download()}>{t.updater.download}</button>
+              <button className="sbtn btn-primary" onClick={() => void download()}>{rollback ? t.updater.downloadStable : t.updater.download}</button>
             ) : status === "downloading" ? (
               <div className="up-dl">
                 {/* progress 为 null 时总大小未知：indeterminate 进度条按 ARIA 规范不给 aria-valuenow。 */}
@@ -208,7 +211,7 @@ export function Updater() {
                     一动不动（按钮只是 disabled），像点空了。状态行与主按钮一起换成
                     进行态，「稍后」同时让位——那几秒里退出更新已经来不及了。 */}
                 <div className="up-status" role="status">{installing ? t.updater.installing : t.updater.ready}</div>
-                <div className="up-hint">{installing ? t.updater.installingHint : t.updater.readyHint}</div>
+                <div className="up-hint">{installing ? t.updater.installingHint : rollback ? t.updater.rollbackReadyHint : t.updater.readyHint}</div>
                 {/* 「稍后」语义化关窗：此前关窗是唯一的推迟方式，但右上角 ✕ 读不出
                     「更新还在、随时可装」——并排给出两条路，主次分明。 */}
                 <div className="up-actions">
