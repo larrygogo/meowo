@@ -126,6 +126,8 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "get_session_lineage",
     "search_chat_transcripts",
     "recent_cwds",
+    // 虚拟工作区名册（只读）：手机侧栏、新建页显示工作区名字和「N 个文件夹」。新建、编辑本期只在电脑上。
+    "workspace_list",
     "hide_workspace",
     "pin_workspace",
     "rename_session",
@@ -1050,6 +1052,7 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         "get_live_sessions_counts" => {
             reply(crate::session_query::get_live_sessions_counts(app.clone()).await)
         }
+        "workspace_list" => reply(crate::workspace::workspace_list().await),
         "get_session_lineage" => {
             let a = args!(SessionArg);
             reply(crate::handoff::get_session_lineage(state, a.session_id).await)
@@ -3493,7 +3496,9 @@ Connection: close
             | "file_access_token"
             | "get_accounts"
             | "forge_accounts"
-            | "list_cleanable_worktrees" => parse::<serde::de::IgnoredAny>(br#"{}"#).map(|_| ()),
+            | "list_cleanable_worktrees"
+            // workspaces.ts refreshWorkspaces：invoke("workspace_list") 不带参数。
+            | "workspace_list" => parse::<serde::de::IgnoredAny>(br#"{}"#).map(|_| ()),
             // 白名单新增项必须补样例——落到此臂是样例漏写，不是命令坏了。
             _ => Err(format!("{cmd} 在 sample_payload_parse_check 缺 payload 样例")),
         }

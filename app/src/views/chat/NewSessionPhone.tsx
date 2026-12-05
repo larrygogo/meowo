@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { type AgentId, type AgentDescriptor, type DirListing, agentName, listSubdirectories } from "../../api";
-import { normalizePath, pathKey, tildePath, unquotePath } from "../../paths";
+import { folderName, normalizePath, pathKey, tildePath, unquotePath } from "../../paths";
+import { useWorkspaces, workspaceOf } from "../../workspaces";
 import { formatBackendError } from "../../i18n/errors";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
@@ -13,7 +14,8 @@ import { AgentAppIcon } from "./AgentAppIcon";
 /// 桌面的工作区下拉、Agent 胶囊在手机上换成：当前目录 + 几个最近目录一排芯片（一下点中），全部目录、
 /// Agent 名字都点开底部面板，其他目录在底部面板里逐级浏览——系统目录对话框在浏览器里弹不起来。
 
-const baseName = (dir: string) => dir.split(/[\\/]/).filter(Boolean).pop() ?? dir;
+// 虚拟工作区的中枢目录显示工作区名字（folderName 查名册），其余取末段。
+const baseName = (dir: string) => folderName(dir) || dir;
 
 /// 输入框上方一排最多放几枚快捷项目（不含打头的当前目录）。2026-12-05 用户实测：原先把 8 个最近目录
 /// 全排成一行、「浏览…」压在最后，要找的目录得一路拖到底。现在全部目录从打头那枚点开，这一排只留
@@ -68,12 +70,18 @@ export function WorkspaceSheet({ cwd, dirs, pinned, onPick, onBrowse, onClose }:
   onClose: () => void;
 }) {
   const t = useT();
+  // 名册变了要重渲染（名字、文件夹数）。
+  const workspaces = useWorkspaces();
   const current = cwd.trim() ? pathKey(cwd) : null;
   const pinnedKeys = new Set(pinned.map(pathKey));
   const pinnedDirs = dirs.filter((dir) => pinnedKeys.has(pathKey(dir)));
-  const recentDirs = dirs.filter((dir) => !pinnedKeys.has(pathKey(dir)));
+  // 虚拟工作区单列一节、始终列全（同桌面新建页：最近目录只取前几个，久不用的工作区会被挤掉）。
+  const virtualDirs = workspaces.map((ws) => ws.hub).filter((hub) => !pinnedKeys.has(pathKey(hub)));
+  const virtualKeys = new Set(workspaces.map((ws) => pathKey(ws.hub)));
+  const recentDirs = dirs.filter((dir) => !pinnedKeys.has(pathKey(dir)) && !virtualKeys.has(pathKey(dir)));
   const row = (dir: string) => {
     const active = pathKey(dir) === current;
+    const virtual = workspaceOf(dir);
     return (
       <button
         key={dir}
@@ -85,7 +93,9 @@ export function WorkspaceSheet({ cwd, dirs, pinned, onPick, onBrowse, onClose }:
         <span className="chat-model-icon" aria-hidden="true"><Icon glyph={icFolder} size={16} /></span>
         <span className="chat-model-item-text">
           <span className="chat-model-item-name">{baseName(dir)}</span>
-          <span className="chat-model-item-desc nsp-m-ws-path"><bdi>{tildePath(dir)}</bdi></span>
+          {virtual
+            ? <span className="chat-model-item-desc">{t.chat.wsFolderCount(virtual.dirs.length)}</span>
+            : <span className="chat-model-item-desc nsp-m-ws-path"><bdi>{tildePath(dir)}</bdi></span>}
         </span>
         <span className="chat-model-check-slot" aria-hidden="true">{active && <Icon glyph={icCheck} size={16} className="chat-model-check" />}</span>
       </button>
@@ -96,6 +106,8 @@ export function WorkspaceSheet({ cwd, dirs, pinned, onPick, onBrowse, onClose }:
       <div className="chat-sheet-list" role="menu" data-testid="nsp-m-ws-sheet">
         {pinnedDirs.length > 0 && <div className="nsp-m-ws-section">{t.chat.wsPinned}</div>}
         {pinnedDirs.map(row)}
+        {virtualDirs.length > 0 && <div className="nsp-m-ws-section">{t.chat.sidebarWorkspaces}</div>}
+        {virtualDirs.map(row)}
         {recentDirs.length > 0 && <div className="nsp-m-ws-section">{t.newSession.recentFolders}</div>}
         {recentDirs.map(row)}
       </div>

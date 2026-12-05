@@ -3,6 +3,7 @@ import { render, screen, fireEvent, cleanup, waitFor, act } from "@testing-libra
 import { WorkspaceEditorHost } from "./WorkspaceEditor";
 import { WorkspacePicker } from "./WorkspacePicker";
 import { WorkspaceHeader } from "./WorkspaceHeader";
+import { ProjectChips, WorkspaceSheet } from "./NewSessionPhone";
 import { __setWorkspacesForTest, openWorkspaceEditor, closeWorkspaceEditor, type Workspace } from "../../workspaces";
 import { zh } from "../../i18n/zh";
 
@@ -89,5 +90,18 @@ describe("虚拟工作区：显示名字而不是中枢目录", () => {
     render(<WorkspaceHeader cwd={HUB} count={1} folded={false} onToggle={vi.fn()} />);
     expect(screen.getByText("xbot 后台")).toBeTruthy();
     expect(screen.queryByRole("button", { name: zh.sticker.openProjectDir })).toBeNull();
+  });
+
+  it("手机新建页：芯片显示工作区名；全部目录面板里工作区单列一节、带「N 个文件夹」，即使不在最近目录里", () => {
+    const onPick = vi.fn();
+    render(<ProjectChips cwd={HUB} dirs={[HUB, "C:/w/other"]} pinned={[]} onPick={onPick} onOpenAll={vi.fn()} />);
+    expect(screen.getByTestId("nsp-m-workspace").textContent).toContain("xbot 后台");
+    cleanup();
+    render(<WorkspaceSheet cwd="C:/w/other" dirs={["C:/w/other"]} pinned={[]} onPick={onPick} onBrowse={vi.fn()} onClose={vi.fn()} />);
+    const sheet = screen.getByTestId("nsp-m-ws-sheet");
+    expect(sheet.textContent).toContain(zh.chat.sidebarWorkspaces);
+    expect(sheet.textContent).toContain(zh.chat.wsFolderCount(2));
+    fireEvent.click(screen.getByText("xbot 后台"));
+    expect(onPick).toHaveBeenCalledWith(HUB);
   });
 });
