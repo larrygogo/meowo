@@ -488,6 +488,14 @@ impl AgentPlugin for Claude {
         &[("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1")]
     }
 
+    fn pretrust_meowo_workspace(&self, inst: Option<&crate::variant::Installation>, dirs: &[String]) {
+        for dir in dirs {
+            if let Err(e) = account::pretrust_meowo_dir(inst, dir) {
+                eprintln!("Meowo trust[claude]: 预写工作区信任失败（{dir}）: {e}");
+            }
+        }
+    }
+
     fn broker_question(&self) -> Option<&'static crate::caps::BrokerQuestionCap> {
         Some(&BROKER_QUESTION)
     }

@@ -946,6 +946,13 @@ pub trait AgentPlugin: Sync {
         })
     }
 
+    /// 虚拟工作区（Meowo 建的中枢目录、worktree 层，以及用户挂进工作区的文件夹）起进程前预写信任。
+    /// 与 [`pretrust_workspace`](Self::pretrust_workspace) 分开：那条是各家通用的「cwd 信任」机制，
+    /// 这条只覆盖用户在 Meowo 里亲手建的工作区——有些 agent 对普通目录不预写、对这里要写
+    /// （claude 对中枢目录和每个 --add-dir 都会问一次，默认选项是退出）。`inst` 是本次生效账号的实况，
+    /// None = 默认账号。默认不做。
+    fn pretrust_meowo_workspace(&self, _inst: Option<&Installation>, _dirs: &[String]) {}
+
     /// 未安装时的默认落点（首选变体的默认目录）。不保证目录存在。
     fn default_installation(&self) -> Option<Installation> {
         let home = crate::home_dir()?;
