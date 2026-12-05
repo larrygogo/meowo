@@ -6145,8 +6145,11 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .chat-tool pre { margin: 0 0 var(--sp-2); padding: var(--sp-9) var(--sp-12) var(--sp-10) calc(var(--sp-14) + 18px + var(--sp-9)); overflow: auto; max-height: 40vh; border: 0; border-radius: 0 0 var(--radius-md) var(--radius-md); background: var(--cc-code-bg); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--cc-text-dim); font: var(--text-xs)/var(--leading-normal) var(--cc-mono); user-select: text; }
 /* 思考过程与工具组摘要同一副「一行灰字 + ›」的样子（2026-10 用户对照 Kimi 实拍定：
    收成一行），去掉了原先的圆点 + 虚线竖轴——每轮一条时间轴装饰正是拥挤感的来源。 */
-.chat-reasoning { margin: calc(var(--chat-turn-gap) / -2) var(--sp-6) var(--chat-block-gap); padding: 0; border: 0; background: transparent; color: var(--cc-text-dim); font-size: var(--text-base); line-height: var(--leading-body); }
-.chat-reasoning summary { min-height: calc(34px * var(--cc-ui)); padding: var(--sp-6) var(--sp-12) var(--sp-6) 36px; display: flex; align-items: center; gap: var(--sp-9); list-style: none; cursor: pointer; border-radius: var(--radius-md); color: var(--cc-text-dim); font-size: var(--text-base); }
+/* 思考块贴正文左轴（左右外边距 0、摘要不内缩）：回合刚开始、过程块还没长出来时它直接挂在对话流里，
+   原先 6px 外边距 + 36px 内缩进让灯泡比下面的「请求中」和用户消息左缘缩进一大截（2026-12-05 用户手机实拍）。
+   过程块里本来就是贴左轴的（见 .turn-fold-body > .chat-reasoning）。 */
+.chat-reasoning { margin: calc(var(--chat-turn-gap) / -2) 0 var(--chat-block-gap); padding: 0; border: 0; background: transparent; color: var(--cc-text-dim); font-size: var(--text-base); line-height: var(--leading-body); }
+.chat-reasoning summary { min-height: calc(34px * var(--cc-ui)); padding: var(--sp-6) var(--sp-12) var(--sp-6) 0; display: flex; align-items: center; gap: var(--sp-9); list-style: none; cursor: pointer; border-radius: var(--radius-md); color: var(--cc-text-dim); font-size: var(--text-base); }
 .chat-reasoning summary:hover { background: var(--fill-hover); }
 .chat-reasoning summary::-webkit-details-marker { display: none; }
 .chat-reasoning summary .chat-tool-chevron { margin-left: 0; font-size: calc(17px * var(--cc-ui)); }

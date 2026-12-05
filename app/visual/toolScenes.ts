@@ -33,7 +33,7 @@ export const TOOL_PROVIDERS: ToolProvider[] = ["claude", "codex", "kimi", "openc
 /// midturn：运行中又发了一条——命令还在跑，后面跟着回合中途送进去的那句话（做空 ③ 的场景）。
 /// agents：子任务块（claude、kimi、codex）。agents-running：子任务刚派出、还在跑（codex）。
 /// long：长回合运行中——样本里工具最多的那一回合复制几轮，停在最后一条调用刚发出（过程块运行中收着时的组头）。
-export type ToolState = "all" | "running" | "waiting" | "stale" | "error" | "todo" | "midturn" | "agents" | "agents-running" | "long";
+export type ToolState = "all" | "running" | "waiting" | "stale" | "error" | "todo" | "midturn" | "agents" | "agents-running" | "long" | "thinking";
 
 const items = (json: unknown) => json as ChatItem[];
 type Sample = {
@@ -173,6 +173,12 @@ export function toolSceneItems(provider: ToolProvider, state: ToolState): ChatIt
     }
     return restamp([user, ...copies, turn[lastUse]]);
   }
+  if (state === "thinking") {
+    // 刚发出第一句、Agent 还在想：只有用户消息和一段正在长的思考，还没有工具和正文（手机「思考中」行的对齐）。
+    const user = { type: "user_text", id: `visual-thinking-u-${provider}`, timestamp: new Date(FIXED_NOW).toISOString(), text: "帮我看看我们的软路由是如何处理 claude 流量的" } as unknown as ChatItem;
+    const thought = { type: "reasoning", id: `visual-thinking-${provider}`, timestamp: user.timestamp, text: "先找软路由的配置入口，再看 claude 的域名怎么分流。" } as ChatItem;
+    return restamp([user, thought]);
+  }
   if (state === "agents" || state === "agents-running") {
     const source = sample.agents ?? all;
     if (provider !== "codex") return restamp(source);
@@ -188,7 +194,7 @@ export function toolSceneItems(provider: ToolProvider, state: ToolState): ChatIt
 }
 
 export function parseToolScene(name: string): { provider: ToolProvider; state: ToolState } | null {
-  const hit = /^(claude|codex|kimi|opencode)-(all|running|waiting|stale|error|todo|midturn|agents-running|agents|long)$/.exec(name);
+  const hit = /^(claude|codex|kimi|opencode)-(all|running|waiting|stale|error|todo|midturn|agents-running|agents|long|thinking)$/.exec(name);
   return hit ? { provider: hit[1] as ToolProvider, state: hit[2] as ToolState } : null;
 }
 
@@ -203,7 +209,7 @@ export function toolSceneMock(name: string, lang: Lang, chat: (cmd: string) => u
   return (cmd, args) => {
     if (cmd === "get_chat_history") {
       const base = (card?.(cmd, args) ?? chat(cmd)) as Record<string, unknown>;
-      const live = state === "running" || state === "waiting" || state === "midturn" || state === "agents-running" || state === "long";
+      const live = state === "thinking" || state === "running" || state === "waiting" || state === "midturn" || state === "agents-running" || state === "long";
       return {
         ...base, provider, cwd: CWD[provider], ptyManaged: true, items: timeline, todos: [], model: null,
         status: live ? "running" : "waiting",
