@@ -2555,7 +2555,6 @@ export const zh = {
     textSizeSize: "大小",
     textSizeDefault: "默认",
     textSizePoints: (n: number) => `${n} pt`,
-    textSizePinchHint: "也可以在对话里双指缩放",
     lineSpacing: "行距",
     lineSpacingCompact: "紧凑",
     lineSpacingRelaxed: "宽松",

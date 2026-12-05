@@ -8,7 +8,6 @@ import {
   resetChatTextPrefsForTest,
   setChatTextPrefs,
 } from "./chatTextSize";
-import { installChatPinch, pinchedSize } from "./chatPinch";
 import { ChatTextSizeSheet } from "./TextSizeSheet";
 
 const KEY = "meowo-remote-chat-text";
@@ -83,78 +82,9 @@ describe("文字大小面板", () => {
     expect(closed).toBe(true);
   });
 
-  it("别处改了字号（比如捏合），面板跟着变", () => {
+  it("别处改了字号（比如设置页），面板跟着变", () => {
     render(<ChatTextSizeSheet onClose={() => {}} />);
     act(() => { setChatTextPrefs({ size: 20 }); });
     expect((screen.getByRole("slider", { name: "文字大小" }) as HTMLInputElement).value).toBe("20");
-  });
-});
-
-describe("双指捏合", () => {
-  it("换算按整点：两指距离翻倍字号翻倍，夹在范围内", () => {
-    expect(pinchedSize(14, 100, 100)).toBe(14);
-    expect(pinchedSize(14, 100, 115)).toBe(16);
-    expect(pinchedSize(14, 100, 200)).toBe(24);
-    expect(pinchedSize(14, 100, 40)).toBe(11);
-    expect(pinchedSize(14, 0, 50)).toBe(14);
-  });
-
-  // jsdom 没有 Touch 构造器：拿普通 Event 挂上 touches，字段只给用到的几个。
-  const touch = (target: Element, x: number, y: number) => ({ target, clientX: x, clientY: y });
-  const fire = (target: Element, type: string, touches: ReturnType<typeof touch>[]) => {
-    const event = new Event(type, { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "touches", { value: touches });
-    target.dispatchEvent(event);
-    return event;
-  };
-
-  const setup = () => {
-    document.body.innerHTML = '<main class="chat-scroll"><p id="msg">hi</p></main><textarea id="ta"></textarea>';
-    return { msg: document.getElementById("msg")!, ta: document.getElementById("ta")!, off: installChatPinch(document) };
-  };
-
-  it("对话区里捏合实时改字号，松手才保存", () => {
-    const { msg, off } = setup();
-    fire(msg, "touchstart", [touch(msg, 100, 100)]);
-    fire(msg, "touchstart", [touch(msg, 100, 100), touch(msg, 200, 100)]);
-    const move = fire(msg, "touchmove", [touch(msg, 80, 100), touch(msg, 220, 100)]);
-    // 两指 100 → 140：14 × 1.4 = 19.6，取整 20。
-    expect(move.defaultPrevented).toBe(true);
-    expect(rootVar("--m-chat-font")).toBe("20");
-    expect(localStorage.getItem(KEY)).toBeNull();
-
-    fire(msg, "touchend", [touch(msg, 80, 100)]);
-    expect(chatTextPrefs().size).toBe(20);
-    expect(JSON.parse(localStorage.getItem(KEY)!).size).toBe(20);
-    off();
-  });
-
-  it("捏小后又放回原样，不写存储、显示复位", () => {
-    const { msg, off } = setup();
-    fire(msg, "touchstart", [touch(msg, 100, 100), touch(msg, 200, 100)]);
-    fire(msg, "touchmove", [touch(msg, 130, 100), touch(msg, 170, 100)]);
-    expect(rootVar("--m-chat-font")).toBe("11");
-    fire(msg, "touchmove", [touch(msg, 100, 100), touch(msg, 200, 100)]);
-    fire(msg, "touchend", []);
-    expect(rootVar("--m-chat-font")).toBe("14");
-    expect(localStorage.getItem(KEY)).toBeNull();
-    off();
-  });
-
-  it("对话区外的捏合不拦，留给浏览器整页缩放", () => {
-    const { ta, msg, off } = setup();
-    fire(ta, "touchstart", [touch(ta, 100, 100), touch(ta, 200, 100)]);
-    const move = fire(ta, "touchmove", [touch(ta, 50, 100), touch(ta, 250, 100)]);
-    expect(move.defaultPrevented).toBe(false);
-    expect(rootVar("--m-chat-font")).toBe("");
-
-    // 一指在对话里、一指在输入框上，同样不接管。
-    fire(msg, "touchstart", [touch(msg, 100, 100), touch(ta, 200, 100)]);
-    expect(fire(msg, "touchmove", [touch(msg, 50, 100), touch(ta, 250, 100)]).defaultPrevented).toBe(false);
-
-    // iOS 的 gesture 事件：对话区里拦，区外不拦。
-    expect(fire(msg, "gesturestart", []).defaultPrevented).toBe(true);
-    expect(fire(ta, "gesturestart", []).defaultPrevented).toBe(false);
-    off();
   });
 });

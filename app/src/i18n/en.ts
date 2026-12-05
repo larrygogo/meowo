@@ -2251,7 +2251,6 @@ export const en: Dict = {
     textSizeSize: "Size",
     textSizeDefault: "Default",
     textSizePoints: (n: number) => `${n} pt`,
-    textSizePinchHint: "You can also pinch in the chat",
     lineSpacing: "Line spacing",
     lineSpacingCompact: "Compact",
     lineSpacingRelaxed: "Relaxed",

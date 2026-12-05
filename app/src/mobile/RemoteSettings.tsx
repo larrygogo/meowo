@@ -94,12 +94,10 @@ function RemoteSettingsBody({ active }: { active: boolean }) {
         label={t.settings.turnFolding}
       />
     </div>
-    {/* 与会话页顶栏菜单里的文字大小面板是同一组控件、同一份值。这里看不到对话，提示一句捏合，
-        让人知道在对话里能边看边调。 */}
+    {/* 与会话页顶栏菜单里的文字大小面板是同一组控件、同一份值。 */}
     <div className="remote-settings-row is-stacked">
       <div className="remote-settings-text">
         <div className="remote-settings-label">{t.remote.textSize}</div>
-        <div className="remote-settings-desc">{t.remote.textSizePinchHint}</div>
       </div>
       <ChatTextSizeControls />
     </div>

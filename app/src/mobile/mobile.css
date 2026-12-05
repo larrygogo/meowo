@@ -1371,8 +1371,6 @@ body.remote-ui .chat-scroll {
   --text-base: calc(14px * var(--m-chat-k));
   --text-lg: calc(16px * var(--m-chat-k));
   --leading-body: calc(22 / 14 * var(--m-chat-line, 1));
-  /* 双指捏合在这里改字号（chatPinch.ts），不做整页缩放；单指上下左右滚动照常。别处捏合仍是整页缩放。 */
-  touch-action: pan-x pan-y;
 }
 
 /* 文字大小面板不压暗背景：边拖边看后面的对话。 */

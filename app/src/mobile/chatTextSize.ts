@@ -20,7 +20,7 @@ export const CHAT_LINE_FACTOR: Record<ChatLineSpacing, number> = { compact: 0.9,
 const KEY = "meowo-remote-chat-text";
 const DEFAULTS: ChatTextPrefs = { size: CHAT_TEXT_DEFAULT, spacing: "default" };
 
-/** 取整并夹到 11–24；非数字回默认。捏合、滑杆都只认整数字号。 */
+/** 取整并夹到 11–24；非数字回默认。只认整数字号。 */
 export function clampChatTextSize(size: number): number {
   if (!Number.isFinite(size)) return CHAT_TEXT_DEFAULT;
   return Math.min(CHAT_TEXT_MAX, Math.max(CHAT_TEXT_MIN, Math.round(size)));
@@ -55,7 +55,7 @@ export function chatTextPrefs(): ChatTextPrefs {
   return (current ??= read());
 }
 
-/** 只改页面上的显示，不存、不通知。捏合过程中每变一档调一次，松手才存。 */
+/** 只改页面上的显示，不存、不通知。 */
 export function previewChatText(prefs: ChatTextPrefs): void {
   const root = document.documentElement.style;
   root.setProperty("--m-chat-font", String(prefs.size));
@@ -90,7 +90,7 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** 设置页和文字大小面板共用：任一处改了（含捏合），另一处跟着变。 */
+/** 设置页和文字大小面板共用：任一处改了，另一处跟着变。 */
 export function useChatTextPrefs(): ChatTextPrefs {
   return useSyncExternalStore(subscribe, chatTextPrefs, chatTextPrefs);
 }
