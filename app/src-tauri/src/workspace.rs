@@ -145,24 +145,24 @@ fn path_key(p: &Path) -> String {
     if cfg!(windows) { s.to_lowercase() } else { s.to_string() }
 }
 
-/// 一个目录能不能挂进工作区（建立、编辑、启动时共用）：
+/// 一个目录能不能挂进工作区（建立、编辑、启动时共用）。错误码带结尾冒号，调用方在后面接上目录：
 /// - 必须是绝对路径，不能是盘根或家目录（kimi 拒绝把它们加为额外目录，整个家目录交给 agent 也不是工作区的本意）；
 /// - 不能在 Meowo 的工作区根里，也不能是工作区根的上级（比如 `~/.meowo`）：上级目录交给 agent，
 ///   它就能改登记文件、给自己加目录（redteam-2 R1）。
 fn dir_rule(path: &Path, root: &Path) -> Result<(), &'static str> {
     if !path.is_absolute() {
-        return Err("workspace/dir_missing");
+        return Err("workspace/dir_missing:");
     }
     let key = path_key(path);
     let home = meowo_agent::home_dir().map(|h| path_key(&h));
     if path.parent().is_none() || home.as_deref() == Some(key.as_str()) {
-        return Err("workspace/dir_too_broad");
+        return Err("workspace/dir_too_broad:");
     }
     let root_key = path_key(root);
     let inside = key == root_key || key.starts_with(&format!("{root_key}/"));
     let contains = root_key.starts_with(&format!("{key}/"));
     if inside || contains {
-        return Err("workspace/dir_inside_meowo");
+        return Err("workspace/dir_inside_meowo:");
     }
     Ok(())
 }
@@ -187,7 +187,7 @@ fn clean_dirs(dirs: &[String], root: &Path, keep: &[String]) -> Result<Vec<Strin
             return Err(format!("workspace/dir_missing:{raw}"));
         }
         if let Err(code) = dir_rule(&path, root) {
-            return Err(format!("{code}:{raw}"));
+            return Err(format!("{code}{raw}"));
         }
         if seen.insert(key) {
             out.push(raw.trim_end_matches(['/', '\\']).to_string());
