@@ -640,6 +640,8 @@ export const en: Dict = {
       agent: (count: number) => `Launched ${count} ${count === 1 ? "subtask" : "subtasks"}`,
       image: (count: number) => `Sent ${count} ${count === 1 ? "image" : "images"}`,
       other: (count: number) => `${count} tool ${count === 1 ? "call" : "calls"}`,
+      browser: (count: number) => (count === 1 ? "Used the browser" : `Used the browser ${count} times`),
+      mcp: (count: number) => `Used ${count} ${count === 1 ? "integration" : "integrations"}`,
     },
     turnToolLive: {
       run: (count: number) => `running ${count} ${count === 1 ? "command" : "commands"}`,
@@ -652,6 +654,8 @@ export const en: Dict = {
       agent: (count: number) => `launching ${count} ${count === 1 ? "subtask" : "subtasks"}`,
       image: (count: number) => `sending ${count} ${count === 1 ? "image" : "images"}`,
       other: (count: number) => `making ${count} tool ${count === 1 ? "call" : "calls"}`,
+      browser: (count: number) => (count === 1 ? "using the browser" : `using the browser ${count} times`),
+      mcp: (count: number) => `using ${count} ${count === 1 ? "integration" : "integrations"}`,
     },
     turnToolLiveSentence: (clauses: string[]) => {
       const text = clauses.length <= 2 ? clauses.join(" and ") : `${clauses.slice(0, -1).join(", ")}, and ${clauses[clauses.length - 1]}`;

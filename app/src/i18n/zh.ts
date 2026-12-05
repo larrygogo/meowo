@@ -752,6 +752,9 @@ export const zh = {
       agent: (count: number) => `已派出 ${count} 个子任务`,
       image: (count: number) => `发来 ${count} 张图片`,
       other: (count: number) => `执行了 ${count} 次工具调用`,
+      // 浏览器、集成（第三方 MCP）单独成句：原先都算「工具调用」，看不出这一段是在点网页还是在调外部服务。
+      browser: (count: number) => `用了 ${count} 次浏览器`,
+      mcp: (count: number) => `调用了 ${count} 次集成`,
     },
     // 工具组在跑时的组头：进行时的分类计数，在跑的那条也算进去；拼成一句时第一句前加「正在」。
     turnToolLive: {
@@ -765,6 +768,8 @@ export const zh = {
       agent: (count: number) => `派出 ${count} 个子任务`,
       image: (count: number) => `发送 ${count} 张图片`,
       other: (count: number) => `调用 ${count} 次工具`,
+      browser: (count: number) => `使用 ${count} 次浏览器`,
+      mcp: (count: number) => `调用 ${count} 次集成`,
     },
     turnToolLiveSentence: (clauses: string[]) => `正在${clauses.join("、")}`,
     turnChangedFiles: (count: number) => `${count} 个文件已修改`,

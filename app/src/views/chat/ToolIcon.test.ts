@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { zh } from "../../i18n/zh";
-import { toolGlyph, toolKindLabel, toolShortName, type ToolKind } from "./ToolIcon";
+import { toolGlyph, toolKindLabel, toolShortName, toolTally, type ToolKind } from "./ToolIcon";
 import { icGlobe, icTerminal } from "../../icons/glyphs";
-import { icFile, icImage } from "../../icons/glyphs.chat";
+import { icFile, icImage, icPlug } from "../../icons/glyphs.chat";
 
 const t = zh as Parameters<typeof toolShortName>[2];
 const name = (tool: string, kind: ToolKind = "other") => toolShortName(tool, kind, t);
@@ -54,14 +54,34 @@ describe("toolGlyph", () => {
     for (const tool of ["mcp__meowo__browser_screenshot", "browser_screenshot"]) expect(toolGlyph("other", tool, true)).toBe(icImage);
   });
 
-  it("没收录的工具回执里带图（别家的截图工具）用图片图标；不带图仍是终端", () => {
+  it("没收录的工具回执里带图（别家的截图工具）用图片图标；不带图的 MCP 工具是插头，非 MCP 仍是终端", () => {
     expect(toolGlyph("other", "mcp__chrome__take_screenshot", true)).toBe(icImage);
-    expect(toolGlyph("other", "mcp__chrome__click", false)).toBe(icTerminal);
+    expect(toolGlyph("other", "mcp__chrome__click", false)).toBe(icPlug);
+    expect(toolGlyph("other", "mcp__claude_ai_Claude_Docs__update", false)).toBe(icPlug);
+    expect(toolGlyph("other", "KillShell", false)).toBe(icTerminal);
   });
 
   it("有类别的先按类别：命令行回执带图仍是终端，读图片仍是文件", () => {
     expect(toolGlyph("run", "Bash", true)).toBe(icTerminal);
     expect(toolGlyph("read", "Read", true)).toBe(icFile);
     expect(toolGlyph("web", "WebFetch", false)).toBe(icGlobe);
+  });
+});
+
+describe("toolTally", () => {
+  it("Meowo 浏览器工具算浏览器，五家名字形态同一个结果", () => {
+    for (const tool of ["mcp__meowo__browser_open", "browser_click", "mcp__meowo__browser_snapshot"]) expect(toolTally("other", tool)).toBe("browser");
+  });
+
+  it("第三方 MCP 工具算集成；Meowo 自己的其它工具与非 MCP 工具仍是其他", () => {
+    expect(toolTally("other", "mcp__kimi-cu__click")).toBe("mcp");
+    expect(toolTally("other", "mcp__chrome__take_screenshot")).toBe("mcp");
+    expect(toolTally("other", "mcp__meowo__notify_user")).toBe("other");
+    expect(toolTally("other", "KillShell")).toBe("other");
+  });
+
+  it("有类别的照类别，不看名字", () => {
+    expect(toolTally("web", "mcp__fetch__fetch")).toBe("web");
+    expect(toolTally("run", "Bash")).toBe("run");
   });
 });
