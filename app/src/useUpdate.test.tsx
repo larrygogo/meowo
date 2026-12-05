@@ -156,4 +156,33 @@ describe("automatic updater", () => {
     expect(mocks.check).toHaveBeenCalledTimes(2);
     expect(view.getByTestId("status").textContent).toBe("available|true");
   });
+
+  it("自动检查的窗口不理会回退包的下载事件，也不理会 Meowo 自己发的取消", async () => {
+    vi.useFakeTimers();
+    const handlers: Record<string, (e: { payload: unknown }) => void> = {};
+    mocks.listen.mockImplementation((async (name: string, fn: (e: { payload: unknown }) => void) => {
+      handlers[name] = fn;
+      return () => {};
+    }) as never);
+    mocks.check.mockResolvedValue(null);
+    const view = render(<Probe />);
+    await act(async () => {
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(view.getByTestId("status").textContent).toBe("latest");
+    await act(async () => {
+      handlers["update-download-progress"]({ payload: { downloaded: 1, contentLength: 2, rollback: true } });
+      handlers["update-download-finished"]({ payload: { version: "0.8.8", rollback: true } });
+      handlers["update-download-failed"]({ payload: { message: "x", rollback: true } });
+      // 关掉「接收试用版」后检查已经给出 latest，随后到达的取消事件不能把它改回 available。
+      handlers["update-download-cancelled"]({ payload: { rollback: false, superseded: true } });
+    });
+    expect(view.getByTestId("status").textContent).toBe("latest");
+    // 普通下载完成照常生效。
+    await act(async () => {
+      handlers["update-download-finished"]({ payload: { version: "0.9.0", rollback: false } });
+    });
+    expect(view.getByTestId("status").textContent).toBe("ready");
+  });
 });

@@ -3034,6 +3034,7 @@ export const zh = {
     downloadStable: "下载正式版",
     // 回退包不在退出时静默安装（lib.rs DownloadedUpdate.rollback），关窗即放弃。
     rollbackReadyHint: "关闭这个窗口就取消回退。",
+    cancelRollback: "取消",
     notes: "更新内容",
     download: "下载更新",
     ready: "更新已下载，可以重启安装",

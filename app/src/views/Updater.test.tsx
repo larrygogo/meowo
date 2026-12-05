@@ -195,5 +195,7 @@ describe("Updater", () => {
     render(<Updater />);
     expect(await screen.findByText(zh.updater.rollbackReadyHint)).toBeTruthy();
     expect(screen.queryByText(zh.updater.readyHint)).toBeNull();
+    expect(screen.getByRole("button", { name: zh.updater.cancelRollback })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: zh.updater.later })).toBeNull();
   });
 });

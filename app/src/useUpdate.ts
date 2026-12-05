@@ -104,22 +104,26 @@ export function useUpdate(options: { automatic?: boolean; delayMs?: number } = {
         }
       }).catch(() => {});
     };
+    // 回退包（「回到正式版」）的下载事件也会广播到每个窗口：自动检查的窗口（主窗、设置页）不理会，
+    // 它们从来不经手回退，跟着变成「更新已下载」只会留下点进去却「已是最新」的假状态（redteam-3 问题 B）。
+    const ignore = (payload: unknown) =>
+      automatic && typeof payload === "object" && payload !== null && (payload as { rollback?: boolean }).rollback === true;
     register(listen<{ downloaded: number; contentLength: number | null }>(
       "update-download-progress",
       ({ payload }) => {
-        if (disposed) return;
+        if (disposed || ignore(payload)) return;
         setStatus("downloading");
         const total = payload.contentLength ?? 0;
         setProgress(total === 0 ? null : Math.min(100, Math.round((payload.downloaded / total) * 100)));
       },
     ));
-    register(listen("update-download-finished", () => {
-      if (disposed) return;
+    register(listen("update-download-finished", ({ payload }) => {
+      if (disposed || ignore(payload)) return;
       setProgress(100);
       setStatus("ready");
     }));
-    register(listen("update-download-failed", () => {
-      if (disposed) return;
+    register(listen("update-download-failed", ({ payload }) => {
+      if (disposed || ignore(payload)) return;
       setErrorKind("download");
       setStatus("error");
     }));
@@ -131,8 +135,9 @@ export function useUpdate(options: { automatic?: boolean; delayMs?: number } = {
         void recheck();
       }));
     }
-    register(listen("update-download-cancelled", () => {
-      if (disposed) return;
+    register(listen<{ rollback?: boolean; superseded?: boolean } | null>("update-download-cancelled", ({ payload }) => {
+      // superseded：Meowo 自己取消的（通道里没有可装版本了），检查结果已经给出状态，这里不改回「发现新版本」。
+      if (disposed || ignore(payload) || payload?.superseded) return;
       // 取消 = 回到「发现新版本」：checkedRef 仍在，可立即重新下载。
       setProgress(0);
       setStatus("available");

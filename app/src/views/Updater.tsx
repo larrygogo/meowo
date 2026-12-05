@@ -215,7 +215,8 @@ export function Updater() {
                 {/* 「稍后」语义化关窗：此前关窗是唯一的推迟方式，但右上角 ✕ 读不出
                     「更新还在、随时可装」——并排给出两条路，主次分明。 */}
                 <div className="up-actions">
-                  {!installing && <button className="sbtn" onClick={close}>{t.updater.later}</button>}
+                  {/* 回退时关窗就是放弃（回退包丢弃，见 lib.rs end_update_rollback），按钮叫「取消」而不是「稍后」。 */}
+                  {!installing && <button className="sbtn" onClick={close}>{rollback ? t.updater.cancelRollback : t.updater.later}</button>}
                   <button className="sbtn btn-primary" {...busyProps(installing, () => void restartAndInstall())}>
                     {installing ? t.updater.installing : t.updater.restart}
                   </button>

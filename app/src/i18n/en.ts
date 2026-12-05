@@ -2688,6 +2688,7 @@ Deletes this account's own folder and the sign-in saved in it. Your system defau
     rollbackHint: "Your sessions and chat history are kept.",
     downloadStable: "Download stable",
     rollbackReadyHint: "Close this window to cancel going back.",
+    cancelRollback: "Cancel",
     notes: "What's new",
     download: "Download update",
     ready: "Update downloaded and ready to install",
