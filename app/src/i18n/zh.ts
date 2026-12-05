@@ -1421,6 +1421,7 @@ export const zh = {
     subagentDurationMin: (m: number, s: number) => `${m} 分 ${s} 秒`,
     subagentDurationHour: (h: number, m: number) => `${h} 小时 ${m} 分`,
     subagentConclusion: "结论",
+    subagentBack: "返回对话",
     subagentProcess: "过程",
     subagentLoading: "正在读取子任务记录…",
     subagentEmpty: "该子任务还没有留下记录",

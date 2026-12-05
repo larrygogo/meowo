@@ -1243,6 +1243,7 @@ export const en: Dict = {
     subagentDurationMin: (m: number, s: number) => `${m}m ${s}s`,
     subagentDurationHour: (h: number, m: number) => `${h}h ${m}m`,
     subagentConclusion: "Result",
+    subagentBack: "Back to chat",
     subagentProcess: "Steps",
     subagentLoading: "Loading the subtask's record…",
     subagentEmpty: "This subtask left no record",

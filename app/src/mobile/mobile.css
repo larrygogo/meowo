@@ -998,7 +998,7 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
   flex-direction: column;
   padding-top: env(safe-area-inset-top, 0px);
   background: var(--cc-l0);
-  animation: remote-push-in 220ms var(--ease-out);
+  animation: remote-push-in var(--dur-slow) var(--ease-out);
 }
 .remote-settings-subpage .remote-settings-screen { padding-top: 8px; }
 .remote-settings-pagebar {
@@ -1639,3 +1639,72 @@ body.remote-ui .remote-session-list .chat-sidebar-metaline .chat-sidebar-reply-s
 .remote-settings-panel .remote-settings-pagebar ~ .remote-settings-card .remote-usage-logo,
 .remote-settings-panel .remote-settings-pagebar ~ .remote-settings-card .remote-usage-name { display: none; }
 .remote-settings-panel:has(> .remote-settings-pagebar) .remote-usage-head { position: absolute; top: 6px; right: 8px; min-height: 40px; gap: 4px; }
+
+/* ── 手机子任务整页（SubagentBlock 在 remoteUi 下推进来，挂在 body 上）──
+   卡内就地展开时时间线限高 50vh、结论限高 30vh，手机上只剩一条小窗在滚（2026-12-05 用户：「看起来很不方便」）。
+   整页里两段都按自然高度铺开，跟着整页一起滚；顶栏固定，写任务名和状态，返回钮在左上（推入页的惯例位置）。 */
+.m-subagent-page {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-sheet);
+  display: flex;
+  flex-direction: column;
+  padding-top: env(safe-area-inset-top, 0px);
+  background: var(--cc-l0);
+  color: var(--cc-text);
+  animation: remote-push-in var(--dur-slow) var(--ease-out);
+}
+@media (prefers-reduced-motion: reduce) { .m-subagent-page { animation: none; } }
+.m-subagent-page-bar {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 6px 16px 10px 4px;
+  border-bottom: var(--hairline) solid var(--line-subtle);
+}
+.m-subagent-page-back {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--cc-text);
+  cursor: pointer;
+}
+.m-subagent-page-back:active { background: var(--fill-selected); }
+.m-subagent-page-head { flex: 1; min-width: 0; padding-top: 10px; }
+/* 任务名最多两行：子任务描述常是一句完整的话，一行截断就读不出它在干什么。 */
+.m-subagent-page-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: var(--fw-semibold);
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.m-subagent-page-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; font-size: 13px; color: var(--cc-text-dim); }
+.m-subagent-page-meta .chat-subagent-label { font-weight: var(--fw-regular); color: var(--cc-text-dim); }
+.m-subagent-page-meta .chat-subagent-status,
+.m-subagent-page-meta .chat-subagent-time,
+.m-subagent-page-meta .chat-subagent-type { font-size: 12px; }
+.m-subagent-page-note { margin-top: 4px; font-size: 12px; color: var(--cc-text-faint); }
+.m-subagent-page-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 8px 16px calc(24px + env(safe-area-inset-bottom, 0px));
+}
+.m-subagent-page .chat-subagent-scroll,
+.m-subagent-page .chat-subagent-conclusion-body { max-height: none; overflow: visible; }
+.m-subagent-page .chat-subagent-conclusion-body { padding-left: 0; padding-right: 0; font-size: 15px; }
+.m-subagent-page .chat-subagent-section { padding-left: 0; padding-right: 0; font-size: 13px; }
+.m-subagent-page .chat-subagent-hint { padding-left: 0; font-size: 14px; }

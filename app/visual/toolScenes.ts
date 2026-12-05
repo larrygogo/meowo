@@ -233,6 +233,22 @@ export function toolSceneMock(name: string, lang: Lang, chat: (cmd: string) => u
     }
     if (hit !== undefined) return hit;
     if (cmd === "agent_chat_ui") return (args as { provider?: string })?.provider === provider ? chatUi(provider) : null;
+    // 子任务的过程（侧车流）：手机上点子任务卡推进整页时拉它。几步检索 + 一段说明，够看出整页滚动与排版。
+    if (cmd === "get_subagent_transcript") {
+      const ts = "2026-06-19T04:20:00.000Z";
+      const zh = lang === "zh";
+      return [{ label: null, status: state === "agents-running" ? "running" : "completed", items: [
+        { type: "user_text", id: "sa-u1", timestamp: ts, text: zh ? "找出登录表单所有校验规则的出处，列成表，标出重复的。" : "Find where every login form validation rule lives, list them, and flag duplicates." },
+        { type: "tool_use", id: "sa-t1", timestamp: ts, name: "Grep", kind: "search", summary: "loginSchema|validateEmail" },
+        { type: "tool_result", id: "sa-r1", timestamp: ts, tool_use_id: "sa-t1", text: "12 matches in 4 files", is_error: false },
+        { type: "tool_use", id: "sa-t2", timestamp: ts, name: "Read", kind: "read", summary: "src/components/LoginForm.tsx" },
+        { type: "tool_result", id: "sa-r2", timestamp: ts, tool_use_id: "sa-t2", text: "…", is_error: false },
+        { type: "assistant_text", id: "sa-a1", timestamp: ts, text: zh
+          ? "规则散在三处：`LoginForm.tsx` 里写了邮箱和密码长度，`useLogin.ts` 又判了一次邮箱，`api/auth.ts` 在提交前再判一次。\n\n| 规则 | 出处 | 重复 |\n| --- | --- | --- |\n| 邮箱格式 | LoginForm、useLogin、auth | 3 处 |\n| 密码 ≥ 8 位 | LoginForm | — |\n| 密码含数字 | auth | — |"
+          : "The rules live in three places: `LoginForm.tsx` checks email and password length, `useLogin.ts` checks email again, and `api/auth.ts` checks once more before submit.\n\n| Rule | Where | Dupes |\n| --- | --- | --- |\n| Email format | LoginForm, useLogin, auth | 3 |\n| Password ≥ 8 | LoginForm | — |\n| Password has digit | auth | — |" },
+        ...(state === "agents-running" ? [{ type: "tool_use", id: "sa-t3", timestamp: ts, name: "Read", kind: "read", summary: "src/api/auth.ts" }] : []),
+      ] }];
+    }
     if (cmd === "pending_interaction") return { approval: null, question: null };
     return undefined;
   };
