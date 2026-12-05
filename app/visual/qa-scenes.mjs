@@ -422,6 +422,8 @@ export const QA_SHOTS = [
   { name: "qa-m-list-hover", page: "mobile", scene: "mobile-list", size: PHONE, sel: ".remote-session-list", langs: ["en"] },
   // 目录已删除的会话：「已完成」列表多过一屏时卡片不许被压扁、标签不许压到下一张卡上（2026-11-18 手机实拍）；点开是只读门卡。
   { name: "qa-m-list-gone", page: "mobile", scene: "mobile-list-gone", size: PHONE, sel: ".chat-sidebar-gone", steps: [["click", ".chat-sidebar-tabs button >> nth=1"]], langs: ["zh", "en"] },
+  // 列表卡第二行「最后一句回复」：两行省略、Markdown 符号清掉、没有回复的卡不留空行。
+  { name: "qa-m-list-reply", page: "mobile", scene: "mobile-list-reply", size: PHONE, sel: ".chat-sidebar-reply", langs: ["zh", "en"] },
   { name: "qa-m-dir-gone", page: "mobile", scene: "mobile-dir-gone", size: PHONE, sel: "[data-testid=compose-dir-gone]", langs: ["zh", "en"] },
   { name: "qa-m-slash", page: "mobile", scene: "mobile-idle", size: PHONE, steps: [["type", TA, "/"]], sel: ".chat-sheet" },
   { name: "qa-m-at", page: "mobile", scene: "mobile-idle", size: PHONE, steps: [["type", TA, "@src"], ["tick", 400]], sel: "#chat-at-listbox" },

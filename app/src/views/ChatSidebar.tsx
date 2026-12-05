@@ -9,6 +9,7 @@ import { confirmStopSession, getLiveSessionsPage, getSettings, moveSessionRank, 
 import { noteSessionMeta } from "./chat/historyCache";
 import { attentionTone } from "./chat/nextAttention";
 import { remoteUi } from "../remoteMode";
+import { replyPreviewText } from "./chat/replyPreview";
 import { useAgents } from "../useAgents";
 import { openSettings, openSettingsAt } from "../settingsNav";
 import { useBoardRefresh } from "../hooks/useBoardRefresh";
@@ -1087,6 +1088,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     const editing = editingId === item.session.id;
     // 目录已删的会话不挂（点进去也恢复不了，下面另有「目录已删除」）。
     const badgeCwd = item.cwd && !item.cwd_missing ? item.cwd : null;
+    // 只有手机列表卡显示，桌面不白算这段清洗。
+    const replyPreview = remoteUi() ? replyPreviewText(item.last_ai_text) : null;
     // 目录已删除（worktree 清理掉了、目录被手动删了）：不管按不按目录分组都要显示——点进去只能看历史。
     // 跟在目录名后面同一行（对照 Kimi / Linear：状态标签与次要信息同排），不单开第三行：
     // 第三行让这张卡比别的卡高一截，手机列表里还曾被压扁的卡片挤到下一张卡上（2026-11-18 实拍）。
@@ -1267,6 +1270,13 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
               {/* 按工作区分组、本行没有副行（不是 worktree）时，PR/CI 与改动数跟在标题末尾，不单开一行。 */}
               {groupMode === "dir" && !worktreeNameOf(item) && badgeCwd && <SidebarGitBadgeSlot store={gitBadges} cwd={badgeCwd} />}
             </span>
+          )}
+          {/* 手机列表卡：标题下一行淡色的「最后一句回复」，两行省略。手机上点进会话要整页切换，
+              不先看一眼就分不清哪条值得点。状态词已在右列，这里不再拼「状态 · 」，免得一张卡说两遍；
+              也不用 current_activity（原始工具串，用户嫌丑）。桌面侧栏窄、行密，不渲染（CSS 只在
+              手机列表里放出来，宽屏远程页的侧栏同桌面）。 */}
+          {!editing && replyPreview && (
+            <span className="chat-sidebar-reply" data-testid="sidebar-reply-preview">{replyPreview}</span>
           )}
           {/* 目录行 = 目录名 + 附加目录标(+N,与贴纸卡同款) + 最后活跃时间同排——前两者曾是
               纵排容器里的块级兄弟,+N 会掉到下一行(用户实拍)。按目录分组时目录名让位组头,但

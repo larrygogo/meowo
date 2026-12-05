@@ -573,6 +573,20 @@ body.remote-ui .remote-session-list .chat-sidebar-name { font-size: 16px; font-w
 .remote-session-list .chat-sidebar-item.is-active .chat-sidebar-name { font-weight: var(--fw-medium); }
 .remote-session-list .chat-sidebar-metaline { margin-top: 3px; }
 body.remote-ui .remote-session-list .chat-sidebar-meta { font-size: 13px; }
+/* 最后一句回复：标题 16 / 回复 14 / 工作区 13 三档往下淡。最多两行省略：一行常常只够半句，
+   三行起卡片高低差太大，一屏少放一张。宽屏远程页的侧栏行窄（同桌面侧栏），不显示。 */
+.chat-sidebar-reply { display: none; }
+.remote-session-list .chat-sidebar-reply {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--cc-text-dim);
+}
 /* 右列两行：上面状态文字，下面时间和 ⋯。与左列的「标题 / 项目」两行逐行对齐。 */
 .remote-session-list .chat-sidebar-act {
   display: grid;

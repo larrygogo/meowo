@@ -339,3 +339,29 @@ export function goneSessions(lang: "zh" | "en"): unknown[] {
     return gone ? { ...one, cwd_missing: true } : one;
   });
 }
+
+/// 手机列表卡的「最后一句回复」：长文本两行省略、中文、带 Markdown 符号（加粗、行内代码、列表、
+/// 代码围栏、链接）的原文都要清成干净的一段；没有回复的会话不出这一行。
+export function replySessions(lang: "zh" | "en"): unknown[] {
+  const zh = lang === "zh";
+  const rows: [string, string, "running" | "waiting" | "ended", string | null, boolean?][] = zh
+    ? [
+      ["重构登录页表单校验", "web-app", "running", "改完了，**12 个测试全部通过**。规则都收进了 `src/schemas/login.ts`，`LoginForm` 里的重复判断删掉了。接下来推到远端分支，再开 PR 给你看。"],
+      ["修支付回调的重复扣款", "billing", "waiting", "## 结论\n\n- 重复扣款来自回调**重试**没有幂等键\n- 已在 `payment_callback` 加唯一约束\n\n要我顺手补一条回归测试吗？"],
+      ["排查夜间构建失败", "infra", "waiting", "```bash\nnpm ci\n```\n缓存目录权限不对，详见 [构建日志](https://ci.example/run/42)。", true],
+      ["补齐导出接口的单测", "api", "ended", "Done."],
+      ["新会话", "docs", "ended", null],
+    ]
+    : [
+      ["Refactor login form validation", "web-app", "running", "Done, **all 12 tests pass**. The rules now live in `src/schemas/login.ts` and the duplicate checks in `LoginForm` are gone. Next I'll push to the remote branch and open a PR for you to review."],
+      ["Fix duplicate charge in payment callback", "billing", "waiting", "## Findings\n\n- The duplicate charge comes from callback **retries** without an idempotency key\n- Added a unique constraint on `payment_callback`\n\nWant me to add a regression test too?"],
+      ["Investigate the nightly build failure", "infra", "waiting", "```bash\nnpm ci\n```\nThe cache directory has the wrong permissions, see [the build log](https://ci.example/run/42).", true],
+      ["Add tests for the export API", "api", "ended", "Done."],
+      ["New session", "docs", "ended", null],
+    ];
+  return rows.map(([title, project, status, lastAi, errored], i) => {
+    const one = makeSession({ title, project, status, lastAi, agoMin: 1 + i * 7, provider: (["claude", "kimi", "codex"] as const)[i % 3] });
+    one.session.id = 400 + i;
+    return errored ? { ...one, errored: true } : one;
+  });
+}
