@@ -1,7 +1,7 @@
 // 补看场景（scene=flow-<名字>，见 qa-scenes.mjs）：对话窗里要靠特定后端返回才出现的状态。
 // 都挂真实 ChatWindow，这里只决定各条 IPC 返回什么、挂载前往本地状态里放什么。
 // 出现条件逐条对过源码（ChatWindow.tsx / LeadPanel.tsx / terminalAttention.ts）。
-import { CHAT_SESSION_ID, DIR_GONE_HISTORY, externalSessions, FIXED_NOW, goneSessions, leadTask, MENTION_CANDIDATES, MODE_MARKERS } from "./fixtures";
+import { CHAT_SESSION_ID, DIR_GONE_HISTORY, DUP_WS_HUB, dupWsMock, externalSessions, FIXED_NOW, goneSessions, leadTask, MENTION_CANDIDATES, MODE_MARKERS } from "./fixtures";
 import { cardSceneMock } from "./cardScenes";
 import { toolSceneMock } from "./toolScenes";
 import { imageSceneBoot, imageSceneMock } from "./imageScenes";
@@ -179,12 +179,16 @@ export function qaFlowMock(scene: string, lang: Lang, chat: (cmd: string) => unk
       { sessionId: 3, title: zh ? "补齐导出接口的单测" : "Add tests for the export API", projectName: "api", excerpt: zh ? "…导出 schema 的字段顺序要固定…" : "…the export schema must keep a stable field order…" },
     ];
     if (cmd === "list_cleanable_worktrees") return [];
+    // ?ws=dup：会话管理页里同名的工作区与文件夹（位置菜单分节、位置列带图标）。
+    const dup = dupWsMock(cmd, ["C:/Users/demo/workspace/web-app", "C:/Users/demo/workspace/billing-service"]);
+    if (dup !== undefined) return dup;
     if (cmd === "recent_cwds") return ["C:\\Users\\demo\\workspace\\web-app", "C:\\Users\\demo\\workspace\\billing-service", "D:\\code\\infra\\a-very-long-monorepo-name\\packages\\export-api"];
     if (cmd === "get_session_admin_page") {
       const titles = zh ? ["重构登录页表单校验", "修支付回调的重复扣款", "补齐导出接口的单测，顺带把超长标题在这一行里的省略也验一下看看效果到底怎么样", "升级依赖", "排查夜间构建失败"] : ["Refactor login form validation", "Fix duplicate charge in payment callback", "Add tests for the export API and check how a very long title is truncated in this row", "Upgrade dependencies", "Investigate the nightly build failure"];
       const items = titles.map((title, i) => {
         const one = makeSession({ title, project: ["web-app", "billing", "api", "web-app", "infra"][i], provider: (["claude", "codex", "kimi", "claude", "antigravity"] as const)[i], status: "waiting", agoMin: 5 + i * 47 });
         one.session.id = 100 + i;
+        if (i === 0 && new URLSearchParams(location.search).get("ws") === "dup") one.cwd = DUP_WS_HUB;
         if (i > 2) { one.archived = true; one.archived_at = FIXED_NOW - i * 3_600_000; }
         return one;
       });

@@ -552,7 +552,7 @@ body.remote-ui .chat-window.is-remote-list .chat-body:has(.chat-newsession-main.
 .remote-session-list .chat-sidebar-scope { margin: 0 16px 8px; }
 /* 会话卡：一张 L2 卡一条会话，卡间 8px。不描边（U4，2026-11-18）：卡面抬一档 + 很淡的卡片阴影，浅色白卡压在浅灰底上也分得开。
    末尾留出底栏的位置：列表滚到底时最后一张卡停在底栏上方。 */
-.remote-session-list .chat-sidebar-list { padding: 2px 16px var(--remote-tabbar-clear); gap: 8px; }
+.remote-session-list .chat-sidebar-list { padding: 2px 16px var(--remote-tabbar-clear); gap: 8px; scrollbar-gutter: auto; } /* 手机列表的左右边距是对称的，不留滚动条槽 */
 .remote-session-list .chat-sidebar-group { gap: 8px; }
 .remote-session-list .chat-sidebar-group + .chat-sidebar-group { margin-top: 12px; }
 .remote-session-list .chat-sidebar-item {

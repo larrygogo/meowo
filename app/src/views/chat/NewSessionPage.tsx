@@ -7,6 +7,8 @@ import { prepareUploadQueued, UploadPrepareError } from "./prepareUpload";
 import { remoteUi } from "../../remoteMode";
 import { useRemotePhone } from "./useMediaQuery";
 import { ImageRef } from "./Message";
+import { AddMenu } from "./AddMenu";
+import { pickFilesViaInput } from "./pickFiles";
 import { fmtShortAgo } from "../sticker/helpers";
 import { agentAssets, tintStyle } from "../../providers";
 import { normalizePath, pathKey } from "../../paths";
@@ -36,14 +38,14 @@ import { busyProps } from "../../busyButton";
 /** 「最近会话」列几条（对照 Kimi 新建页输入框下的最近会话，更多去会话管理页）。 */
 const RECENT_LIMIT = 5;
 
-export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession, onMoreSessions, onClose }: {
+export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, onMoreSessions, onClose }: {
   prefill: { cwd?: string | null; provider?: string | null };
   /** 点「最近会话」里的一条：直接回到那条会话接着聊。 */
   onOpenSession?: (sessionId: number) => void;
   /** 「查看更多」：去会话管理页，预选当前工作区。 */
   onMoreSessions?: (cwd: string) => void;
-  /** 拖进窗口的路径（nonce 区分同一路径的两次拖入）。是文件夹就设为工作区。 */
-  droppedPath?: { path: string; nonce: number } | null;
+  /** 拖进窗口的路径（nonce 区分同一组路径的两次拖入）。文件夹设为工作区，文件加为附件。 */
+  dropped?: { paths: string[]; nonce: number } | null;
   /** 关掉新建页（手机顶栏的 ×）。桌面靠侧栏选会话让位，不传。 */
   onClose?: () => void;
   /** 启动成功：临时负 id、用的 agent、第一句话（可为空）及粘进来的附件。 */
@@ -85,15 +87,19 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
   useEffect(() => { if (!phone) textRef.current?.focus(); }, []);
 
   useEffect(() => {
-    if (!droppedPath) return;
+    if (!dropped || dropped.paths.length === 0) return;
     let cancelled = false;
-    // 拖拽只给路径不说类型：能列子目录的才是文件夹（拖进来的文件会被它拒掉）。
-    listSubdirectories(droppedPath.path)
-      .then(() => { if (!cancelled) { setCwd(normalizePath(droppedPath.path)); setError(null); } })
-      .catch(() => { if (!cancelled) setError(t.newSession.dropNotFolder); });
+    // 拖拽只给路径不说类型：能列子目录的才是文件夹。文件夹照旧设为工作区（对照 Kimi），
+    // 文件加为附件——此前拖文件进来只会报「不是文件夹」，新建页又没有别的加附件入口（用户反馈 2026-12-06）。
+    void Promise.all(dropped.paths.map((path) => listSubdirectories(path).then(() => true, () => false))).then((isDir) => {
+      if (cancelled) return;
+      const folder = dropped.paths.find((_, index) => isDir[index]);
+      if (folder) { setCwd(normalizePath(folder)); setError(null); }
+      addPaths(dropped.paths.filter((_, index) => !isDir[index]));
+    });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只由一次新的拖入驱动
-  }, [droppedPath?.nonce]);
+  }, [dropped?.nonce]);
 
   // 这个工作区最近的几条会话（对照 Kimi）：想做的事往往接着某条旧会话做更合适，
   // 新建前顺手给出来，免得同一件事开出好几条会话。换工作区跟着换。
@@ -128,6 +134,36 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
     if (launched?.tempId != null) onLaunched(launched.tempId, provider, message.trim(), attachments);
   }
 
+  // 上限与对话页一致（12）：多出来的在那边也发不出去。超出要说出来，不能无声丢掉（对话页同款教训）。
+  const attachmentsRef = useRef(attachments);
+  attachmentsRef.current = attachments;
+  const addAttachments = (fresh: Attachment[]) => {
+    const known = new Set(attachmentsRef.current.map((file) => file.path));
+    const unique = fresh.filter((file) => !known.has(file.path));
+    if (unique.length === 0) return;
+    if (attachmentsRef.current.length + unique.length > 12) setError(t.chat.attachmentLimit(12));
+    const next = [...attachmentsRef.current, ...unique].slice(0, 12);
+    attachmentsRef.current = next;
+    setAttachments(next);
+  };
+  /** 电脑上选的、拖进来的文件：本来就有路径，不用像粘贴那样先落盘。 */
+  const addPaths = (paths: string[]) => addAttachments(paths.map(attachmentOf));
+
+  /// 输入框左下角的「+」（与对话页同一个按钮）。新建页原先只能粘贴，而手机浏览器长按粘贴只给文字、
+  /// 给不了图片，手机上就完全加不了附件（用户反馈 2026-12-06）。
+  const chooseFiles = async () => {
+    if (remote) {
+      // 远程页没有系统文件对话框（plugin-dialog 拿不到源路径）：原生 <input type=file> 取 File，
+      // 再走与粘贴相同的落盘通道（对话页 chooseAttachments 同款）。
+      const files = await pickFilesViaInput();
+      if (files.length > 0) await pasteFiles(files);
+      return;
+    }
+    const selected = await open({ multiple: true, directory: false, title: t.chat.chooseAttachments });
+    addPaths(selected == null ? [] : Array.isArray(selected) ? selected : [selected]);
+    textRef.current?.focus();
+  };
+
   const pasteFiles = async (files: File[]) => {
     setPasting((count) => count + 1);
     // 超过上限的那些不处理也不上传（之前先全部解码再截，多选的照片白白吃内存）。
@@ -141,8 +177,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
     const fresh = results.flatMap((entry) => (entry.status === "fulfilled" ? [entry.value] : []));
     const failed = results.find((entry): entry is PromiseRejectedResult => entry.status === "rejected");
     if (failed) setError(failed.reason instanceof UploadPrepareError ? t.chat.photoHeicUnsupported : formatBackendError(failed.reason, t.locale));
-    // 上限与对话页一致（12）：多出来的在那边也发不出去。
-    setAttachments((current) => [...current, ...fresh].slice(0, 12));
+    addAttachments(fresh);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -224,6 +259,8 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
             </div>
           )}
           <div className="nsp-bar">
+            {/* 放在胶囊条外面：手机上胶囊条横向滚动，「+」放进去会被滚走。 */}
+            <AddMenu phone={phone} disabled={busy} onFiles={() => void chooseFiles()} />
             <div className="nsp-chips">
               {/* 底部这排与对话页 composer 的权限 / 模型胶囊同一套（PillSelect）：短名上胶囊、
                   完整名 + 灰色说明进菜单，高风险档才标红。 */}

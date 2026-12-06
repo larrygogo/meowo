@@ -315,6 +315,8 @@ export const QA_SHOTS = [
   { name: "qa-admin", scene: "flow-plain", params: "admin=done", sel: ".session-admin", langs: ["zh", "en"] },
   { name: "qa-admin-batch", scene: "flow-plain", params: "admin=done", sel: ".sa-batch", steps: [["click", "tbody .sa-col-cb .sa-cb >> nth=0"], ["click", "tbody .sa-col-cb .sa-cb >> nth=1"]] },
   { name: "qa-admin-toast", scene: "flow-plain", params: "admin=done", sel: ".sa-toast", steps: [["click", "tbody .sa-col-cb .sa-cb >> nth=0"], ["click", ".sa-batch .sa-btn-q"]] },
+  // 同名的工作区与文件夹：位置菜单分「工作区」「文件夹」两节，位置列带图标（2026-12-06 用户实拍分不出）。
+  { name: "qa-admin-ws", scene: "flow-plain", params: "admin=done&ws=dup", sel: ".sa-ws-menu", steps: [["click", ".sa-ws-select"]] },
   { name: "qa-admin-620", scene: "flow-plain", params: "admin=done", size: W620, sel: ".session-admin" },
   // ── 右侧面板 ──
   { name: "qa-md", scene: "flow-md", sel: ".chat-diff-mdview", steps: [["click", ".chat-diff-tree-file:has-text('README.md')"]] },

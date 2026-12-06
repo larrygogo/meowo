@@ -1,5 +1,5 @@
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type UIEvent } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { onSidebarAgentFilter, takePendingSidebarAgentFilter, type SidebarAgentFilter } from "./chat/sidebarAgentFilter";
 import { invoke } from "@tauri-apps/api/core";
 import { dropNeighbors, moveNextTo, orderKey, sidebarDirGroups, usePointerReorder, useSessionDrag, type DirGroup as SidebarDirGroup } from "./sidebarDrag";
@@ -7,7 +7,7 @@ import { WorkspaceDirectory } from "./chat/WorkspaceDirectory";
 import { refreshWorkspaces, useWorkspaces, workspaceOf } from "../workspaces";
 import { useTablist } from "./useTablist";
 import { tipWithKeys } from "./chat/WindowModals";
-import { confirmStopSession, takeoverManagedTerminal, getLiveSessionsPage, getSettings, moveSessionRank, setWorkspaceOrder as saveWorkspaceOrder, openNewSessionWindow, openProjectDir, recentCwds, renameSession, searchChatTranscripts, setArchived, type CardMenuMode, type LiveSession, type SessionTone, type TranscriptSearchHit, liveSessionTone } from "../api";
+import { confirmStopSession, takeoverManagedTerminal, getLiveSessionsPage, getSessionAdminPage, getSettings, moveSessionRank, setWorkspaceOrder as saveWorkspaceOrder, openNewSessionWindow, openProjectDir, recentCwds, renameSession, searchChatTranscripts, setArchived, type CardMenuMode, type LiveSession, type SessionTone, type TranscriptSearchHit, liveSessionTone } from "../api";
 import { noteSessionMeta } from "./chat/historyCache";
 import { attentionTone } from "./chat/nextAttention";
 import { remoteUi } from "../remoteMode";
@@ -36,7 +36,7 @@ import type { Dict } from "../i18n/zh";
 import { ArchivedWorktreePrompt, WorktreeRemoveButton, type RemovalOutcome } from "../worktreeCleanup";
 import { Icon, type Glyph } from "../icons/Icon";
 import { icChevronsDownUp, icChevronsUpDown, icClock, icFilter, icGrip, icMinus, icPlusCircle, icSidebarLeft, icSliders } from "../icons/glyphs.chat";
-import { icCheck, icFolder, icFolderOpen, icFolders, icFoldersOpen, icSearch, icSettings } from "../icons/glyphs";
+import { icCheck, icChevronDown, icFolder, icFolderOpen, icFolders, icFoldersOpen, icSearch, icSettings } from "../icons/glyphs";
 import { canContinueHere, confirmContinueHere } from "../externalSessions";
 import { FALLBACK_GRID } from "./chat/terminalGrid";
 
@@ -49,6 +49,18 @@ const DIR_LIMIT = 24;
 
 const SORT_MODE_KEY = SIDEBAR_SORT_MODE_KEY;
 const FOLDED_KEY = "meowo-chat-sidebar-folded-dirs";
+/** 整节收起 / 展开的收合动画（照 Orca sidebar-section-fold）：只在列表容器上做元素级视图过渡，
+ *  不冻住整个窗口；不支持（旧 WebView）、窗口在后台或开了「减少动态效果」时直接切换。 */
+function animateSectionFold(list: HTMLElement | null, toggle: () => void) {
+  const scoped = list as (HTMLElement & { startViewTransition?: (update: () => void) => { ready: Promise<void> } }) | null;
+  const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!scoped?.startViewTransition || document.hidden || reduced) { toggle(); return; }
+  scoped.startViewTransition(() => flushSync(toggle)).ready.catch(() => {});
+}
+
+/** 整节收起的小节（「工作区」「会话」）。与组的折叠分开存：节收起后组各自的折叠状态原样保留。 */
+const FOLDED_SECTIONS_KEY = "meowo-chat-sidebar-folded-sections";
+type ListSection = "workspace" | "folder";
 
 /** 分组方式（Claude Code 侧栏 Group by 同款）：不分组 / 按目录 / 按日期 / 按状态。 */
 type GroupMode = SidebarGroupMode;
@@ -176,6 +188,15 @@ function SidebarFilterMenu({ sortMode, sortLabels, onSort, onAdmin, t }: {
 /// 日期/状态桶的键是固定前缀。只有前者值得落盘（7C-6）。
 function isDirGroupKey(key: string): boolean {
   return !key.startsWith("date:") && !key.startsWith("state:");
+}
+
+function readFoldedSections(): Set<ListSection> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FOLDED_SECTIONS_KEY) || "[]");
+    return new Set(Array.isArray(raw) ? raw.filter((k): k is ListSection => k === "workspace" || k === "folder") : []);
+  } catch {
+    return new Set();
+  }
 }
 
 function readFolded(): Set<string> {
@@ -360,6 +381,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   sortModeRef.current = sortMode;
   // 折叠的组(按 pathKey)。侧栏收起时本组件整个卸载,不落盘的话回来全展开了。
   const [folded, setFolded] = useState<Set<string>>(readFolded);
+  const [foldedSections, setFoldedSections] = useState<Set<ListSection>>(readFoldedSections);
 
   // 会话搜索:输入防抖 300ms 后下沉后端(searchRef 是 load 的同步读源)。
   // 不落盘——搜索是临时视图,残留的词会让下次打开的列表被静默过滤(看板踩过同款坑)。
@@ -762,6 +784,38 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     // 归档的含当前打开的会话时，跳到下一条并由对话窗接住焦点（输入框），这里不抢。
     if (!ids.includes(activeId)) focusRow(focusNext);
   };
+  // 组头「全部标记完成」（2026-12-06 用户：「我希望我能移除这些目录」）：进行中列表里一个目录在，是因为
+  // 里面还有没完成的会话；把它们全部标记完成，这个目录就从列表里走了，会话进「已完成」，撤销条照常给。
+  // 列表按页加载，组里只有已加载的那几条：按目录向后端拉齐没完成的（同会话管理页「选中全部」），
+  // 再并上组里已加载的（worktree 会话归在原项目组里，cwd 不同，按目录查不到）。
+  const archiveGroup = async (cwd: string | null, items: readonly LiveSession[]) => {
+    const targets = new Map(items.map((item) => [item.session.id, item]));
+    if (cwd) {
+      try {
+        for (let page = 0; ; page += 1) {
+          const result = await getSessionAdminPage({ workspaces: [cwd], status: "open", updatedBeforeDays: null, page, pageSize: 200 });
+          for (const row of result.items) targets.set(row.session.id, row);
+          if (result.items.length < 200) break;
+        }
+      } catch {
+        // 拉不齐就只处理眼前这几条：剩下的下次刷新还在，不会凭空丢。
+      }
+    }
+    const list = [...targets.values()].filter((item) => !item.archived);
+    if (list.length === 0 || !mountedRef.current) return;
+    if (!(await confirmMarkDone(list.map((item) => ({ working: isWorking(item) })), t))) return;
+    if (!mountedRef.current) return;
+    setActionError(null);
+    const ids = list.map((item) => item.session.id);
+    setSessions((prev) => prev?.filter((s) => !ids.includes(s.session.id)) ?? prev);
+    void archiveSessions({
+      ids,
+      visibleOrder: (ordered ?? []).map((s) => s.session.id),
+      activeId,
+      onFailure: () => void loadRef.current("refresh"),
+      errorMessage: (reason) => formatBackendError(reason, t.locale),
+    });
+  };
   const toggleArchived = async (item: LiveSession) => {
     const target = !item.archived;
     const id = item.session.id;
@@ -906,6 +960,35 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     localStorage.setItem(FOLDED_KEY, JSON.stringify([...next].filter(isDirGroupKey)));
     return next;
   });
+  // 组头 / 收起的节标题上的汇总点：折起来时它是唯一的状态出口，取里面最强的召唤。
+  const summaryDot = (items: readonly LiveSession[], isFolded: boolean) => {
+    const approval = items.some((item) => approvalAwaitingIds.has(item.session.id));
+    const tone = items
+      .map((item) => liveSessionTone(item))
+      .reduce<SessionTone | null>((best, cur) => (best && TONE_RANK[best] >= TONE_RANK[cur] ? best : cur), null);
+    const showDot = !!tone && TONE_RANK[tone] > 0;
+    // 未读排在出错之后、等待/运行之前（对照 Kimi 分组汇总：审批 > 提问 > 失败 > 未读）：
+    // 组折起来时行上的未读点看不见，组头只剩一个黄/绿点，「跑完了你还没看」就丢了。
+    // 当前会话不算（正在看就是已读，与行上的未读点同口径）。
+    // 组展开时会话行就在下面，组头点要和行上的点同一个优先级（待授权 > 状态 > 未读），否则同一个会话
+    // 行上是琥珀色「等待」、组头却是青柠色「未读」（2026-11-18 用户截图：「这里颜色不一致」）。
+    // 折起来时行看不见，才让未读压过等待/运行。
+    const unread = (isFolded ? (!tone || TONE_RANK[tone] < TONE_RANK.error) : !showDot)
+      && items.some((item) => item.unread && item.session.id !== activeId);
+    return approval
+      ? <i className="chat-sidebar-dot is-approval" role="img" aria-label={t.vocab.request.approval} data-tip={t.vocab.request.approval} />
+      : unread
+        ? <i className="chat-sidebar-dot is-unread" role="img" aria-label={t.chat.unread} data-tip={t.chat.unread} />
+        : showDot && <i className={`chat-sidebar-dot is-${tone}`} role="img" aria-label={sessionStatusLabel(t, tone)} data-tip={sessionStatusLabel(t, tone)} />;
+  };
+  // 点小节标题收起整节（2026-12-06 用户：「希望有个折叠可以把整个会话或者整个工作区都折叠起来」）。
+  // 「全部折叠」只把各组折成组头，组多时一节照样占满一屏；整节收起后只剩标题（对照 VS Code / Slack 侧栏分节）。
+  const toggleSection = (section: ListSection) => setFoldedSections((prev) => {
+    const next = new Set(prev);
+    if (!next.delete(section)) next.add(section);
+    localStorage.setItem(FOLDED_SECTIONS_KEY, JSON.stringify([...next]));
+    return next;
+  });
   // 至少有一个工作区分组时，列表分「工作区 / 会话」两节，各带小节标题；全是普通会话时只用顶上的「会话」标题。
   const hasListSections = !workspacesView && !!groups?.some((group) => group.section === "workspace");
   const allGroupsFolded = isScopeFolded(undefined);
@@ -1013,9 +1096,11 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
       // 当前会话所在的组不再强制展开（用户反馈折不起来）。7C-6 要防的「打开的会话落进
       // 折起来的组、自己看不见」改由下面的 effect 在切换会话时展开一次。
       const isFolded = folded.has(group.key);
-      return { group, isFolded, shown: isFolded ? [] : group.items };
+      // 整节收起时组头也不画（只分两节时才有节标题可点，否则没地方再展开）。
+      const sectionHidden = hasListSections && !!group.section && foldedSections.has(group.section);
+      return { group, isFolded, sectionHidden, shown: isFolded || sectionHidden ? [] : group.items };
     });
-  }, [groups, folded]);
+  }, [groups, folded, foldedSections, hasListSections]);
 
   // 切到一个会话时，它所在的组若折着就展开一次（7C-6：日期分桶的键固定，折过一次后
   // 第二天的新会话全落进同一个折着的桶，打开的那条自己看不见）。每个会话只展开一次：
@@ -1027,6 +1112,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     if (!home) return;
     unfoldedForRef.current = activeId;
     if (folded.has(home.key)) toggleFolded(home.key);
+    // 所在的整节收着也展开一次，理由同上。
+    if (home.section && foldedSections.has(home.section)) toggleSection(home.section);
     // folded 不进依赖：只在会话切换/分组就位时判一次，用户之后折起不该触发重新展开。
     // eslint-disable-next-line react-hooks/exhaustive-deps -- folded 不进依赖，用户之后折起不该触发重新展开
   }, [groups, activeId]);
@@ -1623,26 +1710,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
           </div>
         )}
         {renderedGroups
-          ? renderedGroups.map(({ group, isFolded, shown }, index) => {
-              // 组头汇总点:折起来时它是这一组唯一的状态出口,取组内最强的召唤。
-              const approval = group.items.some((item) => approvalAwaitingIds.has(item.session.id));
-              const tone = group.items
-                .map((item) => liveSessionTone(item))
-                .reduce<SessionTone | null>((best, cur) => (best && TONE_RANK[best] >= TONE_RANK[cur] ? best : cur), null);
-              const showDot = !!tone && TONE_RANK[tone] > 0;
-              // 未读排在出错之后、等待/运行之前（对照 Kimi 分组汇总：审批 > 提问 > 失败 > 未读）：
-              // 组折起来时行上的未读点看不见，组头只剩一个黄/绿点，「跑完了你还没看」就丢了。
-              // 当前会话不算（正在看就是已读，与行上的未读点同口径）。
-              // 组展开时会话行就在下面，组头点要和行上的点同一个优先级（待授权 > 状态 > 未读），否则同一个会话
-              // 行上是琥珀色「等待」、组头却是青柠色「未读」（2026-11-18 用户截图：「这里颜色不一致」）。
-              // 折起来时行看不见，才让未读压过等待/运行。
-              const unread = (isFolded ? (!tone || TONE_RANK[tone] < TONE_RANK.error) : !showDot)
-                && group.items.some((item) => item.unread && item.session.id !== activeId);
-              const groupDot = approval
-                ? <i className="chat-sidebar-dot is-approval" role="img" aria-label={t.vocab.request.approval} data-tip={t.vocab.request.approval} />
-                : unread
-                  ? <i className="chat-sidebar-dot is-unread" role="img" aria-label={t.chat.unread} data-tip={t.chat.unread} />
-                  : showDot && <i className={`chat-sidebar-dot is-${tone}`} role="img" aria-label={sessionStatusLabel(t, tone)} data-tip={sessionStatusLabel(t, tone)} />;
+          ? renderedGroups.map(({ group, isFolded, sectionHidden, shown }, index) => {
+              const groupDot = summaryDot(group.items, isFolded);
               // 目录分组的组头汇总「N 项待处理」（对照 Kimi 的 attentionTitle）：组折起来也知道里面有几件要你决定。
               const attention = group.items.filter((item) => approvalAwaitingIds.has(item.session.id)
                 || liveSessionTone(item) === "pending").length;
@@ -1651,14 +1720,31 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
               const section = group.section;
               const sectionStart = hasListSections && !!section && renderedGroups[index - 1]?.group.section !== section;
               const sectionFolded = isScopeFolded(section);
+              const sectionName = section === "workspace" ? t.chat.sidebarWorkspaces : t.chat.sidebarSessionsSection;
               return (
                 <Fragment key={group.key}>
                 {sectionStart && (
-                  <div className="chat-sidebar-list-section">
+                  <div className={"chat-sidebar-list-section" + (sectionHidden ? " is-collapsed" : "")}>
+                    {/* 照 Orca 的分节标题（SidebarSectionHeader）：箭头常驻在标题左边，收起时转向右；标题区整块是收起整节的
+                        按钮，没有底色块，悬停只亮箭头那一格；整节收起时「全部折叠」藏起来（2026-12-06 用户：参考 Orca）。 */}
                     <span className="chat-sidebar-section-label" role="heading" aria-level={3}>
-                      {section === "workspace" ? t.chat.sidebarWorkspaces : t.chat.sidebarSessionsSection}
+                      <button
+                        type="button"
+                        className="chat-sidebar-section-fold"
+                        aria-label={sectionHidden ? t.chat.sidebarSectionExpand(sectionName) : t.chat.sidebarSectionCollapse(sectionName)}
+                        aria-expanded={!sectionHidden}
+                        data-tip={sectionHidden ? t.chat.sidebarSectionExpand(sectionName) : t.chat.sidebarSectionCollapse(sectionName)}
+                        // 鼠标点完不留焦点（Orca 同款）：不然移开后标题还亮着。
+                        onClick={(event) => { animateSectionFold(listRef.current, () => toggleSection(section)); if (event.detail > 0) event.currentTarget.blur(); }}
+                      />
+                      <span className="chat-sidebar-section-chev" aria-hidden="true"><Icon glyph={icChevronDown} size={14} /></span>
+                      <span className="chat-sidebar-section-title">{sectionName}</span>
+                      {/* 收起后这一节只剩标题：节里有要你处理的、在跑的、没看的，标题上留一个汇总点，「收起即失明」不行。 */}
+                      {sectionHidden && summaryDot(groups!.filter((entry) => entry.section === section).flatMap((entry) => entry.items), true)}
                     </span>
-                    <button
+                    {/* 「全部折叠」放回右侧、和筛选并排：跟在标题后面时，「工作区」「会话」字数不同，上下两节的按钮
+                        错开 12px（2026-12-06 用户：「感觉都没对齐」；Orca 那里只有一节，碰不到这个问题）。 */}
+                    {!sectionHidden && <button
                       type="button"
                       className="chat-sidebar-section-btn"
                       aria-label={sectionFolded ? t.chat.sidebarUnfoldAll : t.chat.sidebarFoldAll}
@@ -1666,7 +1752,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                       onClick={() => toggleScopeFolded(section)}
                     >
                       <Icon glyph={sectionFolded ? icChevronsUpDown : icChevronsDownUp} size={14} />
-                    </button>
+                    </button>}
                     <SidebarFilterMenu
                       sortMode={sortMode}
                       sortLabels={{ manual: t.chat.sortManual, recent: t.chat.sortRecent }}
@@ -1676,6 +1762,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                     />
                   </div>
                 )}
+                {!sectionHidden && (
                 <div
                   key={group.key}
                   data-group-key={group.key}
@@ -1706,6 +1793,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                       }
                       summary={<>{groupDot}{remoteUi() && group.cwd && <SidebarGitBadgeSlot store={gitBadges} cwd={group.cwd} />}</>}
                       onFilter={setDirFilter}
+                      onMarkAllDone={archivedView ? undefined : () => void archiveGroup(group.cwd, group.items)}
                       pinned={pinnedKeys.has(group.key)}
                     />
                   {/* 组内的行包一层：手机列表里它是一张分组卡（一组一张、行间细线），
@@ -1714,6 +1802,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                   {shown.map(renderItem)}
                   </div>
                 </div>
+                )}
                 </Fragment>
               );
             })

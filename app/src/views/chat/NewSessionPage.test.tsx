@@ -22,6 +22,11 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => {}
 const nav = vi.hoisted(() => ({ openSettingsAt: vi.fn() }));
 vi.mock("../../settingsNav", async (orig) => ({ ...(await orig<typeof import("../../settingsNav")>()), ...nav }));
 
+let remote = false;
+vi.mock("../../remoteMode", async (orig) => ({ ...(await orig<typeof import("../../remoteMode")>()), remoteUi: () => remote }));
+const picker = vi.hoisted(() => ({ pickFilesViaInput: vi.fn() }));
+vi.mock("./pickFiles", () => picker);
+vi.mock("./prepareUpload", async (orig) => ({ ...(await orig<typeof import("./prepareUpload")>()), prepareUploadQueued: (file: File) => Promise.resolve(file) }));
 import { NewSessionPage } from "./NewSessionPage";
 import { descriptors } from "../../test/agents";
 import { zh } from "../../i18n/zh";
@@ -220,17 +225,59 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     expect(document.activeElement).toBe(input);
   });
 
-  it("拖进窗口的文件夹设为工作区，拖进文件则说明不是文件夹", async () => {
+  it("拖进窗口的文件夹设为工作区，拖进的文件加为附件", async () => {
     api.listSubdirectories.mockImplementation((path: string) =>
-      path.endsWith(".txt") ? Promise.reject("不是目录") : Promise.resolve({ path, parent: null, dirs: [] }));
-    const { rerender } = render(<NewSessionPage prefill={{}} droppedPath={null} onLaunched={vi.fn()} />);
+      path.endsWith(".txt") || path.endsWith(".png") ? Promise.reject("不是目录") : Promise.resolve({ path, parent: null, dirs: [] }));
+    const { rerender } = render(<NewSessionPage prefill={{}} dropped={null} onLaunched={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId("nsp-workspace").textContent).toContain("meowo"));
-    rerender(<NewSessionPage prefill={{}} droppedPath={{ path: "F:/dropped/app", nonce: 1 }} onLaunched={vi.fn()} />);
+    rerender(<NewSessionPage prefill={{}} dropped={{ paths: ["F:/dropped/app"], nonce: 1 }} onLaunched={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId("nsp-workspace").textContent).toContain("app"));
-    rerender(<NewSessionPage prefill={{}} droppedPath={{ path: "F:/notes.txt", nonce: 2 }} onLaunched={vi.fn()} />);
-    expect((await screen.findByTestId("nsp-error")).textContent).toBe(zh.newSession.dropNotFolder);
+    // 多个文件一起拖：全部加为附件（不是只取第一个），也不报错。
+    rerender(<NewSessionPage prefill={{}} dropped={{ paths: ["F:/notes.txt", "F:/shot.png"], nonce: 2 }} onLaunched={vi.fn()} />);
+    expect(await screen.findByText("notes.txt")).toBeTruthy();
+    expect(await screen.findByAltText("shot.png")).toBeTruthy();
+    expect(screen.queryByTestId("nsp-error")).toBeNull();
     // 工作区保持上一次拖进来的文件夹。
     expect(screen.getByTestId("nsp-workspace").textContent).toContain("app");
+  });
+
+  it("电脑上点「+」弹系统文件对话框，选中的文件按路径加为附件并随第一句话发出", async () => {
+    api.newSession.mockResolvedValue(-7);
+    dialog.open.mockResolvedValue(["D:/docs/spec.md", "D:/docs/ui.png"]);
+    const onLaunched = vi.fn();
+    render(<NewSessionPage prefill={{}} onLaunched={onLaunched} />);
+    await waitFor(() => expect(screen.getByTestId("nsp-workspace").textContent).toContain("meowo"));
+    fireEvent.click(screen.getByRole("button", { name: zh.chat.attach }));
+    expect(await screen.findByText("spec.md")).toBeTruthy();
+    expect(dialog.open).toHaveBeenCalledWith(expect.objectContaining({ multiple: true, directory: false }));
+    // 同一个文件再选一次不重复。
+    fireEvent.click(screen.getByRole("button", { name: zh.chat.attach }));
+    await waitFor(() => expect(dialog.open).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-7, "claude", "", [
+      expect.objectContaining({ path: "D:/docs/spec.md" }),
+      expect.objectContaining({ path: "D:/docs/ui.png", image: true }),
+    ]));
+  });
+
+  it("手机/远程页点「+」走浏览器原生选择器，选中的照片落盘后成附件；超过 12 个给提示", async () => {
+    remote = true;
+    try {
+      api.savePastedAttachment.mockImplementation((name: string) => Promise.resolve(`C:/tmp/meowo-paste/1-0/${name}`));
+      const photo = (name: string) => ({ name, size: 3, arrayBuffer: () => Promise.resolve(new Uint8Array([1, 2, 3]).buffer) }) as unknown as File;
+      picker.pickFilesViaInput.mockResolvedValue([photo("IMG_0001.jpg")]);
+      render(<NewSessionPage prefill={{}} onLaunched={vi.fn()} />);
+      fireEvent.click(await screen.findByRole("button", { name: zh.chat.attach }));
+      expect(await screen.findByAltText("IMG_0001.jpg")).toBeTruthy();
+      expect(dialog.open).not.toHaveBeenCalled();
+      expect(api.savePastedAttachment).toHaveBeenCalledWith("IMG_0001.jpg", "AQID");
+      picker.pickFilesViaInput.mockResolvedValue(Array.from({ length: 12 }, (_, i) => photo(`p${i}.jpg`)));
+      fireEvent.click(screen.getByRole("button", { name: zh.chat.attach }));
+      expect((await screen.findByTestId("nsp-error")).textContent).toBe(zh.chat.attachmentLimit(12));
+      expect(screen.getAllByRole("button", { name: new RegExp(`^${zh.chat.removeAttachment} `) })).toHaveLength(12);
+    } finally {
+      remote = false;
+    }
   });
 
   it("输入框下列出这个工作区的最近会话，点一条回到它，查看更多带着工作区去管理页", async () => {

@@ -4263,8 +4263,11 @@ select.ns-input {
 .sa-back { width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-dim); cursor: pointer; }
 .sa-back:hover { color: var(--cc-text); background: var(--fill-hover); }
 .sa-title { margin: 0; font-size: var(--text-base); font-weight: var(--fw-semibold); color: var(--cc-text); user-select: none; }
+/* 只有表格在滚（2026-12-06 用户：「会话管理的顶部能不能固定」「只在表格滚动」；同 Ant Design 固定表头）：
+   页面撑满可视高度，标题、说明、筛选条、翻页条不动，表格卡片自己滚，表头在卡片里 sticky。
+   表格至少留三行左右（min-height）；窗口矮到连这都放不下，外层才兜底滚，免得翻页条被裁掉够不着。 */
 .sa-scroll { flex: 1; min-height: 0; overflow-y: auto; }
-.sa-page { display: flex; flex-direction: column; padding: var(--sp-24) var(--sp-16); }
+.sa-page { display: flex; flex-direction: column; height: 100%; padding: var(--sp-24) var(--sp-16); }
 .sa-subtitle { margin: 0 0 var(--sp-10); color: var(--cc-text-dim); font-size: var(--text-base); line-height: 1.6; }
 .sa-filters { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-6); margin-bottom: var(--sp-10); }
 .sa-f-label { margin-left: var(--sp-6); color: var(--cc-text-dim); font-size: var(--text-sm); user-select: none; }
@@ -4274,13 +4277,13 @@ select.ns-input {
 .sa-select:hover, .sa-select.is-open { background: var(--fill-hover); }
 .sa-ws-select { max-width: 340px; padding: 0 var(--sp-8) 0 var(--sp-6); }
 .sa-select-chev { flex: none; color: var(--cc-text-faint); }
-.sa-tag { display: inline-flex; align-items: center; gap: 1px; height: 20px; padding: 0 2px 0 var(--sp-5); border-radius: var(--radius-xs); background: var(--fill-selected); font-size: var(--text-xs); }
+.sa-tag { display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 2px 0 var(--sp-5); border-radius: var(--radius-xs); background: var(--fill-selected); font-size: var(--text-xs); }
 .sa-tag-name { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sa-tag-x { width: 16px; height: 16px; display: inline-grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--cc-text-faint); cursor: pointer; }
 .sa-tag-x:hover { color: var(--cc-text); background: var(--fill-hover); }
 .sa-tag-more { color: var(--cc-text-dim); font-size: var(--text-xs); }
 .sa-menu { min-width: 180px; }
-.sa-ws-menu { width: 260px; }
+.sa-ws-menu { width: 320px; }
 .sa-search { display: flex; align-items: center; gap: 7px; padding: 5px 9px; color: var(--cc-text-faint); }
 .sa-search-input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--cc-text); font: inherit; font-size: var(--text-sm); }
 .sa-opts { max-height: 320px; overflow-y: auto; overscroll-behavior: contain; }
@@ -4288,6 +4291,12 @@ select.ns-input {
 .sa-menu .dd-item { width: 100%; }
 .sa-opts .sa-opt { font-weight: var(--fw-regular); }
 .sa-opts .sa-opt .sa-cb { flex: none; pointer-events: none; }
+.sa-opts .sa-opt > svg { flex: none; color: var(--cc-text-dim); }
+/* 名字一行、路径或「N 个文件夹」一行，与新建页的工作区菜单同一种排法。 */
+.sa-opt-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.sa-opt-text .sa-ws-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sa-opt-sub { color: var(--cc-text-faint); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sa-menu-section { padding: var(--sp-6) 9px var(--sp-4); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-semibold); }
 .sa-menu-empty { padding: 5px 9px; color: var(--cc-text-faint); font-size: var(--text-sm); }
 .sa-check { flex: none; width: 14px; display: inline-flex; color: var(--cc-text-dim); }
 .sa-check svg { width: 14px; height: 14px; }
@@ -4304,7 +4313,7 @@ select.ns-input {
 .sa-batch-link:hover { text-decoration: underline; }
 .sa-batch-link:is(:disabled, [aria-disabled="true"]) { color: var(--cc-text-faint); cursor: default; text-decoration: none; }
 .sa-batch-spacer { flex: 1; }
-.sa-table-card { border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-lg); background: var(--cc-bg); overflow-x: auto; transition: opacity var(--dur-fast) var(--ease-out); }
+.sa-table-card { flex: 0 1 auto; min-height: 150px; border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-lg); background: var(--cc-bg); overflow: auto; overscroll-behavior: contain; transition: opacity var(--dur-fast) var(--ease-out); }
 .sa-table-card.is-loading { opacity: .45; pointer-events: none; }
 /* 最小宽 860 = 各定宽列之和 760 + 「最后一条 prompt」至少 100：原先 720 比定宽列之和还小，
    620 窗口里会话名被压到三个字、表头互相压住（qa-admin-620 实拍）；窄窗下表格横向滚动。 */
@@ -4316,7 +4325,7 @@ select.ns-input {
 .sa-col-ws { width: 120px; }
 .sa-col-time { width: 112px; }
 .sa-col-act { width: 76px; }
-.sa-table-card thead th { height: 32px; padding: 0 var(--sp-10); border-bottom: var(--hairline) solid var(--cc-border); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: none; }
+.sa-table-card thead th { position: sticky; top: 0; z-index: var(--z-sticky); background: var(--cc-bg); box-shadow: inset 0 calc(-1 * var(--hairline)) 0 var(--cc-border); /* border-collapse 下 sticky 单元格的边框滚动时会丢，下边线用阴影补 */ height: 32px; padding: 0 var(--sp-10); border-bottom: var(--hairline) solid var(--cc-border); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: none; }
 .sa-table-card th.sa-col-cb, .sa-table-card td.sa-col-cb { padding-right: 0; }
 .sa-table-card tbody td { height: 40px; padding: 0 var(--sp-10); border-bottom: var(--hairline) solid color-mix(in srgb, var(--cc-border) 60%, transparent); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 .sa-table-card tbody tr:last-child td { border-bottom: 0; }
@@ -4331,7 +4340,8 @@ select.ns-input {
 /* 「已完成」文字同状态点：中性次要字色，不用强调色（深色下是青柠，品牌色不当状态色）。 */
 .sa-st--done { color: var(--cc-text-dim); }
 .sa-title-cell { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text); font-weight: var(--fw-medium); }
-.sa-ws { display: inline-flex; max-width: 100%; color: var(--cc-text-dim); }
+.sa-ws { display: inline-flex; align-items: center; gap: var(--sp-6); max-width: 100%; vertical-align: middle; color: var(--cc-text-dim); } /* inline-flex 默认按基线排，带图标后比同行文字高 1.5px */
+.sa-ws > svg { flex: none; }
 .sa-ws span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sa-prompt { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--cc-text-dim); }
 .sa-time { color: var(--cc-text-dim); font-family: var(--cc-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -4344,7 +4354,7 @@ select.ns-input {
 .sa-icon-btn[aria-disabled="true"]:hover { color: var(--cc-text-dim); background: transparent; }
 .sa-state { display: flex; align-items: center; justify-content: center; padding: 40px var(--sp-16); }
 .sa-empty { color: var(--cc-text-faint); font-size: var(--text-sm); }
-.sa-pager { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-10); margin-top: var(--sp-10); }
+.sa-pager { flex: none; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-10); margin-top: var(--sp-10); }
 .sa-total { color: var(--cc-text-dim); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .sa-pager-right { display: flex; align-items: center; gap: var(--sp-10); }
 .sa-pages { display: flex; align-items: center; gap: 2px; }
@@ -4538,6 +4548,7 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 /* 组头与 Ctrl+K 切换器的状态点不在 agent 徽标上,没有 presence 定位,这里把 absolute 那套摘掉
    （切换器行不摘的话，absolute 点会锚到弹层容器右下角，整行看不到状态点）。 */
 .chat-sidebar-group-head .chat-sidebar-dot,
+.chat-sidebar-list-section .chat-sidebar-dot,
 .chat-switcher-item .chat-sidebar-dot { position: static; flex: 0 0 auto; box-shadow: none; }
 .chat-sidebar-group-count { margin-left: auto; flex: 0 0 auto; color: var(--cc-text-faint); font-weight: var(--fw-medium); font-variant-numeric: tabular-nums; }
 /* 「显示 N 个未运行会话」：缩进对齐组内条目，弱化到接近纯文本——它是一条揭示动作，
@@ -4671,8 +4682,24 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 /* 小标题自己撑到筛选按钮的高度（24px）：「工作区」那一行右边没有按钮，行高只有 19px，
    比「会话」矮 7px，字高出 3.5px，来回切页签时小标题上下跳（qa-side-ws：字的 y 169.5 对 166）。 */
 /* 会话列表里「工作区 / 会话」两节的小标题（2026-12-06 用户：默认分成两组）。 */
-.chat-sidebar-list-section { display: flex; align-items: center; gap: 2px; padding: var(--sp-6) var(--sp-8) 0 var(--sp-10); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); user-select: none; }
+/* 右内边距按图标墨迹量：节标题右侧按钮（24px 框、14px 图标）的墨迹右缘与目录行悬停按钮（20px 框、12px 图标）同落在 224（宽 240 时）。 */
+.chat-sidebar-list-section { display: flex; align-items: center; gap: 2px; padding: var(--sp-6) calc(var(--sp-4) - 1px) 0 var(--sp-10); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); user-select: none; }
 .chat-sidebar-section-label { display: flex; align-items: center; min-height: var(--btn-h-sm); flex: 1; min-width: 0; color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); user-select: none; }
+/* 分节标题照 Orca：标题区整块是收起整节的按钮（盖在下面、透明），箭头常驻在标题左边、收起转向右，悬停只亮箭头那一格。
+   对齐（量过）：箭头中心与下面的文件夹图标、会话状态点同在 24，标题文字与目录名、会话名同起于 38。 */
+.chat-sidebar-list-section .chat-sidebar-section-label { position: relative; gap: var(--sp-4); }
+.chat-sidebar-section-fold { position: absolute; inset: 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; cursor: pointer; }
+.chat-sidebar-section-fold:focus-visible { outline: none; }
+:root[data-im="kbd"] .chat-sidebar-section-fold:focus-visible { box-shadow: var(--focus-ring); }
+.chat-sidebar-section-chev { position: relative; pointer-events: none; width: 20px; height: 20px; flex: none; display: grid; place-items: center; margin-left: calc(-1 * var(--sp-4)); border-radius: var(--radius-sm); color: var(--cc-text-faint); transition: background var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out); }
+.chat-sidebar-section-chev svg { transition: transform var(--dur-fast) var(--ease-in-out); }
+.chat-sidebar-section-fold:hover + .chat-sidebar-section-chev { color: var(--cc-text); background: var(--fill-hover); }
+.is-collapsed .chat-sidebar-section-chev svg { transform: rotate(-90deg); }
+.chat-sidebar-section-title { position: relative; pointer-events: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-sidebar-list-section .chat-sidebar-section-label > .chat-sidebar-dot { position: relative; pointer-events: none; margin-left: var(--sp-4); }
+@media (prefers-reduced-motion: reduce) { .chat-sidebar-section-chev, .chat-sidebar-section-chev svg { transition: none; } }
+/* 整节收合的视图过渡（照 Orca，时长取最接近它 180ms 的 --dur-base）：只作用在侧栏列表这一块。 */
+.chat-sidebar-list::view-transition-group(*) { animation-duration: var(--dur-base); animation-timing-function: var(--ease-out); }
 .chat-sidebar-section-btn,
 .chat-sidebar-section .chat-sidebar-filter,
 .chat-sidebar-list-section .chat-sidebar-filter { width: 24px; height: 24px; flex: 0 0 auto; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm); color: var(--cc-text-faint); background: transparent; cursor: pointer; }
@@ -4683,7 +4710,9 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 .chat-sidebar-list-section .chat-sidebar-filter svg { width: 14px; height: 14px; }
 /* 不要上下渐隐遮罩（对照 Kimi，它的列表没有）：顶部 14px 渐隐带压在紧贴「会话」小节标题的第一行
    上，看着像被模糊了；遮罩还会把列表里打开的菜单（分组头右键）裁在列表边界外（用户实拍两处）。 */
-.chat-sidebar-list { padding: var(--sp-2) var(--sp-8) var(--sp-8); gap: 1px; -webkit-mask-image: none; mask-image: none; }
+/* 滚动条槽常留（6px，同设置页 .main-body）：滚动条随内容高度一出一没，整列跟着变窄变宽来回抖（2026-12-06 用户：
+   「列表的滚动条会产生宽度的抖动」）。右内边距相应减掉 6px，没滚动条时各行位置与原来逐像素一样，分节标题量好的对齐线不动。 */
+.chat-sidebar-list { padding: var(--sp-2) calc(var(--sp-8) - 6px) var(--sp-8) var(--sp-8); gap: 1px; -webkit-mask-image: none; mask-image: none; scrollbar-gutter: stable; }
 /* 工作区筛选标签：一枚小胶囊，名称 + ×。 */
 .chat-sidebar-scope { flex: 0 0 auto; display: flex; align-items: center; gap: var(--sp-2); align-self: flex-start; max-width: calc(100% - 2 * var(--sp-8)); margin: 0 var(--sp-8) var(--sp-4); padding: 2px var(--sp-2) 2px var(--sp-8); border: var(--hairline) solid var(--cc-border); border-radius: 999px; color: var(--cc-text-dim); font-size: var(--text-xs); }
 .chat-sidebar-scope-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -4734,6 +4763,7 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 /* 悬停/聚焦出现透明操作图标时，右侧给操作区让位，避免图标压在工作区名或「N 项待处理」上。 */
 .chat-workspace-head.has-actions:is(:hover, :focus-within) > .chat-sidebar-group-head { padding-right: calc(var(--sp-4) + var(--icon-button-xs) * 2 + var(--sp-6)); }
 .chat-workspace-head.has-actions:has(.chat-workspace-actions > :only-child):is(:hover, :focus-within) > .chat-sidebar-group-head { padding-right: calc(var(--sp-4) + var(--icon-button-xs) + var(--sp-4)); }
+.chat-workspace-head.has-actions:has(.chat-workspace-actions > :nth-child(3)):is(:hover, :focus-within) > .chat-sidebar-group-head { padding-right: calc(var(--sp-4) + var(--icon-button-xs) * 3 + var(--sp-8)); }
 .chat-sidebar-more { padding-left: calc(var(--sp-8) + 16px + 6px); border-radius: var(--radius-md); }
 /* 「工作空间」页签的目录行（对照 Kimi .ws-dir）：文件夹 + 名称，下面一行路径；悬停出「⋯」，
    名称和路径右侧让出按钮的位置。 */
@@ -6550,7 +6580,7 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 :is(.chat-compose, .nsp-composer, .nsp-where) .chat-image-thumb-btn { width: auto; height: auto; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; overflow: hidden; cursor: zoom-in; }
 .chat-attachment.is-image .chat-image-thumb { width: 76px; height: 56px; border-radius: var(--radius-md); box-shadow: none; }
 /* 工具行按钮统一 28px 高 + 常规小圆角（用户不要药丸/纯圆）：附件、模型、模式一排等高。 */
-.chat-compose .chat-attach-button { width: var(--icon-button-md); height: var(--icon-button-md); padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: var(--cc-text-dim); background: transparent; }
+.chat-compose .chat-attach-button, .nsp-bar .chat-attach-button { width: var(--icon-button-md); height: var(--icon-button-md); padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: var(--cc-text-dim); background: transparent; }
 .chat-compose textarea { order: 1; width: 100%; min-height: calc(46px * var(--cc-ui)); max-height: calc(150px * var(--cc-ui)); flex: 0 0 100%; padding: var(--sp-3) var(--sp-8); resize: none; border: 0; border-radius: 0; outline: none; color: var(--cc-text); background: transparent; font-family: inherit; font-size: var(--text-base); line-height: var(--leading-body); }
 /* compose 内按钮的中性基座：只放全员共用的交互位（布局弹性/手型/禁用态）。
    此前这里是发送按钮的 accent 皮（38px 绿底绿描边），而受益者早已全部自带完整样式，
@@ -7358,9 +7388,9 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 /* 模型钮与发送钮紧挨成一组（对照 Kimi：模型下拉锚在发送钮左侧 4px）；两者都没有时发送钮自己靠右。 */
 .chat-compose-actions > .chat-model-select + .chat-send-button { margin-left: calc(var(--sp-4) - var(--sp-8)); }
 .chat-compose-actions:not(:has(> .chat-context-wrap, > .chat-model-select)) > .chat-send-button:not(.chat-send-button ~ .chat-send-button) { margin-left: auto; }
-.chat-compose .chat-attach-button:hover:not(:disabled) { background: var(--fill-selected); }
+.chat-compose .chat-attach-button:hover:not(:disabled), .nsp-bar .chat-attach-button:hover:not(:disabled) { background: var(--fill-selected); }
 /* 输入框被锁时「+」一并置灰（与模型/模式胶囊的禁用态同一档 .8 弱化之外再降一点：它没有文字，只剩图标）。 */
-.chat-compose .chat-attach-button:disabled { opacity: .5; cursor: default; }
+.chat-compose .chat-attach-button:disabled, .nsp-bar .chat-attach-button:disabled { opacity: .5; cursor: default; }
 /* min-width:0 + ellipsis：缩放到上限时动作行容量临界，提示文字（「Enter 发送…」）横向
    截断让位，而不是把发送钮顶出 composer（同 .chat-model-label 的既有范式）。 */
 .chat-compose-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-faint); font-size: var(--text-2xs); }
