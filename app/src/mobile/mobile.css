@@ -1415,10 +1415,10 @@ body.remote-ui .scm { overflow-x: hidden; }
   body.remote-ui .scm-icon-btn::after { inset: -10px 0; }
   body.remote-ui .scm-icon-btn:first-child::after { left: -22px; }
   body.remote-ui .scm-icon-btn:last-child::after { right: -22px; }
-  /* 列表/树切换：视觉上与搜索框等高（styles.css 的 .scm-tools 拉伸），不再撑到 36px；每格 36 宽，
-     命中面靠 ::after 上下各扩 11px（22 高补到 44），两格之间各扩 1px 在中线分界，左扩到搜索框间距的一半、右扩到面板边。 */
+  /* 列表/树切换：与搜索框等高（40），每格 36×36；命中面靠 ::after 上下各扩 4px 补到 44，
+     两格之间各扩 1px 在中线分界，左扩到搜索框间距的一半、右扩到面板边。 */
   body.remote-ui .scm-tools .chat-diff-layout button { min-width: 36px; }
-  body.remote-ui .chat-diff-layout button::after { inset: -11px -1px; }
+  body.remote-ui .chat-diff-layout button::after { inset: -4px -1px; }
   body.remote-ui .chat-diff-layout button:first-child::after { left: -3px; }
   body.remote-ui .chat-diff-layout button:last-child::after { right: -10px; }
   /* 提交、推送、合并这些整行按钮是这一页的主动作，桌面的 28px 在手机上太矮：外扩后命中面也只有 40，
@@ -1429,10 +1429,10 @@ body.remote-ui .scm { overflow-x: hidden; }
   body.remote-ui .scm-commit-btn::after,
   body.remote-ui .scm-forge-btn::after { inset: 0; }
   /* 文件搜索框 28 → 40，与会话列表页的搜索框同高（input 挂不了 ::after，只能本身够高）。
-     右边的列表/树切换是分段控件，不跟着拉高（分段凹槽不超过 32 是定论）：凹槽定在 28，对着搜索框垂直居中，
-     两格的命中面由上面的 ::after 上下各扩 11px 补到 44（格高仍是 22）。 */
+     右边的列表/树切换跟着拉到同高：此前凹槽定在 28、对着搜索框居中，一高一矮并排很扎眼
+     （2026-12-06 用户实拍「这个高度和旁边搜索框的都不一致」）。上下外边距同搜索框，两者上下缘对齐。 */
   body.remote-ui .scm-tools .chat-diff-search { min-height: 40px; }
-  body.remote-ui .scm-tools .chat-diff-layout { align-self: center; height: var(--btn-h-md); }
+  body.remote-ui .scm-tools .chat-diff-layout { align-self: stretch; height: auto; }
   /* 同一页其余几样也不到 44：仓库行 28 高（外扩后 40，多仓库时行挨着行，热区上下各叠 6px）、
      文件行里的主按钮 28（外扩后 40）、分组标题的折叠钮 17（外扩后 29）、PR 标题 19（外扩后 31）。
      行本身已经或可以做到 44 的，让按钮撑满行高、不再外扩；PR 标题上下没有别的可点项，外扩补足。 */
@@ -1559,31 +1559,25 @@ body.remote-ui .chat-view.is-zoomed { inset: 0; border-radius: 0; }
   body.remote-ui .chat-window.is-remote-compact .chat-bar > .chat-title-menu.is-phone {
     position: absolute;
     top: env(safe-area-inset-top, 0px);
-    /* 左右各让出两枚圆钮（12 边距 + 36×2 + 8 间距 + 10 留白）的位置，标题永远不压按钮；margin:auto 居中。
-       不用 transform 居中：transform 会让里面 position:fixed 的底部面板改以标题块为参照，缩成一小块。 */
-    left: calc(12px + 36px * 2 + 8px + 10px);
+    /* 标题左对齐，紧跟返回钮（12 边距 + 36 + 4，触发钮自带 8px 内边距，文字离返回钮 12px）；右边让出圆钮的位置，
+       放不下就省略。此前在两侧之间居中：右边三枚钮时标题被挤偏，居中也就不成立，看着像没对齐
+       （2026-12-06 用户：「这个标题干脆直接左对齐得了」）。对照 Android / 微信这类左对齐标题栏。
+       不用 transform：transform 会让里面 position:fixed 的底部面板改以标题块为参照，缩成一小块。 */
+    left: calc(12px + 36px + 4px);
     right: calc(12px + 36px * 2 + 8px + 10px);
     height: 52px;
-    width: fit-content;
-    /* 不写 max-width 时 fit-content 会按不换行文字的整宽撑开，压到右边按钮上。 */
-    max-width: calc(100% - 2 * (12px + 36px * 2 + 8px + 10px));
     min-width: 0;
-    margin: 0 auto;
     display: flex;
     align-items: center;
-    justify-content: center;
+    justify-content: flex-start;
   }
-  /* 右边三枚圆钮（多了「在终端中继续」/「在对话中继续」）：对称让位只剩八十多像素，标题被挤成两三个字；
-     按两枚算又会压到第三枚上（2026-12-05 用户实拍「这里挡住了」）。改成左边只让返回钮、右边让三枚，
-     在两者之间居中、放不下就省略（iOS 导航栏标题放不下时也是这样偏移）。 */
+  /* 右边三枚圆钮（多了「在终端中继续」/「在对话中继续」）：右边多让一枚。 */
   body.remote-ui .chat-window.is-remote-compact .chat-bar:has(.chat-terminal-toggle) > .chat-title-menu.is-phone {
-    left: calc(12px + 36px + 10px);
     right: calc(12px + 36px * 3 + 8px * 2 + 10px);
-    max-width: calc(100% - (12px + 36px + 10px) - (12px + 36px * 3 + 8px * 2 + 10px));
   }
   body.remote-ui .chat-title-trigger {
     flex-direction: column;
-    align-items: center;
+    align-items: flex-start;
     gap: 1px;
     padding: 4px 8px;
   }
