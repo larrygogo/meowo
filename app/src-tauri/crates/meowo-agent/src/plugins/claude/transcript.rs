@@ -39,7 +39,7 @@ pub(super) fn tag_text<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
 /// (见 [`parse_events`] 给启动回执补 agentId 那段),这条结局便落回原委派。这与
 /// `TaskOutput` 拉取结局走的是同一条既有路由,不新增机制。
 /// tool-use-id 也不一定是委派本体：SendMessage 续上后那一段的完成通知指向 SendMessage 那次调用,
-/// 只有 task-id 能把它归回原委派(做空第三轮 #8,xbot 会话实拍)。
+/// 只有 task-id 能把它归回原委派(做空第三轮 #8,shop 会话实拍)。
 ///
 /// 两者都缺则无从关联,返回 None,调用方按普通 user 文本处理。
 fn task_notification_result(
@@ -82,7 +82,7 @@ fn task_notification_result(
             background_running: waiting && !interrupted,
             // 一律带上 task-id,前端按「同 task-id 首见者为委派本体」归回原委派。以前有 tool-use-id
             // 就不带:SendMessage 续上后那一段的完成通知,tool-use-id 指向的是 SendMessage 那次调用
-            // (xbot 会话实拍两次),结局记到 SendMessage 名下,原委派被续上回执翻回运行中后一直挂着
+            // (shop 会话实拍两次),结局记到 SendMessage 名下,原委派被续上回执翻回运行中后一直挂着
             // (实拍 02:44 挂到 04:39)。常规委派的 tool-use-id 本来就是委派本体,带上 task-id 路由结果不变。
             task_id,
             interrupted,

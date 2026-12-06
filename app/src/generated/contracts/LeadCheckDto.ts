@@ -15,6 +15,6 @@ waived: string | null,
 leader: boolean, 
 /**
  * 代码已完成、只差环境实测或 leader 授权（部署、真机、账号）：条目上 `blocked: "<原因>"`。面板单独标成
- * 「待实测」，不和「还没做」混在一起（2026-11-12：云端 Xbot 第三期 11 条只差 beta 实测，面板只显示 5/18）。
+ * 「待实测」，不和「还没做」混在一起（2026-11-12：某项目第三期 11 条只差 beta 实测，面板只显示 5/18）。
  */
 blocked: string | null, evidence?: Array<LeadEvidenceDto>, };

@@ -1148,7 +1148,7 @@ fn stop_inner(data: &Value, registry: &Path, evidence: Option<&TurnEvidence>) ->
         .unwrap_or_default();
     let list: Vec<String> = fail.iter().take(8).map(|i| item_line(i)).collect();
     // 只差实测的条目（blocked）：没向 leader 要过授权就催发关卡 D。不只在「剩下的全是 blocked」时催：
-    // 起因那次正是混着几条没做完的，agent 打算等其余做完再攒批要授权，结果一直没发（云端 Xbot 第三期
+    // 起因那次正是混着几条没做完的，agent 打算等其余做完再攒批要授权，结果一直没发（某项目第三期
     // 面板停在 5/18；做空审查指出只在全是 blocked 时才催等于把攒批固化成默认节奏）。
     // 关卡 D 已经答过了（consumed）就不再叫它重发：按答复去实测，leader 没允许的走豁免。
     let waiting: Vec<String> = fail.iter().filter(|i| blocked(i).is_some()).map(|i| item_line(i)).collect();

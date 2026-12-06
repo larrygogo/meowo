@@ -379,10 +379,10 @@ mod tests {
         std::fs::create_dir_all(a.join(".git")).unwrap();
         std::fs::create_dir_all(&b).unwrap();
         let dirs = vec![a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned(), a.to_string_lossy().to_uppercase()];
-        let ws = create_in(&root, "  xbot 后台 ", &dirs, 1_000).unwrap();
-        assert_eq!(ws.name, "xbot 后台");
+        let ws = create_in(&root, "  shop 后台 ", &dirs, 1_000).unwrap();
+        assert_eq!(ws.name, "shop 后台");
         let hub = Path::new(&ws.hub);
-        assert!(hub.file_name().unwrap().to_string_lossy().starts_with("xbot-"), "{}", ws.hub);
+        assert!(hub.file_name().unwrap().to_string_lossy().starts_with("shop-"), "{}", ws.hub);
         // Windows 不分大小写去重；macOS/Linux 大写路径不存在会被拒，这里只在 Windows 断言去重。
         if cfg!(windows) {
             assert_eq!(ws.dirs.len(), 2);
@@ -458,12 +458,12 @@ mod tests {
         let a = base.join("a");
         std::fs::create_dir_all(&a).unwrap();
         let a_s = a.to_string_lossy().into_owned();
-        let first = create_in(&root, "xbot", std::slice::from_ref(&a_s), 1).unwrap();
-        assert_eq!(create_in(&root, " XBot ", std::slice::from_ref(&a_s), 2).unwrap_err(), "workspace/name_taken");
+        let first = create_in(&root, "shop", std::slice::from_ref(&a_s), 1).unwrap();
+        assert_eq!(create_in(&root, " Shop ", std::slice::from_ref(&a_s), 2).unwrap_err(), "workspace/name_taken");
         // 改名成自己原来的名字不算重名。
-        assert!(update_in(&root, &first.hub, "xbot", std::slice::from_ref(&a_s)).is_ok());
+        assert!(update_in(&root, &first.hub, "shop", std::slice::from_ref(&a_s)).is_ok());
         // 被移除的那个也占名字（它下面的会话一活动就会重新显示）。
-        assert_eq!(create_in(&root, "xbot", std::slice::from_ref(&a_s), 3).unwrap_err(), "workspace/name_taken");
+        assert_eq!(create_in(&root, "shop", std::slice::from_ref(&a_s), 3).unwrap_err(), "workspace/name_taken");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -554,7 +554,7 @@ mod tests {
 
     #[test]
     fn slug_is_ascii() {
-        assert_eq!(slug("xbot 后台"), "xbot");
+        assert_eq!(slug("shop 后台"), "shop");
         assert_eq!(slug("后台"), "workspace");
         assert_eq!(slug("My  Front/End!"), "my-front-end");
     }

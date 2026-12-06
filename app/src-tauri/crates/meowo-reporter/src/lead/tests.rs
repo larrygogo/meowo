@@ -1408,7 +1408,7 @@ fn worktree_session_sees_tasks_in_main_checkout() {
 }
 
 /// 只差环境实测的条目（blocked）：快照带给面板；剩下的全是这种、又没挂关卡时，提示直接说发关卡 D
-///（2026-11-12：云端 Xbot 第三期 11 条只差 beta 实测，agent 攒着没发关卡 D，面板停在 5/18）。
+///（2026-11-12：某项目第三期 11 条只差 beta 实测，agent 攒着没发关卡 D，面板停在 5/18）。
 #[test]
 fn blocked_items_reach_panel_and_prompt_gate_d() {
     let e = env();
