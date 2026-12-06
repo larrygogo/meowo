@@ -35,14 +35,15 @@ export function ContextMeter({ pct, window, t }: {
   const open = hover || pinned;
   const clearTimer = () => { if (timer.current != null) { window_.clearTimeout(timer.current); timer.current = null; } };
   useEffect(() => clearTimer, []);
-  useDismissable(wrapRef, { open: pinned, onClose: () => { setPinned(false); setHover(false); }, escFocusReturn: () => btnRef.current });
+  const canHover = () => typeof window_.matchMedia !== "function" || window_.matchMedia("(hover: hover)").matches;
+  useDismissable(wrapRef, { open, onClose: () => { clearTimer(); setPinned(false); setHover(false); }, escFocusReturn: () => btnRef.current });
 
   return (
     <span
       ref={wrapRef}
       className="chat-context-wrap"
-      onMouseEnter={() => { clearTimer(); timer.current = window_.setTimeout(() => setHover(true), 150); }}
-      onMouseLeave={() => { clearTimer(); timer.current = window_.setTimeout(() => setHover(false), 150); }}
+      onMouseEnter={() => { if (!canHover()) return; clearTimer(); timer.current = window_.setTimeout(() => setHover(true), 150); }}
+      onMouseLeave={() => { if (!canHover()) return; clearTimer(); timer.current = window_.setTimeout(() => setHover(false), 150); }}
     >
       <button
         ref={btnRef}
@@ -52,7 +53,11 @@ export function ContextMeter({ pct, window, t }: {
         aria-expanded={open}
         aria-haspopup="dialog"
         data-testid="chat-context"
-        onClick={() => setPinned((v) => !v)}
+        onClick={() => {
+          clearTimer();
+          if (pinned) { setPinned(false); setHover(false); }
+          else setPinned(true);
+        }}
       >
         <span className="chat-context-ring" aria-hidden="true">
           <svg width="16" height="16" viewBox="0 0 20 20">

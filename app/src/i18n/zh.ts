@@ -2520,6 +2520,7 @@ export const zh = {
     tabNew: "新建",
     tabBarLabel: "导航",
     settingsPhone: "这台手机",
+    settingsBrowser: "当前浏览器",
     settingsDesktop: "电脑",
     foldDesc: "只在这台手机上生效",
     // 对话文字大小：会话页顶栏菜单和设置页共用。

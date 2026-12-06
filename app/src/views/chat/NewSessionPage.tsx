@@ -5,6 +5,7 @@ import { formatBackendError } from "../../i18n/errors";
 import { type Attachment, attachmentOf, base64OfBuffer } from "./drafts";
 import { prepareUploadQueued, UploadPrepareError } from "./prepareUpload";
 import { remoteUi } from "../../remoteMode";
+import { useRemotePhone } from "./useMediaQuery";
 import { ImageRef } from "./Message";
 import { fmtShortAgo } from "../sticker/helpers";
 import { agentAssets, tintStyle } from "../../providers";
@@ -49,8 +50,9 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
   onLaunched: (tempId: number, provider: AgentId, message: string, attachments: Attachment[]) => void;
 }) {
   const t = useT();
-  // 手机竖屏和手机横屏 / 平板都按手机排：远程页的窄宽判断在 CSS 里做（宽屏把整页收成居中一列）。
-  const phone = remoteUi();
+  const remote = remoteUi();
+  // 手机紧凑视口走拇指区全屏排布；桌面浏览器开远程页保留桌面内联新建页，仅对宿主受限能力按 remote 门控。
+  const phone = useRemotePhone();
   const [browsing, setBrowsing] = useState(false);
   const [allDirsOpen, setAllDirsOpen] = useState(false);
   const form = useNewSessionForm(normalizePath(prefill.cwd ?? ""), (prefill.provider ?? null) as AgentId | null);
@@ -340,8 +342,8 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
           {avail?.length === 0 && (
             <div className="nsp-note is-warn" data-testid="nsp-no-agents">
               <span>{t.newSession.noAgents}</span>
-              {/* 安装要在电脑上跑安装脚本，手机做不了：说明原因（m10）。 */}
-              {phone ? <span>{t.newSession.installOnHost}</span> : (
+              {/* 安装要在电脑上跑安装脚本，远程浏览器做不了：说明原因（m10）。 */}
+              {remote ? <span>{t.newSession.installOnHost}</span> : (
                 <button type="button" className="nsp-note-btn" onClick={() => openSettingsAt("account")}>{t.newSession.goInstall}</button>
               )}
             </div>
@@ -360,8 +362,8 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
           {avail && avail.length > 0 && needLogin && (
             <div className="nsp-note is-warn" data-testid="nsp-login-warn">
               <span>{loginOperations.isPending(provider) ? t.newSession.loggingIn : t.newSession.notLoggedIn}</span>
-              {/* 登录要在电脑上拉起终端、在电脑的浏览器里授权，手机做不了：说明原因。 */}
-              {phone ? <span>{t.newSession.loginOnHost}</span> : (
+              {/* 登录要在电脑上拉起终端、在电脑的浏览器里授权，远程浏览器做不了：说明原因。 */}
+              {remote ? <span>{t.newSession.loginOnHost}</span> : (
                 <button type="button" className="nsp-note-btn" data-testid="nsp-login" onClick={() => void (loginOperations.isPending(provider) ? form.cancelLoginWait() : form.doLogin())}>
                   {loginOperations.isPending(provider) ? t.newSession.cancelLogin : t.newSession.login}
                 </button>
@@ -433,7 +435,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
             pinned={pinnedWorkspaces}
             onTogglePin={(dir, pin) => void pinWorkspace(dir, pin).catch(() => {})}
             onPick={(dir) => { setCwd(dir); setError(null); }}
-            onPickFolder={() => void pickFolder()}
+            onPickFolder={remote ? () => setBrowsing(true) : () => void pickFolder()}
             onCreateWorkspace={() => openWorkspaceEditor({ hub: null, onSaved: (ws) => { setCwd(ws.hub); setError(null); } })}
           />
           {surfacePill}
@@ -466,6 +468,7 @@ export function NewSessionPage({ prefill, droppedPath, onLaunched, onOpenSession
           </section>
         )}
       </div>
+      {remote && browsing && <DirBrowseSheet start={cwd} onPick={(dir) => { setCwd(dir); setError(null); }} onClose={() => setBrowsing(false)} />}
     </div>
   );
 }

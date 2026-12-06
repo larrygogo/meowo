@@ -317,10 +317,17 @@ export function ViewCard({ view }: { view: ViewReceipt }) {
       </div>
     );
   }
+  const zoomTop = zoomed ? measureChromeTop() : 0;
   return (
     <>
       {zoomed && <div className="chat-view-backdrop" onClick={close} aria-hidden="true" />}
-      <div className={"chat-view" + (zoomed ? " is-zoomed" : "")} role={zoomed ? "dialog" : undefined} aria-label={zoomed ? view.title : undefined} aria-modal={zoomed || undefined}>
+      <div
+        className={"chat-view" + (zoomed ? " is-zoomed" : "")}
+        style={zoomed && zoomTop > 0 ? { top: zoomTop + 8 } : undefined}
+        role={zoomed ? "dialog" : undefined}
+        aria-label={zoomed ? view.title : undefined}
+        aria-modal={zoomed || undefined}
+      >
         <div className="chat-view-head">
           <span className="chat-view-tag">{t.chat.viewTag}</span>
           <span className="chat-view-title" title={view.title}>{view.title}</span>
@@ -339,6 +346,12 @@ export function ViewCard({ view }: { view: ViewReceipt }) {
       </div>
     </>
   );
+}
+
+/** 窗口顶栏下沿（桌面 Windows/Linux 留出原生窗控区，避免放大视图压住最小化/最大化/关闭，同 Lightbox）。 */
+function measureChromeTop(): number {
+  const bar = typeof document === "undefined" ? null : document.querySelector(".chat-topbar");
+  return bar ? Math.max(0, Math.round(bar.getBoundingClientRect().bottom)) : 0;
 }
 
 /** 方案卡里的页面缩略：按两倍宽渲染再缩一半（页面按 400~500px 宽排版，不至于挤成一条），不接收点击。 */
@@ -365,10 +378,11 @@ export function ViewZoom({ id, title, caption, action, onClose }: {
   const [missing, setMissing] = useState(false);
   const ask = useLinkAsk();
   useZoomEsc(true, onClose);
+  const zoomTop = measureChromeTop();
   return createPortal(
     <>
       <div className="chat-view-backdrop" onClick={onClose} aria-hidden="true" />
-      <div className="chat-view is-zoomed" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="chat-view is-zoomed" style={zoomTop > 0 ? { top: zoomTop + 8 } : undefined} role="dialog" aria-modal="true" aria-label={title}>
         <div className="chat-view-head">
           <span className="chat-view-title" title={title}>{title}</span>
           {caption && <span className="chat-view-meta">{caption}</span>}

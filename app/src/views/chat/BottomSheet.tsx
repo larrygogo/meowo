@@ -45,17 +45,20 @@ export function BottomSheet({ title, onClose, children, ownsEscape = true, dim =
   useEffect(() => {
     if (!ownsEscape) return;
     const popLayer = pushEscLayer();
+    // 挂在捕获段并截停：从 AppModal（如新建工作区）里打开 DirBrowseSheet 时，焦点还留在弹窗按钮上，
+    // 不在捕获段截停的话 AppModal 的 React onKeyDown 会先一步关掉整张工作区弹窗。
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
-      onClose();
+      event.stopPropagation();
+      onCloseRef.current();
     };
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     return () => {
       popLayer();
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
     };
-  }, [ownsEscape, onClose]);
+  }, [ownsEscape]);
 
   // 下滑关闭（用户反馈：抽屉形态却不能下滑关，只能点小横条或遮罩）。手感对齐 iOS 原生
   // 抽屉：从横条/标题拖，面板跟手下移；从列表里拖，只有列表已在顶部时才接管——否则

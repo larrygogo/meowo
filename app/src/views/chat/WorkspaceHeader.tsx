@@ -39,8 +39,9 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, label, atten
   const tip = virtual ? virtual.dirs.map((d) => d.path).join("\n") : cwd ?? undefined;
   // 右键组头出工作区菜单（对照 Kimi 分组头的 onContextmenu），与工作空间页签同一个菜单。
   const menu = useWorkspaceMenu(cwd, onFilter ?? null, null, { pinned });
+  const hasActions = !trailing && !!cwd;
   return (
-    <div className={"chat-workspace-head" + (menu.open ? " is-menu-open" : "")} onContextMenu={menu.onContextMenu}>
+    <div className={"chat-workspace-head" + (menu.open ? " is-menu-open" : "") + (hasActions ? " has-actions" : "")} onContextMenu={menu.onContextMenu}>
       <button type="button" className="chat-sidebar-group-head" aria-expanded={!folded} data-tip={tip} onClick={onToggle}>
         {leading}
         <span className="chat-workspace-name">{label ?? (name || t.chat.sidebarNoDir)}</span>
@@ -48,33 +49,35 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, label, atten
         {summary}
         {attention > 0 && <span className="chat-workspace-attention">{t.chat.groupAttention(attention)}</span>}
       </button>
-      {cwd && !remoteUi() && !virtual && (
-        <button
-          type="button"
-          className="chat-workspace-action"
-          aria-label={t.sticker.openProjectDir}
-          data-tip={t.sticker.openProjectDir}
-          onClick={(event) => {
-            event.stopPropagation();
-            void openProjectDir(cwd).catch(() => {});
-          }}
-        >
-          <Icon glyph={icFolder} size={12} />
-        </button>
-      )}
-      {cwd && (
-        <button
-          type="button"
-          className="chat-workspace-action"
-          aria-label={t.sticker.newSession}
-          data-tip={t.sticker.newSession}
-          onClick={(event) => {
-            event.stopPropagation();
-            void openNewSessionWindow({ cwd }).catch(() => {});
-          }}
-        >
-          <Icon glyph={icPlus} size={12} />
-        </button>
+      {hasActions && (
+        <span className="chat-workspace-actions">
+          {!remoteUi() && !virtual && (
+            <button
+              type="button"
+              className="chat-workspace-action"
+              aria-label={t.sticker.openProjectDir}
+              data-tip={t.sticker.openProjectDir}
+              onClick={(event) => {
+                event.stopPropagation();
+                void openProjectDir(cwd).catch(() => {});
+              }}
+            >
+              <Icon glyph={icFolder} size={12} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="chat-workspace-action"
+            aria-label={t.sticker.newSession}
+            data-tip={t.sticker.newSession}
+            onClick={(event) => {
+              event.stopPropagation();
+              void openNewSessionWindow({ cwd }).catch(() => {});
+            }}
+          >
+            <Icon glyph={icPlus} size={12} />
+          </button>
+        </span>
       )}
       {trailing}
       {menu.render(null)}

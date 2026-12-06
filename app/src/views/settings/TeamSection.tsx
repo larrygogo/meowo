@@ -268,7 +268,7 @@ export function TeamSection({ onBack, draft, nudge = 0 }: { onBack: () => void; 
       <span className="tp-title">{p.title}</span>
       <span className="tp-head-sp" />
       {dto?.exists && (
-        <button type="button" className="tp-src" title={dto.configPath} onClick={() => void openTeamPersonal("config")}>
+        <button type="button" className="tp-src" data-tip={dto.configPath} onClick={() => void openTeamPersonal("config")}>
           <Icon glyph={icFileText} size={12} />
           <span className="mono">config.json</span>
           <Icon glyph={icArrowUpRight} size={12} />
@@ -438,7 +438,7 @@ export function TeamSection({ onBack, draft, nudge = 0 }: { onBack: () => void; 
                 {shown(tier).map(([item, i]) => {
                   const isVoid = voidIn(tier, item);
                   return (
-                    <div key={`${i}:${item}`} className={"tpc-it" + (isVoid ? " is-void" : "")} title={isVoid ? p.voidTip : undefined}>
+                    <div key={`${i}:${item}`} className={"tpc-it" + (isVoid ? " is-void" : "")} data-tip={isVoid ? p.voidTip : undefined}>
                       {isVoid && <span className="tpc-grip"><Icon glyph={icShieldLock} size={12} /></span>}
                       <span className="tp-item-text">{item}</span>
                       {isVoid && <span className="tp-tag is-warn">{p.voidTag}</span>}
@@ -457,13 +457,13 @@ export function TeamSection({ onBack, draft, nudge = 0 }: { onBack: () => void; 
                   <div className="tpc-bed">
                     <div className="tpc-bed-head"><Icon glyph={icShieldLock} size={12} /><span><b>{p.floorHead}</b> {p.floorHeadDesc}</span></div>
                     {floor.map((b) => (
-                      <div key={b} className="tpc-it" title={p.lockTip}>
+                      <div key={b} className="tpc-it" data-tip={p.lockTip}>
                         <span className="tpc-grip"><Icon glyph={icShieldLock} size={12} /></span>
                         <span className="tp-item-text">{b}</span>
                       </div>
                     ))}
                     {echoes.map(([b, i]) => (
-                      <div key={`echo-${i}`} className="tpc-it is-echo" title={p.echoTip}>
+                      <div key={`echo-${i}`} className="tpc-it is-echo" data-tip={p.echoTip}>
                         <span className="tpc-grip" />
                         <span className="tp-item-text">{b}</span>
                         <span className="tp-tag">{p.echoTag}</span>

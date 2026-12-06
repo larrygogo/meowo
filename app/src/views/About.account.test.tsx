@@ -244,7 +244,7 @@ describe("AccountSection agent 卡", () => {
     expect(screen.getByTestId("agent-row-claude").querySelector(".agent-row-ctrls .seg")).toBeNull();
     const termOnly = screen.getByTestId("agent-terminal-only-claude");
     expect(termOnly.textContent).toBe(zh.account.rosterTerminalOnly);
-    expect(termOnly.getAttribute("title")).toBe(zh.account.rosterTerminalOnlyHint("Claude Code"));
+    expect(termOnly.getAttribute("data-tip")).toBe(zh.account.rosterTerminalOnlyHint("Claude Code"));
     expect(within(codexRow).queryByTestId("agent-terminal-only-codex")).toBeNull();
     // 全局默认是对话：选 CLI 才单独记下这家，再选回对话就去掉这家的键、跟着全局默认走。
     fireEvent.click(within(codexRow).getByRole("radio", { name: zh.account.rosterOpenTerminal }));
@@ -1827,7 +1827,7 @@ describe("AccountSection 版本与更新", () => {
     await waitFor(() => expect(api.checkAgentUpdates).toHaveBeenCalled());
     const low = await screen.findByTestId("agent-terminal-only-antigravity");
     expect(low.textContent).toBe(zh.account.rosterTerminalOnly);
-    expect(low.getAttribute("title")).toBe(zh.account.rosterChatNeedsVersion("Antigravity CLI", "1.5.5"));
+    expect(low.getAttribute("data-tip")).toBe(zh.account.rosterChatNeedsVersion("Antigravity CLI", "1.5.5"));
     expect(screen.getByTestId("agent-chat-too-old-antigravity").textContent).toBe(zh.account.rosterChatNeedsVersionShort("1.5.5"));
     expect(screen.queryByTestId("agent-chat-too-old-kimi")).toBeNull();
     expect(screen.getByTestId("agent-row-kimi").querySelector(".agent-row-ctrls .seg")).toBeTruthy();

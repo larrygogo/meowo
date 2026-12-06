@@ -77,9 +77,18 @@ export function QuoteSelection({ root, onQuote }: { root: RefObject<HTMLElement 
   }, [root]);
   if (!picked) return null;
   // 触屏上系统的复制菜单出在选区上方：按钮放到选区下方，两者不叠。桌面放在选区上方，离鼠标近。
+  // 钳在滚动视口内，防止贴顶选字压住顶栏或贴底选字压住输入框。
   const coarse = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
-  const top = coarse ? picked.bottom + 8 : Math.max(8, picked.top - 38);
-  const left = Math.min(Math.max(8, picked.right - 40), window.innerWidth - 96);
+  const view = root.current?.getBoundingClientRect();
+  const minTop = view && view.height > 0 ? Math.max(8, view.top + 8) : 8;
+  const maxTop = view && view.height > 0 ? Math.max(minTop, view.bottom - 38) : Math.max(8, window.innerHeight - 38);
+  const rawTop = coarse
+    ? (picked.bottom + 8 <= maxTop ? picked.bottom + 8 : picked.top - 38)
+    : (picked.top - 38 >= minTop ? picked.top - 38 : picked.bottom + 8);
+  const top = Math.min(Math.max(minTop, rawTop), maxTop);
+  const minLeft = view && view.width > 0 ? Math.max(8, view.left + 8) : 8;
+  const maxLeft = view && view.width > 0 ? Math.max(minLeft, view.right - 88) : Math.max(8, window.innerWidth - 96);
+  const left = Math.min(Math.max(minLeft, picked.right - 40), maxLeft);
   return (
     <button
       type="button"

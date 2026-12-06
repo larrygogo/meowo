@@ -146,6 +146,7 @@ import { openAgentSettings, openAgentUsage } from "../settingsNav";
 import { busyProps } from "../busyButton";
 import { REMOTE_PREFS_EVENT, remoteTurnFolding } from "../remotePrefs";
 import { RemoteSessionList } from "../mobile/RemoteSessionList";
+import { RemoteSettings } from "../mobile/RemoteSettings";
 import { performUndo, typedUndoTarget, undoConfirmMessage } from "./chat/undoTerminal";
 import { useOutgoingUpkeep } from "./chat/useOutgoingUpkeep";
 import { useComposerSuggestion } from "./chat/useComposerSuggestion";
@@ -5112,7 +5113,9 @@ ${current}` : current || text));
         <header className={"chat-topbar" + (settingsOpen ? " is-settings" : "")} data-tauri-drag-region>
           {appLogo}
           {!settingsOpen && sidebarToggleButton}
-          {/* 最小化/最大化/关闭是桌面窗口能力,手机浏览器没有可控窗口——远程隐藏。 */}
+          {/* 最小化/最大化/关闭是桌面窗口能力,手机浏览器没有可控窗口——远程隐藏。
+              宽屏远程页把侧栏收起时，侧栏头里的设置齿轮随之卸载，补放到顶栏右侧免得设置/用量不可达。 */}
+          {remoteUi() && sidebarCollapsed && !settingsOpen && <RemoteSettings />}
           {!remoteUi() && <WindowControls onClose={close} layoutKey={settingsOpen ? "settings" : "main"} />}
         </header>
       )}
@@ -5163,7 +5166,7 @@ ${current}` : current || text));
       )}
       <div
         ref={chatBodyRef}
-        className={"chat-body" + (shownPanelState.visible && (panelState.expanded || remoteUi()) ? " is-diff-max" : "")}
+        className={"chat-body" + (shownPanelState.visible && (panelState.expanded || compactChrome) ? " is-diff-max" : "")}
         hidden={settingsOpen}
         // CSS 兜底（.side-panel 的 max-width）也要扣掉常驻侧栏，JS 还没量到的首帧就不会超。
         style={dockedSidebar ? { "--docked-sidebar-w": `${Math.round(shownSidebarWidth)}px` } as CSSProperties : undefined}
@@ -5210,15 +5213,15 @@ ${current}` : current || text));
         </div>
       )}
       {newSessionOpen && !adminOpen && (
-        <div className={"chat-main chat-newsession-main" + (remoteUi() ? " is-remote" : "")}>
+        <div className={"chat-main chat-newsession-main" + (compactChrome ? " is-remote" : "")}>
           <NewSessionPage
             key={newSessionOpen.nonce}
             prefill={newSessionOpen}
             droppedPath={newSessionDrop}
             onOpenSession={selectSession}
             onMoreSessions={openAdminFor}
-            // 手机是盖在列表上的整页，要有自己的关闭钮；桌面靠侧栏选会话让位，不传。
-            onClose={remoteUi() ? closeNewSession : undefined}
+            // 手机是盖在列表上的整页，要有自己的关闭钮；桌面与宽屏网页靠侧栏选会话让位，不传。
+            onClose={compactChrome ? closeNewSession : undefined}
             onLaunched={(tempId, launchedProvider, message, files) => {
               // 手机：新建页那条历史原地换成对话记录，右滑从新会话直接回列表，不先「白退一步」。
               handOffToChat();
@@ -5277,7 +5280,7 @@ ${current}` : current || text));
             archiveDisabledReason={history.archived && dirGone ? t.chat.dirGoneNoReopen : undefined}
             onSearch={() => { setView("chat"); setSearchOpen(true); }}
             // 手机标题下的小字：在哪个项目、哪条分支上（取自 Orca 手机顶栏第二行）。桌面不用。
-            subtitle={remoteUi() ? [history.cwd ? folderName(history.cwd) : null, effectiveSummary?.isRepo ? effectiveSummary.branch : null].filter(Boolean).join(" · ") || undefined : undefined}
+            subtitle={compactChrome ? [history.cwd ? folderName(history.cwd) : null, effectiveSummary?.isRepo ? effectiveSummary.branch : null].filter(Boolean).join(" · ") || undefined : undefined}
             t={t}
           />
         ) : (
@@ -5286,8 +5289,8 @@ ${current}` : current || text));
           (() => {
             const meta = sessionId > 0 ? peekSessionMeta(sessionId) : undefined;
             return meta?.title
-              ? <ChatTitlePlaceholder title={meta.title} provider={meta.provider} cwd={meta.cwd} />
-              : <div className="chat-title-menu" data-tauri-drag-region>
+              ? <ChatTitlePlaceholder title={meta.title} provider={meta.provider} cwd={meta.cwd} phone={compactChrome} />
+              : <div className={"chat-title-menu" + (compactChrome ? " is-phone" : "")} data-tauri-drag-region>
                   <span className="chat-title" data-tauri-drag-region>{t.chat.title}</span>
                 </div>;
           })()
@@ -6884,7 +6887,7 @@ ${current}` : current || text));
       )}
       {liveCwd && (panelState.visible || panelState.tabs.length > 0) && (
         <>
-          {!remoteUi() && <div
+          {!compactChrome && <div
             className={"chat-diff-resizer" + (shownPanelState.visible && !panelState.expanded ? "" : " is-hidden")}
             role="separator"
             aria-orientation="vertical"
@@ -6904,14 +6907,14 @@ ${current}` : current || text));
           <Suspense fallback={null}>
           {remoteUi()
             ? (
-              // 手机上只有改动一页、恒铺满全屏，收起即回到对话（远程不给文件、终端、浏览器）。
+              // 远程只有改动一页（不给文件、终端、浏览器）；手机紧凑态恒铺满，桌面浏览器可与对话并排并自由切换最大化。
               <GitDiffView
                 cwd={liveCwd}
                 summary={gitSummary}
                 repos={repoChanges}
                 width={diffResize.width}
                 collapsed={!shownPanelState.visible}
-                maximized
+                maximized={panelState.expanded || compactChrome}
                 onCollapse={panelActions.hide}
                 onToggleMaximize={panelActions.toggleExpanded}
                 comments={sessionReviewComments}

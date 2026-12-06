@@ -251,7 +251,7 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
           onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); envName.current?.focus(); } }}
         >
           {saved.env_names.map((name) => (
-            <span className="agent-launch-chip" key={name} data-testid={`agent-env-row-${id}-${name}`} title={t.account.launchEnvSaved}>
+            <span className="agent-launch-chip" key={name} data-testid={`agent-env-row-${id}-${name}`} data-tip={t.account.launchEnvSaved}>
               <span className="agent-launch-chip-text">{name}</span>
               <span className="agent-launch-chip-mask" aria-hidden="true">=••••</span>
               <button

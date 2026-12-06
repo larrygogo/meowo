@@ -1,7 +1,7 @@
 import { useState, type ReactElement } from "react";
 import { useMenuPopup } from "../menu";
 import { SheetOnPhone } from "./BottomSheet";
-import { remoteUi } from "../../remoteMode";
+import { useRemotePhone } from "./useMediaQuery";
 import { Icon } from "../../icons/Icon";
 import { icCheck, icChevronDown } from "../../icons/glyphs";
 
@@ -60,7 +60,7 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
   footer?: PillFooter;
 }) {
   const [open, setOpen] = useState(false);
-  const phone = remoteUi();
+  const phone = useRemotePhone();
   const ui = useMenuPopup({ cssPositioned: true, open, setOpen });
   const current = options.find((option) => option.value === value);
   return (
@@ -104,7 +104,7 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
               className={"chat-model-item" + (active ? " is-active" : "") + (option.risk ? " is-risk" : "")}
               onClick={() => {
                 setOpen(false);
-                ui.btnRef.current?.focus();
+                if (!phone) ui.btnRef.current?.focus();
                 if (!active) onChange(option.value);
               }}
             >

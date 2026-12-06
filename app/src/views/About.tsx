@@ -1213,6 +1213,10 @@ export function About({
                 if ((e.nativeEvent as InputEvent).isComposing) return;
                 setQuery(e.target.value);
               }}
+              onCompositionEnd={(e) => {
+                // WebView2 / WebKit 提交中文组词时最后一个 input 仍带 isComposing=true，补在 compositionend 落值。
+                setQuery(e.currentTarget.value);
+              }}
               onKeyDown={(e) => {
                 // T-4（2026-11-12）：Enter / ↓ 直接进第一条命中行的控件，不用 Tab 穿过整排导航。
                 if ((e.key === "Enter" || e.key === "ArrowDown") && searching && !(e.nativeEvent as KeyboardEvent).isComposing) {

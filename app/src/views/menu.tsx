@@ -122,14 +122,14 @@ export function useMenuPopup({
   // 而不是 aria-activedescendant——菜单里没有输入框，焦点落在哪项，Enter/Space 就激活哪项。
   const onKeyDown = (e: ReactKeyboardEvent) => {
     if (!open) return;
-    // menuitemcheckbox：标题 ⋯ 菜单里收进来的终端、改动等开关项（titleOverflow），漏掉就方向键跳不到。
-    const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemcheckbox"], [role="option"]') ?? []);
+    // menuitemcheckbox / menuitemradio：标题 ⋯ 菜单与侧栏排序菜单里的项，漏掉就方向键跳不到。
+    const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"]') ?? []);
     if (items.length === 0) return;
     const cur = items.indexOf(document.activeElement as HTMLElement);
     let next: number | null = null;
     if (e.key === "ArrowDown") {
       // 焦点还在菜单外（触发钮上）：落到当前选中项，无选中则首项。
-      next = cur >= 0 ? (cur + 1) % items.length : Math.max(0, items.findIndex((el) => el.getAttribute("aria-selected") === "true"));
+      next = cur >= 0 ? (cur + 1) % items.length : Math.max(0, items.findIndex((el) => el.getAttribute("aria-selected") === "true" || el.getAttribute("aria-checked") === "true"));
     } else if (e.key === "ArrowUp") {
       next = cur >= 0 ? (cur - 1 + items.length) % items.length : items.length - 1;
     } else if (e.key === "Home") {

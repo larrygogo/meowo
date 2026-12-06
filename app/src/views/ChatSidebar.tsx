@@ -131,8 +131,8 @@ function SidebarFilterMenu({ sortMode, sortLabels, onSort, onAdmin, t }: {
     <button
       key={mode}
       type="button"
-      role="option"
-      aria-selected={selected}
+      role="menuitemradio"
+      aria-checked={selected}
       className={"dd-item sf-opt" + (selected ? " sel" : "")}
       onClick={() => pick(onPick)}
     >
@@ -1631,9 +1631,11 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
               // 目录分组的组头汇总「N 项待处理」（对照 Kimi 的 attentionTitle）：组折起来也知道里面有几件要你决定。
               const attention = group.items.filter((item) => approvalAwaitingIds.has(item.session.id)
                 || liveSessionTone(item) === "pending").length;
-              // 小节标题：工作区一节、普通会话一节，每节第一组前面出一行（2026-12-06 用户要求默认分成两组）。
+              // 小节标题：同时存在工作区与普通会话（或至少有一个工作区）时分两节标出；
+              // 全是普通会话时上方已有「会话」标题，不再重复出一行「会话」。
+              const hasWorkspaceSection = renderedGroups.some((entry) => entry.group.section === "workspace");
               const section = group.section;
-              const sectionStart = !!section && renderedGroups[index - 1]?.group.section !== section;
+              const sectionStart = hasWorkspaceSection && !!section && renderedGroups[index - 1]?.group.section !== section;
               return (
                 <Fragment key={group.key}>
                 {sectionStart && (
