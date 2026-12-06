@@ -12,12 +12,13 @@ import { formatBackendError } from "../../i18n/errors";
 import { confirmMarkDone, markDoneEndsWork } from "../../hooks/useSessionActions";
 import { useLingerTimer } from "../../hooks/useLingerTimer";
 import { runBatchCleanup } from "../../worktreeCleanup";
-import { folderName, pathKey } from "../../paths";
+import { folderName, pathKey, tildePath } from "../../paths";
+import { useWorkspaces, workspaceOf } from "../../workspaces";
 import { useMenuPopup } from "../menu";
 import { CheckIcon } from "../sticker/icons";
 import { Icon } from "../../icons/Icon";
 import { icArrowUpRight, icChevronLeft, icUndo } from "../../icons/glyphs.chat";
-import { icChevronDown, icCircleCheck, icSearch } from "../../icons/glyphs";
+import { icChevronDown, icCircleCheck, icFolder, icFolders, icSearch } from "../../icons/glyphs";
 import { busyProps } from "../../busyButton";
 
 type Status = "all" | "open" | "done";
@@ -79,6 +80,14 @@ function SaSelect<T extends string | number | null>({ label, value, options, onC
   );
 }
 
+const NL = String.fromCharCode(10);
+
+/// 位置图标与新建页、侧栏同一套：Meowo 里建的工作区用叠起的两个文件夹，普通文件夹用单个。
+/// 两者常同名（新建工作区默认取第一个文件夹的名字），只看名字分不出（用户实拍 2026-12-06：两行都叫 meowo）。
+function PlaceIcon({ cwd }: { cwd: string | null | undefined }) {
+  return <Icon glyph={workspaceOf(cwd) ? icFolders : icFolder} size={14} />;
+}
+
 /// 工作空间多选（对照 Kimi）：选中的以小标签显示在按钮里（最多两个，其余「+N」），标签上的 ×
 /// 直接移除；菜单顶部可搜索，第一项「全选」。
 function WorkspacePicker({ options, value, onChange }: {
@@ -87,6 +96,8 @@ function WorkspacePicker({ options, value, onChange }: {
   onChange: (value: string[]) => void;
 }) {
   const t = useT();
+  // 名册变了要重渲染（图标、名字、「N 个文件夹」都从它来）。
+  const workspaces = useWorkspaces();
   const { open, pos, ref, btnRef, menuRef, toggle, onKeyDown } = useMenuPopup({ align: "left" });
   const [query, setQuery] = useState("");
   useEffect(() => { if (!open) setQuery(""); }, [open]);
@@ -95,7 +106,28 @@ function WorkspacePicker({ options, value, onChange }: {
     const q = query.trim().toLowerCase();
     return !q || option.label.toLowerCase().includes(q) || option.value.toLowerCase().includes(q);
   });
+  // 与新建页的工作区菜单一样分「工作区」「文件夹」两节：只有 Meowo 里建的才叫工作区。
+  const virtualKeys = new Set(workspaces.map((ws) => pathKey(ws.hub)));
+  const shownWorkspaces = shown.filter((option) => virtualKeys.has(pathKey(option.value)));
+  const shownFolders = shown.filter((option) => !virtualKeys.has(pathKey(option.value)));
   const allOn = options.length > 0 && options.every((option) => value.includes(option.value));
+  const optionRow = (option: { value: string; label: string }) => {
+    const on = value.includes(option.value);
+    const virtual = workspaceOf(option.value);
+    return (
+      <button key={option.value} type="button" role="option" aria-selected={on} aria-label={option.label} className="dd-item sf-opt sa-opt" onClick={() => flip(option.value)}>
+        <span className={"sa-cb" + (on ? " on" : "")} aria-hidden="true">{on && <CheckIcon />}</span>
+        <PlaceIcon cwd={option.value} />
+        {/* 第二行与新建页一致：文件夹给路径（同名的靠它分），工作区给挂了几个文件夹（中枢目录路径对用户没意义）。 */}
+        <span className="sa-opt-text">
+          <span className="dd-label sa-ws-name">{option.label}</span>
+          {virtual
+            ? <span className="sa-opt-sub" data-tip={virtual.dirs.map((d) => d.path).join(NL)}>{t.chat.wsFolderCount(virtual.dirs.length)}</span>
+            : <span className="sa-opt-sub path-tail" data-tip={option.value}><bdi>{tildePath(option.value)}</bdi></span>}
+        </span>
+      </button>
+    );
+  };
   const flip = (cwd: string) => onChange(value.includes(cwd) ? value.filter((entry) => entry !== cwd) : [...value, cwd]);
   return (
     <div className="dd" ref={ref} onKeyDown={onKeyDown}>
@@ -114,6 +146,7 @@ function WorkspacePicker({ options, value, onChange }: {
         {value.length === 0 ? <span>{t.admin.allWorkspaces}</span> : <>
           {value.slice(0, 2).map((cwd) => (
             <span key={cwd} className="sa-tag">
+              <PlaceIcon cwd={cwd} />
               <span className="sa-tag-name">{labelOf(cwd)}</span>
               <button
                 type="button"
@@ -144,12 +177,10 @@ function WorkspacePicker({ options, value, onChange }: {
                 <span className="dd-label">{t.admin.selectAll}</span>
               </button>
             )}
-            {shown.map((option) => (
-              <button key={option.value} type="button" role="option" aria-selected={value.includes(option.value)} className="dd-item sf-opt sa-opt" data-tip={option.value} onClick={() => flip(option.value)}>
-                <span className={"sa-cb" + (value.includes(option.value) ? " on" : "")} aria-hidden="true">{value.includes(option.value) && <CheckIcon />}</span>
-                <span className="dd-label sa-ws-name">{option.label}</span>
-              </button>
-            ))}
+            {shownWorkspaces.length > 0 && <div className="sa-menu-section">{t.chat.sidebarWorkspaces}</div>}
+            {shownWorkspaces.map(optionRow)}
+            {shownFolders.length > 0 && <div className="sa-menu-section">{t.newSession.folders}</div>}
+            {shownFolders.map(optionRow)}
             {shown.length === 0 && <div className="sa-menu-empty">{t.admin.noWorkspaceMatch}</div>}
           </div>
         </div>
@@ -191,6 +222,8 @@ export function SessionAdmin({ onBack, onOpen, initialWorkspaces = [], initialSt
   initialStatus?: Filters["status"];
 }) {
   const t = useT();
+  // 位置列的图标和名字查名册；名册晚到或变了要重渲染。
+  useWorkspaces();
   const [workspaceOptions, setWorkspaceOptions] = useState<{ value: string; label: string }[]>([]);
   useEffect(() => {
     let alive = true;
@@ -498,7 +531,8 @@ export function SessionAdmin({ onBack, onOpen, initialWorkspaces = [], initialSt
                         </td>
                         <td><span className="sa-title-cell" data-tip={row.task_title || undefined}>{row.task_title || t.sticker.waitingFirstInput}</span></td>
                         <td>
-                          <span className="sa-ws" data-tip={row.cwd ?? undefined}>
+                          <span className="sa-ws" data-tip={(workspaceOf(row.cwd)?.dirs.map((d) => d.path).join(NL) || row.cwd) ?? undefined}>
+                            {row.cwd && <PlaceIcon cwd={row.cwd} />}
                             <span>{folderName(row.cwd) || t.chat.sidebarNoDir}</span>
                           </span>
                         </td>

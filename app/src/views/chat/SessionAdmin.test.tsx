@@ -5,6 +5,7 @@ const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 import { SessionAdmin } from "./SessionAdmin";
+import { __setWorkspacesForTest } from "../../workspaces";
 import type { LiveSession } from "../../api";
 
 const row = (id: number, title: string, extra: Partial<LiveSession> = {}): LiveSession => ({
@@ -51,6 +52,35 @@ describe("会话管理页（对照 Kimi Code）", () => {
     fireEvent.click(screen.getByRole("button", { name: "3" }));
     expect(await screen.findByText("会话41")).toBeTruthy();
     expect(queries[queries.length - 1].page).toBe(2);
+  });
+
+  it("位置菜单分「工作区」「文件夹」两节，同名的靠图标和第二行分开；表格位置列也带图标", async () => {
+    // 用户实拍 2026-12-06：Meowo 工作区与同名文件夹都显示成 meowo，分不出。
+    __setWorkspacesForTest([{ hub: "C:/hub/meowo-c0b79e", name: "meowo", dirs: [{ path: "C:/w/meowo" }, { path: "C:/w/site" }], hidden: false } as never]);
+    invoke.mockImplementation((command: string) => {
+      if (command === "recent_cwds") return Promise.resolve(["C:/hub/meowo-c0b79e", "C:/w/meowo"]);
+      if (command === "get_session_admin_page") return Promise.resolve({ items: [row(1, "在工作区里", { cwd: "C:/hub/meowo-c0b79e" }), row(2, "在文件夹里")], total: 2 });
+      return Promise.resolve();
+    });
+    try {
+      render(<SessionAdmin onBack={() => {}} onOpen={() => {}} />);
+      const inWs = (await screen.findByText("在工作区里")).closest("tr")!;
+      const inDir = screen.getByText("在文件夹里").closest("tr")!;
+      // 两行都叫 meowo，但图标不同（工作区是叠起的两个文件夹）。
+      expect(within(inWs).getByText("meowo")).toBeTruthy();
+      expect(within(inDir).getByText("meowo")).toBeTruthy();
+      const glyph = (tr: HTMLElement) => tr.querySelector(".sa-ws svg")!.innerHTML;
+      expect(glyph(inWs)).not.toBe(glyph(inDir));
+      fireEvent.click(screen.getByRole("button", { name: "位置" }));
+      const menu = (await screen.findByRole("listbox"));
+      expect([...menu.querySelectorAll(".sa-menu-section")].map((el) => el.textContent)).toEqual(["工作区", "文件夹"]);
+      // 工作区的第二行写挂了几个文件夹，文件夹的第二行写路径。
+      expect(within(menu).getByText("2 个文件夹")).toBeTruthy();
+      expect(within(menu).getByText("C:/w/meowo")).toBeTruthy();
+      expect(within(menu).getAllByRole("option", { name: "meowo" })).toHaveLength(2);
+    } finally {
+      __setWorkspacesForTest([]);
+    }
   });
 
   it("从新建页「查看更多」进来时预选那个工作区", async () => {
