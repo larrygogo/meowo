@@ -712,6 +712,16 @@ pub(crate) fn db_path() -> PathBuf {
     if let Ok(p) = std::env::var("MEOWO_DB") {
         return PathBuf::from(p);
     }
+    // 单测绝不碰用户的真实库：没设 MEOWO_DB 的用例原先会打开 ~/.meowo/board.db 并按新 schema
+    // 迁移它（2026-12-06 redteam 实证：全量 --lib 把正在用的库提前迁到了新版本，安装版之后写入的
+    // 会话错过回填）。测试进程统一落到临时目录下的一份库。
+    #[cfg(test)]
+    {
+        return std::env::temp_dir()
+            .join(format!("meowo-unit-{}", std::process::id()))
+            .join("board.db");
+    }
+    #[allow(unreachable_code)]
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .unwrap_or_else(|_| ".".to_string());

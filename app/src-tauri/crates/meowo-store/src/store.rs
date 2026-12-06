@@ -127,6 +127,26 @@ impl Drop for ImmediateTx<'_> {
     }
 }
 
+/// 「这条会话 Meowo 碰过」的痕迹（对 `sessions AS s` 的一行求值），v35 回填与启动补标共用。
+/// 每一条都只会由 Meowo 自己写下：
+/// - launch_args 里有 `meowo.cleared` 以外的键：新建时选过启动选项、对话界面会话（meowo.ui）、
+///   在 Meowo 里改过模型或模式。`meowo.cleared` 由 hook 的 /clear 写，外部终端里也会有，不算。
+/// - profile 非空：跑在 Meowo 管的非默认账号上。
+/// - 在接续链上：/clear 换代只发生在 Meowo 托管的进程里。
+/// - cc_session_id 以 `meowo-` 开头：基础档 agent 由 Meowo 起名。
+/// - launched_by_meowo：Meowo 把它拉进了外部终端。
+/// - managed_conversations / prompt_queue 里有它：旧一代托管会话、在 Meowo 里排过消息。
+const CREATED_IN_MEOWO_TRACES: &str = "(
+    (s.launch_args IS NOT NULL AND json_valid(s.launch_args)
+        AND EXISTS (SELECT 1 FROM json_each(s.launch_args) WHERE key <> 'meowo.cleared'))
+    OR s.profile IS NOT NULL
+    OR s.predecessor_id IS NOT NULL OR s.superseded_by IS NOT NULL
+    OR s.cc_session_id LIKE 'meowo-%'
+    OR s.launched_by_meowo = 1
+    OR EXISTS (SELECT 1 FROM managed_conversations mc WHERE mc.session_id = s.id)
+    OR EXISTS (SELECT 1 FROM prompt_queue pq WHERE pq.session_id = s.id)
+)";
+
 impl Store {
     /// 打开（或新建）数据库，开启 WAL，执行建表。
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Store, StoreError> {
@@ -235,7 +255,8 @@ impl Store {
     /// v32: sessions 加 origin_root 列（worktree 会话的原项目，目录删掉后给「在原项目新开会话」用）。
     /// v33: sessions 加 launched_by_meowo 列（Meowo 拉进外部终端的会话不算「外部会话」）。
     /// v34: sessions 加 created_in_meowo 列（在 Meowo 里建的会话；「显示外部会话」关时只列这些）。
-    const USER_VERSION: i64 = 34;
+    /// v35: created_in_meowo 按 Meowo 痕迹重算一遍（v34 的回填口径作废，见 add_created_in_meowo）。
+    const USER_VERSION: i64 = 35;
 
     /// 一次性建表 + 迁移 + 建索引，用 `PRAGMA user_version` 门控：已是最新版直接返回，
     /// 避免 statusline/hook 每次 open 都重跑 DDL 与注定失败的 ALTER（hot-path 浪费）。
@@ -323,11 +344,10 @@ impl Store {
                 }
             }
         }
-        // 「在 Meowo 里建的」标记（v34）：加列与回填在同一个事务里，要么都落、要么都不落。
-        // 分两步的话，回填失败时列已经在了，下次 init 的 ALTER 报「列已存在」就再也不回填，
-        // 老会话全成了 0，升级后整批从列表里消失。
-        if let Err(e) = Self::add_created_in_meowo(conn) {
-            if !e.to_string().contains("duplicate column name") {
+        // 「在 Meowo 里建的」标记（v34/v35）：补列与按痕迹重算在同一个事务里，要么都落、要么都不落。
+        // 分两步的话，重算失败时列已经在了、版本却可能被别的路径推上去，老会话就停在列默认值 0。
+        if version < 35 {
+            if let Err(e) = Self::add_created_in_meowo(conn) {
                 eprintln!("meowo-store migrate 失败: created_in_meowo: {e}");
                 return Ok(()); // 不 bump，下次 open 重试
             }
@@ -377,26 +397,47 @@ impl Store {
         Ok(())
     }
 
-    /// v34：给老库补 created_in_meowo 并回填，单事务（理由见 init 里的调用处）。
+    /// v35：补 created_in_meowo（老库还没有时）并把已有的每一行按 Meowo 痕迹重算，单事务。
     ///
-    /// 回填口径：补列之前的会话分不清谁建的——默认账号、默认选项在 Meowo 里新建的终端会话
-    /// 没留下任何痕迹（launch_args 只在选了非默认选项时写），按痕迹回填会让这类会话升级后
-    /// 消失。所以一律按 Meowo 建的算，只排除首次启动导入的历史会话（import_session 的特征：
-    /// 已结束、开始 = 结束 = 最后事件、零回合）。代价是旧的外部会话会在已结束列表里多留一阵，
-    /// 随新会话增多被挤出去。新库建表时已含这一列，ALTER 报「列已存在」，不回填。
+    /// 口径（leader 关卡 B-20261206-old-sessions 选「按痕迹判断」）：升级前的会话没记过谁建的，
+    /// 有 [`CREATED_IN_MEOWO_TRACES`] 里任一痕迹的记 1，其余记 0（当外部会话，默认不显示；
+    /// 打开「显示外部会话」或在 Meowo 里重新打开就回来）。默认账号、默认选项在 Meowo 里建的终端
+    /// 会话没有痕迹，会被一并藏起来——这是 leader 接受的代价。
+    ///
+    /// 不只是补列：v34 的开发版本曾把整库按「全部算 Meowo 的」回填过（含被单测误迁移的用户库），
+    /// 那批 1 要按这里的口径重算，否则升级后旧外部会话一条都藏不掉。
     fn add_created_in_meowo(conn: &rusqlite::Connection) -> Result<(), StoreError> {
         let tx = ImmediateTx::begin(conn)?;
-        tx.conn.execute(
+        if let Err(e) = tx.conn.execute(
             "ALTER TABLE sessions ADD COLUMN created_in_meowo INTEGER NOT NULL DEFAULT 0",
             [],
-        )?;
+        ) {
+            if !e.to_string().contains("duplicate column name") {
+                return Err(e.into());
+            }
+        }
         tx.conn.execute(
-            "UPDATE sessions SET created_in_meowo = 1
-             WHERE NOT (status = 'ended' AND turns = 0
-                        AND started_at = last_event_at AND ended_at = last_event_at)",
+            &format!(
+                "UPDATE sessions AS s SET created_in_meowo = CASE WHEN {CREATED_IN_MEOWO_TRACES} THEN 1 ELSE 0 END"
+            ),
             [],
         )?;
         tx.commit()
+    }
+
+    /// 把「标记为 0、但有 Meowo 痕迹」的会话补成 1，返回补了几条。App 启动时跑一次。
+    ///
+    /// 迁移只在升级那一刻跑；之后若还有旧版本二进制往同一个库里写（从试用版回到正式版、两个版本
+    /// 并存），它建的会话不会打标，按列默认值落成 0。痕迹只会由 Meowo 自己留下，补成 1 不会把
+    /// 外部会话误收进来。
+    pub fn reconcile_created_in_meowo(&self) -> Result<usize, StoreError> {
+        Ok(self.conn.execute(
+            &format!(
+                "UPDATE sessions AS s SET created_in_meowo = 1
+                 WHERE created_in_meowo = 0 AND {CREATED_IN_MEOWO_TRACES}"
+            ),
+            [],
+        )?)
     }
 
     /// 测试辅助：统计用户表数量。

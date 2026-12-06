@@ -2253,7 +2253,7 @@ export const zh = {
     attentionFlash: "任务栏提醒",
     attentionFlashDesc: "需要你时高亮任务栏图标，不受桌面通知影响",
     showExternal: "显示外部会话",
-    showExternalDesc: "不是在 Meowo 里新建的会话，比如在你自己的终端里启动的。默认不显示；打开后和其他会话一起列出，它们用过的文件夹也会出现在列表里。",
+    showExternalDesc: "不是在 Meowo 里新建的会话，比如在你自己的终端里启动的。默认不显示，打开后和其他会话一起列出，它们用过的文件夹也会出现在列表里。",
     notifyExternal: "外部终端的会话也提醒",
     notifyExternalDesc: "在 Meowo 之外的终端里运行的会话，默认不弹通知、不显示在灵动岛上。打开后和其他会话一样提醒。",
     autoUpdate: "自动更新",

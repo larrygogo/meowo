@@ -73,7 +73,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- 这条会话是在 Meowo 里建的、或用户在 Meowo 里恢复/接管过（v34）。0 = 外部会话：hook
     -- 捕捉到的、用户在别处手起的会话，以及首次启动导入的历史会话。设置「显示外部会话」关着时
     -- 列表、角标、最近目录都只看 1 的行（Store::hiding_external）。写入点：pty handle_claim、
-    -- acp create_row、supersede_session 抄给新段、恢复/接管路径。老库升级回填见 store.rs v34。
+    -- acp create_row、supersede_session 抄给新段、恢复/接管路径。老库升级按痕迹回填见 store.rs v35。
     created_in_meowo INTEGER NOT NULL DEFAULT 0
 );
 
