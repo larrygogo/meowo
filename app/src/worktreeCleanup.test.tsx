@@ -249,31 +249,20 @@ describe("会话管理页的批量清理", () => {
   });
 });
 
-describe("侧栏「已完成」页的批量清理（手机端也走这里）", () => {
-  it("已完成页有批量清理入口，结果显示在侧栏底部", async () => {
+describe("侧栏「已完成」页不放批量清理", () => {
+  it("已完成页没有「清理已合并 worktree」按钮（2026-12-06 用户要求去掉；批量清理只留在会话管理页）", async () => {
     const done = {
       session: { id: 5, cc_session_id: "cc-5", status: "ended", last_event_at: 1 },
       project_name: "meowo", task_title: "旧功能", connected: false, pending_review: null,
       cwd: "C:/w/meowo-old", provider: "claude", archived: true,
     } as unknown as LiveSession;
-    invoke.mockImplementation((command: string) => {
-      switch (command) {
-        case "get_live_sessions_page": return Promise.resolve([done]);
-        case "list_cleanable_worktrees": return Promise.resolve([{ sessionIds: [5], status: eligible }]);
-        case "get_session_admin_page": return Promise.resolve({ items: [], total: 0 });
-        case "confirm_dialog": return Promise.resolve(true);
-        case "remove_session_worktree": return Promise.resolve({ removed: true, blockers: [], branchDeleted: true });
-        default: return Promise.resolve();
-      }
-    });
+    invoke.mockImplementation((command: string) =>
+      Promise.resolve(command === "get_live_sessions_page" ? [done] : command === "get_session_admin_page" ? { items: [], total: 0 } : []));
     render(<ChatSidebar activeId={0} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
-    // 进行中页没有这个入口。
-    await screen.findByRole("tab", { name: "已完成" });
+    fireEvent.click(await screen.findByRole("tab", { name: "已完成" }));
+    await screen.findByText("旧功能");
     expect(screen.queryByRole("button", { name: "清理已合并 worktree" })).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: "已完成" }));
-    fireEvent.click(await screen.findByRole("button", { name: "清理已合并 worktree" }));
-    expect(await screen.findByText("删除了 1 个 worktree")).toBeTruthy();
-    expect(calls("remove_session_worktree")).toEqual([{ sessionId: 5, expectedPath: "C:/w/meowo-feat", confirmedPids: [] }]);
+    expect(calls("list_cleanable_worktrees")).toHaveLength(0);
   });
 });
 
@@ -295,7 +284,7 @@ describe("目录已删除", () => {
   });
 
   // 2026-11-18 手机实拍：标签单开第三行，卡片又被压扁，标签压到下一张卡上。现在跟在目录名后面同一行。
-  it("标签跟在目录名后面同一行，文案说清只能查看", async () => {
+  it("标签在会话行的副行里，文案说清只能查看", async () => {
     const gone = {
       session: { id: 6, cc_session_id: "cc-6", status: "ended", last_event_at: 1 },
       project_name: "billing", task_title: "修回调", connected: false, pending_review: null,
@@ -307,7 +296,8 @@ describe("目录已删除", () => {
     const tag = await screen.findByTestId("sidebar-dir-missing");
     expect(tag.textContent).toBe(zh.worktree.dirMissing + zh.worktree.dirMissingMore);
     expect(tag.parentElement?.className).toBe("chat-sidebar-metaline");
-    expect(tag.parentElement?.querySelector(".chat-sidebar-meta")?.textContent).toBe("billing-fix");
+    // 列表固定分组：目录名在组头上，行里不再重复。
+    expect(tag.closest(".chat-sidebar-group")?.querySelector(".chat-sidebar-group-head")?.textContent).toContain("billing-fix");
   });
 
   it("右键菜单：目录已删的已完成会话「恢复进行中」置灰并写明原因，点了什么都不做", async () => {

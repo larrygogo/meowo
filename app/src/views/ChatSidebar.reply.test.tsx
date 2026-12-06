@@ -75,7 +75,9 @@ describe("侧栏会话行的最后一句回复", () => {
     mount();
     for (const title of ["beta", "gamma"]) {
       const row = await screen.findByRole("button", { name: new RegExp(title) });
-      expect(row.querySelector(".chat-sidebar-reply"), title).toBeNull();
+      // 列表固定分组后状态（如「等待输入」）挂在这一行行首；没有回复时只剩状态，不出回复文字。
+      const reply = row.querySelector(".chat-sidebar-reply");
+      expect(reply?.textContent ?? "", title).toBe(reply?.querySelector(".chat-sidebar-reply-status")?.textContent ?? "");
     }
   });
 

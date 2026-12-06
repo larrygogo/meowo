@@ -109,26 +109,31 @@ export function WorkspaceSheet({ cwd, dirs, pinned, onPick, onBrowse, onCreate, 
     );
   };
   return (
-    <BottomSheet title={t.newSession.chooseWorkspace} onClose={onClose}>
+    <BottomSheet
+      title={t.newSession.chooseWorkspace}
+      onClose={onClose}
+      // 钉在面板底部、不随列表滚（2026-12-05 用户：目录多了要一路滑到底才看到，而浏览其他目录很常用）。
+      // 不叠面板：先关这一层再开逐级浏览。
+      footer={
+        <div className="nsp-m-ws-foot">
+          {onCreate && (
+            <button type="button" className="nsp-m-ws-browse" data-testid="nsp-m-ws-create" onClick={() => { onClose(); onCreate(); }}>
+              <Icon glyph={icFolderPlus} size={16} />
+              <span>{t.chat.wsCreate}</span>
+            </button>
+          )}
+          <button type="button" className="nsp-m-ws-browse" data-testid="nsp-m-browse" onClick={() => { onClose(); onBrowse(); }}>
+            <Icon glyph={icFolder} size={16} />
+            <span>{t.newSession.browseOther}</span>
+          </button>
+        </div>
+      }
+    >
       <div className="chat-sheet-list" role="menu" data-testid="nsp-m-ws-sheet">
         {virtualDirs.length > 0 && <div className="nsp-m-ws-section">{t.chat.sidebarWorkspaces}</div>}
         {virtualDirs.map(row)}
         {folderDirs.length > 0 && <div className="nsp-m-ws-section">{t.newSession.folders}</div>}
         {folderDirs.map(row)}
-      </div>
-      {/* 钉在面板底部、不随列表滚（2026-12-05 用户：目录多了要一路滑到底才看到，而浏览其他目录很常用）。
-          不叠面板：先关这一层再开逐级浏览。 */}
-      <div className="nsp-m-ws-foot">
-        {onCreate && (
-          <button type="button" className="nsp-m-ws-browse" data-testid="nsp-m-ws-create" onClick={() => { onClose(); onCreate(); }}>
-            <Icon glyph={icFolderPlus} size={16} />
-            <span>{t.chat.wsCreate}</span>
-          </button>
-        )}
-        <button type="button" className="nsp-m-ws-browse" data-testid="nsp-m-browse" onClick={() => { onClose(); onBrowse(); }}>
-          <Icon glyph={icFolder} size={16} />
-          <span>{t.newSession.browseOther}</span>
-        </button>
       </div>
     </BottomSheet>
   );
@@ -185,8 +190,9 @@ export function AgentNameButton({ provider, agents, avail, onPick }: {
 }
 
 /** 「浏览…」：底部面板里逐级下钻子目录，「用这个目录」选中当前这一级。 */
-export function DirBrowseSheet({ start, onPick, onClose }: {
+export function DirBrowseSheet({ start, onPick, onClose, aboveModal }: {
   start: string;
+  aboveModal?: boolean;
   onPick: (dir: string) => void;
   onClose: () => void;
 }) {
@@ -198,15 +204,16 @@ export function DirBrowseSheet({ start, onPick, onClose }: {
     .catch((reason) => setError(formatBackendError(reason, t.locale)));
   useEffect(() => {
     // 起点取当前目录；不存在就退到磁盘列表，两级都列不了时把原因写在面板里（点了没反应像卡死，自审 L12）。
-    const dir = unquotePath(start);
-    void listSubdirectories(dir || undefined)
+    // 没有起点时从用户主目录开始（「~」由后端展开），不从磁盘根列表一级级点（2026-12-06 用户要求）。
+    const dir = unquotePath(start) || "~";
+    void listSubdirectories(dir)
       .then(setListing)
       .catch(() => go());
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在打开时定一次起点
   }, []);
   const title = listing?.path ? baseName(listing.path) : t.newSession.drives;
   return (
-    <BottomSheet title={title} onClose={onClose}>
+    <BottomSheet title={title} onClose={onClose} aboveModal={aboveModal}>
       <div className="nsp-m-browse" data-testid="ns-dirbrowse">
         <div className="nsp-m-browse-head">
           <button type="button" className="nsp-m-browse-btn" disabled={!listing || listing.parent === null} onClick={() => void go(listing?.parent || undefined)}>

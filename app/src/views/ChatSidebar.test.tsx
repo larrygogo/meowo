@@ -74,7 +74,9 @@ describe("ChatSidebar", () => {
     });
     render(<ChatSidebar activeId={163} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
     await screen.findByRole("button", { name: /错过回复的/ });
-    expect(screen.getAllByRole("img", { name: "有新回复" })).toHaveLength(1);
+    // 只数会话行上的点：列表固定分组后，组头也会汇总出一个未读点。
+    const rowDots = Array.from(document.querySelectorAll(".chat-sidebar-item")).flatMap((row) => within(row as HTMLElement).queryAllByRole("img", { name: "有新回复" }));
+    expect(rowDots).toHaveLength(1);
   });
 
   /// 列表已加载后刷新连续失败：第三次才挂「同步中断」，一次成功即撤。
@@ -125,7 +127,6 @@ describe("ChatSidebar", () => {
 
   /// 组展开时组头点和行上的点同一个优先级（2026-11-18 用户截图：行上琥珀「等待」、组头青柠「未读」不一致）。
   it("组展开时组头点跟行一致：有等待就显示等待，不显示未读", async () => {
-    localStorage.setItem("meowo-chat-sidebar-grouped", "1");
     localStorage.removeItem("meowo-chat-sidebar-folded-dirs");
     const rows = [
       session(2, "错过回复的", { connected: true, unread: true, session: { id: 2, cc_session_id: "cc-2", status: "waiting" } } as Partial<LiveSession>),
@@ -144,7 +145,6 @@ describe("ChatSidebar", () => {
 
   /// 组折起来时：未读压过等待/运行（行上的未读点看不见），但让位于出错。
   it("组头汇总未读，出错时让位给出错", async () => {
-    localStorage.setItem("meowo-chat-sidebar-grouped", "1");
     let rows = [
       session(1, "正在看的", { connected: true, session: { id: 1, cc_session_id: "cc-1", status: "waiting" } } as Partial<LiveSession>),
       session(2, "错过回复的", { connected: true, unread: true, session: { id: 2, cc_session_id: "cc-2", status: "waiting" } } as Partial<LiveSession>),
@@ -164,65 +164,18 @@ describe("ChatSidebar", () => {
     expect(again.container.querySelector(".chat-sidebar-group .chat-sidebar-dot.is-error")).toBeTruthy();
   });
 
-  /// 一个跑了一阵的目录能堆出几十条历史会话，把真正在跑的那一两条挤出视野。
-  /// 未运行的默认收起，点一下才展开——但绝不能真的丢掉。
-  describe("分组里的未运行会话默认收起", () => {
-    const mixed = [
-      session(1, "在跑的", { connected: true }),
-      session(2, "停了的"),
-      session(3, "也停了"),
-    ];
-    const renderGrouped = async (activeId = 1) => {
-      localStorage.setItem("meowo-chat-sidebar-grouped", "1");
-      invoke.mockImplementation((command: string) =>
-        Promise.resolve(command === "get_live_sessions_page" ? mixed : undefined));
-      render(<ChatSidebar activeId={activeId} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
-      await screen.findByRole("button", { name: /在跑的/ });
-    };
-
-    it("默认只显示在跑的，其余折进一个可点的入口", async () => {
-      await renderGrouped();
-      expect(screen.queryByRole("button", { name: /停了的/ })).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "显示 2 个未运行会话" }));
-      expect(screen.getByRole("button", { name: /停了的/ })).toBeTruthy();
-      expect(screen.getByRole("button", { name: /也停了/ })).toBeTruthy();
-      // 再点一下收回去。
-      fireEvent.click(screen.getByRole("button", { name: "收起未运行会话" }));
-      expect(screen.queryByRole("button", { name: /停了的/ })).toBeNull();
-    });
-
-    /// 正开着的会话无论死活都得留在视野里，否则用户一进来就找不到自己在哪。
-    it("当前打开的那条即使已断开也不收起", async () => {
-      await renderGrouped(2);
-      expect(screen.getByRole("button", { name: /停了的/ })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "显示 1 个未运行会话" })).toBeTruthy();
-    });
-
-    /// 当前打开的会话结束后落进「已结束」组：组里没有任何在跑的,不能只因它被选中
-    /// 就把其余几十条折没——用户切过去一看,列表凭空缩成一条。
-    it("组里只有当前打开的这条『活』时不折叠", async () => {
-      localStorage.setItem("meowo-chat-sidebar-grouped", "1");
-      invoke.mockImplementation((command: string) =>
-        Promise.resolve(command === "get_live_sessions_page"
-          ? [session(8, "旧一"), session(9, "旧二"), session(10, "旧三")]
-          : undefined));
-      render(<ChatSidebar activeId={8} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
-      await screen.findByRole("button", { name: /旧一/ });
-      expect(screen.getByRole("button", { name: /旧二/ })).toBeTruthy();
-      expect(screen.getByRole("button", { name: /旧三/ })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: /显示 .* 个未运行会话/ })).toBeNull();
-    });
-
-    /// 一条在跑的都没有时不收——展开分组后空空如也比排得长更难用。
-    it("整组都没在跑时照常全列", async () => {
-      localStorage.setItem("meowo-chat-sidebar-grouped", "1");
-      invoke.mockImplementation((command: string) =>
-        Promise.resolve(command === "get_live_sessions_page" ? [session(8, "旧一"), session(9, "旧二")] : undefined));
-      render(<ChatSidebar activeId={0} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
-      await screen.findByRole("button", { name: /旧一/ });
-      expect(screen.getByRole("button", { name: /旧二/ })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: /显示 .* 个未运行会话/ })).toBeNull();
-    });
+  /// 列表固定分组后（2026-12-06），组里没在跑的会话不再收进「显示 N 个未运行会话」：
+  /// 原来默认平铺、全都看得见，改成默认分组不该顺带藏起来；嫌长就折整组。
+  it("分组里的会话全部显示，不收起没在跑的", async () => {
+    invoke.mockImplementation((command: string) =>
+      Promise.resolve(command === "get_live_sessions_page"
+        ? [session(1, "在跑的", { connected: true }), session(2, "停了的"), session(3, "也停了")]
+        : undefined));
+    render(<ChatSidebar activeId={1} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
+    await screen.findByRole("button", { name: /在跑的/ });
+    expect(screen.getByRole("button", { name: /停了的/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /也停了/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /个未运行会话/ })).toBeNull();
   });
 
   it("外部切换当前会话时把它滚回可视区", async () => {
@@ -479,32 +432,36 @@ describe("ChatSidebar", () => {
    * 组折起来时，组头的汇总点是这一组唯一的状态出口，必须取组内最强的召唤。
    */
   // D10（2026-12-06 用户：「只有我们自己创建的这个才叫工作区，他们之前的那个只能算作会话」）。
-  it("按工作区分组:只有 Meowo 里建的工作区各成一组,直接在文件夹里开的会话都归最后的「其他会话」", async () => {
+  // 2026-12-06 用户：「会话列表里默认就把工作区和会话分成两个组……普通会话里按目录分组」。
+  it("列表固定分两节：工作区一节在前（一个工作区一组），普通会话一节按目录分组", async () => {
     registerWorkspaces(["C:/w/meowo"]);
     invoke.mockImplementation((command: string) => {
       if (command === "recent_cwds") return Promise.resolve([]);
       if (command !== "get_live_sessions_page") return Promise.resolve();
       return Promise.resolve([
-        // 文件夹会话排在最前也不抢组序：「其他会话」永远在最后。
+        // 普通会话排在最前也不抢到工作区前面：工作区一节永远在上。
         session(1, "散活一", { cwd: "D:/tmp/scratch", connected: true }),
         session(2, "工作区里的", { cwd: "C:/w/meowo" }),
         session(3, "散活二", { cwd: "C:/w/old", connected: true }),
       ]);
     });
-    localStorage.setItem("meowo-chat-sidebar-group-mode", "dir");
     render(<ChatSidebar activeId={0} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
     await screen.findByRole("button", { name: /工作区里的/ });
     const list = screen.getByRole("navigation");
+    const sections = within(list).getAllByRole("heading", { level: 3 });
+    expect(sections.map((h) => h.textContent)).toEqual(["工作区", "会话"]);
     const heads = within(list).getAllByRole("button").filter((b) => b.className.includes("group-head"));
-    expect(heads.map((h) => h.textContent)).toEqual(["meowo", "其他会话"]);
-    const other = heads[1].closest(".chat-sidebar-group")!;
-    expect(within(other as HTMLElement).getByRole("button", { name: /散活一/ })).toBeTruthy();
-    expect(within(other as HTMLElement).getByRole("button", { name: /散活二/ })).toBeTruthy();
-    // 「其他会话」不是工作区：组头没有「在此新建会话」「打开目录」。
-    expect(within(heads[1].parentElement!).queryByRole("button", { name: zh.sticker.newSession })).toBeNull();
+    expect(heads.map((h) => h.textContent)).toEqual(["meowo", "scratch", "old"]);
+    // 「会话」小节标题紧挨在第一个普通目录组前面。
+    expect(sections[1].nextElementSibling?.contains(heads[1])).toBe(true);
+    expect(within(heads[1].closest(".chat-sidebar-group") as HTMLElement).getByRole("button", { name: /散活一/ })).toBeTruthy();
+    // 分组不再可选：视图与排序菜单里只剩排序。
+    fireEvent.click(screen.getByRole("button", { name: "视图与排序" }));
+    expect(screen.queryByRole("option", { name: "按工作区分组" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "平铺列表" })).toBeNull();
   });
 
-  it("分组开关:组序由已有排序派生,组头汇总最强状态,可折叠并记住,当前组切入时展开一次", async () => {
+  it("分组:组序由已有排序派生,组头汇总最强状态,可折叠并记住,当前组切入时展开一次", async () => {
     invoke.mockImplementation((command: string) => {
       if (command === "recent_cwds") return Promise.resolve([]);
       if (command !== "get_live_sessions_page") return Promise.resolve();
@@ -519,12 +476,6 @@ describe("ChatSidebar", () => {
     });
     render(<ChatSidebar activeId={2} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
     await screen.findByRole("button", { name: /改侧栏/ });
-    // 默认关：一个像素都不改，没有组头。
-    expect(screen.queryByRole("button", { name: /^scratch/ })).toBeNull();
-
-    // 分组入口在筛选弹层里：单面板扁平化后选项直接内联,图标钮 → 选「按目录」。
-    fireEvent.click(screen.getByRole("button", { name: "视图与排序" }));
-    fireEvent.click(screen.getByRole("option", { name: "按工作区分组" }));
     const list = screen.getByRole("navigation");
     const heads = within(list).getAllByRole("button").filter((b) => b.className.includes("group-head"));
     // 组头对照 Kimi：文件夹图标 + 组名，不显示计数。
@@ -607,7 +558,6 @@ describe("ChatSidebar", () => {
         session(3, "结束二", { cwd: "C:/w/old" }),
       ]);
     });
-    localStorage.setItem("meowo-chat-sidebar-group-mode", "dir");
     render(<ChatSidebar activeId={1} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
     // 不在多选态时组头不出勾选圈。
     await screen.findByRole("button", { name: /结束一/ });
@@ -654,8 +604,8 @@ describe("ChatSidebar", () => {
     expect(itemNames()).toEqual(["alpha", "等待首次输入", "beta"]);
 
     fireEvent.click(screen.getByRole("button", { name: "视图与排序" }));
-    // 菜单照 Kimi：视图两种、排序两种。
-    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["平铺列表", "按工作区分组", "手动排序", "按最近活动"]);
+    // 分组固定（2026-12-06），菜单里只剩两种排序。
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["手动排序", "按最近活动"]);
     fireEvent.click(screen.getByRole("option", { name: "按最近活动" }));
     await waitFor(() => expect(orders.length).toBeGreaterThan(1));
     expect(orders[orders.length - 1]).toBeUndefined();
@@ -733,7 +683,6 @@ describe("ChatSidebar", () => {
   /** 工作区右键菜单（对照 Kimi 的 onContextmenu）：工作空间页签的目录行、会话列表的分组头都能右键，
    *  菜单同一个；分组头上选「只看这个工作区的会话」即按它筛选。 */
   it("工作区右键菜单:目录行与分组头都能右键,分组头可按工作区筛选", async () => {
-    localStorage.setItem("meowo-chat-sidebar-group-mode", "dir");
     const pages: unknown[] = [];
     invoke.mockImplementation((command: string, args?: unknown) => {
       if (command === "recent_cwds") return Promise.resolve(["C:/w/meowo"]);
@@ -757,7 +706,6 @@ describe("ChatSidebar", () => {
   /** 拖分组头调整工作区顺序（对照 Kimi 可拖的分组头）：设置里的 workspace_order 决定组序；
    *  拖完本地先排、整份顺序写回设置，松手那次 click 不折叠。 */
   it("工作区分组:按设置里的顺序排,拖分组头改顺序并写回设置", async () => {
-    localStorage.setItem("meowo-chat-sidebar-group-mode", "dir");
     const saved: unknown[] = [];
     invoke.mockImplementation((command: string, args?: { order?: string[] }) => {
       if (command === "get_live_sessions_page") return Promise.resolve([session(1, "甲", { cwd: "C:/w/a" }), session(2, "乙", { cwd: "C:/w/b" }), session(3, "丙", { cwd: "C:/w/c" })]);
@@ -796,7 +744,6 @@ describe("ChatSidebar", () => {
 
   /** 「会话」小节的全部折叠 / 展开（对照 Kimi Code）：只在分组时出现，一键折起所有组，再点全部展开。 */
   it("全部折叠:一键折起所有分组,再点全部展开", async () => {
-    localStorage.setItem("meowo-chat-sidebar-group-mode", "dir");
     invoke.mockImplementation((command: string) => command === "get_live_sessions_page"
       ? Promise.resolve([session(1, "甲", { cwd: "C:/w/a" }), session(2, "乙", { cwd: "C:/w/b" })])
       : Promise.resolve());
@@ -1051,7 +998,6 @@ describe("ChatSidebar", () => {
 
     /// 置顶的会话已断开时也不该被折进「显示 N 个未运行会话」——用户刚亲手顶上来的。
     it("分组视图里置顶的会话不被折进未运行", async () => {
-      localStorage.setItem("meowo-chat-sidebar-grouped", "1");
       localStorage.setItem("meowo-starred", JSON.stringify(["cc-2"]));
       invoke.mockImplementation((command: string) =>
         Promise.resolve(command === "get_live_sessions_page" ? listed : undefined));

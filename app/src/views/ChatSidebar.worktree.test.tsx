@@ -62,7 +62,6 @@ describe("worktree 会话归组", () => {
       }
       return Promise.resolve();
     });
-    localStorage.setItem("meowo-chat-sidebar-group-mode", "dir");
     render(<ChatSidebar activeId={0} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
     const wtRow = await screen.findByRole("button", { name: /修登录/ });
     // 只有一个组：两条会话都在「app」下。

@@ -73,9 +73,6 @@ export function loadStarred(): Set<string> {
 
 /** 对话窗侧栏的排序方式（"manual" 手动/创建时间 | "recent" 最近活跃）的存储键。灵动岛照它排会话头像。 */
 export const SIDEBAR_SORT_MODE_KEY = "meowo-chat-sidebar-sort-mode";
-export const SIDEBAR_GROUP_MODE_KEY = "meowo-chat-sidebar-group-mode";
-/** 旧的布尔分组开关键（只有「按目录」一档时代的遗产）。只读不写：迁移到 SIDEBAR_GROUP_MODE_KEY。 */
-const SIDEBAR_GROUPED_LEGACY_KEY = "meowo-chat-sidebar-grouped";
 
 export type SidebarGroupMode = "none" | "dir";
 export type SidebarSortMode = "manual" | "recent";
@@ -83,15 +80,9 @@ export type SidebarSortMode = "manual" | "recent";
 /** 侧栏与灵动岛共用的读法：岛窗口与对话窗同源，localStorage 是同一份，读同一个函数两边才不会
  *  对旧值（迁移档）各解释各的。读不到（隐私模式等）按默认处理。 */
 export function readSidebarGroupMode(): SidebarGroupMode {
-  try {
-    const stored = localStorage.getItem(SIDEBAR_GROUP_MODE_KEY);
-    if (stored === "none" || stored === "dir") return stored;
-    // 按日期 / 按状态分组已去掉（对照 Kimi 只留两种视图），存着旧值的回到平铺列表。
-    if (stored === "date" || stored === "state") return "none";
-    return localStorage.getItem(SIDEBAR_GROUPED_LEGACY_KEY) === "1" ? "dir" : "none";
-  } catch {
-    return "none";
-  }
+  // 分组不再可选（2026-12-06 用户：「取消按工作区分组这个」）：列表固定分「工作区 / 会话」两节、
+  // 节内按工作区或目录分组。旧版存下的平铺设置一律不再生效。
+  return "dir";
 }
 
 export function readSidebarSortMode(): SidebarSortMode {

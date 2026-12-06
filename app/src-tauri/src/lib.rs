@@ -1,4 +1,5 @@
 mod account;
+mod typed_input;
 mod agent_launch;
 mod acp;
 mod agent_state_rules;
@@ -2405,6 +2406,7 @@ mod tests {
             ("snap_layout.rs", include_str!("snap_layout.rs")),
             ("term_script.rs", include_str!("term_script.rs")),
             ("terminal.rs", include_str!("terminal.rs")),
+            ("typed_input.rs", include_str!("typed_input.rs")),
             ("watch.rs", include_str!("watch.rs")),
             ("wezterm.rs", include_str!("wezterm.rs")),
             ("window.rs", include_str!("window.rs")),

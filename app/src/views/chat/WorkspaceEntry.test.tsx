@@ -17,6 +17,7 @@ import { WorkspacePicker } from "./WorkspacePicker";
 import { WorkspaceSheet } from "./NewSessionPhone";
 import { WorkspaceDirectory } from "./WorkspaceDirectory";
 import { WorkspaceEditorHost } from "./WorkspaceEditor";
+import { ChatSidebar } from "../ChatSidebar";
 import { __setWorkspacesForTest, closeWorkspaceEditor, openWorkspaceEditor } from "../../workspaces";
 import { zh } from "../../i18n/zh";
 
@@ -53,6 +54,18 @@ describe("新建工作区的入口", () => {
     expect(screen.getByText("全栈")).toBeTruthy();
     expect(screen.queryByText("loose")).toBeNull();
     expect(screen.queryByRole("button", { name: zh.chat.wsOpenFolder })).toBeNull();
+  });
+
+  it("工作区和文件夹撞名时，工作区页签仍只显示工作区名字，不带存放目录前缀（2026-12-06 手机实拍「workspaces/meowo」）", async () => {
+    const ws = { hub: "C:/m/.meowo/workspaces/meowo-1", name: "meowo", dirs: [{ path: "C:/w/meowo", exists: true }], createdAt: 1, hidden: false };
+    __setWorkspacesForTest([ws as never]);
+    invoke.mockImplementation((command: string) =>
+      Promise.resolve(command === "recent_cwds" ? ["C:/w/meowo", ws.hub] : command === "workspace_list" ? [ws] : command === "get_session_admin_page" ? { items: [], total: 0 } : []));
+    render(<ChatSidebar activeId={0} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
+    fireEvent.click(await screen.findByRole("tab", { name: zh.chat.sidebarTabWorkspaces }));
+    const names = await screen.findAllByText(/meowo/);
+    expect(names.map((el) => el.textContent)).toContain("meowo");
+    expect(screen.queryByText(/workspaces\/meowo/)).toBeNull();
   });
 
   it("新建下拉分「工作区」「文件夹」两节，工作区在前", () => {

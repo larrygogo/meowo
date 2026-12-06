@@ -1502,7 +1502,6 @@ export const zh = {
     terminalPromptCancelTip: "取消这个步骤，可能中断正在执行的回合",
     sidebarTitle: "会话",
     sidebarFilterTip: "视图与排序",
-    sidebarFilterGroup: "视图",
     sidebarFilterSort: "排序",
     sidebarCollapse: "收起会话列表",
     // 侧栏失败提示（走查 S-4/S-5，2026-11-12）：说清是哪个动作没成、结果停在哪，原因另起一行
@@ -1607,6 +1606,8 @@ export const zh = {
     // 文件夹、会话目录统称「位置」。
     sidebarTabWorkspaces: "工作区",
     sidebarWorkspaces: "工作区",
+    // 会话列表里普通会话那一节的标题（与「工作区」一节并列）。
+    sidebarSessionsSection: "会话",
     wsNewHere: "在此工作区新建会话",
     wsShowSessions: "只看这个工作区的会话",
     wsOptions: "选项",
@@ -1653,8 +1654,6 @@ export const zh = {
     sidebarLoadFailed: "加载会话失败",
     sidebarRetry: "重试",
     sidebarYouSaid: (text: string) => `你：${text}`,
-    sidebarShowIdle: (n: number) => `显示 ${n} 个未运行会话`,
-    sidebarHideIdle: "收起未运行会话",
     externalGroup: "在外部终端运行",
     externalGroupToggle: (n: number, open: boolean) => `${open ? "收起" : "展开"}在外部终端运行的 ${n} 个会话`,
     externalContinue: "继续",
@@ -1664,11 +1663,6 @@ export const zh = {
     sidebarLiveSummary: (approval: number, waiting: number, error: number) =>
       `会话状态汇总：${approval} 个待批准，${waiting} 个等待输入，${error} 个出错`,
     sidebarNoDir: "未记录目录",
-    // 对照 Kimi Code 侧栏菜单的说法（平铺列表 / 按工作区分组 / 按最近活动）。
-    groupNone: "平铺列表",
-    groupByDir: "按工作区分组",
-    // 按工作区分组时，直接在文件夹里开的会话都归这一组，排在最后。
-    otherSessions: "其他会话",
     sortRecent: "按最近活动",
     // 手动排序：没拖过时就是创建时间倒序（新会话在最上面），桌面可拖动调整。
     sortManual: "手动排序",

@@ -70,6 +70,75 @@ pub enum Outcome {
     Lost,
 }
 
+/// Lead 终端答复（lead/reply.rs）：leader 经 Meowo 在托管终端里按回车时，App 当场判定并写答复
+/// （`lead::answer_typed_line`），把要告诉 agent 的话按「会话 + 这一行」存着；UserPromptSubmit hook
+/// 拿 prompt 原文来取。这个接口**只读**：agent 也拿得到 token，调它最多取走一句话，写不了答复。
+pub const LEAD_REPLY_PATH: &str = "/lead/reply";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeadReplyRequest {
+    /// CLI 的会话 id（Claude Code 的 session_id）。
+    pub session: String,
+    pub cwd: Option<String>,
+    /// hook 收到的用户输入原文，用来找 App 在回车时存下的那句话。
+    pub prompt: String,
+    pub db: String,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeadReplyResponse {
+    /// App 在 leader 按回车时为这句话记过答复。
+    pub verified: bool,
+    /// 记答复的结果，原样作为 hook 的 additionalContext 交给 agent。
+    pub context: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum LeadReplyOutcome {
+    Done(LeadReplyResponse),
+    /// App 不在或拒收：没有任何东西被写。
+    Unreachable,
+    /// 发出后没等到回包：App 可能已经写了答复。
+    Lost,
+}
+
+/// 向 App 取回回车时记答复的结果。端点发现与 [`post`] 相同。
+pub fn post_lead_reply(req: &LeadReplyRequest, db: &Path) -> LeadReplyOutcome {
+    let Ok(body) = serde_json::to_string(req) else {
+        return LeadReplyOutcome::Unreachable;
+    };
+    let env = env_candidate();
+    let file = file_candidate(db).filter(|c| Some(c) != env.as_ref());
+    for (port, token) in env.into_iter().chain(file) {
+        match send_to(port, &token, LEAD_REPLY_PATH, &body) {
+            Attempt::Reply(reply) => return LeadReplyOutcome::Done(reply),
+            Attempt::NotProcessed => {}
+            Attempt::Lost => return LeadReplyOutcome::Lost,
+        }
+    }
+    LeadReplyOutcome::Unreachable
+}
+
+/// App 侧：`take` 取走这个看板会话为这句话存下的结果（App 回车时写答复后存的）。
+pub fn serve_lead_reply(db: &Path, body: &str, take: impl FnOnce(i64, &str) -> Option<String>) -> (u16, String) {
+    let Ok(req) = serde_json::from_str::<LeadReplyRequest>(body) else {
+        return (400, "{}".into());
+    };
+    if !same_db(&req.db, db) {
+        return (409, "{}".into());
+    }
+    let Ok(store) = meowo_store::Store::open(db) else {
+        return (424, "{}".into());
+    };
+    let board = store.find_session_id_pub(&req.session).ok().flatten();
+    drop(store);
+    let context = board.and_then(|sid| take(sid, &req.prompt));
+    let reply = LeadReplyResponse { verified: context.is_some(), context };
+    (200, serde_json::to_string(&reply).unwrap_or_else(|_| "{}".into()))
+}
+
 /// 端点文件的内容。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -224,13 +293,17 @@ pub fn post(req: &HookRequest, db: &Path) -> Outcome {
     Outcome::Unreachable
 }
 
-enum Attempt {
-    Reply(HookReply),
+enum Attempt<T = HookReply> {
+    Reply(T),
     NotProcessed,
     Lost,
 }
 
 fn send(port: u16, token: &str, body: &str) -> Attempt {
+    send_to(port, token, PATH, body)
+}
+
+fn send_to<T: serde::de::DeserializeOwned>(port: u16, token: &str, path: &str, body: &str) -> Attempt<T> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) else {
         return Attempt::NotProcessed;
@@ -238,7 +311,7 @@ fn send(port: u16, token: &str, body: &str) -> Attempt {
     let _ = stream.set_write_timeout(Some(CONNECT_TIMEOUT * 3));
     let _ = stream.set_read_timeout(Some(REPLY_TIMEOUT));
     let head = format!(
-        "POST {PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n{HEADER_TOKEN}: {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n{HEADER_TOKEN}: {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     // 写不出去说明对端没在收（端口被别的进程占着、刚关闭）：没处理，可以回退。
@@ -249,10 +322,15 @@ fn send(port: u16, token: &str, body: &str) -> Attempt {
     if stream.take(MAX_BODY as u64).read_to_end(&mut raw).is_err() && raw.is_empty() {
         return Attempt::Lost;
     }
-    parse_response(&raw)
+    parse_response_as(&raw)
 }
 
+#[cfg(test)]
 fn parse_response(raw: &[u8]) -> Attempt {
+    parse_response_as(raw)
+}
+
+fn parse_response_as<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Attempt<T> {
     let text = String::from_utf8_lossy(raw);
     let Some((head, body)) = text.split_once("\r\n\r\n") else {
         return if raw.is_empty() { Attempt::Lost } else { Attempt::NotProcessed };

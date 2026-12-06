@@ -65,8 +65,7 @@ describe("侧栏 PR / CI 与改动数", () => {
     expect(badge.querySelector(".chat-sidebar-ci.is-fail")).not.toBeNull();
     // PR 点旁写编号：只有一个色点读不出意思（2026-11-11 实拍：已合并的紫点像是错位）。
     expect(badge.textContent).toBe("#162+12−3");
-    // 跟在副行工作区名后面，不进行首状态点那一格。
-    expect(badge.closest(".chat-sidebar-metaline")).not.toBeNull();
+    // 不进行首状态点那一格（列表固定分组，摘要跟在标题行末尾，见下一条）。
     expect(badge.closest(".chat-sidebar-lead")).toBeNull();
     const cleanRow = screen.getByText("干净的").closest(".chat-sidebar-item")!;
     expect(cleanRow.querySelector("[data-testid='sidebar-git-badge']")).toBeNull();
@@ -85,9 +84,8 @@ describe("侧栏 PR / CI 与改动数", () => {
     expect(await screen.findAllByTestId("sidebar-git-badge")).toHaveLength(2);
   });
 
-  it("按工作区分组时没有副行，摘要跟在标题同一行末尾，不单独换行", async () => {
+  it("分组列表没有副行，摘要跟在标题同一行末尾，不单独换行", async () => {
     // 2026-11-11 实拍：单独开一行时，只剩一个紫点挂在标题下面，看着像换行错位。
-    localStorage.setItem("meowo-chat-sidebar-group-mode", "dir");
     render(<ChatSidebar activeId={1} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
     await waitFor(() => expect(screen.getAllByTestId("sidebar-git-badge")).toHaveLength(2));
     for (const badge of screen.getAllByTestId("sidebar-git-badge")) {

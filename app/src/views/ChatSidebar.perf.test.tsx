@@ -11,7 +11,6 @@ vi.mock("../platform", () => ({ isMac: () => false }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 import { ChatSidebar } from "./ChatSidebar";
-import { SIDEBAR_GROUP_MODE_KEY } from "./sticker/helpers";
 import type { LiveSession } from "../api";
 
 const ROWS = 200;
@@ -59,8 +58,6 @@ describe("ChatSidebar 200 行首次渲染", () => {
   afterEach(cleanup);
   it("中位数打印出来，且不超过 1.5 秒", async () => {
     localStorage.clear();
-    // 平铺（不分组）才渲染副行：PR/CI 与改动数就挂在副行上，按最重的情形量。
-    localStorage.setItem(SIDEBAR_GROUP_MODE_KEY, "none");
     await renderOnce();
     const samples: number[] = [];
     for (let i = 0; i < 15; i++) samples.push(await renderOnce());

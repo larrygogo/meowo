@@ -1,8 +1,8 @@
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type UIEvent } from "react";
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type UIEvent } from "react";
 import { createPortal } from "react-dom";
 import { onSidebarAgentFilter, takePendingSidebarAgentFilter, type SidebarAgentFilter } from "./chat/sidebarAgentFilter";
 import { invoke } from "@tauri-apps/api/core";
-import { dropNeighbors, moveNextTo, orderKey, OTHER_SESSIONS, sidebarDirGroups, usePointerReorder, useSessionDrag, type DirGroup as SidebarDirGroup } from "./sidebarDrag";
+import { dropNeighbors, moveNextTo, orderKey, sidebarDirGroups, usePointerReorder, useSessionDrag, type DirGroup as SidebarDirGroup } from "./sidebarDrag";
 import { WorkspaceDirectory } from "./chat/WorkspaceDirectory";
 import { refreshWorkspaces, useWorkspaces, workspaceOf } from "../workspaces";
 import { useTablist } from "./useTablist";
@@ -23,7 +23,7 @@ import { useDismissable } from "../hooks/useDismissable";
 import { CardContextMenu } from "./sticker/CardContextMenu";
 import { WorkspaceHeader } from "./chat/WorkspaceHeader";
 import { SidebarGitBadgeSlot, useSidebarGitBadges } from "./chat/SidebarGitBadge";
-import { editorKeyDown, fmtAgo, fmtShortAgo, fmtWaited, readSidebarGroupMode, readSidebarSortMode, SIDEBAR_GROUP_MODE_KEY, SIDEBAR_SORT_MODE_KEY, useStarred, type SidebarGroupMode, type SidebarSortMode } from "./sticker/helpers";
+import { editorKeyDown, fmtAgo, fmtShortAgo, fmtWaited, readSidebarSortMode, SIDEBAR_SORT_MODE_KEY, useStarred, type SidebarGroupMode, type SidebarSortMode } from "./sticker/helpers";
 import { UNNAMED_SESSION_SENTINEL } from "./sticker/types";
 import { CheckIcon, MoreIcon, TopIcon } from "./sticker/icons";
 import { useT } from "../i18n";
@@ -33,11 +33,10 @@ import { isMac } from "../platform";
 import { RemoteSettings } from "../mobile/RemoteSettings";
 import { reconcileRows, sameRefs, type RowCache } from "../rowCache";
 import type { Dict } from "../i18n/zh";
-import { ArchivedWorktreePrompt, WorktreeRemoveButton, runBatchCleanup, type RemovalOutcome } from "../worktreeCleanup";
+import { ArchivedWorktreePrompt, WorktreeRemoveButton, type RemovalOutcome } from "../worktreeCleanup";
 import { Icon, type Glyph } from "../icons/Icon";
-import { icChevronsDownUp, icChevronsUpDown, icClock, icFilter, icFolderTree, icGrip, icMenu, icMinus, icPlusCircle, icSidebarLeft, icSliders } from "../icons/glyphs.chat";
+import { icChevronsDownUp, icChevronsUpDown, icClock, icFilter, icGrip, icMinus, icPlusCircle, icSidebarLeft, icSliders } from "../icons/glyphs.chat";
 import { icCheck, icChevronDown, icFolder, icFolderOpen, icSearch, icSettings, icTerminal } from "../icons/glyphs";
-import { busyProps } from "../busyButton";
 import { canContinueHere, confirmContinueHere, splitExternalSessions } from "../externalSessions";
 import { FALLBACK_GRID } from "./chat/terminalGrid";
 
@@ -48,7 +47,6 @@ const SIDEBAR_TABS = ["open", "done", "workspaces"] as const;
 /** 目录下拉里最多列几个工作目录（后端按最近活跃排序，超出的靠搜索/滚动够不着的本就是冷目录）。 */
 const DIR_LIMIT = 24;
 
-const GROUP_MODE_KEY = SIDEBAR_GROUP_MODE_KEY;
 const SORT_MODE_KEY = SIDEBAR_SORT_MODE_KEY;
 const FOLDED_KEY = "meowo-chat-sidebar-folded-dirs";
 /** 「在外部终端运行」分组的展开状态。缺省收起：这些会话不是在 Meowo 里起的，平时不该占视野。 */
@@ -105,9 +103,7 @@ function EditorInput({ initial, placeholder, onSubmit, onCancel }: {
 }
 
 /** 视图/排序菜单里每个选项前的图标（对照 Kimi Code 侧栏菜单：图标 + 文案 + 右侧勾选）。 */
-const SF_ICON_PATHS: Record<GroupMode | SortMode, Glyph> = {
-  none: icMenu,
-  dir: icFolderTree,
+const SF_ICON_PATHS: Record<SortMode, Glyph> = {
   recent: icClock,
   manual: icGrip,
 };
@@ -121,12 +117,9 @@ function SfIcon({ name }: { name: keyof typeof SF_ICON_PATHS }) {
  *  「排序」手动排序 / 按最近活动；每项图标 + 文案，选中项只在右侧打勾、文字不变色，选中即应用并收起。
  *  按日期 / 按状态分组、按名称排序、工作区筛选已去掉——筛选改由「工作空间」页签里的
  *  「只看这个工作区的会话」进入，生效时列表上方有一枚可关闭的标签。 */
-function SidebarFilterMenu({ groupMode, groupLabels, sortMode, sortLabels, onGroup, onSort, onAdmin, t }: {
-  groupMode: GroupMode;
-  groupLabels: Record<GroupMode, string>;
+function SidebarFilterMenu({ sortMode, sortLabels, onSort, onAdmin, t }: {
   sortMode: SortMode;
   sortLabels: Record<SortMode, string>;
-  onGroup: (mode: GroupMode) => void;
   onSort: (mode: SortMode) => void;
   /// 分隔线下的「会话管理」（对照 Kimi）：打开会话管理页。
   onAdmin?: () => void;
@@ -166,8 +159,6 @@ function SidebarFilterMenu({ groupMode, groupLabels, sortMode, sortLabels, onGro
       </button>
       {open && (
         <div className="dd-menu sf-menu" role="menu" ref={menuRef} style={{ position: "fixed", top: pos.top, bottom: pos.bottom, right: pos.right }}>
-          <div className="sf-caption">{t.chat.sidebarFilterGroup}</div>
-          {(["none", "dir"] as const).map((mode) => option(mode, groupMode === mode, groupLabels[mode], () => onGroup(mode), mode))}
           <div className="sf-caption">{t.chat.sidebarFilterSort}</div>
           {(["manual", "recent"] as const).map((mode) => option(mode, sortMode === mode, sortLabels[mode], () => onSort(mode), mode))}
           {onAdmin && <>
@@ -350,14 +341,17 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     }
     return all.map((cwd) => {
       const name = folderName(cwd);
-      if ((counts.get(name) ?? 0) <= 1) return { value: cwd, label: name };
+      // 工作区只显示用户起的名字：它的上一级是 Meowo 的存放目录（workspaces），拿来消歧只会显示成
+      // 「workspaces/meowo」（2026-12-06 用户手机实拍，工作区和同名文件夹撞名）。撞名时由文件夹那边带前缀。
+      if (workspaceOf(cwd) || (counts.get(name) ?? 0) <= 1) return { value: cwd, label: name };
       const parent = parentSegment(cwd);
       return { value: cwd, label: parent ? `${parent}/${name}` : name };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- folderName 读虚拟工作区名册，名册变了要重算
   }, [dirs, workspaces]);
   // 分组方式默认不分组:不用的人一个像素都感知不到。旧布尔开关(只有按目录一档)自动迁移。
-  const [groupMode, setGroupMode] = useState<GroupMode>(readSidebarGroupMode);
+  // 分组不再可选（2026-12-06 用户：「取消按工作区分组这个」）：固定按「工作区 / 会话」两节分组。
+  const groupMode: GroupMode = "dir";
   // 排序方式默认「创建时间」，同分组一样落盘。不默认「最近活跃」：几个会话同时在跑时，
   // 每来一条事件就换一次位置，列表顶部一直在跳，点都点不准（用户反馈）。按创建时间，
   // 新会话出现在顶上，之后位置不动。
@@ -658,10 +652,6 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     const reason = error === undefined ? "" : formatBackendError(error, t.locale).trim();
     setActionError({ text, reason: reason || undefined, action });
   };
-  // 批量清理 worktree 的进行状态与结果（结果可能多行：失败项逐行列出）。S-5（2026-11-12）：原先 8s
-  // 自动收起，逐行的失败原因读不完；改为留到点「好」（与失败提示同一条规则）。
-  const [cleaning, setCleaning] = useState(false);
-  const [cleanResult, setCleanResult] = useState<string | null>(null);
 
   // 键盘动作之后把焦点放回列表里的某一行（S-2/S-3）：被操作的行卸载或重排后焦点会掉到 body，
   // 键盘用户只能从窗口顶上重新 Tab。下一拍按 data-session-id 找（与 keyboardMove 同法）；
@@ -813,10 +803,6 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   };
   const openMenuAt = (item: LiveSession, x: number, y: number) => setCtxMenu({ sid: item.session.id, x, y });
 
-  const changeGroupMode = (mode: GroupMode) => {
-    setGroupMode(mode);
-    localStorage.setItem(GROUP_MODE_KEY, mode);
-  };
   const changeSortMode = (mode: SortMode) => {
     setSortMode(mode);
     localStorage.setItem(SORT_MODE_KEY, mode);
@@ -832,15 +818,6 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
 
   // 分组只在开关打开时算。**它只覆盖已加载的这一页**:滚动翻页会让组长大、后来的
   // 会话可能落进更靠上的组。选了目录时不存在这个问题(筛选在后端做,清单是完整的)。
-  // 各分组里「未运行会话」的展开状态。刻意不持久化：它是一次浏览中的临时动作，
-  // 下次打开侧栏该回到「只看在跑的」这个默认。
-  const [revealed, setRevealed] = useState<ReadonlySet<string>>(() => new Set<string>());
-  const toggleRevealed = (key: string) =>
-    setRevealed((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
 
   // 置顶浮顶:与看板同一条规则(置顶的排最前),否则「置顶」名不副实——标记亮着、位置没动。
   // Array.sort 稳定,「最近活跃」档非置顶的相对次序原样保留(后端 connected-first +
@@ -905,14 +882,16 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   // 拖分组头调整工作区顺序（手动排序、按工作区分组、非多选态；手机长按后拖）。落下即本地先排，
   // 再把整份顺序写进设置；写失败报错并回到设置里原来的顺序。
   // 「其他会话」不参与拖动：它不是工作区，永远排在最后。
-  const groupKeys = useMemo(() => (groups ?? []).map((group) => group.key).filter((key) => key !== OTHER_SESSIONS), [groups]);
+  const groupKeys = useMemo(() => (groups ?? []).map((group) => group.key), [groups]);
+  // 工作区和普通会话两节各排各的：分组头不能拖过节的边界。
+  const groupSection = useMemo(() => new Map((groups ?? []).map((group) => [group.key, group.section ?? ""])), [groups]);
   const groupDrag = usePointerReorder<string>({
     enabled: sortMode === "manual" && groupMode === "dir" && selectedIds.size === 0,
     attr: "groupKey",
     parse: (raw) => raw || null,
     // 置顶组与其余组各成一桶：置顶组总排在最前，拖进非置顶区松手也会弹回去，干脆不让落过去。
-    bucketOf: (key) => (groupKeys.includes(key) ? (pinnedKeys.has(key) ? "pinned" : "groups") : null),
-    listOf: (bucket) => groupKeys.filter((key) => pinnedKeys.has(key) === (bucket === "pinned")),
+    bucketOf: (key) => (groupKeys.includes(key) ? `${groupSection.get(key)}:${pinnedKeys.has(key) ? "pinned" : "groups"}` : null),
+    listOf: (bucket) => groupKeys.filter((key) => `${groupSection.get(key)}:${pinnedKeys.has(key) ? "pinned" : "groups"}` === bucket),
     onMove: (key, above, below) => {
       const next = moveNextTo(groupKeys, (entry) => entry, key, above, below).map(orderKey);
       setWorkspaceOrder(next);
@@ -1031,25 +1010,14 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   const renderedGroups = useMemo(() => {
     if (!groups) return null;
     return groups.map((group) => {
-      // 「未运行」= 已断开，且不是当前打开的这条，也不是置顶的那些——正开着的会话
-      // 无论死活都得留在视野里（否则用户一进来就找不到自己在哪），置顶的更是：
-      // 用户刚亲手把它顶上来，转头被折进「显示 N 个未运行会话」里等于白顶。
-      const live = (item: LiveSession) =>
-        item.connected || item.session.id === activeId || starred.has(item.session.cc_session_id);
-      const idle = group.items.filter((item) => !live(item));
-      // 折叠只在组里真有在跑的会话时才启用：它的使命是保住在跑的那几条不被
-      // 历史挤出视野。仅因当前打开/置顶而有「活」条目的组（典型是「已结束」组，
-      // 用户刚把当前会话切进去）不收——否则选中一条,其余几十条凭空消失。
-      // 有搜索词时一律不折：用户明确在找某条会话,命中了却被藏进「显示 N 个
-      // 未运行」等于告诉他「搜不到」。
-      const canCollapse = !search.trim() && group.items.some((item) => item.connected) && idle.length > 0;
+      // 组里的会话全部显示（2026-12-06 起列表固定分组）：原先组里有在跑的会话时，没在跑的收进
+      // 「显示 N 个未运行会话」。默认平铺时它们都看得见，改成默认分组不该顺带藏起来；嫌长就折起整组。
       // 当前会话所在的组不再强制展开（用户反馈折不起来）。7C-6 要防的「打开的会话落进
       // 折起来的组、自己看不见」改由下面的 effect 在切换会话时展开一次。
       const isFolded = folded.has(group.key);
-      const shown = canCollapse && !revealed.has(group.key) ? group.items.filter(live) : group.items;
-      return { group, isFolded, canCollapse, idleCount: idle.length, shown: isFolded ? [] : shown };
+      return { group, isFolded, shown: isFolded ? [] : group.items };
     });
-  }, [groups, folded, revealed, search, activeId, starred]);
+  }, [groups, folded]);
 
   // 切到一个会话时，它所在的组若折着就展开一次（7C-6：日期分桶的键固定，折过一次后
   // 第二天的新会话全落进同一个折着的桶，打开的那条自己看不见）。每个会话只展开一次：
@@ -1574,11 +1542,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
           </button>
         )}
         {!workspacesView && <SidebarFilterMenu
-          groupMode={groupMode}
-          groupLabels={{ none: t.chat.groupNone, dir: t.chat.groupByDir }}
           sortMode={sortMode}
           sortLabels={{ manual: t.chat.sortManual, recent: t.chat.sortRecent }}
-          onGroup={changeGroupMode}
           onSort={changeSortMode}
           onAdmin={onOpenAdmin}
           t={t}
@@ -1656,23 +1621,6 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
             {!search.trim() && !dirFilter && !archivedView && <SidebarEmptyNext newSessionActive={!!newSessionActive} t={t} />}
           </div>
         )}
-        {/* 已完成页顶部：批量清理已合并 worktree。手机端只有侧栏没有会话管理页，批量入口放在这里
-            两端都够得着（用户定：手机端同样提供）。 */}
-        {archivedView && !workspacesView && sessions !== null && sessions.length > 0 && (
-          <div className="chat-sidebar-cleanbar">
-            <button
-              type="button"
-              {...busyProps(cleaning, () => {
-                setCleaning(true);
-                void runBatchCleanup(t).then((text) => {
-                  setCleaning(false);
-                  if (text) setCleanResult(text);
-                  void loadRef.current("refresh");
-                });
-              })}
-            >{cleaning ? t.worktree.batchScanning : t.worktree.batch}</button>
-          </div>
-        )}
         {/* 外部会话分组放在最上面、默认收起成一行：列表滚到底会自动翻页，放在底部的话
             永远滑不到（2026-12-05 用户在手机上反馈）。 */}
         {/* 设置里没勾「显示外部终端的会话」时整组不出现；只有当前打开的那条外部会话照常露出，
@@ -1703,7 +1651,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
           </div>
         )}
         {renderedGroups
-          ? renderedGroups.map(({ group, isFolded, canCollapse, idleCount, shown }) => {
+          ? renderedGroups.map(({ group, isFolded, shown }, index) => {
               // 组头汇总点:折起来时它是这一组唯一的状态出口,取组内最强的召唤。
               const approval = group.items.some((item) => approvalAwaitingIds.has(item.session.id));
               const tone = group.items
@@ -1726,7 +1674,16 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
               // 目录分组的组头汇总「N 项待处理」（对照 Kimi 的 attentionTitle）：组折起来也知道里面有几件要你决定。
               const attention = group.items.filter((item) => approvalAwaitingIds.has(item.session.id)
                 || liveSessionTone(item) === "pending").length;
+              // 小节标题：工作区一节、普通会话一节，每节第一组前面出一行（2026-12-06 用户要求默认分成两组）。
+              const section = group.section;
+              const sectionStart = !!section && renderedGroups[index - 1]?.group.section !== section;
               return (
+                <Fragment key={group.key}>
+                {sectionStart && (
+                  <div className="chat-sidebar-list-section" role="heading" aria-level={3}>
+                    {section === "workspace" ? t.chat.sidebarWorkspaces : t.chat.sidebarSessionsSection}
+                  </div>
+                )}
                 <div
                   key={group.key}
                   data-group-key={group.key}
@@ -1742,10 +1699,9 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                 >
                     <WorkspaceHeader
                       cwd={group.cwd}
-                      label={group.key === OTHER_SESSIONS ? t.chat.otherSessions : undefined}
                       count={group.items.length}
                       attention={attention}
-                      trailing={renderGroupCheck(group.items, group.key === OTHER_SESSIONS ? t.chat.otherSessions : folderName(group.cwd) || t.chat.sidebarNoDir)}
+                      trailing={renderGroupCheck(group.items, folderName(group.cwd) || t.chat.sidebarNoDir)}
                       folded={isFolded}
                       // 刚拖完分组头松手的那次 click 不算折叠。
                       onToggle={() => { if (!groupDrag.swallowClick()) toggleFolded(group.key); }}
@@ -1757,26 +1713,13 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                       onFilter={setDirFilter}
                       pinned={pinnedKeys.has(group.key)}
                     />
-                  {/* 组内的行和「显示 N 个未运行会话」包一层：手机列表里它是一张分组卡（一组一张、行间细线），
+                  {/* 组内的行包一层：手机列表里它是一张分组卡（一组一张、行间细线），
                       别处 display: contents，布局与不包时逐像素一样。 */}
                   <div className="chat-sidebar-group-card">
                   {shown.map(renderItem)}
-                  {/* 未运行的会话默认收起：一个跑了一阵的目录里，历史会话能堆到几十条，
-                      把当前真正在跑的那一两条挤出视野。折起来但不丢——点一下就回来。 */}
-                  {!isFolded && canCollapse && (
-                    <button
-                      type="button"
-                      className="chat-sidebar-more"
-                      aria-expanded={revealed.has(group.key)}
-                      onClick={() => toggleRevealed(group.key)}
-                    >
-                      {revealed.has(group.key)
-                        ? t.chat.sidebarHideIdle
-                        : t.chat.sidebarShowIdle(idleCount)}
-                    </button>
-                  )}
                   </div>
                 </div>
+                </Fragment>
               );
             })
           // 不分组时整份列表也是一张卡（同分组卡），不再一行一卡。
@@ -1821,12 +1764,6 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
       )}
       {/* G-16：全侧栏唯一的读屏汇总播报源（视觉隐藏），取代每条会话一个 role=status。 */}
       <div className="chat-sidebar-sronly" role="status">{moveAnnounce || liveSummary}</div>
-      {cleanResult && !actionError && (
-        <div className="chat-sidebar-error is-undo is-multiline" role="status">
-          <span>{cleanResult}</span>
-          <button type="button" onClick={() => setCleanResult(null)}>{t.dialog.ok}</button>
-        </div>
-      )}
       {/* 归档后所在 worktree 能清理就提示（二期包 5，不自动删）。 */}
       {!actionError && <ArchivedWorktreePrompt t={t} className="chat-sidebar-error is-undo" />}
       {/* 动作失败/提示的唯一出口（S-5）：不计时消失，× 关闭或下一个动作时让位。 */}
