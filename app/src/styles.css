@@ -4027,7 +4027,8 @@ select.ns-input {
 .chat-queue-bubble:hover .chat-queue-body { opacity: .9; }
 /* 排队消息里的附件：与输入框同一副长相（AttachmentTiles）。纵向容器里 flex-basis 100% 会变成「高度占满」，
    与新建页同一个坑（见 .nsp-composer .chat-attachments），这里同样取消。 */
-.chat-prompt-queue .chat-attachments { flex: none; max-width: 100%; }
+/* 排队卡片比输入框窄：输入框那种横向滚动会把第二个附件截掉一半（手机 390 宽实测），这里换行全部摆出来。 */
+.chat-prompt-queue .chat-attachments { flex: none; max-width: 100%; flex-wrap: wrap; overflow: visible; }
 .chat-queue-tools { flex: 0 0 auto; display: inline-flex; align-items: center; gap: var(--sp-2); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
 .chat-queue-bubble:hover .chat-queue-tools, .chat-queue-bubble:focus-within .chat-queue-tools,
 .chat-queued-turn:is(.is-failed, .is-delivering) .chat-queue-tools { opacity: 1; }
@@ -4065,7 +4066,8 @@ select.ns-input {
 .chat-queue-edit { width: 100%; min-height: 72px; max-height: 180px; resize: vertical; padding: var(--sp-8); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-lg); background: var(--cc-l0); color: var(--cc-text); font: inherit; line-height: var(--leading-body); outline: none; }
 .chat-queue-edit:focus { border-color: var(--cc-accent); }
 .chat-queue-add { margin-right: auto; height: var(--btn-h-sm); padding: 0 var(--sp-8); display: inline-flex; align-items: center; gap: var(--sp-4); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-dim); font: inherit; font-size: var(--text-xs); cursor: pointer; }
-.chat-queue-add:hover:not([aria-disabled="true"]) { background: var(--fill-selected); color: var(--cc-text); }
+/* 只给有悬停的设备：触屏点过之后 :hover 会一直粘着，灰底不消失（手机仿真实测）。 */
+@media (hover: hover) { .chat-queue-add:hover:not([aria-disabled="true"]) { background: var(--fill-selected); color: var(--cc-text); } }
 .chat-queue-add[aria-disabled="true"] { cursor: default; opacity: .5; }
 .chat-queue-attachment-count { color: var(--cc-text-faint); font-size: var(--text-xs); }
 .chat-queued-tag { flex: 0 0 auto; color: var(--cc-text-faint); font-size: var(--text-xs); }
