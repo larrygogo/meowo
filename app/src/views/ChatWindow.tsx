@@ -2369,7 +2369,7 @@ export function ChatWindow() {
   const {
     adminOpen, adminStatus, adminWorkspaces, newSessionOpen, newSessionDrop, newSessionOpenRef,
     settingsOpen, settingsRequest, openSettingsPage, closeSettingsPage,
-    openAdmin, openAdminDone, openAdminFromOverlay, openAdminFor, closeAdmin, leavePages, selectSession, selectFromOverlay, dropFolder,
+    openAdmin, openAdminDone, openAdminFromOverlay, openAdminFor, closeAdmin, leavePages, selectSession, selectFromOverlay, dropPaths,
     closeNewSession, handOffToChat,
   } = useMainPages({
     resetTo,
@@ -4179,12 +4179,12 @@ export function ChatWindow() {
     webview.onDragDropEvent((event) => {
       if (event.payload.type === "over") return;
       // 新建页开着时对话主区是藏起来的：拖进来的东西不能暗挂到旧会话的 composer 上。
-      // 对照 Kimi，拖文件夹进来就是选它当工作区（是不是文件夹由新建页去核实）。
+      // 对照 Kimi，拖文件夹进来就是选它当工作区；拖文件进来加为新建页的附件（类型由新建页去核实）。
       if (newSessionOpenRef.current) {
         if (event.payload.type === "drop") {
           setDragHover(false);
-          const path = event.payload.paths?.[0];
-          if (path) dropFolder(path);
+          const paths = event.payload.paths ?? [];
+          if (paths.length > 0) dropPaths(paths);
           return;
         }
         setDragHover(event.payload.type === "enter");
@@ -5217,7 +5217,7 @@ ${current}` : current || text));
           <NewSessionPage
             key={newSessionOpen.nonce}
             prefill={newSessionOpen}
-            droppedPath={newSessionDrop}
+            dropped={newSessionDrop}
             onOpenSession={selectSession}
             onMoreSessions={openAdminFor}
             // 手机是盖在列表上的整页，要有自己的关闭钮；桌面与宽屏网页靠侧栏选会话让位，不传。

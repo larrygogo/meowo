@@ -6550,7 +6550,7 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 :is(.chat-compose, .nsp-composer, .nsp-where) .chat-image-thumb-btn { width: auto; height: auto; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; overflow: hidden; cursor: zoom-in; }
 .chat-attachment.is-image .chat-image-thumb { width: 76px; height: 56px; border-radius: var(--radius-md); box-shadow: none; }
 /* 工具行按钮统一 28px 高 + 常规小圆角（用户不要药丸/纯圆）：附件、模型、模式一排等高。 */
-.chat-compose .chat-attach-button { width: var(--icon-button-md); height: var(--icon-button-md); padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: var(--cc-text-dim); background: transparent; }
+.chat-compose .chat-attach-button, .nsp-bar .chat-attach-button { width: var(--icon-button-md); height: var(--icon-button-md); padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: var(--cc-text-dim); background: transparent; }
 .chat-compose textarea { order: 1; width: 100%; min-height: calc(46px * var(--cc-ui)); max-height: calc(150px * var(--cc-ui)); flex: 0 0 100%; padding: var(--sp-3) var(--sp-8); resize: none; border: 0; border-radius: 0; outline: none; color: var(--cc-text); background: transparent; font-family: inherit; font-size: var(--text-base); line-height: var(--leading-body); }
 /* compose 内按钮的中性基座：只放全员共用的交互位（布局弹性/手型/禁用态）。
    此前这里是发送按钮的 accent 皮（38px 绿底绿描边），而受益者早已全部自带完整样式，
@@ -7358,9 +7358,9 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 /* 模型钮与发送钮紧挨成一组（对照 Kimi：模型下拉锚在发送钮左侧 4px）；两者都没有时发送钮自己靠右。 */
 .chat-compose-actions > .chat-model-select + .chat-send-button { margin-left: calc(var(--sp-4) - var(--sp-8)); }
 .chat-compose-actions:not(:has(> .chat-context-wrap, > .chat-model-select)) > .chat-send-button:not(.chat-send-button ~ .chat-send-button) { margin-left: auto; }
-.chat-compose .chat-attach-button:hover:not(:disabled) { background: var(--fill-selected); }
+.chat-compose .chat-attach-button:hover:not(:disabled), .nsp-bar .chat-attach-button:hover:not(:disabled) { background: var(--fill-selected); }
 /* 输入框被锁时「+」一并置灰（与模型/模式胶囊的禁用态同一档 .8 弱化之外再降一点：它没有文字，只剩图标）。 */
-.chat-compose .chat-attach-button:disabled { opacity: .5; cursor: default; }
+.chat-compose .chat-attach-button:disabled, .nsp-bar .chat-attach-button:disabled { opacity: .5; cursor: default; }
 /* min-width:0 + ellipsis：缩放到上限时动作行容量临界，提示文字（「Enter 发送…」）横向
    截断让位，而不是把发送钮顶出 composer（同 .chat-model-label 的既有范式）。 */
 .chat-compose-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-faint); font-size: var(--text-2xs); }

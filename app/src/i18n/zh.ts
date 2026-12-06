@@ -229,8 +229,7 @@ export const zh = {
     moreSessions: "查看更多",
     moreSessionsTip: "在会话管理页查看这里的全部会话",
     // 新建页开着时往窗口里拖文件夹 = 选它当工作区（对照 Kimi「松开鼠标添加工作区」）。
-    dropToWorkspace: "松开鼠标在这个文件夹里开会话",
-    dropNotFolder: "拖进来的不是文件夹",
+    dropToWorkspace: "松开：文件夹设为工作区，文件添加为附件",
     // 新建页的小下拉只显示选中项，几个「默认」并排分不清是谁的默认，带上选项名。
     defaultOf: (option: string) => `默认${option}`,
     firstPromptFailed: "第一条消息发送失败，已放回输入框",

@@ -57,7 +57,7 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
   const onBeforeOpenSettingsRef = useRef(onBeforeOpenSettings);
   onBeforeOpenSettingsRef.current = onBeforeOpenSettings;
   // 新建页开着时拖进窗口的文件夹（交给新建页设为工作区）。拖拽订阅只挂一次，经 ref 读开合。
-  const [newSessionDrop, setNewSessionDrop] = useState<{ path: string; nonce: number } | null>(null);
+  const [newSessionDrop, setNewSessionDrop] = useState<{ paths: string[]; nonce: number } | null>(null);
   const newSessionOpenRef = useRef(false);
   newSessionOpenRef.current = newSessionOpen != null;
 
@@ -156,8 +156,8 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
   // 手机上新建页压一条历史（走查 M-2 同理）：右滑 / 返回键关新建页回列表，而不是离开 Meowo 页面。
   const { handOffToChat } = useHistoryLayer(newSessionOpen != null, () => setNewSessionOpen(null), remoteUi());
   const closeNewSession = useCallback(() => setNewSessionOpen(null), []);
-  /** 新建页开着时拖进窗口的路径（是不是文件夹由新建页去核实）。 */
-  const dropFolder = useCallback((path: string) => setNewSessionDrop({ path, nonce: Date.now() }), []);
+  /** 新建页开着时拖进窗口的路径（文件夹还是文件由新建页去核实）。 */
+  const dropPaths = useCallback((paths: string[]) => setNewSessionDrop({ paths, nonce: Date.now() }), []);
 
   // 远程页内选中某条会话(SELECT_SESSION_EVENT,见 remoteMode.ts):选中走侧栏点选同一条 resetTo 通道;
   // 负 id 由 ChatWindow 的 binding 轮询(managed_terminal_binding 在远程白名单内)在认领后原地重绑成真 id。
@@ -174,7 +174,7 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
   return {
     adminOpen, adminStatus, adminWorkspaces, newSessionOpen, newSessionDrop, newSessionOpenRef,
     settingsOpen, settingsRequest, settingsOpenRef, openSettingsPage, closeSettingsPage,
-    openAdmin, openAdminDone, openAdminFromOverlay, openAdminFor, closeAdmin, leavePages, selectSession, selectFromOverlay, dropFolder,
+    openAdmin, openAdminDone, openAdminFromOverlay, openAdminFor, closeAdmin, leavePages, selectSession, selectFromOverlay, dropPaths,
     closeNewSession, handOffToChat,
   };
 }
