@@ -151,10 +151,44 @@ export function useChatSend({ sessionId, history, running, turnRunningRef, turnR
     }
   }, [interrupting, fail]);
 
+  // 中断并处理：停掉当前回合，排着的接着按先后发出。停止本会把排着的扣下（redteam-4 N6），这里用户要的
+  // 正是接着发，停完立刻放行；真正发出仍等回合停稳，由上面的自动续发接手。Kimi、Antigravity 这类走 ACP 的
+  // 回合中不收话（Kimi 2.9.0 包内 assertNoActiveTurn：another turn is already in progress），想立刻插话
+  // 只能先停再发，与终端模式的「中断并处理」同一做法。
+  const interruptAndRelease = useCallback(async () => {
+    if (interrupting) return;
+    const sid = sessionRef.current;
+    setInterrupting(true);
+    try {
+      await cancelAcpTurn(sid);
+      await promptQueueRelease(sid);
+    } catch (error) {
+      setInterrupting(false);
+      if (sessionRef.current === sid) fail(error);
+    } finally {
+      await refreshQueue().catch(() => {});
+    }
+  }, [interrupting, fail, refreshQueue]);
+
+  /** 中断并发送（Ctrl+Enter）：这句先排到队尾，再中断并处理。返回 true 表示已交出去。 */
+  const interruptAndSend = useCallback(async (draft: ChatDraft): Promise<boolean> => {
+    if (interrupting) return false;
+    const sid = sessionRef.current;
+    if (!draft.prompt.trim() && draft.attachments.length === 0) return false;
+    try {
+      upsert(await promptQueueEnqueue(sid, { prompt: draft.prompt, attachments: draft.attachments }));
+    } catch (error) {
+      if (sessionRef.current === sid) fail(error);
+      return false;
+    }
+    await interruptAndRelease();
+    return true;
+  }, [interrupting, upsert, fail, interruptAndRelease]);
+
   return {
     sending, setSending, send, ensureOpen,
     queue, queueBusy, heldByStop, refreshQueue, deliver, retryQueued,
-    interrupt, interrupting,
+    interrupt, interrupting, interruptAndRelease, interruptAndSend,
     /** 回合在跑时发的话进排队（界面上发送钮的说法跟着变）。 */
     queuesMidTurn,
   };

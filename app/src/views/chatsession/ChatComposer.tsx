@@ -51,6 +51,8 @@ type Props = {
   phone: boolean;
   onSubmit: () => void;
   onInterrupt: () => void;
+  /** 回合在跑时 Ctrl+Enter（macOS ⌘+Enter）：停掉当前回合，再发这句。 */
+  onInterruptSubmit: () => void;
   /** 空输入框里按 Esc：审批卡在等就归它（两段式拒绝），返回 true 表示已处理。 */
   onEscEmpty: () => boolean;
   onTyping: () => void;
@@ -62,7 +64,7 @@ type Props = {
   below?: ReactNode;
 };
 
-export function ChatComposer({ draft, slash, cwd, mention, history, placeholder, disabled, sending, canInterrupt, interrupting, sendBlocked, phone, onSubmit, onInterrupt, onEscEmpty, onTyping, footer, above, below }: Props) {
+export function ChatComposer({ draft, slash, cwd, mention, history, placeholder, disabled, sending, canInterrupt, interrupting, sendBlocked, phone, onSubmit, onInterrupt, onInterruptSubmit, onEscEmpty, onTyping, footer, above, below }: Props) {
   const t = useT();
   const { prompt, setPrompt, attachments, inputRef } = draft;
   const { atQuery, setAtQuery, atFiles, setAtFiles, atActive, setAtIndex, pickAtFile } =
@@ -346,6 +348,11 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
           }
           if (event.key === "Enter" && !event.shiftKey && !imeComposing(event)) {
             event.preventDefault();
+            // 占位许诺的「Ctrl+Enter 中断并发送」：此前与裸 Enter 同走 onSubmit，回合在跑时只是排队。
+            if ((event.ctrlKey || event.metaKey) && canInterrupt && hasDraft) {
+              if (!interrupting) onInterruptSubmit();
+              return;
+            }
             onSubmit();
           }
         }}
