@@ -204,8 +204,9 @@ export function DirBrowseSheet({ start, onPick, onClose, aboveModal }: {
     .catch((reason) => setError(formatBackendError(reason, t.locale)));
   useEffect(() => {
     // 起点取当前目录；不存在就退到磁盘列表，两级都列不了时把原因写在面板里（点了没反应像卡死，自审 L12）。
-    const dir = unquotePath(start);
-    void listSubdirectories(dir || undefined)
+    // 没有起点时从用户主目录开始（「~」由后端展开），不从磁盘根列表一级级点（2026-12-06 用户要求）。
+    const dir = unquotePath(start) || "~";
+    void listSubdirectories(dir)
       .then(setListing)
       .catch(() => go());
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在打开时定一次起点

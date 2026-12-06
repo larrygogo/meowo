@@ -284,7 +284,7 @@ describe("目录已删除", () => {
   });
 
   // 2026-11-18 手机实拍：标签单开第三行，卡片又被压扁，标签压到下一张卡上。现在跟在目录名后面同一行。
-  it("标签跟在目录名后面同一行，文案说清只能查看", async () => {
+  it("标签在会话行的副行里，文案说清只能查看", async () => {
     const gone = {
       session: { id: 6, cc_session_id: "cc-6", status: "ended", last_event_at: 1 },
       project_name: "billing", task_title: "修回调", connected: false, pending_review: null,
@@ -296,7 +296,8 @@ describe("目录已删除", () => {
     const tag = await screen.findByTestId("sidebar-dir-missing");
     expect(tag.textContent).toBe(zh.worktree.dirMissing + zh.worktree.dirMissingMore);
     expect(tag.parentElement?.className).toBe("chat-sidebar-metaline");
-    expect(tag.parentElement?.querySelector(".chat-sidebar-meta")?.textContent).toBe("billing-fix");
+    // 列表固定分组：目录名在组头上，行里不再重复。
+    expect(tag.closest(".chat-sidebar-group")?.querySelector(".chat-sidebar-group-head")?.textContent).toContain("billing-fix");
   });
 
   it("右键菜单：目录已删的已完成会话「恢复进行中」置灰并写明原因，点了什么都不做", async () => {
