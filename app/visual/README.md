@@ -33,6 +33,7 @@ bun run visual:compare <基线目录> <新目录>
 - `?max=1`：右侧面板最大化（`panel-*` 与 `flow-md` 等带面板的场景都认）。
 - `--jobs <n>`：并发页数，默认 4。
 - `--engine webkit`：换 WebKit 拍（默认 Chromium，对应 Windows 的 WebView2）。
+- `TOUCH_AUDIT=<json 路径>`：拍手机场景时顺带量触控命中面（`touchAudit.mjs`：从每个可点控件中心逐像素 `elementFromPoint`，算上 `::after` 热区、扣掉被裁和被邻居压住的部分），再用 `node visual/touch-audit-report.mjs <json>` 汇总不到 44px 的控件和每个方向挡住它的元素。改手机端样式后跑一遍：`TOUCH_AUDIT=<仓库外>/a.json bun run visual:shoot --out <仓库外目录> --filter "^(mobile|qa-m-).*__zh__light__"`。已知例外：底部面板把手（贴面板上沿，32 高，点遮罩或下滑同样能关）、diff 行号槽的「评论这一行」（高度受代码行距约束）；另有几处是场景里控件正好挨着浮层或滚到边缘，同一控件在别的场景达标。
 - `compare.mjs --tolerance <0~255>`：单通道允许的差值，默认 0（严格一致）；`--out <目录>` 指定差异图位置。
 
 全量 384 张（`--list` 看确切数），本机三分钟左右。

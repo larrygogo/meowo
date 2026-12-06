@@ -232,10 +232,15 @@ body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .
   :where(body.remote-ui button) {
     position: relative;
   }
+  /* 外扩量按按钮自身尺寸算：至少 6px，小于 44 的按钮补到 46（::after 的百分比相对按钮的内边距盒，
+     带 1px 边框的按钮量出来正好 44）。原来一律 6px，20~32px 的图标钮命中只有 32~38（2026-12-06 全量量测
+     visual/touchAudit.mjs：手机场景 74 类控件不到 44，用户反馈「手机上很多按钮特别小」）。
+     top/bottom 的百分比取按钮高、left/right 取按钮宽，所以一条 inset 两个方向各算各的。
+     相邻按钮会因此互相压的，在下面逐排点名收窄（都比这条特异度高）。 */
   :where(body.remote-ui button)::after {
     content: "";
     position: absolute;
-    inset: -6px;
+    inset: min(-6px, calc(50% - 23px));
   }
 
   /* 7M-9：这四类按钮视觉尺寸只有 20~26px，+6px 外扩后仍不到 44px 的触控下限，而
@@ -1707,8 +1712,12 @@ body.remote-ui .chat-scroll {
 .m-text-size-a.is-small { font-size: 13px; }
 .m-text-size-a.is-large { font-size: 22px; }
 /* 拇指 28px（iOS 系统滑杆同尺寸），桌面设置的 16px 小圆点在手机上按不准。 */
-.m-text-size .slider { flex: 1; min-width: 0; height: 4px; margin: 0; }
-.m-text-size .slider::-webkit-slider-thumb { width: 28px; height: 28px; background: #fff; box-shadow: 0 0 0 var(--hairline) rgba(0, 0, 0, .08), 0 3px 8px rgba(0, 0, 0, .2); }
+/* 输入框撑到 44 高当命中面（原来 4px 高，滑块圆点之外几乎点不中轨道，2026-12-06 触控量测命中只有 28）；
+   看得见的 4px 细轨和已填充的那段画在 runnable-track 上，填充比例由组件写进 --fill。 */
+.m-text-size .slider { flex: 1; min-width: 0; height: 44px; margin: 0; background: transparent; }
+.m-text-size .slider::-webkit-slider-runnable-track { height: 4px; border-radius: var(--radius-full); background: linear-gradient(90deg, var(--cc-accent) var(--fill, 0%), var(--cc-border) var(--fill, 0%)); }
+.m-text-size .slider::-moz-range-track { height: 4px; border-radius: var(--radius-full); background: linear-gradient(90deg, var(--cc-accent) var(--fill, 0%), var(--cc-border) var(--fill, 0%)); }
+.m-text-size .slider::-webkit-slider-thumb { margin-top: -12px; width: 28px; height: 28px; background: #fff; box-shadow: 0 0 0 var(--hairline) rgba(0, 0, 0, .08), 0 3px 8px rgba(0, 0, 0, .2); }
 .m-text-size .slider::-moz-range-thumb { width: 28px; height: 28px; background: #fff; box-shadow: 0 0 0 var(--hairline) rgba(0, 0, 0, .08), 0 3px 8px rgba(0, 0, 0, .2); }
 .m-text-size .seg { display: flex; width: 100%; box-sizing: border-box; }
 .m-text-size .seg-btn { flex: 1 1 0; min-height: 32px; font-size: 14px; }
@@ -1871,3 +1880,163 @@ body.remote-ui .chat-modal { max-height: calc(var(--app-height, 100dvh) - 24px);
 body.remote-ui .chat-model-picker { max-height: calc(var(--app-height, 100dvh) - 24px); }
 body.remote-ui .ws-editor-list { max-height: min(calc(var(--app-height, 100dvh) * 0.45), 320px); }
 body.remote-ui .chat-annotator-notes input { height: 40px; font-size: 16px; }
+
+/* ── 触控命中面全量补齐（2026-12-06）──────────────────────────────────────────────
+   用户反馈「手机上很多按钮特别小，不利于操作」。用 visual/touchAudit.mjs 把手机全部场景里的可点控件
+   逐像素量了一遍（elementFromPoint 探命中面，算上 ::after 热区、扣掉被裁掉和被邻居压住的部分），
+   按钮通用外扩改成按尺寸补到 44 后，剩下的都是「挨着邻居」或「被容器裁掉」的，这里逐排处理。
+   原则同 standards：视觉尺寸不动，命中面靠看不见的外扩补；相邻两钮在间距中线分界，不互相抢点。 */
+@media (pointer: coarse) {
+  /* 输入框底栏：「+」32 宽、权限模式 30~46、上下文圆环 20、发送 32，按通用规则左右只能各扩 3（间距 2~8），
+     命中宽 34~38。往没有邻居的那一侧补：「+」往左扩进输入框的内边距，权限模式往右边的空白扩，
+     上下文圆环往左边的空白扩，发送往右扩进内边距。 */
+  body.remote-ui .chat-compose-actions > .chat-add > .chat-attach-button::after,
+  body.remote-ui .chat-compose-actions > .chat-attach-button::after { left: -12px; right: -4px; }
+  body.remote-ui .chat-compose-actions > .chat-model:not(.chat-add, .chat-model-select) > .chat-mode-button { min-width: 36px; }
+  body.remote-ui .chat-compose-actions > .chat-model:not(.chat-add, .chat-model-select) > .chat-mode-button::after { left: -5px; right: -5px; }
+  body.remote-ui .chat-compose-actions > .chat-context-wrap > .chat-context::after { inset: -12px -4px -12px -20px; }
+  body.remote-ui .chat-compose-actions > .chat-send-button::after { right: -12px; }
+  /* 只有图标的权限模式、思考开关 30 宽，两颗并排（间距 8）时各扩到中线也只有 38：透明框放到 36，图标不动。 */
+
+  /* 会话列表的分段页签：选中那格的 ::after 被桌面规则（下划线指示条）设成 display: none，热区跟着没了，
+     命中只剩可见的 28 高。手机上没有下划线，把它恢复成透明热区。 */
+  body.remote-ui .chat-sidebar-tabs button.is-active::after { display: block; inset: -8px 0; height: auto; border-radius: 0; background: none; }
+
+  /* 「全部 / 快照 / 文件」分段 40×21：两格只隔 2px，上面是搜索框、下面是分组标题或回合切换，夹缝不够外扩 12。
+     段高放到 28（凹槽 32，同列表页页签那一档）、最窄 44，上下各扩 8、前后各留 8 的外边距，热区刚好接到邻居边上；
+     两格之间在中线分界，外侧各扩 6。 */
+  body.remote-ui .chat-diff-scope button { min-height: 28px; min-width: 44px; }
+  body.remote-ui .scm > .chat-diff-scope { margin-top: 8px; margin-bottom: 8px; }
+  body.remote-ui .chat-diff-scope button::after { inset: -8px -1px; }
+  body.remote-ui .chat-diff-scope button:first-child::after { left: -6px; }
+  body.remote-ui .chat-diff-scope button:last-child::after { right: -6px; }
+
+  /* 子任务、思考过程的折叠行 34 高、上下紧挨着别的行：同工具行（.chat-tool > summary）的做法，行本身拉到 44。 */
+  body.remote-ui .chat-subagent > summary,
+  body.remote-ui .chat-reasoning > summary { min-height: 44px; }
+
+  /* 底部面板的把手（点了关闭）56×18，贴着面板上沿、被面板裁边。把手本身放大到 120×32（视觉上的小横条不动），
+     负下边距抵掉多出来的高度，标题位置不变。上沿是面板边，到不了 44；点遮罩、下滑同样能关，记作例外。 */
+  body.remote-ui .chat-sheet-grab { z-index: var(--z-raised); width: 120px; height: 32px; margin-top: 0; margin-bottom: -10px; }
+  body.remote-ui .chat-sheet-grab::after { top: 11px; }
+
+  /* 行号槽里的「评论这一行」：行距 18~20 定死了高度，上下不能扩（见上面 .chat-diff-cmt-add 那条）；
+     往右扩满行号槽，宽度补到 44。高度受代码行距约束，记作例外。 */
+  body.remote-ui .chat-diff-cmt-add::after { right: -28px; }
+
+  /* 快照的「‹ 第 N 回合 ›」：箭头 22×24，左右是文字、不是按钮。.scm-icon-btn 的通用规则左右不扩（它在文件行里
+     两钮并排），这里两侧各扩 11，上下 10，补成 44×44。 */
+  body.remote-ui .checkpoint-toolbar .scm-icon-btn { height: 44px; }
+  body.remote-ui .checkpoint-toolbar .scm-icon-btn::after { inset: 0 -11px; }
+
+  /* 列表/树切换 36×34：上下 4 只到 42，补到 5。 */
+  body.remote-ui .chat-diff-layout button::after { top: -5px; bottom: -5px; }
+
+  /* 文件卡的「下载」是链接（<a>），按钮的通用热区挂不上：给它同样的透明外扩，卡片内边距 10 里上下各扩 8。 */
+  body.remote-ui .chat-file-btn { position: relative; }
+  body.remote-ui .chat-file-btn::after { content: ""; position: absolute; inset: -8px -6px; }
+
+  /* 列表页的工作区分组标题 33 高：第一个分组贴着滚动区上沿（外扩被裁），下面紧跟第一张会话卡（外扩被压），
+     命中只有 31。分组标题本身拉到 44（多出的是标题上方的留白），同工具行、子任务行的做法。 */
+  body.remote-ui .remote-session-list .chat-sidebar-group-head { min-height: 44px; }
+
+  /* 审批卡「命令」行的复制钮 24×24：上面是说明、下面是命令代码块，两者都画在它的热区上面（命中 31×35）。
+     抬到它们上面，热区补到 44；压住的是代码块上沿 10px 的空白。 */
+  body.remote-ui .chat-approval .chat-approval-detail-tools { position: relative; z-index: var(--z-raised); }
+  body.remote-ui .chat-approval-detail-tools button.chat-approval-copy-btn::after { inset: -10px -1px -10px -20px; }
+  /* 复制钮贴着卡片滚动区的右缘（负右边距 5），热区往右只能留在那 6px 的垫边里，否则滚动区被撑出横向滚动
+     （改前就多出 5px，卡片能被左右拖动）。热区改往左边「命令」标签那侧的空白扩；滚动区一律不横滚。 */
+  body.remote-ui .chat-approval-copy { overflow-x: hidden; }
+
+  /* 消息下面的「复制 / 撤回」26px：上面的气泡画在热区上面，命中高只有 35~37。抬到气泡上面。 */
+  body.remote-ui .chat-turn-copy { z-index: var(--z-raised); }
+
+  /* iPad 宽屏双栏下这几样沿用桌面尺寸，没有手机列表页那套放大：
+     · 侧栏会话行 36 高 → 44（行与行紧挨，只能行本身够高）；
+     · 审批卡的拒绝 / 允许 32 高、被卡片裁边，命中 42 → 按钮本身 44（同手机竖屏）；
+     · 停靠栏胶囊下方离输入框只有 6，外扩被输入框压住 → 间距 9（同手机竖屏）。 */
+  body.remote-ui .chat-sidebar-item { min-height: 44px; }
+  body.remote-ui .chat-main .chat-approval-actions button { min-height: 44px; }
+  body.remote-ui .dock-workbar { margin-bottom: 9px; }
+
+  /* 宽屏侧栏头（iPad 横屏）：「新建会话」35 高、设置齿轮 32，上面是顶栏、下面紧跟搜索框，外扩没处放。
+     两样本身做到 44 高，齿轮 44 宽；它们之间仍按上面那条在中线分界。 */
+  body.remote-ui .chat-sidebar-head :is(.chat-sidebar-new, .remote-settings-btn) { min-height: 44px; }
+  body.remote-ui .chat-sidebar-head .remote-settings-btn { width: 44px; }
+  /* 宽屏侧栏的小节钮（全部折叠、视图与排序）24px 并排：透明框放到 44（图标不变），热区就是框本身，不越过邻钮。
+     手机列表页大标题旁的同一组钮另有 36px 圆钮写法，不动。 */
+  body.remote-ui .chat-sidebar-section :is(.chat-sidebar-section-btn, .chat-sidebar-filter):not(.remote-session-list-actions *) { width: 44px; height: 44px; }
+  body.remote-ui .chat-sidebar-section .chat-sidebar-section-btn:not(.remote-session-list-actions *)::after,
+  body.remote-ui .chat-sidebar-section .chat-sidebar-filter:not(.remote-session-list-actions *, .is-active)::after { inset: 0; }
+  /* 宽屏顶栏的「收起会话列表」28px：左边是 logo，往右边的空白扩。 */
+  body.remote-ui .chat-topbar > .chat-sidebar-open::after { inset: -8px -12px -8px -4px; }
+  /* 顶栏只有 36 高，下面紧跟「新建会话」，「收起会话列表」上下没处扩：顶栏放到 44。 */
+  body.remote-ui .chat-topbar { min-height: 44px; }
+  /* 「更改」页工具条的列表/树切换 36 宽：左边隔 6 就是搜索框（可点），外扩只能 3，命中 40。放到 40 宽。 */
+  body.remote-ui .scm-tools .chat-diff-layout button { min-width: 40px; }
+  /* 宽屏侧栏同样不该横滚：会话行的热区越出右缘，列表多出几像素横向滚动。 */
+  body.remote-ui .chat-sidebar-list { overflow-x: hidden; }
+  /* 分组标题在宽屏侧栏也是 33 高（上面那条只管手机列表页）。 */
+  body.remote-ui .chat-sidebar-group-head { min-height: 44px; }
+  /* 分组标题已经 44 高、上下紧挨会话行：不再要按钮通用的外扩，否则压进下面第一行 6px。 */
+  body.remote-ui .chat-sidebar-group-head::after { inset: 0; }
+
+  /* 快照面板里的列表/树切换 24×24：透明框放到 36（同「更改」页工具条那组），上下外扩补到 44。 */
+  body.remote-ui .checkpoint-panel .chat-diff-layout button { min-width: 36px; }
+  body.remote-ui .checkpoint-panel .chat-diff-layout button::after { top: -10px; bottom: -10px; }
+  body.remote-ui .checkpoint-panel .chat-diff-layout button:first-child::after { left: -8px; }
+  body.remote-ui .checkpoint-panel .chat-diff-layout button:last-child::after { right: -8px; }
+
+  /* 文字大小面板的「行距」分段 32 高：.seg-btn 桌面规则带 overflow: hidden 把外扩裁掉（同设置屏那组）。 */
+  body.remote-ui .m-text-size .seg-btn { overflow: visible; }
+  body.remote-ui .m-text-size .seg-btn::after { inset: -6px 0; }
+
+  /* 文件 diff 头：「自动换行 / 刷新」22×22 并排贴在右缘，行只有 36 高。行放到 44，两钮的透明框各 34 宽、撑满行高，
+     外侧各扩 10（左边是文件名，右边到屏幕边）。「返回」跟着补满行高。 */
+  body.remote-ui .chat-diff-filehead { min-height: 45px; padding-top: 0; padding-bottom: 0; box-sizing: border-box; }
+  body.remote-ui .chat-diff-tools { gap: 0; align-self: stretch; }
+  body.remote-ui .chat-diff-iconbtn { width: 34px; height: auto; align-self: stretch; }
+  body.remote-ui .chat-diff-iconbtn::after { inset: 0 0 0 -10px; }
+  body.remote-ui .chat-diff-iconbtn.chat-diff-refresh::after { inset: 0 -10px 0 0; }
+  body.remote-ui .chat-diff-back:not(.chat-diff-head *)::after { top: -10px; bottom: -10px; }
+
+  /* 内嵌网页卡头的「放大 / 新窗口」28×28，离卡片上沿只有 5（卡片裁边）：往下、往外侧补。 */
+  /* 最多三颗（重新加载、放大、新窗口）并排、间距 4：钮放到 32、间距 12，两两在中线分界，宽 44；上 5 下 7 补到 44。 */
+  /* 下面紧跟的 iframe 画在热区上面：整组抬上来。 */
+  body.remote-ui .chat-view-actions { gap: 12px; position: relative; z-index: var(--z-raised); }
+  body.remote-ui .chat-view-actions > .chat-view-btn { width: 32px; height: 32px; }
+  body.remote-ui .chat-view-actions > :is(.chat-view-btn, .chat-lightbox-action)::after { inset: -5px -6px -7px; }
+
+  /* 方案图卡右上角的放大钮 24×24，离卡边 6（卡片裁边）：往卡片里面（左、下）扩，压住的是图的一角。 */
+  body.remote-ui .chat-choice-zoom::after { inset: -6px -6px -14px -14px; }
+
+  /* 停靠栏胶囊 28 高，上面的卡片、下面的输入框各留 8~9：热区抬到卡片底边之上，上下各扩 8 合 44。 */
+  body.remote-ui .dock-workbar .ui-pill { z-index: var(--z-raised); }
+  body.remote-ui .dock-workbar { margin-top: 2px; }
+
+  /* 用量页的「切换到 xx」42×24，行 48 高：上下扩到行边。 */
+  body.remote-ui .remote-profile-switch::after { inset: -12px -6px; }
+
+  /* 对话目录：浮钮 32 → 36（外扩 4 合 44，再多会压到标题栏按钮的热区），目录行 40 → 44。 */
+  body.remote-ui .chat-outline-toggle { height: 36px; }
+  body.remote-ui .chat-outline-toggle::after { inset: -4px; }
+  body.remote-ui .chat-outline-item { min-height: 44px; }
+
+
+  /* 编辑卡里的「还有 N 行 · 展开全部」17 高，在代码区（overflow: auto）的底边，外扩被裁掉：本身做到 44 高的一条。 */
+  body.remote-ui .chat-edit-card-code .chat-tool-more { min-height: 44px; }
+
+  /* 排队消息的拖拽柄 18×22：右边的消息正文盖住热区，抬上来，往右多扩到 44。 */
+  body.remote-ui .chat-queue-grip { z-index: var(--z-raised); }
+  body.remote-ui .chat-queue-grip::before { right: -20px; }
+
+  /* 宽屏侧栏小节钮：直接做成 44 的透明框（上面那条的 40 + 外扩 2 会和邻钮叠）。 */
+}
+/* 宽屏（手机横屏、iPad）的对话标题栏沿用桌面的 28px 图标钮、间距 6：热区只能各扩到间距一半，命中宽 34。
+   触屏下间距放到 16，热区各扩 8，宽 44；图标本身不变。 */
+@media (pointer: coarse) and (min-width: 700px) {
+  body.remote-ui .chat-bar { gap: 16px; --chat-bar-gap: 16px; }
+  /* 会话操作钮 26 宽，左边是标题文字（不可点），往左多扩。 */
+  body.remote-ui .chat-bar .chat-title-menu > .chat-title-btn::after { left: -12px; }
+
+}

@@ -9,6 +9,7 @@ import { resolve, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VISUAL_PORT } from "./vite.visual.config.mjs";
 import { QA_SHOTS as QA_BUILTIN } from "./qa-scenes.mjs";
+import { auditInPage, TOUCH_TARGET } from "./touchAudit.mjs";
 import { pathToFileURL } from "node:url";
 
 // VISUAL_EXTRA=<仓库外的 .mjs>：临时追加一批补看场景（同样导出 QA_SHOTS）。量对齐用的 log 步骤、
@@ -18,6 +19,9 @@ const QA_SHOTS = process.env.VISUAL_EXTRA
   : QA_BUILTIN;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+// TOUCH_AUDIT=<json 路径>：拍手机场景时顺带量触控命中面（touchAudit.mjs），汇总写到这个文件。
+const TOUCH_AUDIT = process.env.TOUCH_AUDIT ? resolve(process.env.TOUCH_AUDIT) : null;
+const touchFindings = [];
 const FIXED_NOW = 1_780_000_000_000; // 与 fixtures.ts / src/demo 的冻结时刻一致
 
 // ── 参数 ──────────────────────────────────────────────
@@ -347,6 +351,7 @@ async function shootOne(browser, base, shot, outDir, dryRun = false) {
       shotBuf = buf;
     }
     if (!dryRun) writeFileSync(join(outDir, shot.name + ".png"), shotBuf);
+    if (!dryRun && TOUCH_AUDIT && shot.mobile) touchFindings.push({ shot: shot.name, items: await page.evaluate(auditInPage, TOUCH_TARGET) });
     if (errors.length) throw new Error(errors.slice(0, 3).join(" | "));
     return { name: shot.name, errors: warnings };
   } finally {
@@ -415,6 +420,7 @@ async function main() {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
   }
+  if (TOUCH_AUDIT) writeFileSync(TOUCH_AUDIT, JSON.stringify(touchFindings, null, 1));
   writeFileSync(join(outDir, "manifest.json"), JSON.stringify({
     shots: shots.map((s) => s.name), failures, engine: o.engine, fixedNow: FIXED_NOW,
   }, null, 2));
