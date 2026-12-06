@@ -39,15 +39,13 @@ export function ProjectChips({ cwd, dirs, pinned, disabled, onPick, onOpenAll }:
   const pinnedKeys = new Set(pinned.map(pathKey));
   const others = dirs.filter((dir) => pathKey(dir) !== current);
   const quick = [...others.filter((dir) => pinnedKeys.has(pathKey(dir))), ...others.filter((dir) => !pinnedKeys.has(pathKey(dir)))].slice(0, QUICK_CHIPS);
-  // 同名消歧：工作区常与它的主文件夹同名（新建时默认取第一个文件夹的名字），一排里并排两个「meowo」分不出。
-  // 只有这一排里撞名时才补一段灰色小字：工作区与文件夹撞名就标「工作区」「文件夹」；两个文件夹撞名才写上一级
-  // 目录（同侧栏目录下拉的消歧）。不拿上一级目录去区分工作区和文件夹：常见的上一级就叫 workspace，读着像「工作区」。
+  // 工作区和文件夹靠图标分（每枚都带，同打头那枚、全部面板）：工作区常与它的主文件夹同名，只在撞名时补字
+  // 用户仍看不出哪枚是哪种（2026-12-06：「这一块还是看不出来」）。两个文件夹撞名时图标一样，才补上一级目录。
   const shown = [...(current ? [cwd] : []), ...quick];
   const hintOf = (dir: string) => {
-    const same = shown.filter((other) => baseName(other) === baseName(dir));
-    if (same.length < 2) return null;
-    if (workspaceOf(dir)) return t.newSession.workspaceTag;
-    return same.some((other) => workspaceOf(other)) ? t.newSession.folderTag : parentSegment(dir) || null;
+    if (workspaceOf(dir)) return null;
+    const same = shown.filter((other) => !workspaceOf(other) && baseName(other) === baseName(dir));
+    return same.length >= 2 ? parentSegment(dir) || null : null;
   };
   const currentWs = current ? workspaceOf(cwd) : null;
   return (
@@ -66,6 +64,7 @@ export function ProjectChips({ cwd, dirs, pinned, disabled, onPick, onOpenAll }:
       </button>
       {quick.map((dir) => (
         <button key={dir} type="button" className="nsp-m-chip" disabled={disabled} onClick={() => onPick(dir)}>
+          <Icon glyph={workspaceOf(dir) ? icFolders : icFolder} size={16} />
           <span>{baseName(dir)}</span>
           {hintOf(dir) && <span className="nsp-m-chip-hint">{hintOf(dir)}</span>}
         </button>

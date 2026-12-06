@@ -145,12 +145,13 @@ describe("虚拟工作区：显示名字而不是中枢目录", () => {
     expect(onPick).toHaveBeenCalledWith(HUB);
   });
 
-  it("工作区与文件夹同名：手机快捷项给文件夹补「文件夹」，两个文件夹撞名才写上一级目录；不撞名不加", () => {
-    // 新建工作区默认取第一个文件夹的名字，同名是常态。上一级目录常就叫 workspace，不能拿它区分工作区和文件夹。
+  it("手机快捷项每枚都带图标区分工作区和文件夹；两个文件夹撞名才补上一级目录", () => {
+    // 新建工作区默认取第一个文件夹的名字，同名是常态：靠图标分，不补字。
     __setWorkspacesForTest([{ ...WS, name: "xbot-front" }]);
     const hints = () => [...document.querySelectorAll(".nsp-m-chip-hint")].map((el) => el.textContent);
-    render(<ProjectChips cwd={HUB} dirs={[HUB, "C:/workspace/xbot-front", "C:/w/other"]} pinned={[]} onPick={vi.fn()} onOpenAll={vi.fn()} />);
-    expect(hints()).toEqual([zh.newSession.folderTag]);
+    render(<ProjectChips cwd="C:/w/other" dirs={["C:/w/other", HUB, "C:/workspace/xbot-front"]} pinned={[]} onPick={vi.fn()} onOpenAll={vi.fn()} />);
+    expect(hints()).toEqual([]);
+    expect([...document.querySelectorAll(".nsp-m-chip")].every((chip) => chip.querySelector("svg"))).toBe(true);
     cleanup();
     render(<ProjectChips cwd="C:/a/dup" dirs={["C:/a/dup", "C:/b/dup", "C:/w/other"]} pinned={[]} onPick={vi.fn()} onOpenAll={vi.fn()} />);
     expect(hints()).toEqual(["b"]);

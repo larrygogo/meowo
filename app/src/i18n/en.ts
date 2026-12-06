@@ -182,8 +182,6 @@ export const en: Dict = {
     firstPromptFailed: "First message wasn't sent. It's back in the input box",
     dir: "Location",
     folders: "Folders",
-    workspaceTag: "Workspace",
-    folderTag: "Folder",
     up: "Up",
     pickHere: "Use this folder",
     drives: "Pick a drive",
