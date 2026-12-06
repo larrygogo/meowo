@@ -16,7 +16,7 @@ import { openWorkspaceEditor, useWorkspaces, workspaceOf } from "../../workspace
 import { useMenuPopup } from "../menu";
 import { Icon } from "../../icons/Icon";
 import { icFolderPlus } from "../../icons/glyphs.chat";
-import { icFolder, icMore, icPin } from "../../icons/glyphs";
+import { icFolder, icFolders, icMore, icPin } from "../../icons/glyphs";
 
 /// 工作区菜单：工作区页签的目录行与会话列表的分组头共用。「⋯」按钮在按钮下方打开，右键
 /// 在鼠标处打开（对照 Kimi 的 onContextmenu）。关闭（点外 / Esc / 滚动）走 useMenuPopup 的
@@ -123,7 +123,8 @@ function WorkspaceRow({ cwd, label, pinned, onFilter, onHide, onPinChange }: {
       }}
     >
       <div className="chat-ws-dir-row">
-        <Icon glyph={icFolder} size={16} className="chat-ws-dir-icon" />
+        {/* 这一页只列工作区：图标同新建页、侧栏分组头的工作区（叠起的两个文件夹）。 */}
+        <Icon glyph={virtual ? icFolders : icFolder} size={16} className="chat-ws-dir-icon" />
         <span className="chat-ws-dir-name">{label}</span>
         {pinned && <span className="chat-ws-dir-pin" role="img" aria-label={t.chat.wsPinned} data-tip={t.chat.wsPinned}><Icon glyph={icPin} size={12} /></span>}
       </div>

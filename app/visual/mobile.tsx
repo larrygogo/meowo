@@ -24,7 +24,7 @@ import { chatMock } from "../src/demo/chatData";
 import { panelMock } from "../src/demo/panelData";
 import { savePanel } from "../src/views/chat/panelTabs";
 import { NEW_SESSION_EVENT } from "../src/remoteMode";
-import { CHAT_SESSION_ID, DIR_GONE_HISTORY, externalSessions, FIXED_NOW, goneSessions, groupedGitBadges, groupedSessions, leadTask, markReady, MENTION_CANDIDATES, questionInput, replySessions, scmMock } from "./fixtures";
+import { CHAT_SESSION_ID, DIR_GONE_HISTORY, dupWsMock, externalSessions, FIXED_NOW, goneSessions, groupedGitBadges, groupedSessions, leadTask, markReady, MENTION_CANDIDATES, questionInput, replySessions, scmMock } from "./fixtures";
 import "../src/fonts";
 import "../src/styles.css";
 import "../src/mobile/mobile.css";
@@ -123,6 +123,18 @@ const tmsMock = tmsChat ? tmsChatMock(tmsProviderOf(scene), q.get("state") ?? "i
 const cardMock = cardScene !== null ? cardSceneMock(cardScene, lang, chat) : toolScene !== null ? toolSceneMock(toolScene, lang, chat)
   : imageScene !== null ? imageSceneMock(imageScene, lang, chat) : null;
 setExtraMock((cmd, args) => {
+  // 分组列表 + ?ws=dup：工作区「meowo」与文件夹「meowo」两组并排（工作区组头用叠起的文件夹图标区分）。
+  if (scene === "mobile-list-grouped" && q.get("ws") === "dup") {
+    const hub = "C:/Users/demo/.meowo/workspaces/meowo-c0b79e";
+    if (cmd === "workspace_list") return [{ hub, name: "meowo", dirs: [{ path: "C:/dev/meowo", exists: true, isGit: true }], createdAt: FIXED_NOW, hidden: false }];
+    if (cmd === "get_live_sessions_page") {
+      const page = groupedSessions(lang) as { cwd: string }[];
+      page.slice(0, 2).forEach((one) => { one.cwd = hub; });
+      return page;
+    }
+  }
+  const dup = dupWsMock(cmd,["C:\\Users\\demo\\workspace\\web-app", "C:\\Users\\demo\\workspace\\billing-service"]);
+  if (dup !== undefined) return dup;
   const cardHit = cardMock?.(cmd, args);
   if (cardHit !== undefined) return cardHit;
   if (tmsMock && cmd !== "open_new_session_window") {

@@ -20,7 +20,7 @@ import { reviewSceneMock } from "./reviewScene";
 import { makeSession } from "../src/demo/data";
 import { savePanel } from "../src/views/chat/panelTabs";
 import { SETTINGS_SECTION_KEY } from "../src/settingsNav";
-import { CHAT_SESSION_ID, FIXED_NOW, flowStateItems, markReady, questionInput, scmMock, withAwayItems, withLongItems } from "./fixtures";
+import { CHAT_SESSION_ID, dupWsMock, FIXED_NOW, flowStateItems, markReady, questionInput, scmMock, withAwayItems, withLongItems } from "./fixtures";
 import { qaFlowBoot, qaFlowMock } from "./qaFlow";
 import { tmsChatMock, tmsCommonMock, tmsProviderOf } from "./tmsFixtures";
 import type { ProviderUsage } from "../src/api";
@@ -691,6 +691,8 @@ async function boot(): Promise<React.ReactNode> {
     const variant = scene.slice("newsession-".length);
     const full = variant.endsWith("-full");
     setExtraMock((cmd) => {
+      const dup = dupWsMock(cmd, RECENT_DIRS);
+      if (dup !== undefined) return dup;
       if (cmd === "list_agents") return AGENTS_WITH_OPTIONS;
       if (cmd === "recent_cwds") return RECENT_DIRS;
       // -full：把警告条也拍出来（接入项没装）。

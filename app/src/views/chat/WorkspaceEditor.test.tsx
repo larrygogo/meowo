@@ -145,6 +145,27 @@ describe("虚拟工作区：显示名字而不是中枢目录", () => {
     expect(onPick).toHaveBeenCalledWith(HUB);
   });
 
+  it("手机快捷项每枚都带图标区分工作区和文件夹；两个文件夹撞名才补上一级目录", () => {
+    // 新建工作区默认取第一个文件夹的名字，同名是常态：靠图标分，不补字。
+    __setWorkspacesForTest([{ ...WS, name: "xbot-front" }]);
+    const hints = () => [...document.querySelectorAll(".nsp-m-chip-hint")].map((el) => el.textContent);
+    render(<ProjectChips cwd="C:/w/other" dirs={["C:/w/other", HUB, "C:/workspace/xbot-front"]} pinned={[]} onPick={vi.fn()} onOpenAll={vi.fn()} />);
+    expect(hints()).toEqual([]);
+    expect([...document.querySelectorAll(".nsp-m-chip")].every((chip) => chip.querySelector("svg"))).toBe(true);
+    cleanup();
+    render(<ProjectChips cwd="C:/a/dup" dirs={["C:/a/dup", "C:/b/dup", "C:/w/other"]} pinned={[]} onPick={vi.fn()} onOpenAll={vi.fn()} />);
+    expect(hints()).toEqual(["b"]);
+    cleanup();
+    render(<ProjectChips cwd="C:/w/other" dirs={["C:/w/other", "C:/w/xbot-api"]} pinned={[]} onPick={vi.fn()} onOpenAll={vi.fn()} />);
+    expect(hints()).toEqual([]);
+  });
+
+  it("新建页下拉：工作区用叠起的文件夹图标，合着的按钮悬停提示列出它挂的文件夹而不是中枢目录", () => {
+    render(<WorkspacePicker cwd={HUB} dirs={[HUB, "C:/w/other"]} onPick={vi.fn()} onPickFolder={vi.fn()} />);
+    const btn = screen.getByTestId("nsp-workspace").querySelector<HTMLElement>(".nsp-ws-btn")!;
+    expect(btn.dataset.tip).toBe("C:/w/xbot-front\nC:/w/xbot-api");
+  });
+
   it("「从列表中移除」过的工作区不出现在新建页下拉和手机面板里", () => {
     __setWorkspacesForTest([{ ...WS, hidden: true }]);
     render(<WorkspacePicker cwd="" dirs={["C:/w/other"]} onPick={vi.fn()} onPickFolder={vi.fn()} />);

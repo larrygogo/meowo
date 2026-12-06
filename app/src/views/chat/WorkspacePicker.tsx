@@ -4,7 +4,7 @@ import { useWorkspaces, workspaceOf } from "../../workspaces";
 import { useMenuPopup } from "../menu";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
-import { icFolder, icPin } from "../../icons/glyphs";
+import { icFolder, icFolders, icPin } from "../../icons/glyphs";
 import { icFolderPlus } from "../../icons/glyphs.chat";
 
 /// 新建会话页的工作区选择（对照 Kimi Code：输入框上方单独一个「📁 名字 ⌃」，菜单分
@@ -15,9 +15,10 @@ import { icFolderPlus } from "../../icons/glyphs.chat";
 
 const NL = String.fromCharCode(10);
 
-function FolderIcon({ plus = false }: { plus?: boolean }) {
+/// 工作区用叠起的两个文件夹，文件夹用单个：两者常同名（新建工作区默认取第一个文件夹的名字），只看名字分不出。
+function FolderIcon({ plus = false, workspace = false }: { plus?: boolean; workspace?: boolean }) {
   return (
-    <Icon glyph={plus ? icFolderPlus : icFolder} size={14} />
+    <Icon glyph={plus ? icFolderPlus : workspace ? icFolders : icFolder} size={14} />
   );
 }
 
@@ -41,6 +42,7 @@ export function WorkspacePicker({ cwd, dirs, pinned = [], onTogglePin, onPick, o
   const workspaces = useWorkspaces();
   const { open, setOpen, pos, ref, btnRef, menuRef, toggle, onKeyDown } = useMenuPopup({ align: "left" });
   const current = cwd ? pathKey(cwd) : null;
+  const currentWs = workspaceOf(cwd || null);
   const choose = (action: () => void) => {
     setOpen(false);
     btnRef.current?.focus();
@@ -73,7 +75,7 @@ export function WorkspacePicker({ cwd, dirs, pinned = [], onTogglePin, onPick, o
           className={"nsp-ws-item" + (selected ? " is-selected" : "") + (onTogglePin ? " has-pin" : "")}
           onClick={() => choose(() => onPick(dir))}
         >
-          <FolderIcon />
+          <FolderIcon workspace={!!virtual} />
           <span className="nsp-ws-text">
             <span className="nsp-ws-item-name">{folderName(dir)}</span>
             {virtual
@@ -106,10 +108,11 @@ export function WorkspacePicker({ cwd, dirs, pinned = [], onTogglePin, onPick, o
         className={"nsp-ws-btn" + (open ? " open" : "") + (cwd ? "" : " is-empty")}
         aria-haspopup="listbox"
         aria-expanded={open}
-        data-tip={cwd || undefined}
+        // 工作区的提示列出它挂的文件夹（中枢目录路径对用户没有意义），与侧栏分组头一致。
+        data-tip={currentWs ? currentWs.dirs.map((d) => d.path).join(NL) : cwd || undefined}
         onClick={toggle}
       >
-        <FolderIcon />
+        <FolderIcon workspace={!!currentWs} />
         <span className="nsp-ws-name">{cwd ? folderName(cwd) : t.newSession.chooseWorkspace}</span>
         <ChevronDownIcon className="nsp-ws-chev" />
       </button>

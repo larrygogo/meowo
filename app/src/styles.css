@@ -4716,7 +4716,7 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 .chat-sidebar-act .chat-sidebar-item-menu:hover { background: var(--fill-hover); }
 .chat-sidebar-act .chat-sidebar-check-btn { margin: 0; }
 /* 分组头（对照 Kimi .gh）：文件夹图标 + 偏灰的组名，不显示计数；操作按钮悬停才出现。 */
-.chat-workspace-head { position: relative; gap: 2px; }
+.chat-workspace-head { position: relative; }
 .chat-workspace-head > .chat-sidebar-group-head { gap: 6px; padding: var(--sp-8) var(--sp-10) var(--sp-8) var(--sp-8); border-radius: var(--radius-md); color: var(--cc-text-dim); font-size: var(--text-sm); font-weight: var(--fw-medium); letter-spacing: 0; }
 .chat-workspace-head > .chat-sidebar-group-head:hover { color: var(--cc-text-dim); background: var(--fill-hover); }
 .chat-workspace-folder { flex: 0 0 16px; color: var(--cc-text-faint); }
@@ -6649,7 +6649,10 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .chat-reasoning-icon { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 18px; color: var(--cc-text-dim); }
 
 /* 工作区分组头（对照 Kimi WorkspaceHome）：名称 + 附加目录 + 操作按钮。 */
-.chat-workspace-head { display: flex; align-items: center; gap: var(--sp-6); }
+/* 不留 gap：除组头按钮外，子元素（悬停出的两枚操作钮、右键菜单的空壳 div）都是绝对定位或零宽，gap 只会让
+   组头按钮比会话行短 6px，悬停底色右缘离「+」只剩 2px（2026-12-06 用户实拍「+ 号旁边间距不对」）。
+   铺满后「+」离底色右缘 8px，与左边文件夹图标离左缘的 8px 对称。手机列表早已是 gap: 0。 */
+.chat-workspace-head { display: flex; align-items: center; gap: 0; }
 /* 名字单行、放不下打省略号：此前没设，侧栏窄时 demo-app 在连字符处折成两行（用户实拍）。
    组头按钮占满剩余宽度，各组的数字和行尾按钮才能上下对齐，不跟着名字长短错位。 */
 .chat-workspace-head > .chat-sidebar-group-head { flex: 1 1 auto; min-width: 0; }
