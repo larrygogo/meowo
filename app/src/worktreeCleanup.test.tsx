@@ -249,31 +249,20 @@ describe("会话管理页的批量清理", () => {
   });
 });
 
-describe("侧栏「已完成」页的批量清理（手机端也走这里）", () => {
-  it("已完成页有批量清理入口，结果显示在侧栏底部", async () => {
+describe("侧栏「已完成」页不放批量清理", () => {
+  it("已完成页没有「清理已合并 worktree」按钮（2026-12-06 用户要求去掉；批量清理只留在会话管理页）", async () => {
     const done = {
       session: { id: 5, cc_session_id: "cc-5", status: "ended", last_event_at: 1 },
       project_name: "meowo", task_title: "旧功能", connected: false, pending_review: null,
       cwd: "C:/w/meowo-old", provider: "claude", archived: true,
     } as unknown as LiveSession;
-    invoke.mockImplementation((command: string) => {
-      switch (command) {
-        case "get_live_sessions_page": return Promise.resolve([done]);
-        case "list_cleanable_worktrees": return Promise.resolve([{ sessionIds: [5], status: eligible }]);
-        case "get_session_admin_page": return Promise.resolve({ items: [], total: 0 });
-        case "confirm_dialog": return Promise.resolve(true);
-        case "remove_session_worktree": return Promise.resolve({ removed: true, blockers: [], branchDeleted: true });
-        default: return Promise.resolve();
-      }
-    });
+    invoke.mockImplementation((command: string) =>
+      Promise.resolve(command === "get_live_sessions_page" ? [done] : command === "get_session_admin_page" ? { items: [], total: 0 } : []));
     render(<ChatSidebar activeId={0} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
-    // 进行中页没有这个入口。
-    await screen.findByRole("tab", { name: "已完成" });
+    fireEvent.click(await screen.findByRole("tab", { name: "已完成" }));
+    await screen.findByText("旧功能");
     expect(screen.queryByRole("button", { name: "清理已合并 worktree" })).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: "已完成" }));
-    fireEvent.click(await screen.findByRole("button", { name: "清理已合并 worktree" }));
-    expect(await screen.findByText("删除了 1 个 worktree")).toBeTruthy();
-    expect(calls("remove_session_worktree")).toEqual([{ sessionId: 5, expectedPath: "C:/w/meowo-feat", confirmedPids: [] }]);
+    expect(calls("list_cleanable_worktrees")).toHaveLength(0);
   });
 });
 

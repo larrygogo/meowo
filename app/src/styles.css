@@ -4812,10 +4812,6 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 .chat-sidebar-error.is-undo .chat-sidebar-error-x { min-height: var(--btn-h-sm); padding: 0 var(--sp-6); background: transparent; color: var(--cc-text-faint); }
 .chat-sidebar-error.is-undo .chat-sidebar-error-x:hover { background: var(--fill-hover); color: var(--cc-text); }
 /* 「已完成」页顶部的批量清理入口：轻量文字按钮，不和会话条目抢视觉。 */
-.chat-sidebar-cleanbar { display: flex; justify-content: flex-end; padding: var(--sp-4) var(--sp-10) var(--sp-2); }
-.chat-sidebar-cleanbar button { border: 0; border-radius: var(--radius-sm); padding: var(--sp-2) var(--sp-8); background: transparent; color: var(--cc-text-faint); font-size: var(--text-xs); cursor: pointer; }
-.chat-sidebar-cleanbar button:hover:not(:disabled, [aria-disabled="true"]) { background: var(--fill-hover); color: var(--cc-text); }
-.chat-sidebar-cleanbar button:is(:disabled, [aria-disabled="true"]) { cursor: default; }
 .chat-scroll {
   flex: 1;
   overflow: auto;
@@ -7514,6 +7510,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
    + 可滚动正文。高度封顶可视区的 86%（--app-height 跟着键盘走），正文底部让出 home 横条。
    层级压过输入框、停靠栏与审批卡。 */
 .chat-sheet { position: fixed; inset: 0; z-index: var(--z-popup); display: flex; flex-direction: column; justify-content: flex-end; }
+.chat-sheet.is-above-modal { z-index: calc(var(--z-modal) + 1); }
 .chat-sheet-scrim { position: absolute; inset: 0; background: rgba(13, 17, 23, 0.45); animation: chat-sheet-fade var(--dur-slow) var(--ease-out); }
 .chat-sheet-panel { position: relative; display: flex; flex-direction: column; min-height: 0; max-height: calc(var(--app-height, 100dvh) * 0.86); border: var(--hairline) solid transparent; border-bottom: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--cc-panel-raised, var(--cc-bg)); box-shadow: var(--edge-float), var(--shadow-xl); color: var(--cc-text); animation: chat-sheet-rise var(--dur-slow) var(--ease-out); }
 .chat-sheet-grab { flex: none; align-self: center; position: relative; width: 56px; height: 18px; margin-top: 4px; padding: 0; border: 0; background: none; cursor: pointer; }

@@ -185,8 +185,9 @@ export function AgentNameButton({ provider, agents, avail, onPick }: {
 }
 
 /** 「浏览…」：底部面板里逐级下钻子目录，「用这个目录」选中当前这一级。 */
-export function DirBrowseSheet({ start, onPick, onClose }: {
+export function DirBrowseSheet({ start, onPick, onClose, aboveModal }: {
   start: string;
+  aboveModal?: boolean;
   onPick: (dir: string) => void;
   onClose: () => void;
 }) {
@@ -206,7 +207,7 @@ export function DirBrowseSheet({ start, onPick, onClose }: {
   }, []);
   const title = listing?.path ? baseName(listing.path) : t.newSession.drives;
   return (
-    <BottomSheet title={title} onClose={onClose}>
+    <BottomSheet title={title} onClose={onClose} aboveModal={aboveModal}>
       <div className="nsp-m-browse" data-testid="ns-dirbrowse">
         <div className="nsp-m-browse-head">
           <button type="button" className="nsp-m-browse-btn" disabled={!listing || listing.parent === null} onClick={() => void go(listing?.parent || undefined)}>

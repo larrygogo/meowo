@@ -33,11 +33,10 @@ import { isMac } from "../platform";
 import { RemoteSettings } from "../mobile/RemoteSettings";
 import { reconcileRows, sameRefs, type RowCache } from "../rowCache";
 import type { Dict } from "../i18n/zh";
-import { ArchivedWorktreePrompt, WorktreeRemoveButton, runBatchCleanup, type RemovalOutcome } from "../worktreeCleanup";
+import { ArchivedWorktreePrompt, WorktreeRemoveButton, type RemovalOutcome } from "../worktreeCleanup";
 import { Icon, type Glyph } from "../icons/Icon";
 import { icChevronsDownUp, icChevronsUpDown, icClock, icFilter, icFolderTree, icGrip, icMenu, icMinus, icPlusCircle, icSidebarLeft, icSliders } from "../icons/glyphs.chat";
 import { icCheck, icChevronDown, icFolder, icFolderOpen, icSearch, icSettings, icTerminal } from "../icons/glyphs";
-import { busyProps } from "../busyButton";
 import { canContinueHere, confirmContinueHere, splitExternalSessions } from "../externalSessions";
 import { FALLBACK_GRID } from "./chat/terminalGrid";
 
@@ -658,10 +657,6 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     const reason = error === undefined ? "" : formatBackendError(error, t.locale).trim();
     setActionError({ text, reason: reason || undefined, action });
   };
-  // 批量清理 worktree 的进行状态与结果（结果可能多行：失败项逐行列出）。S-5（2026-11-12）：原先 8s
-  // 自动收起，逐行的失败原因读不完；改为留到点「好」（与失败提示同一条规则）。
-  const [cleaning, setCleaning] = useState(false);
-  const [cleanResult, setCleanResult] = useState<string | null>(null);
 
   // 键盘动作之后把焦点放回列表里的某一行（S-2/S-3）：被操作的行卸载或重排后焦点会掉到 body，
   // 键盘用户只能从窗口顶上重新 Tab。下一拍按 data-session-id 找（与 keyboardMove 同法）；
@@ -1656,23 +1651,6 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
             {!search.trim() && !dirFilter && !archivedView && <SidebarEmptyNext newSessionActive={!!newSessionActive} t={t} />}
           </div>
         )}
-        {/* 已完成页顶部：批量清理已合并 worktree。手机端只有侧栏没有会话管理页，批量入口放在这里
-            两端都够得着（用户定：手机端同样提供）。 */}
-        {archivedView && !workspacesView && sessions !== null && sessions.length > 0 && (
-          <div className="chat-sidebar-cleanbar">
-            <button
-              type="button"
-              {...busyProps(cleaning, () => {
-                setCleaning(true);
-                void runBatchCleanup(t).then((text) => {
-                  setCleaning(false);
-                  if (text) setCleanResult(text);
-                  void loadRef.current("refresh");
-                });
-              })}
-            >{cleaning ? t.worktree.batchScanning : t.worktree.batch}</button>
-          </div>
-        )}
         {/* 外部会话分组放在最上面、默认收起成一行：列表滚到底会自动翻页，放在底部的话
             永远滑不到（2026-12-05 用户在手机上反馈）。 */}
         {/* 设置里没勾「显示外部终端的会话」时整组不出现；只有当前打开的那条外部会话照常露出，
@@ -1821,12 +1799,6 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
       )}
       {/* G-16：全侧栏唯一的读屏汇总播报源（视觉隐藏），取代每条会话一个 role=status。 */}
       <div className="chat-sidebar-sronly" role="status">{moveAnnounce || liveSummary}</div>
-      {cleanResult && !actionError && (
-        <div className="chat-sidebar-error is-undo is-multiline" role="status">
-          <span>{cleanResult}</span>
-          <button type="button" onClick={() => setCleanResult(null)}>{t.dialog.ok}</button>
-        </div>
-      )}
       {/* 归档后所在 worktree 能清理就提示（二期包 5，不自动删）。 */}
       {!actionError && <ArchivedWorktreePrompt t={t} className="chat-sidebar-error is-undo" />}
       {/* 动作失败/提示的唯一出口（S-5）：不计时消失，× 关闭或下一个动作时让位。 */}
