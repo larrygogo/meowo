@@ -349,7 +349,9 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     }
     return all.map((cwd) => {
       const name = folderName(cwd);
-      if ((counts.get(name) ?? 0) <= 1) return { value: cwd, label: name };
+      // 工作区只显示用户起的名字：它的上一级是 Meowo 的存放目录（workspaces），拿来消歧只会显示成
+      // 「workspaces/meowo」（2026-12-06 用户手机实拍，工作区和同名文件夹撞名）。撞名时由文件夹那边带前缀。
+      if (workspaceOf(cwd) || (counts.get(name) ?? 0) <= 1) return { value: cwd, label: name };
       const parent = parentSegment(cwd);
       return { value: cwd, label: parent ? `${parent}/${name}` : name };
     });
