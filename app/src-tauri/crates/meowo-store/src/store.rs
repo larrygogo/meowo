@@ -127,7 +127,7 @@ impl Drop for ImmediateTx<'_> {
     }
 }
 
-/// 「这条会话 Meowo 碰过」的痕迹（对 `sessions AS s` 的一行求值），v35 回填与启动补标共用。
+/// 「这条会话 Meowo 碰过」的痕迹（对 `sessions AS s` 的一行求值），启动补标用。
 /// 每一条都只会由 Meowo 自己写下：
 /// - launch_args 里有 `meowo.cleared` 以外的键：新建时选过启动选项、对话界面会话（meowo.ui）、
 ///   在 Meowo 里改过模型或模式。`meowo.cleared` 由 hook 的 /clear 写，外部终端里也会有，不算。
@@ -397,19 +397,18 @@ impl Store {
         Ok(())
     }
 
-    /// v35：补 created_in_meowo（老库还没有时）并把已有的每一行按 Meowo 痕迹重算，单事务。
+    /// v35：补 created_in_meowo（老库还没有时），并把升级前已有的每一行记为 1，单事务。
     ///
-    /// 口径（leader 关卡 B-20261206-old-sessions 选「按痕迹判断」）：升级前的会话没记过谁建的，
-    /// 有 [`CREATED_IN_MEOWO_TRACES`] 里任一痕迹的记 1，其余记 0（当外部会话，默认不显示；
-    /// 打开「显示外部会话」或在 Meowo 里重新打开就回来）。默认账号、默认选项在 Meowo 里建的终端
-    /// 会话没有痕迹，会被一并藏起来——这是 leader 接受的代价。
+    /// 口径（leader 关卡 B-20261206-old-sessions-2 选「旧会话全部照常显示」）：升级前的会话没记过
+    /// 谁建的，也分不清——默认账号、默认选项在 Meowo 里建的会话不留任何痕迹，和外部终端起的一样。
+    /// 按痕迹猜会把多数用户自己的旧会话藏掉，所以旧会话一律照常显示，只有升级之后新出现、没被
+    /// Meowo 打标的会话才算外部会话。
     ///
-    /// 不只是补列：v34 的开发版本曾把整库按「全部算 Meowo 的」回填过（含被单测误迁移的用户库），
-    /// 那批 1 要按这里的口径重算，否则升级后旧外部会话一条都藏不掉。
+    /// 不只是补列：v34 的开发版本已经加过列，之后旧版本二进制写进来的行是默认 0，同样要记成 1。
     ///
-    /// 只重算一次：user_version 要等整个 init 跑完才写，两个进程（App 与 hook 的 reporter）可能都看到
-    /// 旧版本、先后进来。先到的那个重算完、App 已经给新会话打了标，后到的再重算一遍就会把没痕迹的
-    /// 新标记抹回 0。所以「重算过」记在 meowo_meta 里，和重算本身在同一个 IMMEDIATE 事务里查和写。
+    /// 只做一次：user_version 要等整个 init 跑完才写，两个进程（App 与 hook 的 reporter）可能都看到
+    /// 旧版本、先后进来。先到的那个做完后，hook 已经把新出现的外部会话按 0 落库，后到的再做一遍就会
+    /// 把它们也记成 1。所以「做过」记在 meowo_meta 里，和回填本身在同一个 IMMEDIATE 事务里查和写。
     fn add_created_in_meowo(conn: &rusqlite::Connection) -> Result<(), StoreError> {
         let tx = ImmediateTx::begin(conn)?;
         if let Err(e) = tx.conn.execute(
@@ -436,12 +435,7 @@ impl Store {
             "INSERT INTO meowo_meta (key, value) VALUES ('created_in_meowo_backfill', 'v35')",
             [],
         )?;
-        tx.conn.execute(
-            &format!(
-                "UPDATE sessions AS s SET created_in_meowo = CASE WHEN {CREATED_IN_MEOWO_TRACES} THEN 1 ELSE 0 END"
-            ),
-            [],
-        )?;
+        tx.conn.execute("UPDATE sessions SET created_in_meowo = 1", [])?;
         tx.commit()
     }
 

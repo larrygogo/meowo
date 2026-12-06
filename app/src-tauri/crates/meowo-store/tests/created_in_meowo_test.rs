@@ -126,7 +126,7 @@ fn imported_history_is_external() {
 }
 
 /// 造一份「升级前」的库：各种痕迹各一条，再把它退回到 `version` 的形态。
-/// version = 33：没有 created_in_meowo 列；version = 34：列在、但被旧口径整库回填成 1。
+/// version = 33：没有 created_in_meowo 列；version = 34：列在，旧版本二进制后来写进的行是 0。
 fn old_db(db: &TempDb, version: i64) -> Vec<(&'static str, i64)> {
     let store = Store::open(&db.0).unwrap();
     let pid = store.upsert_project_by_root("/p", "p", 1).unwrap();
@@ -160,7 +160,11 @@ fn old_db(db: &TempDb, version: i64) -> Vec<(&'static str, i64)> {
     if version == 33 {
         conn.execute_batch("ALTER TABLE sessions DROP COLUMN created_in_meowo; PRAGMA user_version = 33;").unwrap();
     } else {
-        conn.execute_batch("UPDATE sessions SET created_in_meowo = 1; PRAGMA user_version = 34;").unwrap();
+        conn.execute_batch(
+            "UPDATE sessions SET created_in_meowo = CASE WHEN cc_session_id IN ('plain', 'imported') THEN 0 ELSE 1 END;
+             PRAGMA user_version = 34;",
+        )
+        .unwrap();
     }
     rows
 }
@@ -169,28 +173,23 @@ fn marked(store: &Store, rows: &[(&'static str, i64)]) -> Vec<&'static str> {
     rows.iter().filter(|(_, id)| store.created_in_meowo(*id).unwrap()).map(|(cc, _)| *cc).collect()
 }
 
-const WITH_TRACES: [&str; 7] = ["opts", "chat", "profile", "launched", "meowo-hookless", "old-seg", "new-seg"];
-
-/// 老库升级按痕迹回填（leader 关卡 B-20261206-old-sessions 选「按痕迹判断」）：有 Meowo 痕迹的记 1，
-/// 没痕迹的（plain、只有外部 /clear 留下的 meowo.cleared、导入的历史）记 0。
-/// v33（没有列）和 v34（列在、被旧口径整库记成 1，含被单测误迁移的库）升级结果一样。
+/// 老库升级（leader 关卡 B-20261206-old-sessions-2 选「旧会话全部照常显示」）：升级前已有的会话
+/// 不论有没有痕迹、是不是导入的，全部记 1，列表和升级前一样；升级之后新出现的外部会话才是 0。
+/// v33（没有列）和 v34（列在、部分行是 0）升级结果一样。
 #[test]
-fn migrate_backfills_created_in_meowo_by_traces() {
+fn migrate_keeps_every_existing_session_visible() {
     for version in [33, 34] {
         let db = TempDb::new(&format!("mig-v{version}"));
         let rows = old_db(&db, version);
+        let all: Vec<&str> = rows.iter().map(|(cc, _)| *cc).collect();
         let store = Store::open(&db.0).unwrap();
         assert_eq!(store.user_version().unwrap(), Store::CURRENT_USER_VERSION);
-        assert_eq!(marked(&store, &rows), WITH_TRACES, "从 v{version} 升级");
-        // 升级完成后不再重算：之后 Meowo 打的标留着，新的外部会话照旧是 0。
-        let plain = rows.iter().find(|(cc, _)| *cc == "plain").unwrap().1;
-        store.mark_created_in_meowo(plain).unwrap();
+        assert_eq!(marked(&store, &rows), all, "从 v{version} 升级");
         let pid = store.upsert_project_by_root("/p", "p", 1).unwrap();
         let (fresh, _) = store.start_session(pid, "fresh-outside", 50).unwrap();
         drop(store);
         let store = Store::open(&db.0).unwrap();
-        assert!(store.created_in_meowo(plain).unwrap(), "升级完成后再打开不重算");
-        assert!(!store.created_in_meowo(fresh).unwrap());
+        assert!(!store.created_in_meowo(fresh).unwrap(), "升级之后的外部会话再打开仍是 0");
     }
 }
 
@@ -234,18 +233,19 @@ fn verify_real_db_copy() {
     println!("hide:  all-tab {} totals {:?} cwds {}", ids(&hidden, "all").len(), hidden.live_sessions_totals().unwrap(), hidden.recent_cwds(500).unwrap().len());
 }
 
-/// 两个进程都看到旧版本、先后跑升级：后到的不能再重算，否则先到的那边刚打的、没痕迹的标会被抹回 0。
+/// 两个进程都看到旧版本、先后跑升级：后到的不能再回填，否则先到的那边做完之后 hook 落库的
+/// 外部会话会被一并记成 1。
 #[test]
 fn backfill_runs_once_even_if_version_is_still_old() {
     let db = TempDb::new("once");
-    let rows = old_db(&db, 33);
-    let plain = rows.iter().find(|(cc, _)| *cc == "plain").unwrap().1;
-    {
+    old_db(&db, 33);
+    let fresh = {
         let store = Store::open(&db.0).unwrap();
-        store.mark_created_in_meowo(plain).unwrap();
-    }
-    // 模拟「重算提交了、版本还没写」时另一个进程进来。
+        let pid = store.upsert_project_by_root("/p", "p", 1).unwrap();
+        store.start_session(pid, "fresh-outside", 50).unwrap().0
+    };
+    // 模拟「回填提交了、版本还没写」时另一个进程进来。
     rusqlite::Connection::open(&db.0).unwrap().execute_batch("PRAGMA user_version = 34;").unwrap();
     let store = Store::open(&db.0).unwrap();
-    assert!(store.created_in_meowo(plain).unwrap(), "第二次升级不重算");
+    assert!(!store.created_in_meowo(fresh).unwrap(), "第二次升级不回填");
 }
