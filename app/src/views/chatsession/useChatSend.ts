@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  cancelAcpTurn, promptQueueClaim, promptQueueEnqueue, promptQueueFinish, promptQueueRelease, promptQueueRetry,
+  cancelAcpTurn, promptQueueClaim, promptQueueEnqueue, promptQueueFinish, promptQueueList, promptQueueRelease, promptQueueRetry,
   reopenChatSession, sendAcpPrompt, type ChatHistory, type QueuedPromptDto,
 } from "../../api";
 import { formatBackendError } from "../../i18n/errors";
@@ -151,24 +151,46 @@ export function useChatSend({ sessionId, history, running, turnRunningRef, turnR
     }
   }, [interrupting, fail]);
 
-  // 中断并处理：停掉当前回合，排着的接着按先后发出。停止本会把排着的扣下（redteam-4 N6），这里用户要的
-  // 正是接着发，停完立刻放行；真正发出仍等回合停稳，由上面的自动续发接手。Kimi、Antigravity 这类走 ACP 的
-  // 回合中不收话（Kimi 2.9.0 包内 assertNoActiveTurn：another turn is already in progress），想立刻插话
-  // 只能先停再发，与终端模式的「中断并处理」同一做法。
+  // 中断并处理：停掉当前回合，排着的几条合成一句马上发出。Kimi、Antigravity 这类走 ACP 的回合中不收话
+  // （Kimi 2.9.0 包内 assertNoActiveTurn：another turn is already in progress），想立刻插话只能先停再发。
+  // 合成一句而不是逐条发：逐条发时刚按 Ctrl+Enter 的那句要等前面排着的整整跑完一轮（2026-12-06 dev 实测）；
+  // Kimi 自己的「ctrl-s 立即插入」也是把排着的一次性全部插进去（包内 steer(promptIds)）。
+  // 停止本会把排着的扣下（redteam-4 N6），这里用户要的正是接着发，停完立刻放行再全部领走；领取期间占住
+  // queueBusy，免得自动续发抢先领走一条单发。新回合排在被停的回合后面发出，由后端发送队列保证先后。
   const interruptAndRelease = useCallback(async () => {
-    if (interrupting) return;
+    if (interrupting || queueBusy) return;
     const sid = sessionRef.current;
     setInterrupting(true);
+    setQueueBusy(true);
+    const claimed: number[] = [];
+    let handedOff = false;
     try {
       await cancelAcpTurn(sid);
       await promptQueueRelease(sid);
+      const drafts = [];
+      for (const item of await promptQueueList(sid)) {
+        if (item.state !== "held") continue;
+        const current = await promptQueueClaim(sid, item.id);
+        if (!current) continue;
+        claimed.push(item.id);
+        drafts.push(current.draft);
+      }
+      if (claimed.length === 0) return;
+      handedOff = await send({
+        prompt: drafts.map((draft) => draft.prompt.trim()).filter(Boolean).join("\n\n"),
+        attachments: drafts.flatMap(queueAttachments),
+      }, claimed[0]);
     } catch (error) {
-      setInterrupting(false);
       if (sessionRef.current === sid) fail(error);
     } finally {
+      // 停止键的「正在中断」在这里收：新回合紧接着开跑，「回合停下」那一下前端常常赶不上，靠 running
+      // 变假来收会一直转圈、停止键点不动（2026-12-06 dev 实测）。
+      setInterrupting(false);
+      for (const id of claimed) await promptQueueFinish(sid, id, handedOff).catch(() => {});
+      setQueueBusy(false);
       await refreshQueue().catch(() => {});
     }
-  }, [interrupting, fail, refreshQueue]);
+  }, [interrupting, queueBusy, send, fail, refreshQueue]);
 
   /** 中断并发送（Ctrl+Enter）：这句先排到队尾，再中断并处理。返回 true 表示已交出去。 */
   const interruptAndSend = useCallback(async (draft: ChatDraft): Promise<boolean> => {
