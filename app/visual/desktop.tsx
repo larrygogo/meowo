@@ -20,7 +20,7 @@ import { reviewSceneMock } from "./reviewScene";
 import { makeSession } from "../src/demo/data";
 import { savePanel } from "../src/views/chat/panelTabs";
 import { SETTINGS_SECTION_KEY } from "../src/settingsNav";
-import { CHAT_SESSION_ID, dupWsMock, FIXED_NOW, flowStateItems, markReady, questionInput, scmMock, withAwayItems, withLongItems } from "./fixtures";
+import { CHAT_SESSION_ID, DUP_WS_HUB, dupWsMock, FIXED_NOW, flowStateItems, markReady, questionInput, scmMock, withAwayItems, withLongItems } from "./fixtures";
 import { qaFlowBoot, qaFlowMock } from "./qaFlow";
 import { tmsChatMock, tmsCommonMock, tmsProviderOf } from "./tmsFixtures";
 import type { ProviderUsage } from "../src/api";
@@ -161,6 +161,13 @@ async function boot(): Promise<React.ReactNode> {
       savePanel(CHAT_SESSION_ID, { tabs: [{ key: "diff", type: "diff" }, { key: "files", type: "files" }], active: scene === "panel-files" ? "files" : "diff", visible: true, expanded: q.get("max") === "1" });
     }
     setExtraMock((cmd, args) => {
+      // ?ws=dup：侧栏分「工作区 / 会话」两节——第一条会话挪进工作区 web-app，拍小节标题用。
+      const dup = dupWsMock(cmd, []);
+      if (dup !== undefined) return dup;
+      if (cmd === "get_live_sessions_page" && q.get("ws") === "dup") {
+        const list = chat(cmd) as { cwd: string | null }[];
+        return list.map((item, i) => (i === 0 ? { ...item, cwd: DUP_WS_HUB } : item));
+      }
       // ?usage=warn|limited|expired：对话页上下文卡片里「此对话使用的账号」的几种状态（照 Orca 对照用）。
       const usageCase = q.get("usage");
       // ?usage=multi：底部状态条的多账号面板，和 Orca 夹具（MeowoParity）同一套假数据：

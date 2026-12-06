@@ -892,12 +892,24 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     },
   });
   // 「会话」小节的全部折叠 / 展开（对照 Kimi）：全都折着时展开全部，否则折起全部。
-  const allGroupsFolded = !!groups && groups.length > 0 && groups.every((group) => folded.has(group.key));
-  const toggleAllFolded = () => setFolded(() => {
-    const next = new Set<string>(allGroupsFolded ? [] : (groups ?? []).map((group) => group.key));
+  // 传 section 时只管这一节（列表分「工作区 / 会话」两节时，按钮长在各自的小节标题上）。
+  type FoldScope = "workspace" | "folder" | undefined;
+  const foldScopeGroups = (scope: FoldScope) => (groups ?? []).filter((group) => !scope || group.section === scope);
+  const isScopeFolded = (scope: FoldScope, set: Set<string> = folded) => {
+    const scoped = foldScopeGroups(scope);
+    return scoped.length > 0 && scoped.every((group) => set.has(group.key));
+  };
+  const toggleScopeFolded = (scope: FoldScope) => setFolded((prev) => {
+    const unfold = isScopeFolded(scope, prev);
+    const next = new Set(prev);
+    for (const group of foldScopeGroups(scope)) { if (unfold) next.delete(group.key); else next.add(group.key); }
     localStorage.setItem(FOLDED_KEY, JSON.stringify([...next].filter(isDirGroupKey)));
     return next;
   });
+  // 至少有一个工作区分组时，列表分「工作区 / 会话」两节，各带小节标题；全是普通会话时只用顶上的「会话」标题。
+  const hasListSections = !workspacesView && !!groups?.some((group) => group.section === "workspace");
+  const allGroupsFolded = isScopeFolded(undefined);
+  const toggleAllFolded = () => toggleScopeFolded(undefined);
   // 拖拽的桶：同一分组 + 同为置顶 / 非置顶（理由见 sidebarDrag）。桶内顺序取组的全部条目
   // （含收起的未运行会话），落点邻居才和后端的全局顺序对得上。
   const dragBuckets = useMemo(() => {
@@ -1536,6 +1548,9 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
         />}
         </>;
         if (headerSlot) return createPortal(<div className="chat-sidebar-section">{sectionButtons}</div>, headerSlot);
+        // 列表里已分「工作区 / 会话」两节时，顶上这行「会话」和下面的小节标题重复（2026-12-06 用户：
+        // 「去掉第一个会话」），按钮改长在两个小节标题右侧。
+        if (hasListSections) return null;
         return (
           <div className="chat-sidebar-section">
             <span className="chat-sidebar-section-label">{workspacesView ? t.chat.sidebarWorkspaces : t.chat.sidebarTitle}</span>
@@ -1633,14 +1648,32 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                 || liveSessionTone(item) === "pending").length;
               // 小节标题：同时存在工作区与普通会话（或至少有一个工作区）时分两节标出；
               // 全是普通会话时上方已有「会话」标题，不再重复出一行「会话」。
-              const hasWorkspaceSection = renderedGroups.some((entry) => entry.group.section === "workspace");
               const section = group.section;
-              const sectionStart = hasWorkspaceSection && !!section && renderedGroups[index - 1]?.group.section !== section;
+              const sectionStart = hasListSections && !!section && renderedGroups[index - 1]?.group.section !== section;
+              const sectionFolded = isScopeFolded(section);
               return (
                 <Fragment key={group.key}>
                 {sectionStart && (
-                  <div className="chat-sidebar-list-section" role="heading" aria-level={3}>
-                    {section === "workspace" ? t.chat.sidebarWorkspaces : t.chat.sidebarSessionsSection}
+                  <div className="chat-sidebar-list-section">
+                    <span className="chat-sidebar-section-label" role="heading" aria-level={3}>
+                      {section === "workspace" ? t.chat.sidebarWorkspaces : t.chat.sidebarSessionsSection}
+                    </span>
+                    <button
+                      type="button"
+                      className="chat-sidebar-section-btn"
+                      aria-label={sectionFolded ? t.chat.sidebarUnfoldAll : t.chat.sidebarFoldAll}
+                      data-tip={sectionFolded ? t.chat.sidebarUnfoldAll : t.chat.sidebarFoldAll}
+                      onClick={() => toggleScopeFolded(section)}
+                    >
+                      <Icon glyph={sectionFolded ? icChevronsUpDown : icChevronsDownUp} size={14} />
+                    </button>
+                    <SidebarFilterMenu
+                      sortMode={sortMode}
+                      sortLabels={{ manual: t.chat.sortManual, recent: t.chat.sortRecent }}
+                      onSort={changeSortMode}
+                      onAdmin={onOpenAdmin}
+                      t={t}
+                    />
                   </div>
                 )}
                 <div
