@@ -25,6 +25,7 @@ import {
 import { normalizePath, pathKey, unquotePath } from "../paths";
 import { useAgentListRefresh } from "../useAgents";
 import { useTauriEvent } from "../hooks/useTauriEvent";
+import { useSettingsEffect } from "../hooks/useSettings";
 import { ACTIVE_PROFILE_CHANGED } from "./island/useIslandUsage";
 import { useLoginOperations } from "../hooks/useLoginOperations";
 import { useT, repairFailMessage } from "../i18n";
@@ -203,6 +204,19 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
         .then((s) => setProvider(s.default_agent))
         .catch(() => {});
     }
+    loadRecent();
+    reloadAgents();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在打开新建页时初始化一次；startProvider 是打开时带入的参数，之后不变
+  }, []);
+  // 「显示外部会话」切换后，最近文件夹的口径跟着变（后端只列 Meowo 会话用过的目录）：开着的新建页当场重拉。
+  const showExternalRef = useRef<boolean | undefined>(undefined);
+  useSettingsEffect((s) => {
+    const shown = s.show_external_sessions ?? false;
+    if (showExternalRef.current !== undefined && showExternalRef.current !== shown) loadRecent();
+    showExternalRef.current = shown;
+  });
+
+  function loadRecent() {
     // 固定的工作区由后端排在最前、占 limit 的名额：按固定个数放宽，最近用过的仍有 8 个。
     Promise.resolve()
       .then(() => getSettings())
@@ -229,9 +243,7 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
         if (list.length > 0) setCwd((current) => current || list[0]);
       })
       .catch(() => {});
-    reloadAgents();
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在打开新建页时初始化一次；startProvider 是打开时带入的参数，之后不变
-  }, []);
+  }
   // 装完一个 agent，这里的可选项就该多一个——不必关掉面板重开。
   useAgentListRefresh(reloadAgents);
   // 别处切了账号（手机远程、设置页）：开着的新建页要换上新账号名与登录态，否则会以为

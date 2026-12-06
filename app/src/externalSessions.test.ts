@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canContinueHere, isExternalSession, splitExternalSessions } from "./externalSessions";
+import { canContinueHere, isExternalSession } from "./externalSessions";
 
 const row = (id: number, extra: Partial<{ external: boolean; background: boolean; foreign: boolean; cwd_missing: boolean }> = {}) => ({
   id, background: false, foreign: false, cwd_missing: false, ...extra,
@@ -10,13 +10,6 @@ describe("externalSessions", () => {
     expect(isExternalSession({ external: true })).toBe(true);
     expect(isExternalSession({ external: false })).toBe(false);
     expect(isExternalSession({})).toBe(false);
-  });
-
-  it("拆分保持两边原有顺序", () => {
-    const items = [row(1), row(2, { external: true }), row(3), row(4, { external: true })];
-    const { local, external } = splitExternalSessions(items);
-    expect(local.map((item) => item.id)).toEqual([1, 3]);
-    expect(external.map((item) => item.id)).toEqual([2, 4]);
   });
 
   it("后台会话、外库会话、目录已删的外部会话不给「继续」", () => {

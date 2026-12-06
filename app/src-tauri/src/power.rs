@@ -21,7 +21,7 @@ pub(crate) fn spawn_keep_awake(app: tauri::AppHandle) {
             let mut awake = KeepAwake::default();
             loop {
                 let settings = crate::settings::load_settings();
-                let running = crate::session_query::live_counts_now(&app)
+                let running = crate::session_query::live_counts_now(&app, false)
                     .map(|counts| counts.running > 0)
                     // 统计失败（库暂不可用等）按「没在跑」处理：宁可放开让系统睡，也不无限期拦着。
                     .unwrap_or(false);

@@ -55,7 +55,10 @@ bridged_args!(GetLiveSessionsPageArgs {
     include_pending: Option<bool>,
     // 对话侧栏按创建时间排时才发（api.ts 只在 "created" 时带这个键）。
     #[serde(default)]
-    order: Option<String>
+    order: Option<String>,
+    // 不管设置「显示外部会话」，外部会话照样给（灵动岛折叠条：它归「外部终端的会话也提醒」管）。
+    #[serde(default)]
+    include_external: Option<bool>
 });
 
 bridged_args!(GetSessionAdminPageArgs {

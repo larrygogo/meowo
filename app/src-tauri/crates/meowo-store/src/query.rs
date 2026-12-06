@@ -160,6 +160,7 @@ const LIVE_SELECT: &str = "SELECT s.id, s.project_id, s.cc_session_id, s.status,
 /// `by_created`:按创建时间(started_at)倒序分页,游标的时间位也换成 started_at。对话侧栏
 /// 默认按创建时间排,只在已加载的一页里重排的话,新建但一直没动的会话可能根本不在
 /// 第一页(用户反馈列表顺序不对)。waiting tab 不受影响,它的语义就是等最久优先。
+#[allow(clippy::too_many_arguments)]
 fn build_live_sessions_sql(
     filter: Option<&str>,
     search: Option<&str>,
@@ -168,11 +169,16 @@ fn build_live_sessions_sql(
     before_id: Option<i64>,
     order: ListOrder,
     limit: usize,
+    // 只看在 Meowo 里建的会话（设置「显示外部会话」关着，见 Store::hiding_external）。
+    meowo_only: bool,
 ) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value;
 
     let mut conditions: Vec<String> = Vec::new();
     let mut params: Vec<Value> = Vec::new();
+    if meowo_only {
+        conditions.push(crate::store::MEOWO_ONLY_SQL.into());
+    }
 
     // superseded_by IS NULL：被跨 provider 切换接替的旧段从所有 tab 折叠隐藏
     // （链尾代表整条链；回看走 get_chat_history 按 id 直取，不受影响）。
@@ -342,7 +348,7 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<LiveSession>, StoreError> {
         let (sql, params) =
-            build_live_sessions_sql(filter, search, cwd, before_key, before_id, order, limit);
+            build_live_sessions_sql(filter, search, cwd, before_key, before_id, order, limit, self.hide_external);
         self.run_live_query(&sql, &params)
     }
 
@@ -353,6 +359,7 @@ impl Store {
         use rusqlite::types::Value;
         let mut conditions: Vec<String> = vec![
             "s.superseded_by IS NULL".into(),
+            self.meowo_only_sql().into(),
             "NOT (COALESCE(TRIM(t.title), '') IN ('', '(未命名会话)') AND COALESCE(TRIM(s.last_user_text), '') = '')".into(),
             "LOWER(COALESCE(t.title, '')) != 'ping'".into(),
         ];
@@ -616,14 +623,15 @@ impl Store {
         const SQL: &str = "SELECT COUNT(*), COALESCE(SUM(s.archived = 1), 0)
              FROM sessions s
              LEFT JOIN tasks t ON t.id = (SELECT MAX(t2.id) FROM tasks t2 WHERE t2.session_id = s.id)
-             WHERE s.superseded_by IS NULL AND NOT (
+             WHERE s.superseded_by IS NULL AND {meowo_only} AND NOT (
                  LOWER(TRIM(COALESCE(t.title, ''))) = 'ping'
                  OR (s.status = 'ended'
                      AND TRIM(COALESCE(t.title, '')) IN ('', '(未命名会话)')
                      AND NOT EXISTS (SELECT 1 FROM todos td WHERE td.task_id = t.id)))";
+        let sql = SQL.replace("{meowo_only}", self.meowo_only_sql());
         let (total, archived) = self
             .conn
-            .query_row(SQL, [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            .query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok((total, archived))
     }
 
@@ -644,11 +652,12 @@ impl Store {
                  FROM sessions s
                  LEFT JOIN tasks t ON t.id = (SELECT MAX(t2.id) FROM tasks t2 WHERE t2.session_id = s.id)
                  WHERE s.cc_session_id IN ({placeholders})
-                   AND s.superseded_by IS NULL AND NOT (
+                   AND s.superseded_by IS NULL AND {meowo_only} AND NOT (
                      LOWER(TRIM(COALESCE(t.title, ''))) = 'ping'
                      OR (s.status = 'ended'
                          AND TRIM(COALESCE(t.title, '')) IN ('', '(未命名会话)')
-                         AND NOT EXISTS (SELECT 1 FROM todos td WHERE td.task_id = t.id)))"
+                         AND NOT EXISTS (SELECT 1 FROM todos td WHERE td.task_id = t.id)))",
+                meowo_only = self.meowo_only_sql()
             );
             let (n, a): (i64, i64) = self.conn.query_row(
                 &sql,
@@ -677,14 +686,15 @@ impl Store {
     /// ping（健康探测）会话即便连着也不会出现在列表里（enrich 无条件丢弃），这里同样
     /// 剔除，否则 running/waiting 角标会数出一条用户在列表里找不到的会话。
     pub fn live_count_candidates(&self) -> Result<Vec<LiveCandidate>, StoreError> {
-        let mut st = self.conn.prepare(
+        let mut st = self.conn.prepare(&format!(
             "SELECT s.id, s.status, s.pending_review, s.pid, s.last_event_at,
                     s.cc_session_id, s.provider, s.cwd FROM sessions s
              LEFT JOIN tasks t ON t.id = (SELECT MAX(t2.id) FROM tasks t2 WHERE t2.session_id = s.id)
-             WHERE s.archived = 0 AND s.status != 'ended' AND s.superseded_by IS NULL
+             WHERE s.archived = 0 AND s.status != 'ended' AND s.superseded_by IS NULL AND {}
                AND (s.status IN ('running','waiting') OR s.pending_review IS NOT NULL)
                AND LOWER(TRIM(COALESCE(t.title, ''))) != 'ping'",
-        )?;
+            self.meowo_only_sql()
+        ))?;
         let rows = st.query_map([], |r| {
             Ok(LiveCandidate {
                 id: r.get(0)?,
@@ -788,7 +798,7 @@ mod tests {
     /// 对**真正执行的那条 SQL**取查询计划。用 `build_live_sessions_sql` 而非抄写的
     /// 字面量:谓词一旦改写到用不上索引,这里立刻红,而不是等大库上用户报「越滚越卡」。
     fn plan(store: &Store, filter: &str, search: Option<&str>) -> String {
-        let (sql, params) = build_live_sessions_sql(Some(filter), search, None, None, None, super::ListOrder::Activity, 50);
+        let (sql, params) = build_live_sessions_sql(Some(filter), search, None, None, None, super::ListOrder::Activity, 50, false);
         let mut stmt = store
             .conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -827,7 +837,7 @@ mod tests {
     fn paging_cursor_keeps_the_index_order() {
         let store = Store::open_in_memory().unwrap();
         let (sql, params) =
-            build_live_sessions_sql(Some("all"), None, None, Some(1_700_000_000), Some(42), super::ListOrder::Activity, 50);
+            build_live_sessions_sql(Some("all"), None, None, Some(1_700_000_000), Some(42), super::ListOrder::Activity, 50, false);
         let mut stmt = store
             .conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))

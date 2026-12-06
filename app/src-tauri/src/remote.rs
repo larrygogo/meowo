@@ -1062,6 +1062,7 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
                     a.include_foreign,
                     a.include_pending,
                     a.order,
+                    a.include_external,
                 )
                 .await,
             )

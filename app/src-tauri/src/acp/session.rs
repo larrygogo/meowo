@@ -899,6 +899,8 @@ pub(super) fn create_row(provider: &str, cwd: &str, acp_id: &str, pid: u32) -> R
     let (sid, _) = store
         .start_session(project, acp_id, now)
         .map_err(|e| e.to_string())?;
+    // 对话界面新建（含 /clear、/fork 出来的新段）：算 Meowo 建的，「显示外部会话」关着时照常显示。
+    store.mark_created_in_meowo(sid).map_err(|e| e.to_string())?;
     store.set_session_provider(sid, provider).map_err(|e| e.to_string())?;
     store.set_session_cwd(sid, cwd, now).map_err(|e| e.to_string())?;
     // 写 pid：没有它，存活判定看不到这条会话，reaper 两分钟后就把它收尾成「已结束」。

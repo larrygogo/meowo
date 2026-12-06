@@ -162,8 +162,10 @@ export function App() {
   const loadStrip = useCallback(() => {
     Promise.all([
       // includeForeign:折叠条与主列表同视野——dev 构建下安装版的连接中会话也计入。
-      getLiveSessionsPage("running", null, null, 200, null, true),
-      getLiveSessionsPage("waiting", null, null, 200, null, true),
+      // includeExternal：外部会话上不上岛只看「外部终端的会话也提醒」（下面按 external 过滤），
+      // 与列表的「显示外部会话」无关——后端默认会按后者把它们整个滤掉。
+      getLiveSessionsPage("running", null, null, 200, null, true, false, "activity", true),
+      getLiveSessionsPage("waiting", null, null, 200, null, true, false, "activity", true),
     ])
       .then(([r, w]) => {
         const map = new Map<number, Item>();

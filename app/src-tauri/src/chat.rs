@@ -1404,7 +1404,8 @@ fn search_transcripts_blocking(
     if needle.is_empty() {
         return Ok(Vec::new());
     }
-    let store = super::open_store(db_path)?;
+    // 与列表同一口径：「显示外部会话」关着时搜不到外部会话（搜到了也点不开列表里的那一行）。
+    let store = super::open_store(db_path)?.hiding_external(super::session_query::list_hides_external());
     // 活跃与已归档各取一批(用户找旧对话时它多半已被收纳),合并后按活跃序截断。
     let mut sessions = Vec::new();
     for filter in ["all", "archived"] {

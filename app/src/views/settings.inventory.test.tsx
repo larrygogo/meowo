@@ -111,8 +111,6 @@ const ITEMS: Item[] = [
     { before: `通用 · 通知 · 通知这些事 · ${k[kind]}`, field: "notify_kinds", sec: "notify", label: k[kind], toggle: `${zh.settings.notifyColSystem} · ${k[kind]}` })),
   { before: "通用 · 通知 · 通知提示音", field: "notification_sound", sec: "notify", label: zh.settings.notifySound, toggle: zh.settings.notifySound },
   { before: "通用 · 通知 · 任务栏提醒", field: "attention_flash_enabled", sec: "notify", label: zh.settings.attentionFlash, toggle: zh.settings.attentionFlash },
-  // 2026-12-05 新增（改前没有这一项），一并纳入盘点，防止后续重组时丢掉。
-  { before: "通用 · 通知 · 会话列表显示外部终端的会话", field: "show_external_sessions", sec: "notify", label: zh.settings.showExternal, toggle: zh.settings.showExternal },
   { before: "通用 · 通知 · 外部终端的会话也提醒", field: "notify_external_sessions", sec: "notify", label: zh.settings.notifyExternal, toggle: zh.settings.notifyExternal },
   // ── 改前「会话」 ──
   { before: "会话 · 默认 Agent", field: "default_agent", sec: "sessions", label: zh.settings.defaultAgent },
@@ -122,6 +120,8 @@ const ITEMS: Item[] = [
   { before: "会话 · 默认终端", field: "resume_terminal", sec: "sessions", label: zh.settings.resumeTerm },
   { before: "会话 · 会话列表 · 会话菜单", field: "card_menu_mode", sec: "sessions", label: zh.settings.cardMenu },
   { before: "会话 · 已完成会话 · 在会话管理中查看", field: "动作 open_session_admin", sec: "sessions", label: zh.settings.archivedSessions },
+  // 2026-12-05 新增于 通知；2026-12-06 挪到 会话 › 列表（它管列表显示，不管提醒）。
+  { before: "通用 · 通知 · 会话列表显示外部终端的会话", field: "show_external_sessions", sec: "sessions", label: zh.settings.showExternal, toggle: zh.settings.showExternal },
   // ── 改前「外观」 ──
   { before: "外观 · 外观模式", field: "theme", sec: "appearance", label: zh.settings.theme },
   { before: "外观 · 界面缩放", field: "ui_scale", sec: "appearance", label: zh.settings.fontSize },

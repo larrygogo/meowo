@@ -4021,6 +4021,24 @@ impl PtyBroker {
         crate::browser_agent::reassign_panels(temp_id, real_id);
         // 认领前排进临时 id 的切模型 / 模式跟到真实 id（做空 N5：否则没人再取它）。
         crate::session_settings::migrate_queued(temp_id, real_id);
+        // 首次认领 = 这条会话是 Meowo 新建的（新建、分叉、复制到另一 agent、改选项重开、基础档都经这里）。
+        // hook 落库时只知道「来源已知」，不记这一笔的话「显示外部会话」关着时它会被当成外部会话藏掉，
+        // 之后也没有别的路径补回来：库忙（锁超时）时隔一会儿再试，最多三次；仍失败只记日志，认领本身
+        // 已经成功。先打标、再撤占位卡，免得重试期间占位已撤、真行还没打标，两张卡都看不到。
+        let mut marked = Err(String::new());
+        for attempt in 0..3 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            marked = crate::open_store(&crate::db_path())
+                .and_then(|store| store.mark_created_in_meowo(real_id).map_err(|e| e.to_string()));
+            if marked.is_ok() {
+                break;
+            }
+        }
+        if let Err(e) = marked {
+            eprintln!("记录 Meowo 新建标记失败（会话 {real_id}）: {e}");
+        }
         // 占位卡使命达成：真实会话行已由 hook 落库（先于 claim），看板下一次刷新用真实卡
         // 顶替——元数据此刻摘除，占位与真卡不会同屏并存（前端另有 provider/cwd 对账兜底）。
         if let Ok(mut map) = self.attach.pending_launches.lock() {
