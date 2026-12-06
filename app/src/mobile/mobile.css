@@ -1372,6 +1372,8 @@ body.remote-ui .chat-window.is-remote-compact .chat-form:has(:is(input, textarea
 .nsp-m-chip.is-current { padding-right: 10px; }
 .nsp-m-chip.is-current > span { max-width: 40vw; overflow: hidden; text-overflow: ellipsis; }
 .nsp-m-chip:not(.is-current) > span { max-width: 28vw; overflow: hidden; text-overflow: ellipsis; }
+/* 同名消歧的灰色小字（「工作区」或上一级目录），跟在名字后面，比名字小一号。 */
+.nsp-m-chip > .nsp-m-chip-hint { margin-left: -2px; color: var(--cc-text-faint); font-size: 13px; }
 /* 全部工作区面板：分节小标题 + 名字下一行路径（同名目录靠路径分）。 */
 .nsp-m-ws-section { padding: 12px 12px 4px; color: var(--cc-text-faint); font-size: 13px; }
 /* 「新建工作区 / 浏览其他目录」：BottomSheet 的 footer，在滚动区外面钉住面板底（原先 sticky 在滚动区里，

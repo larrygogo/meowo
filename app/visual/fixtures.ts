@@ -451,3 +451,24 @@ export const groupedGitBadges = [
   { cwd: "C:/dev/meowo", additions: 0, deletions: 0, files: 1 },
   { cwd: "C:/dev/reverse-bot-gui", additions: 5459, deletions: 154, files: 37 },
 ];
+
+/// ?ws=dup：一个与文件夹 web-app 同名的工作区（新建工作区默认取第一个文件夹的名字，同名是常态）。
+/// 新建会话页（桌面下拉、手机快捷项 / 全部面板）靠图标和灰色小字把两者分开，拍图验证用。
+export const DUP_WS_HUB = "C:\\Users\\demo\\.meowo\\workspaces\\web-app-1a2b3c";
+export const DUP_WORKSPACES = [{
+  hub: DUP_WS_HUB,
+  name: "web-app",
+  dirs: [
+    { path: "C:\\Users\\demo\\workspace\\web-app", exists: true, isGit: true },
+    { path: "C:\\Users\\demo\\workspace\\billing-service", exists: true, isGit: true },
+  ],
+  createdAt: FIXED_NOW,
+  hidden: false,
+}];
+/** ?ws=dup 时的工作区名册与最近目录（工作区排最前，后面接原有的最近目录）。 */
+export function dupWsMock(cmd: string, recent: readonly string[]): unknown {
+  if (new URLSearchParams(location.search).get("ws") !== "dup") return undefined;
+  if (cmd === "workspace_list") return DUP_WORKSPACES;
+  if (cmd === "recent_cwds") return [DUP_WS_HUB, ...recent];
+  return undefined;
+}

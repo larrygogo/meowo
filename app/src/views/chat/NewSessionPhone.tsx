@@ -1,11 +1,11 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { type AgentId, type AgentDescriptor, type DirListing, agentName, listSubdirectories } from "../../api";
-import { folderName, normalizePath, pathKey, tildePath, unquotePath } from "../../paths";
+import { folderName, normalizePath, parentSegment, pathKey, tildePath, unquotePath } from "../../paths";
 import { useWorkspaces, workspaceOf } from "../../workspaces";
 import { formatBackendError } from "../../i18n/errors";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
-import { icCheck, icChevronDown, icFolder } from "../../icons/glyphs";
+import { icCheck, icChevronDown, icFolder, icFolders } from "../../icons/glyphs";
 import { icFolderPlus } from "../../icons/glyphs.chat";
 import { BottomSheet } from "./BottomSheet";
 import { AgentAppIcon } from "./AgentAppIcon";
@@ -33,10 +33,23 @@ export function ProjectChips({ cwd, dirs, pinned, disabled, onPick, onOpenAll }:
   onOpenAll: () => void;
 }) {
   const t = useT();
+  // 名册变了要重渲染（工作区名字、同名判断）。
+  useWorkspaces();
   const current = cwd.trim() ? pathKey(cwd) : null;
   const pinnedKeys = new Set(pinned.map(pathKey));
   const others = dirs.filter((dir) => pathKey(dir) !== current);
   const quick = [...others.filter((dir) => pinnedKeys.has(pathKey(dir))), ...others.filter((dir) => !pinnedKeys.has(pathKey(dir)))].slice(0, QUICK_CHIPS);
+  // 同名消歧：工作区常与它的主文件夹同名（新建时默认取第一个文件夹的名字），一排里并排两个「meowo」分不出。
+  // 只有这一排里撞名时才补一段灰色小字：工作区与文件夹撞名就标「工作区」「文件夹」；两个文件夹撞名才写上一级
+  // 目录（同侧栏目录下拉的消歧）。不拿上一级目录去区分工作区和文件夹：常见的上一级就叫 workspace，读着像「工作区」。
+  const shown = [...(current ? [cwd] : []), ...quick];
+  const hintOf = (dir: string) => {
+    const same = shown.filter((other) => baseName(other) === baseName(dir));
+    if (same.length < 2) return null;
+    if (workspaceOf(dir)) return t.newSession.workspaceTag;
+    return same.some((other) => workspaceOf(other)) ? t.newSession.folderTag : parentSegment(dir) || null;
+  };
+  const currentWs = current ? workspaceOf(cwd) : null;
   return (
     <div className="nsp-m-projects" role="group" aria-label={t.newSession.dir}>
       <button
@@ -47,13 +60,14 @@ export function ProjectChips({ cwd, dirs, pinned, disabled, onPick, onOpenAll }:
         disabled={disabled}
         onClick={onOpenAll}
       >
-        <Icon glyph={icFolder} size={16} />
+        <Icon glyph={currentWs ? icFolders : icFolder} size={16} />
         <span>{current ? baseName(cwd) : t.newSession.chooseWorkspace}</span>
         <Icon glyph={icChevronDown} size={16} />
       </button>
       {quick.map((dir) => (
         <button key={dir} type="button" className="nsp-m-chip" disabled={disabled} onClick={() => onPick(dir)}>
           <span>{baseName(dir)}</span>
+          {hintOf(dir) && <span className="nsp-m-chip-hint">{hintOf(dir)}</span>}
         </button>
       ))}
     </div>
@@ -97,7 +111,7 @@ export function WorkspaceSheet({ cwd, dirs, pinned, onPick, onBrowse, onCreate, 
         className={"chat-model-item" + (active ? " is-active" : "")}
         onClick={() => { onClose(); if (!active) onPick(dir); }}
       >
-        <span className="chat-model-icon" aria-hidden="true"><Icon glyph={icFolder} size={16} /></span>
+        <span className="chat-model-icon" aria-hidden="true"><Icon glyph={virtual ? icFolders : icFolder} size={16} /></span>
         <span className="chat-model-item-text">
           <span className="chat-model-item-name">{baseName(dir)}</span>
           {virtual

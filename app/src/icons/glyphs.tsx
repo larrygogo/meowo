@@ -16,6 +16,9 @@ export const icBell: Glyph = { body: <><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H
 export const icDownload: Glyph = { body: <><path d="M12 4v11" /><path d="M7 10l5 5 5-5" /><path d="M5 20h14" /></> };
 export const icExclamation: Glyph = { body: <path d="M12 7v6M12 16.5v.1" /> };
 export const icFolder: Glyph = { body: <path d="M3.5 7v10a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2V9.5a2 2 0 0 0-2-2h-6l-2-2.5h-5a2 2 0 0 0-2 2z" /> };
+/** 叠在一起的两个文件夹：Meowo 里建的工作区（挂多个文件夹），与单个文件夹区分（对照 VS Code 多根工作区、
+ *  Lucide folders）。工作区常与它的主文件夹同名（新建时默认取第一个文件夹的名字），只看名字分不出。 */
+export const icFolders: Glyph = { body: <><path d="M7 6v8.5a1.5 1.5 0 0 0 1.5 1.5H20a1.5 1.5 0 0 0 1.5-1.5v-6A1.5 1.5 0 0 0 20 7h-5.5l-1.7-2.5H8.5A1.5 1.5 0 0 0 7 6z" /><path d="M3.5 8.5V18a2 2 0 0 0 2 2H17" /></> };
 export const icFolderOpen: Glyph = { body: <path d="M3.5 17V7a2 2 0 0 1 2-2h5l2 2.5h6a2 2 0 0 1 2 2V11M3.5 17l2.2-5.2a1.5 1.5 0 0 1 1.4-.9H20a1 1 0 0 1 .9 1.4L18.6 18a1.5 1.5 0 0 1-1.4 1H5.5a2 2 0 0 1-2-2z" /> };
 export const icGlobe: Glyph = { body: <><circle cx="12" cy="12" r="9" /><line x1="3" y1="12" x2="21" y2="12" /><path d="M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18z" /></> };
 export const icHand: Glyph = { body: <><path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2" /><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2" /><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8" /><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" /></> };
