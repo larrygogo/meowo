@@ -4681,13 +4681,22 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 /* 会话列表里「工作区 / 会话」两节的小标题（2026-12-06 用户：默认分成两组）。 */
 .chat-sidebar-list-section { display: flex; align-items: center; gap: 2px; padding: var(--sp-6) var(--sp-8) 0 var(--sp-10); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); user-select: none; }
 .chat-sidebar-section-label { display: flex; align-items: center; min-height: var(--btn-h-sm); flex: 1; min-width: 0; color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); user-select: none; }
-/* 小节标题即整节开关：文字照旧淡色，按钮不占额外宽度；箭头平时藏着，悬停或已收起时露出（对照 VS Code 侧栏分节）。 */
-.chat-sidebar-section-toggle { display: inline-flex; align-items: center; gap: var(--sp-4); height: var(--btn-h-sm); margin-left: calc(-1 * var(--sp-4)); padding: 0 var(--sp-4); border: 0; border-radius: var(--radius-sm); color: inherit; background: transparent; font: inherit; cursor: pointer; }
-.chat-sidebar-section-toggle:hover { color: var(--cc-text); background: var(--fill-hover); }
-.chat-sidebar-section-chev { opacity: 0; transition: opacity var(--dur-fast) var(--ease-in-out), transform var(--dur-fast) var(--ease-in-out); }
-.chat-sidebar-section-toggle:hover .chat-sidebar-section-chev, .chat-sidebar-section-toggle:focus-visible .chat-sidebar-section-chev, .is-collapsed .chat-sidebar-section-chev { opacity: 1; }
-.is-collapsed .chat-sidebar-section-chev { transform: rotate(-90deg); }
-.chat-sidebar-list-section .chat-sidebar-section-label .chat-sidebar-dot { margin-left: var(--sp-6); }
+/* 分节标题照 Orca：标题区整块是收起整节的按钮（盖在下面、透明），箭头常驻在标题左边、收起转向右，
+   悬停只亮箭头那一格；标题后的「全部折叠」等按钮浮在它上面照常可点。 */
+.chat-sidebar-list-section .chat-sidebar-section-label { position: relative; gap: var(--sp-2); }
+.chat-sidebar-section-fold { position: absolute; inset: 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; cursor: pointer; }
+.chat-sidebar-section-fold:focus-visible { outline: none; }
+:root[data-im="kbd"] .chat-sidebar-section-fold:focus-visible { box-shadow: var(--focus-ring); }
+.chat-sidebar-section-chev { position: relative; pointer-events: none; width: 20px; height: 20px; flex: none; display: grid; place-items: center; margin-left: calc(-1 * var(--sp-4)); border-radius: var(--radius-sm); color: var(--cc-text-faint); transition: background var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out); }
+.chat-sidebar-section-chev svg { transition: transform var(--dur-fast) var(--ease-in-out); }
+.chat-sidebar-section-fold:hover + .chat-sidebar-section-chev { color: var(--cc-text); background: var(--fill-hover); }
+.is-collapsed .chat-sidebar-section-chev svg { transform: rotate(-90deg); }
+.chat-sidebar-section-title { position: relative; pointer-events: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-sidebar-list-section .chat-sidebar-section-label > .chat-sidebar-section-btn { position: relative; }
+.chat-sidebar-list-section .chat-sidebar-section-label > .chat-sidebar-dot { position: relative; pointer-events: none; margin-left: var(--sp-4); }
+@media (prefers-reduced-motion: reduce) { .chat-sidebar-section-chev, .chat-sidebar-section-chev svg { transition: none; } }
+/* 整节收合的视图过渡（照 Orca，时长取最接近它 180ms 的 --dur-base）：只作用在侧栏列表这一块。 */
+.chat-sidebar-list::view-transition-group(*) { animation-duration: var(--dur-base); animation-timing-function: var(--ease-out); }
 .chat-sidebar-section-btn,
 .chat-sidebar-section .chat-sidebar-filter,
 .chat-sidebar-list-section .chat-sidebar-filter { width: 24px; height: 24px; flex: 0 0 auto; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm); color: var(--cc-text-faint); background: transparent; cursor: pointer; }

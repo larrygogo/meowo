@@ -485,7 +485,7 @@ describe("ChatSidebar", () => {
     });
     const { unmount } = render(<ChatSidebar activeId={0} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
     await screen.findByRole("button", { name: /工作区里的/ });
-    const toggle = screen.getByRole("button", { name: "会话", expanded: true });
+    const toggle = screen.getByRole("button", { name: "收起会话", expanded: true });
     fireEvent.click(toggle);
     // 整节只剩标题：组头和会话都不画，「全部折叠」也收掉；工作区一节不受影响。
     expect(screen.queryByRole("button", { name: /散活一/ })).toBeNull();
@@ -505,7 +505,7 @@ describe("ChatSidebar", () => {
     // 切到收起节里的会话：所在的节展开一次，自己看得见。
     render(<ChatSidebar activeId={3} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
     expect(await screen.findByRole("button", { name: /散活二/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "会话", expanded: true })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "收起会话", expanded: true })).toBeTruthy();
   });
 
   it("分组:组序由已有排序派生,组头汇总最强状态,可折叠并记住,当前组切入时展开一次", async () => {

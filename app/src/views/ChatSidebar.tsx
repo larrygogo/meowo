@@ -1,5 +1,5 @@
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type UIEvent } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { onSidebarAgentFilter, takePendingSidebarAgentFilter, type SidebarAgentFilter } from "./chat/sidebarAgentFilter";
 import { invoke } from "@tauri-apps/api/core";
 import { dropNeighbors, moveNextTo, orderKey, sidebarDirGroups, usePointerReorder, useSessionDrag, type DirGroup as SidebarDirGroup } from "./sidebarDrag";
@@ -49,6 +49,15 @@ const DIR_LIMIT = 24;
 
 const SORT_MODE_KEY = SIDEBAR_SORT_MODE_KEY;
 const FOLDED_KEY = "meowo-chat-sidebar-folded-dirs";
+/** 整节收起 / 展开的收合动画（照 Orca sidebar-section-fold）：只在列表容器上做元素级视图过渡，
+ *  不冻住整个窗口；不支持（旧 WebView）、窗口在后台或开了「减少动态效果」时直接切换。 */
+function animateSectionFold(list: HTMLElement | null, toggle: () => void) {
+  const scoped = list as (HTMLElement & { startViewTransition?: (update: () => void) => { ready: Promise<void> } }) | null;
+  const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!scoped?.startViewTransition || document.hidden || reduced) { toggle(); return; }
+  scoped.startViewTransition(() => flushSync(toggle)).ready.catch(() => {});
+}
+
 /** 整节收起的小节（「工作区」「会话」）。与组的折叠分开存：节收起后组各自的折叠状态原样保留。 */
 const FOLDED_SECTIONS_KEY = "meowo-chat-sidebar-folded-sections";
 type ListSection = "workspace" | "folder";
@@ -1716,30 +1725,32 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                 <Fragment key={group.key}>
                 {sectionStart && (
                   <div className={"chat-sidebar-list-section" + (sectionHidden ? " is-collapsed" : "")}>
-                    {/* 标题本身就是整节的开关（对照 VS Code / Slack 侧栏分节）：小箭头平时淡、悬停和收起时显出来。 */}
+                    {/* 照 Orca 的分节标题（SidebarSectionHeader）：箭头常驻在标题左边，收起时转向右；标题区整块是收起整节的
+                        按钮，没有底色块，悬停只亮箭头那一格；「全部折叠」紧跟标题，整节收起时藏起来（2026-12-06 用户：参考 Orca）。 */}
                     <span className="chat-sidebar-section-label" role="heading" aria-level={3}>
                       <button
                         type="button"
-                        className="chat-sidebar-section-toggle"
+                        className="chat-sidebar-section-fold"
+                        aria-label={sectionHidden ? t.chat.sidebarSectionExpand(sectionName) : t.chat.sidebarSectionCollapse(sectionName)}
                         aria-expanded={!sectionHidden}
                         data-tip={sectionHidden ? t.chat.sidebarSectionExpand(sectionName) : t.chat.sidebarSectionCollapse(sectionName)}
-                        onClick={() => toggleSection(section)}
+                        // 鼠标点完不留焦点（Orca 同款）：不然移开后标题还亮着。
+                        onClick={(event) => { animateSectionFold(listRef.current, () => toggleSection(section)); if (event.detail > 0) event.currentTarget.blur(); }}
+                      />
+                      <span className="chat-sidebar-section-chev" aria-hidden="true"><Icon glyph={icChevronDown} size={14} /></span>
+                      <span className="chat-sidebar-section-title">{sectionName}</span>
+                      {!sectionHidden && <button
+                        type="button"
+                        className="chat-sidebar-section-btn"
+                        aria-label={sectionFolded ? t.chat.sidebarUnfoldAll : t.chat.sidebarFoldAll}
+                        data-tip={sectionFolded ? t.chat.sidebarUnfoldAll : t.chat.sidebarFoldAll}
+                        onClick={() => toggleScopeFolded(section)}
                       >
-                        <span>{sectionName}</span>
-                        <Icon glyph={icChevronDown} size={12} className="chat-sidebar-section-chev" />
-                      </button>
+                        <Icon glyph={sectionFolded ? icChevronsUpDown : icChevronsDownUp} size={14} />
+                      </button>}
                       {/* 收起后这一节只剩标题：节里有要你处理的、在跑的、没看的，标题上留一个汇总点，「收起即失明」不行。 */}
                       {sectionHidden && summaryDot(groups!.filter((entry) => entry.section === section).flatMap((entry) => entry.items), true)}
                     </span>
-                    {!sectionHidden && <button
-                      type="button"
-                      className="chat-sidebar-section-btn"
-                      aria-label={sectionFolded ? t.chat.sidebarUnfoldAll : t.chat.sidebarFoldAll}
-                      data-tip={sectionFolded ? t.chat.sidebarUnfoldAll : t.chat.sidebarFoldAll}
-                      onClick={() => toggleScopeFolded(section)}
-                    >
-                      <Icon glyph={sectionFolded ? icChevronsUpDown : icChevronsDownUp} size={14} />
-                    </button>}
                     <SidebarFilterMenu
                       sortMode={sortMode}
                       sortLabels={{ manual: t.chat.sortManual, recent: t.chat.sortRecent }}
