@@ -36,7 +36,7 @@ import type { Dict } from "../i18n/zh";
 import { ArchivedWorktreePrompt, WorktreeRemoveButton, type RemovalOutcome } from "../worktreeCleanup";
 import { Icon, type Glyph } from "../icons/Icon";
 import { icChevronsDownUp, icChevronsUpDown, icClock, icFilter, icGrip, icMinus, icPlusCircle, icSidebarLeft, icSliders } from "../icons/glyphs.chat";
-import { icCheck, icFolder, icFolderOpen, icSearch, icSettings } from "../icons/glyphs";
+import { icCheck, icFolder, icFolderOpen, icFolders, icFoldersOpen, icSearch, icSettings } from "../icons/glyphs";
 import { canContinueHere, confirmContinueHere } from "../externalSessions";
 import { FALLBACK_GRID } from "./chat/terminalGrid";
 
@@ -1663,8 +1663,11 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                       // 刚拖完分组头松手的那次 click 不算折叠。
                       onToggle={() => { if (!groupDrag.swallowClick()) toggleFolded(group.key); }}
                       leading={
-                        // 对照 Kimi 的分组头：文件夹图标代替折叠箭头，折着是合上的文件夹。
-                        <Icon glyph={isFolded ? icFolder : icFolderOpen} size={16} className="chat-workspace-folder" />
+                        // 对照 Kimi 的分组头：文件夹图标代替折叠箭头，折着是合上的文件夹。工作区组用叠起的两个文件夹：
+                        // 工作区常与它的主文件夹同名（新建时默认取第一个文件夹的名字），两组并排只看名字分不出。
+                        workspaceOf(group.cwd)
+                          ? <Icon glyph={isFolded ? icFolders : icFoldersOpen} size={16} className="chat-workspace-folder" />
+                          : <Icon glyph={isFolded ? icFolder : icFolderOpen} size={16} className="chat-workspace-folder" />
                       }
                       summary={<>{groupDot}{remoteUi() && group.cwd && <SidebarGitBadgeSlot store={gitBadges} cwd={group.cwd} />}</>}
                       onFilter={setDirFilter}
