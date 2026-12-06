@@ -232,15 +232,16 @@ body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .
   :where(body.remote-ui button) {
     position: relative;
   }
-  /* 外扩量按按钮自身尺寸算：至少 6px，小于 44 的按钮补到 46（::after 的百分比相对按钮的内边距盒，
-     带 1px 边框的按钮量出来正好 44）。原来一律 6px，20~32px 的图标钮命中只有 32~38（2026-12-06 全量量测
-     visual/touchAudit.mjs：手机场景 74 类控件不到 44，用户反馈「手机上很多按钮特别小」）。
+  /* 外扩量按按钮自身尺寸算：小于 46 的补到 46（::after 的百分比相对按钮的内边距盒，带 1px 边框的按钮量出来
+     正好 44），已经够大的不外扩。原来一律 6px：20~32px 的图标钮命中只有 32~38，56px 的设置行、列表行却白扩 6px
+     压进相邻那行（2026-12-06 全量量测 visual/touchAudit.mjs：手机场景 74 类控件不到 44，另有十几处点上一行
+     落到下一行；用户反馈「手机上很多按钮特别小」）。
      top/bottom 的百分比取按钮高、left/right 取按钮宽，所以一条 inset 两个方向各算各的。
      相邻按钮会因此互相压的，在下面逐排点名收窄（都比这条特异度高）。 */
   :where(body.remote-ui button)::after {
     content: "";
     position: absolute;
-    inset: min(-6px, calc(50% - 23px));
+    inset: min(0px, calc(50% - 23px));
   }
 
   /* 7M-9：这四类按钮视觉尺寸只有 20~26px，+6px 外扩后仍不到 44px 的触控下限，而
@@ -1896,7 +1897,8 @@ body.remote-ui .chat-annotator-notes input { height: 40px; font-size: 16px; }
   body.remote-ui .chat-compose-actions > .chat-model:not(.chat-add, .chat-model-select) > .chat-mode-button::after { left: -5px; right: -5px; }
   body.remote-ui .chat-compose-actions > .chat-context-wrap > .chat-context::after { inset: -12px -4px -12px -20px; }
   body.remote-ui .chat-compose-actions > .chat-send-button::after { right: -12px; }
-  /* 只有图标的权限模式、思考开关 30 宽，两颗并排（间距 8）时各扩到中线也只有 38：透明框放到 36，图标不动。 */
+  /* 只有图标的权限模式、思考开关 30 宽，两颗并排（间距 8）时各扩到中线也只有 38：透明框放到 36（图标在框里居中，
+     后面的钮随之右移约 3px）。 */
 
   /* 会话列表的分段页签：选中那格的 ::after 被桌面规则（下划线指示条）设成 display: none，热区跟着没了，
      命中只剩可见的 28 高。手机上没有下划线，把它恢复成透明热区。 */
@@ -1943,7 +1945,12 @@ body.remote-ui .chat-annotator-notes input { height: 40px; font-size: 16px; }
   /* 审批卡「命令」行的复制钮 24×24：上面是说明、下面是命令代码块，两者都画在它的热区上面（命中 31×35）。
      抬到它们上面，热区补到 44；压住的是代码块上沿 10px 的空白。 */
   body.remote-ui .chat-approval .chat-approval-detail-tools { position: relative; z-index: var(--z-raised); }
-  body.remote-ui .chat-approval-detail-tools button.chat-approval-copy-btn::after { inset: -10px -1px -10px -20px; }
+  /* 「展开全部」就在它左边、只隔 4px：往左扩 20 会压住「展开全部」（redteam-1 真实点按：点「展开全部」复制了命令）。
+     改成两钮间距 14、复制钮透明框 36（图标靠右，位置不变），各在中线分界：复制钮 36+7+1 = 44。 */
+  body.remote-ui .chat-approval .chat-approval-detail-tools { gap: 14px; }
+  body.remote-ui .chat-approval .chat-approval-detail-tools .chat-approval-copy-btn { width: 36px; padding-right: 5px; justify-content: flex-end; }
+  body.remote-ui .chat-approval-detail-tools button.chat-approval-copy-btn::after { inset: -10px -1px -10px -7px; }
+  body.remote-ui .chat-approval-detail-tools button:not(.chat-approval-copy-btn)::after { right: -7px; }
   /* 复制钮贴着卡片滚动区的右缘（负右边距 5），热区往右只能留在那 6px 的垫边里，否则滚动区被撑出横向滚动
      （改前就多出 5px，卡片能被左右拖动）。热区改往左边「命令」标签那侧的空白扩；滚动区一律不横滚。 */
   body.remote-ui .chat-approval-copy { overflow-x: hidden; }
@@ -2001,11 +2008,15 @@ body.remote-ui .chat-annotator-notes input { height: 40px; font-size: 16px; }
   body.remote-ui .chat-diff-back:not(.chat-diff-head *)::after { top: -10px; bottom: -10px; }
 
   /* 内嵌网页卡头的「放大 / 新窗口」28×28，离卡片上沿只有 5（卡片裁边）：往下、往外侧补。 */
-  /* 最多三颗（重新加载、放大、新窗口）并排、间距 4：钮放到 32、间距 12，两两在中线分界，宽 44；上 5 下 7 补到 44。 */
+  /* 最多三颗（重新加载、放大、新窗口）并排、间距 4：钮放到 32、间距 12，两两在中线分界，宽 44。卡头 36 高、
+     上面是卡片裁边、下面是网页框，上下扩不出去：卡头放到 44，钮在里面上下各扩 6。 */
+  body.remote-ui .chat-view-head { min-height: 44px; }
   /* 下面紧跟的 iframe 画在热区上面：整组抬上来。 */
   body.remote-ui .chat-view-actions { gap: 12px; position: relative; z-index: var(--z-raised); }
   body.remote-ui .chat-view-actions > .chat-view-btn { width: 32px; height: 32px; }
-  body.remote-ui .chat-view-actions > :is(.chat-view-btn, .chat-lightbox-action)::after { inset: -5px -6px -7px; }
+  body.remote-ui .chat-view-actions > :is(.chat-view-btn, .chat-lightbox-action)::after { inset: -6px; }
+  /* 放大态卡头的「选方案 N」是 28 高的文字钮：上下各扩 8。 */
+  body.remote-ui .chat-view-actions > .chat-lightbox-action::after { top: -8px; bottom: -8px; }
 
   /* 方案图卡右上角的放大钮 24×24，离卡边 6（卡片裁边）：往卡片里面（左、下）扩，压住的是图的一角。 */
   body.remote-ui .chat-choice-zoom::after { inset: -6px -6px -14px -14px; }
@@ -2013,6 +2024,13 @@ body.remote-ui .chat-annotator-notes input { height: 40px; font-size: 16px; }
   /* 停靠栏胶囊 28 高，上面的卡片、下面的输入框各留 8~9：热区抬到卡片底边之上，上下各扩 8 合 44。 */
   body.remote-ui .dock-workbar .ui-pill { z-index: var(--z-raised); }
   body.remote-ui .dock-workbar { margin-top: 2px; }
+
+  /* 手机对话页顶栏的 36 圆钮（返回、结束会话、改动）：上面那条 -12 / 中线规则让返回钮的热区伸到标题栏下面 4px，
+     点正文第一行落到返回钮（量测抢点）。圆钮间距 8，四周各扩 4，44×44，下沿正好到标题栏底。 */
+  @media (max-width: 699px) {
+    body.remote-ui .chat-window.is-remote-compact .chat-bar > :is(.chat-sidebar-open, .chat-end, .tb-git, .chat-terminal-toggle)::after,
+    body.remote-ui .chat-window.is-remote-compact .chat-bar > .chat-bar-slot > button::after { inset: -4px; }
+  }
 
   /* 用量页的「切换到 xx」42×24，行 48 高：上下扩到行边。 */
   body.remote-ui .remote-profile-switch::after { inset: -12px -6px; }
@@ -2026,9 +2044,54 @@ body.remote-ui .chat-annotator-notes input { height: 40px; font-size: 16px; }
   /* 编辑卡里的「还有 N 行 · 展开全部」17 高，在代码区（overflow: auto）的底边，外扩被裁掉：本身做到 44 高的一条。 */
   body.remote-ui .chat-edit-card-code .chat-tool-more { min-height: 44px; }
 
-  /* 排队消息的拖拽柄 18×22：右边的消息正文盖住热区，抬上来，往右多扩到 44。 */
+  /* 排队消息：工具钮、「立即插入」、拖拽柄的热区由 styles.css 的 ::before 管（hover: none 那块），按钮通用的 ::after
+     在这里又叠了一层更大的外扩（14px），压到相邻的钮（redteam-1 真实点按：点「立即插入」落到拖拽柄、点「编辑」落到
+     「取消排队」）。这几颗关掉通用 ::after，只留 ::before，并按间距在中线分界：
+     · 工具钮 22×22、间距 2，各扩 11 叠 20px：透明框放到 36 宽、间距 8，左右各扩 4，宽 44；上下扩 11，高 44。
+     · 「立即插入」24 和拖拽柄 18 隔 12：两者在中线（各 6）分界；「立即插入」往左（气泡外侧）扩到 14，宽 44；
+       拖拽柄往右（正文，不可点）扩 20，宽 44。拖拽柄被正文盖住，抬上来。 */
+  body.remote-ui :is(.chat-queue-tool, .chat-queue-send, .chat-queue-grip)::after { content: none; }
+  body.remote-ui .chat-queue-tools { gap: 8px; }
+  body.remote-ui .chat-queue-tool { width: 36px; }
+  body.remote-ui .chat-queue-tool::before { inset: -11px -4px; }
+  body.remote-ui .chat-queue-send.is-first::before { inset: -11px -6px -11px -14px; }
   body.remote-ui .chat-queue-grip { z-index: var(--z-raised); }
-  body.remote-ui .chat-queue-grip::before { right: -20px; }
+  body.remote-ui .chat-queue-grip::before { inset: -11px -20px -11px -6px; }
+
+  /* 表单卡的选项 30 高、上下左右都只隔 6：通用外扩（上下各 8）压进上下排，点「Windows x64」选中的是下面的
+     「macOS x64」（redteam-1 真实点按）。选项本身 40 高（含 1px 边框），四周各扩 3（间距一半），合 44。 */
+  body.remote-ui .chat-form-option { min-height: 40px; min-width: 40px; }
+  body.remote-ui .chat-form-option::after { inset: -3px; }
+
+  /* 回合改动清单、快照文件树的行 24~28 高、行距 2：通用外扩让下一行盖住上一行下半截，点一行打开下一行
+     （redteam-1 真实点按）。同工具行的做法：行本身 44，不外扩。 */
+  body.remote-ui .chat-turn-changes-row { height: auto; min-height: 44px; }
+  body.remote-ui :is(.chat-diff-tree-file, .chat-diff-tree-dir) { min-height: 44px; }
+  body.remote-ui :is(.chat-turn-changes-row, .chat-diff-tree-file, .chat-diff-tree-dir)::after { inset: 0; }
+
+  /* 列表页大标题旁的「全部折叠 / 视图与排序」36 圆钮只隔 4，外扩 6 和 10 互相压 22%（redteam-1）。
+     间距放到 8，四周各扩 4，宽高 44。筛选生效时 ::after 是提示点，不动。 */
+  body.remote-ui .remote-session-list-actions .chat-sidebar-section { gap: 8px; }
+  body.remote-ui .remote-session-list-actions .chat-sidebar-section-btn::after,
+  body.remote-ui .remote-session-list-actions .chat-sidebar-filter:not(.is-active)::after { inset: -4px; }
+
+  /* Lead 面板页签：英文字形比中文矮 1px，页签 21 高，上下扩 11 只到 43（redteam-1 量英文场景）。页签最矮 22。 */
+  body.remote-ui .lead-tab { min-height: 22px; }
+
+  /* 用户消息下的「复制 / 撤回」26px、只隔 6：各扩 9 互相压。两钮之间再加 12，间距 18 在中线分界，各宽 44。 */
+  body.remote-ui .chat-user-foot > .chat-turn-copy + .chat-turn-copy { margin-left: 12px; }
+
+  /* 宽屏面板头的「最大化 / 收起」26px 并排，各扩 12 互相压 22%：两钮之间加到 18，左右各扩 9。 */
+  body.remote-ui .chat-diff-head .chat-diff-action + .chat-diff-action { margin-left: 20px; }
+  body.remote-ui .chat-diff-head .chat-diff-action::after { left: -10px; right: -10px; }
+
+  /* 表单卡、问答卡底部的「不填了 / 提交」36 高、贴着卡片底边：同审批卡的拒绝 / 允许，本身做到 44。 */
+  body.remote-ui :is(.chat-form-foot, .chat-choices-foot) button { min-height: 44px; }
+
+  /* 快照 / PR 评审里的文字按钮（「恢复到回合前」「发表评论」）17 高：按尺寸补的外扩上下各 14，压进上面的评论框。
+     透明框放到 32，上下各扩 6。 */
+  body.remote-ui .checkpoint-actions .chat-user-action { min-height: 32px; }
+  body.remote-ui .checkpoint-actions .chat-user-action::after { top: -6px; bottom: -6px; }
 
   /* 宽屏侧栏小节钮：直接做成 44 的透明框（上面那条的 40 + 外扩 2 会和邻钮叠）。 */
 }
