@@ -453,20 +453,6 @@ export function ChatSessionPage(props: Props) {
             </div>
           </div>
         )}
-        <QueuedPrompts
-          sessionId={sessionId}
-          items={send.queue}
-          busy={send.queueBusy}
-          heldByStop={queueHeld}
-          // 回合在跑、Agent 不收回合中途的输入（Kimi、Antigravity 等走 ACP 的）：钮是「中断并处理」，
-          // 停掉当前回合后排着的按先后发出；其余时候直接交给 Agent。
-          deliverLabel={send.queuesMidTurn && running ? t.chat.interjectNow : t.chat.queueDeliver}
-          onDeliver={(item) => void (send.queuesMidTurn && running ? send.interruptAndRelease() : send.deliver(item))}
-          onRetry={send.retryQueued}
-          onRestore={(item) => { draft.restore(item.draft.prompt, queueAttachments(item.draft)); draft.inputRef.current?.focus(); }}
-          onChanged={() => void send.refreshQueue().catch((error) => setSendError(formatBackendError(error, t.locale)))}
-          onError={(error) => setSendError(formatBackendError(error, t.locale))}
-        />
         <div className="chat-overlay-spacer" aria-hidden="true" />
       </main>
       <ChatTextZoom scrollRef={scrollRef} active={active} />
@@ -488,6 +474,21 @@ export function ChatSessionPage(props: Props) {
         <DockWork sessionId={sessionId} cwd={cwd} ccSessionId={history ? history.ccSessionId ?? null : undefined} lead={props.lead} leadTab={props.leadTab}
           facts={dockFacts} history={history} loading={!ready} returnFocusTo={draft.inputRef}
           live={dockLive} />
+        {/* 排队面板贴在输入框正上方（照 Orca）：排着的是还没发出的草稿，不放进对话流。 */}
+        <QueuedPrompts
+          sessionId={sessionId}
+          items={send.queue}
+          busy={send.queueBusy}
+          heldByStop={queueHeld}
+          // 回合在跑、Agent 不收回合中途的输入（Kimi、Antigravity 等走 ACP 的）：钮是「中断并处理」，
+          // 停掉当前回合后排着的按先后发出；其余时候直接交给 Agent。
+          deliverLabel={send.queuesMidTurn && running ? t.chat.interjectNow : t.chat.queueDeliver}
+          onDeliver={(item) => void (send.queuesMidTurn && running ? send.interruptAndRelease() : send.deliver(item))}
+          onRetry={send.retryQueued}
+          onRestore={(item) => { draft.restore(item.draft.prompt, queueAttachments(item.draft)); draft.inputRef.current?.focus(); }}
+          onChanged={() => void send.refreshQueue().catch((error) => setSendError(formatBackendError(error, t.locale)))}
+          onError={(error) => setSendError(formatBackendError(error, t.locale))}
+        />
         {props.dirGone ?? <ChatComposer
           draft={draft}
           slash={slash}
