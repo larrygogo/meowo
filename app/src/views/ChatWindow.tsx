@@ -5552,25 +5552,6 @@ ${current}` : current || text));
             ))}
           </section>
         )}
-        <QueuedPrompts
-          sessionId={sessionId}
-          items={persistedQueueShown}
-          busy={queueBusy}
-          heldByStop={queueHeldByStop && tone !== "running"}
-          // 交出去之后这家 CLI 怎么处理，就怎么说：下一步就读到 = 插进当前回合；运行中不收输入就不给钮。
-          deliverLabel={sendMode === "unavailable" ? null : sendMode === "insert" ? t.chat.queueInsertNow : t.chat.queueDeliver}
-          onDeliver={(item) => void deliverQueued(item)}
-          onRetry={(item) => void promptQueueRetry(sessionId, item.id).then(() => refreshPromptQueue()).catch((error) => setSendError(formatBackendError(error, t.locale)))}
-          onRestore={(item) => {
-            const text = item.draft.prompt;
-            const files = queueAttachments(item.draft);
-            setPrompt((current) => (current.trim() && text ? `${text}\n\n${current}` : current || text));
-            setAttachments((current) => [...files.filter((file) => !current.some((kept) => kept.path === file.path)), ...current]);
-            promptInputRef.current?.focus();
-          }}
-          onChanged={() => void refreshPromptQueue().catch((error) => setSendError(formatBackendError(error, t.locale)))}
-          onError={(error) => setSendError(formatBackendError(error, t.locale))}
-        />
         {/* 审批卡的让位占位块（高度 = --chat-overlay-h，见 overlayRef 的观察者）：跟内容一起滚，
             不抬高滚动区的最小高度。必须是滚动内容的最后一个子块。 */}
         <div className="chat-overlay-spacer" aria-hidden="true" />
@@ -5908,6 +5889,26 @@ ${current}` : current || text));
               ))}
             </div>
           )}
+          {/* 排队面板贴在输入框正上方（照 Orca）：排着的是还没发出的草稿，不放进对话流。 */}
+          <QueuedPrompts
+            sessionId={sessionId}
+            items={persistedQueueShown}
+            busy={queueBusy}
+            heldByStop={queueHeldByStop && tone !== "running"}
+            // 交出去之后这家 CLI 怎么处理，就怎么说：下一步就读到 = 插进当前回合；运行中不收输入就不给钮。
+            deliverLabel={sendMode === "unavailable" ? null : sendMode === "insert" ? t.chat.queueInsertNow : t.chat.queueDeliver}
+            onDeliver={(item) => void deliverQueued(item)}
+            onRetry={(item) => void promptQueueRetry(sessionId, item.id).then(() => refreshPromptQueue()).catch((error) => setSendError(formatBackendError(error, t.locale)))}
+            onRestore={(item) => {
+              const text = item.draft.prompt;
+              const files = queueAttachments(item.draft);
+              setPrompt((current) => (current.trim() && text ? `${text}\n\n${current}` : current || text));
+              setAttachments((current) => [...files.filter((file) => !current.some((kept) => kept.path === file.path)), ...current]);
+              promptInputRef.current?.focus();
+            }}
+            onChanged={() => void refreshPromptQueue().catch((error) => setSendError(formatBackendError(error, t.locale)))}
+            onError={(error) => setSendError(formatBackendError(error, t.locale))}
+          />
           {/* sessionId=0(远程未选会话)没有可发送的对象,composer 整体不渲染。 */}
           <footer ref={composeRef} className={"chat-compose" + (dirGone ? " is-dir-gone" : "") + (composerLocked ? " is-locked" : "") + (composerExpanded ? " is-expanded" : "")}>
           {(promptLong || composerExpanded) && !compactChrome && (

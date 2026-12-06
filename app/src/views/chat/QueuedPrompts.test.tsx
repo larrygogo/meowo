@@ -1,8 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { QueuedPromptDto } from "../../api";
-import { promptQueueCancel, promptQueueEdit, promptQueueFinish, promptQueueRelease, promptQueueReorder } from "../../api";
+import { promptQueueCancel, promptQueueEdit, promptQueueFinish, promptQueueRelease, promptQueueReorder, savePastedAttachment } from "../../api";
+import { open } from "@tauri-apps/plugin-dialog";
 import { QueuedPrompts } from "./QueuedPrompts";
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+// 附件缩略图按路径走 asset 协议（ImageRef）；测试环境没有 Tauri 注入的全局。
+vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
+  convertFileSrc: (path: string) => `asset://localhost/${encodeURIComponent(path)}`,
+}));
 
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
@@ -11,6 +19,7 @@ vi.mock("../../api", async (importOriginal) => ({
   promptQueueFinish: vi.fn(),
   promptQueueReorder: vi.fn(),
   promptQueueRelease: vi.fn(),
+  savePastedAttachment: vi.fn(),
 }));
 
 const item = (over: Partial<QueuedPromptDto> = {}): QueuedPromptDto => ({
@@ -67,7 +76,7 @@ describe("排队消息拖拽排序（对照 Kimi Code 客户端）", () => {
     expect(handles[2].getAttribute("draggable")).toBeNull();
     touchEvent(handles[2], "pointerdown", 250, "mouse");
     touchEvent(handles[2], "pointermove", 20, "mouse");
-    expect(document.querySelectorAll(".chat-queued-turn")[0].classList.contains("drop-before")).toBe(true);
+    expect(document.querySelectorAll(".chat-queue-row")[0].classList.contains("drop-before")).toBe(true);
     touchEvent(handles[2], "pointerup", 20, "mouse");
     await waitFor(() => expect(promptQueueReorder).toHaveBeenCalledWith(42, [3, 1, 2]));
     expect(props.onChanged).toHaveBeenCalled();
@@ -114,7 +123,7 @@ describe("排队消息拖拽排序（对照 Kimi Code 客户端）", () => {
     for (const handle of handles) Object.defineProperty(handle, "setPointerCapture", { value: vi.fn(), configurable: true });
     const stack = document.querySelector(".chat-prompt-queue")!;
     vi.spyOn(stack, "getBoundingClientRect").mockReturnValue({ left: 0, right: 300, top: 0, bottom: 300 } as DOMRect);
-    document.querySelectorAll(".chat-queued-turn").forEach((row, index) => {
+    document.querySelectorAll(".chat-queue-row").forEach((row, index) => {
       vi.spyOn(row, "getBoundingClientRect").mockReturnValue({ top: index * 100, bottom: (index + 1) * 100, height: 100 } as DOMRect);
     });
     return handles;
@@ -226,10 +235,54 @@ describe("持久排队消息", () => {
     vi.mocked(promptQueueEdit).mockResolvedValue(true);
     fireEvent.click(screen.getByRole("button", { name: "编辑" }));
     fireEvent.change(screen.getByRole("textbox", { name: "编辑排队消息" }), { target: { value: "新正文" } });
-    fireEvent.click(screen.getByRole("button", { name: "移除附件" }));
+    fireEvent.click(screen.getByRole("button", { name: "移除附件 a.png" }));
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(promptQueueEdit).toHaveBeenCalledWith(42, 1, { prompt: "新正文", attachments: [] }));
     expect(props.onError).not.toHaveBeenCalled();
+  });
+
+  it("排着时附件在正文下面一行：图片小缩略图、文件写名字，不再只写「N 个附件」", () => {
+    renderQueue(item({
+      draft: {
+        prompt: "看这两个",
+        attachments: [{ path: "C:/shot.png", name: "shot.png", image: true }, { path: "C:/spec.pdf", name: "spec.pdf", image: false }],
+      },
+    }));
+    expect(document.querySelector(".chat-queue-thumb img")).not.toBeNull();
+    expect(screen.getByText("spec.pdf")).toBeTruthy();
+    expect(screen.queryByText(/个附件/)).toBeNull();
+    // 只读：排着时不在这一行直接删附件，删要进编辑。
+    expect(screen.queryByRole("button", { name: /移除附件/ })).toBeNull();
+  });
+
+  it("编辑时可以选文件加附件，保存的是加上之后的版本", async () => {
+    renderQueue(item({ draft: { prompt: "旧正文", attachments: [{ path: "C:/a.png", name: "a.png", image: true }] } }));
+    vi.mocked(open).mockResolvedValue(["C:/b.log"] as never);
+    vi.mocked(promptQueueEdit).mockResolvedValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加图片或文件" }));
+    await waitFor(() => expect(screen.getByText("b.log")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(promptQueueEdit).toHaveBeenCalledWith(42, 1, {
+      prompt: "旧正文",
+      attachments: [{ path: "C:/a.png", name: "a.png", image: true }, { path: "C:/b.log", name: "b.log", image: false }],
+    }));
+  });
+
+  it("编辑时往框里粘贴截图就加成附件，正文不变", async () => {
+    renderQueue(item({ draft: { prompt: "旧正文", attachments: [] } }));
+    vi.mocked(savePastedAttachment).mockResolvedValue("C:/tmp/image.png");
+    vi.mocked(promptQueueEdit).mockResolvedValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    const box = screen.getByRole("textbox", { name: "编辑排队消息" });
+    const file = new File([new Uint8Array([1, 2, 3])], "image.png", { type: "image/png" });
+    fireEvent.paste(box, { clipboardData: { files: [file], getData: () => "" } });
+    await waitFor(() => expect(document.querySelector(".chat-attachment.is-image")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(promptQueueEdit).toHaveBeenCalledWith(42, 1, {
+      prompt: "旧正文",
+      attachments: [{ path: "C:/tmp/image.png", name: "image.png", image: true, size: 3 }],
+    }));
   });
 
   it("取消已被领取的消息时如实报错", async () => {
@@ -279,22 +332,22 @@ describe("持久排队消息", () => {
 describe("排队标题行：折叠、全部继续、全部清空", () => {
   const paused = (): QueuedPromptDto[] => three().map((entry) => ({ ...entry, state: "paused" }));
 
-  it("排多条时点标题行收起整块，再点展开", () => {
+  it("点标题行收起整块，再点展开", () => {
     renderQueue(three());
-    const fold = screen.getByRole("button", { name: /3 条消息在当前任务结束后发送/ });
+    const fold = screen.getByRole("button", { name: /待发送/ });
     expect(fold.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(fold);
     expect(fold.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText("二")).toBeNull();
-    expect(screen.getByText("3 条消息在当前任务结束后发送")).toBeTruthy();
+    expect((screen.getByText("二").closest("ul") as HTMLUListElement).hidden).toBe(true);
+    expect(fold.textContent).toContain("3");
     fireEvent.click(fold);
-    expect(screen.getByText("二")).toBeTruthy();
+    expect((screen.getByText("二").closest("ul") as HTMLUListElement).hidden).toBe(false);
   });
 
-  it("只有一条时标题行不可折叠", () => {
+  it("标题写状态和条数，旁边一句说明何时发出", () => {
     renderQueue(item());
-    expect(screen.queryByRole("button", { name: /条消息在当前任务结束后发送/ })).toBeNull();
-    expect(screen.getByText("1 条消息在当前任务结束后发送")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /待发送/ }).textContent).toContain("1");
+    expect(screen.getByText("当前回合结束后按顺序发出")).toBeTruthy();
   });
 
   it("没按停止时不给全部继续、全部清空", () => {
