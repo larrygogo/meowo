@@ -4023,9 +4023,20 @@ impl PtyBroker {
         // 首次认领 = 这条会话是 Meowo 新建的（新建、分叉、复制到另一 agent、改选项重开、基础档都经这里）。
         // hook 先落库时行上没有任何 Meowo 痕迹，不记这一笔的话「显示外部会话」关着时它会被当成外部
         // 会话藏掉。落库失败只记日志：认领本身已经成功。
-        if let Err(e) = crate::open_store(&crate::db_path())
-            .and_then(|store| store.mark_created_in_meowo(real_id).map_err(|e| e.to_string()))
-        {
+        // 这条会话没有别的痕迹可供启动补标找回，打不上就会一直被当成外部会话：库忙（锁超时）时
+        // 隔一会儿再试，最多三次。
+        let mut marked = Err(String::new());
+        for attempt in 0..3 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            marked = crate::open_store(&crate::db_path())
+                .and_then(|store| store.mark_created_in_meowo(real_id).map_err(|e| e.to_string()));
+            if marked.is_ok() {
+                break;
+            }
+        }
+        if let Err(e) = marked {
             eprintln!("记录 Meowo 新建标记失败（会话 {real_id}）: {e}");
         }
         // 新建时的选项选择此刻才有会话行可写：落进 sessions.launch_args（JSON 对象），

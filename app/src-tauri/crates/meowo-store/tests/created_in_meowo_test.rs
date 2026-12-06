@@ -155,6 +155,8 @@ fn old_db(db: &TempDb, version: i64) -> Vec<(&'static str, i64)> {
     rows.push(("imported", store.find_session_id_pub("imported").unwrap().unwrap()));
     drop(store);
     let conn = rusqlite::Connection::open(&db.0).unwrap();
+    // 真实的旧库没有 meowo_meta（v35 才引入的「已重算」记号）。
+    conn.execute_batch("DROP TABLE IF EXISTS meowo_meta;").unwrap();
     if version == 33 {
         conn.execute_batch("ALTER TABLE sessions DROP COLUMN created_in_meowo; PRAGMA user_version = 33;").unwrap();
     } else {
@@ -230,4 +232,20 @@ fn verify_real_db_copy() {
     println!("show:  all-tab {} totals {:?} cwds {}", ids(&all, "all").len(), all.live_sessions_totals().unwrap(), all.recent_cwds(500).unwrap().len());
     let hidden = Store::open(&path).unwrap().hiding_external(true);
     println!("hide:  all-tab {} totals {:?} cwds {}", ids(&hidden, "all").len(), hidden.live_sessions_totals().unwrap(), hidden.recent_cwds(500).unwrap().len());
+}
+
+/// 两个进程都看到旧版本、先后跑升级：后到的不能再重算，否则先到的那边刚打的、没痕迹的标会被抹回 0。
+#[test]
+fn backfill_runs_once_even_if_version_is_still_old() {
+    let db = TempDb::new("once");
+    let rows = old_db(&db, 33);
+    let plain = rows.iter().find(|(cc, _)| *cc == "plain").unwrap().1;
+    {
+        let store = Store::open(&db.0).unwrap();
+        store.mark_created_in_meowo(plain).unwrap();
+    }
+    // 模拟「重算提交了、版本还没写」时另一个进程进来。
+    rusqlite::Connection::open(&db.0).unwrap().execute_batch("PRAGMA user_version = 34;").unwrap();
+    let store = Store::open(&db.0).unwrap();
+    assert!(store.created_in_meowo(plain).unwrap(), "第二次升级不重算");
 }

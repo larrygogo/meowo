@@ -1741,7 +1741,8 @@ const FOREIGN_SCAN_LIMIT: usize = 200;
 /// 同库判定返回 None、聚合自动停用；仅当 `MEOWO_DB` 把本库显式指向别处（如临时
 /// 测试库）时，才把生产库的会话**只读**并回看板——监控视野不随库切换变窄。
 fn foreign_db_path(own: &Path) -> Option<std::path::PathBuf> {
-    if !cfg!(debug_assertions) {
+    // 单测的库在临时目录（见 db_path），不能把用户的真实库当外库并进结果：测试会随本机数据变。
+    if !cfg!(debug_assertions) || cfg!(test) {
         return None;
     }
     let home = std::env::var("USERPROFILE")
@@ -2382,8 +2383,14 @@ mod tests {
             eprintln!("本机没有 ~/.meowo/board.db，跳过");
             return;
         }
-        let (total, archived) = super::super::open_store(&db)
-            .unwrap()
+        // 只读打开：Store::open 会按本版本迁移用户正在用的库。下面的列表查询走 open_store，
+        // 所以库的版本和本二进制不一致时整个跳过，免得顺手把它迁移了。
+        let readonly = meowo_store::Store::open_readonly(&db).unwrap();
+        if readonly.user_version().ok() != Some(meowo_store::Store::CURRENT_USER_VERSION) {
+            eprintln!("本机库版本与本二进制不一致，跳过（不迁移用户的库）");
+            return;
+        }
+        let (total, archived) = readonly
             .live_sessions_totals()
             .unwrap();
         let cache = Mutex::new(meowo_agent::TranscriptCache::default());

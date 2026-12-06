@@ -406,6 +406,10 @@ impl Store {
     ///
     /// 不只是补列：v34 的开发版本曾把整库按「全部算 Meowo 的」回填过（含被单测误迁移的用户库），
     /// 那批 1 要按这里的口径重算，否则升级后旧外部会话一条都藏不掉。
+    ///
+    /// 只重算一次：user_version 要等整个 init 跑完才写，两个进程（App 与 hook 的 reporter）可能都看到
+    /// 旧版本、先后进来。先到的那个重算完、App 已经给新会话打了标，后到的再重算一遍就会把没痕迹的
+    /// 新标记抹回 0。所以「重算过」记在 meowo_meta 里，和重算本身在同一个 IMMEDIATE 事务里查和写。
     fn add_created_in_meowo(conn: &rusqlite::Connection) -> Result<(), StoreError> {
         let tx = ImmediateTx::begin(conn)?;
         if let Err(e) = tx.conn.execute(
@@ -416,6 +420,22 @@ impl Store {
                 return Err(e.into());
             }
         }
+        tx.conn.execute(
+            "CREATE TABLE IF NOT EXISTS meowo_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            [],
+        )?;
+        let done: bool = tx.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM meowo_meta WHERE key = 'created_in_meowo_backfill')",
+            [],
+            |r| r.get(0),
+        )?;
+        if done {
+            return tx.commit();
+        }
+        tx.conn.execute(
+            "INSERT INTO meowo_meta (key, value) VALUES ('created_in_meowo_backfill', 'v35')",
+            [],
+        )?;
         tx.conn.execute(
             &format!(
                 "UPDATE sessions AS s SET created_in_meowo = CASE WHEN {CREATED_IN_MEOWO_TRACES} THEN 1 ELSE 0 END"
