@@ -1077,7 +1077,7 @@ fn parse_model_catalog(content: &str) -> Vec<crate::ModelCatalogEntry> {
 
 /// 分组名用人话：`managed:kimi-code` 这类是 Kimi 自家托管的 provider（config.toml 里
 /// `[providers."managed:kimi-code"] type = "kimi"`，本机配置实拍），菜单写「Kimi」；用户自己加的
-/// provider 名本就是用户起的（「反向推理」「xbot」），原样用。
+/// provider 名本就是用户起的（「反向推理」「shop」），原样用。
 fn provider_label(provider: &str) -> String {
     if provider.starts_with("managed:") {
         "Kimi".to_string()

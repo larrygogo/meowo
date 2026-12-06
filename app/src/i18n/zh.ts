@@ -1620,7 +1620,7 @@ export const zh = {
     wsEditorNewTitle: "新建工作区",
     wsEditorEditTitle: "编辑工作区",
     wsEditorName: "名称",
-    wsEditorNamePlaceholder: "例如：xbot 后台",
+    wsEditorNamePlaceholder: "例如：订单后台",
     wsEditorFolders: "文件夹",
     wsEditorAddFolder: "添加文件夹",
     wsEditorRemoveFolder: (name: string) => `移除 ${name}`,

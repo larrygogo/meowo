@@ -4671,13 +4671,16 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 /* 小标题自己撑到筛选按钮的高度（24px）：「工作区」那一行右边没有按钮，行高只有 19px，
    比「会话」矮 7px，字高出 3.5px，来回切页签时小标题上下跳（qa-side-ws：字的 y 169.5 对 166）。 */
 /* 会话列表里「工作区 / 会话」两节的小标题（2026-12-06 用户：默认分成两组）。 */
-.chat-sidebar-list-section { padding: var(--sp-10) var(--sp-10) var(--sp-4); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); user-select: none; }
+.chat-sidebar-list-section { display: flex; align-items: center; gap: 2px; padding: var(--sp-6) var(--sp-8) 0 var(--sp-10); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); user-select: none; }
 .chat-sidebar-section-label { display: flex; align-items: center; min-height: var(--btn-h-sm); flex: 1; min-width: 0; color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); user-select: none; }
 .chat-sidebar-section-btn,
-.chat-sidebar-section .chat-sidebar-filter { width: 24px; height: 24px; flex: 0 0 auto; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm); color: var(--cc-text-faint); background: transparent; cursor: pointer; }
+.chat-sidebar-section .chat-sidebar-filter,
+.chat-sidebar-list-section .chat-sidebar-filter { width: 24px; height: 24px; flex: 0 0 auto; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm); color: var(--cc-text-faint); background: transparent; cursor: pointer; }
 .chat-sidebar-section-btn:hover,
-.chat-sidebar-section .chat-sidebar-filter:hover { color: var(--cc-text); background: var(--fill-hover); }
-.chat-sidebar-section .chat-sidebar-filter svg { width: 14px; height: 14px; }
+.chat-sidebar-section .chat-sidebar-filter:hover,
+.chat-sidebar-list-section .chat-sidebar-filter:hover { color: var(--cc-text); background: var(--fill-hover); }
+.chat-sidebar-section .chat-sidebar-filter svg,
+.chat-sidebar-list-section .chat-sidebar-filter svg { width: 14px; height: 14px; }
 /* 不要上下渐隐遮罩（对照 Kimi，它的列表没有）：顶部 14px 渐隐带压在紧贴「会话」小节标题的第一行
    上，看着像被模糊了；遮罩还会把列表里打开的菜单（分组头右键）裁在列表边界外（用户实拍两处）。 */
 .chat-sidebar-list { padding: var(--sp-2) var(--sp-8) var(--sp-8); gap: 1px; -webkit-mask-image: none; mask-image: none; }

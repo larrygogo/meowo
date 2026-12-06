@@ -314,7 +314,7 @@ export const LeadPanel = memo(function LeadPanel({ task, onClose, onOpenInPanel,
   const title = leadTaskTitle(task);
   const latest = leadLatest(task.progress);
   // 「5/18」只数实测过的。代码写完、只差实测的条目单独报个数，免得 leader 以为只做了三成
-  //（2026-11-12 leader 看云端 Xbot 第三期：「为什么都已经到了验证阶段进度却才 5/18」）。
+  //（2026-11-12 leader 看某项目第三期：「为什么都已经到了验证阶段进度却才 5/18」）。
   const blockedCount = leadBlockedCount(task);
   return (
     <div className={"dock-work-panel panel-lead" + (inPanel ? " is-in-panel" : "")}>

@@ -91,12 +91,12 @@ mod tests {
     fn only_hubs_directly_under_root_have_a_manifest() {
         let root = Path::new("C:/Users/me/.meowo/workspaces");
         assert_eq!(
-            manifest_path(root, Path::new("C:/Users/me/.meowo/workspaces/xbot-0003e8")),
-            Some(root.join("xbot-0003e8.json"))
+            manifest_path(root, Path::new("C:/Users/me/.meowo/workspaces/shop-0003e8")),
+            Some(root.join("shop-0003e8.json"))
         );
         // 斜杠、大小写不同也认（cwd 来源写法不一）。
         if cfg!(windows) {
-            assert!(manifest_path(root, Path::new("c:\\users\\me\\.meowo\\workspaces\\xbot-0003e8\\")).is_some());
+            assert!(manifest_path(root, Path::new("c:\\users\\me\\.meowo\\workspaces\\shop-0003e8\\")).is_some());
         }
         for other in [
             "C:/Users/me/.meowo/workspaces",

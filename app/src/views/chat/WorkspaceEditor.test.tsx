@@ -13,13 +13,13 @@ const dialogOpen = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: dialogOpen }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 
-const HUB = "C:/Users/me/.meowo/workspaces/xbot-0003e8";
+const HUB = "C:/Users/me/.meowo/workspaces/shop-0003e8";
 const WS: Workspace = {
   hub: HUB,
-  name: "xbot 后台",
+  name: "shop 后台",
   dirs: [
-    { path: "C:/w/xbot-front", exists: true, isGit: true },
-    { path: "C:/w/xbot-api", exists: true, isGit: true },
+    { path: "C:/w/shop-front", exists: true, isGit: true },
+    { path: "C:/w/shop-api", exists: true, isGit: true },
   ],
   createdAt: 1000,
   hidden: false,
@@ -34,23 +34,23 @@ afterEach(() => { act(() => closeWorkspaceEditor()); cleanup(); });
 
 describe("虚拟工作区：新建 / 编辑弹窗", () => {
   it("新建：一次选多个文件夹，名字先用第一个文件夹名，创建后回调拿到新工作区", async () => {
-    const created = { ...WS, hub: "C:/m/ws/front-1", name: "xbot-front" };
+    const created = { ...WS, hub: "C:/m/ws/front-1", name: "shop-front" };
     invoke.mockImplementation(async (cmd: string) => (cmd === "workspace_create" ? created : cmd === "workspace_list" ? [WS, created] : null));
-    dialogOpen.mockResolvedValueOnce(["C:/w/xbot-front", "C:/w/xbot-api", "C:\\w\\xbot-front"]);
+    dialogOpen.mockResolvedValueOnce(["C:/w/shop-front", "C:/w/shop-api", "C:\\w\\shop-front"]);
     const onSaved = vi.fn();
     render(<WorkspaceEditorHost />);
     act(() => openWorkspaceEditor({ hub: null, onSaved }));
     expect(screen.getByRole("dialog", { name: zh.chat.wsEditorNewTitle })).toBeTruthy();
     fireEvent.click(screen.getByTestId("ws-editor-add"));
-    await screen.findByText("xbot-api");
+    await screen.findByText("shop-api");
     expect(dialogOpen).toHaveBeenCalledWith({ directory: true, multiple: true });
-    expect((screen.getByTestId("ws-editor-name") as HTMLInputElement).value).toBe("xbot-front");
+    expect((screen.getByTestId("ws-editor-name") as HTMLInputElement).value).toBe("shop-front");
     // 同一文件夹斜杠方向不同只算一个。
     expect(screen.getAllByRole("button", { name: /^移除 / })).toHaveLength(2);
-    fireEvent.change(screen.getByTestId("ws-editor-name"), { target: { value: "xbot 后台" } });
+    fireEvent.change(screen.getByTestId("ws-editor-name"), { target: { value: "shop 后台" } });
     fireEvent.click(screen.getByTestId("ws-editor-save"));
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(created));
-    expect(invoke).toHaveBeenCalledWith("workspace_create", { name: "xbot 后台", dirs: ["C:/w/xbot-front", "C:/w/xbot-api"] });
+    expect(invoke).toHaveBeenCalledWith("workspace_create", { name: "shop 后台", dirs: ["C:/w/shop-front", "C:/w/shop-api"] });
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
@@ -61,12 +61,12 @@ describe("虚拟工作区：新建 / 编辑弹窗", () => {
     });
     render(<WorkspaceEditorHost />);
     act(() => openWorkspaceEditor({ hub: HUB }));
-    expect((screen.getByTestId("ws-editor-name") as HTMLInputElement).value).toBe("xbot 后台");
+    expect((screen.getByTestId("ws-editor-name") as HTMLInputElement).value).toBe("shop 后台");
     expect(screen.getByText(zh.chat.wsEditorRemoveNote)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "移除 xbot-api" }));
+    fireEvent.click(screen.getByRole("button", { name: "移除 shop-api" }));
     fireEvent.click(screen.getByTestId("ws-editor-save"));
     expect(await screen.findByRole("alert")).toHaveProperty("textContent", "请给工作区起个名字");
-    expect(invoke).toHaveBeenCalledWith("workspace_update", { hub: HUB, name: "xbot 后台", dirs: ["C:/w/xbot-front"] });
+    expect(invoke).toHaveBeenCalledWith("workspace_update", { hub: HUB, name: "shop 后台", dirs: ["C:/w/shop-front"] });
     expect(screen.getByRole("dialog")).toBeTruthy();
   });
 
@@ -119,7 +119,7 @@ describe("虚拟工作区：显示名字而不是中枢目录", () => {
   it("新建页下拉：显示工作区名和「N 个文件夹」，菜单底部有「新建工作区…」", () => {
     const onCreate = vi.fn();
     render(<WorkspacePicker cwd={HUB} dirs={[HUB, "C:/w/meowo"]} onPick={vi.fn()} onPickFolder={vi.fn()} onCreateWorkspace={onCreate} />);
-    fireEvent.click(screen.getByRole("button", { name: "xbot 后台" }));
+    fireEvent.click(screen.getByRole("button", { name: "shop 后台" }));
     expect(screen.getByText(zh.chat.wsFolderCount(2))).toBeTruthy();
     expect(screen.getByText("C:/w/meowo")).toBeTruthy();
     fireEvent.click(screen.getByTestId("nsp-ws-create"));
@@ -128,51 +128,51 @@ describe("虚拟工作区：显示名字而不是中枢目录", () => {
 
   it("侧栏组头：显示工作区名，不给「打开文件夹」", () => {
     render(<WorkspaceHeader cwd={HUB} count={1} folded={false} onToggle={vi.fn()} />);
-    expect(screen.getByText("xbot 后台")).toBeTruthy();
+    expect(screen.getByText("shop 后台")).toBeTruthy();
     expect(screen.queryByRole("button", { name: zh.sticker.openProjectDir })).toBeNull();
   });
 
   it("手机新建页：芯片显示工作区名；全部目录面板里工作区单列一节、带「N 个文件夹」，即使不在最近目录里", () => {
     const onPick = vi.fn();
     render(<ProjectChips cwd={HUB} dirs={[HUB, "C:/w/other"]} pinned={[]} onPick={onPick} onOpenAll={vi.fn()} />);
-    expect(screen.getByTestId("nsp-m-workspace").textContent).toContain("xbot 后台");
+    expect(screen.getByTestId("nsp-m-workspace").textContent).toContain("shop 后台");
     cleanup();
     render(<WorkspaceSheet cwd="C:/w/other" dirs={["C:/w/other"]} pinned={[]} onPick={onPick} onBrowse={vi.fn()} onClose={vi.fn()} />);
     const sheet = screen.getByTestId("nsp-m-ws-sheet");
     expect(sheet.textContent).toContain(zh.chat.sidebarWorkspaces);
     expect(sheet.textContent).toContain(zh.chat.wsFolderCount(2));
-    fireEvent.click(screen.getByText("xbot 后台"));
+    fireEvent.click(screen.getByText("shop 后台"));
     expect(onPick).toHaveBeenCalledWith(HUB);
   });
 
   it("手机快捷项每枚都带图标区分工作区和文件夹；两个文件夹撞名才补上一级目录", () => {
     // 新建工作区默认取第一个文件夹的名字，同名是常态：靠图标分，不补字。
-    __setWorkspacesForTest([{ ...WS, name: "xbot-front" }]);
+    __setWorkspacesForTest([{ ...WS, name: "shop-front" }]);
     const hints = () => [...document.querySelectorAll(".nsp-m-chip-hint")].map((el) => el.textContent);
-    render(<ProjectChips cwd="C:/w/other" dirs={["C:/w/other", HUB, "C:/workspace/xbot-front"]} pinned={[]} onPick={vi.fn()} onOpenAll={vi.fn()} />);
+    render(<ProjectChips cwd="C:/w/other" dirs={["C:/w/other", HUB, "C:/workspace/shop-front"]} pinned={[]} onPick={vi.fn()} onOpenAll={vi.fn()} />);
     expect(hints()).toEqual([]);
     expect([...document.querySelectorAll(".nsp-m-chip")].every((chip) => chip.querySelector("svg"))).toBe(true);
     cleanup();
     render(<ProjectChips cwd="C:/a/dup" dirs={["C:/a/dup", "C:/b/dup", "C:/w/other"]} pinned={[]} onPick={vi.fn()} onOpenAll={vi.fn()} />);
     expect(hints()).toEqual(["b"]);
     cleanup();
-    render(<ProjectChips cwd="C:/w/other" dirs={["C:/w/other", "C:/w/xbot-api"]} pinned={[]} onPick={vi.fn()} onOpenAll={vi.fn()} />);
+    render(<ProjectChips cwd="C:/w/other" dirs={["C:/w/other", "C:/w/shop-api"]} pinned={[]} onPick={vi.fn()} onOpenAll={vi.fn()} />);
     expect(hints()).toEqual([]);
   });
 
   it("新建页下拉：工作区用叠起的文件夹图标，合着的按钮悬停提示列出它挂的文件夹而不是中枢目录", () => {
     render(<WorkspacePicker cwd={HUB} dirs={[HUB, "C:/w/other"]} onPick={vi.fn()} onPickFolder={vi.fn()} />);
     const btn = screen.getByTestId("nsp-workspace").querySelector<HTMLElement>(".nsp-ws-btn")!;
-    expect(btn.dataset.tip).toBe("C:/w/xbot-front\nC:/w/xbot-api");
+    expect(btn.dataset.tip).toBe("C:/w/shop-front\nC:/w/shop-api");
   });
 
   it("「从列表中移除」过的工作区不出现在新建页下拉和手机面板里", () => {
     __setWorkspacesForTest([{ ...WS, hidden: true }]);
     render(<WorkspacePicker cwd="" dirs={["C:/w/other"]} onPick={vi.fn()} onPickFolder={vi.fn()} />);
     fireEvent.click(screen.getByTestId("nsp-workspace").querySelector("button")!);
-    expect(screen.queryByText("xbot 后台")).toBeNull();
+    expect(screen.queryByText("shop 后台")).toBeNull();
     cleanup();
     render(<WorkspaceSheet cwd="" dirs={["C:/w/other"]} pinned={[]} onPick={vi.fn()} onBrowse={vi.fn()} onClose={vi.fn()} />);
-    expect(screen.getByTestId("nsp-m-ws-sheet").textContent).not.toContain("xbot 后台");
+    expect(screen.getByTestId("nsp-m-ws-sheet").textContent).not.toContain("shop 后台");
   });
 });

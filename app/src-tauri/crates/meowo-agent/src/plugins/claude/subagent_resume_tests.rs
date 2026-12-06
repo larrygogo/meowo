@@ -151,7 +151,7 @@ fn waiting_on_own_background_work_is_done_with_background_note() {
 }
 
 // ═══ SendMessage 续上后的完成通知归回原委派（做空第三轮 #8）═══
-// 本机实拍（xbot 会话，脱敏）：SendMessage 续上收工的子代理后，那一段的完成通知 <tool-use-id> 指向
+// 本机实拍（shop 会话，脱敏）：SendMessage 续上收工的子代理后，那一段的完成通知 <tool-use-id> 指向
 // SendMessage 那次调用，不是最初的委派。以前有 tool-use-id 就不带 task_id，结局记到 SendMessage 名下，
 // 原委派被 SendMessage 回执翻回运行中后就一直挂着（实拍 02:44 挂到 04:39）。
 

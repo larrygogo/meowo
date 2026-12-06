@@ -453,10 +453,20 @@ describe("ChatSidebar", () => {
     const heads = within(list).getAllByRole("button").filter((b) => b.className.includes("group-head"));
     expect(heads.map((h) => h.textContent)).toEqual(["meowo", "scratch", "old"]);
     // 「会话」小节标题紧挨在第一个普通目录组前面。
-    expect(sections[1].nextElementSibling?.contains(heads[1])).toBe(true);
+    expect(sections[1].parentElement?.nextElementSibling?.contains(heads[1])).toBe(true);
     expect(within(heads[1].closest(".chat-sidebar-group") as HTMLElement).getByRole("button", { name: /散活一/ })).toBeTruthy();
+    // 分了两节时顶上不再有一行「会话」标题，折叠 / 筛选按钮长在两个小节标题右侧。
+    expect(document.querySelector(".chat-sidebar-section")).toBeNull();
+    const [wsHeading, sessionHeading] = sections.map((h) => h.parentElement as HTMLElement);
+    expect(within(wsHeading).getByRole("button", { name: "视图与排序" })).toBeTruthy();
+    expect(within(sessionHeading).getByRole("button", { name: "视图与排序" })).toBeTruthy();
+    // 「会话」节的全部折叠只折这一节，工作区组不受影响。
+    fireEvent.click(within(sessionHeading).getByRole("button", { name: "全部折叠" }));
+    expect(heads.map((h) => h.getAttribute("aria-expanded"))).toEqual(["true", "false", "false"]);
+    expect(within(wsHeading).getByRole("button", { name: "全部折叠" })).toBeTruthy();
+    expect(within(sessionHeading).getByRole("button", { name: "全部展开" })).toBeTruthy();
     // 分组不再可选：视图与排序菜单里只剩排序。
-    fireEvent.click(screen.getByRole("button", { name: "视图与排序" }));
+    fireEvent.click(within(wsHeading).getByRole("button", { name: "视图与排序" }));
     expect(screen.queryByRole("option", { name: "按工作区分组" })).toBeNull();
     expect(screen.queryByRole("option", { name: "平铺列表" })).toBeNull();
   });
