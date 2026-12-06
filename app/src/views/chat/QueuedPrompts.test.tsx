@@ -1,8 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { QueuedPromptDto } from "../../api";
-import { promptQueueCancel, promptQueueEdit, promptQueueFinish, promptQueueRelease, promptQueueReorder } from "../../api";
+import { promptQueueCancel, promptQueueEdit, promptQueueFinish, promptQueueRelease, promptQueueReorder, savePastedAttachment } from "../../api";
+import { open } from "@tauri-apps/plugin-dialog";
 import { QueuedPrompts } from "./QueuedPrompts";
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+// 附件缩略图按路径走 asset 协议（ImageRef）；测试环境没有 Tauri 注入的全局。
+vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
+  convertFileSrc: (path: string) => `asset://localhost/${encodeURIComponent(path)}`,
+}));
 
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
@@ -11,6 +19,7 @@ vi.mock("../../api", async (importOriginal) => ({
   promptQueueFinish: vi.fn(),
   promptQueueReorder: vi.fn(),
   promptQueueRelease: vi.fn(),
+  savePastedAttachment: vi.fn(),
 }));
 
 const item = (over: Partial<QueuedPromptDto> = {}): QueuedPromptDto => ({
@@ -226,10 +235,54 @@ describe("持久排队消息", () => {
     vi.mocked(promptQueueEdit).mockResolvedValue(true);
     fireEvent.click(screen.getByRole("button", { name: "编辑" }));
     fireEvent.change(screen.getByRole("textbox", { name: "编辑排队消息" }), { target: { value: "新正文" } });
-    fireEvent.click(screen.getByRole("button", { name: "移除附件" }));
+    fireEvent.click(screen.getByRole("button", { name: "移除附件 a.png" }));
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(promptQueueEdit).toHaveBeenCalledWith(42, 1, { prompt: "新正文", attachments: [] }));
     expect(props.onError).not.toHaveBeenCalled();
+  });
+
+  it("排着时附件照输入框的样子显示：图片缩略图、文件卡片，不再只写「N 个附件」", () => {
+    renderQueue(item({
+      draft: {
+        prompt: "看这两个",
+        attachments: [{ path: "C:/shot.png", name: "shot.png", image: true }, { path: "C:/spec.pdf", name: "spec.pdf", image: false }],
+      },
+    }));
+    expect(document.querySelector(".chat-attachment.is-image")).not.toBeNull();
+    expect(screen.getByText("spec.pdf")).toBeTruthy();
+    expect(screen.queryByText(/个附件/)).toBeNull();
+    // 只读：排着时不在卡片上直接删附件，删要进编辑。
+    expect(screen.queryByRole("button", { name: /移除附件/ })).toBeNull();
+  });
+
+  it("编辑时可以选文件加附件，保存的是加上之后的版本", async () => {
+    renderQueue(item({ draft: { prompt: "旧正文", attachments: [{ path: "C:/a.png", name: "a.png", image: true }] } }));
+    vi.mocked(open).mockResolvedValue(["C:/b.log"] as never);
+    vi.mocked(promptQueueEdit).mockResolvedValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加图片或文件" }));
+    await waitFor(() => expect(screen.getByText("b.log")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(promptQueueEdit).toHaveBeenCalledWith(42, 1, {
+      prompt: "旧正文",
+      attachments: [{ path: "C:/a.png", name: "a.png", image: true }, { path: "C:/b.log", name: "b.log", image: false }],
+    }));
+  });
+
+  it("编辑时往框里粘贴截图就加成附件，正文不变", async () => {
+    renderQueue(item({ draft: { prompt: "旧正文", attachments: [] } }));
+    vi.mocked(savePastedAttachment).mockResolvedValue("C:/tmp/image.png");
+    vi.mocked(promptQueueEdit).mockResolvedValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    const box = screen.getByRole("textbox", { name: "编辑排队消息" });
+    const file = new File([new Uint8Array([1, 2, 3])], "image.png", { type: "image/png" });
+    fireEvent.paste(box, { clipboardData: { files: [file], getData: () => "" } });
+    await waitFor(() => expect(document.querySelector(".chat-attachment.is-image")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(promptQueueEdit).toHaveBeenCalledWith(42, 1, {
+      prompt: "旧正文",
+      attachments: [{ path: "C:/tmp/image.png", name: "image.png", image: true, size: 3 }],
+    }));
   });
 
   it("取消已被领取的消息时如实报错", async () => {

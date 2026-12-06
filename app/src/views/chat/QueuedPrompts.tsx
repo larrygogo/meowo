@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 
 import { Icon, type Glyph } from "../../icons/Icon";
 import { icChevronDown, icClose, icPencil, icRefreshCw, icTrash } from "../../icons/glyphs";
 import { icArrowUp, icChevronUp, icGrip, icPaperclip, icUndo } from "../../icons/glyphs.chat";
+import { AttachmentTiles } from "./AttachmentTiles";
+import { chooseFiles, mergeAttachments, saveFiles, type SavedFiles } from "./attachmentInput";
 import { promptQueueCancel, promptQueueEdit, promptQueueFinish, promptQueueRelease, promptQueueReorder, type QueueDraftDto, type QueuedPromptDto } from "../../api";
 import { useT } from "../../i18n";
 import type { Attachment } from "./drafts";
@@ -53,6 +55,10 @@ export function QueuedPrompts({
   const [drop, setDrop] = useState<{ id: number; after: boolean } | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
   const [draft, setDraft] = useState<QueueDraftDto | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  // 正在落盘的附件批数（在提前 return 之前声明：hooks 顺序不能随队列空不空变）。
+  const [adding, setAdding] = useState(0);
   const [dismissing, setDismissing] = useState<number | null>(null);
   // 排多条时整块可折叠。只记在组件里、换会话就展开：排队是临时的，收起后忘了展开会以为消息丢了。
   const [expanded, setExpanded] = useState(true);
@@ -107,8 +113,26 @@ export function QueuedPrompts({
     setEditing(item.id);
     setDraft({ prompt: item.draft.prompt, attachments: [...item.draft.attachments] });
   };
+  // 编辑时加附件（按钮选、或直接往编辑框里粘贴）：与输入框同一条落盘通路。加附件期间不让保存，免得存下缺几张图的版本。
+  const addFiles = async (pending: Promise<SavedFiles>) => {
+    setAdding((count) => count + 1);
+    try {
+      const { added, error } = await pending;
+      if (error) onError(error);
+      // 落盘要等一会儿，这期间用户可能改了正文、删了附件：按最新的草稿合并（读 ref），不用发起时的快照。
+      const current = draftRef.current;
+      if (!current || added.length === 0) return;
+      const { next, truncated } = mergeAttachments(current.attachments, added);
+      if (truncated) onError(t.chat.attachmentLimit(12));
+      setDraft({ ...current, attachments: next });
+    } catch (error) {
+      onError(error);
+    } finally {
+      setAdding((count) => count - 1);
+    }
+  };
   const save = async () => {
-    if (editing == null || !draft) return;
+    if (editing == null || !draft || adding > 0) return;
     try {
       if (await promptQueueEdit(sessionId, editing, draft)) setEditing(null);
       else onError("queue/not_editable");
@@ -281,27 +305,34 @@ export function QueuedPrompts({
         + (drop?.id === item.id && dragging !== item.id ? (drop.after ? " drop-after" : " drop-before") : "")}
     >
       {editing === item.id && draft ? <div className="chat-queue-editor">
+        <AttachmentTiles files={draft.attachments} onRemove={(_, file) => setDraft({
+          ...draft,
+          attachments: draft.attachments.filter((entry) => entry.path !== file.path),
+        })} />
         <textarea
           className="chat-queue-edit"
           value={draft.prompt}
           aria-label={t.chat.queueEditLabel}
           autoFocus
           onChange={(event) => setDraft({ ...draft, prompt: event.target.value })}
+          onPaste={(event) => {
+            // 截图、资源管理器里复制的文件都在 clipboardData.files 里；只有文字时照常粘贴。
+            const files = Array.from(event.clipboardData.files);
+            if (files.length === 0) return;
+            event.preventDefault();
+            void addFiles(saveFiles(files));
+          }}
           onKeyDown={(event) => {
             if (event.key === "Escape") setEditing(null);
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void save();
           }}
         />
-        {draft.attachments.length > 0 && <div className="chat-queue-attachments">{draft.attachments.map((file) => <span key={file.path}>
-          {file.name}
-          <button type="button" aria-label={t.chat.queueRemoveAttachment} onClick={() => setDraft({
-            ...draft,
-            attachments: draft.attachments.filter((entry) => entry.path !== file.path),
-          })}>×</button>
-        </span>)}</div>}
         <div className="chat-queue-actions">
+          <button type="button" className="chat-queue-add" {...busyProps(adding > 0, () => void addFiles(chooseFiles(t.chat.chooseAttachments)))}>
+            <Icon glyph={icPaperclip} size={12} />{t.chat.queueAddAttachment}
+          </button>
           <button type="button" className="chat-user-action" onClick={() => setEditing(null)}>{t.chat.queueEditCancel}</button>
-          <button type="button" className="chat-user-action" onClick={() => void save()}>{t.chat.queueSave}</button>
+          <button type="button" className="chat-user-action" {...busyProps(adding > 0, () => void save())}>{t.chat.queueSave}</button>
         </div>
       </div> : <>
         {waiting(item) && sendLabel && <button
@@ -332,6 +363,8 @@ export function QueuedPrompts({
             }}
           ><Icon glyph={icGrip} size={14} /></button>}
           <div className="chat-queue-text">
+            {/* 附件与输入框里同一副长相：图片是缩略图（点开看大图），文件是卡片；此前只写「N 个附件」。 */}
+            <AttachmentTiles files={item.draft.attachments} />
             {/* 点正文进编辑，与 Kimi 一致；读屏和键盘走旁边的编辑钮，这里不再做成按钮（免得两个「编辑」）。 */}
             <div className="chat-queue-body" onClick={waiting(item) && !busy ? () => startEdit(item) : undefined}>
               {item.draft.prompt || t.chat.queuedAttachmentOnly}
@@ -339,9 +372,6 @@ export function QueuedPrompts({
             {/* 状态写在气泡里（附件行同一位置），不挤在气泡左边把它压窄。 */}
             {item.state === "delivering" && <span className="chat-queued-tag" role="status"><span className="chat-model-spinner" aria-hidden="true" />{t.chat.queueDelivering}</span>}
             {item.state === "failed" && <span className="chat-queued-tag is-warn" role="alert">{t.chat.queueFailed}</span>}
-            {item.draft.attachments.length > 0 && <span className="chat-queue-chip">
-              <Icon glyph={icPaperclip} size={12} />{t.chat.queueAttachmentCount(item.draft.attachments.length)}
-            </span>}
           </div>
           <span className="chat-queue-tools">
             {waiting(item) && <>

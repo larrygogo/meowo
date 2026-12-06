@@ -4025,7 +4025,9 @@ select.ns-input {
 .chat-queue-body { min-width: 0; opacity: .72; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; transition: opacity var(--dur-fast) var(--ease-out); }
 .chat-queued-turn.is-held .chat-queue-body { cursor: text; }
 .chat-queue-bubble:hover .chat-queue-body { opacity: .9; }
-.chat-queue-chip { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--cc-text-faint); font-size: var(--text-xs); }
+/* 排队消息里的附件：与输入框同一副长相（AttachmentTiles）。纵向容器里 flex-basis 100% 会变成「高度占满」，
+   与新建页同一个坑（见 .nsp-composer .chat-attachments），这里同样取消。 */
+.chat-prompt-queue .chat-attachments { flex: none; max-width: 100%; }
 .chat-queue-tools { flex: 0 0 auto; display: inline-flex; align-items: center; gap: var(--sp-2); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
 .chat-queue-bubble:hover .chat-queue-tools, .chat-queue-bubble:focus-within .chat-queue-tools,
 .chat-queued-turn:is(.is-failed, .is-delivering) .chat-queue-tools { opacity: 1; }
@@ -4062,9 +4064,9 @@ select.ns-input {
 .chat-queue-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--sp-8); }
 .chat-queue-edit { width: 100%; min-height: 72px; max-height: 180px; resize: vertical; padding: var(--sp-8); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-lg); background: var(--cc-l0); color: var(--cc-text); font: inherit; line-height: var(--leading-body); outline: none; }
 .chat-queue-edit:focus { border-color: var(--cc-accent); }
-.chat-queue-attachments { display: flex; flex-wrap: wrap; gap: var(--sp-4); color: var(--cc-text-dim); font-size: var(--text-xs); }
-.chat-queue-attachments span { display: inline-flex; align-items: center; gap: var(--sp-2); }
-.chat-queue-attachments button { border: 0; background: transparent; color: inherit; cursor: pointer; }
+.chat-queue-add { margin-right: auto; height: var(--btn-h-sm); padding: 0 var(--sp-8); display: inline-flex; align-items: center; gap: var(--sp-4); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-dim); font: inherit; font-size: var(--text-xs); cursor: pointer; }
+.chat-queue-add:hover:not([aria-disabled="true"]) { background: var(--fill-selected); color: var(--cc-text); }
+.chat-queue-add[aria-disabled="true"] { cursor: default; opacity: .5; }
 .chat-queue-attachment-count { color: var(--cc-text-faint); font-size: var(--text-xs); }
 .chat-queued-tag { flex: 0 0 auto; color: var(--cc-text-faint); font-size: var(--text-xs); }
 /* 「打断并发送」:破坏性次级动作,琥珀描边与发送按钮区分,不抢主视觉。
@@ -6551,8 +6553,8 @@ button.chat-user-file:hover { background: var(--fill-hover); }
    :not(.chat-image-thumb-btn)：图片附件的缩略图容器也是 <button>（ImageRef），
    这套绝对定位是「移除 ×」专属——不排除的话缩略图按钮被抽出文档流，
    芯片塌成 0×0，附件条只剩一条 2px 的缝（实拍反馈「显示不出来」的根因）。 */
-:is(.chat-compose, .nsp-composer, .nsp-where) .chat-attachment button:not(.chat-image-thumb-btn) { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; min-height: 0; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: #fff; background: rgba(0, 0, 0, 0.55); font-size: var(--text-xs); line-height: 1; cursor: pointer; }
-:is(.chat-compose, .nsp-composer, .nsp-where) .chat-attachment button:not(.chat-image-thumb-btn):hover { color: #fff; background: rgba(0, 0, 0, 0.78); }
+:is(.chat-compose, .nsp-composer, .nsp-where, .chat-prompt-queue) .chat-attachment button:not(.chat-image-thumb-btn) { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; min-height: 0; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: #fff; background: rgba(0, 0, 0, 0.55); font-size: var(--text-xs); line-height: 1; cursor: pointer; }
+:is(.chat-compose, .nsp-composer, .nsp-where, .chat-prompt-queue) .chat-attachment button:not(.chat-image-thumb-btn):hover { color: #fff; background: rgba(0, 0, 0, 0.78); }
 /* 图片附件：缩略图本体即卡片（点开进灯箱，ImageRef），移除钮悬浮右上角。
    宽度回落为内容宽（文件卡的 220px 定宽不适用于 76px 缩略图）。 */
 /* 图片附件左下角的「标注」：悬停才出，不和右上角的 × 抢位置。 */
@@ -6577,7 +6579,7 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .chat-attachment.is-image { position: relative; width: auto; max-width: none; height: auto; padding: 0; border: 0; background: transparent; }
 /* 缩略图容器按钮：压过 `.chat-compose button` 的 accent 皮肤（同 slash-item / model-button
    的老坑）——否则被强制 38px 高 + 14px 内边距 + accent 底，图片被按钮裁没。 */
-:is(.chat-compose, .nsp-composer, .nsp-where) .chat-image-thumb-btn { width: auto; height: auto; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; overflow: hidden; cursor: zoom-in; }
+:is(.chat-compose, .nsp-composer, .nsp-where, .chat-prompt-queue) .chat-image-thumb-btn { width: auto; height: auto; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; overflow: hidden; cursor: zoom-in; }
 .chat-attachment.is-image .chat-image-thumb { width: 76px; height: 56px; border-radius: var(--radius-md); box-shadow: none; }
 /* 工具行按钮统一 28px 高 + 常规小圆角（用户不要药丸/纯圆）：附件、模型、模式一排等高。 */
 .chat-compose .chat-attach-button, .nsp-bar .chat-attach-button { width: var(--icon-button-md); height: var(--icon-button-md); padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: var(--cc-text-dim); background: transparent; }

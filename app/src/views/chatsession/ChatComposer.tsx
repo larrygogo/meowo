@@ -8,15 +8,15 @@ import { hasEscLayers } from "../../escLayers";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
 import { imeComposing } from "../../ime";
-import { icArrowUp, icCollapse, icExpand, icFile, icStop } from "../../icons/glyphs.chat";
+import { icArrowUp, icCollapse, icExpand, icStop } from "../../icons/glyphs.chat";
 import { icPencil } from "../../icons/glyphs";
 import { remoteUi } from "../../remoteMode";
 import { AddMenu } from "../chat/AddMenu";
 import { BottomSheet } from "../chat/BottomSheet";
-import { ImageRef } from "../chat/Message";
+import { AttachmentTiles } from "../chat/AttachmentTiles";
 import { chatSlashMatches, type ChatSlashRow } from "../chat/chatSlashCommands";
 import { detectAtToken, useAtFileCompletion, useSlashCompletion } from "../chat/composerCompletion";
-import { formatBytes, type Attachment } from "../chat/drafts";
+import type { Attachment } from "../chat/drafts";
 
 export type ComposerDraft = {
   prompt: string;
@@ -211,28 +211,10 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
           </button>
         ))}
       </div>}
-      {attachments.length > 0 && <div className="chat-attachments">
-        {attachments.map((file) => file.image ? (
-          <div className="chat-attachment is-image" key={file.path} data-tip={file.path}>
-            <ImageRef path={file.path} />
-            <button type="button" data-attachment-remove="" aria-label={`${t.chat.removeAttachment} ${file.name}`} onClick={(event) => draft.removeAttachment(event.currentTarget, file.path)}>×</button>
-            <button type="button" className="chat-attachment-annotate" aria-label={`${t.chat.annotate} ${file.name}`} data-tip={t.chat.annotate} onClick={() => draft.annotate(file.path)}>
-              <Icon glyph={icPencil} size={12} />
-            </button>
-          </div>
-        ) : (
-          <div className="chat-attachment" key={file.path} data-tip={file.path}>
-            <span className="chat-file-icon" role="img" aria-label={t.chat.attachmentFile}><Icon glyph={icFile} size={16} /></span>
-            <span className="chat-file-info">
-              <span className="chat-file-name">{file.name}</span>
-              <span className="chat-file-meta">
-                {[file.name.includes(".") ? file.name.split(".").pop()!.toUpperCase() : t.chat.attachmentFile, file.size != null ? formatBytes(file.size) : null].filter(Boolean).join(" · ")}
-              </span>
-            </span>
-            <button type="button" data-attachment-remove="" aria-label={`${t.chat.removeAttachment} ${file.name}`} onClick={(event) => draft.removeAttachment(event.currentTarget, file.path)}>×</button>
-          </div>
-        ))}
-      </div>}
+      <AttachmentTiles files={attachments} onRemove={(event, file) => draft.removeAttachment(event.currentTarget, file.path)}
+        imageExtra={(file) => <button type="button" className="chat-attachment-annotate" aria-label={`${t.chat.annotate} ${file.name}`} data-tip={t.chat.annotate} onClick={() => draft.annotate(file.path)}>
+          <Icon glyph={icPencil} size={12} />
+        </button>} />
       {draft.notice && <div className="chat-send-error" role="status"><span>{draft.notice}</span></div>}
       <textarea
         ref={inputRef}

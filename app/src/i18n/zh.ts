@@ -1467,8 +1467,7 @@ export const zh = {
     queueDragHandle: "拖拽排序，或按上下方向键调整",
     queueDelivering: vocab.delivery.sending,
     queueFailed: vocab.delivery.failed,
-    queueRemoveAttachment: "移除附件",
-    queueAttachmentCount: (n: number) => `${n} 个附件`,
+    queueAddAttachment: "添加图片或文件",
     // Meowo 替你攒着、当前任务结束后才发的消息（还没交给 CLI）。队列上方一行，对照 Kimi Code 的「队列 · N 个任务等待发送」。
     queueHeldHead: (n: number) => `${n} 条消息在当前任务结束后发送`,
     queueHeldByStopHead: (n: number) => `已停止，${n} 条消息先不发送`,
