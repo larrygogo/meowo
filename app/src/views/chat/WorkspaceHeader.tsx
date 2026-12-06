@@ -6,11 +6,11 @@ import { remoteUi } from "../../remoteMode";
 import { useWorkspaceMenu } from "./WorkspaceDirectory";
 import { useWorkspaces, workspaceOf } from "../../workspaces";
 import { Icon } from "../../icons/Icon";
-import { icFolder, icPin, icPlus } from "../../icons/glyphs";
+import { icCircleCheck, icFolder, icPin, icPlus } from "../../icons/glyphs";
 
 /// 工作区分组头（对照 Kimi 的 WorkspaceHome）：工作区名 + 主目录 +
 /// 操作入口（打开目录、新建会话）。
-export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, label, attention = 0, folded, onToggle, leading, summary, trailing, onFilter, pinned = false }: {
+export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, label, attention = 0, folded, onToggle, leading, summary, trailing, onFilter, onMarkAllDone, pinned = false }: {
   cwd: string | null;
   /// 不按路径取名的组（「其他会话」）用的组名。
   label?: string;
@@ -27,6 +27,8 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, label, atten
   trailing?: ReactNode;
   /// 右键菜单里的「只看这个工作区的会话」（侧栏的工作区筛选）。传稳定引用：组件是 memo 的。
   onFilter?: (cwd: string) => void;
+  /** 组里的会话全部标记完成，这个目录随之移出进行中列表。不给就不出这个入口（已完成页签）。 */
+  onMarkAllDone?: () => void;
   /// 这个工作区是否固定（设置里的 pinned_workspaces）：组名后标图钉，右键菜单给固定 / 取消固定。
   pinned?: boolean;
 }) {
@@ -38,7 +40,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, label, atten
   // 虚拟工作区的提示列出它挂的文件夹（中枢目录路径对用户没有意义）。
   const tip = virtual ? virtual.dirs.map((d) => d.path).join("\n") : cwd ?? undefined;
   // 右键组头出工作区菜单（对照 Kimi 分组头的 onContextmenu），与工作空间页签同一个菜单。
-  const menu = useWorkspaceMenu(cwd, onFilter ?? null, null, { pinned });
+  const menu = useWorkspaceMenu(cwd, onFilter ?? null, null, { pinned }, onMarkAllDone ?? null);
   const hasActions = !trailing && !!cwd;
   return (
     <div className={"chat-workspace-head" + (menu.open ? " is-menu-open" : "") + (hasActions ? " has-actions" : "")} onContextMenu={menu.onContextMenu}>
@@ -77,6 +79,21 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, label, atten
           >
             <Icon glyph={icPlus} size={12} />
           </button>
+          {/* 悬停直接给，不只藏在右键菜单里：用户要清掉一串旧目录，右键找不到（2026-12-06）。 */}
+          {onMarkAllDone && (
+            <button
+              type="button"
+              className="chat-workspace-action"
+              aria-label={t.chat.wsMarkAllDone}
+              data-tip={t.chat.wsMarkAllDoneTip}
+              onClick={(event) => {
+                event.stopPropagation();
+                onMarkAllDone();
+              }}
+            >
+              <Icon glyph={icCircleCheck} size={12} />
+            </button>
+          )}
         </span>
       )}
       {trailing}

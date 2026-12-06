@@ -471,6 +471,43 @@ describe("ChatSidebar", () => {
     expect(screen.queryByRole("option", { name: "平铺列表" })).toBeNull();
   });
 
+  // 2026-12-06 用户：「希望有个折叠可以把整个会话或者整个工作区都折叠起来」。
+  it("点小节标题收起整节（组头也藏起来），收起后标题留汇总点、记住状态；打开节里的会话时展开一次", async () => {
+    registerWorkspaces(["C:/w/meowo"]);
+    invoke.mockImplementation((command: string) => {
+      if (command === "recent_cwds") return Promise.resolve([]);
+      if (command !== "get_live_sessions_page") return Promise.resolve();
+      return Promise.resolve([
+        session(1, "散活一", { cwd: "D:/tmp/scratch", unread: true }),
+        session(2, "工作区里的", { cwd: "C:/w/meowo" }),
+        session(3, "散活二", { cwd: "C:/w/old" }),
+      ]);
+    });
+    const { unmount } = render(<ChatSidebar activeId={0} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
+    await screen.findByRole("button", { name: /工作区里的/ });
+    const toggle = screen.getByRole("button", { name: "会话", expanded: true });
+    fireEvent.click(toggle);
+    // 整节只剩标题：组头和会话都不画，「全部折叠」也收掉；工作区一节不受影响。
+    expect(screen.queryByRole("button", { name: /散活一/ })).toBeNull();
+    expect(document.querySelectorAll(".chat-sidebar-group-head")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /工作区里的/ })).toBeTruthy();
+    const heading = toggle.closest(".chat-sidebar-list-section") as HTMLElement;
+    expect(within(heading).queryByRole("button", { name: "全部折叠" })).toBeNull();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    // 节里有没看的回复：收起后标题上留一个未读点。
+    expect(within(heading).getByRole("img", { name: "有新回复" })).toBeTruthy();
+    // 记住：重新挂载照样收着。
+    unmount();
+    render(<ChatSidebar activeId={0} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
+    await screen.findByRole("button", { name: /工作区里的/ });
+    expect(screen.queryByRole("button", { name: /散活二/ })).toBeNull();
+    cleanup();
+    // 切到收起节里的会话：所在的节展开一次，自己看得见。
+    render(<ChatSidebar activeId={3} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
+    expect(await screen.findByRole("button", { name: /散活二/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "会话", expanded: true })).toBeTruthy();
+  });
+
   it("分组:组序由已有排序派生,组头汇总最强状态,可折叠并记住,当前组切入时展开一次", async () => {
     invoke.mockImplementation((command: string) => {
       if (command === "recent_cwds") return Promise.resolve([]);

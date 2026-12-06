@@ -1,7 +1,7 @@
 // 侧栏「用起来」走查（2026-11-12，research-walkthrough.md S-1～S-9）的回归测试。
 // 兄弟场景：单条（右键菜单）与批量（多选操作条）两条「标记完成」入口都测；对话窗标题菜单的同一
 // 确认在 ChatWindow.session.test.tsx；会话管理页的单条/批量在 chat/SessionAdmin.test.tsx。
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -283,5 +283,32 @@ describe("S-6～S-9 键盘", () => {
     fireEvent.keyDown(document.activeElement!, { key: "ArrowDown", shiftKey: true });
     expect(screen.getByText("已选 3 条")).toBeTruthy();
     expect(document.activeElement?.getAttribute("data-session-id")).toBe("3");
+  });
+});
+
+// 2026-12-06 用户：「我希望我能移除这些目录」。进行中列表里的目录组 = 里面还有没完成的会话。
+describe("组头「全部标记完成」把整个目录移出进行中列表", () => {
+  it("没加载到的也按目录向后端拉齐一起标记完成，只动这一组；有在跑的先确认", async () => {
+    handlers.get_session_admin_page = (args) => {
+      const ws = (args as { workspaces: string[] }).workspaces[0];
+      // 第 4 条不在侧栏这一页里（分页没加载到），按目录能查到。
+      return { items: ws === "D:/old/temp" ? [session(3, "旧一", { cwd: "D:/old/temp" }), session(4, "没加载到的", { cwd: "D:/old/temp" })] : [], total: 2 };
+    };
+    setup([session(1, "留着的"), session(3, "旧一", { cwd: "D:/old/temp" }), running(5, "也在这个目录里在跑")].map((s) => s.session.id === 5 ? { ...s, cwd: "D:/old/temp" } : s));
+    await row("旧一");
+    const head = screen.getAllByRole("button").find((b) => b.className.includes("group-head") && b.textContent?.startsWith("temp"))!;
+    const markAll = within(head.parentElement as HTMLElement).getByRole("button", { name: zh.chat.wsMarkAllDone });
+    // 组里有在跑的：先问，取消就不动。
+    confirmAnswer = false;
+    fireEvent.click(markAll);
+    await waitFor(() => expect(confirms).toHaveLength(1));
+    await tick();
+    expect(archived()).toEqual([]);
+    confirmAnswer = true;
+    fireEvent.click(markAll);
+    await waitFor(() => expect(archived().sort()).toEqual([3, 4, 5]));
+    // 这一组整个从列表里走了，别的组不受影响。
+    await waitFor(() => expect(screen.queryByRole("button", { name: /旧一/ })).toBeNull());
+    expect(screen.getByRole("button", { name: /留着的/ })).toBeTruthy();
   });
 });

@@ -27,6 +27,8 @@ export function useWorkspaceMenu(
   onHide: ((cwd: string) => void) | null = null,
   /// 固定常用工作区：pinned 为当前是否固定；null = 这里不给固定入口。
   pin: { pinned: boolean; onChange?: () => void } | null = null,
+  /// 会话列表分组头：组里的会话全部标记完成（目录随之移出进行中列表）。
+  onMarkAllDone: (() => void) | null = null,
 ) {
   const t = useT();
   useWorkspaces();
@@ -84,6 +86,9 @@ export function useWorkspaceMenu(
           {/* 虚拟工作区的中枢目录里只有 Meowo 写的说明文件，打开它没有用处。 */}
           {!remoteUi() && !virtual && (
             <button type="button" role="menuitem" className="dd-item" onClick={() => pick(() => void openProjectDir(cwd).catch(() => {}))}>{t.sticker.openProjectDir}</button>
+          )}
+          {onMarkAllDone && (
+            <button type="button" role="menuitem" className="dd-item" data-tip={t.chat.wsMarkAllDoneTip} onClick={() => pick(onMarkAllDone)}>{t.chat.wsMarkAllDone}</button>
           )}
           {onHide && (
             <button type="button" role="menuitem" className="dd-item" data-tip={t.chat.wsHideTip} onClick={() => pick(() => onHide(cwd))}>{t.chat.wsHide}</button>

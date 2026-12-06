@@ -1528,6 +1528,8 @@ export const zh = {
     taskNotification: "后台任务通知",
     changesUncommitted: "未提交",
     wsHide: "从列表中移除",
+    wsMarkAllDone: "全部标记完成",
+    wsMarkAllDoneTip: "这一组的会话全部标记完成，移到「已完成」，这一组就不在这里了",
     wsPin: "固定",
     wsUnpin: "取消固定",
     wsPinned: "已固定",
@@ -1607,6 +1609,8 @@ export const zh = {
     sidebarWorkspaces: "工作区",
     // 会话列表里普通会话那一节的标题（与「工作区」一节并列）。
     sidebarSessionsSection: "会话",
+    sidebarSectionCollapse: (name: string) => `收起${name}`,
+    sidebarSectionExpand: (name: string) => `展开${name}`,
     wsNewHere: "在此工作区新建会话",
     wsShowSessions: "只看这个工作区的会话",
     wsOptions: "选项",
