@@ -2690,6 +2690,12 @@ impl PtyBroker {
     }
 
     /// 该会话此刻是否由 Meowo 的 PTY 持有。
+    /// 前端拿来写输入的 id（可能是建会话时的临时 id）对应的看板会话 id。
+    pub(crate) fn board_id(&self, session_id: i64) -> Option<i64> {
+        let session = self.lookup(session_id).ok().flatten()?;
+        Some(session.session_id.load(Ordering::Acquire))
+    }
+
     pub(crate) fn is_managed(&self, session_id: i64) -> bool {
         self.sessions
             .lock()

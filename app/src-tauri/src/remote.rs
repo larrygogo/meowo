@@ -593,6 +593,15 @@ fn list_subdirectories_sync(path: Option<&str>) -> Result<DirListing, String> {
             dirs,
         });
     };
+    // 「~」= 用户主目录：手机上新建工作区加文件夹时从这里起步，不从磁盘根一级级点
+    // （2026-12-06 用户：「不要默认从 C 盘根目录，而是用户目录」）。手机不知道电脑的主目录在哪，由这里展开。
+    let home;
+    let raw = if raw == "~" {
+        home = meowo_agent::home_dir().ok_or_else(|| "目录不存在或不可读".to_string())?;
+        home.to_str().unwrap_or(raw)
+    } else {
+        raw
+    };
     // dunce 而非 std::fs::canonicalize：后者在 Windows 回 \\?\ 前缀路径，
     // 展示难看，回填成 cwd 后部分 agent 也不认。
     let dir = dunce::canonicalize(raw).map_err(|_| "目录不存在或不可读".to_string())?;
@@ -2722,6 +2731,11 @@ Connection: close
         let roots = list_subdirectories_sync(None).unwrap();
         assert!(roots.parent.is_none() && !roots.dirs.is_empty());
         assert!(list_subdirectories_sync(Some("::no-such-dir::")).is_err());
+        // 「~」展开成用户主目录（手机新建工作区加文件夹的起点）。
+        if let Some(home) = meowo_agent::home_dir() {
+            let l = list_subdirectories_sync(Some("~")).unwrap();
+            assert_eq!(std::path::Path::new(&l.path), dunce::canonicalize(home).unwrap());
+        }
 
         std::fs::remove_dir_all(&base).ok();
     }

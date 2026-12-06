@@ -66,12 +66,12 @@ C 关卡必须增加 `review`，包含 `revision`（实际交付的提交/构建
 
 答复后怎么继续由 Meowo 按 Provider 处理，不靠你判断。你看不到等待进程，不代表没有自动续跑：
 
-- Claude Code：等待由 Meowo 的回合结束 hook 在后台自动启动，你不用也看不到它。leader 答复后会自动唤醒本会话；会话已经关掉时，Meowo 会把它重新拉起。
+- Claude Code：等待由 Meowo 的回合结束 hook 在后台自动启动，你不用也看不到它。leader 答复后会自动唤醒本会话；会话已经关掉时，Meowo 会把它重新拉起。leader 也可以直接在 Meowo 的终端或对话框里回复（同意类单独一句：A「确认」、B/Q「选 N」（只认带「选」的序号）、C「通过」、D「允许」/「已完成」；带理由的只有 A「要改：意见」、C「驳回：理由」、D「不允许」）：leader 在 Meowo 的终端或对话框里按回车、且输入框里就是这一句时，Meowo 当场按卡片同一路径记下答复，并在本回合告诉你已记下，回复 leader 的第一句先照 hook 的原话复述记下了什么，再照常 status 核对后 consume；hook 没说已记下的话就只是普通聊天，不要当成答复，也不要替 leader 写答复。终端答复只认本会话自己发出的卡：发卡时在本会话里直接运行 publish，`--task` 写字面的绝对路径，不用变量、不经脚本间接调用，否则 Meowo 认不出是谁发的，leader 只能在卡片上作答。
 - Codex、OpenCode：由 Meowo 启动的会话连在 Meowo 管理的本机服务上，答复由 Meowo 排进同一会话、自动开新回合，不需要等待器。
 - Kimi、Antigravity：按上面的说明启动等待器。终端开着时答复后自动继续；终端关着时答复会先保存，leader 打开会话发一句话即可继续。
 - CLI 版本低于 Meowo 查证过的版本时，Meowo 改走手动提示。
 
-发卡后对 leader 只说在 Meowo 的关卡卡片上作答；要不要手动继续，由 Meowo 面板按实际送达状态提示。不要自行告诉 leader「答复后回来说一声」，除非 Meowo 的 hook 或命令输出明确这样要求。
+发卡后对 leader 只说在 Meowo 的关卡卡片上作答；Claude Code 另用一句话写清要决定什么、终端里怎么回复（如「单独回 通过，或 驳回：理由」「单独回 选 1 / 选 2」），leader 可能在终端视图里看不到卡片。要不要手动继续，由 Meowo 面板按实际送达状态提示。不要自行告诉 leader「答复后回来说一声」，除非 Meowo 的 hook 或命令输出明确这样要求。
 
 收到答复后运行 status，核对 gate 的 id、version、`answered` 和 answer，记录决定，再运行 `consume --task <任务目录> --id <同一id> --version <同一版本>` 确认接手，不手改草稿状态。重复看到同一答复不得重复执行业务；关卡已更换时不得执行旧决定。拒绝或修改的意见必须落实。用户直接回答时也要记录原话及明确范围，不替用户扩大授权。
 
@@ -86,7 +86,7 @@ C 关卡必须增加 `review`，包含 `revision`（实际交付的提交/构建
 审查期间和审查之后：
 
 - **审查期间不写东西。**派 redteam 后等它返回，再写任务目录和源码；工具只能在后台运行时，等到完成通知再写。期间只做只读的事，否则下面的前后对比分不清是谁改的。
-- **前后对比。**派 redteam 之前和它返回之后，主会话各记录一次 `git status --porcelain`；任务目录被 git 忽略或不在仓库里时，另外记录任务目录的文件清单和修改时间。两份快照写到 `<任务目录>/agents/snapshots/redteam-<序号>-before.txt` 和 `-after.txt`，不放系统临时目录。对比时排除四类：审查报告文件本身、审查者的临时工作目录 `agents/redteam-<序号>-work/`、`agents/snapshots/` 目录、Meowo 自己维护的任务文件（`.owner`、`.stop-state.json`、`.delivered`、`.delivered-to.json`、`.gate-history`、`.gate-publications.json`、`.gate-publications.lock`、`.gate-answer.lock`、`.provider-turn-*.json`；审查者写报告时 Meowo 会刷新 `.owner`）。除此之外多出的任何变化都在交付说明里列出，并按审查越界处理，不当作实施成果。
+- **前后对比。**派 redteam 之前和它返回之后，主会话各记录一次 `git status --porcelain`；任务目录被 git 忽略或不在仓库里时，另外记录任务目录的文件清单和修改时间。两份快照写到 `<任务目录>/agents/snapshots/redteam-<序号>-before.txt` 和 `-after.txt`，不放系统临时目录。对比时排除四类：审查报告文件本身、审查者的临时工作目录 `agents/redteam-<序号>-work/`、`agents/snapshots/` 目录、Meowo 自己维护的任务文件（`.owner`、`.stop-state.json`、`.delivered`、`.delivered-to.json`、`.terminal-answer`、`.gate-history`、`.gate-publications.json`、`.gate-publications.lock`、`.gate-answer.lock`、`.provider-turn-*.json`；审查者写报告时 Meowo 会刷新 `.owner`）。除此之外多出的任何变化都在交付说明里列出，并按审查越界处理，不当作实施成果。
 - **审查之后又改了产品代码，旧审查结论不再覆盖新代码。**二选一：重新派 redteam 复审；或者在 C 卡的说明里把受影响的验收项标成「仅自验」，写清审查对应的版本和当前交付版本。不能用旧的审查结论为新代码背书。
 - **同一验收项反复审不过，就停下来交给 leader。**满足任一条件就不再派下一轮：同一个验收项连续 3 轮审查都判失败；或者已经至少审过 2 轮，最近一次修复只是把问题挪到了另一个方向（同一根因的新反例），并且能说明这个问题原理上没有完美解。走第二个条件时，在 decisions.md 里写明为什么判断是同类问题、而不是修复引入的新问题；能修好的问题不能借这一条提前放弃。停下来后，把剩余问题、已试过的做法和可选的取舍（比如接受已知残余、收窄范围、换方案）写进 decisions.md，受影响验收项的 `blocked` 写「需 leader 决定：<一句话>」，C 卡说明里也写「需 leader 决定」，再发卡。不要为了凑出「全部通过」无限循环下去。
 - **审查结论也记成证据。**按审查报告标 passes 时，在该项的 `evidence` 里加一条：`command` 写「lead-redteam 审查」，`reference` 写报告路径，`revision` 写审查时的代码版本。审查后又改了代码而没有复审的，这条保持原来的版本，不改成当前版本；Meowo 会在 C 卡上标出证据版本与交付版本（review.revision）不一致的验收项。

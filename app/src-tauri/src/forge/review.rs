@@ -287,7 +287,7 @@ pub(crate) async fn pr_monitor_wake(app: tauri::AppHandle, state: tauri::State<'
         async move { crate::prompt_queue::prompt_queue_enqueue(app, state, session_id, draft).map(|_| ()) }
     };
     let write_state = state.clone();
-    let write = move |prompt| async move { crate::managed_terminal::write_managed_terminal(write_state, session_id, prompt).await };
+    let write = move |prompt| async move { crate::managed_terminal::write_pty(write_state, session_id, prompt).await };
     wake_with(&state.db_path, session_id, &monitor_key, &event_id, queue, write).await
 }
 

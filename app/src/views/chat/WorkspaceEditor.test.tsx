@@ -79,6 +79,33 @@ describe("虚拟工作区：新建 / 编辑弹窗", () => {
     await waitFor(() => expect(screen.getAllByText(zh.chat.wsEditorMissing).length).toBe(1));
   });
 
+  it("手机：「添加文件夹」弹出的目录面板盖在弹窗上面，点得到（2026-12-06 实拍被弹窗遮罩压住）", async () => {
+    (globalThis as Record<string, unknown>).__MEOWO_REMOTE__ = true;
+    try {
+      invoke.mockImplementation(async (cmd: string) =>
+        cmd === "list_subdirectories" ? { path: null, parent: null, dirs: [{ name: "C:\\", path: "C:\\" }] } : null);
+      render(<WorkspaceEditorHost />);
+      act(() => openWorkspaceEditor({ hub: null }));
+      fireEvent.click(screen.getByTestId("ws-editor-add"));
+      const browse = await screen.findByTestId("ns-dirbrowse");
+      expect(dialogOpen).not.toHaveBeenCalled();
+      // 层级由 .is-above-modal 抬到弹窗之上（styles.css）；面板也不能落在弹窗遮罩里面，否则同样被盖住。
+      const sheet = browse.closest(".chat-sheet")!;
+      expect(sheet.classList.contains("is-above-modal")).toBe(true);
+      expect(sheet.closest(".chat-modal-overlay")).toBeNull();
+      expect(sheet.closest("[inert]")).toBeNull();
+    } finally {
+      delete (globalThis as Record<string, unknown>).__MEOWO_REMOTE__;
+    }
+  });
+
+  it("手机全部目录面板：底部按钮条在滚动区外面，列表不会从它下面露出来（2026-12-06 实拍）", () => {
+    render(<WorkspaceSheet cwd="" dirs={["C:/w/a", "C:/w/b"]} pinned={[]} onPick={() => {}} onBrowse={() => {}} onCreate={() => {}} onClose={() => {}} />);
+    const browse = screen.getByTestId("nsp-m-browse");
+    expect(browse.closest(".chat-sheet-foot")).toBeTruthy();
+    expect(browse.closest(".chat-sheet-body")).toBeNull();
+  });
+
   it("没有文件夹时不能创建", () => {
     render(<WorkspaceEditorHost />);
     act(() => openWorkspaceEditor({ hub: null }));

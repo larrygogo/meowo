@@ -4668,6 +4668,8 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 .chat-sidebar-section { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; padding: 0 var(--sp-8) 2px calc(var(--sp-8) + var(--sp-8)); }
 /* 小标题自己撑到筛选按钮的高度（24px）：「工作区」那一行右边没有按钮，行高只有 19px，
    比「会话」矮 7px，字高出 3.5px，来回切页签时小标题上下跳（qa-side-ws：字的 y 169.5 对 166）。 */
+/* 会话列表里「工作区 / 会话」两节的小标题（2026-12-06 用户：默认分成两组）。 */
+.chat-sidebar-list-section { padding: var(--sp-10) var(--sp-10) var(--sp-4); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); user-select: none; }
 .chat-sidebar-section-label { display: flex; align-items: center; min-height: var(--btn-h-sm); flex: 1; min-width: 0; color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); user-select: none; }
 .chat-sidebar-section-btn,
 .chat-sidebar-section .chat-sidebar-filter { width: 24px; height: 24px; flex: 0 0 auto; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm); color: var(--cc-text-faint); background: transparent; cursor: pointer; }
@@ -4812,10 +4814,6 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 .chat-sidebar-error.is-undo .chat-sidebar-error-x { min-height: var(--btn-h-sm); padding: 0 var(--sp-6); background: transparent; color: var(--cc-text-faint); }
 .chat-sidebar-error.is-undo .chat-sidebar-error-x:hover { background: var(--fill-hover); color: var(--cc-text); }
 /* 「已完成」页顶部的批量清理入口：轻量文字按钮，不和会话条目抢视觉。 */
-.chat-sidebar-cleanbar { display: flex; justify-content: flex-end; padding: var(--sp-4) var(--sp-10) var(--sp-2); }
-.chat-sidebar-cleanbar button { border: 0; border-radius: var(--radius-sm); padding: var(--sp-2) var(--sp-8); background: transparent; color: var(--cc-text-faint); font-size: var(--text-xs); cursor: pointer; }
-.chat-sidebar-cleanbar button:hover:not(:disabled, [aria-disabled="true"]) { background: var(--fill-hover); color: var(--cc-text); }
-.chat-sidebar-cleanbar button:is(:disabled, [aria-disabled="true"]) { cursor: default; }
 .chat-scroll {
   flex: 1;
   overflow: auto;
@@ -7514,6 +7512,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
    + 可滚动正文。高度封顶可视区的 86%（--app-height 跟着键盘走），正文底部让出 home 横条。
    层级压过输入框、停靠栏与审批卡。 */
 .chat-sheet { position: fixed; inset: 0; z-index: var(--z-popup); display: flex; flex-direction: column; justify-content: flex-end; }
+.chat-sheet.is-above-modal { z-index: calc(var(--z-modal) + 1); }
 .chat-sheet-scrim { position: absolute; inset: 0; background: rgba(13, 17, 23, 0.45); animation: chat-sheet-fade var(--dur-slow) var(--ease-out); }
 .chat-sheet-panel { position: relative; display: flex; flex-direction: column; min-height: 0; max-height: calc(var(--app-height, 100dvh) * 0.86); border: var(--hairline) solid transparent; border-bottom: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--cc-panel-raised, var(--cc-bg)); box-shadow: var(--edge-float), var(--shadow-xl); color: var(--cc-text); animation: chat-sheet-rise var(--dur-slow) var(--ease-out); }
 .chat-sheet-grab { flex: none; align-self: center; position: relative; width: 56px; height: 18px; margin-top: 4px; padding: 0; border: 0; background: none; cursor: pointer; }
@@ -7522,6 +7521,8 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-sheet-head { flex: none; padding: var(--sp-6) calc(var(--sp-8) + var(--sp-12)) var(--sp-10); }
 .chat-sheet-title { color: var(--cc-text); font-size: var(--text-base); font-weight: var(--fw-medium); }
 .chat-sheet-body { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 0 var(--sp-8) max(16px, env(safe-area-inset-bottom, 0px)); }
+.chat-sheet-body.has-foot { padding-bottom: var(--sp-8); }
+.chat-sheet-foot { flex: none; padding: var(--sp-8) var(--sp-8) max(16px, env(safe-area-inset-bottom, 0px)); box-shadow: 0 calc(-1 * var(--hairline)) 0 var(--cc-border); }
 /* 搜索框 16px：iOS 对 <16px 的输入框聚焦即整页放大（与 mobile.css 的输入控件同一条）。 */
 .chat-sheet-search { width: 100%; box-sizing: border-box; margin: 0 0 var(--sp-8); padding: var(--sp-10) var(--sp-12); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-md); background: var(--cc-bg); color: var(--cc-text); font: inherit; font-size: 16px; }
 .chat-sheet-list { display: flex; flex-direction: column; gap: var(--sp-2); }

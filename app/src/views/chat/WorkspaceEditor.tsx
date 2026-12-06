@@ -156,7 +156,7 @@ function WorkspaceEditor({ req }: { req: EditorRequest }) {
         </button>
       </div>
     </AppModal>
-    {browsing && <DirBrowseSheet start={browseStart(rows)} onPick={(dir) => addPaths([dir])} onClose={() => setBrowsing(false)} />}
+    {browsing && <DirBrowseSheet aboveModal start={browseStart(rows)} onPick={(dir) => addPaths([dir])} onClose={() => setBrowsing(false)} />}
     </>
   );
 }
