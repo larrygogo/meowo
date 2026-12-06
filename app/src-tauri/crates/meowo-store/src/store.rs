@@ -2183,7 +2183,7 @@ impl Store {
         Ok(())
     }
 
-    /// 列表类查询只看在 Meowo 里建的会话（`created_in_meowo = 1`）。设置「显示外部会话」关着时，
+    /// 列表类查询藏掉外部会话（谓词见 [`MEOWO_ONLY_SQL`]：来源已知且不是 Meowo 建的才藏）。设置「显示外部会话」关着时，
     /// 列表、角标、最近目录、会话管理页的读口打开 Store 后调一次。受它管的查询：
     /// build_live_sessions_sql（列表分页）、live_sessions_totals / live_totals_for /
     /// live_count_candidates（角标的同一口径）、session_admin_page、recent_cwds(_with_last)。
