@@ -25,6 +25,11 @@ use super::timeline::{Assembler, Out, TextItem, TimelineEvent};
 const STOP_GRACE_MS: i64 = 5_000;
 /// 工具输出在日志里最多留多少字（整段命令输出可能很长）。
 const OUTPUT_MAX_CHARS: usize = 64 * 1024;
+/// 编辑/写入详情每段文字最多留多少字（同终端会话各插件的 `DETAIL_TEXT_MAX_CHARS`）。
+const DETAIL_TEXT_MAX_CHARS: usize = 16_000;
+/// ACP 的 diff 给的是整个文件改前、改后的全文，只留改动处前后这么多行上下文。前端 `diffText` 先剥公共
+/// 前后缀、每处改动只显示 2 行上下文（ToolActivity.tsx 的 DIFF_CONTEXT_LINES），多留一行余量，渲染结果不变。
+const DIFF_KEEP_CONTEXT_LINES: usize = 3;
 
 /// 一个工具调用的合并快照：ACP 的增量更新常缺字段，沿用上一次的（翻译层的事，组装器只收完整快照）。
 #[derive(Debug, Clone)]
@@ -142,16 +147,77 @@ fn local_path(path: &str) -> String {
     path.to_string()
 }
 
+/// 超长就截断，返回是否截过（同终端会话各插件的 `clip_detail`）。
+fn clip_detail(text: &str) -> (String, bool) {
+    if text.chars().count() > DETAIL_TEXT_MAX_CHARS {
+        (text.chars().take(DETAIL_TEXT_MAX_CHARS).collect(), true)
+    } else {
+        (text.to_string(), false)
+    }
+}
+
+/// 改前、改后全文 → 只留改动那一段（含前后几行上下文）。按 `\n` 拆行、比较整行，同前端 `diffText`
+/// 的拆法：剥掉的公共前后缀前端本来也不显示，增删行数、预览都不变。
+/// 不剥的话改一次大文件存两份全文：2026-12-06 实测改 styles.css 一次 1.6MB，一个对话会话 40 次编辑
+/// 10MB，手机打开会话要整份下载、解析（用户：「远程的时候手机页面特别卡」）。
+fn trim_to_change(old: &str, new: &str) -> (String, String) {
+    let old_lines: Vec<&str> = old.split('\n').collect();
+    let new_lines: Vec<&str> = new.split('\n').collect();
+    let mut prefix = 0;
+    while prefix < old_lines.len() && prefix < new_lines.len() && old_lines[prefix] == new_lines[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < old_lines.len() - prefix
+        && suffix < new_lines.len() - prefix
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let start = prefix.saturating_sub(DIFF_KEEP_CONTEXT_LINES);
+    let cut = |lines: &[&str]| {
+        let end = lines.len() - suffix.saturating_sub(DIFF_KEEP_CONTEXT_LINES);
+        lines[start..end].join("\n")
+    };
+    (cut(&old_lines), cut(&new_lines))
+}
+
+/// 读历史时再瘦一遍：修好之前写进日志库的编辑详情还是整份全文（见 [`trim_to_change`]），
+/// 不改库，读出来时剥成同样的改动段。没超上限的原样返回（终端会话导入的详情早已截过）。
+pub(crate) fn slim_detail(detail: ToolDetail) -> ToolDetail {
+    match detail {
+        ToolDetail::Edit { path, old, new, replace_all, truncated }
+            if old.len() > DETAIL_TEXT_MAX_CHARS || new.len() > DETAIL_TEXT_MAX_CHARS =>
+        {
+            let (old, new) = trim_to_change(&old, &new);
+            let (old, old_cut) = clip_detail(&old);
+            let (new, new_cut) = clip_detail(&new);
+            ToolDetail::Edit { path, old, new, replace_all, truncated: truncated || old_cut || new_cut }
+        }
+        ToolDetail::Write { path, content, lines, truncated } if content.len() > DETAIL_TEXT_MAX_CHARS => {
+            let (content, cut) = clip_detail(&content);
+            ToolDetail::Write { path, content, lines, truncated: truncated || cut }
+        }
+        other => other,
+    }
+}
+
 /// content 里第一份 diff → 编辑卡详情（oldText 为空是新建文件）。
 fn diff_detail(content: &Value) -> Option<(ToolKind, ToolDetail)> {
     let diff = content.as_array()?.iter().find(|b| b["type"] == "diff")?;
     let path = local_path(s(diff, "path")?);
-    let new = s(diff, "newText").unwrap_or("").to_string();
+    let new = s(diff, "newText").unwrap_or("");
     match s(diff, "oldText").filter(|t| !t.is_empty()) {
-        Some(old) => Some((ToolKind::Edit, ToolDetail::Edit { path, old: old.to_string(), new, replace_all: false, truncated: false })),
+        Some(old) => {
+            let (old, new) = trim_to_change(old, new);
+            let (old, old_cut) = clip_detail(&old);
+            let (new, new_cut) = clip_detail(&new);
+            Some((ToolKind::Edit, ToolDetail::Edit { path, old, new, replace_all: false, truncated: old_cut || new_cut }))
+        }
         None => {
             let lines = u32::try_from(new.lines().count()).unwrap_or(u32::MAX);
-            Some((ToolKind::Write, ToolDetail::Write { path, content: new, lines, truncated: false }))
+            let (content, truncated) = clip_detail(new);
+            Some((ToolKind::Write, ToolDetail::Write { path, content, lines, truncated }))
         }
     }
 }
@@ -164,11 +230,14 @@ fn input_edit_detail(input: &Value) -> Option<(ToolKind, ToolDetail)> {
     let path = local_path(&text(&["path", "file_path", "filePath"])?);
     if let (Some(old), Some(new)) = (text(&["old_string", "oldString", "old"]), text(&["new_string", "newString", "new"])) {
         let replace_all = o.get("replace_all").or_else(|| o.get("replaceAll")).and_then(Value::as_bool).unwrap_or(false);
-        return Some((ToolKind::Edit, ToolDetail::Edit { path, old, new, replace_all, truncated: false }));
+        let (old, old_cut) = clip_detail(&old);
+        let (new, new_cut) = clip_detail(&new);
+        return Some((ToolKind::Edit, ToolDetail::Edit { path, old, new, replace_all, truncated: old_cut || new_cut }));
     }
     let content = text(&["content"])?;
     let lines = u32::try_from(content.lines().count()).unwrap_or(u32::MAX);
-    Some((ToolKind::Write, ToolDetail::Write { path, content, lines, truncated: false }))
+    let (content, truncated) = clip_detail(&content);
+    Some((ToolKind::Write, ToolDetail::Write { path, content, lines, truncated }))
 }
 
 impl AcpJournal {
@@ -715,5 +784,41 @@ mod tests {
         j.begin_prompt("x", 1);
         let outs = j.on_update(&upd(json!({"sessionUpdate": "plan", "entries": [{"content": "读代码", "status": "completed"}]})), 2);
         assert!(matches!(&outs[0].body, JournalBody::ToolCall { tool_kind: ToolKind::Todo, output: Some(o), .. } if o == "[completed] 读代码"));
+    }
+
+    /// 大文件里改一行：ACP 给整份改前、改后全文，详情只留改动行和前后三行上下文（2026-12-06 实测一次 1.6MB）。
+    #[test]
+    fn diff_detail_keeps_only_changed_region_of_full_file() {
+        let old: String = (0..20_000).map(|i| format!("line {i}\n")).collect();
+        let new = old.replacen("line 10000\n", "line 10000 changed\n", 1);
+        let content = json!([{"type": "diff", "path": "/C:/w/big.css", "oldText": old, "newText": new}]);
+        let Some((ToolKind::Edit, ToolDetail::Edit { path, old, new, truncated, .. })) = diff_detail(&content) else {
+            panic!("应是编辑详情");
+        };
+        assert_eq!(path, "C:/w/big.css");
+        assert!(!truncated);
+        assert_eq!(old, "line 9997\nline 9998\nline 9999\nline 10000\nline 10001\nline 10002\nline 10003");
+        assert_eq!(new, "line 9997\nline 9998\nline 9999\nline 10000 changed\nline 10001\nline 10002\nline 10003");
+    }
+
+    /// 改在开头、结尾、新增行：上下文不越界，改动不丢。
+    #[test]
+    fn trim_to_change_edges() {
+        assert_eq!(trim_to_change("a\nb\nc\n", "x\nb\nc\n"), ("a\nb\nc\n".into(), "x\nb\nc\n".into()));
+        let (old, new) = trim_to_change("1\n2\n3\n4\n5\n6\n7\n8\n", "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+        assert_eq!((old.as_str(), new.as_str()), ("6\n7\n8\n", "6\n7\n8\n9\n"));
+        assert_eq!(trim_to_change("same", "same"), ("same".into(), "same".into()));
+    }
+
+    /// 修好前写进库的整份全文，读历史时剥成改动段；小的原样不动。
+    #[test]
+    fn slim_detail_trims_stored_full_file_edits_only() {
+        let old: String = (0..5_000).map(|i| format!("row {i}\n")).collect();
+        let new = old.replacen("row 2500\n", "row 2500 edited\n", 1);
+        let big = ToolDetail::Edit { path: "a.css".into(), old, new, replace_all: false, truncated: false };
+        let ToolDetail::Edit { old, new, .. } = slim_detail(big) else { panic!() };
+        assert!(old.len() < 200 && new.contains("row 2500 edited"), "{old:?}");
+        let small = ToolDetail::Edit { path: "a".into(), old: "x".into(), new: "y".into(), replace_all: true, truncated: false };
+        assert_eq!(slim_detail(small.clone()), small);
     }
 }

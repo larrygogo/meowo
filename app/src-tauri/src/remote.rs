@@ -963,7 +963,49 @@ async fn rpc_handler(
     }
     // 手机预览要知道手机是经哪个本机地址进来的（局域网 / Tailscale），代理开在同一个地址上。
     let host = headers.get(axum::http::header::HOST).and_then(|v| v.to_str().ok()).map(str::to_string);
-    REQUEST_HOST.scope(host, dispatch(&ctx.app, &command, &body)).await
+    let resp = REQUEST_HOST.scope(host, dispatch(&ctx.app, &command, &body)).await;
+    gzip_if_accepted(resp, &headers).await
+}
+
+/// 小于这个字节数的响应不压：压缩省下的抵不过头部和 CPU。
+const GZIP_MIN_BYTES: usize = 1024;
+
+/// 浏览器声明收 gzip 时压缩 /rpc 响应（fetch 自动解压，前端不用改）。手机上会话历史、列表这些 JSON
+/// 原样走网络：2026-12-06 实测打开一个对话会话首读 11MB、会话列表每 3 秒 95KB，未压缩（用户：「远程的时候
+/// 手机页面特别卡」）。JSON 压后约剩十分之一。压缩放 spawn_blocking，大响应不卡 async 线程。
+async fn gzip_if_accepted(resp: Response, req_headers: &HeaderMap) -> Response {
+    use axum::http::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, VARY};
+    let accepts = req_headers
+        .get(ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|e| e.split(';').next().is_some_and(|name| name.trim().eq_ignore_ascii_case("gzip"))));
+    if !accepts || resp.headers().contains_key(CONTENT_ENCODING) {
+        return resp;
+    }
+    let (mut parts, body) = resp.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        return err_status(StatusCode::INTERNAL_SERVER_ERROR, "remote/body_read");
+    };
+    if bytes.len() < GZIP_MIN_BYTES {
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
+    }
+    let raw = bytes.clone();
+    let packed = tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(Vec::with_capacity(raw.len() / 6), flate2::Compression::fast());
+        enc.write_all(&raw).and_then(|()| enc.finish())
+    })
+    .await;
+    match packed {
+        Ok(Ok(gz)) => {
+            parts.headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            parts.headers.remove(CONTENT_LENGTH);
+            parts.headers.append(VARY, HeaderValue::from_static("accept-encoding"));
+            Response::from_parts(parts, axum::body::Body::from(gz))
+        }
+        // 压缩失败就原样发，不因此丢响应。
+        _ => Response::from_parts(parts, axum::body::Body::from(bytes)),
+    }
 }
 
 tokio::task_local! {
@@ -2461,6 +2503,33 @@ Connection: close
         assert_eq!(view_decision("main", "file2", &format!("{id}.html"), &q("", &key)), ViewDecision::Unauthorized);
     }
     use super::*;
+
+    /// 声明收 gzip 的大响应压缩且能解回原文；不收 gzip 或太小的原样发。
+    #[test]
+    fn rpc_response_gzips_only_when_accepted_and_large() {
+        use std::io::Read;
+        let json = serde_json::to_vec(&serde_json::json!({ "items": vec!["一行改动 diff 文本"; 2000] })).unwrap();
+        let headers = |enc: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(axum::http::header::ACCEPT_ENCODING, HeaderValue::from_str(enc).unwrap());
+            h
+        };
+        let run = |body: Vec<u8>, h: HeaderMap| {
+            tauri::async_runtime::block_on(async move {
+                let resp = gzip_if_accepted(Response::new(axum::body::Body::from(body)), &h).await;
+                let enc = resp.headers().get(axum::http::header::CONTENT_ENCODING).map(|v| v.to_str().unwrap().to_string());
+                (enc, axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec())
+            })
+        };
+        let (enc, gz) = run(json.clone(), headers("gzip, deflate, br"));
+        assert_eq!(enc.as_deref(), Some("gzip"));
+        assert!(gz.len() * 5 < json.len(), "压后 {} 字节，原 {} 字节", gz.len(), json.len());
+        let mut back = Vec::new();
+        flate2::read::GzDecoder::new(&gz[..]).read_to_end(&mut back).unwrap();
+        assert_eq!(back, json);
+        assert_eq!(run(json.clone(), headers("br")), (None, json));
+        assert_eq!(run(b"{}".to_vec(), headers("gzip")), (None, b"{}".to_vec()));
+    }
 
     #[test]
     fn dev_static_root_follows_runtime_manifest_dir() {
