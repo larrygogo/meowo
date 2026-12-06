@@ -493,11 +493,6 @@ function ProviderUsageSection({ account, switchError, refreshOnMount, onSwitchSt
       <div className="remote-usage-head">
         <span className="remote-usage-logo" style={tintStyle(provider)}><ProviderIcon /></span>
         <span className="remote-usage-name">{name}</span>
-        {shownUpdatedAt != null && (
-          <span className="remote-usage-updated">
-            {t.account.usageUpdatedAt(new Intl.DateTimeFormat(t.locale, { hour: "numeric", minute: "2-digit" }).format(shownUpdatedAt))}
-          </span>
-        )}
         {canRefresh && (
           <button
             type="button"
@@ -563,6 +558,11 @@ function ProviderUsageSection({ account, switchError, refreshOnMount, onSwitchSt
         </div>
       )}
       <div className="remote-usage-body">{body}</div>
+      {shownUpdatedAt != null && (
+        <div className="remote-usage-updated">
+          {t.account.usageUpdatedAt(new Intl.DateTimeFormat(t.locale, { hour: "numeric", minute: "2-digit" }).format(shownUpdatedAt))}
+        </div>
+      )}
     </section>
   );
 }

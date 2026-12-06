@@ -2214,6 +2214,7 @@ export const en: Dict = {
     tabNew: "New",
     tabBarLabel: "Navigation",
     settingsPhone: "This phone",
+    settingsBrowser: "This browser",
     settingsDesktop: "Computer",
     foldDesc: "Only on this phone",
     textSize: "Text size",

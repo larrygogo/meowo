@@ -17,7 +17,7 @@ import { LeadDecisions, LeadProgress } from "./LeadNotes";
 import { ApprovalCard } from "./ApprovalCard";
 import { BottomSheet } from "./BottomSheet";
 import { createPortal } from "react-dom";
-import { remoteUi } from "../../remoteMode";
+import { useRemotePhone } from "./useMediaQuery";
 import { useTablist } from "../useTablist";
 import { Icon } from "../../icons/Icon";
 import { icCircle, icClock, icFlag, icMinus, icSidebarRight } from "../../icons/glyphs.chat";
@@ -350,7 +350,7 @@ export const LeadPanel = memo(function LeadPanel({ task, onClose, onOpenInPanel,
         <div className="lead-delivery" role="status">
           <span>{task.gate?.status === "consumed" ? t.chat.leadDeliveryHandled : t.chat.leadDeliveryState(task.delivery.state)}</span>
           {task.gate?.status !== "consumed" && task.delivery.reason && <div>{formatBackendError(task.delivery.reason, t.locale)}</div>}
-          {task.gate?.status !== "consumed" && task.delivery.canRetry && <button type="button" disabled={retrying} onClick={() => void retryDelivery()}>{t.chat.leadDeliveryRetry}</button>}
+          {task.gate?.status !== "consumed" && task.delivery.canRetry && <button type="button" className="ns-btn" disabled={retrying} onClick={() => void retryDelivery()}>{t.chat.leadDeliveryRetry}</button>}
           {deliveryError && <div role="alert">{deliveryError}</div>}
         </div>
       )}
@@ -526,7 +526,8 @@ export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: 
   // 手机上驳回 / 不批准时，意见在底部面板里写：卡片正文限高 44vh 内滚，意见框排在最下面，键盘一弹只剩
   // 一条缝能打字（2026-12-05 用户：「在手机上点了之后，输入理由很不方便」）。面板高度跟着键盘上方的可视区，
   // 输入框大、按钮就在手边。关掉面板 = 取消驳回，写了的字留着，再点驳回还在。
-  const noteInSheet = writing && remoteUi();
+  const phone = useRemotePhone();
+  const noteInSheet = writing && phone;
   // 重读后选中的那项已不在新卡上（gate_bad_choice 之后最常见）：清掉选择，提交钮随之回到不可用，
   // 不让用户对着一个看不见的旧选项再提交一次。意见草稿保留。
   useEffect(() => {

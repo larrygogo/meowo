@@ -605,8 +605,8 @@ describe("ChatSidebar", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "视图与排序" }));
     // 分组固定（2026-12-06），菜单里只剩两种排序。
-    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["手动排序", "按最近活动"]);
-    fireEvent.click(screen.getByRole("option", { name: "按最近活动" }));
+    expect(screen.getAllByRole("menuitemradio").map((option) => option.textContent)).toEqual(["手动排序", "按最近活动"]);
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "按最近活动" }));
     await waitFor(() => expect(orders.length).toBeGreaterThan(1));
     expect(orders[orders.length - 1]).toBeUndefined();
     expect(localStorage.getItem("meowo-chat-sidebar-sort-mode")).toBe("recent");

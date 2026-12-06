@@ -18,6 +18,7 @@ import { Dropdown } from "../menu";
 import { Icon } from "../../icons/Icon";
 import { icChevronDown, icRefresh } from "../../icons/glyphs";
 import { busyProps } from "../../busyButton";
+import { pushEscLayer } from "../../escLayers";
 
 type AccessMode = "official" | "relay";
 
@@ -163,15 +164,37 @@ function ModelPicker({
   }, [open, remote.length, fallback.length, loading, error, text]);
   useEffect(() => {
     if (!open) return;
-    const close = (event: MouseEvent) => {
+    // 挂 escLayers：焦点移到刷新钮或菜单项上时按 Esc 先收下拉菜单，避免落穿关掉整页设置。
+    const popLayer = pushEscLayer();
+    const closeOutside = (event: MouseEvent) => {
       const node = event.target as Node;
       if (!rootRef.current?.contains(node) && !menuRef.current?.contains(node)) {
         commitRef.current();
         setOpen(false);
       }
     };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      setOpen(false);
+      setActiveIdx(-1);
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      const node = event.target as Node | null;
+      if (node && !rootRef.current?.contains(node) && !menuRef.current?.contains(node)) {
+        commitRef.current();
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", closeOutside);
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("focusin", onFocusIn);
+    return () => {
+      popLayer();
+      document.removeEventListener("mousedown", closeOutside);
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("focusin", onFocusIn);
+    };
   }, [open]);
 
   const remoteSet = new Set(remote);

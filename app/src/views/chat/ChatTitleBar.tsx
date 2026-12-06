@@ -13,6 +13,7 @@ import { remoteUi } from "../../remoteMode";
 import { busyProps } from "../../busyButton";
 import { ArchiveIcon } from "../sticker/icons";
 import { GitStatusChip, OpenerIcon, OpenInEditor, PullRequestChip, useFolderOpeners } from "./TitleBarTools";
+import { forgeKind, forgeText, kindOfUrl } from "./forgeWords";
 import { planTitleBar, PROJECT_WANT_EM, sameOverflow, TITLE_WANT_EM, TitleOverflowContext, type TitleCompactKey, type TitleCompactSaving, type TitleOverflowItem, type TitleOverflowKey } from "./titleOverflow";
 
 const NO_PLAN: { hidden: ReadonlySet<TitleOverflowKey>; compact: ReadonlySet<TitleCompactKey> } = { hidden: new Set(), compact: new Set() };
@@ -66,19 +67,48 @@ function useTitleBarOverflow(ref: RefObject<HTMLElement | null>, remote: boolean
           items.push({ key, width });
         } else if (child.classList.contains("chat-title-menu")) {
           titleMin = parseFloat(getComputedStyle(child).minWidth) || 0;
-          const gap = gapOf(child);
-          let count = 0;
-          for (const part of Array.from(child.children) as HTMLElement[]) {
-            const cls = part.classList;
-            const em = parseFloat(getComputedStyle(part).fontSize) || 0;
-            // scrollWidth 是整段文字的宽度，省略、收起都不影响；取整有 1px 误差，补上免得标题差半个像素出省略号。
-            const w = cls.contains("chat-title") ? Math.min(part.scrollWidth + 1, TITLE_WANT_EM * em)
-              : cls.contains("chat-title-project") ? Math.min(part.scrollWidth + 1, PROJECT_WANT_EM * em)
-              : cls.contains("chat-title-sep") || cls.contains("chat-title-agent") || cls.contains("chat-title-btn") ? widthOf(part)
-              : 0;
-            if (!(w > 0)) continue;
-            titleWant += w + (count++ > 0 ? gap : 0);
-            if (cls.contains("chat-title-project") || cls.contains("chat-title-sep")) savings.push({ step: "project", owner: "title", saving: w + gap });
+          const trigger = child.querySelector<HTMLElement>(":scope > .chat-title-trigger");
+          if (trigger) {
+            // 远程宽屏的标题包在 .chat-title-trigger 内（.chat-title-line + .chat-title-sub），直接遍历 child.children 会算出 0。
+            const line = trigger.querySelector<HTMLElement>(".chat-title-line");
+            const sub = trigger.querySelector<HTMLElement>(".chat-title-sub");
+            const triggerStyle = getComputedStyle(trigger);
+            const pad = (parseFloat(triggerStyle.paddingLeft) || 0) + (parseFloat(triggerStyle.paddingRight) || 0);
+            const triggerGap = gapOf(trigger);
+            let lineWant = 0;
+            if (line) {
+              const lineGap = gapOf(line);
+              let lc = 0;
+              for (const part of Array.from(line.children) as HTMLElement[]) {
+                const em = parseFloat(getComputedStyle(part).fontSize) || 0;
+                const w = part.classList.contains("chat-title") ? Math.min(part.scrollWidth + 1, TITLE_WANT_EM * em)
+                  : part.classList.contains("chat-title-agent") ? widthOf(part) : 0;
+                if (!(w > 0)) continue;
+                lineWant += w + (lc++ > 0 ? lineGap : 0);
+              }
+            }
+            let subWant = 0;
+            if (sub) {
+              const subEm = parseFloat(getComputedStyle(sub).fontSize) || 0;
+              const subPad = parseFloat(getComputedStyle(sub).paddingLeft) || 0;
+              subWant = Math.min(sub.scrollWidth + 1, PROJECT_WANT_EM * subEm + subPad);
+            }
+            titleWant = pad + lineWant + (subWant > 0 ? triggerGap + subWant : 0);
+          } else {
+            const gap = gapOf(child);
+            let count = 0;
+            for (const part of Array.from(child.children) as HTMLElement[]) {
+              const cls = part.classList;
+              const em = parseFloat(getComputedStyle(part).fontSize) || 0;
+              // scrollWidth 是整段文字的宽度，省略、收起都不影响；取整有 1px 误差，补上免得标题差半个像素出省略号。
+              const w = cls.contains("chat-title") ? Math.min(part.scrollWidth + 1, TITLE_WANT_EM * em)
+                : cls.contains("chat-title-project") ? Math.min(part.scrollWidth + 1, PROJECT_WANT_EM * em)
+                : cls.contains("chat-title-sep") || cls.contains("chat-title-agent") || cls.contains("chat-title-btn") ? widthOf(part)
+                : 0;
+              if (!(w > 0)) continue;
+              titleWant += w + (count++ > 0 ? gap : 0);
+              if (cls.contains("chat-title-project") || cls.contains("chat-title-sep")) savings.push({ step: "project", owner: "title", saving: w + gap });
+            }
           }
         } else if (child.classList.contains("chat-end")) {
           const label = child.querySelector(".chat-end-label");
@@ -220,7 +250,8 @@ export function ChatTitleBar({
   if (showGit && hidden.has("git")) overflow.push({ key: "git", group: "git", label: t.chat.diff, icon: GIT_ICON, onClick: onToggleChanges, checked: changesOpen });
   if (pullRequest && hidden.has("pr")) {
     const url = pullRequest.url;
-    overflow.push({ key: "pr", group: "pr", label: t.chat.prOpenTip(pullRequest.number, ""), icon: PR_ICON, onClick: () => void openLink(url).catch(() => {}) });
+    const ft = forgeText(t, pullRequest.forge ? forgeKind(pullRequest.forge) : kindOfUrl(url));
+    overflow.push({ key: "pr", group: "pr", label: ft.prOpenTip(pullRequest.number, ""), icon: PR_ICON, onClick: () => void openLink(url).catch(() => {}) });
   }
   if (hidden.has("terminal")) {
     if (onToggleTerminal) { if (!remoteUi()) overflow.push({ key: "terminal", group: "terminal", label: t.chat.terminal, icon: terminalIcon(14), onClick: onToggleTerminal, checked: terminalOn }); }

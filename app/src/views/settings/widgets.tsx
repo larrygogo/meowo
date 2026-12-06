@@ -97,6 +97,11 @@ export function Segmented<T extends string | number>({
             const handledKeys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", " ", "Enter"];
             if (!handledKeys.includes(e.key)) return;
             e.preventDefault();
+            // 回车/空格确认当前聚焦项，不顺移到下一档。
+            if (e.key === " " || e.key === "Enter") {
+              onChange(o.value);
+              return;
+            }
 
             const next =
               e.key === "Home"
@@ -151,6 +156,10 @@ export function SwatchPicker({
             const handledKeys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", " ", "Enter"];
             if (!handledKeys.includes(e.key)) return;
             e.preventDefault();
+            if (e.key === " " || e.key === "Enter") {
+              onChange(k);
+              return;
+            }
 
             const cur = STICKER_COLOR_KEYS.indexOf(k);
             const next =
@@ -204,10 +213,14 @@ export function FontSizeSlider({
             aria-label={o.label}
             onClick={() => onChange(o.value)}
             onKeyDown={(e) => {
-              // 与 Segmented/SwatchPicker 同款：radiogroup 内方向键移动即选中。
+              // 与 Segmented/SwatchPicker 同款：radiogroup 内方向键移动即选中，回车/空格保持当前项。
               const handledKeys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", " ", "Enter"];
               if (!handledKeys.includes(e.key)) return;
               e.preventDefault();
+              if (e.key === " " || e.key === "Enter") {
+                onChange(o.value);
+                return;
+              }
 
               const next =
                 e.key === "Home"

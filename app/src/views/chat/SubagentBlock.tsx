@@ -12,7 +12,8 @@ import { useRememberedDetails, useRememberedOpen } from "./foldMemory";
 import { SessionAliveContext, TurnLiveContext } from "./toolState";
 import { Icon } from "../../icons/Icon";
 import { icAgents, icChevronLeft } from "../../icons/glyphs.chat";
-import { remoteUi } from "../../remoteMode";
+import { useRemotePhone } from "./useMediaQuery";
+import { pushEscLayer } from "../../escLayers";
 import { useHistoryLayer } from "../../hooks/useHistoryLayer";
 import { OPEN_SUBAGENT_EVENT, type OpenSubagentDetail } from "./openSubagent";
 import type { ToolCall } from "./toolSteps";
@@ -132,9 +133,25 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt, conc
   // 手机上不在对话流里就地展开，而是推进一整页（2026-12-05 用户：「只能在创建的那个位置上看到里面的内容，
   // 看起来很不方便」）：卡内时间线限高 50vh、结论限高 30vh，手机屏上只剩一条小窗在滚，读不完一段报告；
   // 整页里结论与过程都按自然高度铺开、一起滚。右滑或左上返回回到对话原位。桌面宽度够，仍就地展开。
-  const asPage = remoteUi();
+  const asPage = useRemotePhone();
   const [page, setPage] = useState(false);
   useHistoryLayer(page, () => setPage(false), asPage);
+  // 整页打开时注册 Esc 层（外接键盘按 Esc 退回对话，不落穿误拒审批）。
+  useEffect(() => {
+    if (!page) return;
+    const popLayer = pushEscLayer();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPage(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      popLayer();
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [page]);
   // 子任务面板点了这一行：手机推整页，桌面就地展开并滚到眼前（见 openSubagent）。
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const openRef = useRef<() => void>(() => {});

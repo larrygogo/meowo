@@ -8,6 +8,7 @@ import { SheetOnPhone } from "./BottomSheet";
 import { openProjectDir } from "../../api";
 import { TitleOverflowContext } from "./titleOverflow";
 import { remoteUi } from "../../remoteMode";
+import { useRemotePhone } from "./useMediaQuery";
 import { useT } from "../../i18n";
 import { useMenuPopup } from "../menu";
 import { ArchiveIcon, CheckIcon, TopIcon } from "../sticker/icons";
@@ -57,7 +58,7 @@ export function ChatTitleMenu({ title, provider, cwd, archived, archiving, starr
   subtitle?: ReactNode;
   t: ReturnType<typeof useT>;
 }) {
-  const phone = remoteUi();
+  const phone = useRemotePhone();
   const { open, setOpen, pos, ref, btnRef, menuRef, toggle, onKeyDown } = useMenuPopup({ align: "left" });
   const overflow = useContext(TitleOverflowContext);
   const [textSizeOpen, setTextSizeOpen] = useState(false);
@@ -124,8 +125,8 @@ export function ChatTitleMenu({ title, provider, cwd, archived, archiving, starr
               <span className="dd-label">{t.chat.searchTranscript}</span>
             </button>
           )}
-          {/* 手机上看对话的字号只在这台手机调（电脑上有界面密度设置），面板里拖动时后面的对话实时变。 */}
-          {phone && (
+          {/* 远程页上看对话的字号只在这台设备调（桌面客户端有界面密度设置），面板里拖动时后面的对话实时变。 */}
+          {remoteUi() && (
             <button type="button" role="menuitem" className="dd-item" onClick={() => { setOpen(false); setTextSizeOpen(true); }}>
               <span className="chat-title-action-ico">
                 <Icon glyph={icTextSize} size={14} />
@@ -204,8 +205,23 @@ export function ChatTitleMenu({ title, provider, cwd, archived, archiving, starr
 
 /** 首读回来之前的标题占位：与 ChatTitleMenu 同一套版式（agent 图标 + 标题 + 项目名），
  *  数据取自会话列表已知的信息。不可点——菜单里的动作要等会话数据到了才有意义。 */
-export function ChatTitlePlaceholder({ title, provider, cwd }: { title: string; provider: string; cwd: string | null }) {
+export function ChatTitlePlaceholder({ title, provider, cwd, phone }: { title: string; provider: string; cwd: string | null; phone?: boolean }) {
+  const remotePhone = useRemotePhone();
+  const isPhone = phone ?? remotePhone;
   const { Icon: AgentIcon } = agentAssets(provider);
+  if (isPhone) {
+    return (
+      <div className="dd chat-title-menu is-phone" aria-busy="true">
+        <div className="chat-title-trigger">
+          <span className="chat-title-line">
+            <span className="chat-title-agent" style={tintStyle(provider, true)} aria-hidden="true"><AgentIcon /></span>
+            <span className="chat-title">{title}</span>
+          </span>
+          {cwd && <span className="chat-title-sub">{folderName(cwd)}</span>}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="dd chat-title-menu" aria-busy="true" data-tauri-drag-region>
       <span className="chat-title-agent" style={tintStyle(provider, true)} aria-hidden="true" data-tauri-drag-region><AgentIcon /></span>

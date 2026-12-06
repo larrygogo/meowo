@@ -1522,7 +1522,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
             ) : (
               <span
                 className="agent-row-seg-slot agent-row-term-only"
-                title={
+                data-tip={
                   a.supports_chat_ui && a.chat_ui_min_version
                     ? t.account.rosterChatNeedsVersion(a.display_name, a.chat_ui_min_version)
                     : t.account.rosterTerminalOnlyHint(a.display_name)

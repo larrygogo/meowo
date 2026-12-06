@@ -40,6 +40,7 @@ import { useMenuPopup } from "../menu";
 import { folderName } from "../../paths";
 import { pushEscLayer } from "../../escLayers";
 import { remoteUi } from "../../remoteMode";
+import { useRemotePhone } from "./useMediaQuery";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import type { Dict } from "../../i18n/zh";
@@ -334,6 +335,7 @@ function GitDiffViewImpl({ cwd, summary, repos = null, width, collapsed, maximiz
   sessionId?: number | null;
 }) {
   const t = useT();
+  const phone = useRemotePhone();
   const changesAvailable = !!summary?.isRepo || (repos?.length ?? 0) > 0;
   const [internalTab, setInternalTab] = useState<DiffPanelTab>(changesAvailable ? "changes" : "files");
   const tab = activeTab ?? internalTab;
@@ -357,7 +359,7 @@ function GitDiffViewImpl({ cwd, summary, repos = null, width, collapsed, maximiz
       if (event.key !== "Escape") return;
       // 页内弹层（AppModal：重命名、截图标注…）开着时 Esc 归弹层。这里挂在捕获段，
       // 不让开的话弹层收不到 Esc，按下去收起的是背后的面板。
-      if (document.querySelector(".chat-modal-overlay, .chat-lightbox")) return;
+      if (document.querySelector(".chat-modal-overlay, .chat-lightbox, .chat-view.is-zoomed, .chat-sheet")) return;
       // 面板里的菜单（文件右键菜单）开着时 Esc 只关菜单。这里挂在捕获段，不让开的话
       // 先收起的是整个面板。
       if (document.querySelector('.chat-diff-panel [role="menu"]')) return;
@@ -382,8 +384,9 @@ function GitDiffViewImpl({ cwd, summary, repos = null, width, collapsed, maximiz
           面板头行因此也要是拖拽区；行内按钮不带该属性，点击不受影响（同 .chat-bar 约定）。 */}
       <header className="chat-diff-head" data-tauri-drag-region>
         {/* 手机上面板铺满全屏、只有「更改」一页：孤零零一个分段页签加右上角收起图标读不出
-          「这是哪、怎么回去」（用户实拍）。改成与对话页同款的返回箭头 + 标题。 */}
-        {remoteUi() && (
+          「这是哪、怎么回去」（用户实拍）。改成与对话页同款的返回箭头 + 标题。
+          宽屏桌面浏览器里它是右侧并排面板，保留标题 + 最大化/折叠钮。 */}
+        {phone && (
           <>
             <button type="button" className="chat-diff-back" aria-label={t.chat.diffBack} onClick={onCollapse}>
               <Icon glyph={icChevronLeft} size={16} />
@@ -391,24 +394,30 @@ function GitDiffViewImpl({ cwd, summary, repos = null, width, collapsed, maximiz
             <span className="chat-diff-title">{t.chat.diffChangesTab}</span>
           </>
         )}
-        {!remoteUi() && <div className="chat-diff-tabs">
-          {/* 远程只放行改动列表（remote.rs 模块头「例外」），「文件」页签要读任意文件，不给。 */}
-          {!remoteUi() && <button type="button" className={tab === "files" || !changesAvailable ? "is-active" : ""} onClick={() => selectTab("files")}>
-            <Icon glyph={icFolder} size={12} />
-            {t.chat.filesTab}
-          </button>}
-          {changesAvailable && (
-            <button type="button" className={tab === "changes" ? "is-active" : ""} onClick={() => selectTab("changes")}>
-              <Icon glyph={icGitBranch} size={12} />
-              {t.chat.diffChangesTab}
+        {!phone && (remoteUi() ? (
+          <span className="chat-diff-title">
+            <Icon glyph={icGitBranch} size={14} />
+            {t.chat.diffChangesTab}
+          </span>
+        ) : (
+          <div className="chat-diff-tabs">
+            <button type="button" className={tab === "files" || !changesAvailable ? "is-active" : ""} onClick={() => selectTab("files")}>
+              <Icon glyph={icFolder} size={12} />
+              {t.chat.filesTab}
             </button>
-          )}
-        </div>}
+            {changesAvailable && (
+              <button type="button" className={tab === "changes" ? "is-active" : ""} onClick={() => selectTab("changes")}>
+                <Icon glyph={icGitBranch} size={12} />
+                {t.chat.diffChangesTab}
+              </button>
+            )}
+          </div>
+        ))}
         {/* 分支名刻意不显示：长分支名（feat/xxx-日期-作者）会把头行挤到换行。 */}
         <span className="chat-diff-spacer" />
         {/* 最大化/还原：隐藏对话卡让面板占满整宽。图标走对角箭头——展开时两角向外，
-            最大化后两角向内（还原）。远程页面板恒占满全屏，不给这颗钮。 */}
-        {!remoteUi() && <button
+            最大化后两角向内（还原）。手机紧凑态面板恒占满全屏，不给这颗钮。 */}
+        {!phone && <button
           type="button"
           className="chat-diff-action"
           data-tip={maximized ? t.chat.diffRestore : t.chat.diffMaximize}
@@ -423,7 +432,7 @@ function GitDiffViewImpl({ cwd, summary, repos = null, width, collapsed, maximiz
         </button>}
         {/* 折叠：面板收成隐藏（不卸载，状态保留）。图标与侧栏开关同款「面板+分隔线」，
             镜像到右缘（面板在右侧，线靠右）。 */}
-        {!remoteUi() && <button type="button" className="chat-diff-action" data-tip={t.chat.diffCollapse} aria-label={t.chat.diffCollapse} onClick={onCollapse}>
+        {!phone && <button type="button" className="chat-diff-action" data-tip={t.chat.diffCollapse} aria-label={t.chat.diffCollapse} onClick={onCollapse}>
           <Icon glyph={icSidebarRight} size={14} />
         </button>}
       </header>

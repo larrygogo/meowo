@@ -14,6 +14,7 @@ import { icChevronLeft, icTextSize } from "../icons/glyphs.chat";
 import { RemoteUsage, SettingsNavRow } from "./RemoteUsage";
 import { ChatTextSizeControls } from "./TextSizeSheet";
 import { RemoteUpdatePanel } from "./RemoteUpdate";
+import { useRemotePhone } from "../views/chat/useMediaQuery";
 
 /** 设置里推进去的子页。首页只放开关和导航行，内容多的（外观三选一、某家的账号与用量）各占一页。 */
 export type RemoteSettingsPage = { kind: "theme" } | { kind: "textSize" } | { kind: "update" } | { kind: "usage"; provider: string };
@@ -35,6 +36,7 @@ function RemoteSettingsBody({ active, page, onPage }: {
   onPage: (page: RemoteSettingsPage | null) => void;
 }) {
   const t = useT();
+  const phone = useRemotePhone();
   const [theme, setTheme] = useState<ThemeMode>(remoteThemeMode);
   const textSize = useChatTextPrefs(remoteChatText);
   const [settings, setSettingsState] = useState<Settings | null>(null);
@@ -121,7 +123,7 @@ function RemoteSettingsBody({ active, page, onPage }: {
 
   return (
     <>
-    <div className="remote-settings-group">{t.remote.settingsPhone}</div>
+    <div className="remote-settings-group">{phone ? t.remote.settingsPhone : t.remote.settingsBrowser}</div>
     <div className="remote-settings-card">
     <SettingsNavRow
       icon={<Icon glyph={icContrast} size={20} />}

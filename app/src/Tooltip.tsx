@@ -86,12 +86,13 @@ export function TooltipLayer() {
     let touchHoldUntil = 0;
     const onPointerDown = (e: PointerEvent) => {
       if (e.pointerType !== "touch") return;
+      if (document.body.classList.contains("is-sidebar-dragging")) return;
       const el = tipEl(e.target);
       if (!el) return;
       anchor.current = el;
       clear();
       timer.current = window.setTimeout(() => {
-        if (anchor.current !== el) return;
+        if (anchor.current !== el || document.body.classList.contains("is-sidebar-dragging")) return;
         setTip({ text: el.getAttribute("data-tip") || "", rect: el.getBoundingClientRect(), above: el.getAttribute("data-tip-placement") === "top" });
       }, 500);
     };
@@ -155,8 +156,8 @@ export function TooltipLayer() {
     const { rect } = tip;
     const bw = box.offsetWidth;
     const bh = box.offsetHeight;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
+    const vw = window.visualViewport?.width ?? window.innerWidth;
+    const vh = window.visualViewport?.height ?? window.innerHeight;
     let left = rect.left + rect.width / 2 - bw / 2;
     left = Math.max(MARGIN, Math.min(left, vw - bw - MARGIN));
     const below = rect.bottom + GAP;
