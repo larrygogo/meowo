@@ -731,7 +731,8 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
                 tool_items(
                     &mut out,
                     item,
-                    (name.clone(), *tool_kind, title.clone(), detail.clone()),
+                    // 修好之前写进库的 ACP 编辑详情是整份文件全文（一次 1.6MB），读出时剥成改动段。
+                    (name.clone(), *tool_kind, title.clone(), detail.clone().map(crate::acp::acp_journal::slim_detail)),
                     Some((output.clone().unwrap_or_default(), *state, *exit_code)),
                 );
                 if *tool_kind == ToolKind::Agent {

@@ -116,6 +116,9 @@ tauri-plugin-single-instance = "2.4.3"
 # axum 本就在依赖树（e2e 插件的传递依赖，lock 已锁 0.8.9），提为常驻不引新版本；
 # 关默认特性只留用到的四项，控制 release（opt-level="s"）的体积增量。
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+# 远程桥 /rpc 响应的 gzip（remote.rs 的 gzip_if_accepted）。flate2 已在依赖树（lock 已锁 1.1.9，纯 Rust 后端），
+# 零新增；不用 tower-http 的 compression 特性：它要另拉 async-compression。
+flate2 = "1"
 # tokio 经 tauri 传递引入，但 tauri 默认不开 net（现由 updater→reqwest 链传递打开）——
 # 远程桥的 TcpListener 依赖它，显式声明不把编译成败押在别人的依赖树上。
 # time：更新下载的停顿看门狗（lib.rs stall_watchdog）要 tokio::time::sleep。

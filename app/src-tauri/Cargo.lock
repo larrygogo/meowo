@@ -2709,6 +2709,7 @@ dependencies = [
  "bytes",
  "dunce",
  "encoding_rs",
+ "flate2",
  "futures-core",
  "getrandom 0.3.4",
  "http-body-util",
