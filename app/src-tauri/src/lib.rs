@@ -2579,6 +2579,7 @@ mod tests {
                 before_id: None,
                 limit: 2,
                 order: meowo_store::ListOrder::Activity,
+                hide_external: false,
             },
         )
         .unwrap();
@@ -2663,6 +2664,7 @@ mod tests {
                     before_id: None,
                     limit: 20,
                     order: meowo_store::ListOrder::Activity,
+                    hide_external: false,
                 },
             )
             .unwrap()

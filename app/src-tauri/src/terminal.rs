@@ -3606,6 +3606,9 @@ fn prepare_resume_launch(
         use tauri::Manager;
         let store = open_store(&app.state::<crate::AppState>().db_path)?;
         crate::managed_terminal::reject_retired_unbound(&store, sid)?;
+        // 在 Meowo 里恢复 / 接管 / 拉进外部终端：用户在 Meowo 里打开过的会话不算外部，之后关掉
+        // 「显示外部会话」也照常显示。恢复后面的步骤失败也不撤：用户确实在这里打开过它。
+        store.mark_created_in_meowo(sid).map_err(|e| e.to_string())?;
     }
     ensure_session_profile_available(provider, session_id)?;
     let (resolved, mut resume) = resolve_resume_plan(session_id, cwd, provider);

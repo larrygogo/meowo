@@ -28,6 +28,8 @@ pub(crate) fn revive_row(sid: i64, pid: u32) -> Result<(), String> {
     let store = crate::open_store(&crate::db_path())?;
     let now = crate::now_ms();
     store.revive_for_resume(sid, now, None).map_err(|e| e.to_string())?;
+    // 在 Meowo 的对话界面里重新打开过：之后关掉「显示外部会话」也不该把它藏起来。
+    store.mark_created_in_meowo(sid).map_err(|e| e.to_string())?;
     // revive_for_resume 只复活 ended / 没认领 pid 的行；写 pid 让存活判定认得新进程。
     store
         .set_session_shared_pid(sid, i64::from(pid), now)

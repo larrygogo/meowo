@@ -1405,6 +1405,8 @@ export function getLiveSessionsPage(
   /** 排序:"manual" = 手动排序(对话侧栏默认,没拖过等于创建时间倒序);"created" = 创建时间倒序。
       游标对调用方不透明,原样回传即可。 */
   order: "activity" | "created" | "manual" = "activity",
+  /** 不管设置「显示外部会话」，外部会话照样给。只有灵动岛折叠条传 true（它归「外部终端的会话也提醒」管）。 */
+  includeExternal = false,
 ): Promise<LiveSessionsPage> {
   return invoke<unknown>("get_live_sessions_page", {
     filter,
@@ -1419,6 +1421,7 @@ export function getLiveSessionsPage(
     includePending,
     // 只在需要时带键：remote.rs 的桥是 deny_unknown_fields，缺省形态保持与旧后端一致。
     ...(order !== "activity" ? { order } : {}),
+    ...(includeExternal ? { includeExternal } : {}),
   } satisfies GetLiveSessionsPageArgs).then((res) => {
     // 旧后端 / demo mock 仍返回裸数组：给不满 limit 视作到底，满页时按旧约定用末项续查
     // （旧后端本就只有这套语义）。undefined = 后端没有该命令，静默降级为空列表。

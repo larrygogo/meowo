@@ -973,13 +973,14 @@ pub(crate) async fn set_settings(
     // 落盘 + 写各 agent 配置都是文件 IO，且 apply_to_agent_configs 要排队等启动线程的同一把
     // 锁——同步命令会拿这些卡主线程消息泵，故整段挪进 blocking 池。
     let io_app = app.clone();
-    let settings = tauri::async_runtime::spawn_blocking(move || -> Result<Settings, String> {
+    let (settings, list_visibility_changed) = tauri::async_runtime::spawn_blocking(move || -> Result<(Settings, bool), String> {
         // profiles 三个字段由独立账号命令维护，onboarding_seen 由 mark_onboarding_seen 单独落盘；
         // 设置窗口可能持有较旧的整对象快照，一次外观/网络保存不得把窗口打开期间的并发变更覆盖掉。
-        update_settings(|current| {
+        let list_visibility_changed = update_settings(|current| {
             preserve_independently_managed_fields(&mut settings, current);
+            let changed = current.show_external_sessions != settings.show_external_sessions;
             *current = settings.clone();
-            Ok(())
+            Ok(changed)
         })?;
         // 代理落盘后立刻写进各 agent 自己的配置（claude 的 settings.json env 块），改完即生效——
         // 否则用户改了代理还得重启 Meowo 才作数。best-effort：写不进去不影响 Meowo 自己的设置已保存。
@@ -990,7 +991,7 @@ pub(crate) async fn set_settings(
         if crate::setup::auto_wire_enabled() {
             crate::browser_agent::sync_mcp_files();
         }
-        Ok(settings)
+        Ok((settings, list_visibility_changed))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -1005,6 +1006,11 @@ pub(crate) async fn set_settings(
     // 通知贴纸窗口实时套用新设置。与 get_settings 同一出口收敛:事件载荷不含远程 token
     // （前端快照写回由 preserve_independently_managed_fields 兜底,不丢 token）。
     let _ = app.emit("settings-changed", without_remote_token(settings.clone()));
+    // 「显示外部会话」改了：列表、角标、目录候选的口径都变了（后端按它过滤），广播一次会话变动，
+    // 桌面侧栏、看板、手机列表各自重拉，不用每个界面再盯这个字段。
+    if list_visibility_changed {
+        crate::watch::emit_board_changed(&app, "show-external-sessions");
+    }
     // 远程访问开关/端口热生效（fire-and-forget，内部自行读最新 settings 并比对差异）。
     crate::remote::apply(&app);
     // 手机预览关掉了：已开的代理立即回收（开着时由 remote_preview 按需开，不用在这里做事）。

@@ -36,9 +36,9 @@ import type { Dict } from "../i18n/zh";
 import { ArchivedWorktreePrompt, WorktreeRemoveButton, runBatchCleanup, type RemovalOutcome } from "../worktreeCleanup";
 import { Icon, type Glyph } from "../icons/Icon";
 import { icChevronsDownUp, icChevronsUpDown, icClock, icFilter, icFolderTree, icGrip, icMenu, icMinus, icPlusCircle, icSidebarLeft, icSliders } from "../icons/glyphs.chat";
-import { icCheck, icChevronDown, icFolder, icFolderOpen, icSearch, icSettings, icTerminal } from "../icons/glyphs";
+import { icCheck, icFolder, icFolderOpen, icSearch, icSettings } from "../icons/glyphs";
 import { busyProps } from "../busyButton";
-import { canContinueHere, confirmContinueHere, splitExternalSessions } from "../externalSessions";
+import { canContinueHere, confirmContinueHere } from "../externalSessions";
 import { FALLBACK_GRID } from "./chat/terminalGrid";
 
 /** 每翻一页新增的会话数。滚到底自动加载下一页，直到后端带回 next_cursor = null 为止。 */
@@ -51,8 +51,6 @@ const DIR_LIMIT = 24;
 const GROUP_MODE_KEY = SIDEBAR_GROUP_MODE_KEY;
 const SORT_MODE_KEY = SIDEBAR_SORT_MODE_KEY;
 const FOLDED_KEY = "meowo-chat-sidebar-folded-dirs";
-/** 「在外部终端运行」分组的展开状态。缺省收起：这些会话不是在 Meowo 里起的，平时不该占视野。 */
-const EXTERNAL_OPEN_KEY = "meowo-chat-sidebar-external-open";
 
 /** 分组方式（Claude Code 侧栏 Group by 同款）：不分组 / 按目录 / 按日期 / 按状态。 */
 type GroupMode = SidebarGroupMode;
@@ -629,10 +627,9 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   // 固定的常用工作区（设置里的 pinned_workspaces）：工作区页签标图钉，按工作区分组时这些组排最前。
   const [pinnedWorkspaces, setPinnedWorkspaces] = useState<readonly string[]>([]);
   const pinnedKeys = useMemo(() => new Set(pinnedWorkspaces.map(pathKey)), [pinnedWorkspaces]);
-  // 外部会话默认不进列表（设置 show_external_sessions，勾了才显示）。
-  const [showExternal, setShowExternal] = useState(false);
+  // 「显示外部会话」由后端过滤列表与目录候选；改了它后端会广播 board-changed，上面的
+  // useBoardRefresh 随之重拉，这里不必盯这个字段。
   useSettingsEffect((s) => {
-    setShowExternal(s.show_external_sessions ?? false);
     setMenuMode(remoteUi() ? "button" : (s.card_menu_mode ?? "button"));
     setWorkspaceOrder(s.workspace_order ?? []);
     setPinnedWorkspaces(s.pinned_workspaces ?? []);
@@ -859,20 +856,9 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps -- sortMode 是重排信号，切排序方式时按置顶再排一次，保留原行为
   }, [sessions, starred, sortMode, agentFilter]);
-  // 外部会话（用户在 Meowo 之外的终端里起的、还在跑的）不和 Meowo 里的会话混排，收进列表底部
-  // 一个默认收起的分组（2026-12-05 用户反馈常被外部会话打扰）。ordered 之后的一切（分组、拖拽、
-  // 键盘导航的「下一条」、待处理集合、读屏汇总）都只看正常会话：外部会话不该被催着处理。
-  // 结束后后端不再标 external，它自然回到正常列表的已结束会话里。
-  const { ordered, externalItems } = useMemo(() => {
-    if (!orderedAll) return { ordered: orderedAll, externalItems: [] as LiveSession[] };
-    const { local, external } = splitExternalSessions(orderedAll);
-    return { ordered: local, externalItems: external };
-  }, [orderedAll]);
-  const [externalOpen, setExternalOpen] = useState(() => localStorage.getItem(EXTERNAL_OPEN_KEY) === "1");
-  const toggleExternalOpen = () => setExternalOpen((open) => {
-    localStorage.setItem(EXTERNAL_OPEN_KEY, open ? "0" : "1");
-    return !open;
-  });
+  // 外部会话（不是在 Meowo 里建的）由后端按设置「显示外部会话」过滤：关着时根本不在这一页里，
+  // 开着时和其他会话同一套排序、分组，不单独成组（2026-12-06 用户：勾上后按正常逻辑展示）。
+  const ordered = orderedAll;
   // 「继续」：与对话页门卡同一个接管（结束外部进程、在 Meowo 的终端里恢复），同一个确认框。
   // 成功后后端把它当托管会话，下一次刷新它就回到正常列表、恢复提醒；随即打开它。
   const [continuingId, setContinuingId] = useState<number | null>(null);
@@ -1671,35 +1657,6 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                 });
               })}
             >{cleaning ? t.worktree.batchScanning : t.worktree.batch}</button>
-          </div>
-        )}
-        {/* 外部会话分组放在最上面、默认收起成一行：列表滚到底会自动翻页，放在底部的话
-            永远滑不到（2026-12-05 用户在手机上反馈）。 */}
-        {/* 设置里没勾「显示外部终端的会话」时整组不出现；只有当前打开的那条外部会话照常露出，
-            用户从别处跳进它时不至于在列表里找不到自己在哪。 */}
-        {!showExternal && externalItems.some((item) => item.session.id === activeId) && (
-          <div className="chat-sidebar-group-card chat-sidebar-external-active">
-            {externalItems.filter((item) => item.session.id === activeId).map(renderItem)}
-          </div>
-        )}
-        {showExternal && externalItems.length > 0 && (
-          <div className="chat-sidebar-group chat-sidebar-external" data-testid="sidebar-external-group">
-            <button
-              type="button"
-              className="chat-sidebar-external-head"
-              aria-expanded={externalOpen}
-              aria-label={t.chat.externalGroupToggle(externalItems.length, externalOpen)}
-              onClick={toggleExternalOpen}
-            >
-              <Icon glyph={icTerminal} size={14} className="chat-sidebar-external-icon" />
-              <span className="chat-sidebar-external-title">{t.chat.externalGroup}</span>
-              <span className="chat-sidebar-group-count">{externalItems.length}</span>
-              <Icon glyph={icChevronDown} size={14} className={"chat-sidebar-external-chevron" + (externalOpen ? " is-open" : "")} />
-            </button>
-            {/* 收着时当前打开的那条仍露出来：用户点进它（或从别处跳过来）后，不能在列表里找不到自己在哪。 */}
-            <div className="chat-sidebar-group-card">
-              {(externalOpen ? externalItems : externalItems.filter((item) => item.session.id === activeId)).map(renderItem)}
-            </div>
           </div>
         )}
         {renderedGroups

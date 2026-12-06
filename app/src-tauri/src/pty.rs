@@ -4020,6 +4020,14 @@ impl PtyBroker {
         if let Ok(mut map) = self.attach.pending_launches.lock() {
             map.remove(&temp_id);
         }
+        // 首次认领 = 这条会话是 Meowo 新建的（新建、分叉、复制到另一 agent、改选项重开、基础档都经这里）。
+        // hook 先落库时行上没有任何 Meowo 痕迹，不记这一笔的话「显示外部会话」关着时它会被当成外部
+        // 会话藏掉。落库失败只记日志：认领本身已经成功。
+        if let Err(e) = crate::open_store(&crate::db_path())
+            .and_then(|store| store.mark_created_in_meowo(real_id).map_err(|e| e.to_string()))
+        {
+            eprintln!("记录 Meowo 新建标记失败（会话 {real_id}）: {e}");
+        }
         // 新建时的选项选择此刻才有会话行可写：落进 sessions.launch_args（JSON 对象），
         // resume/接管重启进程时经插件声明表翻译回放（见 terminal.rs 的 splice_stored_launch_args）。
         // 本函数跑在 attach 连接的 handler 线程上，DB 写不碰主线程消息泵。

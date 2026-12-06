@@ -523,6 +523,19 @@ export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: (
             {t.settings.archivedOpenAdmin}
           </button>
         </div>
+        {/* 不是在 Meowo 里建的会话默认不进列表（后端按 show_external_sessions 过滤列表、角标、最近目录）；
+            打开后和其他会话混排，不单独分组。桌面侧栏、手机列表、看板同一个开关。 */}
+        <div className="row">
+          <div className="row-text">
+            <div className="row-label">{t.settings.showExternal}<InfoTip tip={t.settings.showExternalDesc} /></div>
+            <SearchHint text={t.settings.searchHint.showExternal} />
+          </div>
+          <Switch
+            checked={settings?.show_external_sessions ?? false}
+            onChange={() => patch({ show_external_sessions: !(settings?.show_external_sessions ?? false) })}
+            label={t.settings.showExternal}
+          />
+        </div>
       </div>
       <SettingsError preformatted error={patchError} onDismiss={clearPatchError} />
     </>

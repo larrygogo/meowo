@@ -69,7 +69,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- 不建托管 PTY，进程归外部终端，光看托管表分不出它和用户在别处手起的会话。有这一笔的
     -- 不算「外部会话」，照常提醒、留在正常列表（见 meowo-app session_query::is_external_session）。
     -- 0 = 没记过（老库补齐后全是 0）。
-    launched_by_meowo INTEGER NOT NULL DEFAULT 0
+    launched_by_meowo INTEGER NOT NULL DEFAULT 0,
+    -- 这条会话是在 Meowo 里建的、或用户在 Meowo 里恢复/接管过（v34）。0 = 外部会话：hook
+    -- 捕捉到的、用户在别处手起的会话，以及首次启动导入的历史会话。设置「显示外部会话」关着时
+    -- 列表、角标、最近目录都只看 1 的行（Store::hiding_external）。写入点：pty handle_claim、
+    -- acp create_row、supersede_session 抄给新段、恢复/接管路径。老库升级回填见 store.rs v34。
+    created_in_meowo INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS tasks (

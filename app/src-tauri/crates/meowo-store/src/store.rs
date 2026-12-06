@@ -37,6 +37,8 @@ const ACTIVITY_TOUCH_SQL: &str = "UPDATE sessions
 
 pub struct Store {
     pub(crate) conn: Connection,
+    /// 列表类查询只看在 Meowo 里建的会话（设置「显示外部会话」关着时），见 [`Store::hiding_external`]。
+    pub(crate) hide_external: bool,
 }
 
 /// 对话窗口一次读齐的会话头部信息（sessions + 关联 tasks）。
@@ -137,7 +139,7 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         Self::init(&conn)?;
-        Ok(Store { conn })
+        Ok(Store { conn, hide_external: false })
     }
 
     /// 仅用于测试：内存库。
@@ -145,7 +147,7 @@ impl Store {
         let conn = Connection::open_in_memory()?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         Self::init(&conn)?;
-        Ok(Store { conn })
+        Ok(Store { conn, hide_external: false })
     }
 
     /// 只读打开一个**别的实例**拥有的库（dev 构建聚合展示安装版的会话）。
@@ -164,7 +166,7 @@ impl Store {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.pragma_update(None, "busy_timeout", 3000)?;
-        Ok(Store { conn })
+        Ok(Store { conn, hide_external: false })
     }
 
     /// 库的 `PRAGMA user_version`。配合 [`Store::open_readonly`] 做跨版本险闸：
@@ -232,7 +234,8 @@ impl Store {
     /// v31: 持久排队消息可拖拽排序（prompt_queue.position）。
     /// v32: sessions 加 origin_root 列（worktree 会话的原项目，目录删掉后给「在原项目新开会话」用）。
     /// v33: sessions 加 launched_by_meowo 列（Meowo 拉进外部终端的会话不算「外部会话」）。
-    const USER_VERSION: i64 = 33;
+    /// v34: sessions 加 created_in_meowo 列（在 Meowo 里建的会话；「显示外部会话」关时只列这些）。
+    const USER_VERSION: i64 = 34;
 
     /// 一次性建表 + 迁移 + 建索引，用 `PRAGMA user_version` 门控：已是最新版直接返回，
     /// 避免 statusline/hook 每次 open 都重跑 DDL 与注定失败的 ALTER（hot-path 浪费）。
@@ -320,6 +323,15 @@ impl Store {
                 }
             }
         }
+        // 「在 Meowo 里建的」标记（v34）：加列与回填在同一个事务里，要么都落、要么都不落。
+        // 分两步的话，回填失败时列已经在了，下次 init 的 ALTER 报「列已存在」就再也不回填，
+        // 老会话全成了 0，升级后整批从列表里消失。
+        if let Err(e) = Self::add_created_in_meowo(conn) {
+            if !e.to_string().contains("duplicate column name") {
+                eprintln!("meowo-store migrate 失败: created_in_meowo: {e}");
+                return Ok(()); // 不 bump，下次 open 重试
+            }
+        }
         // 索引：加速按 project / task / pid 的查询与「驱逐旧会话」（小库无感，大库防全表扫）。
         const INDEXES: [&str; 7] = [
             "CREATE INDEX IF NOT EXISTS ix_managed_human_origin ON managed_deliveries(session_id,ordinal DESC) WHERE origin='user' AND gate_ref_json IS NULL",
@@ -363,6 +375,28 @@ impl Store {
         }
         let _ = conn.pragma_update(None, "user_version", Self::USER_VERSION);
         Ok(())
+    }
+
+    /// v34：给老库补 created_in_meowo 并回填，单事务（理由见 init 里的调用处）。
+    ///
+    /// 回填口径：补列之前的会话分不清谁建的——默认账号、默认选项在 Meowo 里新建的终端会话
+    /// 没留下任何痕迹（launch_args 只在选了非默认选项时写），按痕迹回填会让这类会话升级后
+    /// 消失。所以一律按 Meowo 建的算，只排除首次启动导入的历史会话（import_session 的特征：
+    /// 已结束、开始 = 结束 = 最后事件、零回合）。代价是旧的外部会话会在已结束列表里多留一阵，
+    /// 随新会话增多被挤出去。新库建表时已含这一列，ALTER 报「列已存在」，不回填。
+    fn add_created_in_meowo(conn: &rusqlite::Connection) -> Result<(), StoreError> {
+        let tx = ImmediateTx::begin(conn)?;
+        tx.conn.execute(
+            "ALTER TABLE sessions ADD COLUMN created_in_meowo INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+        tx.conn.execute(
+            "UPDATE sessions SET created_in_meowo = 1
+             WHERE NOT (status = 'ended' AND turns = 0
+                        AND started_at = last_event_at AND ended_at = last_event_at)",
+            [],
+        )?;
+        tx.commit()
     }
 
     /// 测试辅助：统计用户表数量。
@@ -1804,6 +1838,12 @@ impl Store {
         let tx = ImmediateTx::begin(&self.conn)?;
         // 旧段结束（end_session 本体,在本事务内执行：无时间戳守卫,清 pid,MAX 防时钟倒退）。
         self.end_session(old_sid, now_ms)?;
+        // 新段是 Meowo 托管的进程里 /clear 出来的（调用方只有 PTY 换代认领与对话界面的 /clear），
+        // 算在 Meowo 里建的；不记的话「显示外部会话」关着时，用户清空上下文后会话就从列表里消失。
+        self.conn.execute(
+            "UPDATE sessions SET created_in_meowo = 1 WHERE id = ?1",
+            [new_sid],
+        )?;
         // 启动选项跟着终端进程走：旧段有存档才覆盖,新段日后单独 resume 才能回放权限模式等参数。
         // 「清空上下文」标记属于各段自己（/clear 接出来的那一段才有），不随存档复制：旧段的去掉，
         // 新段已有的留着。
@@ -2083,14 +2123,16 @@ impl Store {
     }
 
     /// 「新建会话」面板的最近目录：去重非空 cwd，按各目录最近一次 last_event_at 倒序取前 limit。
+    /// 只看 Meowo 建的会话时（[`Self::hiding_external`]），只被外部会话用过的目录不出现。
     pub fn recent_cwds(&self, limit: usize) -> Result<Vec<String>, StoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT cwd FROM sessions \
-             WHERE cwd IS NOT NULL AND cwd <> '' \
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT cwd FROM sessions s \
+             WHERE cwd IS NOT NULL AND cwd <> '' AND {} \
              GROUP BY cwd \
              ORDER BY MAX(last_event_at) DESC \
              LIMIT ?1",
-        )?;
+            self.meowo_only_sql()
+        ))?;
         let rows = stmt.query_map([limit as i64], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
         for row in rows {
@@ -2101,13 +2143,14 @@ impl Store {
 
     /// 同 recent_cwds，另带各目录最近一次 last_event_at（隐藏的工作空间据此判断「之后又用过没有」）。
     pub fn recent_cwds_with_last(&self, limit: usize) -> Result<Vec<(String, i64)>, StoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT cwd, MAX(last_event_at) FROM sessions \
-             WHERE cwd IS NOT NULL AND cwd <> '' \
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT cwd, MAX(last_event_at) FROM sessions s \
+             WHERE cwd IS NOT NULL AND cwd <> '' AND {} \
              GROUP BY cwd \
              ORDER BY MAX(last_event_at) DESC \
              LIMIT ?1",
-        )?;
+            self.meowo_only_sql()
+        ))?;
         let rows = stmt.query_map([limit as i64], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
         })?;
@@ -2159,6 +2202,49 @@ impl Store {
             rusqlite::params![origin_root, session_id],
         )?;
         Ok(())
+    }
+
+    /// 列表类查询只看在 Meowo 里建的会话（`created_in_meowo = 1`）。设置「显示外部会话」关着时，
+    /// 列表、角标、最近目录、会话管理页的读口打开 Store 后调一次。受它管的查询：
+    /// build_live_sessions_sql（列表分页）、live_sessions_totals / live_totals_for /
+    /// live_count_candidates（角标的同一口径）、session_admin_page、recent_cwds(_with_last)。
+    /// 按 id 直取的回看路径（对话窗、通知巡检）不受影响。
+    pub fn hiding_external(mut self, hide: bool) -> Self {
+        self.hide_external = hide;
+        self
+    }
+
+    /// 拼进 WHERE 的「只看 Meowo 建的」谓词；不过滤时为恒真，调用处不必分两套 SQL。
+    pub(crate) fn meowo_only_sql(&self) -> &'static str {
+        if self.hide_external {
+            "s.created_in_meowo = 1"
+        } else {
+            "1 = 1"
+        }
+    }
+
+    /// 记一笔「这条会话在 Meowo 里建的，或用户在 Meowo 里恢复/接管过」（见 migrations.rs 的列注释）。
+    /// 只置不清。会话不存在时什么也不做。
+    pub fn mark_created_in_meowo(&self, session_id: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE sessions SET created_in_meowo = 1 WHERE id = ?1 AND created_in_meowo = 0",
+            [session_id],
+        )?;
+        Ok(())
+    }
+
+    /// 单条读 created_in_meowo；会话不存在按 false。
+    pub fn created_in_meowo(&self, session_id: i64) -> Result<bool, StoreError> {
+        use rusqlite::OptionalExtension;
+        let r = self
+            .conn
+            .query_row(
+                "SELECT created_in_meowo FROM sessions WHERE id = ?1",
+                [session_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        Ok(r.unwrap_or(0) != 0)
     }
 
     /// 记一笔「这条会话的进程是 Meowo 拉进外部终端的」（见 migrations.rs 的列注释）。

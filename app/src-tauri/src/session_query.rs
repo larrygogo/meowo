@@ -136,6 +136,12 @@ fn runtime_of(
         .unwrap_or_default()
 }
 
+/// 列表类读口要不要藏外部会话（设置「显示外部会话」关着 = 藏）。每次请求现读设置：
+/// settings.json 只有几 KB，与列表查询本身相比可以忽略；缓存的话手机端改了设置要另行失效。
+pub(crate) fn list_hides_external() -> bool {
+    !crate::settings::load_settings().show_external_sessions
+}
+
 /// 工作空间清单（会话用过的目录，最近活跃的在前）。默认去掉「从列表里移除」过、之后再没用过的
 /// （见 hide_workspace）；会话管理页要能按它们筛会话，传 include_hidden。
 #[tauri::command]
@@ -146,7 +152,8 @@ pub(crate) async fn recent_cwds(
 ) -> Result<Vec<String>, String> {
     let db_path = state.db_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let store = super::open_store(&db_path)?;
+        let settings = crate::settings::load_settings();
+        let store = super::open_store(&db_path)?.hiding_external(!settings.show_external_sessions);
         let virtual_rows: Vec<(String, i64)> = crate::workspace::list_in(&crate::workspace::root())
             .into_iter()
             .map(|ws| (ws.hub, ws.created_at))
@@ -156,7 +163,6 @@ pub(crate) async fn recent_cwds(
             let rows = rows.into_iter().map(|cwd| (cwd, i64::MAX)).collect();
             return Ok(with_virtual(rows, virtual_rows).into_iter().map(|(cwd, _)| cwd).take(limit).collect());
         }
-        let settings = crate::settings::load_settings();
         let hidden = settings.hidden_workspaces;
         let rows = store
             .recent_cwds_with_last(limit.saturating_add(hidden.len()))
@@ -548,7 +554,7 @@ pub(crate) async fn get_session_admin_page(
             offset: page.saturating_mul(limit),
             limit,
         };
-        let store = super::open_store(&db_path)?;
+        let store = super::open_store(&db_path)?.hiding_external(list_hides_external());
         let (mut items, total) = store
             .session_admin_page(&query)
             .map_err(|e| e.to_string())?;
@@ -585,15 +591,19 @@ pub(crate) async fn get_live_sessions_counts(
 ) -> Result<meowo_store::query::LiveSessionCounts, String> {
     // 进程表采样在 spawn_blocking 里做:冷采样 Windows 上要 30-120ms,不能挂在
     // async-runtime 线程上(且采样持缓存互斥锁,并发命令会排队其后)。
-    tauri::async_runtime::spawn_blocking(move || live_counts_now(&app))
+    tauri::async_runtime::spawn_blocking(move || live_counts_now(&app, list_hides_external()))
         .await
         .map_err(|e| e.to_string())?
 }
 
 /// 角标统计的同步本体：命令（看板 / 手机）与「运行时防止休眠」的巡检线程（power.rs）共用，
 /// 「有没有会话在跑」只有这一个口径。会阻塞（进程表采样 + 读库），只能在后台线程调用。
+///
+/// `hide_external`：与列表同一口径不数外部会话（看板 / 手机角标传 [`list_hides_external`]）。
+/// 防休眠传 false：外部终端里跑着的会话也算「有会话在跑」，与显示开关无关。
 pub(crate) fn live_counts_now(
     app: &tauri::AppHandle,
+    hide_external: bool,
 ) -> Result<meowo_store::query::LiveSessionCounts, String> {
     use tauri::Manager;
     let state = app.state::<super::AppState>();
@@ -609,7 +619,7 @@ pub(crate) fn live_counts_now(
     let pendings = state.ptys.pending_launches().len() as i64;
     let alive = state.process_snapshots.snapshot();
     let runtimes = state.session_runtimes.snapshot();
-    let store = super::open_store(&state.db_path)?;
+    let store = super::open_store(&state.db_path)?.hiding_external(hide_external);
     let mut counts = counts_for_store(
         &store,
         &state.tx_cache,
@@ -624,7 +634,7 @@ pub(crate) fn live_counts_now(
     // include_foreign),数字必须与列表同视野,否则出现「待交互 0 但列表挂着一排
     // 待交互卡」的打架现场(实拍反馈)。险闸与失败降级同 foreign_live_items:
     // 聚合不上就只数本库,宁可少数不报错。
-    if let Some(foreign) = foreign_counts(&state.db_path, &state.tx_cache, &alive, &runtimes) {
+    if let Some(foreign) = foreign_counts(&state.db_path, &state.tx_cache, &alive, &runtimes, hide_external) {
         counts.total += foreign.total;
         counts.running += foreign.running;
         counts.waiting += foreign.waiting;
@@ -770,9 +780,10 @@ fn foreign_counts(
     tx_cache: &Mutex<meowo_agent::TranscriptCache>,
     alive: &std::collections::HashSet<i64>,
     runtimes: &SessionRuntimeIndex,
+    hide_external: bool,
 ) -> Option<meowo_store::query::LiveSessionCounts> {
     let path = foreign_db_path(own_db)?;
-    let store = meowo_store::Store::open_readonly(&path).ok()?;
+    let store = meowo_store::Store::open_readonly(&path).ok()?.hiding_external(hide_external);
     if store.user_version().ok()? != meowo_store::Store::CURRENT_USER_VERSION {
         return None;
     }
@@ -812,6 +823,9 @@ pub(crate) async fn get_live_sessions_page(
     // 排序:"manual" = 手动排序(对话侧栏默认,没拖过等于创建时间倒序);"created" = 按创建
     // 时间倒序(旧手机页仍会传);其余/缺省 = 按最近活跃。
     order: Option<String>,
+    // true = 不管设置「显示外部会话」，外部会话照样给。只有灵动岛折叠条传：它归
+    // 「外部终端的会话也提醒」管（前端自己按 external 过滤），不该被列表的显示开关连带藏掉。
+    include_external: Option<bool>,
 ) -> Result<LiveSessionsPage, String> {
     let order = match order.as_deref() {
         Some("manual") => meowo_store::ListOrder::Manual,
@@ -831,6 +845,7 @@ pub(crate) async fn get_live_sessions_page(
     tauri::async_runtime::spawn_blocking(move || {
         let alive = snapshots.snapshot();
         let runtimes = runtimes.snapshot();
+        let hide_external = !include_external.unwrap_or(false) && list_hides_external();
         let mut page = live_sessions_blocking(
             &db_path,
             &tx_cache,
@@ -849,6 +864,7 @@ pub(crate) async fn get_live_sessions_page(
                 before_id,
                 limit,
                 order,
+                hide_external,
             },
         )?;
         // 「正在启动」占位卡只进首页(无游标):占位不属于 SQL 扫描,翻页游标语义不变。
@@ -875,6 +891,7 @@ pub(crate) async fn get_live_sessions_page(
                 &filter,
                 search.as_deref(),
                 cwd.as_deref(),
+                hide_external,
             );
             if !foreign.is_empty() {
                 page.items.extend(foreign);
@@ -1368,6 +1385,9 @@ pub(crate) struct PageReq {
     pub(crate) limit: usize,
     /// 排序方式（对话侧栏默认手动排序），见 build_live_sessions_sql。
     pub(crate) order: meowo_store::ListOrder,
+    /// 只列在 Meowo 里建的会话（设置「显示外部会话」关着）。命令入口读设置后传进来，
+    /// 本函数不自己读设置：单测不该受本机 settings.json 影响。
+    pub(crate) hide_external: bool,
 }
 
 /// 单页条数上限。limit 是 IPC/远程桥入参，不钳制时超大值会让 `Vec::with_capacity`
@@ -1417,7 +1437,7 @@ pub(crate) fn live_sessions_blocking(
         limit: page.limit.min(MAX_PAGE_LIMIT),
         ..page
     };
-    let store = super::open_store(db_path)?;
+    let store = super::open_store(db_path)?.hiding_external(page.hide_external);
     // 「Meowo 拉起」标记一次取全（外部判定用，见 is_external_session）。读失败按空集：
     // 宁可把这类会话误收进外部分组，也不让整页列表报错。
     let launched_ids = store.launched_by_meowo_live_ids().unwrap_or_default();
@@ -1751,6 +1771,7 @@ fn foreign_db_path(own: &Path) -> Option<std::path::PathBuf> {
 ///   与哪个库无关；后台会话的隐藏规则因此对外库同样生效。
 /// - 版本险闸：外库 `user_version` 与本二进制不一致（dev 正在开发 schema 变更）就
 ///   整体跳过——绝不拿新 SQL 查旧库，也绝不迁移对方的库（open_readonly 已从根上锁死）。
+#[allow(clippy::too_many_arguments)]
 fn foreign_live_items(
     own_db: &Path,
     tx_cache: &Mutex<meowo_agent::TranscriptCache>,
@@ -1759,6 +1780,7 @@ fn foreign_live_items(
     filter: &str,
     search: Option<&str>,
     cwd: Option<&str>,
+    hide_external: bool,
 ) -> Vec<LiveItem> {
     let Some(path) = foreign_db_path(own_db) else {
         return Vec::new();
@@ -1766,6 +1788,7 @@ fn foreign_live_items(
     let Ok(store) = meowo_store::Store::open_readonly(&path) else {
         return Vec::new();
     };
+    let store = store.hiding_external(hide_external);
     if store.user_version().ok() != Some(meowo_store::Store::CURRENT_USER_VERSION) {
         return Vec::new();
     }
@@ -2086,6 +2109,7 @@ mod tests {
                 before_id: None,
                 limit: 60,
                 order: meowo_store::ListOrder::Activity,
+                hide_external: false,
             },
         )
         .unwrap();
@@ -2168,6 +2192,7 @@ mod tests {
                     before_id: cursor.map(|c| c.1),
                     limit: PAGE,
                     order: meowo_store::ListOrder::Activity,
+                    hide_external: false,
                 },
             )
             .unwrap();
@@ -2239,11 +2264,101 @@ mod tests {
                 before_id: None,
                 limit: usize::MAX,
                 order: meowo_store::ListOrder::Activity,
+                hide_external: false,
             },
         )
         .unwrap();
         assert_eq!(page.items.len(), 3);
         assert!(page.next_cursor.is_none());
+        let _ = std::fs::remove_file(&db);
+    }
+
+    /// 「显示外部会话」关着：外部会话在 SQL 层就滤掉，大量外部会话夹在中间时第一页仍然给满
+    /// Meowo 的会话（不靠前端过滤，分页不缩水）；角标 total 与列表同口径。开着时全部给。
+    #[test]
+    fn hide_external_filters_page_and_counts_alike() {
+        let dir = std::env::temp_dir().join(format!("meowo-hide-ext-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("hide.db");
+        let _ = std::fs::remove_file(&db);
+        let old = super::super::now_ms() - RESUME_GRACE_MS * 10;
+        {
+            let store = meowo_store::Store::open(&db).unwrap();
+            let project = store.upsert_project_by_root("/tmp/p", "p", old).unwrap();
+            // 最新的 40 条全是外部会话，Meowo 的 3 条压在它们下面。
+            for i in 0..43 {
+                let (sid, _) = store
+                    .start_session(project, &format!("cc-{i}"), old + i)
+                    .unwrap();
+                store
+                    .set_session_title(sid, &format!("会话 {i}"), old + i)
+                    .unwrap();
+                store
+                    .set_session_status(sid, meowo_store::SessionStatus::Ended, old + i)
+                    .unwrap();
+                if i < 3 {
+                    store.mark_created_in_meowo(sid).unwrap();
+                }
+            }
+        }
+        let cache = Mutex::new(meowo_agent::TranscriptCache::default());
+        let alive = std::collections::HashSet::new();
+        let pty_none = std::collections::HashSet::new();
+        let no_runtimes = SessionRuntimeIndex::new();
+        let no_approvals = std::collections::HashSet::new();
+        let no_screens = std::collections::HashMap::new();
+        let page = |hide_external: bool| {
+            live_sessions_blocking(
+                &db,
+                &cache,
+                LiveContext {
+                    alive: &alive,
+                    pty_live: &pty_none,
+                    runtimes: &no_runtimes,
+                    approvals: &no_approvals,
+                    screen_states: &no_screens,
+                },
+                "all",
+                None,
+                None,
+                PageReq {
+                    before_last_event_at: None,
+                    before_id: None,
+                    limit: 3,
+                    order: meowo_store::ListOrder::Activity,
+                    hide_external,
+                },
+            )
+            .unwrap()
+        };
+        let hidden = page(true);
+        let mut ids: Vec<String> = hidden
+            .items
+            .iter()
+            .map(|item| item.inner.session.cc_session_id.clone())
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["cc-0", "cc-1", "cc-2"]);
+        let shown = page(false);
+        assert_eq!(shown.items[0].inner.session.cc_session_id, "cc-42");
+
+        let counts = |hide: bool| {
+            let store = super::super::open_store(&db).unwrap().hiding_external(hide);
+            counts_for_store(
+                &store,
+                &cache,
+                &alive,
+                &pty_none,
+                &no_runtimes,
+                &no_approvals,
+                &no_screens,
+                &|_| true,
+            )
+            .unwrap()
+            .total
+        };
+        assert_eq!(counts(true), 3);
+        assert_eq!(counts(false), 43);
         let _ = std::fs::remove_file(&db);
     }
 
@@ -2296,6 +2411,7 @@ mod tests {
                 before_id: None,
                 limit: total as usize + 100,
                 order: meowo_store::ListOrder::Activity,
+                hide_external: false,
             },
         )
         .unwrap()
@@ -2439,6 +2555,7 @@ mod tests {
                 before_id: None,
                 limit: 10,
                 order: meowo_store::ListOrder::Activity,
+                hide_external: false,
             },
         )
         .unwrap();
