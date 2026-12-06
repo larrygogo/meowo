@@ -4263,8 +4263,11 @@ select.ns-input {
 .sa-back { width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-dim); cursor: pointer; }
 .sa-back:hover { color: var(--cc-text); background: var(--fill-hover); }
 .sa-title { margin: 0; font-size: var(--text-base); font-weight: var(--fw-semibold); color: var(--cc-text); user-select: none; }
+/* 只有表格在滚（2026-12-06 用户：「会话管理的顶部能不能固定」「只在表格滚动」；同 Ant Design 固定表头）：
+   页面撑满可视高度，标题、说明、筛选条、翻页条不动，表格卡片自己滚，表头在卡片里 sticky。
+   表格至少留三行左右（min-height）；窗口矮到连这都放不下，外层才兜底滚，免得翻页条被裁掉够不着。 */
 .sa-scroll { flex: 1; min-height: 0; overflow-y: auto; }
-.sa-page { display: flex; flex-direction: column; padding: var(--sp-24) var(--sp-16); }
+.sa-page { display: flex; flex-direction: column; height: 100%; padding: var(--sp-24) var(--sp-16); }
 .sa-subtitle { margin: 0 0 var(--sp-10); color: var(--cc-text-dim); font-size: var(--text-base); line-height: 1.6; }
 .sa-filters { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-6); margin-bottom: var(--sp-10); }
 .sa-f-label { margin-left: var(--sp-6); color: var(--cc-text-dim); font-size: var(--text-sm); user-select: none; }
@@ -4310,7 +4313,7 @@ select.ns-input {
 .sa-batch-link:hover { text-decoration: underline; }
 .sa-batch-link:is(:disabled, [aria-disabled="true"]) { color: var(--cc-text-faint); cursor: default; text-decoration: none; }
 .sa-batch-spacer { flex: 1; }
-.sa-table-card { border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-lg); background: var(--cc-bg); overflow-x: auto; transition: opacity var(--dur-fast) var(--ease-out); }
+.sa-table-card { flex: 0 1 auto; min-height: 150px; border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-lg); background: var(--cc-bg); overflow: auto; overscroll-behavior: contain; transition: opacity var(--dur-fast) var(--ease-out); }
 .sa-table-card.is-loading { opacity: .45; pointer-events: none; }
 /* 最小宽 860 = 各定宽列之和 760 + 「最后一条 prompt」至少 100：原先 720 比定宽列之和还小，
    620 窗口里会话名被压到三个字、表头互相压住（qa-admin-620 实拍）；窄窗下表格横向滚动。 */
@@ -4322,7 +4325,7 @@ select.ns-input {
 .sa-col-ws { width: 120px; }
 .sa-col-time { width: 112px; }
 .sa-col-act { width: 76px; }
-.sa-table-card thead th { height: 32px; padding: 0 var(--sp-10); border-bottom: var(--hairline) solid var(--cc-border); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: none; }
+.sa-table-card thead th { position: sticky; top: 0; z-index: var(--z-sticky); background: var(--cc-bg); box-shadow: inset 0 calc(-1 * var(--hairline)) 0 var(--cc-border); /* border-collapse 下 sticky 单元格的边框滚动时会丢，下边线用阴影补 */ height: 32px; padding: 0 var(--sp-10); border-bottom: var(--hairline) solid var(--cc-border); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: none; }
 .sa-table-card th.sa-col-cb, .sa-table-card td.sa-col-cb { padding-right: 0; }
 .sa-table-card tbody td { height: 40px; padding: 0 var(--sp-10); border-bottom: var(--hairline) solid color-mix(in srgb, var(--cc-border) 60%, transparent); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 .sa-table-card tbody tr:last-child td { border-bottom: 0; }
@@ -4337,7 +4340,7 @@ select.ns-input {
 /* 「已完成」文字同状态点：中性次要字色，不用强调色（深色下是青柠，品牌色不当状态色）。 */
 .sa-st--done { color: var(--cc-text-dim); }
 .sa-title-cell { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text); font-weight: var(--fw-medium); }
-.sa-ws { display: inline-flex; align-items: center; gap: var(--sp-6); max-width: 100%; color: var(--cc-text-dim); }
+.sa-ws { display: inline-flex; align-items: center; gap: var(--sp-6); max-width: 100%; vertical-align: middle; color: var(--cc-text-dim); } /* inline-flex 默认按基线排，带图标后比同行文字高 1.5px */
 .sa-ws > svg { flex: none; }
 .sa-ws span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sa-prompt { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--cc-text-dim); }
@@ -4351,7 +4354,7 @@ select.ns-input {
 .sa-icon-btn[aria-disabled="true"]:hover { color: var(--cc-text-dim); background: transparent; }
 .sa-state { display: flex; align-items: center; justify-content: center; padding: 40px var(--sp-16); }
 .sa-empty { color: var(--cc-text-faint); font-size: var(--text-sm); }
-.sa-pager { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-10); margin-top: var(--sp-10); }
+.sa-pager { flex: none; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-10); margin-top: var(--sp-10); }
 .sa-total { color: var(--cc-text-dim); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .sa-pager-right { display: flex; align-items: center; gap: var(--sp-10); }
 .sa-pages { display: flex; align-items: center; gap: 2px; }
