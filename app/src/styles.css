@@ -4707,7 +4707,9 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 .chat-sidebar-list-section .chat-sidebar-filter svg { width: 14px; height: 14px; }
 /* 不要上下渐隐遮罩（对照 Kimi，它的列表没有）：顶部 14px 渐隐带压在紧贴「会话」小节标题的第一行
    上，看着像被模糊了；遮罩还会把列表里打开的菜单（分组头右键）裁在列表边界外（用户实拍两处）。 */
-.chat-sidebar-list { padding: var(--sp-2) var(--sp-8) var(--sp-8); gap: 1px; -webkit-mask-image: none; mask-image: none; }
+/* 滚动条槽常留（6px，同设置页 .main-body）：滚动条随内容高度一出一没，整列跟着变窄变宽来回抖（2026-12-06 用户：
+   「列表的滚动条会产生宽度的抖动」）。右内边距相应减掉 6px，没滚动条时各行位置与原来逐像素一样，分节标题量好的对齐线不动。 */
+.chat-sidebar-list { padding: var(--sp-2) calc(var(--sp-8) - 6px) var(--sp-8) var(--sp-8); gap: 1px; -webkit-mask-image: none; mask-image: none; scrollbar-gutter: stable; }
 /* 工作区筛选标签：一枚小胶囊，名称 + ×。 */
 .chat-sidebar-scope { flex: 0 0 auto; display: flex; align-items: center; gap: var(--sp-2); align-self: flex-start; max-width: calc(100% - 2 * var(--sp-8)); margin: 0 var(--sp-8) var(--sp-4); padding: 2px var(--sp-2) 2px var(--sp-8); border: var(--hairline) solid var(--cc-border); border-radius: 999px; color: var(--cc-text-dim); font-size: var(--text-xs); }
 .chat-sidebar-scope-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
