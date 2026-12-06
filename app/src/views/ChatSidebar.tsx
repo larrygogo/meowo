@@ -1726,7 +1726,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                 {sectionStart && (
                   <div className={"chat-sidebar-list-section" + (sectionHidden ? " is-collapsed" : "")}>
                     {/* 照 Orca 的分节标题（SidebarSectionHeader）：箭头常驻在标题左边，收起时转向右；标题区整块是收起整节的
-                        按钮，没有底色块，悬停只亮箭头那一格；「全部折叠」紧跟标题，整节收起时藏起来（2026-12-06 用户：参考 Orca）。 */}
+                        按钮，没有底色块，悬停只亮箭头那一格；整节收起时「全部折叠」藏起来（2026-12-06 用户：参考 Orca）。 */}
                     <span className="chat-sidebar-section-label" role="heading" aria-level={3}>
                       <button
                         type="button"
@@ -1739,18 +1739,20 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                       />
                       <span className="chat-sidebar-section-chev" aria-hidden="true"><Icon glyph={icChevronDown} size={14} /></span>
                       <span className="chat-sidebar-section-title">{sectionName}</span>
-                      {!sectionHidden && <button
-                        type="button"
-                        className="chat-sidebar-section-btn"
-                        aria-label={sectionFolded ? t.chat.sidebarUnfoldAll : t.chat.sidebarFoldAll}
-                        data-tip={sectionFolded ? t.chat.sidebarUnfoldAll : t.chat.sidebarFoldAll}
-                        onClick={() => toggleScopeFolded(section)}
-                      >
-                        <Icon glyph={sectionFolded ? icChevronsUpDown : icChevronsDownUp} size={14} />
-                      </button>}
                       {/* 收起后这一节只剩标题：节里有要你处理的、在跑的、没看的，标题上留一个汇总点，「收起即失明」不行。 */}
                       {sectionHidden && summaryDot(groups!.filter((entry) => entry.section === section).flatMap((entry) => entry.items), true)}
                     </span>
+                    {/* 「全部折叠」放回右侧、和筛选并排：跟在标题后面时，「工作区」「会话」字数不同，上下两节的按钮
+                        错开 12px（2026-12-06 用户：「感觉都没对齐」；Orca 那里只有一节，碰不到这个问题）。 */}
+                    {!sectionHidden && <button
+                      type="button"
+                      className="chat-sidebar-section-btn"
+                      aria-label={sectionFolded ? t.chat.sidebarUnfoldAll : t.chat.sidebarFoldAll}
+                      data-tip={sectionFolded ? t.chat.sidebarUnfoldAll : t.chat.sidebarFoldAll}
+                      onClick={() => toggleScopeFolded(section)}
+                    >
+                      <Icon glyph={sectionFolded ? icChevronsUpDown : icChevronsDownUp} size={14} />
+                    </button>}
                     <SidebarFilterMenu
                       sortMode={sortMode}
                       sortLabels={{ manual: t.chat.sortManual, recent: t.chat.sortRecent }}
