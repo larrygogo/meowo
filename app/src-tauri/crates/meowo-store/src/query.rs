@@ -177,7 +177,7 @@ fn build_live_sessions_sql(
     let mut conditions: Vec<String> = Vec::new();
     let mut params: Vec<Value> = Vec::new();
     if meowo_only {
-        conditions.push("s.created_in_meowo = 1".into());
+        conditions.push(crate::store::MEOWO_ONLY_SQL.into());
     }
 
     // superseded_by IS NULL：被跨 provider 切换接替的旧段从所有 tab 折叠隐藏

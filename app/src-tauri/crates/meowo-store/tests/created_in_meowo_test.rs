@@ -1,4 +1,4 @@
-//! 「在 Meowo 里建的」标记（created_in_meowo，v34）与「显示外部会话」关着时的列表口径。
+//! 「在 Meowo 里建的」标记（created_in_meowo）、来源已知（origin_known，v36）与「显示外部会话」关着时的列表口径。
 
 use meowo_store::{AdminQuery, ListOrder, Store};
 use std::path::PathBuf;
@@ -125,90 +125,68 @@ fn imported_history_is_external() {
     assert!(!store.created_in_meowo(sid).unwrap());
 }
 
-/// 造一份「升级前」的库：各种痕迹各一条，再把它退回到 `version` 的形态。
-/// version = 33：没有 created_in_meowo 列；version = 34：列在，旧版本二进制后来写进的行是 0。
-fn old_db(db: &TempDb, version: i64) -> Vec<(&'static str, i64)> {
+/// 造一份「升级前」的库：再退回到 `version` 的形态（没有 origin_known；v33 连 created_in_meowo 都没有）。
+/// 行里有带 Meowo 痕迹的、什么痕迹都没有的（默认选项在 Meowo 里建的和外部终端起的一样）、导入的。
+fn old_db(db: &TempDb, version: i64) -> Vec<&'static str> {
     let store = Store::open(&db.0).unwrap();
     let pid = store.upsert_project_by_root("/p", "p", 1).unwrap();
-    let mut rows = Vec::new();
-    let mut make = |cc: &'static str, at: i64| {
-        let (id, _) = store.start_session(pid, cc, at).unwrap();
-        rows.push((cc, id));
-        id
-    };
-    let opts = make("opts", 10);
+    let opts = store.start_session(pid, "opts", 10).unwrap().0;
     store.set_session_launch_args(opts, r#"{"permission":"bypassPermissions"}"#).unwrap();
-    let chat = make("chat", 11);
-    store.set_session_launch_args(chat, r#"{"meowo.ui":"chat"}"#).unwrap();
-    let cleared_only = make("cleared-only", 12);
-    store.mark_context_cleared(cleared_only).unwrap();
-    let profile = make("profile", 13);
-    store.set_session_profile(profile, Some("work")).unwrap();
-    let launched = make("launched", 14);
-    store.mark_launched_by_meowo(launched).unwrap();
-    make("meowo-hookless", 15);
-    let old_seg = make("old-seg", 16);
-    let new_seg = make("new-seg", 17);
-    store.supersede_session(old_seg, new_seg, 18).unwrap();
-    make("plain", 19);
+    store.mark_created_in_meowo(opts).unwrap();
+    store.start_session(pid, "plain", 11).unwrap();
     store.import_session("imported", pid, "导入", Some("C:/w/x"), 40).unwrap();
-    rows.push(("imported", store.find_session_id_pub("imported").unwrap().unwrap()));
     drop(store);
     let conn = rusqlite::Connection::open(&db.0).unwrap();
-    // 真实的旧库没有 meowo_meta（v35 才引入的「已重算」记号）。
-    conn.execute_batch("DROP TABLE IF EXISTS meowo_meta;").unwrap();
+    conn.execute_batch("ALTER TABLE sessions DROP COLUMN origin_known;").unwrap();
     if version == 33 {
         conn.execute_batch("ALTER TABLE sessions DROP COLUMN created_in_meowo; PRAGMA user_version = 33;").unwrap();
     } else {
-        conn.execute_batch(
-            "UPDATE sessions SET created_in_meowo = CASE WHEN cc_session_id IN ('plain', 'imported') THEN 0 ELSE 1 END;
-             PRAGMA user_version = 34;",
-        )
-        .unwrap();
+        conn.execute_batch(&format!("PRAGMA user_version = {version};")).unwrap();
     }
-    rows
-}
-
-fn marked(store: &Store, rows: &[(&'static str, i64)]) -> Vec<&'static str> {
-    rows.iter().filter(|(_, id)| store.created_in_meowo(*id).unwrap()).map(|(cc, _)| *cc).collect()
+    vec!["imported", "opts", "plain"]
 }
 
 /// 老库升级（leader 关卡 B-20261206-old-sessions-2 选「旧会话全部照常显示」）：升级前已有的会话
-/// 不论有没有痕迹、是不是导入的，全部记 1，列表和升级前一样；升级之后新出现的外部会话才是 0。
-/// v33（没有列）和 v34（列在、部分行是 0）升级结果一样。
+/// 不论有没有痕迹、是不是导入的，关着开关也照常显示；升级之后 hook 落库的外部会话才藏。
+/// v33（没有列）、v34（有 created_in_meowo，部分行是 0）、v35（开发分支用过）升级结果一样。
 #[test]
 fn migrate_keeps_every_existing_session_visible() {
-    for version in [33, 34] {
+    for version in [33, 34, 35] {
         let db = TempDb::new(&format!("mig-v{version}"));
-        let rows = old_db(&db, version);
-        let all: Vec<&str> = rows.iter().map(|(cc, _)| *cc).collect();
-        let store = Store::open(&db.0).unwrap();
+        let all = old_db(&db, version);
+        let store = Store::open(&db.0).unwrap().hiding_external(true);
         assert_eq!(store.user_version().unwrap(), Store::CURRENT_USER_VERSION);
-        assert_eq!(marked(&store, &rows), all, "从 v{version} 升级");
+        assert_eq!(ids(&store, "all"), all, "从 v{version} 升级");
         let pid = store.upsert_project_by_root("/p", "p", 1).unwrap();
-        let (fresh, _) = store.start_session(pid, "fresh-outside", 50).unwrap();
+        store.start_session(pid, "fresh-outside", 50).unwrap();
         drop(store);
-        let store = Store::open(&db.0).unwrap();
-        assert!(!store.created_in_meowo(fresh).unwrap(), "升级之后的外部会话再打开仍是 0");
+        let store = Store::open(&db.0).unwrap().hiding_external(true);
+        assert_eq!(ids(&store, "all"), all, "升级之后的外部会话藏起来，旧会话不受影响");
     }
 }
 
-/// 启动补标：旧版本二进制在新库上建的会话没打标（列默认 0），有痕迹的补成 1；没痕迹的不动。
+/// 升级之后旧版本二进制接着往同一个库里写（开发版和安装版共用库、试用新版后回退）：它不认得
+/// 这两列，写进来的会话来源未知，照常显示——不能因为「新版本先打开过」就被当成外部会话。
 #[test]
-fn reconcile_marks_only_rows_with_traces() {
-    let store = Store::open_in_memory().unwrap();
+fn rows_written_by_old_binaries_stay_visible() {
+    let db = TempDb::new("old-binary");
+    let store = Store::open(&db.0).unwrap();
     let pid = store.upsert_project_by_root("/p", "p", 1).unwrap();
-    let (by_old_binary, _) = store.start_session(pid, "old-binary", 1).unwrap();
-    store.set_session_launch_args(by_old_binary, r#"{"model":"opus"}"#).unwrap();
-    let (outside, _) = store.start_session(pid, "outside", 2).unwrap();
-    store.mark_context_cleared(outside).unwrap();
-    assert_eq!(store.reconcile_created_in_meowo().unwrap(), 1);
-    assert!(store.created_in_meowo(by_old_binary).unwrap());
-    assert!(!store.created_in_meowo(outside).unwrap());
-    assert_eq!(store.reconcile_created_in_meowo().unwrap(), 0, "重复跑不再改");
+    drop(store);
+    rusqlite::Connection::open(&db.0)
+        .unwrap()
+        .execute(
+            "INSERT INTO sessions (project_id, cc_session_id, status, started_at, last_event_at)
+             VALUES (?1, 'by-old-binary', 'running', 5, 5)",
+            [pid],
+        )
+        .unwrap();
+    let store = Store::open(&db.0).unwrap().hiding_external(true);
+    assert_eq!(ids(&store, "all"), vec!["by-old-binary"]);
+    assert_eq!(store.live_sessions_totals().unwrap().0, 1);
 }
 
-/// 拿本机真实库的副本走一遍升级：回填后列表、角标、最近目录在两种开关下的条数。
+/// 拿本机真实库的副本走一遍升级：升级后列表、角标、最近目录在两种开关下的条数。
 ///   MEOWO_VERIFY_DB=<副本路径> cargo test -p meowo-store --test created_in_meowo_test -- --ignored --nocapture
 /// 只认副本：Store::open 会迁移它。
 #[test]
@@ -231,21 +209,4 @@ fn verify_real_db_copy() {
     println!("show:  all-tab {} totals {:?} cwds {}", ids(&all, "all").len(), all.live_sessions_totals().unwrap(), all.recent_cwds(500).unwrap().len());
     let hidden = Store::open(&path).unwrap().hiding_external(true);
     println!("hide:  all-tab {} totals {:?} cwds {}", ids(&hidden, "all").len(), hidden.live_sessions_totals().unwrap(), hidden.recent_cwds(500).unwrap().len());
-}
-
-/// 两个进程都看到旧版本、先后跑升级：后到的不能再回填，否则先到的那边做完之后 hook 落库的
-/// 外部会话会被一并记成 1。
-#[test]
-fn backfill_runs_once_even_if_version_is_still_old() {
-    let db = TempDb::new("once");
-    old_db(&db, 33);
-    let fresh = {
-        let store = Store::open(&db.0).unwrap();
-        let pid = store.upsert_project_by_root("/p", "p", 1).unwrap();
-        store.start_session(pid, "fresh-outside", 50).unwrap().0
-    };
-    // 模拟「回填提交了、版本还没写」时另一个进程进来。
-    rusqlite::Connection::open(&db.0).unwrap().execute_batch("PRAGMA user_version = 34;").unwrap();
-    let store = Store::open(&db.0).unwrap();
-    assert!(!store.created_in_meowo(fresh).unwrap(), "第二次升级不回填");
 }

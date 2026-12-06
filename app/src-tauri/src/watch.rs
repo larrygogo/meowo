@@ -1622,15 +1622,6 @@ pub(crate) fn spawn_liveness_watch(
 /// 出错仅静默（下次启动重试），绝不阻塞窗口创建。
 pub(crate) fn spawn_first_import(app: tauri::AppHandle, db_path: PathBuf) {
     std::thread::spawn(move || {
-        // 每次启动：把旧版本写进来、没打「在 Meowo 里建的」标记但有 Meowo 痕迹的会话补上
-        // （见 Store::reconcile_created_in_meowo）。补到了就刷新列表。
-        if let Ok(store) = Store::open(&db_path) {
-            match store.reconcile_created_in_meowo() {
-                Ok(n) if n > 0 => emit_board_changed(&app, "created-in-meowo-reconciled"),
-                Ok(_) => {}
-                Err(e) => eprintln!("补记 Meowo 会话标记失败: {e}"),
-            }
-        }
         let Some(dir) = db_path.parent().map(|p| p.to_path_buf()) else {
             return;
         };
