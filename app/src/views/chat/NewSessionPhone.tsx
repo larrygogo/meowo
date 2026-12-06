@@ -109,26 +109,31 @@ export function WorkspaceSheet({ cwd, dirs, pinned, onPick, onBrowse, onCreate, 
     );
   };
   return (
-    <BottomSheet title={t.newSession.chooseWorkspace} onClose={onClose}>
+    <BottomSheet
+      title={t.newSession.chooseWorkspace}
+      onClose={onClose}
+      // 钉在面板底部、不随列表滚（2026-12-05 用户：目录多了要一路滑到底才看到，而浏览其他目录很常用）。
+      // 不叠面板：先关这一层再开逐级浏览。
+      footer={
+        <div className="nsp-m-ws-foot">
+          {onCreate && (
+            <button type="button" className="nsp-m-ws-browse" data-testid="nsp-m-ws-create" onClick={() => { onClose(); onCreate(); }}>
+              <Icon glyph={icFolderPlus} size={16} />
+              <span>{t.chat.wsCreate}</span>
+            </button>
+          )}
+          <button type="button" className="nsp-m-ws-browse" data-testid="nsp-m-browse" onClick={() => { onClose(); onBrowse(); }}>
+            <Icon glyph={icFolder} size={16} />
+            <span>{t.newSession.browseOther}</span>
+          </button>
+        </div>
+      }
+    >
       <div className="chat-sheet-list" role="menu" data-testid="nsp-m-ws-sheet">
         {virtualDirs.length > 0 && <div className="nsp-m-ws-section">{t.chat.sidebarWorkspaces}</div>}
         {virtualDirs.map(row)}
         {folderDirs.length > 0 && <div className="nsp-m-ws-section">{t.newSession.folders}</div>}
         {folderDirs.map(row)}
-      </div>
-      {/* 钉在面板底部、不随列表滚（2026-12-05 用户：目录多了要一路滑到底才看到，而浏览其他目录很常用）。
-          不叠面板：先关这一层再开逐级浏览。 */}
-      <div className="nsp-m-ws-foot">
-        {onCreate && (
-          <button type="button" className="nsp-m-ws-browse" data-testid="nsp-m-ws-create" onClick={() => { onClose(); onCreate(); }}>
-            <Icon glyph={icFolderPlus} size={16} />
-            <span>{t.chat.wsCreate}</span>
-          </button>
-        )}
-        <button type="button" className="nsp-m-ws-browse" data-testid="nsp-m-browse" onClick={() => { onClose(); onBrowse(); }}>
-          <Icon glyph={icFolder} size={16} />
-          <span>{t.newSession.browseOther}</span>
-        </button>
       </div>
     </BottomSheet>
   );

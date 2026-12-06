@@ -18,7 +18,7 @@ function prefersReducedMotion(): boolean {
   return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-export function BottomSheet({ title, onClose, children, ownsEscape = true, dim = true, aboveModal = false }: {
+export function BottomSheet({ title, onClose, children, ownsEscape = true, dim = true, aboveModal = false, footer }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
@@ -29,6 +29,9 @@ export function BottomSheet({ title, onClose, children, ownsEscape = true, dim =
   /** 从 AppModal 弹窗里打开时传 true：面板默认层级低于弹窗，会被弹窗遮罩盖住、点不到
    *  （2026-12-06 用户在手机「新建工作区」里点「添加文件夹」实拍）。 */
   aboveModal?: boolean;
+  /** 钉在面板底部、不随列表滚的操作条。放在滚动区外面：放在里面用 sticky 的话，iOS 上会停在
+   *  滚动区的安全区内边距之上，列表从按钮条下面的缝里露出来（2026-12-06 用户手机实拍）。 */
+  footer?: ReactNode;
 }) {
   const t = useT();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -140,7 +143,8 @@ export function BottomSheet({ title, onClose, children, ownsEscape = true, dim =
       <div className="chat-sheet-panel" role="dialog" aria-label={title} ref={panelRef}>
         <button type="button" className="chat-sheet-grab" aria-label={t.chat.close} onClick={onClose} />
         <div className="chat-sheet-head"><span className="chat-sheet-title">{title}</span></div>
-        <div className="chat-sheet-body" ref={bodyRef}>{children}</div>
+        <div className={"chat-sheet-body" + (footer ? " has-foot" : "")} ref={bodyRef}>{children}</div>
+        {footer && <div className="chat-sheet-foot">{footer}</div>}
       </div>
     </div>
   );

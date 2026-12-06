@@ -99,6 +99,13 @@ describe("虚拟工作区：新建 / 编辑弹窗", () => {
     }
   });
 
+  it("手机全部目录面板：底部按钮条在滚动区外面，列表不会从它下面露出来（2026-12-06 实拍）", () => {
+    render(<WorkspaceSheet cwd="" dirs={["C:/w/a", "C:/w/b"]} pinned={[]} onPick={() => {}} onBrowse={() => {}} onCreate={() => {}} onClose={() => {}} />);
+    const browse = screen.getByTestId("nsp-m-browse");
+    expect(browse.closest(".chat-sheet-foot")).toBeTruthy();
+    expect(browse.closest(".chat-sheet-body")).toBeNull();
+  });
+
   it("没有文件夹时不能创建", () => {
     render(<WorkspaceEditorHost />);
     act(() => openWorkspaceEditor({ hub: null }));
