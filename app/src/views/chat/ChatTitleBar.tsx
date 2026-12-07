@@ -167,7 +167,7 @@ const infoIcon = (size: IconSize) => <Icon glyph={icList} size={size} />;
 import { tipWithKeys } from "./WindowModals";
 import { Icon, type IconSize } from "../../icons/Icon";
 import { icGitBranch, icList, icPullRequest, icSidebarRight, icTerminalBox } from "../../icons/glyphs.chat";
-import { icChat, icStopCircle } from "../../icons/glyphs";
+import { icChat, icFolder, icStopCircle } from "../../icons/glyphs";
 
 /// 标题栏的 PR（对照 Kimi 标题栏）：会话里 agent 用 gh 建过、动过 PR 时看最近的那个（按链接查，
 /// 见 sessionPrs：agent 常在临时 worktree 里另切分支建 PR，按目录分支只能查到旧的）；一个都没有、
@@ -240,6 +240,7 @@ export function ChatTitleBar({
   const openers = useFolderOpeners(cwd ?? "", onError);
   const showOpen = !remoteUi() && !!cwd;
   const showGit = !!cwd && !!gitSummary?.isRepo;
+  const showFiles = remoteUi() && !!cwd && !!gitSummary && !gitSummary.isRepo;
   // 放不下的项按栏上从左到右的顺序进 ⋯ 菜单（与栏上读同一份 hidden，见 titleOverflow）。
   const overflow: TitleOverflowItem[] = [];
   if (showOpen && hidden.has("open")) {
@@ -247,7 +248,7 @@ export function ChatTitleBar({
       overflow.push({ key: `open:${option.id}`, group: "open", label: t.chat.openWith(option.name), icon: <OpenerIcon opener={option} />, onClick: () => openers.pick(option.id) });
     }
   }
-  if (showGit && hidden.has("git")) overflow.push({ key: "git", group: "git", label: t.chat.diff, icon: GIT_ICON, onClick: onToggleChanges, checked: changesOpen });
+  if ((showGit || showFiles) && hidden.has("git")) overflow.push({ key: "git", group: "git", label: showGit ? t.chat.diff : t.chat.filesTab, icon: showGit ? GIT_ICON : <Icon glyph={icFolder} size={14} />, onClick: onToggleChanges, checked: showGit ? changesOpen : panelOpen });
   if (pullRequest && hidden.has("pr")) {
     const url = pullRequest.url;
     const ft = forgeText(t, pullRequest.forge ? forgeKind(pullRequest.forge) : kindOfUrl(url));
@@ -306,6 +307,11 @@ export function ChatTitleBar({
       {showOpen && cwd && <OverflowSlot k="open" hidden={hidden}><OpenInEditor cwd={cwd} onError={onError} openers={openers} /></OverflowSlot>}
       {/* 分支 + 改动：点开 / 收起改动页签（远程放行改动列表，remote.rs 模块头「例外」）。 */}
       {showGit && gitSummary && <OverflowSlot k="git" hidden={hidden}><GitStatusChip summary={gitSummary} active={changesOpen} onToggle={onToggleChanges} /></OverflowSlot>}
+      {showFiles && <OverflowSlot k="git" hidden={hidden}>
+        <button type="button" className={"chat-todo-btn" + (panelOpen ? " is-active" : "")} aria-label={t.chat.filesTab} data-tip={t.chat.filesTab} aria-pressed={panelOpen} onClick={onToggleChanges}>
+          <Icon glyph={icFolder} size={16} />
+        </button>
+      </OverflowSlot>}
       {pullRequest && <OverflowSlot k="pr" hidden={hidden}><PullRequestChip pr={pullRequest} /></OverflowSlot>}
       {/* 终端：对话与终端两个视图之间切换（原「对话 | 终端」页签收成一颗开关，对照 Kimi）。
           远程没有终端视图（见 ChatWindow 的 setView 说明），不给死按钮。 */}

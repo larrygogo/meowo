@@ -321,8 +321,8 @@ fn search_project_files_blocking(cwd: &str, query: &str) -> Result<SearchResultD
 const MENTION_MAX: usize = 8;
 
 /// 输入框 `@` 文件补全的候选：只回文件/目录名（相对路径，目录带 `/`），**不读文件内容**。
-/// 手机端靠它补全——search_project_files 会把命中行的内容带回去，list_dir_entries 能列任意
-/// 子目录的元数据，两者都是远程拒绝项（任意本地文件读，见 remote.rs 模块头）。规则与桌面
+/// 手机端靠它补全。带内容的 search_project_files 与列目录同样经 Remote 的工作区根目录授权，
+/// 本命令仍只回路径、不读文件内容（见 remote.rs 模块头）。规则与桌面
 /// composerCompletion 一致：含 `/` 或不足 2 字符时浏览对应目录、末段做前缀过滤；否则按名称
 /// 子串跨目录搜。含空白的路径剔除（claude 的提及解析在空白处截断）。
 #[tauri::command]

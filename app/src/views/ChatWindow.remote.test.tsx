@@ -150,6 +150,21 @@ describe("ChatWindow 远程门控", () => {
     expect(screen.getByRole("combobox", { name: "发送消息给 Agent" })).toBeTruthy();
   });
 
+  it("远程非 Git 会话：顶部文件入口打开文件页", async () => {
+    markRemoteUi();
+    setNarrow(false);
+    window.history.replaceState({}, "", "/?sessionId=7");
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "git_diff_summary") return Promise.resolve({ gitAvailable: true, isRepo: false, branch: null, ahead: null, behind: null, files: [] });
+      if (command === "git_changes_overview") return Promise.resolve([]);
+      return runningSessionImpl(command, args);
+    });
+    render(<ChatWindow />);
+    fireEvent.click(await screen.findByRole("button", { name: "文件" }));
+    expect(await screen.findByPlaceholderText("搜索文件名或内容…")).toBeTruthy();
+    expect(screen.queryByText("工作区没有改动")).toBeNull();
+  });
+
   it("手机远程:首开进会话列表,可选会话并返回,返回后不再恢复上次会话", async () => {
     markRemoteUi();
     setNarrow(true);

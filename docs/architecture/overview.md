@@ -72,6 +72,7 @@ meowo-app        ← Tauri GUI 宿主（workspace 根，app/src-tauri/src）
 | 终端集成 | `terminal.rs`、`wezterm.rs` | 定位/聚焦外部终端标签（UIA/Win32、AppleScript）、resume 计划、spawn |
 | 屏幕检测 | `detect.rs` | working/idle/blocked 引擎，规则由各插件的 `screen_rules()` 声明；取证走 `screen_detect_explain` |
 | 会话查询 | `session_query.rs`、`session_command.rs` | 看板分页/角标/查询服务与写命令 |
+| 工作区与文件 | `workspace.rs`、`fsutil.rs` | 工作区名册与路径键、会话/挂载目录授权、与 Git 无关的文件读取；Tauri 与 Remote 共用 |
 | 对话窗数据 | `chat.rs` | transcript 增量 → `ChatHistoryDto`；`ChatReducer` 在前端（`chat/reducer.ts`） |
 | 后台线程 | `watch.rs` | board-changed 合流、DB 监听、存活轮询、通知去重 |
 | 登录/安装 | `install.rs` | 登录 operationId 状态机（epoch+operation_id 双匹配收尾，唯一出口 `login-done` 事件） |
@@ -117,6 +118,9 @@ React 18 + Vite + TypeScript，无全局状态库（刻意，见 refactor-roadma
   产品名不翻译；数据库 sentinel（如未命名会话占位）不是 i18n 文案。
 - **设计 token**：`styles.css:19-111`，「≥3 处复用才立档」；暗色默认，浅色
   `data-theme="light"` 覆盖；贴纸另有 `data-sticker-style="flat"` 正交风格轴。
+- **Workspace 文件边界**：`features/workspace/fileClient.ts` 是功能组件的唯一文件传输入口，
+  `fileRoots.tsx` 统一实体目录与相关仓库切换；桌面和远程 FilesView 都带原始 `sessionCwd`，
+  由后端授权实际读取根，前端不按 Git 与否复制文件树。
 
 ## 测试与 CI 守卫（架构的可执行形式）
 

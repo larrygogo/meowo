@@ -1,5 +1,6 @@
 //! 活跃会话查询服务与 Tauri 适配层。
 
+use crate::workspace::workspace_key;
 use meowo_agent::SessionRuntime;
 use meowo_store::LiveSession;
 use std::path::Path;
@@ -191,14 +192,6 @@ fn with_virtual(rows: Vec<(String, i64)>, virtual_rows: Vec<(String, i64)>) -> V
     }
     out.sort_by_key(|row| std::cmp::Reverse(row.1));
     out
-}
-
-/// 工作空间的归一键：斜杠统一、去尾斜杠、不分大小写（Windows 路径；库里历史数据斜杠方向不一）。
-pub(crate) fn workspace_key(cwd: &str) -> String {
-    cwd.trim()
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_lowercase()
 }
 
 /// 固定的工作区排在最前（按固定的先后），久不用、不在最近清单里的也照样列出；其余按最近活跃接在后面，

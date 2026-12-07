@@ -19,13 +19,10 @@ import {
 import { useFlash } from "../../hooks/useFlash";
 import {
   getGitFileDiff,
-  listDirEntries,
   listFileOpeners,
   openPathWith,
-  readFileText,
   readImagePreview,
   revealPathInFileManager,
-  searchProjectFiles,
   type DirEntryDto,
   type FileOpenerDto,
   type FileTextDto,
@@ -53,6 +50,8 @@ import {
 } from "./pathMenu";
 import { FileIcon, FolderIcon, LineCounts, readDiffLayout, saveDiffLayout, singleRepo, touchedInRoot } from "./diffShared";
 import { registerDiffModule } from "./lazyDiff";
+import { workspaceFileClient, type WorkspaceFileClient } from "../../features/workspace/fileClient";
+import { useWorkspaceFileRoots, WorkspaceFileRootTabs } from "../../features/workspace/fileRoots";
 import { moveAmongRows } from "./listKeys";
 import { Icon } from "../../icons/Icon";
 import { icChevronLeft, icCollapse, icExpand, icGitBranch, icMenu, icSidebarLeft, icSidebarRight } from "../../icons/glyphs.chat";
@@ -337,8 +336,9 @@ function GitDiffViewImpl({ cwd, summary, repos = null, width, collapsed, maximiz
   const t = useT();
   const phone = useRemotePhone();
   const changesAvailable = !!summary?.isRepo || (repos?.length ?? 0) > 0;
-  const [internalTab, setInternalTab] = useState<DiffPanelTab>(changesAvailable ? "changes" : "files");
-  const tab = activeTab ?? internalTab;
+  const [internalTab, setInternalTab] = useState<DiffPanelTab | null>(null);
+  const tab = activeTab ?? internalTab ?? (changesAvailable ? "changes" : "files");
+  const showingChanges = tab === "changes" && changesAvailable;
   const selectTab = (next: DiffPanelTab) => {
     setInternalTab(next);
     onTabChange?.(next);
@@ -347,6 +347,8 @@ function GitDiffViewImpl({ cwd, summary, repos = null, width, collapsed, maximiz
   // 不在这里分流的话一按 Esc 整个面板就收起了，写了一半的评论也看不见了。
   const escOverrideRef = useRef<(() => void) | null>(null);
   const dirComments = useMemo(() => comments.filter((comment) => comment.dir === cwd), [comments, cwd]);
+  const extraRoots = (repos ?? []).map((repo) => ({ path: repo.root, name: repo.name, isCwdRepo: repo.isCwdRepo }));
+  const { root: filesRoot, roots: fileRoots } = useWorkspaceFileRoots(cwd, selectedRoot, extraRoots);
 
   // Esc 折叠面板。挂捕获段并拦住传播（ChatWindow 有全局 Esc=拒绝审批的监听，
   // 且焦点可能在 composer 输入框里——那里的 Esc 处理器不查层栈，只有捕获段
@@ -383,38 +385,41 @@ function GitDiffViewImpl({ cwd, summary, repos = null, width, collapsed, maximiz
       {/* 最大化时对话卡（含承载窗口拖拽区的 .chat-bar）整体隐藏，
           面板头行因此也要是拖拽区；行内按钮不带该属性，点击不受影响（同 .chat-bar 约定）。 */}
       <header className="chat-diff-head" data-tauri-drag-region>
-        {/* 手机上面板铺满全屏、只有「更改」一页：孤零零一个分段页签加右上角收起图标读不出
-          「这是哪、怎么回去」（用户实拍）。改成与对话页同款的返回箭头 + 标题。
-          宽屏桌面浏览器里它是右侧并排面板，保留标题 + 最大化/折叠钮。 */}
+        {/* 手机保留返回箭头和当前页标题；有 Git 改动时可再切到更改，没有时直接显示文件。 */}
         {phone && (
           <>
             <button type="button" className="chat-diff-back" aria-label={t.chat.diffBack} onClick={onCollapse}>
               <Icon glyph={icChevronLeft} size={16} />
             </button>
-            <span className="chat-diff-title">{t.chat.diffChangesTab}</span>
+            <span className="chat-diff-title">{showingChanges ? t.chat.diffChangesTab : t.chat.filesTab}</span>
           </>
         )}
-        {!phone && (remoteUi() ? (
-          <span className="chat-diff-title">
-            <Icon glyph={icGitBranch} size={14} />
-            {t.chat.diffChangesTab}
-          </span>
-        ) : (
+        {!phone && (
           <div className="chat-diff-tabs">
-            <button type="button" className={tab === "files" || !changesAvailable ? "is-active" : ""} onClick={() => selectTab("files")}>
+            <button type="button" className={!showingChanges ? "is-active" : ""} onClick={() => selectTab("files")}>
               <Icon glyph={icFolder} size={12} />
               {t.chat.filesTab}
             </button>
             {changesAvailable && (
-              <button type="button" className={tab === "changes" ? "is-active" : ""} onClick={() => selectTab("changes")}>
+              <button type="button" className={showingChanges ? "is-active" : ""} onClick={() => selectTab("changes")}>
                 <Icon glyph={icGitBranch} size={12} />
                 {t.chat.diffChangesTab}
               </button>
             )}
           </div>
-        ))}
+        )}
         {/* 分支名刻意不显示：长分支名（feat/xxx-日期-作者）会把头行挤到换行。 */}
         <span className="chat-diff-spacer" />
+        {phone && changesAvailable && (
+          <button
+            type="button"
+            className="chat-diff-action"
+            aria-label={showingChanges ? t.chat.filesTab : t.chat.diffChangesTab}
+            onClick={() => selectTab(showingChanges ? "files" : "changes")}
+          >
+            <Icon glyph={showingChanges ? icFolder : icGitBranch} size={14} />
+          </button>
+        )}
         {/* 最大化/还原：隐藏对话卡让面板占满整宽。图标走对角箭头——展开时两角向外，
             最大化后两角向内（还原）。手机紧凑态面板恒占满全屏，不给这颗钮。 */}
         {!phone && <button
@@ -436,8 +441,8 @@ function GitDiffViewImpl({ cwd, summary, repos = null, width, collapsed, maximiz
           <Icon glyph={icSidebarRight} size={14} />
         </button>}
       </header>
-      {/* key=cwd:切仓即重挂,树展开态/选中文件不跨仓串场。 */}
-      {tab === "changes" && ((repos && repos.length > 0) || (changesAvailable && summary?.isRepo))
+      {/* key=filesRoot：切目录即重挂，树展开态和选中文件不跨目录串场。 */}
+      {showingChanges
         ? (
           <SourceControl
             key={cwd}
@@ -456,7 +461,12 @@ function GitDiffViewImpl({ cwd, summary, repos = null, width, collapsed, maximiz
             visible={!collapsed}
           />
         )
-        : !remoteUi() && <FilesView key={cwd} cwd={cwd} />}
+        : (
+          <>
+            <WorkspaceFileRootTabs root={filesRoot} roots={fileRoots} onSelect={onSelectRoot ?? (() => {})} />
+            <FilesView key={filesRoot} cwd={filesRoot} sessionCwd={cwd} live={!collapsed} />
+          </>
+        )}
     </aside>
   );
 }
@@ -1047,13 +1057,16 @@ function cappedCache<T>(prev: Map<string, T>, key: string, value: T): Map<string
 }
 
 /** 「文件」页签：可搜索（文件名 + 内容）的懒加载目录树 + 单文件文本查看（返回行 + pre 文本）。 */
-export function FilesView({ cwd, live = false, reveal = null, onRevealed }: {
+export function FilesView({ cwd, sessionCwd = null, live = false, reveal = null, onRevealed, client = workspaceFileClient }: {
   cwd: string;
+  /** 会话原始目录：远程端用它授权虚拟工作区的实体目录。 */
+  sessionCwd?: string | null;
   /** 面板正显示着：这时才在后台查打开的文件过期没有。 */
   live?: boolean;
   /** 从对话里点过来、要打开的文件（相对 cwd）。已经没有改动的文件从「更改」退到这里看（见 panelReveal.ts）。 */
   reveal?: { rel: string; nonce: number; line?: number | null } | null;
   onRevealed?: (nonce: number) => void;
+  client?: WorkspaceFileClient;
 }) {
   const t = useT();
   // 文件树当侧栏（照 Kimi Code 的文件页）：宽面板时可收起、放左边或右边、拖动调宽，三样都记住。
@@ -1139,11 +1152,11 @@ export function FilesView({ cwd, live = false, reveal = null, onRevealed }: {
       const baseDir = selectedPath ? selectedPath.split("/").slice(0, -1).join("/") : "";
       const rel = resolveMdRel(baseDir, src);
       if (!rel) return Promise.resolve(null);
-      return readImagePreview(cwd, rel)
+      return client.readImage(cwd, rel, sessionCwd)
         .then((preview) => preview.dataUrl ?? null)
         .catch(() => null);
     },
-    [cwd, selectedPath],
+    [cwd, selectedPath, sessionCwd, client],
   );
   // 内容命中组的折叠状态（按 rel 路径记被折叠的组；换关键词后旧路径残留无害）。
   const [collapsedHits, setCollapsedHits] = useState<Set<string>>(new Set());
@@ -1178,7 +1191,7 @@ export function FilesView({ cwd, live = false, reveal = null, onRevealed }: {
     const seq = ++searchSeq.current;
     setSearchState((prev) => ({ ...prev, loading: true }));
     const timer = window.setTimeout(() => {
-      searchProjectFiles(cwd, query)
+      client.search(cwd, query, sessionCwd)
         .then((data) => {
           if (searchSeq.current === seq) setSearchState({ loading: false, error: null, data });
         })
@@ -1188,7 +1201,7 @@ export function FilesView({ cwd, live = false, reveal = null, onRevealed }: {
     }, 250);
     return () => window.clearTimeout(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- t.locale 只用来格式化报错文案，切语言不该重跑
-  }, [cwd, query, searchActive]);
+  }, [cwd, query, searchActive, sessionCwd, client]);
 
   // 打开文件的逐行高亮 HTML（useMemo 按文件对象缓存；二进制/未打开为 null）。
   const selectedFile = selectedPath ? files.get(selectedPath)?.data ?? null : null;
@@ -1207,7 +1220,7 @@ export function FilesView({ cwd, live = false, reveal = null, onRevealed }: {
   const staleFile = useStaleWatch(
     selectedPath,
     selectedFile,
-    () => readFileText(cwd, selectedPath ?? ""),
+    () => client.readText(cwd, selectedPath ?? "", sessionCwd),
     (a, b) => a.text === b.text && a.binary === b.binary && a.truncated === b.truncated,
     live,
     null,
@@ -1222,7 +1235,7 @@ export function FilesView({ cwd, live = false, reveal = null, onRevealed }: {
   // quiet：刷新已经显示着的目录时不先切回「加载中」，免得整棵树闪一下。
   const fetchDir = (rel: string, quiet = false) => {
     if (!quiet) setDirs((prev) => new Map(prev).set(rel, { loading: true, error: null, data: null }));
-    listDirEntries(cwd, rel)
+    client.list(cwd, rel, sessionCwd)
       .then((data) => setDirs((prev) => new Map(prev).set(rel, { loading: false, error: null, data })))
       .catch((error) => setDirs((prev) => new Map(prev).set(rel, { loading: false, error: formatBackendError(error, t.locale), data: null })));
   };
@@ -1254,7 +1267,7 @@ export function FilesView({ cwd, live = false, reveal = null, onRevealed }: {
   const fetchText = (rel: string, force = false) => {
     if (files.has(rel) && !force) return;
     if (!force || !files.get(rel)?.data) setFiles((prev) => cappedCache(prev, rel, { loading: true, error: null, data: null }));
-    readFileText(cwd, rel)
+    client.readText(cwd, rel, sessionCwd)
       .then((data) => setFiles((prev) => cappedCache(prev, rel, { loading: false, error: null, data })))
       .catch((error) => setFiles((prev) => cappedCache(prev, rel, { loading: false, error: formatBackendError(error, t.locale), data: null })));
   };
@@ -1262,7 +1275,7 @@ export function FilesView({ cwd, live = false, reveal = null, onRevealed }: {
   const fetchImage = (rel: string, force = false) => {
     if (images.has(rel) && !force) return;
     if (!force || !images.get(rel)?.data) setImages((prev) => cappedCache(prev, rel, { loading: true, error: null, data: null }));
-    readImagePreview(cwd, rel)
+    client.readImage(cwd, rel, sessionCwd)
       .then((data) => setImages((prev) => cappedCache(prev, rel, { loading: false, error: null, data })))
       .catch((error) => setImages((prev) => cappedCache(prev, rel, { loading: false, error: formatBackendError(error, t.locale), data: null })));
   };
@@ -1559,7 +1572,7 @@ export function FilesView({ cwd, live = false, reveal = null, onRevealed }: {
             )}
             <RefreshButton stale={!!staleFile} onClick={refreshFile} />
           </span>
-          <OpenSplitButton cwd={cwd} rel={selectedPath} />
+          {!remoteUi() && <OpenSplitButton cwd={cwd} rel={selectedPath} />}
         </div>
         {content}
       </>

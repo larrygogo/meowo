@@ -5306,7 +5306,11 @@ ${current}` : current || text));
         terminalOn={view === "terminal"}
         // 改动胶囊：打开或切到改动页签（同 Kimi 的 Ctrl+Shift+G）。它是带按下态的开关，
         // 正在看改动时再点就收起面板。
-        onToggleChanges={() => (panelState.visible && (remoteUi() || panel.active?.type === "diff") ? panelActions.hide() : panelActions.openDiff())}
+        onToggleChanges={() => {
+          if (panelState.visible && (remoteUi() || panel.active?.type === "diff")) panelActions.hide();
+          else if (remoteUi() && !effectiveSummary?.isRepo) panelActions.openFiles();
+          else panelActions.openDiff();
+        }}
         onTogglePanel={panelActions.toggle}
         panelAgentBusy={!panelState.visible && panel.agentBusy}
         panelWaiting={!panelState.visible && panel.permissionWaiting}
@@ -6907,7 +6911,7 @@ ${current}` : current || text));
           <Suspense fallback={null}>
           {remoteUi()
             ? (
-              // 远程只有改动一页（不给文件、终端、浏览器）；手机紧凑态恒铺满，桌面浏览器可与对话并排并自由切换最大化。
+              // 远程提供更改与文件（不给终端、浏览器）；手机紧凑态恒铺满，桌面浏览器可与对话并排。
               <GitDiffView
                 cwd={liveCwd}
                 summary={gitSummary}
@@ -6922,7 +6926,8 @@ ${current}` : current || text));
                 onRemoveComment={removeReviewComment}
                 touchedPaths={touchedPaths}
                 turnTouchedPaths={turnTouchedPaths}
-                activeTab="changes"
+                activeTab={panel.active?.type === "files" ? "files" : "changes"}
+                onTabChange={(tab) => (tab === "files" ? panelActions.openFiles() : panelActions.openDiff())}
                 selectedRoot={scmRoot}
                 onSelectRoot={setScmRoot}
                 onChanged={refreshChanges}

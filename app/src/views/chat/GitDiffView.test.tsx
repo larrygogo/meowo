@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
@@ -5,6 +6,7 @@ import type { GitDiffSummaryDto, RepoChangesDto } from "../../api";
 import type { ReviewComment } from "./diffComments";
 import { ChangesView, FilesView, GitDiffView, PathMentionContext } from "./GitDiffView";
 import { markRemoteUi } from "../../remoteMode";
+import type { WorkspaceFileClient } from "../../features/workspace/fileClient";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -154,7 +156,7 @@ describe("GitDiffView 远程头行", () => {
     document.body.classList.remove("remote-ui");
   });
 
-  // 手机上只有「更改」一页：头行给返回箭头 + 标题，不再是单个分段页签 + 收起图标（用户实拍）。
+  // 手机有 Git 改动时默认「更改」，可切到文件；非 Git 则直接显示文件。
   it("手机头行是「返回 + 更改」，返回即收起面板", async () => {
     markRemoteUi();
     const { onCollapse } = renderPanel();
@@ -165,6 +167,44 @@ describe("GitDiffView 远程头行", () => {
     expect(document.querySelector(".chat-diff-title")?.textContent).toBe("更改");
     fireEvent.click(head.getByRole("button", { name: "返回" }));
     expect(onCollapse).toHaveBeenCalled();
+  });
+
+  it("手机在受控页签下仍能切换更改与文件", async () => {
+    markRemoteUi();
+    vi.mocked(invoke).mockResolvedValue([]);
+    function Controlled() {
+      const [tab, setTab] = useState<"changes" | "files">("changes");
+      return <GitDiffView cwd="C:/repo" summary={summary} width={420} collapsed={false} maximized
+        onCollapse={() => {}} onToggleMaximize={() => {}} comments={[]} onAddComment={() => {}} onRemoveComment={() => {}}
+        touchedPaths={[]} activeTab={tab} onTabChange={setTab} />;
+    }
+    render(<Controlled />);
+    expect(document.querySelector(".chat-diff-title")?.textContent).toBe("更改");
+    fireEvent.click(screen.getByRole("button", { name: "文件" }));
+    expect(document.querySelector(".chat-diff-title")?.textContent).toBe("文件");
+    expect(await screen.findByPlaceholderText("搜索文件名或内容…")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "更改" }));
+    expect(document.querySelector(".chat-diff-title")?.textContent).toBe("更改");
+  });
+
+  it("手机在非 Git 会话中直接读取并显示当前文件", async () => {
+    markRemoteUi();
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === "list_dir_entries") return [{ name: "note.ts", relPath: "note.ts", isDir: false }];
+      if (command === "read_file_text") return { relPath: "note.ts", text: "export const edited = true;\n", truncated: false, binary: false };
+      return [];
+    });
+    const { container } = render(
+      <GitDiffView cwd="C:/plain" summary={{ ...summary, isRepo: false, branch: null, files: [] }} width={420} collapsed={false} maximized
+        onCollapse={() => {}} onToggleMaximize={() => {}} comments={[]} onAddComment={() => {}} onRemoveComment={() => {}} touchedPaths={[]} />,
+    );
+    expect(document.querySelector(".chat-diff-title")?.textContent).toBe("文件");
+    expect(screen.queryByText("当前目录不在 git 仓库中")).toBeNull();
+    fireEvent.click(await screen.findByText("note.ts"));
+    await waitFor(() => expect(container.querySelector(".chat-files-preview pre")?.textContent).toContain("edited = true"));
+    expect(screen.queryByRole("button", { name: "打开" })).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith("list_file_openers", { cwd: "C:/plain", rel: "note.ts" });
+    expect(invoke).toHaveBeenCalledWith("read_file_text", { cwd: "C:/plain", rel: "note.ts", sessionCwd: "C:/plain" });
   });
 });
 
@@ -223,6 +263,21 @@ describe("GitDiffView 文件页：树与预览同时在场（对照 Kimi）", ()
     const row = within(files.querySelector(".chat-files-browse") as HTMLElement).getByText("a.ts").closest("button")!;
     expect(row.getAttribute("aria-current")).toBe("true");
     expect(within(files.querySelector(".chat-files-browse") as HTMLElement).getByText("b.ts")).toBeTruthy();
+  });
+
+  it("文件组件通过 WorkspaceFileClient 读取，并传递会话授权目录", async () => {
+    const client: WorkspaceFileClient = {
+      list: vi.fn().mockResolvedValue([{ name: "a.ts", relPath: "a.ts", isDir: false }]),
+      readText: vi.fn().mockResolvedValue({ relPath: "a.ts", text: "edited", truncated: false, binary: false }),
+      readImage: vi.fn(),
+      search: vi.fn(),
+    };
+    render(<FilesView cwd="C:/w/front" sessionCwd="C:/m/workspaces/shop-1" client={client} />);
+    await screen.findByText("a.ts");
+    fireEvent.click(screen.getByText("a.ts"));
+    await screen.findByText("edited");
+    expect(client.list).toHaveBeenCalledWith("C:/w/front", "", "C:/m/workspaces/shop-1");
+    expect(client.readText).toHaveBeenCalledWith("C:/w/front", "a.ts", "C:/m/workspaces/shop-1");
   });
 
   it("更改：旧/新两列行号，自动换行开关记住；没有改动时说工作区干净", async () => {
