@@ -26,18 +26,18 @@ describe("TurnChanges", () => {
     expect(collectFileChanges(items, "C:/repo")[0].details.map((detail) => detail.id)).toEqual(["e1", "e2"]);
   });
 
-  it("超过 20 个文件时先列 20 个，点「再显示 N 个」看全部", () => {
-    const names = Array.from({ length: 22 }, (_, index) => `f${index}`);
+  it("超过 4 个文件时先列 4 个，点「再显示 N 个」看全部", () => {
+    const names = Array.from({ length: 6 }, (_, index) => `f${index}`);
     const items: ChatItem[] = names.flatMap((name) => [edit(name, `src/${name}.ts`, "", "1"), done(name)]);
     render(<TurnChanges items={items} />);
-    expect(screen.getByText(zh.chat.turnChangedFiles(22))).toBeTruthy();
-    expect(document.querySelectorAll(".chat-turn-changes-row")).toHaveLength(20);
+    expect(screen.getByText(zh.chat.turnChangedFiles(6))).toBeTruthy();
+    expect(document.querySelectorAll(".chat-turn-changes-row")).toHaveLength(4);
     fireEvent.click(screen.getByText(zh.chat.turnChangedMore(2)));
-    expect(document.querySelectorAll(".chat-turn-changes-row")).toHaveLength(22);
+    expect(document.querySelectorAll(".chat-turn-changes-row")).toHaveLength(6);
     expect(screen.queryByText(zh.chat.turnChangedMore(2))).toBeNull();
   });
 
-  it("标题写文件数和总增删；行内是文件名、目录、增删和类型，删掉的写「已删除」；按修改先后排", () => {
+  it("标题写文件数和总增删；行内是文件名、目录、增删和类型，删掉的写「已删除」；按修改量降序排", () => {
     const patch: ChatItem = { type: "tool_use", id: "p", timestamp: null, name: "apply_patch", kind: "edit", summary: "2 files", detail: { kind: "patch", files: [
       { path: "docs/README.md", op: "update", hunks: [{ old_start: 1, new_start: 1, lines: ["-a", "+b", "+c"] }], added: 2, removed: 1, truncated: false },
       { path: "src/old.ts", op: "delete", hunks: [], added: 0, removed: 20, truncated: false },
@@ -47,8 +47,8 @@ describe("TurnChanges", () => {
     const rows = [...document.querySelectorAll(".chat-turn-changes-row")].map((row) => [
       row.querySelector(".chat-turn-changes-name")?.textContent, row.querySelector(".chat-turn-changes-dir")?.textContent, row.querySelector(".chat-turn-changes-meta")?.textContent]);
     expect(rows).toEqual([
-      ["README.md", "docs/", "+2-1· MD"],
       ["old.ts", "src/", `-20· ${zh.chat.turnChangeDeleted}`],
+      ["README.md", "docs/", "+2-1· MD"],
       ["Row.tsx", "src/views/", "+1· TSX"],
     ]);
   });

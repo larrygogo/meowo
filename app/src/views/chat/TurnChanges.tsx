@@ -9,8 +9,8 @@ import { Icon } from "../../icons/Icon";
 import { icFileText } from "../../icons/glyphs.chat";
 import { RevealChangeContext } from "./panelReveal";
 
-/// 先露出的文件数，其余收进「再显示 N 个」。一轮常改的文件数以内都直接列全，不让人多点一下（20 取自 Orca 的回合改动汇总）。
-const FILE_LIMIT = 20;
+/// 先露出的文件数，其余收进「再显示 N 个」。
+const FILE_LIMIT = 4;
 
 type FileChange = { path: string; added: number; removed: number; deleted: boolean; details: {
   id: string;
@@ -20,7 +20,7 @@ type FileChange = { path: string; added: number; removed: number; deleted: boole
   confirmed: boolean;
 }[] };
 
-/// 按文件汇总一段回复里的 Edit/Write：同一文件多次编辑合并成一行、增删累加，顺序按首次出现。
+/// 按文件汇总一段回复里的 Edit/Write：同一文件多次编辑合并成一行、增删累加，按增删总行数降序。
 /// 失败的调用没落盘，不计。
 export function collectFileChanges(items: ChatItem[], cwd: string | null): FileChange[] {
   return collectStepFileChanges(toolStepsOfChat(items), cwd);
@@ -46,7 +46,7 @@ function collectStepFileChanges(steps: ToolStep[], cwd: string | null): FileChan
       byPath.set(key, entry);
     }
   }
-  return [...byPath.values()];
+  return [...byPath.values()].sort((a, b) => b.added + b.removed - a.added - a.removed);
 }
 
 /// 文件类型：扩展名大写（TSX、MD），没有扩展名时为空。
