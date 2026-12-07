@@ -48,7 +48,7 @@ import { writeInterruptKeys } from "./chat/terminalInput";
 import { SubagentViewNotice } from "./chat/SubagentViewNotice";
 import { setSingleLinePaste, terminalInput } from "./chat/terminalSubmit";
 import { useNativeDraft } from "./chat/nativeDraft";
-import { useSessionRef, useSessionScope, useSessionState, useSessionTimer } from "./chat/sessionScope";
+import { useSessionRef, useSessionReset, useSessionScope, useSessionState, useSessionTimer } from "./chat/sessionScope";
 import { useSessionTimeline } from "../features/timeline/useSessionTimeline";
 import { useTimelineItems } from "../features/timeline/useTimelineItems";
 import { useTimelineSync } from "../features/timeline/useTimelineSync";
@@ -322,6 +322,9 @@ export function ChatWindow() {
   // 活跃托管 PTY 需要一个隐藏的 xterm 来执行 ANSI 光标/清行序列并得到真实屏幕；这不改变
   // 当前 tab，只把 xterm 从“可见终端 UI”降为后台屏幕状态机。
   const [terminalMonitorNeeded, setTerminalMonitorNeeded] = useState(view === "terminal");
+  // 换会话一律归 false（初值按首开时的视图定，归零值不同，所以登记自定义归零而不是 useSessionState）：
+  // 同 resetTo 里一次 sessionScope.reset() 同步执行，时机同原来逐个写在 resetTo 里。
+  useSessionReset(sessionScope, () => setTerminalMonitorNeeded(false));
   // 这次终端菜单是我们为「选模型」发起的吗——识别到选项时据此学习真实清单（见 modelLabels）。
   const modelPickerOpenPendingRef = useSessionRef(sessionScope, false);
   const terminalMenuOpenRef = useSessionRef(sessionScope, false);
@@ -1212,8 +1215,6 @@ export function ChatWindow() {
     // 认领（claim）也照样归零：原先这串 set 本来就不分认领与换会话，认领要留下的只有上面草稿与 claim 分支里那几项。
     // 新增的会话级状态一律在声明处登记，不要再往 resetTo 里加行。
     sessionScope.reset();
-    // 初值与归零值不同，不能登记：初值按首开时的视图定（view === "terminal"），换会话一律归 false。
-    setTerminalMonitorNeeded(false);
     // 切会话一律保持当前视图：用户在终端就显示终端，在对话就显示对话。负 id（尚未
     // 认领的新会话）也不再强制进终端——对话页有「启动中」占位，claim 成真 id 时
     // 同样走这里，视图原地不动。

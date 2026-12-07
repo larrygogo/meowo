@@ -62,4 +62,29 @@ describe("ChatWindow 会话级状态归零", () => {
     expect(invoke).toHaveBeenCalledWith("get_chat_history", expect.objectContaining({ sessionId: 71 }));
     expect((screen.getByRole("combobox", { name: "发送消息给 Agent" }) as HTMLTextAreaElement).value).toBe("认领前写了一半");
   });
+  it("屏外终端（terminalMonitorNeeded）切会话的同一帧里归零：旧会话探到活跃 PTY 挂上的 xterm 不跟到新会话", async () => {
+    window.history.replaceState({}, "", "/?sessionId=41");
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "get_chat_history") {
+        if (Number(args?.sessionId) === 42) return new Promise(() => {});
+        return Promise.resolve(historyOf(41, "四十一的消息", { reset: args?.offset === 0, ptyManaged: true }));
+      }
+      // 只有 41 的 PTY 是活的：探测到它才在屏外挂终端；42 的探测一直不回。
+      if (command === "managed_terminal_snapshot") {
+        if (Number(args?.sessionId) !== 41) return new Promise(() => {});
+        return Promise.resolve({ sessionId: 41, active: true, managed: true, data: "", startOffset: 0, endOffset: 0, exited: false, exitCode: null });
+      }
+      if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
+      if (command === "agent_chat_ui") return Promise.resolve(chatUi("claude"));
+      return queueFallback(command, args) ?? Promise.resolve();
+    });
+    render(<ChatWindow />);
+    await screen.findByText("四十一的消息", { selector: ".chat-text" });
+    // 对话视图、从没开过终端页：屏外终端是探测挂上的（terminalMonitorNeeded），不是「显示过」。
+    await screen.findByText("PTY 41");
+
+    act(() => eventListeners.get("chat-session-changed")?.({ payload: 42 }));
+    // 不等任何异步：同一批更新里屏外终端就卸掉（新会话还没探到活跃 PTY）。
+    expect(screen.queryByText(/^PTY \d+$/)).toBeNull();
+  });
 });
