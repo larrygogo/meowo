@@ -7,7 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { folderName, pathKey, unquotePath } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
 import { appConfirm } from "../confirm";
-import { continueInChat, continueInOrigin, continueInTerminal, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, dismissInteractiveQuestion, getChatHistory, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, sessionLaunchSelections, historyTone, historyTurnTone, startManagedTerminal, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
+import { agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, dismissInteractiveQuestion, getChatHistory, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, sessionLaunchSelections, historyTone, historyTurnTone, startManagedTerminal, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
 import { hasEscLayers } from "../escLayers";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useVisibleInterval } from "../hooks/useVisibleInterval";
@@ -105,6 +105,8 @@ import { chatPageDraftOf } from "../features/composer/chatPageDraft";
 import { ComposerAttachmentStrip } from "../features/composer/ComposerAttachmentStrip";
 import { askSideQuestion, sideQuestionRequest, useSideQuestions } from "../features/sideQuestion/useSideQuestions";
 import { SideAnswers } from "../features/sideQuestion/SideAnswers";
+import { useSessionGates } from "../features/sessionGate/useSessionGates";
+import { ComposeGate, DirGoneGate, SupersededGate } from "../features/sessionGate/ComposeGate";
 import { SidePanelHost } from "../features/sidePanel/SidePanelHost";
 import { changedFileCount } from "./chat/gitDiff";
 import { RevealChangeContext, RevealFileContext } from "./chat/panelReveal";
@@ -128,7 +130,7 @@ import { isMac } from "../platform";
 import { remoteUi, SELECT_SESSION_EVENT } from "../remoteMode";
 import { legacyTerminalChatPage } from "./legacyTerminalPage";
 import { cliTerminalOnly } from "./cliSurface";
-import { openAgentSettings, openAgentUsage } from "../settingsNav";
+import { openAgentUsage } from "../settingsNav";
 import { busyProps } from "../busyButton";
 import { REMOTE_PREFS_EVENT, remoteTurnFolding } from "../remotePrefs";
 import { RemoteSessionList } from "../mobile/RemoteSessionList";
@@ -161,8 +163,6 @@ import { icArrowLeftRight, icArrowUp, icChevronLeft, icClock, icCollapse, icExpa
 import { icAlert, icCheck, icChevronDown, icClose, icRefreshCw } from "../icons/glyphs";
 
 
-/// 对话页意外退出说明附几行终端输出：够看出报错，不把输入框上方铺满。
-const CRASH_TAIL_LINES = 4;
 /** 远程刷新后回到上次看的会话(桌面开窗恒带 ?sessionId,不落到这条)。 */
 const REMOTE_LAST_SESSION_KEY = "meowo-remote-last-session";
 /** initialSessionId 若用了存储恢复,记下该 id:恢复目标可能已被删/归档,首次加载
@@ -977,10 +977,6 @@ export function ChatWindow() {
   useEffect(() => {
     listAgents().then(setAgentsForOptions).catch(() => {});
   }, []);
-  // 本会话的 agent 已不在本机（名单里没有它、或深度档标着没装）：恢复必然失败，给「去安装」。
-  // 名单没到手时不下结论。
-  const providerMissing = !!provider && Array.isArray(agentsForOptions)
-    && !agentsForOptions.some((agent) => agent.id === provider && agent.installed);
   // 运行时才知道的档（OpenCode 自定义 agent）：对话框的模式菜单与新建页同一份（第三轮 C6）。
   // 只有声明了对话框切换栏的 agent 才去读（opencode agent list 要起进程）。
   const [dynamicModeChoices, setDynamicModeChoices] = useState<DynamicModeChoice[]>([]);
@@ -3358,58 +3354,18 @@ export function ChatWindow() {
   // 屏幕上的卡摆在眼前时（终端里正开着一个等按键的框），会往终端写按键的控件停用。
   // 输入框本身不因卡片禁用：草稿照常可写，发送由 cardLock.send 先拦并说明（见 chat/composerCardLock）。
   const composerLocked = cardLock.controls;
-  // 会话不可直接对话(外部终端占用/已结束)时,composer 让位给「先接管/先恢复」门卡:
-  // 输入框摆着也发不出去,placeholder 引导远不如把唯一可行的动作直接放在手边(用户反馈)。
-  // ptyManaged 用**严格 === false**:它是 DTO 必填字段,真实后端总有值;宁可在信号缺失时
-  // 退回旧路径(发送失败再给接管条),也不能把一个其实能对话的会话锁在门外。
-  // background 例外:它没有终端可接管,composer 是唯一出口(发送时后端另有拒绝话术)。
-  // 已停用的「Meowo 托管」会话不看 supported：没绑定原生 id 的读不到原生记录（supported=false），
-  // 也得锁住输入框、给出停用说明——托管通道已删，消息发不出去。
-  // 目录已删除同样锁住输入框，门卡换成只读说明（见 dirGone）。
-  const composerGated = dirGone || (!!history && !history.background && history.ptyManaged === false
-    && (retiredManaged != null || (history.supported && (externalRunning || history.status === "ended"))));
-  // CLI 意外退出（二期 #7）：已结束的会话问一次托管终端的定格快照，后端判定为意外退出
-  //（退出码非 0、不是用户结束、不在重启窗口内）就把「会话已结束」换成退出码 + 最后几行输出。
-  // since 给最大值：只要退出信息，不要整段 1MiB 的输出回放。
-  const endedHere = composerGated && !dirGone && !externalRunning && sessionId > 0;
-  // 停用说明只在门卡还挂着时生效：「用官方 CLI 打开」之后 ptyManaged 翻 true，它就是普通原生会话，
-  // 占位文字与 + 菜单（附件/斜杠/@）必须恢复（做空 R4：此前恢复后仍显示「已停用」、+ 永久置灰）。
-  const retiredGate = composerGated && !dirGone ? retiredManaged : null;
-  const [crash, setCrash] = useState<{ id: number; code: number; tail: string | null } | null>(null);
-  useEffect(() => {
-    if (!endedHere) return;
-    let cancelled = false;
-    managedTerminalSnapshot(sessionId, Number.MAX_SAFE_INTEGER)
-      .then((snap) => {
-        if (cancelled || !snap.exited || !snap.exitUnexpected || snap.exitCode == null) return;
-        const lines = (snap.exitTail ?? "").split(/\r?\n/).map((line) => line.trimEnd()).filter(Boolean);
-        setCrash({ id: sessionId, code: snap.exitCode, tail: lines.length > 0 ? lines.slice(-CRASH_TAIL_LINES).join("\n") : null });
-      })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [endedHere, sessionId]);
-  // 换了会话或会话恢复了就不再显示（id 对不上即作废，省一次清零的 effect）。
-  // 对话进程自己报了失败（崩溃原因已在 acpFailure 里）：终端快照里那次退出是更早的一段，不再显示。
-  const crashShown = endedHere && crash?.id === sessionId && !history?.acpFailure ? crash : null;
-  // 已被跨 provider 切换接替的会话：只读回看。禁发优先于其它门卡——「恢复会话」对它
-  // 是错误动作（会让接续链分叉，store 层也会拒绝再次接替），唯一正确的出口是去链尾。
-  const supersededTo = history?.supersededBy ?? null;
-  // gate 态(外部占用/已结束/已被接替)禁用而非卸载:卸载会把输入框草稿整个藏起来,
-  // 禁用则草稿原样可见,门卡横幅在上方给出唯一可行的动作(接管/恢复/去链尾)。
-  const composerDisabled = composerLocked || composerGated || supersededTo != null;
+  // 门卡与会话生命周期出口（外部占用、已结束 / 意外退出、已停用、已被接替、目录已删、在终端 / 对话中继续）：
+  // features/sessionGate/useSessionGates。它的三个 effect（意外退出快照、清「在原项目继续」的报错、/clear 换代跟随）
+  // 在这里注册，先后同原来。
+  const gates = useSessionGates({
+    sessionId, history, t, dirGone, dirGoneOrigin, retiredManaged, externalRunning, composerLocked,
+    provider, agents: agentsForOptions, sendError, sendErrorExit, setSendError, setCopyNotice, activeSessionRef, terminalGridRef,
+    resetTo, refresh, withSendGuard, takeoverAndRetry,
+  });
+  const { composerGated, retiredGate, supersededTo, composerDisabled, gateShowsError } = gates;
+  const { forkingToTerminal, forkToTerminal, continuingInChat, supportsChat, runContinueInChat } = gates;
   // 两张门卡两种会话共用：已被接替（去链尾）、目录已删（新开会话）。
-  const supersededGate = supersededTo != null ? (
-    <div className="chat-compose-gate">
-      <span>{t.chat.supersededBanner}</span>
-      <div className="chat-compose-gate-actions">
-        <button
-          type="button"
-          className="chat-send-takeover"
-          onClick={() => resetTo(supersededTo)}
-        >{t.chat.supersededGo}</button>
-      </div>
-    </div>
-  ) : null;
+  const supersededGate = supersededTo != null ? <SupersededGate onGo={gates.goSuperseded} /> : null;
   // 对话会话页的输入框读写的是同一份草稿（引用、面板「添加到对话」、审查评论都写这里）。
   const chatPageDraft = chatPageDraftOf(composer, composerFiles);
   // 模型菜单顶上的「已收藏」其他引擎（模型市场里收藏的）。
@@ -3419,39 +3375,7 @@ export function ChatWindow() {
       .filter((agent) => marks.has(`provider:${agent.id}`))
       .map((agent) => ({ id: `provider:${agent.id}`, label: t.chat.switchProvider, detail: agent.display_name }));
   })();
-  // 原项目还在、这家 Agent 实测能换到原项目主目录用原会话 id 续接（后端 origin_continue）：主按钮是「在原项目里继续」，
-  // 「新开会话」降为次按钮。续不上的家照旧只给「在原项目新开会话」，不给一个点了注定失败的按钮。
-  const [continuingInOrigin, setContinuingInOrigin] = useState(false);
-  const [originContinueError, setOriginContinueError] = useState("");
-  useEffect(() => { setOriginContinueError(""); }, [sessionId]);
-  const dirGoneOriginName = dirGoneOrigin ? folderName(dirGoneOrigin) || dirGoneOrigin : "";
-  const dirGoneContinue = !!dirGoneOrigin && !!history?.originContinue;
-  const dirGoneGate = (
-    <div className="chat-compose-gate is-dir-gone" data-testid="compose-dir-gone">
-      <span>{dirGoneContinue ? t.chat.dirGoneContinueBanner(dirGoneOriginName) : t.chat.dirGoneBanner}</span>
-      {originContinueError && <span className="chat-compose-gate-error" role="alert">{originContinueError}</span>}
-      <div className="chat-compose-gate-actions">
-        {dirGoneContinue && dirGoneOrigin && (
-          <button
-            type="button"
-            className="sbtn btn-primary"
-            data-testid="dir-gone-continue"
-            data-tip={t.chat.dirGoneContinueTip(dirGoneOrigin)}
-            {...busyProps(continuingInOrigin, () => void runContinueInOrigin())}
-          >{t.chat.dirGoneContinueIn(dirGoneOriginName)}</button>
-        )}
-        <button
-          type="button"
-          className="sbtn"
-          data-tip={dirGoneOrigin ? t.chat.dirGoneNewInTip(dirGoneOrigin) : undefined}
-          onClick={() => void openNewSessionWindow({ cwd: dirGoneOrigin, provider: history?.provider }).catch(() => {})}
-        >{dirGoneContinue ? t.chat.dirGoneNew : dirGoneOrigin ? t.chat.dirGoneNewIn(dirGoneOriginName) : t.chat.dirGoneNew}</button>
-      </div>
-    </div>
-  );
-  // 同一条错误只显示一处：带按钮的（在终端打开、去登录、重试）在底部错误条，不带的在门卡里。
-  const sendErrorHasExits = !!sendErrorExit && (!!sendErrorExit.retry || !!sendErrorExit.terminal || !!sendErrorExit.actions?.length);
-  const gateShowsError = supersededTo == null && composerGated && !dirGone && !sendErrorHasExits && sendError !== t.chat.sendNeedsTakeover;
+  const dirGoneGate = <DirGoneGate gates={gates} />;
   // 终端页拖入文件 → 路径写进托管 PTY。后台/外部占用/已结束/已被接替的会话没有可写的
   // 终端,静默忽略(composer 同样被门卡锁着,此处不另起提示)。写失败走发送错误条,
   // 不许「拖了没反应」。
@@ -3459,81 +3383,6 @@ export function ChatWindow() {
     if (!history || history.background || composerGated || supersededTo) return;
     const text = terminalDropText(paths);
     writeManagedTerminal(sessionId, text).catch((e) => setSendError(formatBackendError(e, t.locale)));
-  };
-  // /clear 换代自动跟随：正开着的会话在眼前被同一 PTY 的新段接替（supersededBy 由空变有）
-  // 时直接跳到新段——终端进程还是同一个，留在旧段只剩定格画面。冷打开旧段回看时首帧就带
-  // supersededBy，不构成「由空变有」，不跳；门卡的「去链尾」仍是回看的出口。
-  const supersededWatchRef = useRef({ sid: 0, had: false });
-  useEffect(() => {
-    if (!history || sessionId <= 0) return;
-    const watch = supersededWatchRef.current;
-    const had = history.supersededBy != null;
-    if (watch.sid !== sessionId) {
-      supersededWatchRef.current = { sid: sessionId, had };
-      return;
-    }
-    if (!watch.had && history.supersededBy != null) resetTo(history.supersededBy);
-    watch.had = had;
-  }, [sessionId, history, resetTo]);
-  // 门卡上的「恢复会话」:只拉起托管终端(withSendGuard 里的 ensureWritableTerminal),
-  // 不发任何内容;成功后轮询把 ptyManaged 翻真,门卡自动让位给 composer。
-  const resumeForChat = () => void withSendGuard(async () => true);
-  // 门卡上的「恢复会话」只给终端会话（对话会话没有门卡，发消息时自动重新打开）。
-  const resumeEnded = () => resumeForChat();
-  // 「在原项目里继续」：后端只复制会话记录、把目录改成原项目并放回进行中；接着走与目录从没删过时同一套恢复。
-  // 终端会话就地拉起托管终端（恢复计划按插件声明带上新目录）；对话会话不用拉，输入框随 history 解锁，
-  // 发第一句话时照常重新打开。
-  const runContinueInOrigin = async () => {
-    if (sessionId <= 0 || continuingInOrigin) return;
-    const id = sessionId;
-    const chatSession = !!history?.chatSession || !!history?.acp;
-    setContinuingInOrigin(true);
-    setOriginContinueError("");
-    try {
-      await continueInOrigin(id);
-      await refresh();
-      if (!chatSession && activeSessionRef.current === id) resumeForChat();
-    } catch (error) {
-      if (activeSessionRef.current === id) setOriginContinueError(formatBackendError(error, t.locale));
-    } finally {
-      setContinuingInOrigin(false);
-    }
-  };
-  // 对话会话的「在终端中继续」：与「在对话中继续」对称，同一条会话原地换通道（见 continue_in_terminal）。
-  const [forkingToTerminal, setForkingToTerminal] = useState(false);
-  // CLI 会话「在对话中继续」：后端收掉终端、接成对话会话后，下一次轮询 history 就带上 acp，
-  // 这个窗口随之换成对话页（会话 id 不变）。收终端之前就查得出的问题（没有对话界面、账号或目录没了）终端照旧开着；
-  // 收掉以后对话才失败的，后端照实说并让用户在终端里恢复。原因写在终端上方。
-  const [continuingInChat, setContinuingInChat] = useState(false);
-  const supportsChat = !!provider && !!agentsForOptions?.some((agent) => agent.id === provider && agent.supports_chat_ui);
-  const runContinueInChat = async () => {
-    if (sessionId <= 0 || continuingInChat) return;
-    setContinuingInChat(true);
-    setCopyNotice({ text: t.chat.continuingInChat, long: true });
-    try {
-      await continueInChat(sessionId);
-      setCopyNotice(null);
-    } catch (error) {
-      setCopyNotice({ text: formatBackendError(error, t.locale), long: true });
-    } finally {
-      setContinuingInChat(false);
-    }
-  };
-  const forkToTerminal = async () => {
-    if (sessionId <= 0 || forkingToTerminal) return;
-    setForkingToTerminal(true);
-    setSendError("");
-    try {
-      // 同一条会话原地转到终端（后端收掉对话进程再在终端里恢复），不再分叉出新会话（2026-12-04 用户：
-      // 「为什么每次点终端切换，就直接在原会话上开了一个新的分叉」）。下一轮轮询这条会话就不是对话会话了，
-      // 窗口随之换成终端画面（cliView）。
-      const grid = launchGrid(terminalGridRef.current);
-      await continueInTerminal(sessionId, grid.cols, grid.rows);
-    } catch (error) {
-      setSendError(formatBackendError(error, t.locale));
-    } finally {
-      setForkingToTerminal(false);
-    }
   };
   const composeRef = useRef<HTMLElement>(null);
 
@@ -4966,35 +4815,16 @@ export function ChatWindow() {
         )}
         {/* 门卡(已被接替/外部占用/已结束)是 composer 上方的横幅而非替身:composer 保持
             挂载、整体禁用,输入框里的草稿不被藏起(此前 gate 整卡换掉 composer,草稿凭空消失)。 */}
-        {supersededTo != null && supersededGate}
-        {supersededTo == null && dirGone && history && dirGoneGate}
-        {supersededTo == null && composerGated && !dirGone && <div className="chat-compose-gate">
-          <span>{retiredManaged ? t.chat.managedRetired : externalRunning ? t.chat.sendNeedsTakeover : crashShown ? t.chat.agentCrashed(crashShown.code) : t.chat.composerGateEnded}</span>
-          {!retiredManaged && crashShown?.tail && <pre className="chat-compose-gate-tail">{crashShown.tail}</pre>}
-          {/* 恢复失败的原因就地可见（接管态的主文案已是同一句，不重复）。 */}
-          {sendError && sendError !== t.chat.sendNeedsTakeover && !sendErrorHasExits && (
-            <span className="chat-compose-gate-error" role="alert">{sendError}</span>
-          )}
-          {/* 恢复失败且这家 agent 没装（被卸载了）：给去设置装它的入口。手机上没有设置窗，不给。 */}
-          {sendError && providerMissing && !remoteUi() && (
-            <button
-              type="button"
-              className="sbtn"
-              data-testid="chat-gate-install-agent"
-              onClick={() => openAgentSettings(provider)}
-            >{t.newSession.goInstall}</button>
-          )}
-          {/* 停用的托管会话没绑定过原生 id 时没有可恢复的 CLI 会话，只留说明。 */}
-          {(!retiredManaged || retiredManaged.resumable) && <div className="chat-compose-gate-actions">
-            {resumePermissionPicker}
-            <button
-              type="button"
-              // 用官方 CLI 打开是正常主操作，用中性按钮（.sbtn）；红描边 .chat-send-takeover 留给接管这类破坏性动作。
-              className={retiredManaged ? "sbtn" : "chat-send-takeover"}
-              {...busyProps(sending, () => { if (externalRunning && !retiredManaged) void takeoverAndRetry(() => {}); else if (retiredManaged) resumeForChat(); else resumeEnded(); })}
-            >{retiredManaged ? t.chat.managedRetiredOpenCli : externalRunning ? t.chat.terminalTakeover : t.chat.resumeSession}</button>
-          </div>}
-        </div>}
+        <ComposeGate
+          gates={gates}
+          superseded={supersededGate}
+          dirGone={dirGoneGate}
+          hasHistory={!!history}
+          sendError={sendError}
+          sending={sending}
+          provider={provider}
+          resumePicker={resumePermissionPicker}
+        />
         {/* 目录已删：门卡就是整块输入区，不留锁住的输入框和那排用不了的控件（对照 Slack/Linear 的归档频道、
             GitHub 锁定的 issue：只读状态下不显示不能用的控件）。 */}
         {!dirGone && <>
