@@ -15,8 +15,8 @@ import { logChatEvent, maskScreenLine } from "../../views/chat/chatDiag";
 import { composerSuggestion as suggestionOnScreen, readComposerFrame, terminalComposerIo } from "../../views/chat/composer";
 import { approvalCardModel, denyReasonOf, isPersistentChoice, terminalFeedbackFor, terminalInputForChoice, terminalOptionForChoice, type ApprovalChoice } from "../../views/chat/requestCard";
 import { asTerminalRuntimeRequest, runtimeRequestBrokerLive, runtimeRequestTerminalLive } from "../../views/chat/runtimeRequest";
-import { clickOptionInTerminal } from "../../views/chat/terminalPointer";
-import { typeAnswerIntoTerminal } from "../../views/chat/terminalTypedAnswer";
+import { clickOptionInTerminal, pointerDeps } from "../../views/chat/terminalPointer";
+import { typeAnswerIntoTerminal, typedAnswerDeps } from "../../views/chat/terminalTypedAnswer";
 import { useQuestionFormProbe } from "../../views/chat/useQuestionFormProbe";
 import type { SetSendError, TerminalIo } from "../terminalIo/useTerminalIo";
 import type { CardLifecycle } from "./useCardLifecycle";
@@ -374,7 +374,7 @@ export function useRequestCards({
     optionResolvingRef.current = true;
     // 要用鼠标点的选项（横排选项行，焦点在屏幕文字里看不出）：现读屏幕定位再点，找不到就什么都不发（见 chat/terminalPointer）。
     const answered = option.pointer && option.label
-      ? clickOptionInTerminal(sessionId, option.label)
+      ? clickOptionInTerminal(sessionId, option.label, { ...pointerDeps, write: writeKeys })
       : writeAttentionKeys(option.input);
     void answered
       .then((sent) => {
@@ -405,7 +405,7 @@ export function useRequestCards({
       const flow = terminalFeedbackFor(commandAttention);
       if (!flow || !terminalResponseReady || optionResolvingRef.current) return;
       optionResolvingRef.current = true;
-      void typeAnswerIntoTerminal(sessionId, flow, reason)
+      void typeAnswerIntoTerminal(sessionId, flow, reason, { ...typedAnswerDeps, write: writeKeys })
         .then((outcome) => {
           if (!isCurrentOperation()) return;
           if (outcome === "sent") { setTerminalAttention(null); setScreenAnswered(true); return; }
@@ -569,7 +569,7 @@ export function useRequestCards({
     if (option.typed) {
       if (optionResolvingRef.current) return;
       optionResolvingRef.current = true;
-      void typeAnswerIntoTerminal(sessionId, option.typed, value)
+      void typeAnswerIntoTerminal(sessionId, option.typed, value, { ...typedAnswerDeps, write: writeKeys })
         .then((outcome) => {
           if (!isCurrentOperation()) return;
           if (outcome === "sent") { setQuestionCustomText(""); return; }

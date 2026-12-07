@@ -54,14 +54,15 @@ type Deps = {
   write: (sessionId: number, data: string) => Promise<void>;
   sleep: (ms: number) => Promise<void>;
 };
-const realDeps: Deps = {
+/** 真实依赖；调用方可只换 write（卡片作答传 useTerminalIo 的 writeKeys，统一写键入口）。 */
+export const pointerDeps: Deps = {
   frame: managedTerminalFrame,
   write: writeManagedTerminal,
   sleep: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
 };
 
 /// 点一下终端里的这个选项。返回 false = 屏幕上没找到它，什么都没发。
-export async function clickOptionInTerminal(sessionId: number, label: string, deps: Deps = realDeps): Promise<boolean> {
+export async function clickOptionInTerminal(sessionId: number, label: string, deps: Deps = pointerDeps): Promise<boolean> {
   const frame = await deps.frame(sessionId);
   const target = frame ? pointerTarget(frame.lines, label) : null;
   if (!target) return false;

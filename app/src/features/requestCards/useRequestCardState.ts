@@ -2,7 +2,8 @@
 // broker 审批与题面的接收通道、输入框的卡片锁、题面的排队/作答草稿。
 // 拆成三个 hook，各自在 ChatWindow 里原来那段代码的位置调用，effect 注册先后不变。
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import { writeManagedTerminal, type ChatHistory, type RuntimeRequest } from "../../api";
+import { type ChatHistory, type RuntimeRequest } from "../../api";
+import { writeTerminalKeys } from "../terminalIo/useTerminalIo";
 import type { useT } from "../../i18n";
 import type { TerminalAttention, TerminalAttentionOption } from "../../terminalAttention";
 import type { QuestionAnswerDraft } from "../../views/chat/askUserQuestion";
@@ -84,7 +85,7 @@ export function useRequestCardState({
     const followUp = followUpInput(followUpRef.current, attention, activeSessionRef.current, Date.now());
     if (followUp) {
       followUpRef.current = null;
-      void writeManagedTerminal(activeSessionRef.current, followUp).catch(() => setTerminalAttention(attention));
+      void writeTerminalKeys(activeSessionRef.current, followUp).catch(() => setTerminalAttention(attention));
       return;
     }
     // 新的卡片来了：上一张审批卡「已在别处处理或已过期」的说明不再成立，清掉（它解释的是上一张卡去哪了）。

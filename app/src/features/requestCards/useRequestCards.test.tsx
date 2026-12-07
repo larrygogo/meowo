@@ -228,6 +228,32 @@ describe("提问作答与过期", () => {
     await waitFor(() => expect(result.current.cards.terminalAttention).toBeNull());
     expect(result.current.drafts.queuedAnswers.size).toBe(0);
   });
+
+  it("多选排队答案：屏幕认出表单后按顺序逐条落键到本会话，提交仍归用户", async () => {
+    const sid = ++nextSid;
+    const { result } = harness(sid);
+    act(() => result.current.channel.setStructuredQuestion(brokerRequest(sid, {
+      requestId: "q4", kind: "question", toolName: "AskUserQuestion",
+      input: JSON.stringify({ questions: [{ header: "范围", question: "改哪些？", multiSelect: true, options: [{ label: "A" }, { label: "B" }, { label: "C" }] }] }),
+      responseCapability: { type: "terminal_live" },
+    })));
+    act(() => result.current.requestCards.toggleQueuedAnswer(0, "A"));
+    act(() => result.current.requestCards.toggleQueuedAnswer(0, "C"));
+    expect(api.writeManagedTerminal).not.toHaveBeenCalled();
+    act(() => result.current.cards.revealTerminalAttention({
+      id: "kimi:ask", kind: "question", text: "改哪些？", absoluteKeys: true,
+      options: [
+        { label: "A", input: "1", kind: "choice", position: 0, focused: true },
+        { label: "B", input: "2", kind: "choice", position: 1 },
+        { label: "C", input: "3", kind: "choice", position: 2 },
+        { label: "Submit", input: "\r", kind: "submit", position: 3 },
+      ],
+    }));
+    await waitFor(() => expect(api.writeManagedTerminal).toHaveBeenCalledTimes(2));
+    expect(api.writeManagedTerminal.mock.calls).toEqual([[sid, "1"], [sid, "3"]]);
+    // 提交归用户：卡还在，A、C 已镜像成勾选。
+    await waitFor(() => expect(result.current.cards.terminalAttention?.options?.filter((o) => o.selected).map((o) => o.label)).toEqual(["A", "C"]));
+  });
 });
 
 describe("终端兜底卡", () => {
