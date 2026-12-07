@@ -2151,3 +2151,19 @@ body.remote-ui .remote-session-list .chat-ws-add { min-height: 44px; }
 /* 「工作区」页签和「进行中」页签用同两条竖线：左侧图标中心 39、右侧 ⋯ 中心 338（离右缘 37），切页签时图标不左右跳。 */
 body.remote-ui .remote-session-list :is(.chat-ws-add, .chat-ws-dir) { padding-left: 15px; }
 body.remote-ui .remote-session-list .chat-ws-dir-act { right: 11px; }
+
+/* iPad 横屏侧栏（同一份会话列表，挂在 .chat-sidebar 里，不在 .remote-session-list 里）：也是触屏，按同一做法——
+   小节标题的两颗钮 44×44、组头「新建会话 / 全部完成」常驻且 44×44（原来 20px 两颗贴着，只在碰过组头后出现），
+   右列对齐会话行的 ⋯（2026-12-07 用户：「没对齐」，iPad 侧栏筛选钮和 ⋯ 差 8px）。 */
+body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-sidebar-list-section { min-height: 44px; gap: 0; margin-right: -5px; }
+body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-sidebar-list-section :is(.chat-sidebar-section-btn, .chat-sidebar-filter) { width: 44px; height: 44px; }
+body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-sidebar-list-section :is(.chat-sidebar-section-btn, .chat-sidebar-filter)::after { inset: 0; }
+body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-actions { opacity: 1; pointer-events: auto; gap: 0; }
+body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-action { width: 44px; height: 44px; color: var(--cc-text-dim); }
+body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-action::after { inset: 0; }
+body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-head.has-actions > .chat-sidebar-group-head { padding-right: 92px; }
+body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-head.has-actions:has(.chat-workspace-actions > :only-child) > .chat-sidebar-group-head { padding-right: 48px; }
+/* 右列离侧栏右缘留 6：侧栏右缘 6px 是拖动调宽条，44 的按钮压上去会被它吃掉 6（量测 38×44）。会话行的 ⋯ 一起左移 6。 */
+body.remote-ui .chat-sidebar:not(.remote-session-list *) > .chat-sidebar-section { padding-right: 6px; gap: 0; }
+body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-sidebar-act .chat-sidebar-item-menu { margin-right: 0; }
+body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-actions { right: -2px; }
