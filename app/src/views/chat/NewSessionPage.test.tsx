@@ -33,6 +33,8 @@ import { zh } from "../../i18n/zh";
 import { normalizePath } from "../../paths";
 
 beforeEach(() => {
+  localStorage.removeItem("meowo-new-session-draft");
+  localStorage.removeItem("meowo-launch-selections");
   Object.values(api).forEach((m) => m.mockReset());
   dialog.open.mockReset();
   api.recentCwds.mockResolvedValue(["C:/work/meowo", "C:/work/site"]);
@@ -94,6 +96,45 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-7, "claude", "看看测试为什么挂了", []));
     expect(api.newSession).toHaveBeenCalledWith(normalizePath("C:/work/meowo"), "claude", { "meowo.ui": "chat" });
+  });
+
+  it("切走再打开恢复未启动的正文、附件和选项；启动成功后下一份是空草稿", async () => {
+    api.newSession.mockResolvedValue(-9);
+    dialog.open.mockResolvedValue("D:/docs/spec.md");
+    const first = render(<NewSessionPage prefill={{}} onLaunched={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("nsp-workspace").textContent).toContain("meowo"));
+    fireEvent.change(screen.getByTestId("nsp-input"), { target: { value: "接着处理这份草稿" } });
+    fireEvent.click(screen.getByRole("button", { name: zh.chat.attach }));
+    expect(await screen.findByText("spec.md")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("nsp-workspace").querySelector("button")!);
+    fireEvent.click(screen.getAllByRole("option").find((option) => option.textContent?.includes("site"))!);
+    fireEvent.click(screen.getByTestId("nsp-agent").querySelector("button")!);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Codex" }));
+    const approval = await screen.findByTestId("nsp-option-approval");
+    fireEvent.click(approval.querySelector("button")!);
+    fireEvent.click(screen.getByRole("menuitem", { name: /^完全访问/ }));
+    fireEvent.click(screen.getByTestId("nsp-surface").querySelector("button")!);
+    fireEvent.click(screen.getByRole("menuitem", { name: zh.newSession.surfaceCli }));
+
+    first.unmount();
+    const onLaunched = vi.fn();
+    const reopened = render(<NewSessionPage prefill={{}} onLaunched={onLaunched} />);
+    expect((await screen.findByTestId("nsp-input") as HTMLTextAreaElement).value).toBe("接着处理这份草稿");
+    expect(screen.getByText("spec.md")).toBeTruthy();
+    expect(screen.getByTestId("nsp-workspace").textContent).toContain("site");
+    expect(screen.getByTestId("nsp-agent").textContent).toContain("Codex");
+    expect(screen.getByTestId("nsp-option-approval").textContent).toContain("完全访问");
+    expect(screen.getByTestId("nsp-surface").textContent).toBe(zh.newSession.surfaceCli);
+
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-9, "codex", "接着处理这份草稿", [expect.objectContaining({ path: "D:/docs/spec.md" })]));
+    expect(localStorage.getItem("meowo-new-session-draft")).toBeNull();
+
+    reopened.unmount();
+    render(<NewSessionPage prefill={{}} onLaunched={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("nsp-workspace").textContent).toContain("meowo"));
+    expect((screen.getByTestId("nsp-input") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.queryByText("spec.md")).toBeNull();
   });
 
   it("Shift+Enter 换行不启动；不写话直接点开始也能起会话", async () => {

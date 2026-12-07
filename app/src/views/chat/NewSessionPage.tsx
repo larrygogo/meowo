@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from
 import { open } from "@tauri-apps/plugin-dialog";
 import { type AgentId, type LiveSession, type QueuedPromptDto, agentName, getSessionAdminPage, listSubdirectories, pinWorkspace, promptQueueOrphans, promptQueueRestoreOrphan, savePastedAttachment } from "../../api";
 import { formatBackendError } from "../../i18n/errors";
-import { type Attachment, attachmentOf, base64OfBuffer } from "./drafts";
+import { type Attachment, attachmentOf, base64OfBuffer, loadStoredNewSessionDraft, saveStoredNewSessionDraft } from "./drafts";
 import { prepareUploadQueued, UploadPrepareError } from "./prepareUpload";
 import { remoteUi } from "../../remoteMode";
 import { useRemotePhone } from "./useMediaQuery";
@@ -57,14 +57,18 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   const phone = useRemotePhone();
   const [browsing, setBrowsing] = useState(false);
   const [allDirsOpen, setAllDirsOpen] = useState(false);
-  const form = useNewSessionForm(normalizePath(prefill.cwd ?? ""), (prefill.provider ?? null) as AgentId | null);
+  const [initialDraft] = useState(loadStoredNewSessionDraft);
+  const form = useNewSessionForm(normalizePath(prefill.cwd ?? ""), (prefill.provider ?? null) as AgentId | null, initialDraft);
   const { cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError, agents, avail, opts, setOpts,
     activeProfiles, relayPins, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, modelCatalog, dynamicChoices,
     surface, setSurface, supportsChat } = form;
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(initialDraft?.prompt ?? "");
   // 粘进来的截图/文件（用户反馈：新建页粘不了图，只能等会话起来再贴一次）。和对话页同一套
   // 落盘与附件形状，发出去后交给对话页的发送通道，原生贴图 / 附路径降级都在那边。
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attachments, setAttachments] = useState<Attachment[]>(initialDraft?.attachments ?? []);
+  useEffect(() => {
+    saveStoredNewSessionDraft({ prompt: message, attachments });
+  }, [message, attachments]);
   const [orphans, setOrphans] = useState<QueuedPromptDto[]>([]);
   useEffect(() => {
     promptQueueOrphans().then((items) => setOrphans(Array.isArray(items) ? items : [])).catch(() => {});

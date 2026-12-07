@@ -1,5 +1,5 @@
 import { withInheritedPermission, withoutInheritedPermission } from "./permissionDefault";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
   type AgentId,
   type AgentDescriptor,
@@ -32,6 +32,7 @@ import { useT, repairFailMessage } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
 import { initialChoice, withModelCatalog } from "./chat/modeChoices";
 import { agentSurface, chatVersionOk, type SessionSurface } from "./sessionSurface";
+import { clearStoredNewSessionDraft, saveStoredNewSessionDraft, type NewSessionDraft } from "./chat/drafts";
 
 /// 新建会话的表单状态与动作（目录、agent、启动选项、hook / 登录检查、启动）。
 /// 对话窗里的新建会话页（chat/NewSessionPage，桌面与手机两种排法）用它；状态与动作抽在这里，
@@ -94,11 +95,12 @@ export function saveStoredOpts(provider: string, opts: Record<string, string>) {
   }
 }
 
-export function useNewSessionForm(startCwd: string, startProvider: AgentId | null) {
+export function useNewSessionForm(startCwd: string, startProvider: AgentId | null, draft: NewSessionDraft | null = null) {
   const t = useT();
-  const [cwd, setCwd] = useState(startCwd);
+  // 明确带预填的入口优先；普通重开恢复切走前的未启动草稿。
+  const [cwd, setCwd] = useState(startCwd || draft?.cwd || "");
   // 首帧种子（settings.default_agent resolve 前）。真实默认值由后端给。
-  const [provider, setProvider] = useState<AgentId>(startProvider ?? "claude");
+  const [provider, setProvider] = useState<AgentId>(startProvider ?? draft?.provider ?? "claude");
   const [recent, setRecent] = useState<string[]>([]);
   const [hooks, setHooks] = useState<Record<string, HooksStatus>>({});
   const [busy, setBusy] = useState(false);
@@ -111,10 +113,18 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   // agents: 后端下发的名单（null = 尚未 resolve）。avail = 其中已安装的那些。
   const [agents, setAgents] = useState<AgentDescriptor[] | null>(null);
   const avail = agents === null ? null : agents.filter((a) => a.installed).map((a) => a.id);
-  // 启动选项的选择（option id → choice id）。选项表由插件经 descriptor 声明；换 agent 清空
-  // ——不同 agent 的选项 id 可能撞名（如都叫 approval）但语义不同，残留会串。
-  // 存的是这家单独设过的选择；权限没单独设过时，显示与启动用跟全局的那一档（permissionDefault.ts）。
-  const [ownOpts, setOpts] = useState<Record<string, string>>({});
+  // 启动选项按 provider 分开：不同 agent 的选项 id 可能撞名（如都叫 approval）但语义不同，
+  // 不能串用；切走再切回仍保留各家这次未启动的选择。权限没单独设过时跟全局（permissionDefault.ts）。
+  const [ownOptsByProvider, setOwnOptsByProvider] = useState<Record<string, Record<string, string>>>(
+    () => ({ ...loadStoredOpts(), ...draft?.opts }),
+  );
+  const ownOpts = ownOptsByProvider[provider] ?? {};
+  const setOpts: Dispatch<SetStateAction<Record<string, string>>> = (update) => {
+    setOwnOptsByProvider((current) => ({
+      ...current,
+      [provider]: typeof update === "function" ? update(current[provider] ?? {}) : update,
+    }));
+  };
   // null = 尚未拿到账号（或取不到）→ 不显示未登录提示，避免误闪/误报。
   const [loggedIn, setLoggedIn] = useState<Record<string, boolean> | null>(null);
   // 各 provider 当前活跃账号的展示名（null = 默认账号）。非默认账号活跃时在启动按钮旁提示，
@@ -128,7 +138,10 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   // 打开方式（对话 / CLI）：默认按设置（这家单独选的 > 全局默认），新建时可以临时改，只管这一次。
   // 换 agent 时清掉临时选的，回到那家的默认（做法取自 Orca 新建选择器的「以对话打开 / 在终端打开」）。
   const [surfaceSettings, setSurfaceSettings] = useState<Pick<Settings, "agent_ui" | "agent_default_ui"> | null>(null);
-  const [surfacePick, setSurfacePick] = useState<{ provider: AgentId; surface: SessionSurface } | null>(null);
+  const [surfacePick, setSurfacePick] = useState<{ provider: AgentId; surface: SessionSurface } | null>(draft?.surfacePick ?? null);
+  useEffect(() => {
+    saveStoredNewSessionDraft({ cwd, provider, opts: ownOptsByProvider, surfacePick });
+  }, [cwd, provider, ownOptsByProvider, surfacePick]);
   // 本机各家 CLI 的版本：版本不够用对话界面的那家只能 CLI，和设置页同一判定（redteam-1：新建页默认选中「对话」，
   // 建出来却是 CLI，界面上没有原因）。纯本地探测，取不到时按够算（与后端同一规则）。
   const [installedVersions, setInstalledVersions] = useState<Record<string, string | null>>({});
@@ -198,15 +211,15 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   };
 
   useEffect(() => {
-    // 若从会话卡片菜单带 provider 参数打开，保留该参数；否则回退到设置里的默认 agent。
-    if (!startProvider) {
+    // 若从会话卡片菜单带 provider 参数打开，保留该参数；有草稿恢复草稿，否则回退到设置里的默认 agent。
+    if (!startProvider && !draft?.provider) {
       getSettings()
         .then((s) => setProvider(s.default_agent))
         .catch(() => {});
     }
     loadRecent();
     reloadAgents();
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在打开新建页时初始化一次；startProvider 是打开时带入的参数，之后不变
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在打开新建页时初始化一次；startProvider 与 draft 都是打开时的快照，之后不变
   }, []);
   // 「显示外部会话」切换后，最近文件夹的口径跟着变（后端只列 Meowo 会话用过的目录）：开着的新建页当场重拉。
   const showExternalRef = useRef<boolean | undefined>(undefined);
@@ -260,9 +273,6 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
       setProvider(avail[0]);
     }
   }, [avail, provider]);
-  // 换 agent 重置选择（不同 agent 的选项 id 可能撞名但语义不同，残留会串），
-  // 但优先回填本 provider 上次的选择——见 LAUNCH_OPTS_KEY。
-  useEffect(() => setOpts(loadStoredOpts()[provider] ?? {}), [provider]);
   // 只在会话里能切的栏（Codex 协作模式）没有启动参数，新建页不显示。
   // CLI 自己配置里的默认值、模型清单、自定义 agent：打开新建页、换 agent、换目录时现读
   // （leader 2026-11-14：新建页的选项与默认值来自 CLI 当前配置）。
@@ -320,6 +330,7 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
       // 在设置回来之前点启动，会拿到对话会话）。
       if (surfaceSettings || surfacePick?.provider === provider) sent[CHAT_SESSION_MARKER] = surface;
       const tempId = await newSession(dir, provider, sent);
+      clearStoredNewSessionDraft();
       // 启动成功才记：失败的组合不该成为下次的默认。跟全局的权限不记，下次照旧跟全局。
       saveStoredOpts(provider, withoutInheritedPermission(launchOptions, ownOpts, loadStoredOpts()[provider] ?? {}));
       return { tempId };

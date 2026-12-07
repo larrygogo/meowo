@@ -2,6 +2,8 @@
 ///
 /// 从 ChatWindow 拆出（对照 Kimi 把输入区状态与持久化放在 composer 自己的模块里）：这些都是
 /// 不碰 React 的纯函数，单独放着可以脱离五千行的组件单测。
+import type { AgentId } from "../../api";
+import type { SessionSurface } from "../sessionSurface";
 
 export type Attachment = { path: string; name: string; image: boolean;
   /** 字节数，仅粘贴来源有（File.size 现成）；文件选择器只给路径，拿大小要多一次 IPC，不值。 */
@@ -91,6 +93,56 @@ export function saveStoredDraft(sessionId: number, prompt: string, attachments: 
       for (const stale of stored.slice(20)) localStorage.removeItem(stale.key);
     }
   } catch { /* 存储失败不影响输入 */ }
+}
+
+export type NewSessionDraft = {
+  prompt: string;
+  attachments: Attachment[];
+  cwd: string;
+  provider: AgentId | null;
+  opts: Record<string, Record<string, string>>;
+  surfacePick: { provider: AgentId; surface: SessionSurface } | null;
+};
+
+const NEW_SESSION_DRAFT_KEY = "meowo-new-session-draft";
+const emptyNewSessionDraft = (): NewSessionDraft => ({ prompt: "", attachments: [], cwd: "", provider: null, opts: {}, surfacePick: null });
+
+/** 新建页没有正式会话 id 可挂靠，单独存一份；启动成功后整条清除，不把它带进下一条会话。 */
+export function loadStoredNewSessionDraft(): NewSessionDraft | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(NEW_SESSION_DRAFT_KEY) ?? "null") as Record<string, unknown> | null;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const draft = emptyNewSessionDraft();
+    if (typeof raw.prompt === "string") draft.prompt = raw.prompt;
+    draft.attachments = parseStoredDraft({ prompt: draft.prompt, attachments: raw.attachments })?.attachments ?? [];
+    if (typeof raw.cwd === "string") draft.cwd = raw.cwd;
+    if (typeof raw.provider === "string") draft.provider = raw.provider as AgentId;
+    if (raw.opts && typeof raw.opts === "object" && !Array.isArray(raw.opts)) {
+      for (const [provider, value] of Object.entries(raw.opts)) {
+        if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+        draft.opts[provider] = Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+      }
+    }
+    const surface = raw.surfacePick as { provider?: unknown; surface?: unknown } | null;
+    if (typeof surface?.provider === "string" && (surface.surface === "chat" || surface.surface === "terminal")) {
+      draft.surfacePick = { provider: surface.provider as AgentId, surface: surface.surface };
+    }
+    return draft;
+  } catch {
+    return null;
+  }
+}
+
+/** 各块状态分别写自己负责的字段，避免输入区与表单的保存 effect 互相覆盖。 */
+export function saveStoredNewSessionDraft(patch: Partial<NewSessionDraft>): void {
+  try {
+    const next = { ...(loadStoredNewSessionDraft() ?? emptyNewSessionDraft()), ...patch };
+    localStorage.setItem(NEW_SESSION_DRAFT_KEY, JSON.stringify(next));
+  } catch { /* 存储失败不影响继续新建 */ }
+}
+
+export function clearStoredNewSessionDraft(): void {
+  try { localStorage.removeItem(NEW_SESSION_DRAFT_KEY); } catch { /* 存储失败不影响启动 */ }
 }
 
 export function promptWithAttachments(prompt: string, attachments: Attachment[], instruction: (files: string) => string, mention = false): string {
