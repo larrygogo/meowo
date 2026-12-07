@@ -6,9 +6,8 @@
 /// 收掉「打开方式」「PR」「改动」，菜单里却没有对应入口，拉窄窗口就丢功能（调研 sys8/c8：
 /// 620 宽开着面板时「终端」「侧边面板」还被面板盖住）。现在标题栏和 ⋯ 菜单读同一份收起结果，
 /// 一项要么在栏上、要么在菜单里，不会两头都没有。纯信息（PR 状态字、分支名、项目名、
-/// 「结束会话」的字样）排在功能之前收，同样按实测宽度算（planTitleBar），只是不进菜单。
+/// 「结束会话」的字样）排在功能之前收，同样按实测宽度算（fit.planSlot），只是不进菜单。
 import { createContext } from "react";
-import { fitSlot, planSlot, sameSet, type SlotLayoutItem } from "../toolbarSlot/fit";
 import type { SlotMenuItem } from "../toolbarSlot/types";
 import type { MeasureTitle } from "../toolbarSlot/useSlotOverflow";
 
@@ -26,43 +25,12 @@ export function titleCollapse(key: TitleOverflowKey): number {
   return TITLE_OVERFLOW_ORDER.indexOf(key) + 1;
 }
 
-export type TitleBarLayout = {
-  /** .chat-bar 内容盒宽（扣掉左右 padding）。≤0 表示还没量到（jsdom、首帧），一律留在栏上。 */
-  available: number;
-  /** .chat-bar 的 column-gap。 */
-  gap: number;
-  /** 标题区保底宽度（.chat-title-menu 的 min-width，CSS 里按 em 定，跟字号走）。 */
-  titleMin: number;
-  /** 不参与收起的项（侧栏开关、结束会话、面板开关）的实测宽度。 */
-  fixed: readonly number[];
-  /** 可收起项按栏上顺序的自然宽度（收起时也照常排版、只是不可见，宽度一直量得到）。 */
-  items: readonly { key: TitleOverflowKey; width: number }[];
-};
-
-/** 按标题栏收起先后表换算成插槽的布局：不可收起项编号成 fixed:0、fixed:1…，可收起项的 collapse 取表里名次。
- *  手机上「改动」胶囊不收，同 Git 贡献项（features/changes/titleBarItems）的 collapse 规则。 */
-function slotLayout(layout: TitleBarLayout, remote: boolean): { titleMin: number; available: number; gap: number; items: SlotLayoutItem[] } {
-  return {
-    available: layout.available,
-    gap: layout.gap,
-    titleMin: layout.titleMin,
-    items: [
-      ...layout.fixed.map((width, i) => ({ id: `fixed:${i}`, width, collapse: null })),
-      ...layout.items.map((item) => ({ id: item.key, width: item.width, collapse: remote && item.key === "git" ? null : titleCollapse(item.key) })),
-    ],
-  };
-}
-
-/** 按实测宽度决定哪些项进 ⋯：从 TITLE_OVERFLOW_ORDER 头上开始收，直到标题保底宽 + 其余各项 + 间距
- *  都放进内容盒（通用插槽 fitSlot 在标题栏表上的形态，titleOverflow.fit.test 用它钉住收起顺序）。
- *  为什么不再用写死的门限（原 {pr:640, open:520, 其余:400}）：门限不乘 --cc-ui、不分中英文，
- *  做空审查实测 800/1100/1200 宽开面板、1440 宽缩放 124%/150% 时按钮出界压在面板下，
- *  标题被挤成一两个字（A-20261111-ui-spec #24，redteam p24/p24c）。
- *  手机上「改动」胶囊不收：它是 push/PR/合并的唯一入口，收起后只剩图标加改动数，约 40px，
- *  放得下（调研 m1：393 宽及以下原先整项被收掉，进不去「更改」）。 */
-export function fitTitleBar(layout: TitleBarLayout, remote: boolean): Set<TitleOverflowKey> {
-  return fitSlot(slotLayout(layout, remote)) as Set<TitleOverflowKey>;
-}
+/* 为什么按实测宽度收（fitSlot），不再用写死的门限（原 {pr:640, open:520, 其余:400}）：门限不乘 --cc-ui、
+ * 不分中英文，做空审查实测 800/1100/1200 宽开面板、1440 宽缩放 124%/150% 时按钮出界压在面板下，
+ * 标题被挤成一两个字（A-20261111-ui-spec #24，redteam p24/p24c）。
+ * 手机上「改动」胶囊不收（Git 贡献项 collapse=null，features/changes/titleBarItems）：它是 push/PR/合并的
+ * 唯一入口，收起后只剩图标加改动数，约 40px，放得下（调研 m1：393 宽及以下原先整项被收掉，进不去「更改」）。
+ * titleOverflow.fit.test 直接拿各功能的贡献项喂 fitSlot / planSlot 钉住这些规则，这里不再留换算副本（D10）。 */
 
 /** 纯信息的收纳档：放不下时先收谁，排在前面的先收。它们不是功能（点不点都不丢入口），
  *  所以排在所有功能按钮之前收，也不进 ⋯ 菜单：PR 状态字与领先/落后数、分支名在改动页都看得到，
@@ -82,37 +50,6 @@ export const TITLE_COMPACT_ORDER: readonly TitleCompactKey[] = ["endLabel", "prS
  *  不该为它在两千像素宽的栏上把分支名收掉。项目名同理，它本来就被 CSS 封顶在标题区的 30%。 */
 export const TITLE_WANT_EM = 16;
 export const PROJECT_WANT_EM = 8;
-
-export type TitleCompactSaving = {
-  step: TitleCompactKey;
-  /** 这一档省下的宽度记在谁头上：某个可收起项、不可收起项（结束会话）、还是标题区自己（项目名）。 */
-  owner: TitleOverflowKey | "fixed" | "title";
-  saving: number;
-};
-
-export type TitleBarPlanLayout = TitleBarLayout & {
-  /** 标题区完整显示（标题文字不省略，封顶 TITLE_WANT_EM）要的宽度；各宽度一律按「一档都没收」时的自然值给。 */
-  titleWant: number;
-  savings: readonly TitleCompactSaving[];
-};
-
-export type TitleBarPlan = { compact: Set<TitleCompactKey>; hidden: Set<TitleOverflowKey> };
-
-/** 标题栏的完整收纳顺序：标题最后才省略（通用插槽 planSlot 在标题栏表上的形态）。
- *  第一段：标题显示不全时，按 TITLE_COMPACT_ORDER 逐档收纯信息，收到标题能完整显示为止。
- *  第二段：信息全收完，标题连保底宽都不够，才按 fitTitleBar 把功能按钮收进 ⋯。
- *  原 fixed 数组的「结束会话」省下的宽度记在第一项上（owner "fixed"），换算成 fixed:0。 */
-export function planTitleBar(layout: TitleBarPlanLayout, remote: boolean): TitleBarPlan {
-  const out = planSlot({
-    ...slotLayout(layout, remote),
-    titleWant: layout.titleWant,
-    compactOrder: TITLE_COMPACT_ORDER,
-    savings: layout.savings.map((s) => ({ step: s.step, owner: s.owner === "fixed" ? "fixed:0" : s.owner, saving: s.saving })),
-  });
-  return { compact: out.compact as Set<TitleCompactKey>, hidden: out.hidden as Set<TitleOverflowKey> };
-}
-
-export const sameOverflow = sameSet;
 
 /** 标题区（.chat-title-menu）的量法：保底宽取 CSS 的 min-width；完整显示要的宽按标题、项目名的整段文字算
  *  （各自封顶 TITLE_WANT_EM / PROJECT_WANT_EM）；项目名与分隔符是「project」档省下的宽度。 */

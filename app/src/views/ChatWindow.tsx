@@ -131,6 +131,11 @@ import { useComposerSuggestion } from "./chat/useComposerSuggestion";
 import { SessionAdmin } from "./chat/SessionAdmin";
 import { NewSessionPage } from "./chat/NewSessionPage";
 import { ChatTitleBar } from "./chat/ChatTitleBar";
+import { useGitTitleItems } from "../features/changes/titleBarItems";
+import { useOpenWithTitleItems } from "../features/openWith/titleBarItems";
+import { useSessionActionTitleItems } from "../features/sessionActions/titleBarItems";
+import { usePanelTitleItems } from "../features/sidePanel/titleBarItems";
+import { useTerminalViewTitleItems } from "../features/terminalView/titleBarItems";
 import { useMainPages } from "./chat/useMainPages";
 import { ComposeActions } from "../features/composer/ComposeActions";
 import { addMenuComposeItem } from "../features/composer/composeBarItems";
@@ -1519,6 +1524,39 @@ export function ChatWindow() {
   const shownSidebarWidth = panes.sidebar ?? sidebarWidth;
   const shownPanelWidth = panes.panel ?? panelHost.diffResize.width;
 
+  // 标题栏插槽的贡献（D10，同 VS Code 的 editor/title 贡献点）：各功能的 hook 自己产出 ToolbarItem[]，
+  // 这里只汇总交给 ChatTitleBar，标题栏不认识贡献者。栏上先后由各项的 group / order 决定，与这里的排列无关；
+  // 调用顺序沿用搬家前在 ChatTitleBar 里的先后（打开方式的编辑器列表、PR 查询各自的 effect 次序不变）。
+  const titleItems = [
+    ...useSessionActionTitleItems({ archive: titleActions.titleBar.archive, end: titleActions.titleBar.end }),
+    ...useOpenWithTitleItems({ cwd: liveCwd, onError: setSendError }),
+    ...useGitTitleItems({
+      cwd: liveCwd,
+      prCwd: panelHost.prCwd,
+      gitSummary: effectiveSummary,
+      changesOpen: panelHost.titleBar.changesOpen,
+      panelOpen: panelHost.titleBar.panelOpen,
+      onToggleChanges: panelHost.titleBar.onToggleChanges,
+      sessionPrUrl,
+      // 查到的 PR 报给会话操作：Ctrl+K 的「打开 PR」用同一份。
+      onPullRequest: titleActions.titleBar.onPullRequest,
+    }),
+    ...useTerminalViewTitleItems({
+      terminalOn: view === "terminal",
+      onToggleTerminal: chatPage || cliView ? undefined : () => { const next = view === "terminal" ? "chat" : "terminal"; rememberViewPref(next); setView(next); },
+      continueInTerminal: chatPage && chatUi?.fork ? { busy: forkingToTerminal, run: () => void forkToTerminal() } : undefined,
+      continueInChat: cliView && supportsChat && sessionId > 0 ? { busy: continuingInChat, run: () => void runContinueInChat() } : undefined,
+    }),
+    ...usePanelTitleItems({
+      cwd: liveCwd,
+      info: panelHost.titleBar.info,
+      panelOpen: panelHost.titleBar.panelOpen,
+      onTogglePanel: panelHost.titleBar.onTogglePanel,
+      panelAgentBusy: panelHost.titleBar.panelAgentBusy,
+      panelWaiting: panelHost.titleBar.panelWaiting,
+    }),
+  ];
+
   return (
     <div className={"chat-window" + (view === "terminal" ? " is-terminal" : "") + (compactChrome ? " is-remote-compact" : "") + (remoteListMode ? " is-remote-list" : "") + (narrow || sidebarCollapsed ? " is-sidebar-undocked" : "")}>
       {/* 网络图片的放行按会话记，手机桥解析本地路径也要带会话（remoteImageGate.ts）。面板、Dock 都在它下面。 */}
@@ -1701,17 +1739,7 @@ export function ChatWindow() {
                 </div>;
           })()
         )}
-        {...titleActions.titleBar}
-        cwd={liveCwd}
-        prCwd={panelHost.prCwd}
-        sessionPrUrl={sessionPrUrl}
-        gitSummary={effectiveSummary}
-        {...panelHost.titleBar}
-        terminalOn={view === "terminal"}
-        onToggleTerminal={chatPage || cliView ? undefined : () => { const next = view === "terminal" ? "chat" : "terminal"; rememberViewPref(next); setView(next); }}
-        continueInTerminal={chatPage && chatUi?.fork ? { busy: forkingToTerminal, run: () => void forkToTerminal() } : undefined}
-        continueInChat={cliView && supportsChat && sessionId > 0 ? { busy: continuingInChat, run: () => void runContinueInChat() } : undefined}
-        onError={setSendError}
+        items={titleItems}
       />
       {/* 两个视图都留在树上、用 CSS 切换可见性：此前三元表达式会在每次切 tab 时
           dispose + new Terminal()，还要把整个 backlog 重传并让 xterm 重放一遍 ANSI。

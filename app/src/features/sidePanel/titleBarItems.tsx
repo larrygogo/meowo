@@ -1,6 +1,7 @@
-/// 标题栏贡献：会话信息栏开关、侧边面板开关（两者的状态都由 useSidePanelHost 给出，经 titleBar props 传到标题栏）。
+/// 标题栏贡献：会话信息栏开关、侧边面板开关（两者的状态都由 useSidePanelHost 给出）。
+/// 由 ChatWindow 调 usePanelTitleItems 汇总进 ChatTitleBar 的 items（D10：标题栏不认识贡献者）。
 /// JSX 逐字搬自 ChatTitleBar，类名、DOM 结构、条件、文案不变。
-import type { useT } from "../../i18n";
+import { useT } from "../../i18n";
 import { Icon, type IconSize } from "../../icons/Icon";
 import { icList, icSidebarRight } from "../../icons/glyphs.chat";
 import { remoteUi } from "../../remoteMode";
@@ -11,6 +12,23 @@ import type { ToolbarItem } from "../toolbarSlot/types";
 type T = ReturnType<typeof useT>;
 
 const infoIcon = (size: IconSize) => <Icon glyph={icList} size={size} />;
+
+/** 侧边面板对标题栏的贡献：会话信息栏开关、面板开关。 */
+export function usePanelTitleItems({ info = null, cwd, panelOpen, onTogglePanel, panelAgentBusy = false, panelWaiting = false }: {
+  /** 会话信息栏开关（面板收起时才有，同 Kimi Code 的「显示 / 隐藏会话信息」）。 */
+  info?: { open: boolean; onToggle: () => void } | null;
+  cwd: string | null;
+  panelOpen: boolean;
+  onTogglePanel: () => void;
+  panelAgentBusy?: boolean;
+  panelWaiting?: boolean;
+}): ToolbarItem[] {
+  const t = useT();
+  return [
+    sessionInfoTitleItem({ info, t }),
+    panelToggleTitleItem({ cwd, panelOpen, onTogglePanel, panelAgentBusy, panelWaiting, t }),
+  ];
+}
 
 /** 会话信息栏开关（面板收起时才有，同 Kimi Code 的「显示 / 隐藏会话信息」）。 */
 export function sessionInfoTitleItem({ info, t }: { info: { open: boolean; onToggle: () => void } | null; t: T }): ToolbarItem {

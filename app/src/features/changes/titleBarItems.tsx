@@ -1,8 +1,9 @@
 /// 标题栏贡献：Git 的两项——分支 + 改动胶囊（手机上非仓库时换成「文件」钮），和 PR。
-/// PR 的查询（usePullRequest）跟着 PR 贡献项走。JSX 逐字搬自 ChatTitleBar，类名、DOM 结构、条件、文案不变。
+/// PR 的查询（usePullRequest）跟着 PR 贡献项走。由 ChatWindow 汇总进 ChatTitleBar 的 items（D10：标题栏不认识贡献者）。
+/// JSX 逐字搬自 ChatTitleBar，类名、DOM 结构、条件、文案不变。
 import { useEffect, useState } from "react";
 import { getPullRequest, getPullRequestByUrl, openLink, type GitDiffSummaryDto, type PullRequestDto } from "../../api";
-import type { useT } from "../../i18n";
+import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
 import { icFolder } from "../../icons/glyphs";
 import { icGitBranch, icPullRequest } from "../../icons/glyphs.chat";
@@ -11,8 +12,6 @@ import { forgeKind, forgeText, kindOfUrl } from "../../views/chat/forgeWords";
 import { GitStatusChip, PullRequestChip } from "../../views/chat/TitleBarTools";
 import { titleCollapse } from "../titleBar/titleOverflow";
 import type { ToolbarItem } from "../toolbarSlot/types";
-
-type T = ReturnType<typeof useT>;
 
 const PR_ICON = (
   <Icon glyph={icPullRequest} size={14} />
@@ -42,21 +41,21 @@ export function usePullRequest(cwd: string | null, branch: string | null, sessio
   return pullRequest;
 }
 
-export function useGitTitleItems({ cwd, prCwd, gitSummary, changesOpen, panelOpen, onToggleChanges, sessionPrUrl, onPullRequest, t }: {
+export function useGitTitleItems({ cwd, prCwd, gitSummary, changesOpen, panelOpen, onToggleChanges, sessionPrUrl = null, onPullRequest }: {
   cwd: string | null;
   /** 查 PR 的目录：工作目录不是仓库时是第一个仓库（与标题栏分支同一个），见 ChatWindow。 */
-  prCwd: string | null | undefined;
+  prCwd?: string | null;
   gitSummary: GitDiffSummaryDto | null;
   /** 停靠面板开着且在改动页签。 */
   changesOpen: boolean;
   panelOpen: boolean;
   onToggleChanges: () => void;
   /** 会话里 agent 最近建过、动过的 PR 链接（见 sessionPrs）。有它就先看它，不看目录分支。 */
-  sessionPrUrl: string | null;
+  sessionPrUrl?: string | null;
   /** 查到的 PR 报给对话窗：Ctrl+K 的「打开 PR」用同一份，不再多查一次（UI 优化 #53）。 */
   onPullRequest?: (pr: PullRequestDto | null) => void;
-  t: T;
 }): ToolbarItem[] {
+  const t = useT();
   const pullRequest = usePullRequest(prCwd ?? cwd, gitSummary?.isRepo ? gitSummary.branch : null, sessionPrUrl);
   useEffect(() => { onPullRequest?.(pullRequest); }, [pullRequest, onPullRequest]);
   const showGit = !!cwd && !!gitSummary?.isRepo;

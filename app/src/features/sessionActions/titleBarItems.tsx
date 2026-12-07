@@ -1,7 +1,8 @@
 /// 标题栏贡献：收尾两颗（标记完成、结束会话）。动作本身来自 useSessionTitleActions（titleBar.archive / end）。
+/// 由 ChatWindow 调 useSessionActionTitleItems 汇总进 ChatTitleBar 的 items（D10：标题栏不认识贡献者）。
 /// JSX 逐字搬自 ChatTitleBar，类名、DOM 结构、条件、文案不变。
 import { busyProps } from "../../busyButton";
-import type { useT } from "../../i18n";
+import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
 import { icStopCircle } from "../../icons/glyphs";
 import { remoteUi } from "../../remoteMode";
@@ -11,13 +12,20 @@ import type { ToolbarItem } from "../toolbarSlot/types";
 
 type T = ReturnType<typeof useT>;
 
-export function finishTitleItems({ archive, end, t }: {
+type FinishArgs = {
   /** 「标记完成」直达钮；已完成 / 临时会话不给。 */
   archive: { busy: boolean; onClick: () => void } | null;
   /** 「结束会话」；不可结束时不给。 */
   end: { busy: boolean; onClick: () => void } | null;
-  t: T;
-}): ToolbarItem[] {
+};
+
+/** 会话操作对标题栏的贡献。 */
+export function useSessionActionTitleItems(args: FinishArgs): ToolbarItem[] {
+  const t = useT();
+  return finishTitleItems({ ...args, t });
+}
+
+export function finishTitleItems({ archive, end, t }: FinishArgs & { t: T }): ToolbarItem[] {
   return [
     {
       // 「标记完成」直达钮（对照 Kimi 标题栏的 markSessionDone）：做完一件事就勾掉，

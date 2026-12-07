@@ -1,4 +1,5 @@
-/// 标题栏贡献：终端位（同一个位置三种形态，互斥）。JSX 逐字搬自 ChatTitleBar，类名、DOM 结构、条件、文案不变。
+/// 标题栏贡献：终端位（同一个位置三种形态，互斥），归终端视图这个功能（D10：贡献方自己产出 ToolbarItem[]，
+/// 由 ChatWindow 汇总交给标题栏，标题栏不认识贡献者）。JSX 逐字搬自 ChatTitleBar，类名、DOM 结构、条件、文案不变。
 /// - 托管终端的会话：对话 / 终端视图切换（原「对话 | 终端」页签收成一颗开关，对照 Kimi）。
 ///   远程没有终端视图（见 ChatWindow 的 setView 说明），不给死按钮，收起时也不进菜单。
 /// - 对话会话：「在终端中继续」（同一条会话原地转成终端）。对话底下没有终端进程，所以没有视图切换。
@@ -6,21 +7,19 @@
 ///   （2026-12-05 用户：「为什么只能终端转对话，不能对话转终端」）。
 /// - CLI 会话：「在对话中继续」。CLI 会话只有终端画面，没有视图切换。手机上也放这里：原来在终端上方
 ///   单占一行，挤掉一截画面（2026-12-04 用户：「这个很占空间」）。
-import { busyProps } from "../../../busyButton";
-import type { useT } from "../../../i18n";
-import { Icon, type IconSize } from "../../../icons/Icon";
-import { icChat } from "../../../icons/glyphs";
-import { icTerminalBox } from "../../../icons/glyphs.chat";
-import { remoteUi } from "../../../remoteMode";
-import { tipWithKeys } from "../../../views/chat/WindowModals";
-import type { ToolbarItem } from "../../toolbarSlot/types";
-import { titleCollapse } from "../titleOverflow";
+import { busyProps } from "../../busyButton";
+import { useT } from "../../i18n";
+import { Icon, type IconSize } from "../../icons/Icon";
+import { icChat } from "../../icons/glyphs";
+import { icTerminalBox } from "../../icons/glyphs.chat";
+import { remoteUi } from "../../remoteMode";
+import { tipWithKeys } from "../../views/chat/WindowModals";
+import { titleCollapse } from "../titleBar/titleOverflow";
+import type { ToolbarItem } from "../toolbarSlot/types";
 
 type T = ReturnType<typeof useT>;
 
-const terminalIcon = (size: IconSize) => <Icon glyph={icTerminalBox} size={size} />;
-
-export function terminalTitleItem({ terminalOn, onToggleTerminal, continueInTerminal, continueInChat, t }: {
+type TerminalViewArgs = {
   terminalOn: boolean;
   /** 对话 / 终端视图切换；对话会话没有终端画面，不给（undefined）。 */
   onToggleTerminal?: () => void;
@@ -29,8 +28,17 @@ export function terminalTitleItem({ terminalOn, onToggleTerminal, continueInTerm
   /** CLI 会话的「在对话中继续」：收掉终端，用同一段对话接成对话会话（做法取自 Orca 的 Continue in chat）。
    *  这家没有对话界面时不给。 */
   continueInChat?: { busy: boolean; run: () => void };
-  t: T;
-}): ToolbarItem {
+};
+
+/** 终端视图对标题栏的贡献（ChatWindow 汇总进 ChatTitleBar 的 items）。 */
+export function useTerminalViewTitleItems(args: TerminalViewArgs): ToolbarItem[] {
+  const t = useT();
+  return [terminalTitleItem({ ...args, t })];
+}
+
+const terminalIcon = (size: IconSize) => <Icon glyph={icTerminalBox} size={size} />;
+
+export function terminalTitleItem({ terminalOn, onToggleTerminal, continueInTerminal, continueInChat, t }: TerminalViewArgs & { t: T }): ToolbarItem {
   const toggle = !remoteUi() && onToggleTerminal ? onToggleTerminal : undefined;
   const toTerminal = !onToggleTerminal ? continueInTerminal : undefined;
   const toChat = !onToggleTerminal && !continueInTerminal ? continueInChat : undefined;
