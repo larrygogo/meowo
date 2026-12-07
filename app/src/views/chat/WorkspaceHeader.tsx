@@ -42,6 +42,8 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, label, atten
   // 右键组头出工作区菜单（对照 Kimi 分组头的 onContextmenu），与工作空间页签同一个菜单。
   const menu = useWorkspaceMenu(cwd, onFilter ?? null, null, { pinned }, onMarkAllDone ?? null);
   const hasActions = !trailing && !!cwd;
+  // 手机上组头按钮常驻、做到 44×44（mobile.css），图标跟着放到 20：12px 在手机上看不出能点（2026-12-07 用户真机截图）。
+  const actionIcon = remoteUi() ? 20 : 12;
   return (
     <div className={"chat-workspace-head" + (menu.open ? " is-menu-open" : "") + (hasActions ? " has-actions" : "")} onContextMenu={menu.onContextMenu}>
       <button type="button" className="chat-sidebar-group-head" aria-expanded={!folded} data-tip={tip} onClick={onToggle}>
@@ -77,7 +79,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, label, atten
               void openNewSessionWindow({ cwd }).catch(() => {});
             }}
           >
-            <Icon glyph={icPlus} size={12} />
+            <Icon glyph={icPlus} size={actionIcon} />
           </button>
           {/* 悬停直接给，不只藏在右键菜单里：用户要清掉一串旧目录，右键找不到（2026-12-06）。 */}
           {onMarkAllDone && (
@@ -91,7 +93,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, label, atten
                 onMarkAllDone();
               }}
             >
-              <Icon glyph={icCircleCheck} size={12} />
+              <Icon glyph={icCircleCheck} size={actionIcon} />
             </button>
           )}
         </span>

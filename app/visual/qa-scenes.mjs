@@ -301,7 +301,7 @@ export const QA_SHOTS = [
   { name: "qa-side-external", scene: "flow-side-external", sel: "[data-testid=sidebar-external-group]" },
   { name: "qa-side-external-open", scene: "flow-side-external", sel: "[data-testid=sidebar-external-group]", steps: [["click", ".chat-sidebar-external-head"], ["hover", ".chat-sidebar-external .chat-sidebar-item >> nth=0"]] },
   { name: "qa-side-external-620", scene: "flow-side-external", size: W620, sel: "[data-testid=sidebar-external-group]", steps: [["click", ".chat-sidebar-open"], ["tick", 200], ["click", ".chat-sidebar-external-head"]], langs: ["en"] },
-  { name: "qa-m-list-external", page: "mobile", scene: "mobile-list-external", size: PHONE, sel: "[data-testid=sidebar-external-group]", steps: [["click", ".chat-sidebar-external-head"]], langs: ["zh", "en"] },
+  { name: "qa-m-list-external", page: "mobile", scene: "mobile-list-external", size: PHONE, sel: "[data-testid=sidebar-external-continue]", langs: ["zh", "en"] },
   { name: "qa-m-list-ws", page: "mobile", scene: "mobile-list-ws", size: PHONE, sel: ".chat-ws-dir", steps: [["click", ".chat-sidebar-tabs button >> nth=2"]], langs: ["zh", "en"] },
   { name: "qa-m-thinking", page: "mobile", scene: "mobile-tools-kimi-thinking", size: PHONE, sel: ".chat-reasoning" },
   { name: "qa-thinking", scene: "flow-tools-kimi-thinking", size: [900, 700], sel: ".chat-reasoning" },
@@ -441,6 +441,11 @@ export const QA_SHOTS = [
   { name: "qa-m-list-reply", page: "mobile", scene: "mobile-list-reply", size: PHONE, sel: ".chat-sidebar-reply", langs: ["zh", "en"] },
   // 按工作区分组（2026-12-05 用户截图：一行一卡、标题被改动数和状态字挤断）：一组一张卡、未运行会话入口在卡内。
   { name: "qa-m-list-grouped", page: "mobile", scene: "mobile-list-grouped", size: PHONE, sel: ".chat-sidebar-group", langs: ["zh", "en"] },
+  // 进行中列表分「工作区」「会话」两节（有虚拟工作区时）：节标题带收起整节、全部折叠、筛选三个钮；
+  // 手指碰过工作区组头后（触屏留下 :hover）组头右侧出「新建会话 / 全部完成」。2026-12-07 用户真机截图说这一页按钮小，
+  // 之前没有这个场景，量测一直没覆盖到。
+  { name: "qa-m-list-sections", page: "mobile", scene: "mobile-list-grouped", params: "ws=dup", size: PHONE, sel: ".chat-sidebar-list-section", langs: ["zh", "en"] },
+  { name: "qa-m-list-sections-touched", page: "mobile", scene: "mobile-list-grouped", params: "ws=dup", size: PHONE, sel: ".chat-workspace-head.has-actions", steps: [["hover", ".chat-workspace-head.has-actions >> nth=0"], ["tick", 300]], langs: ["zh"] },
   // 不分组长列表：首屏 + 滚到底（滚得动、最后一张卡完整）。
   { name: "qa-m-list-flat-long", page: "mobile", scene: "mobile-list-flat-long", size: PHONE, sel: ".remote-session-list", langs: ["zh"] },
   { name: "qa-m-list-flat-long-end", page: "mobile", scene: "mobile-list-flat-long", size: PHONE, sel: ".remote-session-list", langs: ["zh"], themes: ["light"], steps: [["eval", "document.querySelector('.remote-session-list .chat-sidebar-list').scrollTop = 99999"], ["tick", 200]] },

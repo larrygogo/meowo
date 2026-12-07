@@ -2122,3 +2122,32 @@ body.remote-ui .chat-annotator-notes input { height: 40px; font-size: 16px; }
   body.remote-ui .chat-bar .chat-title-menu > .chat-title-btn::after { left: -12px; }
 
 }
+
+/* ── 会话列表的小图标钮放大（2026-12-07 用户真机截图：「还是有很多按钮很小，特别是这个页面」）──
+   上一轮只补了看不见的热区，图标本身仍是 12~14px，看着就小，也让人不敢点。照 iOS 列表和导航栏的做法：
+   图标 20px（Icon 的尺寸写在行内 style 里、线宽按它反算，CSS 改不动，所以在组件里按 remoteUi() 传 20），
+   按钮本身就是 44px 的透明方块，不加底色（36px 实心圆钮在每个组头重复两次太重，比过三版：
+   agents/r2/variants）。只管手机列表页（.remote-session-list），桌面和 iPad 侧栏不动。 */
+/* 「工作区」「会话」小节标题：一行 44 高，标题和箭头跟着放大一档；右侧的全部折叠 / 筛选做成 44×44 并排，
+   热区就是按钮本身（原来 24px 钮各自外扩，两钮互抢 27/81）。
+   右侧图标排成两条竖线（2026-12-07 用户：「没对齐」）：右列对卡片里的 ⋯（中心离屏幕右缘 37），左列再往左 44。
+   页面标题旁、小节标题、工作区组头三处都按这两条线摆；左边小节箭头对下面的文件夹图标和状态点（中心 39）。 */
+body.remote-ui .remote-session-list .chat-sidebar-list-section { min-height: 44px; gap: 0; margin-right: -4px; }
+body.remote-ui .remote-session-list .chat-sidebar-section-label { min-height: 44px; }
+body.remote-ui .remote-session-list .chat-sidebar-section-title { font-size: 14px; }
+body.remote-ui .remote-session-list .chat-sidebar-list-section :is(.chat-sidebar-section-btn, .chat-sidebar-filter) { width: 44px; height: 44px; }
+body.remote-ui .remote-session-list .chat-sidebar-list-section :is(.chat-sidebar-section-btn, .chat-sidebar-filter)::after { inset: 0; }
+/* 工作区组头的「新建会话 / 全部标记完成」：桌面是悬停才出，手机没有悬停，只有手指碰过组头后才冒出来（iOS 的
+   :hover 残留），用户根本不知道有。手机上常驻；按钮 44×44、图标 20，组名给两颗按钮让出位置。 */
+body.remote-ui .remote-session-list .chat-workspace-actions { opacity: 1; pointer-events: auto; gap: 0; right: -1px; }
+body.remote-ui .remote-session-list-actions { margin-right: -1px; }
+body.remote-ui .remote-session-list .chat-sidebar-section-chev { margin-left: 3px; }
+body.remote-ui .remote-session-list .chat-workspace-action { width: 44px; height: 44px; color: var(--cc-text-dim); }
+body.remote-ui .remote-session-list .chat-workspace-action::after { inset: 0; }
+body.remote-ui .remote-session-list .chat-workspace-head.has-actions > .chat-sidebar-group-head { padding-right: 96px; }
+body.remote-ui .remote-session-list .chat-workspace-head.has-actions:has(.chat-workspace-actions > :only-child) > .chat-sidebar-group-head { padding-right: 52px; }
+/* 「工作区」页签：顶上「新建工作区…」一行 32 高补到 44（每行右侧 ⋯ 的 20px 图标在 WorkspaceDirectory 里传）。 */
+body.remote-ui .remote-session-list .chat-ws-add { min-height: 44px; }
+/* 「工作区」页签和「进行中」页签用同两条竖线：左侧图标中心 39、右侧 ⋯ 中心 338（离右缘 37），切页签时图标不左右跳。 */
+body.remote-ui .remote-session-list :is(.chat-ws-add, .chat-ws-dir) { padding-left: 15px; }
+body.remote-ui .remote-session-list .chat-ws-dir-act { right: 11px; }

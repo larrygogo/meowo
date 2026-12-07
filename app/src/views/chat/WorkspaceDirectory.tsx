@@ -101,6 +101,8 @@ export function useWorkspaceMenu(
 }
 
 const MORE = <Icon glyph={icMore} size={14} />;
+// 手机「工作区」页签每行的 ⋯ 是工作区菜单的唯一入口，放到 20（2026-12-07 用户真机截图说按钮小）。
+const MORE_TOUCH = <Icon glyph={icMore} size={20} />;
 
 function WorkspaceRow({ cwd, label, pinned, onFilter, onHide, onPinChange }: {
   cwd: string;
@@ -136,7 +138,7 @@ function WorkspaceRow({ cwd, label, pinned, onFilter, onHide, onPinChange }: {
       {/* 页签只列 Meowo 里建的工作区（D10）：副标题是文件夹数，挂了哪些文件夹进 tip。 */}
       {virtual && <div className="chat-ws-dir-sub" data-tip={virtual.dirs.map((d) => d.path).join("\n")}>{t.chat.wsFolderCount(virtual.dirs.length)}</div>}
       {/* 「⋯」：点它不触发整行的新建会话。 */}
-      <div className="chat-ws-dir-act">{menu.render(MORE)}</div>
+      <div className="chat-ws-dir-act">{menu.render(remoteUi() ? MORE_TOUCH : MORE)}</div>
     </div>
   );
 }
