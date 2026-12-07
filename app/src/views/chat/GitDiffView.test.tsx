@@ -4,7 +4,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { invoke } from "@tauri-apps/api/core";
 import type { GitDiffSummaryDto, RepoChangesDto } from "../../api";
 import type { ReviewComment } from "./diffComments";
-import { ChangesView, FilesView, GitDiffView, PathMentionContext } from "./GitDiffView";
+import { ChangesView, FilesView, PathMentionContext } from "./GitDiffView";
+import { LegacyRemotePanel as GitDiffView } from "../../features/sidePanel/testing";
 import { markRemoteUi } from "../../remoteMode";
 import type { WorkspaceFileClient } from "../../features/workspace/fileClient";
 

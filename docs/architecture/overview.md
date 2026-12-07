@@ -121,6 +121,12 @@ React 18 + Vite + TypeScript，无全局状态库（刻意，见 refactor-roadma
 - **Workspace 文件边界**：`features/workspace/fileClient.ts` 是功能组件的唯一文件传输入口，
   `fileRoots.tsx` 统一实体目录与相关仓库切换；桌面和远程 FilesView 都带原始 `sessionCwd`，
   由后端授权实际读取根，前端不按 Git 与否复制文件树。
+- **会话「更改」数据层**：`features/changes/useSessionChanges` 持有 git 摘要、多仓库清单、选中仓库、
+  按会话缓存与轮询；`useReviewComments` 持有行评论；`sessionActivity` 从对话记录算碰过的文件与命令。
+  ChatWindow 只调用它们，标题栏、欢迎面板、命令面板与右侧面板读同一份。
+- **右侧面板**：`features/sidePanel/model.ts` 的 `SessionPanelModel` 是面板唯一的会话数据入口；
+  `tabs.tsx` 的 `FilesTab` / `ChangesTab` 是桌面 `SidePanel` 与手机 `RemotePanel` 共用的页签内容，
+  `usePanelEsc` 是共用的 Esc 收起。外壳只管页签栏、布局与宽度，新增页签内容写在 tabs 里，不在两端各写一份。
 
 ## 测试与 CI 守卫（架构的可执行形式）
 

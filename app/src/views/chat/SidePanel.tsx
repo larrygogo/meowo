@@ -1,15 +1,10 @@
-import { memo, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import type { BrowserPaneInfo, GitDiffSummaryDto, RepoChangesDto, ShellTerminalInfo } from "../../api";
-import { pushEscLayer } from "../../escLayers";
+import { memo, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import type { BrowserPaneInfo, ShellTerminalInfo } from "../../api";
 import { useT } from "../../i18n";
 import { BrowserPane } from "./BrowserPane";
 import { LeadPanelTab, type LeadTaskState } from "./LeadPanel";
-import type { ReviewComment } from "./diffComments";
-import { singleRepo } from "./diffShared";
-import { LazyFilesView as FilesView } from "./lazyDiff";
-import { PathMenu, PathMentionContext, type PathMenuItem } from "./pathMenu";
-import { PanelPromptContext } from "./panelPrompt";
-import { SourceControl, type ScmReveal } from "./SourceControl";
+import { PathMenu, type PathMenuItem } from "./pathMenu";
+import type { ScmReveal } from "./SourceControl";
 import { filesTarget, locateChange } from "./panelReveal";
 
 const sameDir = (a: string, b: string) => a.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() === b.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
@@ -20,39 +15,20 @@ import { tabTitle, type PanelActions } from "./usePanel";
 import { Icon } from "../../icons/Icon";
 import { icCollapse, icExpand, icSidebarRight } from "../../icons/glyphs.chat";
 import { icChevronDown, icClose, icPlus } from "../../icons/glyphs";
-import { useWorkspaceFileRoots, WorkspaceFileRootTabs } from "../../features/workspace/fileRoots";
+import { changeReposOf, hasChanges, type SessionPanelModel } from "../../features/sidePanel/model";
+import { ChangesTab, FilesTab, SessionPanelProviders, useSessionFileRoots } from "../../features/sidePanel/tabs";
+import { usePanelEsc } from "../../features/sidePanel/usePanelEsc";
 
 const CLOSE_ICON = <Icon glyph={icClose} size={12} />;
 
 type Props = {
+  /** 会话数据与动作（features/sidePanel/model）；桌面与手机面板共用同一个对象。 */
+  model: SessionPanelModel;
   state: PanelState;
   actions: PanelActions;
   shells: ReadonlyMap<number, ShellTerminalInfo>;
   panes: ReadonlyMap<number, BrowserPaneInfo>;
-  cwd: string;
-  summary: GitDiffSummaryDto | null;
-  /** 多仓库「更改」（见 SourceControl）；null = 还没拉到，按 summary 单仓库显示。 */
-  repos?: readonly RepoChangesDto[] | null;
   width: number;
-  comments: readonly ReviewComment[];
-  onAddComment: (comment: Omit<ReviewComment, "id" | "dir">, dir: string) => void;
-  onRemoveComment: (id: string) => void;
-  touchedPaths: readonly string[];
-  turnTouchedPaths: readonly string[];
-  browserSuggestions: readonly string[];
-  /** 文件/改动的路径菜单里「添加到对话」：把相对路径插进输入框。 */
-  onMention?: (rel: string) => void;
-  /** 「更改」面板失败提示里的「交给 agent」：把一句现成的话放进输入框（panelPrompt.ts）。 */
-  onInsertPrompt?: (text: string) => void;
-  /** 「更改」「文件」共用的选中仓库（会话开在主目录、改动在 worktree 里时两边一起切过去，用户要求 2026-11-09）。 */
-  selectedRoot: string | null;
-  onSelectRoot: (root: string) => void;
-  /** git 写操作之后立刻重拉清单。 */
-  onChanged: () => void;
-  /** 会话 id：PR 合并后提示清理它的 worktree（见 ForgeBar）。 */
-  sessionId?: number | null;
-  /** 这个会话的 Lead 任务（对话窗取一次，和停靠区共用）。不给 = 没接 Lead，「+」菜单也不列。 */
-  lead?: LeadTaskState | null;
 };
 
 const NO_LEAD: LeadTaskState = { task: null, refresh: () => {}, failure: null };
@@ -64,23 +40,23 @@ const NO_LEAD: LeadTaskState = { task: null, refresh: () => {}, failure: null };
  * 收起只是 display:none，页签内容都不卸载：终端屏幕、文件树展开、diff 缓存再展开原样回来。
  */
 export const SidePanel = memo(function SidePanel(props: Props) {
-  const { state, actions, shells, panes, cwd, summary, width } = props;
+  const { model, state, actions, shells, panes, width } = props;
+  const { cwd, summary } = model;
   const t = useT();
   const collapsed = !state.visible;
   const active = state.tabs.find((tab) => tab.key === state.active) ?? null;
-  const isRepo = !!summary?.isRepo || (props.repos?.length ?? 0) > 0;
-  // 评论框开着时 Esc 只关评论框（同 GitDiffView）。
-  const escOverrideRef = useRef<(() => void) | null>(null);
+  const isRepo = hasChanges(model);
+  // 评论框开着时 Esc 只关评论框；其余让位规则见 usePanelEsc（与手机面板同一份）。
+  const escOverrideRef = usePanelEsc(collapsed, actions.hide);
 
-  // 「更改」用的仓库清单：多仓库清单没到时按单仓库摘要显示（与下面渲染 SourceControl 同一份）。
-  const changeRepos = props.repos && props.repos.length > 0 ? props.repos : summary?.isRepo ? singleRepo(cwd, summary) : null;
+  const changeRepos = changeReposOf(model);
   // 文件目录由 Workspace 功能统一解释：虚拟工作区默认打开第一个实体目录，非 Git 与 Git 使用同一套切换。
-  const extraRoots = (props.repos ?? []).map((repo) => ({ path: repo.root, name: repo.name, isCwdRepo: repo.isCwdRepo }));
-  const { root: filesRoot, roots: fileRoots } = useWorkspaceFileRoots(cwd, props.selectedRoot, extraRoots);
+  const files = useSessionFileRoots(model);
+  const filesRoot = files.root;
 
   // 对话里点过来的定位请求（panelReveal.ts）。交给对应的页签处理；处理不了的在这里收尾，不留着以后乱跳。
   const reveal = state.reveal ?? null;
-  const revealFiles = reveal?.tab === "files" && active?.type === "files" ? filesTarget(reveal.path, cwd, props.repos ?? []) : null;
+  const revealFiles = reveal?.tab === "files" && active?.type === "files" ? filesTarget(reveal.path, cwd, model.repos ?? []) : null;
   const notRepo = !changeRepos && summary !== null && !summary.isRepo;
   useEffect(() => {
     if (!reveal) return;
@@ -89,7 +65,7 @@ export const SidePanel = memo(function SidePanel(props: Props) {
     if (reveal.tab === "files") {
       if (!revealFiles) actions.consumeReveal(reveal.nonce);
       // 文件在另一个仓库（worktree）里：先把「文件」切到那个仓库，换好根目录后 FilesView 再打开它。
-      else if (!sameDir(revealFiles.root, filesRoot)) props.onSelectRoot(revealFiles.root);
+      else if (!sameDir(revealFiles.root, filesRoot)) model.onSelectRoot(revealFiles.root);
       return;
     }
     // 会话目录不是 git 仓库、也没有别的仓库可列：「更改」页本身就写着「不在 git 仓库中」，没有 diff 可看，
@@ -104,31 +80,9 @@ export const SidePanel = memo(function SidePanel(props: Props) {
     ? {
       nonce: reveal.nonce,
       target: locateChange(changeRepos, reveal.path),
-      openInFiles: filesTarget(reveal.path, cwd, props.repos ?? []) ? () => actions.revealFile(reveal.path) : null,
+      openInFiles: filesTarget(reveal.path, cwd, model.repos ?? []) ? () => actions.revealFile(reveal.path) : null,
     }
     : null;
-
-  // Esc 收起面板。挂捕获段：对话窗有「Esc = 拒绝审批」的全局监听，焦点又可能在输入框里。
-  // 这些情况让给别人：终端（vim、less 要 Esc）、地址栏（撤销输入）、面板里的菜单、页内弹层。
-  useEffect(() => {
-    if (collapsed) return;
-    const popLayer = pushEscLayer();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest(".shell-term, .browser-pane-url")) return;
-      if (document.querySelector(".chat-modal-overlay, .chat-lightbox, .chat-view.is-zoomed, .chat-sheet")) return;
-      if (document.querySelector('.chat-diff-panel [role="menu"]')) return;
-      event.stopPropagation();
-      if (escOverrideRef.current) escOverrideRef.current();
-      else actions.hide();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      popLayer();
-      window.removeEventListener("keydown", onKey, true);
-    };
-  }, [collapsed, actions]);
 
   const [overflowing, setOverflowing] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number; items: (PathMenuItem | "sep")[] } | null>(null);
@@ -141,7 +95,7 @@ export const SidePanel = memo(function SidePanel(props: Props) {
     items.push({ key: "term", label: t.chat.shellNew, icon: ICONS.term, hint: mod(PANEL_SHORTCUTS.term), onSelect: actions.newTerminal });
     if (!open.has("files")) items.push({ key: "files", label: t.chat.filesTab, icon: ICONS.files, hint: mod(PANEL_SHORTCUTS.files), onSelect: actions.openFiles });
     // Lead 只在这个会话确实有任务时列：没任务的会话开出来只有一句「没有任务」。
-    if (props.lead?.task && !open.has("lead")) items.push({ key: "lead", label: t.chat.leadEntry, icon: ICONS.lead, onSelect: actions.openLead });
+    if (model.lead?.task && !open.has("lead")) items.push({ key: "lead", label: t.chat.leadEntry, icon: ICONS.lead, onSelect: actions.openLead });
     return items;
   };
   const tabMenu = (tab: PanelTab, x: number, y: number) => {
@@ -265,47 +219,36 @@ export const SidePanel = memo(function SidePanel(props: Props) {
         if (tab.type === "browser") {
           const info = tab.paneId !== null ? panes.get(tab.paneId) : undefined;
           return info
-            ? <BrowserPane key={tab.key} info={info} visible={visible} suggestions={props.browserSuggestions} />
+            ? <BrowserPane key={tab.key} info={info} visible={visible} suggestions={model.browserSuggestions} />
             : visible ? <div key={tab.key} className="side-panel-pending" /> : null;
         }
         return null;
       })}
-      <PathMentionContext.Provider value={props.onMention ?? null}>
-      <PanelPromptContext.Provider value={props.onInsertPrompt ?? null}>
+      <SessionPanelProviders model={model}>
       {active?.type === "diff" && (changeRepos
         ? (
-          <SourceControl
-            key={cwd}
-            cwd={cwd}
+          <ChangesTab
+            model={model}
             repos={changeRepos}
-            selectedRoot={props.selectedRoot}
-            onSelectRoot={props.onSelectRoot}
-            onChanged={props.onChanged}
-            comments={props.comments}
-            touchedPaths={props.touchedPaths}
-            turnTouchedPaths={props.turnTouchedPaths}
-            onAddComment={props.onAddComment}
-            onRemoveComment={props.onRemoveComment}
             escOverrideRef={escOverrideRef}
             live={!collapsed}
-            sessionId={props.sessionId ?? null}
             visible={!collapsed}
             reveal={scmReveal}
             onRevealed={actions.consumeReveal}
           />
         )
         : <p className="side-panel-empty">{t.chat.diffNoRepo}</p>)}
-      {active?.type === "lead" && !collapsed && <LeadPanelTab cwd={cwd} lead={props.lead ?? NO_LEAD} />}
+      {active?.type === "lead" && !collapsed && <LeadPanelTab cwd={cwd} lead={model.lead ?? NO_LEAD} />}
       {active?.type === "files" && (
-        <>
-          <WorkspaceFileRootTabs root={filesRoot} roots={fileRoots} onSelect={props.onSelectRoot} />
-          <FilesView key={filesRoot} cwd={filesRoot} sessionCwd={cwd} live={!collapsed}
-            reveal={reveal && revealFiles && sameDir(revealFiles.root, filesRoot) ? { rel: revealFiles.rel, nonce: reveal.nonce, line: reveal.line ?? null } : null}
-            onRevealed={actions.consumeReveal} />
-        </>
+        <FilesTab
+          model={model}
+          files={files}
+          live={!collapsed}
+          reveal={reveal && revealFiles && sameDir(revealFiles.root, filesRoot) ? { rel: revealFiles.rel, nonce: reveal.nonce, line: reveal.line ?? null } : null}
+          onRevealed={actions.consumeReveal}
+        />
       )}
-      </PanelPromptContext.Provider>
-      </PathMentionContext.Provider>
+      </SessionPanelProviders>
     </aside>
   );
 });

@@ -22,8 +22,8 @@ vi.mock("./ManagedTerminal", () => ({
 }));
 // 这里只验顶栏入口到受控页签的接线；文件树/diff 内容由 GitDiffView 的组件测试覆盖，
 // 不把懒加载 chunk 的时序变成全量测试的不稳定因素。
-vi.mock("./chat/GitDiffView", () => ({
-  GitDiffView: ({ activeTab }: { activeTab: "changes" | "files" }) => activeTab === "files"
+vi.mock("../features/sidePanel/RemotePanel", () => ({
+  RemotePanel: ({ activeTab }: { activeTab: "changes" | "files" }) => activeTab === "files"
     ? <input placeholder="搜索文件名或内容…" />
     : <div>工作区没有改动</div>,
 }));

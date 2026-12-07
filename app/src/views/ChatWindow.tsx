@@ -9,7 +9,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { folderName, pathKey, unquotePath } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
 import { appConfirm } from "../confirm";
-import { continueInChat, continueInOrigin, continueInTerminal, forkChatSession, forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getGitChangesOverview, getGitDiffSummary, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type GitDiffSummaryDto, type RepoChangesDto, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
+import { continueInChat, continueInOrigin, continueInTerminal, forkChatSession, forkSession, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, confirmStopSession, dismissInteractiveQuestion, getChatHistory, getLiveSessionsPage, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, renameSession as renameSessionCmd, savePastedAttachment, sessionLaunchSelections, setArchived as setArchivedCmd, historyTone, historyTurnTone, liveSessionTone, startManagedTerminal, copySessionToProvider, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
 import { hasEscLayers } from "../escLayers";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useVisibleInterval } from "../hooks/useVisibleInterval";
@@ -30,7 +30,7 @@ import { useMediaQuery } from "./chat/useMediaQuery";
 import { formatBackendError } from "../i18n/errors";
 import { useShowWhenReady } from "../useShowWhenReady";
 import { reduceChatEvents } from "../chat/reducer";
-import { journalCalls, journalConversationLines, journalRecentTexts, journalShowsAnything, journalTurnCalls } from "./chatsession/journalFacts";
+import { journalCalls, journalConversationLines, journalRecentTexts, journalShowsAnything } from "./chatsession/journalFacts";
 import { useJournal } from "./chatsession/useJournal";
 import { ApprovalCard, type ApprovalFold } from "./chat/ApprovalCard";
 import { ApprovalRequestCard } from "./chat/ApprovalRequestCard";
@@ -106,8 +106,12 @@ import { ChatSessionPage, type ChatPageDraft } from "./chatsession/ChatSessionPa
 import type { JournalItem } from "../generated/contracts/JournalItem";
 import { UserMessageNav } from "./chat/UserMessageNav";
 import { TranscriptSearch } from "./chat/TranscriptSearch";
-import { formatReviewComments, type ReviewComment } from "./chat/diffComments";
-import { changedFileCount, sessionTouchedPaths, touchedPathsOfCalls } from "./chat/gitDiff";
+import { formatReviewComments } from "./chat/diffComments";
+import { useSessionActivity } from "../features/changes/sessionActivity";
+import { useSessionChanges } from "../features/changes/useSessionChanges";
+import { useReviewComments } from "../features/changes/useReviewComments";
+import { useSessionPanelModel } from "../features/sidePanel/model";
+import { changedFileCount } from "./chat/gitDiff";
 import { setPanelLinkHandler } from "./chat/panelLinks";
 import { setPreviewSession } from "./chat/phonePreview";
 import { absolutePath, filesTarget, RevealChangeContext, RevealFileContext, type RevealFile } from "./chat/panelReveal";
@@ -133,7 +137,7 @@ const ManagedTerminal = lazy(() => import("./ManagedTerminal").then((m) => ({ de
 // minified / 43KB brotli，见 chat/FileMarkdown.tsx），远程 UI 只在点开改动列表时才用到。
 // 静态 import 时这 43KB 白白压在手机首屏 chunk 里——那是首屏 brotli 体积的四分之一。
 // 桌面端下方 effect 预取，点开无感；手机端点开时现取。
-const GitDiffView = lazy(() => import("./chat/GitDiffView").then((m) => ({ default: m.GitDiffView })));
+const RemotePanel = lazy(() => import("../features/sidePanel/RemotePanel").then((m) => ({ default: m.RemotePanel })));
 const SidePanel = lazy(() => import("./chat/SidePanel").then((m) => ({ default: m.SidePanel })));
 const SettingsPage = lazy(() => import("./About").then((m) => ({ default: m.SettingsPage })));
 import { WindowControls } from "./WindowControls";
@@ -203,8 +207,6 @@ function initialSessionId(): number {
 
 /** 列表不属于当前会话时渲染的空表（固定引用，免得下游 memo 每轮失效）。 */
 const NO_ITEMS: ChatItem[] = [];
-const NO_REVIEW_COMMENTS: readonly ReviewComment[] = [];
-const NO_TOUCHED_PATHS: readonly string[] = [];
 const NO_URLS: readonly string[] = [];
 const SESSION_INFO_KEY = "meowo-session-info";
 const SESSION_INFO_WIDE_QUERY = "(min-width: 1100px)";
@@ -1154,9 +1156,6 @@ export function ChatWindow() {
   // 读一个不存在的目录只会拿到报错或空壳。标题、会话信息照常用 cwd 显示它原来在哪。
   const liveCwd = dirGone ? null : cwd;
   const folderOpeners = useFolderOpeners(liveCwd ?? "", setSendError).options;
-  // 「文件」入口有 cwd 即可用；「改动」入口仅当后端确认 cwd 是 git 仓库时出现。
-  // 两个入口共用同一停靠面板，activeTab 保证面板不卸载时也能直达对应页签。
-  const [gitSummary, setGitSummary] = useState<GitDiffSummaryDto | null>(null);
   // 右侧面板：改动、文件、终端、浏览器同一排页签，按会话各存一份（照 Kimi Code，
   // 模型见 chat/panelTabs.ts，状态与动作见 chat/usePanel.ts）。
   // 会话已结束（库里 ended 且进程不在了）：面板不再补开它旧的终端和浏览器。
@@ -1202,9 +1201,8 @@ export function ChatWindow() {
   // 面板快捷键（照 Kimi Code）：Ctrl+Shift+B 开合面板，Ctrl+Shift+G 改动，Ctrl+Shift+E 文件
   // （正在看就收起），Ctrl+T 新浏览器，Ctrl+` 面板终端，Ctrl+W 关当前页签，Ctrl+(Shift+)Tab 切换。
   // 焦点在终端里时这些键 xterm 自己吃掉（Ctrl+W 是删词、Ctrl+T 是换字），只有 Ctrl+` 被放行。
+  // 在下面 useSessionChanges 之后按 effectiveSummary 每帧更新。
   const isRepoRef = useRef(false);
-  const effectiveSummaryRef = useRef<GitDiffSummaryDto | null>(null);
-  isRepoRef.current = !!effectiveSummaryRef.current?.isRepo;
   const panelStateRef = useRef(panelState);
   panelStateRef.current = panelState;
   useEffect(() => {
@@ -1229,38 +1227,11 @@ export function ChatWindow() {
     return () => window.removeEventListener("keydown", onKey);
   }, [panelActions]);
   const diffCwd = liveCwd;
-  // 改动面板里写的行评论,按会话分开攒着:切去别的会话再回来还在,点「插入输入框」
-  // 才拼成一段文字交给用户自己发(发之前还能再改几句)。
-  const [reviewComments, setReviewComments] = useState<ReadonlyMap<number, readonly ReviewComment[]>>(new Map());
-  const sessionReviewComments = reviewComments.get(sessionId) ?? NO_REVIEW_COMMENTS;
-  const setSessionReviewComments = useCallback((update: (list: readonly ReviewComment[]) => readonly ReviewComment[]) => {
-    setReviewComments((prev) => {
-      const next = new Map(prev);
-      const list = update(prev.get(sessionId) ?? NO_REVIEW_COMMENTS);
-      if (list.length > 0) next.set(sessionId, list);
-      else next.delete(sessionId);
-      return next;
-    });
-  }, [sessionId]);
-  // dir：评论所在仓库的根（多仓库「更改」里别的仓库 / worktree 的评论记在它自己下面，插入输入框时
-  // formatReviewComments 才会拼成绝对路径；记成会话目录的话 agent 会去会话目录下找这个相对路径）。
-  const addReviewComment = useCallback((comment: Omit<ReviewComment, "id" | "dir">, dir?: string) => {
-    const at = dir ?? diffCwd;
-    if (!at) return;
-    const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    setSessionReviewComments((list) => [...list, { ...comment, id, dir: at }]);
-  }, [diffCwd, setSessionReviewComments]);
-  const removeReviewComment = useCallback((id: string) => {
-    setSessionReviewComments((list) => list.filter((comment) => comment.id !== id));
-  }, [setSessionReviewComments]);
-  // 「只看本会话改的」的依据。items 每轮轮询都换新引用,用拼接键稳住,别让 memo 的
-  // GitDiffView 跟着每帧重渲染。只算已加载的这段时间线:很早以前改过、还没翻到的
-  // 那部分历史不在里面。
-  const touchedKey = useMemo(
-    () => (journalSteps ? touchedPathsOfCalls(journalSteps.map((step) => step.call), cwd) : sessionTouchedPaths(items, cwd)).join("\0"),
-    [journalSteps, items, cwd],
-  );
-  const touchedPaths = useMemo(() => (touchedKey ? touchedKey.split("\0") : NO_TOUCHED_PATHS), [touchedKey]);
+  // 改动面板的行评论（按会话攒着，见 features/changes/useReviewComments）。
+  const reviewComments = useReviewComments(sessionId, diffCwd);
+  const sessionReviewComments = reviewComments.list;
+  // 「只看本会话 / 本轮改的」与多仓库识别的依据（见 features/changes/sessionActivity）。
+  const { touchedPaths, turnTouchedPaths, touchedKey, commandsKey } = useSessionActivity(journalSteps, journalList, items, cwd);
   // 浏览器起始页的建议地址：最近 200 条里出现过的本机地址。拼成字符串当键，
   // 每轮轮询 items 换新引用时不让面板跟着重渲染。
   const browserSuggestionKey = useMemo(() => {
@@ -1272,24 +1243,14 @@ export function ChatWindow() {
     return localUrlsIn(texts).join("\n");
   }, [journalList, items]);
   const browserSuggestions = useMemo(() => (browserSuggestionKey ? browserSuggestionKey.split("\n") : NO_URLS), [browserSuggestionKey]);
-  // 「本轮」= 最后一条用户消息之后（对照 Kimi 的「本轮改动」）：跑着时是当前这轮，停下后是
-  // 刚答完的那轮。回答「它刚才改了什么」，不必在整个会话的改动里自己挑。
-  const turnTouchedKey = useMemo(() => {
-    if (journalList) return touchedPathsOfCalls(journalTurnCalls(journalList).map((step) => step.call), cwd).join("\0");
-    let start = items.length;
-    while (start > 0 && items[start - 1].type !== "user_text") start -= 1;
-    return sessionTouchedPaths(items.slice(start), cwd).join("\0");
-  }, [journalList, items, cwd]);
-  const turnTouchedPaths = useMemo(() => (turnTouchedKey ? turnTouchedKey.split("\0") : NO_TOUCHED_PATHS), [turnTouchedKey]);
   // 会话可访问的目录（审批卡的范围标签用）。memo 稳住引用，审批卡不必每帧重算。
   const diffDirs = useMemo(() => (cwd ? [cwd] : []), [cwd]);
-  // 多仓库「更改」（用户要求 2026-11-09）：会话改过的文件可能在别的仓库 / 新开的 worktree 里，
-  // 工作目录也可能是父目录。面板可见时拉一次、「更改」开着时随 5 秒轮询一起刷新；内容没变不换对象。
-  const [repoChanges, setRepoChanges] = useState<RepoChangesDto[] | null>(null);
-  const diffCwdRef = useRef(diffCwd);
-  diffCwdRef.current = diffCwd;
-  // 「更改」「文件」共用的选中仓库（SourceControl）。
-  const [scmRoot, setScmRoot] = useState<string | null>(null);
+  // 「更改」的数据层：git 摘要、多仓库清单、选中仓库、轮询（见 features/changes/useSessionChanges）。
+  // 「更改」「文件」共用选中仓库；标题栏、欢迎面板、命令面板都读这一份。
+  const diffTabShown = panelState.visible && panelState.tabs.some((tab) => tab.key === panelState.active && tab.type === "diff");
+  const changes = useSessionChanges({ sessionId, cwd: diffCwd, touchedKey, commandsKey, panelVisible: panelState.visible, diffTabShown });
+  const { summary: gitSummary, effectiveSummary, repos: repoChanges, selectedRoot: scmRoot, selectRoot: setScmRoot, refresh: refreshChanges } = changes;
+  isRepoRef.current = !!effectiveSummary?.isRepo;
   // 对话里点了回复、读取/搜索行上的文件路径（panelReveal.ts 的 RevealFileContext）：在面板「文件」里打开，
   // 有行号就定位。面板浏览不到的位置（会话目录和「更改」列出的仓库之外）退回在文件夹中选中，同行内代码路径。
   // 手机远程页没有右侧面板，不提供，路径保持纯文字。
@@ -1304,154 +1265,6 @@ export function ChatWindow() {
       },
     };
   }, [panelActions, cwd, repoChanges]);
-  const scmRootRef = useRef(scmRoot);
-  scmRootRef.current = scmRoot;
-  // 认出过的仓库 / worktree 粘住：命令和编辑记录会随翻页滑出加载窗口，滑出去就又认不出来，
-  // 列表里的 worktree 忽隐忽现。按会话记着，下次拉清单时当作「碰过的路径」一并交给后端。
-  const usedRootsRef = useRef<Set<string>>(new Set());
-  // 换会话不能露出上一个会话的仓库分组（同一个工作目录的两个会话改的仓库不同）。但一律清空会让「更改」页
-  // 每次切会话都先空一下再画回来（2026-11-18 用户：「每次切换会话，更改页都会闪烁一次」）。按会话记住上一次
-  // 的清单：切回来先显示它自己的旧结果，后台照常刷新、内容没变不重画；没来过的会话才从空开始。
-  const changesKey = `${sessionId}\u0000${diffCwd ?? ""}`;
-  const changesStateKeyRef = useRef(changesKey);
-  const changesCacheRef = useRef(new Map<string, { repos: RepoChangesDto[] | null; scmRoot: string | null; usedRoots: Set<string> }>());
-  useEffect(() => {
-    // 只记「属于当前会话」的状态：换会话那一帧状态还是上一个会话的，不能记到新会话名下。
-    if (changesStateKeyRef.current !== changesKey) return;
-    const cache = changesCacheRef.current;
-    cache.delete(changesKey);
-    cache.set(changesKey, { repos: repoChanges, scmRoot, usedRoots: usedRootsRef.current });
-    // 只留最近 20 个会话，长时间不关窗口也不涨内存。
-    while (cache.size > 20) cache.delete(cache.keys().next().value as string);
-  }, [changesKey, repoChanges, scmRoot]);
-  useEffect(() => {
-    const cached = changesCacheRef.current.get(changesKey);
-    changesStateKeyRef.current = changesKey;
-    setRepoChanges(cached?.repos ?? null);
-    setScmRoot(cached?.scmRoot ?? null);
-    usedRootsRef.current = cached ? new Set(cached.usedRoots) : new Set();
-  }, [changesKey]);
-  // 会话最近的命令文本（用户要求 2026-11-09）：agent 常 cd 进 worktree 用命令干活，编辑工具一次没碰过，
-  // 只认编辑记录就看不到这个 worktree。后端按命令里出现的路径认（绝对 / 相对 / Git Bash 写法）。
-  const commandsKey = useMemo(() => {
-    const out: string[] = [];
-    if (journalSteps) {
-      for (let i = journalSteps.length - 1; i >= 0 && out.length < 300; i--) {
-        const detail = journalSteps[i].call.detail;
-        if (detail?.kind === "command" && detail.command) out.push(detail.command.slice(0, 4096));
-      }
-      return out.reverse().join("\u0001");
-    }
-    for (let i = items.length - 1; i >= 0 && out.length < 300; i--) {
-      const item = items[i];
-      if (item.type === "tool_use" && item.detail?.kind === "command" && item.detail.command) out.push(item.detail.command.slice(0, 4096));
-    }
-    return out.reverse().join("\u0001");
-  }, [journalSteps, items]);
-  // 上一轮还没回来就不发下一轮：仓库多时一轮可能超过 5 秒，不拦会越积越多（做空复现）。
-  // 在途时又要拉（会话又改了文件、面板刚打开）：记一笔，这一轮回来后用最新参数补拉一次。只挡不记
-  // 的话，被取消的那轮结果作废、新的又被挡掉，就再也不拉了（做空复现：入口因此又消失）。
-  const repoChangesInflightRef = useRef(false);
-  const repoChangesAgainRef = useRef(false);
-  const loadRepoChangesRef = useRef<(cancelled: () => boolean) => void>(() => {});
-  const loadRepoChanges = useCallback((cancelled: () => boolean) => {
-    if (!diffCwd) return;
-    if (repoChangesInflightRef.current) { repoChangesAgainRef.current = true; return; }
-    repoChangesInflightRef.current = true;
-    const forCwd = diffCwd;
-    // 粘住的仓库排最前：后端最多查 MAX_ROOT_LOOKUPS 个不同目录，排在编辑过的文件后面会被截掉（做空）。
-    const touched = [...usedRootsRef.current, ...(touchedKey ? touchedKey.split("\0") : [])];
-    getGitChangesOverview(diffCwd, touched, commandsKey ? commandsKey.split("\u0001") : [], scmRootRef.current ?? "")
-      .then((result) => {
-        if (forCwd === diffCwdRef.current) for (const repo of result) if (!repo.isCwdRepo) usedRootsRef.current.add(repo.root);
-        // 被取消的只要还是同一个会话目录就照收：只是参数旧了一点，下面会补拉新的。
-        if ((!cancelled() || forCwd === diffCwdRef.current)) setRepoChanges((prev) => (JSON.stringify(prev) === JSON.stringify(result) ? prev : result));
-      })
-      .catch(() => {})
-      .finally(() => {
-        repoChangesInflightRef.current = false;
-        if (repoChangesAgainRef.current) {
-          repoChangesAgainRef.current = false;
-          loadRepoChangesRef.current(() => forCwd !== diffCwdRef.current);
-        }
-      });
-  }, [diffCwd, touchedKey, commandsKey]);
-  loadRepoChangesRef.current = loadRepoChanges;
-  // 换了选中的仓库：它多半还只有分支和文件清单（没选中的仓库后端不算行数和已提交段），立刻补拉完整的。
-  useEffect(() => {
-    if (scmRoot == null) return;
-    loadRepoChangesRef.current(() => false);
-  }, [scmRoot]);
-  // git 写操作（暂存 / 提交 / 放弃）之后立刻重拉，不等 5 秒轮询。
-  const refreshChanges = useCallback(() => {
-    if (!diffCwd) return;
-    getGitDiffSummary(diffCwd).then(setGitSummary).catch(() => {});
-    loadRepoChangesRef.current(() => false);
-  }, [diffCwd]);
-  // 工作目录不是仓库（会话开在 workspace 这种父目录）时，面板没开也先拉一次：标题栏胶囊、Ctrl+Shift+G、
-  // 面板「+」菜单这些入口都靠它才知道有没有改动可看（做空复现：此前全只认工作目录本身是不是仓库，
-  // 这种会话根本打不开「更改」）。会话又改了文件（touched 变了）隔 2 秒再拉。
-  const cwdNotRepo = !!gitSummary && !gitSummary.isRepo;
-  useEffect(() => {
-    if (!cwdNotRepo) return;
-    let cancelled = false;
-    const timer = window.setTimeout(() => loadRepoChanges(() => cancelled), 2000);
-    loadRepoChanges(() => cancelled);
-    return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [cwdNotRepo, loadRepoChanges]);
-  // 各入口与标题栏用的摘要：工作目录是仓库就是它自己；不是的话取第一个仓库（规格终态 6）。
-  // 不是仓库时取选中的那个（只有它带增删行数），没选过就是第一个。
-  const pickedRepo = repoChanges && !gitSummary?.isRepo
-    ? repoChanges.find((repo) => scmRoot != null && repo.root.replace(/\\/g, "/").toLowerCase() === scmRoot.replace(/\\/g, "/").toLowerCase()) ?? repoChanges[0]
-    : undefined;
-  const effectiveSummary = gitSummary?.isRepo ? gitSummary : (pickedRepo?.summary ?? gitSummary);
-  effectiveSummaryRef.current = effectiveSummary;
-  isRepoRef.current = !!effectiveSummary?.isRepo;
-  // 摘要只跟工作目录有关：按目录记住上一次的，换会话时先显示该目录自己的旧摘要，不先露出上一个目录的。
-  const summaryCacheRef = useRef(new Map<string, GitDiffSummaryDto>());
-  useEffect(() => {
-    if (gitSummary && diffCwdRef.current) summaryCacheRef.current.set(diffCwdRef.current, gitSummary);
-  }, [gitSummary]);
-  useEffect(() => {
-    if (!diffCwd) { setGitSummary(null); return; }
-    setGitSummary(summaryCacheRef.current.get(diffCwd) ?? null);
-    let cancelled = false;
-    getGitDiffSummary(diffCwd)
-      .then((result) => { if (!cancelled) setGitSummary((prev) => (JSON.stringify(prev) === JSON.stringify(result) ? prev : result)); })
-      .catch(() => { if (!cancelled) setGitSummary(null); });
-    return () => { cancelled = true; };
-  }, [diffCwd]);
-  // 面板每次转为可见都重拉摘要:agent 随时在提交/改文件,进窗时拉的那份清单会过期
-  // ——点开「更改」看到的是已提交文件的空 diff(实拍反馈)。git status 毫秒级,不设节流。
-  useEffect(() => {
-    if (!diffCwd || !panelState.visible) return;
-    let cancelled = false;
-    getGitDiffSummary(diffCwd)
-      .then((result) => { if (!cancelled) setGitSummary(result); })
-      .catch(() => {});
-    loadRepoChanges(() => cancelled);
-    return () => { cancelled = true; };
-  }, [diffCwd, panelState.visible, loadRepoChanges]);
-  // 「更改」页签开着时每 5 秒重拉一次摘要（照 Kimi Code 的改动面板：agent 一边改，列表一边动）。
-  // 内容没变就不换对象，免得 ChangesView 每 5 秒作废一遍缓存。
-  const diffTabShown = panelState.visible && panelState.tabs.some((tab) => tab.key === panelState.active && tab.type === "diff");
-  useEffect(() => {
-    if (!diffCwd || !diffTabShown) return;
-    let cancelled = false;
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      getGitDiffSummary(diffCwd)
-        .then((result) => {
-          if (!cancelled) setGitSummary((prev) => (JSON.stringify(prev) === JSON.stringify(result) ? prev : result));
-        })
-        .catch(() => {});
-      loadRepoChanges(() => cancelled);
-    }, 5000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [diffCwd, diffTabShown, loadRepoChanges]);
   // 恢复/接管时的权限改选："" = 沿用会话存的选择；选了具体档就随本次恢复下发，
   // 后端按选项维度合并写回，成为会话新的持久形态——覆盖「当年不是以跳过权限新建、
   // 恢复时想切过去」的场景（存量会话同样适用）。没声明权限类选项的 agent 不显示。
@@ -1776,7 +1589,7 @@ export function ChatWindow() {
     const current = promptRef.current.trimEnd();
     const text = current ? `${current}\n\n${block}` : block;
     setPrompt(text);
-    setSessionReviewComments(() => []);
+    reviewComments.clear();
     requestAnimationFrame(() => {
       const input = promptInputRef.current;
       if (!input) return;
@@ -2430,6 +2243,26 @@ export function ChatWindow() {
     history ? history.ccSessionId ?? null : undefined,
   );
   const leadState = useMemo<LeadTaskState>(() => ({ task: leadTaskNow, refresh: leadRefresh, failure: leadFailure }), [leadTaskNow, leadRefresh, leadFailure]);
+  // 右侧面板（桌面 SidePanel、手机 RemotePanel）共用的会话数据，见 features/sidePanel/model。
+  // 手机没有路径菜单「添加到对话」、「交给 agent」和 Lead 页签，模型里不给。
+  const panelModel = useSessionPanelModel({
+    sessionId,
+    cwd: liveCwd ?? "",
+    summary: gitSummary,
+    repos: repoChanges,
+    selectedRoot: scmRoot,
+    onSelectRoot: setScmRoot,
+    onChanged: refreshChanges,
+    comments: sessionReviewComments,
+    onAddComment: reviewComments.add,
+    onRemoveComment: reviewComments.remove,
+    touchedPaths,
+    turnTouchedPaths,
+    browserSuggestions,
+    onMention: remoteUi() ? null : mentionPath,
+    onInsertPrompt: remoteUi() ? null : insertPanelPrompt,
+    lead: remoteUi() ? null : leadState,
+  });
 
   const refresh = useCallback(async () => {
     if (sessionId <= 0 || busyRef.current) {
@@ -5298,7 +5131,7 @@ ${current}` : current || text));
         archive={history && !history.archived && sessionId > 0 ? { busy: archiving, onClick: () => void toggleArchived() } : null}
         end={history?.endable ? { busy: endingSession, onClick: () => void endSession() } : null}
         cwd={liveCwd}
-        prCwd={gitSummary?.isRepo ? liveCwd : (repoChanges?.[0]?.root ?? liveCwd)}
+        prCwd={changes.prCwd}
         sessionPrUrl={sessionPrUrl}
         gitSummary={effectiveSummary}
         changesOpen={panelState.visible && panel.active?.type === "diff"}
@@ -6065,8 +5898,8 @@ ${current}` : current || text));
           ))}
         </div>}
         {/* 「清空」可撤销（walkthrough P-7，见 ReviewBar.tsx）。key 按会话：撤销条不跟到别的会话去。 */}
-        <ReviewBar key={sessionId} comments={sessionReviewComments} onClear={() => setSessionReviewComments(() => [])}
-          onRestore={(list) => setSessionReviewComments(() => list)} onInsert={insertReviewComments}
+        <ReviewBar key={sessionId} comments={sessionReviewComments} onClear={reviewComments.clear}
+          onRestore={reviewComments.restore} onInsert={insertReviewComments}
           onDismissFocus={() => promptInputRef.current?.focus({ preventScroll: true })} />
         {attachments.length > 0 && <div className="chat-attachments">
           {attachments.map((file) => file.image ? (
@@ -6912,51 +6745,25 @@ ${current}` : current || text));
           {remoteUi()
             ? (
               // 远程提供更改与文件（不给终端、浏览器）；手机紧凑态恒铺满，桌面浏览器可与对话并排。
-              <GitDiffView
-                cwd={liveCwd}
-                summary={gitSummary}
-                repos={repoChanges}
+              <RemotePanel
+                model={panelModel}
                 width={diffResize.width}
                 collapsed={!shownPanelState.visible}
                 maximized={panelState.expanded || compactChrome}
                 onCollapse={panelActions.hide}
                 onToggleMaximize={panelActions.toggleExpanded}
-                comments={sessionReviewComments}
-                onAddComment={addReviewComment}
-                onRemoveComment={removeReviewComment}
-                touchedPaths={touchedPaths}
-                turnTouchedPaths={turnTouchedPaths}
                 activeTab={panel.active?.type === "files" ? "files" : "changes"}
                 onTabChange={(tab) => (tab === "files" ? panelActions.openFiles() : panelActions.openDiff())}
-                selectedRoot={scmRoot}
-                onSelectRoot={setScmRoot}
-                onChanged={refreshChanges}
-                sessionId={sessionId}
               />
             )
             : (
               <SidePanel
+                model={panelModel}
                 state={shownPanelState}
                 actions={panelActions}
                 shells={panel.shells}
                 panes={panel.panes}
-                cwd={liveCwd}
-                summary={gitSummary}
-                repos={repoChanges}
                 width={shownPanelWidth}
-                comments={sessionReviewComments}
-                onAddComment={addReviewComment}
-                onRemoveComment={removeReviewComment}
-                touchedPaths={touchedPaths}
-                turnTouchedPaths={turnTouchedPaths}
-                browserSuggestions={browserSuggestions}
-                onMention={mentionPath}
-                onInsertPrompt={insertPanelPrompt}
-                selectedRoot={scmRoot}
-                onSelectRoot={setScmRoot}
-                onChanged={refreshChanges}
-                sessionId={sessionId}
-                lead={leadState}
               />
             )}
           </Suspense>
