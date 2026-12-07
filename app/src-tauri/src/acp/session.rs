@@ -1088,6 +1088,17 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     sent
 }
 
+/// agent 侧记录说主回合已结束：收掉 agent 自己开的回合（为什么见 `AcpJournal::on_agent_idle`）。
+pub(crate) fn settle_agent_turn(app: &tauri::AppHandle, session_id: i64, completed_at: i64) {
+    let Some(session) = get(session_id) else { return };
+    let outs = session.journal.lock().map(|mut j| j.on_agent_idle(completed_at)).unwrap_or_default();
+    if outs.is_empty() {
+        return;
+    }
+    crate::journal::write_outs(app, session_id, outs);
+    crate::watch::emit_board_changed(app, "acp-agent-turn-done");
+}
+
 /// 结束 ACP 进程。会话行由 Closed 处理收尾成 ended；之后可以 [`reopen`] 回到对话，或在终端里接着。
 pub(crate) fn stop(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;

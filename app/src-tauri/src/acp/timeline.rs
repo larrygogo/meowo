@@ -115,6 +115,11 @@ impl Assembler {
         self.turn.as_deref()
     }
 
+    /// 当前回合的开始时间。
+    pub(crate) fn turn_started(&self) -> Option<i64> {
+        self.turn_started
+    }
+
     /// 这个条目已经收尾（翻译层据此丢掉迟到的增量更新，不再合并快照）。
     pub(crate) fn is_settled(&self, id: &str) -> bool {
         self.settled_set.contains(id)

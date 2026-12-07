@@ -1251,6 +1251,11 @@ pub(crate) fn spawn_liveness_watch(
                         })
                         .unwrap_or_default();
                     crate::bg_inventory::settle(&mut info, &sid);
+                    // 对话界面里 agent 自己开的回合（后台任务完成后自发续跑）没有 prompt 返回可等，
+                    // 只能凭 transcript 的回合结束收尾；不看库里状态，库里早已是等待时对话页照样卡在「工作中」。
+                    if let Some(done) = info.completed_at {
+                        crate::acp::settle_agent_turn(&app, s.session.id, done);
+                    }
                     if reconcile_transcript_completion(&store, &mut s, &info).unwrap_or(false) {
                         emit_board_changed(&app, "transcript-completed");
                     }

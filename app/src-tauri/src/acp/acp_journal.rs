@@ -557,6 +557,20 @@ impl AcpJournal {
         }
         self.settle(JournalTurnState::Interrupted, false, at)
     }
+
+    /// agent 侧记录说主回合已在 `completed_at` 结束：收掉 agent 自己开的回合。
+    /// 这种回合没有 `session/prompt` 返回可等，ACP 流里也没有结束信号；不收的话对话页一直「工作中」，
+    /// 排队的消息也发不出去（实拍 2026-12-07，会话 3600 / Kimi 2.9.0：后台任务完成通知触发的自发回合，
+    /// wire 已写 `turn.ended`，界面仍转了约 6 分钟，直到用户插话才被顶掉）。
+    /// 回合开始晚于 `completed_at` 的是之后新开的回合，读到的是上一回合的结束，不动；prompt 回合归 prompt 返回管。
+    pub(crate) fn on_agent_idle(&mut self, completed_at: i64) -> Vec<Out> {
+        let agent_turn = self.asm.turn().is_some_and(|t| t.starts_with("agent:"));
+        if !agent_turn || self.asm.turn_started().is_none_or(|start| start > completed_at) {
+            return Vec::new();
+        }
+        let state = if self.turn_failed { JournalTurnState::Failed } else { JournalTurnState::Completed };
+        self.settle(state, true, completed_at)
+    }
 }
 
 #[cfg(test)]
@@ -722,6 +736,21 @@ mod tests {
         let outs = j.on_update(&chunk("agent_message_chunk", "done in background"), 50_000);
         assert!(outs.iter().any(|o| o.id == "turn:agent:50000"));
         assert_eq!(last_text(&outs, "acp:text:agent:50000:1").as_deref(), Some("done in background"));
+    }
+
+    #[test]
+    fn agent_idle_settles_only_agent_turn_started_before_it() {
+        let mut j = journal(AcpDialect::Kimi);
+        assert!(j.on_agent_idle(10).is_empty(), "没有回合");
+        j.begin_prompt("x", 1);
+        assert!(j.on_agent_idle(10).is_empty(), "prompt 回合不动");
+        j.on_prompt_result(&cur(&j), Some("end_turn"), 2);
+        j.on_update(&chunk("agent_message_chunk", "task done"), 50_000);
+        assert!(j.on_agent_idle(40_000).is_empty(), "上一回合的结束不收新回合");
+        let outs = j.on_agent_idle(60_000);
+        assert!(matches!(outs.last().unwrap().body, JournalBody::Turn { state: JournalTurnState::Completed, completed_at: Some(60_000), .. }));
+        assert!(j.turn().is_none());
+        assert!(j.on_agent_idle(60_000).is_empty());
     }
 
     #[test]
