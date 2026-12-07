@@ -26,11 +26,10 @@ import { imeComposing } from "../ime";
 import { isHandoffInjectedPrompt, sameHistoryMeta } from "./chat/historyMeta";
 import { rememberViewPref, storedViewPref } from "./chat/viewPref";
 import { pickFilesViaInput } from "./chat/pickFiles";
-import { useMediaQuery } from "./chat/useMediaQuery";
 import { formatBackendError } from "../i18n/errors";
 import { useShowWhenReady } from "../useShowWhenReady";
 import { reduceChatEvents } from "../chat/reducer";
-import { journalCalls, journalConversationLines, journalRecentTexts, journalShowsAnything } from "./chatsession/journalFacts";
+import { journalCalls, journalConversationLines, journalShowsAnything } from "./chatsession/journalFacts";
 import { useJournal } from "./chatsession/useJournal";
 import { ApprovalCard, type ApprovalFold } from "./chat/ApprovalCard";
 import { ApprovalRequestCard } from "./chat/ApprovalRequestCard";
@@ -61,8 +60,7 @@ import { promptRecallText } from "./chat/promptRecall";
 import { ChatActionsContext, type ChatActions } from "./chat/chatActions";
 import { rejectedUndoTarget } from "./chat/rejectedRecovery";
 import { anchorFrom, echoItemId, freshAnchor, EchoActionsContext, EchoPhaseContext, outgoingStore, useOutgoingPrompts, type PromptAck } from "./chat/outgoingPrompts";
-import { DockWork, leadTabLink } from "./chat/DockWork";
-import { useLeadTask, type LeadTaskState } from "./chat/LeadPanel";
+import { DockWork } from "./chat/DockWork";
 import { ANCHOR_PX, countsAsUnseen, useStickToBottom } from "./chat/useStickToBottom";
 import { useDismissKeyboardOnDrag } from "./chat/useDismissKeyboardOnDrag";
 import { NewRowsContext, useNewRowsMarker } from "./chat/newRows";
@@ -78,7 +76,7 @@ import { launchGrid } from "./chat/terminalGrid";
 import { managedTerminalFrame, agentDynamicModeChoices, promptQueueClaim, promptQueueEnqueue, promptQueueFinish, promptQueueRelease, promptQueueRetry, type DynamicModeChoice, type QueuedPromptDto } from "../api";
 import { QueuedPrompts, queueAttachments } from "./chat/QueuedPrompts";
 import { useTypingRedirect } from "./chat/typingRedirect";
-import { pullRequestUrlsOfSteps, SessionPrsContext, sessionPullRequestUrls } from "./chat/sessionPrs";
+import { pullRequestUrlsOfSteps, sessionPullRequestUrls } from "./chat/sessionPrs";
 import { usePromptQueue } from "./chat/usePromptQueue";
 import { BottomSheet, SheetOnPhone } from "./chat/BottomSheet";
 import { liveToolActivity, runningActivityView, RunningBar, SnakeSpinner, TurnAnnouncer, useCliStatusStore } from "./chat/RunningBar";
@@ -107,19 +105,11 @@ import type { JournalItem } from "../generated/contracts/JournalItem";
 import { UserMessageNav } from "./chat/UserMessageNav";
 import { TranscriptSearch } from "./chat/TranscriptSearch";
 import { formatReviewComments } from "./chat/diffComments";
-import { useSessionActivity } from "../features/changes/sessionActivity";
-import { useSessionChanges } from "../features/changes/useSessionChanges";
-import { useReviewComments } from "../features/changes/useReviewComments";
-import { useSessionPanelModel } from "../features/sidePanel/model";
-import { loadDiffModule } from "./chat/lazyDiff";
+import { useSidePanelHost } from "../features/sidePanel/useSidePanelHost";
+import { SidePanelHost } from "../features/sidePanel/SidePanelHost";
 import { changedFileCount } from "./chat/gitDiff";
-import { setPanelLinkHandler } from "./chat/panelLinks";
-import { setPreviewSession } from "./chat/phonePreview";
-import { absolutePath, filesTarget, RevealChangeContext, RevealFileContext, type RevealFile } from "./chat/panelReveal";
-import { localUrlsIn } from "./chat/localUrls";
+import { RevealChangeContext, RevealFileContext } from "./chat/panelReveal";
 import { useGuardedWindowClose } from "./chat/windowClose";
-import { usePanel } from "./chat/usePanel";
-import { SessionInfo } from "./chat/SessionInfo";
 import { ImageAnnotator } from "./chat/ImageAnnotator";
 import { ImageReplyContext } from "./chat/imageReply";
 import { prepareUploadQueued, UploadPrepareError } from "./chat/prepareUpload";
@@ -134,14 +124,6 @@ import { useStarred } from "./sticker/helpers";
 // 终端只为屏幕识别按需挂载（terminalMonitorNeeded），首屏不该为它多等 1.2MB 里的一半。
 // 桌面端在下面的 effect 里预取，切终端页无感；此处不能改回静态 import，否则又并回一个 chunk。
 const ManagedTerminal = lazy(() => import("./ManagedTerminal").then((m) => ({ default: m.ManagedTerminal })));
-// 改动面板同样懒加载：它独占 rehype-raw + rehype-sanitize（整套 HTML 解析器，约 193KB
-// minified / 43KB brotli，见 chat/FileMarkdown.tsx），远程 UI 只在点开改动列表时才用到。
-// 静态 import 时这 43KB 白白压在手机首屏 chunk 里——那是首屏 brotli 体积的四分之一。
-// 桌面端下方 effect 预取，点开无感；手机端点开时现取。
-// 手机面板：外壳与「文件」「更改」的内容组件（GitDiffView，经 lazyDiff）一起拉，两份都到了才挂，
-// 首开只等一轮，不出「面板头出来了、文件树还空着」的中间态（redteam-1 问题 1；拆分前它们同在一个 chunk）。
-const RemotePanel = lazy(() => Promise.all([import("../features/sidePanel/RemotePanel"), loadDiffModule()]).then(([m]) => ({ default: m.RemotePanel })));
-const SidePanel = lazy(() => import("./chat/SidePanel").then((m) => ({ default: m.SidePanel })));
 const SettingsPage = lazy(() => import("./About").then((m) => ({ default: m.SettingsPage })));
 import { WindowControls } from "./WindowControls";
 import { DevBadge } from "./DevBadge";
@@ -162,13 +144,12 @@ import { useQuestionFormProbe } from "./chat/useQuestionFormProbe";
 import { SessionAdmin } from "./chat/SessionAdmin";
 import { NewSessionPage } from "./chat/NewSessionPage";
 import { ChatTitleBar } from "./chat/ChatTitleBar";
-import { openLink, revealTerminalPath, type PullRequestDto } from "../api";
+import { openLink, type PullRequestDto } from "../api";
 import { useConversationExport } from "./chat/useConversationExport";
 import { useMainPages } from "./chat/useMainPages";
 import { AddMenu } from "./chat/AddMenu";
 import { focusAfterRemoval } from "./chat/focusAfterRemoval";
 import { SendErrorExits, type SendErrorExit } from "./chat/SendErrorExits";
-import { DIFF_PANEL_MIN_WIDTH, useDiffPanelWidth } from "./chat/useDiffPanelWidth";
 import { fitPanes, surfaceGutter, useElementWidth } from "./chat/paneLayout";
 import { attachmentOf, base64OfBuffer, formatBytes, loadStoredDrafts, promptWithAttachments, saveStoredDraft, type Attachment } from "./chat/drafts";
 import { appendTerminalText, modeFromScreen, terminalAttention as detectTerminalAttention, visibleTerminalText, type AttentionGrammar, type TerminalAttention, type TerminalAttentionOption } from "../terminalAttention";
@@ -210,9 +191,6 @@ function initialSessionId(): number {
 
 /** 列表不属于当前会话时渲染的空表（固定引用，免得下游 memo 每轮失效）。 */
 const NO_ITEMS: ChatItem[] = [];
-const NO_URLS: readonly string[] = [];
-const SESSION_INFO_KEY = "meowo-session-info";
-const SESSION_INFO_WIDE_QUERY = "(min-width: 1100px)";
 
 // 稳定的空数组：`?? []` 每次渲染都是新引用，作为 props/依赖会让下游 memo/effect 空转
 // （chatUi 未就绪时每轮历史轮询都渲染一次，ManagedTerminal 的标记 key 就白算一次）。
@@ -1159,115 +1137,10 @@ export function ChatWindow() {
   // 读一个不存在的目录只会拿到报错或空壳。标题、会话信息照常用 cwd 显示它原来在哪。
   const liveCwd = dirGone ? null : cwd;
   const folderOpeners = useFolderOpeners(liveCwd ?? "", setSendError).options;
-  // 右侧面板：改动、文件、终端、浏览器同一排页签，按会话各存一份（照 Kimi Code，
-  // 模型见 chat/panelTabs.ts，状态与动作见 chat/usePanel.ts）。
-  // 会话已结束（库里 ended 且进程不在了）：面板不再补开它旧的终端和浏览器。
+  // 会话已结束（库里 ended 且进程不在了）：右侧面板不再补开它旧的终端和浏览器。
   const sessionEnded = history?.status === "ended" && !history?.connected;
-  // 目录已删时不给面板目录、也不补开终端：不会在一个不存在的目录里起 shell（shell_terminal_open）。
-  const panel = usePanel(sessionId, liveCwd, setSendError, sessionEnded, dirGone);
-  const panelActions = panel.actions;
-  const panelState = panel.state;
-  // 会话信息栏（chat/SessionInfo）：面板收起时露出来。开关全局一份、默认开（同 Kimi）；
-  // 窗口窄于 1100px 放不下停靠的一列，改成点按钮弹浮层。
-  const [infoOn, setInfoOn] = useState(() => {
-    try { return localStorage.getItem(SESSION_INFO_KEY) !== "0"; } catch { return true; }
-  });
-  const [infoFloating, setInfoFloating] = useState(false);
-  const infoWide = useMediaQuery(SESSION_INFO_WIDE_QUERY);
-  const toggleInfo = () => {
-    if (!infoWide) { setInfoFloating((open) => !open); return; }
-    setInfoOn((on) => {
-      try { localStorage.setItem(SESSION_INFO_KEY, on ? "0" : "1"); } catch { /* 存不下就只在本次有效 */ }
-      return !on;
-    });
-  };
-  // 面板宽度：拖拽 / 键盘调宽与持久化见 chat/useDiffPanelWidth（全局一份，不分会话）。
-  const diffResize = useDiffPanelWidth();
-  // 对话里点本机地址（dev server）在面板浏览器里开（见 panelLinks）。
-  useEffect(() => {
-    if (remoteUi()) return;
-    setPanelLinkHandler(panelActions.openUrl);
-    return () => setPanelLinkHandler(null);
-  }, [panelActions]);
-  // 手机上点本机地址经电脑上的预览代理打开（phonePreview.ts），后端要凭会话认端口归属。
-  useEffect(() => {
-    if (!remoteUi()) return;
-    setPreviewSession(sessionId);
-    return () => setPreviewSession(null);
-  }, [sessionId]);
-  // 对话里点改过的文件 → 面板「更改」里它的 diff（panelReveal.ts）。手机远程页没有右侧面板，不提供，
-  // 工具行和改动卡也就不出这个入口。
-  const revealChange = useMemo(
-    () => (remoteUi() || !cwd ? null : (path: string) => panelActions.revealDiff(absolutePath(path, cwd))),
-    [panelActions, cwd],
-  );
-  // 面板快捷键（照 Kimi Code）：Ctrl+Shift+B 开合面板，Ctrl+Shift+G 改动，Ctrl+Shift+E 文件
-  // （正在看就收起），Ctrl+T 新浏览器，Ctrl+` 面板终端，Ctrl+W 关当前页签，Ctrl+(Shift+)Tab 切换。
-  // 焦点在终端里时这些键 xterm 自己吃掉（Ctrl+W 是删词、Ctrl+T 是换字），只有 Ctrl+` 被放行。
-  // 在下面 useSessionChanges 之后按 effectiveSummary 每帧更新。
-  const isRepoRef = useRef(false);
-  const panelStateRef = useRef(panelState);
-  panelStateRef.current = panelState;
-  useEffect(() => {
-    if (remoteUi()) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (settingsOpenRef.current) return;
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || imeComposing(e)) return;
-      const visible = panelStateRef.current.visible;
-      const hasActive = panelStateRef.current.active !== null;
-      let handled = true;
-      if (e.shiftKey && e.code === "KeyB") panelActions.toggle();
-      else if (e.shiftKey && e.code === "KeyG") { if (isRepoRef.current) panelActions.openDiff(); }
-      else if (e.shiftKey && e.code === "KeyE") panelActions.toggleFiles();
-      else if (!e.shiftKey && e.code === "KeyT") panelActions.newBrowser();
-      else if (!e.shiftKey && e.code === "Backquote") panelActions.toggleTerminal();
-      else if (!e.shiftKey && e.code === "KeyW" && visible && hasActive) panelActions.close(panelStateRef.current.active as string);
-      else if (e.code === "Tab" && visible) panelActions.cycle(e.shiftKey ? -1 : 1);
-      else handled = false;
-      if (handled) e.preventDefault();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [panelActions]);
-  const diffCwd = liveCwd;
-  // 改动面板的行评论（按会话攒着，见 features/changes/useReviewComments）。
-  const reviewComments = useReviewComments(sessionId, diffCwd);
-  const sessionReviewComments = reviewComments.list;
-  // 「只看本会话 / 本轮改的」与多仓库识别的依据（见 features/changes/sessionActivity）。
-  const { touchedPaths, turnTouchedPaths, touchedKey, commandsKey } = useSessionActivity(journalSteps, journalList, items, cwd);
-  // 浏览器起始页的建议地址：最近 200 条里出现过的本机地址。拼成字符串当键，
-  // 每轮轮询 items 换新引用时不让面板跟着重渲染。
-  const browserSuggestionKey = useMemo(() => {
-    if (journalList) return localUrlsIn(journalRecentTexts(journalList)).join("\n");
-    const texts: string[] = [];
-    for (const item of items.slice(-200)) {
-      if (item.type === "user_text" || item.type === "assistant_text" || item.type === "tool_result") texts.push(item.text);
-    }
-    return localUrlsIn(texts).join("\n");
-  }, [journalList, items]);
-  const browserSuggestions = useMemo(() => (browserSuggestionKey ? browserSuggestionKey.split("\n") : NO_URLS), [browserSuggestionKey]);
   // 会话可访问的目录（审批卡的范围标签用）。memo 稳住引用，审批卡不必每帧重算。
   const diffDirs = useMemo(() => (cwd ? [cwd] : []), [cwd]);
-  // 「更改」的数据层：git 摘要、多仓库清单、选中仓库、轮询（见 features/changes/useSessionChanges）。
-  // 「更改」「文件」共用选中仓库；标题栏、欢迎面板、命令面板都读这一份。
-  const diffTabShown = panelState.visible && panelState.tabs.some((tab) => tab.key === panelState.active && tab.type === "diff");
-  const changes = useSessionChanges({ sessionId, cwd: diffCwd, touchedKey, commandsKey, panelVisible: panelState.visible, diffTabShown });
-  const { summary: gitSummary, effectiveSummary, repos: repoChanges, selectedRoot: scmRoot, selectRoot: setScmRoot, refresh: refreshChanges } = changes;
-  isRepoRef.current = !!effectiveSummary?.isRepo;
-  // 对话里点了回复、读取/搜索行上的文件路径（panelReveal.ts 的 RevealFileContext）：在面板「文件」里打开，
-  // 有行号就定位。面板浏览不到的位置（会话目录和「更改」列出的仓库之外）退回在文件夹中选中，同行内代码路径。
-  // 手机远程页没有右侧面板，不提供，路径保持纯文字。
-  const revealFile = useMemo<RevealFile | null>(() => {
-    if (remoteUi() || !cwd) return null;
-    const inPanel = (path: string) => filesTarget(absolutePath(path, cwd), cwd, repoChanges ?? []) !== null;
-    return {
-      inPanel,
-      open: (path, line) => {
-        if (inPanel(path)) panelActions.revealFile(absolutePath(path, cwd), line);
-        else void revealTerminalPath(cwd, path).catch(() => {});
-      },
-    };
-  }, [panelActions, cwd, repoChanges]);
   // 恢复/接管时的权限改选："" = 沿用会话存的选择；选了具体档就随本次恢复下发，
   // 后端按选项维度合并写回，成为会话新的持久形态——覆盖「当年不是以跳过权限新建、
   // 恢复时想切过去」的场景（存量会话同样适用）。没声明权限类选项的 agent 不显示。
@@ -1574,25 +1447,16 @@ export function ChatWindow() {
     () => (provider && agentDisplayName ? { provider, name: agentDisplayName, model: history?.model || null } : null),
     [provider, agentDisplayName, history?.model],
   );
-  // 空会话欢迎面板的事实条与起手入口。git 摘要是改动面板已在拉的同一份，不额外查询。
-  const welcomeInfo: WelcomeInfo | null = transcriptAgent && {
-    provider: transcriptAgent.provider,
-    name: transcriptAgent.name,
-    version: chatUi?.version ?? null,
-    model: transcriptAgent.model,
-    branch: effectiveSummary?.isRepo ? effectiveSummary.branch : null,
-    changes: effectiveSummary?.isRepo ? changedFileCount(effectiveSummary.files) : 0,
-  };
   // 评论拼成文字接在已打的字后面,光标放到末尾:用户可能还想补一句总的要求再发。
   const insertReviewComments = () => {
-    const block = formatReviewComments(sessionReviewComments, cwd, {
+    const block = formatReviewComments(panelHost.reviewComments.list, cwd, {
       intro: t.chat.reviewCommentsIntro,
       removedLine: t.chat.reviewCommentsRemovedLine,
     });
     const current = promptRef.current.trimEnd();
     const text = current ? `${current}\n\n${block}` : block;
     setPrompt(text);
-    reviewComments.clear();
+    panelHost.reviewComments.clear();
     requestAnimationFrame(() => {
       const input = promptInputRef.current;
       if (!input) return;
@@ -2228,44 +2092,43 @@ export function ChatWindow() {
   // 会话的「更改」）。只把可见性压成收起、不卸载：回到会话时终端、浏览器、打开的文件原样还在；
   // 走 visible=false 而不是藏 DOM，面板里的浏览器是原生 webview，只有收起态才会把它藏掉。
   const pageCovered = adminOpen || !!newSessionOpen || settingsOpen;
-  const shownPanelState = useMemo(() => (pageCovered ? { ...panelState, visible: false } : panelState), [pageCovered, panelState]);
+  // 手机远程用「列表 ↔ 对话」导航；独立顶栏与标题行在手机合并为一行（见下方 sidebarToggleButton）。
+  const compactChrome = remoteUi() && narrow;
+  // 右侧面板整块（页签状态、宽度、信息栏、快捷键、reveal、Lead、「更改」数据、面板模型）见 features/sidePanel。
+  // 标题栏、命令面板、ReviewBar、停靠区、对话会话页读它的结果，<SidePanelHost> 渲染面板本身。
+  const panelHost = useSidePanelHost({
+    sessionId,
+    cwd,
+    liveCwd,
+    sessionEnded,
+    dirGone,
+    setSendError,
+    journalSteps,
+    journalList,
+    items,
+    chatShown,
+    ccSessionId: history ? history.ccSessionId ?? null : undefined,
+    settingsOpen,
+    pageCovered,
+    compact: compactChrome,
+    onMention: mentionPath,
+    onInsertPrompt: insertPanelPrompt,
+  });
+  const { panelState, panelActions, effectiveSummary } = panelHost;
+  const { leadState, leadTab } = panelHost.lead;
+  // 空会话欢迎面板的事实条与起手入口。git 摘要是改动面板已在拉的同一份，不额外查询。
+  const welcomeInfo: WelcomeInfo | null = transcriptAgent && {
+    provider: transcriptAgent.provider,
+    name: transcriptAgent.name,
+    version: chatUi?.version ?? null,
+    model: transcriptAgent.model,
+    branch: effectiveSummary?.isRepo ? effectiveSummary.branch : null,
+    changes: effectiveSummary?.isRepo ? changedFileCount(effectiveSummary.files) : 0,
+  };
   // 离开期间（切去别的会话、窗口失焦）的新消息：回来停在第一条上并画分隔线（chat/newRows.tsx），口径同未读数。
   // 切去终端视图不算离开：终端里同样看得到新输出。对话会话（chatPage）由 ChatSessionPage 自己的那份管。
   const rowsView = useMemo(() => ({ items: timelineItems, idOf: chatItemId, counts: countsAsUnseen, stampOf: chatItemStamp }), [timelineItems]);
   const newRows = useNewRowsMarker({ memoryKey: `term:${sessionId}`, view: rowsView, visible: !chatPage && !pageCovered, scrollRef, reveal: revealAt });
-
-  // Lead 任务在这里取一次，停靠区（DockWork）和侧边面板的 Lead 页签共用：两边各自轮询的话，
-  // 一边作答后另一边要等下一拍才对上。只在用得着时取（对话视图，或面板里开着 Lead 页签），
-  // 和原先「停靠区挂着才轮询」一致，终端视图下不白拉。
-  // 手机远程页没有右侧面板：页签状态一概不认，停靠区保持原样、不出「在侧边面板打开」。
-  const openLeadTab = panelActions.openLead;
-  const leadTab = useMemo(() => leadTabLink(panelState, shownPanelState.visible, openLeadTab), [panelState, shownPanelState.visible, openLeadTab]);
-  const leadTabOpen = !!leadTab?.open;
-  const [leadTaskNow, leadRefresh, leadFailure] = useLeadTask(
-    sessionId !== 0 && (chatShown || leadTabOpen) ? cwd : null,
-    history ? history.ccSessionId ?? null : undefined,
-  );
-  const leadState = useMemo<LeadTaskState>(() => ({ task: leadTaskNow, refresh: leadRefresh, failure: leadFailure }), [leadTaskNow, leadRefresh, leadFailure]);
-  // 右侧面板（桌面 SidePanel、手机 RemotePanel）共用的会话数据，见 features/sidePanel/model。
-  // 手机没有路径菜单「添加到对话」、「交给 agent」和 Lead 页签，模型里不给。
-  const panelModel = useSessionPanelModel({
-    sessionId,
-    cwd: liveCwd ?? "",
-    summary: gitSummary,
-    repos: repoChanges,
-    selectedRoot: scmRoot,
-    onSelectRoot: setScmRoot,
-    onChanged: refreshChanges,
-    comments: sessionReviewComments,
-    onAddComment: reviewComments.add,
-    onRemoveComment: reviewComments.remove,
-    touchedPaths,
-    turnTouchedPaths,
-    browserSuggestions,
-    onMention: remoteUi() ? null : mentionPath,
-    onInsertPrompt: remoteUi() ? null : insertPanelPrompt,
-    lead: remoteUi() ? null : leadState,
-  });
 
   const refresh = useCallback(async () => {
     if (sessionId <= 0 || busyRef.current) {
@@ -2769,6 +2632,8 @@ export function ChatWindow() {
     openers: folderOpeners,
   });
   const runPaletteCommand = (id: string) => {
+    // 面板类与快捷键监听调同一组动作（features/sidePanel/useSidePanelHost）。
+    if (panelHost.runPanelCommand(id)) return;
     switch (id) {
       case "new-session": void openNewSessionWindow().catch(() => {}); break;
       case "view-chat": rememberViewPref("chat"); setView("chat"); break;
@@ -2780,13 +2645,6 @@ export function ChatWindow() {
       case "jump-latest": jumpToLatest(); break;
       case "show-shortcuts": setShortcutsOpen(true); break;
       case "open-settings": openSettingsPage(); break;
-      // 面板类与快捷键监听调同一组动作（见上方面板快捷键 useEffect）。
-      case "panel-toggle": panelActions.toggle(); break;
-      case "panel-changes": panelActions.openDiff(); break;
-      case "panel-files": panelActions.toggleFiles(); break;
-      case "panel-browser": panelActions.newBrowser(); break;
-      case "panel-terminal": panelActions.toggleTerminal(); break;
-      case "panel-next-tab": panelActions.cycle(1); break;
       // 模型与权限：等于点一下底栏那颗按钮（开菜单、或无菜单时按一次轮换），语义与禁用态全随按钮走。
       // 按钮在弹层关掉之后才点：AppModal 卸载时焦点已归还，菜单的焦点管理不被打断。
       case "switch-model": modelButtonRef.current?.click(); break;
@@ -4891,8 +4749,7 @@ ${current}` : current || text));
     else showRemoteSessions();
   }, [showRemoteSessions]);
   // 手机远程用「列表 ↔ 对话」导航；其余平台保留侧栏折叠/展开按钮。
-  // 独立顶栏与标题行在手机合并为一行，避免窗口控制与刘海安全区吃掉过多高度。
-  const compactChrome = remoteUi() && narrow;
+  // 独立顶栏与标题行在手机合并为一行（compactChrome，定义在面板宿主之前），避免窗口控制与刘海安全区吃掉过多高度。
   // 窗口左上角的应用 logo（用户要求）。只是标识，不可点；同样是拖拽区，按住它照样能拖窗。
   const appLogo = <img className="chat-app-logo" src={appLogoUrl} width={18} height={18} alt="" draggable={false} data-tauri-drag-region />;
   const sidebarToggleButton = (
@@ -4915,10 +4772,9 @@ ${current}` : current || text));
   // 三栏宽度按 .chat-body 实测宽重新钳制（chat/paneLayout）：侧栏和面板互相扣、对话区保 320，
   // 窗口缩小时跟着回收；存储里用户拖的宽度不动，窗口拉回宽时原样恢复。
   const dockedSidebar = !narrow && !sidebarCollapsed;
-  const dockedPanel = !!cwd && !remoteUi() && shownPanelState.visible && !panelState.expanded;
-  const panes = fitPanes({ body: chatBodyWidth, sidebar: dockedSidebar ? sidebarWidth : null, panel: dockedPanel ? diffResize.width : null, ui: uiScale, gutter: remoteUi() ? 0 : surfaceGutter(dockedSidebar) });
+  const panes = fitPanes({ body: chatBodyWidth, sidebar: dockedSidebar ? sidebarWidth : null, panel: panelHost.dockedPanelWidth, ui: uiScale, gutter: remoteUi() ? 0 : surfaceGutter(dockedSidebar) });
   const shownSidebarWidth = panes.sidebar ?? sidebarWidth;
-  const shownPanelWidth = panes.panel ?? diffResize.width;
+  const shownPanelWidth = panes.panel ?? panelHost.diffResize.width;
 
   return (
     <div className={"chat-window" + (view === "terminal" ? " is-terminal" : "") + (compactChrome ? " is-remote-compact" : "") + (remoteListMode ? " is-remote-list" : "") + (narrow || sidebarCollapsed ? " is-sidebar-undocked" : "")}>
@@ -5002,7 +4858,7 @@ ${current}` : current || text));
       )}
       <div
         ref={chatBodyRef}
-        className={"chat-body" + (shownPanelState.visible && (panelState.expanded || compactChrome) ? " is-diff-max" : "")}
+        className={"chat-body" + (panelHost.diffMax ? " is-diff-max" : "")}
         hidden={settingsOpen}
         // CSS 兜底（.side-panel 的 max-width）也要扣掉常驻侧栏，JS 还没量到的首帧就不会超。
         style={dockedSidebar ? { "--docked-sidebar-w": `${Math.round(shownSidebarWidth)}px` } as CSSProperties : undefined}
@@ -5134,23 +4990,11 @@ ${current}` : current || text));
         archive={history && !history.archived && sessionId > 0 ? { busy: archiving, onClick: () => void toggleArchived() } : null}
         end={history?.endable ? { busy: endingSession, onClick: () => void endSession() } : null}
         cwd={liveCwd}
-        prCwd={changes.prCwd}
+        prCwd={panelHost.prCwd}
         sessionPrUrl={sessionPrUrl}
         gitSummary={effectiveSummary}
-        changesOpen={panelState.visible && panel.active?.type === "diff"}
-        panelOpen={panelState.visible}
+        {...panelHost.titleBar}
         terminalOn={view === "terminal"}
-        // 改动胶囊：打开或切到改动页签（同 Kimi 的 Ctrl+Shift+G）。它是带按下态的开关，
-        // 正在看改动时再点就收起面板。
-        onToggleChanges={() => {
-          if (panelState.visible && (remoteUi() || panel.active?.type === "diff")) panelActions.hide();
-          else if (remoteUi() && !effectiveSummary?.isRepo) panelActions.openFiles();
-          else panelActions.openDiff();
-        }}
-        onTogglePanel={panelActions.toggle}
-        panelAgentBusy={!panelState.visible && panel.agentBusy}
-        panelWaiting={!panelState.visible && panel.permissionWaiting}
-        info={!remoteUi() && liveCwd && !panelState.visible ? { open: infoWide ? infoOn : infoFloating, onToggle: toggleInfo } : null}
         onToggleTerminal={chatPage || cliView ? undefined : () => { const next = view === "terminal" ? "chat" : "terminal"; rememberViewPref(next); setView(next); }}
         continueInTerminal={chatPage && chatUi?.fork ? { busy: forkingToTerminal, run: () => void forkToTerminal() } : undefined}
         continueInChat={cliView && supportsChat && sessionId > 0 ? { busy: continuingInChat, run: () => void runContinueInChat() } : undefined}
@@ -5164,8 +5008,8 @@ ${current}` : current || text));
       {chatPage ? (
         <ChatCwdContext.Provider value={cwd ?? null}>
         <ImageReplyContext.Provider value={replyWithImage}>
-        <RevealChangeContext.Provider value={revealChange}>
-        <RevealFileContext.Provider value={revealFile}>
+        <RevealChangeContext.Provider value={panelHost.revealChange}>
+        <RevealFileContext.Provider value={panelHost.revealFile}>
         <ChatSessionPage
           sessionId={sessionId}
           history={history}
@@ -5212,8 +5056,8 @@ ${current}` : current || text));
       ) : <>
       <ChatCwdContext.Provider value={cwd ?? null}>
       <ImageReplyContext.Provider value={replyWithImage}>
-      <RevealChangeContext.Provider value={revealChange}>
-      <RevealFileContext.Provider value={revealFile}>
+      <RevealChangeContext.Provider value={panelHost.revealChange}>
+      <RevealFileContext.Provider value={panelHost.revealFile}>
       <ChatActionsContext.Provider value={chatActions}>
       <EchoPhaseContext.Provider value={echoPhases}>
       <EchoActionsContext.Provider value={echoActions}>
@@ -5901,8 +5745,8 @@ ${current}` : current || text));
           ))}
         </div>}
         {/* 「清空」可撤销（walkthrough P-7，见 ReviewBar.tsx）。key 按会话：撤销条不跟到别的会话去。 */}
-        <ReviewBar key={sessionId} comments={sessionReviewComments} onClear={reviewComments.clear}
-          onRestore={reviewComments.restore} onInsert={insertReviewComments}
+        <ReviewBar key={sessionId} comments={panelHost.reviewComments.list} onClear={panelHost.reviewComments.clear}
+          onRestore={panelHost.reviewComments.restore} onInsert={insertReviewComments}
           onDismissFocus={() => promptInputRef.current?.focus({ preventScroll: true })} />
         {attachments.length > 0 && <div className="chat-attachments">
           {attachments.map((file) => file.image ? (
@@ -6710,69 +6554,8 @@ ${current}` : current || text));
       )}
       </>}
       </div>
-      {/* 「查看改动」停靠面板：与 .chat-main 并列的右列，对话区收缩让位（非覆盖层）。
-          折叠只加 is-collapsed（display:none）不卸载，面板状态原样保留。
-          分栏柄落在两张卡之间的缝隙里，拖拽调宽（折叠/最大化时隐藏）。 */}
-      {/* 会话信息栏：面板收起时露出来（同 Kimi Code）。够宽停靠，窄了从标题栏按钮弹浮层。 */}
-      {!remoteUi() && liveCwd && !pageCovered && !panelState.visible && (infoWide ? infoOn : infoFloating) && (
-        <SessionInfo
-          mode={infoWide ? "docked" : "floating"}
-          state={panelState}
-          actions={panelActions}
-          shells={panel.shells}
-          panes={panel.panes}
-          summary={effectiveSummary}
-          onClose={infoWide ? undefined : () => setInfoFloating(false)}
-        />
-      )}
-      {liveCwd && (panelState.visible || panelState.tabs.length > 0) && (
-        <>
-          {!compactChrome && <div
-            className={"chat-diff-resizer" + (shownPanelState.visible && !panelState.expanded ? "" : " is-hidden")}
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={t.chat.diffResize}
-            // 可聚焦：← 变宽、→ 变窄（见 useDiffPanelWidth）。
-            tabIndex={0}
-            aria-valuenow={Math.round(shownPanelWidth)}
-            aria-valuemin={DIFF_PANEL_MIN_WIDTH}
-            onKeyDown={diffResize.onKeyDown}
-            onPointerDown={diffResize.onPointerDown}
-            onDoubleClick={diffResize.reset}
-          />}
-          {/* fallback=null:桌面端已在挂载时预取 chunk,点开即到;真等到的话面板位置
-              短暂空着比塞一个骨架更安静(分栏柄已经先渲染出来占位了)。 */}
-          {/* 「更改」面板里按仓库列出这个会话建过的 PR（见 chat/sessionPrs）。 */}
-          <SessionPrsContext.Provider value={sessionPrUrls}>
-          <Suspense fallback={null}>
-          {remoteUi()
-            ? (
-              // 远程提供更改与文件（不给终端、浏览器）；手机紧凑态恒铺满，桌面浏览器可与对话并排。
-              <RemotePanel
-                model={panelModel}
-                width={diffResize.width}
-                collapsed={!shownPanelState.visible}
-                maximized={panelState.expanded || compactChrome}
-                onCollapse={panelActions.hide}
-                onToggleMaximize={panelActions.toggleExpanded}
-                activeTab={panel.active?.type === "files" ? "files" : "changes"}
-                onTabChange={(tab) => (tab === "files" ? panelActions.openFiles() : panelActions.openDiff())}
-              />
-            )
-            : (
-              <SidePanel
-                model={panelModel}
-                state={shownPanelState}
-                actions={panelActions}
-                shells={panel.shells}
-                panes={panel.panes}
-                width={shownPanelWidth}
-              />
-            )}
-          </Suspense>
-          </SessionPrsContext.Provider>
-        </>
-      )}
+      {/* 会话信息栏、分栏柄、右侧面板（桌面 SidePanel / 手机 RemotePanel），见 features/sidePanel/SidePanelHost。 */}
+      <SidePanelHost host={panelHost} width={shownPanelWidth} sessionPrUrls={sessionPrUrls} />
       </div>
       </div>
       {/* 窗口底部常驻状态条（照 Orca 的 StatusBar）：当前对话所用账号的额度。手机远程页、
