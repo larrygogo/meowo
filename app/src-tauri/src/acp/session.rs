@@ -948,6 +948,7 @@ fn drain(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64) {
     // 不让会话一直停在运行中（redteam-5 N11）。
     let mut owed: Option<String> = None;
     loop {
+        wait_self_turn(session);
         let Some(text) = session.outbox.lock().ok().and_then(|mut o| {
             let next = o.pending.pop_front();
             o.draining = next.is_some();
@@ -968,6 +969,14 @@ fn drain(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64) {
             Turn::Finished => owed = None,
             Turn::Deferred(reply) => owed = Some(reply),
         }
+    }
+}
+
+/// agent 自己开的回合还在跑：先不发，等它收尾（transcript 记了回合结束、进程退出）。这家回合中发
+/// `session/prompt` 只会被拒（-32600，会话 3627 实拍），话还留在发送队列里，停止时照常退回宿主队列。
+fn wait_self_turn(session: &AcpSession) {
+    while !session.stopping.load(Ordering::Acquire) && session.journal.lock().is_ok_and(|j| j.in_self_turn()) {
+        std::thread::sleep(std::time::Duration::from_millis(300));
     }
 }
 
@@ -1075,8 +1084,15 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     // 排着的整体改成 paused（存库里，换窗口、手机页都不会自动发出，redteam-5 N10），用户再发一句才放行。
     hold_back(&session, session_id, take_pending(&session));
     crate::prompt_queue::pause(&session.app, session_id);
-    if let Ok(mut journal) = session.journal.lock() {
-        journal.on_cancel(crate::now_ms());
+    let now = crate::now_ms();
+    let outs = session.journal.lock().map(|mut j| j.on_cancel(now)).unwrap_or_default();
+    // 停的是 agent 自己开的回合：日志当场收了，库里状态也没有 prompt 返回来改，这里一并改回等待。
+    if !outs.is_empty() {
+        crate::journal::write_outs(&session.app, session_id, outs);
+        if let Ok(store) = crate::open_store(&crate::db_path()) {
+            let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Waiting, now);
+        }
+        crate::watch::emit_board_changed(&session.app, "acp-agent-turn-cancel");
     }
     let sent = session
         .peer
@@ -1086,6 +1102,17 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
         session.broker.cancel_external_approval(&request_id);
     }
     sent
+}
+
+/// agent 自己开了一轮：会话标运行中。这种回合不经宿主的 prompt，库里状态没人改，会一直停在上一回合
+/// 收尾时的等待（实拍 2026-12-08，会话 3627：Kimi 自发回合连跑 36 分钟，看板一直「等待输入」；对话页
+/// 只剩日志回合一道闸，排着的话还是被发了出去，撞上 -32600）。
+/// 回合结束由 liveness 按 transcript 的回合结束校正回等待（`watch::reconcile_transcript_completion`）。
+fn mark_self_turn_running(app: &tauri::AppHandle, session_id: i64) {
+    if let Ok(store) = crate::open_store(&crate::db_path()) {
+        let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, crate::now_ms());
+    }
+    crate::watch::emit_board_changed(app, "acp-agent-turn");
 }
 
 /// agent 侧记录说主回合已结束：收掉 agent 自己开的回合（为什么见 `AcpJournal::on_agent_idle`）。
@@ -1121,8 +1148,19 @@ fn on_incoming(
         Incoming::Notification { method, params } if method == "session/update" => {
             // 先写日志（界面订阅它），再更新命令、配置和回复累积。
             if let Some(session) = get(sid) {
-                let outs = session.journal.lock().map(|mut j| j.on_update(&params, crate::now_ms())).unwrap_or_default();
+                let (outs, began) = session
+                    .journal
+                    .lock()
+                    .map(|mut j| {
+                        let before = j.in_self_turn();
+                        let outs = j.on_update(&params, crate::now_ms());
+                        (outs, !before && j.in_self_turn())
+                    })
+                    .unwrap_or_default();
                 crate::journal::write_outs(app, sid, outs);
+                if began {
+                    mark_self_turn_running(app, sid);
+                }
             }
             on_update(sid, &params);
         }

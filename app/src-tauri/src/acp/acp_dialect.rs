@@ -29,6 +29,9 @@ pub(crate) struct Dialect {
     /// 回合报 `end_turn` 却一个字没回：去这家自己的记录里查这一回合是不是其实失败了，返回给人看的原因。
     /// 参数是 ACP 会话 id 和启动时给进程的环境变量（账号目录）。
     pub silent_failure: SilentFailure,
+    /// 会自己开回合（后台任务结束的通知）、回合里不收新 prompt，回合结束由宿主凭它自己的记录收尾
+    /// （`AcpJournal::on_agent_idle`）。这种回合要算「在跑」：会话标运行中，排着的话等它结束再发。
+    pub self_turns: bool,
 }
 
 /// 方言钩子：(ACP 会话 id, 启动环境变量) → 回合其实失败时的原因。
@@ -60,9 +63,13 @@ static GENERIC: Dialect = Dialect {
     prompt_error_detail: none_error,
     reactive: false,
     silent_failure: none_silent,
+    self_turns: false,
 };
 
-static KIMI: Dialect = Dialect { normalize_tool: kimi_normalize, silent_failure: kimi_silent_failure, ..GENERIC };
+// Kimi 2.9.0：后台命令结束会自己开一轮（wire 里 `turn.prompt` 的 origin.kind 为 task），回合中再发
+// `session/prompt` 报 -32600「another turn is already in progress」（实拍 2026-12-08，会话 3627）。
+static KIMI: Dialect =
+    Dialect { normalize_tool: kimi_normalize, silent_failure: kimi_silent_failure, self_turns: true, ..GENERIC };
 
 static OPENCODE: Dialect = Dialect {
     normalize_tool: opencode_normalize,
@@ -81,6 +88,7 @@ static ANTIGRAVITY: Dialect = Dialect {
     prompt_error_detail: antigravity_prompt_error_detail,
     reactive: true,
     silent_failure: none_silent,
+    self_turns: false,
 };
 
 pub(crate) fn of(dialect: AcpDialect) -> &'static Dialect {

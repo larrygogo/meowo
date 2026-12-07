@@ -290,10 +290,16 @@ impl AcpJournal {
         self.asm.turn() == Some(turn)
     }
 
-    /// 用户点了停止（`session/cancel`）：回合由 prompt 带 cancelled 返回时收尾，这里只记时间。
-    pub(crate) fn on_cancel(&mut self, at: i64) {
+    /// 用户点了停止（`session/cancel`）：prompt 回合由 prompt 带 cancelled 返回时收尾，这里只记时间。
+    /// agent 自己开的回合没有 prompt 返回可等，这里就按中断收尾：它若以取消、出错结束，transcript 里
+    /// 也没有正常结束可凭（`on_agent_idle` 收不到），不收的话界面一直转、排着的话一直等着。
+    pub(crate) fn on_cancel(&mut self, at: i64) -> Vec<Out> {
         self.stopped_at = Some(at);
+        if self.asm.turn().is_some_and(|t| t.starts_with("agent:")) {
+            return self.settle(JournalTurnState::Interrupted, false, at);
+        }
         self.cancelled_turn = self.turn();
+        Vec::new()
     }
 
     /// 回合外来了实质内容（reactive 的家后台工具跑完、agent 自己接着说）：另开一个 agent 回合装。
@@ -558,6 +564,11 @@ impl AcpJournal {
         self.settle(JournalTurnState::Interrupted, false, at)
     }
 
+    /// agent 自己开的回合还开着、且这家回合中不收新 prompt（见 `Dialect::self_turns`）。
+    pub(crate) fn in_self_turn(&self) -> bool {
+        self.dialect.self_turns && self.asm.turn().is_some_and(|t| t.starts_with("agent:"))
+    }
+
     /// agent 侧记录说主回合已在 `completed_at` 结束：收掉 agent 自己开的回合。
     /// 这种回合没有 `session/prompt` 返回可等，ACP 流里也没有结束信号；不收的话对话页一直「工作中」，
     /// 排队的消息也发不出去（实拍 2026-12-07，会话 3600 / Kimi 2.9.0：后台任务完成通知触发的自发回合，
@@ -751,6 +762,33 @@ mod tests {
         assert!(matches!(outs.last().unwrap().body, JournalBody::Turn { state: JournalTurnState::Completed, completed_at: Some(60_000), .. }));
         assert!(j.turn().is_none());
         assert!(j.on_agent_idle(60_000).is_empty());
+    }
+
+    #[test]
+    fn self_turn_only_for_agent_turns_of_self_turn_dialects() {
+        let mut kimi = journal(AcpDialect::Kimi);
+        kimi.begin_prompt("x", 1);
+        assert!(!kimi.in_self_turn(), "prompt 回合不算");
+        kimi.on_prompt_result(&cur(&kimi), Some("end_turn"), 2);
+        kimi.on_update(&chunk("agent_message_chunk", "task done"), 50_000);
+        assert!(kimi.in_self_turn());
+        kimi.on_agent_idle(60_000);
+        assert!(!kimi.in_self_turn());
+        let mut agy = journal(AcpDialect::Antigravity);
+        agy.on_update(&chunk("agent_message_chunk", "done in background"), 50_000);
+        assert!(!agy.in_self_turn(), "Antigravity 的 agent 回合由下一条 prompt 顶掉，不等");
+    }
+
+    #[test]
+    fn cancel_settles_agent_turn_but_waits_for_prompt_result() {
+        let mut j = journal(AcpDialect::Kimi);
+        j.on_update(&chunk("agent_message_chunk", "task done"), 50_000);
+        let outs = j.on_cancel(50_100);
+        assert!(matches!(outs.last().unwrap().body, JournalBody::Turn { state: JournalTurnState::Interrupted, .. }));
+        assert!(!j.in_self_turn());
+        j.begin_prompt("x", 60_000);
+        assert!(j.on_cancel(60_100).is_empty(), "prompt 回合等 prompt 带 cancelled 返回再收");
+        assert_eq!(cur(&j), "prompt:60000");
     }
 
     #[test]
