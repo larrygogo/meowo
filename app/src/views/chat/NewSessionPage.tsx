@@ -8,6 +8,7 @@ import { remoteUi } from "../../remoteMode";
 import { useRemotePhone } from "./useMediaQuery";
 import { ImageRef } from "./Message";
 import { AddMenu } from "./AddMenu";
+import { addFilesEntry } from "../../features/composer/addMenuEntries";
 import { pickFilesViaInput } from "./pickFiles";
 import { fmtShortAgo } from "../sticker/helpers";
 import { agentAssets, tintStyle } from "../../providers";
@@ -260,7 +261,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
           )}
           <div className="nsp-bar">
             {/* 放在胶囊条外面：手机上胶囊条横向滚动，「+」放进去会被滚走。 */}
-            <AddMenu phone={phone} disabled={busy} onFiles={() => void chooseFiles()} />
+            <AddMenu phone={phone} disabled={busy} entries={[addFilesEntry(t, () => void chooseFiles())]} />
             <div className="nsp-chips">
               {/* 底部这排与对话页 composer 的权限 / 模型胶囊同一套（PillSelect）：短名上胶囊、
                   完整名 + 灰色说明进菜单，高风险档才标红。 */}

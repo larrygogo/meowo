@@ -27,7 +27,6 @@ import { cardLockHint } from "./chat/composerCardLock";
 import { CardAnnouncer } from "./chat/cardAnnouncer";
 import { ReviewBar } from "./chat/ReviewBar";
 import { useModelControls } from "./chat/useModelControls";
-import { ContextMeter } from "./chat/ContextMeter";
 import { ChatStatusBar } from "./chat/ChatStatusBar";
 import { splitUserText } from "./chat/Message";
 import { parseUserText } from "./chat/localCommand";
@@ -79,7 +78,7 @@ import { TranscriptSearch } from "./chat/TranscriptSearch";
 import { useSidePanelHost } from "../features/sidePanel/useSidePanelHost";
 import { useTerminalIo } from "../features/terminalIo/useTerminalIo";
 import { useSendPipeline } from "../features/send/useSendPipeline";
-import { SendButtons } from "../features/send/SendButtons";
+import { sendButtonsComposeItem } from "../features/send/composeBarItems";
 import { SendErrorBar, useRemoteKeysToggle } from "../features/send/SendErrorBar";
 import { useApprovalEscConfirm, useCardLifecycle } from "../features/requestCards/useCardLifecycle";
 import { useRequestCards } from "../features/requestCards/useRequestCards";
@@ -98,8 +97,7 @@ import { useSideQuestions } from "../features/sideQuestion/useSideQuestions";
 import { SideAnswers } from "../features/sideQuestion/SideAnswers";
 import { useSessionGates } from "../features/sessionGate/useSessionGates";
 import { ComposeGate, DirGoneGate, SupersededGate } from "../features/sessionGate/ComposeGate";
-import { ModeSwitcher } from "../features/modelMode/ModeSwitcher";
-import { ModelSelect } from "../features/modelMode/ModelSelect";
+import { contextMeterComposeItem, modelSelectComposeItem, modeSwitcherComposeItem } from "../features/modelMode/composeBarItems";
 import { useModelMenuOrchestration, useModelMenuRefs, useModelModeData, useModelModeMenus, useModelProbe } from "../features/modelMode/useModelMenuOrchestration";
 import { SidePanelHost } from "../features/sidePanel/SidePanelHost";
 import { changedFileCount } from "./chat/gitDiff";
@@ -134,7 +132,9 @@ import { SessionAdmin } from "./chat/SessionAdmin";
 import { NewSessionPage } from "./chat/NewSessionPage";
 import { ChatTitleBar } from "./chat/ChatTitleBar";
 import { useMainPages } from "./chat/useMainPages";
-import { AddMenu } from "./chat/AddMenu";
+import { ComposeActions } from "../features/composer/ComposeActions";
+import { addMenuComposeItem } from "../features/composer/composeBarItems";
+import { addCommandEntry, addFilesEntry, addMentionEntry } from "../features/composer/addMenuEntries";
 import { focusAfterRemoval } from "./chat/focusAfterRemoval";
 import type { SendErrorExit } from "./chat/SendErrorExits";
 import { fitPanes, surfaceGutter, useElementWidth } from "./chat/paneLayout";
@@ -2292,81 +2292,83 @@ export function ChatWindow() {
             }
           }}
         />
-        <div className="chat-compose-actions">
-          <AddMenu
-            phone={compactChrome}
-            disabled={composerDisabled || retiredGate != null}
-            onFiles={() => void chooseAttachments()}
-            onCommand={(chatUi?.slash_commands?.length ?? 0) > 0 ? () => insertIntoPrompt("/", true) : undefined}
-            commandBlocked={prompt.trim().length > 0}
-            onMention={chatUi?.attachment_mention ? () => insertIntoPrompt("@") : undefined}
-          />
-          {/* 模式胶囊（权限 / 协作模式 / 计划开关 / Agent）与菜单：features/modelMode/ModeSwitcher。
-              归模式菜单管的 props（维度、开合、不可达档、开 CLI 菜单）由 useModelMenuOrchestration 装配，页面级的在这里补。 */}
-          <ModeSwitcher
-            {...modelMenu.modeSwitcher}
-            sessionId={sessionId}
-            history={history}
-            setHistory={setHistory}
-            provider={provider}
-            agentsForOptions={agentsForOptions}
-            dynamicModeChoices={dynamicModeChoices}
-            permissionOption={permissionOption}
-            permissionChoiceOptions={permissionChoiceOptions}
-            resumePermission={resumePermission}
-            setResumePermission={setResumePermission}
-            storedPermission={storedPermission}
-            tone={tone}
-            dirGone={dirGone}
-            composerDisabled={composerDisabled}
-            sending={sending}
-            compactChrome={compactChrome}
-            sessionSettings={sessionSettings}
-            changeMode={changeMode}
-            cycleToMode={cycleToMode}
-          />
-          {(history?.contextPct != null || currentAgentDescriptor?.supports_context === false) && (
-            // 这家 CLI 不上报上下文（后端声明）时 pct=null：圆环留在原位置灰并说明，不整个消失。
-            // 账号额度照 Orca 的分工在窗口底部状态条（ChatStatusBar），圆环只管上下文。
-            <ContextMeter
-              pct={history?.contextPct ?? null}
-              window={history?.contextWindow ?? null}
-              t={t}
-            />
-          )}
-          {/* 模型按钮与就地模型菜单：features/modelMode/ModelSelect。清单、思考档、开合、探测与选中的编排由
-              useModelMenuOrchestration 装配（modelMenu.modelSelect），页面级的在这里补。 */}
-          <ModelSelect
-            {...modelMenu.modelSelect}
-            history={history}
-            chatUi={chatUi}
-            tone={tone}
-            agentDisplayName={agentDisplayName}
-            effortBusy={effortBusy}
-            cacheHint={timelineContentCount > 0}
-            composerDisabled={composerDisabled}
-            sessionSettings={sessionSettings}
-            goTerminal={() => setView("terminal")}
-            compactChrome={compactChrome}
-          />
-          {/* 「Enter ↵」提示已按用户要求取消(占位提示里写着 Enter 发送,按钮旁再标一遍是重复)。
-              它留下的空占位也去掉了：夹在模型钮与发送钮之间，flex gap 两边各算一次，两钮隔开
-              16px 还多（用户实拍「这个间隔很奇怪」）。圆钮靠右改由 CSS 负责（见 .chat-compose-actions）。
-              Ctrl+Enter=打断并发送的说明挂在发送圆钮的 data-tip 上(回合在跑且有草稿时)。 */}
-          {/* 手机上的第二颗停止钮与主圆钮（发送 / 停止双身份）：features/send/SendButtons。 */}
-          <SendButtons
-            send={send}
-            composer={composer}
-            sending={sending}
-            canInterrupt={canInterrupt}
-            hasDraft={hasDraft}
-            stopMode={stopMode}
-            cardLock={cardLock}
-            composerDisabled={composerDisabled}
-            promptInputRef={promptInputRef}
-            t={t}
-          />
-        </div>
+        {/* 输入框底栏是插槽实例（D9）：各功能贡献一项，ComposeActions 按 group → order 摆进 .chat-compose-actions。
+            ＋ 菜单里的「添加文件 / 命令 / 提及」也是功能贡献的菜单行（features/composer/addMenuEntries）。 */}
+        <ComposeActions
+          items={[
+            addMenuComposeItem({
+              phone: compactChrome,
+              disabled: composerDisabled || retiredGate != null,
+              entries: [
+                addFilesEntry(t, () => void chooseAttachments()),
+                addCommandEntry(t, { available: (chatUi?.slash_commands?.length ?? 0) > 0, blocked: prompt.trim().length > 0, run: () => insertIntoPrompt("/", true) }),
+                addMentionEntry(t, { available: !!chatUi?.attachment_mention, run: () => insertIntoPrompt("@") }),
+              ],
+            }),
+            // 模式胶囊（权限 / 协作模式 / 计划开关 / Agent）与菜单：features/modelMode/ModeSwitcher。
+            // 归模式菜单管的 props（维度、开合、不可达档、开 CLI 菜单）由 useModelMenuOrchestration 装配，页面级的在这里补。
+            modeSwitcherComposeItem({
+              ...modelMenu.modeSwitcher,
+              sessionId,
+              history,
+              setHistory,
+              provider,
+              agentsForOptions,
+              dynamicModeChoices,
+              permissionOption,
+              permissionChoiceOptions,
+              resumePermission,
+              setResumePermission,
+              storedPermission,
+              tone,
+              dirGone,
+              composerDisabled,
+              sending,
+              compactChrome,
+              sessionSettings,
+              changeMode,
+              cycleToMode,
+            }),
+            contextMeterComposeItem({
+              show: history?.contextPct != null || currentAgentDescriptor?.supports_context === false,
+              pct: history?.contextPct ?? null,
+              window: history?.contextWindow ?? null,
+              t,
+            }),
+            // 模型按钮与就地模型菜单：features/modelMode/ModelSelect。清单、思考档、开合、探测与选中的编排由
+            // useModelMenuOrchestration 装配（modelMenu.modelSelect），页面级的在这里补。
+            modelSelectComposeItem({
+              ...modelMenu.modelSelect,
+              history,
+              chatUi,
+              tone,
+              agentDisplayName,
+              effortBusy,
+              cacheHint: timelineContentCount > 0,
+              composerDisabled,
+              sessionSettings,
+              goTerminal: () => setView("terminal"),
+              compactChrome,
+            }),
+            // 「Enter ↵」提示已按用户要求取消(占位提示里写着 Enter 发送,按钮旁再标一遍是重复)。
+            // 它留下的空占位也去掉了：夹在模型钮与发送钮之间，flex gap 两边各算一次，两钮隔开
+            // 16px 还多（用户实拍「这个间隔很奇怪」）。圆钮靠右改由 CSS 负责（见 .chat-compose-actions）。
+            // Ctrl+Enter=打断并发送的说明挂在发送圆钮的 data-tip 上(回合在跑且有草稿时)。
+            // 手机上的第二颗停止钮与主圆钮（发送 / 停止双身份）：features/send/SendButtons，固定在末尾。
+            sendButtonsComposeItem({
+              send,
+              composer,
+              sending,
+              canInterrupt,
+              hasDraft,
+              stopMode,
+              cardLock,
+              composerDisabled,
+              promptInputRef,
+              t,
+            }),
+          ]}
+        />
         {/* 发送错误条及其出口、终端就绪等待条、菜单识别条、软拦条与手机就地按键：features/send/SendErrorBar。 */}
         <SendErrorBar
           sessionId={sessionId}

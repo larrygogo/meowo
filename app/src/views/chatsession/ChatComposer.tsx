@@ -12,6 +12,7 @@ import { icArrowUp, icCollapse, icExpand, icFile, icStop } from "../../icons/gly
 import { icPencil } from "../../icons/glyphs";
 import { remoteUi } from "../../remoteMode";
 import { AddMenu } from "../chat/AddMenu";
+import { addCommandEntry, addFilesEntry, addMentionEntry } from "../../features/composer/addMenuEntries";
 import { BottomSheet } from "../chat/BottomSheet";
 import { ImageRef } from "../chat/Message";
 import { chatSlashMatches, type ChatSlashRow } from "../chat/chatSlashCommands";
@@ -354,10 +355,11 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
         <AddMenu
           phone={phone}
           disabled={disabled}
-          onFiles={draft.chooseFiles}
-          onCommand={(slash?.length ?? 0) > 0 ? () => insert("/", true) : undefined}
-          commandBlocked={prompt.trim().length > 0}
-          onMention={mention ? () => insert("@") : undefined}
+          entries={[
+            addFilesEntry(t, draft.chooseFiles),
+            addCommandEntry(t, { available: (slash?.length ?? 0) > 0, blocked: prompt.trim().length > 0, run: () => insert("/", true) }),
+            addMentionEntry(t, { available: !!mention, run: () => insert("@") }),
+          ]}
         />
         {footer}
         {/* 触屏有草稿时主圆钮是发送，回合还在跑的话停止另给一颗（否则得先清空输入框才能叫停）。 */}
