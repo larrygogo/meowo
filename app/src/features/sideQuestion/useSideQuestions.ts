@@ -1,7 +1,8 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef } from "react";
 import { managedTerminalScreen, writeManagedTerminal } from "../../api";
 import type { SideQuestion } from "../../generated/contracts/SideQuestion";
 import { readSideAnswer, sideQuestionText } from "../../views/chat/sideQuestion";
+import { NO_SESSION_SCOPE, useSessionState, type SessionScope } from "../../views/chat/sessionScope";
 
 /** 一张侧问卡：answer=null 还在答；failed=true 没读到（覆盖层已关，终端上也找不回来）。 */
 export type SideAnswer = { id: number; question: string; answer: string | null; failed?: boolean };
@@ -10,10 +11,11 @@ export type SideQuestions = ReturnType<typeof useSideQuestions>;
 
 /**
  * 侧问（对照 Kimi「侧边聊天」）的问答卡：答案只在 CLI 屏幕覆盖层上、不进 transcript，
- * 读下来挂在 composer 上方。只存本页内存，换会话由装配层调 clear（Kimi 同样「关闭后对话无法恢复」）。
+ * 读下来挂在 composer 上方。只存本页内存，换会话即清（Kimi 同样「关闭后对话无法恢复」）：传了 scope 就登记在它上面，
+ * 由装配层的 scope.reset() 归零；clear 留给要手动清的地方。
  */
-export function useSideQuestions() {
-  const [answers, setAnswers] = useState<SideAnswer[]>([]);
+export function useSideQuestions(scope: SessionScope = NO_SESSION_SCOPE) {
+  const [answers, setAnswers] = useSessionState<SideAnswer[]>(scope, () => []);
   const seqRef = useRef(0);
   /// 问题已写进终端：挂一张「正在回答」的卡，返回它的编号。
   const start = useCallback((question: string) => {
@@ -21,14 +23,18 @@ export function useSideQuestions() {
     const id = seqRef.current;
     setAnswers((prev) => [...prev, { id, question, answer: null }]);
     return id;
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, []);
   /// 读完了：answer=null 记为没读到。
   const settle = useCallback((id: number, answer: string | null) => {
     setAnswers((prev) => prev.map((entry) => entry.id === id ? { ...entry, answer: answer ?? "", failed: answer === null } : entry));
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, []);
   const remove = useCallback((id: number) => {
     setAnswers((prev) => prev.filter((item) => item.id !== id));
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   const clear = useCallback(() => setAnswers([]), []);
   return { answers, start, settle, remove, clear };
 }

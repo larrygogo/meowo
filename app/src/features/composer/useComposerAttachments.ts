@@ -9,6 +9,7 @@ import { attachmentOf, base64OfBuffer, type Attachment } from "../../views/chat/
 import { focusAfterRemoval } from "../../views/chat/focusAfterRemoval";
 import { pickFilesViaInput } from "../../views/chat/pickFiles";
 import { prepareUploadQueued, UploadPrepareError } from "../../views/chat/prepareUpload";
+import { NO_SESSION_SCOPE, useSessionState, type SessionScope } from "../../views/chat/sessionScope";
 
 type T = ReturnType<typeof useT>;
 
@@ -32,6 +33,8 @@ export type ComposerAttachmentsDeps = {
   activeSessionRef: MutableRefObject<number>;
   /** 终端输入框里留着贴了一半的图的会话（发送管线写入）。 */
   partialImageDraftsRef: MutableRefObject<Set<number>>;
+  /** 会话级状态的归零登记处：附件提示换会话即清。 */
+  scope?: SessionScope;
 };
 
 export type ComposerAttachments = ReturnType<typeof useComposerAttachments>;
@@ -43,10 +46,10 @@ export type ComposerAttachments = ReturnType<typeof useComposerAttachments>;
  */
 export function useComposerAttachments({
   sessionId, t, setAttachments, attachmentsRef, promptRef, setPrompt, promptInputRef,
-  isCurrentOperation, claimedRef, mountedRef, activeSessionRef, partialImageDraftsRef,
+  isCurrentOperation, claimedRef, mountedRef, activeSessionRef, partialImageDraftsRef, scope = NO_SESSION_SCOPE,
 }: ComposerAttachmentsDeps) {
-  // 附件超上限被截断时给用户的可见提示（此前 .slice(0, 12) 静默丢弃）。
-  const [attachmentNotice, setAttachmentNotice] = useState("");
+  // 附件超上限被截断时给用户的可见提示（此前 .slice(0, 12) 静默丢弃）。换会话归零。
+  const [attachmentNotice, setAttachmentNotice] = useSessionState(scope, "");
   // 终端输入框里有 Meowo 认不出、清不掉的残图：发送先拦下，等用户在终端清完点「已清理」。
   const [imageDraftBlocked, setImageDraftBlocked] = useState(false);
   /// 图片标注：path 是要标的附件；replace 非空时标完替换掉这张附件。
@@ -62,6 +65,7 @@ export function useComposerAttachments({
     // 超上限必须让用户看见——此前 .slice(0, 12) 之外的部分无声消失，用户以为全发出去了。
     setAttachmentNotice(attachmentsRef.current.length + fresh(attachmentsRef.current).length > ATTACHMENT_LIMIT ? limitNotice : "");
     setAttachments((current) => [...current, ...fresh(current)].slice(0, ATTACHMENT_LIMIT));
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, [attachmentsRef, setAttachments]);
 
   /// 移除一个附件。焦点交给下一个附件的「×」，没有了回输入框（走查 C-10）。

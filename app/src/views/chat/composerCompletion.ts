@@ -16,6 +16,7 @@ import {
 import { fileMentionCandidates, listDirEntries, searchProjectFiles } from "../../api";
 import { pushEscLayer } from "../../escLayers";
 import { remoteUi } from "../../remoteMode";
+import { NO_SESSION_SCOPE, useSessionState, type SessionScope } from "./sessionScope";
 
 /** 光标前的 @token(无空白)。全角 ＠ 一并触发(中文输入法下 Shift+2 常打出全角)。 */
 export function detectAtToken(value: string, caret: number): string | null {
@@ -27,14 +28,16 @@ export function detectAtToken(value: string, caret: number): string | null {
 /** `@` 文件补全:光标前的 @token(无空白)触发,查 search_project_files 的名称命中,
  *  选中把 token 替换为 @相对路径。含空白的路径剔除——claude 的提及解析在空白处截断,
  *  后半截会变成正文(与 promptWithAttachments 的 mention 门槛同一条实测结论)。 */
-export function useAtFileCompletion({ cwd, prompt, setPrompt, promptInputRef }: {
+export function useAtFileCompletion({ cwd, prompt, setPrompt, promptInputRef, scope = NO_SESSION_SCOPE }: {
   cwd: string | null;
   prompt: string;
   setPrompt: Dispatch<SetStateAction<string>>;
   promptInputRef: RefObject<HTMLTextAreaElement>;
+  /** 会话级状态的归零登记处：@ 补全的查询与候选换会话即清。 */
+  scope?: SessionScope;
 }) {
-  const [atQuery, setAtQuery] = useState<string | null>(null);
-  const [atFiles, setAtFiles] = useState<string[]>([]);
+  const [atQuery, setAtQuery] = useSessionState<string | null>(scope, null);
+  const [atFiles, setAtFiles] = useSessionState<string[]>(scope, () => []);
   const [atIndex, setAtIndex] = useState(0);
   const atSeqRef = useRef(0);
   const atActive = atFiles.length ? Math.min(atIndex, atFiles.length - 1) : -1;
@@ -77,10 +80,12 @@ export function useAtFileCompletion({ cwd, prompt, setPrompt, promptInputRef }: 
       }
     }, browse ? 80 : 200);
     return () => window.clearTimeout(timer);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, [atQuery, cwd]);
   // 输入框清空(发送成功/切会话)时收起补全。
   useEffect(() => {
     if (!prompt) { setAtQuery(null); setAtFiles([]); }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, [prompt]);
   const pickAtFile = (rel: string) => {
     const el = promptInputRef.current;
@@ -134,9 +139,11 @@ export function useSlashCompletion<C extends { name: string }>(
   commands: C[] | undefined,
   /** 换一种匹配（对话界面会话按名字和说明搜、分组限条数）。拿到的是 `/xx` 这段输入，已排除带空格的。 */
   match?: (query: string) => C[],
+  /** 会话级状态的归零登记处：高亮项与「本次已收起」换会话即清。 */
+  scope: SessionScope = NO_SESSION_SCOPE,
 ) {
-  const [slashIndex, setSlashIndex] = useState(0);
-  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashIndex, setSlashIndex] = useSessionState(scope, 0);
+  const [slashDismissed, setSlashDismissed] = useSessionState(scope, false);
   const slashMenuRef = useRef<HTMLDivElement>(null);
   const triggered = (prompt.charAt(0) === "/" || prompt.charAt(0) === "$") && !/\s/.test(prompt);
   const slashMatches = slashDismissed

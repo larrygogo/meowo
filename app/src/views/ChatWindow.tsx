@@ -7,10 +7,9 @@ import { listen } from "@tauri-apps/api/event";
 import { folderName, pathKey, unquotePath } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
 import { appConfirm } from "../confirm";
-import { agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, dismissInteractiveQuestion, getChatHistory, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, sessionLaunchSelections, historyTone, historyTurnTone, startManagedTerminal, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
+import { agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, dismissInteractiveQuestion, getChatHistory, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, sessionLaunchSelections, historyTone, historyTurnTone, startManagedTerminal, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
 import { hasEscLayers } from "../escLayers";
 import { useTauriEvent } from "../hooks/useTauriEvent";
-import { useVisibleInterval } from "../hooks/useVisibleInterval";
 import { useSettingsEffect } from "../hooks/useSettings";
 import { useHistoryLayer } from "../hooks/useHistoryLayer";
 import { useT } from "../i18n";
@@ -20,11 +19,9 @@ import { logChatEvent, logShownError, maskScreenLine, useOutgoingDiag } from "./
 import { requestSidebarAgentFilter } from "./chat/sidebarAgentFilter";
 import { effortEntry, modelMenuState, slashEntryAvailability, slashSendAvailability } from "./chat/availability";
 import { imeComposing } from "../ime";
-import { isHandoffInjectedPrompt, sameHistoryMeta } from "./chat/historyMeta";
 import { rememberViewPref, storedViewPref } from "./chat/viewPref";
 import { formatBackendError } from "../i18n/errors";
 import { useShowWhenReady } from "../useShowWhenReady";
-import { reduceChatEvents } from "../chat/reducer";
 import { journalCalls } from "./chatsession/journalFacts";
 import { useJournal } from "./chatsession/useJournal";
 import { ApprovalCard, type ApprovalFold } from "./chat/ApprovalCard";
@@ -51,9 +48,9 @@ import { splitUserText } from "./chat/Message";
 import { parseUserText } from "./chat/localCommand";
 import { ChatActionsContext, type ChatActions } from "./chat/chatActions";
 import { rejectedUndoTarget } from "./chat/rejectedRecovery";
-import { anchorFrom, echoItemId, freshAnchor, EchoActionsContext, EchoPhaseContext, outgoingStore, useOutgoingPrompts, type PromptAck } from "./chat/outgoingPrompts";
+import { anchorFrom, echoItemId, freshAnchor, EchoActionsContext, EchoPhaseContext, outgoingStore, useOutgoingPrompts } from "./chat/outgoingPrompts";
 import { DockWork } from "./chat/DockWork";
-import { ANCHOR_PX, countsAsUnseen, useStickToBottom } from "./chat/useStickToBottom";
+import { countsAsUnseen, useStickToBottom } from "./chat/useStickToBottom";
 import { useDismissKeyboardOnDrag } from "./chat/useDismissKeyboardOnDrag";
 import { NewRowsContext, useNewRowsMarker } from "./chat/newRows";
 import { useOverlayMetrics } from "./chat/useOverlayMetrics";
@@ -64,6 +61,10 @@ import { SubagentViewNotice } from "./chat/SubagentViewNotice";
 import { clearPartialImageDraft, createSendQueue, IMAGE_PASTE_LANDING_POLLS, LATE_IMAGE_GRACE_MS, RESUME_VERIFY_WINDOW_MS, setSingleLinePaste, submitToTerminal as writeToTerminal, terminalInput, waitForTerminalReady, type SubmitInput, type TerminalReadyMessages, type TerminalStartupResult } from "./chat/terminalSubmit";
 import { ComposerBlocked, composerBlockEvent, composerBlockExit, composerBlockNotice, useNativeDraft } from "./chat/nativeDraft";
 import { useSessionRef, useSessionScope, useSessionState, useSessionTimer } from "./chat/sessionScope";
+import { useSessionTimeline } from "../features/timeline/useSessionTimeline";
+import { useTimelineItems } from "../features/timeline/useTimelineItems";
+import { useTimelineSync } from "../features/timeline/useTimelineSync";
+import { clearRestoredSession, initialSessionId, REMOTE_LAST_SESSION_KEY } from "../features/timeline/restoredSession";
 import { launchGrid } from "./chat/terminalGrid";
 import { managedTerminalFrame, agentDynamicModeChoices, promptQueueClaim, promptQueueEnqueue, promptQueueFinish, promptQueueRelease, promptQueueRetry, type DynamicModeChoice, type QueuedPromptDto } from "../api";
 import { QueuedPrompts, queueAttachments } from "./chat/QueuedPrompts";
@@ -81,7 +82,7 @@ import { QuestionPanels } from "./chat/QuestionPanels";
 import { QuoteSelection } from "./chat/QuoteSelection";
 import { RemoteTerminalKeys } from "./chat/RemoteTerminalKeys";
 import { RemoteCliView } from "./chat/RemoteCliView";
-import { forgetHistory, peekSessionMeta, prefetchPending, recallHistory, rememberHistory, takePrefetch, trackPrefetch } from "./chat/historyCache";
+import { peekSessionMeta } from "./chat/historyCache";
 import { ChatTitleMenu, ChatTitlePlaceholder } from "./chat/TitleMenus";
 import { WorkspaceEditorHost } from "./chat/WorkspaceEditor";
 import { displayKeys, QuickSwitcher, RenameModal, ShortcutSheet, tipWithKeys, type PaletteCommand } from "./chat/WindowModals";
@@ -164,30 +165,6 @@ import { icArrowUp, icChevronLeft, icClock, icCollapse, icExpand, icMessage, icS
 import { icAlert, icClose, icRefreshCw } from "../icons/glyphs";
 
 
-/** 远程刷新后回到上次看的会话(桌面开窗恒带 ?sessionId,不落到这条)。 */
-const REMOTE_LAST_SESSION_KEY = "meowo-remote-last-session";
-/** initialSessionId 若用了存储恢复,记下该 id:恢复目标可能已被删/归档,首次加载
- *  失败要放弃恢复回空态,而不是卡在「读取失败」(自审 M4)。 */
-let restoredSessionId = 0;
-
-function initialSessionId(): number {
-  const value = new URLSearchParams(window.location.search).get("sessionId");
-  const id = Number(value);
-  if (Number.isSafeInteger(id) && id !== 0) return id;
-  if (remoteUi()) {
-    const stored = Number(localStorage.getItem(REMOTE_LAST_SESSION_KEY));
-    if (Number.isSafeInteger(stored) && stored > 0) {
-      restoredSessionId = stored;
-      return stored;
-    }
-  }
-  // 0 = 尚未选中任何会话：窄屏远程渲染全屏列表，宽屏远程保留「去侧栏选会话」空态。
-  return 0;
-}
-
-/** 列表不属于当前会话时渲染的空表（固定引用，免得下游 memo 每轮失效）。 */
-const NO_ITEMS: ChatItem[] = [];
-
 // 稳定的空数组：`?? []` 每次渲染都是新引用，作为 props/依赖会让下游 memo/effect 空转
 // （chatUi 未就绪时每轮历史轮询都渲染一次，ManagedTerminal 的标记 key 就白算一次）。
 const EMPTY_MARKERS: string[] = [];
@@ -217,10 +194,13 @@ export function ChatWindow() {
   const t = useT();
   // 窗口以 visible:false 创建（window.rs），首帧渲染后再显示，消除打开瞬间的白框闪烁。
   useShowWhenReady();
+  // 会话级状态的归零登记处（见 chat/sessionScope）：用 useSession* 声明的状态（含各功能模块里登记的），
+  // 换会话时由 resetTo 里的一次 sessionScope.reset() 一并归零。
+  const sessionScope = useSessionScope();
   const [sessionId, setSessionId] = useState(initialSessionId);
-  const [history, setHistory] = useState<ChatHistory | null>(null);
+  const [history, setHistory] = useSessionState<ChatHistory | null>(sessionScope, null);
   // 插件声明的对话页能力（斜杠命令、撤回、分叉等），按 provider 取；会话能力（下面 caps）也读它。
-  const [chatUi, setChatUi] = useState<ChatUi | null>(null);
+  const [chatUi, setChatUi] = useSessionState<ChatUi | null>(sessionScope, null);
   // 对话会话的日志（chatsession/useJournal）：只读日志的新时间线画它；等待中的审批/提问卡也按它出不出。
   // 终端会话为 null。页面级功能（导航、停靠栏、外壳的 PR 链接与改过的文件）同样直接读它，不再换算成 ChatItem。
   const journal = useJournal({
@@ -268,70 +248,13 @@ export function ChatWindow() {
   const dirGone = !!history?.cwdMissing && !history.connected && !history.background;
   // 「新开会话」的去处：推得出原项目就预填它；推不出不预填（不拿已经没了的目录去预填）。
   const dirGoneOrigin = dirGone ? history?.originRoot ?? null : null;
-  // 消息列表带上它属于哪个会话（owner）：渲染、增量合并、写快照只认 owner === 当前会话的那份。
-  // 2026-11-26 用户实拍：新建会话的第一条消息上方出现了同工作区另一个会话 14:29 的旧回复
-  // （新会话 transcript 干净、后端按 id 精确读取，内容与那个会话的前端快照吻合），具体是哪条
-  // 异步路径把别的会话的内容写进来没能复现。所以不逐个补 guard，而是让所有写入口经 setItemsFor
-  // 声明归属：别的会话的内容即便迟到落进来，也显示不到当前会话上，并写一行 foreign_timeline 日志。
-  const [timeline, setTimeline] = useState<{ owner: number; items: ChatItem[] }>(() => ({ owner: sessionId, items: [] }));
-  const items = timeline.owner === sessionId ? timeline.items : NO_ITEMS;
-  const timelineRef = useRef(timeline);
-  timelineRef.current = timeline;
-  /** 写某个会话的消息列表。列表此刻不归这个会话（已经换走了）就丢弃这次写入：替换掉会把当前会话的列表清空，
-   *  它之后的增量又从已推进的位置续读，已显示的历史就丢了（做空审查指出）。换会话只由 resetTo 切归属。 */
-  const setItemsFor = useCallback((owner: number, next: ChatItem[] | ((prev: ChatItem[]) => ChatItem[])) => {
-    const current = timelineRef.current;
-    if (current.owner !== owner) {
-      // 正常流程里写入前都有「还是不是这个会话」的同步守卫，走到这里就是那条没定位的竞态。
-      logChatEvent(current.owner, { kind: "foreign_timeline", reason: "write_dropped", detail: { from: owner } });
-    }
-    setTimeline((prev) => {
-      if (prev.owner !== owner) return prev;
-      const value = typeof next === "function" ? next(prev.items) : next;
-      return value === prev.items ? prev : { owner, items: value };
-    });
-  }, []);
-  // 渲染时发现手上的列表属于别的会话（被藏起来了）：记一次，便于定位是谁写进来的。每对 (持有者, 当前会话) 只记一次。
-  const foreignLoggedRef = useRef("");
-  useEffect(() => {
-    if (sessionId === 0 || timeline.owner === sessionId || timeline.items.length === 0) return;
-    const key = `${timeline.owner}>${sessionId}`;
-    if (foreignLoggedRef.current === key) return;
-    foreignLoggedRef.current = key;
-    logChatEvent(sessionId, { kind: "foreign_timeline", reason: "hidden_foreign", detail: { from: timeline.owner, count: timeline.items.length } });
-  }, [sessionId, timeline]);
-  // CLI 的送达回执（claude 入队记录）：不进时间线，只喂给发出消息的对账。按会话归零。
-  const [queueAcks, setQueueAcks] = useState<readonly PromptAck[]>([]);
-  // 异步流程里读最新消息（撤回要等被撤的那条从对话里消失）。
-  const itemsRef = useRef(items);
-  itemsRef.current = items;
-  const [loading, setLoading] = useState(true);
-  // 加载占位延后 250ms 才显示（Kimi ChatPane 同值）：本地会话首读通常一发轮询内完成，
-  // 立刻渲染占位只会「闪一下」造成整屏三段跳；真慢（远程/超长会话首读）才值得给骨架屏。
-  const [loadingShown, setLoadingShown] = useState(false);
-  useEffect(() => {
-    if (!loading) {
-      setLoadingShown(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setLoadingShown(true), 250);
-    return () => window.clearTimeout(timer);
-  }, [loading]);
-  const [failed, setFailed] = useState(false);
-  // 同步中断（C-18）：轮询 IPC 连续失败 ≥3 次（≈2s）才单列为「同步中断」——一次瞬时
-  // 抖动只配通用「读取失败，正在重试」。它与 tone 解耦：tone 讲 agent 进程（connected），
-  // syncLost 只讲「窗口与后端的通道断了」，两种事实不再共用一套措辞。
-  const [syncLost, setSyncLost] = useState(false);
-  // 最近一次读取失败的原因：连续失败（syncLost）时写在错误行下面，只说「正在重试」用户无从判断
-  // 是该等还是该做点什么（UI 调研 chat #13，参照 C-18 的分级）。
-  const [loadReason, setLoadReason] = useState<{ error: unknown } | null>(null);
-  const failStreakRef = useRef(0);
-  // 首读裁剪掉的更早消息：hasMore 只在首读那一发为 true，轮询会把它带回 false，
-  // 所以单独存一份状态，别直接读 history.hasMore（提示会闪一下就没）。
-  const [hasEarlier, setHasEarlier] = useState(false);
-  const [loadingEarlier, setLoadingEarlier] = useState(false);
-  // 「加载更早」的失败提示：此前 catch 是空块，失败了按钮只是默默复原，像没点上。
-  const [earlierError, setEarlierError] = useState(false);
+  // 时间线（消息列表与归属、加载/失败/同步中断、加载更早、读取位置）：features/timeline/useSessionTimeline。
+  // 列表的归属守卫与加载占位两个 effect 就在这里注册（同原来的位置）；会话级的几项登记在 sessionScope。
+  const timeline = useSessionTimeline({ sessionId, scope: sessionScope });
+  const {
+    items, itemsRef, setItemsFor, enter: enterTimeline, queueAcks, loading, setLoading, loadingShown, failed, syncLost, loadReason,
+    hasEarlier, setHasEarlier, loadingEarlier, earlierError, offsetRef, tailGrowthRef,
+  } = timeline;
   // 新建会话（负数临时 id）落在用户偏好的视图上：对话页此时渲染「启动中」占位，
   // 发送链路（writeManagedTerminal）对临时 id 本就可用。已有会话恒从对话页进。
   const [view, setViewState] = useState<"chat" | "terminal">(
@@ -371,12 +294,12 @@ export function ChatWindow() {
     const timer = window.setTimeout(() => setStartingSlow(true), 8_000);
     return () => window.clearTimeout(timer);
   }, [sessionId]);
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendErrorText] = useState("");
+  const [sending, setSending] = useSessionState(sessionScope, false);
+  const [sendError, setSendErrorText] = useSessionState(sessionScope, "");
   // 错误条上的出路（重试 / 看终端画面，见 chat/SendErrorExits）。和错误文案一起写、一起清：
   // 任何一次 setSendError（换成别的错误、打字清空、发送前复位）都把上一条的出路作废，
   // 「重试」不会挂到不相干的下一条错误上。
-  const [sendErrorExit, setSendErrorExit] = useState<SendErrorExit | null>(null);
+  const [sendErrorExit, setSendErrorExit] = useSessionState<SendErrorExit | null>(sessionScope, null);
   const shownErrorRef = useRef({ sessionId, t });
   shownErrorRef.current = { sessionId, t };
   const setSendError = useCallback((value: SetStateAction<string>, exit: SendErrorExit | null = null) => {
@@ -384,10 +307,11 @@ export function ChatWindow() {
     setSendErrorExit(exit);
     // 上屏的每一句都留一行运行日志（见 chatDiag 的 logShownError）。
     if (typeof value === "string") logShownError(shownErrorRef.current.sessionId, value, shownErrorRef.current.t);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, []);
   // 终端就绪等待(waitForTerminalReady,最长 45s)的已等秒数:null = 没在等。
   // 只转圈没有下文时用户分不清「还在启动」还是「卡死」——显示秒数并给「去终端页看」。
-  const [terminalWaitSeconds, setTerminalWaitSeconds] = useState<number | null>(null);
+  const [terminalWaitSeconds, setTerminalWaitSeconds] = useSessionState<number | null>(sessionScope, null);
   // 桌面端预取终端 chunk（本地文件，几毫秒）：终端页是一等页签，不让首次切换看到空白。
   // 远程不预取：那边切不到终端页，需要时（屏幕识别）Suspense 按需拉。
   useEffect(() => {
@@ -398,24 +322,25 @@ export function ChatWindow() {
     void import("./chat/SidePanel");
   }, []);
   // 已知交互但题面未知时保留原稿，并提供就地查看原生终端的入口。
-  const [softPromptNotice, setSoftPromptNotice] = useState(false);
+  const [softPromptNotice, setSoftPromptNotice] = useSessionState(sessionScope, false);
   // 远程：软拦横幅里就地展开的终端画面与按键（RemoteTerminalKeys）。
   const [remoteKeysOpen, setRemoteKeysOpen] = useState(false);
   // 撤回成功的回执（「已撤回，原文已放回输入框」）：下一次发送或换会话即收。
-  const [undoNotice, setUndoNotice] = useState(false);
+  const [undoNotice, setUndoNotice] = useSessionState(sessionScope, false);
   // 终端停在子代理视图、自动切不回主会话(见 chat/subagentView):提示这条横幅给一键切回。
   // 同一会话同一子代理提示过之后用户仍点发送 = 明知去向,照发(横幅文案已说明会交给它)。
-  const [subagentStuck, setSubagentStuck] = useState<{ sid: number; name: string | null } | null>(null);
-  const subagentStuckRef = useRef<{ sid: number; name: string | null } | null>(null);
+  const [subagentStuck, setSubagentStuck] = useSessionState<{ sid: number; name: string | null } | null>(sessionScope, null);
+  const subagentStuckRef = useSessionRef<{ sid: number; name: string | null } | null>(sessionScope, null);
   // 侧问（对照 Kimi「侧边聊天」）的问答卡：features/sideQuestion。只存本页内存，换会话即清。
-  const sideQuestions = useSideQuestions();
+  const sideQuestions = useSideQuestions(sessionScope);
   // 「复制恢复命令」的回执：菜单点完即收，没有它用户不知道复制成没成；2.5s 自动消失。
   // 会话还在跑时回执换成「先结束」的提醒，多读一会儿，留 5s。
-  const [copyNotice, setCopyNotice] = useState<{ text: string; long?: boolean } | null>(null);
+  const [copyNotice, setCopyNotice] = useSessionState<{ text: string; long?: boolean } | null>(sessionScope, null);
   useEffect(() => {
     if (!copyNotice) return;
     const timer = window.setTimeout(() => setCopyNotice(null), copyNotice.long ? 5000 : FEEDBACK_MS);
     return () => window.clearTimeout(timer);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, [copyNotice]);
   // 发出的消息（空闲态回显 + 运行中插话回执）：生命周期与对账在 chat/outgoingPrompts，
   // 按会话分仓。这里只读视图、在发送成功时登记、在证据变化时触发对账。
@@ -441,39 +366,18 @@ export function ChatWindow() {
     () => new Map(pendingEchoes.map((echo) => [echoItemId(echo.id), echo.phase] as const)),
     [pendingEchoes],
   );
-  // 渲染序列 = 真实 transcript + 乐观回显（以 user_text 形态挂在末尾）。
-  // 消解/计数等逻辑一律读真实 items，回显只进显示层。交接注入语同样只在显示层处理：
-  // 早先「切换引擎」串成接续链的会话，前序段已内联、分隔条说过来历，直接滤掉；复制出来的
-  // 独立会话没有前序段，换成一句来历说明，否则开头凭空少一截、看不出上下文从哪来。
-  const copiedSession = history?.predecessorId == null;
-  const displayItems = useMemo<ChatItem[]>(() => {
-    const visible = items.flatMap((item): ChatItem[] => {
-      if (item.type !== "user_text" || !isHandoffInjectedPrompt(item.text)) return [item];
-      return copiedSession ? [{ type: "meta", id: item.id, timestamp: item.timestamp, kind: "handoff-copied" }] : [];
-    });
-    if (pendingEchoes.length === 0) return visible;
-    return [
-      ...visible,
-      ...pendingEchoes.map((echo) => ({
-        type: "user_text" as const,
-        id: echoItemId(echo.id),
-        timestamp: null,
-        text: echo.text,
-      })),
-    ];
-  }, [items, pendingEchoes, copiedSession]);
   // 会话确实还活在用户自己的终端里（后端按 pid 判定）：就地给接管入口，而不是把用户
   // 打发去终端页自己找按钮。retryRef 记住被拒的那个动作，接管成功后原样重放。
-  const [needsTakeover, setNeedsTakeover] = useState(false);
+  const [needsTakeover, setNeedsTakeover] = useSessionState(sessionScope, false);
   const retryRef = useRef<(() => void | Promise<void>) | null>(null);
-  const [terminalAttention, setTerminalAttention] = useState<TerminalAttention | null>(null);
+  const [terminalAttention, setTerminalAttention] = useSessionState<TerminalAttention | null>(sessionScope, null);
   // 7C-2：「仅收起」此前是单向门——收完屏幕签名没变，ManagedTerminal 的去重不会再报同一张卡，
   // 用户想回看只剩终端页。收起的卡先留在这里，overlay 底部换成一条可再展开的折叠条；
   // 收起后可继续编辑草稿；提交仍检查尚未了结的交互，防 Enter 意外确认选项。
-  const [dismissedAttention, setDismissedAttention] = useState<TerminalAttention | null>(null);
+  const [dismissedAttention, setDismissedAttention] = useSessionState<TerminalAttention | null>(sessionScope, null);
   // 收起的题面卡（同上，见 collapseQuestion）。类型与 structuredQuestion 同源。
-  const [dismissedQuestion, setDismissedQuestion] = useState<RuntimeRequest | null>(null);
-  const [questionCustomText, setQuestionCustomText] = useState("");
+  const [dismissedQuestion, setDismissedQuestion] = useSessionState<RuntimeRequest | null>(sessionScope, null);
+  const [questionCustomText, setQuestionCustomText] = useSessionState(sessionScope, "");
   const viewRef = useRef(view);
   const promptInputRef = useRef<HTMLTextAreaElement>(null);
   // 终端视图一旦显示过就常驻树上（隐藏而非卸载），避免来回切 tab 反复 dispose/new Terminal。
@@ -511,18 +415,16 @@ export function ChatWindow() {
     setSendError(message, startupFailureTextsRef.current.has(raw) ? { terminal: true } : null);
   };
   // 这次终端菜单是我们为「选模型」发起的吗——识别到选项时据此学习真实清单（见 modelLabels）。
-  const modelPickerOpenPendingRef = useRef(false);
-  const terminalMenuOpenRef = useRef(false);
-  const terminalMenuSeenRef = useRef(false);
-  const [terminalMenuOpen, setTerminalMenuOpen] = useState(false);
+  const modelPickerOpenPendingRef = useSessionRef(sessionScope, false);
+  const terminalMenuOpenRef = useSessionRef(sessionScope, false);
+  const terminalMenuSeenRef = useSessionRef(sessionScope, false);
+  const [terminalMenuOpen, setTerminalMenuOpen] = useSessionState(sessionScope, false);
   // 静默探测：CLI 菜单只用来「问清单」，识别到就立刻 Esc 收掉，全程不上屏——用户看到的
   // 始终是 GUI 下拉，不是终端里闪一下的 TUI 菜单加一条「正在识别」的等待条。
-  const silentProbeRef = useRef(false);
-  const modelProbeConfirmedRef = useRef(false);
+  const silentProbeRef = useSessionRef(sessionScope, false);
+  const modelProbeConfirmedRef = useSessionRef(sessionScope, false);
   const learnModelLabelsRef = useRef<(options: TerminalAttentionOption[]) => void>(() => {});
   /// 从配置目录里点选的模型（菜单型 CLI）：发 /model 后在它弹出的菜单里替用户选中这一项。
-  // 会话级状态的归零登记处（见 chat/sessionScope）：下面用 useSession* 声明的，换会话时自动归零。
-  const sessionScope = useSessionScope();
   const pendingModelPickRef = useSessionRef<{ id: string; label: string; at: number; searched?: boolean } | null>(sessionScope, null);
   // 静默选模型进行中：CLI 菜单只是执行通道，不出卡片、不出「正在识别」条，忙态只体现在模型钮转圈。
   const [modelPicking, setModelPicking] = useSessionState(sessionScope, false);
@@ -577,6 +479,7 @@ export function ChatWindow() {
       && current.text === attention.text
       && JSON.stringify(current.options) === JSON.stringify(attention.options)
       ? current : attention);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, []);
   // 输入框草稿（正文、附件、按会话的草稿表与落盘、各种插入、↑ 召回）：features/composer/useComposerDraft。
   // 草稿的挂载恢复与落盘两个 effect 就在这里注册（同原来的位置）。
@@ -621,7 +524,7 @@ export function ChatWindow() {
     approvalAwaitingIds, setApprovalAwaitingIds,
     brokerOwnsReview, setBrokerOwnsReview,
     lastInteractiveQuestionRef, collapsedQuestionIdRef, answeringApprovalIdRef,
-  } = useApprovalChannel({ sessionId, activeSessionRef, viewRef, setView, setSendError: shellChannelError, onProcessRestart: () => processRestartedRef.current() });
+  } = useApprovalChannel({ sessionId, activeSessionRef, viewRef, setView, setSendError: shellChannelError, onProcessRestart: () => processRestartedRef.current(), scope: sessionScope });
   // 对话会话的审批、提问卡由 ChatSessionPage 自己的通道出（日志驱动），这里的通道只给终端会话。
   const approval = !chatPage ? liveApproval : null;
   const structuredQuestion = !chatPage ? liveStructuredQuestion : null;
@@ -649,7 +552,7 @@ export function ChatWindow() {
   // 附件（选择、粘贴、标注、上限提示、残图拦截）：features/composer/useComposerAttachments。拖放在下方 useAttachmentDrop。
   const composerFiles = useComposerAttachments({
     sessionId, t, setAttachments, attachmentsRef, promptRef, setPrompt, promptInputRef,
-    isCurrentOperation, claimedRef, mountedRef, activeSessionRef, partialImageDraftsRef,
+    isCurrentOperation, claimedRef, mountedRef, activeSessionRef, partialImageDraftsRef, scope: sessionScope,
   });
   const {
     attachmentNotice, setAttachmentNotice, imageDraftBlocked, setImageDraftBlocked,
@@ -721,7 +624,10 @@ export function ChatWindow() {
   // 既不在自己名下、也不在 fork 源里,只活在进程内存)。对这类会话,对话页给不出任何东西,
   // 而终端旁路拿得到完整画面——那就直接落在终端页,别让用户对着一句「还没有对话记录」发呆。
   // 只在首次加载判一次:此后用户自己切到哪就是哪。
-  const autoTerminalRef = useRef(false);
+  // 「每个会话判一次」的一次性闸门，换会话必须重开（登记在 sessionScope）：不重置的话落页判断只对本窗口
+  // 加载的第一个会话生效过。（后台旁路的 attach 已无门闩——background 翻真即接,
+  // 幂等由后端保证,无需在这里重置。）
+  const autoTerminalRef = useSessionRef(sessionScope, false);
   useEffect(() => {
     if (autoTerminalRef.current || !history) return;
     autoTerminalRef.current = true;
@@ -763,7 +669,7 @@ export function ChatWindow() {
   const toggleSidebar = () => {
     if (narrow) {
       if (remoteUi()) {
-        restoredSessionId = 0;
+        clearRestoredSession();
         try { localStorage.removeItem(REMOTE_LAST_SESSION_KEY); } catch { /* 隐私模式退化为每次手选 */ }
         resetTo(0);
         return;
@@ -827,14 +733,14 @@ export function ChatWindow() {
   const chatMainRef = useRef<HTMLDivElement>(null);
   useTypingRedirect(chatMainRef, promptInputRef, () =>
     !remoteUi() && !settingsOpenRef.current && !cliViewRef.current && (chatPageRef.current || viewRef.current === "chat"));
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useSessionState(sessionScope, false);
   // 模型市场（完整清单：搜索、收藏、切换引擎）。模型按钮先开就地菜单，「更多模型…」才进这里。
-  const [modelMarketOpen, setModelMarketOpen] = useState(false);
+  const [modelMarketOpen, setModelMarketOpen] = useSessionState(sessionScope, false);
   /// 刚发出一条会弹菜单的命令：在这个时间点之前让屏幕识别去认光标菜单。
   /// 不常开是刻意的——菜单形态（导航提示 + ❯）虽然特征明确，但常开等于把 agent 平时
   /// 画的任何选择列表都变成弹卡片，噪声大于价值。
-  const [menuWatchUntil, setMenuWatchUntil] = useState(0);
-  const [modeMenu, setModeMenu] = useState<string | null>(null);
+  const [menuWatchUntil, setMenuWatchUntil] = useSessionState(sessionScope, 0);
+  const [modeMenu, setModeMenu] = useSessionState<string | null>(sessionScope, null);
   // 这个会话里 Shift+Tab 转满一圈都没到的档（`维度:值`）。Claude 能轮换到哪几档取决于账号和启动参数，
   // 事先拿不到清单（插件 mode_controls 注释），只能转过一次才知道：记下来，菜单里这一行置灰、写原因，
   // 别让用户再点一次、再等一圈（2026-12-04 手机实拍：选完只在输入框下面弹一条「无法切换到这个模式」）。
@@ -922,7 +828,7 @@ export function ChatWindow() {
   // 运行条状态行解析读它（handleScreen 在上方声明，ref 在此处 chatUi 就位后同步）。
   statusLinePatternRef.current = chatUi?.status_line_pattern ?? null;
   retryLinePatternRef.current = chatUi?.retry_line_pattern ?? null;
-  const [capabilityOffset, setCapabilityOffset] = useState(0);
+  const [capabilityOffset, setCapabilityOffset] = useSessionState(sessionScope, 0);
   // 临时负 id 认领前没有 history,provider/cwd 取后端 pending 启动登记。claude 的目录信任页
   // 出现在 hook 认领之前(未信任目录不跑 hook),不提前拿到该家的识别规则,信任页永远认不出,
   // 对话页一直停在「会话正在启动…」(2026-10-21 dev 实拍)。
@@ -1074,6 +980,7 @@ export function ChatWindow() {
     if (wait > 0) timer = window.setTimeout(fetchUi, wait);
     else fetchUi();
     return () => { stale = true; window.clearTimeout(timer); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, [provider, cwd, sessionId, runtimeCapabilityProbe, dirGone]);
 
   // 启动阻塞属于会话状态，不属于终端视图。即使用户从未打开终端 tab，也先用轻量增量
@@ -1154,9 +1061,9 @@ export function ChatWindow() {
   // `@` 文件补全与 `/` 斜杠补全:状态、取数与插入在 composerCompletion.ts;键盘交互
   // 仍在下方 composer 的 onKeyDown(与发送/历史浏览交织,拆不动也不该拆)。
   const { atQuery, setAtQuery, atFiles, setAtFiles, atActive, setAtIndex, pickAtFile } =
-    useAtFileCompletion({ cwd, prompt, setPrompt, promptInputRef });
+    useAtFileCompletion({ cwd, prompt, setPrompt, promptInputRef, scope: sessionScope });
   const { setSlashIndex, slashDismissed, setSlashDismissed, slashMenuRef, slashMatches, slashActive, slashArgHint } =
-    useSlashCompletion<{ name: string; description: string | null; kind?: "command" | "skill" }>(prompt, chatUi?.slash_commands);
+    useSlashCompletion<{ name: string; description: string | null; kind?: "command" | "skill" }>(prompt, chatUi?.slash_commands, undefined, sessionScope);
   /// 补全里的这一项此刻选不了的原因（回合在跑时要开 CLI 菜单的命令）；选得了回 null。
   const slashBlocked = (name: string): string | null => {
     const entry = slashEntryAvailability(t, chatUi, name, tone);
@@ -1181,11 +1088,13 @@ export function ChatWindow() {
   // attention 处理(组件顶部的 handleAttention)在 render 前定义,经 ref 转接读它。
   learnModelLabelsRef.current = learnModelLabels;
   // 静默探测进行中：按钮显示为忙，不弹任何终端界面。
-  const [modelProbing, setModelProbing] = useState(false);
-  const modelProbeTimerRef = useRef<number | undefined>(undefined);
+  const [modelProbing, setModelProbing] = useSessionState(sessionScope, false);
+  // 探测兜底计时器（换会话时 sessionScope 同步取消）。
+  const modelProbeTimer = useSessionTimer(sessionScope);
   // 换会话/卸载必须清掉探测兜底 timer：它的闭包捕获旧 sessionId，12 秒后照样触发
   // endSilentProbe，往早已离开的会话终端写 Esc（幽灵按键；测试里表现为跨用例的写入泄漏）。
-  useEffect(() => () => window.clearTimeout(modelProbeTimerRef.current), [sessionId]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- modelProbeTimer 是 useSessionTimer 的固定对象，依赖同原来只认 sessionId
+  useEffect(() => () => modelProbeTimer.cancel(), [sessionId]);
   // 这个会话的模型菜单读不到（该 CLI 的菜单形态未取证/输入通道不通）：不再反复空转，
   // 按钮改为「去终端页切」的直达入口。换会话时复位——换个 agent 可能就能读到。
   const [modelProbeFailed, setModelProbeFailed] = useState(false);
@@ -1307,59 +1216,12 @@ export function ChatWindow() {
     if (preset) void selectModel(preset);
   };
   onModelPickRef.current = onModelPick;
-  // ── 接续会话的前序段历史（跨 provider 切换的连续性）──
-  // 切换引擎后新会话的时间线不从空白开始：前序段（已结束、内容静态）的完整消息内联在
-  // 上方，段间以「切换至 X」分隔条衔接（见 timelineItems）。内容不变，进会话只取一次。
-  const [prefixSegments, setPrefixSegments] = useState<{ provider: string; items: ChatItem[]; cleared: boolean }[]>([]);
-  useEffect(() => {
-    if (sessionId <= 0 || history?.predecessorId == null || prefixSegments.length > 0) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const chain = await getSessionLineage(sessionId);
-        const predecessors = chain.filter((entry) => entry.id !== sessionId);
-        const segments: { provider: string; items: ChatItem[]; cleared: boolean }[] = [];
-        for (const entry of predecessors) {
-          const full = await getChatHistory(entry.id, 0, true).catch(() => null);
-          if (cancelled) return;
-          segments.push({
-            provider: entry.provider,
-            items: full && full.supported !== false ? full.items.filter((item) => item.type !== "prompt_queued") : [],
-            cleared: full?.clearedContext ?? false,
-          });
-        }
-        if (!cancelled) {
-          // 前序段是旧历史（同 loadEarlier 的前插）：未读快照同步抬高，否则接续段
-          // 在脱离底部期间到达时，整段旧消息会被差值算成未读。
-          if (awayCountRef.current !== null) {
-            awayCountRef.current += segments.reduce((n, segment) => n + segment.items.filter(countsAsUnseen).length, 0);
-          }
-          setPrefixSegments(segments);
-        }
-      } catch {
-        // 链读取失败：prefixSegments 保持空，时间线退回 handoffContinued 注脚。
-      }
-    })();
-    return () => { cancelled = true; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- 来自聊天滚动 hook 的 ref 对象，引用稳定
-  }, [sessionId, history?.predecessorId, prefixSegments.length]);
-  // 渲染序列 = 前序段（含段间与当前段的分隔条）+ 当前会话消息。分隔条的展示名在渲染期
-  // 解析（agentsForOptions 可能晚于拉取到达），拿不到就退回 provider id。`/clear` 接出来的那一段
-  // 前面写「已清空上下文」，不写「完整上下文已交接」（那一段确实没带上下文）。
-  const timelineItems = useMemo<ChatItem[]>(() => {
-    const filled = prefixSegments.filter((segment) => segment.items.length > 0);
-    if (filled.length === 0) return displayItems;
-    const nameOf = (id: string) => agentsForOptions?.find((agent) => agent.id === id)?.display_name ?? id;
-    const out: ChatItem[] = [];
-    const divider = (id: string, cleared: boolean, to: string): ChatItem =>
-      ({ type: "meta", id, timestamp: null, kind: cleared ? "context-cleared" : `handoff:${nameOf(to)}` });
-    filled.forEach((segment, index) => {
-      if (index > 0) out.push(divider(`handoff-${index}`, segment.cleared, segment.provider));
-      out.push(...segment.items);
-    });
-    out.push(divider("handoff-current", history?.clearedContext ?? false, provider ?? ""));
-    return [...out, ...displayItems];
-  }, [prefixSegments, displayItems, agentsForOptions, provider, history?.clearedContext]);
+  // 渲染序列（乐观回显、接续会话的前序段与分隔条）：features/timeline/useTimelineItems，前序段的拉取 effect 在这里注册。
+  const { timelineItems, showHandoffNote } = useTimelineItems({
+    scope: sessionScope, sessionId, history, items, pendingEchoes, agentsForOptions, provider,
+    // 前序段是旧历史：未读快照同步抬高。awayCountRef 来自下方的 useStickToBottom，拉取回来时才读。
+    onOlderItems: (added) => { if (awayCountRef.current !== null) awayCountRef.current += added; },
+  });
   // 运行行的说法：压缩中 > CLI 状态行 > 工作中/请求中。插话的去向由对话末尾的排队气泡交代，
   // 运行行始终显示 agent 正在做的事，不被插话提示顶掉（leader 2026-11-19 截图）。
   // 「工作中」与「请求中」之分：本轮在最后一条用户消息之后有没有任何输出——还没有就是
@@ -1393,8 +1255,6 @@ export function ChatWindow() {
     () => timelineItems.reduce((n, item) => n + (countsAsUnseen(item) ? 1 : 0), 0),
     [timelineItems],
   );
-  // 前序内容没取到（或本来就没有）时的来历注脚；取到后由分隔条接力表达同一事实。
-  const showHandoffNote = history?.predecessorId != null && prefixSegments.every((segment) => segment.items.length === 0);
   // 切模型 / 模式前从 TUI 搬进对话页的草稿（没重启时撤回用）。
   const rescuedRef = useRef<string | null>(null);
   // 终端项（Kimi /plan、Claude /model、循环快捷键）运行中排队与回合结束执行：动作函数在下面
@@ -1491,30 +1351,14 @@ export function ChatWindow() {
       if (mode.value !== "plan") beforePlanRef.current[mode.dimension] = mode.value;
     }
   }, [history?.agentModes]);
-  const offsetRef = useRef(0);
-  // 轮询从 transcript 尾部累计读到的条目数，只增不减。「问题已了结」的收卡判定拿它
-  // 判断有没有新内容落盘，不受「加载更早」前插旧历史影响（见 observeTranscriptForDismiss 调用处）。
-  const tailGrowthRef = useRef(0);
-  // 已加载窗口首行在 transcript 里的字节偏移：「加载更早」向上翻页的上界
-  //（后端整读/翻页响应里的 earliest）。0 = 还没首读或已翻到文件头。
-  const earliestRef = useRef(0);
-  // 每次拿到新内容就刷新本会话的快照（historyCache），换走再切回时直接用它出画面。
-  // 只记「已加载完、且确属当前会话」的状态：加载中/切换瞬间的半成品记进去，下次恢复就是错的。
-  useEffect(() => {
-    if (loading || sessionId <= 0 || !history || history.sessionId !== sessionId) return;
-    rememberHistory(sessionId, { history, items, offset: offsetRef.current, earliest: earliestRef.current, hasEarlier });
-  }, [sessionId, history, items, hasEarlier, loading]);
-  const busyRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   // 跟着最新消息（吸底、让路、视图往返恢复、回到最新与未读数）：规则见 chat/useStickToBottom。
   const {
     followRef, touchingRef, awayCountRef, atBottom, setAtBottom,
-    onScroll, jumpToLatest, resetForSession: resetScrollForSession, revealAt, unseenCount,
-  } = useStickToBottom({ scrollRef, visible: chatShown, timelineItems, contentCount: timelineContentCount });
+    onScroll, jumpToLatest, revealAt, unseenCount,
+  } = useStickToBottom({ scrollRef, visible: chatShown, timelineItems, contentCount: timelineContentCount, scope: sessionScope });
   // 手机上键盘弹着时拖动对话就收键盘。
   useDismissKeyboardOnDrag(scrollRef);
-  // 「加载更早」的顶部哨兵（观察者见 loadEarlier 下方的 effect）。
-  const earlierSentinelRef = useRef<HTMLDivElement>(null);
 
   // 卡片区尺寸回写（--chat-overlay-h / room、data-short / narrow / slim）：规则见 chat/useOverlayMetrics。
   const overlayRef = useRef<HTMLDivElement>(null);
@@ -1527,6 +1371,8 @@ export function ChatWindow() {
   const resetToRef = useRef<(id: number, claim?: boolean) => void>(() => {});
   // 上一次换会话是从哪个会话换过来的：串内容的日志里拿它当「残留可能来自谁」的线索。
   const switchedFromRef = useRef(0);
+  /// 撤回等待期间为 true：refresh 据此采信「撤掉唯一一轮」的空重灌（useTimelineSync 读，下方 undoFrom 写）。
+  const undoPendingRef = useRef(false);
   const resetTo = useCallback((id: number, claim = false) => {
     // 远程窄屏的 0 是真实的「会话列表」页面；桌面保留旧守卫，不会误入无会话空态。
     if (!Number.isSafeInteger(id) || (id === 0 && !remoteUi())) return;
@@ -1547,18 +1393,15 @@ export function ChatWindow() {
     // 每次切换都在后台白挂一个终端（xterm 创建 + 两个 listen + 一次全量 backlog 拉取）。
     // 终端模式下 view 仍是 terminal，常驻照旧生效，不影响「切会话保持终端模式」。
     terminalEverShownRef.current = viewRef.current === "terminal";
-    // 「每个会话判一次」的一次性闸门，换会话必须重开：不重置的话落页判断只对本窗口
-    // 加载的第一个会话生效过。（后台旁路的 attach 已无门闩——background 翻真即接,
-    // 幂等由后端保证,无需在这里重置。）
-    autoTerminalRef.current = false;
-    offsetRef.current = 0;
-    earliestRef.current = 0;
     leftBlockedRef.current.set(from, interactionBlockedRef.current);
+    // 切归属：之后哪个在途流程还拿着旧会话的 id / 纪元，都落不到这个会话上。
     activeSessionRef.current = id;
     switchedFromRef.current = from;
     sessionEpochRef.current += 1;
+    // 发送与中断的锁随纪元一起作废（发送管线归第 5 期，锁暂留在这里）。
     sendLockRef.current = null;
     interruptLockRef.current = null;
+    // 带值迁移：新会话自己有没有残留的图片占位（认领时上面已把它搬到新 id 名下）。
     setImageDraftBlocked(partialImageDraftsRef.current.has(id));
     // 人已经切过来了，授权徽标的使命完成——接下来的审批卡由本会话轮询接管。
     setApprovalAwaitingIds((prev) => {
@@ -1567,90 +1410,26 @@ export function ChatWindow() {
       next.delete(id);
       return next;
     });
-    // 归属与 sessionId 同一批切过去：之后哪个写入方还拿着旧会话的 id 写，都落不到这个会话上。
-    setTimeline({ owner: id, items: NO_ITEMS });
-    setQueueAcks([]);
-    setPrefixSegments([]);
-    setHistory(null);
-    setQuestionCustomText("");
-    setLoading(true);
-    setFailed(false);
-    failStreakRef.current = 0;
-    setSyncLost(false);
     // 换上取出的草稿（正文与附件），↑ 召回的浏览态一并作废。
     composer.applyDraft(draft);
-    setSendError("");
-    // 发送态与其派生卡片按会话归零:发送类长异步(ensureWritableTerminal→waitForTerminalReady
-    // 最长 45s)在旧会话在途时,sending 卡在 true 会让切过去的新会话圆钮永转圈禁用;
-    // needsTakeover/softPromptNotice 不清则旧会话的接管卡/软提示跟着漏到新会话。
-    // (在途路径的**晚到** setState 由 withSendGuard/ensureWritableTerminal 的活跃会话复核挡住,
-    //  这里只负责切换瞬间的即时归零。)
-    setSending(false);
-    setNeedsTakeover(false);
-    setSoftPromptNotice(false);
-    setUndoNotice(false);
-    // 用 useSession* 声明的会话级状态在这里一并归零（选模型的转圈与计时、草稿搬运提示等）。
-    // 新增的会话级状态不要再往这串里加行，见 chat/sessionScope。
+    // 会话级状态一并归零：用 useSession* 声明的都在这里回到初值——加载/失败/加载更早与读取位置、前序段、
+    // history 与 chatUi、发送态与错误条、接管卡与软提示、各种卡片与收起条、选模型与静默探测、菜单开合、
+    // 附件提示、补全、侧问卡、吸底与未读（声明处各自登记，见 chat/sessionScope）。
+    // 认领（claim）也照样归零：原先这串 set 本来就不分认领与换会话，认领要留下的只有上面草稿与 claim 分支里那几项。
+    // 新增的会话级状态一律在声明处登记，不要再往 resetTo 里加行。
     sessionScope.reset();
-    setSubagentStuck(null);
-    subagentStuckRef.current = null;
-    setCopyNotice(null);
-    sideQuestions.clear();
-    setTerminalWaitSeconds(null);
-    // 静默模型探测(probeModelMenu,~12s)也按会话作废:只清兜底 timer 不够,modelProbing
-    // 残留会让新会话模型钮一直转圈,silentProbeRef/modelPickerOpenPendingRef 残留会串到新会话的
-    // 菜单识别里。timer 的 [sessionId] cleanup 会在下次渲染清,这里同步先清一遍。
-    window.clearTimeout(modelProbeTimerRef.current);
-    setModelProbing(false);
-    silentProbeRef.current = false;
-    modelProbeConfirmedRef.current = false;
-    modelPickerOpenPendingRef.current = false;
-    terminalMenuOpenRef.current = false;
-    terminalMenuSeenRef.current = false;
-    setTerminalMenuOpen(false);
-    setTerminalAttention(null);
+    // 初值与归零值不同，不能登记：初值按首开时的视图定（view === "terminal"），换会话一律归 false。
     setTerminalMonitorNeeded(false);
-    setMenuWatchUntil(0);
-    setAttachmentNotice("");
-    setApproval(null);
-    setModelPickerOpen(false); setModelMarketOpen(false);
-    setModeMenu(null);
-    setSlashIndex(0);
-    setSlashDismissed(false);
-    setAtQuery(null);
-    setAtFiles([]);
-    setChatUi(null);
-    setCapabilityOffset(0);
-    setBrokerOwnsReview(false);
-    setHasEarlier(false);
-    setLoadingEarlier(false);
-    setEarlierError(false);
-    resetScrollForSession();
-    // 收起的卡也归零：旧会话的折叠条对新会话无意义。
-    setDismissedAttention(null);
-    setDismissedQuestion(null);
     // 切会话一律保持当前视图：用户在终端就显示终端，在对话就显示对话。负 id（尚未
     // 认领的新会话）也不再强制进终端——对话页有「启动中」占位，claim 成真 id 时
     // 同样走这里，视图原地不动。
     setView(viewRef.current);
-    // 看过的会话直接用快照出画面（对照 Kimi 的会话池），不清屏、不出骨架屏；随后的增量
-    // 轮询从快照的 offset 续读，期间的新消息照常补上。必须排在上面那串清零之后，同一批
-    // 更新里后写的生效。
-    let snapshot = recallHistory(id);
-    // 快照按会话 id 存，内容也得是这个会话的：对不上就扔掉、照常加载（串内容事故的兜底之一）。
-    if (snapshot && snapshot.history.sessionId !== id) {
-      logChatEvent(id, { kind: "foreign_timeline", reason: "snapshot_mismatch", detail: { from: snapshot.history.sessionId, count: snapshot.items.length } });
-      forgetHistory(id);
-      snapshot = undefined;
-    }
+    // 列表归属切到新会话；看过的会话直接用快照出画面（对照 Kimi 的会话池），不清屏、不出骨架屏；
+    // 随后的增量轮询从快照的 offset 续读。必须排在上面的归零之后，同一批更新里后写的生效。
+    const snapshot = enterTimeline(id);
     if (snapshot) {
-      offsetRef.current = snapshot.offset;
-      earliestRef.current = snapshot.earliest;
-      setTimeline({ owner: id, items: snapshot.items });
       setHistory(snapshot.history);
-      setHasEarlier(snapshot.hasEarlier);
       setCapabilityOffset(snapshot.offset);
-      setLoading(false);
     }
     setSessionId(id);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 这些都是拆出去的 hook 里的 useState setter 或 useCallback，引用稳定
@@ -1665,30 +1444,6 @@ export function ChatWindow() {
   });
   // 窄窗抽屉里的选中:先收抽屉再切(resetTo 自带同 id 守卫)。稳定引用给 memo 的
   // ChatSidebar 用,理由见 collapseSidebar。
-  // 会话列表项按下/悬停即预取首屏（对照 Kimi 的 prefetchMainTranscript）：手机上从按下到
-  // 点击生效、桌面上从悬停到点击都有一段空档，先读起来，点进去时多半已在快照里，直接出画面。
-  // 已有快照、正在看、已在读的都跳过；读回来时人已经切过去了，就交给 refresh 记快照。
-  const prefetchSession = useCallback((id: number) => {
-    if (id <= 0 || id === activeSessionRef.current || recallHistory(id) || prefetchPending(id)) return;
-    const request = getChatHistory(id, 0);
-    trackPrefetch(id, request);
-    request.then((next) => {
-      if (activeSessionRef.current === id || (next.reset && next.items.length === 0)) return;
-      if (next.sessionId !== id) {
-        logChatEvent(id, { kind: "foreign_timeline", reason: "response_mismatch", detail: { from: next.sessionId, via: "prefetch" } });
-        return;
-      }
-      rememberHistory(id, {
-        history: { ...next, agentModes: next.agentModes ?? [] },
-        // 对话会话的内容只读日志（useJournal 自己拉），预取不把后端换好的 ChatItem 记进快照，免得切过去时
-        // 写进外壳的时间线（同轮询处 journalOwned；redteam-f6-2 指出的残留）。
-        items: next.journal ? [] : reduceChatEvents([], next.items, true),
-        offset: next.offset,
-        earliest: next.earliest,
-        hasEarlier: next.hasMore,
-      });
-    }).catch(() => {});
-  }, []);
   // 主区的新建会话页 / 会话管理页 / 应用内设置页：开合、入口事件、选会话时让位（chat/useMainPages）。
   const {
     adminOpen, adminStatus, adminWorkspaces, newSessionOpen, newSessionDrop, newSessionOpenRef,
@@ -1774,169 +1529,18 @@ export function ChatWindow() {
   const rowsView = useMemo(() => ({ items: timelineItems, idOf: chatItemId, counts: countsAsUnseen, stampOf: chatItemStamp }), [timelineItems]);
   const newRows = useNewRowsMarker({ memoryKey: `term:${sessionId}`, view: rowsView, visible: !chatPage && !pageCovered, scrollRef, reveal: revealAt });
 
-  const refresh = useCallback(async () => {
-    if (sessionId <= 0 || busyRef.current) {
-      // 0(远程未选会话)与负数(冷启动临时 id)都不该停留在加载态——0 漏掉的话
-      // 骨架屏占位会永远挂着。
-      if (sessionId <= 0) setLoading(false);
-      return;
-    }
-    busyRef.current = true;
-    try {
-      // 首读若已在列表上预取（按下/悬停时发出），直接接过那一发，不重复读。
-      const requested = offsetRef.current;
-      const prefetched = requested === 0 ? takePrefetch(sessionId) : undefined;
-      const next = await (prefetched ?? getChatHistory(sessionId, requested));
-      if (activeSessionRef.current !== sessionId) {
-        // 人已经切走：这一发作废。带着消息的才记一行（切会话时常有，空批次不记，免得刷屏），串内容再发生时
-        // 能对上「谁的结果晚到了」。
-        if (next.items.length > 0) logChatEvent(activeSessionRef.current, { kind: "foreign_timeline", reason: "late_discarded", detail: { from: sessionId, count: next.items.length, via: "poll" } });
-        return;
-      }
-      // 响应里写的会话和请求的不是同一个：一条都不收（O(1) 比较，做空审查 P3）。
-      if (next.sessionId !== sessionId) {
-        logChatEvent(sessionId, { kind: "foreign_timeline", reason: "response_mismatch", detail: { from: next.sessionId, count: next.items.length, via: "poll" } });
-        return;
-      }
-      // 空批次的 reset 不采信:transcript 暂不可解析(换 profile 的路径切换途中、compaction
-      // 重写期间 resolve 不到文件)时,后端会回 reset=true + items=[] + offset 原值。照单清屏
-      // 会把整段历史抹掉,而 offset 不回 0,之后只拿增量,历史永久丢失。忽略这一发(消息、
-      // offset、agentModes 全都不动),真正的「文件重建」reset 随后必然带全量 items 再来,
-      // 到时再清不迟;offset 保持原值也让「文件确实变小」的场景在下一轮触发带内容的 reset。
-      // 例外：CLI 撤回了最近几轮（undone，或我们正等着撤回生效——opencode 撤回靠换代重导，
-      // 后端不标 undone），撤掉唯一一轮时整读结果确实为空，照单清屏。
-      const emptyReset = next.reset && next.items.length === 0 && !next.undone && !undoPendingRef.current;
-      const reset = next.reset && !emptyReset;
-      if (!emptyReset) {
-        setCapabilityOffset(next.offset);
-        // hasMore 只有整读那一发才可能为 true，后续增量恒为 false——单独记下来。reset 重读
-        // 按这一发重定（撤回后剩下的不满一屏时，「加载更早」不能还挂着）。
-        // 桌面的日志会话按自己的时间线窗口判断（快照和往上翻时设），轮询带回的是手机页的窗口。
-        if (!next.journal || remoteUi()) {
-          if (reset) setHasEarlier(next.hasMore);
-          else if (next.hasMore) setHasEarlier(true);
-        }
-        // 整读（首读/reset 重读）才采信 earliest：增量响应里它无意义（恒 0）。
-        if (reset || offsetRef.current === 0) earliestRef.current = next.earliest;
-        offsetRef.current = next.offset;
-      }
-      // 保留旧引用（而非无条件 setHistory）——稳态下这些字段一轮都不变，但 next 每次
-      // 都是新对象，无脑 set 会让整个窗口每一轮都重渲染一次。items 已在下面单独短路。
-      setHistory((prev) => {
-        // mode 只在 transcript 出现新模式记录时随增量返回。普通增量为 null 时保留上次观测；
-        // 文件 reset 则必须采信全量重读结果，避免沿用旧 transcript 的状态。
-        const updates = next.agentModes ?? [];
-        const agentModes = reset || prev?.sessionId !== next.sessionId
-          ? updates
-          : [...(prev?.agentModes ?? [])];
-        if (!reset && prev?.sessionId === next.sessionId) {
-          for (const update of updates) {
-            const index = agentModes.findIndex((mode) => mode.dimension === update.dimension);
-            if (index >= 0) agentModes[index] = update;
-            else agentModes.push(update);
-          }
-        }
-        // 刚切成功、还没有新回复的模型由宿主在快照里给出（session_settings::pinned_history_model，最终做空
-        // P1/P2），这里照收，前端不另存钉子。
-        const merged = { ...next, agentModes };
-        return sameHistoryMeta(prev, merged) ? prev : merged;
-      });
-      // 从头读（offset 0）的这一发就是这个会话的全部内容：此前手上不该有任何消息（看过的会话走快照，
-      // offset 不为 0）。真有，就是别处混进来的（串内容事故的兜底之二）——以这一发为准整段替换，并记一行。
-      // 日志会话的内容由 chat-journal 推送先到，手上有条目是正常的，不算残留（redteam-3 N5）。
-      // 手机页没有推送，日志靠轮询带回的游标补齐（useJournal 的 cursorHint），内容同样只读日志：
-      // 轮询带回的 ChatItem 不再写进外壳的时间线（原先手机上 `&& !remoteUi()`，外壳拿它喂导航和停靠栏）。
-      const journalOwned = next.journal;
-      const leftover = !journalOwned && requested === 0 && timelineRef.current.owner === sessionId ? timelineRef.current.items.length : 0;
-      if (leftover > 0) {
-        // 残留的出处未知：记下这次是从哪个会话切过来的，以及残留首末两条的时间（不记正文），够对照 transcript 认出是谁的。
-        const left = timelineRef.current.items;
-        logChatEvent(sessionId, { kind: "foreign_timeline", reason: "first_read_leftover", detail: {
-          from: switchedFromRef.current, count: leftover, first: left[0]?.timestamp, last: left[left.length - 1]?.timestamp,
-        } });
-      }
-      const replace = reset || leftover > 0;
-      // 内容来自对话日志的会话：桌面订阅 chat-journal 推送拿内容（见下面的 journalRef），这里只收元数据。
-      if (!journalOwned) {
-        setItemsFor(sessionId, (prev) => next.items.length || replace ? reduceChatEvents(prev, next.items, replace) : prev);
-        // reset 整读回来的是全量历史，不是新落盘的内容，计进去同样会误判「答案已送达」。
-        if (!reset) tailGrowthRef.current += next.items.length;
-      }
-      if (!emptyReset) {
-        const acks = next.items.filter((item): item is PromptAck => item.type === "prompt_queued");
-        if (reset) setQueueAcks(acks);
-        else if (acks.length > 0) setQueueAcks((prev) => [...prev, ...acks]);
-      }
-      setLoading(false);
-      setFailed(false);
-      failStreakRef.current = 0;
-      setSyncLost(false);
-      setLoadReason(null);
-      // 存储恢复的会话加载成功:解除恢复标记,此后的瞬时失败按普通失败处理。
-      if (restoredSessionId === sessionId) restoredSessionId = 0;
-    } catch (error) {
-      // 远程从 localStorage 恢复的会话可能已被删/归档:恒失败会卡在「读取失败」,
-      // 空态与自动拉抽屉都进不去。首败即放弃恢复回「选会话」空态(误伤瞬时网络
-      // 抖动可接受——抽屉在场,点回去即可);用户手选的会话不受此影响。
-      if (restoredSessionId === sessionId) {
-        restoredSessionId = 0;
-        try {
-          localStorage.removeItem(REMOTE_LAST_SESSION_KEY);
-        } catch {
-          /* ignore */
-        }
-        setSessionId(0);
-        setLoading(false);
-        return;
-      }
-      setLoading(false);
-      setFailed(true);
-      setLoadReason({ error });
-      failStreakRef.current += 1;
-      if (failStreakRef.current >= 3) setSyncLost(true);
-    } finally {
-      busyRef.current = false;
-    }
-  }, [sessionId, setItemsFor]);
+  // 与后端同步（快照回写、读取、兜底轮询、事件合流、预取、向上翻页与顶部哨兵）：features/timeline/useTimelineSync。
+  // 各 effect 在这里注册；和撤回、卡片了结、吸底共用的 ref 从参数传进去。
+  const { refresh, refreshRef, prefetchSession, loadEarlier, earlierSentinelRef } = useTimelineSync({
+    sessionId, setSessionId, timeline, history, setHistory, setCapabilityOffset,
+    activeSessionRef, switchedFromRef, undoPendingRef,
+    scrollRef, followRef, awayCountRef, setAtBottom,
+    onPtyOutput: () => { for (const onOutput of ptyOutputListenersRef.current) onOutput(); },
+  });
 
   // 读取失败时的「立即重试」：轮询本来就在重试，但用户只能干等下一拍（UI 调研 chat #13）。
   const retryNow = <button type="button" className="chat-retry-now" onClick={() => void refresh()}>{t.chat.retryNow}</button>;
 
-  // C-14 收尾：流式刷新已事件驱动（托管会话 pty-output + 后端 transcript 文件 watch
-  // 推送 chat-transcript，见下），本定时器降级为最终兜底——事件在窗口重挂间隙丢失、
-  // watcher 重建等缝隙靠它补回，故桌面端从 650ms 降到 2s。远程模式没有 Tauri 事件桥，
-  // 两条事件通道都收不到，轮询仍是唯一驱动，保持 650ms。单测（MODE==="test"，与
-  // DevBadge 同一开关）也保持 650ms：一批历史测试的真实定时器等待是按这个节奏写的。
-  const FALLBACK_POLL_MS = remoteUi() || import.meta.env.MODE === "test" ? 650 : 2000;
-  // 页面隐藏时跳过、重新可见立即补拉（useVisibleInterval）。换会话时 refresh 换引用，
-  // 那一刻也要立刻拉一次——此前靠 effect 依赖 refresh 重跑做到，这里保留同样的行为。
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-  useVisibleInterval(() => void refresh(), FALLBACK_POLL_MS);
-
-  // 事件驱动的提前刷新（C-14）：两条事件通道共用同一个 200ms 合流窗口——
-  // - pty-output：托管会话的输出帧，agent 打印时 transcript 多半同步在写；
-  // - chat-transcript：后端 watch 到 transcript 文件写入的推送（真·push），
-  //   外部终端会话没有 pty-output，这条是它的实时通道。
-  // 把「流式蹦字」的感知节奏压到输出帧粒度；兜底轮询见上。
-  const outputRefreshTimerRef = useRef(0);
-  const scheduleEventRefresh = useCallback(() => {
-    if (outputRefreshTimerRef.current) return; // 合流：高频输出下最多 200ms 一次
-    outputRefreshTimerRef.current = window.setTimeout(() => {
-      outputRefreshTimerRef.current = 0;
-      void refreshRef.current?.();
-    }, 200);
-  }, []);
-  useTauriEvent<{ sessionId: number }>("pty-output", (event) => {
-    if (event.payload.sessionId !== activeSessionRef.current) return;
-    scheduleEventRefresh();
-    for (const onOutput of ptyOutputListenersRef.current) onOutput();
-  });
-  useTauriEvent<{ sessionId: number }>("chat-transcript", (event) => {
-    if (event.payload.sessionId !== activeSessionRef.current) return;
-    scheduleEventRefresh();
-  });
   // T-14：外部同步终端（attach）与对话窗同写同一 PTY，输入无互斥。在线状态初值由
   // ManagedTerminal 的快照回报（onExternalViewers），实时增删走后端推送的这个事件；
   // 对话页据此在 composer 上方挂「两边同时输入会交错」的提示。
@@ -1947,9 +1551,6 @@ export function ChatWindow() {
       setExternalViewersOnline(event.payload.online);
     }
   });
-  const refreshRef = useRef(refresh);
-  refreshRef.current = refresh;
-  useEffect(() => () => window.clearTimeout(outputRefreshTimerRef.current), []);
 
 
   useEffect(() => {
@@ -2156,87 +1757,6 @@ export function ChatWindow() {
   // 输入框随内容长高与展开编辑：两个 effect 在 useComposerHeight 里，就在这个位置注册。
   const { composerExpanded, setComposerExpanded, promptLong } = useComposerHeight({ prompt, view, promptInputRef });
 
-  /// 向上翻一屏被首读裁掉的更早消息，并保持用户当前看的那一行不动。
-  /// 增量翻页：before = 当前窗口首行字节（earliestRef），后端只解析还没展示过的那段，
-  /// 长会话反复上翻不再是整文件重读；翻到文件头（hasMore=false）后按钮消失，可点次数不限。
-  /// 直接前插 items 会让滚动位置塌到顶部——记下加载前的 scrollHeight，补回增量即可。
-  /// 与轮询共用 busyRef：两者都会写 items，交叉执行时先返回的一方会被后返回的
-  /// 覆盖——轮询刚追加的新消息会被这里的前插抹掉（下一轮才补回来，表现为闪烁）。
-  const loadEarlier = async () => {
-    if (loadingEarlier || busyRef.current) return;
-    busyRef.current = true;
-    setLoadingEarlier(true);
-    setEarlierError(false);
-    const el = scrollRef.current;
-    const prevHeight = el?.scrollHeight ?? 0;
-    const prevTop = el?.scrollTop ?? 0;
-    try {
-      const page = await getChatHistory(sessionId, 0, undefined, earliestRef.current);
-      if (activeSessionRef.current !== sessionId) {
-        if (page.items.length > 0) logChatEvent(activeSessionRef.current, { kind: "foreign_timeline", reason: "late_discarded", detail: { from: sessionId, count: page.items.length, via: "earlier" } });
-        return;
-      }
-      if (page.sessionId !== sessionId) {
-        logChatEvent(sessionId, { kind: "foreign_timeline", reason: "response_mismatch", detail: { from: page.sessionId, count: page.items.length, via: "earlier" } });
-        return;
-      }
-      // 前插：本屏是现有头部之前的一段。两条 reduce 接缝处的相邻去重（同戳同文 user_text
-      // 等）由 reduceChatEvents 的既有规则顺带处理。
-      // 与轮询共用 busyRef，此处 items 闭包就是当前值，可以先算合并结果再一次性落。
-      const merged = reduceChatEvents(reduceChatEvents([], page.items, true), items, false);
-      setItemsFor(sessionId, merged);
-      // 前插的是旧消息，不算未读：未读快照同步抬高，否则「加载更早」会把徽章灌大。
-      // 增量按 countsAsUnseen 同一口径数，与徽章计数一致。
-      if (awayCountRef.current !== null) {
-        awayCountRef.current += merged.filter(countsAsUnseen).length - items.filter(countsAsUnseen).length;
-      }
-      earliestRef.current = page.earliest;
-      setHasEarlier(page.hasMore);
-      // 跳过一次自动吸底，否则用户会被弹回最新消息。
-      followRef.current = false;
-      requestAnimationFrame(() => {
-        const node = scrollRef.current;
-        if (!node) return;
-        // 保位是程序化定位：必须瞬移，smooth 会把「保持原位」动画成一次上下滑动。
-        const behavior = node.style.scrollBehavior;
-        node.style.scrollBehavior = "auto";
-        node.scrollTop = prevTop + (node.scrollHeight - prevHeight);
-        node.style.scrollBehavior = behavior;
-        // 按落位重算吸底状态。内容不足一屏时 scrollTop 仍是 0，不会有 scroll 事件来
-        // 恢复 followRef，漏掉这一步会让之后的新消息再也不自动滚到底。
-        const at = node.scrollHeight - node.scrollTop - node.clientHeight <= ANCHOR_PX;
-        followRef.current = at;
-        setAtBottom(at);
-      });
-    } catch {
-      // 失败不清空已有消息：按钮复原可再点，旁边挂一行错误文案说清刚才失败了
-      // （此前静默吞掉，用户只能以为是自己没点上）。
-      setEarlierError(true);
-    } finally {
-      busyRef.current = false;
-      setLoadingEarlier(false);
-    }
-  };
-
-  // loadEarlier 每轮重建（它吃 items 的最新引用），观察者只建一次，靠这份 ref 取当下
-  // 那一版——否则闭包里留着首帧的 items，前插会把刚追加的新消息整批丢掉。
-  const loadEarlierRef = useRef(loadEarlier);
-  loadEarlierRef.current = loadEarlier;
-  // 顶部哨兵：滚到离顶不到 200px 就把更早的一段补上，不用等人去点按钮（阈值与 Kimi
-  // ChatPane 的 rootMargin 同值）。只在「人已离开底部」时翻页——贴着底部说明正在读最新
-  // 消息，不打扰。按钮保留作兜底（无 IntersectionObserver 的环境仍能手点）。
-  useEffect(() => {
-    const node = earlierSentinelRef.current;
-    if (!node || typeof IntersectionObserver !== "function" || earlierError) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting)) return;
-      if (!hasEarlier || loadingEarlier || loading || followRef.current) return;
-      void loadEarlierRef.current();
-    }, { root: scrollRef.current ?? null, rootMargin: "200px 0px 0px 0px" });
-    observer.observe(node);
-    return () => observer.disconnect();
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- 来自聊天滚动 hook 的 ref 对象，引用稳定
-  }, [hasEarlier, loadingEarlier, earlierError, loading]);
 
   // 面板终端里有程序在跑或设置页团队子页有未保存改动时先拦截（标题栏按钮与系统原生关闭都经过这里，见 windowClose.ts）。
   const close = useGuardedWindowClose(t, {
@@ -2432,8 +1952,6 @@ export function ChatWindow() {
     await submitToTerminal(sessionId, content, detached ? detachedAbort : attentionAbort, verify, submitInput, onBodyWritten);
     return true;
   }, { detached });
-  /// 撤回等待期间为 true：refresh 据此采信「撤掉唯一一轮」的空重灌。
-  const undoPendingRef = useRef(false);
   /// 撤回某条用户消息及之后的内容（对照 Kimi 用户消息上的「撤回」）：发插件声明的撤回命令，
   /// 带参的（kimi `/undo N`）N = 这条起往后的非插话用户消息数（CLI 不把插话算一轮）；不带参的
   /// （opencode）一次一轮，只有最后一条可撤；菜单式的（claude `/rewind`）在菜单里上移 N 格。
@@ -3223,8 +2741,7 @@ export function ChatWindow() {
     // 超时兜底：识别不到就收掉菜单并**说清楚**——有些 CLI 的菜单形态尚未取证（见
     // docs/research/tui-menu-captures-2026-07.md 的结论表），读不到时不能只是悄悄
     // 转完 12 秒了事，那用户只会以为按钮坏了。给出真正能用的出路：去终端页自己切。
-    window.clearTimeout(modelProbeTimerRef.current);
-    modelProbeTimerRef.current = window.setTimeout(() => {
+    modelProbeTimer.start(() => {
       endSilentProbe();
       setModelProbeFailed(true);
       // 读不到清单：CLI 自己的菜单还能用，桌面给去终端页，手机就地展开终端画面与按键。
@@ -3233,7 +2750,7 @@ export function ChatWindow() {
   };
   /// 结束静默探测：收掉 CLI 菜单、关识别窗口、清忙态。
   const endSilentProbe = () => {
-    window.clearTimeout(modelProbeTimerRef.current);
+    modelProbeTimer.cancel();
     silentProbeRef.current = false;
     modelPickerOpenPendingRef.current = false;
     setModelProbing(false);
@@ -3405,6 +2922,7 @@ export function ChatWindow() {
   useEffect(() => {
     if (!dismissedQuestion) return;
     if (liveQuestionId !== dismissedQuestion.requestId) setDismissedQuestion(null);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, [liveQuestionId, dismissedQuestion]);
   // 折叠条没了（展开/了结/换会话），轮询就不必再替它挡同一个 requestId。
   useEffect(() => {
@@ -3953,7 +3471,7 @@ export function ChatWindow() {
   const remoteListMode = remoteUi() && narrow && sessionId === 0;
   const remoteBackMode = remoteUi() && narrow && sessionId !== 0;
   const showRemoteSessions = useCallback(() => {
-    restoredSessionId = 0;
+    clearRestoredSession();
     try { localStorage.removeItem(REMOTE_LAST_SESSION_KEY); } catch { /* 隐私模式退化为每次手选 */ }
     setOverlaySidebar(false);
     resetTo(0);
