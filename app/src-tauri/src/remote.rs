@@ -27,9 +27,11 @@
 //! 文件/目录名、不读文件内容，目录同样过 `ensure_session_dir`；子目录浏览经 `resolve_inside`
 //! 拦住 `..`、绝对路径和指向外面的链接。
 //!
-//! 例外（2026-12-07 leader 选「仅限会话与挂载目录」）：`list_dir_entries` / `read_file_text` /
-//! `read_image_preview` / `search_project_files` 放行，统一经 `ensure_file_root` 把根目录限制为
-//! 会话 cwd 或该虚拟工作区登记的实体目录；实际目标仍由 `resolve_inside` 规范化并限制在根内。
+//! 例外（2026-12-07 leader 选「仅限会话与挂载目录」；同日用户同意扩到子目录与相关 worktree）：
+//! `list_dir_entries` / `read_file_text` / `read_image_preview` / `search_project_files` 放行，统一经
+//! `ensure_file_root` 把根目录限制为会话 cwd、该虚拟工作区登记的实体目录、`git::related_roots`
+//! 列出的相关仓库（与「更改」同一份），或它们的子目录；锚点和目标都过数据目录规则（见
+//! `workspace::authorize_file_root_at`）。实际文件仍由 `resolve_inside` 规范化并限制在根内。
 //! Agent 的可写目录与远程可读目录只在 Workspace 中共享目录事实，不共享权限结论。
 //!
 //! 例外（2026-10-31 用户决定，对照 Kimi 手机端的改动列表）：`git_diff_summary` /
@@ -296,7 +298,7 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     // 输入框 `@` 补全（2026-11-04 用户决定放行）：只回文件/目录名，不读内容；目录收口同改动列表。
     "file_mention_candidates",
     // 工作区文件浏览（2026-12-07 leader 选「仅限会话与挂载目录」）：四条共用 ensure_file_root，
-    // 只读会话 cwd 或虚拟工作区挂载目录，实际路径仍由 fsutil::resolve_inside 限制在根内。
+    // 只读会话 cwd、挂载目录、相关仓库及其子目录，实际路径仍由 fsutil::resolve_inside 限制在根内。
     "list_dir_entries",
     "read_file_text",
     "read_image_preview",
@@ -1096,8 +1098,12 @@ async fn ensure_file_root<R: tauri::Runtime>(
     let requested = cwd.to_string();
     let workspace_root = app.state::<crate::AppState>().db_path.with_file_name(meowo_protocol::workspace::ROOT_DIR);
     tauri::async_runtime::spawn_blocking(move || {
-        crate::workspace::authorize_file_root_at(&workspace_root, &session, &requested)
-            .map(|root| root.to_string_lossy().into_owned())
+        // 相关仓库与手机「更改」页同一份清单（git::related_roots）：worktree、子仓库在「文件」里也能切过去。
+        let related_of = session.clone();
+        crate::workspace::authorize_file_root_at(&workspace_root, &session, &requested, move || {
+            crate::git::related_roots(&related_of)
+        })
+        .map(|root| root.to_string_lossy().into_owned())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -2677,6 +2683,24 @@ Connection: close
         let child_project = store.upsert_project_by_root(&data_child_s, "private", 3).unwrap();
         let (child_session, _) = store.start_session(child_project, "session-data-child", 3).unwrap();
         store.set_session_cwd(child_session, &data_child_s, 3).unwrap();
+        // 会话开在主仓库、agent 在旁边的 worktree 里改（2026-12-07 用户：手机「文件」也要切得过去）。
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let main = projects.join("main");
+        let worktree = projects.join("main-feat");
+        std::fs::create_dir_all(main.join("docs")).unwrap();
+        std::fs::write(main.join("docs").join("guide.md"), "main-subdir-doc").unwrap();
+        git(&main, &["init", "-q", "-b", "main"]);
+        git(&main, &["add", "-A"]);
+        git(&main, &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"]);
+        git(&main, &["worktree", "add", "-q", "-b", "feat/x", worktree.to_str().unwrap()]);
+        std::fs::write(worktree.join("feature.rs"), "worktree-edit").unwrap();
+        let main_s = main.to_string_lossy().into_owned();
+        let main_project = store.upsert_project_by_root(&main_s, "main", 4).unwrap();
+        let (main_session, _) = store.start_session(main_project, "session-main-repo", 4).unwrap();
+        store.set_session_cwd(main_session, &main_s, 4).unwrap();
         drop(store);
 
         let app = tauri::test::mock_app();
@@ -2746,6 +2770,18 @@ Connection: close
         let escape = post("read_file_text", serde_json::json!({ "cwd": attached_s, "rel": "../outside/secret.txt", "sessionCwd": ws.hub }));
         assert!(escape.starts_with("HTTP/1.1 400"), "{escape}");
         assert!(!escape.contains("not for remote"), "{escape}");
+        // 相关 worktree 与会话子目录：列目录、读文本都走同一道授权放行。
+        let worktree_s = worktree.to_string_lossy().into_owned();
+        let wt_listed = post("list_dir_entries", serde_json::json!({ "cwd": worktree_s, "rel": "", "sessionCwd": main_s }));
+        assert!(wt_listed.starts_with("HTTP/1.1 200") && wt_listed.contains("feature.rs"), "{wt_listed}");
+        let wt_read = post("read_file_text", serde_json::json!({ "cwd": worktree_s, "rel": "feature.rs", "sessionCwd": main_s }));
+        assert!(wt_read.starts_with("HTTP/1.1 200") && wt_read.contains("worktree-edit"), "{wt_read}");
+        let sub_s = main.join("docs").to_string_lossy().into_owned();
+        let sub_read = post("read_file_text", serde_json::json!({ "cwd": sub_s, "rel": "guide.md", "sessionCwd": main_s }));
+        assert!(sub_read.starts_with("HTTP/1.1 200") && sub_read.contains("main-subdir-doc"), "{sub_read}");
+        // 同一个主仓库会话借不到无关目录。
+        let unrelated = post("read_file_text", serde_json::json!({ "cwd": outside, "rel": "secret.txt", "sessionCwd": main_s }));
+        assert!(unrelated.starts_with("HTTP/1.1 400") && !unrelated.contains("not for remote"), "{unrelated}");
         let _ = std::fs::remove_dir_all(&base);
         let _ = std::fs::remove_dir_all(&projects);
     }
