@@ -2,8 +2,8 @@
  * composer 的两套输入补全（从 ChatWindow.tsx 原样抽出，行为不变）：
  * - useAtFileCompletion：`@` 文件补全（目录浏览 + 全局模糊两种模式）；
  * - useSlashCompletion：`/xx` 斜杠命令补全。
- * 键盘交互与菜单渲染仍在 ChatWindow（与 composer 的 onKeyDown 交织），这里只封
- * 状态、取数与插入逻辑。
+ * 这里只封状态、取数与插入逻辑；终端会话输入框的键盘交互与菜单渲染在
+ * features/composer（useComposerCompletion、SlashMenu、AtMenu）。
  */
 import {
   useEffect,

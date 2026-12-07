@@ -16,7 +16,7 @@ import { deliveryStatusLabel } from "../i18n/statusVocab";
 import { runningPlaceholder, runningReceipt, runningSendMode, unrecognizedPromptNotice } from "./chat/sendCopy";
 import { logChatEvent, logShownError, useOutgoingDiag } from "./chat/chatDiag";
 import { requestSidebarAgentFilter } from "./chat/sidebarAgentFilter";
-import { effortEntry, modelMenuState, slashEntryAvailability } from "./chat/availability";
+import { effortEntry, modelMenuState } from "./chat/availability";
 import { imeComposing } from "../ime";
 import { rememberViewPref, storedViewPref } from "./chat/viewPref";
 import { formatBackendError } from "../i18n/errors";
@@ -30,7 +30,6 @@ import { cardBadge, cardTitle, isApprovalEndedNotice } from "./chat/requestCard"
 import { cardLockHint } from "./chat/composerCardLock";
 import { CardAnnouncer } from "./chat/cardAnnouncer";
 import { ReviewBar } from "./chat/ReviewBar";
-import { detectAtToken, useAtFileCompletion, useSlashCompletion } from "./chat/composerCompletion";
 import { useModelPresets } from "./chat/useModelPresets";
 import { useModelControls } from "./chat/useModelControls";
 import { ContextMeter } from "./chat/ContextMeter";
@@ -58,7 +57,6 @@ import { managedTerminalFrame, agentDynamicModeChoices, promptQueueRetry, type D
 import { QueuedPrompts, queueAttachments } from "./chat/QueuedPrompts";
 import { useTypingRedirect } from "./chat/typingRedirect";
 import { pullRequestUrlsOfSteps, sessionPullRequestUrls } from "./chat/sessionPrs";
-import { BottomSheet } from "./chat/BottomSheet";
 import { liveToolActivity, runningActivityView, RunningBar, SnakeSpinner, TurnAnnouncer, useCliStatusStore } from "./chat/RunningBar";
 import { ModelPicker, readStarred, type ModelPickerItem } from "./chat/ModelPicker";
 import { currentPresetId } from "./chat/modelLabels";
@@ -98,6 +96,9 @@ import { useComposerDraft, useComposerHeight } from "../features/composer/useCom
 import { terminalDropText, useAttachmentDrop, useComposerAttachments } from "../features/composer/useComposerAttachments";
 import { chatPageDraftOf } from "../features/composer/chatPageDraft";
 import { ComposerAttachmentStrip } from "../features/composer/ComposerAttachmentStrip";
+import { useComposerCompletion } from "../features/composer/useComposerCompletion";
+import { SlashMenu } from "../features/composer/SlashMenu";
+import { AtMenu } from "../features/composer/AtMenu";
 import { useSideQuestions } from "../features/sideQuestion/useSideQuestions";
 import { SideAnswers } from "../features/sideQuestion/SideAnswers";
 import { useSessionGates } from "../features/sessionGate/useSessionGates";
@@ -879,17 +880,9 @@ export function ChatWindow() {
     // 文法按值指纹入依赖(理由见 grammarKey);实时值走 ref,不吃陈旧闭包。
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 文法按值指纹 grammarKey 入依赖，实时值走 ref
   }, [sessionId, startupAttentionMarkerKey, terminalInteractivePrompt, revealTerminalAttention, grammarKey]);
-  // `@` 文件补全与 `/` 斜杠补全:状态、取数与插入在 composerCompletion.ts;键盘交互
-  // 仍在下方 composer 的 onKeyDown(与发送/历史浏览交织,拆不动也不该拆)。
-  const { atQuery, setAtQuery, atFiles, setAtFiles, atActive, setAtIndex, pickAtFile } =
-    useAtFileCompletion({ cwd, prompt, setPrompt, promptInputRef, scope: sessionScope });
-  const { setSlashIndex, slashDismissed, setSlashDismissed, slashMenuRef, slashMatches, slashActive, slashArgHint } =
-    useSlashCompletion<{ name: string; description: string | null; kind?: "command" | "skill" }>(prompt, chatUi?.slash_commands, undefined, sessionScope);
-  /// 补全里的这一项此刻选不了的原因（回合在跑时要开 CLI 菜单的命令）；选得了回 null。
-  const slashBlocked = (name: string): string | null => {
-    const entry = slashEntryAvailability(t, chatUi, name, tone);
-    return entry.state === "disabled" ? entry.reason : null;
-  };
+  // `@` 文件补全与 `/` 斜杠补全（状态与取数、置灰原因、归菜单的按键、combobox 属性）：features/composer/useComposerCompletion。
+  // 两个补全 hook 的 effect 在这里按原来的先后注册；菜单渲染是 SlashMenu / AtMenu。
+  const completion = useComposerCompletion({ cwd, prompt, setPrompt, promptInputRef, scope: sessionScope, chatUi, t, tone });
   // transcript 之外的兜底时间线：hook 落库的最近一问一答（UserPromptSubmit / Stop）。
   // transcript 尚未落盘/尚未定位到、或该 agent 不提供结构化 transcript 时用它渲染，
   // 让「会话已在工作」有真实内容可看。transcript 一旦就位（items 非空）即被完整记录取代。
@@ -2631,101 +2624,9 @@ export function ChatWindow() {
         {/* 目录已删：门卡就是整块输入区，不留锁住的输入框和那排用不了的控件（对照 Slack/Linear 的归档频道、
             GitHub 锁定的 issue：只读状态下不显示不能用的控件）。 */}
         {!dirGone && <>
-        {/* 手机上斜杠命令走底部面板（对照 Kimi 的 slashSheet）：面板盖住输入框，所以自带一个搜索框，
-            它直接绑在同一份 prompt 上——两边不用同步，选中命令即写回输入框、面板随之收起。
-            还在敲 `/查询`、哪怕一条都没命中也不收，否则边打边消失的搜索框没法用。 */}
-        {compactChrome && /^[/$]\S*$/.test(prompt) && !slashDismissed
-          && prompt.startsWith("/") && (
-          <BottomSheet title={t.chat.slashSheetTitle} onClose={() => setSlashDismissed(true)}>
-            <input
-              className="chat-sheet-search"
-              autoFocus
-              value={prompt}
-              placeholder={t.chat.slashSheetSearch}
-              aria-label={t.chat.slashSheetSearch}
-              aria-controls="chat-slash-sheet-list"
-              onChange={(event) => { setPrompt(event.target.value); setSlashIndex(0); }}
-              onKeyDown={(event) => {
-                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                  event.preventDefault();
-                  const step = event.key === "ArrowDown" ? 1 : -1;
-                  setSlashIndex((slashActive + step + slashMatches.length) % Math.max(1, slashMatches.length));
-                } else if (event.key === "Enter" && slashActive >= 0 && !imeComposing(event)) {
-                  event.preventDefault();
-                  if (slashBlocked(slashMatches[slashActive].name)) return;
-                  setPrompt(slashMatches[slashActive].name + " ");
-                  setSlashIndex(0);
-                  requestAnimationFrame(() => promptInputRef.current?.focus());
-                }
-              }}
-            />
-            <div className="chat-sheet-list" role="listbox" id="chat-slash-sheet-list">
-              {slashMatches.length === 0
-                ? <div className="chat-sheet-empty">{t.chat.slashSheetEmpty}</div>
-                : slashMatches.map((command, index) => (
-                  <button type="button" key={command.name} role="option" aria-selected={index === slashActive} className="chat-slash-item"
-                    aria-disabled={slashBlocked(command.name) ? true : undefined}
-                    onClick={() => {
-                      if (slashBlocked(command.name)) return;
-                      setPrompt(command.name + " ");
-                      setSlashIndex(0);
-                      requestAnimationFrame(() => promptInputRef.current?.focus());
-                    }}>
-                    <code>{command.name}</code>
-                    <span>{slashBlocked(command.name) ?? command.description ?? t.chat.slashDesc[command.name] ?? ""}</span>
-                  </button>
-                ))}
-            </div>
-          </BottomSheet>
-        )}
-        {!compactChrome && slashMatches.length > 0 && <div className="dd-menu chat-slash-menu" role="listbox" id="chat-slash-listbox" ref={slashMenuRef}>
-          {slashMatches.map((command, index) => [
-            <button type="button" key={command.name} role="option" id={`chat-slash-option-${index}`} aria-selected={index === slashActive} className="chat-slash-item"
-              // styles.css 不在本次改动范围：键盘高亮复用 hover 的同一条表面色变量。
-              style={index === slashActive ? { background: "var(--fill-selected)" } : undefined}
-              onMouseEnter={() => setSlashIndex(index)}
-              // 点选后焦点留在输入框、光标停在命令后（走查 C-2：此前点完焦点在 BODY，接着按 Enter
-              // 没反应）。mousedown 阻止默认：不让按钮先抢走焦点，输入框的选区与 IME 状态都不动；
-              // 再在下一帧补一次聚焦兜住键盘激活（Enter/空格落在按钮上）的路径。同 @ 补全 pickAtFile。
-              onMouseDown={(event) => event.preventDefault()}
-              aria-disabled={slashBlocked(command.name) ? true : undefined}
-              onClick={() => {
-                // 置灰的项点了不动：菜单不关、输入框不变，原因就写在这一行上。
-                if (slashBlocked(command.name)) return;
-                const next = command.name + " ";
-                setPrompt(next);
-                setSlashIndex(0);
-                requestAnimationFrame(() => {
-                  const el = promptInputRef.current;
-                  el?.focus();
-                  el?.setSelectionRange(next.length, next.length);
-                });
-              }}>
-              <code>{command.name}</code>
-              {/* 自定义命令的描述从命令文件头里读出（后端下发）；内置命令的描述是翻译资产，走 i18n。 */}
-              <span>{slashBlocked(command.name) ?? command.description ?? t.chat.slashDesc[command.name] ?? ""}</span>
-            </button>,
-          ])}
-        </div>}
-        {/* 参数提示行:命令已精确命中、正在输入参数时展示该命令的说明——
-            此前菜单一带参数就整块消失,用户对着空命令行猜参数。 */}
-        {slashArgHint && <div className="dd-menu chat-slash-menu chat-slash-arg-hint" role="note">
-          <div className="chat-slash-item">
-            <code>{slashArgHint.name}</code>
-            <span>{slashArgHint.description ?? t.chat.slashDesc[slashArgHint.name] ?? ""}</span>
-          </div>
-        </div>}
-        {/* `@` 文件补全菜单:复用斜杠菜单的外观;候选是项目内名称命中的文件(相对路径)。 */}
-        {atFiles.length > 0 && atQuery !== null && <div className="dd-menu chat-slash-menu" role="listbox" id="chat-at-listbox">
-          {atFiles.map((rel, index) => (
-            <button type="button" key={rel} role="option" id={`chat-at-option-${index}`} aria-selected={index === atActive} className="chat-slash-item"
-              style={index === atActive ? { background: "var(--fill-selected)" } : undefined}
-              onMouseEnter={() => setAtIndex(index)}
-              onClick={() => pickAtFile(rel)}>
-              <code>@{rel}</code>
-            </button>
-          ))}
-        </div>}
+        {/* 斜杠补全（手机底部面板 / 桌面下拉 + 参数提示行）与 `@` 文件补全：features/composer/SlashMenu、AtMenu。 */}
+        <SlashMenu completion={completion} compactChrome={compactChrome} prompt={prompt} setPrompt={setPrompt} promptInputRef={promptInputRef} t={t} />
+        <AtMenu completion={completion} />
         {/* 「清空」可撤销（walkthrough P-7，见 ReviewBar.tsx）。key 按会话：撤销条不跟到别的会话去。 */}
         <ReviewBar key={sessionId} comments={panelHost.reviewComments.list} onClear={panelHost.reviewComments.clear}
           onRestore={panelHost.reviewComments.restore} onInsert={() => composer.insertReviewComments(panelHost.reviewComments, cwd)}
@@ -2763,13 +2664,8 @@ export function ChatWindow() {
           // 屏幕阅读器才能跟上键盘高亮。
           role="combobox"
           aria-autocomplete="list"
-          aria-expanded={slashMatches.length > 0 || (atQuery !== null && atFiles.length > 0)}
-          aria-controls={slashMatches.length > 0
-            ? "chat-slash-listbox"
-            : atQuery !== null && atFiles.length > 0 ? "chat-at-listbox" : undefined}
-          aria-activedescendant={slashMatches.length > 0 && slashActive >= 0
-            ? `chat-slash-option-${slashActive}`
-            : atQuery !== null && atFiles.length > 0 && atActive >= 0 ? `chat-at-option-${atActive}` : undefined}
+          // expanded / controls / activedescendant 三项随补全菜单走（useComposerCompletion.comboboxAria），顺序同原来。
+          {...completion.comboboxAria}
           // 卡片待处理不禁用输入框（草稿照常可写，见 chat/composerCardLock）；只有门卡才禁用。
           disabled={composerGated || supersededTo != null}
           // 后台会话不吃 inputUnavailable 那句：它说的是「尚未接管，请先切换到终端」，
@@ -2800,11 +2696,10 @@ export function ChatWindow() {
           onChange={(event) => {
             setPrompt(event.target.value);
             setSendError("");
-            setSlashIndex(0);
-            setSlashDismissed(false);
+            completion.restartSlash();
             // 手动编辑退出历史浏览态;@token 检测跟随光标(caret 在 onChange 时已是新值)。
             composer.leaveRecall();
-            setAtQuery(detectAtToken(event.target.value, event.target.selectionStart ?? event.target.value.length));
+            completion.trackAtToken(event.target);
           }}
           onPaste={(event) => {
             const files = Array.from(event.clipboardData?.files ?? []);
@@ -2822,49 +2717,8 @@ export function ChatWindow() {
               acceptSuggestion(composerSuggestion);
               return;
             }
-            // 补全菜单开着时按键先归菜单：↑↓ 移动高亮，Enter/Tab 把高亮项写进输入框
-            // （不是发送——此前菜单展开时 Enter 直接把半截命令发出去了），Esc 收起。
-            if (slashMatches.length > 0) {
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                event.preventDefault();
-                setSlashIndex((index) => (index + (event.key === "ArrowDown" ? 1 : slashMatches.length - 1)) % slashMatches.length);
-                return;
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                setSlashDismissed(true);
-                return;
-              }
-              if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !imeComposing(event))) {
-                event.preventDefault();
-                const command = slashMatches[slashActive];
-                // 高亮的是置灰项：回车、Tab 都不动（也不落到发送，半截命令不该发出去）。
-                if (command && slashBlocked(command.name)) return;
-                if (command) setPrompt(command.name + " ");
-                setSlashIndex(0);
-                return;
-              }
-            }
-            // `@` 文件补全菜单开着时按键先归它(与斜杠菜单同一套语义)。
-            if (atFiles.length > 0 && atQuery !== null) {
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                event.preventDefault();
-                setAtIndex((index) => (index + (event.key === "ArrowDown" ? 1 : atFiles.length - 1)) % atFiles.length);
-                return;
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                setAtQuery(null);
-                setAtFiles([]);
-                return;
-              }
-              if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !imeComposing(event))) {
-                event.preventDefault();
-                const rel = atFiles[atActive];
-                if (rel) pickAtFile(rel);
-                return;
-              }
-            }
+            // 补全菜单（斜杠、`@`）开着时按键先归菜单：规则见 useComposerCompletion.completionKeyDown，归它处理的键到此为止。
+            if (completion.completionKeyDown(event)) return;
             // ↑ / ↓ 召回自己发过的话（规则见 useComposerDraft 的 recallKey）：归它处理的键到此为止。
             if (composer.recallKey(event)) return;
             // 审批卡的 Esc 徽章要说话算话：窗口级「Esc=拒绝」监听按 activeElement 白名单
