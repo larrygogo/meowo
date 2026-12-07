@@ -160,7 +160,7 @@ describe("takeoverAndRetry", () => {
     expect(api.takeoverManagedTerminal).toHaveBeenCalledWith(5, 100, 30, undefined);
     expect(result.current.io.needsTakeover).toBe(false);
     expect(retry).toHaveBeenCalledTimes(1);
-    expect(deps.setSending.mock.calls).toEqual([[true], [false]]);
+    expect(vi.mocked(deps.setSending).mock.calls).toEqual([[true], [false]]);
   });
 
   it("接管后卡在启动交互：亮卡，不重放", async () => {

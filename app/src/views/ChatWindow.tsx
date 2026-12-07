@@ -4,10 +4,9 @@ import { invoke } from "@tauri-apps/api/core";
 // 文件拖入走 Tauri 的 drag-drop 事件(webview 原生 drop 被拦截,DOM 拿不到 File;
 // Tauri 事件反而直接给**源路径**,附件协议正好只要路径)。
 import { listen } from "@tauri-apps/api/event";
-import { folderName, pathKey, unquotePath } from "../paths";
+import { folderName, pathKey } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
-import { appConfirm } from "../confirm";
-import { agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, dismissInteractiveQuestion, getChatHistory, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, sessionLaunchSelections, historyTone, historyTurnTone, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
+import { agentChatUi, attachBackgroundSession, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, dismissInteractiveQuestion, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, sessionLaunchSelections, historyTone, historyTurnTone, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
 import { hasEscLayers } from "../escLayers";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useSettingsEffect } from "../hooks/useSettings";
@@ -17,7 +16,7 @@ import { deliveryStatusLabel } from "../i18n/statusVocab";
 import { runningPlaceholder, runningReceipt, runningSendMode, unrecognizedPromptNotice } from "./chat/sendCopy";
 import { logChatEvent, logShownError, maskScreenLine, useOutgoingDiag } from "./chat/chatDiag";
 import { requestSidebarAgentFilter } from "./chat/sidebarAgentFilter";
-import { effortEntry, modelMenuState, slashEntryAvailability, slashSendAvailability } from "./chat/availability";
+import { effortEntry, modelMenuState, slashEntryAvailability } from "./chat/availability";
 import { imeComposing } from "../ime";
 import { rememberViewPref, storedViewPref } from "./chat/viewPref";
 import { formatBackendError } from "../i18n/errors";
@@ -31,7 +30,7 @@ import { approvalCardModel, cardBadge, cardTitle, denyReasonOf, isApprovalEndedN
 import { clickOptionInTerminal } from "./chat/terminalPointer";
 import { typeAnswerIntoTerminal } from "./chat/terminalTypedAnswer";
 import { holdSwitchDialog } from "./chat/switchConfirm";
-import { cardLockHint, composerCardLock, lockForPendingReview, screenCardLockKind } from "./chat/composerCardLock";
+import { cardLockHint, composerCardLock, screenCardLockKind } from "./chat/composerCardLock";
 import { followUpInput, type PendingFollowUp } from "./chat/terminalFollowUp";
 import { CardAnnouncer } from "./chat/cardAnnouncer";
 import { ReviewBar } from "./chat/ReviewBar";
@@ -46,30 +45,27 @@ import { ContextMeter } from "./chat/ContextMeter";
 import { ChatStatusBar } from "./chat/ChatStatusBar";
 import { splitUserText } from "./chat/Message";
 import { parseUserText } from "./chat/localCommand";
-import { ChatActionsContext, type ChatActions } from "./chat/chatActions";
-import { rejectedUndoTarget } from "./chat/rejectedRecovery";
-import { anchorFrom, echoItemId, freshAnchor, EchoActionsContext, EchoPhaseContext, outgoingStore, useOutgoingPrompts } from "./chat/outgoingPrompts";
+import { ChatActionsContext } from "./chat/chatActions";
+import { EchoActionsContext, EchoPhaseContext, outgoingStore } from "./chat/outgoingPrompts";
 import { DockWork } from "./chat/DockWork";
 import { countsAsUnseen, useStickToBottom } from "./chat/useStickToBottom";
 import { useDismissKeyboardOnDrag } from "./chat/useDismissKeyboardOnDrag";
 import { NewRowsContext, useNewRowsMarker } from "./chat/newRows";
 import { useOverlayMetrics } from "./chat/useOverlayMetrics";
 import { useSidebarLayout } from "./chat/useSidebarLayout";
-import { pasteImagesNatively, useInterrupt, writeInterruptKeys } from "./chat/terminalInput";
-import { leaveSubagentView } from "./chat/subagentView";
+import { writeInterruptKeys } from "./chat/terminalInput";
 import { SubagentViewNotice } from "./chat/SubagentViewNotice";
-import { clearPartialImageDraft, createSendQueue, IMAGE_PASTE_LANDING_POLLS, LATE_IMAGE_GRACE_MS, RESUME_VERIFY_WINDOW_MS, setSingleLinePaste, terminalInput, waitForTerminalReady, type SubmitInput } from "./chat/terminalSubmit";
+import { setSingleLinePaste, terminalInput } from "./chat/terminalSubmit";
 import { useNativeDraft } from "./chat/nativeDraft";
 import { useSessionRef, useSessionScope, useSessionState, useSessionTimer } from "./chat/sessionScope";
 import { useSessionTimeline } from "../features/timeline/useSessionTimeline";
 import { useTimelineItems } from "../features/timeline/useTimelineItems";
 import { useTimelineSync } from "../features/timeline/useTimelineSync";
 import { clearRestoredSession, initialSessionId, REMOTE_LAST_SESSION_KEY } from "../features/timeline/restoredSession";
-import { managedTerminalFrame, agentDynamicModeChoices, promptQueueClaim, promptQueueEnqueue, promptQueueFinish, promptQueueRelease, promptQueueRetry, type DynamicModeChoice, type QueuedPromptDto } from "../api";
+import { managedTerminalFrame, agentDynamicModeChoices, promptQueueRetry, type DynamicModeChoice } from "../api";
 import { QueuedPrompts, queueAttachments } from "./chat/QueuedPrompts";
 import { useTypingRedirect } from "./chat/typingRedirect";
 import { pullRequestUrlsOfSteps, sessionPullRequestUrls } from "./chat/sessionPrs";
-import { usePromptQueue } from "./chat/usePromptQueue";
 import { BottomSheet } from "./chat/BottomSheet";
 import { liveToolActivity, runningActivityView, RunningBar, SnakeSpinner, TurnAnnouncer, useCliStatusStore } from "./chat/RunningBar";
 import { ModelPicker, readStarred, type ModelPickerItem } from "./chat/ModelPicker";
@@ -88,7 +84,7 @@ import { displayKeys, QuickSwitcher, RenameModal, ShortcutSheet, tipWithKeys, ty
 import { buildPaletteCommands } from "./chat/paletteCommands";
 import { runPaletteCommand } from "../features/commands/runPaletteCommand";
 import { useSessionSwitchShortcuts, useWindowShortcuts } from "../features/commands/useWindowShortcuts";
-import { useSessionTitleActions, type Handoff } from "../features/sessionActions/useSessionTitleActions";
+import { useSessionTitleActions } from "../features/sessionActions/useSessionTitleActions";
 import { useFolderOpeners } from "./chat/TitleBarTools";
 import { isBackgroundShell, isSubagentDelegation } from "./chat/shared";
 import { Transcript, type TranscriptAgent } from "./chat/Transcript";
@@ -100,11 +96,14 @@ import { UserMessageNav } from "./chat/UserMessageNav";
 import { TranscriptSearch } from "./chat/TranscriptSearch";
 import { useSidePanelHost } from "../features/sidePanel/useSidePanelHost";
 import { useTerminalIo } from "../features/terminalIo/useTerminalIo";
+import { useSendPipeline } from "../features/send/useSendPipeline";
+import { useFirstPrompt } from "../features/send/useFirstPrompt";
+import { useOutgoingQueue } from "../features/send/useOutgoingQueue";
 import { useComposerDraft, useComposerHeight } from "../features/composer/useComposerDraft";
 import { terminalDropText, useAttachmentDrop, useComposerAttachments } from "../features/composer/useComposerAttachments";
 import { chatPageDraftOf } from "../features/composer/chatPageDraft";
 import { ComposerAttachmentStrip } from "../features/composer/ComposerAttachmentStrip";
-import { askSideQuestion, sideQuestionRequest, useSideQuestions } from "../features/sideQuestion/useSideQuestions";
+import { useSideQuestions } from "../features/sideQuestion/useSideQuestions";
 import { SideAnswers } from "../features/sideQuestion/SideAnswers";
 import { useSessionGates } from "../features/sessionGate/useSessionGates";
 import { ComposeGate, DirGoneGate, SupersededGate } from "../features/sessionGate/ComposeGate";
@@ -138,8 +137,6 @@ import { busyProps } from "../busyButton";
 import { REMOTE_PREFS_EVENT, remoteTurnFolding } from "../remotePrefs";
 import { RemoteSessionList } from "../mobile/RemoteSessionList";
 import { RemoteSettings } from "../mobile/RemoteSettings";
-import { performUndo, typedUndoTarget, undoConfirmMessage } from "./chat/undoTerminal";
-import { useOutgoingUpkeep } from "./chat/useOutgoingUpkeep";
 import { useComposerSuggestion } from "./chat/useComposerSuggestion";
 import { composerSuggestion as suggestionOnScreen, readComposerFrame, terminalComposerIo } from "./chat/composer";
 import { useQuestionFormProbe } from "./chat/useQuestionFormProbe";
@@ -151,7 +148,6 @@ import { AddMenu } from "./chat/AddMenu";
 import { focusAfterRemoval } from "./chat/focusAfterRemoval";
 import { SendErrorExits, type SendErrorExit } from "./chat/SendErrorExits";
 import { fitPanes, surfaceGutter, useElementWidth } from "./chat/paneLayout";
-import { promptWithAttachments, type Attachment } from "./chat/drafts";
 import { appendTerminalText, modeFromScreen, terminalAttention as detectTerminalAttention, visibleTerminalText, type AttentionGrammar, type TerminalAttention, type TerminalAttentionOption } from "../terminalAttention";
 import { Dropdown, useMenuPopup } from "./menu";
 // 恢复时的权限改选需要 agent 的启动选项声明表（与新建会话面板同源）。
@@ -176,11 +172,6 @@ const TERMINAL_WAIT_NOTICE_S = 20;
 /// 就把 pendingReview 清掉；过了这个时间还没清，多半是终端真的还在等，放出兜底卡。
 const SCREEN_ANSWER_GRACE_MS = 4_000;
 
-/// 新建会话页发出的第一句话：回执编号、它落在哪个会话（临时 id → 认领后的真 id），以及
-/// 发完（成功/失败/过期）才放行的闸门——后面再发的消息排在它之后。
-type FirstEcho = { tempId: number; realId: number | null; echoId: number; done: Promise<void>; release: () => void };
-/// 插件没声明贴图键时的兜底（Ctrl-V），与 sendPrompt 里同一个值。
-const CLIPBOARD_PASTE_FALLBACK = String.fromCharCode(0x16);
 
 
 const chatItemId = (item: ChatItem) => item.id;
@@ -318,16 +309,8 @@ export function ChatWindow() {
     void import("./chat/GitDiffView");
     void import("./chat/SidePanel");
   }, []);
-  // 已知交互但题面未知时保留原稿，并提供就地查看原生终端的入口。
-  const [softPromptNotice, setSoftPromptNotice] = useSessionState(sessionScope, false);
   // 远程：软拦横幅里就地展开的终端画面与按键（RemoteTerminalKeys）。
   const [remoteKeysOpen, setRemoteKeysOpen] = useState(false);
-  // 撤回成功的回执（「已撤回，原文已放回输入框」）：下一次发送或换会话即收。
-  const [undoNotice, setUndoNotice] = useSessionState(sessionScope, false);
-  // 终端停在子代理视图、自动切不回主会话(见 chat/subagentView):提示这条横幅给一键切回。
-  // 同一会话同一子代理提示过之后用户仍点发送 = 明知去向,照发(横幅文案已说明会交给它)。
-  const [subagentStuck, setSubagentStuck] = useSessionState<{ sid: number; name: string | null } | null>(sessionScope, null);
-  const subagentStuckRef = useSessionRef<{ sid: number; name: string | null } | null>(sessionScope, null);
   // 侧问（对照 Kimi「侧边聊天」）的问答卡：features/sideQuestion。只存本页内存，换会话即清。
   const sideQuestions = useSideQuestions(sessionScope);
   // 「复制恢复命令」的回执：菜单点完即收，没有它用户不知道复制成没成；2.5s 自动消失。
@@ -339,30 +322,9 @@ export function ChatWindow() {
     return () => window.clearTimeout(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, [copyNotice]);
-  // 发出的消息（空闲态回显 + 运行中插话回执）：生命周期与对账在 chat/outgoingPrompts，
-  // 按会话分仓。这里只读视图、在发送成功时登记、在证据变化时触发对账。
-  const outgoing = useOutgoingPrompts(sessionId);
-  const { items: persistedQueue, refresh: refreshPromptQueue, upsert: upsertPromptQueue } = usePromptQueue(sessionId);
-  const [queueBusy, setQueueBusy] = useState(false);
-  // 对话会话里用户按了停止：排着的消息不自动接着发（Agent 被叫停却又开始干活，redteam-4 N6）。
-  // 宿主在停止时把它们改成 paused 存进库里（换窗口、切会话、手机页都认得，redteam-5 N10），
-  // 留在排队卡片上，用户再发一句或点「现在交给 Agent」才放回等待。
-  // 不限对话会话：扣下的跟着会话 id 走，以后同一会话转到终端也不能让后面的插队（redteam-6 N14）。
-  const queueHeldByStop = persistedQueue.some((item) => item.state === "paused");
-  const queuedInterjections = useMemo(() => outgoing.filter((prompt) => prompt.kind === "queued"), [outgoing]);
-  const pendingEchoes = useMemo(() => outgoing.filter((prompt) => prompt.kind === "echo"), [outgoing]);
-  const queuedPending = queuedInterjections.filter((prompt) => prompt.phase === "pending" || prompt.phase === "accepted").length
-    + persistedQueue.filter((prompt) => prompt.state === "held" || prompt.state === "paused").length;
-  const persistedQueueShown = useMemo(() => persistedQueue.filter((queued) =>
-    !outgoing.some((prompt) => prompt.queueId === queued.id)), [persistedQueue, outgoing]);
-  // 排队区只放还没进对话的：已插入的那条此刻已经以「回合中插入」的气泡出现在对话里，
-  // 回执再挂一份就是同一句话显示两遍（用户实拍）。已插入的状态仍由运行条那句交代。
-  const queuedShown = useMemo(() => queuedInterjections.filter((prompt) => prompt.phase !== "inserted"), [queuedInterjections]);
-  // 回显气泡的状态（未确认要在气泡上照实标出来），经 context 交给 Message。
-  const echoPhases = useMemo(
-    () => new Map(pendingEchoes.map((echo) => [echoItemId(echo.id), echo.phase] as const)),
-    [pendingEchoes],
-  );
+  // 发出的消息与排队（回显、插话回执、宿主持久队列、投递在途、停止时扣下的、排队栈视图）：features/send/useOutgoingQueue。
+  const queue = useOutgoingQueue(sessionId);
+  const { outgoing, refreshPromptQueue, queueBusy, queueHeldByStop, pendingEchoes, queuedPending, persistedQueueShown, queuedShown, echoPhases } = queue;
   const [terminalAttention, setTerminalAttention] = useSessionState<TerminalAttention | null>(sessionScope, null);
   // 7C-2：「仅收起」此前是单向门——收完屏幕签名没变，ManagedTerminal 的去重不会再报同一张卡，
   // 用户想回看只剩终端页。收起的卡先留在这里，overlay 底部换成一条可再展开的折叠条；
@@ -459,13 +421,8 @@ export function ChatWindow() {
   // 会话 A→B→A 也必须作废 A 的旧操作；只比 id 会让旧发送清掉返回 A 后的新草稿。
   const sessionEpochRef = useRef(0);
   const operationEpoch = sessionEpochRef.current;
-  const sendLockRef = useRef<symbol | null>(null);
-  const interruptLockRef = useRef<symbol | null>(null);
   const partialImageDraftsRef = useRef(new Set<number>());
   const interactionBlockedRef = useRef(false);
-  // 先上屏再发送（用户要求，对照微信）：正文消息不再占住输入框的 sending，而是按会话串成
-  // 一条链依次写进终端——连发几条按顺序落，不会互相插键；切走会话也不中断。
-  const sendQueueRef = useRef(createSendQueue());
   // 切走那一刻各会话的「终端在等交互」判定：在途发送回车前复核要用发起会话的状态，
   // 切走后 interactionBlockedRef 已换成新会话的，不能拿来替旧会话把关。
   const leftBlockedRef = useRef(new Map<number, boolean>());
@@ -1061,27 +1018,10 @@ export function ChatWindow() {
   const [switchTarget, setSwitchTarget] = useState<AgentId | null>(null);
   const [switchPresets, setSwitchPresets] = useState<Record<string, ModelPreset[]>>({});
   useEffect(() => { if (!modelPickerOpen) setSwitchTarget(null); }, [modelPickerOpen]);
-  // 待注入的第一句话：复制到其他引擎的交接提示，或新建会话页里写下的第一句话。记下要发的话、
-  // 目标 provider 与临时 id，新会话认领成真 id（realId，binding 轮询里记下）、终端就绪后由注入
-  // effect 消费。ref 而非 state：注入是流程记账，不驱动渲染。
-  // attachments / echoId 只有新建会话页的第一句话带：它先以「发送中」气泡上屏（echoId 是那条回执），
-  // 附件随正文走对话页同一条发送路。
-  const firstEchoRef = useRef<FirstEcho | null>(null);
-  // 新建页起过、还没在本窗口认领的临时 id。启动中切走时 binding 轮询不在它身上跑，回执会
-  // 一直挂在临时 id 下——发送中的、失败的都一样，回到真 id 看不见（做空复现）。
-  const unclaimedTempsRef = useRef(new Set<number>());
-  const handoffRef = useRef<Handoff | null>(null);
-  /// handoffRef 只有一个槽：还没发出去的第一句话要被新的注入顶掉时（连开两个新会话、
-  /// 或在它身上复制到其他引擎），先结算成失败气泡、放行闸门。不然它永远「发送中」，
-  /// 那条会话后面每条消息都要先空等 60 秒（做空复现）。
-  const abandonFirstPrompt = () => {
-    const first = firstEchoRef.current;
-    if (!first) return;
-    outgoingStore.settle(first.echoId, { phase: "failed" });
-    firstEchoRef.current = null;
-    first.release();
-    if (handoffRef.current?.echoId === first.echoId) handoffRef.current = null;
-  };
+  // 待注入的第一句话与交接记账（新建会话页的第一句话、复制到其他引擎的交接提示）：features/send/useFirstPrompt。
+  // 没有 effect；注入的两个 effect 在发送管线里原来的位置注册。
+  const firstPrompt = useFirstPrompt(t);
+  const { firstEchoRef, unclaimedTempsRef, handoffRef, abandonFirstPrompt } = firstPrompt;
   // 当前会话 provider 的 descriptor：切换入口的可见性由后端下发的能力位决定
   //（supports_chat_export），前端不判 id——守卫测试盯着。
   const currentAgentDescriptor = provider
@@ -1355,9 +1295,6 @@ export function ChatWindow() {
     activeSessionRef.current = id;
     switchedFromRef.current = from;
     sessionEpochRef.current += 1;
-    // 发送与中断的锁随纪元一起作废（发送管线归第 5 期，锁暂留在这里）。
-    sendLockRef.current = null;
-    interruptLockRef.current = null;
     // 带值迁移：新会话自己有没有残留的图片占位（认领时上面已把它搬到新 id 名下）。
     setImageDraftBlocked(partialImageDraftsRef.current.has(id));
     // 人已经切过来了，授权徽标的使命完成——接下来的审批卡由本会话轮询接管。
@@ -1522,6 +1459,7 @@ export function ChatWindow() {
     void resolve();
     const timer = window.setInterval(() => void resolve(), 250);
     return () => { cancelled = true; window.clearInterval(timer); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- handoffRef 是 useFirstPrompt 里的 useRef，引用稳定，依赖同原来
   }, [resetTo, sessionId]);
 
   // 打开/切换会话时用会话日志重建一次待办。hook 只在 meowo 在场时才捕获得到待办，
@@ -1730,10 +1668,7 @@ export function ChatWindow() {
     scope: sessionScope, sessionId, t, history, chatUi, provider, cwd, resumeOptions, attentionGrammar, externalRunning,
     isCurrentOperation, setSendError, setSending, setTerminalAttention, terminalEverShownRef, dismissSuggestion, nativeDraft,
   });
-  const {
-    terminalWaitSeconds, needsTakeover, setNeedsTakeover, retryRef, terminalRearmRef, terminalGridRef,
-    rememberStartupFailure, terminalReadyMessages, failWithError, submitToTerminal, resumedAtRef, ensureWritableTerminal, takeoverAndRetry,
-  } = io;
+  const { terminalWaitSeconds, needsTakeover, retryRef, terminalRearmRef, terminalGridRef, takeoverAndRetry } = io;
   // 标题栏与标题菜单的会话操作（窗口标题、结束、归档、置顶、重命名、PR、复制到其他引擎、恢复命令、
   // 导出、分叉）：features/sessionActions/useSessionTitleActions。
   const titleActions = useSessionTitleActions({
@@ -1775,762 +1710,24 @@ export function ChatWindow() {
     setSendError,
     locale: t.locale,
   });
-  /// 发送类动作的公共守卫:sending 置位/清错 → 终端占用检查 → 确保可写终端 → 执行 body,
-  /// 统一 catch/收尾。sendText/sendWithClipboardImages/changeMode 三个入口共用——门控语义
-  /// (新增不可写原因、needsTakeover 复位时机)只需改这一处,不会漏出某条不检查占用的路径。
-  ///
-  /// detached:正文消息的发送（见 sendQueueRef / createSendQueue）。不占输入框的 sending、不拿 sendLockRef
-  /// (同会话的串行由发送链保证)；切走会话后照样写完，界面副作用仍只落在正在看的会话上。
-  const withSendGuard = async (body: () => Promise<boolean>, { detached = false }: { detached?: boolean } = {}): Promise<boolean> => {
-    const current = isCurrentOperation();
-    if (detached) {
-      // 还在这个会话上时，其它发送类动作（切模式、撤回）占着终端就别插进去。
-      if (current && (sendLockRef.current || interruptLockRef.current)) return false;
-    } else if (!current || sendLockRef.current || interruptLockRef.current || sendQueueRef.current.busy(sessionId)) {
-      return false;
-    }
-    const token = Symbol();
-    if (!detached) {
-      sendLockRef.current = token;
-      setSending(true);
-    }
-    if (current) {
-      setSendError("");
-      setSoftPromptNotice(false);
-      setUndoNotice(false);
-      nativeDraft.dismiss();
-      setNeedsTakeover(false);
-    }
-    const alive = () => detached || isCurrentOperation();
-    const blocked = () => (isCurrentOperation() ? interactionBlockedRef.current : blockedAfterLeave());
-    try {
-      // 上次发图失败的残图:能识别 composer 的 agent 在发送前自动清掉再继续(用户要求:
-      // 别拦着让人去终端手动清);识别不了的才退回拦截。清理要写终端,放在占用检查之后。
-      const partialDraft = partialImageDraftsRef.current.has(sessionId);
-      const autoClear = partialDraft && chatUi?.composer?.stash && chatUi.clipboard_image_paste
-        ? { stash: chatUi.composer, marker: chatUi.clipboard_image_paste } : null;
-      if (partialDraft && !autoClear) {
-        if (isCurrentOperation()) setSendError(t.chat.imagePasteUnconfirmed);
-        return false;
-      }
-      if (blocked()) {
-        if (isCurrentOperation()) {
-          terminalEverShownRef.current = true;
-          if (!terminalAttention && terminalReview && !approval && !brokerOwnsReview) setSoftPromptNotice(true);
-          setSendError(blockedMessage());
-        }
-        return false;
-      }
-      // 题面识别失败不能解除已知的待批状态：正文后的Enter可能落到原生审批默认项。
-      if (current && !terminalAttention && terminalReview && !approval && !brokerOwnsReview) {
-        setSoftPromptNotice(true);
-        setSendError(blockedMessage());
-        return false;
-      }
-      if (!await ensureWritableTerminal(detached) || !alive()) return false;
-      if (blocked()) {
-        if (isCurrentOperation()) setSendError(blockedMessage());
-        return false;
-      }
-      if (autoClear) {
-        // 残图清理写的是发起会话的终端，切走了也照做（正文消息切走不中断）；提示只落在正在看的会话。
-        if (!await clearPartialImageDraft(sessionId, autoClear.stash, autoClear.marker) || !alive()) {
-          if (isCurrentOperation()) setSendError(t.chat.imagePasteUnconfirmed);
-          return false;
-        }
-        partialImageDraftsRef.current.delete(sessionId);
-        if (isCurrentOperation()) setImageDraftBlocked(false);
-      }
-      return await body();
-    } catch (error) {
-      // 切走后再报错会把错误横幅挂到别的会话上;只对仍在看的发起会话落错。
-      if (isCurrentOperation()) failWithError(error);
-      return false;
-    } finally {
-      // 同理:切走后别用旧路径的收尾去动新会话的 sending(新会话的发送态归它自己管,
-      // 切换瞬间已由 resetTo 归零)。仍在发起会话上才清。
-      if (sendLockRef.current === token) sendLockRef.current = null;
-      if (!detached && isCurrentOperation()) setSending(false);
-    }
-  };
-  /// 已切走的会话：用切走那一刻记下的判定；又切回来了就用实时的。
-  const blockedAfterLeave = () => (activeSessionRef.current === sessionId
-    ? interactionBlockedRef.current
-    : leftBlockedRef.current.get(sessionId) ?? false);
-  /// 回车前复核(见 submitToTerminal 的 abortIf):正文落下后、回车发出前,交互提示
-  /// 恰好弹出的话,这个回车会替用户回答它——命中就中止提交。
-  const attentionAbort = () => !isCurrentOperation() ? t.chat.sendSessionChanged
-    : interactionBlockedRef.current ? blockedMessage() : null;
-  /// 正文消息的回车前复核：切走会话不再算中止理由（用户要求切走也照发），只看发起会话
-  /// 是不是弹出了交互提示——回车会替用户回答它。
-  const detachedAbort = () => (isCurrentOperation() ? interactionBlockedRef.current : blockedAfterLeave())
-    ? blockedMessage() : null;
-  /// 写正文前把终端从子代理视图切回主会话：对话页代表主会话，停在子代理视图时写进去的话
-  /// 会被子代理收走（用户实拍：输入框「Message @general-purpose…」，消息挂「未确认送达」）。
-  /// 返回 false = 切不回且这次还没提示过，调用方不写，消息退回输入框、横幅给一键切回。
-  /// 必须在暂存草稿之前：视图里的上边框挂着子代理描述，暂存认不出 composer。
-  /// strict：中断、撤回这类按键写入，看过提示也不照发——视图里 Esc 中断的是被看的子代理，
-  /// `/rewind` 进的是子代理的 composer（做空第二轮 B），切不回就一律不写。
-  const leaveSubagentViewBeforeWrite = async (strict = false): Promise<boolean> => {
-    const spec = chatUi?.subagent_view;
-    const composer = chatUi?.composer;
-    if (!spec || !composer) return true;
-    const result = await leaveSubagentView({
-      screen: () => managedTerminalScreen(sessionId),
-      write: (data) => writeManagedTerminal(sessionId, data),
-    }, spec, composer);
-    const shown = subagentStuckRef.current;
-    if (result.ok) {
-      subagentStuckRef.current = null;
-      if (isCurrentOperation()) setSubagentStuck(null);
-      return true;
-    }
-    if (!strict && shown && shown.sid === sessionId && shown.name === result.name) return true;
-    subagentStuckRef.current = { sid: sessionId, name: result.name };
-    // 这条走的是单独的横幅，不经错误条，日志要自己写。子代理的名字不落日志。
-    logChatEvent(sessionId, { kind: "send_blocked", reason: "subagent_view_stuck" });
-    if (isCurrentOperation()) setSubagentStuck({ sid: sessionId, name: result.name });
-    return false;
-  };
-  /// 横幅上的「切回主会话」：再走一遍切回，成功即收起横幅。
-  const retryLeaveSubagentView = () => withSendGuard(async () => {
-    subagentStuckRef.current = null;
-    return leaveSubagentViewBeforeWrite();
+  // 发送管线（发送守卫与锁、正文消息、原生贴图、排队投递与自动投递、重发 / 放回、中断后发送、只中断、撤回、
+  // 第一句话与交接注入）：features/send/useSendPipeline。它的 effect（补认领、注入、自动投递、回执对账、中断兜底）
+  // 在这里按原来的先后注册。会弹菜单的斜杠命令改走下方的菜单编排（openTerminalMenu，按下发送那一刻才读）。
+  const send = useSendPipeline({
+    scope: sessionScope, sessionId, t, history, chatUi, provider, cwd, dirGone, dirGoneOrigin, launchInfo, chatPage, chatShown, tone, toneRef, loading,
+    items, itemsRef, setItemsFor, offsetRef, queueAcks, refreshRef, undoPendingRef, sending, setSending, setSendError,
+    isCurrentOperation, activeSessionRef, leftBlockedRef, interactionBlockedRef, blockedMessage,
+    terminalAttention, setTerminalAttention, terminalReview, approval, brokerOwnsReview, terminalEverShownRef, attentionGrammar,
+    partialImageDraftsRef, setImageDraftBlocked, setAttachmentNotice,
+    prompt, attachments, promptRef, attachmentsRef, setPrompt, setAttachments, fillPromptText, promptInputRef, nativeDraft, sideQuestions,
+    io, queue, firstPrompt,
+    openTerminalMenu: (command) => openTerminalMenu(command),
   });
-  /// 发送一段文本到会话（消息正文与斜杠命令共用）。返回是否真的送达。
-  const preserveNativeDraftBeforeWrite = async () => {
-    const partial = outgoingStore.get(sessionId).filter((entry) => entry.bodyWritten && entry.phase === "uncertain");
-    // 清出来的若是上一条没提交成的正文（Meowo 自己写进去的残稿），不当成用户的草稿搬进输入框。
-    const prepared = await nativeDraft.tidy(partial.map((entry) => entry.text));
-    // 上一条的正文可能还停在终端输入框里：没能确认输入框是空的就不再写一遍。
-    if (partial.length && chatUi?.composer && prepared.kind === "clean" && !prepared.verified) throw new Error("terminal/composer_partial");
-    // 只解除“原生残稿仍在”的阻挡，不把空框当作模型已消费；原文回执继续独立对账。
-    for (const entry of partial) outgoingStore.settle(entry.id, { bodyWritten: false });
-  };
-  const sendText = (content: string, submitInput: SubmitInput = "\r", detached = false, onBodyWritten?: () => void): Promise<boolean> => withSendGuard(async () => {
-    const verify = Date.now() - resumedAtRef.current < RESUME_VERIFY_WINDOW_MS
-      // 回显没来多半是终端停在恢复确认 / 启动询问上：同启动类报错，错误条给看终端画面的出口。
-      ? { message: rememberStartupFailure(t.chat.sendEchoTimeout) }
-      : undefined;
-    if (!await leaveSubagentViewBeforeWrite()) return false;
-    await preserveNativeDraftBeforeWrite();
-    await submitToTerminal(sessionId, content, detached ? detachedAbort : attentionAbort, verify, submitInput, onBodyWritten);
-    return true;
-  }, { detached });
-  /// 撤回某条用户消息及之后的内容（对照 Kimi 用户消息上的「撤回」）：发插件声明的撤回命令，
-  /// 带参的（kimi `/undo N`）N = 这条起往后的非插话用户消息数（CLI 不把插话算一轮）；不带参的
-  /// （opencode）一次一轮，只有最后一条可撤；菜单式的（claude `/rewind`）在菜单里上移 N 格。
-  /// 生效以 transcript 为准——这条消息从对话里消失才算成，再把原文放回输入框；屏幕上的拒绝行
-  /// 原样报给用户。菜单式撤回不写 transcript，以屏幕为准，成功后本地收掉被撤的消息（下一条
-  /// 消息落盘时读取层按分叉收回，与本地一致）。
-  const undoFrom = async (id: string, text: string, confirmed = false) => {
-    const control = chatUi?.undo;
-    if (!control) return;
-    if (toneRef.current === "running") { setSendError(t.chat.undoBusy); return; }
-    const list = itemsRef.current;
-    const index = list.findIndex((item) => item.id === id);
-    if (index < 0) return;
-    const turns = list.slice(index).filter((item) => item.type === "user_text" && !item.interjected && !item.to_agent).length;
-    if (turns === 0) return;
-    if (!control.count_arg && !control.menu && turns !== 1) return;
-    const yes = confirmed || await appConfirm(undoConfirmMessage(t, control), { title: t.chat.undoTitle, danger: true, confirmLabel: t.chat.undoConfirmLabel });
-    if (!yes || !isCurrentOperation()) return;
-    // 终端协议在 chat/undoTerminal；这里只管界面：收掉本地消息、原文放回输入框、按结局报错。
-    await withSendGuard(async () => {
-      // `/rewind` 写进子代理视图会进子代理的 composer：先切回，切不回不撤（横幅说明）。
-      if (!await leaveSubagentViewBeforeWrite(true)) return false;
-      const outcome = await performUndo({
-        sessionId,
-        control,
-        turns,
-        text,
-        composer: chatUi?.composer,
-        attentionAbort,
-        isCurrent: isCurrentOperation,
-        stillHas: async () => {
-          await refreshRef.current?.();
-          return itemsRef.current.some((item) => item.id === id);
-        },
-        // 终端输入框里原有的草稿：接在对话页输入框已有内容后面，撤回成功与否都不丢。
-        onDraftMoved: (draft) => setPrompt((current) => current.trim() ? `${current}\n\n${draft}` : draft),
-        onUndone: () => {
-          // 菜单式撤回不写 transcript：本地先收掉被撤的消息（下一条落盘时读取层按分叉收回）。
-          if (control.menu) {
-            setItemsFor(sessionId, (current) => {
-              const at = current.findIndex((item) => item.id === id);
-              return at < 0 ? current : current.slice(0, at);
-            });
-          }
-          // 输入框里已有草稿就接在原文后面，不覆盖用户正在写的东西。
-          setPrompt((current) => current.trim() ? `${text}\n\n${current}` : text);
-        },
-        onPending: (pending) => { undoPendingRef.current = pending; },
-      });
-      // 撤回没成或没确认：原因用结局的代码，CLI 拒绝时的那行原文不落日志。
-      if (outcome.kind !== "done" && outcome.kind !== "stale") logChatEvent(sessionId, { kind: "undo_failed", reason: outcome.kind });
-      else if (outcome.kind === "done" && !outcome.clean) logChatEvent(sessionId, { kind: "undo_failed", reason: outcome.retryClear ? "input_residue" : "input_unreadable" });
-      switch (outcome.kind) {
-        case "done":
-          if (outcome.clean) setUndoNotice(true);
-          // 撤回成功，但 CLI 放回它自己输入框的原文没清掉：不清就会拼进下一条消息。Meowo 能再按一次
-          // CLI 的清空键（retryClear），不叫用户去终端清（用户 2026-11-10：「不要让用户去终端去清除」）。
-          else if (!outcome.retryClear) setSendError(t.chat.undoInputUnreadable, { terminal: true });
-          else {
-            const { retryClear } = outcome;
-            setSendError(t.chat.undoInputResidue, {
-            retryLabel: t.chat.undoClearInput,
-            retry: () => void withSendGuard(async () => {
-              if (await retryClear()) { setUndoNotice(true); return true; }
-              setSendError(t.chat.undoInputUnreadable, { terminal: true });
-              return false;
-            }),
-            terminal: true,
-            });
-          }
-          promptInputRef.current?.focus();
-          return true;
-        // 终端输入框里有草稿、没能自动清空：什么都还没撤，原样再来一次是安全的（不再弹确认，
-        // 用户刚确认过）。
-        case "composer_busy": setSendError(t.chat.undoComposerBusy, { retry: () => void undoFromRef.current(id, text, true), terminal: true }); return false;
-        case "mismatch": setSendError(t.chat.undoMenuMismatch); return false;
-        case "rejected": setSendError(t.chat.undoRejected(outcome.line)); return false;
-        // 没等到撤回生效：命令已经发出，可能只是 CLI 慢，重试有撤两轮的风险，只给看终端画面。
-        case "unconfirmed": setSendError(t.chat.undoUnconfirmed, { terminal: true }); return false;
-        case "stale": return false;
-      }
-    });
-  };
-  const undoFromRef = useRef(undoFrom);
-  undoFromRef.current = undoFrom;
-  const sendTextRef = useRef(sendText);
-  sendTextRef.current = sendText;
-  // 能撤回的用户消息：当前段（接续的前序段不在这个 CLI 进程的上下文里）、非插话、不是发给子代理的（不算主会话的一轮），且空闲时
-  // （kimi 的 /undo 只在空闲可用）。运行中整个置空——流式期间 items 每轮都变，不必跟着重算。
-  // 撤回命令不带轮数、也不是菜单式的（opencode）只能撤最近一轮，只挂最后一条。
-  const undoAvailable = !!chatUi?.undo && tone !== "running" && chatShown;
-  const undoStepwise = chatUi?.undo ? !chatUi.undo.count_arg && !chatUi.undo.menu : false;
-  const undoableIds = useMemo(() => {
-    if (!undoAvailable) return undefined;
-    const ids = items.filter((item) => item.type === "user_text" && !item.interjected && !item.to_agent).map((item) => item.id);
-    return new Set(undoStepwise ? ids.slice(-1) : ids);
-  }, [undoAvailable, undoStepwise, items]);
-  // 给对话流里消息用的动作（出错卡「继续」、用户消息「撤回」）。引用保持稳定：用户消息
-  // 也读这个 context，每次渲染都换新对象会让所有消息跟着重渲染。
-  const rejectedUndo = useMemo(() => rejectedUndoTarget(items, undoableIds), [items, undoableIds]);
-  const chatActions = useMemo<ChatActions>(() => ({
-    sendText: (text) => sendTextRef.current(text),
-    undoFrom: undoableIds ? (id, text) => void undoFromRef.current(id, text) : undefined,
-    undoableIds,
-    newSession: () => void openNewSessionWindow({ cwd: dirGone ? dirGoneOrigin : cwd, provider }).catch(() => {}),
-    undoRejected: rejectedUndo ? () => void undoFromRef.current(rejectedUndo.id, rejectedUndo.text) : undefined,
-    fillPrompt: fillPromptText,
-  }), [fillPromptText, undoableIds, cwd, provider, rejectedUndo, dirGone, dirGoneOrigin]);
-  /// 原生图片附加：逐张把附件写进系统剪贴板 → 发插件声明的粘贴键（claude 的 Ctrl-V、
-  /// kimi 在 Windows 上的 Alt+V——发 Ctrl-V 会被它的 composer 无视，真机实拍）让 TUI
-  /// 自己读（claude 的 `[Image #N]`、kimi 的 `[image #N (W×H)]`）→ 等第 N 个占位符出现
-  /// 再贴下一张，全部落地后提交正文。剪贴板是发送通道的耗材：首次写入前后端自动快照，
-  /// 这里 finally 还原。首张尚未粘贴、或已贴的残图确认清干净时才降级到文本路径；清不掉的
-  /// 残图必须保留原稿等待人工清理(带着残图降级会重复附图)。
-  const sendWithClipboardImages = async (content: string, marker: string, pasteInput: string, images: Attachment[], submitInput: SubmitInput, detached = false, onBodyWritten?: () => void): Promise<"sent" | "fallback" | "blocked"> => {
-    let fallbackSafe = false;
-    const abort = detached ? detachedAbort : attentionAbort;
-    const sent = await withSendGuard(async () => {
-      if (!await leaveSubagentViewBeforeWrite()) return false;
-      if (typeof submitInput === "function") await submitInput();
-      await preserveNativeDraftBeforeWrite();
-      // 原生贴图没确认上(占位符超时、剪贴板中途被占):清掉 composer 里贴了一半的残图,
-      // 改走文本路径(附图片路径,agent 自己读图)把同一条消息发出去。用户要求「无感」:
-      // 原先直接报「图片附加未完成」让人去终端手动清理(2026-10-21 实拍)。残图清不掉
-      // (认不出 composer)才退回报错——带着残图降级会重复附图。
-      const abandonNativePaste = async (): Promise<boolean> => {
-        const stash = chatUi?.composer;
-        if (!stash?.stash || !await clearPartialImageDraft(sessionId, stash, marker)) return false;
-        await new Promise((resolve) => window.setTimeout(resolve, LATE_IMAGE_GRACE_MS));
-        if (!await clearPartialImageDraft(sessionId, stash, marker)) return false;
-        partialImageDraftsRef.current.delete(sessionId);
-        return true;
-      };
-      try {
-        const outcome = await pasteImagesNatively({
-          images: images.map((image) => image.path),
-          marker,
-          pasteInput,
-          io: {
-            setClipboardImage: clipboardSetImage,
-            write: (data) => writeManagedTerminal(sessionId, data),
-            snapshot: (since) => managedTerminalSnapshot(sessionId, since),
-          },
-          abort,
-          abandon: abandonNativePaste,
-          onPasteStarted: () => partialImageDraftsRef.current.add(sessionId),
-          landingPolls: IMAGE_PASTE_LANDING_POLLS,
-          unconfirmed: t.chat.imagePasteUnconfirmed,
-        });
-        if (outcome === "fallback") { fallbackSafe = true; return false; }
-        await submitToTerminal(sessionId, content, abort, undefined, submitInput, onBodyWritten);
-        partialImageDraftsRef.current.delete(sessionId);
-        return true;
-      } finally {
-        if (isCurrentOperation()) setImageDraftBlocked(partialImageDraftsRef.current.has(sessionId));
-        await clipboardRestore().catch(() => {});
-      }
-    }, { detached });
-    return sent ? "sent" : fallbackSafe ? "fallback" : "blocked";
-  };
-
-  /// 交接注入：新建会话的第一句话、复制到其他引擎时的「请读交接文件」，等终端可写再发进去。
-  /// 不等认领成真 id：临时 id 就精确对应这次启动的终端。认领靠 CLI 的 SessionStart hook，
-  /// 有的 CLI 要等收到第一条消息才报，于是第一句话等认领、认领等消息，卡死到用户自己在终端
-  /// 敲一句，认领完成后第一句话又补发一遍（2026-11-05 Mac 实测）。启动交互（目录信任等）拦路时亮出注意力卡、保留待注入
-  /// 记账，用户处理完（attention 清除）本 effect 重跑续注。任何失败都把注入语落回
-  /// 输入框当草稿——宁可让用户多按一次回车，不能让交接静默丢失。
-  const handoffInjectingRef = useRef(false);
-  // 切走后再回来时补认领用：变一下让注入 effect 重跑。
-  const [handoffClaimTick, setHandoffClaimTick] = useState(0);
-  // 启动中切走、认领后才从列表回到真 id：binding 轮询只在临时 id 上跑，没人记下真 id，
-  // 第一句话不发、失败气泡也看不见（做空复现）。回到真 id 时挨个查新建页起过的临时 id，
-  // 认领成了这条的，回执（发送中、失败的都算）搬过来，第一句话补记真 id 后重跑注入。
-  useEffect(() => {
-    if (sessionId <= 0 || unclaimedTempsRef.current.size === 0) return;
-    let stale = false;
-    for (const temp of [...unclaimedTempsRef.current]) {
-      void managedTerminalBinding(temp).then((id) => {
-        if (stale || id == null) return;
-        unclaimedTempsRef.current.delete(temp);
-        outgoingStore.move(temp, id);
-        const first = firstEchoRef.current;
-        if (first?.tempId === temp) first.realId = id;
-        if (handoffRef.current?.tempId === temp) handoffRef.current.realId = id;
-        if (id === sessionId) setHandoffClaimTick((tick) => tick + 1);
-      }).catch(() => {});
-    }
-    return () => { stale = true; };
-  }, [sessionId]);
-  useEffect(() => {
-    const pending = handoffRef.current;
-    if (!pending || handoffInjectingRef.current) return;
-    const first = pending.echoId != null ? firstEchoRef.current : null;
-    // 发不出去：人还在这条会话、输入框也空着，就收掉气泡把原文和附件放回输入框（合并，
-    // 不冲掉别的草稿）；否则留成失败气泡，由用户点「重发 / 放回输入框」。此前一律
-    // setPrompt 覆盖，切走后失败或过期时会把第一句话塞进正在看的另一个会话（做空复现）。
-    // 返回人是否还在这条会话上：不在就只留失败气泡，错误条也不挂到别的会话上。
-    const fail = (partial = false): boolean => {
-      if (partial) {
-        if (first) outgoingStore.settle(first.echoId, { phase: "uncertain", bodyWritten: true });
-        else outgoingStore.add(sessionId, { kind: "echo", text: pending.prompt, attachmentOnly: !pending.prompt.trim(),
-          phase: "uncertain", bodyWritten: true, anchor: freshAnchor(),
-          draft: { prompt: pending.prompt, attachments: pending.attachments ?? [] } });
-        return first ? activeSessionRef.current === first.tempId || activeSessionRef.current === first.realId : isCurrentOperation();
-      }
-      if (!first) { setPrompt(pending.prompt); return true; }
-      const here = activeSessionRef.current === first.tempId || activeSessionRef.current === first.realId;
-      if (here && !promptRef.current.trim() && attachmentsRef.current.length === 0) {
-        outgoingStore.settle(first.echoId, null);
-        setPrompt(pending.prompt);
-        if (pending.attachments?.length) setAttachments(pending.attachments);
-      } else {
-        outgoingStore.settle(first.echoId, { phase: "failed" });
-      }
-      return here;
-    };
-    const finish = () => {
-      if (first && firstEchoRef.current === first) { firstEchoRef.current = null; first.release(); }
-    };
-    // 过期防污染：拖过 10 分钟（比如用户一直没处理信任提示就去干别的）不再自动注入。
-    if (Date.now() - pending.at > 600_000) {
-      handoffRef.current = null;
-      if (first) outgoingStore.settle(first.echoId, { phase: "failed" });
-      finish();
-      return;
-    }
-    // 回到真 id、但还不知道它是不是这条第一句话的会话：等下面的补认领 effect 查完再说。
-    if (first && sessionId > 0 && sessionId !== first.tempId && first.realId == null && unclaimedTempsRef.current.has(first.tempId)) return;
-    if (provider !== pending.expectProvider || !chatUi) return;
-    // 只认这次启动的那条会话：认领前是临时 id，认领后是 binding 记下的真 id。
-    if (sessionId !== pending.tempId && sessionId !== pending.realId) return;
-    if (terminalAttention) return; // 等用户处理完启动交互，attention 清除后重跑
-    let cancelled = false;
-    const injectPrompt = pending.prompt;
-    const injectFiles = pending.attachments ?? [];
-    handoffInjectingRef.current = true;
-    let sending = false;
-    let bodyWritten = false;
-    const markBodyWritten = () => { bodyWritten = true; };
-    (async () => {
-      try {
-        const startup = await waitForTerminalReady(
-          sessionId,
-          chatUi.startup_attention_markers ?? [],
-          terminalReadyMessages,
-          attentionGrammar,
-        );
-        if (cancelled) return;
-        if (startup !== "ready") {
-          terminalEverShownRef.current = true;
-          setTerminalAttention(startup);
-          // 卡在启动交互（信任/登录）：先放行排在后面的消息——它们会撞上同一个交互、马上报
-          // 原因，不用空等 60 秒（做空复现）。第一句话仍留着，交互处理完 effect 重跑续发。
-          first?.release();
-          return;
-        }
-        // 发出前就记为已发：用临时 id 发的途中往往正好认领成真 id（这一句就会触发 hook），
-        // 本 effect 换成真 id 重跑，记账还在就会再发一遍。
-        handoffRef.current = null;
-        sending = true;
-        // 带附件：和对话页同一套——全是图片且 CLI 支持就原生贴图，否则把路径附进正文。
-        const clipMarker = !remoteUi() && chatUi.clipboard_image_paste;
-        let sent = false;
-        if (clipMarker && injectFiles.length > 0 && injectFiles.every((file) => file.image)) {
-          const result = await sendWithClipboardImages(injectPrompt, clipMarker, chatUi.clipboard_paste_input ?? CLIPBOARD_PASTE_FALLBACK, injectFiles, "\r", true, markBodyWritten);
-          if (result === "blocked") throw new Error(pending.failMessage);
-          sent = result === "sent";
-        }
-        if (!sent) {
-          const text = promptWithAttachments(injectPrompt, injectFiles, t.chat.attachmentInstruction, chatUi.attachment_mention ?? false);
-          await preserveNativeDraftBeforeWrite();
-          await submitToTerminal(sessionId, text, detachedAbort, { message: pending.failMessage }, "\r", markBodyWritten);
-        }
-        // 按回执编号结算：发送途中认领成真 id 时回执已搬走，按会话找会落空（做空复现：
-        // 气泡永远停在「发送中」，落盘后显示两条）。
-        if (first) outgoingStore.settle(first.echoId, { phase: "pending", at: Date.now() });
-        // 原生贴图途中认领成真 id：残图标记跟着搬到了真 id，sendWithClipboardImages 清的却是
-        // 临时 id，真 id 从此被当成「有残图」拦住所有发送（做空复现）。
-        if (first?.realId != null && partialImageDraftsRef.current.delete(first.realId) && activeSessionRef.current === first.realId) {
-          setImageDraftBlocked(false);
-        }
-        finish();
-      } catch (error) {
-        // 已经开始发了：即便会话已换成真 id，失败也要把这句话落回输入框，不能静默丢。
-        if (cancelled && !sending) return;
-        handoffRef.current = null;
-        const here = fail(bodyWritten);
-        finish();
-        // 新会话的第一句话（或复制到新会话的交接语）没发出去：此前只有错误条，日志里没有（做空⑧）。
-        logChatEvent(sessionId, {
-          kind: "send_failed",
-          reason: pending.failMessage === t.newSession.firstPromptFailed ? "first_prompt_failed" : "handoff_inject_failed",
-          detail: { body_written: bodyWritten, shown: here },
-        });
-        if (here) setSendError(formatBackendError(error, t.locale));
-      } finally {
-        handoffInjectingRef.current = false;
-      }
-    })();
-    return () => { cancelled = true; handoffInjectingRef.current = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- t/attentionGrammar 随渲染变化，注入只由会话代际与就绪信号驱动
-  }, [sessionId, provider, history?.predecessorId, chatUi, terminalAttention, handoffClaimTick]);
-
-  const composerDraft = { prompt, attachments };
-  /// override：重发一条失败的消息（气泡上的「重发」），内容取自它当时的草稿而不是输入框。
-  const sendPrompt = async (
-    override?: { prompt: string; attachments: Attachment[] },
-    _queueId?: number,
-    onQueueSettled?: (handedOff: boolean) => void,
-  ) => {
-    const { prompt, attachments } = override ?? composerDraft;
-    if ((!prompt.trim() && attachments.length === 0) || sending || !isCurrentOperation()
-      || sendLockRef.current || interruptLockRef.current) return;
-    // 重发（override）同样走这里：输入框里若正是这段原文（失败后被退回的），一并清掉。
-    const clearSubmittedDraft = () => {
-      if (!isCurrentOperation()) return;
-      // 发送期间仍可编辑：只清掉本次提交的快照，不能吞掉用户后来输入的新内容。
-      if (promptRef.current === prompt) setPrompt("");
-      setAttachments((current) => current.filter((file) => !attachments.some((sent) => sent.path === file.path)));
-      setAttachmentNotice("");
-    };
-    const submitInput = toneRef.current === "running" ? chatUi?.queue_input : "\r";
-    // 交互式内置命令（/config、/resume、无参 /model…）裸发出去会在终端里弹选择器：
-    // 对话页什么都看不见，后续输入还会打进那个看不见的菜单。命中插件声明的清单时
-    // 改走菜单识别通道——与「切换模型」按钮同一条路。只认精确命中（带参数的
-    // `/model sonnet` 是内联执行，不弹菜单，照常发送）。
-    const bare = prompt.trim();
-    // 手敲撤回命令（OpenCode `/undo`、Kimi `/undo 2`）和消息上的「撤回」走同一条路：先确认（会连带
-    // 还原文件的说清楚），撤完把原文放回对话页输入框、清掉 CLI 输入框里那份。原样发出去的话没有
-    // 确认，CLI 放回它自己输入框的原文也没人清（走查输入 A4）。
-    const typedUndo = attachments.length === 0 ? typedUndoTarget(bare, chatUi?.undo, itemsRef.current) : null;
-    if (typedUndo) {
-      clearSubmittedDraft();
-      void undoFrom(typedUndo.id, typedUndo.text);
-      return;
-    }
-    if (attachments.length === 0 && (chatUi?.menu_slash_commands ?? []).includes(bare)) {
-      // 回合在跑时菜单打不开：说的是补全里置灰的那同一句，草稿留着，回合结束后再回车。
-      const menu = slashSendAvailability(t, chatUi, bare, toneRef.current);
-      if (menu.state === "disabled") { setSendError(menu.reason); return; }
-      if (await openTerminalMenu(bare)) clearSubmittedDraft();
-      return;
-    }
-    // 侧问 `/btw <问题>`：改走侧问通道（读下答案挂成卡片、收起覆盖层），见 features/sideQuestion。
-    const sideRequest = sideQuestionRequest(chatUi?.side_question, bare, { attachments: attachments.length, background: !!history?.background });
-    if (sideRequest) {
-      await withSendGuard(() => askSideQuestion({
-        sessionId,
-        request: sideRequest,
-        side: sideQuestions,
-        leaveSubagentView: () => leaveSubagentViewBeforeWrite(),
-        tidy: () => nativeDraft.tidy(),
-        submit: (text) => submitToTerminal(sessionId, text, attentionAbort),
-        onSubmitted: clearSubmittedDraft,
-        isCurrent: isCurrentOperation,
-      }));
-      return;
-    }
-    // 后台会话不消费 stdin,往它的 PTY 写按键石沉大海。送话走 Agent 守护进程的控制通道:
-    // 发出后 agent 就开始干活,回复照常落进 transcript,本页的轮询照常显示。
-    if (history?.background) {
-      if (attachments.length > 0) { setSendError(t.chat.sendBackgroundNoAttachments); return; }
-      setSending(true);
-      setSendError("");
-      try {
-        await sendBackgroundPrompt(sessionId, bare);
-        // 守护进程回的 ok 只代表**收下了这条投递**,不代表 agent 会处理它:处于手动模式
-        // 或正在收尾的 worker 不消费投递,消息就此蒸发。而这类会话的 transcript 往往不
-        // 落盘(见上面的说明),对话页也验证不了它到底有没有被消化。
-        // 所以**不清空输入框**——宁可让用户自己按需清掉,也不要把一条没人处理的消息连同
-        // 用户刚打的字一起吞掉(实测踩过:输入框一空,内容再也找不回来)。
-        if (isCurrentOperation()) setSendError(t.chat.sendBackgroundQueued);
-      } catch (error) {
-        if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
-      } finally {
-        if (isCurrentOperation()) setSending(false);
-      }
-      return;
-    }
-    // 手打 `/add-dir <path>`（7T-4 尾，用户实拍）：claude 的 /add-dir 取命令后整行原样
-    // resolve，不剥引号——资源管理器「复制为路径」带来的成对引号进了路径字面量，还让它
-    // 不再以盘符开头、被当相对路径拼到 cwd 后面（报 `…front"C:\…" was not found`）。
-    // 这是唯一允许改写用户输入的 slash 命令：引号在这条命令里没有任何合法含义。
-    // Meowo 不再替它落库或回放（附加目录功能已按用户要求去掉），只剥引号后原样交给 CLI。
-    let outgoingPrompt = prompt;
-    const addDirArg = attachments.length === 0 ? /^\/add-dir\s+(\S[\s\S]*)$/.exec(bare)?.[1] : undefined;
-    if (addDirArg !== undefined) outgoingPrompt = `/add-dir ${unquotePath(addDirArg)}`;
-    const outgoingBare = outgoingPrompt.trim();
-    // 运行中先进入宿主队列；只有领取成功才用插件声明的键写 CLI。此后由 outgoingStore
-    // 对账：正文出现在 transcript 里才算被读到，写入途中取消不再伪装成可行。
-    // 临时负 id 在 hook 认领前没有 history；pending launch 是后端登记的在线事实，先持久入队，
-    // 若其实已经空闲，下面的自动投递会立即领取，不会把第一句话卡在没有历史状态的占位里。
-    const interjecting = _queueId == null && (toneRef.current === "running" || (sessionId < 0 && !history && launchInfo != null));
-    const queuedText = outgoingBare || t.chat.queuedAttachmentOnly;
-    // 纯附件消息的回执文本是占位「（附件）」,它永不落盘——打标让消解侧改认
-    // 「水位线后任意新 user_text」而非文本包含(见 outgoingPrompts.reconcileOutgoing)。
-    const attachmentOnly = bare === "" && attachments.length > 0;
-    // 先上屏（用户要求，对照微信）：气泡/排队回执立刻出现并标「发送中」，输入框立刻清空可以
-    // 接着打下一条；写进终端后转 pending，失败转 failed 留在原处给「重发 / 放回输入框」。
-    // 水位线随消息一起登记：此刻已有的条目都算旧证据（见 outgoingPrompts.anchorFrom）。
-    const sid = sessionId;
-    if (interjecting) {
-      if (interactionBlockedRef.current) {
-        setSendError(blockedMessage());
-        return;
-      }
-      try {
-        if (!await leaveSubagentViewBeforeWrite()) return;
-        const queued = await promptQueueEnqueue(sid, { prompt, attachments });
-        upsertPromptQueue(queued);
-        clearSubmittedDraft();
-        await refreshPromptQueue();
-      } catch (error) {
-        if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
-      }
-      return;
-    }
-    if (!submitInput) { setSendError(t.chat.busySendUnavailable); return; }
-    const outgoingId = outgoingStore.add(sid, {
-      kind: interjecting ? "queued" : "echo",
-      text: queuedText,
-      attachmentOnly,
-      anchor: anchorFrom(items, history?.lastUserText),
-      phase: "sending",
-      draft: { prompt, attachments },
-      queueId: _queueId,
-    });
-    clearSubmittedDraft();
-    // 需要接管时，接管成功后重放的是这一条（输入框此刻已经空了）。
-    retryRef.current = () => retryOutgoing(outgoingId);
-    // 原生图片附加:仅当「附件全部是图片 + 插件声明 TUI 支持剪贴板图片粘贴」。逐张写
-    // 剪贴板让 TUI 自己读。部分粘贴失败时先清残图,清干净才降级,避免重复附图或提交缺图消息。
-    // 远程跳过:clipboard_set_image 是 /rpc 拒绝项,必 404 再回退——省掉每张图两发白请求。
-    const clipMarker = !remoteUi() && chatUi?.clipboard_image_paste;
-    let bodyWritten = false;
-    const markBodyWritten = () => { bodyWritten = true; };
-    const deliver = async (): Promise<boolean> => {
-      // 第一句话还在等终端就绪时又发了一句：排在它后面，不然 agent 先收到第二句（做空复现）。
-      // 设上限防第一句话卡死时把后面的消息一起拖住。
-      const first = firstEchoRef.current;
-      if (first && (sid === first.tempId || sid === first.realId)) {
-        await Promise.race([first.done, new Promise((resolve) => window.setTimeout(resolve, 60_000))]);
-      }
-      const currentSubmit = async () => {
-        // 临时负 id（Kimi 等首条消息前不建会话，hook 还没认领）库里没有会话行，读记录必报
-        // 「Query returned no rows」，第一条消息永远发不出去（用户手机实拍）。它也没有回合可排队，
-        // 状态只能看屏幕：发送守卫已按屏幕挡过等交互的情形，这里只按当前页的状态选提交键。
-        if (sid <= 0) {
-          const running = sid === activeSessionRef.current && toneRef.current === "running";
-          const key = running ? chatUi?.queue_input : "\r";
-          if (!key) throw new Error(t.chat.busySendUnavailable);
-          outgoingStore.settle(outgoingId, { kind: running ? "queued" : "echo" });
-          return key;
-        }
-        // 读发起会话而非当前页：排队期间可能切了会话，toneRef此时属于另一条会话。
-        // 只要状态字段：同一会话用已知的尾部偏移做增量读，不整段重读（长会话 transcript 可达几十 MB，
-        // 每次发送全量解析会卡住发送，做空指出）；排队期间切走了才退回整读。
-        const latest = await getChatHistory(sid, sid === activeSessionRef.current ? offsetRef.current : 0);
-        // 说明与卡片在场时的占位同一句（见 chat/composerCardLock）。
-        if (latest.pendingReview && latest.pendingReview !== "gate") throw new Error(cardLockHint(lockForPendingReview(latest.pendingReview), t));
-        if (latest.screenState === "blocked") throw new Error(t.chat.cardLockMenu);
-        // 写终端前现查一次：只看主回合（后台子代理在跑时输入框照常可用，Enter 直接提交）。
-        const currentTone = historyTurnTone(latest);
-        const key = currentTone === "running" ? chatUi?.queue_input : "\r";
-        if (!key) throw new Error(t.chat.busySendUnavailable);
-        outgoingStore.settle(outgoingId, { kind: currentTone === "running" ? "queued" : "echo" });
-        return key;
-      };
-      if (clipMarker && attachments.length > 0 && attachments.every((file) => file.image)) {
-        const result = await sendWithClipboardImages(prompt.trim(), clipMarker, chatUi?.clipboard_paste_input ?? "\x16", attachments, currentSubmit, true, markBodyWritten);
-        if (result === "sent") return true;
-        if (result === "blocked") return false;
-      }
-      return sendText(promptWithAttachments(outgoingPrompt, attachments, t.chat.attachmentInstruction, chatUi?.attachment_mention ?? false), currentSubmit, true, markBodyWritten);
-    };
-    const sent = await sendQueueRef.current.enqueue(sid, deliver);
-    // 按回执编号结算，不按发出时的会话 id：临时 id 下发的，写入途中认领成真 id，回执已随认领搬到
-    // 真 id 下，按旧 id 找会落空，气泡永远停在「发送中」（实拍 2026-11-09，消息其实已送达）。
-    outgoingStore.settle(outgoingId, sent ? { phase: "pending", at: Date.now() }
-      : bodyWritten ? { phase: "uncertain", bodyWritten: true } : { phase: "failed" });
-    onQueueSettled?.(sent || bodyWritten);
-    // 失败时人还在这个会话、输入框也空着：直接退回输入框（原因在上方错误条里），不多留一个
-    // 失败气泡让人再点一次。切走了或已经在写新内容，就留着失败气泡，由用户决定重发还是放回。
-    if (!sent && !bodyWritten && isCurrentOperation() && !promptRef.current.trim() && attachmentsRef.current.length === 0) {
-      restoreOutgoing(outgoingId);
-      // 回执已收掉；接管成功后重放的是这段原文本身。
-      retryRef.current = () => sendPrompt({ prompt, attachments });
-    }
-  };
-  const deliverQueued = async (item: QueuedPromptDto) => {
-    // sendPrompt 发往当前页的会话：不是这一会话的排队消息绝不能认领（会串到别的会话里发出去）。
-    if (queueBusy || item.sessionId !== sessionId || !isCurrentOperation()) return;
-    setQueueBusy(true);
-    let claimed = false;
-    let handedOff = false;
-    try {
-      // 停止时扣下的（paused）：点发送钮 = 接着来，先放回等待再领。
-      if (item.state === "paused") await promptQueueRelease(item.sessionId);
-      const current = await promptQueueClaim(item.sessionId, item.id);
-      if (!current) return;
-      claimed = true;
-      await sendPrompt({
-        prompt: current.draft.prompt,
-        attachments: queueAttachments(current.draft),
-      }, item.id, (value) => { handedOff = value; });
-    } catch (error) {
-      if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
-    } finally {
-      if (claimed) {
-        await promptQueueFinish(item.sessionId, item.id, handedOff).catch(() => {});
-      }
-      setQueueBusy(false);
-      await refreshPromptQueue().catch(() => {});
-    }
-  };
-  useEffect(() => {
-    const connected = history?.connected ?? (sessionId < 0 && launchInfo != null);
-    // 对话会话的排队由 ChatSessionPage 自己投递。
-    if (chatPage || tone === "running" || queueBusy || loading || !connected || queueHeldByStop) return;
-    const next = persistedQueue.find((item) => item.state === "held");
-    if (next) void deliverQueued(next);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 投递函数读取当前会话快照；队列、忙闲与连接变化才触发
-  }, [chatPage, tone, persistedQueue, queueBusy, loading, history?.connected, sessionId, launchInfo, queueHeldByStop]);
-  /// 失败气泡的「重发」：收掉这条失败回执，用它当时的草稿重新走一遍发送。
-  const retryOutgoing = (id: number) => {
-    const entry = outgoingStore.get(sessionId).find((item) => item.id === id);
-    if (!entry?.draft) return;
-    if (entry.bodyWritten || entry.phase !== "failed") {
-      setSendError(formatBackendError("terminal/composer_partial", t.locale));
-      return;
-    }
-    outgoingStore.dismiss(sessionId, id);
-    void sendPrompt({ prompt: entry.draft.prompt, attachments: [...entry.draft.attachments] });
-  };
-  /// 失败气泡的「放回输入框」：收掉回执，原文接在输入框已有内容前面，附件一并放回。
-  const restoreOutgoing = (id: number) => {
-    const entry = outgoingStore.get(sessionId).find((item) => item.id === id);
-    if (!entry?.draft) return;
-    // 放回网页输入框不能抹掉原生残稿的记账，否则再按发送又会拼接同一份正文。
-    if (!entry.bodyWritten) outgoingStore.dismiss(sessionId, id);
-    const { prompt: text, attachments: files } = entry.draft;
-    setPrompt((current) => (current.trim() && text ? `${text}\n\n${current}` : current || text));
-    setAttachments((current) => [...files.filter((file) => !current.some((kept) => kept.path === file.path)), ...current]);
-    promptInputRef.current?.focus();
-  };
-  // 对账、计时、卡在输入框的探测与「提交」见 chat/useOutgoingUpkeep。
-  const { stuck: stuckEchoes, submit: submitStuckEcho } = useOutgoingUpkeep({
-    sessionId,
-    outgoing,
-    loading,
-    items,
-    acks: queueAcks,
-    lastUserText: history?.lastUserText,
-    ended: history?.status === "ended",
-    chatUi,
-    isActive: (sid) => activeSessionRef.current === sid,
-    running: () => toneRef.current === "running",
-    onError: (error) => setSendError(formatBackendError(error, t.locale)),
-  });
-  const echoActions = { retry: retryOutgoing, restore: restoreOutgoing, submit: submitStuckEcho, stuck: stuckEchoes };
-  // 中断键的写法（按几次、隔多久）见 chat/terminalInput.writeInterruptKeys。
-  const writeInterruptData = (data: string) => writeManagedTerminal(sessionId, data);
-  const writeInterrupt = (input: string) =>
-    writeInterruptKeys(writeInterruptData, input, chatUi?.interrupt_presses ?? 1);
-  // 中断必须等状态确认回到可输入态；固定延时会把正文打进仍在收尾的 CLI。
-  const interruptAndSend = async () => {
-    const interrupt = chatUi?.interrupt_input;
-    if (!interrupt || sending || sendLockRef.current || interruptLockRef.current || attentionAbort()) return;
-    const token = Symbol();
-    interruptLockRef.current = token;
-    setSending(true);
-    try {
-      // 子代理视图里 Esc 中断的是被看的子代理（见 SubagentView）：先切回，切不回不发（横幅说明）。
-      if (!await leaveSubagentViewBeforeWrite(true)) return;
-      await writeInterrupt(interrupt);
-      const deadline = Date.now() + 5_000;
-      while (isCurrentOperation() && toneRef.current === "running" && Date.now() < deadline) {
-        await new Promise((resolve) => window.setTimeout(resolve, 100));
-      }
-      if (!isCurrentOperation()) return;
-      if (toneRef.current === "running") { setSendError(t.chat.interruptTimeout); return; }
-      if (attentionAbort()) { setSendError(blockedMessage()); return; }
-      interruptLockRef.current = null;
-      await sendPrompt();
-    } catch (error) {
-      if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
-    } finally {
-      if (interruptLockRef.current === token) interruptLockRef.current = null;
-      if (isCurrentOperation()) setSending(false);
-    }
-  };
-  /// 只发中断键,停掉当前回合、不发送任何内容。composer 上的裸「中断」与排队栈的
-  /// 「中断并处理」是同一个动作,只是语境不同:后者停下当前回合后,CLI 自己会接着处理队列。
-  /// 忙态与兜底解锁见 chat/terminalInput.useInterrupt。
-  const { interrupting, interrupt: sendInterrupt } = useInterrupt({
-    sessionId,
-    running: tone === "running",
-    write: writeInterruptData,
-    input: chatUi?.interrupt_input,
-    presses: chatUi?.interrupt_presses ?? 1,
-    blocked: () => !!(sendLockRef.current || interruptLockRef.current || attentionAbort()),
-    // 子代理视图里 Esc 中断的是被看的子代理：先切回，切不回不发（横幅说明）。
-    prepare: () => leaveSubagentViewBeforeWrite(true),
-    onError: (error) => setSendError(formatBackendError(error, t.locale)),
-  });
-  /// 手动移除一条排队回执。**只动 GUI 记账**:消息已经写进 PTY,CLI 队列里的它照常
-  /// 在回合结束后执行——按钮文案与 tip 必须说清这点,否则用户会以为消息被撤回了。
-  const dismissQueued = (id: number) => outgoingStore.dismiss(sessionId, id);
-  /// 斜杠命令直通 PTY——CLI 的 composer 收到 "/xxx" + 回车会当命令执行，无需特殊协议。
-  const sendSlash = (command: string) => {
-    if (sending) return;
-    retryRef.current = () => sendSlash(command);
-    void sendText(command);
-  };
+  const {
+    softPromptNotice, setSoftPromptNotice, undoNotice, setUndoNotice, subagentStuck, retryLeaveSubagentView,
+    withSendGuard, attentionAbort, sendText, sendPrompt, deliverQueued, retryOutgoing, restoreOutgoing, echoActions,
+    interruptAndSend, interrupting, sendInterrupt, dismissQueued, chatActions,
+  } = send;
   /// 发一条会弹出交互菜单的命令（如 `/model`），并在随后一小段时间里让屏幕识别去认那个菜单。
   ///
   /// 为什么不直接下发 `/model <id>`：除 claude 外几家的 `/model` 都是交互式菜单，内联参数
@@ -3525,25 +2722,8 @@ export function ChatWindow() {
                 if (text) void sendAcpPrompt(tempId, text).catch((error) => setSendError(formatBackendError(error, t.locale)));
                 return;
               }
-              unclaimedTempsRef.current.add(tempId);
-              abandonFirstPrompt();
-              // 第一句话等新会话认领成真 id、终端就绪后发进去（与复制到其他引擎同一条注入路）。
-              // 先上屏（用户要求）：跳过去就能看见自己发的话标着「发送中」，不再对着「正在启动…」
-              // 干等终端起来；发不出去时收掉气泡、原文和附件退回输入框。
-              if (message || files.length > 0) {
-                const echoId = outgoingStore.add(tempId, {
-                  kind: "echo",
-                  text: message || t.chat.queuedAttachmentOnly,
-                  attachmentOnly: !message,
-                  anchor: freshAnchor(),
-                  phase: "sending",
-                  draft: { prompt: message, attachments: files },
-                });
-                handoffRef.current = { prompt: message, failMessage: t.newSession.firstPromptFailed, expectProvider: launchedProvider, at: Date.now(), tempId, realId: null, attachments: files, echoId };
-                let release = () => {};
-                const done = new Promise<void>((resolve) => { release = resolve; });
-                firstEchoRef.current = { tempId, realId: null, echoId, done, release };
-              }
+              // 第一句话：记下临时 id、先上屏「发送中」，等新会话终端就绪后注入（features/send/useFirstPrompt）。
+              firstPrompt.launchFirstPrompt(tempId, launchedProvider, message, files);
               selectSession(tempId);
             }}
           />
