@@ -5,6 +5,7 @@
 /// 只交数据，入口何时出现（dockEntries）是可单测的纯函数。
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { probeSubagentStates, type ChatItem, type ChatHistory } from "../../api";
 import { buildTranscriptTodos, type TaskUpdateCache, type TranscriptTodo } from "../../chat/transcriptTodos";
 import { pushEscLayer } from "../../escLayers";
@@ -15,7 +16,9 @@ import { latestPlan, latestPlanReviewed, PlanPanel } from "./PlanPanel";
 import { collectBackgroundTasks, TasksDockPanel, type BackgroundTask, type TaskProbe } from "./TasksPanel";
 import { TodoListItems, type TodoRow } from "./TodoPanel";
 import { requestOpenSubagent } from "./openSubagent";
-import { LeadGateCard, LeadPanel, LeadPill, useLeadTask, type LeadTaskState } from "./LeadPanel";
+import { LeadGateCard, LeadPanel, LeadPill, leadTaskTitle, useLeadTask, type LeadTaskState } from "./LeadPanel";
+import { BottomSheet } from "./BottomSheet";
+import { useRemotePhone } from "./useMediaQuery";
 import { ASSUME_LIVE, type SessionLive } from "./toolState";
 import type { PanelState } from "./panelTabs";
 import { remoteUi } from "../../remoteMode";
@@ -129,6 +132,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   loading: boolean;
 }) {
   const t = useT();
+  const phone = useRemotePhone();
   const items = givenItems ?? NO_ITEMS;
   const [panel, setPanel] = useState<Panel | null>(null);
   const toggle = (next: Panel) => setPanel((current) => (current === next ? null : next));
@@ -265,6 +269,9 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
       ? <TasksDockPanel key="subagents" title={t.chat.tasksSubagents} icon={<SparklesPillIcon className="dock-work-title-icon" />} tasks={backgroundTasks.subagents} onClose={close} probe={probeSubagents}
           onOpen={(task) => { if (requestOpenSubagent(task.id)) close(); }} />
     : null;
+  // 手机不再把 Lead 挤在胶囊和输入框上方：可视区全高交给面板，正文独立滚动。
+  // portal 到 body 避免输入框的 backdrop-filter 变成 fixed 包含块；Esc 仍由上面的 dock 层统一处理。
+  const leadPhoneOpen = phone && panel === "lead" && !!leadTask && !leadInPanel;
   return (
     <>
       {/* 关卡卡片挪进了侧边面板的 Lead 页签：页签不在眼前（面板收起或在看别的页签）时，这里留一行
@@ -278,7 +285,13 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
       )}
       {/* 面板的锚点：零高、紧贴胶囊行上方（在关卡卡片之后），面板从这里向上弹，盖在关卡卡片上，
           而不是顶到关卡卡片上面去。 */}
-      {panel && <div className="dock-work-anchor" ref={anchorRef}>{openPanel}</div>}
+      {panel && <div className="dock-work-anchor" ref={anchorRef}>{leadPhoneOpen ? null : openPanel}</div>}
+      {leadPhoneOpen && createPortal(
+        <BottomSheet className="lead-sheet" title={leadTaskTitle(leadTask)} onClose={close} ownsEscape={false}>
+          {openPanel}
+        </BottomSheet>,
+        document.body,
+      )}
       {!loading && (
         <div className="dock-workbar">
           {leadTask && (leadTab && leadInPanel

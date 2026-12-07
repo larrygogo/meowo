@@ -18,10 +18,11 @@ function prefersReducedMotion(): boolean {
   return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-export function BottomSheet({ title, onClose, children, ownsEscape = true, dim = true, aboveModal = false, footer }: {
+export function BottomSheet({ title, onClose, children, ownsEscape = true, dim = true, aboveModal = false, footer, className }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  className?: string;
   /** 自己注册 Esc 层并处理 Esc。挂在已有菜单（useMenuPopup）里时由菜单负责，传 false。 */
   ownsEscape?: boolean;
   /** false：遮罩透明（点它仍关闭）。文字大小面板要让人边拖边看后面的对话。 */
@@ -141,7 +142,7 @@ export function BottomSheet({ title, onClose, children, ownsEscape = true, dim =
   }, []);
 
   return (
-    <div className={"chat-sheet" + (aboveModal ? " is-above-modal" : "")}>
+    <div className={"chat-sheet" + (aboveModal ? " is-above-modal" : "") + (className ? ` ${className}` : "")}>
       <div className={"chat-sheet-scrim" + (dim ? "" : " is-clear")} ref={scrimRef} onClick={onClose} />
       <div className="chat-sheet-panel" role="dialog" aria-label={title} ref={panelRef}>
         <button type="button" className="chat-sheet-grab" aria-label={t.chat.close} onClick={onClose} />

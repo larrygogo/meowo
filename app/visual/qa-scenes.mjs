@@ -461,6 +461,7 @@ export const QA_SHOTS = [
   // 长任务名（真机 IMG_2782：标题占满一行后，进度和关闭钮被挤到第二行，叉漂在中间）。
   { name: "qa-m-lead-panel-longtitle", page: "mobile", scene: "mobile-lead-c", size: PHONE, sel: ".panel-lead", steps: [["click", ".dock-workbar .ui-pill"], ["eval", "document.querySelector('.panel-lead .lead-title-text').textContent = '手机端：设置分层、会话列表分组、对话转终端'"]] },
   ...leadRichShots("qa-m-lead-rich", "mobile-lead-rich", ".dock-workbar .ui-pill", ".panel-lead", { page: "mobile", size: PHONE }),
+  { name: "qa-m-lead-long-path", page: "mobile", scene: "mobile-lead-long", size: PHONE, sel: ".lead-sheet .lead-check-text", steps: [["click", ".dock-workbar .ui-pill"]], themes: ["dark"] },
   // 后台任务面板（一条在跑、三条跑完）：面板头两行（标题 + 关闭钮 / 整行分段筛选），转圈是运行绿。
   { name: "qa-m-tasks", page: "mobile", scene: "mobile-tasks", size: PHONE, sel: ".panel-tasks", steps: [["click", ".dock-workbar .ui-pill >> nth=0"]], langs: ["zh", "en"] },
   { name: "qa-m-tasks-430", page: "mobile", scene: "mobile-tasks", size: [430, 932], sel: ".panel-tasks", steps: [["click", ".dock-workbar .ui-pill >> nth=0"]] },

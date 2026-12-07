@@ -89,6 +89,18 @@ fn resume_uses_conversation_flag() {
     assert_eq!(Antigravity.resume_args(), ["--conversation"]);
 }
 
+#[test]
+fn artifact_root_is_limited_to_one_safe_session_id() {
+    let data = std::path::Path::new("C:/Users/u/.gemini/antigravity-cli");
+    assert_eq!(
+        artifact_root(data, "936b299f-6097-4b32-912e-564e90d810f0").as_deref(),
+        Some(data.join("brain/936b299f-6097-4b32-912e-564e90d810f0").as_path())
+    );
+    for invalid in ["", "../other", "current/other", "current\\other", ".", ".."] {
+        assert_eq!(artifact_root(data, invalid), None, "{invalid}");
+    }
+}
+
 /// Lead 目录用 `--add-dir` 加进工作区，否则写任务文件要逐个批（#7 真机测试 2026-11-26）；
 /// 参数只在 1.5.18 上查证过，更老的版本不加。
 #[test]

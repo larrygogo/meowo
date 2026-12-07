@@ -1835,6 +1835,69 @@ body.remote-ui .chat-sheet-panel {
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
 }
+/* Lead 在手机上是一整张页面，不再是从输入框上方弹出的小卡（2026-12-07 用户实拍：
+   375×376 时头部和页签已占满浮层，正文一条缝都没有）。BottomSheet 负责返回键、下滑和遮罩，
+   这里把外壳拉满可视区，Lead 自己的头部、概览和页签固定，正文是唯一滚动区。 */
+body.remote-ui .lead-sheet .chat-sheet-panel {
+  height: var(--app-height, 100dvh);
+  max-height: var(--app-height, 100dvh);
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top, 0px);
+  border: 0;
+  border-radius: 0;
+  background: var(--cc-bg);
+}
+body.remote-ui .lead-sheet .chat-sheet-head { display: none; }
+body.remote-ui .lead-sheet .chat-sheet-body { overflow: hidden; padding: 0; }
+body.remote-ui .lead-sheet .panel-lead,
+body.remote-ui .lead-sheet .panel-lead:has(.lead-gate-card) {
+  position: static;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  min-height: 0;
+  flex: 1;
+  transform: none;
+  margin: 0;
+  overflow: hidden;
+  border-radius: 0;
+  background: var(--cc-bg);
+  box-shadow: none;
+}
+body.remote-ui .lead-sheet .panel-lead > .dock-work-head {
+  position: static;
+  min-height: 52px;
+  box-sizing: border-box;
+  padding: 10px 16px 8px;
+}
+body.remote-ui .lead-sheet .lead-overview { margin: 4px 16px 0; }
+body.remote-ui .lead-sheet .lead-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-self: stretch;
+  width: auto;
+  margin: 10px 16px 4px;
+}
+body.remote-ui .lead-sheet .lead-tab { min-width: 0; padding-left: 4px; padding-right: 4px; }
+body.remote-ui .lead-sheet .panel-lead > .dock-work-body,
+body.remote-ui .lead-sheet .panel-lead:has(.lead-gate-card) > .dock-work-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 8px 12px max(24px, env(safe-area-inset-bottom, 0px));
+}
+body.remote-ui .lead-sheet .lead-check { column-gap: 6px; }
+body.remote-ui .lead-sheet .lead-check-evidence { margin-left: 22px; margin-right: 0; }
+body.remote-ui .lead-sheet .lead-check-evidence dl { grid-template-columns: minmax(0, 1fr); }
+body.remote-ui .lead-sheet .lead-check-evidence dt { margin-top: 6px; }
+body.remote-ui .lead-sheet .lead-check-evidence .lead-evidence-command { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; }
+/* 短屏优先保住标题、页签和正文；阶段与最近进展仍在正常高度的面板里完整展示。 */
+@media (max-height: 560px) {
+  body.remote-ui .lead-sheet .lead-overview { display: none; }
+  body.remote-ui .lead-sheet .lead-tabs { margin-top: 4px; }
+}
 .lead-note-sheet { display: flex; flex-direction: column; gap: 12px; padding: 0 12px 4px; }
 body.remote-ui .lead-note-sheet .lead-gate-note { min-height: 132px; padding: 12px; border-radius: var(--radius-lg); font-size: 16px; line-height: 1.5; resize: none; }
 .lead-note-sheet-actions { display: flex; gap: 8px; }

@@ -842,6 +842,12 @@ pub trait AgentPlugin: Sync {
         crate::rules::for_agent(self.id().as_str()).reported_working_idle
     }
 
+    /// 当前会话在工作目录之外的产物根（手机桥展示其中的截图）。None = 该 agent 没有
+    /// 已取证的会话产物目录；实现必须按会话 id 收口，不能返回整个数据目录。
+    fn session_artifact_root(&self, _session_id: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// 会话遥测（Stop 正文/模型、上下文占用、transcript、重命名回写）。None = 全部降级。
     fn telemetry(&self) -> Option<&'static dyn TelemetryCap> {
         None

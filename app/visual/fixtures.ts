@@ -222,10 +222,11 @@ export const MENTION_CANDIDATES = [
 ];
 
 /// Lead 任务快照（lead_task_snapshot）：默认一张待作答的 B 类关卡，摘要够长（会出「展开」），三个选项带推荐；
-/// kind=C 换成验收关卡（固定的「驳回 / 验收通过」两颗按钮）。SPEC 标题和进度给面板的任务名、最新进展用。
-export function leadTask(lang: "zh" | "en", kind: "B" | "C" | "rich" = "B"): unknown {
+/// kind=C 换成验收关卡（固定的「驳回 / 验收通过」两颗按钮）；long 用真实长路径压力测试窄屏换行。
+/// SPEC 标题和进度给面板的任务名、最新进展用。
+export function leadTask(lang: "zh" | "en", kind: "B" | "C" | "rich" | "long" = "B"): unknown {
   const zh = lang === "zh";
-  if (kind === "rich") return leadRichTask(zh);
+  if (kind === "rich" || kind === "long") return leadRichTask(zh, kind === "long");
   const verify = kind === "C";
   return {
     slug: "login-schema", phase: verify ? "verify" : "design", decisions: "",
@@ -271,7 +272,7 @@ export function leadTask(lang: "zh" | "en", kind: "B" | "C" | "rich" = "B"): unk
 /// Lead 面板三个页签的「真实内容」场景（kind=rich）：中文用真实任务目录的 decisions.md 与后端尾部截断后的
 /// progress.md（样例在 src/views/chat/__fixtures__/lead/，测试共用同一份）；英文是同样结构的手写样本。
 /// 验收清单覆盖：有证据 / 无证据、长文本、待实测、待 leader、已豁免，看「只有有内容的才可展开」。
-function leadRichTask(zh: boolean): unknown {
+function leadRichTask(zh: boolean, longPath = false): unknown {
   const evidence = (command: string, result: string) => ({ revision: "1315887c", command, result, reference: zh ? "progress.md「验证」一节" : "progress.md, Verification", limitations: zh ? "macOS 未实测" : "Not run on macOS" });
   const check = (id: string, text: string, over: Record<string, unknown> = {}) => ({ id, check: text, passes: false, waived: null, leader: false, blocked: null, ...over });
   return {
@@ -293,7 +294,9 @@ function leadRichTask(zh: boolean): unknown {
       check("M1", zh ? "GitLab、Gitea、Bitbucket、Gitee 的 PR 列表、检查、合并、评论走统一接口" : "GitLab, Gitea, Bitbucket and Gitee PRs, checks, merge and comments go through one interface",
         { passes: true, evidence: [evidence("cargo test -p meowo-app --lib forge", zh ? "135 passed" : "135 passed")] }),
       check("M2", zh ? "设置里的「代码托管」分区" : "\"Code hosting\" section in Settings", { passes: true }),
-      check("M3", zh ? "没账号时引导去设置添加" : "Without an account, point to Settings"),
+      check("M3", longPath
+        ? "C:/Users/a-very-long-user-name/.gemini/antigravity-cli/brain/a-very-long-session-identifier/scratch/a-very-long-output-directory/screen-shot-with-a-very-long-file-name.png"
+        : zh ? "没账号时引导去设置添加" : "Without an account, point to Settings"),
       check("M4", zh ? "Gitee 与 Bitbucket 合并前再读一次头提交核对，核对与合并之间的窗口内被人推了新提交时，合并请求要被拒绝并给出可读的原因，不能静默合并旧的头提交" : "Before merging on Gitee and Bitbucket, re-read the head commit; if someone pushes in the window between the check and the merge, refuse with a readable reason instead of silently merging the old head"),
       check("M5", zh ? "gitlab.com 用个人访问令牌实测登录" : "Sign in to gitlab.com with a personal access token", { blocked: zh ? "要 leader 提供一个测试账号" : "Needs a test account from the leader" }),
       check("M6", zh ? "CI 全部通过" : "CI is green", { evidence: [evidence("gh pr checks 197", zh ? "Windows detect 计时测试失败一次，重跑通过" : "Windows detect timing test failed once, passed on rerun")] }),
