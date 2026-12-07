@@ -4400,7 +4400,10 @@ select.ns-input {
 body.remote-ui .chat-window.is-remote-compact .chat-surface { margin: 0; border-radius: 0; box-shadow: none; }
 /* 高对比度模式下 box-shadow 不画，补一条真边框，内容面的边界才看得见。 */
 @media (forced-colors: active) { .chat-surface { border: 1px solid CanvasText; /* 保留 1px：高对比度下要一条实打实的边 */ } }
-.chat-main { overflow: hidden; }
+/* clip 不是滚动容器：hidden 的 .chat-main 有溢出（后台托管终端那层 fixed 的保活面板就撑出一截）时，
+   scrollIntoView / 聚焦会把它也滚上去，顶栏移出窗口、输入框下面空一条（2026-12-07 用户截图：点子任务面板里
+   出错的那一行后对话框上移；visual harness 复现 scrollTop 44，clip 后 0）。手机端同一现象见 mobile.css 表单那条。 */
+.chat-main { overflow: clip; }
 /* 窄窗（useSidebarLayout 的 matchMedia 门限，100% 缩放时 880px、随界面缩放抬高）浮窗侧栏：Kimi 式全高抽屉，挂在
    .chat-window（position:relative）上从最顶盖到最底——锚在 chat-body 会被顶栏截一刀。
    scrim 轻压暗承担点外关闭；面板不透明底 + 右缘阴影（停靠形态的透明底在浮窗下会

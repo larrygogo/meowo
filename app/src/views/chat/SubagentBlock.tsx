@@ -153,13 +153,20 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt, conc
     };
   }, [page]);
   // 子任务面板点了这一行：手机推整页，桌面就地展开并滚到眼前（见 openSubagent）。
+  // 只滚对话区：scrollIntoView 会连带滚动 overflow:hidden 的外层，把整个对话窗往上拽走
+  // （2026-12-07 用户：「点击了一个出错的子任务后，对话框的位置突然上移了」）。
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const openRef = useRef<() => void>(() => {});
   openRef.current = () => {
     if (asPage) setPage(true);
     else {
       setOpen(true);
-      detailsRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+      const card = detailsRef.current;
+      const scroller = card?.closest<HTMLElement>(".chat-scroll");
+      if (card && scroller) {
+        const offset = card.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+        scroller.scrollTo({ top: scroller.scrollTop + offset, behavior: "smooth" });
+      }
     }
     load();
   };
