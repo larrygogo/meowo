@@ -16,7 +16,9 @@ describe("新起终端的初始尺寸", () => {
   it("对话窗不写死终端尺寸", () => {
     // 分叉已随标题栏会话操作搬到 features/sessionActions/useSessionTitleActions（ChatWindow 调它），两处合起来查。
     const source = readFileSync(resolve(__dirname, "../ChatWindow.tsx"), "utf8")
-      + readFileSync(resolve(__dirname, "../../features/sessionActions/useSessionTitleActions.ts"), "utf8");
+      + readFileSync(resolve(__dirname, "../../features/sessionActions/useSessionTitleActions.ts"), "utf8")
+      // 「在原项目里继续」随门卡搬到 features/sessionGate/useSessionGates。
+      + readFileSync(resolve(__dirname, "../../features/sessionGate/useSessionGates.ts"), "utf8");
     expect(source).not.toMatch(/cols: 100|, 100, 30\)/);
     expect(source.match(/launchGrid\(terminalGridRef\.current\)/g)?.length).toBe(4);
   });
