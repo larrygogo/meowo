@@ -1099,11 +1099,15 @@ async fn ensure_file_root<R: tauri::Runtime>(
     let workspace_root = app.state::<crate::AppState>().db_path.with_file_name(meowo_protocol::workspace::ROOT_DIR);
     tauri::async_runtime::spawn_blocking(move || {
         // 相关仓库与手机「更改」页同一份清单（git::related_roots）：worktree、子仓库在「文件」里也能切过去。
-        let related_of = session.clone();
-        crate::workspace::authorize_file_root_at(&workspace_root, &session, &requested, move || {
-            crate::git::related_roots(&related_of)
-        })
-        .map(|root| root.to_string_lossy().into_owned())
+        // 先用短缓存（每读一个文件都要授权一次）；缓存结果不放行时再现算一次，刚建的 worktree 不被旧缓存挡住。
+        let authorize = |fresh: bool| {
+            crate::workspace::authorize_file_root_at(&workspace_root, &session, &requested, || {
+                crate::git::related_roots_cached(&session, fresh)
+            })
+        };
+        authorize(false)
+            .or_else(|_| authorize(true))
+            .map(|root| root.to_string_lossy().into_owned())
     })
     .await
     .map_err(|error| error.to_string())?

@@ -1,9 +1,8 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useState } from "react";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
 import { icChevronLeft, icCollapse, icExpand, icGitBranch, icSidebarRight } from "../../icons/glyphs.chat";
 import { icFolder } from "../../icons/glyphs";
-import { loadDiffModule } from "../../views/chat/lazyDiff";
 import { useRemotePhone } from "../../views/chat/useMediaQuery";
 import { changeReposOf, hasChanges, type SessionPanelModel } from "./model";
 import { ChangesTab, FilesTab, SessionPanelProviders, useSessionFileRoots } from "./tabs";
@@ -35,9 +34,6 @@ export const RemotePanel = memo(function RemotePanel({ model, width, collapsed, 
 }) {
   const t = useT();
   const phone = useRemotePhone();
-  // 面板外壳从 GitDiffView 拆出后，「文件」「更改」的内容组件改走 lazyDiff 懒加载：外壳一挂上就开始拉，
-  // 用户点开面板时多半已经到了（原来它们和外壳同在一个 chunk 里）。
-  useEffect(() => { void loadDiffModule().catch(() => {}); }, []);
   const changesAvailable = hasChanges(model);
   const [internalTab, setInternalTab] = useState<RemotePanelTab | null>(null);
   const tab = activeTab ?? internalTab ?? (changesAvailable ? "changes" : "files");

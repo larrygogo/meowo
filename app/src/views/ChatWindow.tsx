@@ -111,6 +111,7 @@ import { useSessionActivity } from "../features/changes/sessionActivity";
 import { useSessionChanges } from "../features/changes/useSessionChanges";
 import { useReviewComments } from "../features/changes/useReviewComments";
 import { useSessionPanelModel } from "../features/sidePanel/model";
+import { loadDiffModule } from "./chat/lazyDiff";
 import { changedFileCount } from "./chat/gitDiff";
 import { setPanelLinkHandler } from "./chat/panelLinks";
 import { setPreviewSession } from "./chat/phonePreview";
@@ -137,7 +138,9 @@ const ManagedTerminal = lazy(() => import("./ManagedTerminal").then((m) => ({ de
 // minified / 43KB brotli，见 chat/FileMarkdown.tsx），远程 UI 只在点开改动列表时才用到。
 // 静态 import 时这 43KB 白白压在手机首屏 chunk 里——那是首屏 brotli 体积的四分之一。
 // 桌面端下方 effect 预取，点开无感；手机端点开时现取。
-const RemotePanel = lazy(() => import("../features/sidePanel/RemotePanel").then((m) => ({ default: m.RemotePanel })));
+// 手机面板：外壳与「文件」「更改」的内容组件（GitDiffView，经 lazyDiff）一起拉，两份都到了才挂，
+// 首开只等一轮，不出「面板头出来了、文件树还空着」的中间态（redteam-1 问题 1；拆分前它们同在一个 chunk）。
+const RemotePanel = lazy(() => Promise.all([import("../features/sidePanel/RemotePanel"), loadDiffModule()]).then(([m]) => ({ default: m.RemotePanel })));
 const SidePanel = lazy(() => import("./chat/SidePanel").then((m) => ({ default: m.SidePanel })));
 const SettingsPage = lazy(() => import("./About").then((m) => ({ default: m.SettingsPage })));
 import { WindowControls } from "./WindowControls";

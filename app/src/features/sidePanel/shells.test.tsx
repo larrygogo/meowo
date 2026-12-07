@@ -4,7 +4,6 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.resolve([])) }));
 // 页签内容经 lazyDiff 懒加载；这里只看两种外壳把什么目录交给同一个页签。
 vi.mock("../../views/chat/lazyDiff", () => ({
-  loadDiffModule: () => Promise.resolve({}),
   LazyChangesView: () => <div>改动内容</div>,
   LazyFilesView: ({ cwd, sessionCwd }: { cwd: string; sessionCwd: string | null }) => (
     <div data-testid="files" data-cwd={cwd} data-session={sessionCwd ?? ""}>文件内容</div>
