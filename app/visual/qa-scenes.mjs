@@ -446,6 +446,9 @@ export const QA_SHOTS = [
   // 之前没有这个场景，量测一直没覆盖到。
   { name: "qa-m-list-sections", page: "mobile", scene: "mobile-list-grouped", params: "ws=dup", size: PHONE, sel: ".chat-sidebar-list-section", langs: ["zh", "en"] },
   { name: "qa-m-list-sections-touched", page: "mobile", scene: "mobile-list-grouped", params: "ws=dup", size: PHONE, sel: ".chat-workspace-head.has-actions", steps: [["hover", ".chat-workspace-head.has-actions >> nth=0"], ["tick", 300]], langs: ["zh"] },
+  // 组头 ⋯ 菜单：要贴在按钮下方、不被后面的卡片盖住（祖先带 transform 时 fixed 菜单会错位，2026-12-07 真机）。
+  { name: "qa-m-list-group-menu", page: "mobile", scene: "mobile-list-grouped", params: "ws=dup", size: PHONE, sel: ".chat-ws-menu .dd-menu", steps: [["click", ".chat-workspace-actions .chat-sidebar-item-menu >> nth=0"], ["tick", 300]], langs: ["zh"] },
+  { name: "qa-m-ipadland-group-menu", page: "mobile", scene: "mobile-chat", size: [1180, 820], sel: ".chat-ws-menu .dd-menu", steps: [["click", ".chat-sidebar .chat-workspace-actions .chat-sidebar-item-menu >> nth=0"], ["tick", 300]], langs: ["zh"], themes: ["dark"] },
   // 不分组长列表：首屏 + 滚到底（滚得动、最后一张卡完整）。
   { name: "qa-m-list-flat-long", page: "mobile", scene: "mobile-list-flat-long", size: PHONE, sel: ".remote-session-list", langs: ["zh"] },
   { name: "qa-m-list-flat-long-end", page: "mobile", scene: "mobile-list-flat-long", size: PHONE, sel: ".remote-session-list", langs: ["zh"], themes: ["light"], steps: [["eval", "document.querySelector('.remote-session-list .chat-sidebar-list').scrollTop = 99999"], ["tick", 200]] },

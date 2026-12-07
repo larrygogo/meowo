@@ -2141,6 +2141,8 @@ body.remote-ui .remote-session-list .chat-sidebar-list-section .chat-sidebar-sec
 body.remote-ui .remote-session-list .chat-workspace-actions { opacity: 1; pointer-events: auto; gap: 0; right: -1px; }
 /* 页面标题旁的「全部折叠 / 筛选」同样落在这两条竖线上（右列 = 卡片 ⋯，左列再往左 44）。 */
 body.remote-ui .remote-session-list-actions { margin-right: -1px; }
+/* 不用 translateY 居中：带 transform 的祖先会成为 fixed 菜单的定位基准和层叠上下文，⋯ 菜单会落到下方、被后面的卡片盖住。 */
+body.remote-ui :is(.remote-session-list, .chat-sidebar) .chat-workspace-actions { top: 0; bottom: 0; transform: none; }
 body.remote-ui :is(.remote-session-list, .chat-sidebar) .chat-workspace-actions .chat-sidebar-item-menu { position: static; width: 44px; height: 44px; background: transparent; color: var(--cc-text-dim); opacity: 1; visibility: visible; }
 body.remote-ui :is(.remote-session-list, .chat-sidebar) .chat-workspace-actions .chat-sidebar-item-menu::after { inset: 0; }
 body.remote-ui .remote-session-list .chat-workspace-head.has-actions > .chat-sidebar-group-head { padding-right: 52px; }
