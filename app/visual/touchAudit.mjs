@@ -32,7 +32,21 @@ export function auditInPage(target) {
     if (el.parentElement?.closest(VICTIM)) continue;
     const mine = (x, y) => { const h = at(x, y); return !!h && (h === el || el.contains(h)); };
     if (!mine(cx, cy)) {
-      // 中心被盖住（遮罩、别的层）或中心落在子控件上：不是用户此刻能点的，跳过
+      // 中心落在别的控件的外扩热区上（点在对方可见框外）：整颗被抢，必须报（redteam-2 指出第二版在这里一律跳过）。
+      // 中心被遮罩、标题栏这类叠层盖住：不是用户此刻能点的，跳过。
+      const h = at(cx, cy), o = ownerOf(h);
+      if (o && o !== el && !el.contains(o) && !o.contains(el)) {
+        const q = o.getBoundingClientRect();
+        // 对方所在的层（到公共祖先为止）有哪个盒子罩住中心，就是叠层盖住（停靠栏、顶栏压在滚动正文上），不算抢
+        let covered = false;
+        for (let a = o.parentElement; a && !a.contains(el); a = a.parentElement) {
+          const ar = a.getBoundingClientRect();
+          // 罩住中心，或者压住了自己的一部分（自己滚到停靠栏底下半截）：都是叠层，不是相邻控件抢点
+          if (ar.left < r.right && ar.right > r.left && ar.top < r.bottom && ar.bottom > r.top) { covered = true; break; }
+        }
+        if (!covered && (cx < q.left || cx > q.right || cy < q.top || cy > q.bottom))
+          out.push({ sel: desc(el), label: label(el), vis: [Math.round(r.width), Math.round(r.height)], hit: [0, 0], lost: "中心", stolen: desc(o), inline: false });
+      }
       continue;
     }
     if (seen.has(el)) continue;
@@ -78,9 +92,19 @@ export function auditInPage(target) {
     const hitW = L + R + 1;
     const hitH = U + D + 1;
     // 可见框里被别的控件抢走的点
+    // 采样框按祖先的 overflow 裁过：被裁掉看不见的部分落到别人身上不算抢点
+    let vl = r.left, vt = r.top, vr = r.right, vb = r.bottom;
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      const ps = getComputedStyle(p);
+      if (ps.overflowX === "visible" && ps.overflowY === "visible") continue;
+      const pr = p.getBoundingClientRect();
+      const nl = Math.max(vl, pr.left), nt = Math.max(vt, pr.top), nr = Math.min(vr, pr.right), nb = Math.min(vb, pr.bottom);
+      // 裁完是空的：这个祖先不是它的裁剪容器（绝对定位跳出了它，比如新建页的智能体按钮），不按它裁
+      if (nr > nl && nb > nt) { vl = nl; vt = nt; vr = nr; vb = nb; }
+    }
     let stolen = null, lost = 0;
     for (let i = 0; i < 9; i++) for (let j = 0; j < 9; j++) {
-      const x = Math.round(r.left + (r.width * (i + 0.5)) / 9), y = Math.round(r.top + (r.height * (j + 0.5)) / 9);
+      const x = Math.round(vl + ((vr - vl) * (i + 0.5)) / 9), y = Math.round(vt + ((vb - vt) * (j + 0.5)) / 9);
       const h = at(x, y);
       const o = ownerOf(h);
       // 只算「别的控件的外扩热区」压进来：点在对方可见框里属于叠层设计（图上的放大钮），不算抢点
