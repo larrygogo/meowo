@@ -6772,6 +6772,8 @@ button.chat-user-file:hover { background: var(--fill-hover); }
    在桌面上是悬停才显示的空行，不收这段，栏和问题之间会空出一大截（2026-12-04 打样实拍）。 */
 /* 底线画在栏头下：展开后整个回合（含回答）排在栏里，线挂在容器上会跑到回答下面。 */
 .turn-fold.is-reply { margin: calc(var(--chat-turn-gap) / -2 - var(--sp-12)) 0 var(--chat-block-gap); }
+/* 「新消息」分隔线紧挨着收起的回复折叠头时不再上提：上提会让折叠头盖住分隔线，两行挤在一起。 */
+.chat-new-rows + .turn-fold.is-reply { margin-top: 0; }
 .turn-fold.is-reply > .turn-fold-head { border-bottom: var(--hairline) solid var(--cc-border); width: 100%; min-height: calc(32px * var(--cc-ui)); padding: var(--sp-4) 0; border-radius: 0; color: var(--cc-text-faint); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .turn-fold.is-reply > .turn-fold-head:hover { background: transparent; color: var(--cc-text-dim); }
 .turn-fold.is-reply > .turn-fold-head > .chat-tool-chevron { margin-left: auto; }
