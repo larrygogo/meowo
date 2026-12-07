@@ -7,7 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { folderName, pathKey, unquotePath } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
 import { appConfirm } from "../confirm";
-import { agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, dismissInteractiveQuestion, getChatHistory, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, sessionLaunchSelections, historyTone, historyTurnTone, startManagedTerminal, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
+import { agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, dismissInteractiveQuestion, getChatHistory, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, sessionLaunchSelections, historyTone, historyTurnTone, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
 import { hasEscLayers } from "../escLayers";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useSettingsEffect } from "../hooks/useSettings";
@@ -31,7 +31,7 @@ import { approvalCardModel, cardBadge, cardTitle, denyReasonOf, isApprovalEndedN
 import { clickOptionInTerminal } from "./chat/terminalPointer";
 import { typeAnswerIntoTerminal } from "./chat/terminalTypedAnswer";
 import { holdSwitchDialog } from "./chat/switchConfirm";
-import { cardLockHint, composerCardLock, lockForPendingReview, lockForScreenCard, screenCardLockKind } from "./chat/composerCardLock";
+import { cardLockHint, composerCardLock, lockForPendingReview, screenCardLockKind } from "./chat/composerCardLock";
 import { followUpInput, type PendingFollowUp } from "./chat/terminalFollowUp";
 import { CardAnnouncer } from "./chat/cardAnnouncer";
 import { ReviewBar } from "./chat/ReviewBar";
@@ -58,14 +58,13 @@ import { useSidebarLayout } from "./chat/useSidebarLayout";
 import { pasteImagesNatively, useInterrupt, writeInterruptKeys } from "./chat/terminalInput";
 import { leaveSubagentView } from "./chat/subagentView";
 import { SubagentViewNotice } from "./chat/SubagentViewNotice";
-import { clearPartialImageDraft, createSendQueue, IMAGE_PASTE_LANDING_POLLS, LATE_IMAGE_GRACE_MS, RESUME_VERIFY_WINDOW_MS, setSingleLinePaste, submitToTerminal as writeToTerminal, terminalInput, waitForTerminalReady, type SubmitInput, type TerminalReadyMessages, type TerminalStartupResult } from "./chat/terminalSubmit";
-import { ComposerBlocked, composerBlockEvent, composerBlockExit, composerBlockNotice, useNativeDraft } from "./chat/nativeDraft";
+import { clearPartialImageDraft, createSendQueue, IMAGE_PASTE_LANDING_POLLS, LATE_IMAGE_GRACE_MS, RESUME_VERIFY_WINDOW_MS, setSingleLinePaste, terminalInput, waitForTerminalReady, type SubmitInput } from "./chat/terminalSubmit";
+import { useNativeDraft } from "./chat/nativeDraft";
 import { useSessionRef, useSessionScope, useSessionState, useSessionTimer } from "./chat/sessionScope";
 import { useSessionTimeline } from "../features/timeline/useSessionTimeline";
 import { useTimelineItems } from "../features/timeline/useTimelineItems";
 import { useTimelineSync } from "../features/timeline/useTimelineSync";
 import { clearRestoredSession, initialSessionId, REMOTE_LAST_SESSION_KEY } from "../features/timeline/restoredSession";
-import { launchGrid } from "./chat/terminalGrid";
 import { managedTerminalFrame, agentDynamicModeChoices, promptQueueClaim, promptQueueEnqueue, promptQueueFinish, promptQueueRelease, promptQueueRetry, type DynamicModeChoice, type QueuedPromptDto } from "../api";
 import { QueuedPrompts, queueAttachments } from "./chat/QueuedPrompts";
 import { useTypingRedirect } from "./chat/typingRedirect";
@@ -100,6 +99,7 @@ import type { JournalItem } from "../generated/contracts/JournalItem";
 import { UserMessageNav } from "./chat/UserMessageNav";
 import { TranscriptSearch } from "./chat/TranscriptSearch";
 import { useSidePanelHost } from "../features/sidePanel/useSidePanelHost";
+import { useTerminalIo } from "../features/terminalIo/useTerminalIo";
 import { useComposerDraft, useComposerHeight } from "../features/composer/useComposerDraft";
 import { terminalDropText, useAttachmentDrop, useComposerAttachments } from "../features/composer/useComposerAttachments";
 import { chatPageDraftOf } from "../features/composer/chatPageDraft";
@@ -309,9 +309,6 @@ export function ChatWindow() {
     if (typeof value === "string") logShownError(shownErrorRef.current.sessionId, value, shownErrorRef.current.t);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, []);
-  // 终端就绪等待(waitForTerminalReady,最长 45s)的已等秒数:null = 没在等。
-  // 只转圈没有下文时用户分不清「还在启动」还是「卡死」——显示秒数并给「去终端页看」。
-  const [terminalWaitSeconds, setTerminalWaitSeconds] = useSessionState<number | null>(sessionScope, null);
   // 桌面端预取终端 chunk（本地文件，几毫秒）：终端页是一等页签，不让首次切换看到空白。
   // 远程不预取：那边切不到终端页，需要时（屏幕识别）Suspense 按需拉。
   useEffect(() => {
@@ -366,10 +363,6 @@ export function ChatWindow() {
     () => new Map(pendingEchoes.map((echo) => [echoItemId(echo.id), echo.phase] as const)),
     [pendingEchoes],
   );
-  // 会话确实还活在用户自己的终端里（后端按 pid 判定）：就地给接管入口，而不是把用户
-  // 打发去终端页自己找按钮。retryRef 记住被拒的那个动作，接管成功后原样重放。
-  const [needsTakeover, setNeedsTakeover] = useSessionState(sessionScope, false);
-  const retryRef = useRef<(() => void | Promise<void>) | null>(null);
   const [terminalAttention, setTerminalAttention] = useSessionState<TerminalAttention | null>(sessionScope, null);
   // 7C-2：「仅收起」此前是单向门——收完屏幕签名没变，ManagedTerminal 的去重不会再报同一张卡，
   // 用户想回看只剩终端页。收起的卡先留在这里，overlay 底部换成一条可再展开的折叠条；
@@ -385,35 +378,6 @@ export function ChatWindow() {
   // 活跃托管 PTY 需要一个隐藏的 xterm 来执行 ANSI 光标/清行序列并得到真实屏幕；这不改变
   // 当前 tab，只把 xterm 从“可见终端 UI”降为后台屏幕状态机。
   const [terminalMonitorNeeded, setTerminalMonitorNeeded] = useState(view === "terminal");
-  // 已挂载的 ManagedTerminal 暴露的重启复位钩子：对话页重启 PTY（sendText/changeMode）后
-  // 调它把输出偏移归零，否则新进程的输出全被旧偏移判成重复而丢弃。
-  const terminalRearmRef = useRef<(() => void) | null>(null);
-  // 已挂载的 ManagedTerminal 暴露的当前网格读取口：恢复/接管的 PTY 初始尺寸用它
-  // （硬编码 100×30 会让 CLI 先按占位宽度排版，fit 落地后再 resize 整屏重排一遍）。
-  const terminalGridRef = useRef<(() => { cols: number; rows: number } | null) | null>(null);
-  // 终端起不来的三种报错（启动后退出 / 拉不起 / 等不到就绪）以异常抛出，落到发送错误条。
-  // 原因都在终端画面上（退出前的输出、卡住的启动交互），错误条得给看画面的出口（手机上
-  // 就地展开画面与按键），此前文案写「请在终端页查看」，手机上没有终端页（走查 C-4 同类）。
-  // 记下产出过的文案，catch 里据此认出它们，挂上 terminal 出口。
-  const startupFailureTextsRef = useRef(new Set<string>());
-  const rememberStartupFailure = (text: string) => { startupFailureTextsRef.current.add(text); return text; };
-  const terminalReadyMessages: TerminalReadyMessages = {
-    exited: (code, tail) => rememberStartupFailure(t.chat.terminalStartExited(code, tail)),
-    failed: rememberStartupFailure(t.chat.terminalStartFailed),
-    timeout: rememberStartupFailure(t.chat.terminalReadyTimeout),
-  };
-  /// 把异常写进错误条；终端启动类的报错带上看终端画面的出口。
-  const failWithError = (error: unknown) => {
-    // 终端输入框没收拾好：说清原因，给能在对话页完成的出路（重试 / 仍然发送、看终端画面）。
-    if (error instanceof ComposerBlocked) {
-      logChatEvent(sessionId, composerBlockEvent(error.block));
-      setSendError(composerBlockNotice(error.block, t).message, composerBlockExit(error.block, t, (next) => { nativeDraft.setNext(next); void retryRef.current?.(); }));
-      return;
-    }
-    const message = formatBackendError(error, t.locale);
-    const raw = error instanceof Error ? error.message : String(error ?? "");
-    setSendError(message, startupFailureTextsRef.current.has(raw) ? { terminal: true } : null);
-  };
   // 这次终端菜单是我们为「选模型」发起的吗——识别到选项时据此学习真实清单（见 modelLabels）。
   const modelPickerOpenPendingRef = useSessionRef(sessionScope, false);
   const terminalMenuOpenRef = useSessionRef(sessionScope, false);
@@ -788,13 +752,6 @@ export function ChatWindow() {
     return () => void listeners.delete(onOutput);
   }, []);
   const [composerSuggestion, dismissSuggestion] = useComposerSuggestion(sessionId, chatUi?.composer, tone !== "running" && history?.ptyManaged === true && !terminalReview, undefined, subscribePtyOutput);
-  // 所有往终端提交消息的路径（输入框、出错卡「继续」、方案卡、排队、侧问）都经这里：真写进终端那一刻，
-  // 那句建议就过期了，别在回合跑起来之前又冒出来、Tab 又填回去。放在写终端处而不是发送入口：
-  // 被拦下没发的不算（独立审查第 1 条与复验第 1、2 条）。
-  const submitToTerminal: typeof writeToTerminal = (...args) => {
-    dismissSuggestion();
-    return writeToTerminal(...args);
-  };
   // 往终端写东西之前收拾它的输入框（有草稿就收起或搬进对话页，见 chat/nativeDraft）。
   const nativeDraft = useNativeDraft({
     scope: sessionScope, sessionId, spec: chatUi?.composer, newline: chatUi?.newline_input, setPrompt,
@@ -1767,6 +1724,16 @@ export function ChatWindow() {
       return false;
     },
   });
+  // 写终端的共同底座（写入、等就绪、拉起 / 接管、终端网格与复位口、就绪等待秒数、接管卡）：features/terminalIo。
+  // 没有 effect，调用位置不影响 effect 先后；发送管线、卡片作答、门卡、标题栏操作都从这里取。
+  const io = useTerminalIo({
+    scope: sessionScope, sessionId, t, history, chatUi, provider, cwd, resumeOptions, attentionGrammar, externalRunning,
+    isCurrentOperation, setSendError, setSending, setTerminalAttention, terminalEverShownRef, dismissSuggestion, nativeDraft,
+  });
+  const {
+    terminalWaitSeconds, needsTakeover, setNeedsTakeover, retryRef, terminalRearmRef, terminalGridRef,
+    rememberStartupFailure, terminalReadyMessages, failWithError, submitToTerminal, resumedAtRef, ensureWritableTerminal, takeoverAndRetry,
+  } = io;
   // 标题栏与标题菜单的会话操作（窗口标题、结束、归档、置顶、重命名、PR、复制到其他引擎、恢复命令、
   // 导出、分叉）：features/sessionActions/useSessionTitleActions。
   const titleActions = useSessionTitleActions({
@@ -1898,8 +1865,6 @@ export function ChatWindow() {
   /// 是不是弹出了交互提示——回车会替用户回答它。
   const detachedAbort = () => (isCurrentOperation() ? interactionBlockedRef.current : blockedAfterLeave())
     ? blockedMessage() : null;
-  /// 恢复/接管的完成时刻:险区窗口内(RESUME_VERIFY_WINDOW_MS)的发送做写后回显验证。
-  const resumedAtRef = useRef(0);
   /// 写正文前把终端从子代理视图切回主会话：对话页代表主会话，停在子代理视图时写进去的话
   /// 会被子代理收走（用户实拍：输入框「Message @general-purpose…」，消息挂「未确认送达」）。
   /// 返回 false = 切不回且这次还没提示过，调用方不写，消息退回输入框、横幅给一键切回。
@@ -2111,131 +2076,6 @@ export function ChatWindow() {
       }
     }, { detached });
     return sent ? "sent" : fallbackSafe ? "fallback" : "blocked";
-  };
-  /// 确保有一个可写的托管终端；没有就地拉起。返回 false 表示已把原因写进 sendError。
-  ///
-  /// 关键点：**不再靠前端的 status 猜**「是不是还在外部终端跑着」。status 为 stale 只说明
-  /// 一段时间没上报，进程很可能早就没了——而旧逻辑会把这类会话一律拒掉，用户明明可以直接发。
-  /// 后端的 `session_agent_alive` 是按 pid 的权威判定，让它来拒：拒了才说明进程真活着，
-  /// 这时给出就地接管入口，而不是一句「请自己切到终端页」的死路。
-  ///
-  /// detached:正文消息的发送(见 withSendGuard)。切走会话后照样拉起终端、等就绪——
-  /// 只有接管卡、等待秒数、注意力卡、错误条这些界面提示限于正在看的会话。需要用户拍板的
-  /// (外部进程要接管、启动时弹信任/登录提示)切走时没人能确认,返回 false 让消息标发送失败,
-  /// 回来点重发会重新走这一趟、提示照常出现。
-  async function ensureWritableTerminal(detached = false): Promise<boolean> {
-    const alive = () => detached || isCurrentOperation();
-    const snapshot = await managedTerminalSnapshot(sessionId);
-    // 必须同时 managed:后台会话旁路的快照 active 只代表旁观连接活着,不代表能输入。
-    // 曾只看 active,恢复会话被旁路活性短路——托管 PTY 根本没起,之后终端打字全无回显。
-    if (snapshot.active && snapshot.managed) return true;
-    if (!alive()) return false;
-    // capability 查询通常已随 history 完成；用户极快发送时就在这里补等一次，不能因为
-    // React 状态尚未落下而漏掉 provider 声明的信任/登录提示。
-    const ui = chatUi ?? (provider ? await agentChatUi(provider, cwd, sessionId).catch(() => null) : null);
-    // 初始网格取当前 xterm 的 cols/rows：硬编码 100×30 会让 CLI 先按占位宽度排版，
-    // 终端页 fit 落地后再 resize 整屏重排一遍（首屏闪）。终端未挂载时才退回占位尺寸。
-    const grid = launchGrid(terminalGridRef.current);
-    try {
-      await startManagedTerminal(sessionId, grid.cols, grid.rows, resumeOptions);
-    } catch (error) {
-      // 拉终端可跑 45s,await 期间用户可能已切走:这条路的失败结果(接管卡/错误)只属于
-      // 发起它的会话,落到当前正看的别的会话就是凭空冒出的「需要接管」。切走了就静默收场
-      //(正文消息随之标发送失败,回来重发时接管入口照常出现)。
-      if (!isCurrentOperation()) return false;
-      // Agent 自己的守护进程托管着它（FleetView 后台会话）：接管这条路走不通——杀掉进程
-      // 只会被 supervisor 按 respawnFlags 拉回来。给一句说明而不是一个注定失败的按钮。
-      if (history?.background) {
-        setSendError(t.chat.sendBackgroundSession);
-        return false;
-      }
-      // 后端确认进程仍活着 → 接管要杀掉外部进程，必须由用户显式确认，不能由一次发送代劳。
-      // 后端的拒绝本身就是权威判定（terminal.rs「会话仍在外部终端运行，请先在终端页选择接管」）：
-      // 前端的 externalRunning 还没跟上时也照样给就地接管入口，不把那句「请先在终端页选择接管」
-      // 甩给用户（手机上没有终端页，第三轮验收 13）。
-      const raw = error instanceof Error ? error.message : String(error ?? "");
-      if (externalRunning || raw.startsWith("会话仍在外部终端运行，请先在终端页")) {
-        setNeedsTakeover(true);
-        setSendError(t.chat.sendNeedsTakeover);
-        return false;
-      }
-      throw error;
-    }
-    // 已挂载的后台终端还停在旧进程的输出偏移上，必须归零重拉，否则新 PTY 的输出
-    // 会被它当成「已写过」整段丢弃，画面定格、屏幕识别全部失效。挂着的终端跟着正在看的
-    // 会话走:切走了就别去重置别人的终端,切回来时它按会话复位、自己从头拉。
-    if (!alive()) return false;
-    if (isCurrentOperation()) terminalRearmRef.current?.();
-    // 刚拉起的终端进入回显验证险区(见 RESUME_VERIFY_WINDOW_MS)。
-    resumedAtRef.current = Date.now();
-    // 等待进度上屏(最长 45s 不能只有转圈):整秒翻动由 waitForTerminalReady 报送,
-    // 切走后旧路径的晚到报送/清理不得动新会话的状态(同 sending 的纪律)。
-    const reportWaitProgress = (seconds: number | null) => {
-      if (isCurrentOperation()) setTerminalWaitSeconds(seconds);
-    };
-    let startup: TerminalStartupResult;
-    try {
-      startup = await waitForTerminalReady(sessionId, ui?.startup_attention_markers ?? [], terminalReadyMessages, { provider: history?.provider, selectorAnchors: ui?.selector_anchors ?? [], attentionPatterns: ui?.attention_patterns ?? [] }, reportWaitProgress);
-    } finally {
-      reportWaitProgress(null);
-    }
-    // 就绪等待(最长 45s)期间切走的话,注意力卡/错误不再落到当前会话。
-    if (!alive()) return false;
-    if (startup !== "ready") {
-      if (isCurrentOperation()) {
-        terminalEverShownRef.current = true;
-        setTerminalAttention(startup);
-        setSendError(cardLockHint(lockForScreenCard(startup), t));
-      }
-      return false;
-    }
-    return true;
-  }
-
-  /// 就地接管：结束外部进程、在 Meowo 的 PTY 里恢复同一会话，然后重试刚才那个动作。
-  /// 接管是破坏性的（杀掉用户自己终端里的 agent），故必须显式确认。
-  const takeoverAndRetry = async (retry: () => void | Promise<void>) => {
-    // 确认框走应用内模态(appConfirm)。**不是 `window.confirm`**:后者在 Tauri 的
-    // webview(尤其 macOS WKWebView)里会被直接吞掉、恒返回 false;系统原生 MessageBox
-    // (plugin-dialog)则与应用样式脱节,已弃用。
-    const yes = await appConfirm(t.chat.terminalTakeoverConfirm, {
-      title: t.chat.terminalTakeover,
-      danger: true,
-      // 主按钮说后果（S-14）：结束外部进程，不是通用「确定」。
-      confirmLabel: t.chat.terminalTakeover,
-    });
-    if (!yes) return;
-    setSending(true);
-    setSendError("");
-    // 接管等待的进度上屏(同 ensureWritableTerminal):秒数 + 「去终端页看」。
-    const reportWaitProgress = (seconds: number | null) => {
-      if (isCurrentOperation()) setTerminalWaitSeconds(seconds);
-    };
-    try {
-      // 初始网格取当前 xterm(同 ensureWritableTerminal):硬编码占位会让首屏重排一遍。
-      const grid = launchGrid(terminalGridRef.current);
-      await takeoverManagedTerminal(sessionId, grid.cols, grid.rows, resumeOptions);
-      if (!isCurrentOperation()) return;
-      terminalRearmRef.current?.();
-      // 接管刚完成同样进入回显验证险区(见 RESUME_VERIFY_WINDOW_MS)。
-      resumedAtRef.current = Date.now();
-      setNeedsTakeover(false);
-      const startup = await waitForTerminalReady(sessionId, chatUi?.startup_attention_markers ?? [], terminalReadyMessages, attentionGrammar, reportWaitProgress);
-      if (!isCurrentOperation()) return;
-      if (startup !== "ready") {
-        terminalEverShownRef.current = true;
-        setTerminalAttention(startup);
-        setSendError(cardLockHint(lockForScreenCard(startup), t));
-        return;
-      }
-    } catch (error) {
-      if (isCurrentOperation()) failWithError(error);
-      return;
-    } finally {
-      reportWaitProgress(null);
-      if (isCurrentOperation()) setSending(false);
-    }
-    if (isCurrentOperation()) await retry();
   };
 
   /// 交接注入：新建会话的第一句话、复制到其他引擎时的「请读交接文件」，等终端可写再发进去。

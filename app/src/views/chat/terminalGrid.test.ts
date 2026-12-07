@@ -18,7 +18,9 @@ describe("新起终端的初始尺寸", () => {
     const source = readFileSync(resolve(__dirname, "../ChatWindow.tsx"), "utf8")
       + readFileSync(resolve(__dirname, "../../features/sessionActions/useSessionTitleActions.ts"), "utf8")
       // 「在原项目里继续」随门卡搬到 features/sessionGate/useSessionGates。
-      + readFileSync(resolve(__dirname, "../../features/sessionGate/useSessionGates.ts"), "utf8");
+      + readFileSync(resolve(__dirname, "../../features/sessionGate/useSessionGates.ts"), "utf8")
+      // 拉起与接管随写终端的底座搬到 features/terminalIo/useTerminalIo。
+      + readFileSync(resolve(__dirname, "../../features/terminalIo/useTerminalIo.ts"), "utf8");
     expect(source).not.toMatch(/cols: 100|, 100, 30\)/);
     expect(source.match(/launchGrid\(terminalGridRef\.current\)/g)?.length).toBe(4);
   });
