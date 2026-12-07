@@ -60,7 +60,8 @@ const ALLOW: Record<string, string> = {
   // 别的账号正在登录时锁住「添加账号」；自己发起的添加由同一元素上的 busyProps 标 aria-disabled。
   "views/settings/ProfileAccounts.tsx::(loginPending&&!addingId)||undefined": "锁的是别处发起的登录，不是刚点的按钮",
   // sending 只作「输入为空才禁」的豁免：发送中整项为 false，发送钮靠 aria-disabled（同一元素）。
-  "views/ChatWindow.tsx::composerDisabled||(!stopMode&&!sending&&!prompt.trim()&&attachments.length===0)": "发送中恰好不 disabled",
+  // 发送圆钮随 JSX 逐字搬到 features/send/SendButtons（原在 views/ChatWindow.tsx），表达式未变。
+  "features/send/SendButtons.tsx::composerDisabled||(!stopMode&&!sending&&!prompt.trim()&&attachments.length===0)": "发送中恰好不 disabled",
   "views/chatsession/ChatComposer.tsx::disabled||(!stopMode&&!sending&&!hasDraft)": "同上（对话会话的输入框）",
 };
 

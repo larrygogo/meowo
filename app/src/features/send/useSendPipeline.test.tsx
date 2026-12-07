@@ -142,6 +142,28 @@ describe("发送锁与中断锁", () => {
     await expect(result.current.send.withSendGuard(async () => true)).resolves.toBe(true);
   });
 
+  it("中断后发送在途时（中断锁），sendText、第二次中断后发送、只中断、正文消息都被挡下；完成后放开", async () => {
+    // sending 是装配层的状态，这里 setSending 是桩、sending 一直是 false：挡人的只有中断锁本身。
+    const toneRef = { current: "running" };
+    const { result, io, submits } = setup({ tone: "running", toneRef, prompt: "停下来做这个", promptRef: { current: "停下来做这个" } });
+    let releaseInterrupt: () => void = () => {};
+    api.writeManagedTerminal.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      releaseInterrupt = () => { toneRef.current = "waiting"; resolve(); };
+    }));
+    let first: Promise<void> | undefined;
+    act(() => { first = result.current.send.interruptAndSend(); });
+    await waitFor(() => expect(api.writeManagedTerminal).toHaveBeenCalledTimes(1));
+    await expect(result.current.send.sendText("插队")).resolves.toBe(false);
+    await expect(result.current.send.withSendGuard(async () => true, { detached: true })).resolves.toBe(false);
+    await act(async () => { await result.current.send.interruptAndSend(); });
+    act(() => result.current.send.sendInterrupt());
+    expect(api.writeManagedTerminal).toHaveBeenCalledTimes(1);
+    expect(io.submitToTerminal).not.toHaveBeenCalled();
+    await act(async () => { releaseInterrupt(); await first; });
+    await waitFor(() => expect(submits).toEqual(["停下来做这个"]));
+    await expect(result.current.send.withSendGuard(async () => true)).resolves.toBe(true);
+  });
+
   it("终端在等交互：不写终端，错误条说卡片那一句", async () => {
     const { result, deps, io } = setup({ interactionBlockedRef: { current: true } });
     await expect(result.current.send.withSendGuard(async () => true)).resolves.toBe(false);

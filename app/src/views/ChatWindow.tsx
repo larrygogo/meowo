@@ -13,7 +13,7 @@ import { useSettingsEffect } from "../hooks/useSettings";
 import { useHistoryLayer } from "../hooks/useHistoryLayer";
 import { useT } from "../i18n";
 import { deliveryStatusLabel } from "../i18n/statusVocab";
-import { runningPlaceholder, runningReceipt, runningSendMode, unrecognizedPromptNotice } from "./chat/sendCopy";
+import { runningPlaceholder, runningReceipt, runningSendMode } from "./chat/sendCopy";
 import { logShownError, useOutgoingDiag } from "./chat/chatDiag";
 import { requestSidebarAgentFilter } from "./chat/sidebarAgentFilter";
 import { imeComposing } from "../ime";
@@ -22,10 +22,7 @@ import { formatBackendError } from "../i18n/errors";
 import { useShowWhenReady } from "../useShowWhenReady";
 import { journalCalls } from "./chatsession/journalFacts";
 import { useJournal } from "./chatsession/useJournal";
-import { ApprovalCard } from "./chat/ApprovalCard";
-import { ApprovalRequestCard } from "./chat/ApprovalRequestCard";
-import { TerminalPromptCard, TerminalQuestionCard } from "./chat/TerminalRequestCards";
-import { cardBadge, cardTitle, isApprovalEndedNotice } from "./chat/requestCard";
+import { isApprovalEndedNotice } from "./chat/requestCard";
 import { cardLockHint } from "./chat/composerCardLock";
 import { CardAnnouncer } from "./chat/cardAnnouncer";
 import { ReviewBar } from "./chat/ReviewBar";
@@ -59,7 +56,6 @@ import { ModelPicker } from "./chat/ModelPicker";
 import { currentPresetId } from "./chat/modelLabels";
 import { requestRestarts, useSessionSettings, type TerminalAction } from "./chat/useSessionSettings";
 import { launchChoiceName, launchChoiceSub, screenShowsAny } from "./chat/modeChoices";
-import { QuestionPanels } from "./chat/QuestionPanels";
 import { QuoteSelection } from "./chat/QuoteSelection";
 import { RemoteTerminalKeys } from "./chat/RemoteTerminalKeys";
 import { RemoteCliView } from "./chat/RemoteCliView";
@@ -83,8 +79,11 @@ import { TranscriptSearch } from "./chat/TranscriptSearch";
 import { useSidePanelHost } from "../features/sidePanel/useSidePanelHost";
 import { useTerminalIo } from "../features/terminalIo/useTerminalIo";
 import { useSendPipeline } from "../features/send/useSendPipeline";
+import { SendButtons } from "../features/send/SendButtons";
+import { SendErrorBar, useRemoteKeysToggle } from "../features/send/SendErrorBar";
 import { useApprovalEscConfirm, useCardLifecycle } from "../features/requestCards/useCardLifecycle";
 import { useRequestCards } from "../features/requestCards/useRequestCards";
+import { RequestCards } from "../features/requestCards/RequestCards";
 import { useCardChannel, useQuestionDrafts, useRequestCardState } from "../features/requestCards/useRequestCardState";
 import { useFirstPrompt } from "../features/send/useFirstPrompt";
 import { useOutgoingQueue } from "../features/send/useOutgoingQueue";
@@ -137,7 +136,7 @@ import { ChatTitleBar } from "./chat/ChatTitleBar";
 import { useMainPages } from "./chat/useMainPages";
 import { AddMenu } from "./chat/AddMenu";
 import { focusAfterRemoval } from "./chat/focusAfterRemoval";
-import { SendErrorExits, type SendErrorExit } from "./chat/SendErrorExits";
+import type { SendErrorExit } from "./chat/SendErrorExits";
 import { fitPanes, surfaceGutter, useElementWidth } from "./chat/paneLayout";
 import { appendTerminalText, modeFromScreen, terminalAttention as detectTerminalAttention, visibleTerminalText, type AttentionGrammar } from "../terminalAttention";
 import { Dropdown } from "./menu";
@@ -148,17 +147,13 @@ import { agentAssets, tintStyle } from "../providers";
 import appLogoUrl from "../../src-tauri/icons/64x64.png";
 import { Icon } from "../icons/Icon";
 import { ChatTextZoom } from "./chat/ChatTextZoom";
-import { icArrowUp, icChevronLeft, icClock, icCollapse, icExpand, icMessage, icShield, icSidebarLeft, icStop, icUndo } from "../icons/glyphs.chat";
+import { icChevronLeft, icClock, icCollapse, icExpand, icMessage, icShield, icSidebarLeft, icUndo } from "../icons/glyphs.chat";
 import { icAlert, icClose, icRefreshCw } from "../icons/glyphs";
 
 
 // 稳定的空数组：`?? []` 每次渲染都是新引用，作为 props/依赖会让下游 memo/effect 空转
 // （chatUi 未就绪时每轮历史轮询都渲染一次，ManagedTerminal 的标记 key 就白算一次）。
 const EMPTY_MARKERS: string[] = [];
-
-
-/** 终端就绪等待超过这么多秒才上横幅（之前只有发送钮转圈，见横幅处注释）。 */
-const TERMINAL_WAIT_NOTICE_S = 20;
 
 
 const chatItemId = (item: ChatItem) => item.id;
@@ -296,8 +291,9 @@ export function ChatWindow() {
     void import("./chat/GitDiffView");
     void import("./chat/SidePanel");
   }, []);
-  // 远程：软拦横幅里就地展开的终端画面与按键（RemoteTerminalKeys）。
-  const [remoteKeysOpen, setRemoteKeysOpen] = useState(false);
+  // 远程：软拦横幅里就地展开的终端画面与按键的开合，归 features/send/SendErrorBar；仍在这个位置调用，
+  // 生命期同 ChatWindow、不随会话归零（同改前的 useState）。
+  const remoteKeys = useRemoteKeysToggle();
   // 侧问（对照 Kimi「侧边聊天」）的问答卡：features/sideQuestion。只存本页内存，换会话即清。
   const sideQuestions = useSideQuestions(sessionScope);
   // 「复制恢复命令」的回执：菜单点完即收，没有它用户不知道复制成没成；2.5s 自动消失。
@@ -1432,7 +1428,7 @@ export function ChatWindow() {
   // 卡片作答（审批、提问、终端兜底卡、折叠、数字键/Esc、排队答案落键）：features/requestCards/useRequestCards。
   const requestCards = useRequestCards({
     sessionId, t, history, provider, chatUi, chatShown, view, setView, settingsOpen, terminalReview,
-    isCurrentOperation, setSendError, mountedRef, lastScreenRef, attentionGrammarRef,
+    isCurrentOperation, setSendError, writeKeys: io.writeKeys, mountedRef, lastScreenRef, attentionGrammarRef,
     setMenuWatchUntil, terminalMenuOpenRef, terminalMenuSeenRef, setTerminalMenuOpen,
     cards, channel, drafts, life, denyViaEsc,
   });
@@ -2007,179 +2003,26 @@ export function ChatWindow() {
           终端视图里 TUI 提示框就在眼前，重复一张只会遮挡画面。is-active 的底部淡出
           渐变只作用于对话页（消息列表），终端视图不挂，免得在终端画面上糊一条底色。 ── */}
       <div ref={overlayRef} className={"chat-approval-overlay" + (hasOverlayCard && chatShown ? " is-active" : "")}>
-      {interactiveAttention && !cliView && <TerminalQuestionCard
-        attention={interactiveAttention}
-        kind={history?.pendingReview === "plan" ? "plan" : "question"}
-        live={terminalResponseReady}
-        customText={questionCustomText}
-        returnFocusTo={promptInputRef}
-        onChoose={chooseInteractiveOption}
-        onCustomText={setQuestionCustomText}
-        onCustomSubmit={submitCustomAnswer}
-        onCollapse={collapseAttention}
-      />}
-      {/* 审批卡只有一张：屏幕上认出的审批框与 broker 挂起的审批都渲染 ApprovalRequestCard，
-          差异在 approvalModel 里（见 chat/requestCard）。按 requestId 挂载：换请求即新卡，
-          「说明并拒绝」的草稿不串卡。 */}
-      {/* CLI 会话没有对话页：hook 挂起期间 TUI 不显示权限框的那几家（permission_prompt_races_hook=false），
-          把审批卡直接叠在终端上，不然用户什么都看不到、agent 干等到超时。屏幕认出来的审批不叠，TUI 上本来就有。 */}
-      {approvalModel && (chatShown || (cliView && approvalModel.channel === "broker" && !chatUi?.permission_prompt_races_hook)) && (
-        <ApprovalRequestCard
-          key={approvalModel.requestId}
-          model={approvalModel}
-          countdown={approvalModel.channel === "broker" ? approvalCountdown : null}
-          resolving={approvalModel.channel === "broker" && resolvingApproval}
-          error={approvalModel.channel === "broker" ? broker.errorFor(approvalModel.requestId) : null}
-          escArmed={escArmed}
-          dirs={diffDirs}
-          returnFocusTo={promptInputRef}
-          onDecide={decideCardApproval}
-          onCollapse={collapseAttention}
-          fold={foldFor(approvalFoldKey)}
-        />
-      )}
-      {chatShown && terminalAttention && !commandAttention && !interactiveAttention && <TerminalPromptCard
-        attention={terminalAttention}
-        live={terminalResponseReady}
-        returnFocusTo={promptInputRef}
-        // 走同一个 chooseTerminalOption：它还负责关掉菜单识别窗口、并在模型菜单
-        // 选完后主动刷新模型（`/model` 切换不产生 Stop hook，不刷就一直显示旧值）。
-        onChoose={chooseTerminalOption}
-        onKey={(input) => {
-          void writeAttentionKeys(input)
-            .then(() => setTerminalAttention(null))
-            .catch((error) => setSendError(formatBackendError(error, t.locale)));
-        }}
-        onCollapse={collapseAttention}
-      />}
-      {/* AskUserQuestion 的作答卡（broker 挂起代答）：表单尚未渲染，卡片就是作答面——
-          多选/多问题/自定义输入全部可答，提交后答案经 hook 直达模型。刻意没有「仅收起」：
-          收起等于让 hook 一直干等（与 broker 审批卡同理），出口只有提交与
-          「去终端作答」（交还终端表单）。两视图都渲染（用户要求）：broker 挂起期间终端
-          画面上没有表单，终端视图不渲染卡的话用户对「agent 在等」毫无感知。 */}
-      {structuredQuestions.length > 0 && !terminalAttention && !approval && questionAnswerable && <ApprovalCard
-        returnFocusTo={promptInputRef}
-        fold={foldFor(questionFoldKey)}
-        className="chat-screen-approval"
-        title={cardTitle("question", t)}
-        badge={cardBadge("question", "pending", t)}
-        actions={<>
-          {/* 远程：卡本身就是作答面，直接提交。卡内答不了时放行挂起，终端表单经屏幕识别
-              变成作答卡回到手机上（此前一律「请在桌面端作答」，手机答不了题）。 */}
-          {remoteUi()
-            ? !questionCardRepresentable && (
-              <button type="button" aria-disabled={resolvingApproval || undefined} onClick={() => void sendQuestionToTerminal()}>
-                {t.chat.questionAnswerStepwise}
-              </button>
-            )
-            // 终端视图下卡本身就是作答面，「去终端作答」只在卡内答不了（题面无法表达）
-            // 时保留——按下即放行挂起、终端表单随即出现在眼前，文案换成「在终端作答」。
-            : (chatShown || !questionCardRepresentable) && (
-              <button type="button" aria-disabled={resolvingApproval || undefined} onClick={() => void sendQuestionToTerminal()}>
-                {view === "terminal" ? t.chat.questionAnswerInTerminal : t.chat.goTerminal}
-              </button>
-            )}
-          {/* 结算在途用 aria-disabled（同 broker 审批卡，走查 C-3 的兄弟场景）：提交失败时焦点
-              还在这颗钮上，可以原地重按；处理函数自己挡住在途的重复提交。 */}
-          <button type="button" className="btn-primary" disabled={!answerMap} aria-disabled={resolvingApproval || undefined} onClick={() => void submitQuestionAnswers()}>{t.chat.submitAnswer}</button>
-        </>}
-      >
-        <QuestionPanels
-          mode="answer"
-          items={structuredQuestions}
-          answers={questionAnswers}
-          onSelect={selectQuestionOption}
-          onCustom={setQuestionCustom}
-          onSubmit={() => { if (!resolvingApproval && answerMap) void submitQuestionAnswers(); }}
-        />
-        <span>{answerMap
-          ? t.chat.questionAnswerReady
-          : !questionCardRepresentable
-            ? (remoteUi() ? t.chat.questionNeedsStepwiseRemote : t.chat.questionNeedsTerminal)
-            : t.chat.questionAnswerIncomplete(unansweredCount)}</span>
-      </ApprovalCard>}
-      {/* AskUserQuestion 的同步题面卡（展示形态）：broker 自动放行后从结构化参数渲染，与
-          终端表单同步出现（先于屏幕识别）。可点选排队——作答按键要等识别确认表单在屏
-          （interactiveAttention 接管后此卡退场）；全无选项的纯开放问题没得点，走
-          「去终端作答」。旧 reporter/降级（挂起超时）场景都落在这里。两视图都渲染：
-          卡内点选排队写的按键落进终端表单，用户在终端画面里能直接看到同步效果。 */}
-      {structuredQuestions.length > 0 && !terminalAttention && !questionFormSeen && !approval && !questionAnswerable && questionFoldedInTerminal && (
-        <button
-          type="button"
-          className="chat-attention-collapsed"
-          onClick={() => setQuestionOpenInTerminal(structuredQuestion?.requestId ?? null)}
-        >{t.chat.questionFoldedInTerminal}</button>
-      )}
-      {structuredQuestions.length > 0 && !terminalAttention && !questionFormSeen && !approval && !questionAnswerable && !questionFoldedInTerminal && <ApprovalCard
-        returnFocusTo={promptInputRef}
-        className="chat-screen-approval"
-        title={cardTitle("question", t)}
-        badge={cardBadge("question", "pending", t)}
-        sideActions={<button type="button" className="chat-attention-dismiss is-inline" data-tip={t.chat.attentionDismissTip} onClick={collapseQuestion}>{t.chat.attentionDismiss}</button>}
-        actions={chatShown && !remoteUi() && history?.ptyManaged && <button type="button" className="btn-primary" onClick={() => setView("terminal")}>{t.chat.goTerminal}</button>}
-      >
-        {/* 可点选排队的条件：托管会话（GUI 持有 PTY 才写得进按键）+ 至少一题带选项。
-            排队按问题 keyed：落键前先认屏幕上停的是第几题（题面原文反查，
-            matchFocusedQuestion），只写那一题的排队答案；认不出就一字不写——
-            跨题落错答案比「去终端作答」糟得多。 */}
-        <QuestionPanels
-          items={structuredQuestions}
-          interactive={!!history?.ptyManaged && queueableInCard}
-          queuedAnswers={queuedAnswers}
-          onToggle={toggleQueuedAnswer}
-        />
-        <span>{!history?.ptyManaged
-          ? (remoteUi() ? t.chat.answerOnDesktop : t.chat.questionExternalHint)
-          // 后端屏幕上也认不出表单：照实说，不再一直写「就绪后自动作答」让人干等。
-          : questionFormProbe.missing
-          ? (remoteUi() ? t.chat.questionFormMissingRemote : t.chat.questionFormMissing)
-          : !queueableInCard
-          // 远程没有终端视图:托管会话的终端表单一就绪,屏幕识别的作答卡就会接替本卡出现在
-          // 手机上(卡内有自定义输入),所以这里是「稍候」而不是「回桌面端」。
-          ? (remoteUi() ? t.chat.questionFormPendingRemote : t.chat.questionMultiHint)
-          : queuedLabels.length > 0
-          ? t.chat.queuedAnswerHint(queuedLabels.join("、"))
-          : t.chat.questionFormLoading}</span>
-        {/* 手机上没有终端页：认不出表单时把终端画面和按键摆进卡里，就地作答（同降级审批卡）。 */}
-        {remoteUi() && history?.ptyManaged && questionFormProbe.missing && <RemoteTerminalKeys sessionId={sessionId} />}
-      </ApprovalCard>}
-      {/* 「有 pendingReview 但 GUI 接不了」的降级态：只对 GUI 托管的会话渲染——外部终端
-          会话的提问/审批一律留在终端处理（broker 同口径整段短路，见 pty.rs handle_approval），
-          对着它弹一张只能「打开终端」的卡，和不弹相比只多一次打扰。ptyManaged 用严格
-          === false（与 composerGated 同哲学）：DTO 必填，信号缺失只可能是错配，退回旧路径。 */}
-      {/* terminalFallbackShown 已蕴含 terminalReview 非空；判定搬进 useRequestCards 后类型收窄跟不过来，这里补写一次（渲染结果不变）。 */}
-      {terminalFallbackShown && terminalReview && <ApprovalCard
-        returnFocusTo={promptInputRef}
-        fold={foldFor(fallbackFoldKey)}
-        title={cardTitle(terminalReview, t)}
-        badge={cardBadge(terminalReview, "pending", t)}
-        // 远程没有终端页可去：直接把终端画面和按键摆进卡里（RemoteTerminalKeys），
-        // 此前这里写「请在桌面端作答」，人在手机上等于死路（用户实拍反馈）。
-        actions={remoteUi() ? undefined : <button type="button" onClick={() => setView("terminal")}>{t.chat.goTerminal}</button>}
-      >
-        {remoteUi()
-          ? <><span>{t.chat.remoteKeysHint}</span><RemoteTerminalKeys sessionId={sessionId} /></>
-          : <span>{t.chat.approvalReadingTerminal}</span>}
-      </ApprovalCard>}
-      {/* 收起后的折叠条(7C-2):卡走了但提示还在终端里等着,留一个能原样展开的入口。
-          屏幕不再匹配时 revealTerminalAttention(null) 会把它一并撤掉。提问卡两视图都出，
-          收起/恢复也得两视图都在，否则终端视图收起后没有任何入口。 */}
-      {dismissedAttention && !terminalAttention && (
-        <button
-          type="button"
-          className="chat-attention-collapsed"
-          onClick={() => { setTerminalAttention(dismissedAttention); setDismissedAttention(null); }}
-        >{t.chat.attentionCollapsedRestore}</button>
-      )}
-      {/* 两条折叠条可以同时在场（提示与题面各收起过一次）：文案必须分得开，否则是两个
-          一模一样的药丸叠着，看不出点哪个（复核指出）。 */}
-      {dismissedQuestion && !structuredQuestion && !terminalAttention && (
-        <button
-          type="button"
-          className="chat-attention-collapsed"
-          onClick={() => { setStructuredQuestion(dismissedQuestion); setDismissedQuestion(null); }}
-        >{t.chat.questionCollapsedRestore}</button>
-      )}
+      {/* overlay 里的全部卡片与收起条（含手机分支）：features/requestCards/RequestCards。 */}
+      <RequestCards
+        requestCards={requestCards}
+        cards={cards}
+        channel={channel}
+        drafts={drafts}
+        escArmed={escArmed}
+        sessionId={sessionId}
+        history={history}
+        chatUi={chatUi}
+        chatShown={chatShown}
+        cliView={cliView}
+        view={view}
+        setView={setView}
+        terminalReview={terminalReview}
+        diffDirs={diffDirs}
+        promptInputRef={promptInputRef}
+        setSendError={setSendError}
+        t={t}
+      />
       </div>
       {cliView && remoteUi() && (
         <RemoteCliView
@@ -2510,140 +2353,43 @@ export function ChatWindow() {
               它留下的空占位也去掉了：夹在模型钮与发送钮之间，flex gap 两边各算一次，两钮隔开
               16px 还多（用户实拍「这个间隔很奇怪」）。圆钮靠右改由 CSS 负责（见 .chat-compose-actions）。
               Ctrl+Enter=打断并发送的说明挂在发送圆钮的 data-tip 上(回合在跑且有草稿时)。 */}
-          {/* 触屏没有 Ctrl+Enter:有草稿时主圆钮已是发送,回合还在跑的话停止另给一颗——
-              否则手机上必须先清空输入框才能叫停。桌面有快捷键与空框停止,不渲染。 */}
-          {remoteUi() && canInterrupt && hasDraft && (
-            <button
-              type="button"
-              className="chat-send-button is-stop chat-stop-secondary"
-              aria-label={interrupting ? t.chat.interrupting : t.chat.interruptNow}
-              {...busyProps(interrupting, () => sendInterrupt())}
-            >
-              {interrupting
-                ? <span className="chat-model-spinner" aria-hidden="true" />
-                : <Icon glyph={icStop} size={16} />}
-            </button>
-          )}
-          {/* 主圆钮双身份:回合运行中且输入框是空的 → 它就是停止键(黑圆方块,一按停当前
-              回合)。发出去的消息撤不回,能叫停的只有这个键,它不该藏在草稿或次级按钮后面。
-              一旦开始打字,身份让回「发送」——那时用户要的是把话递进去,停回合走左边的
-              「打断并发送」。sending 只可能发生在有草稿时,与 stopMode 天然互斥。 */}
-          <button
-            type="button"
-            className={"chat-send-button" + (stopMode ? " is-stop" : "")}
-            aria-label={stopMode ? (interrupting ? t.chat.interrupting : t.chat.interruptNow) : sending ? t.chat.sending : t.chat.send}
-            // 回合跑着且已有草稿时,圆钮虽是「发送」,Ctrl+Enter 仍是「打断并发送」——
-            // 这句提示就挂在这里(此前的挂点随「Enter ↵」文字一起删掉后成了孤儿文案)。
-            // 7M-12：触屏上长按会弹这条 tip（G-15 给的长按提示），可它说的是 Ctrl+Enter——
-            // 手机上根本没有这组键。远程不给 tip。
-            data-tip={!stopMode && cardLock.send ? cardLockHint(cardLock, t)
-              : remoteUi() ? undefined : stopMode ? t.chat.interruptNowTip : canInterrupt ? t.chat.interruptAndSendTip : undefined}
-            onClick={() => {
-              if (stopMode) {
-                if (interrupting) return;
-                // 停下回合后这颗钮会变回「发送」，输入框空着它就是禁用的，焦点留在上面会被踢到 body。
-                // 停下来多半是要接着说话：把焦点交给输入框（走查 C-3 同类：在途动作把焦点踢走）。
-                if (!remoteUi()) promptInputRef.current?.focus();
-                sendInterrupt();
-              } else if (!sending) void sendPrompt();
-            }}
-            // 在途（中断中 / 发送中）用 aria-disabled：disabled 会把正聚焦的这颗钮的焦点踢到 body。
-            // 有卡片待处理时发送键先置灰并带提示（同样用 aria-disabled：卡片可能在这颗钮聚焦时出现）；
-            // 点下去不发消息，只把同一句说明摆到提示条上。
-            aria-disabled={(stopMode ? interrupting : sending || cardLock.send) || undefined}
-            disabled={composerDisabled || (!stopMode && !sending && !prompt.trim() && attachments.length === 0)}
-          >
-            {/* sending 不再借停止方块——一个「点不动的停止键」读不出是正在发送,转圈才是。
-                中断在途同理:方块换转圈,直到回合真的停下来。 */}
-            {stopMode
-              ? interrupting
-                ? <span className="chat-model-spinner" aria-hidden="true" />
-                : <Icon glyph={icStop} size={16} />
-              : sending
-                ? <span className="chat-model-spinner" aria-hidden="true" />
-                : <Icon glyph={icArrowUp} size={16} />}
-          </button>
+          {/* 手机上的第二颗停止钮与主圆钮（发送 / 停止双身份）：features/send/SendButtons。 */}
+          <SendButtons
+            send={send}
+            composer={composer}
+            sending={sending}
+            canInterrupt={canInterrupt}
+            hasDraft={hasDraft}
+            stopMode={stopMode}
+            cardLock={cardLock}
+            composerDisabled={composerDisabled}
+            promptInputRef={promptInputRef}
+            t={t}
+          />
         </div>
-        {/* 整条横幅的显隐挂 needsTakeover 而不是 sendError：打字会清掉 sendError（见
-            textarea 的 onChange），但外部进程还活着，接管入口不能跟着一起消失——此前
-            一敲键盘「接管」按钮就没了，needsTakeover 还悬着。错误文本被清掉时回落到
-            接管原因本身。 */}
-        {(sendError || needsTakeover) && !(gateShowsError && !needsTakeover && !terminalMenuOpen) && <div className="chat-send-error">
-          {/* role=alert 只罩文本部分：alert 容器内嵌交互按钮会让读屏把按钮一并当通报
-              内容播报（G-16 同款教训），动作按钮留在容器里但在 alert 外。 */}
-          <span role="alert">{sendError || t.chat.sendNeedsTakeover}</span>
-          {/* 会话确实活在外部终端里：就地给接管入口。此前这里只有一句「请切到终端页接管」，
-              用户得自己跨页找按钮，回来还要重打一遍刚才的消息。 */}
-          {terminalMenuOpen && !terminalAttention && <>
-            {!remoteUi() && <button type="button" className="chat-send-takeover" onClick={() => setView("terminal")}>{t.chat.goTerminal}</button>}
-            {/* 远程看不到终端，「已在终端完成选择」无从谈起：改给直接关掉菜单的出口。 */}
-            {remoteUi() ? <button type="button" className="chat-send-takeover" onClick={cancelTerminalMenu}>{t.chat.closeTerminalMenu}</button>
-            : <button type="button" className="chat-send-takeover" onClick={modelMenu.terminalMenuDone}>{t.chat.terminalMenuCleared}</button>}
-          </>}
-          {/* 残图拦截：这个 Agent 的输入框 Meowo 认不出，没法替用户清（能认出的在发送前已自动清掉，
-              见 withSendGuard）。给看终端画面的出口（手机就地展开画面与按键，此前手机上也给「去终端页」，
-              点了没反应），清完点「已清理」解除拦截。 */}
-          {imageDraftBlocked && <SendErrorExits
-            exit={{ terminal: true }}
-            sessionId={sessionId}
-            onGoTerminal={() => setView("terminal")}
-            dismissLabel={t.chat.imageDraftCleared}
-            onDismiss={() => {
-              composerFiles.clearImageDraftBlock();
-              setSendError("");
-            }}
-            focusComposer={() => promptInputRef.current?.focus()}
-          />}
-          {/* 其余错误：带出路的给出路（重试 / 看终端画面），一律给「收起」——此前大多数错误
-              既没按钮也没关闭钮，只能靠打字清掉（走查 C-4）。key 跟着文案走，换一条错误终端画面收起。 */}
-          {sendError && !imageDraftBlocked && !needsTakeover && !(terminalMenuOpen && !terminalAttention) && !(gateShowsError) && <SendErrorExits
-            key={sendError}
-            exit={sendErrorExit ?? {}}
-            sessionId={sessionId}
-            onGoTerminal={() => setView("terminal")}
-            onDismiss={() => setSendError("")}
-            focusComposer={() => promptInputRef.current?.focus()}
-          />}
-          {needsTakeover && <>
-            {resumePermissionPicker}
-            <button
-              type="button"
-              className="chat-send-takeover"
-              {...busyProps(sending, () => { const retry = retryRef.current; void takeoverAndRetry(() => retry?.()); })}
-            >{t.chat.terminalTakeover}</button>
-          </>}
-        </div>}
-        {/* 终端就绪等待（恢复/接管拉起新 PTY，最长 45s）的进度：只转圈没有下文时
-            用户分不清「还在启动」还是「卡死了」。显示已等秒数，并给「去终端页看」
-            的出口——启动交互（目录信任等）与报错都画在那边。
-            正常启动 5–15 秒，那段时间发送钮的转圈就够了，逢恢复必出一条横幅是噪声（用户
-            实拍「能不能不要显示」）；过了 TERMINAL_WAIT_NOTICE_S 才多半是真卡住，再给出口。
-            需要用户操作的启动交互不等这个阈值，由就绪等待直接转成卡片。 */}
-        {terminalWaitSeconds != null && terminalWaitSeconds >= TERMINAL_WAIT_NOTICE_S && !sendError && <div className="chat-send-error" role="status">
-          <span>{t.chat.terminalWaitingReady(terminalWaitSeconds)}</span>
-          {!remoteUi() && <button type="button" className="chat-send-takeover" onClick={() => setView("terminal")}>{t.chat.goTerminal}</button>}
-          {/* 手机没有终端页：就地展开启动画面与按键（启动卡在信任/登录询问时能当场按掉），
-              此前远程只有一句「可去终端页查看」，是死路。 */}
-          {remoteUi() && <button type="button" className="chat-send-takeover" aria-expanded={remoteKeysOpen} onClick={() => setRemoteKeysOpen((open) => !open)}>{t.chat.remoteOpenKeys}</button>}
-          {remoteUi() && remoteKeysOpen && <RemoteTerminalKeys sessionId={sessionId} />}
-        </div>}
-        {/* 静默探测（问模型清单）期间不出这条等待条：那次交互对用户是不可见的，
-            忙态只体现在模型按钮上。用户主动发的斜杠菜单命令照旧显示。 */}
-        {menuWatching && !modelProbing && !modelPicking && !terminalAttention && <div className="chat-send-error" role="status">
-          <span>{t.chat.slashMenuOpened}</span>
-          {!remoteUi() && <button type="button" className="chat-send-takeover" onClick={() => setView("terminal")}>{t.chat.goTerminal}</button>}
-          <button type="button" className="chat-send-takeover" onClick={cancelTerminalMenu}>{t.chat.slashMenuDismiss}</button>
-        </div>}
-        {/* 题面未知时不提交普通消息，给跳终端/收起两个出口。
-            terminalAttention 出现说明识别成功变成了卡片,此横幅即让位。 */}
-        {softPromptNotice && !terminalAttention && <div className="chat-send-error" role="status">
-          <span>{unrecognizedPromptNotice(t)}</span>
-          {!remoteUi() && <button type="button" className="chat-send-takeover" onClick={() => setView("terminal")}>{t.chat.goTerminal}</button>}
-          {/* 远程的「去终端」：就地展开终端画面与按键（同降级审批卡）。 */}
-          {remoteUi() && <button type="button" className="chat-send-takeover" aria-expanded={remoteKeysOpen} onClick={() => setRemoteKeysOpen((open) => !open)}>{t.chat.remoteOpenKeys}</button>}
-          <button type="button" className="chat-send-takeover" onClick={() => { setSoftPromptNotice(false); setRemoteKeysOpen(false); }}>{t.chat.slashMenuDismiss}</button>
-          {remoteUi() && remoteKeysOpen && <RemoteTerminalKeys sessionId={sessionId} />}
-        </div>}
+        {/* 发送错误条及其出口、终端就绪等待条、菜单识别条、软拦条与手机就地按键：features/send/SendErrorBar。 */}
+        <SendErrorBar
+          sessionId={sessionId}
+          sendError={sendError}
+          sendErrorExit={sendErrorExit}
+          setSendError={setSendError}
+          sending={sending}
+          gateShowsError={gateShowsError}
+          terminalAttention={terminalAttention}
+          terminalMenuOpen={terminalMenuOpen}
+          menuWatching={menuWatching}
+          modelProbing={modelProbing}
+          modelPicking={modelPicking}
+          io={io}
+          send={send}
+          modelMenu={modelMenu}
+          composerFiles={composerFiles}
+          remoteKeys={remoteKeys}
+          resumePermissionPicker={resumePermissionPicker}
+          setView={setView}
+          promptInputRef={promptInputRef}
+          t={t}
+        />
         {subagentStuck?.sid === sessionId && <SubagentViewNotice name={subagentStuck.name} busy={sending} onBack={() => void retryLeaveSubagentView()} />}
         {nativeDraft.moved && <div className="chat-send-error" role="status">
           <span>{t.chat.nativeDraftMoved}</span>

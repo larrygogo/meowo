@@ -2,7 +2,7 @@
 // 终端兜底卡与折叠、审批卡的数字键/Esc、排队答案的落键。
 // 在 ChatWindow 原来那段代码的位置调用，effect（含 keydown 的 layout effect）注册先后不变。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import { refreshSessionModel, writeManagedTerminal, type ChatHistory, type ChatUi } from "../../api";
+import { refreshSessionModel, type ChatHistory, type ChatUi } from "../../api";
 import { hasEscLayers } from "../../escLayers";
 import type { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
@@ -18,7 +18,7 @@ import { asTerminalRuntimeRequest, runtimeRequestBrokerLive, runtimeRequestTermi
 import { clickOptionInTerminal } from "../../views/chat/terminalPointer";
 import { typeAnswerIntoTerminal } from "../../views/chat/terminalTypedAnswer";
 import { useQuestionFormProbe } from "../../views/chat/useQuestionFormProbe";
-import type { SetSendError } from "../terminalIo/useTerminalIo";
+import type { SetSendError, TerminalIo } from "../terminalIo/useTerminalIo";
 import type { CardLifecycle } from "./useCardLifecycle";
 import type { CardChannel, QuestionDrafts, RequestCardState } from "./useRequestCardState";
 
@@ -37,6 +37,8 @@ export type RequestCardsDeps = {
   terminalReview: string | null;
   isCurrentOperation: () => boolean;
   setSendError: SetSendError;
+  /** 写原始按键（useTerminalIo 的 writeKeys：直写，不拉起终端、不等就绪）。 */
+  writeKeys: TerminalIo["writeKeys"];
   mountedRef: MutableRefObject<boolean>;
   lastScreenRef: MutableRefObject<string>;
   attentionGrammarRef: MutableRefObject<AttentionGrammar>;
@@ -52,9 +54,11 @@ export type RequestCardsDeps = {
   denyViaEsc: (deny: () => void) => void;
 };
 
+export type RequestCards = ReturnType<typeof useRequestCards>;
+
 export function useRequestCards({
   sessionId, t, history, provider, chatUi, chatShown, view, setView, settingsOpen, terminalReview,
-  isCurrentOperation, setSendError, mountedRef, lastScreenRef, attentionGrammarRef,
+  isCurrentOperation, setSendError, writeKeys, mountedRef, lastScreenRef, attentionGrammarRef,
   setMenuWatchUntil, terminalMenuOpenRef, terminalMenuSeenRef, setTerminalMenuOpen,
   cards, channel, drafts, life, denyViaEsc,
 }: RequestCardsDeps) {
@@ -353,7 +357,7 @@ export function useRequestCards({
           return "gone";
         }
       }
-      await writeManagedTerminal(target, input);
+      await writeKeys(target, input);
       return true;
     };
     const next = attentionKeysQueue.current.then(run, run);
@@ -539,7 +543,7 @@ export function useRequestCards({
       for (const write of writes) {
         if (!mountedRef.current) return;
         try {
-          await writeManagedTerminal(sessionId, write.input);
+          await writeKeys(sessionId, write.input);
         } catch (error) {
           setSendError(formatBackendError(error, t.locale));
           return;

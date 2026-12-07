@@ -47,6 +47,8 @@ vi.mock("../../views/chat/useApprovalChannel", () => ({
 const { useRequestCardState, useCardChannel, useQuestionDrafts } = await import("./useRequestCardState");
 const { useCardLifecycle, useApprovalEscConfirm } = await import("./useCardLifecycle");
 const { useRequestCards } = await import("./useRequestCards");
+// 走真实的薄口：它内部调的是上面 mock 掉的 api.writeManagedTerminal，断言照旧看那里。
+const { writeTerminalKeys } = await import("../terminalIo/useTerminalIo");
 
 let nextSid = 900;
 
@@ -82,7 +84,7 @@ function harness(sessionId: number) {
       sessionId, t: zh, history, provider: "claude", chatUi: null, chatShown: true, view: "chat", setView: vi.fn(),
       settingsOpen: false,
       terminalReview: history?.pendingReview && history.pendingReview !== "gate" ? history.pendingReview : null,
-      isCurrentOperation: () => true, setSendError, mountedRef: useRef(true), lastScreenRef: useRef(""),
+      isCurrentOperation: () => true, setSendError, writeKeys: writeTerminalKeys, mountedRef: useRef(true), lastScreenRef: useRef(""),
       attentionGrammarRef: useRef({} as never), setMenuWatchUntil: vi.fn(),
       terminalMenuOpenRef, terminalMenuSeenRef, setTerminalMenuOpen,
       cards, channel, drafts, life, denyViaEsc: esc.denyViaEsc,

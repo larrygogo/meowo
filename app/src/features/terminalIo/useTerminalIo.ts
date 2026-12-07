@@ -4,10 +4,11 @@
 // - ensureWritableTerminal：没有可写的托管终端就地拉起、等就绪，外部进程活着时给接管入口；
 // - takeoverAndRetry：确认后结束外部进程、在 Meowo 的 PTY 里恢复，再重放被拒的动作；
 // - 终端就绪等待的已等秒数、接管卡（needsTakeover）与重放动作（retryRef）；
-// - 已挂载的 ManagedTerminal 暴露的重启复位（rearm）与网格读取（grid）两个口。
+// - 已挂载的 ManagedTerminal 暴露的重启复位（rearm）与网格读取（grid）两个口；
+// - writeKeys：只写原始按键的薄口（卡片作答用），不拉起、不等就绪。
 // 没有 effect：在 ChatWindow 里的调用位置不影响任何 effect 的先后。
 import { useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import { agentChatUi, managedTerminalSnapshot, startManagedTerminal, takeoverManagedTerminal, type ChatHistory, type ChatUi } from "../../api";
+import { agentChatUi, managedTerminalSnapshot, startManagedTerminal, takeoverManagedTerminal, writeManagedTerminal, type ChatHistory, type ChatUi } from "../../api";
 import { appConfirm } from "../../confirm";
 import type { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
@@ -54,6 +55,11 @@ export type TerminalIoDeps = {
 };
 
 export type TerminalIo = ReturnType<typeof useTerminalIo>;
+
+/// 只往托管终端写原始按键：就是 api 的 writeManagedTerminal 直写，不拉起终端、不等就绪、不收建议回复。
+/// 卡片作答（审批数字键、提问选项、排队答案落键）一直是这样写的：卡片出现时终端必然在跑，
+/// 若改走 ensureWritableTerminal，答卡会去拉起终端，反而是行为变化。放在这里只为统一写终端的入口。
+export const writeTerminalKeys = (sessionId: number, data: string): Promise<void> => writeManagedTerminal(sessionId, data);
 
 export function useTerminalIo({
   scope, sessionId, t, history, chatUi, provider, cwd, resumeOptions, attentionGrammar, externalRunning,
@@ -243,5 +249,6 @@ export function useTerminalIo({
     resumedAtRef,
     ensureWritableTerminal,
     takeoverAndRetry,
+    writeKeys: writeTerminalKeys,
   };
 }

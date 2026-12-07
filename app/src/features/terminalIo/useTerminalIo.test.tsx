@@ -12,6 +12,7 @@ const api = vi.hoisted(() => ({
   managedTerminalSnapshot: vi.fn(),
   startManagedTerminal: vi.fn(),
   takeoverManagedTerminal: vi.fn(),
+  writeManagedTerminal: vi.fn(),
 }));
 vi.mock("../../api", async (importActual) => ({ ...(await importActual<typeof import("../../api")>()), ...api }));
 const confirm = vi.hoisted(() => ({ appConfirm: vi.fn() }));
@@ -175,6 +176,20 @@ describe("takeoverAndRetry", () => {
 });
 
 describe("写入与报错", () => {
+  it("writeKeys 只直写原始按键：不探活、不拉起、不等就绪、不收建议回复，写失败原样抛给调用方", async () => {
+    api.writeManagedTerminal.mockResolvedValue(undefined);
+    const { result, deps } = setup();
+    await result.current.io.writeKeys(5, "1");
+    expect(api.writeManagedTerminal).toHaveBeenCalledWith(5, "1");
+    expect(api.managedTerminalSnapshot).not.toHaveBeenCalled();
+    expect(api.startManagedTerminal).not.toHaveBeenCalled();
+    expect(submit.waitForTerminalReady).not.toHaveBeenCalled();
+    expect(deps.dismissSuggestion).not.toHaveBeenCalled();
+    api.writeManagedTerminal.mockRejectedValueOnce(new Error("pty gone"));
+    await expect(result.current.io.writeKeys(5, "\x1b")).rejects.toThrow("pty gone");
+    expect(deps.setSendError).not.toHaveBeenCalled();
+  });
+
   it("submitToTerminal 真写之前收掉建议回复", async () => {
     const { result, deps } = setup();
     await result.current.io.submitToTerminal(5, "hi");
