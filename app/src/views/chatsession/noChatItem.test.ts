@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import chatWindowSource from "../ChatWindow.tsx?raw";
+// 会话菜单的导出已随标题栏会话操作搬到 features/sessionActions（ChatWindow 调它），外壳的检查把两处合起来看。
+import sessionTitleActionsSource from "../../features/sessionActions/useSessionTitleActions.ts?raw";
 
 // 对话会话直接读日志条目，不经 ChatItem（第四期：时间线；第五期：页面级功能、外壳、手机页）。源码里再出现就是退回去了。
 // redteam-f6-1 问题 2 指出旧扫描能被绕过：只扫 rows/、turns/ 两层、剥注释的正则会吃掉含 // 的字符串后半行、
@@ -84,7 +86,7 @@ describe("对话会话不经 ChatItem", () => {
   });
 
   it("外壳：不再把日志换成 ChatItem，手机轮询对日志会话不写外壳的时间线", () => {
-    const code = codeLines(chatWindowSource).join("\n");
+    const code = codeLines(`${chatWindowSource}\n${sessionTitleActionsSource}`).join("\n");
     expect(code).not.toMatch(/\bjournalToChatItems\b/);
     expect(code).toMatch(/const journalOwned = next\.journal;/);
     // 预取快照对日志会话也不记 ChatItem。

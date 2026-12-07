@@ -14,7 +14,9 @@ describe("新起终端的初始尺寸", () => {
   });
   // 走查输入 B12：分叉曾写死 100×30。对话窗里起终端的尺寸只从 launchGrid 来，不再出现写死的数字。
   it("对话窗不写死终端尺寸", () => {
-    const source = readFileSync(resolve(__dirname, "../ChatWindow.tsx"), "utf8");
+    // 分叉已随标题栏会话操作搬到 features/sessionActions/useSessionTitleActions（ChatWindow 调它），两处合起来查。
+    const source = readFileSync(resolve(__dirname, "../ChatWindow.tsx"), "utf8")
+      + readFileSync(resolve(__dirname, "../../features/sessionActions/useSessionTitleActions.ts"), "utf8");
     expect(source).not.toMatch(/cols: 100|, 100, 30\)/);
     expect(source.match(/launchGrid\(terminalGridRef\.current\)/g)?.length).toBe(4);
   });
