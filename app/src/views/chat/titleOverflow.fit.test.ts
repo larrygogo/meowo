@@ -1,6 +1,6 @@
 // 标题栏按实测宽度收进 ⋯（验收 #24，做空审查 p24/p24c：写死门限在开面板、缩放 124%/150% 时出界）。
 import { describe, expect, it } from "vitest";
-import { fitTitleBar, planTitleBar, sameOverflow, TITLE_COMPACT_ORDER, TITLE_OVERFLOW_ORDER, type TitleBarLayout, type TitleBarPlanLayout, type TitleOverflowKey } from "./titleOverflow";
+import { fitTitleBar, planTitleBar, sameOverflow, TITLE_COMPACT_ORDER, TITLE_OVERFLOW_ORDER, type TitleBarLayout, type TitleBarPlanLayout, type TitleOverflowKey } from "../../features/titleBar/titleOverflow";
 
 const items = (w: Partial<Record<TitleOverflowKey, number>> = {}) =>
   (["archive", "open", "git", "pr", "terminal", "info"] as const).map((key) => ({ key, width: w[key] ?? 28 }));
