@@ -2128,24 +2128,22 @@ body.remote-ui .chat-annotator-notes input { height: 40px; font-size: 16px; }
    图标 20px（Icon 的尺寸写在行内 style 里、线宽按它反算，CSS 改不动，所以在组件里按 remoteUi() 传 20），
    按钮本身就是 44px 的透明方块，不加底色（36px 实心圆钮在每个组头重复两次太重，比过三版：
    agents/r2/variants）。只管手机列表页（.remote-session-list），桌面和 iPad 侧栏不动。 */
-/* 「工作区」「会话」小节标题：一行 44 高，标题和箭头跟着放大一档；右侧的全部折叠 / 筛选做成 44×44 并排，
-   热区就是按钮本身（原来 24px 钮各自外扩，两钮互抢 27/81）。
-   右侧图标排成两条竖线（2026-12-07 用户：「没对齐」）：右列对卡片里的 ⋯（中心离屏幕右缘 37），左列再往左 44。
-   页面标题旁、小节标题、工作区组头三处都按这两条线摆；左边小节箭头对下面的文件夹图标和状态点（中心 39）。 */
-body.remote-ui .remote-session-list .chat-sidebar-list-section { min-height: 44px; gap: 0; margin-right: -4px; }
-body.remote-ui .remote-session-list .chat-sidebar-section-label { min-height: 44px; }
-body.remote-ui .remote-session-list .chat-sidebar-section-title { font-size: 14px; }
-body.remote-ui .remote-session-list .chat-sidebar-list-section :is(.chat-sidebar-section-btn, .chat-sidebar-filter) { width: 44px; height: 44px; }
-body.remote-ui .remote-session-list .chat-sidebar-list-section :is(.chat-sidebar-section-btn, .chat-sidebar-filter)::after { inset: 0; }
-/* 工作区组头的「新建会话 / 全部标记完成」：桌面是悬停才出，手机没有悬停，只有手指碰过组头后才冒出来（iOS 的
-   :hover 残留），用户根本不知道有。手机上常驻；按钮 44×44、图标 20，组名给两颗按钮让出位置。 */
+/* 「工作区」「会话」小节标题：照 iOS「提醒事项」的分节标题——粗体 20、文字色，箭头跟在标题后面；整行就是收起整节的按钮，
+   一行 44 高。每节右侧原来还有一套「全部折叠 / 筛选」，和页面标题旁那一套重复，一屏同样的图标出现三次，手机上不出
+   （2026-12-07 用户：「感觉还是很丑」；比过三版：agents/r3）。左缘对齐下面组头的文件夹图标。 */
+body.remote-ui .remote-session-list .chat-sidebar-list-section { min-height: 44px; margin-top: 12px; padding-left: 16px; }
+body.remote-ui .remote-session-list .chat-sidebar-list-section :is(.chat-sidebar-section-btn, .dd) { display: none; }
+body.remote-ui .remote-session-list .chat-sidebar-section-label { min-height: 44px; gap: 6px; }
+body.remote-ui .remote-session-list .chat-sidebar-section-title { order: 1; font-size: 20px; font-weight: var(--fw-bold); color: var(--cc-text); }
+body.remote-ui .remote-session-list .chat-sidebar-section-chev { order: 2; margin-left: 0; }
+body.remote-ui .remote-session-list .chat-sidebar-list-section .chat-sidebar-section-label > .chat-sidebar-dot { order: 3; }
+/* 工作区组头右侧只有一个常驻的 ⋯（WorkspaceHeader 在触屏上渲染），44×44，对齐卡片里的 ⋯ 那一列（中心离右缘 37）。 */
 body.remote-ui .remote-session-list .chat-workspace-actions { opacity: 1; pointer-events: auto; gap: 0; right: -1px; }
+/* 页面标题旁的「全部折叠 / 筛选」同样落在这两条竖线上（右列 = 卡片 ⋯，左列再往左 44）。 */
 body.remote-ui .remote-session-list-actions { margin-right: -1px; }
-body.remote-ui .remote-session-list .chat-sidebar-section-chev { margin-left: 3px; }
-body.remote-ui .remote-session-list .chat-workspace-action { width: 44px; height: 44px; color: var(--cc-text-dim); }
-body.remote-ui .remote-session-list .chat-workspace-action::after { inset: 0; }
-body.remote-ui .remote-session-list .chat-workspace-head.has-actions > .chat-sidebar-group-head { padding-right: 96px; }
-body.remote-ui .remote-session-list .chat-workspace-head.has-actions:has(.chat-workspace-actions > :only-child) > .chat-sidebar-group-head { padding-right: 52px; }
+body.remote-ui :is(.remote-session-list, .chat-sidebar) .chat-workspace-actions .chat-sidebar-item-menu { position: static; width: 44px; height: 44px; background: transparent; color: var(--cc-text-dim); opacity: 1; visibility: visible; }
+body.remote-ui :is(.remote-session-list, .chat-sidebar) .chat-workspace-actions .chat-sidebar-item-menu::after { inset: 0; }
+body.remote-ui .remote-session-list .chat-workspace-head.has-actions > .chat-sidebar-group-head { padding-right: 52px; }
 /* 「工作区」页签：顶上「新建工作区…」一行 32 高补到 44（每行右侧 ⋯ 的 20px 图标在 WorkspaceDirectory 里传）。 */
 body.remote-ui .remote-session-list .chat-ws-add { min-height: 44px; }
 /* 「工作区」页签和「进行中」页签用同两条竖线：左侧图标中心 39、右侧 ⋯ 中心 338（离右缘 37），切页签时图标不左右跳。 */
@@ -2153,16 +2151,13 @@ body.remote-ui .remote-session-list :is(.chat-ws-add, .chat-ws-dir) { padding-le
 body.remote-ui .remote-session-list .chat-ws-dir-act { right: 11px; }
 
 /* iPad 横屏侧栏（同一份会话列表，挂在 .chat-sidebar 里，不在 .remote-session-list 里）：也是触屏，按同一做法——
-   小节标题的两颗钮 44×44、组头「新建会话 / 全部完成」常驻且 44×44（原来 20px 两颗贴着，只在碰过组头后出现），
+   小节标题的两颗钮 44×44、组头右侧常驻一个 44×44 的 ⋯（原来 20px 的 + 和 ✓ 两颗贴着，只在碰过组头后出现），
    右列对齐会话行的 ⋯（2026-12-07 用户：「没对齐」，iPad 侧栏筛选钮和 ⋯ 差 8px）。 */
 body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-sidebar-list-section { min-height: 44px; gap: 0; margin-right: -5px; }
 body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-sidebar-list-section :is(.chat-sidebar-section-btn, .chat-sidebar-filter) { width: 44px; height: 44px; }
 body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-sidebar-list-section :is(.chat-sidebar-section-btn, .chat-sidebar-filter)::after { inset: 0; }
 body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-actions { opacity: 1; pointer-events: auto; gap: 0; }
-body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-action { width: 44px; height: 44px; color: var(--cc-text-dim); }
-body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-action::after { inset: 0; }
-body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-head.has-actions > .chat-sidebar-group-head { padding-right: 92px; }
-body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-head.has-actions:has(.chat-workspace-actions > :only-child) > .chat-sidebar-group-head { padding-right: 48px; }
+body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-head.has-actions > .chat-sidebar-group-head { padding-right: 48px; }
 /* 右列离侧栏右缘留 6：侧栏右缘 6px 是拖动调宽条，44 的按钮压上去会被它吃掉 6（量测 38×44）。会话行的 ⋯ 一起左移 6。 */
 body.remote-ui .chat-sidebar:not(.remote-session-list *) > .chat-sidebar-section { padding-right: 6px; gap: 0; }
 body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-sidebar-act .chat-sidebar-item-menu { margin-right: 0; }

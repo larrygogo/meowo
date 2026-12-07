@@ -6,7 +6,7 @@ import { remoteUi } from "../../remoteMode";
 import { useWorkspaceMenu } from "./WorkspaceDirectory";
 import { useWorkspaces, workspaceOf } from "../../workspaces";
 import { Icon } from "../../icons/Icon";
-import { icCircleCheck, icFolder, icPin, icPlus } from "../../icons/glyphs";
+import { icCircleCheck, icFolder, icMore, icPin, icPlus } from "../../icons/glyphs";
 
 /// 工作区分组头（对照 Kimi 的 WorkspaceHome）：工作区名 + 主目录 +
 /// 操作入口（打开目录、新建会话）。
@@ -42,8 +42,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, label, atten
   // 右键组头出工作区菜单（对照 Kimi 分组头的 onContextmenu），与工作空间页签同一个菜单。
   const menu = useWorkspaceMenu(cwd, onFilter ?? null, null, { pinned }, onMarkAllDone ?? null);
   const hasActions = !trailing && !!cwd;
-  // 手机上组头按钮常驻、做到 44×44（mobile.css），图标跟着放到 20：12px 在手机上看不出能点（2026-12-07 用户真机截图）。
-  const actionIcon = remoteUi() ? 20 : 12;
+  const touch = remoteUi();
   return (
     <div className={"chat-workspace-head" + (menu.open ? " is-menu-open" : "") + (hasActions ? " has-actions" : "")} onContextMenu={menu.onContextMenu}>
       <button type="button" className="chat-sidebar-group-head" aria-expanded={!folded} data-tip={tip} onClick={onToggle}>
@@ -55,7 +54,11 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, label, atten
       </button>
       {hasActions && (
         <span className="chat-workspace-actions">
-          {!remoteUi() && !virtual && (
+          {/* 触屏（手机、iPad 远程端）没有悬停：组头右侧只放一个常驻的 ⋯，点开就是右键菜单那一份
+              （在这里新建会话、全部标记完成、固定、编辑、隐藏）。原来并排的 + 和 ✓ 跟小节标题的折叠、筛选
+              叠在一起，右边一竖排全是没字的小图标（2026-12-07 用户：「感觉还是很丑」）。 */}
+          {touch ? menu.render(<Icon glyph={icMore} size={20} />) : (<>
+          {!virtual && (
             <button
               type="button"
               className="chat-workspace-action"
@@ -79,7 +82,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, label, atten
               void openNewSessionWindow({ cwd }).catch(() => {});
             }}
           >
-            <Icon glyph={icPlus} size={actionIcon} />
+            <Icon glyph={icPlus} size={12} />
           </button>
           {/* 悬停直接给，不只藏在右键菜单里：用户要清掉一串旧目录，右键找不到（2026-12-06）。 */}
           {onMarkAllDone && (
@@ -93,13 +96,14 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ cwd, label, atten
                 onMarkAllDone();
               }}
             >
-              <Icon glyph={icCircleCheck} size={actionIcon} />
+              <Icon glyph={icCircleCheck} size={12} />
             </button>
           )}
+          </>)}
         </span>
       )}
       {trailing}
-      {menu.render(null)}
+      {!(touch && hasActions) && menu.render(null)}
     </div>
   );
 });
