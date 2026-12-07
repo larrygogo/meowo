@@ -4683,7 +4683,9 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
    比「会话」矮 7px，字高出 3.5px，来回切页签时小标题上下跳（qa-side-ws：字的 y 169.5 对 166）。 */
 /* 会话列表里「工作区 / 会话」两节的小标题（2026-12-06 用户：默认分成两组）。 */
 /* 右内边距按图标墨迹量：节标题右侧按钮（24px 框、14px 图标）的墨迹右缘与目录行悬停按钮（20px 框、12px 图标）同落在 224（宽 240 时）。 */
-.chat-sidebar-list-section { display: flex; align-items: center; gap: 2px; padding: var(--sp-6) calc(var(--sp-4) - 1px) 0 var(--sp-10); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); user-select: none; }
+/* 列表是会滚动的纵向 flex：内容超出时子项默认会被压扁。分节标题设了 min-height（手机 44px）就会被压到那个值，
+   折叠后内容不超出又弹回原高，标题跟着上下跳几像素；不让它参与压缩。 */
+.chat-sidebar-list-section { flex-shrink: 0; display: flex; align-items: center; gap: 2px; padding: var(--sp-6) calc(var(--sp-4) - 1px) 0 var(--sp-10); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); user-select: none; }
 .chat-sidebar-section-label { display: flex; align-items: center; min-height: var(--btn-h-sm); flex: 1; min-width: 0; color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); user-select: none; }
 /* 分节标题照 Orca：标题区整块是收起整节的按钮（盖在下面、透明），箭头常驻在标题左边、收起转向右，悬停只亮箭头那一格。
    对齐（量过）：箭头中心与下面的文件夹图标、会话状态点同在 24，标题文字与目录名、会话名同起于 38。 */
