@@ -1,15 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type SetStateAction, useLayoutEffect } from "react";
 import { FEEDBACK_MS } from "../hooks/useFlash";
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 // 文件拖入走 Tauri 的 drag-drop 事件(webview 原生 drop 被拦截,DOM 拿不到 File;
 // Tauri 事件反而直接给**源路径**,附件协议正好只要路径)。
 import { listen } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
 import { folderName, pathKey, unquotePath } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
 import { appConfirm } from "../confirm";
-import { continueInChat, continueInOrigin, continueInTerminal, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, dismissInteractiveQuestion, getChatHistory, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, savePastedAttachment, sessionLaunchSelections, historyTone, historyTurnTone, startManagedTerminal, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
+import { continueInChat, continueInOrigin, continueInTerminal, agentChatUi, attachBackgroundSession, sendBackgroundPrompt, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, clipboardRestore, clipboardSetImage, dismissInteractiveQuestion, getChatHistory, getSessionLineage, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, sessionLaunchSelections, historyTone, historyTurnTone, startManagedTerminal, takeoverManagedTerminal, writeManagedTerminal, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type LiveSession, type ModelPreset, type PendingApproval, type RuntimeRequest } from "../api";
 import { hasEscLayers } from "../escLayers";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useVisibleInterval } from "../hooks/useVisibleInterval";
@@ -24,7 +22,6 @@ import { controlAvailability, effortEntry, modeButtonMechanism, savesDefaultHint
 import { imeComposing } from "../ime";
 import { isHandoffInjectedPrompt, sameHistoryMeta } from "./chat/historyMeta";
 import { rememberViewPref, storedViewPref } from "./chat/viewPref";
-import { pickFilesViaInput } from "./chat/pickFiles";
 import { formatBackendError } from "../i18n/errors";
 import { useShowWhenReady } from "../useShowWhenReady";
 import { reduceChatEvents } from "../chat/reducer";
@@ -51,9 +48,8 @@ import { useModelPresets } from "./chat/useModelPresets";
 import { useModelControls } from "./chat/useModelControls";
 import { ContextMeter } from "./chat/ContextMeter";
 import { ChatStatusBar } from "./chat/ChatStatusBar";
-import { ImageRef, splitUserText } from "./chat/Message";
+import { splitUserText } from "./chat/Message";
 import { parseUserText } from "./chat/localCommand";
-import { promptRecallText } from "./chat/promptRecall";
 import { ChatActionsContext, type ChatActions } from "./chat/chatActions";
 import { rejectedUndoTarget } from "./chat/rejectedRecovery";
 import { anchorFrom, echoItemId, freshAnchor, EchoActionsContext, EchoPhaseContext, outgoingStore, useOutgoingPrompts, type PromptAck } from "./chat/outgoingPrompts";
@@ -83,7 +79,7 @@ import { ModelMenu, effortLabel } from "./chat/ModelMenu";
 import { mustDefer, requestRestarts, useSessionSettings, type TerminalAction } from "./chat/useSessionSettings";
 import { launchChoiceName, launchChoiceSub, modeChoiceViews, screenShowsAny } from "./chat/modeChoices";
 import { QuestionPanels } from "./chat/QuestionPanels";
-import { appendQuote, QuoteSelection } from "./chat/QuoteSelection";
+import { QuoteSelection } from "./chat/QuoteSelection";
 import { RemoteTerminalKeys } from "./chat/RemoteTerminalKeys";
 import { RemoteCliView } from "./chat/RemoteCliView";
 import { forgetHistory, peekSessionMeta, prefetchPending, recallHistory, rememberHistory, takePrefetch, trackPrefetch } from "./chat/historyCache";
@@ -99,19 +95,21 @@ import { isBackgroundShell, isSubagentDelegation } from "./chat/shared";
 import { Transcript, type TranscriptAgent } from "./chat/Transcript";
 import { turnActivityOf } from "./chat/toolState";
 import { sessionCapabilities } from "./session/capabilities";
-import { ChatSessionPage, type ChatPageDraft } from "./chatsession/ChatSessionPage";
+import { ChatSessionPage } from "./chatsession/ChatSessionPage";
 import type { JournalItem } from "../generated/contracts/JournalItem";
 import { UserMessageNav } from "./chat/UserMessageNav";
 import { TranscriptSearch } from "./chat/TranscriptSearch";
-import { formatReviewComments } from "./chat/diffComments";
 import { useSidePanelHost } from "../features/sidePanel/useSidePanelHost";
+import { useComposerDraft, useComposerHeight } from "../features/composer/useComposerDraft";
+import { terminalDropText, useAttachmentDrop, useComposerAttachments } from "../features/composer/useComposerAttachments";
+import { chatPageDraftOf } from "../features/composer/chatPageDraft";
+import { ComposerAttachmentStrip } from "../features/composer/ComposerAttachmentStrip";
 import { SidePanelHost } from "../features/sidePanel/SidePanelHost";
 import { changedFileCount } from "./chat/gitDiff";
 import { RevealChangeContext, RevealFileContext } from "./chat/panelReveal";
 import { useGuardedWindowClose } from "./chat/windowClose";
 import { ImageAnnotator } from "./chat/ImageAnnotator";
 import { ImageReplyContext } from "./chat/imageReply";
-import { prepareUploadQueued, UploadPrepareError } from "./chat/prepareUpload";
 import { ChatCwdContext } from "./chat/ToolActivity";
 import { ChatSessionContext } from "./chat/remoteImageGate";
 import { WelcomePanel, type WelcomeInfo } from "./chat/WelcomePanel";
@@ -147,7 +145,7 @@ import { AddMenu } from "./chat/AddMenu";
 import { focusAfterRemoval } from "./chat/focusAfterRemoval";
 import { SendErrorExits, type SendErrorExit } from "./chat/SendErrorExits";
 import { fitPanes, surfaceGutter, useElementWidth } from "./chat/paneLayout";
-import { attachmentOf, base64OfBuffer, formatBytes, loadStoredDrafts, promptWithAttachments, saveStoredDraft, type Attachment } from "./chat/drafts";
+import { promptWithAttachments, type Attachment } from "./chat/drafts";
 import { appendTerminalText, modeFromScreen, terminalAttention as detectTerminalAttention, visibleTerminalText, type AttentionGrammar, type TerminalAttention, type TerminalAttentionOption } from "../terminalAttention";
 import { Dropdown, useMenuPopup } from "./menu";
 // 恢复时的权限改选需要 agent 的启动选项声明表（与新建会话面板同源）。
@@ -158,8 +156,8 @@ import appLogoUrl from "../../src-tauri/icons/64x64.png";
 import { Icon } from "../icons/Icon";
 import { modeIconGlyph, modeIconName, permissionTierGlyph } from "./chat/modeIcon";
 import { ChatTextZoom } from "./chat/ChatTextZoom";
-import { icArrowLeftRight, icArrowUp, icChevronLeft, icClock, icCollapse, icExpand, icFile, icMessage, icShield, icSidebarLeft, icSparkles, icStop, icUndo } from "../icons/glyphs.chat";
-import { icAlert, icCheck, icChevronDown, icClose, icPencil, icRefreshCw } from "../icons/glyphs";
+import { icArrowLeftRight, icArrowUp, icChevronLeft, icClock, icCollapse, icExpand, icMessage, icShield, icSidebarLeft, icSparkles, icStop, icUndo } from "../icons/glyphs.chat";
+import { icAlert, icCheck, icChevronDown, icClose, icRefreshCw } from "../icons/glyphs";
 
 
 /// 对话页意外退出说明附几行终端输出：够看出报错，不把输入框上方铺满。
@@ -376,7 +374,6 @@ export function ChatWindow() {
     const timer = window.setTimeout(() => setStartingSlow(true), 8_000);
     return () => window.clearTimeout(timer);
   }, [sessionId]);
-  const [prompt, setPrompt] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendErrorText] = useState("");
   // 错误条上的出路（重试 / 看终端画面，见 chat/SendErrorExits）。和错误文案一起写、一起清：
@@ -482,11 +479,6 @@ export function ChatWindow() {
   // 收起的题面卡（同上，见 collapseQuestion）。类型与 structuredQuestion 同源。
   const [dismissedQuestion, setDismissedQuestion] = useState<RuntimeRequest | null>(null);
   const [questionCustomText, setQuestionCustomText] = useState("");
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
-  // 附件超上限被截断时给用户的可见提示（此前 .slice(0, 12) 静默丢弃）。
-  const [attachmentNotice, setAttachmentNotice] = useState("");
-  const promptRef = useRef(prompt);
-  const attachmentsRef = useRef(attachments);
   const viewRef = useRef(view);
   const promptInputRef = useRef<HTMLTextAreaElement>(null);
   // 终端视图一旦显示过就常驻树上（隐藏而非卸载），避免来回切 tab 反复 dispose/new Terminal。
@@ -591,29 +583,12 @@ export function ChatWindow() {
       && JSON.stringify(current.options) === JSON.stringify(attention.options)
       ? current : attention);
   }, []);
-  // 惰性初始化:从 localStorage 灌入历史草稿(useRef 的参数每次渲染都会求值,不能直接放)。
-  const [initialDrafts] = useState(loadStoredDrafts);
-  const draftsRef = useRef(initialDrafts);
-  // 挂载恢复当前会话草稿(resetTo 只覆盖切换路径,首开窗口这条要单独走)。
-  useEffect(() => {
-    const draft = draftsRef.current.get(sessionId);
-    if (draft && (draft.prompt || draft.attachments.length > 0)) {
-      setPrompt(draft.prompt);
-      setAttachments(draft.attachments);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅首帧恢复一次
-  }, []);
-  // 草稿落盘:400ms 防抖合并连续击键;空草稿删条目(发送成功清空输入框即自动清理)。
-  // 每会话一个 key,只写/删自己这条——多窗并存互不覆盖,无读-改-写竞态。
-  useEffect(() => {
-    if (sessionId <= 0) return;
-    const timer = window.setTimeout(() => saveStoredDraft(sessionId, prompt, attachments), 400);
-    return () => window.clearTimeout(timer);
-  }, [sessionId, prompt, attachments]);
+  // 输入框草稿（正文、附件、按会话的草稿表与落盘、各种插入、↑ 召回）：features/composer/useComposerDraft。
+  // 草稿的挂载恢复与落盘两个 effect 就在这里注册（同原来的位置）。
+  const composer = useComposerDraft({ sessionId, items, mention: chatUi?.attachment_mention ?? false, t, promptInputRef });
+  const { prompt, setPrompt, promptRef, attachments, setAttachments, attachmentsRef } = composer;
   // submitToTerminal 回车前复核用的实时镜像:闭包里读 state 会拿到过期值。
   const terminalAttentionRef = useRef<TerminalAttention | null>(null);
-  promptRef.current = prompt;
-  attachmentsRef.current = attachments;
   viewRef.current = view;
   terminalAttentionRef.current = terminalAttention;
   if (view === "terminal") terminalEverShownRef.current = true;
@@ -625,7 +600,6 @@ export function ChatWindow() {
   const sendLockRef = useRef<symbol | null>(null);
   const interruptLockRef = useRef<symbol | null>(null);
   const partialImageDraftsRef = useRef(new Set<number>());
-  const [imageDraftBlocked, setImageDraftBlocked] = useState(false);
   const interactionBlockedRef = useRef(false);
   // 先上屏再发送（用户要求，对照微信）：正文消息不再占住输入框的 sending，而是按会话串成
   // 一条链依次写进终端——连发几条按顺序落，不会互相插键；切走会话也不中断。
@@ -677,6 +651,15 @@ export function ChatWindow() {
     && sessionEpochRef.current === operationEpoch;
   /// 最近一次认领(临时 id → 真 id)。在途的粘贴落盘回来时,本会话若已被认领,结果仍归它。
   const claimedRef = useRef<{ from: number; to: number } | null>(null);
+  // 附件（选择、粘贴、标注、上限提示、残图拦截）：features/composer/useComposerAttachments。拖放在下方 useAttachmentDrop。
+  const composerFiles = useComposerAttachments({
+    sessionId, t, setAttachments, attachmentsRef, promptRef, setPrompt, promptInputRef,
+    isCurrentOperation, claimedRef, mountedRef, activeSessionRef, partialImageDraftsRef,
+  });
+  const {
+    attachmentNotice, setAttachmentNotice, imageDraftBlocked, setImageDraftBlocked,
+    pasteAttachments, chooseAttachments, removeAttachment, replyWithImage,
+  } = composerFiles;
   // 排队中的点选答案，按问题 keyed（键=问题下标，值=label 列表）：单选至多一条（点即换）、
   // 多选可攒多条，屏幕识别确认该题在屏后才落键（多问题先认第几题，见落键 effect 注释）。
   const [queuedAnswers, setQueuedAnswers] = useState<ReadonlyMap<number, readonly string[]>>(new Map());
@@ -916,10 +899,7 @@ export function ChatWindow() {
     scope: sessionScope, sessionId, spec: chatUi?.composer, newline: chatUi?.newline_input, setPrompt,
     isCurrent: () => isCurrentOperation(),
     running: () => toneRef.current === "running",
-    storeDraft: (sid, merge) => {
-      const stored = draftsRef.current.get(sid);
-      draftsRef.current.set(sid, { prompt: merge(stored?.prompt ?? ""), attachments: stored?.attachments ?? [] });
-    },
+    storeDraft: composer.mergeStoredPrompt,
   });
   // Kimi 2.6 首条消息前不建会话、不触发 SessionStart（屏幕原文 `No session yet — one will be created on your
   // first message.`，research-kimi-gemini §2.6），临时 id 永远等不到认领——这不是启动卡住。认出插件声明的原文就
@@ -1180,17 +1160,6 @@ export function ChatWindow() {
     // 文法按值指纹入依赖(理由见 grammarKey);实时值走 ref,不吃陈旧闭包。
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 文法按值指纹 grammarKey 入依赖，实时值走 ref
   }, [sessionId, startupAttentionMarkerKey, terminalInteractivePrompt, revealTerminalAttention, grammarKey]);
-  // ↑ 取回历史消息(CLI 惯例):空输入框按 ↑ 进入浏览,↑/↓ 前后翻,翻回最新即回到空框;
-  // 一旦手动编辑退出浏览态(当前文本保留成草稿)。只浏览自己发过的 user_text。
-  const historyNavRef = useRef<{ index: number } | null>(null);
-  const userHistory = useMemo(
-    // 召回规则与对话会话共用（chat/promptRecall）。
-    () => items
-      .flatMap((item) => (item.type === "user_text" ? [promptRecallText(item.text)] : []))
-      .filter((text) => text.length > 0),
-    [items],
-  );
-  useEffect(() => { historyNavRef.current = null; }, [sessionId]);
   // `@` 文件补全与 `/` 斜杠补全:状态、取数与插入在 composerCompletion.ts;键盘交互
   // 仍在下方 composer 的 onKeyDown(与发送/历史浏览交织,拆不动也不该拆)。
   const { atQuery, setAtQuery, atFiles, setAtFiles, atActive, setAtIndex, pickAtFile } =
@@ -1279,94 +1248,9 @@ export function ChatWindow() {
     () => (provider && agentDisplayName ? { provider, name: agentDisplayName, model: history?.model || null } : null),
     [provider, agentDisplayName, history?.model],
   );
-  // 评论拼成文字接在已打的字后面,光标放到末尾:用户可能还想补一句总的要求再发。
-  const insertReviewComments = () => {
-    const block = formatReviewComments(panelHost.reviewComments.list, cwd, {
-      intro: t.chat.reviewCommentsIntro,
-      removedLine: t.chat.reviewCommentsRemovedLine,
-    });
-    const current = promptRef.current.trimEnd();
-    const text = current ? `${current}\n\n${block}` : block;
-    setPrompt(text);
-    panelHost.reviewComments.clear();
-    requestAnimationFrame(() => {
-      const input = promptInputRef.current;
-      if (!input) return;
-      input.focus();
-      input.setSelectionRange(text.length, text.length);
-    });
-  };
   const welcomeCommands = (chatUi?.slash_commands ?? []).map((command) => command.name);
-  /// 「+」菜单把触发符放进输入框：「/」只在开头生效（slashMatchesFor），且只在空输入框时给；
-  /// 「@」插在光标处，前面不是空白时补一个空格（@ 补全要求 token 前是空白或行首）。
-  const insertIntoPrompt = (token: string, atStart = false) => {
-    const current = promptRef.current;
-    const input = promptInputRef.current;
-    const caret = atStart ? 0 : (input?.selectionStart ?? current.length);
-    const before = current.slice(0, caret);
-    const insert = !atStart && before && !/\s$/.test(before) ? ` ${token}` : token;
-    const next = before + insert + current.slice(caret);
-    const at = before.length + insert.length;
-    setPrompt(next);
-    requestAnimationFrame(() => {
-      const el = promptInputRef.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(at, at);
-    });
-  };
-  // 面板路径菜单的「添加到对话」：认 @ 补全的 agent 插 `@路径`，其余插裸路径（agent 一样读得懂）。
-  // SidePanel 是 memo 的，经 ref 拿最新的 insertIntoPrompt，回调本身保持稳定。
-  const insertIntoPromptRef = useRef(insertIntoPrompt);
-  insertIntoPromptRef.current = insertIntoPrompt;
-  const mentionPrefix = chatUi?.attachment_mention ? "@" : "";
-  const mentionPath = useCallback((rel: string) => insertIntoPromptRef.current(`${mentionPrefix}${rel} `), [mentionPrefix]);
-  // 选中 AI 回复里的一段点「引用」：引用块接在输入框已有内容后面（可以连引几段），光标停在后面接着写。
-  // 聚焦不带滚动：对话区停在原来读到的位置（QuoteSelection.tsx）。
-  const quoteIntoPrompt = useCallback((text: string) => {
-    const next = appendQuote(promptRef.current, text);
-    setPrompt(next);
-    requestAnimationFrame(() => {
-      const el = promptInputRef.current;
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      el.setSelectionRange(next.length, next.length);
-    });
-  }, []);
-  // 建议回复：填进输入框、光标放到末尾接着改，不发。
-  const acceptSuggestion = (text: string) => {
-    setPrompt(text);
-    requestAnimationFrame(() => {
-      const el = promptInputRef.current;
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      el.setSelectionRange(text.length, text.length);
-    });
-  };
-  // 检查卡的「让 AI 重跑 / 修」：输入框空着就整句放进去；已经有这句就不再重复；有别的草稿就接在后面另起一段。
-  const fillPromptText = useCallback((text: string) => {
-    const current = promptRef.current;
-    const next = current.includes(text) ? current : current.trim() ? `${current.replace(/\s+$/, "")}\n\n${text}` : text;
-    setPrompt(next);
-    requestAnimationFrame(() => {
-      const el = promptInputRef.current;
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      el.setSelectionRange(next.length, next.length);
-    });
-  }, []);
-  // 「更改」面板的「交给 agent」（冲突、拉取冲突）：把现成的一句话放进输入框，用户看过再发。
-  const insertPanelPrompt = useCallback((text: string) => insertIntoPromptRef.current(text), []);
-  const pickStarter = (text: string) => {
-    setPrompt(text);
-    // 预填后光标放到末尾:斜杠命令接着打参数,@ 接着触发文件补全。
-    requestAnimationFrame(() => {
-      const input = promptInputRef.current;
-      if (!input) return;
-      input.focus();
-      input.setSelectionRange(text.length, text.length);
-    });
-  };
+  // 往输入框里插东西的入口（「+」菜单、面板「添加到对话」「交给 agent」、引用、建议回复、检查卡、起手句）见 useComposerDraft。
+  const { insertIntoPrompt, mentionPath, quoteIntoPrompt, acceptSuggestion, fillPromptText, insertPanelPrompt, pickStarter } = composer;
   // 远程桥的白名单没有放行 copy_session_to_provider——远程直接不给这一组，免得用户点了收一句 404。
   // 同样在宿主起进程的分叉（fork_session）是放行的；要不要一并放行属于远程安全面的取舍，
   // 不在对话窗这一层决定（走查输入 B10，另立任务）。
@@ -1657,22 +1541,15 @@ export function ChatWindow() {
     if (!Number.isSafeInteger(id) || (id === 0 && !remoteUi())) return;
     if (id === activeSessionRef.current) return;
     const from = activeSessionRef.current;
-    let draft: { prompt: string; attachments: Attachment[] } | undefined;
+    // 草稿：认领时原样跟过去，换会话时存旧取新（useComposerDraft）。
+    const draft = composer.takeDraft(from, id, claim);
     if (claim) {
-      draft = { prompt: promptRef.current, attachments: attachmentsRef.current };
-      draftsRef.current.delete(from);
       // 终端输入框里残留的图片占位也属于同一个 PTY,跟着换编号。
       if (partialImageDraftsRef.current.delete(from)) partialImageDraftsRef.current.add(id);
       outgoingStore.move(from, id);
       unclaimedTempsRef.current.delete(from);
       if (firstEchoRef.current?.tempId === from) firstEchoRef.current.realId = id;
       claimedRef.current = { from, to: id };
-    } else {
-      draftsRef.current.set(from, {
-        prompt: promptRef.current,
-        attachments: attachmentsRef.current,
-      });
-      draft = draftsRef.current.get(id);
     }
     // 常驻只为省下同一会话内来回切 tab 的 dispose/new Terminal。换会话时 ManagedTerminal
     // 内部按会话复位（sessionChangedRef），不再随 key 重挂——继续记着「显示过」只会让
@@ -1709,7 +1586,8 @@ export function ChatWindow() {
     setFailed(false);
     failStreakRef.current = 0;
     setSyncLost(false);
-    setPrompt(draft?.prompt ?? "");
+    // 换上取出的草稿（正文与附件），↑ 召回的浏览态一并作废。
+    composer.applyDraft(draft);
     setSendError("");
     // 发送态与其派生卡片按会话归零:发送类长异步(ensureWritableTerminal→waitForTerminalReady
     // 最长 45s)在旧会话在途时,sending 卡在 true 会让切过去的新会话圆钮永转圈禁用;
@@ -1742,7 +1620,6 @@ export function ChatWindow() {
     setTerminalAttention(null);
     setTerminalMonitorNeeded(false);
     setMenuWatchUntil(0);
-    setAttachments(draft?.attachments ?? []);
     setAttachmentNotice("");
     setApproval(null);
     setModelPickerOpen(false); setModelMarketOpen(false);
@@ -1751,7 +1628,6 @@ export function ChatWindow() {
     setSlashDismissed(false);
     setAtQuery(null);
     setAtFiles([]);
-    historyNavRef.current = null;
     setChatUi(null);
     setCapabilityOffset(0);
     setBrokerOwnsReview(false);
@@ -2286,22 +2162,8 @@ export function ChatWindow() {
     if (view === "chat" && prev === "terminal") promptInputRef.current?.focus();
   }, [view]);
 
-  // 输入框随内容长高（上限与 CSS max-height:150px 对齐）：rows=1 + min-height 曾把高度
-  // 钉死不动，max-height 是死代码——写 5 行提示词只能在 3 行可视高的框里内部滚动。
-  // 依赖 prompt 而非 onChange：清空发送、恢复草稿等程序化赋值也要跟着缩/涨。
-  // 展开编辑（对照 Kimi「展开输入框进行多行编辑」）：长提示词在 150px 的框里只能内部滚着改，
-  // 展开后编辑区拉高到约半屏。内容写长了才给展开钮；清空（发送后）自动收回。
-  const [composerExpanded, setComposerExpanded] = useState(false);
-  const promptLong = prompt.split("\n").length >= 4 || prompt.length > 300;
-  useEffect(() => { if (!prompt) setComposerExpanded(false); }, [prompt]);
-  useEffect(() => {
-    const el = promptInputRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    const cap = composerExpanded ? Math.min(Math.round(window.innerHeight * 0.55), 560) : 150;
-    // 展开态直接给满高度，空行少时也是一块完整的编辑区，不是只长一点点。
-    el.style.height = `${composerExpanded ? cap : Math.min(el.scrollHeight, cap)}px`;
-  }, [prompt, view, composerExpanded]);
+  // 输入框随内容长高与展开编辑：两个 effect 在 useComposerHeight 里，就在这个位置注册。
+  const { composerExpanded, setComposerExpanded, promptLong } = useComposerHeight({ prompt, view, promptInputRef });
 
   /// 向上翻一屏被首读裁掉的更早消息，并保持用户当前看的那一行不动。
   /// 增量翻页：before = 当前窗口首行字节（earliestRef），后端只解析还没展示过的那段，
@@ -3447,99 +3309,12 @@ export function ChatWindow() {
   };
   // 模型菜单此刻的状态：选模型会排队的先说明；只能靠 CLI 菜单选、此刻开不了的置灰；清单读取入口同理。
   const modelMenuAvailability = modelMenuState(t, chatUi, tone, effortMenu !== null);
-  /// 移除一个附件。焦点交给下一个附件的「×」，没有了回输入框（走查 C-10）。
-  const removeAttachment = (button: HTMLElement, path: string) => {
-    focusAfterRemoval(button, { list: ".chat-attachments", item: "[data-attachment-remove]", fallback: () => promptInputRef.current });
-    setAttachments((items) => items.filter((item) => item.path !== path));
-  };
   // 排着的终端项回合结束时由 useSessionSettings 调回来执行（见 applyTerminal）。
   terminalRunnerRef.current = async (action) => {
     if (action.kind === "model") await selectModel(action.preset);
     else if (action.kind === "effort") await selectEffort(action.level);
     else if (action.inputs.length > 0) await changeMode(action.dimension, action.inputs, action.value, action.markers ?? []);
     else if (action.cycleInput) await cycleToMode(action.dimension, action.value, action.cycleInput, action.markers ?? []);
-  };
-  const chooseAttachments = async () => {
-    if (remoteUi()) {
-      // 手机没有系统文件对话框(plugin-dialog 也拿不到源路径):用原生 <input type=file> 取 File,
-      // 再走与粘贴完全相同的 base64→savePastedAttachment 落盘通道(该 command 已在远程白名单)。
-      const files = await pickFilesViaInput();
-      if (files.length && isCurrentOperation()) await pasteAttachments(files);
-      return;
-    }
-    const selected = await open({ multiple: true, directory: false, title: t.chat.chooseAttachments });
-    if (!isCurrentOperation()) return;
-    const paths = selected == null ? [] : Array.isArray(selected) ? selected : [selected];
-    const fresh = (current: Attachment[]) => {
-      const known = new Set(current.map((file) => file.path));
-      return paths.filter((path) => !known.has(path)).map(attachmentOf);
-    };
-    // 超上限必须让用户看见——此前 .slice(0, 12) 之外的部分无声消失，用户以为全发出去了。
-    // 提示按 ref 里的当前值预判；updater 内不做副作用。
-    setAttachmentNotice(attachmentsRef.current.length + fresh(attachmentsRef.current).length > 12 ? t.chat.attachmentLimit(12) : "");
-    setAttachments((current) => [...current, ...fresh(current)].slice(0, 12));
-  };
-  /// 粘贴文件/图片：webview 的剪贴板只给 File 内容、拿不到源路径，而附件协议是「路径列表
-  /// 交给 CLI 自己读」——先经宿主落成临时文件拿到路径，再走与文件选择器完全相同的流程。
-  /// 截图（剪贴板位图）与资源管理器里复制的文件都会出现在 clipboardData.files 里。
-  const pasteAttachments = async (files: File[]) => {
-    // 超过上限的那些不处理也不上传（之前先全部解码再截，多选的照片白白吃内存）。
-    const results = await Promise.allSettled(files.slice(0, 12).map(async (picked) => {
-      // 手机上：大照片先缩到 2048、HEIC 转 JPEG（prepareUpload.ts），模型收得下、传得动。
-      const file = remoteUi() ? await prepareUploadQueued(picked) : picked;
-      const data = base64OfBuffer(await file.arrayBuffer());
-      // 剪贴板截图统一叫 image.png；名字进的是带时间戳的独立子目录，不会互踩。
-      const path = await savePastedAttachment(file.name || "pasted.png", data);
-      // 缩略图不留 data: URL 副本：粘贴目录在 asset 协议作用域内（tauri.conf.json），
-      // ImageRef 按路径回读即可——base64 常驻 state 是每图 1.33 倍体积的白付内存（评审）。
-      return { ...attachmentOf(path), size: file.size };
-    }));
-    const claimed = claimedRef.current;
-    const claimedSelf = mountedRef.current && claimed?.from === sessionId && activeSessionRef.current === claimed.to;
-    if (!isCurrentOperation() && !claimedSelf) return;
-    const fresh = results
-      .filter((entry): entry is PromiseFulfilledResult<Attachment & { size: number }> => entry.status === "fulfilled")
-      .map((entry) => entry.value);
-    const failed = results.find((entry) => entry.status === "rejected") as PromiseRejectedResult | undefined;
-    // 失败原因（超限/落盘失败）必须可见；没失败再按数量上限给提示，与文件选择器同一套。
-    // formatBackendError 与其余错误路径同一口径——String(reason) 会把英文技术串原样上屏。
-    setAttachmentNotice(failed
-      ? failed.reason instanceof UploadPrepareError ? t.chat.photoHeicUnsupported : formatBackendError(failed.reason, t.locale)
-      : attachmentsRef.current.length + fresh.length > 12 || files.length > 12 ? t.chat.attachmentLimit(12) : "");
-    setAttachments((current) => [...current, ...fresh].slice(0, 12));
-  };
-  /// 图片标注：path 是要标的附件；replace 非空时标完替换掉这张附件。
-  const [annotating, setAnnotating] = useState<{ path: string; replace: string | null } | null>(null);
-  // 大图里的「圈出来回复」（imageReply.ts）：标好的图作为新附件，不替换已有附件。
-  const replyWithImage = useCallback((path: string) => setAnnotating({ path, replace: null }), []);
-  const finishAnnotation = async ({ png, notes }: { png: Blob | null; notes: string[] }) => {
-    const target = annotating;
-    setAnnotating(null);
-    if (!target) return;
-    let path = target.path;
-    if (png) {
-      try {
-        path = await savePastedAttachment("screenshot-annotated.png", base64OfBuffer(await png.arrayBuffer()));
-      } catch (error) {
-        setAttachmentNotice(formatBackendError(error, t.locale));
-        return;
-      }
-    }
-    if (!isCurrentOperation()) return;
-    const next = attachmentOf(path);
-    setAttachments((current) => {
-      if (target.replace) return current.map((file) => (file.path === target.replace ? next : file));
-      if (current.some((file) => file.path === path)) return current;
-      return [...current, next].slice(0, 12);
-    });
-    // 编号与图上的红框一一对应;没写字的框不出现在文字里,但编号不重排。
-    const lines = notes.map((note, index) => (note ? `${index + 1}. ${note}` : "")).filter(Boolean);
-    if (lines.length > 0) {
-      const block = `${t.chat.annotateNotesIntro}\n${lines.join("\n")}`;
-      const current = promptRef.current.trimEnd();
-      setPrompt(current ? `${current}\n\n${block}` : block);
-    }
-    requestAnimationFrame(() => promptInputRef.current?.focus());
   };
   // Esc=拒绝的两段式确认:焦点几乎总在输入框,空框时随手一个 Esc(常见意图是取消聚焦/
   // 收心流)不该直接替 agent 递出一个不可撤销的正式拒绝。第一下只把拒绝按钮点亮成
@@ -3565,68 +3340,11 @@ export function ChatWindow() {
     setEscArmed(false);
     deny();
   };
-  // 文件拖入 = 添加附件(与粘贴/文件选择器同一条流程、同一个 12 上限)。Tauri 拦截了
-  // webview 的原生 drop(DOM 拿不到 File),它的 drag-drop 事件反而直接带**源路径**,
-  // 无需像粘贴那样先落临时文件。订阅一次(文案经 tRef 取新鲜值)。
-  const [dragHover, setDragHover] = useState(false);
-  // 终端页的落点动作经 ref 取新鲜闭包(订阅只挂一次);赋值在 composerGated 等门卡算出之后。
-  const dropPathsToTerminalRef = useRef<(paths: string[]) => void>(() => {});
-  useEffect(() => {
-    let un: (() => void) | undefined;
-    let cancelled = false;
-    // 非 Tauri 环境(测试/浏览器)下 getCurrentWindow 会抛错,吞掉即可(同 setTitle 的写法)。
-    // 挂在窗口上而不是 webview 上：面板开了浏览器页签后 chat 窗口里有两个 webview，
-    // Tauri 就把拖放事件改发给窗口（tauri 2.12.5 manager/window.rs 的 emit_to_window），
-    // webview 上的监听收不到。窗口上的监听在只有一个 webview 时也照样收得到。
-    let webview: ReturnType<typeof getCurrentWindow>;
-    try { webview = getCurrentWindow(); } catch { return; }
-    webview.onDragDropEvent((event) => {
-      if (event.payload.type === "over") return;
-      // 新建页开着时对话主区是藏起来的：拖进来的东西不能暗挂到旧会话的 composer 上。
-      // 对照 Kimi，拖文件夹进来就是选它当工作区；拖文件进来加为新建页的附件（类型由新建页去核实）。
-      if (newSessionOpenRef.current) {
-        if (event.payload.type === "drop") {
-          setDragHover(false);
-          const paths = event.payload.paths ?? [];
-          if (paths.length > 0) dropPaths(paths);
-          return;
-        }
-        setDragHover(event.payload.type === "enter");
-        return;
-      }
-      // 终端页没有附件概念:拖入文件按终端惯例把**路径**打进输入行(含空白的加引号、
-      // 多个以空格分隔),不把文件暗挂到对话页的 composer 上。遮罩文案随页面切换。
-      if (viewRef.current === "terminal") {
-        if (event.payload.type === "drop") {
-          setDragHover(false);
-          const paths = event.payload.paths ?? [];
-          if (paths.length > 0) dropPathsToTerminalRef.current(paths);
-          return;
-        }
-        setDragHover(event.payload.type === "enter");
-        return;
-      }
-      if (event.payload.type === "drop") {
-        setDragHover(false);
-        const paths = event.payload.paths ?? [];
-        if (paths.length === 0) return;
-        const fresh = (current: Attachment[]) => {
-          const known = new Set(current.map((file) => file.path));
-          return paths.filter((path) => !known.has(path)).map(attachmentOf);
-        };
-        setAttachmentNotice(
-          attachmentsRef.current.length + fresh(attachmentsRef.current).length > 12
-            ? tRef.current.chat.attachmentLimit(12)
-            : "",
-        );
-        setAttachments((current) => [...current, ...fresh(current)].slice(0, 12));
-        return;
-      }
-      setDragHover(event.payload.type === "enter");
-    }).then((fn) => { if (cancelled) fn(); else un = fn; }).catch(() => {});
-    return () => { cancelled = true; un?.(); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- 来自 useMainPages 的 ref 与 useCallback([])，引用稳定
-  }, []);
+  // 文件拖入（新建页 / 终端页 / 附件三种落点）：features/composer/useAttachmentDrop，订阅仍在这个位置注册。
+  // 终端页的落点动作（dropToTerminalRef）在门卡算出之后赋值。
+  const { dragHover, dropToTerminalRef: dropPathsToTerminalRef } = useAttachmentDrop({
+    addPaths: composerFiles.addPaths, newSessionOpenRef, dropToNewSession: dropPaths, viewRef, tRef,
+  });
   const decideApproval = async (choice: string) => {
     if (!approval || resolvingApproval) return;
     setBrokerOwnsReview(true);
@@ -3703,27 +3421,7 @@ export function ChatWindow() {
     </div>
   ) : null;
   // 对话会话页的输入框读写的是同一份草稿（引用、面板「添加到对话」、审查评论都写这里）。
-  const chatPageDraft: ChatPageDraft = {
-    prompt, setPrompt, attachments, inputRef: promptInputRef, notice: attachmentNotice,
-    pasteFiles: (files) => void pasteAttachments(files),
-    chooseFiles: () => void chooseAttachments(),
-    removeAttachment,
-    annotate: (path) => setAnnotating({ path, replace: path }),
-    clearSent: (sent) => {
-      // 发送期间仍可编辑：只清掉本次提交的快照，不吞掉用户后来输入的新内容。
-      if (promptRef.current === sent.prompt) setPrompt("");
-      setAttachments((current) => current.filter((file) => !sent.attachments.some((done) => done.path === file.path)));
-      setAttachmentNotice("");
-    },
-    restore: (text, files) => {
-      setPrompt((current) => (current.trim() && text ? `${text}
-
-${current}` : current || text));
-      setAttachments((current) => [...files.filter((file) => !current.some((kept) => kept.path === file.path)), ...current]);
-    },
-    quote: quoteIntoPrompt,
-    fill: fillPromptText,
-  };
+  const chatPageDraft = chatPageDraftOf(composer, composerFiles);
   // 模型菜单顶上的「已收藏」其他引擎（模型市场里收藏的）。
   const starredTargets = (() => {
     const marks = readStarred();
@@ -3769,7 +3467,7 @@ ${current}` : current || text));
   // 不许「拖了没反应」。
   dropPathsToTerminalRef.current = (paths) => {
     if (!history || history.background || composerGated || supersededTo) return;
-    const text = paths.map((path) => (/\s/.test(path) ? `"${path}"` : path)).join(" ");
+    const text = terminalDropText(paths);
     writeManagedTerminal(sessionId, text).catch((e) => setSendError(formatBackendError(e, t.locale)));
   };
   // /clear 换代自动跟随：正开着的会话在眼前被同一 PTY 的新段接替（supersededBy 由空变有）
@@ -5442,41 +5140,10 @@ ${current}` : current || text));
         </div>}
         {/* 「清空」可撤销（walkthrough P-7，见 ReviewBar.tsx）。key 按会话：撤销条不跟到别的会话去。 */}
         <ReviewBar key={sessionId} comments={panelHost.reviewComments.list} onClear={panelHost.reviewComments.clear}
-          onRestore={panelHost.reviewComments.restore} onInsert={insertReviewComments}
+          onRestore={panelHost.reviewComments.restore} onInsert={() => composer.insertReviewComments(panelHost.reviewComments, cwd)}
           onDismissFocus={() => promptInputRef.current?.focus({ preventScroll: true })} />
-        {attachments.length > 0 && <div className="chat-attachments">
-          {attachments.map((file) => file.image ? (
-            /* 图片附件给真缩略图（点开进灯箱，与 transcript 图片同一套 ImageRef）；
-               拖进来、对话框选的任意目录不在 asset 白名单里：ImageRef 第一次读失败时请宿主只放行这一张再重试，
-               仍读不到才回退成文件名 chip（这时不给标注按钮，见样式表）。 */
-            <div className="chat-attachment is-image" key={file.path} data-tip={file.path}>
-              <ImageRef path={file.path} />
-              <button type="button" data-attachment-remove="" aria-label={`${t.chat.removeAttachment} ${file.name}`} onClick={(event) => removeAttachment(event.currentTarget, file.path)}>×</button>
-              {/* 已有的图也能补标注(粘贴进来的截图最常见):标完换成带框的那张。 */}
-              <button type="button" className="chat-attachment-annotate" aria-label={`${t.chat.annotate} ${file.name}`} data-tip={t.chat.annotate} onClick={() => setAnnotating({ path: file.path, replace: file.path })}>
-                <Icon glyph={icPencil} size={12} />
-              </button>
-            </div>
-          ) : (
-            <div className="chat-attachment" key={file.path} data-tip={file.path}>
-              <span className="chat-file-icon" role="img" aria-label={t.chat.attachmentFile}>
-                <Icon glyph={icFile} size={16} />
-              </span>
-              {/* 两行：文件名 + 「扩展名 · 大小」（大小仅粘贴来源有，见 Attachment.size）。 */}
-              <span className="chat-file-info">
-                <span className="chat-file-name">{file.name}</span>
-                <span className="chat-file-meta">
-                  {[
-                    file.name.includes(".") ? file.name.split(".").pop()!.toUpperCase() : t.chat.attachmentFile,
-                    file.size != null ? formatBytes(file.size) : null,
-                  ].filter(Boolean).join(" · ")}
-                </span>
-              </span>
-              <button type="button" data-attachment-remove="" aria-label={`${t.chat.removeAttachment} ${file.name}`} onClick={(event) => removeAttachment(event.currentTarget, file.path)}>×</button>
-            </div>
-          ))}
-        </div>}
-        {attachmentNotice && <div className="chat-send-error" role="status"><span>{attachmentNotice}</span></div>}
+        {/* 附件条（缩略图 / 文件卡、移除、补标注）与附件提示：features/composer/ComposerAttachmentStrip。 */}
+        <ComposerAttachmentStrip attachments={attachments} notice={attachmentNotice} onRemove={removeAttachment} onAnnotate={composerFiles.annotate} />
         {/* 在跑或有待批审批时选的模型 / 模式：不写终端、不重启，这一轮结束后自动切（useSessionSettings）。 */}
         {/* 排着的切换是一件「待办」，不是出错：一行小字 + 时钟，能撤销；「关闭应用会取消」放进悬停提示，
             不再占一整条灰底提示框（2026-11-18 用户截图：「这个能不能优化一下」）。 */}
@@ -5548,7 +5215,7 @@ ${current}` : current || text));
             setSlashIndex(0);
             setSlashDismissed(false);
             // 手动编辑退出历史浏览态;@token 检测跟随光标(caret 在 onChange 时已是新值)。
-            historyNavRef.current = null;
+            composer.leaveRecall();
             setAtQuery(detectAtToken(event.target.value, event.target.selectionStart ?? event.target.value.length));
           }}
           onPaste={(event) => {
@@ -5610,44 +5277,8 @@ ${current}` : current || text));
                 return;
               }
             }
-            // ↑ 取回历史消息:空框(或已在浏览态)时 ↑ 往前翻,↓ 往回,翻回最新回到空框。
-            // 有草稿时 ↑ 保持原生光标语义,不抢多行编辑。浏览态下也只在光标位于首行时才翻上一条、
-            // 末行时才翻下一条（shell 与 Claude Code CLI 惯例）：召回一条多行提示词想改中间一行，
-            // 按 ↑ 就被换成另一条（UI 调研 chat #12）。按逻辑行（换行符）判，不按软换行。
-            const caret = event.currentTarget;
-            const onFirstLine = !caret.value.slice(0, caret.selectionStart).includes("\n");
-            const onLastLine = !caret.value.slice(caret.selectionEnd).includes("\n");
-            if (event.key === "ArrowUp" && !imeComposing(event) && userHistory.length > 0
-              && (historyNavRef.current !== null || !prompt.trim()) && onFirstLine) {
-              const at = historyNavRef.current?.index ?? userHistory.length;
-              if (at > 0) {
-                event.preventDefault();
-                const next = at - 1;
-                historyNavRef.current = { index: next };
-                setPrompt(userHistory[next]);
-                requestAnimationFrame(() => {
-                  const el = promptInputRef.current;
-                  el?.setSelectionRange(el.value.length, el.value.length);
-                });
-              }
-              return;
-            }
-            if (event.key === "ArrowDown" && historyNavRef.current !== null && !imeComposing(event) && onLastLine) {
-              event.preventDefault();
-              const next = historyNavRef.current.index + 1;
-              if (next >= userHistory.length) {
-                historyNavRef.current = null;
-                setPrompt("");
-              } else {
-                historyNavRef.current = { index: next };
-                setPrompt(userHistory[next]);
-                requestAnimationFrame(() => {
-                  const el = promptInputRef.current;
-                  el?.setSelectionRange(el.value.length, el.value.length);
-                });
-              }
-              return;
-            }
+            // ↑ / ↓ 召回自己发过的话（规则见 useComposerDraft 的 recallKey）：归它处理的键到此为止。
+            if (composer.recallKey(event)) return;
             // 审批卡的 Esc 徽章要说话算话：窗口级「Esc=拒绝」监听按 activeElement 白名单
             // 让开了输入框，而默认焦点几乎总在这里——徽章几乎永远不生效。空输入框时在此
             // 放行同一语义；有草稿不动（Esc 另有清心流/收 IME 的含义，不能顺手拒了审批）。
@@ -6178,8 +5809,7 @@ ${current}` : current || text));
             onGoTerminal={() => setView("terminal")}
             dismissLabel={t.chat.imageDraftCleared}
             onDismiss={() => {
-              partialImageDraftsRef.current.delete(sessionId);
-              setImageDraftBlocked(false);
+              composerFiles.clearImageDraftBlock();
               setSendError("");
             }}
             focusComposer={() => promptInputRef.current?.focus()}
@@ -6266,11 +5896,11 @@ ${current}` : current || text));
           />
         </div>
       )}
-      {annotating && (
+      {composerFiles.annotating && (
         <ImageAnnotator
-          path={annotating.path}
-          onDone={(result) => void finishAnnotation(result)}
-          onClose={() => setAnnotating(null)}
+          path={composerFiles.annotating.path}
+          onDone={(result) => void composerFiles.finishAnnotation(result)}
+          onClose={composerFiles.closeAnnotation}
         />
       )}
       {titleActions.renaming && history && (
