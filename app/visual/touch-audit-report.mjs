@@ -7,7 +7,7 @@ const data = JSON.parse(readFileSync(file, "utf8"));
 const by = new Map();
 for (const { shot, items } of data) for (const it of items) {
   if (it.inline && flag !== "--all") continue;
-  const k = it.sel + (it.stolen ? ` ⇢ 被 ${it.stolen} 抢走` : "");
+  const k = it.sel + (it.stolen ? ` ⇢ 被 ${it.stolen} 抢走` : "") + (it.escape ? ` ⇢ 热区越界压到 ${it.escape}` : "");
   const e = by.get(k) ?? { ...it, shots: new Set(), min: [Infinity, Infinity] };
   if (it.block && (!e.blk || Math.min(...it.hit) < Math.min(...e.min))) e.blk = it.block;
   e.shots.add(shot.split("__")[0]);

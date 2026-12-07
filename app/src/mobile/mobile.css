@@ -2018,8 +2018,11 @@ body.remote-ui .chat-annotator-notes input { height: 40px; font-size: 16px; }
   /* 放大态卡头的「选方案 N」是 28 高的文字钮：上下各扩 8。 */
   body.remote-ui .chat-view-actions > .chat-lightbox-action::after { top: -8px; bottom: -8px; }
 
-  /* 方案图卡右上角的放大钮 24×24，离卡边 6（卡片裁边）：往卡片里面（左、下）扩，压住的是图的一角。 */
-  body.remote-ui .chat-choice-zoom::after { inset: -6px -6px -14px -14px; }
+  /* 方案图卡右上角的放大钮叠在整张可点的方案卡上，热区压进卡片多少，就从「选方案」里抢走多少。
+     原来 24×24 往卡里扩 14，点图右上角一大块打开的是大图（redteam-3 真实点按）。改成按钮本身 32×32，
+     四周各扩 6 合 44：压进卡片的只剩按钮外一圈 6px，和 iOS 角标按钮同一个做法。 */
+  body.remote-ui .chat-choice-zoom { width: 32px; height: 32px; }
+  body.remote-ui .chat-choice-zoom::after { inset: -6px; }
 
   /* 停靠栏胶囊 28 高，上下各扩 8 合 44。上方没有卡片时紧贴着正文，往上 8 会压到正文最后一行（redteam-2 真实点按：
      点「展开全部」打开了子任务面板）。不抬层级，让停靠栏上面留出 8 的外边距，热区落在自己的外边距里。 */
@@ -2094,6 +2097,10 @@ body.remote-ui .chat-annotator-notes input { height: 40px; font-size: 16px; }
      透明框放到 32，上下各扩 6。 */
   body.remote-ui .checkpoint-actions .chat-user-action { min-height: 32px; }
   body.remote-ui .checkpoint-actions .chat-user-action::after { top: -6px; bottom: -6px; }
+
+  /* 子任务面板（停靠栏「子任务」胶囊打开）的任务行 32 高、行间无空隙，点了进子代理页：行本身做到 44，
+     和会话列表行、回合改动行同一个做法。这个场景只拍深色，前三轮量测只取 light 漏了（redteam-3）。 */
+  body.remote-ui .chat-task-row { min-height: 44px; }
 
   /* 「回到最新」浮在正文上：通用 -12（上面那条）让它四周 12px 的正文都点不到，表单底部的「提交」会被它抢走
      （redteam-2）。浮钮本身做到 36 高，热区只扩 4。 */
