@@ -38,7 +38,6 @@ import { cardLockHint, composerCardLock, lockForPendingReview, lockForScreenCard
 import { followUpInput, type PendingFollowUp } from "./chat/terminalFollowUp";
 import { CardAnnouncer } from "./chat/cardAnnouncer";
 import { ReviewBar } from "./chat/ReviewBar";
-import { readSideAnswer, sideQuestionText } from "./chat/sideQuestion";
 import { approvalChoiceForKey, digitKeysOwnedElsewhere, useBrokerResolver } from "./chat/BrokerApprovalCard";
 import { answersRepresentable, composeAnswers, matchFocusedQuestion, matchOptionByLabel, observeTranscriptForDismiss, parseAskUserQuestions, planQueuedChoiceWrites, type QuestionAnswerDraft, type QuestionDismissTracker, type StructuredQuestion } from "./chat/askUserQuestion";
 import { detectAtToken, useAtFileCompletion, useSlashCompletion } from "./chat/composerCompletion";
@@ -104,6 +103,8 @@ import { useComposerDraft, useComposerHeight } from "../features/composer/useCom
 import { terminalDropText, useAttachmentDrop, useComposerAttachments } from "../features/composer/useComposerAttachments";
 import { chatPageDraftOf } from "../features/composer/chatPageDraft";
 import { ComposerAttachmentStrip } from "../features/composer/ComposerAttachmentStrip";
+import { askSideQuestion, sideQuestionRequest, useSideQuestions } from "../features/sideQuestion/useSideQuestions";
+import { SideAnswers } from "../features/sideQuestion/SideAnswers";
 import { SidePanelHost } from "../features/sidePanel/SidePanelHost";
 import { changedFileCount } from "./chat/gitDiff";
 import { RevealChangeContext, RevealFileContext } from "./chat/panelReveal";
@@ -410,10 +411,8 @@ export function ChatWindow() {
   // 同一会话同一子代理提示过之后用户仍点发送 = 明知去向,照发(横幅文案已说明会交给它)。
   const [subagentStuck, setSubagentStuck] = useState<{ sid: number; name: string | null } | null>(null);
   const subagentStuckRef = useRef<{ sid: number; name: string | null } | null>(null);
-  // 侧问（对照 Kimi「侧边聊天」）的问答卡：答案只在 CLI 屏幕覆盖层上、不进 transcript，
-  // 读下来挂在 composer 上方。只存本页内存，换会话即清（Kimi 同样「关闭后对话无法恢复」）。
-  const [sideAnswers, setSideAnswers] = useState<{ id: number; question: string; answer: string | null; failed?: boolean }[]>([]);
-  const sideSeqRef = useRef(0);
+  // 侧问（对照 Kimi「侧边聊天」）的问答卡：features/sideQuestion。只存本页内存，换会话即清。
+  const sideQuestions = useSideQuestions();
   // 「复制恢复命令」的回执：菜单点完即收，没有它用户不知道复制成没成；2.5s 自动消失。
   // 会话还在跑时回执换成「先结束」的提醒，多读一会儿，留 5s。
   const [copyNotice, setCopyNotice] = useState<{ text: string; long?: boolean } | null>(null);
@@ -1604,7 +1603,7 @@ export function ChatWindow() {
     setSubagentStuck(null);
     subagentStuckRef.current = null;
     setCopyNotice(null);
-    setSideAnswers([]);
+    sideQuestions.clear();
     setTerminalWaitSeconds(null);
     // 静默模型探测(probeModelMenu,~12s)也按会话作废:只清兜底 timer 不够,modelProbing
     // 残留会让新会话模型钮一直转圈,silentProbeRef/modelPickerOpenPendingRef 残留会串到新会话的
@@ -2911,28 +2910,19 @@ export function ChatWindow() {
       if (await openTerminalMenu(bare)) clearSubmittedDraft();
       return;
     }
-    // 侧问 `/btw <问题>`：裸发出去答案只出现在终端覆盖层，对话页一片空白，覆盖层还会吞掉
-    // 下一条消息的按键。改走侧问通道：读下答案挂成卡片、收起覆盖层。运行中也可以问——
-    // 这正是它的用处（2.1.314 实测：主任务照跑，侧问单独作答）。
-    const sideSpec = chatUi?.side_question;
-    const sideQuestion = sideSpec && attachments.length === 0 && !history?.background ? sideQuestionText(bare, sideSpec) : null;
-    if (sideSpec && sideQuestion) {
-      await withSendGuard(async () => {
-        if (!await leaveSubagentViewBeforeWrite()) return false;
-        await nativeDraft.tidy();
-        await submitToTerminal(sessionId, `${sideSpec.command} ${sideQuestion}`, attentionAbort);
-        clearSubmittedDraft();
-        sideSeqRef.current += 1;
-        const id = sideSeqRef.current;
-        setSideAnswers((prev) => [...prev, { id, question: sideQuestion, answer: null }]);
-        const answer = await readSideAnswer({
-          screen: () => managedTerminalScreen(sessionId),
-          write: (data) => writeManagedTerminal(sessionId, data),
-        }, sideSpec);
-        if (!isCurrentOperation()) return false;
-        setSideAnswers((prev) => prev.map((entry) => entry.id === id ? { ...entry, answer: answer ?? "", failed: answer === null } : entry));
-        return true;
-      });
+    // 侧问 `/btw <问题>`：改走侧问通道（读下答案挂成卡片、收起覆盖层），见 features/sideQuestion。
+    const sideRequest = sideQuestionRequest(chatUi?.side_question, bare, { attachments: attachments.length, background: !!history?.background });
+    if (sideRequest) {
+      await withSendGuard(() => askSideQuestion({
+        sessionId,
+        request: sideRequest,
+        side: sideQuestions,
+        leaveSubagentView: () => leaveSubagentViewBeforeWrite(),
+        tidy: () => nativeDraft.tidy(),
+        submit: (text) => submitToTerminal(sessionId, text, attentionAbort),
+        onSubmitted: clearSubmittedDraft,
+        isCurrent: isCurrentOperation,
+      }));
       return;
     }
     // 后台会话不消费 stdin,往它的 PTY 写按键石沉大海。送话走 Agent 守护进程的控制通道:
@@ -4944,48 +4934,13 @@ export function ChatWindow() {
         <div className="chat-dock">
           {/* 停靠栏（计划/进度/后台任务）：状态、关闭规则与入口判定见 chat/DockWork。 */}
           <DockWork sessionId={sessionId} cwd={cwd} ccSessionId={history ? history.ccSessionId ?? null : undefined} lead={leadState} leadTab={leadTab} items={items} history={history} loading={loading} returnFocusTo={promptInputRef} live={{ activity: turnActivityOf(tone), alive: history?.connected ?? false }} />
-          {sideAnswers.length > 0 && (
-            <div className="chat-side-answers">
-              {sideAnswers.map((entry) => (
-                <section key={entry.id} className="chat-side-answer" aria-label={t.chat.sideQuestionTag}>
-                  <div className="chat-side-answer-head">
-                    <span className="chat-side-answer-tag" data-tip={t.chat.sideQuestionTip}>{t.chat.sideQuestionTag}</span>
-                    <span className="chat-side-answer-q">{entry.question}</span>
-                    <button
-                      type="button"
-                      className="chat-side-answer-close"
-                      aria-label={t.chat.sideQuestionClose}
-                      onClick={(event) => {
-                        // 卡片随之卸载：焦点交给下一张侧问卡的关闭钮，没有了回输入框（同附件「×」，走查 C-10 同类）。
-                        focusAfterRemoval(event.currentTarget, { list: ".chat-side-answers", item: ".chat-side-answer-close", fallback: () => promptInputRef.current });
-                        setSideAnswers((prev) => prev.filter((item) => item.id !== entry.id));
-                      }}
-                    >
-                      <Icon glyph={icClose} size={12} />
-                    </button>
-                  </div>
-                  <div className={"chat-side-answer-body" + (entry.answer === null || entry.failed ? " is-muted" : "")} role="status">
-                    {entry.answer === null ? t.chat.sideQuestionAnswering : entry.failed ? t.chat.sideQuestionFailed : entry.answer}
-                  </div>
-                  {/* 没读到：答案只活在 CLI 的覆盖层里，覆盖层已经关了（读取到点会收掉它），终端上也
-                      找不回来——此前「请到终端查看」是一句空话。给「再问一次」：原样重发同一个侧问。 */}
-                  {entry.failed && chatUi?.side_question && (
-                    <button
-                      type="button"
-                      className="chat-send-takeover"
-                      onClick={() => {
-                        const command = chatUi.side_question?.command;
-                        if (!command) return;
-                        if (!remoteUi()) promptInputRef.current?.focus();
-                        setSideAnswers((prev) => prev.filter((item) => item.id !== entry.id));
-                        void sendPrompt({ prompt: `${command} ${entry.question}`, attachments: [] });
-                      }}
-                    >{t.chat.sideQuestionRetry}</button>
-                  )}
-                </section>
-              ))}
-            </div>
-          )}
+          <SideAnswers
+            answers={sideQuestions.answers}
+            spec={chatUi?.side_question}
+            onRemove={sideQuestions.remove}
+            onRetry={(text) => void sendPrompt({ prompt: text, attachments: [] })}
+            promptInputRef={promptInputRef}
+          />
           {/* sessionId=0(远程未选会话)没有可发送的对象,composer 整体不渲染。 */}
           <footer ref={composeRef} className={"chat-compose" + (dirGone ? " is-dir-gone" : "") + (composerLocked ? " is-locked" : "") + (composerExpanded ? " is-expanded" : "")}>
           {(promptLong || composerExpanded) && !compactChrome && (
