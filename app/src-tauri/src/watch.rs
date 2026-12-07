@@ -1192,7 +1192,7 @@ pub(crate) fn spawn_liveness_watch(
                 // （bash 权限弹窗等）只能靠它发通知。取不到 AppState 就退回空表 = 不发。
                 let screen_states = app
                     .try_state::<crate::AppState>()
-                    .map(|state| state.ptys.screen_states())
+                    .map(|state| state.ptys.status_screen_states())
                     .unwrap_or_default();
                 // 「用户正在看」的两个分量：对话窗聚焦 + 它停在哪些会话上。
                 // 取不到窗口/状态时按「没在看」处理——宁可多弹一条，不可漏掉需关注。
