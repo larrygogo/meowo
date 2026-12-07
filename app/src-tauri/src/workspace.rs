@@ -226,11 +226,15 @@ fn file_dir_rule(path: &Path, logical_root: &Path, canonical_root: &Path) -> Res
     dir_rule(path, canonical_root)?;
     let key = path_key(path);
     for data_root in [logical_root.parent().unwrap_or(logical_root), canonical_root.parent().unwrap_or(canonical_root)] {
-        let data_key = path_key(data_root);
-        let inside = key == data_key || key.starts_with(&format!("{data_key}/"));
-        let contains = data_key.starts_with(&format!("{key}/"));
-        if inside || contains {
-            return Err("workspace/dir_inside_meowo:");
+        let canonical_data_root = std::fs::canonicalize(data_root).unwrap_or_else(|_| data_root.to_path_buf());
+        // macOS 的 /var 与 CI Windows 短路径都会让逻辑父目录和规范化请求路径使用不同别名。
+        for data_root in [data_root, canonical_data_root.as_path()] {
+            let data_key = path_key(data_root);
+            let inside = key == data_key || key.starts_with(&format!("{data_key}/"));
+            let contains = data_key.starts_with(&format!("{key}/"));
+            if inside || contains {
+                return Err("workspace/dir_inside_meowo:");
+            }
         }
     }
     Ok(())
@@ -744,6 +748,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let _ = std::fs::remove_dir_all(&storage);
         let _ = std::fs::remove_dir_all(&projects);
+    }
+
+    #[test]
+    fn file_root_authorization_rejects_aliased_logical_data_root() {
+        let base = tmp("file-root-data");
+        let alias_parent = tmp("file-root-data-alias");
+        let alias = alias_parent.join("data");
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&alias)
+            .arg(&base)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&base, &alias).is_ok();
+        assert!(linked, "创建逻辑数据目录测试联接失败");
+        let root = alias.join("workspaces");
+        let storage = tmp("file-root-data-storage");
+        let physical_root = storage.join("workspaces");
+        let private = base.join("projects/private");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::rename(&root, &physical_root).unwrap();
+        #[cfg(windows)]
+        let root_linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&root)
+            .arg(&physical_root)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        #[cfg(unix)]
+        let root_linked = std::os::unix::fs::symlink(&physical_root, &root).is_ok();
+        assert!(root_linked, "创建物理 workspaces 根测试联接失败");
+        let private_s = private.to_string_lossy().into_owned();
+        assert_eq!(authorize_file_root_at(&root, &private_s, &private_s).unwrap_err(), "remote/not_session_dir");
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(&root);
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&root);
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(&alias);
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&alias);
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&storage);
+        let _ = std::fs::remove_dir_all(&alias_parent);
     }
 
     #[test]
