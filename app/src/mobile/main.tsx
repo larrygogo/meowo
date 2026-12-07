@@ -6,7 +6,7 @@
 //  - ChatWindow 用 React.lazy 延迟到渲染期加载(RemoteApp.tsx),那时桥早已就位。
 import React, { useEffect } from "react";
 import ReactDOM from "react-dom/client";
-import { markRemoteUi, REMOTE_SETTINGS_EVENT } from "../remoteMode";
+import { markRemoteUi, REMOTE_SETTINGS_EVENT, REMOTE_SETTINGS_PULL_EVENT } from "../remoteMode";
 import { installRemoteTransport, getToken } from "./transport";
 import { getSettings } from "../api";
 import { TokenGate } from "./TokenGate";
@@ -74,6 +74,8 @@ const pullSettings = () => {
 };
 // 扫码路径:令牌在装桥时就从 hash 收走了,这里已能直接对齐。
 pullSettings();
+// 手机上改了设置（固定工作区、拖分组顺序等）：transport 在命令成功后请求立刻拉一次。
+window.addEventListener(REMOTE_SETTINGS_PULL_EVENT, pullSettings);
 // 锁屏或切后台时不拉，回到前台那刻补一次。
 window.setInterval(() => {
   if (!document.hidden) pullSettings();
