@@ -203,17 +203,21 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
   // eslint-disable-next-line react-hooks/exhaustive-deps -- syncAtBottom 只读 ref 与 setState，不随渲染变
   }, [timelineItems, visible, scrollRef]);
 
-  // 滚轮落在能自己滚的子容器上（长日志的 pre、diff 表）时关掉自动跟随：这一发是子容器在
-  // 读它自己的内容，下一批 delta 到达时的吸底会把人正在看的那几行拽走。此刻主区还在底部，
-  // 「回到最新」不该冒出来；等真有新内容把底部推出视口，上面的 layout effect 会重量并让它出现。
-  // 未读数从这一刻的消息数算起。
+  // 主区可上翻时，向上滚轮要立即关掉自动跟随：浏览器先改滚动位置、稍后派发 scroll，运行中的新内容若赶在
+  // scroll 前到达，就会趁 followRef 仍为 true 再钉回底部，之后的 scroll 又只看见自己在底部（会话 #3591 的
+  // 最小时序复现：上翻到 480，新内容到达后被改成 1100）。不能等 onScroll 才释放。
+  // 滚轮落在能自己滚的子容器上（长日志的 pre、diff 表）时同样关掉：这一发是子容器在读它自己的内容，
+  // 下一批 delta 到达时的吸底会把人正在看的那几行拽走。此刻主区还在底部，「回到最新」不该冒出来；
+  // 等真有新内容把底部推出视口，上面的 layout effect 会重量并让它出现。未读数从这一刻的消息数算起。
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const onWheelCapture = (event: WheelEvent) => {
       const target = event.target;
-      if (!(target instanceof Element) || target === el) return;
-      if (!innerScrollOwns(el, target, event.deltaY)) return;
+      if (!(target instanceof Element)) return;
+      const mainUpward = event.deltaY < 0 && el.scrollTop > 0;
+      const inner = target !== el && innerScrollOwns(el, target, event.deltaY);
+      if (!mainUpward && !inner) return;
       followRef.current = false;
       if (awayCountRef.current === null) awayCountRef.current = contentCountRef.current;
     };

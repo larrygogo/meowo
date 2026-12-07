@@ -53,6 +53,31 @@ describe("useStickToBottom", () => {
     expect(api.followRef.current).toBe(true);
   });
 
+  it("主区向上滚轮后、scroll 事件前来了新内容：不抢回底部", () => {
+    const view = render(<Harness items={[say("a1"), say("a2")]} />);
+    const scroll = view.getByTestId("scroll");
+    geometry(scroll, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
+
+    act(() => { scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })); });
+    expect(api.followRef.current).toBe(false);
+    // 浏览器已经改变滚动位置，但异步 scroll 事件尚未派发；运行中的下一批内容此时到达。
+    scroll.scrollTop = 480;
+    geometry(scroll, { scrollHeight: 1100, clientHeight: 400 });
+    view.rerender(<Harness items={[say("a1"), say("a2"), say("a3")]} />);
+
+    expect(scroll.scrollTop).toBe(480);
+    expect(view.getByRole("button").textContent).toBe("回到最新 1");
+  });
+
+  it("主区不足一屏时向上滚轮：没有真实滚动，不释放跟随", () => {
+    const view = render(<Harness items={[say("a1")]} />);
+    const scroll = view.getByTestId("scroll");
+    geometry(scroll, { scrollHeight: 300, clientHeight: 400, scrollTop: 0 });
+
+    act(() => { scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })); });
+    expect(api.followRef.current).toBe(true);
+  });
+
   it("换会话时「回到最新」一并收掉：新会话不足一屏、没有滚动事件也不残留", () => {
     const view = render(<Harness items={[say("a1"), say("a2")]} />);
     const scroll = view.getByTestId("scroll");
