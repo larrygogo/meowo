@@ -19,7 +19,7 @@ export type RequestCardStateDeps = {
   scope: SessionScope;
   activeSessionRef: MutableRefObject<number>;
   terminalEverShownRef: MutableRefObject<boolean>;
-  // 模型菜单编排（ChatWindow 持有）：识别到菜单时学清单、静默探测收尾、替用户自动选中。
+  // 模型菜单编排（features/modelMode/useModelMenuRefs，由装配层注入）：识别到菜单时学清单、静默探测收尾、替用户自动选中。
   modelPickerOpenPendingRef: MutableRefObject<boolean>;
   terminalMenuOpenRef: MutableRefObject<boolean>;
   terminalMenuSeenRef: MutableRefObject<boolean>;

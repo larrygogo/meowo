@@ -61,7 +61,7 @@ export type ModelSelectProps = {
 
 /**
  * 输入框底栏的模型按钮与就地模型菜单（模型、思考档、已收藏的其他引擎、读清单 / 更多 / 去终端入口）。
- * 纯组件：静默探测、选中后的编排仍在装配层，经回调传入。原样搬自 ChatWindow（DOM、className、文案、焦点不变）。
+ * 纯组件：静默探测、选中后的编排在 useModelMenuOrchestration，经回调传入。原样搬自 ChatWindow（DOM、className、文案、焦点不变）。
  */
 export function ModelSelect(props: ModelSelectProps) {
   const t = useT();
