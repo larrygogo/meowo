@@ -76,6 +76,7 @@ export function qaFlowBoot(scene: string, lang: Lang): void {
     "flow-md": [{ key: "files", type: "files" }],
     "flow-browser": [{ key: "b1", type: "browser", paneId: 7, url: "http://localhost:5173/", title: "Vite" }],
     "flow-browser-paused": [{ key: "b1", type: "browser", paneId: 7, url: "http://localhost:5173/", title: "Vite" }],
+    "flow-browser-active": [{ key: "b1", type: "browser", paneId: 7, url: "http://localhost:5173/", title: "Vite" }],
     "flow-browser-idle": [{ key: "b1", type: "browser", paneId: 7, url: "http://localhost:5173/", title: "Vite" }],
     "flow-browser-blank": [{ key: "b1", type: "browser", paneId: 7, url: "about:blank", title: "" }],
     "flow-browser-emu": [{ key: "b1", type: "browser", paneId: 7, url: "http://localhost:5173/", title: "Vite" }],
@@ -198,7 +199,7 @@ export function qaFlowMock(scene: string, lang: Lang, chat: (cmd: string) => unk
     if (cmd === "read_file_text") return { relPath: "README.md", truncated: false, binary: false, text: zh
       ? "# web-app\n\n登录、注册与找回密码的前端。\n\n## 开发\n\n```bash\nbun install\nbun run dev\n```\n\n- 校验规则在 `src/schemas/`\n- 组件在 `src/components/`\n\n> 改校验规则前先看 [迁移说明](docs/migration.md)。\n\n| 命令 | 作用 |\n|---|---|\n| `bun run test` | 跑单测 |\n| `bun run build` | 打包 |\n"
       : "# web-app\n\nFront end for sign-in, sign-up and password reset.\n\n## Development\n\n```bash\nbun install\nbun run dev\n```\n\n- Validation rules live in `src/schemas/`\n- Components live in `src/components/`\n\n> Read the [migration notes](docs/migration.md) before changing a rule.\n\n| Command | What it does |\n|---|---|\n| `bun run test` | Unit tests |\n| `bun run build` | Bundle |\n" };
-    if (cmd === "browser_pane_list") return [{ id: 7, owner: CHAT_SESSION_ID, url: kind === "browser-blank" ? "about:blank" : "http://localhost:5173/", title: "Vite", loading: false, agentActive: kind === "browser" || kind === "browser-paused", agentPaused: kind === "browser-paused", agentName: "Claude", agentAction: kind === "browser" ? { kind: "click", target: zh ? "登录" : "Sign in" } : null, zoom: 1,
+    if (cmd === "browser_pane_list") return [{ id: 7, owner: CHAT_SESSION_ID, url: kind === "browser-blank" ? "about:blank" : "http://localhost:5173/", title: "Vite", loading: false, agentActive: kind === "browser" || kind === "browser-paused" || kind === "browser-active", agentPaused: kind === "browser-paused", agentName: "Claude", agentAction: kind === "browser" || kind === "browser-active" ? { kind: "click", target: zh ? "登录" : "Sign in" } : null, zoom: 1,
       downloads: kind === "browser" ? [{ id: 1, fileName: "report-2026-11.pdf", state: "done" }] : [], permission: kind === "browser" ? { id: 3, kind: "camera", host: "localhost:5173" } : null, blocked: null,
       // Agent 用 browser_emulate 切到手机并加了一个请求头：地址栏旁出现模拟标记。
       emulation: kind === "browser-emu" ? { metrics: { device: "mobile", width: 390, height: 844 }, userAgent: "Mozilla/5.0 (iPhone)", headerNames: ["Accept-Language"] } : null }];

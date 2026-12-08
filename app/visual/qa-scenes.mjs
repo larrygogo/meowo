@@ -322,6 +322,8 @@ export const QA_SHOTS = [
   { name: "qa-md", scene: "flow-md", sel: ".chat-diff-mdview", steps: [["click", ".chat-diff-tree-file:has-text('README.md')"]] },
   { name: "qa-browser", scene: "flow-browser", sel: ".browser-pane", langs: ["zh", "en"] },
   { name: "qa-browser-paused", scene: "flow-browser-paused", sel: ".browser-pane" },
+  // 只有 Agent 在控制（没有权限、下载提示）：页签上的绿点、提示条「谁 · 哪一步」。
+  { name: "qa-browser-active", scene: "flow-browser-active", sel: ".browser-pane" },
   { name: "qa-browser-idle", scene: "flow-browser-idle", sel: ".browser-pane" },
   { name: "qa-browser-blank", scene: "flow-browser-blank", sel: ".browser-pane" },
   { name: "qa-browser-emu", scene: "flow-browser-emu", sel: ".browser-pane-emu", langs: ["zh", "en"] },

@@ -990,15 +990,19 @@ fn trusted_type(
     }
     send_input(app, id, calls, generation)?;
     let value = eval(app, id, &format!("H.fieldValue({})", js_str(r)))?;
-    // 网页可能按 maxlength 截断、按掩码排版（「123-4567」），这些是真人输入也会得到的结果：
-    // 值变了就算落进去，不退回脚本（脚本会绕过 maxlength 写出真人输入不出来的值，做空审查实测）。
+    // 网页可能按 maxlength 截断、按掩码排版（「123-4567」），这些是真人输入也会得到的结果：值变了、
+    // 或者焦点还在框里（同一段文字再输一次，值不变），都算落进去，不退回脚本——脚本会绕过 maxlength
+    // 写出真人输入不出来的值（做空审查两轮实测）。只有焦点被抢走时才退回。
     let landed = value.as_str().is_some_and(|v| {
         if text.is_empty() {
             v.is_empty()
         } else {
             v.contains(text) || Some(v) != before.as_str()
         }
-    });
+    }) || eval(app, id, &format!("H.isFocused({})", js_str(r)))
+        .ok()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     if !landed {
         // 密码框等读得到值的都核对得了；读不到（值是 null）的不算失败。
         if !value.is_null() {
@@ -1764,9 +1768,10 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
       if (el.matches(INTERACTIVE) && visible(el)) { push(describe(el)); return; }
       if (tag === 'IFRAME' || tag === 'FRAME') { frame(el, depth); return; }
       if (tag === 'SLOT') { for (const child of el.assignedNodes({ flatten: true })) walk(child, depth + 1); return; }
-      // 自定义元素没有开放的 shadow root、也没有子节点，却画出了东西：多半是封闭（closed）的
-      // shadow DOM，里面的元素脚本拿不到。标出来，agent 才知道要换办法（让用户点、或按坐标截图看）。
-      if (tag.includes('-') && !el.shadowRoot && !el.firstChild && visible(el)) { push('[封闭组件 ' + el.tagName.toLowerCase() + '，里面的元素拿不到编号]'); return; }
+      // 已注册的自定义元素没有开放的 shadow root、也没有子节点，却画出了东西：多半是封闭（closed）
+      // 的 shadow DOM，里面的元素脚本拿不到。标出来，agent 才知道要换办法（让用户点、或截图看）。
+      // 带 light DOM 子节点的封闭组件认不出来（脚本看不到封闭 shadow 是否存在），不标。
+      if (tag.includes('-') && !el.shadowRoot && !el.firstChild && winOf(el).customElements.get(el.localName) && visible(el)) { push('[组件 ' + el.localName + ' 的内部拿不到编号（可能是封闭的 shadow DOM）]'); return; }
       for (const child of (el.shadowRoot || el).childNodes) walk(child, depth + 1);
     };
     walk(document.body || document.documentElement, 0);
@@ -1782,8 +1787,12 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
     // 这时量的是半路上的位置，真实点击会点空（做空审查实测）。强制瞬间滚到位。
     el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     const r = el.getBoundingClientRect();
-    const lx = Math.round(r.left + Math.min(r.width / 2, 40));
-    const ly = Math.round(r.top + r.height / 2);
+    // 落点取元素露在视口里的那部分：比视口还宽的元素（窄面板里桌面网站整行宽的链接）居中后左缘
+    // 在视口外，按左缘算会点到外面（做空审查）。宽元素仍取靠左 40px 处，不点一整行的正中间。
+    const W = winOf(el);
+    const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+    const lx = Math.round(clamp(r.left + Math.min(r.width / 2, 40), Math.max(r.left, 0) + 1, Math.min(r.right, W.innerWidth) - 1));
+    const ly = Math.round(clamp(r.top + r.height / 2, Math.max(r.top, 0) + 1, Math.min(r.bottom, W.innerHeight) - 1));
     let x = lx;
     let y = ly;
     let win = winOf(el);
@@ -1884,7 +1893,7 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
   const aim = (ref) => {
     const el = find(ref);
     const at = center(el);
-    if (at.x < 0 || at.y < 0 || at.x > innerWidth || at.y > innerHeight) throw new Error(ref + ' 滚动后仍不在可见区域里（可能被固定高度的容器裁掉了），点不到');
+    if (at.x < 0 || at.y < 0 || at.x > innerWidth || at.y > innerHeight) throw new Error(ref + ' 滚动后仍不在可见区域里，点不到');
     ripple(at.x, at.y);
     return { x: at.x, y: at.y, desc: describe(el), covered: coveredBy(el, at) };
   };
@@ -1964,12 +1973,13 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
   };
   const scrollTo = (ref) => { center(find(ref)); return '已滚动到 ' + ref; };
   // 真实输入后核对：输入框的值，可编辑区的文字；别的元素给 null（核对不了）。
+  const isFocused = (ref) => { const el = find(ref); return (el.getRootNode().activeElement || el.ownerDocument.activeElement) === el; };
   const fieldValue = (ref) => {
     const el = find(ref);
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return el.value;
     return el.isContentEditable ? el.innerText.replace(/\n$/, '') : null;
   };
-  return { snapshot, click, type, select, press, scrollTo, place, point, hideCursor, presence, overlay, aim, focusField, fieldValue };
+  return { snapshot, click, type, select, press, scrollTo, place, point, hideCursor, presence, overlay, aim, focusField, fieldValue, isFocused };
 })();
 "##;
 

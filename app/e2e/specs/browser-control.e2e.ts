@@ -97,6 +97,7 @@ describeNative("面板浏览器：Agent 控制与人工接管", () => {
       if (request.url === "/smooth") {
         response.end(`<!doctype html><html><head><style>:root{scroll-behavior:smooth}</style></head><body style="margin:0">
           <input id="pin" aria-label="Pin code" maxlength="4">
+          <div style="overflow-x:auto"><div role="button" style="width:3000px;height:30px" onclick="(window.__wide=window.__wide||[]).push(event.isTrusted)">Wide row</div></div>
           <div style="height:9000px"></div>
           <button id="deep" onclick="(window.__deep=window.__deep||[]).push(event.isTrusted)">Deep button</button>
         </body></html>`);
@@ -265,6 +266,13 @@ describeNative("面板浏览器：Agent 控制与人工接管", () => {
     const pin = await agent("browser_type", { ref: refOf(smooth.text, "Pin code"), text: "123456" });
     expect(pin.text).not.toContain("脚本");
     expect(await agentEvaluate<string>("JSON.stringify(document.querySelector('#pin').value)")).toBe("1234");
+    // 同一段文字再输一次（重填、重试）：值不变也不退回脚本。
+    const again = await agent("browser_type", { ref: refOf(smooth.text, "Pin code"), text: "123456" });
+    expect(again.text).not.toContain("脚本");
+    expect(await agentEvaluate<string>("JSON.stringify(document.querySelector('#pin').value)")).toBe("1234");
+    // 比视口还宽的元素：点它露在视口里的部分。
+    await agent("browser_click", { ref: refOf(smooth.text, "Wide row") });
+    expect(await agentEvaluate<boolean[]>("window.__wide || []")).toEqual([true]);
 
     // 跳转后编号接着往后编：上一页的编号在新页面上报「找不到」，不会点到新页面的同号元素。
     const stale = refOf(smooth.text, "Deep button");
