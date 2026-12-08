@@ -716,6 +716,37 @@ fn marked_question_without_gui_passes_and_keeps_a_display_only_entry() {
     assert!(!dto.answerable, "无 approvals 背书的题面不可作答");
 }
 
+/// 「待批准」存活校正的批量事实源与单条出口同一判据：挂起代答的提问不算普通审批。
+/// 看板/通知曾用不排除提问的 approval_session_ids，对话页用排除提问的 pending_approval，
+/// 同一会话两处校正结论可能不同；远程徽标要的「任何请求」仍由 approval_session_ids 给。
+#[test]
+fn pending_approval_session_ids_excludes_held_questions() {
+    let broker = PtyBroker::default();
+    let insert = |request: ApprovalRequest| {
+        let (tx, _rx) = mpsc::channel();
+        broker.attach.approvals.lock().unwrap().insert(
+            request.request_id.clone(),
+            PendingApproval {
+                request,
+                response: tx,
+            },
+        );
+    };
+    insert(approval_request(51, "Bash"));
+    insert(approval_request(52, "AskUserQuestion"));
+
+    let plain = broker.pending_approval_session_ids();
+    assert!(plain.contains(&51));
+    assert!(!plain.contains(&52), "挂起的提问不是普通审批");
+    // 与单条出口逐会话一致。
+    for sid in [51, 52, 53] {
+        assert_eq!(plain.contains(&sid), broker.pending_approval(sid).is_some(), "{sid}");
+    }
+    // 「任何请求」口径不变：远程徽标照旧点亮挂着提问的会话。
+    let any = broker.approval_session_ids();
+    assert!(any.contains(&51) && any.contains(&52));
+}
+
 /// 挂起中的提问由 resolve 通道代答/交还：`answers:<JSON 映射>` → Answer；
 /// `pass` → Pass（去终端作答）。answers 臂只对提问开放，普通审批条目与坏答案拒收。
 #[test]

@@ -136,17 +136,16 @@ const FIRST_PAGE_ITEMS: usize = 200;
 struct LiveSignals {
     alive: std::sync::Arc<std::collections::HashSet<i64>>,
     pty_live: bool,
-    /// broker 此刻还压着这个会话的审批请求。用于 `pending_review` 的存活校正
-    /// (见 session_query::pending_review_live):hook 落库的那一位在权限已放行后仍会
+    /// broker 此刻还压着这个会话的普通审批(PtyBroker::pending_approval,排除挂起代答的提问,
+    /// 与看板的 pending_approval_session_ids 同一判据)。用于 `pending_review` 的存活校正
+    /// (见 session_query::live_view):hook 落库的那一位在权限已放行后仍会
     /// 滞留到 PostToolUse——被放行的工具跑 20 分钟,对话页就错挂 20 分钟「Agent 请求权限」。
     broker_approval: bool,
     /// agent 自建后台会话的索引(claude FleetView),与看板共享同一份 TTL 快照。
     runtimes: std::sync::Arc<super::session_query::SessionRuntimeIndex>,
-    /// 托管 PTY 的屏幕状态(见 ChatHistoryDto.screen_state),纯内存查表。
-    screen_state: Option<&'static str>,
-    screen_assumed: bool,
-    /// CLI 自报 blocked 的原因（见 ChatHistoryDto.screen_blocked_kind）。
-    screen_blocked_kind: Option<&'static str>,
+    /// 托管 PTY 的屏幕检测结论(见 ChatHistoryDto.screen_state / screen_assumed /
+    /// screen_blocked_kind),纯内存查表。是否采信(只认确凿的)由 session_query::live_view 统一裁。
+    screen_sight: Option<crate::pty::ScreenSight>,
 }
 
 /// transcript 采样(错误徽标 + agent 起的标题)的重采样间隔:分析走共享 mtime 缓存,但 agent
@@ -210,6 +209,23 @@ fn load_chat_history(
             &header.provider,
             &header.cc_session_id,
         );
+    // 在线判定与「待批准」的存活校正：与看板、角标、通知循环同一个 live_view。
+    let view = super::session_query::live_view(
+        super::session_query::SessionFacts {
+            provider: &header.provider,
+            status: &header.status,
+            pid: header.pid,
+            last_event_at: header.last_event_at,
+            pending_review: header.pending_review.as_deref(),
+        },
+        super::session_query::LiveFacts {
+            alive: &live.alive,
+            pty_live: live.pty_live,
+            broker_holds_approval: live.broker_approval,
+            screen: live.screen_sight,
+        },
+        super::now_ms(),
+    );
     let mut history = ChatHistory {
         retired_managed: None,
         session_id,
@@ -227,13 +243,7 @@ fn load_chat_history(
         offset,
         reset: false,
         undone: false,
-        pending_review: super::session_query::pending_review_live(
-            &header.provider,
-            header.pending_review.as_deref(),
-            live.broker_approval,
-            live.screen_state == Some("working") && !live.screen_assumed,
-        )
-        .and_then(PendingReviewKind::from_stored),
+        pending_review: view.pending_review.and_then(PendingReviewKind::from_stored),
         model: context.model,
         effort: context.effort,
         agent_modes: Vec::new(),
@@ -241,18 +251,15 @@ fn load_chat_history(
         context_window: context.window_size,
         profile: header.profile.clone(),
         current_activity: header.current_activity.clone(),
-        // 与看板 tab_class 的地基同源（session_connected）：DB 的 running 在进程死后、
+        // 与看板 tab_class 的地基同源（live_view）：DB 的 running 在进程死后、
         // reaper 收尾前是滞留值，直接展示会出现「假运行中」。
-        connected: super::session_query::session_connected(
-            &header.status,
-            header.pid,
-            super::session_query::process_alive(header.pid, &live.alive, live.pty_live),
-            header.last_event_at,
-            super::now_ms(),
-        ),
-        screen_state: live.screen_state.map(str::to_string),
-        screen_assumed: live.screen_assumed,
-        screen_blocked_kind: live.screen_blocked_kind.map(str::to_string),
+        connected: view.connected,
+        screen_state: live.screen_sight.map(|sight| sight.state.to_string()),
+        screen_assumed: live.screen_sight.is_some_and(|sight| sight.fallback),
+        screen_blocked_kind: live
+            .screen_sight
+            .and_then(|sight| sight.blocked_kind)
+            .map(str::to_string),
         // 待办由 hook 落库（快照式待办工具），与 transcript 解析无关，故所有 provider 都取。
         todos: store
             .task_id_of_session_pub(session_id)
@@ -287,7 +294,7 @@ fn load_chat_history(
         // 强制切回对话页。本 GUI 自己 spawn 的 PTY 是最强的「交互态」证据。
         background,
         external: super::session_query::is_external_session(
-            super::session_query::pid_alive(header.pid, &live.alive),
+            view.pid_alive,
             live.pty_live,
             crate::acp::is_active(session_id),
             store.launched_by_meowo(session_id).unwrap_or(false),
@@ -325,7 +332,7 @@ fn load_chat_history(
     history.model = super::session_settings::pinned_history_model(&store, session_id, history.model.take());
     // 已停用的「Meowo 托管」会话（PR #172 删除托管路线）：照常走原生记录读取——绑定过原生 id 的，
     // cc_session_id 就是 CLI 自己的会话 id，对话页能看到 CLI 落盘的记录；前端据此换门卡文案。
-    let running = super::session_query::process_alive(header.pid, &live.alive, live.pty_live);
+    let running = view.alive;
     // 目录已删除：只读回看（见 ChatHistoryDto::cwd_missing）。连着的会话不算，与侧栏同口径。
     if !history.connected && !running {
         if let Some(cwd) = header.cwd.as_deref().filter(|c| super::session_query::cwd_is_missing(Some(c))) {
@@ -872,9 +879,7 @@ pub(crate) async fn get_chat_history(
                 pty_live,
                 runtimes: runtimes.snapshot(),
                 broker_approval,
-                screen_state: screen_sight.map(|sight| sight.state),
-                screen_assumed: screen_sight.is_some_and(|sight| sight.fallback),
-                screen_blocked_kind: screen_sight.and_then(|sight| sight.blocked_kind),
+                screen_sight,
             },
             session_id,
             ChatRead {
@@ -901,9 +906,7 @@ pub(crate) fn session_snapshot(state: &super::AppState, session_id: i64) -> Opti
             pty_live: state.ptys.is_active(session_id),
             runtimes: state.session_runtimes.snapshot(),
             broker_approval: state.ptys.pending_approval(session_id).is_some(),
-            screen_state: screen_sight.map(|sight| sight.state),
-            screen_assumed: screen_sight.is_some_and(|sight| sight.fallback),
-            screen_blocked_kind: screen_sight.and_then(|sight| sight.blocked_kind),
+            screen_sight,
         },
         session_id,
         ChatRead {
@@ -1535,9 +1538,7 @@ mod tests {
                     pty_live,
                     broker_approval: false,
                     runtimes: Default::default(),
-                    screen_state: None,
-                    screen_assumed: false,
-                    screen_blocked_kind: None,
+                    screen_sight: None,
                 },
                 id,
                 ChatRead::default(),
@@ -1582,9 +1583,7 @@ mod tests {
                     pty_live: true,
                     broker_approval: false,
                     runtimes: Default::default(),
-                    screen_state: None,
-                    screen_assumed: false,
-                    screen_blocked_kind: None,
+                    screen_sight: None,
                 },
                 cli,
                 ChatRead { offset: 0, full, before: None },
@@ -1633,9 +1632,7 @@ mod tests {
                     pty_live,
                     broker_approval: false,
                     runtimes: Default::default(),
-                    screen_state: None,
-                    screen_assumed: false,
-                    screen_blocked_kind: None,
+                    screen_sight: None,
                 },
                 id,
                 ChatRead::default(),

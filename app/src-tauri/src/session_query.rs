@@ -604,7 +604,7 @@ pub(crate) fn live_counts_now(
     let pty_live = state.ptys.active_session_ids();
     // 审批存活与屏幕状态:tab 归属(tab_class)的另外两样原料,必须与列表同一来源采样,
     // 否则「黄环(等你)卡在运行中 tab」「计数与列表打架」两类症状都会回来。
-    let approvals = state.ptys.approval_session_ids();
+    let approvals = state.ptys.pending_approval_session_ids();
     let screen_states = state.ptys.status_screen_states();
     // 启动中的 pending 会话(负 id 占位卡)也计入角标:列表首页能看到的卡,数字必须
     // 数得到,否则「运行中 N」与列表又打架。它们按运行中计(PTY 已起、屏幕检测尚未
@@ -686,16 +686,9 @@ fn counts_for_store(
         ) {
             continue;
         }
-        let connected = session_connected(
-            &candidate.status,
-            candidate.pid,
-            process_alive(candidate.pid, alive, pty_live.contains(&candidate.id)),
-            candidate.last_event_at,
-            now,
-        );
-        // 分类原料与列表(live_sessions_blocking)**逐样对齐**:审批存活校正后的
-        // pending_review + 实时屏幕状态。tab 归属不再由 SQL 谓词决定(SQL 只出候选
-        // 并集),两端唯一的裁判是 tab_class——原料一致,数字与列表就不可能打架。
+        // 分类原料与列表(live_sessions_blocking)**逐样对齐**:都经 live_view 出在线判定、
+        // 审批存活校正后的 pending_review 与确认后的屏幕状态。tab 归属不再由 SQL 谓词决定
+        // (SQL 只出候选并集),两端唯一的裁判是 tab_class——原料一致,数字与列表就不可能打架。
         // provider 的空值回退也要跟 store 的 LiveSession 同步(NULL/空串按默认 agent),
         // 否则同一条会话列表侧做了审批校正、这里没做,又是一处口径分叉。
         let provider = candidate
@@ -703,31 +696,30 @@ fn counts_for_store(
             .as_deref()
             .filter(|p| !p.trim().is_empty())
             .unwrap_or(meowo_store::DEFAULT_PROVIDER);
-        let pending_review = pending_review_live(
-            provider,
-            candidate.pending_review.as_deref(),
-            approvals.contains(&candidate.id),
-            screen_states
-                .get(&candidate.id)
-                .and_then(|sight| sight.confirmed_state())
-                == Some("working"),
-        );
-        match tab_class(
-            connected,
-            &candidate.status,
-            pending_review,
-            screen_states
-                .get(&candidate.id)
-                .and_then(|sight| sight.confirmed_state()),
-            || {
-                background_busy(
-                    tx_cache,
-                    provider,
-                    candidate.cwd.as_deref(),
-                    &candidate.cc_session_id,
-                )
+        let view = live_view(
+            SessionFacts {
+                provider,
+                status: &candidate.status,
+                pid: candidate.pid,
+                last_event_at: candidate.last_event_at,
+                pending_review: candidate.pending_review.as_deref(),
             },
-        ) {
+            LiveFacts {
+                alive,
+                pty_live: pty_live.contains(&candidate.id),
+                broker_holds_approval: approvals.contains(&candidate.id),
+                screen: screen_states.get(&candidate.id).copied(),
+            },
+            now,
+        );
+        match view.tab_class(&candidate.status, || {
+            background_busy(
+                tx_cache,
+                provider,
+                candidate.cwd.as_deref(),
+                &candidate.cc_session_id,
+            )
+        }) {
             Some("waiting") => waiting += 1,
             Some("running") => running += 1,
             _ => {}
@@ -748,7 +740,7 @@ pub(crate) fn managed_running_now(app: &tauri::AppHandle) -> Result<i64, String>
     use tauri::Manager;
     let state = app.state::<super::AppState>();
     let pty_live = state.ptys.active_session_ids();
-    let approvals = state.ptys.approval_session_ids();
+    let approvals = state.ptys.pending_approval_session_ids();
     let screen_states = state.ptys.status_screen_states();
     let pendings = state.ptys.pending_launches().len() as i64;
     let alive = state.process_snapshots.snapshot();
@@ -831,7 +823,7 @@ pub(crate) async fn get_live_sessions_page(
     let snapshots = state.process_snapshots.clone();
     let runtimes = state.session_runtimes.clone();
     let pty_live = state.ptys.active_session_ids();
-    let approvals = state.ptys.approval_session_ids();
+    let approvals = state.ptys.pending_approval_session_ids();
     let screen_states = state.ptys.status_screen_states();
     let pendings = state.ptys.pending_launches();
     let filter = normalize_filter(filter);
@@ -1313,18 +1305,96 @@ pub(crate) fn pending_review_live<'a>(
     }
 }
 
+/// 一条会话的库内原料（DB 行里与实时状态相关的那几列）。各调用点的行类型不同（LiveSession /
+/// 角标候选 / 对话页 header），统一借成这个形状交给 [`live_view`]。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SessionFacts<'a> {
+    pub(crate) provider: &'a str,
+    pub(crate) status: &'a str,
+    pub(crate) pid: Option<i64>,
+    pub(crate) last_event_at: i64,
+    /// DB 里 hook 落库的「待批准/待回答」快照（未校正）。
+    pub(crate) pending_review: Option<&'a str>,
+}
+
+/// 一条会话此刻的外部事实（DB 之外、必须现采）。外库会话没有本实例 broker 的事实：
+/// `pty_live`/`broker_holds_approval` 传 false、`screen` 传 None。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LiveFacts<'a> {
+    /// 进程表快照（agent 进程白名单，见 proc::agent_pids_snapshot）。
+    pub(crate) alive: &'a std::collections::HashSet<i64>,
+    /// 本实例托管 PTY 活跃（meowo 自己 spawn 的进程必在）。
+    pub(crate) pty_live: bool,
+    /// broker 此刻还压着这条会话的**普通审批**（PtyBroker::pending_approval_session_ids，
+    /// 排除挂起代答的提问）。
+    pub(crate) broker_holds_approval: bool,
+    /// broker 的屏幕检测结论（含回退）。是否采信由 [`live_view`] 统一裁（只认确凿的）。
+    pub(crate) screen: Option<super::pty::ScreenSight>,
+}
+
+/// [`live_view`] 的产出：看板、角标、对话页、通知循环共用的「这条会话此刻是什么样」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LiveView<'a> {
+    /// 只看进程表的 pid 判活（外部会话判定用，见 [`is_external_session`]）。
+    pub(crate) pid_alive: bool,
+    /// 实证存活：进程表命中 ‖ 托管 PTY 活跃（[`process_alive`]）。
+    pub(crate) alive: bool,
+    /// 「在线」（[`session_connected`]）：实证存活，或非 ended 且仍在事件宽限内。
+    pub(crate) connected: bool,
+    /// 存活校正后的待批准（[`pending_review_live`]）。
+    pub(crate) pending_review: Option<&'a str>,
+    /// broker 确认的屏幕状态（回退结论已剔除）。
+    pub(crate) screen: Option<&'static str>,
+}
+
+impl LiveView<'_> {
+    /// 用本视图裁 tab 归属（[`tab_class`]）。`status` 由调用方给：通知循环会在算完视图后按
+    /// transcript 收尾校正库里的状态，裁判要吃校正后的那个。
+    pub(crate) fn tab_class(
+        &self,
+        status: &str,
+        background_busy: impl FnOnce() -> bool,
+    ) -> Option<&'static str> {
+        tab_class(self.connected, status, self.pending_review, self.screen, background_busy)
+    }
+}
+
+/// 会话实时视图的**唯一**入口：库内原料 + 实时事实 → 在线与否、校正后的待批准、确认后的屏幕状态。
+///
+/// 此前对话页（chat.rs）、角标（counts_for_store）、本库/外库列表、通知循环（watch.rs）各自把
+/// [`session_connected`] / [`process_alive`] / [`pending_review_live`] 的入参手拼一遍：屏幕
+/// 「确认 working」有两种写法，审批事实一处排除提问一处不排除，通知循环干脆只认进程表——
+/// 看板显示在线的托管会话通知全静默（P2-15）。现在原料进这里、结论从这里出，调用点只负责采样。
+pub(crate) fn live_view<'a>(row: SessionFacts<'a>, facts: LiveFacts<'_>, now: i64) -> LiveView<'a> {
+    let screen = facts.screen.and_then(|sight| sight.confirmed_state());
+    let alive = process_alive(row.pid, facts.alive, facts.pty_live);
+    LiveView {
+        pid_alive: pid_alive(row.pid, facts.alive),
+        alive,
+        connected: session_connected(row.status, row.pid, alive, row.last_event_at, now),
+        pending_review: pending_review_live(
+            row.provider,
+            row.pending_review,
+            facts.broker_holds_approval,
+            screen == Some("working"),
+        ),
+        screen,
+    }
+}
+
 /// Single definition shared by list filtering and tab counters.
 ///
 /// 阶梯与前端卡片状态环（helpers.ts 的 cardTone）**同序同源**：审批 > 屏幕检测 > DB status。
 /// 曾经 tab 归属只看 DB status、卡片环优先屏幕状态——一条 status=running 而屏幕已 idle
 /// 的会话就会顶着黄环（等你）待在「运行中」tab 里，用户以为状态坏了（实拍反馈）。
 ///
-/// 入参约定：`pending_review` 传**存活校正后**的值（[`pending_review_live`]），
-/// `screen_state` 只传 broker 已确认的屏幕状态；无规则命中的回退与非托管均传 None。
+/// 入参约定：`connected` / `pending_review` / `screen_state` 一律取自 [`live_view`]（经
+/// [`LiveView::tab_class`] 调用即可）——`pending_review` 是存活校正后的值，`screen_state`
+/// 只含 broker 已确认的屏幕状态（无规则命中的回退与非托管均为 None）。
 /// `background_busy` 是「后台还有子任务在跑」的**懒**判定（要读 transcript，只在裁到
 /// 「等待中」边缘时才调用；mtime 缓存下稳态零 IO）。列表（live_sessions_blocking /
-/// foreign_live_items）与角标（counts_for_store）三处必须喂完全相同的原料——任何一端
-/// 少喂一样，数字就会与列表打架。
+/// foreign_live_items）、角标（counts_for_store）与托盘（watch.rs）必须喂完全相同的原料——
+/// 任何一端少喂一样，数字就会与列表打架。
 pub(crate) fn tab_class(
     connected: bool,
     status: &str,
@@ -1481,52 +1551,46 @@ pub(crate) fn live_sessions_blocking(
             .map(|session| (sort_key(session), session.session.id));
         for mut session in sessions {
             scanned += 1;
-            // 「待批准」的存活校正,与下面 connected 校正 status 是同一套路数(见
-            // pending_review_live):hook 落库的那一位在权限已放行后仍会滞留到 PostToolUse。
-            // 校正后的值同时决定**卡片展示**(pill / 状态点)与 **tab 归属**(下面的
-            // tab_class)——角标(counts_for_store)吃同一份校正,数字与列表必然一致。
-            session.pending_review = pending_review_live(
-                &session.provider,
-                session.pending_review.as_deref(),
-                live.approvals.contains(&session.session.id),
-                live.screen_states
-                    .get(&session.session.id)
-                    .and_then(|sight| sight.confirmed_state())
-                    == Some("working"),
-            )
-            .map(str::to_string);
             let scan_pos = PageCursor {
                 last_event_at: sort_key(&session),
                 id: session.session.id,
             };
             let pty_managed = live.pty_live.contains(&session.session.id);
             let pid = session.pid;
-            let connected = session_connected(
-                &session.session.status,
-                pid,
-                process_alive(pid, live.alive, pty_managed),
-                session.session.last_event_at,
-                now,
-            );
             let screen_sight = live.screen_states.get(&session.session.id).copied();
             let screen_state = screen_sight.map(|sight| sight.state);
+            // 在线判定与「待批准」的存活校正都出自 live_view(与角标、对话页、通知循环同一函数):
+            // hook 落库的那一位在权限已放行后仍会滞留到 PostToolUse。校正后的值同时决定
+            // **卡片展示**(pill / 状态点)与 **tab 归属**(下面的 tab_class)。
+            let view = live_view(
+                SessionFacts {
+                    provider: &session.provider,
+                    status: &session.session.status,
+                    pid,
+                    last_event_at: session.session.last_event_at,
+                    pending_review: session.pending_review.as_deref(),
+                },
+                LiveFacts {
+                    alive: live.alive,
+                    pty_live: pty_managed,
+                    broker_holds_approval: live.approvals.contains(&session.session.id),
+                    screen: screen_sight,
+                },
+                now,
+            );
             // waiting|running：SQL 只出候选并集，这里按统一口径裁归属（与卡片状态环、
             // 角标同源，见 tab_class 文档）。未连接项 tab_class 恒 None，天然被裁掉。
             let class_ok = !class_filtered
-                || tab_class(
-                    connected,
-                    &session.session.status,
-                    session.pending_review.as_deref(),
-                    screen_sight.and_then(|sight| sight.confirmed_state()),
-                    || {
-                        background_busy(
-                            tx_cache,
-                            &session.provider,
-                            session.cwd.as_deref(),
-                            &session.session.cc_session_id,
-                        )
-                    },
-                ) == Some(filter);
+                || view.tab_class(&session.session.status, || {
+                    background_busy(
+                        tx_cache,
+                        &session.provider,
+                        session.cwd.as_deref(),
+                        &session.session.cc_session_id,
+                    )
+                }) == Some(filter);
+            let (connected, pid_is_alive) = (view.connected, view.pid_alive);
+            session.pending_review = view.pending_review.map(str::to_string);
             if class_ok {
                 let runtime = runtime_of(
                     live.runtimes,
@@ -1539,7 +1603,7 @@ pub(crate) fn live_sessions_blocking(
                     // 会话，stop_managed_terminal 能按 pid 杀树兜底（见 session_endable）。
                     item.endable = session_endable(pid, live.alive, pty_managed, item.background);
                     item.external = is_external_session(
-                        pid_alive(pid, live.alive),
+                        pid_is_alive,
                         pty_managed,
                         crate::acp::is_active(item.inner.session.id),
                         launched_ids.contains(&item.inner.session.id),
@@ -1796,41 +1860,39 @@ fn foreign_live_items(
     sessions
         .into_iter()
         .filter_map(|mut session| {
-            session.pending_review =
-                pending_review_live(
-                    &session.provider,
-                    session.pending_review.as_deref(),
-                    false,
-                    false,
-                )
-                    .map(str::to_string);
-            let connected = session_connected(
-                &session.session.status,
-                session.pid,
-                process_alive(session.pid, alive, false),
-                session.session.last_event_at,
+            // 外库会话没有本实例 broker 的事实：托管 PTY / 审批 / 屏幕一律按「无」喂给同一个
+            // live_view——审批校正因此以 DB 快照为准，与安装版对外部终端会话的口径一致。
+            let view = live_view(
+                SessionFacts {
+                    provider: &session.provider,
+                    status: &session.session.status,
+                    pid: session.pid,
+                    last_event_at: session.session.last_event_at,
+                    pending_review: session.pending_review.as_deref(),
+                },
+                LiveFacts {
+                    alive,
+                    pty_live: false,
+                    broker_holds_approval: false,
+                    screen: None,
+                },
                 now,
             );
             // 与本库路径同一裁判（tab_class）：SQL 只出候选并集，归属在这裁。
-            // 屏幕状态传 None——外库会话不由本地 broker 托管，没有实时屏幕可看。
             if class_filtered
-                && tab_class(
-                    connected,
-                    &session.session.status,
-                    session.pending_review.as_deref(),
-                    None,
-                    || {
-                        background_busy(
-                            tx_cache,
-                            &session.provider,
-                            session.cwd.as_deref(),
-                            &session.session.cc_session_id,
-                        )
-                    },
-                ) != Some(filter)
+                && view.tab_class(&session.session.status, || {
+                    background_busy(
+                        tx_cache,
+                        &session.provider,
+                        session.cwd.as_deref(),
+                        &session.session.cc_session_id,
+                    )
+                }) != Some(filter)
             {
                 return None;
             }
+            let connected = view.connected;
+            session.pending_review = view.pending_review.map(str::to_string);
             let runtime = runtime_of(runtimes, &session.provider, &session.session.cc_session_id);
             let mut item = enrich(tx_cache, session, connected, false, &runtime)?;
             item.foreign = true;
@@ -2586,5 +2648,111 @@ mod tests {
             "死进程会话不该亮结束入口"
         );
         let _ = std::fs::remove_file(&db);
+    }
+}
+
+#[cfg(test)]
+mod live_view_tests {
+    use super::{live_view, tab_class, LiveFacts, LiveView, SessionFacts, RESUME_GRACE_MS};
+    use crate::detect::ScreenSource;
+    use crate::pty::ScreenSight;
+    use std::collections::HashSet;
+
+    const NOW: i64 = 10_000_000;
+
+    fn sight(state: &'static str, fallback: bool) -> ScreenSight {
+        ScreenSight {
+            state,
+            fallback,
+            retry: None,
+            source: if fallback { ScreenSource::Fallback } else { ScreenSource::Rules },
+            blocked_kind: None,
+        }
+    }
+
+    struct Case {
+        name: &'static str,
+        provider: &'static str,
+        status: &'static str,
+        pid: Option<i64>,
+        /// 距 NOW 多久前有过事件。
+        idle_ms: i64,
+        pending: Option<&'static str>,
+        pty_live: bool,
+        broker: bool,
+        screen: Option<ScreenSight>,
+        want: LiveView<'static>,
+    }
+
+    fn view(pid_alive: bool, alive: bool, connected: bool, pending: Option<&'static str>, screen: Option<&'static str>) -> LiveView<'static> {
+        LiveView { pid_alive, alive, connected, pending_review: pending, screen }
+    }
+
+    /// 实时视图的表驱动单测：在线判定、待批准校正、屏幕采信三件事只出自 live_view，
+    /// 每一行钉住一个原先散落在各调用点手拼入参时的规则。
+    #[test]
+    fn live_view_table() {
+        let stale = RESUME_GRACE_MS + 1;
+        let cases = [
+            Case { name: "进程表命中", provider: "claude", status: "running", pid: Some(42), idle_ms: stale, pending: None, pty_live: false, broker: false, screen: None,
+                want: view(true, true, true, None, None) },
+            Case { name: "托管 PTY 活、pid 未认领、事件早已过宽限", provider: "codex", status: "waiting", pid: None, idle_ms: stale, pending: None, pty_live: true, broker: false, screen: None,
+                want: view(false, true, true, None, None) },
+            Case { name: "托管 PTY 活、pid 不在进程快照", provider: "claude", status: "running", pid: Some(7), idle_ms: stale, pending: None, pty_live: true, broker: false, screen: None,
+                want: view(false, true, true, None, None) },
+            Case { name: "pid 未认领、宽限内", provider: "codex", status: "running", pid: None, idle_ms: 1_000, pending: None, pty_live: false, broker: false, screen: None,
+                want: view(false, false, true, None, None) },
+            Case { name: "pid 未认领、宽限已过", provider: "codex", status: "running", pid: None, idle_ms: stale, pending: None, pty_live: false, broker: false, screen: None,
+                want: view(false, false, false, None, None) },
+            Case { name: "ended 无实证存活：宽限不适用", provider: "claude", status: "ended", pid: Some(7), idle_ms: 0, pending: None, pty_live: false, broker: false, screen: None,
+                want: view(false, false, false, None, None) },
+            Case { name: "ended 但托管 PTY 活（恢复窗口）", provider: "claude", status: "ended", pid: None, idle_ms: stale, pending: None, pty_live: true, broker: false, screen: Some(sight("working", false)),
+                want: view(false, true, true, None, Some("working")) },
+            Case { name: "hook 决权：broker 已放手 → 审批过期", provider: "claude", status: "running", pid: Some(42), idle_ms: 0, pending: Some("approval"), pty_live: true, broker: false, screen: None,
+                want: view(true, true, true, None, None) },
+            Case { name: "hook 决权：broker 压着 → 审批成立（屏幕 working 也不抹）", provider: "claude", status: "running", pid: Some(42), idle_ms: 0, pending: Some("approval"), pty_live: true, broker: true, screen: Some(sight("working", false)),
+                want: view(true, true, true, Some("approval"), Some("working")) },
+            Case { name: "非 hook 决权：屏幕确凿 working → 审批过期", provider: "kimi", status: "running", pid: Some(42), idle_ms: 0, pending: Some("approval"), pty_live: true, broker: false, screen: Some(sight("working", false)),
+                want: view(true, true, true, None, Some("working")) },
+            // 对话页曾写成 `screen_state == working && !screen_assumed`，别处 `confirmed_state()`：
+            // 现在只有 live_view 一处，回退结论一律不采信。
+            Case { name: "非 hook 决权：回退 working 不算证据", provider: "kimi", status: "running", pid: Some(42), idle_ms: 0, pending: Some("approval"), pty_live: true, broker: false, screen: Some(sight("working", true)),
+                want: view(true, true, true, Some("approval"), None) },
+            Case { name: "提问不受屏幕在跑影响", provider: "kimi", status: "waiting", pid: Some(42), idle_ms: 0, pending: Some("question"), pty_live: true, broker: false, screen: Some(sight("working", false)),
+                want: view(true, true, true, Some("question"), Some("working")) },
+            Case { name: "回退 idle 不采信", provider: "claude", status: "waiting", pid: Some(42), idle_ms: 0, pending: None, pty_live: true, broker: false, screen: Some(sight("idle", true)),
+                want: view(true, true, true, None, None) },
+            Case { name: "确凿 blocked 采信", provider: "claude", status: "waiting", pid: Some(42), idle_ms: 0, pending: None, pty_live: true, broker: false, screen: Some(sight("blocked", false)),
+                want: view(true, true, true, None, Some("blocked")) },
+        ];
+        let alive: HashSet<i64> = [42].into_iter().collect();
+        for case in cases {
+            let got = live_view(
+                SessionFacts {
+                    provider: case.provider,
+                    status: case.status,
+                    pid: case.pid,
+                    last_event_at: NOW - case.idle_ms,
+                    pending_review: case.pending,
+                },
+                LiveFacts {
+                    alive: &alive,
+                    pty_live: case.pty_live,
+                    broker_holds_approval: case.broker,
+                    screen: case.screen,
+                },
+                NOW,
+            );
+            assert_eq!(got, case.want, "{}", case.name);
+            // tab 归属只是把视图喂给 tab_class，不另取原料。
+            for busy in [false, true] {
+                assert_eq!(
+                    got.tab_class(case.status, || busy),
+                    tab_class(got.connected, case.status, got.pending_review, got.screen, || busy),
+                    "{}",
+                    case.name
+                );
+            }
+        }
     }
 }

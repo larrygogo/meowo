@@ -521,43 +521,177 @@ pub(crate) fn should_notify(prev: Option<&str>, cur: Option<&str>) -> bool {
     }
 }
 
-/// 待交互通知指纹:errored 或 has_pending 时不发(None,让位错误/待审批);
-/// status==waiting 且无错无 pending 时指纹恒为 "waiting";其它状态 None。纯函数。
+/// 一条会话此刻需要用户关注什么——通知让位阶梯的**唯一**定义。每种关注自带去重指纹：
 ///
-/// 指纹只用状态本身,**不掺 last_event_at**(与 blocked 同一论证,见
-/// screen_blocked_fingerprint):waiting 期间任何事件时间戳的跳动(迟到的活动尾巴、
-/// 跨 provider 接替等)都会让掺了时间戳的指纹漂移,同一次等待反复弹通知。同一次等待
-/// 只发一条,status 离开 waiting 后条目被清掉,下一回合再等待才重新通知。
+/// - `Error(fp)`：transcript 里的错误，指纹即 TranscriptError.fingerprint（同一错误不反复弹）。
+/// - `Pending(kind)`：hook 报的待审批/待回答（存活校正后的 pending_review），指纹即 kind 本身。
+/// - `Blocked`：屏幕检测确认 agent 在屏幕上挂着审批/提问 UI 等人——补 hook 的盲区：bash 权限
+///   弹窗、AskUserQuestion 之外的 TUI 提问、登录/授权提示等常常没有对应 hook 事件，卡片能靠
+///   屏幕检测翻琥珀，通知却一直哑着。指纹恒为 "blocked"。
+/// - `Waiting`：回合结束、等你回复（status == waiting），指纹恒为 "waiting"。
 ///
-/// `background_busy`:主回合停了但后台子任务还在跑——此时不是「等你」,不发
-/// (原料为 TranscriptInfo::busy_subagents)。后台跑完后 CLI 自动续跑的那一回合结束时才发,
-/// 一次任务只提醒一次(对照 Kimi:后台工作只在原地留痕,不打断)。
-/// 后台命令(busy_shells)不压提醒:它可能是开着不关的 dev server,压住就再也等不到这条提醒;
-/// 状态点按「后台运行」显示(activityTone 的 background 档:运行色静态点,不呼吸不计时)。
-pub(crate) fn waiting_fingerprint(
-    errored: bool,
-    has_pending: bool,
-    status: &str,
-    background_busy: bool,
-) -> Option<String> {
-    if errored || has_pending || status != "waiting" || background_busy {
-        None
-    } else {
-        Some("waiting".to_string())
+/// 指纹一律**不掺 last_event_at**：同一次审批/阻塞/等待期间，任何事件时间戳的跳动（迟到的
+/// 活动尾巴、跨 provider 接替等）都会让掺了时间戳的指纹漂移，同一件事反复弹。同一件事只发一条，
+/// 离开该状态后条目被清掉（见 [`Notified::step`]），下次再进入才重新通知。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Attention<'a> {
+    Error(&'a str),
+    Pending(&'a str),
+    Blocked,
+    Waiting,
+}
+
+impl<'a> Attention<'a> {
+    pub(crate) fn kind(self) -> NotifyKind {
+        match self {
+            Attention::Error(_) => NotifyKind::Error,
+            Attention::Pending(_) => NotifyKind::Pending,
+            Attention::Blocked => NotifyKind::Blocked,
+            Attention::Waiting => NotifyKind::Waiting,
+        }
+    }
+
+    /// 去重指纹（规则见类型文档）。
+    pub(crate) fn fingerprint(self) -> &'a str {
+        match self {
+            Attention::Error(fp) | Attention::Pending(fp) => fp,
+            Attention::Blocked => "blocked",
+            Attention::Waiting => "waiting",
+        }
     }
 }
 
-/// 待审批通知指纹:errored 时 None(错误优先);pending 为 Some(kind) 时指纹即 kind 本身;
-/// 否则 None。纯函数,便于单测。
+/// 「需要关注什么」的单点裁判：让位阶梯 **错误 > 待审批 > 屏幕阻塞 > 等待** 只在这里出现一次，
+/// 一次最多一种关注（多条同时成立时只发最高的那条，不重复打扰）。纯函数，便于单测。
 ///
-/// 与 waiting/blocked 同理不掺 last_event_at:同一条审批挂着的期间时间戳若因别的事件
-/// 跳动,掺了它会在同一条审批上反复弹。审批消失(pending_review 变 None)条目即清,
-/// 下一条新审批照常通知。
-pub(crate) fn pending_fingerprint(errored: bool, pending_review: Option<&str>) -> Option<String> {
-    if errored {
-        return None;
+/// 「等待」让位给屏幕阻塞，与看板 tab_class 一致（屏幕 blocked 优先于 DB 的 waiting）：回合以
+/// StopFailure 结束（status=waiting）、屏幕随后挂出登录/授权提示时，原先会同时弹「屏幕阻塞」
+/// 和「等待你回复」两条。
+///
+/// - `confirmed_screen`：broker 确认的屏幕状态（LiveView::screen，回退结论已剔除）。
+/// - `background_busy`：主回合停了但后台子任务还在跑——此时不是「等你」，不发「等待」
+///   (原料为 TranscriptInfo::busy_subagents)。后台跑完后 CLI 自动续跑的那一回合结束时才发，
+///   一次任务只提醒一次(对照 Kimi:后台工作只在原地留痕,不打断)。后台命令(busy_shells)
+///   不压提醒:它可能是开着不关的 dev server,压住就再也等不到这条提醒。
+pub(crate) fn attention<'a>(
+    error_fp: Option<&'a str>,
+    pending_review: Option<&'a str>,
+    confirmed_screen: Option<&str>,
+    status: &str,
+    background_busy: bool,
+) -> Option<Attention<'a>> {
+    if let Some(fp) = error_fp {
+        return Some(Attention::Error(fp));
     }
-    pending_review.map(str::to_string)
+    if let Some(kind) = pending_review {
+        return Some(Attention::Pending(kind));
+    }
+    if confirmed_screen == Some("blocked") {
+        return Some(Attention::Blocked);
+    }
+    (status == "waiting" && !background_busy).then_some(Attention::Waiting)
+}
+
+/// 通知循环的四张去重表（cc_session_id → 上次通知过的指纹），按 [`NotifyKind`] 分槽。
+#[derive(Default)]
+pub(crate) struct Notified {
+    tables: [std::collections::HashMap<String, String>; 4],
+}
+
+impl Notified {
+    const KINDS: [NotifyKind; 4] = [
+        NotifyKind::Error,
+        NotifyKind::Pending,
+        NotifyKind::Blocked,
+        NotifyKind::Waiting,
+    ];
+
+    fn slot(kind: NotifyKind) -> usize {
+        match kind {
+            NotifyKind::Error => 0,
+            NotifyKind::Pending => 1,
+            NotifyKind::Blocked => 2,
+            NotifyKind::Waiting => 3,
+        }
+    }
+
+    #[cfg(test)]
+    fn recorded(&self, kind: NotifyKind, sid: &str) -> Option<&str> {
+        self.tables[Self::slot(kind)].get(sid).map(String::as_str)
+    }
+
+    /// 一条会话一轮的去重推进，返回本轮该不该发（发什么由 `hit` 决定）。
+    ///
+    /// 命中的种类走 [`should_notify`]（指纹与上次不同才发）；其余三种清掉条目——离开该状态，
+    /// 下次再进入时 prev 为空，照常重新通知。种类差异挂在种类上：
+    /// - 首轮（`seeded = false`）只播种不发；错误/等待首轮写指纹（旧闻不炸），待审批/屏幕阻塞
+    ///   首轮**不写**（[`NotifyKind::seeds_on_first_round`]）。
+    /// - 被「正在看」抑制（[`suppressed_by_viewing`]）时不写指纹：抑制的前提「他就在屏幕前」只在
+    ///   此刻成立。写了指纹，用户切走后这件事就永远静音；不写，离开注视后的下一轮照常补发。
+    #[cfg(test)]
+    pub(crate) fn step(
+        &mut self,
+        sid: &str,
+        hit: Option<Attention<'_>>,
+        viewing: bool,
+        seeded: bool,
+    ) -> bool {
+        self.step_with(sid, hit, false, viewing, seeded)
+    }
+
+    /// 同 [`Notified::step`]，多一个 `waiting_underneath`：屏幕阻塞压住的底下是否仍在等你
+    /// （status=waiting 且后台不忙）。阻塞只是让等待**暂时不发**，不是离开等待：
+    /// - 等待条目保留——阻塞前已提醒过的那次等待，阻塞解除后不再重复弹；
+    /// - 首轮也给等待播种——启动时已是「等待 + 阻塞」的会话，阻塞解除后不补发旧闻。
+    ///
+    /// 阻塞与等待落在同一轮、等待从没发过时，阻塞解除后仍会补一条「等待你回复」。
+    pub(crate) fn step_with(
+        &mut self,
+        sid: &str,
+        hit: Option<Attention<'_>>,
+        waiting_underneath: bool,
+        viewing: bool,
+        seeded: bool,
+    ) -> bool {
+        let hit_kind = hit.map(Attention::kind);
+        let hold_waiting = hit_kind == Some(NotifyKind::Blocked) && waiting_underneath;
+        for kind in Self::KINDS {
+            if Some(kind) != hit_kind && !(hold_waiting && kind == NotifyKind::Waiting) {
+                self.tables[Self::slot(kind)].remove(sid);
+            }
+        }
+        if hold_waiting && !seeded {
+            self.tables[Self::slot(NotifyKind::Waiting)]
+                .insert(sid.to_string(), Attention::Waiting.fingerprint().to_string());
+        }
+        let Some(hit) = hit else {
+            return false;
+        };
+        let kind = hit.kind();
+        let table = &mut self.tables[Self::slot(kind)];
+        let fp = hit.fingerprint();
+        let suppressed = suppressed_by_viewing(kind, viewing);
+        let fired = seeded && should_notify(table.get(sid).map(String::as_str), Some(fp)) && !suppressed;
+        if (seeded || kind.seeds_on_first_round()) && !suppressed {
+            table.insert(sid.to_string(), fp.to_string());
+        }
+        fired
+    }
+
+    /// 通知点击整清了已投递 toast（见 RESET_DECISION_RENOTIFY）：决策类指纹重置，仍在等待
+    /// 审批/阻塞的会话下一轮按 prev=None 补发入口。
+    fn reset_decisions(&mut self) {
+        for kind in Self::KINDS.into_iter().filter(|kind| decision_toast(*kind)) {
+            self.tables[Self::slot(kind)].clear();
+        }
+    }
+
+    /// 清掉本轮彻底消失的会话的残留条目，防止表无限增长。
+    fn retain_present(&mut self, present: &HashSet<String>) {
+        for table in &mut self.tables {
+            table.retain(|sid, _| present.contains(sid));
+        }
+    }
 }
 
 /// 用户此刻是否正盯着这个会话：对话窗**聚焦**，且它正停在该会话上。
@@ -690,7 +824,8 @@ pub(crate) fn suppressed_by_viewing(kind: NotifyKind, viewing: bool) -> bool {
     viewing && matches!(kind, NotifyKind::Waiting)
 }
 
-/// 通知种类。只用于抑制判定，不参与文案（文案在各调用点按 i18n key 取）。
+/// 通知种类（[`Attention::kind`]）。种类之间的行为差异（被看着时是否抑制、首轮是否播种、
+/// 是否决策版）都挂在种类上，通知循环只按种类查，不再四段各写一遍。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NotifyKind {
     /// 会话出错。
@@ -703,19 +838,29 @@ pub(crate) enum NotifyKind {
     Waiting,
 }
 
-/// 审批类通知（待审批/屏幕阻塞）是否要「决策版」toast：Long 时长（~25s，默认 5s 一闪而过，
-/// 用户去倒杯水回来就只剩通知中心里一条无按钮条目）+「打开会话」按钮。与
-/// suppressed_by_viewing 的非对称同一论证：这两类是要人做决定的，做完之前入口不该消失。
-/// 纯函数，便于单测。仅 Windows 实现消费它（mac-notification-sys 不支持时长/按钮），
-/// 逻辑留在 cfg 外（与 terminal/focus.rs resume_argv_for 同一纪律），非 Windows 平台豁免 dead_code。
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+impl NotifyKind {
+    /// 启动首轮（seeded = false）是否把当下的指纹写进去重表（写了 = 当下这件事不再弹）。
+    ///
+    /// 错误/等待：播种——重启前就有的旧错误、旧等待不在启动时一次性炸出来。
+    /// 待审批/屏幕阻塞：**不播种**——这两类指纹不随时间推进，首轮播种即永久静音，而
+    /// 「agent 停着等决定」无论新旧都该提醒，留到下一轮（5s 后）按 prev=None 正常触发。
+    pub(crate) fn seeds_on_first_round(self) -> bool {
+        matches!(self, NotifyKind::Error | NotifyKind::Waiting)
+    }
+}
+
+/// 审批类通知（待审批/屏幕阻塞）是否要「决策版」：toast 用 Long 时长（~25s，默认 5s 一闪而过，
+/// 用户去倒杯水回来就只剩通知中心里一条无按钮条目）+「打开会话」按钮，手机推送加急，通知点击
+/// 整清后补发（RESET_DECISION_RENOTIFY）。与 suppressed_by_viewing 的非对称同一论证：这两类是
+/// 要人做决定的，做完之前入口不该消失。纯函数，便于单测。toast 的时长/按钮仅 Windows 实现消费
+/// （mac-notification-sys 不支持）。
 pub(crate) fn decision_toast(kind: NotifyKind) -> bool {
     matches!(kind, NotifyKind::Pending | NotifyKind::Blocked)
 }
 
 /// 通知点击会把本应用已投递的 toast 整清（winrt 不支持按 tag 单条移除，macOS 侧
 /// removeAllDeliveredNotifications 同样整清），连坐抹掉其它仍挂审批/阻塞会话的入口；
-/// 而它们的指纹已写进 notified_pending/notified_blocked，状态不变就不会再弹——入口
+/// 而它们的指纹已写进待审批/屏幕阻塞的去重表，状态不变就不会再弹——入口
 /// 永久丢失。点击侧置位，liveness 下一轮消费：清掉决策类去重指纹，仍在等待的会话
 /// 按 prev=None 自然补发一条（已解决的走指纹 None 分支自清，不会误弹）。
 /// 不做成跨线程共享 map：liveness 线程是 map 的唯一写者，一个 AtomicBool 单次交接足够。
@@ -804,27 +949,6 @@ static TRAY_TOOLTIP_DIRTY: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "windows")]
 pub(crate) fn mark_tray_tooltip_dirty() {
     TRAY_TOOLTIP_DIRTY.store(true, Ordering::Relaxed);
-}
-
-/// 屏幕检测「blocked」的通知指纹——托管会话的 agent 在屏幕上挂着审批/提问 UI 等人。
-///
-/// 存在意义是补 hook 的盲区：DB 的 `pending_review` 由 hook 事件驱动，bash 权限弹窗、
-/// AskUserQuestion 之外的 TUI 提问等常常没有对应事件，卡片能靠屏幕检测翻琥珀，通知却
-/// 一直哑着——「agent 停下来等你」正是最该被通知的一件事。
-///
-/// 让位规则与其它指纹一致：errored / 已有 pending_review 时返回 None（那两条各自会发，
-/// 不重复打扰）。指纹只用 sid + 状态本身，**不掺 last_event_at**：blocked 期间 agent
-/// 不产出、时间戳不动，掺进去反而在时间戳因别的原因跳动时重复弹。同一次阻塞只发一条，
-/// 状态离开 blocked 后条目被清掉，下次再阻塞才会重新通知。
-pub(crate) fn screen_blocked_fingerprint(
-    errored: bool,
-    has_pending: bool,
-    screen_state: Option<&str>,
-) -> Option<String> {
-    if errored || has_pending {
-        return None;
-    }
-    (screen_state == Some("blocked")).then(|| "blocked".to_string())
 }
 
 /// 弹一条「点击即跳到该会话」的桌面通知。落点按会话归属分流：GUI 托管会话（PTY 由 Meowo
@@ -1108,6 +1232,166 @@ fn reconcile_transcript_completion(
     Ok(true)
 }
 
+/// 通知循环对一条会话的实时视图——与看板、角标、对话页同一个 [`crate::session_query::live_view`]，
+/// 只是原料取自本轮的快照（进程表、托管 PTY、broker 审批、屏幕）。纯函数，便于单测。
+///
+/// 准入 = `connected`：看板显示在线的会话才扫通知。此前准入只认进程表
+/// （`status == "ended" || pid 不在 agent 快照` 就跳过），不认托管 PTY、也没有事件宽限：
+/// hook 迟迟不认领 pid 的托管会话（codex）、不记 pid 的基础档托管会话、pid 不在 agent 进程
+/// 白名单里的会话，看板上明明在线，四类通知却全静默（P2-15）。
+pub(crate) fn notify_view<'a>(
+    s: &'a meowo_store::LiveSession,
+    alive: &HashSet<i64>,
+    pty_live: &HashSet<i64>,
+    approvals: &HashSet<i64>,
+    screen_states: &std::collections::HashMap<i64, crate::pty::ScreenSight>,
+    now: i64,
+) -> crate::session_query::LiveView<'a> {
+    crate::session_query::live_view(
+        crate::session_query::SessionFacts {
+            provider: &s.provider,
+            status: &s.session.status,
+            pid: s.pid,
+            last_event_at: s.session.last_event_at,
+            pending_review: s.pending_review.as_deref(),
+        },
+        crate::session_query::LiveFacts {
+            alive,
+            pty_live: pty_live.contains(&s.session.id),
+            broker_holds_approval: approvals.contains(&s.session.id),
+            screen: screen_states.get(&s.session.id).copied(),
+        },
+        now,
+    )
+}
+
+/// 托盘（Windows 悬浮提示 / macOS 菜单栏徽章）对一条在线会话的归类："waiting" = 需关注，
+/// "running" = 运行中，None = 不计。与看板同一裁判 [`crate::session_query::tab_class`]（后台在跑
+/// 算运行中、屏幕确认 working 算运行中、屏幕只认确认的 blocked），另加一条：出错恒计入需关注——
+/// 看板用错误徽标单独标它，托盘没有别的地方提示。纯函数，便于单测。
+///
+/// 此前托盘自成一套：status=waiting / 有 pending / 屏幕原始 blocked 就算需关注，不看后台在跑、
+/// 不看屏幕确认 working——委派了后台子代理的会话看板算运行中，托盘却数成需关注（P2-15）。
+pub(crate) fn tray_class(
+    errored: bool,
+    connected: bool,
+    status: &str,
+    pending_review: Option<&str>,
+    confirmed_screen: Option<&str>,
+    background_busy: bool,
+) -> Option<&'static str> {
+    if errored && connected {
+        return Some("waiting");
+    }
+    crate::session_query::tab_class(
+        connected,
+        status,
+        pending_review,
+        confirmed_screen,
+        || background_busy,
+    )
+}
+
+/// 一条关注通知要落到哪条会话、带什么上下文（四种关注共用）。
+struct NotifyTarget<'a> {
+    session_id: i64,
+    /// 未认领时为 0（点击走对话窗兜底）。
+    pid: i64,
+    project: &'a str,
+    /// 通知正文用，也作点击聚焦时匹配 WT 标签页的标题。
+    display_title: &'a str,
+    cwd: Option<&'a str>,
+    tab_token: Option<&'a str>,
+    title_based: bool,
+    last_ai_text: Option<&'a str>,
+    /// 出错时的错误摘要（Attention::Error 的正文与灵动岛详情）。
+    error_label: Option<&'a str>,
+}
+
+/// 关注种类的文案与开关键：(灵动岛种类 = 按种类通知开关的键, 标题 i18n key)。
+/// 待审批按 pending_review 的 kind 细分；gate 的灵动岛/开关归「提问」。纯函数，便于单测。
+pub(crate) fn attention_keys(att: Attention<'_>) -> (&'static str, &'static str) {
+    match att {
+        Attention::Error(_) => ("error", "notify.error"),
+        Attention::Pending("question") => ("question", "notify.pending.question"),
+        Attention::Pending("plan") => ("plan", "notify.pending.plan"),
+        Attention::Pending("gate") => ("question", "notify.pending.gate"),
+        Attention::Pending(_) => ("approval", "notify.pending.approval"),
+        Attention::Blocked => ("blocked", "notify.blocked"),
+        Attention::Waiting => ("waiting", "notify.waiting"),
+    }
+}
+
+/// 发一条关注通知：灵动岛 + 手机推送（Bark）+ 系统通知（按种类开关门控）。四种关注共用这一份，
+/// 种类差异只在 [`attention_keys`] / [`decision_toast`] / 下面两处 match 里。
+fn deliver_attention(
+    app: &tauri::AppHandle,
+    settings: &crate::settings::Settings,
+    lang: &str,
+    att: Attention<'_>,
+    target: &NotifyTarget<'_>,
+) {
+    let kind = att.kind();
+    let (toggle, title_key) = attention_keys(att);
+    // 标题带项目名：多会话并行时通知中心里堆着一排相同的状态标题，必须逐条点开正文才分得清是谁在叫。
+    let title = format!("{} · {}", target.project, tr(lang, title_key));
+    let body = match att {
+        Attention::Error(_) => format!(
+            "{} · {}",
+            target.display_title,
+            target.error_label.unwrap_or_default()
+        ),
+        Attention::Waiting => waiting_body(target.display_title, target.last_ai_text),
+        Attention::Pending(_) | Attention::Blocked => target.display_title.to_string(),
+    };
+    let detail = match att {
+        Attention::Error(_) => target.error_label.map(str::to_string),
+        Attention::Waiting => {
+            // 「等待你回复」那次转换即标未读（与通知同一判据，不论通知开关）。
+            set_unread(target.session_id, true);
+            // 排着只含终端项的切换（Kimi「计划：开」等，要对话页停在这个会话上才执行）：
+            // 这条提醒改说「打开这个会话后切换到「X」」，不另弹一条（任务
+            // 20261114-tui-model-switch 第七轮 R3）。
+            crate::session_settings::terminal_reminder(target.session_id, lang)
+                .or_else(|| island_preview(target.last_ai_text))
+        }
+        Attention::Pending(_) | Attention::Blocked => None,
+    };
+    emit_island_alert(
+        app,
+        target.session_id,
+        toggle,
+        target.display_title,
+        target.project,
+        detail,
+    );
+    crate::push::push_session(
+        settings,
+        crate::push::PushMessage {
+            title: title.clone(),
+            body: body.clone(),
+            session_id: target.session_id,
+            urgent: decision_toast(kind),
+        },
+    );
+    if notify_kind_enabled(settings, toggle) {
+        show_session_notification(
+            app,
+            title,
+            body,
+            target.session_id,
+            target.pid,
+            target.display_title.to_string(),
+            target.cwd.map(str::to_string),
+            target.tab_token.map(str::to_string),
+            target.title_based,
+            kind,
+            lang.to_string(),
+            settings.notification_sound,
+        );
+    }
+}
+
 /// 周期轮询：收尾进程已死或主回合已正式完成的卡住会话；状态变化时发 board-changed。
 /// 同时对「连接中」会话做去重桌面通知：出错（优先）或进入待交互时各弹一次。
 /// 通知开关（总开关 + 按种类，见 notify_kind_enabled）只门控是否 .show()，去重 map 始终更新，
@@ -1119,13 +1403,10 @@ pub(crate) fn spawn_liveness_watch(
     db_path: PathBuf,
     tx_cache: Arc<Mutex<meowo_agent::TranscriptCache>>,
 ) {
-    use std::collections::HashMap;
     std::thread::spawn(move || {
         let mut last: Vec<i64> = Vec::new();
-        let mut notified: HashMap<String, String> = HashMap::new(); // cc_session_id -> 上次错误指纹
-        let mut notified_waiting: HashMap<String, String> = HashMap::new(); // cc_session_id -> 上次待交互指纹
-        let mut notified_pending: HashMap<String, String> = HashMap::new(); // cc_session_id -> 上次待审批指纹
-        let mut notified_blocked: HashMap<String, String> = HashMap::new(); // cc_session_id -> 上次屏幕阻塞指纹
+        // 四种关注各一张去重表（cc_session_id -> 上次通知过的指纹），推进规则见 Notified::step。
+        let mut notified = Notified::default();
         let mut seeded = false;
         // 托盘状态摘要只在 (运行,待交互) 变化时刷新，避免每轮无谓重画/重设提示。
         #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -1139,8 +1420,9 @@ pub(crate) fn spawn_liveness_watch(
                 // 在此窗口后回落断开，DB 的 status 也应同时收尾，否则会话会长期卡在错误的 tab 里
                 // （见 RESUME_GRACE_MS 文档：kimi 卸载后 resume「终端起来但命令失败」即命中此路径）。
                 // 托管 PTY 的会话作排除集传入：codex 这类 hook 迟迟不认领 pid 的会话正被本 GUI
-                // 托管着（进程必活），只按 `pid IS NULL` 判孤儿会把它误收尾——与
-                // session_connected/process_alive 的「pid 命中 ‖ 托管 PTY 活跃」四处同一口径。
+                // 托管着（进程必活），只按 `pid IS NULL` 判孤儿会把它误收尾。这里只借用「托管 PTY
+                // 活跃即存活」这一半；收尾（end_orphaned_idle / reap_and_alive_ids）有意用比看板更窄
+                // 的口径（只收确证的孤儿），下面的通知准入则与看板同一个 live_view（见 notify_view）。
                 // try_state：本线程可能早于 AppState 注册，拿不到就按空集处理（等同旧行为）。
                 let pty_live = app
                     .try_state::<crate::AppState>()
@@ -1172,21 +1454,20 @@ pub(crate) fn spawn_liveness_watch(
                 // 判定（notify_kind_enabled = 总开关 && 该种类勾着，二期 #6），种类与灵动岛同一套。
                 let settings = load_settings();
                 let lang = ui_lang(&settings);
-                let sound = settings.notification_sound;
                 // 本轮是否有新的需关注事件(与 toast 同一套指纹判定,但不受通知开关门控):
                 // 循环末尾据此请求一次任务栏注意力。
                 let mut attention_fired = false;
 
                 // 错误 + 待交互通知：仅扫连接中的会话（活跃，数量少）。同时统计菜单栏状态摘要。
-                let mut present: HashMap<String, String> = HashMap::new();
+                let mut present: HashSet<String> = HashSet::new();
                 let (mut tray_running, mut tray_waiting) = (0usize, 0usize);
-                // 「待批准」的存活校正快照(见 session_query::pending_review_live)。托盘摘要与
+                // 「待批准」的存活校正快照(经 notify_view → session_query::live_view)。托盘摘要与
                 // 待审批通知都读 pending_review,不校正的话:权限早已放行、agent 正跑着长工具,
                 // 托盘却一直亮「需关注」——那一位要等 PostToolUse 才清。
                 // try_state:本线程可能早于 AppState 注册,拿不到就退回不校正(等同旧行为)。
                 let approvals = app
                     .try_state::<crate::AppState>()
-                    .map(|state| state.ptys.approval_session_ids())
+                    .map(|state| state.ptys.pending_approval_session_ids())
                     .unwrap_or_default();
                 // 托管会话的屏幕检测状态（见 pty.rs ScreenProbe）：hook 覆盖不到的阻塞
                 // （bash 权限弹窗等）只能靠它发通知。取不到 AppState 就退回空表 = 不发。
@@ -1208,8 +1489,7 @@ pub(crate) fn spawn_liveness_watch(
                 // 通知点击整清了已投递 toast（见 RESET_DECISION_RENOTIFY）：决策类指纹
                 // 重置后再扫，仍在等待审批/阻塞的会话本轮按 prev=None 补发入口。
                 if RESET_DECISION_RENOTIFY.swap(false, Ordering::Relaxed) {
-                    notified_pending.clear();
-                    notified_blocked.clear();
+                    notified.reset_decisions();
                 }
                 // 外部会话判定的库内原料（「Meowo 拉起」标记），每轮取一次；读失败按空集。
                 let launched_ids = store.launched_by_meowo_live_ids().unwrap_or_default();
@@ -1217,21 +1497,27 @@ pub(crate) fn spawn_liveness_watch(
                     .live_sessions(Some("all"), None, None, None, 1000)
                     .unwrap_or_default()
                 {
-                    s.pending_review = crate::session_query::pending_review_live(
-                        &s.provider,
-                        s.pending_review.as_deref(),
-                        approvals.contains(&s.session.id),
-                        screen_states
-                            .get(&s.session.id)
-                            .and_then(|sight| sight.confirmed_state())
-                            == Some("working"),
-                    )
-                    .map(str::to_string);
-                    if s.session.status == "ended" || !agent_pids.contains(&s.pid.unwrap_or(0)) {
+                    // 准入与看板同一裁判（见 notify_view）：看板显示在线的会话才扫，托管 PTY
+                    // 活着、pid 尚未认领或不在进程快照里的会话也在内。
+                    let view = notify_view(
+                        &s,
+                        &agent_pids,
+                        &pty_live,
+                        &approvals,
+                        &screen_states,
+                        now_ms(),
+                    );
+                    if !view.connected {
                         continue;
                     }
+                    let crate::session_query::LiveView {
+                        connected,
+                        screen: confirmed_screen,
+                        ..
+                    } = view;
+                    s.pending_review = view.pending_review.map(str::to_string);
                     let sid = s.session.cc_session_id.clone();
-                    present.insert(sid.clone(), String::new()); // 标记本轮已扫描；retain 只清理本轮彻底消失的会话
+                    present.insert(sid.clone()); // 标记本轮已扫描；retain 只清理本轮彻底消失的会话
 
                     let mut info = agent_transcript(&s.provider)
                         .filter(|spec| spec.supports_analysis())
@@ -1259,7 +1545,11 @@ pub(crate) fn spawn_liveness_watch(
                         emit_board_changed(&app, "transcript-completed");
                     }
                     // 外部会话不打扰（见 quiet_external）。排在 transcript 收尾校正之后：
-                    // 那是改库里的状态，不是打扰，外部会话同样要。走到这里 pid 已在进程表命中。
+                    // 那是改库里的状态，不是打扰，外部会话同样要。外部判定与看板同一组原料
+                    // （pid 只看进程表，见 is_external_session）。走到这里的会话都已准入（connected），
+                    // 外部判定的「存活」一律按真：靠 120 秒宽限准入、pid 还不在进程表里的会话，只要不归
+                    // 本进程托管 / 对话界面 / Meowo 拉起，就该算外部——否则 dev 看安装版托管的会话会
+                    // 在宽限期里双份提醒，关了「外部终端的会话也提醒」的外部会话也会被打扰。
                     // dev 与安装版共库：dev 看安装版托管的会话会判成外部、不再提醒——安装版
                     // 自己会提醒，这样正好不出双份。
                     let external = crate::session_query::is_external_session(
@@ -1271,6 +1561,8 @@ pub(crate) fn spawn_liveness_watch(
                     if quiet_external(external, settings.notify_external_sessions) {
                         continue;
                     }
+                    // 后台还有活儿在跑（子任务或后台命令）：托盘与看板 tab_class 同一原料。
+                    let background_busy = info.background_busy();
                     let meowo_agent::TranscriptInfo {
                         mut title,
                         error,
@@ -1284,8 +1576,9 @@ pub(crate) fn spawn_liveness_watch(
                     let display_title = title
                         .filter(|t| !t.trim().is_empty())
                         .unwrap_or_else(|| s.task_title.clone());
-                    let pid = s.pid.unwrap_or(0); // 连接中必为有效 pid
-                                                  // 该 agent 是否把任务标题写进 WT 标签：决定通知点击是按标题切标签还是窗口级定位。
+                    // 在线不等于 pid 已认领（托管 PTY / 事件宽限）：未认领时传 0，点击走对话窗兜底。
+                    let pid = s.pid.unwrap_or(0);
+                    // 该 agent 是否把任务标题写进 WT 标签：决定通知点击是按标题切标签还是窗口级定位。
                     let title_based = meowo_agent::resolve(Some(&s.provider))
                         .is_some_and(|a| a.sets_terminal_tab_title());
                     // 仅对确实由 reporter 写 token 的 agent 使用 sid8；其它 agent 盲匹配会有误命中风险。
@@ -1294,296 +1587,70 @@ pub(crate) fn spawn_liveness_watch(
                         .map(|_| meowo_reporter::tabtitle::short_sid(&s.session.cc_session_id))
                         .filter(|t| !t.is_empty());
 
-                    // 菜单栏摘要计数:出错/待交互/待审批/屏幕阻塞 → 需关注(●),运行中 → ○;
-                    // 在线空闲不计入。屏幕阻塞同样计入——它与「待审批」是同一件事的两个
-                    // 信息源（hook 有事件 / 只在屏幕上），托盘不该因为来源不同而漏计。
-                    if error.is_some()
-                        || s.session.status == "waiting"
-                        || s.pending_review.is_some()
-                        || screen_states
-                            .get(&s.session.id)
-                            .is_some_and(|sight| sight.state == "blocked")
-                    {
-                        tray_waiting += 1;
-                    } else if s.session.status == "running" {
-                        tray_running += 1;
+                    // 菜单栏摘要计数与看板同一裁判（tray_class → tab_class）：需关注(●) = 出错或
+                    // 看板归「待交互」，运行中(○) = 看板归「运行中」；在线空闲不计入。
+                    match tray_class(
+                        error.is_some(),
+                        connected,
+                        &s.session.status,
+                        s.pending_review.as_deref(),
+                        confirmed_screen,
+                        background_busy,
+                    ) {
+                        Some("waiting") => tray_waiting += 1,
+                        Some("running") => tray_running += 1,
+                        _ => {}
                     }
 
                     // 本轮该会话是否正被用户注视（对话窗聚焦且停在它上面）。四类通知
-                    // 都过同一个 suppressed_by_viewing 判定：种类不同结论不同（只有
-                    // 「等待你回复」会被抑制），但判定收敛在一处——将来加新通知种类时
-                    // 必须显式表态，不会漏考虑。
+                    // 都过同一个 suppressed_by_viewing 判定（在 Notified::step 里）：种类不同
+                    // 结论不同（只有「等待你回复」会被抑制），将来加新通知种类时必须显式表态。
                     let viewing = is_viewing_session(chat_focused, &viewed, s.session.id);
                     if viewing {
                         set_unread(s.session.id, false);
                     }
 
-                    // 错误通知（优先）。
-                    if let Some(e) = &error {
-                        let prev = notified.get(&sid).map(|s| s.as_str());
-                        let suppressed = suppressed_by_viewing(NotifyKind::Error, viewing);
-                        let fired =
-                            seeded && should_notify(prev, Some(&e.fingerprint)) && !suppressed;
-                        attention_fired |= fired;
-                        if fired {
-                            emit_island_alert(
-                                &app,
-                                s.session.id,
-                                "error",
-                                &display_title,
-                                &s.project_name,
-                                Some(e.label.clone()),
-                            );
-                            crate::push::push_session(
-                                &settings,
-                                crate::push::PushMessage {
-                                    title: format!(
-                                        "{} · {}",
-                                        s.project_name,
-                                        tr(lang, "notify.error")
-                                    ),
-                                    body: format!("{} · {}", display_title, e.label),
-                                    session_id: s.session.id,
-                                    urgent: false,
-                                },
-                            );
-                        }
-                        if fired && notify_kind_enabled(&settings, "error") {
-                            // 标题带项目名：多会话并行时通知中心里堆着一排相同的状态标题，
-                            // 必须逐条点开正文才分得清是谁在叫（四类通知同此）。
-                            show_session_notification(
-                                &app,
-                                format!("{} · {}", s.project_name, tr(lang, "notify.error")),
-                                format!("{} · {}", display_title, e.label),
-                                s.session.id,
-                                pid,
-                                display_title.clone(),
-                                s.cwd.clone(),
-                                tab_token.clone(),
-                                title_based,
-                                NotifyKind::Error,
-                                lang.to_string(),
-                                sound,
-                            );
-                        }
-                        notified.insert(sid.clone(), e.fingerprint.clone());
-                    } else {
-                        notified.remove(&sid); // 错误消失：下次再错会重新通知
-                    }
-
-                    // 待审批通知(错误之后、待交互之前;errored 时 pending_fingerprint 返回 None 自动让位)。
-                    match pending_fingerprint(error.is_some(), s.pending_review.as_deref()) {
-                        Some(fp) => {
-                            let prev = notified_pending.get(&sid).map(|s| s.as_str());
-                            let suppressed = suppressed_by_viewing(NotifyKind::Pending, viewing);
-                            let fired = seeded && should_notify(prev, Some(&fp)) && !suppressed;
-                            attention_fired |= fired;
-                            let key = match s.pending_review.as_deref() {
-                                Some("question") => "notify.pending.question",
-                                Some("plan") => "notify.pending.plan",
-                                Some("gate") => "notify.pending.gate",
-                                _ => "notify.pending.approval",
-                            };
-                            let kind = match s.pending_review.as_deref() {
-                                Some("question") => "question",
-                                Some("plan") => "plan",
-                                Some("gate") => "question",
-                                _ => "approval",
-                            };
-                            if fired {
-                                emit_island_alert(
-                                    &app,
-                                    s.session.id,
-                                    kind,
-                                    &display_title,
-                                    &s.project_name,
-                                    None,
-                                );
-                                crate::push::push_session(
-                                    &settings,
-                                    crate::push::PushMessage {
-                                        title: format!("{} · {}", s.project_name, tr(lang, key)),
-                                        body: display_title.clone(),
-                                        session_id: s.session.id,
-                                        urgent: true,
-                                    },
-                                );
-                            }
-                            if fired && notify_kind_enabled(&settings, kind) {
-                                show_session_notification(
-                                    &app,
-                                    format!("{} · {}", s.project_name, tr(lang, key)),
-                                    display_title.clone(),
-                                    s.session.id,
-                                    pid,
-                                    display_title.clone(),
-                                    s.cwd.clone(),
-                                    tab_token.clone(),
-                                    title_based,
-                                    NotifyKind::Pending,
-                                    lang.to_string(),
-                                    sound,
-                                );
-                            }
-                            // 启动首轮（seeded=false）不播种待审批指纹：pending 指纹不随时间推进，
-                            // 首轮播种 = 这条审批永久静音——重启前就挂着的审批，重启后一条通知都
-                            // 不会有，而「agent 停着等决定」无论新旧都该提醒。留空让下一轮（5s 后）
-                            // 按 prev=None 正常触发。错误/待交互仍首轮播种（旧闻不炸，见各自注释）。
-                            if seeded {
-                                notified_pending.insert(sid.clone(), fp);
-                            }
-                        }
-                        None => {
-                            notified_pending.remove(&sid);
-                        }
-                    }
-
-                    // 屏幕阻塞通知（hook 盲区补位：agent 在屏幕上挂着审批/提问 UI 等人，
-                    // 而 DB 的 pending_review 没有对应事件）。排在待审批之后、待交互之前：
-                    // 有 pending_review 时它返回 None 自动让位，不重复打扰。
-                    match screen_blocked_fingerprint(
-                        error.is_some(),
-                        s.pending_review.is_some(),
-                        screen_states
-                            .get(&s.session.id)
-                            .and_then(|sight| sight.confirmed_state()),
-                    ) {
-                        Some(fp) => {
-                            let prev = notified_blocked.get(&sid).map(|s| s.as_str());
-                            let suppressed = suppressed_by_viewing(NotifyKind::Blocked, viewing);
-                            let fired = seeded && should_notify(prev, Some(&fp)) && !suppressed;
-                            attention_fired |= fired;
-                            if fired {
-                                emit_island_alert(
-                                    &app,
-                                    s.session.id,
-                                    "blocked",
-                                    &display_title,
-                                    &s.project_name,
-                                    None,
-                                );
-                                crate::push::push_session(
-                                    &settings,
-                                    crate::push::PushMessage {
-                                        title: format!(
-                                            "{} · {}",
-                                            s.project_name,
-                                            tr(lang, "notify.blocked")
-                                        ),
-                                        body: display_title.clone(),
-                                        session_id: s.session.id,
-                                        urgent: true,
-                                    },
-                                );
-                            }
-                            if fired && notify_kind_enabled(&settings, "blocked") {
-                                show_session_notification(
-                                    &app,
-                                    format!("{} · {}", s.project_name, tr(lang, "notify.blocked")),
-                                    display_title.clone(),
-                                    s.session.id,
-                                    pid,
-                                    display_title.clone(),
-                                    s.cwd.clone(),
-                                    tab_token.clone(),
-                                    title_based,
-                                    NotifyKind::Blocked,
-                                    lang.to_string(),
-                                    sound,
-                                );
-                            }
-                            // 与待审批同理：blocked 指纹恒为 "blocked"（刻意不掺时间戳），首轮播种
-                            // 即永久静音。重启时已阻塞的会话留到下一轮按 prev=None 触发。
-                            if seeded {
-                                notified_blocked.insert(sid.clone(), fp);
-                            }
-                        }
-                        None => {
-                            notified_blocked.remove(&sid);
-                        }
-                    }
-
-                    // 待交互通知（errored 时 waiting_fingerprint 返回 None，自动让位给错误）。
-                    match waiting_fingerprint(
-                        error.is_some(),
-                        s.pending_review.is_some(),
+                    // 需要关注什么：让位阶梯只在 attention 里（错误 > 待审批 > 屏幕阻塞 > 等待），
+                    // 一次最多一种；去重表按结果统一推进。
+                    let hit = attention(
+                        error.as_ref().map(|e| e.fingerprint.as_str()),
+                        s.pending_review.as_deref(),
+                        confirmed_screen,
                         &s.session.status,
                         busy_subagents > 0,
-                    ) {
-                        Some(fp) => {
-                            let prev = notified_waiting.get(&sid).map(|s| s.as_str());
-                            // 用户正看着这条会话时不弹「等待你回复」——他就在屏幕前
-                            // （见 suppressed_by_viewing 的非对称说明）。任务栏注意力
-                            // 随 fired 一起跳过：闪一个已在前台的窗口毫无意义。
-                            let suppressed = suppressed_by_viewing(NotifyKind::Waiting, viewing);
-                            let fired = seeded && should_notify(prev, Some(&fp)) && !suppressed;
-                            attention_fired |= fired;
-                            if fired {
-                                set_unread(s.session.id, true);
-                                // 排着只含终端项的切换（Kimi「计划：开」等，要对话页停在这个会话上才执行）：
-                                // 这条提醒改说「打开这个会话后切换到「X」」，不另弹一条（任务
-                                // 20261114-tui-model-switch 第七轮 R3）。
-                                let detail = crate::session_settings::terminal_reminder(s.session.id, lang)
-                                    .or_else(|| island_preview(s.last_ai_text.as_deref()));
-                                emit_island_alert(
-                                    &app,
-                                    s.session.id,
-                                    "waiting",
-                                    &display_title,
-                                    &s.project_name,
-                                    detail,
-                                );
-                                crate::push::push_session(
-                                    &settings,
-                                    crate::push::PushMessage {
-                                        title: format!(
-                                            "{} · {}",
-                                            s.project_name,
-                                            tr(lang, "notify.waiting")
-                                        ),
-                                        body: waiting_body(
-                                            &display_title,
-                                            s.last_ai_text.as_deref(),
-                                        ),
-                                        session_id: s.session.id,
-                                        urgent: false,
-                                    },
-                                );
-                            }
-                            if fired && notify_kind_enabled(&settings, "waiting") {
-                                show_session_notification(
-                                    &app,
-                                    format!("{} · {}", s.project_name, tr(lang, "notify.waiting")),
-                                    waiting_body(&display_title, s.last_ai_text.as_deref()),
-                                    s.session.id,
-                                    pid,
-                                    display_title.clone(),
-                                    s.cwd.clone(),
-                                    tab_token.clone(),
-                                    title_based,
-                                    NotifyKind::Waiting,
-                                    lang.to_string(),
-                                    sound,
-                                );
-                            }
-                            // 被「正在看」抑制时不写指纹：抑制的前提「他就在屏幕前」只在此刻成立。
-                            // 写了指纹，用户切走后这条等待就永远静音；不写，离开注视后的下一轮照常
-                            // 补发（若期间已回复，status 离开 waiting、指纹变 None，条目自然清掉）。
-                            if !suppressed {
-                                notified_waiting.insert(sid.clone(), fp);
-                            }
-                        }
-                        None => {
-                            notified_waiting.remove(&sid);
-                        }
+                    );
+                    // 通知开关只门控 toast（在 deliver_attention 里），去重表始终推进：中途打开
+                    // 开关不会把积压的旧事一次性炸出来。被「正在看」抑制的不发，任务栏注意力
+                    // 随之跳过：闪一个已在前台的窗口毫无意义。
+                    // step 无论命中与否都要跑：没命中的种类要清条目。
+                    let waiting_underneath =
+                        attention(None, None, None, &s.session.status, busy_subagents > 0)
+                            == Some(Attention::Waiting);
+                    let fired = notified.step_with(&sid, hit, waiting_underneath, viewing, seeded);
+                    if let Some(att) = hit.filter(|_| fired) {
+                        attention_fired = true;
+                        deliver_attention(
+                            &app,
+                            &settings,
+                            lang,
+                            att,
+                            &NotifyTarget {
+                                session_id: s.session.id,
+                                pid,
+                                project: &s.project_name,
+                                display_title: &display_title,
+                                cwd: s.cwd.as_deref(),
+                                tab_token: tab_token.as_deref(),
+                                title_based,
+                                last_ai_text: s.last_ai_text.as_deref(),
+                                error_label: error.as_ref().map(|e| e.label.as_str()),
+                            },
+                        );
                     }
                 }
                 // 清掉本轮彻底消失（已结束/超出 1000 条上限，见上方 live_sessions 查询）的残留条目，防止 map 无限增长。
                 // 边缘情况：会话彻底消失后又带着完全相同的未解决错误/待交互重新出现，会再弹一次——可接受。
-                notified.retain(|k, _| present.contains_key(k));
-                notified_pending.retain(|k, _| present.contains_key(k));
-                notified_blocked.retain(|k, _| present.contains_key(k));
-                notified_waiting.retain(|k, _| present.contains_key(k));
+                notified.retain_present(&present);
                 seeded = true;
 
                 // 任务栏注意力:本轮有任何新的需关注事件就闪一次(每轮最多一次)。toast 会自己
@@ -1670,6 +1737,269 @@ pub(crate) fn take_first_import_notice(dir: &Path) -> Option<u32> {
     }
     let _ = std::fs::write(&noticed, &body);
     Some(count as u32)
+}
+
+#[cfg(test)]
+mod attention_tests {
+    use super::{attention, attention_keys, tray_class, Attention, NotifyKind, Notified};
+    use crate::session_query::tab_class;
+
+    const ERRORS: [Option<&str>; 2] = [None, Some("err-fp")];
+    const PENDINGS: [Option<&str>; 5] = [None, Some("approval"), Some("question"), Some("plan"), Some("gate")];
+    const SCREENS: [Option<&str>; 4] = [None, Some("working"), Some("blocked"), Some("idle")];
+    const STATUSES: [&str; 3] = ["running", "waiting", "idle"];
+
+    /// N1：让位阶梯只在 attention 里。全组合（错误×待审批×屏幕×status×后台）逐一断言：
+    /// 一次最多一种关注，且是成立者中优先级最高的那个（错误 > 待审批 > 屏幕阻塞 > 等待）。
+    #[test]
+    fn attention_ladder_full_combination_table() {
+        let mut seen = 0;
+        for error in ERRORS {
+            for pending in PENDINGS {
+                for screen in SCREENS {
+                    for status in STATUSES {
+                        for busy in [false, true] {
+                            seen += 1;
+                            let got = attention(error, pending, screen, status, busy);
+                            // 各档「此刻成立」的判据，按优先级排好；结果必须是第一个成立的。
+                            let holds = [
+                                error.map(Attention::Error),
+                                pending.map(Attention::Pending),
+                                (screen == Some("blocked")).then_some(Attention::Blocked),
+                                (status == "waiting" && !busy).then_some(Attention::Waiting),
+                            ];
+                            let want = holds.into_iter().flatten().next();
+                            let case = format!("{error:?} {pending:?} {screen:?} {status} busy={busy}");
+                            assert_eq!(got, want, "{case}");
+                            // 指纹与种类一一对应、恒非空。
+                            if let Some(att) = got {
+                                assert!(!att.fingerprint().is_empty(), "{case}");
+                            }
+                            // 屏幕阻塞时永远不发「等待你回复」（与看板 tab_class 的 blocked 优先一致）。
+                            if screen == Some("blocked") {
+                                assert_ne!(got, Some(Attention::Waiting), "{case}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, 2 * 5 * 4 * 3 * 2);
+    }
+
+    /// 钉住 P2-15 的缺陷一：回合以 StopFailure 结束（status=waiting）、屏幕随后挂出登录/授权提示，
+    /// 原先「屏幕阻塞」和「等待你回复」同轮各弹一条；现在只发 Blocked。
+    #[test]
+    fn blocked_screen_outranks_waiting_status() {
+        assert_eq!(
+            attention(None, None, Some("blocked"), "waiting", false),
+            Some(Attention::Blocked)
+        );
+        let mut notified = Notified::default();
+        // 第二轮起（seeded）：只有 Blocked 发、只有 Blocked 记指纹。
+        assert!(notified.step("s", attention(None, None, Some("blocked"), "waiting", false), false, true));
+        assert_eq!(notified.recorded(NotifyKind::Blocked, "s"), Some("blocked"));
+        assert_eq!(notified.recorded(NotifyKind::Waiting, "s"), None);
+        // 同一次阻塞不重复弹。
+        assert!(!notified.step("s", attention(None, None, Some("blocked"), "waiting", false), false, true));
+        // 阻塞解除、仍在等你：这才发「等待你回复」，阻塞条目清掉（下次再阻塞重新通知）。
+        assert!(notified.step("s", attention(None, None, Some("idle"), "waiting", false), false, true));
+        assert_eq!(notified.recorded(NotifyKind::Blocked, "s"), None);
+    }
+
+    /// 阻塞只是暂时压住等待：阻塞前已提醒过的那次等待，阻塞解除后不再弹；启动时已是
+    /// 「等待 + 阻塞」的会话首轮给等待播种，阻塞解除后不补旧闻。
+    #[test]
+    fn blocked_holds_the_waiting_record_underneath() {
+        let blocked = || attention(None, None, Some("blocked"), "waiting", false);
+        let idle = || attention(None, None, Some("idle"), "waiting", false);
+        // 等待 → 阻塞 → 解除：只弹等待、阻塞两条。
+        let mut notified = Notified::default();
+        assert!(notified.step_with("s", idle(), true, false, true));
+        assert!(notified.step_with("s", blocked(), true, false, true));
+        assert_eq!(notified.recorded(NotifyKind::Waiting, "s"), Some("waiting"));
+        assert!(!notified.step_with("s", idle(), true, false, true), "同一次等待不重复弹");
+        // 首轮就是「等待 + 阻塞」：首轮不发、给等待播种；之后阻塞照常发，解除后不补等待。
+        let mut notified = Notified::default();
+        assert!(!notified.step_with("s", blocked(), true, false, false));
+        assert_eq!(notified.recorded(NotifyKind::Waiting, "s"), Some("waiting"));
+        assert!(notified.step_with("s", blocked(), true, false, true));
+        assert!(!notified.step_with("s", idle(), true, false, true));
+        // 阻塞底下不在等（status=running）：等待条目照常清掉。
+        let mut notified = Notified::default();
+        assert!(notified.step_with("s", idle(), true, false, true));
+        assert!(notified.step_with("s", blocked(), false, false, true));
+        assert_eq!(notified.recorded(NotifyKind::Waiting, "s"), None);
+    }
+
+    /// 首轮播种挂在种类上：错误/等待首轮写指纹不发（旧闻不炸），待审批/屏幕阻塞首轮不写，
+    /// 第二轮按 prev=None 照常发。
+    #[test]
+    fn first_round_seeding_is_per_kind() {
+        for (hit, seeds) in [
+            (Attention::Error("e"), true),
+            (Attention::Waiting, true),
+            (Attention::Pending("approval"), false),
+            (Attention::Blocked, false),
+        ] {
+            assert_eq!(hit.kind().seeds_on_first_round(), seeds, "{hit:?}");
+            let mut notified = Notified::default();
+            assert!(!notified.step("s", Some(hit), false, false), "首轮从不发：{hit:?}");
+            assert_eq!(notified.recorded(hit.kind(), "s").is_some(), seeds, "{hit:?}");
+            // 第二轮：播种过的不发，没播种的发。
+            assert_eq!(notified.step("s", Some(hit), false, true), !seeds, "{hit:?}");
+            // 之后同一件事都不再发。
+            assert!(!notified.step("s", Some(hit), false, true), "{hit:?}");
+        }
+    }
+
+    /// 被「正在看」抑制只作用于等待，且抑制时不写指纹：用户切走后下一轮照常补发。
+    /// 要人做决定的三种正在看也发。
+    #[test]
+    fn viewing_suppresses_waiting_without_recording_it() {
+        let mut notified = Notified::default();
+        assert!(!notified.step("s", Some(Attention::Waiting), true, true));
+        assert_eq!(notified.recorded(NotifyKind::Waiting, "s"), None);
+        assert!(notified.step("s", Some(Attention::Waiting), false, true));
+        for hit in [Attention::Error("e"), Attention::Pending("approval"), Attention::Blocked] {
+            let mut notified = Notified::default();
+            assert!(notified.step("s", Some(hit), true, true), "{hit:?}");
+        }
+    }
+
+    /// 去重表按结果统一推进：命中种类之外的条目清掉，没有关注就全清；换了指纹（新错误、
+    /// 新的审批种类）重新发；通知点击整清只重置决策类。
+    #[test]
+    fn step_clears_other_kinds_and_reset_only_touches_decisions() {
+        let mut notified = Notified::default();
+        assert!(notified.step("s", Some(Attention::Error("e1")), false, true));
+        assert!(notified.step("s", Some(Attention::Error("e2")), false, true), "新错误");
+        assert!(notified.step("s", Some(Attention::Pending("approval")), false, true));
+        assert_eq!(notified.recorded(NotifyKind::Error, "s"), None, "错误消失即清");
+        assert!(notified.step("s", Some(Attention::Pending("question")), false, true), "新的审批种类");
+        assert!(!notified.step("s", None, false, true));
+        assert_eq!(notified.recorded(NotifyKind::Pending, "s"), None);
+
+        let mut notified = Notified::default();
+        notified.step("a", Some(Attention::Error("e")), false, true);
+        notified.step("b", Some(Attention::Pending("approval")), false, true);
+        notified.step("c", Some(Attention::Blocked), false, true);
+        notified.step("d", Some(Attention::Waiting), false, true);
+        notified.reset_decisions();
+        assert_eq!(notified.recorded(NotifyKind::Error, "a"), Some("e"));
+        assert_eq!(notified.recorded(NotifyKind::Pending, "b"), None);
+        assert_eq!(notified.recorded(NotifyKind::Blocked, "c"), None);
+        assert_eq!(notified.recorded(NotifyKind::Waiting, "d"), Some("waiting"));
+        // 仍在等待审批/阻塞的会话下一轮按 prev=None 补发入口。
+        assert!(notified.step("b", Some(Attention::Pending("approval")), false, true));
+        let present: std::collections::HashSet<String> = ["a".to_string()].into_iter().collect();
+        notified.retain_present(&present);
+        assert_eq!(notified.recorded(NotifyKind::Waiting, "d"), None);
+        assert_eq!(notified.recorded(NotifyKind::Error, "a"), Some("e"));
+    }
+
+    /// 文案 key 与按种类开关的键挂在关注种类上（与收敛前四段里的写法逐一对应）。
+    #[test]
+    fn attention_keys_match_previous_copy() {
+        assert_eq!(attention_keys(Attention::Error("e")), ("error", "notify.error"));
+        assert_eq!(attention_keys(Attention::Pending("question")), ("question", "notify.pending.question"));
+        assert_eq!(attention_keys(Attention::Pending("plan")), ("plan", "notify.pending.plan"));
+        assert_eq!(attention_keys(Attention::Pending("gate")), ("question", "notify.pending.gate"));
+        assert_eq!(attention_keys(Attention::Pending("approval")), ("approval", "notify.pending.approval"));
+        assert_eq!(attention_keys(Attention::Blocked), ("blocked", "notify.blocked"));
+        assert_eq!(attention_keys(Attention::Waiting), ("waiting", "notify.waiting"));
+    }
+
+    /// N2：托盘与看板同一裁判。没出错时托盘归类逐组合等于 tab_class；出错恒计入需关注。
+    #[test]
+    fn tray_matches_board_tab_class() {
+        for connected in [true, false] {
+            for pending in PENDINGS {
+                for screen in SCREENS {
+                    for status in ["running", "waiting", "idle", "ended"] {
+                        for busy in [false, true] {
+                            let case = format!("{connected} {pending:?} {screen:?} {status} busy={busy}");
+                            assert_eq!(
+                                tray_class(false, connected, status, pending, screen, busy),
+                                tab_class(connected, status, pending, screen, || busy),
+                                "{case}"
+                            );
+                            let errored = tray_class(true, connected, status, pending, screen, busy);
+                            assert_eq!(errored, connected.then_some("waiting"), "{case}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 原先托盘与看板打架的两种情形：后台还在跑、屏幕确认 working。看板算运行中，托盘原先
+    /// 数成需关注（status=waiting 就算）。
+    #[test]
+    fn tray_counts_background_and_confirmed_working_as_running() {
+        // 主回合停了（waiting）但后台子代理在跑。
+        assert_eq!(tray_class(false, true, "waiting", None, None, true), Some("running"));
+        assert_eq!(tray_class(false, true, "waiting", None, Some("idle"), true), Some("running"));
+        // DB 还是 waiting，屏幕已确认在跑（用户刚敲了回车）。
+        assert_eq!(tray_class(false, true, "waiting", None, Some("working"), false), Some("running"));
+        // 真在等你的仍计入需关注。
+        assert_eq!(tray_class(false, true, "waiting", None, None, false), Some("waiting"));
+        assert_eq!(tray_class(false, true, "running", None, Some("blocked"), true), Some("waiting"));
+        // 出错恒计入需关注，后台再忙也一样。
+        assert_eq!(tray_class(true, true, "running", None, Some("working"), true), Some("waiting"));
+    }
+}
+
+#[cfg(test)]
+mod notify_admission_tests {
+    use super::notify_view;
+    use std::collections::{HashMap, HashSet};
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    fn session(status: &str, pid: Option<i64>, last_event_at: i64) -> meowo_store::LiveSession {
+        let store = meowo_store::Store::open_in_memory().unwrap();
+        let project = store.upsert_project_by_root("/p", "p", 1).unwrap();
+        store.start_session(project, "admission", 1).unwrap();
+        let mut s = store.live_sessions(Some("all"), None, None, None, 10).unwrap().remove(0);
+        s.session.status = status.to_string();
+        s.pid = pid;
+        s.session.last_event_at = last_event_at;
+        s
+    }
+
+    fn admitted(s: &meowo_store::LiveSession, alive: &[i64], pty_live: &[i64]) -> bool {
+        let alive: HashSet<i64> = alive.iter().copied().collect();
+        let pty_live: HashSet<i64> = pty_live.iter().copied().collect();
+        notify_view(s, &alive, &pty_live, &HashSet::new(), &HashMap::new(), NOW).connected
+    }
+
+    /// 通知循环准入与看板同一裁判（live_view 的 connected）。原先只认进程表：托管 PTY 活着、
+    /// pid 未认领或不在 agent 快照里的会话看板显示在线，四类通知却全静默（P2-15）。
+    #[test]
+    fn managed_pty_alive_is_admitted_even_without_a_snapshot_pid() {
+        let stale = NOW - crate::session_query::RESUME_GRACE_MS - 1;
+        // pid 未认领（codex 迟迟不认领 / 基础档不记 pid），事件早已过宽限：只有托管 PTY 作证。
+        let unclaimed = session("waiting", None, stale);
+        assert!(admitted(&unclaimed, &[], &[unclaimed.session.id]));
+        // pid 已认领但不在进程快照（不在 agent 进程白名单里）。
+        let off_list = session("running", Some(4242), stale);
+        assert!(admitted(&off_list, &[], &[off_list.session.id]));
+        // 没有托管 PTY 作证就按看板规则：宽限过了即不在线。
+        assert!(!admitted(&unclaimed, &[], &[]));
+        assert!(!admitted(&off_list, &[], &[]));
+        // 进程表命中照旧准入。
+        assert!(admitted(&off_list, &[4242], &[]));
+    }
+
+    #[test]
+    fn ended_session_without_live_evidence_is_not_admitted() {
+        // ended 只让位于实证存活；刚结束的会话天然在事件宽限内，宽限不适用。
+        let ended = session("ended", Some(4242), NOW);
+        assert!(!admitted(&ended, &[], &[]));
+        // 恢复窗口：库里还挂着旧 ended，托管 PTY 已在跑 → 与看板一样算在线。
+        assert!(admitted(&ended, &[], &[ended.session.id]));
+    }
 }
 
 #[cfg(test)]
@@ -1913,11 +2243,14 @@ mod tests {
             source: crate::detect::ScreenSource::Rules,
             blocked_kind: None,
         };
-        assert!(
-            super::screen_blocked_fingerprint(false, false, unknown.confirmed_state()).is_none()
+        // 屏幕只采信确凿结论（回退 idle 是「什么都没认出来」），阻塞通知同此。
+        assert_eq!(
+            super::attention(None, None, unknown.confirmed_state(), "running", false),
+            None
         );
-        assert!(
-            super::screen_blocked_fingerprint(false, false, blocked.confirmed_state()).is_some()
+        assert_eq!(
+            super::attention(None, None, blocked.confirmed_state(), "running", false),
+            Some(super::Attention::Blocked)
         );
     }
     use super::{coalesce_loop, BOARD_COALESCE};
