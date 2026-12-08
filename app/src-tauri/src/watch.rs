@@ -1488,7 +1488,6 @@ pub(crate) fn spawn_liveness_watch(
                         continue;
                     }
                     let crate::session_query::LiveView {
-                        pid_alive,
                         connected,
                         screen: confirmed_screen,
                         ..
@@ -1524,11 +1523,14 @@ pub(crate) fn spawn_liveness_watch(
                     }
                     // 外部会话不打扰（见 quiet_external）。排在 transcript 收尾校正之后：
                     // 那是改库里的状态，不是打扰，外部会话同样要。外部判定与看板同一组原料
-                    // （pid 只看进程表，见 is_external_session）。
+                    // （pid 只看进程表，见 is_external_session）。走到这里的会话都已准入（connected），
+                    // 外部判定的「存活」一律按真：靠 120 秒宽限准入、pid 还不在进程表里的会话，只要不归
+                    // 本进程托管 / 对话界面 / Meowo 拉起，就该算外部——否则 dev 看安装版托管的会话会
+                    // 在宽限期里双份提醒，关了「外部终端的会话也提醒」的外部会话也会被打扰。
                     // dev 与安装版共库：dev 看安装版托管的会话会判成外部、不再提醒——安装版
                     // 自己会提醒，这样正好不出双份。
                     let external = crate::session_query::is_external_session(
-                        pid_alive,
+                        true,
                         pty_live.contains(&s.session.id),
                         crate::acp::is_active(s.session.id),
                         launched_ids.contains(&s.session.id),
