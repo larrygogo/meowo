@@ -1400,7 +1400,7 @@ pub(crate) fn live_view<'a>(row: SessionFacts<'a>, facts: LiveFacts<'_>, now: i6
 /// working 不算等），有两处有意不同：
 /// - 只剩后台命令在跑时这里算运行中，通知仍发「等待你回复」（通知的后台原料只看子代理，屏幕
 ///   「在跑」也不作数——后台命令可能是开着不关的 dev server，见 `watch::screen_for_attention`）；
-/// - status 不是 waiting、屏幕 idle 时这里归「待交互」（卡片环同此），通知不发：「等待你回复」
+/// - status=running、屏幕 idle、后台不忙时这里归「待交互」（卡片环同此），通知不发：「等待你回复」
 ///   只认库里的回合结束，屏幕 idle 是「一条规则都没命中」的回退值，不足以打断人。
 pub(crate) fn tab_class(
     connected: bool,

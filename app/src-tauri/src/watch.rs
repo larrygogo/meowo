@@ -662,8 +662,10 @@ impl Notified {
     /// （status=waiting 且后台不忙）。屏幕阻塞或屏幕确认 working（`hit` 为空）只是让等待
     /// **暂时不发**，不是离开等待：
     /// - 等待条目保留——之前已提醒过的那次等待，屏幕回到空闲后不再重复弹（屏幕在 working 与
-    ///   idle 之间来回跳时不会反复提醒）。真开了新回合时 hook 会把 status 改成 working，
-    ///   底下不再是等待，条目照常清掉；
+    ///   idle 之间来回跳时不会反复提醒）。经 UserPromptSubmit 开的新回合，hook 会把 status 改成
+    ///   running，底下不再是等待，条目照常清掉。不经这个 hook 的续跑回合（后台任务回来自动续跑、
+    ///   kimi 排队消息）status 一直是 waiting，分不清「屏幕来回跳」和「新回合」，回合结束不再
+    ///   补提醒——与改动前「屏幕在跑也一直挂着等待」时一样，不更差；
     /// - 首轮也给等待播种——启动时已是「等待 + 阻塞」的会话，阻塞解除后不补发旧闻。
     ///
     /// 阻塞与等待落在同一轮、等待从没发过时，阻塞解除后仍会补一条「等待你回复」。
@@ -1869,7 +1871,7 @@ mod attention_tests {
     }
 
     /// 屏幕确认 working 压住的等待同样只是暂停：屏幕在 working 与 idle 之间来回跳，同一次等待
-    /// 只提醒一次；status 真变成 working（新回合）后条目清掉，回合结束照常再提醒。
+    /// 只提醒一次；status 变成 running（新回合）后条目清掉，回合结束照常再提醒。
     #[test]
     fn working_screen_holds_the_waiting_record_underneath() {
         let working = || attention(None, None, Some("working"), "waiting", false);
@@ -2017,12 +2019,7 @@ mod attention_tests {
             attention(None, Some("approval"), Some("working"), "waiting", false),
             Some(Attention::Pending("approval"))
         );
-        // 去重表：屏幕 working 期间等待条目被清掉，回合真停下来（屏幕不再 working）时照常提醒。
-        let mut notified = Notified::default();
-        assert!(notified.step("s", attention(None, None, None, "waiting", false), false, true));
-        assert!(!notified.step_with("s", attention(None, None, Some("working"), "waiting", false), false, false, true));
-        assert_eq!(notified.recorded(NotifyKind::Waiting, "s"), None);
-        assert!(notified.step("s", attention(None, None, Some("idle"), "waiting", false), false, true));
+        // 去重表在这一格的行为（保留等待记录）见 working_screen_holds_the_waiting_record_underneath。
     }
 
     /// 有意保留的差异（#263 定的规则）：只剩后台命令（busy_shells）在跑、没有子代理时，看板与托盘
