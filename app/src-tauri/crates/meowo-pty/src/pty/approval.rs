@@ -4,6 +4,13 @@
 
 use super::*;
 
+/// 普通审批（要人批准的工具调用）与挂起代答的提问（AskUserQuestion）同住 approvals 表；后者属于
+/// 题面卡（interactive_question 出口），不能被当成普通审批吐出去——否则前端同一次提问双卡
+/// （审批卡+题面卡），「待批准」的存活校正也会被一条提问顶住。单条与批量两个出口共用这一判据。
+fn is_plain_approval(request: &ApprovalRequest) -> bool {
+    request.tool_name != "AskUserQuestion"
+}
+
 pub(super) struct PendingApproval {
     pub(super) request: ApprovalRequest,
     pub(super) response: mpsc::Sender<ApprovalDecision>,
@@ -463,11 +470,9 @@ impl PtyBroker {
         ApprovalHold::Reject
     }
 
-    /// 此刻 broker 手里还压着审批请求的会话（批量版，供看板/角标一次取齐）。
-    ///
-    /// 这是「agent 真的在等你批」的**实时**事实源：`PermissionRequest` hook 阻塞期间请求挂在
-    /// 这儿，hook 一返回（放行 / 拒绝 / 交还终端）就没了。DB 里的 `pending_review` 则要等到
-    /// 下一个 hook 事件（PostToolUse/Stop）才清——被放行的工具跑多久，那个标记就滞留多久。
+    /// 此刻 broker 手里还压着**任何**请求（审批或挂起代答的提问）的会话。远程端「等你处理」
+    /// 徽标用它（再并上题面）；「待批准」的存活校正要的是只含普通审批的
+    /// [`Self::pending_approval_session_ids`]。
     pub fn approval_session_ids(&self) -> HashSet<i64> {
         self.attach
             .approvals
@@ -481,17 +486,34 @@ impl PtyBroker {
             .unwrap_or_default()
     }
 
+    /// 此刻 broker 手里还压着**普通审批**的会话（[`Self::pending_approval`] 的批量版，供看板/角标/
+    /// 通知一次取齐；两者同一判据 [`is_plain_approval`]，对话页与看板不再各用一份口径）。
+    ///
+    /// 这是「agent 真的在等你批」的**实时**事实源：`PermissionRequest` hook 阻塞期间请求挂在
+    /// 这儿，hook 一返回（放行 / 拒绝 / 交还终端）就没了。DB 里的 `pending_review` 则要等到
+    /// 下一个 hook 事件（PostToolUse/Stop）才清——被放行的工具跑多久，那个标记就滞留多久。
+    pub fn pending_approval_session_ids(&self) -> HashSet<i64> {
+        self.attach
+            .approvals
+            .lock()
+            .map(|approvals| {
+                approvals
+                    .values()
+                    .filter(|pending| is_plain_approval(&pending.request))
+                    .map(|pending| pending.request.session_id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn pending_approval(&self, session_id: i64) -> Option<ApprovalRequest> {
         self.attach
             .approvals
             .lock()
             .ok()?
             .values()
-            // 挂起代答的提问也在 approvals 表里，但它属于题面卡（interactive_question
-            // 出口），不能被当成普通审批吐出去——否则前端同一次提问双卡（审批卡+题面卡）。
             .find(|pending| {
-                pending.request.session_id == session_id
-                    && pending.request.tool_name != "AskUserQuestion"
+                pending.request.session_id == session_id && is_plain_approval(&pending.request)
             })
             .map(|pending| pending.request.clone())
     }
