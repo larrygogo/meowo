@@ -603,6 +603,20 @@ fn unrelated_legacy_invalid_gate_does_not_block_current_answer() {
     assert_eq!(task_of_gate_checked(cwd, "current"), Err("lead/gate_invalid".into()));
 }
 
+/// 做空审查 P3：对着还没发布的 C 草稿作答（面板、手机都先按 id 找任务），报未发布，不报「卡没了」。
+#[test]
+fn answering_an_unpublished_review_draft_reports_unpublished() {
+    let e = env();
+    let root = e.d.join("p");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let task = make(&root);
+    write_gate(&task, "c-draft", "C", "pending");
+    let cwd = root.to_str().unwrap();
+    assert!(read_gate(&task).is_none());
+    assert_eq!(task_of_gate_checked(cwd, "c-draft"), Err("lead/gate_unpublished".into()));
+    assert_eq!(task_of_gate_checked(cwd, "other"), Err("lead/gate_missing".into()));
+}
+
 #[test]
 fn snapshot_reads_task_only_inside_project() {
     let e = env();
@@ -1190,7 +1204,7 @@ fn gate_kinds_d_and_q() {
     ));
 }
 
-/// 旧收据只能恢复原冻结范围；没有收据的旧 C 即使补 review 也必须重发。
+/// 旧收据只能恢复原冻结范围；没有收据的 pending C 是未发布草稿，即使补了 review 也不能在旧路径接受。
 #[test]
 fn accepting_gate_c_marks_leader_checks() {
     let e = env();
@@ -1203,18 +1217,19 @@ fn accepting_gate_c_marks_leader_checks() {
                        {"id": 3, "check": "c", "passes": false, "waived": "不做", "by": "leader"}]);
     fs::write(t.join("acceptance.json"), items.to_string()).unwrap();
     write_gate(&t, "c1", "C", "pending");
-    answer_gate(&t, "c1", &ans("reject", "按钮太挤")).unwrap();
+    // 没有回执的 C 是未发布草稿：驳回也不收（不写进用户看不见的草稿），清单不动。
+    assert_eq!(answer_gate(&t, "c1", &ans("reject", "按钮太挤")), Err("lead/gate_unpublished".into()));
     let read_items = || {
         serde_json::from_str::<Value>(&fs::read_to_string(t.join("acceptance.json")).unwrap())
             .unwrap()
     };
     assert_eq!(read_items(), items);
     write_gate(&t, "c2", "C", "pending");
-    assert_eq!(answer_gate(&t, "c2", &ans("accept", "")), Err("lead/review_reissue".into()));
+    assert_eq!(answer_gate(&t, "c2", &ans("accept", "")), Err("lead/gate_unpublished".into()));
     let mut bound: Value = serde_json::from_str(&read(&t.join("gate.json"))).unwrap();
     bound["review"] = json!({"revision":"build-1", "checks":review_checks(&t).unwrap()});
     fs::write(t.join("gate.json"), bound.to_string()).unwrap();
-    assert_eq!(answer_gate(&t, "c2", &ans("accept", "")), Err("lead/review_reissue".into()));
+    assert_eq!(answer_gate(&t, "c2", &ans("accept", "")), Err("lead/gate_unpublished".into()));
     seed_legacy_receipt(&t, "c2");
     answer_gate(&t, "c2", &ans("accept", "")).unwrap();
     let after = read_items();
@@ -1233,9 +1248,9 @@ fn accepting_gate_c_marks_leader_checks() {
     write_gate(&t, "c3", "C", "pending");
     bound["id"] = json!("c3");
     fs::write(t.join("gate.json"), bound.to_string()).unwrap();
-    assert_eq!(answer_gate(&t, "c3", &ans("accept", "")), Err("lead/review_reissue".into()));
+    assert_eq!(answer_gate(&t, "c3", &ans("accept", "")), Err("lead/gate_unpublished".into()));
     fs::write(t.join("acceptance.json"), "{坏").unwrap();
-    assert_eq!(answer_gate(&t, "c3", &ans("accept", "")), Err("lead/review_reissue".into()));
+    assert_eq!(answer_gate(&t, "c3", &ans("accept", "")), Err("lead/gate_unpublished".into()));
 }
 
 /// 等后台子代理 / 后台 Bash 回报时不拦：通知到了会自动唤醒，拦了只会空转（25 个任务里约 300 次）。
@@ -1463,10 +1478,12 @@ fn frozen_review_receipt_recovers_without_replaying_a_replaced_gate() {
     let mut gate: Value = serde_json::from_str(&read(&task.join("gate.json"))).unwrap();
     gate["review"] = json!({"revision":"build-1","checks":review_checks(&task).unwrap()});
     fs::write(task.join("gate.json"), gate.to_string()).unwrap();
+    // 没有回执：还是草稿，读关卡看不到它，作答报未发布（不再误报「旧版」）。
+    assert!(read_gate(&task).is_none());
+    assert_eq!(answer_gate_checked(&task, "review-1", &ans("accept", ""), None), Err("lead/gate_unpublished".into()));
+    seed_legacy_receipt(&task, "review-1");
     let version = read_gate(&task).unwrap().version;
     assert_eq!(answer_gate_checked(&task, "review-1", &ans("accept", ""), None), Err("lead/review_reload".into()));
-    assert_eq!(answer_gate_checked(&task, "review-1", &ans("accept", ""), version.as_deref()), Err("lead/review_reissue".into()));
-    seed_legacy_receipt(&task, "review-1");
     answer_gate_checked(&task, "review-1", &ans("accept", ""), version.as_deref()).unwrap();
     assert!(read_receipt(&task, "review-1").unwrap().is_some());
     for status in ["pending", "answered", "consumed"] {

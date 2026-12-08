@@ -458,6 +458,18 @@ describe("关卡卡片：焦点与过时的卡", () => {
     expect((screen.getByRole("button", { name: "提交" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  /// 2026-12-08：在还没发布的 C 草稿上点通过，原先报「旧版验收卡」叫人找 agent 重发；现在说还没发出并就地重读。
+  it("在未发布的验收草稿上作答：说还没发出，不说旧版，就地重读", async () => {
+    answer.mockRejectedValueOnce("lead/gate_unpublished");
+    const onStale = vi.fn();
+    render(<LeadGateCard cwd="C:/repo" gate={gate("C")} onAnswered={() => {}} onStale={onStale} />);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: zh.chat.leadGateAccept })); });
+    const alert = (await screen.findByRole("alert")).textContent ?? "";
+    expect(alert).toContain("还没正式发出");
+    expect(alert).not.toContain("旧版");
+    expect(onStale).toHaveBeenCalledTimes(1);
+  });
+
   it("与卡片过时无关的报错不重读", async () => {
     answer.mockRejectedValueOnce("lead/gate_invalid");
     const onStale = vi.fn();

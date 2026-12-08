@@ -1209,11 +1209,31 @@ pub fn read_gate_checked(task: &Path) -> Result<Option<LeadGateDto>, String> {
         return publication::read(task);
     }
     match read_checked(&task.join("gate.json")) {
-        Ok(raw) => parse_gate(raw.trim_start_matches('\u{feff}')).map(Some).ok_or("lead/gate_invalid".into()),
+        Ok(raw) => {
+            let gate = parse_gate(raw.trim_start_matches('\u{feff}')).ok_or("lead/gate_invalid")?;
+            // 没有发布记录时，没有签收回执的 pending C 只可能是还没发布的草稿：旧路径永远不能接受它
+            // （要回执），展示出来用户点「通过」只会被拒（2026-12-08 用户截图：草稿被当成「旧版验收卡」）。
+            // 面板、终端回复、等待器、防休眠都经这里读，一处挡住。
+            if is_unpublished_review(task, &gate)? { return Ok(None); }
+            Ok(Some(gate))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) if error.to_string() == "lead/file_too_large" => Err("lead/file_too_large".into()),
         Err(_) => Err("lead/gate_unreadable".into()),
     }
+}
+
+/// 未初始化任务里、没有签收回执的 pending C：草稿，不是能作答的卡。
+fn is_unpublished_review(task: &Path, gate: &LeadGateDto) -> Result<bool, String> {
+    Ok(gate.kind == "C" && gate.status == "pending" && read_receipt(task, &gate.id)?.is_none())
+}
+
+/// 未初始化任务里那张还没发布的 C 草稿的 id（没有就 None）。按 id 找卡找不到时用它区分「草稿」与「卡没了」。
+fn unpublished_review_id(task: &Path) -> Option<String> {
+    if publication::exists(task) { return None; }
+    let raw = read_checked(&task.join("gate.json")).ok()?;
+    let gate = parse_gate(&raw)?;
+    is_unpublished_review(task, &gate).ok()?.then_some(gate.id)
 }
 
 pub(crate) fn parse_gate(raw: &str) -> Option<LeadGateDto> {
@@ -1367,11 +1387,13 @@ pub fn answer_gate_checked(task: &Path, gate_id: &str, answer: &LeadGateAnswerDt
     if !valid {
         return Err("lead/gate_bad_choice".into());
     }
+    // 没有回执的 pending C 是还没发布的草稿（读关卡时已藏起来），不是旧卡：通过、驳回都不收，
+    // 单独报，卡片据此重读（做空审查第 2 轮 L2：原先只拦通过，驳回会写进用户看不见的草稿）。
+    if g.kind == "C" && receipt.is_none() { return Err("lead/gate_unpublished".into()); }
     if accepts_c {
         if version.is_none() {
             return Err("lead/review_reload".into());
         }
-        if receipt.is_none() { return Err("lead/review_reissue".into()); }
         let review = g.review.as_ref().ok_or("lead/review_reissue")?;
         if review.revision.trim().is_empty() {
             return Err("lead/review_changed".into());
@@ -1648,6 +1670,8 @@ pub fn task_of_gate_checked(cwd: &str, gate_id: &str) -> Result<PathBuf, String>
     let mut found = None;
     let mut visited = std::collections::HashSet::new();
     let mut skipped_invalid = false;
+    // 对着还没发布的 C 草稿作答（卡片来自旧快照）：报未发布，不报「卡没了」（做空审查 P3）。
+    let mut unpublished = false;
     for lead in lead_dirs(Path::new(cwd)) {
         let entries = match std::fs::read_dir(lead) {
             Ok(entries) => entries,
@@ -1663,6 +1687,10 @@ pub fn task_of_gate_checked(cwd: &str, gate_id: &str) -> Result<PathBuf, String>
                 publication::contains_gate_id(&path, gate_id)?
             } else {
                 match read_gate_checked(&path) {
+                    Ok(None) if unpublished_review_id(&path).as_deref() == Some(gate_id) => {
+                        unpublished = true;
+                        false
+                    }
                     Ok(gate) => gate.is_some_and(|gate| gate.id == gate_id),
                     Err(reason) if reason == "lead/gate_invalid" && invalid_gate_has_different_id(&path, gate_id) => {
                         skipped_invalid = true;
@@ -1677,7 +1705,7 @@ pub fn task_of_gate_checked(cwd: &str, gate_id: &str) -> Result<PathBuf, String>
             }
         }
     }
-    found.ok_or_else(|| if skipped_invalid { "lead/gate_invalid".into() } else { "lead/gate_missing".into() })
+    found.ok_or_else(|| if unpublished { "lead/gate_unpublished".into() } else if skipped_invalid { "lead/gate_invalid".into() } else { "lead/gate_missing".into() })
 }
 
 /// 按关卡 id 找它所在的任务目录（只读展示）。

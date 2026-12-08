@@ -40,7 +40,7 @@ description: Meowo Lead workflow for ambitious implementation, explicit leader g
 
 ## 关卡
 
-首次使用或恢复旧任务时，在覆盖任何旧 `gate.json` 或验收清单前，用文末本机命令运行 `initialize --task <任务目录>`，冻结旧决定与验收基线；重复初始化不会重置基线。已有 answered 答复先记录并消费，consumed 不重执行业务。旧 pending C 必须新 id 重发，不补造冻结范围。
+建好任务目录后、写第一份 `gate.json` 草稿前，用文末本机命令运行 `initialize --task <任务目录>`；恢复旧任务时也先运行，且在覆盖旧 `gate.json` 或验收清单之前，冻结旧决定与验收基线。重复初始化不会重置基线；漏了也没关系，`publish` 会自动补初始化，正要发布的草稿照常用原 id。已有 answered 答复先记录并消费，consumed 不重执行业务。
 
 需要 leader 回答时，先 `status` 查询当前关卡与版本，写任务内 `gate.json` 草稿，并保留所有既有验收项。草稿编辑不等于发布。示例：
 
@@ -54,7 +54,7 @@ description: Meowo Lead workflow for ambitious implementation, explicit leader g
 - D：需要授权或用户亲手操作，答复为 `approve/done/deny`；说明影响、代价和撤回办法。
 - Q：业务信息确实缺失的访谈问题。技术取舍先自行调查，不把实现问题转给 leader。
 
-C 关卡必须增加 `review`，包含 `revision`（实际交付的提交/构建标识，未提交改动要写明）和 `checks`（当前完整验收清单的冻结快照）。每项字段为 `id`（转成字符串）、`check`、`passes`、`leader`（源条目 by 为 leader 时 true）、`waived`（没有则 null）、`blocked`（没有则 null）。顺序和内容必须与当前清单一致；不要只复制 leader 项，不要事后替旧卡补 review，旧卡应使用新 id 重新发起。接受只签署快照中未通过且未豁免的 leader 项；已经回答的旧卡不得拿来补签新增条目。
+C 关卡必须增加 `review`，包含 `revision`（实际交付的提交/构建标识，未提交改动要写明）和 `checks`（当前完整验收清单的冻结快照）。每项字段为 `id`（转成字符串）、`check`、`passes`、`leader`（源条目 by 为 leader 时 true）、`waived`（没有则 null）、`blocked`（没有则 null）。顺序和内容必须与当前清单一致；不要只复制 leader 项，不要事后替已经展示给 leader 的旧卡补 review，这类旧卡应使用新 id 重新发起；还没发布的草稿补上 review 后照常用原 id 发布。接受只签署快照中未通过且未豁免的 leader 项；已经回答的旧卡不得拿来补签新增条目。
 
 草稿写好后运行 `publish --task <任务目录> --version <刚查询的当前版本>`；没有当前卡时显式用 `none`。版本冲突时重新查询并处理已有决定，不盲目覆盖。仅当返回 `snapshotAvailable:true` 且当前 gate 是本次 pending 卡时才进入等待。需要更换内容时用新 id 发布，或用 `withdraw --task <任务目录> --id <当前id> --version <当前版本>` 撤回；不能通过删改草稿撤回已发布卡。不得编辑 `.gate-publications.json`、`.gate-history` 或锁文件。清单和交付版本改变后，先撤回/重发旧卡再请 leader 作答，草稿变化不自动改变已经展示的发布内容。
 

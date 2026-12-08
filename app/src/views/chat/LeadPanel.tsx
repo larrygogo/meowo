@@ -461,10 +461,10 @@ function gateChoices(gate: LeadGateDto, t: ReturnType<typeof useT>): GateChoice[
 
 /// 关卡卡片。固定选项（A、C、D）是一排动作按钮：肯定类一步提交，否定类先写意见；B、Q 是选项列表加「提交」。
 /// 意见框默认收起：选了必须写意见的项、或者点了「附加意见」才出现（原先常驻两行，是卡片里最占地方的一块）。
-/// 提交被拒、且原因是「卡片已经过时」的几种：关卡改了、选项不属于它、关卡没了或已答过。
+/// 提交被拒、且原因是「卡片已经过时」的几种：关卡改了、选项不属于它、关卡没了或已答过、还只是没发布的草稿。
 /// 这时卡上的内容本身就是旧的，就地重读一次关卡，用户看到的就是最新的卡（走查 C-11：
 /// 此前 gate_bad_choice 只说「请刷新后重选」，可对话窗里没有刷新入口，F5 会重载整个窗口）。
-const STALE_GATE = /^lead\/gate_(?:changed|bad_choice|missing|closed)$/;
+const STALE_GATE = /^lead\/gate_(?:changed|bad_choice|missing|closed|unpublished)$/;
 
 /// returnFocusTo：提交成功、卡片随轮询收起时焦点的去处（输入框），同审批卡。
 /// onStale：提交被拒且原因是卡片过时（STALE_GATE），就地重读关卡。不复用 onAnswered：那是「答上了」。

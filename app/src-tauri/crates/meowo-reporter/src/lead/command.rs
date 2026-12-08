@@ -46,7 +46,6 @@ fn run_with_owner(args: &[String], kimi_pid: Option<u32>) -> Result<Value, Strin
             if operation == "initialize" { publication::initialize(&task)?; }
         }
         "publish" if id.is_none() => {
-            if !publication::exists(&task) { return Err("lead/publication_initialize_required".into()); }
             let expected = expected.ok_or("lead/command_invalid")?;
             publication::publish_checked(&task, (expected != "none").then_some(expected), |gate| {
                 let Some(pid) = kimi_pid else { return Ok(()); };
@@ -99,7 +98,6 @@ mod tests {
         fs::write(task.join("acceptance.json"), "[]").unwrap();
         let draft = json!({"id":"one","type":"A","status":"pending"}).to_string();
         fs::write(task.join("gate.json"), &draft).unwrap();
-        assert_eq!(call(&task, "publish", &["--version", "none"]).unwrap_err(), "lead/publication_initialize_required");
         call(&task, "initialize", &[]).unwrap();
         assert!(call(&task, "publish", &[]).is_err());
         let first = call(&task, "publish", &["--version", "none"]).unwrap();
@@ -115,6 +113,21 @@ mod tests {
         assert_eq!(fs::read(task.join("gate.json")).unwrap(), before);
         fs::write(task.join("gate.json"), draft).unwrap();
         assert_eq!(call(&task, "publish", &["--version", "none"]).unwrap()["gate"]["id"], "two");
+    }
+
+    /// 漏跑 initialize 直接 publish：命令自己初始化，不再返回 initialize_required。
+    #[test]
+    fn publish_without_initialize_initializes_and_publishes() {
+        let temp = tempfile::tempdir().unwrap();
+        let task = temp.path().join(".lead/20261208-command");
+        fs::create_dir_all(&task).unwrap();
+        fs::write(task.join("acceptance.json"), "[]").unwrap();
+        fs::write(task.join("gate.json"), json!({"id":"c-1","type":"C","status":"pending","review":{"revision":"build-1","checks":[]}}).to_string()).unwrap();
+        assert_eq!(call(&task, "status", &[]).unwrap()["initialized"], false);
+        let published = call(&task, "publish", &["--version", "none"]).unwrap();
+        assert_eq!(published["initialized"], true);
+        assert_eq!(published["gate"]["id"], "c-1");
+        assert_eq!(published["gate"]["version"], "publication-1");
     }
 
     #[test]
