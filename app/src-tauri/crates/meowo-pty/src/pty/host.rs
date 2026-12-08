@@ -108,6 +108,16 @@ pub trait PtyHost: Send + Sync {
     /// 不抢焦点地打开对话窗到指定会话。
     fn open_chat_window_quiet(&self, app: tauri::AppHandle, session_id: i64);
 
+    // ── 面板终端（shell_terminal，不经 broker）──
+
+    /// 给面板终端的 shell 挂上手打 `claude` 跟随当前账号的函数，并按 shell 种类补启动参数
+    /// （PowerShell 点源包装脚本、bash `--rcfile`、zsh 换 `ZDOTDIR` 加 `-l`；注入失败时退回登录 shell `-l`）。
+    /// `shell` 是 shell 程序名（pwsh / powershell / bash / zsh…）。在环境清理之后、设 cwd 之前调用。
+    fn prepare_shell_command(&self, command: &mut CommandBuilder, shell: &str);
+    /// PowerShell 7（pwsh.exe）是否在 PATH 上：面板终端在 Windows 上据此选 pwsh 还是自带的 5.1。
+    /// 宿主的实现带进程内缓存，与一键安装等其他用处共用同一个答案。只在 Windows 上调用。
+    fn pwsh_available(&self) -> bool;
+
     // ── 对话工具 ──
 
     /// agent 经 attach 通道调用的对话工具（发图、文件、表单、提醒、浏览器……）。
@@ -133,8 +143,8 @@ pub(super) fn registered() -> Option<&'static dyn PtyHost> {
     HOST.get().copied()
 }
 
-/// 测试用的空实现：没有 Lead、没有面板和对话窗、不认对话宿主的请求、对话工具一律报错。本 crate 的单测
-/// 和宿主经 test-support 跑的单测都不经 run()，`host()` 在那里回退到它；发行构建里不存在。
+/// 测试用的空实现：没有 Lead、没有面板和对话窗、不认对话宿主的请求、对话工具一律报错（面板终端的两项
+/// 不是空的，见各自说明）。本 crate 的单测和宿主经 test-support 跑的单测都不经 run()，`host()` 在那里回退到它；发行构建里不存在。
 #[cfg(any(test, feature = "test-support"))]
 pub struct NoopHost;
 
@@ -184,6 +194,19 @@ impl PtyHost for NoopHost {
         false
     }
     fn open_chat_window_quiet(&self, _: tauri::AppHandle, _: i64) {}
+    /// 不注入 claude 函数，只做宿主注入失败时的那条退路：非 PowerShell 一律按登录 shell（`-l`）起。
+    /// 这样 shell_terminal 的单测起的 shell 和产品里注入失败时同形，也不在测试里写账号指针和包装脚本。
+    fn prepare_shell_command(&self, command: &mut CommandBuilder, shell: &str) {
+        if !matches!(shell, "pwsh" | "powershell") {
+            command.arg("-l");
+        }
+    }
+    /// 照宿主同样的办法现查 PATH（不缓存）：shell_terminal 的单测要真起 shell，pwsh 在就用 pwsh，
+    /// 和搬家前宿主跑这条测试时的选择一致。一律报 false 会让测试改起冷启动更慢的 5.1。
+    fn pwsh_available(&self) -> bool {
+        std::env::var_os("PATH")
+            .is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join("pwsh.exe").symlink_metadata().is_ok()))
+    }
     fn handle_tool(&self, _: &dyn Fn() -> Option<tauri::AppHandle>, _: i64, tool: &str, _: &Value) -> Result<Value, String> {
         Err(format!("测试环境没有宿主工具：{tool}"))
     }

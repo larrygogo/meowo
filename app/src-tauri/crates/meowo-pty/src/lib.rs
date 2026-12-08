@@ -1,4 +1,5 @@
-//! 托管终端：PTY broker（含审批）、屏幕状态检测、进程表、子进程环境清理。
+//! 托管终端：PTY broker（含审批）、屏幕状态检测、进程表、子进程环境清理；另有对话窗面板里的普通终端
+//! shell_terminal（同日随后搬入）。
 //! 从宿主 meowo-app 拆出（2026-12-08，终端解耦第 2b 步）。宿主能力经 [`pty::PtyHost`] 注入，
 //! 宿主以 `pub(crate) use meowo_pty::…::*` 再导出，调用路径不变。
 
@@ -8,6 +9,7 @@ pub mod exit;
 pub mod launch;
 pub mod proc;
 pub mod pty;
+pub mod shell_terminal;
 
 pub(crate) use meowo_store::{now_ms, open_store};
 use std::path::PathBuf;
