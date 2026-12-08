@@ -53,6 +53,7 @@ mod ports;
 mod power;
 mod prompt_queue;
 mod pty;
+mod pty_host;
 mod push;
 mod relay;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1638,6 +1639,8 @@ pub fn run() {
     meowo_git::host_hooks::set_proxy_resolver(|| ports::resolve_proxy(None));
     meowo_git::host_hooks::set_pr_event_notifier(forge::review::notify_pr_event);
     meowo_git::host_hooks::set_process_killer(proc::kill_descendants);
+    // pty 的宿主能力（pty/host.rs）：同样是在一切线程和 IPC 之前注册。
+    pty::set_host(&pty_host::AppPtyHost);
     // 关掉系统级「严重错误」模态:空光驱/断链网络盘在被探测(如远程目录浏览的盘符
     // 枚举 is_dir)时,默认会在宿主机弹「请将磁盘插入驱动器」硬模态并卡住调用线程。
     // 进程级一次设定,让这类探测安静地返回错误。

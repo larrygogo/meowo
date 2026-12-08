@@ -1,0 +1,159 @@
+//! [`crate::pty::PtyHost`] 的宿主实现：每个方法原样转发到原来 pty 直接调用的那个宿主函数。
+//! 为什么要有这层见 `pty/host.rs`（终端解耦第 2a 步）。
+
+use crate::pty::{LaunchPlan, McpSession, PtyHost, RemoteLaunch};
+use portable_pty::CommandBuilder;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+pub(crate) struct AppPtyHost;
+
+fn mcp_env(session: Option<McpSession<'_>>) -> Option<crate::browser_agent::McpSessionEnv<'_>> {
+    session.map(|s| crate::browser_agent::McpSessionEnv {
+        endpoint: s.endpoint,
+        token: s.token,
+        protocol: s.protocol,
+    })
+}
+
+impl LaunchPlan for crate::lead_native::opencode_http::LaunchPlan {
+    fn args(&self) -> &[String] {
+        &self.args
+    }
+    fn env(&self) -> &[(String, String)] {
+        &self.env
+    }
+    fn launched(self: Box<Self>, child_pid: Option<u32>) {
+        crate::lead_native::opencode_http::LaunchPlan::launched(*self, child_pid);
+    }
+}
+
+impl RemoteLaunch for crate::lead_native::codex_app_server::Launch {
+    fn bind_tui(self: Box<Self>, tui_pid: Option<u32>) {
+        crate::lead_native::codex_app_server::bind_tui(*self, tui_pid);
+    }
+    fn abort(self: Box<Self>) {
+        crate::lead_native::codex_app_server::abort(*self);
+    }
+}
+
+impl PtyHost for AppPtyHost {
+    fn launch_plan(&self, provider: &str, argv: &[String], env: &[(String, String)]) -> Option<Box<dyn LaunchPlan>> {
+        crate::lead_native::opencode_http::launch_plan(provider, argv, env).map(|p| Box::new(p) as Box<dyn LaunchPlan>)
+    }
+    fn hook_env(&self) -> Vec<(String, String)> {
+        crate::hook_server::pty_env()
+    }
+    fn mcp_launch_args(&self, provider: &str, session: Option<McpSession<'_>>) -> Vec<String> {
+        crate::browser_agent::launch_args(provider, mcp_env(session))
+    }
+    fn mcp_launch_env(&self, provider: &str, env: &[(String, String)]) -> Vec<(String, String)> {
+        crate::browser_agent::launch_env(provider, env)
+    }
+    fn lead_dir_grant(
+        &self,
+        provider: &str,
+        env: &[(String, String)],
+        cwd: Option<&str>,
+        extra_env: &mut Vec<(String, String)>,
+    ) -> Vec<String> {
+        crate::lead_runtime::dir_grant(provider, env, cwd, extra_env)
+    }
+    fn lead_launch_args(&self, provider: &str, env: &[(String, String)], session: Option<McpSession<'_>>) -> Vec<String> {
+        crate::lead_runtime::launch_args(provider, env, mcp_env(session))
+    }
+    fn prepare_remote_launch(
+        &self,
+        session_id: i64,
+        provider: &str,
+        env: &[(String, String)],
+        command: &mut CommandBuilder,
+    ) -> Option<Box<dyn RemoteLaunch>> {
+        crate::lead_native::codex_app_server::prepare_launch(session_id, provider, env, command)
+            .map(|l| Box::new(l) as Box<dyn RemoteLaunch>)
+    }
+    fn serves_tui(&self, server_pid: u32, tui_pid: u32) -> bool {
+        crate::lead_native::codex_app_server::serves_tui(server_pid, tui_pid)
+    }
+
+    fn close_session_panels(&self, app: &tauri::AppHandle, session_id: i64) {
+        crate::browser_agent::close_session_panels(app, session_id);
+    }
+    fn is_unexpected_exit(&self, code: Option<u32>, user_stopped: bool, restarted: bool) -> bool {
+        crate::exit_report::is_unexpected_exit(code, user_stopped, restarted)
+    }
+    fn notify_unexpected_exit(&self, app: &tauri::AppHandle, session_id: i64, code: u32) {
+        crate::exit_report::notify_unexpected_exit(app, session_id, code);
+    }
+    fn board_changed(&self, app: &tauri::AppHandle, reason: &'static str) {
+        crate::watch::emit_board_changed(app, reason);
+    }
+    fn move_prompt_queue(&self, db: &Path, from: i64, to: i64) {
+        // 原函数只在非测试构建存在；pty 的调用点同样带 cfg(not(test))，测试里不会走到这里。
+        #[cfg(not(test))]
+        crate::prompt_queue::move_prompt_queue(db, from, to);
+        #[cfg(test)]
+        let _ = (db, from, to);
+    }
+    fn reassign_panels(&self, from: i64, to: i64) {
+        crate::browser_agent::reassign_panels(from, to);
+    }
+    fn migrate_queued_settings(&self, from: i64, to: i64) {
+        crate::session_settings::migrate_queued(from, to);
+    }
+    fn apply_launch_server_settings(
+        &self,
+        db: PathBuf,
+        session_id: i64,
+        native: String,
+        provider: String,
+        selections: HashMap<String, String>,
+    ) {
+        crate::session_settings::apply_launch_server_settings(db, session_id, native, provider, selections);
+    }
+    fn chat_hosted(&self, session_id: i64) -> bool {
+        crate::acp::is_active(session_id)
+    }
+    fn is_chat_request(&self, request_id: &str) -> bool {
+        request_id.starts_with(crate::acp::REQUEST_PREFIX)
+    }
+
+    fn chat_window_in_view(&self, app: &tauri::AppHandle) -> bool {
+        crate::window::chat_window_in_view(app)
+    }
+    fn open_chat_window_quiet(&self, app: tauri::AppHandle, session_id: i64) {
+        crate::window::open_chat_window_quiet(app, session_id);
+    }
+
+    // 分派顺序与原 pty.rs handle_browser 一致：前 7 个是对话工具，不受「允许 agent 操作面板浏览器」
+    // 开关约束，也不碰面板；其余都是浏览器操作。
+    fn handle_tool(
+        &self,
+        app: &dyn Fn() -> Option<tauri::AppHandle>,
+        session_id: i64,
+        tool: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        if tool == "send_image" {
+            crate::chat_images::send_image(args)
+        } else if tool == "compare_images" {
+            crate::chat_images::compare_images(args)
+        } else if tool == "offer_choices" {
+            crate::chat_choices::offer_choices(args)
+        } else if tool == "send_file" {
+            crate::chat_files::send_file(args)
+        } else if tool == "ask_form" {
+            crate::chat_forms::ask_form(args)
+        } else if tool == "show_html" {
+            crate::chat_views::show_html(args)
+        } else if tool == "notify_user" {
+            match app() {
+                Some(app) => crate::chat_files::notify_user(&app, session_id, args),
+                None => Err("Meowo 还没准备好，提醒没发出去".to_string()),
+            }
+        } else {
+            crate::browser_agent::handle(session_id, tool, args)
+        }
+    }
+}
