@@ -9,8 +9,8 @@ import { Icon } from "../../icons/Icon";
 import { icFileText } from "../../icons/glyphs.chat";
 import { RevealChangeContext } from "./panelReveal";
 
-/// 先露出的文件数，其余收进「再显示 N 个」。一轮常改的文件数以内都直接列全，不让人多点一下（20 取自 Orca 的回合改动汇总）。
-const FILE_LIMIT = 20;
+/// 先露出的文件数，其余收进「再显示 N 个」。
+const FILE_LIMIT = 4;
 
 type FileChange = { path: string; added: number; removed: number; deleted: boolean; details: {
   id: string;
@@ -20,7 +20,7 @@ type FileChange = { path: string; added: number; removed: number; deleted: boole
   confirmed: boolean;
 }[] };
 
-/// 按文件汇总一段回复里的 Edit/Write：同一文件多次编辑合并成一行、增删累加，顺序按首次出现。
+/// 按文件汇总一段回复里的 Edit/Write：同一文件多次编辑合并成一行、增删累加，按增删总行数降序。
 /// 失败的调用没落盘，不计。
 export function collectFileChanges(items: ChatItem[], cwd: string | null): FileChange[] {
   return collectStepFileChanges(toolStepsOfChat(items), cwd);
@@ -46,7 +46,7 @@ function collectStepFileChanges(steps: ToolStep[], cwd: string | null): FileChan
       byPath.set(key, entry);
     }
   }
-  return [...byPath.values()];
+  return [...byPath.values()].sort((a, b) => b.added + b.removed - a.added - a.removed);
 }
 
 /// 文件类型：扩展名大写（TSX、MD），没有扩展名时为空。
@@ -72,12 +72,15 @@ export const TurnChangesView = memo(function TurnChangesView({ steps }: {
   const t = useT();
   const cwd = useContext(ChatCwdContext);
   const [showAll, setShowAll] = useState(false);
+  // 展开状态记在卡片上、按路径认：回复进行中每来一次编辑都会重排，正在看的文件掉出前 4 个时
+  // 仍照常列出、保持展开，不被收进「再显示 N 个」把看了一半的 diff 拿走。
+  const [openPaths, setOpenPaths] = useState<ReadonlySet<string>>(() => new Set());
   const files = collectStepFileChanges(steps, cwd);
   if (files.length === 0) return null;
   const added = files.reduce((sum, file) => sum + file.added, 0);
   const removed = files.reduce((sum, file) => sum + file.removed, 0);
   const partial = files.some((file) => file.details.some((detail) => detail.file.truncated));
-  const shown = showAll ? files : files.slice(0, FILE_LIMIT);
+  const shown = showAll ? files : files.filter((file, index) => index < FILE_LIMIT || openPaths.has(pathKey(file.path)));
   const hidden = files.length - shown.length;
   return (
     <div className="chat-turn-changes">
@@ -87,7 +90,14 @@ export const TurnChangesView = memo(function TurnChangesView({ steps }: {
         {partial && <span>{t.chat.turnChangedPartial}</span>}
       </div>
       <ul className="chat-turn-changes-list">
-        {shown.map((file) => <FileRow key={file.path} file={file} />)}
+        {shown.map((file) => {
+          const key = pathKey(file.path);
+          return <FileRow key={key} file={file} open={openPaths.has(key)} onToggle={() => setOpenPaths((current) => {
+            const next = new Set(current);
+            if (!next.delete(key)) next.add(key);
+            return next;
+          })} />;
+        })}
       </ul>
       {hidden > 0 && (
         <button type="button" className="chat-turn-changes-more" onClick={() => setShowAll(true)}>
@@ -97,6 +107,11 @@ export const TurnChangesView = memo(function TurnChangesView({ steps }: {
     </div>
   );
 });
+
+/// 与 collectStepFileChanges 合并同一文件时同一口径（不分大小写）。
+function pathKey(path: string): string {
+  return path.toLowerCase();
+}
 
 function LineCounts({ added, removed }: { added: number; removed: number }) {
   if (added <= 0 && removed <= 0) return null;
@@ -110,15 +125,14 @@ function LineCounts({ added, removed }: { added: number; removed: number }) {
 
 /// 一行一个文件：左边箭头展开这一轮对它的每次修改；点行本身到右侧「更改」看这个文件现在的完整 diff。
 /// 手机远程页没有右侧面板（不给 reveal），整行就是展开开关，免得只剩一个小箭头可点。删掉的文件没东西可看，只能展开。
-function FileRow({ file }: { file: FileChange }) {
+function FileRow({ file, open, onToggle }: { file: FileChange; open: boolean; onToggle: () => void }) {
   const t = useT();
   const reveal = useContext(RevealChangeContext);
-  const [open, setOpen] = useState(false);
   const detailId = useId();
   const cut = file.path.lastIndexOf("/");
   const name = file.path.slice(cut + 1);
   const type = fileType(file.path);
-  const toggle = () => setOpen((value) => !value);
+  const toggle = onToggle;
   const caret = <span className={"chat-turn-changes-caret" + (open ? " is-open" : "")} aria-hidden="true">›</span>;
   const body = (
     <>
