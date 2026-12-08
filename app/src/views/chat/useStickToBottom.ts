@@ -34,6 +34,15 @@ function innerScrollOwns(root: HTMLElement, target: Element, deltaY: number): bo
   return false;
 }
 
+/** 落点到主区之间有没有设了 overscroll-behavior-y: contain/none 的滚动盒（如 .chat-compact-summary）：
+ *  有的话它滚到边以后滚轮不会传给主区，主区这一下根本不动。 */
+function chainBlocked(root: HTMLElement, target: Element): boolean {
+  for (let node: Element | null = target; node && node !== root; node = node.parentElement) {
+    if (scrollsOwnY(node) && /(contain|none)/.test(getComputedStyle(node).overscrollBehaviorY)) return true;
+  }
+  return false;
+}
+
 // 程序化吸底一律瞬移（临时关掉 smooth）：`.chat-scroll` 的平滑滚动是动画，动画途中
 // 浏览器持续派发 scroll 事件——一条长消息到达时，从旧位置滚向新底部的中途距离远大于
 // onScroll 的 FOLLOW_PX（64px）阈值，followRef 被误置 false，吸底从此断掉（此坑首帧定位早就堵过，
@@ -213,9 +222,13 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
     const el = scrollRef.current;
     if (!el) return;
     const onWheelCapture = (event: WheelEvent) => {
+      // Ctrl/⌘+滚轮是调字号（ChatTextZoom 在同一个滚动区上 preventDefault），页面不滚、也没有 scroll
+      // 事件能把跟随改回来；在这里关掉跟随，贴底时放大字号后内容长高就不再吸底，底部被推出屏幕。
+      if (event.ctrlKey || event.metaKey) return;
       const target = event.target;
       if (!(target instanceof Element)) return;
-      const mainUpward = event.deltaY < 0 && el.scrollTop > 0;
+      // 落在 contain 的内层滚动盒上且它已到边：主区不会动，同样不能关跟随（理由同上）。
+      const mainUpward = event.deltaY < 0 && el.scrollTop > 0 && !(target !== el && chainBlocked(el, target));
       const inner = target !== el && innerScrollOwns(el, target, event.deltaY);
       if (!mainUpward && !inner) return;
       followRef.current = false;
