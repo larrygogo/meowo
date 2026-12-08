@@ -118,9 +118,9 @@ pub(crate) fn is_active(session_id: i64) -> bool {
     adapter::of(session_id).is_some()
 }
 
-/// ACP 会话的 agent 侧记录说主回合已在 `completed_at` 结束：收掉 agent 自己开的回合。
-pub(crate) fn settle_agent_turn(app: &tauri::AppHandle, session_id: i64, completed_at: i64) {
-    session::settle_agent_turn(app, session_id, completed_at);
+/// ACP 会话的 agent 侧记录（transcript）说主回合已结束：收掉 agent 自己开的回合。
+pub(crate) fn settle_agent_turn(app: &tauri::AppHandle, session_id: i64, info: &meowo_agent::TranscriptInfo) {
+    session::settle_agent_turn(app, session_id, info);
 }
 
 /// 本进程正在跑的对话界面会话（不论哪种协议）。

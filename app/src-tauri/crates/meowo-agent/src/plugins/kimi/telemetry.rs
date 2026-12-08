@@ -1429,6 +1429,8 @@ struct KimiParser {
     text: String,
     error: Option<crate::transcript::TurnError>,
     completed_at: Option<i64>,
+    /// 主回合结束时间，不分原因（见 `TranscriptInfo::ended_at`）。
+    ended_at: Option<i64>,
 }
 
 // 2.5.3 隔离探针在连接失败时写下 turn.ended/error；按结构判断，避免正文提到错误时误报。
@@ -1496,6 +1498,23 @@ mod compatibility_errors {
         assert_eq!(parser.to_info().completed_at, None);
         parser.fold_line(r#"{"type":"turn.ended","agentId":"agent-1","reason":"completed","time":1794802683224}"#);
         assert_eq!(parser.to_info().completed_at, None);
+    }
+
+    /// 自发回合以失败结束（实测场景：模型返回 503）：没有 `completed_at`，但要有不分原因的结束时间，
+    /// 对话界面凭它收掉 agent 自己开的回合；下一个主回合开始即清空，子 agent 的结束不算。
+    #[test]
+    fn failed_main_turn_still_records_end_time() {
+        let mut parser = KimiParser::default();
+        parser.fold_line(r#"{"type":"turn.ended","agentId":"main","turnId":3,"reason":"failed","error":{"code":"provider.api_error","message":"Service Unavailable","details":{"statusCode":503}},"time":1794802683300}"#);
+        let info = parser.to_info();
+        assert_eq!((info.completed_at, info.ended_at), (None, Some(1794802683300)));
+        parser.fold_line(r#"{"type":"turn.ended","agentId":"agent-1","reason":"completed","time":1794802683400}"#);
+        assert_eq!(parser.to_info().ended_at, Some(1794802683300));
+        parser.fold_line(r#"{"type":"turn.prompt","agentId":"main","time":1794802683500}"#);
+        assert_eq!(parser.to_info().ended_at, None);
+        parser.fold_line(r#"{"type":"turn.ended","agentId":"main","reason":"completed","time":1794802683600}"#);
+        let info = parser.to_info();
+        assert_eq!((info.completed_at, info.ended_at), (Some(1794802683600), Some(1794802683600)));
     }
 
     #[test]
@@ -1605,6 +1624,7 @@ impl TranscriptParser for KimiParser {
                         Some("turn.prompt") => {
                             self.error = None;
                             self.completed_at = None;
+                            self.ended_at = None;
                         }
                         Some("turn.ended") => {
                             self.error = failure(&value);
@@ -1612,6 +1632,10 @@ impl TranscriptParser for KimiParser {
                                 == Some("completed"))
                                 .then(|| value.get("time").and_then(|v| v.as_i64()))
                                 .flatten()
+                                .filter(|time| *time > 0);
+                            self.ended_at = value
+                                .get("time")
+                                .and_then(|v| v.as_i64())
                                 .filter(|time| *time > 0);
                         }
                         _ => {}
@@ -1644,6 +1668,7 @@ impl TranscriptParser for KimiParser {
             preview: preview_text(&self.text),
             error: self.error.clone(),
             completed_at: self.completed_at,
+            ended_at: self.ended_at,
             ..TranscriptInfo::default()
         }
     }

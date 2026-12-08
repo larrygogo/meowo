@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use meowo_agent::acp::{AcpLaunchSpec, AcpTier};
 use meowo_protocol::broker::{ApprovalDecision, ApprovalRequest};
+use meowo_protocol::journal::JournalTurnState;
 use serde_json::{json, Map, Value};
 
 use super::failure::{self, Kind};
@@ -1021,17 +1022,29 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
         .unwrap_or_default();
     crate::journal::write_outs(app, session_id, outs);
     apply_selections(session, session_id);
-    let result = session.peer.request(
-        "session/prompt",
-        json!({
-            "sessionId": session.acp_session_id,
-            "prompt": [{"type": "text", "text": text}],
-        }),
-        None,
+    let params = json!({
+        "sessionId": session.acp_session_id,
+        "prompt": [{"type": "text", "text": text}],
+    });
+    let result = send_prompt(
+        || {
+            // 被拒期间流进来的是 agent 那一轮的尾巴，回复只算被接下的这次。
+            if let Ok(mut reply) = session.reply.lock() {
+                reply.clear();
+            }
+            session.peer.request("session/prompt", params.clone(), None)
+        },
+        session.dialect.self_turns,
+        || !session.stopping.load(Ordering::Acquire) && session.journal.lock().is_ok_and(|j| j.awaiting(&turn)),
+        std::thread::sleep,
     );
     let at = crate::now_ms();
     let outs = match &result {
         Err(AcpError::Closed) => return Turn::Closed, // 进程退出由 Closed 处理收尾
+        // 等 agent 那一轮停下时用户点了停止：这句没发出去，回合按中断收，不报错。
+        Err(e) if turn_busy(e) && session.journal.lock().is_ok_and(|j| !j.awaiting(&turn)) => {
+            session.journal.lock().map(|mut j| j.on_prompt_result(&turn, Some("cancelled"), at)).unwrap_or_default()
+        }
         // 回合失败显示在输入框上方，不再吞掉；日志里同时记一行失败。
         Err(e) => {
             let kind = prompt_failure_kind(e);
@@ -1071,6 +1084,42 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
     }
     finish(app, session_id, &reply);
     Turn::Finished
+}
+
+/// 这家回合中被拒时隔多久重发一次。
+const BUSY_RETRY_EVERY: Duration = Duration::from_millis(500);
+/// 最多等多久。agent 自己开的回合能跑好几分钟（会话 3627 实拍：6 个自发回合连跑 36 分钟），等不到
+/// 就报出去的话，这句又成了「另一回合在跑」的失败；真卡住时用户点停止即可脱身（`awaiting` 变 false）。
+const BUSY_RETRY_FOR: Duration = Duration::from_secs(30 * 60);
+
+/// agent 还在自己的回合里，拒了这条 `session/prompt`（Kimi 2.9.0：-32600「Invalid request: another turn
+/// is already in progress」，meowo.log 实拍 2026-12-07，会话 3591、3627）。
+fn turn_busy(e: &AcpError) -> bool {
+    matches!(e, AcpError::Rpc { code: -32600, message, .. } if message.contains("another turn"))
+}
+
+/// 发 `session/prompt`。会自己开回合的家（`Dialect::self_turns`）回合中被拒，就隔一会儿重发同一句，直到
+/// 被接下、用户点停止（`awaiting` 为 false）或到 [`BUSY_RETRY_FOR`]。
+/// 发送前已经等过 agent 回合收尾（`wait_self_turn`），仍会被拒的有两种：刚点停止，Kimi 还没退出那一轮
+/// （Ctrl+Enter 中断并发送、排队面板「插话」都是 cancel 后紧跟 prompt）；agent 回合刚收、下一轮还没出
+/// 第一段输出就又开了。两种都只能问 Kimi 本身，宿主这边没有信号可等，所以重发而不是去等日志。
+/// 同一句沿用已写进日志的回合，不另起一行用户消息。
+fn send_prompt(
+    mut send: impl FnMut() -> Result<Value, AcpError>,
+    self_turns: bool,
+    awaiting: impl Fn() -> bool,
+    sleep: impl Fn(Duration),
+) -> Result<Value, AcpError> {
+    let tries = BUSY_RETRY_FOR.as_millis() / BUSY_RETRY_EVERY.as_millis();
+    let mut tried = 0;
+    loop {
+        let result = send();
+        tried += 1;
+        match &result {
+            Err(e) if self_turns && turn_busy(e) && tried < tries && awaiting() => sleep(BUSY_RETRY_EVERY),
+            _ => return result,
+        }
+    }
 }
 
 /// 把还没发出的消息全部取走（停止、进程退出时）。
@@ -1116,14 +1165,37 @@ fn mark_self_turn_running(app: &tauri::AppHandle, session_id: i64) {
 }
 
 /// agent 侧记录说主回合已结束：收掉 agent 自己开的回合（为什么见 `AcpJournal::on_agent_idle`）。
-pub(crate) fn settle_agent_turn(app: &tauri::AppHandle, session_id: i64, completed_at: i64) {
+pub(crate) fn settle_agent_turn(app: &tauri::AppHandle, session_id: i64, info: &meowo_agent::TranscriptInfo) {
+    let Some((ended_at, state)) = self_turn_end(info) else { return };
     let Some(session) = get(session_id) else { return };
-    let outs = session.journal.lock().map(|mut j| j.on_agent_idle(completed_at)).unwrap_or_default();
+    let error = info.error.as_ref().map(|e| e.raw.as_str());
+    let outs = session.journal.lock().map(|mut j| j.on_agent_idle(ended_at, state, error)).unwrap_or_default();
     if outs.is_empty() {
         return;
     }
     crate::journal::write_outs(app, session_id, outs);
+    // 正常完成的由 liveness 接着按 `completed_at` 改回等待（`watch::reconcile_transcript_completion`，
+    // 顺带记最后的回复）；没正常完成的没有 `completed_at`，`mark_self_turn_running` 标的运行中只能在这里改回。
+    if state != JournalTurnState::Completed {
+        if let Ok(store) = crate::open_store(&crate::db_path()) {
+            let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Waiting, crate::now_ms());
+        }
+    }
     crate::watch::emit_board_changed(app, "acp-agent-turn-done");
+}
+
+/// transcript 说主回合在何时、以什么结局结束。`completed_at` 只记正常完成，失败（模型 503 之类）、取消结束的
+/// 要看不分原因的 `ended_at`：只凭前者的话，自发回合失败后对话页一直「运行中」、排着的话一直等着。
+fn self_turn_end(info: &meowo_agent::TranscriptInfo) -> Option<(i64, JournalTurnState)> {
+    let at = info.ended_at.or(info.completed_at)?;
+    let state = if info.completed_at == Some(at) {
+        JournalTurnState::Completed
+    } else if info.error.is_some() {
+        JournalTurnState::Failed
+    } else {
+        JournalTurnState::Interrupted
+    };
+    Some((at, state))
 }
 
 /// 结束 ACP 进程。会话行由 Closed 处理收尾成 ended；之后可以 [`reopen`] 回到对话，或在终端里接着。
@@ -1779,6 +1851,82 @@ impl Form {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn busy() -> Result<Value, AcpError> {
+        Err(AcpError::Rpc { code: -32600, message: "Invalid request: another turn is already in progress".into(), data: None })
+    }
+
+    /// 中断 Kimi 自己开的回合后紧接着发下一句（Ctrl+Enter 中断并发送、排队面板「插话」），或收掉自发回合
+    /// 后它又开了一轮：Kimi 还没退出那一轮，`session/prompt` 被拒。要等它停下再发，不能当失败回合报出去。
+    #[test]
+    fn busy_prompt_is_resent_until_agent_takes_it() {
+        let calls = std::cell::Cell::new(0);
+        let send = || {
+            calls.set(calls.get() + 1);
+            if calls.get() < 4 { busy() } else { Ok(json!({"stopReason": "end_turn"})) }
+        };
+        let result = send_prompt(send, true, || true, |_| {});
+        assert_eq!(result.ok().and_then(|v| v["stopReason"].as_str().map(str::to_string)).as_deref(), Some("end_turn"));
+        assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn busy_prompt_gives_up_on_stop_other_dialects_and_other_errors() {
+        let calls = std::cell::Cell::new(0);
+        let calls = &calls;
+        let count = |r: fn() -> Result<Value, AcpError>| {
+            move || {
+                calls.set(calls.get() + 1);
+                r()
+            }
+        };
+        // 用户点了停止（回合不再等着被接下）：不再重发。
+        assert!(send_prompt(count(busy), true, || false, |_| {}).is_err_and(|e| turn_busy(&e)));
+        assert_eq!(calls.replace(0), 1);
+        // 不会自己开回合的家：原样报出。
+        assert!(send_prompt(count(busy), false, || true, |_| {}).is_err());
+        assert_eq!(calls.replace(0), 1);
+        // 别的错误不重发。
+        fn other() -> Result<Value, AcpError> {
+            Err(AcpError::Rpc { code: -32603, message: "Internal error".into(), data: None })
+        }
+        assert!(send_prompt(count(other), true, || true, |_| {}).is_err());
+        assert_eq!(calls.replace(0), 1);
+        // 一直被拒：到点放弃，照常报出。
+        assert!(send_prompt(count(busy), true, || true, |_| {}).is_err_and(|e| turn_busy(&e)));
+        assert!(calls.get() > 1);
+    }
+
+    /// Kimi 自己开的回合以失败结束（模型返回 503）：transcript 只有 `turn.ended reason:"failed"`，没有
+    /// `completed_at`。也要凭它收掉 agent 回合（按失败），不然会话一直「运行中」、排着的话一直等着。
+    #[test]
+    fn failed_self_turn_is_settled_from_kimi_wire() {
+        let dir = std::env::temp_dir().join(format!("meowo-selfturn-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wire = dir.join("wire.jsonl");
+        std::fs::write(
+            &wire,
+            concat!(
+                r#"{"type":"turn.prompt","agentId":"main","origin":{"kind":"task"},"time":1794802680000}"#, "\n",
+                r#"{"type":"turn.ended","agentId":"main","turnId":4,"reason":"failed","error":{"code":"provider.api_error","message":"Service Unavailable","details":{"statusCode":503},"retryable":true},"time":1794802690000}"#, "\n",
+            ),
+        )
+        .unwrap();
+        let spec = crate::agent_transcript("kimi").expect("kimi 有 transcript 分析");
+        let info = meowo_agent::TranscriptCache::new().analyze(spec, wire.to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut journal = super::super::acp_journal::AcpJournal::new(super::super::acp_dialect::of(meowo_agent::acp::AcpDialect::Kimi));
+        let chunk = json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "后台任务跑完了，接着看"}}});
+        journal.on_update(&chunk, 1794802681000);
+        assert!(journal.in_self_turn());
+        let (at, state) = self_turn_end(&info).expect("失败结束的自发回合也要能收");
+        assert_eq!((at, state), (1794802690000, JournalTurnState::Failed));
+        let outs = journal.on_agent_idle(at, state, info.error.as_ref().map(|e| e.raw.as_str()));
+        assert!(outs.iter().any(|o| matches!(&o.body, meowo_protocol::journal::JournalBody::Status { text, .. } if text == "Service Unavailable")));
+        assert!(matches!(outs.last().unwrap().body, meowo_protocol::journal::JournalBody::Turn { state: JournalTurnState::Failed, .. }));
+        assert!(!journal.in_self_turn(), "收完不再挡着排队的话");
+    }
 
     /// 对话界面宿主：cwd 是虚拟工作区的中枢目录时，new/load/resume/fork 都带 additionalDirectories；
     /// 其余目录不带（redteam-1 验收 3）。

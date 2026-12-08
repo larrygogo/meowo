@@ -1514,6 +1514,7 @@ impl ParseState {
                 tasks
             },
             completed_at: None,
+            ended_at: None,
         }
     }
 }
