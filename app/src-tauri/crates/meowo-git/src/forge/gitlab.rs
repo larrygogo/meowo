@@ -23,12 +23,12 @@ use super::GhState;
 use meowo_protocol::ipc::{PrCheckDto, PrCommentDto, PrFileDto, PrReviewDto, PullRequestDto};
 use serde_json::{json, Value};
 
-pub(crate) struct Gitlab<'a> {
-    pub(crate) client: Client<'a>,
+pub struct Gitlab<'a> {
+    pub client: Client<'a>,
     /// 主机（可带端口），API 在 `https://<主机>/api/v4`。
-    pub(crate) host: String,
-    pub(crate) state: GhState,
-    pub(crate) login: Option<String>,
+    pub host: String,
+    pub state: GhState,
+    pub login: Option<String>,
 }
 
 fn s<'v>(v: &'v Value, pointer: &str) -> &'v str {
@@ -41,7 +41,7 @@ fn opt(v: &Value, pointer: &str) -> Option<String> {
 
 /// job 状态 → pass / fail / pending / skipped。允许失败的 job 失败了不算挡合并（GitLab 显示为警告）；
 /// 手动 job 默认不挡流水线，`allow_failure: false` 的手动 job 会让流水线停在 blocked，按进行中。
-pub(crate) fn job_state(status: &str, allow_failure: bool) -> &'static str {
+pub fn job_state(status: &str, allow_failure: bool) -> &'static str {
     match status {
         "success" => "pass",
         "failed" if allow_failure => "skipped",
@@ -53,7 +53,7 @@ pub(crate) fn job_state(status: &str, allow_failure: bool) -> &'static str {
 }
 
 /// 流水线整体状态 → 同上（拿不到 job 明细时用它当一项检查）。
-pub(crate) fn pipeline_state(status: &str) -> &'static str {
+pub fn pipeline_state(status: &str) -> &'static str {
     match status {
         "success" => "pass",
         "failed" | "canceled" | "canceling" => "fail",
@@ -63,7 +63,7 @@ pub(crate) fn pipeline_state(status: &str) -> &'static str {
 }
 
 /// `detailed_merge_status`（+ `has_conflicts`）→ 统一的 mergeable / merge_state。
-pub(crate) fn merge_status(mr: &Value) -> (String, String) {
+pub fn merge_status(mr: &Value) -> (String, String) {
     let status = s(mr, "/detailed_merge_status");
     let conflict = mr.get("has_conflicts").and_then(|c| c.as_bool()).unwrap_or(false) || matches!(status, "conflict" | "broken_status");
     let unknown = matches!(status, "unchecked" | "checking" | "preparing" | "approvals_syncing" | "");
@@ -76,7 +76,7 @@ pub(crate) fn merge_status(mr: &Value) -> (String, String) {
 }
 
 /// MR（单个 MR 的回包）+ job 列表 → 统一的 PR。
-pub(crate) fn map_mr(mr: &Value, jobs: Option<&[Value]>) -> Option<PullRequestDto> {
+pub fn map_mr(mr: &Value, jobs: Option<&[Value]>) -> Option<PullRequestDto> {
     let number = u32::try_from(mr.get("iid")?.as_u64()?).ok()?;
     let draft = mr.get("draft").and_then(|d| d.as_bool()).unwrap_or(false);
     let state = match s(mr, "/state") {
@@ -123,7 +123,7 @@ pub(crate) fn map_mr(mr: &Value, jobs: Option<&[Value]>) -> Option<PullRequestDt
 }
 
 /// 列表里挑哪个 MR（照 gh 的挑法）：源项目对得上；打开的排前面；其余按列表顺序（新的在前）。
-pub(crate) fn pick_mr(list: &[Value], source_project: Option<u64>) -> Option<&Value> {
+pub fn pick_mr(list: &[Value], source_project: Option<u64>) -> Option<&Value> {
     let source_ok = |m: &Value| {
         let src = m.get("source_project_id").and_then(|v| v.as_u64());
         match source_project {
@@ -138,7 +138,7 @@ pub(crate) fn pick_mr(list: &[Value], source_project: Option<u64>) -> Option<&Va
 }
 
 /// diff 文本里的增删行数（GitLab 的 diffs 接口不给行数）。
-pub(crate) fn count_lines(diff: &str) -> (u32, u32) {
+pub fn count_lines(diff: &str) -> (u32, u32) {
     diff.lines().fold((0, 0), |(add, del), line| {
         if line.starts_with('+') && !line.starts_with("+++") {
             (add + 1, del)
@@ -150,7 +150,7 @@ pub(crate) fn count_lines(diff: &str) -> (u32, u32) {
     })
 }
 
-pub(crate) fn map_files(diffs: &[Value]) -> Vec<PrFileDto> {
+pub fn map_files(diffs: &[Value]) -> Vec<PrFileDto> {
     diffs
         .iter()
         .map(|d| {
@@ -178,7 +178,7 @@ pub(crate) fn map_files(diffs: &[Value]) -> Vec<PrFileDto> {
 }
 
 /// 讨论 → 评论（系统备注不算；DiffNote 带文件与行，新行算 RIGHT、只有旧行算 LEFT，与 GitHub 的叫法一致）。
-pub(crate) fn map_discussions(discussions: &[Value], web_url: &str) -> Vec<PrCommentDto> {
+pub fn map_discussions(discussions: &[Value], web_url: &str) -> Vec<PrCommentDto> {
     discussions
         .iter()
         .flat_map(|d| d.get("notes").and_then(|n| n.as_array()).cloned().unwrap_or_default())
@@ -207,7 +207,7 @@ pub(crate) fn map_discussions(discussions: &[Value], web_url: &str) -> Vec<PrCom
 }
 
 /// 批准 → 评审结论（GitLab 的「批准」相当于 GitHub 的 APPROVED 评审）。
-pub(crate) fn map_approvals(approvals: &Value) -> Vec<PrCommentDto> {
+pub fn map_approvals(approvals: &Value) -> Vec<PrCommentDto> {
     approvals
         .get("approved_by")
         .and_then(|a| a.as_array())
@@ -233,7 +233,7 @@ pub(crate) fn map_approvals(approvals: &Value) -> Vec<PrCommentDto> {
 
 /// 一侧的行号 → (旧文件行号, 新文件行号)：新增行只有新、删除行只有旧、上下文行（含 diff 块之外没改动的行）两个都有。
 /// side：NEW / OLD（面板的写法）。diff 是 GitLab diffs 接口里这个文件的统一 diff 文本。
-pub(crate) fn diff_position(diff: &str, side: &str, line: i64) -> (Option<i64>, Option<i64>) {
+pub fn diff_position(diff: &str, side: &str, line: i64) -> (Option<i64>, Option<i64>) {
     let old_side = side == "OLD";
     // 块外的行：两侧行号差一个固定偏移（之前各块的增删累计）。
     let mut delta = 0i64; // new - old
@@ -299,7 +299,7 @@ pub(crate) fn diff_position(diff: &str, side: &str, line: i64) -> (Option<i64>, 
 }
 
 /// 409 的原话里抠出已有 MR 的号：`… source branch: !7`。
-pub(crate) fn existing_iid(message: &str) -> Option<u32> {
+pub fn existing_iid(message: &str) -> Option<u32> {
     let (_, rest) = message.rsplit_once('!')?;
     rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
 }
@@ -587,7 +587,7 @@ impl ForgeApi for Gitlab<'_> {
 }
 
 /// 令牌好不好用、是谁：`GET /api/v4/user`（个人访问令牌要 `read_user` 或 `api` 权限）。
-pub(crate) fn current_user(client: &Client, host: &str) -> Result<(String, Option<String>), String> {
+pub fn current_user(client: &Client, host: &str) -> Result<(String, Option<String>), String> {
     let v = client.get(&format!("https://{host}/api/v4/user"))?;
     let login = opt(&v, "/username").ok_or("gh/failed: no username")?;
     Ok((login, opt(&v, "/name")))

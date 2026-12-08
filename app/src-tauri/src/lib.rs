@@ -202,7 +202,6 @@ use std::sync::{
 use tauri_plugin_updater::UpdaterExt;
 
 pub mod setup;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, State};
 // Manager：跨平台都要(install_downloaded_update 在 spawn_blocking 里 app.state::<AppState>(),
 // 以及 Windows setup 的 app.get_webview_window("main") 出屏救援/子类化)。
@@ -703,10 +702,7 @@ fn install_downloaded_on_exit(app: &tauri::AppHandle) {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    meowo_store::now_ms()
 }
 
 pub(crate) fn db_path() -> PathBuf {
@@ -715,7 +711,8 @@ pub(crate) fn db_path() -> PathBuf {
     }
     // 单测绝不碰用户的真实库：没设 MEOWO_DB 的用例原先会打开 ~/.meowo/board.db 并按新 schema
     // 迁移它（2026-12-06 redteam 实证：全量 --lib 把正在用的库提前迁到了新版本，安装版之后写入的
-    // 会话错过回填）。测试进程统一落到临时目录下的一份库。
+    // 会话错过回填）。测试进程统一落到临时目录下的一份库。这个 cfg(test) 特判必须留在宿主
+    // 自己这里：下层 crate 的 cfg(test) 在宿主跑测试时不生效（见 meowo_store::host）。
     #[cfg(test)]
     {
         return std::env::temp_dir()
@@ -723,10 +720,7 @@ pub(crate) fn db_path() -> PathBuf {
             .join("board.db");
     }
     #[allow(unreachable_code)]
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".meowo").join("board.db")
+    meowo_store::db_path()
 }
 
 /// 从旧品牌 cc-kanban 迁移本地数据目录到 ~/.meowo。
@@ -769,7 +763,7 @@ pub(crate) fn migrate_legacy_data() {
 }
 
 fn open_store(path: &std::path::Path) -> Result<Store, String> {
-    Store::open(path).map_err(|e| e.to_string())
+    meowo_store::open_store(path)
 }
 
 /// 前端/DB 传来的 provider 串 → agent 身份。**未知 id → `None`**，绝不冒名成默认 agent：
@@ -1638,6 +1632,12 @@ pub fn run() {
     harden_dll_search_path();
     // 安装版把 stderr 接进 ~/.meowo/logs（dev 不接）。要赶在任何 eprintln! 之前。
     diaglog::install();
+    // meowo-git 需要的宿主能力：代理读 settings；PR 监视器事件走宿主通知/推送；取消 git 任务杀整棵
+    // 子孙树。都是函数指针、不依赖 AppHandle，所以在一切线程和 IPC 之前注册：拆 crate 前这些是编译期
+    // 直接调用，注册晚了会有一段时间请求绕过代理、取消 push 留下 git/ssh 孤儿进程。
+    meowo_git::host_hooks::set_proxy_resolver(|| ports::resolve_proxy(None));
+    meowo_git::host_hooks::set_pr_event_notifier(forge::review::notify_pr_event);
+    meowo_git::host_hooks::set_process_killer(proc::kill_descendants);
     // 关掉系统级「严重错误」模态:空光驱/断链网络盘在被探测(如远程目录浏览的盘符
     // 枚举 is_dir)时,默认会在宿主机弹「请将磁盘插入驱动器」硬模态并卡住调用线程。
     // 进程级一次设定,让这类探测安静地返回错误。
@@ -2244,6 +2244,22 @@ pub fn run() {
                 install_downloaded_on_exit(app);
             }
         });
+}
+
+#[cfg(test)]
+mod test_data_isolation_tests {
+    /// 宿主单测经 meowo-git 读写的 workspaces / forge.json / github.json 必须和宿主的库在同一个临时目录。
+    /// 拆 crate 时 meowo-git 自己的 cfg(test) 在宿主测试里不生效，这些路径曾落回用户真实的 ~/.meowo；
+    /// 现在靠宿主 dev-dependencies 打开的 test-support 特性兜住，掉了这里就红。
+    #[test]
+    fn meowo_git_paths_follow_host_test_db() {
+        if std::env::var_os("MEOWO_DB").is_some() {
+            return; // 显式指库时两边都跟 MEOWO_DB 走，不是这里要防的情况
+        }
+        let host_dir = super::db_path().parent().unwrap().to_path_buf();
+        assert!(host_dir.starts_with(std::env::temp_dir()), "宿主单测库不在临时目录：{}", host_dir.display());
+        assert_eq!(crate::workspace::root().parent().unwrap(), host_dir);
+    }
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@ members = [
     "crates/meowo-agent",
     "crates/meowo-protocol",
     "crates/meowo-reporter",
+    "crates/meowo-git",
 ]
 resolver = "2"
 
@@ -63,6 +64,7 @@ meowo-agent = { path = "crates/meowo-agent" }
 meowo-protocol = { path = "crates/meowo-protocol" }
 meowo-store = { path = "crates/meowo-store" }
 meowo-reporter = { path = "crates/meowo-reporter" }
+meowo-git = { path = "crates/meowo-git" }
 # protocol-asset：对话页图片附件缩略图经 asset 协议加载本地图（scope 见 tauri.conf.json）。
 # unstable：对话窗右侧面板的浏览器页签要在 chat 窗口里叠子 webview（Window::add_child）。
 tauri = { workspace = true, features = ["tray-icon", "macos-private-api", "protocol-asset", "unstable"] }
@@ -203,6 +205,8 @@ block2 = { version = "0.6", features = ["alloc"] }
 unexpected_cfgs = "allow"
 
 [dev-dependencies]
+# 宿主单测也要用 meowo-git 的测试沙箱（临时数据目录、set_test_root、forge::live），见 meowo-git 的 [features]。
+meowo-git = { path = "crates/meowo-git", features = ["test-support"] }
 # Remote 的真实 HTTP 契约测试需要无窗口 AppHandle / MockRuntime；只在测试构建开启，不进入发行版。
 tauri = { workspace = true, features = ["test"] }
 # test-util：看门狗单测用 paused time 快进时钟，不真等 60 秒。

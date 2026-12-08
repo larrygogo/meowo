@@ -230,7 +230,7 @@ impl Vault for MemVault {
 }
 
 fn temp_file(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("meowo-github-{tag}-{}-{}", std::process::id(), crate::now_ms()));
+    let dir = std::env::temp_dir().join(format!("meowo-github-{tag}-{}-{}", std::process::id(), meowo_store::now_ms()));
     std::fs::create_dir_all(&dir).unwrap();
     dir.join("github.json")
 }

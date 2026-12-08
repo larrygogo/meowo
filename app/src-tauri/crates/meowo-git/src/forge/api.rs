@@ -21,7 +21,7 @@ use meowo_protocol::ipc::{PrReviewDto, PullRequestDto};
 
 /// 按什么找 PR。
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Target<'a> {
+pub enum Target<'a> {
     /// 按 head 分支。`qualified`：head 的写法（fork 是 `<owner>:<分支>`，同仓库只是分支名）；`head_slug`：fork 时
     /// head 所在仓库的路径（GitLab 要按源项目区分同名分支）。
     Branch {
@@ -34,7 +34,7 @@ pub(crate) enum Target<'a> {
 
 impl Target<'_> {
     /// 内置实现（照 gh 子命令组织的内部调用约定）的位置参数。
-    pub(crate) fn gh_arg(&self) -> String {
+    pub fn gh_arg(&self) -> String {
         match self {
             Target::Branch { qualified, .. } => qualified.to_string(),
             Target::Number(n) => n.to_string(),
@@ -44,22 +44,22 @@ impl Target<'_> {
 
 /// 开 PR 的参数。
 #[derive(Debug, Clone)]
-pub(crate) struct NewPr<'a> {
-    pub(crate) title: &'a str,
-    pub(crate) body: &'a str,
-    pub(crate) base: &'a str,
+pub struct NewPr<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+    pub base: &'a str,
     /// head 的写法（fork 带 owner）。
-    pub(crate) head: &'a str,
+    pub head: &'a str,
     /// head 的分支名。
-    pub(crate) branch: &'a str,
+    pub branch: &'a str,
     /// fork 时 head 所在仓库的路径（同仓库为 None）。
-    pub(crate) head_slug: Option<&'a str>,
-    pub(crate) draft: bool,
+    pub head_slug: Option<&'a str>,
+    pub draft: bool,
 }
 
 /// 一个平台（一台主机 + 一个身份）上的 PR / MR 操作。`slug` 是仓库路径（`owner/repo`、GitLab 可带子组）；
 /// 内置实现没给仓库时（只有测试会这样）按目录认。
-pub(crate) trait ForgeApi {
+pub trait ForgeApi {
     fn platform(&self) -> Platform;
     /// 能不能用：Ok / Unauthed（令牌失效，要重新登录）。refresh：保留给要重查的平台（现在都看账号记录，不联网）。
     fn state(&self, refresh: bool) -> GhState;
@@ -86,14 +86,14 @@ pub(crate) trait ForgeApi {
 
 /// 内置实现的执行入口：(目录, gh 式的子命令参数) → gh 式的输出。只是 forge/builtin.rs 内部的调用约定（照 gh 的
 /// 子命令与 JSON 字段组织，便于逐字段对照实录），不会启动任何外部程序；每个子命令都翻成 GitHub 的 REST / GraphQL 请求。
-pub(crate) type GhRun<'a> = dyn Fn(&str, &[&str]) -> Option<CmdOut> + Sync + 'a;
+pub type GhRun<'a> = dyn Fn(&str, &[&str]) -> Option<CmdOut> + Sync + 'a;
 
 /// GitHub（github.com 与企业版）：内置实现（forge/builtin.rs）直接调 GitHub 的 REST / GraphQL，令牌来自账号。
 /// Meowo 不再调用本机 gh 命令行（leader 2026-11-18「取消gh」）。
-pub(crate) struct GhForge<'a> {
-    pub(crate) gh: Box<GhRun<'a>>,
+pub struct GhForge<'a> {
+    pub gh: Box<GhRun<'a>>,
     /// 账号状态：Ok，或令牌失效要重新登录（Unauthed）。
-    pub(crate) state: GhState,
+    pub state: GhState,
 }
 
 impl GhForge<'_> {
@@ -297,7 +297,7 @@ impl ForgeApi for GhForge<'_> {
 // ═══ 各 HTTP 平台共用的小件 ═══
 
 /// 检查列表 → 汇总：没有任何检查 = none；有失败 = fail；有在跑 = pending；否则 pass（与 GitHub 同一规则）。
-pub(crate) fn summarize(checks: &[meowo_protocol::ipc::PrCheckDto]) -> String {
+pub fn summarize(checks: &[meowo_protocol::ipc::PrCheckDto]) -> String {
     if checks.is_empty() {
         "none"
     } else if checks.iter().any(|c| c.state == "fail") {
@@ -311,7 +311,7 @@ pub(crate) fn summarize(checks: &[meowo_protocol::ipc::PrCheckDto]) -> String {
 }
 
 /// 统一状态里的 merge_state 与 mergeable（合并前判定只认这几个值，见 forge.rs pr_merge_with）。
-pub(crate) fn merge_fields(conflict: bool, unknown: bool, draft: bool, blocked: bool) -> (String, String) {
+pub fn merge_fields(conflict: bool, unknown: bool, draft: bool, blocked: bool) -> (String, String) {
     let mergeable = if conflict {
         "CONFLICTING"
     } else if unknown {

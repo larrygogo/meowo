@@ -24,12 +24,12 @@ use super::GhState;
 use meowo_protocol::ipc::{PrCheckDto, PrCommentDto, PrFileDto, PrReviewDto, PullRequestDto};
 use serde_json::{json, Value};
 
-pub(crate) const HOST: &str = "gitee.com";
+pub const HOST: &str = "gitee.com";
 
-pub(crate) struct Gitee<'a> {
-    pub(crate) client: Client<'a>,
-    pub(crate) state: GhState,
-    pub(crate) login: Option<String>,
+pub struct Gitee<'a> {
+    pub client: Client<'a>,
+    pub state: GhState,
+    pub login: Option<String>,
 }
 
 fn s<'v>(v: &'v Value, pointer: &str) -> &'v str {
@@ -50,7 +50,7 @@ fn num(v: &Value, key: &str) -> u32 {
 }
 
 /// check-run → pass / fail / pending / skipped（与 GitHub 的 CheckRun 同一套 status / conclusion）。
-pub(crate) fn check_state(run: &Value) -> &'static str {
+pub fn check_state(run: &Value) -> &'static str {
     if s(run, "/status") != "completed" {
         return "pending";
     }
@@ -61,7 +61,7 @@ pub(crate) fn check_state(run: &Value) -> &'static str {
     }
 }
 
-pub(crate) fn map_checks(runs: &Value) -> Vec<PrCheckDto> {
+pub fn map_checks(runs: &Value) -> Vec<PrCheckDto> {
     runs.get("check_runs")
         .and_then(|r| r.as_array())
         .cloned()
@@ -76,7 +76,7 @@ pub(crate) fn map_checks(runs: &Value) -> Vec<PrCheckDto> {
         .collect()
 }
 
-pub(crate) fn map_pull(pr: &Value, checks: Vec<PrCheckDto>) -> Option<PullRequestDto> {
+pub fn map_pull(pr: &Value, checks: Vec<PrCheckDto>) -> Option<PullRequestDto> {
     let number = u32::try_from(pr.get("number")?.as_u64()?).ok()?;
     let draft = pr.get("draft").and_then(|d| d.as_bool()).unwrap_or(false);
     let merged = pr.get("merged_at").is_some_and(|m| !m.is_null());
@@ -108,7 +108,7 @@ pub(crate) fn map_pull(pr: &Value, checks: Vec<PrCheckDto>) -> Option<PullReques
 }
 
 /// 列表里挑 head 分支与 head 仓库对得上的，开着的优先。
-pub(crate) fn pick_pull<'v>(list: &'v [Value], branch: &str, head_repo: &str) -> Option<&'v Value> {
+pub fn pick_pull<'v>(list: &'v [Value], branch: &str, head_repo: &str) -> Option<&'v Value> {
     let fit = |p: &&Value| s(p, "/head/ref") == branch && s(p, "/head/repo/full_name").eq_ignore_ascii_case(head_repo);
     list.iter()
         .filter(fit)
@@ -116,7 +116,7 @@ pub(crate) fn pick_pull<'v>(list: &'v [Value], branch: &str, head_repo: &str) ->
         .or_else(|| list.iter().find(fit))
 }
 
-pub(crate) fn map_comments(items: &[Value]) -> Vec<PrCommentDto> {
+pub fn map_comments(items: &[Value]) -> Vec<PrCommentDto> {
     items
         .iter()
         .filter_map(|c| {
@@ -139,7 +139,7 @@ pub(crate) fn map_comments(items: &[Value]) -> Vec<PrCommentDto> {
 }
 
 /// 审查人点了「通过」的算批准（assignees 是审查人，accept = 已通过）。
-pub(crate) fn map_reviews(pr: &Value) -> Vec<PrCommentDto> {
+pub fn map_reviews(pr: &Value) -> Vec<PrCommentDto> {
     pr.get("assignees")
         .and_then(|a| a.as_array())
         .cloned()
@@ -163,7 +163,7 @@ pub(crate) fn map_reviews(pr: &Value) -> Vec<PrCommentDto> {
         .collect()
 }
 
-pub(crate) fn map_files(items: &[Value]) -> Vec<PrFileDto> {
+pub fn map_files(items: &[Value]) -> Vec<PrFileDto> {
     items
         .iter()
         .filter_map(|f| {
@@ -186,7 +186,7 @@ pub(crate) fn map_files(items: &[Value]) -> Vec<PrFileDto> {
 
 /// 行内评论的 position：这一行在这个文件 diff 里的序号（第一个 `@@` 之后从 1 数起，后面的 `@@` 也算一行，同 GitHub
 /// 旧版 position 的数法）。side：NEW / OLD。找不到（行不在 diff 里）回 None。
-pub(crate) fn diff_line_position(patch: &str, side: &str, line: i64) -> Option<i64> {
+pub fn diff_line_position(patch: &str, side: &str, line: i64) -> Option<i64> {
     let old_side = side == "OLD";
     let (mut old_no, mut new_no, mut position) = (0i64, 0i64, 0i64);
     let mut started = false;
@@ -233,7 +233,7 @@ pub(crate) fn diff_line_position(patch: &str, side: &str, line: i64) -> Option<i
 }
 
 /// 合并被拒的原话归类（官方没列原文，按关键词）。
-pub(crate) fn classify_refusal(message: &str, url: &str) -> String {
+pub fn classify_refusal(message: &str, url: &str) -> String {
     let low = message.to_lowercase();
     if low.contains("conflict") || message.contains("冲突") {
         format!("gh/merge_conflict: {url}")
@@ -248,7 +248,7 @@ pub(crate) fn classify_refusal(message: &str, url: &str) -> String {
 
 /// 列表地址是不是 Gitee 实测会回 500 的组合：带 head 且 state 不是 open（2026-11-18 openharmony/docs 实测
 /// `state=all&head=…`、`state=merged&head=…` 都回 500）。
-pub(crate) fn tolerates_500(url: &str) -> bool {
+pub fn tolerates_500(url: &str) -> bool {
     let query = url.split_once('?').map(|(_, q)| q).unwrap_or_default();
     let mut head = false;
     let mut open = false;
@@ -466,7 +466,7 @@ impl ForgeApi for Gitee<'_> {
 }
 
 /// 令牌好不好用、是谁：`GET /api/v5/user`（要 user_info 权限）。
-pub(crate) fn current_user(client: &Client) -> Result<(String, Option<String>), String> {
+pub fn current_user(client: &Client) -> Result<(String, Option<String>), String> {
     let v = client.get(&format!("https://{HOST}/api/v5/user"))?;
     let login = opt(&v, "/login").ok_or("gh/failed: no login")?;
     Ok((login, opt(&v, "/name")))

@@ -13,7 +13,7 @@ vi.mock("../../api", async (o) => ({ ...(await o<typeof import("../../api")>()),
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 import { TeamSection, isFloorLike } from "./TeamSection";
-import floorTable from "../../../src-tauri/src/team_floor.json";
+import floorTable from "../../../src-tauri/crates/meowo-git/src/team_floor.json";
 import { zh } from "../../i18n/zh";
 import type { TeamPersonalConfigDto } from "../../api";
 

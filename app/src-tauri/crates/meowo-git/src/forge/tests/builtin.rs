@@ -148,7 +148,7 @@ fn pr_view_按链接与不带目标_按目录认仓库和分支() {
     let caches = Caches::default();
     let ctx = Ctx { forges: &forges, caches: &caches, prefs: prefs.clone(), env: &[] };
     match platform_pr_lookup_with(&ctx, &s(&repo)) {
-        crate::worktree::PrLookup::Found { number, state, head_oid } => {
+        crate::pr::PrLookup::Found { number, state, head_oid } => {
             assert_eq!((number, state.as_str(), head_oid.as_str()), (12, "OPEN", "1111111111111111111111111111111111111111"));
         }
         other => panic!("{other:?}"),

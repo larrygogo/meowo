@@ -2,7 +2,7 @@
 //! GitLab / Gitea / Bitbucket / Gitee 走各自的接口，都用设置里的账号。
 
 use super::*;
-use meowo_protocol::ipc::{PrCommentDto, PrFileDto, PrMonitorDto, PrMonitorEventDto, PrReviewDto, QueueDraftDto};
+use meowo_protocol::ipc::{PrCommentDto, PrFileDto, PrMonitorDto, PrMonitorEventDto, PrReviewDto};
 use meowo_store::{PrMonitor, Store};
 use tauri::Emitter;
 use std::collections::BTreeSet;
@@ -46,7 +46,7 @@ fn files(value: &serde_json::Value) -> Vec<PrFileDto> {
     }).collect()
 }
 
-pub(crate) fn parse_review(value: &serde_json::Value, file_value: &serde_json::Value, inline: &serde_json::Value) -> Option<PrReviewDto> {
+pub fn parse_review(value: &serde_json::Value, file_value: &serde_json::Value, inline: &serde_json::Value) -> Option<PrReviewDto> {
     let pr = parse_pr_full(&serde_json::to_string(value).ok()?)?;
     let mut all_comments = comments(value.get("comments")?, false);
     all_comments.extend(comments(inline, false));
@@ -67,7 +67,7 @@ fn read_with(ctx: &Ctx, cwd: &str) -> Result<Option<PrReviewDto>, String> {
 static REVIEW_CACHE: std::sync::LazyLock<Mutex<HashMap<String, (Instant, PrReviewDto)>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// GitHub 连接变了：评审缓存作废。
-pub(crate) fn invalidate_cache() {
+pub fn invalidate_cache() {
     lock(&REVIEW_CACHE).clear();
 }
 
@@ -89,13 +89,11 @@ fn monitor_dto(store: &Store, monitor: PrMonitor) -> Result<PrMonitorDto, String
     Ok(PrMonitorDto { key: monitor.key, enabled: monitor.enabled, last_error: monitor.last_error, events })
 }
 
-#[tauri::command]
-pub(crate) async fn pr_review(state: tauri::State<'_, crate::AppState>, cwd: String, _session_id: i64) -> Result<Option<PrReviewDto>, String> {
-    let db = state.db_path.clone();
+pub async fn pr_review(db: std::path::PathBuf, cwd: String, _session_id: i64) -> Result<Option<PrReviewDto>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut review = read_cached_with(&Ctx::real(), &cwd)?;
         if let Some(review) = review.as_mut() {
-            let store = crate::open_store(&db).map_err(|e| e.to_string())?;
+            let store = meowo_store::open_store(&db).map_err(|e| e.to_string())?;
             let key = pr_key(&review.pr);
             if let Some(monitor) = store.pr_monitor(&key).map_err(|e| e.to_string())?.or(store.pr_monitor_for(&cwd, review.pr.number).map_err(|e| e.to_string())?) {
                 review.monitor = Some(monitor_dto(&store, monitor)?);
@@ -105,8 +103,7 @@ pub(crate) async fn pr_review(state: tauri::State<'_, crate::AppState>, cwd: Str
     }).await.map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-pub(crate) async fn pr_comment(cwd: String, number: u32, body: String, review: bool) -> Result<(), String> {
+pub async fn pr_comment(cwd: String, number: u32, body: String, review: bool) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || comment_with(&Ctx::real(), &cwd, number, &body, review)).await.map_err(|e| e.to_string())?
 }
 fn comment_with(ctx: &Ctx, cwd: &str, number: u32, body: &str, review: bool) -> Result<(), String> {
@@ -119,8 +116,7 @@ fn comment_with(ctx: &Ctx, cwd: &str, number: u32, body: &str, review: bool) -> 
     Ok(())
 }
 
-#[tauri::command]
-pub(crate) async fn pr_line_comment(cwd: String, number: u32, path: String, line: i64, side: String, body: String) -> Result<(), String> {
+pub async fn pr_line_comment(cwd: String, number: u32, path: String, line: i64, side: String, body: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || line_comment_with(&Ctx::real(), &cwd, number, &path, line, &side, &body)).await.map_err(|e| e.to_string())?
 }
 fn line_comment_with(ctx: &Ctx, cwd: &str, number: u32, path: &str, line: i64, side: &str, body: &str) -> Result<(), String> {
@@ -142,18 +138,16 @@ fn pr_key(pr: &PullRequestDto) -> String {
 }
 
 fn disable_pr_monitor(store: &Store, key: &str, session_id: i64) -> Result<(), String> {
-    if store.set_pr_monitor_enabled(key, session_id, false, crate::now_ms()).map_err(|e| e.to_string())? {
+    if store.set_pr_monitor_enabled(key, session_id, false, meowo_store::now_ms()).map_err(|e| e.to_string())? {
         Ok(())
     } else {
         Err("pr/monitor_not_found".into())
     }
 }
 
-#[tauri::command]
-pub(crate) async fn pr_monitor_set(state: tauri::State<'_, crate::AppState>, cwd: String, session_id: i64, enabled: bool, key: Option<String>) -> Result<(), String> {
-    let db = state.db_path.clone();
+pub async fn pr_monitor_set(db: std::path::PathBuf, cwd: String, session_id: i64, enabled: bool, key: Option<String>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let store = crate::open_store(&db).map_err(|e| e.to_string())?;
+        let store = meowo_store::open_store(&db).map_err(|e| e.to_string())?;
         // 停止是纯本地操作；离线、没账号或 PR 已消失都不能把用户困在监控里。
         if !enabled {
             if let Some(key) = key {
@@ -164,7 +158,7 @@ pub(crate) async fn pr_monitor_set(state: tauri::State<'_, crate::AppState>, cwd
         let review = read_with(&Ctx::real(), &cwd)?.ok_or("pr/not_found")?;
         let key = pr_key(&review.pr);
         if key.starts_with('#') { return Err("gh/ambiguous_repo".into()); }
-        store.upsert_pr_monitor(meowo_store::PrMonitorInput { key: &key, cwd: &cwd, session_id, slug: key.split('#').next().unwrap_or(""), number: review.pr.number, enabled }, crate::now_ms()).map_err(|e| e.to_string())
+        store.upsert_pr_monitor(meowo_store::PrMonitorInput { key: &key, cwd: &cwd, session_id, slug: key.split('#').next().unwrap_or(""), number: review.pr.number, enabled }, meowo_store::now_ms()).map_err(|e| e.to_string())
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -181,7 +175,7 @@ fn poll_with(ctx: &Ctx, store: &Store, monitor: &PrMonitor, app: Option<&tauri::
         .unwrap_or_default();
     let mut known: BTreeSet<String> = serde_json::from_str(&monitor.known_comments).unwrap_or_default();
     let current: BTreeSet<String> = review.comments.iter().chain(&review.reviews).map(|comment| comment.id.clone()).collect();
-    let now = crate::now_ms();
+    let now = meowo_store::now_ms();
     if monitor.seeded {
         let checks = review.pr.checks_summary.as_deref().unwrap_or("none");
         if checks == "fail" && monitor.checks_state.as_deref() != Some("fail") {
@@ -205,30 +199,26 @@ fn poll_with(ctx: &Ctx, store: &Store, monitor: &PrMonitor, app: Option<&tauri::
     if let Some(app) = app {
         let _ = app.emit("pr-monitor-changed", &monitor.key);
         for event in store.pr_events(&monitor.key).map_err(|e| e.to_string())?.into_iter().filter(|event| event.created_at == now) {
-            let settings = crate::settings::load_settings();
-            crate::push::push_session(&settings, crate::push::PushMessage { title: monitor_title(monitor), body: event.summary.clone(), session_id: monitor.session_id, urgent: false });
-            if let Ok(header) = store.session_header(monitor.session_id) {
-                let lang = crate::settings::ui_lang(&settings);
-                crate::watch::show_session_notification(app, monitor_title(monitor), event.summary, monitor.session_id, header.pid.unwrap_or(0), header.title.clone().unwrap_or_default(), header.cwd, None, false, crate::watch::NotifyKind::Waiting, lang.to_string(), settings.notification_sound);
-            }
+            // 系统通知与手机推送是宿主运行时的能力（settings/push/watch），由宿主注册的钩子完成。
+            crate::host_hooks::notify_pr_event(app, monitor, &event);
         }
     }
     Ok(())
 }
 
 /// 通知标题：GitLab 的叫合并请求，编号写 `!号`（键里带主机，见 [`pr_key`]）。
-fn monitor_title(monitor: &PrMonitor) -> String {
+pub fn monitor_title(monitor: &PrMonitor) -> String {
     let gitlab = monitor.key.split('#').next().and_then(|slug| slug.split('/').next()).is_some_and(|host| host == "gitlab.com" || crate::forge_accounts::ACCOUNTS.platform(host) == Some(super::platform::Platform::Gitlab));
     if gitlab { format!("MR !{}", monitor.number) } else { format!("PR #{}", monitor.number) }
 }
 
-pub(crate) fn start_monitor_worker(app: &tauri::AppHandle) {
+pub fn start_monitor_worker(app: &tauri::AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let mut failures: HashMap<String, u32> = HashMap::new();
         let mut next: HashMap<String, Instant> = HashMap::new();
         loop {
-            let Ok(store) = crate::open_store(&crate::db_path()) else { return; };
+            let Ok(store) = meowo_store::open_store(&crate::db_path()) else { return; };
             if let Ok(monitors) = store.enabled_pr_monitors() {
                 for monitor in monitors {
                     if next.get(&monitor.key).is_some_and(|at| *at > Instant::now()) { continue; }
@@ -239,7 +229,7 @@ pub(crate) fn start_monitor_worker(app: &tauri::AppHandle) {
                             failures.insert(monitor.key.clone(), count);
                             let delay = Duration::from_secs(60 * 2u64.pow(count.min(6) - 1));
                             next.insert(monitor.key.clone(), Instant::now() + delay);
-                            let _ = store.pr_monitor_error(&monitor.key, &error, crate::now_ms());
+                            let _ = store.pr_monitor_error(&monitor.key, &error, meowo_store::now_ms());
                         }
                     }
                 }
@@ -249,14 +239,14 @@ pub(crate) fn start_monitor_worker(app: &tauri::AppHandle) {
     });
 }
 
-async fn wake_with<Q, W, QR, WR>(db: &Path, session_id: i64, monitor_key: &str, event_id: &str, queue: Q, write: W) -> Result<String, String>
+pub async fn wake_with<Q, W, QR, WR>(db: &Path, session_id: i64, monitor_key: &str, event_id: &str, queue: Q, write: W) -> Result<String, String>
 where
     Q: FnOnce(String) -> QR,
     W: FnOnce(String) -> WR,
     QR: Future<Output = Result<(), String>>,
     WR: Future<Output = Result<(), String>>,
 {
-    let store = crate::open_store(db).map_err(|e| e.to_string())?;
+    let store = meowo_store::open_store(db).map_err(|e| e.to_string())?;
     let event = store.pr_event_for_session(session_id, monitor_key, event_id).map_err(|e| e.to_string())?.ok_or("pr/event_not_found")?;
     if event.wake_state != "pending" { return Ok(event.wake_state); }
     if !store.mark_pr_event_wake(session_id, monitor_key, event_id, "pending", "queued").map_err(|e| e.to_string())? { return Ok("queued".into()); }
@@ -265,32 +255,16 @@ where
     drop(store);
     if session.status == "running" || session.pending_review.is_some() {
         if let Err(error) = queue(prompt).await {
-            crate::open_store(db).map_err(|e| e.to_string())?.mark_pr_event_wake(session_id, monitor_key, event_id, "queued", "failed").map_err(|e| e.to_string())?;
+            meowo_store::open_store(db).map_err(|e| e.to_string())?.mark_pr_event_wake(session_id, monitor_key, event_id, "queued", "failed").map_err(|e| e.to_string())?;
             return Err(error);
         }
         return Ok("queued".into());
     }
     let result = write(format!("{prompt}\r")).await;
     let state_name = if result.is_ok() { "delivered" } else { "failed" };
-    crate::open_store(db).map_err(|e| e.to_string())?.mark_pr_event_wake(session_id, monitor_key, event_id, "queued", state_name).map_err(|e| e.to_string())?;
+    meowo_store::open_store(db).map_err(|e| e.to_string())?.mark_pr_event_wake(session_id, monitor_key, event_id, "queued", state_name).map_err(|e| e.to_string())?;
     result.map(|_| state_name.to_string())
 }
-
-#[tauri::command]
-pub(crate) async fn pr_monitor_wake(app: tauri::AppHandle, state: tauri::State<'_, crate::AppState>, session_id: i64, monitor_key: String, event_id: String) -> Result<String, String> {
-    let queue_app = app.clone();
-    let queue_state = state.clone();
-    let queue = move |prompt| {
-        let draft = QueueDraftDto { prompt, attachments: Vec::new() };
-        let app = queue_app.clone();
-        let state = queue_state.clone();
-        async move { crate::prompt_queue::prompt_queue_enqueue(app, state, session_id, draft).map(|_| ()) }
-    };
-    let write_state = state.clone();
-    let write = move |prompt| async move { crate::managed_terminal::write_pty(write_state, session_id, prompt).await };
-    wake_with(&state.db_path, session_id, &monitor_key, &event_id, queue, write).await
-}
-
 
 #[cfg(test)]
 mod tests {

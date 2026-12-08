@@ -11,7 +11,7 @@ use super::api::ForgeApi;
 
 /// 平台。GitHub 企业版与 github.com 同属 Github（接口同一套，基址不同）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Platform {
+pub enum Platform {
     Github,
     Gitlab,
     Gitea,
@@ -21,7 +21,7 @@ pub(crate) enum Platform {
 }
 
 impl Platform {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Platform::Github => "github",
             Platform::Gitlab => "gitlab",
@@ -31,7 +31,7 @@ impl Platform {
         }
     }
 
-    pub(crate) fn parse(text: &str) -> Option<Platform> {
+    pub fn parse(text: &str) -> Option<Platform> {
         match text {
             "github" => Some(Platform::Github),
             "gitlab" => Some(Platform::Gitlab),
@@ -52,7 +52,7 @@ impl Platform {
 }
 
 /// 公共主机（别名归一后）。
-pub(crate) const GITHUB_COM: &str = "github.com";
+pub const GITHUB_COM: &str = "github.com";
 
 /// 别名归一：ssh 专用主机、www 前缀都按网页主机算。
 fn canonical_host(host: &str) -> String {
@@ -68,14 +68,14 @@ fn canonical_host(host: &str) -> String {
 
 /// 主机标识：「主机[:非默认端口]」，小写，https 的默认端口 443 去掉。账号里的主机、远端拆出的主机、链接里的主机、
 /// HTTP 白名单都按它比较（审查指出：账号填 host:443 时 url 库会去掉默认端口，原来的比较永远对不上）。
-pub(crate) fn host_key(host: &str) -> String {
+pub fn host_key(host: &str) -> String {
     let host = host.trim().trim_end_matches('/').to_ascii_lowercase();
     let host = host.strip_suffix(":443").unwrap_or(&host);
     host.trim_end_matches('.').to_string()
 }
 
 /// 内置认得的公共主机（只看主机名，端口不影响）。
-pub(crate) fn public_platform(host: &str) -> Option<Platform> {
+pub fn public_platform(host: &str) -> Option<Platform> {
     match canonical_host(host_name(&host_key(host))).as_str() {
         GITHUB_COM => Some(Platform::Github),
         "gitlab.com" => Some(Platform::Gitlab),
@@ -87,7 +87,7 @@ pub(crate) fn public_platform(host: &str) -> Option<Platform> {
 }
 
 /// 主机名（含可选端口）是否像样：只收字母数字、`-`、`.`，端口是数字。拼进 URL 与凭据库条目名都安全。
-pub(crate) fn valid_host(host: &str) -> bool {
+pub fn valid_host(host: &str) -> bool {
     let (name, port) = match host.rsplit_once(':') {
         Some((name, port)) => (name, Some(port)),
         None => (host, None),
@@ -104,7 +104,7 @@ pub(crate) fn valid_host(host: &str) -> bool {
 }
 
 /// 用户输入的主机 → 归一的写法（去掉协议、路径、末尾斜杠，小写）。不像样返回 None。
-pub(crate) fn normalize_host_input(text: &str) -> Option<String> {
+pub fn normalize_host_input(text: &str) -> Option<String> {
     let text = text.trim();
     let text = text.strip_prefix("https://").or_else(|| text.strip_prefix("http://")).unwrap_or(text);
     let host = text.split('/').next()?.rsplit('@').next()?;
@@ -113,7 +113,7 @@ pub(crate) fn normalize_host_input(text: &str) -> Option<String> {
 }
 
 /// 去掉端口的主机名（账号匹配用：ssh 远端的端口是 ssh 端口，和网页端口无关）。
-pub(crate) fn host_name(host: &str) -> &str {
+pub fn host_name(host: &str) -> &str {
     host.rsplit_once(':')
         .map(|(name, port)| if port.bytes().all(|b| b.is_ascii_digit()) { name } else { host })
         .unwrap_or(host)
@@ -121,15 +121,15 @@ pub(crate) fn host_name(host: &str) -> &str {
 
 /// 远端地址拆出的主机与仓库路径。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RemoteUrl {
+pub struct RemoteUrl {
     /// 归一后的主机名（小写，不含端口）。
-    pub(crate) host: String,
+    pub host: String,
     /// 仓库路径（去掉 `.git` 与首尾斜杠），如 `owner/repo`、`group/sub/repo`。
-    pub(crate) path: String,
+    pub path: String,
 }
 
 /// 认 https / http / ssh / git 协议与 scp 写法（`git@host:owner/repo.git`）。本地路径（含 Windows 盘符）不认。
-pub(crate) fn parse_remote_url(url: &str) -> Option<RemoteUrl> {
+pub fn parse_remote_url(url: &str) -> Option<RemoteUrl> {
     let url = url.trim();
     let (host, path) = if let Some((scheme, after)) = url.split_once("://") {
         if !matches!(
@@ -184,7 +184,7 @@ pub(crate) fn parse_remote_url(url: &str) -> Option<RemoteUrl> {
 
 /// 主机 → 平台、平台接口。生产实现在 forge_accounts.rs（公共主机 + 账号里声明的自建主机）；测试用
 /// [`NO_ACCOUNTS`]（只认公共主机、谁都没登录）或注入 HTTP 的假实现。
-pub(crate) trait Forges: Sync {
+pub trait Forges: Sync {
     /// 这台主机（不含端口）是哪个平台。
     fn platform(&self, host: &str) -> Option<Platform>;
     /// 这台主机的平台接口（有账号才有，github.com 也一样）。None = 没有账号。
@@ -201,7 +201,7 @@ pub(crate) trait Forges: Sync {
 }
 
 /// 只认公共主机、没有任何账号。
-pub(crate) struct NoAccounts;
+pub struct NoAccounts;
 
 impl Forges for NoAccounts {
     fn platform(&self, host: &str) -> Option<Platform> {
@@ -212,10 +212,10 @@ impl Forges for NoAccounts {
     }
 }
 
-pub(crate) static NO_ACCOUNTS: NoAccounts = NoAccounts;
+pub static NO_ACCOUNTS: NoAccounts = NoAccounts;
 
 /// 远端地址 → (主机, 仓库路径, 平台)。主机认不出、路径段数不合平台要求时 None。
-pub(crate) fn recognize(forges: &dyn Forges, url: &str) -> Option<(String, String, Platform)> {
+pub fn recognize(forges: &dyn Forges, url: &str) -> Option<(String, String, Platform)> {
     let remote = parse_remote_url(url)?;
     let platform = forges.platform(&remote.host)?;
     let remote = RemoteUrl { host: forges.host_of(&remote.host), ..remote };
@@ -225,12 +225,12 @@ pub(crate) fn recognize(forges: &dyn Forges, url: &str) -> Option<(String, Strin
 }
 
 /// 仓库网页首页的主机部分（`https://<主机>`）。
-pub(crate) fn web_base(host: &str) -> String {
+pub fn web_base(host: &str) -> String {
     format!("https://{host}")
 }
 
 /// 「在网页上新建 PR / MR」的链接（没账号时开 PR 打开它）。head_owner：fork 时 head 所在仓库的 owner。
-pub(crate) fn compare_url(platform: Platform, host: &str, slug: &str, base: &str, head: &str, head_owner: Option<&str>) -> String {
+pub fn compare_url(platform: Platform, host: &str, slug: &str, base: &str, head: &str, head_owner: Option<&str>) -> String {
     let repo = format!("{}/{slug}", web_base(host));
     let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     match platform {
@@ -267,7 +267,7 @@ pub(crate) fn compare_url(platform: Platform, host: &str, slug: &str, base: &str
 }
 
 /// 路径里能原样出现的字符之外都转义（分支名里的 `/` 保留）。
-pub(crate) fn path_escape(text: &str) -> String {
+pub fn path_escape(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => (b as char).to_string(),
@@ -279,7 +279,7 @@ pub(crate) fn path_escape(text: &str) -> String {
 /// PR / MR 网页链接 → (主机, 仓库路径, 编号, 平台的链接形状)。只认四种形状：
 /// GitHub `/<o>/<r>/pull/<n>`、GitLab `/<组…>/<r>/-/merge_requests/<n>`、Gitea `/<o>/<r>/pulls/<n>`、
 /// Bitbucket `/<ws>/<r>/pull-requests/<n>`。尾部的 `/files`、`#…`、`?…` 去掉。
-pub(crate) fn parse_pr_url(url: &str) -> Option<(String, String, u32, Platform)> {
+pub fn parse_pr_url(url: &str) -> Option<(String, String, u32, Platform)> {
     let rest = url.trim().strip_prefix("https://")?;
     let rest = rest.split(['#', '?']).next()?;
     let (host, path) = rest.split_once('/')?;
@@ -317,7 +317,7 @@ pub(crate) fn parse_pr_url(url: &str) -> Option<(String, String, u32, Platform)>
 }
 
 /// 仓库在缓存、合并方式记录里的键：github.com 只用 owner/repo（与改版前一致，老记录照用），别的主机带主机名。
-pub(crate) fn repo_key(host: &str, slug: &str) -> String {
+pub fn repo_key(host: &str, slug: &str) -> String {
     if host == GITHUB_COM {
         slug.to_string()
     } else {

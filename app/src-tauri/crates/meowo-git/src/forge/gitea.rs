@@ -21,12 +21,12 @@ use super::GhState;
 use meowo_protocol::ipc::{PrCheckDto, PrCommentDto, PrFileDto, PrReviewDto, PullRequestDto};
 use serde_json::{json, Value};
 
-pub(crate) struct Gitea<'a> {
-    pub(crate) client: Client<'a>,
+pub struct Gitea<'a> {
+    pub client: Client<'a>,
     /// 主机（可带端口），API 在 `https://<主机>/api/v1`。
-    pub(crate) host: String,
-    pub(crate) state: GhState,
-    pub(crate) login: Option<String>,
+    pub host: String,
+    pub state: GhState,
+    pub login: Option<String>,
 }
 
 fn s<'v>(v: &'v Value, pointer: &str) -> &'v str {
@@ -38,7 +38,7 @@ fn opt(v: &Value, pointer: &str) -> Option<String> {
 }
 
 /// 提交状态 → pass / fail / pending / skipped（warning 是「通过但有提醒」，不挡合并）。
-pub(crate) fn status_state(status: &str) -> &'static str {
+pub fn status_state(status: &str) -> &'static str {
     match status {
         "success" | "warning" => "pass",
         "failure" | "error" => "fail",
@@ -48,7 +48,7 @@ pub(crate) fn status_state(status: &str) -> &'static str {
 }
 
 /// 合并状态：combined status 的 statuses[] → 检查列表（相对链接拼上主机）。
-pub(crate) fn map_statuses(host: &str, combined: &Value) -> Vec<PrCheckDto> {
+pub fn map_statuses(host: &str, combined: &Value) -> Vec<PrCheckDto> {
     combined
         .get("statuses")
         .and_then(|v| v.as_array())
@@ -65,7 +65,7 @@ pub(crate) fn map_statuses(host: &str, combined: &Value) -> Vec<PrCheckDto> {
 }
 
 /// PR → 统一的 PR（检查另给）。
-pub(crate) fn map_pull(pr: &Value, checks: Vec<PrCheckDto>) -> Option<PullRequestDto> {
+pub fn map_pull(pr: &Value, checks: Vec<PrCheckDto>) -> Option<PullRequestDto> {
     let number = u32::try_from(pr.get("number")?.as_u64()?).ok()?;
     let draft = pr.get("draft").and_then(|d| d.as_bool()).unwrap_or(false);
     let merged = pr.get("merged").and_then(|m| m.as_bool()).unwrap_or(false);
@@ -100,7 +100,7 @@ pub(crate) fn map_pull(pr: &Value, checks: Vec<PrCheckDto>) -> Option<PullReques
 }
 
 /// 列表里挑 head 分支对得上的（fork 还要 head 仓库对得上）。列表本身是「新的在前」。
-pub(crate) fn pick_pull<'v>(list: &'v [Value], branch: &str, head_repo: &str) -> Option<&'v Value> {
+pub fn pick_pull<'v>(list: &'v [Value], branch: &str, head_repo: &str) -> Option<&'v Value> {
     list.iter()
         .find(|p| s(p, "/head/ref") == branch && s(p, "/head/repo/full_name").eq_ignore_ascii_case(head_repo))
 }
@@ -123,12 +123,12 @@ fn comment_of(item: &Value, review: bool) -> Option<PrCommentDto> {
     })
 }
 
-pub(crate) fn map_comments(items: &[Value]) -> Vec<PrCommentDto> {
+pub fn map_comments(items: &[Value]) -> Vec<PrCommentDto> {
     items.iter().filter_map(|item| comment_of(item, false)).collect()
 }
 
 /// 评审结论（「请求评审」不是结论，不算；待提交的草稿评审不算）。
-pub(crate) fn map_reviews(items: &[Value]) -> Vec<PrCommentDto> {
+pub fn map_reviews(items: &[Value]) -> Vec<PrCommentDto> {
     items
         .iter()
         .filter(|r| !matches!(s(r, "/state"), "REQUEST_REVIEW" | "PENDING"))
@@ -136,7 +136,7 @@ pub(crate) fn map_reviews(items: &[Value]) -> Vec<PrCommentDto> {
         .collect()
 }
 
-pub(crate) fn map_files(items: &[Value]) -> Vec<PrFileDto> {
+pub fn map_files(items: &[Value]) -> Vec<PrFileDto> {
     items
         .iter()
         .filter_map(|f| {
@@ -158,7 +158,7 @@ pub(crate) fn map_files(items: &[Value]) -> Vec<PrFileDto> {
 }
 
 /// 409 原话里的 `issue_id: N`（已有 PR 的号）。
-pub(crate) fn existing_index(message: &str) -> Option<u32> {
+pub fn existing_index(message: &str) -> Option<u32> {
     let (_, rest) = message.split_once("issue_id: ")?;
     rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
 }
@@ -393,7 +393,7 @@ impl ForgeApi for Gitea<'_> {
 }
 
 /// 令牌好不好用、是谁：`GET /api/v1/user`（要 user 读权限）。
-pub(crate) fn current_user(client: &Client, host: &str) -> Result<(String, Option<String>), String> {
+pub fn current_user(client: &Client, host: &str) -> Result<(String, Option<String>), String> {
     let v = client.get(&format!("https://{host}/api/v1/user"))?;
     let login = opt(&v, "/login").ok_or("gh/failed: no login")?;
     Ok((login, opt(&v, "/full_name")))

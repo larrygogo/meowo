@@ -1,5 +1,6 @@
 pub mod checkpoint;
 pub mod error;
+pub mod host;
 pub mod journal;
 pub mod managed;
 pub mod migrations;
@@ -16,4 +17,5 @@ pub use models::*;
 pub use query::{AdminQuery, ListOrder, LiveSession};
 pub use pr_monitor::{PrMonitor, PrMonitorEvent, PrMonitorInput, PrPollInput};
 pub use queue::QueuedPrompt;
+pub use host::{db_path, now_ms, open_store};
 pub use store::Store;

@@ -14,12 +14,12 @@ use std::time::Duration;
 
 /// 设备码。`device_code` 是轮询凭据：只在后端，Debug 打码。
 #[derive(Clone)]
-pub(crate) struct DeviceCode {
-    pub(crate) device_code: String,
-    pub(crate) user_code: String,
-    pub(crate) verification_uri: String,
-    pub(crate) expires_in: u64,
-    pub(crate) interval: u64,
+pub struct DeviceCode {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: u64,
+    pub interval: u64,
 }
 
 impl std::fmt::Debug for DeviceCode {
@@ -49,7 +49,7 @@ fn error_of(v: &serde_json::Value) -> Option<&str> {
 }
 
 /// 第 1 步：要一次性代码。
-pub(crate) fn request_code(http: &dyn Http, client_id: &str) -> Result<DeviceCode, String> {
+pub fn request_code(http: &dyn Http, client_id: &str) -> Result<DeviceCode, String> {
     let req = Request {
         method: "POST",
         url: DEVICE_CODE_URL,
@@ -78,7 +78,7 @@ pub(crate) fn request_code(http: &dyn Http, client_id: &str) -> Result<DeviceCod
 
 /// 一次轮询的结果。
 #[derive(Debug)]
-pub(crate) enum Poll {
+pub enum Poll {
     Pending,
     /// 轮询太快；带 GitHub 给的新间隔（秒）。
     SlowDown(Option<u64>),
@@ -91,7 +91,7 @@ pub(crate) enum Poll {
     Failed(String),
 }
 
-pub(crate) fn poll_once(http: &dyn Http, client_id: &str, device_code: &str) -> Poll {
+pub fn poll_once(http: &dyn Http, client_id: &str, device_code: &str) -> Poll {
     let req = Request {
         method: "POST",
         url: TOKEN_URL,
@@ -124,7 +124,7 @@ pub(crate) fn poll_once(http: &dyn Http, client_id: &str, device_code: &str) -> 
 
 /// 一次登录的最终结果。
 #[derive(Debug)]
-pub(crate) enum Outcome {
+pub enum Outcome {
     Token(Token),
     Expired,
     Denied,
@@ -147,7 +147,7 @@ fn nap(total: Duration, cancelled: &dyn Fn() -> bool, sleep: &dyn Fn(Duration)) 
 }
 
 /// 第 3 步：按间隔轮询直到有结果。过期按 expires_in 自己算（等的时间累加），不只靠 GitHub 回 expired_token。
-pub(crate) fn wait_for_token(http: &dyn Http, client_id: &str, code: &DeviceCode, cancelled: &dyn Fn() -> bool, sleep: &dyn Fn(Duration)) -> Outcome {
+pub fn wait_for_token(http: &dyn Http, client_id: &str, code: &DeviceCode, cancelled: &dyn Fn() -> bool, sleep: &dyn Fn(Duration)) -> Outcome {
     let mut interval = code.interval.max(MIN_INTERVAL);
     let mut waited = 0u64;
     let mut transport_failures = 0u32;

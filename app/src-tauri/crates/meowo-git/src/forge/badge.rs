@@ -27,10 +27,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 /// 改动数的缓存时长。标题栏的分支胶囊按 5 秒轮询，侧栏只是扫一眼的摘要，慢一些无妨。
-pub(crate) const DIFF_TTL: Duration = Duration::from_secs(15);
+pub const DIFF_TTL: Duration = Duration::from_secs(15);
 
 /// (增, 删, 文件数)。
-pub(crate) type DiffCounts = (u32, u32, u32);
+pub type DiffCounts = (u32, u32, u32);
 
 /// 一次请求最多算这么多个目录：侧栏一页 60 行，去重后通常十几个；防手机端塞一大串。
 const MAX_CWDS: usize = 64;
@@ -42,7 +42,7 @@ const DIR_WORKERS: usize = 4;
 
 /// 本地 git 的按目录缓存：改动数，与 PR 去向（缓存键 + 查 PR 要用的仓库与 head）。
 #[derive(Default)]
-pub(crate) struct DiffCache {
+pub struct DiffCache {
     entries: Mutex<HashMap<String, (Instant, Option<DiffCounts>)>>,
     targets: Mutex<HashMap<String, TargetEntry>>,
     /// 会话里 agent 建过、动过的 PR，按链接缓存（见 [`url_pr_with`]）。
@@ -80,7 +80,7 @@ struct TargetEntry {
 #[cfg(test)]
 impl DiffCache {
     /// 基准用：只让改动数过期（模拟前端 30 秒一轮时 15 秒的改动缓存已失效），PR 去向留着。
-    pub(crate) fn expire_counts(&self) {
+    pub fn expire_counts(&self) {
         lock(&self.entries).clear();
     }
 }
@@ -88,7 +88,7 @@ impl DiffCache {
 static DIFFS: std::sync::LazyLock<DiffCache> = std::sync::LazyLock::new(DiffCache::default);
 
 /// GitHub 连接变了：标题栏直查与按链接查的 PR 缓存作废（PR 去向是本地 git 的，不受影响）。
-pub(crate) fn invalidate_prs() {
+pub fn invalidate_prs() {
     lock(&DIFFS.url_prs).clear();
 }
 
@@ -169,7 +169,7 @@ fn cached_pr(ctx: &Ctx, target: PrTarget, dir: &str, online: bool) -> Option<Pul
 /// 标题栏的 PR（对话页「打开 Pull Request」）。与侧栏、「更改」面板共用 [`Caches::prs`](super::Caches) 与按目录
 /// 缓存的 PR 去向（tests/title_pr.rs 计数）。标题栏只在窗口可见时轮询（ChatTitleBar），按在线处理。
 /// 回包只留号、状态、链接、标题：检查与分支那些面板字段标题栏不用。远端认不出平台（没加账号的自建主机）不查。
-pub(crate) fn title_pr_with(ctx: &Ctx, diffs: &DiffCache, cwd: &str) -> Option<PullRequestDto> {
+pub fn title_pr_with(ctx: &Ctx, diffs: &DiffCache, cwd: &str) -> Option<PullRequestDto> {
     let dir = cwd.trim();
     if dir.is_empty() || !std::path::Path::new(dir).is_dir() {
         return None;
@@ -184,7 +184,7 @@ pub(crate) fn title_pr_with(ctx: &Ctx, diffs: &DiffCache, cwd: &str) -> Option<P
 ///
 /// 为什么不按分支：agent 常在临时 worktree 里另切分支建 PR，建完把 worktree 删掉，会话目录停在
 /// 原来的分支上，按分支查到的是那个分支的旧 PR（2026-11-16 实拍：刚建了 #536，标题栏仍是已合并的 #530）。
-pub(crate) fn url_pr_with(ctx: &Ctx, diffs: &DiffCache, cwd: &str, url: &str) -> Option<PullRequestDto> {
+pub fn url_pr_with(ctx: &Ctx, diffs: &DiffCache, cwd: &str, url: &str) -> Option<PullRequestDto> {
     let url = url.trim();
     if !is_pr_url(url) {
         return None;
@@ -206,17 +206,17 @@ pub(crate) fn url_pr_with(ctx: &Ctx, diffs: &DiffCache, cwd: &str, url: &str) ->
 
 /// PR / MR 网页链接，且编号就是最后一段（`/files`、`--web` 之类的尾巴不认）：GitHub `…/pull/<n>`、
 /// GitLab `…/-/merge_requests/<n>`、Gitea / Gitee `…/pulls/<n>`、Bitbucket `…/pull-requests/<n>`。别的字符串不查。
-pub(crate) fn is_pr_url(url: &str) -> bool {
+pub fn is_pr_url(url: &str) -> bool {
     platform::parse_pr_url(url).is_some() && url.ends_with(|c: char| c.is_ascii_digit()) && !url.contains(['?', '#'])
 }
 
 /// 正式的按链接查询：真账号、进程内共用的缓存。
-pub(crate) fn url_pull_request(cwd: &str, url: &str) -> Option<PullRequestDto> {
+pub fn url_pull_request(cwd: &str, url: &str) -> Option<PullRequestDto> {
     url_pr_with(&Ctx::real(), &DIFFS, cwd, url)
 }
 
 /// 正式的标题栏查询：真账号、进程内共用的缓存。
-pub(crate) fn title_pull_request(cwd: &str) -> Option<PullRequestDto> {
+pub fn title_pull_request(cwd: &str) -> Option<PullRequestDto> {
     title_pr_with(&Ctx::real(), &DIFFS, cwd)
 }
 
@@ -232,11 +232,11 @@ fn diff_counts(cache: &DiffCache, dir: &str, compute: &Compute<'_>) -> Option<Di
 }
 
 /// 改动数的算法（测试换成假的）。要跨线程共用，见 [`DIR_WORKERS`]。
-pub(crate) type Compute<'a> = dyn Fn(&str) -> Option<DiffCounts> + Sync + 'a;
+pub type Compute<'a> = dyn Fn(&str) -> Option<DiffCounts> + Sync + 'a;
 
 /// 真实的改动数：与标题栏分支胶囊同一口径（同一条 status、同一套折叠与行数；未跟踪文件计入，
 /// 折叠的未跟踪目录按里面的文件数算），只是不算分支与上游。
-pub(crate) fn real_diff_counts(dir: &str) -> Option<DiffCounts> {
+pub fn real_diff_counts(dir: &str) -> Option<DiffCounts> {
     crate::git::sidebar_diff_counts_blocking(dir)
 }
 
@@ -261,7 +261,7 @@ fn par_map<T: Sync, R: Send>(items: &[T], workers: usize, f: impl Fn(&T) -> R + 
 }
 
 /// 批量算侧栏摘要。只回「有 PR 或有改动」的目录：干净且没有 PR 的会话行什么都不显示，回包也省了。
-pub(crate) fn badges_with(
+pub fn badges_with(
     ctx: &Ctx,
     diffs: &DiffCache,
     cwds: &[String],
@@ -296,14 +296,13 @@ fn window_online(window: &tauri::WebviewWindow) -> bool {
     visible && !minimized
 }
 
-#[tauri::command]
-pub(crate) async fn sidebar_git_badges(window: tauri::WebviewWindow, cwds: Vec<String>) -> Result<Vec<SidebarGitBadgeDto>, String> {
+pub async fn sidebar_git_badges(window: tauri::WebviewWindow, cwds: Vec<String>) -> Result<Vec<SidebarGitBadgeDto>, String> {
     let online = window_online(&window);
     sidebar_git_badges_for(cwds, online).await
 }
 
 /// 手机桥与桌面命令共用。手机页自己只在页面可见时轮询，桥这边按在线处理。
-pub(crate) async fn sidebar_git_badges_for(cwds: Vec<String>, online: bool) -> Result<Vec<SidebarGitBadgeDto>, String> {
+pub async fn sidebar_git_badges_for(cwds: Vec<String>, online: bool) -> Result<Vec<SidebarGitBadgeDto>, String> {
     tauri::async_runtime::spawn_blocking(move || badges_with(&Ctx::real(), &DIFFS, &cwds, online, &real_diff_counts))
         .await
         .map_err(|e| e.to_string())
