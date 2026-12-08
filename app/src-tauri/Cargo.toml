@@ -11,6 +11,7 @@ members = [
     "crates/meowo-agent",
     "crates/meowo-protocol",
     "crates/meowo-reporter",
+    "crates/meowo-git",
 ]
 resolver = "2"
 
@@ -63,6 +64,7 @@ meowo-agent = { path = "crates/meowo-agent" }
 meowo-protocol = { path = "crates/meowo-protocol" }
 meowo-store = { path = "crates/meowo-store" }
 meowo-reporter = { path = "crates/meowo-reporter" }
+meowo-git = { path = "crates/meowo-git" }
 # protocol-asset：对话页图片附件缩略图经 asset 协议加载本地图（scope 见 tauri.conf.json）。
 # unstable：对话窗右侧面板的浏览器页签要在 chat 窗口里叠子 webview（Window::add_child）。
 tauri = { workspace = true, features = ["tray-icon", "macos-private-api", "protocol-asset", "unstable"] }

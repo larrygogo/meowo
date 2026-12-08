@@ -2719,6 +2719,7 @@ dependencies = [
  "indexmap 2.14.0",
  "libc",
  "meowo-agent",
+ "meowo-git",
  "meowo-protocol",
  "meowo-reporter",
  "meowo-store",
@@ -2762,6 +2763,34 @@ dependencies = [
  "webview2-com",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-sys 0.59.0",
+ "winreg 0.55.0",
+]
+
+[[package]]
+name = "meowo-git"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "dunce",
+ "encoding_rs",
+ "image",
+ "indexmap 2.14.0",
+ "meowo-agent",
+ "meowo-protocol",
+ "meowo-reporter",
+ "meowo-store",
+ "percent-encoding",
+ "regex",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tempfile",
+ "trash",
+ "uiautomation",
+ "ureq",
+ "url",
+ "windows 0.62.2",
  "windows-sys 0.59.0",
  "winreg 0.55.0",
 ]

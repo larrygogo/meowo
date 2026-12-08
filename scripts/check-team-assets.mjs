@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 团队托管文件（app/src-tauri/src/team_assets）的个人内容扫描：命中就退出码 1，CI 里跑。
+// 团队托管文件（app/src-tauri/crates/meowo-git/src/team_assets）的个人内容扫描：命中就退出码 1，CI 里跑。
 //
 // 为什么要有：这些文件随 Meowo 以 MIT 公开发布，推上去就留在 git 历史和别人的 fork 里收不回来。
 // 团队最初是从一个人的私人配置长出来的，功底清单里混着本机路径、用户原话的出处日期和项目名，
@@ -15,7 +15,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-export const DEFAULT_ROOT = resolve(here, "../app/src-tauri/src/team_assets");
+export const DEFAULT_ROOT = resolve(here, "../app/src-tauri/crates/meowo-git/src/team_assets");
 
 /** 通用规则：[名字, 正则]。占位写法（`<名字>`、`{{PERSONAL_DIR}}`）不算命中。 */
 export const RULES = [
@@ -33,8 +33,8 @@ export const RULES = [
 export const CODE_FILES = [
   "app/src-tauri/crates/meowo-reporter/src/team_guard.rs",
   "app/src-tauri/crates/meowo-reporter/src/team_guard/tests.rs",
-  "app/src-tauri/src/team.rs",
-  "app/src-tauri/src/team/tests.rs",
+  "app/src-tauri/crates/meowo-git/src/team.rs",
+  "app/src-tauri/crates/meowo-git/src/team/tests.rs",
   "scripts/check-team-assets.mjs",
   "scripts/check-team-assets.test.mjs",
 ];

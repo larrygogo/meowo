@@ -9,8 +9,11 @@
 //! 演练仓库要求：main 上有一个必跑的 CI 检查；另有一个 `ci-fail` 分支会让检查失败。
 //! 不碰 ~/.meowo：合并方式偏好写到临时目录。
 
-use super::tests::{live_token, LiveGithub};
-use super::*;
+use meowo_git::forge::live::{live_token, LiveGithub};
+use meowo_git::forge::*;
+use meowo_protocol::ipc::ForgeStatusDto;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 fn sh(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")

@@ -1,0 +1,50 @@
+[package]
+name = "meowo-git"
+version = "0.1.0"
+edition = "2021"
+
+# git/forge/github/team 及其脚下的通用文件/工作区工具。宿主只留 #[tauri::command] 薄壳，
+# 改 PR 面板、git 状态不必重编整个宿主 crate。
+[dependencies]
+meowo-agent = { path = "../meowo-agent" }
+meowo-protocol = { path = "../meowo-protocol" }
+meowo-reporter = { path = "../meowo-reporter" }
+meowo-store = { path = "../meowo-store" }
+tauri = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = "0.22"
+# 与宿主同版本同特性：openwith 的图标 PNG 编码、fsutil 的 GBK 文本解码。
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+encoding_rs = "0.8"
+# 以下与宿主同版本：git/forge/github/team 从宿主带下来的既有用途。
+url = "2"
+percent-encoding = "2"
+ureq = { version = "2", features = ["json", "socks-proxy"] }
+trash = "~5.2.9"
+dunce = "1"
+regex = "1"
+indexmap = { version = "2", features = ["serde"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# github/credential.rs 的 Windows 凭据库读写（与宿主 windows-sys 同版本）。
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+# team.rs 查冲突插件的注册表读取（与宿主同版本）。
+winreg = "0.55"
+# 与宿主同版本同特性集（openwith.rs 的「打开方式」枚举 + 图标提取：COM/Shell/GDI/图标）。
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_Graphics_Gdi",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+# git.rs 的 Windows 单测（与宿主同版本）。
+uiautomation = "0.25"

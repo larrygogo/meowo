@@ -20,20 +20,20 @@ use crate::github::{Http, Request, Response, Token, API};
 /// 内置实现连哪台 GitHub：github.com，或企业版（REST `https://<主机>/api/v3`、GraphQL `https://<主机>/api/graphql`，
 /// GitHub 文档「REST API endpoints for GitHub Enterprise Server」）。
 #[derive(Debug, Clone)]
-pub(crate) struct Endpoints {
+pub struct Endpoints {
     /// REST 基址（不带末尾斜杠）。
-    pub(crate) api: String,
+    pub api: String,
     /// GraphQL 地址。
-    pub(crate) graphql: String,
+    pub graphql: String,
     /// 网页主机（PR 链接的主机）。
-    pub(crate) web: String,
+    pub web: String,
 }
 
 impl Endpoints {
-    pub(crate) fn github_com() -> Self {
+    pub fn github_com() -> Self {
         Endpoints { api: API.into(), graphql: format!("{API}/graphql"), web: "github.com".into() }
     }
-    pub(crate) fn enterprise(host: &str) -> Self {
+    pub fn enterprise(host: &str) -> Self {
         Endpoints { api: format!("https://{host}/api/v3"), graphql: format!("https://{host}/api/graphql"), web: host.to_string() }
     }
 }
@@ -47,15 +47,15 @@ const ZERO_TIME: &str = "0001-01-01T00:00:00Z";
 /// 一条连接最多续几页（每页 100）：防异常数据无限翻页。
 const MAX_PAGES: usize = 20;
 
-pub(crate) struct Builtin<'a> {
-    pub(crate) http: &'a dyn Http,
-    pub(crate) token: Option<&'a Token>,
+pub struct Builtin<'a> {
+    pub http: &'a dyn Http,
+    pub token: Option<&'a Token>,
     /// 每个回包报一次令牌好不好用：false = 401（被拒），true = 2xx。github 模块据此标 / 清「要重新登录」。
-    pub(crate) on_auth: &'a (dyn Fn(bool) + Sync),
+    pub on_auth: &'a (dyn Fn(bool) + Sync),
     /// forge.json（PR 所在远端的选择），没带 --repo 时按目录推仓库要用。
-    pub(crate) prefs: &'a Path,
+    pub prefs: &'a Path,
     /// 连哪台 GitHub（github.com / 企业版）。
-    pub(crate) ends: Endpoints,
+    pub ends: Endpoints,
 }
 
 fn ok(stdout: impl Into<String>) -> CmdOut {
@@ -295,7 +295,7 @@ enum Target {
 }
 
 impl Builtin<'_> {
-    pub(crate) fn run(&self, dir: &str, args: &[&str]) -> CmdOut {
+    pub fn run(&self, dir: &str, args: &[&str]) -> CmdOut {
         if self.token.is_none() {
             return fail(NOT_SIGNED_IN);
         }
@@ -655,7 +655,7 @@ impl Builtin<'_> {
 
 /// 内置实现的平台接口：给定 HTTP（github.com 用 github.rs 的 RealHttp，企业版用多主机 HTTP 的适配）、端点、账号令牌与状态。
 /// on_auth：每个回包报一次令牌好坏（401 / 2xx），账号据此标或清「要重新登录」。
-pub(crate) fn forge<'a>(
+pub fn forge<'a>(
     http: Box<dyn Http + 'a>,
     ends: Endpoints,
     token: Option<Token>,

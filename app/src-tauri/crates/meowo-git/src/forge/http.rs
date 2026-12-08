@@ -14,7 +14,7 @@ use std::time::Duration;
 
 /// 认证方式。令牌不落日志：Debug 打码。
 #[derive(Clone)]
-pub(crate) enum Auth {
+pub enum Auth {
     /// `Authorization: Bearer <令牌>`（GitHub、GitLab 个人访问令牌与 OAuth 令牌、Bitbucket 访问令牌）。
     Bearer(Token),
     /// `Authorization: token <令牌>`（Gitea / Forgejo 文档写法）。
@@ -30,7 +30,7 @@ impl std::fmt::Debug for Auth {
 }
 
 impl Auth {
-    pub(crate) fn header(&self) -> String {
+    pub fn header(&self) -> String {
         use base64::Engine as _;
         match self {
             Auth::Bearer(token) => format!("Bearer {}", token.expose()),
@@ -45,16 +45,16 @@ impl Auth {
     }
 }
 
-pub(crate) struct Req<'a> {
-    pub(crate) method: &'a str,
-    pub(crate) url: &'a str,
-    pub(crate) auth: Option<&'a Auth>,
-    pub(crate) body: Option<Body>,
+pub struct Req<'a> {
+    pub method: &'a str,
+    pub url: &'a str,
+    pub auth: Option<&'a Auth>,
+    pub body: Option<Body>,
     /// Accept 头；None = `application/json`。
-    pub(crate) accept: Option<&'a str>,
+    pub accept: Option<&'a str>,
 }
 
-pub(crate) trait ForgeHttp: Sync {
+pub trait ForgeHttp: Sync {
     /// Err = 没连上（断网、超时、代理不通、证书不受信）。4xx / 5xx 也回 Ok，由调用方判读。
     fn send(&self, req: &Req) -> Result<Response, String>;
 }
@@ -73,20 +73,20 @@ fn origin(url: &str) -> Option<String> {
 }
 
 /// 只许发往这台主机（含端口）。
-pub(crate) fn allowed(host: &str, url: &str) -> bool {
+pub fn allowed(host: &str, url: &str) -> bool {
     // url 库会去掉默认端口 443，账号主机按同一规则规整后再比（host:443 与 host 是同一台）。
     origin(url).is_some_and(|o| o == super::platform::host_key(host))
 }
 
 /// 重定向去哪：同一台主机的 https 才跟，别的原样回给调用方。
-pub(crate) fn redirect_target(host: &str, from: &str, location: Option<&str>) -> Option<String> {
+pub fn redirect_target(host: &str, from: &str, location: Option<&str>) -> Option<String> {
     let base = url::Url::parse(from).ok()?;
     let next = base.join(location?).ok()?;
     (allowed(host, from) && allowed(host, next.as_str())).then(|| next.to_string())
 }
 
 /// 自己跟重定向（同 github.rs 的 follow_redirects，主机换成参数）。
-pub(crate) fn follow_redirects(host: &str, raw: &dyn Fn(&Req) -> Result<Response, String>, req: &Req) -> Result<Response, String> {
+pub fn follow_redirects(host: &str, raw: &dyn Fn(&Req) -> Result<Response, String>, req: &Req) -> Result<Response, String> {
     let mut method = req.method.to_string();
     let mut url = req.url.to_string();
     let mut body = req.body.clone();
@@ -114,7 +114,7 @@ pub(crate) fn follow_redirects(host: &str, raw: &dyn Fn(&Req) -> Result<Response
 }
 
 /// 能不能安全重发：读、GraphQL 查询、OAuth 设备码申请与令牌轮询 / 刷新。
-pub(crate) fn retry_safe(req: &Req) -> bool {
+pub fn retry_safe(req: &Req) -> bool {
     if matches!(req.method, "GET" | "HEAD") {
         return true;
     }
@@ -132,7 +132,7 @@ pub(crate) fn retry_safe(req: &Req) -> bool {
 }
 
 /// 传输层失败时有限重试（同 github.rs 的 with_retry）。
-pub(crate) fn with_retry(raw: &dyn Fn(&Req) -> Result<Response, String>, req: &Req, sleep: &dyn Fn(Duration)) -> Result<Response, String> {
+pub fn with_retry(raw: &dyn Fn(&Req) -> Result<Response, String>, req: &Req, sleep: &dyn Fn(Duration)) -> Result<Response, String> {
     let first = match raw(req) {
         Ok(resp) => return Ok(resp),
         Err(e) if !retry_safe(req) || e.starts_with("forge/tls") => return Err(e),
@@ -150,7 +150,7 @@ pub(crate) fn with_retry(raw: &dyn Fn(&Req) -> Result<Response, String>, req: &R
 }
 
 /// 传输层错误归类：证书问题单列（重试没用，要说清楚是证书不受信）。
-pub(crate) fn transport_error(text: &str) -> String {
+pub fn transport_error(text: &str) -> String {
     let low = text.to_lowercase();
     let tls = [
         "invalid peer certificate",
@@ -170,8 +170,8 @@ pub(crate) fn transport_error(text: &str) -> String {
 }
 
 /// 真实 HTTP，只发往 host（主机，可带端口）。
-pub(crate) struct RealForgeHttp {
-    pub(crate) host: String,
+pub struct RealForgeHttp {
+    pub host: String,
 }
 
 impl ForgeHttp for RealForgeHttp {
@@ -192,7 +192,7 @@ impl ForgeHttp for RealForgeHttp {
 
 /// 一次请求，不跟重定向。
 fn raw_send(req: &Req) -> Result<Response, String> {
-    let proxy = crate::ports::resolve_proxy(None);
+    let proxy = crate::host_hooks::proxy();
     let mut call = crate::github::agent(proxy.as_deref())
         .request(req.method, req.url)
         .timeout(crate::github::HTTP_TIMEOUT)
@@ -227,12 +227,12 @@ fn raw_send(req: &Req) -> Result<Response, String> {
 }
 
 /// 读 JSON（解析失败当 Null）。
-pub(crate) fn json(body: &str) -> serde_json::Value {
+pub fn json(body: &str) -> serde_json::Value {
     serde_json::from_str(body).unwrap_or(serde_json::Value::Null)
 }
 
 /// URL 路径段 / 查询值的转义（GitLab 的项目路径 `group%2Fsub%2Frepo` 也用它）。
-pub(crate) fn enc(text: &str) -> String {
+pub fn enc(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
@@ -244,10 +244,10 @@ pub(crate) fn enc(text: &str) -> String {
 // ═══ 各平台共用的请求封装与错误归类 ═══
 
 /// 一个平台身份的请求入口：带认证、回报令牌好坏（401 → 标「要重新登录」，2xx → 清掉）。
-pub(crate) struct Client<'a> {
-    pub(crate) http: Box<dyn ForgeHttp + 'a>,
-    pub(crate) auth: Option<Auth>,
-    pub(crate) on_auth: Box<dyn Fn(bool) + Sync + 'a>,
+pub struct Client<'a> {
+    pub http: Box<dyn ForgeHttp + 'a>,
+    pub auth: Option<Auth>,
+    pub on_auth: Box<dyn Fn(bool) + Sync + 'a>,
 }
 
 /// 测试里常把假 HTTP 借给多个平台实例。
@@ -258,7 +258,7 @@ impl<T: ForgeHttp + ?Sized> ForgeHttp for &T {
 }
 
 impl Client<'_> {
-    pub(crate) fn call(&self, method: &str, url: &str, body: Option<serde_json::Value>) -> Result<Response, String> {
+    pub fn call(&self, method: &str, url: &str, body: Option<serde_json::Value>) -> Result<Response, String> {
         let req = Req {
             method,
             url,
@@ -278,7 +278,7 @@ impl Client<'_> {
     }
 
     /// GET 并要求 2xx，回 JSON。
-    pub(crate) fn get(&self, url: &str) -> Result<serde_json::Value, String> {
+    pub fn get(&self, url: &str) -> Result<serde_json::Value, String> {
         let resp = self.call("GET", url, None)?;
         if !ok(&resp) {
             return Err(http_error(&resp));
@@ -287,13 +287,13 @@ impl Client<'_> {
     }
 
     /// 只看状态码的 GET，不回报令牌好坏（「这个 401 是令牌失效还是没权限」的回查用，免得回查本身又改账号状态）。
-    pub(crate) fn probe(&self, url: &str) -> Option<u16> {
+    pub fn probe(&self, url: &str) -> Option<u16> {
         let req = Req { method: "GET", url, auth: self.auth.as_ref(), body: None, accept: None };
         self.http.send(&req).ok().map(|r| r.status)
     }
 
     /// GET，404 回 None（「没有这个 PR」），别的非 2xx 报错。
-    pub(crate) fn get_opt(&self, url: &str) -> Result<Option<serde_json::Value>, String> {
+    pub fn get_opt(&self, url: &str) -> Result<Option<serde_json::Value>, String> {
         let resp = self.call("GET", url, None)?;
         if resp.status == 404 {
             return Ok(None);
@@ -305,12 +305,12 @@ impl Client<'_> {
     }
 }
 
-pub(crate) fn ok(resp: &Response) -> bool {
+pub fn ok(resp: &Response) -> bool {
     (200..300).contains(&resp.status)
 }
 
 /// 没连上：证书问题原样（`forge/tls: …`），别的归为 `forge/network: …`。
-pub(crate) fn network_error(e: &str) -> String {
+pub fn network_error(e: &str) -> String {
     if e.starts_with("forge/") {
         e.to_string()
     } else {
@@ -320,7 +320,7 @@ pub(crate) fn network_error(e: &str) -> String {
 
 /// 回包里的说明：`message`（字符串、字符串数组或对象）、`error`（字符串）或 `error.message`（Bitbucket），
 /// 都没有就取正文第一行（截 200 字）。
-pub(crate) fn message_of(resp: &Response) -> String {
+pub fn message_of(resp: &Response) -> String {
     let v = json(&resp.body);
     let text = |m: &serde_json::Value| -> Option<String> {
         match m {
@@ -352,7 +352,7 @@ pub(crate) fn message_of(resp: &Response) -> String {
 
 /// 非 2xx → forge 的错误码：401 没登录或令牌失效；403 权限不够；404 找不到（仓库没权限看时多数平台也回
 /// 404）；429 限流；别的带状态码与原话。
-pub(crate) fn http_error(resp: &Response) -> String {
+pub fn http_error(resp: &Response) -> String {
     let message = message_of(resp);
     match resp.status {
         401 => "gh/not_authed".into(),
@@ -364,7 +364,7 @@ pub(crate) fn http_error(resp: &Response) -> String {
 }
 
 /// 分页：`Link: <…>; rel="next"`（GitLab、Gitea）。
-pub(crate) fn next_link(resp: &Response) -> Option<String> {
+pub fn next_link(resp: &Response) -> Option<String> {
     resp.link.as_deref()?.split(',').find_map(|part| {
         let (url, rel) = part.split_once(';')?;
         rel.contains("rel=\"next\"")
@@ -373,7 +373,7 @@ pub(crate) fn next_link(resp: &Response) -> Option<String> {
 }
 
 /// 按 Link 头翻页取全（数组拼起来），最多 pages 页；下一页必须还在同一台主机。
-pub(crate) fn get_all(client: &Client, host: &str, url: &str, pages: usize) -> Result<Vec<serde_json::Value>, String> {
+pub fn get_all(client: &Client, host: &str, url: &str, pages: usize) -> Result<Vec<serde_json::Value>, String> {
     let mut out = Vec::new();
     let mut next = Some(url.to_string());
     let mut count = 0;

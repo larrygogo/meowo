@@ -22,15 +22,15 @@ use super::GhState;
 use meowo_protocol::ipc::{PrCheckDto, PrCommentDto, PrFileDto, PrReviewDto, PullRequestDto};
 use serde_json::{json, Value};
 
-pub(crate) const API_HOST: &str = "api.bitbucket.org";
+pub const API_HOST: &str = "api.bitbucket.org";
 
 /// 列表只取这些字段。
 const LIST_FIELDS: &str = "next,values.id,values.title,values.state,values.draft,values.links.html.href,values.source.branch.name,values.source.commit.hash,values.source.repository.full_name,values.destination.branch.name,values.created_on";
 
-pub(crate) struct Bitbucket<'a> {
-    pub(crate) client: Client<'a>,
-    pub(crate) state: GhState,
-    pub(crate) login: Option<String>,
+pub struct Bitbucket<'a> {
+    pub client: Client<'a>,
+    pub state: GhState,
+    pub login: Option<String>,
 }
 
 fn s<'v>(v: &'v Value, pointer: &str) -> &'v str {
@@ -42,7 +42,7 @@ fn opt(v: &Value, pointer: &str) -> Option<String> {
 }
 
 /// 统一的合并方式 → Bitbucket 的 merge_strategy（rebase 对 GitHub 的「变基后快进」）。
-pub(crate) fn strategy(method: &str) -> Option<&'static str> {
+pub fn strategy(method: &str) -> Option<&'static str> {
     match method {
         "merge" => Some("merge_commit"),
         "squash" => Some("squash"),
@@ -51,7 +51,7 @@ pub(crate) fn strategy(method: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn status_state(state: &str) -> &'static str {
+pub fn status_state(state: &str) -> &'static str {
     match state {
         "SUCCESSFUL" => "pass",
         // STOPPED：构建被人停掉，没有通过，按失败挡合并。
@@ -60,7 +60,7 @@ pub(crate) fn status_state(state: &str) -> &'static str {
     }
 }
 
-pub(crate) fn map_statuses(statuses: &[Value]) -> Vec<PrCheckDto> {
+pub fn map_statuses(statuses: &[Value]) -> Vec<PrCheckDto> {
     statuses
         .iter()
         .map(|st| PrCheckDto {
@@ -72,7 +72,7 @@ pub(crate) fn map_statuses(statuses: &[Value]) -> Vec<PrCheckDto> {
         .collect()
 }
 
-pub(crate) fn map_pr(pr: &Value, checks: Vec<PrCheckDto>) -> Option<PullRequestDto> {
+pub fn map_pr(pr: &Value, checks: Vec<PrCheckDto>) -> Option<PullRequestDto> {
     let number = u32::try_from(pr.get("id")?.as_u64()?).ok()?;
     let draft = pr.get("draft").and_then(|d| d.as_bool()).unwrap_or(false);
     let state = match s(pr, "/state") {
@@ -102,7 +102,7 @@ pub(crate) fn map_pr(pr: &Value, checks: Vec<PrCheckDto>) -> Option<PullRequestD
 }
 
 /// 列表里挑：源仓库对得上（fork 时是 fork 的仓库）；打开的排前面；其余按创建时间新的在前。
-pub(crate) fn pick_pr<'v>(list: &'v [Value], head_repo: &str) -> Option<&'v Value> {
+pub fn pick_pr<'v>(list: &'v [Value], head_repo: &str) -> Option<&'v Value> {
     let mut sorted: Vec<&Value> = list
         .iter()
         .filter(|p| s(p, "/source/repository/full_name").eq_ignore_ascii_case(head_repo))
@@ -115,7 +115,7 @@ pub(crate) fn pick_pr<'v>(list: &'v [Value], head_repo: &str) -> Option<&'v Valu
     sorted.into_iter().next()
 }
 
-pub(crate) fn map_comments(items: &[Value]) -> Vec<PrCommentDto> {
+pub fn map_comments(items: &[Value]) -> Vec<PrCommentDto> {
     items
         .iter()
         .filter(|c| !c.get("deleted").and_then(|d| d.as_bool()).unwrap_or(false))
@@ -142,7 +142,7 @@ pub(crate) fn map_comments(items: &[Value]) -> Vec<PrCommentDto> {
 }
 
 /// 参与者里的结论：批准、要求修改。
-pub(crate) fn map_reviews(pr: &Value) -> Vec<PrCommentDto> {
+pub fn map_reviews(pr: &Value) -> Vec<PrCommentDto> {
     pr.get("participants")
         .and_then(|p| p.as_array())
         .cloned()
@@ -174,7 +174,7 @@ pub(crate) fn map_reviews(pr: &Value) -> Vec<PrCommentDto> {
         .collect()
 }
 
-pub(crate) fn map_files(items: &[Value]) -> Vec<PrFileDto> {
+pub fn map_files(items: &[Value]) -> Vec<PrFileDto> {
     items
         .iter()
         .filter_map(|f| {
@@ -196,7 +196,7 @@ pub(crate) fn map_files(items: &[Value]) -> Vec<PrFileDto> {
 }
 
 /// 400 的原话归类（官方没列原文，按关键词）。
-pub(crate) fn classify_refusal(message: &str, url: &str) -> String {
+pub fn classify_refusal(message: &str, url: &str) -> String {
     let low = message.to_lowercase();
     if low.contains("conflict") {
         format!("gh/merge_conflict: {url}")
@@ -440,7 +440,7 @@ impl ForgeApi for Bitbucket<'_> {
 }
 
 /// 令牌好不好用、是谁：`GET /2.0/user`（要 read:user:bitbucket）。展示名优先用 nickname（官方建议替代 username）。
-pub(crate) fn current_user(client: &Client) -> Result<(String, Option<String>), String> {
+pub fn current_user(client: &Client) -> Result<(String, Option<String>), String> {
     let v = client.get(&format!("https://{API_HOST}/2.0/user"))?;
     let login = opt(&v, "/nickname").or_else(|| opt(&v, "/username")).ok_or("gh/failed: no nickname")?;
     Ok((login, opt(&v, "/display_name")))

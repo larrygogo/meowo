@@ -10,8 +10,8 @@ use crate::github::{Http, Request, Response, Token, GRAPHQL_ACCEPT};
 use std::path::PathBuf;
 
 /// 把内置实现发出的 GitHub 请求转给多主机 HTTP：带上令牌与 GitHub 的 Accept 头。
-pub(crate) struct GheHttp<'a> {
-    pub(crate) http: Box<dyn ForgeHttp + 'a>,
+pub struct GheHttp<'a> {
+    pub http: Box<dyn ForgeHttp + 'a>,
 }
 
 impl Http for GheHttp<'_> {
@@ -33,7 +33,7 @@ impl Http for GheHttp<'_> {
 }
 
 /// 企业版主机上的平台接口：内置实现 + 这台主机的端点 + 账号令牌。
-pub(crate) fn forge<'a>(
+pub fn forge<'a>(
     http: Box<dyn ForgeHttp + 'a>,
     host: &str,
     token: Option<Token>,
@@ -45,7 +45,7 @@ pub(crate) fn forge<'a>(
 }
 
 /// 令牌好不好用、是谁：`GET https://<主机>/api/v3/user`。
-pub(crate) fn current_user(http: &dyn ForgeHttp, host: &str, token: &Token) -> Result<(String, Option<String>), String> {
+pub fn current_user(http: &dyn ForgeHttp, host: &str, token: &Token) -> Result<(String, Option<String>), String> {
     let auth = Auth::Bearer(token.clone());
     let url = format!("https://{host}/api/v3/user");
     let resp = http

@@ -15,14 +15,14 @@ const ACCOUNT: &str = "github.com";
 /// 各段都放在双引号里；Token::new 已把令牌限制在字母数字与 `_-.`，任一段含引号、反斜杠或换行就不拼。
 /// 条目的 account 与标签由调用方指定（代码托管账号用）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn interactive_line(target: &str, account: &str, label: &str, token: &Token) -> Option<String> {
+pub fn interactive_line(target: &str, account: &str, label: &str, token: &Token) -> Option<String> {
     let plain = |s: &str| !s.is_empty() && !s.contains(['"', '\\', '\n', '\r']);
     (plain(target) && plain(account) && plain(label) && plain(token.expose())).then(|| {
         format!("add-generic-password -U -s \"{target}\" -a \"{account}\" -l \"{label}\" -w \"{}\"\n", token.expose())
     })
 }
 
-pub(crate) trait Vault: Sync {
+pub trait Vault: Sync {
     fn supported(&self) -> bool;
     /// Ok(None) = 没存过。
     fn read(&self) -> Result<Option<Token>, String>;
@@ -31,7 +31,7 @@ pub(crate) trait Vault: Sync {
     fn delete(&self) -> Result<(), String>;
 }
 
-pub(crate) struct SystemVault;
+pub struct SystemVault;
 
 #[cfg(target_os = "windows")]
 mod imp {
@@ -189,10 +189,10 @@ impl Vault for SystemVault {
 
 /// 代码托管账号的一条凭据：条目名 `Meowo/<平台>/<主机>/<账号>`（旧版 GitLab 设备码登录另存的 `#refresh` 只在迁移时删），
 /// macOS 钥匙串的 account 是 `<账号>@<主机>`。
-pub(crate) struct KeyVault {
-    pub(crate) target: String,
-    pub(crate) account: String,
-    pub(crate) label: String,
+pub struct KeyVault {
+    pub target: String,
+    pub account: String,
+    pub label: String,
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]

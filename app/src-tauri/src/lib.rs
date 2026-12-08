@@ -202,7 +202,6 @@ use std::sync::{
 use tauri_plugin_updater::UpdaterExt;
 
 pub mod setup;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, State};
 // Manager：跨平台都要(install_downloaded_update 在 spawn_blocking 里 app.state::<AppState>(),
 // 以及 Windows setup 的 app.get_webview_window("main") 出屏救援/子类化)。
@@ -703,10 +702,7 @@ fn install_downloaded_on_exit(app: &tauri::AppHandle) {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    meowo_store::now_ms()
 }
 
 pub(crate) fn db_path() -> PathBuf {
@@ -715,7 +711,8 @@ pub(crate) fn db_path() -> PathBuf {
     }
     // 单测绝不碰用户的真实库：没设 MEOWO_DB 的用例原先会打开 ~/.meowo/board.db 并按新 schema
     // 迁移它（2026-12-06 redteam 实证：全量 --lib 把正在用的库提前迁到了新版本，安装版之后写入的
-    // 会话错过回填）。测试进程统一落到临时目录下的一份库。
+    // 会话错过回填）。测试进程统一落到临时目录下的一份库。这个 cfg(test) 特判必须留在宿主
+    // 自己这里：下层 crate 的 cfg(test) 在宿主跑测试时不生效（见 meowo_store::host）。
     #[cfg(test)]
     {
         return std::env::temp_dir()
@@ -723,10 +720,7 @@ pub(crate) fn db_path() -> PathBuf {
             .join("board.db");
     }
     #[allow(unreachable_code)]
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".meowo").join("board.db")
+    meowo_store::db_path()
 }
 
 /// 从旧品牌 cc-kanban 迁移本地数据目录到 ~/.meowo。
@@ -769,7 +763,7 @@ pub(crate) fn migrate_legacy_data() {
 }
 
 fn open_store(path: &std::path::Path) -> Result<Store, String> {
-    Store::open(path).map_err(|e| e.to_string())
+    meowo_store::open_store(path)
 }
 
 /// 前端/DB 传来的 provider 串 → agent 身份。**未知 id → `None`**，绝不冒名成默认 agent：
@@ -2166,6 +2160,10 @@ pub fn run() {
             // 上次进程在写入途中消失时只恢复成失败，不自动重写 CLI。
             prompt_queue::recover_prompt_deliveries(app.handle());
             github::init(app.handle());
+            // meowo-git 需要的宿主事实：代理读 settings；PR 监视器事件走宿主通知/推送。
+            meowo_git::host_hooks::set_proxy_resolver(|| ports::resolve_proxy(None));
+            meowo_git::host_hooks::set_pr_event_notifier(forge::review::notify_pr_event);
+            meowo_git::host_hooks::set_process_killer(proc::kill_descendants);
             forge::review::start_monitor_worker(app.handle());
             // 远程访问桥（手机浏览器）：manage 生命周期状态后按 settings 决定是否启动。
             // 默认关闭时 apply 是 no-op，不监听任何端口。
