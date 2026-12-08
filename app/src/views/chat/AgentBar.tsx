@@ -71,6 +71,8 @@ export function AgentBarRoot({ id }: { id: number }) {
   const [info, setInfo] = useState<BrowserPaneInfo | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const pausedFor = usePausedFor(!!info?.agentPaused);
+  // 状态到了才渲染出胶囊，量尺寸的 effect 要在那时再跑一次。
+  const ready = info !== null;
 
   useEffect(() => {
     document.documentElement.classList.add("agent-bar-host");
@@ -97,7 +99,7 @@ export function AgentBarRoot({ id }: { id: number }) {
     const observer = new ResizeObserver(report);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [id, info === null]);
+  }, [id, ready]);
 
   if (!info) return null;
   return (
