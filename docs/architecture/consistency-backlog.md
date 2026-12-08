@@ -47,6 +47,7 @@
 | P2-13 | `getOverview`/`getProjectTasks` 全链路死代码；`Todo` 同名异形；`getLiveSessionsPage` 兼容分支无删除时机 | `api.ts`、`session_query.rs`、`store/query.rs` | 死代码已删（前端 api + 两条 Tauri 命令 + store 的 `overview`/`project_tasks`/`ProjectOverview`/`TaskCard` + 7 个测试）；`Todo` 现由 ts-rs 生成、与 protocol 的 `TodoDto`（hook 输入形）各司其职；兼容分支仍待标注 | 大部分已修 |
 | P2-14 | 插件间模式漂移：Relay 结构体可见性与位置不一（F1）；`launch_options` 变体门控只有 kimi 做（F2）；`HookEvent.timeout` 字段承载秒/毫秒两种单位（F5）；事件白名单只有 kimi/antigravity 有（F6）；`attachment_mention` 三家逐字重复（F7）；登出策略三分但宿主侧删凭据是同一段隐式逻辑（F9）；`login` 的 `Some(&[])` 隐式表示裸启动（F10）；绊线测试只断言部分 agent（F11）；impl 块方法顺序各异（F12） | `plugins/*/mod.rs` | 定一份「插件排版与惯例」清单写进 plugins/mod.rs rustdoc，新改动照做，存量顺手改 | 待修 |
 | P2-15 | 通知指纹四套并行函数靠"让位"约定串联；`pending_review` 三来源靠 `pending_review_live` 校正；存活判定三处口径靠注释宣称一致 | `watch.rs`、`chat.rs:163-182`、`session_query.rs` | 各写一个单点函数供三处调用（roadmap 阶段 3/4 的延续） | 待修 |
+| P2-16 | 状态词守卫（`app/src/i18n/statusVocab.test.ts`）扫后端 `.rs` 时只取文件里第一个 `#[cfg(test)]` 之前的部分，测试模块后面的生产代码扫不到（terminal 拆分时 `terminal.rs` 一句「已终止」因此才暴露；`terminal/account.rs`、`terminal/chat.rs` 等测试模块在中间的文件仍有盲区） | `statusVocab.test.ts` 两个后端扫描用例 | 改为剔除 `#[cfg(test)] mod … { … }` 块（按花括号配对）而不是截断到第一个 `#[cfg(test)]` | 待修 |
 
 ## P3 —— 文档与代码偏差（详见 docs 治理）
 

@@ -696,7 +696,7 @@ fn run_fork_command(
         if std::time::Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("分叉命令 30 秒未返回，已终止".into());
+            return Err("分叉命令 30 秒未返回，已中断".into());
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
