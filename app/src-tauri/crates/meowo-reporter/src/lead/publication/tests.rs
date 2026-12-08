@@ -580,25 +580,43 @@ fn migration_lock_contention_is_bounded_and_retryable() {
     assert!(exists(task));
 }
 
+/// 2026-12-08 真实顺序：agent 没跑 initialize 就写了 C 草稿。publish 自己初始化、按原 id 发第 1 次；
+/// 发布前草稿对所有读关卡的入口不可见，在草稿上接受报未发布而不是「旧版」。
 #[test]
-fn initialize_retires_pending_c_id_even_if_review_is_added_later() {
+fn publish_initializes_on_demand_and_keeps_the_draft_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let task = temp.path();
+    let items = json!([{"id":"P1","check":"done","passes":true},{"id":"leader","check":"approve","passes":false,"by":"leader"}]);
+    fs::write(task.join("acceptance.json"), items.to_string()).unwrap();
+    let mut gate = json!({"id":"c-draft","type":"C","title":"review","status":"pending"});
+    // 没有 review：不能发，也不留下发布记录。
+    fs::write(task.join("gate.json"), gate.to_string()).unwrap();
+    assert_eq!(publish(task, None).unwrap_err(), "lead/review_reissue");
+    assert!(!exists(task));
+    gate["review"] = json!({"revision":"build-1","checks":review_checks_raw(&items.to_string()).unwrap()});
+    fs::write(task.join("gate.json"), gate.to_string()).unwrap();
+    assert!(super::super::read_gate_checked(task).unwrap().is_none());
+    assert_eq!(super::super::answer_gate(task, "c-draft", &choice("accept")), Err("lead/gate_unpublished".into()));
+    let published = publish(task, None).unwrap();
+    assert_eq!((published.id.as_str(), published.version.as_deref()), ("c-draft", Some("publication-1")));
+    let shown = super::super::read_gate_checked(task).unwrap().unwrap();
+    assert_eq!(shown.id, "c-draft");
+    assert!(shown.review.is_some());
+    answer(task, "c-draft", "publication-1", &choice("accept")).unwrap();
+}
+
+/// 先写 C 草稿、后补 initialize（今天出事时 agent 的顺序）：草稿不被当旧卡冻结，原 id 照常发布。
+#[test]
+fn initialize_after_a_c_draft_does_not_retire_its_id() {
     let temp = tempfile::tempdir().unwrap();
     let task = temp.path();
     let items = json!([{"id":"leader","check":"approve","passes":false,"by":"leader"}]);
     fs::write(task.join("acceptance.json"), items.to_string()).unwrap();
-    let mut gate = json!({"id":"old-c","type":"C","title":"review","status":"pending"});
+    let gate = json!({"id":"c-draft","type":"C","title":"review","status":"pending",
+        "review":{"revision":"build-1","checks":review_checks_raw(&items.to_string()).unwrap()}});
     fs::write(task.join("gate.json"), gate.to_string()).unwrap();
-    assert_eq!(publish(task, None).unwrap_err(), "lead/publication_initialize_required");
-    assert!(!exists(task));
     initialize(task).unwrap();
     assert!(read(task).unwrap().is_none());
-    assert!(contains_gate_id(task, "old-c").unwrap());
-    let before = fs::read(task.join(STATE_FILE)).unwrap();
-    gate["review"] = json!({"revision":"new-build","checks":review_checks_raw(&items.to_string()).unwrap()});
-    fs::write(task.join("gate.json"), gate.to_string()).unwrap();
-    assert_eq!(publish(task, None).unwrap_err(), "lead/gate_id_reused");
-    assert_eq!(fs::read(task.join(STATE_FILE)).unwrap(), before);
-    gate["id"] = json!("new-c");
-    fs::write(task.join("gate.json"), gate.to_string()).unwrap();
-    assert_eq!(publish(task, None).unwrap().id, "new-c");
+    assert!(!contains_gate_id(task, "c-draft").unwrap());
+    assert_eq!(publish(task, None).unwrap().id, "c-draft");
 }

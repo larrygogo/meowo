@@ -40,7 +40,7 @@ description: Meowo Lead workflow for ambitious implementation, explicit leader g
 
 ## 关卡
 
-首次使用或恢复旧任务时，在覆盖任何旧 `gate.json` 或验收清单前，用文末本机命令运行 `initialize --task <任务目录>`，冻结旧决定与验收基线；重复初始化不会重置基线。已有 answered 答复先记录并消费，consumed 不重执行业务。旧 pending C 必须新 id 重发，不补造冻结范围。
+建好任务目录后、写第一份 `gate.json` 草稿前，用文末本机命令运行 `initialize --task <任务目录>`；恢复旧任务时也先运行，且在覆盖旧 `gate.json` 或验收清单之前，冻结旧决定与验收基线。重复初始化不会重置基线；漏了也没关系，`publish` 会自动补初始化，正要发布的草稿照常用原 id。已有 answered 答复先记录并消费，consumed 不重执行业务。
 
 需要 leader 回答时，先 `status` 查询当前关卡与版本，写任务内 `gate.json` 草稿，并保留所有既有验收项。草稿编辑不等于发布。示例：
 

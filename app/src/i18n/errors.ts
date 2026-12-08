@@ -521,7 +521,7 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "lead/publication_write_failed", exact: true, zh: "关卡记录未能保存，请检查文件访问权限和磁盘空间后重试", en: "The gate record could not be saved. Check file permissions and disk space, then retry" },
   { m: "lead/waiter_required", exact: true, zh: "这个 Kimi 会话还没启动本关卡的等待器，请让 Agent 先启动再发布", en: "This Kimi session hasn't started the waiter for this gate. Ask the agent to start it, then publish" },
   { m: "lead/publication_busy", exact: true, zh: "关卡正在处理另一项操作，请稍后重试", en: "Another gate operation is in progress. Retry shortly" },
-  { m: "lead/publication_initialize_required", exact: true, zh: "这个任务的关卡记录还没初始化，请让 Agent 先初始化", en: "This task's gate records aren't initialized yet. Ask the agent to initialize them first" },
+  { m: "lead/gate_unpublished", exact: true, zh: "这张验收卡 Agent 还没正式发出，稍等几秒会出现正式的卡片", en: "The agent hasn't issued this review card yet. The issued card will appear in a few seconds" },
   { m: "lead/answer_too_large", exact: true, zh: "答复超过容量限制，未保存，请缩短意见后重试", en: "The answer exceeds the size limit and was not saved. Shorten the note and retry" },
   { m: "lead/gate_id_reused", exact: true, zh: "这个关卡编号已经使用过，请让 Agent 用新编号重新发布", en: "This gate ID has already been used. Ask the agent to publish with a new ID" },
   { m: "lead/decision_unconsumed", exact: true, zh: "Agent 还没有处理你的上一条回答，请让 Agent 先处理它", en: "The agent hasn't handled your previous answer yet. Ask it to handle that first" },

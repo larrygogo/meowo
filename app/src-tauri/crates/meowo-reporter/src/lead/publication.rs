@@ -222,22 +222,14 @@ fn initial_state(task: &Path) -> Result<State, String> {
     Ok(state)
 }
 
+/// 未初始化任务里还挂着的 pending 草稿不记进发布记录：没有回执的 pending C 对用户不可见（见
+/// `lead::read_gate_checked`），它只可能是还没发布的草稿，冻结它只会让 agent 白白换 id 重发
+/// （2026-12-08 任务 20261208-meowo-pty-crate：先写草稿再 initialize，原 id 被冻结作废）。
 pub fn initialize(task: &Path) -> Result<(), String> {
     let _migration = super::lock_gate(task)?;
     let _lock = lock(task)?;
     if load(task)?.is_some() { return Ok(()); }
-    let mut state = initial_state(task)?;
-    if state.records.is_empty() {
-        if let Some(raw) = read_bounded(&task.join("gate.json"))? {
-            let mut gate = parse_gate(&raw).ok_or("lead/gate_invalid")?;
-            if gate.kind == "C" && gate.status == "pending" {
-                state.generation = 1;
-                gate.version = Some(version(1));
-                state.records.push(Record { generation: 1, gate, withdrawn: true, legacy: true, previous: None });
-            }
-        }
-    }
-    save(task, &state)
+    save(task, &initial_state(task)?)
 }
 
 pub fn publish(task: &Path, expected: Option<&str>) -> Result<LeadGateDto, String> {
@@ -251,14 +243,10 @@ pub(super) fn publish_checked(
 ) -> Result<LeadGateDto, String> {
     let _migration = super::lock_gate(task)?;
     let _lock = lock(task)?;
+    // 没初始化就顺手初始化（与 initialize 同一份初始状态），失败时什么都不落盘，下次照样能重试。
     let mut state = match load(task)? {
         Some(state) => state,
-        None => {
-            if read_bounded(&task.join("gate.json"))?.and_then(|raw| parse_gate(&raw)).is_some_and(|gate| gate.kind == "C") {
-                return Err("lead/publication_initialize_required".into());
-            }
-            initial_state(task)?
-        }
+        None => initial_state(task)?,
     };
     let raw = read_bounded(&task.join("gate.json"))?.ok_or("lead/gate_missing")?;
     let mut gate = parse_gate(&raw).ok_or("lead/gate_invalid")?;
