@@ -180,7 +180,7 @@ fn sync_all_entries(
             // 我们自己留下的待合并目录、备份。
             && !name.contains(share_link::MERGE_PENDING_SUFFIX)
             && !name.ends_with(BACKUP_SUFFIX)
-            // 用户或工具留的备份（`settings.json.bak-*`、`*.cckb-bak`）不是 CLI 读的配置，不抄进账号。
+            // 用户或工具留的备份（`settings.json.bak-*`、`*.meowo-bak`、旧版的 `*.cckb-bak`）不是 CLI 读的配置，不抄进账号。
             // 之前照抄，账号里自己的同名备份就被挤成 `*.meowo-profile-merge` 冲突（本机 2026-11-27：
             // 两个账号各 2 项）。Orca 照抄全部文件，这里刻意不跟。
             && !is_backup_name(name)
@@ -230,7 +230,7 @@ fn sync_all_entries(
 }
 
 /// 备份文件名：去掉首段后还有独立的 `bak` / `backup` 段（`settings.json.bak`、`settings.json.bak-lead`、
-/// `settings.json.cckb-bak`、`settings.json.before-fix-20260713.bak`）。首段不算：`backups/` 是 CLI 自己的目录。
+/// `settings.json.meowo-bak`、旧版的 `settings.json.cckb-bak`、`settings.json.before-fix-20260713.bak`）。首段不算：`backups/` 是 CLI 自己的目录。
 pub(crate) fn is_backup_name(name: &str) -> bool {
     name.split(['.', '-', '_'])
         .skip(1)

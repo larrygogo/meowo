@@ -1123,7 +1123,7 @@ mod install_tests {
 
         install_into(&dir, "C:/m/meowo-reporter.exe", None).unwrap();
         assert_eq!(
-            std::fs::read_to_string(dir.join("settings.json.cckb-bak")).unwrap(),
+            std::fs::read_to_string(dir.join("settings.json.meowo-bak")).unwrap(),
             original
         );
         // 把 mtime 拨回很久以前：第二次只要发生了写入，mtime 必然变化，不受文件系统时间粒度影响。

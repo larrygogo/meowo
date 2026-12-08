@@ -6,7 +6,7 @@
 //!
 //! 宿主只需提供两样东西：sidecar 的 meowo-reporter 路径、meowo 自己的数据目录。见 [`WiringContext`]。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::{EnsureOutcome, MissingConfig, RepairReason};
 use crate::variant::Installation;
@@ -49,7 +49,23 @@ pub trait WiringCap: Sync {
     }
 }
 
-/// 备份一次：`<文件名>.cckb-bak` 不存在时 copy。保留最初的用户原始配置。
+/// 写前备份的后缀：`<文件名>.meowo-bak`。
+pub const BACKUP_SUFFIX: &str = ".meowo-bak";
+
+/// 前代品牌（cc-kanban）写下的备份后缀。老用户盘上可能已有这份备份，而且它才是最初的用户原文，
+/// 所以仍算「已备份」：不改名、不删除，也不再另起一份新后缀的备份。
+pub const LEGACY_BACKUP_SUFFIXES: [&str; 1] = [".cckb-bak"];
+
+/// 找 `path` 已有的写前备份：先认新后缀，再认旧后缀。都没有返回 `None`。
+pub fn existing_backup(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    std::iter::once(BACKUP_SUFFIX)
+        .chain(LEGACY_BACKUP_SUFFIXES)
+        .map(|suffix| path.with_file_name(format!("{name}{suffix}")))
+        .find(|bak| bak.exists())
+}
+
+/// 备份一次：新旧后缀的备份都不存在时，copy 成 `<文件名>.meowo-bak`。保留最初的用户原始配置。
 ///
 /// copy 失败（权限/磁盘满/杀软拦截）必须上抛，不许吞：「写前必备份」的意思是
 /// **备份不了就不写**——吞掉错误照常落盘，连用户原始配置的最后一次留档机会也赔进去。
@@ -57,11 +73,10 @@ pub fn backup_once(path: &Path) -> std::io::Result<()> {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return Ok(());
     };
-    let bak = path.with_file_name(format!("{name}.cckb-bak"));
-    if bak.exists() {
+    if existing_backup(path).is_some() {
         return Ok(());
     }
-    std::fs::copy(path, &bak).map(|_| ())
+    std::fs::copy(path, path.with_file_name(format!("{name}{BACKUP_SUFFIX}"))).map(|_| ())
 }
 
 /// 通用接线编排。三个「绝不」在此集中兑现：解析失败绝不写、写前必备份、一律原子写。
@@ -186,7 +201,7 @@ fn prefer_bundled_reporter(claimed: Option<String>, bundled: Option<String>) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{backup_once, prefer_bundled_reporter};
+    use super::{backup_once, existing_backup, prefer_bundled_reporter};
 
     #[test]
     fn bundled_reporter_replaces_an_existing_but_stale_hook_binary() {
@@ -204,7 +219,8 @@ mod tests {
         );
     }
 
-    /// 备份只在首次创建：第二次调用不得覆盖最初的用户原文（这正是 .cckb-bak 的意义）。
+    /// 备份只在首次创建：第二次调用不得覆盖最初的用户原文（这正是 .meowo-bak 的意义）。
+    /// 新写入只用新后缀，不再出现旧品牌的 .cckb-bak。
     #[test]
     fn backup_once_keeps_the_earliest_original() {
         let dir = std::env::temp_dir().join(format!("meowo-backup-{}", std::process::id()));
@@ -218,10 +234,45 @@ mod tests {
         backup_once(&cfg).unwrap();
 
         assert_eq!(
-            std::fs::read_to_string(dir.join("settings.json.cckb-bak")).unwrap(),
+            std::fs::read_to_string(dir.join("settings.json.meowo-bak")).unwrap(),
             "v1",
             "备份必须保留最初的用户原始配置"
         );
+        assert!(!dir.join("settings.json.cckb-bak").exists(), "新写入不得再用旧后缀");
+        assert_eq!(existing_backup(&cfg), Some(dir.join("settings.json.meowo-bak")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 老用户盘上已有前代品牌的 .cckb-bak（最初的用户原文）：它仍被认作已有备份，
+    /// 不得另起一份 .meowo-bak（那份会是已改过的配置），也不得改名或删除旧备份。
+    #[test]
+    fn legacy_cckb_backup_still_counts_as_the_backup() {
+        let dir = std::env::temp_dir().join(format!("meowo-backup-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("settings.json");
+        let legacy = dir.join("settings.json.cckb-bak");
+
+        std::fs::write(&legacy, "original").unwrap();
+        std::fs::write(&cfg, "already-wired").unwrap();
+        assert_eq!(existing_backup(&cfg), Some(legacy.clone()), "旧后缀备份必须能被找到");
+
+        backup_once(&cfg).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "original", "旧备份原样保留");
+        assert!(!dir.join("settings.json.meowo-bak").exists(), "已有旧备份时不另起新备份");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 两种后缀都没有时 existing_backup 返回 None。
+    #[test]
+    fn no_backup_is_reported_as_none() {
+        let dir = std::env::temp_dir().join(format!("meowo-backup-none-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("settings.json");
+        std::fs::write(&cfg, "v1").unwrap();
+        assert_eq!(existing_backup(&cfg), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -330,7 +330,7 @@ fn all_entries_share_everything_but_runtime_state() {
 
 #[test]
 fn backup_files_are_not_shared_and_old_set_asides_go_back() {
-    for name in ["settings.json.bak", "settings.json.bak-lead", "settings.json.cckb-bak", "settings.json.before-fix-20260713.bak", "x.backup"] {
+    for name in ["settings.json.bak", "settings.json.bak-lead", "settings.json.meowo-bak", "settings.json.cckb-bak","settings.json.before-fix-20260713.bak", "x.backup"] {
         assert!(is_backup_name(name), "{name} 是备份");
     }
     for name in ["backups", "settings.json", "keybindings.json", "bake.md", "CLAUDE.md"] {
