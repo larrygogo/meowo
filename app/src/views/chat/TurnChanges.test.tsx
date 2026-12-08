@@ -37,6 +37,23 @@ describe("TurnChanges", () => {
     expect(screen.queryByText(zh.chat.turnChangedMore(2))).toBeNull();
   });
 
+  it("回复进行中重排时，展开着的文件掉出前 4 个仍列出并保持展开", () => {
+    const names = ["a", "b", "c", "d", "e"];
+    const base: ChatItem[] = names.flatMap((name, index) => [edit(name, `src/${name}.ts`, "", Array(10 - index).fill("x").join("\n")), done(name)]);
+    const { rerender } = render(<TurnChanges items={base} />);
+    fireEvent.click(screen.getByRole("button", { name: /src\/d.ts/ }));
+    expect(screen.getByRole("region", { name: "src/d.ts" })).toBeTruthy();
+    // 又大改了 e，d 被挤到第 5 位。
+    rerender(<TurnChanges items={[...base, edit("e2", "src/e.ts", "", Array(20).fill("y").join("\n")), done("e2")]} />);
+    expect(screen.getByRole("region", { name: "src/d.ts" })).toBeTruthy();
+    expect(document.querySelectorAll(".chat-turn-changes-row")).toHaveLength(5);
+    expect(screen.queryByText(zh.chat.turnChangedMore(1))).toBeNull();
+    // 收起后回到只列前 4 个。
+    fireEvent.click(screen.getByRole("button", { name: /src\/d.ts/ }));
+    expect(document.querySelectorAll(".chat-turn-changes-row")).toHaveLength(4);
+    expect(screen.getByText(zh.chat.turnChangedMore(1))).toBeTruthy();
+  });
+
   it("标题写文件数和总增删；行内是文件名、目录、增删和类型，删掉的写「已删除」；按修改量降序排", () => {
     const patch: ChatItem = { type: "tool_use", id: "p", timestamp: null, name: "apply_patch", kind: "edit", summary: "2 files", detail: { kind: "patch", files: [
       { path: "docs/README.md", op: "update", hunks: [{ old_start: 1, new_start: 1, lines: ["-a", "+b", "+c"] }], added: 2, removed: 1, truncated: false },
