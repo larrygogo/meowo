@@ -586,7 +586,7 @@ impl<'a> Attention<'a> {
 /// 屏幕上画出「N shells still running」收尾行才改判 idle；收尾行没画或暂时消失时，屏幕 working
 /// 说的是后台命令，不是主回合。拿它压住「等待」，开着 dev server 的会话就再也收不到提醒——
 /// 正是 #263 要避免的。阻塞照常认（后台命令不会画授权提示）。
-pub(crate) fn screen_for_attention<'s>(confirmed_screen: Option<&'s str>, shells_busy: bool) -> Option<&'s str> {
+pub(crate) fn screen_for_attention(confirmed_screen: Option<&str>, shells_busy: bool) -> Option<&str> {
     confirmed_screen.filter(|state| !(shells_busy && *state == "working"))
 }
 
@@ -1763,7 +1763,7 @@ pub(crate) fn take_first_import_notice(dir: &Path) -> Option<u32> {
 
 #[cfg(test)]
 mod attention_tests {
-    use super::{attention, attention_keys, tray_class, Attention, NotifyKind, Notified};
+    use super::{attention, attention_keys, screen_for_attention, tray_class, Attention, NotifyKind, Notified};
     use crate::session_query::tab_class;
 
     const ERRORS: [Option<&str>; 2] = [None, Some("err-fp")];
