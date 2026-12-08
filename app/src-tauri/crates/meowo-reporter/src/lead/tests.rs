@@ -603,6 +603,20 @@ fn unrelated_legacy_invalid_gate_does_not_block_current_answer() {
     assert_eq!(task_of_gate_checked(cwd, "current"), Err("lead/gate_invalid".into()));
 }
 
+/// 做空审查 P3：对着还没发布的 C 草稿作答（面板、手机都先按 id 找任务），报未发布，不报「卡没了」。
+#[test]
+fn answering_an_unpublished_review_draft_reports_unpublished() {
+    let e = env();
+    let root = e.d.join("p");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let task = make(&root);
+    write_gate(&task, "c-draft", "C", "pending");
+    let cwd = root.to_str().unwrap();
+    assert!(read_gate(&task).is_none());
+    assert_eq!(task_of_gate_checked(cwd, "c-draft"), Err("lead/gate_unpublished".into()));
+    assert_eq!(task_of_gate_checked(cwd, "other"), Err("lead/gate_missing".into()));
+}
+
 #[test]
 fn snapshot_reads_task_only_inside_project() {
     let e = env();

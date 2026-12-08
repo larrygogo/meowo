@@ -379,3 +379,18 @@ fn worktree_wait_uses_main_checkout_and_rejects_ambiguous_explicit_task() {
     request["params"]["arguments"] = json!({"gateId":"main-gate"});
     assert!(server.request(request, &auth).unwrap().to_string().contains("from main"));
 }
+
+/// 做空审查 P1：未初始化任务里还没发布的 C 草稿，原生线程的等待器也看不到（与面板同一口径）。
+#[test]
+fn unpublished_review_draft_is_invisible_to_the_native_waiter() {
+    let temp = tempfile::tempdir().unwrap();
+    let task = temp.path().join(".lead/demo");
+    fs::create_dir_all(&task).unwrap();
+    fs::write(task.join("acceptance.json"), "[]").unwrap();
+    fs::write(task.join("gate.json"), serde_json::json!({"id":"c-draft","type":"C","status":"pending","review":{"revision":"b1","checks":[]}}).to_string()).unwrap();
+    assert!(gate_checked(&task).unwrap().is_none());
+    fs::write(task.join("gate.json"), serde_json::json!({"id":"q-1","type":"Q","status":"pending"}).to_string()).unwrap();
+    assert_eq!(gate_checked(&task).unwrap().unwrap().id, "q-1");
+    lead::publication::publish(&task, None).unwrap();
+    assert_eq!(gate_checked(&task).unwrap().unwrap().version.as_deref(), Some("publication-1"));
+}

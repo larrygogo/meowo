@@ -243,10 +243,15 @@ pub(super) fn publish_checked(
 ) -> Result<LeadGateDto, String> {
     let _migration = super::lock_gate(task)?;
     let _lock = lock(task)?;
-    // 没初始化就顺手初始化（与 initialize 同一份初始状态），失败时什么都不落盘，下次照样能重试。
+    // 没初始化就顺手初始化，和显式 initialize 一样先落盘：初始化可能刚从签收回执恢复出一个已接受的决定，
+    // 后面草稿校验失败也不能把它丢了，status 要能看到它、agent 要先消费它（2026-12-08 做空审查 P2）。
     let mut state = match load(task)? {
         Some(state) => state,
-        None => initial_state(task)?,
+        None => {
+            let state = initial_state(task)?;
+            save(task, &state)?;
+            state
+        }
     };
     let raw = read_bounded(&task.join("gate.json"))?.ok_or("lead/gate_missing")?;
     let mut gate = parse_gate(&raw).ok_or("lead/gate_invalid")?;

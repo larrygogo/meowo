@@ -113,11 +113,15 @@ fn read_small(path: &Path, limit: usize) -> Option<String> {
         .flatten()
 }
 
+/// 与面板、其他等待器同一个口径（`lead::read_gate_checked`）：未初始化任务里还没发布的 C 草稿不算卡，
+/// 不然 agent 写完草稿就 lead_wait，会绑到用户看不见的卡上空等（2026-12-08 做空审查 P1）。
 fn gate_checked(task: &Path) -> Result<Option<meowo_protocol::ipc::LeadGateDto>, String> {
-    if lead::publication::exists(task) { return lead::read_gate_checked(task); }
-    if !task.join("gate.json").exists() { return Ok(None); }
-    let raw = read_small(&task.join("gate.json"), MAX_FILE).ok_or("lead/gate_unreadable")?;
-    lead::parse_gate(raw.trim_start_matches('\u{feff}')).map(Some).ok_or("lead/gate_invalid".into())
+    if !lead::publication::exists(task) {
+        let path = task.join("gate.json");
+        if !path.exists() { return Ok(None); }
+        read_small(&path, MAX_FILE).ok_or("lead/gate_unreadable")?;
+    }
+    lead::read_gate_checked(task)
 }
 
 #[cfg(test)]

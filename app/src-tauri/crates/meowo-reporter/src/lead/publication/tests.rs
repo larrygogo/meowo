@@ -589,14 +589,16 @@ fn publish_initializes_on_demand_and_keeps_the_draft_id() {
     let items = json!([{"id":"P1","check":"done","passes":true},{"id":"leader","check":"approve","passes":false,"by":"leader"}]);
     fs::write(task.join("acceptance.json"), items.to_string()).unwrap();
     let mut gate = json!({"id":"c-draft","type":"C","title":"review","status":"pending"});
-    // 没有 review：不能发，也不留下发布记录。
     fs::write(task.join("gate.json"), gate.to_string()).unwrap();
-    assert_eq!(publish(task, None).unwrap_err(), "lead/review_reissue");
-    assert!(!exists(task));
-    gate["review"] = json!({"revision":"build-1","checks":review_checks_raw(&items.to_string()).unwrap()});
-    fs::write(task.join("gate.json"), gate.to_string()).unwrap();
+    // 发布前：草稿对读关卡的入口不可见，在它上面接受报未发布。
     assert!(super::super::read_gate_checked(task).unwrap().is_none());
     assert_eq!(super::super::answer_gate(task, "c-draft", &choice("accept")), Err("lead/gate_unpublished".into()));
+    // 没有 review：不能发；初始化照常落盘（与显式 initialize 一致），但没有挂出任何卡。
+    assert_eq!(publish(task, None).unwrap_err(), "lead/review_reissue");
+    assert!(exists(task));
+    assert!(read(task).unwrap().is_none());
+    gate["review"] = json!({"revision":"build-1","checks":review_checks_raw(&items.to_string()).unwrap()});
+    fs::write(task.join("gate.json"), gate.to_string()).unwrap();
     let published = publish(task, None).unwrap();
     assert_eq!((published.id.as_str(), published.version.as_deref()), ("c-draft", Some("publication-1")));
     let shown = super::super::read_gate_checked(task).unwrap().unwrap();
@@ -619,4 +621,23 @@ fn initialize_after_a_c_draft_does_not_retire_its_id() {
     assert!(read(task).unwrap().is_none());
     assert!(!contains_gate_id(task, "c-draft").unwrap());
     assert_eq!(publish(task, None).unwrap().id, "c-draft");
+}
+
+/// 做空审查 P2：作答写完回执就崩溃、又漏跑 initialize，直接 publish 也要先把已接受的决定落盘，
+/// status 能看到它、后面的新卡被 decision_unconsumed 拦住，不会把它丢了。
+#[test]
+fn publish_without_initialize_keeps_a_recovered_receipt_decision() {
+    let temp = tempfile::tempdir().unwrap();
+    let task = temp.path();
+    let items = json!([{"id":"leader","check":"approve","passes":false,"by":"leader"}]);
+    fs::write(task.join("acceptance.json"), items.to_string()).unwrap();
+    let gate = json!({"id":"c-old","type":"C","title":"review","status":"pending","review":{"revision":"b1","checks":review_checks_raw(&items.to_string()).unwrap()}});
+    fs::write(task.join("gate.json"), gate.to_string()).unwrap();
+    super::super::tests::seed_legacy_receipt(task, "c-old");
+    assert_eq!(publish(task, None).unwrap_err(), "lead/gate_invalid");
+    let kept = read(task).unwrap().unwrap();
+    assert_eq!((kept.id.as_str(), kept.status.as_str()), ("c-old", "answered"));
+    assert_eq!(kept.answer, Some(choice("accept")));
+    fs::write(task.join("gate.json"), json!({"id":"a-next","type":"A","status":"pending"}).to_string()).unwrap();
+    assert_eq!(publish(task, kept.version.as_deref()).unwrap_err(), "lead/decision_unconsumed");
 }
