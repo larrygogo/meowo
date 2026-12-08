@@ -29,6 +29,109 @@ function walk(node: unknown, path: string, out: [string, string][]) {
   else if (node && typeof node === "object") for (const [k, v] of Object.entries(node)) walk(v, path ? `${path}.${k}` : k, out);
 }
 const strings = (dict: unknown) => { const out: [string, string][] = []; walk(dict, "", out); return out; };
+
+/**
+ * 跳过从 i 开始的一段「非代码」：注释（含嵌套块注释）、字符串、原始字符串（r"…"、r#"…"#、br#"…"#）、
+ * 字符字面量（'{'、'\n'）。i 处不是这些就返回 null。生命周期 'a 不算字符字面量。
+ */
+function skipRustNonCode(src: string, i: number): number | null {
+  const c = src[i];
+  const next = src[i + 1];
+  if (c === "/" && next === "/") {
+    const end = src.indexOf("\n", i);
+    return end < 0 ? src.length : end;
+  }
+  if (c === "/" && next === "*") {
+    let depth = 1;
+    let k = i + 2;
+    while (k < src.length && depth > 0) {
+      if (src.startsWith("/*", k)) { depth++; k += 2; } else if (src.startsWith("*/", k)) { depth--; k += 2; } else k++;
+    }
+    return k;
+  }
+  // 原始字符串：r 或 br 后跟若干 # 再跟 "；r 前面不能是标识符字符（避免把 `for"` 之类误认）。
+  const raw = c === "r" || c === "b" ? /^b?r(#*)"/.exec(src.slice(i, i + 64)) : null;
+  if (raw && !/\w/.test(src[i - 1] ?? "")) {
+    const close = `"${raw[1]}`;
+    const end = src.indexOf(close, i + raw[0].length);
+    return end < 0 ? src.length : end + close.length;
+  }
+  if (c === '"') {
+    let k = i + 1;
+    while (k < src.length && src[k] !== '"') k += src[k] === "\\" ? 2 : 1;
+    return k + 1;
+  }
+  if (c === "'") {
+    if (next === "\\") {
+      const end = src.indexOf("'", i + 3);
+      return end < 0 ? src.length : end + 1;
+    }
+    if (src[i + 2] === "'") return i + 3;
+    return null; // 生命周期或标签
+  }
+  return null;
+}
+
+/** 从 #[cfg(test)] 之后的位置 k 找到它标注的那一项的结尾（不含）。 */
+function cfgTestItemEnd(src: string, k: number): number {
+  let depth = 0;
+  while (k < src.length) {
+    const skipped = skipRustNonCode(src, k);
+    if (skipped !== null) { k = skipped; continue; }
+    const c = src[k];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") {
+      if (depth === 0) return k; // 碰到外层的右括号：项已经结束（如结构体最后一个字段），不吞外层
+      depth--;
+      if (c === "}" && depth === 0) {
+        // `mod x { … }`、`fn f() { … }`、`impl … { … }` 到此结束；`const C: S = S { … };` 把分号也带上。
+        const after = /^\s*;/.exec(src.slice(k + 1));
+        return k + 1 + (after ? after[0].length : 0);
+      }
+    } else if (c === ";" && depth === 0) return k + 1; // `mod x;`、`use …;`、`const …;`
+    k++;
+  }
+  return src.length;
+}
+
+/**
+ * 去掉 Rust 源码里所有 #[cfg(test)] 标注的项，只留生产代码。被去掉的字符换成空格、换行保留，所以行号与源文件一致。
+ *
+ * 做法：逐字符扫，跳过注释、字符串、原始字符串和字符字面量；在代码里遇到 #[cfg(test)] 时，从属性往后按
+ * ( [ { 配对找项的结尾：先在顶层遇到 `;` 就到分号为止（`mod x;`、`use …;`），先进入 `{` 就到配对的 `}` 为止
+ * （`mod x { … }`、`fn`、`impl`）。属性和项之间夹的其他属性、注释一并去掉。文件级 #![cfg(test)] 整份去掉。
+ *
+ * 局限（够守卫用，不是完整的 Rust 解析器）：
+ * - 只认字面的 #[cfg(test)]；#[cfg(all(test, …))]、#[cfg_attr(test, …)] 不算。
+ * - 尖括号不计深度；标在语句上的 `let x = if a { … } else { … };` 会在第一个 `}` 处结束。
+ * - 标在结构体字段 / match 分支上时，会一直吞到下一个分号或外层右括号。
+ * - 字符字面量只认 'x' 和 '\…' 两种写法；宏里自造的奇怪记号不认。
+ */
+function stripCfgTest(src: string): string {
+  if (/^\s*#!\[\s*cfg\s*\(\s*test\s*\)\s*\]/m.test(src)) return src.replace(/[^\n]/g, " ");
+  const attr = /#\[\s*cfg\s*\(\s*test\s*\)\s*\]/y;
+  const ranges: [number, number][] = [];
+  let i = 0;
+  while (i < src.length) {
+    const skipped = skipRustNonCode(src, i);
+    if (skipped !== null) { i = skipped; continue; }
+    attr.lastIndex = i;
+    if (src[i] === "#" && attr.test(src)) {
+      const end = cfgTestItemEnd(src, attr.lastIndex);
+      ranges.push([i, end]);
+      i = end;
+      continue;
+    }
+    i++;
+  }
+  let out = "";
+  let last = 0;
+  for (const [start, end] of ranges) {
+    out += src.slice(last, start) + src.slice(start, end).replace(/[^\n]/g, " ");
+    last = end;
+  }
+  return out + src.slice(last);
+}
 const words = (lang: "zh" | "en") => Object.values(vocab[lang]).flatMap((group) => Object.values(group));
 
 /** 字典里与词表同字、但说的不是会话 / 请求 / 送达状态的整条字面量（行内容片段 → 理由）。 */
@@ -195,8 +298,8 @@ describe("状态词表", () => {
     const offences: string[] = [];
     for (const file of files) {
       const name = relative(root, file).replace(/\\/g, "/");
-      // 测试模块里的断言与样本不是下发给界面的正文。
-      const production = read(file).split(/\n\s*#\[cfg\(test\)\]/)[0];
+      // 测试模块里的断言与样本不是下发给界面的正文；测试模块后面的生产代码照样要扫。
+      const production = stripCfgTest(read(file));
       production.split("\n").forEach((line, index) => {
         const code = line.trim();
         if (code.startsWith("//")) return;
@@ -227,7 +330,7 @@ describe("状态词表", () => {
     const offences: string[] = [];
     for (const file of files) {
       const name = relative(root, file).split("\\").join("/");
-      const production = read(file).split(/\n\s*#\[cfg\(test\)\]/)[0];
+      const production = stripCfgTest(read(file));
       production.split("\n").forEach((line, index) => {
         const code = line.trim();
         if (code.startsWith("//")) return;
@@ -249,6 +352,78 @@ describe("状态词表", () => {
       expect(settings, key).not.toMatch(new RegExp(`"${key.replace(/\./g, "\\.")}"\\)\\s*=>\\s*"`));
       expect(settings, key).toMatch(new RegExp(`"${key.replace(/\./g, "\\.")}" => \\("(session|request)", "\\w+"\\)`));
     }
+  });
+});
+
+describe("stripCfgTest：后端扫描前剔除测试代码", () => {
+  const lines = (src: string) => stripCfgTest(src).split("\n").map((line) => line.trim());
+
+  it("中间的测试模块去掉，后面的生产代码保留，行号不变", () => {
+    const src = [
+      'fn a() { let _ = "生产一"; }',
+      "#[cfg(test)]",
+      "mod tests {",
+      "    #[test]",
+      '    fn t() { assert_eq!(x(), "测试"); }',
+      "}",
+      'fn b() -> &\'static str { "生产二" }',
+    ].join("\n");
+    expect(lines(src)).toEqual([
+      'fn a() { let _ = "生产一"; }', "", "", "", "", "", 'fn b() -> &\'static str { "生产二" }',
+    ]);
+  });
+
+  it("字符串、原始字符串、字符字面量和注释里的花括号不计数", () => {
+    const src = [
+      "#[cfg(test)]",
+      "mod tests {",
+      '    const A: &str = "}}}";',
+      '    const B: &str = r#"{ "}" }"#;',
+      "    const C: char = '}';",
+      "    // }",
+      "    /* } /* } */ } */",
+      "    fn f<'a>(s: &'a str) -> &'a str { s }",
+      "}",
+      'const KEEP: &str = "保留";',
+    ].join("\n");
+    const out = lines(src);
+    expect(out.slice(0, 9).every((line) => line === "")).toBe(true);
+    expect(out[9]).toBe('const KEEP: &str = "保留";');
+  });
+
+  it("#[cfg(test)] mod x; 与单个 use / fn / const 只去掉那一项", () => {
+    const src = [
+      "#[cfg(test)]",
+      "mod account_tests;",
+      "#[cfg(test)] use std::collections::HashMap;",
+      "#[cfg(test)]",
+      "#[allow(dead_code)]",
+      "const SAMPLE: [u8; 2] = [1, 2];",
+      "#[cfg(test)]",
+      'fn helper() -> String { "样本".into() }',
+      'pub fn real() -> &\'static str { "生产" }',
+    ].join("\n");
+    expect(lines(src)).toEqual(["", "", "", "", "", "", "", "", 'pub fn real() -> &\'static str { "生产" }']);
+  });
+
+  it("嵌套模块整块去掉，外层模块里测试模块之后的代码保留", () => {
+    const src = [
+      "mod outer {",
+      "    #[cfg(test)]",
+      "    mod tests {",
+      "        mod inner { fn g() { if true { } } }",
+      "    }",
+      '    pub fn after() -> &\'static str { "外层生产" }',
+      "}",
+    ].join("\n");
+    expect(lines(src)).toEqual([
+      "mod outer {", "", "", "", "", 'pub fn after() -> &\'static str { "外层生产" }', "}",
+    ]);
+  });
+
+  it("字符串里写着 #[cfg(test)] 不算属性", () => {
+    const src = 'const DOC: &str = "#[cfg(test)] mod x { }";\nfn keep() {}';
+    expect(stripCfgTest(src)).toBe(src);
   });
 });
 
