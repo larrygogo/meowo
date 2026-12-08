@@ -402,6 +402,9 @@ fn close_agent_pane(
     if let Ok(mut map) = cursor_positions().lock() {
         map.remove(&id);
     }
+    if let Ok(mut map) = ref_bases().lock() {
+        map.remove(&id);
+    }
     crate::browser_permission::forget(app, id);
     if let Ok(webview) = browser_pane::webview(app, id) {
         webview.close().map_err(|e| e.to_string())?;
@@ -745,7 +748,8 @@ fn run(
                     send_input(app, id, calls, generation)?;
                     settle(app, id, generation, format!("已按下 {key}"))
                 }
-                None => act(app, id, &format!("H.press({})", js_str(&key)), generation),
+                None => act(app, id, &format!("H.press({})", js_str(&key)), generation)
+                    .map(|text| format!("{SCRIPTED_INPUT}{text}")),
             }
         }
         "browser_scroll" => {
@@ -889,14 +893,17 @@ fn settle(
     Ok(format!("{note}\n\n{}", snapshot(app, id)?))
 }
 
-/// 拿不到真实输入的平台（macOS 的 WKWebView 没有 DevTools 协议）用脚本合成事件，告诉 agent 一声：
-/// 只认真人操作的网站可能不响应，那时请用户在面板里自己点。
+/// 拿不到真实输入时（macOS 的 WKWebView 没有 DevTools 协议；认不出的按键）用脚本合成事件，告诉
+/// agent 一声：只认真人操作的网站可能不响应，那时请用户在面板里自己点。
 const SCRIPTED_INPUT: &str =
-    "（本平台用脚本模拟点击和输入；网站只认真人操作时可能没反应，可请用户在面板里自己操作）\n";
+    "（这一步用脚本模拟；网站只认真人操作时可能没反应，可请用户在面板里自己操作）\n";
 
 /// 真实输入：经 WebView2 的 DevTools 协议（Input 域）发出，和真人操作走同一条输入管线，网页
 /// 收到的事件 isTrusted 为 true（脚本合成的不是，很多登录、支付、富文本编辑器不认）。人工输入锁
-/// （EnableWindow）挡的是系统键鼠消息，挡不住这条路。每一步发出前都再确认一次控制权。
+/// （EnableWindow）挡的是系统键鼠消息，挡不住这条路。
+///
+/// 控制权只在整组发出前确认一次：一组是一次完整的按下＋松开，中途停下会让页面停在「按住」
+/// 状态（做空审查）。用户接管只会晚生效这一下点击或按键。
 fn send_input(
     app: &tauri::AppHandle,
     id: u32,
@@ -904,9 +911,8 @@ fn send_input(
     generation: u64,
 ) -> Result<(), String> {
     let webview = browser_pane::webview(app, id)?;
-    let panes = app.state::<BrowserPanes>();
-    let check = || ensure_agent_control(&panes, id, generation);
-    crate::browser_emulation::run_calls(&webview, calls, &check)
+    ensure_agent_control(&app.state::<BrowserPanes>(), id, generation)?;
+    crate::browser_emulation::run_calls(&webview, calls, &|| Ok(()))
 }
 
 fn mouse_event(kind: &str, x: f64, y: f64) -> (&'static str, Value) {
@@ -969,7 +975,10 @@ fn trusted_type(
     generation: u64,
 ) -> Result<String, String> {
     ensure_agent_control(&app.state::<BrowserPanes>(), id, generation)?;
-    eval(app, id, &format!("H.focusField({})", js_str(r)))?;
+    let before = eval(app, id, &format!("H.focusField({})", js_str(r)))?
+        .get("value")
+        .cloned()
+        .unwrap_or(Value::Null);
     let mut calls = vec![
         key_event("rawKeyDown", "a", "KeyA", 65, None, 2, &["selectAll"]),
         key_event("keyUp", "a", "KeyA", 65, None, 2, &[]),
@@ -981,11 +990,13 @@ fn trusted_type(
     }
     send_input(app, id, calls, generation)?;
     let value = eval(app, id, &format!("H.fieldValue({})", js_str(r)))?;
+    // 网页可能按 maxlength 截断、按掩码排版（「123-4567」），这些是真人输入也会得到的结果：
+    // 值变了就算落进去，不退回脚本（脚本会绕过 maxlength 写出真人输入不出来的值，做空审查实测）。
     let landed = value.as_str().is_some_and(|v| {
         if text.is_empty() {
             v.is_empty()
         } else {
-            v.contains(text)
+            v.contains(text) || Some(v) != before.as_str()
         }
     });
     if !landed {
@@ -1120,9 +1131,16 @@ fn key_events(spec: &str) -> Option<Vec<(&'static str, Value)>> {
 }
 
 fn snapshot(app: &tauri::AppHandle, id: u32) -> Result<String, String> {
-    let page = match eval(app, id, &format!("({}H.snapshot())", presence(app, id)))? {
-        Value::String(s) => s,
-        other => other.to_string(),
+    let result = eval(app, id, &format!("({}H.snapshot())", presence(app, id)))?;
+    if let Some(next) = result.get("next").and_then(Value::as_u64) {
+        if let Ok(mut map) = ref_bases().lock() {
+            let base = map.entry(id).or_insert(1);
+            *base = (*base).max(next);
+        }
+    }
+    let page = match result.get("text") {
+        Some(Value::String(s)) => s.clone(),
+        _ => result.to_string(),
     };
     let (waiting, blocked, emulation) = app
         .state::<BrowserPanes>()
@@ -1210,12 +1228,24 @@ fn wait_loaded(app: &tauri::AppHandle, id: u32, generation: u64) -> Result<(), S
     Ok(())
 }
 
+/// 每个页签下一份新文档的元素编号从哪开始。页面跳转后编号接着往后编，不从 e1 重来：agent 手里
+/// 上一页的编号在新页面上一律「找不到」，不会静默点到新页面上同号的另一个元素（做空审查）。
+fn ref_bases() -> &'static Mutex<std::collections::HashMap<u32, u64>> {
+    static MAP: OnceLock<Mutex<std::collections::HashMap<u32, u64>>> = OnceLock::new();
+    MAP.get_or_init(Default::default)
+}
+
 /// 在页面里执行一段表达式，取回它的 JSON 值。辅助脚本每次都带上（页面跳转后就没了），
 /// 异常在页面里自己接住转成 `{error}`——Windows 上 eval_with_callback 会吞掉异常。
 fn eval(app: &tauri::AppHandle, id: u32, expr: &str) -> Result<Value, String> {
     let webview = browser_pane::webview(app, id)?;
+    let base = ref_bases()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).copied())
+        .unwrap_or(1);
     let script = format!(
-        "(() => {{ try {{ {HELPER}; const H = window.__meowoAgent; return JSON.stringify({{ ok: true, value: ({expr}) }}); }} catch (e) {{ return JSON.stringify({{ ok: false, error: String(e && e.message || e) }}); }} }})()"
+        "(() => {{ try {{ const REF_BASE = {base}; {HELPER}; const H = window.__meowoAgent; return JSON.stringify({{ ok: true, value: ({expr}) }}); }} catch (e) {{ return JSON.stringify({{ ok: false, error: String(e && e.message || e) }}); }} }})()"
     );
     let (tx, rx) = mpsc::channel::<String>();
     let tx = Arc::new(Mutex::new(Some(tx)));
@@ -1637,7 +1667,7 @@ pub(crate) fn sync_mcp_files() {
 /// 页面里的辅助对象。每次 eval 都带上，已有就跳过。
 const HELPER: &str = r##"
 if (!window.__meowoAgent) window.__meowoAgent = (() => {
-  let next = 1;
+  let next = REF_BASE;
   // 元素编号只记在这段脚本的闭包里，不写进网页 DOM：网页看不到也改不了，不会触发它的
   // MutationObserver，iframe 和 shadow DOM 里的元素也能编号。同一个元素多次快照编号不变。
   const refs = new Map();
@@ -1734,17 +1764,23 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
       if (el.matches(INTERACTIVE) && visible(el)) { push(describe(el)); return; }
       if (tag === 'IFRAME' || tag === 'FRAME') { frame(el, depth); return; }
       if (tag === 'SLOT') { for (const child of el.assignedNodes({ flatten: true })) walk(child, depth + 1); return; }
+      // 自定义元素没有开放的 shadow root、也没有子节点，却画出了东西：多半是封闭（closed）的
+      // shadow DOM，里面的元素脚本拿不到。标出来，agent 才知道要换办法（让用户点、或按坐标截图看）。
+      if (tag.includes('-') && !el.shadowRoot && !el.firstChild && visible(el)) { push('[封闭组件 ' + el.tagName.toLowerCase() + '，里面的元素拿不到编号]'); return; }
       for (const child of (el.shadowRoot || el).childNodes) walk(child, depth + 1);
     };
     walk(document.body || document.documentElement, 0);
     const head = '页面：' + document.title + '\n网址：' + location.href + '\n';
-    return head + '\n' + lines.join('\n') + (size >= LIMIT ? '\n…（内容太长，后面省略了；可以先滚动或用 browser_evaluate 读取具体部分）' : '');
+    const text = head + '\n' + lines.join('\n') + (size >= LIMIT ? '\n…（内容太长，后面省略了；可以先滚动或用 browser_evaluate 读取具体部分）' : '');
+    return { text, next };
   };
   // 滚到元素、量落点：和 agent 鼠标同一个位置（宽元素取靠左 40px 处，不在一整行的正中间点）。
   // x/y 是顶层视口坐标（iframe 里的元素加上每层 iframe 内容区的偏移），真实输入和鼠标都用它；
   // local 是元素所在文档里的坐标，合成事件用它。
   const center = (el) => {
-    el.scrollIntoView({ block: 'center', inline: 'center' });
+    // 网页开了平滑滚动（scroll-behavior: smooth，Bootstrap 5 默认开）时，滚动要近一秒才到位，
+    // 这时量的是半路上的位置，真实点击会点空（做空审查实测）。强制瞬间滚到位。
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     const r = el.getBoundingClientRect();
     const lx = Math.round(r.left + Math.min(r.width / 2, 40));
     const ly = Math.round(r.top + r.height / 2);
@@ -1783,9 +1819,9 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
     host.setAttribute('style', 'all: initial; position: fixed; inset: 0 auto auto 0; width: 0; height: 0; z-index: 2147483647; pointer-events: none;');
     cursorRoot = host.attachShadow({ mode: 'closed' });
     cursorRoot.innerHTML = '<style>'
-      + '.g{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity .3s;box-shadow:inset 0 0 0 1.5px ' + ACCENT + 'b8,inset 0 0 26px 3px ' + ACCENT + '42}'
+      + '.g{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity .3s;box-shadow:inset 0 0 0 2px ' + ACCENT + 'd9,inset 0 0 28px 4px ' + ACCENT + '59}'
       + '.g.on{opacity:1;animation:b 2.4s ease-in-out infinite}'
-      + '@keyframes b{50%{opacity:.6}}'
+      + '@keyframes b{50%{opacity:.78}}'
       + '.c{position:fixed;left:0;top:0;transform:translate(-100px,-100px);transition:transform ' + CURSOR_MOVE_MS + 'ms cubic-bezier(.22,.9,.3,1),opacity .25s;opacity:0;will-change:transform;}'
       + '.c.on{opacity:1}'
       + '.c svg{display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,.35))}'
@@ -1795,7 +1831,8 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
       + '@media (prefers-reduced-motion: reduce){.g.on{animation:none}.c{transition:opacity .25s}}'
       + '</style><div class="g"></div><div class="c"><svg width="22" height="24" viewBox="0 0 22 24"><path d="M2 2l7.5 19 2.6-7.4L19.5 11z" fill="' + ACCENT + '" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="tag"></span></div>';
     cursorRoot.querySelector('.tag').textContent = agentName;
-    (document.body || document.documentElement).appendChild(host);
+    // 挂在 <html> 而不是 <body>：body 带 transform 时 fixed 会相对 body 定位、跟着页面滚走。
+    document.documentElement.appendChild(host);
     return { host, root: cursorRoot, fresh: true };
   };
   // agent 开始操作：亮起光晕，鼠标标签写上是谁在操作。
@@ -1847,6 +1884,7 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
   const aim = (ref) => {
     const el = find(ref);
     const at = center(el);
+    if (at.x < 0 || at.y < 0 || at.x > innerWidth || at.y > innerHeight) throw new Error(ref + ' 滚动后仍不在可见区域里（可能被固定高度的容器裁掉了），点不到');
     ripple(at.x, at.y);
     return { x: at.x, y: at.y, desc: describe(el), covered: coveredBy(el, at) };
   };
@@ -1857,7 +1895,7 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
     if (!(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) throw new Error(ref + ' 不是输入框');
     el.focus();
     const active = (el.getRootNode().activeElement || el.ownerDocument.activeElement);
-    return { focused: active === el, form: !!el.form };
+    return { focused: active === el, form: !!el.form, value: fieldValue(ref) };
   };
   const click = (ref) => {
     const el = find(ref);

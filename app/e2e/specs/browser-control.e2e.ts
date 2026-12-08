@@ -93,6 +93,15 @@ describeNative("面板浏览器：Agent 控制与人工接管", () => {
         </body></html>`);
         return;
       }
+      // 平滑滚动的长页（Bootstrap 5 默认开 scroll-behavior: smooth）：按钮在 9000px 处；带 maxlength 的框。
+      if (request.url === "/smooth") {
+        response.end(`<!doctype html><html><head><style>:root{scroll-behavior:smooth}</style></head><body style="margin:0">
+          <input id="pin" aria-label="Pin code" maxlength="4">
+          <div style="height:9000px"></div>
+          <button id="deep" onclick="(window.__deep=window.__deep||[]).push(event.isTrusted)">Deep button</button>
+        </body></html>`);
+        return;
+      }
       if (request.url === "/trusted-frame") {
         response.end(`<!doctype html><html><body style="margin:0;padding:30px">
           <button onclick="(parent.__f=parent.__f||[]).push(event.isTrusted)">Inner frame button</button>
@@ -247,6 +256,24 @@ describeNative("面板浏览器：Agent 控制与人工接管", () => {
     await invoke("browser_pane_set_agent_paused", { id: paneId, paused: true });
     await invoke("browser_pane_action", { id: paneId, action: "zoom_reset" });
     await invoke("browser_pane_set_agent_paused", { id: paneId, paused: false });
+
+    // 平滑滚动页：第一次点视口外的按钮就要点中（不能半路量坐标点空）；maxlength 框按网页规则截断，
+    // 不退回脚本写出超长值。
+    const smooth = await agent("browser_navigate", { url: `${origin}smooth` });
+    await agent("browser_click", { ref: refOf(smooth.text, "Deep button") });
+    expect(await agentEvaluate<boolean[]>("window.__deep || []")).toEqual([true]);
+    const pin = await agent("browser_type", { ref: refOf(smooth.text, "Pin code"), text: "123456" });
+    expect(pin.text).not.toContain("脚本");
+    expect(await agentEvaluate<string>("JSON.stringify(document.querySelector('#pin').value)")).toBe("1234");
+
+    // 跳转后编号接着往后编：上一页的编号在新页面上报「找不到」，不会点到新页面的同号元素。
+    const stale = refOf(smooth.text, "Deep button");
+    await agent("browser_navigate", { url: `${origin}trusted` });
+    const staleClick = await browser.execute(async (ref) => {
+      const api = (window as unknown as { __TAURI__: { core: { invoke: Invoke } } }).__TAURI__.core.invoke;
+      return api("browser_agent_e2e", { sessionId: 1, tool: "browser_click", args: { ref } }).then(() => "ok", (error) => String(error));
+    }, stale);
+    expect(staleClick).toContain("找不到元素");
 
     // 设备模拟把页面缩进面板时，真实点击照样落在元素上。
     await agent("browser_emulate", { device: "desktop" });
