@@ -123,10 +123,10 @@ bun run tauri build   # 打安装包，产物在 app/src-tauri/target/release/bu
 
 ```bash
 cd app && bunx tsc --noEmit && bun run test
-cd app/src-tauri && cargo clippy --workspace --all-targets -- -D warnings && cargo test
+cd app/src-tauri && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
-代码结构：前端在 `app/src/`（React + TypeScript），Rust workspace 在 `app/src-tauri/`，下面有 `meowo-protocol`（跨进程契约）、`meowo-store`（SQLite）、`meowo-agent`（各家 Agent 的适配）、`meowo-reporter`（hook 上报）四个 crate；官网在 `site/`。README 的演示图由 `cd app && bun run demo:webp` 生成。
+代码结构：前端在 `app/src/`（React + TypeScript），Rust workspace 在 `app/src-tauri/`，下面有 `meowo-protocol`（跨进程契约）、`meowo-store`（SQLite）、`meowo-agent`（各家 Agent 的适配）、`meowo-reporter`（hook 上报）、`meowo-git`（git 与 PR）、`meowo-pty`（托管终端）六个 crate；官网在 `site/`。README 的演示图由 `cd app && bun run demo:webp` 生成。
 
 ## 为什么叫 Meowo？
 

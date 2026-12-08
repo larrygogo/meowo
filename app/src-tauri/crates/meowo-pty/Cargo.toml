@@ -1,0 +1,36 @@
+[package]
+name = "meowo-pty"
+version = "0.1.0"
+edition = "2021"
+
+# 托管终端：PTY broker（含审批）、屏幕状态检测、进程表、子进程环境清理。宿主经 pty::PtyHost 提供
+# Lead、浏览器面板、对话窗、对话工具等宿主能力，并以 `pub(crate) use meowo_pty::…` 重新导出。
+[dependencies]
+meowo-agent = { path = "../meowo-agent" }
+meowo-protocol = { path = "../meowo-protocol" }
+meowo-reporter = { path = "../meowo-reporter" }
+meowo-store = { path = "../meowo-store" }
+# unstable：审批召唤对话窗用 AppHandle::get_window（宿主同样开着，不改变发行版特性集）。
+tauri = { workspace = true, features = ["unstable"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# 以下与宿主同版本：pty / detect 从宿主带下来的既有用途。
+base64 = "0.22"
+portable-pty = "0.9.0"
+getrandom = "0.3"
+vt100 = "0.16.2"
+regex = "1"
+
+[features]
+# 测试沙箱：db_path 落临时目录、开放测试用的 broker 入口、未注册 PtyHost 时回退空实现。cfg(test) 只在
+# 本 crate 自己跑测试时生效，宿主跑单测时本 crate 按普通依赖编译，所以宿主在 [dev-dependencies] 里
+# 打开它；resolver 2 下 dev-dependencies 的特性不并进 cargo build，发行版不含这些代码。
+test-support = []
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# proc.rs 的 Toolhelp 进程快照与按 pid 结束进程（与宿主 windows-sys 同版本）。
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Threading",
+] }

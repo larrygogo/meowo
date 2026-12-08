@@ -10,7 +10,7 @@ pub(super) struct PendingApproval {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RuntimeResponseOutcome {
+pub enum RuntimeResponseOutcome {
     Delivered,
     ReceiptReplay,
 }
@@ -114,7 +114,7 @@ pub(super) const REMOTE_CONSUMER_TTL_MS: i64 = 60_000;
 
 /// 远端消费者的 id 前缀。由 remote.rs 的桥接臂在**服务端**强制添加：桌面端无法
 /// 伪造远端身份，远端也无法冒充桌面租约。
-pub(crate) const REMOTE_CONSUMER_PREFIX: &str = "remote:";
+pub const REMOTE_CONSUMER_PREFIX: &str = "remote:";
 
 /// 审批消费者租约：哪条会话 + 最近一次注册/续约时刻。
 pub(super) struct ConsumerLease {
@@ -468,7 +468,7 @@ impl PtyBroker {
     /// 这是「agent 真的在等你批」的**实时**事实源：`PermissionRequest` hook 阻塞期间请求挂在
     /// 这儿，hook 一返回（放行 / 拒绝 / 交还终端）就没了。DB 里的 `pending_review` 则要等到
     /// 下一个 hook 事件（PostToolUse/Stop）才清——被放行的工具跑多久，那个标记就滞留多久。
-    pub(crate) fn approval_session_ids(&self) -> HashSet<i64> {
+    pub fn approval_session_ids(&self) -> HashSet<i64> {
         self.attach
             .approvals
             .lock()
@@ -481,7 +481,7 @@ impl PtyBroker {
             .unwrap_or_default()
     }
 
-    pub(crate) fn pending_approval(&self, session_id: i64) -> Option<ApprovalRequest> {
+    pub fn pending_approval(&self, session_id: i64) -> Option<ApprovalRequest> {
         self.attach
             .approvals
             .lock()
@@ -499,14 +499,14 @@ impl PtyBroker {
     /// 此刻挂着同步题面(AskUserQuestion)的会话(批量版,供远程徽标扫描)。
     /// 与 [`Self::interactive_question`] 同一 TTL 口径（共用 pruned_interactive_questions，
     /// 挂起代答中的题面不过期）:过期条目就地清掉,不点亮徽标。
-    pub(crate) fn interactive_question_session_ids(&self) -> HashSet<i64> {
+    pub fn interactive_question_session_ids(&self) -> HashSet<i64> {
         self.pruned_interactive_questions()
             .map(|questions| questions.keys().copied().collect())
             .unwrap_or_default()
     }
 
     #[cfg(test)]
-    pub(crate) fn resolve_approval(
+    pub fn resolve_approval(
         &self,
         session_id: i64,
         request_id: &str,
@@ -530,7 +530,7 @@ impl PtyBroker {
             .map_err(|_| "审批请求已结束".into())
     }
 
-    pub(crate) fn resolve_approval_choice(
+    pub fn resolve_approval_choice(
         &self,
         session_id: i64,
         request_id: &str,
@@ -555,7 +555,7 @@ impl PtyBroker {
     /// 超过 [`INTERACTIVE_QUESTION_TTL_MS`] 的条目视为过期并顺手清掉：题面卡的去留最终由
     /// 前端的收卡信号决定（作答/取消后 transcript 增长或回合结束），后端无从得知用户
     /// 何时答完，只能靠 TTL 兜底——与前端的 180s 兜底同一量级，早于它过期即可。
-    pub(crate) fn interactive_question(&self, session_id: i64) -> Option<ApprovalRequest> {
+    pub fn interactive_question(&self, session_id: i64) -> Option<ApprovalRequest> {
         self.pruned_interactive_questions()?
             .get(&session_id)
             .map(|(request, _)| request.clone())
@@ -590,7 +590,7 @@ impl PtyBroker {
     /// 题面的 GUI 出口：answerable = broker 此刻仍持有该请求（挂起中，可 resolve 代答）。
     /// 挂起结算/超时后 approvals 出表，下一拍轮询这里自然翻 false，前端卡片随之降级为
     /// 纯展示——不需要额外的 cleared 事件。
-    pub(crate) fn interactive_question_dto(
+    pub fn interactive_question_dto(
         &self,
         session_id: i64,
     ) -> Option<meowo_protocol::ipc::PendingApprovalDto> {
@@ -605,7 +605,7 @@ impl PtyBroker {
         Some(dto)
     }
 
-    pub(crate) fn runtime_question(
+    pub fn runtime_question(
         &self,
         session_id: i64,
     ) -> Option<meowo_protocol::runtime_request::RuntimeRequestDto> {
@@ -631,7 +631,7 @@ impl PtyBroker {
         )
     }
 
-    pub(crate) fn runtime_approval(
+    pub fn runtime_approval(
         &self,
         session_id: i64,
     ) -> Option<meowo_protocol::runtime_request::RuntimeRequestDto> {
@@ -645,7 +645,7 @@ impl PtyBroker {
     }
 
     /// 一次查询同时给出审批与提问；两者拥有独立终态，不能共用一个可选字段互相覆盖。
-    pub(crate) fn runtime_requests(
+    pub fn runtime_requests(
         &self,
         session_id: i64,
     ) -> Vec<meowo_protocol::runtime_request::RuntimeRequestDto> {
@@ -720,7 +720,7 @@ impl PtyBroker {
     /// 不经 reporter 长连接的审批来源（ACP 的 `session/request_permission`，见 acp/session.rs）：
     /// 与 [`Self::handle_approval`] 的普通审批段同一套登记、召唤窗口、事件与收尾，只是在调用方
     /// 线程里等决定，不需要 TcpStream。等不到（窗口起不来、超时）返回 `Pass`，由调用方决定怎么回 agent。
-    pub(crate) fn hold_external_approval(
+    pub fn hold_external_approval(
         &self,
         request: &ApprovalRequest,
         timeout: std::time::Duration,
@@ -791,7 +791,7 @@ impl PtyBroker {
     }
 
     /// 撤回一条还没答的外部审批（ACP 回合被取消、进程退出）：卡片随之消失。
-    pub(crate) fn cancel_external_approval(&self, request_id: &str) {
+    pub fn cancel_external_approval(&self, request_id: &str) {
         let removed = self
             .attach
             .approvals
@@ -806,7 +806,7 @@ impl PtyBroker {
 
     /// 仅在没有其他 broker 请求时做会话级兜底清理。锁覆盖检查与写入；新请求一旦先入表，
     /// 这次清理就跳过，后入表的请求则由 [`Self::insert_pending_approval`] 重申自己的标记。
-    pub(crate) fn clear_pending_review_if_no_requests(&self, db_path: &std::path::Path, session_id: i64) {
+    pub fn clear_pending_review_if_no_requests(&self, db_path: &std::path::Path, session_id: i64) {
         let Ok(approvals) = self.attach.approvals.lock() else {
             return;
         };
@@ -863,7 +863,7 @@ impl PtyBroker {
             });
     }
 
-    pub(crate) fn respond_runtime_request(
+    pub fn respond_runtime_request(
         &self,
         session_id: i64,
         request_id: &str,
@@ -948,7 +948,7 @@ impl PtyBroker {
     }
 
     /// 用户已处理完该题面（前端收卡时调用）：撤下表，避免轮询把答过的题重新弹出来。
-    pub(crate) fn clear_interactive_question(&self, session_id: i64) {
+    pub fn clear_interactive_question(&self, session_id: i64) {
         if let Ok(mut questions) = self.attach.interactive_questions.lock() {
             questions.remove(&session_id);
         }
@@ -964,7 +964,7 @@ impl PtyBroker {
     /// 与「删除」在同一临界区里判定。残留窗口：handle_approval 先入题面表、隔一次建通道再入
     /// approvals，收卡恰好落在这两步之间仍会被当成未持有——微秒级，且前端没见过这张卡就不会
     /// 来收它，接受。
-    pub(crate) fn dismiss_settled_interactive_question(&self, session_id: i64) -> bool {
+    pub fn dismiss_settled_interactive_question(&self, session_id: i64) -> bool {
         let Ok(approvals) = self.attach.approvals.lock() else {
             return false;
         };
@@ -984,7 +984,7 @@ impl PtyBroker {
     /// 会话后注册、切走时注销，语义正是「有个视图正显示这条会话」——通知抑制复用它当
     /// 「用户正在看」的信号，不必再造一套上报。手机端新鲜租约同样算「在看」（人在
     /// 手机上看着，桌面 toast 不必弹）；过期远端租约不算。
-    pub(crate) fn viewed_session_ids(&self) -> HashSet<i64> {
+    pub fn viewed_session_ids(&self) -> HashSet<i64> {
         let now = crate::now_ms();
         self.attach
             .approval_consumers
@@ -1048,7 +1048,7 @@ impl PtyBroker {
     }
 
     /// 注册即续约：同 id 重复注册刷新 seen_ms（远端 20s 心跳走的就是这条）。
-    pub(crate) fn register_approval_consumer(
+    pub fn register_approval_consumer(
         &self,
         session_id: i64,
         consumer_id: String,
@@ -1078,7 +1078,7 @@ impl PtyBroker {
     /// 新鲜租约与桌面窗生命周期无关，不许被关窗连坐（过期远端租约顺手清掉）。
     /// 随后仅把「无任何新鲜消费者」会话的挂起审批交还 TUI——手机端正看着的会话
     /// 继续可领取。
-    pub(crate) fn release_desktop_consumers(&self) {
+    pub fn release_desktop_consumers(&self) {
         let now = crate::now_ms();
         if let Ok(mut consumers) = self.attach.approval_consumers.lock() {
             consumers.retain(|id, lease| {
@@ -1111,7 +1111,7 @@ impl PtyBroker {
         }
     }
 
-    pub(crate) fn unregister_approval_consumer(&self, consumer_id: &str) {
+    pub fn unregister_approval_consumer(&self, consumer_id: &str) {
         let now = crate::now_ms();
         let session_id = self
             .attach

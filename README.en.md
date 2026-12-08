@@ -123,10 +123,10 @@ Tests and checks:
 
 ```bash
 cd app && bunx tsc --noEmit && bun run test
-cd app/src-tauri && cargo clippy --workspace --all-targets -- -D warnings && cargo test
+cd app/src-tauri && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
-Layout: the front end is in `app/src/` (React + TypeScript); the Rust workspace is in `app/src-tauri/` with four crates: `meowo-protocol` (cross-process contracts), `meowo-store` (SQLite), `meowo-agent` (per-agent adapters) and `meowo-reporter` (hook reporter). The website is in `site/`. The README images are generated with `cd app && bun run demo:webp`.
+Layout: the front end is in `app/src/` (React + TypeScript); the Rust workspace is in `app/src-tauri/` with six crates: `meowo-protocol` (cross-process contracts), `meowo-store` (SQLite), `meowo-agent` (per-agent adapters), `meowo-reporter` (hook reporter), `meowo-git` (git and pull requests) and `meowo-pty` (managed terminals). The website is in `site/`. The README images are generated with `cd app && bun run demo:webp`.
 
 ## Why "Meowo"?
 

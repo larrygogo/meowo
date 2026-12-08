@@ -2267,6 +2267,16 @@ mod test_data_isolation_tests {
         assert!(host_dir.starts_with(std::env::temp_dir()), "宿主单测库不在临时目录：{}", host_dir.display());
         assert_eq!(crate::workspace::root().parent().unwrap(), host_dir);
     }
+
+    /// 同上，管 meowo-pty：broker 认领、退出时读写的会话库必须和宿主的库是同一份临时库
+    /// （终端解耦第 2b 步拆 crate 时补的守卫；掉了 test-support 特性这里就红）。
+    #[test]
+    fn meowo_pty_db_follows_host_test_db() {
+        if std::env::var_os("MEOWO_DB").is_some() {
+            return; // 显式指库时两边都跟 MEOWO_DB 走，不是这里要防的情况
+        }
+        assert_eq!(meowo_pty::db_path(), super::db_path());
+    }
 }
 
 #[cfg(test)]

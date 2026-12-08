@@ -2721,6 +2721,7 @@ dependencies = [
  "meowo-agent",
  "meowo-git",
  "meowo-protocol",
+ "meowo-pty",
  "meowo-reporter",
  "meowo-store",
  "notify",
@@ -2773,7 +2774,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "dunce",
- "encoding_rs",
  "image",
  "indexmap 2.14.0",
  "meowo-agent",
@@ -2800,10 +2800,30 @@ name = "meowo-protocol"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "encoding_rs",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
  "ts-rs",
+]
+
+[[package]]
+name = "meowo-pty"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "meowo-agent",
+ "meowo-protocol",
+ "meowo-reporter",
+ "meowo-store",
+ "portable-pty",
+ "regex",
+ "serde",
+ "serde_json",
+ "tauri",
+ "vt100",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

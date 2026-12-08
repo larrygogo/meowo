@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Meowo — 桌面看板应用，托管多个 AI CLI（claude/kimi/codex/antigravity/opencode）会话。Tauri v2：前端 React/TS（`app/`），Rust 后端（`app/src-tauri/`，workspace 含 `meowo-store` / `meowo-agent` / `meowo-reporter` / `meowo-protocol` / `meowo-git` 五个 crate；git/forge/github/team 与 fsutil/openwith/workspace 在 `meowo-git`，宿主只留 `#[tauri::command]` 薄壳转发），官网在 `site/`。
+Meowo — 桌面看板应用，托管多个 AI CLI（claude/kimi/codex/antigravity/opencode）会话。Tauri v2：前端 React/TS（`app/`），Rust 后端（`app/src-tauri/`，workspace 含 `meowo-store` / `meowo-agent` / `meowo-reporter` / `meowo-protocol` / `meowo-git` / `meowo-pty` 六个 crate；git/forge/github/team 与 fsutil/openwith/workspace 在 `meowo-git`，托管终端的 PTY broker（含审批）、屏幕检测 detect、进程表 proc、环境清理 clean_env 在 `meowo-pty`（宿主能力经 `pty::PtyHost` 注入，实现在宿主 `pty_host.rs`），宿主只留 `#[tauri::command]` 薄壳转发），官网在 `site/`。
 
 ## 构建与验证（改动后必跑）
 
@@ -9,7 +9,7 @@ cd app && bunx tsc --noEmit          # 类型
 cd app && bun run test               # vitest 全量（改动大时）；单文件 bunx vitest run <file>
 cd app/src-tauri && cargo check
 cd app/src-tauri && cargo clippy --workspace --all-targets   # 必须零警告（CI -D warnings）
-cd app/src-tauri && cargo test       # 或按 crate：cargo test -p meowo-store 等
+cd app/src-tauri && cargo test --workspace   # 或按 crate：cargo test -p meowo-store 等
 ```
 
 - E2E：`cd app && node e2e/run.mjs`——Node 22 或更新（CI 钉 26）。debug 构建共用 `~/.meowo`，本机有会话在跑时别跑，CI 上手动触发 CI workflow 即可跑 e2e。会构建 E2E 专用二进制（`--features e2e`），WDIO 权限文件临时拷入跑完即删。
