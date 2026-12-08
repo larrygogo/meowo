@@ -95,17 +95,24 @@ export function saveStoredDraft(sessionId: number, prompt: string, attachments: 
   } catch { /* 存储失败不影响输入 */ }
 }
 
+/** 新建页草稿只记用户在新建页亲手改过的东西：没改过的项每次打开现取（设置里的默认 Agent、
+ *  启动默认、最近目录），不能被打开时的快照盖住——设置页改了默认却不生效、启动时再把旧值写回去。 */
 export type NewSessionDraft = {
   prompt: string;
   attachments: Attachment[];
+  /** 正文与附件写给哪个工作区：带别的工作区预填打开时不恢复它们。 */
+  promptCwd: string;
+  /** 用户亲手选的工作区；空 = 没选过，照旧取最近目录。 */
   cwd: string;
+  /** 用户亲手选的 Agent；null = 没选过，照旧按设置的默认 Agent。 */
   provider: AgentId | null;
-  opts: Record<string, Record<string, string>>;
+  /** 各 Agent 改过的启动选项，只存与已保存默认值不同的项；null = 这一栏清回了默认（如模型选回「默认」）。 */
+  opts: Record<string, Record<string, string | null>>;
   surfacePick: { provider: AgentId; surface: SessionSurface } | null;
 };
 
 const NEW_SESSION_DRAFT_KEY = "meowo-new-session-draft";
-const emptyNewSessionDraft = (): NewSessionDraft => ({ prompt: "", attachments: [], cwd: "", provider: null, opts: {}, surfacePick: null });
+const emptyNewSessionDraft = (): NewSessionDraft => ({ prompt: "", attachments: [], promptCwd: "", cwd: "", provider: null, opts: {}, surfacePick: null });
 
 /** 新建页没有正式会话 id 可挂靠，单独存一份；启动成功后整条清除，不把它带进下一条会话。 */
 export function loadStoredNewSessionDraft(): NewSessionDraft | null {
@@ -115,12 +122,15 @@ export function loadStoredNewSessionDraft(): NewSessionDraft | null {
     const draft = emptyNewSessionDraft();
     if (typeof raw.prompt === "string") draft.prompt = raw.prompt;
     draft.attachments = parseStoredDraft({ prompt: draft.prompt, attachments: raw.attachments })?.attachments ?? [];
+    if (typeof raw.promptCwd === "string") draft.promptCwd = raw.promptCwd;
     if (typeof raw.cwd === "string") draft.cwd = raw.cwd;
     if (typeof raw.provider === "string") draft.provider = raw.provider as AgentId;
     if (raw.opts && typeof raw.opts === "object" && !Array.isArray(raw.opts)) {
       for (const [provider, value] of Object.entries(raw.opts)) {
         if (!value || typeof value !== "object" || Array.isArray(value)) continue;
-        draft.opts[provider] = Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+        draft.opts[provider] = Object.fromEntries(Object.entries(value).filter(
+          (entry): entry is [string, string | null] => typeof entry[1] === "string" || entry[1] === null,
+        ));
       }
     }
     const surface = raw.surfacePick as { provider?: unknown; surface?: unknown } | null;
