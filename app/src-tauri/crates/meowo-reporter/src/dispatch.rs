@@ -287,6 +287,13 @@ pub fn dispatch(
                 store.set_session_status(sid, SessionStatus::Waiting, now_ms)?;
             }
         }
+        // agent 的标题定下来了（opencode 的插件在 session.updated 时报；它起标题常比回合结束晚几秒，
+        // 只靠 Stop 会漏）。只同步标题，不碰状态；查不到会话不建。
+        "SessionTitle" => {
+            if let Some(sid) = lookup_session(store, ev)? {
+                apply_title(store, ev, sid, now_ms, provider)?;
+            }
+        }
         "PermissionRequest" => {
             if let Some(sid) = lookup_session(store, ev)? {
                 // 误 reap 自愈:审批请求同样是「进程活着」的证据。revive 自带语义判据

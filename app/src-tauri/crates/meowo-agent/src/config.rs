@@ -947,6 +947,8 @@ const MEOWO_REPORTER = __MEOWO_REPORTER__
 const MEOWO_PROVIDER = __MEOWO_PROVIDER__
 
 let reporting = Promise.resolve()
+// 每个会话上报过的标题：session.updated 很频繁（每条消息都发），标题没变就不派生 reporter。
+const reportedTitles = new Map()
 
 function meowoReport(payload) {
   // 没有 session_id 就无从落库，直接丢弃（reporter 侧同样会拒，这里省一次进程派生）。
@@ -1018,6 +1020,17 @@ export const MeowoReporter = async ({ directory }) => ({
       case "session.error":
         await meowoReport({ hook_event_name: "StopFailure", session_id: props.sessionID, cwd: directory })
         break
+      // opencode 用小模型异步起标题，常常比回合结束（idle）晚几秒到；之后若再没有事件，Meowo 就一直
+      // 显示首句。标题定下来时单独报一次，reporter 只同步标题。占位标题与子会话不报。
+      case "session.updated": {
+        const info = props.info ?? {}
+        const title = typeof info.title === "string" ? info.title.trim() : ""
+        const placeholder = title.startsWith("New session - ") || title.startsWith("Child session - ")
+        if (!info.id || info.parentID || !title || placeholder || reportedTitles.get(info.id) === title) break
+        reportedTitles.set(info.id, title)
+        await meowoReport({ hook_event_name: "SessionTitle", session_id: info.id, cwd: info.directory ?? directory })
+        break
+      }
       // OpenCode 官方 SDK 的 session.compacted 负载以 sessionID 关联会话。
       case "session.compacted":
         await meowoReport({ hook_event_name: "PostCompact", session_id: props.sessionID, cwd: directory })

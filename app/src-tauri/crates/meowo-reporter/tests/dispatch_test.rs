@@ -149,6 +149,47 @@ fn failure_and_interrupt_settle_existing_turn_without_creating_ghost_sessions() 
     }
 }
 
+/// opencode 的标题常比回合结束晚到，插件另报 SessionTitle：只同步标题，不改状态，查不到会话不建。
+#[test]
+fn session_title_only_syncs_title() {
+    let store = Store::open_in_memory().unwrap();
+    let send = |event: &str, sid: &str, at| {
+        let payload = serde_json::json!({"hook_event_name": event, "session_id": sid, "cwd": "/p", "prompt": "首句"});
+        dispatch(&store, &ev(&payload.to_string()), at, "opencode").unwrap();
+    };
+    send("SessionStart", "s", 100);
+    send("UserPromptSubmit", "s", 200);
+    send("Stop", "s", 300);
+    let sid = store.find_session_id_pub("s").unwrap().unwrap();
+    send("SessionTitle", "s", 400);
+    assert_eq!(store.get_session(sid).unwrap().status, "waiting");
+    send("SessionTitle", "ghost", 500);
+    assert!(store.find_session_id_pub("ghost").unwrap().is_none());
+}
+
+/// 真机：本机 opencode 库里已起好标题、Meowo 库里还停在首句的会话，补一条 SessionTitle 后换成 opencode 的标题。
+/// `OPENCODE_TITLE_SESSION=<ses_…> cargo test -p meowo-reporter --test dispatch_test real_opencode_session_title -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn real_opencode_session_title() {
+    let id = std::env::var("OPENCODE_TITLE_SESSION").expect("给一个本机 opencode 会话 id");
+    let store = Store::open_in_memory().unwrap();
+    let send = |event: &str, at| {
+        let payload = serde_json::json!({"hook_event_name": event, "session_id": id, "cwd": "/p", "prompt": "首句"});
+        dispatch(&store, &ev(&payload.to_string()), at, "opencode").unwrap();
+    };
+    send("SessionStart", 100);
+    send("UserPromptSubmit", 200);
+    let sid = store.find_session_id_pub(&id).unwrap().unwrap();
+    // 回到「回合结束时标题还没起好」的样子：库里只有首句。
+    store.set_session_title(sid, "首句", 250).unwrap();
+    eprintln!("同步前：{:?}", store.session_title(sid).unwrap());
+    send("SessionTitle", 300);
+    let title = store.session_title(sid).unwrap();
+    eprintln!("同步后：{title:?}");
+    assert_ne!(title.as_deref(), Some("首句"));
+}
+
 #[test]
 fn permission_result_clears_denied_approval_even_without_posttooluse() {
     for provider in ["kimi", "opencode"] {

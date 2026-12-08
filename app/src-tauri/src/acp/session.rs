@@ -100,6 +100,10 @@ struct AcpSession {
     /// 能撤，同终端会话），这里只接住「回合已开始、界面还没见到」那一瞬间发来的。
     outbox: Mutex<Outbox>,
     app: tauri::AppHandle,
+    /// 哪一家（`kimi`、`opencode`…）。
+    provider: String,
+    /// 已经请求过（或正在请求）起标题，见 [`request_title`]。
+    titled: AtomicBool,
 }
 
 #[derive(Default)]
@@ -245,6 +249,8 @@ struct Launched {
     /// Meowo MCP 的 scoped token（见 [`issue_mcp_token`]）：挂上会话表时改绑到会话行，启动失败时吊销。
     mcp_token: Option<String>,
     broker: crate::pty::PtyBroker,
+    /// 哪一家（`kimi`、`opencode`…）：起标题按家分（见 [`request_title`]）。
+    provider: String,
 }
 
 impl Launched {
@@ -475,6 +481,7 @@ fn launch(
         env: env.to_vec(),
         mcp_token: mcp_token.map(|(_, token)| token),
         broker: broker.clone(),
+        provider: provider.to_string(),
     };
     let mut caps = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
     if let Ok(Value::Object(extra)) = serde_json::from_str::<Value>(spec.extra_client_capabilities) {
@@ -508,9 +515,10 @@ fn register(
     name: &'static str,
     auto_allow: bool,
     opened: Value,
+    titled: bool,
 ) {
     let forkable = fork_supported(&launched.initialized);
-    let Launched { child, peer, slot, stderr, early_commands, withheld, plan_option, dialect, env, mcp_token, .. } =
+    let Launched { child, peer, slot, stderr, early_commands, withheld, plan_option, dialect, env, mcp_token, provider, .. } =
         launched;
     // 新会话签发时还没有会话行，记的是占位；回合（工具调用）只会在挂上之后开始。
     if let Some(token) = &mcp_token {
@@ -550,6 +558,8 @@ fn register(
         mcp_token,
         outbox: Mutex::default(),
         app: app.clone(),
+        provider,
+        titled: AtomicBool::new(titled),
     });
     if let Ok(mut table) = sessions().lock() {
         table.insert(sid, session);
@@ -669,7 +679,7 @@ fn open_new(
     if fork_from.is_none() {
         crate::journal::mark_native(sid);
     }
-    register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, created);
+    register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, created, false);
     Ok(sid)
 }
 
@@ -760,7 +770,9 @@ pub(crate) fn reopen(
         return Err(fail(StartError::plain(format!("会话没能恢复：{e}"))));
     }
     failure::clear(sid);
-    register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, opened);
+    // 恢复的会话不再起标题：Kimi 起的标题只写进 Meowo 的库（见 request_title），回到这里分不清库里那个是
+    // 首句截断还是起过的标题，再起一次会把已经起好的换掉。
+    register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, opened, true);
     Ok(())
 }
 
@@ -982,6 +994,7 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
         let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, now);
     }
     crate::watch::emit_board_changed(&app, "acp-prompt");
+    request_title(&app, session_id, &session, &text);
     // 老会话（改动前开的、终端转来的）先从 CLI 存储导入一次，免得新回合先占了日志、旧内容再也导不进来。
     crate::chat::ensure_journal_for(session_id);
     let spawn = {
@@ -996,6 +1009,44 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
             .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// 第一句发出后请这家起标题（见 [`super::title`]）。只有 Kimi 要宿主出面：`kimi acp` 不起标题，
+/// Kimi 自己的终端界面首轮结束后调它的 `chat_title` 接口起，这里调同一个接口，用这条会话所在账号的
+/// 官方登录。OpenCode、Antigravity 在对话窗里照样自己起，不用管。每个进程只成功起一次，失败（没有
+/// 官方登录、走中转、网络错）清标记，下一句再试。
+fn request_title(app: &tauri::AppHandle, sid: i64, session: &Arc<AcpSession>, text: &str) {
+    if session.provider != meowo_agent::id::KIMI.as_str() || session.titled.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let Some(description) = super::title::description(None, text) else {
+        session.titled.store(false, Ordering::Relaxed);
+        return;
+    };
+    let (app, worker) = (app.clone(), session.clone());
+    let spawned = std::thread::Builder::new()
+        .name("acp-title".into())
+        .spawn(move || match kimi_title(sid, &description) {
+            Some(title) => super::title::adopt(&app, sid, &title),
+            None => worker.titled.store(false, Ordering::Relaxed),
+        });
+    if spawned.is_err() {
+        session.titled.store(false, Ordering::Relaxed);
+    }
+}
+
+/// 用这条会话所在 Kimi 账号的官方登录调 `chat_title`。走中转时没有官方登录，直接放弃。
+fn kimi_title(sid: i64, description: &str) -> Option<String> {
+    let kimi = meowo_agent::id::KIMI;
+    if crate::settings::load_settings().relay.enabled(kimi) {
+        return None;
+    }
+    let profile = crate::open_store(&crate::db_path()).ok()?.session_profile(sid).ok().flatten();
+    let inst = crate::account::installation_for_profile(kimi, profile.as_deref())?;
+    let ports = crate::ports::HostPorts::for_agent(kimi);
+    // chat_content 按 Kimi 自己的格式：每段 `user: …`。
+    let raw = meowo_agent::plugins::kimi::account::generate_chat_title(&inst, &ports.as_ports(), &format!("user: {description}"))?;
+    super::title::clean(&raw)
 }
 
 /// 按先后发出排着的消息，一条跑完再发下一条；排空就退出。
@@ -2501,6 +2552,22 @@ mod tests {
 
     /// 对话会话挂 Meowo MCP 的 token：新开的先记负数占位（不会撞上真实会话行），启动途中失败（kill，
     /// abort 也走它）立即吊销，不留下一张还能用的凭据（2026-12-08 Kimi 对话会话拿不到浏览器工具的修复）。
+    /// 真机：用当前 Kimi 账号的官方登录调 `chat_title`，和对话窗起标题走同一个函数。
+    /// `cargo test -p meowo-app --lib kimi_chat_title_live -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn kimi_chat_title_live() {
+        let inst = crate::account::installation_for_profile(meowo_agent::id::KIMI, None).expect("本机要装有 kimi");
+        let ports = crate::ports::HostPorts::for_agent(meowo_agent::id::KIMI);
+        let title = meowo_agent::plugins::kimi::account::generate_chat_title(
+            &inst,
+            &ports.as_ports(),
+            "user: 帮我看看为什么 meowo 的会话标题在创建后不会随着 agent 总结而更新",
+        );
+        eprintln!("Kimi 起的标题：{title:?}");
+        assert!(title.is_some());
+    }
+
     #[test]
     fn mcp_token_is_placeholder_owned_and_revoked_on_failed_launch() {
         let broker = crate::pty::PtyBroker::default();
@@ -2534,6 +2601,7 @@ mod tests {
             env: Vec::new(),
             mcp_token: Some(token.clone()),
             broker: broker.clone(),
+            provider: "kimi".into(),
         };
         launched.kill();
         assert_eq!(broker.chat_token_owner(&token), None, "启动失败要吊销");

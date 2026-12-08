@@ -719,26 +719,17 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
     Ok(())
 }
 
-/// 起标题的等待上限：Claude 用小模型起一句短标题，实测几秒。
-const TITLE_TIMEOUT: Duration = Duration::from_secs(60);
-/// 起标题的描述最多给这么多字：首句可能贴了长日志，起标题用不着全文。
-const TITLE_DESCRIPTION_CHARS: usize = 2000;
-
 /// 请 Claude 给会话起标题。终端里的 Claude 首句后自己起（transcript 里的 `ai-title`），SDK 模式
 /// （`-p --input-format stream-json`）不起，要宿主发 `generate_session_title`（Agent SDK 的
-/// `generateSessionTitle`）——本机 506 个对话会话一个标题都没有，标题一直是首句的截断（2026-12-08 用户反馈）。
-/// `persist` 让 Claude 把标题写进 transcript：恢复、换到终端继续时还在，侧栏读 transcript 也读得到。
+/// `generateSessionTitle`），见 [`super::title`]。`persist` 让 Claude 把标题写进 transcript：恢复、
+/// 换到终端继续时还在，侧栏读 transcript 也读得到。
 /// 每个进程只起一次（终端 Claude 的标题也从不再变）；失败（老 CLI 不认、超时）清标记，下一句再试。
 fn request_title(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, text: &str) {
     if session.titled.swap(true, Ordering::Relaxed) {
         return;
     }
-    // 恢复的老会话：库里的标题是最初那句的截断，比这次新说的一句更能代表整段对话。
-    let stored = session
-        .carries_history
-        .then(|| crate::open_store(&crate::db_path()).ok()?.session_title(sid).ok().flatten())
-        .flatten();
-    let Some(description) = title_description(stored.as_deref(), text) else {
+    let stored = session.carries_history.then(|| super::title::stored(sid)).flatten();
+    let Some(description) = super::title::description(stored.as_deref(), text) else {
         session.titled.store(false, Ordering::Relaxed);
         return;
     };
@@ -747,18 +738,13 @@ fn request_title(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>,
         .name("claude-chat-title".into())
         .spawn(move || {
             let title = worker
-                .control(title_request(&description), Some(TITLE_TIMEOUT))
+                .control(title_request(&description), Some(super::title::TIMEOUT))
                 .ok()
                 .and_then(|r| title_of(&r));
-            let Some(title) = title else {
-                worker.titled.store(false, Ordering::Relaxed);
-                return;
-            };
-            // 用户在等标题的这几秒里改了名（库里上锁）就不覆盖。
-            if let Ok(store) = crate::open_store(&crate::db_path()) {
-                let _ = store.adopt_agent_title(sid, &title, crate::now_ms());
+            match title {
+                Some(title) => super::title::adopt(&app, sid, &title),
+                None => worker.titled.store(false, Ordering::Relaxed),
             }
-            crate::watch::emit_board_changed(&app, "chat-claude-title");
         });
     if spawned.is_err() {
         session.titled.store(false, Ordering::Relaxed);
@@ -772,26 +758,12 @@ fn title_request(description: &str) -> Value {
 
 /// 应答里的标题；空白当没有。
 fn title_of(response: &Value) -> Option<String> {
-    response["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from)
-}
-
-/// 起标题用的描述：有库里的旧标题用它，否则用这一句；截到 [`TITLE_DESCRIPTION_CHARS`]，空白返回 None。
-fn title_description(stored: Option<&str>, text: &str) -> Option<String> {
-    // 「(未命名会话)」是建行时的占位（store 里写死的同一串），不是对话内容。
-    let source = stored
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "(未命名会话)")
-        .unwrap_or(text.trim());
-    (!source.is_empty()).then(|| source.chars().take(TITLE_DESCRIPTION_CHARS).collect())
+    response["title"].as_str().and_then(super::title::clean)
 }
 
 /// transcript 里已经有标题（`ai-title` 或改名留下的 `custom-title`）。
 fn transcript_has_title(cwd: &str, claude_id: &str) -> bool {
-    meowo_agent::by_id("claude")
-        .and_then(|agent| agent.telemetry())
-        .and_then(|telemetry| telemetry.transcript())
-        .and_then(|spec| spec.resolve_title(None, Some(cwd), claude_id))
-        .is_some()
+    super::title::agent_has_title("claude", cwd, claude_id)
 }
 
 /// 启动参数里的 `--model`：进程起来时就是这个模型，存档里选的相同就不必再写。
@@ -854,13 +826,7 @@ mod option_tests {
     }
 
     #[test]
-    fn title_description_prefers_stored_title_and_skips_placeholder() {
-        assert_eq!(title_description(None, "  修一下标题  ").as_deref(), Some("修一下标题"));
-        assert_eq!(title_description(Some("最初那句"), "新的一句").as_deref(), Some("最初那句"));
-        assert_eq!(title_description(Some("(未命名会话)"), "新的一句").as_deref(), Some("新的一句"));
-        assert_eq!(title_description(Some("  "), "   "), None);
-        let long = "字".repeat(TITLE_DESCRIPTION_CHARS + 50);
-        assert_eq!(title_description(None, &long).map(|d| d.chars().count()), Some(TITLE_DESCRIPTION_CHARS));
+    fn title_reply_is_read_from_the_control_response() {
         assert_eq!(title_of(&json!({"title": "  排查标题  "})).as_deref(), Some("排查标题"));
         assert_eq!(title_of(&json!({"title": " "})), None);
         assert_eq!(title_of(&json!({})), None);
