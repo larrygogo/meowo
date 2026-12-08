@@ -455,9 +455,14 @@ mod tests {
 
     #[test]
     fn nothing_listening_means_unreachable() {
-        // 绑定后立即释放，拿一个几乎肯定没人听的端口。
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        assert!(matches!(send(port, "t", "{}"), Attempt::NotProcessed));
+        // 绑定后立即释放，拿一个此刻没人听的端口。释放到连接之间，并行跑的其他测试可能恰好
+        // 绑到同一个端口（macOS CI 上出现过），于是换端口重试几次：只要有一次走到「连不上」
+        // 就算数。若 send 把「连接被拒」错判成别的结果，每次都会失败，照样能抓到。
+        let unreachable = (0..5).any(|_| {
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            matches!(send(port, "t", "{}"), Attempt::NotProcessed)
+        });
+        assert!(unreachable, "连不上的端口应判为未处理（NotProcessed）");
     }
 
     #[test]
