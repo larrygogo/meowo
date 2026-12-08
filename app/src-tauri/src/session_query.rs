@@ -605,7 +605,7 @@ pub(crate) fn live_counts_now(
     // 审批存活与屏幕状态:tab 归属(tab_class)的另外两样原料,必须与列表同一来源采样,
     // 否则「黄环(等你)卡在运行中 tab」「计数与列表打架」两类症状都会回来。
     let approvals = state.ptys.approval_session_ids();
-    let screen_states = state.ptys.screen_states();
+    let screen_states = state.ptys.status_screen_states();
     // 启动中的 pending 会话(负 id 占位卡)也计入角标:列表首页能看到的卡,数字必须
     // 数得到,否则「运行中 N」与列表又打架。它们按运行中计(PTY 已起、屏幕检测尚未
     // 接管),total 同步 +N(与列表口径:占位卡进「全部」与「运行中」两个 tab)。
@@ -749,7 +749,7 @@ pub(crate) fn managed_running_now(app: &tauri::AppHandle) -> Result<i64, String>
     let state = app.state::<super::AppState>();
     let pty_live = state.ptys.active_session_ids();
     let approvals = state.ptys.approval_session_ids();
-    let screen_states = state.ptys.screen_states();
+    let screen_states = state.ptys.status_screen_states();
     let pendings = state.ptys.pending_launches().len() as i64;
     let alive = state.process_snapshots.snapshot();
     let runtimes = state.session_runtimes.snapshot();
@@ -832,7 +832,7 @@ pub(crate) async fn get_live_sessions_page(
     let runtimes = state.session_runtimes.clone();
     let pty_live = state.ptys.active_session_ids();
     let approvals = state.ptys.approval_session_ids();
-    let screen_states = state.ptys.screen_states();
+    let screen_states = state.ptys.status_screen_states();
     let pendings = state.ptys.pending_launches();
     let filter = normalize_filter(filter);
     tauri::async_runtime::spawn_blocking(move || {
@@ -1401,7 +1401,7 @@ pub(crate) struct LiveContext<'a> {
     /// 此刻 broker 手里还压着审批请求的会话(见 [`pending_review_live`])。DB 的
     /// `pending_review` 是滞后快照,要靠它校正,否则被放行的工具跑多久就错挂多久「待批准」。
     pub(crate) approvals: &'a std::collections::HashSet<i64>,
-    /// 托管会话的实时屏幕状态（sid → [`super::pty::ScreenSight`]，见 PtyBroker::screen_states）。
+    /// 托管会话的实时屏幕状态（sid → [`super::pty::ScreenSight`]，见 PtyBroker::status_screen_states）。
     /// 既填进卡片 DTO，也参与 tab 归属判定（[`tab_class`]）——两者必须同一份快照，
     /// 否则又回到「黄环卡在运行中 tab」的打架现场。
     pub(crate) screen_states: &'a std::collections::HashMap<i64, super::pty::ScreenSight>,

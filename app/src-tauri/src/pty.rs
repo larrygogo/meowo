@@ -610,6 +610,18 @@ pub(crate) struct ScreenSight {
     pub(crate) blocked_kind: Option<&'static str>,
 }
 
+/// 对话通道在线的会话，托管终端的画面不参与状态判定。同一会话同时挂着对话进程和托管终端时
+/// （重复接管，实拍 kimi 会话 3591：ACP 回合跑了十几分钟，接回同一会话的终端一直停在输入框
+/// 报 idle），画面说的是那个闲着的终端，不是在跑的对话进程；屏幕 idle 又压过库里的 running，
+/// 侧栏就把在跑的会话显示成等你。对话会话的状态以宿主落库为准。
+fn without_chat_hosted(
+    mut states: HashMap<i64, ScreenSight>,
+    chat_hosted: impl Fn(i64) -> bool,
+) -> HashMap<i64, ScreenSight> {
+    states.retain(|sid, _| !chat_hosted(*sid));
+    states
+}
+
 /// 诊断用：OSC 7501 的整体情况（[`PtyBroker::program_diagnostics`]）。
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub(crate) struct ProgramDiagnosticsDto {
@@ -2800,7 +2812,7 @@ impl PtyBroker {
     }
 
     /// 所有托管会话已发布的屏幕状态（sid → [`ScreenSight`]）。
-    /// 看板列表 DTO 消费；只含仍在运行且已过启动宽限、有规则集的会话。
+    /// 只含仍在运行且已过启动宽限、有规则集的会话。状态判定用 [`Self::status_screen_states`]。
     pub(crate) fn screen_states(&self) -> HashMap<i64, ScreenSight> {
         self.sessions
             .lock()
@@ -2833,6 +2845,12 @@ impl PtyBroker {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// 参与状态判定的屏幕状态：[`Self::screen_states`] 去掉对话界面会话（`acp::is_active`）。
+    /// 列表、角标、对话页、通知都取这一份；诊断（screen_detect_explain）仍看原始画面。
+    pub(crate) fn status_screen_states(&self) -> HashMap<i64, ScreenSight> {
+        without_chat_hosted(self.screen_states(), crate::acp::is_active)
     }
 
     /// 诊断用：某会话的末屏快照与 provider 标签（explain 命令现场重跑规则）。

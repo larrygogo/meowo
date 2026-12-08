@@ -3207,3 +3207,18 @@ fn chat_host_question_is_answerable_through_the_question_channel() {
     }
     assert!(broker.interactive_question(sid).is_none(), "答完题面收掉");
 }
+
+#[test]
+fn chat_hosted_sessions_drop_terminal_screen() {
+    let idle = ScreenSight {
+        state: "idle",
+        fallback: false,
+        retry: None,
+        source: crate::detect::ScreenSource::Rules,
+        blocked_kind: None,
+    };
+    let states = HashMap::from([(1, idle), (2, idle)]);
+    let kept = without_chat_hosted(states, |sid| sid == 1);
+    assert!(!kept.contains_key(&1), "对话通道在线：终端画面不参与判定，退回库里的状态");
+    assert_eq!(kept.get(&2).map(|sight| sight.state), Some("idle"), "纯终端会话照常认屏幕");
+}

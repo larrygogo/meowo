@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { folderName, pathKey } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
-import { agentChatUi, attachBackgroundSession, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, sessionLaunchSelections, historyTone, historyTurnTone, writeManagedTerminal, type ChatHistory, type ChatItem, type ChatUi, type LiveSession, type PendingApproval } from "../api";
+import { agentChatUi, attachBackgroundSession, promptQueueRetry, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, sessionLaunchSelections, historyTone, historyTurnTone, writeManagedTerminal, type ChatHistory, type ChatItem, type ChatUi, type LiveSession, type PendingApproval } from "../api";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useT } from "../i18n";
 import { runningSendMode } from "./chat/sendCopy";
@@ -24,6 +24,7 @@ import { splitUserText } from "./chat/Message";
 import { parseUserText } from "./chat/localCommand";
 import { outgoingStore } from "./chat/outgoingPrompts";
 import { DockWork } from "./chat/DockWork";
+import { QueuedPrompts, queueAttachments } from "./chat/QueuedPrompts";
 import { countsAsUnseen, useStickToBottom } from "./chat/useStickToBottom";
 import { useDismissKeyboardOnDrag } from "./chat/useDismissKeyboardOnDrag";
 import { useNewRowsMarker } from "./chat/newRows";
@@ -1598,9 +1599,6 @@ export function ChatWindow() {
         sendMode={sendMode}
         canInterrupt={canInterrupt}
         promptInputRef={promptInputRef}
-        setPrompt={setPrompt}
-        setAttachments={setAttachments}
-        setSendError={setSendError}
         onRetry={() => void refresh()}
         earlierSentinelRef={earlierSentinelRef}
         loadEarlier={loadEarlier}
@@ -1657,6 +1655,26 @@ export function ChatWindow() {
             onRemove={sideQuestions.remove}
             onRetry={(text) => void sendPrompt({ prompt: text, attachments: [] })}
             promptInputRef={promptInputRef}
+          />
+          {/* 排队面板贴在输入框正上方（照 Orca）：排着的是还没发出的草稿，不放进对话流。 */}
+          <QueuedPrompts
+            sessionId={sessionId}
+            items={queue.persistedQueueShown}
+            busy={queue.queueBusy}
+            heldByStop={queue.queueHeldByStop && tone !== "running"}
+            // 交出去之后这家 CLI 怎么处理，就怎么说：下一步就读到 = 插进当前回合；运行中不收输入就不给钮。
+            deliverLabel={sendMode === "unavailable" ? null : sendMode === "insert" ? t.chat.queueInsertNow : t.chat.queueDeliver}
+            onDeliver={(item) => void send.deliverQueued(item)}
+            onRetry={(item) => void promptQueueRetry(sessionId, item.id).then(() => queue.refreshPromptQueue()).catch((error) => setSendError(formatBackendError(error, t.locale)))}
+            onRestore={(item) => {
+              const text = item.draft.prompt;
+              const files = queueAttachments(item.draft);
+              setPrompt((current) => (current.trim() && text ? `${text}\n\n${current}` : current || text));
+              setAttachments((current) => [...files.filter((file) => !current.some((kept) => kept.path === file.path)), ...current]);
+              promptInputRef.current?.focus();
+            }}
+            onChanged={() => void queue.refreshPromptQueue().catch((error) => setSendError(formatBackendError(error, t.locale)))}
+            onError={(error) => setSendError(formatBackendError(error, t.locale))}
           />
           {/* sessionId=0(远程未选会话)没有可发送的对象,composer 整体不渲染。 */}
           <ComposerFrame

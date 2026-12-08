@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ComponentProps, type Dispatch, type RefObject, type SetStateAction, type UIEvent } from "react";
-import { promptQueueRetry, type ChatHistory, type ChatItem, type ChatUi, type SessionTone } from "../../api";
+import { type ChatHistory, type ChatItem, type ChatUi, type SessionTone } from "../../api";
 import { busyProps } from "../../busyButton";
 import { deliveryStatusLabel } from "../../i18n/statusVocab";
 import { formatBackendError } from "../../i18n/errors";
@@ -15,13 +15,11 @@ import { focusAfterRemoval } from "../../views/chat/focusAfterRemoval";
 import { ImageReplyContext } from "../../views/chat/imageReply";
 import { NewRowsContext } from "../../views/chat/newRows";
 import { EchoActionsContext, EchoPhaseContext } from "../../views/chat/outgoingPrompts";
-import { QueuedPrompts, queueAttachments } from "../../views/chat/QueuedPrompts";
 import { QuoteSelection } from "../../views/chat/QuoteSelection";
 import { RemoteCliView } from "../../views/chat/RemoteCliView";
 import { RemoteTerminalKeys } from "../../views/chat/RemoteTerminalKeys";
 import { RevealChangeContext, RevealFileContext } from "../../views/chat/panelReveal";
 import { RunningBar, SnakeSpinner, TurnAnnouncer, runningActivityView, useCliStatusStore } from "../../views/chat/RunningBar";
-import type { Attachment } from "../../views/chat/drafts";
 import { runningReceipt, runningSendMode } from "../../views/chat/sendCopy";
 import { ChatCwdContext } from "../../views/chat/ToolActivity";
 import { turnActivityOf } from "../../views/chat/toolState";
@@ -98,9 +96,6 @@ export type ConversationViewProps = {
   sendMode: ReturnType<typeof runningSendMode>;
   canInterrupt: boolean;
   promptInputRef: RefObject<HTMLTextAreaElement>;
-  setPrompt: Dispatch<SetStateAction<string>>;
-  setAttachments: Dispatch<SetStateAction<Attachment[]>>;
-  setSendError: (value: SetStateAction<string>) => void;
   onRetry: () => void;
   earlierSentinelRef: RefObject<HTMLDivElement>;
   loadEarlier: () => Promise<void>;
@@ -119,15 +114,15 @@ export function ConversationView(props: ConversationViewProps) {
     chatPage, chatPageProps, contexts, sessionId, history, chatUi, t, view, setView, cliView, chatShown, terminalMounted,
     timeline, timelineItems, provisional, transcriptAgent, awaitingFirstMessage, welcomeInfo, welcomeCommands,
     pickStarter, quoteIntoPrompt, scroll, newRowsId, searchOpen, onCloseSearch, running, queue, send, sendMode,
-    canInterrupt, promptInputRef, setPrompt, setAttachments, setSendError, cardProps, hasOverlayCard, overlayRef,
+    canInterrupt, promptInputRef, cardProps, hasOverlayCard, overlayRef,
     remoteCliProps, terminalProps, terminalApproval, copyNotice,
   } = props;
   const { items, loading, loadingShown, failed, syncLost, loadReason, hasEarlier, loadingEarlier, earlierError } = timeline;
   const { scrollRef } = scroll;
   const { tone, liveTurnHasOutput, runningActivity, runningOverride, turnStartedAt, backgroundOnly, shellOnly, cliStatusStore } = running;
-  const { queuedShown, queuedPending, persistedQueueShown, queueBusy, queueHeldByStop, refreshPromptQueue } = queue;
+  const { queuedShown, queuedPending } = queue;
   const {
-    retryOutgoing, restoreOutgoing, dismissQueued, sendInterrupt, interrupting, deliverQueued,
+    retryOutgoing, restoreOutgoing, dismissQueued, sendInterrupt, interrupting,
   } = send;
   const startingSlow = useStartingSlow(sessionId);
   const foldTurns = useTurnFolding();
@@ -274,24 +269,6 @@ export function ConversationView(props: ConversationViewProps) {
           ))}
         </section>
       )}
-      <QueuedPrompts
-        sessionId={sessionId}
-        items={persistedQueueShown}
-        busy={queueBusy}
-        heldByStop={queueHeldByStop && tone !== "running"}
-        deliverLabel={sendMode === "unavailable" ? null : sendMode === "insert" ? t.chat.queueInsertNow : t.chat.queueDeliver}
-        onDeliver={(item) => void deliverQueued(item)}
-        onRetry={(item) => void promptQueueRetry(sessionId, item.id).then(() => refreshPromptQueue()).catch((error) => setSendError(formatBackendError(error, t.locale)))}
-        onRestore={(item) => {
-          const text = item.draft.prompt;
-          const files = queueAttachments(item.draft);
-          setPrompt((current) => (current.trim() && text ? `${text}\n\n${current}` : current || text));
-          setAttachments((current) => [...files.filter((file) => !current.some((kept) => kept.path === file.path)), ...current]);
-          promptInputRef.current?.focus();
-        }}
-        onChanged={() => void refreshPromptQueue().catch((error) => setSendError(formatBackendError(error, t.locale)))}
-        onError={(error) => setSendError(formatBackendError(error, t.locale))}
-      />
       <div className="chat-overlay-spacer" aria-hidden="true" />
     </main>
     <ChatTextZoom scrollRef={scrollRef} active={chatShown} />

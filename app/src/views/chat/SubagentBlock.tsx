@@ -100,7 +100,7 @@ type SubagentBlockProps = {
   sessionId: number;
   item: ToolCall;
   /// 主链回执带来的结局统计——**不必展开**就有，展开才拉的是时间线本身。
-  outcome?: { running: number; completed: number; failed: number; interrupted?: boolean } | null;
+  outcome?: { running: number; completed: number; failed: number; background_running?: boolean; interrupted?: boolean } | null;
   /// 主链上是否已有这次委派的回执。没有 = 还没回来 = 在跑。
   settled?: boolean;
   /// 最终回执的时间戳(TaskOutput 拉取的结局已按 task_id 归回)。与委派时刻相减得
@@ -225,7 +225,10 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt, conc
       }
       // 侧车里写着在跑，可会话进程已经没了：它不会再有进展。
       if (tally.running > 0 && !alive) return interrupted;
-      const badge = outcomeBadge(tally, t);
+      // 「后台仍在运行」只在主链回执里有：侧车只记到子代理停手（正常 end_turn，读出来就是 completed），
+      // 不知道它派出的截图/命令还在跑。不并进来的话，卡片展开过一次次行就永远没了（2026-12-07 实拍：
+      // 截图回归跑到 360/1565，卡片只剩「已完成」，用户找不到还在跑的东西）。子代理续上在跑时不挂。
+      const badge = outcomeBadge({ ...tally, background_running: tally.running === 0 && outcome?.background_running === true }, t);
       if (badge) return badge;
     }
     if (outcome) {

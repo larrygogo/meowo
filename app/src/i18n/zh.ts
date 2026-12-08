@@ -1467,13 +1467,18 @@ export const zh = {
     queueDragHandle: "拖拽排序，或按上下方向键调整",
     queueDelivering: vocab.delivery.sending,
     queueFailed: vocab.delivery.failed,
-    queueRemoveAttachment: "移除附件",
-    queueAttachmentCount: (n: number) => `${n} 个附件`,
-    // Meowo 替你攒着、当前任务结束后才发的消息（还没交给 CLI）。队列上方一行，对照 Kimi Code 的「队列 · N 个任务等待发送」。
-    queueHeldHead: (n: number) => `${n} 条消息在当前任务结束后发送`,
-    queueHeldByStopHead: (n: number) => `已停止，${n} 条消息先不发送`,
-    // 只剩发送失败的几条时，标题行没有「何时发送」可说，只报条数。
-    queueCountHead: (n: number) => `${n} 条排队消息`,
+    queueAddAttachment: "添加图片或文件",
+    // Meowo 替你攒着、还没交给 CLI 的消息：输入框上方的排队面板，标题 + 条数 + 一句说明（对照 Orca 的 Queued）。
+    // 标题不用「已排队」：那是 CLI 收下消息后的送达状态（vocab.delivery.accepted），这里的还没交出去。
+    queueTitle: "待发送",
+    queuePausedTitle: "已暂停",
+    queueHint: "当前回合结束后按顺序发出",
+    queuePausedHint: "已停止，排着的消息先不发送",
+    // 排队消息上的按钮只写短词，完整说法（queueDeliver / queueInsertNow / interjectNow）放悬停提示。
+    queueSteer: "插话",
+    queueSendShort: "发送",
+    queueFileCount: (n: number) => `${n} 个文件`,
+    queueEditKeys: "Ctrl+Enter 保存，Esc 取消",
     queueFold: "收起排队消息",
     queueUnfold: "展开排队消息",
     queueResumeAll: "全部继续",

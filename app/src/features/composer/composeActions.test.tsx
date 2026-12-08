@@ -51,7 +51,7 @@ describe("输入框底栏的摆放", () => {
     render(<ChatComposer
       draft={draft} slash={null} cwd={null} mention={false} history={[]} placeholder="" disabled={false}
       sending={false} canInterrupt interrupting={false} sendBlocked={null} phone
-      onSubmit={() => {}} onInterrupt={() => {}} onEscEmpty={() => false} onTyping={() => {}}
+      onSubmit={() => {}} onInterrupt={() => {}} onInterruptSubmit={() => {}} onEscEmpty={() => false} onTyping={() => {}}
       barItems={[settings]}
     />);
     const bar = document.querySelector(".chat-compose-actions")!;

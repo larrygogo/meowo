@@ -2759,6 +2759,8 @@ pub(crate) async fn takeover_managed_terminal(
         let db = state.db_path.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let store = open_store(&db)?;
+            // 会话行的 pid 是对话进程时，下面会把它当外部进程杀掉，之后才在 start 里被拦，对话白白断掉。
+            reject_chat_owned(session_id)?;
             let session = store.get_session(session_id).map_err(|e| e.to_string())?;
             let provider = store
                 .session_provider(session_id)
@@ -3702,6 +3704,7 @@ pub(crate) fn start_managed_resume_sized(
     terminal_size: crate::pty::TerminalSize,
     option_overrides: Option<std::collections::HashMap<String, String>>,
 ) -> Result<bool, String> {
+    reject_chat_owned(sid)?;
     let ResumeLaunch {
         argv: resume,
         cwd: resolved,
@@ -3779,6 +3782,16 @@ pub(crate) fn start_managed_resume_sized(
         }
     }
     Ok(true)
+}
+
+/// 对话进程在跑或正在打开的会话不再另起托管终端（见 acp::owns_session）。所有托管终端恢复都经
+/// start_managed_resume_sized，守卫放在那里才挡得全；「在终端中继续」先收掉对话进程再起终端，不受影响。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn reject_chat_owned(sid: i64) -> Result<(), String> {
+    if crate::acp::owns_session(sid) {
+        return Err("terminal/chat_session_live".into());
+    }
+    Ok(())
 }
 
 /// 会话的 agent 进程此刻是否真的还活着。

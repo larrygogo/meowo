@@ -118,6 +118,36 @@ pub(crate) fn is_active(session_id: i64) -> bool {
     adapter::of(session_id).is_some()
 }
 
+/// 这条会话的对话进程在跑或正在打开。拉托管终端前问这个，而不是只问 [`is_active`]。
+/// 重新打开时进程先起、再花十几秒 session/resume|load 读完长会话，读完才登记、才把新 pid 写进会话行；
+/// 这段时间 is_active 与按 pid 判活都说「没在跑」，终端一路放行，同一会话就同时跑着对话进程和终端
+/// （实拍 kimi 会话 3591：对话进程 17:17:57 起、终端 17:17:58 起、第一句 17:18:18 才发出）。
+pub(crate) fn owns_session(session_id: i64) -> bool {
+    is_active(session_id) || opening().lock().is_ok_and(|ids| ids.contains(&session_id))
+}
+
+fn opening() -> &'static std::sync::Mutex<std::collections::HashSet<i64>> {
+    static OPENING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<i64>>> =
+        std::sync::OnceLock::new();
+    OPENING.get_or_init(Default::default)
+}
+
+/// 重新打开期间占住会话（见 [`owns_session`]），离开作用域（成功、出错、panic）时放开。
+struct Opening(i64);
+
+impl Opening {
+    fn mark(session_id: i64) -> Self {
+        opening().lock().unwrap_or_else(|e| e.into_inner()).insert(session_id);
+        Self(session_id)
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        opening().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
 /// 本进程正在跑的对话界面会话（不论哪种协议）。
 pub(crate) fn active_session_ids() -> Vec<i64> {
     adapter::live_ids()
@@ -343,6 +373,7 @@ pub(crate) fn reopen(
     selections: &std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
     let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
+    let _opening = Opening::mark(sid);
     failure::clear(sid);
     let protocol = agent.chat_protocol().ok_or("这个 agent 没有对话界面")?;
     let launch = adapter::Launch {
@@ -466,6 +497,23 @@ mod tests {
         assert!(verdict("antigravity", "waiting", || true).is_ok());
         // Claude 没有会话文件也放行（终端改用 --session-id），而且不必去找文件。
         assert!(verdict("claude", "waiting", || panic!("不该查文件")).is_ok());
+    }
+
+    /// 重新打开期间（进程已起、还没登记）也算对话占着，出错返回或 panic 后放开。
+    #[test]
+    fn reopening_session_counts_as_chat_owned_until_done() {
+        let sid = -0x5eed_3591;
+        assert!(!super::owns_session(sid));
+        {
+            let _opening = super::Opening::mark(sid);
+            assert!(super::owns_session(sid), "打开中的会话不许另起终端");
+        }
+        assert!(!super::owns_session(sid), "打开结束（不论成败）就放开");
+        let _ = std::panic::catch_unwind(|| {
+            let _opening = super::Opening::mark(sid);
+            panic!("打开中途出错");
+        });
+        assert!(!super::owns_session(sid), "panic 也放开");
     }
 }
 
