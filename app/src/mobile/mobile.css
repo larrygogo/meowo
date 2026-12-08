@@ -268,12 +268,44 @@ body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .
   body.remote-ui .chat-prompt-queue [data-attachment-remove]::after {
     inset: -12px;
   }
-  /* 排队面板（输入框上方）：和输入框同宽。行里的编辑、删除、插话、标题折叠钮都是 26px 高，
-     上下补到 44px；左右不扩，相邻两钮只隔 1px，扩了会互相压。编辑框底下的取消、保存直接做成 36px 高。 */
+  /* 排队面板（输入框上方）：和输入框同宽。编辑框底下的取消、保存直接做成 36px 高。
+     行里的编辑、删除、插话、标题折叠钮都是 26px 高，原来靠这里上下各扩 9 补到 44，可后面「排队消息」那条
+     （给对话流里那摞气泡写的）把这几颗的 ::after 关了、只留 styles.css 的 ::before，排队面板这边实际是：
+     插话 / 重发没有任何外扩 56×26，拖拽柄 22×22，编辑 ::before 上下扩 11 却被只有 36 高的上下两行盖住 44×41；
+     附件缩略图 24×24（自带 overflow: hidden 把外扩裁掉），折叠钮的外扩被下面第一行盖住、上面又压进进度胶囊
+     （2026-12-08 TOUCH_AUDIT 量 qa-m-queued，Chromium 与 WebKit 一致，issue #305）。
+     做法：控件外观不动，行距和行高让出位置，每颗热区正好落在自己那一格里，相邻两颗在中线分界：
+     · 行最矮 44（原 36），26 高的钮上下各扩 9 正好到行边，不压上下两行；编辑 / 删除间距 8，各扩 4；
+       行内间距 8 → 10，和插话、正文之间留出余量。
+     · 拖拽柄（和失败行的提示图标同一列）透明框 22 → 36 宽、行左内边距 4 → 0：左扩 4 到列表的裁剪边，
+       右扩 5 到和正文之间的中线（正文可点，点了进编辑），宽 45；上下扩 11，高 44。
+     · 标题行 36 → 44，折叠钮上下扩 9 正好填满标题行：上边不越过面板边框（进度胶囊的热区往下扩到边框外 1px），
+       下边不进第一行。
+     · ::before 关掉，热区统一由 ::after 管（两层叠着时高的那层会越过行边）。编辑框里的「添加附件」也是
+       .chat-queue-tool，36×36，四周各扩 4，不压上面的输入区。 */
   body.remote-ui .chat-prompt-queue { width: calc(100% - 24px); }
-  body.remote-ui .chat-prompt-queue :is(.chat-queue-tool, .chat-queue-send, .chat-queue-fold, .chat-queue-grip)::after {
+  body.remote-ui .chat-prompt-queue :is(.chat-queue-tool, .chat-queue-send, .chat-queue-grip)::before { content: none; }
+  body.remote-ui .chat-prompt-queue :is(.chat-queue-tool, .chat-queue-send, .chat-queue-fold)::after {
+    content: "";
     inset: -9px 0;
   }
+  body.remote-ui .chat-prompt-queue .chat-queue-tool::after { inset: -9px -4px; }
+  /* 插话 / 重发带 1px 边框，::after 从边框里面量，扩 9 只到 42（实测 56×42），补成 10 正好到行边。 */
+  body.remote-ui .chat-prompt-queue .chat-queue-send::after { top: -10px; bottom: -10px; }
+  body.remote-ui .chat-prompt-queue .chat-queue-add::after { inset: -4px; }
+  body.remote-ui .chat-prompt-queue .chat-queue-head { min-height: 44px; }
+  body.remote-ui .chat-prompt-queue .chat-queue-row:not(.is-editing) { min-height: 44px; padding-left: 0; gap: 10px; }
+  body.remote-ui .chat-prompt-queue .chat-queue-lead { width: 36px; }
+  body.remote-ui .chat-prompt-queue .chat-queue-grip::after { content: ""; inset: -11px -5px -11px -4px; }
+  /* 附件缩略图 24 → 36、间距 3 → 10，上下各扩 4 合 44、左右各扩 5 到间距中线合 46（各扩 4 时 WebKit 按小数像素
+     落点只量到 43）：24px 的图隔 3px 并排，上面紧贴正文（点了进编辑）、
+     下面 4px 就是下一行，热区没处扩，只能图本身放大（手机上 24px 的图本来也看不清）。图下沿离行边 4、
+     上沿离正文 4，扩出去的 4 正好到行边和正文；第一张左扩 5 正好到和拖拽柄之间的中线。
+     圆角改由图本身裁（styles.css 已给 .chat-image-thumb 圆角），按钮放开 overflow，否则外扩被裁掉。 */
+  body.remote-ui .chat-prompt-queue .chat-queue-files { margin-top: 4px; gap: 10px; }
+  body.remote-ui .chat-prompt-queue :is(.chat-queue-thumb, .chat-queue-thumb .chat-image-thumb-btn, .chat-queue-thumb .chat-image-thumb) { width: 36px; height: 36px; }
+  body.remote-ui .chat-prompt-queue .chat-queue-thumb .chat-image-thumb-btn { overflow: visible; }
+  body.remote-ui .chat-prompt-queue .chat-queue-thumb .chat-image-thumb-btn::after { inset: -4px -5px; }
   body.remote-ui .chat-prompt-queue .chat-queue-btn { height: 36px; padding: 0 var(--sp-16); }
   body.remote-ui .chat-prompt-queue .chat-queue-add { width: 36px; height: 36px; }
   /* 手机上没有实体键盘，快捷键说明不显示（留着占位，按钮仍靠右）。 */
@@ -2151,6 +2183,11 @@ body.remote-ui .chat-annotator-notes input { height: 40px; font-size: 16px; }
   body.remote-ui .chat-turn-changes-row { height: auto; min-height: 44px; }
   body.remote-ui :is(.chat-diff-tree-file, .chat-diff-tree-dir) { min-height: 44px; }
   body.remote-ui :is(.chat-turn-changes-row, .chat-diff-tree-file, .chat-diff-tree-dir)::after { inset: 0; }
+  /* 清单底下的「再显示 N 个」21 高、离上一行只隔 2：按尺寸补的外扩上下各 12.5，往上压进最后一行（点那一行的
+     下沿展开的是更多文件），往下又被卡片下面「复制」的热区盖住，实得 79×36（WebKit 79×34，2026-12-08 TOUCH_AUDIT
+     量 qa-m-edits，issue #305）。同上面的行：本身做到 44 高，不外扩。 */
+  body.remote-ui .chat-turn-changes-more { min-height: 44px; }
+  body.remote-ui .chat-turn-changes-more::after { inset: 0; }
 
   /* 列表页大标题旁的「全部折叠 / 视图与排序」36 圆钮只隔 4，外扩 6 和 10 互相压 22%（redteam-1）。
      间距放到 8，四周各扩 4，宽高 44。筛选生效时 ::after 是提示点，不动。 */

@@ -701,11 +701,28 @@ fn run(
                 "browser_pane/blocked_url" => "面板浏览器只能打开 http/https 网页".to_string(),
                 _ => format!("网址无效：{url}"),
             })?;
+            let mark = mark_document(app, id);
             browser_pane::webview(app, id)?
-                .navigate(target)
+                .navigate(target.clone())
                 .map_err(|e| e.to_string())?;
-            wait_loaded(app, id, generation)?;
-            snapshot(app, id)
+            let arrived = wait_loaded_to(
+                app,
+                id,
+                generation,
+                &NextDocument::Navigate {
+                    mark,
+                    target: &target,
+                },
+            )?;
+            let page = snapshot(app, id)?;
+            Ok(if arrived {
+                page
+            } else {
+                format!(
+                    "注意：等了 {} 秒页面还没换到 {target}（可能还在加载或打不开），下面是当前页面。\n\n{page}",
+                    LOAD_TIMEOUT.as_secs()
+                )
+            })
         }
         "browser_back" | "browser_forward" => {
             let js = if tool == "browser_back" {
@@ -713,19 +730,20 @@ fn run(
             } else {
                 "history.forward()"
             };
+            let mark = mark_document(app, id);
             browser_pane::webview(app, id)?
                 .eval(js)
                 .map_err(|e| e.to_string())?;
             std::thread::sleep(Duration::from_millis(400));
-            wait_loaded(app, id, generation)?;
+            wait_loaded_to(app, id, generation, &NextDocument::History { mark })?;
             snapshot(app, id)
         }
         "browser_reload" => {
+            let mark = mark_document(app, id);
             browser_pane::webview(app, id)?
                 .reload()
                 .map_err(|e| e.to_string())?;
-            std::thread::sleep(Duration::from_millis(400));
-            wait_loaded(app, id, generation)?;
+            wait_loaded_to(app, id, generation, &NextDocument::Reload { mark })?;
             snapshot(app, id)
         }
         "browser_snapshot" => snapshot(app, id),
@@ -1269,10 +1287,71 @@ fn permission_note(
     String::new()
 }
 
+/// 跳转、刷新、前进后退之后要等的那份文档。
+///
+/// macOS 实测（#304）：WKWebView 的 navigate 是异步的，`on_page_load` 的 Started 要等新文档
+/// 提交（didCommitNavigation）才来。在那之前面板的 loading 还是 false、旧文档的 readyState
+/// 还是 complete，只看这两样会立刻把旧页面拍下来，编号随新页面一到就全部失效。所以动手前给
+/// 当前文档打个记号，记号没了才算换到新文档。
+enum NextDocument<'a> {
+    /// 跳到目标网址。只改 # 片段的跳转不换文档，记号会留着，网址对上了也算到。
+    Navigate {
+        mark: Option<String>,
+        target: &'a tauri::Url,
+    },
+    /// 刷新必换文档。
+    Reload { mark: Option<String> },
+    /// 前进后退可能只是同一文档里的 pushState / # 历史，不一定换文档：记号一直在就等
+    /// HISTORY_GRACE 后按原来的办法收尾。
+    History { mark: Option<String> },
+}
+
+/// 前进后退时等「换文档」的最长时间，超过就认为是同一文档内的历史跳转。
+const HISTORY_GRACE: Duration = Duration::from_secs(2);
+
+/// 给当前文档打一个不会重复的记号，新文档里没有它。页面没响应时返回 None，退回只看加载状态。
+fn mark_document(app: &tauri::AppHandle, id: u32) -> Option<String> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mark = format!("{id}-{seq}");
+    eval(app, id, &format!("(window.__meowoDoc = {})", js_str(&mark)))
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .filter(|v| *v == mark)
+}
+
+/// 新文档到了没有：记号变了（或没了），或只改片段的跳转网址已经对上。
+fn reached(next: &NextDocument, doc_mark: Option<&str>, href: &str, waited: Duration) -> bool {
+    let (mark, same_doc_ok) = match next {
+        NextDocument::Navigate { mark, target } => (
+            mark,
+            // 不带片段的同网址跳转会重新加载，只有带片段的才可能留在原文档。
+            target.fragment().is_some() && href == target.as_str(),
+        ),
+        NextDocument::Reload { mark } => (mark, false),
+        NextDocument::History { mark } => (mark, waited >= HISTORY_GRACE),
+    };
+    match mark {
+        None => true,
+        Some(mark) => doc_mark != Some(mark.as_str()) || same_doc_ok,
+    }
+}
+
 /// 等页面加载完（readyState complete），最多 LOAD_TIMEOUT。等不到也不报错：页面可能一直在
 /// 长连接，照样能读能点。等待期间持续响应用户接管，不能卡满 20 秒才停。
 fn wait_loaded(app: &tauri::AppHandle, id: u32, generation: u64) -> Result<(), String> {
-    let deadline = Instant::now() + LOAD_TIMEOUT;
+    wait_loaded_to(app, id, generation, &NextDocument::Reload { mark: None }).map(|_| ())
+}
+
+/// 同 [`wait_loaded`]，另外要求已经换到 `next` 说的那份文档。返回是否等到了。
+fn wait_loaded_to(
+    app: &tauri::AppHandle,
+    id: u32,
+    generation: u64,
+    next: &NextDocument,
+) -> Result<bool, String> {
+    let start = Instant::now();
+    let deadline = start + LOAD_TIMEOUT;
     while Instant::now() < deadline {
         let panes = app.state::<BrowserPanes>();
         ensure_agent_control(&panes, id, generation)?;
@@ -1283,16 +1362,24 @@ fn wait_loaded(app: &tauri::AppHandle, id: u32, generation: u64) -> Result<(), S
             .and_then(|map| map.get(&id).map(|info| info.loading))
             .unwrap_or(false);
         let ready = !loading
-            && eval(app, id, "document.readyState")
-                .ok()
-                .and_then(|v| v.as_str().map(|s| s == "complete"))
-                .unwrap_or(false);
+            && eval(
+                app,
+                id,
+                "[document.readyState, window.__meowoDoc || null, location.href]",
+            )
+            .ok()
+            .is_some_and(|v| {
+                let state = v.get(0).and_then(Value::as_str);
+                let doc_mark = v.get(1).and_then(Value::as_str);
+                let href = v.get(2).and_then(Value::as_str).unwrap_or("");
+                state == Some("complete") && reached(next, doc_mark, href, start.elapsed())
+            });
         if ready {
-            return Ok(());
+            return Ok(true);
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    Ok(())
+    Ok(false)
 }
 
 /// 每个页签下一份新文档的元素编号从哪开始。页面跳转后编号接着往后编，不从 e1 重来：agent 手里
@@ -2071,6 +2158,58 @@ mod tests {
 
     fn params(calls: &[(&'static str, Value)]) -> Vec<Value> {
         calls.iter().map(|(_, p)| p.clone()).collect()
+    }
+
+    /// #304：macOS 上跳转刚发出时旧文档还是 complete，记号还在就不能算到。
+    #[test]
+    fn next_document_waits_until_the_old_document_is_gone() {
+        let mark = || Some("1-0".to_string());
+        let zero = Duration::ZERO;
+        let target = tauri::Url::parse("http://127.0.0.1:9/").unwrap();
+        let nav = NextDocument::Navigate {
+            mark: mark(),
+            target: &target,
+        };
+        assert!(!reached(
+            &nav,
+            Some("1-0"),
+            "http://127.0.0.1:9/blank",
+            zero
+        ));
+        // 同网址不带片段会重新加载：旧文档网址对上了也不算。
+        assert!(!reached(&nav, Some("1-0"), "http://127.0.0.1:9/", zero));
+        assert!(reached(&nav, None, "http://127.0.0.1:9/", zero));
+
+        let hash = tauri::Url::parse("http://127.0.0.1:9/#a").unwrap();
+        let nav = NextDocument::Navigate {
+            mark: mark(),
+            target: &hash,
+        };
+        assert!(reached(&nav, Some("1-0"), "http://127.0.0.1:9/#a", zero));
+        assert!(!reached(&nav, Some("1-0"), "http://127.0.0.1:9/", zero));
+
+        let reload = NextDocument::Reload { mark: mark() };
+        assert!(!reached(
+            &reload,
+            Some("1-0"),
+            "http://127.0.0.1:9/",
+            LOAD_TIMEOUT
+        ));
+        assert!(reached(&reload, None, "http://127.0.0.1:9/", zero));
+
+        let history = NextDocument::History { mark: mark() };
+        assert!(!reached(&history, Some("1-0"), "x", zero));
+        assert!(reached(&history, Some("1-0"), "x", HISTORY_GRACE));
+        // 后退到 bfcache 里的旧文档：记号是更早打的，也算换了。
+        assert!(reached(&history, Some("1-older"), "x", zero));
+
+        // 打记号失败（页面没响应）时退回只看加载状态。
+        assert!(reached(
+            &NextDocument::Reload { mark: None },
+            Some("1-0"),
+            "x",
+            zero
+        ));
     }
 
     #[test]
