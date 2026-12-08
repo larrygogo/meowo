@@ -4,7 +4,7 @@ import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { PathMenu, type PathMenuItem } from "./pathMenu";
 import { Icon } from "../../icons/Icon";
-import { icDownload, icMore, icRefresh } from "../../icons/glyphs";
+import { icDownload, icHand, icMore, icRefresh } from "../../icons/glyphs";
 import { icArrowLeft, icArrowRight, icBan, icExternal } from "../../icons/glyphs.scm";
 import { icShield } from "../../icons/glyphs.chat";
 import { isWindows } from "../../platform";
@@ -389,15 +389,17 @@ export function BrowserPane({ info, visible, suggestions }: {
       {(info.agentActive || info.agentPaused) && (
         <div className={"browser-pane-agent" + (info.agentPaused ? " is-paused" : "")} role="status"
           data-tip={inputLocked && isWindows() ? t.chat.browserAgentActiveDetail : undefined} data-tip-placement="bottom">
-          <span className="browser-pane-agent-dot" aria-hidden="true" />
+          {info.agentPaused
+            ? <span className="browser-pane-agent-you" aria-hidden="true"><Icon glyph={icHand} size={14} /></span>
+            : <span className="browser-pane-agent-dot" aria-hidden="true" />}
           <span className="browser-pane-agent-text">
             <strong>{info.agentPaused ? t.chat.browserAgentPaused : info.agentName ? t.chat.browserAgentActiveNamed(info.agentName) : t.chat.browserAgentActive}</strong>
             {info.agentPaused
-              ? <span>{pausedFor} · {t.chat.browserAgentPausedDetail}</span>
+              ? <span>{t.chat.browserAgentPausedDetail(info.agentName || "Agent")} · {pausedFor}</span>
               : agentStep ? <span>{agentStep}</span> : inputLocked && isWindows() && <span>{t.chat.browserAgentActiveDetail}</span>}
           </span>
-          <button type="button" onClick={() => void setBrowserPaneAgentPaused(info.id, !info.agentPaused).catch(() => {})}>
-            {info.agentPaused ? t.chat.browserAgentResume : t.chat.browserAgentTakeOver}
+          <button type="button" className={info.agentPaused ? "is-resume" : undefined} onClick={() => void setBrowserPaneAgentPaused(info.id, !info.agentPaused).catch(() => {})}>
+            {info.agentPaused ? t.chat.browserAgentResume(info.agentName || "Agent") : t.chat.browserAgentTakeOver}
           </button>
         </div>
       )}

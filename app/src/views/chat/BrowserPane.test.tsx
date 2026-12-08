@@ -76,9 +76,12 @@ describe("面板浏览器", () => {
     rerender(<BrowserPane info={pane({ agentPaused: true })} visible suggestions={[]} />);
     expect(screen.getByRole("textbox", { name: "搜索或输入网址" }).hasAttribute("disabled")).toBe(false);
     expect(screen.getByRole("button", { name: "后退" }).hasAttribute("disabled")).toBe(false);
-    // 接管后：提示条显示已接管多久。
-    expect(screen.getByRole("status").textContent).toContain("你已接管0:00");
-    fireEvent.click(screen.getByRole("button", { name: "交还 Agent" }));
+    // 接管后：提示条写「你在操作」、谁暂停了、接管多久；交还按钮是主按钮，带上 Agent 的名字。
+    expect(screen.getByRole("status").textContent).toContain("你在操作Agent 已暂停 · 0:00");
+    rerender(<BrowserPane info={pane({ agentPaused: true, agentName: "Claude" })} visible suggestions={[]} />);
+    expect(screen.getByRole("status").textContent).toContain("Claude 已暂停");
+    expect(screen.getByRole("button", { name: "交还 Claude" }).classList.contains("is-resume")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "交还 Claude" }));
     expect(invoke).toHaveBeenCalledWith("browser_pane_set_agent_paused", { id: 5, paused: false });
     rerender(<BrowserPane info={pane()} visible suggestions={[]} />);
     expect(screen.queryByRole("status")).toBeNull();
