@@ -137,15 +137,30 @@ fn kind_of(body: &JournalBody) -> &'static str {
     }
 }
 
+/// 前端会当图加载的文字（工具输出、用户的话）里，只保留指向 Meowo 可信图片根的引用行，其余改写成
+/// 普通文字（见 `meowo_agent::images::neutralize_untrusted_refs`）。终端会话在解析 transcript 时做这一步，
+/// 对话模式的条目不走那条路，在这里统一做：所有条目都从这里读出（推给前端的和历史接口），
+/// 已经写进库的旧条目也一并生效。
+fn sanitize_image_refs(body: &mut JournalBody) {
+    use meowo_protocol::journal::JournalRole;
+    match body {
+        JournalBody::ToolCall { output: Some(text), .. } | JournalBody::Message { role: JournalRole::User, text, .. } => {
+            meowo_agent::images::neutralize_untrusted_refs(text);
+        }
+        _ => {}
+    }
+}
+
 fn to_item(row: &JournalRow) -> Option<JournalItem> {
     // 读不懂的条目（更新版本写的新种类）跳过，不让整批失败；记一行，免得缺条目没人知道。
-    let body = match serde_json::from_str(&row.body) {
+    let mut body = match serde_json::from_str(&row.body) {
         Ok(body) => body,
         Err(e) => {
             eprintln!("[journal] 条目 {} 读不懂，跳过：{e}", row.item_id);
             return None;
         }
     };
+    sanitize_image_refs(&mut body);
     Some(JournalItem {
         id: row.item_id.clone(),
         ord: row.ord,
@@ -789,6 +804,42 @@ pub(crate) fn request_kind(body: &JournalBody) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 对话模式写进库的工具输出带着 CLI 另存截图的路径（2026-12-08 kimi-cu 截图实测，已写进库的旧条目
+    /// 也是这样）：读出时这一行改成普通文字，前端不会拿它去加载；指向 Meowo 图片目录的引用行原样保留。
+    #[test]
+    fn untrusted_image_refs_are_neutralized_when_read() {
+        let ours = meowo_agent::images::images_root().unwrap().join("tool").join("a.png");
+        let output = format!(
+            "{{\"pid\": 1}}\n[Image: source: C:\\Users\\me\\.claude\\projects\\C--repo\\s1\\tool-results\\mcp-kimi-cu-blob-1-a.png]\n[Image: source: {}]",
+            ours.display()
+        );
+        let body = JournalBody::ToolCall {
+            name: "mcp__kimi-cu__get_app_state".into(),
+            tool_kind: ToolKind::Other,
+            detail: None,
+            title: String::new(),
+            input: None,
+            output: Some(output),
+            state: JournalToolState::Completed,
+            exit_code: None,
+            background: false,
+        };
+        let row = JournalRow {
+            item_id: "tool:1".into(),
+            ord: 1,
+            seq: 1,
+            kind: "tool_call".into(),
+            turn_id: None,
+            body: serde_json::to_string(&body).unwrap(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let JournalBody::ToolCall { output: Some(text), .. } = to_item(&row).unwrap().body else { panic!() };
+        assert!(text.contains("[Image source: C:\\Users\\me\\.claude\\projects"), "{text}");
+        assert!(!text.contains("[Image: source: C:\\Users\\me"), "{text}");
+        assert!(text.ends_with(&format!("[Image: source: {}]", ours.display())), "{text}");
+    }
 
     #[test]
     fn host_tracks_the_running_turn_per_session() {

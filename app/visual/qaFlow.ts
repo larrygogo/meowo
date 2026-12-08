@@ -66,7 +66,7 @@ export function qaFlowBoot(scene: string, lang: Lang): void {
   const it = internals();
   // mockIPC 不提供 convertFileSrc：用户消息里的图片引用会抛错。假截图映射到一张内嵌 SVG。
   if (it) it.convertFileSrc = (path) => (path.endsWith("shot.png") ? SHOT : path);
-  if (scene.startsWith("flow-images-")) imageSceneBoot();
+  if (scene.startsWith("flow-images-") || scene.startsWith("flow-queued")) imageSceneBoot();
   // 输入框里带一张图片附件（草稿恢复）：缩略图上的铅笔进截图标注。
   if (scene === "flow-annotate") {
     localStorage.setItem(`meowo-chat-draft:${CHAT_SESSION_ID}`, JSON.stringify({ prompt: "", attachments: [{ path: "C:/tmp/shot.png", name: "shot.png", image: true }], at: 0 }));
@@ -99,7 +99,7 @@ export function promptQueueScene(lang: Lang): unknown[] {
   });
   return [
     item(1, zh ? "跑完之后再开一个 PR。" : "Open a PR after that finishes.", "held", [
-      { path: "C:/tmp/login.png", name: "login.png", image: true },
+      { path: "C:/tmp/login.png", name: "login.png", image: true }, { path: "C:/tmp/chart.png", name: "chart.png", image: true }, { path: "C:/tmp/server.log", name: "server.log", image: false, size: 18432 },
     ]),
     item(2, zh ? "顺便把 README 里登录那一节也更新一下，迁移说明里写清楚密码长度下限变了。" : "Also update the sign-in section of the README and mention the new minimum password length.", "held"),
     item(3, zh ? "这条还没交给 Agent" : "This one has not been handed off", "failed"),

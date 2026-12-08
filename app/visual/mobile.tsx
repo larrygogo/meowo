@@ -224,7 +224,7 @@ setExtraMock((cmd, args) => {
   return checkpointSceneMock(cmd) ?? reviewSceneMock(cmd) ?? scmMock(cmd) ?? panel(cmd, args) ?? chat(cmd);
 });
 installMocks("chat");
-if (imageScene !== null) imageSceneBoot();
+if (imageScene !== null || scene === "mobile-queued") imageSceneBoot();
 // 真手机页（transport.ts）把 convertFileSrc 改指 /file?path=&token=，交文件卡的「下载」由它换成 /download。
 // 这里没有远程桥，只对交付目录里的文件照样改一次，让手机截图里看得到「下载」。
 {
