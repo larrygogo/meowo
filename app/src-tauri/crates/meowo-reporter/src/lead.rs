@@ -14,6 +14,7 @@
 //! - guard（PreToolUse，仅 Claude）：lead-redteam 只许写任务目录 agents/ 下的审查报告，见 [`guard`]。
 
 pub mod command;
+pub mod lint;
 mod guard;
 mod reply;
 pub mod migrate;
@@ -1182,7 +1183,7 @@ fn stop_inner(data: &Value, registry: &Path, evidence: Option<&TurnEvidence>) ->
 // ---------------- 关卡（gate.json）与快照 ----------------
 
 use meowo_protocol::ipc::{
-    LeadCheckDto, LeadGateAnswerDto, LeadGateDto, LeadGateOptionDto, LeadTaskDto,
+    LeadCheckDto, LeadGateAnswerDto, LeadGateDto, LeadGateOptionDto, LeadGateQuestionDto, LeadOutputDto, LeadTaskDto,
 };
 
 /// A 确认规格 / B 拍板单向门 / C 看证据验收 / D 需要授权或亲手操作 / Q 访谈提问。
@@ -1268,29 +1269,98 @@ pub(crate) fn parse_gate(raw: &str) -> Option<LeadGateDto> {
         answer,
         review: v.get("review").and_then(|value| serde_json::from_value(value.clone()).ok()),
         version: Some(gate_version(&v)),
+        questions: v
+            .get("questions")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|q| serde_json::from_value::<LeadGateQuestionDto>(q.clone()).ok()).collect())
+            .unwrap_or_default(),
     })
+}
+
+/// 多题关卡答复里固定的 choice。
+pub const ANSWERS_CHOICE: &str = "answers";
+/// 一道题自己写的答复上限（字符）。
+const ANSWER_TEXT_LIMIT: usize = 2000;
+
+/// 答复是否属于这张卡。卡片、终端回复、发布记录三条作答路径共用这一处（原先两处各写一遍）。
+/// - A、C、D：固定选项；只有 C 驳回能带逐项意见，且只认冻结范围里的验收项。
+/// - B、Q 有多道题：choice 为 `answers`，逐题的选项必须是那道题的，没写到的题即跳过，但至少答一题。
+/// - B、Q 单题（旧卡）：选项 id；Q 另可选 other 只写意见。
+pub(crate) fn answer_valid(gate: &LeadGateDto, answer: &LeadGateAnswerDto) -> bool {
+    if !answer.check_notes.is_empty() {
+        let Some(review) = gate.review.as_ref().filter(|_| gate.kind == "C" && answer.choice == "reject") else { return false };
+        let mut seen = std::collections::HashSet::new();
+        if !answer.check_notes.iter().all(|n| !n.note.trim().is_empty() && seen.insert(n.id.as_str()) && review.checks.iter().any(|c| c.id == n.id)) {
+            return false;
+        }
+    }
+    if !gate.questions.is_empty() {
+        if answer.choice != ANSWERS_CHOICE || answer.answers.is_empty() { return false; }
+        let mut seen = std::collections::HashSet::new();
+        return answer.answers.iter().all(|a| {
+            let Some(q) = gate.questions.iter().find(|q| q.id == a.question) else { return false };
+            seen.insert(a.question.as_str())
+                && (a.choice.is_empty() || q.options.iter().any(|o| o.id == a.choice))
+                && (!a.choice.is_empty() || !a.text.trim().is_empty())
+                && a.text.chars().count() <= ANSWER_TEXT_LIMIT
+        });
+    }
+    if !answer.answers.is_empty() { return false; }
+    match fixed_choices(&gate.kind) {
+        Some(fixed) => fixed.contains(&answer.choice.as_str()),
+        // Q 是访谈：开放式问题常常没有合适的选项，允许选 other 只写意见（意见必填）。agent 自己写了 id 为
+        // other 的选项时，它就是普通选项（前端也不再追加「其他」）。
+        None if gate.kind == "Q" && answer.choice == "other" && !gate.options.iter().any(|o| o.id == "other") => {
+            !answer.note.trim().is_empty()
+        }
+        None => gate.options.iter().any(|o| o.id == answer.choice),
+    }
+}
+
+/// 写给 agent 的答复正文：多题逐题列出（题目 → 答案），没答的写「跳过」；验收逐项意见逐条列出。
+pub fn describe_answer(gate: &LeadGateDto, answer: &LeadGateAnswerDto) -> String {
+    let mut out = if gate.questions.is_empty() {
+        format!("选择 {}", answer.choice)
+    } else {
+        let lines: Vec<String> = gate.questions.iter().enumerate().map(|(i, q)| {
+            let reply = answer.answers.iter().find(|a| a.question == q.id);
+            let picked = reply.and_then(|a| q.options.iter().find(|o| o.id == a.choice));
+            let text = reply.map(|a| a.text.trim()).filter(|t| !t.is_empty());
+            let said = match (picked, text) {
+                (Some(o), Some(t)) => format!("选 {}（{}），补充：{t}", o.id, o.label),
+                (Some(o), None) => format!("选 {}（{}）", o.id, o.label),
+                (None, Some(t)) => format!("自己写：{t}"),
+                (None, None) => "跳过".to_owned(),
+            };
+            format!("第 {} 题「{}」（{}）→ {said}", i + 1, q.prompt, q.id)
+        }).collect();
+        format!("逐题作答：{}", lines.join("；"))
+    };
+    if !answer.check_notes.is_empty() {
+        let notes: Vec<String> = answer.check_notes.iter().map(|n| format!("{}：{}", n.id, n.note.trim())).collect();
+        out.push_str(&format!("；逐项意见：{}", notes.join("；")));
+    }
+    out
 }
 
 /// 带上任务目录与已发布版本，避免多个任务或重复投递时消费另一份决定。
 pub fn answer_message(task: &Path, g: &LeadGateDto) -> String {
-    let (choice, note) = g
-        .answer
-        .as_ref()
-        .map(|a| (a.choice.as_str(), a.note.as_str()))
-        .unwrap_or(("", ""));
-    let note = if note.trim().is_empty() {
+    let empty = LeadGateAnswerDto::default();
+    let answer = g.answer.as_ref().unwrap_or(&empty);
+    let choice = describe_answer(g, answer);
+    let note = if answer.note.trim().is_empty() {
         String::new()
     } else {
-        format!("，意见：{note}")
+        format!("，意见：{}", answer.note)
     };
     if publication::exists(task) {
         return format!(
-            "[lead] leader 已在 Meowo 里回答关卡 {}（{}）：选择 {choice}{note}。任务目录：{}。关卡 id：{}，版本：{}。按 Lead 技能的 reporter 命令先查询 status 核对这份已发布答复，把答复记进 decisions.md，再用 consume 指定同一任务、id 和版本确认接手，随后按答复继续。不要修改 gate.json 或发布状态文件来消费答复。",
+            "[lead] leader 已在 Meowo 里回答关卡 {}（{}）：{choice}{note}。任务目录：{}。关卡 id：{}，版本：{}。按 Lead 技能的 reporter 命令先查询 status 核对这份已发布答复，把答复记进 decisions.md，再用 consume 指定同一任务、id 和版本确认接手，随后按答复继续。不要修改 gate.json 或发布状态文件来消费答复。",
             g.kind, g.title, task.display(), g.id, g.version.as_deref().unwrap_or("")
         );
     }
     format!(
-        "[lead] leader 已在 Meowo 里回答关卡 {}（{}）：选择 {choice}{note}。任务目录：{}。读这个目录里的 gate.json 确认，把答复记进 decisions.md，把 gate.json 的 status 改成 consumed，然后按答复继续。",
+        "[lead] leader 已在 Meowo 里回答关卡 {}（{}）：{choice}{note}。任务目录：{}。读这个目录里的 gate.json 确认，把答复记进 decisions.md，把 gate.json 的 status 改成 consumed，然后按答复继续。",
         g.kind,
         g.title,
         task.display()
@@ -1372,19 +1442,7 @@ pub fn answer_gate_checked(task: &Path, gate_id: &str, answer: &LeadGateAnswerDt
     }
     // 选项必须是这个关卡的：A 只有 confirm/revise，C 只有 accept/reject，B 是 agent 写的方案 id
     // （做空审查第二轮 L5）。
-    let valid = match fixed_choices(&g.kind) {
-        Some(fixed) => fixed.contains(&answer.choice.as_str()),
-        // Q 是访谈：开放式问题常常没有合适的选项，允许选 other 只写意见（意见必填）。agent 自己写了 id 为
-        // other 的选项时，它就是普通选项（前端也不再追加「其他」）。
-        None if g.kind == "Q"
-            && answer.choice == "other"
-            && !g.options.iter().any(|o| o.id == "other") =>
-        {
-            !answer.note.trim().is_empty()
-        }
-        None => g.options.iter().any(|o| o.id == answer.choice),
-    };
-    if !valid {
+    if !answer_valid(&g, answer) {
         return Err("lead/gate_bad_choice".into());
     }
     // 没有回执的 pending C 是还没发布的草稿（读关卡时已藏起来），不是旧卡：通过、驳回都不收，
@@ -1614,7 +1672,13 @@ fn snapshot_inner(cwd: &str, session: Option<&str>, unfiltered: bool) -> Option<
             None
         }
     };
+    let outputs = read_outputs(&task).unwrap_or_else(|reason| {
+        issues.push(reason);
+        Vec::new()
+    });
+    if let Some(conflict) = status_conflict(&task) { issues.push(conflict.into()); }
     Some(LeadTaskDto {
+        outputs,
         delivery: None,
         issues: (!issues.is_empty()).then_some(issues),
         legacy_kept: migrate::kept_dirs(Path::new(cwd)).first().map(|d| d.display().to_string()),
@@ -1635,6 +1699,38 @@ fn snapshot_inner(cwd: &str, session: Option<&str>, unfiltered: bool) -> Option<
                     .find(|g| g.status == "pending")
             }),
     })
+}
+
+/// phase 写成 done，但还有没走完的关卡（待答、已答未接手）或未通过且未豁免的验收项：状态互相矛盾。
+/// 面板据此不把任务显示成完成，status 也把它报给 agent（照 Orca 的「有未完成的工作就不能关」，stablyai/orca#56254）。
+pub(crate) fn status_conflict(task: &Path) -> Option<&'static str> {
+    if phase_of(task) != "done" { return None; }
+    let open_gate = match publication::view(task, Vec::new()) {
+        Ok(Some(view)) => view.gate.is_some_and(|gate| gate.status != "consumed"),
+        Ok(None) => read_gate(task).is_some_and(|gate| gate.status != "consumed"),
+        Err(_) => false,
+    };
+    let failing = review_checks(task).is_ok_and(|checks| checks.iter().any(|check| !check.passes && check.waived.is_none()));
+    (open_gate || failing).then_some("lead/status_conflict")
+}
+
+const OUTPUT_KINDS: [&str; 4] = ["pr", "url", "file", "image"];
+const MAX_OUTPUTS: usize = 20;
+
+/// 任务目录的 outputs.json：agent 写的成果清单（PR、链接、文件、截图），面板做成可点的胶囊。
+/// 没有文件为空；写坏了报 `lead/outputs_invalid`，其余内容照常显示。
+fn read_outputs(task: &Path) -> Result<Vec<LeadOutputDto>, String> {
+    let raw = match read_checked(&task.join("outputs.json")) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err("lead/outputs_invalid".into()),
+    };
+    let outputs: Vec<LeadOutputDto> = serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|_| "lead/outputs_invalid")?;
+    if outputs.len() > MAX_OUTPUTS
+        || outputs.iter().any(|o| !OUTPUT_KINDS.contains(&o.kind.as_str()) || o.label.trim().is_empty() || o.target.trim().is_empty()) {
+        return Err("lead/outputs_invalid".into());
+    }
+    Ok(outputs)
 }
 
 /// 会话 cwd 所在项目的当前任务目录（`.lead/active` 指向的那个）。

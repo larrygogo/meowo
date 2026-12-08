@@ -537,6 +537,12 @@ export const ENTRIES: ErrorEntry[] = [
   // 卡片会在报这个错时自己重读关卡（LeadGateCard 的 STALE_GATE），不叫人去找对话窗里没有的「刷新」（走查 C-11）。
   { m: "lead/gate_bad_choice", exact: true, zh: "选项不属于当前关卡，已重新读取，请重选", en: "That option isn't part of this gate. It was reloaded, so pick again." },
   { m: "lead/gate_closed", exact: true, zh: "这个关卡已经回答过了", en: "This gate has already been answered" },
+  { m: "lead/gate_too_many_questions", exact: true, zh: "一张卡最多 5 道题，请让 Agent 拆成几张卡", en: "A card can hold at most 5 questions. Ask the agent to split it" },
+  { m: "lead/gate_too_many_options", exact: true, zh: "一道题最多 8 个选项，请让 Agent 精简选项", en: "A question can have at most 8 options. Ask the agent to trim them" },
+  { m: "lead/gate_questions_kind", exact: true, zh: "只有决定卡和提问卡能分多道题", en: "Only decision and question cards can have several questions" },
+  { m: "lead/gate_question_invalid", exact: true, zh: "关卡里的题目格式不对，请让 Agent 检查后重发", en: "A question on this card is malformed. Ask the agent to fix it and reissue" },
+  { m: "lead/outputs_invalid", exact: true, zh: "成果清单格式不对，没能显示，其余内容不受影响", en: "The outputs list is malformed and wasn't shown. Everything else is unaffected" },
+  { m: "lead/status_conflict", exact: true, zh: "任务标成了完成，但还有没处理的关卡或没通过的验收项", en: "The task is marked done, but a gate is still open or a check hasn't passed" },
   // ── 窗口 ──
   { m: "创建对话窗口失败", tail: true, zh: "打开对话窗口失败", en: "Couldn't open the chat window" },
   { m: "打开对话窗口失败", tail: true, zh: "打开对话窗口失败", en: "Couldn't open the chat window" },

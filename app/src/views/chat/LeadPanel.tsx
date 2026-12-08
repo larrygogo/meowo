@@ -8,7 +8,7 @@
 
 import { busyProps } from "../../busyButton";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { answerLeadGate, leadTaskSnapshot, retryLeadGateDelivery, type LeadGateDto, type LeadTaskDto } from "../../api";
+import { answerLeadGate, leadTaskSnapshot, retryLeadGateDelivery, type LeadGateDto, type LeadQuestionAnswerDto, type LeadTaskDto } from "../../api";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { useVisibleInterval } from "../../hooks/useVisibleInterval";
@@ -495,13 +495,119 @@ function LeadStaleNotice({ stale, revision }: { stale: ReturnType<typeof staleRe
 /// 写了一半的驳回理由不能跟着丢（此前常驻卡的「暂时收起」只藏不卸，靠这个保住草稿）。答完即清。
 const gateNoteDrafts = new Map<string, string>();
 
-export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: {
+type GateCardProps = {
   cwd: string;
   gate: LeadGateDto;
   onAnswered: () => void;
   onStale?: () => void;
   returnFocusTo?: RefObject<HTMLElement | null>;
-}) {
+};
+
+/// 多题卡（gate.questions）走逐题作答；其余照旧。
+export function LeadGateCard(props: GateCardProps) {
+  return props.gate.questions?.length ? <LeadQuestionsCard {...props} /> : <LeadSingleGateCard {...props} />;
+}
+
+/// 一题一决定（照 Orca 的「One decision per --ask」）：每题单选或自己写，没答的算跳过，点「提交」才发。
+/// 推荐项只标出来、不预选；选了「自己写」且没写字的题也算没答。PR2 会按样稿重做成一次展开一题。
+type QuestionDraft = { choice: string | null; text: string };
+const OWN = "\u0000own";
+
+function LeadQuestionsCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: GateCardProps) {
+  const t = useT();
+  const questions = gate.questions ?? [];
+  const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const update = (id: string, next: Partial<QuestionDraft>) =>
+    setDrafts((old) => ({ ...old, [id]: { ...(old[id] ?? { choice: null, text: "" }), ...next } }));
+  const answers: LeadQuestionAnswerDto[] = questions.flatMap((q) => {
+    const d = drafts[q.id];
+    const own = !q.options.length || d?.choice === OWN;
+    if (own) return d?.text.trim() ? [{ question: q.id, choice: "", text: d.text.trim() }] : [];
+    return d?.choice && q.options.some((o) => o.id === d.choice) ? [{ question: q.id, choice: d.choice, text: "" }] : [];
+  });
+  const send = () => {
+    if (busy || !answers.length) return;
+    setBusy(true);
+    setError(null);
+    answerLeadGate(cwd, gate.id, "answers", "", gate.version, { answers })
+      .then(onAnswered)
+      .catch((e) => {
+        setError(formatBackendError(e, t.locale));
+        if (STALE_GATE.test(e instanceof Error ? e.message : String(e ?? ""))) onStale?.();
+      })
+      .finally(() => setBusy(false));
+  };
+  const kindLabel = t.chat.leadGateKind[gate.kind as keyof typeof t.chat.leadGateKind] ?? gate.kind;
+  // 计数放在提交钮旁边：正文区限高内滚，排在最后会被滚出视野（实拍）。
+  const actions = (
+    <>
+      <span className="lead-gate-count" role="status">{t.chat.leadGateQuestionsAnswered(answers.length, questions.length)}</span>
+      <button type="button" className="btn-primary" disabled={!answers.length} {...busyProps(busy, send)}>
+        {busy ? t.chat.leadGateSending : t.chat.leadGateSubmit}
+      </button>
+    </>
+  );
+  return (
+    <ApprovalCard returnFocusTo={returnFocusTo} className="lead-gate-card is-questions" title={`${kindLabel} · ${gate.title}`} actions={actions}>
+      {gate.summary && (
+        <div className="lead-gate-summary chat-md">
+          <ChatMarkdown text={gate.summary} />
+        </div>
+      )}
+      <ol className="lead-gate-questions">
+        {questions.map((q, i) => {
+          const d = drafts[q.id];
+          const writing = !q.options.length || d?.choice === OWN;
+          const promptId = `gate-${gate.id}-q-${q.id}`;
+          return (
+            <li key={q.id} className="lead-gate-question">
+              <p className="lead-gate-question-prompt" id={promptId}><span className="lead-gate-question-n">{i + 1}</span>{q.prompt}</p>
+              {q.detail && <p className="lead-gate-question-detail">{q.detail}</p>}
+              {!!q.options.length && (
+                <div className="lead-gate-options" role="radiogroup" aria-labelledby={promptId}>
+                  {[...q.options, { id: OWN, label: t.chat.leadGateWriteOwn, detail: "", recommended: false }].map((o) => (
+                    <label key={o.id} className={"lead-gate-option" + (d?.choice === o.id ? " is-picked" : "")}>
+                      <input type="radio" name={promptId} value={o.id} checked={d?.choice === o.id} onChange={() => update(q.id, { choice: o.id })} />
+                      <span className="lead-gate-option-label">{o.label}</span>
+                      {o.recommended && <span className="lead-gate-rec">{t.chat.leadGateRecommended}</span>}
+                      {o.detail && <span className="lead-gate-option-detail">{o.detail}</span>}
+                    </label>
+                  ))}
+                </div>
+              )}
+              {writing && (
+                <textarea className="lead-gate-note" rows={2} placeholder={t.chat.leadGateOwnAnswer} aria-labelledby={promptId}
+                  value={d?.text ?? ""} onChange={(e) => update(q.id, { text: e.target.value })} />
+              )}
+            </li>
+          );
+        })}
+      </ol>
+      {error && <div className="lead-gate-error" role="alert">{error}</div>}
+    </ApprovalCard>
+  );
+}
+
+/// 驳回验收时逐项写意见：只列这次要 leader 签的项，空着的不发。
+function LeadCheckNotes({ items, notes, onChange }: { items: { id: string; check: string }[]; notes: Record<string, string>; onChange: (id: string, value: string) => void }) {
+  const t = useT();
+  if (!items.length) return null;
+  return (
+    <ul className="lead-check-notes">
+      {items.map((item) => (
+        <li key={item.id}>
+          <span className="lead-check-notes-t">{item.check}</span>
+          <textarea className="lead-gate-note" rows={1} placeholder={t.chat.leadGateCheckNote} aria-label={`${item.check} · ${t.chat.leadGateCheckNote}`}
+            value={notes[item.id] ?? ""} onChange={(e) => onChange(item.id, e.target.value)} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function LeadSingleGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: GateCardProps) {
   const t = useT();
   const direct = DIRECT_KINDS.has(gate.kind);
   const stale = gate.kind === "C" && gate.review ? staleReviewChecks(gate.review) : [];
@@ -514,6 +620,9 @@ export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: 
     if (value) gateNoteDrafts.set(draftKey, value); else gateNoteDrafts.delete(draftKey);
   };
   const [noteOpen, setNoteOpen] = useState(false);
+  const [checkNotes, setCheckNotes] = useState<Record<string, string>>({});
+  const setCheckNote = (id: string, value: string) => setCheckNotes((old) => ({ ...old, [id]: value }));
+  const scope = gate.kind === "C" && gate.review ? gate.review.checks.filter((check) => check.leader && !check.waived && !check.passes) : [];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
@@ -547,7 +656,9 @@ export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: 
     setError(null);
     // 只发看得见的意见。意见框藏起来时（取消驳回后点通过、改选了不需要意见的项）文字还留在状态里，
     // 原先照发：「通过 + 别合」「允许 + 别花钱」这种自相矛盾的答复会送到 agent（做空审查复现）。
-    answerLeadGate(cwd, gate.id, id, showNote ? note.trim() : "", gate.version)
+    const perCheck = id === "reject" ? Object.entries(checkNotes).filter(([, v]) => v.trim()).map(([checkId, v]) => ({ id: checkId, note: v.trim() })) : [];
+    const sent = showNote ? note.trim() : "";
+    (perCheck.length ? answerLeadGate(cwd, gate.id, id, sent, gate.version, { checkNotes: perCheck }) : answerLeadGate(cwd, gate.id, id, sent, gate.version))
       .then(() => { gateNoteDrafts.delete(draftKey); onAnswered(); })
       .catch((e) => {
         setError(formatBackendError(e, t.locale));
@@ -593,7 +704,7 @@ export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: 
         <div className="lead-gate-summary chat-md is-expanded">
           <p>{t.chat.leadReviewRevision(gate.review.revision)}</p>
           <ul aria-label={t.chat.leadReviewScope}>
-            {gate.review.checks.filter((check) => check.leader && !check.waived && !check.passes).map((check) => (
+            {scope.map((check) => (
               <li key={check.id}>{check.id} · {check.check}</li>
             ))}
           </ul>
@@ -625,6 +736,7 @@ export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: 
           <div className="lead-note-sheet">
             <textarea ref={noteRef} className="lead-gate-note" rows={5} placeholder={placeholder} aria-label={placeholder} autoFocus
               value={note} onChange={(e) => setNote(e.target.value)} />
+            {picked.id === "reject" && <LeadCheckNotes items={scope} notes={checkNotes} onChange={setCheckNote} />}
             {error && <div className="lead-gate-error" role="alert">{error}</div>}
             <div className="lead-note-sheet-actions">
               <button type="button" {...busyProps(busy, () => { setChoice(null); setError(null); })}>{t.chat.leadGateCancel}</button>
@@ -639,6 +751,7 @@ export function LeadGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: 
         <>
           <textarea ref={noteRef} className="lead-gate-note" rows={2} placeholder={placeholder} aria-label={placeholder}
             value={note} onChange={(e) => setNote(e.target.value)} />
+          {writing && picked?.id === "reject" && <LeadCheckNotes items={scope} notes={checkNotes} onChange={setCheckNote} />}
           {/* 自己点开的可选意见可以收回（收回即清空，免得藏着的字被发出去）。 */}
           {noteOpen && !needsNote && !writing && (
             <button type="button" className="lead-gate-more lead-gate-add-note" onClick={() => { setNoteOpen(false); setNote(""); }}>{t.chat.leadGateRemoveNote}</button>

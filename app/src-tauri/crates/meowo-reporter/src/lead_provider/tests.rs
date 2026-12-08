@@ -22,7 +22,7 @@ fn installed_skill_gate_example_is_read_and_answered_by_the_real_protocol() {
         &gate.id,
         &meowo_protocol::ipc::LeadGateAnswerDto {
             choice: "confirm".into(),
-            note: String::new(),
+            note: String::new(), ..Default::default()
         },
     )
     .unwrap();
@@ -483,7 +483,7 @@ fn two_sessions_on_two_tasks_in_one_project_never_cross() {
         }
         // 另一个任务挂关卡并作答：只认领本任务的会话 A 不因此被唤醒或换任务。
         fs::write(other.join("gate.json"), r#"{"v":1,"id":"Q-other","type":"Q","title":"t","summary":"s","options":[{"id":"1","label":"a"}],"status":"pending","answer":null}"#).unwrap();
-        lead::answer_gate(&other, "Q-other", &meowo_protocol::ipc::LeadGateAnswerDto { choice: "1".into(), note: String::new() }).unwrap();
+        lead::answer_gate(&other, "Q-other", &meowo_protocol::ipc::LeadGateAnswerDto { choice: "1".into(), note: String::new(), ..Default::default() }).unwrap();
         let out = call(&e, provider, "session", prompt(&e, provider, "session-a", "implement"));
         let text = format!("{}{}", out.stdout.unwrap_or_default(), out.stderr.unwrap_or_default());
         assert!(!text.contains("Q-other") && !text.contains("20261112-other"), "{provider} A 收到了别的任务的关卡: {text}");
@@ -518,7 +518,7 @@ fn kimi_stop_asks_for_the_waiter_once_gate_is_open_and_hands_over_an_early_answe
     // 别的会话停下不受影响。
     assert_eq!(call(&e, "kimi", "stop", stop(&e, "kimi", "session_other", "开始")), Output::default());
     // 答复在本回合结束前就到了：Stop 直接把答复交给模型，只送一次。
-    lead::answer_gate(&e.task, "Q-wait", &meowo_protocol::ipc::LeadGateAnswerDto { choice: "go".into(), note: String::new() }).unwrap();
+    lead::answer_gate(&e.task, "Q-wait", &meowo_protocol::ipc::LeadGateAnswerDto { choice: "go".into(), note: String::new(), ..Default::default() }).unwrap();
     let out = call(&e, "kimi", "stop", stop(&e, "kimi", "session_k1", "开始"));
     assert!(out.stderr.unwrap().contains("leader 已在 Meowo 里回答关卡 Q"));
     let again = call(&e, "kimi", "stop", stop(&e, "kimi", "session_k1", "开始"));
@@ -568,7 +568,7 @@ fn antigravity_requires_a_waiter_before_writing_a_pending_gate_and_asks_once_at_
     let second = call(&e, "antigravity", "stop", stop(&e, "antigravity", "agy-1", "开始"));
     assert!(second.stdout.is_none_or(|text| !text.contains("lead wait")));
     // 答复在回合结束前就到了：Stop 直接把答复交给模型（continue），只送一次。
-    lead::answer_gate(&e.task, "Q-wait", &meowo_protocol::ipc::LeadGateAnswerDto { choice: "go".into(), note: String::new() }).unwrap();
+    lead::answer_gate(&e.task, "Q-wait", &meowo_protocol::ipc::LeadGateAnswerDto { choice: "go".into(), note: String::new(), ..Default::default() }).unwrap();
     let handed: Value = serde_json::from_str(&call(&e, "antigravity", "stop", stop(&e, "antigravity", "agy-1", "开始")).stdout.unwrap()).unwrap();
     assert_eq!(handed["decision"], "continue");
     assert!(handed["reason"].as_str().unwrap().contains("leader 已在 Meowo 里回答关卡 Q"));

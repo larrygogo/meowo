@@ -1252,6 +1252,11 @@ export function fileMentionCandidates(cwd: string, query: string): Promise<strin
 
 export type { LeadTaskDto } from "./generated/contracts/LeadTaskDto";
 export type { LeadGateDto } from "./generated/contracts/LeadGateDto";
+import type { LeadQuestionAnswerDto } from "./generated/contracts/LeadQuestionAnswerDto";
+import type { LeadCheckNoteDto } from "./generated/contracts/LeadCheckNoteDto";
+export type { LeadQuestionAnswerDto, LeadCheckNoteDto };
+export type { LeadGateQuestionDto } from "./generated/contracts/LeadGateQuestionDto";
+export type { LeadOutputDto } from "./generated/contracts/LeadOutputDto";
 export type { LeadCheckDto } from "./generated/contracts/LeadCheckDto";
 export type { LeadProviderInstallationDto } from "./generated/contracts/LeadProviderInstallationDto";
 
@@ -1308,8 +1313,15 @@ export function openTeamPersonal(target: "folder" | "config" | "taste"): Promise
 }
 
 /// 回答关卡：A 用 confirm/revise，C 用 accept/reject，B 用方案 id；note 为附加意见。
-export function answerLeadGate(cwd: string, gateId: string, choice: string, note: string, version?: string): Promise<void> {
-  return invoke("answer_lead_gate", { cwd, gateId, choice, note, ...(version ? { version } : {}) } satisfies AnswerLeadGateArgs);
+/// 多题卡 choice 为 "answers"、按题放进 answers；C 驳回可带逐项意见 checkNotes。
+export function answerLeadGate(cwd: string, gateId: string, choice: string, note: string, version?: string,
+  extra?: { answers?: LeadQuestionAnswerDto[]; checkNotes?: LeadCheckNoteDto[] }): Promise<void> {
+  return invoke("answer_lead_gate", {
+    cwd, gateId, choice, note,
+    ...(version ? { version } : {}),
+    ...(extra?.answers?.length ? { answers: extra.answers } : {}),
+    ...(extra?.checkNotes?.length ? { checkNotes: extra.checkNotes } : {}),
+  } satisfies AnswerLeadGateArgs);
 }
 
 export function retryLeadGateDelivery(cwd: string, gateId: string): Promise<void> {

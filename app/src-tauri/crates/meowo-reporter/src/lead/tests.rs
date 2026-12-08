@@ -398,7 +398,7 @@ fn write_gate(t: &Path, id: &str, kind: &str, status: &str) {
 fn ans(choice: &str, note: &str) -> LeadGateAnswerDto {
     LeadGateAnswerDto {
         choice: choice.into(),
-        note: note.into(),
+        note: note.into(), ..Default::default()
     }
 }
 
@@ -1574,7 +1574,7 @@ fn published_state_routes_host_answers_without_overwriting_drafts() {
     fs::write(task.join("gate.json"), json!({"id":"published", "type":"C", "status":"pending", "title":"Review", "review":{"revision":"rev1", "checks":review}}).to_string()).unwrap();
     let gate = publication::publish(&task, None).unwrap();
     fs::write(task.join("gate.json"), "broken draft").unwrap();
-    let answer = LeadGateAnswerDto { choice: "accept".into(), note: String::new() };
+    let answer = LeadGateAnswerDto { choice: "accept".into(), note: String::new(), ..Default::default() };
     answer_gate_checked(&task, &gate.id, &answer, gate.version.as_deref()).unwrap();
     recover_review(&task).unwrap();
     assert_eq!(fs::read_to_string(task.join("gate.json")).unwrap(), "broken draft");
@@ -1604,7 +1604,7 @@ fn publication_withdrawal_and_corruption_never_fall_back_to_draft() {
     assert!(snapshot.gate.is_none());
     assert_eq!(snapshot.issues.unwrap(), vec!["lead/publication_invalid"]);
     let before = fs::read(task.join("gate.json")).unwrap();
-    assert!(answer_gate_checked(&task, "one", &LeadGateAnswerDto { choice:"confirm".into(), note:String::new() }, gate.version.as_deref()).is_err());
+    assert!(answer_gate_checked(&task, "one", &LeadGateAnswerDto { choice:"confirm".into(), note:String::new(), ..Default::default() }, gate.version.as_deref()).is_err());
     assert!(recover_review(&task).is_err());
     assert_eq!(fs::read(task.join("gate.json")).unwrap(), before);
 }
@@ -2082,4 +2082,62 @@ fn unbound_card_tells_agent_and_leader_to_use_the_card() {
     assert!(said.to_string().contains("没有记下，关卡仍在等"), "{said}");
     assert!(typed(&e, json!({"session_id": "S", "cwd": root, "prompt": "顺便看看列表"})).is_none());
     assert_eq!(read_gate(&t).unwrap().status, "pending");
+}
+
+#[test]
+fn outputs_are_read_and_a_broken_file_is_an_issue_not_a_failure() {
+    let e = env();
+    let t = make_with(&e.d, "verify", &[json!(true)], SLUG);
+    assert!(snapshot_inner(e.d.to_str().unwrap(), None, true).unwrap().outputs.is_empty());
+    fs::write(t.join("outputs.json"), json!([
+        {"kind":"pr","label":"#197 多平台 PR 接口","target":"https://github.com/o/r/pull/197"},
+        {"kind":"image","label":"设置页截图","target":"C:/shots/settings.png"}
+    ]).to_string()).unwrap();
+    let task = snapshot_inner(e.d.to_str().unwrap(), None, true).unwrap();
+    assert_eq!(task.outputs.len(), 2);
+    assert_eq!(task.outputs[0].kind, "pr");
+    for broken in ["not json", r#"[{"kind":"video","label":"x","target":"y"}]"#, r#"[{"kind":"pr","label":" ","target":"y"}]"#] {
+        fs::write(t.join("outputs.json"), broken).unwrap();
+        let task = snapshot_inner(e.d.to_str().unwrap(), None, true).unwrap();
+        assert!(task.outputs.is_empty(), "{broken}");
+        assert!(task.issues.unwrap_or_default().contains(&"lead/outputs_invalid".to_owned()), "{broken}");
+        assert_eq!(task.checks.len(), 1);
+    }
+}
+
+#[test]
+fn done_with_open_gate_or_failing_checks_is_a_status_conflict() {
+    let e = env();
+    let t = make_with(&e.d, "done", &[json!(true)], SLUG);
+    assert_eq!(status_conflict(&t), None);
+    write_gate(&t, "B-1", "B", "pending");
+    assert_eq!(status_conflict(&t), Some("lead/status_conflict"));
+    write_gate(&t, "B-1", "B", "consumed");
+    assert_eq!(status_conflict(&t), None);
+    let t = make_with(&e.d, "done", &[json!(true), json!(false)], SLUG);
+    fs::remove_file(t.join("gate.json")).ok();
+    assert_eq!(status_conflict(&t), Some("lead/status_conflict"));
+    let issues = snapshot_inner(e.d.to_str().unwrap(), None, true).unwrap().issues.unwrap_or_default();
+    assert!(issues.contains(&"lead/status_conflict".to_owned()));
+    // 还在验证阶段时未通过是正常的。
+    let t = make_with(&e.d, "verify", &[json!(false)], SLUG);
+    assert_eq!(status_conflict(&t), None);
+}
+
+#[test]
+fn check_notes_only_go_with_a_review_reject_on_frozen_items() {
+    let review = meowo_protocol::ipc::LeadReviewDto { revision: "abc".into(), checks: vec![
+        serde_json::from_value(json!({"id":"1","check":"甲","passes":false,"leader":true,"waived":null,"blocked":null})).unwrap(),
+    ] };
+    let gate = LeadGateDto { id: "C-1".into(), kind: "C".into(), title: "验收".into(), summary: String::new(), options: vec![],
+        status: "pending".into(), answer: None, review: Some(review), version: None, questions: vec![] };
+    let note = |id: &str, note: &str| meowo_protocol::ipc::LeadCheckNoteDto { id: id.into(), note: note.into() };
+    let reject = |notes| LeadGateAnswerDto { choice: "reject".into(), check_notes: notes, ..Default::default() };
+    assert!(answer_valid(&gate, &reject(vec![note("1", "切回来顺序跳了")])));
+    assert!(!answer_valid(&gate, &reject(vec![note("2", "不在范围里")])));
+    assert!(!answer_valid(&gate, &reject(vec![note("1", " ")])));
+    assert!(!answer_valid(&gate, &reject(vec![note("1", "a"), note("1", "b")])));
+    assert!(!answer_valid(&gate, &LeadGateAnswerDto { choice: "accept".into(), check_notes: vec![note("1", "x")], ..Default::default() }));
+    let text = describe_answer(&gate, &reject(vec![note("1", "切回来顺序跳了")]));
+    assert_eq!(text, "选择 reject；逐项意见：1：切回来顺序跳了");
 }

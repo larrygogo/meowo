@@ -68,7 +68,13 @@ fn run_with_owner(args: &[String], kimi_pid: Option<u32>) -> Result<Value, Strin
         issues.push(reason);
         Vec::new()
     });
+    if let Some(conflict) = super::status_conflict(&task) { issues.push(conflict.into()); }
     match publication::view(&task, checks) {
+        // 发布后附上问法提示：照常发布，agent 看到后自己决定要不要撤回重写（lint.rs）。
+        Ok(Some(view)) if operation == "publish" => {
+            let advice = view.gate.as_ref().map(super::lint::advise).unwrap_or_default();
+            Ok(json!({"initialized":true, "snapshotAvailable":true, "gate":view.gate, "checks":view.checks, "issues":issues, "advice":advice}))
+        }
         Ok(Some(view)) => Ok(json!({"initialized":true, "snapshotAvailable":true, "gate":view.gate, "checks":view.checks, "issues":issues})),
         Ok(None) => Ok(json!({"initialized":false, "snapshotAvailable":true, "issues":issues})),
         Err(reason) if operation != "status" => {
@@ -106,7 +112,7 @@ mod tests {
         assert!(call(&task, "publish", &["--version", "none"]).unwrap()["gate"].is_null());
         fs::write(task.join("gate.json"), json!({"id":"two","type":"A","status":"pending"}).to_string()).unwrap();
         call(&task, "publish", &["--version", "none"]).unwrap();
-        publication::answer(&task, "two", "publication-2", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:String::new()}).unwrap();
+        publication::answer(&task, "two", "publication-2", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:String::new(), ..Default::default()}).unwrap();
         let before = fs::read(task.join("gate.json")).unwrap();
         let consumed = call(&task, "consume", &["--id", "two", "--version", "publication-2"]).unwrap();
         assert_eq!(consumed["gate"]["status"], "consumed");
@@ -144,7 +150,7 @@ mod tests {
         assert_eq!(published["gate"]["id"], "one");
         assert_eq!(published["issues"], json!(["lead/acceptance_invalid"]));
         assert_eq!(call(&task, "status", &[]).unwrap()["gate"]["id"], "one");
-        publication::answer(&task, "one", "publication-1", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:String::new()}).unwrap();
+        publication::answer(&task, "one", "publication-1", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:String::new(), ..Default::default()}).unwrap();
         assert_eq!(call(&task, "consume", &["--id", "one", "--version", "publication-1"]).unwrap()["gate"]["status"], "consumed");
         fs::write(task.join("gate.json"), json!({"id":"two","type":"A","status":"pending"}).to_string()).unwrap();
         call(&task, "publish", &["--version", "publication-1"]).unwrap();
@@ -186,5 +192,19 @@ mod tests {
         assert!(call(temp.path(), "status", &["--task", "x"]).is_err());
         assert!(call(temp.path(), "status", &["--session", "x"]).is_err());
         assert!(run(&["status".into(), "--task".into()]).is_err());
+    }
+
+    #[test]
+    fn publish_returns_advice_but_still_publishes() {
+        let temp = tempfile::tempdir().unwrap();
+        let task = temp.path().join(".lead/20261208-advice");
+        fs::create_dir_all(&task).unwrap();
+        fs::write(task.join("acceptance.json"), "[]").unwrap();
+        fs::write(task.join("gate.json"), json!({"id":"Q-1","type":"Q","title":"导出功能：9 个问题一次答完","summary":"M6 已过。","options":[{"id":"all","label":"全部按推荐"},{"id":"revise","label":"有要改的"}],"status":"pending"}).to_string()).unwrap();
+        let out = call(&task, "publish", &["--version", "none"]).unwrap();
+        assert_eq!(out["gate"]["id"], "Q-1");
+        let codes: Vec<&str> = out["advice"].as_array().unwrap().iter().map(|a| a["code"].as_str().unwrap()).collect();
+        assert_eq!(codes, ["bundled_choices", "no_question", "jargon"]);
+        assert!(call(&task, "status", &[]).unwrap().get("advice").is_none());
     }
 }
