@@ -6946,8 +6946,11 @@ button.chat-user-file:hover { background: var(--fill-hover); }
    卡片变窄、矮屏里被压成内滚的空白框（visual qa-m-lead-kbd 375×476 实拍）。 */
 /* 放卡时整个面板一起滚、标题行吸顶：只让清单区滚的话，矮屏（SE 键盘态 375×376）里头部、阶段、页签就占掉
    两百多像素，卡片只剩一条缝（visual qa-m-lead-se 实拍）。 */
-.dock-work-panel.panel-lead:has(.lead-gate-card) { overflow-y: auto; overscroll-behavior: contain; }
-.dock-work-panel.panel-lead:has(.lead-gate-card) > .dock-work-body { flex: none; overflow: visible; }
+/* 滚动边界用 none 不用 contain：contain 仍保留面板自己的回弹，Windows 触控板滚到头时 WebView2 把内容层整块
+   拉出去，正文越过吸顶标题、画到面板圆角外面（用户 2026-12-08 实拍）。正文区自成 z-index:0 的层叠上下文，
+   卡片里的遮罩、吸顶等合成层都关在它里面，压不过 z-index:1 的标题行。 */
+.dock-work-panel.panel-lead:has(.lead-gate-card) { overflow-y: auto; overscroll-behavior: none; }
+.dock-work-panel.panel-lead:has(.lead-gate-card) > .dock-work-body { flex: none; overflow: visible; position: relative; z-index: 0; }
 .dock-work-panel.panel-lead:has(.lead-gate-card) > .dock-work-head { position: sticky; top: 0; z-index: var(--z-raised); padding-bottom: var(--sp-8); background: var(--cc-menu-bg); }
 .dock-work-body > .lead-gate-card.chat-approval { width: auto; max-height: none; overflow: visible; margin: 0 0 var(--sp-12); animation: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cc-warn-vivid) 70%, transparent); }
 .dock-work-body > .lead-gate-card.chat-approval .chat-approval-copy { max-height: none; overflow: visible; }
