@@ -31,10 +31,6 @@ const DETECT_STARTUP_GRACE: std::time::Duration = std::time::Duration::from_secs
 /// 收敛，落在 700ms 时间上限之内，不需要单独的加密轮询档。
 const DETECT_TICK: std::time::Duration = std::time::Duration::from_millis(300);
 
-/// 待处理题面在 broker 侧的存活上限。取 150s：略早于前端题面卡自己的 180s 兜底过期，
-/// 保证「卡还在但表里已空」而不是反过来（表里残留会让轮询把答过的题重新弹出来）。
-const INTERACTIVE_QUESTION_TTL_MS: i64 = 150_000;
-
 /// 同时处于**握手阶段**的 attach 连接数上限。10s 读超时只保证单个连接不永久占线程，
 /// 挡不住超时窗口内的堆积；正常场景同时握手的连接是个位数，32 只挡失控/恶意建连。
 const MAX_ATTACH_HANDSHAKES: usize = 32;

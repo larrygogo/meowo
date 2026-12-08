@@ -24,6 +24,10 @@ pub(super) struct RuntimeRequestReceipt {
     pub(super) at: i64,
 }
 
+/// 待处理题面在 broker 侧的存活上限。取 150s：略早于前端题面卡自己的 180s 兜底过期，
+/// 保证「卡还在但表里已空」而不是反过来（表里残留会让轮询把答过的题重新弹出来）。
+pub(super) const INTERACTIVE_QUESTION_TTL_MS: i64 = 150_000;
+
 pub(super) const RUNTIME_REQUEST_RECEIPT_TTL_MS: i64 = 600_000;
 pub(super) const RUNTIME_REQUEST_RECEIPT_LIMIT: usize = 64;
 
@@ -458,7 +462,6 @@ impl PtyBroker {
         }
         ApprovalHold::Reject
     }
-
 
     /// 此刻 broker 手里还压着审批请求的会话（批量版，供看板/角标一次取齐）。
     ///
