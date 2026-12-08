@@ -3,7 +3,7 @@
  * 1) CLI 自举清单（`opencode models` 一类非交互子命令，agentModels）——最优先；
  * 2) 从 CLI 菜单学到的真实标签（modelLabels，随版本存取）；
  * 3) 插件内置别名（chatUi.model_presets）作为没学到之前的兜底。
- * 静默探测/菜单编排仍在 ChatWindow（与 sendText、终端 attention 交织），这里只管数据。
+ * 静默探测/菜单编排在 features/modelMode/useModelMenuOrchestration（与 sendText、终端 attention 交织），这里只管数据。
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { agentModelCatalog, agentModels, type ChatUi, type ModelCatalogEntry, type ModelPreset } from "../../api";

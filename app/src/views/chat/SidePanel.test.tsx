@@ -19,7 +19,8 @@ vi.mock("./lazyDiff", () => ({
 
 import type { BrowserPaneInfo, GitDiffSummaryDto, ShellTerminalInfo } from "../../api";
 import type { PanelState } from "./panelTabs";
-import { SidePanel, tabsCompact } from "./SidePanel";
+import { tabsCompact } from "./SidePanel";
+import { LegacySidePanel as SidePanel } from "../../features/sidePanel/testing";
 import type { PanelActions } from "./usePanel";
 
 afterEach(cleanup);

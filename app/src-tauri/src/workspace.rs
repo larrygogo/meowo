@@ -37,6 +37,7 @@ pub(crate) fn root() -> PathBuf {
     crate::db_path().with_file_name(meowo_protocol::workspace::ROOT_DIR)
 }
 
+#[cfg(test)]
 pub(crate) fn read_manifest(hub: &Path) -> Option<Manifest> {
     meowo_protocol::workspace::read_manifest(&root(), hub)
 }
@@ -49,20 +50,85 @@ pub(crate) fn owner(cwd: &str) -> Option<(String, String)> {
 /// 启动时要交给 agent 的实体目录：cwd 是中枢目录时，取登记里磁盘上还在的目录。
 /// 新建与恢复都在启动时现读，编辑工作区后恢复旧会话就按新列表（验收 4）。
 pub(crate) fn grant_dirs(cwd: Option<&str>) -> Vec<PathBuf> {
+    grant_dirs_at(&root(), cwd)
+}
+
+fn grant_dirs_at(root: &Path, cwd: Option<&str>) -> Vec<PathBuf> {
     let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) else {
         return Vec::new();
     };
-    let Some(manifest) = read_manifest(Path::new(cwd)) else {
+    let Some(manifest) = meowo_protocol::workspace::read_manifest(root, Path::new(cwd)) else {
         return Vec::new();
     };
     // 启动时按建立时的同一套规则复核：登记文件万一被改（手动、或别的程序），越界的目录也不交出去、不预写信任。
-    let root = root();
     manifest
         .dirs
         .iter()
         .map(PathBuf::from)
-        .filter(|p| p.is_dir() && dir_rule(p, &root).is_ok())
+        .filter(|p| p.is_dir() && dir_rule(p, root).is_ok())
         .collect()
+}
+
+/// 远程文件浏览的根目录授权（2026-12-07 用户：会话目录及其子目录、挂载目录、会话相关的 worktree）。
+/// 放行的「锚点」三类：会话 cwd、它作为虚拟工作区登记挂载的实体目录、`related` 给出的相关仓库
+/// （git::related_roots：worktree、下层子仓库、挂载仓库的 worktree，与手机「更改」页同一份清单）。
+/// 请求目录是某个锚点本身或其子目录才放行。返回规范化后的根，后续读盘不再信任客户端原始 cwd；
+/// Agent 的可写权限不在这里隐式继承。
+///
+/// 锚点和请求目录都按真实目标过 file_dir_rule：Meowo 数据目录及其内部和上级、盘根、家目录不能当锚点，
+/// 也不能被当成某个锚点的子目录读到（会话开在家目录时，`~/.ssh` 不因「是会话子目录」而放行）。
+/// 唯一例外是合法 hub 本身（只含 Meowo 写的说明文件），只精确匹配、不放行其下子目录。
+/// `related` 要起 git 进程，只在前两类都不命中时才算。
+#[cfg(test)]
+pub(crate) fn authorize_file_root(session_cwd: &str, cwd: &str) -> Result<PathBuf, String> {
+    authorize_file_root_at(&root(), session_cwd, cwd, Vec::new)
+}
+
+pub(crate) fn authorize_file_root_at(
+    root: &Path,
+    session_cwd: &str,
+    cwd: &str,
+    related: impl FnOnce() -> Vec<String>,
+) -> Result<PathBuf, String> {
+    let denied = || "remote/not_session_dir".to_string();
+    let session = std::fs::canonicalize(session_cwd).map_err(|_| denied())?;
+    let requested = std::fs::canonicalize(cwd).map_err(|_| denied())?;
+    let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let same = |left: &Path, right: &Path| {
+        if cfg!(windows) {
+            path_key(left) == path_key(right)
+        } else {
+            left == right
+        }
+    };
+    // 按路径分量判断「在锚点内」：键带上结尾的 `/` 再比前缀，`C:/a/b` 不会放行 `C:/a/bc`。
+    let within = |anchor: &Path| {
+        let (anchor, target) = (path_key(anchor), path_key(&requested));
+        target == anchor || target.starts_with(&format!("{anchor}/"))
+    };
+    let safe = |path: &Path| file_dir_rule(path, root, &canonical_root).is_ok();
+    // 例外只给实际仍直接位于 workspaces 根下、且旁边 Manifest 有效的 hub。
+    // 原始路径的 Manifest 不能替指向数据目录或别处的 hub 链接背书。
+    let legitimate_hub = requested.parent().is_some_and(|parent| same(parent, &canonical_root))
+        && meowo_protocol::workspace::read_manifest(&canonical_root, &requested).is_some();
+    if legitimate_hub && same(&session, &requested) {
+        return Ok(requested);
+    }
+    if !safe(&requested) {
+        return Err(denied());
+    }
+    let anchored = |anchor: &Path| safe(anchor) && within(anchor);
+    if anchored(&session)
+        || grant_dirs_at(root, Some(session_cwd))
+            .iter()
+            .any(|dir| std::fs::canonicalize(dir).is_ok_and(|granted| anchored(&granted)))
+        || related()
+            .iter()
+            .any(|dir| std::fs::canonicalize(dir).is_ok_and(|repo| anchored(&repo)))
+    {
+        return Ok(requested);
+    }
+    Err(denied())
 }
 
 fn to_dto(hub: &Path, manifest: &Manifest) -> WorkspaceDto {
@@ -108,7 +174,7 @@ pub(crate) fn list_in(root: &Path) -> Vec<WorkspaceDto> {
 /// 活动才重新显示）。新建页、手机面板据此不列它们（redteam-1 问题 2）。`last` 是各目录最近会话活动。
 pub(crate) fn mark_hidden(list: &mut [WorkspaceDto], hidden: &BTreeMap<String, i64>, last: &HashMap<String, i64>) {
     for ws in list.iter_mut() {
-        let key = crate::session_query::workspace_key(&ws.hub);
+        let key = workspace_key(&ws.hub);
         let Some(hidden_at) = hidden.get(&key) else { continue };
         let latest = last.get(&key).copied().unwrap_or(i64::MIN).max(ws.created_at);
         ws.hidden = latest <= *hidden_at;
@@ -132,16 +198,26 @@ fn clean_name(name: &str) -> Result<String, String> {
 fn check_unique(root: &Path, name: &str, except: Option<&Path>) -> Result<(), String> {
     let lower = name.to_lowercase();
     let taken = list_in(root).into_iter().any(|ws| {
-        let key = crate::session_query::workspace_key(&ws.hub);
+        let key = workspace_key(&ws.hub);
         ws.name.to_lowercase() == lower
-            && except.is_none_or(|e| crate::session_query::workspace_key(&e.to_string_lossy()) != key)
+            && except.is_none_or(|e| workspace_key(&e.to_string_lossy()) != key)
     });
     if taken { Err("workspace/name_taken".into()) } else { Ok(()) }
 }
 
+/// 工作区在会话、设置与名册中的统一归一键。
+/// 保留既有全平台小写规则：历史清单已经按这个口径去重，不能随平台各自漂移。
+pub(crate) fn workspace_key(cwd: &str) -> String {
+    cwd.trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
 fn path_key(p: &Path) -> String {
     let s = p.to_string_lossy().replace('\\', "/");
-    let s = s.trim_end_matches('/');
+    // canonicalize 在 Windows 返回 //?/ 前缀；不去掉会让数据目录的包含判断与普通路径写法脱节。
+    let s = s.strip_prefix("//?/").unwrap_or(&s).trim_end_matches('/');
     if cfg!(windows) { s.to_lowercase() } else { s.to_string() }
 }
 
@@ -163,6 +239,28 @@ fn dir_rule(path: &Path, root: &Path) -> Result<(), &'static str> {
     let contains = root_key.starts_with(&format!("{key}/"));
     if inside || contains {
         return Err("workspace/dir_inside_meowo:");
+    }
+    Ok(())
+}
+
+/// 文件读取比 Agent 挂载多一层数据目录保护：workspaces 的兄弟目录（projects、.lead 等）
+/// 同样属于 Meowo 私有数据，不能作为会话根或挂载链接的实际目标被远程读取。
+/// workspaces 根本身可以是联接，因此逻辑根与规范化后的物理根必须分别约束，不能互相替代。
+fn file_dir_rule(path: &Path, logical_root: &Path, canonical_root: &Path) -> Result<(), &'static str> {
+    dir_rule(path, logical_root)?;
+    dir_rule(path, canonical_root)?;
+    let key = path_key(path);
+    for data_root in [logical_root.parent().unwrap_or(logical_root), canonical_root.parent().unwrap_or(canonical_root)] {
+        let canonical_data_root = std::fs::canonicalize(data_root).unwrap_or_else(|_| data_root.to_path_buf());
+        // macOS 的 /var 与 CI Windows 短路径都会让逻辑父目录和规范化请求路径使用不同别名。
+        for data_root in [data_root, canonical_data_root.as_path()] {
+            let data_key = path_key(data_root);
+            let inside = key == data_key || key.starts_with(&format!("{data_key}/"));
+            let contains = data_key.starts_with(&format!("{key}/"));
+            if inside || contains {
+                return Err("workspace/dir_inside_meowo:");
+            }
+        }
     }
     Ok(())
 }
@@ -306,17 +404,17 @@ fn hidden_keys(list: &[WorkspaceDto]) -> HashSet<String> {
         .and_then(|store| store.recent_cwds_with_last(100_000).map_err(|e| e.to_string()))
         .unwrap_or_default()
         .into_iter()
-        .map(|(cwd, at)| (crate::session_query::workspace_key(&cwd), at))
+        .map(|(cwd, at)| (workspace_key(&cwd), at))
         .collect();
     mark_hidden(&mut list, &hidden, &last);
-    list.iter().filter(|ws| ws.hidden).map(|ws| crate::session_query::workspace_key(&ws.hub)).collect()
+    list.iter().filter(|ws| ws.hidden).map(|ws| workspace_key(&ws.hub)).collect()
 }
 
 fn list_now() -> Vec<WorkspaceDto> {
     let mut list = list_in(&root());
     let hidden = hidden_keys(&list);
     for ws in &mut list {
-        ws.hidden = hidden.contains(&crate::session_query::workspace_key(&ws.hub));
+        ws.hidden = hidden.contains(&workspace_key(&ws.hub));
     }
     list
 }
@@ -540,6 +638,241 @@ mod tests {
         assert_eq!(grant_dirs(Some(&ws.hub)), vec![a.clone()], "越界的目录启动时不交出去");
         set_test_root(None);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn file_root_authorization_admits_only_session_and_attached_dirs() {
+        let base = tmp("file-root");
+        let projects = tmp("file-root-projects");
+        let root = base.join("workspaces");
+        set_test_root(Some(root.clone()));
+        let attached = projects.join("attached");
+        let outside = projects.join("outside");
+        std::fs::create_dir_all(&attached).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let attached_s = attached.to_string_lossy().into_owned();
+        let outside_s = outside.to_string_lossy().into_owned();
+        let ws = create_in(&root, "w", std::slice::from_ref(&attached_s), 1).unwrap();
+
+        assert_eq!(authorize_file_root(&ws.hub, &ws.hub).unwrap(), std::fs::canonicalize(&ws.hub).unwrap());
+        assert_eq!(authorize_file_root(&ws.hub, &attached_s).unwrap(), std::fs::canonicalize(&attached).unwrap());
+        let hub_alias = std::fs::canonicalize(&ws.hub).unwrap().to_string_lossy().into_owned();
+        assert_eq!(authorize_file_root(&ws.hub, &hub_alias).unwrap(), std::fs::canonicalize(&ws.hub).unwrap());
+        assert_eq!(authorize_file_root(&outside_s, &outside_s).unwrap(), std::fs::canonicalize(&outside).unwrap());
+        for (session, requested) in [(&ws.hub, &outside_s), (&outside_s, &attached_s), (&outside_s, &ws.hub)] {
+            assert_eq!(authorize_file_root(session, requested).unwrap_err(), "remote/not_session_dir");
+        }
+        let base_s = base.to_string_lossy().into_owned();
+        assert_eq!(authorize_file_root(&base_s, &base_s).unwrap_err(), "remote/not_session_dir", "Meowo 数据目录不能借会话根放行");
+        let data_child = base.join("projects").join("private");
+        std::fs::create_dir_all(&data_child).unwrap();
+        let data_child_s = data_child.to_string_lossy().into_owned();
+        assert_eq!(authorize_file_root(&data_child_s, &data_child_s).unwrap_err(), "remote/not_session_dir", "workspaces 的兄弟目录同样是私有数据");
+        let not_hub = root.join("not-hub");
+        std::fs::create_dir_all(&not_hub).unwrap();
+        let not_hub_s = not_hub.to_string_lossy().into_owned();
+        assert_eq!(authorize_file_root(&not_hub_s, &not_hub_s).unwrap_err(), "remote/not_session_dir");
+        if let Some(home) = meowo_agent::home_dir() {
+            let home_s = home.to_string_lossy().into_owned();
+            assert_eq!(authorize_file_root(&home_s, &home_s).unwrap_err(), "remote/not_session_dir");
+        }
+
+        // 根目录本身经链接指向挂载范围外时，按真实目标拒绝，而不是按链接所在位置放行。
+        let linked = projects.join("linked");
+        #[cfg(windows)]
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&linked)
+            .arg(&outside)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&outside, &linked).is_ok();
+        assert!(made, "创建测试目录联接失败");
+        let linked_s = linked.to_string_lossy().into_owned();
+        assert_eq!(authorize_file_root(&ws.hub, &linked_s).unwrap_err(), "remote/not_session_dir");
+
+        // 合法 Manifest 不能替指向数据目录的 hub 链接背书；挂载链接的实际目标也必须复检。
+        let hub_backup = base.join("hub-backup");
+        std::fs::rename(&ws.hub, &hub_backup).unwrap();
+        #[cfg(windows)]
+        let hub_linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&ws.hub)
+            .arg(&base)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        #[cfg(unix)]
+        let hub_linked = std::os::unix::fs::symlink(&base, &ws.hub).is_ok();
+        assert!(hub_linked, "创建 hub 测试联接失败");
+        assert_eq!(authorize_file_root(&ws.hub, &ws.hub).unwrap_err(), "remote/not_session_dir");
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(&ws.hub);
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&ws.hub);
+        std::fs::rename(&hub_backup, &ws.hub).unwrap();
+
+        let mount_link = projects.join("mount-link");
+        #[cfg(windows)]
+        let mount_linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&mount_link)
+            .arg(&base)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        #[cfg(unix)]
+        let mount_linked = std::os::unix::fs::symlink(&base, &mount_link).is_ok();
+        assert!(mount_linked, "创建挂载测试联接失败");
+        let mount_s = mount_link.to_string_lossy().into_owned();
+        let mount_ws = create_in(&root, "mount", std::slice::from_ref(&mount_s), 2).unwrap();
+        assert_eq!(authorize_file_root(&mount_ws.hub, &mount_s).unwrap_err(), "remote/not_session_dir");
+        set_test_root(None);
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&projects);
+    }
+
+    /// 2026-12-07 用户：手机「文件」页要能切到会话的子目录、挂载目录的子目录和相关 worktree。
+    /// 前缀伪装（`front` 放行不等于 `front-evil` 放行）、锚点本身不安全、相关仓库指向数据目录仍拒。
+    #[test]
+    fn file_root_authorization_covers_subdirs_and_related_roots() {
+        let base = tmp("file-root-related");
+        let projects = tmp("file-root-related-projects");
+        let root = base.join("workspaces");
+        set_test_root(Some(root.clone()));
+        let main = projects.join("main");
+        let main_sub = main.join("packages").join("web");
+        let main_twin = projects.join("main-evil");
+        let attached = projects.join("front");
+        let attached_sub = attached.join("src");
+        let worktree = projects.join("main-feat");
+        let worktree_sub = worktree.join("docs");
+        let unrelated = projects.join("other");
+        for dir in [&main_sub, &main_twin, &attached_sub, &worktree_sub, &unrelated] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        let ws = create_in(&root, "w", &[s(&attached)], 1).unwrap();
+        let none = Vec::new;
+
+        // 会话目录的子目录放行，同前缀的兄弟目录不放行。
+        assert!(authorize_file_root_at(&root, &s(&main), &s(&main_sub), none).is_ok());
+        assert_eq!(authorize_file_root_at(&root, &s(&main), &s(&main_twin), none).unwrap_err(), "remote/not_session_dir");
+        // 挂载目录的子目录放行；hub 自身仍只精确放行。
+        assert!(authorize_file_root_at(&root, &ws.hub, &s(&attached_sub), none).is_ok());
+        // 相关仓库（worktree）及其子目录放行；不在清单里的仍拒。
+        let related = || vec![s(&worktree)];
+        assert!(authorize_file_root_at(&root, &s(&main), &s(&worktree), related).is_ok());
+        assert!(authorize_file_root_at(&root, &s(&main), &s(&worktree_sub), related).is_ok());
+        assert_eq!(authorize_file_root_at(&root, &s(&main), &s(&unrelated), related).unwrap_err(), "remote/not_session_dir");
+        // 相关清单里混进数据目录（或会话开在数据目录），其内部仍按真实目标拒绝。
+        let data_child = base.join("projects").join("private");
+        std::fs::create_dir_all(&data_child).unwrap();
+        let poisoned = || vec![s(&base)];
+        assert_eq!(authorize_file_root_at(&root, &s(&main), &s(&data_child), poisoned).unwrap_err(), "remote/not_session_dir");
+        assert_eq!(authorize_file_root_at(&root, &s(&base), &s(&data_child), none).unwrap_err(), "remote/not_session_dir");
+        // 会话开在家目录：家目录不是合法锚点，它下面的目录（~/.ssh 这类）不因「是会话子目录」放行。
+        if let Some(home) = meowo_agent::home_dir() {
+            let child = std::fs::read_dir(&home)
+                .ok()
+                .and_then(|entries| entries.flatten().find(|entry| entry.path().is_dir() && file_dir_rule(&entry.path(), &root, &root).is_ok()));
+            if let Some(child) = child {
+                assert_eq!(authorize_file_root_at(&root, &s(&home), &s(&child.path()), none).unwrap_err(), "remote/not_session_dir");
+            }
+        }
+        set_test_root(None);
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&projects);
+    }
+
+    #[test]
+    fn file_root_authorization_checks_logical_and_physical_data_roots() {
+        let base = tmp("file-root-logical");
+        let storage = tmp("file-root-storage");
+        let projects = tmp("file-root-normal");
+        let root = base.join("workspaces");
+        set_test_root(Some(root.clone()));
+        let attached = projects.join("attached");
+        std::fs::create_dir_all(&attached).unwrap();
+        let attached_s = attached.to_string_lossy().into_owned();
+        let ws = create_in(&root, "w", std::slice::from_ref(&attached_s), 1).unwrap();
+
+        // 把逻辑 workspaces 根变成指向另一处物理存储的联接，正常 hub 和挂载仍应可用。
+        let physical_root = storage.join("workspaces");
+        std::fs::rename(&root, &physical_root).unwrap();
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&root)
+            .arg(&physical_root)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&physical_root, &root).is_ok();
+        assert!(linked, "创建 workspaces 根测试联接失败");
+        assert!(authorize_file_root(&ws.hub, &ws.hub).is_ok());
+        assert!(authorize_file_root(&ws.hub, &attached_s).is_ok());
+
+        // 逻辑数据目录与物理存储的兄弟子目录都不能因根目录改道而放行。
+        for private in [base.join("projects/private"), storage.join("private")] {
+            std::fs::create_dir_all(&private).unwrap();
+            let private_s = private.to_string_lossy().into_owned();
+            assert_eq!(authorize_file_root(&private_s, &private_s).unwrap_err(), "remote/not_session_dir");
+        }
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(&root);
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&root);
+        set_test_root(None);
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&storage);
+        let _ = std::fs::remove_dir_all(&projects);
+    }
+
+    #[test]
+    fn file_root_authorization_rejects_aliased_logical_data_root() {
+        let base = tmp("file-root-data");
+        let alias_parent = tmp("file-root-data-alias");
+        let alias = alias_parent.join("data");
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&alias)
+            .arg(&base)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&base, &alias).is_ok();
+        assert!(linked, "创建逻辑数据目录测试联接失败");
+        let root = alias.join("workspaces");
+        let storage = tmp("file-root-data-storage");
+        let physical_root = storage.join("workspaces");
+        let private = base.join("projects/private");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::rename(&root, &physical_root).unwrap();
+        #[cfg(windows)]
+        let root_linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&root)
+            .arg(&physical_root)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        #[cfg(unix)]
+        let root_linked = std::os::unix::fs::symlink(&physical_root, &root).is_ok();
+        assert!(root_linked, "创建物理 workspaces 根测试联接失败");
+        let private_s = private.to_string_lossy().into_owned();
+        assert_eq!(authorize_file_root_at(&root, &private_s, &private_s, Vec::new).unwrap_err(), "remote/not_session_dir");
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(&root);
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&root);
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(&alias);
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&alias);
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&storage);
+        let _ = std::fs::remove_dir_all(&alias_parent);
     }
 
     #[test]

@@ -28,11 +28,12 @@ import { approvalEndedNotice, hasNoDeadline } from "./requestCard";
 import { useT } from "../../i18n";
 import { remoteUi } from "../../remoteMode";
 import { WINDOW_CLOSE_CANCELLED_EVENT } from "./windowClose";
+import { NO_SESSION_SCOPE, useSessionState, type SessionScope } from "./sessionScope";
 
 /** 远程审批租约续约周期（ms）。须显著小于后端 REMOTE_CONSUMER_TTL_MS(60s),留足网络抖动余量。 */
 export const REMOTE_CONSUMER_HEARTBEAT_MS = 20_000;
 
-export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setView, setSendError, onProcessRestart }: {
+export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setView, setSendError, onProcessRestart, scope = NO_SESSION_SCOPE }: {
   sessionId: number;
   /** 当前会话 id 的实时镜像（mount-once 监听里的闭包 state 是过期值）。 */
   activeSessionRef: MutableRefObject<number>;
@@ -41,13 +42,15 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
   setSendError: Dispatch<SetStateAction<string>>;
   /** 会话的托管进程换了代（轮询里的 ptyGeneration 变了）。手机页收不到 pty-restarted 事件，靠这条知道。 */
   onProcessRestart?: () => void;
+  /** 会话级状态的归零登记处：审批卡与「broker 接管了审批」换会话即清（ChatWindow 传；RequestDock 不传）。 */
+  scope?: SessionScope;
 }) {
   const onProcessRestartRef = useRef(onProcessRestart);
   onProcessRestartRef.current = onProcessRestart;
   // 上一次轮询看到的进程代次。换会话后的第一次只记基线，不算换代。
   const generationRef = useRef<{ session: number; value: number } | null>(null);
   const t = useT();
-  const [approval, setApproval] = useState<RuntimeRequest | null>(null);
+  const [approval, setApproval] = useSessionState<RuntimeRequest | null>(scope, null);
   // 实时镜像：pending-approval-cleared 的 mount-once 监听里要判「卡是否还挂着」，
   // 闭包 state 是过期值。tRef 同理（提示文案随界面语言）。
   const approvalLiveRef = useRef<RuntimeRequest | null>(null);
@@ -111,7 +114,7 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
   // 回落 TUI），所以这里是兜底：切换竞态期间、以及消费者已注册在别的会话时到达的请求。
   // 只进不出会越攒越多——clear 事件、切到该会话、请求落到当前会话三条路径都负责摘除。
   const [approvalAwaitingIds, setApprovalAwaitingIds] = useState<ReadonlySet<number>>(() => new Set());
-  const [brokerOwnsReview, setBrokerOwnsReview] = useState(false);
+  const [brokerOwnsReview, setBrokerOwnsReview] = useSessionState(scope, false);
 
   useEffect(() => {
     if (sessionId <= 0) return;
@@ -234,6 +237,7 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
     };
     tick();
     return () => { cancelled = true; window.clearTimeout(timer); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, [sessionId, setSendError]);
 
   // 远程徽标扫描:pending-approval 系 push 事件到不了浏览器,非当前会话的审批/题面
@@ -390,6 +394,7 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
       setStructuredQuestion(null);
       setLiveQuestionId(null);
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, [sessionId]);
 
   return {

@@ -72,6 +72,7 @@ meowo-app        ← Tauri GUI 宿主（workspace 根，app/src-tauri/src）
 | 终端集成 | `terminal.rs`、`wezterm.rs` | 定位/聚焦外部终端标签（UIA/Win32、AppleScript）、resume 计划、spawn |
 | 屏幕检测 | `detect.rs` | working/idle/blocked 引擎，规则由各插件的 `screen_rules()` 声明；取证走 `screen_detect_explain` |
 | 会话查询 | `session_query.rs`、`session_command.rs` | 看板分页/角标/查询服务与写命令 |
+| 工作区与文件 | `workspace.rs`、`fsutil.rs` | 工作区名册与路径键、会话/挂载目录授权、与 Git 无关的文件读取；Tauri 与 Remote 共用 |
 | 对话窗数据 | `chat.rs` | transcript 增量 → `ChatHistoryDto`；`ChatReducer` 在前端（`chat/reducer.ts`） |
 | 后台线程 | `watch.rs` | board-changed 合流、DB 监听、存活轮询、通知去重 |
 | 登录/安装 | `install.rs` | 登录 operationId 状态机（epoch+operation_id 双匹配收尾，唯一出口 `login-done` 事件） |
@@ -117,6 +118,20 @@ React 18 + Vite + TypeScript，无全局状态库（刻意，见 refactor-roadma
   产品名不翻译；数据库 sentinel（如未命名会话占位）不是 i18n 文案。
 - **设计 token**：`styles.css:19-111`，「≥3 处复用才立档」；暗色默认，浅色
   `data-theme="light"` 覆盖；贴纸另有 `data-sticker-style="flat"` 正交风格轴。
+- **Workspace 文件边界**：`features/workspace/fileClient.ts` 是功能组件的唯一文件传输入口，
+  `fileRoots.tsx` 统一实体目录与相关仓库切换；桌面和远程 FilesView 都带原始 `sessionCwd`，
+  由后端授权实际读取根，前端不按 Git 与否复制文件树。
+- **会话「更改」数据层**：`features/changes/useSessionChanges` 持有 git 摘要、多仓库清单、选中仓库、
+  按会话缓存与轮询；`useReviewComments` 持有行评论；`sessionActivity` 从对话记录算碰过的文件与命令。
+  ChatWindow 只调用它们，标题栏、欢迎面板、命令面板与右侧面板读同一份。
+- **右侧面板**：`features/sidePanel/model.ts` 的 `SessionPanelModel` 是面板唯一的会话数据入口；
+  `tabs.tsx` 的 `FilesTab` / `ChangesTab` 是桌面 `SidePanel` 与手机 `RemotePanel` 共用的页签内容，
+  `usePanelEsc` 是共用的 Esc 收起。外壳只管页签栏、布局与宽度，新增页签内容写在 tabs 里，不在两端各写一份。
+- **对话窗外壳与主区域**：`features/chatShell` 负责左侧栏、窗口控件、手机列表/历史返回与栏宽分配；
+  `features/conversation/ConversationView` 只渲染现有 timeline/queue/send/requestCards 数据，
+  `features/terminalView/useSessionView` 管对话/终端切换；`features/composer/ComposerInput` 管 textarea、
+  按键与占位文案；`features/dialogs/ChatWindowDialogs` 集中五类窗口弹窗挂载。新功能不得在 ChatWindow
+  重新长出一套平行状态或渲染分支。
 
 ## 测试与 CI 守卫（架构的可执行形式）
 

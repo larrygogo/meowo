@@ -32,6 +32,8 @@ describe("errors.ts sentinel 对账", () => {
       readFileSync(join(here, "../mobile/transport.ts"), "utf8") +
       // 原生composer保护在写入前由前端判定，仍复用结构化reason与双语映射。
       readFileSync(join(here, "../views/ChatWindow.tsx"), "utf8") +
+      // 写入前的判定随发送管线搬到 features/send/useSendPipeline。
+      readFileSync(join(here, "../features/send/useSendPipeline.ts"), "utf8") +
       readFileSync(join(here, "../views/chat/LeadPanel.tsx"), "utf8");
     const missing = ENTRIES.filter((entry) => !corpus.includes(entry.m)).map((entry) => entry.m);
     expect(missing).toEqual([]);

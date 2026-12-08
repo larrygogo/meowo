@@ -8,6 +8,7 @@
 /// 审批卡的底部留白）读写返回的 ref。
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { NO_SESSION_SCOPE, useSessionReset, type SessionScope } from "./sessionScope";
 import type { ChatItem } from "../../api";
 
 /** 吸底判定：距底 ≤64px 算「跟着最新消息」（取自 Kimi 桌面版 ChatPane 的同名阈值）。 */
@@ -58,7 +59,7 @@ const REVEAL_GAP_PX = 12;
 /** 派发到滚动区上：关掉自动跟随（见下面的监听）。 */
 export const RELEASE_FOLLOW_EVENT = "chat-release-follow";
 
-export function useStickToBottom({ scrollRef, visible, timelineItems, contentCount }: {
+export function useStickToBottom({ scrollRef, visible, timelineItems, contentCount, scope = NO_SESSION_SCOPE }: {
   scrollRef: RefObject<HTMLElement | null>;
   /** 对话视图在显示（终端视图时滚动区是 display:none）。 */
   visible: boolean;
@@ -66,6 +67,8 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
   timelineItems: readonly unknown[];
   /** 时间线里按 countsAsUnseen 计的消息数，未读数的口径。 */
   contentCount: number;
+  /** 会话级状态的归零登记处：传了就由 scope.reset() 调 resetForSession（ChatWindow）；不传由调用方自己按会话调（对话会话页）。 */
+  scope?: SessionScope;
 }) {
   const followRef = useRef(true);
   // 手指按在滚动区上（含松手后的惯性滑动）期间为 true：自动吸底一律让路。人在滚的时候
@@ -276,6 +279,7 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
     // 「回到最新」也一起收掉：新会话不足一屏时不会有滚动事件来纠正它，旧会话留下的钮会一直挂着。
     setAtBottom(true);
   }, []);
+  useSessionReset(scope, resetForSession);
   /// 回到会话时停在第一条没看的消息（新消息分隔线，见 newRows.tsx）：只把原本跟着最新消息的人带到线上，
   /// 已经上翻在看别处的不动。线离底部不到 FOLLOW_PX（新内容一屏放得下）就照旧停在底部，线在屏上看得见。
   /// 带过去之后就是「脱离底部」：「回到最新」出现，未读数 = 线下面没看的条数。

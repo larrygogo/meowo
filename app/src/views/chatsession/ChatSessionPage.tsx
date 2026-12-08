@@ -36,7 +36,7 @@ import { NewRowsContext, useNewRowsMarker } from "../chat/newRows";
 import { UserMessageNav } from "../chat/UserMessageNav";
 import { ChevronDownIcon } from "../sticker/icons";
 import { ChatComposer, type ComposerDraft } from "./ChatComposer";
-import { ChatSettingsBar } from "./ChatSettingsBar";
+import { chatSettingsComposeItem } from "../../features/modelMode/composeBarItems";
 import {
   journalContentCount, journalCountsAsUnseen, journalDockFacts, journalHasOutput, journalLastUserAt, journalLiveTool, journalNavEntries,
   journalPromptHistory, journalShowsAnything,
@@ -517,22 +517,22 @@ export function ChatSessionPage(props: Props) {
               </div>
             ) : <div className="chat-send-error" role="status"><span>{notice}</span></div>)}
           </>}
-          footer={<ChatSettingsBar
-            settings={settings}
-            history={history}
-            chatUi={chatUi}
-            tone={tone}
-            agentName={agentName}
-            disabled={gated}
-            sending={send.sending}
-            phone={phone}
-            hasContent={contentCount > 0}
-            modelButtonRef={props.modelButtonRef}
-            permissionButtonRef={props.permissionButtonRef}
-            starred={props.starred}
-            onMore={props.onModelMore}
-            onPickOther={props.onPickOther}
-          />}
+          barItems={[chatSettingsComposeItem({
+            settings,
+            history,
+            chatUi,
+            tone,
+            agentName,
+            disabled: gated,
+            sending: send.sending,
+            phone,
+            hasContent: contentCount > 0,
+            modelButtonRef: props.modelButtonRef,
+            permissionButtonRef: props.permissionButtonRef,
+            starred: props.starred,
+            onMore: props.onModelMore,
+            onPickOther: props.onPickOther,
+          })]}
           below={sendError ? <div className="chat-send-error">
             <span role="alert">{sendError}</span>
             <SendErrorExits

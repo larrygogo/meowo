@@ -48,6 +48,8 @@ import type { ProviderArg } from "./generated/contracts/bridge/ProviderArg";
 import type { SetActiveProfileArgs } from "./generated/contracts/bridge/SetActiveProfileArgs";
 import type { RefreshProfileUsageArgs } from "./generated/contracts/bridge/RefreshProfileUsageArgs";
 import type { FileMentionCandidatesArgs } from "./generated/contracts/bridge/FileMentionCandidatesArgs";
+import type { FilePathArgs } from "./generated/contracts/bridge/FilePathArgs";
+import type { FileSearchArgs } from "./generated/contracts/bridge/FileSearchArgs";
 import type { ForkSessionArgs } from "./generated/contracts/bridge/ForkSessionArgs";
 import type { ContinueInTerminalArgs } from "./generated/contracts/bridge/ContinueInTerminalArgs";
 import type { GetChatHistoryArgs } from "./generated/contracts/bridge/GetChatHistoryArgs";
@@ -1211,26 +1213,26 @@ export function forgeLoginCancel(): Promise<void> {
 }
 
 /** 「文件」页签：列出 cwd 下 rel 目录的直接子条目（目录在前，后端已排序并跳过 .git）。 */
-export function listDirEntries(cwd: string, rel: string): Promise<DirEntryDto[]> {
-  return invoke("list_dir_entries", { cwd, rel });
+export function listDirEntries(cwd: string, rel: string, sessionCwd?: string | null): Promise<DirEntryDto[]> {
+  return invoke("list_dir_entries", { cwd, rel, ...(sessionCwd ? { sessionCwd } : {}) } satisfies FilePathArgs);
 }
 
 /** 「文件」页签：读取 cwd 下 rel 文件的文本（后端封顶 200KB、嗅探二进制，见 FileTextDto 注释）。 */
-export function readFileText(cwd: string, rel: string): Promise<FileTextDto> {
-  return invoke("read_file_text", { cwd, rel });
+export function readFileText(cwd: string, rel: string, sessionCwd?: string | null): Promise<FileTextDto> {
+  return invoke("read_file_text", { cwd, rel, ...(sessionCwd ? { sessionCwd } : {}) } satisfies FilePathArgs);
 }
 
 /** 「文件」页签：图片预览（后端按扩展名识别、读盘转 data URL，超 8MB 回 tooLarge）。 */
-export function readImagePreview(cwd: string, rel: string): Promise<ImagePreviewDto> {
-  return invoke("read_image_preview", { cwd, rel });
+export function readImagePreview(cwd: string, rel: string, sessionCwd?: string | null): Promise<ImagePreviewDto> {
+  return invoke("read_image_preview", { cwd, rel, ...(sessionCwd ? { sessionCwd } : {}) } satisfies FilePathArgs);
 }
 
 /** 「文件」页签：cwd 下按文件/目录名与文本内容搜索（大小写不敏感，后端带命中/扫描上限）。 */
-export function searchProjectFiles(cwd: string, query: string): Promise<SearchResultDto> {
-  return invoke("search_project_files", { cwd, query });
+export function searchProjectFiles(cwd: string, query: string, sessionCwd?: string | null): Promise<SearchResultDto> {
+  return invoke("search_project_files", { cwd, query, ...(sessionCwd ? { sessionCwd } : {}) } satisfies FileSearchArgs);
 }
-/** 输入框 `@` 补全候选（只回相对路径，目录带 `/`，不读文件内容）。手机端用它：上面两个
- *  文件浏览命令是远程拒绝项。传参改动须同步 meowo_protocol::bridge 的 FileMentionCandidatesArgs。 */
+/** 输入框 `@` 补全候选（只回相对路径，目录带 `/`，不读文件内容）。
+ *  文件浏览四命令经 Remote 的会话与挂载目录授权；传参改动须同步 meowo_protocol::bridge。 */
 export function fileMentionCandidates(cwd: string, query: string): Promise<string[]> {
   return invoke("file_mention_candidates", { cwd, query } satisfies FileMentionCandidatesArgs);
 }

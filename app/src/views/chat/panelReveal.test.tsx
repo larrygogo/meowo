@@ -20,7 +20,7 @@ import type { ChatItem, GitDiffSummaryDto, RepoChangesDto } from "../../api";
 import { ChatCwdContext } from "./ToolActivity";
 import { absolutePath, filesTarget, locateChange, RevealChangeContext } from "./panelReveal";
 import { consumeReveal, EMPTY_PANEL, loadPanel, revealIn, savePanel, type PanelState } from "./panelTabs";
-import { SidePanel } from "./SidePanel";
+import { LegacySidePanel as SidePanel } from "../../features/sidePanel/testing";
 import { TurnChanges } from "./TurnChanges";
 import { EditTool } from "./tools/EditTool";
 import type { PanelActions } from "./usePanel";

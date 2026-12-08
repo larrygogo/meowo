@@ -54,7 +54,7 @@ const TUI_STARTUP_GRACE_MS: i64 = 30_000;
 static LOCK: Mutex<()> = Mutex::new(());
 
 /// 本机服务鉴权取自声明了 OpencodeHttp 机制的插件（meowo-agent 的 LeadCap::server_auth），
-/// 宿主共享代码不写 provider 身份串（lib.rs HOST_SOURCES 守卫）。
+/// 宿主共享代码不写 provider 身份串（lib.rs `host_code_does_not_branch_on_agent_identity` 守卫）。
 fn server_auth() -> Option<ServerAuth> {
     meowo_agent::all()
         .iter()

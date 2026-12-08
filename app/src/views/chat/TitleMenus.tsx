@@ -6,7 +6,7 @@
 import { useContext, useState, type ReactNode } from "react";
 import { SheetOnPhone } from "./BottomSheet";
 import { openProjectDir } from "../../api";
-import { TitleOverflowContext } from "./titleOverflow";
+import { TitleOverflowContext } from "../../features/titleBar/titleOverflow";
 import { remoteUi } from "../../remoteMode";
 import { useRemotePhone } from "./useMediaQuery";
 import { useT } from "../../i18n";

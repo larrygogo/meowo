@@ -21,13 +21,18 @@
 //!    - 窗口几何/桌面语义：`snap_*` / `open_chat_window` / `confirm_dialog` 等
 //!    - 登录/安装类：`login_agent` / `install_agent` 等；桌面的更新三命令 `check_update` /
 //!      `download_update` / `install_downloaded_update`（手机走下面「例外」里的 remote_update_*）
-//!    - 文件浏览类：`read_file_text` / `list_dir_entries` / `search_project_files`
-//!      / 其余 `git_*`（任意本地文件读，v1 砍掉）
+//!    - 未列明的文件浏览与 `git_*` 命令（任意本地文件读，default-deny）
 //!
 //! 例外（2026-11-04 用户决定）：`file_mention_candidates` 放行，供输入框 `@` 补全。它只回
 //! 文件/目录名、不读文件内容，目录同样过 `ensure_session_dir`；子目录浏览经 `resolve_inside`
-//! 拦住 `..`、绝对路径和指向外面的链接。读内容的 `search_project_files` 与能列任意目录的
-//! `list_dir_entries` 仍拒。
+//! 拦住 `..`、绝对路径和指向外面的链接。
+//!
+//! 例外（2026-12-07 leader 选「仅限会话与挂载目录」；同日用户同意扩到子目录与相关 worktree）：
+//! `list_dir_entries` / `read_file_text` / `read_image_preview` / `search_project_files` 放行，统一经
+//! `ensure_file_root` 把根目录限制为会话 cwd、该虚拟工作区登记的实体目录、`git::related_roots`
+//! 列出的相关仓库（与「更改」同一份），或它们的子目录；锚点和目标都过数据目录规则（见
+//! `workspace::authorize_file_root_at`）。实际文件仍由 `resolve_inside` 规范化并限制在根内。
+//! Agent 的可写目录与远程可读目录只在 Workspace 中共享目录事实，不共享权限结论。
 //!
 //! 例外（2026-10-31 用户决定，对照 Kimi 手机端的改动列表）：`git_diff_summary` /
 //! `git_file_diff` 放行，但两道收口——目录必须是某会话的 cwd 或附加目录
@@ -65,7 +70,7 @@
 //! 例外（2026-11-09 用户决定，Lead 工作流关卡 B）：`lead_task_snapshot` / `answer_lead_gate`
 //! 放行，供手机看任务进度、回答关卡。两道收口：目录先过 `ensure_session_dir`；后端只按约定
 //! 读 `.lead/active` 指向的任务目录（slug 只允许字母数字与 `.-_`，拒绝 `..`），只写该目录下的
-//! `gate.json`。通用的 `read_file_text` 仍拒。
+//! `gate.json`。通用 `read_file_text` 不借这条 Lead 通道开放，只走上述工作区授权。
 //!
 //! 例外（2026-12-06 用户要求「在手机上也能够点击更新，然后远程把这个更新好」）：
 //! `remote_update_status` / `remote_update_check` / `remote_update_start` 放行（remote_update.rs）。
@@ -292,6 +297,12 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "forge_accounts",
     // 输入框 `@` 补全（2026-11-04 用户决定放行）：只回文件/目录名，不读内容；目录收口同改动列表。
     "file_mention_candidates",
+    // 工作区文件浏览（2026-12-07 leader 选「仅限会话与挂载目录」）：四条共用 ensure_file_root，
+    // 只读会话 cwd、挂载目录、相关仓库及其子目录，实际路径仍由 fsutil::resolve_inside 限制在根内。
+    "list_dir_entries",
+    "read_file_text",
+    "read_image_preview",
+    "search_project_files",
     // 手机预览（2026-11-24 leader 关卡 B 选「远程访问开着就自动可用」）：为会话自己起的本机 dev server
     // 端口开一个代理端口，回一次性码。收口见 remote_preview.rs 模块头。
     "preview_open",
@@ -535,12 +546,12 @@ fn strip_remote_token(mut s: crate::settings::Settings) -> crate::settings::Sett
 }
 
 /// 远程新建会话的目录浏览（只回目录名，不读文件内容）。远端持 token 者本就能以
-/// 任意 cwd 起会话（new_session 在白名单），列目录不扩大能力面；文件读取仍不下放。
+/// 任意 cwd 起会话（new_session 在白名单），列目录不扩大能力面。
 ///
-/// 已知取舍(自审 M7):这确实给了持 token 者「枚举整机目录名」的读信息面,与 /file
-/// 的严格 scope 不同调。判定:配对 token 的信任模型本就是「设备主人」(它能发消息、
-/// 起会话、批审批),目录名相对这些能力不是更高密级;真正的密级线是文件**内容**,
-/// 仍锁死在 /file 的两个图片目录。若未来引入低权限分享 token,此命令须随之分级。
+/// 已知取舍(自审 M7):这确实给了持 token 者「枚举整机目录名」的读信息面,与工作区文件读取的
+/// 严格 scope 不同调。判定:配对 token 的信任模型本就是「设备主人」(它能发消息、起会话、批审批),
+/// 目录名相对这些能力不是更高密级；文件**内容**仍只允许图片目录或经 Workspace 授权的会话/挂载目录。
+/// 若未来引入低权限分享 token,此命令须随之分级。
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DirListing {
@@ -1059,7 +1070,7 @@ fn changed_file_listed(
 }
 
 /// git 只读命令的目录收口：只认会话自己的工作目录 / 附加目录（理由见模块头「例外」）。
-async fn ensure_session_dir(app: &tauri::AppHandle, dir: &str) -> Result<(), String> {
+async fn ensure_session_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>, dir: &str) -> Result<(), String> {
     let db_path = app.state::<crate::AppState>().db_path.clone();
     let dir = dir.to_string();
     let known = tauri::async_runtime::spawn_blocking(move || {
@@ -1076,9 +1087,38 @@ async fn ensure_session_dir(app: &tauri::AppHandle, dir: &str) -> Result<(), Str
     }
 }
 
+/// 文件浏览共用这一道根目录授权；返回的规范化路径才交给实际读盘实现。
+async fn ensure_file_root<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    cwd: &str,
+    session_cwd: Option<&str>,
+) -> Result<String, String> {
+    let session = session_cwd.unwrap_or(cwd).to_string();
+    ensure_session_dir(app, &session).await?;
+    let requested = cwd.to_string();
+    let workspace_root = app.state::<crate::AppState>().db_path.with_file_name(meowo_protocol::workspace::ROOT_DIR);
+    tauri::async_runtime::spawn_blocking(move || {
+        // 相关仓库与手机「更改」页同一份清单（git::related_roots）：worktree、子仓库在「文件」里也能切过去。
+        // 先用短缓存（每读一个文件都要授权一次）；缓存结果不放行时再现算一次，刚建的 worktree 不被旧缓存挡住。
+        let authorize = |fresh: bool| {
+            crate::workspace::authorize_file_root_at(&workspace_root, &session, &requested, || {
+                crate::git::related_roots_cached(&session, fresh)
+            })
+        };
+        authorize(false)
+            .or_else(|_| authorize(true))
+            .map(|root| root.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// 白名单命令 → 各 command 函数本体。参数结构体见上方模块级定义（camelCase +
 /// deny_unknown_fields），与 api.ts 的 invoke 传参逐名对齐。
 async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Response {
+    if let Some(response) = dispatch_workspace_file(app, command, body).await {
+        return response;
+    }
     macro_rules! args {
         ($t:ty) => {
             match parse::<$t>(body) {
@@ -1977,6 +2017,59 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
     }
 }
 
+/// Workspace 文件命令的 Remote 适配器。泛型只让真实 HTTP 测试使用 MockRuntime；
+/// 生产仍由上面的 Wry dispatch 调用，四条命令共享同一个授权与读盘路径。
+async fn dispatch_workspace_file<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    command: &str,
+    body: &[u8],
+) -> Option<Response> {
+    macro_rules! args {
+        ($t:ty) => {
+            match parse::<$t>(body) {
+                Ok(v) => v,
+                Err(message) => return Some(err_status(StatusCode::BAD_REQUEST, &message)),
+            }
+        };
+    }
+    let response = match command {
+        "list_dir_entries" => {
+            let a = args!(FilePathArgs);
+            let cwd = match ensure_file_root(app, &a.cwd, a.session_cwd.as_deref()).await {
+                Ok(cwd) => cwd,
+                Err(e) => return Some(reply::<()>(Err(e))),
+            };
+            reply(crate::fsutil::list_dir_entries(cwd, a.rel).await)
+        }
+        "read_file_text" => {
+            let a = args!(FilePathArgs);
+            let cwd = match ensure_file_root(app, &a.cwd, a.session_cwd.as_deref()).await {
+                Ok(cwd) => cwd,
+                Err(e) => return Some(reply::<()>(Err(e))),
+            };
+            reply(crate::fsutil::read_file_text(cwd, a.rel).await)
+        }
+        "read_image_preview" => {
+            let a = args!(FilePathArgs);
+            let cwd = match ensure_file_root(app, &a.cwd, a.session_cwd.as_deref()).await {
+                Ok(cwd) => cwd,
+                Err(e) => return Some(reply::<()>(Err(e))),
+            };
+            reply(crate::fsutil::read_image_preview(cwd, a.rel).await)
+        }
+        "search_project_files" => {
+            let a = args!(FileSearchArgs);
+            let cwd = match ensure_file_root(app, &a.cwd, a.session_cwd.as_deref()).await {
+                Ok(cwd) => cwd,
+                Err(e) => return Some(reply::<()>(Err(e))),
+            };
+            reply(crate::fsutil::search_project_files(cwd, a.query).await)
+        }
+        _ => return None,
+    };
+    Some(response)
+}
+
 /// 远端 consumer 强制 `remote:` 前缀（幂等）。在服务端加而非信任前端：桌面端无法
 /// 伪造远端身份、远端也无法冒充桌面 consumer（PR2 的租约语义按前缀区分）。
 fn remote_consumer_id(raw: &str) -> String {
@@ -2531,6 +2624,172 @@ Connection: close
         assert_eq!(run(b"{}".to_vec(), headers("gzip")), (None, b"{}".to_vec()));
     }
 
+    /// HTTP 适配器测试之外，再钉住它挂在生产 token、白名单与 dispatch 的同一入口上。
+    #[test]
+    fn workspace_file_adapter_is_wired_into_production_rpc_gate() {
+        for command in ["list_dir_entries", "read_file_text", "read_image_preview", "search_project_files"] {
+            assert!(BRIDGED_COMMANDS.contains(&command));
+        }
+        let source = include_str!("remote.rs");
+        let handler = source.split("async fn rpc_handler(").nth(1).unwrap();
+        assert!(handler.contains("token_matches(&ctx.token, provided)"));
+        assert!(handler.contains("BRIDGED_COMMANDS.contains(&command.as_str())"));
+        assert!(handler.contains("dispatch(&ctx.app, &command, &body)"));
+        let dispatch = source.split("async fn dispatch(app:").nth(1).unwrap();
+        let delegated = dispatch.find("dispatch_workspace_file(app, command, body)").unwrap();
+        assert!(delegated < dispatch.find("macro_rules! args").unwrap());
+    }
+
+    async fn mock_workspace_file_rpc(
+        State(app): State<tauri::AppHandle<tauri::test::MockRuntime>>,
+        Path(command): Path<String>,
+        body: axum::body::Bytes,
+    ) -> Response {
+        dispatch_workspace_file(&app, &command, &body)
+            .await
+            .unwrap_or_else(|| err_status(StatusCode::NOT_FOUND, "remote/unknown_command"))
+    }
+
+    /// 真走 /rpc：授权挂载目录能列目录、读当前文本；其他根目录和父目录逃逸都不能读到内容。
+    #[test]
+    fn workspace_files_are_served_over_real_rpc_only_inside_granted_roots() {
+        use std::io::{Read, Write};
+        let base = std::env::temp_dir().join(format!("meowo-workspace-rpc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let projects = base.with_extension("projects");
+        let _ = std::fs::remove_dir_all(&projects);
+        let attached = projects.join("attached");
+        let outside = projects.join("outside");
+        std::fs::create_dir_all(&attached).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(attached.join("note.ts"), "export const edited = true;\n").unwrap();
+        std::fs::write(attached.join("icon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"><rect width=\"1\" height=\"1\" fill=\"red\"/></svg>").unwrap();
+        std::fs::write(outside.join("secret.txt"), "not for remote").unwrap();
+
+        let db_path = base.join("board.db");
+        let workspace_root = base.join("workspaces");
+        let attached_s = attached.to_string_lossy().into_owned();
+        let ws = crate::workspace::create_in(&workspace_root, "shop", std::slice::from_ref(&attached_s), 1).unwrap();
+        let store = crate::open_store(&db_path).unwrap();
+        let project = store.upsert_project_by_root(&ws.hub, "shop", 1).unwrap();
+        let (session_id, _) = store.start_session(project, "session-workspace-rpc", 1).unwrap();
+        store.set_session_cwd(session_id, &ws.hub, 1).unwrap();
+        // 即便另一个会话确实以 Meowo 数据目录的上级为 cwd，文件授权仍必须拒绝。
+        std::fs::write(base.join("settings.json"), "remote-secret").unwrap();
+        let base_s = base.to_string_lossy().into_owned();
+        let data_project = store.upsert_project_by_root(&base_s, "data", 2).unwrap();
+        let (data_session, _) = store.start_session(data_project, "session-data-root", 2).unwrap();
+        store.set_session_cwd(data_session, &base_s, 2).unwrap();
+        let data_child = base.join("projects").join("private");
+        std::fs::create_dir_all(&data_child).unwrap();
+        std::fs::write(data_child.join("task.md"), "private-lead-data").unwrap();
+        let data_child_s = data_child.to_string_lossy().into_owned();
+        let child_project = store.upsert_project_by_root(&data_child_s, "private", 3).unwrap();
+        let (child_session, _) = store.start_session(child_project, "session-data-child", 3).unwrap();
+        store.set_session_cwd(child_session, &data_child_s, 3).unwrap();
+        // 会话开在主仓库、agent 在旁边的 worktree 里改（2026-12-07 用户：手机「文件」也要切得过去）。
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let main = projects.join("main");
+        let worktree = projects.join("main-feat");
+        std::fs::create_dir_all(main.join("docs")).unwrap();
+        std::fs::write(main.join("docs").join("guide.md"), "main-subdir-doc").unwrap();
+        git(&main, &["init", "-q", "-b", "main"]);
+        git(&main, &["add", "-A"]);
+        git(&main, &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"]);
+        git(&main, &["worktree", "add", "-q", "-b", "feat/x", worktree.to_str().unwrap()]);
+        std::fs::write(worktree.join("feature.rs"), "worktree-edit").unwrap();
+        let main_s = main.to_string_lossy().into_owned();
+        let main_project = store.upsert_project_by_root(&main_s, "main", 4).unwrap();
+        let (main_session, _) = store.start_session(main_project, "session-main-repo", 4).unwrap();
+        store.set_session_cwd(main_session, &main_s, 4).unwrap();
+        drop(store);
+
+        let app = tauri::test::mock_app();
+        app.manage(crate::AppState {
+            db_path: db_path.clone(),
+            tx_cache: Default::default(),
+            chat_mtimes: Default::default(),
+            process_snapshots: Default::default(),
+            session_runtimes: Default::default(),
+            confirms: Default::default(),
+            update: Default::default(),
+            downloaded_update: Default::default(),
+            update_downloading: Default::default(),
+            update_download_cancel: tokio::sync::watch::channel(false).0,
+            update_cancel_superseded: Default::default(),
+            update_rollback: Default::default(),
+            update_slot_rollback: Default::default(),
+            update_progress: Default::default(),
+            ptys: Default::default(),
+            bg_ptys: Default::default(),
+        });
+        let router = Router::new()
+            .route("/rpc/{command}", post(mock_workspace_file_rpc))
+            .with_state(app.handle().clone());
+        let addr = tauri::async_runtime::block_on(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tauri::async_runtime::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            addr
+        });
+        let post = |command: &str, payload: serde_json::Value| {
+            let body = serde_json::to_vec(&payload).unwrap();
+            let mut stream = std::net::TcpStream::connect(addr).unwrap();
+            write!(
+                stream,
+                "POST /rpc/{command} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Meowo-Token: test-token\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            ).unwrap();
+            stream.write_all(&body).unwrap();
+            let mut out = String::new();
+            stream.read_to_string(&mut out).unwrap();
+            out
+        };
+        let args = serde_json::json!({ "cwd": attached_s, "rel": "note.ts", "sessionCwd": ws.hub });
+        let listed = post("list_dir_entries", serde_json::json!({ "cwd": attached_s, "rel": "", "sessionCwd": ws.hub }));
+        assert!(listed.starts_with("HTTP/1.1 200"), "{listed}");
+        assert!(listed.contains("note.ts"), "{listed}");
+        let read = post("read_file_text", args.clone());
+        assert!(read.starts_with("HTTP/1.1 200"), "{read}");
+        assert!(read.contains("edited = true"), "{read}");
+        let searched = post("search_project_files", serde_json::json!({ "cwd": attached_s, "query": "edited", "sessionCwd": ws.hub }));
+        assert!(searched.starts_with("HTTP/1.1 200") && searched.contains("note.ts"), "{searched}");
+        let image = post("read_image_preview", serde_json::json!({ "cwd": attached_s, "rel": "icon.svg", "sessionCwd": ws.hub }));
+        assert!(image.starts_with("HTTP/1.1 200") && image.contains("dataUrl"), "{image}");
+        let denied = post("read_file_text", serde_json::json!({ "cwd": outside, "rel": "secret.txt", "sessionCwd": ws.hub }));
+        assert!(denied.starts_with("HTTP/1.1 400"), "{denied}");
+        assert!(denied.contains("remote/not_session_dir"), "{denied}");
+        assert!(!denied.contains("not for remote"), "{denied}");
+        let data_denied = post("read_file_text", serde_json::json!({ "cwd": base_s, "rel": "settings.json", "sessionCwd": base_s }));
+        assert!(data_denied.starts_with("HTTP/1.1 400"), "{data_denied}");
+        assert!(data_denied.contains("remote/not_session_dir"), "{data_denied}");
+        assert!(!data_denied.contains("remote-secret"), "{data_denied}");
+        let child_denied = post("read_file_text", serde_json::json!({ "cwd": data_child_s, "rel": "task.md", "sessionCwd": data_child_s }));
+        assert!(child_denied.starts_with("HTTP/1.1 400"), "{child_denied}");
+        assert!(child_denied.contains("remote/not_session_dir"), "{child_denied}");
+        assert!(!child_denied.contains("private-lead-data"), "{child_denied}");
+        let escape = post("read_file_text", serde_json::json!({ "cwd": attached_s, "rel": "../outside/secret.txt", "sessionCwd": ws.hub }));
+        assert!(escape.starts_with("HTTP/1.1 400"), "{escape}");
+        assert!(!escape.contains("not for remote"), "{escape}");
+        // 相关 worktree 与会话子目录：列目录、读文本都走同一道授权放行。
+        let worktree_s = worktree.to_string_lossy().into_owned();
+        let wt_listed = post("list_dir_entries", serde_json::json!({ "cwd": worktree_s, "rel": "", "sessionCwd": main_s }));
+        assert!(wt_listed.starts_with("HTTP/1.1 200") && wt_listed.contains("feature.rs"), "{wt_listed}");
+        let wt_read = post("read_file_text", serde_json::json!({ "cwd": worktree_s, "rel": "feature.rs", "sessionCwd": main_s }));
+        assert!(wt_read.starts_with("HTTP/1.1 200") && wt_read.contains("worktree-edit"), "{wt_read}");
+        let sub_s = main.join("docs").to_string_lossy().into_owned();
+        let sub_read = post("read_file_text", serde_json::json!({ "cwd": sub_s, "rel": "guide.md", "sessionCwd": main_s }));
+        assert!(sub_read.starts_with("HTTP/1.1 200") && sub_read.contains("main-subdir-doc"), "{sub_read}");
+        // 同一个主仓库会话借不到无关目录。
+        let unrelated = post("read_file_text", serde_json::json!({ "cwd": outside, "rel": "secret.txt", "sessionCwd": main_s }));
+        assert!(unrelated.starts_with("HTTP/1.1 400") && !unrelated.contains("not for remote"), "{unrelated}");
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&projects);
+    }
+
     #[test]
     fn dev_static_root_follows_runtime_manifest_dir() {
         // 运行时给哪个包目录就找它旁边的 dist-mobile；没给或目录不在 → None 交给打包资源兜底
@@ -2635,10 +2894,7 @@ Connection: close
             "check_update",
             "download_update",
             "install_downloaded_update",
-            "read_file_text",
-            "list_dir_entries",
-            // 读内容的全文搜索仍拒：手机 `@` 补全走只回名字的 file_mention_candidates。
-            "search_project_files",
+            // 文件浏览四命令已按 2026-12-07 leader 决定放行，统一走 ensure_file_root。
             // git_diff_summary / git_file_diff 已按用户决定放行（2026-10-31），收口在
             // ensure_session_dir + changed_file_listed，由各自的单测钉住；「更改」面板写操作
             // 2026-11-09 放行（模块头「例外」）；git_pull_request 等其余 git_* 仍拒。
@@ -3207,10 +3463,6 @@ Connection: close
     /// 注释行号是样例键的出处（api.ts 的 invoke 调用点；host_os/file_access_token
     /// 不经 api.ts，走 mobile/transport.ts 直发）。无参臂 dispatch 不读载荷，样例 `{}`
     /// 用 IgnoredAny 只是钉死「传 {} 即可」这一事实（空 body 由 parse 归一为 {}）。
-    // 已在测试模块里，这个 cfg 是给 lib.rs 的 host_code_does_not_branch_on_agent_identity 看的：
-    // 它按 `#[test]` / `#[cfg(test)]` 认测试代码，上一个测试函数一结束就回到「生产代码」，
-    // 这个不带 #[test] 的辅助函数里的 "provider":"claude" 样例会被当成按身份分支（二期 CI 实测）。
-    #[cfg(test)]
     fn sample_payload_parse_check(cmd: &str) -> Result<(), String> {
         match cmd {
             // api.ts:566（getLiveSessionsPage：filter/limit 恒有，search/cwd/游标键恒发、
@@ -3474,9 +3726,15 @@ Connection: close
             "fork_session" => parse::<ForkSessionArgs>(br#"{"sessionId":42,"cols":100,"rows":30}"#).map(|_| ()),
             // 出处：api.ts continueInTerminal
             "continue_in_terminal" => parse::<ContinueInTerminalArgs>(br#"{"sessionId":42,"cols":100,"rows":30}"#).map(|_| ()),
-            // api.ts fileMentionCandidates
+            // api.ts fileMentionCandidates / WorkspaceFileClient
             "preview_open" => parse::<PreviewOpenArgs>(br#"{"sessionId":7,"url":"http://localhost:5173/"}"#).map(|_| ()),
             "file_mention_candidates" => parse::<FileMentionCandidatesArgs>(br#"{"cwd":"C:/repo","query":"src/ma"}"#).map(|_| ()),
+            "list_dir_entries" | "read_file_text" | "read_image_preview" => parse::<FilePathArgs>(
+                br#"{"cwd":"C:/w/front","rel":"src/a.ts","sessionCwd":"C:/m/workspaces/shop-1"}"#,
+            ).map(|_| ()),
+            "search_project_files" => parse::<FileSearchArgs>(
+                br#"{"cwd":"C:/w/front","query":"needle","sessionCwd":"C:/m/workspaces/shop-1"}"#,
+            ).map(|_| ()),
             "lead_task_snapshot" => parse::<LeadTaskSnapshotArgs>(br#"{"cwd":"C:/repo","session":"cc-abc"}"#).map(|_| ()),
             "answer_lead_gate" => parse::<AnswerLeadGateArgs>(br#"{"cwd":"C:/repo","gateId":"B-1","choice":"1","note":"","version":"frozen-v1"}"#)
                 .and_then(|_| parse::<AnswerLeadGateArgs>(br#"{"cwd":"C:/repo","gateId":"B-1","choice":"1","note":"","version":null}"#))

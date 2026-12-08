@@ -2372,133 +2372,237 @@ mod tests {
     /// 宿主侧不得按 agent 身份分支：能力差异一律走 `AgentPlugin` 的能力槽，
     /// 由插件声明（registry.rs 的既定原则「加 agent 只动 plugins/」）。
     ///
-    /// 这条断言扫的是**宿主自己的源码**，历史上清理过两批：`detect.rs` 的
-    /// `match provider`（改为插件声明屏幕规则）与 `terminal.rs` 的 `== "claude"`
-    /// （改为插件声明跨账号会话迁移）。硬编码回潮不会让任何测试失败、也不会有功能
+    /// 历史上清理过几批：`detect.rs` 的 `match provider`（改为插件声明屏幕规则）、`terminal.rs` 的
+    /// `== "claude"`（改为插件声明跨账号会话迁移）、`agent_updates.rs` 的版本来源表与「没有会话文件
+    /// 也能在终端接着」（改为启动声明表里的字段）。硬编码回潮不会让任何测试失败、也不会有功能
     /// 报错——只会让下一个 agent 悄悄少一块能力，所以只能靠这里守。
+    ///
+    /// 扫法（2026-12 重写）：从 `lib.rs`/`main.rs` 顺着 `mod` 声明走完整棵模块树，用 syn 解析，
+    /// 剔除 `#[cfg(test)]`/`#[test]` 的条目后找值恰为 agent id 的字符串字面量（宏参数里的也算）。
+    /// 旧做法有两个盲区，都实测漏过真分支：
+    /// - 文件名单手写，只列了 154 个文件里的 49 个（`agent_updates.rs`、`acp/` 都不在）；
+    /// - 逐行数花括号跳过测试模块，字符串里的 `{` 会让计数失衡，把其后的生产代码整段当测试跳过
+    ///   （`terminal.rs` 的 `provider != "claude"` 就在名单里，照样漏了）。
     ///
     /// 注释与测试代码不算（写具体 agent 名是正常的举例与固件）。
     #[test]
     fn host_code_does_not_branch_on_agent_identity() {
-        // 全量名单：宿主 src/ 下所有模块（含 macOS 专属——include_str 只读文本，不参与
-        // cfg 编译，Windows 上照样扫得到）。曾只列 6 个文件，`bgpty.rs`/`relay.rs` 等都在
-        // 盲区；实测扩列时全部文件的生产段本就干净（字面量都在各自测试模块里），说明
-        // 纪律已内化——守卫的作用是防回潮。新增 src/*.rs 记得补这里（漏补不会红，但该
-        // 文件就不设防了）。lib.rs 自身也在列：production_lines 会剔除其内联测试模块。
-        const HOST_SOURCES: &[(&str, &str)] = &[
-            ("app_bundle.rs", include_str!("app_bundle.rs")),
-            ("bgpty.rs", include_str!("bgpty.rs")),
-            ("browser_agent.rs", include_str!("browser_agent.rs")),
-            ("browser_pane.rs", include_str!("browser_pane.rs")),
-            (
-                "browser_permission.rs",
-                include_str!("browser_permission.rs"),
-            ),
-            ("chat.rs", include_str!("chat.rs")),
-            ("chat_images.rs", include_str!("chat_images.rs")),
-            ("confirm.rs", include_str!("confirm.rs")),
-            ("detect.rs", include_str!("detect.rs")),
-            ("envpath.rs", include_str!("envpath.rs")),
-            ("install.rs", include_str!("install.rs")),
-            ("lib.rs", include_str!("lib.rs")),
-            ("managed_terminal.rs", include_str!("managed_terminal.rs")),
-            ("proc.rs", include_str!("proc.rs")),
-            ("proxy.rs", include_str!("proxy.rs")),
-            ("pty.rs", include_str!("pty.rs")),
-            ("relay.rs", include_str!("relay.rs")),
-            ("remote.rs", include_str!("remote.rs")),
-            ("session_command.rs", include_str!("session_command.rs")),
-            ("session_query.rs", include_str!("session_query.rs")),
-            ("session_settings.rs", include_str!("session_settings.rs")),
-            ("shell_terminal.rs", include_str!("shell_terminal.rs")),
-            ("settings.rs", include_str!("settings.rs")),
-            ("snap.rs", include_str!("snap.rs")),
-            ("snap_layout.rs", include_str!("snap_layout.rs")),
-            ("term_script.rs", include_str!("term_script.rs")),
-            ("terminal.rs", include_str!("terminal.rs")),
-            ("typed_input.rs", include_str!("typed_input.rs")),
-            ("watch.rs", include_str!("watch.rs")),
-            ("wezterm.rs", include_str!("wezterm.rs")),
-            ("window.rs", include_str!("window.rs")),
-            ("account/mod.rs", include_str!("account/mod.rs")),
-            ("profile/mod.rs", include_str!("profile/mod.rs")),
-            ("setup/mod.rs", include_str!("setup/mod.rs")),
-            ("macos/menubar.rs", include_str!("macos/menubar.rs")),
-            ("macos/mod.rs", include_str!("macos/mod.rs")),
-            ("macos/notify.rs", include_str!("macos/notify.rs")),
-            ("macos/panel.rs", include_str!("macos/panel.rs")),
-            ("macos/terminal.rs", include_str!("macos/terminal.rs")),
-            // 2026-11-13 补：Provider 兼容新增的宿主文件（做空第二轮指出守卫没覆盖到）。
-            ("lead.rs", include_str!("lead.rs")),
-            ("lead_conversation.rs", include_str!("lead_conversation.rs")),
-            ("lead_runtime.rs", include_str!("lead_runtime.rs")),
-            // 2026-11-13 补（第一轮做空 M7）：原生 TUI 续跑与账号共享。probe*.rs 是 #[cfg(test)] 的真机
-            // 探针模块（固件里写 provider 名是正常的），不在列。
-            ("lead_native/mod.rs", include_str!("lead_native/mod.rs")),
-            ("lead_native/server.rs", include_str!("lead_native/server.rs")),
-            ("lead_native/waiter.rs", include_str!("lead_native/waiter.rs")),
-            ("lead_native/ws.rs", include_str!("lead_native/ws.rs")),
-            ("lead_native/codex_app_server.rs", include_str!("lead_native/codex_app_server.rs")),
-            ("lead_native/opencode_http.rs", include_str!("lead_native/opencode_http.rs")),
-            ("profile/share.rs", include_str!("profile/share.rs")),
+        // gemini 已退役（2026-11 换成 antigravity），仍在名单里：宿主也不许按这个旧 id 分支。
+        const AGENT_IDS: &[&str] = &["claude", "codex", "kimi", "antigravity", "gemini", "opencode"];
+        // 白名单：（文件, id, 理由）。只放「这个文件本身就是某一家的协议实现」这类，逐个 id 列，
+        // 不按文件整个放行——同一文件里冒出别家的名字照样拦。
+        const ALLOWED: &[(&str, &str, &str)] = &[
+            ("acp/claude.rs", "claude", "Claude stream-json 对话协议的宿主端：按 ChatProtocol::Claude 分派进来，本身只服务这一家"),
+            ("acp/claude_journal.rs", "claude", "Claude 对话协议的事件流落盘，只服务这一家"),
+            ("acp/codex.rs", "codex", "`codex app-server` 对话协议的宿主端：按 ChatProtocol::Codex 分派进来，本身只服务这一家"),
+            ("acp/codex_journal.rs", "codex", "Codex 对话协议的事件流落盘，只服务这一家"),
         ];
-        for (name, source) in HOST_SOURCES {
-            for (index, line) in production_lines(source) {
-                let code = line.trim_start();
-                if code.starts_with("//") {
-                    continue; // 注释里举例说明是正常的
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        for entry in ["lib.rs", "main.rs"] {
+            collect_production_files(&root.join(entry), &mut files);
+        }
+        files.sort();
+        files.dedup();
+        // 模块树没走通（入口改名、路径算错）会静默把守卫变成空转——先钉住下限。
+        assert!(files.len() > 100, "只扫到 {} 个宿主源文件，模块树遍历可能失灵", files.len());
+
+        let mut offences = Vec::new();
+        let mut used = std::collections::HashSet::new();
+        for path in &files {
+            let rel = path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+            let ast = parse_source(path);
+            let mut finder = AgentIdLiterals { ids: AGENT_IDS, hits: Vec::new() };
+            syn::visit::Visit::visit_file(&mut finder, &ast);
+            for (line, id) in finder.hits {
+                if let Some(allowed) = ALLOWED.iter().find(|(file, allowed_id, _)| *file == rel && *allowed_id == id) {
+                    used.insert((allowed.0, allowed.1));
+                    continue;
                 }
-                // gemini 已退役（2026-11 换成 antigravity），仍在名单里：宿主也不许按这个旧 id 分支。
-                for id in ["claude", "codex", "kimi", "antigravity", "gemini", "opencode"] {
-                    assert!(
-                        !code.contains(&format!("\"{id}\"")),
-                        "{name}:{} 按 agent 身份分支了（{id}）——该能力应走 AgentPlugin 的能力槽：\n  {code}",
-                        index + 1
-                    );
+                offences.push(format!("{rel}:{line} 按 agent 身份分支了（\"{id}\"）"));
+            }
+        }
+        assert!(
+            offences.is_empty(),
+            "宿主按 agent 身份分支——该能力应走 AgentPlugin 的能力槽或 catalog 的声明：\n  {}",
+            offences.join("\n  ")
+        );
+        // 白名单里的写法已经不在代码里了：删掉对应条目，别让它替以后的回潮放行。
+        let stale: Vec<_> = ALLOWED.iter().filter(|(file, id, _)| !used.contains(&(*file, *id))).collect();
+        assert!(stale.is_empty(), "白名单条目已失效，删掉：{stale:?}");
+        assert!(ALLOWED.iter().all(|(_, _, reason)| reason.chars().count() > 10), "白名单每条都要写理由");
+    }
+
+    /// 守卫自检：规则失灵会让守卫空转，比没有守卫更危险（它让人以为已经防住了）。
+    #[test]
+    fn identity_guard_sees_through_test_code_and_macros() {
+        let source = r#"
+            fn a(p: &str) -> bool { p == "claude" }
+            fn b(p: &str) -> bool { matches!(p, "kimi" | "x") }
+            #[cfg(test)]
+            mod tests { fn t() { let s = "{"; let _ = "codex"; } }
+            fn c(p: &str) -> bool { p != "opencode" }
+            #[cfg(all(test, windows))]
+            fn d() -> &'static str { "antigravity" }
+            #[cfg(not(test))]
+            fn e() -> &'static str { "gemini" }
+            // "codex" 写在注释里不算
+        "#;
+        let ast = syn::parse_file(source).unwrap();
+        let ids = &["claude", "codex", "kimi", "antigravity", "gemini", "opencode"];
+        let mut finder = AgentIdLiterals { ids, hits: Vec::new() };
+        syn::visit::Visit::visit_file(&mut finder, &ast);
+        let found: Vec<&str> = finder.hits.iter().map(|(_, id)| *id).collect();
+        // 测试模块里的 "{" 不会让其后的 "opencode" 逃掉（旧的数括号做法正是栽在这里）。
+        assert_eq!(found, ["claude", "kimi", "opencode", "gemini"]);
+    }
+
+    fn parse_source(path: &std::path::Path) -> syn::File {
+        let source = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("读不了 {}：{e}", path.display()));
+        syn::parse_file(&source).unwrap_or_else(|e| panic!("解析不了 {}：{e}", path.display()))
+    }
+
+    /// 顺着 `mod x;` 收集参与非测试编译的源文件。测试专用的模块（`#[cfg(test)] mod tests;`、
+    /// 真机探针）整个不进来。
+    fn collect_production_files(file: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        out.push(file.to_path_buf());
+        let ast = parse_source(file);
+        let parent = file.parent().unwrap();
+        let stem = file.file_stem().unwrap().to_string_lossy();
+        // lib.rs / main.rs / mod.rs 的子模块与自己同目录；foo.rs 的子模块在 foo/ 下。
+        let children = if matches!(stem.as_ref(), "lib" | "main" | "mod") { parent.to_path_buf() } else { parent.join(&*stem) };
+        collect_mod_files(&ast.items, parent, &children, out);
+    }
+
+    fn collect_mod_files(
+        items: &[syn::Item],
+        file_dir: &std::path::Path,
+        children: &std::path::Path,
+        out: &mut Vec<std::path::PathBuf>,
+    ) {
+        for item in items {
+            let syn::Item::Mod(module) = item else { continue };
+            if is_test_only(&module.attrs) {
+                continue;
+            }
+            let name = module.ident.to_string();
+            if let Some((_, inline)) = &module.content {
+                collect_mod_files(inline, file_dir, &children.join(&name), out);
+                continue;
+            }
+            let explicit = module.attrs.iter().find_map(|attr| match &attr.meta {
+                syn::Meta::NameValue(nv) if nv.path.is_ident("path") => match &nv.value {
+                    syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(file_dir.join(s.value())),
+                    _ => None,
+                },
+                _ => None,
+            });
+            let path = explicit.unwrap_or_else(|| {
+                let flat = children.join(format!("{name}.rs"));
+                if flat.exists() { flat } else { children.join(&name).join("mod.rs") }
+            });
+            assert!(path.exists(), "找不到模块 {name} 的源文件（{}）", path.display());
+            collect_production_files(&path, out);
+        }
+    }
+
+    /// `#[test]`，或 cfg 条件**必然**要求 test（`test`、`all(.., test, ..)`）。`any(test, ..)`、
+    /// `not(test)` 在正式构建里也可能成立，按生产代码扫。
+    fn is_test_only(attrs: &[syn::Attribute]) -> bool {
+        fn requires_test(meta: &syn::Meta) -> bool {
+            match meta {
+                syn::Meta::Path(path) => path.is_ident("test"),
+                syn::Meta::List(list) if list.path.is_ident("all") => list
+                    .parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+                    .is_ok_and(|nested| nested.iter().any(requires_test)),
+                _ => false,
+            }
+        }
+        attrs.iter().any(|attr| {
+            attr.path().is_ident("test")
+                || (attr.path().is_ident("cfg") && attr.parse_args::<syn::Meta>().is_ok_and(|m| requires_test(&m)))
+        })
+    }
+
+    /// 找值恰为 agent id 的字符串字面量，跳过测试专用的条目。宏参数（`matches!`、`format!`）syn 不展开，
+    /// 这里逐个 token 看。
+    struct AgentIdLiterals<'a> {
+        ids: &'a [&'static str],
+        hits: Vec<(usize, &'static str)>,
+    }
+
+    impl AgentIdLiterals<'_> {
+        fn check(&mut self, value: &str, span: proc_macro2::Span) {
+            if let Some(id) = self.ids.iter().find(|id| **id == value) {
+                self.hits.push((span.start().line, id));
+            }
+        }
+
+        fn scan_tokens(&mut self, tokens: proc_macro2::TokenStream) {
+            for token in tokens {
+                match token {
+                    proc_macro2::TokenTree::Group(group) => self.scan_tokens(group.stream()),
+                    proc_macro2::TokenTree::Literal(lit) => {
+                        if let Ok(s) = syn::parse_str::<syn::LitStr>(&lit.to_string()) {
+                            self.check(&s.value(), lit.span());
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
     }
 
-    /// 逐行产出源码的**生产段**（跳过 `#[cfg(test)]` 模块的整个花括号区间），
-    /// 附带 1 起始的行号。
-    ///
-    /// 曾经用 `split("#[cfg(test)]").next()` 一刀切到首个测试标记为止——那假设测试都在
-    /// 文件末尾。`terminal.rs` 的内联测试模块在 31% 处，其后还有 43 个顶层定义全部
-    /// 逃过检查（实测：在其后植入 `provider == "claude"`，守卫照样通过）。守卫的盲区
-    /// 比没有守卫更危险：它让人以为已经防住了。
-    fn production_lines(source: &str) -> Vec<(usize, &str)> {
-        let mut out = Vec::new();
-        let mut depth = 0i32; // 测试模块内的花括号深度；0 = 不在测试模块里
-        let mut in_test = false;
-        for (index, line) in source.lines().enumerate() {
-            let trimmed = line.trim_start();
-            // `#[test]` 也作触发器：字符串字面量里的花括号会让深度计数失衡、提前退出
-            // 跳过区（lib.rs 自扫时实测踩到），此后遇到下一个测试函数的 `#[test]` 即
-            // 重新进入跳过——生产代码不会出现该属性，误触发不存在。
-            if !in_test
-                && (trimmed.starts_with("#[cfg(test)]")
-                    || trimmed.starts_with("#[cfg(all(test")
-                    || trimmed.starts_with("#[test]"))
-            {
-                in_test = true;
-                depth = 0;
-                continue;
+    impl<'ast> syn::visit::Visit<'ast> for AgentIdLiterals<'_> {
+        fn visit_item(&mut self, item: &'ast syn::Item) {
+            let attrs = match item {
+                syn::Item::Const(i) => &i.attrs,
+                syn::Item::Enum(i) => &i.attrs,
+                syn::Item::Fn(i) => &i.attrs,
+                syn::Item::Impl(i) => &i.attrs,
+                syn::Item::Macro(i) => &i.attrs,
+                syn::Item::Mod(i) => &i.attrs,
+                syn::Item::Static(i) => &i.attrs,
+                syn::Item::Struct(i) => &i.attrs,
+                syn::Item::Trait(i) => &i.attrs,
+                syn::Item::Type(i) => &i.attrs,
+                syn::Item::Use(i) => &i.attrs,
+                _ => return syn::visit::visit_item(self, item),
+            };
+            if !is_test_only(attrs) {
+                syn::visit::visit_item(self, item);
             }
-            if in_test {
-                // 数花括号找模块结束。字符串/字符字面量里的花括号会干扰计数，但测试
-                // 模块里的括号总体平衡，实践中足够；真出偏差会表现为**多**跳过一段，
-                // 那是安全方向（守卫更严只会误报，不会漏报）。
-                depth += line.matches('{').count() as i32;
-                depth -= line.matches('}').count() as i32;
-                if depth <= 0 && line.contains('}') {
-                    in_test = false;
-                }
-                continue;
-            }
-            out.push((index + 1, line));
         }
-        out
+
+        fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+            if !is_test_only(&f.attrs) {
+                syn::visit::visit_impl_item_fn(self, f);
+            }
+        }
+
+        fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
+            let attrs = match stmt {
+                syn::Stmt::Local(l) => &l.attrs,
+                syn::Stmt::Macro(m) => &m.attrs,
+                _ => return syn::visit::visit_stmt(self, stmt),
+            };
+            if !is_test_only(attrs) {
+                syn::visit::visit_stmt(self, stmt);
+            }
+        }
+
+        fn visit_attribute(&mut self, _: &'ast syn::Attribute) {
+            // 属性（doc 注释、serde rename、cfg）不是分支。
+        }
+
+        fn visit_lit_str(&mut self, s: &'ast syn::LitStr) {
+            self.check(&s.value(), s.span());
+        }
+
+        fn visit_macro(&mut self, m: &'ast syn::Macro) {
+            self.scan_tokens(m.tokens.clone());
+        }
     }
 
     /// DLL 搜索路径收紧必须在 `run()` 的**最前面**（任何 LoadLibrary 之前）——托管 PTY

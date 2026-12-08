@@ -732,6 +732,32 @@ pub(crate) fn workspace_repo_roots(cwd: &str) -> Vec<String> {
     out
 }
 
+/// related_roots 的短缓存（远程「文件」授权用）：手机在 worktree 里每展开一个目录、每打开一个文件都要授权一次，
+/// 每次都跑 `git worktree list` 再扫两层子目录，在 Windows 上一次就要几十毫秒（redteam-1 问题 2）。
+/// `fresh` = 跳过缓存重算并写回：调用方在缓存结果不放行时用它再确认一次，刚建的 worktree 不会被旧缓存挡住。
+pub(crate) fn related_roots_cached(cwd: &str, fresh: bool) -> Vec<String> {
+    static CACHE: TtlCache<Vec<String>> = std::sync::Mutex::new(None);
+    const TTL: std::time::Duration = std::time::Duration::from_secs(10);
+    let key = norm_slashes(cwd).to_lowercase();
+    if !fresh {
+        if let Ok(cache) = CACHE.lock() {
+            if let Some((at, hit)) = cache.as_ref().and_then(|map| map.get(&key)) {
+                if at.elapsed() < TTL {
+                    return hit.clone();
+                }
+            }
+        }
+    }
+    let roots = related_roots(cwd);
+    if let Ok(mut cache) = CACHE.lock() {
+        let map = cache.get_or_insert_with(Default::default);
+        // 会话数有限，但长时间开着也别无限涨：过期的顺手清掉。
+        map.retain(|_, (at, _)| at.elapsed() < TTL);
+        map.insert(key, (std::time::Instant::now(), roots.clone()));
+    }
+    roots
+}
+
 pub(crate) fn related_roots(cwd: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     // 虚拟工作区挂的仓库及其 worktree 也算这个会话的相关仓库（手机端 git 操作的收口、命令里提到的仓库都靠它）。
@@ -2493,6 +2519,20 @@ mod tests {
         // 相关仓库（手机远程页的放行清单）同样认得这个 worktree。
         assert!(is_related_root(&s(&main), &s(&wt)));
         assert!(!is_related_root(&s(&main), &s(&sb.0)));
+    }
+
+    /// 远程「文件」授权用的短缓存：缓存期内看不到刚建的 worktree，fresh 现算能看到并写回缓存。
+    #[test]
+    fn related_roots_cache_refreshes_on_fresh() {
+        let sb = Sandbox::new("related-cache");
+        let main = sb.repo("app");
+        let wt = sb.0.join("app-feat");
+        let has_wt = |roots: &[String]| roots.iter().any(|r| same_path(&real_path(r), &real_path(&s(&wt))));
+        assert!(!has_wt(&related_roots_cached(&s(&main), false)));
+        sb.git(&main, &["worktree", "add", "-q", "-b", "feat/x", wt.to_str().unwrap()]);
+        assert!(!has_wt(&related_roots_cached(&s(&main), false)), "缓存期内沿用旧结果");
+        assert!(has_wt(&related_roots_cached(&s(&main), true)), "fresh 现算");
+        assert!(has_wt(&related_roots_cached(&s(&main), false)), "fresh 的结果写回缓存");
     }
 
     /// Claude Code 默认把 worktree 建在仓库里面（.claude/worktrees/<名字>）：也要单独认成一组。

@@ -49,6 +49,7 @@ describe("接线", () => {
     const { fileURLToPath } = await import("node:url");
     const here = dirname(fileURLToPath(import.meta.url));
     expect(readFileSync(join(here, "ManagedTerminal.tsx"), "utf8")).toMatch(/isTerminalAppNavKey\(event\)/);
-    expect(readFileSync(join(here, "ChatWindow.tsx"), "utf8")).toMatch(/isSidebarToggleKey\(e, document\.activeElement\)/);
+    // 对话窗的窗口快捷键监听已搬到 features/commands/useWindowShortcuts（ChatWindow 调它）。
+    expect(readFileSync(join(here, "../features/commands/useWindowShortcuts.ts"), "utf8")).toMatch(/isSidebarToggleKey\(e, document\.activeElement\)/);
   });
 });

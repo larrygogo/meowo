@@ -22,8 +22,8 @@ vi.mock("./ManagedTerminal", () => ({
 }));
 // 这里只验顶栏入口到受控页签的接线；文件树/diff 内容由 GitDiffView 的组件测试覆盖，
 // 不把懒加载 chunk 的时序变成全量测试的不稳定因素。
-vi.mock("./chat/GitDiffView", () => ({
-  GitDiffView: ({ activeTab }: { activeTab: "changes" | "files" }) => activeTab === "files"
+vi.mock("../features/sidePanel/RemotePanel", () => ({
+  RemotePanel: ({ activeTab }: { activeTab: "changes" | "files" }) => activeTab === "files"
     ? <input placeholder="搜索文件名或内容…" />
     : <div>工作区没有改动</div>,
 }));
@@ -148,6 +148,21 @@ describe("ChatWindow 远程门控", () => {
     // 改动列表按用户决定放行（remote.rs 模块头「例外」，后端收口到会话目录与改动清单）。
     expect(await screen.findByRole("button", { name: "查看改动" })).toBeTruthy();
     expect(screen.getByRole("combobox", { name: "发送消息给 Agent" })).toBeTruthy();
+  });
+
+  it("远程非 Git 会话：顶部文件入口打开文件页", async () => {
+    markRemoteUi();
+    setNarrow(false);
+    window.history.replaceState({}, "", "/?sessionId=7");
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "git_diff_summary") return Promise.resolve({ gitAvailable: true, isRepo: false, branch: null, ahead: null, behind: null, files: [] });
+      if (command === "git_changes_overview") return Promise.resolve([]);
+      return runningSessionImpl(command, args);
+    });
+    render(<ChatWindow />);
+    fireEvent.click(await screen.findByRole("button", { name: "文件" }));
+    expect(await screen.findByPlaceholderText("搜索文件名或内容…")).toBeTruthy();
+    expect(screen.queryByText("工作区没有改动")).toBeNull();
   });
 
   it("手机远程:首开进会话列表,可选会话并返回,返回后不再恢复上次会话", async () => {

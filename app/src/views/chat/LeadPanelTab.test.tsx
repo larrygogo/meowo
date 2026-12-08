@@ -21,7 +21,7 @@ vi.mock("./BrowserPane", () => ({ BrowserPane: () => <div /> }));
 vi.mock("./lazyDiff", () => ({ LazyChangesView: () => <div />, LazyFilesView: () => <div /> }));
 
 const { DockWork, leadTabLink } = await import("./DockWork");
-const { SidePanel } = await import("./SidePanel");
+const { LegacySidePanel: SidePanel } = await import("../../features/sidePanel/testing");
 const { usePanel } = await import("./usePanel");
 const { useLeadTask } = await import("./LeadPanel");
 const { EMPTY_PANEL } = await import("./panelTabs");

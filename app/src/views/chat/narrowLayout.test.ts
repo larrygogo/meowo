@@ -20,7 +20,8 @@ describe("右侧面板页签：放不下名字时只留图标", () => {
 
 describe("主列窄时输入框的模型、权限按钮只留图标", () => {
   const css = read("../../styles.css");
-  const win = read("../ChatWindow.tsx");
+  // 模型按钮、模式胶囊已搬到 features/modelMode（ChatWindow 渲染它们），三处合起来查。
+  const win = read("../ChatWindow.tsx") + read("../../features/modelMode/ModelSelect.tsx") + read("../../features/modelMode/ModeSwitcher.tsx");
   it("data-narrow 下收掉名字、换上图标", () => {
     expect(css).toContain(".chat-main[data-narrow] .chat-compose .chat-model-label { display: none; }");
     expect(css).toContain(".chat-main[data-narrow] .chat-compose .chat-model-narrow-icon { display: inline-flex; }");

@@ -119,6 +119,21 @@ bridged_args!(FileMentionCandidatesArgs {
     query: String
 });
 
+// 工作区文件浏览：sessionCwd 用于远程端授权挂载目录；桌面命令忽略它。
+bridged_args!(FilePathArgs {
+    cwd: String,
+    rel: String,
+    #[serde(default)]
+    session_cwd: Option<String>
+});
+
+bridged_args!(FileSearchArgs {
+    cwd: String,
+    query: String,
+    #[serde(default)]
+    session_cwd: Option<String>
+});
+
 // 手机预览（app remote_preview.rs）：手机上点了对话里的本机链接。sessionId 用来认「这个端口
 // 是不是这个会话起的」。
 bridged_args!(PreviewOpenArgs {

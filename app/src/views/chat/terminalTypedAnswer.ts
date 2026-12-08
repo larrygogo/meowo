@@ -29,7 +29,8 @@ type Deps = {
   now: () => number;
 };
 
-const realDeps: Deps = {
+/** 真实依赖；调用方可只换 write（卡片作答传 useTerminalIo 的 writeKeys，统一写键入口）。 */
+export const typedAnswerDeps: Deps = {
   write: writeManagedTerminal,
   screen: managedTerminalScreen,
   sleep: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
@@ -54,7 +55,7 @@ export async function typeAnswerIntoTerminal(
   sessionId: number,
   flow: TypedAnswer,
   text: string,
-  deps: Deps = realDeps,
+  deps: Deps = typedAnswerDeps,
 ): Promise<TypedAnswerOutcome> {
   const body = typedAnswerText(text);
   // 空正文不该走到这里（卡片在理由为空时不让提交）；真来了也不按任何键。

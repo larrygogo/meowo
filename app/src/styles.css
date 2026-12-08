@@ -3826,17 +3826,17 @@ select.ns-input {
    分支胶囊不参与收缩，只给分支名按标题行宽度封顶（自带省略号）：曾让胶囊整体先收缩，
    长标题时它被压到 0 宽，改动数溢出盖在 PR 编号上，显示成「+4#38」（实拍）。 */
 /* 9em → 12em：9em 连图标与 ⋯ 只读得出 3～4 个字（实拍 150% 缩放的 620 窗「重构登…」），认不出是哪个会话。
-   12em 约 7 个汉字；不够时功能按钮进 ⋯ 菜单让位（titleOverflow.planTitleBar 读这个值）。 */
+   12em 约 7 个汉字；不够时功能按钮进 ⋯ 菜单让位（features/toolbarSlot 的 planSlot 读这个值）。 */
 .chat-title-menu { flex: 1 1 auto; min-width: 12em; }
 /* 可收起项的外壳（ChatTitleBar 的 OverflowSlot）：平时就是一个不伸缩的 flex 项。收起时不卸载，
    改为绝对定位退出排版流、不可见不可点，自然宽度照样量得到，收起逻辑不必「先显示再量」
-   （titleOverflow.fitTitleBar；验收 #24 实测门限写死时 1440 宽 150% 缩放按钮出界）。 */
+   （features/toolbarSlot 的 fitSlot；验收 #24 实测门限写死时 1440 宽 150% 缩放按钮出界）。 */
 .chat-bar-slot { flex: none; display: flex; align-items: center; }
 .chat-bar-slot[aria-hidden="true"] { position: absolute; top: 0; left: 0; visibility: hidden; pointer-events: none; }
 .chat-bar .tb-git { flex-shrink: 0; }
 .chat-bar .tb-git-branch { max-width: 14cqi; }
 /* 标题显示不全时，先收纯信息，再收功能，标题最后才省略。收哪几档由 ChatTitleBar 按实测宽度算好
-   写在栏上的 data-compact 里（titleOverflow.planTitleBar），顺序：PR 状态字与领先/落后数 → 分支名
+   写在栏上的 data-compact 里（features/toolbarSlot 的 planSlot），顺序：PR 状态字与领先/落后数 → 分支名
    → 项目名 → 「结束会话」只留图标。原来是 @container chat-bar 的 900 / 760 / 400 三个固定门限，
    不看栏上摆了什么也不乘界面缩放：实拍 1280 宽开面板带 PR 时标题栏 792px 一样没收，标题 69px 而
    分支名 94px；150% 缩放的 620 窗标题只剩 3 个字而「结束会话」四个字占 71px。
@@ -6795,6 +6795,8 @@ button.chat-user-file:hover { background: var(--fill-hover); }
    在桌面上是悬停才显示的空行，不收这段，栏和问题之间会空出一大截（2026-12-04 打样实拍）。 */
 /* 底线画在栏头下：展开后整个回合（含回答）排在栏里，线挂在容器上会跑到回答下面。 */
 .turn-fold.is-reply { margin: calc(var(--chat-turn-gap) / -2 - var(--sp-12)) 0 var(--chat-block-gap); }
+/* 「新消息」分隔线紧挨着收起的回复折叠头时不再上提：上提会让折叠头盖住分隔线，两行挤在一起。 */
+.chat-new-rows + .turn-fold.is-reply { margin-top: 0; }
 .turn-fold.is-reply > .turn-fold-head { border-bottom: var(--hairline) solid var(--cc-border); width: 100%; min-height: calc(32px * var(--cc-ui)); padding: var(--sp-4) 0; border-radius: 0; color: var(--cc-text-faint); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .turn-fold.is-reply > .turn-fold-head:hover { background: transparent; color: var(--cc-text-dim); }
 .turn-fold.is-reply > .turn-fold-head > .chat-tool-chevron { margin-left: auto; }

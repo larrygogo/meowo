@@ -609,9 +609,9 @@ mod tests {
     /// 「插件声明了规则，引擎立刻认得」——加 agent 只动 `plugins/` 的正向验证。
     ///
     /// 反向约束（引擎源码里不得出现 agent 身份）归 lib.rs 的
-    /// `host_code_does_not_branch_on_agent_identity` 统一管：它的清单已含 detect.rs，
-    /// 且按测试模块**区间**跳过而非首个标记截断。这里曾经自己写过一份 `split("mod tests")`
-    /// 的截断版——正是那种写法在 terminal.rs 上漏掉了 69% 的文件，不再保留第二份。
+    /// `host_code_does_not_branch_on_agent_identity` 统一管：它顺着模块树扫全部宿主源文件，按语法树
+    /// 剔除测试条目。这里曾经自己写过一份 `split("mod tests")` 的截断版——正是那种写法在 terminal.rs
+    /// 上漏掉了 69% 的文件，不再保留第二份。
     #[test]
     fn declared_rules_take_effect_without_touching_the_engine() {
         let declared: Vec<&str> = meowo_agent::all()

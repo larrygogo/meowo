@@ -28,6 +28,15 @@ pub const NEWLINE_CSI_U: &str = "\x1b[13;2u";
 /// 裸 LF（Ctrl+J）：crossterm / opentui 系把它当换行、不提交。
 pub const NEWLINE_LF: &str = "\n";
 
+/// 最新版本的权威来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LatestVersionSource {
+    /// npm registry：`https://registry.npmjs.org/<pkg>/latest` 的 JSON `.version`。
+    Npm(&'static str),
+    /// 纯文本版本号 URL：发布物不走 npm，或 npm 滞后。
+    PlainText(&'static str),
+}
+
 /// 一家 agent 的启动声明。字段对照 Orca 的 `TuiAgentConfig`，只收 Meowo 真正读到的那些。
 #[derive(Debug, Clone, Copy)]
 pub struct TuiAgentConfig {
@@ -44,6 +53,11 @@ pub struct TuiAgentConfig {
     pub process_names: &'static [&'static str],
     /// 恢复会话的子命令，其后接 session id。空 = 不支持恢复。
     pub resume_args: &'static [&'static str],
+    /// 找不到会话文件时换用的参数，其后接**同一个** session id，按这个 id 新开会话。空 = 不支持：
+    /// 没有会话文件就没法在终端接着。只有能由调用方预先指定会话 id 的 CLI 才能声明。
+    pub fresh_session_args: &'static [&'static str],
+    /// 查最新版本的权威来源（设置 › Agent 的更新提示）。None = 不参与更新检查。
+    pub latest_version: Option<LatestVersionSource>,
     /// Shift/Ctrl+Enter 在输入框里「换行」要注入的序列。None = 不注入。
     pub newline_input: Option<&'static str>,
     /// 中断当前回合的按键。
@@ -76,6 +90,8 @@ impl TuiAgentConfig {
             launch_args: &[],
             process_names: &[],
             resume_args: &[],
+            fresh_session_args: &[],
+            latest_version: None,
             newline_input: Some(NEWLINE_ESC_CR),
             interrupt_input: Some("\x1b"),
             interrupt_presses: 1,
@@ -95,6 +111,15 @@ impl TuiAgentConfig {
 pub const CLAUDE: TuiAgentConfig = TuiAgentConfig {
     process_names: &["claude", "claude.exe"],
     resume_args: &["--resume"],
+    // Why: 没发过消息就结束的会话 CLI 从没写过 transcript，`--resume <id>` 必败；`--session-id` 只收
+    // 调用方给的 UUID，用同一个 id 新开，左侧仍是同一行（对话界面本来就用它预定会话 id，见 acp/claude.rs）。
+    // 反过来 `--session-id` 撞上已有文件也会失败，所以只在找不到文件时换。
+    fresh_session_args: &["--session-id"],
+    // Why: 安装通道是 downloads.claude.ai 直下二进制（plugins/claude 的 direct_install），latest 也取同一
+    // 渠道的纯文本版本号——若走 npm registry，npm 发布滞后时更新提示就跟着滞后。
+    latest_version: Some(LatestVersionSource::PlainText(
+        "https://downloads.claude.ai/claude-code-releases/latest",
+    )),
     // Why: ESC+CR（meta+return）= composer 插入换行，ink 官方识别；WT 的 /terminal-setup 给 Shift+Enter
     // 配置的正是这条序列，xterm 默认的 Alt+Enter 有效亦同理（实拍确认）。
     newline_input: Some(NEWLINE_ESC_CR),
@@ -116,6 +141,7 @@ pub const CODEX: TuiAgentConfig = TuiAgentConfig {
     // codex(.exe) 即可。不收 node.exe（过宽，会把任意 node 进程误判为 agent）。
     process_names: &["codex", "codex.exe"],
     resume_args: &["resume"],
+    latest_version: Some(LatestVersionSource::Npm("@openai/codex")),
     // Why: 0.167.2 起 Ctrl+J 不再换行（tests/probe_tui_script.rs，2026-11-14）；Alt+Enter 与 CSI-u
     // Shift+Enter 都换行，取 Alt+Enter（0.162.1 上同样可用）。回合中途发也不会被拆成 Esc 中断
     // （0.167.2 实拍：输入框两行、回合照常、无 interrupted）。序列一次写入，不拆开发。
@@ -132,6 +158,8 @@ pub const KIMI: TuiAgentConfig = TuiAgentConfig {
     // 安装目录里也只有 kimi.exe（2026-11-30）。
     process_names: &["kimi", "kimi.exe"],
     resume_args: &["-r"],
+    // Why: 发布物不走 npm，官方给纯文本版本号地址。
+    latest_version: Some(LatestVersionSource::PlainText("https://code.kimi.com/kimi-code/latest")),
     // Why: Ctrl+J（裸 LF）在输入框里换行、不提交（tests/probe_tui_script.rs，2.2.0，2026-10-16）。
     newline_input: Some(NEWLINE_LF),
     // Why: Kimi Code 0.23 会把当前任务标题写进终端标签。仍保留 reporter token：较早版本不写标题，新版
@@ -147,6 +175,7 @@ pub const KIMI: TuiAgentConfig = TuiAgentConfig {
 pub const OPENCODE: TuiAgentConfig = TuiAgentConfig {
     process_names: &["opencode", "opencode.exe"],
     resume_args: &["--session"],
+    latest_version: Some(LatestVersionSource::Npm("opencode-ai")),
     // Why: 默认 keybind `input_newline` 含 ctrl+j：裸 LF 在输入框里插入换行、不提交（实测 1.19.2）。
     // 不用 ESC+CR——ESC 前缀若被单独解析成 Esc，运行中就是半个中断。
     newline_input: Some(NEWLINE_LF),
@@ -161,6 +190,8 @@ pub const ANTIGRAVITY: TuiAgentConfig = TuiAgentConfig {
     process_names: &["agy", "agy.exe"],
     // Why: `agy --conversation <id>`（-r / --resume 是 1.5.16 起的别名，changelog）。
     resume_args: &["--conversation"],
+    // Why: latest_version 不声明。agy 自己在后台升级（2026-11-26 本机实测 1.5.17 → 1.5.18 发生在两次
+    // 启动之间），也没有公开的纯文本版本号地址，Meowo 再提示一遍只会和它的自动更新打架。
     // Why: Ctrl+J（裸 LF）插入换行（research-screen.md §7 实测）。Alt+Enter 也行，但 ESC CR 一旦被拆开
     // 写入就成了「Esc 中断 + 回车提交」；`\` + 回车的兜底同批写入会被当成提交，不用。
     newline_input: Some(NEWLINE_LF),
@@ -774,5 +805,19 @@ mod tests {
             assert_eq!(p.launch_stem(), p.config.detect_cmd);
             assert!(p.resume_args().is_empty(), "{} 基础档没有恢复", p.config.id);
         }
+    }
+
+    /// 宿主按位置把恢复参数原地换成新开参数（terminal.rs `replace_resume_args`），长度不等就换不上、
+    /// 静默照旧 resume 然后失败；没有恢复参数时也无从替换。
+    #[test]
+    fn fresh_session_args_swap_in_place_of_resume_args() {
+        for row in all_rows() {
+            if row.fresh_session_args.is_empty() {
+                continue;
+            }
+            assert!(!row.resume_args.is_empty(), "{} 声明了新开参数却不能恢复", row.id);
+            assert_eq!(row.fresh_session_args.len(), row.resume_args.len(), "{} 新开参数要和恢复参数等长", row.id);
+        }
+        assert_eq!(CLAUDE.fresh_session_args, ["--session-id"]);
     }
 }

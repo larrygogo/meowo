@@ -8,10 +8,13 @@ import { hasEscLayers } from "../../escLayers";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
 import { imeComposing } from "../../ime";
-import { icArrowUp, icCollapse, icExpand, icStop } from "../../icons/glyphs.chat";
+import { icCollapse, icExpand } from "../../icons/glyphs.chat";
 import { icPencil } from "../../icons/glyphs";
-import { remoteUi } from "../../remoteMode";
-import { AddMenu } from "../chat/AddMenu";
+import { ComposeActions } from "../../features/composer/ComposeActions";
+import { addMenuComposeItem } from "../../features/composer/composeBarItems";
+import { addCommandEntry, addFilesEntry, addMentionEntry } from "../../features/composer/addMenuEntries";
+import { chatSendButtonsComposeItem } from "../../features/send/composeBarItems";
+import type { ToolbarItem } from "../../features/toolbarSlot/types";
 import { BottomSheet } from "../chat/BottomSheet";
 import { AttachmentTiles } from "../chat/AttachmentTiles";
 import { chatSlashMatches, type ChatSlashRow } from "../chat/chatSlashCommands";
@@ -56,15 +59,15 @@ type Props = {
   /** 空输入框里按 Esc：审批卡在等就归它（两段式拒绝），返回 true 表示已处理。 */
   onEscEmpty: () => boolean;
   onTyping: () => void;
-  /** 底栏（模式、上下文、模型）。 */
-  footer: ReactNode;
+  /** 底栏中间几项（模式、上下文、模型）的贡献，由页面给；＋ 与发送钮由输入框自己贡献。 */
+  barItems: readonly ToolbarItem[];
   /** 输入框上方（门卡、排着的切换、提示）。 */
   above?: ReactNode;
   /** 输入框下方（错误条）。 */
   below?: ReactNode;
 };
 
-export function ChatComposer({ draft, slash, cwd, mention, history, placeholder, disabled, sending, canInterrupt, interrupting, sendBlocked, phone, onSubmit, onInterrupt, onInterruptSubmit, onEscEmpty, onTyping, footer, above, below }: Props) {
+export function ChatComposer({ draft, slash, cwd, mention, history, placeholder, disabled, sending, canInterrupt, interrupting, sendBlocked, phone, onSubmit, onInterrupt, onInterruptSubmit, onEscEmpty, onTyping, barItems, above, below }: Props) {
   const t = useT();
   const { prompt, setPrompt, attachments, inputRef } = draft;
   const { atQuery, setAtQuery, atFiles, setAtFiles, atActive, setAtIndex, pickAtFile } =
@@ -339,48 +342,23 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
           }
         }}
       />
-      <div className="chat-compose-actions">
-        <AddMenu
-          phone={phone}
-          disabled={disabled}
-          onFiles={draft.chooseFiles}
-          onCommand={(slash?.length ?? 0) > 0 ? () => insert("/", true) : undefined}
-          commandBlocked={prompt.trim().length > 0}
-          onMention={mention ? () => insert("@") : undefined}
-        />
-        {footer}
-        {/* 触屏有草稿时主圆钮是发送，回合还在跑的话停止另给一颗（否则得先清空输入框才能叫停）。 */}
-        {remoteUi() && canInterrupt && hasDraft && (
-          <button
-            type="button"
-            className="chat-send-button is-stop chat-stop-secondary"
-            aria-label={interrupting ? t.chat.interrupting : t.chat.interruptNow}
-            aria-disabled={interrupting || undefined}
-            onClick={() => { if (!interrupting) onInterrupt(); }}
-          >
-            {interrupting ? <span className="chat-model-spinner" aria-hidden="true" /> : <Icon glyph={icStop} size={16} />}
-          </button>
-        )}
-        <button
-          type="button"
-          className={"chat-send-button" + (stopMode ? " is-stop" : "")}
-          aria-label={stopMode ? (interrupting ? t.chat.interrupting : t.chat.interruptNow) : sending ? t.chat.sending : t.chat.send}
-          data-tip={!stopMode && sendBlocked ? sendBlocked : remoteUi() ? undefined : stopMode ? t.chat.interruptNowTip : undefined}
-          onClick={() => {
-            if (stopMode) {
-              if (interrupting) return;
-              if (!remoteUi()) inputRef.current?.focus();
-              onInterrupt();
-            } else if (!sending) onSubmit();
-          }}
-          aria-disabled={(stopMode ? interrupting : sending || !!sendBlocked) || undefined}
-          disabled={disabled || (!stopMode && !sending && !hasDraft)}
-        >
-          {stopMode
-            ? interrupting ? <span className="chat-model-spinner" aria-hidden="true" /> : <Icon glyph={icStop} size={16} />
-            : sending ? <span className="chat-model-spinner" aria-hidden="true" /> : <Icon glyph={icArrowUp} size={16} />}
-        </button>
-      </div>
+      {/* 底栏是插槽实例（D9/D10，与终端会话同一个 ComposeActions）：＋ 与发送钮由输入框贡献，
+          中间的模式、上下文、模型由页面贡献（barItems）。 */}
+      <ComposeActions
+        items={[
+          addMenuComposeItem({
+            phone,
+            disabled,
+            entries: [
+              addFilesEntry(t, draft.chooseFiles),
+              addCommandEntry(t, { available: (slash?.length ?? 0) > 0, blocked: prompt.trim().length > 0, run: () => insert("/", true) }),
+              addMentionEntry(t, { available: !!mention, run: () => insert("@") }),
+            ],
+          }),
+          ...barItems,
+          chatSendButtonsComposeItem({ disabled, sending, canInterrupt, interrupting, hasDraft, stopMode, sendBlocked, inputRef, onSubmit, onInterrupt, t }),
+        ]}
+      />
       {below}
     </footer>
   );

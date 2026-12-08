@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.resolve(null)) }));
-import { ChatTitleBar } from "./ChatTitleBar";
+import { TestTitleBar as ChatTitleBar } from "../../features/titleBar/testing";
 
 afterEach(cleanup);
 
