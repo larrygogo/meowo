@@ -12,6 +12,7 @@
 //! 3. 其余全是能力槽，**按取证到的程度逐个补**——不声明就整块降级，不会崩：
 //!    - `resume_args`：能恢复会话
 //!    - `telemetry`：解析 transcript（对话正文、模型、上下文占用）
+//!    - `session_artifact_root`：当前会话的专属产物目录（手机端展示其中截图）
 //!    - `screen_rules`：屏幕状态检测（见 [`crate::screen`]）
 //!    - `attention_patterns`：可操作提示的识别（见 [`crate::chat_ui::AttentionPattern`]）
 //!    - `permission_hook_decides`：hook 的审批决策会被该 agent 采纳

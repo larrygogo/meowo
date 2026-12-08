@@ -10,7 +10,7 @@
 // research/contract.md「2026-11-21 做空第一轮后的修订」）。本地路径不受影响，照常自动显示。
 import { createContext, useCallback, useContext, useSyncExternalStore } from "react";
 
-/// 当前会话的 id：网络图片的放行按会话分开记；手机页解析本地路径时也要带上它（后端只在该会话的工作目录内解析）。
+/// 当前会话的 id：网络图片的放行按会话分开记；手机页解析本地路径时也要带上它（后端据此限定会话与 Agent 产物目录）。
 /// 不在任何会话里的地方（更新说明窗）是 null，这些地方共用一份放行名单。
 export const ChatSessionContext = createContext<number | null>(null);
 

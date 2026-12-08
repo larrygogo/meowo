@@ -7134,7 +7134,8 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .lead-stale-list { margin: var(--sp-4) 0 0; padding-left: var(--sp-16); }
 .lead-stale-list li { margin: var(--sp-2) 0; overflow-wrap: anywhere; }
 .lead-stale-id { font-variant-numeric: tabular-nums; color: var(--cc-text-dim); }
-.lead-stale-rev { margin-left: var(--sp-6); color: var(--cc-text-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 证据版本单独一行、可换行：agent 写的 revision 不一定是短 commit 号，可能是一整句说明（手机上 nowrap 曾撑出卡片）。 */
+.lead-stale-rev { display: block; color: var(--cc-text-faint); font-variant-numeric: tabular-nums; }
 /* 摘要不再自己限高：卡片正文（.chat-approval-copy）已限高内滚，里面再收一层要点两次（2026-12-05 用户）。 */
 .lead-gate-summary { font-size: var(--text-sm); }
 /* 审批卡的标题圆点挂在 .chat-approval-copy strong 上；摘要是 markdown，加粗不该带圆点（实拍）。 */

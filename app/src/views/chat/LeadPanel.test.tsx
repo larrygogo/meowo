@@ -137,6 +137,21 @@ describe("Lead 入口", () => {
     expect(screen.getByRole("button", { name: "驳回" })).toBeTruthy();
   });
 
+  it("手机打开 Lead 用占满可视区的底部面板，正文有独立滚动区，不再挤在输入框上方", async () => {
+    (globalThis as Record<string, unknown>).__MEOWO_REMOTE__ = true;
+    try {
+      snapshot.mockResolvedValue(task({ gate: null }));
+      render(<DockWork sessionId={1} cwd="C:/repo" ccSessionId="cc-1" items={[]} history={history} loading={false} />);
+      fireEvent.click(await screen.findByRole("button", { name: /Lead/ }));
+      const dialog = screen.getByRole("dialog", { name: "SPEC" });
+      expect(dialog.closest(".chat-sheet")?.classList.contains("lead-sheet")).toBe(true);
+      expect(dialog.querySelector(".panel-lead")).not.toBeNull();
+      expect(dialog.querySelector(".dock-work-body")).not.toBeNull();
+    } finally {
+      delete (globalThis as Record<string, unknown>).__MEOWO_REMOTE__;
+    }
+  });
+
   it("有任务时入口显示验收进度，点开面板显示阶段与逐条验收", async () => {
     snapshot.mockResolvedValue(task());
     render(<DockWork sessionId={1} cwd="C:/repo" ccSessionId="cc-1" items={[]} history={history} loading={false} />);

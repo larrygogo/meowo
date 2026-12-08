@@ -124,6 +124,17 @@ static VARIANTS: [Variant; 1] = [Variant {
 
 pub struct Antigravity;
 
+/// 截图等会话产物在 `brain/<会话 id>`（用户手机实拍 scratch/pr280-final 的 Markdown 图片）。
+/// id 只收 CLI 实际使用的 ASCII 标识字符，不能借分隔符或 `..` 把可读根拼到整个 brain。
+fn artifact_root(data_dir: &std::path::Path, session_id: &str) -> Option<std::path::PathBuf> {
+    if session_id.is_empty()
+        || !session_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return None;
+    }
+    Some(data_dir.join("brain").join(session_id))
+}
+
 /// 对话界面：`agy acp`，ACP 会话与终端共用 agy 的对话库，
 /// 恢复用 `--conversation`。
 /// - `AGY_CLI_DISABLE_AUTO_UPDATE`：防 Windows 上后台自更新抢焦点、中途换二进制（Orca 同款）。
@@ -178,6 +189,9 @@ impl AgentPlugin for Antigravity {
     }
     fn variants(&self) -> &'static [Variant] {
         &VARIANTS
+    }
+    fn session_artifact_root(&self, session_id: &str) -> Option<std::path::PathBuf> {
+        artifact_root(&self.resolve()?.data_dir, session_id)
     }
     fn lead(&self) -> Option<&'static dyn crate::lead_install::LeadCap> {
         Some(&lead::CAP)

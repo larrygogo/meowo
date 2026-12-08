@@ -213,7 +213,8 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "save_pasted_attachment",
     // 正文 Markdown 图片：本地路径复制进 ~/.meowo/images/local、网络图由桌面端下载进 web/，
     // 回的是图片目录里的路径，手机再经 /file 读。只收真图（按文件头判定）；本地路径只在
-    // sessionId 那个会话的目录或图片目录内解析，越界一律 forbidden（chat_images::resolve_bridged）。
+    // sessionId 那个会话的目录、后端推导的当前 Agent 会话产物目录或图片目录内解析，越界一律
+    // forbidden（chat_images::resolve_bridged）。
     "resolve_chat_image",
     // 尚未交给 CLI 的持久队列；领取是原子的，桌面与手机不能同时投递同一条。
     "prompt_queue_list",

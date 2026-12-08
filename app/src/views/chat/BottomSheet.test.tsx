@@ -56,6 +56,37 @@ describe("BottomSheet", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  /// Lead 面板：body 不滚（overflow: hidden），滚的是里面的 .dock-work-body。正文往下滚过时下拖是在回看上文，
+  /// 不能关面板；正文回到顶部后下拖照旧能关。
+  it("内层滚动区已往下滚时下拖不接管；内层也在顶部时下拖能关", async () => {
+    const onClose = vi.fn();
+    render(
+      <BottomSheet title="Lead" onClose={onClose}>
+        <div className="dock-work-body" data-testid="inner" style={{ overflowY: "auto" }}><p>正文</p></div>
+      </BottomSheet>,
+    );
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const drag = async (target: Element, from: number, to: number) => {
+      fireEvent.touchStart(target, { touches: [{ clientY: from }] });
+      for (let y = from + 10; y <= to; y += 15) {
+        fireEvent.touchMove(target, { touches: [{ clientY: y }] });
+        await pause(40);
+      }
+      fireEvent.touchEnd(target, { touches: [] });
+      await pause(250);
+    };
+    const panel = document.querySelector(".chat-sheet-panel") as HTMLElement;
+    const inner = screen.getByTestId("inner");
+    inner.scrollTop = 300;
+    await drag(screen.getByText("正文"), 100, 400);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(panel.style.transform).toBe("");
+
+    inner.scrollTop = 0;
+    await drag(screen.getByText("正文"), 100, 400);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("桌面原样渲染内容，手机包成底部面板", () => {
     const { rerender } = render(<SheetOnPhone phone={false} title="t" onClose={() => {}}><span>菜单</span></SheetOnPhone>);
     expect(document.querySelector(".chat-sheet")).toBeNull();

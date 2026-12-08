@@ -104,7 +104,7 @@ export function useInView<T extends Element>(): [(el: T | null) => void, boolean
 }
 
 /// 解析结果按「来源 + 会话目录 + 会话」缓存：虚拟列表与流式重建会反复挂载同一张图，不能每次都去复制、去下载。
-/// 会话也进键：手机桥按会话限定本地路径的范围，同一个相对路径在两个会话里结果可能不同。
+/// 会话也进键：手机桥按会话限定工作目录与 Agent 产物目录，同一个路径在两个会话里结果可能不同。
 /// 只缓存成功和确定的失败；调用本身抛错（桥断了、后端没这个命令）不缓存，下次挂载再试。
 const resolved = new Map<string, Promise<ResolveChatImageResult>>();
 const RESOLVE_CACHE_MAX = 400;
