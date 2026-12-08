@@ -1848,6 +1848,9 @@ body.remote-ui .lead-sheet .chat-sheet-panel {
   background: var(--cc-bg);
 }
 body.remote-ui .lead-sheet .chat-sheet-head { display: none; }
+/* 标题行藏了，把手下面紧挨着 Lead 自己的头部：把手若带负下边距（触控补到 44 时用来抵掉多出的高度），
+   会盖住 Lead 标题上沿，点那里就关面板。这里不让它往下叠。 */
+body.remote-ui .lead-sheet .chat-sheet-grab { margin-bottom: 0; }
 body.remote-ui .lead-sheet .chat-sheet-body { overflow: hidden; padding: 0; }
 body.remote-ui .lead-sheet .panel-lead,
 body.remote-ui .lead-sheet .panel-lead:has(.lead-gate-card) {
