@@ -127,6 +127,11 @@ React 18 + Vite + TypeScript，无全局状态库（刻意，见 refactor-roadma
 - **右侧面板**：`features/sidePanel/model.ts` 的 `SessionPanelModel` 是面板唯一的会话数据入口；
   `tabs.tsx` 的 `FilesTab` / `ChangesTab` 是桌面 `SidePanel` 与手机 `RemotePanel` 共用的页签内容，
   `usePanelEsc` 是共用的 Esc 收起。外壳只管页签栏、布局与宽度，新增页签内容写在 tabs 里，不在两端各写一份。
+- **对话窗外壳与主区域**：`features/chatShell` 负责左侧栏、窗口控件、手机列表/历史返回与栏宽分配；
+  `features/conversation/ConversationView` 只渲染现有 timeline/queue/send/requestCards 数据，
+  `features/terminalView/useSessionView` 管对话/终端切换；`features/composer/ComposerInput` 管 textarea、
+  按键与占位文案；`features/dialogs/ChatWindowDialogs` 集中五类窗口弹窗挂载。新功能不得在 ChatWindow
+  重新长出一套平行状态或渲染分支。
 
 ## 测试与 CI 守卫（架构的可执行形式）
 

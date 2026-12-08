@@ -174,11 +174,11 @@ describe("对话区 Ctrl+滚轮改文字大小", () => {
   });
 });
 
-// 两种对话页都要接上：终端会话的旧对话页（ChatWindow 里的 main.chat-scroll）和对话会话（ChatSessionPage）。
+// 两种对话页都要接上：终端会话的旧对话页（ConversationView 里的 main.chat-scroll）和对话会话（ChatSessionPage）。
 // 整页渲染依赖太多，这里按源码钉住「挂了组件、传的是滚动区那个 ref」。
 describe("两种对话页都接上了", () => {
   const views = join(dirname(fileURLToPath(import.meta.url)), "..");
-  it.each([["ChatWindow.tsx"], ["chatsession/ChatSessionPage.tsx"]])("%s", (file) => {
+  it.each([["../features/conversation/ConversationView.tsx"], ["chatsession/ChatSessionPage.tsx"]])("%s", (file) => {
     const src = readFileSync(join(views, file), "utf8");
     expect(src).toMatch(/<main className="chat-scroll" ref=\{scrollRef\}/);
     expect(src).toMatch(/<ChatTextZoom scrollRef=\{scrollRef\} active=\{/);
