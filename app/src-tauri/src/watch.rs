@@ -707,7 +707,7 @@ pub(crate) enum NotifyKind {
 /// 用户去倒杯水回来就只剩通知中心里一条无按钮条目）+「打开会话」按钮。与
 /// suppressed_by_viewing 的非对称同一论证：这两类是要人做决定的，做完之前入口不该消失。
 /// 纯函数，便于单测。仅 Windows 实现消费它（mac-notification-sys 不支持时长/按钮），
-/// 逻辑留在 cfg 外（与 terminal.rs resume_argv_for 同一纪律），非 Windows 平台豁免 dead_code。
+/// 逻辑留在 cfg 外（与 terminal/focus.rs resume_argv_for 同一纪律），非 Windows 平台豁免 dead_code。
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn decision_toast(kind: NotifyKind) -> bool {
     matches!(kind, NotifyKind::Pending | NotifyKind::Blocked)

@@ -1126,7 +1126,7 @@ pub(crate) fn session_endable(
 /// - `chat_hosted`：对话界面会话（acp::is_active）——ACP / stream-json / app-server 宿主
 ///   持有子进程、没有终端；新会话默认就走这里（settings.rs agent_default_ui=chat）。
 /// - `launched_by_meowo`：库里的「Meowo 拉起」标记——「打开会话落到外部终端」偏好下的恢复
-///   把进程直接起在外部终端（terminal.rs start_external_resume），重启后也要认得。
+///   把进程直接起在外部终端（terminal/restart.rs start_external_resume），重启后也要认得。
 ///
 /// dev 与安装版共用 `~/.meowo`：dev 看安装版托管的会话，托管表里没有，会判成外部、不再
 /// 重复提醒——这是想要的（安装版自己会提醒，两边都弹就是双份）。
