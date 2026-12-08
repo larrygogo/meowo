@@ -292,6 +292,76 @@ describeNative("面板浏览器：Agent 控制与人工接管", () => {
     await agent("browser_emulate", { device: "reset" });
   });
 
+  it("提示胶囊：浮在网页底部中间，网页被锁时仍能用真实鼠标点「我来接管」，接管后点「交还」，网页收起时跟着藏", async () => {
+    type Bar = { exists: boolean; visible: boolean; x: number; y: number; width: number; height: number };
+    const bar = () => invoke<Bar>("browser_pane_e2e_agent_bar", { id: paneId });
+    const paused = async () => (await invoke<{ id: number; agentPaused?: boolean }[]>("browser_pane_list", { owner: 1 })).find((p) => p.id === paneId)?.agentPaused ?? false;
+    const waitBar = async (want: boolean) => {
+      for (let i = 0; i < 40; i += 1) {
+        const now = await bar();
+        if (now.exists && now.visible === want) return now;
+        await browser.pause(100);
+      }
+      return bar();
+    };
+    // 胶囊按钮在最右：视图四周 12px 阴影留白，胶囊右内边距 6px，往按钮里再进 14px。
+    const buttonOf = (b: Bar): Point => ({ x: b.x + b.width - 12 - 6 - 14, y: b.y + b.height / 2 });
+    const capture = async (name: string, trace: string) => {
+      const out = process.env.AGENT_BAR_SHOTS;
+      const at = /origin=\((-?\d+), (-?\d+)\)/.exec(trace);
+      if (!out || !at) return;
+      const scale = await browser.execute(() => window.devicePixelRatio);
+      const [x, y, w, h] = [Number(at[1]), Number(at[2]), Math.round(900 * scale), Math.round(600 * scale)];
+      const { execFileSync } = await import("node:child_process");
+      execFileSync("powershell", ["-NoProfile", "-Command",
+        `Add-Type -AssemblyName System.Drawing; $b = New-Object System.Drawing.Bitmap ${w}, ${h}; $g = [System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(${x}, ${y}, 0, 0, $b.Size); $b.Save('${out}/${name}.png'); $g.Dispose(); $b.Dispose()`]);
+    };
+
+    await invoke("browser_pane_set_agent_paused", { id: paneId, paused: false });
+    await invoke("browser_agent_e2e", { sessionId: 1, tool: "browser_navigate", args: { url: origin } });
+    const snap = await invoke<{ text: string }>("browser_agent_e2e", { sessionId: 1, tool: "browser_snapshot", args: {} });
+    const hitRef = snap.text.split("\n").find((l) => l.includes('"Hit'))?.match(/^\[(e\d+)\]/)?.[1];
+    // 点一下让页内鼠标和「这一步」标签出来（截图取证用）；点击本身由前面的用例验证。
+    if (hitRef) await invoke("browser_agent_e2e", { sessionId: 1, tool: "browser_click", args: { ref: hitRef } });
+    let shown = await waitBar(true);
+    await browser.pause(400);
+    shown = await bar();
+    await capture("bar-active", await invoke<string>("browser_pane_e2e_native_click", { id: paneId, x: 880, y: 300 }).catch((e) => String(e)));
+    expect(shown.visible).toBe(true);
+    // 网页 900×600：胶囊水平居中，贴着底边。
+    expect(Math.abs(shown.x + shown.width / 2 - 450)).toBeLessThan(1.5);
+    expect(600 - (shown.y + shown.height)).toBeLessThan(10);
+    expect(shown.width).toBeLessThan(600);
+
+    // 网页此刻锁着人工输入（EnableWindow），点胶囊上的按钮照样生效。
+    const takeTrace = await nativeClick(buttonOf(shown));
+    for (let i = 0; i < 20 && !(await paused()); i += 1) await browser.pause(100);
+    expect([await paused(), takeTrace]).toEqual([true, takeTrace]);
+    expect(takeTrace).toContain("enabled=0");
+
+    // 接管后胶囊换成「交还」，宽度变了要重新量位置。
+    await browser.pause(500);
+    const pausedBar = await bar();
+    expect(pausedBar.visible).toBe(true);
+    const resumeTrace = await nativeClick(buttonOf(pausedBar));
+    await capture("bar-paused-after-click", resumeTrace);
+    for (let i = 0; i < 20 && (await paused()); i += 1) await browser.pause(100);
+    expect([await paused(), resumeTrace]).toEqual([false, resumeTrace]);
+
+    // 交还后 agent 没在操作：胶囊藏起。网页收起（切到别的页签）时也藏。
+    expect((await waitBar(false)).visible).toBe(false);
+    await invoke("browser_agent_e2e", { sessionId: 1, tool: "browser_snapshot", args: {} });
+    expect((await waitBar(true)).visible).toBe(true);
+    await invoke("browser_pane_set_bounds", { id: paneId, x: 40, y: 80, width: 900, height: 600, visible: false });
+    expect((await waitBar(false)).visible).toBe(false);
+    await invoke("browser_pane_set_bounds", { id: paneId, x: 40, y: 80, width: 900, height: 600, visible: true });
+    expect((await waitBar(true)).visible).toBe(true);
+    await invoke("browser_pane_set_agent_paused", { id: paneId, paused: true });
+    await browser.pause(600);
+    await capture("bar-paused", takeTrace);
+    await invoke("browser_pane_set_agent_paused", { id: paneId, paused: false });
+  });
+
   it("设备模拟：快照报视口，桌面/手机切换改尺寸与请求，跳转和拖面板后保持，缩放后人工点击落点正确，接管时拒绝，还原恢复", async () => {
     const agent = (tool: string, args: Record<string, unknown> = {}) =>
       invoke<{ text: string }>("browser_agent_e2e", { sessionId: 1, tool, args });

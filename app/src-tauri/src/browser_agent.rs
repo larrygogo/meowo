@@ -514,17 +514,80 @@ fn action_of(tool: &str, args: &Value) -> Option<AgentAction> {
     Some(AgentAction { kind, target })
 }
 
-/// 页面里亮起「agent 在操作」的光晕、鼠标标签写上名字。跳到新页面后这一层没了，所以读快照、
-/// 指元素前都带上它（幂等）。
+/// agent 眼下这一步的人话（页内鼠标标签用；前端提示胶囊用 i18n 里同一张表 browserAgentSteps，
+/// 两处要一起改）。`target` 为空时给不带目标的说法。
+fn step_text(lang: &str, kind: &str, target: Option<&str>) -> String {
+    let t = target.filter(|s| !s.is_empty());
+    let zh = lang == "zh";
+    match (kind, t, zh) {
+        ("navigate", Some(t), true) => format!("打开 {t}"),
+        ("navigate", None, true) => "打开网页".into(),
+        ("navigate", Some(t), false) => format!("Opening {t}"),
+        ("navigate", None, false) => "Opening a page".into(),
+        ("back", _, true) => "后退".into(),
+        ("back", _, false) => "Going back".into(),
+        ("forward", _, true) => "前进".into(),
+        ("forward", _, false) => "Going forward".into(),
+        ("reload", _, true) => "刷新页面".into(),
+        ("reload", _, false) => "Reloading".into(),
+        ("click", Some(t), true) => format!("点击「{t}」"),
+        ("click", None, true) => "点击".into(),
+        ("click", Some(t), false) => format!("Clicking “{t}”"),
+        ("click", None, false) => "Clicking".into(),
+        ("type", Some(t), true) => format!("在「{t}」里输入"),
+        ("type", None, true) => "输入文字".into(),
+        ("type", Some(t), false) => format!("Typing in “{t}”"),
+        ("type", None, false) => "Typing".into(),
+        ("select", Some(t), true) => format!("在「{t}」里选择"),
+        ("select", None, true) => "选择选项".into(),
+        ("select", Some(t), false) => format!("Choosing in “{t}”"),
+        ("select", None, false) => "Choosing an option".into(),
+        ("press", t, true) => format!("按 {}", t.unwrap_or("")),
+        ("press", t, false) => format!("Pressing {}", t.unwrap_or("")),
+        ("scroll", Some(t), true) => format!("滚动到「{t}」"),
+        ("scroll", None, true) => "滚动页面".into(),
+        ("scroll", Some(t), false) => format!("Scrolling to “{t}”"),
+        ("scroll", None, false) => "Scrolling".into(),
+        ("emulate", _, true) => "切换设备模拟".into(),
+        ("emulate", _, false) => "Switching device emulation".into(),
+        ("script", _, true) => "运行脚本".into(),
+        ("script", _, false) => "Running a script".into(),
+        ("wait", Some(t), true) => format!("等「{t}」出现"),
+        ("wait", None, true) => "等页面加载".into(),
+        ("wait", Some(t), false) => format!("Waiting for “{t}”"),
+        ("wait", None, false) => "Waiting for the page".into(),
+        (_, _, true) => "查看页面".into(),
+        (_, _, false) => "Reading the page".into(),
+    }
+}
+
+/// 页面里亮起「agent 在操作」的光晕，鼠标标签写眼下这一步（同 ego lite 鼠标旁的「Browsing the
+/// web」）；是谁在操作写在提示胶囊上。跳到新页面后这一层没了，所以读快照、指元素前都带上它
+/// （幂等）。要点元素的几步这时还不知道元素叫什么，另给一个带 `{}` 的模板，页面量到名字后填进去。
 fn presence(app: &tauri::AppHandle, id: u32) -> String {
-    let name = app
+    let action = app
         .state::<BrowserPanes>()
         .panes
         .lock()
         .ok()
-        .and_then(|map| map.get(&id).and_then(|info| info.agent_name.clone()))
-        .unwrap_or_else(|| "Agent".into());
-    format!("H.presence({}), ", js_str(&name))
+        .and_then(|map| map.get(&id).and_then(|info| info.agent_action.clone()));
+    let lang = crate::settings::ui_lang(&crate::settings::load_settings());
+    let (text, template) = match &action {
+        Some(a) => {
+            let pending =
+                a.target.is_none() && matches!(a.kind, "click" | "type" | "select" | "scroll");
+            (
+                step_text(lang, a.kind, a.target.as_deref()),
+                if pending {
+                    step_text(lang, a.kind, Some("{}"))
+                } else {
+                    String::new()
+                },
+            )
+        }
+        None => (step_text(lang, "read", None), String::new()),
+    };
+    format!("H.presence({}, {}), ", js_str(&text), js_str(&template))
 }
 
 fn set_action_target(app: &tauri::AppHandle, id: u32, target: String) {
@@ -1818,7 +1881,8 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
   const CURSOR_MOVE_MS = 420;
   const ACCENT = '#17b58a';
   let cursorRoot = null;
-  let agentName = 'Agent';
+  let agentLabel = '';
+  let agentTemplate = '';
   const cursor = () => {
     let host = document.getElementById(CURSOR_ID);
     if (host && cursorRoot) return { host, root: cursorRoot, fresh: false };
@@ -1828,27 +1892,40 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
     host.setAttribute('style', 'all: initial; position: fixed; inset: 0 auto auto 0; width: 0; height: 0; z-index: 2147483647; pointer-events: none;');
     cursorRoot = host.attachShadow({ mode: 'closed' });
     cursorRoot.innerHTML = '<style>'
-      + '.g{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity .3s;box-shadow:inset 0 0 0 2px ' + ACCENT + 'd9,inset 0 0 28px 4px ' + ACCENT + '59}'
+      + '.g{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity .3s;box-shadow:inset 0 0 0 1px ' + ACCENT + '40;'
+      // 四条边各一道渐变（同 ego lite 的边缘光）：大半径的内阴影在 Chromium 里会画出一圈圆角矩形的色带。
+      + 'background:linear-gradient(to right,' + ACCENT + '3d,transparent 96px),linear-gradient(to left,' + ACCENT + '3d,transparent 96px),'
+      + 'linear-gradient(to bottom,' + ACCENT + '33,transparent 72px),linear-gradient(to top,' + ACCENT + '3d,transparent 96px)}'
       + '.g.on{opacity:1;animation:b 2.4s ease-in-out infinite}'
       + '@keyframes b{50%{opacity:.78}}'
       + '.c{position:fixed;left:0;top:0;transform:translate(-100px,-100px);transition:transform ' + CURSOR_MOVE_MS + 'ms cubic-bezier(.22,.9,.3,1),opacity .25s;opacity:0;will-change:transform;}'
       + '.c.on{opacity:1}'
       + '.c svg{display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,.35))}'
-      + '.tag{position:absolute;left:16px;top:18px;padding:2px 7px;border-radius:6px;background:' + ACCENT + ';color:#fff;font:600 11px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.18)}'
+      + '.tag{position:absolute;left:18px;top:20px;display:flex;align-items:center;gap:6px;max-width:260px;padding:3px 9px 3px 8px;border-radius:8px;background:#fff;color:#1d1f24;font:500 12px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.16),0 0 0 1px rgba(0,0,0,.06)}'
+      + '.tag:before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:' + ACCENT + '}'
+      + '.tag span{overflow:hidden;text-overflow:ellipsis}'
+      + '.tag:empty,.tag.none{display:none}'
       + '.r{position:fixed;left:0;top:0;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:2px solid ' + ACCENT + ';opacity:.9;animation:r .5s ease-out forwards}'
       + '@keyframes r{from{transform:var(--at) scale(.3);opacity:.9}to{transform:var(--at) scale(1.6);opacity:0}}'
       + '@media (prefers-reduced-motion: reduce){.g.on{animation:none}.c{transition:opacity .25s}}'
-      + '</style><div class="g"></div><div class="c"><svg width="22" height="24" viewBox="0 0 22 24"><path d="M2 2l7.5 19 2.6-7.4L19.5 11z" fill="' + ACCENT + '" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="tag"></span></div>';
-    cursorRoot.querySelector('.tag').textContent = agentName;
+      + '</style><div class="g"></div><div class="c"><svg width="22" height="24" viewBox="0 0 22 24"><path d="M2 2l7.5 19 2.6-7.4L19.5 11z" fill="#1d1f24" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="tag"><span></span></span></div>';
+    setTag(cursorRoot, agentLabel);
     // 挂在 <html> 而不是 <body>：body 带 transform 时 fixed 会相对 body 定位、跟着页面滚走。
     document.documentElement.appendChild(host);
     return { host, root: cursorRoot, fresh: true };
   };
-  // agent 开始操作：亮起光晕，鼠标标签写上是谁在操作。
-  const presence = (name) => {
-    agentName = name || 'Agent';
+  // 鼠标标签：白底小签，前面一个强调色圆点，写眼下这一步。没有字就不显示。
+  function setTag(root, text) {
+    const tag = root.querySelector('.tag');
+    tag.querySelector('span').textContent = text;
+    tag.classList.toggle('none', !text);
+  }
+  // agent 开始操作：亮起光晕，鼠标标签写这一步；template 里的 {} 等 point 量到元素名再填。
+  const presence = (text, template) => {
+    agentLabel = text || '';
+    agentTemplate = template || '';
     const { root } = cursor();
-    root.querySelector('.tag').textContent = agentName;
+    setTag(root, agentLabel);
     root.querySelector('.g').classList.add('on');
     return 'on';
   };
@@ -1872,7 +1949,12 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
     const el = find(ref);
     const at = center(el);
     moveCursor(at.x, at.y, true);
-    return { x: at.x, y: at.y, label: clean(nameOf(el), 40) || roleOf(el) };
+    const label = clean(nameOf(el), 40) || roleOf(el);
+    if (agentTemplate) {
+      agentLabel = agentTemplate.split('{}').join(label);
+      setTag(cursor().root, agentLabel);
+    }
+    return { x: at.x, y: at.y, label };
   };
   const ripple = (x, y) => {
     const { root } = cursor();

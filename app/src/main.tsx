@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { App } from "./App";
 import { TooltipLayer } from "./Tooltip";
 import { lockdownInProduction, suppressNativeFind } from "./devtools-guard";
@@ -25,6 +26,11 @@ const Onboarding = React.lazy(() =>
 );
 const ChatWindow = React.lazy(() =>
   import("./views/ChatWindow").then((m) => ({ default: m.ChatWindow })),
+);
+// 面板浏览器上浮着的提示胶囊：对话窗里的一个子视图（label `bpbar-<页签 id>`），窗口 label 仍是
+// chat，所以要按视图 label 分流（见 browser_pane.rs 的 sync_agent_bar）。
+const AgentBarRoot = React.lazy(() =>
+  import("./views/chat/AgentBar").then((m) => ({ default: m.AgentBarRoot })),
 );
 const ConfirmWindow = React.lazy(() =>
   import("./views/ConfirmWindow").then((m) => ({ default: m.ConfirmWindow })),
@@ -65,6 +71,16 @@ const label = (() => {
   }
 })();
 
+const webviewLabel = (() => {
+  try {
+    return getCurrentWebview().label;
+  } catch {
+    return "";
+  }
+})();
+const agentBarId = webviewLabel.startsWith("bpbar-") ? Number(webviewLabel.slice(6)) : null;
+if (agentBarId !== null) document.documentElement.classList.add("agent-bar-host");
+
 // 套用外观设置（明暗/不透明度各窗都套；界面缩放下发贴纸窗与对话窗）。
 bootAppearance({ scale: label === "main" || label === "chat", panel: label === "main" });
 // 对话文字大小（对话区 Ctrl/⌘+滚轮调的值）：首帧前套上，打开对话不会先按 14 排一遍再跳。
@@ -84,7 +100,9 @@ void Promise.all([detectHostOs(), bootI18n(), bootWindowMaterial()]).then(() => 
         {/* 渲染崩溃时整窗换成「出错了 / 重新加载」，不白屏（ErrorBoundary.tsx）。 */}
         <WindowErrorBoundary>
           <React.Suspense fallback={null}>
-            {label === "updater" ? (
+            {agentBarId !== null ? (
+              <AgentBarRoot id={agentBarId} />
+            ) : label === "updater" ? (
               <Updater />
             ) : label === "onboarding" ? (
               <Onboarding />

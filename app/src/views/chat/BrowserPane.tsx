@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { answerBrowserPanePermission, browserPaneAction, emulateBrowserPane, type EmulateSpec, navigateBrowserPane, openLink, revealBrowserPaneDownload, setBrowserPaneAgentPaused, setBrowserPaneBounds, type BrowserDownload, type BrowserPaneInfo } from "../../api";
+import { answerBrowserPanePermission, browserPaneAction, emulateBrowserPane, type EmulateSpec, navigateBrowserPane, openLink, revealBrowserPaneDownload, setBrowserPaneBounds, type BrowserDownload, type BrowserPaneInfo } from "../../api";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { PathMenu, type PathMenuItem } from "./pathMenu";
 import { Icon } from "../../icons/Icon";
-import { icDownload, icHand, icMore, icRefresh } from "../../icons/glyphs";
+import { icDownload, icMore, icRefresh } from "../../icons/glyphs";
 import { icArrowLeft, icArrowRight, icBan, icExternal } from "../../icons/glyphs.scm";
 import { icShield } from "../../icons/glyphs.chat";
 import { isWindows } from "../../platform";
@@ -100,21 +100,6 @@ function CustomEmuDialog({ initial, onClose, onApply }: { initial?: CustomEmu; o
   );
 }
 
-/// 接管了多久（m:ss），每秒走一次；没在接管时不起定时器。
-function usePausedFor(paused: boolean): string {
-  const [since, setSince] = useState<number | null>(null);
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!paused) { setSince(null); return; }
-    const start = Date.now();
-    setSince(start);
-    setNow(start);
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [paused]);
-  const seconds = since === null ? 0 : Math.max(0, Math.floor((now - since) / 1000));
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
 
 /**
  * 面板「浏览器」页签：地址栏 + 一块占位区域。真正的网页是后端在 chat 窗口里叠的原生
@@ -135,9 +120,6 @@ export function BrowserPane({ info, visible, suggestions }: {
   const inputLocked = info.agentActive && !info.agentPaused;
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const pausedFor = usePausedFor(!!info.agentPaused);
-  const stepOf = info.agentAction && t.chat.browserAgentSteps[info.agentAction.kind];
-  const agentStep = stepOf ? stepOf(info.agentAction?.target ?? "") : null;
   const showNative = visible && !blank;
 
   // 位置同步：面板拖宽、最大化、窗口缩放、DOM 里冒出菜单/弹窗，都重新量一次。
@@ -381,28 +363,8 @@ export function BrowserPane({ info, visible, suggestions }: {
         />
       )}
       {error && <div className="browser-pane-error" role="alert">{error}</div>}
-      {/* agent 操作时的提示与接管（同 Kimi Code「Agent 正在控制此标签页 / 我来接管 / 已接管时长」）。
-          提示条用中性底，写清是谁、在做哪一步（同 ChatGPT Atlas 的操作字幕）；「这块归 Agent」由网页里那圈
-          呼吸的光晕和带名字的鼠标表达（后端注入页面，见 browser_agent.rs 的 presence）。原先网页四周留 3px
-          画绿框，Agent 一开一停网页就窄 6px、整页重排，改由页面自己画光晕后网页尺寸不再变。
-          Windows 上人工输入被锁，悬停提示条说明「你的点击和输入暂不生效」。接管后显示已接管多久。 */}
-      {(info.agentActive || info.agentPaused) && (
-        <div className={"browser-pane-agent" + (info.agentPaused ? " is-paused" : "")} role="status"
-          data-tip={inputLocked && isWindows() ? t.chat.browserAgentActiveDetail : undefined} data-tip-placement="bottom">
-          {info.agentPaused
-            ? <span className="browser-pane-agent-you" aria-hidden="true"><Icon glyph={icHand} size={14} /></span>
-            : <span className="browser-pane-agent-dot" aria-hidden="true" />}
-          <span className="browser-pane-agent-text">
-            <strong>{info.agentPaused ? t.chat.browserAgentPaused : info.agentName ? t.chat.browserAgentActiveNamed(info.agentName) : t.chat.browserAgentActive}</strong>
-            {info.agentPaused
-              ? <span>{t.chat.browserAgentPausedDetail(info.agentName || "Agent")} · {pausedFor}</span>
-              : agentStep ? <span>{agentStep}</span> : inputLocked && isWindows() && <span>{t.chat.browserAgentActiveDetail}</span>}
-          </span>
-          <button type="button" className={info.agentPaused ? "is-resume" : undefined} onClick={() => void setBrowserPaneAgentPaused(info.id, !info.agentPaused).catch(() => {})}>
-            {info.agentPaused ? t.chat.browserAgentResume(info.agentName || "Agent") : t.chat.browserAgentTakeOver}
-          </button>
-        </div>
-      )}
+      {/* agent 操作时的提示与接管不在这里画：网页上方的整条提示条换成了浮在网页底部中间的胶囊
+          （照 ego lite），是后端叠在网页上的单独小视图，见 AgentBar.tsx。 */}
       <div ref={hostRef} className="browser-pane-view">
         {blank && (
           <div className="browser-pane-start">

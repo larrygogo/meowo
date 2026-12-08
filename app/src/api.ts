@@ -856,6 +856,14 @@ export function browserPaneAction(id: number, action: "back" | "forward" | "relo
 export function setBrowserPaneAgentPaused(id: number, paused: boolean): Promise<void> {
   return invoke("browser_pane_set_agent_paused", { id, paused });
 }
+/** 浮在网页上的提示胶囊（views/chat/AgentBar.tsx）启动时取一次页签状态。 */
+export function agentBarState(id: number): Promise<BrowserPaneInfo> {
+  return invoke("browser_pane_agent_bar_state", { id });
+}
+/** 提示胶囊量到自己的大小（含阴影留白），后端按它摆在网页底部中间。 */
+export function fitAgentBar(id: number, width: number, height: number): Promise<void> {
+  return invoke("browser_pane_agent_bar_fit", { id, width, height });
+}
 export function closeBrowserPane(id: number): Promise<void> {
   return invoke("browser_pane_close", { id });
 }

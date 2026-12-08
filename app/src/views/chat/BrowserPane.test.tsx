@@ -63,35 +63,17 @@ describe("面板浏览器", () => {
     expect(invoke).toHaveBeenCalledWith("browser_pane_navigate", { id: 5, url: "github.com" });
   });
 
-  it("agent 操作时显示提示，可以接管；接管后可以交还", () => {
+  it("agent 操作时锁住地址栏和导航，接管后解开；提示与接管不在面板 DOM 里（是浮在网页上的胶囊）", () => {
     const { rerender } = render(<BrowserPane info={pane({ agentActive: true })} visible suggestions={[]} />);
-    expect(screen.getByRole("status").textContent).toContain("Agent 正在控制此页面");
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("button", { name: "我来接管" })).toBeNull();
     // 网页四周不再留边框（原生网页尺寸不随 Agent 开停变化），「归 Agent」由页面里的光晕表达。
     expect(document.querySelector(".browser-pane-view")?.classList.contains("is-agent")).toBe(false);
     expect(screen.getByRole("textbox", { name: "搜索或输入网址" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "后退" }).hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("button", { name: "我来接管" }).hasAttribute("disabled")).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "我来接管" }));
-    expect(invoke).toHaveBeenCalledWith("browser_pane_set_agent_paused", { id: 5, paused: true });
     rerender(<BrowserPane info={pane({ agentPaused: true })} visible suggestions={[]} />);
     expect(screen.getByRole("textbox", { name: "搜索或输入网址" }).hasAttribute("disabled")).toBe(false);
     expect(screen.getByRole("button", { name: "后退" }).hasAttribute("disabled")).toBe(false);
-    // 接管后：提示条写「你在操作」、谁暂停了、接管多久；交还按钮是主按钮，带上 Agent 的名字。
-    expect(screen.getByRole("status").textContent).toContain("你在操作Agent 已暂停 · 0:00");
-    rerender(<BrowserPane info={pane({ agentPaused: true, agentName: "Claude" })} visible suggestions={[]} />);
-    expect(screen.getByRole("status").textContent).toContain("Claude 已暂停");
-    expect(screen.getByRole("button", { name: "交还 Claude" }).classList.contains("is-resume")).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "交还 Claude" }));
-    expect(invoke).toHaveBeenCalledWith("browser_pane_set_agent_paused", { id: 5, paused: false });
-    rerender(<BrowserPane info={pane()} visible suggestions={[]} />);
-    expect(screen.queryByRole("status")).toBeNull();
-  });
-
-  it("提示条写出是哪个 agent、在做哪一步", () => {
-    render(<BrowserPane info={pane({ agentActive: true, agentName: "Kimi", agentAction: { kind: "click", target: "登录" } })} visible suggestions={[]} />);
-    const status = screen.getByRole("status").textContent ?? "";
-    expect(status).toContain("Kimi 正在操作此页面");
-    expect(status).toContain("点击「登录」");
   });
 
   it("agent 控制时网页权限仍由用户答复，不随人工导航一起锁住", () => {

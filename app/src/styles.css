@@ -5522,27 +5522,26 @@ button.chat-choice-pick:hover .chat-choice-text { background: var(--fill-hover);
 .browser-emu-size .ns-field { flex: 1 1 0; min-width: 0; }
 .browser-emu-times { padding-bottom: var(--sp-8); color: var(--cc-text-faint); }
 .browser-pane-error { flex: none; padding: var(--sp-6) var(--sp-10); color: var(--cc-fail-text); font-size: var(--text-xs); }
-/* agent 操作提示条：在工具栏下方，网页之上（不压在原生视图上，原生视图在它下面开始）。 */
-/* 控制中：浅绿底，和下方网页四周的绿框连成一块（框见 .browser-pane-view.is-agent），绿色也是网页里
-   Agent 鼠标的颜色。原先是一条灰底小字，和「出了什么提示」的其他横条长得一样，用户说不好看、
-   不如 Kimi（2026-11-18 截图）。接管后退回中性灰底，显示已接管多久。 */
-/* Agent 控制中的提示条：和权限、下载提示同一套中性底与按钮，只靠呼吸的绿点和「谁 · 在做哪一步」
-   说明状态；绿色留给网页里的光晕和 Agent 鼠标（页面自己画，见 browser_agent.rs 的 presence）。
-   原先整条染绿、按钮实心绿，和真正要用户处理的权限提示抢注意力。 */
-.browser-pane-agent { flex: none; display: flex; align-items: center; gap: var(--sp-8); min-width: 0; padding: var(--sp-6) var(--sp-8) var(--sp-6) var(--sp-10); border-bottom: var(--hairline) solid var(--cc-border); color: var(--cc-text); background: var(--cc-bg); font-size: var(--text-xs); }
-/* 接管后是「你在操作」：不再整条变灰、灰点（看着像出错或停用），底色同控制中；前面换成主色淡底的手形，
-   「交还 <名字>」是此刻唯一要按的，用实心主按钮。控制中网页四周是绿光晕，接管后光晕熄灭，主色不会和
-   青绿挨在一起打架。三版对照（2026-12-08）选中性条 + 主按钮；否掉「你 / Claude」分段开关：读成设置项、
-   不像一个动作；否掉整条主色淡底：浅色主题下主色淡底就是灰，回到原来的问题。 */
-.browser-pane-agent-you { flex: none; display: grid; place-items: center; width: 20px; height: 20px; margin-inline: -3px; border-radius: var(--radius-sm); color: var(--cc-accent-text); background: var(--cc-accent-soft); }
-.browser-pane-agent button.is-resume { border-color: transparent; color: var(--cc-on-accent); background: var(--cc-accent); font-weight: var(--fw-medium); }
-.browser-pane-agent button.is-resume:hover { background: var(--cc-accent-dim); }
-/* 「我来接管」用同一个绿，不用应用主色：主色黄绿紧挨着青绿条，两种绿打架（2026-11-18 截图自验）。
-   字取页面底色：深色主题是深字压亮绿，浅色主题是白字压深绿。 */
-.browser-pane-agent button:hover { background: var(--fill-hover); }
-.browser-pane-agent-text { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: var(--sp-6); overflow: hidden; white-space: nowrap; }
-.browser-pane-agent-text strong { flex: none; font-weight: var(--fw-medium); }
-.browser-pane-agent-text span { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--cc-text-dim); font-variant-numeric: tabular-nums; }
+/* Agent 操作提示胶囊（AgentBar.tsx）：浮在网页底部中间，照 ego lite 的任务胶囊。它是后端叠在网页上的
+   一个透明小原生视图（browser_pane.rs 的 sync_agent_bar），整页只有这一块，所以底色全透明、胶囊居中。
+   原先网页上方一整条提示条：占一行、离网页内容远，接管后整条变灰像出了错（2026-12-08 用户：「接管的
+   样式还是很丑」，看过 ego lite 后定为胶囊）。胶囊固定深色、不跟主题：叠在任意网页上，深色在浅色和
+   深色网站上都分得出来；背后是原生网页，backdrop-filter 糊不到，所以用接近不透明的底。
+   控制中：转圈（绿色同网页里的光晕）+「谁在操作 / 哪一步」+ 次要按钮「我来接管」；
+   接管后：手形 +「你在操作 / 谁已暂停多久」+ 白色实心「交还 <名字>」，此刻唯一要按的就是它。 */
+html.agent-bar-host, html.agent-bar-host body, html.agent-bar-host #root { background: transparent !important; overflow: hidden; }
+.agent-bar-stage { position: fixed; inset: 0; display: grid; place-items: center; }
+.agent-bar { box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: max-content; max-width: 520px; padding: 6px 6px 6px 12px; border-radius: 14px; color: #fff; background: rgba(28, 29, 32, 0.94); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28), inset 0 0 0 1px rgba(255, 255, 255, 0.09); font-size: 13px; line-height: 1.3; white-space: nowrap; user-select: none; cursor: default; }
+.agent-bar-icon { flex: none; display: grid; place-items: center; width: 18px; height: 18px; color: #fff; }
+.agent-bar-spin { width: 13px; height: 13px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.22); border-top-color: #34d399; animation: agent-bar-spin 0.9s linear infinite; }
+@keyframes agent-bar-spin { to { transform: rotate(360deg); } }
+.agent-bar-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.agent-bar-text strong { overflow: hidden; text-overflow: ellipsis; font-weight: var(--fw-semibold); }
+.agent-bar-text span { overflow: hidden; text-overflow: ellipsis; color: rgba(255, 255, 255, 0.62); font-size: 12px; font-variant-numeric: tabular-nums; }
+.agent-bar button { flex: none; margin-left: 6px; height: 30px; padding: 0 12px; border: 0; border-radius: 9px; color: #fff; background: rgba(255, 255, 255, 0.12); font: inherit; font-weight: var(--fw-semibold); cursor: pointer; }
+.agent-bar button:hover { background: rgba(255, 255, 255, 0.2); }
+.agent-bar button.is-resume { color: #111; background: #fff; }
+.agent-bar button.is-resume:hover { background: #e6e6e6; }
 /* 网页权限请求与下载提示（BrowserPane.tsx）。与 agent 提示条同一条横条语言，画在网页区域上方的
    HTML 里：原生网页视图盖不住它，页签切走时随面板一起藏，不像 WebView2 原生框那样四处飘。 */
 .browser-pane-notice { flex: none; display: flex; align-items: center; gap: var(--sp-8); min-width: 0; padding: var(--sp-6) var(--sp-10); border-bottom: var(--hairline) solid var(--cc-border); color: var(--cc-text); background: var(--fill-hover); font-size: var(--text-xs); }
@@ -5557,8 +5556,6 @@ button.chat-choice-pick:hover .chat-choice-text { background: var(--fill-hover);
 .browser-pane-notice button:is(:disabled, [aria-disabled="true"]) { opacity: .5; cursor: default; }
 .browser-pane-notice .browser-pane-notice-close { padding: 0 var(--sp-6); border: 0; background: transparent; color: var(--cc-text-faint); font-size: var(--text-base); line-height: 1; }
 .browser-pane-notice .browser-pane-notice-close:hover { color: var(--cc-text); }
-.browser-pane-agent-dot { flex: none; margin-inline: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--cc-ok-vivid); animation: browser-agent-pulse var(--dur-pulse) var(--ease-in-out) infinite; }
-.browser-pane-agent button { flex: none; margin-left: auto; height: calc(var(--btn-h-sm) * var(--cc-ui)); padding: 0 var(--sp-10); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-sm); color: var(--cc-text); background: var(--cc-bg); font: inherit; cursor: pointer; }
 .side-panel-tab-agent { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--cc-ok-vivid); animation: browser-agent-pulse var(--dur-pulse) var(--ease-in-out) infinite; }
 /* 呼吸只变颜色、不变透明度：灯压在图标上，半透明时会透出下面的线条（实拍）。
    暗相是强调色和底色按比例混出来的实色，始终不透明。 */
@@ -5569,7 +5566,7 @@ button.chat-choice-pick:hover .chat-choice-text { background: var(--fill-hover);
 /* 网页在等用户答复权限请求：琥珀色静态点（与「待批准」同色系），区别于 agent 操作中的脉冲点。 */
 .side-panel-tab-waiting { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--cc-warn-vivid); }
 .chat-panel-waiting-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--cc-warn-vivid); box-shadow: 0 0 0 2px var(--cc-bg); }
-@media (prefers-reduced-motion: reduce) { .browser-pane-agent-dot, .side-panel-tab-agent, .chat-panel-agent-dot { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .agent-bar-spin, .side-panel-tab-agent, .chat-panel-agent-dot { animation: none; } }
 .browser-pane-view { position: relative; flex: 1; min-height: 0; background: var(--cc-bg); }
 .browser-pane-start { padding: var(--sp-30) var(--sp-18); color: var(--cc-text-faint); font-size: var(--text-xs); text-align: center; }
 .browser-pane-start ul { margin: var(--sp-14) 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; align-items: center; gap: var(--sp-6); }
