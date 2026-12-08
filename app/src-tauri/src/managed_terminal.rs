@@ -968,3 +968,21 @@ mod orphan_stop_tests {
         let _ = std::fs::remove_file(&db);
     }
 }
+
+#[cfg(test)]
+mod dismiss_guard_tests {
+    /// 桌面与手机的「收卡」都走 dismiss_interactive_question 命令；命令要用持有感知的版本，
+    /// 改回无条件的 clear_interactive_question 就又能删掉挂起中的题面（独立审查指出命令层无守护）。
+    /// 原在 pty 的单测里扫本文件源码；pty 拆进 meowo-pty 后挪回命令所在的这里。放在文件末尾：find 找的是
+    /// 第一处，测试自己的字面量必须排在命令定义之后。
+    #[test]
+    fn dismiss_command_uses_the_hold_aware_path() {
+        let source = include_str!("managed_terminal.rs");
+        let start = source
+            .find("fn dismiss_interactive_question(")
+            .expect("命令还在");
+        let body = &source[start..start + source[start..].find("\n}").unwrap()];
+        assert!(body.contains("dismiss_settled_interactive_question(session_id)"));
+        assert!(!body.contains("clear_interactive_question"));
+    }
+}

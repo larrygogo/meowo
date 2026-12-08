@@ -364,15 +364,8 @@ struct Running {
     shutdown: Arc<tokio::sync::Notify>,
 }
 
-/// 严格 token 生成：OS RNG 不可用直接失败（调用方应拒绝启用对应功能）。
-/// pty.rs 的 broker/launch token 亦走本函数——那里曾有 pid+时间戳的弱随机回退，
-/// 已删除：loopback 语境的论证（只听本机）不成立，本机任意进程同样能来试门。
-/// 生产调用方是设置页的 [`remote_access_info`]（随二维码配对一并交付）。
-pub(crate) fn generate_token() -> Result<String, String> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|e| format!("系统随机数不可用：{e}"))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
+// 与 broker 的 attach 凭据同一份实现，随 pty 下沉到 meowo-pty。
+pub(crate) use meowo_pty::generate_token;
 
 /// 惰性确保 settings 里有可用 token：已有（≥MIN_TOKEN_LEN）直接返回当前设置，否则
 /// 生成一枚落盘。刻意先只读判断、缺失才走 update_settings，避免设置页每次打开都写盘。

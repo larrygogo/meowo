@@ -3,10 +3,10 @@
 //! pty 原先直接调用宿主二十多个模块（Lead 原生续跑、浏览器面板、hook 服务、会话设置、看板通知、
 //! 对话窗、对话工具……），没法拆成独立 crate。这里把它们收成一个接口：方法与原调用一一对应、
 //! 参数原样透传，pty 侧只换调用入口、不改时机和顺序。接口只用外部 crate 的类型，不引宿主类型，
-//! 第 2b 步随 pty 一起搬进 meowo-pty。宿主实现在宿主根目录的 pty_host.rs。
+//! 第 2b 步随 pty 一起搬进了 meowo-pty。宿主实现在宿主的 pty_host.rs。
 //!
 //! 不在这里的：now_ms / db_path / open_store、屏幕检测、进程表、环境清理这类不依赖宿主状态的
-//! 工具函数，2b 直接下沉，不经接口。
+//! 工具函数，2b 随 crate 下沉，不经接口。
 
 use portable_pty::CommandBuilder;
 use serde_json::Value;
@@ -17,14 +17,14 @@ use std::sync::OnceLock;
 /// 托管会话回连 Meowo 的 MCP 通道（与注入的 MEOWO_PTY_ENDPOINT / MEOWO_PTY_TOKEN 是同一份值），
 /// 宿主据此拼 agent 的 MCP 启动参数。
 #[derive(Clone, Copy)]
-pub(crate) struct McpSession<'a> {
-    pub(crate) endpoint: &'a str,
-    pub(crate) token: &'a str,
-    pub(crate) protocol: u16,
+pub struct McpSession<'a> {
+    pub endpoint: &'a str,
+    pub token: &'a str,
+    pub protocol: u16,
 }
 
 /// 启动时要追加的参数与环境（Lead 原生续跑：OpenCode 开放本机服务端口）。spawn 后回告进程号。
-pub(crate) trait LaunchPlan: Send {
+pub trait LaunchPlan: Send {
     fn args(&self) -> &[String];
     fn env(&self) -> &[(String, String)];
     fn launched(self: Box<Self>, child_pid: Option<u32>);
@@ -32,12 +32,12 @@ pub(crate) trait LaunchPlan: Send {
 
 /// 改由每会话服务端承载的启动（Lead 原生续跑：Codex 的 app-server + `--remote`）。
 /// spawn 成功后绑定 TUI 进程号，失败则撤销。
-pub(crate) trait RemoteLaunch: Send {
+pub trait RemoteLaunch: Send {
     fn bind_tui(self: Box<Self>, tui_pid: Option<u32>);
     fn abort(self: Box<Self>);
 }
 
-pub(crate) trait PtyHost: Send + Sync {
+pub trait PtyHost: Send + Sync {
     // ── 启动装配（start_spawned 里按这个顺序调用）──
 
     /// Lead 原生续跑（OpenCode）的启动计划；不适用时 None。
@@ -68,13 +68,13 @@ pub(crate) trait PtyHost: Send + Sync {
     ) -> Option<Box<dyn RemoteLaunch>>;
     /// 认领方进程是不是为这个 TUI 起的服务端（Codex 远程模式下 hook 不在 PTY 进程树里）。
     fn serves_tui(&self, server_pid: u32, tui_pid: u32) -> bool;
+    /// TUI 已退出、正待收掉的服务端进程（Codex app-server）：进程表判会话存活时剔除（proc::agent_pids_snapshot）。
+    fn lingering_server_pids(&self) -> std::collections::HashSet<u32>;
 
     // ── 会话生命周期 ──
 
     /// 会话退出且没被重新托管：收掉它名下的面板终端 / 浏览器。
     fn close_session_panels(&self, app: &tauri::AppHandle, session_id: i64);
-    /// 这次退出算不算「CLI 意外退出」。
-    fn is_unexpected_exit(&self, code: Option<u32>, user_stopped: bool, restarted: bool) -> bool;
     /// 通知用户 CLI 意外退出。
     fn notify_unexpected_exit(&self, app: &tauri::AppHandle, session_id: i64, code: u32);
     /// 看板需要刷新。
@@ -124,11 +124,67 @@ pub(crate) trait PtyHost: Send + Sync {
 static HOST: OnceLock<&'static dyn PtyHost> = OnceLock::new();
 
 /// 宿主启动时注册（run() 第一步，早于任何线程和 IPC）。重复注册忽略。
-pub(crate) fn set_host(host: &'static dyn PtyHost) {
+pub fn set_host(host: &'static dyn PtyHost) {
     let _ = HOST.set(host);
 }
 
-/// 已注册的实现。2a 期间未注册时由 pty.rs 的 `host()` 回退到宿主实现；2b 搬进 crate 后改为必须注册。
+/// 已注册的实现。未注册时怎么办见 pty.rs 的 `host()`。
 pub(super) fn registered() -> Option<&'static dyn PtyHost> {
     HOST.get().copied()
+}
+
+/// 测试用的空实现：没有 Lead、没有面板和对话窗、不认对话宿主的请求、对话工具一律报错。本 crate 的单测
+/// 和宿主经 test-support 跑的单测都不经 run()，`host()` 在那里回退到它；发行构建里不存在。
+#[cfg(any(test, feature = "test-support"))]
+pub struct NoopHost;
+
+#[cfg(any(test, feature = "test-support"))]
+impl PtyHost for NoopHost {
+    fn launch_plan(&self, _: &str, _: &[String], _: &[(String, String)]) -> Option<Box<dyn LaunchPlan>> {
+        None
+    }
+    fn hook_env(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    fn mcp_launch_args(&self, _: &str, _: Option<McpSession<'_>>) -> Vec<String> {
+        Vec::new()
+    }
+    fn mcp_launch_env(&self, _: &str, _: &[(String, String)]) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    fn lead_dir_grant(&self, _: &str, _: &[(String, String)], _: Option<&str>, _: &mut Vec<(String, String)>) -> Vec<String> {
+        Vec::new()
+    }
+    fn lead_launch_args(&self, _: &str, _: &[(String, String)], _: Option<McpSession<'_>>) -> Vec<String> {
+        Vec::new()
+    }
+    fn prepare_remote_launch(&self, _: i64, _: &str, _: &[(String, String)], _: &mut CommandBuilder) -> Option<Box<dyn RemoteLaunch>> {
+        None
+    }
+    fn serves_tui(&self, _: u32, _: u32) -> bool {
+        false
+    }
+    fn lingering_server_pids(&self) -> std::collections::HashSet<u32> {
+        Default::default()
+    }
+    fn close_session_panels(&self, _: &tauri::AppHandle, _: i64) {}
+    fn notify_unexpected_exit(&self, _: &tauri::AppHandle, _: i64, _: u32) {}
+    fn board_changed(&self, _: &tauri::AppHandle, _: &'static str) {}
+    fn move_prompt_queue(&self, _: &Path, _: i64, _: i64) {}
+    fn reassign_panels(&self, _: i64, _: i64) {}
+    fn migrate_queued_settings(&self, _: i64, _: i64) {}
+    fn apply_launch_server_settings(&self, _: PathBuf, _: i64, _: String, _: String, _: HashMap<String, String>) {}
+    fn chat_hosted(&self, _: i64) -> bool {
+        false
+    }
+    fn is_chat_request(&self, _: &str) -> bool {
+        false
+    }
+    fn chat_window_in_view(&self, _: &tauri::AppHandle) -> bool {
+        false
+    }
+    fn open_chat_window_quiet(&self, _: tauri::AppHandle, _: i64) {}
+    fn handle_tool(&self, _: &dyn Fn() -> Option<tauri::AppHandle>, _: i64, tool: &str, _: &Value) -> Result<Value, String> {
+        Err(format!("测试环境没有宿主工具：{tool}"))
+    }
 }

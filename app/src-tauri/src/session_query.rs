@@ -1916,6 +1916,19 @@ mod tests {
     }
     use super::*;
 
+    /// 托管终端自报的三档屏幕状态到侧栏分类（原在 pty 的录流测试里，拆 crate 后 tab_class 留在宿主，
+    /// 录流那一半见 meowo-pty 的 claude_reported_states_reach_the_sidebar_classes /
+    /// claude_background_only_work_is_a_main_turn_idle）。DB 状态故意给成回合里的 running：用户按 Esc
+    /// 中断时 Claude 不触发 Stop hook，DB 会一直停在 running，自报 idle 必须把它纠正成「待交互」。
+    #[test]
+    fn claude_reported_states_map_to_sidebar_classes() {
+        for (state, expected) in [("working", "running"), ("blocked", "waiting"), ("idle", "waiting")] {
+            assert_eq!(tab_class(true, "running", None, Some(state), || false), Some(expected), "{state}");
+        }
+        // 主回合空闲 + 后台忙：侧栏仍是「运行中」。
+        assert_eq!(tab_class(true, "running", None, Some("idle"), || true), Some("running"));
+    }
+
     #[test]
     fn unknown_filters_degrade_to_all() {
         assert_eq!(normalize_filter("unknown".into()), "all");

@@ -1076,19 +1076,6 @@ fn remote_badge_sweep_keeps_a_held_question_past_ttl() {
     assert!(broker.runtime_question(42).is_some_and(|request| request.status == RuntimeRequestStatus::Pending));
 }
 
-/// 桌面与手机的「收卡」都走 dismiss_interactive_question 命令；命令要用持有感知的版本，
-/// 改回无条件的 clear_interactive_question 就又能删掉挂起中的题面（独立审查指出命令层无守护）。
-#[test]
-fn dismiss_command_uses_the_hold_aware_path() {
-    let source = include_str!("../managed_terminal.rs");
-    let start = source
-        .find("fn dismiss_interactive_question(")
-        .expect("命令还在");
-    let body = &source[start..start + source[start..].find("\n}").unwrap()];
-    assert!(body.contains("dismiss_settled_interactive_question(session_id)"));
-    assert!(!body.contains("clear_interactive_question"));
-}
-
 #[test]
 fn runtime_requests_keep_simultaneous_approval_and_question_independent() {
     let broker = PtyBroker::default();
@@ -2621,7 +2608,7 @@ fn replay_published(
 #[test]
 fn claude_reported_status_drives_the_published_state() {
     let bytes = include_bytes!(
-        "../../crates/meowo-agent/tests/fixtures/program-status/claude-2.1.332-turn-interrupt.bin"
+        "../../../meowo-agent/tests/fixtures/program-status/claude-2.1.332-turn-interrupt.bin"
     );
     let published = replay_published("claude", bytes, true);
     assert_eq!(
@@ -2653,7 +2640,7 @@ fn claude_reported_status_drives_the_published_state() {
 #[test]
 fn codex_reported_approval_is_published_as_blocked() {
     let bytes = include_bytes!(
-        "../../crates/meowo-agent/tests/fixtures/program-status/codex-0.169.0-approval.bin"
+        "../../../meowo-agent/tests/fixtures/program-status/codex-0.169.0-approval.bin"
     );
     let published = replay_published("codex", bytes, true);
     assert!(
@@ -2666,7 +2653,7 @@ fn codex_reported_approval_is_published_as_blocked() {
 #[test]
 fn kimi_reported_question_is_published_as_blocked() {
     let bytes = include_bytes!(
-        "../../crates/meowo-agent/tests/fixtures/program-status/kimi-2.7.3-question.bin"
+        "../../../meowo-agent/tests/fixtures/program-status/kimi-2.7.3-question.bin"
     );
     let published = replay_published("kimi", bytes, true);
     assert!(
@@ -2701,17 +2688,17 @@ fn cleared_reports_fall_back_to_screen_rules() {
 /// 基准（验收 9）：PTY reader 管线加了 7501 摘除后的吞吐。数据是 6 份真实录流（含 7501
 /// 报告与探测）重复拼到 20MB，16KB 一读，管线与生产一致：摘除 → 私有模式跟踪 → 首帧
 /// 探测扫描 → vt100 → backlog。改前 = 不过摘除器。交替跑 5 轮取中位数，只在 release 下有意义：
-/// `cargo test -p meowo-app --release --lib bench_reader_pipeline -- --ignored --nocapture`
+/// `cargo test -p meowo-pty --release --lib bench_reader_pipeline -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn bench_reader_pipeline_with_status_filter() {
     const FIXTURES: [&[u8]; 6] = [
-        include_bytes!("../../crates/meowo-agent/tests/fixtures/program-status/claude-2.1.332-turn-interrupt.bin"),
-        include_bytes!("../../crates/meowo-agent/tests/fixtures/program-status/claude-2.1.332-usage-limit.bin"),
-        include_bytes!("../../crates/meowo-agent/tests/fixtures/program-status/codex-0.169.0-turn.bin"),
-        include_bytes!("../../crates/meowo-agent/tests/fixtures/program-status/codex-0.169.0-approval.bin"),
-        include_bytes!("../../crates/meowo-agent/tests/fixtures/program-status/kimi-2.7.3-trust-turn.bin"),
-        include_bytes!("../../crates/meowo-agent/tests/fixtures/program-status/kimi-2.7.3-question.bin"),
+        include_bytes!("../../../meowo-agent/tests/fixtures/program-status/claude-2.1.332-turn-interrupt.bin"),
+        include_bytes!("../../../meowo-agent/tests/fixtures/program-status/claude-2.1.332-usage-limit.bin"),
+        include_bytes!("../../../meowo-agent/tests/fixtures/program-status/codex-0.169.0-turn.bin"),
+        include_bytes!("../../../meowo-agent/tests/fixtures/program-status/codex-0.169.0-approval.bin"),
+        include_bytes!("../../../meowo-agent/tests/fixtures/program-status/kimi-2.7.3-trust-turn.bin"),
+        include_bytes!("../../../meowo-agent/tests/fixtures/program-status/kimi-2.7.3-question.bin"),
     ];
     let mut data = Vec::with_capacity(21 << 20);
     while data.len() < 20 << 20 {
@@ -2781,7 +2768,7 @@ fn bench_reader_pipeline_with_status_filter() {
 /// 不发任何提示词，不消耗额度。临时目录未受信任：claude/kimi 先报信任框（blocked）。
 ///
 /// ```text
-/// cargo test -p meowo-app --lib tms_probe_program_status -- --ignored --nocapture --test-threads=1
+/// cargo test -p meowo-pty --lib tms_probe_program_status -- --ignored --nocapture --test-threads=1
 /// ```
 #[test]
 #[ignore]
@@ -2962,7 +2949,7 @@ fn probe_replies_are_counted_for_diagnostics() {
 #[test]
 fn claude_own_pickers_report_idle_only() {
     let bytes = include_bytes!(
-        "../../crates/meowo-agent/tests/fixtures/program-status/claude-2.1.332-model-picker.bin"
+        "../../../meowo-agent/tests/fixtures/program-status/claude-2.1.332-model-picker.bin"
     );
     let published = replay_published("claude", bytes, true);
     let rules_only = replay_published("claude", bytes, false);
@@ -2975,20 +2962,22 @@ fn claude_own_pickers_report_idle_only() {
 /// 自报 blocked → 「待交互」；在跑 → 「运行中」。数据库状态故意给成回合里的 running——
 /// 用户按 Esc 中断时 Claude 不触发 Stop hook，DB 会一直停在 running（验收 3 改写的依据），
 /// 自报 idle 必须把它纠正成「待交互」。
+/// 拆 crate 后 tab_class 留在宿主：这里只断言录流发布的状态都在宿主分类认得的三档里，
+/// 三档到侧栏分类的映射由宿主 session_query 的 claude_reported_states_map_to_sidebar_classes 钉住。
 #[test]
 fn claude_reported_states_reach_the_sidebar_classes() {
     for (name, bytes, wanted) in [
         (
             "write-approval",
             &include_bytes!(
-                "../../crates/meowo-agent/tests/fixtures/program-status/claude-2.1.332-write-approval.bin"
+                "../../../meowo-agent/tests/fixtures/program-status/claude-2.1.332-write-approval.bin"
             )[..],
             ("blocked", "osc7501", Some("permission")),
         ),
         (
             "question-subagent",
             &include_bytes!(
-                "../../crates/meowo-agent/tests/fixtures/program-status/claude-2.1.332-question-subagent.bin"
+                "../../../meowo-agent/tests/fixtures/program-status/claude-2.1.332-question-subagent.bin"
             )[..],
             ("blocked", "osc7501", Some("question")),
         ),
@@ -2999,12 +2988,10 @@ fn claude_reported_states_reach_the_sidebar_classes() {
             if *source != "osc7501" {
                 continue;
             }
-            let class = crate::session_query::tab_class(true, "running", None, Some(state), || false);
-            let expected = match *state {
-                "working" => "running",
-                _ => "waiting",
-            };
-            assert_eq!(class, Some(expected), "{name}: {state}");
+            assert!(
+                matches!(*state, "working" | "blocked" | "idle"),
+                "{name}: 宿主 tab_class 只认 working/blocked/idle，录流发布了 {state}"
+            );
         }
         // 结尾（Esc 中断 / 回合结束）自报 idle，DB 仍是 running：侧栏是「待交互」不是「运行中」。
         assert_eq!(published.last().map(|item| item.0), Some("idle"), "{name}");
@@ -3018,7 +3005,7 @@ fn claude_reported_states_reach_the_sidebar_classes() {
 fn claude_background_only_work_is_a_main_turn_idle() {
     let fixture = |name: &str| {
         std::fs::read(format!(
-            "{}/crates/meowo-agent/tests/fixtures/program-status/claude-2.1.332-{name}.bin",
+            "{}/../meowo-agent/tests/fixtures/program-status/claude-2.1.332-{name}.bin",
             env!("CARGO_MANIFEST_DIR")
         ))
         .unwrap()
@@ -3029,11 +3016,8 @@ fn claude_background_only_work_is_a_main_turn_idle() {
     // 后台 shell：`✻ Cogitated for 3s · done … · 1 shell still running`。
     let bg_shell = replay_published("claude", &fixture("long-turn"), true);
     assert_eq!(bg_shell.last(), Some(&("idle", "rules", None)), "{bg_shell:?}");
-    // 主回合空闲 + 后台忙：侧栏仍是「运行中」，对话窗主回合口径是空闲。
-    assert_eq!(
-        crate::session_query::tab_class(true, "running", None, Some("idle"), || true),
-        Some("running")
-    );
+    // 主回合空闲 + 后台忙：侧栏仍是「运行中」，对话窗主回合口径是空闲。侧栏这一半在宿主
+    // session_query 的 claude_reported_states_map_to_sidebar_classes（拆 crate 后 tab_class 留在宿主）。
     // 前台 40 秒长回合：全程在跑，结束才空闲，中间不闪。
     let foreground = replay_published("claude", &fixture("long-fg"), true);
     let working_runs = foreground
@@ -3054,7 +3038,7 @@ fn claude_background_only_work_is_a_main_turn_idle() {
 /// 这类问题（redteam-3 P3）。
 fn replay_timed(provider: &str, name: &str) -> Vec<(u64, &'static str, &'static str)> {
     let path = format!(
-        "{}/crates/meowo-agent/tests/fixtures/program-status/{name}.bin",
+        "{}/../meowo-agent/tests/fixtures/program-status/{name}.bin",
         env!("CARGO_MANIFEST_DIR")
     );
     let bytes = std::fs::read(&path).unwrap();
@@ -3143,7 +3127,7 @@ fn claude_auto_resumed_turn_after_background_stays_working() {
 fn approval_transitions_are_not_counted_as_screen_overrides() {
     for name in ["write-approval", "bash-approve-run", "question-subagent"] {
         let bytes = std::fs::read(format!(
-            "{}/crates/meowo-agent/tests/fixtures/program-status/claude-2.1.332-{name}.bin",
+            "{}/../meowo-agent/tests/fixtures/program-status/claude-2.1.332-{name}.bin",
             env!("CARGO_MANIFEST_DIR")
         ))
         .unwrap();

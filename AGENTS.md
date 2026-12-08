@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Meowo — 桌面看板应用，托管多个 AI CLI（claude/kimi/codex/antigravity/opencode）会话。Tauri v2：前端 React/TS（`app/`），Rust 后端（`app/src-tauri/`，workspace 含 `meowo-store` / `meowo-agent` / `meowo-reporter` / `meowo-protocol` / `meowo-git` 五个 crate；git/forge/github/team 与 fsutil/openwith/workspace 在 `meowo-git`，宿主只留 `#[tauri::command]` 薄壳转发），官网在 `site/`。
+Meowo — 桌面看板应用，托管多个 AI CLI（claude/kimi/codex/antigravity/opencode）会话。Tauri v2：前端 React/TS（`app/`），Rust 后端（`app/src-tauri/`，workspace 含 `meowo-store` / `meowo-agent` / `meowo-reporter` / `meowo-protocol` / `meowo-git` / `meowo-pty` 六个 crate；git/forge/github/team 与 fsutil/openwith/workspace 在 `meowo-git`，托管终端的 PTY broker（含审批）、屏幕检测 detect、进程表 proc、环境清理 clean_env 在 `meowo-pty`（宿主能力经 `pty::PtyHost` 注入，实现在宿主 `pty_host.rs`），宿主只留 `#[tauri::command]` 薄壳转发），官网在 `site/`。
 
 ## 构建与验证（改动后必跑）
 

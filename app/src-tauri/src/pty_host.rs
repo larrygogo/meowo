@@ -76,12 +76,12 @@ impl PtyHost for AppPtyHost {
     fn serves_tui(&self, server_pid: u32, tui_pid: u32) -> bool {
         crate::lead_native::codex_app_server::serves_tui(server_pid, tui_pid)
     }
+    fn lingering_server_pids(&self) -> std::collections::HashSet<u32> {
+        crate::lead_native::codex_app_server::lingering_server_pids()
+    }
 
     fn close_session_panels(&self, app: &tauri::AppHandle, session_id: i64) {
         crate::browser_agent::close_session_panels(app, session_id);
-    }
-    fn is_unexpected_exit(&self, code: Option<u32>, user_stopped: bool, restarted: bool) -> bool {
-        crate::exit_report::is_unexpected_exit(code, user_stopped, restarted)
     }
     fn notify_unexpected_exit(&self, app: &tauri::AppHandle, session_id: i64, code: u32) {
         crate::exit_report::notify_unexpected_exit(app, session_id, code);

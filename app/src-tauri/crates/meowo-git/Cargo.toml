@@ -14,9 +14,8 @@ tauri = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 base64 = "0.22"
-# 与宿主同版本同特性：openwith 的图标 PNG 编码、fsutil 的 GBK 文本解码。
+# 与宿主同版本同特性：openwith 的图标 PNG 编码（GBK 文本解码已下沉到 meowo-protocol::text）。
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-encoding_rs = "0.8"
 # 以下与宿主同版本：git/forge/github/team 从宿主带下来的既有用途。
 url = "2"
 percent-encoding = "2"
