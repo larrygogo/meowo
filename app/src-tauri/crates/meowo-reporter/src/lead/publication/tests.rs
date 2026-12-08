@@ -634,7 +634,7 @@ fn publish_without_initialize_keeps_a_recovered_receipt_decision() {
     let gate = json!({"id":"c-old","type":"C","title":"review","status":"pending","review":{"revision":"b1","checks":review_checks_raw(&items.to_string()).unwrap()}});
     fs::write(task.join("gate.json"), gate.to_string()).unwrap();
     super::super::tests::seed_legacy_receipt(task, "c-old");
-    assert_eq!(publish(task, None).unwrap_err(), "lead/gate_invalid");
+    assert_eq!(publish(task, None).unwrap_err(), "lead/decision_unconsumed");
     let kept = read(task).unwrap().unwrap();
     assert_eq!((kept.id.as_str(), kept.status.as_str()), ("c-old", "answered"));
     assert_eq!(kept.answer, Some(choice("accept")));

@@ -1387,9 +1387,10 @@ pub fn answer_gate_checked(task: &Path, gate_id: &str, answer: &LeadGateAnswerDt
     if !valid {
         return Err("lead/gate_bad_choice".into());
     }
+    // 没有回执的 pending C 是还没发布的草稿（读关卡时已藏起来），不是旧卡：通过、驳回都不收，
+    // 单独报，卡片据此重读（做空审查第 2 轮 L2：原先只拦通过，驳回会写进用户看不见的草稿）。
+    if g.kind == "C" && receipt.is_none() { return Err("lead/gate_unpublished".into()); }
     if accepts_c {
-        // 没有回执的 pending C 是还没发布的草稿（读关卡时已藏起来），不是旧卡：单独报，卡片据此重读。
-        if receipt.is_none() { return Err("lead/gate_unpublished".into()); }
         if version.is_none() {
             return Err("lead/review_reload".into());
         }

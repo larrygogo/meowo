@@ -250,6 +250,11 @@ pub(super) fn publish_checked(
         None => {
             let state = initial_state(task)?;
             save(task, &state)?;
+            // 初始化刚导入了一个已作答、还没消费的决定：先让 agent 去消费它（与显式 initialize 后再发布同一个结果，
+            // 做空审查第 2 轮 L1：原先报 gate_invalid，agent 想不到要去看 status）。
+            if state.current.is_some_and(|index| state.records[index].gate.status == "answered") {
+                return Err("lead/decision_unconsumed".into());
+            }
             state
         }
     };

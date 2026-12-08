@@ -1217,7 +1217,8 @@ fn accepting_gate_c_marks_leader_checks() {
                        {"id": 3, "check": "c", "passes": false, "waived": "不做", "by": "leader"}]);
     fs::write(t.join("acceptance.json"), items.to_string()).unwrap();
     write_gate(&t, "c1", "C", "pending");
-    answer_gate(&t, "c1", &ans("reject", "按钮太挤")).unwrap();
+    // 没有回执的 C 是未发布草稿：驳回也不收（不写进用户看不见的草稿），清单不动。
+    assert_eq!(answer_gate(&t, "c1", &ans("reject", "按钮太挤")), Err("lead/gate_unpublished".into()));
     let read_items = || {
         serde_json::from_str::<Value>(&fs::read_to_string(t.join("acceptance.json")).unwrap())
             .unwrap()
