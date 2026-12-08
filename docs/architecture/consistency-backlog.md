@@ -10,10 +10,10 @@
 | # | 问题 | 位置 | 建议 | 状态 |
 |---|---|---|---|---|
 | P0-1 | `by_id()` 与 `resolve()` 混用，疑似空 provider 行为分叉 | `chat.rs`、`session_query.rs` 等 | **核实后降级**：store 已在全部读取路径把 NULL/空串归一化为 DEFAULT_PROVIDER（`store.rs:905,1073`、`query.rs:462`，测试 `store.rs:1325` 钉住），分叉在实践中被挡住，非活 bug。分工已写进 `registry.rs::by_id` 文档：前端/设置精确 id 用 by_id，可能来自 DB 的值一律 resolve | 已修（文档化） |
-| P0-2 | 确认对话框两套：删除账号（最危险操作）走系统 MessageBox，结束会话走应用主题小窗 `appConfirm`；两处注释互相矛盾 | `AccountSection.tsx:358,757,774,790` vs `confirm.tsx` | 统一到 `appConfirm`，删 plugin-dialog 用法 | 修复中 |
-| P0-3 | 首帧占位与真实默认不一致：`menuMode` 首帧 `"context"` 真默认 `"button"`（会闪一次）；`api.ts` 文档写 `session_open_in` 默认 chat，后端实为 terminal（有测试钉住） | `Sticker.tsx:181`、`ChatSidebar.tsx:499`、`api.ts:551-555` vs `settings.rs:37` | 占位改成真默认；订正 api.ts 注释 | 修复中（注释） |
-| P0-4 | README/官网对 opencode 接线说法冲突：官网 DocsContent 称 opencode 走原生 hook，实际是 `~/.config/opencode/plugin/` 桥接插件（README 与代码一致） | `site/components/pages/DocsContent.tsx:126(zh)/:80(en)` | 订正官网文案 | 待修 |
-| P0-5 | README hook 超时描述错误：写「均 5s」，实际 PermissionRequest 310s（脚本与官网均正确） | `README.md:190`、`README.en.md:191` vs `scripts/install-hooks.mjs:72` | 订正 README | 待修 |
+| P0-2 | 确认对话框两套：删除账号（最危险操作）走系统 MessageBox，结束会话走应用主题小窗 `appConfirm`；两处注释互相矛盾 | `AccountSection.tsx:358,757,774,790` vs `confirm.tsx` | 统一到 `appConfirm`，删 plugin-dialog 用法 | 已修（2026-12-08 核对：删除账号在 `ProfileAccounts.tsx` 走 `appConfirm`，设置页无 plugin-dialog 确认；`confirm.tsx` 只在确认窗建不起来时用系统错误框兜底） |
+| P0-3 | 首帧占位与真实默认不一致：`menuMode` 首帧 `"context"` 真默认 `"button"`（会闪一次）；`api.ts` 文档写 `session_open_in` 默认 chat，后端实为 terminal（有测试钉住） | `Sticker.tsx:181`、`ChatSidebar.tsx:499`、`api.ts:551-555` vs `settings.rs:37` | 占位改成真默认；订正 api.ts 注释 | 已修（2026-12-08 核对：`ChatSidebar.tsx` 首帧 `menuMode` 为 `"button"`，`Sticker.tsx` 已随会话便签删除；`api.ts` 已写明 `session_open_in` 默认 terminal） |
+| P0-4 | README/官网对 opencode 接线说法冲突：官网 DocsContent 称 opencode 走原生 hook，实际是 `~/.config/opencode/plugin/` 桥接插件（README 与代码一致） | `site/components/pages/DocsContent.tsx:126(zh)/:80(en)` | 订正官网文案 | 已修（2026-12-08 核对：官网 DocsContent 中英文都写 opencode 走 `~/.config/opencode/plugin/` 桥接插件） |
+| P0-5 | README hook 超时描述错误：写「均 5s」，实际 PermissionRequest 310s（脚本与官网均正确） | `README.md:190`、`README.en.md:191` vs `scripts/install-hooks.mjs:72` | 订正 README | 已修（2026-12-08 核对：README 中英文已不再写 hook 超时，改指官网手动接入说明） |
 
 ## P1 —— 架构纪律被绕开
 
@@ -47,7 +47,7 @@
 | P2-13 | `getOverview`/`getProjectTasks` 全链路死代码；`Todo` 同名异形；`getLiveSessionsPage` 兼容分支无删除时机 | `api.ts`、`session_query.rs`、`store/query.rs` | 死代码已删（前端 api + 两条 Tauri 命令 + store 的 `overview`/`project_tasks`/`ProjectOverview`/`TaskCard` + 7 个测试）；`Todo` 现由 ts-rs 生成、与 protocol 的 `TodoDto`（hook 输入形）各司其职；兼容分支仍待标注 | 大部分已修 |
 | P2-14 | 插件间模式漂移：Relay 结构体可见性与位置不一（F1）；`launch_options` 变体门控只有 kimi 做（F2）；`HookEvent.timeout` 字段承载秒/毫秒两种单位（F5）；事件白名单只有 kimi/antigravity 有（F6）；`attachment_mention` 三家逐字重复（F7）；登出策略三分但宿主侧删凭据是同一段隐式逻辑（F9）；`login` 的 `Some(&[])` 隐式表示裸启动（F10）；绊线测试只断言部分 agent（F11）；impl 块方法顺序各异（F12） | `plugins/*/mod.rs` | 定一份「插件排版与惯例」清单写进 plugins/mod.rs rustdoc，新改动照做，存量顺手改 | 待修 |
 | P2-15 | 通知指纹四套并行函数靠"让位"约定串联；`pending_review` 三来源靠 `pending_review_live` 校正；存活判定三处口径靠注释宣称一致 | `watch.rs`、`chat.rs:163-182`、`session_query.rs` | 各写一个单点函数供三处调用（roadmap 阶段 3/4 的延续） | 待修 |
-| P2-16 | 状态词守卫（`app/src/i18n/statusVocab.test.ts`）扫后端 `.rs` 时只取文件里第一个 `#[cfg(test)]` 之前的部分，测试模块后面的生产代码扫不到（terminal 拆分时 `terminal.rs` 一句「已终止」因此才暴露；`terminal/account.rs`、`terminal/chat.rs` 等测试模块在中间的文件仍有盲区） | `statusVocab.test.ts` 两个后端扫描用例 | 改为剔除 `#[cfg(test)] mod … { … }` 块（按花括号配对）而不是截断到第一个 `#[cfg(test)]` | 已修：守卫里新增 `stripCfgTest`，跳过注释、字符串、原始字符串、字符字面量后按括号配对去掉每个 `#[cfg(test)]` 标注的项（`mod x { … }`、`mod x;`、单个 `use` / `fn` / `const`、语句块），去掉的部分换成空白、行号不变；附单测。多扫到 29 个文件约 2 万行生产代码，没有新违规 |
+| P2-16 | 状态词守卫（`app/src/i18n/statusVocab.test.ts`）扫后端 `.rs` 时只取文件里第一个 `#[cfg(test)]` 之前的部分，测试模块后面的生产代码扫不到（terminal 拆分时 `terminal.rs` 一句「已终止」因此才暴露；`terminal/account.rs`、`terminal/chat.rs` 等测试模块在中间的文件仍有盲区） | `statusVocab.test.ts` 两个后端扫描用例 | 改为剔除 `#[cfg(test)] mod … { … }` 块（按花括号配对）而不是截断到第一个 `#[cfg(test)]` | 已修：守卫里新增 `stripCfgTest`，跳过注释、字符串、原始字符串、字符字面量后按括号配对去掉每个 `#[cfg(test)]` 标注的项（`mod x { … }`、`mod x;`、单个 `use` / `fn` / `const`、语句块），去掉的部分换成空白、行号不变；附单测。多扫到 29 个文件约 2 万行生产代码，没有新违规。meowo-reporter 不纳入：评估过 6 处命中（`lead.rs` 的「进行中的任务」、`lead_provider.rs`/`lead_waiter.rs`/`team_guard.rs` 的「子代理」等），全是 hook 回给模型的提示与拒绝理由，不上屏，用的是模型侧的说法 |
 
 ## P3 —— 文档与代码偏差（详见 docs 治理）
 
