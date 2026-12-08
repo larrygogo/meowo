@@ -91,19 +91,19 @@ export const QA_SHOTS = [
   // 决定是一张张卡，进度是倒序时间线。停靠面板与侧边面板各拍一组。
   ...leadRichShots("qa-lead-rich", "flow-lead-rich", ".dock-workbar .ui-pill", ".panel-lead"),
   ...leadRichShots("qa-lead-rich-side", "flow-lead-rich-panel", null, ".side-panel-lead"),
-  { name: "qa-queued", scene: "flow-queued", sel: ".chat-queued-turn" },
+  { name: "qa-queued", scene: "flow-queued", sel: ".chat-queue-row" },
   // 会话状态（2026-11-18）：只剩后台子代理在跑时运行条位置的说明与可发送的输入框；子代理面板的
   // 实时时长与 token（含 SendMessage 续上的那个）；API 卡住等重试时的运行条与侧栏状态点。
   { name: "qa-bg-only", scene: "flow-bg-only", sel: ".chat-running.is-background" },
   { name: "qa-subagents-live", scene: "flow-subagents-live", sel: ".panel-tasks .chat-task-time", steps: [["click", ".dock-workbar .ui-pill >> nth=1"], ["tick", 600]] },
   // 重试行从终端画面里认：先切到终端页让画面落进来，再切回对话页（3 秒内都算新鲜）。
   { name: "qa-api-stalled", scene: "flow-api-stalled", sel: ".chat-running-verb.is-retry", steps: [["tick", 600], ["key", "Control+2"], ["tick", 900], ["key", "Control+1"], ["tick", 300]] },
-  { name: "qa-queued-edit", scene: "flow-queued", sel: ".chat-queue-edit", steps: [["click", ".chat-prompt-queue .chat-queue-tool[aria-label=\"编辑\"] >> nth=0"]] },
+  { name: "qa-queued-edit", scene: "flow-queued", sel: ".chat-queue-edit", steps: [["hover", ".chat-prompt-queue .chat-queue-row >> nth=0"], ["click", ".chat-prompt-queue .chat-queue-tool[aria-label=\"编辑\"] >> nth=0"]] },
   { name: "qa-queued-paused", scene: "flow-queued-paused", sel: ".chat-queue-head-action" },
   { name: "qa-queued-folded", scene: "flow-queued-paused", sel: ".chat-queue-fold[aria-expanded=\"false\"]", steps: [["click", ".chat-queue-fold"]] },
-  { name: "qa-m-queued", page: "mobile", scene: "mobile-queued", size: PHONE, sel: ".chat-queued-turn" },
-  // 悬停第二条：拖拽手柄、发送钮、编辑与取消图标一起亮出来。
-  { name: "qa-queued-hover", scene: "flow-queued", sel: ".chat-queue-grip", steps: [["hover", ".chat-prompt-queue .chat-queue-bubble >> nth=1"]] },
+  { name: "qa-m-queued", page: "mobile", scene: "mobile-queued", size: PHONE, sel: ".chat-queue-row" },
+  // 悬停第二条：发送钮、编辑与删除图标一起亮出来。
+  { name: "qa-queued-hover", scene: "flow-queued", sel: ".chat-queue-grip", steps: [["hover", ".chat-prompt-queue .chat-queue-row >> nth=1"]] },
   // 键盘排序：第二条的手柄上按上方向键，挪到队首（发送钮跟着换到它左边）。
   { name: "qa-queued-reorder", scene: "flow-queued", sel: ".chat-queue-grip", steps: [["focus", ".chat-prompt-queue .chat-queue-grip >> nth=1"], ["key", "ArrowUp"], ["tick", 600]] },
   { name: "qa-checkpoints", scene: "panel-checkpoints", size: W620, sel: ".checkpoint-panel .chat-diff-tree-file" },

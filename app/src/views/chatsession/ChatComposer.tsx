@@ -8,15 +8,15 @@ import { hasEscLayers } from "../../escLayers";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
 import { imeComposing } from "../../ime";
-import { icArrowUp, icCollapse, icExpand, icFile, icStop } from "../../icons/glyphs.chat";
+import { icArrowUp, icCollapse, icExpand, icStop } from "../../icons/glyphs.chat";
 import { icPencil } from "../../icons/glyphs";
 import { remoteUi } from "../../remoteMode";
 import { AddMenu } from "../chat/AddMenu";
 import { BottomSheet } from "../chat/BottomSheet";
-import { ImageRef } from "../chat/Message";
+import { AttachmentTiles } from "../chat/AttachmentTiles";
 import { chatSlashMatches, type ChatSlashRow } from "../chat/chatSlashCommands";
 import { detectAtToken, useAtFileCompletion, useSlashCompletion } from "../chat/composerCompletion";
-import { formatBytes, type Attachment } from "../chat/drafts";
+import type { Attachment } from "../chat/drafts";
 
 export type ComposerDraft = {
   prompt: string;
@@ -51,6 +51,8 @@ type Props = {
   phone: boolean;
   onSubmit: () => void;
   onInterrupt: () => void;
+  /** 回合在跑时 Ctrl+Enter（macOS ⌘+Enter）：停掉当前回合，再发这句。 */
+  onInterruptSubmit: () => void;
   /** 空输入框里按 Esc：审批卡在等就归它（两段式拒绝），返回 true 表示已处理。 */
   onEscEmpty: () => boolean;
   onTyping: () => void;
@@ -62,7 +64,7 @@ type Props = {
   below?: ReactNode;
 };
 
-export function ChatComposer({ draft, slash, cwd, mention, history, placeholder, disabled, sending, canInterrupt, interrupting, sendBlocked, phone, onSubmit, onInterrupt, onEscEmpty, onTyping, footer, above, below }: Props) {
+export function ChatComposer({ draft, slash, cwd, mention, history, placeholder, disabled, sending, canInterrupt, interrupting, sendBlocked, phone, onSubmit, onInterrupt, onInterruptSubmit, onEscEmpty, onTyping, footer, above, below }: Props) {
   const t = useT();
   const { prompt, setPrompt, attachments, inputRef } = draft;
   const { atQuery, setAtQuery, atFiles, setAtFiles, atActive, setAtIndex, pickAtFile } =
@@ -209,28 +211,10 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
           </button>
         ))}
       </div>}
-      {attachments.length > 0 && <div className="chat-attachments">
-        {attachments.map((file) => file.image ? (
-          <div className="chat-attachment is-image" key={file.path} data-tip={file.path}>
-            <ImageRef path={file.path} />
-            <button type="button" data-attachment-remove="" aria-label={`${t.chat.removeAttachment} ${file.name}`} onClick={(event) => draft.removeAttachment(event.currentTarget, file.path)}>×</button>
-            <button type="button" className="chat-attachment-annotate" aria-label={`${t.chat.annotate} ${file.name}`} data-tip={t.chat.annotate} onClick={() => draft.annotate(file.path)}>
-              <Icon glyph={icPencil} size={12} />
-            </button>
-          </div>
-        ) : (
-          <div className="chat-attachment" key={file.path} data-tip={file.path}>
-            <span className="chat-file-icon" role="img" aria-label={t.chat.attachmentFile}><Icon glyph={icFile} size={16} /></span>
-            <span className="chat-file-info">
-              <span className="chat-file-name">{file.name}</span>
-              <span className="chat-file-meta">
-                {[file.name.includes(".") ? file.name.split(".").pop()!.toUpperCase() : t.chat.attachmentFile, file.size != null ? formatBytes(file.size) : null].filter(Boolean).join(" · ")}
-              </span>
-            </span>
-            <button type="button" data-attachment-remove="" aria-label={`${t.chat.removeAttachment} ${file.name}`} onClick={(event) => draft.removeAttachment(event.currentTarget, file.path)}>×</button>
-          </div>
-        ))}
-      </div>}
+      <AttachmentTiles files={attachments} onRemove={(event, file) => draft.removeAttachment(event.currentTarget, file.path)}
+        imageExtra={(file) => <button type="button" className="chat-attachment-annotate" aria-label={`${t.chat.annotate} ${file.name}`} data-tip={t.chat.annotate} onClick={() => draft.annotate(file.path)}>
+          <Icon glyph={icPencil} size={12} />
+        </button>} />
       {draft.notice && <div className="chat-send-error" role="status"><span>{draft.notice}</span></div>}
       <textarea
         ref={inputRef}
@@ -346,6 +330,11 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
           }
           if (event.key === "Enter" && !event.shiftKey && !imeComposing(event)) {
             event.preventDefault();
+            // 占位许诺的「Ctrl+Enter 中断并发送」：此前与裸 Enter 同走 onSubmit，回合在跑时只是排队。
+            if ((event.ctrlKey || event.metaKey) && canInterrupt && hasDraft) {
+              if (!interrupting) onInterruptSubmit();
+              return;
+            }
             onSubmit();
           }
         }}

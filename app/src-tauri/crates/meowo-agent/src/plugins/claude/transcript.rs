@@ -164,6 +164,41 @@ fn text_from_content(value: &serde_json::Value) -> String {
         .unwrap_or_default()
 }
 
+/// 工具回执正文。回执里带了内嵌图片块时，CC 会给每张图再补一个只有
+/// `[Image: source: <会话目录>\tool-results\mcp-*-blob-*.png]` 的文字块（告诉模型图另存在哪，
+/// 2026-12-08 kimi-cu 截图实测）。图已经由图片块落进 images/tool/ 并出引用行
+/// （见 [`tool_result_image_refs`]），这些补充块不进正文：否则同一张图出两次，
+/// 而且那个路径在 Meowo 可读目录之外，前端只能显示成坏图。
+fn tool_result_text(content: &serde_json::Value) -> String {
+    let Some(parts) = content.as_array() else {
+        return text_from_content(content);
+    };
+    let has_image = parts
+        .iter()
+        .any(|part| part.get("type").and_then(|x| x.as_str()) == Some("image"));
+    if !has_image {
+        return text_from_content(content);
+    }
+    let kept: Vec<serde_json::Value> = parts
+        .iter()
+        .filter(|part| {
+            let text = part
+                .as_str()
+                .or_else(|| part.get("text").and_then(|v| v.as_str()));
+            !text.is_some_and(is_image_ref_only)
+        })
+        .cloned()
+        .collect();
+    text_from_content(&serde_json::Value::Array(kept))
+}
+
+/// 整段只有图片引用行（可以多行、可以带空行），没有别的文字。
+fn is_image_ref_only(text: &str) -> bool {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty()).peekable();
+    lines.peek().is_some()
+        && lines.all(|line| line.starts_with("[Image") && line.contains(": source: ") && line.ends_with(']'))
+}
+
 fn compact_json(value: Option<&serde_json::Value>, max: usize) -> String {
     let mut s = value
         .map(|v| {
@@ -753,7 +788,7 @@ fn parse_events(line: &str, allow_sidechain: bool) -> Vec<TranscriptEvent> {
                                 }
                             }),
                         Some("tool_result") => {
-                            let text = text_from_content(
+                            let text = tool_result_text(
                                 block.get("content").unwrap_or(&serde_json::Value::Null),
                             );
                             // 后台委派的启动回执(`Async agent launched…`)标 running——
@@ -3405,6 +3440,22 @@ mod tests {
         let path = text.split("[Image: source: ").nth(1).and_then(|rest| rest.strip_suffix(']')).map(PathBuf::from).unwrap();
         assert!(path.exists());
         // 回执图进持久目录 images/tool/（按内容哈希去重，别的测试可能存了同一张，故不删）。
+        assert!(path.starts_with(crate::images::images_root().unwrap().join("tool")), "{text}");
+    }
+
+    /// MCP 截图回执的真实形态（2026-12-08，CC 调 kimi-cu get_app_state，base64 换成 1×1 PNG、路径换成中性名）：
+    /// content 是「文字 + image 块 + CC 自己补的一行 `[Image: source: <会话目录>\tool-results\mcp-*-blob-*.png]`」。
+    /// 那行指向 CLI 另存的同一张图，在 Meowo 可读目录之外，前端去加载只会得到坏图芯片；
+    /// 图已经由 image 块落进 images/tool/，回执里只能留这一条引用行。
+    #[test]
+    fn mcp_screenshot_receipt_keeps_only_persistent_image_ref() {
+        let line = r#"{"type":"user","uuid":"kimi-shot","message":{"role":"user","content":[{"tool_use_id":"toolu_kimi","type":"tool_result","content":[{"type":"text","text":"{\"pid\": 1}"},{"type":"image","source":{"type":"base64","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==","media_type":"image/png"}},{"type":"text","text":"[Image: source: C:\\Users\\me\\.meowo\\profiles\\claude\\work\\projects\\C--repo\\0b5f\\tool-results\\mcp-kimi-cu-blob-1796695798923-t8i5mo.png]"}]}]}}"#;
+        let items = parse_chat_items(line);
+        let ChatItem::ToolResult { text, .. } = &items[0] else { panic!("expected ToolResult") };
+        assert!(!text.contains("tool-results"), "{text}");
+        let refs: Vec<&str> = text.lines().filter(|l| l.starts_with("[Image: source: ")).collect();
+        assert_eq!(refs.len(), 1, "{text}");
+        let path = refs[0].strip_prefix("[Image: source: ").and_then(|r| r.strip_suffix(']')).map(PathBuf::from).unwrap();
         assert!(path.starts_with(crate::images::images_root().unwrap().join("tool")), "{text}");
     }
 

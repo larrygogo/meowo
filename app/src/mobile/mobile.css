@@ -257,9 +257,21 @@ body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .
   body.remote-ui .chat-jump-latest::after,
   /* 改动面板的收起钮（手机上它就是「回到对话」）与文件页的返回钮。 */
   body.remote-ui .chat-diff-action::after,
-  body.remote-ui .chat-diff-back::after {
+  body.remote-ui .chat-diff-back::after,
+  /* 排队消息编辑框里附件缩略图的 ✕（18px）。 */
+  body.remote-ui .chat-prompt-queue [data-attachment-remove]::after {
     inset: -12px;
   }
+  /* 排队面板（输入框上方）：和输入框同宽。行里的编辑、删除、插话、标题折叠钮都是 26px 高，
+     上下补到 44px；左右不扩，相邻两钮只隔 1px，扩了会互相压。编辑框底下的取消、保存直接做成 36px 高。 */
+  body.remote-ui .chat-prompt-queue { width: calc(100% - 24px); }
+  body.remote-ui .chat-prompt-queue :is(.chat-queue-tool, .chat-queue-send, .chat-queue-fold, .chat-queue-grip)::after {
+    inset: -9px 0;
+  }
+  body.remote-ui .chat-prompt-queue .chat-queue-btn { height: 36px; padding: 0 var(--sp-16); }
+  body.remote-ui .chat-prompt-queue .chat-queue-add { width: 36px; height: 36px; }
+  /* 手机上没有实体键盘，快捷键说明不显示（留着占位，按钮仍靠右）。 */
+  body.remote-ui .chat-queue-keys { visibility: hidden; }
   /* 对话页标题栏：相邻按钮只隔一个 gap（手机 8px、宽屏 6px），通用的 6px 和上面点名的 12px 外扩都会
      左右互相压。Playwright 量 375 宽：「标记完成」热区 189.3~239.3、「结束会话」229.3~262.3，叠 10px，
      再往右「结束会话」与改动胶囊叠 4px；「标记完成」点了立即生效，点偏就是误操作。
