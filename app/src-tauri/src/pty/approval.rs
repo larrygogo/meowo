@@ -79,7 +79,7 @@ pub(super) fn runtime_request_kind(
     use meowo_protocol::runtime_request::RuntimeRequestKind;
     // ACP 的权限请求（acp/session.rs）由宿主自己持有回复通道，不依赖插件的 broker 声明：
     // kimi 走 hook 时没有 broker_approval，但对话界面下的权限卡必须能答。
-    if request.request_id.starts_with(crate::acp::REQUEST_PREFIX) {
+    if host().is_chat_request(&request.request_id) {
         return Some(RuntimeRequestKind::Approval);
     }
     let plugin = meowo_agent::registry::by_id(&request.provider)?;
@@ -428,7 +428,7 @@ impl PtyBroker {
         match approval_summon_action(
             self.has_approval_consumer(session_id),
             self.has_any_approval_consumer(),
-            crate::window::chat_window_in_view(&app),
+            host().chat_window_in_view(&app),
         ) {
             SummonAction::Ready => return ApprovalHold::Desktop,
             SummonAction::Hold => {
@@ -445,7 +445,7 @@ impl PtyBroker {
         //
         // quiet：唤醒不抢焦点——用户可能正在外部终端里打字（实拍反馈），召唤注意力
         // 交给下面的任务栏闪烁；卡片可答性不依赖焦点（请求在表里，注册后轮询可取）。
-        crate::window::open_chat_window_quiet(app.clone(), session_id);
+        host().open_chat_window_quiet(app.clone(), session_id);
         if let Some(window) = app.get_window("chat") {
             let _ = window.request_user_attention(Some(tauri::UserAttentionType::Critical));
         }
@@ -1030,7 +1030,7 @@ impl PtyBroker {
     }
 
     /// 有任何**桌面**会话的消费者租约 = 对话窗的 WebView 活着且正显示着某条会话。
-    /// 与 [`crate::window::chat_window_in_view`] 合取才构成「桌面用户正在看」：
+    /// 与 [`PtyHost::chat_window_in_view`] 合取才构成「桌面用户正在看」：
     /// 隐藏到托盘的窗口租约仍在（只有销毁才清），单凭租约不能断定有人注视。
     /// **排除远端租约**：它表示「手机在看某会话」，与「桌面窗此刻是否被注视」无关。
     /// 若把远端租约算进来，别的会话有手机在看时会把本会话的召唤从 Summon 误降为 Hold
@@ -1311,10 +1311,10 @@ impl PtyBroker {
                     match approval_summon_action(
                         self.has_approval_consumer(request.session_id),
                         self.has_any_approval_consumer(),
-                        crate::window::chat_window_in_view(&app),
+                        host().chat_window_in_view(&app),
                     ) {
                         SummonAction::Summon => {
-                            crate::window::open_chat_window_quiet(app.clone(), request.session_id);
+                            host().open_chat_window_quiet(app.clone(), request.session_id);
                         }
                         SummonAction::Ready | SummonAction::Hold => {}
                     }

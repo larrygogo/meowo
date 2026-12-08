@@ -1190,11 +1190,11 @@ fn finalize_exit(
         std::thread::sleep(std::time::Duration::from_secs(3));
         let restarted = watcher.is_managed(session_id);
         if !restarted {
-            crate::browser_agent::close_session_panels(&panel_app, session_id);
+            host().close_session_panels(&panel_app, session_id);
         }
-        if session_id > 0 && crate::exit_report::is_unexpected_exit(code, user_stopped, restarted) {
+        if session_id > 0 && host().is_unexpected_exit(code, user_stopped, restarted) {
             if let Some(code) = code {
-                crate::exit_report::notify_unexpected_exit(&panel_app, session_id, code);
+                host().notify_unexpected_exit(&panel_app, session_id, code);
             }
         }
     });
@@ -1270,7 +1270,7 @@ fn finalize_exit(
         // resume/重启路径的 owner 是真实 id（session_id 本身），start_pending 路径是
         // 上面收集的临时 id，两类一起清。
         broker.attach.revoke_pty_tokens(session_id, &temp_ids);
-        crate::watch::emit_board_changed(app, "pty-exit");
+        host().board_changed(app, "pty-exit");
     }
 }
 
@@ -1367,6 +1367,14 @@ mod screen;
 use screen::*;
 mod approval;
 use approval::*;
+mod host;
+pub(crate) use host::{set_host, LaunchPlan, McpSession, PtyHost, RemoteLaunch};
+
+/// 宿主能力入口（见 pty/host.rs）。2a 过渡期：未注册（单测、注册前）回退到宿主实现，行为与拆接口前一致；
+/// 2b 搬进 meowo-pty 后改为必须注册。
+fn host() -> &'static dyn PtyHost {
+    host::registered().unwrap_or(&crate::pty_host::AppPtyHost)
+}
 // 宿主其他模块按 crate::pty:: 路径用的条目，拆分后路径不变。
 pub(crate) use approval::RuntimeResponseOutcome;
 
@@ -1513,7 +1521,7 @@ impl PtyBroker {
         };
         // Lead 原生续跑（OpenCode）：TUI 开放带密码的本机服务端口，关卡答复经它送进同一会话
         // （lead_native::opencode_http）。
-        let lead_plan = crate::lead_native::opencode_http::launch_plan(provider, argv, env);
+        let lead_plan = host().launch_plan(provider, argv, env);
         // .cmd/.bat（用户填的包装脚本、npm shim）换成 `cmd /d /c call …` 拉起，见 batch_safe_argv。
         let spawn_argv = crate::agent_launch::batch_safe_argv(argv);
         let mut command = CommandBuilder::new(&spawn_argv[0]);
@@ -1523,8 +1531,8 @@ impl PtyBroker {
         crate::clean_env::strip_inherited_agent_env_pty(&mut command, true);
         command.args(&spawn_argv[1..]);
         if let Some(plan) = &lead_plan {
-            command.args(&plan.args);
-            for (key, value) in &plan.env {
+            command.args(plan.args());
+            for (key, value) in plan.env() {
                 command.env(key, value);
             }
         }
@@ -1538,7 +1546,7 @@ impl PtyBroker {
         // 同名变量（比如 Meowo 本身是从另一个托管终端里起的），服务没起来时就不给，hook 退回本地。
         command.env_remove(meowo_reporter::hook_http::ENV_PORT);
         command.env_remove(meowo_reporter::hook_http::ENV_TOKEN);
-        for (key, value) in crate::hook_server::pty_env() {
+        for (key, value) in host().hook_env() {
             command.env(key, value);
         }
         // 所有托管会话（新建和恢复）都必须把本机鉴权通道传给 hook 子进程；此前只有
@@ -1578,20 +1586,20 @@ impl PtyBroker {
         let mcp_session = issued_endpoint
             .as_deref()
             .zip(issued_scoped.as_deref())
-            .map(|(endpoint, token)| crate::browser_agent::McpSessionEnv {
+            .map(|(endpoint, token)| McpSession {
                 endpoint,
                 token,
                 protocol: CURRENT_PROTOCOL_VERSION,
             });
-        command.args(crate::browser_agent::launch_args(provider, mcp_session));
+        command.args(host().mcp_launch_args(provider, mcp_session));
         // 走环境变量交 MCP 的 agent（opencode）：与中转用的同名变量合并后覆盖上面设的值。
         // Lead 目录的放行规则（opencode 也走这个变量）叠在浏览器 MCP 合并好的内容上。
-        let mut extra_env = crate::browser_agent::launch_env(provider, env);
-        let lead_dir_args = crate::lead_runtime::dir_grant(provider, env, cwd, &mut extra_env);
+        let mut extra_env = host().mcp_launch_env(provider, env);
+        let lead_dir_args = host().lead_dir_grant(provider, env, cwd, &mut extra_env);
         for (key, value) in extra_env {
             command.env(key, value);
         }
-        command.args(crate::lead_runtime::launch_args(provider, env, mcp_session));
+        command.args(host().lead_launch_args(provider, env, mcp_session));
         command.args(lead_dir_args);
         // 终端归一化:GUI 的托管 PTY 是给人看的全彩 xterm.js 渲染面,颜色必须可用。TERM
         // 之外还得管颜色开关——meowo 常从设了 NO_COLOR 的上游派生(典型:被某个 agent 的
@@ -1606,7 +1614,7 @@ impl PtyBroker {
         command.env("FORCE_COLOR", "1");
         // Lead 原生续跑（Codex）：在环境与 MCP 参数都定稿后，把配置覆盖交给每会话 app-server、
         // TUI 改以 --remote 连它；条件不满足时原样内嵌启动（见 lead_native::codex_app_server）。
-        let codex_remote = crate::lead_native::codex_app_server::prepare_launch(
+        let codex_remote = host().prepare_remote_launch(
             session_id,
             provider,
             env,
@@ -1622,14 +1630,14 @@ impl PtyBroker {
                     self.revoke_scoped_token(scoped);
                 }
                 if let Some(launch) = codex_remote {
-                    crate::lead_native::codex_app_server::abort(launch);
+                    launch.abort();
                 }
                 return Err(error.to_string());
             }
         };
         let child_pid = child.process_id();
         if let Some(launch) = codex_remote {
-            crate::lead_native::codex_app_server::bind_tui(launch, child_pid);
+            launch.bind_tui(child_pid);
         }
         if let Some(plan) = lead_plan {
             plan.launched(child_pid);
@@ -2211,7 +2219,7 @@ impl PtyBroker {
                 .map(|item| readable_tail(&item.data, 240)),
             // 定格快照只在会话不再被托管时返回，重启窗口天然排除在外。
             exit_unexpected: completed.as_ref().is_some_and(|item| {
-                crate::exit_report::is_unexpected_exit(item.code, item.user_stopped, false)
+                host().is_unexpected_exit(item.code, item.user_stopped, false)
             }),
             cols,
             rows,
@@ -2601,7 +2609,7 @@ impl PtyBroker {
     /// 参与状态判定的屏幕状态：[`Self::screen_states`] 去掉对话界面会话（`acp::is_active`）。
     /// 列表、角标、对话页、通知都取这一份；诊断（screen_detect_explain）仍看原始画面。
     pub(crate) fn status_screen_states(&self) -> HashMap<i64, ScreenSight> {
-        without_chat_hosted(self.screen_states(), crate::acp::is_active)
+        without_chat_hosted(self.screen_states(), |sid| host().chat_hosted(sid))
     }
 
     /// 诊断用：某会话的末屏快照与 provider 标签（explain 命令现场重跑规则）。
@@ -2700,7 +2708,7 @@ impl PtyBroker {
                             },
                         );
                     }
-                    crate::watch::emit_board_changed(&app, "screen-state");
+                    host().board_changed(&app, "screen-state");
                 }
             }
         });
@@ -2954,7 +2962,7 @@ impl PtyBroker {
         }
         drop(sessions);
         #[cfg(not(test))]
-        crate::prompt_queue::move_prompt_queue(&crate::db_path(), from_id, to_id);
+        host().move_prompt_queue(&crate::db_path(), from_id, to_id);
         Ok(Some(managed))
     }
 
@@ -3119,9 +3127,9 @@ impl PtyBroker {
         }
         // 新会话在认领前（还是临时编号）就可能开了面板终端 / 浏览器：归属跟着换到真实编号，
         // 否则换号后页签消失、进程还在跑却没处关。
-        crate::browser_agent::reassign_panels(temp_id, real_id);
+        host().reassign_panels(temp_id, real_id);
         // 认领前排进临时 id 的切模型 / 模式跟到真实 id（做空 N5：否则没人再取它）。
-        crate::session_settings::migrate_queued(temp_id, real_id);
+        host().migrate_queued_settings(temp_id, real_id);
         // 首次认领 = 这条会话是 Meowo 新建的（新建、分叉、复制到另一 agent、改选项重开、基础档都经这里）。
         // hook 落库时只知道「来源已知」，不记这一笔的话「显示外部会话」关着时它会被当成外部会话藏掉，
         // 之后也没有别的路径补回来：库忙（锁超时）时隔一会儿再试，最多三次；仍失败只记日志，认领本身
@@ -3163,7 +3171,7 @@ impl PtyBroker {
                 // 会话服务机制的档（Codex 权限）在认领后经服务补设一次：启动参数在某些平台不生效
                 // （真机验证 codex 问题 1），会话里显示的是实际值，不补设就和新建页选的不一致。
                 if let Ok(header) = store.session_header(real_id) {
-                    crate::session_settings::apply_launch_server_settings(
+                    host().apply_launch_server_settings(
                         crate::db_path(),
                         real_id,
                         header.cc_session_id,
@@ -3231,7 +3239,7 @@ impl PtyBroker {
             if let Some(child) = child_pid {
                 // Codex 远程模式下 hook 由 Meowo 为这个 TUI 起的 app-server 派生，不在 PTY 树里，但同属本会话。
                 if claim_outside_pty_tree(claim, child, &crate::proc::parent_map())
-                    && !crate::lead_native::codex_app_server::serves_tui(claim, child)
+                    && !host().serves_tui(claim, child)
                 {
                     return Err(format!(
                         "拒绝换代：认领方 pid {claim} 不在旧会话 {old_sid} 的 PTY 进程树内（agent 守护进程派生的后台会话误认领）"
@@ -3257,7 +3265,7 @@ impl PtyBroker {
             bindings.insert(temp_id, new_sid);
         }
         // /clear 换代：对话窗跟着切到新会话，面板里开着的终端 / 浏览器也跟过去。
-        crate::browser_agent::reassign_panels(old_sid, new_sid);
+        host().reassign_panels(old_sid, new_sid);
         // DB 收尾 best-effort（与首次认领的 launch_args 落库同款容错）：失败只丢同卡
         // 折叠与选项回放，不阻断换绑——PTY 归属是主语义，必须先落。
         // 「旧段结束 + 启动选项复制 + 接续链成对写入」在 store 层一个事务里原子完成
@@ -3273,7 +3281,7 @@ impl PtyBroker {
             Err(e) => eprintln!("换代后打开数据库失败（{old_sid} → {new_sid}）: {e}"),
         }
         if let Some(app) = self.attach.app.lock().ok().and_then(|app| app.clone()) {
-            crate::watch::emit_board_changed(&app, "pty-reclaim");
+            host().board_changed(&app, "pty-reclaim");
         }
         drop(managed);
         Ok(())
@@ -3374,26 +3382,9 @@ impl PtyBroker {
         // 操作可能要等页面加载十几秒；连接已认证，放开读超时。
         stream.set_read_timeout(None).ok();
         // 发图、对照、方案卡、交文件、提醒、表单、视图卡不是浏览器操作：不受「允许 agent 操作面板浏览器」开关约束，也不碰面板。
-        let outcome = if tool == "send_image" {
-            crate::chat_images::send_image(args)
-        } else if tool == "compare_images" {
-            crate::chat_images::compare_images(args)
-        } else if tool == "offer_choices" {
-            crate::chat_choices::offer_choices(args)
-        } else if tool == "send_file" {
-            crate::chat_files::send_file(args)
-        } else if tool == "ask_form" {
-            crate::chat_forms::ask_form(args)
-        } else if tool == "show_html" {
-            crate::chat_views::show_html(args)
-        } else if tool == "notify_user" {
-            match self.attach.app.lock().ok().and_then(|app| app.clone()) {
-                Some(app) => crate::chat_files::notify_user(&app, session_id, args),
-                None => Err("Meowo 还没准备好，提醒没发出去".to_string()),
-            }
-        } else {
-            crate::browser_agent::handle(session_id, tool, args)
-        };
+        // 分派在宿主（见 PtyHost::handle_tool）；AppHandle 惰性取，只有提醒要用。
+        let app = || self.attach.app.lock().ok().and_then(|app| app.clone());
+        let outcome = host().handle_tool(&app, session_id, tool, args);
         let reply = match outcome {
             Ok(mut body) => {
                 body["ok"] = serde_json::json!(true);
