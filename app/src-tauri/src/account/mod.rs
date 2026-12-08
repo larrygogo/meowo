@@ -75,7 +75,7 @@ pub fn active_installation(id: AgentId) -> Option<meowo_agent::Installation> {
     installation_for_profile(id, profile.as_deref())
 }
 
-fn installation_for_profile(
+pub(crate) fn installation_for_profile(
     id: AgentId,
     profile: Option<&str>,
 ) -> Option<meowo_agent::Installation> {

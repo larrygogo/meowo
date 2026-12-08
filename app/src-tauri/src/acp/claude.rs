@@ -94,6 +94,10 @@ struct ClaudeSession {
     opened_mode: Mutex<Option<String>>,
     /// 这条会话挂 Meowo MCP（面板浏览器、发图、方案卡……）用的 scoped token，进程退出时吊销。
     mcp_token: Option<String>,
+    /// 已经请求过（或正在请求）Claude 起标题，见 [`request_title`]。恢复、分叉时 transcript 已有标题就一开始为 true。
+    titled: std::sync::atomic::AtomicBool,
+    /// 恢复、分叉出来的会话：带着更早的对话，起标题用库里最初那句，不用这次新说的一句。
+    carries_history: bool,
 }
 
 impl ClaudeSession {
@@ -460,6 +464,8 @@ fn spawn(
     if let Some((_, token)) = &mcp_token {
         broker.rebind_chat_token(token, sid);
     }
+    // 恢复、分叉出来的会话可能早就有标题（终端里起的、上次对话里起的、分叉时随内容带过来的），有就不再起。
+    let titled = !matches!(reopen, Reopen::No) && transcript_has_title(cwd, &claude_id);
     let session = Arc::new(ClaudeSession {
         stdin: Mutex::new(stdin),
         child: Mutex::new(child),
@@ -479,6 +485,8 @@ fn spawn(
         permission_mode: Mutex::default(),
         opened_mode: Mutex::default(),
         mcp_token: mcp_token.as_ref().map(|(_, token)| token.clone()),
+        titled: std::sync::atomic::AtomicBool::new(titled),
+        carries_history: !matches!(reopen, Reopen::No),
     });
     // 新开的会话：内容从第一条起由这里写进日志，不从 transcript 导入。恢复的、分叉出来的不标：
     // 它们带着旧内容，第一次打开或发消息前从 transcript 导入一次。
@@ -707,7 +715,55 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
     // 写进去了才记：写失败（进程刚退出）这句由调用方退回排队，日志里不留一句没发出的话。
     let outs = session.journal.lock().map(|mut j| j.begin_prompt(&text, &uuid, crate::now_ms())).unwrap_or_default();
     crate::journal::write_outs(&app, session_id, outs);
+    request_title(&app, session_id, &session, &text);
     Ok(())
+}
+
+/// 请 Claude 给会话起标题。终端里的 Claude 首句后自己起（transcript 里的 `ai-title`），SDK 模式
+/// （`-p --input-format stream-json`）不起，要宿主发 `generate_session_title`（Agent SDK 的
+/// `generateSessionTitle`），见 [`super::title`]。`persist` 让 Claude 把标题写进 transcript：恢复、
+/// 换到终端继续时还在，侧栏读 transcript 也读得到。
+/// 每个进程只起一次（终端 Claude 的标题也从不再变）；失败（老 CLI 不认、超时）清标记，下一句再试。
+fn request_title(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, text: &str) {
+    if session.titled.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let stored = session.carries_history.then(|| super::title::stored(sid)).flatten();
+    let Some(description) = super::title::description(stored.as_deref(), text) else {
+        session.titled.store(false, Ordering::Relaxed);
+        return;
+    };
+    let (app, worker) = (app.clone(), session.clone());
+    let spawned = std::thread::Builder::new()
+        .name("claude-chat-title".into())
+        .spawn(move || {
+            let title = worker
+                .control(title_request(&description), Some(super::title::TIMEOUT))
+                .ok()
+                .and_then(|r| title_of(&r));
+            match title {
+                Some(title) => super::title::adopt(&app, sid, &title),
+                None => worker.titled.store(false, Ordering::Relaxed),
+            }
+        });
+    if spawned.is_err() {
+        session.titled.store(false, Ordering::Relaxed);
+    }
+}
+
+/// 起标题的控制请求（CLI 2.1.339 实测：回 `{"title":"…"}`，persist 时 transcript 多一行 `ai-title`）。
+fn title_request(description: &str) -> Value {
+    json!({"subtype": "generate_session_title", "description": description, "persist": true})
+}
+
+/// 应答里的标题；空白当没有。
+fn title_of(response: &Value) -> Option<String> {
+    response["title"].as_str().and_then(super::title::clean)
+}
+
+/// transcript 里已经有标题（`ai-title` 或改名留下的 `custom-title`）。
+fn transcript_has_title(cwd: &str, claude_id: &str) -> bool {
+    super::title::agent_has_title("claude", cwd, claude_id)
 }
 
 /// 启动参数里的 `--model`：进程起来时就是这个模型，存档里选的相同就不必再写。
@@ -767,6 +823,62 @@ mod option_tests {
         assert_eq!(writes.len(), 1);
         assert_eq!(writes[0].1, json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "low"}}));
         assert_eq!(launched_model(&["claude".into(), "--model".into(), "opus".into()]).get("model").map(String::as_str), Some("opus"));
+    }
+
+    #[test]
+    fn title_reply_is_read_from_the_control_response() {
+        assert_eq!(title_of(&json!({"title": "  排查标题  "})).as_deref(), Some("排查标题"));
+        assert_eq!(title_of(&json!({"title": " "})), None);
+        assert_eq!(title_of(&json!({})), None);
+    }
+
+    /// 真机探针：用对话宿主同一套参数拉起本机 claude，发一句话再发起标题请求，确认回了标题、
+    /// transcript 里有了标题（[`transcript_has_title`] 认得出）。会花一次很小的模型调用。
+    /// 跑法：`CLAUDE_CONFIG_DIR=<已登录的配置目录> cargo test -p meowo-app --lib probe_generate_session_title -- --ignored`
+    #[test]
+    #[ignore]
+    fn probe_generate_session_title() {
+        let cwd = std::env::temp_dir().join(format!("meowo-title-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let id = new_uuid().unwrap();
+        let mut args = launch_args(&["--model".into(), "haiku".into()], None, &id);
+        args.retain(|a| a != "--permission-prompt-tool" && a != "stdio");
+        let mut cmd = Command::new("claude");
+        cmd.args(&args).current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        crate::clean_env::strip_inherited_agent_env_cmd(&mut cmd, true);
+        let mut child = cmd.spawn().expect("本机要装有 claude");
+        let mut stdin = child.stdin.take().unwrap();
+        let (tx, rx) = channel::<Value>();
+        let stdout = child.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                    let _ = tx.send(v);
+                }
+            }
+        });
+        let mut send = |v: Value| writeln!(stdin, "{v}").and_then(|_| stdin.flush()).unwrap();
+        let wait = |pred: &dyn Fn(&Value) -> bool| loop {
+            let v = rx.recv_timeout(Duration::from_secs(120)).expect("claude 没有应答");
+            if pred(&v) {
+                return v;
+            }
+        };
+        send(json!({"type": "control_request", "request_id": "i", "request": {"subtype": "initialize", "hooks": null}}));
+        wait(&|v| v["type"] == "control_response");
+        let text = "帮我查一下为什么会话标题创建后不随总结更新，只回 OK";
+        send(user_message(&id, &new_uuid().unwrap(), text));
+        send(json!({"type": "control_request", "request_id": "t", "request": title_request(text)}));
+        let reply = wait(&|v| v["type"] == "control_response" && v["response"]["request_id"] == "t");
+        let title = title_of(&reply["response"]["response"]);
+        wait(&|v| v["type"] == "result");
+        let _ = child.kill();
+        let _ = child.wait();
+        let persisted = transcript_has_title(cwd.to_str().unwrap(), &id);
+        let _ = std::fs::remove_dir_all(&cwd);
+        eprintln!("标题：{title:?}，transcript 有标题：{persisted}");
+        assert!(title.is_some(), "应答：{reply}");
+        assert!(persisted);
     }
 }
 

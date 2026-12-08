@@ -237,6 +237,22 @@ impl JournalStore {
         Ok((rows, more))
     }
 
+    /// 这条会话用户说的第一句（对话窗起标题时判断库里标题是不是还停在首句）。
+    pub fn first_user_text(&self, session_id: i64) -> Result<Option<String>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT body FROM journal_items WHERE session_id = ?1 AND kind = 'message' ORDER BY ord",
+        )?;
+        let mut rows = stmt.query(params![session_id])?;
+        while let Some(row) = rows.next()? {
+            let body: String = row.get(0)?;
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) else { continue };
+            if v["role"] == "user" {
+                return Ok(v["text"].as_str().map(str::to_string));
+            }
+        }
+        Ok(None)
+    }
+
     /// 游标之后改动过的条目，按改动顺序。
     pub fn since(&self, session_id: i64, cursor: i64) -> Result<Vec<JournalRow>, StoreError> {
         let mut stmt = self.conn.prepare(

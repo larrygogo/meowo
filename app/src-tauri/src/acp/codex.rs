@@ -128,6 +128,18 @@ struct CodexSession {
     skills: Mutex<HashMap<String, String>>,
     /// 审批、提问写进对话日志要用（[`super::requests::hold`]）。
     app: tauri::AppHandle,
+    /// 已经请求过（或正在请求）起标题，见 [`request_title`]。恢复、分叉时 thread 已有名字就一开始为 true。
+    titled: AtomicBool,
+    /// 恢复、分叉出来的会话：带着更早的对话，起标题用库里最初那句。
+    carries_history: bool,
+    /// 起标题用的临时 thread：thread id → 等它回合结束的人。它的通知不进主时间线（见 [`on_notification`]）。
+    title_threads: Mutex<HashMap<String, TitleWait>>,
+}
+
+/// 一个起标题的临时 thread：攒它的回复，回合结束时交出去。
+struct TitleWait {
+    text: Option<String>,
+    done: std::sync::mpsc::Sender<Option<String>>,
 }
 
 impl CodexSession {
@@ -282,6 +294,7 @@ fn launch(
     fork_from: Option<String>,
 ) -> Result<i64, String> {
     let agent = meowo_agent::registry::by_id("codex").ok_or("未知 agent")?;
+    let carries_history = resume.is_some() || fork_from.is_some();
     let hooks_off = meowo_agent::plugins::codex::chat_hooks_off_args(env);
     // 虚拟工作区的实体目录：可写根的 `-c` 由 split_argv 分到 app-server 一侧（任务 20261205-virtual-workspace）。
     let mut grant_env = Vec::new();
@@ -408,6 +421,10 @@ fn launch(
     if let Some((_, token)) = &mcp_token {
         broker.rebind_chat_token(token, sid);
     }
+    // 恢复、分叉出来的 thread 可能早有名字（终端里起的、上次对话里起的），有就不再起。
+    // 恢复、分叉的会话：Codex 线程已有名字，或库里的标题已经不是首句（用户改过名，这时不写回 Codex），就不再起。
+    let titled = carries_history
+        && (super::title::agent_has_title("codex", cwd, &opened.thread_id) || !super::title::still_provisional(sid));
     let session = Arc::new(CodexSession {
         peer,
         child: Mutex::new(child),
@@ -428,6 +445,9 @@ fn launch(
         cwd: cwd.to_string(),
         skills: Mutex::default(),
         app: app.clone(),
+        titled: AtomicBool::new(titled),
+        carries_history,
+        title_threads: Mutex::default(),
     });
     sessions()
         .lock()
@@ -697,6 +717,9 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
         let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, now);
     }
     crate::watch::emit_board_changed(&app, "chat-codex-prompt");
+    if !is_compact(&text) {
+        request_title(&app, session_id, &session, &text);
+    }
     if is_compact(&text) {
         let params = json!({"threadId": session.thread_id});
         if let Err(e) = session.peer.request("thread/compact/start", params, Some(RPC_TIMEOUT)) {
@@ -951,6 +974,10 @@ fn write_journal(app: &tauri::AppHandle, sid: i64, outs: Vec<super::codex_journa
 
 fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Value) {
     let Some(session) = get(sid) else { return };
+    // 起标题的临时 thread：收它的回复，回合结束交给等着的人，不进主时间线。
+    if on_title_thread(&session, method, params) {
+        return;
+    }
     // 子代理的子线程也走同一个 app-server，它的回合和条目通知带的是子线程的 threadId。只认主线程的：
     // 子线程的 turn/completed 进来会把主线程的回合提前收掉，条目会混进主时间线（实测：派子代理那条
     // 丢了，子代理的命令和回复出现在主对话里）。子线程的内容在展开子任务块时从它自己的 rollout 读。
@@ -1019,6 +1046,101 @@ fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Valu
         }
         _ => {}
     }
+}
+
+/// 起标题用的系统提示词，取自 Codex 自己终端界面起标题用的那段（codex 程序内 `tui/src/app/thread_title.rs`），
+/// 字数上限按侧栏能放下的定。
+const TITLE_INSTRUCTIONS: &str = "Generate a concise, single-line task title of at most 40 characters and under five words where possible. Start with an imperative verb. Capitalize only the first word unless the user's language, proper nouns, acronyms, or code terms require otherwise. Preserve ticket references exactly. Write in the user's language. Do not use quotes, markdown, or trailing punctuation. Do not answer the request.";
+
+/// 请 Codex 给会话起标题。Codex 只在自己的终端界面里起（第一句后用上面那段提示词另跑一次模型），
+/// `codex app-server` 不起，对话窗里的 Codex 会话标题一直是首句（2026-12-08 实测 4 个全是）。这里照它的做法：
+/// 在同一个 app-server 上开一个临时 thread（`ephemeral`，不落盘、不进 thread 列表，实测），系统提示词换成
+/// 起标题那段、只读、不审批、思考档 low，把这一句发过去，拿回复当标题，再 `thread/name/set` 写回主 thread
+/// （Codex 自己的会话列表、`codex resume` 也显示它）。会用掉这个账号一点额度，同终端里 Codex 起标题。
+/// 每个进程只成功起一次；失败（额度用完、超时）清标记，下一句再试。
+fn request_title(app: &tauri::AppHandle, sid: i64, session: &Arc<CodexSession>, text: &str) {
+    if session.titled.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let stored = session.carries_history.then(|| super::title::stored(sid)).flatten();
+    let Some(description) = super::title::description(stored.as_deref(), text) else {
+        session.titled.store(false, Ordering::Relaxed);
+        return;
+    };
+    let (app, worker) = (app.clone(), session.clone());
+    let spawned = std::thread::Builder::new()
+        .name("codex-chat-title".into())
+        .spawn(move || match generate_title(&worker, &description) {
+            Some(title) => {
+                super::title::adopt(&app, sid, &title);
+                // 用户在等标题的这几秒里改了名，库里没采用，Codex 那边也不写，免得两边名字不一样。
+                if super::title::stored(sid).as_deref() != Some(title.as_str()) {
+                    return;
+                }
+                let named = json!({"threadId": worker.thread_id, "name": title});
+                if let Err(e) = worker.peer.request("thread/name/set", named, Some(RPC_TIMEOUT)) {
+                    eprintln!("[codex] 会话 {sid} 标题写回 Codex 失败：{e}");
+                }
+            }
+            None => worker.titled.store(false, Ordering::Relaxed),
+        });
+    if spawned.is_err() {
+        session.titled.store(false, Ordering::Relaxed);
+    }
+}
+
+/// 临时 thread 跑一轮，回它的回复。
+fn generate_title(session: &CodexSession, description: &str) -> Option<String> {
+    let opened = session
+        .peer
+        .request("thread/start", title_thread_params(&session.cwd, session.model.as_deref()), Some(RPC_TIMEOUT))
+        .ok()?;
+    let thread = opened["thread"]["id"].as_str()?.to_string();
+    let (done, rx) = std::sync::mpsc::channel();
+    session.title_threads.lock().ok()?.insert(thread.clone(), TitleWait { text: None, done });
+    let mut turn = turn_start_params(&thread, description);
+    turn["effort"] = json!("low");
+    let title = match session.peer.request("turn/start", turn, Some(RPC_TIMEOUT)) {
+        Ok(_) => rx.recv_timeout(super::title::TIMEOUT).ok().flatten(),
+        Err(_) => None,
+    };
+    if let Ok(mut waits) = session.title_threads.lock() {
+        waits.remove(&thread);
+    }
+    super::title::clean(&title?)
+}
+
+/// 起标题的临时 thread 参数。
+pub(crate) fn title_thread_params(cwd: &str, model: Option<&str>) -> Value {
+    let mut params = json!({
+        "cwd": cwd,
+        "ephemeral": true,
+        "baseInstructions": TITLE_INSTRUCTIONS,
+        "approvalPolicy": "never",
+        "sandbox": "read-only",
+    });
+    if let Some(model) = model {
+        params["model"] = json!(model);
+    }
+    params
+}
+
+/// 这条通知属于起标题的临时 thread 就收下（回复攒起来，回合结束交出去）并返回 true。
+fn on_title_thread(session: &CodexSession, method: &str, params: &Value) -> bool {
+    let Some(thread) = params["threadId"].as_str() else { return false };
+    let Ok(mut waits) = session.title_threads.lock() else { return false };
+    let Some(wait) = waits.get_mut(thread) else { return false };
+    match method {
+        "item/completed" if params["item"]["type"] == "agentMessage" => {
+            wait.text = params["item"]["text"].as_str().map(str::to_string);
+        }
+        "turn/completed" => {
+            let ok = params["turn"]["status"] != "failed";
+            let _ = wait.done.send(wait.text.take().filter(|_| ok));
+        }
+        _ => {}
+    }
+    true
 }
 
 /// 通知带的 threadId 不是这条会话的主线程（子代理的子线程）。不带 threadId 的（技能变更、账号类）不算。
@@ -1526,6 +1648,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn title_thread_is_ephemeral_read_only_and_uses_the_title_prompt() {
+        let p = title_thread_params("C:/w", Some("gpt-x"));
+        assert_eq!(p["ephemeral"], true);
+        assert_eq!(p["sandbox"], "read-only");
+        assert_eq!(p["approvalPolicy"], "never");
+        assert_eq!(p["model"], "gpt-x");
+        assert!(p["baseInstructions"].as_str().unwrap().contains("Do not answer the request"));
+        assert!(title_thread_params("C:/w", None).get("model").is_none());
+    }
+
+    #[test]
     fn child_thread_notifications_are_not_the_main_threads() {
         assert!(is_foreign_thread(&json!({"threadId": "child", "turn": {"id": "t2"}}), "main"));
         assert!(!is_foreign_thread(&json!({"threadId": "main", "turn": {"id": "t1"}}), "main"));
@@ -1794,6 +1927,50 @@ mod tests {
 
     /// 真机：重新打开。没发过话的 thread 没有 rollout，`thread/resume` 报「没有 rollout」：没交换过回合时
     /// 新开一个；交换过回合时报没能恢复。不发回合，不用额度。
+    /// 真机：起标题的临时 thread 不进 thread 列表、回合能跑完，`thread/name/set` 能给真实 thread 写名字。
+    /// `cargo test -p meowo-app --lib acp::codex::tests::real_codex_title -- --ignored --nocapture`（会用掉一点额度；
+    /// 额度用完时临时 thread 的回合以 usageLimitExceeded 失败，标题为空，其余断言照样成立）。
+    #[test]
+    #[ignore]
+    fn real_codex_title() {
+        let live = Live::start("title");
+        let cwd = live.dir.to_string_lossy().into_owned();
+        let opened = live.request("thread/start", title_thread_params(&cwd, None)).unwrap();
+        let tid = opened["thread"]["id"].as_str().unwrap().to_string();
+        eprintln!("临时 thread ephemeral={}", opened["thread"]["ephemeral"]);
+        let mut turn = turn_start_params(&tid, "帮我看看为什么 meowo 的会话标题在创建后不会随着 agent 总结而更新");
+        turn["effort"] = json!("low");
+        live.request("turn/start", turn).unwrap();
+        let mut text = None;
+        loop {
+            match live.rx.recv_timeout(std::time::Duration::from_secs(90)).unwrap() {
+                Incoming::Notification { method, params } if params["threadId"] == tid.as_str() => {
+                    if method == "item/completed" && params["item"]["type"] == "agentMessage" {
+                        text = params["item"]["text"].as_str().map(str::to_string);
+                    }
+                    if method == "turn/completed" {
+                        eprintln!("回合结束：{}，错误：{}", params["turn"]["status"], params["turn"]["error"]["codexErrorInfo"]);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        eprintln!("临时 thread 的标题：{:?}", text.as_deref().and_then(super::super::title::clean));
+        let listed = live.request("thread/list", json!({})).unwrap();
+        assert!(!listed.to_string().contains(&tid), "临时 thread 不该进 thread 列表");
+
+        // 写回：给一个真实 thread 起名，thread/read 读得到。
+        let main = live.request("thread/start", thread_start_params(&cwd, None, None)).unwrap();
+        let main_id = main["thread"]["id"].as_str().unwrap().to_string();
+        let set = live.request("thread/name/set", json!({"threadId": main_id, "name": "排查会话标题不更新"}));
+        eprintln!("thread/name/set：{set:?}");
+        set.unwrap();
+        let read = live.request("thread/read", json!({"threadId": main_id})).unwrap();
+        eprintln!("thread/read name：{}", read["thread"]["name"]);
+        assert_eq!(read["thread"]["name"], "排查会话标题不更新");
+    }
+
     /// `cargo test -p meowo-app --lib acp::codex::tests::real_codex_reopen -- --ignored --nocapture`
     #[test]
     #[ignore]
