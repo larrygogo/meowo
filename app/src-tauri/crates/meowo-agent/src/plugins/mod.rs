@@ -51,7 +51,7 @@
 //! 2. **`impl AgentPlugin` 的方法按 trait 在 `registry.rs` 里的声明顺序排**；新增方法插到 trait
 //!    顺序上的相邻方法旁。存量不整体重排：一次搬动上千行的 diff 没法审，也会和并行分支冲突。
 //! 3. **中转**：`struct <Agent>Relay;` 私有（不加 `pub`），与 `RELAY*` static、`impl RelayCap`
-//!    连成一块紧跟 `PROXY`；外部只经 `AgentPlugin::relay()` 拿 `&dyn RelayCap`。
+//!    连成一块放在 `PROXY` 之后；外部只经 `AgentPlugin::relay()` 拿 `&dyn RelayCap`。
 //! 4. **能力声明**：覆盖的每个方法上写一行取证来源（实测版本、官方文档或二进制字符串）；
 //!    没取证就不覆盖，留 trait 的保守默认。
 //! 5. **按变体门控**：只有变体之间 flag 或能力真的不同时才按 `variant_tag` 分支（例：kimi 的
@@ -61,7 +61,7 @@
 //!    claude 由 `install-hooks.mjs` 同步测试守，opencode 由模板一致性测试守，codex 取证到同类行为再补。
 //! 7. **hook timeout**：`HookEvent::with_timeout` 的数值原样写进 CLI 配置，单位是该 CLI 自己的
 //!    单位——现役五家都是秒（opencode 不写 timeout）。kimi 的 TOML 写入固定写 5、不读声明值，
-//!    要给 kimi 改 timeout 先改 `config::kimi_toml`。各家写出的值由本文件的测试钉住。
+//!    要给 kimi 改 timeout 先改 `config::kimi_toml`。各家声明的值由本文件的测试钉住。
 //! 8. **登录与登出**：登录入口写 `LoginEntry::Subcommand(&[..])` 或 `LoginEntry::BareLaunch`，没有
 //!    入口写 `None`；登出声明了子命令就跑命令，否则删凭据文件，这个判定只在
 //!    [`crate::variant::Installation::logout_plan`] 做。
@@ -89,10 +89,11 @@ mod tests {
     use crate::auth::LoginEntry;
     use crate::registry::deep;
 
-    /// 钉住各插件写进 CLI 配置的 hook timeout 原值（单位是各 CLI 自己的单位，现役全是秒）。
-    /// 这里变了就是写给用户 CLI 的配置变了：确认是有意的、且单位没弄错，再改期望值。
+    /// 钉住各插件每个事件声明的 hook timeout（单位是各 CLI 自己的单位，现役全是秒）。除 kimi 外
+    /// 这就是写进 CLI 配置的值（kimi 的 TOML 写入固定写 5，见 `config::kimi_toml`）。这里变了就是
+    /// 写给用户 CLI 的配置要变：确认是有意的、且单位没弄错，再改期望值。
     #[test]
-    fn hook_timeouts_written_to_cli_configs_are_pinned() {
+    fn declared_hook_timeouts_are_pinned() {
         let mut got = Vec::new();
         for p in deep() {
             for v in p.variants() {
