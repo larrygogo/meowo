@@ -1,8 +1,8 @@
 // 卡片的生命周期：进程换代清卡、题面过期与消解、屏幕卡刚答完的兜底压制、审批卡 Esc 两段式确认。
 // 两个 hook 各在 ChatWindow 原来那段代码的位置调用，effect 注册先后不变。
-import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { dismissInteractiveQuestion, type ChatHistory, type ChatItem, type RuntimeRequest } from "../../api";
+import { useTauriEvent } from "../../hooks/useTauriEvent";
 import type { useT } from "../../i18n";
 import { remoteUi } from "../../remoteMode";
 import type { TerminalAttention } from "../../terminalAttention";
@@ -49,17 +49,9 @@ export function useCardLifecycle({
     setDismissedAttention(null);
     setTerminalAttention(null);
   };
-  useEffect(() => {
-    let un: (() => void) | undefined;
-    let cancelled = false;
-    listen<{ sessionId: number }>("pty-restarted", (event) => {
-      if (event.payload.sessionId === activeSessionRef.current) processRestartedRef.current();
-    }).then((fn) => {
-      if (cancelled) fn(); else un = fn;
-    }).catch(() => {});
-    return () => { cancelled = true; un?.(); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- 两个 ref 由 ChatWindow 传入、引用稳定，mount-once 同原来
-  }, []);
+  useTauriEvent<{ sessionId: number }>("pty-restarted", (event) => {
+    if (event.payload.sessionId === activeSessionRef.current) processRestartedRef.current();
+  });
 
   // 题面的轮询兜底在 useApprovalChannel 的 pendingInteraction 合并轮询里（同一次 IPC
   // 取审批 + 题面）。兜底过期：识别一直没就绪、用户已在终端答完的情况下，别让展示卡挂一辈子。

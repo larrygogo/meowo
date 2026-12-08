@@ -387,6 +387,18 @@ export function openLink(url: string): Promise<void> {
   return invoke("open_link", { url });
 }
 
+/** 应用自己发起的外链（关于页、更新窗里的官网 / 发布页）。后端只放行可信域白名单，
+ *  比 openLink 更严：这类入口的目标用户没机会审视。 */
+export function openUrl(url: string): Promise<void> {
+  return invoke("open_url", { url });
+}
+
+/** 让后端聚焦（必要时打开）对话窗并切到设置页。窗口内优先走 settingsNav 的原地切页，
+ *  灵动岛等没有设置页的窗口才直接调它。远程桥对它返 null。 */
+export function openSettingsWindow(): Promise<void> {
+  return invoke("open_settings");
+}
+
 /**
  * 把粘贴进对话输入框的图片/文件内容落成临时文件，返回绝对路径。
  * webview 剪贴板拿不到源文件路径（File 只有内容），附件协议却是「路径列表交给 CLI 读」，

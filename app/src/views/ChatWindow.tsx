@@ -3,7 +3,6 @@ import { FEEDBACK_MS } from "../hooks/useFlash";
 import { invoke } from "@tauri-apps/api/core";
 // 文件拖入走 Tauri 的 drag-drop 事件(webview 原生 drop 被拦截,DOM 拿不到 File;
 // Tauri 事件反而直接给**源路径**,附件协议正好只要路径)。
-import { listen } from "@tauri-apps/api/event";
 import { folderName, pathKey } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
 import { agentChatUi, attachBackgroundSession, promptQueueRetry, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, sessionLaunchSelections, historyTone, historyTurnTone, writeManagedTerminal, type ChatHistory, type ChatItem, type ChatUi, type LiveSession, type PendingApproval } from "../api";
@@ -1120,19 +1119,11 @@ export function ChatWindow() {
     void refreshSessionModel(sessionId).catch(() => {});
   }, [sessionId]);
 
-  useEffect(() => {
-    let un: (() => void) | undefined;
-    let cancelled = false;
-    // 被带去某个会话（点卡片、通知、新会话 reveal）时新建页 / 管理页让位。
-    listen<number>("chat-session-changed", (event) => {
-      leavePages();
-      resetTo(event.payload);
-    }).then((fn) => {
-      if (cancelled) fn(); else un = fn;
-    }).catch(() => {});
-    return () => { cancelled = true; un?.(); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- 来自 useMainPages 的 useCallback([])，引用稳定
-  }, [resetTo]);
+  // 被带去某个会话（点卡片、通知、新会话 reveal）时新建页 / 管理页让位。
+  useTauriEvent<number>("chat-session-changed", (event) => {
+    leavePages();
+    resetTo(event.payload);
+  });
 
   // 卡片生命周期（进程换代清卡、题面过期与消解、屏幕卡刚答完压住兜底卡）：features/requestCards/useCardLifecycle。
   const life = useCardLifecycle({

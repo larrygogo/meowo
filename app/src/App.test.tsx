@@ -74,6 +74,9 @@ vi.stubGlobal("ResizeObserver", MockResizeObserver);
 const openNewSessionWindowMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("./api", () => ({
   openNewSessionWindow: () => openNewSessionWindowMock(),
+  // 灵动岛打开会话 / 打开设置走 api.ts 的封装：转回（被 mock 的）core invoke，断言照旧看 invoke 收到的命令。
+  openChatWindow: async (sessionId: number) => (await import("@tauri-apps/api/core")).invoke("open_chat_window", { sessionId }),
+  openSettingsWindow: async () => (await import("@tauri-apps/api/core")).invoke("open_settings"),
   getLiveSessionsCounts: () => getLiveSessionsCounts(),
   // 与真实 api.ts 同款归一化：允许各测试继续用「裸数组」写 mock 数据，这里补上
   // { items, next_cursor } 包装（给满 limit → 用末项当游标；给不满 → 到底）。

@@ -12,7 +12,7 @@
 // - 令牌只在后端；这里拿到的只有平台、主机、账号名与要不要重新添加。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useFlash } from "../../hooks/useFlash";
-import { listen } from "@tauri-apps/api/event";
+import { useTauriEvent } from "../../hooks/useTauriEvent";
 import {
   FORGE_LOGIN_EVENT,
   GITHUB_CHANGED_EVENT,
@@ -116,23 +116,18 @@ export function ForgeAccountList() {
       .catch((e) => { if (alive.current) setError(formatBackendError(e, t.locale)); });
   }, [t.locale]);
 
-  useEffect(() => {
+  // 依赖保持 [reload, t]：与订阅拆开前同一个 effect 的重跑时机一致。
+  useEffect(() => { reload(); }, [reload, t]);
+  useTauriEvent(GITHUB_CHANGED_EVENT, () => reload());
+  useTauriEvent<ForgeLoginFinished>(FORGE_LOGIN_EVENT, (event) => {
+    const { state, error: reason } = event.payload;
+    // 结束了就收起表单：过期、拒绝的说明显示在列表底下（表单开着时看不到）。
+    if (state !== "error") setDraft(null);
+    if (state === "expired") setNotice(t.forgeAccounts.expired);
+    else if (state === "denied") setNotice(t.forgeAccounts.denied);
+    else if (state === "error") setError(t.forgeAccounts.loginFailed(formatBackendError(reason ?? "", t.locale)));
     reload();
-    const disposers: Array<Promise<() => void>> = [];
-    try {
-      disposers.push(listen(GITHUB_CHANGED_EVENT, () => reload()));
-      disposers.push(listen<ForgeLoginFinished>(FORGE_LOGIN_EVENT, (event) => {
-        const { state, error: reason } = event.payload;
-        // 结束了就收起表单：过期、拒绝的说明显示在列表底下（表单开着时看不到）。
-        if (state !== "error") setDraft(null);
-        if (state === "expired") setNotice(t.forgeAccounts.expired);
-        else if (state === "denied") setNotice(t.forgeAccounts.denied);
-        else if (state === "error") setError(t.forgeAccounts.loginFailed(formatBackendError(reason ?? "", t.locale)));
-        reload();
-      }));
-    } catch { /* 非 Tauri 环境 */ }
-    return () => { disposers.forEach((p) => void p.then((off) => off()).catch(() => {})); };
-  }, [reload, t]);
+  });
 
   const accounts = status?.accounts ?? [];
   const pending = status?.pending ?? null;

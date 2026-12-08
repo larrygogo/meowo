@@ -34,13 +34,13 @@ import { TeamSection, useTeamDraft } from "./settings/TeamSection";
 import { icBot, icCards, icGitPr, icInfo, icKeyboard, icSmartphone, icUserCircle } from "../icons/glyphs.settings";
 import { busyProps } from "../busyButton";
 import { effectiveChannel, isPrerelease } from "../updateChannel";
-import { openStableRollback } from "../api";
+import { openStableRollback, openUrl } from "../api";
 
 const REPO = "github.com/larrygogo/meowo";
 const REPO_URL = "https://github.com/larrygogo/meowo";
 const SITE = "meowo.io";
 const SITE_URL = "https://meowo.io";
-const openExt = (url: string) => invoke("open_url", { url }).catch((e) => console.error("[about] 打开链接失败：", url, e));
+const openExt = (url: string) => openUrl(url).catch((e) => console.error("[about] 打开链接失败：", url, e));
 
 // 分区按「用户要找的事」分（设置页精简 2026-11-19，对照 macOS 系统设置 / Linear / Raycast 的分组）：
 // 「网络」整页只有代理一项，并进通用；「扩展」和账号各有一个同样的 Agent 下拉，并进 Agent 页（id 沿用
