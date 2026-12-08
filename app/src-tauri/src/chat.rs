@@ -861,7 +861,7 @@ pub(crate) async fn get_chat_history(
     let runtimes = state.session_runtimes.clone();
     let pty_live = state.ptys.is_active(session_id);
     let broker_approval = state.ptys.pending_approval(session_id).is_some();
-    let screen_sight = state.ptys.screen_states().get(&session_id).copied();
+    let screen_sight = state.ptys.status_screen_states().get(&session_id).copied();
     tauri::async_runtime::spawn_blocking(move || {
         load_chat_history(
             &db_path,
@@ -891,7 +891,7 @@ pub(crate) async fn get_chat_history(
 /// 宿主自己读一次会话此刻的状态与模式（排队的切换在回合结束时由宿主执行，不依赖前端开着这个会话，
 /// 做空复核 M3）。与 get_chat_history 同一组原料，只读不翻页。
 pub(crate) fn session_snapshot(state: &super::AppState, session_id: i64) -> Option<ChatHistory> {
-    let screen_sight = state.ptys.screen_states().get(&session_id).copied();
+    let screen_sight = state.ptys.status_screen_states().get(&session_id).copied();
     load_chat_history(
         &state.db_path,
         &state.chat_mtimes,
