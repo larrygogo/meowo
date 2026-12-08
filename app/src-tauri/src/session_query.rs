@@ -1395,6 +1395,10 @@ pub(crate) fn live_view<'a>(row: SessionFacts<'a>, facts: LiveFacts<'_>, now: i6
 /// 「等待中」边缘时才调用；mtime 缓存下稳态零 IO）。列表（live_sessions_blocking /
 /// foreign_live_items）、角标（counts_for_store）与托盘（watch.rs）必须喂完全相同的原料——
 /// 任何一端少喂一样，数字就会与列表打架。
+///
+/// 通知（`watch::attention`）与本裁判在「等你」上同口径（屏幕 blocked 优先、屏幕确认 working
+/// 不算等），只有一格有意不同：只剩后台命令在跑时这里算运行中，通知仍发「等待你回复」
+/// （它的后台原料只看子代理——后台命令可能是开着不关的 dev server，见 attention 的文档）。
 pub(crate) fn tab_class(
     connected: bool,
     status: &str,

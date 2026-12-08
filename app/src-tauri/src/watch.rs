@@ -568,11 +568,18 @@ impl<'a> Attention<'a> {
 /// StopFailure 结束（status=waiting）、屏幕随后挂出登录/授权提示时，原先会同时弹「屏幕阻塞」
 /// 和「等待你回复」两条。
 ///
+/// 「等待」同样让位给屏幕确认 working，与看板 tab_class 一致（屏幕 working 优先于 DB 的 waiting）：
+/// 库里的 status 靠 hook 事件驱动、天然滞后，用户刚敲回车、agent 已在跑时库里可能还是 waiting；
+/// 屏幕确认在跑就不是在等你，看板和托盘都算运行中，通知不能再弹「等待你回复」。
+///
 /// - `confirmed_screen`：broker 确认的屏幕状态（LiveView::screen，回退结论已剔除）。
 /// - `background_busy`：主回合停了但后台子任务还在跑——此时不是「等你」，不发「等待」
 ///   (原料为 TranscriptInfo::busy_subagents)。后台跑完后 CLI 自动续跑的那一回合结束时才发，
-///   一次任务只提醒一次(对照 Kimi:后台工作只在原地留痕,不打断)。后台命令(busy_shells)
-///   不压提醒:它可能是开着不关的 dev server,压住就再也等不到这条提醒。
+///   一次任务只提醒一次(对照 Kimi:后台工作只在原地留痕,不打断)。
+///
+/// **有意与看板不同的一格**：只剩后台命令(busy_shells)在跑时，看板 tab_class 算运行中，这里
+/// 仍发「等待」。后台命令可能是开着不关的 dev server，压住就再也等不到这条提醒（#263 定的
+/// 规则：后台命令计入「后台还在干活」只管显示与 tab 归属，「回合完成」提醒仍只看子代理）。
 pub(crate) fn attention<'a>(
     error_fp: Option<&'a str>,
     pending_review: Option<&'a str>,
@@ -586,8 +593,10 @@ pub(crate) fn attention<'a>(
     if let Some(kind) = pending_review {
         return Some(Attention::Pending(kind));
     }
-    if confirmed_screen == Some("blocked") {
-        return Some(Attention::Blocked);
+    match confirmed_screen {
+        Some("blocked") => return Some(Attention::Blocked),
+        Some("working") => return None,
+        _ => {}
     }
     (status == "waiting" && !background_busy).then_some(Attention::Waiting)
 }
@@ -1623,6 +1632,8 @@ pub(crate) fn spawn_liveness_watch(
                     // 开关不会把积压的旧事一次性炸出来。被「正在看」抑制的不发，任务栏注意力
                     // 随之跳过：闪一个已在前台的窗口毫无意义。
                     // step 无论命中与否都要跑：没命中的种类要清条目。
+                    // 「阻塞底下仍在等」只在屏幕 blocked 时被用到（hold 分支），此时屏幕不是 working，
+                    // 不传屏幕与上面的 hit 口径一致：屏幕 working 时 hit 不是 Blocked，不会走到这里。
                     let waiting_underneath =
                         attention(None, None, None, &s.session.status, busy_subagents > 0)
                             == Some(Attention::Waiting);
@@ -1766,7 +1777,8 @@ mod attention_tests {
                                 error.map(Attention::Error),
                                 pending.map(Attention::Pending),
                                 (screen == Some("blocked")).then_some(Attention::Blocked),
-                                (status == "waiting" && !busy).then_some(Attention::Waiting),
+                                (status == "waiting" && !busy && screen != Some("working"))
+                                    .then_some(Attention::Waiting),
                             ];
                             let want = holds.into_iter().flatten().next();
                             let case = format!("{error:?} {pending:?} {screen:?} {status} busy={busy}");
@@ -1778,6 +1790,16 @@ mod attention_tests {
                             // 屏幕阻塞时永远不发「等待你回复」（与看板 tab_class 的 blocked 优先一致）。
                             if screen == Some("blocked") {
                                 assert_ne!(got, Some(Attention::Waiting), "{case}");
+                            }
+                            // 屏幕确认 working 时也永远不发「等待你回复」（看板 tab_class 算运行中）。
+                            if screen == Some("working") {
+                                assert_ne!(got, Some(Attention::Waiting), "{case}");
+                            }
+                            // 发「等待」的每一格，看板都归「待交互」（busy 是子代理在跑，tab_class 的
+                            // 后台原料至少包含它）。反过来不成立：只剩后台命令时看板算运行中而这里仍发
+                            // 等待，见 shell_only_background_still_notifies_waiting。
+                            if got == Some(Attention::Waiting) {
+                                assert_eq!(tab_class(true, status, pending, screen, || busy), Some("waiting"), "{case}");
                             }
                         }
                     }
@@ -1947,6 +1969,41 @@ mod attention_tests {
         assert_eq!(tray_class(false, true, "running", None, Some("blocked"), true), Some("waiting"));
         // 出错恒计入需关注，后台再忙也一样。
         assert_eq!(tray_class(true, true, "running", None, Some("working"), true), Some("waiting"));
+    }
+
+    /// 钉住：DB 还是 waiting、屏幕已确认 working（用户刚敲了回车，hook 还没把状态改回 running）。
+    /// 看板与托盘都算运行中，通知原先仍弹「等待你回复」；现在不发，也不算「阻塞底下仍在等」。
+    #[test]
+    fn confirmed_working_screen_suppresses_waiting() {
+        assert_eq!(attention(None, None, Some("working"), "waiting", false), None);
+        assert_eq!(tab_class(true, "waiting", None, Some("working"), || false), Some("running"));
+        assert_eq!(tray_class(false, true, "waiting", None, Some("working"), false), Some("running"));
+        // 优先级不变：错误、待审批照样压过屏幕 working。
+        assert_eq!(attention(Some("e"), None, Some("working"), "waiting", false), Some(Attention::Error("e")));
+        assert_eq!(
+            attention(None, Some("approval"), Some("working"), "waiting", false),
+            Some(Attention::Pending("approval"))
+        );
+        // 去重表：屏幕 working 期间等待条目被清掉，回合真停下来（屏幕不再 working）时照常提醒。
+        let mut notified = Notified::default();
+        assert!(notified.step("s", attention(None, None, None, "waiting", false), false, true));
+        assert!(!notified.step_with("s", attention(None, None, Some("working"), "waiting", false), false, false, true));
+        assert_eq!(notified.recorded(NotifyKind::Waiting, "s"), None);
+        assert!(notified.step("s", attention(None, None, Some("idle"), "waiting", false), false, true));
+    }
+
+    /// 有意保留的差异（#263 定的规则）：只剩后台命令（busy_shells）在跑、没有子代理时，看板与托盘
+    /// 算运行中，通知仍发「等待你回复」——后台命令可能是开着不关的 dev server，压住就再也等不到提醒。
+    /// 通知循环给 attention 传的是 busy_subagents > 0，给看板/托盘传的是 background_busy()（含命令）。
+    #[test]
+    fn shell_only_background_still_notifies_waiting() {
+        let (busy_subagents, background_busy) = (0u32, true);
+        assert_eq!(
+            attention(None, None, None, "waiting", busy_subagents > 0),
+            Some(Attention::Waiting)
+        );
+        assert_eq!(tab_class(true, "waiting", None, None, || background_busy), Some("running"));
+        assert_eq!(tray_class(false, true, "waiting", None, None, background_busy), Some("running"));
     }
 }
 
