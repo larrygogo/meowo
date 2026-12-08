@@ -22,7 +22,10 @@ export function useTauriEvent<T>(event: string, handler: (event: Event<T>) => vo
     let unlisten: (() => void) | undefined;
 
     try {
-      void listen<T>(event, (incoming) => handlerRef.current(incoming))
+      void listen<T>(event, (incoming) => {
+        // 卸载早于注册完成的窗口里到达的事件不再交给已卸载的组件（原来各处手写的 alive 判断）。
+        if (!disposed) handlerRef.current(incoming);
+      })
         .then((dispose) => {
           if (disposed) dispose();
           else unlisten = dispose;
@@ -31,8 +34,8 @@ export function useTauriEvent<T>(event: string, handler: (event: Event<T>) => vo
         // 至少留下线索。
         .catch((error) => console.error(`listen(${event}) 注册失败`, error));
     } catch (error) {
-      // 同步抛错只出现在非 Tauri 环境（纯浏览器预览、单测里没 mock 事件模块）：迁进来的各处
-      // 手写 listen 原本都包了 try/catch，这里统一兜住，别让一个订阅失败把整棵组件树带崩。
+      // 真实 Tauri 里 listen 是 async，不会同步抛；这里兜的是测试或非 Tauri 环境里同步抛错的
+      // mock，别让一个订阅失败把整棵组件树带崩（原来 ForgeBar 等四处各自包了 try/catch）。
       console.error(`listen(${event}) 注册失败`, error);
     }
 
