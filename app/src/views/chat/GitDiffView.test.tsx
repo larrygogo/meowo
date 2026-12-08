@@ -207,6 +207,40 @@ describe("GitDiffView 远程头行", () => {
     expect(invoke).not.toHaveBeenCalledWith("list_file_openers", { cwd: "C:/plain", rel: "note.ts" });
     expect(invoke).toHaveBeenCalledWith("read_file_text", { cwd: "C:/plain", rel: "note.ts", sessionCwd: "C:/plain" });
   });
+
+  // 路径菜单里全是在电脑上开程序、定位文件、复制电脑绝对路径的动作，手机长按不该弹出来。
+  it("手机长按文件树行不出路径菜单", async () => {
+    markRemoteUi();
+    const client: WorkspaceFileClient = {
+      list: vi.fn().mockResolvedValue([
+        { name: "src", relPath: "src", isDir: true },
+        { name: "a.ts", relPath: "a.ts", isDir: false },
+      ]),
+      readText: vi.fn(),
+      readImage: vi.fn(),
+      search: vi.fn(),
+    };
+    render(<FilesView cwd="C:/repo" sessionCwd="C:/repo" client={client} />);
+    fireEvent.contextMenu(await screen.findByText("a.ts"), { clientX: 10, clientY: 10 });
+    fireEvent.contextMenu(screen.getByText("src"), { clientX: 10, clientY: 10 });
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  // 手机「更改」切到 worktree / 子仓库后 cwd 不是会话目录，读图要带上会话目录，桥才认得这个仓库。
+  it("手机「更改」里点开改过的图片，读图带上会话目录", async () => {
+    markRemoteUi();
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === "read_image_preview") return { dataUrl: "data:image/png;base64,AA==", tooLarge: false };
+      if (command === "git_file_diff") return { path: "logo.png", status: "M", diff: "(binary file)", truncated: false };
+      return [];
+    });
+    render(
+      <ChangesView cwd="C:/repo-wt" sessionCwd="C:/repo" summary={{ ...summary, files: [{ path: "logo.png", status: "M", additions: null, deletions: null }] }}
+        comments={[]} touchedPaths={[]} turnTouchedPaths={[]} onAddComment={() => {}} onRemoveComment={() => {}} escOverrideRef={{ current: null }} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /logo\.png/ }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("read_image_preview", { cwd: "C:/repo-wt", rel: "logo.png", sessionCwd: "C:/repo" }));
+  });
 });
 
 describe("GitDiffView 列表 / 树形（对照 Kimi 改动面板）", () => {

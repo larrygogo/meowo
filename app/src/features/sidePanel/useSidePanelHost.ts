@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { revealTerminalPath, type ChatItem } from "../../api";
 import { imeComposing } from "../../ime";
 import { remoteUi } from "../../remoteMode";
@@ -178,6 +178,13 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
     lead: remoteUi() ? null : lead.leadState,
   });
 
+  // 手机面板切页（RemotePanel 的 onTabChange）。RemotePanel 是 memo 的，这里给内联函数的话每次击键都是
+  // 新引用，memo 失效、整棵文件树跟着重新比对；panelActions 本身由 usePanel 的 useMemo 稳住。
+  const onRemoteTabChange = useCallback(
+    (tab: "changes" | "files") => (tab === "files" ? panelActions.openFiles() : panelActions.openDiff()),
+    [panelActions],
+  );
+
   // 标题栏的面板属性。
   const titleBar: PanelTitleBarProps = {
     changesOpen: panelState.visible && panel.active?.type === "diff",
@@ -229,6 +236,7 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
     revealChange,
     revealFile,
     panelModel,
+    onRemoteTabChange,
     titleBar,
     runPanelCommand,
     dockedPanelWidth,

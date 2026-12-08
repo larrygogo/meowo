@@ -12,13 +12,12 @@ vi.mock("./ComposerAttachmentStrip", () => ({ ComposerAttachmentStrip: () => <di
 vi.mock("./ComposerInput", () => ({ ComposerInput: () => <div data-testid="input" /> }));
 vi.mock("./ComposeActions", () => ({ ComposeActions: () => <div data-testid="actions" /> }));
 vi.mock("../send/SendErrorBar", () => ({ SendErrorBar: () => <div data-testid="error" /> }));
-vi.mock("../../views/chat/SubagentViewNotice", () => ({ SubagentViewNotice: () => <div data-testid="subagent" /> }));
 
 import { ComposerFrame } from "./ComposerFrame";
 
 afterEach(cleanup);
 
-function setup(dirGone = false) {
+function setup(dirGone = false, subagent: ComposerFrameProps["subagent"] = { shown: false, name: null, busy: false, onBack: vi.fn() }) {
   const setExpanded = vi.fn();
   const props: ComposerFrameProps = {
     sessionId: 1, composeRef: createRef<HTMLElement>(), dirGone, locked: true, expanded: true,
@@ -30,7 +29,7 @@ function setup(dirGone = false) {
     suggestion: null, running: false, acceptSuggestion: vi.fn(),
     input: { promptInputRef: createRef<HTMLTextAreaElement>() } as never,
     actions: {} as never, errorBar: {} as never,
-    subagent: { shown: false, name: "", busy: false, onBack: vi.fn() },
+    subagent,
     nativeDraftMoved: false, dismissNativeDraft: vi.fn(), undoNotice: false, dismissUndo: vi.fn(),
     copyNotice: null, t: zh as never,
   };
@@ -57,5 +56,11 @@ describe("输入框外框装配", () => {
     for (const id of ["slash", "at", "review", "attachments", "input", "actions", "error"]) {
       expect(screen.queryByTestId(id)).toBeNull();
     }
+  });
+
+  // 子代理没有名字时横幅写「未命名」，不是一对空引号。
+  it("终端停在没名字的子代理上：横幅显示「未命名」", () => {
+    setup(false, { shown: true, name: null, busy: false, onBack: vi.fn() });
+    expect(screen.getByRole("status").textContent).toContain("「未命名」");
   });
 });

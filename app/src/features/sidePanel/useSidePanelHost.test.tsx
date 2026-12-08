@@ -24,6 +24,17 @@ vi.mock("../../api", async (importActual) => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => {}) }));
 vi.mock("../../views/chat/SidePanel", () => ({ SidePanel: () => <div data-testid="side-panel" /> }));
+// 手机面板换成同样 memo 过的计数桩：只看 SidePanelHost 传进去的 props 稳不稳，不渲染真实文件树。
+const remotePanelRenders = vi.hoisted(() => ({ count: 0 }));
+vi.mock("./RemotePanel", async () => {
+  const { memo } = await import("react");
+  return {
+    RemotePanel: memo(function RemotePanelStub() {
+      remotePanelRenders.count += 1;
+      return <div data-testid="remote-panel" />;
+    }),
+  };
+});
 
 const { useSidePanelHost } = await import("./useSidePanelHost");
 const { SidePanelHost } = await import("./SidePanelHost");
@@ -186,6 +197,32 @@ describe("会话信息栏", () => {
     expect(container.querySelector(".session-info")).not.toBeNull();
     rerender(<Harness {...base} pageCovered />);
     expect(container.querySelector(".session-info")).toBeNull();
+  });
+});
+
+describe("手机面板不随输入框重渲染", () => {
+  // 手机上每打一个字 ChatWindow 都重渲染；RemotePanel 是 memo 的，props 里只要有一个每次新建的函数，
+  // 面板里上千行的文件树就要整棵重新比对。
+  it("父组件重渲染、面板状态没变时 RemotePanel 不重渲染", async () => {
+    remote.on = true;
+    let openFiles: (() => void) | null = null;
+    const PRS: string[] = [];
+    function Harness({ draft, ...deps }: Deps & { draft: string }) {
+      const host = useSidePanelHost(deps);
+      openFiles = host.panelActions.openFiles;
+      return <><span data-testid="draft">{draft}</span><SidePanelHost host={host} width={host.diffResize.width} sessionPrUrls={PRS} /></>;
+    }
+    const view = render(<Harness {...base} draft="" />);
+    act(() => openFiles!());
+    await view.findByTestId("remote-panel");
+    // 等摘要等异步结果落定，之后只剩「打字」带来的重渲染。
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    const before = remotePanelRenders.count;
+    view.rerender(<Harness {...base} draft="a" />);
+    view.rerender(<Harness {...base} draft="ab" />);
+    view.rerender(<Harness {...base} draft="abc" />);
+    expect(view.getByTestId("draft").textContent).toBe("abc");
+    expect(remotePanelRenders.count).toBe(before);
   });
 });
 

@@ -326,10 +326,11 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
     if (fetchDiff || !selectedPath || previewKindOf(selectedPath) !== "image" || images.has(selectedPath)) return;
     const rel = selectedPath;
     setImages((prev) => new Map(prev).set(rel, { loading: true, error: null, data: null }));
-    readImagePreview(cwd, rel)
+    // 手机「更改」切到 worktree / 子仓库时 cwd 不是会话目录，桥要凭会话目录认这个仓库（不带会被拒）。
+    readImagePreview(cwd, rel, sessionCwd)
       .then((data) => setImages((prev) => new Map(prev).set(rel, { loading: false, error: null, data })))
       .catch((error) => setImages((prev) => new Map(prev).set(rel, { loading: false, error: formatBackendError(error, t.locale), data: null })));
-  }, [selectedPath, images, cwd, t.locale, fetchDiff]);
+  }, [selectedPath, images, cwd, sessionCwd, t.locale, fetchDiff]);
   const [search, setSearch] = useState("");
   // 目录树默认全部展开，这里只记录被手动折叠的目录路径。
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -989,6 +990,9 @@ export function FilesView({ cwd, sessionCwd = null, live = false, reveal = null,
   // 树行/结果行右键的路径菜单（复制/定位/打开方式）。
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; rel: string; isDir: boolean } | null>(null);
   const openCtxMenu = (event: ReactMouseEvent, rel: string, isDir: boolean) => {
+    // 远程页不给路径菜单（同 ChangesView）：在电脑上开程序、定位文件、复制电脑绝对路径，手机上都没有意义，
+    // 长按交还浏览器默认行为。
+    if (remoteUi()) return;
     event.preventDefault();
     setCtxMenu({ x: event.clientX, y: event.clientY, rel, isDir });
   };

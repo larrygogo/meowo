@@ -1750,7 +1750,7 @@ export function ChatWindow() {
             }}
             subagent={{
               shown: subagentStuck?.sid === sessionId,
-              name: subagentStuck?.name ?? "",
+              name: subagentStuck?.name ?? null,
               busy: sending,
               onBack: () => void retryLeaveSubagentView(),
             }}

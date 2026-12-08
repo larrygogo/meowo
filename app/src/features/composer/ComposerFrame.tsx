@@ -41,7 +41,8 @@ export type ComposerFrameProps = {
   input: ComposerInputProps;
   actions: ComponentProps<typeof ComposeActions>;
   errorBar: SendErrorBarProps;
-  subagent: { shown: boolean; name: string; busy: boolean; onBack: () => void };
+  /** name 为 null 时横幅写「未命名」（SubagentViewNotice 兜底），别在上游收成空串。 */
+  subagent: { shown: boolean; name: string | null; busy: boolean; onBack: () => void };
   nativeDraftMoved: boolean;
   dismissNativeDraft: () => void;
   undoNotice: boolean;

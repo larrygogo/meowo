@@ -29,7 +29,7 @@ export function SidePanelHost({ host, width, sessionPrUrls }: {
   sessionPrUrls: readonly string[];
 }) {
   const t = useT();
-  const { panel, panelState, shownPanelState, panelActions, info, diffResize, liveCwd, pageCovered, compact, effectiveSummary, panelModel } = host;
+  const { panel, panelState, shownPanelState, panelActions, info, diffResize, liveCwd, pageCovered, compact, effectiveSummary, panelModel, onRemoteTabChange } = host;
   return (
     <>
       {/* 「查看改动」停靠面板：与 .chat-main 并列的右列，对话区收缩让位（非覆盖层）。
@@ -78,7 +78,7 @@ export function SidePanelHost({ host, width, sessionPrUrls }: {
                 onCollapse={panelActions.hide}
                 onToggleMaximize={panelActions.toggleExpanded}
                 activeTab={panel.active?.type === "files" ? "files" : "changes"}
-                onTabChange={(tab) => (tab === "files" ? panelActions.openFiles() : panelActions.openDiff())}
+                onTabChange={onRemoteTabChange}
               />
             )
             : (
