@@ -5,9 +5,12 @@
 //! 原生子 webview（browser_pane.rs）。
 //!
 //! - 会话归属来自 scoped token：agent 只能操作自己会话的面板浏览器，碰不到别的会话的。
-//! - 读页面、点击、输入都是往页面里注入一段脚本，用 `eval_with_callback` 把结果取回来。
-//!   页面元素按出现顺序编号（`data-meowo-ref="e12"`），agent 先 `browser_snapshot` 拿编号，
-//!   再按编号操作——和 Playwright MCP 的做法一样，不让 agent 自己拼 CSS 选择器。
+//! - 读页面是往页面里注入一段脚本，用 `eval_with_callback` 把结果取回来。页面元素按出现顺序
+//!   编号（e12），编号只记在脚本闭包里、不写进网页 DOM；同源 iframe 和 shadow DOM 里的也编号。
+//!   agent 先 `browser_snapshot` 拿编号，再按编号操作——和 Playwright MCP 的做法一样，不让
+//!   agent 自己拼 CSS 选择器。
+//! - 点击、输入、按键在 Windows 上经 WebView2 的 DevTools 协议（Input 域）发真实输入，网页
+//!   收到的事件 isTrusted 为 true；其他平台退回脚本合成事件，结果里注明。
 //! - 用户点了「接管」（`agent_paused`），所有操作直接拒绝。
 //! - 动作类工具做完自动回一份新快照，agent 不用再多调一次。
 
@@ -18,7 +21,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tauri::Manager;
 
-use crate::browser_pane::{self, BrowserPaneInfo, BrowserPanes};
+use crate::browser_pane::{self, AgentAction, BrowserPaneInfo, BrowserPanes};
 
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
@@ -107,7 +110,7 @@ pub(crate) fn handle(session_id: i64, tool: &str, args: &Value) -> Result<Value,
     if let Err(error) = browser_pane::keep_rendering(app, &panes, id) {
         eprintln!("[browser] 页签 {id} 保持渲染失败：{error}");
     }
-    mark_active(app, &panes, id);
+    mark_active(app, &panes, id, session_id, action_of(tool, args));
     let result = if tool == "browser_screenshot" {
         screenshot(app, id)
     } else {
@@ -139,7 +142,16 @@ pub(crate) async fn browser_agent_e2e(
 /// 截下面板浏览器当前的画面（JPEG）。agent 读快照只拿得到文字，看排版、样式、图表得靠它。
 fn screenshot(app: &tauri::AppHandle, id: u32) -> Result<Value, String> {
     let webview = browser_pane::webview(app, id)?;
-    let bytes = capture_jpeg(&webview)?;
+    // 光晕和 agent 鼠标是画在页面里的，截图前藏起来，等一帧让它真的从画面上消失。
+    let hidden = eval(app, id, "H.overlay(false)").is_ok();
+    if hidden {
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    let bytes = capture_jpeg(&webview);
+    if hidden {
+        let _ = eval(app, id, "H.overlay(true)");
+    }
+    let bytes = bytes?;
     use base64::Engine;
     let title = eval(app, id, "document.title + '\n' + location.href")
         .ok()
@@ -439,12 +451,86 @@ fn chat_window(app: &tauri::AppHandle, session_id: i64) -> Result<tauri::Window,
     Err("对话窗没能打开，面板浏览器用不了".into())
 }
 
-fn mark_active(app: &tauri::AppHandle, panes: &BrowserPanes, id: u32) {
-    browser_pane::update(app, &panes.panes, id, |info| info.agent_active = true);
+fn mark_active(
+    app: &tauri::AppHandle,
+    panes: &BrowserPanes,
+    id: u32,
+    session_id: i64,
+    action: Option<AgentAction>,
+) {
+    let known = panes
+        .panes
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).map(|info| info.agent_name.is_some()))
+        .unwrap_or(false);
+    let name = if known { None } else { agent_name(session_id) };
+    browser_pane::update(app, &panes.panes, id, |info| {
+        info.agent_active = true;
+        info.agent_action = action;
+        if name.is_some() {
+            info.agent_name = name;
+        }
+    });
     browser_pane::set_agent_input_locked(app, id, true);
     if let Ok(mut last) = last_used().lock() {
         last.insert(id, Instant::now());
     }
+}
+
+/// 会话归哪家 agent，取插件的 usage_name（"Claude" / "Kimi"），提示条和页面里的鼠标标签用。
+fn agent_name(session_id: i64) -> Option<String> {
+    let store = meowo_store::Store::open(crate::db_path()).ok()?;
+    let provider = store.session_provider_opt(session_id).ok()??;
+    meowo_agent::registry::by_id(&provider).map(|plugin| plugin.usage_name().to_string())
+}
+
+/// 这次工具调用在提示条上怎么写。要点元素的几步先不带目标，`point` 量到元素后再补上名字。
+fn action_of(tool: &str, args: &Value) -> Option<AgentAction> {
+    let arg = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .map(|s| truncate(s, 80))
+    };
+    let (kind, target) = match tool {
+        "browser_open" | "browser_navigate" => ("navigate", arg("url")),
+        "browser_back" => ("back", None),
+        "browser_forward" => ("forward", None),
+        "browser_reload" => ("reload", None),
+        "browser_click" => ("click", None),
+        "browser_type" => ("type", None),
+        "browser_select" => ("select", None),
+        "browser_press" => ("press", arg("key")),
+        "browser_scroll" => ("scroll", None),
+        "browser_emulate" => ("emulate", None),
+        "browser_evaluate" => ("script", None),
+        "browser_wait_for" => ("wait", arg("text")),
+        "browser_snapshot" | "browser_screenshot" => ("read", None),
+        _ => return None,
+    };
+    Some(AgentAction { kind, target })
+}
+
+/// 页面里亮起「agent 在操作」的光晕、鼠标标签写上名字。跳到新页面后这一层没了，所以读快照、
+/// 指元素前都带上它（幂等）。
+fn presence(app: &tauri::AppHandle, id: u32) -> String {
+    let name = app
+        .state::<BrowserPanes>()
+        .panes
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).and_then(|info| info.agent_name.clone()))
+        .unwrap_or_else(|| "Agent".into());
+    format!("H.presence({}), ", js_str(&name))
+}
+
+fn set_action_target(app: &tauri::AppHandle, id: u32, target: String) {
+    let panes = app.state::<BrowserPanes>();
+    browser_pane::update(app, &panes.panes, id, |info| {
+        if let Some(action) = info.agent_action.as_mut() {
+            action.target = Some(target);
+        }
+    });
 }
 
 fn last_used() -> &'static Mutex<std::collections::HashMap<u32, Instant>> {
@@ -474,7 +560,10 @@ fn schedule_idle(app: &tauri::AppHandle, id: u32) {
             .and_then(|map| map.get(&id).copied())
             .is_none_or(|at| at.elapsed() >= ACTIVE_LINGER);
         if idle {
-            browser_pane::update(&app, &panes.panes, id, |info| info.agent_active = false);
+            browser_pane::update(&app, &panes.panes, id, |info| {
+                info.agent_active = false;
+                info.agent_action = None;
+            });
             browser_pane::set_agent_input_locked(&app, id, false);
             // agent 停手了，页面上的 agent 鼠标也淡出。
             let _ = eval(&app, id, "H.hideCursor()");
@@ -500,7 +589,11 @@ fn point(app: &tauri::AppHandle, id: u32, r: &str) -> Result<(), String> {
         Some((x, y)) => format!("H.place({x}, {y}), "),
         None => String::new(),
     };
-    let at = eval(app, id, &format!("({place}H.point({}))", js_str(r)))?;
+    let at = eval(
+        app,
+        id,
+        &format!("({place}{}H.point({}))", presence(app, id), js_str(r)),
+    )?;
     if let (Some(x), Some(y)) = (
         at.get("x").and_then(Value::as_f64),
         at.get("y").and_then(Value::as_f64),
@@ -508,6 +601,13 @@ fn point(app: &tauri::AppHandle, id: u32, r: &str) -> Result<(), String> {
         if let Ok(mut map) = cursor_positions().lock() {
             map.insert(id, (x, y));
         }
+    }
+    if let Some(label) = at
+        .get("label")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        set_action_target(app, id, label.to_string());
     }
     // 和页面里鼠标的移动动画（CURSOR_MOVE_MS）对齐，再多留一点让人看清落点。
     std::thread::sleep(Duration::from_millis(480));
@@ -602,19 +702,29 @@ fn run(
         "browser_click" => {
             let r = ref_arg(args)?;
             point(app, id, &r)?;
-            act(app, id, &format!("H.click({})", js_str(&r)), generation)
+            if cfg!(windows) {
+                trusted_click(app, id, &r, generation)
+            } else {
+                act(app, id, &format!("H.click({})", js_str(&r)), generation)
+                    .map(|text| format!("{SCRIPTED_INPUT}{text}"))
+            }
         }
         "browser_type" => {
             let r = ref_arg(args)?;
             point(app, id, &r)?;
             let text = str_arg("text").unwrap_or_default();
             let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
-            act(
-                app,
-                id,
-                &format!("H.type({}, {}, {})", js_str(&r), js_str(&text), submit),
-                generation,
-            )
+            if cfg!(windows) {
+                trusted_type(app, id, &r, &text, submit, generation)
+            } else {
+                act(
+                    app,
+                    id,
+                    &format!("H.type({}, {}, {})", js_str(&r), js_str(&text), submit),
+                    generation,
+                )
+                .map(|text| format!("{SCRIPTED_INPUT}{text}"))
+            }
         }
         "browser_select" => {
             let r = ref_arg(args)?;
@@ -629,7 +739,14 @@ fn run(
         }
         "browser_press" => {
             let key = str_arg("key").ok_or("缺少 key")?;
-            act(app, id, &format!("H.press({})", js_str(&key)), generation)
+            match key_events(&key).filter(|_| cfg!(windows)) {
+                Some(calls) => {
+                    ensure_agent_control(&app.state::<BrowserPanes>(), id, generation)?;
+                    send_input(app, id, calls, generation)?;
+                    settle(app, id, generation, format!("已按下 {key}"))
+                }
+                None => act(app, id, &format!("H.press({})", js_str(&key)), generation),
+            }
         }
         "browser_scroll" => {
             let dy = args.get("dy").and_then(Value::as_f64).unwrap_or(600.0);
@@ -758,13 +875,252 @@ fn act(app: &tauri::AppHandle, id: u32, expr: &str, generation: u64) -> Result<S
         Value::String(s) => s,
         other => other.to_string(),
     };
+    settle(app, id, generation, note)
+}
+
+fn settle(
+    app: &tauri::AppHandle,
+    id: u32,
+    generation: u64,
+    note: String,
+) -> Result<String, String> {
     std::thread::sleep(Duration::from_millis(500));
     wait_loaded(app, id, generation)?;
     Ok(format!("{note}\n\n{}", snapshot(app, id)?))
 }
 
+/// 拿不到真实输入的平台（macOS 的 WKWebView 没有 DevTools 协议）用脚本合成事件，告诉 agent 一声：
+/// 只认真人操作的网站可能不响应，那时请用户在面板里自己点。
+const SCRIPTED_INPUT: &str =
+    "（本平台用脚本模拟点击和输入；网站只认真人操作时可能没反应，可请用户在面板里自己操作）\n";
+
+/// 真实输入：经 WebView2 的 DevTools 协议（Input 域）发出，和真人操作走同一条输入管线，网页
+/// 收到的事件 isTrusted 为 true（脚本合成的不是，很多登录、支付、富文本编辑器不认）。人工输入锁
+/// （EnableWindow）挡的是系统键鼠消息，挡不住这条路。每一步发出前都再确认一次控制权。
+fn send_input(
+    app: &tauri::AppHandle,
+    id: u32,
+    calls: Vec<(&'static str, Value)>,
+    generation: u64,
+) -> Result<(), String> {
+    let webview = browser_pane::webview(app, id)?;
+    let panes = app.state::<BrowserPanes>();
+    let check = || ensure_agent_control(&panes, id, generation);
+    crate::browser_emulation::run_calls(&webview, calls, &check)
+}
+
+fn mouse_event(kind: &str, x: f64, y: f64) -> (&'static str, Value) {
+    let pressed = kind == "mousePressed";
+    let moved = kind == "mouseMoved";
+    (
+        "Input.dispatchMouseEvent",
+        json!({
+            "type": kind, "x": x, "y": y,
+            "button": if moved { "none" } else { "left" },
+            "buttons": if pressed { 1 } else { 0 },
+            "clickCount": if moved { 0 } else { 1 },
+            "pointerType": "mouse",
+        }),
+    )
+}
+
+fn trusted_click(
+    app: &tauri::AppHandle,
+    id: u32,
+    r: &str,
+    generation: u64,
+) -> Result<String, String> {
+    ensure_agent_control(&app.state::<BrowserPanes>(), id, generation)?;
+    let at = eval(app, id, &format!("H.aim({})", js_str(r)))?;
+    let (Some(x), Some(y)) = (
+        at.get("x").and_then(Value::as_f64),
+        at.get("y").and_then(Value::as_f64),
+    ) else {
+        return Err(format!("量不到 {r} 的位置"));
+    };
+    let scale = browser_pane::input_scale(&app.state::<BrowserPanes>(), id);
+    let (x, y) = (x * scale, y * scale);
+    send_input(
+        app,
+        id,
+        vec![
+            mouse_event("mouseMoved", x, y),
+            mouse_event("mousePressed", x, y),
+            mouse_event("mouseReleased", x, y),
+        ],
+        generation,
+    )?;
+    let desc = at.get("desc").and_then(Value::as_str).unwrap_or(r);
+    let mut note = format!("已点击 {desc}");
+    if let Some(cover) = at.get("covered").and_then(Value::as_str) {
+        note.push_str(&format!("（注意：落点被 {cover} 挡住，真正点到的是它）"));
+    }
+    settle(app, id, generation, note)
+}
+
+/// 先聚焦输入框，全选后整段插入（等于替换原有内容），要提交就再按回车。插入后核对一下值：
+/// 焦点没落到框里（被网页抢走之类）时退回脚本填入，并在结果里说明。
+fn trusted_type(
+    app: &tauri::AppHandle,
+    id: u32,
+    r: &str,
+    text: &str,
+    submit: bool,
+    generation: u64,
+) -> Result<String, String> {
+    ensure_agent_control(&app.state::<BrowserPanes>(), id, generation)?;
+    eval(app, id, &format!("H.focusField({})", js_str(r)))?;
+    let mut calls = vec![
+        key_event("rawKeyDown", "a", "KeyA", 65, None, 2, &["selectAll"]),
+        key_event("keyUp", "a", "KeyA", 65, None, 2, &[]),
+    ];
+    if text.is_empty() {
+        calls.extend(key_events("Backspace").unwrap_or_default());
+    } else {
+        calls.push(("Input.insertText", json!({ "text": text })));
+    }
+    send_input(app, id, calls, generation)?;
+    let value = eval(app, id, &format!("H.fieldValue({})", js_str(r)))?;
+    let landed = value.as_str().is_some_and(|v| {
+        if text.is_empty() {
+            v.is_empty()
+        } else {
+            v.contains(text)
+        }
+    });
+    if !landed {
+        // 密码框等读得到值的都核对得了；读不到（值是 null）的不算失败。
+        if !value.is_null() {
+            return act(
+                app,
+                id,
+                &format!("H.type({}, {}, {})", js_str(r), js_str(text), submit),
+                generation,
+            )
+            .map(|t| format!("（真实输入没有落到输入框里，改用脚本填入）\n{t}"));
+        }
+    }
+    if submit {
+        send_input(app, id, key_events("Enter").unwrap_or_default(), generation)?;
+    }
+    let note = format!(
+        "已输入到 {r}{}",
+        if submit {
+            "，并按了回车提交"
+        } else {
+            ""
+        }
+    );
+    settle(app, id, generation, note)
+}
+
+fn key_event(
+    kind: &str,
+    key: &str,
+    code: &str,
+    vk: u32,
+    text: Option<&str>,
+    modifiers: u32,
+    commands: &[&str],
+) -> (&'static str, Value) {
+    let mut params = json!({
+        "type": kind, "key": key, "code": code,
+        "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk, "modifiers": modifiers,
+    });
+    if let Some(text) = text {
+        params["text"] = json!(text);
+        params["unmodifiedText"] = json!(text);
+    }
+    if !commands.is_empty() {
+        params["commands"] = json!(commands);
+    }
+    ("Input.dispatchKeyEvent", params)
+}
+
+/// 「Enter」「ArrowDown」「Control+a」这类按键说法转成一按一放两个 CDP 键盘事件。认不出的
+/// 返回 None，调用方退回脚本模拟。
+fn key_events(spec: &str) -> Option<Vec<(&'static str, Value)>> {
+    let mut parts: Vec<&str> = spec.split('+').collect();
+    // 「+」本身也是一个键：「Control++」拆出来末尾是两个空串。
+    let key = match parts.pop()? {
+        "" if spec.ends_with('+') => {
+            parts.retain(|p| !p.is_empty());
+            "+"
+        }
+        k => k,
+    };
+    let mut modifiers = 0;
+    for m in parts {
+        modifiers |= match m.to_ascii_lowercase().as_str() {
+            "alt" | "option" => 1,
+            "control" | "ctrl" => 2,
+            "meta" | "cmd" | "command" | "win" => 4,
+            "shift" => 8,
+            _ => return None,
+        };
+    }
+    let named: Option<(&str, &str, u32, Option<&str>)> = match key {
+        "Enter" | "Return" => Some(("Enter", "Enter", 13, Some("\r"))),
+        "Tab" => Some(("Tab", "Tab", 9, None)),
+        "Escape" | "Esc" => Some(("Escape", "Escape", 27, None)),
+        "Backspace" => Some(("Backspace", "Backspace", 8, None)),
+        "Delete" => Some(("Delete", "Delete", 46, None)),
+        "ArrowUp" => Some(("ArrowUp", "ArrowUp", 38, None)),
+        "ArrowDown" => Some(("ArrowDown", "ArrowDown", 40, None)),
+        "ArrowLeft" => Some(("ArrowLeft", "ArrowLeft", 37, None)),
+        "ArrowRight" => Some(("ArrowRight", "ArrowRight", 39, None)),
+        "Home" => Some(("Home", "Home", 36, None)),
+        "End" => Some(("End", "End", 35, None)),
+        "PageUp" => Some(("PageUp", "PageUp", 33, None)),
+        "PageDown" => Some(("PageDown", "PageDown", 34, None)),
+        "Space" | " " => Some((" ", "Space", 32, Some(" "))),
+        _ => None,
+    };
+    let (key, code, vk, text): (String, String, u32, Option<String>) = match named {
+        Some((k, c, v, t)) => (k.into(), c.into(), v, t.map(str::to_string)),
+        None => {
+            let mut chars = key.chars();
+            let (Some(ch), None) = (chars.next(), chars.next()) else {
+                // F1~F12
+                let n: u32 = key
+                    .strip_prefix('F')?
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=12).contains(n))?;
+                let vk = 111 + n;
+                return Some(vec![
+                    key_event("rawKeyDown", key, key, vk, None, modifiers, &[]),
+                    key_event("keyUp", key, key, vk, None, modifiers, &[]),
+                ]);
+            };
+            let (code, vk) = if ch.is_ascii_alphabetic() {
+                (
+                    format!("Key{}", ch.to_ascii_uppercase()),
+                    ch.to_ascii_uppercase() as u32,
+                )
+            } else if ch.is_ascii_digit() {
+                (format!("Digit{ch}"), ch as u32)
+            } else {
+                (String::new(), 0)
+            };
+            (ch.to_string(), code, vk, Some(ch.to_string()))
+        }
+    };
+    // 带 Ctrl/Alt/Meta 的组合键不输入字符（Ctrl+A 是全选，不是打出一个 a）。
+    let text = text.filter(|_| modifiers & 0b0111 == 0);
+    let down = if text.is_some() {
+        "keyDown"
+    } else {
+        "rawKeyDown"
+    };
+    Some(vec![
+        key_event(down, &key, &code, vk, text.as_deref(), modifiers, &[]),
+        key_event("keyUp", &key, &code, vk, None, modifiers, &[]),
+    ])
+}
+
 fn snapshot(app: &tauri::AppHandle, id: u32) -> Result<String, String> {
-    let page = match eval(app, id, "H.snapshot()")? {
+    let page = match eval(app, id, &format!("({}H.snapshot())", presence(app, id)))? {
         Value::String(s) => s,
         other => other.to_string(),
     };
@@ -1282,11 +1638,17 @@ pub(crate) fn sync_mcp_files() {
 const HELPER: &str = r##"
 if (!window.__meowoAgent) window.__meowoAgent = (() => {
   let next = 1;
+  // 元素编号只记在这段脚本的闭包里，不写进网页 DOM：网页看不到也改不了，不会触发它的
+  // MutationObserver，iframe 和 shadow DOM 里的元素也能编号。同一个元素多次快照编号不变。
+  const refs = new Map();
+  const ids = new WeakMap();
   const INTERACTIVE = 'a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
+  const SKIP = ['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG'];
+  const winOf = (el) => (el.ownerDocument && el.ownerDocument.defaultView) || window;
   const visible = (el) => {
     const rect = el.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return false;
-    const style = getComputedStyle(el);
+    const style = winOf(el).getComputedStyle(el);
     return style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0';
   };
   const clean = (text, max) => {
@@ -1294,17 +1656,29 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
     return s.length > max ? s.slice(0, max) + '…' : s;
   };
   const refOf = (el) => {
-    if (!el.dataset.meowoRef) el.dataset.meowoRef = 'e' + (next++);
-    return el.dataset.meowoRef;
+    let ref = ids.get(el);
+    if (!ref) { ref = 'e' + (next++); ids.set(el, ref); }
+    refs.set(ref, new WeakRef(el));
+    return ref;
   };
   const find = (ref) => {
-    const el = document.querySelector('[data-meowo-ref="' + ref + '"]');
-    if (!el) throw new Error('找不到元素 ' + ref + '，页面可能变了，先重新 browser_snapshot');
+    const held = refs.get(ref);
+    const el = held && held.deref();
+    if (!el || !el.isConnected) throw new Error('找不到元素 ' + ref + '，页面可能变了，先重新 browser_snapshot');
     return el;
   };
+  // 从元素往上走到顶层文档：shadow root 跳到宿主，iframe 文档跳到 iframe 元素。
+  const parentOf = (node) => node.parentNode instanceof ShadowRoot ? node.parentNode.host : (node.parentNode || null);
+  const inside = (node, el) => { for (let n = node; n; n = parentOf(n)) if (n === el) return true; return false; };
   const roleOf = (el) => el.getAttribute('role') || (el.tagName === 'A' ? 'link' : el.tagName === 'INPUT' ? (el.type || 'text') : el.tagName.toLowerCase());
-  // 下拉框的 innerText 是全部选项拼起来的，不当名字（选中项另外列出）。
-  const nameOf = (el) => clean(el.getAttribute('aria-label') || (el.tagName === 'SELECT' ? '' : el.innerText) || el.getAttribute('title') || el.getAttribute('placeholder') || el.getAttribute('alt') || (el.tagName === 'SELECT' ? '' : el.value) || '', 80);
+  // 下拉框的 innerText 是全部选项拼起来的，不当名字（选中项另外列出）。shadow DOM 里的按钮文字常在宿主的
+  // 插槽里，自己的 innerText 是空的：再看一眼宿主。
+  const nameOf = (el) => {
+    const own = el.getAttribute('aria-label') || (el.tagName === 'SELECT' ? '' : el.innerText) || el.getAttribute('title') || el.getAttribute('placeholder') || el.getAttribute('alt') || (el.tagName === 'SELECT' ? '' : el.value) || '';
+    const root = el.getRootNode();
+    const host = !own && root instanceof ShadowRoot ? root.host : null;
+    return clean(own || (host && (host.getAttribute('aria-label') || host.innerText)) || '', 80);
+  };
   const describe = (el) => {
     let line = '[' + refOf(el) + '] ' + roleOf(el);
     const name = nameOf(el);
@@ -1319,42 +1693,87 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
     if (el.disabled) line += ' (禁用)';
     return line;
   };
+  // 按渲染出来的样子走（flat tree）：有 shadow root 的走 shadow root，插槽走分配进来的节点，
+  // 同源 iframe 走进它的文档；跨源 iframe 读不到，只标出来。
   const snapshot = () => {
+    refs.clear();
     const lines = [];
     let size = 0;
     const LIMIT = 14000;
     const push = (line) => { if (size < LIMIT) { lines.push(line); size += line.length + 1; } };
-    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
-    let skipUntil = null;
-    let node;
-    while ((node = walker.nextNode())) {
-      if (skipUntil && skipUntil.contains(node)) continue;
-      skipUntil = null;
+    const frame = (el, depth) => {
+      if (!visible(el)) return;
+      let doc = null;
+      try { doc = el.contentDocument; } catch (e) { doc = null; }
+      const label = el.title || el.name ? ' "' + clean(el.title || el.name, 60) + '"' : '';
+      if (doc && doc.documentElement) {
+        push('[iframe' + label + ']');
+        walk(doc.body || doc.documentElement, depth + 1);
+        push('[iframe 结束]');
+      } else {
+        push('[跨源 iframe' + label + '] ' + clean(el.getAttribute('src') || '', 120) + '（里面的元素拿不到编号；需要操作就用 browser_navigate 直接打开这个地址）');
+      }
+    };
+    const walk = (node, depth) => {
+      if (size >= LIMIT || depth > 500) return;
       if (node.nodeType === 3) {
         const parent = node.parentElement;
-        if (!parent || ['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(parent.tagName)) continue;
+        if (!parent || SKIP.includes(parent.tagName.toUpperCase())) return;
         const text = clean(node.textContent, 200);
         if (text && visible(parent)) push(text);
-        continue;
+        return;
+      }
+      if (node.nodeType !== 1) {
+        for (const child of node.childNodes) walk(child, depth + 1);
+        return;
       }
       const el = node;
-      if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG'].includes(el.tagName.toUpperCase())) { skipUntil = el; continue; }
-      if (/^H[1-6]$/.test(el.tagName) && visible(el)) { push('#'.repeat(+el.tagName[1]) + ' ' + clean(el.innerText, 120)); skipUntil = el; continue; }
-      if (el.matches(INTERACTIVE) && visible(el)) { push(describe(el)); skipUntil = el; continue; }
-    }
+      const tag = el.tagName.toUpperCase();
+      if (SKIP.includes(tag)) return;
+      if (/^H[1-6]$/.test(tag) && visible(el)) { push('#'.repeat(+tag[1]) + ' ' + clean(el.innerText, 120)); return; }
+      if (el.matches(INTERACTIVE) && visible(el)) { push(describe(el)); return; }
+      if (tag === 'IFRAME' || tag === 'FRAME') { frame(el, depth); return; }
+      if (tag === 'SLOT') { for (const child of el.assignedNodes({ flatten: true })) walk(child, depth + 1); return; }
+      for (const child of (el.shadowRoot || el).childNodes) walk(child, depth + 1);
+    };
+    walk(document.body || document.documentElement, 0);
     const head = '页面：' + document.title + '\n网址：' + location.href + '\n';
     return head + '\n' + lines.join('\n') + (size >= LIMIT ? '\n…（内容太长，后面省略了；可以先滚动或用 browser_evaluate 读取具体部分）' : '');
   };
+  // 滚到元素、量落点：和 agent 鼠标同一个位置（宽元素取靠左 40px 处，不在一整行的正中间点）。
+  // x/y 是顶层视口坐标（iframe 里的元素加上每层 iframe 内容区的偏移），真实输入和鼠标都用它；
+  // local 是元素所在文档里的坐标，合成事件用它。
   const center = (el) => {
     el.scrollIntoView({ block: 'center', inline: 'center' });
     const r = el.getBoundingClientRect();
-    // 和 agent 鼠标落点同一个位置（宽元素取靠左 40px 处，不在一整行的正中间点）。
-    return { clientX: Math.round(r.left + Math.min(r.width / 2, 40)), clientY: Math.round(r.top + r.height / 2), bubbles: true, cancelable: true, view: window };
+    const lx = Math.round(r.left + Math.min(r.width / 2, 40));
+    const ly = Math.round(r.top + r.height / 2);
+    let x = lx;
+    let y = ly;
+    let win = winOf(el);
+    while (win !== window && win.frameElement) {
+      const f = win.frameElement;
+      const fr = f.getBoundingClientRect();
+      const cs = winOf(f).getComputedStyle(f);
+      x += fr.left + parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft);
+      y += fr.top + parseFloat(cs.borderTopWidth) + parseFloat(cs.paddingTop);
+      win = winOf(f);
+    }
+    return { x: Math.round(x), y: Math.round(y), local: { clientX: lx, clientY: ly, bubbles: true, cancelable: true, composed: true, view: winOf(el) } };
   };
-  // ── agent 鼠标：画在一个封闭 shadow root 里，网页样式碰不到它，它也不接收点击 ──
+  // 落点上实际是谁：被弹窗、遮罩挡住时，真人点下去点到的是挡着的那个，结果里要说清楚。
+  const coveredBy = (el, at) => {
+    const root = el.getRootNode();
+    const hit = (root.elementFromPoint ? root : el.ownerDocument).elementFromPoint(at.local.clientX, at.local.clientY);
+    return !hit || inside(hit, el) || inside(el, hit) ? null : clean(roleOf(hit) + ' ' + nameOf(hit), 60);
+  };
+  // ── agent 在页面上的样子：一圈呼吸的内光晕 + 带名字的鼠标。画在一个封闭 shadow root 里，
+  // 网页样式碰不到它，它也不接收点击；截图前整个藏起来，不进 agent 自己的截图。──
   const CURSOR_ID = '__meowo_agent_cursor';
   const CURSOR_MOVE_MS = 420;
+  const ACCENT = '#17b58a';
   let cursorRoot = null;
+  let agentName = 'Agent';
   const cursor = () => {
     let host = document.getElementById(CURSOR_ID);
     if (host && cursorRoot) return { host, root: cursorRoot, fresh: false };
@@ -1364,15 +1783,34 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
     host.setAttribute('style', 'all: initial; position: fixed; inset: 0 auto auto 0; width: 0; height: 0; z-index: 2147483647; pointer-events: none;');
     cursorRoot = host.attachShadow({ mode: 'closed' });
     cursorRoot.innerHTML = '<style>'
+      + '.g{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity .3s;box-shadow:inset 0 0 0 1.5px ' + ACCENT + 'b8,inset 0 0 26px 3px ' + ACCENT + '42}'
+      + '.g.on{opacity:1;animation:b 2.4s ease-in-out infinite}'
+      + '@keyframes b{50%{opacity:.6}}'
       + '.c{position:fixed;left:0;top:0;transform:translate(-100px,-100px);transition:transform ' + CURSOR_MOVE_MS + 'ms cubic-bezier(.22,.9,.3,1),opacity .25s;opacity:0;will-change:transform;}'
       + '.c.on{opacity:1}'
       + '.c svg{display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,.35))}'
-      + '.tag{position:absolute;left:16px;top:18px;padding:2px 6px;border-radius:6px;background:#55d6ae;color:#0b1f18;font:600 11px/1.4 system-ui,sans-serif;white-space:nowrap}'
-      + '.r{position:fixed;left:0;top:0;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:2px solid #55d6ae;opacity:.9;animation:r .5s ease-out forwards}'
+      + '.tag{position:absolute;left:16px;top:18px;padding:2px 7px;border-radius:6px;background:' + ACCENT + ';color:#fff;font:600 11px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.18)}'
+      + '.r{position:fixed;left:0;top:0;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:2px solid ' + ACCENT + ';opacity:.9;animation:r .5s ease-out forwards}'
       + '@keyframes r{from{transform:var(--at) scale(.3);opacity:.9}to{transform:var(--at) scale(1.6);opacity:0}}'
-      + '</style><div class="c"><svg width="22" height="24" viewBox="0 0 22 24"><path d="M2 2l7.5 19 2.6-7.4L19.5 11z" fill="#55d6ae" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="tag">Agent</span></div>';
+      + '@media (prefers-reduced-motion: reduce){.g.on{animation:none}.c{transition:opacity .25s}}'
+      + '</style><div class="g"></div><div class="c"><svg width="22" height="24" viewBox="0 0 22 24"><path d="M2 2l7.5 19 2.6-7.4L19.5 11z" fill="' + ACCENT + '" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="tag"></span></div>';
+    cursorRoot.querySelector('.tag').textContent = agentName;
     (document.body || document.documentElement).appendChild(host);
     return { host, root: cursorRoot, fresh: true };
+  };
+  // agent 开始操作：亮起光晕，鼠标标签写上是谁在操作。
+  const presence = (name) => {
+    agentName = name || 'Agent';
+    const { root } = cursor();
+    root.querySelector('.tag').textContent = agentName;
+    root.querySelector('.g').classList.add('on');
+    return 'on';
+  };
+  // 截图前藏起整层（光晕和鼠标都不进截图），截完放回。
+  const overlay = (show) => {
+    const host = document.getElementById(CURSOR_ID);
+    if (host) host.style.display = show ? 'block' : 'none';
+    return show;
   };
   const moveCursor = (x, y, animate) => {
     const { root } = cursor();
@@ -1386,12 +1824,9 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
   const place = (x, y) => { if (cursor().fresh) moveCursor(x, y, false); };
   const point = (ref) => {
     const el = find(ref);
-    el.scrollIntoView({ block: 'center', inline: 'center' });
-    const r = el.getBoundingClientRect();
-    const x = Math.round(r.left + Math.min(r.width / 2, 40));
-    const y = Math.round(r.top + r.height / 2);
-    moveCursor(x, y, true);
-    return { x, y };
+    const at = center(el);
+    moveCursor(at.x, at.y, true);
+    return { x: at.x, y: at.y, label: clean(nameOf(el), 40) || roleOf(el) };
   };
   const ripple = (x, y) => {
     const { root } = cursor();
@@ -1402,31 +1837,51 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
     setTimeout(() => dot.remove(), 600);
   };
   const hideCursor = () => {
-    const host = document.getElementById(CURSOR_ID);
-    if (host && cursorRoot) cursorRoot.querySelector('.c').classList.remove('on');
+    if (document.getElementById(CURSOR_ID) && cursorRoot) {
+      cursorRoot.querySelector('.c').classList.remove('on');
+      cursorRoot.querySelector('.g').classList.remove('on');
+    }
     return 'hidden';
+  };
+  // 真实输入（CDP）前的准备：滚到元素、量顶层坐标、看落点有没有被挡住。点击由宿主发出。
+  const aim = (ref) => {
+    const el = find(ref);
+    const at = center(el);
+    ripple(at.x, at.y);
+    return { x: at.x, y: at.y, desc: describe(el), covered: coveredBy(el, at) };
+  };
+  // 真实输入打字前：聚焦输入框（宿主随后全选、整段插入，等于替换原有内容）。
+  const focusField = (ref) => {
+    const el = find(ref);
+    center(el);
+    if (!(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) throw new Error(ref + ' 不是输入框');
+    el.focus();
+    const active = (el.getRootNode().activeElement || el.ownerDocument.activeElement);
+    return { focused: active === el, form: !!el.form };
   };
   const click = (ref) => {
     const el = find(ref);
     const at = center(el);
-    ripple(at.clientX, at.clientY);
+    ripple(at.x, at.y);
+    const W = winOf(el);
     for (const type of ['pointerover', 'pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
-      el.dispatchEvent(new (type.startsWith('pointer') ? PointerEvent : MouseEvent)(type, at));
+      el.dispatchEvent(new (type.startsWith('pointer') ? W.PointerEvent : W.MouseEvent)(type, at.local));
     }
     if (typeof el.focus === 'function') el.focus();
     el.click();
     return '已点击 ' + describe(el);
   };
   const setValue = (el, value) => {
-    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const W = winOf(el);
+    const proto = el.tagName === 'TEXTAREA' ? W.HTMLTextAreaElement.prototype : W.HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
     setter.call(el, value);
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new W.Event('input', { bubbles: true, composed: true }));
+    el.dispatchEvent(new W.Event('change', { bubbles: true }));
   };
   const submitFrom = (el) => {
     if (el.form) { el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit(); return; }
-    for (const type of ['keydown', 'keypress', 'keyup']) el.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+    for (const type of ['keydown', 'keypress', 'keyup']) el.dispatchEvent(new (winOf(el).KeyboardEvent)(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, composed: true }));
   };
   const type = (ref, text, submit) => {
     const el = find(ref);
@@ -1435,8 +1890,8 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') setValue(el, text);
     else if (el.isContentEditable) {
       el.textContent = '';
-      document.execCommand('insertText', false, text);
-      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.ownerDocument.execCommand('insertText', false, text);
+      el.dispatchEvent(new (winOf(el).Event)('input', { bubbles: true, composed: true }));
     } else throw new Error(ref + ' 不是输入框');
     if (submit) submitFrom(el);
     return '已输入到 ' + ref + (submit ? '，并提交' : '');
@@ -1447,25 +1902,113 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
     const option = Array.from(el.options).find((o) => o.value === value || o.text.trim() === value);
     if (!option) throw new Error('下拉框里没有「' + value + '」');
     el.value = option.value;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new (winOf(el).Event)('input', { bubbles: true }));
+    el.dispatchEvent(new (winOf(el).Event)('change', { bubbles: true }));
     return '已选择「' + option.text.trim() + '」';
   };
+  // 焦点可能在 iframe 或 shadow DOM 里：一路往下找到真正有焦点的元素。
+  const focused = () => {
+    let el = document.activeElement || document.body;
+    for (;;) {
+      if (el && el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
+      let doc = null;
+      try { doc = (el.tagName === 'IFRAME' || el.tagName === 'FRAME') ? el.contentDocument : null; } catch (e) { doc = null; }
+      if (doc && doc.activeElement) { el = doc.activeElement; continue; }
+      return el;
+    }
+  };
   const press = (key) => {
-    const el = document.activeElement || document.body;
-    const init = { key, code: key.length === 1 ? 'Key' + key.toUpperCase() : key, bubbles: true, cancelable: true };
-    for (const t of ['keydown', 'keypress', 'keyup']) el.dispatchEvent(new KeyboardEvent(t, init));
+    const el = focused();
+    const init = { key, code: key.length === 1 ? 'Key' + key.toUpperCase() : key, bubbles: true, cancelable: true, composed: true };
+    for (const t of ['keydown', 'keypress', 'keyup']) el.dispatchEvent(new (winOf(el).KeyboardEvent)(t, init));
     if (key === 'Enter' && el.form) el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit();
     return '已按下 ' + key;
   };
   const scrollTo = (ref) => { center(find(ref)); return '已滚动到 ' + ref; };
-  return { snapshot, click, type, select, press, scrollTo, place, point, hideCursor };
-})()
+  // 真实输入后核对：输入框的值，可编辑区的文字；别的元素给 null（核对不了）。
+  const fieldValue = (ref) => {
+    const el = find(ref);
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return el.value;
+    return el.isContentEditable ? el.innerText.replace(/\n$/, '') : null;
+  };
+  return { snapshot, click, type, select, press, scrollTo, place, point, hideCursor, presence, overlay, aim, focusField, fieldValue };
+})();
 "##;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn params(calls: &[(&'static str, Value)]) -> Vec<Value> {
+        calls.iter().map(|(_, p)| p.clone()).collect()
+    }
+
+    #[test]
+    fn key_events_map_named_keys_chars_and_combos() {
+        let enter = params(&key_events("Enter").unwrap());
+        assert_eq!(enter[0]["type"], "keyDown");
+        assert_eq!(enter[0]["windowsVirtualKeyCode"], 13);
+        assert_eq!(enter[0]["text"], "\r");
+        assert_eq!(enter[1]["type"], "keyUp");
+
+        let arrow = params(&key_events("ArrowDown").unwrap());
+        assert_eq!(arrow[0]["type"], "rawKeyDown");
+        assert!(arrow[0].get("text").is_none());
+
+        let a = params(&key_events("a").unwrap());
+        assert_eq!(
+            (a[0]["code"].clone(), a[0]["text"].clone()),
+            (json!("KeyA"), json!("a"))
+        );
+
+        // 组合键不打出字符；修饰键按 CDP 的位掩码叠加。
+        let select_all = params(&key_events("Control+a").unwrap());
+        assert_eq!(select_all[0]["modifiers"], 2);
+        assert!(select_all[0].get("text").is_none());
+        assert_eq!(
+            params(&key_events("Control+Shift+Z").unwrap())[0]["modifiers"],
+            10
+        );
+        assert_eq!(params(&key_events("Shift+A").unwrap())[0]["text"], "A");
+        assert_eq!(params(&key_events("Control++").unwrap())[0]["key"], "+");
+        assert_eq!(
+            params(&key_events("F5").unwrap())[0]["windowsVirtualKeyCode"],
+            116
+        );
+
+        // 认不出的交给脚本模拟。
+        assert!(key_events("Hyper+a").is_none());
+        assert!(key_events("MediaPlay").is_none());
+        assert!(key_events("F13").is_none());
+    }
+
+    #[test]
+    fn action_of_describes_each_tool() {
+        let nav = action_of("browser_navigate", &json!({ "url": "https://example.com" })).unwrap();
+        assert_eq!(
+            (nav.kind, nav.target.as_deref()),
+            ("navigate", Some("https://example.com"))
+        );
+        // 要点元素的几步先不带目标，point 量到元素后再补名字。
+        assert_eq!(
+            action_of("browser_click", &json!({ "ref": "e3" }))
+                .unwrap()
+                .target,
+            None
+        );
+        assert_eq!(
+            action_of("browser_press", &json!({ "key": "Enter" }))
+                .unwrap()
+                .target
+                .as_deref(),
+            Some("Enter")
+        );
+        assert_eq!(
+            action_of("browser_screenshot", &json!({})).unwrap().kind,
+            "read"
+        );
+        assert!(action_of("browser_close", &json!({})).is_none());
+    }
 
     #[test]
     fn toml_mcp_binding_is_explicit_and_different_for_each_session() {

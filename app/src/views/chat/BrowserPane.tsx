@@ -136,6 +136,8 @@ export function BrowserPane({ info, visible, suggestions }: {
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pausedFor = usePausedFor(!!info.agentPaused);
+  const stepOf = info.agentAction && t.chat.browserAgentSteps[info.agentAction.kind];
+  const agentStep = stepOf ? stepOf(info.agentAction?.target ?? "") : null;
   const showNative = visible && !blank;
 
   // 位置同步：面板拖宽、最大化、窗口缩放、DOM 里冒出菜单/弹窗，都重新量一次。
@@ -154,9 +156,7 @@ export function BrowserPane({ info, visible, suggestions }: {
       frame = 0;
       const rect = host.getBoundingClientRect();
       const show = rect.width > 0 && rect.height > 0 && !occluded(rect);
-      // 原生视图只盖内容区：Agent 控制时占位区域留一圈内边距画边框（见 .browser-pane-view.is-agent）。
-      const inset = parseFloat(getComputedStyle(host).paddingTop) || 0;
-      const bounds = { x: rect.left + inset, y: rect.top + inset, width: Math.max(0, rect.width - inset * 2), height: Math.max(0, rect.height - inset * 2) };
+      const bounds = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
       const key = show ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}` : "hidden";
       if (key === last) return;
       last = key;
@@ -177,7 +177,7 @@ export function BrowserPane({ info, visible, suggestions }: {
       // 卸载（关面板、换会话）时一定要藏起来：原生视图不会跟着 DOM 消失。
       void setBrowserPaneBounds(info.id, { x: 0, y: 0, width: 0, height: 0 }, false).catch(() => {});
     };
-  }, [info.id, showNative, inputLocked]);
+  }, [info.id, showNative]);
 
   // 新开的空白页签直接把光标放进地址栏。
   useEffect(() => {
@@ -382,23 +382,26 @@ export function BrowserPane({ info, visible, suggestions }: {
       )}
       {error && <div className="browser-pane-error" role="alert">{error}</div>}
       {/* agent 操作时的提示与接管（同 Kimi Code「Agent 正在控制此标签页 / 我来接管 / 已接管时长」）。
-          控制中：提示条与网页四周的边框同一个绿色（也是网页里 Agent 鼠标的颜色），连成一体，
-          一眼看出「这块现在归 Agent」。紧贴网页放（权限、下载提示在它上面），条和框才连得上；接管后退回中性色，显示已接管多久。 */}
+          提示条用中性底，写清是谁、在做哪一步（同 ChatGPT Atlas 的操作字幕）；「这块归 Agent」由网页里那圈
+          呼吸的光晕和带名字的鼠标表达（后端注入页面，见 browser_agent.rs 的 presence）。原先网页四周留 3px
+          画绿框，Agent 一开一停网页就窄 6px、整页重排，改由页面自己画光晕后网页尺寸不再变。
+          Windows 上人工输入被锁，悬停提示条说明「你的点击和输入暂不生效」。接管后显示已接管多久。 */}
       {(info.agentActive || info.agentPaused) && (
-        <div className={"browser-pane-agent" + (info.agentPaused ? " is-paused" : "")} role="status">
+        <div className={"browser-pane-agent" + (info.agentPaused ? " is-paused" : "")} role="status"
+          data-tip={inputLocked && isWindows() ? t.chat.browserAgentActiveDetail : undefined} data-tip-placement="bottom">
           <span className="browser-pane-agent-dot" aria-hidden="true" />
           <span className="browser-pane-agent-text">
-            <strong>{info.agentPaused ? t.chat.browserAgentPaused : t.chat.browserAgentActive}</strong>
+            <strong>{info.agentPaused ? t.chat.browserAgentPaused : info.agentName ? t.chat.browserAgentActiveNamed(info.agentName) : t.chat.browserAgentActive}</strong>
             {info.agentPaused
               ? <span>{pausedFor} · {t.chat.browserAgentPausedDetail}</span>
-              : inputLocked && isWindows() && <span>{t.chat.browserAgentActiveDetail}</span>}
+              : agentStep ? <span>{agentStep}</span> : inputLocked && isWindows() && <span>{t.chat.browserAgentActiveDetail}</span>}
           </span>
           <button type="button" onClick={() => void setBrowserPaneAgentPaused(info.id, !info.agentPaused).catch(() => {})}>
             {info.agentPaused ? t.chat.browserAgentResume : t.chat.browserAgentTakeOver}
           </button>
         </div>
       )}
-      <div ref={hostRef} className={"browser-pane-view" + (inputLocked && !blank ? " is-agent" : "")}>
+      <div ref={hostRef} className="browser-pane-view">
         {blank && (
           <div className="browser-pane-start">
             <p>{t.chat.browserStartHint}</p>

@@ -72,6 +72,33 @@ describeNative("面板浏览器：Agent 控制与人工接管", () => {
         response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body style="margin:0">${far}</body></html>`);
         return;
       }
+      // 真实输入与快照覆盖：shadow DOM 里的按钮、同源 iframe 里的按钮和输入框，事件都记下 isTrusted。
+      if (request.url === "/trusted") {
+        response.end(`<!doctype html><html><body style="margin:0;padding:20px">
+          <button id="t" onclick="(window.__t=window.__t||[]).push(event.isTrusted)">Trusted target</button>
+          <input id="name" aria-label="Your name" value="old"
+            oninput="(window.__in=window.__in||[]).push(event.isTrusted)"
+            onkeydown="(window.__keys=window.__keys||[]).push(event.key+':'+event.isTrusted)">
+          <x-card></x-card>
+          <iframe src="/trusted-frame" style="display:block;margin-top:40px;width:400px;height:160px;border:6px solid #ccc;padding:4px"></iframe>
+          <script>
+            customElements.define('x-card', class extends HTMLElement {
+              connectedCallback() {
+                const root = this.attachShadow({ mode: 'open' });
+                root.innerHTML = '<button>Shadow action</button>';
+                root.querySelector('button').addEventListener('click', (e) => (window.__s = window.__s || []).push(e.isTrusted));
+              }
+            });
+          </script>
+        </body></html>`);
+        return;
+      }
+      if (request.url === "/trusted-frame") {
+        response.end(`<!doctype html><html><body style="margin:0;padding:30px">
+          <button onclick="(parent.__f=parent.__f||[]).push(event.isTrusted)">Inner frame button</button>
+        </body></html>`);
+        return;
+      }
       if (request.url === "/frame") {
         response.end(`<!doctype html><html><body>
           <button id="frameHit" onclick="parent.__frameClicks=(parent.__frameClicks||0)+1">Frame hit</button>
@@ -162,6 +189,72 @@ describeNative("面板浏览器：Agent 控制与人工接管", () => {
     }, paneId);
     expect(outcome).toHaveProperty("ok", false);
     expect(String((outcome as { message: unknown }).message)).toContain("browser/user_takeover");
+  });
+
+  it("快照进 iframe 和 shadow DOM、不写 DOM；点击、输入、按键是真实输入；人工输入仍被锁", async () => {
+    const agent = (tool: string, args: Record<string, unknown> = {}) =>
+      invoke<{ text: string }>("browser_agent_e2e", { sessionId: 1, tool, args });
+    await browser.switchToWindow(control);
+    await invoke("browser_pane_set_agent_paused", { id: paneId, paused: false });
+    await invoke("browser_pane_set_bounds", { id: paneId, x: 40, y: 80, width: 900, height: 600, visible: true });
+    await browser.pause(300);
+    const page = await agent("browser_navigate", { url: `${origin}trusted` });
+    const refOf = (text: string, label: string) => {
+      const line = text.split("\n").find((l) => l.includes(`"${label}`));
+      const ref = line?.match(/^\[(e\d+)\]/)?.[1];
+      if (!ref) throw new Error(`快照里没有「${label}」：\n${text}`);
+      return ref;
+    };
+    // 快照：shadow DOM 和 iframe 里的元素都有编号，网页 DOM（含 iframe 文档）里搜不到编号属性。
+    const shadowRef = refOf(page.text, "Shadow action");
+    const frameRef = refOf(page.text, "Inner frame button");
+    expect(page.text).toContain("[iframe");
+    expect(await agentEvaluate<number>("document.querySelectorAll('[data-meowo-ref]').length + document.querySelector('iframe').contentDocument.querySelectorAll('[data-meowo-ref]').length")).toBe(0);
+
+    // 点击：主文档、shadow DOM、带边框和内边距的 iframe 里，事件都是 isTrusted。
+    const clicked = await agent("browser_click", { ref: refOf(page.text, "Trusted target") });
+    expect(clicked.text).toContain("已点击");
+    await agent("browser_click", { ref: shadowRef });
+    await agent("browser_click", { ref: frameRef });
+    expect(await agentEvaluate<unknown>("[window.__t, window.__s, window.__f]")).toEqual([[true], [true], [true]]);
+
+    // 输入：替换原有内容，input 事件 isTrusted；按键也是真实事件。
+    const typed = await agent("browser_type", { ref: refOf(page.text, "Your name"), text: "Ada Lovelace" });
+    expect(typed.text).not.toContain("改用脚本");
+    expect(await agentEvaluate<string>("JSON.stringify(document.querySelector('#name').value)")).toBe("Ada Lovelace");
+    expect(await agentEvaluate<boolean[]>("window.__in")).not.toContain(false);
+    await agent("browser_press", { key: "ArrowLeft" });
+    expect(await agentEvaluate<string[]>("window.__keys")).toContain("ArrowLeft:true");
+
+    // 截图不带页面里的光晕和 agent 鼠标层；截完放回。
+    await agent("browser_screenshot");
+    expect(await agentEvaluate<string>("JSON.stringify(document.getElementById('__meowo_agent_cursor').style.display)")).toBe("block");
+
+    // Agent 用真实输入之后，人工点击仍然被锁。
+    const before = await agentEvaluate<number>("(window.__t || []).length");
+    const target = await agentEvaluate<Point>("(() => { const r = document.querySelector('#t').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()");
+    await nativeClick(target);
+    expect(await agentEvaluate<number>("(window.__t || []).length")).toBe(before);
+
+    // 页面缩放 125%（用户在「…」菜单里调的）：真实点击仍点中 iframe 里靠下的按钮。
+    await invoke("browser_pane_set_agent_paused", { id: paneId, paused: true });
+    await invoke("browser_pane_action", { id: paneId, action: "zoom_in" });
+    await invoke("browser_pane_action", { id: paneId, action: "zoom_in" });
+    await invoke("browser_pane_set_agent_paused", { id: paneId, paused: false });
+    await browser.pause(300);
+    await agent("browser_click", { ref: frameRef });
+    expect(await agentEvaluate<boolean[]>("window.__f")).toEqual([true, true]);
+    await invoke("browser_pane_set_agent_paused", { id: paneId, paused: true });
+    await invoke("browser_pane_action", { id: paneId, action: "zoom_reset" });
+    await invoke("browser_pane_set_agent_paused", { id: paneId, paused: false });
+
+    // 设备模拟把页面缩进面板时，真实点击照样落在元素上。
+    await agent("browser_emulate", { device: "desktop" });
+    await agent("browser_navigate", { url: `${origin}emu-wide` });
+    const wide = await agent("browser_snapshot");
+    await agent("browser_click", { ref: refOf(wide.text, "Far") });
+    expect(await agentEvaluate<number>("window.__far || 0")).toBe(1);
+    await agent("browser_emulate", { device: "reset" });
   });
 
   it("设备模拟：快照报视口，桌面/手机切换改尺寸与请求，跳转和拖面板后保持，缩放后人工点击落点正确，接管时拒绝，还原恢复", async () => {

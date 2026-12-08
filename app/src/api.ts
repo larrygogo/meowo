@@ -800,6 +800,10 @@ export type BrowserPaneInfo = {
   agentActive: boolean;
   /** 用户点了「接管」，agent 的操作会被拒绝。 */
   agentPaused: boolean;
+  /** 操作这个页签的 agent 叫什么（"Claude" / "Kimi"），没查到是 null。 */
+  agentName?: string | null;
+  /** agent 眼下这一步；kind 见 i18n 的 browserAgentSteps，target 是网址、元素名或按键。停手时为 null。 */
+  agentAction?: { kind: string; target: string | null } | null;
   /** 页面缩放比例（1 = 100%）。 */
   zoom: number;
   /** 最近几次下载，旧的在前；面板只显示最后一条。 */

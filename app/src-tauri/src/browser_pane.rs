@@ -194,6 +194,11 @@ pub(crate) struct BrowserPaneInfo {
     /// 每次接管/交还都换代；排队中的旧调用即使看到已交还也不能续跑。
     #[serde(skip)]
     pub(crate) agent_generation: u64,
+    /// 操作这个页签的 agent 叫什么（"Claude" / "Kimi"，即插件的 usage_name）。agent 第一次
+    /// 用这个页签时查一次；查不到是 None，界面写「Agent」。
+    pub(crate) agent_name: Option<String>,
+    /// agent 眼下在做的那一步（提示条上写「点击「登录」」）。停手时清掉。
+    pub(crate) agent_action: Option<AgentAction>,
     /// 页面缩放比例（1.0 = 100%），「…」菜单里调。
     pub(crate) zoom: f64,
     /// 最近几次下载，旧的在前（见 `download_started`）。
@@ -227,6 +232,14 @@ pub(crate) struct BrowserPaneInfo {
     /// 同一个页签的 Agent 工具调用串行；锁随页签状态释放，不留全局残留。
     #[serde(skip)]
     pub(crate) operation: Arc<Mutex<()>>,
+}
+
+/// agent 的一步操作，给提示条用。`kind` 由前端翻译成人话（navigate / click / type …，见
+/// browser_agent.rs 的 `action_of`），`target` 是网址、元素名或按键，原样显示。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct AgentAction {
+    pub(crate) kind: &'static str,
+    pub(crate) target: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -624,6 +637,8 @@ pub(crate) fn open_pane(
         agent_active: false,
         agent_paused: false,
         agent_generation: 0,
+        agent_name: None,
+        agent_action: None,
         zoom: 1.0,
         downloads: Vec::new(),
         permission: None,
@@ -858,6 +873,24 @@ pub(crate) async fn browser_pane_set_bounds(
 }
 
 /// 页签此刻给页面的实际视口：在面板上就是面板尺寸，收起时是 parked 尺寸。
+/// DevTools 协议的输入坐标不认设备模拟的缩放：模拟把页面缩进面板（fit_scale）后，坐标要按缩放后
+/// 的位置给。Agent 的真实点击用它把元素坐标换过去（e2e 实测：桌面模拟缩到 0.7 时不乘就点空）。
+/// 页面缩放（zoom）协议自己会换算，乘了反而点偏（e2e 实测 125% 时点空）。
+pub(crate) fn input_scale(state: &BrowserPanes, id: u32) -> f64 {
+    state
+        .panes
+        .lock()
+        .ok()
+        .and_then(|map| {
+            map.get(&id).map(|info| {
+                info.emulation_target.as_ref().map_or(1.0, |m| {
+                    crate::browser_emulation::fit_scale(m, view_size(info))
+                })
+            })
+        })
+        .unwrap_or(1.0)
+}
+
 fn view_size(info: &BrowserPaneInfo) -> (f64, f64) {
     if info.placement == Placement::OnScreen {
         info.shown
@@ -1023,6 +1056,7 @@ pub(crate) fn browser_pane_set_agent_paused(
         info.agent_paused = paused;
         if paused {
             info.agent_active = false;
+            info.agent_action = None;
         }
     });
     let input_locked = state
@@ -1035,6 +1069,12 @@ pub(crate) fn browser_pane_set_agent_paused(
         })
         .unwrap_or(false);
     set_agent_input_locked(&app, id, input_locked);
+    // 接管后页面里「agent 在操作」的光晕和鼠标马上熄掉，不等 agent 那边的空闲收尾。
+    if paused {
+        if let Ok(webview) = webview(&app, id) {
+            let _ = webview.eval("window.__meowoAgent && window.__meowoAgent.hideCursor()");
+        }
+    }
 }
 
 #[tauri::command]
