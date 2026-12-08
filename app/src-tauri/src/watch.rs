@@ -628,6 +628,7 @@ impl Notified {
     ///   首轮**不写**（[`NotifyKind::seeds_on_first_round`]）。
     /// - 被「正在看」抑制（[`suppressed_by_viewing`]）时不写指纹：抑制的前提「他就在屏幕前」只在
     ///   此刻成立。写了指纹，用户切走后这件事就永远静音；不写，离开注视后的下一轮照常补发。
+    #[cfg(test)]
     pub(crate) fn step(
         &mut self,
         sid: &str,
@@ -635,11 +636,33 @@ impl Notified {
         viewing: bool,
         seeded: bool,
     ) -> bool {
+        self.step_with(sid, hit, false, viewing, seeded)
+    }
+
+    /// 同 [`Notified::step`]，多一个 `waiting_underneath`：屏幕阻塞压住的底下是否仍在等你
+    /// （status=waiting 且后台不忙）。阻塞只是让等待**暂时不发**，不是离开等待：
+    /// - 等待条目保留——阻塞前已提醒过的那次等待，阻塞解除后不再重复弹；
+    /// - 首轮也给等待播种——启动时已是「等待 + 阻塞」的会话，阻塞解除后不补发旧闻。
+    ///
+    /// 阻塞与等待落在同一轮、等待从没发过时，阻塞解除后仍会补一条「等待你回复」。
+    pub(crate) fn step_with(
+        &mut self,
+        sid: &str,
+        hit: Option<Attention<'_>>,
+        waiting_underneath: bool,
+        viewing: bool,
+        seeded: bool,
+    ) -> bool {
         let hit_kind = hit.map(Attention::kind);
+        let hold_waiting = hit_kind == Some(NotifyKind::Blocked) && waiting_underneath;
         for kind in Self::KINDS {
-            if Some(kind) != hit_kind {
+            if Some(kind) != hit_kind && !(hold_waiting && kind == NotifyKind::Waiting) {
                 self.tables[Self::slot(kind)].remove(sid);
             }
+        }
+        if hold_waiting && !seeded {
+            self.tables[Self::slot(NotifyKind::Waiting)]
+                .insert(sid.to_string(), Attention::Waiting.fingerprint().to_string());
         }
         let Some(hit) = hit else {
             return false;
@@ -1600,7 +1623,10 @@ pub(crate) fn spawn_liveness_watch(
                     // 开关不会把积压的旧事一次性炸出来。被「正在看」抑制的不发，任务栏注意力
                     // 随之跳过：闪一个已在前台的窗口毫无意义。
                     // step 无论命中与否都要跑：没命中的种类要清条目。
-                    let fired = notified.step(&sid, hit, viewing, seeded);
+                    let waiting_underneath =
+                        attention(None, None, None, &s.session.status, busy_subagents > 0)
+                            == Some(Attention::Waiting);
+                    let fired = notified.step_with(&sid, hit, waiting_underneath, viewing, seeded);
                     if let Some(att) = hit.filter(|_| fired) {
                         attention_fired = true;
                         deliver_attention(
@@ -1779,6 +1805,31 @@ mod attention_tests {
         // 阻塞解除、仍在等你：这才发「等待你回复」，阻塞条目清掉（下次再阻塞重新通知）。
         assert!(notified.step("s", attention(None, None, Some("idle"), "waiting", false), false, true));
         assert_eq!(notified.recorded(NotifyKind::Blocked, "s"), None);
+    }
+
+    /// 阻塞只是暂时压住等待：阻塞前已提醒过的那次等待，阻塞解除后不再弹；启动时已是
+    /// 「等待 + 阻塞」的会话首轮给等待播种，阻塞解除后不补旧闻。
+    #[test]
+    fn blocked_holds_the_waiting_record_underneath() {
+        let blocked = || attention(None, None, Some("blocked"), "waiting", false);
+        let idle = || attention(None, None, Some("idle"), "waiting", false);
+        // 等待 → 阻塞 → 解除：只弹等待、阻塞两条。
+        let mut notified = Notified::default();
+        assert!(notified.step_with("s", idle(), true, false, true));
+        assert!(notified.step_with("s", blocked(), true, false, true));
+        assert_eq!(notified.recorded(NotifyKind::Waiting, "s"), Some("waiting"));
+        assert!(!notified.step_with("s", idle(), true, false, true), "同一次等待不重复弹");
+        // 首轮就是「等待 + 阻塞」：首轮不发、给等待播种；之后阻塞照常发，解除后不补等待。
+        let mut notified = Notified::default();
+        assert!(!notified.step_with("s", blocked(), true, false, false));
+        assert_eq!(notified.recorded(NotifyKind::Waiting, "s"), Some("waiting"));
+        assert!(notified.step_with("s", blocked(), true, false, true));
+        assert!(!notified.step_with("s", idle(), true, false, true));
+        // 阻塞底下不在等（status=running）：等待条目照常清掉。
+        let mut notified = Notified::default();
+        assert!(notified.step_with("s", idle(), true, false, true));
+        assert!(notified.step_with("s", blocked(), false, false, true));
+        assert_eq!(notified.recorded(NotifyKind::Waiting, "s"), None);
     }
 
     /// 首轮播种挂在种类上：错误/等待首轮写指纹不发（旧闻不炸），待审批/屏幕阻塞首轮不写，
