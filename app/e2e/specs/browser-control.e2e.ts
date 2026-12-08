@@ -365,6 +365,22 @@ describeNative("面板浏览器：Agent 控制与人工接管", () => {
     await browser.pause(600);
     await capture("bar-paused", takeTrace);
     await invoke("browser_pane_set_agent_paused", { id: paneId, paused: false });
+
+    // Agent 连续操作时收起面板：每步操作的状态广播带的是改完那一刻的快照，晚到的广播不能把刚
+    // 藏起的胶囊又显示出来（曾经留在对话输入框上面）。多轮让广播和收起交错。
+    for (let round = 0; round < 6; round += 1) {
+      await invoke("browser_pane_set_bounds", { id: paneId, x: 40, y: 80, width: 900, height: 600, visible: true });
+      await browser.execute((id) => {
+        const api = (window as unknown as { __TAURI__: { core: { invoke: Invoke } } }).__TAURI__.core.invoke;
+        for (let i = 0; i < 12; i += 1) {
+          void api("browser_agent_e2e", { sessionId: 1, tool: "browser_evaluate", args: { expression: "1" } }).catch(() => {});
+        }
+        setTimeout(() => void api("browser_pane_set_bounds", { id, x: 40, y: 80, width: 900, height: 600, visible: false }), 15);
+      }, paneId);
+      await browser.pause(1_200);
+      expect([round, (await bar()).visible]).toEqual([round, false]);
+    }
+    await invoke("browser_pane_set_bounds", { id: paneId, x: 40, y: 80, width: 900, height: 600, visible: true });
   });
 
   it("设备模拟：快照报视口，桌面/手机切换改尺寸与请求，跳转和拖面板后保持，缩放后人工点击落点正确，接管时拒绝，还原恢复", async () => {
