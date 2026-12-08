@@ -249,7 +249,7 @@ export function useTimelineSync({
 
   /// 向上翻一屏被首读裁掉的更早消息，并保持用户当前看的那一行不动。
   /// 增量翻页：before = 当前窗口首行字节（earliestRef），后端只解析还没展示过的那段，
-  /// 长会话反复上翻不再是整文件重读；翻到文件头（hasMore=false）后按钮消失，可点次数不限。
+  /// 长会话反复上翻不再是整文件重读；翻到文件头（hasMore=false）后哨兵撤掉，翻页次数不限。
   /// 直接前插 items 会让滚动位置塌到顶部——记下加载前的 scrollHeight，补回增量即可。
   /// 与轮询共用 busyRef：两者都会写 items，交叉执行时先返回的一方会被后返回的
   /// 覆盖——轮询刚追加的新消息会被这里的前插抹掉（下一轮才补回来，表现为闪烁）。
@@ -300,8 +300,8 @@ export function useTimelineSync({
         setAtBottom(at);
       });
     } catch {
-      // 失败不清空已有消息：按钮复原可再点，旁边挂一行错误文案说清刚才失败了
-      // （此前静默吞掉，用户只能以为是自己没点上）。
+      // 失败不清空已有消息：顶部挂一行错误文案和重试按钮（此前静默吞掉）。
+      // 哨兵在出错期间停摆，免得滚到顶就反复重试。
       setEarlierError(true);
     } finally {
       busyRef.current = false;
@@ -317,13 +317,16 @@ export function useTimelineSync({
   const earlierSentinelRef = useRef<HTMLDivElement>(null);
   // 顶部哨兵：滚到离顶不到 200px 就把更早的一段补上，不用等人去点按钮（阈值与 Kimi
   // ChatPane 的 rootMargin 同值）。只在「人已离开底部」时翻页——贴着底部说明正在读最新
-  // 消息，不打扰。按钮保留作兜底（无 IntersectionObserver 的环境仍能手点）。
+  // 消息，不打扰。不再摆「加载更早」按钮（用户要求去掉）：失败时才露一个重试。
   useEffect(() => {
     const node = earlierSentinelRef.current;
     if (!node || typeof IntersectionObserver !== "function" || earlierError) return;
     const observer = new IntersectionObserver((entries) => {
       if (!entries.some((entry) => entry.isIntersecting)) return;
-      if (!hasEarlier || loadingEarlier || loading || followRef.current) return;
+      if (!hasEarlier || loadingEarlier || loading) return;
+      // 贴底时不翻页，除非内容还不满一屏：那时既滚不动也离不开底部，不补就再也看不到更早的。
+      const root = scrollRef.current;
+      if (followRef.current && root && root.scrollHeight > root.clientHeight) return;
       void loadEarlierRef.current();
     }, { root: scrollRef.current ?? null, rootMargin: "200px 0px 0px 0px" });
     observer.observe(node);

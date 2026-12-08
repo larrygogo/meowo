@@ -233,7 +233,7 @@ describe("加载更早与顶部哨兵", () => {
     expect(result.current.timeline.earlierError).toBe(false);
   });
 
-  it("哨兵进入视野且人已离开底部才翻页；贴着底部、还在首读、没有更早的都不翻", async () => {
+  it("哨兵进入视野且人已离开底部才翻页；贴着底部（内容超过一屏）、还在首读、没有更早的都不翻", async () => {
     truncatedSession();
     const result = mount(33);
     // 首读还没回来：loading 中不翻。
@@ -242,7 +242,13 @@ describe("加载更早与顶部哨兵", () => {
     await flush();
     expect(observers.some((entry) => !entry.disconnected && entry.node)).toBe(true);
 
-    // 贴着底部：不打扰。
+    // 贴着底部、内容超过一屏：不打扰。
+    const root = result.current.scrollRef.current!;
+    const setHeights = (scrollHeight: number) => {
+      Object.defineProperty(root, "scrollHeight", { configurable: true, value: scrollHeight });
+      Object.defineProperty(root, "clientHeight", { configurable: true, value: 500 });
+    };
+    setHeights(1000);
     result.current.followRef.current = true;
     await act(async () => { intersect(); });
     expect(api.getChatHistory).not.toHaveBeenCalledWith(33, 0, undefined, 120);
@@ -254,10 +260,15 @@ describe("加载更早与顶部哨兵", () => {
     expect(api.getChatHistory).toHaveBeenCalledWith(33, 0, undefined, 120);
     expect(shown(result)).toEqual(["mid", "recent"]);
 
-    // 翻到文件头后不再翻。
-    result.current.followRef.current = false;
+    // 贴着底部但内容不满一屏：滚不动也离不开底部，照样补。
+    setHeights(400);
+    result.current.followRef.current = true;
     await act(async () => { intersect(); });
     await flush();
+    expect(api.getChatHistory).toHaveBeenCalledWith(33, 0, undefined, 40);
+    expect(shown(result)).toEqual(["old", "mid", "recent"]);
+
+    // 翻到文件头后不再翻。
     api.getChatHistory.mockClear();
     result.current.followRef.current = false;
     await act(async () => { intersect(); });

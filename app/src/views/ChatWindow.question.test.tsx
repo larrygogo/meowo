@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 // 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
 vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { emptyComposerFrame, invoke, openDialog, eventListeners, setTitleMock, terminalProps, pickAttachments, respondWithHistory } from "./chatWindow.harness";
+import { emptyComposerFrame, invoke, openDialog, eventListeners, setTitleMock, terminalProps, pickAttachments, respondWithHistory, stubEarlierObserver } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";
 import { chatUi } from "../test/agents";
 import { terminalAttention } from "../terminalAttention";
@@ -76,6 +76,7 @@ describe("ChatWindow", () => {
    *  的兜底卡（2026-11-05 实拍）。 */
   it("提问挂着时加载更早的对话，题面卡不被误收", async () => {
     window.history.replaceState({}, "", "/?sessionId=34");
+    const { revealEarlier } = stubEarlierObserver();
     const truncated = {
       sessionId: 34, title: "长会话提问", status: "running", provider: "claude", cwd: "C:/repo",
       supported: true, offset: 500, reset: false, pendingReview: null, connected: true, ptyManaged: true,
@@ -118,7 +119,8 @@ describe("ChatWindow", () => {
     const realNow = Date.now();
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => realNow + 5_000);
     try {
-      fireEvent.click(await screen.findByRole("button", { name: "加载更早的对话" }));
+      await waitFor(() => expect(document.querySelector(".chat-earlier-sentinel")).toBeTruthy());
+      revealEarlier();
       expect(await screen.findByText("更早的消息二", { selector: ".chat-text" })).toBeTruthy();
       expect(screen.getByText(/往上翻时卡还在吗/)).toBeTruthy();
       expect(invoke).not.toHaveBeenCalledWith("dismiss_interactive_question", expect.anything());

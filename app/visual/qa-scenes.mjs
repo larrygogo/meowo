@@ -118,7 +118,7 @@ export const QA_SHOTS = [
   { name: "qa-load-error", scene: "flow-error", sel: ".chat-empty.is-error", steps: [["tick", 9000]] },
   { name: "qa-loading", scene: "flow-loading", sel: ".chat-window" },
   { name: "qa-unsupported", scene: "flow-unsupported", sel: ".chat-empty" },
-  { name: "qa-earlier", scene: "flow-earlier", sel: ".chat-load-earlier", steps: [["eval", "document.querySelector('.chat-scroll').scrollTop = 0"]] },
+  { name: "qa-earlier", scene: "flow-earlier", sel: ".chat-scroll", steps: [["eval", "document.querySelector('.chat-scroll').scrollTop = 0"]] },
   { name: "qa-handoff", scene: "flow-handoff", sel: ".chat-window", steps: [["eval", "document.querySelector('.chat-scroll').scrollTop = 0"]] },
   { name: "qa-broker", scene: "flow-broker", sel: ".chat-approval-actions", langs: ["zh", "en"] },
   { name: "qa-broker-danger", scene: "flow-broker-danger", sel: ".chat-approval-actions" },

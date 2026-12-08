@@ -4,7 +4,7 @@ import { vi, describe, expect, it } from "vitest";
 // 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
 vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { invoke, eventListeners, queueFallback } from "./chatWindow.harness";
+import { invoke, eventListeners, queueFallback, stubEarlierObserver } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";
 import { zh } from "../i18n/zh";
 import { chatUi } from "../test/agents";
@@ -20,6 +20,7 @@ const historyOf = (sessionId: number, text: string, extra: Record<string, unknow
 describe("ChatWindow 会话级状态归零", () => {
   it("切会话的同一帧里：加载更早的入口与失败提示、旧会话的消息都不跟过去（新会话的首读还没回来）", async () => {
     window.history.replaceState({}, "", "/?sessionId=31");
+    const { revealEarlier } = stubEarlierObserver();
     invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
       if (command === "get_chat_history") {
         if (Number(args?.sessionId) === 32) return new Promise(() => {});
@@ -32,12 +33,13 @@ describe("ChatWindow 会话级状态归零", () => {
     });
     render(<ChatWindow />);
     await screen.findByText("三十一的消息", { selector: ".chat-text" });
-    fireEvent.click(await screen.findByRole("button", { name: zh.chat.loadEarlier }));
+    await waitFor(() => expect(document.querySelector(".chat-earlier-sentinel")).toBeTruthy());
+    revealEarlier();
     await screen.findByText(zh.chat.loadEarlierFailed);
 
     act(() => eventListeners.get("chat-session-changed")?.({ payload: 32 }));
     // 不等任何异步：同一批更新里就该是新会话的初始样子。
-    expect(screen.queryByRole("button", { name: zh.chat.loadEarlier })).toBeNull();
+    expect(document.querySelector(".chat-earlier-sentinel")).toBeNull();
     expect(screen.queryByText(zh.chat.loadEarlierFailed)).toBeNull();
     expect(screen.queryByText("三十一的消息", { selector: ".chat-text" })).toBeNull();
     expect(invoke).toHaveBeenCalledWith("get_chat_history", expect.objectContaining({ sessionId: 32, offset: 0 }));

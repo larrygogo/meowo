@@ -164,8 +164,32 @@ export function queueFallback(command: string, args?: Record<string, unknown>): 
   return null;
 }
 
+/** 「加载更早」靠顶部哨兵进视口自动触发（没有按钮可点）。jsdom 没有 IntersectionObserver：
+ *  换上一个按需触发的假观察者，revealEarlier() 模拟「滚到顶」，只对哨兵生效，不碰图片懒加载。 */
+export function stubEarlierObserver(): { revealEarlier: () => void } {
+  const live = new Set<{ callback: IntersectionObserverCallback; targets: Element[] }>();
+  class FakeObserver {
+    private readonly entry: { callback: IntersectionObserverCallback; targets: Element[] };
+    constructor(callback: IntersectionObserverCallback) { this.entry = { callback, targets: [] }; live.add(this.entry); }
+    observe(target: Element) { this.entry.targets.push(target); }
+    unobserve() {}
+    disconnect() { live.delete(this.entry); }
+    takeRecords() { return []; }
+  }
+  vi.stubGlobal("IntersectionObserver", FakeObserver);
+  return {
+    revealEarlier: () => act(() => {
+      for (const { callback, targets } of [...live]) {
+        const hits = targets.filter((target) => target.classList.contains("chat-earlier-sentinel"));
+        if (hits.length) callback(hits.map((target) => ({ isIntersecting: true, target }) as unknown as IntersectionObserverEntry), {} as IntersectionObserver);
+      }
+    }),
+  };
+}
+
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   promptQueues.clear();
   invoke.mockReset();
   openDialog.mockReset();

@@ -184,12 +184,14 @@ export function ConversationView(props: ConversationViewProps) {
         : <>
           {hasEarlier && <>
             <div ref={props.earlierSentinelRef} className="chat-earlier-sentinel" aria-hidden="true" />
-            <div className="chat-load-earlier">
-              <button type="button" {...busyProps(loadingEarlier, () => void props.loadEarlier())}>
-                {loadingEarlier ? t.chat.loadingEarlier : t.chat.loadEarlier}
-              </button>
-              {earlierError && <span className="chat-send-error" role="status">{t.chat.loadEarlierFailed}</span>}
-            </div>
+            {/* 平常不占位：滚到顶自动补，只在加载中和失败时露一行。失败不静默，就地给重试。 */}
+            {loadingEarlier && <div className="chat-load-earlier is-loading" role="status">{t.chat.loadingEarlier}</div>}
+            {earlierError && !loadingEarlier && (
+              <div className="chat-load-earlier" role="status">
+                <span className="chat-send-error">{t.chat.loadEarlierFailed}</span>
+                <button type="button" onClick={() => void props.loadEarlier()}>{t.chat.retryNow}</button>
+              </div>
+            )}
           </>}
           {props.showHandoffNote && !hasEarlier && (
             <div className="chat-empty is-note">{t.chat.handoffContinued}</div>
