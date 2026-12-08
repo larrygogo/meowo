@@ -450,6 +450,9 @@ pub struct TranscriptInfo {
     pub background_tasks: Vec<BackgroundTask>,
     /// 最近主回合的正式完成时间；新回合开始即清空，不能用旧完成记录压掉新活动。
     pub completed_at: Option<i64>,
+    /// 最近主回合的结束时间，不分完成、失败、取消；新回合开始即清空。对话界面收 agent 自己开的回合用：
+    /// 那种回合以失败结束时没有 `completed_at`，只凭它不收的话会话一直「运行中」。只有 Kimi 填。
+    pub ended_at: Option<i64>,
 }
 
 /// 一件还在跑的后台工作（transcript 里有启动回执、还没见到结局）。

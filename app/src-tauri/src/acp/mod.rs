@@ -118,6 +118,11 @@ pub(crate) fn is_active(session_id: i64) -> bool {
     adapter::of(session_id).is_some()
 }
 
+/// ACP 会话的 agent 侧记录（transcript）说主回合已结束：收掉 agent 自己开的回合。
+pub(crate) fn settle_agent_turn(app: &tauri::AppHandle, session_id: i64, info: &meowo_agent::TranscriptInfo) {
+    session::settle_agent_turn(app, session_id, info);
+}
+
 /// 这条会话的对话进程在跑或正在打开。拉托管终端前问这个，而不是只问 [`is_active`]。
 /// 重新打开时进程先起、再花十几秒 session/resume|load 读完长会话，读完才登记、才把新 pid 写进会话行；
 /// 这段时间 is_active 与按 pid 判活都说「没在跑」，终端一路放行，同一会话就同时跑着对话进程和终端
