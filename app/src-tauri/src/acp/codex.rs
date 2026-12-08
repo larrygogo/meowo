@@ -422,7 +422,9 @@ fn launch(
         broker.rebind_chat_token(token, sid);
     }
     // 恢复、分叉出来的 thread 可能早有名字（终端里起的、上次对话里起的），有就不再起。
-    let titled = carries_history && super::title::agent_has_title("codex", cwd, &opened.thread_id);
+    // 恢复、分叉的会话：Codex 线程已有名字，或库里的标题已经不是首句（用户改过名，这时不写回 Codex），就不再起。
+    let titled = carries_history
+        && (super::title::agent_has_title("codex", cwd, &opened.thread_id) || !super::title::still_provisional(sid));
     let session = Arc::new(CodexSession {
         peer,
         child: Mutex::new(child),
@@ -1070,11 +1072,15 @@ fn request_title(app: &tauri::AppHandle, sid: i64, session: &Arc<CodexSession>, 
         .name("codex-chat-title".into())
         .spawn(move || match generate_title(&worker, &description) {
             Some(title) => {
+                super::title::adopt(&app, sid, &title);
+                // 用户在等标题的这几秒里改了名，库里没采用，Codex 那边也不写，免得两边名字不一样。
+                if super::title::stored(sid).as_deref() != Some(title.as_str()) {
+                    return;
+                }
                 let named = json!({"threadId": worker.thread_id, "name": title});
                 if let Err(e) = worker.peer.request("thread/name/set", named, Some(RPC_TIMEOUT)) {
                     eprintln!("[codex] 会话 {sid} 标题写回 Codex 失败：{e}");
                 }
-                super::title::adopt(&app, sid, &title);
             }
             None => worker.titled.store(false, Ordering::Relaxed),
         });

@@ -770,9 +770,9 @@ pub(crate) fn reopen(
         return Err(fail(StartError::plain(format!("会话没能恢复：{e}"))));
     }
     failure::clear(sid);
-    // 恢复的会话不再起标题：Kimi 起的标题只写进 Meowo 的库（见 request_title），回到这里分不清库里那个是
-    // 首句截断还是起过的标题，再起一次会把已经起好的换掉。
-    register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, opened, true);
+    // 恢复的会话：agent 自己的记录里有标题、或库里的标题已经不是首句（起过、用户改过），就不再起。
+    let titled = super::title::agent_has_title(provider, cwd, &acp_id) || !super::title::still_provisional(sid);
+    register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, opened, titled);
     Ok(())
 }
 

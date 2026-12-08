@@ -284,6 +284,13 @@ pub(crate) fn from_ord(sid: i64, floor: i64) -> Result<JournalBatch, String> {
     Ok(JournalBatch { session_id: sid, cursor, from: 0, items: rows.iter().filter_map(to_item).collect(), reset: true, has_more })
 }
 
+/// 用户说的第一句；日志里没有（老会话没导入过）就是 None。
+pub(crate) fn first_user_text(sid: i64) -> Option<String> {
+    flush();
+    let mut h = host().lock().ok()?;
+    h.store().ok()?.first_user_text(sid).ok().flatten()
+}
+
 /// 游标之后改动过的条目。
 pub(crate) fn since(sid: i64, cursor: i64) -> Result<JournalBatch, String> {
     flush();

@@ -811,7 +811,7 @@ impl Store {
         now_ms: i64,
     ) -> Result<(), StoreError> {
         let tid = self.task_id_of_session(session_id)?;
-        let cleaned = truncate_chars(&sanitize_prompt(prompt), 60);
+        let cleaned = provisional_title(prompt);
         if !cleaned.is_empty() {
             self.conn.execute(
                 "UPDATE tasks SET title = ?1, updated_at = ?2 \
@@ -2336,6 +2336,11 @@ fn strip_image_markers(s: &str) -> String {
         }
     }
     result
+}
+
+/// 首句起的临时标题（[`Store::on_user_prompt`] 写的就是它）。对话窗据此判断库里的标题是不是还停在首句。
+pub fn provisional_title(prompt: &str) -> String {
+    truncate_chars(&sanitize_prompt(prompt), 60)
 }
 
 /// 清洗 prompt：剔除附件注入指令 + <system>…</system> 段 + 图片标记 + 折叠空白 + 去首尾空白。

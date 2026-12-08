@@ -35,6 +35,22 @@ pub(crate) fn adopt(app: &tauri::AppHandle, sid: i64, title: &str) {
     crate::watch::emit_board_changed(app, "chat-title");
 }
 
+/// 库里的标题还停在首句：占位、空，或等于首句的截断。恢复的会话据此决定还要不要起——Kimi 起的标题
+/// 只写进库（不往运行中的 kimi 的 state.json 里写，它每个回合都会重写那个文件），用户改过名的也不再是首句。
+/// 日志里找不到首句（没导入过的老会话）时当作已有标题，宁可不起也不覆盖。
+pub(crate) fn still_provisional(sid: i64) -> bool {
+    let stored = stored(sid);
+    let stored = stored.as_deref().map(str::trim).unwrap_or_default();
+    if stored.is_empty() || stored == "(未命名会话)" {
+        return true;
+    }
+    crate::journal::first_user_text(sid).is_some_and(|first| is_provisional(stored, &first))
+}
+
+fn is_provisional(stored: &str, first: &str) -> bool {
+    stored == meowo_store::provisional_title(first)
+}
+
 /// 这家自己的记录里已经有这条会话的标题（Claude 的 `ai-title`/`custom-title`、Codex 的线程名……）。
 /// 恢复、分叉出来的会话据此决定还要不要起。
 pub(crate) fn agent_has_title(provider: &str, cwd: &str, agent_session_id: &str) -> bool {
@@ -64,6 +80,32 @@ mod tests {
         assert_eq!(description(Some("  "), "   "), None);
         let long = "字".repeat(DESCRIPTION_CHARS + 50);
         assert_eq!(description(None, &long).map(|d| d.chars().count()), Some(DESCRIPTION_CHARS));
+    }
+
+    #[test]
+    fn provisional_title_is_the_first_prompt_truncation() {
+        let first = "继续帮我看看
+  这个 PR 的测试为什么挂了";
+        assert!(is_provisional("继续帮我看看 这个 PR 的测试为什么挂了", first));
+        assert!(!is_provisional("排查 PR 测试失败", first));
+        let long = "字".repeat(100);
+        assert!(is_provisional(&"字".repeat(60), &long));
+    }
+
+    /// 真机：本机库里的 Kimi 对话会话，哪些重新打开后还会起标题（只读）。
+    /// `cargo test -p meowo-app --lib real_kimi_still_provisional -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_kimi_still_provisional() {
+        let store = crate::open_store(&crate::db_path()).unwrap();
+        let kimi = |sid: i64| store.session_provider_opt(sid).ok().flatten().as_deref() == Some("kimi");
+        let (mut yes, mut no) = (0, 0);
+        for sid in (1..5000).filter(|&sid| kimi(sid) && crate::journal::first_user_text(sid).is_some()) {
+            let p = still_provisional(sid);
+            if p { yes += 1 } else { no += 1 }
+            eprintln!("{sid} 还停在首句={p} 标题={:?}", stored(sid));
+        }
+        eprintln!("会起标题 {yes} 个，不起 {no} 个");
     }
 
     #[test]
