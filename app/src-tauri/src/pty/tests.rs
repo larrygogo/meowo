@@ -3222,3 +3222,27 @@ fn chat_hosted_sessions_drop_terminal_screen() {
     assert!(!kept.contains_key(&1), "对话通道在线：终端画面不参与判定，退回库里的状态");
     assert_eq!(kept.get(&2).map(|sight| sight.state), Some("idle"), "纯终端会话照常认屏幕");
 }
+
+/// 「在对话中继续」：终端会话 9 退出收尾时，对话宿主已经为会话 9 签了新 token。收尾只清终端自己签的
+/// （真实 id 与临时 id 名下），对话的留着，否则工具照样列出、每次调用都认证失败（redteam-1 P1）。
+#[test]
+fn pty_exit_keeps_chat_token_issued_for_same_session() {
+    let broker = PtyBroker::default();
+    broker.set_endpoint_for_test("127.0.0.1:9".parse().unwrap());
+    {
+        let mut tokens = broker.attach.scoped_tokens.lock().unwrap();
+        tokens.insert("pty-real".into(), 9);
+        tokens.insert("pty-temp".into(), -3);
+        tokens.insert("other".into(), 10);
+    }
+    let (_, chat) = broker.issue_chat_token(9).unwrap();
+    broker.attach.revoke_pty_tokens(9, &[-3]);
+    let tokens = broker.attach.scoped_tokens.lock().unwrap().clone();
+    assert!(!tokens.contains_key("pty-real"));
+    assert!(!tokens.contains_key("pty-temp"));
+    assert_eq!(tokens.get("other"), Some(&10));
+    assert_eq!(tokens.get(&chat), Some(&9), "对话 token 归对话宿主吊销");
+    broker.revoke_chat_token(&chat);
+    assert!(broker.chat_token_owner(&chat).is_none());
+    assert!(!broker.attach.chat_tokens.lock().unwrap().contains(&chat));
+}

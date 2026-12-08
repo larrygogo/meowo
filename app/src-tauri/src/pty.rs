@@ -689,6 +689,19 @@ struct CompletedPty {
 /// [`CompletedPty::seq`] 的全局递增源。只求单调，跨 broker 共用无妨。
 static COMPLETED_SEQ: AtomicU64 = AtomicU64::new(0);
 
+impl AttachState {
+    /// PTY 会话退出：吊销它（真实 id）和它那些临时 id 名下的 scoped token。对话宿主签的不在此列
+    /// （见 [`AttachState::chat_tokens`]）：同一 id 此刻可能已由对话接手。锁序同
+    /// [`PtyBroker::issue_chat_token`]：先 chat_tokens 再 scoped_tokens，签发不会插在两步之间。
+    fn revoke_pty_tokens(&self, session_id: i64, temp_ids: &[i64]) {
+        if let (Ok(chat), Ok(mut tokens)) = (self.chat_tokens.lock(), self.scoped_tokens.lock()) {
+            tokens.retain(|token, owner| {
+                chat.contains(token) || (*owner != session_id && !temp_ids.contains(owner))
+            });
+        }
+    }
+}
+
 struct AttachState {
     endpoint: Mutex<Option<SocketAddr>>,
     /// full token：完整权限凭据，只做两件事——attach（读写任意会话 PTY 帧）与兜底
@@ -701,6 +714,10 @@ struct AttachState {
     /// 会话。agent 的后代进程（MCP server、postinstall 脚本等）天然继承环境变量，
     /// 泄露面的权限必须收敛到「reporter 为自己会话必须做的事」。PTY 退出即吊销。
     scoped_tokens: Mutex<HashMap<String, i64>>,
+    /// 其中由对话宿主签发的那些（[`PtyBroker::issue_chat_token`]）：由签发它的宿主在进程退出时吊销，
+    /// PTY 退出收尾不碰。否则「在对话中继续」时终端收尾晚于对话重开，按会话 id 批量清会把刚签给
+    /// 对话的 token 一起删掉，工具照样列出、每次调用都认证失败（redteam-1 P1，2026-12-08）。
+    chat_tokens: Mutex<HashSet<String>>,
     started: AtomicBool,
     next_subscriber: AtomicU64,
     next_pending: AtomicI64,
@@ -937,6 +954,7 @@ impl PtyBroker {
                 endpoint: Mutex::new(None),
                 token,
                 scoped_tokens: Mutex::new(HashMap::new()),
+                chat_tokens: Mutex::new(HashSet::new()),
                 started: AtomicBool::new(false),
                 next_subscriber: AtomicU64::new(1),
                 next_pending: AtomicI64::new(-1),
@@ -1386,9 +1404,7 @@ fn finalize_exit(
         // scoped reporter token 随会话吊销：agent 已退出，凭据不再有任何合法持有者。
         // resume/重启路径的 owner 是真实 id（session_id 本身），start_pending 路径是
         // 上面收集的临时 id，两类一起清。
-        if let Ok(mut tokens) = broker.attach.scoped_tokens.lock() {
-            tokens.retain(|_, owner| *owner != session_id && !temp_ids.contains(owner));
-        }
+        broker.attach.revoke_pty_tokens(session_id, &temp_ids);
         crate::watch::emit_board_changed(app, "pty-exit");
     }
 }
@@ -3925,7 +3941,10 @@ impl PtyBroker {
     pub(crate) fn issue_chat_token(&self, owner: i64) -> Option<(String, String)> {
         let endpoint = (*self.attach.endpoint.lock().ok()?)?;
         let token = random_token().ok()?;
+        // 两张表一起登记（锁序：先 chat_tokens 再 scoped_tokens，同 PTY 退出收尾），收尾看不到半登记的状态。
+        let mut chat = self.attach.chat_tokens.lock().ok()?;
         self.attach.scoped_tokens.lock().ok()?.insert(token.clone(), owner);
+        chat.insert(token.clone());
         Some((endpoint.to_string(), token))
     }
 
@@ -3941,6 +3960,9 @@ impl PtyBroker {
     /// 对话进程退出或启动失败：吊销它的 token。
     pub(crate) fn revoke_chat_token(&self, token: &str) {
         self.revoke_scoped_token(token);
+        if let Ok(mut chat) = self.attach.chat_tokens.lock() {
+            chat.remove(token);
+        }
     }
 
     /// 测试用：对话宿主的单测要看 token 归属、签发前要有端点（无头测试里 broker 没起监听）。

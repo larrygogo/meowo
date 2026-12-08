@@ -388,8 +388,11 @@ fn launch(
         cmd.env(k, v);
     }
     // 托管终端注入的 hook 端点不给 ACP 进程：它没有终端，状态由这里直接写。
+    // 权限由这里经协议问（session/request_permission），hook 不再拦一次：现在这几家都不让 hook 决权，
+    // 标上是防哪家以后声明了 permission_hook_decides 时弹两张卡（同 claude.rs）。
     cmd.env_remove(meowo_reporter::hook_http::ENV_PORT)
-        .env_remove(meowo_reporter::hook_http::ENV_TOKEN);
+        .env_remove(meowo_reporter::hook_http::ENV_TOKEN)
+        .env(meowo_agent::acp::CHAT_HOST_ENV, "1");
     // Meowo 的 MCP（面板浏览器、发图、方案卡、表单……）：kimi / antigravity 从数据目录的配置文件起
     // reporter，凭据靠进程环境传下去；上面 clean_env 把继承来的剥掉了，又没人补，reporter 拿不到
     // 凭据就给空工具列表，Kimi 说「无法控制 Meowo 的浏览器」（2026-12-08 用户实拍，wire 首行
