@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from
 import { open } from "@tauri-apps/plugin-dialog";
 import { type AgentId, type LiveSession, type QueuedPromptDto, agentName, getSessionAdminPage, listSubdirectories, pinWorkspace, promptQueueOrphans, promptQueueRestoreOrphan, savePastedAttachment } from "../../api";
 import { formatBackendError } from "../../i18n/errors";
-import { type Attachment, attachmentOf, base64OfBuffer } from "./drafts";
+import { type Attachment, attachmentOf, base64OfBuffer, loadStoredNewSessionDraft, saveStoredNewSessionDraft } from "./drafts";
 import { prepareUploadQueued, UploadPrepareError } from "./prepareUpload";
 import { remoteUi } from "../../remoteMode";
 import { useRemotePhone } from "./useMediaQuery";
@@ -58,14 +58,27 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   const phone = useRemotePhone();
   const [browsing, setBrowsing] = useState(false);
   const [allDirsOpen, setAllDirsOpen] = useState(false);
-  const form = useNewSessionForm(normalizePath(prefill.cwd ?? ""), (prefill.provider ?? null) as AgentId | null);
+  const [initialDraft] = useState(loadStoredNewSessionDraft);
+  const prefillCwd = normalizePath(prefill.cwd ?? "");
+  // 正文和附件是写给某个工作区的：带别的工作区预填打开（如工作区菜单里的「新建会话」）时不恢复，
+  // 也不拿这页的空输入框覆盖它，回到原工作区或不带预填打开时还在（PR #287 审查）。
+  const [restoreText] = useState(() => !prefillCwd || (initialDraft !== null && pathKey(initialDraft.promptCwd) === pathKey(prefillCwd)));
+  const form = useNewSessionForm(prefillCwd, (prefill.provider ?? null) as AgentId | null, initialDraft);
   const { cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError, agents, avail, opts, setOpts,
     activeProfiles, relayPins, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, modelCatalog, dynamicChoices,
     surface, setSurface, supportsChat } = form;
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(restoreText ? initialDraft?.prompt ?? "" : "");
   // 粘进来的截图/文件（用户反馈：新建页粘不了图，只能等会话起来再贴一次）。和对话页同一套
   // 落盘与附件形状，发出去后交给对话页的发送通道，原生贴图 / 附路径降级都在那边。
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attachments, setAttachments] = useState<Attachment[]>(restoreText ? initialDraft?.attachments ?? [] : []);
+  const [blankText] = useState(() => ({ message, attachments }));
+  // 没恢复草稿正文的这页，用户动过输入框之后才接管草稿里的正文。
+  const ownsTextRef = useRef(restoreText);
+  useEffect(() => {
+    if (!ownsTextRef.current && message === blankText.message && attachments === blankText.attachments) return;
+    ownsTextRef.current = true;
+    saveStoredNewSessionDraft({ prompt: message, attachments, promptCwd: cwd });
+  }, [message, attachments, cwd, blankText]);
   const [orphans, setOrphans] = useState<QueuedPromptDto[]>([]);
   useEffect(() => {
     promptQueueOrphans().then((items) => setOrphans(Array.isArray(items) ? items : [])).catch(() => {});
@@ -130,6 +143,10 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
     // N-1（走查 2026-11-12）：失败后焦点回到输入框，改完目录或 Agent 直接再按回车。启动期间输入框改成
     // 只读而不是 disabled（被禁用的聚焦控件会把焦点踢到 body）；发送钮同理用 aria-disabled。
     if (!launched) { window.setTimeout(() => textRef.current?.focus(), 0); return; }
+    // 启动成功会清草稿；这页没碰过的、写给别的工作区的正文和附件放回去，不跟着这条会话一起清掉。
+    if (!ownsTextRef.current && initialDraft && (initialDraft.prompt || initialDraft.attachments.length > 0)) {
+      saveStoredNewSessionDraft({ prompt: initialDraft.prompt, attachments: initialDraft.attachments, promptCwd: initialDraft.promptCwd });
+    }
     // 旧后端桌面命令不回临时 id（null）：会话照样起来、reveal 照样切过去，只是第一句话
     // 没法记到它身上——放回输入框不现实（页面随即关掉），宁可不清空让用户看见。
     if (launched?.tempId != null) onLaunched(launched.tempId, provider, message.trim(), attachments);

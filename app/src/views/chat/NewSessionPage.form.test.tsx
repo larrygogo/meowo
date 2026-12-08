@@ -71,6 +71,7 @@ beforeEach(() => {
   Object.values(api).forEach((m) => m.mockReset());
   // 启动成功会记住这次的启动选项（useNewSessionForm 的 LAUNCH_OPTS_KEY），不清会串到下一条用例。
   localStorage.removeItem("meowo-launch-selections");
+  localStorage.removeItem("meowo-new-session-draft");
   emitMock.mockClear();
   ev.loginCbs.length = 0;
   ev.profileCbs.length = 0;
