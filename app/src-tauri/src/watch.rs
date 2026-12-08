@@ -658,9 +658,12 @@ impl Notified {
         self.step_with(sid, hit, false, viewing, seeded)
     }
 
-    /// 同 [`Notified::step`]，多一个 `waiting_underneath`：屏幕阻塞压住的底下是否仍在等你
-    /// （status=waiting 且后台不忙）。阻塞只是让等待**暂时不发**，不是离开等待：
-    /// - 等待条目保留——阻塞前已提醒过的那次等待，阻塞解除后不再重复弹；
+    /// 同 [`Notified::step`]，多一个 `waiting_underneath`：屏幕结论压住的底下是否仍在等你
+    /// （status=waiting 且后台不忙）。屏幕阻塞或屏幕确认 working（`hit` 为空）只是让等待
+    /// **暂时不发**，不是离开等待：
+    /// - 等待条目保留——之前已提醒过的那次等待，屏幕回到空闲后不再重复弹（屏幕在 working 与
+    ///   idle 之间来回跳时不会反复提醒）。真开了新回合时 hook 会把 status 改成 working，
+    ///   底下不再是等待，条目照常清掉；
     /// - 首轮也给等待播种——启动时已是「等待 + 阻塞」的会话，阻塞解除后不补发旧闻。
     ///
     /// 阻塞与等待落在同一轮、等待从没发过时，阻塞解除后仍会补一条「等待你回复」。
@@ -673,7 +676,7 @@ impl Notified {
         seeded: bool,
     ) -> bool {
         let hit_kind = hit.map(Attention::kind);
-        let hold_waiting = hit_kind == Some(NotifyKind::Blocked) && waiting_underneath;
+        let hold_waiting = waiting_underneath && matches!(hit_kind, Some(NotifyKind::Blocked) | None);
         for kind in Self::KINDS {
             if Some(kind) != hit_kind && !(hold_waiting && kind == NotifyKind::Waiting) {
                 self.tables[Self::slot(kind)].remove(sid);
@@ -1643,8 +1646,8 @@ pub(crate) fn spawn_liveness_watch(
                     // 开关不会把积压的旧事一次性炸出来。被「正在看」抑制的不发，任务栏注意力
                     // 随之跳过：闪一个已在前台的窗口毫无意义。
                     // step 无论命中与否都要跑：没命中的种类要清条目。
-                    // 「阻塞底下仍在等」只在屏幕 blocked 时被用到（hold 分支），此时屏幕不是 working，
-                    // 不传屏幕与上面的 hit 口径一致：屏幕 working 时 hit 不是 Blocked，不会走到这里。
+                    // 「底下仍在等」：不看屏幕，只看库里的 status 与子代理。屏幕阻塞或屏幕确认 working
+                    // 压住等待时，step_with 据此保留等待条目，屏幕回到空闲不重复提醒。
                     let waiting_underneath =
                         attention(None, None, None, &s.session.status, busy_subagents > 0)
                             == Some(Attention::Waiting);
@@ -1863,6 +1866,25 @@ mod attention_tests {
         assert!(notified.step_with("s", idle(), true, false, true));
         assert!(notified.step_with("s", blocked(), false, false, true));
         assert_eq!(notified.recorded(NotifyKind::Waiting, "s"), None);
+    }
+
+    /// 屏幕确认 working 压住的等待同样只是暂停：屏幕在 working 与 idle 之间来回跳，同一次等待
+    /// 只提醒一次；status 真变成 working（新回合）后条目清掉，回合结束照常再提醒。
+    #[test]
+    fn working_screen_holds_the_waiting_record_underneath() {
+        let working = || attention(None, None, Some("working"), "waiting", false);
+        let idle = || attention(None, None, Some("idle"), "waiting", false);
+        assert_eq!(working(), None);
+        let mut notified = Notified::default();
+        assert!(notified.step_with("s", idle(), true, false, true));
+        assert!(!notified.step_with("s", working(), true, false, true));
+        assert_eq!(notified.recorded(NotifyKind::Waiting, "s"), Some("waiting"));
+        assert!(!notified.step_with("s", idle(), true, false, true), "屏幕来回跳不重复弹");
+        // 新回合：status=running，底下不在等，条目清掉；回合结束再提醒。
+        let running = attention(None, None, Some("working"), "running", false);
+        assert!(!notified.step_with("s", running, false, false, true));
+        assert_eq!(notified.recorded(NotifyKind::Waiting, "s"), None);
+        assert!(notified.step_with("s", idle(), true, false, true));
     }
 
     /// 首轮播种挂在种类上：错误/等待首轮写指纹不发（旧闻不炸），待审批/屏幕阻塞首轮不写，
