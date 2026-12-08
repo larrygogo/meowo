@@ -559,7 +559,7 @@ pub(crate) fn emit_state(app: &tauri::AppHandle, info: &BrowserPaneInfo) {
             info,
         );
     }
-    sync_agent_bar(app, info);
+    sync_agent_bar(app, info.id);
 }
 
 // ── 提示胶囊：agent 在操作或用户接管时，浮在网页底部中间（同 ego lite 的任务胶囊）。──
@@ -609,10 +609,35 @@ pub(crate) fn bar_rect(
     (x, y, width, height)
 }
 
-/// 按页签状态摆放 / 藏起 / 建出胶囊。网页在面板上、并且 agent 在操作或用户接管中才显示。
-pub(crate) fn sync_agent_bar(app: &tauri::AppHandle, info: &BrowserPaneInfo) {
-    let id = info.id;
-    let want = info.placement == Placement::OnScreen && (info.agent_active || info.agent_paused);
+/// 网页在面板上、并且 agent 在操作或用户接管中才显示胶囊。
+fn bar_wanted(info: &BrowserPaneInfo) -> bool {
+    info.placement == Placement::OnScreen && (info.agent_active || info.agent_paused)
+}
+
+/// 按页签此刻的状态摆放 / 藏起 / 建出胶囊。
+///
+/// 不收调用方手里的状态快照，进来现读，并且整段串行：agent 线程上的状态更新是先改完、出锁、
+/// 再广播的，广播时手里的快照可能已经过时。用户在 agent 操作中收起面板时，收起那一下先把胶囊
+/// 藏了，紧跟着一条带旧快照（「还在面板上」）的广播又把它显示出来，胶囊就留在对话输入框上面
+/// （2026-12-08 用户截图）。
+pub(crate) fn sync_agent_bar(app: &tauri::AppHandle, id: u32) {
+    static SYNC: Mutex<()> = Mutex::new(());
+    let _serial = SYNC.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(info) = app.try_state::<BrowserPanes>().and_then(|state| {
+        state
+            .panes
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&id).cloned())
+    }) else {
+        // 页签已经关了。
+        if let Some(bar) = app.get_webview(&bar_label(id)) {
+            let _ = bar.hide();
+        }
+        return;
+    };
+    let info = &info;
+    let want = bar_wanted(info);
     let Some(bar) = app.get_webview(&bar_label(id)) else {
         if want {
             create_bar(app, id);
@@ -726,16 +751,17 @@ fn create_bar(app: &tauri::AppHandle, id: u32) {
         }
         match created {
             Some(Ok(_)) => {
-                let info = app
+                let alive = app
                     .state::<BrowserPanes>()
                     .panes
                     .lock()
                     .ok()
-                    .and_then(|map| map.get(&id).cloned());
-                match info {
-                    Some(info) => sync_agent_bar(&app, &info),
+                    .is_some_and(|map| map.contains_key(&id));
+                if alive {
+                    sync_agent_bar(&app, id);
+                } else {
                     // 建的过程中页签已经关了。
-                    None => close_bar(&app, id),
+                    close_bar(&app, id);
                 }
             }
             Some(Err(error)) => eprintln!("[browser] 页签 {id} 提示胶囊建不出来：{error}"),
@@ -820,14 +846,15 @@ pub(crate) fn browser_pane_agent_bar_fit(
         bar.size = size;
         bar.fitted = true;
     }
-    let info = state
+    if !state
         .panes
         .lock()
         .map_err(|e| e.to_string())?
-        .get(&id)
-        .cloned()
-        .ok_or("browser_pane/not_found")?;
-    sync_agent_bar(&app, &info);
+        .contains_key(&id)
+    {
+        return Err("browser_pane/not_found".into());
+    }
+    sync_agent_bar(&app, id);
     Ok(())
 }
 
@@ -1131,9 +1158,8 @@ pub(crate) async fn browser_pane_set_bounds(
         let was = info.placement;
         conceal(&webview, info)?;
         let parked = was != Placement::Parked && info.placement == Placement::Parked;
-        let snapshot = info.clone();
         drop(map);
-        sync_agent_bar(&app, &snapshot);
+        sync_agent_bar(&app, id);
         if parked {
             refit_later(&app, &webview, id);
         }
@@ -1153,9 +1179,8 @@ pub(crate) async fn browser_pane_set_bounds(
     info.shown = (width, height);
     info.origin = (x, y);
     info.placement = Placement::OnScreen;
-    let snapshot = info.clone();
     drop(map);
-    sync_agent_bar(&app, &snapshot);
+    sync_agent_bar(&app, id);
     if resized {
         refit_later(&app, &webview, id);
     }
