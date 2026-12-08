@@ -39,9 +39,157 @@
 //! `screen_detect_explain_text`（对一段末屏文本，不需要复现现场）。**照着真实屏幕改，
 //! 不要凭想象改**——已经因此栽过：手工枚举 spinner 字符集漏了六帧、把 `\s+` 写成单个
 //! 空格、漏掉审批行必须以 `?` 结尾的约束，每一处都表现为状态悄悄判错而无人察觉。
+//!
+//! # 插件排版与惯例
+//!
+//! 新代码照做；存量里不合的，改到那一处时顺手改，不为排版单开大搬家。
+//!
+//! 1. **`<id>/mod.rs` 自上而下**：模块文档 → 子模块 → `use` → hook 接线（`EVENTS`、需要时
+//!    `EVENT_WHITELIST`、`HOOKS`）→ 多账号（`PROFILE`、`SHARE`、`CROSS_ACCOUNT`、`RESUME_ELSEWHERE`）
+//!    → `AUTH` → `LAUNCH` → `VARIANTS` → `pub struct <Agent>;` → `PROXY` → 中转 → 其余能力
+//!    static（`BROKER_*`、`ACP`）→ `impl AgentPlugin` → 私有辅助函数 → `#[cfg(test)] mod tests`。
+//! 2. **`impl AgentPlugin` 的方法按 trait 在 `registry.rs` 里的声明顺序排**；新增方法插到 trait
+//!    顺序上的相邻方法旁。存量不整体重排：一次搬动上千行的 diff 没法审，也会和并行分支冲突。
+//! 3. **中转**：`struct <Agent>Relay;` 私有（不加 `pub`），与 `RELAY*` static、`impl RelayCap`
+//!    连成一块紧跟 `PROXY`；外部只经 `AgentPlugin::relay()` 拿 `&dyn RelayCap`。
+//! 4. **能力声明**：覆盖的每个方法上写一行取证来源（实测版本、官方文档或二进制字符串）；
+//!    没取证就不覆盖，留 trait 的保守默认。
+//! 5. **按变体门控**：只有变体之间 flag 或能力真的不同时才按 `variant_tag` 分支（例：kimi 的
+//!    `launch_options` 只给 `modern`，Python 版 kimi-cli 没有那些权限 flag）；单变体插件不写门控。
+//! 6. **事件白名单**：上游遇到一个不认识的事件名就整体停用 hooks（kimi），或只认一张固定
+//!    事件表（antigravity）时，声明 `pub const EVENT_WHITELIST` 并加「`EVENTS` ⊆ 白名单」的测试；
+//!    claude 由 `install-hooks.mjs` 同步测试守，opencode 由模板一致性测试守，codex 取证到同类行为再补。
+//! 7. **hook timeout**：`HookEvent::with_timeout` 的数值原样写进 CLI 配置，单位是该 CLI 自己的
+//!    单位——现役五家都是秒（opencode 不写 timeout）。kimi 的 TOML 写入固定写 5、不读声明值，
+//!    要给 kimi 改 timeout 先改 `config::kimi_toml`。各家写出的值由本文件的测试钉住。
+//! 8. **登录与登出**：登录入口写 `LoginEntry::Subcommand(&[..])` 或 `LoginEntry::BareLaunch`，没有
+//!    入口写 `None`；登出声明了子命令就跑命令，否则删凭据文件，这个判定只在
+//!    [`crate::variant::Installation::logout_plan`] 做。
+//! 9. **共用逻辑**：两家以上逐字相同的实现抽成本文件的 `pub(crate)` 函数（例：
+//!    [`mention_when_version_known`]）；插件之间不互相 `use`；宿主也要用的放 crate 级模块。
+//! 10. **能力矩阵测试覆盖全部 agent**：断言「谁有某能力」时遍历 [`crate::registry::deep`] 与整张
+//!     期望表比对（集合或逐行矩阵），不要只列几家——新加一家漏声明时测试必须变红。
+//! 11. **测试位置**：插件私有行为测在 `<id>/mod.rs` 末尾的 `mod tests`（太长拆 `<id>/tests.rs`）；
+//!     跨插件的能力矩阵放 `registry.rs` 或本文件的测试。
 
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod kimi;
 pub mod opencode;
+
+/// `attachment_mention` 的共用取值：已实测支持 `@绝对路径` 提及的 agent，探测到已装版本才用，
+/// 探测不到兜底 false——宁可多一段指令文本，不发对方可能不认的语法。各家的取证写在各自的方法上。
+pub(crate) fn mention_when_version_known(version: Option<&str>) -> bool {
+    version.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::auth::LoginEntry;
+    use crate::registry::deep;
+
+    /// 钉住各插件写进 CLI 配置的 hook timeout 原值（单位是各 CLI 自己的单位，现役全是秒）。
+    /// 这里变了就是写给用户 CLI 的配置变了：确认是有意的、且单位没弄错，再改期望值。
+    #[test]
+    fn hook_timeouts_written_to_cli_configs_are_pinned() {
+        let mut got = Vec::new();
+        for p in deep() {
+            for v in p.variants() {
+                for e in v.hooks.events {
+                    got.push(format!(
+                        "{}/{} {}[{}]={}",
+                        p.id(),
+                        v.tag,
+                        e.name,
+                        e.matcher.unwrap_or(""),
+                        e.timeout
+                    ));
+                }
+            }
+        }
+        let expected = [
+            "claude/stable SessionStart[*]=5",
+            "claude/stable UserPromptSubmit[*]=5",
+            "claude/stable PostToolUse[*]=5",
+            "claude/stable Stop[*]=5",
+            "claude/stable StopFailure[*]=5",
+            "claude/stable SessionEnd[*]=5",
+            "claude/stable PermissionRequest[*]=310",
+            "claude/stable PreToolUse[AskUserQuestion]=604810",
+            "claude/stable PreToolUse[ExitPlanMode]=5",
+            "claude/stable PreCompact[*]=5",
+            "claude/stable PostCompact[*]=5",
+            "kimi/modern SessionStart[]=5",
+            "kimi/modern PreToolUse[^ReadMediaFile$]=5",
+            "kimi/modern UserPromptSubmit[]=5",
+            "kimi/modern PostToolUse[]=5",
+            "kimi/modern Stop[]=5",
+            "kimi/modern StopFailure[]=5",
+            "kimi/modern Interrupt[]=5",
+            "kimi/modern SessionEnd[]=5",
+            "kimi/modern PermissionRequest[]=5",
+            "kimi/modern PermissionResult[]=5",
+            "kimi/modern PreCompact[]=5",
+            "kimi/modern PostCompact[]=5",
+            "kimi/legacy SessionStart[]=5",
+            "kimi/legacy UserPromptSubmit[]=5",
+            "kimi/legacy PostToolUse[]=5",
+            "kimi/legacy Stop[]=5",
+            "kimi/legacy StopFailure[]=5",
+            "kimi/legacy SessionEnd[]=5",
+            "kimi/legacy PreCompact[]=5",
+            "kimi/legacy PostCompact[]=5",
+            "codex/stable SessionStart[]=5",
+            "codex/stable UserPromptSubmit[]=5",
+            "codex/stable PostToolUse[]=5",
+            "codex/stable Stop[]=5",
+            "codex/stable SessionEnd[]=3",
+            "codex/stable Interrupt[]=3",
+            "codex/stable PreCompact[]=5",
+            "codex/stable PostCompact[]=5",
+            "codex/stable PermissionRequest[]=310",
+            "antigravity/stable SessionStart[]=10",
+            "antigravity/stable PreInvocation[]=10",
+            "antigravity/stable PostToolUse[*]=10",
+            "antigravity/stable Stop[]=10",
+            "opencode/stable SessionStart[]=5",
+            "opencode/stable UserPromptSubmit[]=5",
+            "opencode/stable PostToolUse[]=5",
+            "opencode/stable Stop[]=5",
+            "opencode/stable SessionEnd[]=5",
+            "opencode/stable PermissionRequest[]=5",
+            "opencode/stable PermissionResult[]=5",
+            "opencode/stable StopFailure[]=5",
+            "opencode/stable PreCompact[]=5",
+            "opencode/stable PostCompact[]=5",
+            "opencode/stable SessionTitle[]=5",
+        ];
+        assert_eq!(got, expected);
+    }
+
+    /// 钉住各插件的登录入口与登出子命令（深度档全表，每个变体一行）。登出子命令为空的，
+    /// 宿主改为删凭据文件；没有鉴权声明的（antigravity）既不能登录也不能登出。
+    #[test]
+    fn login_and_logout_entries_are_pinned() {
+        type Row = (&'static str, &'static str, Option<(Option<LoginEntry>, &'static [&'static str])>);
+        let got: Vec<Row> = deep()
+            .iter()
+            .flat_map(|p| {
+                p.variants()
+                    .iter()
+                    .map(move |v| (p.id().as_str(), v.tag, v.auth.map(|a| (a.login, a.logout_args))))
+            })
+            .collect();
+        let sub = |args: &'static [&'static str]| Some(LoginEntry::Subcommand(args));
+        let expected: Vec<Row> = vec![
+            ("claude", "stable", Some((sub(&["auth", "login"]), &["auth", "logout"]))),
+            ("kimi", "modern", Some((sub(&["login"]), &[]))),
+            ("kimi", "legacy", Some((sub(&["login"]), &[]))),
+            ("codex", "stable", Some((sub(&["login"]), &["logout"]))),
+            ("antigravity", "stable", None),
+            ("opencode", "stable", Some((sub(&["auth", "login"]), &[]))),
+        ];
+        assert_eq!(got, expected);
+    }
+}

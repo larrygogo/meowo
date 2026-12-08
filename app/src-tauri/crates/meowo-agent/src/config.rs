@@ -142,6 +142,10 @@ impl CommandSpec {
 pub struct HookEvent {
     pub name: &'static str,
     pub matcher: Option<&'static str>,
+    /// 原样写进 CLI 配置的 `timeout` 值，**单位是目标 CLI 自己的单位**——现役五家都是秒，
+    /// 已移除的 gemini 插件是毫秒（本文件测试里的 `PS_CALL_EVENTS` 仍模拟那种 CLI）。这里不换成
+    /// `Duration`：单位属于配置格式而不是事件，且 codex 的信任哈希把这个数原样算进去，换算错一位
+    /// 就让已信任的 hook 全部失效。各插件写出的值由 `plugins::tests` 钉住。
     pub timeout: u64,
 }
 

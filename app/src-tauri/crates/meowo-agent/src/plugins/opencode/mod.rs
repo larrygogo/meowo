@@ -81,7 +81,7 @@ static AUTH: AuthScheme = AuthScheme {
     // token 由 opencode 自己维护，Meowo 只读不刷。
     refresh: None,
     default_base_url: "",
-    login: Some(&["auth", "login"]),
+    login: Some(crate::auth::LoginEntry::Subcommand(&["auth", "login"])),
     // `opencode auth logout` **是交互式的**（不带参数时让你从列表里选一个 provider），拿它去做
     // 非交互执行只会卡住。故声明为空，由宿主直接删 auth.json——那恰好就是「登出全部 provider」，
     // 正是这个按钮该有的语义。
@@ -183,6 +183,100 @@ static VARIANTS: [Variant; 1] = [Variant {
 }];
 
 pub struct Opencode;
+
+// ═══ API 中转 ═══
+//
+// opencode 天生就是「自带 provider」的：中转＝往它的配置里加一个自定义 provider。它没有 kimi 那种
+// 单一 base_url 环境变量，但认 **`OPENCODE_CONFIG_CONTENT`**——一段内联 JSON 配置，与磁盘上的配置
+// （及 `plugin/` 下自动加载的 reporter 插件）**合并**，不是替换（实测：设了它跑 `opencode models`，
+// 自定义 provider 的模型如实列出，reporter 插件照常在）。
+//
+// 于是 launch_env 只回一个环境变量：一段声明了自定义 provider（baseURL + apiKey + 模型）并把默认
+// `model` 指向它的 JSON。协议决定用哪个 ai-sdk 适配包：OpenAI 兼容端点用 `@ai-sdk/openai-compatible`，
+// Anthropic 格式用 `@ai-sdk/anthropic`（二进制里这两个包名各出现 200+ / 90+ 次，是它内置支持的）。
+// key 走 `options.apiKey`，ai-sdk 按包各自加正确的鉴权头（openai→Bearer、anthropic→x-api-key），
+// 不必我们操心。
+
+struct OpencodeRelay;
+static RELAY: OpencodeRelay = OpencodeRelay;
+static RELAY_PROTOCOLS: [crate::RelayOption; 2] = [
+    crate::RelayOption {
+        value: "openai",
+        label: "OpenAI 兼容",
+    },
+    crate::RelayOption {
+        value: "anthropic",
+        label: "Anthropic Messages",
+    },
+];
+static RELAY_AUTH: [crate::RelayOption; 1] = [crate::RelayOption {
+    value: "bearer",
+    label: "Bearer Token",
+}];
+static RELAY_SUGGESTIONS: [crate::RelaySuggestionGroup; 2] = [
+    crate::RelaySuggestionGroup {
+        protocol: "openai",
+        models: &["gpt-5.4", "gpt-5.3-codex"],
+    },
+    crate::RelaySuggestionGroup {
+        protocol: "anthropic",
+        models: &["claude-sonnet-5", "claude-opus-4-8"],
+    },
+];
+
+impl crate::RelayCap for OpencodeRelay {
+    fn ui(&self) -> crate::RelayUi {
+        crate::RelayUi {
+            protocols: &RELAY_PROTOCOLS,
+            auth_modes: &RELAY_AUTH,
+            default_protocol: "openai",
+            default_auth: "bearer",
+            suggestions: &RELAY_SUGGESTIONS,
+            env_options: &[],
+        }
+    }
+    fn launch_env(&self, config: crate::RelayConfig<'_>, key: &str) -> Vec<(String, String)> {
+        let npm = if config.protocol == "anthropic" {
+            "@ai-sdk/anthropic"
+        } else {
+            "@ai-sdk/openai-compatible"
+        };
+        let model = config.model.trim();
+        let base = config.base_url.trim().trim_end_matches('/');
+        // 用 serde_json 组装，base_url/model/key 里的特殊字符自动转义（都可能来自用户输入）。
+        let content = serde_json::json!({
+            "$schema": "https://opencode.ai/config.json",
+            "provider": {
+                "meowo-relay": {
+                    "npm": npm,
+                    "name": "Meowo Relay",
+                    "options": { "baseURL": base, "apiKey": key },
+                    "models": { model: { "name": model } }
+                }
+            },
+            "model": format!("meowo-relay/{model}")
+        });
+        vec![("OPENCODE_CONFIG_CONTENT".into(), content.to_string())]
+    }
+    fn augment_argv(
+        &self,
+        _config: crate::RelayConfig<'_>,
+        _has_secret: bool,
+        argv: Vec<String>,
+    ) -> Vec<String> {
+        argv // 模型经配置内容的默认 model 指定，不改 argv
+    }
+    fn model_request(&self, config: crate::RelayConfig<'_>) -> crate::RelayModelRequest {
+        crate::RelayModelRequest {
+            auth: if config.protocol == "anthropic" {
+                crate::RelayModelAuth::ApiKey
+            } else {
+                crate::RelayModelAuth::Bearer
+            },
+            anthropic_version: config.protocol == "anthropic",
+        }
+    }
+}
 
 /// 对话界面：`opencode acp`，ACP sessionId 就是
 /// opencode.db 里的会话 id，对话页照旧读物化后的记录，恢复用 `--session`。
@@ -549,7 +643,7 @@ impl AgentPlugin for Opencode {
     /// `@绝对路径 正文` 提交后模型读得到该文件（实测 1.19.2）。只有提及、没有正文时回车会被
     /// @ 补全框（"No matching items"）吃掉，补空格也不收——这一形态由前端统一退回指令文本。
     fn attachment_mention(&self, version: Option<&str>) -> bool {
-        version.is_some()
+        super::mention_when_version_known(version)
     }
     /// Ctrl-V 读系统剪贴板原生附加图片，输入框落出 `[Image N]`（没有 #）；提交后模型答对了
     /// 测试图的颜色（probe_tui_script 实测 1.19.2）。粘贴键用默认的 Ctrl-V。
@@ -649,101 +743,6 @@ impl AgentPlugin for Opencode {
     /// 不经 hook 负载给出），meowo 这侧拿不到——如实标注「不支持」，不留空白。
     fn provides_context(&self) -> bool {
         false
-    }
-}
-
-// ═══ API 中转 ═══
-//
-// opencode 天生就是「自带 provider」的：中转＝往它的配置里加一个自定义 provider。它没有 kimi 那种
-// 单一 base_url 环境变量，但认 **`OPENCODE_CONFIG_CONTENT`**——一段内联 JSON 配置，与磁盘上的配置
-// （及 `plugin/` 下自动加载的 reporter 插件）**合并**，不是替换（实测：设了它跑 `opencode models`，
-// 自定义 provider 的模型如实列出，reporter 插件照常在）。
-//
-// 于是 launch_env 只回一个环境变量：一段声明了自定义 provider（baseURL + apiKey + 模型）并把默认
-// `model` 指向它的 JSON。协议决定用哪个 ai-sdk 适配包：OpenAI 兼容端点用 `@ai-sdk/openai-compatible`，
-// Anthropic 格式用 `@ai-sdk/anthropic`（二进制里这两个包名各出现 200+ / 90+ 次，是它内置支持的）。
-// key 走 `options.apiKey`，ai-sdk 按包各自加正确的鉴权头（openai→Bearer、anthropic→x-api-key），
-// 不必我们操心。
-
-static RELAY: OpencodeRelay = OpencodeRelay;
-static RELAY_PROTOCOLS: [crate::RelayOption; 2] = [
-    crate::RelayOption {
-        value: "openai",
-        label: "OpenAI 兼容",
-    },
-    crate::RelayOption {
-        value: "anthropic",
-        label: "Anthropic Messages",
-    },
-];
-static RELAY_AUTH: [crate::RelayOption; 1] = [crate::RelayOption {
-    value: "bearer",
-    label: "Bearer Token",
-}];
-static RELAY_SUGGESTIONS: [crate::RelaySuggestionGroup; 2] = [
-    crate::RelaySuggestionGroup {
-        protocol: "openai",
-        models: &["gpt-5.4", "gpt-5.3-codex"],
-    },
-    crate::RelaySuggestionGroup {
-        protocol: "anthropic",
-        models: &["claude-sonnet-5", "claude-opus-4-8"],
-    },
-];
-
-pub struct OpencodeRelay;
-
-impl crate::RelayCap for OpencodeRelay {
-    fn ui(&self) -> crate::RelayUi {
-        crate::RelayUi {
-            protocols: &RELAY_PROTOCOLS,
-            auth_modes: &RELAY_AUTH,
-            default_protocol: "openai",
-            default_auth: "bearer",
-            suggestions: &RELAY_SUGGESTIONS,
-            env_options: &[],
-        }
-    }
-    fn launch_env(&self, config: crate::RelayConfig<'_>, key: &str) -> Vec<(String, String)> {
-        let npm = if config.protocol == "anthropic" {
-            "@ai-sdk/anthropic"
-        } else {
-            "@ai-sdk/openai-compatible"
-        };
-        let model = config.model.trim();
-        let base = config.base_url.trim().trim_end_matches('/');
-        // 用 serde_json 组装，base_url/model/key 里的特殊字符自动转义（都可能来自用户输入）。
-        let content = serde_json::json!({
-            "$schema": "https://opencode.ai/config.json",
-            "provider": {
-                "meowo-relay": {
-                    "npm": npm,
-                    "name": "Meowo Relay",
-                    "options": { "baseURL": base, "apiKey": key },
-                    "models": { model: { "name": model } }
-                }
-            },
-            "model": format!("meowo-relay/{model}")
-        });
-        vec![("OPENCODE_CONFIG_CONTENT".into(), content.to_string())]
-    }
-    fn augment_argv(
-        &self,
-        _config: crate::RelayConfig<'_>,
-        _has_secret: bool,
-        argv: Vec<String>,
-    ) -> Vec<String> {
-        argv // 模型经配置内容的默认 model 指定，不改 argv
-    }
-    fn model_request(&self, config: crate::RelayConfig<'_>) -> crate::RelayModelRequest {
-        crate::RelayModelRequest {
-            auth: if config.protocol == "anthropic" {
-                crate::RelayModelAuth::ApiKey
-            } else {
-                crate::RelayModelAuth::Bearer
-            },
-            anthropic_version: config.protocol == "anthropic",
-        }
     }
 }
 

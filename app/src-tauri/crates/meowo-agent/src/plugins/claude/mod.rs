@@ -324,7 +324,7 @@ static AUTH: AuthScheme = AuthScheme {
     default_base_url: "",
     // 实测（claude --help / claude auth --help）：登录在 `auth` 子命令下，**没有** `claude login`。
     // 另有 `claude setup-token`（长期 token），不是交互式 OAuth 登录，不用它。
-    login: Some(&["auth", "login"]),
+    login: Some(crate::auth::LoginEntry::Subcommand(&["auth", "login"])),
     logout_args: &["auth", "logout"],
 };
 
@@ -825,9 +825,9 @@ impl AgentPlugin for Claude {
     }
     /// 提交文本里的 `@绝对路径` 会被原生附加(2.1.217 headless 实测:禁用全部读文件工具
     /// 仍能答出文件内容)。图片例外——@提及不产生图像块,前端已按此退回指令文本。
-    /// 版本探测不到时兜底 false。
+    /// 版本探测不到时兜底 false（见 [`super::mention_when_version_known`]）。
     fn attachment_mention(&self, version: Option<&str>) -> bool {
-        version.is_some()
+        super::mention_when_version_known(version)
     }
     /// claude TUI 的 Ctrl-V 读系统剪贴板并把图片原生附加,composer 显示 `[Image #N]`。
     /// (@提及对图片无效——不产生图像块,故图片的原生化只有这条剪贴板通道。)
