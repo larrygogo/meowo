@@ -3943,6 +3943,17 @@ impl PtyBroker {
         self.revoke_scoped_token(token);
     }
 
+    /// 测试用：对话宿主的单测要看 token 归属、签发前要有端点（无头测试里 broker 没起监听）。
+    #[cfg(test)]
+    pub(crate) fn chat_token_owner(&self, token: &str) -> Option<i64> {
+        self.attach.scoped_tokens.lock().ok()?.get(token).copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_endpoint_for_test(&self, endpoint: SocketAddr) {
+        *self.attach.endpoint.lock().unwrap() = Some(endpoint);
+    }
+
     /// 启动失败路径吊销单张 scoped token；正常退出由 finalize_exit 按会话批量清理。
     fn revoke_scoped_token(&self, token: &str) {
         if let Ok(mut tokens) = self.attach.scoped_tokens.lock() {

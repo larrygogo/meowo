@@ -93,6 +93,8 @@ struct AcpSession {
     dialect: &'static super::acp_dialect::Dialect,
     /// 启动时给进程的环境变量。
     launch_env: Vec<(String, String)>,
+    /// 这条会话挂 Meowo MCP（面板浏览器、发图、方案卡……）用的 scoped token，进程退出时吊销。
+    mcp_token: Option<String>,
     /// 还没发出的消息。同一时刻只投递一个 `session/prompt`，上一回合结束才发下一条：并发投递会让
     /// 两个回合的输出和结局对不上（redteam-3 N2）。界面在回合进行中发的话先进宿主队列（能看、能改、
     /// 能撤，同终端会话），这里只接住「回合已开始、界面还没见到」那一瞬间发来的。
@@ -240,12 +242,19 @@ struct Launched {
     dialect: meowo_agent::acp::AcpDialect,
     /// 启动时给进程的环境变量（账号目录等）：方言去 Agent 自己的数据目录查回合结局时要用。
     env: Vec<(String, String)>,
+    /// Meowo MCP 的 scoped token（见 [`issue_mcp_token`]）：挂上会话表时改绑到会话行，启动失败时吊销。
+    mcp_token: Option<String>,
+    broker: crate::pty::PtyBroker,
 }
 
 impl Launched {
+    /// 启动途中失败都走这里（`abort` 也是）：结束子进程，同时吊销还没交出去的 MCP token。
     fn kill(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(token) = self.mcp_token.take() {
+            self.broker.revoke_chat_token(&token);
+        }
     }
 
     /// 启动途中某一步失败：结束子进程，把 ACP 错误和 stderr 末尾整理成给用户看的错误（RPC 原话 +
@@ -332,6 +341,14 @@ fn session_params(cwd: &str, session_id: Option<&str>) -> Value {
     params
 }
 
+/// 签发这条会话的 Meowo MCP token。重新打开的沿用原会话行；新开、分叉的这时还没有会话行，先记一个
+/// 不会和真实行撞上的负数占位（同 claude.rs），挂上会话表时改绑。没有 broker 端点时返回 None。
+fn issue_mcp_token(broker: &crate::pty::PtyBroker, owner: Option<i64>) -> Option<(String, String)> {
+    let owner = owner
+        .unwrap_or_else(|| i64::MIN / 2 - i64::from(std::process::id()) - (crate::now_ms() & 0xFFFF_FFFF));
+    broker.issue_chat_token(owner)
+}
+
 /// 拉起 `<cli> acp`、起读线程和 stderr 线程、握手。
 #[allow(clippy::too_many_arguments)]
 fn launch(
@@ -344,6 +361,7 @@ fn launch(
     cwd: &str,
     env: &[(String, String)],
     full_access: bool,
+    owner: Option<i64>,
 ) -> Result<Launched, StartError> {
     let mut cmd = Command::new(exe);
     cmd.args(spec.args)
@@ -361,9 +379,10 @@ fn launch(
     for (k, v) in spec.env {
         cmd.env(k, v);
     }
-    // 虚拟工作区：opencode 靠内联配置放行各目录（external_directory），这里只取环境变量；
+    // 走环境变量交 MCP 的 agent（opencode 的内联配置）：和终端会话同一份（pty.rs start_spawned），
+    // 之前对话会话漏了这一步。虚拟工作区的放行规则（opencode 也走这个变量）叠在它上面。
     // 参数形式的授权（--add-dir）`<cli> acp` 不收，目录改由 session_params 的协议字段交过去。
-    let mut grant_env = Vec::new();
+    let mut grant_env = crate::browser_agent::launch_env(provider, env);
     let _ = crate::lead_runtime::workspace_grant(provider, env, Some(cwd), &mut grant_env);
     for (k, v) in &grant_env {
         cmd.env(k, v);
@@ -371,20 +390,45 @@ fn launch(
     // 托管终端注入的 hook 端点不给 ACP 进程：它没有终端，状态由这里直接写。
     cmd.env_remove(meowo_reporter::hook_http::ENV_PORT)
         .env_remove(meowo_reporter::hook_http::ENV_TOKEN);
+    // Meowo 的 MCP（面板浏览器、发图、方案卡、表单……）：kimi / antigravity 从数据目录的配置文件起
+    // reporter，凭据靠进程环境传下去；上面 clean_env 把继承来的剥掉了，又没人补，reporter 拿不到
+    // 凭据就给空工具列表，Kimi 说「无法控制 Meowo 的浏览器」（2026-12-08 用户实拍，wire 首行
+    // `mcp.tools_discovered serverName=meowo tools:[]`）。和 Claude 宿主（claude.rs）同一套。
+    let mcp_token = issue_mcp_token(broker, owner);
+    match &mcp_token {
+        Some((endpoint, token)) => {
+            cmd.env("MEOWO_PTY_ENDPOINT", endpoint)
+                .env("MEOWO_PTY_TOKEN", token)
+                .env("MEOWO_PTY_PROTOCOL", meowo_protocol::broker::CURRENT_PROTOCOL_VERSION.to_string());
+        }
+        None => {
+            cmd.env_remove("MEOWO_PTY_ENDPOINT").env_remove("MEOWO_PTY_TOKEN");
+        }
+    }
+    let revoke = || {
+        if let Some((_, token)) = &mcp_token {
+            broker.revoke_chat_token(token);
+        }
+    };
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| StartError::plain(format!("启动 {exe} acp 失败：{e}")))?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            revoke();
+            return Err(StartError::plain(format!("启动 {exe} acp 失败：{e}")));
+        }
+    };
     let pid = child.id();
     // Meowo 被强制结束时一并结束，不留孤儿进程（见 chat_orphans）。
     crate::chat_orphans::bind_to_app(&child);
     let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
         let _ = child.kill();
+        revoke();
         return Err(StartError::plain("拿不到 ACP 进程的标准输入输出"));
     };
     let stderr = StderrTail::follow(stderr);
@@ -426,6 +470,8 @@ fn launch(
         plan_option: spec.plan_option,
         dialect: spec.dialect,
         env: env.to_vec(),
+        mcp_token: mcp_token.map(|(_, token)| token),
+        broker: broker.clone(),
     };
     let mut caps = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
     if let Ok(Value::Object(extra)) = serde_json::from_str::<Value>(spec.extra_client_capabilities) {
@@ -461,7 +507,12 @@ fn register(
     opened: Value,
 ) {
     let forkable = fork_supported(&launched.initialized);
-    let Launched { child, peer, slot, stderr, early_commands, withheld, plan_option, dialect, env, .. } = launched;
+    let Launched { child, peer, slot, stderr, early_commands, withheld, plan_option, dialect, env, mcp_token, .. } =
+        launched;
+    // 新会话签发时还没有会话行，记的是占位；回合（工具调用）只会在挂上之后开始。
+    if let Some(token) = &mcp_token {
+        broker.rebind_chat_token(token, sid);
+    }
     super::commands::forget(sid);
     super::options::forget(sid);
     let config: Vec<Value> = opened["configOptions"].as_array().cloned().unwrap_or_default();
@@ -493,6 +544,7 @@ fn register(
         journal: Mutex::new(super::acp_journal::AcpJournal::new(super::acp_dialect::of(dialect))),
         dialect: super::acp_dialect::of(dialect),
         launch_env: env,
+        mcp_token,
         outbox: Mutex::default(),
         app: app.clone(),
     });
@@ -579,7 +631,7 @@ fn open_new(
     let name = agent.display_name();
     let full_access = tier == Some(AcpTier::FullAccess);
     let mut launched =
-        launch(&app, &broker, provider, name, spec, exe, cwd, env, full_access).map_err(StartError::into_text)?;
+        launch(&app, &broker, provider, name, spec, exe, cwd, env, full_access, None).map_err(StartError::into_text)?;
     let (method, params, what) = match fork_from {
         Some(from) => {
             if !fork_supported(&launched.initialized) {
@@ -653,7 +705,7 @@ pub(crate) fn reopen(
         failure::report(sid, e.kind, e.message.clone(), e.detail);
         e.message
     };
-    let mut launched = launch(&app, &broker, provider, name, spec, exe, cwd, env, full_access).map_err(fail)?;
+    let mut launched = launch(&app, &broker, provider, name, spec, exe, cwd, env, full_access, Some(sid)).map_err(fail)?;
     let params = session_params(cwd, Some(prior_acp_id));
     let mut reopened = Err(AcpError::Rpc {
         code: -32601,
@@ -1276,6 +1328,9 @@ fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
     super::options::forget(sid);
     for request_id in session.open_requests.lock().map(|r| r.clone()).unwrap_or_default() {
         broker.cancel_external_approval(&request_id);
+    }
+    if let Some(token) = &session.mcp_token {
+        broker.revoke_chat_token(token);
     }
     if let Ok(mut child) = session.child.lock() {
         let _ = child.kill();
@@ -2439,5 +2494,49 @@ mod tests {
         assert_eq!(req.tool_name, "Write");
         assert_eq!(req.description.as_deref(), Some("Requesting approval to Writing hello.txt"));
         assert_eq!(req.input, "{}");
+    }
+
+    /// 对话会话挂 Meowo MCP 的 token：新开的先记负数占位（不会撞上真实会话行），启动途中失败（kill，
+    /// abort 也走它）立即吊销，不留下一张还能用的凭据（2026-12-08 Kimi 对话会话拿不到浏览器工具的修复）。
+    #[test]
+    fn mcp_token_is_placeholder_owned_and_revoked_on_failed_launch() {
+        let broker = crate::pty::PtyBroker::default();
+        assert!(issue_mcp_token(&broker, None).is_none(), "端点没起来（无头）时不挂 MCP");
+        broker.set_endpoint_for_test("127.0.0.1:9".parse().unwrap());
+        let (endpoint, token) = issue_mcp_token(&broker, None).expect("有端点就签发");
+        assert_eq!(endpoint, "127.0.0.1:9");
+        assert!(broker.chat_token_owner(&token).is_some_and(|owner| owner < i64::MIN / 4));
+        // 重新打开沿用原会话行。
+        let (_, reopened) = issue_mcp_token(&broker, Some(42)).unwrap();
+        assert_eq!(broker.chat_token_owner(&reopened), Some(42));
+
+        let child = if cfg!(windows) {
+            Command::new("cmd").args(["/c", "exit"]).spawn()
+        } else {
+            Command::new("true").spawn()
+        }
+        .unwrap();
+        let spec = meowo_agent::registry::by_id("kimi").and_then(|a| a.acp()).unwrap();
+        let mut launched = Launched {
+            child,
+            pid: 0,
+            peer: Peer::start(Box::new(std::io::empty()), Box::new(std::io::sink()), |_| {}),
+            slot: Arc::default(),
+            stderr: StderrTail::default(),
+            initialized: Value::Null,
+            early_commands: Arc::default(),
+            withheld: &[],
+            plan_option: None,
+            dialect: spec.dialect,
+            env: Vec::new(),
+            mcp_token: Some(token.clone()),
+            broker: broker.clone(),
+        };
+        launched.kill();
+        assert_eq!(broker.chat_token_owner(&token), None, "启动失败要吊销");
+        assert_eq!(broker.chat_token_owner(&reopened), Some(42), "只吊销自己那张");
+        // 再收一次（abort 之后又 kill）不出错，也不碰别的 token。
+        launched.kill();
+        assert_eq!(broker.chat_token_owner(&reopened), Some(42));
     }
 }
