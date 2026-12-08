@@ -211,3 +211,8 @@ tokio = { version = "1", features = ["test-util", "macros", "rt", "time"] }
 rusqlite = { workspace = true }
 # 团队安装测试（team/tests.rs）在临时目录里装卸；reporter 已依赖它，不新增 crate。
 tempfile = "3"
+# 「宿主不按 agent 身份分支」守卫按语法树扫源码（lib.rs host_code_does_not_branch_on_agent_identity）。
+# 原先逐行数花括号跳过测试模块，字符串里的花括号会让计数失衡，把后面的生产代码整段当测试跳过
+# （terminal.rs 的 `provider != "claude"` 就这样漏了）。两者已在依赖树里（serde_derive 等），只在测试构建开启。
+syn = { version = "2", features = ["full", "visit", "parsing"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }

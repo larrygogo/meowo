@@ -208,6 +208,17 @@ pub trait AgentPlugin: Sync {
         crate::catalog::config(self.id()).map_or(&[], |c| c.resume_args)
     }
 
+    /// 找不到会话文件时代替 [`resume_args`](Self::resume_args) 的参数，其后接同一个 session id
+    /// （claude `--session-id`）。空 = 没有会话文件就没法恢复。见 catalog 的同名字段。
+    fn fresh_session_args(&self) -> &'static [&'static str] {
+        crate::catalog::config(self.id()).map_or(&[], |c| c.fresh_session_args)
+    }
+
+    /// 最新版本的权威来源。None = 不参与更新检查。见 catalog 的同名字段。
+    fn latest_version(&self) -> Option<crate::catalog::LatestVersionSource> {
+        crate::catalog::config(self.id()).and_then(|c| c.latest_version)
+    }
+
     /// ACP 启动声明（见 [`crate::acp`]）。None = 这家没有「对话界面」，只有终端。
     fn acp(&self) -> Option<&'static crate::acp::AcpLaunchSpec> {
         None
