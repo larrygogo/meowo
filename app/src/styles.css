@@ -8205,15 +8205,15 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-sidebar-settings:hover { color: var(--cc-text); background: var(--fill-hover); }
 .chat-sidebar-settings svg { flex: 0 0 auto; }
 
-/* 「加载更早的对话」：首读只回尾部若干条，更早的按需取。 */
+/* 「加载更早的对话」：首读只回尾部若干条，更早的滚到顶自动取；平常不占位，只在加载中和失败时露一行。 */
 /* 哨兵：IntersectionObserver 的观察目标，本身只是 1px 的占位条。 */
 .chat-earlier-sentinel { height: 1px; }
 .chat-load-earlier { display: flex; justify-content: center; flex-wrap: wrap; gap: var(--chat-group-gap); padding: var(--sp-4) 0 var(--chat-section-gap); }
-/* 「加载更早」的失败行：复用 .chat-send-error 皮肤，落在按钮下一行（横排会挤歪居中胶囊）。 */
-.chat-load-earlier .chat-send-error { flex-basis: 100%; margin: 0 var(--sp-14); }
+.chat-load-earlier.is-loading { color: var(--cc-text-dim); font-size: var(--text-xs); }
+/* 失败行：复用 .chat-send-error 皮肤，文案一行、重试按钮在下一行居中。 */
+.chat-load-earlier .chat-send-error { flex-basis: 100%; margin: 0 var(--sp-14); text-align: center; }
 .chat-load-earlier button { min-height: var(--btn-h-md); padding: 0 var(--sp-14); border: 0; border-radius: var(--radius-md); color: var(--cc-text-dim); background: var(--fill-selected); font-size: var(--text-xs); cursor: pointer; }
 .chat-load-earlier button:hover:not(:disabled, [aria-disabled="true"]) { color: var(--cc-text); background: var(--fill-selected-hover); }
-.chat-load-earlier button:is(:disabled, [aria-disabled="true"]) { opacity: .6; cursor: default; }
 
 /* 「回到最新」悬浮钮：sticky 钉在滚动视口底缘（贴底时组件不渲染，不占位）。
    底色必须不透明：--fill-hover 是半透明表面色，浮层压在消息上会被正文穿透成一团花字

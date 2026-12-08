@@ -575,10 +575,9 @@ export const zh = {
     // Kimi 2.6 首条消息前不建会话（屏幕原文 No session yet），不是启动卡住。
     awaitingFirstMessage: "已就绪，发第一条消息后开始",
     pickSession: "从侧栏选择一个会话",
-    loadEarlier: "加载更早的对话",
     loadingEarlier: "正在加载…",
-    // 「加载更早」失败行（此前 catch 静默吞掉，按钮只是默默复原）。
-    loadEarlierFailed: "加载更早的对话失败，请重试",
+    // 「加载更早」失败行，旁边配重试按钮（出错期间不再自动翻页）。
+    loadEarlierFailed: "更早的对话没加载出来",
     loadError: "读取对话失败，正在重试",
     retryNow: "立即重试",
     loadingConversation: "正在加载对话…",

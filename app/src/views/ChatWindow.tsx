@@ -2829,7 +2829,7 @@ export function ChatWindow() {
 
   /// 向上翻一屏被首读裁掉的更早消息，并保持用户当前看的那一行不动。
   /// 增量翻页：before = 当前窗口首行字节（earliestRef），后端只解析还没展示过的那段，
-  /// 长会话反复上翻不再是整文件重读；翻到文件头（hasMore=false）后按钮消失，可点次数不限。
+  /// 长会话反复上翻不再是整文件重读；翻到文件头（hasMore=false）后哨兵撤掉，翻页次数不限。
   /// 直接前插 items 会让滚动位置塌到顶部——记下加载前的 scrollHeight，补回增量即可。
   /// 与轮询共用 busyRef：两者都会写 items，交叉执行时先返回的一方会被后返回的
   /// 覆盖——轮询刚追加的新消息会被这里的前插抹掉（下一轮才补回来，表现为闪烁）。
@@ -2880,8 +2880,8 @@ export function ChatWindow() {
         setAtBottom(at);
       });
     } catch {
-      // 失败不清空已有消息：按钮复原可再点，旁边挂一行错误文案说清刚才失败了
-      // （此前静默吞掉，用户只能以为是自己没点上）。
+      // 失败不清空已有消息：顶部挂一行错误文案和重试按钮（此前静默吞掉）。
+      // 哨兵在出错期间停摆，免得滚到顶就反复重试。
       setEarlierError(true);
     } finally {
       busyRef.current = false;
@@ -2895,13 +2895,16 @@ export function ChatWindow() {
   loadEarlierRef.current = loadEarlier;
   // 顶部哨兵：滚到离顶不到 200px 就把更早的一段补上，不用等人去点按钮（阈值与 Kimi
   // ChatPane 的 rootMargin 同值）。只在「人已离开底部」时翻页——贴着底部说明正在读最新
-  // 消息，不打扰。按钮保留作兜底（无 IntersectionObserver 的环境仍能手点）。
+  // 消息，不打扰。不再摆「加载更早」按钮（用户要求去掉）：失败时才露一个重试。
   useEffect(() => {
     const node = earlierSentinelRef.current;
     if (!node || typeof IntersectionObserver !== "function" || earlierError) return;
     const observer = new IntersectionObserver((entries) => {
       if (!entries.some((entry) => entry.isIntersecting)) return;
-      if (!hasEarlier || loadingEarlier || loading || followRef.current) return;
+      if (!hasEarlier || loadingEarlier || loading) return;
+      // 贴底时不翻页，除非内容还不满一屏：那时既滚不动也离不开底部，不补就再也看不到更早的。
+      const root = scrollRef.current;
+      if (followRef.current && root && root.scrollHeight > root.clientHeight) return;
       void loadEarlierRef.current();
     }, { root: scrollRef.current ?? null, rootMargin: "200px 0px 0px 0px" });
     observer.observe(node);
@@ -5446,13 +5449,14 @@ ${current}` : current || text));
             {hasEarlier && <>
               {/* 顶部哨兵：零高度的观察条，滚到它附近就自动补一段更早的历史（见 effect）。 */}
               <div ref={earlierSentinelRef} className="chat-earlier-sentinel" aria-hidden="true" />
-              <div className="chat-load-earlier">
-                <button type="button" {...busyProps(loadingEarlier, () => void loadEarlier())}>
-                  {loadingEarlier ? t.chat.loadingEarlier : t.chat.loadEarlier}
-                </button>
-                {/* 失败不静默：按钮本身即重试，旁边这句负责说清「刚才是失败了」。 */}
-                {earlierError && <span className="chat-send-error" role="status">{t.chat.loadEarlierFailed}</span>}
-              </div>
+              {/* 平常不占位：滚到顶自动补，只在加载中和失败时露一行。失败不静默，就地给重试。 */}
+              {loadingEarlier && <div className="chat-load-earlier is-loading" role="status">{t.chat.loadingEarlier}</div>}
+              {earlierError && !loadingEarlier && (
+                <div className="chat-load-earlier" role="status">
+                  <span className="chat-send-error">{t.chat.loadEarlierFailed}</span>
+                  <button type="button" onClick={() => void loadEarlier()}>{t.chat.retryNow}</button>
+                </div>
+              )}
             </>}
             {/* 跨 provider 接续的新会话：前序历史没取到时的来历注脚（取到后由段间
                 分隔条表达同一事实，见 timelineItems）。 */}

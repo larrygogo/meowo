@@ -7,7 +7,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
 import { COMPACTING_ACTIVITY } from "../../activity";
 import { agentName as apiAgentName, clearChatContext, historyTone, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
-import { busyProps } from "../../busyButton";
 import { formatBackendError } from "../../i18n/errors";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
@@ -317,7 +316,7 @@ export function ChatSessionPage(props: Props) {
   const newRows = useNewRowsMarker({ memoryKey: `chat:${sessionId}`, view: rowsView, visible: active, scrollRef, reveal: revealAt });
   useOverlayMetrics({ overlayRef, scrollRef, followRef, touchingRef });
 
-  // 加载更早：顶部哨兵滚到离顶不到 200px 自动翻一页（人已离开底部时），按钮兜底。前插后保持当前看的那一行不动。
+  // 加载更早：顶部哨兵滚到离顶不到 200px 自动翻一页（人已离开底部或内容不满一屏时），不摆按钮；失败时露重试。前插后保持当前看的那一行不动。
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [earlierError, setEarlierError] = useState(false);
   const loadEarlier = async () => {
@@ -356,7 +355,10 @@ export function ChatSessionPage(props: Props) {
     const node = sentinelRef.current;
     if (!node || typeof IntersectionObserver !== "function" || earlierError) return;
     const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting) || loadingEarlier || followRef.current) return;
+      if (!entries.some((entry) => entry.isIntersecting) || loadingEarlier) return;
+      // 贴底时不翻页，除非内容还不满一屏（滚不动也离不开底部，不补就看不到更早的）。
+      const root = scrollRef.current;
+      if (followRef.current && root && root.scrollHeight > root.clientHeight) return;
       void loadEarlierRef.current();
     }, { root: scrollRef.current ?? null, rootMargin: "200px 0px 0px 0px" });
     observer.observe(node);
@@ -413,12 +415,13 @@ export function ChatSessionPage(props: Props) {
         ) : <>
           {journal.hasMore && <>
             <div ref={sentinelRef} className="chat-earlier-sentinel" aria-hidden="true" />
-            <div className="chat-load-earlier">
-              <button type="button" {...busyProps(loadingEarlier, () => void loadEarlier())}>
-                {loadingEarlier ? t.chat.loadingEarlier : t.chat.loadEarlier}
-              </button>
-              {earlierError && <span className="chat-send-error" role="status">{t.chat.loadEarlierFailed}</span>}
-            </div>
+            {loadingEarlier && <div className="chat-load-earlier is-loading" role="status">{t.chat.loadingEarlier}</div>}
+            {earlierError && !loadingEarlier && (
+              <div className="chat-load-earlier" role="status">
+                <span className="chat-send-error">{t.chat.loadEarlierFailed}</span>
+                <button type="button" onClick={() => void loadEarlier()}>{t.chat.retryNow}</button>
+              </div>
+            )}
           </>}
           <SessionAliveContext.Provider value={history?.connected ?? false}>
             <NewRowsContext.Provider value={newRows.id}>

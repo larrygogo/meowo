@@ -4,14 +4,15 @@ import { vi, describe, expect, it } from "vitest";
 // 这里测的是 CLI 会话的旧对话页（桌面上已取消，只剩手机页在用，见 legacyTerminalPage.ts）。
 vi.mock("./legacyTerminalPage", () => ({ legacyTerminalChatPage: () => true }));
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { invoke, eventListeners, terminalMounts, b64utf8, respondWithHistory } from "./chatWindow.harness";
+import { invoke, eventListeners, terminalMounts, b64utf8, respondWithHistory, stubEarlierObserver } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";
 import { zh } from "../i18n/zh";
 import { chatUi, descriptors } from "../test/agents";
 
 describe("ChatWindow", () => {
-  it("offers to load earlier messages when the first read was truncated", async () => {
+  it("loads earlier messages on scrolling to the top when the first read was truncated", async () => {
     window.history.replaceState({}, "", "/?sessionId=33");
+    const { revealEarlier } = stubEarlierObserver();
     const truncated = {
       sessionId: 33, title: "长会话", status: "running", provider: "claude", cwd: null,
       supported: true, offset: 500, reset: false, pendingReview: null,
@@ -45,24 +46,65 @@ describe("ChatWindow", () => {
     });
     render(<ChatWindow />);
     await screen.findByText("最近的消息");
-    const button = await screen.findByRole("button", { name: "加载更早的对话" });
+    // 不再摆「加载更早」按钮，平常顶部什么都不占。
+    expect(screen.queryByRole("button", { name: /加载更早/ })).toBeNull();
     // 被裁掉的消息此刻不在 DOM 里——这正是首屏省下的成本。
     expect(screen.queryByText("很早以前的消息", { selector: ".chat-text" })).toBeNull();
 
-    // 第一屏：增量前插，不整段重读（无 full 参数）。
-    fireEvent.click(button);
+    // 滚到顶，第一屏：增量前插，不整段重读（无 full 参数）。
+    await waitFor(() => expect(document.querySelector(".chat-earlier-sentinel")).toBeTruthy());
+    revealEarlier();
     expect(await screen.findByText("中间的消息", { selector: ".chat-text" })).toBeTruthy();
     expect(invoke).toHaveBeenCalledWith("get_chat_history", expect.objectContaining({ sessionId: 33, before: 120 }));
     expect(invoke).not.toHaveBeenCalledWith("get_chat_history", expect.objectContaining({ full: true }));
-    // 还没到文件头：入口保留，可以再点。
-    const again = await screen.findByRole("button", { name: "加载更早的对话" });
+    // 还没到文件头：哨兵还在，可以继续翻。
+    await waitFor(() => expect(document.querySelector(".chat-earlier-sentinel")).toBeTruthy());
 
-    // 第二屏翻到文件头（hasMore=false）：提示消失，已有消息不重复插入。
-    fireEvent.click(again);
+    // 第二屏翻到文件头（hasMore=false）：哨兵撤掉，已有消息不重复插入。
+    revealEarlier();
     expect(await screen.findByText("很早以前的消息", { selector: ".chat-text" })).toBeTruthy();
-    await waitFor(() => expect(screen.queryByRole("button", { name: "加载更早的对话" })).toBeNull());
+    await waitFor(() => expect(document.querySelector(".chat-earlier-sentinel")).toBeNull());
     expect(screen.getAllByText("最近的消息", { selector: ".chat-text" })).toHaveLength(1);
     expect(screen.getAllByText("中间的消息", { selector: ".chat-text" })).toHaveLength(1);
+  });
+
+  it("翻更早失败时露一行错误和重试，点重试补上", async () => {
+    window.history.replaceState({}, "", "/?sessionId=36");
+    const { revealEarlier } = stubEarlierObserver();
+    const truncated = {
+      sessionId: 36, title: "长会话", status: "running", provider: "claude", cwd: null,
+      supported: true, offset: 500, reset: false, pendingReview: null,
+      model: null, contextPct: null, contextWindow: null, currentActivity: null,
+      hasMore: true, earliest: 120,
+      items: [{ type: "user_text", id: "recent", timestamp: null, text: "最近的消息" }],
+    };
+    const incremental = { ...truncated, items: [], hasMore: false, earliest: 0 };
+    let firstRead = true;
+    let earlierCalls = 0;
+    invoke.mockImplementation((command: string, args: { before?: number }) => {
+      if (command === "get_chat_history") {
+        if (args?.before === 120) {
+          earlierCalls += 1;
+          if (earlierCalls === 1) return Promise.reject(new Error("io"));
+          return Promise.resolve({ ...truncated, hasMore: false, earliest: 0, items: [{ type: "user_text", id: "old", timestamp: null, text: "很早以前的消息" }] });
+        }
+        if (firstRead) { firstRead = false; return Promise.resolve(truncated); }
+        return Promise.resolve(incremental);
+      }
+      if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
+      return Promise.resolve();
+    });
+    render(<ChatWindow />);
+    await screen.findByText("最近的消息");
+    await waitFor(() => expect(document.querySelector(".chat-earlier-sentinel")).toBeTruthy());
+    revealEarlier();
+    expect(await screen.findByText(zh.chat.loadEarlierFailed)).toBeTruthy();
+    // 出错期间哨兵停摆：再滚到顶也不自己反复重试。
+    revealEarlier();
+    expect(earlierCalls).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: zh.chat.retryNow }));
+    expect(await screen.findByText("很早以前的消息", { selector: ".chat-text" })).toBeTruthy();
+    expect(screen.queryByText(zh.chat.loadEarlierFailed)).toBeNull();
   });
 
   it("delays the loading skeleton until the first read takes >150ms", async () => {

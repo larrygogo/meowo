@@ -466,10 +466,9 @@ export const en: Dict = {
     settingsUnconfirmed: "Switched. Meowo checks that it took effect when you send your next message",
     awaitingFirstMessage: "Ready. Starts with your first message",
     pickSession: "Pick a session from the sidebar",
-    loadEarlier: "Load earlier messages",
     loadingEarlier: "Loading…",
-    // "Load earlier" failure line (the catch used to be silent — the button just reset).
-    loadEarlierFailed: "Couldn't load earlier messages. Try again",
+    // "Load earlier" failure line, shown with a retry button (auto-load pauses while it is up).
+    loadEarlierFailed: "Couldn't load earlier messages",
     loadError: "Could not read the conversation. Retrying…",
     retryNow: "Retry now",
     loadingConversation: "Loading conversation…",
