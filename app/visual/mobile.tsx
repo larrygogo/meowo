@@ -206,6 +206,15 @@ setExtraMock((cmd, args) => {
   if (cmd === "get_live_sessions_page" && scene === "mobile-list-reply") return replySessions(lang);
   // 「工作区」页签：几条常见长短的目录，第一条是固定的（mock 设置里 pinned_workspaces 就是 web-app），
   // 看图钉与常显的「⋯」在触屏上怎么排。
+  // 0.9.0 起「工作区」页签只列虚拟工作区（workspace_list），不再列最近目录；没有这份 mock 页签是空的，场景一直失败。
+  if (cmd === "workspace_list" && scene === "mobile-list-ws") {
+    const hub = (id: string) => `C:/Users/demo/.meowo/workspaces/${id}`;
+    return [
+      { hub: hub("web-app-1a2b3c"), name: "web-app", dirs: [{ path: "C:/Users/demo/workspace/web-app", exists: true, isGit: true }], createdAt: FIXED_NOW, hidden: false },
+      { hub: hub("billing-4d5e6f"), name: "billing", dirs: [{ path: "C:/Users/demo/workspace/billing", exists: true, isGit: true }, { path: "C:/Users/demo/workspace/billing-api", exists: true, isGit: true }], createdAt: FIXED_NOW, hidden: false },
+      { hub: hub("login-refactor-7a8b9c"), name: "login-form-validation-refactor", dirs: [{ path: "C:/Users/demo/.meowo/worktrees/web-app/login-form-validation-refactor", exists: true, isGit: true }], createdAt: FIXED_NOW, hidden: false },
+    ];
+  }
   if (cmd === "recent_cwds" && scene === "mobile-list-ws") {
     return ["C:\\Users\\demo\\workspace\\web-app", "C:\\Users\\demo\\workspace\\billing", "C:\\Users\\demo\\.meowo\\worktrees\\web-app\\login-form-validation-refactor", "C:\\Users\\demo\\Desktop"];
   }

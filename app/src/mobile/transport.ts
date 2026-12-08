@@ -13,7 +13,7 @@
 import { mockIPC, mockWindows, mockConvertFileSrc } from "@tauri-apps/api/mocks";
 // open_new_session_window 转成的页内导航事件。常量本体在 remoteMode(ChatWindow 也要
 // 监听它收抽屉,不能反向 import 移动端模块),这里转出口保持 mobile 侧引用不变。
-import { FILE_TOKEN_REFRESHED_EVENT, IMAGE_LOAD_FAILED_EVENT, NEW_SESSION_EVENT } from "../remoteMode";
+import { FILE_TOKEN_REFRESHED_EVENT, IMAGE_LOAD_FAILED_EVENT, NEW_SESSION_EVENT, REMOTE_SETTINGS_PULL_EVENT } from "../remoteMode";
 
 const TOKEN_KEY = "meowo.remote.token";
 const AUTH_LOST_EVENT = "meowo:remote-auth-lost";
@@ -183,6 +183,9 @@ export function onAuthLost(fn: () => void): () => void {
 // 假订阅 id 计数器:plugin:event|listen 的返回值只用于后续 unlisten 配对,远程无真事件源,
 // 给个自增数即可满足 @tauri-apps/api/event 的类型契约(它会 await 这个 Promise<number>)。
 let fakeListenerId = 0;
+
+/** 会写设置的白名单命令（后端走 patch_settings 或改 hidden_workspaces）。 */
+const SETTINGS_WRITES = new Set(["pin_workspace", "hide_workspace", "set_workspace_order", "set_keep_awake", "set_push_paused"]);
 
 /** 允许跑满 90s 的慢命令:大附件上传、spawn/接管类(new_session 冷启动 CLI 在慢机上
  *  轻松超 20s——客户端 abort 不撤销服务端副作用,超时误杀会导致「以为失败去重试,
@@ -395,6 +398,9 @@ export function installRemoteTransport(): void {
     }
 
     // — 其余:白名单 command,转发到内嵌 server —
-    return rpc(cmd, args);
+    const result = await rpc(cmd, args);
+    // 改设置的命令：成功后立刻拉一次设置，界面不等 12s 轮询（桌面靠 settings-changed 推送，手机收不到）。
+    if (SETTINGS_WRITES.has(cmd)) window.dispatchEvent(new Event(REMOTE_SETTINGS_PULL_EVENT));
+    return result;
   });
 }

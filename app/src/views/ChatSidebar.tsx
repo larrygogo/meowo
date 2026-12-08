@@ -36,7 +36,7 @@ import type { Dict } from "../i18n/zh";
 import { ArchivedWorktreePrompt, WorktreeRemoveButton, type RemovalOutcome } from "../worktreeCleanup";
 import { Icon, type Glyph } from "../icons/Icon";
 import { icChevronsDownUp, icChevronsUpDown, icClock, icFilter, icGrip, icMinus, icPlusCircle, icSidebarLeft, icSliders } from "../icons/glyphs.chat";
-import { icCheck, icChevronDown, icFolder, icFolderOpen, icFolders, icFoldersOpen, icSearch, icSettings } from "../icons/glyphs";
+import { icCheck, icChevronDown, icFolder, icFolderOpen, icFolders, icFoldersOpen, icMore, icSearch, icSettings } from "../icons/glyphs";
 import { canContinueHere, confirmContinueHere } from "../externalSessions";
 import { FALLBACK_GRID } from "./chat/terminalGrid";
 
@@ -165,7 +165,7 @@ function SidebarFilterMenu({ sortMode, sortLabels, onSort, onAdmin, t }: {
         aria-expanded={open}
         onClick={toggle}
       >
-        <Icon glyph={icFilter} size={14} />
+        <Icon glyph={icFilter} size={remoteUi() ? 20 : 14} />
       </button>
       {open && (
         <div className="dd-menu sf-menu" role="menu" ref={menuRef} style={{ position: "fixed", top: pos.top, bottom: pos.bottom, right: pos.right }}>
@@ -1505,7 +1505,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
               const rect = event.currentTarget.getBoundingClientRect();
               openMenuAt(item, rect.right, rect.bottom + 4);
             }}
-          ><MoreIcon /></span>
+          >{/* 手机上 ⋯ 是星标、重命名、归档的唯一入口，12px 太小看不出能点（2026-12-07 用户真机截图） */}
+            {remoteUi() ? <Icon glyph={icMore} size={20} /> : <MoreIcon />}</span>
         )}
         </span>
       </div>
@@ -1623,7 +1624,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
             data-tip={allGroupsFolded ? t.chat.sidebarUnfoldAll : t.chat.sidebarFoldAll}
             onClick={toggleAllFolded}
           >
-            <Icon glyph={allGroupsFolded ? icChevronsUpDown : icChevronsDownUp} size={14} />
+            <Icon glyph={allGroupsFolded ? icChevronsUpDown : icChevronsDownUp} size={remoteUi() ? 20 : 14} />
           </button>
         )}
         {!workspacesView && <SidebarFilterMenu
@@ -1737,7 +1738,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                         // 鼠标点完不留焦点（Orca 同款）：不然移开后标题还亮着。
                         onClick={(event) => { animateSectionFold(listRef.current, () => toggleSection(section)); if (event.detail > 0) event.currentTarget.blur(); }}
                       />
-                      <span className="chat-sidebar-section-chev" aria-hidden="true"><Icon glyph={icChevronDown} size={14} /></span>
+                      <span className="chat-sidebar-section-chev" aria-hidden="true"><Icon glyph={icChevronDown} size={remoteUi() ? 16 : 14} /></span>
                       <span className="chat-sidebar-section-title">{sectionName}</span>
                       {/* 收起后这一节只剩标题：节里有要你处理的、在跑的、没看的，标题上留一个汇总点，「收起即失明」不行。 */}
                       {sectionHidden && summaryDot(groups!.filter((entry) => entry.section === section).flatMap((entry) => entry.items), true)}
@@ -1751,7 +1752,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                       data-tip={sectionFolded ? t.chat.sidebarUnfoldAll : t.chat.sidebarFoldAll}
                       onClick={() => toggleScopeFolded(section)}
                     >
-                      <Icon glyph={sectionFolded ? icChevronsUpDown : icChevronsDownUp} size={14} />
+                      <Icon glyph={sectionFolded ? icChevronsUpDown : icChevronsDownUp} size={remoteUi() ? 20 : 14} />
                     </button>}
                     <SidebarFilterMenu
                       sortMode={sortMode}
