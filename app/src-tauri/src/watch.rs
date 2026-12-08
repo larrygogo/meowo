@@ -580,6 +580,16 @@ impl<'a> Attention<'a> {
 /// **有意与看板不同的一格**：只剩后台命令(busy_shells)在跑时，看板 tab_class 算运行中，这里
 /// 仍发「等待」。后台命令可能是开着不关的 dev server，压住就再也等不到这条提醒（#263 定的
 /// 规则：后台命令计入「后台还在干活」只管显示与 tab 归属，「回合完成」提醒仍只看子代理）。
+/// 送进 [`attention`] 的屏幕状态：后台命令在跑时，屏幕「在跑」不作数，按没有屏幕结论处理。
+///
+/// claude 在只剩后台 shell 时经 OSC 7501 一直自报 working（rules/claude.json 的 notes），只有
+/// 屏幕上画出「N shells still running」收尾行才改判 idle；收尾行没画或暂时消失时，屏幕 working
+/// 说的是后台命令，不是主回合。拿它压住「等待」，开着 dev server 的会话就再也收不到提醒——
+/// 正是 #263 要避免的。阻塞照常认（后台命令不会画授权提示）。
+pub(crate) fn screen_for_attention<'s>(confirmed_screen: Option<&'s str>, shells_busy: bool) -> Option<&'s str> {
+    confirmed_screen.filter(|state| !(shells_busy && *state == "working"))
+}
+
 pub(crate) fn attention<'a>(
     error_fp: Option<&'a str>,
     pending_review: Option<&'a str>,
@@ -1576,6 +1586,7 @@ pub(crate) fn spawn_liveness_watch(
                         mut title,
                         error,
                         busy_subagents,
+                        busy_shells,
                         ..
                     } = info;
                     if !crate::agent_resolves_transcript_title(&s.provider) {
@@ -1624,7 +1635,7 @@ pub(crate) fn spawn_liveness_watch(
                     let hit = attention(
                         error.as_ref().map(|e| e.fingerprint.as_str()),
                         s.pending_review.as_deref(),
-                        confirmed_screen,
+                        screen_for_attention(confirmed_screen, busy_shells > 0),
                         &s.session.status,
                         busy_subagents > 0,
                     );
@@ -2004,6 +2015,14 @@ mod attention_tests {
         );
         assert_eq!(tab_class(true, "waiting", None, None, || background_busy), Some("running"));
         assert_eq!(tray_class(false, true, "waiting", None, None, background_busy), Some("running"));
+        // claude 只剩后台 shell 时自报 working：屏幕 working 不作数，照样提醒等待。
+        let screen = screen_for_attention(Some("working"), true);
+        assert_eq!(screen, None);
+        assert_eq!(attention(None, None, screen, "waiting", busy_subagents > 0), Some(Attention::Waiting));
+        // 没有后台命令时屏幕 working 照常压住等待；阻塞不受后台命令影响。
+        assert_eq!(screen_for_attention(Some("working"), false), Some("working"));
+        assert_eq!(screen_for_attention(Some("blocked"), true), Some("blocked"));
+        assert_eq!(screen_for_attention(Some("idle"), true), Some("idle"));
     }
 }
 
