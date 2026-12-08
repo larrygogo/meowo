@@ -75,10 +75,14 @@ function skipRustNonCode(src: string, i: number): number | null {
 /** 从 #[cfg(test)] 之后的位置 k 找到它标注的那一项的结尾（不含）。 */
 function cfgTestItemEnd(src: string, k: number): number {
   let depth = 0;
+  let angle = 0; // 泛型尖括号（`impl<A, B>`、`fn f<A, B>`）里的逗号不算项结束；`->`、`=>` 的 `>` 不算
   while (k < src.length) {
     const skipped = skipRustNonCode(src, k);
     if (skipped !== null) { k = skipped; continue; }
     const c = src[k];
+    if (depth === 0 && c === "<") angle++;
+    else if (depth === 0 && c === ">" && src[k - 1] !== "-" && src[k - 1] !== "=") angle = Math.max(0, angle - 1);
+    else if (c === "," && depth === 0 && angle === 0) return k + 1; // 枚举变体、结构体字段、不带块的 match 分支
     if (c === "(" || c === "[" || c === "{") depth++;
     else if (c === ")" || c === "]" || c === "}") {
       if (depth === 0) return k; // 碰到外层的右括号：项已经结束（如结构体最后一个字段），不吞外层
@@ -103,12 +107,16 @@ function cfgTestItemEnd(src: string, k: number): number {
  *
  * 局限（够守卫用，不是完整的 Rust 解析器）：
  * - 只认字面的 #[cfg(test)]；#[cfg(all(test, …))]、#[cfg_attr(test, …)] 不算。
- * - 尖括号不计深度；标在语句上的 `let x = if a { … } else { … };` 会在第一个 `}` 处结束。
- * - 标在结构体字段 / match 分支上时，会一直吞到下一个分号或外层右括号。
+ * - 尖括号只在顶层粗略计数（判断逗号）；标在语句上的 `let x = if a { … } else { … };` 会在第一个 `}` 处结束。
+ * - 标在枚举变体、结构体字段、match 分支上时到顶层逗号为止；分支守卫在顶层写 `a < b` 比较会扰乱尖括号计数。
+ * - 内层模块里的 `#![cfg(test)]`（`mod t { #![cfg(test)] … }`）不认，那个模块照常扫（宁可多扫，不漏扫）。
  * - 字符字面量只认 'x' 和 '\…' 两种写法；宏里自造的奇怪记号不认。
  */
 function stripCfgTest(src: string): string {
-  if (/^\s*#!\[\s*cfg\s*\(\s*test\s*\)\s*\]/m.test(src)) return src.replace(/[^\n]/g, " ");
+  // 文件级只认文件开头（跳过空白、注释和其他内部属性）的 #![cfg(test)]。不用 /m 在全文里找：内层模块的
+  // `#![cfg(test)]`、或多行字符串里以它开头的一行，都会让整份文件被清空。
+  const fileLevel = /^(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/|#!\[(?!\s*cfg\s*\(\s*test\s*\)\s*\])[^\]]*\])*#!\[\s*cfg\s*\(\s*test\s*\)\s*\]/;
+  if (fileLevel.test(src)) return src.replace(/[^\n]/g, " ");
   const attr = /#\[\s*cfg\s*\(\s*test\s*\)\s*\]/y;
   const ranges: [number, number][] = [];
   let i = 0;
@@ -311,10 +319,11 @@ describe("状态词表", () => {
     expect(offences).toEqual([]);
   });
 
-  it("应用后端（src-tauri/src）的文案里没有被收敛掉的旧说法", () => {
+  it("应用后端（src-tauri/src 及拆出的 meowo-pty、meowo-git）的文案里没有被收敛掉的旧说法", () => {
     // 这里的中文多是给 formatBackendError 映射的错误原因，也有直接上屏的。做空 ⑫ 发现 pty.rs 写着
-    // 「Agent 已不再等待审批」，此前只扫 crates/meowo-agent，扫不到它。
-    const root = join(SRC, "../src-tauri/src");
+    // 「Agent 已不再等待审批」，此前只扫 crates/meowo-agent，扫不到它。pty、面板终端、git 工作区后来搬进
+    // meowo-pty / meowo-git，宿主原样再导出，一并扫。
+    const root = join(SRC, "../src-tauri");
     const files: string[] = [];
     const collect = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -325,7 +334,7 @@ describe("状态词表", () => {
         else if (entry.name.endsWith(".rs") && !/(tests?|probe)\.rs$/.test(entry.name)) files.push(path);
       }
     };
-    collect(root);
+    for (const dir of ["src", "crates/meowo-pty/src", "crates/meowo-git/src"]) collect(join(root, dir));
     expect(files.length).toBeGreaterThan(20);
     const offences: string[] = [];
     for (const file of files) {
@@ -424,6 +433,32 @@ describe("stripCfgTest：后端扫描前剔除测试代码", () => {
   it("字符串里写着 #[cfg(test)] 不算属性", () => {
     const src = 'const DOC: &str = "#[cfg(test)] mod x { }";\nfn keep() {}';
     expect(stripCfgTest(src)).toBe(src);
+  });
+
+  it("枚举变体、不带块的 match 分支到逗号为止，不吞后面的生产分支；泛型里的逗号不算", () => {
+    const src = [
+      "enum E { #[cfg(test)] A, B }",
+      'fn f(x: u8) -> &\'static str { match x { #[cfg(test)] 0 => "测试", _ => "生产" } }',
+      "#[cfg(test)]",
+      "impl<A, B> T for (A, B) { fn t() {} }",
+      'const KEEP: &str = "保留";',
+    ].join("\n");
+    const out = lines(src);
+    expect(out[0]).toMatch(/^enum E \{\s+B \}$/);
+    expect(out[1]).toContain('_ => "生产"');
+    expect(out[1]).not.toContain('"测试"');
+    expect(out[2]).toBe("");
+    expect(out[3]).toBe("");
+    expect(out[4]).toBe('const KEEP: &str = "保留";');
+  });
+
+  it("文件级只认文件开头的 #![cfg(test)]：内层模块的、字符串里的都不会清空整份文件", () => {
+    const head = "//! 头注释\n#![allow(dead_code)]\n#![cfg(test)]\nfn t() {}";
+    expect(lines(head).every((line) => line === "")).toBe(true);
+    const inner = 'mod t {\n    #![cfg(test)]\n}\nfn keep() -> &\'static str { "保留" }';
+    expect(stripCfgTest(inner)).toContain('"保留"');
+    const raw = 'const S: &str = r"\n#![cfg(test)]\n";\nfn keep() -> &\'static str { "保留" }';
+    expect(stripCfgTest(raw)).toContain('"保留"');
   });
 });
 
