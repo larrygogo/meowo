@@ -3,7 +3,8 @@ name = "meowo-pty"
 version = "0.1.0"
 edition = "2021"
 
-# 托管终端：PTY broker（含审批）、屏幕状态检测、进程表、子进程环境清理。宿主经 pty::PtyHost 提供
+# 托管终端：PTY broker（含审批）、屏幕状态检测、进程表、子进程环境清理，以及对话窗面板终端 shell_terminal。
+# 宿主经 pty::PtyHost 提供
 # Lead、浏览器面板、对话窗、对话工具等宿主能力，并以 `pub(crate) use meowo_pty::…` 重新导出。
 [dependencies]
 meowo-agent = { path = "../meowo-agent" }

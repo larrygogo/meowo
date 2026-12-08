@@ -2431,10 +2431,16 @@ mod tests {
             ("acp/codex_journal.rs", "codex", "Codex 对话协议的事件流落盘，只服务这一家"),
         ];
 
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest.join("src");
         let mut files = Vec::new();
         for entry in ["lib.rs", "main.rs"] {
             collect_production_files(&root.join(entry), &mut files);
+        }
+        // 从宿主拆出去、宿主经再导出原样使用的 crate 也是宿主代码（托管终端、git 工作区），一并守。
+        // meowo-agent 是插件层，按 agent 分支是它的本职，不在此列。
+        for krate in ["crates/meowo-pty/src/lib.rs", "crates/meowo-git/src/lib.rs"] {
+            collect_production_files(&manifest.join(krate), &mut files);
         }
         files.sort();
         files.dedup();
@@ -2444,7 +2450,7 @@ mod tests {
         let mut offences = Vec::new();
         let mut used = std::collections::HashSet::new();
         for path in &files {
-            let rel = path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+            let rel = path.strip_prefix(&root).or_else(|_| path.strip_prefix(manifest)).unwrap().to_string_lossy().replace('\\', "/");
             let ast = parse_source(path);
             let mut finder = AgentIdLiterals { ids: AGENT_IDS, hits: Vec::new() };
             syn::visit::Visit::visit_file(&mut finder, &ast);

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Meowo — 桌面看板应用，托管多个 AI CLI（claude/kimi/codex/antigravity/opencode）会话。Tauri v2：前端 React/TS（`app/`），Rust 后端（`app/src-tauri/`，workspace 含 `meowo-store` / `meowo-agent` / `meowo-reporter` / `meowo-protocol` / `meowo-git` / `meowo-pty` 六个 crate；git/forge/github/team 与 fsutil/openwith/workspace 在 `meowo-git`，托管终端的 PTY broker（含审批）、屏幕检测 detect、进程表 proc、环境清理 clean_env 在 `meowo-pty`（宿主能力经 `pty::PtyHost` 注入，实现在宿主 `pty_host.rs`），宿主只留 `#[tauri::command]` 薄壳转发），官网在 `site/`。
+Meowo — 桌面看板应用，托管多个 AI CLI（claude/kimi/codex/antigravity/opencode）会话。Tauri v2：前端 React/TS（`app/`），Rust 后端（`app/src-tauri/`，workspace 含 `meowo-store` / `meowo-agent` / `meowo-reporter` / `meowo-protocol` / `meowo-git` / `meowo-pty` 六个 crate；git/forge/github/team 与 fsutil/openwith/workspace 在 `meowo-git`，托管终端的 PTY broker（含审批）、屏幕检测 detect、进程表 proc、环境清理 clean_env、对话窗面板终端 shell_terminal 在 `meowo-pty`（宿主能力经 `pty::PtyHost` 注入，实现在宿主 `pty_host.rs`）。命令一般在宿主留 `#[tauri::command]` 薄壳转发；例外是 shell_terminal 的命令随文件在 `meowo-pty` 里，宿主 glob 再导出后照常注册），官网在 `site/`。
 
 ## 构建与验证（改动后必跑）
 
@@ -13,6 +13,7 @@ cd app/src-tauri && cargo test --workspace   # 或按 crate：cargo test -p meow
 ```
 
 - E2E：`cd app && node e2e/run.mjs`——Node 22 或更新（CI 钉 26）。debug 构建共用 `~/.meowo`，本机有会话在跑时别跑，CI 上手动触发 CI workflow 即可跑 e2e。会构建 E2E 专用二进制（`--features e2e`），WDIO 权限文件临时拷入跑完即删。
+- worktree 里编 Rust 用它自己的 `target`，不要 `CARGO_TARGET_DIR` 指向主检出或别的检出：cargo 给 workspace 内部 crate 的产物名和指纹只看相对路径、只比修改时间，多个检出共用一个 target 会互相覆盖，另一边就拿到旧版本产物（典型症状：源码里有的函数报 `cannot find function`）。新 worktree 缺 `app/dist`、`app/dist-mobile`、`app/src-tauri/binaries` 时从主检出拷过去。
 - 前端契约：`app/src/generated/contracts/` 由 ts-rs 在 `cargo test` 时生成，改了后端 DTO 要跑测试再提交生成物；CI 校验无 diff。
 - CLI 漂移检查：`node app/scripts/cli-drift.mjs`（CLI 升级后跑，扫本机已装 CLI 的程序文件，报 Meowo 依赖的文案找到/缺失与规则位置；清单由 `cargo test -p meowo-agent --lib` 从插件规则生成，正则规则的样例在各插件 `cli_text_deps`）。运行时拼接的文案用 `CliTextDep::near` 声明「各段都在且相距 ≤N 字节」，别标不搜、也别只搜一段泛词；transcript/wire/rollout 的事件名、字段用 `CliTextDep::record`（测试要求插件源码里确实在用）；`--version` 首行格式用 `CliTextDep::version_line`（脚本比对真实首行，不在程序文件里搜：链接布局会让间距乱跳）。
 - 界面文案：写任何用户看得到的文字前先读 `docs/copy-style.md`（说什么、怎么说、多长、术语表）。

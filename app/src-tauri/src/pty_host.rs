@@ -126,6 +126,21 @@ impl PtyHost for AppPtyHost {
         crate::window::open_chat_window_quiet(app, session_id);
     }
 
+    fn prepare_shell_command(&self, command: &mut CommandBuilder, shell: &str) {
+        crate::shell_claude::prepare(command, shell);
+    }
+    fn pwsh_available(&self) -> bool {
+        // 原函数只在 Windows 存在；shell_terminal 的调用点同样只在 Windows 分支。
+        #[cfg(target_os = "windows")]
+        {
+            crate::terminal::pwsh_available()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
     // 分派顺序与原 pty.rs handle_browser 一致：前 7 个是对话工具，不受「允许 agent 操作面板浏览器」
     // 开关约束，也不碰面板；其余都是浏览器操作。
     fn handle_tool(
