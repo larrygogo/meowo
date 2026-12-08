@@ -35,6 +35,15 @@ function innerScrollOwns(root: HTMLElement, target: Element, deltaY: number): bo
   return false;
 }
 
+/** 落点到主区之间有没有设了 overscroll-behavior-y: contain/none 的滚动盒（如 .chat-compact-summary）：
+ *  有的话它滚到边以后滚轮不会传给主区，主区这一下根本不动。 */
+function chainBlocked(root: HTMLElement, target: Element): boolean {
+  for (let node: Element | null = target; node && node !== root; node = node.parentElement) {
+    if (scrollsOwnY(node) && /(contain|none)/.test(getComputedStyle(node).overscrollBehaviorY)) return true;
+  }
+  return false;
+}
+
 // 程序化吸底一律瞬移（临时关掉 smooth）：`.chat-scroll` 的平滑滚动是动画，动画途中
 // 浏览器持续派发 scroll 事件——一条长消息到达时，从旧位置滚向新底部的中途距离远大于
 // onScroll 的 FOLLOW_PX（64px）阈值，followRef 被误置 false，吸底从此断掉（此坑首帧定位早就堵过，
@@ -206,17 +215,25 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
   // eslint-disable-next-line react-hooks/exhaustive-deps -- syncAtBottom 只读 ref 与 setState，不随渲染变
   }, [timelineItems, visible, scrollRef]);
 
-  // 滚轮落在能自己滚的子容器上（长日志的 pre、diff 表）时关掉自动跟随：这一发是子容器在
-  // 读它自己的内容，下一批 delta 到达时的吸底会把人正在看的那几行拽走。此刻主区还在底部，
-  // 「回到最新」不该冒出来；等真有新内容把底部推出视口，上面的 layout effect 会重量并让它出现。
-  // 未读数从这一刻的消息数算起。
+  // 主区可上翻时，向上滚轮要立即关掉自动跟随：浏览器先改滚动位置、稍后派发 scroll，运行中的新内容若赶在
+  // scroll 前到达，就会趁 followRef 仍为 true 再钉回底部，之后的 scroll 又只看见自己在底部（会话 #3591 的
+  // 最小时序复现：上翻到 480，新内容到达后被改成 1100）。不能等 onScroll 才释放。
+  // 滚轮落在能自己滚的子容器上（长日志的 pre、diff 表）时同样关掉：这一发是子容器在读它自己的内容，
+  // 下一批 delta 到达时的吸底会把人正在看的那几行拽走。此刻主区还在底部，「回到最新」不该冒出来；
+  // 等真有新内容把底部推出视口，上面的 layout effect 会重量并让它出现。未读数从这一刻的消息数算起。
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const onWheelCapture = (event: WheelEvent) => {
+      // Ctrl/⌘+滚轮是调字号（ChatTextZoom 在同一个滚动区上 preventDefault），页面不滚、也没有 scroll
+      // 事件能把跟随改回来；在这里关掉跟随，贴底时放大字号后内容长高就不再吸底，底部被推出屏幕。
+      if (event.ctrlKey || event.metaKey) return;
       const target = event.target;
-      if (!(target instanceof Element) || target === el) return;
-      if (!innerScrollOwns(el, target, event.deltaY)) return;
+      if (!(target instanceof Element)) return;
+      // 落在 contain 的内层滚动盒上且它已到边：主区不会动，同样不能关跟随（理由同上）。
+      const mainUpward = event.deltaY < 0 && el.scrollTop > 0 && !(target !== el && chainBlocked(el, target));
+      const inner = target !== el && innerScrollOwns(el, target, event.deltaY);
+      if (!mainUpward && !inner) return;
       followRef.current = false;
       if (awayCountRef.current === null) awayCountRef.current = contentCountRef.current;
     };

@@ -53,6 +53,67 @@ describe("useStickToBottom", () => {
     expect(api.followRef.current).toBe(true);
   });
 
+  it("主区向上滚轮后、scroll 事件前来了新内容：不抢回底部", () => {
+    const view = render(<Harness items={[say("a1"), say("a2")]} />);
+    const scroll = view.getByTestId("scroll");
+    geometry(scroll, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
+
+    act(() => { scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })); });
+    expect(api.followRef.current).toBe(false);
+    // 浏览器已经改变滚动位置，但异步 scroll 事件尚未派发；运行中的下一批内容此时到达。
+    scroll.scrollTop = 480;
+    geometry(scroll, { scrollHeight: 1100, clientHeight: 400 });
+    view.rerender(<Harness items={[say("a1"), say("a2"), say("a3")]} />);
+
+    expect(scroll.scrollTop).toBe(480);
+    expect(view.getByRole("button").textContent).toBe("回到最新 1");
+  });
+
+  it("贴底时 Ctrl/⌘+向上滚轮（调字号）：主区没滚，不释放跟随，字号变大后照旧吸底", () => {
+    const view = render(<Harness items={[say("a1")]} />);
+    const scroll = view.getByTestId("scroll");
+    const inner = view.getByTestId("inner");
+    geometry(scroll, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
+    geometry(inner, { scrollHeight: 900, clientHeight: 200, scrollTop: 300 });
+
+    act(() => { scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, ctrlKey: true, bubbles: true })); });
+    act(() => { scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, metaKey: true, bubbles: true })); });
+    act(() => { inner.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, ctrlKey: true, bubbles: true })); });
+    expect(api.followRef.current).toBe(true);
+
+    // 字号放大，内容长高 300px；没有主区滚动事件（真实环境由 ResizeObserver 触发吸底，这里借新内容那条路）。
+    geometry(scroll, { scrollHeight: 1300, clientHeight: 400 });
+    view.rerender(<Harness items={[say("a1"), say("a2")]} />);
+    expect(scroll.scrollTop).toBe(1300);
+    expect(view.queryByRole("button")).toBeNull();
+  });
+
+  it("向上滚轮落在已到顶的 contain 内层盒上：滚轮传不到主区，不释放跟随；不设 contain 时照旧释放", () => {
+    const view = render(<Harness items={[say("a1")]} />);
+    const scroll = view.getByTestId("scroll");
+    const inner = view.getByTestId("inner");
+    geometry(scroll, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
+    geometry(inner, { scrollHeight: 900, clientHeight: 200, scrollTop: 0 });
+
+    // jsdom 不展开 overscroll-behavior 简写，这里直接给纵向长写（浏览器里 .chat-compact-summary 的简写会算出同值）。
+    inner.style.setProperty("overscroll-behavior-y", "contain");
+    act(() => { inner.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })); });
+    expect(api.followRef.current).toBe(true);
+
+    inner.style.removeProperty("overscroll-behavior-y");
+    act(() => { inner.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })); });
+    expect(api.followRef.current).toBe(false);
+  });
+
+  it("主区不足一屏时向上滚轮：没有真实滚动，不释放跟随", () => {
+    const view = render(<Harness items={[say("a1")]} />);
+    const scroll = view.getByTestId("scroll");
+    geometry(scroll, { scrollHeight: 300, clientHeight: 400, scrollTop: 0 });
+
+    act(() => { scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })); });
+    expect(api.followRef.current).toBe(true);
+  });
+
   it("换会话时「回到最新」一并收掉：新会话不足一屏、没有滚动事件也不残留", () => {
     const view = render(<Harness items={[say("a1"), say("a2")]} />);
     const scroll = view.getByTestId("scroll");
