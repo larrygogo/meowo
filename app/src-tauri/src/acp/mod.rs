@@ -454,7 +454,7 @@ pub(crate) async fn stop_acp_session(session_id: i64, for_terminal: Option<bool>
 /// 「在终端继续」关进程前的校验。Orca 转终端前同样逐项核对（structured-chat-cli-fork.ts）：
 /// 所属账号还在、这一轮没在跑、这家有恢复参数、CLI 存了可接续的会话。
 /// 声明了 `fresh_session_args` 的（claude `--session-id`）没有会话文件也放行：终端那边按同一 id 新开
-/// （同 Orca 对话重启的做法，见 terminal.rs `swap_resume_without_transcript`）。
+/// （同 Orca 对话重启的做法，见 terminal/restart.rs `swap_resume_without_transcript`）。
 fn check_continue_in_terminal(session_id: i64) -> Result<(), String> {
     crate::terminal::ensure_resumable_profile(session_id)?;
     let store = crate::open_store(&crate::db_path())?;

@@ -69,7 +69,7 @@ meowo-app        ← Tauri GUI 宿主（workspace 根，app/src-tauri/src）
 | 子系统 | 模块 | 说明 |
 |---|---|---|
 | PTY broker | `pty.rs` | 托管 PTY 生命周期、attach TCP 服务、审批 broker、交互式提问、屏幕检测线程、claim/rebind |
-| 终端集成 | `terminal.rs`、`wezterm.rs` | 定位/聚焦外部终端标签（UIA/Win32、AppleScript）、resume 计划、spawn |
+| 终端集成 | `terminal.rs`（模块根：resume 计划、新建/恢复/分叉会话命令）及子模块 `terminal/`（`focus` 聚焦、`account` 跨账号、`spawn` 拉起外部终端、`chat` 对话窗命令、`restart` 重启/接管/恢复启动）、`wezterm.rs` | 定位/聚焦外部终端标签（UIA/Win32、AppleScript）、resume 计划、spawn |
 | 屏幕检测 | `detect.rs` | working/idle/blocked 引擎，规则由各插件的 `screen_rules()` 声明；取证走 `screen_detect_explain` |
 | 会话查询 | `session_query.rs`、`session_command.rs` | 看板分页/角标/查询服务与写命令 |
 | 工作区与文件 | `workspace.rs`、`fsutil.rs` | 工作区名册与路径键、会话/挂载目录授权、与 Git 无关的文件读取；Tauri 与 Remote 共用 |

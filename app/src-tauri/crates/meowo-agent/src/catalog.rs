@@ -807,7 +807,7 @@ mod tests {
         }
     }
 
-    /// 宿主按位置把恢复参数原地换成新开参数（terminal.rs `replace_resume_args`），长度不等就换不上、
+    /// 宿主按位置把恢复参数原地换成新开参数（terminal/restart.rs `replace_resume_args`），长度不等就换不上、
     /// 静默照旧 resume 然后失败；没有恢复参数时也无从替换。
     #[test]
     fn fresh_session_args_swap_in_place_of_resume_args() {

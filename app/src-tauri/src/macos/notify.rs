@@ -210,7 +210,7 @@ pub async fn notification_authorization_status() -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
-/// 直达「系统设置 → 通知」页（设置页授权被拒提示的按钮动作）。与 terminal.rs
+/// 直达「系统设置 → 通知」页（设置页授权被拒提示的按钮动作）。与 terminal/focus.rs
 /// open_automation_settings 同款范式：spawn `open` 打开系统设置 URL，不再只丢一句
 /// 「请去系统设置开启」让用户自己翻。
 #[tauri::command]

@@ -863,7 +863,7 @@ mod retired_resume_tests {
     /// 切账号重启、关卡自动恢复都只经过 prepare_resume_launch。
     #[test]
     fn every_resume_entry_passes_the_retired_guard() {
-        let source = include_str!("terminal.rs");
+        let source = include_str!("terminal/restart.rs");
         let start = source.find("fn prepare_resume_launch(").unwrap();
         let body = &source[start..];
         let guard = body.find("reject_retired_unbound").expect("prepare_resume_launch 要调用守卫");

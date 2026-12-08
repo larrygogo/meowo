@@ -1833,7 +1833,7 @@ fn has_conversation(path: &std::path::Path) -> bool {
 }
 
 /// 候选副本的新鲜度：mtime 为主、字节数为副。跨 profile 恢复用 `fs::copy` 同步副本
-/// （mtime 原样保留，见 terminal.rs 的 sync 注释），两份副本的 mtime **恒平手**——
+/// （mtime 原样保留，见 terminal/account.rs 的 sync 注释），两份副本的 mtime **恒平手**——
 /// 纯 mtime 的 `max_by_key` 平手取最后一个候选,等于按目录遍历顺序钉死在任意一份上,
 /// 之后哪份先被写入还会在轮询间反复翻转（chat 端表现为 reset 全量重载抖动）。
 /// transcript 是追加式日志：平手时字节更多的那份才是含后续消息的活副本。

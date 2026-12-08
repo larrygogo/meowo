@@ -26,7 +26,7 @@
 | P1-5 | 纯 DB 命令落在 `terminal.rs`（`set_session_launch_selection`/`session_launch_selections`） | `terminal.rs` → `session_command.rs` | 已移入 `session_command.rs`；返回 `HashMap` 暂不立 DTO（纯 string map，无字段可失配），若将来加字段再进 protocol | 已修 |
 | P1-6 | 架构守卫覆盖名单滞后（宿主 6 文件、前端 6 文件手工名单） | `lib.rs`、`architecture.test.ts` | 已修：宿主守卫扩至全部 31 个 src 文件（含 macOS——include_str 不参与 cfg 编译；`#[test]` 属性补作跳过触发器修掉深度计数失衡的盲区）；前端改为目录自动枚举 + 文件数下限断言防枚举空转。扩列时实测全部生产代码本就干净——纪律已内化，守卫防回潮 | 已修 |
 | P1-7 | 审批详情解析按 pattern id 猜格式（变相身份分支，函数名规避了守卫） | `ChatWindow.tsx`、`terminalAttention.ts` | 已修：`AttentionPattern` 增加 `details` 风格枚举（`proceed_box` 框式 / `arrow_panel` 面板式 / `none`，命名屏幕格式而非 agent），插件声明、前端按声明分发——解析器实现留在前端（过程逻辑无法声明化），**选择**由插件驱动；terminalAttention 的 4 处 id 分支与 ChatWindow 的 3 处（门控/解析器/记住按钮语义）全部改为风格驱动，新 agent 声明相近风格即可复用 | 已修 |
-| P1-8 | 终端没有解耦：`pty.rs`（4800 行）里 PTY 与审批 broker 混住，`terminal.rs`（4700 行）直连 `acp`/`profile`/`agent_launch`/`relay` 等十几个宿主模块，终端相关代码合计 1.6 万行全在宿主 crate（2026-12-08 盘点） | `pty.rs`、`terminal.rs`、`shell_terminal.rs` | 分三步，每步一个 PR：①审批拆成 `pty/approval.rs`（宿主内子模块，只搬不改）；②`pty` + `shell_terminal` 拆成 crate `meowo-pty`，宿主才有的能力（`detect`、`browser_agent`、`lead_native`、窗口）照 meowo-git 用 `host_hooks` 注入；③`terminal.rs` 与 acp/profile/启动流程耦合最深，最后评估，可能留在宿主 | ①已修（#298）；②已修：2a 立 `PtyHost` 接口（#300），2b 把 pty/detect/proc/clean_env 搬进 `meowo-pty`。`shell_terminal` 不依赖 pty，只依赖宿主的 `shell_claude`，未随②搬，另行评估；③待修 |
+| P1-8 | 终端没有解耦：`pty.rs`（4800 行）里 PTY 与审批 broker 混住，`terminal.rs`（4700 行）直连 `acp`/`profile`/`agent_launch`/`relay` 等十几个宿主模块，终端相关代码合计 1.6 万行全在宿主 crate（2026-12-08 盘点） | `pty.rs`、`terminal.rs`（子模块 `terminal/{focus,account,spawn,chat,restart}.rs`）、`shell_terminal.rs` | 分三步，每步一个 PR：①审批拆成 `pty/approval.rs`（宿主内子模块，只搬不改）；②`pty` + `shell_terminal` 拆成 crate `meowo-pty`，宿主才有的能力（`detect`、`browser_agent`、`lead_native`、窗口）照 meowo-git 用 `host_hooks` 注入；③`terminal.rs` 与 acp/profile/启动流程耦合最深，最后评估，可能留在宿主 | ①已修（#298）；②已修：2a 立 `PtyHost` 接口（#300），2b 把 pty/detect/proc/clean_env 搬进 `meowo-pty`。`shell_terminal` 不依赖 pty，只依赖宿主的 `shell_claude`，未随②搬，另行评估；③已评估：terminal.rs 是会话启动编排，依赖 acp/pty/profile 等十几个宿主模块，不拆 crate，宿主内按职责拆成 terminal/ 子模块 |
 
 ## P2 —— 重复实现 / 命名漂移
 
@@ -47,6 +47,7 @@
 | P2-13 | `getOverview`/`getProjectTasks` 全链路死代码；`Todo` 同名异形；`getLiveSessionsPage` 兼容分支无删除时机 | `api.ts`、`session_query.rs`、`store/query.rs` | 死代码已删（前端 api + 两条 Tauri 命令 + store 的 `overview`/`project_tasks`/`ProjectOverview`/`TaskCard` + 7 个测试）；`Todo` 现由 ts-rs 生成、与 protocol 的 `TodoDto`（hook 输入形）各司其职；兼容分支仍待标注 | 大部分已修 |
 | P2-14 | 插件间模式漂移：Relay 结构体可见性与位置不一（F1）；`launch_options` 变体门控只有 kimi 做（F2）；`HookEvent.timeout` 字段承载秒/毫秒两种单位（F5）；事件白名单只有 kimi/antigravity 有（F6）；`attachment_mention` 三家逐字重复（F7）；登出策略三分但宿主侧删凭据是同一段隐式逻辑（F9）；`login` 的 `Some(&[])` 隐式表示裸启动（F10）；绊线测试只断言部分 agent（F11）；impl 块方法顺序各异（F12） | `plugins/*/mod.rs` | 定一份「插件排版与惯例」清单写进 plugins/mod.rs rustdoc，新改动照做，存量顺手改 | 待修 |
 | P2-15 | 通知指纹四套并行函数靠"让位"约定串联；`pending_review` 三来源靠 `pending_review_live` 校正；存活判定三处口径靠注释宣称一致 | `watch.rs`、`chat.rs:163-182`、`session_query.rs` | 各写一个单点函数供三处调用（roadmap 阶段 3/4 的延续） | 待修 |
+| P2-16 | 状态词守卫（`app/src/i18n/statusVocab.test.ts`）扫后端 `.rs` 时只取文件里第一个 `#[cfg(test)]` 之前的部分，测试模块后面的生产代码扫不到（terminal 拆分时 `terminal.rs` 一句「已终止」因此才暴露；`terminal/account.rs`、`terminal/chat.rs` 等测试模块在中间的文件仍有盲区） | `statusVocab.test.ts` 两个后端扫描用例 | 改为剔除 `#[cfg(test)] mod … { … }` 块（按花括号配对）而不是截断到第一个 `#[cfg(test)]` | 待修 |
 
 ## P3 —— 文档与代码偏差（详见 docs 治理）
 

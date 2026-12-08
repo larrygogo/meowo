@@ -1,6 +1,6 @@
 //! 「查看改动」弹层的 git 数据命令：工作树相对 HEAD 的变更清单与单文件 diff。
 //! 不经 shell 直接 spawn git（路径作为独立 argv，无注入面）；子进程可能被杀软拖慢，
-//! 统一走 spawn_blocking，不进主线程（同类教训见 terminal.rs open_project_dir 的注释）。
+//! 统一走 spawn_blocking，不进主线程（同类教训见 terminal/focus.rs open_project_dir 的注释）。
 
 use meowo_protocol::ipc::{GitChangedFileDto, GitDiffSummaryDto, GitFileDiffDto, PullRequestDto, RepoChangesDto};
 use std::path::Path;
@@ -1458,7 +1458,7 @@ fn trash_to_recycle_bin(paths: &[std::path::PathBuf]) -> Result<(), String> {
     }
     // 必须在一次性的专用线程里调：trash 5.2.9 在 Windows 上把所在线程 CoInitializeEx 成 STA 且
     // 永不 CoUninitialize（windows.rs:317-348）。若直接跑在 spawn_blocking 线程池里，这个线程以后
-    // 被 focus_session 复用时 UIAutomation 要 MTA 会失败（terminal.rs:144 要求干净 apartment），
+    // 被 focus_session 复用时 UIAutomation 要 MTA 会失败（terminal/focus.rs focus_terminal_tab 要求干净 apartment），
     // 反过来先跑过 UIA 的线程上 trash 也会失败（做空审查 comprobe 探针实测两向都复现）。
     // 用完即弃的线程让 COM 状态随线程结束。
     // 整批一次 delete_all：一个线程、一次 COM 初始化、一次 IFileOperation。逐个调的话，新生成的

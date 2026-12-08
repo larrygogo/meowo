@@ -5,7 +5,7 @@
 //!
 //! list_dir_entries / read_file_text 是会话 cwd 下的只读浏览：rel 路径一律 canonicalize 后
 //! 校验仍在 cwd 前缀内（挡 `..` 与符号链接逃逸）。读盘可能被杀软拖慢，统一走 spawn_blocking，
-//! 不进主线程（同类教训见 terminal.rs open_project_dir 的注释）。
+//! 不进主线程（同类教训见 terminal/focus.rs open_project_dir 的注释）。
 pub use meowo_agent::fsutil::write_atomic;
 
 use meowo_protocol::ipc::{
