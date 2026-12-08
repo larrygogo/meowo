@@ -14,6 +14,17 @@ import { useT } from "../../i18n";
 const DISMISS_DISTANCE = 90;
 const DISMISS_VELOCITY = 0.5;
 
+/** 从手指落点往上到 body（含）为止，有没有已经往下滚过的滚动区。Lead 面板里 body 自己不滚
+ *  （mobile.css 把它设成 overflow: hidden），真正滚的是里面的 .dock-work-body；只看 body.scrollTop
+ *  的话它永远是 0，正文读到一半想下拖回看上文，面板被当成下滑关掉。 */
+function scrolledAlongPath(target: Element, body: HTMLElement): boolean {
+  for (let node: Element | null = target; node; node = node.parentElement) {
+    if (node === body) return body.scrollTop > 0;
+    if (node.scrollTop > 0 && /(auto|scroll|overlay)/.test(getComputedStyle(node).overflowY)) return true;
+  }
+  return false;
+}
+
 function prefersReducedMotion(): boolean {
   return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
@@ -92,7 +103,7 @@ export function BottomSheet({ title, onClose, children, ownsEscape = true, dim =
       const body = bodyRef.current;
       const inBody = !!body && body.contains(event.target as Node);
       // 列表没在顶部：这一下是滚列表，不接管。
-      tracking = !inBody || (body?.scrollTop ?? 0) <= 0;
+      tracking = !inBody || !scrolledAlongPath(event.target as Element, body);
       dragging = false;
       startY = lastY = event.touches[0].clientY;
       lastT = event.timeStamp;
