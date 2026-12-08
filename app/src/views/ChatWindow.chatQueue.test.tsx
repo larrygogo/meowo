@@ -79,7 +79,8 @@ describe("ChatWindow 对话会话排队", () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1500)); });
     expect(calls("prompt_queue_claim")).toHaveLength(0);
     expect(calls("send_acp_prompt")).toHaveLength(0);
-    expect(screen.getByText("已停止，1 条消息先不发送")).toBeTruthy();
+    expect(screen.getByText("已暂停")).toBeTruthy();
+    expect(screen.getByText("已停止，排着的消息先不发送")).toBeTruthy();
   });
 
   it("扣下后再发一句：这句进队尾，扣下的放回等待", async () => {

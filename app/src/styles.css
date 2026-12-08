@@ -4010,62 +4010,85 @@ select.ns-input {
 .chat-queued-bubble { min-width: 0; max-width: min(100%, 560px); padding: var(--sp-8) calc(15px * var(--cc-ui)); border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm) var(--radius-xl); background: var(--cc-user-bubble); color: var(--cc-chat-text); font-size: var(--text-base); line-height: var(--leading-body); white-space: pre-wrap; overflow-wrap: anywhere; opacity: .7; }
 .chat-queued-dismiss { flex: 0 0 auto; width: 18px; height: 18px; padding: 0; display: grid; place-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-faint); font: inherit; font-size: var(--text-xs); line-height: 1; cursor: pointer; }
 .chat-queued-dismiss:hover { color: var(--cc-text); background: var(--fill-selected); }
-/* Meowo 攒着的排队消息（还没交给 CLI）。对照 Kimi Code 客户端的队列：右对齐的一列气泡，
-   编辑、取消是气泡里的小图标（悬停或聚焦才亮，触屏常亮），只有队首左边常显一颗「现在交给 Agent」。
-   此前每条后面跟一排品牌色文字链接，三条就是三排，手机上还折行。 */
-.chat-prompt-queue .chat-queued-turn { position: relative; }
-/* 标题行固定 32px：折叠钮和「全部清空 / 全部继续」同排，收起后整块只剩这一行，不随按钮出现而跳高。 */
-.chat-queue-head { min-height: 32px; padding-right: 0; }
-.chat-queue-fold { height: 24px; padding: 0 var(--sp-6); display: inline-flex; align-items: center; gap: var(--sp-4); border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit; cursor: pointer; }
-.chat-queue-fold:hover { background: var(--fill-selected); color: var(--cc-text); }
-/* 配色走按钮基件（btn-secondary / btn-primary），这里只定尺寸：24px 一档，和折叠钮同高。 */
-.chat-queue-head-action { height: var(--btn-h-sm); padding: 0 var(--sp-8); display: inline-flex; align-items: center; gap: var(--sp-4); border: 0; border-radius: var(--radius-sm); font: inherit; white-space: nowrap; cursor: pointer; }
-.chat-queue-bubble { display: flex; align-items: flex-end; gap: var(--sp-6); padding-right: var(--sp-6); opacity: 1; }
-.chat-queue-text { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-4); }
-.chat-queue-body { min-width: 0; opacity: .72; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; transition: opacity var(--dur-fast) var(--ease-out); }
-.chat-queued-turn.is-held .chat-queue-body { cursor: text; }
-.chat-queue-bubble:hover .chat-queue-body { opacity: .9; }
-.chat-queue-chip { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--cc-text-faint); font-size: var(--text-xs); }
-.chat-queue-tools { flex: 0 0 auto; display: inline-flex; align-items: center; gap: var(--sp-2); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
-.chat-queue-bubble:hover .chat-queue-tools, .chat-queue-bubble:focus-within .chat-queue-tools,
-.chat-queued-turn:is(.is-failed, .is-delivering) .chat-queue-tools { opacity: 1; }
+/* 终端模式里 CLI 自己排着的消息（还在对话末尾的气泡）：状态写在气泡里，动作是气泡里的小图标（悬停或聚焦才亮，触屏常亮）。 */
+.chat-queued-stack .chat-queue-bubble { display: flex; align-items: flex-end; gap: var(--sp-6); padding-right: var(--sp-6); opacity: 1; }
+.chat-queued-stack .chat-queue-text { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-4); }
+.chat-queued-stack .chat-queue-body { min-width: 0; opacity: .72; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.chat-queued-stack .chat-queue-tools { flex: 0 0 auto; display: inline-flex; align-items: center; gap: var(--sp-2); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
+.chat-queued-stack .chat-queue-bubble:is(:hover, :focus-within) .chat-queue-tools, .chat-queued-stack .chat-queued-turn.is-failed .chat-queue-tools { opacity: 1; }
 .chat-queue-tool { position: relative; width: 22px; height: 22px; padding: 0; display: grid; place-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-faint); cursor: pointer; }
 .chat-queue-tool:hover:not([aria-disabled="true"]) { background: var(--fill-selected); color: var(--cc-text); }
 .chat-queue-tool[aria-disabled="true"] { cursor: default; opacity: .5; }
-.chat-queue-send { flex: 0 0 auto; width: 24px; height: 24px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: var(--cc-on-accent); background: var(--cc-accent); cursor: pointer; opacity: 0; transition: opacity var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-in-out), transform var(--dur-fast) var(--ease-out); }
-.chat-queue-send.is-first, .chat-queued-turn:hover .chat-queue-send, .chat-queue-send:focus-visible { opacity: 1; }
-.chat-queue-send:hover:not([aria-disabled="true"]) { background: var(--cc-accent-dim); }
-.chat-queue-send:active:not([aria-disabled="true"]) { transform: scale(.92); }
-.chat-queue-send[aria-disabled="true"] { cursor: default; color: var(--cc-text-faint); background: var(--fill-selected); }
-/* 桌面原生拖放与触屏指针拖动共用落点反馈；仅手柄禁用触摸滚动，正文仍可正常滑动。 */
-.chat-queue-bubble:has(> .chat-queue-grip) { padding-left: var(--sp-6); }
-.chat-queue-grip { flex: 0 0 auto; align-self: center; width: 18px; height: 22px; padding: 0; display: grid; place-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-faint); opacity: .6; cursor: grab; }
-.chat-queue-grip:hover, .chat-queue-grip:focus-visible { opacity: 1; background: var(--fill-selected); }
-.chat-queue-grip { touch-action: none; }
-.chat-queue-grip:active { cursor: grabbing; }
-.chat-queued-turn.is-dragging .chat-queue-bubble { opacity: .45; }
-.chat-queued-turn.drop-before::before, .chat-queued-turn.drop-after::after { content: ""; position: absolute; left: 0; right: 0; height: 2px; border-radius: var(--radius-full, 999px); background: var(--cc-accent); pointer-events: none; }
-.chat-queued-turn.drop-before::before { top: calc(var(--sp-8) / -2 - 1px); }
-.chat-queued-turn.drop-after::after { bottom: calc(var(--sp-8) / -2 - 1px); }
-.chat-prompt-queue .chat-queued-turn:has(> .chat-queue-editor) { width: min(100%, 560px); }
-.chat-queue-editor { width: 100%; display: flex; flex-direction: column; gap: var(--sp-6); }
-/* 触屏没有悬停：图标常亮，44px 命中面用看不见的外扩热区补，视觉尺寸不变。 */
 @media (hover: none) {
-  /* 发送钮仍只给队首（与 Kimi 手机端一致）：触屏常亮所有发送钮又会堆回一列主按钮。 */
-  .chat-queue-tools, .chat-queue-send.is-first { opacity: 1; }
-  .chat-queue-send:not(.is-first) { display: none; }
-  .chat-queue-grip { position: relative; touch-action: none; user-select: none; -webkit-touch-callout: none; }
-  .chat-queue-grip::before { content: ""; position: absolute; inset: -11px -6px; }
-  .chat-queue-tool::before, .chat-queue-send::before { content: ""; position: absolute; inset: -11px; }
-  .chat-queue-send { position: relative; }
+  .chat-queued-stack .chat-queue-tools { opacity: 1; }
+  .chat-queue-tool::before { content: ""; position: absolute; inset: -11px; }
 }
-.chat-queue-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--sp-8); }
-.chat-queue-edit { width: 100%; min-height: 72px; max-height: 180px; resize: vertical; padding: var(--sp-8); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-lg); background: var(--cc-l0); color: var(--cc-text); font: inherit; line-height: var(--leading-body); outline: none; }
-.chat-queue-edit:focus { border-color: var(--cc-accent); }
-.chat-queue-attachments { display: flex; flex-wrap: wrap; gap: var(--sp-4); color: var(--cc-text-dim); font-size: var(--text-xs); }
-.chat-queue-attachments span { display: inline-flex; align-items: center; gap: var(--sp-2); }
-.chat-queue-attachments button { border: 0; background: transparent; color: inherit; cursor: pointer; }
-.chat-queue-attachment-count { color: var(--cc-text-faint); font-size: var(--text-xs); }
+
+/* Meowo 攒着、还没交给 CLI 的消息：贴在输入框正上方的一块面板，一条一行（照 Orca native-chat 的队列）。
+   此前是对话末尾的一摞气泡，附件按输入框的尺寸整块摊开，手机上三条就占掉大半屏、把正在跑的回合推出屏幕。
+   标题行写状态和条数、可折叠；每行：手柄或图标、正文（一行截断，附件摘要在下面一行）、编辑和删除、「插话」。
+   编辑和删除在桌面上悬停才出现，触屏常显；「插话」只有队首常显（同 Orca、Kimi：整列不堆一排主按钮）。 */
+.chat-prompt-queue { width: min(var(--chat-col), calc(100% - 48px)); margin: 0 auto var(--sp-8); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-xl); background: var(--cc-panel-raised); color: var(--cc-text-dim); font-size: var(--text-sm); box-shadow: var(--shadow-sm); }
+.chat-queue-head { display: flex; align-items: center; gap: var(--sp-8); min-height: 36px; padding: 0 var(--sp-8) 0 var(--sp-6); }
+.chat-queue-fold { flex: none; height: 26px; padding: 0 var(--sp-6); display: inline-flex; align-items: center; gap: var(--sp-6); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-dim); font: inherit; cursor: pointer; }
+.chat-queue-title { color: var(--cc-text); font-weight: var(--fw-medium); }
+.chat-queue-count { min-width: 18px; height: 18px; padding: 0 5px; display: inline-grid; place-items: center; border-radius: var(--radius-full); background: var(--fill-selected); color: var(--cc-text-dim); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.chat-queue-hint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-faint); font-size: var(--text-xs); }
+/* 配色走按钮基件（btn-secondary / btn-primary），这里只定尺寸。 */
+.chat-queue-head-action { flex: none; height: var(--btn-h-sm); padding: 0 var(--sp-8); display: inline-flex; align-items: center; gap: var(--sp-4); border: 0; border-radius: var(--radius-sm); font: inherit; font-size: var(--text-xs); white-space: nowrap; cursor: pointer; }
+.chat-queue-list { margin: 0; padding: 0 var(--sp-4) var(--sp-4); list-style: none; max-height: 264px; overflow-y: auto; }
+.chat-queue-list:has(.is-editing) { max-height: none; }
+.chat-queue-row { position: relative; display: flex; align-items: center; gap: var(--sp-8); min-height: 36px; padding: var(--sp-4) var(--sp-6) var(--sp-4) var(--sp-4); border-radius: var(--radius-md); }
+.chat-queue-row + .chat-queue-row { margin-top: 1px; }
+.chat-queue-lead { flex: none; width: 22px; height: 22px; padding: 0; display: grid; place-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-faint); }
+.chat-queue-grip { cursor: grab; touch-action: none; user-select: none; -webkit-touch-callout: none; }
+.chat-queue-grip:active { cursor: grabbing; }
+.chat-queue-row.is-failed .chat-queue-lead { color: var(--cc-warn); }
+.chat-prompt-queue .chat-queue-text { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+.chat-queue-row.is-held .chat-queue-text, .chat-queue-row.is-paused .chat-queue-text { cursor: text; }
+.chat-prompt-queue .chat-queue-body { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text); }
+.chat-queue-row.is-failed .chat-queue-body { color: var(--cc-text-dim); }
+.chat-queue-sub { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--cc-text-faint); font-size: var(--text-xs); }
+.chat-queue-sub.is-warn { color: var(--cc-warn-text, var(--cc-warn)); }
+.chat-queue-files { max-width: 100%; margin-top: 3px; display: inline-flex; align-items: center; gap: 3px; color: var(--cc-text-faint); font-size: var(--text-xs); }
+.chat-queue-thumb, .chat-prompt-queue .chat-queue-thumb .chat-image-thumb-btn { display: block; width: 24px; height: 24px; border-radius: var(--radius-xs); }
+.chat-prompt-queue .chat-queue-thumb .chat-image-thumb { width: 24px; height: 24px; border-radius: var(--radius-xs); box-shadow: none; }
+.chat-queue-more { padding: 0 2px; }
+.chat-queue-file { min-width: 0; margin-left: 3px; display: inline-flex; align-items: center; gap: 3px; }
+.chat-queue-file > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-prompt-queue .chat-queue-tools { flex: none; display: inline-flex; gap: 1px; }
+.chat-prompt-queue .chat-queue-tool { width: 26px; height: 26px; }
+.chat-queue-send { flex: none; height: 26px; padding: 0 var(--sp-8) 0 var(--sp-6); display: inline-flex; align-items: center; gap: var(--sp-4); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-full); background: transparent; color: var(--cc-text); font: inherit; font-size: var(--text-xs); font-weight: var(--fw-medium); white-space: nowrap; cursor: pointer; }
+.chat-queue-row.is-head .chat-queue-send { border-color: transparent; background: var(--cc-accent); color: var(--cc-on-accent); }
+.chat-queue-send[aria-disabled="true"] { cursor: default; opacity: .5; }
+@media (hover: hover) {
+  .chat-queue-fold:hover { background: var(--fill-selected); color: var(--cc-text); }
+  .chat-queue-row:not(.is-editing):hover { background: var(--fill-selected); }
+  .chat-prompt-queue .chat-queue-tool:hover:not([aria-disabled="true"]) { background: var(--fill-selected-hover); }
+  .chat-queue-send:hover:not([aria-disabled="true"]) { background: var(--fill-selected-hover); }
+  .chat-queue-row.is-head .chat-queue-send:hover:not([aria-disabled="true"]) { background: var(--cc-accent-dim); }
+  .chat-queue-row:not(:hover):not(:focus-within) .chat-queue-tools { opacity: 0; }
+  .chat-queue-row:not(.is-head):not(.is-failed):not(:hover):not(:focus-within) .chat-queue-send { opacity: 0; }
+}
+/* 触屏：编辑、删除常显；发送钮只给队首，免得每行一颗。 */
+@media (hover: none) { .chat-queue-row:not(.is-head):not(.is-failed) .chat-queue-send { display: none; } }
+/* 拖拽：桌面指针与触屏共用落点反馈。 */
+.chat-queue-row.is-dragging { opacity: .45; }
+.chat-queue-row.drop-before::before, .chat-queue-row.drop-after::after { content: ""; position: absolute; left: var(--sp-6); right: var(--sp-6); height: 2px; border-radius: var(--radius-full); background: var(--cc-accent); pointer-events: none; }
+.chat-queue-row.drop-before::before { top: -1px; }
+.chat-queue-row.drop-after::after { bottom: -1px; }
+/* 编辑：这一行就地换成一个小输入框（照 Orca：编辑用的是输入框的长相，不是另一种表单）。 */
+.chat-queue-row.is-editing { padding: var(--sp-4); }
+.chat-queue-editor { width: 100%; display: flex; flex-direction: column; gap: var(--sp-6); padding: var(--sp-8) var(--sp-8) var(--sp-6); border: var(--hairline) solid var(--cc-accent); border-radius: var(--radius-lg); background: var(--cc-l0); }
+.chat-queue-editor-head { display: flex; align-items: center; gap: var(--sp-6); color: var(--cc-text-faint); font-size: var(--text-xs); }
+/* 附件与输入框里同一副长相（AttachmentTiles）。纵向容器里 flex-basis 100% 会变成「高度占满」，与新建页同一个坑，这里取消。 */
+.chat-prompt-queue .chat-attachments { flex: none; max-width: 100%; padding-bottom: 0; }
+.chat-queue-edit { width: 100%; min-height: 44px; max-height: 160px; padding: 0 var(--sp-2); border: 0; background: transparent; color: var(--cc-text); font: inherit; font-size: var(--text-base); line-height: var(--leading-body); outline: none; resize: none; field-sizing: content; }
+.chat-queue-actions { display: flex; align-items: center; gap: var(--sp-6); }
+.chat-prompt-queue .chat-queue-add { width: 30px; height: 30px; color: var(--cc-text-dim); }
+.chat-queue-keys { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-faint); font-size: var(--text-xs); }
+.chat-queue-btn { flex: none; height: var(--btn-h-md); padding: 0 var(--sp-12); border: 0; border-radius: var(--radius-md); font: inherit; font-size: var(--text-sm); cursor: pointer; }
+.chat-queue-btn[aria-disabled="true"] { cursor: default; opacity: .5; }
 .chat-queued-tag { flex: 0 0 auto; color: var(--cc-text-faint); font-size: var(--text-xs); }
 /* 「打断并发送」:破坏性次级动作,琥珀描边与发送按钮区分,不抢主视觉。
    .chat-compose 前缀必须有:compose 里有一条 `.chat-compose button` 的 accent 皮肤
@@ -6551,8 +6574,8 @@ button.chat-user-file:hover { background: var(--fill-hover); }
    :not(.chat-image-thumb-btn)：图片附件的缩略图容器也是 <button>（ImageRef），
    这套绝对定位是「移除 ×」专属——不排除的话缩略图按钮被抽出文档流，
    芯片塌成 0×0，附件条只剩一条 2px 的缝（实拍反馈「显示不出来」的根因）。 */
-:is(.chat-compose, .nsp-composer, .nsp-where) .chat-attachment button:not(.chat-image-thumb-btn) { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; min-height: 0; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: #fff; background: rgba(0, 0, 0, 0.55); font-size: var(--text-xs); line-height: 1; cursor: pointer; }
-:is(.chat-compose, .nsp-composer, .nsp-where) .chat-attachment button:not(.chat-image-thumb-btn):hover { color: #fff; background: rgba(0, 0, 0, 0.78); }
+:is(.chat-compose, .nsp-composer, .nsp-where, .chat-prompt-queue) .chat-attachment button:not(.chat-image-thumb-btn) { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; min-height: 0; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: #fff; background: rgba(0, 0, 0, 0.55); font-size: var(--text-xs); line-height: 1; cursor: pointer; }
+:is(.chat-compose, .nsp-composer, .nsp-where, .chat-prompt-queue) .chat-attachment button:not(.chat-image-thumb-btn):hover { color: #fff; background: rgba(0, 0, 0, 0.78); }
 /* 图片附件：缩略图本体即卡片（点开进灯箱，ImageRef），移除钮悬浮右上角。
    宽度回落为内容宽（文件卡的 220px 定宽不适用于 76px 缩略图）。 */
 /* 图片附件左下角的「标注」：悬停才出，不和右上角的 × 抢位置。 */
@@ -6577,7 +6600,7 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .chat-attachment.is-image { position: relative; width: auto; max-width: none; height: auto; padding: 0; border: 0; background: transparent; }
 /* 缩略图容器按钮：压过 `.chat-compose button` 的 accent 皮肤（同 slash-item / model-button
    的老坑）——否则被强制 38px 高 + 14px 内边距 + accent 底，图片被按钮裁没。 */
-:is(.chat-compose, .nsp-composer, .nsp-where) .chat-image-thumb-btn { width: auto; height: auto; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; overflow: hidden; cursor: zoom-in; }
+:is(.chat-compose, .nsp-composer, .nsp-where, .chat-prompt-queue) .chat-image-thumb-btn { width: auto; height: auto; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; overflow: hidden; cursor: zoom-in; }
 .chat-attachment.is-image .chat-image-thumb { width: 76px; height: 56px; border-radius: var(--radius-md); box-shadow: none; }
 /* 工具行按钮统一 28px 高 + 常规小圆角（用户不要药丸/纯圆）：附件、模型、模式一排等高。 */
 .chat-compose .chat-attach-button, .nsp-bar .chat-attach-button { width: var(--icon-button-md); height: var(--icon-button-md); padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: var(--cc-text-dim); background: transparent; }
