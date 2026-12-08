@@ -8,7 +8,7 @@ fn draft(task: &Path, id: &str) {
 }
 
 fn choice(choice: &str) -> LeadGateAnswerDto {
-    LeadGateAnswerDto { choice: choice.into(), note: String::new() }
+    LeadGateAnswerDto { choice: choice.into(), note: String::new(), ..Default::default() }
 }
 
 #[test]
@@ -640,4 +640,60 @@ fn publish_without_initialize_keeps_a_recovered_receipt_decision() {
     assert_eq!(kept.answer, Some(choice("accept")));
     fs::write(task.join("gate.json"), json!({"id":"a-next","type":"A","status":"pending"}).to_string()).unwrap();
     assert_eq!(publish(task, kept.version.as_deref()).unwrap_err(), "lead/decision_unconsumed");
+}
+
+fn draft_questions(task: &Path, id: &str, questions: serde_json::Value) {
+    fs::write(task.join("gate.json"), json!({"id":id,"type":"B","title":"导出功能怎么分享","summary":"这几件要你定。","options":[],"questions":questions,"status":"pending"}).to_string()).unwrap();
+}
+
+fn qa(question: &str, choice: &str, text: &str) -> meowo_protocol::ipc::LeadQuestionAnswerDto {
+    meowo_protocol::ipc::LeadQuestionAnswerDto { question: question.into(), choice: choice.into(), text: text.into() }
+}
+
+#[test]
+fn multi_question_gate_is_answered_per_question_and_skips_are_allowed() {
+    let temp = tempfile::tempdir().unwrap();
+    let task = temp.path();
+    draft_questions(task, "q1", json!([
+        {"id":"share","prompt":"分享给谁？","options":[{"id":"public","label":"公开","recommended":true},{"id":"mine","label":"只给我加的人"}]},
+        {"id":"weeks","prompt":"投入上限两周行不行？","options":[{"id":"two","label":"两周"},{"id":"one","label":"一周"}]},
+        {"id":"lang","prompt":"第一版只出中文？","options":[{"id":"zh","label":"只出中文"}]}
+    ]));
+    let gate = publish(task, None).unwrap();
+    assert_eq!(gate.questions.len(), 3);
+    let version = gate.version.as_deref().unwrap();
+    let answer_of = |answers: Vec<meowo_protocol::ipc::LeadQuestionAnswerDto>| LeadGateAnswerDto { choice: "answers".into(), answers, ..Default::default() };
+    // 单题写法、不属于这道题的选项、没有的题、同一题答两次、空答、一题都没答：都不收。
+    for bad in [
+        choice("public"),
+        answer_of(vec![qa("share", "two", "")]),
+        answer_of(vec![qa("nope", "public", "")]),
+        answer_of(vec![qa("share", "public", ""), qa("share", "mine", "")]),
+        answer_of(vec![qa("share", "", "  ")]),
+        answer_of(vec![]),
+    ] {
+        assert_eq!(answer(task, "q1", version, &bad).unwrap_err(), "lead/gate_bad_choice", "{bad:?}");
+    }
+    // 选一题、自己写一题、跳过一题。
+    let good = answer_of(vec![qa("share", "mine", ""), qa("weeks", "", "一周就够，先做第一段")]);
+    answer(task, "q1", version, &good).unwrap();
+    let stored = read(task).unwrap().unwrap();
+    assert_eq!(stored.answer.as_ref(), Some(&good));
+    let text = super::super::describe_answer(&stored, &good);
+    assert!(text.contains("第 1 题「分享给谁？」（share）→ 选 mine（只给我加的人）"), "{text}");
+    assert!(text.contains("第 2 题「投入上限两周行不行？」（weeks）→ 自己写：一周就够，先做第一段"), "{text}");
+    assert!(text.contains("第 3 题「第一版只出中文？」（lang）→ 跳过"), "{text}");
+}
+
+#[test]
+fn publish_rejects_badly_shaped_question_gates() {
+    let temp = tempfile::tempdir().unwrap();
+    let task = temp.path();
+    let six: Vec<_> = (0..6).map(|i| json!({"id":format!("q{i}"),"prompt":"选哪个？","options":[{"id":"a","label":"甲"}]})).collect();
+    draft_questions(task, "q6", json!(six));
+    assert_eq!(publish(task, None).unwrap_err(), "lead/gate_too_many_questions");
+    draft_questions(task, "dup", json!([{"id":"a","prompt":"甲？"},{"id":"a","prompt":"乙？"}]));
+    assert_eq!(publish(task, None).unwrap_err(), "lead/gate_question_invalid");
+    fs::write(task.join("gate.json"), json!({"id":"c","type":"C","title":"验收","summary":"","options":[],"questions":[{"id":"a","prompt":"甲？"}],"status":"pending"}).to_string()).unwrap();
+    assert_eq!(publish(task, None).unwrap_err(), "lead/gate_questions_kind");
 }

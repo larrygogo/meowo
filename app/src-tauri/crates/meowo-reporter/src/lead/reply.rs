@@ -95,7 +95,7 @@ fn judge(kind: &str, choice: &str, rest: &str, label: &str, whole_only: bool) ->
     if needs_note(kind, choice) && note.is_empty() {
         return Reply::NeedsNote { label: label.to_owned() };
     }
-    Reply::Answer(LeadGateAnswerDto { choice: choice.to_owned(), note: note.to_owned() })
+    Reply::Answer(LeadGateAnswerDto { choice: choice.to_owned(), note: note.to_owned(), ..Default::default() })
 }
 
 /// B、Q：只认序号——「选 2」「2」「方案2」「第二个」按卡片上的顺序（从 1 数）。Q 另认「其他：意见」。
@@ -141,6 +141,29 @@ fn option_reply(gate: &LeadGateDto, text: &str) -> Reply {
     Reply::None
 }
 
+/// 多题卡：只认整句都是「题号 选 序号」的一组（「1 选 2，3 选 1」「第1题选2 第3题选1」），没提到的题即跳过。
+/// 和单题一样只认序号、不认选项名，也不带自由意见：要自己写答案的题请在卡片上答。
+/// 句子看着像这种格式但题号、序号对不上时不记，请 leader 再回一句（Unsure）。
+fn questions_reply(gate: &LeadGateDto, text: &str) -> Reply {
+    use std::sync::LazyLock;
+    static WHOLE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^(?:第?\s*\d+\s*题?\s*选\s*\d+\s*[，,；;、\s]*)+$").unwrap());
+    static PAIR: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"第?\s*(\d+)\s*题?\s*选\s*(\d+)").unwrap());
+    if !WHOLE.is_match(text) {
+        return Reply::None;
+    }
+    let mut answers: Vec<meowo_protocol::ipc::LeadQuestionAnswerDto> = Vec::new();
+    for pair in PAIR.captures_iter(text) {
+        let (Ok(qn), Ok(on)) = (pair[1].parse::<usize>(), pair[2].parse::<usize>()) else { return Reply::Unsure { label: text.to_owned() } };
+        let Some(question) = gate.questions.get(qn.wrapping_sub(1)) else { return Reply::Unsure { label: text.to_owned() } };
+        let Some(option) = question.options.get(on.wrapping_sub(1)) else { return Reply::Unsure { label: text.to_owned() } };
+        if answers.iter().any(|a| a.question == question.id) {
+            return Reply::Unsure { label: text.to_owned() };
+        }
+        answers.push(meowo_protocol::ipc::LeadQuestionAnswerDto { question: question.id.clone(), choice: option.id.clone(), text: String::new() });
+    }
+    Reply::Answer(LeadGateAnswerDto { choice: super::ANSWERS_CHOICE.to_owned(), answers, ..Default::default() })
+}
+
 /// 把 leader 的一句话解读成对 `gate` 的答复。
 pub(crate) fn parse(gate: &LeadGateDto, text: &str) -> Reply {
     // 全角数字（中文输入法下打的「２」）按半角认。
@@ -152,6 +175,9 @@ pub(crate) fn parse(gate: &LeadGateDto, text: &str) -> Reply {
     // 太长的是在聊别的；带问号的是在问，不是在答。
     if text.is_empty() || text.chars().count() > 500 || text.contains(['?', '？']) {
         return Reply::None;
+    }
+    if !gate.questions.is_empty() {
+        return questions_reply(gate, text);
     }
     let mut words: Vec<(&str, &str)> = keywords(&gate.kind).to_vec();
     if words.is_empty() {
@@ -183,10 +209,11 @@ mod tests {
             answer: None,
             review: None,
             version: Some("v".into()),
+            questions: vec![],
         }
     }
     fn ok(choice: &str, note: &str) -> Reply {
-        Reply::Answer(LeadGateAnswerDto { choice: choice.into(), note: note.into() })
+        Reply::Answer(LeadGateAnswerDto { choice: choice.into(), note: note.into(), ..Default::default() })
     }
 
     #[test]
@@ -291,5 +318,29 @@ mod tests {
         assert_eq!(parse(&gate("Q"), "其他：上海"), ok("other", "上海"));
         assert_eq!(parse(&gate("Q"), "其他"), Reply::NeedsNote { label: "其他".into() });
         assert_eq!(parse(&gate("Q"), "选1"), ok("front", ""));
+    }
+
+    #[test]
+    fn multi_question_replies_by_number_only() {
+        let option = |id: &str| serde_json::from_value::<LeadGateOptionDto>(serde_json::json!({"id": id, "label": id})).unwrap();
+        let question = |id: &str, options: Vec<LeadGateOptionDto>| meowo_protocol::ipc::LeadGateQuestionDto { id: id.into(), prompt: "选哪个？".into(), detail: String::new(), options };
+        let mut g = gate("B");
+        g.options.clear();
+        g.questions = vec![question("share", vec![option("public"), option("mine")]), question("weeks", vec![option("two"), option("one")]), question("lang", vec![option("zh")])];
+        let picked = |text: &str| match parse(&g, text) {
+            Reply::Answer(a) => a.answers.iter().map(|x| format!("{}={}", x.question, x.choice)).collect::<Vec<_>>().join(" "),
+            other => format!("{other:?}"),
+        };
+        assert_eq!(picked("1 选 2，2 选 1"), "share=mine weeks=two");
+        assert_eq!(picked("第1题选2 第3题选1"), "share=mine lang=zh");
+        assert_eq!(picked("２选１。"), "weeks=two");
+        // 题号或序号对不上、同一题答两次：不记，请 leader 再回一句。
+        assert!(matches!(parse(&g, "4 选 1"), Reply::Unsure { .. }));
+        assert!(matches!(parse(&g, "1 选 3"), Reply::Unsure { .. }));
+        assert!(matches!(parse(&g, "1 选 1，1 选 2"), Reply::Unsure { .. }));
+        // 单题卡的写法、带意见、聊别的：都不是多题答复。
+        for text in ["选 2", "1 选 2，理由是便宜", "通过", "1 选 2 吗？", "我们 1 选 2 再说"] {
+            assert_eq!(parse(&g, text), Reply::None, "{text}");
+        }
     }
 }

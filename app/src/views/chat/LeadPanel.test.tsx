@@ -8,7 +8,7 @@ import { zh } from "../../i18n/zh";
 import { visibleText } from "../../test/visibleText";
 
 const snapshot = vi.fn<(cwd: string, session?: string | null) => Promise<LeadTaskDto | null>>();
-const answer = vi.fn<(cwd: string, gateId: string, choice: string, note: string, version?: string) => Promise<void>>();
+const answer = vi.fn<(cwd: string, gateId: string, choice: string, note: string, version?: string, extra?: { answers?: unknown[]; checkNotes?: unknown[] }) => Promise<void>>();
 const retryDelivery = vi.fn<(cwd: string, gateId: string) => Promise<void>>();
 vi.mock("../../api", async (importActual) => ({
   ...(await importActual<typeof import("../../api")>()),
@@ -341,13 +341,27 @@ describe("关卡卡片", () => {
     expect((screen.getByPlaceholderText("写下要改什么（必填）") as HTMLTextAreaElement).value).toBe("截图对不上");
   });
 
+  it("C 驳回可以逐项写意见：只发写了字的项，通过时不带", async () => {
+    answer.mockResolvedValue();
+    const review = { revision: "build-1", checks: [
+      { id: "share", check: "分享按钮能用", passes: false, leader: true, waived: null, blocked: null },
+      { id: "dark", check: "深色主题看得清", passes: false, leader: true, waived: null, blocked: null },
+    ] };
+    render(<LeadGateCard cwd="C:/repo" gate={gate("C", { review })} onAnswered={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "驳回" }));
+    fireEvent.change(screen.getByPlaceholderText("写下要改什么（必填）"), { target: { value: "有一项不行" } });
+    fireEvent.change(screen.getByRole("textbox", { name: /深色主题看得清/ }), { target: { value: " 文字太浅 " } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "发送" })); });
+    expect(answer).toHaveBeenCalledWith("C:/repo", "C-1", "reject", "有一项不行", "frozen-v1", { checkNotes: [{ id: "dark", note: "文字太浅" }] });
+  });
+
   it("取消驳回后再点通过：藏起来的驳回意见不跟着发出去（做空审查复现）", async () => {
     answer.mockResolvedValue();
     for (const [kind, deny, ok, id] of [["C", "驳回", "验收通过", "accept"], ["D", "不允许", "允许", "approve"]] as const) {
       answer.mockClear();
       const { unmount } = render(<LeadGateCard cwd="C:/repo" gate={gate(kind)} onAnswered={() => {}} />);
       fireEvent.click(screen.getByRole("button", { name: deny }));
-      fireEvent.change(screen.getByRole("textbox"), { target: { value: "别合" } });
+      fireEvent.change(screen.getAllByRole("textbox")[0], { target: { value: "别合" } });
       fireEvent.click(screen.getByRole("button", { name: "取消" }));
       await act(async () => { fireEvent.click(screen.getByRole("button", { name: ok })); });
       expect(answer).toHaveBeenCalledWith("C:/repo", `${kind}-1`, id, "", "frozen-v1");
@@ -398,6 +412,50 @@ describe("关卡卡片", () => {
     render(<LeadGateCard cwd="C:/repo" gate={gate("C")} onAnswered={() => {}} />);
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "验收通过" })); });
     expect(answer).toHaveBeenCalledWith("C:/repo", "C-1", "accept", "", "frozen-v1");
+  });
+});
+
+describe("多题关卡", () => {
+  const questions = (): LeadGateDto => gate("Q", {
+    options: [],
+    questions: [
+      { id: "audience", prompt: "分享给谁？", detail: "影响要不要做账号", options: [{ id: "mine", label: "只给我加的人", detail: "", recommended: true }, { id: "public", label: "任何人", detail: "", recommended: false }] },
+      { id: "private", prompt: "哪些内容不公开？", detail: "", options: [] },
+      { id: "weeks", prompt: "投入上限多久？", detail: "", options: [{ id: "two", label: "两周", detail: "", recommended: true }, { id: "one", label: "一周", detail: "", recommended: false }] },
+    ],
+  });
+
+  it("逐题作答：选一项、自己写一题、跳过一题，点提交才发；推荐项不预选", async () => {
+    answer.mockResolvedValue();
+    const onAnswered = vi.fn();
+    render(<LeadGateCard cwd="C:/repo" gate={questions()} onAnswered={onAnswered} />);
+    const submit = screen.getByRole("button", { name: "提交" }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    expect(screen.getAllByRole("radio").every((r) => !(r as HTMLInputElement).checked)).toBe(true);
+    expect(screen.getByRole("status").textContent).toBe("已答 0/3，没答的算跳过");
+    const first = screen.getByRole("radiogroup", { name: /分享给谁/ });
+    fireEvent.click(within(first).getByLabelText(/任何人/));
+    fireEvent.change(screen.getByRole("textbox", { name: /哪些内容不公开/ }), { target: { value: "截图可以公开" } });
+    expect(screen.getByRole("status").textContent).toBe("已答 2/3，没答的算跳过");
+    expect(answer).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(submit); });
+    expect(answer).toHaveBeenCalledWith("C:/repo", "Q-1", "answers", "", "frozen-v1", { answers: [
+      { question: "audience", choice: "public", text: "" },
+      { question: "private", choice: "", text: "截图可以公开" },
+    ] });
+    expect(onAnswered).toHaveBeenCalled();
+  });
+
+  it("选了「自己写」却没写字的题算没答；改回选项后不发藏起来的字", async () => {
+    answer.mockResolvedValue();
+    render(<LeadGateCard cwd="C:/repo" gate={questions()} onAnswered={() => {}} />);
+    const last = screen.getByRole("radiogroup", { name: /投入上限/ });
+    fireEvent.click(within(last).getByLabelText("自己写"));
+    expect((screen.getByRole("button", { name: "提交" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByRole("textbox", { name: /投入上限/ }), { target: { value: "三周" } });
+    fireEvent.click(within(last).getByLabelText(/两周/));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "提交" })); });
+    expect(answer).toHaveBeenCalledWith("C:/repo", "Q-1", "answers", "", "frozen-v1", { answers: [{ question: "weeks", choice: "two", text: "" }] });
   });
 });
 

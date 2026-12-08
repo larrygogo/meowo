@@ -154,7 +154,13 @@ bridged_args!(AnswerLeadGateArgs {
     choice: String,
     note: String,
     #[serde(default)]
-    version: Option<String>
+    version: Option<String>,
+    /// 多题关卡逐题的答复（choice 为 answers 时）。旧版前端不发。
+    #[serde(default)]
+    answers: Option<Vec<crate::ipc::LeadQuestionAnswerDto>>,
+    /// 验收卡驳回时逐项的意见。
+    #[serde(default)]
+    check_notes: Option<Vec<crate::ipc::LeadCheckNoteDto>>
 });
 
 bridged_args!(RetryLeadGateDeliveryArgs {

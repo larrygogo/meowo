@@ -1725,6 +1725,10 @@ pub struct LeadTaskDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub legacy_kept: Option<String>,
+    /// 任务目录 outputs.json 里的成果；没有文件为空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<LeadOutputDto>>", optional))]
+    pub outputs: Vec<LeadOutputDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1902,6 +1906,27 @@ pub struct LeadGateDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub version: Option<String>,
+    /// B、Q 的多道题：一题一个决定，每题单独作答（照 Orca 的「One decision per --ask」）。有题时 options 为空，
+    /// 答复的 choice 固定为 `answers`、逐题写在 answer.answers。旧卡没有这一项。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<LeadGateQuestionDto>>", optional))]
+    pub questions: Vec<LeadGateQuestionDto>,
+}
+
+/// 多题关卡的一道题。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct LeadGateQuestionDto {
+    pub id: String,
+    /// 问题本身，一句话。
+    pub prompt: String,
+    /// 为什么问、推荐理由，可空。
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub options: Vec<LeadGateOptionDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1931,10 +1956,55 @@ pub struct LeadGateOptionDto {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub struct LeadGateAnswerDto {
     pub choice: String,
     #[serde(default)]
     pub note: String,
+    /// 多题关卡逐题的答复（choice 为 `answers`）。没写到的题即跳过。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<LeadQuestionAnswerDto>>", optional))]
+    pub answers: Vec<LeadQuestionAnswerDto>,
+    /// 验收卡驳回时逐项的意见（只认冻结范围里的验收项）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<LeadCheckNoteDto>>", optional))]
+    pub check_notes: Vec<LeadCheckNoteDto>,
+}
+
+/// 一道题的答复：选了哪个选项（option id），或自己写的话；两者都空不出现。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct LeadQuestionAnswerDto {
+    pub question: String,
+    #[serde(default)]
+    pub choice: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// 验收卡驳回时某一项的意见。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct LeadCheckNoteDto {
+    pub id: String,
+    pub note: String,
+}
+
+/// 任务的成果（outputs.json 的一项）：PR、链接、文件、截图。面板做成可点的胶囊。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct LeadOutputDto {
+    /// pr / url / file / image
+    pub kind: String,
+    pub label: String,
+    /// 网址或本机绝对路径。
+    pub target: String,
 }
 
 /// 「文件」页签单文件文本内容（read_file_text 的返回）。

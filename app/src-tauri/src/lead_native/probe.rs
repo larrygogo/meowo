@@ -332,7 +332,7 @@ impl Sandbox {
             gate,
             &meowo_protocol::ipc::LeadGateAnswerDto {
                 choice: "go".into(),
-                note: "继续".into(),
+                note: "继续".into(), ..Default::default()
             },
             None,
         )

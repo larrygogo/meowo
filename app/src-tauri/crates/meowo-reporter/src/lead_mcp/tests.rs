@@ -299,7 +299,7 @@ fn published_wait_ignores_drafts_and_consumes_only_through_protocol() {
     assert!(server.request(f.call(1), &auth).is_none());
     f.gate("draft-only", "answered");
     assert!(server.tick().is_none());
-    lead::answer_gate_checked(&f.task, "published", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"frozen answer".into()}, published.version.as_deref()).unwrap();
+    lead::answer_gate_checked(&f.task, "published", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"frozen answer".into(), ..Default::default()}, published.version.as_deref()).unwrap();
     let response = server.tick().unwrap();
     assert_eq!(response["result"]["isError"], false);
     let text = response["result"]["content"][0]["text"].as_str().unwrap();
@@ -362,7 +362,7 @@ fn worktree_wait_uses_main_checkout_and_rejects_ambiguous_explicit_task() {
     let auth = |t: Option<&str>, c| f.authenticate(t, c);
     let mut server = Server::default();
     assert!(server.request(f.call(1), &auth).is_none());
-    lead::answer_gate_checked(&f.task, "main-gate", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"from main".into()}, published.version.as_deref()).unwrap();
+    lead::answer_gate_checked(&f.task, "main-gate", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"from main".into(), ..Default::default()}, published.version.as_deref()).unwrap();
     assert!(server.tick().unwrap().to_string().contains("from main"));
     let local = worktree.join(".lead/demo");
     fs::create_dir_all(&local).unwrap();

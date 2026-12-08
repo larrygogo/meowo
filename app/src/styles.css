@@ -7183,6 +7183,18 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 /* 占位字走主题变量：浏览器默认的 rgb(117,117,117) 压在深色卡面 rgb(34,35,37) 上对比度只有 3.41。 */
 .lead-gate-note::placeholder { color: var(--cc-text-faint); }
 .lead-gate-error { margin-top: var(--sp-4); color: var(--cc-warn-text); font-size: var(--text-xs); }
+/* 多题卡：题与题之间一条细线，题号用暗色数字；选项沿用 .lead-gate-option。 */
+.lead-gate-questions { list-style: none; margin: var(--sp-8) 0 0; padding: 0; }
+.lead-gate-question { padding: var(--sp-8) 0; border-top: var(--hairline) solid var(--cc-border); }
+.lead-gate-question:first-child { border-top: 0; padding-top: 0; }
+.lead-gate-question-prompt { display: flex; gap: var(--sp-8); margin: 0; font-weight: var(--fw-semibold); color: var(--cc-text); }
+.lead-gate-question-n { flex: none; color: var(--cc-text-dim); font-variant-numeric: tabular-nums; }
+.lead-gate-question-detail { margin: var(--sp-2) 0 0; color: var(--cc-text-dim); font-size: var(--text-xs); }
+.lead-gate-question .lead-gate-options { margin-block: var(--sp-4); }
+.lead-gate-count { order: 2; margin-right: auto; color: var(--cc-text-dim); font-size: var(--text-xs); }
+/* 驳回时逐项意见：项名一行、意见框一行，空着不发。 */
+.lead-check-notes { list-style: none; margin: var(--sp-8) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-8); }
+.lead-check-notes-t { display: block; margin-bottom: var(--sp-2); color: var(--cc-text-dim); font-size: var(--text-xs); }
 .chat-plan-doc { font-size: var(--text-base); line-height: var(--leading-body); }
 /* 时间线里的计划卡：和提醒卡同一层级的浅底卡片，正文直接可读（redteam-7 N17）。 */
 .chat-plan-note { max-width: min(680px, 100%); padding: var(--sp-10) var(--sp-14); border-radius: var(--radius-lg); background: var(--fill-selected); }

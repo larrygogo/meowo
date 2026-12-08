@@ -1,4 +1,4 @@
-use super::{fixed_choices, parse_gate, review_checks_raw};
+use super::{answer_valid, parse_gate, review_checks_raw};
 use meowo_protocol::ipc::{LeadGateAnswerDto, LeadGateDto};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -263,6 +263,7 @@ pub(super) fn publish_checked(
     if gate.status != "pending" || gate.answer.is_some() {
         return Err("lead/gate_invalid".into());
     }
+    super::lint::check_shape(&gate)?;
     if let Some(record) = find_record(task, &state, &gate.id)? {
         let mut frozen = record.gate.clone();
         frozen.status = "pending".into();
@@ -323,12 +324,7 @@ pub fn answer(task: &Path, id: &str, expected: &str, answer: &LeadGateAnswerDto)
     if gate.status != "pending" {
         return if gate.answer.as_ref() == Some(answer) { Ok(()) } else { Err("lead/gate_closed".into()) };
     }
-    let valid = match fixed_choices(&gate.kind) {
-        Some(choices) => choices.contains(&answer.choice.as_str()),
-        None if gate.kind == "Q" && answer.choice == "other" && !gate.options.iter().any(|option| option.id == "other") => !answer.note.trim().is_empty(),
-        None => gate.options.iter().any(|option| option.id == answer.choice),
-    };
-    if !valid { return Err("lead/gate_bad_choice".into()); }
+    if !answer_valid(gate, answer) { return Err("lead/gate_bad_choice".into()); }
     gate.answer = Some(answer.clone());
     gate.status = "answered".into();
     save(task, &state)

@@ -2,6 +2,7 @@
 import type { LeadCheckDto } from "./LeadCheckDto";
 import type { LeadDeliveryDto } from "./LeadDeliveryDto";
 import type { LeadGateDto } from "./LeadGateDto";
+import type { LeadOutputDto } from "./LeadOutputDto";
 
 /**
  * Lead 工作流：会话所在项目当前任务的只读快照（lead_task_snapshot 的返回）。
@@ -43,4 +44,8 @@ gate: LeadGateDto | null, delivery?: LeadDeliveryDto, issues?: Array<string>,
  * 项目里被 git 跟踪、迁移时只复制没删的旧 `.lead` 目录（关卡 B-20261124-lead-migrate：交给用户决定
  * 删不删）。面板据此提示一行；没有为 None。
  */
-legacyKept?: string, };
+legacyKept?: string, 
+/**
+ * 任务目录 outputs.json 里的成果；没有文件为空。
+ */
+outputs?: Array<LeadOutputDto>, };
