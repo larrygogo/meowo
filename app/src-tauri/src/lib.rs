@@ -2346,8 +2346,7 @@ mod tests {
         shell_join_for_windows, strip_jsonc_comments, tab_match_score,
     };
     use crate::watch::{
-        is_viewing_session, pending_fingerprint, screen_blocked_fingerprint, should_notify,
-        suppressed_by_viewing, waiting_fingerprint, NotifyKind,
+        attention, is_viewing_session, should_notify, suppressed_by_viewing, Attention, NotifyKind,
     };
 
     /// 通知抑制的非对称：用户正看着某会话时不弹它的「等待你回复」（他就在屏幕前），
@@ -2375,31 +2374,29 @@ mod tests {
 
     /// 屏幕阻塞通知的让位与去重：错误/已有 pending_review 时不发（那两条各自会发），
     /// 同一次阻塞只发一条，状态离开 blocked 后清空条目、下次阻塞重新通知。
+    /// （原测 screen_blocked_fingerprint；阶梯收进 attention 后改测它，规则逐条保留。）
     #[test]
     fn screen_blocked_notification_defers_and_dedupes() {
         // 让位：错误优先、已有 hook 事件驱动的待审批时不重复打扰。
         assert_eq!(
-            screen_blocked_fingerprint(true, false, Some("blocked")),
-            None
+            attention(Some("e"), None, Some("blocked"), "running", false),
+            Some(Attention::Error("e"))
         );
         assert_eq!(
-            screen_blocked_fingerprint(false, true, Some("blocked")),
-            None
+            attention(None, Some("approval"), Some("blocked"), "running", false),
+            Some(Attention::Pending("approval"))
         );
         // 非 blocked 状态不发。
-        assert_eq!(
-            screen_blocked_fingerprint(false, false, Some("working")),
-            None
-        );
-        assert_eq!(screen_blocked_fingerprint(false, false, None), None);
+        assert_eq!(attention(None, None, Some("working"), "running", false), None);
+        assert_eq!(attention(None, None, None, "running", false), None);
         // blocked：发，且指纹稳定 —— 同一次阻塞期间不重复弹（agent 不产出、时间戳不动，
-        // 指纹刻意不掺 last_event_at，见函数文档）。
-        let first = screen_blocked_fingerprint(false, false, Some("blocked"));
-        assert!(first.is_some());
-        assert!(!should_notify(first.as_deref(), first.as_deref()));
+        // 指纹刻意不掺 last_event_at，见 Attention 文档）。
+        let first = attention(None, None, Some("blocked"), "running", false).map(Attention::fingerprint);
+        assert_eq!(first, Some("blocked"));
+        assert!(!should_notify(first, first));
         // 阻塞解除 → None（调用方据此清条目），再次阻塞时 prev 为空 → 重新通知。
-        assert_eq!(screen_blocked_fingerprint(false, false, Some("idle")), None);
-        assert!(should_notify(None, first.as_deref()));
+        assert_eq!(attention(None, None, Some("idle"), "running", false), None);
+        assert!(should_notify(None, first));
     }
 
     /// 宿主侧不得按 agent 身份分支：能力差异一律走 `AgentPlugin` 的能力槽，
@@ -3444,41 +3441,53 @@ mod tests {
         assert!(!should_notify(Some("a"), None)); // 错误消失 → 不弹（由清除处理）
     }
 
+    /// 待审批通知的指纹与让位（原测 pending_fingerprint；改测 attention，规则逐条保留）。
     #[test]
     fn pending_fingerprint_rules() {
-        // errored 优先 → None(让位错误)。
-        assert_eq!(pending_fingerprint(true, Some("approval")), None);
-        // pending 为 Some 且未出错 → 指纹即 kind 本身(不掺 last_event_at,
-        // 同一条审批挂着期间时间戳跳动不会重复弹,见 watch.rs 注释)。
+        let fp = |a: Option<Attention<'static>>| a.map(Attention::fingerprint);
+        // errored 优先 → 不发待审批(让位错误)。
         assert_eq!(
-            pending_fingerprint(false, Some("question")).as_deref(),
+            attention(Some("e"), Some("approval"), None, "running", false),
+            Some(Attention::Error("e"))
+        );
+        // pending 为 Some 且未出错 → 指纹即 kind 本身(不掺 last_event_at,
+        // 同一条审批挂着期间时间戳跳动不会重复弹,见 Attention 文档)。
+        assert_eq!(
+            fp(attention(None, Some("question"), None, "running", false)),
             Some("question")
         );
-        // 无 pending → None。
-        assert_eq!(pending_fingerprint(false, None), None);
+        // 无 pending → 不发待审批。
+        assert_eq!(attention(None, None, None, "running", false), None);
         // kind 变化 = 新审批 → 新指纹。
         assert_ne!(
-            pending_fingerprint(false, Some("approval")),
-            pending_fingerprint(false, Some("question"))
+            fp(attention(None, Some("approval"), None, "running", false)),
+            fp(attention(None, Some("question"), None, "running", false))
         );
     }
 
+    /// 待交互通知的指纹与让位（原测 waiting_fingerprint；改测 attention，规则逐条保留）。
     #[test]
     fn waiting_fingerprint_rules() {
-        // 错误优先:无指纹。
-        assert_eq!(waiting_fingerprint(true, false, "waiting", false), None);
-        // pending 优先:无 waiting 指纹(让位 pending)。
-        assert_eq!(waiting_fingerprint(false, true, "waiting", false), None);
+        // 错误优先:不发等待。
+        assert_eq!(
+            attention(Some("e"), None, None, "waiting", false),
+            Some(Attention::Error("e"))
+        );
+        // pending 优先:不发等待(让位 pending)。
+        assert_eq!(
+            attention(None, Some("approval"), None, "waiting", false),
+            Some(Attention::Pending("approval"))
+        );
         // 纯 waiting:指纹恒为 "waiting"(不掺时间戳,同一次等待只弹一次;
         // status 离开 waiting 后条目被清,下一回合重新通知)。
         assert_eq!(
-            waiting_fingerprint(false, false, "waiting", false).as_deref(),
+            attention(None, None, None, "waiting", false).map(Attention::fingerprint),
             Some("waiting")
         );
-        // 非 waiting 状态:None。
-        assert_eq!(waiting_fingerprint(false, false, "running", false), None);
-        // 后台子任务/后台 Bash 还在跑：主回合停了也不是「等你」，不发。
-        assert_eq!(waiting_fingerprint(false, false, "waiting", true), None);
+        // 非 waiting 状态:不发。
+        assert_eq!(attention(None, None, None, "running", false), None);
+        // 后台子任务还在跑：主回合停了也不是「等你」，不发。
+        assert_eq!(attention(None, None, None, "waiting", true), None);
     }
 
     #[test]
