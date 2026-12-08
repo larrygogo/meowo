@@ -694,7 +694,9 @@ impl AttachState {
     /// （见 [`AttachState::chat_tokens`]）：同一 id 此刻可能已由对话接手。锁序同
     /// [`PtyBroker::issue_chat_token`]：先 chat_tokens 再 scoped_tokens，签发不会插在两步之间。
     fn revoke_pty_tokens(&self, session_id: i64, temp_ids: &[i64]) {
-        if let (Ok(chat), Ok(mut tokens)) = (self.chat_tokens.lock(), self.scoped_tokens.lock()) {
+        // chat 锁中毒也照样吊销终端自己的 token：持锁时只做集合增删，数据不会半截，宁可清干净。
+        let chat = self.chat_tokens.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(mut tokens) = self.scoped_tokens.lock() {
             tokens.retain(|token, owner| {
                 chat.contains(token) || (*owner != session_id && !temp_ids.contains(owner))
             });
@@ -1823,12 +1825,14 @@ impl PtyBroker {
                 // （fail-closed，与 random_token 同一口径）。
                 let scoped = random_token()?;
                 {
+                    // 对话宿主签的不吊销（见 AttachState::chat_tokens），锁序同 issue_chat_token。
+                    let chat = self.attach.chat_tokens.lock().map_err(|_| LOCK_POISONED)?;
                     let mut tokens = self
                         .attach
                         .scoped_tokens
                         .lock()
                         .map_err(|_| LOCK_POISONED)?;
-                    tokens.retain(|_, owner| *owner != session_id);
+                    tokens.retain(|token, owner| chat.contains(token) || *owner != session_id);
                     tokens.insert(scoped.clone(), session_id);
                 }
                 command.env("MEOWO_PTY_ENDPOINT", endpoint.to_string());
