@@ -1108,6 +1108,39 @@ fn reconcile_transcript_completion(
     Ok(true)
 }
 
+/// 通知循环对一条会话的实时视图——与看板、角标、对话页同一个 [`crate::session_query::live_view`]，
+/// 只是原料取自本轮的快照（进程表、托管 PTY、broker 审批、屏幕）。纯函数，便于单测。
+///
+/// 准入 = `connected`：看板显示在线的会话才扫通知。此前准入只认进程表
+/// （`status == "ended" || pid 不在 agent 快照` 就跳过），不认托管 PTY、也没有事件宽限：
+/// hook 迟迟不认领 pid 的托管会话（codex）、不记 pid 的基础档托管会话、pid 不在 agent 进程
+/// 白名单里的会话，看板上明明在线，四类通知却全静默（P2-15）。
+pub(crate) fn notify_view<'a>(
+    s: &'a meowo_store::LiveSession,
+    alive: &HashSet<i64>,
+    pty_live: &HashSet<i64>,
+    approvals: &HashSet<i64>,
+    screen_states: &std::collections::HashMap<i64, crate::pty::ScreenSight>,
+    now: i64,
+) -> crate::session_query::LiveView<'a> {
+    crate::session_query::live_view(
+        crate::session_query::SessionFacts {
+            provider: &s.provider,
+            status: &s.session.status,
+            pid: s.pid,
+            last_event_at: s.session.last_event_at,
+            pending_review: s.pending_review.as_deref(),
+        },
+        crate::session_query::LiveFacts {
+            alive,
+            pty_live: pty_live.contains(&s.session.id),
+            broker_holds_approval: approvals.contains(&s.session.id),
+            screen: screen_states.get(&s.session.id).copied(),
+        },
+        now,
+    )
+}
+
 /// 周期轮询：收尾进程已死或主回合已正式完成的卡住会话；状态变化时发 board-changed。
 /// 同时对「连接中」会话做去重桌面通知：出错（优先）或进入待交互时各弹一次。
 /// 通知开关（总开关 + 按种类，见 notify_kind_enabled）只门控是否 .show()，去重 map 始终更新，
@@ -1139,8 +1172,9 @@ pub(crate) fn spawn_liveness_watch(
                 // 在此窗口后回落断开，DB 的 status 也应同时收尾，否则会话会长期卡在错误的 tab 里
                 // （见 RESUME_GRACE_MS 文档：kimi 卸载后 resume「终端起来但命令失败」即命中此路径）。
                 // 托管 PTY 的会话作排除集传入：codex 这类 hook 迟迟不认领 pid 的会话正被本 GUI
-                // 托管着（进程必活），只按 `pid IS NULL` 判孤儿会把它误收尾——与
-                // session_connected/process_alive 的「pid 命中 ‖ 托管 PTY 活跃」四处同一口径。
+                // 托管着（进程必活），只按 `pid IS NULL` 判孤儿会把它误收尾。这里只借用「托管 PTY
+                // 活跃即存活」这一半；收尾（end_orphaned_idle / reap_and_alive_ids）有意用比看板更窄
+                // 的口径（只收确证的孤儿），下面的通知准入则与看板同一个 live_view（见 notify_view）。
                 // try_state：本线程可能早于 AppState 注册，拿不到就按空集处理（等同旧行为）。
                 let pty_live = app
                     .try_state::<crate::AppState>()
@@ -1186,7 +1220,7 @@ pub(crate) fn spawn_liveness_watch(
                 // try_state:本线程可能早于 AppState 注册,拿不到就退回不校正(等同旧行为)。
                 let approvals = app
                     .try_state::<crate::AppState>()
-                    .map(|state| state.ptys.approval_session_ids())
+                    .map(|state| state.ptys.pending_approval_session_ids())
                     .unwrap_or_default();
                 // 托管会话的屏幕检测状态（见 pty.rs ScreenProbe）：hook 覆盖不到的阻塞
                 // （bash 权限弹窗等）只能靠它发通知。取不到 AppState 就退回空表 = 不发。
@@ -1217,19 +1251,25 @@ pub(crate) fn spawn_liveness_watch(
                     .live_sessions(Some("all"), None, None, None, 1000)
                     .unwrap_or_default()
                 {
-                    s.pending_review = crate::session_query::pending_review_live(
-                        &s.provider,
-                        s.pending_review.as_deref(),
-                        approvals.contains(&s.session.id),
-                        screen_states
-                            .get(&s.session.id)
-                            .and_then(|sight| sight.confirmed_state())
-                            == Some("working"),
-                    )
-                    .map(str::to_string);
-                    if s.session.status == "ended" || !agent_pids.contains(&s.pid.unwrap_or(0)) {
+                    // 准入与看板同一裁判（见 notify_view）：看板显示在线的会话才扫，托管 PTY
+                    // 活着、pid 尚未认领或不在进程快照里的会话也在内。
+                    let view = notify_view(
+                        &s,
+                        &agent_pids,
+                        &pty_live,
+                        &approvals,
+                        &screen_states,
+                        now_ms(),
+                    );
+                    if !view.connected {
                         continue;
                     }
+                    let crate::session_query::LiveView {
+                        pid_alive,
+                        screen: confirmed_screen,
+                        ..
+                    } = view;
+                    s.pending_review = view.pending_review.map(str::to_string);
                     let sid = s.session.cc_session_id.clone();
                     present.insert(sid.clone(), String::new()); // 标记本轮已扫描；retain 只清理本轮彻底消失的会话
 
@@ -1259,11 +1299,12 @@ pub(crate) fn spawn_liveness_watch(
                         emit_board_changed(&app, "transcript-completed");
                     }
                     // 外部会话不打扰（见 quiet_external）。排在 transcript 收尾校正之后：
-                    // 那是改库里的状态，不是打扰，外部会话同样要。走到这里 pid 已在进程表命中。
+                    // 那是改库里的状态，不是打扰，外部会话同样要。外部判定与看板同一组原料
+                    // （pid 只看进程表，见 is_external_session）。
                     // dev 与安装版共库：dev 看安装版托管的会话会判成外部、不再提醒——安装版
                     // 自己会提醒，这样正好不出双份。
                     let external = crate::session_query::is_external_session(
-                        true,
+                        pid_alive,
                         pty_live.contains(&s.session.id),
                         crate::acp::is_active(s.session.id),
                         launched_ids.contains(&s.session.id),
@@ -1284,8 +1325,9 @@ pub(crate) fn spawn_liveness_watch(
                     let display_title = title
                         .filter(|t| !t.trim().is_empty())
                         .unwrap_or_else(|| s.task_title.clone());
-                    let pid = s.pid.unwrap_or(0); // 连接中必为有效 pid
-                                                  // 该 agent 是否把任务标题写进 WT 标签：决定通知点击是按标题切标签还是窗口级定位。
+                    // 在线不等于 pid 已认领（托管 PTY / 事件宽限）：未认领时传 0，点击走对话窗兜底。
+                    let pid = s.pid.unwrap_or(0);
+                    // 该 agent 是否把任务标题写进 WT 标签：决定通知点击是按标题切标签还是窗口级定位。
                     let title_based = meowo_agent::resolve(Some(&s.provider))
                         .is_some_and(|a| a.sets_terminal_tab_title());
                     // 仅对确实由 reporter 写 token 的 agent 使用 sid8；其它 agent 盲匹配会有误命中风险。
@@ -1444,9 +1486,7 @@ pub(crate) fn spawn_liveness_watch(
                     match screen_blocked_fingerprint(
                         error.is_some(),
                         s.pending_review.is_some(),
-                        screen_states
-                            .get(&s.session.id)
-                            .and_then(|sight| sight.confirmed_state()),
+                        confirmed_screen,
                     ) {
                         Some(fp) => {
                             let prev = notified_blocked.get(&sid).map(|s| s.as_str());
@@ -1670,6 +1710,58 @@ pub(crate) fn take_first_import_notice(dir: &Path) -> Option<u32> {
     }
     let _ = std::fs::write(&noticed, &body);
     Some(count as u32)
+}
+
+#[cfg(test)]
+mod notify_admission_tests {
+    use super::notify_view;
+    use std::collections::{HashMap, HashSet};
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    fn session(status: &str, pid: Option<i64>, last_event_at: i64) -> meowo_store::LiveSession {
+        let store = meowo_store::Store::open_in_memory().unwrap();
+        let project = store.upsert_project_by_root("/p", "p", 1).unwrap();
+        store.start_session(project, "admission", 1).unwrap();
+        let mut s = store.live_sessions(Some("all"), None, None, None, 10).unwrap().remove(0);
+        s.session.status = status.to_string();
+        s.pid = pid;
+        s.session.last_event_at = last_event_at;
+        s
+    }
+
+    fn admitted(s: &meowo_store::LiveSession, alive: &[i64], pty_live: &[i64]) -> bool {
+        let alive: HashSet<i64> = alive.iter().copied().collect();
+        let pty_live: HashSet<i64> = pty_live.iter().copied().collect();
+        notify_view(s, &alive, &pty_live, &HashSet::new(), &HashMap::new(), NOW).connected
+    }
+
+    /// 通知循环准入与看板同一裁判（live_view 的 connected）。原先只认进程表：托管 PTY 活着、
+    /// pid 未认领或不在 agent 快照里的会话看板显示在线，四类通知却全静默（P2-15）。
+    #[test]
+    fn managed_pty_alive_is_admitted_even_without_a_snapshot_pid() {
+        let stale = NOW - crate::session_query::RESUME_GRACE_MS - 1;
+        // pid 未认领（codex 迟迟不认领 / 基础档不记 pid），事件早已过宽限：只有托管 PTY 作证。
+        let unclaimed = session("waiting", None, stale);
+        assert!(admitted(&unclaimed, &[], &[unclaimed.session.id]));
+        // pid 已认领但不在进程快照（不在 agent 进程白名单里）。
+        let off_list = session("running", Some(4242), stale);
+        assert!(admitted(&off_list, &[], &[off_list.session.id]));
+        // 没有托管 PTY 作证就按看板规则：宽限过了即不在线。
+        assert!(!admitted(&unclaimed, &[], &[]));
+        assert!(!admitted(&off_list, &[], &[]));
+        // 进程表命中照旧准入。
+        assert!(admitted(&off_list, &[4242], &[]));
+    }
+
+    #[test]
+    fn ended_session_without_live_evidence_is_not_admitted() {
+        // ended 只让位于实证存活；刚结束的会话天然在事件宽限内，宽限不适用。
+        let ended = session("ended", Some(4242), NOW);
+        assert!(!admitted(&ended, &[], &[]));
+        // 恢复窗口：库里还挂着旧 ended，托管 PTY 已在跑 → 与看板一样算在线。
+        assert!(admitted(&ended, &[], &[ended.session.id]));
+    }
 }
 
 #[cfg(test)]
