@@ -264,6 +264,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 新旧两份备份同时存在时以新后缀为准，两份都原样保留、不再写第三份。
+    #[test]
+    fn both_backups_present_prefers_new_suffix_and_keeps_both() {
+        let dir = std::env::temp_dir().join(format!("meowo-backup-both-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("settings.json");
+        let fresh = dir.join("settings.json.meowo-bak");
+        let legacy = dir.join("settings.json.cckb-bak");
+        std::fs::write(&fresh, "new").unwrap();
+        std::fs::write(&legacy, "old").unwrap();
+        std::fs::write(&cfg, "current").unwrap();
+
+        assert_eq!(existing_backup(&cfg), Some(fresh.clone()));
+        backup_once(&cfg).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "old");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 两种后缀都没有时 existing_backup 返回 None。
     #[test]
     fn no_backup_is_reported_as_none() {
