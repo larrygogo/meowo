@@ -194,6 +194,11 @@ pub(crate) struct BrowserPaneInfo {
     /// 每次接管/交还都换代；排队中的旧调用即使看到已交还也不能续跑。
     #[serde(skip)]
     pub(crate) agent_generation: u64,
+    /// 操作这个页签的 agent 叫什么（"Claude" / "Kimi"，即插件的 usage_name）。agent 第一次
+    /// 用这个页签时查一次；查不到是 None，界面写「Agent」。
+    pub(crate) agent_name: Option<String>,
+    /// agent 眼下在做的那一步（提示条上写「点击「登录」」）。停手时清掉。
+    pub(crate) agent_action: Option<AgentAction>,
     /// 页面缩放比例（1.0 = 100%），「…」菜单里调。
     pub(crate) zoom: f64,
     /// 最近几次下载，旧的在前（见 `download_started`）。
@@ -217,6 +222,9 @@ pub(crate) struct BrowserPaneInfo {
     /// 面板里实际显示的尺寸（不抬下限），设备模拟按它算缩放比例。
     #[serde(skip)]
     shown: (f64, f64),
+    /// 在面板上时的左上角（窗口内逻辑坐标），提示胶囊按它摆在网页底部中间。
+    #[serde(skip)]
+    origin: (f64, f64),
     /// 正在生效或正要生效的模拟尺寸。面板变化时的补发在主线程上现读它（见 `refit_later`），
     /// set_emulation 一开始就改它、失败再改回，补发就不会把旧尺寸写回去。
     #[serde(skip)]
@@ -227,6 +235,14 @@ pub(crate) struct BrowserPaneInfo {
     /// 同一个页签的 Agent 工具调用串行；锁随页签状态释放，不留全局残留。
     #[serde(skip)]
     pub(crate) operation: Arc<Mutex<()>>,
+}
+
+/// agent 的一步操作，给提示条用。`kind` 由前端翻译成人话（navigate / click / type …，见
+/// browser_agent.rs 的 `action_of`），`target` 是网址、元素名或按键，原样显示。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct AgentAction {
+    pub(crate) kind: &'static str,
+    pub(crate) target: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -453,6 +469,7 @@ impl BrowserPanes {
         };
         for id in ids {
             crate::browser_permission::forget(app, id);
+            close_bar(app, id);
             if let Ok(webview) = webview(app, id) {
                 let _ = webview.close();
             }
@@ -463,6 +480,9 @@ impl BrowserPanes {
     pub(crate) fn clear(&self) {
         if let Ok(mut panes) = self.panes.lock() {
             panes.clear();
+        }
+        if let Ok(mut map) = bars().lock() {
+            map.clear();
         }
     }
 }
@@ -532,6 +552,283 @@ pub(crate) fn emit_state(app: &tauri::AppHandle, info: &BrowserPaneInfo) {
         "browser-pane-state",
         info,
     );
+    if app.get_webview(&bar_label(info.id)).is_some() {
+        let _ = app.emit_to(
+            tauri::EventTarget::webview(bar_label(info.id)),
+            "browser-pane-state",
+            info,
+        );
+    }
+    sync_agent_bar(app, info);
+}
+
+// ── 提示胶囊：agent 在操作或用户接管时，浮在网页底部中间（同 ego lite 的任务胶囊）。──
+// 原先是网页上方一整条提示条，占一行、和网页内容离得远。胶囊做成单独的一个小原生视图叠在网页
+// 上面，不画进网页：Windows 上 agent 操作期间整页人工输入被 EnableWindow 锁住，画在网页里的
+// 「接管」点不动；单独的视图有自己的句柄，不跟着锁，网页也伪造不了里面的按钮。
+// 视图加载的是应用自己的前端（main.tsx 按 webview label 渲染 AgentBar），量出胶囊大小后回报，
+// 这里按大小摆位。
+
+pub(crate) fn bar_label(id: u32) -> String {
+    format!("bpbar-{id}")
+}
+
+/// 胶囊视图量到的尺寸（含阴影留白），还没回报时用默认值；`creating` 防止重复建。
+struct Bar {
+    size: (f64, f64),
+    creating: bool,
+    /// 最近一次是显示还是藏起（原生视图本身问不出可见性）。
+    visible: bool,
+    /// 最近一次摆到的位置。状态事件很密（每步操作、标题、加载都发），位置和显隐没变就不再
+    /// 下发：wry 的显示是 ShowWindow(SW_SHOW)，反复下发会和用户刚好点在网页上的那一下抢。
+    applied: Option<(f64, f64, f64, f64)>,
+    /// 视图里的胶囊已经画出来并报过尺寸。之前不显示：前端还在启动时视图是空的，摆出来只会
+    /// 按默认尺寸挡住网页一块、点上去什么也没有。
+    fitted: bool,
+}
+
+fn bars() -> &'static Mutex<HashMap<u32, Bar>> {
+    static BARS: std::sync::OnceLock<Mutex<HashMap<u32, Bar>>> = std::sync::OnceLock::new();
+    BARS.get_or_init(Default::default)
+}
+
+const BAR_DEFAULT: (f64, f64) = (360.0, 72.0);
+/// 胶囊视图下沿离网页下沿的距离（视图自己还留了一圈阴影的位置）。
+const BAR_GAP: f64 = 6.0;
+
+/// 胶囊在窗口里的位置：网页底部居中；比网页还宽时收窄到网页宽度。
+pub(crate) fn bar_rect(
+    origin: (f64, f64),
+    shown: (f64, f64),
+    size: (f64, f64),
+) -> (f64, f64, f64, f64) {
+    let width = size.0.min((shown.0 - 8.0).max(1.0));
+    let height = size.1.min(shown.1.max(1.0));
+    let x = origin.0 + (shown.0 - width) / 2.0;
+    let y = origin.1 + (shown.1 - height - BAR_GAP).max(0.0);
+    (x, y, width, height)
+}
+
+/// 按页签状态摆放 / 藏起 / 建出胶囊。网页在面板上、并且 agent 在操作或用户接管中才显示。
+pub(crate) fn sync_agent_bar(app: &tauri::AppHandle, info: &BrowserPaneInfo) {
+    let id = info.id;
+    let want = info.placement == Placement::OnScreen && (info.agent_active || info.agent_paused);
+    let Some(bar) = app.get_webview(&bar_label(id)) else {
+        if want {
+            create_bar(app, id);
+        }
+        return;
+    };
+    // 在锁里算好要做什么，出锁再下发（下发可能回主线程）。
+    let (move_to, show, hide) = {
+        let Ok(mut map) = bars().lock() else { return };
+        let entry = map.entry(id).or_insert(Bar {
+            size: BAR_DEFAULT,
+            creating: false,
+            visible: false,
+            applied: None,
+            fitted: false,
+        });
+        if !want || !entry.fitted {
+            let hide = entry.visible;
+            entry.visible = false;
+            (None, false, hide)
+        } else {
+            let rect = bar_rect(info.origin, info.shown, entry.size);
+            let move_to = (entry.applied != Some(rect)).then_some(rect);
+            let show = !entry.visible;
+            entry.applied = Some(rect);
+            entry.visible = true;
+            (move_to, show, false)
+        }
+    };
+    if hide {
+        let _ = bar.hide();
+    }
+    if let Some((x, y, width, height)) = move_to {
+        let _ = bar.set_bounds(Rect {
+            position: LogicalPosition::new(x, y).into(),
+            size: LogicalSize::new(width, height).into(),
+        });
+    }
+    if show {
+        show_on_top(&bar);
+    }
+}
+
+/// 显示胶囊并压到网页视图上面（两个都是窗口的子视图）。不用 wry 的 show：它是
+/// ShowWindow(SW_SHOW)，会顺带激活；胶囊正好在用户点网页的那一刻出来时，那一下会丢
+/// （e2e 偶发：接管后第一下人工点击没进网页）。这里用不激活的 SW_SHOWNA。
+#[cfg(windows)]
+fn show_on_top(bar: &tauri::Webview) {
+    let _ = bar.with_webview(|platform| unsafe {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, ShowWindow, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNA,
+        };
+        let controller = platform.controller();
+        let mut hwnd = HWND::default();
+        if controller.ParentWindow(&mut hwnd).is_ok() {
+            let _ = ShowWindow(hwnd, SW_SHOWNA);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+        let _ = controller.SetIsVisible(true);
+    });
+}
+
+#[cfg(not(windows))]
+fn show_on_top(bar: &tauri::Webview) {
+    let _ = bar.show();
+}
+
+/// 第一次要显示时建胶囊视图。add_child 要回主线程等结果，放到后台任务里做；建好后按当时的状态
+/// 重新摆一次。
+fn create_bar(app: &tauri::AppHandle, id: u32) {
+    {
+        let Ok(mut map) = bars().lock() else { return };
+        let bar = map.entry(id).or_insert(Bar {
+            size: BAR_DEFAULT,
+            creating: false,
+            visible: false,
+            applied: None,
+            fitted: false,
+        });
+        if bar.creating {
+            return;
+        }
+        bar.creating = true;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let created = app.get_window("chat").map(|window| {
+            let builder = WebviewBuilder::new(bar_label(id), WebviewUrl::App("index.html".into()))
+                .transparent(true)
+                .background_color(tauri::webview::Color(0, 0, 0, 0))
+                .focused(false);
+            window.add_child(
+                builder,
+                LogicalPosition::new(-(BAR_DEFAULT.0 + 64.0), 0.0),
+                LogicalSize::new(BAR_DEFAULT.0, BAR_DEFAULT.1),
+            )
+        });
+        if let Ok(mut map) = bars().lock() {
+            if let Some(bar) = map.get_mut(&id) {
+                bar.creating = false;
+            }
+        }
+        match created {
+            Some(Ok(_)) => {
+                let info = app
+                    .state::<BrowserPanes>()
+                    .panes
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(&id).cloned());
+                match info {
+                    Some(info) => sync_agent_bar(&app, &info),
+                    // 建的过程中页签已经关了。
+                    None => close_bar(&app, id),
+                }
+            }
+            Some(Err(error)) => eprintln!("[browser] 页签 {id} 提示胶囊建不出来：{error}"),
+            None => {}
+        }
+    });
+}
+
+fn close_bar(app: &tauri::AppHandle, id: u32) {
+    if let Ok(mut map) = bars().lock() {
+        map.remove(&id);
+    }
+    if let Some(bar) = app.get_webview(&bar_label(id)) {
+        let _ = bar.close();
+    }
+}
+
+/// e2e：胶囊此刻摆在哪（相对网页左上角的逻辑坐标）、是否显示。
+#[cfg(feature = "e2e")]
+#[tauri::command]
+pub(crate) fn browser_pane_e2e_agent_bar(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, BrowserPanes>,
+    id: u32,
+) -> Result<serde_json::Value, String> {
+    let info = state
+        .panes
+        .lock()
+        .map_err(|e| e.to_string())?
+        .get(&id)
+        .cloned()
+        .ok_or("browser_pane/not_found")?;
+    let (size, visible) = bars()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).map(|bar| (bar.size, bar.visible)))
+        .unwrap_or((BAR_DEFAULT, false));
+    let (x, y, width, height) = bar_rect(info.origin, info.shown, size);
+    Ok(serde_json::json!({
+        "exists": app.get_webview(&bar_label(id)).is_some(),
+        "visible": visible,
+        "x": x - info.origin.0,
+        "y": y - info.origin.1,
+        "width": width,
+        "height": height,
+    }))
+}
+
+/// 胶囊视图启动时取一次状态（之后靠 browser-pane-state 事件）。
+#[tauri::command]
+pub(crate) fn browser_pane_agent_bar_state(
+    state: tauri::State<'_, BrowserPanes>,
+    id: u32,
+) -> Result<BrowserPaneInfo, String> {
+    let map = state.panes.lock().map_err(|e| e.to_string())?;
+    map.get(&id)
+        .cloned()
+        .ok_or_else(|| "browser_pane/not_found".into())
+}
+
+/// 胶囊视图量到自己的尺寸（逻辑像素，含阴影留白），按它重新摆位。
+#[tauri::command]
+pub(crate) fn browser_pane_agent_bar_fit(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, BrowserPanes>,
+    id: u32,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    if !(width.is_finite() && height.is_finite() && width >= 1.0 && height >= 1.0) {
+        return Err("browser_pane/bad_size".into());
+    }
+    let size = (width.min(800.0), height.min(200.0));
+    if let Ok(mut map) = bars().lock() {
+        let bar = map.entry(id).or_insert(Bar {
+            size,
+            creating: false,
+            visible: false,
+            applied: None,
+            fitted: false,
+        });
+        bar.size = size;
+        bar.fitted = true;
+    }
+    let info = state
+        .panes
+        .lock()
+        .map_err(|e| e.to_string())?
+        .get(&id)
+        .cloned()
+        .ok_or("browser_pane/not_found")?;
+    sync_agent_bar(&app, &info);
+    Ok(())
 }
 
 pub(crate) fn update(
@@ -624,6 +921,8 @@ pub(crate) fn open_pane(
         agent_active: false,
         agent_paused: false,
         agent_generation: 0,
+        agent_name: None,
+        agent_action: None,
         zoom: 1.0,
         downloads: Vec::new(),
         permission: None,
@@ -632,6 +931,7 @@ pub(crate) fn open_pane(
         placement: Placement::Hidden,
         viewport: DEFAULT_VIEWPORT,
         shown: DEFAULT_VIEWPORT,
+        origin: (0.0, 0.0),
         emulation_target: None,
         keep_rendering: false,
         operation: Arc::new(Mutex::new(())),
@@ -831,7 +1131,9 @@ pub(crate) async fn browser_pane_set_bounds(
         let was = info.placement;
         conceal(&webview, info)?;
         let parked = was != Placement::Parked && info.placement == Placement::Parked;
+        let snapshot = info.clone();
         drop(map);
+        sync_agent_bar(&app, &snapshot);
         if parked {
             refit_later(&app, &webview, id);
         }
@@ -849,8 +1151,11 @@ pub(crate) async fn browser_pane_set_bounds(
     // 面板拖宽拖窄：模拟尺寸不变，按新面板重算缩放，整页仍在面板里看得到。
     let resized = info.shown != (width, height) || info.placement != Placement::OnScreen;
     info.shown = (width, height);
+    info.origin = (x, y);
     info.placement = Placement::OnScreen;
+    let snapshot = info.clone();
     drop(map);
+    sync_agent_bar(&app, &snapshot);
     if resized {
         refit_later(&app, &webview, id);
     }
@@ -858,6 +1163,24 @@ pub(crate) async fn browser_pane_set_bounds(
 }
 
 /// 页签此刻给页面的实际视口：在面板上就是面板尺寸，收起时是 parked 尺寸。
+/// DevTools 协议的输入坐标不认设备模拟的缩放：模拟把页面缩进面板（fit_scale）后，坐标要按缩放后
+/// 的位置给。Agent 的真实点击用它把元素坐标换过去（e2e 实测：桌面模拟缩到 0.7 时不乘就点空）。
+/// 页面缩放（zoom）协议自己会换算，乘了反而点偏（e2e 实测 125% 时点空）。
+pub(crate) fn input_scale(state: &BrowserPanes, id: u32) -> f64 {
+    state
+        .panes
+        .lock()
+        .ok()
+        .and_then(|map| {
+            map.get(&id).map(|info| {
+                info.emulation_target.as_ref().map_or(1.0, |m| {
+                    crate::browser_emulation::fit_scale(m, view_size(info))
+                })
+            })
+        })
+        .unwrap_or(1.0)
+}
+
 fn view_size(info: &BrowserPaneInfo) -> (f64, f64) {
     if info.placement == Placement::OnScreen {
         info.shown
@@ -1023,6 +1346,7 @@ pub(crate) fn browser_pane_set_agent_paused(
         info.agent_paused = paused;
         if paused {
             info.agent_active = false;
+            info.agent_action = None;
         }
     });
     let input_locked = state
@@ -1035,6 +1359,12 @@ pub(crate) fn browser_pane_set_agent_paused(
         })
         .unwrap_or(false);
     set_agent_input_locked(&app, id, input_locked);
+    // 接管后页面里「agent 在操作」的光晕和鼠标马上熄掉，不等 agent 那边的空闲收尾。
+    if paused {
+        if let Ok(webview) = webview(&app, id) {
+            let _ = webview.eval("window.__meowoAgent && window.__meowoAgent.hideCursor()");
+        }
+    }
 }
 
 #[tauri::command]
@@ -1047,6 +1377,7 @@ pub(crate) async fn browser_pane_close(
         panes.remove(&id);
     }
     crate::browser_permission::forget(&app, id);
+    close_bar(&app, id);
     if let Ok(webview) = webview(&app, id) {
         webview.close().map_err(|e| e.to_string())?;
     }
@@ -1250,6 +1581,20 @@ mod tests {
             Some("https://www.bing.com/search?q=tauri+%E5%AD%90+webview")
         );
         assert_eq!(normalize_input("   "), None);
+    }
+
+    #[test]
+    fn agent_bar_sits_bottom_center_and_never_overflows_the_page() {
+        // 网页 900×600 摆在 (40, 80)：胶囊 300×66 水平居中，下沿离网页下沿 BAR_GAP。
+        let (x, y, w, h) = bar_rect((40.0, 80.0), (900.0, 600.0), (300.0, 66.0));
+        assert_eq!((x, w, h), (340.0, 300.0, 66.0));
+        assert_eq!(y + h, 80.0 + 600.0 - BAR_GAP);
+        // 网页比胶囊还窄：收窄到网页宽度内（左右各留 4px），仍居中。
+        let (x, _, w, _) = bar_rect((0.0, 0.0), (200.0, 600.0), (300.0, 66.0));
+        assert_eq!((x, w), (4.0, 192.0));
+        // 网页比胶囊还矮：贴着网页顶，不跑到网页上面去。
+        let (_, y, _, h) = bar_rect((0.0, 100.0), (900.0, 40.0), (300.0, 66.0));
+        assert_eq!((y, h), (100.0, 40.0));
     }
 
     #[test]

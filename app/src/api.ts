@@ -800,6 +800,10 @@ export type BrowserPaneInfo = {
   agentActive: boolean;
   /** 用户点了「接管」，agent 的操作会被拒绝。 */
   agentPaused: boolean;
+  /** 操作这个页签的 agent 叫什么（"Claude" / "Kimi"），没查到是 null。 */
+  agentName?: string | null;
+  /** agent 眼下这一步；kind 见 i18n 的 browserAgentSteps，target 是网址、元素名或按键。停手时为 null。 */
+  agentAction?: { kind: string; target: string | null } | null;
   /** 页面缩放比例（1 = 100%）。 */
   zoom: number;
   /** 最近几次下载，旧的在前；面板只显示最后一条。 */
@@ -851,6 +855,14 @@ export function browserPaneAction(id: number, action: "back" | "forward" | "relo
 /** 「接管」/「交还」：接管后 agent 的浏览器操作一律拒绝。 */
 export function setBrowserPaneAgentPaused(id: number, paused: boolean): Promise<void> {
   return invoke("browser_pane_set_agent_paused", { id, paused });
+}
+/** 浮在网页上的提示胶囊（views/chat/AgentBar.tsx）启动时取一次页签状态。 */
+export function agentBarState(id: number): Promise<BrowserPaneInfo> {
+  return invoke("browser_pane_agent_bar_state", { id });
+}
+/** 提示胶囊量到自己的大小（含阴影留白），后端按它摆在网页底部中间。 */
+export function fitAgentBar(id: number, width: number, height: number): Promise<void> {
+  return invoke("browser_pane_agent_bar_fit", { id, width, height });
 }
 export function closeBrowserPane(id: number): Promise<void> {
   return invoke("browser_pane_close", { id });
