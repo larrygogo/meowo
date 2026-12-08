@@ -20,13 +20,14 @@ pub mod workspace;
 
 use std::path::PathBuf;
 
-/// 与宿主 `db_path()` 同一套规则：`MEOWO_DB` 优先；本 crate 单测落临时库，绝不碰真实库
-/// （cfg(test) 只在本 crate 测试编译生效，所以每个调用方 crate 各留一份，见 meowo_store::host）。
+/// 与宿主 `db_path()` 同一套规则：`MEOWO_DB` 优先；单测落临时库（与宿主同一路径），绝不碰真实库。
+/// 宿主跑单测时本 crate 不是 test 编译，靠宿主 dev-dependencies 打开的 `test-support` 特性兜住：
+/// 否则 forge.json / github.json / workspaces 会落到用户真实的 ~/.meowo（12-06 测试迁移真实库的同类事故）。
 pub(crate) fn db_path() -> PathBuf {
     if let Ok(p) = std::env::var("MEOWO_DB") {
         return PathBuf::from(p);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         return std::env::temp_dir()
             .join(format!("meowo-unit-{}", std::process::id()))

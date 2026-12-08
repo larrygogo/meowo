@@ -17,28 +17,30 @@ pub use meowo_protocol::workspace::Manifest;
 
 const NAME_MAX_CHARS: usize = 60;
 
-// TEST_ROOT 不再是 cfg(test)：宿主（另一个 crate）的单测也经 set_test_root 用沙箱根，
-// 本 crate 在那时不是 test 编译，门槛必须去掉。生产默认 None，行为不变。
+// 宿主（另一个 crate）的单测也经 set_test_root 用沙箱根，那时本 crate 不是 test 编译，
+// 所以门槛是 test-support 特性（宿主只在 dev-dependencies 打开），发行版里没有这个覆盖口。
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static TEST_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 /// 测试里把本线程的工作区根指到沙箱（不改进程环境变量，并行测试互不干扰）。
-#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn set_test_root(root: Option<PathBuf>) {
     TEST_ROOT.with(|r| *r.borrow_mut() = root);
 }
 
 /// 所有中枢目录的父目录，与数据库同级（`MEOWO_DB` 指到别处时跟着走）。
 pub fn root() -> PathBuf {
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(r) = TEST_ROOT.with(|r| r.borrow().clone()) {
         return r;
     }
     crate::db_path().with_file_name(meowo_protocol::workspace::ROOT_DIR)
 }
 
-#[doc(hidden)]
-pub fn read_manifest(hub: &Path) -> Option<Manifest> {
+#[cfg(test)]
+pub(crate) fn read_manifest(hub: &Path) -> Option<Manifest> {
     meowo_protocol::workspace::read_manifest(&root(), hub)
 }
 

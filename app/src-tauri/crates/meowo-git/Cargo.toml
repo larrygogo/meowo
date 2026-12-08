@@ -41,6 +41,13 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Gdi",
 ] }
 
+[features]
+# 测试沙箱：数据文件落临时目录、开放 workspace::set_test_root 与真机演练账号（forge::live）。
+# cfg(test) 只在本 crate 自己跑测试时生效，宿主跑单测时本 crate 按普通依赖编译，测试专用代码
+# 进不来、db_path 也会落回 ~/.meowo。宿主在 [dev-dependencies] 里开它：resolver 2 下
+# dev-dependencies 的特性不并进 cargo build，发行版不含这些代码。
+test-support = []
+
 [dev-dependencies]
 tempfile = "3"
 

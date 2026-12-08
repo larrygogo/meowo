@@ -40,8 +40,9 @@ pub use badge::sidebar_git_badges_for;
 
 #[cfg(test)]
 mod tests;
-// 真机演练的令牌/账号（tests 与宿主 forge_drill 共用）。
-#[doc(hidden)]
+// 真机演练的令牌/账号（tests 与宿主 forge_drill 共用）。live_token 没令牌时直接 panic，
+// 只能进测试构建：宿主经 dev-dependencies 的 test-support 特性拿到，发行版不含。
+#[cfg(any(test, feature = "test-support"))]
 pub mod live;
 
 /// push 的超时：大仓库首推、慢网络留足余量，又不至于让按钮无限转。
