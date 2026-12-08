@@ -16,6 +16,7 @@ cd app/src-tauri && cargo test --workspace   # 或按 crate：cargo test -p meow
 - worktree 里编 Rust 用它自己的 `target`，不要 `CARGO_TARGET_DIR` 指向主检出或别的检出：cargo 给 workspace 内部 crate 的产物名和指纹只看相对路径、只比修改时间，多个检出共用一个 target 会互相覆盖，另一边就拿到旧版本产物（典型症状：源码里有的函数报 `cannot find function`）。新 worktree 缺 `app/dist`、`app/dist-mobile`、`app/src-tauri/binaries` 时从主检出拷过去。
 - 前端契约：`app/src/generated/contracts/` 由 ts-rs 在 `cargo test` 时生成，改了后端 DTO 要跑测试再提交生成物；CI 校验无 diff。
 - CLI 漂移检查：`node app/scripts/cli-drift.mjs`（CLI 升级后跑，扫本机已装 CLI 的程序文件，报 Meowo 依赖的文案找到/缺失与规则位置；清单由 `cargo test -p meowo-agent --lib` 从插件规则生成，正则规则的样例在各插件 `cli_text_deps`）。运行时拼接的文案用 `CliTextDep::near` 声明「各段都在且相距 ≤N 字节」，别标不搜、也别只搜一段泛词；transcript/wire/rollout 的事件名、字段用 `CliTextDep::record`（测试要求插件源码里确实在用）；`--version` 首行格式用 `CliTextDep::version_line`（脚本比对真实首行，不在程序文件里搜：链接布局会让间距乱跳）。
+- 界面样式：改界面前先读根目录 `DESIGN.md`（Meowo 的配色、字号、圆角、动效取值和项目自己的禁用项）。
 - 界面文案：写任何用户看得到的文字前先读 `docs/copy-style.md`（说什么、怎么说、多长、术语表）。
 - i18n：`zh.ts` 是基准，`Dict = typeof zh` 编译期对齐——加键 zh/en 必须同步，有 key 集奇偶测试。
 
