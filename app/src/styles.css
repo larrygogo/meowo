@@ -4173,7 +4173,8 @@ select.ns-input {
 .nsp-input { width: 100%; min-height: 72px; max-height: 240px; padding: var(--sp-3) calc(var(--nsp-inset) - var(--sp-8) - 1px); resize: none; border: 0; outline: none; color: var(--cc-text); background: transparent; font-family: inherit; font-size: var(--text-base); line-height: var(--leading-body); field-sizing: content; }
 .nsp-input::placeholder { color: var(--cc-text-faint); }
 .nsp-bar { display: flex; align-items: center; gap: var(--sp-8); }
-.nsp-chips { flex: 1; min-width: 0; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--sp-4); overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: none; }
+/* 滚动容器会裁掉胶囊向外画的 2px 焦点环：四周各留 3px 再用负外边距抵掉，布局不变（同手机版 .nsp-phone .nsp-chips）。 */
+.nsp-chips { flex: 1; min-width: 0; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--sp-4); overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: none; padding: 3px; margin: -3px; }
 .nsp-chips::-webkit-scrollbar { display: none; }
 /* 一行放不下时先压缩模型名并省略；极端窄宽下保留可点的模型钮并横滑，不折行也不压住发送钮。 */
 .nsp-chips > .chat-model-select { min-width: 64px; }
