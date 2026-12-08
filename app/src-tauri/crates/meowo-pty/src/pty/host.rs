@@ -79,9 +79,9 @@ pub trait PtyHost: Send + Sync {
     fn notify_unexpected_exit(&self, app: &tauri::AppHandle, session_id: i64, code: u32);
     /// 看板需要刷新。
     fn board_changed(&self, app: &tauri::AppHandle, reason: &'static str);
-    /// 会话换号：排队中的提示词跟过去。pty 的调用点带 cfg(not(test))（单测不碰真实提示词队列），
+    /// 会话换号：排队中的提示词跟过去。pty 的调用点带 cfg(not(any(test, feature = "test-support")))（单测不碰真实提示词队列），
     /// 测试构建里没人调用。
-    #[cfg_attr(test, allow(dead_code))]
+    #[cfg_attr(any(test, feature = "test-support"), allow(dead_code))]
     fn move_prompt_queue(&self, db: &Path, from: i64, to: i64);
     /// 会话换号：面板终端 / 浏览器的归属跟过去。
     fn reassign_panels(&self, from: i64, to: i64);

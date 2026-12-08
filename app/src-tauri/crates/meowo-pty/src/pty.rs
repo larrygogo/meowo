@@ -3,7 +3,7 @@
 use base64::Engine;
 use meowo_protocol::broker::{read_handshake, BrokerRequest, CURRENT_PROTOCOL_VERSION};
 pub use meowo_protocol::broker::{ApprovalDecision, ApprovalRequest};
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 use meowo_protocol::broker::{BrokerDiscovery, APPROVAL_BROKER_FILE};
 pub use meowo_protocol::ipc::ManagedTerminalSnapshotDto as PtySnapshot;
 use meowo_protocol::ipc::{
@@ -1280,17 +1280,17 @@ fn finalize_exit(
 /// pid，无名校验会把「旧会话已死、pid 被无关进程接走」误判成活着而错杀真换代。
 /// 认领的会话 id 在本库里查不到（打不开库按「查得到」算，不拦）。单测不碰用户的真库：
 /// 用 MISSING_FOR_TEST 指定哪些 id 算查不到。
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn session_missing(session_id: i64) -> bool {
     crate::open_store(&crate::db_path())
         .map(|store| store.session_header(session_id).is_err())
         .unwrap_or(false)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static MISSING_FOR_TEST: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn session_missing(session_id: i64) -> bool {
     MISSING_FOR_TEST
         .lock()
@@ -2341,7 +2341,7 @@ impl PtyBroker {
         // 由文件权限（unix 0600）与 pid 判活收敛。
         // `pid` 是这份登记的有效性凭据：正常退出时 `shutdown` 会删文件，但崩溃时删不掉，
         // 而端口可能已被无关进程回收——reporter 必须靠 pid 判活来识别陈旧文件（见 attach.rs）。
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         if let Some(dir) = crate::db_path().parent() {
             let discovery = BrokerDiscovery {
                 endpoint: endpoint.to_string(),
@@ -2400,7 +2400,7 @@ impl PtyBroker {
         // Release：纯 store 不能用 AcqRel（那是给读改写的）。这里要的正是「置位对随后
         // 拿到同一把锁的线程可见」，Release 与登记路径的 Acquire 读配对即可。
         self.shutting_down.store(true, Ordering::Release);
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         if let Some(dir) = crate::db_path().parent() {
             let _ = std::fs::remove_file(dir.join(APPROVAL_BROKER_FILE));
         }
@@ -2969,7 +2969,7 @@ impl PtyBroker {
             bindings.insert(from_id, to_id);
         }
         drop(sessions);
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         host().move_prompt_queue(&crate::db_path(), from_id, to_id);
         Ok(Some(managed))
     }

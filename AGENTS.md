@@ -9,7 +9,7 @@ cd app && bunx tsc --noEmit          # 类型
 cd app && bun run test               # vitest 全量（改动大时）；单文件 bunx vitest run <file>
 cd app/src-tauri && cargo check
 cd app/src-tauri && cargo clippy --workspace --all-targets   # 必须零警告（CI -D warnings）
-cd app/src-tauri && cargo test       # 或按 crate：cargo test -p meowo-store 等
+cd app/src-tauri && cargo test --workspace   # 或按 crate：cargo test -p meowo-store 等
 ```
 
 - E2E：`cd app && node e2e/run.mjs`——Node 22 或更新（CI 钉 26）。debug 构建共用 `~/.meowo`，本机有会话在跑时别跑，CI 上手动触发 CI workflow 即可跑 e2e。会构建 E2E 专用二进制（`--features e2e`），WDIO 权限文件临时拷入跑完即删。
