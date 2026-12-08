@@ -332,6 +332,11 @@ describeNative("面板浏览器：Agent 控制与人工接管", () => {
     expect(Math.abs(shown.x + shown.width / 2 - 450)).toBeLessThan(1.5);
     expect(600 - (shown.y + shown.height)).toBeLessThan(10);
     expect(shown.width).toBeLessThan(600);
+    // 胶囊定宽：这一步的字变长（打开一个很长的网址）时宽度不变，「我来接管」不跟着跳。
+    await invoke("browser_agent_e2e", { sessionId: 1, tool: "browser_navigate", args: { url: `${origin}?${"long-query-".repeat(12)}` } });
+    await browser.pause(400);
+    const afterLong = await bar();
+    expect([afterLong.x, afterLong.width, afterLong.height]).toEqual([shown.x, shown.width, shown.height]);
 
     // 网页此刻锁着人工输入（EnableWindow），点胶囊上的按钮照样生效。
     const takeTrace = await nativeClick(buttonOf(shown));

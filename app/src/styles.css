@@ -5531,13 +5531,16 @@ button.chat-choice-pick:hover .chat-choice-text { background: var(--fill-hover);
    接管后：手形 +「你在操作 / 谁已暂停多久」+ 白色实心「交还 <名字>」，此刻唯一要按的就是它。 */
 html.agent-bar-host, html.agent-bar-host body, html.agent-bar-host #root { background: transparent !important; overflow: hidden; }
 .agent-bar-stage { position: fixed; inset: 0; display: grid; place-items: center; }
-.agent-bar { box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: max-content; max-width: 520px; padding: 6px 6px 6px 12px; border-radius: 14px; color: #fff; background: rgba(28, 29, 32, 0.94); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28), inset 0 0 0 1px rgba(255, 255, 255, 0.09); font-size: 13px; line-height: 1.3; white-space: nowrap; user-select: none; cursor: default; }
+/* 胶囊定宽、两行字始终都在：宽度跟着文字走时，操作一频繁（「点击「登录」」→「在「搜索」里输入」）胶囊就一会儿宽
+   一会儿窄，「我来接管」跟着左右跳，用户点不中（2026-12-08 用户反馈）。文字放不下就省略，按钮钉在右端不动。
+   面板比胶囊还窄时贴着视图宽度缩。宽度和 AgentBar.tsx 的 AGENT_BAR_WIDTH 一致。 */
+.agent-bar { box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: min(340px, calc(100vw - 24px)); padding: 6px 6px 6px 12px; border-radius: 14px; color: #fff; background: rgba(28, 29, 32, 0.94); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28), inset 0 0 0 1px rgba(255, 255, 255, 0.09); font-size: 13px; line-height: 1.3; white-space: nowrap; user-select: none; cursor: default; }
 .agent-bar-icon { flex: none; display: grid; place-items: center; width: 18px; height: 18px; color: #fff; }
 .agent-bar-spin { width: 13px; height: 13px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.22); border-top-color: #34d399; animation: agent-bar-spin 0.9s linear infinite; }
 @keyframes agent-bar-spin { to { transform: rotate(360deg); } }
 .agent-bar-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .agent-bar-text strong { overflow: hidden; text-overflow: ellipsis; font-weight: var(--fw-semibold); }
-.agent-bar-text span { overflow: hidden; text-overflow: ellipsis; color: rgba(255, 255, 255, 0.62); font-size: 12px; font-variant-numeric: tabular-nums; }
+.agent-bar-text span { min-height: 1.3em; overflow: hidden; text-overflow: ellipsis; color: rgba(255, 255, 255, 0.62); font-size: 12px; font-variant-numeric: tabular-nums; }
 .agent-bar button { flex: none; margin-left: 6px; height: 30px; padding: 0 12px; border: 0; border-radius: 9px; color: #fff; background: rgba(255, 255, 255, 0.12); font: inherit; font-weight: var(--fw-semibold); cursor: pointer; }
 .agent-bar button:hover { background: rgba(255, 255, 255, 0.2); }
 .agent-bar button.is-resume { color: #111; background: #fff; }

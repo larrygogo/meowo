@@ -8,6 +8,9 @@ import { useTauriEvent } from "../../hooks/useTauriEvent";
 
 /** 胶囊四周给阴影留的透明边（逻辑像素）。视图按「胶囊 + 两边留白」的大小摆。 */
 export const AGENT_BAR_PAD = 12;
+/** 胶囊定宽（同 styles.css 的 .agent-bar）。报给后端的宽度用这个定值而不是量出来的：视图被窄面板
+ *  收窄后量到的是收窄后的宽度，面板再拉宽时胶囊就回不去了。 */
+export const AGENT_BAR_WIDTH = 340;
 
 /// 接管了多久（m:ss），每秒走一次；没在接管时不起定时器。
 export function usePausedFor(paused: boolean): string {
@@ -53,7 +56,8 @@ export function AgentBarView({ info, pausedFor, onToggle }: {
       </span>
       <span className="agent-bar-text">
         <strong>{paused ? t.chat.browserAgentPaused : info.agentName ? t.chat.browserAgentActiveNamed(info.agentName) : t.chat.browserAgentActive}</strong>
-        {detail && <span>{detail}</span>}
+        {/* 第二行没字也占着，胶囊高度不随操作变。 */}
+        <span>{detail}</span>
       </span>
       <button type="button" className={paused ? "is-resume" : undefined} onClick={onToggle}>
         {paused ? t.chat.browserAgentResume(name) : t.chat.browserAgentTakeOver}
@@ -76,13 +80,13 @@ export function AgentBarRoot({ id }: { id: number }) {
     if (payload.id === id) setInfo(payload);
   });
 
-  // 胶囊宽度随文字变（「点击「登录」」和长元素名差很多），量到就报，后端按它居中摆。
+  // 宽度是定值，高度量出来（跟着界面字号走），报给后端按它居中摆。
   useLayoutEffect(() => {
     const el = hostRef.current?.firstElementChild as HTMLElement | null;
     if (!el) return;
     let last = "";
     const report = () => {
-      const width = Math.ceil(el.offsetWidth) + AGENT_BAR_PAD * 2;
+      const width = AGENT_BAR_WIDTH + AGENT_BAR_PAD * 2;
       const height = Math.ceil(el.offsetHeight) + AGENT_BAR_PAD * 2;
       const key = `${width}x${height}`;
       if (key === last) return;

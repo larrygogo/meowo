@@ -22,6 +22,11 @@ describe("浮在网页上的 Agent 提示胶囊", () => {
     expect(onToggle).toHaveBeenCalledTimes(1);
   });
 
+  it("第二行没字时也占着位置，胶囊高度不随操作跳", () => {
+    render(<AgentBarView info={pane({ agentName: "Claude", agentAction: { kind: "click", target: "登录" } })} pausedFor="0:00" onToggle={() => {}} />);
+    expect(document.querySelectorAll(".agent-bar-text > span")).toHaveLength(1);
+  });
+
   it("控制中还没有具体一步时，Windows 上说明人工输入暂不生效", () => {
     render(<AgentBarView info={pane()} pausedFor="0:00" onToggle={() => {}} />);
     expect(screen.getByRole("status").textContent).toContain("Agent 正在控制此页面你的点击和输入暂不生效");
