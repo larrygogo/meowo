@@ -49,6 +49,10 @@ jobs:
       - name: 棘轮门禁（文件行数、模糊文件名）
         # 存量记在 scripts/ratchets/*-baseline.txt，基线只许缩短；报错信息里写了怎么改。
         run: node --test scripts/ratchets/run.test.mjs && node scripts/ratchets/run.mjs
+      - name: 行为 eval 评分器
+        # eval 本身要真实 CLI 和额度，手动跑（node scripts/eval/run.mjs）；这里只跑评分器的正反例，
+        # 并核对 eval 取的 Meowo 文案（拒绝文本、起标题指令、资料围栏）在源码里还找得到。
+        run: node --test scripts/eval/grade.test.mjs
       - name: 前端单测
         working-directory: app
         run: bunx vitest run

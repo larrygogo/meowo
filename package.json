@@ -10,6 +10,7 @@
     "typecheck": "cd app && bun tsc --noEmit",
     "test:rust": "cd app/src-tauri && cargo test --workspace",
     "clippy": "cd app/src-tauri && cargo clippy --workspace --all-targets -- -D warnings",
-    "check:ratchets": "node --test scripts/ratchets/run.test.mjs && node scripts/ratchets/run.mjs"
+    "check:ratchets": "node --test scripts/ratchets/run.test.mjs && node scripts/ratchets/run.mjs",
+    "eval:behavior": "node scripts/eval/run.mjs"
   }
 }
