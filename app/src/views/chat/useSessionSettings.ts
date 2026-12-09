@@ -13,7 +13,6 @@
  *   （transcript 与底栏读到的），后端按它拼参数，不按存档回放（做空 H1）。
  */
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { listen } from "@tauri-apps/api/event";
 import {
   applySessionSettings,
   cancelQueuedSessionSettings,
@@ -29,6 +28,7 @@ import {
   type SessionTuiState,
   type SettingsOutcome,
 } from "../../api";
+import { useTauriEvent } from "../../hooks/useTauriEvent";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { logChatEvent } from "./chatDiag";
@@ -428,30 +428,24 @@ export function useSessionSettings(deps: SessionSettingsDeps) {
   }, [deps.sessionId]);
 
   // 宿主在回合结束时自己执行了排队的切换（不论对话页在看哪个会话）：清掉提示，结果按种类说一句。
-  useEffect(() => {
-    let un: (() => void) | undefined;
-    let cancelled = false;
-    listen<{ sessionId: number; kind: string; reason: string | null }>("session-settings-applied", ({ payload }) => {
-      if (payload.sessionId !== depsRef.current.sessionId) return;
-      // 宿主改了等待条件（如回合结束时发现 Lead 在等关卡答复），重读显示。
-      if (payload.kind === "queued") { void refreshQueuedRef.current(payload.sessionId); return; }
-      setQueued(null);
-      // 排太久（30 分钟）出队：说一声，不让选择悄悄消失（做空 N5）。会话没了的不用说。
-      if (payload.kind === "expired") {
-        logChatEvent(payload.sessionId, { kind: "switch_failed", reason: "queue_expired" });
-        depsRef.current.setSendError(t.chat.settingsQueueExpired);
-      }
-      else if (payload.kind === "next_open") setNextOpen(payload.sessionId);
-      else if (payload.kind === "needs_new_session") depsRef.current.setSendError(t.chat.settingsNeedsNewSession);
-      else if ((payload.kind === "failed" || payload.kind === "not_now") && payload.reason) depsRef.current.setSendError(formatBackendError(payload.reason, t.locale));
-      else if (payload.kind === "applied" || payload.kind === "restarted") {
-        if (payload.reason === "settings/sandbox_reopen") setInfo({ sessionId: payload.sessionId, text: t.chat.settingsSandboxReopen(pendingLabelRef.current ?? "") });
-        void syncLiveRef.current();
-      }
-    }).then((fn) => { if (cancelled) fn(); else un = fn; }).catch(() => {});
-    return () => { cancelled = true; un?.(); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- 只订阅一次，回调读 ref
-  }, []);
+  useTauriEvent<{ sessionId: number; kind: string; reason: string | null }>("session-settings-applied", ({ payload }) => {
+    if (payload.sessionId !== depsRef.current.sessionId) return;
+    // 宿主改了等待条件（如回合结束时发现 Lead 在等关卡答复），重读显示。
+    if (payload.kind === "queued") { void refreshQueuedRef.current(payload.sessionId); return; }
+    setQueued(null);
+    // 排太久（30 分钟）出队：说一声，不让选择悄悄消失（做空 N5）。会话没了的不用说。
+    if (payload.kind === "expired") {
+      logChatEvent(payload.sessionId, { kind: "switch_failed", reason: "queue_expired" });
+      depsRef.current.setSendError(t.chat.settingsQueueExpired);
+    }
+    else if (payload.kind === "next_open") setNextOpen(payload.sessionId);
+    else if (payload.kind === "needs_new_session") depsRef.current.setSendError(t.chat.settingsNeedsNewSession);
+    else if ((payload.kind === "failed" || payload.kind === "not_now") && payload.reason) depsRef.current.setSendError(formatBackendError(payload.reason, t.locale));
+    else if (payload.kind === "applied" || payload.kind === "restarted") {
+      if (payload.reason === "settings/sandbox_reopen") setInfo({ sessionId: payload.sessionId, text: t.chat.settingsSandboxReopen(pendingLabelRef.current ?? "") });
+      void syncLiveRef.current();
+    }
+  });
 
   // 回到空闲（tone 离开 running / pending）、上一次切换落地后，执行排着的切换。
   useEffect(() => {

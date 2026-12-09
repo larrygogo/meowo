@@ -54,4 +54,34 @@ describe("useTauriEvent", () => {
 
     expect(dispose).toHaveBeenCalledOnce();
   });
+
+  it("enabled 为 false 时不订阅，翻成 true 才订、翻回 false 注销", async () => {
+    const dispose = vi.fn();
+    tauri.listen.mockResolvedValue(dispose);
+    const hook = renderHook(({ on }) => useTauriEvent("gated", () => {}, on), {
+      initialProps: { on: false },
+    });
+    await act(async () => {});
+    expect(tauri.listen).not.toHaveBeenCalled();
+
+    hook.rerender({ on: true });
+    await act(async () => {});
+    expect(tauri.listen).toHaveBeenCalledTimes(1);
+
+    hook.rerender({ on: false });
+    expect(dispose).toHaveBeenCalledOnce();
+    hook.unmount();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("listen 同步抛错（非 Tauri 环境）不会带崩组件", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    tauri.listen.mockImplementation(() => {
+      throw new Error("no tauri");
+    });
+    const hook = renderHook(() => useTauriEvent("boom", () => {}));
+    expect(error).toHaveBeenCalled();
+    hook.unmount();
+    error.mockRestore();
+  });
 });
