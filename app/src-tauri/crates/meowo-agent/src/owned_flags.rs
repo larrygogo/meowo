@@ -203,6 +203,33 @@ mod tests {
 
     /// 每家档位表（权限栏、计划栏）里生成的参数，都必须能被这家的独占声明认出来：否则终端会话里用户写了
     /// 权限参数，Meowo 仍会追加一个漏网的权限参数，两份并存。新加一档忘了补声明时这里失败。
+    /// 没填自定义参数、或填的都不是独占参数时，对话和终端会话的命令行与改动前逐参数一致。
+    #[test]
+    fn ordinary_user_args_pass_through_unchanged() {
+        let ordinary: Vec<String> = ["--verbose", "--add-dir", "D:/x", "-m", "gpt-5"].iter().map(|s| s.to_string()).collect();
+        for plugin in crate::registry::all() {
+            let owned = plugin.owned_flags();
+            let id = plugin.id().as_str();
+            for user in [Vec::new(), ordinary.clone()] {
+                for tier in [true, false] {
+                    assert_eq!(strip_for_chat(&user, owned, tier), user, "{id} 对话会话改了普通参数");
+                }
+                for opt in plugin.launch_options() {
+                    for choice in opt.choices {
+                        let generated: Vec<String> = choice.args.iter().map(|s| s.to_string()).collect();
+                        assert_eq!(
+                            yield_permission_args(&user, generated.clone(), owned),
+                            generated,
+                            "{id} 终端会话丢了 {}.{} 生成的参数",
+                            opt.id,
+                            choice.id
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_declared_permission_choice_is_owned() {
         for plugin in crate::registry::all() {
