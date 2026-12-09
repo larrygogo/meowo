@@ -1792,6 +1792,8 @@ pub fn run() {
             get_live_sessions_page,
             get_session_admin_page,
             get_chat_history,
+            memory_scope::session_memory,
+            memory_scope::session_memory_entry,
             search_chat_transcripts,
             confirm::confirm_dialog,
             confirm::confirm_dialog_payload,

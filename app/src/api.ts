@@ -3,6 +3,8 @@ import { activityTone } from "./activity";
 import { appConfirm } from "./confirm";
 import type { AgentDescriptor as AgentDescriptorDto } from "./generated/contracts/AgentDescriptor";
 import type { ChatUi as ChatUiDto } from "./generated/contracts/ChatUi";
+import type { MemoryBodyDto } from "./generated/contracts/MemoryBodyDto";
+import type { MemoryListDto } from "./generated/contracts/MemoryListDto";
 import type { ChatHistoryDto } from "./generated/contracts/ChatHistoryDto";
 import type { JournalBatch } from "./generated/contracts/JournalBatch";
 import type { AgentExtensionsDto } from "./generated/contracts/AgentExtensionsDto";
@@ -1792,6 +1794,16 @@ export function recheckAgents(): Promise<void> {
 /** 正在安装的 agent id（后台安装和终端安装）。设置页打开时用它接回「安装中」状态。 */
 export function installsInProgress(): Promise<AgentId[]> {
   return invoke("installs_in_progress");
+}
+
+/** 记忆视图：会话正在用的记忆列表（只读，桌面专用）。这家 Agent 没有自动记忆时为 null。 */
+export function sessionMemory(sessionId: number): Promise<MemoryListDto | null> {
+  return invoke("session_memory", { sessionId });
+}
+
+/** 记忆视图：一条记忆的正文（去掉开头的元信息）。 */
+export function sessionMemoryEntry(sessionId: number, file: string): Promise<MemoryBodyDto> {
+  return invoke("session_memory_entry", { sessionId, file });
 }
 
 /** 设置 › 扩展：每个已安装 agent 在用户级装的技能、MCP、命令、钩子、插件（只读，桌面专用）。 */

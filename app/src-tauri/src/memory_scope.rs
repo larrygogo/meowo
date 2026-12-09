@@ -14,27 +14,15 @@
 //! 第一次切换时，中枢目录里已有的记忆并进仓库那份（只复制、不删，见 meowo_agent::memory_scope）。
 //! 合并失败就不切：切了而旧记忆没并过去，等于把它们藏起来。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 托管会话启动时追加的参数。不适用时为空。`argv` 是已经排好的启动参数（不含可执行文件），插件据此避开
 /// 会把用户参数顶掉的情形。
 pub(crate) fn launch_args(provider: &str, env: &[(String, String)], cwd: Option<&str>, argv: &[String]) -> Vec<String> {
-    let (Some(plugin), Some(cwd)) = (
-        meowo_agent::by_id(provider),
-        cwd.map(str::trim).filter(|c| !c.is_empty()),
-    ) else {
+    let (Some(plugin), Some(cwd)) = (meowo_agent::by_id(provider), trimmed(cwd)) else {
         return Vec::new();
     };
-    let dirs = crate::workspace::grant_dirs(Some(cwd));
-    let [dir] = dirs.as_slice() else {
-        return Vec::new();
-    };
-    let dir = dir.to_string_lossy().into_owned();
-    let root = meowo_git::git::memory_project_root(&dir).unwrap_or(dir);
-    let Some(target) = plugin.memory_dir(Path::new(&root), env) else {
-        return Vec::new();
-    };
-    let Some(args) = plugin.memory_redirect_args(&target, env, argv) else {
+    let Some((target, args)) = redirect(plugin, env, cwd, argv) else {
         return Vec::new();
     };
     if let Some(source) = plugin.memory_dir(Path::new(cwd), env) {
@@ -48,6 +36,88 @@ pub(crate) fn launch_args(provider: &str, env: &[(String, String)], cwd: Option<
         }
     }
     args
+}
+
+/// 会话真正读写的记忆目录（记忆视图用）。和 [`launch_args`] 共用同一套判定，不另算一份：
+/// 用户自己指定的目录 → 单仓库工作区改指的仓库目录 → CLI 的默认规则（cwd 所属仓库根，不是仓库就是 cwd 本身）。
+/// None = 这家 CLI 没有按项目存的自动记忆。
+///
+/// 已经在跑的会话是按它启动那一刻的设置定的目录；这里按现在的设置算，两者只在中途改了启动参数或
+/// 账号设置时才会不同。
+pub(crate) fn effective_dir(provider: &str, env: &[(String, String)], cwd: Option<&str>, argv: &[String]) -> Option<PathBuf> {
+    let plugin = meowo_agent::by_id(provider)?;
+    let cwd = trimmed(cwd)?;
+    if let Some(dir) = plugin.user_memory_dir(env, argv) {
+        return Some(dir);
+    }
+    if let Some((target, _)) = redirect(plugin, env, cwd, argv) {
+        return Some(target);
+    }
+    let root = meowo_git::git::memory_project_root(cwd).unwrap_or_else(|| cwd.to_string());
+    plugin.memory_dir(Path::new(&root), env)
+}
+
+/// 单仓库工作区：改指到所属仓库的记忆目录，以及对应的启动参数。不适用 → None。
+fn redirect(
+    plugin: &'static dyn meowo_agent::AgentPlugin,
+    env: &[(String, String)],
+    cwd: &str,
+    argv: &[String],
+) -> Option<(PathBuf, Vec<String>)> {
+    let dirs = crate::workspace::grant_dirs(Some(cwd));
+    let [dir] = dirs.as_slice() else {
+        return None;
+    };
+    let dir = dir.to_string_lossy().into_owned();
+    let root = meowo_git::git::memory_project_root(&dir).unwrap_or(dir);
+    let target = plugin.memory_dir(Path::new(&root), env)?;
+    let args = plugin.memory_redirect_args(&target, env, argv)?;
+    Some((target, args))
+}
+
+fn trimmed(cwd: Option<&str>) -> Option<&str> {
+    cwd.map(str::trim).filter(|c| !c.is_empty())
+}
+
+/// 一个会话的记忆目录：按它的 Agent、目录、账号，以及这家现在的启动参数和环境变量算。
+fn session_memory_dir(session_id: i64) -> Result<Option<PathBuf>, String> {
+    let store = crate::open_store(&crate::db_path())?;
+    let provider = store
+        .session_provider_opt(session_id)
+        .map_err(|e| format!("memory/session: {e}"))?
+        .ok_or_else(|| "memory/session_unknown".to_string())?;
+    let Some(plugin) = meowo_agent::resolve(Some(&provider)) else {
+        return Ok(None);
+    };
+    let cwd = store.session_cwd(session_id).map_err(|e| format!("memory/session: {e}"))?;
+    let profile = store.session_profile(session_id).map_err(|e| format!("memory/session: {e}"))?;
+    let env = crate::terminal::launch_env_for_exact_profile(plugin, profile.as_deref());
+    let argv = crate::agent_launch::extra_args(plugin.id());
+    Ok(effective_dir(plugin.id().as_str(), &env, cwd.as_deref(), &argv))
+}
+
+/// 记忆视图：会话正在用的记忆列表。这家 Agent 没有自动记忆 → None（前端不显示入口）。
+#[tauri::command]
+pub(crate) async fn session_memory(session_id: i64) -> Result<Option<meowo_agent::memory_view::MemoryListDto>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(session_memory_dir(session_id)?.map(|dir| meowo_agent::memory_view::list(&dir)))
+    })
+    .await
+    .map_err(|e| format!("memory/join: {e}"))?
+}
+
+/// 记忆视图：一条记忆的正文。只读会话自己那份目录里的文件。
+#[tauri::command]
+pub(crate) async fn session_memory_entry(
+    session_id: i64,
+    file: String,
+) -> Result<meowo_agent::memory_view::MemoryBodyDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = session_memory_dir(session_id)?.ok_or_else(|| "memory/unsupported".to_string())?;
+        meowo_agent::memory_view::read(&dir, &file)
+    })
+    .await
+    .map_err(|e| format!("memory/join: {e}"))?
 }
 
 #[cfg(test)]
@@ -126,6 +196,34 @@ mod tests {
         // 普通仓库目录（不是中枢）：不加。
         assert!(launch_args("claude", &env, Some(&repo.to_string_lossy()), &[]).is_empty());
 
+        // 记忆视图看到的目录和会话实际用的是同一份（effective_dir 与 launch_args 共用判定）。
+        let claude = meowo_agent::by_id("claude").unwrap();
+        let eff = |cwd: &Path, argv: &[String]| effective_dir("claude", &env, Some(&cwd.to_string_lossy()), argv);
+        assert_eq!(eff(&hub, &[]), Some(target.clone()), "单仓库工作区：仓库那份");
+        assert_eq!(eff(&multi, &[]), claude.memory_dir(&multi, &env), "多仓库工作区：中枢那份");
+        assert_eq!(eff(&repo, &[]), Some(target.clone()), "普通仓库目录：仓库那份");
+        let sub = repo.join("src");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert_eq!(eff(&sub, &[]), Some(target.clone()), "仓库子目录：仍是仓库根那份");
+        let wt = base.join("repo-wt");
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"])
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let ok = std::process::Command::new("git").arg("-C").arg(&repo).args(["worktree", "add", "-q"]).arg(&wt).status().unwrap();
+        assert!(ok.success());
+        assert_eq!(eff(&wt, &[]), Some(target.clone()), "worktree：和主仓库共用一份");
+        let plain = base.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(eff(&plain, &[]), claude.memory_dir(&plain, &env), "不是仓库：目录本身");
+        let mine = base.join("mine-mem");
+        let flag = vec!["--settings".to_string(), serde_json::json!({ "autoMemoryDirectory": mine }).to_string()];
+        assert_eq!(eff(&hub, &flag), Some(mine.clone()), "启动参数里自己指定的目录");
+        assert!(effective_dir("codex", &env, Some(&hub_s), &[]).is_none(), "别家 CLI 没有这个能力");
+
         // 用户启动参数里有自己的 --settings：不加（claude 只认最后一个），也不合并。
         std::fs::write(hub_mem.join("later.md"), "L").unwrap();
         let user_settings = vec!["--settings".to_string(), r"C:\x\my.json".to_string()];
@@ -133,9 +231,11 @@ mod tests {
         assert!(!target.join("later.md").exists());
 
         // 用户自己设过记忆目录：不加，也不合并。
-        std::fs::write(config.join("settings.json"), r#"{"autoMemoryDirectory":"D:\\mine"}"#).unwrap();
+        let user_dir = base.join("user-mem");
+        std::fs::write(config.join("settings.json"), serde_json::json!({ "autoMemoryDirectory": user_dir }).to_string()).unwrap();
         assert!(launch_args("claude", &env, Some(&hub_s), &[]).is_empty());
         assert!(!target.join("later.md").exists());
+        assert_eq!(eff(&hub, &[]), Some(user_dir), "settings.json 里自己指定的目录");
 
         meowo_git::workspace::set_test_root(None);
         let _ = std::fs::remove_dir_all(&base);

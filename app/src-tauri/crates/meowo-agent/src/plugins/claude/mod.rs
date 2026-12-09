@@ -524,6 +524,14 @@ impl AgentPlugin for Claude {
         Some(vec!["--settings".into(), settings])
     }
 
+    /// 启动参数里最后一个 `--settings`（JSON 字面量或绝对路径的文件）里的 `autoMemoryDirectory` 优先，
+    /// 其次是用户级 settings.json。claude 把 `--settings` 叠在用户配置上面，没写这个键时仍用用户级的。
+    fn user_memory_dir(&self, env: &[(String, String)], argv: &[String]) -> Option<std::path::PathBuf> {
+        flag_settings(argv)
+            .and_then(|v| memory_dir_in(&v))
+            .or_else(|| settings_memory_dir(&config_dir(env)?))
+    }
+
     fn pretrust_meowo_workspace(&self, inst: Option<&crate::variant::Installation>, dirs: &[String]) {
         for dir in dirs {
             if let Err(e) = account::pretrust_meowo_dir(inst, dir) {
@@ -1524,11 +1532,58 @@ fn config_dir(env: &[(String, String)]) -> Option<std::path::PathBuf> {
 /// 用户级 settings.json 里自己设过 `autoMemoryDirectory`（非空字符串）。文件不在、读不了、不是合法 JSON
 /// 都按没设过算：坏文件 claude 自己也读不出这个键。
 fn user_memory_dir_configured(config_dir: &std::path::Path) -> bool {
+    // 只要写了非空值就让路，哪怕是这里算不准的相对路径：改指过去会盖掉用户的选择。
+    user_settings(config_dir)
+        .and_then(|v| v.get("autoMemoryDirectory").and_then(|d| d.as_str()).map(|d| !d.trim().is_empty()))
+        .unwrap_or(false)
+}
+
+fn user_settings(config_dir: &std::path::Path) -> Option<serde_json::Value> {
     std::fs::read_to_string(config_dir.join("settings.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|v| v.get("autoMemoryDirectory").and_then(|d| d.as_str()).map(|d| !d.trim().is_empty()))
-        .unwrap_or(false)
+}
+
+fn settings_memory_dir(config_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    memory_dir_in(&user_settings(config_dir)?)
+}
+
+/// 配置里的 `autoMemoryDirectory`。`~/` 开头按用户主目录展开；相对路径算不准基准目录，按没设过算。
+fn memory_dir_in(settings: &serde_json::Value) -> Option<std::path::PathBuf> {
+    let raw = settings.get("autoMemoryDirectory")?.as_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let path = match raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        Some(rest) => crate::home_dir()?.join(rest),
+        None => std::path::PathBuf::from(raw),
+    };
+    path.is_absolute().then_some(path)
+}
+
+/// 启动参数里最后一个 `--settings` 的内容：`--settings <值>` 或 `--settings=<值>`，值是 JSON 字面量或文件路径。
+/// 读不出来（相对路径、文件不在、不是 JSON）→ None。
+fn flag_settings(argv: &[String]) -> Option<serde_json::Value> {
+    let mut value = None;
+    let mut it = argv.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--settings" {
+            value = it.next().cloned();
+        } else if let Some(v) = arg.strip_prefix("--settings=") {
+            value = Some(v.to_string());
+        }
+    }
+    let value = value?;
+    let text = if value.trim_start().starts_with('{') {
+        value
+    } else {
+        let path = std::path::Path::new(&value);
+        if !path.is_absolute() {
+            return None;
+        }
+        std::fs::read_to_string(path).ok()?
+    };
+    serde_json::from_str(&text).ok()
 }
 
 #[cfg(test)]
@@ -1582,6 +1637,41 @@ mod memory_tests {
         assert_eq!(Claude.memory_redirect_args(dir, &env_for(&config), &user(&["--model", "opus", "--settings", r"C:\x\my.json"])), None);
         assert_eq!(Claude.memory_redirect_args(dir, &env_for(&config), &user(&[r#"--settings={"env":{}}"#])), None);
         assert!(Claude.memory_redirect_args(dir, &env_for(&config), &user(&["--setting-sources", "user"])).is_some());
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    /// 记忆视图要显示会话真正用的目录：启动参数里的 --settings 优先，其次用户级 settings.json。
+    #[test]
+    fn user_memory_dir_prefers_flag_settings_then_user_settings() {
+        let config = tmp("userdir");
+        let env = env_for(&config);
+        let s = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(Claude.user_memory_dir(&env, &[]), None);
+
+        let flag_dir = config.join("flagmem");
+        let json = serde_json::json!({ "autoMemoryDirectory": flag_dir }).to_string();
+        assert_eq!(Claude.user_memory_dir(&env, &s(&["--settings", &json])), Some(flag_dir.clone()));
+        assert_eq!(Claude.user_memory_dir(&env, &s(&[&format!("--settings={json}")])), Some(flag_dir.clone()));
+
+        // 文件形式；最后一个 --settings 算数。
+        let file = config.join("my.json");
+        let file_dir = config.join("filemem");
+        std::fs::write(&file, serde_json::json!({ "autoMemoryDirectory": file_dir }).to_string()).unwrap();
+        let file_s = file.to_string_lossy().into_owned();
+        assert_eq!(Claude.user_memory_dir(&env, &s(&["--settings", &json, "--settings", &file_s])), Some(file_dir));
+
+        // --settings 里没写这个键：落回用户级 settings.json。
+        let user_dir = config.join("usermem");
+        std::fs::write(config.join("settings.json"), serde_json::json!({ "autoMemoryDirectory": user_dir }).to_string()).unwrap();
+        assert_eq!(Claude.user_memory_dir(&env, &s(&["--settings", r#"{"env":{}}"#])), Some(user_dir.clone()));
+        // 相对路径的 --settings 文件读不准：同样落回用户级。
+        assert_eq!(Claude.user_memory_dir(&env, &s(&["--settings", "my.json"])), Some(user_dir));
+
+        // ~ 展开；相对路径按没设过。
+        std::fs::write(config.join("settings.json"), r#"{"autoMemoryDirectory":"~/mem-x"}"#).unwrap();
+        assert_eq!(Claude.user_memory_dir(&env, &[]), Some(crate::home_dir().unwrap().join("mem-x")));
+        std::fs::write(config.join("settings.json"), r#"{"autoMemoryDirectory":"rel/mem"}"#).unwrap();
+        assert_eq!(Claude.user_memory_dir(&env, &[]), None);
         let _ = std::fs::remove_dir_all(&config);
     }
 
