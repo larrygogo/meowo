@@ -658,29 +658,36 @@ fn journal_locator(session_id: i64, tool_use_id: &str) -> Option<meowo_protocol:
 
 /// 探测用的定位：在跑的子任务每几秒探测一次，不能每次都把整段日志读出来（长对话几千条、还要持日志库的锁）。
 /// 定位在派活时就写定、之后不变，所以按（会话, 条目 id）记住；只有问到没记过的 id 时才读一次日志。
+/// 读过一次仍没有定位的 id 也记下（记成 None），免得它每次探测都触发整份重读。
 fn probe_locators(
     session_id: i64,
     ids: &[String],
 ) -> std::collections::HashMap<String, meowo_protocol::journal::SubagentLocator> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    type Cache = HashMap<i64, HashMap<String, meowo_protocol::journal::SubagentLocator>>;
+    type Cache = HashMap<i64, HashMap<String, Option<meowo_protocol::journal::SubagentLocator>>>;
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    let known = |cache: &Cache| -> HashMap<String, meowo_protocol::journal::SubagentLocator> {
-        let Some(session) = cache.get(&session_id) else { return HashMap::new() };
-        ids.iter().filter_map(|id| session.get(id).map(|l| (id.clone(), l.clone()))).collect()
+    let lookup = |cache: &Cache| -> Option<HashMap<String, meowo_protocol::journal::SubagentLocator>> {
+        let session = cache.get(&session_id)?;
+        let mut out = HashMap::new();
+        for id in ids {
+            if let Some(locator) = session.get(id)? {
+                out.insert(id.clone(), locator.clone());
+            }
+        }
+        Some(out)
     };
-    let hit = known(&cache.lock().unwrap_or_else(|e| e.into_inner()));
-    if hit.len() == ids.len() {
+    if let Some(hit) = lookup(&cache.lock().unwrap_or_else(|e| e.into_inner())) {
         return hit;
     }
-    let fresh = journal_locators(session_id);
-    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if !fresh.is_empty() {
-        guard.insert(session_id, fresh);
+    let mut fresh: HashMap<String, Option<_>> = journal_locators(session_id).into_iter().map(|(id, l)| (id, Some(l))).collect();
+    for id in ids {
+        fresh.entry(id.clone()).or_insert(None);
     }
-    known(&guard)
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    guard.insert(session_id, fresh);
+    lookup(&guard).unwrap_or_default()
 }
 
 /// 这条会话日志里所有派子代理工具卡的定位，按条目 id 索引。不是日志会话时为空。

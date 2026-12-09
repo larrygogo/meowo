@@ -7258,6 +7258,8 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-subagent-body .chat-day-sep { display: none; }
 /* 子任务里的每段回复不带时间和整段复制：那是给主对话回合用的，嵌在过程里只是一排噪声。 */
 .chat-subagent-body .chat-turn-foot { display: none; }
+/* 子代理回复里的表格也不带「复制表格」：过程是给人扫一眼的，要用就看结论或主 agent 的转述。 */
+.chat-subagent-body .chat-md-table-copy { display: none; }
 .chat-subagent > summary::-webkit-details-marker { display: none; }
 .chat-subagent > summary {
   min-height: calc(34px * var(--cc-ui));
