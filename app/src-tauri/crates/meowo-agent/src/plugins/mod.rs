@@ -60,8 +60,9 @@
 //!    事件表（antigravity）时，声明 `pub const EVENT_WHITELIST` 并加「`EVENTS` ⊆ 白名单」的测试；
 //!    claude 由 `install-hooks.mjs` 同步测试守，opencode 由模板一致性测试守，codex 取证到同类行为再补。
 //! 7. **hook timeout**：`HookEvent::with_timeout` 的数值原样写进 CLI 配置，单位是该 CLI 自己的
-//!    单位——现役五家都是秒（opencode 不写 timeout）。kimi 的 TOML 写入固定写 5、不读声明值，
-//!    要给 kimi 改 timeout 先改 `config::kimi_toml`。各家声明的值由本文件的测试钉住。
+//!    单位——现役五家都是秒（opencode 不写 timeout）。逐条合并的格式（JSON、kimi TOML）里，已有
+//!    我方条目只在声明值 ≠5 时迁移，默认 5 沿用用户已有值；antigravity 整块重写，总是写声明值。
+//!    各家声明的值由本文件的测试钉住。
 //! 8. **登录与登出**：登录入口写 `LoginEntry::Subcommand(&[..])` 或 `LoginEntry::BareLaunch`，没有
 //!    入口写 `None`；登出声明了子命令就跑命令，否则删凭据文件，这个判定只在
 //!    [`crate::variant::Installation::logout_plan`] 做。
@@ -89,9 +90,9 @@ mod tests {
     use crate::auth::LoginEntry;
     use crate::registry::deep;
 
-    /// 钉住各插件每个事件声明的 hook timeout（单位是各 CLI 自己的单位，现役全是秒）。除 kimi 外
-    /// 这就是写进 CLI 配置的值（kimi 的 TOML 写入固定写 5，见 `config::kimi_toml`）。这里变了就是
-    /// 写给用户 CLI 的配置要变：确认是有意的、且单位没弄错，再改期望值。
+    /// 钉住各插件每个事件声明的 hook timeout（单位是各 CLI 自己的单位，现役全是秒），也就是新增
+    /// 条目写进 CLI 配置的值。这里变了就是写给用户 CLI 的配置要变：确认是有意的、且单位没弄错，
+    /// 再改期望值。
     #[test]
     fn declared_hook_timeouts_are_pinned() {
         let mut got = Vec::new();
