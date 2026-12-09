@@ -303,6 +303,7 @@ mod tests {
             state,
             exit_code: None,
             background: false,
+            subagent: None,
         }
     }
 

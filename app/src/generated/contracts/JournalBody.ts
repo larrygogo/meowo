@@ -6,6 +6,7 @@ import type { JournalRole } from "./JournalRole";
 import type { JournalToolState } from "./JournalToolState";
 import type { JournalTurnState } from "./JournalTurnState";
 import type { PatchFile } from "./PatchFile";
+import type { SubagentLocator } from "./SubagentLocator";
 import type { ToolDetail } from "./ToolDetail";
 import type { ToolKind } from "./ToolKind";
 
@@ -39,7 +40,12 @@ title: string, input?: string, output?: string, state: JournalToolState, exitCod
  * （2026-12-05 手机实拍：后台命令还在跑，工具行写着已中断、停靠栏也没有它）。
  * 显式记一笔而不是看「running 且有输出」：Codex 的命令在跑时输出也是一段段流进来的。
  */
-background?: boolean, } | { "kind": "diff", files: Array<PatchFile>, state: JournalToolState, } | { "kind": "status", text: string, 
+background?: boolean, 
+/**
+ * 派子代理的调用：展开子任务时去哪找它的过程。由写日志的适配器按自家协议填，
+ * 宿主和界面只读这里，不认各家的 id 格式和字段名。不是派子代理、或旧日志没记的为 None。
+ */
+subagent?: SubagentLocator, } | { "kind": "diff", files: Array<PatchFile>, state: JournalToolState, } | { "kind": "status", text: string, 
 /**
  * 失败行的短标签（「回合出错」「需要重新登录」），由适配器按 provider 的错误分类给出；其余为 None。
  */

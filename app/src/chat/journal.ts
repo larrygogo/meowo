@@ -3,6 +3,7 @@ import type { JournalBatch } from "../generated/contracts/JournalBatch";
 import type { JournalBody } from "../generated/contracts/JournalBody";
 import type { JournalItem } from "../generated/contracts/JournalItem";
 import type { JournalToolState } from "../generated/contracts/JournalToolState";
+import type { SubagentLocator } from "../generated/contracts/SubagentLocator";
 import type { ToolDetail } from "../generated/contracts/ToolDetail";
 import type { ToolKind } from "../generated/contracts/ToolKind";
 
@@ -127,17 +128,15 @@ function pushTool(
 }
 
 /**
- * 派子代理的工具卡画成子任务块：调用上挂任务描述，回执上挂结局（同后端 journal::mark_delegation）。
- * 子线程数取 input 里记的 receiverThreadIds（Codex），没有按 1 个算。
+ * 一次委派派出了几个子任务：子任务定位里的子会话数，没有按 1 个算（同后端 SubagentLocator::count）。
+ * 定位由写日志的适配器填，这里不认各家的字段名。
  */
-function markDelegation(out: ChatItem[], from: number, title: string, input: string | null, state: JournalToolState) {
-  let count = 1;
-  try {
-    const ids = input ? (JSON.parse(input) as { receiverThreadIds?: unknown }).receiverThreadIds : undefined;
-    if (Array.isArray(ids) && ids.length > 0) count = ids.length;
-  } catch {
-    // input 不是 JSON：按 1 个算
-  }
+export function delegatedCount(locator: SubagentLocator | null | undefined): number {
+  return Math.max(locator?.threads?.length ?? 0, 1);
+}
+
+/** 派子代理的工具卡画成子任务块：调用上挂任务描述，回执上挂结局（同后端 journal::mark_delegation）。 */
+function markDelegation(out: ChatItem[], from: number, title: string, count: number, state: JournalToolState) {
   for (let i = from; i < out.length; i++) {
     const chat = out[i];
     if (chat.type === "tool_use") out[i] = { ...chat, subagent: { description: title, agent_type: null, count } };
@@ -268,7 +267,7 @@ export function journalToChatItems(items: JournalItem[]): ChatItem[] {
           { name: body.name, kind: body.toolKind ?? "other", summary: body.title, detail: body.detail },
           { text: body.output ?? "", state: body.state, exitCode: body.exitCode, background: body.background },
         );
-        if (body.toolKind === "agent") markDelegation(out, from, body.title, body.input ?? null, body.state);
+        if (body.toolKind === "agent") markDelegation(out, from, body.title, delegatedCount(body.subagent), body.state);
         break;
       }
       case "diff": {

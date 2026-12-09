@@ -20,8 +20,8 @@
 
 use std::collections::HashMap;
 
-use meowo_protocol::ipc::{ChatItem, DiffHunk, PatchFile, ToolDetail};
-use meowo_protocol::journal::{JournalBody, JournalItemState, JournalRole, JournalToolState, JournalTurnState};
+use meowo_protocol::ipc::{ChatItem, DiffHunk, PatchFile, ToolDetail, ToolKind};
+use meowo_protocol::journal::{JournalBody, JournalItemState, JournalRole, JournalToolState, JournalTurnState, SubagentLocator};
 use serde_json::Value;
 
 pub(crate) use super::timeline::Out;
@@ -87,8 +87,20 @@ fn patched(detail: Option<ToolDetail>, hunks: Vec<DiffHunk>) -> Option<ToolDetai
     Some(ToolDetail::Patch { files: vec![PatchFile { path, op: op.into(), move_to: None, hunks, added, removed, truncated: false }] })
 }
 
+const TOOL_PREFIX: &str = "claude:tool:";
+
 fn tool_id(tool_use_id: &str) -> String {
-    format!("claude:tool:{tool_use_id}")
+    format!("{TOOL_PREFIX}{tool_use_id}")
+}
+
+/// 派子代理的工具卡记下会话文件里的原始调用 id：日志条目 id 带了前缀，展开子任务时按原始 id 认委派。
+fn subagent_locator(kind: ToolKind, tool_use_id: &str) -> Option<SubagentLocator> {
+    (kind == ToolKind::Agent).then(|| SubagentLocator { call_id: Some(tool_use_id.to_string()), threads: Vec::new() })
+}
+
+/// 旧日志（记子任务定位之前写的）里的派子代理工具卡：按本适配器的条目 id 格式补出定位。
+pub(crate) fn legacy_subagent_locator(item_id: &str) -> Option<SubagentLocator> {
+    item_id.strip_prefix(TOOL_PREFIX).and_then(|raw| subagent_locator(ToolKind::Agent, raw))
 }
 
 /// 工具结果只是「转到后台」的回执：后台子代理（`status: async_launched`）或后台命令（带 `backgroundTaskId`）。
@@ -291,6 +303,7 @@ impl ClaudeJournal {
                         state: JournalToolState::Running,
                         exit_code: None,
                         background: false,
+                        subagent: subagent_locator(*kind, tool_use_id),
                     };
                     self.tools.insert(tool_use_id.to_string(), body.clone());
                     out.extend(self.asm.apply(TimelineEvent::Item { id: tool_id(tool_use_id), body, close: false }));
@@ -321,7 +334,7 @@ impl ClaudeJournal {
             let ChatItem::ToolResult { tool_use_id: Some(tool_use_id), text, is_error, exit_code, interrupted, patch, .. } = item else {
                 continue;
             };
-            let Some(JournalBody::ToolCall { name, tool_kind, detail, title, input, .. }) = self.tools.remove(&tool_use_id) else {
+            let Some(JournalBody::ToolCall { name, tool_kind, detail, title, input, subagent, .. }) = self.tools.remove(&tool_use_id) else {
                 continue;
             };
             // 用户点了停止后 CLI 给还在跑的工具回一条出错结果（「The user doesn't want to proceed…」，
@@ -350,6 +363,7 @@ impl ClaudeJournal {
                 state,
                 exit_code: exit_code.map(i64::from),
                 background,
+                subagent,
             };
             if background {
                 // 不交给组装器：回合结束时它会把还开着的工具一并收成已完成。直接写一条进行中的，

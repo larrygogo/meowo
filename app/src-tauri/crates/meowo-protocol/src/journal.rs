@@ -9,6 +9,29 @@ use serde::{Deserialize, Serialize};
 
 use crate::ipc::{PatchFile, ToolDetail, ToolKind};
 
+/// 子任务在会话记录里的位置。两种找法二选一：
+/// - `threads` 非空：每个子任务是一条独立的子会话，按这些 id 读（如 Codex 的子线程）；
+/// - 否则按 `call_id` 在主会话记录里认这次委派（日志条目 id 和会话记录里的调用 id 不同的 agent 才填，
+///   没填就用条目 id 本身）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+pub struct SubagentLocator {
+    #[serde(rename = "callId", default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional, rename = "callId"))]
+    pub call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(type = "Array<string>", optional))]
+    pub threads: Vec<String>,
+}
+
+impl SubagentLocator {
+    /// 这次委派派出了几个子任务：按子会话数算，没有子会话 id 的算 1 个。
+    pub fn count(&self) -> u32 {
+        (self.threads.len() as u32).max(1)
+    }
+}
+
 /// 一条日志条目的内容。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -55,6 +78,11 @@ pub enum JournalBody {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[cfg_attr(test, ts(type = "boolean", optional))]
         background: bool,
+        /// 派子代理的调用：展开子任务时去哪找它的过程。由写日志的适配器按自家协议填，
+        /// 宿主和界面只读这里，不认各家的 id 格式和字段名。不是派子代理、或旧日志没记的为 None。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        subagent: Option<SubagentLocator>,
     },
     /// 改文件：一次改动里每个文件一份补丁（带分段和增删行数，和终端会话的改动卡同一结构）。
     Diff {
@@ -281,6 +309,7 @@ mod tests {
             state: JournalToolState::Completed,
             exit_code: Some(0),
             background: false,
+            subagent: None,
         };
         let json = serde_json::to_value(&body).unwrap();
         assert_eq!(json["kind"], "tool_call");

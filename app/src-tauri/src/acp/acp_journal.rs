@@ -56,6 +56,7 @@ impl Tool {
             state: self.state,
             exit_code: self.exit,
             background: false,
+            subagent: None,
         }
     }
 }
@@ -361,6 +362,7 @@ impl AcpJournal {
                     state: JournalToolState::Completed,
                     exit_code: None,
                     background: false,
+                    subagent: None,
                 };
                 let id = format!("plan:{}", self.turn().unwrap_or_default());
                 out.extend(self.item(id, body, false));
