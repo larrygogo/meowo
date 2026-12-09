@@ -2,6 +2,7 @@
 // 不放「新建会话」（用户要求去掉）：新建入口在侧栏头部与看板标题栏，Ctrl+N 也在。
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useDismissable } from "../../hooks/useDismissable";
+import { moveMenuFocus } from "../menu";
 import { useT } from "../../i18n";
 import { runWorktreeRemoval, useWorktreeStatus, worktreeApplicable, worktreeReasonText, type RemovalOutcome } from "../../worktreeCleanup";
 import { ArchiveIcon, CheckIcon, FolderIcon, PencilIcon, StopIcon, TopIcon } from "./icons";
@@ -88,24 +89,9 @@ export function CardContextMenu({
       }
     };
   }, []);
-  // roving focus：↑↓/Home/End 搬 DOM 焦点，Enter/Space 激活当前项（与 menu.tsx 同款）。
+  // roving focus：↑↓/Home/End 搬 DOM 焦点，Enter/Space 激活当前项（menu.tsx 的 moveMenuFocus，同一份实现）。
   const onMenuKeyDown = (e: ReactKeyboardEvent) => {
-    const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
-    if (items.length === 0) return;
-    const cur = items.indexOf(document.activeElement as HTMLElement);
-    let next: number;
-    if (e.key === "ArrowDown") next = cur >= 0 ? (cur + 1) % items.length : 0;
-    else if (e.key === "ArrowUp") next = cur >= 0 ? (cur - 1 + items.length) % items.length : items.length - 1;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = items.length - 1;
-    else if ((e.key === "Enter" || e.key === " ") && cur >= 0) {
-      // 显式激活：jsdom 不合成按钮的 Enter/Space 点击；preventDefault 挡住原生那次，只触发一回。
-      e.preventDefault();
-      (document.activeElement as HTMLElement).click();
-      return;
-    } else return;
-    e.preventDefault();
-    items[next]?.focus();
+    moveMenuFocus(e, Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []));
   };
   const act = (fn: () => void) => () => {
     fn();

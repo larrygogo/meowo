@@ -7,6 +7,7 @@
 // - `Dropdown`（选值）、`ActionMenu`（执行动作）：本文件内的组件，fixed 定位；
 // - 对话窗模型/模式菜单：CSS 绝对定位 + 互斥状态在父组件，受控复用 `useMenuPopup`；
 // - RelayAccess 的 ModelPicker 是 combobox（输入过滤 + aria-activedescendant），模式不同，不并入。
+// 方向键的 roving focus 另抽成 `moveMenuFocus`，卡片/终端右键菜单与路径菜单也用它。
 import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from "react";
 import { useDismissable } from "../hooks/useDismissable";
 import { CheckIcon, ChevronDownIcon } from "./sticker/icons";
@@ -18,6 +19,34 @@ import { icMore } from "../icons/glyphs";
     关闭重开时「先直写 DOM 清掉、再 setPos 出相同值」让 React 的样式 diff 视为无变化
     跳过写回，钳制静默丢失（评审确认的回归）。 */
 type MenuPos = { top?: number; bottom?: number; left?: number; right?: number; width?: number };
+
+/**
+ * 菜单 roving focus 的唯一实现（P2-6）：下拉菜单（useMenuPopup）、卡片右键菜单、终端右键菜单、
+ * 路径菜单共用，此前四份逐字拷贝。
+ * - ↑/↓ 在 items 间循环搬 DOM 焦点；焦点不在任何项上时 ↓ 落到 `entry()`（默认首项）、↑ 落末项；
+ * - Home/End 跳首尾；
+ * - Enter/Space 显式激活焦点项（jsdom 不合成按钮的 Enter/Space 点击；preventDefault 挡住
+ *   浏览器原生那次，保证只触发一回）。焦点不在项上时不处理，留给触发钮的原生行为。
+ * 处理了返回 true（已 preventDefault），其余按键返回 false、原样放过。
+ * 不看修饰键：与拆分前四份实现一致。
+ */
+export function moveMenuFocus(e: ReactKeyboardEvent, items: HTMLElement[], entry: () => number = () => 0): boolean {
+  if (items.length === 0) return false;
+  const cur = items.indexOf(document.activeElement as HTMLElement);
+  let next: number;
+  if (e.key === "ArrowDown") next = cur >= 0 ? (cur + 1) % items.length : entry();
+  else if (e.key === "ArrowUp") next = cur >= 0 ? (cur - 1 + items.length) % items.length : items.length - 1;
+  else if (e.key === "Home") next = 0;
+  else if (e.key === "End") next = items.length - 1;
+  else if ((e.key === "Enter" || e.key === " ") && cur >= 0) {
+    e.preventDefault();
+    (document.activeElement as HTMLElement).click();
+    return true;
+  } else return false;
+  e.preventDefault();
+  items[next]?.focus();
+  return true;
+}
 
 /**
  * 弹层菜单的共享行为。
@@ -125,41 +154,27 @@ export function useMenuPopup({
     // menuitemcheckbox / menuitemradio：标题 ⋯ 菜单与侧栏排序菜单里的项，漏掉就方向键跳不到。
     const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"]') ?? []);
     if (items.length === 0) return;
+    // 焦点还在菜单外（触发钮上）时 ↓ 落到当前选中项，无选中则首项。
+    const handled = moveMenuFocus(e, items, () => Math.max(0, items.findIndex((el) => el.getAttribute("aria-selected") === "true" || el.getAttribute("aria-checked") === "true")));
+    if (handled) return;
+    // 可打印字符 typeahead：菜单里没有输入框，击键只能用来跳项。从焦点下一项起循环找——
+    // 重复敲同一字母就在同首字母的几项间轮转。空格除外：它在 moveMenuFocus 里是激活键，
+    // 且焦点还在触发钮上时要留给按钮的原生空格行为，不能吞。
+    if (e.key.length !== 1 || e.key === " " || e.ctrlKey || e.metaKey || e.altKey) return;
     const cur = items.indexOf(document.activeElement as HTMLElement);
-    let next: number | null = null;
-    if (e.key === "ArrowDown") {
-      // 焦点还在菜单外（触发钮上）：落到当前选中项，无选中则首项。
-      next = cur >= 0 ? (cur + 1) % items.length : Math.max(0, items.findIndex((el) => el.getAttribute("aria-selected") === "true" || el.getAttribute("aria-checked") === "true"));
-    } else if (e.key === "ArrowUp") {
-      next = cur >= 0 ? (cur - 1 + items.length) % items.length : items.length - 1;
-    } else if (e.key === "Home") {
-      next = 0;
-    } else if (e.key === "End") {
-      next = items.length - 1;
-    } else if ((e.key === "Enter" || e.key === " ") && cur >= 0) {
-      // 显式激活：jsdom 不合成按钮的 Enter/Space 点击；preventDefault 挡住浏览器原生那次，保证只触发一回。
-      e.preventDefault();
-      (document.activeElement as HTMLElement).click();
-      return;
-    } else if (e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      // 可打印字符 typeahead：菜单里没有输入框，击键只能用来跳项。从焦点下一项起循环找——
-      // 重复敲同一字母就在同首字母的几项间轮转。空格除外：它在上面是激活键，
-      // 且焦点还在触发钮上时要留给按钮的原生空格行为，不能吞。
-      const now = Date.now();
-      const buf = now - typeaheadRef.current.at <= 300 ? typeaheadRef.current.buf + e.key : e.key;
-      typeaheadRef.current = { buf, at: now };
-      const needle = buf.toLowerCase();
-      const from = cur >= 0 ? cur + 1 : 0;
-      for (let i = 0; i < items.length; i++) {
-        const idx = (from + i) % items.length;
-        if ((items[idx].textContent ?? "").trim().toLowerCase().startsWith(needle)) { next = idx; break; }
+    const now = Date.now();
+    const buf = now - typeaheadRef.current.at <= 300 ? typeaheadRef.current.buf + e.key : e.key;
+    typeaheadRef.current = { buf, at: now };
+    const needle = buf.toLowerCase();
+    const from = cur >= 0 ? cur + 1 : 0;
+    for (let i = 0; i < items.length; i++) {
+      const idx = (from + i) % items.length;
+      if ((items[idx].textContent ?? "").trim().toLowerCase().startsWith(needle)) {
+        e.preventDefault();
+        items[idx].focus();
+        return;
       }
-      if (next === null) return;
-    } else {
-      return;
     }
-    e.preventDefault();
-    items[next]?.focus();
   };
 
   return { open, setOpen, pos, ref, btnRef, menuRef, toggle, onKeyDown, relayout };

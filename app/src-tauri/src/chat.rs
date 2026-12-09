@@ -10,8 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tauri::State;
 
-/// Per-session transcript (mtime, path) used to detect same-length rewrites
-/// and transcript relocation across profiles.
+/// 每个会话的 transcript（mtime, path）：用来发现长度不变的重写，以及 transcript 在不同账号目录之间的搬迁。
 #[derive(Default)]
 pub(crate) struct ChatMtimes {
     entries: std::collections::HashMap<i64, ChatMtimeEntry>,
@@ -54,7 +53,7 @@ impl ChatMtimes {
         self.entries.get(&session_id).cloned()
     }
 
-    /// Compare-and-swap prevents a slower read from overwriting a newer observation.
+    /// 比较后再交换：慢的那次读取不会把更新的观察结果覆盖掉。
     fn put_if_current(
         &mut self,
         session_id: i64,
@@ -127,7 +126,7 @@ impl ChatMtimes {
     }
 }
 
-/// Far more than one screen, while keeping first-open IPC and DOM work bounded.
+/// 远超一屏的量，同时让首次打开时的 IPC 与 DOM 开销有上限。
 const FIRST_PAGE_ITEMS: usize = 200;
 
 /// 存活信号,带进 [`load_chat_history`]:进程表快照(TTL 缓存,与看板共享)加该会话的

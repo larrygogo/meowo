@@ -13,9 +13,10 @@ import {
   type ReactNode,
 } from "react";
 import { listFileOpeners, openPathWith, revealPathInFileManager, type FileOpenerDto } from "../../api";
-import { pushEscLayer } from "../../escLayers";
+import { useDismissable } from "../../hooks/useDismissable";
 import { restoreFocus, useFocusOrigin } from "../../focusRestore";
 import { useT } from "../../i18n";
+import { moveMenuFocus } from "../menu";
 import type { Dict } from "../../i18n/zh";
 import { Icon } from "../../icons/Icon";
 import { icAt, icCode, icCopy } from "../../icons/glyphs.chat";
@@ -145,40 +146,16 @@ export function PathMenu({ x, y, items, onClose }: {
       top: Math.max(pad, Math.min(y, window.innerHeight - el.offsetHeight - pad)),
     });
   }, [x, y]);
-  useEffect(() => {
-    const clickAway = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    const ctxAway = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) onClose();
-    };
-    const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      onClose();
-    };
-    const closeOnScroll = (e: Event) => {
-      if (ref.current && e.target instanceof Node && ref.current.contains(e.target)) return;
-      onClose();
-    };
-    const popLayer = pushEscLayer();
-    document.addEventListener("click", clickAway, true);
-    document.addEventListener("contextmenu", ctxAway, true);
-    document.addEventListener("keydown", key);
-    window.addEventListener("blur", onClose);
-    window.addEventListener("scroll", closeOnScroll, true);
-    return () => {
-      popLayer();
-      document.removeEventListener("click", clickAway, true);
-      document.removeEventListener("contextmenu", ctxAway, true);
-      document.removeEventListener("keydown", key);
-      window.removeEventListener("blur", onClose);
-      window.removeEventListener("scroll", closeOnScroll, true);
-    };
-  }, [onClose]);
+  // 关闭语义走 useDismissable（P2-6，与 CardContextMenu 同一组选项）：点外用 click 捕获段并拦下
+  // （不穿透到下层行）、他处右键只关不拦、Esc（登记 Esc 层）/ 窗口失焦 / 菜单外滚动关闭。
+  useDismissable(ref, {
+    onClose,
+    outsideEvent: "click",
+    interceptOutsideClick: true,
+    closeOnContextMenu: true,
+    closeOnBlur: true,
+    closeOnScroll: true,
+  });
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
     return () => {
@@ -191,21 +168,7 @@ export function PathMenu({ x, y, items, onClose }: {
     };
   }, [prev]);
   const onMenuKeyDown = (e: ReactKeyboardEvent) => {
-    const nodes = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
-    if (nodes.length === 0) return;
-    const cur = nodes.indexOf(document.activeElement as HTMLElement);
-    let next: number;
-    if (e.key === "ArrowDown") next = cur >= 0 ? (cur + 1) % nodes.length : 0;
-    else if (e.key === "ArrowUp") next = cur >= 0 ? (cur - 1 + nodes.length) % nodes.length : nodes.length - 1;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = nodes.length - 1;
-    else if ((e.key === "Enter" || e.key === " ") && cur >= 0) {
-      e.preventDefault();
-      (document.activeElement as HTMLElement).click();
-      return;
-    } else return;
-    e.preventDefault();
-    nodes[next]?.focus();
+    moveMenuFocus(e, Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []));
   };
   return (
     <div ref={ref} className="ctx-menu" role="menu" style={pos} onClick={(e) => e.stopPropagation()} onKeyDown={onMenuKeyDown}>

@@ -34,6 +34,7 @@ import { useT } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
 import { pushEscLayer } from "../escLayers";
 import { useDismissable } from "../hooks/useDismissable";
+import { moveMenuFocus } from "./menu";
 import type { PtyExitEvent as ExitEvent } from "../generated/contracts/PtyExitEvent";
 import type { PtyOutputEvent as OutputEvent } from "../generated/contracts/PtyOutputEvent";
 import type { PtyRestartedEvent as RestartedEvent } from "../generated/contracts/PtyRestartedEvent";
@@ -2055,22 +2056,7 @@ function TerminalContextMenu({
     ref.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();
   }, []);
   const onMenuKeyDown = (e: ReactKeyboardEvent) => {
-    const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? []);
-    if (items.length === 0) return;
-    const cur = items.indexOf(document.activeElement as HTMLElement);
-    let next: number;
-    if (e.key === "ArrowDown") next = cur >= 0 ? (cur + 1) % items.length : 0;
-    else if (e.key === "ArrowUp") next = cur >= 0 ? (cur - 1 + items.length) % items.length : items.length - 1;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = items.length - 1;
-    else if ((e.key === "Enter" || e.key === " ") && cur >= 0) {
-      // 显式激活：jsdom 不合成按钮的 Enter/Space 点击；preventDefault 挡住原生那次，只触发一回。
-      e.preventDefault();
-      (document.activeElement as HTMLElement).click();
-      return;
-    } else return;
-    e.preventDefault();
-    items[next]?.focus();
+    moveMenuFocus(e, Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? []));
   };
   const act = (fn: () => void) => () => {
     fn();

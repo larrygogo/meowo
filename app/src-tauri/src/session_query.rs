@@ -14,7 +14,7 @@ use tauri::State;
 /// 存活展示容忍 ~1s 的陈旧(RESUME_GRACE 是 120s 量级)。
 const PROCESS_SNAPSHOT_TTL_MS: i64 = 900;
 
-/// Counts and list queries share one process-table observation during a UI refresh.
+/// 一次界面刷新里，计数和列表查询共用同一次进程表观察。
 #[derive(Default)]
 pub(crate) struct ProcessSnapshotCache {
     slot: Mutex<Option<(i64, Arc<std::collections::HashSet<i64>>)>>,
@@ -1242,7 +1242,7 @@ pub(crate) fn subagents_busy(
         .is_some_and(|info| info.busy_subagents > 0)
 }
 
-/// Resume and newly-spawned sessions remain optimistically connected while hooks claim the PID.
+/// 恢复中和刚启动的会话，在 hook 认领 PID 之前先乐观地算作在线。
 pub(crate) const RESUME_GRACE_MS: i64 = 120_000;
 
 pub(crate) fn session_connected(
@@ -1382,7 +1382,7 @@ pub(crate) fn live_view<'a>(row: SessionFacts<'a>, facts: LiveFacts<'_>, now: i6
     }
 }
 
-/// Single definition shared by list filtering and tab counters.
+/// 列表筛选和 tab 计数共用的唯一判定。
 ///
 /// 阶梯与前端卡片状态环（helpers.ts 的 cardTone）**同序同源**：审批 > 屏幕检测 > DB status。
 /// 曾经 tab 归属只看 DB status、卡片环优先屏幕状态——一条 status=running 而屏幕已 idle
