@@ -395,7 +395,8 @@ fn spawn(
     let mut grant_env = Vec::new();
     args.extend(crate::lead_runtime::workspace_grant("claude", env, Some(cwd), &mut grant_env));
     // 统一记忆：单仓库工作区读写所属仓库的自动记忆，与托管终端同一个判定（memory_scope）。
-    args.extend(crate::memory_scope::launch_args("claude", env, Some(cwd)));
+    let memory = crate::memory_scope::launch_args("claude", env, Some(cwd), &args);
+    args.extend(memory);
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .current_dir(cwd)

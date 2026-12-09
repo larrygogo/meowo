@@ -16,8 +16,9 @@
 
 use std::path::Path;
 
-/// 托管会话启动时追加的参数。不适用时为空。
-pub(crate) fn launch_args(provider: &str, env: &[(String, String)], cwd: Option<&str>) -> Vec<String> {
+/// 托管会话启动时追加的参数。不适用时为空。`argv` 是已经排好的启动参数（不含可执行文件），插件据此避开
+/// 会把用户参数顶掉的情形。
+pub(crate) fn launch_args(provider: &str, env: &[(String, String)], cwd: Option<&str>, argv: &[String]) -> Vec<String> {
     let (Some(plugin), Some(cwd)) = (
         meowo_agent::by_id(provider),
         cwd.map(str::trim).filter(|c| !c.is_empty()),
@@ -33,7 +34,7 @@ pub(crate) fn launch_args(provider: &str, env: &[(String, String)], cwd: Option<
     let Some(target) = plugin.memory_dir(Path::new(&root), env) else {
         return Vec::new();
     };
-    let Some(args) = plugin.memory_redirect_args(&target, env) else {
+    let Some(args) = plugin.memory_redirect_args(&target, env, argv) else {
         return Vec::new();
     };
     if let Some(source) = plugin.memory_dir(Path::new(cwd), env) {
@@ -103,7 +104,7 @@ mod tests {
         std::fs::write(hub_mem.join("MEMORY.md"), "- [旧](old.md) — 中枢里的旧记忆\n").unwrap();
         std::fs::write(hub_mem.join("old.md"), "OLD").unwrap();
 
-        let args = launch_args("claude", &env, Some(&hub_s));
+        let args = launch_args("claude", &env, Some(&hub_s), &[]);
         assert_eq!(args.first().map(String::as_str), Some("--settings"), "{args:?}");
         let v: serde_json::Value = serde_json::from_str(&args[1]).unwrap();
         let target = std::path::PathBuf::from(v["autoMemoryDirectory"].as_str().unwrap());
@@ -115,20 +116,25 @@ mod tests {
 
         // 别家 CLI：没声明能力，不加。
         for other_provider in ["codex", "kimi", "opencode", "antigravity"] {
-            assert!(launch_args(other_provider, &env, Some(&hub_s)).is_empty(), "{other_provider}");
+            assert!(launch_args(other_provider, &env, Some(&hub_s), &[]).is_empty(), "{other_provider}");
         }
 
         // 多仓库工作区：工作区层，保持原样。
         let multi = workspace(&ws_root, "multi-def456", &[&repo, &other]);
-        assert!(launch_args("claude", &env, Some(&multi.to_string_lossy())).is_empty());
+        assert!(launch_args("claude", &env, Some(&multi.to_string_lossy()), &[]).is_empty());
 
         // 普通仓库目录（不是中枢）：不加。
-        assert!(launch_args("claude", &env, Some(&repo.to_string_lossy())).is_empty());
+        assert!(launch_args("claude", &env, Some(&repo.to_string_lossy()), &[]).is_empty());
+
+        // 用户启动参数里有自己的 --settings：不加（claude 只认最后一个），也不合并。
+        std::fs::write(hub_mem.join("later.md"), "L").unwrap();
+        let user_settings = vec!["--settings".to_string(), r"C:\x\my.json".to_string()];
+        assert!(launch_args("claude", &env, Some(&hub_s), &user_settings).is_empty());
+        assert!(!target.join("later.md").exists());
 
         // 用户自己设过记忆目录：不加，也不合并。
         std::fs::write(config.join("settings.json"), r#"{"autoMemoryDirectory":"D:\\mine"}"#).unwrap();
-        std::fs::write(hub_mem.join("later.md"), "L").unwrap();
-        assert!(launch_args("claude", &env, Some(&hub_s)).is_empty());
+        assert!(launch_args("claude", &env, Some(&hub_s), &[]).is_empty());
         assert!(!target.join("later.md").exists());
 
         meowo_git::workspace::set_test_root(None);
@@ -155,7 +161,7 @@ mod tests {
             .map(|v| vec![("CLAUDE_CONFIG_DIR".to_string(), v)])
             .unwrap_or_default();
         let started = std::time::Instant::now();
-        let args = launch_args("claude", &env, Some(&hub.to_string_lossy()));
+        let args = launch_args("claude", &env, Some(&hub.to_string_lossy()), &[]);
         println!("launch_args 耗时 {:?}: {args:?}", started.elapsed());
         assert_eq!(args.first().map(String::as_str), Some("--settings"));
         meowo_git::workspace::set_test_root(None);

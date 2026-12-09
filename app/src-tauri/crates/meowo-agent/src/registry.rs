@@ -767,9 +767,10 @@ pub trait AgentPlugin: Sync {
         None
     }
 
-    /// 让这次启动把自动记忆读写到 `dir` 的启动参数。None = 不支持，或用户自己指定过记忆目录（尊重用户，
-    /// 不覆盖）。宿主只在单仓库工作区的托管会话上调（见宿主 memory_scope 模块）。
-    fn memory_redirect_args(&self, _dir: &Path, _env: &[(String, String)]) -> Option<Vec<String>> {
+    /// 让这次启动把自动记忆读写到 `dir` 的启动参数。None = 不支持，或用户自己指定过记忆目录、或已有的启动
+    /// 参数 `argv`（用户填的启动参数等，不含可执行文件）里有会被它顶掉的同名参数（尊重用户，不覆盖）。
+    /// 宿主只在单仓库工作区的托管会话上调（见宿主 memory_scope 模块）。
+    fn memory_redirect_args(&self, _dir: &Path, _env: &[(String, String)], _argv: &[String]) -> Option<Vec<String>> {
         None
     }
 

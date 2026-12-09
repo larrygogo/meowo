@@ -505,9 +505,14 @@ impl AgentPlugin for Claude {
     /// 不用环境变量 `CLAUDE_COWORK_MEMORY_PATH_OVERRIDE`：同样实测有效，但它是未公开的内部变量；也不用
     /// `CLAUDE_CODE_PROJECT_DIR_NAME`：它连会话记录一起搬走，Meowo 按 cwd 找会话记录会找不到。
     ///
-    /// 用户在 settings.json 里自己设过 `autoMemoryDirectory` 的不覆盖。路径里有 cmd 会解释的字符时也不加：
+    /// 用户在 settings.json 里自己设过 `autoMemoryDirectory` 的不覆盖。启动参数里已经有 `--settings` 的也不加：
+    /// claude 只认最后一个 `--settings`，追加一个会把用户那份（hooks、env 等）整份顶掉（2026-12-09 审查实测 2.1.340）。
+    /// 路径里有 cmd 会解释的字符时也不加：
     /// npm 装的 claude 可能经 `.cmd` 包装启动，JSON 里的引号再加上这些字符会被 cmd 拆坏（同 profile/share.rs 的顾虑）。
-    fn memory_redirect_args(&self, dir: &std::path::Path, env: &[(String, String)]) -> Option<Vec<String>> {
+    fn memory_redirect_args(&self, dir: &std::path::Path, env: &[(String, String)], argv: &[String]) -> Option<Vec<String>> {
+        if argv.iter().any(|a| a == "--settings" || a.starts_with("--settings=")) {
+            return None;
+        }
         let text = dir.to_string_lossy();
         if text.chars().any(|c| matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"')) {
             return None;
@@ -1513,7 +1518,7 @@ fn config_dir(env: &[(String, String)]) -> Option<std::path::PathBuf> {
         .rev()
         .find(|(key, value)| key == "CLAUDE_CONFIG_DIR" && !value.is_empty())
         .map(|(_, value)| std::path::PathBuf::from(value))
-        .or_else(|| crate::installation(crate::id::CLAUDE).map(|inst| inst.data_dir))
+        .or_else(|| crate::home_dir().map(|home| home.join(".claude")))
 }
 
 /// 用户级 settings.json 里自己设过 `autoMemoryDirectory`（非空字符串）。文件不在、读不了、不是合法 JSON
@@ -1557,22 +1562,35 @@ mod memory_tests {
     fn redirect_args_are_a_settings_json_unless_user_chose_a_dir() {
         let config = tmp("args");
         let dir = std::path::Path::new(r"C:\Users\me\.claude\projects\C--repo\memory");
-        let args = Claude.memory_redirect_args(dir, &env_for(&config)).unwrap();
+        let args = Claude.memory_redirect_args(dir, &env_for(&config), &[]).unwrap();
         assert_eq!(args[0], "--settings");
         let v: serde_json::Value = serde_json::from_str(&args[1]).unwrap();
         assert_eq!(v["autoMemoryDirectory"], dir.to_string_lossy().as_ref());
 
         // 用户自己设过：尊重，不加。
         std::fs::write(config.join("settings.json"), r#"{"autoMemoryDirectory":"D:\\mine"}"#).unwrap();
-        assert_eq!(Claude.memory_redirect_args(dir, &env_for(&config)), None);
+        assert_eq!(Claude.memory_redirect_args(dir, &env_for(&config), &[]), None);
         // 坏文件、空值按没设过。
         std::fs::write(config.join("settings.json"), "{ not json").unwrap();
-        assert!(Claude.memory_redirect_args(dir, &env_for(&config)).is_some());
+        assert!(Claude.memory_redirect_args(dir, &env_for(&config), &[]).is_some());
         std::fs::write(config.join("settings.json"), r#"{"autoMemoryDirectory":"  "}"#).unwrap();
-        assert!(Claude.memory_redirect_args(dir, &env_for(&config)).is_some());
+        assert!(Claude.memory_redirect_args(dir, &env_for(&config), &[]).is_some());
         // cmd 会解释的字符：不加。
-        assert_eq!(Claude.memory_redirect_args(std::path::Path::new(r"C:\a&b\memory"), &env_for(&config)), None);
+        assert_eq!(Claude.memory_redirect_args(std::path::Path::new(r"C:\a&b\memory"), &env_for(&config), &[]), None);
+        // 启动参数里已有 --settings（两种写法）：claude 只认最后一个，追加会顶掉用户那份，不加。
+        let user = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(Claude.memory_redirect_args(dir, &env_for(&config), &user(&["--model", "opus", "--settings", r"C:\x\my.json"])), None);
+        assert_eq!(Claude.memory_redirect_args(dir, &env_for(&config), &user(&[r#"--settings={"env":{}}"#])), None);
+        assert!(Claude.memory_redirect_args(dir, &env_for(&config), &user(&["--setting-sources", "user"])).is_some());
         let _ = std::fs::remove_dir_all(&config);
+    }
+
+    /// 默认账号（会话 env 里没有 CLAUDE_CONFIG_DIR）：子进程启动前会剥掉继承来的 CLAUDE_CONFIG_DIR
+    /// （meowo-pty clean_env），claude 实际用的是 `~/.claude`。这里也得算到那儿，不能跟 Meowo 进程自己的环境走。
+    #[test]
+    fn default_account_config_dir_ignores_inherited_env() {
+        let home = crate::home_dir().unwrap();
+        assert_eq!(config_dir(&[]), Some(home.join(".claude")));
     }
 }
 
