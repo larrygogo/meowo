@@ -114,10 +114,16 @@ fn 从它拉出的下一层分支或换名备份包含它_不算合并() {
 
 #[test]
 fn 集成类分支名() {
-    for name in ["main", "develop", "dev", "release/1.2", "sprint/integrate", "integration"] {
+    for name in [
+        "main", "develop", "dev", "release/1.2", "sprint/integrate", "integration", "team/integ",
+    ] {
         assert!(crate::worktree::integration_branch(name, None), "{name}");
     }
-    for name in ["feat/b", "backup/x", "fix/integrity-check", "sprint/login", "maintenance"] {
+    for name in [
+        "feat/b", "backup/x", "fix/integrity-check", "sprint/login", "maintenance",
+        "feat/integrate-stripe", "feature/integration", "feature/integration-tests",
+        "integrations/slack", "wip/integration", "fix/integrator-crash", "backup/integrate", "release",
+    ] {
         assert!(!crate::worktree::integration_branch(name, None), "{name}");
     }
     assert!(crate::worktree::integration_branch("trunk-next", Some("trunk-next")));
@@ -509,4 +515,71 @@ fn 判定时跑_git_status_不改写_index() {
     std::fs::write(&file, std::fs::read(&file).unwrap()).unwrap();
     git(&fx.wt, &["status", "--porcelain"]).unwrap();
     assert_eq!(std::fs::metadata(&index).unwrap().modified().unwrap(), before);
+}
+
+
+#[test]
+fn 名字带_integrate_的叠放分支也不算合并() {
+    clear_remote_cache();
+    let fx = fixture("stacked-integ");
+    run(&fx.main, &["checkout", "-q", "-b", "feat/integrate-payments", "feat/done"]);
+    std::fs::write(fx.main.join("c.txt"), "c\n").unwrap();
+    run(&fx.main, &["add", "."]);
+    run(&fx.main, &["commit", "-qm", "stacked"]);
+    run(&fx.main, &["push", "-q", "-u", "origin", "feat/integrate-payments"]);
+    run(&fx.main, &["checkout", "-q", "main"]);
+    clear_remote_cache();
+    let status = status_for_dir(&fx.wt, &nobody, &no_pr);
+    assert_eq!(status.contained_in, None, "{status:?}");
+    assert!(!status.eligible);
+}
+
+#[test]
+fn 查不了_pr_时换名推的评审分支还在_不清() {
+    clear_remote_cache();
+    let fx = fixture("renamed-review");
+    // 自己的分支删掉，换名推一份评审分支（上面可能挂着 PR），再合进集成分支。
+    run(&fx.wt, &["push", "-q", "origin", "HEAD:refs/heads/review/done"]);
+    run(&fx.main, &["push", "-q", "origin", "--delete", "feat/done"]);
+    merge_into_integration(&fx);
+    clear_remote_cache();
+    let offline = status_for_dir(&fx.wt, &nobody, &no_gh);
+    assert!(!offline.eligible, "{offline:?}");
+    // 能查到 PR、确认没有 PR 时照常可清。
+    clear_remote_cache();
+    let known = status_for_dir(&fx.wt, &nobody, &no_pr);
+    assert!(known.eligible, "{known:?}");
+}
+
+#[test]
+fn 开在_develop_上的_worktree_被_release_包含也不清() {
+    clear_remote_cache();
+    let fx = fixture("on-develop");
+    let wt = fx._sandbox.root.join("wt-develop");
+    run(&fx.main, &["worktree", "add", "-q", "-b", "develop", wt.to_str().unwrap()]);
+    std::fs::write(wt.join("d.txt"), "d\n").unwrap();
+    run(&wt, &["add", "."]);
+    run(&wt, &["commit", "-qm", "dev"]);
+    run(&wt, &["push", "-q", "-u", "origin", "develop"]);
+    run(&wt, &["push", "-q", "origin", "HEAD:refs/heads/release/1.0"]);
+    clear_remote_cache();
+    let status = status_for_dir(&wt, &nobody, &no_pr);
+    assert_eq!(status.contained_in, None, "{status:?}");
+}
+
+#[test]
+fn 主检出里被跟踪的_bin_不当构建产物() {
+    let fx = fixture("tracked-bin");
+    std::fs::create_dir_all(fx.main.join("bin")).unwrap();
+    std::fs::write(fx.main.join("bin/run.sh"), "echo\n").unwrap();
+    std::fs::write(fx.main.join(".gitignore"), "node_modules\nbin/*.local\n").unwrap();
+    run(&fx.main, &["add", "."]);
+    run(&fx.main, &["commit", "-qm", "scripts"]);
+    run(&fx.wt, &["merge", "-q", "main"]);
+    std::fs::write(fx.main.join("bin/secrets.local"), "A=1\n").unwrap();
+    std::fs::write(fx.wt.join("bin/secrets.local"), "A=1\n").unwrap();
+    assert!(!has_local_only_files(&fx.wt, Some(&fx.main)), "和主检出一样");
+    std::fs::write(fx.wt.join("bin/secrets.local"), "A=2\n").unwrap();
+    assert!(has_local_only_files(&fx.wt, Some(&fx.main)), "改过");
+    assert!(!crate::worktree::notable_ignored(&fx.wt).is_empty());
 }

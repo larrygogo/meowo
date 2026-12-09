@@ -314,8 +314,8 @@ pub(crate) fn has_local_only_files(top: &Path, main: Option<&Path>) -> bool {
         .any(|rel| !same_as_main(&top.join(rel), &main.join(rel), &mut budget))
 }
 
-/// 这些目录名常是构建输出，但也有人拿来放手工下载的工具、导出的报告。
-/// 主检出里也有同名目录时才当构建产物，否则当成只在这里有的文件。
+/// 这些目录名常是构建输出，但也有人拿来放手工下载的工具、导出的报告，或者是被跟踪的脚本目录。
+/// 主检出里也有同名目录、而且没被 git 跟踪时才当构建产物，否则当成只在这里有的文件。
 const AMBIGUOUS_OUTPUT: &[&str] = &["dist", "dist-mobile", "build", "out", "bin", "obj", "coverage"];
 
 /// 被忽略的条目 `rel` 落在能重新生成的目录里。依赖、缓存目录直接算；有歧义的目录名要主检出里也有。
@@ -327,7 +327,11 @@ pub(crate) fn rebuildable_here(rel: &str, main: Option<&Path>) -> bool {
     if !AMBIGUOUS_OUTPUT.contains(&parts[i]) {
         return true;
     }
-    main.is_some_and(|m| m.join(parts[..=i].join("/")).is_dir())
+    let dir = parts[..=i].join("/");
+    main.is_some_and(|m| {
+        m.join(&dir).is_dir()
+            && super::git(m, &["ls-files", "--", &dir]).is_some_and(|out| out.is_empty())
+    })
 }
 
 /// `here` 和 `there` 内容完全一样（目录则逐个文件比）。比较的文件数超过预算就当不一样。

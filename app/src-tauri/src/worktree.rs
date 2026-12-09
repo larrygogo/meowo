@@ -388,6 +388,18 @@ pub(crate) fn remote_containing(common: &Path, top: &Path, pr_known: bool) -> Op
         top,
         &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
     );
+    let default_of = |remote: &str| {
+        git(
+            top,
+            &["symbolic-ref", "--short", "-q", &format!("refs/remotes/{remote}/HEAD")],
+        )
+        .and_then(|d| d.strip_prefix(&format!("{remote}/")).map(str::to_string))
+    };
+    // 自己就是集成分支（开在 develop 上的常驻 worktree）：被 release/* 包含不说明它用完了。
+    let own_remote = upstream.as_deref().and_then(|u| u.split_once('/')).map(|(r, _)| r);
+    if integration_branch(&branch, default_of(own_remote.unwrap_or("origin")).as_deref()) {
+        return None;
+    }
     if !pr_known {
         let (own_remote, own_branch) = upstream
             .as_deref()
@@ -408,6 +420,7 @@ pub(crate) fn remote_containing(common: &Path, top: &Path, pr_known: bool) -> Op
             "refs/remotes",
         ],
     )?;
+    let mut integration = Vec::new();
     for full in refs.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let Some(short) = full.strip_prefix("refs/remotes/") else {
             continue;
@@ -415,15 +428,21 @@ pub(crate) fn remote_containing(common: &Path, top: &Path, pr_known: bool) -> Op
         let Some((remote, rbranch)) = short.split_once('/') else {
             continue;
         };
-        if rbranch == "HEAD" || rbranch == branch || upstream.as_deref() == Some(short) {
+        if rbranch == "HEAD" {
             continue;
         }
-        let default = git(
-            top,
-            &["symbolic-ref", "--short", "-q", &format!("refs/remotes/{remote}/HEAD")],
-        );
-        let default = default.as_deref().and_then(|d| d.strip_prefix(&format!("{remote}/")));
-        if !integration_branch(rbranch, default) {
+        if integration_branch(rbranch, default_of(remote).as_deref()) {
+            integration.push((short, remote, rbranch));
+            continue;
+        }
+        // 查不了 PR 时，还在远端的非集成分支包含它（换名推的评审分支、叠放的下一层），
+        // 可能挂着开着的 PR，或者还在开发：不认。
+        if !pr_known && remote_heads(common, top, remote)?.contains_key(rbranch) {
+            return None;
+        }
+    }
+    for (short, remote, rbranch) in integration {
+        if rbranch == branch || upstream.as_deref() == Some(short) {
             continue;
         }
         let Some(heads) = remote_heads(common, top, remote) else {
@@ -447,15 +466,27 @@ pub(crate) fn remote_containing(common: &Path, top: &Path, pr_known: bool) -> Op
     None
 }
 
-/// 集成类分支：远端默认分支、常见主干名、`release/*`，以及名字里某一段以 integrat 开头的分支
-/// （如 `sprint/integrate`、`integration`）。只有合进这些分支才算「合进了别处」。
+/// 集成类分支：远端默认分支、常见主干名、`release/*`，以及某一段正好是 integrate / integration / integ
+/// 的分支（如 `sprint/integrate`）。第一段是 feat、fix 这类功能前缀的不算（`feat/integrate-stripe`、
+/// `feature/integration` 是功能分支）。只有合进这些分支才算「合进了别处」。
 fn integration_branch(name: &str, default: Option<&str>) -> bool {
     const NAMES: &[&str] = &["main", "master", "trunk", "develop", "development", "dev", "staging"];
-    default == Some(name)
-        || NAMES.contains(&name)
-        || name.starts_with("release/")
-        || name.starts_with("releases/")
-        || name.split('/').any(|seg| seg.starts_with("integrat"))
+    const SEGMENTS: &[&str] = &["integrate", "integration", "integ"];
+    const WORK_PREFIXES: &[&str] = &[
+        "feat", "feature", "features", "fix", "bugfix", "hotfix", "wip", "backup", "chore", "docs",
+        "refactor", "test", "tests", "exp", "experiment", "spike", "tmp", "temp",
+    ];
+    if default == Some(name) || NAMES.contains(&name) {
+        return true;
+    }
+    let first = name.split('/').next().unwrap_or_default();
+    if first == "release" || first == "releases" {
+        return name.contains('/');
+    }
+    if WORK_PREFIXES.contains(&first) {
+        return false;
+    }
+    name.split('/').any(|seg| SEGMENTS.contains(&seg))
 }
 
 /// 清掉这个仓库的远端分支缓存。删除前复查用：要的是此刻的远端，不是几分钟前的。
