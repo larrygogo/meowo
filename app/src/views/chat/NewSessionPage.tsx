@@ -39,8 +39,10 @@ import { busyProps } from "../../busyButton";
 /** 「最近会话」列几条（对照 Kimi 新建页输入框下的最近会话，更多去会话管理页）。 */
 const RECENT_LIMIT = 5;
 
-export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, onMoreSessions, onClose }: {
+export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, onMoreSessions, onClose, onProviderChange }: {
   prefill: { cwd?: string | null; provider?: string | null };
+  /** 选中的 agent 变了（含首帧）：底部状态条把这家排在第一格。 */
+  onProviderChange?: (provider: AgentId) => void;
   /** 点「最近会话」里的一条：直接回到那条会话接着聊。 */
   onOpenSession?: (sessionId: number) => void;
   /** 「查看更多」：去会话管理页，预选当前工作区。 */
@@ -67,6 +69,9 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   const { cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError, agents, avail, opts, setOpts,
     activeProfiles, relayPins, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, modelCatalog, dynamicChoices,
     surface, setSurface, supportsChat } = form;
+  const onProviderChangeRef = useRef(onProviderChange);
+  onProviderChangeRef.current = onProviderChange;
+  useEffect(() => { onProviderChangeRef.current?.(provider); }, [provider]);
   const [message, setMessage] = useState(restoreText ? initialDraft?.prompt ?? "" : "");
   // 粘进来的截图/文件（用户反馈：新建页粘不了图，只能等会话起来再贴一次）。和对话页同一套
   // 落盘与附件形状，发出去后交给对话页的发送通道，原生贴图 / 附路径降级都在那边。

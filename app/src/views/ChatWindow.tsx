@@ -112,7 +112,8 @@ import type { SendErrorExit } from "./chat/SendErrorExits";
 import { appendTerminalText, modeFromScreen, terminalAttention as detectTerminalAttention, visibleTerminalText, type AttentionGrammar } from "../terminalAttention";
 import { Dropdown } from "./menu";
 // 恢复时的权限改选需要 agent 的启动选项声明表（与新建会话面板同源）。
-import { listAgents, type AgentDescriptor } from "../api";
+import { listAgents, type AgentDescriptor, type AgentId, type Settings } from "../api";
+import { useSettingsEffect } from "../hooks/useSettings";
 // 「切换引擎」分组的目标 agent 图标（前端资产表，未知 id 走中性兜底）。
 import { agentAssets, tintStyle } from "../providers";
 
@@ -1379,13 +1380,22 @@ export function ChatWindow() {
     }),
   ];
 
-  const statusBar = !remoteUi() && !adminOpen && !newSessionOpen && history && provider ? (
+  // 状态条是各家额度条，新建会话页也要有：第一格跟着页上选中的 agent，账号用它当前账号（新会话就用这个）。
+  const [newSessionProvider, setNewSessionProvider] = useState<AgentId | null>(null);
+  const [activeProfileIds, setActiveProfileIds] = useState<Settings["active_profile"]>({});
+  useSettingsEffect((s) => setActiveProfileIds(s.active_profile ?? {}));
+  const barProvider = newSessionOpen ? newSessionProvider : history ? provider : null;
+  const barProfile = newSessionOpen
+    ? (newSessionProvider ? activeProfileIds?.[newSessionProvider] ?? null : null)
+    : history?.profile ?? null;
+  const barDescriptor = barProvider ? agentsForOptions?.find((agent) => agent.id === barProvider) ?? null : null;
+  const statusBar = !remoteUi() && !adminOpen && barProvider ? (
     <div className="chat-statusbar-wrap" hidden={settingsOpen}>
       <ChatStatusBar
-        provider={provider}
-        profile={history.profile ?? null}
-        agentName={agentDisplayName ?? provider}
-        supportsAccount={currentAgentDescriptor?.supports_account === true}
+        provider={barProvider}
+        profile={barProfile}
+        agentName={barDescriptor?.display_name ?? barProvider}
+        supportsAccount={barDescriptor?.supports_account === true}
       />
     </div>
   ) : null;
@@ -1477,6 +1487,7 @@ export function ChatWindow() {
             dropped={newSessionDrop}
             onOpenSession={selectSession}
             onMoreSessions={openAdminFor}
+            onProviderChange={setNewSessionProvider}
             // 手机是盖在列表上的整页，要有自己的关闭钮；桌面与宽屏网页靠侧栏选会话让位，不传。
             onClose={compactChrome ? closeNewSession : undefined}
             onLaunched={(tempId, launchedProvider, message, files) => {
