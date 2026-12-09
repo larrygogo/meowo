@@ -342,7 +342,9 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt, conc
   const liveActivity = isRunning ? activity : null;
   // 单个子任务跑完只留勾（文字和时长重复）；单个在跑且写出了当前一步，转圈加那一步就够了。
   // 一批的计数、失败、中断都要写出来。
-  const quietStatus = count <= 1 && (summary?.tone === "completed" || (summary?.tone === "running" && !!liveActivity));
+  // 单个子任务跑完只留勾（时长就在旁边）。在跑时「运行中」照常写：窄了当前一步会被省略到看不见，
+  // 只剩一个圆圈说明不了什么。
+  const quietStatus = count <= 1 && summary?.tone === "completed";
   return (
     <>
     <details ref={detailsRef} className="chat-subagent" data-enter-id={item.id} open={open || undefined} onToggle={(event) => {

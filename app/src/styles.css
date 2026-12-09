@@ -7305,8 +7305,9 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 /* 标题是这行的主信息：正文色，只收缩不拉伸——拉伸会把状态和箭头推到行末，一行小字被摊成横幅。
    窄窗下先让「当前一步」收缩（flex-shrink 大），标题最后才省略。 */
 .chat-subagent-desc { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text); }
-/* 在跑时它此刻在做的一步：灰色等宽小字，空间不够时最先被省略。 */
-.chat-subagent-activity { min-width: 0; flex: 0 1000 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-faint); font-family: var(--cc-mono); font-size: var(--text-xs); }
+/* 在跑时它此刻在做的一步：灰色等宽小字。基准宽 0、只吃标题等排完后的剩余空间（最多到自身宽度），
+   所以窄了先把它省略到没有，标题才开始收；按比例收缩（flex-shrink 大数）会让标题也被压掉零点几像素而先出省略号。 */
+.chat-subagent-activity { min-width: 0; flex: 1 1 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-faint); font-family: var(--cc-mono); font-size: var(--text-xs); }
 /* 展开的内容缩进到标题那条线下（图标 20 + 间距 8），和工具行展开后的结果块一样从正文轴往里收一格。 */
 .chat-subagent-body { padding: var(--sp-4) 0 var(--sp-8) calc(20px + var(--sp-8)); }
 .chat-subagent-hint { padding: var(--sp-6) 0 var(--sp-8); color: var(--cc-text-faint); font-size: var(--text-xs); }

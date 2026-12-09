@@ -38,7 +38,8 @@ describe("主列窄时输入框的模型、权限按钮只留图标", () => {
   it("子任务头窄了先省略「当前一步」，再省略标题；类型不在头上（挪到展开后末尾）", () => {
     expect(css).not.toMatch(/^\.chat-subagent-type \{/m);
     const rule = (sel: string) => { const at = css.search(new RegExp(`^\\${sel} \\{`, "m")); return css.slice(at, css.indexOf("}", at)); };
-    expect(rule(".chat-subagent-activity")).toContain("flex: 0 1000 auto");
+    expect(rule(".chat-subagent-activity")).toContain("flex: 1 1 0");
+    expect(rule(".chat-subagent-activity")).toContain("max-width: max-content");
     expect(rule(".chat-subagent-activity")).toContain("text-overflow: ellipsis");
     expect(rule(".chat-subagent-desc")).toContain("flex: 0 1 auto");
   });

@@ -656,6 +656,33 @@ fn journal_locator(session_id: i64, tool_use_id: &str) -> Option<meowo_protocol:
     journal_locators(session_id).remove(tool_use_id)
 }
 
+/// 探测用的定位：在跑的子任务每几秒探测一次，不能每次都把整段日志读出来（长对话几千条、还要持日志库的锁）。
+/// 定位在派活时就写定、之后不变，所以按（会话, 条目 id）记住；只有问到没记过的 id 时才读一次日志。
+fn probe_locators(
+    session_id: i64,
+    ids: &[String],
+) -> std::collections::HashMap<String, meowo_protocol::journal::SubagentLocator> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Cache = HashMap<i64, HashMap<String, meowo_protocol::journal::SubagentLocator>>;
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let known = |cache: &Cache| -> HashMap<String, meowo_protocol::journal::SubagentLocator> {
+        let Some(session) = cache.get(&session_id) else { return HashMap::new() };
+        ids.iter().filter_map(|id| session.get(id).map(|l| (id.clone(), l.clone()))).collect()
+    };
+    let hit = known(&cache.lock().unwrap_or_else(|e| e.into_inner()));
+    if hit.len() == ids.len() {
+        return hit;
+    }
+    let fresh = journal_locators(session_id);
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if !fresh.is_empty() {
+        guard.insert(session_id, fresh);
+    }
+    known(&guard)
+}
+
 /// 这条会话日志里所有派子代理工具卡的定位，按条目 id 索引。不是日志会话时为空。
 fn journal_locators(session_id: i64) -> std::collections::HashMap<String, meowo_protocol::journal::SubagentLocator> {
     if !crate::journal::imported(session_id) {
@@ -705,7 +732,7 @@ fn probe_subagents(
         return Ok(probes);
     };
     let path = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id);
-    let locators = journal_locators(session_id);
+    let locators = probe_locators(session_id, tool_use_ids);
     for tool_use_id in tool_use_ids {
         // 定位同展开子任务（load_subagent_transcript）：记着子会话 id 的按 id 读，其余按调用 id 在主会话文件里认。
         let locator = locators.get(tool_use_id);

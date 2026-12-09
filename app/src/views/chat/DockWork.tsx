@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { probeSubagentStates, type ChatItem, type ChatHistory } from "../../api";
-import { useSubagentStepProbe } from "./subagentActivity";
+import { recordSubagentSteps, useSubagentStepProbe } from "./subagentActivity";
 import { buildTranscriptTodos, type TaskUpdateCache, type TranscriptTodo } from "../../chat/transcriptTodos";
 import { pushEscLayer } from "../../escLayers";
 import { swallowDismissClick } from "../../dismissClick";
@@ -172,6 +172,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   useEffect(() => { taskUpdateCacheRef.current = new Map(); }, [sessionId]);
   // 子代理面板的 token 与最初委派的说明：向侧车实测（probe_subagent_states），拿不到的 provider 不显示。
   const probeSubagents = useCallback((ids: string[]) => probeSubagentStates(sessionId, ids).then((probes) => {
+    recordSubagentSteps(sessionId, probes);
     const out: Record<string, TaskProbe> = {};
     for (const [id, probe] of Object.entries(probes)) out[id] = { tokens: probe.tokens, description: probe.description };
     return out;
@@ -196,7 +197,8 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
     () => backgroundTasks.subagents.filter((task) => task.state === "run" && !task.resumed).map((task) => task.id),
     [backgroundTasks],
   );
-  useSubagentStepProbe(sessionId, runningSubagentIds);
+  // 子任务面板开着时它自己每 5 秒探测一次（要用量），顺带记下当前一步；这一路让给它，不两路同时读侧车。
+  useSubagentStepProbe(sessionId, runningSubagentIds, panel === "subagents" && backgroundTasks.subagents.length > 0);
 
   // 开着的面板：Esc 关（走层栈，审批卡的 Esc 不抢）；点面板外关（对照 Kimi 的 ChatDock）。
   // 入口胶囊本身除外：它的 click 自己负责开合，若这里先在 pointerdown 关掉，随后的 click
