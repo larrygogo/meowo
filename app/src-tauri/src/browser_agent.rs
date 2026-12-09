@@ -111,6 +111,10 @@ pub(crate) fn handle(session_id: i64, tool: &str, args: &Value) -> Result<Value,
         eprintln!("[browser] 页签 {id} 保持渲染失败：{error}");
     }
     mark_active(app, &panes, id, session_id, action_of(tool, args));
+    // 每种工具一开始就点亮光晕。原来只在读快照、鼠标指元素时顺带点亮，运行脚本、按键、等待
+    // 这几步不经过它们，提示胶囊写着「运行脚本」页面却是暗的（2026-12-09 用户实拍）。
+    // 只发不等：页面卡住时不能让每个工具先白等一轮超时。
+    eval_detached(app, id, &presence(app, id));
     let result = if tool == "browser_screenshot" {
         screenshot(app, id)
     } else {
@@ -1416,6 +1420,21 @@ fn eval(app: &tauri::AppHandle, id: u32, expr: &str) -> Result<Value, String> {
     decode(&raw)
 }
 
+/// 和 eval 同一套外壳（带上 HELPER），但不等结果：只用来改页面上的样子，失败了也无所谓。
+fn eval_detached(app: &tauri::AppHandle, id: u32, expr: &str) {
+    let Ok(webview) = browser_pane::webview(app, id) else {
+        return;
+    };
+    let base = ref_bases()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).copied())
+        .unwrap_or(1);
+    let _ = webview.eval(format!(
+        "(() => {{ try {{ const REF_BASE = {base}; {HELPER}; const H = window.__meowoAgent; ({expr}0); }} catch (e) {{}} }})()"
+    ));
+}
+
 /// eval_with_callback 回来的是「结果的 JSON」，我们的结果本身又是 JSON 字符串，所以拆两层。
 fn decode(raw: &str) -> Result<Value, String> {
     let inner: String = serde_json::from_str(raw)
@@ -1968,6 +1987,9 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
   const CURSOR_MOVE_MS = 420;
   const ACCENT = '#17b58a';
   let cursorRoot = null;
+  // 四边向内淡出的遮罩：左右和底边宽 side，顶边 top（顶上多是导航栏，收窄些）。
+  const band = (side, top) => ['right', 'left', 'bottom', 'top']
+    .map((dir) => 'linear-gradient(to ' + dir + ',#000,transparent ' + (dir === 'bottom' ? top : side) + 'px)').join(',');
   let agentLabel = '';
   let agentTemplate = '';
   const cursor = () => {
@@ -1979,12 +2001,31 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
     host.setAttribute('style', 'all: initial; position: fixed; inset: 0 auto auto 0; width: 0; height: 0; z-index: 2147483647; pointer-events: none;');
     cursorRoot = host.attachShadow({ mode: 'closed' });
     cursorRoot.innerHTML = '<style>'
-      + '.g{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity .3s;box-shadow:inset 0 0 0 1px ' + ACCENT + '40;'
+      // 光效整层 .g：边缘光 + 四边点阵 + 沿边绕行的流光（用户嫌只有一圈绿太单调，要圆点之类的修饰，
+      // 2026-12-09 三版对比后定「点阵流光」）。点阵和流光都只在边缘几十像素的带里，不往网页内容上铺色。
+      + '.g{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity .3s}'
+      + '.g.on{opacity:1}'
+      + '.g:not(.on) *{animation-play-state:paused}'
+      + '.g>*{position:absolute;inset:0;overflow:hidden}'
       // 四条边各一道渐变（同 ego lite 的边缘光）：大半径的内阴影在 Chromium 里会画出一圈圆角矩形的色带。
-      + 'background:linear-gradient(to right,' + ACCENT + '3d,transparent 96px),linear-gradient(to left,' + ACCENT + '3d,transparent 96px),'
-      + 'linear-gradient(to bottom,' + ACCENT + '33,transparent 72px),linear-gradient(to top,' + ACCENT + '3d,transparent 96px)}'
-      + '.g.on{opacity:1;animation:b 2.4s ease-in-out infinite}'
-      + '@keyframes b{50%{opacity:.78}}'
+      + '.e{box-shadow:inset 0 0 0 1px ' + ACCENT + '55;animation:b 2.4s ease-in-out infinite;'
+      + 'background:linear-gradient(to right,' + ACCENT + '33,transparent 88px),linear-gradient(to left,' + ACCENT + '33,transparent 88px),'
+      + 'linear-gradient(to bottom,' + ACCENT + '2b,transparent 64px),linear-gradient(to top,' + ACCENT + '33,transparent 88px)}'
+      + '@keyframes b{50%{opacity:.72}}'
+      // 边带遮罩：四边各一道由实到透明的渐变，叠起来就是一圈向内淡出的框。
+      + '.m1,.m2{-webkit-mask-image:var(--m);mask-image:var(--m)}'
+      + '.m1{--m:' + band(56, 44) + '}.m2{--m:' + band(100, 80) + '}'
+      + '.d{background:radial-gradient(circle,' + ACCENT + ' 0 1.2px,transparent 1.7px) 0 0/14px 14px}'
+      + '.d1{opacity:.42}.d2{background-position:7px 7px;animation:t 3.2s ease-in-out infinite}'
+      + '@keyframes t{0%,100%{opacity:0}50%{opacity:.9}}'
+      // 流光：一团柔光沿视口四边匀速走一圈（offset-path），经过处边缘光和点阵变亮。原先是大扇形绕中心
+      // 转，长边中间快、四角慢，前沿还是硬边，用户嫌「旋转的那个太突兀」（2026-12-09）。
+      + '.s{position:absolute;left:0;top:0;width:300px;height:300px;offset-path:inset(0);offset-rotate:0deg;animation:s 10s linear infinite;'
+      + 'background:radial-gradient(closest-side,' + ACCENT + '55,' + ACCENT + '22 55%,transparent)}'
+      + '.s.p{background:radial-gradient(closest-side,#0fae84,' + ACCENT + '99 45%,transparent)}'
+      // 点阵遮罩挂在不动的外层：亮点和 .d 的点阵对齐，光斑走动时点不会跟着滑。
+      + '.k{position:absolute;inset:0;-webkit-mask:radial-gradient(circle,#000 0 1.9px,transparent 2.4px) 0 0/14px 14px;mask:radial-gradient(circle,#000 0 1.9px,transparent 2.4px) 0 0/14px 14px}'
+      + '@keyframes s{to{offset-distance:100%}}'
       + '.c{position:fixed;left:0;top:0;transform:translate(-100px,-100px);transition:transform ' + CURSOR_MOVE_MS + 'ms cubic-bezier(.22,.9,.3,1),opacity .25s;opacity:0;will-change:transform;}'
       + '.c.on{opacity:1}'
       + '.c svg{display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,.35))}'
@@ -1994,8 +2035,9 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
       + '.tag:empty,.tag.none{display:none}'
       + '.r{position:fixed;left:0;top:0;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:2px solid ' + ACCENT + ';opacity:.9;animation:r .5s ease-out forwards}'
       + '@keyframes r{from{transform:var(--at) scale(.3);opacity:.9}to{transform:var(--at) scale(1.6);opacity:0}}'
-      + '@media (prefers-reduced-motion: reduce){.g.on{animation:none}.c{transition:opacity .25s}}'
-      + '</style><div class="g"></div><div class="c"><svg width="22" height="24" viewBox="0 0 22 24"><path d="M2 2l7.5 19 2.6-7.4L19.5 11z" fill="#1d1f24" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="tag"><span></span></span></div>';
+      + '@media (prefers-reduced-motion: reduce){.g *{animation:none!important}.s{display:none}.c{transition:opacity .25s}}'
+      + '</style><div class="g"><div class="e"></div><div class="d d1 m1"></div><div class="d d2 m1"></div>'
+      + '<div class="m2"><div class="s"></div></div><div class="m1"><div class="k"><div class="s p"></div></div></div></div><div class="c"><svg width="22" height="24" viewBox="0 0 22 24"><path d="M2 2l7.5 19 2.6-7.4L19.5 11z" fill="#1d1f24" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="tag"><span></span></span></div>';
     setTag(cursorRoot, agentLabel);
     // 挂在 <html> 而不是 <body>：body 带 transform 时 fixed 会相对 body 定位、跟着页面滚走。
     document.documentElement.appendChild(host);
