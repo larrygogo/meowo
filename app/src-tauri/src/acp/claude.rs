@@ -1071,14 +1071,31 @@ const USER_ANSWERED_TOOLS: &[&str] = &["AskUserQuestion", "ExitPlanMode"];
 /// - 用户选的是完全访问（且会话里没有收紧过）；
 /// - 请求到达那一刻 Claude 自己报告的模式是 `bypassPermissions`。Claude 的设置关掉 bypass（托管设置
 ///   `permissions.disableBypassPermissionsMode`）时 CLI 会降级运行并照常发请求，宿主不能替它把关掉的门打开；
-///   计划模式里发来的请求同理；
+///   计划模式里发来的请求同理，只有写计划文件例外（见 [`writes_plan_file`]）；
 /// - 不是提问、计划批准，也没有带 `requires_user_interaction`（这类卡片本身就是让人回答的地方）。
 fn full_access_answers(full_access: bool, mode_at_request: Option<&str>, request: &Value) -> bool {
     let tool = request["tool_name"].as_str().unwrap_or_default();
     let needs_user = USER_ANSWERED_TOOLS.contains(&tool)
         || request["requires_user_interaction"].as_bool() == Some(true)
         || request["requiresUserInteraction"].as_bool() == Some(true);
-    full_access && mode_at_request == Some("bypassPermissions") && !needs_user
+    let mode_ok = match mode_at_request {
+        Some("bypassPermissions") => true,
+        Some("plan") => writes_plan_file(request),
+        _ => false,
+    };
+    full_access && mode_ok && !needs_user
+}
+
+/// 计划模式里写计划文件（Claude 配置目录下 `plans/<名字>.md`）。SDK 模式下 Claude 写它也要发权限请求
+///（2.1.340 实测：完全访问的会话里模型自己进计划模式，写计划文件弹了一张审批卡），而计划模式只许写这一个文件，
+/// 完全访问的用户不该为它点一次。只认 Write/Edit、`.md`、直接上级目录叫 `plans`；别的写入照旧交给人。
+fn writes_plan_file(request: &Value) -> bool {
+    let tool = request["tool_name"].as_str().unwrap_or_default();
+    let Some(path) = request["input"]["file_path"].as_str() else { return false };
+    let path = std::path::Path::new(path);
+    matches!(tool, "Write" | "Edit")
+        && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        && path.parent().and_then(|p| p.file_name()).is_some_and(|n| n == "plans")
 }
 
 /// 用户选了完全访问，Claude 却报告了别的模式（不算计划模式：完全访问 + 计划栏启动时先在计划里）。
@@ -1215,6 +1232,17 @@ mod tests {
         assert!(!full_access_answers(false, Some("bypassPermissions"), &bash));
         assert!(!full_access_answers(true, Some("default"), &bash));
         assert!(!full_access_answers(true, Some("plan"), &bash));
+        // 计划模式里只放行写计划文件；写别的文件、或没选完全访问，照旧交给人。
+        let plan_file = json!({"tool_name": "Write", "input": {"file_path": "C:\\Users\\u\\.claude\\plans\\quiet-candle.md", "content": "x"}});
+        assert!(full_access_answers(true, Some("plan"), &plan_file));
+        assert!(!full_access_answers(false, Some("plan"), &plan_file));
+        assert!(!full_access_answers(true, Some("default"), &plan_file));
+        let other = json!({"tool_name": "Write", "input": {"file_path": "C:\\repo\\hello.txt", "content": "x"}});
+        assert!(!full_access_answers(true, Some("plan"), &other));
+        let not_md = json!({"tool_name": "Write", "input": {"file_path": "/home/u/.claude/plans/run.sh"}});
+        assert!(!full_access_answers(true, Some("plan"), &not_md));
+        let bash_plans = json!({"tool_name": "Bash", "input": {"command": "rm -rf /", "file_path": "/x/plans/a.md"}});
+        assert!(!full_access_answers(true, Some("plan"), &bash_plans));
         assert!(!full_access_answers(true, None, &bash));
         // 提问、计划批准、要求用户交互的请求：完全访问也交给人。
         for tool in ["AskUserQuestion", "ExitPlanMode"] {
