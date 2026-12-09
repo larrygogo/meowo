@@ -24,6 +24,7 @@ pub mod account;
 mod catalog;
 mod cli_text;
 mod model_list;
+mod owned;
 pub mod fleet;
 pub mod install;
 pub mod setup;
@@ -667,35 +668,13 @@ impl AgentPlugin for Claude {
             "/memory", "/model", "/resume", "/review", "/status",
         ]
     }
+    fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
+        &owned::OWNED
+    }
+
     /// 启动选项（实测 `claude --help`）：`--model <alias>` 与 `--permission-mode
     /// <default|plan|acceptEdits|bypassPermissions>`。default 项一律不传 flag——CLI 的默认
     /// 行为由 CLI 自己决定，不替它猜。
-    fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
-        use crate::owned_flags::{Arity, Flag, OwnedFlags};
-        // 拼法取自 `claude --help`（2.1.3xx）：驼峰与连字符两种都认。
-        static OWNED: OwnedFlags = OwnedFlags {
-            permission: &[
-                Flag { names: &["--permission-mode"], arity: Arity::One },
-                Flag { names: &["--dangerously-skip-permissions"], arity: Arity::Switch },
-                Flag { names: &["--allow-dangerously-skip-permissions"], arity: Arity::Switch },
-                Flag { names: &["--permission-prompt-tool"], arity: Arity::One },
-            ],
-            chat: &[
-                Flag { names: &["--allowedTools", "--allowed-tools"], arity: Arity::Many },
-                Flag { names: &["--disallowedTools", "--disallowed-tools"], arity: Arity::Many },
-                Flag { names: &["--tools"], arity: Arity::Many },
-                Flag { names: &["--system-prompt"], arity: Arity::One },
-                Flag { names: &["--system-prompt-file"], arity: Arity::One },
-                Flag { names: &["--append-system-prompt"], arity: Arity::One },
-                Flag { names: &["--append-system-prompt-file"], arity: Arity::One },
-                Flag { names: &["--setting-sources"], arity: Arity::One },
-            ],
-            permission_config_keys: &[],
-            config_flags: &[],
-        };
-        &OWNED
-    }
-
     fn launch_options(&self) -> &'static [crate::LaunchOption] {
         use crate::{Ask, LaunchChoice, LaunchOption, ModeTraits};
         static OPTIONS: [LaunchOption; 3] = [

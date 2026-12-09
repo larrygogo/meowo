@@ -574,17 +574,6 @@ impl AgentPlugin for Codex {
         }];
         &MODES
     }
-    /// 启动选项按 0.167.2 TUI `/permissions` 的四档（Read Only / Ask for approval / Approve for me /
-    /// Full Access，exp6 `screen-permissions.txt` 原文，research-codex-opencode §9）。旧版的
-    /// 「Full Auto」（`-a never -s workspace-write`）不再是任何一档，存了它的老会话按默认档恢复。
-    /// 栏 id 仍叫 approval、Full Access 仍用 id `yolo`：老会话存的选择照旧对得上。
-    /// 0.167.2 Windows 实测：经 `--remote` 起的新会话，TUI 侧的 `--sandbox workspace-write` 首轮仍是
-    /// read-only，app-server 侧 `-c sandbox_mode=…` 也一样（真机验证 2026-11-14）；只有会话内
-    /// `thread/settings/update` 设得上。所以会话认领后宿主按存的这一档再用服务补设一次
-    /// （session_settings::apply_launch_server_settings），对话页按 rollout 的实际值显示。
-    /// 会话里经 app-server 改：`server` 片段是宿主 CodexSettingsUpdate 的 JSON（取值用 CLI 参数写法，
-    /// 由 lead_native::codex_app_server 换成 `thread/settings/update` 参数，字段见 ThreadSettingsUpdateParams）。
-    /// 协作模式（Default / Plan）没有启动参数，只在会话里切。
     fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
         use crate::owned_flags::{Arity, Flag, OwnedFlags};
         // 拼法取自 `codex --help`；权限根键是 config.toml 里决定审批与沙箱的那几项。
@@ -610,6 +599,17 @@ impl AgentPlugin for Codex {
         &OWNED
     }
 
+    /// 启动选项按 0.167.2 TUI `/permissions` 的四档（Read Only / Ask for approval / Approve for me /
+    /// Full Access，exp6 `screen-permissions.txt` 原文，research-codex-opencode §9）。旧版的
+    /// 「Full Auto」（`-a never -s workspace-write`）不再是任何一档，存了它的老会话按默认档恢复。
+    /// 栏 id 仍叫 approval、Full Access 仍用 id `yolo`：老会话存的选择照旧对得上。
+    /// 0.167.2 Windows 实测：经 `--remote` 起的新会话，TUI 侧的 `--sandbox workspace-write` 首轮仍是
+    /// read-only，app-server 侧 `-c sandbox_mode=…` 也一样（真机验证 2026-11-14）；只有会话内
+    /// `thread/settings/update` 设得上。所以会话认领后宿主按存的这一档再用服务补设一次
+    /// （session_settings::apply_launch_server_settings），对话页按 rollout 的实际值显示。
+    /// 会话里经 app-server 改：`server` 片段是宿主 CodexSettingsUpdate 的 JSON（取值用 CLI 参数写法，
+    /// 由 lead_native::codex_app_server 换成 `thread/settings/update` 参数，字段见 ThreadSettingsUpdateParams）。
+    /// 协作模式（Default / Plan）没有启动参数，只在会话里切。
     fn launch_options(&self) -> &'static [crate::LaunchOption] {
         use crate::{Ask, LaunchChoice, LaunchOption, ModeSwitch, ModeTraits};
         static OPTIONS: [LaunchOption; 2] = [

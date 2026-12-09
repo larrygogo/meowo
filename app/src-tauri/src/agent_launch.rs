@@ -131,9 +131,11 @@ pub(crate) fn chat_session_argv(
     session_argv_with(agent, extra)
 }
 
-/// 用户填的启动参数里有没有权限类参数（终端会话里以用户的为准，设置页据此提示）。
-pub(crate) fn user_sets_permission(agent: &dyn meowo_agent::AgentPlugin) -> bool {
-    meowo_agent::owned_flags::has_permission_args(&extra_args(agent.id()), agent.owned_flags())
+/// 用户填的启动参数里有没有对话会话会剥掉的参数（权限、工具名单、系统提示、设置……），设置页据此提示：
+/// 只提示权限参数时，写了 `--allowedTools` 的人看不到任何说明，对话里它静默失效（做空 redteam-1 P7）。
+pub(crate) fn user_args_dropped_in_chat(agent: &dyn meowo_agent::AgentPlugin) -> bool {
+    let user = extra_args(agent.id());
+    meowo_agent::owned_flags::strip_for_chat(&user, agent.owned_flags(), true).len() != user.len()
 }
 
 fn session_argv_with(agent: &dyn meowo_agent::AgentPlugin, extra: Vec<String>) -> Vec<String> {
@@ -225,7 +227,7 @@ pub(crate) struct AgentLaunchInfo {
     /// 填了命令但找不到这个程序 → 用户填的原文。
     command_missing: Option<String>,
     /// 启动参数里写了权限类参数：终端会话以它为准，界面上选的权限档对终端会话不生效，对话会话里被忽略。
-    args_set_permission: bool,
+    args_dropped_in_chat: bool,
 }
 
 fn info_of(id: &str) -> Result<AgentLaunchInfo, String> {
@@ -239,7 +241,7 @@ fn info_of(id: &str) -> Result<AgentLaunchInfo, String> {
     Ok(AgentLaunchInfo {
         default_command,
         command_missing: meowo_agent::command_override::missing(id),
-        args_set_permission: user_sets_permission(agent),
+        args_dropped_in_chat: user_args_dropped_in_chat(agent),
     })
 }
 

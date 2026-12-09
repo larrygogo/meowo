@@ -240,8 +240,8 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
           />
         </div>
         {errorOf("args")}
-        {info?.args_set_permission && (
-          <p className="agent-cfg-note" data-testid={"agent-args-permission-" + id}>{t.account.launchArgsPermission}</p>
+        {info?.args_dropped_in_chat && (
+          <p className="agent-cfg-note" data-testid={"agent-args-chat-note-" + id}>{t.account.launchArgsChatDropped}</p>
         )}
       </div>
 

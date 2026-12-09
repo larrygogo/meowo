@@ -694,12 +694,6 @@ impl AgentPlugin for Kimi {
             new_id_pattern: r"Forked to (session_[0-9a-fA-F-]+)",
         })
     }
-    /// 启动 flag 取自 `kimi --help`（kimi-code 0.2x 实测）：`--auto` / `-y, --yolo` 是权限档，
-    /// `--plan` 是计划模式。维度 id 与 [`Self::mode_controls`] 对齐，前端两处共用同一套文案。
-    ///
-    /// **不声明 model**：`-m, --model <alias>` 确实存在，但别名来自用户的 `config.toml`
-    /// （`kimi provider` 可增删），不是产品固定值。本表只放插件能担保的字面量——
-    /// 硬编码一份别名清单，用户改了 provider 后就会静默传一个不存在的模型。
     fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
         use crate::owned_flags::{Arity, Flag, OwnedFlags};
         // 拼法取自 `kimi --help`（0.4x）。计划模式 `--plan` 也决定能不能动手，和权限档一起让给用户。
@@ -716,6 +710,12 @@ impl AgentPlugin for Kimi {
         &OWNED
     }
 
+    /// 启动 flag 取自 `kimi --help`（kimi-code 0.2x 实测）：`--auto` / `-y, --yolo` 是权限档，
+    /// `--plan` 是计划模式。维度 id 与 [`Self::mode_controls`] 对齐，前端两处共用同一套文案。
+    ///
+    /// **不声明 model**：`-m, --model <alias>` 确实存在，但别名来自用户的 `config.toml`
+    /// （`kimi provider` 可增删），不是产品固定值。本表只放插件能担保的字面量——
+    /// 硬编码一份别名清单，用户改了 provider 后就会静默传一个不存在的模型。
     fn launch_options(&self) -> &'static [crate::LaunchOption] {
         if crate::installation(crate::id::KIMI)
             .is_some_and(|installation| installation.variant_tag == "modern")

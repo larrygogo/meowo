@@ -258,9 +258,6 @@ impl AgentPlugin for Antigravity {
         models::parse_catalog(output, self.resolve().map(|inst| inst.data_dir).as_deref())
     }
 
-    /// 启动模式（`agy --help`：`--mode` 只收 accept-edits / auto / plan）。不传时 agy 用 auto
-    /// （cli_reference.md：可用时默认 auto）；「每步都问」的 default 档没有启动参数，只能启动后
-    /// Shift+Tab 切过去，所以不列（列了做不到）。
     fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
         use crate::owned_flags::{Arity, Flag, OwnedFlags};
         // 档位表里用到的两个参数（`--mode` 同时管计划模式）。
@@ -276,6 +273,9 @@ impl AgentPlugin for Antigravity {
         &OWNED
     }
 
+    /// 启动模式（`agy --help`：`--mode` 只收 accept-edits / auto / plan）。不传时 agy 用 auto
+    /// （cli_reference.md：可用时默认 auto）；「每步都问」的 default 档没有启动参数，只能启动后
+    /// Shift+Tab 切过去，所以不列（列了做不到）。
     fn launch_options(&self) -> &'static [crate::LaunchOption] {
         use crate::{Ask, LaunchChoice, LaunchOption, ModeSwitch, ModeTraits};
         static OPTIONS: [LaunchOption; 2] = [LaunchOption {

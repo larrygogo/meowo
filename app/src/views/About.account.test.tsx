@@ -146,8 +146,8 @@ beforeEach(() => {
   api.listRelayModels.mockResolvedValue([]);
   api.setRelaySecret.mockResolvedValue(undefined);
   api.logoutAgent.mockResolvedValue(undefined);
-  api.agentLaunchInfo.mockResolvedValue({ default_command: "C:/bin/claude.exe", command_missing: null, args_set_permission: false });
-  api.setAgentCommand.mockResolvedValue({ default_command: "claude", command_missing: null, args_set_permission: false });
+  api.agentLaunchInfo.mockResolvedValue({ default_command: "C:/bin/claude.exe", command_missing: null, args_dropped_in_chat: false });
+  api.setAgentCommand.mockResolvedValue({ default_command: "claude", command_missing: null, args_dropped_in_chat: false });
   api.setAgentLaunchArgs.mockResolvedValue(undefined);
   api.setAgentEnv.mockResolvedValue(undefined);
   dialog.confirm.mockReset();
@@ -1131,17 +1131,17 @@ describe("AccountSection 自定义命令 / 启动参数 / 环境变量", () => {
     render(<AccountSection />);
     const input = (await screen.findByTestId("agent-command-claude")) as HTMLInputElement;
     await waitFor(() => expect(input.placeholder).toBe("C:/bin/claude.exe"));
-    api.setAgentCommand.mockResolvedValue({ default_command: "claude", command_missing: "D:/nope.exe", args_set_permission: false });
+    api.setAgentCommand.mockResolvedValue({ default_command: "claude", command_missing: "D:/nope.exe", args_dropped_in_chat: false });
     fireEvent.change(input, { target: { value: "  D:/nope.exe " } });
     fireEvent.blur(input);
     await waitFor(() => expect(api.setAgentCommand).toHaveBeenCalledWith("claude", "D:/nope.exe"));
     expect(await screen.findByTestId("agent-command-missing-claude")).toBeTruthy();
   });
 
-  it("启动参数里写了权限参数：参数下面说明终端会话按它运行", async () => {
-    api.agentLaunchInfo.mockResolvedValue({ default_command: "claude", command_missing: null, args_set_permission: true });
+  it("启动参数里有对话会话不用的参数：参数下面说明", async () => {
+    api.agentLaunchInfo.mockResolvedValue({ default_command: "claude", command_missing: null, args_dropped_in_chat: true });
     render(<AccountSection />);
-    expect(await screen.findByTestId("agent-args-permission-claude")).toBeTruthy();
+    expect(await screen.findByTestId("agent-args-chat-note-claude")).toBeTruthy();
   });
 
   it("启动参数引号没闭合：后端拒收，提示在参数下面", async () => {
