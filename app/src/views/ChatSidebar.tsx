@@ -1711,6 +1711,16 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
         {sessions !== null && syncLost && (
           <div className="chat-sync-warn is-lost chat-sidebar-sync-warn" role="alert">{t.chat.syncInterrupted}</div>
         )}
+        {/* 「Bot」节排在最上面，也在「暂无会话」之类的空态之前：空态说的是下面的会话节。 */}
+        {showBots && (
+          <BotSidebarSection
+            items={botItems}
+            activeId={activeId}
+            approvalAwaitingIds={approvalAwaitingIds}
+            onSelect={onSelect}
+            onError={(text) => fail(text)}
+          />
+        )}
         {sessions === null && loadFailed && (
           /* 首载失败：不是「暂无会话」。给重试出口——load 的失败路径已把 limit 等状态
              留在首页口径，直接重发 refresh 即可。 */
@@ -1731,15 +1741,6 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                 筛选/搜索/归档视图下的空是「条件不中」，不该引导新建。 */}
             {!search.trim() && !dirFilter && !archivedView && <SidebarEmptyNext newSessionActive={!!newSessionActive} t={t} />}
           </div>
-        )}
-        {showBots && (
-          <BotSidebarSection
-            items={botItems}
-            activeId={activeId}
-            approvalAwaitingIds={approvalAwaitingIds}
-            onSelect={onSelect}
-            onError={(text) => fail(text)}
-          />
         )}
         {renderedGroups
           ? renderedGroups.map(({ group, isFolded, sectionHidden, shown }, index) => {

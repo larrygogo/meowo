@@ -537,7 +537,16 @@ impl AgentPlugin for Claude {
             return None;
         }
         Some(crate::InstructionsLaunch {
-            args: vec!["--append-system-prompt-file".into(), file.to_string_lossy().into_owned()],
+            // 记忆文件免批准：bot 每记一件事都弹一次批准没法用（2026-12-09 开发版实测）。只放行 cwd（bot 家目录）
+            // 下的 MEMORY.md 和 memory/，人设 SOUL.md 仍要批准。规则按 cwd 相对路径解析；多个 --allowedTools
+            // 会合并，不顶掉前面 Meowo MCP 的放行（2.1.340 实测）。
+            args: vec![
+                "--append-system-prompt-file".into(),
+                file.to_string_lossy().into_owned(),
+                "--allowedTools".into(),
+                "Edit(./MEMORY.md)".into(),
+                "Edit(./memory/**)".into(),
+            ],
             env: vec![("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into())],
         })
     }
@@ -1569,7 +1578,8 @@ mod memory_tests {
     fn instructions_file_is_appended_and_auto_memory_turned_off() {
         let p = Claude;
         let l = p.instructions_file_launch(std::path::Path::new("C:/d/bot-state/x/instructions.md"), &[]).unwrap();
-        assert_eq!(l.args, vec!["--append-system-prompt-file".to_string(), "C:/d/bot-state/x/instructions.md".into()]);
+        assert_eq!(&l.args[..2], &["--append-system-prompt-file".to_string(), "C:/d/bot-state/x/instructions.md".into()]);
+        assert_eq!(&l.args[2..], &["--allowedTools".to_string(), "Edit(./MEMORY.md)".into(), "Edit(./memory/**)".into()]);
         assert_eq!(l.env, vec![("CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(), "1".to_string())]);
         let user = vec!["--append-system-prompt-file".to_string(), "mine.md".into()];
         assert!(p.instructions_file_launch(std::path::Path::new("x.md"), &user).is_none());

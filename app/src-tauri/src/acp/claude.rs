@@ -66,6 +66,8 @@ struct ClaudeSession {
     child: Mutex<Child>,
     /// Claude 自己的会话 id（`--session-id`），也是 transcript 文件名。
     claude_session_id: String,
+    /// 启动目录：bot 会话按它在回合结束时对记忆账。
+    cwd: String,
     /// 宿主发出的控制请求（initialize、interrupt）在等的应答。
     pending: Mutex<HashMap<String, Sender<Value>>>,
     next_id: AtomicU64,
@@ -476,6 +478,7 @@ fn spawn(
         stdin: Mutex::new(stdin),
         child: Mutex::new(child),
         claude_session_id: claude_id,
+        cwd: cwd.to_string(),
         pending: Mutex::default(),
         next_id: AtomicU64::new(1),
         open_requests: Mutex::default(),
@@ -657,6 +660,8 @@ fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, ms
                 let _ = store.finish_turn(sid, text, crate::now_ms());
             }
             crate::watch::emit_board_changed(app, "chat-claude-turn-done");
+            // 对话界面的回合不经 hook 服务（CLI 自己的 hook 可能落进别的实例或本地库），在这里对 bot 的记忆账。
+            crate::bots::on_turn_end_in(&session.cwd);
         }
         // 第一回合开始时的 init 与之后的 commands_changed：命令目录以它为准（分得清命令和技能）。
         "system" => {

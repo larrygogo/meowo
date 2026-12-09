@@ -165,9 +165,12 @@ pub(crate) async fn recent_cwds(
             return Ok(with_virtual(rows, virtual_rows).into_iter().map(|(cwd, _)| cwd).take(limit).collect());
         }
         let hidden = settings.hidden_workspaces;
+        // bot 的家目录不算工作区：bot 会话在侧栏单列一节，新建会话也不该默认落进去。
+        let bots = crate::bots::homes();
         let rows = store
-            .recent_cwds_with_last(limit.saturating_add(hidden.len()))
+            .recent_cwds_with_last(limit.saturating_add(hidden.len()).saturating_add(bots))
             .map_err(|error| error.to_string())?;
+        let rows: Vec<_> = rows.into_iter().filter(|(cwd, _)| bots == 0 || !crate::bots::is_home(cwd)).collect();
         let rows = with_virtual(rows, virtual_rows);
         Ok(with_pinned_first(
             &settings.pinned_workspaces,

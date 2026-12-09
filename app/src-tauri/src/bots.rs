@@ -31,6 +31,13 @@ const HISTORY_MAX: usize = 1000;
 const DETAIL_CHANGES: usize = 50;
 const NAME_MAX_CHARS: usize = 40;
 const SOUL: &str = "SOUL.md";
+/// 对账和用户操作串行：Stop hook、启动、设置页同时对账时，不串行会把同一次变化记两遍（开发版实测）。
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn locked<T>(f: impl FnOnce() -> T) -> T {
+    let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    f()
+}
 const MEMORY: &str = "MEMORY.md";
 
 fn data_dir() -> PathBuf {
@@ -73,6 +80,11 @@ impl Layout {
 /// 这个 cwd 是不是 bot 的家目录（启动时预写信任、侧栏归类用）。
 pub(crate) fn is_home(cwd: &str) -> bool {
     meowo_protocol::bot::owner(&Layout::current().root, cwd).is_some()
+}
+
+/// 现有 bot 的个数（工作区清单按它多取几行，补上被滤掉的家目录）。
+pub(crate) fn homes() -> usize {
+    list_in(&Layout::current()).len()
 }
 
 // ═══ 记忆行 ═══
@@ -171,12 +183,9 @@ fn history_dir(state: &Path) -> PathBuf {
 fn push_change(state: &Path, now: i64, kind: BotChangeKind, file: &str, before: &str, after: &str) -> Result<(), String> {
     let dir = history_dir(state);
     std::fs::create_dir_all(&dir).map_err(|e| format!("bot/write_failed:{e}"))?;
-    let (added, removed) = if file == MEMORY {
-        let (b, a) = (lines(before), lines(after));
-        (missing(&a, &b), missing(&b, &a))
-    } else {
-        (Vec::new(), Vec::new())
-    };
+    // 人设也按行列出增删，修改记录里看得出改了什么（撤销仍按整份 before/after）。
+    let (b, a) = (lines(before), lines(after));
+    let (added, removed) = (missing(&a, &b), missing(&b, &a));
     let mut seq = 0u32;
     let id = loop {
         let id = format!("{now:013}-{seq:03}");
@@ -278,22 +287,31 @@ pub(crate) fn sync_home(layout: &Layout, home: &Path, now: i64) -> Result<usize,
     Ok(gone.len())
 }
 
-/// hook 收到 Stop 时调：cwd 是 bot 家目录就对账。不是 bot 或出错都只打日志，不影响 hook 落库。
+/// hook 服务收到一个请求时调：是 Stop 且 cwd 在某个 bot 家目录里就对账。
+/// 请求体是 reporter 的信封（`HookRequest`），事件原文在 `payload` 字符串里。
 pub(crate) fn on_turn_end(hook_body: &str) {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(hook_body) else {
-        return;
-    };
-    if v.get("hook_event_name").and_then(|e| e.as_str()) != Some("Stop") {
-        return;
+    if let Some(cwd) = stop_cwd(hook_body) {
+        on_turn_end_in(&cwd);
     }
-    let Some(cwd) = v.get("cwd").and_then(|c| c.as_str()) else {
-        return;
-    };
+}
+
+/// 信封里是 Stop 事件时取出它的 cwd。
+fn stop_cwd(hook_body: &str) -> Option<String> {
+    let envelope: serde_json::Value = serde_json::from_str(hook_body).ok()?;
+    let payload: serde_json::Value = serde_json::from_str(envelope.get("payload")?.as_str()?).ok()?;
+    if payload.get("hook_event_name")?.as_str()? != "Stop" {
+        return None;
+    }
+    Some(payload.get("cwd")?.as_str()?.to_string())
+}
+
+/// 一个回合结束：cwd 是 bot 家目录就对账。不是 bot 或出错都只打日志，不影响调用方。
+pub(crate) fn on_turn_end_in(cwd: &str) {
     let layout = Layout::current();
     let Some((home, _)) = meowo_protocol::bot::owner(&layout.root, cwd) else {
         return;
     };
-    match sync_home(&layout, &home, meowo_store::now_ms()) {
+    match locked(|| sync_home(&layout, &home, meowo_store::now_ms())) {
         Ok(0) => {}
         Ok(n) => eprintln!("Meowo bot: {} 本轮被删的 {n} 行记忆已写回", home.display()),
         Err(e) => eprintln!("Meowo bot: {} 对账失败: {e}", home.display()),
@@ -320,7 +338,7 @@ fn agents_md(name: &str) -> String {
 fn memory_rules() -> &'static str {
     "## How to keep memory\n\n\
      - To remember a new fact, append one line to MEMORY.md in this folder: `- YYYY-MM-DD fact` (today's date). \
-     One short fact per line.\n\
+     One short fact per line. Use your file editing tool, not shell commands, to change MEMORY.md and memory/.\n\
      - Longer notes go in memory/<topic>.md; add a line to MEMORY.md that points to the file.\n\
      - Do not delete or rewrite lines in MEMORY.md. If the user wants something forgotten, ask them to delete it \
      in the bot settings in Meowo; lines deleted here are put back.\n\
@@ -370,7 +388,7 @@ pub(crate) fn launch(provider: &str, cwd: Option<&str>, argv: &[String]) -> (Vec
         return none;
     };
     let layout = Layout::current();
-    match prepare_launch(&layout, cwd, meowo_store::now_ms()) {
+    match locked(|| prepare_launch(&layout, cwd, meowo_store::now_ms())) {
         Ok(Some(file)) => match plugin.instructions_file_launch(&file, argv) {
             Some(l) => (l.args, l.env),
             None => none,
@@ -632,7 +650,7 @@ pub(crate) async fn bot_list() -> Result<Vec<BotDto>, String> {
 #[tauri::command]
 pub(crate) async fn bot_create(app: tauri::AppHandle, name: String, soul: String, agent: String) -> Result<BotDto, String> {
     // 信任在第一次启动时预写（terminal::account::prepare_launch_profile 认得 bot 家目录）。
-    let bot = blocking(move || create_in(&Layout::current(), &name, &soul, &agent, meowo_store::now_ms())).await?;
+    let bot = blocking(move || locked(|| create_in(&Layout::current(), &name, &soul, &agent, meowo_store::now_ms()))).await?;
     announce(&app);
     Ok(bot)
 }
@@ -642,10 +660,12 @@ pub(crate) async fn bot_detail(id: String) -> Result<BotDetailDto, String> {
     blocking(move || {
         let layout = Layout::current();
         // 打开设置页时也对一次账：会话在外部终端里跑、Meowo 没收到 Stop 时，页面上看到的仍是对过账的。
-        if let Ok(home) = layout.home(&id) {
-            let _ = sync_home(&layout, &home, meowo_store::now_ms());
-        }
-        detail_in(&layout, &id)
+        locked(|| {
+            if let Ok(home) = layout.home(&id) {
+                let _ = sync_home(&layout, &home, meowo_store::now_ms());
+            }
+            detail_in(&layout, &id)
+        })
     })
     .await
 }
@@ -663,21 +683,21 @@ pub(crate) async fn bot_session(id: String) -> Result<Option<i64>, String> {
 
 #[tauri::command]
 pub(crate) async fn bot_update(app: tauri::AppHandle, id: String, name: String, soul: String) -> Result<BotDetailDto, String> {
-    let out = blocking(move || update_in(&Layout::current(), &id, &name, &soul, meowo_store::now_ms())).await?;
+    let out = blocking(move || locked(|| update_in(&Layout::current(), &id, &name, &soul, meowo_store::now_ms()))).await?;
     announce(&app);
     Ok(out)
 }
 
 #[tauri::command]
 pub(crate) async fn bot_forget(app: tauri::AppHandle, id: String, line: String) -> Result<BotDetailDto, String> {
-    let out = blocking(move || forget_in(&Layout::current(), &id, &line, meowo_store::now_ms())).await?;
+    let out = blocking(move || locked(|| forget_in(&Layout::current(), &id, &line, meowo_store::now_ms()))).await?;
     announce(&app);
     Ok(out)
 }
 
 #[tauri::command]
 pub(crate) async fn bot_undo(app: tauri::AppHandle, id: String, change: String) -> Result<BotDetailDto, String> {
-    let out = blocking(move || undo_in(&Layout::current(), &id, &change, meowo_store::now_ms())).await?;
+    let out = blocking(move || locked(|| undo_in(&Layout::current(), &id, &change, meowo_store::now_ms()))).await?;
     announce(&app);
     Ok(out)
 }
@@ -685,6 +705,20 @@ pub(crate) async fn bot_undo(app: tauri::AppHandle, id: String, change: String) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// hook 服务收到的是 reporter 信封，事件名和 cwd 在 payload 字符串里（曾按顶层读，Stop 永远认不出）。
+    #[test]
+    fn stop_cwd_reads_the_reporter_envelope() {
+        let wrap = |payload: serde_json::Value| {
+            serde_json::json!({"provider": "claude", "payload": payload.to_string(), "db": "x"}).to_string()
+        };
+        let stop = wrap(serde_json::json!({"hook_event_name": "Stop", "cwd": "C:/bots/bot-1"}));
+        assert_eq!(stop_cwd(&stop).as_deref(), Some("C:/bots/bot-1"));
+        let other = wrap(serde_json::json!({"hook_event_name": "PreToolUse", "cwd": "C:/bots/bot-1"}));
+        assert_eq!(stop_cwd(&other), None);
+        let bare = serde_json::json!({"hook_event_name": "Stop", "cwd": "C:/bots/bot-1"}).to_string();
+        assert_eq!(stop_cwd(&bare), None);
+    }
 
     fn sandbox(tag: &str) -> Layout {
         let dir = std::env::temp_dir().join(format!("meowo-bots-{tag}-{}-{}", std::process::id(), meowo_store::now_ms()));
