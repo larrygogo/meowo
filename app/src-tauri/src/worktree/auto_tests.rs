@@ -721,3 +721,82 @@ fn 查不了_pr_时_合并后才从集成分支拉出的分支不挡() {
     let status = status_for_dir(&fx.wt, &nobody, &no_gh);
     assert!(status.eligible, "{status:?}");
 }
+
+fn second_clone(fx: &Fixture, name: &str) -> PathBuf {
+    let other = fx._sandbox.root.join(name);
+    StdCommand::new("git")
+        .args(["clone", "-q"])
+        .arg(&fx.remote)
+        .arg(&other)
+        .output()
+        .unwrap();
+    run(&other, &["config", "user.name", "t"]);
+    run(&other, &["config", "user.email", "t@t"]);
+    other
+}
+
+#[test]
+fn 本机主分支过时_叠放分支同步过新主分支_仍不算合并() {
+    clear_remote_cache();
+    let fx = fixture("stale-main");
+    let other = second_clone(&fx, "other");
+    run(&other, &["checkout", "-q", "-b", "integration/stripe", "origin/feat/done"]);
+    std::fs::write(other.join("s.txt"), "s\n").unwrap();
+    run(&other, &["add", "."]);
+    run(&other, &["commit", "-qm", "stripe"]);
+    run(&other, &["push", "-q", "-u", "origin", "integration/stripe"]);
+    run(&fx.wt, &["fetch", "-q", "origin"]);
+    // 别处主分支往前走，叠放分支同步了它；本机不 fetch。
+    run(&other, &["checkout", "-q", "main"]);
+    std::fs::write(other.join("m.txt"), "m\n").unwrap();
+    run(&other, &["add", "."]);
+    run(&other, &["commit", "-qm", "main moves"]);
+    run(&other, &["push", "-q", "origin", "main"]);
+    run(&other, &["checkout", "-q", "integration/stripe"]);
+    run(&other, &["merge", "-q", "--no-ff", "-m", "sync", "main"]);
+    run(&other, &["push", "-q", "origin", "integration/stripe"]);
+    clear_remote_cache();
+    let status = status_for_dir(&fx.wt, &nobody, &no_pr);
+    assert_eq!(status.contained_in, None, "{status:?}");
+}
+
+#[test]
+fn 叠放分支同步了另一条集成分支_仍不算合并() {
+    clear_remote_cache();
+    let fx = fixture("sync-sprint");
+    // 冲刺线上有别的工作，但不包含 feat/done。
+    run(&fx.main, &["checkout", "-q", "-b", "sprint/integrate", "main"]);
+    std::fs::write(fx.main.join("o.txt"), "o\n").unwrap();
+    run(&fx.main, &["add", "."]);
+    run(&fx.main, &["commit", "-qm", "other"]);
+    run(&fx.main, &["push", "-q", "-u", "origin", "sprint/integrate"]);
+    run(&fx.main, &["checkout", "-q", "-b", "integration/stripe", "feat/done"]);
+    std::fs::write(fx.main.join("s.txt"), "s\n").unwrap();
+    run(&fx.main, &["add", "."]);
+    run(&fx.main, &["commit", "-qm", "stripe"]);
+    run(&fx.main, &["merge", "-q", "--no-ff", "-m", "sync sprint", "sprint/integrate"]);
+    run(&fx.main, &["push", "-q", "-u", "origin", "integration/stripe"]);
+    run(&fx.main, &["checkout", "-q", "main"]);
+    clear_remote_cache();
+    let status = status_for_dir(&fx.wt, &nobody, &no_pr);
+    assert_eq!(status.contained_in, None, "{status:?}");
+}
+
+#[test]
+fn 刚从集成分支拉出还没提交的_worktree_不清() {
+    clear_remote_cache();
+    let fx = fixture("fresh");
+    merge_into_integration(&fx);
+    run(&fx.main, &["fetch", "-q", "origin"]);
+    let wt = fx._sandbox.root.join("wt-fresh");
+    run(
+        &fx.main,
+        &["worktree", "add", "-q", "--track", "-b", "feat/fresh", wt.to_str().unwrap(), "origin/sprint/integrate"],
+    );
+    for lookup in [no_pr as fn(&Path) -> PrLookup, no_gh] {
+        clear_remote_cache();
+        let status = status_for_dir(&wt, &nobody, &lookup);
+        assert_eq!(status.contained_in, None, "{status:?}");
+        assert!(!status.eligible);
+    }
+}

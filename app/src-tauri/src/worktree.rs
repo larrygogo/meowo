@@ -414,6 +414,12 @@ pub(crate) fn remote_containing(common: &Path, top: &Path, pr_known: bool) -> Op
     if integration_branch(&branch, default_of(own_remote).as_deref()) {
         return None;
     }
+    // 刚从集成分支拉出、自己还没提交过（reflog 只有「Created from」一条）：被包含只因为还没开工。
+    let reflog = git(top, &["reflog", "show", "--format=%gs", &format!("refs/heads/{branch}")])?;
+    let entries: Vec<&str> = reflog.lines().filter(|l| !l.trim().is_empty()).collect();
+    if entries.len() == 1 && entries[0].starts_with("branch: Created from") {
+        return None;
+    }
     // 自己的远端分支只认同名的那条。从 origin/sprint/integrate 拉出的分支，git 默认把上游设成集成分支，
     // 那不是「自己的」，照常参与包含判定（之前把它跳过了，合进去也永远认不出）。
     if !pr_known && remote_heads(common, top, own_remote)?.contains_key(branch.as_str()) {
@@ -448,8 +454,36 @@ pub(crate) fn remote_containing(common: &Path, top: &Path, pr_known: bool) -> Op
             others.push((remote, rbranch, default));
         }
     }
-    let exclude_of = |remote: &str, default: &Option<String>| {
-        default.as_ref().map(|d| format!("refs/remotes/{remote}/{d}"))
+    // 算「别的工作」时要排除的提交：远端此刻的主分支，和还没包含 HEAD 的其他集成分支
+    // （同步主分支、同步冲刺线带进来的提交不算别的工作）。用远端此刻的提交，不用本地可能过时的引用；
+    // 本地没有就拉一次，拉不到就不排除这一条。
+    let exclude_of = |remote: &str, default: &Option<String>, except: &str| -> Vec<String> {
+        let Some(heads) = remote_heads(common, top, remote) else {
+            return Vec::new();
+        };
+        let default = default.clone().or_else(|| {
+            ["main", "master", "trunk", "develop"]
+                .into_iter()
+                .find(|b| heads.contains_key(*b))
+                .map(str::to_string)
+        });
+        let mut out = Vec::new();
+        for (name, tip) in &heads {
+            if name == except || !integration_branch(name, default.as_deref()) {
+                continue;
+            }
+            let local = git(top, &["cat-file", "-e", &format!("{tip}^{{commit}}")]).is_some()
+                || (git_net(top, &["fetch", "--quiet", "--no-tags", remote, name]).is_some()
+                    && git(top, &["cat-file", "-e", &format!("{tip}^{{commit}}")]).is_some());
+            if !local {
+                continue;
+            }
+            let is_default = default.as_deref() == Some(name.as_str());
+            if is_default || git(top, &["merge-base", "--is-ancestor", "HEAD", tip]).is_none() {
+                out.push(tip.clone());
+            }
+        }
+        out
     };
     // 上游排最前：从它拉出来就是认它当基线，合回去就是用完了。
     integration.sort_by_key(|(short, ..)| upstream.as_deref() != Some(*short));
@@ -462,16 +496,18 @@ pub(crate) fn remote_containing(common: &Path, top: &Path, pr_known: bool) -> Op
         let Some(live) = heads.get(rbranch) else {
             continue; // 远端已经没有这个分支了
         };
-        // 主分支本身不排除；别的集成分支排除主分支上已有的提交，免得叠放分支同步过主分支就像有了别的工作。
-        let exclude = (default.as_deref() != Some(rbranch))
-            .then(|| exclude_of(remote, &default))
-            .flatten();
+        // 主分支本身不排除；别的集成分支排除主分支和其他集成分支上已有的提交。
+        let exclude = if default.as_deref() == Some(rbranch) {
+            Vec::new()
+        } else {
+            exclude_of(remote, &default, rbranch)
+        };
         // 上游（从它拉出来的）包含 HEAD 就算合回去了，快进合并也认得出。
         // 别的集成分支还要上面有别的工作：只有从 HEAD 长出来的提交的，是叠放在它上面的分支，
         // 名字再像集成分支（integration/stripe）也不算合进去了。快进合并进非上游的分支因此认不出（安全侧）。
         let merged = || {
             git(top, &["merge-base", "--is-ancestor", "HEAD", live]).is_some()
-                && (is_upstream || has_other_work(top, live, exclude.as_deref()) == Some(true))
+                && (is_upstream || has_other_work(top, live, &exclude) == Some(true))
         };
         // 远端提交本地没有：拉一次再比。拉不到就算了，不当成包含。
         if merged()
@@ -492,7 +528,7 @@ pub(crate) fn remote_containing(common: &Path, top: &Path, pr_known: bool) -> Op
             let Some(live) = remote_heads(common, top, remote)?.get(rbranch).cloned() else {
                 continue;
             };
-            if has_other_work(top, &live, exclude_of(remote, &default).as_deref()) == Some(true) {
+            if has_other_work(top, &live, &exclude_of(remote, &default, rbranch)) == Some(true) {
                 continue;
             }
             if git(top, &["merge-base", &live, &integration_tip]).is_some_and(|mb| mb != head) {
@@ -505,11 +541,11 @@ pub(crate) fn remote_containing(common: &Path, top: &Path, pr_known: bool) -> Op
 }
 
 /// `tip` 上有没有不是从 HEAD 长出来的提交（别的分支合进来的、HEAD 合进去之前就有的）。
-/// 叠放分支、换名备份上的提交全都从 HEAD 长出来，返回 false。`exclude` 上已有的提交不算
-/// （传主分支：同步主分支带进来的不算别的工作）。本地没有这个提交时返回 None。
-fn has_other_work(top: &Path, tip: &str, exclude: Option<&str>) -> Option<bool> {
+/// 叠放分支、换名备份上的提交全都从 HEAD 长出来，返回 false。`exclude` 里这些提交上已有的不算
+/// （主分支、别的集成分支：同步它们带进来的不算别的工作）。本地没有这个提交时返回 None。
+fn has_other_work(top: &Path, tip: &str, exclude: &[String]) -> Option<bool> {
     let range = format!("HEAD..{tip}");
-    let not = exclude.map(|e| format!("^{e}"));
+    let not: Vec<String> = exclude.iter().map(|e| format!("^{e}")).collect();
     let count = |ancestry: bool| -> Option<u64> {
         let mut args = vec!["rev-list", "--count"];
         if ancestry {
@@ -517,9 +553,7 @@ fn has_other_work(top: &Path, tip: &str, exclude: Option<&str>) -> Option<bool> 
             args.push("--ancestry-path=HEAD");
         }
         args.push(&range);
-        if let Some(n) = &not {
-            args.push(n);
-        }
+        args.extend(not.iter().map(String::as_str));
         git(top, &args)?.trim().parse().ok()
     };
     Some(count(false)? > count(true)?)
