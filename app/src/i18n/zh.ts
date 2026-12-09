@@ -2805,7 +2805,7 @@ export const zh = {
     launchCommandReset: "恢复默认",
     launchCommandMissing: "找不到这个程序，新会话会启动失败",
     launchArgs: "启动参数",
-    launchArgsChatDropped: "对话会话不用这里的权限、工具名单、系统提示和设置参数，按选的权限档运行；终端会话照用。",
+    launchArgsChatDropped: "对话会话不用这里的权限、工具名单、系统提示和设置参数，按选的权限档运行。终端会话照用。",
     launchArgsPlaceholder: "没有额外参数，例如 --verbose",
     launchArgRemove: (arg: string) => `删除参数 ${arg}`,
     launchEnv: "环境变量",

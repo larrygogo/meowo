@@ -27,7 +27,7 @@ export function isTestFile(file) {
   return (
     /\.(test|spec)\.(ts|tsx)$/.test(file) ||
     /(^|\/)(tests?|__tests__|e2e)\//.test(file) ||
-    /(^|\/)([a-z_]+_)?tests?\.rs$/.test(file)
+    /(^|\/)([a-z_]+_)?tests\.rs$/.test(file)
   );
 }
 
@@ -57,8 +57,11 @@ export function withoutTestModules(lines) {
         for (const c of code) depth += c === "{" ? 1 : c === "}" ? -1 : 0;
         if (depth <= 0) break;
       }
-      i = j;
-      continue;
+      // 配不上（跨行字符串、块注释里有括号）就不剔除：宁可多数，不能让后面的产品代码整段不算（redteam-2 N4）。
+      if (j < lines.length) {
+        i = j;
+        continue;
+      }
     }
     out.push(lines[i]);
   }

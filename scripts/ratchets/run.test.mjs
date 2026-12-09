@@ -43,6 +43,8 @@ test("行数：开头一行 #[cfg(test)] 绕不过去，测试模块后面的代
   assert.equal(countLines("x.rs", `#[cfg(test)]\nuse std::fmt::Debug;\n${body}\n`), 12);
   assert.equal(countLines("x.rs", `#[cfg(test)]\nmod a {\n fn t() {}\n}\n${body}\n`), 10);
   assert.equal(countLines("x.rs", `#[cfg(test)]\nmod tests;\n${body}\n`), 12);
+  // 测试模块里括号配不上（块注释里的 {）：整块照数，后面的代码不会被吞掉
+  assert.equal(countLines("x.rs", `#[cfg(test)]\nmod t {\n /* { */\n}\n${body}\n`), 14);
 });
 
 test("测试文件不计行数", () => {
@@ -51,6 +53,8 @@ test("测试文件不计行数", () => {
   assert.ok(isTestFile("app/src-tauri/src/acp/tests.rs"));
   assert.ok(isTestFile("app/src-tauri/src/acp/option_tests.rs"));
   assert.ok(!isTestFile("app/src-tauri/src/probe_redteam.rs"), "probe 不豁免");
+  assert.ok(!isTestFile("app/src-tauri/src/session_test.rs"), "单数 test 不豁免");
+  assert.ok(!isTestFile("app/src-tauri/src/test.rs"));
   assert.ok(!isTestFile("app/src/foo.tsx"));
   assert.ok(!isTestFile("app/src-tauri/src/testing_mode.rs"));
 });
