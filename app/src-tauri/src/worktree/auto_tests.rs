@@ -1,6 +1,6 @@
 use super::*;
 use crate::worktree::tests::{fixture, no_gh, nobody, run, top_of, Fixture};
-use crate::worktree::{evaluate, Facts, SubmoduleState};
+use crate::worktree::{evaluate, git, Facts, SubmoduleState};
 use std::time::Duration;
 
 fn clear_remote_cache() {
@@ -404,4 +404,19 @@ fn 通知文案_最多列三个名字() {
 fn 日志时间戳是_utc_日期() {
     let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_765_269_000);
     assert_eq!(utc_stamp(t), "2025-12-09 08:30:00 UTC");
+}
+
+#[test]
+fn 判定时跑_git_status_不改写_index() {
+    let fx = fixture("optional-locks");
+    let tracked = git(&fx.wt, &["ls-files"]).unwrap();
+    let file = fx.wt.join(tracked.lines().next().unwrap());
+    let index = git(&fx.wt, &["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+    let index = PathBuf::from(index.unwrap());
+    let before = std::fs::metadata(&index).unwrap().modified().unwrap();
+    // 内容不变、时间变了：index 里记的文件状态过期，普通 git status 会顺手重写 index。
+    std::thread::sleep(Duration::from_millis(1100));
+    std::fs::write(&file, std::fs::read(&file).unwrap()).unwrap();
+    git(&fx.wt, &["status", "--porcelain"]).unwrap();
+    assert_eq!(std::fs::metadata(&index).unwrap().modified().unwrap(), before);
 }

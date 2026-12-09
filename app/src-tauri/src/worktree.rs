@@ -136,8 +136,15 @@ fn command(program: &str) -> Command {
 }
 
 /// 在工作目录里跑 git。失败返回 None——调用方必须把 None 当成「查不清楚」，按不能删处理。
+/// 关掉可选锁：`git status` 默认会顺手刷新 index，这会让下一轮把 worktree 当成「刚改过」。
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = command("git").arg("-C").arg(dir).args(args).output().ok()?;
+    let out = command("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
+        .ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
