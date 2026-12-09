@@ -10,6 +10,7 @@ import type { JournalItem } from "../../generated/contracts/JournalItem";
 import type { Dict } from "../../i18n/zh";
 import { buildStepTodos, type TaskUpdateCache } from "../../chat/transcriptTodos";
 import type { ConversationLine } from "../chat/exportMarkdown";
+import type { UnseenKind } from "../chat/unseen";
 import type { DockFacts } from "../chat/DockWork";
 import { isPlanNote } from "../chat/imageTools";
 import { promptRecallText } from "../chat/promptRecall";
@@ -40,16 +41,20 @@ export function journalPromptHistory(list: readonly JournalItem[]): string[] {
   });
 }
 
-/** 未读计数的口径：用户的话、Agent 的回复、出错卡（同 countsAsUnseen）。 */
-export function journalCountsAsUnseen(item: JournalItem): boolean {
+/** 未读计数的口径：用户的话、Agent 的回复、出错卡（同 unseenKind；连着的 Agent 正文合算一条，见 chat/unseen.ts）。 */
+export function journalUnseenKind(item: JournalItem): UnseenKind | null {
   const body = item.body;
-  if (body.kind === "message") return body.role !== "reasoning" && !!body.text.trim();
-  return body.kind === "status" && body.presentation === "error";
+  if (body.kind === "message") {
+    if (body.role === "reasoning" || !body.text.trim()) return null;
+    return body.role === "user" ? "user" : "agent";
+  }
+  return body.kind === "status" && body.presentation === "error" ? "error" : null;
 }
 
+/** 有几条人能认出来的消息（判断「有没有内容」用）。 */
 export function journalContentCount(list: readonly JournalItem[]): number {
   let n = 0;
-  for (const item of list) if (journalCountsAsUnseen(item)) n += 1;
+  for (const item of list) if (journalUnseenKind(item) !== null) n += 1;
   return n;
 }
 

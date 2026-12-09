@@ -5,11 +5,10 @@ import { getChatHistory, getSessionLineage, type AgentDescriptor, type ChatHisto
 import { isHandoffInjectedPrompt } from "../../views/chat/historyMeta";
 import { echoItemId, type OutgoingPrompt } from "../../views/chat/outgoingPrompts";
 import { useSessionState, type SessionScope } from "../../views/chat/sessionScope";
-import { countsAsUnseen } from "../../views/chat/useStickToBottom";
 
 type PrefixSegment = { provider: string; items: ChatItem[]; cleared: boolean };
 
-export function useTimelineItems({ scope, sessionId, history, items, pendingEchoes, agentsForOptions, provider, onOlderItems }: {
+export function useTimelineItems({ scope, sessionId, history, items, pendingEchoes, agentsForOptions, provider }: {
   scope: SessionScope;
   sessionId: number;
   history: ChatHistory | null;
@@ -19,11 +18,7 @@ export function useTimelineItems({ scope, sessionId, history, items, pendingEcho
   pendingEchoes: readonly OutgoingPrompt[];
   agentsForOptions: AgentDescriptor[] | null;
   provider: string | null | undefined;
-  /** 前插了这么多条旧消息（按 countsAsUnseen 计）：未读快照要同步抬高。异步回来时才调，调用方可以引用后面才声明的滚动 ref。 */
-  onOlderItems: (added: number) => void;
 }) {
-  const onOlderItemsRef = useRef(onOlderItems);
-  onOlderItemsRef.current = onOlderItems;
   // 渲染序列 = 真实 transcript + 乐观回显（以 user_text 形态挂在末尾）。
   // 消解/计数等逻辑一律读真实 items，回显只进显示层。交接注入语同样只在显示层处理：
   // 早先「切换引擎」串成接续链的会话，前序段已内联、分隔条说过来历，直接滤掉；复制出来的
@@ -67,9 +62,6 @@ export function useTimelineItems({ scope, sessionId, history, items, pendingEcho
           });
         }
         if (!cancelled) {
-          // 前序段是旧历史（同 loadEarlier 的前插）：未读快照同步抬高，否则接续段
-          // 在脱离底部期间到达时，整段旧消息会被差值算成未读。
-          onOlderItemsRef.current(segments.reduce((n, segment) => n + segment.items.filter(countsAsUnseen).length, 0));
           setPrefixSegments(segments);
         }
       } catch {

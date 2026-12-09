@@ -27,7 +27,7 @@ import { Transcript, type TranscriptAgent } from "../../views/chat/Transcript";
 import { TranscriptSearch } from "../../views/chat/TranscriptSearch";
 import { UserMessageNav } from "../../views/chat/UserMessageNav";
 import { WelcomePanel, type WelcomeInfo } from "../../views/chat/WelcomePanel";
-import { ChevronDownIcon } from "../../views/sticker/icons";
+import { JumpToLatest } from "../../views/chat/JumpToLatest";
 import { ChatSessionPage } from "../../views/chatsession/ChatSessionPage";
 import type { OutgoingQueue } from "../send/useOutgoingQueue";
 import type { SendPipeline } from "../send/useSendPipeline";
@@ -199,12 +199,7 @@ export function ConversationView(props: ConversationViewProps) {
           <NewRowsContext.Provider value={newRowsId}>
             <Transcript sessionId={sessionId} items={timelineItems} agent={transcriptAgent} activity={turnActivityOf(tone)} alive={history?.connected ?? false} foldTurns={foldTurns} />
           </NewRowsContext.Provider>
-          {!scroll.atBottom && (
-            <button type="button" className={"chat-jump-latest" + (tone === "running" ? " is-running" : "")} onClick={scroll.jumpToLatest}>
-              {tone === "running" ? <SnakeSpinner /> : <ChevronDownIcon />}{t.chat.jumpLatest}
-              {scroll.unseenCount > 0 && <span className="chat-jump-latest-count" aria-live="polite">{scroll.unseenCount > 99 ? "99+" : scroll.unseenCount}</span>}
-            </button>
-          )}
+          <JumpToLatest atBottom={scroll.atBottom} running={tone === "running"} unseenCount={scroll.unseenCount} onJump={scroll.jumpToLatest} />
         </>}
       <TurnAnnouncer running={!loading && tone === "running"} sessionId={sessionId} />
       <CardAnnouncer />

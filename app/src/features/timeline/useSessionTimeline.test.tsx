@@ -87,16 +87,14 @@ function useFixture(initial: number, onPtyOutput: () => void) {
   const undoPendingRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);
-  const awayCountRef = useRef<number | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   const timeline = useSessionTimeline({ sessionId, scope });
   const view = useTimelineItems({
     scope, sessionId, history, items: timeline.items, pendingEchoes: [], agentsForOptions: null, provider: "claude",
-    onOlderItems: (added) => { if (awayCountRef.current !== null) awayCountRef.current += added; },
   });
   const sync = useTimelineSync({
     sessionId, setSessionId, timeline, history, setHistory, setCapabilityOffset,
-    activeSessionRef, switchedFromRef, undoPendingRef, scrollRef, followRef, awayCountRef, setAtBottom, onPtyOutput,
+    activeSessionRef, switchedFromRef, undoPendingRef, scrollRef, followRef, setAtBottom, onPtyOutput,
   });
   const switchTo = (id: number) => {
     switchedFromRef.current = activeSessionRef.current;
@@ -109,7 +107,7 @@ function useFixture(initial: number, onPtyOutput: () => void) {
     }
     setSessionId(id);
   };
-  return { sessionId, history, capabilityOffset, atBottom, timeline, view, sync, switchTo, scrollRef, followRef, awayCountRef };
+  return { sessionId, history, capabilityOffset, atBottom, timeline, view, sync, switchTo, scrollRef, followRef };
 }
 
 function mount(initial: number, onPtyOutput: () => void = () => {}) {
@@ -198,19 +196,17 @@ describe("加载更早与顶部哨兵", () => {
     });
   }
 
-  it("按 earliest 一屏屏往上翻，前插不重复，翻到文件头入口消失；旧消息不算未读、跳过一次吸底", async () => {
+  it("按 earliest 一屏屏往上翻，前插不重复，翻到文件头入口消失；跳过一次吸底（旧消息不算未读由 useStickToBottom 按位置数保证）", async () => {
     truncatedSession();
     const result = mount(33);
     await flush();
     expect(shown(result)).toEqual(["recent"]);
     expect(result.current.timeline.hasEarlier).toBe(true);
-    result.current.awayCountRef.current = 0;
 
     await act(async () => { await result.current.sync.loadEarlier(); });
     expect(api.getChatHistory).toHaveBeenCalledWith(33, 0, undefined, 120);
     expect(shown(result)).toEqual(["mid", "recent"]);
     expect(result.current.timeline.hasEarlier).toBe(true);
-    expect(result.current.awayCountRef.current).toBe(1);
     expect(result.current.followRef.current).toBe(false);
 
     await act(async () => { await result.current.sync.loadEarlier(); });
@@ -434,18 +430,16 @@ describe("切会话归零与快照", () => {
     expect(diag.logChatEvent).toHaveBeenCalledWith(4, expect.objectContaining({ reason: "snapshot_mismatch" }));
   });
 
-  it("接续会话的前序段：拉到后接在前面并抬高未读快照；换会话归零后重新拉", async () => {
+  it("接续会话的前序段：拉到后接在前面；换会话归零后重新拉", async () => {
     api.getSessionLineage.mockImplementation((id: number) => Promise.resolve([{ id: id - 1, provider: "kimi" }, { id, provider: "claude" }]));
     api.getChatHistory.mockImplementation((id: number, _offset: number, full?: boolean) => {
       if (full) return Promise.resolve(hist(id, [text(`prev-${id}`)]));
       return Promise.resolve(hist(id, [text(`cur-${id}`)], { reset: true, predecessorId: id - 1 }));
     });
     const result = mount(11);
-    result.current.awayCountRef.current = 0;
     await flush();
     await flush();
     expect(shown(result)).toEqual(["prev-10", "handoff-current", "cur-11"]);
-    expect(result.current.awayCountRef.current).toBe(1);
     expect(result.current.view.showHandoffNote).toBe(false);
 
     act(() => result.current.switchTo(21));

@@ -110,16 +110,15 @@ describe("各模块登记在 scope 上的状态", () => {
     const { result } = renderHook(() => {
       const scope = useSessionScope();
       const scrollRef = useRef<HTMLDivElement>(null);
-      return { scope, stick: useStickToBottom({ scrollRef, visible: false, timelineItems: [], contentCount: 0, scope }) };
+      return { scope, stick: useStickToBottom({ scrollRef, visible: false, view: { items: [] as string[], idOf: (id: string) => id, kind: () => null }, scope }) };
     });
     act(() => {
       result.current.stick.followRef.current = false;
-      result.current.stick.awayCountRef.current = 4;
       result.current.stick.setAtBottom(false);
     });
     act(() => result.current.scope.reset());
     expect(result.current.stick.followRef.current).toBe(true);
-    expect(result.current.stick.awayCountRef.current).toBeNull();
+    expect(result.current.stick.unseenCount).toBe(0);
     expect(result.current.stick.atBottom).toBe(true);
   });
 
