@@ -7,6 +7,7 @@ import { cleanup, renderHook } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.resolve(null)) }));
 import { useGitTitleItems } from "../../features/changes/titleBarItems";
+import { useMemoryTitleItems } from "../../features/memory/titleBarItems";
 import { useOpenWithTitleItems } from "../../features/openWith/titleBarItems";
 import { useSessionActionTitleItems } from "../../features/sessionActions/titleBarItems";
 import { usePanelTitleItems } from "../../features/sidePanel/titleBarItems";
@@ -29,6 +30,7 @@ function titleItems(remote: boolean): ToolbarItem[] {
       cwd: "C:\\repo", gitSummary: { gitAvailable: true, isRepo: true, branch: "main", ahead: 0, behind: 0, files: [] } as never,
       changesOpen: false, panelOpen: false, onToggleChanges: noop,
     }),
+    ...useMemoryTitleItems({ sessionId: 1 }),
     ...useTerminalViewTitleItems({ terminalOn: false, onToggleTerminal: noop }),
     ...usePanelTitleItems({ cwd: "C:\\repo", info: { open: false, onToggle: noop }, panelOpen: false, onTogglePanel: noop }),
   ]);
@@ -37,7 +39,7 @@ function titleItems(remote: boolean): ToolbarItem[] {
   return items;
 }
 
-type Id = "archive" | "end" | "open" | "git" | "pr" | "terminal" | "info" | "panel";
+type Id = "archive" | "end" | "open" | "git" | "pr" | "memory" | "terminal" | "info" | "panel";
 type Widths = Partial<Record<Id, number>>;
 /** 改前 fixed 数组的两项（结束会话、面板开关）现在也是贡献项（collapse=null），宽度照旧 72、28。 */
 const widths = (w: Widths = {}): Widths => ({ archive: 28, end: 72, open: 28, git: 28, pr: 28, terminal: 28, info: 28, panel: 28, ...w });
@@ -108,7 +110,7 @@ describe("fitSlot（标题栏贡献项）", () => {
 
   it("收起顺序：改动数最后收，面板开关、结束会话不在表里", () => {
     expect(TITLE_OVERFLOW_ORDER[TITLE_OVERFLOW_ORDER.length - 1]).toBe("git");
-    expect([...fitSlot(layout(320))].sort()).toEqual([...TITLE_OVERFLOW_ORDER].sort());
+    expect([...fitSlot(layout(320, { w: widths({ open: 56, git: 101, pr: 60, memory: 40 }) }))].sort()).toEqual([...TITLE_OVERFLOW_ORDER].sort());
   });
 
   it("sameSet 判同组，供 setState 原样返回不重渲染", () => {

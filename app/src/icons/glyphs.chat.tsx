@@ -75,3 +75,5 @@ export const icTextSize: Glyph = { body: <path d="M3 16l4.5-9 4.5 9M4.5 13h6M16 
 export const icUndo: Glyph = { body: <><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></> };
 export const icWindowMaximize: Glyph = { body: <rect x="5.5" y="5.5" width="13" height="13" rx="1.5" /> };
 export const icWindowRestore: Glyph = { body: <><rect x="5" y="8.5" width="10.5" height="10.5" rx="1.5" /><path d="M8.8 8.5V6.6A1.6 1.6 0 0 1 10.4 5h7A1.6 1.6 0 0 1 19 6.6v7a1.6 1.6 0 0 1-1.6 1.6h-1.9" /></> };
+/** 记忆：一本书 + 书脊上的书签，读作「记下来的东西」，12px 下也不糊。 */
+export const icMemory: Glyph = { body: <><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v16H6.5A1.5 1.5 0 0 0 5 20.5z" /><path d="M5 20.5A1.5 1.5 0 0 0 6.5 22H19" /><path d="M10 3v7l2-1.5 2 1.5V3" /></> };

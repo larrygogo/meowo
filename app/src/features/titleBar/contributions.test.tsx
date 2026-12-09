@@ -31,9 +31,9 @@ function fakeWidths(bar: number, sizes: Record<string, number>) {
 const REPO = { gitAvailable: true, isRepo: true, branch: "main", ahead: 0, behind: 0, files: [] } as never;
 
 describe("标题栏贡献", () => {
-  it("collapse 取自 TITLE_OVERFLOW_ORDER：pr, open, info, terminal, archive, git 依次收；结束会话、面板开关永不收", () => {
-    expect(TITLE_OVERFLOW_ORDER).toEqual(["pr", "open", "info", "terminal", "archive", "git"]);
-    expect(TITLE_OVERFLOW_ORDER.map(titleCollapse)).toEqual([1, 2, 3, 4, 5, 6]);
+  it("collapse 取自 TITLE_OVERFLOW_ORDER：pr, memory, open, info, terminal, archive, git 依次收；结束会话、面板开关永不收", () => {
+    expect(TITLE_OVERFLOW_ORDER).toEqual(["pr", "memory", "open", "info", "terminal", "archive", "git"]);
+    expect(TITLE_OVERFLOW_ORDER.map(titleCollapse)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     const [archive, end] = finishTitleItems({ archive: { busy: false, onClick: () => {} }, end: { busy: false, onClick: () => {} }, t });
     expect(archive.collapse).toBe(titleCollapse("archive"));
     expect(end.collapse).toBeNull();

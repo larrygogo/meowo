@@ -11,14 +11,15 @@ import { createContext } from "react";
 import type { SlotMenuItem } from "../toolbarSlot/types";
 import type { MeasureTitle } from "../toolbarSlot/useSlotOverflow";
 
-export type TitleOverflowKey = "pr" | "open" | "git" | "terminal" | "info" | "archive";
+export type TitleOverflowKey = "pr" | "memory" | "open" | "git" | "terminal" | "info" | "archive";
 
 /** 放不下时先收谁：排在前面的先进 ⋯。PR、打开方式最先收（PR 在改动页看得到，打开方式菜单里
  *  整组都有）；改动数留到最后（它是改动页的入口，原 CSS 档位也是最后才收）。
+ *  记忆紧跟 PR：只读、低频，收进 ⋯ 后点菜单行照样弹出。
  *  「标记完成」收起后不另加菜单项：菜单里本来就有「标记完成 / 恢复进行中」。
  *  「结束会话」和面板开关不在表里，永远留在栏上（贡献项 collapse=null）。
  *  各贡献项的 collapse 取自这张表（titleCollapse），收起先后集中在这里一眼看全。 */
-export const TITLE_OVERFLOW_ORDER: readonly TitleOverflowKey[] = ["pr", "open", "info", "terminal", "archive", "git"];
+export const TITLE_OVERFLOW_ORDER: readonly TitleOverflowKey[] = ["pr", "memory", "open", "info", "terminal", "archive", "git"];
 
 /** 贡献项的 collapse：在 TITLE_OVERFLOW_ORDER 里的名次（从 1 起，越小越先收）。 */
 export function titleCollapse(key: TitleOverflowKey): number {

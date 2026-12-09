@@ -96,6 +96,7 @@ import { SessionAdmin } from "./chat/SessionAdmin";
 import { NewSessionPage } from "./chat/NewSessionPage";
 import { ChatTitleBar } from "./chat/ChatTitleBar";
 import { useGitTitleItems } from "../features/changes/titleBarItems";
+import { useMemoryTitleItems } from "../features/memory/titleBarItems";
 import { useOpenWithTitleItems } from "../features/openWith/titleBarItems";
 import { useSessionActionTitleItems } from "../features/sessionActions/titleBarItems";
 import { usePanelTitleItems } from "../features/sidePanel/titleBarItems";
@@ -1363,6 +1364,7 @@ export function ChatWindow() {
       // 查到的 PR 报给会话操作：Ctrl+K 的「打开 PR」用同一份。
       onPullRequest: titleActions.titleBar.onPullRequest,
     }),
+    ...useMemoryTitleItems({ sessionId }),
     ...useTerminalViewTitleItems({
       terminalOn: view === "terminal",
       onToggleTerminal: chatPage || cliView ? undefined : () => { const next = view === "terminal" ? "chat" : "terminal"; rememberViewPref(next); setView(next); },
