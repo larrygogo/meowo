@@ -646,7 +646,6 @@ function AppearanceSection() {
   const termLine = settings?.terminal_line_height ?? SETTINGS_DEFAULTS.terminal_line_height;
   const termBack = settings?.terminal_scrollback ?? SETTINGS_DEFAULTS.terminal_scrollback;
   const chatWidth = settings?.chat_content_width ?? SETTINGS_DEFAULTS.chat_content_width;
-  const turnFolding = settings?.chat_fold_turns ?? SETTINGS_DEFAULTS.chat_fold_turns;
   // 滑杆草稿（拖动中本地显示，松手才提交）：见 useSliderDraft。
   const opacityDraft = useSliderDraft((v) => void patch({ opacity: v }));
   const termFontDraft = useSliderDraft((v) => void patch({ terminal_font_size: v }));
@@ -680,12 +679,6 @@ function AppearanceSection() {
             <SearchHint text={t.settings.searchHint.chatWidth} />
           </div>
           <Segmented value={chatWidth} options={chatWidthOptions(t)} onChange={(v) => patch({ chat_content_width: v })} label={t.settings.chatWidth} />
-        </div>
-        <div className="row">
-          <div className="row-text">
-            <div className="row-label">{t.settings.turnFolding}<InfoTip tip={t.settings.turnFoldingDesc} /></div>
-          </div>
-          <Switch checked={turnFolding} onChange={() => patch({ chat_fold_turns: !turnFolding })} label={t.settings.turnFolding} />
         </div>
       </div>
 

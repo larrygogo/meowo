@@ -1,5 +1,5 @@
 // 一个回合：片段逐个交给行注册表画；相邻的多个工具/思考收成一段可折叠的过程；回合结束后挂上回合尾部
-// （tails.tsx），开了「消息自动折叠」时把最终回答之前的过程整个收起。回合层不认识具体条目种类。
+// （tails.tsx），开了 foldTurns 时把最终回答之前的过程整个收起。回合层不认识具体条目种类。
 
 import { Fragment, memo, type ReactNode } from "react";
 import type { JournalItem } from "../../../generated/contracts/JournalItem";

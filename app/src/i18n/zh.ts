@@ -1045,7 +1045,7 @@ export const zh = {
     todoStripProgress: (done: number, total: number) => `当前进度 ${done}/${total}`,
     // 已完成回合的折叠摘要在拿不到时长时的兜底。原来是「工作了」，后面没有时长时读着是半句话（2026-12-04 截图）。
     turnWorked: "工作过程",
-    // 回合级折叠（设置「消息自动折叠」）的摘要行：工作了 2m13s。
+    // 回合级折叠的摘要行：工作了 2m13s。
     replyWorked: (duration: string) => `用时 ${duration}`,
     unread: "有新回复",
     groupAttention: (count: number) => `${count} 项待处理`,
@@ -2439,9 +2439,6 @@ export const zh = {
     chatWidth: "对话内容宽度",
     chatWidthFixed: "定宽",
     chatWidthFull: "铺满",
-    // 对照 Kimi「消息自动折叠」：回合结束后只留最终回答，过程收成「工作了 2m13s」一行。
-    turnFolding: "消息自动折叠",
-    turnFoldingDesc: "回合结束后收起工作过程，只留最终回答",
     styleElevated: "立体感",
     styleFlat: "扁平",
     islandGroup: "灵动岛",

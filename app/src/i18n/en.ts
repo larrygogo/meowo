@@ -2139,8 +2139,6 @@ export const en: Dict = {
     chatWidth: "Chat content width",
     chatWidthFixed: "Fixed",
     chatWidthFull: "Full",
-    turnFolding: "Auto-fold messages",
-    turnFoldingDesc: "Keep only the answer after a turn",
     styleElevated: "Elevated",
     styleFlat: "Flat",
     islandGroup: "Island",

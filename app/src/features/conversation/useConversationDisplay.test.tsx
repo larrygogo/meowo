@@ -1,15 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 
-vi.mock("../../hooks/useSettings", () => ({ useSettingsEffect: () => {} }));
+import { useStartingSlow } from "./useConversationDisplay";
 
-import { setRemoteTurnFolding } from "../../remotePrefs";
-import { useStartingSlow, useTurnFolding } from "./useConversationDisplay";
-
-const setRemote = (on: boolean) => { (globalThis as Record<string, unknown>).__MEOWO_REMOTE__ = on || undefined; };
 afterEach(() => {
   cleanup();
-  setRemote(false);
   vi.useRealTimers();
 });
 
@@ -25,14 +20,5 @@ describe("对话展示状态", () => {
     expect(result.current).toBe(false);
     act(() => vi.advanceTimersByTime(8_000));
     expect(result.current).toBe(false);
-  });
-
-  it("手机自己的折叠开关优先并响应变更", () => {
-    setRemote(true);
-    setRemoteTurnFolding(false);
-    const phone = renderHook(() => useTurnFolding());
-    expect(phone.result.current).toBe(false);
-    act(() => setRemoteTurnFolding(true));
-    expect(phone.result.current).toBe(true);
   });
 });
