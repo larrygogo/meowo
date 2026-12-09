@@ -60,6 +60,8 @@ pub trait PtyHost: Send + Sync {
     fn lead_launch_args(&self, provider: &str, env: &[(String, String)], session: Option<McpSession<'_>>) -> Vec<String>;
     /// 统一记忆：单仓库工作区的会话把自动记忆指到所属仓库的启动参数（宿主 memory_scope）。
     fn memory_launch_args(&self, provider: &str, env: &[(String, String)], cwd: Option<&str>, argv: &[String]) -> Vec<String>;
+    /// bot：cwd 是 bot 家目录时交人设和记忆的启动参数与环境（宿主 bots 模块）。
+    fn bot_launch(&self, provider: &str, cwd: Option<&str>, argv: &[String]) -> (Vec<String>, Vec<(String, String)>);
     /// Lead 原生续跑（Codex）：条件满足时改写 command 走每会话服务端；否则 None、原样启动。
     fn prepare_remote_launch(
         &self,
@@ -172,6 +174,9 @@ impl PtyHost for NoopHost {
     }
     fn memory_launch_args(&self, _: &str, _: &[(String, String)], _: Option<&str>, _: &[String]) -> Vec<String> {
         Vec::new()
+    }
+    fn bot_launch(&self, _: &str, _: Option<&str>, _: &[String]) -> (Vec<String>, Vec<(String, String)>) {
+        (Vec::new(), Vec::new())
     }
     fn prepare_remote_launch(&self, _: i64, _: &str, _: &[(String, String)], _: &mut CommandBuilder) -> Option<Box<dyn RemoteLaunch>> {
         None

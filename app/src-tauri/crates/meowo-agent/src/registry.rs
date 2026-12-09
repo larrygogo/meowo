@@ -774,6 +774,14 @@ pub trait AgentPlugin: Sync {
         None
     }
 
+    /// 把宿主写好的一份长期指令（bot 的人设和记忆，markdown 文件 `file`）追加给这次启动的办法
+    /// （任务 20261209-meowo-bots）。宿主记忆只有一份：这家 CLI 自带的自动记忆会和它抢着写，实现方应一并关掉。
+    /// `argv` 是已经排好的启动参数（不含可执行文件），避开会顶掉用户参数的情形。
+    /// None = 这家没有办法（宿主据此不允许用它建 bot）。
+    fn instructions_file_launch(&self, _file: &Path, _argv: &[String]) -> Option<InstructionsLaunch> {
+        None
+    }
+
     /// 新建页默认值：读 CLI 自己的配置（打开新建页时现读，不缓存）。`cwd` 用于项目级配置。
     fn launch_defaults(
         &self,
@@ -1071,6 +1079,13 @@ static ALL: std::sync::LazyLock<Vec<&'static dyn AgentPlugin>> = std::sync::Lazy
         .chain(crate::catalog::BASIC.iter().map(|p| *p as &dyn AgentPlugin))
         .collect()
 });
+
+/// [`AgentPlugin::instructions_file_launch`] 的结果：追加的启动参数与环境变量。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InstructionsLaunch {
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
 
 pub fn all() -> &'static [&'static dyn AgentPlugin] {
     ALL.as_slice()

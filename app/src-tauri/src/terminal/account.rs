@@ -533,6 +533,10 @@ pub(crate) fn prepare_launch_profile(provider: &str, profile: Option<&str>, cwd:
             .chain(crate::workspace::grant_dirs(Some(cwd)).into_iter().map(|p| p.to_string_lossy().into_owned()))
             .collect();
         agent.pretrust_meowo_workspace(inst.as_ref(), &dirs);
+    } else if crate::bots::is_home(cwd) {
+        // bot 的家目录也是 Meowo 建的，同一个授权（用户在 Meowo 里亲手建了这个 bot）。
+        let inst = profile.and_then(|id| crate::profile::installation_of(agent.id(), id));
+        agent.pretrust_meowo_workspace(inst.as_ref(), &[cwd.to_string()]);
     }
 }
 

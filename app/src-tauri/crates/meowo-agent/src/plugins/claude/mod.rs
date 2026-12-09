@@ -524,6 +524,24 @@ impl AgentPlugin for Claude {
         Some(vec!["--settings".into(), settings])
     }
 
+    /// `--append-system-prompt-file <file>`：追加在默认系统提示之后，不替换它（`claude --help`，2.1.34x）。
+    /// 用文件不用 `--append-system-prompt <正文>`：记忆可能上万字，Windows 命令行有长度上限，正文里的引号、
+    /// 换行经 `.cmd` 包装也容易被拆坏。自动记忆用 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` 关掉（官方 memory 文档），
+    /// 不用 `--settings`：claude 只认最后一个 `--settings`，会顶掉用户自己那份。
+    /// 用户的启动参数里已经有追加指令文件的，不再加第二个（尊重用户，也免得两份打架）。
+    fn instructions_file_launch(&self, file: &std::path::Path, argv: &[String]) -> Option<crate::InstructionsLaunch> {
+        if argv
+            .iter()
+            .any(|a| a == "--append-system-prompt-file" || a.starts_with("--append-system-prompt-file="))
+        {
+            return None;
+        }
+        Some(crate::InstructionsLaunch {
+            args: vec!["--append-system-prompt-file".into(), file.to_string_lossy().into_owned()],
+            env: vec![("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into())],
+        })
+    }
+
     fn pretrust_meowo_workspace(&self, inst: Option<&crate::variant::Installation>, dirs: &[String]) {
         for dir in dirs {
             if let Err(e) = account::pretrust_meowo_dir(inst, dir) {
@@ -1545,6 +1563,16 @@ mod memory_tests {
 
     fn env_for(dir: &std::path::Path) -> Vec<(String, String)> {
         vec![("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned())]
+    }
+
+    #[test]
+    fn instructions_file_is_appended_and_auto_memory_turned_off() {
+        let p = Claude;
+        let l = p.instructions_file_launch(std::path::Path::new("C:/d/bot-state/x/instructions.md"), &[]).unwrap();
+        assert_eq!(l.args, vec!["--append-system-prompt-file".to_string(), "C:/d/bot-state/x/instructions.md".into()]);
+        assert_eq!(l.env, vec![("CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(), "1".to_string())]);
+        let user = vec!["--append-system-prompt-file".to_string(), "mine.md".into()];
+        assert!(p.instructions_file_launch(std::path::Path::new("x.md"), &user).is_none());
     }
 
     #[test]

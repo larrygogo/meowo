@@ -7,6 +7,7 @@ mod agent_updates;
 #[cfg(any(target_os = "macos", test))]
 mod app_bundle;
 mod bg_inventory;
+mod bots;
 mod bgpty;
 mod browser_agent;
 mod browser_emulation;
@@ -2058,6 +2059,12 @@ pub fn run() {
             hide_workspace,
             pin_workspace,
             workspace::workspace_list,
+            bots::bot_list,
+            bots::bot_create,
+            bots::bot_detail,
+            bots::bot_update,
+            bots::bot_forget,
+            bots::bot_undo,
             workspace::workspace_create,
             workspace::workspace_update,
             open_new_session_window,

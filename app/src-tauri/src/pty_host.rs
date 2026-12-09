@@ -66,6 +66,9 @@ impl PtyHost for AppPtyHost {
     fn memory_launch_args(&self, provider: &str, env: &[(String, String)], cwd: Option<&str>, argv: &[String]) -> Vec<String> {
         crate::memory_scope::launch_args(provider, env, cwd, argv)
     }
+    fn bot_launch(&self, provider: &str, cwd: Option<&str>, argv: &[String]) -> (Vec<String>, Vec<(String, String)>) {
+        crate::bots::launch(provider, cwd, argv)
+    }
     fn prepare_remote_launch(
         &self,
         session_id: i64,

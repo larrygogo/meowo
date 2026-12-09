@@ -397,6 +397,9 @@ fn spawn(
     // 统一记忆：单仓库工作区读写所属仓库的自动记忆，与托管终端同一个判定（memory_scope）。
     let memory = crate::memory_scope::launch_args("claude", env, Some(cwd), &args);
     args.extend(memory);
+    // bot：与托管终端同一个判定（bots::launch），人设和记忆按插件的办法交进去。
+    let (bot_args, bot_env) = crate::bots::launch("claude", Some(cwd), &args);
+    args.extend(bot_args);
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .current_dir(cwd)
@@ -405,7 +408,7 @@ fn spawn(
         .stderr(Stdio::piped());
     // 外层会话的标记不能漏给它：继承 CLAUDE_CODE_CHILD_SESSION 时 claude 不落 transcript。
     crate::clean_env::strip_inherited_agent_env_cmd(&mut cmd, true);
-    for (k, v) in env.iter().chain(grant_env.iter()) {
+    for (k, v) in env.iter().chain(grant_env.iter()).chain(bot_env.iter()) {
         cmd.env(k, v);
     }
     // 托管终端的通道不给它：没有终端可认领，状态由这里直接写。

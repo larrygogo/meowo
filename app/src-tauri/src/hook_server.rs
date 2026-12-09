@@ -98,6 +98,8 @@ async fn handle(State(ctx): State<Ctx>, headers: HeaderMap, body: String) -> (St
         // Stop 自带的在途后台清单只在这里看得到（落库不存它），先记下来给状态判定对账。
         crate::bg_inventory::record_hook_request(&body, crate::now_ms());
         let out = hook_http::serve(&db, &body, crate::now_ms());
+        // bot：每轮结束对一次记忆账（agent 删掉的行写回）。落库之后做，不影响 hook 的回复。
+        crate::bots::on_turn_end(&body);
         if cfg!(debug_assertions) {
             log_handled(&body, out.0);
         }
