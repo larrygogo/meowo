@@ -1,6 +1,6 @@
 // 时间线的渲染序列：真实 transcript + 乐观回显（displayItems），前面再接上接续会话的前序段（timelineItems）。
 // 在 ChatWindow 原来前序段那段代码的位置调用（前序段的拉取 effect 就在这里注册）。
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo } from "react";
 import { getChatHistory, getSessionLineage, type AgentDescriptor, type ChatHistory, type ChatItem } from "../../api";
 import { isHandoffInjectedPrompt } from "../../views/chat/historyMeta";
 import { echoItemId, type OutgoingPrompt } from "../../views/chat/outgoingPrompts";
