@@ -108,6 +108,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn title_gate_stops_after_max_failures_and_skips_do_not_count() {
+        let gate = TitleGate::new(false);
+        assert!(gate.begin());
+        assert!(!gate.begin(), "正在起时不再起");
+        gate.skip();
+        for _ in 0..MAX_FAILURES {
+            assert!(gate.begin());
+            gate.failed();
+        }
+        assert!(!gate.begin(), "失败满 {MAX_FAILURES} 次后不再起");
+        assert!(!TitleGate::new(true).begin(), "已有标题的会话不起");
+    }
+
+    #[test]
     fn description_prefers_stored_title_and_skips_placeholder() {
         assert_eq!(description(None, "  修一下标题  ").as_deref(), Some("修一下标题"));
         assert_eq!(description(Some("最初那句"), "新的一句").as_deref(), Some("最初那句"));
