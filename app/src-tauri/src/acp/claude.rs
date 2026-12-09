@@ -1106,10 +1106,10 @@ fn full_access_answers(full_access: bool, mode_at_request: Option<&str>, request
 fn writes_plan_file(request: &Value) -> bool {
     let tool = request["tool_name"].as_str().unwrap_or_default();
     let Some(path) = request["input"]["file_path"].as_str() else { return false };
-    let path = std::path::Path::new(path);
-    matches!(tool, "Write" | "Edit")
-        && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"))
-        && path.parent().and_then(|p| p.file_name()).is_some_and(|n| n == "plans")
+    // 两种分隔符都认，不靠 std::path：macOS 上它不把 `\` 当分隔符（CI macOS 实测）。
+    let mut parts = path.rsplit(['/', '\\']);
+    let (Some(name), Some(dir)) = (parts.next(), parts.next()) else { return false };
+    matches!(tool, "Write" | "Edit") && name.to_ascii_lowercase().ends_with(".md") && name.len() > 3 && dir == "plans"
 }
 
 /// 用户选了完全访问，Claude 却报告了别的模式（不算计划模式：完全访问 + 计划栏启动时先在计划里）。
@@ -1253,6 +1253,8 @@ mod tests {
         assert!(!full_access_answers(true, Some("default"), &plan_file));
         let other = json!({"tool_name": "Write", "input": {"file_path": "C:\\repo\\hello.txt", "content": "x"}});
         assert!(!full_access_answers(true, Some("plan"), &other));
+        let unix_plan = json!({"tool_name": "Edit", "input": {"file_path": "/Users/u/.claude/plans/quiet-candle.md"}});
+        assert!(full_access_answers(true, Some("plan"), &unix_plan));
         let not_md = json!({"tool_name": "Write", "input": {"file_path": "/home/u/.claude/plans/run.sh"}});
         assert!(!full_access_answers(true, Some("plan"), &not_md));
         let bash_plans = json!({"tool_name": "Bash", "input": {"command": "rm -rf /", "file_path": "/x/plans/a.md"}});
