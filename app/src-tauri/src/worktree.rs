@@ -379,12 +379,25 @@ fn remote_heads(common: &Path, top: &Path, remote: &str) -> Option<RemoteHeads> 
 /// - 只看本地 remote-tracking 引用不够：远端分支已被删、本地 `git fetch --prune` 没跑过时，
 ///   引用还在但远端已经没有了，删掉本地分支后提交只剩这条陈旧引用撑着。所以要问远端此刻的状态。
 /// - 远端分支往前走了、新提交本地还没有时，拉一次那个分支再比。
-pub(crate) fn remote_containing(common: &Path, top: &Path) -> Option<String> {
+/// - 只认集成类分支（[`integration_branch`]）。叠放开发时从它拉出去的下一层分支、换名推上去的备份，
+///   也都包含 HEAD，但它本身并没有合进去（第一轮做空验证复现）。
+/// - `pr_known` 为 false（平台查不了 PR）时，分支自己还在远端就不认：可能挂着开着的 PR。
+pub(crate) fn remote_containing(common: &Path, top: &Path, pr_known: bool) -> Option<String> {
     let branch = git(top, &["symbolic-ref", "--short", "-q", "HEAD"]).filter(|b| !b.is_empty())?;
     let upstream = git(
         top,
         &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
     );
+    if !pr_known {
+        let (own_remote, own_branch) = upstream
+            .as_deref()
+            .and_then(|u| u.split_once('/'))
+            .unwrap_or(("origin", branch.as_str()));
+        // 问不到远端也不认：说不清它有没有 PR。
+        if remote_heads(common, top, own_remote)?.contains_key(own_branch) {
+            return None;
+        }
+    }
     let refs = git(
         top,
         &[
@@ -403,6 +416,14 @@ pub(crate) fn remote_containing(common: &Path, top: &Path) -> Option<String> {
             continue;
         };
         if rbranch == "HEAD" || rbranch == branch || upstream.as_deref() == Some(short) {
+            continue;
+        }
+        let default = git(
+            top,
+            &["symbolic-ref", "--short", "-q", &format!("refs/remotes/{remote}/HEAD")],
+        );
+        let default = default.as_deref().and_then(|d| d.strip_prefix(&format!("{remote}/")));
+        if !integration_branch(rbranch, default) {
             continue;
         }
         let Some(heads) = remote_heads(common, top, remote) else {
@@ -424,6 +445,25 @@ pub(crate) fn remote_containing(common: &Path, top: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// 集成类分支：远端默认分支、常见主干名、`release/*`，以及名字里某一段以 integrat 开头的分支
+/// （如 `sprint/integrate`、`integration`）。只有合进这些分支才算「合进了别处」。
+fn integration_branch(name: &str, default: Option<&str>) -> bool {
+    const NAMES: &[&str] = &["main", "master", "trunk", "develop", "development", "dev", "staging"];
+    default == Some(name)
+        || NAMES.contains(&name)
+        || name.starts_with("release/")
+        || name.starts_with("releases/")
+        || name.split('/').any(|seg| seg.starts_with("integrat"))
+}
+
+/// 清掉这个仓库的远端分支缓存。删除前复查用：要的是此刻的远端，不是几分钟前的。
+pub(crate) fn forget_remote_heads(common: &Path) {
+    let key = PathBuf::from(norm(common));
+    if let Some(map) = REMOTE_HEADS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        map.retain(|(c, _), _| *c != key);
+    }
 }
 
 /// worktree 根目录与公共 .git 目录。不在 git 里返回 None。
@@ -676,6 +716,7 @@ fn gather_facts(lay: &Layout, other_sessions: u32, pr_lookup: &dyn Fn(&Path) -> 
     }
     facts.locked = is_locked(&lay.common, top);
     facts.pr = pr_lookup(top);
+    let pr_known = facts.pr != PrLookup::Unavailable;
     if facts.pr == PrLookup::Unavailable {
         facts.pr = local_merge_check(&lay.common, top);
     }
@@ -684,7 +725,7 @@ fn gather_facts(lay: &Layout, other_sessions: u32, pr_lookup: &dyn Fn(&Path) -> 
         PrLookup::Unavailable | PrLookup::NoPr | PrLookup::LocalNotMerged
     ) && !facts.locked
     {
-        facts.contained_in = remote_containing(&lay.common, top);
+        facts.contained_in = remote_containing(&lay.common, top, pr_known);
     }
     if evaluate(&facts).is_some() {
         return facts;
@@ -796,6 +837,20 @@ fn notable_ignored(top: &Path) -> Vec<String> {
 
 /// 被 git 忽略、又不是构建产物的条目（目录以 `/` 结尾），不截断。查不出来返回 None。
 pub(crate) fn ignored_local_files(top: &Path) -> Option<Vec<String>> {
+    Some(
+        ignored_entries(top)?
+            .into_iter()
+            .filter(|l| {
+                !l.trim_end_matches('/')
+                    .split('/')
+                    .any(|part| REBUILDABLE.contains(&part))
+            })
+            .collect(),
+    )
+}
+
+/// 全部被 git 忽略的条目（目录以 `/` 结尾）。查不出来返回 None。
+pub(crate) fn ignored_entries(top: &Path) -> Option<Vec<String>> {
     let list = git(
         top,
         &[
@@ -810,11 +865,6 @@ pub(crate) fn ignored_local_files(top: &Path) -> Option<Vec<String>> {
         list.lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
-            .filter(|l| {
-                !l.trim_end_matches('/')
-                    .split('/')
-                    .any(|part| REBUILDABLE.contains(&part))
-            })
             .map(str::to_string)
             .collect(),
     )
@@ -1164,6 +1214,10 @@ pub(crate) fn remove_dir_worktree(
     pr_lookup: &dyn Fn(&Path) -> PrLookup,
     confirmed_pids: &[u32],
 ) -> Result<WorktreeRemovalDto, String> {
+    // 删前复查要此刻的远端：清单可能是几分钟前列的，集成分支这期间可能被删了。
+    if let Some(common) = auto::common_dir_of(dir) {
+        forget_remote_heads(&common);
+    }
     let status = status_for_dir(dir, other_sessions, pr_lookup);
     if !status.eligible {
         return Err(refusal_error(status.reason.as_deref().unwrap_or_default()).into());

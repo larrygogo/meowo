@@ -11,7 +11,7 @@
 //! 删除本身走 [`super::remove_dir_worktree`]：删前再判定一次、改名试探、只拆链接、git 删、确认目录没了。
 
 use super::{
-    count_other_sessions, ignored_local_files, is_link, norm, processes_using_in, pr_lookup,
+    count_other_sessions, ignored_entries, is_link, norm, processes_using_in, pr_lookup,
     remove_dir_worktree, scan_processes, sessions_inside, status_for_dir, PrLookup, REBUILDABLE,
 };
 
@@ -69,9 +69,10 @@ pub(crate) fn linked_tops(common: &Path) -> Vec<PathBuf> {
     };
     entries
         .flatten()
-        .filter_map(|entry| std::fs::read_to_string(entry.path().join("gitdir")).ok())
-        .filter_map(|gitdir| {
-            let dot_git = resolve(common, gitdir.trim());
+        .filter_map(|entry| {
+            let gitdir = std::fs::read_to_string(entry.path().join("gitdir")).ok()?;
+            // `git worktree add --relative-paths` 写的是相对路径，基准是这条记录自己的目录。
+            let dot_git = resolve(&entry.path(), gitdir.trim());
             dot_git.parent().map(Path::to_path_buf)
         })
         .filter(|top| top.join(".git").is_file())
@@ -294,9 +295,13 @@ fn admin_dir(top: &Path) -> Option<PathBuf> {
 /// 这类只在这里有的东西删了找不回来），留给用户在确认框里看过再删。Meowo 建 worktree 时从主检出
 /// 复制过来、没改过的 `.env` 不算。查不清楚返回 true。
 pub(crate) fn has_local_only_files(top: &Path, main: Option<&Path>) -> bool {
-    let Some(entries) = ignored_local_files(top) else {
+    let Some(entries) = ignored_entries(top) else {
         return true;
     };
+    let entries: Vec<String> = entries
+        .into_iter()
+        .filter(|rel| !rebuildable_here(rel, main))
+        .collect();
     if entries.is_empty() {
         return false;
     }
@@ -307,6 +312,22 @@ pub(crate) fn has_local_only_files(top: &Path, main: Option<&Path>) -> bool {
     entries
         .iter()
         .any(|rel| !same_as_main(&top.join(rel), &main.join(rel), &mut budget))
+}
+
+/// 这些目录名常是构建输出，但也有人拿来放手工下载的工具、导出的报告。
+/// 主检出里也有同名目录时才当构建产物，否则当成只在这里有的文件。
+const AMBIGUOUS_OUTPUT: &[&str] = &["dist", "dist-mobile", "build", "out", "bin", "obj", "coverage"];
+
+/// 被忽略的条目 `rel` 落在能重新生成的目录里。依赖、缓存目录直接算；有歧义的目录名要主检出里也有。
+fn rebuildable_here(rel: &str, main: Option<&Path>) -> bool {
+    let parts: Vec<&str> = rel.trim_end_matches('/').split('/').collect();
+    let Some(i) = parts.iter().position(|p| REBUILDABLE.contains(p)) else {
+        return false;
+    };
+    if !AMBIGUOUS_OUTPUT.contains(&parts[i]) {
+        return true;
+    }
+    main.is_some_and(|m| m.join(parts[..=i].join("/")).is_dir())
 }
 
 /// `here` 和 `there` 内容完全一样（目录则逐个文件比）。比较的文件数超过预算就当不一样。
@@ -390,6 +411,11 @@ pub(crate) fn auto_clean_pass(db_path: &Path, now: SystemTime, lookup: Lookup) -
         let main = crate::wtnew::origin::origin_root_of(&top);
         if has_local_only_files(&top, main.as_deref()) {
             out.push(outcome(Err(Skip::LocalOnlyFiles), status.branch));
+            continue;
+        }
+        // 上面联网判定可能花了十几秒，这期间有人动过就不删。
+        if modified_since(&top, since) != Some(false) {
+            out.push(outcome(Err(Skip::Recent), status.branch));
             continue;
         }
         let expected = status.path.clone().unwrap_or_default();

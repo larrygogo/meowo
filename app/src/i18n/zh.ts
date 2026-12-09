@@ -2281,7 +2281,7 @@ export const zh = {
     showExternal: "显示外部会话",
     showExternalDesc: "不是在 Meowo 里新建的会话，比如在你自己的终端里启动的。默认不显示，打开后和其他会话一起列出，它们用过的文件夹也会出现在列表里。",
     worktreeAutoClean: "自动清理已合并的 worktree",
-    worktreeAutoCleanDesc: "每 30 分钟检查一次。分支已经合并（合进主分支，或合进另一个已推送的分支），一小时内没有改动、也没有程序在用的 worktree，会连同本地分支一起删除，远端分支保留。有没提交的改动、还没标记完成的会话，或只在这里有的被忽略文件（比如改过的 .env）时不删。删了哪些记在 ~/.meowo/worktree-cleanup.log。",
+    worktreeAutoCleanDesc: "每 30 分钟检查一次。分支已合进主分支或集成分支（如 develop、sprint/integrate），一小时没动过、也没有程序在用的 worktree，连同本地分支删掉，远端分支保留。有未提交的改动、还没标记完成的会话，或改过的 .env 这类只在本地的文件时不删。记录在 ~/.meowo/worktree-cleanup.log。",
     notifyExternal: "外部终端的会话也提醒",
     notifyExternalDesc: "在 Meowo 之外的终端里运行的会话，默认不弹通知、不显示在灵动岛上。打开后和其他会话一样提醒。",
     autoUpdate: "自动更新",

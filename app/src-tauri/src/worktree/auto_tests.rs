@@ -82,10 +82,59 @@ fn 合进已推送的集成分支后可清理_并说出是哪个分支() {
     let after = status_for_dir(&fx.wt, &nobody, &no_pr);
     assert!(after.eligible, "合进集成分支后应可清理: {after:?}");
     assert_eq!(after.contained_in.as_deref(), Some("origin/sprint/integrate"));
-    // 查不了 PR 的用户（没登录平台）也一样。
+    // 查不了 PR（没登录平台）时，自己的分支还在远端，可能挂着开着的 PR：不认。
+    clear_remote_cache();
+    let offline = status_for_dir(&fx.wt, &nobody, &no_gh);
+    assert_eq!(offline.reason.as_deref(), Some("not_merged_local"), "{offline:?}");
+    // 自己的远端分支删掉以后（合进集成分支后的常见收尾），就不可能有开着的 PR 了。
+    run(&fx.remote, &["branch", "-D", "feat/done"]);
     clear_remote_cache();
     let offline = status_for_dir(&fx.wt, &nobody, &no_gh);
     assert!(offline.eligible, "{offline:?}");
+}
+
+#[test]
+fn 从它拉出的下一层分支或换名备份包含它_不算合并() {
+    clear_remote_cache();
+    let fx = fixture("stacked");
+    // 叠放开发：从 feat/done 拉出 feat/b，提交并推送。
+    run(&fx.main, &["checkout", "-q", "-b", "feat/b", "feat/done"]);
+    std::fs::write(fx.main.join("c.txt"), "c\n").unwrap();
+    run(&fx.main, &["add", "."]);
+    run(&fx.main, &["commit", "-qm", "stacked"]);
+    run(&fx.main, &["push", "-q", "-u", "origin", "feat/b"]);
+    run(&fx.main, &["checkout", "-q", "main"]);
+    // 换名备份。
+    run(&fx.wt, &["push", "-q", "origin", "HEAD:refs/heads/backup/x"]);
+    clear_remote_cache();
+    let status = status_for_dir(&fx.wt, &nobody, &no_pr);
+    assert_eq!(status.reason.as_deref(), Some("no_pr"), "{status:?}");
+    assert_eq!(status.contained_in, None);
+}
+
+#[test]
+fn 集成类分支名() {
+    for name in ["main", "develop", "dev", "release/1.2", "sprint/integrate", "integration"] {
+        assert!(crate::worktree::integration_branch(name, None), "{name}");
+    }
+    for name in ["feat/b", "backup/x", "fix/integrity-check", "sprint/login", "maintenance"] {
+        assert!(!crate::worktree::integration_branch(name, None), "{name}");
+    }
+    assert!(crate::worktree::integration_branch("trunk-next", Some("trunk-next")));
+}
+
+#[test]
+fn 删除前复查不用缓存的远端状态() {
+    clear_remote_cache();
+    let fx = fixture("stale-cache");
+    merge_into_integration(&fx);
+    // 列清单时缓存了远端分支；之后集成分支在远端被删。
+    assert!(status_for_dir(&fx.wt, &nobody, &no_pr).eligible);
+    run(&fx.remote, &["branch", "-D", "sprint/integrate"]);
+    let top = top_of(&fx.wt);
+    let result = crate::worktree::remove_dir_worktree(&fx.wt, &top, &nobody, &no_pr, &[]);
+    assert!(result.is_err(), "{result:?}");
+    assert!(fx.wt.exists());
 }
 
 #[test]
@@ -236,6 +285,44 @@ fn 和主检出一样的_env_不阻止_改过的或只在这里有的阻止() {
     std::fs::write(fx.wt.join(".lead/notes.md"), "x").unwrap();
     assert!(has_local_only_files(&fx.wt, Some(&fx.main)), "只在这里有");
     assert!(has_local_only_files(&fx.wt, None), "找不到主检出就当有");
+}
+
+#[test]
+fn 构建产物名的目录_主检出里没有就当本地文件() {
+    let fx = fixture("ambiguous-out");
+    let exclude = PathBuf::from(run(&fx.wt, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim())
+        .join("info/exclude");
+    std::fs::write(&exclude, "bin/\nout/\n").unwrap();
+    // 依赖目录（这里是链接进来的 node_modules）本来就不算。
+    assert!(!has_local_only_files(&fx.wt, Some(&fx.main)));
+    std::fs::create_dir_all(fx.wt.join("bin")).unwrap();
+    std::fs::write(fx.wt.join("bin/handmade-tool.cfg"), "x").unwrap();
+    assert!(has_local_only_files(&fx.wt, Some(&fx.main)), "主检出没有 bin/");
+    // 主检出里也有 bin/：说明这是项目的构建输出目录。
+    std::fs::create_dir_all(fx.main.join("bin")).unwrap();
+    assert!(!has_local_only_files(&fx.wt, Some(&fx.main)));
+}
+
+#[test]
+fn 用相对路径建的_worktree_也能发现() {
+    let fx = fixture("relative");
+    let wt2 = fx._sandbox.root.join("wt-rel");
+    let out = StdCommand::new("git")
+        .arg("-C")
+        .arg(&fx.main)
+        .args(["worktree", "add", "-q", "--relative-paths", "-b", "feat/rel"])
+        .arg(&wt2)
+        .output()
+        .unwrap();
+    if !out.status.success() {
+        eprintln!("git 不支持 --relative-paths，跳过");
+        return;
+    }
+    let found: Vec<String> = known_worktrees(vec![fx.main.to_string_lossy().into_owned()])
+        .iter()
+        .map(|p| norm(p))
+        .collect();
+    assert!(found.contains(&norm(&wt2)), "{found:?}");
 }
 
 // ═══ 一整轮自动清理 ═══

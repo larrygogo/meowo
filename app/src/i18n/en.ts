@@ -1987,7 +1987,7 @@ export const en: Dict = {
     showExternal: "Show external sessions",
     showExternalDesc: "Sessions not created in Meowo, such as ones you start in your own terminal. Hidden by default. Turn this on to list them with your other sessions, along with the folders they use.",
     worktreeAutoClean: "Clean up merged worktrees automatically",
-    worktreeAutoCleanDesc: "Checks every 30 minutes. A worktree whose branch is merged (into the main branch, or into another pushed branch), with no changes in the last hour and no program using it, is deleted along with its local branch. The remote branch is kept. Worktrees with uncommitted changes, a session not marked done, or ignored files that exist only there (such as an edited .env) are kept. Removals are logged in ~/.meowo/worktree-cleanup.log.",
+    worktreeAutoCleanDesc: "Checks every 30 minutes. Worktrees whose branch is merged into the main branch or an integration branch (such as develop or sprint/integrate), untouched for an hour and not in use by any program, are deleted with their local branch. The remote branch is kept. Uncommitted changes, a session not marked done, or local-only files like an edited .env keep a worktree. Logged in ~/.meowo/worktree-cleanup.log.",
     notifyExternal: "Alert for external terminal sessions",
     notifyExternalDesc: "Sessions running in terminals outside Meowo don't send alerts or appear in the island by default. Turn this on to get alerts for them like any other session.",
     autoUpdate: "Automatic updates",
