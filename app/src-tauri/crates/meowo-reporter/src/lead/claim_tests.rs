@@ -93,6 +93,21 @@ fn real_shape(root: &Path, slug: &str) -> String {
     )
 }
 
+/// 实拍 2026-12-09：意外断电后登记表成了整片 NUL，此后所有任务都认领不上、Lead 面板全空。
+#[test]
+fn corrupt_registry_does_not_block_claiming() {
+    let e = env();
+    let root = project(&e, "proj");
+    let t = task(&root, "20261209-demo", "implement");
+    fs::write(&e.reg, vec![0u8; 4096]).unwrap();
+    let progress = fwd(&t.join("progress.md"));
+    post(&e, "S-main", &root, "Write", json!({"file_path": progress, "content": "phase: implement\n"}));
+    assert_eq!(owner(&t), "S-main");
+    assert_eq!(task_of_session("S-main", &e.reg), Some(t));
+    // 坏文件挪开留作取证
+    assert_eq!(fs::read(e.reg.with_extension("json.corrupt")).unwrap(), vec![0u8; 4096]);
+}
+
 #[test]
 fn real_command_shape_with_slug_only_in_a_variable_is_claimed() {
     let e = env();

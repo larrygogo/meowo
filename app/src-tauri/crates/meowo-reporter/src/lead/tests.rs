@@ -1707,17 +1707,23 @@ fn text_head_drops_only_incomplete_utf8_and_json_limit_is_inclusive() {
 }
 
 #[test]
-fn claim_preserves_unreadable_registry_and_owner() {
+fn claim_keeps_unreadable_registry_but_rebuilds_corrupt_one() {
     let e = env();
     let task = make(&e.d);
     fs::write(task.join(".owner"), "old-owner").unwrap();
     let input = json!({"session_id":"new-owner", "cwd": e.d, "tool_name":"Write", "tool_input":{"file_path":task.join("progress.md")}});
-    for raw in [format!("{{}}{}", " ".repeat(FILE_LIMIT as usize)), "broken".into()] {
-        fs::write(&e.reg, &raw).unwrap();
-        claim(&input, &e.reg);
-        assert_eq!(fs::read_to_string(&e.reg).unwrap(), raw);
-        assert_eq!(fs::read_to_string(task.join(".owner")).unwrap(), "old-owner");
-    }
+    // 读不出（超长）：登记表和 `.owner` 都不动。
+    let raw = format!("{{}}{}", " ".repeat(FILE_LIMIT as usize));
+    fs::write(&e.reg, &raw).unwrap();
+    claim(&input, &e.reg);
+    assert_eq!(fs::read_to_string(&e.reg).unwrap(), raw);
+    assert_eq!(fs::read_to_string(task.join(".owner")).unwrap(), "old-owner");
+    // 读得出但内容坏了（断电留下的 NUL、半截 JSON）：坏文件挪开留证，登记表重建，认领照常。
+    fs::write(&e.reg, "broken").unwrap();
+    claim(&input, &e.reg);
+    assert_eq!(fs::read_to_string(e.reg.with_extension("json.corrupt")).unwrap(), "broken");
+    assert_eq!(fs::read_to_string(task.join(".owner")).unwrap(), "new-owner");
+    assert_eq!(task_of_session("new-owner", &e.reg), Some(strip_verbatim(task)));
 }
 
 pub(super) fn seed_legacy_receipt(task: &Path, id: &str) {
