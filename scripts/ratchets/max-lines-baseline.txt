@@ -1,0 +1,28 @@
+# 只许缩短，别为了 CI 变绿加条目。
+# 这里是规则上线时已经存在的违规（存量），先放过；新增违规会让 node scripts/ratchets/run.mjs 失败。
+# 修好一条就运行 node scripts/ratchets/run.mjs --prune 把它删掉。
+
+app/src-tauri/crates/meowo-agent/src/plugins/claude/mod.rs
+app/src-tauri/crates/meowo-protocol/src/ipc.rs
+app/src-tauri/crates/meowo-pty/src/pty.rs
+app/src-tauri/crates/meowo-reporter/src/lead.rs
+app/src-tauri/crates/meowo-store/src/store.rs
+app/src-tauri/src/acp/codex.rs
+app/src-tauri/src/acp/session.rs
+app/src-tauri/src/browser_agent.rs
+app/src-tauri/src/lead_native/codex_app_server.rs
+app/src-tauri/src/remote.rs
+app/src-tauri/src/session_settings.rs
+app/src-tauri/src/watch.rs
+app/src/App.tsx
+app/src/api.ts
+app/src/i18n/en.ts
+app/src/i18n/zh.ts
+app/src/terminalAttention.ts
+app/src/views/About.tsx
+app/src/views/ChatSidebar.tsx
+app/src/views/ChatWindow.tsx
+app/src/views/ManagedTerminal.tsx
+app/src/views/chat/GitDiffView.tsx
+app/src/views/chat/SourceControl.tsx
+app/src/views/settings/AccountSection.tsx
