@@ -2580,8 +2580,8 @@ mod tests {
         sync_mcp_file(&path, Some(server_entry("C:/m/meowo-reporter.exe", true, false)));
         let root: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(root["mcpServers"]["meowo"]["args"], json!(["mcp"]));
-        // 新建的文件没有可备份的原件，不该凭空出一份 .cckb-bak。
-        assert!(!dir.join("mcp.json.cckb-bak").exists());
+        // 新建的文件没有可备份的原件，不该凭空出一份备份（新旧后缀都不该有）。
+        assert_eq!(meowo_agent::wiring::existing_backup(&path), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2597,7 +2597,7 @@ mod tests {
         sync_mcp_file(&path, Some(server_entry("C:/m/meowo-reporter.exe", true, false)));
         sync_mcp_file(&path, None);
         assert_eq!(
-            std::fs::read_to_string(dir.join("mcp.json.cckb-bak")).unwrap(),
+            std::fs::read_to_string(dir.join("mcp.json.meowo-bak")).unwrap(),
             original
         );
         let _ = std::fs::remove_dir_all(&dir);

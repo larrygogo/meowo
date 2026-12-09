@@ -2861,7 +2861,7 @@ Deletes this account's own folder and the sign-in saved in it. Your system defau
       points: [
         "To show session progress, Meowo adds a few settings to each agent's config file. Everything else stays as it is.",
         "The original file is backed up before the first write.",
-        "To remove them, delete those settings or restore the .cckb-bak backup next to the file.",
+        "To remove them, delete those settings or restore the .meowo-bak backup next to the file (older versions named it .cckb-bak).",
         "On first launch, sessions from the last 7 days appear in the list. Your original records aren't changed.",
       ],
     },
