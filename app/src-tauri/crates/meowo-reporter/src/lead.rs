@@ -569,7 +569,13 @@ fn session_context(task: &Path, sid: &str) -> Option<String> {
             "## 未通过的验收项（{}/{}）\n{}{}",
             agent_n,
             live,
-            if fail.is_empty() { "  无".to_owned() } else if agent_n > fail.len() { format!("{}\n  …另有 {} 条，完整清单见 acceptance.json", fail.join("\n"), agent_n - fail.len()) } else { fail.join("\n") },
+            // 验收项的文字也是 Agent 写进任务文件的，同样包成资料；条数和 leader 那行是 Meowo 自己算的，放外面。
+            if fail.is_empty() {
+                "  无".to_owned()
+            } else {
+                let more = if agent_n > fail.len() { format!("\n  …另有 {} 条，完整清单见 acceptance.json", agent_n - fail.len()) } else { String::new() };
+                format!("{}{more}", fence_material("the task's unfinished acceptance items", &fail.join("\n")))
+            },
             if leader_n > 0 { format!("\n  另有 {leader_n} 条待 leader 验收（by: leader），不用你勾，关卡 C 接受时会勾上") } else { String::new() }
         ),
         format!("## progress.md（最近几行）\n{}", fence_material("the task's progress.md (end)", &tail(&read_text(&task.join("progress.md"), true), 500))),

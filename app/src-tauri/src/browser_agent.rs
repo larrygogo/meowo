@@ -935,10 +935,12 @@ fn run(
                 }
                 std::thread::sleep(Duration::from_millis(100));
             };
-            Ok(match value {
+            // 返回值由网页决定（`document.body.innerText` 就是正文），与快照一样包成参考资料（做空 redteam-1 P5）。
+            let text = match value {
                 Value::String(s) => s,
                 other => other.to_string(),
-            })
+            };
+            Ok(meowo_protocol::quoted::fence_material("the value the page script returned", &text))
         }
         other => Err(format!("不认识的浏览器工具：{other}")),
     }
