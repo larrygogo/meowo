@@ -24,54 +24,46 @@ import {
 type T = Dict;
 
 /**
- * 对话窗底部常驻状态条 + 用量面板 + 账号面板，**照 Orca 源码逐个元素移植**（主人第三次打回：
+ * 窗口底部常驻状态条 + 用量面板 + 账号面板，**照 Orca 源码逐个元素移植**（主人第三次打回：
  * 「同样的数据、同样的主题，放在一起看分不出是两个产品」）。三层分别对应：
  * - 状态条：StatusBarSurface（24px、titlebar/card 底、上边框）里的 StatusBarUsageArea + ProviderSegment；
  * - 点开：UsageRosterPanel（440px 无内边距菜单：标题行、详细/精简、每家一行、管理账号）；
  * - 悬停或点那一行：ClaudeSwitcherForOwner 的子菜单（ProviderIdentityCard + AccountSwitchList）。
  * 尺寸、字号、颜色以 Orca 夹具的计算样式为准（scratchpad 的 dump 对照），样式在 styles.css 的 .ou 块。
  *
- * 和 Orca 刻意不同的地方（各有理由，PR 里有对照表）：
- * - 用量面板这个对话的 agent 排第一（它的额度按这个对话所用的账号算），其余能查用量的 agent 跟在后面。
+ * 全局统一（主人 2026-12-09）：对话页、新建页、会话管理页、设置页是同一条，内容不随当前对话变——
+ * 各家按固定次序并排，额度都按各家**当前账号**算（新会话用的就是它）。
+ *
+ * 和 Orca 刻意不同的地方：
  * - 没有「使用详情与历史」：Meowo 没有 token 用量统计页，放一个点了没去处的入口是骗人。
- * - 账号行点了不切换账号：Orca 的状态条讲「当前账号」，Meowo 这条讲「这个对话」，切换只对之后新开的
- *   对话生效，放在这里点一下会让人以为当前对话也换了。所以行没有悬停底色（Orca 也只给能点的行上底色）。
+ * - 账号行点了不切换账号：切换账号在设置里做，那边会问已开的对话要不要跟着换。
  */
-export function ChatStatusBar({ provider, profile, agentName: cliName, supportsAccount }: {
-  provider: string;
-  profile: string | null;
-  agentName: string;
-  /** 后端声明这家 agent 有账号额度（supports_account）；否则这一家只显示「--」并说明。 */
-  supportsAccount: boolean;
-}) {
+export function ChatStatusBar() {
   const t = useT();
-  const { agents } = useAgents();
-  // 状态条和面板照 Orca 叫服务名（Claude 而不是 Claude Code）；描述符没到之前先用传进来的名字。
-  const agentName = usageName(agents ?? [], provider, cliName);
   const display = useUsageDisplay();
   const mode = useUsageMode();
   // 设置里关掉了某家的「用量轮询」：状态条不主动取，打开面板时才取。
-  // 设置读到之前（null）谁也不取：不然开关关着时每开一个对话窗还是先打一次接口。
+  // 设置读到之前（null）谁也不取：不然开关关着时每开一次窗口还是先打一次接口。
   const [pollingOff, setPollingOff] = useState<string[] | null>(null);
-  useSettingsEffect((s) => setPollingOff(s.usage_polling_disabled ?? []));
+  // 当前账号在设置里换了要重新读名单（active_profile 也在设置里）。
+  const [accountsKey, setAccountsKey] = useState("");
+  useSettingsEffect((s) => {
+    setPollingOff(s.usage_polling_disabled ?? []);
+    setAccountsKey(JSON.stringify(s.active_profile ?? {}));
+  });
   // 读不到设置（非 Tauri 环境等）就当轮询开着，不能因此永远不取额度。
   useEffect(() => { getSettings().catch(() => setPollingOff((v) => v ?? [])); }, []);
   const polls = (p: string) => pollingOff !== null && !pollingOff.includes(p);
-  const usage = useChatAccountUsage(supportsAccount ? provider : null, profile, supportsAccount, polls(provider));
   useUsageCacheVersion();
-  // 对话窗换了会话（比如从 Claude 换到 Antigravity）时，旧列表在重新读完之前还含着新会话那家，
-  // 不滤掉状态条上就有两格 Antigravity（2026-11-30 装机实拍）。
-  const others = useOtherProviders(provider).filter((o) => o.provider !== provider);
+  const loaded = useUsageProviders(accountsKey);
+  const providers = loaded ?? [];
   const [open, setOpen] = useState(false);
-  const openUsage = useRef(usage.open);
-  openUsage.current = usage.open;
-  const othersRef = useRef(others);
-  othersRef.current = others;
+  const providersRef = useRef(providers);
+  providersRef.current = providers;
   // 打开面板时每家都取一次（5 分钟内取过就用缓存）：轮询关掉的那几家靠这里取数。
   useEffect(() => {
     if (!open) return;
-    openUsage.current();
-    othersRef.current.forEach((o) => { void loadUsage(o.provider, o.profile, false); });
+    providersRef.current.forEach((o) => { void loadUsage(o.provider, o.profile, false); });
   }, [open]);
   const wrapRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -79,19 +71,15 @@ export function ChatStatusBar({ provider, profile, agentName: cliName, supportsA
   const now = useMinuteClock();
   const compactBar = mode === "compact";
 
-  // 照 Orca：一行并排所有已登录 agent，按 Orca 的固定次序排（这个对话的 agent 额度按这个对话所用的账号算）。
-  // 别的 agent 还没读到、或者根本查不了（未登录、没订阅）时不占位置（Orca isProviderConfigured）；
-  // 读到过数字之后出错照样留着，带个警示号。
-  const chips: Chip[] = [
-    { provider, name: agentName, profile, state: usage, unsupported: !supportsAccount },
-    ...others
-      .map((o) => ({ provider: o.provider, name: o.name, profile: o.profile, state: usageStateOf(o.provider, o.profile), unsupported: false }))
-      .filter((c) => chipVisible(c.state)),
-  ].sort((a, b) => usageRank(a.provider) - usageRank(b.provider));
-  const refreshing = chips.some((c) => c.state.fetching);
+  // 照 Orca：一行并排所有已登录 agent，按 Orca 的固定次序排。还没读到、或者根本查不了（没订阅）时
+  // 不占位置（Orca isProviderConfigured）；读到过数字之后出错照样留着，带个警示号。
+  const chips: Chip[] = providers
+    .map((o) => ({ provider: o.provider, name: o.name, profile: o.profile, state: usageStateOf(o.provider, o.profile) }))
+    .filter((c) => chipVisible(c.state))
+    .sort((a, b) => usageRank(a.provider) - usageRank(b.provider));
+  const refreshing = providers.some((o) => usageStateOf(o.provider, o.profile).fetching);
   const refreshAll = () => {
-    if (supportsAccount) usage.retry();
-    others.forEach((o) => { void loadUsage(o.provider, o.profile, true); });
+    providers.forEach((o) => { void loadUsage(o.provider, o.profile, true); });
   };
 
   return (
@@ -109,38 +97,34 @@ export function ChatStatusBar({ provider, profile, agentName: cliName, supportsA
         onToggle={() => setOpen((v) => !v)}
         refreshing={refreshing}
         onRefresh={refreshAll}
+        empty={loaded !== null && chips.length === 0}
       >
         {open && (
           <Roster
-            provider={provider}
-            profile={profile}
-            state={usage}
-            supportsAccount={supportsAccount}
-            others={others.filter((o) => getUsageEntry(o.provider, o.profile)?.failure?.kind !== "unsupported" || !!getUsageEntry(o.provider, o.profile)?.usage)}
+            providers={providers.filter((o) => getUsageEntry(o.provider, o.profile)?.failure?.kind !== "unsupported" || !!getUsageEntry(o.provider, o.profile)?.usage)}
             display={display}
             mode={mode}
             now={now}
             t={t}
-            agentName={agentName}
             refreshing={refreshing}
             onRefreshAll={refreshAll}
             onClose={() => setOpen(false)}
           />
         )}
       </UsageArea>
-      {others.map((o) => <UsagePoller key={o.provider} provider={o.provider} profile={o.profile} poll={polls(o.provider)} />)}
+      {providers.map((o) => <UsagePoller key={o.provider} provider={o.provider} profile={o.profile} poll={polls(o.provider)} />)}
     </div>
   );
 }
 
 /** 状态条上的一家。 */
-type Chip = { provider: string; name: string; profile: string | null; state: UsageState; unsupported: boolean };
+type Chip = { provider: string; name: string; profile: string | null; state: UsageState };
 
-/** 别的 agent 要不要占一格（Orca isProviderConfigured）：有数字就占；没数字时，还在读或查不了就不占，
- *  其余错误（过期、网络……）占一格带警示号，好让人知道它出了问题。 */
+/** 一家要不要占一格（Orca isProviderConfigured）：名单里都是已登录、能查用量的，所以还在读的先占一格「···」；
+ *  只有查了才知道查不了（没订阅）、又没有旧数字的不占。其余错误（过期、网络……）占一格带警示号。 */
 function chipVisible(state: UsageState): boolean {
   if (usedSections(state.usage?.lanes).length > 0) return true;
-  return !!state.failure && state.failure.kind !== "unsupported";
+  return state.failure?.kind !== "unsupported";
 }
 
 /** 别的 agent 的当前账号常驻读（和这个对话的 agent 同一套节流：5 分钟内不重复、回到前台再读）。 */
@@ -153,10 +137,12 @@ function UsagePoller({ provider, profile, poll }: { provider: string; profile: s
  * Orca StatusBarUsageArea：一个按钮里并排各家，放不下时按 usageRowLayout 的三档收窄、再收进「+N」。
  * 宽度从一排看不见的测量副本上读（三档各一份），选哪档不影响测出来的宽度，不会来回跳。
  */
-function UsageArea({ chips, display, mode, compactBar, now, t, wrapRef, btnRef, open, onToggle, refreshing, onRefresh, children }: {
+function UsageArea({ chips, display, mode, compactBar, now, t, wrapRef, btnRef, open, onToggle, refreshing, onRefresh, empty, children }: {
   chips: Chip[]; display: UsageDisplay; mode: UsageMode; compactBar: boolean; now: number; t: T;
   wrapRef: React.RefObject<HTMLDivElement>; btnRef: React.RefObject<HTMLButtonElement>;
-  open: boolean; onToggle: () => void; refreshing: boolean; onRefresh: () => void; children: React.ReactNode;
+  open: boolean; onToggle: () => void; refreshing: boolean; onRefresh: () => void;
+  /** 没有一家能查用量（都没登录）：按钮写「使用量」，点开还能去管理账号。 */
+  empty: boolean; children: React.ReactNode;
 }) {
   const areaRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
@@ -202,7 +188,7 @@ function UsageArea({ chips, display, mode, compactBar, now, t, wrapRef, btnRef, 
   const hiddenChips = chips.filter((c) => layout.collapsed.includes(c.provider));
   const showUnit = shownChips.some((c) => usedSections(c.state.usage?.lanes).length > 0);
   const segment = (c: Chip, segMode: UsageMode, segNarrow: boolean) => (
-    <Segment provider={c.provider} state={c.state} sections={usedSections(c.state.usage?.lanes)} mode={segMode} narrow={segNarrow} unsupported={c.unsupported} agentName={c.name} display={display} now={now} t={t} />
+    <Segment provider={c.provider} state={c.state} sections={usedSections(c.state.usage?.lanes)} mode={segMode} narrow={segNarrow} agentName={c.name} display={display} now={now} t={t} />
   );
   return (
     // 面板放在会裁切的用量区外面（Orca 的面板走 portal，同样不受裁切）。
@@ -219,6 +205,7 @@ function UsageArea({ chips, display, mode, compactBar, now, t, wrapRef, btnRef, 
           aria-expanded={open}
           onClick={onToggle}
         >
+          {empty && <span className="ou-muted">{t.chat.usageRosterTitle}</span>}
           {showUnit && <UnitLabel display={display} compact={compactBar} t={t} />}
           {shownChips.map((c) => <Fragment key={c.provider}>{segment(c, rowMode, narrow)}</Fragment>)}
           {hiddenChips.length > 0 && (
@@ -289,15 +276,12 @@ function UnitLabel({ display, compact, t }: { display: UsageDisplay; compact: bo
 }
 
 /** Orca ProviderSegment。`narrow` 是状态条放不下时的窄版：去掉小进度条和出错文字（Orca compact）。 */
-function Segment({ provider, state, sections, mode, narrow = false, unsupported = false, agentName, display, now, t }: {
-  provider: string; state: UsageState; sections: OSection[]; mode: UsageMode; narrow?: boolean; unsupported?: boolean;
+function Segment({ provider, state, sections, mode, narrow = false, agentName, display, now, t }: {
+  provider: string; state: UsageState; sections: OSection[]; mode: UsageMode; narrow?: boolean;
   agentName: string; display: UsageDisplay; now: number; t: T;
 }) {
   const compact = mode === "compact";
   const head = tightest(sections, "all");
-  if (unsupported) {
-    return <span className="ou-seg ou-muted-50" title={t.chat.usageBarUnsupported(agentName)}><ProviderIcon provider={provider} /> --</span>;
-  }
   // 首次读取：Orca 是静态的「···」（不闪，失焦窗口不重绘）。
   if (!head && (state.loading || (!state.usage && !state.failure))) {
     return <span className="ou-seg is-pending ou-muted"><ProviderIcon provider={provider} /><span>···</span></span>;
@@ -387,9 +371,9 @@ function DisplayToggle({ display, t }: { display: UsageDisplay; t: T }) {
 }
 
 /** Orca UsageRosterPanel（点开状态条的那一层）。 */
-function Roster({ provider, profile, state, supportsAccount, others, display, mode, now, t, agentName, refreshing, onRefreshAll, onClose }: {
-  provider: string; profile: string | null; state: UsageState; supportsAccount: boolean; others: OtherProvider[];
-  display: UsageDisplay; mode: UsageMode; now: number; t: T; agentName: string;
+function Roster({ providers, display, mode, now, t, refreshing, onRefreshAll, onClose }: {
+  providers: UsageProvider[];
+  display: UsageDisplay; mode: UsageMode; now: number; t: T;
   refreshing: boolean; onRefreshAll: () => void; onClose: () => void;
 }) {
   const [panel, setPanel] = useState<string | null>(null);
@@ -446,12 +430,9 @@ function Roster({ provider, profile, state, supportsAccount, others, display, mo
         </div>
       </div>
       <div className="ou-rule" />
-      {/* 照 Orca「所有代理」：这个对话的 agent 在最上面，其余能查用量的 agent 跟在后面（主人 2026-11-30：
+      {/* 照 Orca「所有代理」：每家能查用量的 agent 一行（主人 2026-11-30：
           「orca 上可以显示我的所有供应商账号，meowo 只显示了 claude」）。 */}
-      {rosterOrder(supportsAccount ? { provider, state } : null, others).map((p) =>
-        p === provider
-          ? <ConversationProviderRow key={p} provider={provider} profile={profile} state={state} agentName={agentName} {...rowProps} />
-          : (() => { const o = others.find((x) => x.provider === p)!; return <OtherProviderRow key={p} provider={p} profile={o.profile} agentName={o.name} {...rowProps} />; })())}
+      {rosterOrder(providers).map((o) => <UsageProviderRow key={o.provider} provider={o.provider} profile={o.profile} agentName={o.name} {...rowProps} />)}
       <div className="ou-rule" />
       <button type="button" className="ou-item ou-roster-foot" onClick={manage} onPointerEnter={() => { clearHover(); setPanel(null); }}>
         {t.chat.usageManageAccounts}
@@ -461,7 +442,7 @@ function Roster({ provider, profile, state, supportsAccount, others, display, mo
   );
 }
 
-type OtherProvider = { provider: string; name: string; profile: string | null };
+type UsageProvider = { provider: string; name: string; profile: string | null };
 
 /** 状态条上各家的次序，照 Orca use-status-bar-controller 的 rosterProviders（Claude → Codex → Antigravity →
  *  OpenCode Go → Kimi，跟当前对话是哪家无关）。纯展示用的次序表；不认识的排在最后、保持原序。 */
@@ -472,22 +453,26 @@ function usageRank(provider: string): number {
 }
 
 /** 用量面板里各家的次序（Orca UsageRosterPanel）：按最紧的普通窗口从高到低，Fable 这类模型窗口不算——
- *  用光的模型窗口不该把一家健康的 agent 顶到最上面。用量一样的保持原序（这个对话的在前）。 */
-function rosterOrder(own: { provider: string; state: UsageState } | null, others: OtherProvider[]): string[] {
-  const all = [...(own ? [own] : []), ...others.map((o) => ({ provider: o.provider, state: usageStateOf(o.provider, o.profile) }))];
-  const used = (st: UsageState) => tightest(usedSections(st.usage?.lanes), "primary")?.used ?? -1;
-  return all.map((e, i) => ({ p: e.provider, u: used(e.state), i })).sort((a, b) => b.u - a.u || a.i - b.i).map((e) => e.p);
+ *  用光的模型窗口不该把一家健康的 agent 顶到最上面。用量一样的按状态条的固定次序。 */
+function rosterOrder(providers: UsageProvider[]): UsageProvider[] {
+  const used = (o: UsageProvider) => tightest(usedSections(usageStateOf(o.provider, o.profile).usage?.lanes), "primary")?.used ?? -1;
+  return providers
+    .map((o) => ({ o, u: used(o), r: usageRank(o.provider) }))
+    .sort((a, b) => b.u - a.u || a.r - b.r)
+    .map((e) => e.o);
 }
 
-/** 除这个对话以外、能查用量的 agent（已登录、有用量能力、没走中转），带上它当前用的账号。 */
-function useOtherProviders(current: string): OtherProvider[] {
+/** 能查用量的 agent（已登录、有用量能力、没走中转），带上它当前用的账号。`reloadKey` 变了重读
+ *  （设置里换了当前账号）。 */
+function useUsageProviders(reloadKey: string): UsageProvider[] | null {
   const { agents } = useAgents();
-  const [list, setList] = useState<{ provider: string; profile: string | null }[]>([]);
+  // null = 还没读完：这时不写「使用量」占位，免得先闪一下再换成各家。
+  const [list, setList] = useState<{ provider: string; profile: string | null }[] | null>(null);
   useEffect(() => {
     let alive = true;
     getAccounts()
       .then((accts) => {
-        const wanted = accts.filter((a) => a.provider !== current && a.account != null && (a.usage_supported_any ?? a.usage_supported) && !a.relay_enabled);
+        const wanted = accts.filter((a) => a.account != null && (a.usage_supported_any ?? a.usage_supported) && !a.relay_enabled);
         return Promise.all(wanted.map((a) =>
           listProfiles(a.provider as AgentId)
             .then((rows) => {
@@ -501,8 +486,8 @@ function useOtherProviders(current: string): OtherProvider[] {
       .then((rows) => { if (alive) setList(rows.filter((r): r is { provider: string; profile: string | null } => r !== null)); })
       .catch(() => { if (alive) setList([]); });
     return () => { alive = false; };
-  }, [current]);
-  return list.map((o) => ({ ...o, name: usageName(agents ?? [], o.provider) }));
+  }, [reloadKey]);
+  return list?.map((o) => ({ ...o, name: usageName(agents ?? [], o.provider) })) ?? null;
 }
 
 type RowShared = {
@@ -511,20 +496,8 @@ type RowShared = {
   openFor: (p: string) => boolean; toggle: (p: string) => void; hover: (p: string) => void; unhover: () => void;
 };
 
-/** 这个对话的 agent：额度就是状态条那份（这个对话所用的账号）。 */
-function ConversationProviderRow({ provider, profile, state, agentName, ...rest }: RowShared & {
-  provider: string; profile: string | null; state: UsageState; agentName: string;
-}) {
-  const open = rest.openFor(provider);
-  const roster = useAccountRoster(provider, profile, true, open);
-  const refreshAll = useRef(roster.refreshAll);
-  refreshAll.current = roster.refreshAll;
-  useEffect(() => { if (rest.refreshTick > 0) refreshAll.current(); }, [rest.refreshTick]);
-  return <ProviderRow provider={provider} profile={profile} state={state} rows={roster.rows} agentName={agentName} open={open} {...rest} />;
-}
-
-/** 别的 agent：看它当前账号的额度（状态条那一格同一份缓存）。账号列表在点开它的账号面板时才读。 */
-function OtherProviderRow({ provider, profile, agentName, ...rest }: RowShared & { provider: string; profile: string | null; agentName: string }) {
+/** 一家 agent：看它当前账号的额度（状态条那一格同一份缓存）。账号列表在点开它的账号面板时才读。 */
+function UsageProviderRow({ provider, profile, agentName, ...rest }: RowShared & { provider: string; profile: string | null; agentName: string }) {
   const open = rest.openFor(provider);
   const roster = useAccountRoster(provider, profile, true, open);
   const state = usageStateOf(provider, profile);

@@ -56,7 +56,8 @@ describe("ChatWindow 应用内设置页", () => {
     fireEvent.click(screen.getByRole("button", { name: zh.sticker.openSettings }));
     const backBtn = await screen.findByRole("button", { name: zh.settings.backToApp });
     expect(backBtn).toBeTruthy();
-    expect(document.querySelector<HTMLElement>(".chat-statusbar-wrap")?.hidden).toBe(true);
+    // 底部额度状态条全局统一：设置页里也在。
+    expect(document.querySelector<HTMLElement>(".chat-statusbar-wrap")?.hidden).toBe(false);
     expect(invoke.mock.calls.filter(([cmd]) => cmd === "open_settings")).toHaveLength(0);
     // 顶部面包屑显示「设置 / 通用」。
     const breadcrumb = screen.getByRole("navigation", { name: zh.settings.breadcrumbLabel });

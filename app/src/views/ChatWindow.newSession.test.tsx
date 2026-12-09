@@ -306,15 +306,16 @@ describe("ChatWindow", () => {
     }), { timeout: 3_000 });
   }, 15_000);
 
-  /** 底部额度状态条在新建页也在：第一格是页上选中的 agent，额度按它的当前账号（新会话就用这个账号）取。 */
-  it("新建会话页:底部状态条常驻,额度按选中 agent 的当前账号取", async () => {
+  /** 底部额度状态条全局统一：新建页也在，额度按各家当前账号取。 */
+  it("新建会话页:底部状态条常驻,额度按各家当前账号取", async () => {
     window.history.replaceState({}, "", "/?newSession=1");
     invoke.mockImplementation((command: string) => {
       if (command === "recent_cwds") return Promise.resolve(["C:/repo"]);
       if (command === "list_agents") return Promise.resolve(descriptors(["claude", "codex"]));
       if (command === "check_provider_hooks") return Promise.resolve("installed");
-      if (command === "get_settings") return Promise.resolve({ theme: "dark", language: "zh", default_agent: "claude", active_profile: { claude: "work" } });
-      if (command === "get_accounts") return Promise.resolve([]);
+      if (command === "get_settings") return Promise.resolve({ theme: "dark", language: "zh", default_agent: "claude" });
+      if (command === "get_accounts") return Promise.resolve([{ provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: true }]);
+      if (command === "list_profiles") return Promise.resolve([{ id: "work", name: "", active: true, account: { email: "a@b.c" }, set_aside: [] }]);
       if (command === "refresh_profile_usage") return Promise.resolve({ lanes: [] });
       return Promise.resolve();
     });

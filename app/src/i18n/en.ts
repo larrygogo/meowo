@@ -1493,7 +1493,6 @@ export const en: Dict = {
     usageShowUsed: "Show used",
     usageRefresh: "Refresh usage",
     usageManageAccounts: "Manage accounts…",
-    usageBarUnsupported: (agent: string) => `${agent} doesn't report account usage`,
     usageShortExpired: "Sign in again",
     usageShortRateLimited: "Rate limited",
     usageShortNetwork: "Offline",
