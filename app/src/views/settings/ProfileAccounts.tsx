@@ -225,7 +225,12 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
         }));
       if (!ok) return;
       // 重启失败不连累切换：设置已经写进去了，错误就地显示。
-      await applyActiveProfileToSessions(provider).catch((e) => setErr(formatBackendError(e, t.locale)));
+      const moved = await applyActiveProfileToSessions(provider).catch((e) => {
+        setErr(formatBackendError(e, t.locale));
+        return null;
+      });
+      // 还在干活的会话不打断，等它完成当前任务再换，告诉用户为什么它们还没换过去。
+      if (moved && moved.deferred > 0) setNotice(a.switchDeferred(moved.deferred));
     });
   };
 

@@ -2269,13 +2269,16 @@ export function sessionsOffActiveProfileCount(provider: AgentId): Promise<number
 
 /**
  * 把该 agent 正在托管运行的会话就地重启到**当前活跃账号**（＝替用户做掉「结束会话 → 恢复」）。
- * 返回真正重启了几个。
+ * 返回立刻重启了几个（restarted）、还在干活所以等它空下来再换的有几个（deferred：回合在跑、子任务没结束、
+ * 等审批、终端输入框有字）。后者由后端每几秒看一次，空了自动换，不用前端再调。
  *
  * 必须在 {@link setActiveProfile} 之后调：后端按「此刻的活跃账号」恢复。会杀进程，
  * 故调用前必须让用户确认。不支持跨账号搬会话的 agent（descriptor 的
  * `moves_sessions_across_accounts` 为 false）后端直接返回 0，不动任何会话。
  */
-export function applyActiveProfileToSessions(provider: AgentId): Promise<number> {
+export type ProfileMove = { restarted: number; deferred: number };
+
+export function applyActiveProfileToSessions(provider: AgentId): Promise<ProfileMove> {
   return invoke("apply_active_profile_to_sessions", { provider } satisfies ProviderArg);
 }
 

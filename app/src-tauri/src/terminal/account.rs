@@ -581,19 +581,30 @@ pub(crate) async fn apply_active_profile_to_sessions(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     provider: String,
-) -> Result<u32, String> {
+) -> Result<ProfileMove, String> {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         let broker = state.ptys.clone();
         let db = state.db_path.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let store = open_store(&db)?;
-            let mut restarted = 0u32;
+            let mut moved = ProfileMove::default();
             let mut first_error: Option<String> = None;
             for sid in sessions_off_active_profile(&broker, &store, &provider)? {
-                match restart_session_with(&app, &broker, &store, sid, &provider, None) {
-                    Ok(true) => restarted += 1,
+                // 还在干活的会话（回合在跑、子任务没结束、等审批、终端输入框里有没发的字）先不动，
+                // 等它空下来再换（spare_busy）。不这样的话，切账号会打断正在跑的子任务，对话里只剩「已中断」。
+                if !ready_to_move(&app, sid) {
+                    spare_busy(&app, sid, &provider);
+                    moved.deferred += 1;
+                    continue;
+                }
+                match restart_when_ready(&app, &broker, &store, sid, &provider) {
+                    Ok(true) => moved.restarted += 1,
                     Ok(false) => {}
+                    Err(error) if error == BUSY_NOW => {
+                        spare_busy(&app, sid, &provider);
+                        moved.deferred += 1;
+                    }
                     Err(error) => {
                         first_error.get_or_insert(error);
                     }
@@ -601,7 +612,7 @@ pub(crate) async fn apply_active_profile_to_sessions(
             }
             match first_error {
                 Some(error) => Err(error),
-                None => Ok(restarted),
+                None => Ok(moved),
             }
         })
         .await
@@ -610,7 +621,124 @@ pub(crate) async fn apply_active_profile_to_sessions(
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (app, state, provider);
-        Ok(0)
+        Ok(ProfileMove::default())
+    }
+}
+
+/// 切换账号后会话的去向：立刻换过去的，和等当前任务完成后再换的。
+#[derive(Debug, Default, Clone, Copy, serde::Serialize)]
+pub(crate) struct ProfileMove {
+    pub restarted: u32,
+    pub deferred: u32,
+}
+
+/// 杀进程前一刻复核没过：会话恰在此时又忙起来了。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+const BUSY_NOW: &str = "settings/busy_now";
+
+/// 会话此刻能不能换账号：没连着的（下次打开时按新账号起）算能；连着的要空闲（与改设置重启同一判据
+/// `session_settings::host_idle`：回合不在跑、没有在跑的子任务、没在等审批），终端输入框认得出且有字也不行。
+/// 认不出输入框不拦，与改动前一致。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn ready_to_move(app: &tauri::AppHandle, sid: i64) -> bool {
+    use tauri::Manager as _;
+    let Some(state) = app.try_state::<crate::AppState>() else { return true };
+    let Some(history) = crate::chat::session_snapshot(&state, sid) else { return true };
+    if !history.connected {
+        return true;
+    }
+    if !crate::session_settings::host_idle(&state, &history) {
+        return false;
+    }
+    let draft = meowo_agent::resolve(Some(&history.provider))
+        .and_then(|plugin| plugin.composer(crate::probe_cli_version(plugin).as_deref()))
+        .and_then(|guard| crate::session_settings::composer_state(&state.ptys, sid, &guard));
+    draft != Some(false)
+}
+
+/// 重启到新账号，杀进程前一刻再复核一次空闲（从判断到动手之间会话可能开了新回合）。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn restart_when_ready(
+    app: &tauri::AppHandle,
+    broker: &crate::pty::PtyBroker,
+    store: &meowo_store::Store,
+    sid: i64,
+    provider: &str,
+) -> Result<bool, String> {
+    let recheck = || -> Result<(), String> {
+        if ready_to_move(app, sid) {
+            Ok(())
+        } else {
+            Err(BUSY_NOW.into())
+        }
+    };
+    super::restart::restart_session_checked(app, broker, store, sid, provider, None, Some(&recheck))
+}
+
+/// 等着换账号的会话：会话 id → Agent。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn spared() -> &'static std::sync::Mutex<std::collections::BTreeMap<i64, String>> {
+    static SPARED: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<i64, String>>> = std::sync::OnceLock::new();
+    SPARED.get_or_init(Default::default)
+}
+
+/// 每隔几秒看一次等着换账号的会话：空下来就换到**当时**的活跃账号；期间又切回了它原来的账号、
+/// 会话结束了或不再由本进程托管，就不用换了。关掉 Meowo 等于放弃，下次打开会话时本来就按活跃账号起。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn spare_busy(app: &tauri::AppHandle, sid: i64, provider: &str) {
+    const EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+    let Ok(mut map) = spared().lock() else { return };
+    let first = map.is_empty();
+    map.insert(sid, provider.to_string());
+    drop(map);
+    if !first {
+        return; // 已有一个在看的线程
+    }
+    let app = app.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(EVERY);
+        let pending: Vec<(i64, String)> = match spared().lock() {
+            Ok(map) => map.iter().map(|(k, v)| (*k, v.clone())).collect(),
+            Err(_) => return,
+        };
+        for (sid, provider) in pending {
+            if let Some(done) = try_move(&app, sid, &provider) {
+                if let Ok(mut map) = spared().lock() {
+                    map.remove(&sid);
+                }
+                if let Err(error) = done {
+                    eprintln!("[account] 会话 {sid} 换到新账号失败：{error}");
+                }
+            }
+        }
+        let Ok(map) = spared().lock() else { return };
+        if map.is_empty() {
+            return; // 在锁里判空退出：spare_busy 见到空表会另起线程，不会漏
+        }
+    });
+}
+
+/// 试着把一个等着的会话换过去。None = 还在忙，下次再看；Some = 这个会话不用再等了（换了、不必换或出错）。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn try_move(app: &tauri::AppHandle, sid: i64, provider: &str) -> Option<Result<(), String>> {
+    use tauri::Manager as _;
+    let state = app.try_state::<crate::AppState>()?;
+    let store = match open_store(&state.db_path) {
+        Ok(store) => store,
+        Err(error) => return Some(Err(error)),
+    };
+    let still_off = sessions_off_active_profile(&state.ptys, &store, provider).map(|ids| ids.contains(&sid));
+    match still_off {
+        Ok(true) => {}
+        Ok(false) => return Some(Ok(())),
+        Err(error) => return Some(Err(error)),
+    }
+    if !ready_to_move(app, sid) {
+        return None;
+    }
+    match restart_when_ready(app, &state.ptys, &store, sid, provider) {
+        Err(error) if error == BUSY_NOW => None,
+        other => Some(other.map(|_| ())),
     }
 }
 

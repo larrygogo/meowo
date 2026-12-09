@@ -144,6 +144,8 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
   const [generation, setGeneration] = useState<Record<string, number>>({});
   // 「账号已切、重启会话失败」的错误由这里保管：小节重挂载后仍要就地显示。
   const [switchErrors, setSwitchErrors] = useState<Record<string, string | undefined>>({});
+  // 「还在干活、完成当前任务后再换」的会话数说明，同样要挺过小节重挂载。
+  const [switchNotices, setSwitchNotices] = useState<Record<string, string | undefined>>({});
   // 刚换过账号的那几家：重挂载后自动拉一次新账号的用量。后端切换时清了缓存，不拉就是一片
   // 「暂无缓存」——而换账号正是因为额度用完，切完第一眼要看新账号还剩多少（桌面同样自动刷新；
   // 独立审查 2026-11-15）。
@@ -202,8 +204,9 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只看活跃账号映射的变化；remount 每次渲染新建
   }, [JSON.stringify(activeProfiles ?? null)]);
 
-  const onSwitched = (provider: string, newId: string | null, error: string | null) => {
+  const onSwitched = (provider: string, newId: string | null, error: string | null, notice: string | null = null) => {
     if (seenActive.current) seenActive.current = { ...seenActive.current, [provider]: newId ?? "" };
+    setSwitchNotices((prev) => ({ ...prev, [provider]: notice ?? undefined }));
     remount(provider, error);
   };
 
@@ -251,9 +254,10 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
             key={`${account.provider}#${generation[account.provider] ?? 0}`}
             account={account}
             switchError={switchErrors[account.provider] ?? null}
+            switchNotice={switchNotices[account.provider] ?? null}
             refreshOnMount={!!refreshOnMount[account.provider]}
             onSwitchStart={() => onSwitchStart(account.provider)}
-            onSwitched={(newId, error) => onSwitched(account.provider, newId, error)}
+            onSwitched={(newId, error, notice) => onSwitched(account.provider, newId, error, notice)}
           />
         ))}
       </div>
@@ -288,14 +292,15 @@ export function SettingsNavRow({ icon, label, value, onClick }: {
   );
 }
 
-function ProviderUsageSection({ account, switchError, refreshOnMount, onSwitchStart, onSwitched }: {
+function ProviderUsageSection({ account, switchError, switchNotice, refreshOnMount, onSwitchStart, onSwitched }: {
   account: ProviderAccountPayload;
   switchError: string | null;
+  switchNotice: string | null;
   /** 刚换过账号：挂载即拉一次新账号的用量。 */
   refreshOnMount: boolean;
   onSwitchStart: () => void;
   /** 账号已切到 newId（error 非空 = 切了但重启会话失败）。由父级重载这一家。 */
-  onSwitched: (newId: string | null, error: string | null) => void;
+  onSwitched: (newId: string | null, error: string | null, notice?: string | null) => void;
 }) {
   const t = useT();
   const provider = account.provider;
@@ -419,6 +424,7 @@ function ProviderUsageSection({ account, switchError, refreshOnMount, onSwitchSt
       return;
     }
     let restartError: string | null = null;
+    let notice: string | null = null;
     try {
       // 与桌面同一份设置「切换后运行中的会话」：留在原账号 → 不碰；直接重启 → 不问。
       // 读不到设置按「每次问」，最保守。
@@ -435,12 +441,15 @@ function ProviderUsageSection({ account, switchError, refreshOnMount, onSwitchSt
             danger: true,
             confirmLabel: t.account.switchRestartConfirmLabel,
           }));
-        if (ok) await applyActiveProfileToSessions(provider);
+        if (ok) {
+          const moved = await applyActiveProfileToSessions(provider);
+          if (moved.deferred > 0) notice = t.account.switchDeferred(moved.deferred);
+        }
       }
     } catch (e) {
       restartError = formatBackendError(e, t.locale);
     }
-    onSwitched(profile.id, restartError);
+    onSwitched(profile.id, restartError, notice);
   };
 
   const multi = profiles != null && profiles.length > 1;
@@ -552,6 +561,7 @@ function ProviderUsageSection({ account, switchError, refreshOnMount, onSwitchSt
       )}
       {profilesFailed && <div className="usage-stale" role="alert">{t.remote.profilesLoadFailed}</div>}
       {shownSwitchError && <div className="remote-settings-error" role="alert">{shownSwitchError}</div>}
+      {switchNotice && !shownSwitchError && <div className="remote-settings-note" role="status">{switchNotice}</div>}
       {multi && (
         <div className="remote-usage-for">
           {t.account.usageFor(viewing ? profileLabel(viewing, t) : activeProfile ? profileLabel(activeProfile, t) : t.account.systemDefault)}
