@@ -599,6 +599,15 @@ fn spawn_reader(
 fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, msg: Value) {
     let outs = session.journal.lock().map(|mut j| j.on(&msg, crate::now_ms())).unwrap_or_default();
     crate::journal::write_outs(app, sid, outs);
+    // 后台任务的结局通知：上一个进程派出、被打断后续上的子任务，结局挂在续跑那次调用下，适配器内存里对不上原委派。
+    // 稍等会话文件落盘，再去补回日志里已中断的那条（chat::reconcile_delegations；没有已中断的委派时立刻返回）。
+    if msg["type"] == "system" && msg["subtype"] == "task_notification" {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            crate::chat::reconcile_delegations(&app, sid);
+        });
+    }
     match msg["type"].as_str().unwrap_or_default() {
         "control_response" => {
             let response = &msg["response"];

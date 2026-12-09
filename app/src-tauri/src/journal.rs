@@ -364,8 +364,13 @@ pub(crate) fn import_once(sid: i64, source: &str, items: Vec<ImportRow>) -> Resu
 
 /// 桌面对话页取日志：`before` 为空是首开的尾部一页，否则是往上翻的前一页（见 [`page`]）。
 #[tauri::command]
-pub(crate) async fn chat_journal_snapshot(session_id: i64, before: Option<i64>) -> Result<JournalBatch, String> {
-    tauri::async_runtime::spawn_blocking(move || page(session_id, before)).await.map_err(|e| e.to_string())?
+pub(crate) async fn chat_journal_snapshot(app: tauri::AppHandle, session_id: i64, before: Option<i64>) -> Result<JournalBatch, String> {
+    let batch = tauri::async_runtime::spawn_blocking(move || page(session_id, before)).await.map_err(|e| e.to_string())?;
+    // 首开时顺带补回重启后才到的后台子任务结局：在后台读会话文件，改动照常推送，不拖慢首屏。
+    if before.is_none() {
+        tauri::async_runtime::spawn_blocking(move || crate::chat::reconcile_delegations(&app, session_id));
+    }
+    batch
 }
 
 #[tauri::command]
@@ -457,6 +462,67 @@ fn settle_writes(rows: Vec<(i64, JournalRow)>, keep: impl Fn(i64) -> bool) -> (B
     let mut kept: Vec<i64> = live.into_iter().filter_map(|(sid, keep)| keep.then_some(sid)).collect();
     kept.sort_unstable();
     (writes, kept)
+}
+
+/// 后台子任务的结局（CLI 会话文件里的完成通知换算出来的）：终态和结论原文。
+pub(crate) struct DelegationEnd {
+    pub state: JournalToolState,
+    pub text: String,
+}
+
+/// 记成「已中断」的子任务委派的调用 id。后台派出的子任务在 Meowo 重启时会被收成已中断（内存里等结局的表
+/// 随进程没了，启动收尾也只认「运行中」），但 Agent 进程没跟着退出，子任务照常跑完、完成通知照常写进会话文件
+/// （2026-12-09 实拍：22:56 派出，22:59:40 Meowo 重装重启，22:59:50 通知到达，对话里一直是已中断）。
+/// 这里列出这类条目，交给 `chat::reconcile_delegations` 去会话文件里找结局。
+pub(crate) fn stranded_delegations(sid: i64) -> Vec<String> {
+    let Ok(mut h) = host().lock() else { return Vec::new() };
+    let Ok(store) = h.store() else { return Vec::new() };
+    let Ok(rows) = store.all(sid) else { return Vec::new() };
+    rows.iter().filter_map(|row| stranded(row).map(|(call, _)| call)).collect()
+}
+
+/// 已中断、记着调用 id 的子任务委派：（调用 id, 条目正文）。
+fn stranded(row: &JournalRow) -> Option<(String, JournalBody)> {
+    if row.kind != "tool_call" {
+        return None;
+    }
+    let mut body: JournalBody = serde_json::from_str(&row.body).ok()?;
+    fill_legacy_subagent(&row.item_id, &mut body);
+    let JournalBody::ToolCall { tool_kind: ToolKind::Agent, state: JournalToolState::Interrupted, subagent: Some(loc), .. } = &body else {
+        return None;
+    };
+    let call = loc.call_id.clone()?;
+    Some((call, body))
+}
+
+/// 找到结局的已中断委派改成终态，结论换成通知里的原文。
+pub(crate) fn settle_delegations(app: &tauri::AppHandle, sid: i64, ends: &HashMap<String, DelegationEnd>) {
+    let rows = {
+        let Ok(mut h) = host().lock() else { return };
+        let Ok(store) = h.store() else { return };
+        let Ok(rows) = store.all(sid) else { return };
+        rows
+    };
+    for (item_id, turn_id, body) in delegation_writes(&rows, ends) {
+        put(app, sid, item_id, turn_id.as_deref(), body);
+    }
+}
+
+fn delegation_writes(rows: &[JournalRow], ends: &HashMap<String, DelegationEnd>) -> Vec<(String, Option<String>, JournalBody)> {
+    let mut out = Vec::new();
+    for row in rows {
+        let Some((call, mut body)) = stranded(row) else { continue };
+        let Some(end) = ends.get(&call) else { continue };
+        if let JournalBody::ToolCall { state, output, background, .. } = &mut body {
+            *state = end.state;
+            *background = false;
+            if !end.text.is_empty() {
+                *output = Some(end.text.clone());
+            }
+        }
+        out.push((row.item_id.clone(), row.turn_id.clone(), body));
+    }
+    out
 }
 
 /// 强退前没收尾的一条改成终态：回合、工具、改动记为已中断（时间取它最后一次更新），流式消息记为写完。
@@ -891,6 +957,35 @@ mod tests {
         assert!(!writes.contains_key(&2));
         let ids: Vec<&str> = writes[&1].iter().map(|w| w.item_id.as_str()).collect();
         assert_eq!(ids, vec!["interrupted:t", "turn:t"]);
+    }
+
+    #[test]
+    fn stranded_delegation_takes_the_found_end() {
+        let row = |id: &str, body: &JournalBody| JournalRow {
+            item_id: id.into(), ord: 0, seq: 0, kind: kind_of(body).into(), turn_id: Some("t".into()),
+            body: serde_json::to_string(body).unwrap(), created_at: 1, updated_at: 5,
+        };
+        let agent = |state: JournalToolState, call: &str| JournalBody::ToolCall {
+            name: "Agent".into(), tool_kind: ToolKind::Agent, detail: None, title: "拆分地图".into(), input: None,
+            output: Some("Async agent launched successfully.".into()), state, exit_code: None, background: true,
+            subagent: Some(SubagentLocator { call_id: Some(call.into()), threads: Vec::new() }),
+        };
+        let rows = vec![
+            row("claude:tool:a", &agent(JournalToolState::Interrupted, "a")),
+            row("claude:tool:b", &agent(JournalToolState::Completed, "b")),
+            row("claude:tool:c", &agent(JournalToolState::Interrupted, "c")),
+        ];
+        let ends: HashMap<String, DelegationEnd> = [
+            ("a".to_string(), DelegationEnd { state: JournalToolState::Completed, text: "完成".into() }),
+            ("b".to_string(), DelegationEnd { state: JournalToolState::Failed, text: "不该动".into() }),
+        ]
+        .into();
+        let writes = delegation_writes(&rows, &ends);
+        assert_eq!(writes.len(), 1, "只改已中断且找到结局的：{writes:?}");
+        let (id, turn, body) = &writes[0];
+        assert_eq!((id.as_str(), turn.as_deref()), ("claude:tool:a", Some("t")));
+        let JournalBody::ToolCall { state, output, background, .. } = body else { panic!() };
+        assert_eq!((*state, output.as_deref(), *background), (JournalToolState::Completed, Some("完成"), false));
     }
 
     #[test]

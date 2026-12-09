@@ -1563,7 +1563,7 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         }
         "chat_journal_snapshot" => {
             let a = args!(ChatJournalSnapshotArgs);
-            reply(crate::journal::chat_journal_snapshot(a.session_id, a.before).await)
+            reply(crate::journal::chat_journal_snapshot(app.clone(), a.session_id, a.before).await)
         }
         "chat_journal_since" => {
             let a = args!(ChatJournalSinceArgs);
