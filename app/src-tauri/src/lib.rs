@@ -43,6 +43,7 @@ mod lead;
 mod lead_conversation;
 mod lead_native;
 mod lead_runtime;
+mod memory_scope;
 mod team;
 mod team_personal;
 // 只有 macOS 的菜单栏用；放在 macos 模块外是为了 Windows 开发机上也能跑单测。

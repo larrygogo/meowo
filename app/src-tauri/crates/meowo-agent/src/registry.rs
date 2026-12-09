@@ -761,6 +761,18 @@ pub trait AgentPlugin: Sync {
         None
     }
 
+    /// 这家 CLI 给「项目根是 `project_root`」的会话存自动记忆的目录（统一记忆第 1 阶段）。`env` 是这次
+    /// 启动的环境（多账号的数据目录变量在里面）。None = 这家没有按项目存的自动记忆，或算不准（宁可不动）。
+    fn memory_dir(&self, _project_root: &Path, _env: &[(String, String)]) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// 让这次启动把自动记忆读写到 `dir` 的启动参数。None = 不支持，或用户自己指定过记忆目录（尊重用户，
+    /// 不覆盖）。宿主只在单仓库工作区的托管会话上调（见宿主 memory_scope 模块）。
+    fn memory_redirect_args(&self, _dir: &Path, _env: &[(String, String)]) -> Option<Vec<String>> {
+        None
+    }
+
     /// 新建页默认值：读 CLI 自己的配置（打开新建页时现读，不缓存）。`cwd` 用于项目级配置。
     fn launch_defaults(
         &self,

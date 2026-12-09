@@ -728,6 +728,27 @@ pub fn workspace_repo_roots(cwd: &str) -> Vec<String> {
     out
 }
 
+/// 自动记忆按哪个「项目根」存：同一仓库的各个 worktree 和子目录共用主仓库根，即公共 `.git` 目录的上一级
+/// （Claude 2.1.339 实测：在 worktree 的子目录里问记忆目录，给出的是主仓库根编码出的那一份）。公共目录不叫
+/// `.git`（子模块的 `.git/modules/x` 之类）时退回本 worktree 的顶层。不是仓库、git 不可用时为 None，
+/// 调用方用目录本身（CC 对非仓库目录按 cwd 存）。
+pub fn memory_project_root(dir: &str) -> Option<String> {
+    let out = git_output(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"]).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = stdout_text(&out.stdout);
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let common = Path::new(lines.next()?);
+    let toplevel = lines.next()?;
+    let root = match (common.file_name(), common.parent()) {
+        (Some(name), Some(parent)) if name == ".git" => parent.to_string_lossy().into_owned(),
+        _ => toplevel.to_string(),
+    };
+    // git 在 Windows 上给的是 `C:/a/b`，编码成目录名时 `/` 与 `\` 同样变 `-`；统一成本机分隔符只为日志好读。
+    Some(if cfg!(windows) { root.replace('/', "\\") } else { root })
+}
+
 /// related_roots 的短缓存（远程「文件」授权用）：手机在 worktree 里每展开一个目录、每打开一个文件都要授权一次，
 /// 每次都跑 `git worktree list` 再扫两层子目录，在 Windows 上一次就要几十毫秒（redteam-1 问题 2）。
 /// `fresh` = 跳过缓存重算并写回：调用方在缓存结果不放行时用它再确认一次，刚建的 worktree 不会被旧缓存挡住。

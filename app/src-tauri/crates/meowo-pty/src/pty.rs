@@ -1609,6 +1609,8 @@ impl PtyBroker {
         }
         command.args(host().lead_launch_args(provider, env, mcp_session));
         command.args(lead_dir_args);
+        // 统一记忆：单仓库工作区的会话读写所属仓库的自动记忆。新建、恢复、分叉都经这里，按启动时的工作区登记现算。
+        command.args(host().memory_launch_args(provider, env, cwd));
         // 终端归一化:GUI 的托管 PTY 是给人看的全彩 xterm.js 渲染面,颜色必须可用。TERM
         // 之外还得管颜色开关——meowo 常从设了 NO_COLOR 的上游派生(典型:被某个 agent 的
         // "捕获输出用"子环境启动,那里为拿干净输出会置 NO_COLOR=1),CommandBuilder 默认

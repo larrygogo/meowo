@@ -1702,7 +1702,7 @@ fn title_scan_backward(
 /// 把 cwd 编码成 Claude Code 在 ~/.claude/projects 下的子目录名：
 /// 非 ASCII 字母数字的字符一律换成 `-`（与 CC 的 `[^a-zA-Z0-9] -> '-'` 规则一致，
 /// 含下划线、中文、括号等）。
-fn encode_cwd(cwd: &str) -> String {
+pub(super) fn encode_cwd(cwd: &str) -> String {
     cwd.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()

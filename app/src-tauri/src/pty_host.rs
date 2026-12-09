@@ -63,6 +63,9 @@ impl PtyHost for AppPtyHost {
     fn lead_launch_args(&self, provider: &str, env: &[(String, String)], session: Option<McpSession<'_>>) -> Vec<String> {
         crate::lead_runtime::launch_args(provider, env, mcp_env(session))
     }
+    fn memory_launch_args(&self, provider: &str, env: &[(String, String)], cwd: Option<&str>) -> Vec<String> {
+        crate::memory_scope::launch_args(provider, env, cwd)
+    }
     fn prepare_remote_launch(
         &self,
         session_id: i64,
