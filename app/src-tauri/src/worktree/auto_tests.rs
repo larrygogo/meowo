@@ -298,9 +298,12 @@ fn 构建产物名的目录_主检出里没有就当本地文件() {
     std::fs::create_dir_all(fx.wt.join("bin")).unwrap();
     std::fs::write(fx.wt.join("bin/handmade-tool.cfg"), "x").unwrap();
     assert!(has_local_only_files(&fx.wt, Some(&fx.main)), "主检出没有 bin/");
+    // 手动删的确认框也要列出来。
+    assert!(crate::worktree::notable_ignored(&fx.wt).contains(&"bin/".to_string()));
     // 主检出里也有 bin/：说明这是项目的构建输出目录。
     std::fs::create_dir_all(fx.main.join("bin")).unwrap();
     assert!(!has_local_only_files(&fx.wt, Some(&fx.main)));
+    assert!(crate::worktree::notable_ignored(&fx.wt).is_empty());
 }
 
 #[test]

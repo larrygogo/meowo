@@ -828,25 +828,14 @@ pub(crate) const REBUILDABLE: &[&str] = &[
 /// 删 worktree 时会一起没掉，而且只在本地、哪儿都找不回来（第二轮做空验证提出）。
 /// 列给确认框看，不静默删。最多 20 条；查不出来返回空（不影响判定，只少一句提醒）。
 fn notable_ignored(top: &Path) -> Vec<String> {
-    ignored_local_files(top)
+    // 有歧义的目录名（bin/、out/ 等）按主检出判断，和自动清理用同一个标准。
+    let main = crate::wtnew::origin::origin_root_of(top);
+    ignored_entries(top)
         .unwrap_or_default()
         .into_iter()
+        .filter(|rel| !auto::rebuildable_here(rel, main.as_deref()))
         .take(20)
         .collect()
-}
-
-/// 被 git 忽略、又不是构建产物的条目（目录以 `/` 结尾），不截断。查不出来返回 None。
-pub(crate) fn ignored_local_files(top: &Path) -> Option<Vec<String>> {
-    Some(
-        ignored_entries(top)?
-            .into_iter()
-            .filter(|l| {
-                !l.trim_end_matches('/')
-                    .split('/')
-                    .any(|part| REBUILDABLE.contains(&part))
-            })
-            .collect(),
-    )
 }
 
 /// 全部被 git 忽略的条目（目录以 `/` 结尾）。查不出来返回 None。

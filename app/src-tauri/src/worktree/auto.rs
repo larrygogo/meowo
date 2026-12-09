@@ -319,7 +319,7 @@ pub(crate) fn has_local_only_files(top: &Path, main: Option<&Path>) -> bool {
 const AMBIGUOUS_OUTPUT: &[&str] = &["dist", "dist-mobile", "build", "out", "bin", "obj", "coverage"];
 
 /// 被忽略的条目 `rel` 落在能重新生成的目录里。依赖、缓存目录直接算；有歧义的目录名要主检出里也有。
-fn rebuildable_here(rel: &str, main: Option<&Path>) -> bool {
+pub(crate) fn rebuildable_here(rel: &str, main: Option<&Path>) -> bool {
     let parts: Vec<&str> = rel.trim_end_matches('/').split('/').collect();
     let Some(i) = parts.iter().position(|p| REBUILDABLE.contains(p)) else {
         return false;
