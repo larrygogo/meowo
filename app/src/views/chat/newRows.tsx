@@ -3,7 +3,7 @@
 // 没有新消息照旧到底。用户在这个会话里打字后线消失；每个会话各记一份读到哪（最近 MEMORY_LIMIT 个）。
 //
 // 终端会话（ChatItem 时间线）和对话会话（日志条目时间线）共用：条目的 id、计不计数、时间戳由调用方给。
-// 计数口径同「回到最新」的未读数（useStickToBottom 的 countsAsUnseen、journalFacts 的 journalCountsAsUnseen）。
+// 认哪条算「一条消息」同「回到最新」的未读数（unseen.ts 的 UnseenKind：useStickToBottom 的 unseenKind、journalFacts 的 journalUnseenKind）。
 //
 // 「回来」那一刻屏上可能还是切走前的快照（historyCache），补读要等下一轮拉取才到。所以回来时先把屏上已有、
 // 排在读到位置之后的算作没看的；没有的话，之后补到的条目按时间戳认：创建时刻早于回来时刻的是离开期间写的，
@@ -11,6 +11,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useT } from "../../i18n";
+import type { UnseenKind } from "./unseen";
 
 /** 离开时一条计数的条目都还没有：之后来的全算新的。 */
 const BEFORE_ALL = "";
@@ -40,7 +41,7 @@ export const NOT_SEEN: Seen = { left: null, pending: null, missed: null, arrivin
 export type RowsView<T> = {
   items: readonly T[];
   idOf: (item: T) => string;
-  counts: (item: T) => boolean;
+  kind: (item: T) => UnseenKind | null;
   /** 条目创建时刻（毫秒）；拿不到（乐观回显）为 null，这种条目不按时间戳认。 */
   stampOf: (item: T) => number | null;
 };
@@ -54,7 +55,7 @@ export function leaveRows<T>(seen: Seen, view: RowsView<T>): Seen {
   if (seen.pending) return { ...NOT_SEEN, left: seen.pending.after };
   if (view.items.length === 0) return NOT_SEEN;
   for (let index = view.items.length - 1; index >= 0; index -= 1) {
-    if (view.counts(view.items[index])) return { ...NOT_SEEN, left: view.idOf(view.items[index]) };
+    if (view.kind(view.items[index]) !== null) return { ...NOT_SEEN, left: view.idOf(view.items[index]) };
   }
   return { ...NOT_SEEN, left: BEFORE_ALL };
 }
@@ -77,7 +78,7 @@ export function settleRows<T>(seen: Seen, view: RowsView<T>): Seen {
   }
   for (let index = start; index < view.items.length; index += 1) {
     const item = view.items[index];
-    if (!view.counts(item)) continue;
+    if (view.kind(item) === null) continue;
     const stamp = view.stampOf(item);
     if (pending.fresh || (stamp !== null && stamp <= pending.since)) {
       return { ...seen, pending: null, missed: view.idOf(item), arriving: true };
@@ -152,8 +153,8 @@ export function useNewRowsMarker<T>({ memoryKey, view, visible, scrollRef, revea
   /** 这条时间线此刻在给人看（不在别的页盖着）。 */
   visible: boolean;
   scrollRef: RefObject<HTMLElement | null>;
-  /** 把视口带到这个元素；unseen = 线下面有几条没看的（「回到最新」的未读数从这里起算）。 */
-  reveal: (el: HTMLElement, unseen: number) => void;
+  /** 把视口带到这个元素；fromId = 线下第一条（「回到最新」的未读数从这条数起）。 */
+  reveal: (el: HTMLElement, fromId: string) => void;
 }): NewRowsMarker {
   const foreground = useWindowForeground();
   const watching = foreground && visible;
@@ -191,21 +192,15 @@ export function useNewRowsMarker<T>({ memoryKey, view, visible, scrollRef, revea
   const shown = seen.missed !== null && state.current.key === memoryKey ? seen.missed : null;
 
   // 刚认出来：把视口带到线上（只一次）。线下面有几条没看的，交给「回到最新」当未读数。
-  const { items, idOf, counts } = view;
   useLayoutEffect(() => {
     if (!seen.arriving || shown === null) return;
     const el = scrollRef.current?.querySelector<HTMLElement>(`[${MARKER_ATTR}]`);
-    if (el) {
-      const at = items.findIndex((item) => idOf(item) === shown);
-      let unseen = 0;
-      for (let index = Math.max(0, at); index < items.length; index += 1) if (counts(items[index])) unseen += 1;
-      reveal(el, unseen);
-    }
+    if (el) reveal(el, shown);
     const next = { ...state.current.seen, arriving: false };
     state.current.seen = next;
     remember(memoryKey, next);
     setSeen(next);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在认出来那一刻跑；items 等取当时的值
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在认出来那一刻跑；reveal 等取当时的值
   }, [seen.arriving, shown]);
 
   const dismiss = useCallback(() => {

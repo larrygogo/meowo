@@ -24,7 +24,7 @@ import { parseUserText } from "./chat/localCommand";
 import { outgoingStore } from "./chat/outgoingPrompts";
 import { DockWork } from "./chat/DockWork";
 import { QueuedPrompts, queueAttachments } from "./chat/QueuedPrompts";
-import { countsAsUnseen, useStickToBottom } from "./chat/useStickToBottom";
+import { countsAsUnseen, unseenKind, useStickToBottom } from "./chat/useStickToBottom";
 import { useDismissKeyboardOnDrag } from "./chat/useDismissKeyboardOnDrag";
 import { useNewRowsMarker } from "./chat/newRows";
 import { useOverlayMetrics } from "./chat/useOverlayMetrics";
@@ -784,8 +784,6 @@ export function ChatWindow() {
   // 渲染序列（乐观回显、接续会话的前序段与分隔条）：features/timeline/useTimelineItems，前序段的拉取 effect 在这里注册。
   const { timelineItems, showHandoffNote } = useTimelineItems({
     scope: sessionScope, sessionId, history, items, pendingEchoes, agentsForOptions, provider,
-    // 前序段是旧历史：未读快照同步抬高。awayCountRef 来自下方的 useStickToBottom，拉取回来时才读。
-    onOlderItems: (added) => { if (awayCountRef.current !== null) awayCountRef.current += added; },
   });
   // 运行行的说法：压缩中 > CLI 状态行 > 工作中/请求中。插话的去向由对话末尾的排队气泡交代，
   // 运行行始终显示 agent 正在做的事，不被插话提示顶掉（leader 2026-11-19 截图）。
@@ -814,12 +812,8 @@ export function ChatWindow() {
   if (tone !== "running") runningSinceRef.current = null;
   else runningSinceRef.current ??= Date.now();
   const turnStartedAt = tone === "running" ? lastUserAt ?? runningSinceRef.current : null;
-  // 未读计数的口径：只数真实内容项。handoff 分隔条是 meta 行（结构标记，不是消息），
-  // 混进 length 快照/差值会让「回到最新」徽章虚高 1。
-  const timelineContentCount = useMemo(
-    () => timelineItems.reduce((n, item) => n + (countsAsUnseen(item) ? 1 : 0), 0),
-    [timelineItems],
-  );
+  // 时间线里有没有人能认出来的一条消息（handoff 分隔条这类 meta 行不算）。
+  const timelineHasContent = useMemo(() => timelineItems.some(countsAsUnseen), [timelineItems]);
   // 切模型 / 模式前从 TUI 搬进对话页的草稿（没重启时撤回用）。
   const rescuedRef = useRef<string | null>(null);
   // 终端项（Kimi /plan、Claude /model、循环快捷键）运行中排队与回合结束执行：动作函数在下面
@@ -876,7 +870,7 @@ export function ChatWindow() {
       return current;
     },
     // 未认领会话里第一条消息已经发出：重开会掐掉第一轮，等会话建好再切（做空 L4）。
-    firstTurnPending: sessionId < 0 && timelineContentCount > 0,
+    firstTurnPending: sessionId < 0 && timelineHasContent,
     // 兜底选模型走 CLI 菜单（下方 useModelMenuOrchestration 的 pickViaTerminalMenu，用这一次渲染的那份）。
     fallbackModel: (id) => modelMenu.pickViaTerminalMenu(id),
     // 够不着 TUI 服务时（外部终端、服务没起来），OpenCode agent 退回 Tab 循环到位。
@@ -902,10 +896,12 @@ export function ChatWindow() {
   const { switchTargets, menuWatching, modeControls, permissionDimension } = modeData;
   const scrollRef = useRef<HTMLDivElement>(null);
   // 跟着最新消息（吸底、让路、视图往返恢复、回到最新与未读数）：规则见 chat/useStickToBottom。
+  // 时间线视图：吸底、未读数、新消息分隔线共用。未读按回复数（chat/unseen.ts），handoff 分隔条这类 meta 行不算。
+  const rowsView = useMemo(() => ({ items: timelineItems, idOf: chatItemId, kind: unseenKind, stampOf: chatItemStamp }), [timelineItems]);
   const {
-    followRef, touchingRef, awayCountRef, atBottom, setAtBottom,
+    followRef, touchingRef, atBottom, setAtBottom,
     onScroll, jumpToLatest, revealAt, unseenCount,
-  } = useStickToBottom({ scrollRef, visible: chatShown, timelineItems, contentCount: timelineContentCount, scope: sessionScope });
+  } = useStickToBottom({ scrollRef, visible: chatShown, view: rowsView, scope: sessionScope });
   // 手机上键盘弹着时拖动对话就收键盘。
   useDismissKeyboardOnDrag(scrollRef);
 
@@ -1067,7 +1063,6 @@ export function ChatWindow() {
   };
   // 离开期间（切去别的会话、窗口失焦）的新消息：回来停在第一条上并画分隔线（chat/newRows.tsx），口径同未读数。
   // 切去终端视图不算离开：终端里同样看得到新输出。对话会话（chatPage）由 ChatSessionPage 自己的那份管。
-  const rowsView = useMemo(() => ({ items: timelineItems, idOf: chatItemId, counts: countsAsUnseen, stampOf: chatItemStamp }), [timelineItems]);
   const newRows = useNewRowsMarker({ memoryKey: `term:${sessionId}`, view: rowsView, visible: !chatPage && !pageCovered, scrollRef, reveal: revealAt });
 
   // 与后端同步（快照回写、读取、兜底轮询、事件合流、预取、向上翻页与顶部哨兵）：features/timeline/useTimelineSync。
@@ -1075,7 +1070,7 @@ export function ChatWindow() {
   const { refresh, refreshRef, prefetchSession, loadEarlier, earlierSentinelRef } = useTimelineSync({
     sessionId, setSessionId, timeline, history, setHistory, setCapabilityOffset,
     activeSessionRef, switchedFromRef, undoPendingRef,
-    scrollRef, followRef, awayCountRef, setAtBottom,
+    scrollRef, followRef, setAtBottom,
     onPtyOutput: () => { for (const onOutput of ptyOutputListenersRef.current) onOutput(); },
   });
 
@@ -1744,7 +1739,7 @@ export function ChatWindow() {
               modelSelectComposeItem({
                 ...modelMenu.modelSelect,
                 history, chatUi, tone, agentDisplayName, effortBusy,
-                cacheHint: timelineContentCount > 0,
+                cacheHint: timelineHasContent,
                 composerDisabled, sessionSettings,
                 goTerminal: () => setView("terminal"), compactChrome,
               }),

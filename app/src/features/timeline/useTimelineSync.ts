@@ -12,7 +12,7 @@ import { logChatEvent } from "../../views/chat/chatDiag";
 import { prefetchPending, recallHistory, rememberHistory, takePrefetch, trackPrefetch } from "../../views/chat/historyCache";
 import { sameHistoryMeta } from "../../views/chat/historyMeta";
 import type { PromptAck } from "../../views/chat/outgoingPrompts";
-import { ANCHOR_PX, countsAsUnseen } from "../../views/chat/useStickToBottom";
+import { ANCHOR_PX } from "../../views/chat/useStickToBottom";
 import { REMOTE_LAST_SESSION_KEY, takeRestoredSession } from "./restoredSession";
 import type { SessionTimeline } from "./useSessionTimeline";
 
@@ -28,7 +28,7 @@ export function fallbackPollMs(): number {
 export function useTimelineSync({
   sessionId, setSessionId, timeline, history, setHistory, setCapabilityOffset,
   activeSessionRef, switchedFromRef, undoPendingRef,
-  scrollRef, followRef, awayCountRef, setAtBottom, onPtyOutput,
+  scrollRef, followRef, setAtBottom, onPtyOutput,
 }: {
   sessionId: number;
   setSessionId: Dispatch<SetStateAction<number>>;
@@ -43,9 +43,8 @@ export function useTimelineSync({
   /** 撤回等待期间为 true：refresh 据此采信「撤掉唯一一轮」的空重灌。 */
   undoPendingRef: MutableRefObject<boolean>;
   scrollRef: RefObject<HTMLDivElement | null>;
-  /** 以下三项来自 useStickToBottom：翻页保位要跳过一次吸底、抬高未读快照、按落位重算吸底状态。 */
+  /** 以下两项来自 useStickToBottom：翻页保位要跳过一次吸底、按落位重算吸底状态。前插的旧消息不算未读由那边按位置数保证。 */
   followRef: MutableRefObject<boolean>;
-  awayCountRef: MutableRefObject<number | null>;
   setAtBottom: Dispatch<SetStateAction<boolean>>;
   /** 本会话的 pty-output 帧到达（建议回复等订阅者，见 ChatWindow 的 subscribePtyOutput）。 */
   onPtyOutput: () => void;
@@ -276,11 +275,6 @@ export function useTimelineSync({
       // 与轮询共用 busyRef，此处 items 闭包就是当前值，可以先算合并结果再一次性落。
       const merged = reduceChatEvents(reduceChatEvents([], page.items, true), items, false);
       setItemsFor(sessionId, merged);
-      // 前插的是旧消息，不算未读：未读快照同步抬高，否则「加载更早」会把徽章灌大。
-      // 增量按 countsAsUnseen 同一口径数，与徽章计数一致。
-      if (awayCountRef.current !== null) {
-        awayCountRef.current += merged.filter(countsAsUnseen).length - items.filter(countsAsUnseen).length;
-      }
       earliestRef.current = page.earliest;
       setHasEarlier(page.hasMore);
       // 跳过一次自动吸底，否则用户会被弹回最新消息。

@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { NO_SESSION_SCOPE, useSessionReset, type SessionScope } from "./sessionScope";
 import type { ChatItem } from "../../api";
+import { anchorAtEnd, anchorFrom, unseenSince, type UnseenAnchor, type UnseenKind, type UnseenView } from "./unseen";
 
 /** 吸底判定：距底 ≤64px 算「跟着最新消息」（取自 Kimi 桌面版 ChatPane 的同名阈值）。 */
 export const FOLLOW_PX = 64;
@@ -58,8 +59,16 @@ export function stickToBottom(el: HTMLElement) {
 /// 「回到最新」未读数的计数口径：只数人能认出来的一条消息——用户发言、agent 正文、回合报错。
 /// 工具调用/结果、思考块在屏幕上被折成一行「已运行 N 条命令」，按条数算会让徽章一跳几十，
 /// 和眼前看到的对不上（用户反馈数字不准）；流式 delta 是同一条正文的碎片，也不算。
+/// 连着的几段 agent 正文合算一条回复，见 unseen.ts 的 countUnseen。
+export function unseenKind(item: ChatItem): UnseenKind | null {
+  if (item.type === "user_text") return "user";
+  if (item.type === "assistant_text") return "agent";
+  if (item.type === "turn_error") return "error";
+  return null;
+}
+
 export function countsAsUnseen(item: ChatItem): boolean {
-  return item.type === "user_text" || item.type === "assistant_text" || item.type === "turn_error";
+  return unseenKind(item) !== null;
 }
 
 /** 停到新消息分隔线时，线上方留的空（见 revealAt）。 */
@@ -68,14 +77,12 @@ const REVEAL_GAP_PX = 12;
 /** 派发到滚动区上：关掉自动跟随（见下面的监听）。 */
 export const RELEASE_FOLLOW_EVENT = "chat-release-follow";
 
-export function useStickToBottom({ scrollRef, visible, timelineItems, contentCount, scope = NO_SESSION_SCOPE }: {
+export function useStickToBottom<T>({ scrollRef, visible, view, scope = NO_SESSION_SCOPE }: {
   scrollRef: RefObject<HTMLElement | null>;
   /** 对话视图在显示（终端视图时滚动区是 display:none）。 */
   visible: boolean;
-  /** 时间线的条目（终端会话是 ChatItem，对话会话是日志条目）：只看它换没换、空不空。 */
-  timelineItems: readonly unknown[];
-  /** 时间线里按 countsAsUnseen 计的消息数，未读数的口径。 */
-  contentCount: number;
+  /** 时间线（终端会话是 ChatItem，对话会话是日志条目）：吸底看 items 换没换、空不空；未读数按 kind 数回复（unseen.ts）。 */
+  view: UnseenView<T>;
   /** 会话级状态的归零登记处：传了就由 scope.reset() 调 resetForSession（ChatWindow）；不传由调用方自己按会话调（对话会话页）。 */
   scope?: SessionScope;
 }) {
@@ -85,17 +92,20 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
   const touchingRef = useRef(false);
   // 是否贴在底部（followRef 的渲染镜像）：驱动「回到最新」悬浮钮显隐。
   const [atBottom, setAtBottom] = useState(true);
-  // 悬浮钮未读徽章的计数快照：脱离底部那一刻的时间线长度（null = 正贴底/无须计数）。
-  const awayCountRef = useRef<number | null>(null);
+  // 悬浮钮未读徽章的起点：脱离底部那一刻读到的最后一条（null = 正贴底/无须计数）。记位置不记总数：
+  // 前插的「加载更早」、接续会话的前序段落在它前面，不会被算成未读，调用方不用再各自补偿（对话会话页曾漏补，徽章越翻越大）。
+  const awayRef = useRef<UnseenAnchor | null>(null);
+  const timelineItems = view.items;
   // 7C-7：切去终端再切回来，阅读位置此前一律丢失——真正的原因是 hidden 的 display:none
   // 让浏览器把 scrollTop 清零。容器还是同一个，离开前把位置和 follow 态记下来，回来原样
   // 放回去；本来就吸着底的照旧吸底。
   const savedScrollRef = useRef<{ top: number; follow: boolean } | null>(null);
   // 最后一次「可见状态下」的滚动位置，由 onScroll 持续写入（见那里的理由）。
   const lastScrollTopRef = useRef(0);
-  // 消息数的实时镜像：只挂载一次的滚轮监听里读得到当前值。
-  const contentCountRef = useRef(contentCount);
-  contentCountRef.current = contentCount;
+  // 时间线的实时镜像：只挂载一次的滚轮监听里读得到当前值。
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const leaveBottom = () => { if (awayRef.current === null) awayRef.current = anchorAtEnd(viewRef.current); };
 
   // compose 进入文档流后不再浮在滚动区上：textarea 变高、审批卡出现/消失都会改变
   // .chat-scroll 的视口高度。用户停在底部时 scrollTop 不变、视口变矮，尾条消息会
@@ -235,7 +245,7 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
       const inner = target !== el && innerScrollOwns(el, target, event.deltaY);
       if (!mainUpward && !inner) return;
       followRef.current = false;
-      if (awayCountRef.current === null) awayCountRef.current = contentCountRef.current;
+      leaveBottom();
     };
     el.addEventListener("wheel", onWheelCapture, { passive: true });
     return () => el.removeEventListener("wheel", onWheelCapture);
@@ -248,7 +258,7 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
     if (!el) return;
     const release = () => {
       followRef.current = false;
-      if (awayCountRef.current === null) awayCountRef.current = contentCountRef.current;
+      leaveBottom();
     };
     el.addEventListener(RELEASE_FOLLOW_EVENT, release);
     return () => el.removeEventListener(RELEASE_FOLLOW_EVENT, release);
@@ -271,16 +281,16 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
     // 7C-7：切去终端页时 main 变 display:none，scrollTop 被浏览器清零，等 layout effect
     // 跑到时已经量不到了。唯一可靠的时机是「还看得见的时候」——每次滚动都记一份，切回时直接用。
     lastScrollTopRef.current = el.scrollTop;
-    // 脱离底部的瞬间记下时间线内容项数快照，贴回底部即清：悬浮钮的未读徽章由差值派生。
-    if (at) awayCountRef.current = null;
-    else if (awayCountRef.current === null) awayCountRef.current = contentCount;
+    // 脱离底部的瞬间记下读到哪，贴回底部即清：悬浮钮的未读徽章从这里往后数。
+    if (at) awayRef.current = null;
+    else leaveBottom();
   };
   // 上翻后回到底部的唯一出口（此前只能手动滚回去，新消息静默追加在视口外）。
   const jumpToLatest = () => {
     const el = scrollRef.current;
     if (!el) return;
     followRef.current = true;
-    awayCountRef.current = null; // 跳底 = 已读，未读计数清零
+    awayRef.current = null; // 跳底 = 已读，未读计数清零
     setAtBottom(true);
     stickToBottom(el);
   };
@@ -289,7 +299,7 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
   /// 每次渲染都重置一次、重新打开跟随，往上一滚（「回到最新」冒出来引起重渲染）就被钉回底部
   ///（2026-12-04 用户：对话模式下一滚动就马上回到末尾）。只动 ref 和 setState，用 useCallback 固定。
   const resetForSession = useCallback(() => {
-    awayCountRef.current = null;
+    awayRef.current = null;
     followRef.current = true;
     savedScrollRef.current = null;
     lastScrollTopRef.current = 0;
@@ -299,8 +309,8 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
   useSessionReset(scope, resetForSession);
   /// 回到会话时停在第一条没看的消息（新消息分隔线，见 newRows.tsx）：只把原本跟着最新消息的人带到线上，
   /// 已经上翻在看别处的不动。线离底部不到 FOLLOW_PX（新内容一屏放得下）就照旧停在底部，线在屏上看得见。
-  /// 带过去之后就是「脱离底部」：「回到最新」出现，未读数 = 线下面没看的条数。
-  const revealAt = useCallback((marker: HTMLElement, unseen: number) => {
+  /// 带过去之后就是「脱离底部」：「回到最新」出现，未读数从线下第一条（fromId）数起。
+  const revealAt = useCallback((marker: HTMLElement, fromId: string) => {
     const el = scrollRef.current;
     if (!el || el.hidden || !followRef.current || touchingRef.current) return;
     // 线上方留一点空，不贴着视口顶边。
@@ -318,7 +328,7 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
       lastScrollTopRef.current = to;
     };
     followRef.current = false;
-    awayCountRef.current = Math.max(0, contentCountRef.current - unseen);
+    awayRef.current = anchorFrom(viewRef.current, fromId);
     setAtBottom(false);
     jump(top);
     // 屏外条目先按 60px 占位（content-visibility:auto），滚过去才长回实高，线会被挤开：下一帧按实际位置再校一次。
@@ -328,11 +338,8 @@ export function useStickToBottom({ scrollRef, visible, timelineItems, contentCou
       if (Math.abs(again - el.scrollTop) > 1) jump(again);
     });
   }, [scrollRef]);
-  // 「回到最新」悬浮钮的未读数：脱离底部时的消息数为快照（口径见 countsAsUnseen），
-  // 之后追加的算未读（前插的「加载更早」与接续段旧历史不算——调用方同步抬高 awayCountRef）。
-  const unseenCount = !atBottom && awayCountRef.current !== null
-    ? Math.max(0, contentCount - awayCountRef.current)
-    : 0;
+  // 「回到最新」悬浮钮的未读数：脱离底部时读到的那条之后有几条回复（口径见 unseen.ts）。
+  const unseenCount = !atBottom && awayRef.current !== null ? unseenSince(view, awayRef.current) : 0;
 
-  return { followRef, touchingRef, awayCountRef, atBottom, setAtBottom, onScroll, jumpToLatest, resetForSession, revealAt, unseenCount };
+  return { followRef, touchingRef, atBottom, setAtBottom, onScroll, jumpToLatest, resetForSession, revealAt, unseenCount };
 }

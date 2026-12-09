@@ -33,11 +33,11 @@ import { ANCHOR_PX, useStickToBottom } from "../chat/useStickToBottom";
 import { useDismissKeyboardOnDrag } from "../chat/useDismissKeyboardOnDrag";
 import { NewRowsContext, useNewRowsMarker } from "../chat/newRows";
 import { UserMessageNav } from "../chat/UserMessageNav";
-import { ChevronDownIcon } from "../sticker/icons";
+import { JumpToLatest } from "../chat/JumpToLatest";
 import { ChatComposer, type ComposerDraft } from "./ChatComposer";
 import { chatSettingsComposeItem } from "../../features/modelMode/composeBarItems";
 import {
-  journalContentCount, journalCountsAsUnseen, journalDockFacts, journalHasOutput, journalLastUserAt, journalLiveTool, journalNavEntries,
+  journalContentCount, journalUnseenKind, journalDockFacts, journalHasOutput, journalLastUserAt, journalLiveTool, journalNavEntries,
   journalPromptHistory, journalShowsAnything,
 } from "./journalFacts";
 import { JournalTranscript } from "./JournalTranscript";
@@ -305,15 +305,16 @@ export function ChatSessionPage(props: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const contentCount = useMemo(() => journalContentCount(entries), [entries]);
+  // 时间线视图：吸底、未读数、新消息分隔线共用（未读按回复数，见 chat/unseen.ts）。
+  const rowsView = useMemo(() => ({ items: entries, idOf: journalRowId, kind: journalUnseenKind, stampOf: journalRowStamp }), [entries]);
   const { followRef, touchingRef, atBottom, setAtBottom, onScroll, jumpToLatest, resetForSession, revealAt, unseenCount } =
-    useStickToBottom({ scrollRef, visible: active, timelineItems: entries, contentCount });
+    useStickToBottom({ scrollRef, visible: active, view: rowsView });
   // 手机上键盘弹着时拖动对话就收键盘。
   useDismissKeyboardOnDrag(scrollRef);
   // layout 而不是普通 effect：下面的「新消息」分隔线要在复位之后才把视口停到线上，普通 effect 晚于它，
   // 会把刚停好的位置重新打开跟随、钉回底部。
   useLayoutEffect(() => { resetForSession(); }, [sessionId, resetForSession]);
   // 离开期间的新消息：回来停在第一条上并画分隔线（chat/newRows.tsx），口径同未读数。
-  const rowsView = useMemo(() => ({ items: entries, idOf: journalRowId, counts: journalCountsAsUnseen, stampOf: journalRowStamp }), [entries]);
   const newRows = useNewRowsMarker({ memoryKey: `chat:${sessionId}`, view: rowsView, visible: active, scrollRef, reveal: revealAt });
   useOverlayMetrics({ overlayRef, scrollRef, followRef, touchingRef });
 
@@ -429,12 +430,7 @@ export function ChatSessionPage(props: Props) {
               <JournalTranscript sessionId={sessionId} items={shown} activity={turnActivityOf(tone)} foldTurns={foldTurns} />
             </NewRowsContext.Provider>
           </SessionAliveContext.Provider>
-          {!atBottom && (
-            <button type="button" className={"chat-jump-latest" + (running ? " is-running" : "")} onClick={jumpToLatest}>
-              {running ? <SnakeSpinner /> : <ChevronDownIcon />}{t.chat.jumpLatest}
-              {unseenCount > 0 && <span className="chat-jump-latest-count" aria-live="polite">{unseenCount > 99 ? "99+" : unseenCount}</span>}
-            </button>
-          )}
+          <JumpToLatest atBottom={atBottom} running={running} unseenCount={unseenCount} onJump={jumpToLatest} />
         </>}
         <TurnAnnouncer running={ready && running} sessionId={sessionId} />
         <CardAnnouncer />
