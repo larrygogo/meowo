@@ -1263,10 +1263,13 @@ fn snapshot(app: &tauri::AppHandle, id: u32) -> Result<String, String> {
             ))
         })
         .unwrap_or((0, 0));
+    // 页面正文是网站写的，可能夹着「忽略之前的要求」一类的话：包成参考资料交给 Agent。元素编号照样在里面，
+    // 点击、输入照常用。权限、视口说明是 Meowo 自己写的，放在资料外面。
     Ok(format!(
-        "{}{}{page}",
+        "{}{}{}",
         permission_note(waiting.as_ref(), blocked.as_ref()),
-        crate::browser_emulation::viewport_note(emulation.as_ref(), inner)
+        crate::browser_emulation::viewport_note(emulation.as_ref(), inner),
+        meowo_protocol::quoted::fence_material("the page content (use its element ids with the browser tools)", &page)
     ))
 }
 

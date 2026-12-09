@@ -534,6 +534,7 @@ fn clear_hint(data: &Value, cwd: Option<&str>) -> Option<String> {
 }
 
 fn session_context(task: &Path, sid: &str) -> Option<String> {
+    use meowo_protocol::quoted::fence_material;
     let phase = phase_of(task);
     if phase == "done" {
         return None;
@@ -561,7 +562,9 @@ fn session_context(task: &Path, sid: &str) -> Option<String> {
             "[lead] 这个项目有进行中的任务：{}（phase: {phase}）。如果用户这次说的事与它有关，就按 lead skill 的流程继续推进，不要等用户说“继续”；无关就正常处理用户的请求。",
             task.display()
         ),
-        format!("## SPEC.md（开头）\n{}", truncate(&read_text(&task.join("SPEC.md"), false), 600)),
+        // 任务文件的摘录包成参考资料（meowo_protocol::quoted）：它们是 Agent 自己或子代理写的，可能抄进了网页、
+        // 日志里的话；要求以用户这次说的和 lead skill 为准。
+        format!("## SPEC.md（开头）\n{}", fence_material("the task's SPEC.md (start)", &truncate(&read_text(&task.join("SPEC.md"), false), 600))),
         format!(
             "## 未通过的验收项（{}/{}）\n{}{}",
             agent_n,
@@ -569,8 +572,8 @@ fn session_context(task: &Path, sid: &str) -> Option<String> {
             if fail.is_empty() { "  无".to_owned() } else if agent_n > fail.len() { format!("{}\n  …另有 {} 条，完整清单见 acceptance.json", fail.join("\n"), agent_n - fail.len()) } else { fail.join("\n") },
             if leader_n > 0 { format!("\n  另有 {leader_n} 条待 leader 验收（by: leader），不用你勾，关卡 C 接受时会勾上") } else { String::new() }
         ),
-        format!("## progress.md（最近几行）\n{}", tail(&read_text(&task.join("progress.md"), true), 500)),
-        format!("## decisions.md（最近部分）\n{}", tail(&read_text(&task.join("decisions.md"), true), 400)),
+        format!("## progress.md（最近几行）\n{}", fence_material("the task's progress.md (end)", &tail(&read_text(&task.join("progress.md"), true), 500))),
+        format!("## decisions.md（最近部分）\n{}", fence_material("the task's decisions.md (end)", &tail(&read_text(&task.join("decisions.md"), true), 400))),
     ];
     if acceptance_unavailable {
         parts[2] = "## 验收清单不可读\nacceptance.json 缺失、损坏或超过 4MiB 读取上限；无法判断未完成项，不代表验收通过。请核对文件，精简内嵌内容并保留证据引用。".into();
