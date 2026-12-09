@@ -6,6 +6,41 @@
 //! Claude 发 `generate_session_title`，Kimi 调它的 `chat_title` 接口，Codex 开一个临时线程。
 //! OpenCode、Antigravity 在对话窗里照样自己起，不用管。
 
+/// 一个进程里起标题最多失败这么多次，之后不再起。失败多是额度用完、没有登录、网络不通，每句话都再起一次
+/// 只会反复白耗额度和请求。
+pub(crate) const MAX_FAILURES: u32 = 3;
+
+/// 一条会话「起标题」的状态：已起过或正在起时不再起；失败满 [`MAX_FAILURES`] 次后不再起。三家宿主共用。
+pub(crate) struct TitleGate {
+    busy_or_done: std::sync::atomic::AtomicBool,
+    failures: std::sync::atomic::AtomicU32,
+}
+
+impl TitleGate {
+    /// `done`：会话已经有标题（恢复、分叉带过来的），一开始就不起。
+    pub(crate) fn new(done: bool) -> Self {
+        Self { busy_or_done: done.into(), failures: 0.into() }
+    }
+
+    /// 占住这一次起标题。已起过、正在起或失败次数用完 → false。
+    pub(crate) fn begin(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        self.failures.load(Ordering::Relaxed) < MAX_FAILURES && !self.busy_or_done.swap(true, Ordering::AcqRel)
+    }
+
+    /// 这次没起成：记一次失败，放开让下一句再试（次数用完就不再放开）。
+    pub(crate) fn failed(&self) {
+        use std::sync::atomic::Ordering;
+        self.failures.fetch_add(1, Ordering::Relaxed);
+        self.busy_or_done.store(false, Ordering::Release);
+    }
+
+    /// 这次不算尝试（这句话是空白，没有可起标题的内容）：放开，不记失败。
+    pub(crate) fn skip(&self) {
+        self.busy_or_done.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// 起标题的等待上限：各家都是小模型起一句短标题，实测几秒。
 pub(crate) const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 /// 描述最多给这么多字：首句可能贴了长日志，起标题用不着全文。

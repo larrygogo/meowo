@@ -89,7 +89,8 @@ impl StderrTail {
             .lock()
             .map(|b| b.iter().copied().collect())
             .unwrap_or_default();
-        String::from_utf8_lossy(&bytes).trim().to_string()
+        // 这段会显示给用户：带着的密钥换掉（见 crate::redact）。
+        crate::redact::redact(String::from_utf8_lossy(&bytes).trim())
     }
 }
 
@@ -129,7 +130,7 @@ struct CodexSession {
     /// 审批、提问写进对话日志要用（[`super::requests::hold`]）。
     app: tauri::AppHandle,
     /// 已经请求过（或正在请求）起标题，见 [`request_title`]。恢复、分叉时 thread 已有名字就一开始为 true。
-    titled: AtomicBool,
+    titled: super::title::TitleGate,
     /// 恢复、分叉出来的会话：带着更早的对话，起标题用库里最初那句。
     carries_history: bool,
     /// 起标题用的临时 thread：thread id → 等它回合结束的人。它的通知不进主时间线（见 [`on_notification`]）。
@@ -139,7 +140,15 @@ struct CodexSession {
 /// 一个起标题的临时 thread：攒它的回复，回合结束时交出去。
 struct TitleWait {
     text: Option<String>,
-    done: std::sync::mpsc::Sender<Option<String>>,
+    done: std::sync::mpsc::Sender<TitleOutcome>,
+}
+
+/// 起标题临时 thread 的结局。
+enum TitleOutcome {
+    /// 回合结束：回复（失败或没有回复时为 None）。
+    Done(Option<String>),
+    /// 模型要动用工具：起标题不该用任何工具，当场放弃这次标题并中断这个回合。
+    UsedTool { turn: Option<String> },
 }
 
 impl CodexSession {
@@ -369,7 +378,7 @@ fn launch(
     let _ = peer.notify("initialized", json!({}));
     // Meowo 的 MCP（方案卡、表单、发图……）作为线程配置挂上，token 按这条会话签发。新会话还没有
     // 会话行，先记占位、建好行再改绑。之前对话会话一直没挂，Codex 说「offer_choices 不可用」（实测）。
-    let mcp_token = broker.issue_chat_token(resume.as_ref().map_or(i64::MIN / 2 - i64::from(pid), |r| r.sid));
+    let mcp_token = crate::redact::issue_chat_token(&broker, resume.as_ref().map_or(i64::MIN / 2 - i64::from(pid), |r| r.sid));
     let mut policy = policy;
     if let Some((endpoint, token)) = &mcp_token {
         let session = crate::browser_agent::McpSessionEnv { endpoint, token, protocol: meowo_protocol::broker::CURRENT_PROTOCOL_VERSION };
@@ -445,7 +454,7 @@ fn launch(
         cwd: cwd.to_string(),
         skills: Mutex::default(),
         app: app.clone(),
-        titled: AtomicBool::new(titled),
+        titled: super::title::TitleGate::new(titled),
         carries_history,
         title_threads: Mutex::default(),
     });
@@ -1057,14 +1066,14 @@ const TITLE_INSTRUCTIONS: &str = "Generate a concise, single-line task title of 
 /// 在同一个 app-server 上开一个临时 thread（`ephemeral`，不落盘、不进 thread 列表，实测），系统提示词换成
 /// 起标题那段、只读、不审批、思考档 low，把这一句发过去，拿回复当标题，再 `thread/name/set` 写回主 thread
 /// （Codex 自己的会话列表、`codex resume` 也显示它）。会用掉这个账号一点额度，同终端里 Codex 起标题。
-/// 每个进程只成功起一次；失败（额度用完、超时）清标记，下一句再试。
+/// 每个进程只成功起一次；失败（额度用完、超时、模型想用工具）下一句再试，最多失败三次（见 [`super::title::MAX_FAILURES`]）。
 fn request_title(app: &tauri::AppHandle, sid: i64, session: &Arc<CodexSession>, text: &str) {
-    if session.titled.swap(true, Ordering::Relaxed) {
+    if !session.titled.begin() {
         return;
     }
     let stored = session.carries_history.then(|| super::title::stored(sid)).flatten();
     let Some(description) = super::title::description(stored.as_deref(), text) else {
-        session.titled.store(false, Ordering::Relaxed);
+        session.titled.skip();
         return;
     };
     let (app, worker) = (app.clone(), session.clone());
@@ -1082,47 +1091,130 @@ fn request_title(app: &tauri::AppHandle, sid: i64, session: &Arc<CodexSession>, 
                     eprintln!("[codex] 会话 {sid} 标题写回 Codex 失败：{e}");
                 }
             }
-            None => worker.titled.store(false, Ordering::Relaxed),
+            None => worker.titled.failed(),
         });
     if spawned.is_err() {
-        session.titled.store(false, Ordering::Relaxed);
+        session.titled.failed();
     }
 }
 
 /// 临时 thread 跑一轮，回它的回复。
+///
+/// 起标题只要一句话，不该碰任何工具，而这句话可能是用户贴来的网页、日志：线程放在一个空的临时目录里
+/// （读不到项目文件，也不加载项目的 AGENTS.md、`.codex/config.toml`），关掉插件、联网搜索、各类工具和这家配的
+/// 全部 MCP 服务；模型仍要动用工具时当场中断、放弃这次标题。读不到 MCP 清单就不起（关不掉的工具宁可不开线程）。
 fn generate_title(session: &CodexSession, description: &str) -> Option<String> {
+    let cwd = title_cwd()?;
+    let cwd = cwd.to_string_lossy().into_owned();
+    let config = session.peer.request("config/read", json!({"cwd": cwd}), Some(RPC_TIMEOUT)).ok()?;
+    let mcp_off = mcp_servers_off(&config)?;
     let opened = session
         .peer
-        .request("thread/start", title_thread_params(&session.cwd, session.model.as_deref()), Some(RPC_TIMEOUT))
+        .request("thread/start", title_thread_params(&cwd, session.model.as_deref(), mcp_off), Some(RPC_TIMEOUT))
         .ok()?;
     let thread = opened["thread"]["id"].as_str()?.to_string();
     let (done, rx) = std::sync::mpsc::channel();
     session.title_threads.lock().ok()?.insert(thread.clone(), TitleWait { text: None, done });
     let mut turn = turn_start_params(&thread, description);
     turn["effort"] = json!("low");
-    let title = match session.peer.request("turn/start", turn, Some(RPC_TIMEOUT)) {
-        Ok(_) => rx.recv_timeout(super::title::TIMEOUT).ok().flatten(),
+    let outcome = match session.peer.request("turn/start", turn, Some(RPC_TIMEOUT)) {
+        Ok(_) => rx.recv_timeout(super::title::TIMEOUT).ok(),
         Err(_) => None,
     };
     if let Ok(mut waits) = session.title_threads.lock() {
         waits.remove(&thread);
     }
-    super::title::clean(&title?)
+    match outcome? {
+        TitleOutcome::Done(text) => super::title::clean(&text?),
+        TitleOutcome::UsedTool { turn } => {
+            if let Some(turn) = turn {
+                let _ = session.peer.request(
+                    "turn/interrupt",
+                    json!({"threadId": thread, "turnId": turn}),
+                    Some(RPC_TIMEOUT),
+                );
+            }
+            None
+        }
+    }
 }
 
-/// 起标题的临时 thread 参数。
-pub(crate) fn title_thread_params(cwd: &str, model: Option<&str>) -> Value {
+/// 起标题线程的工作目录：系统临时目录下一个空目录。万一里面有了东西（别的程序写进来），换一个新的空目录。
+fn title_cwd() -> Option<std::path::PathBuf> {
+    let base = std::env::temp_dir().join("meowo-title-empty");
+    let is_empty = |dir: &std::path::Path| std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none());
+    if std::fs::create_dir_all(&base).is_ok() && is_empty(&base) {
+        return Some(base);
+    }
+    let fresh = std::env::temp_dir().join(format!("meowo-title-empty-{}-{}", std::process::id(), crate::now_ms()));
+    std::fs::create_dir_all(&fresh).ok()?;
+    Some(fresh)
+}
+
+/// 起标题线程要关掉的工具：插件、联网搜索、命令、图片、浏览器、子代理、记忆这些开关。
+const TITLE_FEATURES_OFF: &[&str] = &[
+    "plugins",
+    "hooks",
+    "shell_tool",
+    "unified_exec",
+    "view_image",
+    "image_generation",
+    "apps",
+    "browser_use",
+    "in_app_browser",
+    "computer_use",
+    "multi_agent",
+    "memories",
+];
+
+/// `config/read` 的应答里列出的每个 MCP 服务都写一条 `enabled = false`。名字不像正常的服务名、或者某个服务
+/// 由线程配置管不到的托管层打开（关不掉）时返回 None：这种情况不开线程。
+fn mcp_servers_off(config: &Value) -> Option<serde_json::Map<String, Value>> {
+    const LAYERS_OVER_THREAD: &[&str] = &["legacyManagedConfigTomlFromFile", "legacyManagedConfigTomlFromMdm"];
+    let servers = match &config["config"]["mcp_servers"] {
+        Value::Null => serde_json::Map::new(),
+        Value::Object(map) => map.clone(),
+        _ => return None,
+    };
+    let mut off = serde_json::Map::new();
+    for name in servers.keys() {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            return None;
+        }
+        let layer = config["origins"][format!("mcp_servers.{name}.enabled")]["name"]["type"].as_str();
+        if layer.is_some_and(|l| LAYERS_OVER_THREAD.contains(&l)) {
+            return None;
+        }
+        off.insert(format!("mcp_servers.{name}.enabled"), json!(false));
+    }
+    Some(off)
+}
+
+/// 起标题的临时 thread 参数。`mcp_off` 是 [`mcp_servers_off`] 的结果。
+pub(crate) fn title_thread_params(cwd: &str, model: Option<&str>, mcp_off: serde_json::Map<String, Value>) -> Value {
+    let mut config = mcp_off;
+    for feature in TITLE_FEATURES_OFF {
+        config.insert(format!("features.{feature}"), json!(false));
+    }
+    config.insert("web_search".into(), json!("disabled"));
     let mut params = json!({
         "cwd": cwd,
         "ephemeral": true,
         "baseInstructions": TITLE_INSTRUCTIONS,
         "approvalPolicy": "never",
         "sandbox": "read-only",
+        "config": config,
     });
     if let Some(model) = model {
         params["model"] = json!(model);
     }
     params
+}
+
+/// 起标题线程里出现的条目是不是工具调用。只认得出的几种「说话」条目放行，其余（命令、改文件、MCP、搜索、
+/// 看图、子代理……以及以后新加的种类）都算工具。
+fn is_tool_item(item: &Value) -> bool {
+    !matches!(item["type"].as_str(), Some("agentMessage" | "reasoning" | "userMessage"))
 }
 
 /// 这条通知属于起标题的临时 thread 就收下（回复攒起来，回合结束交出去）并返回 true。
@@ -1131,12 +1223,16 @@ fn on_title_thread(session: &CodexSession, method: &str, params: &Value) -> bool
     let Ok(mut waits) = session.title_threads.lock() else { return false };
     let Some(wait) = waits.get_mut(thread) else { return false };
     match method {
+        "item/started" | "item/completed" if is_tool_item(&params["item"]) => {
+            let turn = params["turnId"].as_str().map(str::to_string);
+            let _ = wait.done.send(TitleOutcome::UsedTool { turn });
+        }
         "item/completed" if params["item"]["type"] == "agentMessage" => {
             wait.text = params["item"]["text"].as_str().map(str::to_string);
         }
         "turn/completed" => {
             let ok = params["turn"]["status"] != "failed";
-            let _ = wait.done.send(wait.text.take().filter(|_| ok));
+            let _ = wait.done.send(TitleOutcome::Done(wait.text.take().filter(|_| ok)));
         }
         _ => {}
     }
@@ -1649,13 +1745,56 @@ mod tests {
 
     #[test]
     fn title_thread_is_ephemeral_read_only_and_uses_the_title_prompt() {
-        let p = title_thread_params("C:/w", Some("gpt-x"));
+        let p = title_thread_params("C:/w", Some("gpt-x"), serde_json::Map::new());
         assert_eq!(p["ephemeral"], true);
         assert_eq!(p["sandbox"], "read-only");
         assert_eq!(p["approvalPolicy"], "never");
         assert_eq!(p["model"], "gpt-x");
         assert!(p["baseInstructions"].as_str().unwrap().contains("Do not answer the request"));
-        assert!(title_thread_params("C:/w", None).get("model").is_none());
+        assert!(title_thread_params("C:/w", None, serde_json::Map::new()).get("model").is_none());
+    }
+
+    /// 起标题线程关掉工具：命令、插件、联网搜索、每个 MCP 服务都关。
+    #[test]
+    fn title_thread_turns_tools_and_every_mcp_server_off() {
+        let config = json!({
+            "config": {"mcp_servers": {"github": {}, "meowo": {}}},
+            "origins": {"mcp_servers.github.enabled": {"name": {"type": "user"}}},
+        });
+        let off = mcp_servers_off(&config).unwrap();
+        let p = title_thread_params("C:/tmp/empty", None, off);
+        for key in ["features.shell_tool", "features.unified_exec", "features.plugins", "features.multi_agent"] {
+            assert_eq!(p["config"][key], false, "{key}");
+        }
+        assert_eq!(p["config"]["web_search"], "disabled");
+        assert_eq!(p["config"]["mcp_servers.github.enabled"], false);
+        assert_eq!(p["config"]["mcp_servers.meowo.enabled"], false);
+        // 没有 MCP 服务：照样能起。
+        assert!(mcp_servers_off(&json!({"config": {}})).is_some_and(|m| m.is_empty()));
+        // 托管层打开的服务关不掉、名字不像服务名：不开线程。
+        let managed = json!({
+            "config": {"mcp_servers": {"corp": {}}},
+            "origins": {"mcp_servers.corp.enabled": {"name": {"type": "legacyManagedConfigTomlFromMdm"}}},
+        });
+        assert!(mcp_servers_off(&managed).is_none());
+        assert!(mcp_servers_off(&json!({"config": {"mcp_servers": {"a.b": {}}}})).is_none());
+    }
+
+    /// 起标题线程里只有说话的条目算正常；命令、改文件、MCP 调用，以及不认识的新种类都算工具。
+    #[test]
+    fn title_thread_treats_anything_but_talk_as_a_tool() {
+        for kind in ["agentMessage", "reasoning", "userMessage"] {
+            assert!(!is_tool_item(&json!({"type": kind})), "{kind}");
+        }
+        for kind in ["commandExecution", "fileChange", "mcpToolCall", "webSearch", "somethingNew"] {
+            assert!(is_tool_item(&json!({"type": kind})), "{kind}");
+        }
+    }
+
+    #[test]
+    fn title_cwd_is_an_empty_directory() {
+        let dir = title_cwd().unwrap();
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
     }
 
     #[test]
@@ -1935,7 +2074,8 @@ mod tests {
     fn real_codex_title() {
         let live = Live::start("title");
         let cwd = live.dir.to_string_lossy().into_owned();
-        let opened = live.request("thread/start", title_thread_params(&cwd, None)).unwrap();
+        let config = live.request("config/read", json!({"cwd": cwd})).unwrap();
+        let opened = live.request("thread/start", title_thread_params(&cwd, None, mcp_servers_off(&config).unwrap())).unwrap();
         let tid = opened["thread"]["id"].as_str().unwrap().to_string();
         eprintln!("临时 thread ephemeral={}", opened["thread"]["ephemeral"]);
         let mut turn = turn_start_params(&tid, "帮我看看为什么 meowo 的会话标题在创建后不会随着 agent 总结而更新");

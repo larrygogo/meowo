@@ -377,7 +377,12 @@ fn write_secrets_keychain(secrets: &SecretMap) -> Result<(), String> {
 }
 
 fn read_secrets() -> SecretMap {
-    read_secrets_at(&secrets_path())
+    let secrets = read_secrets_at(&secrets_path());
+    // 读到的每个密钥登记脱敏：之后日志、失败提示里出现就换掉（见 crate::redact）。
+    for value in secrets.values() {
+        crate::redact::remember(value);
+    }
+    secrets
 }
 
 /// 真实读取入口。macOS 主存储在 Keychain、path 只用于发现遗留明文文件；
@@ -487,6 +492,7 @@ pub(crate) fn named_secret(key: &str) -> Option<String> {
 
 /// 写入或删除（空值）加密存储里的一条。
 pub(crate) fn set_named_secret(key: &str, value: &str) -> Result<(), String> {
+    crate::redact::remember(value);
     update_secret(key, value)
 }
 

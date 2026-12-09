@@ -56,6 +56,7 @@ mod prompt_queue;
 mod pty;
 mod pty_host;
 mod push;
+mod redact;
 mod relay;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod tray_anim;
