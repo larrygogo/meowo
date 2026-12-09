@@ -119,6 +119,23 @@ pub(crate) fn session_argv(agent: &dyn meowo_agent::AgentPlugin) -> Vec<String> 
     session_argv_with(agent, extra_args(agent.id()))
 }
 
+/// 对话会话的启动前缀：用户填的启动参数先剥掉这家声明的独占参数（权限档、工具名单、系统提示，见
+/// [`meowo_agent::owned_flags`]）。对话会话的审批与完全访问代批按界面档位判断，命令行里不能再藏一份。
+/// 界面选的是「默认」档时保留用户配置覆盖里的权限键：那一档的意思就是按 CLI 自己的配置来。
+pub(crate) fn chat_session_argv(
+    agent: &dyn meowo_agent::AgentPlugin,
+    selections: &std::collections::HashMap<String, String>,
+) -> Vec<String> {
+    let tier_selected = meowo_agent::acp::acp_permission_tier(agent.launch_options(), selections).is_some();
+    let extra = meowo_agent::owned_flags::strip_for_chat(&extra_args(agent.id()), agent.owned_flags(), tier_selected);
+    session_argv_with(agent, extra)
+}
+
+/// 用户填的启动参数里有没有权限类参数（终端会话里以用户的为准，设置页据此提示）。
+pub(crate) fn user_sets_permission(agent: &dyn meowo_agent::AgentPlugin) -> bool {
+    meowo_agent::owned_flags::has_permission_args(&extra_args(agent.id()), agent.owned_flags())
+}
+
 fn session_argv_with(agent: &dyn meowo_agent::AgentPlugin, extra: Vec<String>) -> Vec<String> {
     let mut argv = agent.launch_argv();
     argv.extend(extra);
@@ -207,6 +224,8 @@ pub(crate) struct AgentLaunchInfo {
     default_command: String,
     /// 填了命令但找不到这个程序 → 用户填的原文。
     command_missing: Option<String>,
+    /// 启动参数里写了权限类参数：终端会话以它为准，界面上选的权限档对终端会话不生效，对话会话里被忽略。
+    args_set_permission: bool,
 }
 
 fn info_of(id: &str) -> Result<AgentLaunchInfo, String> {
@@ -220,6 +239,7 @@ fn info_of(id: &str) -> Result<AgentLaunchInfo, String> {
     Ok(AgentLaunchInfo {
         default_command,
         command_missing: meowo_agent::command_override::missing(id),
+        args_set_permission: user_sets_permission(agent),
     })
 }
 

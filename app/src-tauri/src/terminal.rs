@@ -250,7 +250,7 @@ fn splice_stored_launch_args(
     let env = crate::profile::env_of(agent.id(), target_profile);
     // 接回也带会话的项目目录：Codex 的项目层 `.codex/config.toml` 要据此看（做空第五轮 P4）。
     let cwd = store.session_cwd(sid).ok().flatten();
-    let args = crate::session_settings::args_for_selections(
+    let args = crate::session_settings::terminal_args_for_selections(
         agent,
         &selections,
         &env,
@@ -422,8 +422,27 @@ pub(crate) async fn new_session_inner(
         )?;
         // 设置里填的自定义命令找不到：报错，不悄悄换回默认程序。
         crate::agent_launch::check_command(agent)?;
-        let mut argv = crate::agent_launch::session_argv(agent);
-        argv.extend(crate::session_settings::args_for_selections(
+        // 用户把这家切到了对话界面：拉起这家的结构化协议进程（ACP / Claude stream-json / Codex
+        // app-server），不起终端，直接返回真实会话 id（正数）。权限档按启动选择里的权限栏换算；模型等其余
+        // 启动选项 ACP 下暂不回放，Claude、Codex 去掉宿主占用的参数后照用。
+        // CLI 版本低于对话界面的最低版本时照旧开终端（设置页那一行也会写「仅终端」）。
+        let chat = crate::acp::session::chat_ui_selected(agent.id().as_str(), launch_surface.as_deref())
+            && meowo_agent::acp::chat_version_ok(
+                agent.chat_protocol().and_then(|p| p.min_version()),
+                crate::acp::chat_cli_version(agent).as_deref(),
+            );
+        // 用户填的启动参数里的权限、工具名单、系统提示参数：对话会话剥掉，终端会话以用户的为准。
+        let mut argv = if chat {
+            crate::agent_launch::chat_session_argv(agent, &selections)
+        } else {
+            crate::agent_launch::session_argv(agent)
+        };
+        let launch_args = if chat {
+            crate::session_settings::args_for_selections
+        } else {
+            crate::session_settings::terminal_args_for_selections
+        };
+        argv.extend(launch_args(
             agent,
             &selections,
             &profile_env,
@@ -433,16 +452,7 @@ pub(crate) async fn new_session_inner(
         let argv = crate::relay::augment_argv(agent.id(), argv);
         // 预信任工作目录（与上面的 env 同一个账号），否则 kimi 会停在信任屏、hook 不来、会话不落库。
         prepare_launch_profile(&provider, active_profile.as_deref(), &dir);
-        // 用户把这家切到了对话界面：拉起这家的结构化协议进程（ACP / Claude stream-json / Codex
-        // app-server），不起终端，直接返回真实会话 id（正数）。权限档按启动选择里的权限栏换算；模型等其余
-        // 启动选项 ACP 下暂不回放，Claude、Codex 去掉宿主占用的参数后照用。
-        // CLI 版本低于对话界面的最低版本时照旧开终端（设置页那一行也会写「仅终端」）。
-        if crate::acp::session::chat_ui_selected(agent.id().as_str(), launch_surface.as_deref())
-            && meowo_agent::acp::chat_version_ok(
-                agent.chat_protocol().and_then(|p| p.min_version()),
-                crate::acp::chat_cli_version(agent).as_deref(),
-            )
-        {
+        if chat {
             let sid = crate::acp::start(app, broker, &provider, &argv, &dir, &env, &selections)?;
             // 选择 map 照终端会话的做法落进 sessions.launch_args：「在终端继续」时
             // splice_stored_launch_args 回放，权限档、模型不会因为转终端变回 CLI 默认。

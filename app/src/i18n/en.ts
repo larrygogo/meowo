@@ -2481,6 +2481,7 @@ export const en: Dict = {
     launchCommandReset: "Reset",
     launchCommandMissing: "Program not found. New sessions will fail to start.",
     launchArgs: "Arguments",
+    launchArgsPermission: "These arguments set permissions. Terminal sessions use them. Chat sessions use the permission you pick.",
     launchArgsPlaceholder: "No extra arguments, e.g. --verbose",
     launchArgRemove: (arg: string) => `Remove argument ${arg}`,
     launchEnv: "Environment",

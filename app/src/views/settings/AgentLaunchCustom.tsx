@@ -97,7 +97,7 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
     let alive = true;
     agentLaunchInfo(id).then((next) => { if (alive) setInfo(next); }).catch(() => {});
     return () => { alive = false; };
-  }, [id, saved.command]);
+  }, [id, saved.command, saved.args]);
 
   const fail = (field: "command" | "args" | "env") => (e: unknown) => setError({ field, text: formatBackendError(e, t.locale) });
 
@@ -240,6 +240,9 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
           />
         </div>
         {errorOf("args")}
+        {info?.args_set_permission && (
+          <p className="agent-cfg-note" data-testid={"agent-args-permission-" + id}>{t.account.launchArgsPermission}</p>
+        )}
       </div>
 
       <div className="agent-launch-field">

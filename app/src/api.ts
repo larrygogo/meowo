@@ -638,7 +638,7 @@ export type AgentLaunchConfig = {
 };
 
 /** settings.json 里没有、展开行要显示的：不填命令时用的程序，和填了却找不到的程序原文。 */
-export type AgentLaunchInfo = { default_command: string; command_missing: string | null };
+export type AgentLaunchInfo = { default_command: string; command_missing: string | null; args_set_permission: boolean };
 
 export function agentLaunchInfo(agentId: string): Promise<AgentLaunchInfo> {
   return invoke<AgentLaunchInfo>("agent_launch_info", { agentId });

@@ -419,6 +419,12 @@ pub trait AgentPlugin: Sync {
         &[]
     }
 
+    /// 宿主独占的启动参数（权限档、工具名单、系统提示，见 [`crate::owned_flags`]）。用户填的启动参数里出现它们时，
+    /// 对话会话剥掉，终端会话以用户为准、Meowo 不再追加自己的权限参数。没声明的家不处理。
+    fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
+        &crate::owned_flags::OwnedFlags::NONE
+    }
+
     /// 对话页能力总装：内置表（插件按变体声明）∪ 从安装实况发现的自定义命令 + 模型预设。
     /// GUI 每次打开会话问一次——装了新命令/换了版本，下一次询问就反映，无需重启。
     fn chat_ui(&self, ctx: &crate::chat_ui::ChatUiContext) -> crate::chat_ui::ChatUi {

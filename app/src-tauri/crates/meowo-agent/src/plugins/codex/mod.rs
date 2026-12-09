@@ -585,6 +585,31 @@ impl AgentPlugin for Codex {
     /// 会话里经 app-server 改：`server` 片段是宿主 CodexSettingsUpdate 的 JSON（取值用 CLI 参数写法，
     /// 由 lead_native::codex_app_server 换成 `thread/settings/update` 参数，字段见 ThreadSettingsUpdateParams）。
     /// 协作模式（Default / Plan）没有启动参数，只在会话里切。
+    fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
+        use crate::owned_flags::{Arity, Flag, OwnedFlags};
+        // 拼法取自 `codex --help`；权限根键是 config.toml 里决定审批与沙箱的那几项。
+        static OWNED: OwnedFlags = OwnedFlags {
+            permission: &[
+                Flag { names: &["-a", "--ask-for-approval"], arity: Arity::One },
+                Flag { names: &["-s", "--sandbox"], arity: Arity::One },
+                Flag { names: &["--dangerously-bypass-approvals-and-sandbox", "--yolo"], arity: Arity::Switch },
+                Flag { names: &["--full-auto"], arity: Arity::Switch },
+                Flag { names: &["--approve-for-me"], arity: Arity::Switch },
+                Flag { names: &["--dangerously-bypass-hook-trust"], arity: Arity::Switch },
+            ],
+            chat: &[],
+            permission_config_keys: &[
+                "approval_policy",
+                "sandbox_mode",
+                "approvals_reviewer",
+                "sandbox_workspace_write",
+                "sandbox_permissions",
+            ],
+            config_flags: &["-c", "--config"],
+        };
+        &OWNED
+    }
+
     fn launch_options(&self) -> &'static [crate::LaunchOption] {
         use crate::{Ask, LaunchChoice, LaunchOption, ModeSwitch, ModeTraits};
         static OPTIONS: [LaunchOption; 2] = [

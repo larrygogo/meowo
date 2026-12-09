@@ -89,7 +89,7 @@ pub(super) fn reopen_as_chat(
     let env = launch_env_for_profile(Some(&provider), profile.as_deref());
     let profile_env = crate::profile::env_of(agent.id(), profile.as_deref());
     crate::agent_launch::check_command(agent)?;
-    let mut argv = crate::agent_launch::session_argv(agent);
+    let mut argv = crate::agent_launch::chat_session_argv(agent, &selections);
     argv.extend(crate::session_settings::args_for_selections(
         agent,
         &selections,
@@ -360,7 +360,7 @@ fn chat_relaunch(sid: i64, command: &str) -> Result<ChatRelaunch, String> {
     let env = launch_env_for_profile(Some(&header.provider), profile.as_deref());
     let profile_env = crate::profile::env_of(agent.id(), profile.as_deref());
     crate::agent_launch::check_command(agent)?;
-    let mut argv = crate::agent_launch::session_argv(agent);
+    let mut argv = crate::agent_launch::chat_session_argv(agent, &selections);
     argv.extend(crate::session_settings::args_for_selections(
         agent,
         &selections,

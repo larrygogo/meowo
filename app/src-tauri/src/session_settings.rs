@@ -132,6 +132,23 @@ pub(crate) fn args_for_selections(
     args
 }
 
+/// 终端会话的启动选项参数：用户在设置里自己写了权限参数时，去掉 Meowo 按档位生成的权限参数，以用户为准
+/// （两份都传，CLI 取哪个看它的解析顺序）。对话会话不走这里：用户的权限参数在 `chat_session_argv` 里已剥掉。
+pub(crate) fn terminal_args_for_selections(
+    plugin: &'static dyn AgentPlugin,
+    selections: &HashMap<String, String>,
+    env: &[(String, String)],
+    cwd: Option<&Path>,
+    resuming: bool,
+) -> Vec<String> {
+    let generated = args_for_selections(plugin, selections, env, cwd, resuming);
+    meowo_agent::owned_flags::yield_permission_args(
+        &crate::agent_launch::extra_args(plugin.id()),
+        generated,
+        plugin.owned_flags(),
+    )
+}
+
 /// 选择里有模型、而这家用 `-m` 一类参数指定模型时，模型必须在清单里——否则 resolve_session_args 会
 /// 静默丢掉它，会话按默认模型启动、界面却显示选中的模型（做空 H3）。
 pub(crate) fn check_model_selection(

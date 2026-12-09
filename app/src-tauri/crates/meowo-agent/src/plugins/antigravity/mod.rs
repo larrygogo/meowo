@@ -261,6 +261,21 @@ impl AgentPlugin for Antigravity {
     /// 启动模式（`agy --help`：`--mode` 只收 accept-edits / auto / plan）。不传时 agy 用 auto
     /// （cli_reference.md：可用时默认 auto）；「每步都问」的 default 档没有启动参数，只能启动后
     /// Shift+Tab 切过去，所以不列（列了做不到）。
+    fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
+        use crate::owned_flags::{Arity, Flag, OwnedFlags};
+        // 档位表里用到的两个参数（`--mode` 同时管计划模式）。
+        static OWNED: OwnedFlags = OwnedFlags {
+            permission: &[
+                Flag { names: &["--mode"], arity: Arity::One },
+                Flag { names: &["--dangerously-skip-permissions"], arity: Arity::Switch },
+            ],
+            chat: &[],
+            permission_config_keys: &[],
+            config_flags: &[],
+        };
+        &OWNED
+    }
+
     fn launch_options(&self) -> &'static [crate::LaunchOption] {
         use crate::{Ask, LaunchChoice, LaunchOption, ModeSwitch, ModeTraits};
         static OPTIONS: [LaunchOption; 2] = [LaunchOption {
