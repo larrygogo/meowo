@@ -145,8 +145,9 @@ pub struct HookEvent {
     /// 原样写进 CLI 配置的 `timeout` 值，**单位是目标 CLI 自己的单位**——现役五家都是秒，
     /// 已移除的 gemini 插件是毫秒（本文件测试里的 `PS_CALL_EVENTS` 仍模拟那种 CLI）。这里不换成
     /// `Duration`：单位属于配置格式而不是事件，且 codex 的信任哈希把这个数原样算进去，换算错一位
-    /// 就让已信任的 hook 全部失效。各插件声明的值由 `plugins::tests` 钉住。已有我方条目只在声明了
-    /// 非默认值（≠5）时才迁移到声明值，默认 5 的条目沿用用户已有值（JSON 与 kimi TOML 同一规则）。
+    /// 就让已信任的 hook 全部失效。各插件声明的值由 `plugins::tests` 钉住。逐条合并的格式（JSON、
+    /// kimi TOML）里，已有我方条目只在声明了非默认值（≠5）时才迁移到声明值，默认 5 的条目沿用
+    /// 用户已有值；antigravity 整块重写 Meowo 那一段，总是写声明值。
     pub timeout: u64,
 }
 

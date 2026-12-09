@@ -60,8 +60,9 @@
 //!    事件表（antigravity）时，声明 `pub const EVENT_WHITELIST` 并加「`EVENTS` ⊆ 白名单」的测试；
 //!    claude 由 `install-hooks.mjs` 同步测试守，opencode 由模板一致性测试守，codex 取证到同类行为再补。
 //! 7. **hook timeout**：`HookEvent::with_timeout` 的数值原样写进 CLI 配置，单位是该 CLI 自己的
-//!    单位——现役五家都是秒（opencode 不写 timeout）。已有我方条目只在声明值 ≠5 时迁移，默认 5
-//!    沿用用户已有值。各家声明的值由本文件的测试钉住。
+//!    单位——现役五家都是秒（opencode 不写 timeout）。逐条合并的格式（JSON、kimi TOML）里，已有
+//!    我方条目只在声明值 ≠5 时迁移，默认 5 沿用用户已有值；antigravity 整块重写，总是写声明值。
+//!    各家声明的值由本文件的测试钉住。
 //! 8. **登录与登出**：登录入口写 `LoginEntry::Subcommand(&[..])` 或 `LoginEntry::BareLaunch`，没有
 //!    入口写 `None`；登出声明了子命令就跑命令，否则删凭据文件，这个判定只在
 //!    [`crate::variant::Installation::logout_plan`] 做。
