@@ -1392,6 +1392,8 @@ export const zh = {
     subagentProcess: "过程",
     subagentLoading: "正在读取子任务记录…",
     subagentEmpty: "该子任务还没有留下记录",
+    subagentPrompt: "任务说明",
+    subagentType: (type: string) => `类型：${type}`,
     terminalStartExited: (code: number | null, tail?: string) => `Agent 启动后立即退出了${code == null ? "" : `（退出码 ${code}）`}${tail ? `：${tail}` : ""}`,
     terminalStartFailed: "Agent 终端没有启动成功，可以查看终端画面了解原因",
     terminalReadyTimeout: "Agent 终端长时间没有准备好，可以查看终端画面了解原因",

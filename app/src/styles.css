@@ -7246,105 +7246,99 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 
 /* 子任务：一次委派出去的独立工作。不并进「N 次工具操作」那一坨——它代表一整段
    自成一体的过程，展开的是子任务自己的时间线（可再嵌套，Claude 的 spawnDepth）。
-   用左侧强调条与工具组区分：同为可展开容器，但语义层级不同。 */
-/* 与工具组同一条规则：收起 = 安静单行(身份由品牌色图标 + 状态胶囊承担)，
-   展开 = 才是带品牌色左轨的卡片。 */
+   2026-12-09 改版：收起时和平铺的工具行同一套排版（图标压在正文左轴、20px 图标格、8px 间距、
+   正文字号），行里只有标题抢眼；状态只留徽章和状态色文字，类型挪进展开后的过程末尾。
+   展开不再是抬高一档带阴影的卡片：内容缩进到标题那条线下，和工具行展开的结果块同一种层级。 */
 .chat-subagent {
   position: relative;
-  margin: var(--sp-2) 0 var(--sp-24);
-  border: var(--hairline) solid transparent;
-  border-left: 2px solid transparent;
-  border-radius: var(--radius-lg);
-  /* 刻意不用 overflow: hidden 裁圆角：它会让本元素成为「最近的滚动祖先」，
-     而它自己又不滚动，于是下面 summary 的 sticky 直接失效。改由 summary
-     自带上圆角贴合边框。 */
-}
-.chat-subagent[open] {
-  /* 展开的卡不描边（U4）：卡面抬一档 + 卡片阴影；边框留成透明，几何与收起态一致。 */
-  border-color: transparent;
-  border-left: var(--hairline) solid transparent;
-  background: var(--cc-panel-raised);
-  box-shadow: var(--shadow-card);
+  margin: 0 0 var(--chat-block-gap);
+  border-radius: var(--radius-md);
 }
 /* 子任务里嵌的时间线不重复「今天」日期条：外层已经交代过日期，卡里再画一条横线只是噪声。 */
 .chat-subagent-body .chat-day-sep { display: none; }
+/* 子任务里的每段回复不带时间和整段复制：那是给主对话回合用的，嵌在过程里只是一排噪声。 */
+.chat-subagent-body .chat-turn-foot { display: none; }
 .chat-subagent > summary::-webkit-details-marker { display: none; }
 .chat-subagent > summary {
   min-height: calc(34px * var(--cc-ui));
-  /* 左 13：图标是 18px 的盒子、墨迹从 2px 处起，这样图标墨迹和卡内正文落在同一条线上（原 12，同一张卡里差 2）。 */
-  padding: 0 var(--sp-12) 0 var(--sp-13);
+  padding: var(--sp-6) var(--sp-12) var(--sp-6) 0;
   display: flex;
   align-items: center;
-  gap: var(--sp-9);
+  gap: var(--sp-8);
   list-style: none;
   cursor: pointer;
   color: var(--cc-text-dim);
-  font-size: var(--text-xs);
+  font-size: var(--text-base);
   /* 吸顶：子任务展开后内容很长，收起入口必须一直在手边，不能逼用户往回滚一屏找。
      不透明底色只在展开态给（见下）——收起态是透明单行，sticky 无从生效也无需底色。 */
   position: sticky;
   top: 0;
   z-index: calc(var(--z-raised) + 1);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
 }
 .chat-subagent > summary:hover { background: var(--fill-hover); }
-/* 次行小字（结论已交、后台仍在运行，做空第二轮）：折到第二行，与描述左对齐（图标 18px + 行间距）。 */
-.chat-subagent > summary.has-note { flex-wrap: wrap; row-gap: 0; padding-bottom: var(--sp-5); }
-.chat-subagent-note { flex: 1 0 100%; padding-left: calc(18px + var(--sp-9)); color: var(--cc-text-faint); font-size: var(--text-xs); line-height: 1.3; }
-.chat-subagent[open] > summary {
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-  border-bottom: var(--hairline) solid var(--line-subtle);
-  /* 吸顶时下方内容不得从标题底下透出来；与卡面同色。 */
-  background: var(--cc-panel-raised);
-}
+/* 次行小字（结论已交、后台仍在运行）：折到第二行，与标题左对齐（图标 20px + 间距 8）。 */
+.chat-subagent > summary.has-note { flex-wrap: wrap; row-gap: var(--sp-2); }
+.chat-subagent-note { flex: 1 0 100%; min-width: 0; padding-left: calc(20px + var(--sp-8)); color: var(--cc-text-faint); font-size: var(--text-xs); line-height: 1.4; }
+/* 展开后吸顶时下方内容不得从标题底下透出来：与对话区同色。 */
+.chat-subagent[open] > summary { background: var(--cc-bg); }
+.chat-subagent[open] > summary:hover { background: linear-gradient(var(--fill-hover), var(--fill-hover)), var(--cc-bg); }
 .chat-subagent[open] > summary .chat-tool-chevron { transform: rotate(90deg); }
 .chat-subagent > summary .chat-tool-chevron { margin-left: 0; font-size: calc(17px * var(--cc-ui)); }
 .chat-subagent-icon {
-  width: 18px;
+  width: 20px;
   height: 18px;
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-  color: var(--cc-text-dim);
+  color: var(--cc-text-faint);
 }
 /* 在跑的委派:图标本体呼吸脉冲——折叠状态下扫一眼即知里面有活儿。只动透明度不动
    尺寸(scale 会让整行文字跟着抖)。reduced-motion 由全局通配兜底关停。 */
-.chat-subagent-icon.is-running { animation: chat-subagent-breathe var(--dur-pulse-slow) var(--ease-in-out) infinite; }
+.chat-subagent-icon.is-running { color: var(--cc-text-dim); animation: chat-subagent-breathe var(--dur-pulse-slow) var(--ease-in-out) infinite; }
 @keyframes chat-subagent-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+/* 只给读屏的文字（「子任务」、单个子任务跑完的「已完成」）：视觉上由图标和勾承担。 */
+.chat-subagent-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* 执行时长:灰小字,等宽数字防逐秒滴答时整行抖动。 */
 .chat-subagent-time { flex: 0 0 auto; color: var(--cc-text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
-.chat-subagent-label { flex: 0 0 auto; font-weight: var(--fw-medium); color: var(--cc-text); }
-/* 描述是这行的主信息，占据剩余宽度；过长省略而不是把徽标挤出去。 */
-/* flex: 0 1 auto 而非 1：只收缩不拉伸——拉伸会把状态胶囊和 chevron 推到 720px 行末，
-   一行小字又被摊成横幅；短描述时整行应当聚在左侧(与工具组行同一形态)。 */
-.chat-subagent-desc { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 类型胶囊可以收缩并省略（最多让到 4em）：此前胶囊不收缩、行又裁溢出，150% 缩放下
-   `general-purpose` 被齐刷刷切掉一半、没有省略号（做空审查）。主列再窄（data-slim）就整颗收掉，
-   把宽度留给描述——类型是次要信息，展开子任务后仍看得到。 */
-.chat-main[data-slim] .chat-subagent-type { display: none; }
-.chat-subagent-type {
-  flex: 0 1 auto;
-  min-width: 4em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: var(--sp-2) var(--sp-7);
-  border-radius: var(--radius-full);
-  background: var(--fill-selected);
-  color: var(--cc-text-dim);
-  font-size: var(--text-xs);
-  letter-spacing: 0.02em;
-}
-/* 嵌套时间线自带外边距，容器只补两侧留白。 */
-/* 左右 16（扣掉卡自己的 1px 边框）：正文与审批卡文字同一条内容线（原 12，偏左 3）。 */
-.chat-subagent-body { padding: var(--sp-8) calc(var(--sp-16) - var(--hairline)) var(--sp-2); }
-.chat-subagent-hint { padding: var(--sp-8) var(--sp-4) var(--sp-12); color: var(--cc-text-faint); font-size: var(--text-xs); }
-/* 已结束子任务的结论与过程两段的小标题：和提示语同一档灰色小字，只用来分段，不抢正文。 */
-.chat-subagent-section { padding: var(--sp-4) var(--sp-4) var(--sp-2); color: var(--cc-text-faint); font-size: var(--text-xs); }
+.chat-subagent-kind { flex: 0 0 auto; color: var(--cc-text-dim); font-size: var(--text-xs); }
+/* 标题是这行的主信息：正文色，只收缩不拉伸——拉伸会把状态和箭头推到行末，一行小字被摊成横幅。
+   窄窗下先让「当前一步」收缩（flex-shrink 大），标题最后才省略。 */
+.chat-subagent-desc { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text); }
+/* 在跑时它此刻在做的一步：灰色等宽小字，空间不够时最先被省略。 */
+.chat-subagent-activity { min-width: 0; flex: 0 1000 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-faint); font-family: var(--cc-mono); font-size: var(--text-xs); }
+/* 展开的内容缩进到标题那条线下（图标 20 + 间距 8），和工具行展开后的结果块一样从正文轴往里收一格。 */
+.chat-subagent-body { padding: var(--sp-4) 0 var(--sp-8) calc(20px + var(--sp-8)); }
+.chat-subagent-hint { padding: var(--sp-6) 0 var(--sp-8); color: var(--cc-text-faint); font-size: var(--text-xs); }
+/* 结论、过程、任务说明的小标题：和提示语同一档灰色小字，只用来分段，不抢正文。 */
+.chat-subagent-section { padding: var(--sp-4) 0 var(--sp-4); color: var(--cc-text-faint); font-size: var(--text-xs); }
 /* 结论限高内滚：报告可能有几屏长，30vh 让下面的过程标题和收起入口留在同一屏内。 */
-.chat-subagent-conclusion-body { max-height: 30vh; overflow-y: auto; padding: 0 var(--sp-4) var(--sp-8); color: var(--cc-text); font-size: var(--text-base); }
+.chat-subagent-conclusion-body { max-height: 30vh; overflow-y: auto; padding: 0 0 var(--sp-8); color: var(--cc-text); font-size: var(--text-base); }
 /* 结论与过程之间一条细线：结论内滚到底时，读者分得清哪里是报告的结尾、哪里起是过程。 */
-.chat-subagent-conclusion + .chat-subagent-section { margin-top: var(--sp-4); padding-top: var(--sp-8); border-top: var(--hairline) solid var(--line-subtle); }
+.chat-subagent-section.is-process { margin-top: var(--sp-4); padding-top: var(--sp-10); border-top: var(--hairline) solid var(--line-subtle); }
+/* 任务说明：主 agent 写给子代理的要求。用用户气泡的底色但铺满整列、不靠右，说明它是「交代下去的话」
+   而不是用户本人的消息；默认三行，点开看全文。 */
+.chat-subagent-prompt { margin: var(--sp-2) 0 var(--sp-8); padding: var(--sp-6) var(--sp-12) var(--sp-8); border-radius: var(--radius-lg); background: var(--cc-user-bubble); }
+.chat-subagent-prompt > .chat-subagent-section { padding: 0 0 var(--sp-2); }
+.chat-subagent-prompt-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--cc-text);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.chat-subagent-prompt.is-full .chat-subagent-prompt-text { display: block; -webkit-line-clamp: unset; }
 /* 子任务时间线限高内滚：一个子任务可以有上百条，全铺开会把主对话推到几屏之外。
    50vh 留出足够上下文，又保证收起入口始终在同一屏内。 */
 .chat-subagent-scroll {
@@ -7352,68 +7346,46 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
   overflow-y: auto;
   /* 同 .chat-tool pre：不设 overscroll-behavior，让到边界后能带动对话区。 */
 }
-/* 一次派一批（kimi 的 AgentSwarm 可达十几个）：每个分支自己折叠，展开一个不牵连其余。 */
-.chat-subagent-branch {
-  margin: var(--sp-4) 0;
-  border: var(--hairline) solid transparent;
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--cc-bg) 96%, var(--cc-text) 4%);
-}
+/* 过程末尾的类型一行：最次要的信息，灰小字。 */
+.chat-subagent-meta { padding: var(--sp-6) 0 0; color: var(--cc-text-faint); font-size: var(--text-xs); }
+/* 一次派一批（kimi 的 AgentSwarm 可达十几个）：每个分支自己折叠，展开一个不牵连其余。
+   分支行和子任务行同一种平铺行，不再套一层浅底卡片。 */
+.chat-subagent-branch { margin: 0; border-radius: var(--radius-md); }
 .chat-subagent-branch > summary::-webkit-details-marker { display: none; }
 .chat-subagent-branch > summary {
-  min-height: calc(34px * var(--cc-ui));
-  padding: 0 var(--sp-11) 0 var(--sp-12);
+  min-height: calc(32px * var(--cc-ui));
+  padding: 0 var(--sp-12) 0 0;
   display: flex;
   align-items: center;
-  gap: var(--sp-9);
+  gap: var(--sp-8);
   list-style: none;
   cursor: pointer;
   border-radius: var(--radius-md);
 }
 .chat-subagent-branch > summary:hover { background: var(--fill-hover); }
-.chat-subagent-branch[open] > summary {
-  border-bottom: var(--hairline) solid var(--line-subtle);
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
-}
 .chat-subagent-branch[open] > summary .chat-tool-chevron { transform: rotate(90deg); }
-.chat-subagent-branch > .chat-subagent-scroll { padding: var(--sp-4) var(--sp-8); }
+.chat-subagent-branch > .chat-subagent-prompt,
+.chat-subagent-branch > .chat-subagent-scroll { margin-left: var(--sp-16); }
 .chat-subagent-branch-label {
   flex: 0 0 auto;
   color: var(--cc-text);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: var(--fw-medium);
-  letter-spacing: 0.04em;
 }
 .chat-subagent-branch-count { flex: 1; min-width: 0; color: var(--cc-text-faint); font-size: var(--text-xs); }
-/* 状态徽标：进行中用中性灰（避免十几个分支同时闪成一片彩色），完成绿、失败红。 */
+/* 状态：徽章 + 状态色文字，不画胶囊底（行里只有标题该抢眼）。进行中用中性灰字（十几个分支同时
+   在跑时不闪成一片彩色），完成绿、失败红。 */
 .chat-subagent-status {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: var(--sp-5);
-  padding: var(--sp-2) var(--sp-7);
-  border-radius: var(--radius-full);
   font-size: var(--text-xs);
-  letter-spacing: 0.02em;
-  background: var(--fill-selected);
   color: var(--cc-text-dim);
 }
-/* 状态图标由共用的 TodoBadge(.chat-todo-badge.is-sm)承担——进行中是旋转绿环,
-   与进度面板同一套视觉语言(原脉冲点已随之退役)。 */
-.chat-subagent-status.is-completed {
-  background: color-mix(in srgb, var(--cc-ok-vivid) 14%, transparent);
-  color: var(--cc-ok-text);
-}
-/* 7G-13：accent 混色的文字在**浅色**下只有 3.8～4.1:1（深色下 7.5:1 无事）——
-   --cc-accent 是品牌填充色，浅色档它本就偏亮，再混进深文字也拉不回来。
-   图标落在窗底，直接吃 --cc-accent-text 即 4.8:1；两个绿底胶囊（类型 / 已完成）底色
-   已带 accent，--cc-accent-text 在上面只有 4.1:1，再压深 15% 到约 5.3:1。
-   只点名这三处：复核发现裸 .chat-subagent-status 也被覆盖过，特异性 (0,3,0) 压过
-   .is-failed 的 (0,2,0)，浅色下失败胶囊变成红底绿字、运行中也变绿——那是回归。 */
-.chat-subagent-status.is-failed {
-  background: color-mix(in srgb, var(--cc-err-vivid) 14%, transparent);
-  color: var(--cc-fail-text);
-}
+.chat-subagent-status.is-completed { color: var(--cc-ok-text); }
+.chat-subagent-status.is-failed { color: var(--cc-fail-text); }
+.chat-subagent-status.is-interrupted { color: var(--cc-text-faint); }
 .chat-subagent-hint.is-error { color: var(--cc-err-text); }
 /* 嵌套层级里收掉底部大间距，避免层层叠加后拉出一大片空白。 */
 .chat-subagent-body .chat-flat-steps,

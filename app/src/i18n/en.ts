@@ -1212,6 +1212,8 @@ export const en: Dict = {
     subagentProcess: "Steps",
     subagentLoading: "Loading the subtask's record…",
     subagentEmpty: "This subtask left no record",
+    subagentPrompt: "Instructions",
+    subagentType: (type: string) => `Type: ${type}`,
     terminalStartExited: (code: number | null, tail?: string) => `The agent exited during startup${code == null ? "" : ` (exit code ${code})`}${tail ? `: ${tail}` : ""}`,
     terminalStartFailed: "The agent terminal didn't start. The terminal screen shows why.",
     terminalReadyTimeout: "The agent terminal took too long to get ready. The terminal screen shows why.",

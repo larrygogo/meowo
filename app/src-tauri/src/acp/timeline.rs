@@ -47,7 +47,8 @@ pub(crate) enum TimelineEvent {
     TurnEnd { turn: Option<String>, at: i64, state: JournalTurnState, open_tools: JournalToolState, divider: bool },
     /// 条目的完整快照（`Message`/`ToolCall`/`Diff`/`Status`）。`close` 为 true 表示终态：之后同 id 的更新丢掉。
     /// 进行中的工具、改动会被记下，回合结束时按结局收尾。
-    Item { id: String, body: JournalBody, close: bool },
+    /// 装箱：工具卡带上子任务定位后 `JournalBody` 比别的变体大一截，事件逐条传，不值得让每个变体都按它的大小占位。
+    Item { id: String, body: Box<JournalBody>, close: bool },
     /// 流式文字增量。
     TextDelta { item: TextItem, role: JournalRole, text: String },
     /// 文字条目结束；`text` 有值时以它为准（覆盖累加的增量），之后同 id 的更新丢掉。
@@ -157,6 +158,7 @@ impl Assembler {
             }
             TimelineEvent::TurnEnd { turn, at, state, open_tools, divider } => self.end_turn(turn, at, state, open_tools, divider, &mut out),
             TimelineEvent::Item { id, body, close } => {
+                let body = *body;
                 if self.is_settled(&id) {
                     return out;
                 }
@@ -337,7 +339,7 @@ mod tests {
         assert_eq!(first, "x:text:t:1");
         assert_eq!(t(&mut a, JournalRole::Assistant, "b"), first);
         assert_ne!(t(&mut a, JournalRole::Reasoning, "c"), first);
-        a.apply(TimelineEvent::Item { id: "tool".into(), body: tool(JournalToolState::Running), close: false });
+        a.apply(TimelineEvent::Item { id: "tool".into(), body: Box::new(tool(JournalToolState::Running)), close: false });
         assert_eq!(t(&mut a, JournalRole::Reasoning, "d"), "x:text:t:3");
     }
 
@@ -346,14 +348,14 @@ mod tests {
         let mut a = Assembler::new("x");
         a.apply(TimelineEvent::TurnOpen { turn: "t".into(), at: 1 });
         a.apply(TimelineEvent::TextDelta { item: TextItem::Anon, role: JournalRole::Assistant, text: "半句".into() });
-        a.apply(TimelineEvent::Item { id: "c".into(), body: tool(JournalToolState::Running), close: false });
+        a.apply(TimelineEvent::Item { id: "c".into(), body: Box::new(tool(JournalToolState::Running)), close: false });
         let out = a.apply(TimelineEvent::TurnEnd { turn: None, at: 3, state: JournalTurnState::Interrupted, open_tools: JournalToolState::Interrupted, divider: true });
         assert!(matches!(&out[0].body, JournalBody::Message { state: Some(JournalItemState::Completed), .. }));
         assert!(matches!(&out[1].body, JournalBody::ToolCall { state: JournalToolState::Interrupted, .. }));
         assert!(matches!(&out[2].body, JournalBody::Status { presentation, .. } if presentation == "interrupted"));
         assert!(matches!(&out[3].body, JournalBody::Turn { started_at: Some(1), completed_at: Some(3), .. }) && out[3].now);
         // 收尾后的更新不回退
-        assert!(a.apply(TimelineEvent::Item { id: "c".into(), body: tool(JournalToolState::Completed), close: true }).is_empty());
+        assert!(a.apply(TimelineEvent::Item { id: "c".into(), body: Box::new(tool(JournalToolState::Completed)), close: true }).is_empty());
         assert!(a.is_idle());
     }
 
@@ -394,8 +396,8 @@ mod tests {
     fn plain_rows_are_written_without_settling() {
         let mut a = Assembler::new("x");
         let row = |t: &str| JournalBody::Status { text: t.into(), label: None, presentation: "error".into() };
-        assert_eq!(a.apply(TimelineEvent::Item { id: "e".into(), body: row("1"), close: false }).len(), 1);
-        assert_eq!(a.apply(TimelineEvent::Item { id: "e".into(), body: row("2"), close: false }).len(), 1, "同一行可以再写");
+        assert_eq!(a.apply(TimelineEvent::Item { id: "e".into(), body: Box::new(row("1")), close: false }).len(), 1);
+        assert_eq!(a.apply(TimelineEvent::Item { id: "e".into(), body: Box::new(row("2")), close: false }).len(), 1, "同一行可以再写");
         assert!(a.is_idle());
     }
 }

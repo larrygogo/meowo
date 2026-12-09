@@ -16,6 +16,8 @@ import { useRemotePhone } from "./useMediaQuery";
 import { pushEscLayer } from "../../escLayers";
 import { useHistoryLayer } from "../../hooks/useHistoryLayer";
 import { OPEN_SUBAGENT_EVENT, type OpenSubagentDetail } from "./openSubagent";
+import { useSubagentStep } from "./subagentActivity";
+import { toolShortName } from "./ToolIcon";
 import type { ToolCall } from "./toolSteps";
 
 /// 一次子任务委派。子任务的过程不在主 transcript 里（住在 provider 的侧车流），
@@ -27,15 +29,40 @@ function statusText(status: string, t: ReturnType<typeof useT>): string {
   return t.chat.subagentRunning;
 }
 
-/// 状态徽标。图标与标题栏进度面板同一套徽章(TodoBadge,用户指定):进行中是旋转的
+/// 状态标记。图标与标题栏进度面板同一套徽章(TodoBadge,用户指定):进行中是旋转的
 /// 绿色缺口圆环——静态文字看不出「还在动」，而这正是用户盯着它的原因。
-function StatusBadge({ tone, text }: { tone: string; text: string }) {
+/// 不再画胶囊底：行里只有标题该抢眼，状态靠徽章和状态色文字认。单个子任务跑完只留勾，
+/// 「已完成」三个字和时长放在一起是重复的；一批的计数（「2 完成 · 1 失败」）照常写出来。
+function StatusBadge({ tone, text, quiet }: { tone: string; text: string; quiet?: boolean }) {
   return (
     <span className={"chat-subagent-status is-" + tone}>
       {/* 已中断用待办同款的空圈：它没有完成，也不是失败。 */}
       <TodoBadge status={tone === "running" ? "in_progress" : tone === "interrupted" ? "pending" : tone} small />
-      {text}
+      {quiet ? <span className="chat-subagent-sr">{text}</span> : text}
     </span>
+  );
+}
+
+/// 侧车流开头那条用户消息是派活时的任务说明（主 agent 写给子代理的），不是用户说的话：
+/// 抽出来单独画成说明卡，不按用户气泡靠右显示（2026-12-09 改版：原样塞进时间线，看着像用户自己发的）。
+export function splitPrompt(items: ChatItem[]): { prompt: string | null; rest: ChatItem[] } {
+  const first = items.findIndex((item) => item.type !== "meta");
+  const head = first >= 0 ? items[first] : null;
+  if (head?.type !== "user_text" || !head.text.trim()) return { prompt: null, rest: items };
+  return { prompt: head.text, rest: [...items.slice(0, first), ...items.slice(first + 1)] };
+}
+
+/// 任务说明卡：默认收成三行，点一下看全文。说明往往是一大段要求，全铺开会把过程推远。
+function SubagentPrompt({ text }: { text: string }) {
+  const t = useT();
+  const [full, setFull] = useState(false);
+  return (
+    <div className={"chat-subagent-prompt" + (full ? " is-full" : "")}>
+      <div className="chat-subagent-section">{t.chat.subagentPrompt}</div>
+      <button type="button" className="chat-subagent-prompt-text" aria-expanded={full} onClick={() => setFull((v) => !v)}>
+        {text}
+      </button>
+    </div>
   );
 }
 
@@ -45,14 +72,20 @@ function SubagentTimeline({ sessionId, items, launchId, running }: { sessionId: 
   const t = useT();
   const ancestors = useContext(SubagentAncestors);
   const chain = useMemo(() => new Set(ancestors).add(launchId), [ancestors, launchId]);
+  const { prompt, rest } = useMemo(() => splitPrompt(items), [items]);
   if (items.length === 0) return <div className="chat-subagent-hint">{t.chat.subagentEmpty}</div>;
   return (
-    <div className="chat-subagent-scroll">
-      <SubagentAncestors.Provider value={chain}>
-        {/* 子任务自己的时间线：它还在跑时，里面没回执的调用才算在跑。 */}
-        <Transcript sessionId={sessionId} items={items} activity={running ? "running" : "idle"} />
-      </SubagentAncestors.Provider>
-    </div>
+    <>
+      {prompt && <SubagentPrompt text={prompt} />}
+      {rest.length > 0 && (
+        <div className="chat-subagent-scroll">
+          <SubagentAncestors.Provider value={chain}>
+            {/* 子任务自己的时间线：它还在跑时，里面没回执的调用才算在跑。 */}
+            <Transcript sessionId={sessionId} items={rest} activity={running ? "running" : "idle"} />
+          </SubagentAncestors.Provider>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -126,6 +159,8 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt, conc
   // 所在回合此刻的活动态，与会话进程是否还活着（Transcript 注入）。
   const live = useContext(TurnLiveContext);
   const alive = useContext(SessionAliveContext);
+  const step = useSubagentStep(sessionId, item.id);
+  const activity = step ? `${toolShortName(step.name, step.kind, t)} ${step.summary}`.trim() : null;
   const [runs, setRuns] = useState<SubagentRun[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -277,7 +312,7 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt, conc
             <div className="chat-subagent-conclusion-body chat-md"><ChatMarkdown text={conclusionText} /></div>
           </div>
         )}
-        {showConclusion && <div className="chat-subagent-section">{t.chat.subagentProcess}</div>}
+        {showConclusion && <div className="chat-subagent-section is-process">{t.chat.subagentProcess}</div>}
         {loading && <div className="chat-subagent-hint">{t.chat.subagentLoading}</div>}
         {error && <div className="chat-subagent-hint is-error" role="alert">{error}</div>}
         {runs && (runs.length === 0
@@ -297,9 +332,17 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt, conc
               <SubagentTimeline sessionId={sessionId} items={run.items} launchId={item.id} running={run.status === "running" && alive} />
             </SubagentBranch>
           )))}
+        {/* 子代理的类型（general-purpose、explore…）是给想深究的人看的：收在过程末尾一行灰字，不占折叠行。 */}
+        {subagent?.agent_type && <div className="chat-subagent-meta">{t.chat.subagentType(subagent.agent_type)}</div>}
     </>
   );
   const title = subagent?.description || item.summary;
+  const kindLabel = count > 1 ? t.chat.subagentBatch(count) : t.chat.subagent;
+  // 在跑时它此刻在做的一步（停靠栏的会话级探测带回，见 subagentActivity）；没有就不占位。
+  const liveActivity = isRunning ? activity : null;
+  // 单个子任务跑完只留勾（文字和时长重复）；单个在跑且写出了当前一步，转圈加那一步就够了。
+  // 一批的计数、失败、中断都要写出来。
+  const quietStatus = count <= 1 && (summary?.tone === "completed" || (summary?.tone === "running" && !!liveActivity));
   return (
     <>
     <details ref={detailsRef} className="chat-subagent" data-enter-id={item.id} open={open || undefined} onToggle={(event) => {
@@ -318,17 +361,18 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt, conc
           load();
         } : undefined}
       >
-        {/* 在跑时图标本体脉冲:折叠状态下扫一眼就能看出「里面有活儿」,不必凑近读徽标小字。 */}
-        <span className={"chat-subagent-icon" + (isRunning ? " is-running" : "")}>
+        {/* 在跑时图标本体脉冲:折叠状态下扫一眼就能看出「里面有活儿」,不必凑近读徽标小字。
+            「子任务」字样不再每行写一遍（图标已经说明），读屏仍念出来。 */}
+        <span className={"chat-subagent-icon" + (isRunning ? " is-running" : "")} title={kindLabel}>
           <Icon glyph={icAgents} size={16} />
         </span>
-        <span className="chat-subagent-label">{count > 1 ? t.chat.subagentBatch(count) : t.chat.subagent}</span>
+        <span className="chat-subagent-sr">{kindLabel}</span>
         <span className="chat-subagent-desc">{title}</span>
         {/* 汇总状态要展开取过一次才有（状态与时间线同源，都在侧车流里）。 */}
-        {summary && <StatusBadge tone={summary.tone} text={summary.text} />}
+        {summary && <StatusBadge tone={summary.tone} text={summary.text} quiet={quietStatus} />}
+        {liveActivity && <span className="chat-subagent-activity">{liveActivity}</span>}
         {/* 执行时长:在跑=已耗时(逐秒),结束=委派到最终回执的用时。 */}
         {duration && <span className="chat-subagent-time">{duration}</span>}
-        {subagent?.agent_type && <span className="chat-subagent-type">{subagent.agent_type}</span>}
         <span className="chat-tool-chevron">›</span>
         {/* 次行小字：结论已交、后台仍在运行（之后 finished 到了就没有了）。 */}
         {summary?.note && <span className="chat-subagent-note">{summary.note}</span>}
@@ -345,10 +389,10 @@ function SubagentBlockBody({ sessionId, item, outcome, settled, finishedAt, conc
           <div className="m-subagent-page-head">
             <h2 className="m-subagent-page-title">{title}</h2>
             <div className="m-subagent-page-meta">
-              <span className="chat-subagent-label">{count > 1 ? t.chat.subagentBatch(count) : t.chat.subagent}</span>
+              <span className="chat-subagent-kind">{kindLabel}</span>
               {summary && <StatusBadge tone={summary.tone} text={summary.text} />}
+              {liveActivity && <span className="chat-subagent-activity">{liveActivity}</span>}
               {duration && <span className="chat-subagent-time">{duration}</span>}
-              {subagent?.agent_type && <span className="chat-subagent-type">{subagent.agent_type}</span>}
             </div>
             {summary?.note && <div className="m-subagent-page-note">{summary.note}</div>}
           </div>

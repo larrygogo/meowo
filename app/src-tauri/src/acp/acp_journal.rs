@@ -266,7 +266,7 @@ impl AcpJournal {
     }
 
     fn item(&mut self, id: String, body: JournalBody, close: bool) -> Vec<Out> {
-        self.asm.apply(TimelineEvent::Item { id, body, close })
+        self.asm.apply(TimelineEvent::Item { id, body: Box::new(body), close })
     }
 
     /// 发出一条消息：写用户消息和回合开始，返回回合 id（prompt 返回时凭它收尾）。宿主按回合排队投递，

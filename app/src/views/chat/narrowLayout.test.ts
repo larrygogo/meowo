@@ -35,13 +35,12 @@ describe("主列窄时输入框的模型、权限按钮只留图标", () => {
     expect(win).toContain("`${t.chat.switchModel}: ${history.model}`");
     expect(win).toContain("`${options.length > 0 ? t.chat.switchMode : t.chat.cycleMode}: ${value}`");
   });
-  it("子任务头的类型胶囊能省略，主列偏窄时整颗收掉", () => {
-    expect(css).toContain(".chat-main[data-slim] .chat-subagent-type { display: none; }");
-    // 取规则本体（行首的那条），不是上面 data-slim 那条选择器的尾巴。
-    const at = css.search(/^\.chat-subagent-type \{/m);
-    const body = css.slice(at, css.indexOf("}", at));
-    expect(body).toContain("text-overflow: ellipsis");
-    expect(body).toContain("flex: 0 1 auto");
+  it("子任务头窄了先省略「当前一步」，再省略标题；类型不在头上（挪到展开后末尾）", () => {
+    expect(css).not.toMatch(/^\.chat-subagent-type \{/m);
+    const rule = (sel: string) => { const at = css.search(new RegExp(`^\\${sel} \\{`, "m")); return css.slice(at, css.indexOf("}", at)); };
+    expect(rule(".chat-subagent-activity")).toContain("flex: 0 1000 auto");
+    expect(rule(".chat-subagent-activity")).toContain("text-overflow: ellipsis");
+    expect(rule(".chat-subagent-desc")).toContain("flex: 0 1 auto");
   });
 });
 

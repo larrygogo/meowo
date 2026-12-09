@@ -130,7 +130,7 @@ impl ClaudeJournal {
     /// 用户消息一行。不收尾：回显后可能要改挂到新开的回合下面。立即写（界面马上看到自己发的话）。
     fn user_row(&mut self, id: String, text: &str) -> Vec<Out> {
         let body = JournalBody::Message { role: JournalRole::User, text: text.to_string(), state: Some(JournalItemState::Completed) };
-        let mut rows = self.asm.apply(TimelineEvent::Item { id, body, close: false });
+        let mut rows = self.asm.apply(TimelineEvent::Item { id, body: Box::new(body), close: false });
         rows.iter_mut().for_each(|o| o.now = true);
         rows
     }
@@ -232,7 +232,7 @@ impl ClaudeJournal {
         for uuid in withdrawn {
             if let Some((id, text)) = self.unechoed.remove(uuid) {
                 let body = JournalBody::Message { role: JournalRole::User, text: String::new(), state: Some(JournalItemState::Completed) };
-                out.extend(self.asm.apply(TimelineEvent::Item { id, body, close: true }));
+                out.extend(self.asm.apply(TimelineEvent::Item { id, body: Box::new(body), close: true }));
                 texts.push(text);
             }
         }
@@ -306,7 +306,7 @@ impl ClaudeJournal {
                         subagent: subagent_locator(*kind, tool_use_id),
                     };
                     self.tools.insert(tool_use_id.to_string(), body.clone());
-                    out.extend(self.asm.apply(TimelineEvent::Item { id: tool_id(tool_use_id), body, close: false }));
+                    out.extend(self.asm.apply(TimelineEvent::Item { id: tool_id(tool_use_id), body: Box::new(body), close: false }));
                 }
                 _ => {}
             }
@@ -316,7 +316,7 @@ impl ClaudeJournal {
             for item in parsed.unwrap_or_else(|| parse_line(msg)) {
                 if let ChatItem::TurnError { label, text, .. } = item {
                     let body = JournalBody::Status { text, label: Some(label), presentation: "error".into() };
-                    out.extend(self.asm.apply(TimelineEvent::Item { id: format!("claude:error:{message}"), body, close: true }));
+                    out.extend(self.asm.apply(TimelineEvent::Item { id: format!("claude:error:{message}"), body: Box::new(body), close: true }));
                 }
             }
         }
@@ -374,7 +374,7 @@ impl ClaudeJournal {
                 out.push(Out { id: tool_id(&tool_use_id), turn_id: turn, body, now: false });
                 continue;
             }
-            out.extend(self.asm.apply(TimelineEvent::Item { id: tool_id(&tool_use_id), body, close: true }));
+            out.extend(self.asm.apply(TimelineEvent::Item { id: tool_id(&tool_use_id), body: Box::new(body), close: true }));
         }
         out
     }
@@ -418,7 +418,7 @@ impl ClaudeJournal {
             }
             _ => return Vec::new(),
         };
-        self.asm.apply(TimelineEvent::Item { id: format!("claude:system:{uuid}"), body, close: true })
+        self.asm.apply(TimelineEvent::Item { id: format!("claude:system:{uuid}"), body: Box::new(body), close: true })
     }
 
     fn on_result(&mut self, msg: &Value, at: i64) -> Vec<Out> {
@@ -443,7 +443,7 @@ impl ClaudeJournal {
             if let Some(text) = super::claude::result_error(msg) {
                 let body = JournalBody::Status { text, label: Some("回合出错".into()), presentation: "error".into() };
                 let id = format!("claude:result:{}", msg["uuid"].as_str().unwrap_or_default());
-                out.extend(self.asm.apply(TimelineEvent::Item { id, body, close: true }));
+                out.extend(self.asm.apply(TimelineEvent::Item { id, body: Box::new(body), close: true }));
             }
         }
         let open_tools = if cancelled { JournalToolState::Interrupted } else { JournalToolState::Completed };

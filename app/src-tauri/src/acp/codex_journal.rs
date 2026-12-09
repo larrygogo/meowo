@@ -319,7 +319,7 @@ impl CodexJournal {
     }
 
     fn item(&mut self, id: String, body: JournalBody, close: bool) -> Vec<Out> {
-        self.asm.apply(TimelineEvent::Item { id, body, close })
+        self.asm.apply(TimelineEvent::Item { id, body: Box::new(body), close })
     }
 
     /// 进程停了（用户停止、退出）：还开着的条目和回合都按中断收尾（不补中断分隔行：没有收到 turn/completed）。

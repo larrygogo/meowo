@@ -653,14 +653,23 @@ fn load_subagent_transcript(
 /// 日志里这条工具卡记下的子任务定位（写日志的适配器按自家协议填的，见 `SubagentLocator`）。
 /// 不是日志会话、找不到这条、没记的返回 None。
 fn journal_locator(session_id: i64, tool_use_id: &str) -> Option<meowo_protocol::journal::SubagentLocator> {
+    journal_locators(session_id).remove(tool_use_id)
+}
+
+/// 这条会话日志里所有派子代理工具卡的定位，按条目 id 索引。不是日志会话时为空。
+fn journal_locators(session_id: i64) -> std::collections::HashMap<String, meowo_protocol::journal::SubagentLocator> {
     if !crate::journal::imported(session_id) {
-        return None;
+        return Default::default();
     }
-    let batch = crate::journal::snapshot(session_id).ok()?;
-    batch.items.into_iter().find(|item| item.id == tool_use_id).and_then(|item| match item.body {
-        meowo_protocol::journal::JournalBody::ToolCall { subagent, .. } => subagent,
-        _ => None,
-    })
+    let Ok(batch) = crate::journal::snapshot(session_id) else { return Default::default() };
+    batch
+        .items
+        .into_iter()
+        .filter_map(|item| match item.body {
+            meowo_protocol::journal::JournalBody::ToolCall { subagent: Some(locator), .. } => Some((item.id, locator)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// 实测若干条**未结**委派此刻的状态（用户展开进度面板时按需调用）。
@@ -695,14 +704,19 @@ fn probe_subagents(
     else {
         return Ok(probes);
     };
-    let Some(path) =
-        spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id)
-    else {
-        return Ok(probes);
-    };
+    let path = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id);
+    let locators = journal_locators(session_id);
     for tool_use_id in tool_use_ids {
-        if let Some(probe) = meowo_agent::transcript::probe_subagent_state(spec, &path, tool_use_id)
-        {
+        // 定位同展开子任务（load_subagent_transcript）：记着子会话 id 的按 id 读，其余按调用 id 在主会话文件里认。
+        let locator = locators.get(tool_use_id);
+        let probe = match locator.filter(|l| !l.threads.is_empty()) {
+            Some(l) => meowo_agent::transcript::probe_subagent_threads(spec, path.as_deref(), &l.threads),
+            None => {
+                let call_id = locator.and_then(|l| l.call_id.as_deref()).unwrap_or(tool_use_id);
+                path.as_deref().and_then(|p| meowo_agent::transcript::probe_subagent_state(spec, p, call_id))
+            }
+        };
+        if let Some(probe) = probe {
             probes.insert(tool_use_id.clone(), probe);
         }
     }

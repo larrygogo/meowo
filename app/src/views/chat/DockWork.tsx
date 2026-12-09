@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { probeSubagentStates, type ChatItem, type ChatHistory } from "../../api";
+import { useSubagentStepProbe } from "./subagentActivity";
 import { buildTranscriptTodos, type TaskUpdateCache, type TranscriptTodo } from "../../chat/transcriptTodos";
 import { pushEscLayer } from "../../escLayers";
 import { swallowDismissClick } from "../../dismissClick";
@@ -190,6 +191,12 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
     // eslint-disable-next-line react-hooks/exhaustive-deps -- live 是每次渲染新建的对象，按它的两个字段比
     [items, facts, history?.plan, planMode, planPending, live?.activity, live?.alive],
   );
+  // 对话里在跑的子任务行要显示它此刻在做的一步：这里统一探测一次（续上的子任务没有对应的子任务块，不探测）。
+  const runningSubagentIds = useMemo(
+    () => backgroundTasks.subagents.filter((task) => task.state === "run" && !task.resumed).map((task) => task.id),
+    [backgroundTasks],
+  );
+  useSubagentStepProbe(sessionId, runningSubagentIds);
 
   // 开着的面板：Esc 关（走层栈，审批卡的 Esc 不抢）；点面板外关（对照 Kimi 的 ChatDock）。
   // 入口胶囊本身除外：它的 click 自己负责开合，若这里先在 pointerdown 关掉，随后的 click

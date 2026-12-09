@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 /// agent 自己的 transcript，避免把光标移动、spinner 和重绘误当正文。
 pub use meowo_protocol::ipc::{
     ChatItem, CompactionDetail, DiffHunk, PatchFile, SubagentBranchProbeDto, SubagentOutcome,
-    SubagentProbeDto, SubagentRef, SubagentRun, ToolDetail, ToolKind,
+    SubagentProbeDto, SubagentRef, SubagentRun, SubagentStepDto, ToolDetail, ToolKind,
 };
 
 /// 工具回执上除正文之外的显式事实（见 `ChatItem::ToolResult` 的同名字段）。
@@ -885,7 +885,47 @@ pub fn probe_subagent_state(
     tool_use_id: &str,
 ) -> Option<SubagentProbeDto> {
     let subagents = spec.subagents()?;
-    let streams = subagents.locate_streams(main_transcript, tool_use_id);
+    probe_streams(subagents, subagents.locate_streams(main_transcript, tool_use_id))
+}
+
+/// 按子会话 id 实测（对话日志里的委派记着子会话 id，见 [`read_subagent_threads`]）。口径同 [`probe_subagent_state`]。
+pub fn probe_subagent_threads(
+    spec: &dyn TranscriptSpec,
+    main_transcript: Option<&Path>,
+    thread_ids: &[String],
+) -> Option<SubagentProbeDto> {
+    let subagents = spec.subagents()?;
+    probe_streams(subagents, subagents.streams_for_threads(main_transcript, thread_ids))
+}
+
+/// 读「当前一步」时只看侧车尾部这么多字节：最近一次工具调用一定在末尾附近，不为它整读大文件。
+const STEP_TAIL_BYTES: u64 = 64 * 1024;
+
+/// 侧车流里最近的一次工具调用（还在跑的子任务此刻在做的一步）。只读尾部窗口，按需调用。
+fn last_step(subagents: &dyn SubagentSpec, path: &Path) -> Option<SubagentStepDto> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let cut = len > STEP_TAIL_BYTES;
+    if cut {
+        file.seek(SeekFrom::Start(len - STEP_TAIL_BYTES)).ok()?;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    // 从中间切入时首行多半是半条 JSON，丢掉。
+    let lines = text.lines().skip(usize::from(cut));
+    lines
+        .flat_map(|line| subagents.parse_stream_line(line))
+        .map(ChatItem::from)
+        .filter_map(|item| match item {
+            ChatItem::ToolUse { name, kind, summary, .. } => Some(SubagentStepDto { name, kind, summary }),
+            _ => None,
+        })
+        .last()
+}
+
+fn probe_streams(subagents: &dyn SubagentSpec, streams: Vec<SubagentStream>) -> Option<SubagentProbeDto> {
     if streams.is_empty() {
         return None;
     }
@@ -939,8 +979,19 @@ pub fn probe_subagent_state(
                 .filter(|_| !branch_running),
         });
     }
-    // 状态读不出但有用量（claude）：照样回，状态标 unknown，由主链回执定状态。
-    if !known && tokens.is_none() {
+    // 当前一步：取还在跑的那几条流里最后一条（一批并行时显示最近派出的那条在做什么）。claude 的侧车不记结局
+    // （status unknown），只要主链还没回执，前端就按在跑显示，这里照样读。
+    let activity = if running || !known {
+        streams
+            .iter()
+            .rev()
+            .filter(|stream| !matches!(stream.status.as_deref(), Some("completed" | "failed")))
+            .find_map(|stream| last_step(subagents, &stream.path))
+    } else {
+        None
+    };
+    // 状态读不出但有用量或当前一步（claude）：照样回，状态标 unknown，由主链回执定状态。
+    if !known && tokens.is_none() && activity.is_none() {
         return None;
     }
     let status = if !known {
@@ -959,6 +1010,7 @@ pub fn probe_subagent_state(
         branches,
         tokens,
         description,
+        activity,
     })
 }
 
