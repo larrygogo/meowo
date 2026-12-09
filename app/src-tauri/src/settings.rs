@@ -381,12 +381,6 @@ pub(crate) struct Settings {
     /// toast 走 silent、macOS 不挂 sound。老 settings.json 缺席 = 开，与改之前的行为一致。
     #[serde(default = "default_true")]
     pub(crate) notification_sound: bool,
-    /// 对话里回合结束后，把最终回答之前的工作过程（思考、工具、中途的话）收进「用时 X」一行
-    /// （设置「消息自动折叠」）。默认开：2026-12-04 用户确认按 Orca 的做法回合结束只露回答。
-    /// 原字段 `chat_turn_folding` 默认关、且整份落盘，老用户的文件里都写着 false，只改默认值
-    /// 到不了他们，所以换了新键；旧键读入即丢。纯显示偏好，只有对话窗读（含手机页）。
-    #[serde(default = "default_true")]
-    pub(crate) chat_fold_turns: bool,
     /// 贴纸主窗口几何（W-17，见 [`StickerWindowState`]）。兼容老 settings.json：缺席 →
     /// 全 None/false，前端启动时从 localStorage 旧键（及后端从 window-state 旧文件）一次性迁移。
     #[serde(default)]
@@ -454,7 +448,6 @@ impl Default for Settings {
             keep_awake_while_running: true,
             keep_awake_for_lead_gate: true,
             notification_sound: true,
-            chat_fold_turns: true,
             sticker_window: StickerWindowState::default(),
         }
     }
@@ -1307,22 +1300,18 @@ mod tests {
     }
 
     #[test]
-    fn old_settings_json_defaults_notification_sound_on_and_turn_folding_on() {
-        // 老 settings.json 无这两个字段：提示音保持原来的「有声」；回合折叠默认开。
+    fn old_settings_json_defaults_notification_sound_on() {
+        // 老 settings.json 无此字段：提示音保持原来的「有声」。
         let v: Settings = serde_json::from_str("{}").unwrap();
         assert!(v.notification_sound);
-        assert!(v.chat_fold_turns);
         assert!(Settings::default().notification_sound);
-        assert!(Settings::default().chat_fold_turns);
-        // 旧键 chat_turn_folding（老版本整份落盘，人人都是 false）读入即丢，不压住新默认。
-        let legacy: Settings = serde_json::from_str(r#"{"chat_turn_folding":false}"#).unwrap();
-        assert!(legacy.chat_fold_turns);
-        assert!(!serde_json::to_string(&legacy).unwrap().contains("chat_turn_folding"));
-        let flipped: Settings =
-            serde_json::from_str(r#"{"notification_sound":false,"chat_fold_turns":false}"#)
+        // 已下线的折叠开关（chat_turn_folding / chat_fold_turns）读入即丢，不再写回。
+        let legacy: Settings =
+            serde_json::from_str(r#"{"notification_sound":false,"chat_turn_folding":false,"chat_fold_turns":false}"#)
                 .unwrap();
-        assert!(!flipped.notification_sound);
-        assert!(!flipped.chat_fold_turns);
+        assert!(!legacy.notification_sound);
+        let out = serde_json::to_string(&legacy).unwrap();
+        assert!(!out.contains("chat_turn_folding") && !out.contains("chat_fold_turns"));
     }
 
     #[test]

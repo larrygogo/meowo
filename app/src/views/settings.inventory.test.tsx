@@ -126,7 +126,6 @@ const ITEMS: Item[] = [
   { before: "外观 · 外观模式", field: "theme", sec: "appearance", label: zh.settings.theme },
   { before: "外观 · 界面缩放", field: "ui_scale", sec: "appearance", label: zh.settings.fontSize },
   { before: "外观 · 对话内容宽度", field: "chat_content_width", sec: "appearance", label: zh.settings.chatWidth },
-  { before: "外观 · 消息自动折叠", field: "chat_fold_turns", sec: "appearance", label: zh.settings.turnFolding, toggle: zh.settings.turnFolding },
   { before: "外观 · 灵动岛 · 极简模式", field: "island_strip", sec: "appearance", label: zh.settings.islandStrip, toggle: zh.settings.islandStrip },
   { before: "外观 · 灵动岛 · 避开最大化窗口", field: "island_auto_strip", sec: "appearance", label: zh.settings.islandAutoStrip, toggle: zh.settings.islandAutoStrip },
   { before: "外观 · 灵动岛 · 收起时显示", field: "island_compact", sec: "appearance", label: zh.settings.islandCompact },

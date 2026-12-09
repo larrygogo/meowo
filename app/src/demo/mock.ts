@@ -65,7 +65,6 @@ export const store: Store = {
     keep_awake_while_running: true,
     keep_awake_for_lead_gate: true,
     notification_sound: true,
-    chat_fold_turns: true,
   },
 };
 

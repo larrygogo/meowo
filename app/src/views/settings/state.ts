@@ -61,7 +61,6 @@ export const SETTINGS_DEFAULTS: Settings = {
   keep_awake_while_running: true,
   keep_awake_for_lead_gate: true,
   notification_sound: true,
-  chat_fold_turns: true,
 };
 
 // ── 模块级共享态（每个 webview 窗口一份）──

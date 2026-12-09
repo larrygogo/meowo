@@ -34,7 +34,7 @@ import type { SendPipeline } from "../send/useSendPipeline";
 import type { SessionTimeline } from "../timeline/useSessionTimeline";
 import { RequestCards } from "../requestCards/RequestCards";
 import type { SessionView } from "../terminalView/useSessionView";
-import { useStartingSlow, useTurnFolding } from "./useConversationDisplay";
+import { useStartingSlow } from "./useConversationDisplay";
 
 // xterm 留在独立 chunk；这里搬迁挂载点，不把懒加载并回 ChatWindow。
 const ManagedTerminal = lazy(() => import("../../views/ManagedTerminal").then((m) => ({ default: m.ManagedTerminal })));
@@ -125,7 +125,6 @@ export function ConversationView(props: ConversationViewProps) {
     retryOutgoing, restoreOutgoing, dismissQueued, sendInterrupt, interrupting,
   } = send;
   const startingSlow = useStartingSlow(sessionId);
-  const foldTurns = useTurnFolding();
   const retryNow = <button type="button" className="chat-retry-now" onClick={props.onRetry}>{t.chat.retryNow}</button>;
 
   return <>
@@ -134,7 +133,7 @@ export function ConversationView(props: ConversationViewProps) {
     <RevealChangeContext.Provider value={contexts.revealChange}>
     <RevealFileContext.Provider value={contexts.revealFile}>
     {chatPage ? (
-      <ChatSessionPage {...chatPageProps} foldTurns={foldTurns} />
+      <ChatSessionPage {...chatPageProps} foldTurns />
     ) : <>
     <ChatActionsContext.Provider value={contexts.chatActions}>
     <EchoPhaseContext.Provider value={contexts.echoPhases}>
@@ -197,7 +196,7 @@ export function ConversationView(props: ConversationViewProps) {
             <div className="chat-empty is-note">{t.chat.handoffContinued}</div>
           )}
           <NewRowsContext.Provider value={newRowsId}>
-            <Transcript sessionId={sessionId} items={timelineItems} agent={transcriptAgent} activity={turnActivityOf(tone)} alive={history?.connected ?? false} foldTurns={foldTurns} />
+            <Transcript sessionId={sessionId} items={timelineItems} agent={transcriptAgent} activity={turnActivityOf(tone)} alive={history?.connected ?? false} foldTurns />
           </NewRowsContext.Provider>
           <JumpToLatest atBottom={scroll.atBottom} running={tone === "running"} unseenCount={scroll.unseenCount} onJump={scroll.jumpToLatest} />
         </>}
