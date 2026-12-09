@@ -1462,8 +1462,10 @@ export function getLiveSessionsPage(
     ...(order !== "activity" ? { order } : {}),
     ...(includeExternal ? { includeExternal } : {}),
   } satisfies GetLiveSessionsPageArgs).then((res) => {
-    // 旧后端 / demo mock 仍返回裸数组：给不满 limit 视作到底，满页时按旧约定用末项续查
-    // （旧后端本就只有这套语义）。undefined = 后端没有该命令，静默降级为空列表。
+    // 真实后端只返回分页形态（前后端同包发布，手机页也由同一个桌面端提供），不会再有「旧后端」。
+    // 裸数组分支只服务测试和演示里的 mock：约 60 处 mock 返回数组，其中分页用例依赖「满页按末项
+    // 续查」。要删这个分支，先把这些 mock 改成 { items, next_cursor }。
+    // undefined = 测试里没 mock 这条命令，静默降级为空列表。
     if (Array.isArray(res)) {
       const rows = res as LiveSession[];
       const last = rows[rows.length - 1];

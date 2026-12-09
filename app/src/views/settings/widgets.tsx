@@ -1,7 +1,7 @@
 // 设置窗口的通用 UI 组件：开关、分段选择、色板、离散滑块。
 // 纯展示、无业务耦合，供各 section 复用。
 // 弹层菜单（Dropdown / ActionMenu / useMenuPopup）已收敛到 ../menu——全项目只有那一份实现。
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useFlash } from "../../hooks/useFlash";
 import { STICKER_COLORS, STICKER_COLOR_KEYS } from "../../appearance";
 import { useT } from "../../i18n";
@@ -68,6 +68,32 @@ export function Switch({ checked, onChange, disabled, label }: { checked: boolea
   );
 }
 
+/** radiogroup 的 roving 键盘（Segmented / SwatchPicker / FontSizeSlider 共用，P2-6 前三份逐字拷贝）：
+ *  ←↑ / →↓ 循环移到上/下一项并选中（方向键移动即选中），Home/End 跳首尾；Enter/空格重选当前项、
+ *  不顺移。焦点搬到同一 radiogroup 里第 next 个 [role=radio]（按 DOM 顺序，与 options 下标一一对应）。
+ *  与菜单的 moveMenuFocus 不合并：radio 移动即改值、焦点模型是 roving tabindex；菜单只搬焦点。 */
+function radioGroupKeyDown(e: ReactKeyboardEvent<HTMLElement>, index: number, count: number, select: (index: number) => void): void {
+  const handledKeys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", " ", "Enter"];
+  if (!handledKeys.includes(e.key)) return;
+  e.preventDefault();
+  // 回车/空格确认当前聚焦项，不顺移到下一档。
+  if (e.key === " " || e.key === "Enter") {
+    select(index);
+    return;
+  }
+  const next =
+    e.key === "Home"
+      ? 0
+      : e.key === "End"
+        ? count - 1
+        : e.key === "ArrowLeft" || e.key === "ArrowUp"
+          ? (index - 1 + count) % count
+          : (index + 1) % count;
+  select(next);
+  const radios = Array.from(e.currentTarget.parentElement?.querySelectorAll<HTMLElement>("[role=radio]") ?? []);
+  radios[next]?.focus();
+}
+
 // 一排互斥的分段按钮（外观模式 / 界面密度）：语义上是单选，用 radiogroup/radio。
 // roving tabindex + 方向键导航与 SwatchPicker 同款（radiogroup 的键盘规约：
 // 只有选中项在 Tab 序里，方向键移动即选中）。
@@ -93,31 +119,10 @@ export function Segmented<T extends string | number>({
           key={String(o.value)}
           className={"seg-btn" + (o.value === value ? " on" : "")}
           onClick={() => onChange(o.value)}
-          onKeyDown={(e) => {
-            const handledKeys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", " ", "Enter"];
-            if (!handledKeys.includes(e.key)) return;
-            e.preventDefault();
-            // 回车/空格确认当前聚焦项，不顺移到下一档。
-            if (e.key === " " || e.key === "Enter") {
-              onChange(o.value);
-              return;
-            }
-
-            const next =
-              e.key === "Home"
-                ? 0
-                : e.key === "End"
-                  ? options.length - 1
-                  : e.key === "ArrowLeft" || e.key === "ArrowUp"
-                    ? (i - 1 + options.length) % options.length
-                    : (i + 1) % options.length;
-
-            const opt = options[next];
+          onKeyDown={(e) => radioGroupKeyDown(e, i, options.length, (n) => {
+            const opt = options[n];
             if (opt) onChange(opt.value);
-
-            const radios = Array.from(e.currentTarget.parentElement?.querySelectorAll<HTMLElement>("[role=radio]") ?? []);
-            radios[next]?.focus();
-          }}
+          })}
         >
           {o.label}
         </button>
@@ -152,31 +157,10 @@ export function SwatchPicker({
           data-tip={names[k] ?? k}
           aria-label={names[k] ?? k}
           onClick={() => onChange(k)}
-          onKeyDown={(e) => {
-            const handledKeys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", " ", "Enter"];
-            if (!handledKeys.includes(e.key)) return;
-            e.preventDefault();
-            if (e.key === " " || e.key === "Enter") {
-              onChange(k);
-              return;
-            }
-
-            const cur = STICKER_COLOR_KEYS.indexOf(k);
-            const next =
-              e.key === "Home"
-                ? 0
-                : e.key === "End"
-                  ? STICKER_COLOR_KEYS.length - 1
-                  : e.key === "ArrowLeft" || e.key === "ArrowUp"
-                    ? (cur - 1 + STICKER_COLOR_KEYS.length) % STICKER_COLOR_KEYS.length
-                    : (cur + 1) % STICKER_COLOR_KEYS.length;
-
-            const nextKey = STICKER_COLOR_KEYS[next];
+          onKeyDown={(e) => radioGroupKeyDown(e, STICKER_COLOR_KEYS.indexOf(k), STICKER_COLOR_KEYS.length, (n) => {
+            const nextKey = STICKER_COLOR_KEYS[n];
             if (nextKey) onChange(nextKey);
-
-            const radios = Array.from(e.currentTarget.parentElement?.querySelectorAll<HTMLElement>("[role=radio]") ?? []);
-            radios[next]?.focus();
-          }}
+          })}
         />
       ))}
     </div>
@@ -212,31 +196,11 @@ export function FontSizeSlider({
             className="dslider-point"
             aria-label={o.label}
             onClick={() => onChange(o.value)}
-            onKeyDown={(e) => {
-              // 与 Segmented/SwatchPicker 同款：radiogroup 内方向键移动即选中，回车/空格保持当前项。
-              const handledKeys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", " ", "Enter"];
-              if (!handledKeys.includes(e.key)) return;
-              e.preventDefault();
-              if (e.key === " " || e.key === "Enter") {
-                onChange(o.value);
-                return;
-              }
-
-              const next =
-                e.key === "Home"
-                  ? 0
-                  : e.key === "End"
-                    ? options.length - 1
-                    : e.key === "ArrowLeft" || e.key === "ArrowUp"
-                      ? (i - 1 + options.length) % options.length
-                      : (i + 1) % options.length;
-
-              const opt = options[next];
+            // 与 Segmented/SwatchPicker 同一份：radiogroup 内方向键移动即选中，回车/空格保持当前项。
+            onKeyDown={(e) => radioGroupKeyDown(e, i, options.length, (n) => {
+              const opt = options[n];
               if (opt) onChange(opt.value);
-
-              const radios = Array.from(e.currentTarget.parentElement?.querySelectorAll<HTMLElement>("[role=radio]") ?? []);
-              radios[next]?.focus();
-            }}
+            })}
           />
         ))}
       </div>

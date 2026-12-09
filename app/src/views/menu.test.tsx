@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { ActionMenu, Dropdown } from "./menu";
+import { ActionMenu, Dropdown, moveMenuFocus } from "./menu";
 
 afterEach(cleanup);
 
@@ -243,5 +243,79 @@ describe("ActionMenu（统一菜单 primitive）", () => {
     expect(onRename).toHaveBeenCalledOnce();
     expect(onDelete).not.toHaveBeenCalled();
     expect(screen.queryByRole("menuitem")).toBeNull();
+  });
+});
+
+describe("moveMenuFocus（菜单 roving focus 唯一实现，P2-6）", () => {
+  function setup() {
+    const clicked: string[] = [];
+    render(
+      <div>
+        <button type="button" data-testid="trigger">触发</button>
+        <div role="menu">
+          {["一", "二", "三"].map((name) => (
+            <button key={name} type="button" role="menuitem" onClick={() => clicked.push(name)}>{name}</button>
+          ))}
+        </div>
+      </div>,
+    );
+    const items = screen.getAllByRole("menuitem");
+    return { items, clicked, entry: vi.fn(() => 1) };
+  }
+
+  function press(target: HTMLElement, key: string, items: HTMLElement[], entry?: () => number) {
+    let handled: boolean | undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      // 用最小的合成事件形状喂给 helper：key + preventDefault。
+      handled = moveMenuFocus({ key: e.key, preventDefault: () => e.preventDefault() } as never, items, entry);
+    };
+    target.addEventListener("keydown", onKeyDown);
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    target.dispatchEvent(event);
+    target.removeEventListener("keydown", onKeyDown);
+    return { handled, prevented: event.defaultPrevented };
+  }
+
+  it("焦点在菜单外：↓ 落到 entry()（默认首项）、↑ 落末项", () => {
+    const { items, entry } = setup();
+    const trigger = screen.getByTestId("trigger");
+    trigger.focus();
+    expect(press(trigger, "ArrowDown", items, entry)).toEqual({ handled: true, prevented: true });
+    expect(entry).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(items[1]);
+    trigger.focus();
+    press(trigger, "ArrowDown", items);
+    expect(document.activeElement).toBe(items[0]);
+    trigger.focus();
+    press(trigger, "ArrowUp", items);
+    expect(document.activeElement).toBe(items[2]);
+  });
+
+  it("项间 ↑↓ 两端循环，Home/End 跳首尾", () => {
+    const { items } = setup();
+    items[2].focus();
+    press(items[2], "ArrowDown", items);
+    expect(document.activeElement).toBe(items[0]);
+    press(items[0], "ArrowUp", items);
+    expect(document.activeElement).toBe(items[2]);
+    press(items[2], "Home", items);
+    expect(document.activeElement).toBe(items[0]);
+    press(items[0], "End", items);
+    expect(document.activeElement).toBe(items[2]);
+  });
+
+  it("Enter/空格激活焦点项；焦点不在项上时不处理（留给触发钮原生行为）；其它键放过", () => {
+    const { items, clicked } = setup();
+    items[1].focus();
+    expect(press(items[1], "Enter", items)).toEqual({ handled: true, prevented: true });
+    expect(press(items[1], " ", items)).toEqual({ handled: true, prevented: true });
+    expect(clicked).toEqual(["二", "二"]);
+    const trigger = screen.getByTestId("trigger");
+    trigger.focus();
+    expect(press(trigger, "Enter", items)).toEqual({ handled: false, prevented: false });
+    expect(press(trigger, " ", items)).toEqual({ handled: false, prevented: false });
+    expect(press(trigger, "a", items)).toEqual({ handled: false, prevented: false });
+    expect(press(trigger, "ArrowDown", [])).toEqual({ handled: false, prevented: false });
+    expect(clicked).toEqual(["二", "二"]);
   });
 });
