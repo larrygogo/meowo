@@ -394,6 +394,9 @@ fn spawn(
     // 虚拟工作区的实体目录（任务 20261205-virtual-workspace）：与托管终端同一套 --add-dir 与环境变量。
     let mut grant_env = Vec::new();
     args.extend(crate::lead_runtime::workspace_grant("claude", env, Some(cwd), &mut grant_env));
+    // 统一记忆：单仓库工作区读写所属仓库的自动记忆，与托管终端同一个判定（memory_scope）。
+    let memory = crate::memory_scope::launch_args("claude", env, Some(cwd), &args);
+    args.extend(memory);
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .current_dir(cwd)

@@ -488,6 +488,42 @@ impl AgentPlugin for Claude {
         &[("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1")]
     }
 
+    /// 自动记忆在 `<CLAUDE_CONFIG_DIR>/projects/<编码后的项目根>/memory`（官方 memory 文档；2.1.339 实测：
+    /// 在 worktree 的子目录里问，给出的是主仓库根编码出的那一份，所以项目根由宿主按 git 公共目录算）。
+    /// 编码规则与会话记录目录同一条（[`transcript::encode_cwd`]）。编码超过 200 字符时 CC 改成截断加哈希，
+    /// 这里算不出同一个名字，宁可不动。
+    fn memory_dir(&self, project_root: &std::path::Path, env: &[(String, String)]) -> Option<std::path::PathBuf> {
+        let encoded = transcript::encode_cwd(&project_root.to_string_lossy());
+        if encoded.is_empty() || encoded.len() > 200 {
+            return None;
+        }
+        Some(config_dir(env)?.join("projects").join(encoded).join("memory"))
+    }
+
+    /// `--settings '{"autoMemoryDirectory":"<dir>"}'`：只对这一次启动生效，不改用户的 settings.json
+    /// （2026-12-09 实测 2.1.339：`claude -p --settings` 后记忆目录换成指定目录，并读到了其中 MEMORY.md 的内容）。
+    /// 不用环境变量 `CLAUDE_COWORK_MEMORY_PATH_OVERRIDE`：同样实测有效，但它是未公开的内部变量；也不用
+    /// `CLAUDE_CODE_PROJECT_DIR_NAME`：它连会话记录一起搬走，Meowo 按 cwd 找会话记录会找不到。
+    ///
+    /// 用户在 settings.json 里自己设过 `autoMemoryDirectory` 的不覆盖。启动参数里已经有 `--settings` 的也不加：
+    /// claude 只认最后一个 `--settings`，追加一个会把用户那份（hooks、env 等）整份顶掉（2026-12-09 审查实测 2.1.340）。
+    /// 路径里有 cmd 会解释的字符时也不加：
+    /// npm 装的 claude 可能经 `.cmd` 包装启动，JSON 里的引号再加上这些字符会被 cmd 拆坏（同 profile/share.rs 的顾虑）。
+    fn memory_redirect_args(&self, dir: &std::path::Path, env: &[(String, String)], argv: &[String]) -> Option<Vec<String>> {
+        if argv.iter().any(|a| a == "--settings" || a.starts_with("--settings=")) {
+            return None;
+        }
+        let text = dir.to_string_lossy();
+        if text.chars().any(|c| matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"')) {
+            return None;
+        }
+        if user_memory_dir_configured(&config_dir(env)?) {
+            return None;
+        }
+        let settings = serde_json::json!({ "autoMemoryDirectory": text }).to_string();
+        Some(vec!["--settings".into(), settings])
+    }
+
     fn pretrust_meowo_workspace(&self, inst: Option<&crate::variant::Installation>, dirs: &[String]) {
         for dir in dirs {
             if let Err(e) = account::pretrust_meowo_dir(inst, dir) {
@@ -1473,6 +1509,88 @@ impl AgentPlugin for Claude {
     }
     fn profile(&self) -> Option<&'static crate::profile::ProfileSpec> {
         Some(&PROFILE)
+    }
+}
+
+/// 这次启动用的数据目录：会话环境里的 `CLAUDE_CONFIG_DIR`（多账号）优先，否则默认账号的。
+fn config_dir(env: &[(String, String)]) -> Option<std::path::PathBuf> {
+    env.iter()
+        .rev()
+        .find(|(key, value)| key == "CLAUDE_CONFIG_DIR" && !value.is_empty())
+        .map(|(_, value)| std::path::PathBuf::from(value))
+        .or_else(|| crate::home_dir().map(|home| home.join(".claude")))
+}
+
+/// 用户级 settings.json 里自己设过 `autoMemoryDirectory`（非空字符串）。文件不在、读不了、不是合法 JSON
+/// 都按没设过算：坏文件 claude 自己也读不出这个键。
+fn user_memory_dir_configured(config_dir: &std::path::Path) -> bool {
+    std::fs::read_to_string(config_dir.join("settings.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|v| v.get("autoMemoryDirectory").and_then(|d| d.as_str()).map(|d| !d.trim().is_empty()))
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+    use crate::registry::AgentPlugin;
+
+    fn tmp(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("meowo-claude-mem-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn env_for(dir: &std::path::Path) -> Vec<(String, String)> {
+        vec![("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned())]
+    }
+
+    #[test]
+    fn memory_dir_follows_config_dir_and_cc_encoding() {
+        let config = tmp("dir");
+        let got = Claude.memory_dir(std::path::Path::new(r"C:\Users\me\Desktop\workspace\meowo"), &env_for(&config)).unwrap();
+        assert_eq!(got, config.join("projects").join("C--Users-me-Desktop-workspace-meowo").join("memory"));
+        // 太长的路径 CC 会截断加哈希，算不准就不给。
+        let long = format!(r"C:\{}", "a".repeat(220));
+        assert_eq!(Claude.memory_dir(std::path::Path::new(&long), &env_for(&config)), None);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn redirect_args_are_a_settings_json_unless_user_chose_a_dir() {
+        let config = tmp("args");
+        let dir = std::path::Path::new(r"C:\Users\me\.claude\projects\C--repo\memory");
+        let args = Claude.memory_redirect_args(dir, &env_for(&config), &[]).unwrap();
+        assert_eq!(args[0], "--settings");
+        let v: serde_json::Value = serde_json::from_str(&args[1]).unwrap();
+        assert_eq!(v["autoMemoryDirectory"], dir.to_string_lossy().as_ref());
+
+        // 用户自己设过：尊重，不加。
+        std::fs::write(config.join("settings.json"), r#"{"autoMemoryDirectory":"D:\\mine"}"#).unwrap();
+        assert_eq!(Claude.memory_redirect_args(dir, &env_for(&config), &[]), None);
+        // 坏文件、空值按没设过。
+        std::fs::write(config.join("settings.json"), "{ not json").unwrap();
+        assert!(Claude.memory_redirect_args(dir, &env_for(&config), &[]).is_some());
+        std::fs::write(config.join("settings.json"), r#"{"autoMemoryDirectory":"  "}"#).unwrap();
+        assert!(Claude.memory_redirect_args(dir, &env_for(&config), &[]).is_some());
+        // cmd 会解释的字符：不加。
+        assert_eq!(Claude.memory_redirect_args(std::path::Path::new(r"C:\a&b\memory"), &env_for(&config), &[]), None);
+        // 启动参数里已有 --settings（两种写法）：claude 只认最后一个，追加会顶掉用户那份，不加。
+        let user = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(Claude.memory_redirect_args(dir, &env_for(&config), &user(&["--model", "opus", "--settings", r"C:\x\my.json"])), None);
+        assert_eq!(Claude.memory_redirect_args(dir, &env_for(&config), &user(&[r#"--settings={"env":{}}"#])), None);
+        assert!(Claude.memory_redirect_args(dir, &env_for(&config), &user(&["--setting-sources", "user"])).is_some());
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    /// 默认账号（会话 env 里没有 CLAUDE_CONFIG_DIR）：子进程启动前会剥掉继承来的 CLAUDE_CONFIG_DIR
+    /// （meowo-pty clean_env），claude 实际用的是 `~/.claude`。这里也得算到那儿，不能跟 Meowo 进程自己的环境走。
+    #[test]
+    fn default_account_config_dir_ignores_inherited_env() {
+        let home = crate::home_dir().unwrap();
+        assert_eq!(config_dir(&[]), Some(home.join(".claude")));
     }
 }
 
