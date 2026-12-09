@@ -435,10 +435,14 @@ pub(crate) fn remote_containing(common: &Path, top: &Path, pr_known: bool) -> Op
             integration.push((short, remote, rbranch));
             continue;
         }
-        // 查不了 PR 时，还在远端的非集成分支包含它（换名推的评审分支、叠放的下一层），
-        // 可能挂着开着的 PR，或者还在开发：不认。
-        if !pr_known && remote_heads(common, top, remote)?.contains_key(rbranch) {
-            return None;
+        if !pr_known && !deploy_branch(rbranch) {
+            // 查不了 PR 时，还在远端、上面只有从 HEAD 长出来的提交的分支（换名推的评审分支、
+            // 叠放的下一层）可能挂着开着的 PR 或还在开发：不认。带着别的工作的（从集成分支后拉出的）不挡。
+            if let Some(live) = remote_heads(common, top, remote)?.get(rbranch) {
+                if has_other_work(top, live) != Some(true) {
+                    return None;
+                }
+            }
         }
     }
     for (short, remote, rbranch) in integration {
@@ -451,19 +455,48 @@ pub(crate) fn remote_containing(common: &Path, top: &Path, pr_known: bool) -> Op
         let Some(live) = heads.get(rbranch) else {
             continue; // 远端已经没有这个分支了
         };
-        let contains = || git(top, &["merge-base", "--is-ancestor", "HEAD", live]).is_some();
-        if contains() {
+        // 包含 HEAD，而且上面还有别的工作：只有从 HEAD 长出来的提交的，是叠放在它上面的分支，
+        // 名字再像集成分支（integration/stripe）也不算合进去了。
+        let merged = || {
+            git(top, &["merge-base", "--is-ancestor", "HEAD", live]).is_some()
+                && has_other_work(top, live) == Some(true)
+        };
+        if merged() {
             return Some(short.to_string());
         }
         // 远端提交本地没有：拉一次再比。拉不到就算了，不当成包含。
         if git(top, &["cat-file", "-e", &format!("{live}^{{commit}}")]).is_none()
             && git_net(top, &["fetch", "--quiet", "--no-tags", remote, rbranch]).is_some()
-            && contains()
+            && merged()
         {
             return Some(short.to_string());
         }
     }
     None
+}
+
+/// `tip` 上有没有不是从 HEAD 长出来的提交（别的分支合进来的、HEAD 合进去之前就有的）。
+/// 叠放分支、换名备份上的提交全都从 HEAD 长出来，返回 false。本地没有这个提交时返回 None。
+fn has_other_work(top: &Path, tip: &str) -> Option<bool> {
+    let range = format!("HEAD..{tip}");
+    let count = |extra: &[&str]| -> Option<u64> {
+        let mut args = vec!["rev-list", "--count"];
+        args.extend_from_slice(extra);
+        args.push(&range);
+        git(top, &args)?.trim().parse().ok()
+    };
+    Some(count(&[])? > count(&["--ancestry-path"])?)
+}
+
+/// 部署分支（beta、prod、deploy/* 等）：常从当前状态直接推上去，提交和某个子分支一样，
+/// 但不是评审分支也不是开发线。既不算集成分支，也不挡清理。
+fn deploy_branch(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "alpha", "beta", "canary", "gh-pages", "nightly", "next", "preview", "prod", "production",
+        "qa", "stable", "test", "testing", "uat",
+    ];
+    NAMES.contains(&name)
+        || ["deploy/", "env/", "environments/"].iter().any(|p| name.starts_with(p))
 }
 
 /// 集成类分支：远端默认分支、常见主干名、`release/*`，以及某一段正好是 integrate / integration / integ

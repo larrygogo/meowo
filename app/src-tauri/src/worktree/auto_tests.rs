@@ -17,6 +17,10 @@ fn no_pr(_: &Path) -> PrLookup {
 /// 和 2026-12-09 的现场一样：子分支合进集成分支，总 PR 还没合。
 fn merge_into_integration(fx: &Fixture) {
     run(&fx.main, &["checkout", "-q", "-b", "sprint/integrate"]);
+    // 集成分支上先有别的子分支的工作。
+    std::fs::write(fx.main.join("other.txt"), "other\n").unwrap();
+    run(&fx.main, &["add", "other.txt"]);
+    run(&fx.main, &["commit", "-qm", "other sub-branch"]);
     run(
         &fx.main,
         &["merge", "-q", "--no-ff", "-m", "merge feat", "feat/done"],
@@ -582,4 +586,51 @@ fn 主检出里被跟踪的_bin_不当构建产物() {
     std::fs::write(fx.wt.join("bin/secrets.local"), "A=2\n").unwrap();
     assert!(has_local_only_files(&fx.wt, Some(&fx.main)), "改过");
     assert!(!crate::worktree::notable_ignored(&fx.wt).is_empty());
+}
+
+
+#[test]
+fn 名字像集成分支但只是叠在它上面_不算合并() {
+    clear_remote_cache();
+    let fx = fixture("integ-stacked");
+    run(&fx.main, &["checkout", "-q", "-b", "integration/stripe", "feat/done"]);
+    std::fs::write(fx.main.join("s.txt"), "s\n").unwrap();
+    run(&fx.main, &["add", "."]);
+    run(&fx.main, &["commit", "-qm", "stripe"]);
+    run(&fx.main, &["push", "-q", "-u", "origin", "integration/stripe"]);
+    run(&fx.main, &["checkout", "-q", "main"]);
+    clear_remote_cache();
+    let status = status_for_dir(&fx.wt, &nobody, &no_pr);
+    assert_eq!(status.contained_in, None, "{status:?}");
+}
+
+#[test]
+fn 查不了_pr_时_后来从集成分支拉出的分支和部署分支不挡清理() {
+    clear_remote_cache();
+    let fx = fixture("later-branch");
+    merge_into_integration(&fx);
+    run(&fx.main, &["push", "-q", "origin", "--delete", "feat/done"]);
+    // 从集成分支拉出下一条子分支，推上去；再把集成分支推成 beta。
+    run(&fx.main, &["checkout", "-q", "-b", "feat/next", "sprint/integrate"]);
+    std::fs::write(fx.main.join("n.txt"), "n\n").unwrap();
+    run(&fx.main, &["add", "."]);
+    run(&fx.main, &["commit", "-qm", "next"]);
+    run(&fx.main, &["push", "-q", "-u", "origin", "feat/next"]);
+    run(&fx.main, &["push", "-q", "origin", "sprint/integrate:refs/heads/beta"]);
+    run(&fx.main, &["checkout", "-q", "main"]);
+    clear_remote_cache();
+    let status = status_for_dir(&fx.wt, &nobody, &no_gh);
+    assert!(status.eligible, "{status:?}");
+    assert_eq!(status.contained_in.as_deref(), Some("origin/sprint/integrate"));
+}
+
+#[test]
+fn 集成分支上只有它自己_认不出_不清() {
+    // 快进合并、或集成分支上还没有别的工作时，和叠放分支在拓扑上分不开：宁可先不清。
+    clear_remote_cache();
+    let fx = fixture("ff-only");
+    run(&fx.main, &["push", "-q", "origin", "feat/done:refs/heads/sprint/integrate"]);
+    clear_remote_cache();
+    let status = status_for_dir(&fx.wt, &nobody, &no_pr);
+    assert_eq!(status.contained_in, None, "{status:?}");
 }
