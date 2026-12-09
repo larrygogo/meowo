@@ -147,7 +147,7 @@ impl ClaudeSession {
     /// 计划批准了：Claude 自己不会离开计划模式（Orca 的 claude-plan-approval-mode.ts 记的行为，MIT），
     /// 在回「允许」之前写 `set_permission_mode`，不等应答，切不成也不影响这次批准。存档里的计划开关一并关掉，
     /// 底栏跟着变回来。
-    fn leave_plan(&self, sid: i64) {
+    fn leave_plan(self: &Arc<Self>, sid: i64) {
         let mut stored = crate::session_settings::stored_selections_of(sid);
         let picked = stored.get("permission").cloned();
         let target = mode_after_plan(
@@ -155,8 +155,25 @@ impl ClaudeSession {
             self.opened_mode.lock().ok().and_then(|m| m.clone()).as_deref(),
             self.full_access.load(Ordering::SeqCst),
         );
-        let _ = self.control(json!({"subtype": "set_permission_mode", "mode": target}), None);
-        self.note_permission_mode(Some(&target));
+        if target == "bypassPermissions" {
+            // 切回 bypass 要等 Claude 应答成功才记：设置禁用 bypass 时 Claude 回错误（2.1.340 实测），先记下就会按
+            //「完全访问」代批，安全全靠 CLI 碰巧随后发一条 status 纠正（做空 redteam-1 P4）。切不成时模式停在计划，
+            // 请求照旧交给人。在旁线程等：这次批准不等它。
+            let session = self.clone();
+            let _ = std::thread::Builder::new().name("claude-leave-plan".into()).spawn(move || {
+                let reply = session.control(
+                    json!({"subtype": "set_permission_mode", "mode": "bypassPermissions"}),
+                    Some(Duration::from_secs(10)),
+                );
+                if reply.is_ok() {
+                    session.note_permission_mode(Some("bypassPermissions"));
+                }
+            });
+        } else {
+            // 其余几档不会让宿主代批：不等应答，先记好让底栏马上变回来。
+            let _ = self.control(json!({"subtype": "set_permission_mode", "mode": target}), None);
+            self.note_permission_mode(Some(&target));
+        }
         if stored.get("work").map(String::as_str) == Some("plan") {
             stored.insert("work".into(), "default".into());
             if let (Ok(store), Ok(json)) = (crate::open_store(&crate::db_path()), serde_json::to_string(&stored)) {
@@ -166,7 +183,8 @@ impl ClaudeSession {
     }
 
     /// Claude 报告的模式说明完全访问没生效（设置关掉了 bypass，CLI 降级运行）：只处理一次，停止代批，
-    /// 依次试「替我批准」「请求批准」，以 Claude 接受的那档为准，并在对话里插一行原因。
+    /// 切到「请求批准」，并在对话里插一行原因。不落到「替我批准」：那档由 Claude 的分类器放行，用户既没选它，
+    /// 也看不到卡片（做空 redteam-1 P3）；被拒之后每一步都让用户看见，用户想放宽可以自己在底栏改。
     /// 要等 Claude 应答，不能在读线程里做（应答也由读线程收）。
     fn settle_refused_full_access(self: &Arc<Self>, sid: i64, reported: Option<&str>) {
         if !full_access_refused(self.full_access.load(Ordering::SeqCst), reported) {
@@ -177,20 +195,16 @@ impl ClaudeSession {
         }
         let session = self.clone();
         let _ = std::thread::Builder::new().name("claude-full-access-refused".into()).spawn(move || {
-            let mut applied = None;
-            for (mode, tier) in [("auto", "替我批准"), ("default", "请求批准")] {
-                let ok = session
-                    .control(json!({"subtype": "set_permission_mode", "mode": mode}), Some(Duration::from_secs(10)))
-                    .is_ok();
-                if ok {
-                    session.note_permission_mode(Some(mode));
-                    applied = Some(tier);
-                    break;
-                }
+            let applied = session
+                .control(json!({"subtype": "set_permission_mode", "mode": "default"}), Some(Duration::from_secs(10)))
+                .is_ok();
+            if applied {
+                session.note_permission_mode(Some("default"));
             }
-            let text = match applied {
-                Some(tier) => format!("Claude 的设置不允许完全访问，这个会话改用「{tier}」。"),
-                None => "Claude 的设置不允许完全访问，这个会话里的操作会先问你。".to_string(),
+            let text = if applied {
+                "Claude 的设置不允许完全访问，这个会话改用「请求批准」。".to_string()
+            } else {
+                "Claude 的设置不允许完全访问，这个会话里的操作会先问你。".to_string()
             };
             crate::journal::put_now(
                 &session.app,
@@ -1037,7 +1051,7 @@ pub(crate) fn stop(session_id: i64) -> Result<(), String> {
 
 /// 一个 `can_use_tool` 走现有审批卡，返回控制应答里的 `response`（`behavior` allow/deny）。
 fn ask_permission(
-    session: &ClaudeSession,
+    session: &Arc<ClaudeSession>,
     sid: i64,
     control_id: &str,
     request: &Value,
