@@ -31,15 +31,26 @@ test("模糊文件名：不误伤含这些字母的正常名字", () => {
 });
 
 test("行数：Rust 不数内联测试模块，空行不算", () => {
-  const rs = "fn a() {}\n\nfn b() {}\n#[cfg(test)]\nmod tests {\n  fn t() {}\n}\n";
+  const rs = "fn a() {}\n\nfn b() {}\n#[cfg(test)]\nmod tests {\n  fn t() { let s = \"}\"; }\n}\n";
   assert.equal(countLines("x.rs", rs), 2);
   assert.equal(countLines("x.ts", "a\n\nb\n#[cfg(test)]\n"), 3);
+  // 中间隔着别的属性也认
+  assert.equal(countLines("x.rs", "fn a() {}\n#[cfg(test)]\n#[allow(dead_code)]\nmod t {\n fn x() {}\n}\n"), 1);
+});
+
+test("行数：开头一行 #[cfg(test)] 绕不过去，测试模块后面的代码照数", () => {
+  const body = Array.from({ length: 10 }, (_, i) => `pub const C${i}: u8 = ${i};`).join("\n");
+  assert.equal(countLines("x.rs", `#[cfg(test)]\nuse std::fmt::Debug;\n${body}\n`), 12);
+  assert.equal(countLines("x.rs", `#[cfg(test)]\nmod a {\n fn t() {}\n}\n${body}\n`), 10);
+  assert.equal(countLines("x.rs", `#[cfg(test)]\nmod tests;\n${body}\n`), 12);
 });
 
 test("测试文件不计行数", () => {
   assert.ok(isTestFile("app/src/foo.test.tsx"));
   assert.ok(isTestFile("app/src-tauri/crates/meowo-agent/tests/real.rs"));
   assert.ok(isTestFile("app/src-tauri/src/acp/tests.rs"));
+  assert.ok(isTestFile("app/src-tauri/src/acp/option_tests.rs"));
+  assert.ok(!isTestFile("app/src-tauri/src/probe_redteam.rs"), "probe 不豁免");
   assert.ok(!isTestFile("app/src/foo.tsx"));
   assert.ok(!isTestFile("app/src-tauri/src/testing_mode.rs"));
 });

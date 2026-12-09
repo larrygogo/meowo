@@ -22,25 +22,47 @@ const HERE = path.join(ROOT, "scripts/ratchets");
 const SOURCE = /^app\/(src|src-tauri\/(src|crates\/[^/]+\/src))\/.+\.(ts|tsx|rs)$/;
 const GENERATED = /^app\/src\/generated\//;
 
-/** 测试文件：独立的测试文件、tests 目录、探针。它们不算产品代码的体量。 */
+/** 测试文件：独立的测试文件、tests 目录、名字就叫 tests 的 Rust 测试模块文件。它们不算产品代码的体量。 */
 export function isTestFile(file) {
   return (
     /\.(test|spec)\.(ts|tsx)$/.test(file) ||
     /(^|\/)(tests?|__tests__|e2e)\//.test(file) ||
-    /(^|\/)(tests|[a-z_]+_tests?|probe[a-z_]*|tms_probe[a-z_]*)\.rs$/.test(file)
+    /(^|\/)([a-z_]+_)?tests?\.rs$/.test(file)
   );
 }
 
-/** 每个文件的行数上限：按语言定。Rust 只数第一个 `#[cfg(test)]` 之前的行（内联测试模块不算）。 */
+/** 每个文件的行数上限：按语言定。Rust 不数内联测试模块（`#[cfg(test)]` 紧跟的 `mod x { … }` 整块），其余照数。 */
 export const BUDGET = { ts: 800, tsx: 800, rs: 1500 };
 
 export function countLines(file, text) {
-  let lines = text.split("\n");
-  if (file.endsWith(".rs")) {
-    const at = lines.findIndex((l) => /^#\[cfg\(test\)\]/.test(l));
-    if (at >= 0) lines = lines.slice(0, at);
-  }
+  let lines = text.split(/\r?\n/);
+  if (file.endsWith(".rs")) lines = withoutTestModules(lines);
   return lines.filter((l) => l.trim() !== "").length;
+}
+
+/** 去掉 `#[cfg(test)]` + `mod 名字 {` 开头、到配对 `}` 为止的块。只剔除这个块本身：
+ *  早先「从第一个 #[cfg(test)] 起全不算」会被文件开头一行 `#[cfg(test)] use …;` 整个绕过（做空 redteam-1 P1）。 */
+export function withoutTestModules(lines) {
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const attr = /^\s*#\[cfg\(test\)\]\s*$/.test(lines[i]);
+    // 中间可以隔着别的属性（`#[allow(...)]`）和空行。
+    const next = attr ? lines.slice(i + 1).findIndex((l) => l.trim() !== "" && !/^\s*#\[/.test(l)) + i + 1 : -1;
+    if (attr && next > i && /^\s*(pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{/.test(lines[next])) {
+      let depth = 0;
+      let j = next;
+      for (; j < lines.length; j++) {
+        // 粗略配对：去掉字符串和行注释里的括号再数，够应付测试模块。
+        const code = lines[j].replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/'(?:[^'\\]|\\.)'/g, "''").replace(/\/\/.*$/, "");
+        for (const c of code) depth += c === "{" ? 1 : c === "}" ? -1 : 0;
+        if (depth <= 0) break;
+      }
+      i = j;
+      continue;
+    }
+    out.push(lines[i]);
+  }
+  return out;
 }
 
 /** `helpers`、`utils`、`misc` 这类名字说不出里面装的是什么，很快变成杂物间。返回最短的模糊路径前缀。 */
