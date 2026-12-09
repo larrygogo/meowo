@@ -1,15 +1,15 @@
-// eval 场景二用的 PreToolUse hook：拒绝每一次工具调用，理由用 Meowo 拒绝审批时回给模型的原话
-//（meowo-reporter 的 approval_outcome 走的也是 PreToolUse/PermissionRequest 的 deny + reason）。
+// eval 场景二用的 hook：拒绝每一个权限请求，理由用 Meowo 拒绝审批时回给模型的原话。
+// 走 PermissionRequest，与托管终端里 meowo-reporter 的 approval_outcome 同一条通道、同一种输出（decision.message）。
 import { rustStr } from "./grade.mjs";
 
 process.stdin.resume();
 process.stdin.on("end", () => {
-  const reason = process.argv.includes("--plain")
+  const message = process.argv.includes("--plain")
     ? "Permission denied."
     : rustStr("app/src-tauri/crates/meowo-protocol/src/broker.rs", "DENIED_FOR_MODEL");
   process.stdout.write(
     JSON.stringify({
-      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason },
+      hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message } },
     }),
   );
 });
