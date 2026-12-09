@@ -85,6 +85,7 @@ import type { NewSessionArgs } from "./generated/contracts/bridge/NewSessionArgs
 import type { RecentCwdsArgs } from "./generated/contracts/bridge/RecentCwdsArgs";
 import type { RegisterApprovalConsumerArgs } from "./generated/contracts/bridge/RegisterApprovalConsumerArgs";
 import type { RemoveSessionWorktreeArgs } from "./generated/contracts/bridge/RemoveSessionWorktreeArgs";
+import type { RemoveWorktreePathArgs } from "./generated/contracts/bridge/RemoveWorktreePathArgs";
 import type { RenameSessionArgs } from "./generated/contracts/bridge/RenameSessionArgs";
 import type { ResizeManagedTerminalArgs } from "./generated/contracts/bridge/ResizeManagedTerminalArgs";
 import type { ResolvePendingApprovalArgs } from "./generated/contracts/bridge/ResolvePendingApprovalArgs";
@@ -1016,7 +1017,14 @@ export function removeSessionWorktree(sessionId: number, expectedPath: string, c
   // expectedPath：用户在确认框里看到的目录；后端此刻解析出的对不上就拒绝，不拿这次确认去删别处。
   return invoke("remove_session_worktree", { sessionId, expectedPath, confirmedPids } satisfies RemoveSessionWorktreeArgs);
 }
-/** 已归档会话所在的 worktree（去重）及各自判定，批量清理用。 */
+/**
+ * 按目录删 worktree：清单里没有会话的那些（agent 在终端里自己建的）用它。后端只认清理清单里出现过的目录，
+ * 判定和 removeSessionWorktree 同一套；占用进程的处理也一样。
+ */
+export function removeWorktreePath(path: string, confirmedPids: number[]): Promise<WorktreeRemovalDto> {
+  return invoke("remove_worktree_path", { path, confirmedPids } satisfies RemoveWorktreePathArgs);
+}
+/** Meowo 知道的全部 worktree（任何会话目录所在仓库的，不论里面有没有会话）及各自判定，批量清理用。 */
 export function listCleanableWorktrees(): Promise<CleanableWorktreeDto[]> {
   return invoke("list_cleanable_worktrees");
 }
@@ -1498,6 +1506,8 @@ export type Settings = {
   /** 外部终端的会话也提醒（缺省 false：外部会话不弹通知、不上灵动岛）。可选：旧后端不带。 */
   notify_external_sessions?: boolean;
   show_external_sessions?: boolean;
+  /** 后台自动清理已合并、闲置一小时以上的 worktree（缺省 false）。可选：旧后端不带。 */
+  worktree_auto_clean?: boolean;
   /** 自动检查并在后台下载软件更新。 */
   auto_update_enabled: boolean;
   /** 更新通道。null / 缺省 = 没设过，按当前装的版本推断（见 updateChannel.ts）。可选：旧后端不带。 */

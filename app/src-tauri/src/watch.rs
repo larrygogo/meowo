@@ -1067,6 +1067,37 @@ pub(crate) fn show_session_notification(
     });
 }
 
+/// 不属于任何会话的系统通知（如后台自动清理了 worktree）：只有标题和正文，点了不跳转。
+/// Windows 构建与显示放主线程（同 [`show_session_notification`]）；macOS 借用会话通知的投递，
+/// 会话 id 给 0，点击时落空、回退打开对话窗。
+pub(crate) fn show_app_notification(app: &tauri::AppHandle, title: String, body: String, sound: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use tauri_winrt_notification::Toast;
+        let app_id = if tauri::is_dev() {
+            Toast::POWERSHELL_APP_ID.to_string()
+        } else {
+            app.config().identifier.clone()
+        };
+        let _ = app.run_on_main_thread(move || {
+            let mut toast = Toast::new(&app_id).title(&title).text1(&body);
+            if !sound {
+                toast = toast.sound(None);
+            }
+            let _ = toast.show();
+        });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        crate::macos::notify::post(crate::macos::notify::NotifyJob { title, body, session_id: 0, pid: 0, sound });
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (app, title, body, sound);
+    }
+}
+
 /// agent 主动提醒（MCP 工具 notify_user，chat_files.rs）：灵动岛 + Bark + 系统通知，三路各自由调用方决定发不发
 /// （与上面 liveness 循环同一套：灵动岛与 Bark 只看「正在看」，系统通知另外过按种类的开关）。
 /// 「需要你决定」用决策版 toast（长驻 + 打开会话按钮）与 Bark 加急，同待审批。返回 Bark 这一路的去向。

@@ -398,6 +398,12 @@ bridged_args!(RemoveSessionWorktreeArgs {
     confirmed_pids: Vec<u32>
 });
 
+bridged_args!(RemoveWorktreePathArgs {
+    path: String,
+    #[cfg_attr(test, ts(type = "readonly number[]"))]
+    confirmed_pids: Vec<u32>
+});
+
 bridged_args!(MoveSessionRankArgs {
     #[cfg_attr(test, ts(type = "number"))]
     session_id: i64,

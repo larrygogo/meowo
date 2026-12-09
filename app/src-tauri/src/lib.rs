@@ -1884,6 +1884,7 @@ pub fn run() {
             worktree::worktree_status,
             worktree::remove_session_worktree,
             worktree::list_cleanable_worktrees,
+            worktree::auto::remove_worktree_path,
             forge::git_push,
             forge::git_push_start,
             forge::git_pull_start,
@@ -2202,6 +2203,8 @@ pub fn run() {
             // %TEMP%\meowo-paste / meowo-handoff 没有任何 OS 侧回收（Windows 不清 %TEMP%），
             // 启动时后台按 mtime 清过期附件与交接文件（TTL 与回读方的取舍见 chat::PASTE_TTL）。
             chat::spawn_paste_cleanup();
+            // 已合并、闲置的 worktree：设置里打开后，后台每 30 分钟清一轮（见 worktree/auto.rs）。
+            worktree::spawn_auto_clean(app.handle().clone());
             // 对话图片的持久目录：asset 协议放行 + 后台按总量上限回收（见 chat_images::init）。
             chat_images::init(app.handle());
             // 首次启动（新装 / 老用户升级后第一次）自动弹使用引导。延迟一拍让贴纸先画出来，

@@ -10,6 +10,7 @@ export const SETTINGS_DEFAULTS: Settings = {
   notifications_enabled: true,
   attention_flash_enabled: true,
   notify_external_sessions: false,
+  worktree_auto_clean: false,
   show_external_sessions: false,
   auto_update_enabled: true,
   theme: "dark",

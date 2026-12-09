@@ -153,6 +153,9 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "worktree_status",
     "remove_session_worktree",
     "list_cleanable_worktrees",
+    // 没有会话的 worktree（agent 在 Bash 里自己建的）按目录删：后端只认清理清单里出现过的目录，
+    // 判定和上面同一套，借它删不了任意路径（2026-12-09 自动清理）。
+    "remove_worktree_path",
     // 侧栏手动排序（手机长按拖动）：只改顺序，不碰会话内容与其它设置。
     "move_session_rank",
     "set_workspace_order",
@@ -1537,6 +1540,13 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
             )
         }
         "list_cleanable_worktrees" => reply(crate::worktree::list_cleanable_worktrees(state).await),
+        "remove_worktree_path" => {
+            let a = args!(RemoveWorktreePathArgs);
+            reply(
+                crate::worktree::remove_worktree_path(app.clone(), state, a.path, a.confirmed_pids)
+                    .await,
+            )
+        }
         "set_archived" => {
             let a = args!(SetArchivedArgs);
             reply(
@@ -3567,6 +3577,11 @@ Connection: close
                 br#"{"sessionId":7,"expectedPath":"C:/w/wt","confirmedPids":[]}"#,
             )
             .map(|_| ()),
+            // api.ts removeWorktreePath
+            "remove_worktree_path" => {
+                parse::<RemoveWorktreePathArgs>(br#"{"path":"C:/w/wt","confirmedPids":[]}"#)
+                    .map(|_| ())
+            }
             // api.ts:390
             "stop_managed_terminal" => {
                 parse::<StopManagedTerminalArgs>(br#"{"sessionId":7}"#).map(|_| ())

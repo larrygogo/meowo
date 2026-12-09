@@ -178,6 +178,10 @@ pub(crate) struct Settings {
     /// 当前打开的那条除外（2026-12-05 用户要求「勾了才显示」）。老 settings.json 缺席 → 关。
     #[serde(default)]
     pub(crate) show_external_sessions: bool,
+    /// 后台自动清理已合并、闲置一小时以上的 worktree（worktree/auto.rs）。缺省关：Meowo 不替所有用户
+    /// 默认删目录；老 settings.json 缺席 → 关。
+    #[serde(default)]
+    pub(crate) worktree_auto_clean: bool,
     /// 自动检查并下载软件更新。缺省开启，兼容老 settings.json。
     #[serde(default = "default_true")]
     pub(crate) auto_update_enabled: bool,
@@ -395,6 +399,7 @@ impl Default for Settings {
             notifications_enabled: true,
             attention_flash_enabled: true,
             notify_external_sessions: false,
+            worktree_auto_clean: false,
             show_external_sessions: false,
             auto_update_enabled: true,
             update_channel: None,
