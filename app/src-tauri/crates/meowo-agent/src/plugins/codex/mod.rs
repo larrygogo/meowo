@@ -137,7 +137,7 @@ static AUTH: AuthScheme = AuthScheme {
     refresh: None,
     default_base_url: "",
     // `codex login`（另有 `codex login status`，但 kimi 无 status 子命令，登录态检测统一走读凭据）。
-    login: Some(&["login"]),
+    login: Some(crate::auth::LoginEntry::Subcommand(&["login"])),
     logout_args: &["logout"],
 };
 
@@ -506,9 +506,9 @@ impl AgentPlugin for Codex {
     }
 
     /// `@绝对路径 正文` 提交后模型自行读取该文件（实测 0.162.1：Read secret.txt → 答对）。
-    /// 与 kimi 同为文本级惯例。版本探测不到时兜底 false。
+    /// 与 kimi 同为文本级惯例。版本探测不到时兜底 false（见 [`super::mention_when_version_known`]）。
     fn attachment_mention(&self, version: Option<&str>) -> bool {
-        version.is_some()
+        super::mention_when_version_known(version)
     }
     /// Ctrl-V 读系统剪贴板原生附加图片，composer 落出 `[Image #N]`；提交后模型答对了测试图
     /// 的颜色（probe_tui_script 实测 0.162.1）。粘贴键用默认的 Ctrl-V。

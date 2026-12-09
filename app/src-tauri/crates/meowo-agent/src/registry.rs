@@ -1262,14 +1262,20 @@ mod tests {
         assert!(by_id(DEFAULT_ID.as_str()).is_some());
     }
 
+    /// 覆盖面按深度档全表算（不是挑几家断言），新加一家不声明也会在这里被问到。
     #[test]
     fn relay_is_an_explicit_plugin_capability_and_kimi_legacy_is_rejected() {
-        for id in ["claude", "codex", "kimi"] {
-            assert!(
-                by_id(id).and_then(|plugin| plugin.relay()).is_some(),
-                "{id} 必须显式声明 relay"
-            );
-        }
+        let with: Vec<&str> = deep()
+            .iter()
+            .filter(|p| p.relay().is_some())
+            .map(|p| p.id().as_str())
+            .collect();
+        // antigravity 没有可注入 base_url 的入口，不声明中转。
+        assert_eq!(
+            with,
+            ["claude", "kimi", "codex", "opencode"],
+            "中转覆盖面变了——新加的那家取证记录写进插件注释了吗？"
+        );
         let kimi = by_id("kimi").unwrap().relay().unwrap();
         assert!(kimi.supports_variant("modern"));
         assert!(!kimi.supports_variant("legacy"));
@@ -1616,6 +1622,24 @@ mod tests {
         assert!(!spec("claude").socks);
         assert!(!spec("codex").socks);
         assert!(spec("kimi").socks);
+
+        // 全表钉死：深度档每一家都得在这张表里有一行（新加一家没补行就失败），
+        // antigravity（Go 标准库从 HTTPS_PROXY 读 socks5）与 opencode（socks 未接到主请求）也在内。
+        let matrix = [
+            ("claude", true, false),
+            ("kimi", false, true),
+            ("codex", false, false),
+            ("antigravity", false, true),
+            ("opencode", false, false),
+        ];
+        assert_eq!(
+            deep().iter().map(|p| p.id().as_str()).collect::<Vec<_>>(),
+            matrix.iter().map(|(id, ..)| *id).collect::<Vec<_>>(),
+            "代理能力表要覆盖深度档全部 agent"
+        );
+        for (id, config_env, socks) in matrix {
+            assert_eq!((spec(id).config_env, spec(id).socks), (config_env, socks), "{id}");
+        }
 
         // 不支持 socks 的两家：给它们一个 socks 串必须当场拒绝，且一个键都不写。
         for id in ["claude", "codex"] {
@@ -2179,6 +2203,10 @@ mod tests {
     /// 读它们自己起的标题，属于「生成的」，用户在 Meowo 改过名就不覆盖（2026-11 用户定）。
     #[test]
     fn telemetry_slot_reflects_declared_capabilities() {
+        // 深度档五家都声明了遥测：缺一家＝对话页、标题、上下文占用整块降级。
+        for p in deep() {
+            assert!(p.telemetry().is_some(), "{} 应声明遥测", p.id());
+        }
         let claude = by_id("claude").unwrap().telemetry().expect("claude 有遥测");
         assert!(claude.transcript().is_some());
         assert!(claude.resolves_transcript_title());

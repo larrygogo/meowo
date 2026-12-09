@@ -73,7 +73,7 @@ pub use account::{
     Account, AccountCap, ApiKeyLoginCap, ProviderUsage, UsageKind, UsageLane, USAGE_EXPIRED, USAGE_NETWORK,
     USAGE_RATE_LIMITED, USAGE_SERVER, USAGE_UNSUPPORTED,
 };
-pub use auth::{AuthScheme, CredentialSource, OAuthRefresh};
+pub use auth::{AuthScheme, CredentialSource, LoginEntry, OAuthRefresh};
 pub use caps::{
     BackgroundControl, BackgroundEndpoint, ContextUsage, HookContext, RuntimeCap, SessionRuntime,
     StopOutputs, TelemetryCap,
@@ -115,7 +115,7 @@ pub use transcript::{
     TranscriptInfo, TranscriptParser, TranscriptSpec, TurnError,
 };
 pub use trust::{trust_key, TrustPreset, WorkspaceTrustSpec};
-pub use variant::{DataDirSpec, Installation, Variant};
+pub use variant::{DataDirSpec, Installation, LogoutPlan, Variant};
 pub use wiring::{backup_once, wire_hooks, WiringCap, WiringContext};
 
 use std::path::{Path, PathBuf};

@@ -164,7 +164,7 @@ impl AgentDescriptor {
             supports_login: plugin.resolve().is_some_and(|inst| inst.login_argv().is_some()),
             supports_logout: plugin
                 .resolve()
-                .is_some_and(|inst| inst.logout_argv().is_some() || inst.credentials_path().is_some()),
+                .is_some_and(|inst| inst.logout_plan().is_some()),
             supports_profiles: plugin.profile().is_some(),
             supports_context: plugin.provides_context(),
             supports_chat_export: plugin

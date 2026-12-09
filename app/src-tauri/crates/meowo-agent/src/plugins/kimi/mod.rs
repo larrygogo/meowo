@@ -162,7 +162,7 @@ const AUTH_MODERN: AuthScheme = AuthScheme {
     default_base_url: "https://api.kimi.com/coding/v1",
     // `kimi login`。config.toml 正是由它生成——故 MissingConfig::Fail(NeedLogin) 的提示可直接
     // 引导用户点登录（两者指向同一个动作）。
-    login: Some(&["login"]),
+    login: Some(crate::auth::LoginEntry::Subcommand(&["login"])),
     // 当前 kimi-code CLI 没有 logout 子命令；宿主只删除下方声明的凭据文件。
     logout_args: &[],
 };
@@ -866,9 +866,9 @@ impl AgentPlugin for Kimi {
     /// `@` 是 kimi 自己的一等文件引用语法(官方文档;TUI 输 `@` 有补全)。它是**文本级**
     /// 惯例——wire.jsonl 实测 turn.prompt 原样保留 @路径文本、由模型自行读取,TUI 补全
     /// 同样只是插入路径文本。故注入 `@路径` 与用户手敲等价,即 kimi 的原生形态。
-    /// 版本探测不到时兜底 false。
+    /// 版本探测不到时兜底 false（见 [`super::mention_when_version_known`]）。
     fn attachment_mention(&self, version: Option<&str>) -> bool {
-        version.is_some()
+        super::mention_when_version_known(version)
     }
     /// kimi TUI 的原生图片附加：触发键读系统剪贴板并把图片缓存为 blob 原生附加（composer
     /// 显示 `[image #N (W×H)]` 占位；旧版是 `[image:…]`，marker 正则两种形态都覆盖；
