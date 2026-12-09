@@ -524,12 +524,30 @@ impl AgentPlugin for Claude {
         Some(vec!["--settings".into(), settings])
     }
 
-    /// 启动参数里最后一个 `--settings`（JSON 字面量或绝对路径的文件）里的 `autoMemoryDirectory` 优先，
-    /// 其次是用户级 settings.json。claude 把 `--settings` 叠在用户配置上面，没写这个键时仍用用户级的。
-    fn user_memory_dir(&self, env: &[(String, String)], argv: &[String]) -> Option<std::path::PathBuf> {
-        flag_settings(argv)
-            .and_then(|v| memory_dir_in(&v))
-            .or_else(|| settings_memory_dir(&config_dir(env)?))
+    /// 按 claude 的设置优先级找 `autoMemoryDirectory`：启动参数里最后一个 `--settings`（JSON 字面量或绝对路径
+    /// 的文件）→ 项目里的 `.claude/settings.local.json` → `.claude/settings.json` → 用户级 settings.json。
+    /// 项目级的也算数：claude 2.1.340 的信任提示写着「This folder changes where automatic memory is written
+    /// (autoMemoryDirectory)」，信任过的目录里它会生效（redteam-1 问题 2）。
+    fn user_memory_dir(&self, env: &[(String, String)], cwd: Option<&std::path::Path>, argv: &[String]) -> Option<std::path::PathBuf> {
+        settings_layers(env, cwd, argv).iter().find_map(memory_dir_in)
+    }
+
+    /// 自动记忆关了：环境变量 `CLAUDE_CODE_DISABLE_AUTO_MEMORY` 为真，或按同一套优先级最先写了
+    /// `autoMemoryEnabled` 的那层设成 false。
+    fn auto_memory_disabled(&self, env: &[(String, String)], cwd: Option<&std::path::Path>, argv: &[String]) -> bool {
+        let var = env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "CLAUDE_CODE_DISABLE_AUTO_MEMORY")
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var("CLAUDE_CODE_DISABLE_AUTO_MEMORY").ok());
+        if var.is_some_and(|v| truthy(&v)) {
+            return true;
+        }
+        settings_layers(env, cwd, argv)
+            .iter()
+            .find_map(|v| v.get("autoMemoryEnabled").and_then(|e| e.as_bool()))
+            == Some(false)
     }
 
     fn pretrust_meowo_workspace(&self, inst: Option<&crate::variant::Installation>, dirs: &[String]) {
@@ -1544,8 +1562,23 @@ fn user_settings(config_dir: &std::path::Path) -> Option<serde_json::Value> {
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
 }
 
-fn settings_memory_dir(config_dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    memory_dir_in(&user_settings(config_dir)?)
+/// claude 叠设置的几层，优先的在前：启动参数 `--settings`、项目 local、项目共享、用户级。读不出的层跳过。
+fn settings_layers(env: &[(String, String)], cwd: Option<&std::path::Path>, argv: &[String]) -> Vec<serde_json::Value> {
+    let read = |p: std::path::PathBuf| {
+        std::fs::read_to_string(p).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    };
+    let mut layers = Vec::new();
+    layers.extend(flag_settings(argv));
+    if let Some(cwd) = cwd {
+        layers.extend(read(cwd.join(".claude").join("settings.local.json")));
+        layers.extend(read(cwd.join(".claude").join("settings.json")));
+    }
+    layers.extend(config_dir(env).and_then(|d| user_settings(&d)));
+    layers
+}
+
+fn truthy(v: &str) -> bool {
+    matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
 }
 
 /// 配置里的 `autoMemoryDirectory`。`~/` 开头按用户主目录展开；相对路径算不准基准目录，按没设过算。
@@ -1646,32 +1679,64 @@ mod memory_tests {
         let config = tmp("userdir");
         let env = env_for(&config);
         let s = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(Claude.user_memory_dir(&env, &[]), None);
+        assert_eq!(Claude.user_memory_dir(&env, None, &[]), None);
 
         let flag_dir = config.join("flagmem");
         let json = serde_json::json!({ "autoMemoryDirectory": flag_dir }).to_string();
-        assert_eq!(Claude.user_memory_dir(&env, &s(&["--settings", &json])), Some(flag_dir.clone()));
-        assert_eq!(Claude.user_memory_dir(&env, &s(&[&format!("--settings={json}")])), Some(flag_dir.clone()));
+        assert_eq!(Claude.user_memory_dir(&env, None, &s(&["--settings", &json])), Some(flag_dir.clone()));
+        assert_eq!(Claude.user_memory_dir(&env, None, &s(&[&format!("--settings={json}")])), Some(flag_dir.clone()));
 
         // 文件形式；最后一个 --settings 算数。
         let file = config.join("my.json");
         let file_dir = config.join("filemem");
         std::fs::write(&file, serde_json::json!({ "autoMemoryDirectory": file_dir }).to_string()).unwrap();
         let file_s = file.to_string_lossy().into_owned();
-        assert_eq!(Claude.user_memory_dir(&env, &s(&["--settings", &json, "--settings", &file_s])), Some(file_dir));
+        assert_eq!(Claude.user_memory_dir(&env, None, &s(&["--settings", &json, "--settings", &file_s])), Some(file_dir));
 
         // --settings 里没写这个键：落回用户级 settings.json。
         let user_dir = config.join("usermem");
         std::fs::write(config.join("settings.json"), serde_json::json!({ "autoMemoryDirectory": user_dir }).to_string()).unwrap();
-        assert_eq!(Claude.user_memory_dir(&env, &s(&["--settings", r#"{"env":{}}"#])), Some(user_dir.clone()));
+        assert_eq!(Claude.user_memory_dir(&env, None, &s(&["--settings", r#"{"env":{}}"#])), Some(user_dir.clone()));
         // 相对路径的 --settings 文件读不准：同样落回用户级。
-        assert_eq!(Claude.user_memory_dir(&env, &s(&["--settings", "my.json"])), Some(user_dir));
+        assert_eq!(Claude.user_memory_dir(&env, None, &s(&["--settings", "my.json"])), Some(user_dir));
 
         // ~ 展开；相对路径按没设过。
         std::fs::write(config.join("settings.json"), r#"{"autoMemoryDirectory":"~/mem-x"}"#).unwrap();
-        assert_eq!(Claude.user_memory_dir(&env, &[]), Some(crate::home_dir().unwrap().join("mem-x")));
+        assert_eq!(Claude.user_memory_dir(&env, None, &[]), Some(crate::home_dir().unwrap().join("mem-x")));
         std::fs::write(config.join("settings.json"), r#"{"autoMemoryDirectory":"rel/mem"}"#).unwrap();
-        assert_eq!(Claude.user_memory_dir(&env, &[]), None);
+        assert_eq!(Claude.user_memory_dir(&env, None, &[]), None);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn project_settings_sit_between_flag_and_user_settings() {
+        let config = tmp("projlayer");
+        let env = env_for(&config);
+        let project = config.join("proj");
+        std::fs::create_dir_all(project.join(".claude")).unwrap();
+        let user_dir = config.join("usermem");
+        let shared_dir = config.join("sharedmem");
+        let local_dir = config.join("localmem");
+        std::fs::write(config.join("settings.json"), serde_json::json!({ "autoMemoryDirectory": user_dir }).to_string()).unwrap();
+        let cwd = Some(project.as_path());
+        assert_eq!(Claude.user_memory_dir(&env, cwd, &[]), Some(user_dir.clone()), "项目没设：用户级");
+        std::fs::write(project.join(".claude").join("settings.json"), serde_json::json!({ "autoMemoryDirectory": shared_dir }).to_string()).unwrap();
+        assert_eq!(Claude.user_memory_dir(&env, cwd, &[]), Some(shared_dir.clone()), "项目共享盖过用户级");
+        std::fs::write(project.join(".claude").join("settings.local.json"), serde_json::json!({ "autoMemoryDirectory": local_dir }).to_string()).unwrap();
+        assert_eq!(Claude.user_memory_dir(&env, cwd, &[]), Some(local_dir.clone()), "项目 local 盖过共享");
+        let flag_dir = config.join("flagmem");
+        let json = serde_json::json!({ "autoMemoryDirectory": flag_dir }).to_string();
+        assert_eq!(Claude.user_memory_dir(&env, cwd, &["--settings".into(), json]), Some(flag_dir), "--settings 最优先");
+
+        // 关闭开关：最先写了 autoMemoryEnabled 的那层说了算。
+        assert!(!Claude.auto_memory_disabled(&env, cwd, &[]));
+        std::fs::write(config.join("settings.json"), r#"{"autoMemoryEnabled":false}"#).unwrap();
+        assert!(Claude.auto_memory_disabled(&env, cwd, &[]));
+        std::fs::write(project.join(".claude").join("settings.local.json"), r#"{"autoMemoryEnabled":true}"#).unwrap();
+        assert!(!Claude.auto_memory_disabled(&env, cwd, &[]), "项目 local 重新打开");
+        let mut off = env.clone();
+        off.push(("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into()));
+        assert!(Claude.auto_memory_disabled(&off, cwd, &[]), "环境变量");
         let _ = std::fs::remove_dir_all(&config);
     }
 

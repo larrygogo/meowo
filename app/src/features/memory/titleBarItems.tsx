@@ -48,7 +48,11 @@ export function useMemoryTitleItems({ sessionId }: { sessionId: number }): Toolb
   useEffect(() => setOpen(false), [sessionId]);
   // 条数只算还在的文件：索引写了、文件却没了的那条会话读不到，不算「在用」。
   const count = list?.exists ? list.entries.filter((e) => !e.missing).length : 0;
-  const show = enabled && count > 0;
+  // 目录还没建、条数为 0、自动记忆关了，都照样出入口（淡一档），点开说清楚是哪种：用户要能分清
+  // 「还没有记忆」和「这家 Agent 不支持记忆」（后者后端返回 null，才不出）。
+  const show = enabled && !!list;
+  const quiet = count === 0 || !!list?.disabled;
+  const tip = list?.disabled ? t.chat.memoryOffTip : count === 0 ? t.chat.memoryEmptyTip : t.chat.memoryChipTip(count);
   const toggle = () => { if (!open) refresh(); setOpen(!open); };
   return [{
     id: "memory",
@@ -61,11 +65,11 @@ export function useMemoryTitleItems({ sessionId }: { sessionId: number }): Toolb
         <button
           ref={chipRef}
           type="button"
-          className={"tb-git mem-chip" + (open ? " is-active" : "")}
-          aria-label={t.chat.memoryChipTip(count)}
+          className={"tb-git mem-chip" + (open ? " is-active" : "") + (quiet ? " is-quiet" : "")}
+          aria-label={tip}
           aria-pressed={open}
           aria-haspopup="dialog"
-          data-tip={open ? undefined : t.chat.memoryChipTip(count)}
+          data-tip={open ? undefined : tip}
           onClick={toggle}
         >
           <Icon glyph={icMemory} size={14} />
@@ -75,7 +79,7 @@ export function useMemoryTitleItems({ sessionId }: { sessionId: number }): Toolb
       </>
     ),
     // 收进 ⋯ 后徽标仍在 DOM 里（插槽只让它不可见），弹层照常挂在它下面、锚到标题栏右上。
-    menu: () => [{ key: "memory", label: t.chat.memoryChipTip(count), icon: <Icon glyph={icMemory} size={14} />, onClick: toggle, checked: open }],
+    menu: () => [{ key: "memory", label: tip, icon: <Icon glyph={icMemory} size={14} />, onClick: toggle, checked: open }],
   }];
 }
 

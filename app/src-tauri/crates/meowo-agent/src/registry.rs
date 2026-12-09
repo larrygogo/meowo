@@ -774,10 +774,15 @@ pub trait AgentPlugin: Sync {
         None
     }
 
-    /// 用户自己指定的记忆目录：这家 CLI 的用户配置，或启动参数 `argv` 里带的配置。None = 没指定或认不出，
+    /// 用户自己指定的记忆目录：这家 CLI 的用户配置、`cwd` 下的项目配置，或启动参数 `argv` 里带的配置。None = 没指定或认不出，
     /// 按 [`memory_dir`](Self::memory_dir) 的默认目录算。记忆视图要显示会话真正在用的那份，不能只看默认规则。
-    fn user_memory_dir(&self, _env: &[(String, String)], _argv: &[String]) -> Option<std::path::PathBuf> {
+    fn user_memory_dir(&self, _env: &[(String, String)], _cwd: Option<&Path>, _argv: &[String]) -> Option<std::path::PathBuf> {
         None
+    }
+
+    /// 这次会话关掉了自动记忆（设置或环境变量）。记忆视图据此不说「正在使用」。`cwd` 用于项目级配置。
+    fn auto_memory_disabled(&self, _env: &[(String, String)], _cwd: Option<&Path>, _argv: &[String]) -> bool {
+        false
     }
 
     /// 新建页默认值：读 CLI 自己的配置（打开新建页时现读，不缓存）。`cwd` 用于项目级配置。

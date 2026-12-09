@@ -47,7 +47,7 @@ pub(crate) fn launch_args(provider: &str, env: &[(String, String)], cwd: Option<
 pub(crate) fn effective_dir(provider: &str, env: &[(String, String)], cwd: Option<&str>, argv: &[String]) -> Option<PathBuf> {
     let plugin = meowo_agent::by_id(provider)?;
     let cwd = trimmed(cwd)?;
-    if let Some(dir) = plugin.user_memory_dir(env, argv) {
+    if let Some(dir) = plugin.user_memory_dir(env, Some(Path::new(cwd)), argv) {
         return Some(dir);
     }
     if let Some((target, _)) = redirect(plugin, env, cwd, argv) {
@@ -64,6 +64,11 @@ fn redirect(
     cwd: &str,
     argv: &[String],
 ) -> Option<(PathBuf, Vec<String>)> {
+    // 用户自己指定了目录（启动参数、项目或用户设置）就不改指：追加的 --settings 优先级最高，会盖掉项目级的
+    // 选择，记忆视图看到的（effective_dir 先认用户指定）就和会话实际用的不一致了。
+    if plugin.user_memory_dir(env, Some(Path::new(cwd)), argv).is_some() {
+        return None;
+    }
     let dirs = crate::workspace::grant_dirs(Some(cwd));
     let [dir] = dirs.as_slice() else {
         return None;
@@ -80,7 +85,8 @@ fn trimmed(cwd: Option<&str>) -> Option<&str> {
 }
 
 /// 一个会话的记忆目录：按它的 Agent、目录、账号，以及这家现在的启动参数和环境变量算。
-fn session_memory_dir(session_id: i64) -> Result<Option<PathBuf>, String> {
+/// 会话的记忆目录，以及这个会话是不是关了自动记忆。
+fn session_memory_dir(session_id: i64) -> Result<Option<(PathBuf, bool)>, String> {
     let store = crate::open_store(&crate::db_path())?;
     let provider = store
         .session_provider_opt(session_id)
@@ -93,14 +99,21 @@ fn session_memory_dir(session_id: i64) -> Result<Option<PathBuf>, String> {
     let profile = store.session_profile(session_id).map_err(|e| format!("memory/session: {e}"))?;
     let env = crate::terminal::launch_env_for_exact_profile(plugin, profile.as_deref());
     let argv = crate::agent_launch::extra_args(plugin.id());
-    Ok(effective_dir(plugin.id().as_str(), &env, cwd.as_deref(), &argv))
+    let Some(dir) = effective_dir(plugin.id().as_str(), &env, cwd.as_deref(), &argv) else {
+        return Ok(None);
+    };
+    let disabled = plugin.auto_memory_disabled(&env, trimmed(cwd.as_deref()).map(Path::new), &argv);
+    Ok(Some((dir, disabled)))
 }
 
 /// 记忆视图：会话正在用的记忆列表。这家 Agent 没有自动记忆 → None（前端不显示入口）。
 #[tauri::command]
 pub(crate) async fn session_memory(session_id: i64) -> Result<Option<meowo_agent::memory_view::MemoryListDto>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        Ok(session_memory_dir(session_id)?.map(|dir| meowo_agent::memory_view::list(&dir)))
+        Ok(session_memory_dir(session_id)?.map(|(dir, disabled)| meowo_agent::memory_view::MemoryListDto {
+            disabled,
+            ..meowo_agent::memory_view::list(&dir)
+        }))
     })
     .await
     .map_err(|e| format!("memory/join: {e}"))?
@@ -113,7 +126,7 @@ pub(crate) async fn session_memory_entry(
     file: String,
 ) -> Result<meowo_agent::memory_view::MemoryBodyDto, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let dir = session_memory_dir(session_id)?.ok_or_else(|| "memory/unsupported".to_string())?;
+        let (dir, _) = session_memory_dir(session_id)?.ok_or_else(|| "memory/unsupported".to_string())?;
         meowo_agent::memory_view::read(&dir, &file)
     })
     .await
@@ -229,6 +242,15 @@ mod tests {
         let user_settings = vec!["--settings".to_string(), r"C:\x\my.json".to_string()];
         assert!(launch_args("claude", &env, Some(&hub_s), &user_settings).is_empty());
         assert!(!target.join("later.md").exists());
+
+        // 项目里（会话 cwd 的 .claude/settings*.json）设了记忆目录：同样不加，视图显示项目指定的那份。
+        let proj_dir = base.join("proj-mem");
+        std::fs::create_dir_all(hub.join(".claude")).unwrap();
+        let proj_file = hub.join(".claude").join("settings.local.json");
+        std::fs::write(&proj_file, serde_json::json!({ "autoMemoryDirectory": proj_dir }).to_string()).unwrap();
+        assert!(launch_args("claude", &env, Some(&hub_s), &[]).is_empty());
+        assert_eq!(eff(&hub, &[]), Some(proj_dir), "项目设置里指定的目录");
+        std::fs::remove_file(&proj_file).unwrap();
 
         // 用户自己设过记忆目录：不加，也不合并。
         let user_dir = base.join("user-mem");

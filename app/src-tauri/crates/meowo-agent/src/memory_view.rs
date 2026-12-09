@@ -67,6 +67,9 @@ pub struct MemoryListDto {
     pub entries: Vec<MemoryEntryDto>,
     /// 超过上限被截断。
     pub truncated: bool,
+    /// 这个会话关掉了自动记忆（设置 `autoMemoryEnabled: false` 或环境变量）。目录里的内容照样列出，
+    /// 前端据此不说「正在使用」。由宿主按会话的设置填，这里读目录时一律 false。
+    pub disabled: bool,
 }
 
 /// 一条记忆的正文。
@@ -88,6 +91,7 @@ pub fn list(dir: &Path) -> MemoryListDto {
         exists: dir.is_dir(),
         entries: Vec::new(),
         truncated: false,
+        disabled: false,
     };
     if !out.exists {
         return out;
@@ -98,7 +102,7 @@ pub fn list(dir: &Path) -> MemoryListDto {
         let Some((title, file, desc)) = parse_index_line(line) else {
             continue;
         };
-        if !is_plain_md_name(&file) || !seen.insert(file.to_ascii_lowercase()) {
+        if !is_rel_md_path(&file) || !seen.insert(file.to_ascii_lowercase()) {
             continue;
         }
         if out.entries.len() >= MAX_ENTRIES {
@@ -128,15 +132,24 @@ pub fn list(dir: &Path) -> MemoryListDto {
     out
 }
 
-/// 读一条记忆的正文。`file` 必须是记忆目录里的一个 `.md` 文件名，不能带路径：前端传来的名字不可信，
-/// 不能借它读到目录外的文件。
+/// 读一条记忆的正文。`file` 必须是记忆目录里的 `.md`（可以在子目录里，索引可能这样指）：前端传来的名字
+/// 不可信，不带 `..`、不是绝对路径，解析链接后也必须还在目录里，不能借它读到目录外的文件。
 pub fn read(dir: &Path, file: &str) -> Result<MemoryBodyDto, String> {
-    if !is_plain_md_name(file) {
+    if !is_rel_md_path(file) {
         return Err("memory/bad_name".into());
     }
     let path = dir.join(file);
     if !path.is_file() {
         return Err("memory/not_found".into());
+    }
+    if file.contains('/') {
+        let inside = match (std::fs::canonicalize(dir), std::fs::canonicalize(&path)) {
+            (Ok(root), Ok(real)) => real.starts_with(root),
+            _ => false,
+        };
+        if !inside {
+            return Err("memory/bad_name".into());
+        }
     }
     let (text, truncated) = read_capped(&path, MAX_BYTES);
     Ok(MemoryBodyDto {
@@ -170,28 +183,86 @@ fn entry(dir: &Path, file: String, title: Option<String>, desc: Option<String>, 
     }
 }
 
-/// 索引行 `- [标题](文件.md) — 一句话`。分隔符也认 `-`、`:`、`：`，没有一句话也行。
+/// 索引行 `- [标题](文件.md) — 一句话`。索引是 Agent 或人手写的，写法不统一：列表符可以是 `-`、`*`、`+`、
+/// `1.`，也可以没有；链接可以包在 `**` 里、带 `#锚点`、写成 `<文件.md>`、做了 URL 编码、指到子目录。
+/// 只要这一行的第一个链接指向 `.md` 就算一条。分隔符认 `—`、`–`、`-`、`:`、`：`，没有一句话也行。
 fn parse_index_line(line: &str) -> Option<(String, String, Option<String>)> {
-    let rest = line.trim_start().strip_prefix(['-', '*'])?.trim_start();
-    let rest = rest.strip_prefix('[')?;
+    let open = line.find('[')?;
+    let rest = &line[open + 1..];
     let close = rest.find("](")?;
     let title = rest[..close].trim().to_string();
     let after = &rest[close + 2..];
-    let end = after.find(')')?;
-    let file = after[..end].trim().trim_start_matches("./").to_string();
+    // 链接目标里可以有成对的括号（`paren(1).md`），按深度找收尾的那个 `)`。
+    let mut depth = 0usize;
+    let mut end = None;
+    for (i, c) in after.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => {
+                end = Some(i);
+                break;
+            }
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    let end = end?;
+    let mut target = after[..end].trim();
+    if let Some(inner) = target.strip_prefix('<').and_then(|t| t.strip_suffix('>')) {
+        target = inner.trim();
+    }
+    let target = target.split('#').next().unwrap_or("").trim();
+    let file = percent_decode(target).replace('\\', "/");
+    let file = file.trim_start_matches("./").to_string();
+    if !file.to_ascii_lowercase().ends_with(".md") {
+        return None;
+    }
     let tail = after[end + 1..]
-        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '—' | '–' | '-' | ':' | '：'))
+        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '_' | '—' | '–' | '-' | ':' | '：'))
         .trim();
     let desc = (!tail.is_empty()).then(|| tail.to_string());
     Some((title, file, desc))
 }
 
-/// 只认目录里直接放着的 `.md` 文件名：不带分隔符、不是 `..`、不以点开头。
+/// `%XX` 解码（UTF-8）。不是合法转义的原样保留。
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok());
+            if let Some(b) = hex {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// 目录里直接放着的 `.md` 文件名：不带分隔符、不是 `..`、不以点开头。孤立文件只扫这一层。
 fn is_plain_md_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('.')
-        && !name.contains(['/', '\\', ':'])
+        && !name.contains(['/', '\\', ':', '\0'])
         && name.to_ascii_lowercase().ends_with(".md")
+}
+
+/// 记忆目录里的相对路径（`/` 分隔）：每一段都是普通名字，最后一段是 `.md`。不允许 `..`、绝对路径、盘符、
+/// 以点开头的段。
+fn is_rel_md_path(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    let Some((last, dirs)) = parts.split_last() else {
+        return false;
+    };
+    is_plain_md_name(last)
+        && dirs
+            .iter()
+            .all(|d| !d.is_empty() && !d.starts_with('.') && !d.contains(['\\', ':', '\0']))
 }
 
 /// `metadata:` 下缩进的 `type:`，或顶层 `type:`。只看 frontmatter 里。
@@ -300,6 +371,43 @@ mod tests {
     }
 
     #[test]
+    fn index_lines_in_looser_shapes_still_count() {
+        let dir = tmp("loose");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(
+            dir.join(INDEX),
+            "- [锚点](anchor.md#sec) — a\n- [尖括号](<angle.md>)\n1. [编号](num.md)\n[裸行](bare.md)\n\
+             - **[加粗](bold.md)** — b\n- [括号](paren(1).md)\n- [编码](my%20note.md)\n- [子目录](sub/deep.md)\n\
+             - [不是记忆](https://example.com)\n",
+        )
+        .unwrap();
+        for f in ["anchor.md", "angle.md", "num.md", "bare.md", "bold.md", "paren(1).md", "my note.md", "sub/deep.md"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        let got = list(&dir);
+        let rows: Vec<(&str, bool, bool)> = got.entries.iter().map(|e| (e.file.as_str(), e.indexed, e.missing)).collect();
+        assert_eq!(
+            rows,
+            [
+                ("anchor.md", true, false),
+                ("angle.md", true, false),
+                ("num.md", true, false),
+                ("bare.md", true, false),
+                ("bold.md", true, false),
+                ("paren(1).md", true, false),
+                ("my note.md", true, false),
+                ("sub/deep.md", true, false),
+            ]
+        );
+        assert_eq!(got.entries[4].description.as_deref(), Some("b"));
+        assert_eq!(read(&dir, "sub/deep.md").unwrap().text, "x");
+        for bad in ["sub/../../x.md", "/etc/x.md", "C:/x.md", "sub\\deep.md", ".hidden/x.md"] {
+            assert_eq!(read(&dir, bad).unwrap_err(), "memory/bad_name", "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn missing_dir_is_an_empty_list() {
         let dir = std::env::temp_dir().join(format!("meowo-memview-none-{}", std::process::id()));
         let got = list(&dir);
@@ -313,10 +421,11 @@ mod tests {
         std::fs::write(dir.join("plain.md"), "--- 不是 frontmatter\n正文").unwrap();
         assert_eq!(read(&dir, "a.md").unwrap().text, "**Why:** 因为\n");
         assert_eq!(read(&dir, "plain.md").unwrap().text, "--- 不是 frontmatter\n正文");
-        for bad in ["../a.md", "..\\a.md", "sub/a.md", "C:a.md", ".hidden.md", "a.txt"] {
+        for bad in ["../a.md", "..\\a.md", "sub/../a.md", "C:a.md", ".hidden.md", "a.txt", "a.md\0"] {
             assert_eq!(read(&dir, bad).unwrap_err(), "memory/bad_name", "{bad}");
         }
         assert_eq!(read(&dir, "gone.md").unwrap_err(), "memory/not_found");
+        assert_eq!(read(&dir, "sub/a.md").unwrap_err(), "memory/not_found", "子目录路径合法，只是不存在");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

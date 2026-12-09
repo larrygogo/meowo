@@ -135,22 +135,39 @@ export default function MemoryPopover({ sessionId, list, anchor, onClose }: {
         </>
       ) : (
         <>
-          <div className="mem-pop-head">
-            <label className="mem-search">
-              <Icon glyph={icSearch} size={12} />
-              <input autoFocus value={query} placeholder={t.chat.memorySearch} aria-label={t.chat.memorySearch} onChange={(e) => setQuery(e.target.value)} />
-              {query && (
-                <button type="button" className="mem-search-clear" aria-label={t.chat.memorySearchClear} onClick={() => setQuery("")}>
-                  <Icon glyph={icClose} size={12} />
+          {list.entries.length > 0 && (
+            <div className="mem-pop-head">
+              <label className="mem-search">
+                <Icon glyph={icSearch} size={12} />
+                <input autoFocus value={query} placeholder={t.chat.memorySearch} aria-label={t.chat.memorySearch} onChange={(e) => setQuery(e.target.value)} />
+                {query && (
+                  <button type="button" className="mem-search-clear" aria-label={t.chat.memorySearchClear} onClick={() => setQuery("")}>
+                    <Icon glyph={icClose} size={12} />
+                  </button>
+                )}
+              </label>
+              {list.exists && (
+                <button type="button" className="chat-diff-action mem-icon-btn" aria-label={t.chat.memoryReveal} data-tip={t.chat.memoryReveal} onClick={() => reveal()}>
+                  <Icon glyph={icFolderOpen} size={14} />
                 </button>
               )}
-            </label>
-            <button type="button" className="chat-diff-action mem-icon-btn" aria-label={t.chat.memoryReveal} data-tip={t.chat.memoryReveal} onClick={() => reveal()}>
-              <Icon glyph={icFolderOpen} size={14} />
-            </button>
-          </div>
+            </div>
+          )}
+          {list.disabled && <p className="mem-pop-banner">{t.chat.memoryOffNote}</p>}
           <div className="mem-pop-list">
-            {shown.length === 0 && <p className="side-panel-empty">{t.chat.memoryNone}</p>}
+            {list.entries.length === 0 ? (
+              <div className="mem-pop-empty">
+                <p className="mem-pop-empty-title">{t.chat.memoryEmpty}</p>
+                <p className="mem-pop-empty-hint">{t.chat.memoryEmptyHint}</p>
+                <p className="mem-pop-path">{list.dir}</p>
+                {list.exists && (
+                  <button type="button" className="mem-text-btn" onClick={() => reveal()}>
+                    <Icon glyph={icFolderOpen} size={14} />
+                    <span>{t.chat.memoryReveal}</span>
+                  </button>
+                )}
+              </div>
+            ) : shown.length === 0 && <p className="side-panel-empty">{t.chat.memoryNone}</p>}
             {shown.map((e) => (
               <button
                 key={e.file}
@@ -167,11 +184,13 @@ export default function MemoryPopover({ sessionId, list, anchor, onClose }: {
               </button>
             ))}
           </div>
-          <div className="mem-pop-foot mem-pop-scope" data-tip={list.dir}>
-            <Icon glyph={icMemory} size={12} />
-            <span>{q ? `${shown.filter((e) => !e.missing).length} / ${total}` : t.chat.memoryCount(total)}</span>
-            {list.truncated && <span className="mem-faint">{t.chat.memoryListTruncated(LIST_CAP)}</span>}
-          </div>
+          {list.entries.length > 0 && (
+            <div className="mem-pop-foot mem-pop-scope" data-tip={list.dir}>
+              <Icon glyph={icMemory} size={12} />
+              <span>{q ? `${shown.filter((e) => !e.missing).length} / ${total}` : t.chat.memoryCount(total)}</span>
+              {list.truncated && <span className="mem-faint">{t.chat.memoryListTruncated(LIST_CAP)}</span>}
+            </div>
+          )}
         </>
       )}
     </div>,
