@@ -45,6 +45,8 @@ import { launchChoiceName, launchChoiceSub, screenShowsAny } from "./chat/modeCh
 import { peekSessionMeta } from "./chat/historyCache";
 import { ChatTitleMenu, ChatTitlePlaceholder } from "./chat/TitleMenus";
 import { WorkspaceEditorHost } from "./chat/WorkspaceEditor";
+import { NewBotHost, openBotSession } from "./chat/BotParts";
+import { useBots } from "../bots";
 import { displayKeys, type PaletteCommand } from "./chat/WindowModals";
 import { ChatWindowDialogs } from "../features/dialogs/ChatWindowDialogs";
 import { buildPaletteCommands } from "./chat/paletteCommands";
@@ -86,6 +88,7 @@ import { ChatSessionContext } from "./chat/remoteImageGate";
 import { WelcomePanel, type WelcomeInfo } from "./chat/WelcomePanel";
 import { parseCliRetry, parseCliStatus } from "./chat/cliStatus";
 const SettingsPage = lazy(() => import("./About").then((m) => ({ default: m.SettingsPage })));
+const BotPage = lazy(() => import("./chat/BotPage"));
 import { isMac } from "../platform";
 import { remoteUi, SELECT_SESSION_EVENT } from "../remoteMode";
 import { legacyTerminalChatPage } from "./legacyTerminalPage";
@@ -983,12 +986,14 @@ export function ChatWindow() {
   });
   // 窄窗抽屉里的选中:先收抽屉再切(resetTo 自带同 id 守卫)。稳定引用给 memo 的
   // ChatSidebar 用,理由见 collapseSidebar。
+  // bot 名册：bot 设置页的「打开会话」按 id 找 bot。
+  const bots = useBots();
   // 主区的新建会话页 / 会话管理页 / 应用内设置页：开合、入口事件、选会话时让位（chat/useMainPages）。
   const {
     adminOpen, adminStatus, adminWorkspaces, newSessionOpen, newSessionDrop, newSessionOpenRef,
     settingsOpen, settingsRequest, openSettingsPage, closeSettingsPage,
     openAdmin, openAdminDone, openAdminFromOverlay, openAdminFor, closeAdmin, leavePages, selectSession, selectFromOverlay, dropPaths,
-    closeNewSession, handOffToChat,
+    closeNewSession, handOffToChat, botPage, closeBotPage,
   } = useMainPages({
     resetTo,
     closeOverlay: closeOverlaySidebar,
@@ -1029,7 +1034,7 @@ export function ChatWindow() {
   // 新建会话页 / 会话管理页 / 应用内设置页盖住主区时，右侧面板跟着让位（用户实拍 2026-11-09：新建页还挂着上一个
   // 会话的「更改」）。只把可见性压成收起、不卸载：回到会话时终端、浏览器、打开的文件原样还在；
   // 走 visible=false 而不是藏 DOM，面板里的浏览器是原生 webview，只有收起态才会把它藏掉。
-  const pageCovered = adminOpen || !!newSessionOpen || settingsOpen;
+  const pageCovered = adminOpen || !!newSessionOpen || settingsOpen || !!botPage;
   // 右侧面板整块（页签状态、宽度、信息栏、快捷键、reveal、Lead、「更改」数据、面板模型）见 features/sidePanel。
   // 标题栏、命令面板、ReviewBar、停靠区、对话会话页读它的结果，<SidePanelHost> 渲染面板本身。
   const panelHost = useSidePanelHost({
@@ -1374,7 +1379,7 @@ export function ChatWindow() {
     }),
   ];
 
-  const statusBar = !remoteUi() && !adminOpen && !newSessionOpen && history && provider ? (
+  const statusBar = !remoteUi() && !adminOpen && !newSessionOpen && !botPage && history && provider ? (
     <div className="chat-statusbar-wrap" hidden={settingsOpen}>
       <ChatStatusBar
         provider={provider}
@@ -1404,6 +1409,7 @@ export function ChatWindow() {
     } : null}
   >
     <WorkspaceEditorHost />
+    <NewBotHost />
   </ChatWindowDialogs>;
 
   return (
@@ -1454,7 +1460,7 @@ export function ChatWindow() {
       dragHover={dragHover}
       newSessionOpen={newSessionOpen != null}
       mainRef={chatMainRef}
-      mainHidden={adminOpen || !!newSessionOpen}
+      mainHidden={adminOpen || !!newSessionOpen || !!botPage}
       panel={<SidePanelHost host={panelHost} width={shownPanelWidth} sessionPrUrls={sessionPrUrls} />}
       statusBar={statusBar}
       dialogs={dialogMounts}
@@ -1462,6 +1468,21 @@ export function ChatWindow() {
       {adminOpen && (
         <div className="chat-main chat-admin-main">
           <SessionAdmin key={`${adminStatus}:${adminWorkspaces.join("|")}`} initialWorkspaces={adminWorkspaces} initialStatus={adminStatus} onBack={closeAdmin} onOpen={selectSession} />
+        </div>
+      )}
+      {botPage && !adminOpen && !newSessionOpen && (
+        <div className="chat-main chat-admin-main">
+          <Suspense fallback={null}>
+            <BotPage
+              key={botPage}
+              id={botPage}
+              onBack={closeBotPage}
+              onOpenSession={() => {
+                const bot = bots.find((b) => b.id === botPage);
+                if (bot) void openBotSession(bot, [], selectSession).catch(() => {});
+              }}
+            />
+          </Suspense>
         </div>
       )}
       {newSessionOpen && !adminOpen && (

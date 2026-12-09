@@ -2120,6 +2120,21 @@ impl Store {
         Ok(out)
     }
 
+    /// 这个目录里最近活动的一条会话（bot 的长期会话：每次打开都续这一条）。斜杠写法、大小写不同也算同一目录。
+    pub fn latest_session_in_cwd(&self, cwd: &str) -> Result<Option<i64>, StoreError> {
+        let key = cwd.trim().trim_end_matches(['/', '\\']).replace('/', "\\").to_lowercase();
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM sessions \
+             WHERE lower(rtrim(replace(cwd, '/', '\\'), '\\')) = ?1 \
+             ORDER BY last_event_at DESC, id DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query([key])?;
+        Ok(match rows.next()? {
+            Some(r) => Some(r.get(0)?),
+            None => None,
+        })
+    }
+
     /// 同 recent_cwds，另带各目录最近一次 last_event_at（隐藏的工作空间据此判断「之后又用过没有」）。
     pub fn recent_cwds_with_last(&self, limit: usize) -> Result<Vec<(String, i64)>, StoreError> {
         let mut stmt = self.conn.prepare(&format!(

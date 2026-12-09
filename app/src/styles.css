@@ -9760,3 +9760,58 @@ pre.tp-code .tp-caret { color: var(--cc-err-text); }
   body.remote-ui .chat-sidebar-continue { display: inline-flex; height: 24px; padding: 0 var(--sp-8); }
   body.remote-ui .chat-sidebar-act:has(.chat-sidebar-continue) .chat-sidebar-time { display: none; }
 }
+
+/* ═══ bot（任务 20261209-meowo-bots 第一期）：侧栏「Bot」节、新建弹窗、设置页 ═══ */
+/* 头像：首字 + 色块，同一亮度同一鲜艳度，只按 id 换色相（--bot-h）。 */
+.bot-av { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-sm); background: oklch(0.40 0.07 var(--bot-h)); color: oklch(0.93 0.05 var(--bot-h)); font-weight: var(--fw-semibold); line-height: 1; user-select: none; }
+/* 浅色：深底浅字在浅色主题里太重，换成浅底深字，色相不变。 */
+:root[data-theme="light"] .bot-av { background: oklch(0.91 0.05 var(--bot-h)); color: oklch(0.40 0.09 var(--bot-h)); }
+.bot-av.is-sm { width: 20px; height: 20px; font-size: 11px; }
+.bot-av.is-md { width: 28px; height: 28px; font-size: var(--text-xs); border-radius: var(--radius-md); }
+.bot-av .chat-sidebar-dot { position: absolute; right: -3px; bottom: -3px; box-shadow: 0 0 0 2px var(--cc-window-bg); }
+.bot-sidebar-group { gap: 1px; margin-bottom: var(--sp-4); }
+.bot-sidebar-item { align-items: center; }
+.bot-sidebar-item .bot-av { margin: 0 -2px; }
+.bot-sidebar-tail { flex: none; margin-left: auto; color: var(--cc-warn-text); font-size: var(--text-xs); }
+.bot-sidebar-tail.is-error { color: var(--cc-err-text, var(--cc-warn-text)); }
+.bot-sidebar-gear { flex: none; width: var(--icon-button-sm); height: var(--icon-button-sm); display: none; place-items: center; margin-left: var(--sp-4); padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-dim); cursor: pointer; }
+.bot-sidebar-tail + .bot-sidebar-gear { margin-left: var(--sp-4); }
+.bot-sidebar-item:not(:has(.bot-sidebar-tail)) .bot-sidebar-gear { margin-left: auto; }
+.bot-sidebar-item:hover .bot-sidebar-gear, .bot-sidebar-gear:focus-visible { display: grid; }
+.bot-sidebar-gear:hover { background: var(--fill-hover); color: var(--cc-text); }
+.bot-optional { margin-left: var(--sp-6); color: var(--cc-text-faint); font-weight: var(--fw-regular); }
+.bot-new { gap: var(--sp-14); }
+.bot-agent-line { display: inline-flex; align-items: center; gap: var(--sp-6); color: var(--cc-text-faint); font-size: var(--text-xs); }
+.bot-new .bot-agent-line { display: flex; height: 34px; padding: 0 var(--sp-10); border-radius: var(--radius-md); background: var(--fill-hover); color: var(--cc-text); font-size: var(--text-sm); }
+.bot-agent-mark { display: inline-flex; width: 14px; height: 14px; }
+.bot-agent-mark svg, .bot-agent-mark img { width: 14px; height: 14px; }
+.bot-flex { flex: 1; }
+.bot-page .sa-head { gap: var(--sp-8); }
+.bot-page-body { width: min(720px, 100%); margin: 0 auto; padding: var(--sp-24) var(--sp-24) 48px; display: flex; flex-direction: column; gap: 28px; }
+.bot-note { display: flex; align-items: center; gap: var(--sp-6); margin: 0; color: var(--cc-text-dim); font-size: var(--text-xs); line-height: var(--leading-normal); }
+.bot-note svg { flex: none; color: var(--cc-text-faint); }
+.bot-sec { display: flex; flex-direction: column; gap: var(--sp-8); }
+.bot-sec-head { display: flex; align-items: baseline; gap: var(--sp-8); padding: 0 var(--sp-2); }
+.bot-sec-title { margin: 0; color: var(--cc-text); font-size: var(--text-sm); font-weight: var(--fw-semibold); }
+.bot-sec-count { color: var(--cc-text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.bot-soul { flex: none; min-height: 116px; resize: vertical; font-size: var(--text-sm); line-height: var(--leading-normal); }
+.bot-soul.is-short { min-height: 84px; }
+.bot-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-8); }
+.bot-empty { margin: 0; padding: 0 var(--sp-2); color: var(--cc-text-faint); font-size: var(--text-sm); }
+.bot-list { display: flex; flex-direction: column; padding: var(--sp-4); border-radius: var(--radius-lg); background: var(--cc-panel-raised); box-shadow: var(--shadow-card); }
+.bot-mem-row { display: grid; grid-template-columns: 64px 1fr auto; align-items: center; gap: var(--sp-12); min-height: 36px; padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-10); border-radius: var(--radius-md); }
+.bot-mem-row:hover { background: var(--fill-hover); }
+.bot-mem-date { color: var(--cc-text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.bot-mem-text { color: var(--cc-text); font-size: var(--text-sm); line-height: var(--leading-normal); overflow-wrap: anywhere; }
+.bot-icon-btn { flex: none; width: var(--icon-button-sm); height: var(--icon-button-sm); display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-dim); cursor: pointer; opacity: 0; }
+.bot-mem-row:hover .bot-icon-btn, .bot-icon-btn:focus-visible { opacity: 1; }
+.bot-icon-btn:hover { background: var(--fill-hover); color: var(--cc-text); }
+.bot-more { align-self: flex-start; padding: var(--sp-2); border: 0; background: none; color: var(--cc-text-dim); font: inherit; font-size: var(--text-xs); cursor: pointer; }
+.bot-chg-row { display: flex; align-items: flex-start; gap: var(--sp-10); padding: var(--sp-8) var(--sp-6) var(--sp-8) var(--sp-10); border-radius: var(--radius-md); }
+.bot-chg-icon { flex: none; margin-top: 3px; color: var(--cc-text-faint); }
+.bot-chg-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-4); }
+.bot-chg-title { display: flex; align-items: baseline; gap: var(--sp-8); color: var(--cc-text); font-size: var(--text-sm); }
+.bot-chg-title time { color: var(--cc-text-faint); font-size: var(--text-xs); }
+.bot-chg-line { padding-left: var(--sp-8); border-left: 2px solid var(--cc-border); color: var(--cc-text-dim); font-size: var(--text-xs); line-height: var(--leading-normal); overflow-wrap: anywhere; }
+.bot-chg-line.is-add { border-left-color: var(--cc-ok-vivid); }
+.bot-chg-line.is-del { border-left-color: var(--cc-err-vivid); text-decoration: line-through; text-decoration-color: var(--cc-text-faint); }

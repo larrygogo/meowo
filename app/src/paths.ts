@@ -57,9 +57,10 @@ export function tildePath(cwd: string): string {
 }
 
 /** 虚拟工作区的中枢目录显示成工作区名字（workspaces.ts 加载时注册，避免两个模块互相导入）。 */
-let nameOverride: ((cwd: string) => string | null) | null = null;
+const nameOverrides: ((cwd: string) => string | null)[] = [];
 export function registerFolderNameOverride(fn: (cwd: string) => string | null) {
-  nameOverride = fn;
+  // 工作区名册、bot 名册各注册一个，按注册顺序取第一个给出名字的。
+  if (!nameOverrides.includes(fn)) nameOverrides.push(fn);
 }
 
 /** cwd 末段目录名作展示，完整路径进 title。与贴纸 stk-repo 同款。
@@ -67,7 +68,11 @@ export function registerFolderNameOverride(fn: (cwd: string) => string | null) {
  *  虚拟工作区的中枢目录（`~/.meowo/workspaces/shop-1a2b3c`）显示工作区名字，不显示目录名。 */
 export function folderName(cwd: string | null): string {
   if (!cwd) return "";
-  const named = nameOverride?.(cwd);
+  let named: string | null = null;
+  for (const fn of nameOverrides) {
+    named = fn(cwd);
+    if (named) break;
+  }
   if (named) return named;
   if (isHomeDir(cwd)) return "~";
   return cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;

@@ -25,6 +25,11 @@ use crate::browser_pane::{self, AgentAction, BrowserPaneInfo, BrowserPanes};
 
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
+/// setup 之后才有；别的模块要在没有 AppHandle 的线程里发事件时用（bot 回合结束后通知设置页刷新）。
+pub(crate) fn app_handle() -> Option<&'static tauri::AppHandle> {
+    APP.get()
+}
+
 pub(crate) fn init(app: &tauri::AppHandle) {
     let _ = APP.set(app.clone());
 }

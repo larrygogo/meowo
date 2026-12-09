@@ -9,6 +9,7 @@ import { useTauriEvent } from "../../hooks/useTauriEvent";
 import { NEW_SESSION_EVENT, remoteUi, SELECT_SESSION_EVENT } from "../../remoteMode";
 import { useHistoryLayer } from "../../hooks/useHistoryLayer";
 import { OPEN_SETTINGS_EVENT } from "../../settingsNav";
+import { OPEN_BOT_PAGE_EVENT } from "../../bots";
 
 type NewSessionPrefill = { cwd?: string | null; provider?: string | null };
 type AdminStatus = "all" | "open" | "done";
@@ -51,6 +52,8 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
   // 应用内设置页：覆盖整窗内容区，主工作区隐藏不卸载。
   const [settingsRequest, setSettingsRequest] = useState<SettingsPageRequest | null>(initialSettings);
   const [settingsOpen, setSettingsOpen] = useState(() => initialSettings() !== null);
+  // bot 设置页（任务 20261209-meowo-bots）：侧栏 bot 行的齿轮经 OPEN_BOT_PAGE_EVENT 打开，值是 bot id。
+  const [botPage, setBotPage] = useState<string | null>(null);
   const settingsOpenRef = useRef(settingsOpen);
   settingsOpenRef.current = settingsOpen;
   const settingsNonceRef = useRef(0);
@@ -77,6 +80,7 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
   const showAdmin = useCallback((status: AdminStatus, workspaces: string[]) => {
     setSettingsOpen(false);
     setNewSessionOpen(null);
+    setBotPage(null);
     setAdminWorkspaces(workspaces);
     setAdminStatus(status);
     setAdminOpen(true);
@@ -86,6 +90,7 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
     setSettingsOpen(false);
     setNewSessionOpen(null);
     setAdminOpen(false);
+    setBotPage(null);
   }, []);
 
   const openAdmin = useCallback(() => showAdmin("all", []), [showAdmin]);
@@ -94,6 +99,7 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
     closeOverlay();
     setSettingsOpen(false);
     setNewSessionOpen(null);
+    setBotPage(null);
     setAdminOpen(true);
   }, [closeOverlay]);
   /** 新建页「最近会话 · 查看更多」：预选那个工作区。 */
@@ -131,11 +137,27 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
     resetTo(id);
   }, [closeOverlay, leavePages, resetTo]);
 
+  useEffect(() => {
+    const open = (e: Event) => {
+      const id = (e as CustomEvent<unknown>).detail;
+      if (typeof id !== "string") return;
+      closeOverlay();
+      setSettingsOpen(false);
+      setNewSessionOpen(null);
+      setAdminOpen(false);
+      setBotPage(id);
+    };
+    window.addEventListener(OPEN_BOT_PAGE_EVENT, open);
+    return () => window.removeEventListener(OPEN_BOT_PAGE_EVENT, open);
+  }, [closeOverlay]);
+  const closeBotPage = useCallback(() => setBotPage(null), []);
+
   // 窗内窗外的「新建会话」都经后端发 chat-new-session 到这里（侧栏按钮、Ctrl+N、贴纸…）。
   useTauriEvent<NewSessionPrefill>("chat-new-session", (event) => {
     closeOverlay();
     setSettingsOpen(false);
     setAdminOpen(false);
+    setBotPage(null);
     setNewSessionDrop(null);
     setNewSessionOpen({ cwd: event.payload?.cwd, provider: event.payload?.provider, nonce: Date.now() });
   });
@@ -175,6 +197,6 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
     adminOpen, adminStatus, adminWorkspaces, newSessionOpen, newSessionDrop, newSessionOpenRef,
     settingsOpen, settingsRequest, settingsOpenRef, openSettingsPage, closeSettingsPage,
     openAdmin, openAdminDone, openAdminFromOverlay, openAdminFor, closeAdmin, leavePages, selectSession, selectFromOverlay, dropPaths,
-    closeNewSession, handOffToChat,
+    closeNewSession, handOffToChat, botPage, closeBotPage,
   };
 }

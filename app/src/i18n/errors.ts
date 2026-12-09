@@ -257,6 +257,17 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "workspace/dir_too_broad:", tail: true, zh: "不能添加整个磁盘或用户主目录，请选具体的项目文件夹：", en: "You can't add a whole drive or your home folder. Choose a project folder instead: " },
   { m: "workspace/dir_inside_meowo:", tail: true, zh: "不能添加 Meowo 的数据目录，或包含它的文件夹：", en: "You can't add Meowo's data folder or a folder that contains it: " },
   { m: "workspace/write_failed:", tail: true, zh: "没能保存工作区：", en: "Couldn't save the workspace: " },
+  // ── bot（bots.rs）──
+  { m: "bot/name_empty", exact: true, zh: "请给 bot 起个名字", en: "Give the bot a name" },
+  { m: "bot/name_too_long", exact: true, zh: "名字太长了，请控制在 40 个字以内", en: "The name is too long. Keep it under 40 characters." },
+  { m: "bot/name_taken", exact: true, zh: "已有同名的 bot，换个名字", en: "A bot with this name already exists" },
+  { m: "bot/not_found", exact: true, zh: "找不到这个 bot，可能已被删除", en: "This bot wasn't found. It may have been deleted." },
+  { m: "bot/agent_unsupported", exact: true, zh: "这个 Agent 暂时不能当 bot", en: "This agent can't be used as a bot yet" },
+  { m: "bot/memory_line_gone", exact: true, zh: "这条记忆已经不在了，列表已刷新", en: "This memory is already gone. The list has been refreshed." },
+  { m: "bot/change_gone", exact: true, zh: "这条修改记录已经不在了，列表已刷新", en: "This change is no longer in the history. The list has been refreshed." },
+  { m: "bot/undo_stale", exact: true, zh: "人设之后又改过，不能撤销这一次。可以直接编辑人设", en: "The persona has changed since then, so this can't be undone. Edit the persona directly instead." },
+  { m: "bot/write_failed:", tail: true, zh: "没能保存 bot 的文件：", en: "Couldn't save the bot's files: " },
+  { m: "bot/write_failed", exact: true, zh: "没能保存 bot 的文件", en: "Couldn't save the bot's files" },
   // ── 已合并 worktree 的清理（worktree.rs）。判定原因码前端另有展示文案，这里兜删除时的失败 ──
   { m: "worktree/busy", exact: true, zh: "目录还被占用（可能有终端停在里面），什么都没删", en: "The folder is still in use (maybe a terminal is open in it). Nothing was deleted." },
   { m: "worktree/no_cwd", exact: true, zh: "这个会话没有记录工作目录", en: "This session has no working folder on record" },

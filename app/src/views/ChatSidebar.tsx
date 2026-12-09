@@ -27,6 +27,8 @@ import { editorKeyDown, fmtAgo, fmtShortAgo, fmtWaited, readSidebarSortMode, SID
 import { UNNAMED_SESSION_SENTINEL } from "./sticker/types";
 import { CheckIcon, MoreIcon, TopIcon } from "./sticker/icons";
 import { useT } from "../i18n";
+import { botOf, openNewBot, useBots } from "../bots";
+import { BotSidebarSection } from "./chat/BotParts";
 import { sessionRowLabel, sessionStatusLabel } from "../i18n/statusVocab";
 import { formatBackendError } from "../i18n/errors";
 import { isMac } from "../platform";
@@ -178,6 +180,13 @@ function SidebarFilterMenu({ sortMode, sortLabels, onSort, onAdmin, t }: {
               <span className="dd-label">{t.admin.entry}</span>
             </button>
           </>}
+          {/* 还没有 bot 时侧栏没有「Bot」节，新建入口放这里；有了之后节标题上也有「+」。 */}
+          {!remoteUi() && (
+            <button type="button" role="menuitem" className="dd-item sf-opt" data-testid="bot-new-menu" onClick={() => { setOpen(false); openNewBot(); }}>
+              <Icon glyph={icPlusCircle} size={16} className="sf-ico" />
+              <span className="dd-label">{t.bots.newBot}</span>
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -889,7 +898,20 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   }, [sessions, starred, sortMode, agentFilter]);
   // 外部会话（不是在 Meowo 里建的）由后端按设置「显示外部会话」过滤：关着时根本不在这一页里，
   // 开着时和其他会话同一套排序、分组，不单独成组（2026-12-06 用户：勾上后按正常逻辑展示）。
-  const ordered = orderedAll;
+  // bot 的会话不进「会话」节：每个 bot 在上面的「Bot」节里只占一行（任务 20261209-meowo-bots）。
+  const bots = useBots();
+  const ordered = useMemo(
+    () => (orderedAll && bots.length > 0 ? orderedAll.filter((item) => !botOf(item.cwd)) : orderedAll),
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- bots 是名册变化信号：botOf 读的就是它
+    [orderedAll, bots],
+  );
+  const botItems = useMemo(
+    () => (orderedAll && bots.length > 0 ? orderedAll.filter((item) => !!botOf(item.cwd)) : []),
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 同上
+    [orderedAll, bots],
+  );
+  // 「Bot」节只在有 bot、「进行中」页签、没有搜索和目录筛选时出现。
+  const showBots = bots.length > 0 && !workspacesView && !archivedView && !search.trim() && !dirFilter && !remoteUi();
   // 「继续」：与对话页门卡同一个接管（结束外部进程、在 Meowo 的终端里恢复），同一个确认框。
   // 成功后后端把它当托管会话，下一次刷新它就回到正常列表、恢复提醒；随即打开它。
   const [continuingId, setContinuingId] = useState<number | null>(null);
@@ -990,7 +1012,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     return next;
   });
   // 至少有一个工作区分组时，列表分「工作区 / 会话」两节，各带小节标题；全是普通会话时只用顶上的「会话」标题。
-  const hasListSections = !workspacesView && !!groups?.some((group) => group.section === "workspace");
+  const hasListSections = !workspacesView && (showBots || !!groups?.some((group) => group.section === "workspace"));
   const allGroupsFolded = isScopeFolded(undefined);
   const toggleAllFolded = () => toggleScopeFolded(undefined);
   // 拖拽的桶：同一分组 + 同为置顶 / 非置顶（理由见 sidebarDrag）。桶内顺序取组的全部条目
@@ -1709,6 +1731,15 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                 筛选/搜索/归档视图下的空是「条件不中」，不该引导新建。 */}
             {!search.trim() && !dirFilter && !archivedView && <SidebarEmptyNext newSessionActive={!!newSessionActive} t={t} />}
           </div>
+        )}
+        {showBots && (
+          <BotSidebarSection
+            items={botItems}
+            activeId={activeId}
+            approvalAwaitingIds={approvalAwaitingIds}
+            onSelect={onSelect}
+            onError={(text) => fail(text)}
+          />
         )}
         {renderedGroups
           ? renderedGroups.map(({ group, isFolded, sectionHidden, shown }, index) => {

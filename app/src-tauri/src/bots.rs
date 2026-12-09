@@ -298,6 +298,10 @@ pub(crate) fn on_turn_end(hook_body: &str) {
         Ok(n) => eprintln!("Meowo bot: {} 本轮被删的 {n} 行记忆已写回", home.display()),
         Err(e) => eprintln!("Meowo bot: {} 对账失败: {e}", home.display()),
     }
+    // 这一轮 agent 可能记了新的：开着的设置页、侧栏的记忆条数跟着刷新。
+    if let Some(app) = crate::browser_agent::app_handle() {
+        announce(app);
+    }
 }
 
 // ═══ 交给 agent 的文字 ═══
@@ -606,6 +610,20 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
 
+/// 能当 bot 的 agent（支持追加指令文件插件槽的），按注册表顺序。新建弹窗据此显示和默认选择。
+pub(crate) fn supported_agents() -> Vec<String> {
+    meowo_agent::all()
+        .iter()
+        .filter(|p| p.instructions_file_launch(Path::new("instructions.md"), &[]).is_some())
+        .map(|p| p.id().as_str().to_string())
+        .collect()
+}
+
+#[tauri::command]
+pub(crate) async fn bot_agents() -> Result<Vec<String>, String> {
+    Ok(supported_agents())
+}
+
 #[tauri::command]
 pub(crate) async fn bot_list() -> Result<Vec<BotDto>, String> {
     blocking(|| Ok(list_in(&Layout::current()))).await
@@ -628,6 +646,17 @@ pub(crate) async fn bot_detail(id: String) -> Result<BotDetailDto, String> {
             let _ = sync_home(&layout, &home, meowo_store::now_ms());
         }
         detail_in(&layout, &id)
+    })
+    .await
+}
+
+/// bot 的长期会话：家目录里最近活动的那一条（没有就 None，前端去新建）。
+#[tauri::command]
+pub(crate) async fn bot_session(id: String) -> Result<Option<i64>, String> {
+    blocking(move || {
+        let home = Layout::current().home(&id)?;
+        let store = meowo_store::open_store(&crate::db_path()).map_err(|e| e.to_string())?;
+        store.latest_session_in_cwd(&home.to_string_lossy()).map_err(|e| e.to_string())
     })
     .await
 }
@@ -685,6 +714,16 @@ mod tests {
         assert_eq!(read(&home.join("SOUL.md")), "你说话简短。\n");
         assert_eq!(list_in(&l).len(), 1);
         assert_eq!(create_in(&l, "小助手", "", "claude", 2_000).unwrap_err(), "bot/name_taken");
+    }
+
+    #[test]
+    fn supported_agents_are_exactly_the_ones_create_accepts() {
+        let l = sandbox("supported");
+        let ok = supported_agents();
+        assert!(!ok.is_empty());
+        for (i, agent) in ok.iter().enumerate() {
+            assert!(create_in(&l, &format!("b{i}"), "", agent, 1).is_ok(), "{agent}");
+        }
     }
 
     #[test]
