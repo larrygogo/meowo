@@ -634,3 +634,90 @@ fn 集成分支上只有它自己_认不出_不清() {
     let status = status_for_dir(&fx.wt, &nobody, &no_pr);
     assert_eq!(status.contained_in, None, "{status:?}");
 }
+
+/// 另一条从主分支拉出的子分支合进集成分支并推送（主检出先跟上远端）。
+fn land_other_work(fx: &Fixture, file: &str) {
+    let other = format!("feat/other-{file}");
+    run(&fx.main, &["checkout", "-q", "-b", &other, "main"]);
+    std::fs::write(fx.main.join(file), "x\n").unwrap();
+    run(&fx.main, &["add", file]);
+    run(&fx.main, &["commit", "-qm", file]);
+    run(&fx.main, &["fetch", "-q", "origin"]);
+    run(&fx.main, &["checkout", "-q", "-B", "sprint/integrate", "origin/sprint/integrate"]);
+    run(&fx.main, &["merge", "-q", "--no-ff", "-m", "merge other", &other]);
+    run(&fx.main, &["push", "-q", "origin", "sprint/integrate"]);
+    run(&fx.main, &["checkout", "-q", "main"]);
+}
+
+#[test]
+fn 从集成分支拉出_上游是集成分支_快进推回后能认出() {
+    clear_remote_cache();
+    let fx = fixture("upstream-integ");
+    run(&fx.main, &["branch", "sprint/integrate", "main"]);
+    run(&fx.main, &["push", "-q", "origin", "sprint/integrate"]);
+    run(&fx.main, &["fetch", "-q", "origin"]);
+    // git 从远端分支建分支时默认把它设成上游。
+    let wt = fx._sandbox.root.join("wt-up");
+    run(
+        &fx.main,
+        &["worktree", "add", "-q", "--track", "-b", "feat/up", wt.to_str().unwrap(), "origin/sprint/integrate"],
+    );
+    std::fs::write(wt.join("up.txt"), "up\n").unwrap();
+    run(&wt, &["add", "."]);
+    run(&wt, &["commit", "-qm", "up"]);
+    run(&wt, &["push", "-q", "origin", "HEAD:sprint/integrate"]);
+    assert_eq!(run(&wt, &["rev-parse", "--abbrev-ref", "@{u}"]).trim(), "origin/sprint/integrate");
+    // 快进推回后集成分支上只有它自己的提交：上游关系足以认出。
+    for lookup in [no_pr as fn(&Path) -> PrLookup, no_gh] {
+        clear_remote_cache();
+        let status = status_for_dir(&wt, &nobody, &lookup);
+        assert!(status.eligible, "{status:?}");
+        assert_eq!(status.contained_in.as_deref(), Some("origin/sprint/integrate"));
+    }
+}
+
+#[test]
+fn 名字像集成分支的叠放分支同步过主分支_仍不算合并() {
+    clear_remote_cache();
+    let fx = fixture("integ-synced");
+    run(&fx.main, &["checkout", "-q", "-b", "integration/stripe", "feat/done"]);
+    std::fs::write(fx.main.join("s.txt"), "s\n").unwrap();
+    run(&fx.main, &["add", "."]);
+    run(&fx.main, &["commit", "-qm", "stripe"]);
+    // 主分支往前走，叠放分支把它合进来。
+    run(&fx.main, &["checkout", "-q", "main"]);
+    std::fs::write(fx.main.join("m.txt"), "m\n").unwrap();
+    run(&fx.main, &["add", "."]);
+    run(&fx.main, &["commit", "-qm", "main moves"]);
+    run(&fx.main, &["push", "-q", "origin", "main"]);
+    run(&fx.main, &["checkout", "-q", "integration/stripe"]);
+    run(&fx.main, &["merge", "-q", "--no-ff", "-m", "sync main", "main"]);
+    run(&fx.main, &["push", "-q", "-u", "origin", "integration/stripe"]);
+    run(&fx.main, &["checkout", "-q", "main"]);
+    clear_remote_cache();
+    let status = status_for_dir(&fx.wt, &nobody, &no_pr);
+    assert_eq!(status.contained_in, None, "{status:?}");
+}
+
+#[test]
+fn 查不了_pr_时_合并后才从集成分支拉出的分支不挡() {
+    clear_remote_cache();
+    let fx = fixture("next-after-merge");
+    // A（feat/done）第一个合进新建的集成分支。
+    run(&fx.main, &["checkout", "-q", "-b", "sprint/integrate"]);
+    run(&fx.main, &["merge", "-q", "--no-ff", "-m", "merge A", "feat/done"]);
+    run(&fx.main, &["push", "-q", "-u", "origin", "sprint/integrate"]);
+    run(&fx.main, &["push", "-q", "origin", "--delete", "feat/done"]);
+    // B 紧接着从集成分支拉出并推送。
+    run(&fx.main, &["checkout", "-q", "-b", "feat/b", "sprint/integrate"]);
+    std::fs::write(fx.main.join("b2.txt"), "b\n").unwrap();
+    run(&fx.main, &["add", "."]);
+    run(&fx.main, &["commit", "-qm", "B"]);
+    run(&fx.main, &["push", "-q", "-u", "origin", "feat/b"]);
+    run(&fx.main, &["checkout", "-q", "main"]);
+    // C 之后也合进集成分支。
+    land_other_work(&fx, "c.txt");
+    clear_remote_cache();
+    let status = status_for_dir(&fx.wt, &nobody, &no_gh);
+    assert!(status.eligible, "{status:?}");
+}

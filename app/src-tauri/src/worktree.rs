@@ -384,31 +384,40 @@ fn remote_heads(common: &Path, top: &Path, remote: &str) -> Option<RemoteHeads> 
 /// - `pr_known` 为 false（平台查不了 PR）时，分支自己还在远端就不认：可能挂着开着的 PR。
 pub(crate) fn remote_containing(common: &Path, top: &Path, pr_known: bool) -> Option<String> {
     let branch = git(top, &["symbolic-ref", "--short", "-q", "HEAD"]).filter(|b| !b.is_empty())?;
+    let head = git(top, &["rev-parse", "HEAD"])?;
     let upstream = git(
         top,
         &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
     );
+    let own_remote = upstream
+        .as_deref()
+        .and_then(|u| u.split_once('/'))
+        .map_or("origin", |(r, _)| r);
+    // 远端默认分支名。没设 `<remote>/HEAD` 时退回 main、master。
     let default_of = |remote: &str| {
         git(
             top,
             &["symbolic-ref", "--short", "-q", &format!("refs/remotes/{remote}/HEAD")],
         )
         .and_then(|d| d.strip_prefix(&format!("{remote}/")).map(str::to_string))
+        .or_else(|| {
+            ["main", "master"]
+                .into_iter()
+                .find(|b| {
+                    git(top, &["rev-parse", "-q", "--verify", &format!("refs/remotes/{remote}/{b}")])
+                        .is_some()
+                })
+                .map(str::to_string)
+        })
     };
     // 自己就是集成分支（开在 develop 上的常驻 worktree）：被 release/* 包含不说明它用完了。
-    let own_remote = upstream.as_deref().and_then(|u| u.split_once('/')).map(|(r, _)| r);
-    if integration_branch(&branch, default_of(own_remote.unwrap_or("origin")).as_deref()) {
+    if integration_branch(&branch, default_of(own_remote).as_deref()) {
         return None;
     }
-    if !pr_known {
-        let (own_remote, own_branch) = upstream
-            .as_deref()
-            .and_then(|u| u.split_once('/'))
-            .unwrap_or(("origin", branch.as_str()));
-        // 问不到远端也不认：说不清它有没有 PR。
-        if remote_heads(common, top, own_remote)?.contains_key(own_branch) {
-            return None;
-        }
+    // 自己的远端分支只认同名的那条。从 origin/sprint/integrate 拉出的分支，git 默认把上游设成集成分支，
+    // 那不是「自己的」，照常参与包含判定（之前把它跳过了，合进去也永远认不出）。
+    if !pr_known && remote_heads(common, top, own_remote)?.contains_key(branch.as_str()) {
+        return None; // 查不了 PR，自己的分支还在远端：可能挂着开着的 PR。问不到远端也不认。
     }
     let refs = git(
         top,
@@ -421,6 +430,7 @@ pub(crate) fn remote_containing(common: &Path, top: &Path, pr_known: bool) -> Op
         ],
     )?;
     let mut integration = Vec::new();
+    let mut others = Vec::new();
     for full in refs.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let Some(short) = full.strip_prefix("refs/remotes/") else {
             continue;
@@ -428,64 +438,91 @@ pub(crate) fn remote_containing(common: &Path, top: &Path, pr_known: bool) -> Op
         let Some((remote, rbranch)) = short.split_once('/') else {
             continue;
         };
-        if rbranch == "HEAD" {
+        if rbranch == "HEAD" || rbranch == branch {
             continue;
         }
-        if integration_branch(rbranch, default_of(remote).as_deref()) {
-            integration.push((short, remote, rbranch));
-            continue;
-        }
-        if !pr_known && !deploy_branch(rbranch) {
-            // 查不了 PR 时，还在远端、上面只有从 HEAD 长出来的提交的分支（换名推的评审分支、
-            // 叠放的下一层）可能挂着开着的 PR 或还在开发：不认。带着别的工作的（从集成分支后拉出的）不挡。
-            if let Some(live) = remote_heads(common, top, remote)?.get(rbranch) {
-                if has_other_work(top, live) != Some(true) {
-                    return None;
-                }
-            }
+        let default = default_of(remote);
+        if integration_branch(rbranch, default.as_deref()) {
+            integration.push((short, remote, rbranch, default));
+        } else if !deploy_branch(rbranch) {
+            others.push((remote, rbranch, default));
         }
     }
-    for (short, remote, rbranch) in integration {
-        if rbranch == branch || upstream.as_deref() == Some(short) {
-            continue;
-        }
+    let exclude_of = |remote: &str, default: &Option<String>| {
+        default.as_ref().map(|d| format!("refs/remotes/{remote}/{d}"))
+    };
+    // 上游排最前：从它拉出来就是认它当基线，合回去就是用完了。
+    integration.sort_by_key(|(short, ..)| upstream.as_deref() != Some(*short));
+    let mut found = None;
+    for (short, remote, rbranch, default) in integration {
+        let is_upstream = upstream.as_deref() == Some(short);
         let Some(heads) = remote_heads(common, top, remote) else {
             continue;
         };
         let Some(live) = heads.get(rbranch) else {
             continue; // 远端已经没有这个分支了
         };
-        // 包含 HEAD，而且上面还有别的工作：只有从 HEAD 长出来的提交的，是叠放在它上面的分支，
-        // 名字再像集成分支（integration/stripe）也不算合进去了。
+        // 主分支本身不排除；别的集成分支排除主分支上已有的提交，免得叠放分支同步过主分支就像有了别的工作。
+        let exclude = (default.as_deref() != Some(rbranch))
+            .then(|| exclude_of(remote, &default))
+            .flatten();
+        // 上游（从它拉出来的）包含 HEAD 就算合回去了，快进合并也认得出。
+        // 别的集成分支还要上面有别的工作：只有从 HEAD 长出来的提交的，是叠放在它上面的分支，
+        // 名字再像集成分支（integration/stripe）也不算合进去了。快进合并进非上游的分支因此认不出（安全侧）。
         let merged = || {
             git(top, &["merge-base", "--is-ancestor", "HEAD", live]).is_some()
-                && has_other_work(top, live) == Some(true)
+                && (is_upstream || has_other_work(top, live, exclude.as_deref()) == Some(true))
         };
-        if merged() {
-            return Some(short.to_string());
-        }
         // 远端提交本地没有：拉一次再比。拉不到就算了，不当成包含。
-        if git(top, &["cat-file", "-e", &format!("{live}^{{commit}}")]).is_none()
-            && git_net(top, &["fetch", "--quiet", "--no-tags", remote, rbranch]).is_some()
-            && merged()
+        if merged()
+            || (git(top, &["cat-file", "-e", &format!("{live}^{{commit}}")]).is_none()
+                && git_net(top, &["fetch", "--quiet", "--no-tags", remote, rbranch]).is_some()
+                && merged())
         {
-            return Some(short.to_string());
+            found = Some((short.to_string(), live.clone()));
+            break;
         }
     }
-    None
+    let (name, integration_tip) = found?;
+    if !pr_known {
+        // 查不了 PR 时，远端还有只叠在它上面的分支（换名推的评审分支、下一层功能分支），
+        // 可能挂着开着的 PR 或还在开发：不认。这两种不挡：带着别的工作的；
+        // 和集成分支的分叉点不是 HEAD 的（合并之后才从集成分支拉出来的）。
+        for (remote, rbranch, default) in others {
+            let Some(live) = remote_heads(common, top, remote)?.get(rbranch).cloned() else {
+                continue;
+            };
+            if has_other_work(top, &live, exclude_of(remote, &default).as_deref()) == Some(true) {
+                continue;
+            }
+            if git(top, &["merge-base", &live, &integration_tip]).is_some_and(|mb| mb != head) {
+                continue;
+            }
+            return None;
+        }
+    }
+    Some(name)
 }
 
 /// `tip` 上有没有不是从 HEAD 长出来的提交（别的分支合进来的、HEAD 合进去之前就有的）。
-/// 叠放分支、换名备份上的提交全都从 HEAD 长出来，返回 false。本地没有这个提交时返回 None。
-fn has_other_work(top: &Path, tip: &str) -> Option<bool> {
+/// 叠放分支、换名备份上的提交全都从 HEAD 长出来，返回 false。`exclude` 上已有的提交不算
+/// （传主分支：同步主分支带进来的不算别的工作）。本地没有这个提交时返回 None。
+fn has_other_work(top: &Path, tip: &str, exclude: Option<&str>) -> Option<bool> {
     let range = format!("HEAD..{tip}");
-    let count = |extra: &[&str]| -> Option<u64> {
+    let not = exclude.map(|e| format!("^{e}"));
+    let count = |ancestry: bool| -> Option<u64> {
         let mut args = vec!["rev-list", "--count"];
-        args.extend_from_slice(extra);
+        if ancestry {
+            // 只算 HEAD 的后代（git 2.38+；更老的 git 不认这个写法，命令失败，按认不出处理）。
+            args.push("--ancestry-path=HEAD");
+        }
         args.push(&range);
+        if let Some(n) = &not {
+            args.push(n);
+        }
         git(top, &args)?.trim().parse().ok()
     };
-    Some(count(&[])? > count(&["--ancestry-path"])?)
+    Some(count(false)? > count(true)?)
 }
 
 /// 部署分支（beta、prod、deploy/* 等）：常从当前状态直接推上去，提交和某个子分支一样，
