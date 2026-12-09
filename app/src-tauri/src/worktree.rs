@@ -62,6 +62,9 @@ pub(crate) struct Facts {
     pub(crate) untracked: u32,
     pub(crate) unpushed: bool,
     pub(crate) locked: bool,
+    /// HEAD 已被另一个此刻仍在远端的分支包含（如合进了集成分支 `origin/sprint/integrate`）：
+    /// 删了不丢东西。只在没有 PR、或查不了 PR 时才算数（见 [`evaluate`]）。值是那个远端分支名。
+    pub(crate) contained_in: Option<String>,
 }
 
 /// 不可清理的原因码 + 附带数量。顺序即优先级：先说最根本的那个原因。
@@ -78,10 +81,15 @@ pub(crate) fn evaluate(f: &Facts) -> Option<(&'static str, Option<u32>)> {
     if f.other_sessions > 0 {
         return Some(("shared_session", Some(f.other_sessions)));
     }
+    // 没有 PR、或查不了 PR 时，「已合进另一个仍在远端的分支」也算合并（2026-12-09 用户同意：
+    // 子分支合进集成分支、总 PR 还没合时，子分支的 worktree 就该清）。PR 开着或关闭时不适用：
+    // 开着的 PR 可能还要改，关闭的 PR 是放弃了。
+    let contained = f.contained_in.is_some();
     match &f.pr {
-        PrLookup::Unavailable => return Some(("gh_unavailable", None)),
-        PrLookup::NoPr => return Some(("no_pr", None)),
-        PrLookup::LocalNotMerged => return Some(("not_merged_local", None)),
+        PrLookup::Unavailable if !contained => return Some(("gh_unavailable", None)),
+        PrLookup::NoPr if !contained => return Some(("no_pr", None)),
+        PrLookup::LocalNotMerged if !contained => return Some(("not_merged_local", None)),
+        PrLookup::Unavailable | PrLookup::NoPr | PrLookup::LocalNotMerged => {}
         PrLookup::LocalMerged => {}
         PrLookup::Found { state, .. } => match state.as_str() {
             "MERGED" => {}
@@ -276,6 +284,139 @@ pub(crate) fn local_merge_check(common: &Path, top: &Path) -> PrLookup {
         Some(_) => PrLookup::LocalNotMerged,
         None => PrLookup::Unavailable,
     }
+}
+
+// ═══ 合进别的远端分支 ═══
+
+/// 每个远端最多 5 分钟问一次它此刻有哪些分支（`git ls-remote --heads`）。键是（公共 .git 目录, 远端名）。
+type RemoteHeads = std::collections::HashMap<String, String>;
+/// （公共 .git 目录, 远端名）→（问的时刻, 远端分支；问不到为 None）。
+type RemoteHeadsCache =
+    std::collections::HashMap<(PathBuf, String), (std::time::Instant, Option<RemoteHeads>)>;
+pub(crate) static REMOTE_HEADS: std::sync::Mutex<Option<RemoteHeadsCache>> =
+    std::sync::Mutex::new(None);
+
+/// 在 `dir` 里跑一条联网的 git 命令，最多等 [`FETCH_TIMEOUT`]。成功返回 stdout，失败或超时返回 None。
+/// 输出边读边收（分支多时 ls-remote 的输出会塞满管道，不读的话子进程卡住，只能等超时）。
+fn git_net(dir: &Path, args: &[&str]) -> Option<String> {
+    use std::io::Read;
+    let mut child = command("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        // 没有凭据时别卡在命令行密码提示上：后台没有终端可以输。
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if start.elapsed() < FETCH_TIMEOUT => {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let out = reader.join().ok()?;
+    status
+        .filter(|s| s.success())
+        .map(|_| String::from_utf8_lossy(&out).into_owned())
+}
+
+/// 远端此刻的分支 → 提交。问不到（离线、没权限、超时）返回 None，调用方按「核实不了」处理。
+fn remote_heads(common: &Path, top: &Path, remote: &str) -> Option<RemoteHeads> {
+    let key = (PathBuf::from(norm(common)), remote.to_string());
+    {
+        let guard = REMOTE_HEADS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, heads)) = guard.as_ref().and_then(|m| m.get(&key)) {
+            if at.elapsed() < FETCH_EVERY {
+                return heads.clone();
+            }
+        }
+    }
+    let heads = git_net(top, &["ls-remote", "--heads", remote]).map(|out| {
+        out.lines()
+            .filter_map(|l| l.split_once('\t'))
+            .filter_map(|(sha, r)| {
+                r.strip_prefix("refs/heads/")
+                    .map(|b| (b.to_string(), sha.trim().to_string()))
+            })
+            .collect::<RemoteHeads>()
+    });
+    REMOTE_HEADS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Default::default)
+        .insert(key, (std::time::Instant::now(), heads.clone()));
+    heads
+}
+
+/// HEAD 被哪个**别的**远端分支包含，并且那个分支此刻还在远端、远端的提交仍包含 HEAD。
+/// 返回 `origin/sprint/integrate` 这样的名字。
+///
+/// - 不算自己的上游和同名远端分支：那只说明推过，不说明合进了别处（推了但没开 PR 的工作不能删）。
+/// - 只看本地 remote-tracking 引用不够：远端分支已被删、本地 `git fetch --prune` 没跑过时，
+///   引用还在但远端已经没有了，删掉本地分支后提交只剩这条陈旧引用撑着。所以要问远端此刻的状态。
+/// - 远端分支往前走了、新提交本地还没有时，拉一次那个分支再比。
+pub(crate) fn remote_containing(common: &Path, top: &Path) -> Option<String> {
+    let branch = git(top, &["symbolic-ref", "--short", "-q", "HEAD"]).filter(|b| !b.is_empty())?;
+    let upstream = git(
+        top,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+    );
+    let refs = git(
+        top,
+        &[
+            "for-each-ref",
+            "--contains",
+            "HEAD",
+            "--format=%(refname)",
+            "refs/remotes",
+        ],
+    )?;
+    for full in refs.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let Some(short) = full.strip_prefix("refs/remotes/") else {
+            continue;
+        };
+        let Some((remote, rbranch)) = short.split_once('/') else {
+            continue;
+        };
+        if rbranch == "HEAD" || rbranch == branch || upstream.as_deref() == Some(short) {
+            continue;
+        }
+        let Some(heads) = remote_heads(common, top, remote) else {
+            continue;
+        };
+        let Some(live) = heads.get(rbranch) else {
+            continue; // 远端已经没有这个分支了
+        };
+        let contains = || git(top, &["merge-base", "--is-ancestor", "HEAD", live]).is_some();
+        if contains() {
+            return Some(short.to_string());
+        }
+        // 远端提交本地没有：拉一次再比。拉不到就算了，不当成包含。
+        if git(top, &["cat-file", "-e", &format!("{live}^{{commit}}")]).is_none()
+            && git_net(top, &["fetch", "--quiet", "--no-tags", remote, rbranch]).is_some()
+            && contains()
+        {
+            return Some(short.to_string());
+        }
+    }
+    None
 }
 
 /// worktree 根目录与公共 .git 目录。不在 git 里返回 None。
@@ -485,9 +626,13 @@ fn worktree_changes(top: &Path) -> (u32, u32) {
 /// 本地 HEAD 必须等于 PR 的 head 提交或是它的祖先：PR 合并时远端拿到的就是这个提交，
 /// 本地没有多出来的东西。不再用「某个远端分支包含 HEAD」兜底——分支名沿用旧名时，平台会
 /// 拿到旧的已合并 PR，那时 HEAD 往往也在远端（刚推的新提交），兜底会把没合并的工作判成可删。
-fn has_unpushed(top: &Path, pr: &PrLookup) -> bool {
+fn has_unpushed(top: &Path, pr: &PrLookup, contained: bool) -> bool {
     // 本地判定已合并时，HEAD 的内容已经在远端主分支里（判定本身就是拿 HEAD 比的），删了不丢东西。
     if *pr == PrLookup::LocalMerged {
+        return false;
+    }
+    // 被别的远端分支包含：判定时已经核对过远端此刻的提交包含 HEAD。
+    if contained && !matches!(pr, PrLookup::Found { .. }) {
         return false;
     }
     let PrLookup::Found { head_oid, .. } = pr else {
@@ -515,6 +660,7 @@ fn gather_facts(lay: &Layout, other_sessions: u32, pr_lookup: &dyn Fn(&Path) -> 
         untracked: 0,
         unpushed: false,
         locked: false,
+        contained_in: None,
     };
     // 前面的条件不满足就不往下查：查 PR 要联网，没必要对主检出也问一遍。
     // 注意不能拿 evaluate 判断——此时 pr 还是默认的 Unavailable，会直接短路掉 PR 查询。
@@ -525,6 +671,13 @@ fn gather_facts(lay: &Layout, other_sessions: u32, pr_lookup: &dyn Fn(&Path) -> 
     facts.pr = pr_lookup(top);
     if facts.pr == PrLookup::Unavailable {
         facts.pr = local_merge_check(&lay.common, top);
+    }
+    if matches!(
+        facts.pr,
+        PrLookup::Unavailable | PrLookup::NoPr | PrLookup::LocalNotMerged
+    ) && !facts.locked
+    {
+        facts.contained_in = remote_containing(&lay.common, top);
     }
     if evaluate(&facts).is_some() {
         return facts;
@@ -540,7 +693,7 @@ fn gather_facts(lay: &Layout, other_sessions: u32, pr_lookup: &dyn Fn(&Path) -> 
     }
     facts.hidden = hidden_changes(top);
     (facts.dirty, facts.untracked) = worktree_changes(top);
-    facts.unpushed = has_unpushed(top, &facts.pr);
+    facts.unpushed = has_unpushed(top, &facts.pr, facts.contained_in.is_some());
     facts
 }
 
@@ -559,6 +712,7 @@ pub(crate) fn status_for_dir(
         reason: Some(reason.to_string()),
         count: None,
         ignored: Vec::new(),
+        contained_in: None,
     };
     if !dir.is_dir() {
         return refuse(Some(dir.to_string_lossy().into_owned()), "dir_missing");
@@ -585,11 +739,18 @@ pub(crate) fn status_for_dir(
         reason: verdict.map(|(r, _)| r.to_string()),
         count: verdict.and_then(|(_, c)| c),
         ignored,
+        // 只在它真的是「算合并」的依据时才给（PR 已合并时说「合进了某分支」反而误导）。
+        contained_in: facts.contained_in.clone().filter(|_| {
+            matches!(
+                facts.pr,
+                PrLookup::Unavailable | PrLookup::NoPr | PrLookup::LocalNotMerged
+            )
+        }),
     }
 }
 
 /// 构建产物和依赖目录：被忽略很正常，删了能重新生成，不必在确认框里吓人。
-const REBUILDABLE: &[&str] = &[
+pub(crate) const REBUILDABLE: &[&str] = &[
     "node_modules",
     "target",
     "dist",
@@ -619,7 +780,16 @@ const REBUILDABLE: &[&str] = &[
 /// 删 worktree 时会一起没掉，而且只在本地、哪儿都找不回来（第二轮做空验证提出）。
 /// 列给确认框看，不静默删。最多 20 条；查不出来返回空（不影响判定，只少一句提醒）。
 fn notable_ignored(top: &Path) -> Vec<String> {
-    let Some(list) = git(
+    ignored_local_files(top)
+        .unwrap_or_default()
+        .into_iter()
+        .take(20)
+        .collect()
+}
+
+/// 被 git 忽略、又不是构建产物的条目（目录以 `/` 结尾），不截断。查不出来返回 None。
+pub(crate) fn ignored_local_files(top: &Path) -> Option<Vec<String>> {
+    let list = git(
         top,
         &[
             "ls-files",
@@ -628,20 +798,19 @@ fn notable_ignored(top: &Path) -> Vec<String> {
             "--exclude-standard",
             "--directory",
         ],
-    ) else {
-        return Vec::new();
-    };
-    list.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .filter(|l| {
-            !l.trim_end_matches('/')
-                .split('/')
-                .any(|part| REBUILDABLE.contains(&part))
-        })
-        .take(20)
-        .map(str::to_string)
-        .collect()
+    )?;
+    Some(
+        list.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .filter(|l| {
+                !l.trim_end_matches('/')
+                    .split('/')
+                    .any(|part| REBUILDABLE.contains(&part))
+            })
+            .map(str::to_string)
+            .collect(),
+    )
 }
 
 // ═══ 占用进程 ═══
@@ -652,9 +821,14 @@ fn notable_ignored(top: &Path) -> Vec<String> {
 /// 探针自己的 shell 就因为环境变量里写着路径被列成了占用者，用户在确认框里看到一串 bash.exe，
 /// 很可能顺手把无关的终端结束掉。真正占着目录的进程，当前目录就在里面；漏掉的还有改名试探兜底。
 pub(crate) fn processes_using(root: &Path) -> Vec<WorktreeProcessDto> {
+    processes_using_in(scan_processes(), root)
+}
+
+/// 同 [`processes_using`]，但用现成的进程快照：自动清理一轮要看很多个目录，进程只扫一遍。
+pub(crate) fn processes_using_in(procs: Vec<ProcInfo>, root: &Path) -> Vec<WorktreeProcessDto> {
     let root = norm(root);
     let me = std::process::id();
-    let mut out: Vec<WorktreeProcessDto> = scan_processes()
+    let mut out: Vec<WorktreeProcessDto> = procs
         .into_iter()
         .filter(|p| p.pid != me)
         .filter(|p| {
@@ -682,7 +856,8 @@ pub(crate) fn processes_using(root: &Path) -> Vec<WorktreeProcessDto> {
     out
 }
 
-struct ProcInfo {
+#[derive(Clone)]
+pub(crate) struct ProcInfo {
     pid: u32,
     name: String,
     /// 当前目录 + 可执行文件路径。
@@ -690,7 +865,7 @@ struct ProcInfo {
 }
 
 #[cfg(target_os = "windows")]
-fn scan_processes() -> Vec<ProcInfo> {
+pub(crate) fn scan_processes() -> Vec<ProcInfo> {
     crate::proc::snapshot_processes()
         .into_iter()
         .filter(|(pid, _)| *pid > 4)
@@ -707,7 +882,7 @@ fn scan_processes() -> Vec<ProcInfo> {
 
 /// macOS：`lsof -d cwd` 拿每个进程的当前目录，`ps` 拿可执行文件路径。
 #[cfg(not(target_os = "windows"))]
-fn scan_processes() -> Vec<ProcInfo> {
+pub(crate) fn scan_processes() -> Vec<ProcInfo> {
     use std::collections::HashMap;
     let mut cwds: HashMap<u32, String> = HashMap::new();
     if let Ok(out) = command("lsof")
@@ -1174,59 +1349,20 @@ pub(crate) async fn remove_session_worktree(
     result
 }
 
-/// 批量清理清单：所有已归档会话所在的 worktree（去重），各附判定结果。查 PR 要联网，
-/// 按 worktree 并发查，最多 4 个一起。
+/// 批量清理清单：Meowo 知道的全部 worktree（任何会话目录所在仓库的 linked worktree，
+/// 不论里面有没有会话），各附判定结果。见 [`auto::list_all`]。
 #[tauri::command]
 pub(crate) async fn list_cleanable_worktrees(
     state: State<'_, super::AppState>,
 ) -> Result<Vec<CleanableWorktreeDto>, String> {
     let db_path = state.db_path.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let store = super::open_store(&db_path)?;
-        let archived = store.archived_session_cwds().map_err(|e| e.to_string())?;
-        // 先按 worktree 根目录分组（git rev-parse 很快，不联网）。
-        let mut groups: Vec<(PathBuf, String, Vec<i64>)> = Vec::new();
-        for (id, cwd) in archived {
-            let dir = PathBuf::from(&cwd);
-            if !dir.is_dir() {
-                continue;
-            }
-            let Some(lay) = layout(&dir) else { continue };
-            if !lay.linked {
-                continue;
-            }
-            let key = norm(&lay.top);
-            match groups.iter_mut().find(|(_, k, _)| *k == key) {
-                Some(g) => g.2.push(id),
-                None => groups.push((lay.top.clone(), key, vec![id])),
-            }
-        }
-        let mut out = Vec::with_capacity(groups.len());
-        for chunk in groups.chunks(4) {
-            let results: Vec<CleanableWorktreeDto> = std::thread::scope(|s| {
-                let handles: Vec<_> = chunk
-                    .iter()
-                    .map(|(top, _, ids)| {
-                        let db_path = &db_path;
-                        s.spawn(move || CleanableWorktreeDto {
-                            session_ids: ids.clone(),
-                            status: status_for_dir(
-                                top,
-                                &|t| count_other_sessions(db_path, ids, t),
-                                &pr_lookup,
-                            ),
-                        })
-                    })
-                    .collect();
-                handles.into_iter().filter_map(|h| h.join().ok()).collect()
-            });
-            out.extend(results);
-        }
-        Ok(out)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || auto::list_all(&db_path))
+        .await
+        .map_err(|e| e.to_string())?
 }
+
+pub(crate) mod auto;
+pub(crate) use auto::{remove_worktree_path, spawn_auto_clean};
 
 #[cfg(test)]
 mod tests;

@@ -536,6 +536,19 @@ export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: (
             label={t.settings.showExternal}
           />
         </div>
+        {/* 后台定期清理已合并、闲置的 worktree（worktree/auto.rs）。默认关：不替所有用户默认删目录。
+            手动的「清理已合并 worktree」在会话管理页，判定是同一套。 */}
+        <div className="row">
+          <div className="row-text">
+            <div className="row-label">{t.settings.worktreeAutoClean}<InfoTip tip={t.settings.worktreeAutoCleanDesc} /></div>
+            <SearchHint text={t.settings.searchHint.worktreeAutoClean} />
+          </div>
+          <Switch
+            checked={settings?.worktree_auto_clean ?? false}
+            onChange={() => patch({ worktree_auto_clean: !(settings?.worktree_auto_clean ?? false) })}
+            label={t.settings.worktreeAutoClean}
+          />
+        </div>
       </div>
       <SettingsError preformatted error={patchError} onDismiss={clearPatchError} />
     </>
