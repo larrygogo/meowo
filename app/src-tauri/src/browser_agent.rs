@@ -2002,7 +2002,7 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
     cursorRoot = host.attachShadow({ mode: 'closed' });
     cursorRoot.innerHTML = '<style>'
       // 光效整层 .g：边缘光 + 四边点阵 + 沿边绕行的流光（用户嫌只有一圈绿太单调，要圆点之类的修饰，
-      // 2026-12-09 三版对比后定「点阵流光」）。点阵和流光都只在边缘几十像素的带里，不往网页内容上铺色。
+      // 2026-12-09 三版对比后定「点阵流光」，又嫌圆点太亮调暗了一档）。点阵和流光都只在边缘几十像素的带里，不往网页内容上铺色。
       + '.g{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity .3s}'
       + '.g.on{opacity:1}'
       + '.g:not(.on) *{animation-play-state:paused}'
@@ -2015,16 +2015,16 @@ if (!window.__meowoAgent) window.__meowoAgent = (() => {
       // 边带遮罩：四边各一道由实到透明的渐变，叠起来就是一圈向内淡出的框。
       + '.m1,.m2{-webkit-mask-image:var(--m);mask-image:var(--m)}'
       + '.m1{--m:' + band(56, 44) + '}.m2{--m:' + band(100, 80) + '}'
-      + '.d{background:radial-gradient(circle,' + ACCENT + ' 0 1.2px,transparent 1.7px) 0 0/14px 14px}'
-      + '.d1{opacity:.42}.d2{background-position:7px 7px;animation:t 3.2s ease-in-out infinite}'
-      + '@keyframes t{0%,100%{opacity:0}50%{opacity:.9}}'
+      + '.d{background:radial-gradient(circle,' + ACCENT + ' 0 1px,transparent 1.5px) 0 0/14px 14px}'
+      + '.d1{opacity:.22}.d2{background-position:7px 7px;animation:t 3.2s ease-in-out infinite}'
+      + '@keyframes t{0%,100%{opacity:0}50%{opacity:.45}}'
       // 流光：一团柔光沿视口四边匀速走一圈（offset-path），经过处边缘光和点阵变亮。原先是大扇形绕中心
       // 转，长边中间快、四角慢，前沿还是硬边，用户嫌「旋转的那个太突兀」（2026-12-09）。
       + '.s{position:absolute;left:0;top:0;width:300px;height:300px;offset-path:inset(0);offset-rotate:0deg;animation:s 10s linear infinite;'
       + 'background:radial-gradient(closest-side,' + ACCENT + '55,' + ACCENT + '22 55%,transparent)}'
-      + '.s.p{background:radial-gradient(closest-side,#0fae84,' + ACCENT + '99 45%,transparent)}'
+      + '.s.p{background:radial-gradient(closest-side,' + ACCENT + '99,' + ACCENT + '4d 45%,transparent)}'
       // 点阵遮罩挂在不动的外层：亮点和 .d 的点阵对齐，光斑走动时点不会跟着滑。
-      + '.k{position:absolute;inset:0;-webkit-mask:radial-gradient(circle,#000 0 1.9px,transparent 2.4px) 0 0/14px 14px;mask:radial-gradient(circle,#000 0 1.9px,transparent 2.4px) 0 0/14px 14px}'
+      + '.k{position:absolute;inset:0;-webkit-mask:radial-gradient(circle,#000 0 1.5px,transparent 2px) 0 0/14px 14px;mask:radial-gradient(circle,#000 0 1.5px,transparent 2px) 0 0/14px 14px}'
       + '@keyframes s{to{offset-distance:100%}}'
       + '.c{position:fixed;left:0;top:0;transform:translate(-100px,-100px);transition:transform ' + CURSOR_MOVE_MS + 'ms cubic-bezier(.22,.9,.3,1),opacity .25s;opacity:0;will-change:transform;}'
       + '.c.on{opacity:1}'
