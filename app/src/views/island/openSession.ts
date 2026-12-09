@@ -7,7 +7,7 @@
 //
 // 原 I-2（轻量模式下改为把外部终端拉到前台、失败时提示「打开设置」）随 2026-11-20 去掉轻量
 // 模式删除（leader 决定）：对话窗恒可用，这里只剩打开对话窗一条路。
-import { invoke } from "@tauri-apps/api/core";
+import { openChatWindow } from "../../api";
 import { formatBackendError } from "../../i18n/errors";
 
 /** 打开失败：对话窗没开成（可重试）。 */
@@ -19,7 +19,7 @@ export async function openIslandSession(args: {
 }): Promise<IslandOpenError | null> {
   const { sessionId, locale } = args;
   try {
-    await invoke("open_chat_window", { sessionId });
+    await openChatWindow(sessionId);
     return null;
   } catch (err) {
     console.error("[island] 打开会话失败：", err);

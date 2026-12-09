@@ -11,8 +11,8 @@
 ///   开 PR / 合并不可用（产品标准：别让用户去终端收拾）。
 
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { openSettingsAt } from "../../settingsNav";
+import { useTauriEvent } from "../../hooks/useTauriEvent";
 import {
   GITHUB_CHANGED_EVENT,
   forgeChooseRepo,
@@ -125,25 +125,16 @@ export function useForgeStatus(root: string, sessionCwd: string | null, active: 
     const onFocus = () => { if (stale()) load(true); };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onFocus);
-    // 设置里切了 GitHub 连接方式、登录或退出：后端缓存已作废，马上按新的连接重拉。
-    let offChanged: (() => void) | undefined;
-    let disposed = false;
-    if (!remoteUi()) {
-      try {
-        void listen(GITHUB_CHANGED_EVENT, () => load(true))
-          .then((off) => { if (disposed) off(); else offChanged = off; })
-          .catch(() => {});
-      } catch { /* 非 Tauri 环境 */ }
-    }
     return () => {
-      disposed = true;
-      offChanged?.();
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onFocus);
       reqRef.current += 1;
     };
   }, [active, load, cacheKey]);
+  // 设置里切了 GitHub 连接方式、登录或退出：后端缓存已作废，马上按新的连接重拉。
+  // 与上面的轮询同生共死：不在看（!active）或远程页（收不到宿主事件）时不订。
+  useTauriEvent(GITHUB_CHANGED_EVENT, () => load(true), active && !remoteUi());
   return { forge, refresh: load };
 }
 

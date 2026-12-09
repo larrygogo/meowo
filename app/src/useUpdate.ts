@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { cancelUpdateDownload, checkUpdate, downloadUpdate, getSettings, installDownloadedUpdate, type Settings } from "./api";
+import { useTauriEvent } from "./hooks/useTauriEvent";
 
 // "unknown"：本会话从未检查过（自动更新被关掉）。不能用 "latest" 顶替——那会让
 // 「关于」页在从未联网确认的情况下显示「已是最新版本」，恰恰误导了最需要手动确认的用户。
@@ -99,66 +100,41 @@ export function useUpdate(options: { automatic?: boolean; delayMs?: number } = {
   }, []);
 
   // 更新下载是后端进程级共享任务；每个窗口都订阅同一组事件，晚打开的更新窗口也能接续状态。
-  useEffect(() => {
-    let disposed = false;
-    const unlisteners: Array<() => void> = [];
-    const register = (pending: Promise<() => void>) => {
-      void pending.then((unlisten) => {
-        if (disposed) {
-          unlisten();
-        } else {
-          unlisteners.push(unlisten);
-        }
-      }).catch(() => {});
-    };
-    // 回退包（「回到正式版」）的下载事件也会广播到每个窗口：自动检查的窗口（主窗、设置页）不理会，
-    // 它们从来不经手回退，跟着变成「更新已下载」只会留下点进去却「已是最新」的假状态（redteam-3 问题 B）。
-    const ignore = (payload: unknown) =>
-      automatic && typeof payload === "object" && payload !== null && (payload as { rollback?: boolean }).rollback === true;
-    register(listen<{ downloaded: number; contentLength: number | null }>(
-      "update-download-progress",
-      ({ payload }) => {
-        if (disposed || ignore(payload)) return;
-        setStatus("downloading");
-        const total = payload.contentLength ?? 0;
-        setProgress(total === 0 ? null : Math.min(100, Math.round((payload.downloaded / total) * 100)));
-      },
-    ));
-    register(listen("update-download-finished", ({ payload }) => {
-      if (disposed || ignore(payload)) return;
-      setProgress(100);
-      setStatus("ready");
-    }));
-    register(listen("update-download-failed", ({ payload }) => {
-      if (disposed || ignore(payload)) return;
-      setErrorKind("download");
-      setStatus("error");
-    }));
-    // 设置页点了「回到正式版」而更新窗口早已开着：后端换了检查模式，这边按新模式重查。
-    // 只有更新窗口（非 automatic）听：回退模式只对更新窗口生效，主窗、设置窗跟着重查只会多发请求。
-    if (!automatic) {
-      register(listen("update-mode-changed", () => {
-        if (disposed) return;
-        void recheck();
-      }));
+  // 回退包（「回到正式版」）的下载事件也会广播到每个窗口：自动检查的窗口（主窗、设置页）不理会，
+  // 它们从来不经手回退，跟着变成「更新已下载」只会留下点进去却「已是最新」的假状态（redteam-3 问题 B）。
+  const ignore = (payload: unknown) =>
+    automatic && typeof payload === "object" && payload !== null && (payload as { rollback?: boolean }).rollback === true;
+  useTauriEvent<{ downloaded: number; contentLength: number | null }>("update-download-progress", ({ payload }) => {
+    if (ignore(payload)) return;
+    setStatus("downloading");
+    const total = payload.contentLength ?? 0;
+    setProgress(total === 0 ? null : Math.min(100, Math.round((payload.downloaded / total) * 100)));
+  });
+  useTauriEvent("update-download-finished", ({ payload }) => {
+    if (ignore(payload)) return;
+    setProgress(100);
+    setStatus("ready");
+  });
+  useTauriEvent("update-download-failed", ({ payload }) => {
+    if (ignore(payload)) return;
+    setErrorKind("download");
+    setStatus("error");
+  });
+  // 设置页点了「回到正式版」而更新窗口早已开着：后端换了检查模式，这边按新模式重查。
+  // 只有更新窗口（非 automatic）听：回退模式只对更新窗口生效，主窗、设置窗跟着重查只会多发请求。
+  useTauriEvent("update-mode-changed", () => void recheck(), !automatic);
+  useTauriEvent<{ rollback?: boolean; superseded?: boolean } | null>("update-download-cancelled", ({ payload }) => {
+    if (ignore(payload)) return;
+    // superseded：Meowo 自己取消的（通道里没有可装版本了）。自动检查的窗口已由那次检查给出状态，不改回
+    // 「发现新版本」；更新窗口（可能正在旁观别的窗口发起的下载）没做那次检查，重查一次，免得卡在「下载中」。
+    if (payload?.superseded) {
+      if (!automatic) void recheck();
+      return;
     }
-    register(listen<{ rollback?: boolean; superseded?: boolean } | null>("update-download-cancelled", ({ payload }) => {
-      if (disposed || ignore(payload)) return;
-      // superseded：Meowo 自己取消的（通道里没有可装版本了）。自动检查的窗口已由那次检查给出状态，不改回
-      // 「发现新版本」；更新窗口（可能正在旁观别的窗口发起的下载）没做那次检查，重查一次，免得卡在「下载中」。
-      if (payload?.superseded) {
-        if (!automatic) void recheck();
-        return;
-      }
-      // 取消 = 回到「发现新版本」：checkedRef 仍在，可立即重新下载。
-      setProgress(0);
-      setStatus("available");
-    }));
-    return () => {
-      disposed = true;
-      unlisteners.forEach((fn) => fn());
-    };
-  }, [automatic, recheck]);
+    // 取消 = 回到「发现新版本」：checkedRef 仍在，可立即重新下载。
+    setProgress(0);
+    setStatus("available");
+  });
 
   // 更新窗口/设置页沿用即时手动检查；主窗则服从“自动更新”设置并延迟启动网络请求。
   useEffect(() => {

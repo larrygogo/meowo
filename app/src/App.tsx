@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -8,6 +7,7 @@ import {
   getSettings,
   setSettings,
   openNewSessionWindow,
+  openSettingsWindow,
   LiveSession,
   LiveSessionCounts,
   PageCursor,
@@ -15,6 +15,7 @@ import {
 } from "./api";
 import { useBoardRefresh } from "./hooks/useBoardRefresh";
 import { useSettingsEffect } from "./hooks/useSettings";
+import { useTauriEvent } from "./hooks/useTauriEvent";
 import type { IslandCompactStyle } from "./api";
 import { type Item, type Tab } from "./views/sticker/types";
 import { Island, IslandStrip, ISLAND_ALERT_SIZE, ISLAND_EAR, ISLAND_PILL_HEIGHT, ISLAND_STRIP_SIZE } from "./views/Island";
@@ -651,12 +652,7 @@ export function App() {
   useEffect(() => {
     if (!stripOn && stripPeekRef.current) setStripPeek(false);
   }, [stripOn, setStripPeek]);
-  useEffect(() => {
-    const un = listen<boolean>("island-titlebar", (event) => setTitlebarCovered(event.payload === true));
-    return () => {
-      un.then((f) => f());
-    };
-  }, []);
+  useTauriEvent<boolean>("island-titlebar", (event) => setTitlebarCovered(event.payload === true));
 
   // 胶囊临时露出期间轮询真实光标，连续两次在窗口外才缩回细条。不用 DOM 的 pointerleave：
   // 细条长成胶囊时窗口在改尺寸，会误报一串假 leave/enter（展开态收回用轮询同一个理由）。
@@ -807,32 +803,31 @@ export function App() {
     dismissAlert();
   }, [dismissAlert]);
 
-  useEffect(() => {
-    const un = listen<IslandAlertEvent>("island-alert", (event) => {
-      const mode = islandModeRef.current;
-      if (mode === "expanded") return;
-      // 设置还没读到时（启动头一两秒）按全开处理，宁可多弹一次也别漏掉要人处理的事。
-      const enabled = islandAlertsRef.current;
-      if (enabled && !enabled.includes(islandAlertSwitch(event.payload.kind))) return;
-      // 同一会话排队中的旧提醒换成新的：一个会话接连变状态时只弹最新的那条，不连弹好几次。
-      const rest = alertQueueRef.current.filter((queued) => queued.sessionId !== event.payload.sessionId);
-      const urgent = isUrgentAlert(event.payload.kind);
-      // 急事排在已有急事之后、所有「跑完」之前：急事之间仍按先来后到。
-      const at = urgent ? rest.findIndex((queued) => !isUrgentAlert(queued.kind)) : -1;
-      alertQueueRef.current = at < 0 ? [...rest, event.payload] : [...rest.slice(0, at), event.payload, ...rest.slice(at)];
-      setAlertQueued(alertQueueRef.current.length);
-      // 正在显示「跑完」时让它提前让位。鼠标停在上面（倒计时已暂停）说明人在看，不打断。
-      const shown = shownAlertRef.current;
-      if (urgent && islandModeRef.current === "alert" && alertTimerRef.current != null && !alertHoverRef.current && shown && !isUrgentAlert(shown.event.kind)) {
-        const wait = Math.max(0, ISLAND_ALERT_YIELD_MS - (Date.now() - shown.at));
-        if (Date.now() + wait < alertDueRef.current) armAlertTimer(wait);
-      }
-      pumpAlert();
-    });
-    return () => {
-      un.then((f) => f());
-      if (alertTimerRef.current != null) window.clearTimeout(alertTimerRef.current);
-    };
+  useTauriEvent<IslandAlertEvent>("island-alert", (event) => {
+    const mode = islandModeRef.current;
+    if (mode === "expanded") return;
+    // 设置还没读到时（启动头一两秒）按全开处理，宁可多弹一次也别漏掉要人处理的事。
+    const enabled = islandAlertsRef.current;
+    if (enabled && !enabled.includes(islandAlertSwitch(event.payload.kind))) return;
+    // 同一会话排队中的旧提醒换成新的：一个会话接连变状态时只弹最新的那条，不连弹好几次。
+    const rest = alertQueueRef.current.filter((queued) => queued.sessionId !== event.payload.sessionId);
+    const urgent = isUrgentAlert(event.payload.kind);
+    // 急事排在已有急事之后、所有「跑完」之前：急事之间仍按先来后到。
+    const at = urgent ? rest.findIndex((queued) => !isUrgentAlert(queued.kind)) : -1;
+    alertQueueRef.current = at < 0 ? [...rest, event.payload] : [...rest.slice(0, at), event.payload, ...rest.slice(at)];
+    setAlertQueued(alertQueueRef.current.length);
+    // 正在显示「跑完」时让它提前让位。鼠标停在上面（倒计时已暂停）说明人在看，不打断。
+    const shown = shownAlertRef.current;
+    if (urgent && islandModeRef.current === "alert" && alertTimerRef.current != null && !alertHoverRef.current && shown && !isUrgentAlert(shown.event.kind)) {
+      const wait = Math.max(0, ISLAND_ALERT_YIELD_MS - (Date.now() - shown.at));
+      if (Date.now() + wait < alertDueRef.current) armAlertTimer(wait);
+    }
+    pumpAlert();
+  });
+  // 原先与 island-alert 订阅同一个 effect：订阅迁去 useTauriEvent 后，撤倒计时的清理时机原样保留
+  //（卸载、pumpAlert / armAlertTimer 换引用时）。
+  useEffect(() => () => {
+    if (alertTimerRef.current != null) window.clearTimeout(alertTimerRef.current);
   }, [pumpAlert, armAlertTimer]);
 
   const collapse = useCallback(() => {
@@ -954,24 +949,14 @@ export function App() {
 
   // 托盘找回：Windows 贴纸已删（2026-11-05 用户
   // 定案），岛本来就在顶上，找回就是展开面板。
-  useEffect(() => {
-    const un = listen("recall-sticker", () => expand());
-    return () => {
-      un.then((f) => f());
-    };
-  }, [expand]);
+  useTauriEvent("recall-sticker", () => expand());
 
   // macOS 没刘海时，菜单栏图标就是迷你岛：点它展开 / 收起面板（menubar.rs 的 on_left_click）。
-  useEffect(() => {
-    const un = listen("island-tray-toggle", () => {
-      if (islandModeRef.current === "expanded") collapse();
-      // 刚因为按下图标（算「点了外面」）收起的，这次点击是来关面板的，不再展开。
-      else if (Date.now() - lastCollapseRef.current > 500) expand();
-    });
-    return () => {
-      un.then((f) => f());
-    };
-  }, [expand, collapse]);
+  useTauriEvent("island-tray-toggle", () => {
+    if (islandModeRef.current === "expanded") collapse();
+    // 刚因为按下图标（算「点了外面」）收起的，这次点击是来关面板的，不再展开。
+    else if (Date.now() - lastCollapseRef.current > 500) expand();
+  });
 
   // macOS：几秒问一次落点。插上外接屏、合盖、开盖后，有没有刘海会变；变了就收起回胶囊、
   // 按新落点重摆（菜单栏落点下是藏起来）。
@@ -1171,7 +1156,7 @@ export function App() {
             invoke("open_latest_chat").catch((err) => console.error("[island] 打开对话窗口失败：", err));
           })}
           onOpenSettings={() => panelAction(() => {
-            invoke("open_settings").catch((err) => console.error("[island] 打开设置失败：", err));
+            openSettingsWindow().catch((err) => console.error("[island] 打开设置失败：", err));
           })}
           // 按钮只反映用户自己的极简模式开关；最大化窗口触发的自动细条不算（不然点一下「退出」反而打开了它）。
           strip={islandStrip && host.kind === "floating"}

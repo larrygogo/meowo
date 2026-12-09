@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { openSettingsWindow } from "./api";
 
 /// 设置页记住上次分区用的 localStorage 键（About.tsx 读写）。
 export const SETTINGS_SECTION_KEY = "meowo-settings-section";
@@ -20,7 +20,7 @@ export function openSettings(section?: string): void {
   });
   window.dispatchEvent(event);
   if (!event.defaultPrevented) {
-    void invoke("open_settings").catch(() => {});
+    void openSettingsWindow().catch(() => {});
   }
 }
 
