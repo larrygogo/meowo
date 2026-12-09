@@ -306,6 +306,25 @@ describe("ChatWindow", () => {
     }), { timeout: 3_000 });
   }, 15_000);
 
+  /** 底部额度状态条全局统一：新建页也在，额度按各家当前账号取。 */
+  it("新建会话页:底部状态条常驻,额度按各家当前账号取", async () => {
+    window.history.replaceState({}, "", "/?newSession=1");
+    invoke.mockImplementation((command: string) => {
+      if (command === "recent_cwds") return Promise.resolve(["C:/repo"]);
+      if (command === "list_agents") return Promise.resolve(descriptors(["claude", "codex"]));
+      if (command === "check_provider_hooks") return Promise.resolve("installed");
+      if (command === "get_settings") return Promise.resolve({ theme: "dark", language: "zh", default_agent: "claude" });
+      if (command === "get_accounts") return Promise.resolve([{ provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: true }]);
+      if (command === "list_profiles") return Promise.resolve([{ id: "work", name: "", active: true, account: { email: "a@b.c" }, set_aside: [] }]);
+      if (command === "refresh_profile_usage") return Promise.resolve({ lanes: [] });
+      return Promise.resolve();
+    });
+    render(<ChatWindow />);
+    await screen.findByTestId("nsp-input");
+    await waitFor(() => expect(screen.getByTestId("chat-statusbar")).toBeTruthy());
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("refresh_profile_usage", { provider: "claude", profile: "work" }));
+  });
+
   /**
    * 新建会话不弹窗(对照 Kimi):对话窗主区就是新建页,写下第一句话发出去 → 起会话、
    * 切到临时 id,认领成真 id 且终端就绪后把这句话写进 PTY(与复制交接同一条注入路)。

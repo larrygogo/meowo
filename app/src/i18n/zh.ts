@@ -1721,7 +1721,6 @@ export const zh = {
     usageShowUsed: "改看已用",
     usageRefresh: "刷新用量",
     usageManageAccounts: "管理账号…",
-    usageBarUnsupported: (agent: string) => `${agent} 不提供账号额度`,
     usageShortExpired: "需重新登录",
     usageShortRateLimited: "限流中",
     usageShortNetwork: "网络不通",

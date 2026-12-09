@@ -1374,14 +1374,10 @@ export function ChatWindow() {
     }),
   ];
 
-  const statusBar = !remoteUi() && !adminOpen && !newSessionOpen && history && provider ? (
-    <div className="chat-statusbar-wrap" hidden={settingsOpen}>
-      <ChatStatusBar
-        provider={provider}
-        profile={history.profile ?? null}
-        agentName={agentDisplayName ?? provider}
-        supportsAccount={currentAgentDescriptor?.supports_account === true}
-      />
+  // 底部额度状态条全局统一：对话页、新建页、会话管理页、设置页都是同一条，内容不随当前对话变。
+  const statusBar = !remoteUi() ? (
+    <div className="chat-statusbar-wrap">
+      <ChatStatusBar />
     </div>
   ) : null;
   const dialogMounts = <ChatWindowDialogs
