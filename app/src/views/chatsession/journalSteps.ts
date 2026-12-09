@@ -2,7 +2,7 @@
 // 都从这里拿入参，不经 ChatItem。字段规则与后端 journal::to_chat_items、前端 journalToChatItems 相同
 // （手机页和页面级的导航、搜索还读那两份），journalSteps.test.ts 逐条对过三者画出来是同一张卡。
 
-import { planTitle } from "../../chat/journal";
+import { delegatedCount, planTitle } from "../../chat/journal";
 import type { JournalItem } from "../../generated/contracts/JournalItem";
 import type { JournalToolState } from "../../generated/contracts/JournalToolState";
 import type { ToolKind } from "../../generated/contracts/ToolKind";
@@ -11,17 +11,6 @@ import type { ProcessStep, ToolCall, ToolOutcome, ToolStep } from "../chat/toolS
 /** 条目时间 → 卡片用的时间串（秒级 ISO，和后端写进 ChatItem 的一致）。 */
 export function journalStamp(ms: number): string {
   return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
-}
-
-/** 派了几个子线程：input 里记的 receiverThreadIds（Codex），没有按 1 个算。 */
-function delegatedCount(input: string | null | undefined): number {
-  try {
-    const ids = input ? (JSON.parse(input) as { receiverThreadIds?: unknown }).receiverThreadIds : undefined;
-    if (Array.isArray(ids) && ids.length > 0) return ids.length;
-  } catch {
-    // input 不是 JSON：按 1 个算
-  }
-  return 1;
 }
 
 function outcomeOf(item: JournalItem, state: JournalToolState, text: string, exitCode: number | undefined, delegated: number | null, background: boolean): ToolOutcome | undefined {
@@ -56,7 +45,7 @@ export function journalToolStep(item: JournalItem): ToolStep | null {
   const body = item.body;
   const base = { id: item.id, timestamp: journalStamp(item.createdAt) };
   if (body.kind === "tool_call") {
-    const delegated = body.toolKind === "agent" ? delegatedCount(body.input) : null;
+    const delegated = body.toolKind === "agent" ? delegatedCount(body.subagent) : null;
     const call: ToolCall = {
       ...base, name: body.name, kind: body.toolKind ?? "other", summary: body.title,
       ...(body.detail ? { detail: body.detail } : {}),

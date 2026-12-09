@@ -78,7 +78,9 @@ describe("U2 断行", () => {
       // 发图时 agent 附的那句说明（ChatImage.tsx）：是 agent 说的话，保留它的换行。
       ".chat-sent-caption",
       // 小表单收起后展开看的回答（FormCard.tsx）：用户自己填的多行文字。
-      ".chat-form-answer dd"]);
+      ".chat-form-answer dd",
+      // 子任务展开后的任务说明（SubagentBlock.tsx）：主 agent 写给子代理的要求，保留它的换行。
+      ".chat-subagent-prompt-text"]);
     // 规则写在这些元素或它们的后代上，已由退回列表覆盖（text-wrap-style 继承）。
     const covered = (selector: string) => /(^|[\s>(,])(pre|code)\b/.test(selector)
       || reset.some((sel) => sel.startsWith(".") && selector.includes(sel))

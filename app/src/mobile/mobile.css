@@ -1800,7 +1800,6 @@ body.remote-ui .remote-session-list .chat-sidebar-metaline .chat-sidebar-reply-s
 .remote-settings-panel:has(> .remote-settings-pagebar) .remote-usage-head { position: absolute; top: 6px; right: 8px; min-height: 40px; gap: 4px; }
 
 /* 对话里的子任务行在手机紧凑态不就地展开（点开推整页），去掉左轨与悬停粘滞；宽屏桌面浏览器保留桌面式展开外观与悬停。 */
-body.remote-ui .chat-window.is-remote-compact .chat-subagent { border-left-width: 0; }
 body.remote-ui .chat-window.is-remote-compact .chat-subagent > summary { padding-left: 0; }
 @media (pointer: coarse) {
   body.remote-ui .chat-subagent > summary:hover { background: transparent; }
@@ -1862,10 +1861,10 @@ body.remote-ui .chat-window.is-remote-compact .chat-subagent > summary { padding
   overflow: hidden;
 }
 .m-subagent-page-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; font-size: 13px; color: var(--cc-text-dim); }
-.m-subagent-page-meta .chat-subagent-label { font-weight: var(--fw-regular); color: var(--cc-text-dim); }
+.m-subagent-page-meta .chat-subagent-kind { color: var(--cc-text-dim); font-size: 13px; }
 .m-subagent-page-meta .chat-subagent-status,
 .m-subagent-page-meta .chat-subagent-time,
-.m-subagent-page-meta .chat-subagent-type { font-size: 12px; }
+.m-subagent-page-meta .chat-subagent-activity { font-size: 12px; }
 .m-subagent-page-note { margin-top: 4px; font-size: 12px; color: var(--cc-text-faint); }
 .m-subagent-page-scroll {
   flex: 1;

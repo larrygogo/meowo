@@ -24,6 +24,11 @@ pub mod title;
 /// ACP 权限请求在审批表里的 request_id 前缀：运行时作答据此放行（见 pty.rs runtime_request_kind）。
 pub(crate) const REQUEST_PREFIX: &str = "acp-";
 
+/// 旧日志里派子代理的工具卡（记子任务定位之前写的）：交给各家日志转换器认，各自只认自己写的条目 id 或字段格式。
+pub(crate) fn legacy_subagent_locator(item_id: &str, input: Option<&str>) -> Option<meowo_protocol::journal::SubagentLocator> {
+    claude_journal::legacy_subagent_locator(item_id).or_else(|| codex_journal::legacy_subagent_locator(input))
+}
+
 /// 重新打开已结束的对话会话时沿用原会话行：复活成等待、记新进程 pid。各宿主的 `reopen` 共用。
 pub(crate) fn revive_row(sid: i64, pid: u32) -> Result<(), String> {
     let store = crate::open_store(&crate::db_path())?;

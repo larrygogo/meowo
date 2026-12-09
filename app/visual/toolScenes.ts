@@ -249,6 +249,15 @@ export function toolSceneMock(name: string, lang: Lang, chat: (cmd: string) => u
         ...(state === "agents-running" ? [{ type: "tool_use", id: "sa-t3", timestamp: ts, name: "Read", kind: "read", summary: "src/api/auth.ts" }] : []),
       ] }];
     }
+    // 在跑的子任务此刻在做的一步（停靠栏统一探测，对话里折叠的子任务行显示它）。
+    if (cmd === "probe_subagent_states" && state === "agents-running") {
+      const ids = (args as { toolUseIds?: string[] })?.toolUseIds ?? [];
+      const steps = [
+        { name: "Read", kind: "read", summary: "src/api/auth.ts" },
+        { name: "shell", kind: "run", summary: "rg -n \"validateEmail\" src" },
+      ];
+      return Object.fromEntries(ids.map((id, index) => [id, { status: "running", branches: [], activity: steps[index % steps.length] }]));
+    }
     if (cmd === "pending_interaction") return { approval: null, question: null };
     return undefined;
   };

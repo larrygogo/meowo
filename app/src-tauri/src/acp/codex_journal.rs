@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use meowo_protocol::ipc::{DiffHunk, PatchFile, ToolDetail, ToolKind};
 use meowo_protocol::journal::{
-    JournalBody, JournalItemState, JournalRole, JournalToolState, JournalTurnState,
+    JournalBody, JournalItemState, JournalRole, JournalToolState, JournalTurnState, SubagentLocator,
 };
 use serde_json::Value;
 
@@ -202,7 +202,7 @@ pub(crate) fn item_body(item: &Value, stream: Option<&str>, done: bool) -> Optio
     let ty = item["type"].as_str()?;
     let state = Some(if done { JournalItemState::Completed } else { JournalItemState::Running });
     let tool = |name: String, tool_kind: ToolKind, title: String, detail: Option<ToolDetail>, input: Option<String>, output: Option<String>, state: JournalToolState, exit_code: Option<i64>| {
-        JournalBody::ToolCall { name, tool_kind, detail, title, input, output, state, exit_code, background: false }
+        JournalBody::ToolCall { name, tool_kind, detail, title, input, output, state, exit_code, background: false, subagent: None }
     };
     match ty {
         "userMessage" => {
@@ -285,10 +285,13 @@ pub(crate) fn item_body(item: &Value, stream: Option<&str>, done: bool) -> Optio
                 .map(|m| m.values().filter_map(|v| s(v, "message").map(str::to_string)).collect())
                 .unwrap_or_default();
             let output = (!states.is_empty()).then(|| states.join("\n"));
-            // 子线程 id 记进 input：展开子任务块时按它找子线程的 rollout（对话会话没有 SubAgentActivity 可认）。
+            // 子线程 id 记进子任务定位：展开子任务块时按它找子线程的 rollout（对话会话没有 SubAgentActivity 可认）。
             let threads = receiver_threads(item);
-            let input = (!threads.is_empty()).then(|| serde_json::json!({ "receiverThreadIds": threads }).to_string());
-            Some(tool(name, tool_kind, title, None, input, output, done_state(item, done), None))
+            let mut body = tool(name, tool_kind, title, None, None, output, done_state(item, done), None);
+            if let JournalBody::ToolCall { subagent, .. } = &mut body {
+                *subagent = (!threads.is_empty()).then_some(SubagentLocator { call_id: None, threads });
+            }
+            Some(body)
         }
         "plan" => {
             let text = stream.map(str::to_string).or_else(|| text_content(item, "text"))?;
@@ -316,7 +319,7 @@ impl CodexJournal {
     }
 
     fn item(&mut self, id: String, body: JournalBody, close: bool) -> Vec<Out> {
-        self.asm.apply(TimelineEvent::Item { id, body, close })
+        self.asm.apply(TimelineEvent::Item { id, body: Box::new(body), close })
     }
 
     /// 进程停了（用户停止、退出）：还开着的条目和回合都按中断收尾（不补中断分隔行：没有收到 turn/completed）。
@@ -400,6 +403,7 @@ impl CodexJournal {
                     state: JournalToolState::Completed,
                     exit_code: None,
                     background: false,
+                    subagent: None,
                 };
                 self.item(format!("plan:{turn}"), body, false)
             }
@@ -485,7 +489,7 @@ impl CodexJournal {
 impl CodexJournal {
     /// 派子代理（Codex 0.173 实测：派出不再发 collabAgentToolCall 的 spawnAgent，改发 subAgentActivity，
     /// kind=started 带子线程 id 和路径，子代理结束再来一条 kind=completed，两条条目 id 不同）→ 一行子代理调用，
-    /// 子线程 id 记进 input（展开子任务块时按它读子线程 rollout）。路径就是 root 本身的不算子代理。
+    /// 子线程 id 记进子任务定位（展开子任务块时按它读子线程 rollout）。路径就是 root 本身的不算子代理。
     /// 取自 Orca codex-subagent-activity.ts、codex-agent-path.ts（MIT）。
     fn subagent_activity(&mut self, item: &Value) -> Vec<Out> {
         let Some(thread) = s(item, "agentThreadId").map(str::to_string) else { return Vec::new() };
@@ -511,11 +515,12 @@ impl CodexJournal {
             tool_kind: ToolKind::Agent,
             detail: None,
             title: label,
-            input: Some(serde_json::json!({ "receiverThreadIds": [thread] }).to_string()),
+            input: None,
             output: None,
             state: if done { JournalToolState::Completed } else { JournalToolState::Running },
             exit_code: None,
             background: false,
+            subagent: Some(SubagentLocator { call_id: None, threads: vec![thread] }),
         };
         self.item(key, body, done)
     }
@@ -528,6 +533,13 @@ fn helper_label(prompt: &str) -> String {
         return line;
     }
     format!("{}…", line.chars().take(79).collect::<String>())
+}
+
+/// 旧日志（记子任务定位之前写的）里的派子代理工具卡：那时子线程 id 记在 input 的 `receiverThreadIds`。
+pub(crate) fn legacy_subagent_locator(input: Option<&str>) -> Option<SubagentLocator> {
+    let value: Value = serde_json::from_str(input?).ok()?;
+    let threads = receiver_threads(&value);
+    (!threads.is_empty()).then_some(SubagentLocator { call_id: None, threads })
 }
 
 /// collabAgentToolCall 的子线程 id（去重保序）。
@@ -665,12 +677,12 @@ mod tests {
         assert_eq!(helper_label("  查一下
   登录页 "), "查一下 登录页");
         assert_eq!(helper_label(&"字".repeat(100)).chars().count(), 80);
-        // 子线程 id 记进 input；completed 没报的沿用 started 报过的
+        // 子线程 id 记进子任务定位；completed 没报的沿用 started 报过的
         let mut j = CodexJournal::default();
         j.on("turn/started", &json!({"turn": {"id": "t"}}), 1);
         j.on("item/started", &json!({"item": {"type": "collabAgentToolCall", "id": "w", "tool": "spawnAgent", "prompt": "查", "status": "inProgress", "receiverThreadIds": ["th1"]}}), 2);
         let done = j.on("item/completed", &json!({"item": {"type": "collabAgentToolCall", "id": "w", "tool": "spawnAgent", "prompt": "查", "status": "completed", "receiverThreadIds": []}}), 3);
-        assert!(matches!(&done[0].body, JournalBody::ToolCall { input: Some(i), .. } if i == r#"{"receiverThreadIds":["th1"]}"#));
+        assert!(matches!(&done[0].body, JournalBody::ToolCall { input: None, subagent: Some(l), .. } if l.threads == ["th1"] && l.call_id.is_none()));
         let mut j = CodexJournal::default();
         let p = j.on("turn/plan/updated", &json!({"turnId": "t1", "explanation": "分三步", "plan": [{"step": "读代码", "status": "completed"}]}), 1);
         assert!(matches!(&p[0].body, JournalBody::ToolCall { tool_kind: ToolKind::Todo, output: Some(o), .. } if o == "[completed] 读代码"));
@@ -681,8 +693,12 @@ mod tests {
         let mut j = CodexJournal::default();
         j.on("turn/started", &json!({"turn": {"id": "t"}}), 1);
         let start = j.on("item/completed", &json!({"item": {"type": "subAgentActivity", "id": "call_1", "kind": "started", "agentThreadId": "th1", "agentPath": "/root/count_lines"}}), 2);
-        assert!(matches!(&start[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Agent, title, state: JournalToolState::Running, input: Some(i), .. }
-            if name == "spawn_agent" && title == "count_lines" && i == r#"{"receiverThreadIds":["th1"]}"#));
+        assert!(matches!(&start[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Agent, title, state: JournalToolState::Running, subagent: Some(l), .. }
+            if name == "spawn_agent" && title == "count_lines" && l.threads == ["th1"]));
+        // 旧日志：子线程 id 还在 input 里
+        assert_eq!(legacy_subagent_locator(Some(r#"{"receiverThreadIds":["a","b","a"]}"#)).map(|l| l.threads), Some(vec!["a".to_string(), "b".to_string()]));
+        assert_eq!(legacy_subagent_locator(Some(r#"{"command":"ls"}"#)), None);
+        assert_eq!(legacy_subagent_locator(None), None);
         // completed 的条目 id 不同：落回同一行，标完成
         let end = j.on("item/completed", &json!({"item": {"type": "subAgentActivity", "id": "subagent-completed-x", "kind": "completed", "agentThreadId": "th1"}}), 3);
         assert_eq!(end[0].id, start[0].id);

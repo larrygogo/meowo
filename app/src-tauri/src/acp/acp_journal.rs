@@ -56,6 +56,7 @@ impl Tool {
             state: self.state,
             exit_code: self.exit,
             background: false,
+            subagent: None,
         }
     }
 }
@@ -265,7 +266,7 @@ impl AcpJournal {
     }
 
     fn item(&mut self, id: String, body: JournalBody, close: bool) -> Vec<Out> {
-        self.asm.apply(TimelineEvent::Item { id, body, close })
+        self.asm.apply(TimelineEvent::Item { id, body: Box::new(body), close })
     }
 
     /// 发出一条消息：写用户消息和回合开始，返回回合 id（prompt 返回时凭它收尾）。宿主按回合排队投递，
@@ -361,6 +362,7 @@ impl AcpJournal {
                     state: JournalToolState::Completed,
                     exit_code: None,
                     background: false,
+                    subagent: None,
                 };
                 let id = format!("plan:{}", self.turn().unwrap_or_default());
                 out.extend(self.item(id, body, false));

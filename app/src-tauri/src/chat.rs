@@ -633,40 +633,77 @@ fn load_subagent_transcript(
         .and_then(|telemetry| telemetry.transcript())
         .ok_or("该 Agent 不提供结构化会话记录")?;
     let path = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id);
-    // 对话日志里的委派记着子线程 id（Codex 对话会话），直接按 id 读子线程，不回主会话文件里认委派。
-    let threads = journal_threads(session_id, tool_use_id);
-    if !threads.is_empty() {
-        let runs = meowo_agent::transcript::read_subagent_threads(spec, path.as_deref(), &threads);
-        return if runs.is_empty() { Err("找不到该子任务的记录".into()) } else { Ok(runs) };
-    }
-    let path = path.ok_or("找不到会话记录文件")?;
-    // Claude 对话会话的工具卡 id 是日志条目 id（`claude:tool:<tool_use id>`），会话文件里认的是原始 id。
-    // 不剥的话对话会话里展开子任务一律「找不到该子任务的记录」（2026-12-04 实拍）。
-    let tool_use_id = tool_use_id.strip_prefix("claude:tool:").unwrap_or(tool_use_id);
-    let runs = meowo_agent::transcript::read_subagent_chat(spec, &path, tool_use_id);
+    let locator = journal_locator(session_id, tool_use_id).unwrap_or_default();
+    // 子任务是独立的子会话（日志里记着子会话 id）：直接按 id 读，不回主会话文件里认委派。
+    let runs = if !locator.threads.is_empty() {
+        meowo_agent::transcript::read_subagent_threads(spec, path.as_deref(), &locator.threads)
+    } else {
+        let path = path.ok_or("找不到会话记录文件")?;
+        // 日志条目 id 和会话文件里的调用 id 不同时，定位里记着原始 id（不认的话对话会话里展开子任务
+        // 一律「找不到该子任务的记录」，2026-12-04 实拍）；终端会话的卡片 id 本来就是原始 id。
+        let call_id = locator.call_id.as_deref().unwrap_or(tool_use_id);
+        meowo_agent::transcript::read_subagent_chat(spec, &path, call_id)
+    };
     if runs.is_empty() {
         return Err("找不到该子任务的记录".into());
     }
     Ok(runs)
 }
 
-/// 日志里这条工具卡记下的子线程 id（input 里的 `receiverThreadIds`）。不是日志会话、没记的返回空。
-fn journal_threads(session_id: i64, tool_use_id: &str) -> Vec<String> {
-    if !crate::journal::imported(session_id) {
-        return Vec::new();
+/// 日志里这条工具卡记下的子任务定位（写日志的适配器按自家协议填的，见 `SubagentLocator`）。
+/// 不是日志会话、找不到这条、没记的返回 None。
+fn journal_locator(session_id: i64, tool_use_id: &str) -> Option<meowo_protocol::journal::SubagentLocator> {
+    journal_locators(session_id).remove(tool_use_id)
+}
+
+/// 探测用的定位：在跑的子任务每几秒探测一次，不能每次都把整段日志读出来（长对话几千条、还要持日志库的锁）。
+/// 定位在派活时就写定、之后不变，所以按（会话, 条目 id）记住；只有问到没记过的 id 时才读一次日志。
+/// 读过一次仍没有定位的 id 也记下（记成 None），免得它每次探测都触发整份重读。
+fn probe_locators(
+    session_id: i64,
+    ids: &[String],
+) -> std::collections::HashMap<String, meowo_protocol::journal::SubagentLocator> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Cache = HashMap<i64, HashMap<String, Option<meowo_protocol::journal::SubagentLocator>>>;
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let lookup = |cache: &Cache| -> Option<HashMap<String, meowo_protocol::journal::SubagentLocator>> {
+        let session = cache.get(&session_id)?;
+        let mut out = HashMap::new();
+        for id in ids {
+            if let Some(locator) = session.get(id)? {
+                out.insert(id.clone(), locator.clone());
+            }
+        }
+        Some(out)
+    };
+    if let Some(hit) = lookup(&cache.lock().unwrap_or_else(|e| e.into_inner())) {
+        return hit;
     }
-    let Ok(batch) = crate::journal::snapshot(session_id) else { return Vec::new() };
+    let mut fresh: HashMap<String, Option<_>> = journal_locators(session_id).into_iter().map(|(id, l)| (id, Some(l))).collect();
+    for id in ids {
+        fresh.entry(id.clone()).or_insert(None);
+    }
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    guard.insert(session_id, fresh);
+    lookup(&guard).unwrap_or_default()
+}
+
+/// 这条会话日志里所有派子代理工具卡的定位，按条目 id 索引。不是日志会话时为空。
+fn journal_locators(session_id: i64) -> std::collections::HashMap<String, meowo_protocol::journal::SubagentLocator> {
+    if !crate::journal::imported(session_id) {
+        return Default::default();
+    }
+    let Ok(batch) = crate::journal::snapshot(session_id) else { return Default::default() };
     batch
         .items
-        .iter()
-        .find(|item| item.id == tool_use_id)
-        .and_then(|item| match &item.body {
-            meowo_protocol::journal::JournalBody::ToolCall { input: Some(input), .. } => serde_json::from_str::<serde_json::Value>(input).ok(),
+        .into_iter()
+        .filter_map(|item| match item.body {
+            meowo_protocol::journal::JournalBody::ToolCall { subagent: Some(locator), .. } => Some((item.id, locator)),
             _ => None,
         })
-        .and_then(|v| v["receiverThreadIds"].as_array().cloned())
-        .map(|ids| ids.iter().filter_map(|id| id.as_str().map(str::to_string)).collect())
-        .unwrap_or_default()
+        .collect()
 }
 
 /// 实测若干条**未结**委派此刻的状态（用户展开进度面板时按需调用）。
@@ -701,14 +738,19 @@ fn probe_subagents(
     else {
         return Ok(probes);
     };
-    let Some(path) =
-        spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id)
-    else {
-        return Ok(probes);
-    };
+    let path = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id);
+    let locators = probe_locators(session_id, tool_use_ids);
     for tool_use_id in tool_use_ids {
-        if let Some(probe) = meowo_agent::transcript::probe_subagent_state(spec, &path, tool_use_id)
-        {
+        // 定位同展开子任务（load_subagent_transcript）：记着子会话 id 的按 id 读，其余按调用 id 在主会话文件里认。
+        let locator = locators.get(tool_use_id);
+        let probe = match locator.filter(|l| !l.threads.is_empty()) {
+            Some(l) => meowo_agent::transcript::probe_subagent_threads(spec, path.as_deref(), &l.threads),
+            None => {
+                let call_id = locator.and_then(|l| l.call_id.as_deref()).unwrap_or(tool_use_id);
+                path.as_deref().and_then(|p| meowo_agent::transcript::probe_subagent_state(spec, p, call_id))
+            }
+        };
+        if let Some(probe) = probe {
             probes.insert(tool_use_id.clone(), probe);
         }
     }

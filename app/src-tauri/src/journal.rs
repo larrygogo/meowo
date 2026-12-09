@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use meowo_protocol::journal::{JournalBatch, JournalBody, JournalItem};
+use meowo_protocol::journal::{JournalBatch, JournalBody, JournalItem, SubagentLocator};
 use meowo_store::{JournalRow, JournalStore, JournalWrite};
 use tauri::Emitter;
 
@@ -161,6 +161,7 @@ fn to_item(row: &JournalRow) -> Option<JournalItem> {
         }
     };
     sanitize_image_refs(&mut body);
+    fill_legacy_subagent(&row.item_id, &mut body);
     Some(JournalItem {
         id: row.item_id.clone(),
         ord: row.ord,
@@ -170,6 +171,19 @@ fn to_item(row: &JournalRow) -> Option<JournalItem> {
         updated_at: row.updated_at,
         body,
     })
+}
+
+/// 导入条目的 id 前缀：后面是 CLI 会话文件里的原始 id。
+const IMPORT_PREFIX: &str = "import:";
+
+/// 记子任务定位之前写进库的派子代理工具卡：补出定位，宿主和界面照样只读定位字段。
+/// 导入条目按本模块的 id 格式认；适配器写的条目交给各家日志转换器认（[`crate::acp::legacy_subagent_locator`]）。
+fn fill_legacy_subagent(item_id: &str, body: &mut JournalBody) {
+    let JournalBody::ToolCall { tool_kind: ToolKind::Agent, input, subagent: subagent @ None, .. } = body else { return };
+    *subagent = match item_id.strip_prefix(IMPORT_PREFIX) {
+        Some(raw) => Some(SubagentLocator { call_id: Some(raw.to_string()), threads: Vec::new() }),
+        None => crate::acp::legacy_subagent_locator(item_id, input.as_deref()),
+    };
 }
 
 fn emit(app: &tauri::AppHandle, batches: Vec<JournalBatch>) {
@@ -562,7 +576,7 @@ pub(crate) fn from_chat_items(items: &[ChatItem], fallback_at: i64) -> Vec<Impor
             ChatItem::ToolUse { id, timestamp, name, kind, summary, detail, .. } => {
                 tools.insert(id.clone(), out.len());
                 out.push((
-                    format!("import:{id}"),
+                    format!("{IMPORT_PREFIX}{id}"),
                     None,
                     JournalBody::ToolCall {
                         name: name.clone(),
@@ -575,6 +589,8 @@ pub(crate) fn from_chat_items(items: &[ChatItem], fallback_at: i64) -> Vec<Impor
                         state: JournalToolState::Completed,
                         exit_code: None,
                         background: false,
+                        // 条目 id 加了导入前缀：记下原始 id，展开子任务时按它在会话文件里认委派。
+                        subagent: (*kind == ToolKind::Agent).then(|| SubagentLocator { call_id: Some(id.clone()), threads: Vec::new() }),
                     },
                     at(timestamp),
                 ));
@@ -656,13 +672,8 @@ fn tool_items_with_plan(
 }
 
 /// 派子代理的工具卡画成子任务块：调用上挂任务描述，回执上挂结局（同前端 journal.ts 的 delegation）。
-/// 子线程数取 input 里记的 `receiverThreadIds`（Codex），没有按 1 个算。
-fn mark_delegation(items: &mut [ChatItem], title: &str, input: Option<&str>, state: JournalToolState) {
-    let count = input
-        .and_then(|i| serde_json::from_str::<serde_json::Value>(i).ok())
-        .and_then(|v| v["receiverThreadIds"].as_array().map(|a| a.len() as u32))
-        .filter(|n| *n > 0)
-        .unwrap_or(1);
+/// `count` 是派出的子任务数（子任务定位里的子会话数，见 [`SubagentLocator::count`]）。
+fn mark_delegation(items: &mut [ChatItem], title: &str, count: u32, state: JournalToolState) {
     for chat in items {
         match chat {
             ChatItem::ToolUse { subagent, .. } => {
@@ -748,7 +759,7 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
                 Some(JournalItemState::Running) => ChatItem::ReasoningDelta { id, timestamp, text: text.clone() },
                 _ => ChatItem::Reasoning { id, timestamp, text: text.clone() },
             }),
-            JournalBody::ToolCall { name, tool_kind, detail, title, input, output, state, exit_code, background } => {
+            JournalBody::ToolCall { name, tool_kind, detail, title, output, state, exit_code, background, subagent, .. } => {
                 let from = out.len();
                 tool_items(
                     &mut out,
@@ -758,7 +769,7 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
                     Some((output.clone().unwrap_or_default(), *state, *exit_code)),
                 );
                 if *tool_kind == ToolKind::Agent {
-                    mark_delegation(&mut out[from..], title, input.as_deref(), *state);
+                    mark_delegation(&mut out[from..], title, subagent.as_ref().map_or(1, SubagentLocator::count), *state);
                 } else if *background && *state == JournalToolState::Running {
                     out.push(background_receipt(item, output.as_deref().unwrap_or_default()));
                 }
@@ -831,6 +842,7 @@ mod tests {
             state: JournalToolState::Completed,
             exit_code: None,
             background: false,
+            subagent: None,
         };
         let row = JournalRow {
             item_id: "tool:1".into(),
@@ -947,26 +959,53 @@ mod tests {
     /// 两端同一规则：前端 journal.test.ts 的同名用例。
     #[test]
     fn delegations_become_subagent_blocks() {
-        let item = |id: &str, state, input: Option<&str>| JournalItem {
+        let item = |id: &str, state, threads: &[&str]| JournalItem {
             id: id.into(), ord: 1, seq: 1, created_at: 0, updated_at: 0, turn_id: None,
             body: JournalBody::ToolCall {
                 name: "spawn_agent".into(), tool_kind: ToolKind::Agent, detail: None, title: "查一下".into(),
-                input: input.map(str::to_string), output: None, state, exit_code: None, background: false,
+                input: None, output: None, state, exit_code: None, background: false,
+                subagent: (!threads.is_empty()).then(|| SubagentLocator { call_id: None, threads: threads.iter().map(|t| t.to_string()).collect() }),
             },
         };
-        let out = to_chat_items(&[item("a", JournalToolState::Completed, Some(r#"{"receiverThreadIds":["t1","t2"]}"#))]);
+        let out = to_chat_items(&[item("a", JournalToolState::Completed, &["t1", "t2"])]);
         assert!(matches!(&out[0], ChatItem::ToolUse { subagent: Some(s), .. } if s.description == "查一下" && s.count == 2));
         assert!(matches!(&out[1], ChatItem::ToolResult { subagent: Some(o), .. } if o.completed == 2 && !o.interrupted));
-        let out = to_chat_items(&[item("b", JournalToolState::Interrupted, None)]);
+        let out = to_chat_items(&[item("b", JournalToolState::Interrupted, &[])]);
         assert!(matches!(&out[1], ChatItem::ToolResult { subagent: Some(o), .. } if o.completed == 0 && o.interrupted));
-        assert_eq!(to_chat_items(&[item("c", JournalToolState::Running, None)]).len(), 1);
+        assert_eq!(to_chat_items(&[item("c", JournalToolState::Running, &[])]).len(), 1);
         // 后台子代理：在跑但已有启动回执，回执上记成在跑（同前端 journalSteps.test.ts）。
-        let mut bg = item("d", JournalToolState::Running, None);
+        let mut bg = item("d", JournalToolState::Running, &[]);
         if let JournalBody::ToolCall { output, .. } = &mut bg.body {
             *output = Some("Async agent launched successfully.".into());
         }
         let out = to_chat_items(&[bg]);
         assert!(matches!(&out[1], ChatItem::ToolResult { subagent: Some(o), .. } if o.running == 1 && o.completed == 0 && !o.interrupted));
+    }
+
+    /// 记子任务定位之前写进库的派子代理工具卡：读出时补上定位。导入条目按导入前缀认，
+    /// 适配器写的交给各家日志转换器认（Claude 的条目 id、Codex input 里的子线程 id）。已有定位的不动。
+    #[test]
+    fn legacy_delegations_get_a_locator_when_read() {
+        let body = |input: Option<&str>| JournalBody::ToolCall {
+            name: "Agent".into(), tool_kind: ToolKind::Agent, detail: None, title: "查".into(),
+            input: input.map(str::to_string), output: None, state: JournalToolState::Completed, exit_code: None, background: false, subagent: None,
+        };
+        let located = |id: &str, input: Option<&str>| {
+            let mut b = body(input);
+            fill_legacy_subagent(id, &mut b);
+            match b { JournalBody::ToolCall { subagent, .. } => subagent, _ => unreachable!() }
+        };
+        assert_eq!(located("import:toolu_1", None).and_then(|l| l.call_id), Some("toolu_1".into()));
+        assert_eq!(located("claude:tool:toolu_2", Some("{}")).and_then(|l| l.call_id), Some("toolu_2".into()));
+        assert_eq!(located("codex:w", Some(r#"{"receiverThreadIds":["th1"]}"#)).map(|l| l.threads), Some(vec!["th1".to_string()]));
+        assert_eq!(located("acp:tool:x", None), None);
+        let mut kept = JournalBody::ToolCall {
+            name: "Agent".into(), tool_kind: ToolKind::Agent, detail: None, title: "查".into(), input: None, output: None,
+            state: JournalToolState::Completed, exit_code: None, background: false,
+            subagent: Some(SubagentLocator { call_id: Some("own".into()), threads: Vec::new() }),
+        };
+        fill_legacy_subagent("claude:tool:other", &mut kept);
+        assert!(matches!(kept, JournalBody::ToolCall { subagent: Some(l), .. } if l.call_id.as_deref() == Some("own")));
     }
 
     /// 后台命令在跑：给启动回执，回执上记一个在跑的后台任务；跑完（background 撤掉、state 定稿）就是普通回执。
@@ -978,6 +1017,7 @@ mod tests {
             body: JournalBody::ToolCall {
                 name: "Bash".into(), tool_kind: ToolKind::Run, detail: None, title: "sleep 180".into(), input: None,
                 output: Some("Command running in background with ID: b1.".into()), state, exit_code: None, background,
+                subagent: None,
             },
         };
         let out = to_chat_items(&[item(JournalToolState::Running, true)]);

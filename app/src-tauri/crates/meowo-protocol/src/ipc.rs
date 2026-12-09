@@ -181,6 +181,21 @@ pub struct SubagentProbeDto {
     /// 旧前端没有此字段时按 `#[serde(default)]` 拿到空列表，退回聚合 `status` 的口径。
     #[serde(default)]
     pub branches: Vec<SubagentBranchProbeDto>,
+    /// 还在跑时它此刻在做的一步：侧车里最近的一次工具调用。对话里折叠的子任务行据此写「读取 src/a.ts」，
+    /// 不用展开就知道它在干什么。已结束、或侧车尾部还没有工具调用时为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub activity: Option<SubagentStepDto>,
+}
+
+/// 子任务的一步（见 [`SubagentProbeDto::activity`]）：和对话里的工具行同一组字段，界面用同一套动词和摘要。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+pub struct SubagentStepDto {
+    pub name: String,
+    pub kind: ToolKind,
+    pub summary: String,
 }
 
 /// 工具调用的语义类别。由各家插件在适配层按**自己的工具名表**给出，前端只认这个字段，

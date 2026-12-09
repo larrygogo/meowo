@@ -4660,6 +4660,11 @@ mod tests {
             "sidechain 行必须被解析，实际：{items:?}"
         );
         assert!(matches!(&items[1], ChatItem::ToolUse { name, .. } if name == "Bash"));
+        // 主链还没回执时，探测带回它此刻在做的一步（侧车最近的工具调用），对话里折叠的子任务行据此显示。
+        let probe = crate::transcript::probe_subagent_state(&CLAUDE_TRANSCRIPT, &main, "toolu_target").expect("有当前一步就有探测结果");
+        let step = probe.activity.expect("侧车尾部有工具调用");
+        assert_eq!((step.name.as_str(), step.kind), ("Bash", crate::transcript::ToolKind::Run));
+        assert!(step.summary.contains("rg foo"), "摘要是命令原文：{}", step.summary);
 
         // 对不上的 toolUseId 不该硬凑一个流出来。
         assert!(

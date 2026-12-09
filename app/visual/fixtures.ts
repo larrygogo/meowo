@@ -185,6 +185,13 @@ export function flowStateItems(lang: "zh" | "en", ts: string): unknown[] {
     { type: "tool_use", id: "fs-t3", timestamp: ts, name: "Agent", kind: "agent", summary: zh ? "复核 schema 的边界情况" : "Review schema edge cases",
       subagent: { description: zh ? "复核 schema 的边界情况" : "Review schema edge cases", agent_type: "Explore", count: 1 } },
     { type: "tool_result", id: "fs-r3", timestamp: ts, tool_use_id: "fs-t3", text: "done", is_error: false, subagent: { running: 0, completed: 1, failed: 0 } },
+    // 失败的子任务、结论已交但它派出的后台活儿还在跑的子任务（次行「后台仍在运行」）。
+    { type: "tool_use", id: "fs-t3b", timestamp: ts, name: "Agent", kind: "agent", summary: zh ? "迁移旧版校验函数" : "Migrate legacy validators",
+      subagent: { description: zh ? "迁移旧版校验函数" : "Migrate legacy validators", agent_type: "general-purpose", count: 1 } },
+    { type: "tool_result", id: "fs-r3b", timestamp: ts, tool_use_id: "fs-t3b", text: "API Error: 500", is_error: true, subagent: { running: 0, completed: 0, failed: 1 } },
+    { type: "tool_use", id: "fs-t3c", timestamp: ts, name: "Agent", kind: "agent", summary: zh ? "跑一遍截图回归" : "Run the screenshot regression",
+      subagent: { description: zh ? "跑一遍截图回归" : "Run the screenshot regression", agent_type: "general-purpose", count: 1 } },
+    { type: "tool_result", id: "fs-r3c", timestamp: ts, tool_use_id: "fs-t3c", text: zh ? "截图回归已在后台启动，跑完会通知。" : "The screenshot regression is running in the background.", is_error: false, subagent: { running: 0, completed: 1, failed: 0, background_running: true } },
     { type: "assistant_text", id: "fs-a2", timestamp: ts, text: md },
     { type: "user_text", id: "fs-u2", timestamp: ts, text: cross },
     { type: "user_text", id: "fs-u2b", timestamp: ts, text: agentMsg },

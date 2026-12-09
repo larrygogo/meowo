@@ -136,8 +136,9 @@ describe("ChatWindow", () => {
     // 子任务自成一行，不被并进「N 个操作」那一坨；摘要显示的是描述而不是整包参数。
     const summary = await screen.findByText("验证审批双轨");
     // 停靠条的入口也叫「子任务」（词表统一后与时间线同词），这里只认时间线块的标签。
-    expect(screen.getByText("子任务", { selector: ".chat-subagent-label" })).toBeTruthy();
-    expect(screen.getByText("general-purpose")).toBeTruthy();
+    // 「子任务」字样只给读屏（图标已表达类型），类型挪到展开后的末尾。
+    expect(screen.getByText("子任务", { selector: ".chat-subagent-sr" })).toBeTruthy();
+    expect(summary.closest("summary")!.textContent).not.toContain("general-purpose");
     expect(document.querySelector(".chat-activity-group")).toBeNull();
     // 未展开前绝不请求：一个会话可能有几十个子任务。
     expect(invoke).not.toHaveBeenCalledWith("get_subagent_transcript", expect.anything());
@@ -149,6 +150,7 @@ describe("ChatWindow", () => {
     };
     toggle(true);
     expect(await screen.findByText(visibleText("子任务的结论"))).toBeTruthy();
+    expect(screen.getByText("类型：general-purpose")).toBeTruthy();
     // 嵌套时间线沿用同一套渲染：里面的工具调用也是扁平行。
     expect(document.querySelector(".chat-subagent .chat-flat-steps .chat-tool")).toBeTruthy();
 
