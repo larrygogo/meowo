@@ -6152,6 +6152,14 @@ button.chat-user-file:hover { background: var(--fill-hover); }
    气泡底色不参与；「展开全部」压在渐隐区正中。行数按 lh 算，跟字号走。 */
 .chat-user-text { position: relative; display: flex; flex-direction: column; align-items: flex-end; }
 .chat-user-clip.is-clampable { max-height: 10lh; overflow: hidden; }
+/* 引用小框（微信引用回复的样子）：在气泡下方、右对齐，灰底小字最多两行；底色比气泡浅一档，
+   一眼看出它不是这条消息的正文。可点：跳回原文；原文不在页面上时就地展开全文。 */
+.chat-user-quotes { display: flex; flex-direction: column; align-items: flex-end; gap: var(--sp-4); margin-top: var(--sp-6); }
+.chat-user-quote { box-sizing: border-box; max-width: 100%; padding: var(--sp-6) var(--sp-10); border: 0; border-radius: var(--radius-sm); background: var(--fill-hover); color: var(--cc-text-faint); font: inherit; font-size: var(--text-xs); line-height: var(--leading-normal); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; transition: background var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out); }
+.chat-user-quote:hover { background: var(--fill-selected); color: var(--cc-text-dim); }
+.chat-user-quote:not(.is-open) .chat-user-quote-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+/* 跳回原文时标出引的那一段（QuoteSelection 的 revealQuoteSource），2.4 秒后撤掉。 */
+::highlight(chat-quote-source) { background-color: color-mix(in srgb, var(--cc-brand-line) 28%, transparent); }
 .chat-user-text.is-clamped .chat-user-clip {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 4lh), transparent calc(100% - 0.5lh));
   mask-image: linear-gradient(to bottom, #000 calc(100% - 4lh), transparent calc(100% - 0.5lh));
@@ -6586,6 +6594,13 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .chat-review-bar .chat-review-bar-close { display: grid; place-items: center; width: var(--btn-h-sm); padding: 0; }
 .chat-review-bar button { height: var(--btn-h-sm); padding: 0 var(--sp-8); border: 0; border-radius: var(--radius-sm); background: var(--fill-selected); color: var(--cc-text); font: inherit; cursor: pointer; }
 .chat-review-bar button:hover { background: var(--fill-selected-hover); }
+/* 输入框上方的引用小框（照微信的引用回复）：灰底小字最多两行，右边 ×。和发出去后气泡下方的引用框同一种底色、字号，
+   输入时和发出后长得一样。独占一行排在附件条前面（order/flex 同 .chat-attachments）。 */
+.chat-compose-quotes { order: 0; flex: 0 0 100%; width: 100%; display: flex; flex-direction: column; gap: var(--sp-4); padding-bottom: var(--sp-4); }
+.chat-compose-quote { box-sizing: border-box; display: flex; align-items: flex-start; gap: var(--sp-6); min-width: 0; padding: var(--sp-6) var(--sp-4) var(--sp-6) var(--sp-10); border-radius: var(--radius-sm); background: var(--fill-hover); color: var(--cc-text-faint); font-size: var(--text-xs); line-height: var(--leading-normal); }
+.chat-compose-quote-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.chat-compose-quote-remove { flex: none; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--cc-text-faint); cursor: pointer; transition: background var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out); }
+.chat-compose-quote-remove:hover { background: var(--fill-selected); color: var(--cc-text); }
 .chat-attachments { width: 100%; display: flex; gap: var(--sp-7); overflow-x: auto; padding-bottom: var(--sp-2); order: 0; flex: 0 0 100%; }
 /* flex-basis 100% 是给对话窗输入框（横向换行）用的，让附件条独占一行。新建会话页的输入卡
    是纵向排列，100% 就成了「高度占满整张卡」：附件条被撑高、× 浮在缩略图上方很远，

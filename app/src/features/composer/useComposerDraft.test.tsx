@@ -149,15 +149,33 @@ describe("插入入口", () => {
     expect(result.current.prompt).toBe("b.ts ");
   });
 
-  it("引用接在已有内容后面，光标放到末尾", async () => {
+  it("引用进输入框上方的小框，正文不动、光标放到正文末尾；发出去的原文引用块在前", async () => {
     const { result, input } = setup();
     act(() => result.current.setPrompt("我的问题"));
     act(() => result.current.quoteIntoPrompt("一段回复"));
-    expect(result.current.prompt).toContain("我的问题");
-    expect(result.current.prompt).toContain("> 一段回复");
+    act(() => result.current.quoteIntoPrompt("  另一段\r\n\n\n\n第二行  "));
+    expect(result.current.prompt).toBe("我的问题");
+    expect(result.current.quotes).toEqual(["一段回复", "另一段\n\n第二行"]);
+    expect(result.current.outgoing).toBe("> 一段回复\n\n> 另一段\n>\n> 第二行\n\n我的问题");
     input.value = result.current.prompt;
     await flushFrame();
     expect(input.selectionStart).toBe(result.current.prompt.length);
+    act(() => result.current.removeQuote(0));
+    expect(result.current.quotes).toEqual(["另一段\n\n第二行"]);
+  });
+
+  it("发送链路按原文读写：清空连引用一起清，放回带引用的原文时引用回到小框", () => {
+    const { result } = setup();
+    act(() => result.current.setPrompt("问题"));
+    act(() => result.current.quoteIntoPrompt("引的话"));
+    const sent = { prompt: result.current.outgoing, attachments: [] };
+    act(() => result.current.clearSent(sent));
+    expect(result.current.prompt).toBe("");
+    expect(result.current.quotes).toEqual([]);
+    act(() => result.current.setPrompt("新写的"));
+    act(() => result.current.restoreDraft(sent.prompt, []));
+    expect(result.current.quotes).toEqual(["引的话"]);
+    expect(result.current.prompt).toBe("问题\n\n新写的");
   });
 
   it("检查卡「让 AI 修」：空框放整句、已有这句不重复、有别的草稿另起一段", () => {

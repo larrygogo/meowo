@@ -1905,6 +1905,8 @@ export const zh = {
     // 选中 AI 回复里的一段引用进输入框（QuoteSelection.tsx）。
     quote: "引用",
     quoteTip: "把选中的内容引用到输入框，再写下你的问题",
+    quoteJumpTip: "跳到原文",
+    quoteRemove: "删除引用",
     // 长回复的目录（ReplyOutline.tsx）。
     outline: (count: number) => `目录 · ${count}`,
     outlineLabel: "这条回复的目录",
