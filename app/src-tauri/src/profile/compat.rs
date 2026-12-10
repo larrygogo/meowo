@@ -247,17 +247,25 @@ fn adapt_not_found(mut original: Upstream, buffered: Vec<u8>) -> Result<Upstream
     let mut value: serde_json::Value = serde_json::from_slice(&buffered).unwrap_or_else(|_| {
         serde_json::json!({"type":"error","error":{"type":"invalid_request_error","message":text}})
     });
-    let message = value
-        .pointer("/error/message")
-        .and_then(|v| v.as_str())
-        .or_else(|| value["message"].as_str())
-        .unwrap_or(&text)
-        .to_string();
-    let message = format!("上游 HTTP 404：{message}");
-    if value.pointer("/error/message").is_some() {
-        value["error"]["message"] = message.into();
+    let message = if value.is_object() {
+        value
+            .pointer("/error/message")
+            .and_then(|v| v.as_str())
+            .or_else(|| value["message"].as_str())
+            .unwrap_or(&text)
+            .to_string()
     } else {
-        value["message"] = message.into();
+        text.clone()
+    };
+    let message = format!("上游 HTTP 404：{message}");
+    if value.is_object() {
+        if value.pointer("/error/message").is_some() {
+            value["error"]["message"] = message.into();
+        } else {
+            value["message"] = message.into();
+        }
+    } else {
+        value = serde_json::json!({"type":"error","error":{"type":"invalid_request_error","message":message}});
     }
     original.status = 400;
     original.reason = "Bad Request".into();

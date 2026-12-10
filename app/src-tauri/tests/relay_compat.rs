@@ -54,6 +54,10 @@ fn fake_upstream(seen: Arc<Mutex<Vec<(String, Value)>>>) -> String {
                 (200, "application/json", "{}".to_string())
             } else if first.starts_with("GET /v1/other") {
                 (404, "application/json", json!({"error":"literal-other-error"}).to_string())
+            } else if first.starts_with("GET /v1/array") {
+                (404, "application/json", json!(["literal-array-error"]).to_string())
+            } else if first.starts_with("GET /v1/string") {
+                (404, "application/json", json!("literal-string-error").to_string())
             } else if first.starts_with("GET /v1/models") {
                 (200, "application/json", json!({"object":"list","data":[{"id":"claude-opus-5-5"},{"id":"claude-sonnet-5-5"}]}).to_string())
             } else if body["thinking"]["display"] == "updates" {
@@ -128,6 +132,19 @@ fn api_profile_compat_downgrades_only_unsupported_thinking_display() {
         error => panic!("其他错误应原样返回：{error}"),
     }
     assert_eq!(seen.lock().unwrap().len(), 4, "其他错误不重试");
+    for (path, expected) in [("array", "literal-array-error"), ("string", "literal-string-error")] {
+        let error = ureq::get(&format!("{endpoint}/{path}")).call().unwrap_err();
+        match error {
+            ureq::Error::Status(code, response) => {
+                assert_eq!(code, 400);
+                let body = response.into_string().unwrap();
+                assert!(body.contains(expected));
+                assert!(body.contains("上游 HTTP 404"));
+            }
+            error => panic!("{path} 错误应保留：{error}"),
+        }
+    }
+    assert_eq!(seen.lock().unwrap().len(), 6, "非对象 JSON 也不重试");
 
     let models = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -161,17 +178,20 @@ fn api_profile_compat_downgrades_only_unsupported_thinking_display() {
     let _ = std::fs::remove_dir_all(&meowo_dir);
 }
 
-fn fake_not_found() -> String {
+fn fake_not_found_with(body: &'static str) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
             let _ = read_request(&mut stream);
-            let body = r#"{"type":"error","error":{"type":"invalid_request_error","message":"literal-upstream-error"}}"#;
             let _ = write!(stream, "HTTP/1.1 404 TEST\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
         }
     });
     format!("http://{addr}/v1")
+}
+
+fn fake_not_found() -> String {
+    fake_not_found_with(r#"{"type":"error","error":{"type":"invalid_request_error","message":"literal-upstream-error"}}"#)
 }
 
 #[test]
@@ -233,6 +253,33 @@ fn real_claude_code_shows_upstream_error_text() {
         .expect("启动本机 claude");
     let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(text.contains("literal-upstream-error"), "真实 CLI 没展示上游正文：{text}");
+    assert!(text.contains("上游 HTTP 404"), "没有保留原状态：{text}");
+
+    let _ = std::fs::remove_dir_all(&claude_dir);
+    let _ = std::fs::remove_dir_all(&meowo_dir);
+}
+
+
+#[test]
+#[ignore = "本机真实 Claude Code 探针：只跑 --ignored"]
+fn real_claude_code_handles_json_array_error() {
+    let claude_dir = tmp_dir("real-array");
+    let meowo_dir = tmp_dir("meowo");
+    std::env::set_var("CLAUDE_CONFIG_DIR", &claude_dir);
+    std::env::set_var("MEOWO_DB", meowo_dir.join("board.db"));
+    std::fs::write(meowo_dir.join("settings.json"), "{}").unwrap();
+    let id = api::create("claude", "数组错误", &fake_not_found_with(r#"["literal-upstream-error"]"#), "claude-opus-5-5", "bearer", "sk-test").unwrap();
+    let env = api::launch_env("claude", Some(&id));
+    let output = std::process::Command::new("claude")
+        .args(["-p", "只回复 OK", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
+        .envs(env)
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        .env_remove("MEOWO_PTY_LAUNCH")
+        .current_dir(&claude_dir)
+        .output()
+        .expect("启动本机 claude");
+    let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(text.contains("literal-upstream-error"), "数组错误没有包装展示：{text}");
     assert!(text.contains("上游 HTTP 404"), "没有保留原状态：{text}");
 
     let _ = std::fs::remove_dir_all(&claude_dir);
