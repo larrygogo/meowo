@@ -2377,6 +2377,8 @@ export type LoginDone = LoginDoneEvent;
 
 /** 该 provider 是否已登录：账号能解析出来就算登录（三家判据各异，已在后端 account() 内收敛）。 */
 export function isLoggedIn(payload: ProviderAccountPayload | undefined): boolean {
+  // 当前是 API 账号：凭据是 Key，不走 OAuth 登录，亮登录入口只会登进错的地方。
+  if (payload?.active_is_api) return true;
   // 凭据彻底失效（login_expired）的账号资料还在，但已登不上，按未登录处理。
   return !!payload?.account && !payload.account.login_expired;
 }
