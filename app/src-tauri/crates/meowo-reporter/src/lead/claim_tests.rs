@@ -473,3 +473,44 @@ fn hidden_reason_lists_tasks_with_phase_and_owner() {
     assert!(reason.contains("c-orphan（phase=implement，无主）"), "{reason}");
     assert!(reason.contains("active=c-orphan"), "{reason}");
 }
+
+/// 2026-12-10 用户截图：一条 evidence 写成了字符串，面板整份拒收（「验收清单格式有误」），用户只能自己去找
+/// agent 转述。写任务文件的当下就把哪一条、错在哪告诉 agent；清单合格时不打扰。
+#[test]
+fn malformed_acceptance_is_reported_to_the_agent_on_write() {
+    let e = env();
+    let repo = e.d.join("acc-repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    let home = meowo_agent::lead_paths::ensure_lead_home(&repo).unwrap();
+    let t = task(home.parent().unwrap(), "2026-12-10-acc", "verify");
+    let claim = || {
+        let data = json!({"session_id":"s1","cwd":repo,"tool_name":"Write","tool_input":{"file_path":t.join("acceptance.json")}});
+        run("claim", &data.to_string(), &e.reg).stdout
+    };
+    assert_eq!(claim(), None, "合格的清单不提示");
+
+    // 实拍形状（id、文字缩短）：第 2 条的 evidence 是一段字符串。
+    fs::write(t.join("acceptance.json"), r#"[{"id":7,"check":"a","passes":true},{"id":8,"check":"b","passes":true,"evidence":"final-311b09a/：e2e 全过"}]"#).unwrap();
+    let out: Value = serde_json::from_str(&claim().expect("坏清单要提示")).unwrap();
+    let hint = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(hint.contains("第 2 条（id 8）的 evidence 必须是对象数组"), "{hint}");
+    assert!(hint.contains(&t.join("acceptance.json").display().to_string()), "{hint}");
+    assert_eq!(owner(&t), "s1", "提示不妨碍认领");
+}
+
+#[test]
+fn acceptance_problem_points_at_the_field() {
+    assert_eq!(acceptance_problem(r#"[{"id":1,"check":"x"}]"#), None);
+    assert_eq!(acceptance_problem(r#"[{"id":1,"check":"x","evidence":null}]"#), None);
+    assert!(acceptance_problem("{坏").unwrap().starts_with("不是合法的 JSON"));
+    assert_eq!(acceptance_problem(r#"{"id":1}"#).unwrap(), "顶层必须是数组");
+    assert_eq!(acceptance_problem(r#"[{"check":"x"}]"#).unwrap(), "第 1 条缺少 id");
+    assert_eq!(acceptance_problem(r#"[{"id":1,"check":"x"},{"id":1,"check":"y"}]"#).unwrap(), "第 2 条的 id 1 和前面重复");
+    assert_eq!(acceptance_problem(r#"[{"id":"a","check":" "}]"#).unwrap(), "第 1 条（id a）缺少 check 文字");
+    let missing = acceptance_problem(r#"[{"id":"a","check":"x","evidence":[{"command":"c","result":"r"}]}]"#).unwrap();
+    assert!(missing.contains("revision"), "缺字段时带上解析器原话：{missing}");
+    // 与面板同一判据：提示说合格的，面板一定读得出来。
+    for raw in [r#"[{"id":1,"check":"x","evidence":[{"command":"c","result":"r","revision":"v","reference":"f","limitations":"无"}]}]"#, r#"[{"id":1,"check":"x","evidence":"s"}]"#] {
+        assert_eq!(acceptance_problem(raw).is_none(), review_checks_raw(raw).is_ok(), "{raw}");
+    }
+}
