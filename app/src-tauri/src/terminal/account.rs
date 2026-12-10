@@ -536,6 +536,21 @@ pub(crate) fn prepare_launch_profile(provider: &str, profile: Option<&str>, cwd:
     }
 }
 
+/// 这次启动要加的压缩时机变量。用户在设置里给这家填了、或系统环境里本来就有同名变量时不加，以用户为准。
+fn compaction_env(
+    agent: &'static dyn meowo_agent::AgentPlugin,
+    prefs: meowo_agent::CompactionPrefs,
+    user: &[(String, String)],
+    inherited: impl Fn(&str) -> bool,
+) -> Vec<(String, String)> {
+    agent
+        .compaction_knobs()
+        .env(prefs)
+        .into_iter()
+        .filter(|(key, _)| !inherited(key) && !user.iter().any(|(k, _)| k == key))
+        .collect()
+}
+
 pub(crate) fn launch_env_for_exact_profile(
     agent: &'static dyn meowo_agent::AgentPlugin,
     profile: Option<&str>,
@@ -543,12 +558,7 @@ pub(crate) fn launch_env_for_exact_profile(
     // 压缩时机放最前：用户自己填的、或系统环境里本来就有的同名变量以用户为准。
     let user = crate::agent_launch::user_env(agent.id());
     let prefs = crate::settings::compaction_prefs(&crate::settings::load_settings());
-    let mut env: Vec<(String, String)> = agent
-        .compaction_knobs()
-        .env(prefs)
-        .into_iter()
-        .filter(|(key, _)| std::env::var_os(key).is_none() && !user.iter().any(|(k, _)| k == key))
-        .collect();
+    let mut env = compaction_env(agent, prefs, &user, |key| std::env::var_os(key).is_some());
     // 用户在设置里给这家填的环境变量放在 Meowo 自己的变量前面：同名时 Meowo 的覆盖它（代理、中转、账号隔离）。
     env.extend(user);
     env.extend(base_launch_env(agent, profile));
@@ -870,5 +880,51 @@ mod sessions_off_profile_tests {
         let ids = [-7, old, on_target, other_agent, 999_999];
         let got = filter_sessions_off_profile(ids, &store, "claude", None).unwrap();
         assert_eq!(got, vec![old]);
+    }
+}
+
+#[cfg(test)]
+mod compaction_env_tests {
+    use super::compaction_env;
+    use meowo_agent::CompactionPrefs;
+
+    const PREFS: CompactionPrefs = CompactionPrefs { idle_min: Some(100_000), auto_at: Some(200_000) };
+
+    #[test]
+    fn claude_gets_both_variables_by_default() {
+        let claude = meowo_agent::by_id("claude").unwrap();
+        let env = compaction_env(claude, PREFS, &[], |_| false);
+        assert!(env.contains(&("CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS".into(), "100000".into())));
+        assert!(env.contains(&("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), "200000".into())));
+    }
+
+    #[test]
+    fn user_or_inherited_variable_wins() {
+        let claude = meowo_agent::by_id("claude").unwrap();
+        let user = vec![("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(), "500000".to_string())];
+        let env = compaction_env(claude, PREFS, &user, |key| key == "CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS");
+        assert!(env.is_empty(), "{env:?}");
+    }
+
+    #[test]
+    fn follow_cli_adds_nothing_and_other_agents_get_no_env() {
+        let claude = meowo_agent::by_id("claude").unwrap();
+        assert!(compaction_env(claude, CompactionPrefs::default(), &[], |_| false).is_empty());
+        for id in ["codex", "kimi", "opencode", "antigravity"] {
+            let agent = meowo_agent::by_id(id).unwrap();
+            assert!(compaction_env(agent, PREFS, &[], |_| false).is_empty(), "{id}");
+        }
+    }
+
+    /// 走真实入口：读本机 ~/.meowo/settings.json 拼 claude 与 codex 的启动环境和参数（手动跑，看输出）。
+    #[test]
+    #[ignore]
+    fn live_launch_env_and_args() {
+        let env = super::launch_env_for_profile(Some("claude"), None);
+        let keep: Vec<_> = env.iter().filter(|(k, _)| k.contains("COMPACT")).collect();
+        println!("claude env: {keep:?}");
+        let codex = meowo_agent::by_id("codex").unwrap();
+        let args = crate::session_settings::args_for_selections(codex, &Default::default(), &[], None, true);
+        println!("codex resume args: {args:?}");
     }
 }
