@@ -725,6 +725,12 @@ pub trait AgentPlugin: Sync {
         None
     }
 
+    /// [`Self::model_catalog_command`] 列出的清单会不会随工作目录变（opencode 读项目里的 opencode.json）。
+    /// 宿主按这个决定清单缓存要不要分目录存：不随目录变的，新建页打开时问到的清单发送时直接复用。
+    fn model_catalog_reads_project(&self) -> bool {
+        false
+    }
+
     /// 会话里切模型的机制（见 [`crate::ModelSwitch`]）。None = 没有确定的方式（退回终端菜单兜底）。
     fn model_switch(&self) -> Option<crate::ModelSwitch> {
         None
