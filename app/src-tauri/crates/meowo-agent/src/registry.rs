@@ -118,6 +118,9 @@ pub struct ModelCatalogEntry {
     /// 这个模型能不能用要看服务端（如个人账号的预览模型取决于配额与实验开关，离线算不准；
     /// 出处是已移除的 gemini 插件，research-kimi-gemini §3.1），菜单如实标出。
     pub uncertain: bool,
+    /// 来自 API 账号所接中转站的 `/models`：中转站支持哪些模型以它为准，菜单只列这些，
+    /// 不再拼插件内置的官方别名（那是官方账号的清单，中转站未必认）。
+    pub relay: bool,
 }
 
 impl ModelCatalogEntry {
@@ -130,6 +133,7 @@ impl ModelCatalogEntry {
             default_effort: None,
             is_default: false,
             uncertain: false,
+            relay: false,
         }
     }
 }

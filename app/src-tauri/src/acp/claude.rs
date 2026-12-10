@@ -580,7 +580,19 @@ fn spawn(
             // 当前模型：启动时带了 --model 就是它，否则是清单第一项（Claude 把「默认（推荐）」排第一）。
             if let Some(mut options) = super::options::claude_models(&response) {
                 let launched = session.applied.lock().ok().and_then(|a| a.get("model").cloned());
-                options.model = launched.or_else(|| options.models.first().map(|m| m.id.clone()));
+                // API 账号：Claude 报的是官方那套（接了中转也一样），换成中转站列的。
+                let relay = env
+                    .iter()
+                    .find(|(name, _)| name == crate::profile::PROFILE_ENV)
+                    .and_then(|(_, profile)| crate::session_settings::relay_catalog(meowo_agent::id::CLAUDE.as_str(), profile))
+                    .and_then(Result::ok);
+                if let Some(relay) = relay {
+                    let default = relay.iter().find(|entry| entry.is_default).map(|entry| entry.id.clone());
+                    options.models = super::options::relay_models(&options.models, &relay);
+                    options.model = launched.or(default);
+                } else {
+                    options.model = launched.or_else(|| options.models.first().map(|m| m.id.clone()));
+                }
                 super::options::set(sid, options);
             }
         }

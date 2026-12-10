@@ -99,7 +99,7 @@ describe("对话窗运行日志", () => {
       if (command === "managed_terminal_frame") return Promise.resolve(emptyComposerFrame("kimi"));
       if (command === "apply_session_settings") return Promise.resolve({ kind: "applied", sessionId: 804, confirmed: false, reason: null });
       if (command === "agent_model_catalog") return Promise.resolve([
-        { id: "kimi-code/k3", label: "K3", group: "managed:kimi-code", efforts: [], default_effort: null, is_default: false, uncertain: false },
+        { id: "kimi-code/k3", label: "K3", group: "managed:kimi-code", efforts: [], default_effort: null, is_default: false, uncertain: false, relay: false },
       ]);
       return base(command, args);
     });
@@ -120,7 +120,7 @@ describe("对话窗运行日志", () => {
       if (command === "managed_terminal_frame") return Promise.resolve(emptyComposerFrame("codex"));
       if (command === "apply_session_settings") return Promise.reject("settings/model_unknown");
       if (command === "agent_model_catalog") return Promise.resolve([
-        { id: "gpt-6.1-sol", label: "GPT-6.1-Sol", group: null, efforts: [], default_effort: null, is_default: false, uncertain: false },
+        { id: "gpt-6.1-sol", label: "GPT-6.1-Sol", group: null, efforts: [], default_effort: null, is_default: false, uncertain: false, relay: false },
       ]);
       return base(command, args);
     });
