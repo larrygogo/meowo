@@ -27,7 +27,7 @@ import { icAlert, icCheck, icTerminal } from "../../icons/glyphs";
 import { busyProps } from "../../busyButton";
 import { ReplyOutline, useOutline } from "./ReplyOutline";
 import { NewRowsMark } from "./newRows";
-import { splitUserQuotes } from "./QuoteSelection";
+import { findQuoteSource, revealQuoteSource, splitUserQuotes } from "./QuoteSelection";
 
 export function MessageCopyButton({ text, className = "chat-message-copy" }: { text: string; className?: string }) {
   const t = useT();
@@ -184,9 +184,7 @@ function CrossMessageBlock({ message }: { message: CrossMessage }) {
     const el = bodyRef.current;
     if (!el) return;
     // +4 容差：亚像素行高会让恰好齐平的块虚报溢出，白挂一个点了没变化的按钮。
-    // 引用段收起时各自限 3 行：整条没到 10 行也可能有引用被截，同样要给「展开全部」。
-    const measure = () => setOverflowing(el.scrollHeight > el.clientHeight + 4
-      || Array.from(el.querySelectorAll<HTMLElement>(".chat-user-quote")).some((quote) => quote.scrollHeight > quote.clientHeight + 4));
+    const measure = () => setOverflowing(el.scrollHeight > el.clientHeight + 4);
     measure();
     // 只在文本变化时量一次是不够的（复核指出）：窗口变窄会让原本齐平的消息超高、
     // 变宽则相反，不复测就出现「短消息挂着展开钮」或「该有钮的没有」。
@@ -491,9 +489,7 @@ function UserBubbleText({ id, body, images = [], files = [] }: {
     const el = textRef.current;
     if (!el) return;
     // +4 容差：亚像素行高会让恰好 10 行的消息虚报溢出。
-    // 引用段收起时各自限 3 行：整条没到 10 行也可能有引用被截，同样要给「展开全部」。
-    const measure = () => setOverflowing(el.scrollHeight > el.clientHeight + 4
-      || Array.from(el.querySelectorAll<HTMLElement>(".chat-user-quote")).some((quote) => quote.scrollHeight > quote.clientHeight + 4));
+    const measure = () => setOverflowing(el.scrollHeight > el.clientHeight + 4);
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
@@ -501,14 +497,20 @@ function UserBubbleText({ id, body, images = [], files = [] }: {
     return () => observer.disconnect();
   }, [body]);
   const clamped = !expanded;
-  // 选中回复「引用」进来的段落（QuoteSelection）发出后是 `> ` 开头的原文，气泡里画成引用块，
-  // 和自己写的话分开；没有引用就照旧整段原文。复制、撤回仍用原文。
-  const segments = useMemo(() => {
+  // 选中回复「引用」进来的段落（QuoteSelection）发出后是 `> ` 开头的原文。照微信的引用回复：
+  // 气泡里只放自己写的话，引的原文挪到气泡下方的灰色小框，点一下跳回原文。复制、撤回仍用原文。
+  const { own, quotes } = useMemo(() => {
     const parts = splitUserQuotes(body);
-    return parts.some((part) => part.quote) ? parts : null;
+    if (!parts.some((part) => part.quote)) return { own: body, quotes: [] as string[] };
+    return {
+      own: parts.filter((part) => !part.quote).map((part) => part.text).join("\n\n"),
+      quotes: parts.filter((part) => part.quote).map((part) => part.text),
+    };
   }, [body]);
+  const hasBubble = Boolean(own) || images.length > 0 || files.length > 0;
   return (
-    <div className={"chat-user-text" + (clamped && overflowing ? " is-clamped" : "")}>
+    <>
+    {hasBubble && <div className={"chat-user-text" + (clamped && overflowing ? " is-clamped" : "")}>
       {/* 气泡（底色、内边距）在外层，限高与渐隐落在正文层：深色主题气泡色是半透明 rgba，
           「渐变到气泡色」的遮罩盖不住字（UI 调研 chat #13 实拍无渐隐），只能对文字层 mask。
           正文层保留 .chat-text：正文排版规则与按 .chat-text 找正文的地方都不用改。 */}
@@ -516,9 +518,7 @@ function UserBubbleText({ id, body, images = [], files = [] }: {
         {images.length > 0 && (
           <div className="chat-user-images">{images.map((image) => <ImageRef path={image.path} key={image.key} />)}</div>
         )}
-        {body && <div ref={textRef} className={"chat-text chat-user-clip" + (clamped ? " is-clampable" : "")}>{segments ? segments.map((segment, index) => (
-          segment.quote ? <blockquote className="chat-user-quote" key={index}>{segment.text}</blockquote> : <div key={index}>{segment.text}</div>
-        )) : body}</div>}
+        {own && <div ref={textRef} className={"chat-text chat-user-clip" + (clamped ? " is-clampable" : "")}>{own}</div>}
         {files.length > 0 && (
           <div className="chat-user-files">{files.map((file) => <UserFileCard path={file.path} key={file.key} />)}</div>
         )}
@@ -528,7 +528,31 @@ function UserBubbleText({ id, body, images = [], files = [] }: {
           {expanded ? t.chat.approvalCollapse : t.chat.approvalExpand}
         </button>
       )}
-    </div>
+    </div>}
+    {quotes.length > 0 && <div className="chat-user-quotes">{quotes.map((quote, index) => <UserQuoteRef text={quote} key={index} />)}</div>}
+    </>
+  );
+}
+
+/// 气泡下方的引用小框（微信引用回复的样子）：最多两行，点一下把原文滚到眼前并高亮那一段；
+/// 原文已经不在页面上（被清屏、太早没加载）时，点了就地展开全文，不让点击落空。
+function UserQuoteRef({ text }: { text: string }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  return (
+    <button
+      type="button"
+      className={"chat-user-quote" + (open ? " is-open" : "")}
+      data-tip={open ? undefined : t.chat.quoteJumpTip}
+      aria-expanded={open}
+      onClick={(event) => {
+        const range = findQuoteSource(event.currentTarget, text);
+        if (range) revealQuoteSource(range);
+        else setOpen(!open);
+      }}
+    >
+      <span className="chat-user-quote-text">{text}</span>
+    </button>
   );
 }
 

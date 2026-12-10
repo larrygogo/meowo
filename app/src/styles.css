@@ -6147,12 +6147,14 @@ button.chat-user-file:hover { background: var(--fill-hover); }
    气泡底色不参与；「展开全部」压在渐隐区正中。行数按 lh 算，跟字号走。 */
 .chat-user-text { position: relative; display: flex; flex-direction: column; align-items: flex-end; }
 .chat-user-clip.is-clampable { max-height: 10lh; overflow: hidden; }
-/* 用户气泡里的引用段（选中回复「引用」进来的）：竖线和颜色跟回复正文的 .chat-md blockquote 一致，
-   字小一档，和自己写的问题分开；收起时每段限 3 行，展开全部后看全文。 */
-.chat-user-quote { margin: var(--sp-8) 0; padding-left: var(--sp-10); border-left: 2px solid var(--line-strong); color: var(--cc-text-dim); font-size: var(--text-sm); line-height: var(--leading-normal); }
-.chat-user-quote:first-child { margin-top: 0; }
-.chat-user-quote:last-child { margin-bottom: 0; }
-.chat-user-clip.is-clampable .chat-user-quote { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+/* 引用小框（微信引用回复的样子）：在气泡下方、右对齐，灰底小字最多两行；底色比气泡浅一档，
+   一眼看出它不是这条消息的正文。可点：跳回原文；原文不在页面上时就地展开全文。 */
+.chat-user-quotes { display: flex; flex-direction: column; align-items: flex-end; gap: var(--sp-4); margin-top: var(--sp-6); }
+.chat-user-quote { box-sizing: border-box; max-width: 100%; padding: var(--sp-6) var(--sp-10); border: 0; border-radius: var(--radius-sm); background: var(--fill-hover); color: var(--cc-text-faint); font: inherit; font-size: var(--text-xs); line-height: var(--leading-normal); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; transition: background var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out); }
+.chat-user-quote:hover { background: var(--fill-selected); color: var(--cc-text-dim); }
+.chat-user-quote:not(.is-open) .chat-user-quote-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+/* 跳回原文时标出引的那一段（QuoteSelection 的 revealQuoteSource），2.4 秒后撤掉。 */
+::highlight(chat-quote-source) { background-color: color-mix(in srgb, var(--cc-brand-line) 28%, transparent); }
 .chat-user-text.is-clamped .chat-user-clip {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 4lh), transparent calc(100% - 0.5lh));
   mask-image: linear-gradient(to bottom, #000 calc(100% - 4lh), transparent calc(100% - 0.5lh));

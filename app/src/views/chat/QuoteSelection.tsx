@@ -49,6 +49,58 @@ export function splitUserQuotes(body: string): UserTextSegment[] {
     .filter((segment) => segment.text.trim());
 }
 
+/** 在 from 之前的 AI 正文里找引用的出处，返回覆盖原文的 Range；找不到（原文已不在页面上、被改写过）返回 null。
+ *  引用文字取自选区的 toString，和正文 textContent 只差空白（换行、缩进、列表间距），比对时去掉全部空白。
+ *  先找整段；整段对不上（超长被截断、跨块排版差异）退回前 40 个字定位，至少能跳到那一处。
+ *  从近往远找：同一句话出现在好几条回复里时，用户引的多半是最近那条。 */
+export function findQuoteSource(from: Element, quote: string): Range | null {
+  const full = quote.replace(/…$/, "").replace(/\s+/g, "");
+  if (!full) return null;
+  const candidates = Array.from(from.ownerDocument.querySelectorAll(ASSISTANT_TEXT))
+    .filter((el) => el.compareDocumentPosition(from) & Node.DOCUMENT_POSITION_FOLLOWING)
+    .reverse();
+  for (const needle of [full, full.slice(0, 40)]) {
+    for (const el of candidates) {
+      // 每个非空白字符记下它所在的文字节点和偏移，拼成去空白的串去搜，命中后按下标换回 DOM 位置。
+      const marks: { node: Text; offset: number }[] = [];
+      let joined = "";
+      const walker = from.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        const data = node.data;
+        for (let i = 0; i < data.length; i += 1) {
+          if (/\s/.test(data[i])) continue;
+          marks.push({ node, offset: i });
+          joined += data[i];
+        }
+      }
+      const at = joined.indexOf(needle);
+      if (at < 0) continue;
+      const start = marks[at];
+      const end = marks[at + needle.length - 1];
+      const range = from.ownerDocument.createRange();
+      range.setStart(start.node, start.offset);
+      range.setEnd(end.node, end.offset + 1);
+      return range;
+    }
+  }
+  return null;
+}
+
+/** 点引用框跳回原文：把原文滚到对话区中间，用文字高亮标出引的那一段，停一会儿自己褪掉。
+ *  高亮走 CSS Custom Highlight，不改正文 DOM（正文是 React 渲染的，插 <mark> 会被下次渲染冲掉或打乱）。 */
+const SOURCE_HIGHLIGHT = "chat-quote-source";
+let clearSourceHighlight = 0;
+export function revealQuoteSource(range: Range) {
+  const anchor = range.startContainer.parentElement;
+  anchor?.scrollIntoView?.({ block: "center" });
+  const registry = typeof CSS !== "undefined" ? (CSS as unknown as { highlights?: Map<string, unknown> }).highlights : undefined;
+  const HighlightCtor = (globalThis as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+  if (!registry || !HighlightCtor) return;
+  registry.set(SOURCE_HIGHLIGHT, new HighlightCtor(range));
+  window.clearTimeout(clearSourceHighlight);
+  clearSourceHighlight = window.setTimeout(() => registry.delete(SOURCE_HIGHLIGHT), 2400);
+}
+
 function elementOf(node: Node | null): Element | null {
   return node instanceof Element ? node : node?.parentElement ?? null;
 }

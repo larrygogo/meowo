@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendQuote, pickQuote, quoteBlock, QuoteSelection, splitUserQuotes } from "./QuoteSelection";
+import { appendQuote, findQuoteSource, pickQuote, quoteBlock, QuoteSelection, splitUserQuotes } from "./QuoteSelection";
 
 afterEach(() => {
   cleanup();
@@ -40,6 +40,34 @@ describe("用户气泡拆出引用段", () => {
     expect(splitUserQuotes("if a > b\n  > 不是引用\n>不带空格也不是")).toEqual([
       { quote: false, text: "if a > b\n  > 不是引用\n>不带空格也不是" },
     ]);
+  });
+});
+
+describe("引用小框找回原文", () => {
+  afterEach(() => { document.body.innerHTML = ""; });
+
+  function mount(html: string) {
+    document.body.innerHTML = html;
+    return document.getElementById("from")!;
+  }
+
+  it("忽略空白差异找到原文，从近往远找，只找这条消息之前的回复", () => {
+    const from = mount(`
+      <article class="chat-message is-assistant"><div class="chat-text" id="old"><p>规则都收进了 <code>login.ts</code></p></div></article>
+      <article class="chat-message is-assistant"><div class="chat-text" id="near"><p>规则都收进了</p><p><code>login.ts</code>，删掉了重复判断</p></div></article>
+      <article class="chat-message is-user"><button id="from">引用</button></article>
+      <article class="chat-message is-assistant"><div class="chat-text"><p>规则都收进了 login.ts</p></div></article>`);
+    const range = findQuoteSource(from, "规则都收进了\nlogin.ts")!;
+    expect(range.toString().replace(/\s+/g, "")).toBe("规则都收进了login.ts");
+    expect(document.getElementById("near")!.contains(range.startContainer)).toBe(true);
+  });
+
+  it("超长被截断的引用退回按开头定位；原文不在页面上返回 null", () => {
+    const from = mount(`
+      <article class="chat-message is-assistant"><div class="chat-text"><p>${"甲".repeat(50)}乙</p></div></article>
+      <article class="chat-message is-user"><button id="from">引用</button></article>`);
+    expect(findQuoteSource(from, `${"甲".repeat(50)}丙…`)).not.toBeNull();
+    expect(findQuoteSource(from, "页面上没有的话")).toBeNull();
   });
 });
 
