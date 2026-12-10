@@ -267,11 +267,27 @@ fn fetch_with_policy(
     let mut result = cap.fetch_usage(inst, &p.as_ports());
     // 登录过期（切到久没用的账号最常见）：账号上没进程在跑时替它刷新一次再取。有进程在跑就不动，
     // 刷新会把它手里的 refresh token 作废；它自己会刷新。
-    if result.as_ref().is_err_and(|code| code == meowo_agent::USAGE_EXPIRED) && account_idle(id, inst) {
+    let refresh_blocked = REFRESH_FAILED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .is_some_and(|until| now < *until);
+    if result.as_ref().is_err_and(|code| code == meowo_agent::USAGE_EXPIRED) && !refresh_blocked && account_idle(id, inst) {
         match cap.refresh_login(inst, &p.as_ports()) {
-            Ok(()) => result = cap.fetch_usage(inst, &p.as_ports()),
+            Ok(()) => {
+                REFRESH_FAILED.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                result = cap.fetch_usage(inst, &p.as_ports());
+            }
             Err(code) if code == USAGE_UNSUPPORTED => {}
-            Err(code) => result = Err(code),
+            Err(code) => {
+                if code == meowo_agent::USAGE_EXPIRED {
+                    REFRESH_FAILED
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key.clone(), now + REFRESH_FAILED_BACKOFF_MS);
+                }
+                result = Err(code);
+            }
         }
     }
     let mut map = BACKOFF.lock().unwrap_or_else(|e| e.into_inner());
@@ -306,8 +322,20 @@ fn account_idle(id: AgentId, inst: &meowo_agent::Installation) -> bool {
         .installation_for_profile(&std::env::temp_dir())
         .map(|i| i.profile_env().into_iter().map(|(k, _)| k).collect())
         .unwrap_or_default();
-    idle::account_idle(plugin.process_names(), &inst.profile_env(), &keys)
+    let profiles_dir = crate::profile::profile_root(id.as_str(), "_");
+    let profiles_dir = profiles_dir.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    idle::account_idle(&idle::AccountProbe {
+        process_names: plugin.process_names(),
+        identity: &inst.profile_env(),
+        keys: &keys,
+        profiles_dir: &profiles_dir,
+    })
 }
+
+/// 刷新登录失败（refresh token 也作废了）后多久不再试：要用户重新登录，反复扫进程、问刷新端点都白费。
+const REFRESH_FAILED_BACKOFF_MS: i64 = 30 * 60 * 1000;
+static REFRESH_FAILED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<ProfileUsageKey, i64>>> =
+    std::sync::LazyLock::new(Default::default);
 
 /// 某个 Claude 账号最近的 statusline 额度，合上 `base` 里 statusline 没有的泳道。
 fn statusline_usage(profile: &Option<String>, base: Option<&ProviderUsage>) -> Option<ProviderUsage> {

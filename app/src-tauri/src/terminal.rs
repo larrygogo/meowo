@@ -400,6 +400,11 @@ pub(crate) async fn new_session_inner(
     // 新建时临时选的界面（对话 / 终端）和启动选项一起传来，键就是对话会话标记。取出来不留在选择里：
     // 终端会话的启动选择不该带着它，对话会话的标记下面另写。
     let launch_surface = selections.remove(CHAT_SESSION_MARKER);
+    // 当前账号钉死了模型（全局中转或模型必填的 API 账号）：丢掉用户以前选的模型。不然对话里它会
+    // 填进 thread/start 的 model、终端里变成 `-m`，盖掉账号的模型，中转只认它配置的那个。
+    if crate::profile::pinned_model(agent.id()).is_some() {
+        selections.remove("model");
+    }
     // 代理 + 中转 **+ 当前活跃账号的隔离变量**（`CLAUDE_CONFIG_DIR` 等），三者都在
     // `launch_env_for_profile` 里。
     //

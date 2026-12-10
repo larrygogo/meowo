@@ -13,14 +13,25 @@ struct ProcInfo {
     env: Option<Vec<(String, String)>>,
 }
 
-/// 这个账号上有没有进程在跑。`identity` 是账号私有目录的环境变量（默认账号为空），`keys` 是这家
-/// 用来区分账号的变量名（默认账号据此判断「没设这些变量」）。
-pub(super) fn account_idle(process_names: &[&str], identity: &[(String, String)], keys: &[String]) -> bool {
+/// 判定一个进程跑在哪个账号上要用的信息。
+pub(super) struct AccountProbe<'a> {
+    /// 这家的进程名白名单。
+    pub process_names: &'a [&'a str],
+    /// 账号私有目录的环境变量（默认账号为空）。
+    pub identity: &'a [(String, String)],
+    /// 这家用来区分账号的变量名。
+    pub keys: &'a [String],
+    /// Meowo 存这家账号的目录：变量指向它下面才算别的账号；用户自己全局设了变量的仍算默认账号。
+    pub profiles_dir: &'a str,
+}
+
+/// 这个账号上有没有进程在跑。
+pub(super) fn account_idle(probe: &AccountProbe) -> bool {
     let me = std::process::id();
     !snapshot()
         .into_iter()
         .filter(|(pid, _)| *pid != me)
-        .any(|(_, p)| runs_on_account(&p, process_names, identity, keys))
+        .any(|(_, p)| runs_on_account(&p, probe))
 }
 
 fn snapshot() -> Vec<(u32, ProcInfo)> {
@@ -55,17 +66,22 @@ fn split_env(pair: &OsString) -> Option<(String, String)> {
     Some((k.to_string(), v.to_string()))
 }
 
-fn runs_on_account(p: &ProcInfo, process_names: &[&str], identity: &[(String, String)], keys: &[String]) -> bool {
-    let agent = is_agent(p, process_names);
+fn runs_on_account(p: &ProcInfo, probe: &AccountProbe) -> bool {
+    let agent = is_agent(p, probe.process_names);
     let Some(env) = &p.env else {
         return agent;
     };
-    if identity.is_empty() {
-        // 默认账号：这家的进程、且没设区分账号的变量。
-        return agent && !keys.iter().any(|k| env_get(env, k).is_some());
+    if probe.identity.is_empty() {
+        // 默认账号：这家的进程、且没有指向 Meowo 账号目录的区分变量。
+        return agent
+            && !probe
+                .keys
+                .iter()
+                .any(|k| env_get(env, k).is_some_and(|v| under(v, probe.profiles_dir)));
     }
     // 带着这个账号身份变量的进程（CLI 本身、它拉起的工具和 MCP）都算在用这个账号。
-    identity
+    probe
+        .identity
         .iter()
         .all(|(k, v)| env_get(env, k).is_some_and(|got| same_value(got, v)))
 }
@@ -95,13 +111,18 @@ fn env_get<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
 }
 
 /// 变量值多是目录：分隔符、结尾斜杠、Windows 上的大小写都不算差别。
+fn norm(s: &str) -> String {
+    let s = s.replace('\\', "/");
+    let s = s.trim_end_matches('/').to_string();
+    if cfg!(windows) { s.to_lowercase() } else { s }
+}
+
 fn same_value(a: &str, b: &str) -> bool {
-    let norm = |s: &str| {
-        let s = s.replace('\\', "/");
-        let s = s.trim_end_matches('/').to_string();
-        if cfg!(windows) { s.to_lowercase() } else { s }
-    };
     norm(a) == norm(b)
+}
+
+fn under(path: &str, dir: &str) -> bool {
+    norm(path).starts_with(&format!("{}/", norm(dir)))
 }
 
 #[cfg(test)]
@@ -122,6 +143,13 @@ mod tests {
         vec!["CLAUDE_CONFIG_DIR".into()]
     }
 
+    const PROFILES: &str = "C:\\Users\\u\\.meowo\\profiles\\claude";
+
+    fn runs(p: &ProcInfo, identity: &[(String, String)]) -> bool {
+        let keys = keys();
+        runs_on_account(p, &AccountProbe { process_names: NAMES, identity, keys: &keys, profiles_dir: PROFILES })
+    }
+
     fn work() -> Vec<(String, String)> {
         vec![("CLAUDE_CONFIG_DIR".into(), "C:\\Users\\u\\.meowo\\profiles\\claude\\work".into())]
     }
@@ -129,26 +157,29 @@ mod tests {
     #[test]
     fn profile_is_busy_when_any_process_carries_its_identity() {
         let cli = proc("claude.exe", &[], Some(&[("CLAUDE_CONFIG_DIR", "c:/users/u/.meowo/profiles/claude/work/")]));
-        assert!(runs_on_account(&cli, NAMES, &work(), &keys()), "分隔符、结尾斜杠、大小写不算差别");
+        assert!(runs(&cli, &work()), "分隔符、结尾斜杠、大小写不算差别");
         // CLI 拉起的工具进程也带着身份变量。
         let tool = proc("bash.exe", &[], Some(&[("CLAUDE_CONFIG_DIR", "C:\\Users\\u\\.meowo\\profiles\\claude\\work")]));
-        assert!(runs_on_account(&tool, NAMES, &work(), &keys()));
+        assert!(runs(&tool, &work()));
         let other = proc("claude.exe", &[], Some(&[("CLAUDE_CONFIG_DIR", "C:\\Users\\u\\.meowo\\profiles\\claude\\home")]));
-        assert!(!runs_on_account(&other, NAMES, &work(), &keys()), "别的账号不算");
+        assert!(!runs(&other, &work()), "别的账号不算");
         let default = proc("claude.exe", &[], Some(&[("PATH", "x")]));
-        assert!(!runs_on_account(&default, NAMES, &work(), &keys()), "默认账号的进程不算");
+        assert!(!runs(&default, &work()), "默认账号的进程不算");
     }
 
     #[test]
     fn default_account_counts_agent_processes_without_identity() {
         let cli = proc("claude.exe", &[], Some(&[("PATH", "x")]));
-        assert!(runs_on_account(&cli, NAMES, &[], &keys()));
+        assert!(runs(&cli, &[]));
         let npm = proc("node.exe", &["node", "C:\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js"], Some(&[("PATH", "x")]));
-        assert!(runs_on_account(&npm, NAMES, &[], &keys()), "npm 装的 CLI 跑在 node 里");
-        let profiled = proc("claude.exe", &[], Some(&[("CLAUDE_CONFIG_DIR", "C:\\p")]));
-        assert!(!runs_on_account(&profiled, NAMES, &[], &keys()), "跑在别的账号上");
+        assert!(runs(&npm, &[]), "npm 装的 CLI 跑在 node 里");
+        let profiled = proc("claude.exe", &[], Some(&[("CLAUDE_CONFIG_DIR", "C:\\Users\\u\\.meowo\\profiles\\claude\\work")]));
+        assert!(!runs(&profiled, &[]), "跑在 Meowo 的别的账号上");
+        // 用户自己全局设了 CLAUDE_CONFIG_DIR：仍是默认账号。
+        let global = proc("claude.exe", &[], Some(&[("CLAUDE_CONFIG_DIR", "D:\\claude-home")]));
+        assert!(runs(&global, &[]), "全局变量不算别的账号");
         let unrelated = proc("node.exe", &["node", "server.js"], Some(&[("PATH", "x")]));
-        assert!(!runs_on_account(&unrelated, NAMES, &[], &keys()));
+        assert!(!runs(&unrelated, &[]));
     }
 
     /// 本机实测：在一个 Claude 会话里跑（继承 CLAUDE_CONFIG_DIR），该账号应判为在用，没人用的目录判为空闲。
@@ -157,18 +188,22 @@ mod tests {
     fn probe_live_processes() {
         let dir = std::env::var("CLAUDE_CONFIG_DIR").expect("在 Claude 账号会话里跑");
         let identity = |d: &str| vec![("CLAUDE_CONFIG_DIR".to_string(), d.to_string())];
+        let keys = keys();
+        let idle = |identity: &[(String, String)]| {
+            account_idle(&AccountProbe { process_names: NAMES, identity, keys: &keys, profiles_dir: PROFILES })
+        };
         let started = std::time::Instant::now();
-        assert!(!account_idle(NAMES, &identity(&dir), &keys()), "当前账号有 claude 在跑");
+        assert!(!idle(&identity(&dir)), "当前账号有 claude 在跑");
         eprintln!("扫描耗时 {:?}", started.elapsed());
-        assert!(account_idle(NAMES, &identity("C:\\nobody\\uses\\this"), &keys()));
+        assert!(idle(&identity("C:\\nobody\\uses\\this")));
     }
 
     #[test]
     fn unreadable_env_counts_as_busy_only_for_agent_processes() {
         let cli = proc("claude.exe", &[], None);
-        assert!(runs_on_account(&cli, NAMES, &work(), &keys()), "拿不准就当在用");
-        assert!(runs_on_account(&cli, NAMES, &[], &keys()));
+        assert!(runs(&cli, &work()), "拿不准就当在用");
+        assert!(runs(&cli, &[]));
         let svc = proc("svchost.exe", &[], None);
-        assert!(!runs_on_account(&svc, NAMES, &work(), &keys()));
+        assert!(!runs(&svc, &work()));
     }
 }

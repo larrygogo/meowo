@@ -369,6 +369,8 @@ fn restart_argv(
     splice_stored_launch_args(&mut resume, provider, sid, None, Some(overrides));
     // 探针里的会话都没在 Meowo 记过用户发言（与生产的 last_user_text 为空同口径）。
     swap_unsent_resume(&mut resume, provider, native, false);
+    let agent = meowo_agent::resolve(Some(provider)).unwrap();
+    let resume = crate::profile::argv_of(agent.id(), None, resume);
     (resume, resolved.map(PathBuf::from).unwrap_or_else(|| cwd.to_path_buf()))
 }
 

@@ -357,6 +357,8 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
       // 设置还没读回来、用户也没改选时不替用户做主：不传，交给后端按设置定（redteam-1：全局选了 CLI 的人
       // 在设置回来之前点启动，会拿到对话会话）。
       if (surfaceSettings || surfacePick?.provider === provider) sent[CHAT_SESSION_MARKER] = surface;
+      // 模型钉死时界面写的是账号的模型，存着的旧选择不能跟着发出去。
+      if (relayPins[provider] !== undefined) delete sent.model;
       const tempId = await newSession(dir, provider, sent);
       clearStoredNewSessionDraft();
       // 启动成功才记：失败的组合不该成为下次的默认。跟全局的权限不记，下次照旧跟全局。

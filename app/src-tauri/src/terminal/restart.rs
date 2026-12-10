@@ -436,6 +436,12 @@ fn prepare_resume_launch(
     // transcript（用户自设 config-home / 被清理策略删掉）→ 回退该会话原账号；未声明
     // 迁移 → 原账号。重新推导反而会丢掉中间那种回退，给出一个会话资料并不在那儿的账号。
     let env = launch_env_for_resume_target(provider, target_profile.as_deref());
+    // 参数与 env 同一个账号：API 账号的中转参数（Codex 的 `-c model_provider=…`）只能走 argv，
+    // 漏了它恢复后就落到账号目录里没登录的默认 provider 上。
+    let resume = match meowo_agent::resolve(Some(provider)) {
+        Some(agent) => crate::profile::argv_of(agent.id(), target_profile.as_deref(), resume),
+        None => resume,
+    };
     Ok(ResumeLaunch {
         argv: resume,
         cwd: resolved,
