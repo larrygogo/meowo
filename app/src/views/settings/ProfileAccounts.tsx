@@ -305,7 +305,9 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
     const key = p.id!;
     const api = p.api!;
     const usable = api.has_secret;
-    const detail = usable ? [api.host, api.model].filter(Boolean).join(" · ") : a.apiNoSecret;
+    const label = profileLabel(p, t);
+    // 没起名时标题就是主机名，下一行不再重复它。
+    const detail = usable ? [label === api.host ? null : api.host, api.model || a.apiModelDefault].filter(Boolean).join(" · ") : a.apiNoSecret;
     return (
       <div
         key={key}
@@ -319,7 +321,7 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
           {...busyProps(busy || p.active || !usable, () => switchTo(p))}
         >
           <span className="acct-title-row">
-            <span className="acct-name">{profileLabel(p, t)}</span>
+            <span className="acct-name">{label}</span>
             <span className="acct-badge acct-badge-runtime">{a.apiBadge}</span>
             {p.active && <span className="acct-badge">{a.activeProfile}</span>}
           </span>

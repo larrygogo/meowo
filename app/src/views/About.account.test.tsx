@@ -2068,11 +2068,23 @@ describe("AccountSection API 账号", () => {
     ]);
     render(<AccountSection mode="accounts" />);
     const card = await screen.findByTestId("profile-claude-relay-a");
-    expect(card.textContent).toContain("a.example.com");
-    expect(card.textContent).toContain("a.example.com · claude-opus-5-5");
+    // 没起名：标题是主机名，下一行只写模型，不重复主机名。
+    expect(card.querySelector(".acct-name")?.textContent).toBe("a.example.com");
+    expect(card.querySelector(".acct-desc")?.textContent).toBe("claude-opus-5-5");
     expect(card.textContent).toContain(zh.account.apiBadge);
     expect(screen.queryByTestId("profile-login-claude-relay-a")).toBeNull();
     expect(screen.queryByTestId("profile-usage-claude-relay-a")).toBeNull();
+  });
+
+  it("起了名的 API 账号：下一行写主机名和模型，没填模型写「默认模型」", async () => {
+    api.listProfiles.mockResolvedValue([
+      { id: null, name: "", active: true, account: { email: "a@b.c" }, set_aside: [] },
+      apiRow({ name: "公司中转", api: { ...apiRow().api, model: "" } }),
+    ]);
+    render(<AccountSection mode="accounts" />);
+    const card = await screen.findByTestId("profile-claude-relay-a");
+    expect(card.querySelector(".acct-name")?.textContent).toBe("公司中转");
+    expect(card.querySelector(".acct-desc")?.textContent).toBe(`a.example.com · ${zh.account.apiModelDefault}`);
   });
 
   it("点 API 账号卡切换到它", async () => {

@@ -2893,6 +2893,7 @@ export const zh = {
     // API 账号：凭据是 API Key，不登录。
     addApiProfile: "添加 API 账号",
     apiBadge: "API",
+    apiModelDefault: "默认模型",
     apiNoSecret: "还没有 API Key，编辑后才能使用",
     apiActive: "正在使用 API 账号，官方额度不适用",
     editAccount: "编辑",

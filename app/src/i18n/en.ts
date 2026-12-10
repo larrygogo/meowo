@@ -2559,6 +2559,7 @@ Deletes this account's own folder and the sign-in saved in it. Your system defau
     // API accounts: the credential is an API key, no sign-in.
     addApiProfile: "Add API account",
     apiBadge: "API",
+    apiModelDefault: "Default model",
     apiNoSecret: "No API key yet. Edit the account to add one",
     apiActive: "Using an API account. Official quota doesn't apply",
     editAccount: "Edit",
