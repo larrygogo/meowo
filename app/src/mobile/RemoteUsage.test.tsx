@@ -230,6 +230,26 @@ describe("RemoteUsage", () => {
       expect(list.queryByRole("button", { name: "切换到工作" })).toBeNull();
     });
 
+    it("Codex 的 API 账号：列出地址和模型，点卡不联网，单独按钮切过去", async () => {
+      api.getAccounts.mockResolvedValue([payload("codex", { usage: usage(30) })]);
+      const relay = profile("relay1", "中转", false, {
+        account: null,
+        api: { base_url: "https://r.example.com/v1", model: "gpt-x", auth: "bearer", env_options: [], protocol: "", host: "r.example.com", has_secret: true },
+      });
+      api.listProfiles.mockResolvedValue([profile(null, "", true), relay]);
+      render(<RemoteUsage />);
+
+      const list = within(await screen.findByRole("group", { name: "Codex 账号" }));
+      expect(list.getByText("r.example.com · gpt-x")).toBeTruthy();
+      fireEvent.click(list.getByRole("button", { name: "查看中转的用量" }));
+      expect(await screen.findByText(zh.account.apiActive)).toBeTruthy();
+      expect(api.refreshProfileUsage).not.toHaveBeenCalled();
+      expect(api.setActiveProfile).not.toHaveBeenCalled();
+
+      fireEvent.click(list.getByRole("button", { name: "切换到中转" }));
+      await waitFor(() => expect(api.setActiveProfile).toHaveBeenCalledWith("codex", "relay1"));
+    });
+
     it("切换：还在干活的会话等完成当前任务再换，并说明有几个", async () => {
       api.getAccounts.mockResolvedValue([payload("claude", { usage: usage(30) })]);
       api.listProfiles.mockResolvedValue(twoProfiles());

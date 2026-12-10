@@ -263,6 +263,8 @@ describe("新建会话表单（新建页）", () => {
     await screen.findByTestId("nsp-option-model");
     await waitFor(() => expect(pill("nsp-option-model").disabled).toBe(true));
     expect(pill("nsp-option-model").getAttribute("data-tip")).toBe(zh.newSession.relayPinnedModel("claude-sonnet-5"));
+    // 按钮上写的是实际要跑的模型，不是 CLI 配置里的默认模型。
+    expect(pill("nsp-option-model").textContent).toContain("claude-sonnet-5");
     // 权限档不被 relay 置灰。
     expect(pill("nsp-option-permission").disabled).toBe(false);
   });
