@@ -1487,7 +1487,7 @@ export const en: Dict = {
     contextCardNoWindow: "The CLI didn't report the window size",
     tokenTitle: "Main chat usage",
     tokenHit: (pct: string) => `Cache hit ${pct}`,
-    tokenHitTip: "Share of input read from the cache, excluding subagents. Below 90% usually means the cache expired and was rewritten, or the chat just started.",
+    tokenHitTip: "Share of input read from the cache, excluding subtasks. Below 90% usually means the cache expired and was rewritten, or the chat just started.",
     tokenCacheRead: "Cache read",
     tokenCacheWrite: "Cache write",
     tokenInput: "Uncached input",
