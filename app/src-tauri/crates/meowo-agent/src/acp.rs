@@ -99,14 +99,15 @@ pub fn acp_permission_tier(
     })
 }
 
-/// 对话界面用哪种结构化协议。同 Orca：Claude 走 stream-json（Agent SDK 同款控制协议），Codex 走
-/// `codex app-server`，其余家走 ACP。三种协议的宿主都只管进程、回合状态与权限卡，对话内容照旧读
-/// CLI 自己的会话存储（decisions D11）。
+/// 对话界面用哪种结构化协议。Claude 走 stream-json（Agent SDK 同款控制协议），Codex 走
+/// `codex app-server`，Kimi 走官方 KAP（Kimi Agent Protocol 1.0.0，`kimi web --port 0 --json`，
+/// 完整支持回合中 steer 插话、独立 plan_mode 与结构化交互），其余家走 ACP。
 #[derive(Debug, Clone, Copy)]
 pub enum ChatProtocol {
     Acp(&'static AcpLaunchSpec),
     ClaudeStreamJson,
     CodexAppServer,
+    KimiKap,
 }
 
 /// 对话界面宿主给子进程设的标记：reporter 见到它就不拦权限请求和提问（宿主经协议自己问）。
@@ -114,11 +115,13 @@ pub const CHAT_HOST_ENV: &str = "MEOWO_CHAT_HOST";
 
 impl ChatProtocol {
     /// 对话界面要求的最低 CLI 版本。ACP 各家按插件声明；Codex app-server 的协议（thread/turn、
-    /// requestUserInput、availableDecisions）0.136.0 起才齐；Claude 不设统一下限，按单个参数判断。
+    /// requestUserInput、availableDecisions）0.136.0 起才齐；Kimi KAP 1.0.0（`kimi web --port 0 --json`、
+    /// `/api/v1/sessions/{id}/steer`）自 2.7.0 起齐备；Claude 不设统一下限，按单个参数判断。
     pub fn min_version(&self) -> Option<&'static str> {
         match self {
             ChatProtocol::Acp(spec) if !spec.min_version.is_empty() => Some(spec.min_version),
             ChatProtocol::CodexAppServer => Some("0.136.0"),
+            ChatProtocol::KimiKap => Some("2.7.0"),
             _ => None,
         }
     }
@@ -214,7 +217,9 @@ mod tests {
         let floor = |id: &str| by_id(id).unwrap().chat_protocol().and_then(|p| p.min_version());
         assert_eq!(floor("antigravity"), Some("1.5.5"));
         assert_eq!(floor("opencode"), Some("1.18.31"));
-        assert_eq!(floor("kimi"), Some("2.5.0"));
+        assert_eq!(floor("kimi"), Some("2.7.0"));
+        assert!(!chat_version_ok(floor("kimi"), Some("2.6.9")));
+        assert!(chat_version_ok(floor("kimi"), Some("2.7.0")));
         assert_eq!(floor("claude"), None);
         assert_eq!(floor("codex"), Some("0.136.0"));
         assert!(!chat_version_ok(floor("codex"), Some("codex-cli 0.135.9")));
@@ -274,7 +279,7 @@ mod tests {
         let claude = by_id("claude").unwrap();
         assert!(claude.acp().is_none());
         assert!(matches!(claude.chat_protocol(), Some(ChatProtocol::ClaudeStreamJson)));
-        assert!(matches!(by_id("kimi").unwrap().chat_protocol(), Some(ChatProtocol::Acp(_))));
+        assert!(matches!(by_id("kimi").unwrap().chat_protocol(), Some(ChatProtocol::KimiKap)));
         let args = |choice: &str| claude_permission_args(tier("claude", "permission", choice));
         assert_eq!(args("default"), ["--permission-mode", "default"]);
         assert_eq!(args("acceptEdits"), ["--permission-mode", "acceptEdits"]);

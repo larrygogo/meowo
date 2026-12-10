@@ -382,12 +382,13 @@ mod tests {
 
     #[test]
     fn restart_holds_back_only_chat_sessions_that_queue_on_the_host() {
-        for acp in ["kimi", "opencode", "antigravity"] {
+        for acp in ["opencode", "antigravity"] {
             assert!(held_back_on_restart(acp, &ui("chat")), "{acp} 对话会话重启后扣下");
             assert!(!held_back_on_restart(acp, &HashMap::new()), "{acp} 终端会话照旧");
         }
-        // Claude、Codex 回合中能接话，不走宿主排队
+        // Claude、Codex、Kimi（KAP）回合中能接话，不走宿主排队
         assert!(!held_back_on_restart("claude", &ui("chat")));
         assert!(!held_back_on_restart("codex", &ui("chat")));
+        assert!(!held_back_on_restart("kimi", &ui("chat")));
     }
 }

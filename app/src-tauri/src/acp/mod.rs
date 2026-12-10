@@ -7,6 +7,9 @@
 
 pub mod claude;
 pub mod codex;
+pub mod kimi_journal;
+pub mod kimi_kap;
+pub mod ws_client;
 pub mod acp_dialect;
 pub mod acp_journal;
 pub mod adapter;
@@ -269,6 +272,19 @@ fn live_switch(
             };
             let Some(mode) = mode else { return Ok(false) };
             claude::set_permission_mode(session_id, mode).map(|_| true)
+        }
+        Some(ChatProtocol::KimiKap) => {
+            if !only(&["work"]) {
+                return Err(format!("{} 在对话里切不了这一项", agent.display_name()));
+            }
+            let permission = permission_option
+                .filter(|id| changed.contains(id))
+                .and_then(|id| after.get(id))
+                .map(String::as_str);
+            let plan = changed
+                .contains(&"work")
+                .then(|| after.get("work").map(String::as_str) == Some("plan"));
+            kimi_kap::apply_profile(session_id, permission, plan, None, None).map(|_| true)
         }
         Some(ChatProtocol::Acp(spec)) => {
             // 权限档当场写 mode；插件声明的计划选项下一条消息前写 mode 配置项。别的启动选项
