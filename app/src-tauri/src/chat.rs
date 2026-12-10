@@ -617,6 +617,102 @@ pub(crate) fn ensure_journal_for(session_id: i64) {
     ensure_journal(session_id, spec, path.as_deref());
 }
 
+/// 对话日志里「已中断」的后台子任务，去 CLI 会话文件里找它后来到达的完成通知，找到就把结局补回日志
+/// （来由见 [`crate::journal::stranded_delegations`]）。对话页首开时在后台跑一次，改动照常推给界面。
+///
+/// 只读含这些调用 id 的行再交给插件解析，不整份解析；会话文件没变长就不重读（没找到结局的条目每次首开都还在）。
+/// 认结局只看插件给出的子任务结局：`running == 0` 才是结局，派出时的回执是 `running == 1`。
+pub(crate) fn reconcile_delegations(app: &tauri::AppHandle, session_id: i64) {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{Mutex, OnceLock};
+    static SCANNED: OnceLock<Mutex<HashMap<i64, u64>>> = OnceLock::new();
+
+    let calls: HashSet<String> = crate::journal::stranded_delegations(session_id).into_iter().collect();
+    if calls.is_empty() {
+        return;
+    }
+    let Ok(store) = super::open_store(&super::db_path()) else { return };
+    let Ok(header) = store.session_header(session_id) else { return };
+    let Some(spec) = meowo_agent::by_id(&header.provider)
+        .and_then(|agent| agent.telemetry())
+        .and_then(|telemetry| telemetry.transcript())
+    else {
+        return;
+    };
+    let Some(path) = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id) else { return };
+    let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let scanned = SCANNED.get_or_init(Default::default);
+    if scanned.lock().ok().and_then(|m| m.get(&session_id).copied()) == Some(len) {
+        return;
+    }
+    let Ok(text) = std::fs::read(&path) else { return };
+    let text = String::from_utf8_lossy(&text);
+    let ends = delegation_ends(spec, &text, &calls);
+    if let Ok(mut m) = scanned.lock() {
+        m.insert(session_id, len);
+    }
+    if !ends.is_empty() {
+        crate::journal::settle_delegations(app, session_id, &ends);
+    }
+}
+
+/// 会话文件里这些委派的最后一个结局。
+///
+/// 被打断的子任务常被主 agent 用 SendMessage 续上（2026-12-09 实拍 4 个全是）：「被打断」的通知只带子代理 id，
+/// 续跑段的结局通知挂在 SendMessage 那次调用下。所以先从派出回执里认出每个委派的子代理 id（插件给的
+/// `task_id`），再把按调用 id 或子代理 id 挂上的结局都归给原委派，按出现顺序取最后一个。终端会话的界面
+/// 按同一个 `task_id` 归属（见 claude 插件 task_notification_result）。
+fn delegation_ends(
+    spec: &dyn meowo_agent::transcript::TranscriptSpec,
+    text: &str,
+    calls: &std::collections::HashSet<String>,
+) -> std::collections::HashMap<String, crate::journal::DelegationEnd> {
+    use meowo_agent::transcript::TranscriptEvent;
+    use meowo_protocol::journal::JournalToolState;
+    let results = |keys: &dyn Fn(&str) -> bool| -> Vec<(String, String, meowo_protocol::ipc::SubagentOutcome)> {
+        text.lines()
+            .filter(|line| keys(line))
+            .flat_map(|line| spec.parse_transcript_line(line))
+            .filter_map(|event| match event {
+                TranscriptEvent::ToolResult { tool_call_id: Some(call), text, subagent: Some(outcome), .. } => Some((call, text, outcome)),
+                _ => None,
+            })
+            .collect()
+    };
+    // 子代理 id → 原委派的调用 id。
+    let mut owner: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (call, _, outcome) in results(&|line| calls.iter().any(|c| line.contains(c.as_str()))) {
+        if let Some(task) = outcome.task_id.filter(|_| calls.contains(&call)) {
+            owner.insert(task, call);
+        }
+    }
+    let mut ends = std::collections::HashMap::new();
+    let mentioned = |line: &str| calls.iter().chain(owner.keys()).any(|k| line.contains(k.as_str()));
+    for (call, text, outcome) in results(&mentioned) {
+        if outcome.running > 0 {
+            continue;
+        }
+        let delegation = if calls.contains(&call) {
+            call
+        } else if let Some(c) = outcome.task_id.as_ref().and_then(|t| owner.get(t)) {
+            c.clone()
+        } else {
+            continue;
+        };
+        let state = if outcome.failed > 0 {
+            JournalToolState::Failed
+        } else if outcome.interrupted {
+            JournalToolState::Interrupted
+        } else {
+            JournalToolState::Completed
+        };
+        ends.insert(delegation, crate::journal::DelegationEnd { state, text });
+    }
+    // 最后仍是「被打断」的不用改：日志里本来就是已中断。
+    ends.retain(|_, end| end.state != JournalToolState::Interrupted);
+    ends
+}
+
 /// 不走 [`load_chat_history`] 的增量路径：侧车流是已经写完的独立文件，整读一次即可，
 /// 也不该让历史轮询顺带承担它的成本。
 fn load_subagent_transcript(
@@ -1514,6 +1610,40 @@ pub(crate) async fn search_chat_transcripts(
 
 #[cfg(test)]
 mod tests {
+    /// 2026-12-09 实拍形状：后台派出 → 进程退出后补发 stopped（只带子代理 id）→ SendMessage 续上 →
+    /// 续跑段完成（tool-use-id 指向 SendMessage 那次调用）。结局要归回原委派。
+    #[test]
+    fn delegation_end_follows_the_resumed_agent() {
+        use meowo_protocol::journal::JournalToolState;
+        let spec = meowo_agent::by_id("claude").and_then(|a| a.telemetry()).and_then(|t| t.transcript()).unwrap();
+        let notify = |uuid: &str, tool: Option<&str>, status: &str, summary: &str| {
+            let tool = tool.map(|t| format!("<tool-use-id>{t}</tool-use-id>\n")).unwrap_or_default();
+            let content = format!("<task-notification>\n<task-id>a0ag</task-id>\n{tool}<status>{status}</status>\n<summary>{summary}</summary>\n</task-notification>");
+            serde_json::json!({"type":"user","uuid":uuid,"isSidechain":false,"origin":{"kind":"task-notification"},
+                "message":{"role":"user","content":content}}).to_string()
+        };
+        let launch = r#"{"type":"user","uuid":"l1","isSidechain":false,"message":{"role":"user","content":[{"tool_use_id":"toolu_orig","type":"tool_result","content":[{"type":"text","text":"Async agent launched successfully. (This tool result is internal metadata — never quote or paste any part of it, including the agentId below, into a user-facing reply.)\nagentId: a0ag (internal ID - do not mention to user.)"}]}]}}"#;
+        let calls: std::collections::HashSet<String> = ["toolu_orig".to_string()].into();
+
+        let stopped = [launch.to_string(), notify("n1", None, "stopped", "didn't finish")].join("\n");
+        assert!(super::delegation_ends(spec, &stopped, &calls).is_empty(), "只被打断过的维持已中断");
+
+        let resumed = [
+            launch.to_string(),
+            notify("n1", None, "stopped", "didn't finish"),
+            notify("n2", Some("toolu_send"), "completed", "Agent \"拆分地图\" finished"),
+        ]
+        .join("\n");
+        let ends = super::delegation_ends(spec, &resumed, &calls);
+        let end = ends.get("toolu_orig").expect("续跑段的结局归回原委派");
+        assert_eq!(end.state, JournalToolState::Completed);
+        assert_eq!(end.text, "Agent \"拆分地图\" finished");
+
+        // 别的子代理的通知不归过来。
+        let other = [launch.to_string(), notify("n3", Some("toolu_x"), "completed", "x").replace("a0ag", "zz99")].join("\n");
+        assert!(super::delegation_ends(spec, &other, &calls).is_empty());
+    }
+
     #[test]
     fn journal_ord_survives_the_earliest_encoding() {
         for ord in [-5_i64, 0, 1, 3000] {
