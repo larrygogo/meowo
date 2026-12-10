@@ -713,23 +713,24 @@ fn compact_with_args(text: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
 
-pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
+pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapter::PromptInput) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
     crate::chat::ensure_journal_for(session_id);
-    if compact_with_args(&text) {
+    if input.attachments.is_empty() && compact_with_args(&input.text) {
         return Err("/compact 后面不用加内容".into());
     }
+    let display_text = input.to_plain_text();
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let now = crate::now_ms();
-        let _ = store.on_user_prompt(session_id, &text, now);
-        let _ = store.set_last_user_text(session_id, &text, now);
+        let _ = store.on_user_prompt(session_id, &display_text, now);
+        let _ = store.set_last_user_text(session_id, &display_text, now);
         let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, now);
     }
     crate::watch::emit_board_changed(&app, "chat-codex-prompt");
-    if !is_compact(&text) {
-        request_title(&app, session_id, &session, &text);
+    if !(input.attachments.is_empty() && is_compact(&input.text)) {
+        request_title(&app, session_id, &session, &display_text);
     }
-    if is_compact(&text) {
+    if input.attachments.is_empty() && is_compact(&input.text) {
         let params = json!({"threadId": session.thread_id});
         if let Err(e) = session.peer.request("thread/compact/start", params, Some(RPC_TIMEOUT)) {
             if let Ok(store) = crate::open_store(&crate::db_path()) {
@@ -742,13 +743,35 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
         }
         return Ok(());
     }
+    // 图片附件走 Codex app-server 原生 `localImage` 块，非图片附件并入文本路径。
+    let mut image_paths: Vec<String> = Vec::new();
+    let mut text_body = input.text.clone();
+    for path_str in &input.attachments {
+        let path = std::path::Path::new(path_str);
+        if super::adapter::image_mime(path).is_some() && path.is_file() {
+            image_paths.push(path_str.clone());
+        } else {
+            let trimmed = path_str.trim();
+            if !trimmed.is_empty() && !text_body.contains(trimmed) {
+                if !text_body.is_empty() {
+                    text_body.push('\n');
+                }
+                text_body.push_str(trimmed);
+            }
+        }
+    }
     // 每回合带上协作模式（计划 / 默认），读这条会话存的选择：新建时选的计划、对话里切过的都算。
     // codex 只在计划模式下给模型提问工具（request_user_input）。
-    let mut params = turn_start_params(&session.thread_id, &text);
+    let mut params = turn_start_params(&session.thread_id, &text_body);
+    if let Some(items) = params["input"].as_array_mut() {
+        for img in image_paths {
+            items.push(json!({"type": "localImage", "path": img}));
+        }
+    }
     // 消息里用 `$名字` 点到的技能：带上技能条目，codex 才按技能执行（只认 skills/list 报过的）。
-    if let (Ok(skills), Some(input)) = (session.skills.lock(), params["input"].as_array_mut()) {
-        for (name, path) in super::commands::mentioned_skills(&text, &skills) {
-            input.push(json!({"type": "skill", "name": name, "path": path}));
+    if let (Ok(skills), Some(items)) = (session.skills.lock(), params["input"].as_array_mut()) {
+        for (name, path) in super::commands::mentioned_skills(&text_body, &skills) {
+            items.push(json!({"type": "skill", "name": name, "path": path}));
         }
     }
     let store = crate::open_store(&crate::db_path()).ok();
@@ -804,6 +827,28 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
             *t = Some(turn.to_string());
         }
     }
+    Ok(())
+}
+
+/// 撤回上一轮（Codex app-server 原生 `thread/rollback`，`numTurns: 1`）。
+pub(crate) fn undo_turn(app: tauri::AppHandle, session_id: i64) -> Result<(), String> {
+    let session = get(session_id).ok_or("对话界面会话已结束")?;
+    let params = json!({"threadId": session.thread_id, "numTurns": 1});
+    session
+        .peer
+        .request("thread/rollback", params, Some(RPC_TIMEOUT))
+        .map_err(|e| format!("Codex 撤回上一轮失败：{e}"))?;
+    crate::journal::put_now(
+        &app,
+        session_id,
+        format!("codex:undo-{}", crate::now_ms()),
+        None,
+        meowo_protocol::journal::JournalBody::Status {
+            text: "已撤回上一轮对话".into(),
+            label: Some("撤回".into()),
+            presentation: "notice".into(),
+        },
+    );
     Ok(())
 }
 

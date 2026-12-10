@@ -116,6 +116,7 @@ import type { SearchChatTranscriptsArgs } from "./generated/contracts/bridge/Sea
 import type { SendBackgroundPromptArgs } from "./generated/contracts/bridge/SendBackgroundPromptArgs";
 import type { SessionArg } from "./generated/contracts/bridge/SessionArg";
 import type { SendAcpPromptArgs } from "./generated/contracts/bridge/SendAcpPromptArgs";
+import type { UndoChatTurnArgs } from "./generated/contracts/bridge/UndoChatTurnArgs";
 import type { StopAcpSessionArgs } from "./generated/contracts/bridge/StopAcpSessionArgs";
 import type { SetArchivedArgs } from "./generated/contracts/bridge/SetArchivedArgs";
 import type { SetKeepAwakeArgs } from "./generated/contracts/bridge/SetKeepAwakeArgs";
@@ -612,14 +613,33 @@ export function attachBackgroundSession(sessionId: number): Promise<void> {
  * 向后台会话发一条消息。走 Agent 守护进程的控制通道，不经过 PTY——后台 worker 不消费
  * stdin，往它的终端写按键会石沉大海。发出后 agent 就开始干活，回复照常落进 transcript。
  */
-/** 对话界面（ACP）会话发一句话：宿主转成 session/prompt，立即返回，回合在后台跑。 */
-export function sendAcpPrompt(sessionId: number, text: string): Promise<void> {
-  return invoke("send_acp_prompt", { sessionId, text } satisfies SendAcpPromptArgs);
+/** 对话界面会话发一句话（支持原生附件路径，不支持的协议自动回退为文本路径）。 */
+export function sendAcpPrompt(sessionId: number, text: string, attachments?: string[]): Promise<void> {
+  return invoke("send_acp_prompt", {
+    sessionId,
+    text,
+    ...(attachments && attachments.length > 0 ? { attachments } : {}),
+  } satisfies SendAcpPromptArgs);
 }
 
-/** 中断对话界面（ACP）会话的当前回合（session/cancel）。 */
+/** 中断对话界面会话的当前回合。 */
 export function cancelAcpTurn(sessionId: number): Promise<void> {
   return invoke("cancel_acp_turn", { sessionId } satisfies SessionArg);
+}
+
+/** 撤回对话界面会话的上一轮（Kimi KAP `:undo`、OpenCode `/revert`、Codex `thread/rollback`）。 */
+export function undoChatTurn(sessionId: number, turnId?: string): Promise<void> {
+  return invoke("undo_chat_turn", { sessionId, turnId: turnId ?? null } satisfies UndoChatTurnArgs);
+}
+
+/** 中断或失败后原位继续上一轮（Kimi KAP `:continue`）。 */
+export function continueChatTurn(sessionId: number): Promise<void> {
+  return invoke("continue_chat_turn", { sessionId } satisfies SessionArg);
+}
+
+/** 接管被外部窗口占用的会话（Kimi KAP `:takeover`）。 */
+export function takeoverChatSession(sessionId: number): Promise<void> {
+  return invoke("takeover_chat_session", { sessionId } satisfies SessionArg);
 }
 
 /** Claude 兼容家族成员的「状态上报」开关：关 = 摘掉 Meowo 的 hook、启动不再接；开 = 立即接线。 */
