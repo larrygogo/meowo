@@ -191,6 +191,22 @@ pub(crate) fn profile_api_env(agent: &str, id: &str, api: &ProfileApi) -> Vec<(S
                     break;
                 }
             }
+            let mut no_proxy = env
+                .iter()
+                .find(|(name, _)| name == "NO_PROXY" || name == "no_proxy")
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default();
+            for host in ["127.0.0.1", "localhost", "::1"] {
+                if !no_proxy.split(',').any(|item| item.trim() == host) {
+                    if !no_proxy.is_empty() {
+                        no_proxy.push(',');
+                    }
+                    no_proxy.push_str(host);
+                }
+            }
+            env.retain(|(name, _)| name != "NO_PROXY" && name != "no_proxy");
+            env.push(("NO_PROXY".into(), no_proxy.clone()));
+            env.push(("no_proxy".into(), no_proxy));
         }
         Ok(None) => {}
         Err(error) => {

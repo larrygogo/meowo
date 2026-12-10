@@ -94,6 +94,7 @@ fn api_profile_compat_downgrades_only_unsupported_thinking_display() {
     assert!(endpoint.starts_with("http://127.0.0.1:"), "自定义中转应经本机兼容层，实际为 {endpoint}");
     assert_ne!(endpoint, base, "不能把上游地址原样注入，必须经兼容层改写");
     assert_eq!(get(&env, "ANTHROPIC_AUTH_TOKEN"), Some("sk-test"));
+    assert!(get(&env, "NO_PROXY").is_some_and(|value| value.contains("127.0.0.1") && value.contains("localhost") && value.contains("::1")));
 
     let response = ureq::post(&format!("{endpoint}/messages?beta=true"))
         .set("content-type", "application/json")
@@ -119,8 +120,10 @@ fn api_profile_compat_downgrades_only_unsupported_thinking_display() {
     let other = ureq::get(&format!("{endpoint}/other")).call();
     match other.unwrap_err() {
         ureq::Error::Status(code, response) => {
-            assert_eq!(code, 404);
-            assert!(response.into_string().unwrap().contains("literal-other-error"));
+            assert_eq!(code, 400);
+            let body = response.into_string().unwrap();
+            assert!(body.contains("literal-other-error"));
+            assert!(body.contains("上游 HTTP 404"));
         }
         error => panic!("其他错误应原样返回：{error}"),
     }
@@ -158,6 +161,19 @@ fn api_profile_compat_downgrades_only_unsupported_thinking_display() {
     let _ = std::fs::remove_dir_all(&meowo_dir);
 }
 
+fn fake_not_found() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = read_request(&mut stream);
+            let body = r#"{"type":"error","error":{"type":"invalid_request_error","message":"literal-upstream-error"}}"#;
+            let _ = write!(stream, "HTTP/1.1 404 TEST\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    format!("http://{addr}/v1")
+}
+
 #[test]
 #[ignore = "本机真实 Claude Code 探针：只跑 --ignored"]
 fn real_claude_code_uses_compat_endpoint() {
@@ -191,6 +207,33 @@ fn real_claude_code_uses_compat_endpoint() {
     assert!(format!("{stdout}{stderr}").contains("OK"), "stdout={stdout}\nstderr={stderr}");
     let seen = seen.lock().unwrap();
     assert!(seen.iter().any(|(_, body)| body["thinking"]["display"] == "summarized"));
+
+    let _ = std::fs::remove_dir_all(&claude_dir);
+    let _ = std::fs::remove_dir_all(&meowo_dir);
+}
+
+
+#[test]
+#[ignore = "本机真实 Claude Code 探针：只跑 --ignored"]
+fn real_claude_code_shows_upstream_error_text() {
+    let claude_dir = tmp_dir("real-error");
+    let meowo_dir = tmp_dir("meowo");
+    std::env::set_var("CLAUDE_CONFIG_DIR", &claude_dir);
+    std::env::set_var("MEOWO_DB", meowo_dir.join("board.db"));
+    std::fs::write(meowo_dir.join("settings.json"), "{}").unwrap();
+    let id = api::create("claude", "真实错误", &fake_not_found(), "claude-opus-5-5", "bearer", "sk-test").unwrap();
+    let env = api::launch_env("claude", Some(&id));
+    let output = std::process::Command::new("claude")
+        .args(["-p", "只回复 OK", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
+        .envs(env)
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        .env_remove("MEOWO_PTY_LAUNCH")
+        .current_dir(&claude_dir)
+        .output()
+        .expect("启动本机 claude");
+    let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(text.contains("literal-upstream-error"), "真实 CLI 没展示上游正文：{text}");
+    assert!(text.contains("上游 HTTP 404"), "没有保留原状态：{text}");
 
     let _ = std::fs::remove_dir_all(&claude_dir);
     let _ = std::fs::remove_dir_all(&meowo_dir);

@@ -186,6 +186,18 @@ fn read_request(stream: std::net::TcpStream) -> Result<(LocalRequest, String), (
 fn forward(target: &Target, request: &LocalRequest) -> Result<Upstream, String> {
     let original = send(target, request, target.summarize)?;
     if target.summarize || !has_updates(request) {
+        if original.status == 404 {
+            let mut original = original;
+            let buffered = match original.body.take() {
+                UpstreamBody::Stream(reader) => {
+                    let mut out = Vec::new();
+                    reader.take(1024 * 1024).read_to_end(&mut out).map_err(|e| e.to_string())?;
+                    out
+                }
+                UpstreamBody::Buffered(body) => body,
+            };
+            return adapt_not_found(original, buffered);
+        }
         return Ok(original);
     }
     let mut original = original;
@@ -200,6 +212,9 @@ fn forward(target: &Target, request: &LocalRequest) -> Result<Upstream, String> 
         UpstreamBody::Buffered(body) => body,
     };
     if !is_display_incompatible(status, &buffered) {
+        if status == 404 {
+            return adapt_not_found(original, buffered);
+        }
         return Ok(Upstream { body: UpstreamBody::Buffered(buffered), ..original });
     }
 
@@ -223,6 +238,31 @@ fn is_display_incompatible(status: u16, body: &[u8]) -> bool {
     }
     let text = String::from_utf8_lossy(body).to_ascii_lowercase();
     text.contains("thinking") && text.contains("display") && text.contains("summarized")
+}
+
+fn adapt_not_found(mut original: Upstream, buffered: Vec<u8>) -> Result<Upstream, String> {
+    // Claude Code 会把任何 404 都简化成「模型不存在」，把上游真正的参数/权限错误吃掉。
+    // 转成 400 并把原状态写进正文，用户才能看到中转实际拒绝的原因。
+    let text = String::from_utf8_lossy(&buffered).to_string();
+    let mut value: serde_json::Value = serde_json::from_slice(&buffered).unwrap_or_else(|_| {
+        serde_json::json!({"type":"error","error":{"type":"invalid_request_error","message":text}})
+    });
+    let message = value
+        .pointer("/error/message")
+        .and_then(|v| v.as_str())
+        .or_else(|| value["message"].as_str())
+        .unwrap_or(&text)
+        .to_string();
+    let message = format!("上游 HTTP 404：{message}");
+    if value.pointer("/error/message").is_some() {
+        value["error"]["message"] = message.into();
+    } else {
+        value["message"] = message.into();
+    }
+    original.status = 400;
+    original.reason = "Bad Request".into();
+    original.body = UpstreamBody::Buffered(serde_json::to_vec(&value).map_err(|e| e.to_string())?);
+    Ok(original)
 }
 
 fn send(target: &Target, request: &LocalRequest, summarize: bool) -> Result<Upstream, String> {
