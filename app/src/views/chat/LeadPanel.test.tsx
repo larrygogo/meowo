@@ -576,6 +576,15 @@ describe("验收清单与新关卡", () => {
     expect(screen.getByLabelText("已豁免")).toBeTruthy();
   });
 
+  it("清单读坏了只报格式有误，不再说「还没有验收清单」", () => {
+    render(<LeadPanel task={task({ checks: [], issues: ["lead/acceptance_invalid"] })} onClose={() => {}} />);
+    expect(screen.getByText(/验收清单格式有误/)).toBeTruthy();
+    expect(screen.queryByText("还没有验收清单")).toBeNull();
+    cleanup();
+    render(<LeadPanel task={task({ checks: [] })} onClose={() => {}} />);
+    expect(screen.getByText("还没有验收清单")).toBeTruthy();
+  });
+
   it("关卡 D 给固定三个选项并按 id 作答", async () => {
     answer.mockResolvedValue(undefined);
     const onAnswered = vi.fn();

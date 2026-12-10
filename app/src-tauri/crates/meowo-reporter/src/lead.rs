@@ -633,8 +633,11 @@ fn claim(data: &Value, registry: &Path) -> Option<String> {
         return Some(json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": hint}}).to_string());
     }
     record_owner(&task, sid, registry);
-    let hint = misplaced_hint(&task, cwd.as_deref()?)?;
-    Some(json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": hint}}).to_string())
+    let hints: Vec<String> = [cwd.as_deref().and_then(|c| misplaced_hint(&task, c)), acceptance_hint(&task)].into_iter().flatten().collect();
+    if hints.is_empty() {
+        return None;
+    }
+    Some(json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": hints.join("\n\n")}}).to_string())
 }
 
 /// 面板拿来找任务的工作目录：Meowo 库里这个会话的 cwd（对话窗把它传给 lead_task_snapshot）。
@@ -1566,6 +1569,54 @@ fn review_checks_raw(raw: &str) -> Result<Vec<LeadCheckDto>, String> {
         }
         Ok(LeadCheckDto { id, check, passes: item.get("passes") == Some(&Value::Bool(true)), waived: waived(item).map(str::to_owned), leader: needs_leader(item), blocked: blocked(item).map(str::to_owned), evidence: item.get("evidence").filter(|value| !value.is_null()).map(|value| serde_json::from_value(value.clone()).map_err(|_| "lead/acceptance_invalid")).transpose()? })
     }).collect()
+}
+
+/// 验收清单哪里不合格式，写成给 agent 看的一句话（指到第几条、哪个字段、解析器原话）；合格返回 None。
+/// 面板对坏清单只能整份拒绝，用户看到的是「格式有误」，还得自己去找 agent 转述（2026-12-10 用户截图：
+/// 一条 evidence 写成了字符串，整份清单作废、关卡发不出去）。写入当下就把具体问题告诉 agent，让它自己改。
+fn acceptance_problem(raw: &str) -> Option<String> {
+    let items: Vec<Value> = match serde_json::from_str::<Value>(raw) {
+        Err(error) => return Some(format!("不是合法的 JSON（{error}）")),
+        Ok(Value::Array(items)) => items,
+        Ok(_) => return Some("顶层必须是数组".into()),
+    };
+    let mut ids = std::collections::HashSet::new();
+    for (index, item) in items.iter().enumerate() {
+        let n = index + 1;
+        let id = item.get("id").map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string())).unwrap_or_default();
+        if id.trim().is_empty() {
+            return Some(format!("第 {n} 条缺少 id"));
+        }
+        if !ids.insert(id.clone()) {
+            return Some(format!("第 {n} 条的 id {id} 和前面重复"));
+        }
+        if item.get("check").and_then(Value::as_str).is_none_or(|check| check.trim().is_empty()) {
+            return Some(format!("第 {n} 条（id {id}）缺少 check 文字"));
+        }
+        if let Some(evidence) = item.get("evidence").filter(|value| !value.is_null()) {
+            if let Err(error) = serde_json::from_value::<Vec<meowo_protocol::ipc::LeadEvidenceDto>>(evidence.clone()) {
+                return Some(format!(
+                    "第 {n} 条（id {id}）的 evidence 必须是对象数组，每个对象只含 command、result、revision、reference、limitations 五个字符串字段（解析器：{error}）"
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// 任务里的验收清单坏了时给 agent 的提示；清单还没建（刚开任务）或合格时返回 None。
+fn acceptance_hint(task: &Path) -> Option<String> {
+    let path = task.join("acceptance.json");
+    let raw = match read_checked(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) if error.to_string() == "lead/file_too_large" => {
+            return Some(format!("[lead] {} 超过 4MiB 读取上限，Lead 面板读不了，也发不出验收。请精简内嵌内容，长输出改放文件、在 evidence 的 reference 里写路径。", path.display()));
+        }
+        Err(error) => return Some(format!("[lead] {} 读不出来（{error}），Lead 面板显示不了验收清单。请检查文件编码（要 UTF-8）。", path.display())),
+    };
+    let problem = acceptance_problem(&raw)?;
+    Some(format!("[lead] {} 格式不对：{problem}。Lead 面板只能整份拒绝，用户看到「验收清单格式有误」、验收发不出去。请现在改好这一处，别的条目不要动。", path.display()))
 }
 
 /// 先保存答复，再按冻结范围签署；重试只补原条目，不能把新条目算进旧决定。

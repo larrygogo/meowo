@@ -18,6 +18,7 @@ mod chat_forms;
 mod chat_views;
 mod chat_files;
 mod chat_orphans;
+mod chat_search;
 mod chat_images;
 mod checkpoints;
 mod clean_env;
@@ -103,8 +104,9 @@ mod wtnew;
 use chat::{
     capture_screen_region, clipboard_restore, clipboard_set_image, clipboard_text,
     get_chat_history, get_subagent_transcript, probe_subagent_states, refresh_session_model,
-    allow_image_preview, refresh_session_todos, save_pasted_attachment, search_chat_transcripts,
+    allow_image_preview, refresh_session_todos, save_pasted_attachment,
 };
+use chat_search::search_chat_transcripts;
 use fsutil::{
     file_mention_candidates, list_dir_entries, list_file_openers, open_path_with, read_file_text,
     read_image_preview, reveal_path_in_file_manager, reveal_terminal_path, search_project_files, terminal_paths_exist,

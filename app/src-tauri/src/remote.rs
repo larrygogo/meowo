@@ -1164,7 +1164,7 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         }
         "search_chat_transcripts" => {
             let a = args!(SearchChatTranscriptsArgs);
-            reply(crate::chat::search_chat_transcripts(state, a.query).await)
+            reply(crate::chat_search::search_chat_transcripts(state, a.query).await)
         }
         "recent_cwds" => {
             let a = args!(RecentCwdsArgs);

@@ -366,7 +366,8 @@ export const LeadPanel = memo(function LeadPanel({ task, onClose, onOpenInPanel,
         {section === "checks" && gate}
         {section === "checks" && (
           checks.length === 0
-            ? <div className="chat-tasks-empty">{t.chat.leadChecksEmpty}</div>
+            // 清单读坏了不是「还没有」：上面已经写了格式有误，这里不再说一句相反的（2026-12-10 用户截图）。
+            ? (task.issues?.includes("lead/acceptance_invalid") ? null : <div className="chat-tasks-empty">{t.chat.leadChecksEmpty}</div>)
             : (
               <ul className="lead-checks">
                 {visibleChecks.map((c, index) => (
