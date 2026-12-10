@@ -11,6 +11,8 @@ export const SETTINGS_DEFAULTS: Settings = {
   attention_flash_enabled: true,
   notify_external_sessions: false,
   worktree_auto_clean: false,
+  idle_compact_min: 100000,
+  auto_compact_at: 0,
   show_external_sessions: false,
   auto_update_enabled: true,
   theme: "dark",

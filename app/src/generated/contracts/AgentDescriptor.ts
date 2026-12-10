@@ -97,6 +97,10 @@ supports_profiles: boolean,
  */
 supports_context: boolean, 
 /**
+ * 对话页能显示本会话的拆分用量。
+ */
+supports_token_usage: boolean, 
+/**
  * 能按会话设「闲置时提前压缩」的门槛（见 [`crate::CompactionKnobs`]）。
  */
 supports_idle_compact: boolean, 

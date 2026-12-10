@@ -550,9 +550,43 @@ export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: (
           />
         </div>
       </div>
+      <div className="sec-caption">{t.settings.tokenGroup}</div>
+      <div className="row-card">
+        {/* 压缩时机：启动会话时按会话传给声明了通道的 Agent（不写它们的配置文件），新开或重新打开的会话生效。 */}
+        <div className="row">
+          <div className="row-text">
+            <div className="row-label">{t.settings.idleCompact}<InfoTip tip={t.settings.idleCompactDesc(compactNames(agents, "supports_idle_compact"))} /></div>
+            <SearchHint text={t.settings.searchHint.compaction} />
+          </div>
+          <Switch
+            checked={(settings?.idle_compact_min ?? 100_000) > 0}
+            onChange={() => patch({ idle_compact_min: (settings?.idle_compact_min ?? 100_000) > 0 ? 0 : 100_000 })}
+            label={t.settings.idleCompact}
+          />
+        </div>
+        <div className="row">
+          <div className="row-text">
+            <div className="row-label">{t.settings.autoCompact}<InfoTip tip={t.settings.autoCompactDesc(compactNames(agents, "supports_auto_compact"))} /></div>
+            <SearchHint text={t.settings.searchHint.compaction} />
+          </div>
+          <Segmented
+            value={settings?.auto_compact_at ?? 0}
+            options={AUTO_COMPACT_POINTS.map((value) => ({ value, label: value === 0 ? t.settings.autoCompactFollow : t.settings.autoCompactAt(value / 10_000) }))}
+            onChange={(value) => patch({ auto_compact_at: value })}
+            label={t.settings.autoCompact}
+          />
+        </div>
+      </div>
       <SettingsError preformatted error={patchError} onDismiss={clearPatchError} />
     </>
   );
+}
+
+const AUTO_COMPACT_POINTS = [0, 200_000, 300_000];
+
+/** 声明了某个压缩通道的 Agent 名字，给说明文字用。 */
+function compactNames(agents: AgentDescriptor[], flag: "supports_idle_compact" | "supports_auto_compact"): string {
+  return agents.filter((agent) => agent[flag]).map((agent) => agent.display_name).join(" / ");
 }
 
 const themeOptions = (t: Dict): { value: ThemeMode; label: string }[] => [

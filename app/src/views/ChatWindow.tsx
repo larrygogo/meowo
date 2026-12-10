@@ -1731,6 +1731,10 @@ export function ChatWindow() {
               contextMeterComposeItem({
                 show: history?.contextPct != null || currentAgentDescriptor?.supports_context === false,
                 pct: history?.contextPct ?? null, window: history?.contextWindow ?? null, t,
+                usage: history?.tokenUsage ?? null,
+                usageSupported: currentAgentDescriptor?.supports_token_usage !== false,
+                onCompact: chatUi?.compact_command ? () => send.sendSlash(chatUi.compact_command!) : null,
+                compactBlocked: tone === "running" || sending || composerDisabled,
               }),
               modelSelectComposeItem({
                 ...modelMenu.modelSelect,

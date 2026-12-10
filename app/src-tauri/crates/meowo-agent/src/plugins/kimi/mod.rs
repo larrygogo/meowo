@@ -933,6 +933,10 @@ impl AgentPlugin for Kimi {
         .collect()
     }
 
+    fn reports_token_usage(&self) -> bool {
+        true
+    }
+
     fn compact_command(&self) -> Option<&'static str> {
         Some("/compact")
     }

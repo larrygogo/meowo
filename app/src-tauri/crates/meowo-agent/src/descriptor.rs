@@ -75,6 +75,8 @@ pub struct AgentDescriptor {
     /// 为 false（opencode：会话 token 在它自己库里，不经 hook）时，
     /// 前端显式标注「上下文占用：不支持」——不留空白让用户以为是 bug。
     pub supports_context: bool,
+    /// 对话页能显示本会话的拆分用量。
+    pub supports_token_usage: bool,
     /// 能按会话设「闲置时提前压缩」的门槛（见 [`crate::CompactionKnobs`]）。
     pub supports_idle_compact: bool,
     /// 能按会话设「自动压缩点」。
@@ -171,6 +173,7 @@ impl AgentDescriptor {
                 .is_some_and(|inst| inst.logout_plan().is_some()),
             supports_profiles: plugin.profile().is_some(),
             supports_context: plugin.provides_context(),
+            supports_token_usage: plugin.reports_token_usage(),
             supports_idle_compact: plugin.compaction_knobs().supports_idle(),
             supports_auto_compact: plugin.compaction_knobs().supports_auto(),
             supports_chat_export: plugin

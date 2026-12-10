@@ -305,6 +305,12 @@ pub trait AgentPlugin: Sync {
         CompactionKnobs::default()
     }
 
+    /// 会话日志里读得到按次的拆分用量（读缓存 / 写缓存 / 输入 / 输出），见 `TranscriptInfo::tokens`。
+    /// false = 对话页「本会话用量」写「不支持」。
+    fn reports_token_usage(&self) -> bool {
+        false
+    }
+
     /// 压缩当前对话上下文的命令（如 `/compact`）。对话页「压缩」按钮把它写进托管会话。
     /// None = 这家没有可从外部触发的压缩命令，前端不出按钮。
     fn compact_command(&self) -> Option<&'static str> {

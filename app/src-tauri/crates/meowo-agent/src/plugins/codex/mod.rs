@@ -553,6 +553,10 @@ impl AgentPlugin for Codex {
         }
     }
 
+    fn reports_token_usage(&self) -> bool {
+        true
+    }
+
     fn compact_command(&self) -> Option<&'static str> {
         Some("/compact")
     }

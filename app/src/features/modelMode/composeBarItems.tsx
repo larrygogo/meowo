@@ -17,10 +17,10 @@ export function modeSwitcherComposeItem(props: ModeSwitcherProps): ToolbarItem {
 
 /** 上下文圆环。这家 CLI 不上报上下文（后端声明）时 pct=null：圆环留在原位置灰并说明，不整个消失。
  *  账号额度照 Orca 的分工在窗口底部状态条（ChatStatusBar），圆环只管上下文。 */
-export function contextMeterComposeItem({ show, pct, window, t }: { show: boolean; pct: number | null; window: number | null; t: T }): ToolbarItem {
+export function contextMeterComposeItem({ show, t, ...meter }: { show: boolean; t: T } & Omit<ComponentProps<typeof ContextMeter>, "t">): ToolbarItem {
   return {
     id: "context", group: "3_model", order: 10, when: show, collapse: null,
-    render: () => <ContextMeter pct={pct} window={window} t={t} />,
+    render: () => <ContextMeter {...meter} t={t} />,
   };
 }
 
