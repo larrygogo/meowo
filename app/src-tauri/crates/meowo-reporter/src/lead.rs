@@ -747,7 +747,13 @@ fn record_owner(task: &Path, sid: &str, registry: &Path) {
     let registry_map = match read_checked(registry) {
         Ok(raw) => match serde_json::from_str::<Value>(&raw) {
             Ok(Value::Object(map)) => map,
-            _ => return,
+            // 内容坏了（断电留下的整片 NUL、半截 JSON）：原样挪开留作取证，从空表重建，其他会话下次认领时补回自己那条。
+            // 不能像读不出那样直接返回：实拍 2026-12-09 意外断电后登记表成了整片 NUL，此后每次认领都在这里返回、
+            // `.owner` 也不写，新建的任务全部无主，所有会话的 Lead 面板都看不到。
+            _ => {
+                let _ = std::fs::rename(registry, registry.with_extension("json.corrupt"));
+                serde_json::Map::new()
+            }
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
         Err(_) => return,
@@ -765,8 +771,16 @@ fn record_owner(task: &Path, sid: &str, registry: &Path) {
                                                     // 先写临时文件再 rename：直接 write 会先截断，并发认领时别的会话可能读到空表再写回，
                                                     // 把其他会话的映射冲掉（做空审查第二轮 L1）。
     let tmp = registry.with_extension(format!("tmp{}", std::process::id()));
-    if std::fs::write(&tmp, serde_json::to_string(&reg).unwrap_or_default()).is_ok() {
+    // 改名前先落盘：只 write 不 sync 时，断电可能留下「改名生效、内容还没写进去」的整片 NUL。
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        use std::io::Write;
+        f.write_all(serde_json::to_string(&reg).unwrap_or_default().as_bytes())?;
+        f.sync_all()
+    });
+    if written.is_ok() {
         let _ = std::fs::rename(&tmp, registry);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
