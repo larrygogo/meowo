@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendQuote, findQuoteSource, pickQuote, quoteBlock, QuoteSelection, splitUserQuotes } from "./QuoteSelection";
+import { findQuoteSource, joinComposerQuotes, pickQuote, quoteBlock, QuoteSelection, splitComposerQuotes, splitUserQuotes } from "./QuoteSelection";
 
 afterEach(() => {
   cleanup();
@@ -13,11 +13,17 @@ describe("引用块", () => {
     expect(quoteBlock("第一行\n\n\n\n第二行\r\n第三行")).toBe("> 第一行\n>\n> 第二行\n> 第三行");
   });
 
-  it("接在输入框已有内容后面：可以连引几段，中间夹自己的话；光标位置在末尾", () => {
-    const first = appendQuote("", "顺手把全局圆角从 6 改成 8");
-    expect(first).toBe("> 顺手把全局圆角从 6 改成 8\n\n");
-    const second = appendQuote(`${first}这个不要动   \n`, "第三点");
-    expect(second).toBe("> 顺手把全局圆角从 6 改成 8\n\n这个不要动\n\n> 第三点\n\n");
+  it("引用小框拼进发出去的原文：引用块在前、各段空一行；没有引用时正文原样", () => {
+    expect(joinComposerQuotes([], "  原样  ")).toBe("  原样  ");
+    expect(joinComposerQuotes(["第一段\n\n第二行", "另一句"], "会漏吗？")).toBe("> 第一段\n>\n> 第二行\n\n> 另一句\n\n会漏吗？");
+    expect(joinComposerQuotes(["只有引用"], "  ")).toBe("> 只有引用\n\n");
+  });
+
+  it("原文装回输入框：引用行回到小框，其余进正文；拼了再拆得回原样", () => {
+    expect(splitComposerQuotes("a > b\n没有引用")).toEqual({ quotes: [], own: "a > b\n没有引用" });
+    const quotes = ["第一段\n\n第二行", "另一句"];
+    expect(splitComposerQuotes(joinComposerQuotes(quotes, "会漏吗？"))).toEqual({ quotes, own: "会漏吗？" });
+    expect(splitComposerQuotes(joinComposerQuotes(quotes, ""))).toEqual({ quotes, own: "" });
   });
 
   it("太长的引用截断并加省略号", () => {
@@ -26,8 +32,8 @@ describe("引用块", () => {
 });
 
 describe("用户气泡拆出引用段", () => {
-  it("appendQuote 写出的原文拆回引用段与正文段，引用前后的空行去掉", () => {
-    const body = appendQuote(appendQuote("", "第一段\n\n第二行") + "这句改哪？", "另一句") + "会漏吗？";
+  it("引用块与正文交错的原文拆回引用段与正文段，引用前后的空行去掉", () => {
+    const body = "> 第一段\n>\n> 第二行\n\n这句改哪？\n\n> 另一句\n\n会漏吗？";
     expect(splitUserQuotes(body)).toEqual([
       { quote: true, text: "第一段\n\n第二行" },
       { quote: false, text: "这句改哪？" },

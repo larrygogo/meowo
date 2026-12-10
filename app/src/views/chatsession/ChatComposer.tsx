@@ -17,12 +17,19 @@ import { chatSendButtonsComposeItem } from "../../features/send/composeBarItems"
 import type { ToolbarItem } from "../../features/toolbarSlot/types";
 import { BottomSheet } from "../chat/BottomSheet";
 import { AttachmentTiles } from "../chat/AttachmentTiles";
+import { ComposerQuotes } from "../../features/composer/ComposerQuotes";
 import { chatSlashMatches, type ChatSlashRow } from "../chat/chatSlashCommands";
 import { detectAtToken, useAtFileCompletion, useSlashCompletion } from "../chat/composerCompletion";
 import type { Attachment } from "../chat/drafts";
 
 export type ComposerDraft = {
+  /** 输入框里自己写的话（不含引用小框）。 */
   prompt: string;
+  /** 输入框上方的引用小框（QuoteSelection 引进来的段落）。 */
+  quotes: readonly string[];
+  removeQuote: (index: number) => void;
+  /** 整份换掉（↑ 召回）：带 `> ` 引用块的原文，引用回到小框、其余进输入框。 */
+  setOutgoing: (text: string) => void;
   setPrompt: (next: string | ((prev: string) => string)) => void;
   attachments: Attachment[];
   inputRef: RefObject<HTMLTextAreaElement>;
@@ -74,7 +81,7 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
     useAtFileCompletion({ cwd, prompt, setPrompt, promptInputRef: inputRef });
   const { setSlashIndex, slashDismissed, setSlashDismissed, slashMenuRef, slashMatches, slashActive, slashArgHint } =
     useSlashCompletion<ChatSlashRow>(prompt, slash ?? undefined, slash ? (text) => chatSlashMatches(slash, text.charAt(0), text.slice(1)) : undefined);
-  const hasDraft = prompt.trim().length > 0 || attachments.length > 0;
+  const hasDraft = prompt.trim().length > 0 || draft.quotes.length > 0 || attachments.length > 0;
   const stopMode = canInterrupt && !hasDraft;
 
   // ↑ 取回历史：空框（或已在浏览态）时往前翻，↓ 往回，翻回最新回到空框；手动编辑退出浏览态。
@@ -123,7 +130,7 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
     });
   };
   const recall = (text: string) => {
-    setPrompt(text);
+    draft.setOutgoing(text);
     requestAnimationFrame(() => {
       const el = inputRef.current;
       el?.setSelectionRange(el.value.length, el.value.length);
@@ -214,6 +221,7 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
           </button>
         ))}
       </div>}
+      <ComposerQuotes quotes={draft.quotes} onRemove={draft.removeQuote} onFocusInput={() => inputRef.current?.focus()} />
       <AttachmentTiles files={attachments} onRemove={(event, file) => draft.removeAttachment(event.currentTarget, file.path)}
         imageExtra={(file) => <button type="button" className="chat-attachment-annotate" aria-label={`${t.chat.annotate} ${file.name}`} data-tip={t.chat.annotate} onClick={() => draft.annotate(file.path)}>
           <Icon glyph={icPencil} size={12} />
@@ -299,7 +307,7 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
           const onFirstLine = !box.value.slice(0, box.selectionStart).includes("\n");
           const onLastLine = !box.value.slice(box.selectionEnd).includes("\n");
           if (event.key === "ArrowUp" && !imeComposing(event) && history.length > 0
-            && (historyNavRef.current !== null || !prompt.trim()) && onFirstLine) {
+            && (historyNavRef.current !== null || !hasDraft) && onFirstLine) {
             const at = historyNavRef.current?.index ?? history.length;
             if (at > 0) {
               event.preventDefault();
@@ -313,14 +321,14 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
             const next = historyNavRef.current.index + 1;
             if (next >= history.length) {
               historyNavRef.current = null;
-              setPrompt("");
+              draft.setOutgoing("");
             } else {
               historyNavRef.current = { index: next };
               recall(history[next]);
             }
             return;
           }
-          if (event.key === "Escape" && !prompt.trim() && !imeComposing(event)) {
+          if (event.key === "Escape" && !prompt.trim() && draft.quotes.length === 0 && !imeComposing(event)) {
             if (onEscEmpty()) { event.preventDefault(); return; }
             // 没有待审批时，空框 Esc = 停止当前回合（走查 C-9），两段式；浮层开着时 Esc 归浮层。
             if (stopMode && !interrupting && !hasEscLayers()) {

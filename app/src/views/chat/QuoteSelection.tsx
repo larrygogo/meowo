@@ -1,8 +1,9 @@
-// 选中 AI 回复里的一段 → 浮出「引用」→ 这段以 Markdown 引用块（`> `）进输入框，用户接着写。
-// 对照 ChatGPT 的「Ask ChatGPT」。它被抱怨最多的两点这里避开（调研 landscape.md 第 2 节）：
-// 一次只能引用一段（这里每次引用都接在输入框已有内容后面，可以引几段、中间夹着自己的话）；
-// 发出后找不回原来读到的位置（引用不滚动对话区，聚焦输入框也不带滚动；发送时对话区本来就
-// 不会把已上翻的人拽到底，见 useStickToBottom）。
+// 选中 AI 回复里的一段 → 浮出「引用」→ 这段进输入框上方的引用小框，用户在输入框里接着写。
+// 样子照微信的引用回复（2026-12-10 用户要求）：输入时引用在输入框上方、带 × 可删；发出去的原文是
+// Markdown 引用块（`> `）在前、自己的话在后，气泡里再拆回「气泡 + 下方引用小框」，点小框跳回原文。
+// 对照 ChatGPT 的「Ask ChatGPT」，它被抱怨最多的两点这里避开（调研 landscape.md 第 2 节）：
+// 一次只能引用一段（这里可以连引几段）；发出后找不回原来读到的位置（引用不滚动对话区，
+// 聚焦输入框也不带滚动；发送时对话区本来就不会把已上翻的人拽到底，见 useStickToBottom）。
 //
 // 只认 AI 正文（.chat-message.is-assistant .chat-text）：工具行、卡片、用户自己的消息里选字不出按钮。
 import { useEffect, useState, type RefObject } from "react";
@@ -12,28 +13,45 @@ const ASSISTANT_TEXT = ".chat-message.is-assistant .chat-text";
 /** 一次引用的上限：再长就不是「对这一句有疑问」了，截断免得把整篇回复塞回去。 */
 const QUOTE_MAX = 2000;
 
-/** 选中的文字 → 引用块：每行前加 `> `，空行保留成 `>`，多余的空行收成一个。 */
-export function quoteBlock(text: string): string {
+/** 选中的文字 → 一段引用：超长截断，换行统一，多余的空行收成一个。 */
+export function normalizeQuote(text: string): string {
   const clipped = text.length > QUOTE_MAX ? `${text.slice(0, QUOTE_MAX).trimEnd()}…` : text;
-  return clipped
-    .replace(/\r\n?/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim()
-    .split("\n")
-    .map((line) => (line.trim() ? `> ${line}` : ">"))
-    .join("\n");
+  return clipped.replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-/** 把一段引用接到输入框已有内容后面：引用块前后各空一行，光标停在引用块之后接着写。 */
-export function appendQuote(current: string, text: string): string {
-  const body = current.replace(/\s+$/, "");
-  return `${body ? `${body}\n\n` : ""}${quoteBlock(text)}\n\n`;
+/** 一段引用 → 引用块：每行前加 `> `，空行保留成 `>`。 */
+function blockOf(quote: string): string {
+  return quote.split("\n").map((line) => (line.trim() ? `> ${line}` : ">")).join("\n");
+}
+
+/** 选中的文字 → 引用块。 */
+export function quoteBlock(text: string): string {
+  return blockOf(normalizeQuote(text));
+}
+
+/** 输入框的引用小框 + 自己写的话 → 发出去的原文：引用块在前，各段之间空一行。
+ *  没有引用时原样返回正文（发送、草稿比对都按全等判断，不能多出空白）。 */
+export function joinComposerQuotes(quotes: readonly string[], own: string): string {
+  if (quotes.length === 0) return own;
+  const blocks = quotes.map(blockOf).join("\n\n");
+  return own.trim() ? `${blocks}\n\n${own}` : `${blocks}\n\n`;
+}
+
+/** joinComposerQuotes 的反向：一段原文（存下的草稿、撤回放回的原文）装回输入框时，
+ *  `> ` 引用行回到小框，其余进正文。没有引用行时正文原样返回。 */
+export function splitComposerQuotes(text: string): { quotes: string[]; own: string } {
+  const parts = splitUserQuotes(text);
+  if (!parts.some((part) => part.quote)) return { quotes: [], own: text };
+  return {
+    quotes: parts.filter((part) => part.quote).map((part) => part.text),
+    own: parts.filter((part) => !part.quote).map((part) => part.text).join("\n\n"),
+  };
 }
 
 export type UserTextSegment = { quote: boolean; text: string };
 
 /** 用户消息原文 → 引用段与正文段交替（quoteBlock 的反向）：连续的 `>` 行合成一段引用，去掉行首 `> `。
- *  引用块前后那一个空行是 appendQuote 为了在终端里分开而加的，气泡里由引用段的外边距代替，去掉。
+ *  引用块前后那一个空行是 joinComposerQuotes 为了在终端里分开而加的，气泡里由引用段的外边距代替，去掉。
  *  只认行首 `>`，不认缩进后的 `>`：用户手打的代码、比较式（a > b）不该被当成引用。 */
 export function splitUserQuotes(body: string): UserTextSegment[] {
   const segments: UserTextSegment[] = [];

@@ -1656,6 +1656,7 @@ export const en: Dict = {
     quote: "Quote",
     quoteTip: "Quote into the message box and ask about it",
     quoteJumpTip: "Jump to the original text",
+    quoteRemove: "Remove quote",
     outline: (count) => `Contents · ${count}`,
     outlineLabel: "Contents of this reply",
     sentImageUrlRejected: "Only local images can be sent. The agent needs to download web images first.",
