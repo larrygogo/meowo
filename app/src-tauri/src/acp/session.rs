@@ -103,7 +103,7 @@ struct AcpSession {
     /// 哪一家（`kimi`、`opencode`…）。
     provider: String,
     /// 已经请求过（或正在请求）起标题，见 [`request_title`]。
-    titled: AtomicBool,
+    titled: super::title::TitleGate,
 }
 
 #[derive(Default)]
@@ -154,10 +154,8 @@ impl StderrTail {
     fn text(&self) -> String {
         let bytes: Vec<u8> = self.buf.lock().map(|b| b.iter().copied().collect()).unwrap_or_default();
         // 截断处可能落在多字节字符中间，解出的替换符去掉。
-        String::from_utf8_lossy(&bytes)
-            .trim_start_matches('\u{FFFD}')
-            .trim()
-            .to_string()
+        // 这段会显示给用户：带着的密钥换掉（见 crate::redact）。
+        crate::redact::redact(String::from_utf8_lossy(&bytes).trim_start_matches('\u{FFFD}').trim())
     }
 
     /// 进程已经退出时，等 stderr 读到头再取（最多 `wait`），免得最后几行还在管道里。
@@ -352,7 +350,7 @@ fn session_params(cwd: &str, session_id: Option<&str>) -> Value {
 fn issue_mcp_token(broker: &crate::pty::PtyBroker, owner: Option<i64>) -> Option<(String, String)> {
     let owner = owner
         .unwrap_or_else(|| i64::MIN / 2 - i64::from(std::process::id()) - (crate::now_ms() & 0xFFFF_FFFF));
-    broker.issue_chat_token(owner)
+    crate::redact::issue_chat_token(broker, owner)
 }
 
 /// 拉起 `<cli> acp`、起读线程和 stderr 线程、握手。
@@ -559,7 +557,7 @@ fn register(
         outbox: Mutex::default(),
         app: app.clone(),
         provider,
-        titled: AtomicBool::new(titled),
+        titled: super::title::TitleGate::new(titled),
     });
     if let Ok(mut table) = sessions().lock() {
         table.insert(sid, session);
@@ -1016,11 +1014,11 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
 /// 官方登录。OpenCode、Antigravity 在对话窗里照样自己起，不用管。每个进程只成功起一次，失败（没有
 /// 官方登录、走中转、网络错）清标记，下一句再试。
 fn request_title(app: &tauri::AppHandle, sid: i64, session: &Arc<AcpSession>, text: &str) {
-    if session.provider != meowo_agent::id::KIMI.as_str() || session.titled.swap(true, Ordering::Relaxed) {
+    if session.provider != meowo_agent::id::KIMI.as_str() || !session.titled.begin() {
         return;
     }
     let Some(description) = super::title::description(None, text) else {
-        session.titled.store(false, Ordering::Relaxed);
+        session.titled.skip();
         return;
     };
     let (app, worker) = (app.clone(), session.clone());
@@ -1028,10 +1026,10 @@ fn request_title(app: &tauri::AppHandle, sid: i64, session: &Arc<AcpSession>, te
         .name("acp-title".into())
         .spawn(move || match kimi_title(sid, &description) {
             Some(title) => super::title::adopt(&app, sid, &title),
-            None => worker.titled.store(false, Ordering::Relaxed),
+            None => worker.titled.failed(),
         });
     if spawned.is_err() {
-        session.titled.store(false, Ordering::Relaxed);
+        session.titled.failed();
     }
 }
 

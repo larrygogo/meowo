@@ -112,9 +112,12 @@ fn forward(reader: impl Read, current: &Path, previous: &Path) {
         if !line.ends_with(b"\n") {
             line.push(b'\n');
         }
+        // 已知密钥（Agent 的 API Key、中转密钥、会话 token）可能随 CLI 的报错进来：落盘前换掉。
+        let redacted = crate::redact::redact(&String::from_utf8_lossy(&line));
+        let line = redacted.as_bytes();
         let stamp = format!("{} ", utc_stamp(std::time::SystemTime::now()));
         if let Some(f) = file.as_mut() {
-            if f.write_all(stamp.as_bytes()).and_then(|_| f.write_all(&line)).is_ok() {
+            if f.write_all(stamp.as_bytes()).and_then(|_| f.write_all(line)).is_ok() {
                 written += (stamp.len() + line.len()) as u64;
             }
         }

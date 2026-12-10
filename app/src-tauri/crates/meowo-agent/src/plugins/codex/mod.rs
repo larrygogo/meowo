@@ -574,6 +574,31 @@ impl AgentPlugin for Codex {
         }];
         &MODES
     }
+    fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
+        use crate::owned_flags::{Arity, Flag, OwnedFlags};
+        // 拼法取自 `codex --help`；权限根键是 config.toml 里决定审批与沙箱的那几项。
+        static OWNED: OwnedFlags = OwnedFlags {
+            permission: &[
+                Flag { names: &["-a", "--ask-for-approval"], arity: Arity::One },
+                Flag { names: &["-s", "--sandbox"], arity: Arity::One },
+                Flag { names: &["--dangerously-bypass-approvals-and-sandbox", "--yolo"], arity: Arity::Switch },
+                Flag { names: &["--full-auto"], arity: Arity::Switch },
+                Flag { names: &["--approve-for-me"], arity: Arity::Switch },
+                Flag { names: &["--dangerously-bypass-hook-trust"], arity: Arity::Switch },
+            ],
+            chat: &[],
+            permission_config_keys: &[
+                "approval_policy",
+                "sandbox_mode",
+                "approvals_reviewer",
+                "sandbox_workspace_write",
+                "sandbox_permissions",
+            ],
+            config_flags: &["-c", "--config"],
+        };
+        &OWNED
+    }
+
     /// 启动选项按 0.167.2 TUI `/permissions` 的四档（Read Only / Ask for approval / Approve for me /
     /// Full Access，exp6 `screen-permissions.txt` 原文，research-codex-opencode §9）。旧版的
     /// 「Full Auto」（`-a never -s workspace-write`）不再是任何一档，存了它的老会话按默认档恢复。

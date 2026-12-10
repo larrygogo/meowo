@@ -694,6 +694,22 @@ impl AgentPlugin for Kimi {
             new_id_pattern: r"Forked to (session_[0-9a-fA-F-]+)",
         })
     }
+    fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
+        use crate::owned_flags::{Arity, Flag, OwnedFlags};
+        // 拼法取自 `kimi --help`（0.4x）。计划模式 `--plan` 也决定能不能动手，和权限档一起让给用户。
+        static OWNED: OwnedFlags = OwnedFlags {
+            permission: &[
+                Flag { names: &["-y", "--yolo"], arity: Arity::Switch },
+                Flag { names: &["--auto"], arity: Arity::Switch },
+                Flag { names: &["--plan"], arity: Arity::Switch },
+            ],
+            chat: &[Flag { names: &["--agent-file"], arity: Arity::One }],
+            permission_config_keys: &[],
+            config_flags: &[],
+        };
+        &OWNED
+    }
+
     /// 启动 flag 取自 `kimi --help`（kimi-code 0.2x 实测）：`--auto` / `-y, --yolo` 是权限档，
     /// `--plan` 是计划模式。维度 id 与 [`Self::mode_controls`] 对齐，前端两处共用同一套文案。
     ///

@@ -47,6 +47,7 @@ pub mod install_guide;
 pub mod launch;
 pub mod launch_options;
 pub mod mcp_config;
+pub mod owned_flags;
 pub mod memory_scope;
 pub mod lead_install;
 pub mod lead_paths;

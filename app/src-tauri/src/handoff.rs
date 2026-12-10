@@ -76,9 +76,11 @@ pub(crate) async fn copy_session_to_provider(
         let selections = options.unwrap_or_default();
         crate::agent_launch::check_command(target)?;
         let mut argv = crate::agent_launch::session_argv(target);
-        argv.extend(meowo_agent::resolve_launch_args(
-            target.launch_options(),
-            &selections,
+        // 用户在设置里自己写了权限参数时以用户为准，不再追加档位参数（同新建终端会话）。
+        argv.extend(meowo_agent::owned_flags::yield_permission_args(
+            &crate::agent_launch::extra_args(target.id()),
+            meowo_agent::resolve_launch_args(target.launch_options(), &selections),
+            target.owned_flags(),
         ));
         let argv = crate::relay::augment_argv(target.id(), argv);
         let active_profile = crate::profile::active_id(target.id().as_str());

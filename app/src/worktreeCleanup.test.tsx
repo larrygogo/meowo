@@ -25,10 +25,10 @@ const mainCheckout: WorktreeStatusDto = {
 };
 
 /** 按命令名分派的 invoke 假实现；confirm_dialog 默认同意。 */
-function mockInvoke(handlers: Record<string, (args: any) => unknown>) {
+function mockInvoke(handlers: Record<string, (args: Record<string, unknown>) => unknown>) {
   invoke.mockImplementation((command: string, args: unknown) => {
     const h = handlers[command];
-    if (h) return Promise.resolve(h(args));
+    if (h) return Promise.resolve(h(args as Record<string, unknown>));
     if (command === "confirm_dialog") return Promise.resolve(true);
     return Promise.resolve(undefined);
   });
@@ -196,7 +196,7 @@ describe("会话管理页的批量清理", () => {
   }) as unknown as LiveSession;
 
   it("先列出待删清单（会话名、目录、分支），确认后逐个删，部分失败时列出失败项", async () => {
-    invoke.mockImplementation((command: string, args: any) => {
+    invoke.mockImplementation((command: string, args: { sessionId?: number }) => {
       switch (command) {
         case "recent_cwds": return Promise.resolve([]);
         case "get_session_admin_page": return Promise.resolve({ items: [row(1, "修侧栏"), row(2, "做官网")], total: 2 });

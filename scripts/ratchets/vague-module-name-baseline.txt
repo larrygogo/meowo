@@ -1,0 +1,7 @@
+# 只许缩短，别为了 CI 变绿加条目。
+# 这里是规则上线时已经存在的违规（存量），先放过；新增违规会让 node scripts/ratchets/run.mjs 失败。
+# 修好一条就运行 node scripts/ratchets/run.mjs --prune 把它删掉。
+
+app/src-tauri/src/lead_native/probe_util.rs
+app/src/views/sticker/helpers.test.ts
+app/src/views/sticker/helpers.ts

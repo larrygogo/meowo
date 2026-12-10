@@ -897,7 +897,7 @@ pub(crate) fn reopen_pending_with(
     let env = launch_env_for_profile(Some(&launch.provider), active_profile.as_deref());
     let profile_env = crate::profile::env_of(agent.id(), active_profile.as_deref());
     let mut argv = crate::agent_launch::session_argv(agent);
-    argv.extend(crate::session_settings::args_for_selections(
+    argv.extend(crate::session_settings::terminal_args_for_selections(
         agent,
         &selections,
         &profile_env,

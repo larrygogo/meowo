@@ -24,6 +24,7 @@ pub mod account;
 mod catalog;
 mod cli_text;
 mod model_list;
+mod owned;
 pub mod fleet;
 pub mod install;
 pub mod setup;
@@ -667,6 +668,10 @@ impl AgentPlugin for Claude {
             "/memory", "/model", "/resume", "/review", "/status",
         ]
     }
+    fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
+        &owned::OWNED
+    }
+
     /// 启动选项（实测 `claude --help`）：`--model <alias>` 与 `--permission-mode
     /// <default|plan|acceptEdits|bypassPermissions>`。default 项一律不传 flag——CLI 的默认
     /// 行为由 CLI 自己决定，不替它猜。
