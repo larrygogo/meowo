@@ -443,5 +443,14 @@ describe("RemoteUsage", () => {
       expect(claude.queryByRole("progressbar")).toBeNull();
       expect(claude.queryByRole("button", { name: /刷新/ })).toBeNull();
     });
+
+    it("设置首页把当前 API 账号显示为 API 状态，不误报未登录或旧额度", async () => {
+      api.getAccounts.mockResolvedValue([payload("claude", { account: null, usage: usage(30), active_is_api: true })]);
+      render(<RemoteUsage onOpen={() => {}} />);
+      const row = await screen.findByRole("button", { name: /Claude/ });
+      expect(row.textContent).toContain("正在使用 API 账号，官方额度不适用");
+      expect(row.textContent).not.toContain("未登录");
+      expect(row.textContent).not.toContain("30%");
+    });
   });
 });

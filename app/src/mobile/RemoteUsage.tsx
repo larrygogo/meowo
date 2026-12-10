@@ -268,6 +268,7 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
 
 /** 首页行尾的一句摘要：用得最多的那条额度（百分比），没有就说明为什么没有。只读缓存，不联网。 */
 function usageSummary(account: ProviderAccountPayload, t: Dict): string | undefined {
+  if (account.active_is_api) return t.account.apiActive;
   if (account.account == null) return t.remote.usageNotLoggedIn;
   if (account.relay_enabled) return t.remote.usageRelay;
   const pcts = (account.usage?.lanes ?? []).map((lane) => lane.used_pct).filter((pct): pct is number => pct != null);
