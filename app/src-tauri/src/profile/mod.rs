@@ -1169,7 +1169,7 @@ mod tests {
     fn every_path_that_changes_the_active_profile_clears_cached_usage() {
         let source = include_str!("mod.rs");
         let production = source.split("#[cfg(test)]").next().unwrap();
-        for name in ["async fn set_active_profile(", "async fn delete_profile(", "pub fn merge_into_default("] {
+        for name in ["async fn set_active_profile(", "fn remove_profile_sync(", "pub fn merge_into_default("] {
             let start = production.find(name).unwrap_or_else(|| panic!("找不到 {name}"));
             let body = &production[start..];
             let end = body[1..].find("
