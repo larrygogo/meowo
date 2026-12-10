@@ -396,6 +396,10 @@ impl AgentPlugin for Opencode {
     fn model_catalog_command(&self) -> Option<&'static [&'static str]> {
         Some(&["models", "--verbose"])
     }
+    /// 项目里的 opencode.json 可以另配 provider，清单按目录分开缓存。
+    fn model_catalog_reads_project(&self) -> bool {
+        true
+    }
     fn parse_model_catalog_output(&self, output: &str) -> Vec<crate::ModelCatalogEntry> {
         models::parse_models_verbose(output)
     }
