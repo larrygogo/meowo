@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useFlash } from "../../hooks/useFlash";
 import { collectGallery, galleryAttrs, Lightbox, type GalleryItem } from "./Lightbox";
 import { safeFileSrc } from "../../assetSrc";
@@ -27,6 +27,7 @@ import { icAlert, icCheck, icTerminal } from "../../icons/glyphs";
 import { busyProps } from "../../busyButton";
 import { ReplyOutline, useOutline } from "./ReplyOutline";
 import { NewRowsMark } from "./newRows";
+import { splitUserQuotes } from "./QuoteSelection";
 
 export function MessageCopyButton({ text, className = "chat-message-copy" }: { text: string; className?: string }) {
   const t = useT();
@@ -183,7 +184,9 @@ function CrossMessageBlock({ message }: { message: CrossMessage }) {
     const el = bodyRef.current;
     if (!el) return;
     // +4 容差：亚像素行高会让恰好齐平的块虚报溢出，白挂一个点了没变化的按钮。
-    const measure = () => setOverflowing(el.scrollHeight > el.clientHeight + 4);
+    // 引用段收起时各自限 3 行：整条没到 10 行也可能有引用被截，同样要给「展开全部」。
+    const measure = () => setOverflowing(el.scrollHeight > el.clientHeight + 4
+      || Array.from(el.querySelectorAll<HTMLElement>(".chat-user-quote")).some((quote) => quote.scrollHeight > quote.clientHeight + 4));
     measure();
     // 只在文本变化时量一次是不够的（复核指出）：窗口变窄会让原本齐平的消息超高、
     // 变宽则相反，不复测就出现「短消息挂着展开钮」或「该有钮的没有」。
@@ -488,7 +491,9 @@ function UserBubbleText({ id, body, images = [], files = [] }: {
     const el = textRef.current;
     if (!el) return;
     // +4 容差：亚像素行高会让恰好 10 行的消息虚报溢出。
-    const measure = () => setOverflowing(el.scrollHeight > el.clientHeight + 4);
+    // 引用段收起时各自限 3 行：整条没到 10 行也可能有引用被截，同样要给「展开全部」。
+    const measure = () => setOverflowing(el.scrollHeight > el.clientHeight + 4
+      || Array.from(el.querySelectorAll<HTMLElement>(".chat-user-quote")).some((quote) => quote.scrollHeight > quote.clientHeight + 4));
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
@@ -496,6 +501,12 @@ function UserBubbleText({ id, body, images = [], files = [] }: {
     return () => observer.disconnect();
   }, [body]);
   const clamped = !expanded;
+  // 选中回复「引用」进来的段落（QuoteSelection）发出后是 `> ` 开头的原文，气泡里画成引用块，
+  // 和自己写的话分开；没有引用就照旧整段原文。复制、撤回仍用原文。
+  const segments = useMemo(() => {
+    const parts = splitUserQuotes(body);
+    return parts.some((part) => part.quote) ? parts : null;
+  }, [body]);
   return (
     <div className={"chat-user-text" + (clamped && overflowing ? " is-clamped" : "")}>
       {/* 气泡（底色、内边距）在外层，限高与渐隐落在正文层：深色主题气泡色是半透明 rgba，
@@ -505,7 +516,9 @@ function UserBubbleText({ id, body, images = [], files = [] }: {
         {images.length > 0 && (
           <div className="chat-user-images">{images.map((image) => <ImageRef path={image.path} key={image.key} />)}</div>
         )}
-        {body && <div ref={textRef} className={"chat-text chat-user-clip" + (clamped ? " is-clampable" : "")}>{body}</div>}
+        {body && <div ref={textRef} className={"chat-text chat-user-clip" + (clamped ? " is-clampable" : "")}>{segments ? segments.map((segment, index) => (
+          segment.quote ? <blockquote className="chat-user-quote" key={index}>{segment.text}</blockquote> : <div key={index}>{segment.text}</div>
+        )) : body}</div>}
         {files.length > 0 && (
           <div className="chat-user-files">{files.map((file) => <UserFileCard path={file.path} key={file.key} />)}</div>
         )}

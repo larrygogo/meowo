@@ -30,6 +30,25 @@ export function appendQuote(current: string, text: string): string {
   return `${body ? `${body}\n\n` : ""}${quoteBlock(text)}\n\n`;
 }
 
+export type UserTextSegment = { quote: boolean; text: string };
+
+/** 用户消息原文 → 引用段与正文段交替（quoteBlock 的反向）：连续的 `>` 行合成一段引用，去掉行首 `> `。
+ *  引用块前后那一个空行是 appendQuote 为了在终端里分开而加的，气泡里由引用段的外边距代替，去掉。
+ *  只认行首 `>`，不认缩进后的 `>`：用户手打的代码、比较式（a > b）不该被当成引用。 */
+export function splitUserQuotes(body: string): UserTextSegment[] {
+  const segments: UserTextSegment[] = [];
+  for (const line of body.replace(/\r\n?/g, "\n").split("\n")) {
+    const quote = /^>( |$)/.test(line);
+    const text = quote ? line.replace(/^> ?/, "") : line;
+    const last = segments[segments.length - 1];
+    if (last && last.quote === quote) last.text += `\n${text}`;
+    else segments.push({ quote, text });
+  }
+  return segments
+    .map((segment) => (segment.quote ? segment : { ...segment, text: segment.text.replace(/^\n+|\n+$/g, "") }))
+    .filter((segment) => segment.text.trim());
+}
+
 function elementOf(node: Node | null): Element | null {
   return node instanceof Element ? node : node?.parentElement ?? null;
 }

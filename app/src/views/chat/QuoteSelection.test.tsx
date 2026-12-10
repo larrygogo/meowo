@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendQuote, pickQuote, quoteBlock, QuoteSelection } from "./QuoteSelection";
+import { appendQuote, pickQuote, quoteBlock, QuoteSelection, splitUserQuotes } from "./QuoteSelection";
 
 afterEach(() => {
   cleanup();
@@ -22,6 +22,24 @@ describe("引用块", () => {
 
   it("太长的引用截断并加省略号", () => {
     expect(quoteBlock("字".repeat(2100)).length).toBeLessThan(2010);
+  });
+});
+
+describe("用户气泡拆出引用段", () => {
+  it("appendQuote 写出的原文拆回引用段与正文段，引用前后的空行去掉", () => {
+    const body = appendQuote(appendQuote("", "第一段\n\n第二行") + "这句改哪？", "另一句") + "会漏吗？";
+    expect(splitUserQuotes(body)).toEqual([
+      { quote: true, text: "第一段\n\n第二行" },
+      { quote: false, text: "这句改哪？" },
+      { quote: true, text: "另一句" },
+      { quote: false, text: "会漏吗？" },
+    ]);
+  });
+
+  it("缩进后的 > 和行内 > 不算引用", () => {
+    expect(splitUserQuotes("if a > b\n  > 不是引用\n>不带空格也不是")).toEqual([
+      { quote: false, text: "if a > b\n  > 不是引用\n>不带空格也不是" },
+    ]);
   });
 });
 
