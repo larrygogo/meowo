@@ -19,6 +19,7 @@ import {
   getAccounts,
   refreshUsage,
   refreshProfileUsage,
+  savedProfileUsage,
   checkProviderHooks,
   repairProviderHooks,
   logoutAgent,
@@ -50,7 +51,7 @@ import { useSettingsState } from "./state";
 import { agentSurface, globalSurface, withAgentSurface } from "../sessionSurface";
 import { RelayAccess } from "./RelayAccess";
 import { ProfileList } from "./ProfileAccounts";
-import { fmtResetIn, laneLabel, renderNote, usageFailure, usageFailureText, usageTone, type UsageFailure } from "../usage/usageView";
+import { fmtResetIn, fmtUpdatedAt, laneLabel, renderNote, usageFailure, usageFailureText, usageTone, type UsageFailure } from "../usage/usageView";
 import { profileLabel, sameAccountName } from "../../profileLabel";
 import { useTauriEvent } from "../../hooks/useTauriEvent";
 import { ACTIVE_PROFILE_CHANGED } from "../island/useIslandUsage";
@@ -232,8 +233,18 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
     const request = ++profileRequest.current;
     setProfileRefreshing(true);
     setProfileErr(null);
+    // 先摆上次成功的数字和时刻：账号在用不便刷新、或刷新失败时，卡片接着显示它，失败原因写在下面。
+    let fresh = false;
+    savedProfileUsage(provider, profile.id)
+      .then((saved) => {
+        if (fresh || !saved || profileRequest.current !== request) return;
+        setProfileUsage((cur) => cur ?? saved.usage);
+        setProfileUpdatedAt((cur) => cur ?? saved.fetchedAt);
+      })
+      .catch(() => {});
     refreshProfileUsage(provider, profile.id)
       .then((next) => {
+        fresh = true;
         if (profileRequest.current !== request) return;
         setProfileUsage(next);
         setProfileUpdatedAt(Date.now());
@@ -952,7 +963,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
                 「要不要现在跑大任务」依据的可能是十几分钟前的额度。 */}
             {shownUpdatedAt != null && (
               <span className="usage-updated">
-                {t.account.usageUpdatedAt(new Intl.DateTimeFormat(t.locale, { hour: "numeric", minute: "2-digit" }).format(shownUpdatedAt))}
+                {fmtUpdatedAt(shownUpdatedAt, t)}
               </span>
             )}
             <button className="icon-btn" data-tip={t.account.refresh} aria-label={t.account.refresh} disabled={shownErr?.kind === "unsupported" || (!viewingProfile && !(payload?.usage_supported ?? false) && !shownUsage)} {...busyProps(shownRefreshing, () => viewingProfile ? loadProfileUsage(viewingProfile) : onRefresh())}>

@@ -7,6 +7,7 @@ const api = vi.hoisted(() => ({
   refreshUsage: vi.fn(),
   listProfiles: vi.fn(),
   refreshProfileUsage: vi.fn(),
+  savedProfileUsage: vi.fn(),
   setActiveProfile: vi.fn(),
   sessionsOffActiveProfileCount: vi.fn(),
   applyActiveProfileToSessions: vi.fn(),
@@ -52,6 +53,7 @@ describe("RemoteUsage", () => {
     // 默认每家只有默认账号一条：不出列表，与改版前一致。
     api.listProfiles.mockImplementation(async () => [profile(null, "", true)]);
     api.setActiveProfile.mockResolvedValue(undefined);
+    api.savedProfileUsage.mockResolvedValue(null);
     api.sessionsOffActiveProfileCount.mockResolvedValue(0);
     api.applyActiveProfileToSessions.mockResolvedValue({ restarted: 0, deferred: 0 });
     api.getSettings.mockResolvedValue({ profile_switch_running: "ask" });
@@ -201,6 +203,19 @@ describe("RemoteUsage", () => {
       expect(screen.queryByRole("alert")).toBeNull();
     });
 
+    it("账号登录过期查不到新数时，接着显示上次的数字，并说刷新失败", async () => {
+      api.getAccounts.mockResolvedValue([payload("claude", { usage: usage(30) })]);
+      api.listProfiles.mockResolvedValue(twoProfiles());
+      api.savedProfileUsage.mockResolvedValue({ usage: usage(55), fetchedAt: Date.now() - 86_400_000 });
+      api.refreshProfileUsage.mockRejectedValue("USAGE_EXPIRED");
+      render(<RemoteUsage />);
+
+      fireEvent.click(await screen.findByRole("button", { name: "查看工作的用量" }));
+      await waitFor(() => expect(screen.getByRole("progressbar", { name: "5 小时配额" }).getAttribute("aria-valuenow")).toBe("55"));
+      expect((await screen.findByRole("alert")).textContent).toBe(zh.account.refreshFailed);
+      expect(api.savedProfileUsage).toHaveBeenCalledWith("claude", "work");
+    });
+
     it("切换：setActive → 问后端计数 → 确认 → 重启，再整页重载", async () => {
       api.getAccounts.mockResolvedValue([payload("claude", { usage: usage(30) })]);
       api.listProfiles.mockResolvedValueOnce(twoProfiles()).mockResolvedValue([
@@ -276,6 +291,7 @@ describe("RemoteUsage", () => {
       api.getAccounts.mockResolvedValue([payload("claude", { usage: usage(30) })]);
       api.listProfiles.mockResolvedValue(twoProfiles());
       api.setActiveProfile.mockResolvedValue(undefined);
+    api.savedProfileUsage.mockResolvedValue(null);
       api.sessionsOffActiveProfileCount.mockResolvedValue(2);
       api.getSettings.mockResolvedValue({ profile_switch_running: "keep" });
       render(<RemoteUsage />);

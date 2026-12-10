@@ -2043,6 +2043,13 @@ export function refreshProfileUsage(provider: AgentId, profile: string | null): 
   return invoke("refresh_profile_usage", { provider, profile } satisfies RefreshProfileUsageArgs);
 }
 
+/** 某账号上次成功取到的用量与时刻（毫秒）。 */
+export type SavedUsage = { usage: ProviderUsage; fetchedAt: number };
+/** 读某账号上次成功取到的用量，不联网；没有记录或是 API 账号时为 null。 */
+export function savedProfileUsage(provider: AgentId, profile: string | null): Promise<SavedUsage | null> {
+  return invoke("saved_profile_usage", { provider, profile } satisfies RefreshProfileUsageArgs);
+}
+
 /** 某 provider 的 meowo-reporter hooks 接入状态。unknown = 无法确认（读取失败/位置未知）。 */
 export type HooksStatus = "installed" | "missing" | "unknown";
 

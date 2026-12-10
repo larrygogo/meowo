@@ -882,6 +882,21 @@ async fn refresh_profile_usage(
     .map_err(|e| e.to_string())?
 }
 
+/// 某账号上次成功取到的用量和时刻，只读本地记录、不联网。查看账号时先显示它，
+/// 账号在用不便刷新或刷新失败时，界面靠它接着显示旧数字。
+#[tauri::command]
+async fn saved_profile_usage(provider: String, profile: Option<String>) -> Result<Option<account::SavedUsage>, String> {
+    let key = agent_id(&provider).ok_or("未知 agent")?;
+    if let Some(id) = profile.as_deref() {
+        if !profile::exists(&provider, id) {
+            return Err("没有这个账号".into());
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || account::saved_profile_usage(key, profile.as_deref()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// 返回宿主操作系统标识，供前端按平台调整 UI / 交互。
 #[tauri::command]
 fn host_os() -> String {
@@ -2019,6 +2034,7 @@ pub fn run() {
             get_accounts,
             refresh_usage,
             refresh_profile_usage,
+            saved_profile_usage,
             host_os,
             available_terminals,
             list_agents,

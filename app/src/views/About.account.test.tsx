@@ -20,6 +20,7 @@ const api = vi.hoisted(() => ({
   checkProviderHooks: vi.fn(),
   refreshUsage: vi.fn(),
   refreshProfileUsage: vi.fn(),
+  savedProfileUsage: vi.fn(),
   getSettings: vi.fn(),
   setSettings: vi.fn(),
   getRelaySecretStatus: vi.fn(),
@@ -124,6 +125,7 @@ import { AccountSection, sameAccountName } from "./settings/AccountSection";
 import { modelMenuPlacement } from "./settings/RelayAccess";
 import { descriptors } from "../test/agents";
 import { zh } from "../i18n/zh";
+import { fmtUpdatedAt } from "./usage/usageView";
 
 const usageAt = (pct: number) => ({
   lanes: [{ kind: "five_hour" as const, used_pct: pct, used: null, limit: null, unit: null, resets_at: null }],
@@ -142,6 +144,7 @@ beforeEach(() => {
   api.openLink.mockResolvedValue(undefined);
   api.refreshUsage.mockResolvedValue({ lanes: [], note: null });
   api.refreshProfileUsage.mockResolvedValue({ lanes: [], note: null });
+  api.savedProfileUsage.mockResolvedValue(null);
   api.getSettings.mockResolvedValue({ sticker_quota_providers: [] });
   api.availableTerminals.mockResolvedValue([]);
   api.setSettings.mockResolvedValue(undefined);
@@ -1317,6 +1320,42 @@ describe("AccountSection 多账号", () => {
     fireEvent.click(screen.getByRole("button", { name: zh.account.refresh }));
     expect(await screen.findByText(zh.account.refreshFailed)).toBeTruthy();
     expect(screen.getByRole("progressbar", { name: zh.account.laneFiveHour }).getAttribute("aria-valuenow")).toBe("45");
+  });
+
+  it("其他账号登录过期、又不便替它刷新时，接着显示上次的数字和日期", async () => {
+    api.listProfiles.mockResolvedValue([
+      { id: null, name: "", active: true, account: { email: "a@b.c" } },
+      { id: "work", name: "工作", active: false, account: { email: "w@b.c" } },
+    ]);
+    const lastTime = Date.now() - 2 * 86_400_000;
+    api.savedProfileUsage.mockResolvedValue({ usage: usageAt(62), fetchedAt: lastTime });
+    api.refreshProfileUsage.mockRejectedValue("USAGE_EXPIRED");
+    render(<AccountSection mode="accounts" />);
+
+    fireEvent.click(await findMain("work"));
+    expect(await screen.findByText(new RegExp(zh.account.usageStale))).toBeTruthy();
+    expect(api.savedProfileUsage).toHaveBeenCalledWith("claude", "work");
+    expect(screen.getByRole("progressbar", { name: zh.account.laneFiveHour }).getAttribute("aria-valuenow")).toBe("62");
+    // 两天前的记录要带上日期，不能只写时分让人当成今天的。
+    expect(screen.getByText(fmtUpdatedAt(lastTime, zh))).toBeTruthy();
+    expect(fmtUpdatedAt(lastTime, zh)).not.toBe(fmtUpdatedAt(Date.now(), zh));
+  });
+
+  it("刷新先回来时，上次的记录不会盖住新数字", async () => {
+    api.listProfiles.mockResolvedValue([
+      { id: null, name: "", active: true, account: { email: "a@b.c" } },
+      { id: "work", name: "工作", active: false, account: { email: "w@b.c" } },
+    ]);
+    let releaseSaved: (v: unknown) => void = () => {};
+    api.savedProfileUsage.mockReturnValue(new Promise((r) => { releaseSaved = r; }));
+    api.refreshProfileUsage.mockResolvedValue(usageAt(80));
+    render(<AccountSection mode="accounts" />);
+
+    fireEvent.click(await findMain("work"));
+    await waitFor(() => expect(screen.getByRole("progressbar", { name: zh.account.laneFiveHour }).getAttribute("aria-valuenow")).toBe("80"));
+    releaseSaved({ usage: usageAt(10), fetchedAt: Date.now() - 86_400_000 });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByRole("progressbar", { name: zh.account.laneFiveHour }).getAttribute("aria-valuenow")).toBe("80");
   });
 
   it("其他账号不支持查询时显示能力状态并停用刷新", async () => {

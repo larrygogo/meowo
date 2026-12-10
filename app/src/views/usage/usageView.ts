@@ -32,6 +32,16 @@ export function fmtResetIn(iso: string, t: Dict): string {
   return t.account.resetOnDate(date, clock);
 }
 
+/** 用量的数据时刻：当天只写时分，不是当天带上日期（旧记录可能是几天前的，只写时分会被当成今天）。 */
+export function fmtUpdatedAt(ts: number, t: Dict, now = Date.now()): string {
+  const r = new Date(ts);
+  const sameDay = r.toDateString() === new Date(now).toDateString();
+  const opts: Intl.DateTimeFormatOptions = sameDay
+    ? { hour: "numeric", minute: "2-digit" }
+    : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
+  return t.account.usageUpdatedAt(new Intl.DateTimeFormat(t.locale, opts).format(r));
+}
+
 export function laneLabel(lane: UsageLane, t: Dict): string {
   switch (lane.kind) {
     case "five_hour": return lane.label ? t.account.laneGroupFiveHour(lane.label) : t.account.laneFiveHour;

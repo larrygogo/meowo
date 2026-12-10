@@ -334,6 +334,8 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     // stop_managed_terminal + 恢复，不新增暴露面。登录、退出、新建、删除、改名、合并仍拒。
     "list_profiles",
     "refresh_profile_usage",
+    // 账号上次成功的用量：只读本地记录，无密钥，参数同 refresh_profile_usage。
+    "saved_profile_usage",
     "set_active_profile",
     "sessions_off_active_profile_count",
     "apply_active_profile_to_sessions",
@@ -2003,6 +2005,10 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         "refresh_profile_usage" => {
             let a = args!(RefreshProfileUsageArgs);
             reply(crate::refresh_profile_usage(a.provider, a.profile).await)
+        }
+        "saved_profile_usage" => {
+            let a = args!(RefreshProfileUsageArgs);
+            reply(crate::saved_profile_usage(a.provider, a.profile).await)
         }
         "set_active_profile" => {
             let a = args!(SetActiveProfileArgs);
@@ -3773,6 +3779,10 @@ Connection: close
             // api.ts refreshProfileUsage（默认账号 profile 显式发 null）
             "refresh_profile_usage" => {
                 parse::<RefreshProfileUsageArgs>(br#"{"provider":"claude","profile":null}"#).map(|_| ())
+            }
+            // api.ts savedProfileUsage（参数同上）
+            "saved_profile_usage" => {
+                parse::<RefreshProfileUsageArgs>(br#"{"provider":"claude","profile":"work"}"#).map(|_| ())
             }
             // api.ts:972
             "check_provider_hooks" => {
