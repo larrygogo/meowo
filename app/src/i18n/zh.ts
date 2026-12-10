@@ -1430,6 +1430,8 @@ export const zh = {
     acpFailureAuth: (name: string) => `${name} 没登录或登录已失效`,
     acpFailureProvider: (name: string) => `${name} 没接受这条消息`,
     acpFailureLogin: "去登录",
+    acpFailureContinue: "继续上一轮",
+    acpFailureTakeover: "接管会话",
     // 对话界面会话里 Meowo 自己执行的斜杠命令（补全说明与执行失败的提示）。
     chatSlashModel: "换模型",
     chatSlashPlan: "切到计划模式",
@@ -1443,6 +1445,7 @@ export const zh = {
     chatSlashEffort: "换思考档",
     chatSlashDefault: "切回默认模式",
     chatSlashFork: "从这里分出一个新对话",
+    chatSlashUndo: "撤回上一轮对话",
     chatSlashResume: "找这家 Agent 以前的会话",
     chatSlashUsage: "看账号用量",
     chatSlashNoEffort: "这个模型没有可选的思考档",

@@ -193,6 +193,9 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     // 对话界面会话（没有终端）：发消息、中断、结束 /「在终端继续」、恢复、/clear。
     "send_acp_prompt",
     "cancel_acp_turn",
+    "undo_chat_turn",
+    "continue_chat_turn",
+    "takeover_chat_session",
     "stop_acp_session",
     "reopen_chat_session",
     // 目录已删的会话搬到原项目主目录接着聊（只复制会话记录、改库里的目录，不删任何东西）。
@@ -1690,11 +1693,23 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         }
         "send_acp_prompt" => {
             let a = args!(SendAcpPromptArgs);
-            reply(crate::acp::send_acp_prompt(app.clone(), a.session_id, a.text).await)
+            reply(crate::acp::send_acp_prompt(app.clone(), a.session_id, a.text, a.attachments).await)
         }
         "cancel_acp_turn" => {
             let a = args!(SessionArg);
             reply(crate::acp::cancel_acp_turn(a.session_id).await)
+        }
+        "undo_chat_turn" => {
+            let a = args!(UndoChatTurnArgs);
+            reply(crate::acp::undo_chat_turn(app.clone(), a.session_id, a.turn_id).await)
+        }
+        "continue_chat_turn" => {
+            let a = args!(SessionArg);
+            reply(crate::acp::continue_chat_turn(app.clone(), a.session_id).await)
+        }
+        "takeover_chat_session" => {
+            let a = args!(SessionArg);
+            reply(crate::acp::takeover_chat_session(a.session_id).await)
         }
         "stop_acp_session" => {
             let a = args!(StopAcpSessionArgs);
@@ -3640,9 +3655,15 @@ Connection: close
             "send_background_prompt" => {
                 parse::<SendBackgroundPromptArgs>(br#"{"sessionId":7,"text":"go on"}"#).map(|_| ())
             }
-            // api.ts sendAcpPrompt / stopAcpSession
+            // api.ts sendAcpPrompt / undoChatTurn / stopAcpSession
             "send_acp_prompt" => {
-                parse::<SendAcpPromptArgs>(br#"{"sessionId":7,"text":"/compact"}"#).map(|_| ())
+                parse::<SendAcpPromptArgs>(br#"{"sessionId":7,"text":"/compact","attachments":["/tmp/a.png"]}"#).map(|_| ())
+            }
+            "undo_chat_turn" => {
+                parse::<UndoChatTurnArgs>(br#"{"sessionId":7,"turnId":null}"#).map(|_| ())
+            }
+            "continue_chat_turn" | "takeover_chat_session" => {
+                parse::<SessionArg>(br#"{"sessionId":7}"#).map(|_| ())
             }
             "stop_acp_session" => {
                 parse::<StopAcpSessionArgs>(br#"{"sessionId":7,"forTerminal":true}"#).map(|_| ())

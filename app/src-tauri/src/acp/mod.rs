@@ -1,14 +1,18 @@
-//! 对话界面的后端：按家选结构化协议（decisions D5、D11）。
-//! - [`session`]：ACP（Kimi、OpenCode、Antigravity）；
+//! 对话界面的后端：按家选结构化协议（decisions D5、D11），经 [`adapter`] 统一分派：
 //! - [`claude`]：Claude 的 stream-json 控制协议；
-//! - [`codex`]：`codex app-server`。
+//! - [`codex`]：`codex app-server`；
+//! - [`kap`]：Kimi 官方 KAP 1.0.0（`kimi web --port 0 --json`）；
+//! - [`opencode`]：OpenCode 原生 HTTP + SSE（`opencode serve`）；
+//! - [`session`]：通用 ACP（Antigravity 等）。
 //!
-//! 前端只认一组命令（`send_acp_prompt` 等），这里按会话属于哪个宿主分派。
+//! 前端只认一组命令（`send_acp_prompt` 等），这里按会话属于哪个适配器分派，不按 Agent 身份分支。
 
 pub mod claude;
 pub mod codex;
-pub mod kimi_journal;
-pub mod kimi_kap;
+pub mod kap;
+pub mod opencode;
+pub mod runtime;
+pub mod sse_client;
 pub mod ws_client;
 pub mod acp_dialect;
 pub mod acp_journal;
@@ -215,20 +219,20 @@ fn live_switch(
     model: Option<&str>,
     effort: Option<&str>,
 ) -> Result<bool, String> {
-    use meowo_agent::acp::{acp_permission_tier, AcpTier, ChatProtocol};
+    use meowo_agent::acp::acp_permission_tier;
     let Some(agent) = meowo_agent::registry::by_id(provider) else {
         return Ok(false);
     };
+    let Some(protocol) = agent.chat_protocol() else {
+        return Ok(false);
+    };
+    let ad = adapter::for_protocol(&protocol);
     let permission_option = agent
         .launch_options()
         .iter()
         .find(|o| o.id == "permission" || o.id == "approval")
         .map(|o| o.id);
-    // stream-json 宿主：权限栏里选「计划模式」（终端 Shift+Tab 循环里的那一档）记成计划开关，权限档不动；
-    // 在权限栏选了别的档就把计划关掉，免得下次打开又落回计划。两者都是 --permission-mode。
-    if matches!(agent.chat_protocol(), Some(ChatProtocol::ClaudeStreamJson)) {
-        fold_plan_into_work(agent.launch_options(), permission_option, modes);
-    }
+    ad.fold_selections(agent.launch_options(), permission_option, modes);
     let mut after = before.clone();
     after.extend(modes.clone());
     if let Some(model) = model {
@@ -243,90 +247,34 @@ fn live_switch(
         // 计划从「没记过」变成显式关：不算改动。
         .filter(|(k, v)| before.get(*k) != Some(*v) && !(*k == "work" && *v == "default" && !before.contains_key("work")))
         .map(|(k, _)| k.as_str())
-        // 模型、思考档三层都是下一条消息前写给 Agent，不看这里。
+        // 模型、思考档由各协议在下一条消息前写给 Agent，不看这里。
         .filter(|k| *k != "model" && *k != "effort")
         .collect();
     if changed.is_empty() {
         return Ok(true);
     }
-    let only = |allowed: &[&str]| changed.iter().all(|k| allowed.contains(k) || Some(*k) == permission_option);
     let options = agent.launch_options();
-    let (was, now) = (acp_permission_tier(options, before), acp_permission_tier(options, after));
-    let entering_full_access = now == Some(AcpTier::FullAccess) && was != Some(AcpTier::FullAccess);
-    match agent.chat_protocol() {
-        // 计划、权限档每回合从存档读、带进 turn/start，下一句就生效；模型下次打开生效。
-        Some(ChatProtocol::CodexAppServer) => Ok(only(&["collaboration"])),
-        Some(ChatProtocol::ClaudeStreamJson) => {
-            // 进完全访问要 --dangerously-skip-permissions 启动参数，下次打开生效；从完全访问收紧当场切。
-            if !only(&["work"]) || entering_full_access {
-                return Ok(false);
-            }
-            // 权限档的取值就是 --permission-mode 的值（含动态读到的 dontAsk），计划开着时以计划为准。
-            // 「使用自己的设置」（own）或没选：没有对应的值，下次打开时按 CLI 配置走。
-            const LIVE: &[&str] = &["default", "acceptEdits", "auto", "dontAsk", "plan"];
-            let picked = permission_option.and_then(|id| after.get(id)).map(String::as_str);
-            let mode = if after.get("work").map(String::as_str) == Some("plan") {
-                Some("plan")
-            } else {
-                picked.filter(|p| LIVE.contains(p))
-            };
-            let Some(mode) = mode else { return Ok(false) };
-            claude::set_permission_mode(session_id, mode).map(|_| true)
-        }
-        Some(ChatProtocol::KimiKap) => {
-            if !only(&["work"]) {
-                return Err(format!("{} 在对话里切不了这一项", agent.display_name()));
-            }
-            let permission = permission_option
-                .filter(|id| changed.contains(id))
-                .and_then(|id| after.get(id))
-                .map(String::as_str);
-            let plan = changed
-                .contains(&"work")
-                .then(|| after.get("work").map(String::as_str) == Some("plan"));
-            kimi_kap::apply_profile(session_id, permission, plan, None, None).map(|_| true)
-        }
-        Some(ChatProtocol::Acp(spec)) => {
-            // 权限档当场写 mode；插件声明的计划选项下一条消息前写 mode 配置项。别的启动选项
-            // Agent 没有对应的配置项，照实说切不了，不写存档。
-            let plan_only: Vec<&str> = spec.plan_option.into_iter().collect();
-            if !only(&plan_only) {
-                return Err(format!("{} 在对话里切不了这一项", agent.display_name()));
-            }
-            if changed.iter().all(|k| Some(*k) != permission_option) {
-                return Ok(true);
-            }
-            // 完全访问带启动参数或由宿主代答的家（Antigravity），进出都要重开；只靠 mode 的家（Kimi）当场切。
-            let full_access_involved = was == Some(AcpTier::FullAccess) || now == Some(AcpTier::FullAccess);
-            if full_access_involved && (!spec.full_access_args.is_empty() || spec.full_access_answers_requests) {
-                return Ok(false);
-            }
-            let Some(tier) = now else {
-                // 切到「使用 X 自己的设置」：没有对应的 mode，下次打开时不设 mode。
-                return Ok(false);
-            };
-            session::set_tier(session_id, spec, tier).map(|_| true)
-        }
-        None => Ok(false),
-    }
+    let ctx = adapter::ModeSwitchCtx {
+        session_id,
+        agent,
+        permission_option,
+        after,
+        changed: &changed,
+        was_tier: acp_permission_tier(options, before),
+        now_tier: acp_permission_tier(options, after),
+    };
+    ad.apply_modes(&ctx)
 }
 
-/// 对话会话里切不了的栏：ACP 宿主按权限档设 mode，插件声明了计划选项的再写计划；其余会话中可切的栏
-/// Agent 没有对应的配置项，对话里不生效。Claude、Codex 的宿主每回合或当场带上这些选择，没有切不了的栏。
+/// 对话会话里切不了的栏：交给当前协议对应的适配器判断。
 pub(crate) fn fixed_modes(provider: &str) -> Vec<String> {
-    use meowo_agent::acp::ChatProtocol;
     let Some(agent) = meowo_agent::registry::by_id(provider) else {
         return Vec::new();
     };
-    let Some(ChatProtocol::Acp(spec)) = agent.chat_protocol() else {
+    let Some(protocol) = agent.chat_protocol() else {
         return Vec::new();
     };
-    agent
-        .launch_options()
-        .iter()
-        .filter(|o| o.id != "permission" && o.id != "approval" && o.id != "model" && Some(o.id) != spec.plan_option)
-        .map(|o| o.id.to_string())
-        .collect()
+    adapter::for_protocol(&protocol).fixed_modes(agent)
 }
 
 /// 对话里 `/fork`：同一家、同一目录起新的对话进程，从 `native_id`（Claude 会话 id、Codex thread id、
@@ -426,9 +374,9 @@ pub(crate) fn commands(session_id: i64) -> Option<Vec<meowo_protocol::ipc::ChatC
     commands::get(session_id)
 }
 
-fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
+fn prompt(app: tauri::AppHandle, session_id: i64, input: adapter::PromptInput) -> Result<(), String> {
     failure::clear(session_id);
-    adapter::of(session_id).ok_or("对话界面会话已结束")?.prompt(app, session_id, text)
+    adapter::of(session_id).ok_or("对话界面会话已结束")?.prompt(app, session_id, input)
 }
 
 fn cancel(session_id: i64) -> Result<(), String> {
@@ -440,11 +388,55 @@ pub(crate) fn stop(session_id: i64) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) async fn send_acp_prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
+pub(crate) async fn send_acp_prompt(
+    app: tauri::AppHandle,
+    session_id: i64,
+    text: String,
+    attachments: Option<Vec<String>>,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let input = adapter::PromptInput { text, attachments: attachments.unwrap_or_default() };
+        let plain = input.to_plain_text();
         // 先判再写：CLI 收到这句就触发 UserPromptSubmit，答复得在那之前写好（同 write_managed_terminal）。
-        crate::typed_input::submitted(&crate::db_path(), session_id, &text);
-        prompt(app, session_id, text)
+        crate::typed_input::submitted(&crate::db_path(), session_id, &plain);
+        prompt(app, session_id, input)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn undo_chat_turn(
+    app: tauri::AppHandle,
+    session_id: i64,
+    turn_id: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        adapter::of(session_id)
+            .ok_or("对话界面会话已结束")?
+            .undo(app, session_id, turn_id.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn continue_chat_turn(app: tauri::AppHandle, session_id: i64) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        adapter::of(session_id)
+            .ok_or("对话界面会话已结束")?
+            .continue_turn(app, session_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn takeover_chat_session(session_id: i64) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        adapter::of(session_id)
+            .ok_or("对话界面会话已结束")?
+            .takeover(session_id)
     })
     .await
     .map_err(|e| e.to_string())?

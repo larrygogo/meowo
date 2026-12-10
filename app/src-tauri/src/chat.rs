@@ -310,7 +310,14 @@ fn load_chat_history(
             .then(|| crate::acp::chat_options(session_id, &crate::session_settings::stored_selections_of(session_id)))
             .flatten(),
         acp_fork: crate::acp::can_fork(session_id),
-        chat_mid_turn_input: crate::acp::adapter::mid_turn_input(&header.provider),
+        chat_mid_turn_input: crate::acp::adapter::capabilities(&header.provider)
+            .is_some_and(|c| c.mid_turn_input),
+        chat_undo: crate::acp::adapter::capabilities(&header.provider)
+            .is_some_and(|c| c.undo_turn),
+        chat_continue: crate::acp::adapter::capabilities(&header.provider)
+            .is_some_and(|c| c.continue_turn),
+        chat_takeover: crate::acp::adapter::capabilities(&header.provider)
+            .is_some_and(|c| c.takeover),
         cleared_context: crate::session_settings::stored_selections_of(session_id)
             .contains_key(crate::terminal::CHAT_CLEARED_MARKER),
         chat_session: crate::session_settings::stored_selections_of(session_id)
