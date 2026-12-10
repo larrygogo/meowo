@@ -1824,8 +1824,8 @@ export function agentChatUi(provider: AgentId, cwd: string | null, sessionId?: n
  * 该 agent 在用户本机配置里的模型目录（后端读 CLI 自己的配置文件，不起进程、不碰会话）。
  * 空表 = 该 CLI 没声明这项能力或配置读不到。
  */
-export function agentModelCatalog(provider: string, sessionId?: number): Promise<ModelCatalogEntry[]> {
-  return invoke<ModelCatalogEntry[] | null>("agent_model_catalog", { provider, sessionId: sessionId ?? null } satisfies AgentModelCatalogArgs).then((models) => models ?? []);
+export function agentModelCatalog(provider: string, sessionId?: number, cwd?: string | null): Promise<ModelCatalogEntry[]> {
+  return invoke<ModelCatalogEntry[] | null>("agent_model_catalog", { provider, sessionId: sessionId ?? null, cwd: cwd ?? null } satisfies AgentModelCatalogArgs).then((models) => models ?? []);
 }
 
 /** 新建页默认值：CLI 自己配置里此刻的默认模型与各栏默认档（后端现读，不缓存）。 */

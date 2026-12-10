@@ -617,7 +617,10 @@ bridged_args!(AgentModelsArgs {
 bridged_args!(AgentModelCatalogArgs {
     provider: String,
     #[cfg_attr(test, ts(type = "number | null", optional))]
-    session_id: Option<i64>
+    session_id: Option<i64>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(type = "string | null", optional))]
+    cwd: Option<String>
 });
 
 bridged_args!(AgentLaunchDefaultsArgs {

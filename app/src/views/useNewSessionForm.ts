@@ -324,7 +324,7 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     // 目录框逐字输入时不每个字起一次进程（opencode agent list 约 1~2 秒）：停手 400ms 再读（做空 L6）。
     const timer = window.setTimeout(() => {
       agentLaunchDefaults(provider, dir).then((value) => { if (!cancelled) setCliDefaults(value); }).catch(() => {});
-      agentModelCatalog(provider).then((value) => { if (!cancelled) setModelCatalog(value); }).catch(() => {});
+      agentModelCatalog(provider, undefined, dir).then((value) => { if (!cancelled) setModelCatalog(value); }).catch(() => {});
       agentDynamicModeChoices(provider, dir).then((value) => { if (!cancelled) setDynamicChoices(value); }).catch(() => {});
     }, 400);
     return () => { cancelled = true; window.clearTimeout(timer); };
