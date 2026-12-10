@@ -182,10 +182,23 @@ beforeEach(() => {
 });
 afterEach(() => cleanup());
 
+/** 账号卡的主体按钮：点它是「看这个账号的用量」。 */
+function getMain(key: string): HTMLButtonElement {
+  return screen.getByTestId(`profile-claude-${key}`).querySelector(".acct-main") as HTMLButtonElement;
+}
+async function findMain(key: string): Promise<HTMLButtonElement> {
+  return (await screen.findByTestId(`profile-claude-${key}`)).querySelector(".acct-main") as HTMLButtonElement;
+}
+
+/** 把各家还原成「没声明 API 账号、只有全局中转」的样子，专测全局「接入方式」组件。 */
+function globalRelayOnly<T extends { supports_api_profiles: boolean }>(list: T[]): T[] {
+  return list.map((agent) => ({ ...agent, supports_api_profiles: false }));
+}
+
 describe("AccountSection agent 卡", () => {
   it("插件未声明中转能力时不渲染中转入口", async () => {
     api.listAgents.mockResolvedValue(
-      descriptors(["claude", "codex"]).map((agent) =>
+      globalRelayOnly(descriptors(["claude", "codex"])).map((agent) =>
         agent.id === "claude" ? { ...agent, relay: null } : agent,
       ),
     );
@@ -564,14 +577,10 @@ describe("AccountSection agent 卡", () => {
     expect(sameAccountName("工作", "ab@gmail.com")).toBe(false);
   });
 
-  // 以下几条测的是全局「接入方式」组件本身（Codex、Kimi 等仍在用）。Claude 已改成在账号列表里
-  // 加 API 账号（leader 2026-12-10），这里把 Claude 还原成只有全局中转的样子来测这个组件。
+  // 以下几条测的是全局「接入方式」组件本身（没声明 API 账号的家才用它）。现役几家都改成在账号列表里
+  // 加 API 账号（leader 2026-12-10），这里把它们还原成只有全局中转的样子来测这个组件。
   const relayOnlyClaude = () =>
-    api.listAgents.mockResolvedValue(
-      descriptors(["claude", "codex"]).map((agent) =>
-        agent.id === "claude" ? { ...agent, supports_api_profiles: false } : agent,
-      ),
-    );
+    api.listAgents.mockResolvedValue(globalRelayOnly(descriptors(["claude", "codex"])));
 
   // leader 2026-11-19：「切换了 tab 就切换了（启动方式）这样不好」。标签只管看，按钮才管用。
   it("点标签或方向键只切换查看，不改启动方式；点「改用 API 中转」才启用", async () => {
@@ -729,7 +738,7 @@ describe("AccountSection agent 卡", () => {
   });
 
   it("旧中转规则协议为空时保存插件默认协议", async () => {
-    api.listAgents.mockResolvedValue(descriptors(["claude", "codex", "kimi"]));
+    api.listAgents.mockResolvedValue(globalRelayOnly(descriptors(["claude", "codex", "kimi"])));
     api.getSettings.mockResolvedValue({
       sticker_quota_providers: [],
       relay: { per_agent: { kimi: {
@@ -1260,11 +1269,11 @@ describe("AccountSection 多账号", () => {
     api.refreshProfileUsage.mockResolvedValue(usageAt(73));
     render(<AccountSection mode="accounts" />);
 
-    const activeView = await screen.findByTestId("profile-usage-claude-__default__");
+    const activeView = await findMain("__default__");
     // 默认看当前账号时不标按下（当前行常亮底色像被选中）；点开别的账号才标。
-    expect(activeView.getAttribute("aria-pressed")).toBeNull();
-    fireEvent.click(await screen.findByTestId("profile-usage-claude-work"));
-    await waitFor(() => expect(screen.getByTestId("profile-usage-claude-work").getAttribute("aria-pressed")).toBe("true"));
+    expect(activeView.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(await findMain("work"));
+    await waitFor(() => expect(getMain("work").getAttribute("aria-pressed")).toBe("true"));
     await waitFor(() => expect(screen.getByRole("progressbar", { name: zh.account.laneFiveHour }).getAttribute("aria-valuenow")).toBe("73"));
     expect(api.refreshProfileUsage).toHaveBeenCalledWith("claude", "work");
     expect(screen.getByText(zh.account.usageFor("工作"))).toBeTruthy();
@@ -1288,9 +1297,9 @@ describe("AccountSection 多账号", () => {
     api.refreshProfileUsage.mockResolvedValue(usageAt(33));
     render(<AccountSection mode="accounts" />);
 
-    expect(await screen.findByTestId("profile-usage-claude-work")).toBeTruthy();
+    expect(await findMain("work")).toBeTruthy();
     expect(screen.queryByRole("progressbar")).toBeNull();
-    fireEvent.click(screen.getByTestId("profile-usage-claude-work"));
+    fireEvent.click(getMain("work"));
     await waitFor(() => expect(screen.getByRole("progressbar", { name: zh.account.laneFiveHour }).getAttribute("aria-valuenow")).toBe("33"));
   });
 
@@ -1302,7 +1311,7 @@ describe("AccountSection 多账号", () => {
     api.refreshProfileUsage.mockResolvedValueOnce(usageAt(45));
     render(<AccountSection mode="accounts" />);
 
-    fireEvent.click(await screen.findByTestId("profile-usage-claude-work"));
+    fireEvent.click(await findMain("work"));
     await waitFor(() => expect(screen.getByRole("progressbar", { name: zh.account.laneFiveHour }).getAttribute("aria-valuenow")).toBe("45"));
     api.refreshProfileUsage.mockRejectedValueOnce("offline");
     fireEvent.click(screen.getByRole("button", { name: zh.account.refresh }));
@@ -1318,7 +1327,7 @@ describe("AccountSection 多账号", () => {
     api.refreshProfileUsage.mockRejectedValue("USAGE_UNSUPPORTED");
     render(<AccountSection mode="accounts" />);
 
-    fireEvent.click(await screen.findByTestId("profile-usage-claude-work"));
+    fireEvent.click(await findMain("work"));
     expect(await screen.findByText(zh.account.usageUnsupported)).toBeTruthy();
     expect((screen.getByRole("button", { name: zh.account.refresh }) as HTMLButtonElement).disabled).toBe(true);
   });
@@ -1337,8 +1346,8 @@ describe("AccountSection 多账号", () => {
     }));
     render(<AccountSection mode="accounts" />);
 
-    fireEvent.click(await screen.findByTestId("profile-usage-claude-work"));
-    fireEvent.click(screen.getByTestId("profile-usage-claude-personal"));
+    fireEvent.click(await findMain("work"));
+    fireEvent.click(getMain("personal"));
     await act(async () => { resolvePersonal(usageAt(21)); });
     expect(screen.getByRole("progressbar", { name: zh.account.laneFiveHour }).getAttribute("aria-valuenow")).toBe("21");
     await act(async () => { resolveWork(usageAt(88)); });
@@ -1362,7 +1371,7 @@ describe("AccountSection 多账号", () => {
 
     await waitFor(() => expect(screen.getByRole("progressbar", { name: zh.account.laneFiveHour }).getAttribute("aria-valuenow")).toBe("11"));
     // 桌面上正在看「工作」的用量
-    fireEvent.click(await screen.findByTestId("profile-usage-claude-work"));
+    fireEvent.click(await findMain("work"));
     await waitFor(() => expect(screen.getByText(zh.account.usageFor("工作"))).toBeTruthy());
 
     active = "work";
@@ -1397,26 +1406,25 @@ describe("AccountSection 多账号", () => {
     expect(screen.getByRole("progressbar", { name: zh.account.laneFiveHour }).getAttribute("aria-valuenow")).toBe("11");
   });
 
-  it("点账号行即切换；已是活跃的那行不可点", async () => {
+  // leader 2026-12-10：「不要点击账号就切换了，最好是个单独的切换按钮，点击只是切换用量查看」。
+  it("点卡片只看用量、不切换；切换走单独的按钮，当前账号没有切换按钮", async () => {
     api.listProfiles.mockResolvedValue([
       { id: null, name: "", active: true, account: { email: "a@b.c" } },
       { id: "work", name: "工作", active: false, account: { email: "w@b.c" } },
     ]);
     api.setActiveProfile.mockResolvedValue(undefined);
+    api.refreshProfileUsage.mockResolvedValue(usageAt(40));
     render(<AccountSection mode="accounts" />);
 
     const row = await screen.findByTestId("profile-claude-work");
-    fireEvent.click(row.querySelector(".acct-main")!);
-    await waitFor(() => expect(api.setActiveProfile).toHaveBeenCalledWith("claude", "work"));
-
-    // 活跃那行（默认账号）的主按钮不可点——点它没有意义。用 aria-disabled（做空第一轮 #4）：
-    // 刚切过去的那行会变成活跃，真 disabled 会把焦点踢到 body。
-    const def = screen.getByTestId("profile-claude-__default__");
-    const main = def.querySelector(".acct-main") as HTMLButtonElement;
-    expect(main.getAttribute("aria-disabled")).toBe("true");
-    api.setActiveProfile.mockClear();
-    fireEvent.click(main);
+    fireEvent.click(getMain("work"));
+    await waitFor(() => expect(api.refreshProfileUsage).toHaveBeenCalledWith("claude", "work"));
+    expect(row.className).toContain("is-viewing");
     expect(api.setActiveProfile).not.toHaveBeenCalled();
+
+    expect(screen.queryByTestId("profile-switch-claude-__default__")).toBeNull();
+    fireEvent.click(screen.getByTestId("profile-switch-claude-work"));
+    await waitFor(() => expect(api.setActiveProfile).toHaveBeenCalledWith("claude", "work"));
   });
 
   /**
@@ -1435,7 +1443,7 @@ describe("AccountSection 多账号", () => {
     render(<AccountSection mode="accounts" />);
 
     const row = await screen.findByTestId("profile-claude-work");
-    fireEvent.click(row.querySelector(".acct-main")!);
+    fireEvent.click(row.querySelector("[data-testid^='profile-switch-']")!);
     await waitFor(() => expect(api.setActiveProfile).toHaveBeenCalledWith("claude", "work"));
     // 待重启数问的是后端（看板列表分页，自己数会漏），且必须切完再问。
     await waitFor(() => expect(api.sessionsOffActiveProfileCount).toHaveBeenCalledWith("claude"));
@@ -1460,7 +1468,7 @@ describe("AccountSection 多账号", () => {
     render(<AccountSection mode="accounts" />);
 
     const row = await screen.findByTestId("profile-claude-work");
-    fireEvent.click(row.querySelector(".acct-main")!);
+    fireEvent.click(row.querySelector("[data-testid^='profile-switch-']")!);
     await waitFor(() => expect(api.setActiveProfile).toHaveBeenCalledWith("claude", "work"));
     await waitFor(() => expect(dialog.confirm).toHaveBeenCalled());
     expect(api.applyActiveProfileToSessions).not.toHaveBeenCalled();
@@ -1477,7 +1485,7 @@ describe("AccountSection 多账号", () => {
     api.getSettings.mockResolvedValue({ sticker_quota_providers: [], profile_switch_running: "restart" });
     const first = render(<AccountSection mode="accounts" />);
     let row = await screen.findByTestId("profile-claude-work");
-    fireEvent.click(row.querySelector(".acct-main")!);
+    fireEvent.click(row.querySelector("[data-testid^='profile-switch-']")!);
     await waitFor(() => expect(api.applyActiveProfileToSessions).toHaveBeenCalledWith("claude"));
     expect(dialog.confirm).not.toHaveBeenCalled();
     first.unmount();
@@ -1491,7 +1499,7 @@ describe("AccountSection 多账号", () => {
     // 设置读进来之后再点（与用户的实际顺序一致）。
     await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
     await screen.findByTestId("profile-switch-running-claude");
-    fireEvent.click(row.querySelector(".acct-main")!);
+    fireEvent.click(row.querySelector("[data-testid^='profile-switch-']")!);
     await waitFor(() => expect(api.setActiveProfile).toHaveBeenCalledWith("claude", "work"));
     expect(api.sessionsOffActiveProfileCount).not.toHaveBeenCalled();
     expect(dialog.confirm).not.toHaveBeenCalled();
@@ -1517,7 +1525,7 @@ describe("AccountSection 多账号", () => {
     expect((await screen.findByTestId("profiles-opencode")).textContent)
       .toContain(zh.account.switchCoverage);
     const row = await screen.findByTestId("profile-opencode-work");
-    fireEvent.click(row.querySelector(".acct-main")!);
+    fireEvent.click(row.querySelector("[data-testid^='profile-switch-']")!);
     await waitFor(() => expect(api.setActiveProfile).toHaveBeenCalledWith("opencode", "work"));
     expect(api.sessionsOffActiveProfileCount).not.toHaveBeenCalled();
     expect(dialog.confirm).not.toHaveBeenCalled();
@@ -1584,7 +1592,7 @@ describe("AccountSection 多账号", () => {
   });
 
   /** 没登录的账号不能切过去（Orca：needsSignIn 时禁用选择）：切过去新会话直接卡在登录页。 */
-  it("没登录的账号写明要重新登录，且点它不切换", async () => {
+  it("没登录的账号写明要重新登录，且没有切换按钮", async () => {
     api.listProfiles.mockResolvedValue([
       { id: null, name: "", active: true, account: { email: "a@b.c" } },
       { id: "work", name: "工作", active: false, account: null },
@@ -1592,9 +1600,7 @@ describe("AccountSection 多账号", () => {
     render(<AccountSection mode="accounts" />);
     const row = await screen.findByTestId("profile-claude-work");
     expect(row.querySelector(".acct-desc")?.textContent).toBe(zh.account.signInRequired);
-    fireEvent.click(row.querySelector(".acct-main")!);
-    await new Promise((r) => setTimeout(r, 20));
-    expect(api.setActiveProfile).not.toHaveBeenCalled();
+    expect(row.querySelector("[data-testid^='profile-switch-']")).toBeNull();
     expect(screen.getByTestId("profile-login-claude-work").textContent).toBe(zh.account.signInAgain);
   });
 
@@ -1611,7 +1617,8 @@ describe("AccountSection 多账号", () => {
     const btn = screen.getByTestId("profile-login-claude-qh") as HTMLButtonElement;
     expect(btn.textContent).toBe(zh.account.signInAgain);
     expect(btn.disabled).toBe(false);
-    expect(screen.queryByTestId("profile-usage-claude-qh")).toBeNull();
+    // 登不上的账号不给切换。
+    expect(screen.queryByTestId("profile-switch-claude-qh")).toBeNull();
   });
 
   it("一个账号都没加时显示空状态", async () => {
@@ -2026,15 +2033,15 @@ describe("AccountSection API 账号", () => {
     ...over,
   });
 
-  it("Claude 不再有全局「接入方式」，账号列表有「添加 API 账号」", async () => {
+  it("各家都不再有全局「接入方式」，账号列表有「添加 API 账号」", async () => {
     api.listProfiles.mockResolvedValue([{ id: null, name: "", active: true, account: { email: "a@b.c" }, set_aside: [] }]);
     render(<AccountSection mode="accounts" />);
     expect(await screen.findByTestId("profile-add-api-claude")).toBeTruthy();
     expect(screen.queryByTestId("agent-access-claude")).toBeNull();
-    // 别家的接入方式照旧。
+    // Codex 同样并进账号列表（leader 2026-12-10：「其他的适配都在这个 PR 上做」）。
     await selectAgent("Codex");
-    expect(await screen.findByTestId("agent-access-codex")).toBeTruthy();
-    expect(screen.queryByTestId("profile-add-api-codex")).toBeNull();
+    expect(await screen.findByTestId("profile-add-api-codex")).toBeTruthy();
+    expect(screen.queryByTestId("agent-access-codex")).toBeNull();
   });
 
   it("添加：填地址和 Key 才能保存，模型留空就不传默认模型", async () => {
@@ -2053,7 +2060,7 @@ describe("AccountSection API 账号", () => {
       expect(api.createApiProfile).toHaveBeenCalledWith(
         "claude",
         "",
-        { base_url: "https://a.example.com", model: "", auth: "bearer", env_options: [] },
+        { base_url: "https://a.example.com", model: "", auth: "bearer", env_options: [], protocol: "" },
         "sk-a",
       ),
     );
@@ -2073,7 +2080,6 @@ describe("AccountSection API 账号", () => {
     expect(card.querySelector(".acct-desc")?.textContent).toBe("claude-opus-5-5");
     expect(card.textContent).toContain(zh.account.apiBadge);
     expect(screen.queryByTestId("profile-login-claude-relay-a")).toBeNull();
-    expect(screen.queryByTestId("profile-usage-claude-relay-a")).toBeNull();
   });
 
   it("起了名的 API 账号：下一行写主机名和模型，没填模型写「默认模型」", async () => {
@@ -2087,7 +2093,7 @@ describe("AccountSection API 账号", () => {
     expect(card.querySelector(".acct-desc")?.textContent).toBe(`a.example.com · ${zh.account.apiModelDefault}`);
   });
 
-  it("点 API 账号卡切换到它", async () => {
+  it("API 账号：点卡片显示没有官方额度、不切换；点「切换」才切过去", async () => {
     api.listProfiles.mockResolvedValue([
       { id: null, name: "", active: true, account: { email: "a@b.c" }, set_aside: [] },
       apiRow(),
@@ -2095,8 +2101,12 @@ describe("AccountSection API 账号", () => {
     api.setActiveProfile.mockResolvedValue(undefined);
     api.sessionsOffActiveProfileCount.mockResolvedValue(0);
     render(<AccountSection mode="accounts" />);
-    const card = await screen.findByTestId("profile-claude-relay-a");
-    fireEvent.click(within(card).getAllByRole("button")[0]);
+    await screen.findByTestId("profile-claude-relay-a");
+    fireEvent.click(getMain("relay-a"));
+    expect(await screen.findByText(zh.account.apiNoQuota)).toBeTruthy();
+    expect(api.refreshProfileUsage).not.toHaveBeenCalled();
+    expect(api.setActiveProfile).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("profile-switch-claude-relay-a"));
     await waitFor(() => expect(api.setActiveProfile).toHaveBeenCalledWith("claude", "relay-a"));
   });
 
@@ -2131,7 +2141,7 @@ describe("AccountSection API 账号", () => {
       expect(api.updateApiProfile).toHaveBeenCalledWith(
         "claude",
         "relay-a",
-        { base_url: "https://b.example.com", model: "claude-opus-5-5", auth: "bearer", env_options: [] },
+        { base_url: "https://b.example.com", model: "claude-opus-5-5", auth: "bearer", env_options: [], protocol: "" },
         "sk-saved",
       ),
     );

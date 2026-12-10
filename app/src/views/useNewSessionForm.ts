@@ -224,12 +224,10 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
             }
             setLoggedIn(m);
             setActiveProfiles(ap);
-            // relay_enabled 与后端 augment_argv 同一条判定（含密钥已存）；固定值取设置的
-            // 中转模型。enabled 但取不到 model 时宁可不置灰（误锁比漏提示更糟）。
+            // 钉死的模型由后端按启动时同一条规则给出（全局中转或当前 API 账号），这里不再自己读中转设置。
             const pins: Record<string, string> = {};
             for (const row of rows) {
-              const rule = settings.relay?.per_agent?.[row.provider as AgentId];
-              if (row.relay_enabled && rule?.model) pins[row.provider] = rule.model;
+              if (row.pinned_model) pins[row.provider] = row.pinned_model;
             }
             setRelayPins(pins);
             setHooksOff(settings.hooks_off ?? []);

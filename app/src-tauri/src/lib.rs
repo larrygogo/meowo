@@ -817,6 +817,7 @@ async fn get_accounts() -> Vec<account::ProviderAccountPayload> {
                 usage_supported_any: account::usage_supported_any(p.id()),
                 relay_enabled: settings::load_settings().relay.enabled(p.id()),
                 active_is_api: profile::active_is_api(p.id().as_str()),
+                pinned_model: profile::pinned_model(p.id()),
                 active_profile_name: profile::active_display_name_in(
                     &settings::load_settings(),
                     p.id().as_str(),

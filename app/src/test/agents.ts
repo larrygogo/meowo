@@ -450,8 +450,10 @@ export function descriptors(installed: string[]): AgentDescriptor[] {
     supports_login: SUPPORTS_ACCOUNT.has(id),
     supports_logout: SUPPORTS_ACCOUNT.has(id),
     supports_profiles: SUPPORTS_PROFILES.has(id),
-    // 与后端同源：只有 Claude 声明了账号级 API 接入（RelayCap::api_profiles）。
-    supports_api_profiles: id === "claude" && SUPPORTS_PROFILES.has(id),
+    // 与后端同源：有中转能力又支持多账号的家都声明了账号级 API 接入（RelayCap::api_profiles）；
+    // 只有 Claude 的模型可以留空。
+    supports_api_profiles: SUPPORTS_PROFILES.has(id) && RELAYS[id] != null,
+    api_model_optional: id === "claude",
     supports_context: SUPPORTS_CONTEXT.has(id),
     supports_chat_export: SUPPORTS_CHAT_EXPORT.has(id),
     // 旧用例明确覆盖原生CLI路径；协议托管用例需单独开启能力并给真实结构化历史。

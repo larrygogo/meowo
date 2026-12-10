@@ -449,7 +449,7 @@ pub(crate) async fn new_session_inner(
             Some(std::path::Path::new(&dir)),
             false,
         ));
-        let argv = crate::relay::augment_argv(agent.id(), argv);
+        let argv = crate::profile::argv_of(agent.id(), active_profile.as_deref(), argv);
         // 预信任工作目录（与上面的 env 同一个账号），否则 kimi 会停在信任屏、hook 不来、会话不落库。
         prepare_launch_profile(&provider, active_profile.as_deref(), &dir);
         if chat {
@@ -586,7 +586,7 @@ pub(crate) async fn fork_session(
                 None,
             );
             argv.truncate(argv.len().saturating_sub(plugin.resume_args().len() + 1));
-            let mut argv = crate::relay::augment_argv(plugin.id(), argv);
+            let mut argv = crate::profile::argv_of(plugin.id(), target_profile.as_deref(), argv);
             let env = launch_env_for_resume_target(&provider, target_profile.as_deref());
             match mode {
                 meowo_agent::ForkMode::Args { before, after } => {

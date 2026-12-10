@@ -132,6 +132,9 @@ pub(crate) struct ProfileApi {
     pub(crate) auth: String,
     #[serde(default)]
     pub(crate) env_options: Vec<String>,
+    /// 插件定义的接口协议 value（Kimi、OpenCode 有）；空串按插件默认。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) protocol: String,
 }
 
 impl ProfileApi {
@@ -140,7 +143,7 @@ impl ProfileApi {
             enabled: true,
             base_url: self.base_url.clone(),
             model: self.model.clone(),
-            protocol: String::new(),
+            protocol: self.protocol.clone(),
             auth: self.auth.clone(),
             env_options: self.env_options.clone(),
         }
@@ -164,10 +167,17 @@ pub(crate) fn normalize_profile_api(agent: &str, api: &mut ProfileApi) -> Result
     let cap = api_profile_cap(agent).ok_or_else(|| coded("relay/api-profile-unsupported", agent))?;
     api.base_url = sanitize_relay_field(&api.base_url);
     api.model = sanitize_relay_field(&api.model);
+    let ui = cap.ui();
     if api.auth.is_empty() {
-        api.auth = cap.ui().default_auth.to_string();
+        api.auth = ui.default_auth.to_string();
+    }
+    if api.protocol.is_empty() {
+        api.protocol = ui.default_protocol.to_string();
     }
     validate_http_url(&api.base_url)?;
+    if api.model.is_empty() && !cap.api_model_optional() {
+        return Err(coded("relay/model-required", agent));
+    }
     let variant = meowo_agent::by_id(agent)
         .and_then(|plugin| plugin.resolve())
         .map(|inst| inst.variant_tag)
@@ -183,6 +193,16 @@ pub(crate) fn profile_api_env(agent: &str, id: &str, api: &ProfileApi) -> Vec<(S
     let Some(key) = named_secret(&profile_secret_key(agent, id)) else { return Vec::new() };
     let rule = api.as_rule();
     cap.profile_env(relay_config_for(&rule, cap), &key)
+}
+
+/// API 账号启动时要追加的参数。没配密钥 → 原样返回（与 [`profile_api_env`] 同一口径）。
+pub(crate) fn profile_api_argv(agent: &str, id: &str, api: &ProfileApi, argv: Vec<String>) -> Vec<String> {
+    let Some(cap) = api_profile_cap(agent) else { return argv };
+    if named_secret(&profile_secret_key(agent, id)).is_none() {
+        return argv;
+    }
+    let rule = api.as_rule();
+    cap.profile_argv(relay_config_for(&rule, cap), argv)
 }
 
 fn coded(code: &str, detail: impl std::fmt::Display) -> String {
@@ -763,6 +783,7 @@ pub(crate) async fn list_profile_api_models(
     id: Option<String>,
     base_url: String,
     auth: String,
+    protocol: Option<String>,
     secret: Option<String>,
 ) -> Result<Vec<String>, String> {
     let agent = crate::agent_id(&provider).ok_or_else(|| "未知 agent".to_string())?;
@@ -779,17 +800,17 @@ pub(crate) async fn list_profile_api_models(
         }
         (None, None) => return Err("请先保存中转密钥".into()),
     };
-    let rule = ProfileApi { base_url: sanitize_relay_field(&base_url), auth, ..Default::default() }.as_rule();
+    let rule = ProfileApi { base_url: sanitize_relay_field(&base_url), auth, protocol: protocol.unwrap_or_default(), ..Default::default() }.as_rule();
     let config = relay_config_for(&rule, cap);
     let request = cap.model_request(config);
-    let url = profile_models_url(&rule.base_url, request.anthropic_version)?;
+    let url = profile_models_url(&rule.base_url, request.base_omits_v1)?;
     fetch_models(agent, request, url, key).await
 }
 
 /// Anthropic 系的地址不带 `/v1`（Claude Code 自己会拼 `/v1/messages`），模型列表在 `/v1/models`。
-fn profile_models_url(base_url: &str, anthropic: bool) -> Result<String, String> {
+fn profile_models_url(base_url: &str, omits_v1: bool) -> Result<String, String> {
     let base = base_url.trim().trim_end_matches('/');
-    if anthropic && !base.ends_with("/v1") && !base.ends_with("/models") {
+    if omits_v1 && !base.ends_with("/v1") && !base.ends_with("/models") {
         return models_url(&format!("{base}/v1"));
     }
     models_url(base)

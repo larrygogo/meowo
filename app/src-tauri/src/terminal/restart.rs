@@ -893,7 +893,7 @@ pub(crate) fn reopen_pending_with(
         launch.cwd.as_deref().map(std::path::Path::new),
         false,
     ));
-    let argv = crate::relay::augment_argv(agent.id(), argv);
+    let argv = crate::profile::argv_of(agent.id(), active_profile.as_deref(), argv);
     let (cols, rows) = broker.grid(temp_id);
     let (cols, rows) = if cols == 0 || rows == 0 { (100, 30) } else { (cols, rows) };
     broker.stop(temp_id)?;

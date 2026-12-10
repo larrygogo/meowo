@@ -120,7 +120,7 @@ function UsageBar({ lane, label }: { lane: UsageLane; label: string }) {
 
 // 单个 provider 卡片：安装/登录/用量三态。已装且登录 = 现有账号信息 + 用量泳道 + 刷新按钮 + 贴纸显示开关；
 // 已装未登录 = 提示语；未装 = 一键安装按钮。
-function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, supportsApiProfiles = false, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, hookToggle = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, installMode = "app", homepage = null, onRecheck, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null, embedded = false, part, headExtra, onGoLogin }: {
+function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, supportsApiProfiles = false, apiModelOptional = false, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, hookToggle = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, installMode = "app", homepage = null, onRecheck, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null, embedded = false, part, headExtra, onGoLogin }: {
   provider: AgentId;
   /** 展示名，来自后端 list_agents()（产品名，不翻译）。 */
   name: string;
@@ -151,6 +151,8 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   supportsProfiles: boolean;
   /** 账号列表能添加 API 账号（后端 supports_api_profiles）；此时不再给全局「接入方式」。 */
   supportsApiProfiles?: boolean;
+  /** API 账号的模型能否留空（后端 api_model_optional）。 */
+  apiModelOptional?: boolean;
   /**
    * 切账号时该 agent 的会话能否跟着搬到新账号（后端 `moves_sessions_across_accounts`，
    * ＝插件声明了 `CrossAccountSession`）。true → 切换后可把运行中的会话重启到新账号；
@@ -258,6 +260,13 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
     setProfileUsage(null);
     setProfileErr(null);
     setProfileUpdatedAt(null);
+    // API 账号没有官方额度，不发请求。
+    if (profile.api) {
+      profileRequest.current += 1;
+      setProfileRefreshing(false);
+      setProfileErr({ kind: "unsupported" });
+      return;
+    }
     loadProfileUsage(profile);
   };
   const profilesChanged = () => {
@@ -963,7 +972,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
               )}
             </>
           ) : (!viewingProfile && !(payload?.usage_supported ?? false)) || shownErr?.kind === "unsupported" ? (
-            <div className="usage-stale">{t.account.usageUnsupported}</div>
+            <div className="usage-stale">{viewingProfile?.api ? t.account.apiNoQuota : t.account.usageUnsupported}</div>
           ) : shownErr ? (
             <div className="usage-stale">{usageFailureText(shownErr, t, name)}</div>
           ) : (
@@ -1056,6 +1065,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
         onStartLogin={onStartLogin}
         onCancelLogin={onCancelLogin}
         apiRelay={supportsApiProfiles ? relay ?? null : null}
+        apiModelOptional={apiModelOptional}
       />
     )}
     </>
@@ -1367,6 +1377,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
       supportsApiKeyLogin={cur.supports_api_key_login ?? false}
       supportsProfiles={cur.supports_profiles}
       supportsApiProfiles={cur.supports_api_profiles ?? false}
+      apiModelOptional={cur.api_model_optional ?? false}
       movesSessionsAcrossAccounts={cur.moves_sessions_across_accounts ?? false}
       profileShares={cur.profile_shares ?? []}
       supportsContext={cur.supports_context ?? true}

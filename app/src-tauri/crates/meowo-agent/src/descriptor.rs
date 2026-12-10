@@ -101,6 +101,8 @@ pub struct AgentDescriptor {
     /// 账号列表能添加「API 账号」（插件 `RelayCap::api_profiles` 且支持多账号）。为 true 时前端
     /// 不再给全局「接入方式」，API Key 只在账号列表里配。
     pub supports_api_profiles: bool,
+    /// API 账号的模型能否留空（插件 `RelayCap::api_model_optional`）。不能留空时账号的模型钉死会话模型。
+    pub api_model_optional: bool,
     /// Meowo 发图工具（与面板浏览器）要登记进这个 agent 自己的配置文件，但那份文件 Meowo 读不懂
     /// （如用户手写坏了、或带注释的 JSONC，不能安全改写）时，这里是那份文件的路径；
     /// 设置页据此提示「没能接上发图工具」。接上了、或这家不靠配置文件接线时不出现。
@@ -178,6 +180,7 @@ impl AgentDescriptor {
             profile_shares: plugin.profile().map(|p| p.topics.to_vec()).unwrap_or_default(),
             launch_options: plugin.launch_options(),
             supports_api_profiles: plugin.profile().is_some() && plugin.relay().is_some_and(|cap| cap.api_profiles()),
+            api_model_optional: plugin.relay().is_some_and(|cap| cap.api_model_optional()),
             relay,
             mcp_config_unreadable: crate::mcp_config::unreadable(plugin.id().as_str()),
             homepage: crate::install_guide::guide_for(plugin.id()).map(|g| g.homepage.to_string()),

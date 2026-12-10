@@ -56,6 +56,9 @@ pub struct ProviderAccountPayload {
     pub relay_enabled: bool,
     /// 当前账号是 API 账号时为 true：没有登录态和官方用量，但能用（前端不能当成「未登录」）。
     pub active_is_api: bool,
+    /// 当前启动会被钉死的模型：旧的全局中转（启用时），或「模型必填」的家的当前 API 账号。
+    /// 新建会话窗据此把模型菜单置灰并显示这个模型；None = 模型菜单照常可选。
+    pub pinned_model: Option<String>,
     /// 当前活跃 profile 的展示名；None = 默认账号（前端不显示任何账号提示——
     /// 没建过 profile 的用户零感知，与 profile 功能的安全底线一致）。
     pub active_profile_name: Option<String>,

@@ -32,6 +32,7 @@ fn migrate_global_relay_for(agent: &str) -> Result<(), String> {
             model: rule.model.clone(),
             auth: rule.auth.clone(),
             env_options: rule.env_options.clone(),
+            protocol: rule.protocol.clone(),
         };
         // 上次搬到一半（账号建了、旧配置没删）：认出同配置的 API 账号就复用。
         let existing = settings
@@ -66,9 +67,7 @@ fn migrate_global_relay_for(agent: &str) -> Result<(), String> {
                 .map(|p| p.id())
                 .ok_or("未知 agent")?,
         );
-        if agent == meowo_agent::id::CLAUDE.as_str() {
-            crate::shell_claude::write_pointer();
-        }
+        super::after_active_profile_changed(agent);
     }
     eprintln!(
         "Meowo profile[{agent}]: 旧 API 中转已并入账号列表（{}）",
@@ -133,7 +132,7 @@ pub mod test_api {
             base_url: base_url.into(),
             model: model.into(),
             auth: auth.into(),
-            env_options: Vec::new(),
+            ..Default::default()
         };
         super::create_api_profile_sync(provider, name, api, secret)
     }
@@ -141,6 +140,21 @@ pub mod test_api {
     pub fn launch_env(provider: &str, id: Option<&str>) -> Vec<(String, String)> {
         let agent = meowo_agent::by_id(provider).expect("已注册的 agent").id();
         super::super::env_of(agent, id)
+    }
+    /// 用该账号启动时的参数（base 是不带中转参数的原始 argv）。
+    pub fn launch_argv(provider: &str, id: Option<&str>, base: &[&str]) -> Vec<String> {
+        let agent = meowo_agent::by_id(provider).expect("已注册的 agent").id();
+        super::super::argv_of(agent, id, base.iter().map(|s| s.to_string()).collect())
+    }
+    /// 新建会话窗会钉死的模型。
+    pub fn pinned_model(provider: &str) -> Option<String> {
+        super::super::pinned_model(meowo_agent::by_id(provider).expect("已注册的 agent").id())
+    }
+    pub fn set_active(provider: &str, id: &str) -> Result<(), String> {
+        crate::settings::update_settings(|s| {
+            s.active_profile.insert(provider.to_string(), id.to_string());
+            Ok::<_, String>(())
+        })
     }
     pub fn remove(provider: &str, id: &str) -> Result<(), String> {
         super::super::remove_profile_sync(provider, id)

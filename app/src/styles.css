@@ -3680,6 +3680,8 @@ select.ns-input {
   border-color: color-mix(in srgb, var(--ou-fg) 20%, transparent);
   background: color-mix(in srgb, var(--ou-accent) 15%, transparent);
 }
+/* 正在看用量的那张：描边加深，与「当前」的底色区分开。 */
+.acct-card.is-viewing { border-color: color-mix(in srgb, var(--ou-fg) 45%, transparent); }
 @media (hover: hover) {
   .acct-card:not(.is-active):hover { border-color: var(--ou-border); background: color-mix(in srgb, var(--ou-accent) 8%, transparent); }
 }

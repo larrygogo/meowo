@@ -249,14 +249,15 @@ describe("新建会话表单（新建页）", () => {
     expect(within(plain).getByText("Accept Edits")).toBeTruthy();
   });
 
-  it("relay 启用时 model 档置灰并注明「由中转固定为 X」，其余档不受影响", async () => {
+  it("后端说当前账号钉死了模型时，model 档置灰并注明，其余档不受影响", async () => {
+    // 钉死与否由后端按启动规则给出（pinned_model），前端不再自己读中转设置：设置里残留的旧规则不算数。
     api.getAccounts.mockResolvedValue([
-      { provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: true, relay_enabled: true },
+      { provider: "claude", account: null, usage: null, usage_supported: false, active_is_api: true, pinned_model: "claude-sonnet-5" },
     ]);
     api.getSettings.mockResolvedValue({
       default_agent: "claude",
       resume_terminal: "wt",
-      relay: { per_agent: { claude: { enabled: true, base_url: "https://r.example/v1", model: "claude-sonnet-5", protocol: "", auth: "bearer" } } },
+      relay: { per_agent: { claude: { enabled: true, base_url: "https://r.example/v1", model: "old-model", protocol: "", auth: "bearer" } } },
     });
     renderPage();
     await screen.findByTestId("nsp-option-model");

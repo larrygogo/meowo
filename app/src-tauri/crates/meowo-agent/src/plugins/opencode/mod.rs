@@ -266,8 +266,12 @@ impl crate::RelayCap for OpencodeRelay {
     ) -> Vec<String> {
         argv // 模型经配置内容的默认 model 指定，不改 argv
     }
+    fn api_profiles(&self) -> bool {
+        true
+    }
     fn model_request(&self, config: crate::RelayConfig<'_>) -> crate::RelayModelRequest {
         crate::RelayModelRequest {
+            base_omits_v1: false,
             auth: if config.protocol == "anthropic" {
                 crate::RelayModelAuth::ApiKey
             } else {

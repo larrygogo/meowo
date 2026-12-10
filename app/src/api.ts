@@ -2025,6 +2025,8 @@ export type ProviderAccountPayload = {
   relay_enabled?: boolean;
   /** 当前账号是 API 账号：没有登录态和官方用量，但能用（不能当成「未登录」）。 */
   active_is_api?: boolean;
+  /** 当前启动会钉死的模型（旧全局中转，或模型必填的家的当前 API 账号）；null = 模型菜单照常可选。 */
+  pinned_model?: string | null;
   /** 当前活跃账号的展示名；null/缺省 = 默认账号（不显示任何账号提示）。 */
   active_profile_name?: string | null;
 };
@@ -2215,10 +2217,12 @@ export type ProfileView = {
 /** API 账号的接入配置（后端 relay::ProfileApi）。密钥另传，不在这里。 */
 export type ProfileApi = {
   base_url: string;
-  /** 选填：默认模型，空串交给 Agent 自己的默认。 */
+  /** 模型：能留空的家（Claude）留空交给 Agent 自己的默认；其余家必填。 */
   model: string;
   auth: RelayAuth;
   env_options: string[];
+  /** 接口协议（有协议选项的家才有）；空串按插件默认。 */
+  protocol?: string;
 };
 
 export type ProfileApiView = ProfileApi & {
@@ -2243,8 +2247,8 @@ export function getProfileApiSecret(provider: AgentId, id: string): Promise<stri
 }
 
 /** 用 API 账号的配置查模型列表。secret 为空时用该账号已存的密钥（id 必填）。 */
-export function listProfileApiModels(provider: AgentId, id: string | null, baseUrl: string, auth: RelayAuth, secret: string): Promise<string[]> {
-  return invoke("list_profile_api_models", { provider, id, baseUrl, auth, secret: secret.trim() ? secret : null });
+export function listProfileApiModels(provider: AgentId, id: string | null, baseUrl: string, auth: RelayAuth, protocol: string, secret: string): Promise<string[]> {
+  return invoke("list_profile_api_models", { provider, id, baseUrl, auth, protocol: protocol || null, secret: secret.trim() ? secret : null });
 }
 
 /** 一项留存的冲突（后端 profile::SetAside）。 */

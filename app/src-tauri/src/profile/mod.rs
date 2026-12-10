@@ -249,6 +249,16 @@ pub(crate) fn env_of(agent: meowo_agent::AgentId, id: Option<&str>) -> Vec<(Stri
     env
 }
 
+/// 用这个账号启动时的参数：先叠全局中转（没声明 API 账号的家仍用它），再叠账号自己的 API 接入。
+/// 与 [`env_of`] 配对：每条启动路径拿到账号后，环境走 env_of、参数走这里，不再各自读中转设置。
+pub(crate) fn argv_of(agent: meowo_agent::AgentId, id: Option<&str>, argv: Vec<String>) -> Vec<String> {
+    let argv = crate::relay::augment_argv(agent, argv);
+    match id.and_then(|id| api_of(agent.as_str(), id).map(|api| (id, api))) {
+        Some((id, api)) => crate::relay::profile_api_argv(agent.as_str(), id, &api, argv),
+        None => argv,
+    }
+}
+
 /// 该账号的 API 接入配置（登录账号 → None）。id 先过 [`slug`] 口径：它会被拼进路径。
 pub(crate) fn api_of(agent: &str, id: &str) -> Option<crate::relay::ProfileApi> {
     if slug(id) != id {
@@ -256,6 +266,23 @@ pub(crate) fn api_of(agent: &str, id: &str) -> Option<crate::relay::ProfileApi> 
     }
     let raw = std::fs::read_to_string(api_path(agent, id)).ok()?;
     serde_json::from_str(&raw).ok()
+}
+
+/// 当前启动会钉死的模型（见 `ProviderAccountPayload::pinned_model`）。旧全局中转优先，
+/// 与 [`argv_of`] 的叠加顺序一致。
+pub(crate) fn pinned_model(agent: meowo_agent::AgentId) -> Option<String> {
+    let settings = crate::settings::load_settings();
+    if let Some(rule) = settings.relay.rule(agent) {
+        return Some(rule.model.clone()).filter(|m| !m.trim().is_empty());
+    }
+    let cap = crate::relay::api_profile_cap(agent.as_str())?;
+    if cap.api_model_optional() {
+        return None;
+    }
+    let id = active_id(agent.as_str())?;
+    let api = api_of(agent.as_str(), &id)?;
+    crate::relay::named_secret(&crate::relay::profile_secret_key(agent.as_str(), &id))?;
+    Some(api.model).filter(|m| !m.trim().is_empty())
 }
 
 /// 当前活跃账号是不是 API 账号（用量、登录态显示据此改口径）。
@@ -421,6 +448,7 @@ pub(crate) struct ProfileApiView {
     pub(crate) model: String,
     pub(crate) auth: String,
     pub(crate) env_options: Vec<String>,
+    pub(crate) protocol: String,
     /// 地址的主机名（卡片上显示用）。
     pub(crate) host: String,
     pub(crate) has_secret: bool,
@@ -431,6 +459,7 @@ fn api_view(agent: &str, id: &str, api: &crate::relay::ProfileApi) -> ProfileApi
         base_url: api.base_url.clone(),
         model: api.model.clone(),
         auth: api.auth.clone(),
+        protocol: api.protocol.clone(),
         env_options: api.env_options.clone(),
         host: api_label(api),
         has_secret: crate::relay::named_secret(&crate::relay::profile_secret_key(agent, id)).is_some(),
@@ -608,11 +637,17 @@ pub(crate) const ACTIVE_PROFILE_CHANGED: &str = "active-profile-changed";
 
 fn notify_active_profile_changed(app: &tauri::AppHandle, provider: &str) {
     use tauri::Emitter;
+    after_active_profile_changed(provider);
+    let _ = app.emit(ACTIVE_PROFILE_CHANGED, provider);
+}
+
+/// 活跃账号变了之后、不依赖窗口的收尾：终端页签的 claude 指针、按账号缓存的用量。
+/// 启动迁移时还没有窗口，只走这一段。
+pub(crate) fn after_active_profile_changed(provider: &str) {
     if provider == meowo_agent::id::CLAUDE.as_str() {
         crate::shell_claude::write_pointer();
     }
     crate::account::forget_profile_usage(provider);
-    let _ = app.emit(ACTIVE_PROFILE_CHANGED, provider);
 }
 
 /// 该 agent 不支持多账号（antigravity）→ **只返回默认账号一条**，前端据此不给「添加账号」入口。

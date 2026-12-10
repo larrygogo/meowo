@@ -82,8 +82,8 @@ pub(crate) async fn copy_session_to_provider(
             meowo_agent::resolve_launch_args(target.launch_options(), &selections),
             target.owned_flags(),
         ));
-        let argv = crate::relay::augment_argv(target.id(), argv);
         let active_profile = crate::profile::active_id(target.id().as_str());
+        let argv = crate::profile::argv_of(target.id(), active_profile.as_deref(), argv);
         let env = crate::terminal::launch_env_for_profile(
             Some(&target_provider),
             active_profile.as_deref(),
