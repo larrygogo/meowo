@@ -1508,6 +1508,10 @@ export type Settings = {
   show_external_sessions?: boolean;
   /** 后台自动清理已合并、闲置一小时以上的 worktree（缺省 false）。可选：旧后端不带。 */
   worktree_auto_clean?: boolean;
+  /** 闲置时提前压缩的上下文门槛（token）；0 = 跟随 Agent 自己的设置。可选：旧后端不带（后端缺省 100000）。 */
+  idle_compact_min?: number;
+  /** 自动压缩点（token）；0 = 跟随 Agent 自己的设置。可选：旧后端不带。 */
+  auto_compact_at?: number;
   /** 自动检查并在后台下载软件更新。 */
   auto_update_enabled: boolean;
   /** 更新通道。null / 缺省 = 没设过，按当前装的版本推断（见 updateChannel.ts）。可选：旧后端不带。 */

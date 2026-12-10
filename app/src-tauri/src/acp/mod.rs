@@ -427,11 +427,16 @@ pub(crate) fn stop(session_id: i64) -> Result<(), String> {
 pub(crate) async fn send_acp_prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         // 先判再写：CLI 收到这句就触发 UserPromptSubmit，答复得在那之前写好（同 write_managed_terminal）。
-        crate::typed_input::submitted(&crate::db_path(), session_id, &text);
-        prompt(app, session_id, text)
+        send_prompt_blocking(app, session_id, text)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// 后端自己替用户发一句（换账号前的压缩），和对话页发送同一条路。
+pub(crate) fn send_prompt_blocking(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
+    crate::typed_input::submitted(&crate::db_path(), session_id, &text);
+    prompt(app, session_id, text)
 }
 
 #[tauri::command]

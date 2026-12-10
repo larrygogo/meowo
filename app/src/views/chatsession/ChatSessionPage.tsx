@@ -531,6 +531,9 @@ export function ChatSessionPage(props: Props) {
             starred: props.starred,
             onMore: props.onModelMore,
             onPickOther: props.onPickOther,
+            onCompact: chatUi?.compact_command
+              ? () => { setSendError(""); void send.send({ prompt: chatUi.compact_command!, attachments: [] }); }
+              : null,
           })]}
           below={sendError ? <div className="chat-send-error">
             <span role="alert">{sendError}</span>

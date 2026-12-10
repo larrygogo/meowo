@@ -97,6 +97,18 @@ supports_profiles: boolean,
  */
 supports_context: boolean, 
 /**
+ * 对话页能显示本会话的拆分用量。
+ */
+supports_token_usage: boolean, 
+/**
+ * 能按会话设「闲置时提前压缩」的门槛（见 [`crate::CompactionKnobs`]）。
+ */
+supports_idle_compact: boolean, 
+/**
+ * 能按会话设「自动压缩点」。
+ */
+supports_auto_compact: boolean, 
+/**
  * 这个 agent 的会话历史能不能**导出交接**（＝transcript 能力槽 + `supports_chat()`）。
  *
  * 决定「切换引擎」入口的可见性：为 false（无结构化 transcript；现役五家都有）的

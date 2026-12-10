@@ -746,6 +746,8 @@ pub struct ChatUi {
     pub model_presets: Vec<ModelPreset>,
     /// 只有支持内联选择的 CLI 才声明；列举模型不代表能用同一协议选择模型。
     pub model_select_command: Option<&'static str>,
+    /// 压缩上下文的命令；None = 不出「压缩」按钮。
+    pub compact_command: Option<&'static str>,
     /// `model_select_command` 之后 CLI 的回话（见 [`CommandReply`]）；None = 前端用通用确认文案兜底。
     pub model_select_reply: Option<CommandReply>,
     /// 带参切换命令在对话中途弹的二次确认框（见 [`SwitchConfirm`]）；None = 这家没有这种框。

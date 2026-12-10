@@ -129,7 +129,16 @@ pub(crate) fn args_for_selections(
     // 声明表表达不了、要按 CLI 当前配置现算的（Codex workspace-write 的档没配 Windows 沙箱时补沙箱实现，
     // 真机第四轮 N7）。新建与接回都加：接回时 thread 存下的 workspace-write 也要靠它才不被降成只读。
     args.extend(plugin.extra_launch_args(selections, env, cwd));
+    // 压缩时机（codex 的 `-c`）：新建与接回同一处加，只对这次启动有效。
+    args.extend(compaction_args(plugin));
     args
+}
+
+/// 按 Meowo 设置的压缩时机要加的启动参数（codex 的 `-c`）。存档里没有启动选项的接回也要调它。
+pub(crate) fn compaction_args(plugin: &'static dyn AgentPlugin) -> Vec<String> {
+    plugin
+        .compaction_knobs()
+        .args(crate::settings::compaction_prefs(&crate::settings::load_settings()))
 }
 
 /// 终端会话的启动选项参数：用户在设置里自己写了权限参数时，去掉 Meowo 按档位生成的权限参数，以用户为准

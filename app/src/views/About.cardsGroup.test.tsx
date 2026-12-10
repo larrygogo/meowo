@@ -50,7 +50,9 @@ describe("设置：列表组", () => {
     // 已完成会话是同一张卡里的一行，不再自成一组（2026-11-20 起没有轻量模式，这是唯一形态）。
     const admin = screen.getByRole("button", { name: zh.settings.archivedOpenAdmin });
     expect(admin.closest(".row-card")).toBe(cardMenu.closest(".row-card"));
-    expect(Array.from(document.querySelectorAll(".sec-caption")).map((el) => el.textContent)).toEqual(["列表"]);
+    expect(Array.from(document.querySelectorAll(".sec-caption")).map((el) => el.textContent)).toEqual(["列表", "用量"]);
+    // 压缩时机两项单独成「用量」组，不混进「列表」（2026-12-10）。
+    expect(captionBefore(screen.getByText(zh.settings.idleCompact))).toBe("用量");
     expect(screen.queryByText("对话预览")).toBeNull();
     expect(screen.queryByText("打开方式")).toBeNull();
     expect(screen.queryByText(zh.settings.browserAgent)).toBeNull();

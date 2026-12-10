@@ -55,3 +55,7 @@ path = "tests/todo_live.rs"
 [[test]]
 name = "rewind_live"
 path = "tests/rewind_live.rs"
+
+[[test]]
+name = "token_usage_live"
+path = "tests/token_usage_live.rs"

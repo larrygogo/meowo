@@ -81,6 +81,7 @@ export function chatMock(lang: DemoLang) {
           agentModes: null,
           contextPct: 18,
           contextWindow: 1_000_000,
+          tokenUsage: { input: 2_276, cacheRead: 39_785_144, cacheWrite: 1_321_242, output: 261_388, lastPrompt: 182_400, lastCallMs: Date.now() - 18 * 60_000, cacheTtlSecs: 3600 },
           currentActivity: null,
           connected: true,
           screenState: null,
