@@ -1328,6 +1328,21 @@ impl ParseState {
             || line.contains(WAKEUP_SCHEDULED_PREFIX)
             || line.contains(LOOP_STOPPED_PREFIX)
             || line.contains("resumedAgentId");
+        // 压缩边界：旧前缀的缓存从此作废，卡片的「缓存还剩多久 / 下一条要重写多少」改按压缩后的大小算。
+        if line.contains("\"compact_boundary\"") {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                if v.get("subtype").and_then(|x| x.as_str()) == Some("compact_boundary") {
+                    self.tokens.last_prompt = v
+                        .get("compactMetadata")
+                        .and_then(|m| m.get("postTokens"))
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0);
+                    self.tokens.last_call_ms = None;
+                    self.last_call = None;
+                }
+            }
+            return;
+        }
         if !has_title && !has_assistant && !has_task_signal && !user_prompt {
             return;
         }
@@ -4100,6 +4115,21 @@ mod tests {
         assert_eq!((t.input, t.cache_read, t.cache_write, t.output), (13, 260, 250, 14));
         assert_eq!(t.last_prompt, 201);
         assert_eq!(t.cache_ttl_secs, Some(3600));
+        assert!(t.last_call_ms.is_some());
+    }
+
+    /// 压缩之后：缓存时钟清掉，「下一条要写多少」按压缩后的大小算；之后的新调用照常接着记。
+    #[test]
+    fn compact_boundary_resets_cache_clock_to_post_tokens() {
+        let mut parser = CLAUDE_TRANSCRIPT.new_parser();
+        parser.fold_line(r#"{"type":"assistant","timestamp":"2026-12-10T10:00:00.000Z","message":{"id":"m1","role":"assistant","usage":{"input_tokens":1,"cache_read_input_tokens":367000,"cache_creation_input_tokens":195,"output_tokens":9,"cache_creation":{"ephemeral_1h_input_tokens":195}},"content":[]}}"#);
+        parser.fold_line(r#"{"type":"system","subtype":"compact_boundary","uuid":"b1","compactMetadata":{"trigger":"manual","preTokens":367196,"postTokens":15853}}"#);
+        let t = parser.to_info().tokens.expect("tokens");
+        assert_eq!((t.last_prompt, t.last_call_ms), (15_853, None));
+        assert_eq!(t.cache_read, 367_000, "累计不回退");
+        parser.fold_line(r#"{"type":"assistant","timestamp":"2026-12-10T10:01:00.000Z","message":{"id":"m2","role":"assistant","usage":{"input_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":16000,"output_tokens":5,"cache_creation":{"ephemeral_1h_input_tokens":16000}},"content":[]}}"#);
+        let t = parser.to_info().tokens.expect("tokens");
+        assert_eq!(t.last_prompt, 16_003);
         assert!(t.last_call_ms.is_some());
     }
 

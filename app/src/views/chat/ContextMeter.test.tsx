@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { zh } from "../../i18n/zh";
-import { ContextMeter, cacheState, fmtTokens } from "./ContextMeter";
+import { ContextMeter, cacheState, fmtTokens, hitRate } from "./ContextMeter";
 
 const meter = (extra: Partial<Parameters<typeof ContextMeter>[0]> = {}) => (
   <ContextMeter pct={30} window={200_000} t={zh} {...extra} />
@@ -80,5 +80,22 @@ describe("ContextMeter 本会话用量", () => {
     expect(cacheState(usage, 1_000_000 + 3600_000)?.expired).toBe(true);
     expect(cacheState({ ...usage, cacheTtlSecs: null }, 0)).toBeNull();
   });
-});
 
+  it("命中率 = 读缓存 ÷ 全部输入，低于 90% 标提醒色", () => {
+    expect(hitRate(usage)).toBeCloseTo(239_785_144 / (2_276 + 239_785_144 + 2_321_242));
+    expect(hitRate({ ...usage, input: 0, cacheRead: 0, cacheWrite: 0 })).toBeNull();
+    render(meter({ usage: { ...usage, cacheRead: 80, cacheWrite: 20, input: 0 } }));
+    fireEvent.click(screen.getByTestId("chat-context"));
+    const hit = screen.getByTestId("chat-context-hit");
+    expect(hit.textContent).toBe(zh.chat.tokenHit("80%"));
+    expect(hit.className).toContain("is-low");
+  });
+
+  it("缓存还热、上下文 10 万以上时提示现在压缩更省", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000 + 18 * 60_000);
+    render(meter({ usage, onCompact: () => {} }));
+    fireEvent.click(screen.getByTestId("chat-context"));
+    expect(screen.getByTestId("chat-context-cache").textContent).toBe(zh.chat.tokenCacheWarmCompact(42));
+  });
+});

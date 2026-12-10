@@ -119,6 +119,9 @@ function TokenSection({ usage, supported, onCompact, blocked, t }: {
 }) {
   const now = useNow(usage?.cacheTtlSecs != null && usage.lastCallMs != null);
   const cache = usage ? cacheState(usage, now) : null;
+  const hit = usage ? hitRate(usage) : null;
+  // 缓存还热、上下文又大：这时压缩只读一遍热缓存，比闲置过期后再压缩省。
+  const compactNow = !!onCompact && !!cache && !cache.expired && usage!.lastPrompt >= COMPACT_HINT_TOKENS;
   const rows: [string, number][] = usage ? [
     [t.chat.tokenCacheRead, usage.cacheRead],
     [t.chat.tokenCacheWrite, usage.cacheWrite],
@@ -129,6 +132,11 @@ function TokenSection({ usage, supported, onCompact, blocked, t }: {
     <section className="chat-context-sec" data-testid="chat-context-tokens">
       <div className="chat-context-row">
         <span className="chat-context-title">{t.chat.tokenTitle}</span>
+        {hit != null && (
+          <span className={"chat-context-amount" + (hit < HIT_TARGET ? " is-low" : "")} data-tip={t.chat.tokenHitTip} data-testid="chat-context-hit">
+            {t.chat.tokenHit(fmtPct(hit))}
+          </span>
+        )}
       </div>
       {usage ? (
         <dl className="chat-context-tokens">
@@ -144,7 +152,8 @@ function TokenSection({ usage, supported, onCompact, blocked, t }: {
       ) : null}
       {cache && (
         <div className={"chat-context-note" + (cache.expired ? " is-cold" : "")} data-testid="chat-context-cache">
-          {cache.expired ? t.chat.tokenCacheCold(fmtTokens(usage!.lastPrompt)) : t.chat.tokenCacheWarm(cache.minutesLeft)}
+          {cache.expired ? t.chat.tokenCacheCold(fmtTokens(usage!.lastPrompt))
+            : compactNow ? t.chat.tokenCacheWarmCompact(cache.minutesLeft) : t.chat.tokenCacheWarm(cache.minutesLeft)}
         </div>
       )}
       {onCompact && (
@@ -161,6 +170,22 @@ function TokenSection({ usage, supported, onCompact, blocked, t }: {
       )}
     </section>
   );
+}
+
+/** 日常命中率的目标线：低于它时数字标成提醒色。 */
+const HIT_TARGET = 0.9;
+/** 上下文到这么大、缓存还热时，提示现在压缩更省。 */
+const COMPACT_HINT_TOKENS = 100_000;
+
+/** 命中率 = 读缓存 ÷ 全部输入（未缓存 + 读缓存 + 写缓存）。没有输入时为 null。 */
+export function hitRate(usage: TokenUsageDto): number | null {
+  const total = usage.input + usage.cacheRead + usage.cacheWrite;
+  return total > 0 ? usage.cacheRead / total : null;
+}
+
+/** 98.6%：一位小数，整数不带 .0。 */
+function fmtPct(ratio: number): string {
+  return `${+(ratio * 100).toFixed(1)}%`;
 }
 
 /** 缓存从最近一次调用起算；过了保留时长，下一条消息要把整段上下文重写一遍。 */
