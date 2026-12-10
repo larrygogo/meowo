@@ -129,6 +129,9 @@ pub(crate) fn args_for_selections(
     // 声明表表达不了、要按 CLI 当前配置现算的（Codex workspace-write 的档没配 Windows 沙箱时补沙箱实现，
     // 真机第四轮 N7）。新建与接回都加：接回时 thread 存下的 workspace-write 也要靠它才不被降成只读。
     args.extend(plugin.extra_launch_args(selections, env, cwd));
+    // 压缩时机（codex 的 `-c`）：新建与接回同一处加，只对这次启动有效。
+    let prefs = crate::settings::compaction_prefs(&crate::settings::load_settings());
+    args.extend(plugin.compaction_knobs().args(prefs));
     args
 }
 

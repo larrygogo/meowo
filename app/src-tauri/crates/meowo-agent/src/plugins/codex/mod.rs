@@ -544,6 +544,19 @@ impl AgentPlugin for Codex {
         .collect()
     }
 
+    fn compaction_knobs(&self) -> crate::registry::CompactionKnobs {
+        use crate::registry::CompactionKnobs;
+        CompactionKnobs {
+            idle_min_env: None,
+            auto_at_env: None,
+            auto_at_config_key: Some("model_auto_compact_token_limit"),
+        }
+    }
+
+    fn compact_command(&self) -> Option<&'static str> {
+        Some("/compact")
+    }
+
     fn slash_commands(&self) -> &'static [&'static str] {
         &[
             "/clear", "/compact", "/diff", "/help", "/model", "/new", "/review", "/status",

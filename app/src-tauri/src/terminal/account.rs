@@ -540,8 +540,17 @@ pub(crate) fn launch_env_for_exact_profile(
     agent: &'static dyn meowo_agent::AgentPlugin,
     profile: Option<&str>,
 ) -> Vec<(String, String)> {
-    // 用户在设置里给这家填的环境变量放最前：后面 Meowo 自己的变量同名时覆盖它（代理、中转、账号隔离）。
-    let mut env = crate::agent_launch::user_env(agent.id());
+    // 压缩时机放最前：用户自己填的、或系统环境里本来就有的同名变量以用户为准。
+    let user = crate::agent_launch::user_env(agent.id());
+    let prefs = crate::settings::compaction_prefs(&crate::settings::load_settings());
+    let mut env: Vec<(String, String)> = agent
+        .compaction_knobs()
+        .env(prefs)
+        .into_iter()
+        .filter(|(key, _)| std::env::var_os(key).is_none() && !user.iter().any(|(k, _)| k == key))
+        .collect();
+    // 用户在设置里给这家填的环境变量放在 Meowo 自己的变量前面：同名时 Meowo 的覆盖它（代理、中转、账号隔离）。
+    env.extend(user);
     env.extend(base_launch_env(agent, profile));
     env
 }

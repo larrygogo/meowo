@@ -1431,6 +1431,25 @@ struct KimiParser {
     completed_at: Option<i64>,
     /// 主回合结束时间，不分原因（见 `TranscriptInfo::ended_at`）。
     ended_at: Option<i64>,
+    /// 每条 `usage.record` 是一次模型调用的花费（含 `usageScope:"session"` 的压缩请求），逐条相加。
+    tokens: crate::transcript::TokenTotals,
+}
+
+impl KimiParser {
+    fn fold_usage(&mut self, line: &str) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            return;
+        };
+        if v.get("type").and_then(|t| t.as_str()) != Some("usage.record") {
+            return;
+        }
+        let Some(u) = v.get("usage") else { return };
+        let g = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+        self.tokens.add_call(g("inputOther"), g("inputCacheRead"), g("inputCacheCreation"), g("output"));
+        if let Some(ms) = v.get("time").and_then(|x| x.as_i64()) {
+            self.tokens.last_call_ms = Some(ms);
+        }
+    }
 }
 
 // 2.5.3 隔离探针在连接失败时写下 turn.ended/error；按结构判断，避免正文提到错误时误报。
@@ -1613,6 +1632,10 @@ mod compatibility_errors {
 
 impl TranscriptParser for KimiParser {
     fn fold_line(&mut self, line: &str) {
+        if line.contains("\"usage.record\"") {
+            self.fold_usage(line);
+            return;
+        }
         if line.contains("turn.ended") || line.contains("turn.prompt") {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
                 if value
@@ -1669,6 +1692,7 @@ impl TranscriptParser for KimiParser {
             error: self.error.clone(),
             completed_at: self.completed_at,
             ended_at: self.ended_at,
+            tokens: Some(self.tokens).filter(|t| !t.is_empty()),
             ..TranscriptInfo::default()
         }
     }
@@ -3792,4 +3816,15 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&home);
     }
+    /// 每条 usage.record（含压缩请求那条）都是一次调用的花费，逐条相加。
+    #[test]
+    fn token_totals_sum_every_usage_record() {
+        let mut p = KimiParser::default();
+        p.fold_line(r#"{"type":"usage.record","agentId":"main","usage":{"inputOther":8190,"output":108,"inputCacheCreation":0},"usageScope":"turn","time":1}"#);
+        p.fold_line(r#"{"type":"usage.record","agentId":"main","usage":{"inputOther":3623,"output":302,"inputCacheRead":8192,"inputCacheCreation":5},"usageScope":"session","time":2}"#);
+        let t = p.to_info().tokens.expect("tokens");
+        assert_eq!((t.input, t.cache_read, t.cache_write, t.output), (11813, 8192, 5, 410));
+        assert_eq!(t.last_call_ms, Some(2));
+    }
+
 }

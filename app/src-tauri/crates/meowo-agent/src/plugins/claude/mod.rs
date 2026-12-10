@@ -662,6 +662,21 @@ impl AgentPlugin for Claude {
         .collect()
     }
 
+    fn compaction_knobs(&self) -> crate::registry::CompactionKnobs {
+        use crate::registry::CompactionKnobs;
+        CompactionKnobs {
+            // 2.1.341 起有；门槛最低 100000，低于它 CLI 按 100000 算。
+            idle_min_env: Some("CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS"),
+            // 优先级高于 settings 里的 autoCompactWindow，只对这次启动有效。
+            auto_at_env: Some("CLAUDE_CODE_AUTO_COMPACT_WINDOW"),
+            auto_at_config_key: None,
+        }
+    }
+
+    fn compact_command(&self) -> Option<&'static str> {
+        Some("/compact")
+    }
+
     fn slash_commands(&self) -> &'static [&'static str] {
         &[
             "/add-dir", "/clear", "/compact", "/config", "/cost", "/help", "/init", "/mcp",

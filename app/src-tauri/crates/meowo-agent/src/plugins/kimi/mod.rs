@@ -933,6 +933,10 @@ impl AgentPlugin for Kimi {
         .collect()
     }
 
+    fn compact_command(&self) -> Option<&'static str> {
+        Some("/compact")
+    }
+
     fn slash_commands(&self) -> &'static [&'static str] {
         &["/clear", "/compact", "/help", "/model", "/status"]
     }
