@@ -3766,6 +3766,11 @@ select.ns-input {
 .acct-modal-input.ns-input { flex: none; width: 100%; }
 .acct-modal-hint { font-size: var(--text-xs); line-height: var(--leading-normal); color: var(--cc-text-faint); }
 /* 照 Orca：「重置为默认」是靠左的纯文字钮（btn-ghost 透明底），和取消/保存拉开。 */
+/* 添加 / 编辑 API 账号：地址和 Key 要看得清，比默认弹窗宽；文本项标签在上，下拉项标签在左、下拉靠右。 */
+.chat-modal.acct-api-modal { width: 440px; }
+.acct-api-fields { display: flex; flex-direction: column; gap: var(--sp-14); }
+.acct-api-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-12); }
+.acct-api-env { display: flex; flex-direction: column; gap: var(--sp-10); padding-top: var(--sp-2); }
 .ns-btn.acct-modal-reset { margin-right: auto; }
 .ns-btn.acct-modal-reset:disabled { opacity: 0.5; cursor: default; }
 

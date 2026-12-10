@@ -808,7 +808,7 @@ async fn get_accounts() -> Vec<account::ProviderAccountPayload> {
             .map(|p| account::ProviderAccountPayload {
                 provider: p.id().as_str().to_string(),
                 account: account::account_of_display(p.id()),
-                usage: if settings::load_settings().relay.enabled(p.id()) {
+                usage: if settings::load_settings().relay.enabled(p.id()) || profile::active_is_api(p.id().as_str()) {
                     None
                 } else {
                     account::read_cached_usage(p.id())
@@ -816,6 +816,7 @@ async fn get_accounts() -> Vec<account::ProviderAccountPayload> {
                 usage_supported: account::usage_supported(p.id()),
                 usage_supported_any: account::usage_supported_any(p.id()),
                 relay_enabled: settings::load_settings().relay.enabled(p.id()),
+                active_is_api: profile::active_is_api(p.id().as_str()),
                 active_profile_name: profile::active_display_name_in(
                     &settings::load_settings(),
                     p.id().as_str(),
@@ -1996,6 +1997,7 @@ pub fn run() {
             get_relay_secret_status,
             get_relay_secrets,
             list_relay_models,
+            relay::list_profile_api_models,
             set_relay_secret,
             check_update,
             open_stable_rollback,
@@ -2037,6 +2039,9 @@ pub fn run() {
             agent_updates::installed_agent_versions,
             profile::list_profiles,
             profile::create_profile,
+            profile::api::create_api_profile,
+            profile::api::update_api_profile,
+            profile::api::get_profile_api_secret,
             profile::rename_profile,
             profile::set_active_profile,
             profile::delete_profile,
@@ -2167,6 +2172,9 @@ pub fn run() {
             // dev 构建默认不自动接线：hook/statusline 是全局单槽位（~/.claude/settings.json 等），
             // 后启动者必然静默抢线（wiring 的 bundled.or(claimed)），dev 一开安装版的接线就被
             // 改指 target/debug——把槽位留给安装版。手动「修复连接」不经此门，仍可显式接线。
+            // 旧的全局 API 中转并入账号列表（只动声明了账号级 API 接入的 agent）。这是数据迁移，
+            // 不受上面的接线开关管；幂等，搬完就不再有可搬的。
+            std::thread::spawn(profile::migrate_global_relay);
             if setup::auto_wire_enabled() {
                 std::thread::spawn(|| {
                     setup::apply_all();

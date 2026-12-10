@@ -120,7 +120,7 @@ function UsageBar({ lane, label }: { lane: UsageLane; label: string }) {
 
 // 单个 provider 卡片：安装/登录/用量三态。已装且登录 = 现有账号信息 + 用量泳道 + 刷新按钮 + 贴纸显示开关；
 // 已装未登录 = 提示语；未装 = 一键安装按钮。
-function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, hookToggle = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, installMode = "app", homepage = null, onRecheck, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null, embedded = false, part, headExtra, onGoLogin }: {
+function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, supportsApiProfiles = false, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, hookToggle = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, installMode = "app", homepage = null, onRecheck, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null, embedded = false, part, headExtra, onGoLogin }: {
   provider: AgentId;
   /** 展示名，来自后端 list_agents()（产品名，不翻译）。 */
   name: string;
@@ -149,6 +149,8 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
    * 不能靠「列表只有一条」推断——那与「只建了默认账号」长得一模一样。
    */
   supportsProfiles: boolean;
+  /** 账号列表能添加 API 账号（后端 supports_api_profiles）；此时不再给全局「接入方式」。 */
+  supportsApiProfiles?: boolean;
   /**
    * 切账号时该 agent 的会话能否跟着搬到新账号（后端 `moves_sessions_across_accounts`，
    * ＝插件声明了 `CrossAccountSession`）。true → 切换后可把运行中的会话重启到新账号；
@@ -549,10 +551,14 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   // 有账号列表时，登录 / 退出都在列表的卡片上做（照 Orca：只有一处入口）。之前卡片头和列表各一套同名按钮，
   // 头部那套作用于「当前活跃账号」，用户分不清点的是哪个账号。
   const listsProfiles = isInstalled && supportsProfiles && !relayEnabled;
-  const isLoggedIn = isInstalled && ((acc != null && !acc.login_expired) || relayEnabled);
+  // 当前账号是 API 账号：没有登录态，但能用；卡头不报「未登录」，也不显示官方额度。
+  const apiActive = isInstalled && !relayEnabled && (payload?.active_is_api ?? false);
+  const isLoggedIn = isInstalled && ((acc != null && !acc.login_expired) || relayEnabled || apiActive);
   // 无账号概念的 agent：已装即到此为止——它没有「登录」这回事，所以不报「未登录」、也不给登录按钮。
   const statusBadge = relayEnabled
     ? t.account.relayBadge
+    : apiActive
+    ? null
     : !isInstalled
     ? installed === false
       ? t.account.notInstalled
@@ -565,6 +571,8 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   // 回退链兜住没有邮箱的登录方式（如 codex 的 API key，只有 login_label）。
   const desc = relayEnabled
     ? t.account.relayActive
+    : apiActive
+    ? t.account.apiActive
     : isLoggedIn
     ? acc?.email ?? acc?.display_name ?? acc?.login_label ?? ""
     : installed === false
@@ -831,7 +839,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
 
       {/* 未安装时不给「接入方式」——还没有可运行的 agent，配官方账号还是中转都无从谈起，
           先把它装上。装好后这一段才出现。 */}
-      {showAccount && isInstalled && relay && (
+      {showAccount && isInstalled && relay && !supportsApiProfiles && (
         <RelayAccess
           agent={{ id: provider, display_name: name, relay }}
           settings={settings}
@@ -927,7 +935,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
       )}
 
 
-      {showAccount && (isLoggedIn || viewingProfile) && !relayEnabled && (
+      {showAccount && ((isLoggedIn && !apiActive) || viewingProfile) && !relayEnabled && (
         <div className="provider-usage">
           <div className="usage-bar-head">
             <span className="usage-card-title">{viewingProfile ? t.account.usageFor(profileLabel(viewingProfile, t)) : t.account.quota}</span>
@@ -1047,6 +1055,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
         loginState={loginState}
         onStartLogin={onStartLogin}
         onCancelLogin={onCancelLogin}
+        apiRelay={supportsApiProfiles ? relay ?? null : null}
       />
     )}
     </>
@@ -1357,6 +1366,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
       supportsLogout={cur.supports_logout}
       supportsApiKeyLogin={cur.supports_api_key_login ?? false}
       supportsProfiles={cur.supports_profiles}
+      supportsApiProfiles={cur.supports_api_profiles ?? false}
       movesSessionsAcrossAccounts={cur.moves_sessions_across_accounts ?? false}
       profileShares={cur.profile_shares ?? []}
       supportsContext={cur.supports_context ?? true}

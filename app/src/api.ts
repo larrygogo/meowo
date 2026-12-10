@@ -2023,6 +2023,8 @@ export type ProviderAccountPayload = {
   /** 任一账号能查用量（当前账号要重新登录时 usage_supported 为 false，这个仍可能为 true）。缺省按 usage_supported。 */
   usage_supported_any?: boolean;
   relay_enabled?: boolean;
+  /** 当前账号是 API 账号：没有登录态和官方用量，但能用（不能当成「未登录」）。 */
+  active_is_api?: boolean;
   /** 当前活跃账号的展示名；null/缺省 = 默认账号（不显示任何账号提示）。 */
   active_profile_name?: string | null;
 };
@@ -2206,7 +2208,44 @@ export type ProfileView = {
   account: Account | null;
   /** 首次对齐时和默认账号冲突、留在账号目录里待用户处理的条目。默认账号恒为空。 */
   set_aside: ProfileSetAside[];
+  /** 有值 = API 账号（此时 account 恒为 null）。老后端没有这个字段。 */
+  api?: ProfileApiView | null;
 };
+
+/** API 账号的接入配置（后端 relay::ProfileApi）。密钥另传，不在这里。 */
+export type ProfileApi = {
+  base_url: string;
+  /** 选填：默认模型，空串交给 Agent 自己的默认。 */
+  model: string;
+  auth: RelayAuth;
+  env_options: string[];
+};
+
+export type ProfileApiView = ProfileApi & {
+  /** 地址的主机名（没起名时卡片显示它）。 */
+  host: string;
+  has_secret: boolean;
+};
+
+/** 新建 API 账号（建目录 + 接线 + 存密钥），返回 id。不会自动切过去。 */
+export function createApiProfile(provider: AgentId, name: string, api: ProfileApi, secret: string): Promise<string> {
+  return invoke("create_api_profile", { provider, name, api, secret });
+}
+
+/** 改 API 账号的配置；secret 为空串表示密钥不变。 */
+export function updateApiProfile(provider: AgentId, id: string, api: ProfileApi, secret: string): Promise<void> {
+  return invoke("update_api_profile", { provider, id, api, secret: secret.trim() ? secret : null });
+}
+
+/** 编辑框回填用的明文密钥（只走本机）。 */
+export function getProfileApiSecret(provider: AgentId, id: string): Promise<string> {
+  return invoke("get_profile_api_secret", { provider, id });
+}
+
+/** 用 API 账号的配置查模型列表。secret 为空时用该账号已存的密钥（id 必填）。 */
+export function listProfileApiModels(provider: AgentId, id: string | null, baseUrl: string, auth: RelayAuth, secret: string): Promise<string[]> {
+  return invoke("list_profile_api_models", { provider, id, baseUrl, auth, secret: secret.trim() ? secret : null });
+}
 
 /** 一项留存的冲突（后端 profile::SetAside）。 */
 export type ProfileSetAside = {
@@ -2338,6 +2377,8 @@ export type LoginDone = LoginDoneEvent;
 
 /** 该 provider 是否已登录：账号能解析出来就算登录（三家判据各异，已在后端 account() 内收敛）。 */
 export function isLoggedIn(payload: ProviderAccountPayload | undefined): boolean {
+  // 当前是 API 账号：凭据是 Key，不走 OAuth 登录，亮登录入口只会登进错的地方。
+  if (payload?.active_is_api) return true;
   // 凭据彻底失效（login_expired）的账号资料还在，但已登不上，按未登录处理。
   return !!payload?.account && !payload.account.login_expired;
 }

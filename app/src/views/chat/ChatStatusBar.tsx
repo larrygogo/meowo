@@ -478,7 +478,8 @@ function useUsageProviders(reloadKey: string): UsageProvider[] | null {
             .then((rows) => {
               const active = rows.find((p) => p.active);
               // 当前账号得是登录着的：要重新登录的账号查了也只会回「需要登录」。
-              return active && isSignedIn(active) ? { provider: a.provider, profile: active.id } : null;
+              // API 账号没有官方用量可查。
+              return active && !active.api && isSignedIn(active) ? { provider: a.provider, profile: active.id } : null;
             })
             .catch(() => ({ provider: a.provider, profile: null })),
         ));
@@ -614,8 +615,9 @@ function AccountPanel({ anchor, roster, provider, profile, state, sections, rows
     const top = Math.max(8, Math.min(a.top - 5, vh - 32 - me.height));
     setPos({ left: left - r.left, top: top - r.top });
   }, [anchor, roster, rows, sections.length]);
-  const signedIn = (rows ?? []).filter(isSignedIn);
-  const signedOut = (rows ?? []).filter((p) => !isSignedIn(p));
+  // 用量面板只列有官方额度的账号：API 账号查不到用量，列进来只会挂一行失败。
+  const signedIn = (rows ?? []).filter((p) => isSignedIn(p) && !p.api);
+  const signedOut = (rows ?? []).filter((p) => !isSignedIn(p) && !p.api);
   const own = rows?.find((p) => p.id === profile);
   const { agents } = useAgents();
   const multiAccount = agents?.find((a) => a.id === provider)?.supports_profiles ?? true;

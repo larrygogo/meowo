@@ -2850,6 +2850,11 @@ Connection: close
         const FORBIDDEN: &[&str] = &[
             "get_relay_secrets",
             "set_relay_secret",
+            // API 账号的密钥：明文回读与写入都只走本机。
+            "get_profile_api_secret",
+            "create_api_profile",
+            "update_api_profile",
+            "list_profile_api_models",
             "set_settings",
             "open_url",
             "open_link",

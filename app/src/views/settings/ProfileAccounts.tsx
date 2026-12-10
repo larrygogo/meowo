@@ -47,12 +47,14 @@ import { remoteUi } from "../../remoteMode";
 import { busyProps } from "../../busyButton";
 import { AppModal } from "../AppModal";
 import type { ShareTopic } from "../../generated/contracts/ShareTopic";
+import type { RelayUi } from "../../generated/contracts/RelayUi";
+import { ApiAccountModal } from "./ApiAccountModal";
 import { isSignedIn, profileIdentity as identity, profileLabel, sameAccountName } from "../../profileLabel";
 
 /** 默认账号在前端的行 key —— 后端给的 id 是 `null`（它不在 settings.profiles 里）。 */
 const DEFAULT_KEY = "__default__";
 
-export function ProfileList({ provider, agentName, highlightLogin = false, movesSessionsAcrossAccounts, profileShares, switchRunning, onSwitchRunningChange, usagePolling, onUsagePollingChange, onChanged, viewingProfile, onViewUsage, loginState, onStartLogin, onCancelLogin }: {
+export function ProfileList({ provider, agentName, highlightLogin = false, movesSessionsAcrossAccounts, profileShares, switchRunning, onSwitchRunningChange, usagePolling, onUsagePollingChange, onChanged, viewingProfile, onViewUsage, loginState, onStartLogin, onCancelLogin, apiRelay = null }: {
   provider: AgentId;
   /** agent 的展示名（「用本机当前的 Claude 登录」）。 */
   agentName: string;
@@ -75,9 +77,13 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
   loginState: LoginOperationState | undefined;
   onStartLogin: (profile?: string | null) => Promise<boolean>;
   onCancelLogin: () => Promise<boolean>;
+  /** 能添加 API 账号时是插件声明的接入能力（后端 supports_api_profiles）；null = 不给入口。 */
+  apiRelay?: RelayUi | null;
 }) {
   const t = useT();
   const a = t.account;
+  // API 账号弹窗：undefined = 关着，null = 新建，否则编辑这一行。
+  const [apiEditing, setApiEditing] = useState<ProfileView | null | undefined>(undefined);
   const [rows, setRows] = useState<ProfileView[] | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const sharesHistory = profileShares.includes("history");
@@ -196,7 +202,8 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
   const remove = async (p: ProfileView) => {
     if (!p.id) return;
     const label = profileLabel(p, t);
-    const yes = await appConfirm(sharesHistory ? a.removeAccountConfirmShared(label) : a.removeAccountConfirm(label), {
+    const message = p.api ? a.removeApiConfirm(label) : sharesHistory ? a.removeAccountConfirmShared(label) : a.removeAccountConfirm(label);
+    const yes = await appConfirm(message, {
       title: a.removeAccountTitle,
       danger: true,
       confirmLabel: a.removeAccountConfirmLabel,
@@ -293,7 +300,59 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
     </div>
   );
 
+  // API 账号一行：没有登录和用量，标题旁挂「API」，详情是地址和默认模型；动作是编辑、移除。
+  const apiRow = (p: ProfileView) => {
+    const key = p.id!;
+    const api = p.api!;
+    const usable = api.has_secret;
+    const label = profileLabel(p, t);
+    // 没起名时标题就是主机名，下一行不再重复它。
+    const detail = usable ? [label === api.host ? null : api.host, api.model || a.apiModelDefault].filter(Boolean).join(" · ") : a.apiNoSecret;
+    return (
+      <div
+        key={key}
+        className={"acct-card" + (p.active ? " is-active" : "") + (usable ? "" : " needs-sign-in")}
+        data-testid={"profile-" + provider + "-" + key}
+      >
+        <button
+          type="button"
+          className="acct-main"
+          data-tip={p.active || !usable ? undefined : a.switchProfile}
+          {...busyProps(busy || p.active || !usable, () => switchTo(p))}
+        >
+          <span className="acct-title-row">
+            <span className="acct-name">{label}</span>
+            <span className="acct-badge acct-badge-runtime">{a.apiBadge}</span>
+            {p.active && <span className="acct-badge">{a.activeProfile}</span>}
+          </span>
+          <span className="acct-desc" data-tip={detail}>{detail}</span>
+        </button>
+        <div className="acct-acts">
+          <button
+            type="button"
+            className="acct-act"
+            data-testid={"profile-edit-" + provider + "-" + key}
+            {...busyProps(busy, () => setApiEditing(p))}
+          >
+            <Icon glyph={icPencil} size={12} />
+            {a.editAccount}
+          </button>
+          <button
+            type="button"
+            className="acct-act acct-act-danger"
+            data-testid={"profile-remove-" + provider + "-" + key}
+            {...busyProps(busy, () => void remove(p))}
+          >
+            <Icon glyph={icTrash} size={12} />
+            {a.removeAccount}
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   const managedRow = (p: ProfileView) => {
+    if (p.api) return apiRow(p);
     const key = p.id!;
     const label = profileLabel(p, t);
     const email = identity(p);
@@ -392,6 +451,17 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
                 <Icon glyph={addingId ? icRefreshCw : icPlus} size={12} className={addingId ? "spin" : undefined} />
                 {a.addProfile}
               </button>
+              {apiRelay && !addingId && (
+                <button
+                  type="button"
+                  className="acct-add"
+                  data-testid={"profile-add-api-" + provider}
+                  {...busyProps(busy, () => setApiEditing(null))}
+                >
+                  <Icon glyph={icPlus} size={12} />
+                  {a.addApiProfile}
+                </button>
+              )}
               {addingId && (
                 <button type="button" className="acct-act" data-testid={"profile-add-cancel-" + provider} onClick={cancelAdd}>
                   <Icon glyph={icClose} size={12} />
@@ -449,6 +519,20 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
           </div>
         )}
       </div>
+      {apiRelay && apiEditing !== undefined && (
+        <ApiAccountModal
+          provider={provider}
+          agentName={agentName}
+          relay={apiRelay}
+          profile={apiEditing}
+          onClose={() => setApiEditing(undefined)}
+          onSaved={() => {
+            setApiEditing(undefined);
+            reload();
+            onChanged();
+          }}
+        />
+      )}
       {renaming && (
         <RenameAccountModal
           profile={renaming}
