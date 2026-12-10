@@ -40,7 +40,7 @@ fn api_profiles_end_to_end() {
     assert!(api::is_api("claude", &a) && api::is_api("claude", &b));
 
     let env_a = api::launch_env("claude", Some(&a));
-    assert_eq!(get(&env_a, "ANTHROPIC_BASE_URL"), Some("https://a.example.com"));
+    assert!(get(&env_a, "ANTHROPIC_BASE_URL").is_some_and(|url| url.starts_with("http://127.0.0.1:")));
     assert_eq!(get(&env_a, "ANTHROPIC_AUTH_TOKEN"), Some("sk-a"), "零宽字符应在保存前洗掉");
     assert_eq!(get(&env_a, "ANTHROPIC_API_KEY"), None);
     assert_eq!(get(&env_a, "ANTHROPIC_MODEL"), Some("claude-opus-5-5"));
@@ -50,7 +50,7 @@ fn api_profiles_end_to_end() {
     assert_eq!(PathBuf::from(config_dir), a_dir);
 
     let env_b = api::launch_env("claude", Some(&b));
-    assert_eq!(get(&env_b, "ANTHROPIC_BASE_URL"), Some("https://b.example.com"), "结尾斜杠应去掉");
+    assert!(get(&env_b, "ANTHROPIC_BASE_URL").is_some_and(|url| url.starts_with("http://127.0.0.1:")), "自定义中转经本机兼容层");
     assert_eq!(get(&env_b, "ANTHROPIC_API_KEY"), Some("sk-b"));
     assert_eq!(get(&env_b, "ANTHROPIC_AUTH_TOKEN"), None);
     assert_eq!(get(&env_b, "ANTHROPIC_MODEL"), None, "没填模型就不给默认模型");
@@ -99,7 +99,7 @@ fn api_profiles_end_to_end() {
     let migrated = s["active_profile"]["claude"].as_str().expect("原来启用着 → 设为当前账号").to_string();
     assert!(api::is_api("claude", &migrated));
     let env_m = api::launch_env("claude", Some(&migrated));
-    assert_eq!(get(&env_m, "ANTHROPIC_BASE_URL"), Some("https://old.example.com"));
+    assert!(get(&env_m, "ANTHROPIC_BASE_URL").is_some_and(|url| url.starts_with("http://127.0.0.1:")));
     assert_eq!(get(&env_m, "ANTHROPIC_AUTH_TOKEN"), Some("sk-old"));
     assert_eq!(get(&env_m, "ANTHROPIC_MODEL"), Some("m-old"));
     assert_eq!(get(&env_m, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"), Some("1"), "附加变量一起搬");
