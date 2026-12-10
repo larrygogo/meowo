@@ -16,6 +16,7 @@ use meowo_agent::LaunchOption;
 pub(crate) enum Kind {
     Claude,
     Codex,
+    KimiKap,
     Acp,
 }
 
@@ -97,6 +98,7 @@ pub(crate) trait ChatAdapter: Sync {
 
 struct ClaudeAdapter;
 struct CodexAdapter;
+struct KimiKapAdapter;
 struct AcpAdapter;
 
 impl ChatAdapter for ClaudeAdapter {
@@ -204,7 +206,40 @@ impl ChatAdapter for AcpAdapter {
     }
 }
 
-static ADAPTERS: [&dyn ChatAdapter; 3] = [&ClaudeAdapter, &CodexAdapter, &AcpAdapter];
+impl ChatAdapter for KimiKapAdapter {
+    fn kind(&self) -> Kind {
+        Kind::KimiKap
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities { fork: ForkSupport::Always, writes_journal: true, mid_turn_input: true }
+    }
+    fn optional(&self) -> &'static [Optional] {
+        &[Optional::Fork]
+    }
+    fn start(&self, l: &Launch) -> Result<i64, String> {
+        super::kimi_kap::start(l.app.clone(), l.broker.clone(), l.exe()?, l.cwd, l.env, l.selections)
+    }
+    fn reopen(&self, l: &Launch, sid: i64, prior_id: &str) -> Result<(), String> {
+        super::kimi_kap::reopen(l.app.clone(), l.broker.clone(), sid, l.exe()?, prior_id, l.cwd, l.env, l.selections)
+    }
+    fn fork(&self, l: &Launch, native_id: &str) -> Result<i64, String> {
+        super::kimi_kap::fork(l.app.clone(), l.broker.clone(), l.exe()?, l.cwd, l.env, l.selections, native_id)
+    }
+    fn prompt(&self, app: tauri::AppHandle, sid: i64, text: String) -> Result<(), String> {
+        super::kimi_kap::prompt(app, sid, text)
+    }
+    fn cancel(&self, sid: i64) -> Result<(), String> {
+        super::kimi_kap::cancel(sid)
+    }
+    fn stop(&self, sid: i64) -> Result<(), String> {
+        super::kimi_kap::stop(sid)
+    }
+    fn reported_modes(&self, sid: i64) -> Vec<(String, String)> {
+        super::kimi_kap::reported_modes(sid)
+    }
+}
+
+static ADAPTERS: [&dyn ChatAdapter; 4] = [&ClaudeAdapter, &CodexAdapter, &KimiKapAdapter, &AcpAdapter];
 
 fn by_kind(kind: Kind) -> &'static dyn ChatAdapter {
     let adapter = ADAPTERS.iter().copied().find(|a| a.kind() == kind).expect("每种适配器都登记了");
@@ -218,6 +253,7 @@ pub(crate) fn for_protocol(protocol: &ChatProtocol) -> &'static dyn ChatAdapter 
     by_kind(match protocol {
         ChatProtocol::ClaudeStreamJson => Kind::Claude,
         ChatProtocol::CodexAppServer => Kind::Codex,
+        ChatProtocol::KimiKap => Kind::KimiKap,
         ChatProtocol::Acp(_) => Kind::Acp,
     })
 }
@@ -365,7 +401,7 @@ mod tests {
 
     #[test]
     fn each_kind_has_exactly_one_adapter() {
-        for kind in [Kind::Claude, Kind::Codex, Kind::Acp] {
+        for kind in [Kind::Claude, Kind::Codex, Kind::KimiKap, Kind::Acp] {
             assert_eq!(ADAPTERS.iter().filter(|a| a.kind() == kind).count(), 1, "{kind:?}");
         }
     }

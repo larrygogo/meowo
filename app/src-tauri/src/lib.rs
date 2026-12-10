@@ -2446,6 +2446,7 @@ mod tests {
             ("acp/claude_journal.rs", "claude", "Claude 对话协议的事件流落盘，只服务这一家"),
             ("acp/codex.rs", "codex", "`codex app-server` 对话协议的宿主端：按 ChatProtocol::Codex 分派进来，本身只服务这一家"),
             ("acp/codex_journal.rs", "codex", "Codex 对话协议的事件流落盘，只服务这一家"),
+            ("acp/kimi_kap.rs", "kimi", "Kimi KAP（`kimi web --port 0 --json`）对话协议的宿主端：按 ChatProtocol::KimiKap 分派进来，本身只服务这一家"),
         ];
 
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

@@ -170,6 +170,34 @@ pub(crate) fn merge_config(config: &mut Vec<Value>, incoming: &[Value]) {
     }
 }
 
+/// KAP `GET /api/v1/models` 的回复：`{items: [{model, display_name?, capabilities?, support_efforts?}]}`。
+/// 非 `always_thinking` 且带 `support_efforts` 的模型在前面补 `"off"` 档，与 Kimi TUI / 模型目录一致。
+pub(crate) fn kap_models(response: &Value, model: Option<&str>, effort: Option<&str>) -> Option<ChatOptionsDto> {
+    let list = response["items"].as_array()?;
+    let models: Vec<ChatModelDto> = list
+        .iter()
+        .filter_map(|m| {
+            let id = m["model"].as_str().filter(|s| !s.is_empty())?;
+            let label = m["display_name"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
+            let mut efforts = strings(&m["support_efforts"]);
+            let always_thinking = m["capabilities"]
+                .as_array()
+                .is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some("always_thinking")));
+            if !efforts.is_empty() && !always_thinking && !efforts.iter().any(|e| e == "off") {
+                efforts.insert(0, "off".into());
+            }
+            Some(ChatModelDto { id: clip(id), label: clip(label), efforts })
+        })
+        .take(MAX_MODELS)
+        .collect();
+    (!models.is_empty()).then(|| ChatOptionsDto {
+        models,
+        model: model.map(clip),
+        effort: effort.map(clip),
+        ..Default::default()
+    })
+}
+
 /// 对话会话推给前端的可选项：Agent 报的清单，当前值以存档里用户选的为准（还没写过去也照选的显示）。
 pub(crate) fn with_selections(mut options: ChatOptionsDto, selections: &HashMap<String, String>) -> ChatOptionsDto {
     if let Some(model) = selections.get("model") {
