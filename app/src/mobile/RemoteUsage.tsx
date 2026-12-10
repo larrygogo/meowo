@@ -456,8 +456,8 @@ function ProviderUsageSection({ account, switchError, switchNotice, refreshOnMou
   const viewingKey = viewing ? profileKey(viewing) : null;
   const activeProfile = profiles?.find((p) => p.active) ?? null;
   const canRefresh = viewing
-    ? viewing.account != null && !account.relay_enabled
-    : account.account != null && account.usage_supported && !account.relay_enabled;
+    ? viewing.account != null && !viewing.api && !account.relay_enabled
+    : account.account != null && account.usage_supported && !account.relay_enabled && !account.active_is_api;
   const isRefreshing = viewing ? viewLoading : refreshing;
   const refreshDisabled = viewing ? viewError === "unsupported" : error === "unsupported";
   const shownUpdatedAt = viewing ? viewUpdatedAt : updatedAt;
@@ -465,7 +465,10 @@ function ProviderUsageSection({ account, switchError, switchNotice, refreshOnMou
 
   let body: ReactNode;
   if (viewing) {
-    body = !viewing.account ? (
+    // API 账号没有官方额度，也不是「未登录」。
+    body = viewing.api ? (
+      <div className="usage-stale">{t.account.apiActive}</div>
+    ) : !viewing.account ? (
       <div className="usage-stale">{t.account.notLoggedIn}</div>
     ) : account.relay_enabled ? (
       <div className="usage-stale">{t.account.relayActive}</div>
@@ -479,7 +482,9 @@ function ProviderUsageSection({ account, switchError, switchNotice, refreshOnMou
       <div className="usage-stale">{t.account.loading}</div>
     );
   } else {
-    body = account.account == null ? (
+    body = account.active_is_api ? (
+      <div className="usage-stale">{t.account.apiActive}</div>
+    ) : account.account == null ? (
       <div className="usage-stale">{t.account.notLoggedIn}</div>
     ) : account.relay_enabled ? (
       <div className="usage-stale">{t.account.relayActive}</div>
@@ -523,7 +528,10 @@ function ProviderUsageSection({ account, switchError, switchNotice, refreshOnMou
             // 描述行说「这是哪个账号」，套餐是徽章（同桌面 ProfileList）。
             // 未登录的账号手机上登不了：切过去（还可能把会话重启过去）就是一条手机上修不好的路，
             // 不给切换，描述行说清去哪登录（桌面同一行就有「登录」，手机没有；独立审查 2026-11-15）。
-            const desc = p.account?.email ?? p.account?.display_name ?? p.account?.login_label ?? t.remote.profileLoginOnDesktop;
+            // API 账号说地址和默认模型；没存 Key 的手机上补不了，同样指去桌面。
+            const desc = p.api
+              ? p.api.has_secret ? [p.api.host, p.api.model].filter(Boolean).join(" · ") : t.account.apiNoSecret
+              : p.account?.email ?? p.account?.display_name ?? p.account?.login_label ?? t.remote.profileLoginOnDesktop;
             const selected = viewingKey ? viewingKey === key : p.active;
             return (
               <div key={key} className={"remote-profile-row" + (selected ? " is-selected" : "")}>
@@ -539,12 +547,13 @@ function ProviderUsageSection({ account, switchError, switchNotice, refreshOnMou
                   <span className="remote-profile-name-row">
                     <span className="remote-profile-name">{label}</span>
                     {p.account?.plan && <span className="profile-badge profile-badge-plan">{p.account.plan}</span>}
+                    {p.api && <span className="profile-badge profile-badge-plan">{t.account.apiBadge}</span>}
                   </span>
                   <span className="remote-profile-desc">{desc}</span>
                 </button>
                 {p.active ? (
                   <span className="profile-badge">{t.account.activeProfile}</span>
-                ) : !p.account ? null : (
+                ) : !(p.api ? p.api.has_secret : p.account) ? null : (
                   <button
                     type="button"
                     className="provider-card-action provider-card-action-sm remote-profile-switch"

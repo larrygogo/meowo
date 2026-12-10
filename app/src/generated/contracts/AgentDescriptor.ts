@@ -130,6 +130,11 @@ launch_options: Array<LaunchOption>,
  */
 relay: RelayUi | null, 
 /**
+ * 账号列表能添加「API 账号」（插件 `RelayCap::api_profiles` 且支持多账号）。为 true 时前端
+ * 不再给全局「接入方式」，API Key 只在账号列表里配。
+ */
+supports_api_profiles: boolean, 
+/**
  * Meowo 发图工具（与面板浏览器）要登记进这个 agent 自己的配置文件，但那份文件 Meowo 读不懂
  * （如用户手写坏了、或带注释的 JSONC，不能安全改写）时，这里是那份文件的路径；
  * 设置页据此提示「没能接上发图工具」。接上了、或这家不靠配置文件接线时不出现。

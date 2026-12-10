@@ -42,6 +42,10 @@ const api = vi.hoisted(() => ({
   deleteProfile: vi.fn(),
   mergeProfileIntoDefault: vi.fn(),
   archiveProfileSetAside: vi.fn(),
+  createApiProfile: vi.fn(),
+  updateApiProfile: vi.fn(),
+  getProfileApiSecret: vi.fn(),
+  listProfileApiModels: vi.fn(),
   // 本机可用终端：登录等待文案要拿它核对「存值的那个终端还在不在」（7S-1 尾）。
   availableTerminals: vi.fn(),
   // 发图工具没接上的提示里「在文件夹中显示」。
@@ -560,8 +564,18 @@ describe("AccountSection agent 卡", () => {
     expect(sameAccountName("工作", "ab@gmail.com")).toBe(false);
   });
 
+  // 以下几条测的是全局「接入方式」组件本身（Codex、Kimi 等仍在用）。Claude 已改成在账号列表里
+  // 加 API 账号（leader 2026-12-10），这里把 Claude 还原成只有全局中转的样子来测这个组件。
+  const relayOnlyClaude = () =>
+    api.listAgents.mockResolvedValue(
+      descriptors(["claude", "codex"]).map((agent) =>
+        agent.id === "claude" ? { ...agent, supports_api_profiles: false } : agent,
+      ),
+    );
+
   // leader 2026-11-19：「切换了 tab 就切换了（启动方式）这样不好」。标签只管看，按钮才管用。
   it("点标签或方向键只切换查看，不改启动方式；点「改用 API 中转」才启用", async () => {
+    relayOnlyClaude();
     api.getSettings.mockResolvedValue({
       sticker_quota_providers: [],
       relay: {
@@ -606,6 +620,7 @@ describe("AccountSection agent 卡", () => {
   });
 
   it("正在用中转时点「官方账号」标签不停用中转，点「改用官方账号」才停用", async () => {
+    relayOnlyClaude();
     api.getSettings.mockResolvedValue({
       sticker_quota_providers: [],
       relay: { per_agent: { claude: {
@@ -637,6 +652,7 @@ describe("AccountSection agent 卡", () => {
   });
 
   it("中转配置不全时「改用 API 中转」不可点并列出缺项；填齐也不会自动启用", async () => {
+    relayOnlyClaude();
     api.getSettings.mockResolvedValue({
       sticker_quota_providers: [],
       relay: { per_agent: { claude: {
@@ -668,6 +684,7 @@ describe("AccountSection agent 卡", () => {
   });
 
   it("中转密钥仍走独立命令，不进入 Settings", async () => {
+    relayOnlyClaude();
     render(<AccountSection mode="accounts" />);
     const card = await screen.findByTestId("agent-card-claude");
     const relayChoice = Array.from(card.querySelectorAll('[role="radio"]')).find(
@@ -685,6 +702,7 @@ describe("AccountSection agent 卡", () => {
   });
 
   it("已保存的中转密钥明文回填（便于核对），清空后删除", async () => {
+    relayOnlyClaude();
     api.getSettings.mockResolvedValue({
       sticker_quota_providers: [],
       relay: { per_agent: { claude: {
@@ -741,6 +759,7 @@ describe("AccountSection agent 卡", () => {
   });
 
   it("模型选择器从中转获取选项，同时仍可输入自定义模型", async () => {
+    relayOnlyClaude();
     api.getSettings.mockResolvedValue({
       sticker_quota_providers: [],
       relay: { per_agent: { claude: {
@@ -1992,5 +2011,148 @@ describe("AccountSection：发图工具没接上（mcp_config_unreadable）", ()
     fireEvent.click(await screen.findByTestId("agent-mcp-reveal-kimi"));
     await waitFor(() => expect(screen.getByTestId("agent-mcp-unreadable-kimi").querySelector(".agent-mcp-unreadable-err")).toBeTruthy());
 
+  });
+});
+
+// leader 2026-12-10：API 号也要像登录账号一样能有多个、点一下切换。
+describe("AccountSection API 账号", () => {
+  const apiRow = (over: Record<string, unknown> = {}) => ({
+    id: "relay-a",
+    name: "",
+    active: false,
+    account: null,
+    set_aside: [],
+    api: { base_url: "https://a.example.com", model: "claude-opus-5-5", auth: "bearer", env_options: [], host: "a.example.com", has_secret: true },
+    ...over,
+  });
+
+  it("Claude 不再有全局「接入方式」，账号列表有「添加 API 账号」", async () => {
+    api.listProfiles.mockResolvedValue([{ id: null, name: "", active: true, account: { email: "a@b.c" }, set_aside: [] }]);
+    render(<AccountSection mode="accounts" />);
+    expect(await screen.findByTestId("profile-add-api-claude")).toBeTruthy();
+    expect(screen.queryByTestId("agent-access-claude")).toBeNull();
+    // 别家的接入方式照旧。
+    await selectAgent("Codex");
+    expect(await screen.findByTestId("agent-access-codex")).toBeTruthy();
+    expect(screen.queryByTestId("profile-add-api-codex")).toBeNull();
+  });
+
+  it("添加：填地址和 Key 才能保存，模型留空就不传默认模型", async () => {
+    api.listProfiles.mockResolvedValue([{ id: null, name: "", active: true, account: { email: "a@b.c" }, set_aside: [] }]);
+    api.createApiProfile.mockResolvedValue("a-example-com");
+    render(<AccountSection mode="accounts" />);
+    fireEvent.click(await screen.findByTestId("profile-add-api-claude"));
+    const save = (await screen.findByTestId("api-account-save")) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(screen.getByTestId("api-account-url"), { target: { value: "https://a.example.com" } });
+    expect(save.disabled).toBe(true);
+    fireEvent.change(screen.getByTestId("api-account-key"), { target: { value: "sk-a" } });
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(api.createApiProfile).toHaveBeenCalledWith(
+        "claude",
+        "",
+        { base_url: "https://a.example.com", model: "", auth: "bearer", env_options: [] },
+        "sk-a",
+      ),
+    );
+    // 保存后弹窗关掉，列表重新读。
+    await waitFor(() => expect(screen.queryByTestId("api-account-save")).toBeNull());
+  });
+
+  it("API 账号卡：显示主机名、默认模型和 API 标记，没有重新登录和用量", async () => {
+    api.listProfiles.mockResolvedValue([
+      { id: null, name: "", active: true, account: { email: "a@b.c" }, set_aside: [] },
+      apiRow(),
+    ]);
+    render(<AccountSection mode="accounts" />);
+    const card = await screen.findByTestId("profile-claude-relay-a");
+    expect(card.textContent).toContain("a.example.com");
+    expect(card.textContent).toContain("a.example.com · claude-opus-5-5");
+    expect(card.textContent).toContain(zh.account.apiBadge);
+    expect(screen.queryByTestId("profile-login-claude-relay-a")).toBeNull();
+    expect(screen.queryByTestId("profile-usage-claude-relay-a")).toBeNull();
+  });
+
+  it("点 API 账号卡切换到它", async () => {
+    api.listProfiles.mockResolvedValue([
+      { id: null, name: "", active: true, account: { email: "a@b.c" }, set_aside: [] },
+      apiRow(),
+    ]);
+    api.setActiveProfile.mockResolvedValue(undefined);
+    api.sessionsOffActiveProfileCount.mockResolvedValue(0);
+    render(<AccountSection mode="accounts" />);
+    const card = await screen.findByTestId("profile-claude-relay-a");
+    fireEvent.click(within(card).getAllByRole("button")[0]);
+    await waitFor(() => expect(api.setActiveProfile).toHaveBeenCalledWith("claude", "relay-a"));
+  });
+
+  it("没存 Key 的 API 账号不能切过去，并说明怎么办", async () => {
+    api.listProfiles.mockResolvedValue([
+      { id: null, name: "", active: true, account: { email: "a@b.c" }, set_aside: [] },
+      apiRow({ api: { ...apiRow().api, has_secret: false } }),
+    ]);
+    render(<AccountSection mode="accounts" />);
+    const card = await screen.findByTestId("profile-claude-relay-a");
+    expect(card.textContent).toContain(zh.account.apiNoSecret);
+    fireEvent.click(within(card).getAllByRole("button")[0]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.setActiveProfile).not.toHaveBeenCalled();
+  });
+
+  it("编辑：回填已存的 Key，改了地址和名字一起保存", async () => {
+    api.listProfiles.mockResolvedValue([
+      { id: null, name: "", active: true, account: { email: "a@b.c" }, set_aside: [] },
+      apiRow(),
+    ]);
+    api.getProfileApiSecret.mockResolvedValue("sk-saved");
+    api.updateApiProfile.mockResolvedValue(undefined);
+    api.renameProfile.mockResolvedValue(undefined);
+    render(<AccountSection mode="accounts" />);
+    fireEvent.click(await screen.findByTestId("profile-edit-claude-relay-a"));
+    expect(await screen.findByDisplayValue("sk-saved")).toBeTruthy();
+    fireEvent.change(screen.getByTestId("api-account-url"), { target: { value: "https://b.example.com" } });
+    fireEvent.change(screen.getByTestId("api-account-name"), { target: { value: "公司中转" } });
+    fireEvent.click(screen.getByTestId("api-account-save"));
+    await waitFor(() =>
+      expect(api.updateApiProfile).toHaveBeenCalledWith(
+        "claude",
+        "relay-a",
+        { base_url: "https://b.example.com", model: "claude-opus-5-5", auth: "bearer", env_options: [] },
+        "sk-saved",
+      ),
+    );
+    expect(api.renameProfile).toHaveBeenCalledWith("claude", "relay-a", "公司中转");
+  });
+
+  it("移除 API 账号：确认框说清 Key 一起删", async () => {
+    api.listProfiles.mockResolvedValue([
+      { id: null, name: "", active: true, account: { email: "a@b.c" }, set_aside: [] },
+      apiRow(),
+    ]);
+    dialog.confirm.mockResolvedValue(true);
+    api.deleteProfile.mockResolvedValue(undefined);
+    render(<AccountSection mode="accounts" />);
+    fireEvent.click(await screen.findByTestId("profile-remove-claude-relay-a"));
+    await waitFor(() => expect(dialog.confirm).toHaveBeenCalled());
+    expect(dialog.confirm.mock.calls[0][0]).toBe(zh.account.removeApiConfirm("a.example.com"));
+    await waitFor(() => expect(api.deleteProfile).toHaveBeenCalledWith("claude", "relay-a"));
+  });
+
+  it("当前是 API 账号时卡头不报未登录、不显示官方额度", async () => {
+    api.getAccounts.mockResolvedValue([
+      { provider: "claude", account: null, usage: null, usage_supported: false, active_is_api: true, active_profile_name: "a.example.com" },
+    ]);
+    api.listProfiles.mockResolvedValue([
+      { id: null, name: "", active: false, account: { email: "a@b.c" }, set_aside: [] },
+      apiRow({ active: true }),
+    ]);
+    render(<AccountSection mode="accounts" />);
+    expect((await screen.findByTestId("agent-desc-claude")).textContent).toBe(zh.account.apiActive);
+    const card = screen.getByTestId("agent-card-claude");
+    expect(within(card).queryByText(zh.account.notLoggedIn)).toBeNull();
+    // 额度区整块不出现（官方额度对 API 账号不适用）。
+    expect(card.querySelector(".provider-usage")).toBeNull();
   });
 });
