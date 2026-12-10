@@ -182,7 +182,23 @@ pub(crate) fn profile_api_env(agent: &str, id: &str, api: &ProfileApi) -> Vec<(S
     let Some(cap) = api_profile_cap(agent) else { return Vec::new() };
     let Some(key) = named_secret(&profile_secret_key(agent, id)) else { return Vec::new() };
     let rule = api.as_rule();
-    cap.profile_env(relay_config_for(&rule, cap), &key)
+    let mut env = cap.profile_env(relay_config_for(&rule, cap), &key);
+    match crate::profile::compat::endpoint(agent, id, &api.base_url) {
+        Ok(Some(endpoint)) => {
+            for (name, value) in &mut env {
+                if name == "ANTHROPIC_BASE_URL" {
+                    *value = endpoint;
+                    break;
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("Meowo profile[{agent}/{id}]: API 兼容层启动失败：{error}");
+            return Vec::new();
+        }
+    }
+    env
 }
 
 fn coded(code: &str, detail: impl std::fmt::Display) -> String {
@@ -826,7 +842,15 @@ async fn fetch_models(
                 timeout: Duration::from_secs(15),
             })
             .map_err(|e| match e {
-                HttpError::Status(code, _) => format!("中转返回 HTTP {code}"),
+                HttpError::Status(code, body) => {
+                    let body = body.replace(&key, "<redacted>");
+                    let detail = body.trim().chars().take(4000).collect::<String>();
+                    if detail.is_empty() {
+                        format!("中转返回 HTTP {code}")
+                    } else {
+                        format!("中转返回 HTTP {code}：{detail}")
+                    }
+                }
                 HttpError::Transport(message) => format!("连接中转失败：{message}"),
             })?;
         parse_model_ids(&body)
