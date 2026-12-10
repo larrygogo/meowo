@@ -400,5 +400,57 @@ describe("RemoteUsage", () => {
       expect((await screen.findByRole("alert")).textContent).toContain("账号列表读取失败");
       expect(screen.getByRole("progressbar", { name: "5 小时配额" })).toBeTruthy();
     });
+
+    it("API 账号：显示主机与模型、可切换；没有密钥不给切；查看不联网、不显示官方额度", async () => {
+      const apiView = (host: string, model: string, hasSecret: boolean) => ({
+        base_url: `https://${host}`,
+        model,
+        auth: "bearer" as const,
+        env_options: [],
+        host,
+        has_secret: hasSecret,
+      });
+      api.getAccounts.mockResolvedValue([payload("claude", { usage: usage(30) })]);
+      api.listProfiles.mockResolvedValue([
+        profile(null, "", true),
+        profile("relay", "中转甲", false, { account: null, api: apiView("a.example.com", "claude-opus-5-5", true) }),
+        profile("empty", "空号", false, { account: null, api: apiView("b.example.com", "", false) }),
+      ]);
+      render(<RemoteUsage />);
+
+      const list = within(await screen.findByRole("group", { name: "Claude 账号" }));
+      const relay = list.getByRole("button", { name: "查看中转甲的用量" });
+      expect(relay.textContent).toContain("a.example.com · claude-opus-5-5");
+      expect(relay.textContent).toContain("API");
+      expect(list.getByRole("button", { name: "切换到中转甲" })).toBeTruthy();
+      expect(list.getByRole("button", { name: "查看空号的用量" }).textContent).toContain("还没有 API Key");
+      expect(list.queryByRole("button", { name: "切换到空号" })).toBeNull();
+
+      fireEvent.click(relay);
+      expect(await screen.findByText("正在使用 API 账号，官方额度不适用")).toBeTruthy();
+      expect(screen.queryByRole("progressbar")).toBeNull();
+      expect(api.refreshProfileUsage).not.toHaveBeenCalled();
+
+      fireEvent.click(list.getByRole("button", { name: "切换到中转甲" }));
+      await waitFor(() => expect(api.setActiveProfile).toHaveBeenCalledWith("claude", "relay"));
+    });
+
+    it("当前是 API 账号：不显示旧账号额度，也不给刷新", async () => {
+      api.getAccounts.mockResolvedValue([payload("claude", { usage: null, active_is_api: true })]);
+      render(<RemoteUsage />);
+      const claude = within(await screen.findByRole("region", { name: "Claude" }));
+      expect(claude.getByText("正在使用 API 账号，官方额度不适用")).toBeTruthy();
+      expect(claude.queryByRole("progressbar")).toBeNull();
+      expect(claude.queryByRole("button", { name: /刷新/ })).toBeNull();
+    });
+
+    it("设置首页把当前 API 账号显示为 API 状态，不误报未登录或旧额度", async () => {
+      api.getAccounts.mockResolvedValue([payload("claude", { account: null, usage: usage(30), active_is_api: true })]);
+      render(<RemoteUsage onOpen={() => {}} />);
+      const row = await screen.findByRole("button", { name: /Claude/ });
+      expect(row.textContent).toContain("正在使用 API 账号，官方额度不适用");
+      expect(row.textContent).not.toContain("未登录");
+      expect(row.textContent).not.toContain("30%");
+    });
   });
 });

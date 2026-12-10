@@ -1,0 +1,123 @@
+//! 端到端：API 账号的建号、启动注入、删除，以及旧全局中转并入账号列表。
+//!
+//! 跑在独立进程里：要设 `CLAUDE_CONFIG_DIR` / `MEOWO_DB` 这类进程级环境变量。本文件只有
+//! 一个用例、分阶段断言（同 profile_merge.rs 的理由）。
+
+use std::path::PathBuf;
+
+use meowo_app_lib::profile::test_api as api;
+
+fn tmp_dir(name: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("meowo-api-profile-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).expect("建临时目录");
+    p
+}
+
+fn settings(meowo_dir: &std::path::Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(meowo_dir.join("settings.json")).unwrap_or_else(|_| "{}".into()))
+        .expect("settings.json 应为合法 JSON")
+}
+
+fn get<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    // 同名变量以后出现的为准（与终端启动器合并环境的方式一致）。
+    env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+}
+
+#[test]
+fn api_profiles_end_to_end() {
+    let claude_dir = tmp_dir("claude");
+    let meowo_dir = tmp_dir("meowo");
+    std::env::set_var("CLAUDE_CONFIG_DIR", &claude_dir);
+    std::env::set_var("MEOWO_DB", meowo_dir.join("board.db"));
+    std::fs::write(meowo_dir.join("settings.json"), "{}").unwrap();
+
+    // ── 1. 两个 API 账号，各自的地址、凭据类型、模型 ──
+    let a = api::create("claude", "中转甲", "https://a.example.com", "claude-opus-5-5", "bearer", "sk-a\u{200B}")
+        .expect("建 A");
+    let b = api::create("claude", "", "https://b.example.com/", "", "api_key", "sk-b").expect("建 B");
+    assert_ne!(a, b);
+    assert!(api::is_api("claude", &a) && api::is_api("claude", &b));
+
+    let env_a = api::launch_env("claude", Some(&a));
+    assert!(get(&env_a, "ANTHROPIC_BASE_URL").is_some_and(|url| url.starts_with("http://127.0.0.1:")));
+    assert_eq!(get(&env_a, "ANTHROPIC_AUTH_TOKEN"), Some("sk-a"), "零宽字符应在保存前洗掉");
+    assert_eq!(get(&env_a, "ANTHROPIC_API_KEY"), None);
+    assert_eq!(get(&env_a, "ANTHROPIC_MODEL"), Some("claude-opus-5-5"));
+    assert_eq!(get(&env_a, "MEOWO_PROFILE"), Some(a.as_str()));
+    let a_dir = meowo_dir.join("profiles").join("claude").join(&a);
+    let config_dir = get(&env_a, "CLAUDE_CONFIG_DIR").expect("应隔离到账号目录");
+    assert_eq!(PathBuf::from(config_dir), a_dir);
+
+    let env_b = api::launch_env("claude", Some(&b));
+    assert!(get(&env_b, "ANTHROPIC_BASE_URL").is_some_and(|url| url.starts_with("http://127.0.0.1:")), "自定义中转经本机兼容层");
+    assert_eq!(get(&env_b, "ANTHROPIC_API_KEY"), Some("sk-b"));
+    assert_eq!(get(&env_b, "ANTHROPIC_AUTH_TOKEN"), None);
+    assert_eq!(get(&env_b, "ANTHROPIC_MODEL"), None, "没填模型就不给默认模型");
+
+    // 默认账号什么都不注入（安全底线）。
+    assert!(api::launch_env("claude", None).is_empty());
+
+    // 密钥不进 settings.json，也不进账号目录。
+    let raw_settings = std::fs::read_to_string(meowo_dir.join("settings.json")).unwrap();
+    assert!(!raw_settings.contains("sk-a") && !raw_settings.contains("sk-b"));
+    let api_file = std::fs::read_to_string(a_dir.join("meowo-api.json")).unwrap();
+    assert!(!api_file.contains("sk-a"));
+
+    // ── 2. 非法输入不留下半个账号 ──
+    let before = settings(&meowo_dir)["profiles"]["claude"].as_array().unwrap().len();
+    assert!(api::create("claude", "", "http://remote.example.com", "", "bearer", "k").is_err(), "远程 http 明文应拒绝");
+    assert!(api::create("claude", "", "https://c.example.com", "", "bearer", "  ").is_err(), "空密钥应拒绝");
+    assert_eq!(settings(&meowo_dir)["profiles"]["claude"].as_array().unwrap().len(), before);
+
+    // ── 3. 删除账号连同密钥 ──
+    let key_a = api::secret_key("claude", &a);
+    assert!(api::secret(&key_a).is_some());
+    api::remove("claude", &a).expect("删 A");
+    assert!(api::secret(&key_a).is_none(), "账号删了，密钥不能留在加密存储里");
+    assert!(!a_dir.exists());
+    assert!(api::secret(&api::secret_key("claude", &b)).is_some(), "删 A 不能波及 B");
+
+    // ── 4. 旧的全局中转并入账号列表 ──
+    let mut s = settings(&meowo_dir);
+    s["relay"] = serde_json::json!({ "per_agent": {
+        "claude": { "enabled": true, "base_url": "https://old.example.com", "model": "m-old",
+                    "protocol": "", "auth": "bearer", "env_options": ["disable_nonessential_traffic"] },
+        "kimi": { "enabled": false, "base_url": "https://kimi.example.com", "model": "k",
+                  "protocol": "kimi", "auth": "bearer", "env_options": [] }
+    }});
+    std::fs::write(meowo_dir.join("settings.json"), s.to_string()).unwrap();
+    api::set_secret("claude", "sk-old").unwrap();
+    api::set_secret("kimi", "sk-kimi").unwrap();
+
+    api::migrate();
+    let s = settings(&meowo_dir);
+    assert!(s["relay"]["per_agent"].get("claude").is_none(), "Claude 的全局中转应已删除");
+    assert!(s["relay"]["per_agent"].get("kimi").is_some(), "别家的中转不动");
+    assert_eq!(api::secret("kimi").as_deref(), Some("sk-kimi"));
+    assert!(api::secret("claude").is_none(), "旧密钥搬走后应删掉");
+    let migrated = s["active_profile"]["claude"].as_str().expect("原来启用着 → 设为当前账号").to_string();
+    assert!(api::is_api("claude", &migrated));
+    let env_m = api::launch_env("claude", Some(&migrated));
+    assert!(get(&env_m, "ANTHROPIC_BASE_URL").is_some_and(|url| url.starts_with("http://127.0.0.1:")));
+    assert_eq!(get(&env_m, "ANTHROPIC_AUTH_TOKEN"), Some("sk-old"));
+    assert_eq!(get(&env_m, "ANTHROPIC_MODEL"), Some("m-old"));
+    assert_eq!(get(&env_m, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"), Some("1"), "附加变量一起搬");
+
+    // 幂等：再跑一次不多建账号。
+    let count = s["profiles"]["claude"].as_array().unwrap().len();
+    api::migrate();
+    assert_eq!(settings(&meowo_dir)["profiles"]["claude"].as_array().unwrap().len(), count);
+
+    // 什么都没填过的空规则：直接删，不建账号。
+    let mut s = settings(&meowo_dir);
+    s["relay"]["per_agent"]["claude"] = serde_json::json!({ "enabled": false, "base_url": "", "model": "", "auth": "bearer" });
+    std::fs::write(meowo_dir.join("settings.json"), s.to_string()).unwrap();
+    api::migrate();
+    let s = settings(&meowo_dir);
+    assert!(s["relay"]["per_agent"].get("claude").is_none());
+    assert_eq!(s["profiles"]["claude"].as_array().unwrap().len(), count);
+
+    let _ = std::fs::remove_dir_all(&claude_dir);
+    let _ = std::fs::remove_dir_all(&meowo_dir);
+}

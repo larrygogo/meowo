@@ -135,4 +135,8 @@ describe("isLoggedIn", () => {
     expect(isLoggedIn(payload(null))).toBe(false);
     expect(isLoggedIn(undefined)).toBe(false);
   });
+
+  it("当前是 API 账号：没有 OAuth 账号也算已登录，不亮登录入口", () => {
+    expect(isLoggedIn({ ...payload(null), active_is_api: true })).toBe(true);
+  });
 });

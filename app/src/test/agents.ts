@@ -452,6 +452,8 @@ export function descriptors(installed: string[]): AgentDescriptor[] {
     supports_login: SUPPORTS_ACCOUNT.has(id),
     supports_logout: SUPPORTS_ACCOUNT.has(id),
     supports_profiles: SUPPORTS_PROFILES.has(id),
+    // 与后端同源：只有 Claude 声明了账号级 API 接入（RelayCap::api_profiles）。
+    supports_api_profiles: id === "claude" && SUPPORTS_PROFILES.has(id),
     supports_context: SUPPORTS_CONTEXT.has(id),
     supports_token_usage: ["claude", "codex", "kimi"].includes(id),
     supports_idle_compact: id === "claude",

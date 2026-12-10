@@ -114,4 +114,18 @@ pub trait RelayCap: Sync {
         argv: Vec<String>,
     ) -> Vec<String>;
     fn model_request(&self, config: RelayConfig<'_>) -> RelayModelRequest;
+
+    /// 能否把 API 接入做成**账号**（账号列表里的「API 账号」，与登录账号并列切换）。
+    ///
+    /// 声明了的插件，宿主不再给它全局的「接入方式」入口：同一份 API Key 两处可配，
+    /// 且全局中转一开就盖住所有账号，用户分不清在用哪个（leader 2026-12-10 定：并入账号列表）。
+    fn api_profiles(&self) -> bool {
+        false
+    }
+
+    /// API 账号启动时注入的环境变量。与 [`Self::launch_env`] 的区别：模型只作默认值，不钉死
+    /// （会话里仍可换模型），且不改 argv——账号的注入口只有环境变量（见宿主 `profile::env_of`）。
+    fn profile_env(&self, config: RelayConfig<'_>, key: &str) -> Vec<(String, String)> {
+        self.launch_env(config, key)
+    }
 }

@@ -78,6 +78,11 @@ impl RelaySettings {
         let rule = self.per_agent.get(id.as_str()).filter(|r| r.enabled)?;
         let plugin = meowo_agent::by_id(id.as_str())?;
         let cap = plugin.relay()?;
+        // API 接入做成了账号的 agent，全局中转不再生效（启动时已迁成账号，见
+        // profile::migrate_global_relay）；残留的旧规则若仍生效，会盖住用户选的账号。
+        if cap.api_profiles() {
+            return None;
+        }
         let installation = plugin.resolve()?;
         cap.supports_variant(installation.variant_tag)
             .then_some(rule)
@@ -111,6 +116,109 @@ impl RelaySettings {
         }
         Ok(())
     }
+}
+
+/// API 账号的接入配置，存在 `settings.profiles[agent][i].api` 里。密钥不在这里，按
+/// [`profile_secret_key`] 存进与中转密钥同一份加密存储。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ProfileApi {
+    #[serde(default)]
+    pub(crate) base_url: String,
+    /// 选填：默认模型。空串 = 交给 agent 自己的默认。
+    #[serde(default)]
+    pub(crate) model: String,
+    /// 插件定义的凭据类型 value；空串按插件默认。
+    #[serde(default)]
+    pub(crate) auth: String,
+    #[serde(default)]
+    pub(crate) env_options: Vec<String>,
+}
+
+impl ProfileApi {
+    fn as_rule(&self) -> RelayRule {
+        RelayRule {
+            enabled: true,
+            base_url: self.base_url.clone(),
+            model: self.model.clone(),
+            protocol: String::new(),
+            auth: self.auth.clone(),
+            env_options: self.env_options.clone(),
+        }
+    }
+}
+
+/// API 账号密钥在加密存储里的键。带前缀，免得和以 agent id 为键的全局中转密钥撞名。
+pub(crate) fn profile_secret_key(agent: &str, id: &str) -> String {
+    format!("profile-api/{agent}/{id}")
+}
+
+/// 声明了账号级 API 接入的插件能力；没声明返回 None。
+pub(crate) fn api_profile_cap(agent: &str) -> Option<&'static dyn meowo_agent::RelayCap> {
+    let plugin = meowo_agent::by_id(agent)?;
+    plugin.profile()?;
+    plugin.relay().filter(|cap| cap.api_profiles())
+}
+
+/// 清洗并校验 API 账号配置（保存前调用）。校验规则与全局中转一致，只是模型可以留空。
+pub(crate) fn normalize_profile_api(agent: &str, api: &mut ProfileApi) -> Result<(), String> {
+    let cap = api_profile_cap(agent).ok_or_else(|| coded("relay/api-profile-unsupported", agent))?;
+    api.base_url = sanitize_relay_field(&api.base_url);
+    api.model = sanitize_relay_field(&api.model);
+    if api.auth.is_empty() {
+        api.auth = cap.ui().default_auth.to_string();
+    }
+    validate_http_url(&api.base_url)?;
+    let variant = meowo_agent::by_id(agent)
+        .and_then(|plugin| plugin.resolve())
+        .map(|inst| inst.variant_tag)
+        .unwrap_or("stable");
+    let rule = api.as_rule();
+    cap.validate(relay_config_for(&rule, cap), variant)
+}
+
+/// API 账号启动时要注入的环境变量。没配密钥 → 空：不注入半套（只有地址没有凭据，
+/// agent 会静默去走登录，用户以为在用 API）。
+pub(crate) fn profile_api_env(agent: &str, id: &str, api: &ProfileApi) -> Vec<(String, String)> {
+    let Some(cap) = api_profile_cap(agent) else { return Vec::new() };
+    let Some(key) = named_secret(&profile_secret_key(agent, id)) else { return Vec::new() };
+    let rule = api.as_rule();
+    let mut env = cap.profile_env(relay_config_for(&rule, cap), &key);
+    match crate::profile::compat::endpoint(agent, id, &api.base_url) {
+        Ok(Some(endpoint)) => {
+            for (name, value) in &mut env {
+                if name == "ANTHROPIC_BASE_URL" {
+                    *value = endpoint;
+                    break;
+                }
+            }
+            let mut no_proxy = env
+                .iter()
+                .find(|(name, _)| name == "NO_PROXY" || name == "no_proxy")
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default();
+            for host in ["127.0.0.1", "localhost", "::1"] {
+                if !no_proxy.split(',').any(|item| item.trim() == host) {
+                    if !no_proxy.is_empty() {
+                        no_proxy.push(',');
+                    }
+                    no_proxy.push_str(host);
+                }
+            }
+            env.retain(|(name, _)| name != "NO_PROXY" && name != "no_proxy");
+            env.push(("NO_PROXY".into(), no_proxy.clone()));
+            env.push(("no_proxy".into(), no_proxy));
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("Meowo profile[{agent}/{id}]: API 兼容层启动失败：{error}");
+            return Vec::new();
+        }
+    }
+    env
+}
+
+fn coded(code: &str, detail: impl std::fmt::Display) -> String {
+    format!("{code}: {detail}")
 }
 
 fn relay_config_for<'a>(
@@ -638,8 +746,6 @@ pub(crate) async fn list_relay_models(
     protocol: String,
     auth: String,
 ) -> Result<Vec<String>, String> {
-    use meowo_agent::{Body, HttpError, HttpRequest};
-
     let id = crate::agent_id(&agent).ok_or_else(|| "未知 agent".to_string())?;
     let saved_base_url = crate::settings::load_settings()
         .relay
@@ -678,6 +784,56 @@ pub(crate) async fn list_relay_models(
     let request = cap.model_request(config);
     let url = models_url(&base_url)?;
     let key = secret(id).ok_or_else(|| "请先保存中转密钥".to_string())?;
+    fetch_models(id, request, url, key).await
+}
+
+/// 用 API 账号的配置查模型列表。`secret` 是表单里正在填的密钥（新建账号时还没存）；
+/// 为空则用该账号已存的密钥，此时地址必须与已存地址同源（理由同 [`list_relay_models`]）。
+#[tauri::command]
+pub(crate) async fn list_profile_api_models(
+    provider: String,
+    id: Option<String>,
+    base_url: String,
+    auth: String,
+    secret: Option<String>,
+) -> Result<Vec<String>, String> {
+    let agent = crate::agent_id(&provider).ok_or_else(|| "未知 agent".to_string())?;
+    let cap = api_profile_cap(&provider).ok_or_else(|| coded("relay/api-profile-unsupported", &provider))?;
+    let typed = secret.map(|s| strip_invisible(&s).trim().to_string()).filter(|s| !s.is_empty());
+    let key = match (typed, id.as_deref()) {
+        (Some(key), _) => key,
+        (None, Some(id)) => {
+            let saved = crate::profile::api_of(&provider, id).map(|api| api.base_url).unwrap_or_default();
+            if !same_relay_origin(&saved, &base_url) {
+                return Err("中转地址与已保存的中转配置不一致，请先保存中转地址".into());
+            }
+            named_secret(&profile_secret_key(&provider, id)).ok_or_else(|| "请先保存中转密钥".to_string())?
+        }
+        (None, None) => return Err("请先保存中转密钥".into()),
+    };
+    let rule = ProfileApi { base_url: sanitize_relay_field(&base_url), auth, ..Default::default() }.as_rule();
+    let config = relay_config_for(&rule, cap);
+    let request = cap.model_request(config);
+    let url = profile_models_url(&rule.base_url, request.anthropic_version)?;
+    fetch_models(agent, request, url, key).await
+}
+
+/// Anthropic 系的地址不带 `/v1`（Claude Code 自己会拼 `/v1/messages`），模型列表在 `/v1/models`。
+fn profile_models_url(base_url: &str, anthropic: bool) -> Result<String, String> {
+    let base = base_url.trim().trim_end_matches('/');
+    if anthropic && !base.ends_with("/v1") && !base.ends_with("/models") {
+        return models_url(&format!("{base}/v1"));
+    }
+    models_url(base)
+}
+
+async fn fetch_models(
+    id: meowo_agent::AgentId,
+    request: meowo_agent::RelayModelRequest,
+    url: String,
+    key: String,
+) -> Result<Vec<String>, String> {
+    use meowo_agent::{Body, HttpError, HttpRequest};
     tauri::async_runtime::spawn_blocking(move || {
         let mut headers = vec![("Accept", "application/json")];
         let authorization;
@@ -702,7 +858,15 @@ pub(crate) async fn list_relay_models(
                 timeout: Duration::from_secs(15),
             })
             .map_err(|e| match e {
-                HttpError::Status(code, _) => format!("中转返回 HTTP {code}"),
+                HttpError::Status(code, body) => {
+                    let body = body.replace(&key, "<redacted>");
+                    let detail = body.trim().chars().take(4000).collect::<String>();
+                    if detail.is_empty() {
+                        format!("中转返回 HTTP {code}")
+                    } else {
+                        format!("中转返回 HTTP {code}：{detail}")
+                    }
+                }
                 HttpError::Transport(message) => format!("连接中转失败：{message}"),
             })?;
         parse_model_ids(&body)
@@ -742,6 +906,15 @@ pub(crate) fn augment_argv(id: meowo_agent::AgentId, argv: Vec<String>) -> Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_profile_models_url_adds_v1_only_for_anthropic() {
+        // Claude 的地址不带 /v1（Claude Code 自己拼 /v1/messages），模型列表在 /v1/models。
+        assert_eq!(profile_models_url("https://api.anthropic.com", true).unwrap(), "https://api.anthropic.com/v1/models");
+        assert_eq!(profile_models_url("https://relay.example.com/v1/", true).unwrap(), "https://relay.example.com/v1/models");
+        assert_eq!(profile_models_url("https://relay.example.com/v1", false).unwrap(), "https://relay.example.com/v1/models");
+        assert!(profile_models_url("http://remote.example.com", true).is_err());
+    }
 
     #[test]
     fn url_requires_http_and_host() {

@@ -93,7 +93,7 @@ export function modelMenuPlacement(
   };
 }
 
-function ModelPicker({
+export function ModelPicker({
   value,
   fallback,
   remote,
@@ -106,6 +106,7 @@ function ModelPicker({
   onOpen,
   onRefresh,
   onCommit,
+  allowClear = false,
 }: {
   value: string;
   fallback: readonly string[];
@@ -119,6 +120,8 @@ function ModelPicker({
   onOpen: () => void;
   onRefresh: () => void;
   onCommit: (value: string) => void;
+  /** 模型选填时（API 账号）清空也算一次提交；中转的模型必填，清空不提交。 */
+  allowClear?: boolean;
 }) {
   const [text, setText] = useState(value);
   const [open, setOpen] = useState(false);
@@ -132,7 +135,7 @@ function ModelPicker({
 
   const commit = (next = text) => {
     const trimmed = next.trim();
-    if (trimmed && trimmed !== value) onCommit(trimmed);
+    if ((trimmed || allowClear) && trimmed !== value) onCommit(trimmed);
   };
   const commitRef = useRef(commit);
   commitRef.current = commit;
