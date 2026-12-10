@@ -91,6 +91,12 @@ describe("ContextMeter 本会话用量", () => {
     expect(hit.className).toContain("is-low");
   });
 
+  it("差一点到 90% 时不显示成 90%", () => {
+    render(meter({ usage: { ...usage, cacheRead: 8997, cacheWrite: 1003, input: 0 } }));
+    fireEvent.click(screen.getByTestId("chat-context"));
+    expect(screen.getByTestId("chat-context-hit").textContent).toBe(zh.chat.tokenHit("89.9%"));
+  });
+
   it("缓存还热、上下文 10 万以上时提示现在压缩更省", () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000 + 18 * 60_000);

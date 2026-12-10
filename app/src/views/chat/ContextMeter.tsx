@@ -183,9 +183,9 @@ export function hitRate(usage: TokenUsageDto): number | null {
   return total > 0 ? usage.cacheRead / total : null;
 }
 
-/** 98.6%：一位小数，整数不带 .0。 */
+/** 98.6%：一位小数、向下取（89.97% 显示 89.9%，不和提醒色打架），整数不带 .0。 */
 function fmtPct(ratio: number): string {
-  return `${+(ratio * 100).toFixed(1)}%`;
+  return `${Math.floor(ratio * 1000) / 10}%`;
 }
 
 /** 缓存从最近一次调用起算；过了保留时长，下一条消息要把整段上下文重写一遍。 */

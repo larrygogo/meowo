@@ -1329,9 +1329,12 @@ impl ParseState {
             || line.contains(LOOP_STOPPED_PREFIX)
             || line.contains("resumedAgentId");
         // 压缩边界：旧前缀的缓存从此作废，卡片的「缓存还剩多久 / 下一条要重写多少」改按压缩后的大小算。
-        if line.contains("\"compact_boundary\"") {
+        // 只认 system 行：正文或工具输出里提到这个词的 assistant / user 行照常往下走。
+        if line.contains("\"compact_boundary\"") && line.contains("\"system\"") {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                if v.get("subtype").and_then(|x| x.as_str()) == Some("compact_boundary") {
+                if v.get("type").and_then(|x| x.as_str()) == Some("system")
+                    && v.get("subtype").and_then(|x| x.as_str()) == Some("compact_boundary")
+                {
                     self.tokens.last_prompt = v
                         .get("compactMetadata")
                         .and_then(|m| m.get("postTokens"))
@@ -1339,9 +1342,9 @@ impl ParseState {
                         .unwrap_or(0);
                     self.tokens.last_call_ms = None;
                     self.last_call = None;
+                    return;
                 }
             }
-            return;
         }
         if !has_title && !has_assistant && !has_task_signal && !user_prompt {
             return;
@@ -4131,6 +4134,15 @@ mod tests {
         let t = parser.to_info().tokens.expect("tokens");
         assert_eq!(t.last_prompt, 16_003);
         assert!(t.last_call_ms.is_some());
+    }
+
+    /// 正文里提到 compact_boundary 的 assistant 行照常记用量（redteam-2 复现）。
+    #[test]
+    fn assistant_line_mentioning_compact_boundary_still_counts() {
+        let mut parser = CLAUDE_TRANSCRIPT.new_parser();
+        parser.fold_line(r#"{"type":"assistant","timestamp":"2026-12-10T10:00:00.000Z","message":{"id":"m1","role":"assistant","usage":{"input_tokens":1,"cache_read_input_tokens":500,"cache_creation_input_tokens":0,"output_tokens":2},"content":[{"type":"text","text":"解析 \"compact_boundary\" 行"}]}}"#);
+        let t = parser.to_info().tokens.expect("tokens");
+        assert_eq!(t.cache_read, 500);
     }
 
     #[test]
