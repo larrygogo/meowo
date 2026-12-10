@@ -114,7 +114,7 @@ pub use relay::{
 pub use transcript::{
     default_resolve_cwd, read_chat_delta, read_chat_delta_paged, read_chat_window, AgentMode,
     ChatDelta, ChatItem, ChatLineMark, ChatWindow, ToolSideImages, TranscriptCache, TranscriptEvent,
-    TokenTotals, TranscriptInfo, TranscriptParser, TranscriptSpec, TurnError,
+    TokenTimeline, TokenTotals, TranscriptInfo, TranscriptParser, TranscriptSpec, TurnError,
 };
 pub use trust::{trust_key, TrustPreset, WorkspaceTrustSpec};
 pub use variant::{DataDirSpec, Installation, LogoutPlan, Variant};

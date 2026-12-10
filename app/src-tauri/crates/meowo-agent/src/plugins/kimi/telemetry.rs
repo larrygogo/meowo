@@ -1433,6 +1433,8 @@ struct KimiParser {
     ended_at: Option<i64>,
     /// 每条 `usage.record` 是一次模型调用的花费（含 `usageScope:"session"` 的压缩请求），逐条相加。
     tokens: crate::transcript::TokenTotals,
+    /// `tokens` 按时间分桶。
+    timeline: crate::transcript::TokenTimeline,
 }
 
 impl KimiParser {
@@ -1445,8 +1447,10 @@ impl KimiParser {
         }
         let Some(u) = v.get("usage") else { return };
         let g = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
-        self.tokens.add_call(g("inputOther"), g("inputCacheRead"), g("inputCacheCreation"), g("output"));
+        let call = [g("inputOther"), g("inputCacheRead"), g("inputCacheCreation"), g("output")];
+        self.tokens.add_call(call[0], call[1], call[2], call[3]);
         if let Some(ms) = v.get("time").and_then(|x| x.as_i64()) {
+            self.timeline.add(ms, call);
             self.tokens.last_call_ms = Some(ms);
         }
     }
@@ -1693,6 +1697,7 @@ impl TranscriptParser for KimiParser {
             completed_at: self.completed_at,
             ended_at: self.ended_at,
             tokens: Some(self.tokens).filter(|t| !t.is_empty()),
+            token_timeline: self.timeline.clone(),
             ..TranscriptInfo::default()
         }
     }
@@ -3825,6 +3830,16 @@ mod tests {
         let t = p.to_info().tokens.expect("tokens");
         assert_eq!((t.input, t.cache_read, t.cache_write, t.output), (11813, 8192, 5, 410));
         assert_eq!(t.last_call_ms, Some(2));
+    }
+
+    /// 时间线：每条 usage.record 按它的 time 落桶。
+    #[test]
+    fn token_timeline_buckets_each_usage_record() {
+        let mut p = KimiParser::default();
+        p.fold_line(r#"{"type":"usage.record","usage":{"inputOther":10,"output":1},"time":60000}"#);
+        p.fold_line(r#"{"type":"usage.record","usage":{"inputOther":5,"inputCacheRead":20,"output":2},"time":120000}"#);
+        p.fold_line(r#"{"type":"usage.record","usage":{"inputOther":1,"output":1},"time":900000}"#);
+        assert_eq!(p.to_info().token_timeline.buckets(), &[(0, [15, 20, 0, 3]), (900_000, [1, 0, 0, 1])]);
     }
 
 }

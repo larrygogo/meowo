@@ -1251,7 +1251,10 @@ struct ParseState {
     tokens: crate::transcript::TokenTotals,
     /// 上一次记账的调用：(message id, [未缓存输入, 读缓存, 写缓存, 输出])。CC 把一次回复按内容块
     /// 拆成几行写，每行带同一份 usage；同 id 的后一行替换前一行，不重复累加。
-    last_call: Option<(String, [u64; 4])>,
+    /// 第三项是那一行的时间（没有时间的行为 None，不进时间线）。
+    last_call: Option<(String, [u64; 4], Option<i64>)>,
+    /// `tokens` 按时间分桶。
+    timeline: crate::transcript::TokenTimeline,
     /// 已发启动回执、尚无结局信号的后台任务 id（Agent 委派的 agentId / 后台 Bash 的
     /// shell id）。结局信号有三形:
     /// user 行的 task-notification、排队送入的通知(queue-operation/attachment)、
@@ -1285,18 +1288,24 @@ impl ParseState {
             .and_then(|x| x.as_str())
             .unwrap_or_default()
             .to_string();
-        if let Some((prev_id, prev)) = &self.last_call {
+        let at = v
+            .get("timestamp")
+            .and_then(|x| x.as_str())
+            .and_then(crate::codec::iso8601_to_unix_ms);
+        if let Some((prev_id, prev, prev_at)) = &self.last_call {
             if !id.is_empty() && *prev_id == id {
                 self.tokens.sub_call(prev[0], prev[1], prev[2], prev[3]);
+                if let Some(t) = prev_at {
+                    self.timeline.sub(*t, *prev);
+                }
             }
         }
         self.tokens.add_call(call[0], call[1], call[2], call[3]);
-        self.last_call = Some((id, call));
-        if let Some(ms) = v
-            .get("timestamp")
-            .and_then(|x| x.as_str())
-            .and_then(crate::codec::iso8601_to_unix_ms)
-        {
+        if let Some(t) = at {
+            self.timeline.add(t, call);
+        }
+        self.last_call = Some((id, call, at));
+        if let Some(ms) = at {
             self.tokens.last_call_ms = Some(ms);
         }
         let cc = u.get("cache_creation");
@@ -1618,6 +1627,7 @@ impl ParseState {
             completed_at: None,
             ended_at: None,
             tokens: Some(self.tokens).filter(|t| !t.is_empty()),
+            token_timeline: self.timeline.clone(),
         }
     }
 }
@@ -4120,6 +4130,40 @@ mod tests {
         assert_eq!(t.cache_ttl_secs, Some(3600));
         assert!(t.last_call_ms.is_some());
     }
+    /// 时间线：同一 message id 的后一行替换前一行（不重复计），按各行时间落进 15 分钟桶，侧链不算。
+    #[test]
+    fn token_timeline_buckets_by_call_time_without_double_counting() {
+        let line = |id: &str, side: bool, at: &str, input: u64, out: u64| {
+            format!(
+                r#"{{"type":"assistant","isSidechain":{side},"timestamp":"{at}","message":{{"id":"{id}","role":"assistant","usage":{{"input_tokens":{input},"cache_read_input_tokens":100,"cache_creation_input_tokens":0,"output_tokens":{out}}},"content":[]}}}}"#
+            )
+        };
+        let mut parser = CLAUDE_TRANSCRIPT.new_parser();
+        for l in [
+            line("m1", false, "2026-12-10T10:01:00.000Z", 10, 1),
+            line("m1", false, "2026-12-10T10:01:05.000Z", 10, 7),
+            line("s1", true, "2026-12-10T10:02:00.000Z", 999, 999),
+            line("m2", false, "2026-12-10T10:20:00.000Z", 2, 3),
+            line("m3", false, "2026-12-11T00:00:00.000Z", 1, 4),
+        ] {
+            parser.fold_line(&l);
+        }
+        let info = parser.to_info();
+        let ms = |s: &str| crate::codec::iso8601_to_unix_ms(s).unwrap();
+        assert_eq!(
+            info.token_timeline.buckets(),
+            &[
+                (ms("2026-12-10T10:00:00.000Z"), [10, 100, 0, 7]),
+                (ms("2026-12-10T10:15:00.000Z"), [2, 100, 0, 3]),
+                (ms("2026-12-11T00:00:00.000Z"), [1, 100, 0, 4]),
+            ]
+        );
+        // 时间线合计与累计值一致。
+        let t = info.tokens.unwrap();
+        let sum = info.token_timeline.buckets().iter().fold([0u64; 4], |a, (_, b)| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]]);
+        assert_eq!(sum, [t.input, t.cache_read, t.cache_write, t.output]);
+    }
+
 
     /// 压缩之后：缓存时钟清掉，「下一条要写多少」按压缩后的大小算；之后的新调用照常接着记。
     #[test]

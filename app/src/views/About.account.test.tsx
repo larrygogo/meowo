@@ -21,6 +21,7 @@ const api = vi.hoisted(() => ({
   refreshUsage: vi.fn(),
   refreshProfileUsage: vi.fn(),
   savedProfileUsage: vi.fn(),
+  profileTokenUsage: vi.fn(),
   getSettings: vi.fn(),
   setSettings: vi.fn(),
   getRelaySecretStatus: vi.fn(),
@@ -145,6 +146,7 @@ beforeEach(() => {
   api.refreshUsage.mockResolvedValue({ lanes: [], note: null });
   api.refreshProfileUsage.mockResolvedValue({ lanes: [], note: null });
   api.savedProfileUsage.mockResolvedValue(null);
+  api.profileTokenUsage.mockResolvedValue({ supported: true, bucketMs: 900_000, buckets: [] });
   api.getSettings.mockResolvedValue({ sticker_quota_providers: [] });
   api.availableTerminals.mockResolvedValue([]);
   api.setSettings.mockResolvedValue(undefined);
@@ -2142,7 +2144,9 @@ describe("AccountSection API 账号", () => {
     render(<AccountSection mode="accounts" />);
     await screen.findByTestId("profile-claude-relay-a");
     fireEvent.click(getMain("relay-a"));
-    expect(await screen.findByText(zh.account.apiNoQuota)).toBeTruthy();
+    // API 账号没有官方额度：换成 token 用量，这个账号还没有会话。
+    expect(await screen.findByText(zh.account.tokenEmpty)).toBeTruthy();
+    expect(api.profileTokenUsage).toHaveBeenCalledWith("claude", "relay-a");
     expect(api.refreshProfileUsage).not.toHaveBeenCalled();
     expect(api.setActiveProfile).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("profile-switch-claude-relay-a"));
@@ -2203,7 +2207,7 @@ describe("AccountSection API 账号", () => {
 
   it("当前是 API 账号时卡头不报未登录、不显示官方额度", async () => {
     api.getAccounts.mockResolvedValue([
-      { provider: "claude", account: null, usage: null, usage_supported: false, active_is_api: true, active_profile_name: "a.example.com" },
+      { provider: "claude", account: null, usage: null, usage_supported: false, active_is_api: true, active_profile_name: "a.example.com", active_profile_id: "relay-a" },
     ]);
     api.listProfiles.mockResolvedValue([
       { id: null, name: "", active: false, account: { email: "a@b.c" }, set_aside: [] },
@@ -2213,7 +2217,59 @@ describe("AccountSection API 账号", () => {
     expect((await screen.findByTestId("agent-desc-claude")).textContent).toBe(zh.account.apiActive);
     const card = screen.getByTestId("agent-card-claude");
     expect(within(card).queryByText(zh.account.notLoggedIn)).toBeNull();
-    // 额度区整块不出现（官方额度对 API 账号不适用）。
-    expect(card.querySelector(".provider-usage")).toBeNull();
+    // 不出官方额度（进度条、刷新、贴纸开关），换成 token 用量卡。
+    expect(within(card).queryByRole("progressbar")).toBeNull();
+    expect(within(card).queryByRole("switch", { name: zh.settings.showQuotaOnSticker })).toBeNull();
+    expect(await within(card).findByTestId("token-usage-claude")).toBeTruthy();
+    expect(api.profileTokenUsage).toHaveBeenCalledWith("claude", "relay-a");
+  });
+
+  it("当前 API 账号的 token 用量：默认看 7 天，可切今天；命中率低于 90% 标提醒色", async () => {
+    const now = Date.now();
+    const d = new Date(now);
+    const todayAt = (h: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), h).getTime();
+    const daysAgo = (n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() - n, 12).getTime();
+    api.getAccounts.mockResolvedValue([
+      { provider: "claude", account: null, usage: null, usage_supported: false, active_is_api: true, active_profile_name: "中转站", active_profile_id: "relay-a" },
+    ]);
+    api.listProfiles.mockResolvedValue([apiRow({ active: true, name: "中转站" })]);
+    api.profileTokenUsage.mockResolvedValue({
+      supported: true,
+      bucketMs: 900_000,
+      buckets: [
+        { startMs: daysAgo(20), input: 5_000_000, cacheRead: 0, cacheWrite: 0, output: 0 },
+        { startMs: daysAgo(2), input: 100_000, cacheRead: 600_000, cacheWrite: 300_000, output: 100_000 },
+        { startMs: todayAt(0), input: 1_000, cacheRead: 90_000, cacheWrite: 0, output: 9_000 },
+      ],
+    });
+    render(<AccountSection mode="accounts" />);
+    const card = within(await screen.findByTestId("token-usage-claude"));
+    // 7 天：20 天前那条不算；合计 1.1M + 100k = 1.2M，命中 690k /（101k + 690k + 300k）= 63.2%。
+    expect(await card.findByText("1.2M")).toBeTruthy();
+    const hit = card.getByText(zh.chat.tokenHit("63.2%"));
+    expect(hit.className).toContain("is-low");
+    expect(card.getByRole("img", { name: zh.account.tokenChartDays(7) })).toBeTruthy();
+    expect(card.getByText(zh.chat.tokenCacheRead).closest("div")?.textContent).toContain("690k");
+
+    fireEvent.click(card.getByRole("radio", { name: zh.account.tokenRangeToday }));
+    expect(card.getByRole("img", { name: zh.account.tokenChartToday })).toBeTruthy();
+    expect(card.getByText("100k")).toBeTruthy();
+    expect(card.getByText(zh.chat.tokenHit("98.9%")).className).not.toContain("is-low");
+
+    fireEvent.click(card.getByRole("radio", { name: zh.account.tokenRangeMonth }));
+    expect(card.getByText("6.2M")).toBeTruthy();
+  });
+
+  it("这家读不到拆分用量时说暂不支持，不画图", async () => {
+    api.getAccounts.mockResolvedValue([
+      { provider: "claude", account: null, usage: null, usage_supported: false, active_is_api: true, active_profile_name: "中转站", active_profile_id: "relay-a" },
+    ]);
+    api.listProfiles.mockResolvedValue([apiRow({ active: true })]);
+    api.profileTokenUsage.mockResolvedValue({ supported: false, bucketMs: 900_000, buckets: [] });
+    render(<AccountSection mode="accounts" />);
+    const card = within(await screen.findByTestId("token-usage-claude"));
+    expect(await card.findByText(zh.account.tokenUnsupported("Claude Code"))).toBeTruthy();
+    expect(card.queryByRole("img")).toBeNull();
+    expect(card.queryByRole("radiogroup")).toBeNull();
   });
 });

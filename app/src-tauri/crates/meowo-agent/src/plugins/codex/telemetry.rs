@@ -939,6 +939,10 @@ struct CodexParser {
     error: Option<TurnError>,
     /// rollout 里 `token_count.info.total_token_usage` 是 codex 自己记的累计值，取最新一条。
     tokens: Option<crate::transcript::TokenTotals>,
+    /// 上一条 token_count 的累计值：codex 每次调用后重报一遍累计，相邻两条相减才是这一次的用量。
+    last_total: [u64; 4],
+    /// 每次调用的用量按时间分桶。
+    timeline: crate::transcript::TokenTimeline,
 }
 
 impl TranscriptParser for CodexParser {
@@ -971,6 +975,7 @@ impl TranscriptParser for CodexParser {
         TranscriptInfo {
             error: self.error.clone(),
             tokens: self.tokens.filter(|t| !t.is_empty()),
+            token_timeline: self.timeline.clone(),
             ..TranscriptInfo::default()
         }
     }
@@ -1011,6 +1016,18 @@ impl CodexParser {
             .get("timestamp")
             .and_then(|x| x.as_str())
             .and_then(crate::codec::iso8601_to_unix_ms);
+        // 同一累计值会重报（回合结束、限额刷新各报一次），相减为 0 不记；累计变小只会是换了计数起点，
+        // 整份当作这一次。
+        let prev = self.last_total;
+        let delta = if total.iter().zip(prev).all(|(t, p)| *t >= p) {
+            [total[0] - prev[0], total[1] - prev[1], total[2] - prev[2], total[3] - prev[3]]
+        } else {
+            total
+        };
+        self.last_total = total;
+        if let Some(at) = tokens.last_call_ms {
+            self.timeline.add(at, delta);
+        }
         self.tokens = Some(tokens);
     }
 }
@@ -2159,6 +2176,28 @@ mod tests {
         assert_eq!((t.input, t.cache_read, t.cache_write, t.output), (30, 60, 10, 5));
         assert_eq!(t.last_prompt, 100);
         assert!(t.last_call_ms.is_some());
+    }
+
+    /// 时间线：相邻两条累计值相减才是一次调用；同一累计值重报不重复计。
+    #[test]
+    fn token_timeline_takes_differences_of_running_totals() {
+        let line = |at: &str, input: u64, cached: u64, out: u64| {
+            format!(
+                r#"{{"timestamp":"{at}","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{input},"cached_input_tokens":{cached},"output_tokens":{out}}}}}}}}}"#
+            )
+        };
+        let mut p = CodexParser::default();
+        p.fold_line(&line("2026-12-10T10:00:00.000Z", 100, 60, 5));
+        p.fold_line(&line("2026-12-10T10:00:01.000Z", 100, 60, 5));
+        p.fold_line(&line("2026-12-10T23:59:00.000Z", 250, 160, 9));
+        let info = p.to_info();
+        let ms = |s: &str| crate::codec::iso8601_to_unix_ms(s).unwrap();
+        assert_eq!(
+            info.token_timeline.buckets(),
+            &[(ms("2026-12-10T10:00:00.000Z"), [40, 60, 0, 5]), (ms("2026-12-10T23:45:00.000Z"), [50, 100, 0, 4])]
+        );
+        let t = info.tokens.unwrap();
+        assert_eq!((t.input, t.cache_read, t.output), (90, 160, 9));
     }
 
 }

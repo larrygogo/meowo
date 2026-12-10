@@ -455,6 +455,69 @@ pub struct TranscriptInfo {
     pub ended_at: Option<i64>,
     /// 本会话主链累计的 token 去向（每次模型调用相加）。None = 这家日志里读不到拆分用量。
     pub tokens: Option<TokenTotals>,
+    /// `tokens` 按调用时间分桶（每桶 15 分钟）：按账号统计今天 / 近几天用了多少时用。
+    /// 只记带时间的调用；读不到拆分用量的家为空。
+    pub token_timeline: TokenTimeline,
+}
+
+/// 一个会话按时间分桶的 token 去向。桶长 15 分钟：所有时区的整点、半点、三刻都落在桶边界上，
+/// 宿主按本地时间切天、切小时都不会把一个桶劈开。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TokenTimeline {
+    /// （桶起点 Unix 毫秒，[未缓存输入, 读缓存, 写缓存, 输出]），按起点升序。
+    buckets: Vec<(i64, [u64; 4])>,
+}
+
+impl TokenTimeline {
+    pub const BUCKET_MS: i64 = 15 * 60_000;
+
+    fn slot(&mut self, at_ms: i64) -> &mut [u64; 4] {
+        let start = at_ms.div_euclid(Self::BUCKET_MS) * Self::BUCKET_MS;
+        // 日志按时间写，几乎总是追加在末尾。
+        let i = match self.buckets.last() {
+            Some((last, _)) if *last == start => self.buckets.len() - 1,
+            Some((last, _)) if *last < start => {
+                self.buckets.push((start, [0; 4]));
+                self.buckets.len() - 1
+            }
+            None => {
+                self.buckets.push((start, [0; 4]));
+                0
+            }
+            _ => match self.buckets.binary_search_by_key(&start, |(t, _)| *t) {
+                Ok(i) => i,
+                Err(i) => {
+                    self.buckets.insert(i, (start, [0; 4]));
+                    i
+                }
+            },
+        };
+        &mut self.buckets[i].1
+    }
+
+    /// 记一次调用：[未缓存输入, 读缓存, 写缓存, 输出]。
+    pub fn add(&mut self, at_ms: i64, call: [u64; 4]) {
+        if call.iter().all(|n| *n == 0) {
+            return;
+        }
+        let slot = self.slot(at_ms);
+        for (acc, n) in slot.iter_mut().zip(call) {
+            *acc += n;
+        }
+    }
+
+    /// 撤回一次已记的调用（同 [`TokenTotals::sub_call`]）。
+    pub fn sub(&mut self, at_ms: i64, call: [u64; 4]) {
+        let slot = self.slot(at_ms);
+        for (acc, n) in slot.iter_mut().zip(call) {
+            *acc = acc.saturating_sub(n);
+        }
+    }
+
+    /// （桶起点，[未缓存输入, 读缓存, 写缓存, 输出]），按起点升序。
+    pub fn buckets(&self) -> &[(i64, [u64; 4])] {
+        &self.buckets
+    }
 }
 
 /// 一个会话累计的 token 去向。每次模型调用都会把整段上下文再送一遍，所以 `cache_read`

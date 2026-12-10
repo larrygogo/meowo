@@ -1968,6 +1968,26 @@ impl Store {
         Ok(n)
     }
 
+    /// 某家某账号名下、`since_ms` 之后还有动静的会话：（原生会话 id，cwd），同一原生会话只出一次。
+    /// 按账号统计 token 用：账号 id 只在一家里唯一，所以连 provider 一起比。
+    pub fn profile_sessions_since(
+        &self,
+        provider: &str,
+        profile: &str,
+        since_ms: i64,
+    ) -> Result<Vec<(String, Option<String>)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT cc_session_id, MAX(cwd) FROM sessions
+             WHERE provider = ?1 AND profile = ?2 AND COALESCE(last_event_at, started_at, 0) >= ?3
+               AND cc_session_id IS NOT NULL AND cc_session_id <> ''
+             GROUP BY cc_session_id",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![provider, profile, since_ms], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// 把某账号名下的会话全部改挂默认账号（profile 置 NULL），返回行数。
     /// 「合并进默认账号」用：数据目录并入后，会话归属也跟着并过去。
     pub fn rehome_profile_sessions(&self, profile: &str) -> Result<usize, StoreError> {
@@ -2714,6 +2734,30 @@ mod profile_rehome_tests {
         assert_eq!(store.session_profile(c).unwrap(), Some("other".into()));
         // 再合并一次是幂等的（没有行可动）。
         assert_eq!(store.rehome_profile_sessions("work").unwrap(), 0);
+    }
+
+    /// 按账号统计 token 用的会话清单：只要这一家、这个账号、窗口内有动静的，同一原生会话只出一次。
+    #[test]
+    fn profile_sessions_since_filters_provider_profile_and_time() {
+        let store = Store::open_in_memory().unwrap();
+        let pid = store.upsert_project_by_root("C:/root", "root", 100).unwrap();
+        let row = |cc: &str, provider: &str, profile: Option<&str>, last: i64| {
+            let (id, _) = store.start_session(pid, cc, last).unwrap();
+            store.set_session_profile(id, profile).unwrap();
+            store
+                .conn
+                .execute("UPDATE sessions SET provider = ?1, last_event_at = ?2, cwd = 'C:/w' WHERE id = ?3", rusqlite::params![provider, last, id])
+                .unwrap();
+        };
+        row("a", "codex", Some("account"), 1_000);
+        row("b", "codex", Some("account"), 50);
+        row("c", "claude", Some("account"), 1_000);
+        row("d", "codex", Some("other"), 1_000);
+        row("e", "codex", None, 1_000);
+        let mut got = store.profile_sessions_since("codex", "account", 500).unwrap();
+        got.sort();
+        assert_eq!(got, vec![("a".to_string(), Some("C:/w".to_string()))]);
+        assert_eq!(store.profile_sessions_since("codex", "account", 0).unwrap().len(), 2);
     }
 
     /// 合并的安全门只数 running/waiting：已结束的会话不挡合并。

@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub use meowo_agent::{Account, USAGE_UNSUPPORTED};
 
 mod idle;
+pub mod tokens;
 
 /// 用量缓存的新鲜期：期内的 force 刷新直接吃缓存，不打 API。插件可以声明得更长（见 [`fresh_ms`]）。
 const USAGE_FRESH_MS: i64 = 60_000;
@@ -54,6 +55,11 @@ fn read_json(path: &std::path::Path) -> Option<serde_json::Value> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
+/// 当前时刻（毫秒），给命令层用。
+pub fn now_ms_pub() -> i64 {
+    now_ms()
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -82,6 +88,8 @@ pub struct ProviderAccountPayload {
     /// 当前活跃 profile 的展示名；None = 默认账号（前端不显示任何账号提示——
     /// 没建过 profile 的用户零感知，与 profile 功能的安全底线一致）。
     pub active_profile_name: Option<String>,
+    /// 当前活跃 profile 的 id；None = 默认账号。API 账号的 token 用量按它查。
+    pub active_profile_id: Option<String>,
 }
 
 // ═══ 能力取用 ═══

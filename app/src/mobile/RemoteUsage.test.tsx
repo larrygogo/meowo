@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   listProfiles: vi.fn(),
   refreshProfileUsage: vi.fn(),
   savedProfileUsage: vi.fn(),
+  profileTokenUsage: vi.fn(),
   setActiveProfile: vi.fn(),
   sessionsOffActiveProfileCount: vi.fn(),
   applyActiveProfileToSessions: vi.fn(),
@@ -54,6 +55,7 @@ describe("RemoteUsage", () => {
     api.listProfiles.mockImplementation(async () => [profile(null, "", true)]);
     api.setActiveProfile.mockResolvedValue(undefined);
     api.savedProfileUsage.mockResolvedValue(null);
+    api.profileTokenUsage.mockResolvedValue({ supported: true, bucketMs: 900_000, buckets: [] });
     api.sessionsOffActiveProfileCount.mockResolvedValue(0);
     api.applyActiveProfileToSessions.mockResolvedValue({ restarted: 0, deferred: 0 });
     api.getSettings.mockResolvedValue({ profile_switch_running: "ask" });
@@ -257,7 +259,8 @@ describe("RemoteUsage", () => {
       const list = within(await screen.findByRole("group", { name: "Codex 账号" }));
       expect(list.getByText("r.example.com · gpt-x")).toBeTruthy();
       fireEvent.click(list.getByRole("button", { name: "查看中转的用量" }));
-      expect(await screen.findByText(zh.account.apiActive)).toBeTruthy();
+      expect(await screen.findByText(zh.account.tokenEmpty)).toBeTruthy();
+      expect(api.profileTokenUsage).toHaveBeenCalledWith("codex", "relay1");
       expect(api.refreshProfileUsage).not.toHaveBeenCalled();
       expect(api.setActiveProfile).not.toHaveBeenCalled();
 
@@ -292,6 +295,7 @@ describe("RemoteUsage", () => {
       api.listProfiles.mockResolvedValue(twoProfiles());
       api.setActiveProfile.mockResolvedValue(undefined);
     api.savedProfileUsage.mockResolvedValue(null);
+    api.profileTokenUsage.mockResolvedValue({ supported: true, bucketMs: 900_000, buckets: [] });
       api.sessionsOffActiveProfileCount.mockResolvedValue(2);
       api.getSettings.mockResolvedValue({ profile_switch_running: "keep" });
       render(<RemoteUsage />);
@@ -463,7 +467,8 @@ describe("RemoteUsage", () => {
       expect(list.queryByRole("button", { name: "切换到空号" })).toBeNull();
 
       fireEvent.click(relay);
-      expect(await screen.findByText("正在使用 API 账号，官方额度不适用")).toBeTruthy();
+      expect(await screen.findByText(zh.account.tokenEmpty)).toBeTruthy();
+      expect(api.profileTokenUsage).toHaveBeenCalledWith("claude", "relay");
       expect(screen.queryByRole("progressbar")).toBeNull();
       expect(api.refreshProfileUsage).not.toHaveBeenCalled();
 
@@ -475,16 +480,31 @@ describe("RemoteUsage", () => {
       api.getAccounts.mockResolvedValue([payload("claude", { usage: null, active_is_api: true })]);
       render(<RemoteUsage />);
       const claude = within(await screen.findByRole("region", { name: "Claude" }));
-      expect(claude.getByText("正在使用 API 账号，官方额度不适用")).toBeTruthy();
+      expect(claude.getByText(zh.account.apiActive)).toBeTruthy();
       expect(claude.queryByRole("progressbar")).toBeNull();
       expect(claude.queryByRole("button", { name: /刷新/ })).toBeNull();
+    });
+
+    it("当前 API 账号：显示 token 用量，按账号 id 查", async () => {
+      const d = new Date();
+      api.getAccounts.mockResolvedValue([payload("claude", { usage: null, active_is_api: true, active_profile_id: "relay" })]);
+      api.profileTokenUsage.mockResolvedValue({
+        supported: true,
+        bucketMs: 900_000,
+        buckets: [{ startMs: new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(), input: 2_000, cacheRead: 8_000, cacheWrite: 0, output: 500 }],
+      });
+      render(<RemoteUsage />);
+      const claude = within(await screen.findByRole("region", { name: "Claude" }));
+      expect(await claude.findByText("10.5k")).toBeTruthy();
+      expect(api.profileTokenUsage).toHaveBeenCalledWith("claude", "relay");
+      expect(claude.queryByRole("progressbar")).toBeNull();
     });
 
     it("设置首页把当前 API 账号显示为 API 状态，不误报未登录或旧额度", async () => {
       api.getAccounts.mockResolvedValue([payload("claude", { account: null, usage: usage(30), active_is_api: true })]);
       render(<RemoteUsage onOpen={() => {}} />);
       const row = await screen.findByRole("button", { name: /Claude/ });
-      expect(row.textContent).toContain("正在使用 API 账号，官方额度不适用");
+      expect(row.textContent).toContain(zh.account.apiActive);
       expect(row.textContent).not.toContain("未登录");
       expect(row.textContent).not.toContain("30%");
     });

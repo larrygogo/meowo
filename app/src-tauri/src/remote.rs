@@ -336,6 +336,8 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "refresh_profile_usage",
     // 账号上次成功的用量：只读本地记录，无密钥，参数同 refresh_profile_usage。
     "saved_profile_usage",
+    // 账号的 token 用量：只读本机会话日志汇总出的数字，无密钥、不联网。
+    "profile_token_usage",
     "set_active_profile",
     "sessions_off_active_profile_count",
     "apply_active_profile_to_sessions",
@@ -2009,6 +2011,10 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         "saved_profile_usage" => {
             let a = args!(RefreshProfileUsageArgs);
             reply(crate::saved_profile_usage(a.provider, a.profile).await)
+        }
+        "profile_token_usage" => {
+            let a = args!(ProfileTokenUsageArgs);
+            reply(crate::profile_token_usage(app.state(), a.provider, a.profile).await)
         }
         "set_active_profile" => {
             let a = args!(SetActiveProfileArgs);
@@ -3781,6 +3787,10 @@ Connection: close
             // api.ts refreshProfileUsage（默认账号 profile 显式发 null）
             "refresh_profile_usage" => {
                 parse::<RefreshProfileUsageArgs>(br#"{"provider":"claude","profile":null}"#).map(|_| ())
+            }
+            // api.ts profileTokenUsage
+            "profile_token_usage" => {
+                parse::<ProfileTokenUsageArgs>(br#"{"provider":"codex","profile":"work"}"#).map(|_| ())
             }
             // api.ts savedProfileUsage（参数同上）
             "saved_profile_usage" => {

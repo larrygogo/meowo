@@ -25,6 +25,7 @@ import { icRefreshCw } from "../icons/glyphs";
 import { icChevronRight } from "../icons/glyphs.chat";
 import { busyProps } from "../busyButton";
 import { fmtUpdatedAt } from "../views/usage/usageView";
+import { ApiTokenUsage } from "../views/usage/ApiTokenUsage";
 
 function providerLabel(provider: string): string {
   return provider ? provider[0].toUpperCase() + provider.slice(1) : provider;
@@ -479,8 +480,8 @@ function ProviderUsageSection({ account, switchError, switchNotice, refreshOnMou
   let body: ReactNode;
   if (viewing) {
     // API 账号没有官方额度，也不是「未登录」。
-    body = viewing.api ? (
-      <div className="usage-stale">{t.account.apiActive}</div>
+    body = viewing.api && viewing.id ? (
+      <ApiTokenUsage provider={provider} profile={viewing.id} agentName={name} />
     ) : !viewing.account ? (
       <div className="usage-stale">{t.account.notLoggedIn}</div>
     ) : account.relay_enabled ? (
@@ -498,7 +499,9 @@ function ProviderUsageSection({ account, switchError, switchNotice, refreshOnMou
       <div className="usage-stale">{t.account.loading}</div>
     );
   } else {
-    body = account.active_is_api ? (
+    body = account.active_is_api && account.active_profile_id ? (
+      <ApiTokenUsage provider={provider} profile={account.active_profile_id} agentName={name} />
+    ) : account.active_is_api ? (
       <div className="usage-stale">{t.account.apiActive}</div>
     ) : account.account == null ? (
       <div className="usage-stale">{t.account.notLoggedIn}</div>

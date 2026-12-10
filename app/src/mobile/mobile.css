@@ -2280,3 +2280,7 @@ body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-head.ha
 body.remote-ui .chat-sidebar:not(.remote-session-list *) > .chat-sidebar-section { padding-right: 6px; gap: 0; }
 body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-sidebar-act .chat-sidebar-item-menu { margin-right: 0; }
 body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-actions { right: -2px; }
+
+/* API 账号的 token 用量：窄屏图例两列对齐。 */
+.remote-usage-provider .tok-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; }
+.remote-usage-provider .tok-legend-row { justify-content: space-between; }

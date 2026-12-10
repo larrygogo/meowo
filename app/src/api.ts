@@ -47,6 +47,7 @@ import type { RefreshUsageArgs } from "./generated/contracts/bridge/RefreshUsage
 import type { ProviderArg } from "./generated/contracts/bridge/ProviderArg";
 import type { SetActiveProfileArgs } from "./generated/contracts/bridge/SetActiveProfileArgs";
 import type { RefreshProfileUsageArgs } from "./generated/contracts/bridge/RefreshProfileUsageArgs";
+import type { ProfileTokenUsageArgs } from "./generated/contracts/bridge/ProfileTokenUsageArgs";
 import type { FileMentionCandidatesArgs } from "./generated/contracts/bridge/FileMentionCandidatesArgs";
 import type { FilePathArgs } from "./generated/contracts/bridge/FilePathArgs";
 import type { FileSearchArgs } from "./generated/contracts/bridge/FileSearchArgs";
@@ -2033,6 +2034,8 @@ export type ProviderAccountPayload = {
   pinned_model?: string | null;
   /** 当前活跃账号的展示名；null/缺省 = 默认账号（不显示任何账号提示）。 */
   active_profile_name?: string | null;
+  /** 当前活跃账号的 id；null = 默认账号。API 账号的 token 用量按它查。 */
+  active_profile_id?: string | null;
 };
 
 export function getAccounts(): Promise<ProviderAccountPayload[]> {
@@ -2052,6 +2055,15 @@ export type SavedUsage = { usage: ProviderUsage; fetchedAt: number };
 /** 读某账号上次成功取到的用量，不联网；没有记录或是 API 账号时为 null。 */
 export function savedProfileUsage(provider: AgentId, profile: string | null): Promise<SavedUsage | null> {
   return invoke("saved_profile_usage", { provider, profile } satisfies RefreshProfileUsageArgs);
+}
+
+/** 一个 15 分钟桶里的 token：未缓存输入、读缓存、写缓存、输出（含思考）。 */
+export type TokenBucket = { startMs: number; input: number; cacheRead: number; cacheWrite: number; output: number };
+/** 某账号近 31 天的 token 用量；supported=false 表示这家的会话日志里读不到拆分用量。 */
+export type ProfileTokenUsage = { supported: boolean; bucketMs: number; buckets: TokenBucket[] };
+/** 按会话日志统计某账号的 token 用量（API 账号拿不到官方额度时用），不联网。 */
+export function profileTokenUsage(provider: AgentId, profile: string): Promise<ProfileTokenUsage> {
+  return invoke("profile_token_usage", { provider, profile } satisfies ProfileTokenUsageArgs);
 }
 
 /** 某 provider 的 meowo-reporter hooks 接入状态。unknown = 无法确认（读取失败/位置未知）。 */

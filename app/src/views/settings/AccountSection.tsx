@@ -51,6 +51,8 @@ import { useSettingsState } from "./state";
 import { agentSurface, globalSurface, withAgentSurface } from "../sessionSurface";
 import { RelayAccess } from "./RelayAccess";
 import { ProfileList } from "./ProfileAccounts";
+import { ApiTokenUsage } from "../usage/ApiTokenUsage";
+import { InfoTip } from "./InfoTip";
 import { fmtResetIn, fmtUpdatedAt, laneLabel, renderNote, usageFailure, usageFailureText, usageTone, type UsageFailure } from "../usage/usageView";
 import { profileLabel, sameAccountName } from "../../profileLabel";
 import { useTauriEvent } from "../../hooks/useTauriEvent";
@@ -301,6 +303,12 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
     setProfileRefreshing(false);
     setProfileUpdatedAt(null);
   });
+  /** 要显示 token 用量的 API 账号：正在看的那个，或没在看别的时的当前账号。 */
+  const tokenProfile: { id: string; label: string } | null = viewingProfile
+    ? viewingProfile.api && viewingProfile.id ? { id: viewingProfile.id, label: profileLabel(viewingProfile, t) } : null
+    : payload?.active_is_api && payload.active_profile_id
+      ? { id: payload.active_profile_id, label: payload.active_profile_name || payload.active_profile_id }
+      : null;
   const shownUsage = viewingProfile ? profileUsage : usage;
   const shownErr = viewingProfile ? profileErr : err;
   const shownRefreshing = viewingProfile ? profileRefreshing : refreshing;
@@ -955,7 +963,17 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
       )}
 
 
-      {showAccount && ((isLoggedIn && !apiActive) || viewingProfile) && !relayEnabled && (
+      {/* API 账号没有官方额度：换成按会话日志统计的 token 用量。 */}
+      {showAccount && !relayEnabled && tokenProfile && (
+        <ApiTokenUsage
+          provider={provider}
+          profile={tokenProfile.id}
+          title={t.account.usageFor(tokenProfile.label)}
+          scopeTip={<InfoTip tip={t.account.tokenScopeTip} />}
+          agentName={name}
+        />
+      )}
+      {showAccount && ((isLoggedIn && !apiActive) || viewingProfile) && !relayEnabled && !tokenProfile && (
         <div className="provider-usage">
           <div className="usage-bar-head">
             <span className="usage-card-title">{viewingProfile ? t.account.usageFor(profileLabel(viewingProfile, t)) : t.account.quota}</span>

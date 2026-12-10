@@ -822,6 +822,7 @@ async fn get_accounts() -> Vec<account::ProviderAccountPayload> {
                     &settings::load_settings(),
                     p.id().as_str(),
                 ),
+                active_profile_id: profile::active_id(p.id().as_str()),
             })
             .collect()
     })
@@ -895,6 +896,28 @@ async fn saved_profile_usage(provider: String, profile: Option<String>) -> Resul
     tauri::async_runtime::spawn_blocking(move || account::saved_profile_usage(key, profile.as_deref()))
         .await
         .map_err(|e| e.to_string())
+}
+
+/// 某个账号近 31 天的 token 用量（按 15 分钟分桶）：API 账号拿不到官方额度，界面靠它显示用了多少。
+/// 只读会话日志，不联网。
+#[tauri::command]
+async fn profile_token_usage(
+    state: tauri::State<'_, AppState>,
+    provider: String,
+    profile: String,
+) -> Result<account::tokens::ProfileTokenUsage, String> {
+    agent_id(&provider).ok_or("未知 agent")?;
+    if !profile::exists(&provider, &profile) {
+        return Err("没有这个账号".into());
+    }
+    let db = state.db_path.clone();
+    let tx_cache = state.tx_cache.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = open_store(&db)?;
+        account::tokens::profile_token_usage(&store, &tx_cache, &provider, &profile, account::now_ms_pub())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 返回宿主操作系统标识，供前端按平台调整 UI / 交互。
@@ -2040,6 +2063,7 @@ pub fn run() {
             refresh_usage,
             refresh_profile_usage,
             saved_profile_usage,
+            profile_token_usage,
             host_os,
             available_terminals,
             list_agents,
