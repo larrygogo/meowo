@@ -25,6 +25,23 @@ pub(crate) struct Profile {
     pub(crate) name: String,
 }
 
+/// API 账号的接入配置文件，放在账号私有根目录里（不在 settings.json）：旧版 Meowo 读 settings
+/// 时会丢掉不认识的字段、下次落盘就没了，而账号目录只有我们自己会写。有这个文件 = API 账号：
+/// 不登录，启动时注入这里的地址、模型和另存的密钥（见 [`env_of`]）。目录、共享和接线与登录账号一样。
+const API_FILE: &str = "meowo-api.json";
+
+fn api_path(agent: &str, id: &str) -> PathBuf {
+    profile_root(agent, id).join(API_FILE)
+}
+
+fn write_api(agent: &str, id: &str, api: &crate::relay::ProfileApi) -> Result<(), String> {
+    let path = api_path(agent, id);
+    let body = serde_json::to_string_pretty(api).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, body).map_err(|e| coded("profile/api-write-failed", e))?;
+    std::fs::rename(&tmp, &path).map_err(|e| coded("profile/api-write-failed", e))
+}
+
 /// 所有 profile 的根：`~/.meowo/profiles`。
 fn profiles_root() -> PathBuf {
     crate::db_path().with_file_name("profiles")
@@ -134,6 +151,9 @@ pub(crate) fn active_display_name_in(s: &crate::settings::Settings, agent: &str)
     if !name.trim().is_empty() {
         return Some(name);
     }
+    if let Some(api) = api_of(agent, &id) {
+        return Some(api_label(&api));
+    }
     // 照 Orca：账号名是可选的，没起名就显示登录邮箱（「添加账号」直接登录，不先问名字）。
     let email = meowo_agent::by_id(agent)
         .and_then(|p| installation_of(p.id(), &id).and_then(|inst| crate::account::account_in(p.id(), &inst)))
@@ -219,7 +239,37 @@ pub(crate) fn env_of(agent: meowo_agent::AgentId, id: Option<&str>) -> Vec<(Stri
     };
     let mut env = inst.profile_env();
     env.push((PROFILE_ENV.to_string(), id.to_string()));
+    if let Some(api) = api_of(agent.as_str(), id) {
+        env.extend(crate::relay::profile_api_env(agent.as_str(), id, &api));
+    }
     env
+}
+
+/// 该账号的 API 接入配置（登录账号 → None）。id 先过 [`slug`] 口径：它会被拼进路径。
+pub(crate) fn api_of(agent: &str, id: &str) -> Option<crate::relay::ProfileApi> {
+    if slug(id) != id {
+        return None;
+    }
+    let raw = std::fs::read_to_string(api_path(agent, id)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// 当前活跃账号是不是 API 账号（用量、登录态显示据此改口径）。
+pub(crate) fn active_is_api(agent: &str) -> bool {
+    active_id(agent).is_some_and(|id| api_of(agent, &id).is_some())
+}
+
+/// 指定账号是不是 API 账号。`None`（默认账号）永远不是。
+pub(crate) fn is_api(agent: &str, id: Option<&str>) -> bool {
+    id.is_some_and(|id| api_of(agent, id).is_some())
+}
+
+/// API 账号没起名时显示的名字：地址的主机名。
+fn api_label(api: &crate::relay::ProfileApi) -> String {
+    url::Url::parse(api.base_url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_else(|| api.base_url.clone())
 }
 
 /// 某 profile 的安装实况（读它的登录态、给它接线都用它）。`None` = 默认账号或该 agent 不支持多账号。
@@ -342,6 +392,76 @@ pub(crate) fn wire_profile(
     meowo_agent::wire_hooks(&inst, agent.as_str(), plugin.wiring(), &ctx)
 }
 
+/// leader 2026-12-10 定：声明了账号级 API 接入的 agent，旧的全局「API 中转」并入账号列表。
+///
+/// 旧配置（地址、模型、凭据类型、附加变量、密钥）原样搬成一个 API 账号，名字留空（卡片显示
+/// 地址的主机名）；原来启用着就把它设为当前账号——之前新会话走中转，搬完仍然走同一个中转。
+/// 幂等：搬完从 `relay.per_agent` 删掉这一家；什么都没填过的空规则直接删。中途失败就原样
+/// 留着旧配置，下次启动再试（已建出的同配置账号会被认出来复用，不重复建）。
+pub(crate) fn migrate_global_relay() {
+    for plugin in meowo_agent::all() {
+        let agent = plugin.id().as_str();
+        if crate::relay::api_profile_cap(agent).is_none() {
+            continue;
+        }
+        if let Err(e) = migrate_global_relay_for(agent) {
+            eprintln!("Meowo profile[{agent}]: 旧 API 中转并入账号未完成，下次启动重试：{e}");
+        }
+    }
+}
+
+fn migrate_global_relay_for(agent: &str) -> Result<(), String> {
+    let settings = crate::settings::load_settings();
+    let Some(rule) = settings.relay.per_agent.get(agent).cloned() else {
+        return Ok(());
+    };
+    let secret = crate::relay::named_secret(agent);
+    let filled = !rule.base_url.trim().is_empty() || secret.is_some();
+    let mut migrated: Option<String> = None;
+    if filled {
+        let api = crate::relay::ProfileApi {
+            base_url: rule.base_url.clone(),
+            model: rule.model.clone(),
+            auth: rule.auth.clone(),
+            env_options: rule.env_options.clone(),
+        };
+        // 上次搬到一半（账号建了、旧配置没删）：认出同配置的 API 账号就复用。
+        let existing = settings
+            .profiles
+            .get(agent)
+            .into_iter()
+            .flatten()
+            .find(|p| api_of(agent, &p.id).as_ref() == Some(&api))
+            .map(|p| p.id.clone());
+        let id = match existing {
+            Some(id) => id,
+            None => create_profile_sync(agent, "", Some(api))?,
+        };
+        if let Some(secret) = &secret {
+            crate::relay::set_named_secret(&crate::relay::profile_secret_key(agent, &id), secret)?;
+        }
+        migrated = Some(id);
+    }
+    crate::settings::update_settings(|s| {
+        s.relay.per_agent.remove(agent);
+        if let (true, Some(id)) = (rule.enabled, &migrated) {
+            s.active_profile.insert(agent.to_string(), id.clone());
+        }
+        Ok::<_, String>(())
+    })?;
+    if secret.is_some() {
+        crate::relay::set_named_secret(agent, "")?;
+    }
+    if rule.enabled && migrated.is_some() {
+        crate::account::clear_cached_usage(meowo_agent::by_id(agent).map(|p| p.id()).ok_or("未知 agent")?);
+        if agent == meowo_agent::id::CLAUDE.as_str() {
+            crate::shell_claude::write_pointer();
+        }
+    }
+    eprintln!("Meowo profile[{agent}]: 旧 API 中转已并入账号列表（{}）", migrated.as_deref().unwrap_or("空配置，直接删除"));
+    Ok(())
+}
+
 // ═══ Tauri 命令 ═══
 
 /// 前端看到的一个账号。
@@ -356,6 +476,31 @@ pub(crate) struct ProfileView {
     /// 首次对齐时和默认账号冲突、留在账号目录里待用户处理的条目。默认账号恒为空。
     /// 之前只写日志（红队 1 问题 4）：用户不知道账号里有东西没合进来。
     pub(crate) set_aside: Vec<SetAside>,
+    /// 有值 = API 账号（此时 `account` 恒为 None，前端不按「未登录」处理）。
+    pub(crate) api: Option<ProfileApiView>,
+}
+
+/// API 账号给前端的样子：配置原样，密钥只说有没有（明文另走 [`get_profile_api_secret`]）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct ProfileApiView {
+    pub(crate) base_url: String,
+    pub(crate) model: String,
+    pub(crate) auth: String,
+    pub(crate) env_options: Vec<String>,
+    /// 地址的主机名（卡片上显示用）。
+    pub(crate) host: String,
+    pub(crate) has_secret: bool,
+}
+
+fn api_view(agent: &str, id: &str, api: &crate::relay::ProfileApi) -> ProfileApiView {
+    ProfileApiView {
+        base_url: api.base_url.clone(),
+        model: api.model.clone(),
+        auth: api.auth.clone(),
+        env_options: api.env_options.clone(),
+        host: api_label(api),
+        has_secret: crate::relay::named_secret(&crate::relay::profile_secret_key(agent, id)).is_some(),
+    }
 }
 
 /// 一项留存的冲突。
@@ -561,6 +706,7 @@ pub(crate) async fn list_profiles(provider: String) -> Vec<ProfileView> {
                 .unwrap_or_default(),
             active: default_active,
             set_aside: Vec::new(),
+            api: None,
             account: {
                 let a = plugin
                     .resolve()
@@ -580,13 +726,19 @@ pub(crate) async fn list_profiles(provider: String) -> Vec<ProfileView> {
 
         for p in s.profiles.get(&provider).into_iter().flatten() {
             let is_active = active.as_deref() == Some(p.id.as_str());
-            let account =
-                installation_of(id, &p.id).and_then(|inst| crate::account::account_in(id, &inst));
+            // API 账号不读登录态：目录里即便残留着旧凭据，启动时也是注入的 Key 说了算。
+            let api = api_of(&provider, &p.id);
+            let account = if api.is_some() {
+                None
+            } else {
+                installation_of(id, &p.id).and_then(|inst| crate::account::account_in(id, &inst))
+            };
             out.push(ProfileView {
                 id: Some(p.id.clone()),
                 name: p.name.clone(),
                 active: is_active,
                 set_aside: set_aside_for(&provider, &p.id),
+                api: api.as_ref().map(|api| api_view(&provider, &p.id, api)),
                 account: if is_active {
                     crate::account::with_cached_plan(id, account)
                 } else {
@@ -615,7 +767,15 @@ fn coded(code: &str, detail: impl std::fmt::Display) -> String {
 /// 目录名取 `account`、`account-2`…，展示名存空串。登录没完成时由前端把这个空账号撤掉。
 #[tauri::command]
 pub(crate) async fn create_profile(provider: String, name: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || create_profile_sync(&provider, &name, None))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn create_profile_sync(provider: &str, name: &str, api: Option<crate::relay::ProfileApi>) -> Result<String, String> {
+    let provider = provider.to_string();
+    let name = name.to_string();
+    {
         let plugin = meowo_agent::by_id(&provider).ok_or("未知 agent")?;
         let agent = plugin.id();
         let spec = plugin.profile().ok_or("该 agent 不支持多账号")?;
@@ -633,6 +793,9 @@ pub(crate) async fn create_profile(provider: String, name: String) -> Result<Str
                     "Meowo profile[{provider}/{id}]: 接线未完成（{reason:?}），可稍后手动修复"
                 );
             }
+            if let Some(api) = &api {
+                write_api(&provider, &id, api)?;
+            }
             sync_user_extensions(&provider, &id);
             existing.push(Profile { id: id.clone(), name: name.trim().to_string() });
             Ok(id)
@@ -648,6 +811,115 @@ pub(crate) async fn create_profile(provider: String, name: String) -> Result<Str
             crate::browser_agent::sync_mcp_files();
         }
         created
+    }
+}
+
+/// 新建一个 **API 账号**：和登录账号一样建目录、接线、共享默认配置，只是不拉起登录，
+/// 凭据是这里给的 API Key（存进加密存储，不进 settings、不进账号目录）。
+///
+/// 密钥写失败就把刚建的账号撤掉：留下一个没有密钥的 API 账号，切过去会静默走登录。
+#[tauri::command]
+pub(crate) async fn create_api_profile(
+    provider: String,
+    name: String,
+    api: crate::relay::ProfileApi,
+    secret: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || create_api_profile_sync(&provider, &name, api, &secret))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn create_api_profile_sync(
+    provider: &str,
+    name: &str,
+    mut api: crate::relay::ProfileApi,
+    secret: &str,
+) -> Result<String, String> {
+    crate::relay::normalize_profile_api(provider, &mut api)?;
+    let secret = crate::relay::strip_invisible(secret).trim().to_string();
+    if secret.is_empty() {
+        return Err("relay/secret-required: ".to_string());
+    }
+    let id = create_profile_sync(provider, name, Some(api))?;
+    if let Err(e) = crate::relay::set_named_secret(&crate::relay::profile_secret_key(provider, &id), &secret) {
+        let _ = remove_profile_sync(provider, &id);
+        return Err(e);
+    }
+    Ok(id)
+}
+
+/// 集成测试用的入口（`tests/api_profile.rs`）：那边要设 `MEOWO_DB` 这类进程级环境变量，
+/// 只能跑在独立的测试二进制里，够不着 `pub(crate)`。不给产品代码用。
+#[doc(hidden)]
+pub mod test_api {
+    /// 新建 API 账号，返回 id。
+    pub fn create(provider: &str, name: &str, base_url: &str, model: &str, auth: &str, secret: &str) -> Result<String, String> {
+        let api = crate::relay::ProfileApi {
+            base_url: base_url.into(),
+            model: model.into(),
+            auth: auth.into(),
+            env_options: Vec::new(),
+        };
+        super::create_api_profile_sync(provider, name, api, secret)
+    }
+    /// 拉起该账号会话时注入的环境变量。
+    pub fn launch_env(provider: &str, id: Option<&str>) -> Vec<(String, String)> {
+        let agent = meowo_agent::by_id(provider).expect("已注册的 agent").id();
+        super::env_of(agent, id)
+    }
+    pub fn remove(provider: &str, id: &str) -> Result<(), String> {
+        super::remove_profile_sync(provider, id)
+    }
+    pub fn migrate() {
+        super::migrate_global_relay();
+    }
+    pub fn secret(key: &str) -> Option<String> {
+        crate::relay::named_secret(key)
+    }
+    pub fn set_secret(key: &str, value: &str) -> Result<(), String> {
+        crate::relay::set_named_secret(key, value)
+    }
+    pub fn secret_key(provider: &str, id: &str) -> String {
+        crate::relay::profile_secret_key(provider, id)
+    }
+    pub fn is_api(provider: &str, id: &str) -> bool {
+        super::is_api(provider, Some(id))
+    }
+}
+
+/// 改 API 账号的配置。`secret` 为 None 或空 = 密钥不变（清空密钥不走这里：那等于把账号废掉，
+/// 要删就删账号）。
+#[tauri::command]
+pub(crate) async fn update_api_profile(
+    provider: String,
+    id: String,
+    api: crate::relay::ProfileApi,
+    secret: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut api = api;
+        crate::relay::normalize_profile_api(&provider, &mut api)?;
+        if !exists(&provider, &id) || api_of(&provider, &id).is_none() {
+            return Err("没有这个账号".to_string());
+        }
+        write_api(&provider, &id, &api)?;
+        let secret = secret.map(|s| crate::relay::strip_invisible(&s).trim().to_string()).unwrap_or_default();
+        if !secret.is_empty() {
+            crate::relay::set_named_secret(&crate::relay::profile_secret_key(&provider, &id), &secret)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 编辑框回填用的明文密钥（同 `get_relay_secrets` 的取舍：用户要肉眼核对令牌排查 401）。
+/// 只走本机 IPC，remote.rs 的远端命令桥已把它列入黑名单。
+#[tauri::command]
+pub(crate) async fn get_profile_api_secret(provider: String, id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(crate::relay::named_secret(&crate::relay::profile_secret_key(&provider, &id)).unwrap_or_default())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -752,7 +1024,22 @@ pub(crate) async fn delete_profile(
     id: String,
 ) -> Result<(), String> {
     let changed = provider.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || remove_profile_sync(&provider, &id))
+        .await
+        .map_err(|e| e.to_string())?;
+    if result.is_ok() {
+        notify_active_profile_changed(&app, &changed);
+    }
+    result
+}
+
+/// 删除账号的同步实现（[`delete_profile`] 与新建 API 账号失败时的回滚共用）。
+fn remove_profile_sync(provider: &str, id: &str) -> Result<(), String> {
+    let provider = provider.to_string();
+    let id = id.to_string();
+    {
+        // 目录删掉之前先看它是不是 API 账号（配置文件就在目录里）。
+        let was_api = api_of(&provider, &id).is_some();
         let (removed, was_active) = crate::settings::update_settings(|s| {
             let list = s.profiles.get_mut(&provider).ok_or("没有这个账号")?;
             let pos = list.iter().position(|p| p.id == id).ok_or("没有这个账号")?;
@@ -791,14 +1078,14 @@ pub(crate) async fn delete_profile(
                 crate::account::clear_cached_usage(agent.id());
             }
         }
+        // API 账号的密钥跟着账号走：账号没了，留在加密存储里的 Key 再也没有入口能看到或删掉。
+        if was_api {
+            if let Err(e) = crate::relay::set_named_secret(&crate::relay::profile_secret_key(&provider, &id), "") {
+                eprintln!("Meowo profile[{provider}/{id}]: 删除 API 密钥未完成：{e}");
+            }
+        }
         Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    if result.is_ok() {
-        notify_active_profile_changed(&app, &changed);
     }
-    result
 }
 
 /// 「改用系统默认」：把这个账号留存的冲突项（[`set_aside_in`] 列出的那些）整个**移走**到

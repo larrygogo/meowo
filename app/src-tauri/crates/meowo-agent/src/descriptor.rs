@@ -98,6 +98,9 @@ pub struct AgentDescriptor {
     pub launch_options: &'static [crate::LaunchOption],
     /// 插件显式声明才存在；None 时前端不显示中转入口。
     pub relay: Option<crate::relay::RelayUi>,
+    /// 账号列表能添加「API 账号」（插件 `RelayCap::api_profiles` 且支持多账号）。为 true 时前端
+    /// 不再给全局「接入方式」，API Key 只在账号列表里配。
+    pub supports_api_profiles: bool,
     /// Meowo 发图工具（与面板浏览器）要登记进这个 agent 自己的配置文件，但那份文件 Meowo 读不懂
     /// （如用户手写坏了、或带注释的 JSONC，不能安全改写）时，这里是那份文件的路径；
     /// 设置页据此提示「没能接上发图工具」。接上了、或这家不靠配置文件接线时不出现。
@@ -174,6 +177,7 @@ impl AgentDescriptor {
             moves_sessions_across_accounts: plugin.cross_account_session().is_some(),
             profile_shares: plugin.profile().map(|p| p.topics.to_vec()).unwrap_or_default(),
             launch_options: plugin.launch_options(),
+            supports_api_profiles: plugin.profile().is_some() && plugin.relay().is_some_and(|cap| cap.api_profiles()),
             relay,
             mcp_config_unreadable: crate::mcp_config::unreadable(plugin.id().as_str()),
             homepage: crate::install_guide::guide_for(plugin.id()).map(|g| g.homepage.to_string()),

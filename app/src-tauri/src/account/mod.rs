@@ -54,6 +54,8 @@ pub struct ProviderAccountPayload {
     /// usage_supported 为 false，但状态条还在轮询其余账号，开关不能跟着消失（真实账号实拍 2026-11-28）。
     pub usage_supported_any: bool,
     pub relay_enabled: bool,
+    /// 当前账号是 API 账号时为 true：没有登录态和官方用量，但能用（前端不能当成「未登录」）。
+    pub active_is_api: bool,
     /// 当前活跃 profile 的展示名；None = 默认账号（前端不显示任何账号提示——
     /// 没建过 profile 的用户零感知，与 profile 功能的安全底线一致）。
     pub active_profile_name: Option<String>,
@@ -93,6 +95,10 @@ pub fn account_in(id: AgentId, inst: &meowo_agent::Installation) -> Option<Accou
 
 /// 读当前活跃账号的信息（只读本地，不联网）。
 pub fn account_of(id: AgentId) -> Option<Account> {
+    // API 账号目录里即便残留着旧登录凭据，启动时也是注入的 Key 说了算：不报出那个旧身份。
+    if crate::profile::active_is_api(id.as_str()) {
+        return None;
+    }
     account_in(id, &active_installation(id)?)
 }
 
@@ -128,8 +134,8 @@ pub fn usage_supported(id: AgentId) -> bool {
 
 /// 指定 profile 是否支持用量查询。查看非活跃账号时不能拿 active 账号的能力代替判断。
 pub fn usage_supported_for_profile(id: AgentId, profile: Option<&str>) -> bool {
-    // 走中转时用量无从谈起（额度归中转的密钥所有者）。
-    if crate::settings::load_settings().relay.enabled(id) {
+    // 走中转时用量无从谈起（额度归中转的密钥所有者）；API 账号同理。
+    if crate::settings::load_settings().relay.enabled(id) || crate::profile::is_api(id.as_str(), profile) {
         return false;
     }
     let Some(inst) = installation_for_profile(id, profile) else {
@@ -159,7 +165,7 @@ pub fn usage_supported_any(id: AgentId) -> bool {
 ///
 /// 这段策略此前被三个 agent 各抄了一份；现在它只存在于这里，插件只负责「去 API 拿」。
 pub fn usage_of(id: AgentId, force: bool) -> Result<ProviderUsage, String> {
-    if crate::settings::load_settings().relay.enabled(id) {
+    if crate::settings::load_settings().relay.enabled(id) || crate::profile::active_is_api(id.as_str()) {
         return Err(USAGE_UNSUPPORTED.into());
     }
     if !force {
@@ -300,7 +306,7 @@ pub fn usage_of_profile(id: AgentId, profile: Option<&str>) -> Result<ProviderUs
     if same_profile(&requested, &crate::profile::active_id(id.as_str())) {
         return usage_of(id, true);
     }
-    if crate::settings::load_settings().relay.enabled(id) {
+    if crate::settings::load_settings().relay.enabled(id) || crate::profile::is_api(id.as_str(), profile) {
         return Err(USAGE_UNSUPPORTED.into());
     }
     let key = (id.as_str().to_owned(), requested.clone());

@@ -458,6 +458,19 @@ impl crate::RelayCap for ClaudeRelay {
         argv.extend(["--model".into(), config.model.trim().into()]);
         argv
     }
+    fn api_profiles(&self) -> bool {
+        true
+    }
+    /// 模型用 `ANTHROPIC_MODEL` 给默认值（官方文档：等同启动时的默认模型），会话里 `/model`
+    /// 和 Meowo 的模型菜单照常能换；没填就交给 Claude Code 自己的默认。
+    fn profile_env(&self, config: crate::RelayConfig<'_>, key: &str) -> Vec<(String, String)> {
+        let mut env = self.launch_env(config, key);
+        let model = config.model.trim();
+        if !model.is_empty() {
+            env.push(("ANTHROPIC_MODEL".into(), model.into()));
+        }
+        env
+    }
     fn model_request(&self, config: crate::RelayConfig<'_>) -> crate::RelayModelRequest {
         crate::RelayModelRequest {
             auth: if config.auth == "api_key" {
