@@ -1,7 +1,7 @@
 // 对话窗的会话状态与时间线运行态接线：后台子任务数、等待审批。
 // 夹具与 mock 见 chatWindow.harness.tsx（必须先于 ./ChatWindow 导入）。
 import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { respondWithHistory } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";
 import { sessionTone } from "../api";
@@ -72,13 +72,7 @@ describe("ChatWindow 等待审批时的时间线", () => {
       offset: 10, reset: false, pendingReview: null, connected: false, items: claude.slice(0, cut + 1),
     });
     render(<ChatWindow />);
-    // 已结束的回合固定折叠：先点开「工作过程」那一行再看里面的工具行。
-    const fold = await waitFor(() => {
-      const head = document.querySelector<HTMLElement>(".turn-fold.is-reply .turn-fold-head");
-      expect(head).not.toBeNull();
-      return head!;
-    });
-    fireEvent.click(fold);
+    await waitFor(() => expect(document.querySelector("details.chat-tool")).not.toBeNull());
     const row = document.querySelector<HTMLElement>("details.chat-tool")!;
     expect(row.getAttribute("data-state")).toBe("interrupted");
     expect(row.querySelector(".chat-tool-out")?.textContent).toBe("已中断");

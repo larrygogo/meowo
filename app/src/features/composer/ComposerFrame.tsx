@@ -10,6 +10,7 @@ import { AtMenu } from "./AtMenu";
 import { ComposeActions } from "./ComposeActions";
 import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip";
 import { ComposerInput, type ComposerInputProps } from "./ComposerInput";
+import { ComposerQuotes } from "./ComposerQuotes";
 import { SlashMenu } from "./SlashMenu";
 import type { ComposerAttachments } from "./useComposerAttachments";
 import type { ComposerCompletion } from "./useComposerCompletion";
@@ -81,6 +82,7 @@ export function ComposerFrame(props: ComposerFrameProps) {
       <SlashMenu completion={completion} compactChrome={compactChrome} prompt={composer.prompt} setPrompt={composer.setPrompt} promptInputRef={input.promptInputRef} t={t} />
       <AtMenu completion={completion} />
       <ReviewBar key={sessionId} {...review} />
+      <ComposerQuotes quotes={composer.quotes} onRemove={composer.removeQuote} onFocusInput={() => input.promptInputRef.current?.focus()} />
       <ComposerAttachmentStrip attachments={composer.attachments} notice={composerFiles.attachmentNotice} onRemove={composerFiles.removeAttachment} onAnnotate={composerFiles.annotate} />
       {settingsNotice.notice && (settingsNotice.deferred ? (
         <div className="chat-deferred" role="status" data-tip={t.chat.settingsDeferredTip}>

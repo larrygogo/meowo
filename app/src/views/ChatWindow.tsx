@@ -1222,7 +1222,9 @@ export function ChatWindow() {
     isCurrentOperation, activeSessionRef, leftBlockedRef, interactionBlockedRef, blockedMessage,
     terminalAttention, setTerminalAttention, terminalReview, approval, brokerOwnsReview, terminalEverShownRef, attentionGrammar,
     partialImageDraftsRef, setImageDraftBlocked, setAttachmentNotice,
-    prompt, attachments, promptRef, attachmentsRef, setPrompt, setAttachments, fillPromptText, promptInputRef, nativeDraft, sideQuestions,
+    // 发送链路读写拼好引用的原文（useComposerDraft 的 outgoing），输入框本身只有自己写的话。
+    prompt: composer.outgoing, attachments, promptRef: composer.outgoingRef, attachmentsRef, setPrompt: composer.setOutgoing, setAttachments,
+    fillPromptText, promptInputRef, nativeDraft, sideQuestions,
     io, queue, firstPrompt,
     openTerminalMenu: (command) => modelMenu.openTerminalMenu(command),
   });
@@ -1266,7 +1268,7 @@ export function ChatWindow() {
 
   // 输入框有没有东西,决定了 composer 右下角那颗圆钮的身份:空 + 回合运行中 = 停止键,
   // 否则 = 发送键。两个判定要用同一份口径,别在 JSX 里各算各的。
-  const hasDraft = prompt.trim().length > 0 || attachments.length > 0;
+  const hasDraft = composer.outgoing.trim().length > 0 || attachments.length > 0;
   const canInterrupt = tone === "running" && !!chatUi?.interrupt_input;
   const stopMode = canInterrupt && !hasDraft;
   // 开口打字（不再是停止态）、回合结束、换会话：武装的 Esc 中断作废。
@@ -1651,7 +1653,7 @@ export function ChatWindow() {
             onRestore={(item) => {
               const text = item.draft.prompt;
               const files = queueAttachments(item.draft);
-              setPrompt((current) => (current.trim() && text ? `${text}\n\n${current}` : current || text));
+              composer.setOutgoing((current) => (current.trim() && text ? `${text}\n\n${current}` : current || text));
               setAttachments((current) => [...files.filter((file) => !current.some((kept) => kept.path === file.path)), ...current]);
               promptInputRef.current?.focus();
             }}
@@ -1731,6 +1733,10 @@ export function ChatWindow() {
               contextMeterComposeItem({
                 show: history?.contextPct != null || currentAgentDescriptor?.supports_context === false,
                 pct: history?.contextPct ?? null, window: history?.contextWindow ?? null, t,
+                usage: history?.tokenUsage ?? null,
+                usageSupported: currentAgentDescriptor?.supports_token_usage !== false,
+                onCompact: chatUi?.compact_command ? () => send.sendSlash(chatUi.compact_command!) : null,
+                compactBlocked: tone === "running" || sending || composerDisabled,
               }),
               modelSelectComposeItem({
                 ...modelMenu.modelSelect,

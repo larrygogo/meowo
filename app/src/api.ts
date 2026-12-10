@@ -1508,6 +1508,10 @@ export type Settings = {
   show_external_sessions?: boolean;
   /** 后台自动清理已合并、闲置一小时以上的 worktree（缺省 false）。可选：旧后端不带。 */
   worktree_auto_clean?: boolean;
+  /** 闲置时提前压缩的上下文门槛（token）；0 = 跟随 Agent 自己的设置。可选：旧后端不带（后端缺省 100000）。 */
+  idle_compact_min?: number;
+  /** 自动压缩点（token）；0 = 跟随 Agent 自己的设置。可选：旧后端不带。 */
+  auto_compact_at?: number;
   /** 自动检查并在后台下载软件更新。 */
   auto_update_enabled: boolean;
   /** 更新通道。null / 缺省 = 没设过，按当前装的版本推断（见 updateChannel.ts）。可选：旧后端不带。 */
@@ -1824,8 +1828,8 @@ export function agentChatUi(provider: AgentId, cwd: string | null, sessionId?: n
  * 该 agent 在用户本机配置里的模型目录（后端读 CLI 自己的配置文件，不起进程、不碰会话）。
  * 空表 = 该 CLI 没声明这项能力或配置读不到。
  */
-export function agentModelCatalog(provider: string, sessionId?: number): Promise<ModelCatalogEntry[]> {
-  return invoke<ModelCatalogEntry[] | null>("agent_model_catalog", { provider, sessionId: sessionId ?? null } satisfies AgentModelCatalogArgs).then((models) => models ?? []);
+export function agentModelCatalog(provider: string, sessionId?: number, cwd?: string | null): Promise<ModelCatalogEntry[]> {
+  return invoke<ModelCatalogEntry[] | null>("agent_model_catalog", { provider, sessionId: sessionId ?? null, cwd: cwd ?? null } satisfies AgentModelCatalogArgs).then((models) => models ?? []);
 }
 
 /** 新建页默认值：CLI 自己配置里此刻的默认模型与各栏默认档（后端现读，不缓存）。 */

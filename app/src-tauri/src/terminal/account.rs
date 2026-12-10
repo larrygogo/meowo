@@ -536,12 +536,31 @@ pub(crate) fn prepare_launch_profile(provider: &str, profile: Option<&str>, cwd:
     }
 }
 
+/// 这次启动要加的压缩时机变量。用户在设置里给这家填了、或系统环境里本来就有同名变量时不加，以用户为准。
+fn compaction_env(
+    agent: &'static dyn meowo_agent::AgentPlugin,
+    prefs: meowo_agent::CompactionPrefs,
+    user: &[(String, String)],
+    inherited: impl Fn(&str) -> bool,
+) -> Vec<(String, String)> {
+    agent
+        .compaction_knobs()
+        .env(prefs)
+        .into_iter()
+        .filter(|(key, _)| !inherited(key) && !user.iter().any(|(k, _)| k == key))
+        .collect()
+}
+
 pub(crate) fn launch_env_for_exact_profile(
     agent: &'static dyn meowo_agent::AgentPlugin,
     profile: Option<&str>,
 ) -> Vec<(String, String)> {
-    // 用户在设置里给这家填的环境变量放最前：后面 Meowo 自己的变量同名时覆盖它（代理、中转、账号隔离）。
-    let mut env = crate::agent_launch::user_env(agent.id());
+    // 压缩时机放最前：用户自己填的、或系统环境里本来就有的同名变量以用户为准。
+    let user = crate::agent_launch::user_env(agent.id());
+    let prefs = crate::settings::compaction_prefs(&crate::settings::load_settings());
+    let mut env = compaction_env(agent, prefs, &user, |key| std::env::var_os(key).is_some());
+    // 用户在设置里给这家填的环境变量放在 Meowo 自己的变量前面：同名时 Meowo 的覆盖它（代理、中转、账号隔离）。
+    env.extend(user);
     env.extend(base_launch_env(agent, profile));
     env
 }
@@ -590,7 +609,16 @@ pub(crate) async fn apply_active_profile_to_sessions(
             let store = open_store(&db)?;
             let mut moved = ProfileMove::default();
             let mut first_error: Option<String> = None;
-            for sid in sessions_off_active_profile(&broker, &store, &provider)? {
+            let pending = sessions_off_active_profile(&broker, &store, &provider)?;
+            // 上下文大的空闲会话先在旧账号上压缩（那边缓存还热），压缩期间会话忙，
+            // 下面照常按「忙」交给 spare_busy，压完空下来再换账号。
+            let compacting = compact_before_move(&app, &broker, &pending, &provider);
+            for sid in pending {
+                if compacting.contains(&sid) {
+                    spare_busy(&app, sid, &provider);
+                    moved.deferred += 1;
+                    continue;
+                }
                 // 还在干活的会话（回合在跑、子任务没结束、等审批、终端输入框里有没发的字）先不动，
                 // 等它空下来再换（spare_busy）。不这样的话，切账号会打断正在跑的子任务，对话里只剩「已中断」。
                 if !ready_to_move(&app, sid) {
@@ -654,6 +682,93 @@ fn ready_to_move(app: &tauri::AppHandle, sid: i64) -> bool {
         .and_then(|plugin| plugin.composer(crate::probe_cli_version(plugin).as_deref()))
         .and_then(|guard| crate::session_settings::composer_state(&state.ptys, sid, &guard));
     draft != Some(false)
+}
+
+/// 换账号前值得先压缩的上下文下限（token）。缓存按组织隔离，换到新账号整段上下文都要重新写缓存；
+/// 先压缩，新账号只写摘要。与闲置压缩的默认门槛一致。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+const COMPACT_BEFORE_MOVE_MIN: u64 = 100_000;
+
+/// reporter 在 PreCompact 时写进 current_activity 的哨兵（见 meowo-reporter dispatch）。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+const COMPACTING_ACTIVITY: &str = "__meowo_compacting__";
+
+/// 这个会话换账号前要不要先压缩：这家有压缩命令、读得到用量，且上一轮的上下文够大。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn compact_before_move_command(
+    plugin: &dyn meowo_agent::AgentPlugin,
+    last_prompt: Option<u64>,
+) -> Option<&'static str> {
+    if !plugin.reports_token_usage() {
+        return None;
+    }
+    let command = plugin.compact_command()?;
+    (last_prompt? >= COMPACT_BEFORE_MOVE_MIN).then_some(command)
+}
+
+/// 给要换账号的空闲大会话发压缩命令，返回确实开始压缩的会话（压缩开始时 PreCompact hook
+/// 把会话置为运行中，见 reporter dispatch）。没动起来的会话（命令没被接收、CLI 不报压缩）
+/// 不在返回里，照常直接重启：压缩是锦上添花，不能拦住切换。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn compact_before_move(
+    app: &tauri::AppHandle,
+    broker: &crate::pty::PtyBroker,
+    sids: &[i64],
+    provider: &str,
+) -> Vec<i64> {
+    use tauri::Manager as _;
+    const START_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+    let Some(plugin) = meowo_agent::resolve(Some(provider)) else { return Vec::new() };
+    let Some(state) = app.try_state::<crate::AppState>() else { return Vec::new() };
+    let mut sent = Vec::new();
+    for &sid in sids {
+        if !ready_to_move(app, sid) {
+            continue;
+        }
+        let Some(history) = crate::chat::session_snapshot(&state, sid) else { continue };
+        let last_prompt = history.token_usage.as_ref().map(|usage| usage.last_prompt);
+        let Some(command) = compact_before_move_command(plugin, last_prompt) else { continue };
+        let result = if crate::acp::owns_session(sid) {
+            crate::acp::send_prompt_blocking(app.clone(), sid, command.to_string())
+        } else {
+            // 同对话页发单行命令：先写正文，隔一下再回车（TUI 要先把斜杠菜单渲染出来）。
+            broker.write(sid, command.as_bytes()).and_then(|()| {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                broker.write(sid, b"\r")
+            })
+        };
+        match result {
+            Ok(()) => sent.push(sid),
+            Err(error) => eprintln!("[account] 会话 {sid} 换账号前压缩失败：{error}"),
+        }
+    }
+    // 认「开始压缩」只看 hook 落库的状态（运行中 / 压缩哨兵），不看 ready_to_move：
+    // 回车没被接住时输入框里留着命令，那也算「不空闲」，会被误当成已开始、永远等下去。
+    let compacting = |sid: i64| {
+        crate::chat::session_snapshot(&state, sid).is_some_and(|history| {
+            history.status == "running"
+                || history.current_activity.as_deref() == Some(COMPACTING_ACTIVITY)
+        })
+    };
+    let deadline = std::time::Instant::now() + START_WAIT;
+    let mut started = Vec::new();
+    while !sent.is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        sent.retain(|&sid| {
+            let busy = compacting(sid);
+            if busy {
+                started.push(sid);
+            }
+            !busy
+        });
+    }
+    // 没开始的：清掉可能残留在输入框里的命令，照常直接换账号。
+    for sid in sent {
+        if !crate::acp::owns_session(sid) {
+            let _ = broker.write(sid, b"\x15");
+        }
+    }
+    started
 }
 
 /// 重启到新账号，杀进程前一刻再复核一次空闲（从判断到动手之间会话可能开了新回合）。
@@ -861,5 +976,69 @@ mod sessions_off_profile_tests {
         let ids = [-7, old, on_target, other_agent, 999_999];
         let got = filter_sessions_off_profile(ids, &store, "claude", None).unwrap();
         assert_eq!(got, vec![old]);
+    }
+}
+
+#[cfg(test)]
+mod compaction_env_tests {
+    use super::compaction_env;
+    use meowo_agent::CompactionPrefs;
+
+    const PREFS: CompactionPrefs = CompactionPrefs { idle_min: Some(100_000), auto_at: Some(200_000) };
+
+    #[test]
+    fn claude_gets_both_variables_by_default() {
+        let claude = meowo_agent::by_id("claude").unwrap();
+        let env = compaction_env(claude, PREFS, &[], |_| false);
+        assert!(env.contains(&("CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS".into(), "100000".into())));
+        assert!(env.contains(&("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), "200000".into())));
+    }
+
+    #[test]
+    fn user_or_inherited_variable_wins() {
+        let claude = meowo_agent::by_id("claude").unwrap();
+        let user = vec![("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(), "500000".to_string())];
+        let env = compaction_env(claude, PREFS, &user, |key| key == "CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS");
+        assert!(env.is_empty(), "{env:?}");
+    }
+
+    #[test]
+    fn follow_cli_adds_nothing_and_other_agents_get_no_env() {
+        let claude = meowo_agent::by_id("claude").unwrap();
+        assert!(compaction_env(claude, CompactionPrefs::default(), &[], |_| false).is_empty());
+        for id in ["codex", "kimi", "opencode", "antigravity"] {
+            let agent = meowo_agent::by_id(id).unwrap();
+            assert!(compaction_env(agent, PREFS, &[], |_| false).is_empty(), "{id}");
+        }
+    }
+
+    /// 走真实入口：读本机 ~/.meowo/settings.json 拼 claude 与 codex 的启动环境和参数（手动跑，看输出）。
+    #[test]
+    #[ignore]
+    fn live_launch_env_and_args() {
+        let env = super::launch_env_for_profile(Some("claude"), None);
+        let keep: Vec<_> = env.iter().filter(|(k, _)| k.contains("COMPACT")).collect();
+        println!("claude env: {keep:?}");
+        let codex = meowo_agent::by_id("codex").unwrap();
+        let args = crate::session_settings::args_for_selections(codex, &Default::default(), &[], None, true);
+        println!("codex resume args: {args:?}");
+    }
+}
+
+#[cfg(test)]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+mod compact_before_move_tests {
+    use super::compact_before_move_command;
+
+    #[test]
+    fn only_big_contexts_of_agents_that_report_usage_get_compacted() {
+        let claude = meowo_agent::resolve(Some("claude")).unwrap();
+        assert_eq!(compact_before_move_command(claude, Some(150_000)), Some("/compact"));
+        assert_eq!(compact_before_move_command(claude, Some(100_000)), Some("/compact"));
+        assert_eq!(compact_before_move_command(claude, Some(99_999)), None);
+        assert_eq!(compact_before_move_command(claude, None), None);
+        // 读不到用量的家：不知道上下文多大，不替用户压缩。
+        let opencode = meowo_agent::resolve(Some("opencode")).unwrap();
+        assert_eq!(compact_before_move_command(opencode, Some(500_000)), None);
     }
 }

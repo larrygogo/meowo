@@ -396,6 +396,10 @@ impl AgentPlugin for Opencode {
     fn model_catalog_command(&self) -> Option<&'static [&'static str]> {
         Some(&["models", "--verbose"])
     }
+    /// 项目里的 opencode.json 可以另配 provider，清单按目录分开缓存。
+    fn model_catalog_reads_project(&self) -> bool {
+        true
+    }
     fn parse_model_catalog_output(&self, output: &str) -> Vec<crate::ModelCatalogEntry> {
         models::parse_models_verbose(output)
     }
@@ -691,6 +695,10 @@ impl AgentPlugin for Opencode {
     /// 1.19.3 起 TUI 命令表里没有 `/share` 了（opencode.exe 内嵌 JS 的 slashName / slash 全表
     /// 无 share，只剩 `command.session.share` 的翻译串；research-cli-drift O2，2026-11-12），
     /// 补全给出它就是一条发出去没反应的命令。`/init` 来自服务端默认命令（`INIT:"init"`），仍在。
+    fn compact_command(&self) -> Option<&'static str> {
+        Some("/compact")
+    }
+
     fn slash_commands(&self) -> &'static [&'static str] {
         &[
             "/compact", "/exit", "/help", "/init", "/models", "/new", "/undo",

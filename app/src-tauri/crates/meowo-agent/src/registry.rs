@@ -299,6 +299,24 @@ pub trait AgentPlugin: Sync {
         None
     }
 
+    /// 按会话调压缩时机的启动开关（见 [`CompactionKnobs`]）。默认全空 = 这家只能改它自己的全局配置，
+    /// Meowo 的「闲置时提前压缩」「自动压缩点」对它不生效，设置页标「不支持」。
+    fn compaction_knobs(&self) -> CompactionKnobs {
+        CompactionKnobs::default()
+    }
+
+    /// 会话日志里读得到按次的拆分用量（读缓存 / 写缓存 / 输入 / 输出），见 `TranscriptInfo::tokens`。
+    /// false = 对话页「本会话用量」写「不支持」。
+    fn reports_token_usage(&self) -> bool {
+        false
+    }
+
+    /// 压缩当前对话上下文的命令（如 `/compact`）。对话页「压缩」按钮把它写进托管会话。
+    /// None = 这家没有可从外部触发的压缩命令，前端不出按钮。
+    fn compact_command(&self) -> Option<&'static str> {
+        None
+    }
+
     /// `model_select_command` 之后 CLI 回的确认/拒绝行（见 [`crate::chat_ui::CommandReply`]）。
     fn model_select_reply(&self) -> Option<crate::chat_ui::CommandReply> {
         None
@@ -478,6 +496,7 @@ pub trait AgentPlugin: Sync {
             slash_commands: crate::chat_ui::merge_commands(&builtin_commands, custom),
             model_presets: self.model_presets().to_vec(),
             model_select_command: self.model_select_command(),
+            compact_command: self.compact_command(),
             model_select_reply: self.model_select_reply(),
             switch_confirm: self.switch_confirm(),
             model_menu_command: self.model_menu_command(),
@@ -723,6 +742,12 @@ pub trait AgentPlugin: Sync {
     /// 跟着账号和版本走，读文件拿到的只是兜底。
     fn model_catalog_stdin(&self) -> Option<&'static str> {
         None
+    }
+
+    /// [`Self::model_catalog_command`] 列出的清单会不会随工作目录变（opencode 读项目里的 opencode.json）。
+    /// 宿主按这个决定清单缓存要不要分目录存：不随目录变的，新建页打开时问到的清单发送时直接复用。
+    fn model_catalog_reads_project(&self) -> bool {
+        false
     }
 
     /// 会话里切模型的机制（见 [`crate::ModelSwitch`]）。None = 没有确定的方式（退回终端菜单兜底）。
@@ -1216,6 +1241,27 @@ pub fn declared_model(plugin: &dyn AgentPlugin, model: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// 压缩时机：只在用户定了值、这家声明了通道时才出参数；claude 走环境变量、codex 走 `-c`。
+    #[test]
+    fn compaction_knobs_only_emit_declared_channels() {
+        let prefs = CompactionPrefs { idle_min: Some(100_000), auto_at: Some(200_000) };
+        let claude = by_id("claude").unwrap().compaction_knobs();
+        assert_eq!(
+            claude.env(prefs),
+            vec![
+                ("CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS".to_string(), "100000".to_string()),
+                ("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(), "200000".to_string()),
+            ]
+        );
+        assert!(claude.args(prefs).is_empty());
+        let codex = by_id("codex").unwrap().compaction_knobs();
+        assert!(codex.env(prefs).is_empty());
+        assert_eq!(codex.args(prefs), vec!["-c".to_string(), "model_auto_compact_token_limit=200000".to_string()]);
+        assert!(codex.args(CompactionPrefs::default()).is_empty());
+        let kimi = by_id("kimi").unwrap().compaction_knobs();
+        assert!(!kimi.supports_idle() && !kimi.supports_auto());
+    }
+
     use super::*;
 
     /// 计划栏与权限栏共用一个参数（Claude `--permission-mode`、Antigravity `--mode`）：选了计划时只传计划，
@@ -2280,3 +2326,53 @@ mod tests {
         }
     }
 }
+
+/// 按会话调压缩时机的启动开关。只放「这一次启动有效、不写用户配置文件」的通道。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CompactionKnobs {
+    /// 闲置压缩的上下文门槛（token 数）走的环境变量：上下文到这么大、会话闲置到缓存快过期时，
+    /// CLI 自己先压缩，回来时不用整段重写缓存。
+    pub idle_min_env: Option<&'static str>,
+    /// 自动压缩点（token 数）走的环境变量。
+    pub auto_at_env: Option<&'static str>,
+    /// 自动压缩点走的 `-c key=value` 配置键。
+    pub auto_at_config_key: Option<&'static str>,
+}
+
+/// 用户在 Meowo 里定的压缩时机（token 数）。None = 跟随 CLI 自己的设置。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CompactionPrefs {
+    pub idle_min: Option<u64>,
+    pub auto_at: Option<u64>,
+}
+
+impl CompactionKnobs {
+    /// 这次启动要加的环境变量。
+    pub fn env(&self, prefs: CompactionPrefs) -> Vec<(String, String)> {
+        let mut env = Vec::new();
+        if let (Some(key), Some(n)) = (self.idle_min_env, prefs.idle_min) {
+            env.push((key.to_string(), n.to_string()));
+        }
+        if let (Some(key), Some(n)) = (self.auto_at_env, prefs.auto_at) {
+            env.push((key.to_string(), n.to_string()));
+        }
+        env
+    }
+
+    /// 这次启动要加的命令行参数。
+    pub fn args(&self, prefs: CompactionPrefs) -> Vec<String> {
+        match (self.auto_at_config_key, prefs.auto_at) {
+            (Some(key), Some(n)) => vec!["-c".to_string(), format!("{key}={n}")],
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn supports_idle(&self) -> bool {
+        self.idle_min_env.is_some()
+    }
+
+    pub fn supports_auto(&self) -> bool {
+        self.auto_at_env.is_some() || self.auto_at_config_key.is_some()
+    }
+}
+

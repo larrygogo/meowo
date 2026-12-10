@@ -518,6 +518,10 @@ impl AgentPlugin for Antigravity {
     }
 
     /// 帮助面板里的命令（run1/03_help_commands*.txt）。只列对话页常用、行为已知的几条。
+    fn compact_command(&self) -> Option<&'static str> {
+        Some("/compact")
+    }
+
     fn slash_commands(&self) -> &'static [&'static str] {
         &[
             "/clear",
