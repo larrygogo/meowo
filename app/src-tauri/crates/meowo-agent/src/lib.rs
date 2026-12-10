@@ -104,7 +104,7 @@ pub use ports::{Body, HttpError, HttpPort, HttpRequest, KeychainPort, NoKeychain
 pub use profile::ProfileSpec;
 pub use proxy::{is_socks, ProxySpec};
 pub use registry::{
-    all, by_id, installation, is_agent_process, resolve, AgentPlugin, ForkMode, HookPayload, McpApproval, McpAttach,
+    all, by_id, installation, is_agent_process, resolve, AgentPlugin, CompactionKnobs, CompactionPrefs, ForkMode, HookPayload, McpApproval, McpAttach,
     ModelCatalogEntry, ModelPreset, resolve_session_args, declared_model, DEFAULT_ID,
 };
 pub use relay::{
@@ -114,7 +114,7 @@ pub use relay::{
 pub use transcript::{
     default_resolve_cwd, read_chat_delta, read_chat_delta_paged, read_chat_window, AgentMode,
     ChatDelta, ChatItem, ChatLineMark, ChatWindow, ToolSideImages, TranscriptCache, TranscriptEvent,
-    TranscriptInfo, TranscriptParser, TranscriptSpec, TurnError,
+    TokenTotals, TranscriptInfo, TranscriptParser, TranscriptSpec, TurnError,
 };
 pub use trust::{trust_key, TrustPreset, WorkspaceTrustSpec};
 pub use variant::{DataDirSpec, Installation, LogoutPlan, Variant};

@@ -937,11 +937,17 @@ fn parse_chat_items(line: &str) -> Vec<ChatItem> {
 #[derive(Default)]
 struct CodexParser {
     error: Option<TurnError>,
+    /// rollout 里 `token_count.info.total_token_usage` 是 codex 自己记的累计值，取最新一条。
+    tokens: Option<crate::transcript::TokenTotals>,
 }
 
 impl TranscriptParser for CodexParser {
     fn fold_line(&mut self, line: &str) {
         // 绝大多数行两样都不是：先按字面量筛，免得每行整解析一次 JSON（rollout 动辄十几 MB）。
+        if line.contains("\"token_count\"") {
+            self.fold_token_count(line);
+            return;
+        }
         if !line.contains("\"task_complete\"") && !line.contains("\"task_started\"") {
             return;
         }
@@ -964,8 +970,48 @@ impl TranscriptParser for CodexParser {
     fn to_info(&self) -> TranscriptInfo {
         TranscriptInfo {
             error: self.error.clone(),
+            tokens: self.tokens.filter(|t| !t.is_empty()),
             ..TranscriptInfo::default()
         }
+    }
+}
+
+impl CodexParser {
+    /// `input_tokens` 已含读缓存与写缓存；拆成三份，未缓存输入 = 总输入 − 读 − 写。
+    fn fold_token_count(&mut self, line: &str) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            return;
+        };
+        let Some(info) = value
+            .get("payload")
+            .filter(|p| p.get("type").and_then(|v| v.as_str()) == Some("token_count"))
+            .and_then(|p| p.get("info"))
+            .filter(|i| !i.is_null())
+        else {
+            return;
+        };
+        let read = |usage: Option<&serde_json::Value>| -> Option<[u64; 4]> {
+            let u = usage?;
+            let g = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+            let (input, cached, write) = (g("input_tokens"), g("cached_input_tokens"), g("cache_write_input_tokens"));
+            Some([input.saturating_sub(cached + write), cached, write, g("output_tokens")])
+        };
+        let Some(total) = read(info.get("total_token_usage")) else {
+            return;
+        };
+        let mut tokens = crate::transcript::TokenTotals {
+            input: total[0],
+            cache_read: total[1],
+            cache_write: total[2],
+            output: total[3],
+            ..Default::default()
+        };
+        tokens.last_prompt = read(info.get("last_token_usage")).map_or(0, |l| l[0] + l[1] + l[2]);
+        tokens.last_call_ms = value
+            .get("timestamp")
+            .and_then(|x| x.as_str())
+            .and_then(crate::codec::iso8601_to_unix_ms);
+        self.tokens = Some(tokens);
     }
 }
 
@@ -2103,4 +2149,16 @@ mod tests {
             [ChatItem::UserText { turn_id: None, .. }]
         ));
     }
+    /// token_count 的累计值：未缓存输入 = 总输入 − 读 − 写；info 为 null 的行不覆盖。
+    #[test]
+    fn token_totals_come_from_latest_total_usage() {
+        let mut p = CodexParser::default();
+        p.fold_line(r#"{"timestamp":"2026-12-05T12:55:40.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":60,"cache_write_input_tokens":10,"output_tokens":5},"last_token_usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":5}}}}"#);
+        p.fold_line(r#"{"type":"event_msg","payload":{"type":"token_count","info":null}}"#);
+        let t = p.to_info().tokens.expect("tokens");
+        assert_eq!((t.input, t.cache_read, t.cache_write, t.output), (30, 60, 10, 5));
+        assert_eq!(t.last_prompt, 100);
+        assert!(t.last_call_ms.is_some());
+    }
+
 }

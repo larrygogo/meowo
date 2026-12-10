@@ -187,6 +187,12 @@ pub trait AccountCap: Sync {
     /// 回传前端；读不到官方 OAuth 凭据时应返回 [`USAGE_UNSUPPORTED`]。
     fn fetch_usage(&self, inst: &Installation, ports: &Ports) -> Result<ProviderUsage, String>;
 
+    /// 两次联网取用量的最短间隔（毫秒）：期内的刷新都复用上一次的结果。默认 60 秒（一次 HTTP 请求）；
+    /// 取一次要起整个 CLI 的家（agy `-p /usage`）声明得更长。
+    fn usage_refetch_ms(&self) -> i64 {
+        60_000
+    }
+
     /// 该 agent 当前是否支持用量查询（如 claude 在第三方登录下不支持）。默认支持。
     fn usage_supported(&self, _inst: &Installation, _ports: &Ports) -> bool {
         true

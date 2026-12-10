@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use meowo_agent::WiringContext;
 
 pub(crate) mod api;
+pub(crate) mod compat;
 mod share;
 mod share_link;
 mod share_sync;
@@ -937,6 +938,7 @@ pub(super) fn remove_profile_sync(provider: &str, id: &str) -> Result<(), String
             }
         }
         // API 账号的密钥跟着账号走：账号没了，留在加密存储里的 Key 再也没有入口能看到或删掉。
+        crate::profile::compat::forget(&provider, &id);
         if was_api {
             if let Err(e) = crate::relay::set_named_secret(&crate::relay::profile_secret_key(&provider, &id), "") {
                 eprintln!("Meowo profile[{provider}/{id}]: 删除 API 密钥未完成：{e}");

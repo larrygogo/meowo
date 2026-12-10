@@ -7,6 +7,7 @@ import type { ChatOptionsDto } from "./ChatOptionsDto";
 import type { PendingReviewKind } from "./PendingReviewKind";
 import type { RetiredManagedDto } from "./RetiredManagedDto";
 import type { TodoDto } from "./TodoDto";
+import type { TokenUsageDto } from "./TokenUsageDto";
 
 export type ChatHistoryDto = { 
 /**
@@ -34,6 +35,10 @@ undone?: boolean, pendingReview: PendingReviewKind | null, model: string | null,
  * CLI 不报，这里为 None，前端据此不显示档位控件。
  */
 effort?: string, agentModes: Array<AgentModeDto>, contextPct: number | null, contextWindow: number | null, 
+/**
+ * 本会话累计的 token 去向与缓存时钟。None = 这家日志读不到拆分用量。
+ */
+tokenUsage?: TokenUsageDto, 
 /**
  * 会话跑在哪个账号（profile id）上；缺省 = 默认账号。上下文卡片据此查这个对话所用账号的额度。
  */

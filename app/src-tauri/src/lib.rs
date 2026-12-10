@@ -1417,6 +1417,7 @@ async fn agent_model_catalog(
     app: tauri::AppHandle,
     provider: String,
     session_id: Option<i64>,
+    cwd: Option<String>,
 ) -> Vec<meowo_agent::ModelCatalogEntry> {
     tauri::async_runtime::spawn_blocking(move || {
         let Some(plugin) = meowo_agent::resolve(Some(&provider)) else {
@@ -1436,11 +1437,15 @@ async fn agent_model_catalog(
             ))
         });
         // 没有会话（新建页）时按当前活跃账号的环境读：启动时校验用的也是它（做空 L3）。
+        // 目录用新建页填的那个，和发送时同一个缓存键：清单随项目变的家（opencode）发送时就不用再问一次 CLI。
         let (sid, env, cwd) = match session {
             Some((sid, env, cwd)) => (Some(sid), env, cwd),
             None => {
                 let active = profile::active_id(plugin.id().as_str());
-                (None, profile::env_of(plugin.id(), active.as_deref()), None)
+                let dir = cwd
+                    .as_deref()
+                    .and_then(|d| terminal::validate_new_session_cwd(d).ok());
+                (None, profile::env_of(plugin.id(), active.as_deref()), dir)
             }
         };
         session_settings::session_catalog(
@@ -2458,6 +2463,7 @@ mod tests {
             ("acp/claude_journal.rs", "claude", "Claude 对话协议的事件流落盘，只服务这一家"),
             ("acp/codex.rs", "codex", "`codex app-server` 对话协议的宿主端：按 ChatProtocol::Codex 分派进来，本身只服务这一家"),
             ("acp/codex_journal.rs", "codex", "Codex 对话协议的事件流落盘，只服务这一家"),
+            ("acp/kimi_kap.rs", "kimi", "Kimi KAP（`kimi web --port 0 --json`）对话协议的宿主端：按 ChatProtocol::KimiKap 分派进来，本身只服务这一家"),
         ];
 
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

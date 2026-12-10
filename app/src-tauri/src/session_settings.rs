@@ -24,7 +24,7 @@ pub(crate) fn catalog_for(
     cwd: Option<&Path>,
 ) -> Vec<ModelCatalogEntry> {
     if let (Some(args), Some(request)) = (plugin.model_catalog_command(), plugin.model_catalog_stdin()) {
-        let probed = probed_catalog(plugin, args, request, env, cwd);
+        let probed = probed_catalog(plugin, args, Some(request), env, cwd);
         return if probed.is_empty() { plugin.model_catalog(env) } else { probed };
     }
     let listed = plugin.model_catalog(env);
@@ -34,31 +34,41 @@ pub(crate) fn catalog_for(
     let Some(args) = plugin.model_catalog_command() else {
         return Vec::new();
     };
-    crate::run_cli_capture_in(plugin, args, std::time::Duration::from_secs(15), env, cwd)
-        .map(|output| plugin.parse_model_catalog_output(&output))
-        .unwrap_or_default()
+    probed_catalog(plugin, args, None, env, cwd)
 }
 
-/// 问 CLI 要清单要起一次进程（claude 约 1~2 秒），新建页、设置页、对话页、每次启动都会用到：
-/// 按（agent、启动 argv、可执行文件大小与修改时间、环境）缓存。问到了 10 分钟内复用（换账号、
+/// 问 CLI 要清单要起一次进程（claude 约 1~2 秒，agy `models` 要连一次服务端，4~5 秒），新建页、设置页、
+/// 对话页、每次启动都会用到——新建一条会话就要两次（校验所选模型、拼启动参数）：按（agent、启动 argv、
+/// 可执行文件大小与修改时间、环境，清单随项目变的家再加工作目录）缓存。问到了 10 分钟内复用（换账号、
 /// 升级 CLI 会换环境或文件指纹）；没问到 1 分钟内不再重试，免得老 CLI 每次都白等。
-type ProbeKey = (String, Vec<String>, Option<(u64, Option<std::time::SystemTime>)>, Vec<(String, String)>);
+type ProbeKey = (
+    String,
+    Vec<String>,
+    Option<(u64, Option<std::time::SystemTime>)>,
+    Vec<(String, String)>,
+    Option<std::path::PathBuf>,
+);
 type ProbeCache = HashMap<ProbeKey, (std::time::Instant, Vec<ModelCatalogEntry>)>;
 static PROBE_CACHE: std::sync::Mutex<Option<ProbeCache>> = std::sync::Mutex::new(None);
 
-fn probed_catalog(
-    plugin: &'static dyn AgentPlugin,
-    args: &[&str],
-    request: &str,
-    env: &[(String, String)],
-    cwd: Option<&Path>,
-) -> Vec<ModelCatalogEntry> {
+fn probe_key(plugin: &'static dyn AgentPlugin, env: &[(String, String)], cwd: Option<&Path>) -> ProbeKey {
     let argv = plugin.launch_argv();
     let file = argv
         .first()
         .and_then(|exe| std::fs::metadata(exe).ok())
         .map(|meta| (meta.len(), meta.modified().ok()));
-    let key: ProbeKey = (plugin.id().as_str().to_owned(), argv, file, env.to_vec());
+    let dir = cwd.filter(|_| plugin.model_catalog_reads_project()).map(Path::to_path_buf);
+    (plugin.id().as_str().to_owned(), argv, file, env.to_vec(), dir)
+}
+
+fn probed_catalog(
+    plugin: &'static dyn AgentPlugin,
+    args: &[&str],
+    request: Option<&str>,
+    env: &[(String, String)],
+    cwd: Option<&Path>,
+) -> Vec<ModelCatalogEntry> {
+    let key = probe_key(plugin, env, cwd);
     let now = std::time::Instant::now();
     if let Ok(cache) = PROBE_CACHE.lock() {
         if let Some((at, entries)) = cache.as_ref().and_then(|map| map.get(&key)) {
@@ -68,9 +78,13 @@ fn probed_catalog(
             }
         }
     }
-    let entries = crate::run_cli_capture_stdin_in(plugin, args, request, std::time::Duration::from_secs(20), env, cwd)
-        .map(|output| plugin.parse_model_catalog_output(&output))
-        .unwrap_or_default();
+    let output = match request {
+        Some(request) => {
+            crate::run_cli_capture_stdin_in(plugin, args, request, std::time::Duration::from_secs(20), env, cwd)
+        }
+        None => crate::run_cli_capture_in(plugin, args, std::time::Duration::from_secs(15), env, cwd),
+    };
+    let entries = output.map(|output| plugin.parse_model_catalog_output(&output)).unwrap_or_default();
     if let Ok(mut cache) = PROBE_CACHE.lock() {
         cache.get_or_insert_with(HashMap::new).insert(key, (now, entries.clone()));
     }
@@ -129,7 +143,16 @@ pub(crate) fn args_for_selections(
     // 声明表表达不了、要按 CLI 当前配置现算的（Codex workspace-write 的档没配 Windows 沙箱时补沙箱实现，
     // 真机第四轮 N7）。新建与接回都加：接回时 thread 存下的 workspace-write 也要靠它才不被降成只读。
     args.extend(plugin.extra_launch_args(selections, env, cwd));
+    // 压缩时机（codex 的 `-c`）：新建与接回同一处加，只对这次启动有效。
+    args.extend(compaction_args(plugin));
     args
+}
+
+/// 按 Meowo 设置的压缩时机要加的启动参数（codex 的 `-c`）。存档里没有启动选项的接回也要调它。
+pub(crate) fn compaction_args(plugin: &'static dyn AgentPlugin) -> Vec<String> {
+    plugin
+        .compaction_knobs()
+        .args(crate::settings::compaction_prefs(&crate::settings::load_settings()))
 }
 
 /// 终端会话的启动选项参数：用户在设置里自己写了权限参数时，去掉 Meowo 按档位生成的权限参数，以用户为准
@@ -2320,6 +2343,20 @@ mod tests {
 
     fn none() -> HashMap<String, String> {
         HashMap::new()
+    }
+
+    /// 清单缓存的键：不随目录变的家（agy）新建页不带目录问到的清单，发送时带着项目目录也命中；
+    /// 读项目配置的家（opencode）按目录分开。
+    #[test]
+    fn catalog_cache_key_ignores_cwd_unless_the_catalog_reads_the_project() {
+        let (a, b) = (Path::new("C:/proj-a"), Path::new("C:/proj-b"));
+        let agy = meowo_agent::resolve(Some("antigravity")).unwrap();
+        assert_eq!(probe_key(agy, &[], None), probe_key(agy, &[], Some(a)));
+        let opencode = meowo_agent::resolve(Some("opencode")).unwrap();
+        assert_ne!(probe_key(opencode, &[], Some(a)), probe_key(opencode, &[], Some(b)));
+        // 换账号（环境不同）不共用。
+        let env = [("X".to_string(), "1".to_string())];
+        assert_ne!(probe_key(agy, &[], None), probe_key(agy, &env, None));
     }
 
     /// Codex：模型、权限、协作模式都并成一份服务端设置，不重启、不写终端。

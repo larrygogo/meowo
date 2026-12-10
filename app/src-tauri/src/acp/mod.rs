@@ -7,6 +7,9 @@
 
 pub mod claude;
 pub mod codex;
+pub mod kimi_journal;
+pub mod kimi_kap;
+pub mod ws_client;
 pub mod acp_dialect;
 pub mod acp_journal;
 pub mod adapter;
@@ -270,6 +273,19 @@ fn live_switch(
             let Some(mode) = mode else { return Ok(false) };
             claude::set_permission_mode(session_id, mode).map(|_| true)
         }
+        Some(ChatProtocol::KimiKap) => {
+            if !only(&["work"]) {
+                return Err(format!("{} 在对话里切不了这一项", agent.display_name()));
+            }
+            let permission = permission_option
+                .filter(|id| changed.contains(id))
+                .and_then(|id| after.get(id))
+                .map(String::as_str);
+            let plan = changed
+                .contains(&"work")
+                .then(|| after.get("work").map(String::as_str) == Some("plan"));
+            kimi_kap::apply_profile(session_id, permission, plan, None, None).map(|_| true)
+        }
         Some(ChatProtocol::Acp(spec)) => {
             // 权限档当场写 mode；插件声明的计划选项下一条消息前写 mode 配置项。别的启动选项
             // Agent 没有对应的配置项，照实说切不了，不写存档。
@@ -427,11 +443,16 @@ pub(crate) fn stop(session_id: i64) -> Result<(), String> {
 pub(crate) async fn send_acp_prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         // 先判再写：CLI 收到这句就触发 UserPromptSubmit，答复得在那之前写好（同 write_managed_terminal）。
-        crate::typed_input::submitted(&crate::db_path(), session_id, &text);
-        prompt(app, session_id, text)
+        send_prompt_blocking(app, session_id, text)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// 后端自己替用户发一句（换账号前的压缩），和对话页发送同一条路。
+pub(crate) fn send_prompt_blocking(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
+    crate::typed_input::submitted(&crate::db_path(), session_id, &text);
+    prompt(app, session_id, text)
 }
 
 #[tauri::command]

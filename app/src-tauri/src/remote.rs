@@ -1889,7 +1889,7 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         }
         "agent_model_catalog" => {
             let a = args!(AgentModelCatalogArgs);
-            reply_ok(crate::agent_model_catalog(app.clone(), a.provider, a.session_id).await)
+            reply_ok(crate::agent_model_catalog(app.clone(), a.provider, a.session_id, a.cwd).await)
         }
         "record_session_settings" => {
             let a = args!(RecordSessionSettingsArgs);
@@ -3725,7 +3725,9 @@ Connection: close
             }
             // api.ts agentModelCatalog（sessionId 可 null）
             "agent_model_catalog" => {
-                parse::<AgentModelCatalogArgs>(br#"{"provider":"kimi","sessionId":41}"#).map(|_| ())
+                parse::<AgentModelCatalogArgs>(br#"{"provider":"kimi","sessionId":41}"#)
+                    .and_then(|_| parse::<AgentModelCatalogArgs>(br#"{"provider":"opencode","sessionId":null,"cwd":"C:/repo"}"#))
+                    .map(|_| ())
             }
             "session_live_settings" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
             "record_session_settings" => parse::<RecordSessionSettingsArgs>(br#"{"sessionId":42,"model":"kimi-code/k3","modes":{"permission":"manual"}}"#).map(|_| ()),

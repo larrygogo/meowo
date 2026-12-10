@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject, type SetStateAction } from "react";
 import type { ChatItem } from "../../api";
 import type { useT } from "../../i18n";
 import { imeComposing } from "../../ime";
 import { formatReviewComments, type ReviewComment } from "../../views/chat/diffComments";
 import { loadStoredDrafts, saveStoredDraft, type Attachment } from "../../views/chat/drafts";
 import { promptRecallText } from "../../views/chat/promptRecall";
-import { appendQuote } from "../../views/chat/QuoteSelection";
+import { joinComposerQuotes, normalizeQuote, splitComposerQuotes } from "../../views/chat/QuoteSelection";
 
 type T = ReturnType<typeof useT>;
 
@@ -47,6 +47,25 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const promptRef = useRef(prompt);
   const attachmentsRef = useRef(attachments);
+  // 引用小框（照微信的引用回复，在输入框上方、带 ×）：输入框里只有自己写的话，引用单独存。
+  // 对外（发送、排队、草稿落盘、换会话）一律用 outgoing：引用块拼在正文前面的原文，
+  // 发送链路和草稿格式都不用认识「引用」；原文装回来（撤回、放回输入框、恢复草稿）时经 absorb 再拆开。
+  const [quotes, setQuotes] = useState<string[]>([]);
+  const outgoing = useMemo(() => joinComposerQuotes(quotes, prompt), [quotes, prompt]);
+  const outgoingRef = useRef(outgoing);
+  outgoingRef.current = outgoing;
+  const absorb = useCallback((text: string) => {
+    const parts = splitComposerQuotes(text);
+    setQuotes(parts.quotes);
+    setPrompt(parts.own);
+  }, []);
+  /// 发送链路用的 setPrompt：读写的都是拼好的原文（清空 = 正文和引用一起清）。
+  const setOutgoing = useCallback((next: SetStateAction<string>) => {
+    absorb(typeof next === "function" ? next(outgoingRef.current) : next);
+  }, [absorb]);
+  const removeQuote = useCallback((index: number) => {
+    setQuotes((current) => current.filter((_, at) => at !== index));
+  }, []);
   // 惰性初始化:从 localStorage 灌入历史草稿(useRef 的参数每次渲染都会求值,不能直接放)。
   const [initialDrafts] = useState(loadStoredDrafts);
   const draftsRef = useRef(initialDrafts);
@@ -54,7 +73,7 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
   useEffect(() => {
     const draft = draftsRef.current.get(sessionId);
     if (draft && (draft.prompt || draft.attachments.length > 0)) {
-      setPrompt(draft.prompt);
+      absorb(draft.prompt);
       setAttachments(draft.attachments);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅首帧恢复一次
@@ -63,9 +82,9 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
   // 每会话一个 key,只写/删自己这条——多窗并存互不覆盖,无读-改-写竞态。
   useEffect(() => {
     if (sessionId <= 0) return;
-    const timer = window.setTimeout(() => saveStoredDraft(sessionId, prompt, attachments), 400);
+    const timer = window.setTimeout(() => saveStoredDraft(sessionId, outgoing, attachments), 400);
     return () => window.clearTimeout(timer);
-  }, [sessionId, prompt, attachments]);
+  }, [sessionId, outgoing, attachments]);
   // submitToTerminal 回车前复核用的实时镜像:闭包里读 state 会拿到过期值。
   promptRef.current = prompt;
   attachmentsRef.current = attachments;
@@ -86,22 +105,22 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
   /// 输入框的字和已粘的图原样跟过去，旧编号那条删掉；否则把当前草稿存进旧会话名下，取出新会话的。
   const takeDraft = useCallback((from: number, to: number, claim: boolean): ComposerDraftValue | undefined => {
     if (claim) {
-      const draft = { prompt: promptRef.current, attachments: attachmentsRef.current };
+      const draft = { prompt: outgoingRef.current, attachments: attachmentsRef.current };
       draftsRef.current.delete(from);
       return draft;
     }
     draftsRef.current.set(from, {
-      prompt: promptRef.current,
+      prompt: outgoingRef.current,
       attachments: attachmentsRef.current,
     });
     return draftsRef.current.get(to);
   }, []);
   /// 换上取出的草稿（没有就清空），↑ 召回的浏览态一并作废。
   const applyDraft = useCallback((draft: ComposerDraftValue | undefined) => {
-    setPrompt(draft?.prompt ?? "");
+    absorb(draft?.prompt ?? "");
     setAttachments(draft?.attachments ?? []);
     historyNavRef.current = null;
-  }, []);
+  }, [absorb]);
   /// 往某个会话的草稿表里改正文（终端输入框里的原稿搬进对话页时用，见 chat/nativeDraft）。
   const mergeStoredPrompt = useCallback((sid: number, merge: (prompt: string) => string) => {
     const stored = draftsRef.current.get(sid);
@@ -139,12 +158,13 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
   insertIntoPromptRef.current = insertIntoPrompt;
   const mentionPrefix = mention ? "@" : "";
   const mentionPath = useCallback((rel: string) => insertIntoPromptRef.current(`${mentionPrefix}${rel} `), [mentionPrefix]);
-  // 选中 AI 回复里的一段点「引用」：引用块接在输入框已有内容后面（可以连引几段），光标停在后面接着写。
+  // 选中 AI 回复里的一段点「引用」：加一个引用小框（可以连引几段），光标停在正文末尾接着写。
   // 聚焦不带滚动：对话区停在原来读到的位置（QuoteSelection.tsx）。
   const quoteIntoPrompt = useCallback((text: string) => {
-    const next = appendQuote(promptRef.current, text);
-    setPrompt(next);
-    focusAt(promptInputRef, next.length, true);
+    const quote = normalizeQuote(text);
+    if (!quote) return;
+    setQuotes((current) => [...current, quote]);
+    focusAt(promptInputRef, promptRef.current.length, true);
   }, [promptInputRef]);
   // 建议回复：填进输入框、光标放到末尾接着改，不发。
   const acceptSuggestion = (text: string) => {
@@ -167,12 +187,12 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
   };
   /// 对话会话页发出去了：只清掉本次提交的快照，不吞掉用户后来输入的新内容。
   const clearSent = (sent: ComposerDraftValue) => {
-    if (promptRef.current === sent.prompt) setPrompt("");
+    if (outgoingRef.current === sent.prompt) { setPrompt(""); setQuotes([]); }
     setAttachments((current) => current.filter((file) => !sent.attachments.some((done) => done.path === file.path)));
   };
   /// 排队卡片的「放回输入框」：原文放在已有草稿前面，附件去重后排在前面。
   const restoreDraft = (text: string, files: Attachment[]) => {
-    setPrompt((current) => (current.trim() && text ? `${text}\n\n${current}` : current || text));
+    setOutgoing((current) => (current.trim() && text ? `${text}\n\n${current}` : current || text));
     setAttachments((current) => [...files.filter((file) => !current.some((kept) => kept.path === file.path)), ...current]);
   };
 
@@ -186,13 +206,13 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
     const onFirstLine = !caret.value.slice(0, caret.selectionStart).includes("\n");
     const onLastLine = !caret.value.slice(caret.selectionEnd).includes("\n");
     if (event.key === "ArrowUp" && !imeComposing(event) && userHistory.length > 0
-      && (historyNavRef.current !== null || !prompt.trim()) && onFirstLine) {
+      && (historyNavRef.current !== null || !outgoing.trim()) && onFirstLine) {
       const at = historyNavRef.current?.index ?? userHistory.length;
       if (at > 0) {
         event.preventDefault();
         const next = at - 1;
         historyNavRef.current = { index: next };
-        setPrompt(userHistory[next]);
+        absorb(userHistory[next]);
         requestAnimationFrame(() => {
           const el = promptInputRef.current;
           el?.setSelectionRange(el.value.length, el.value.length);
@@ -205,10 +225,10 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
       const next = historyNavRef.current.index + 1;
       if (next >= userHistory.length) {
         historyNavRef.current = null;
-        setPrompt("");
+        absorb("");
       } else {
         historyNavRef.current = { index: next };
-        setPrompt(userHistory[next]);
+        absorb(userHistory[next]);
         requestAnimationFrame(() => {
           const el = promptInputRef.current;
           el?.setSelectionRange(el.value.length, el.value.length);
@@ -223,6 +243,7 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
 
   return {
     prompt, setPrompt, promptRef,
+    quotes, removeQuote, outgoing, outgoingRef, setOutgoing,
     attachments, setAttachments, attachmentsRef,
     promptInputRef,
     takeDraft, applyDraft, mergeStoredPrompt,

@@ -36,13 +36,15 @@ type Props = {
   starred?: { id: string; label: string; detail: string }[];
   onMore?: () => void;
   onPickOther?: (id: string) => void;
+  /** 发这家声明的压缩命令；不给 = 上下文卡片不出「压缩」按钮。 */
+  onCompact?: (() => void) | null;
 };
 
 function assignRef<T>(ref: { current: T | null }, node: T | null) {
   ref.current = node;
 }
 
-export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, disabled, sending, phone, hasContent, modelButtonRef, permissionButtonRef, starred, onMore, onPickOther }: Props) {
+export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, disabled, sending, phone, hasContent, modelButtonRef, permissionButtonRef, starred, onMore, onPickOther, onCompact = null }: Props) {
   const t = useT();
   const [modelOpen, setModelOpen] = useState(false);
   const [modeMenu, setModeMenu] = useState<string | null>(null);
@@ -166,7 +168,13 @@ export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, di
   return <>
     {modeButtons}
     {(history?.contextPct != null || settings.descriptor?.supports_context === false) && (
-      <ContextMeter pct={history?.contextPct ?? null} window={history?.contextWindow ?? null} t={t} />
+      <ContextMeter
+        pct={history?.contextPct ?? null} window={history?.contextWindow ?? null} t={t}
+        usage={history?.tokenUsage ?? null}
+        usageSupported={settings.descriptor?.supports_token_usage !== false}
+        onCompact={onCompact}
+        compactBlocked={disabled || sending || tone === "running"}
+      />
     )}
     {(hasModelMenu || history?.model) && <div className="chat-model chat-model-select" ref={modelUi.ref} onKeyDown={modelUi.onKeyDown}>
       <button

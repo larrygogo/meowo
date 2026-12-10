@@ -111,7 +111,7 @@ export function ComposerInput(props: ComposerInputProps) {
       }
       if (completion.completionKeyDown(event)) return;
       if (composer.recallKey(event)) return;
-      if (event.key === "Escape" && !prompt.trim() && !imeComposing(event) && chatShown) {
+      if (event.key === "Escape" && !prompt.trim() && composer.quotes.length === 0 && !imeComposing(event) && chatShown) {
         if (approval.folded) return;
         if (approval.canDeny) {
           event.preventDefault();

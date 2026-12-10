@@ -1247,6 +1247,11 @@ struct ParseState {
     /// 预览仍取 last_text，不受它影响。
     moved_on: bool,
     last_usage: Option<u64>,           // 最近一条 assistant 的上下文已用 token
+    /// 主链累计的 token 去向。
+    tokens: crate::transcript::TokenTotals,
+    /// 上一次记账的调用：(message id, [未缓存输入, 读缓存, 写缓存, 输出])。CC 把一次回复按内容块
+    /// 拆成几行写，每行带同一份 usage；同 id 的后一行替换前一行，不重复累加。
+    last_call: Option<(String, [u64; 4])>,
     /// 已发启动回执、尚无结局信号的后台任务 id（Agent 委派的 agentId / 后台 Bash 的
     /// shell id）。结局信号有三形:
     /// user 行的 task-notification、排队送入的通知(queue-operation/attachment)、
@@ -1262,6 +1267,47 @@ struct ParseState {
 }
 
 impl ParseState {
+    /// 一条 assistant 行的用量记进累计。同一 message id 的多行只算最后一行。
+    fn fold_call_usage(&mut self, v: &serde_json::Value, u: &serde_json::Value) {
+        let g = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+        let call = [
+            g("input_tokens"),
+            g("cache_read_input_tokens"),
+            g("cache_creation_input_tokens"),
+            g("output_tokens"),
+        ];
+        if call.iter().all(|n| *n == 0) {
+            return;
+        }
+        let id = v
+            .get("message")
+            .and_then(|m| m.get("id"))
+            .and_then(|x| x.as_str())
+            .unwrap_or_default()
+            .to_string();
+        if let Some((prev_id, prev)) = &self.last_call {
+            if !id.is_empty() && *prev_id == id {
+                self.tokens.sub_call(prev[0], prev[1], prev[2], prev[3]);
+            }
+        }
+        self.tokens.add_call(call[0], call[1], call[2], call[3]);
+        self.last_call = Some((id, call));
+        if let Some(ms) = v
+            .get("timestamp")
+            .and_then(|x| x.as_str())
+            .and_then(crate::codec::iso8601_to_unix_ms)
+        {
+            self.tokens.last_call_ms = Some(ms);
+        }
+        let cc = u.get("cache_creation");
+        let ttl = |k: &str| cc.and_then(|c| c.get(k)).and_then(|x| x.as_u64()).unwrap_or(0);
+        if ttl("ephemeral_1h_input_tokens") > 0 {
+            self.tokens.cache_ttl_secs = Some(3600);
+        } else if ttl("ephemeral_5m_input_tokens") > 0 {
+            self.tokens.cache_ttl_secs = Some(300);
+        }
+    }
+
     /// 折叠一行 JSONL：只关心 title / assistant / 后台任务信号行，其它快速跳过（不解析）。
     fn fold_line(&mut self, line: &str) {
         let has_title = line.contains("-title");
@@ -1282,6 +1328,24 @@ impl ParseState {
             || line.contains(WAKEUP_SCHEDULED_PREFIX)
             || line.contains(LOOP_STOPPED_PREFIX)
             || line.contains("resumedAgentId");
+        // 压缩边界：旧前缀的缓存从此作废，卡片的「缓存还剩多久 / 下一条要重写多少」改按压缩后的大小算。
+        // 只认 system 行：正文或工具输出里提到这个词的 assistant / user 行照常往下走。
+        if line.contains("\"compact_boundary\"") && line.contains("\"system\"") {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                if v.get("type").and_then(|x| x.as_str()) == Some("system")
+                    && v.get("subtype").and_then(|x| x.as_str()) == Some("compact_boundary")
+                {
+                    self.tokens.last_prompt = v
+                        .get("compactMetadata")
+                        .and_then(|m| m.get("postTokens"))
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0);
+                    self.tokens.last_call_ms = None;
+                    self.last_call = None;
+                    return;
+                }
+            }
+        }
         if !has_title && !has_assistant && !has_task_signal && !user_prompt {
             return;
         }
@@ -1319,6 +1383,9 @@ impl ParseState {
                         + g("output_tokens");
                     if used > 0 {
                         self.last_usage = Some(used);
+                    }
+                    if v.get("isSidechain").and_then(|x| x.as_bool()) != Some(true) {
+                        self.fold_call_usage(&v, u);
                     }
                 }
                 // 取该 assistant 消息 content 数组里所有 text 块，空格拼接（对齐 moshi）；无 text 块则 None（如纯 tool_use）。
@@ -1550,6 +1617,7 @@ impl ParseState {
             },
             completed_at: None,
             ended_at: None,
+            tokens: Some(self.tokens).filter(|t| !t.is_empty()),
         }
     }
 }
@@ -4026,6 +4094,55 @@ mod tests {
         assert_eq!(parser.to_info(), full);
         assert_eq!(parser.to_info().title.as_deref(), Some("标题X"));
         assert_eq!(parser.to_info().context_tokens, Some(40000));
+    }
+
+    /// 累计用量：同一 message id 分几行写只算一次（取最后一行），侧链行不算，缓存时长按写缓存的档位认。
+    #[test]
+    fn token_totals_dedupe_by_message_id_and_skip_sidechain() {
+        let line = |id: &str, side: bool, input: u64, read: u64, write: u64, out: u64, ttl: &str| {
+            format!(
+                r#"{{"type":"assistant","isSidechain":{side},"timestamp":"2026-12-10T10:00:00.000Z","message":{{"id":"{id}","role":"assistant","usage":{{"input_tokens":{input},"cache_read_input_tokens":{read},"cache_creation_input_tokens":{write},"output_tokens":{out},"cache_creation":{{"{ttl}":{write}}}}},"content":[]}}}}"#
+            )
+        };
+        let mut parser = CLAUDE_TRANSCRIPT.new_parser();
+        for l in [
+            line("m1", false, 10, 100, 50, 1, "ephemeral_5m_input_tokens"),
+            line("m1", false, 10, 100, 50, 7, "ephemeral_5m_input_tokens"),
+            line("s1", true, 999, 999, 999, 999, "ephemeral_5m_input_tokens"),
+            line("m2", false, 2, 160, 0, 3, "ephemeral_1h_input_tokens"),
+            line("m3", false, 1, 0, 200, 4, "ephemeral_1h_input_tokens"),
+        ] {
+            parser.fold_line(&l);
+        }
+        let t = parser.to_info().tokens.expect("tokens");
+        assert_eq!((t.input, t.cache_read, t.cache_write, t.output), (13, 260, 250, 14));
+        assert_eq!(t.last_prompt, 201);
+        assert_eq!(t.cache_ttl_secs, Some(3600));
+        assert!(t.last_call_ms.is_some());
+    }
+
+    /// 压缩之后：缓存时钟清掉，「下一条要写多少」按压缩后的大小算；之后的新调用照常接着记。
+    #[test]
+    fn compact_boundary_resets_cache_clock_to_post_tokens() {
+        let mut parser = CLAUDE_TRANSCRIPT.new_parser();
+        parser.fold_line(r#"{"type":"assistant","timestamp":"2026-12-10T10:00:00.000Z","message":{"id":"m1","role":"assistant","usage":{"input_tokens":1,"cache_read_input_tokens":367000,"cache_creation_input_tokens":195,"output_tokens":9,"cache_creation":{"ephemeral_1h_input_tokens":195}},"content":[]}}"#);
+        parser.fold_line(r#"{"type":"system","subtype":"compact_boundary","uuid":"b1","compactMetadata":{"trigger":"manual","preTokens":367196,"postTokens":15853}}"#);
+        let t = parser.to_info().tokens.expect("tokens");
+        assert_eq!((t.last_prompt, t.last_call_ms), (15_853, None));
+        assert_eq!(t.cache_read, 367_000, "累计不回退");
+        parser.fold_line(r#"{"type":"assistant","timestamp":"2026-12-10T10:01:00.000Z","message":{"id":"m2","role":"assistant","usage":{"input_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":16000,"output_tokens":5,"cache_creation":{"ephemeral_1h_input_tokens":16000}},"content":[]}}"#);
+        let t = parser.to_info().tokens.expect("tokens");
+        assert_eq!(t.last_prompt, 16_003);
+        assert!(t.last_call_ms.is_some());
+    }
+
+    /// 正文里提到 compact_boundary 的 assistant 行照常记用量（redteam-2 复现）。
+    #[test]
+    fn assistant_line_mentioning_compact_boundary_still_counts() {
+        let mut parser = CLAUDE_TRANSCRIPT.new_parser();
+        parser.fold_line(r#"{"type":"assistant","timestamp":"2026-12-10T10:00:00.000Z","message":{"id":"m1","role":"assistant","usage":{"input_tokens":1,"cache_read_input_tokens":500,"cache_creation_input_tokens":0,"output_tokens":2},"content":[{"type":"text","text":"解析 \"compact_boundary\" 行"}]}}"#);
+        let t = parser.to_info().tokens.expect("tokens");
+        assert_eq!(t.cache_read, 500);
     }
 
     #[test]

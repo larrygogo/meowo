@@ -240,23 +240,12 @@ fn splice_stored_launch_args(
             }
         }
     }
-    if selections.is_empty() {
-        return;
-    }
-    // 未知 option/choice 由声明表兜底（忽略/落默认），模型只认清单里的 id，用户输入进不了 argv。
-    // 模型参数只在「带参重启」机制的 agent 上回放（resolve_session_args 的 resuming）。
-    // 按本次恢复**实际生效的目标账号**解析 env（而非旧的 store.session_profile），
-    // 切号恢复时才能按新账号的模型清单/配置回放启动参数。
-    let env = crate::profile::env_of(agent.id(), target_profile);
-    // 接回也带会话的项目目录：Codex 的项目层 `.codex/config.toml` 要据此看（做空第五轮 P4）。
-    let cwd = store.session_cwd(sid).ok().flatten();
-    let args = crate::session_settings::terminal_args_for_selections(
-        agent,
-        &selections,
-        &env,
-        cwd.as_deref().map(std::path::Path::new),
-        true,
-    );
+    // 没存过启动选项的会话（外部接入、从没选过）也要带压缩时机：它只看 Meowo 设置，不看存档。
+    let args = if selections.is_empty() {
+        crate::session_settings::compaction_args(agent)
+    } else {
+        stored_args(agent, &store, sid, &selections, target_profile)
+    };
     if args.is_empty() {
         return;
     }
@@ -266,6 +255,31 @@ fn splice_stored_launch_args(
     for (offset, arg) in args.into_iter().enumerate() {
         resume.insert(insert_at + offset, arg);
     }
+}
+
+/// 存档里的启动选项翻成参数（含压缩时机）。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn stored_args(
+    agent: &'static dyn meowo_agent::AgentPlugin,
+    store: &meowo_store::Store,
+    sid: i64,
+    selections: &std::collections::HashMap<String, String>,
+    target_profile: Option<&str>,
+) -> Vec<String> {
+    // 未知 option/choice 由声明表兜底（忽略/落默认），模型只认清单里的 id，用户输入进不了 argv。
+    // 模型参数只在「带参重启」机制的 agent 上回放（resolve_session_args 的 resuming）。
+    // 按本次恢复**实际生效的目标账号**解析 env（而非旧的 store.session_profile），
+    // 切号恢复时才能按新账号的模型清单/配置回放启动参数。
+    let env = crate::profile::env_of(agent.id(), target_profile);
+    // 接回也带会话的项目目录：Codex 的项目层 `.codex/config.toml` 要据此看（做空第五轮 P4）。
+    let cwd = store.session_cwd(sid).ok().flatten();
+    crate::session_settings::terminal_args_for_selections(
+        agent,
+        selections,
+        &env,
+        cwd.as_deref().map(std::path::Path::new),
+        true,
+    )
 }
 
 /// 由运行时观测（statusline 的模型显示名 + 精确上下文窗口）推断存档模型档应改成哪档。

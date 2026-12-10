@@ -13,8 +13,26 @@ pub use meowo_agent::{Account, USAGE_UNSUPPORTED};
 
 mod idle;
 
-/// 用量缓存的新鲜期：期内的 force 刷新直接吃缓存，不打 API。
+/// 用量缓存的新鲜期：期内的 force 刷新直接吃缓存，不打 API。插件可以声明得更长（见 [`fresh_ms`]）。
 const USAGE_FRESH_MS: i64 = 60_000;
+
+/// 这家两次联网取用量的最短间隔：插件声明的（agy 起一次 CLI 要 5 秒，声明 10 分钟），没声明用默认。
+fn fresh_ms(id: AgentId) -> i64 {
+    account_cap(id).map_or(USAGE_FRESH_MS, |cap| cap.usage_refetch_ms())
+}
+
+/// 同一账号同时只取一次：灵动岛和几个对话窗常在同一时刻到点，原先各自起一次 agy（日志里成对出现）。
+/// 后到的等先到的取完，再按新鲜期读它写回的结果。
+fn fetch_lock(id: AgentId, profile: &Option<String>) -> std::sync::Arc<std::sync::Mutex<()>> {
+    type Locks = std::collections::HashMap<ProfileUsageKey, std::sync::Arc<std::sync::Mutex<()>>>;
+    static LOCKS: std::sync::LazyLock<std::sync::Mutex<Locks>> = std::sync::LazyLock::new(Default::default);
+    LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry((id.as_str().to_owned(), profile.clone()))
+        .or_default()
+        .clone()
+}
 
 // ═══ 共享 I/O 工具 ═══
 
@@ -176,14 +194,16 @@ pub fn usage_of(id: AgentId, force: bool) -> Result<ProviderUsage, String> {
     if !force {
         return read_cached_usage(id).ok_or_else(|| UNAVAILABLE.into());
     }
-    if cache_is_fresh(id, USAGE_FRESH_MS) {
+    // 固定本次请求对应的 profile。不能在取实况和完成请求时分别读“当前账号”：用户可能在
+    // 网络请求途中切换账号，旧请求随后回写就会让新账号顶着旧账号的额度。
+    let requested_profile = crate::profile::active_id(id.as_str());
+    let lock = fetch_lock(id, &requested_profile);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if cache_is_fresh(id, fresh_ms(id)) {
         if let Some(cached) = read_cached_usage(id) {
             return Ok(cached);
         }
     }
-    // 固定本次请求对应的 profile。不能在取实况和完成请求时分别读“当前账号”：用户可能在
-    // 网络请求途中切换账号，旧请求随后回写就会让新账号顶着旧账号的额度。
-    let requested_profile = crate::profile::active_id(id.as_str());
     let inst = installation_for_profile(id, requested_profile.as_deref()).ok_or(UNAVAILABLE)?;
     let u = fetch_with_policy(id, &requested_profile, &inst, read_cached_usage(id).as_ref())?;
     if !write_cached_usage_for_profile(id, &requested_profile, &u) {
@@ -367,6 +387,8 @@ pub fn usage_of_profile(id: AgentId, profile: Option<&str>) -> Result<ProviderUs
         return Err(USAGE_UNSUPPORTED.into());
     }
     let key = (id.as_str().to_owned(), requested.clone());
+    let lock = fetch_lock(id, &requested);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let now = now_ms();
     if let Some(hit) = profile_usage_cache_hit(
         &PROFILE_USAGE_CACHE
@@ -374,6 +396,7 @@ pub fn usage_of_profile(id: AgentId, profile: Option<&str>) -> Result<ProviderUs
             .unwrap_or_else(|e| e.into_inner()),
         &key,
         now,
+        fresh_ms(id),
     ) {
         return hit;
     }
@@ -421,10 +444,11 @@ fn profile_usage_cache_hit(
     cache: &ProfileUsageCache,
     key: &ProfileUsageKey,
     now: i64,
+    fresh_ms: i64,
 ) -> Option<Result<ProviderUsage, String>> {
     let (at, result) = cache.get(key)?;
     let window = if result.is_ok() {
-        USAGE_FRESH_MS
+        fresh_ms
     } else {
         PROFILE_USAGE_FAIL_FRESH_MS
     };
@@ -672,23 +696,36 @@ mod tests {
         let mut cache = std::collections::HashMap::new();
         let work: ProfileUsageKey = ("claude".into(), Some("work".into()));
         let spare: ProfileUsageKey = ("claude".into(), Some("spare".into()));
-        assert_eq!(profile_usage_cache_hit(&cache, &work, 1_000), None);
+        assert_eq!(profile_usage_cache_hit(&cache, &work, 1_000, USAGE_FRESH_MS), None);
         cache.insert(work.clone(), (1_000, Ok(ProviderUsage::default())));
         cache.insert(spare.clone(), (1_000, Err("USAGE_SERVER".to_string())));
         // 成功结果 60s 内复用，不再打上游
         assert_eq!(
-            profile_usage_cache_hit(&cache, &work, 60_999),
+            profile_usage_cache_hit(&cache, &work, 60_999, USAGE_FRESH_MS),
             Some(Ok(ProviderUsage::default()))
         );
-        assert_eq!(profile_usage_cache_hit(&cache, &work, 61_000), None);
+        assert_eq!(profile_usage_cache_hit(&cache, &work, 61_000, USAGE_FRESH_MS), None);
         // 失败 10s 内也不重打，之后放行重试
-        assert_eq!(profile_usage_cache_hit(&cache, &spare, 10_999), Some(Err("USAGE_SERVER".to_string())));
-        assert_eq!(profile_usage_cache_hit(&cache, &spare, 11_000), None);
+        assert_eq!(profile_usage_cache_hit(&cache, &spare, 10_999, USAGE_FRESH_MS), Some(Err("USAGE_SERVER".to_string())));
+        assert_eq!(profile_usage_cache_hit(&cache, &spare, 11_000, USAGE_FRESH_MS), None);
         // 按 (家, 账号) 分键：别的账号不命中
+        // 声明了更长间隔的家（agy）：成功结果按它的间隔复用，失败仍是 10 秒。
+        assert!(profile_usage_cache_hit(&cache, &work, 599_999, 600_000).is_some());
+        assert_eq!(profile_usage_cache_hit(&cache, &work, 601_000, 600_000), None);
+        assert_eq!(profile_usage_cache_hit(&cache, &spare, 11_000, 600_000), None);
         assert_eq!(
-            profile_usage_cache_hit(&cache, &("codex".into(), Some("work".into())), 2_000),
+            profile_usage_cache_hit(&cache, &("codex".into(), Some("work".into())), 2_000, USAGE_FRESH_MS),
             None
         );
+    }
+
+    /// 联网取用量的间隔按插件声明：agy 每次要起整个 CLI，10 分钟；其余家默认 60 秒。
+    #[test]
+    fn refetch_interval_follows_the_plugin_declaration() {
+        if let Some(agy) = meowo_agent::by_id("antigravity").and_then(|p| p.account()) {
+            assert_eq!(agy.usage_refetch_ms(), 10 * 60_000);
+        }
+        assert_eq!(fresh_ms(meowo_agent::id::CLAUDE), USAGE_FRESH_MS);
     }
 
     /// 照 Orca：失败从 30 秒起翻倍退避、封顶 15 分钟；429 带 Retry-After 时至少等那么久。

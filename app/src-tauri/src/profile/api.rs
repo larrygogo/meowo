@@ -179,6 +179,18 @@ pub mod test_api {
     pub fn is_api(provider: &str, id: &str) -> bool {
         super::super::is_api(provider, Some(id))
     }
+    /// 与设置弹窗同一个模型列表入口。
+    pub async fn list_models(provider: &str, id: Option<&str>, base_url: &str, auth: &str, secret: Option<String>) -> Result<Vec<String>, String> {
+        crate::relay::list_profile_api_models(
+            provider.to_string(),
+            id.map(str::to_string),
+            base_url.to_string(),
+            auth.to_string(),
+            None,
+            secret,
+        )
+        .await
+    }
 }
 
 /// 改 API 账号的配置。`secret` 为 None 或空 = 密钥不变（清空密钥不走这里：那等于把账号废掉，

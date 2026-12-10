@@ -496,6 +496,13 @@ impl AgentPlugin for Kimi {
         Some(&ACP)
     }
 
+    /// 对话界面走官方 KAP 1.0.0（`kimi web --port 0 --json`），不再走 `kimi acp`：
+    /// `kimi acp` 不暴露 steer 且对回合中 `session/prompt` 返回 -32600，导致必须排队；
+    /// KAP 原生支持回合中 `/steer`、独立 `plan_mode`、结构化审批/提问与标题生成。
+    fn chat_protocol(&self) -> Option<crate::acp::ChatProtocol> {
+        Some(crate::acp::ChatProtocol::KimiKap)
+    }
+
     /// `--add-dir`（kimi 2.7.2 `--help`：Add an additional workspace directory）。
     /// 只在 2.7.2 上查证过有 `--add-dir`；Lead 支持到 2.5.x，那些版本不认就会起不来（redteam-1 问题 5）。
     fn dir_grant_floor(&self) -> Option<(u32, u32, u32)> {
@@ -935,6 +942,14 @@ impl AgentPlugin for Kimi {
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    fn reports_token_usage(&self) -> bool {
+        true
+    }
+
+    fn compact_command(&self) -> Option<&'static str> {
+        Some("/compact")
     }
 
     fn slash_commands(&self) -> &'static [&'static str] {

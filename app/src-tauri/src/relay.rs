@@ -192,7 +192,39 @@ pub(crate) fn profile_api_env(agent: &str, id: &str, api: &ProfileApi) -> Vec<(S
     let Some(cap) = api_profile_cap(agent) else { return Vec::new() };
     let Some(key) = named_secret(&profile_secret_key(agent, id)) else { return Vec::new() };
     let rule = api.as_rule();
-    cap.profile_env(relay_config_for(&rule, cap), &key)
+    let mut env = cap.profile_env(relay_config_for(&rule, cap), &key);
+    match crate::profile::compat::endpoint(agent, id, &api.base_url) {
+        Ok(Some(endpoint)) => {
+            for (name, value) in &mut env {
+                if name == "ANTHROPIC_BASE_URL" {
+                    *value = endpoint;
+                    break;
+                }
+            }
+            let mut no_proxy = env
+                .iter()
+                .find(|(name, _)| name == "NO_PROXY" || name == "no_proxy")
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default();
+            for host in ["127.0.0.1", "localhost", "::1"] {
+                if !no_proxy.split(',').any(|item| item.trim() == host) {
+                    if !no_proxy.is_empty() {
+                        no_proxy.push(',');
+                    }
+                    no_proxy.push_str(host);
+                }
+            }
+            env.retain(|(name, _)| name != "NO_PROXY" && name != "no_proxy");
+            env.push(("NO_PROXY".into(), no_proxy.clone()));
+            env.push(("no_proxy".into(), no_proxy));
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("Meowo profile[{agent}/{id}]: API 兼容层启动失败：{error}");
+            return Vec::new();
+        }
+    }
+    env
 }
 
 /// API 账号启动时要追加的参数。没配密钥 → 原样返回（与 [`profile_api_env`] 同一口径）。
@@ -847,7 +879,15 @@ async fn fetch_models(
                 timeout: Duration::from_secs(15),
             })
             .map_err(|e| match e {
-                HttpError::Status(code, _) => format!("中转返回 HTTP {code}"),
+                HttpError::Status(code, body) => {
+                    let body = body.replace(&key, "<redacted>");
+                    let detail = body.trim().chars().take(4000).collect::<String>();
+                    if detail.is_empty() {
+                        format!("中转返回 HTTP {code}")
+                    } else {
+                        format!("中转返回 HTTP {code}：{detail}")
+                    }
+                }
                 HttpError::Transport(message) => format!("连接中转失败：{message}"),
             })?;
         parse_model_ids(&body)

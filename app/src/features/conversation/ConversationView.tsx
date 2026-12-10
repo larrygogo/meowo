@@ -133,7 +133,7 @@ export function ConversationView(props: ConversationViewProps) {
     <RevealChangeContext.Provider value={contexts.revealChange}>
     <RevealFileContext.Provider value={contexts.revealFile}>
     {chatPage ? (
-      <ChatSessionPage {...chatPageProps} foldTurns />
+      <ChatSessionPage {...chatPageProps} foldTurns={false} />
     ) : <>
     <ChatActionsContext.Provider value={contexts.chatActions}>
     <EchoPhaseContext.Provider value={contexts.echoPhases}>
@@ -196,7 +196,7 @@ export function ConversationView(props: ConversationViewProps) {
             <div className="chat-empty is-note">{t.chat.handoffContinued}</div>
           )}
           <NewRowsContext.Provider value={newRowsId}>
-            <Transcript sessionId={sessionId} items={timelineItems} agent={transcriptAgent} activity={turnActivityOf(tone)} alive={history?.connected ?? false} foldTurns />
+            <Transcript sessionId={sessionId} items={timelineItems} agent={transcriptAgent} activity={turnActivityOf(tone)} alive={history?.connected ?? false} foldTurns={false} />
           </NewRowsContext.Provider>
           <JumpToLatest atBottom={scroll.atBottom} running={tone === "running"} unseenCount={scroll.unseenCount} onJump={scroll.jumpToLatest} />
         </>}

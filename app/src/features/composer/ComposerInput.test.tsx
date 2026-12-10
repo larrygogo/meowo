@@ -14,7 +14,7 @@ function setup(change: (props: ComposerInputProps) => void = () => {}) {
   const interrupt = vi.fn();
   const setArmed = vi.fn();
   const props: ComposerInputProps = {
-    composer: { prompt: "", setPrompt: vi.fn(), leaveRecall: vi.fn(), recallKey: () => false } as never,
+    composer: { prompt: "", quotes: [], setPrompt: vi.fn(), leaveRecall: vi.fn(), recallKey: () => false } as never,
     completion: { comboboxAria: {}, restartSlash: vi.fn(), trackAtToken: vi.fn(), completionKeyDown: () => false } as never,
     promptInputRef: createRef<HTMLTextAreaElement>(),
     setSendError: vi.fn(), pasteAttachments: vi.fn(async () => {}), disabled: false,

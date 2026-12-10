@@ -23,7 +23,7 @@ function setup(dirGone = false, subagent: ComposerFrameProps["subagent"] = { sho
     sessionId: 1, composeRef: createRef<HTMLElement>(), dirGone, locked: true, expanded: true,
     setExpanded, promptLong: false, compactChrome: false, showExternalViewerHint: false,
     gates: {} as never, composerGated: false, superseded: false,
-    composer: { prompt: "", attachments: [], setPrompt: vi.fn() } as never,
+    composer: { prompt: "", quotes: [], attachments: [], setPrompt: vi.fn() } as never,
     completion: {} as never, composerFiles: {} as never, review: {} as never,
     settingsNotice: { notice: null, deferred: false, cancel: vi.fn() },
     suggestion: null, running: false, acceptSuggestion: vi.fn(),
