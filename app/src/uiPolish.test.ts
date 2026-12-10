@@ -72,7 +72,7 @@ describe("U2 断行", () => {
   });
   it("每条 white-space: pre / pre-wrap 的规则要么在等宽内容里退回 auto，要么登记为正文", () => {
     // 保留换行的正文（消息气泡、思考、提问、提示），按正文断行；其余都是代码、日志、终端画面。
-    const PROSE = new Set([".app-confirm p > span", ".chat-queued-bubble", ".sa-toast > span", ".chat-sidebar-error.is-multiline span",
+    const PROSE = new Set([".app-confirm p > span", ".chat-queued-bubble", ".chat-user-quote", ".chat-compose-quote-text", ".sa-toast > span", ".chat-sidebar-error.is-multiline span",
       ".chat-diff-text > .chat-diff-cmt", ".pr-comment p, .pr-event p", ".pr-confirm-body", ".chat-text", ".chat-reasoning div",
       ".chat-tool-out", ".chat-approval-prewrap", ".chat-side-answer-body", ".up-notes-body",
       // 发图时 agent 附的那句说明（ChatImage.tsx）：是 agent 说的话，保留它的换行。

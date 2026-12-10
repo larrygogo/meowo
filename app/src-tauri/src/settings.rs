@@ -5,6 +5,18 @@ use std::path::PathBuf;
 use tauri::Emitter;
 use tauri_plugin_autostart::ManagerExt;
 
+fn default_idle_compact_min() -> u64 {
+    100_000
+}
+
+/// 设置里的压缩时机换成插件要的形态（0 = 跟随 CLI）。
+pub(crate) fn compaction_prefs(settings: &Settings) -> meowo_agent::CompactionPrefs {
+    meowo_agent::CompactionPrefs {
+        idle_min: (settings.idle_compact_min > 0).then_some(settings.idle_compact_min),
+        auto_at: (settings.auto_compact_at > 0).then_some(settings.auto_compact_at),
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -227,6 +239,13 @@ pub(crate) struct Settings {
     /// 缺席即全开，老 settings.json 和以后新接入的 agent 都不用迁移。
     #[serde(default)]
     pub(crate) usage_polling_disabled: Vec<String>,
+    /// 闲置时提前压缩：上下文到这个大小、会话闲置到缓存快过期时，由 CLI 自己先压缩（启动时按会话传给支持的
+    /// agent，不写它们的配置文件）。缺省 100000；0 = 关闭（跟随 CLI 自己的设置）。
+    #[serde(default = "default_idle_compact_min")]
+    pub(crate) idle_compact_min: u64,
+    /// 自动压缩点（token 数），启动时按会话传给支持的 agent。0 / 缺省 = 跟随 CLI 自己的设置。
+    #[serde(default)]
+    pub(crate) auto_compact_at: u64,
     /// 是否显示卡片 hover「轻推」预览（最近一条 AI 正文）。缺省开启，兼容老 settings.json。
     #[serde(default = "default_true")]
     pub(crate) preview_enabled: bool,
@@ -407,6 +426,8 @@ impl Default for Settings {
             card_menu_mode: default_card_menu_mode(),
             profile_switch_running: default_profile_switch_running(),
             usage_polling_disabled: Vec::new(),
+            idle_compact_min: default_idle_compact_min(),
+            auto_compact_at: 0,
             preview_enabled: true,
             click_through_enabled: false,
             browser_agent: true,

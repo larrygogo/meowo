@@ -45,7 +45,7 @@ describe("输入框底栏的摆放", () => {
       render: () => <><button type="button" className="mode-x">模式</button><button type="button" className="model-x">模型</button></>,
     };
     const draft = {
-      prompt: "草稿", setPrompt: () => {}, attachments: [], inputRef: createRef<HTMLTextAreaElement>(), notice: "",
+      prompt: "草稿", setPrompt: () => {}, quotes: [], removeQuote: () => {}, setOutgoing: () => {}, attachments: [], inputRef: createRef<HTMLTextAreaElement>(), notice: "",
       pasteFiles: () => {}, chooseFiles: () => {}, removeAttachment: () => {}, annotate: () => {},
     };
     render(<ChatComposer

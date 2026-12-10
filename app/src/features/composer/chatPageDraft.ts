@@ -10,6 +10,10 @@ export function chatPageDraftOf(draft: ComposerDraft, files: ComposerAttachments
   return {
     prompt: draft.prompt,
     setPrompt: draft.setPrompt,
+    quotes: draft.quotes,
+    removeQuote: draft.removeQuote,
+    outgoing: draft.outgoing,
+    setOutgoing: draft.setOutgoing,
     attachments: draft.attachments,
     inputRef: draft.promptInputRef,
     notice: files.attachmentNotice,

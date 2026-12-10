@@ -40,7 +40,6 @@ pub(crate) struct PromptInput {
 }
 
 impl PromptInput {
-    #[cfg(test)]
     pub(crate) fn plain(text: String) -> Self {
         Self { text, attachments: Vec::new() }
     }

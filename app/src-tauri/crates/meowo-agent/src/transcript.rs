@@ -453,6 +453,51 @@ pub struct TranscriptInfo {
     /// 最近主回合的结束时间，不分完成、失败、取消；新回合开始即清空。对话界面收 agent 自己开的回合用：
     /// 那种回合以失败结束时没有 `completed_at`，只凭它不收的话会话一直「运行中」。只有 Kimi 填。
     pub ended_at: Option<i64>,
+    /// 本会话主链累计的 token 去向（每次模型调用相加）。None = 这家日志里读不到拆分用量。
+    pub tokens: Option<TokenTotals>,
+}
+
+/// 一个会话累计的 token 去向。每次模型调用都会把整段上下文再送一遍，所以 `cache_read`
+/// 通常远大于其余几项——长会话的花费主要在这里。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TokenTotals {
+    /// 没走缓存的输入。
+    pub input: u64,
+    /// 命中缓存读取的输入。
+    pub cache_read: u64,
+    /// 写进缓存的输入（缓存过期后重来一遍也算在这里）。
+    pub cache_write: u64,
+    /// 输出（含思考）。
+    pub output: u64,
+    /// 最近一次模型调用的时间（Unix 毫秒）。缓存从这一刻起计时。
+    pub last_call_ms: Option<i64>,
+    /// 最近一次写缓存用的保留时长（秒）。日志里分不出时为 None。
+    pub cache_ttl_secs: Option<u32>,
+    /// 最近一次调用送进去的整段上下文（未缓存输入 + 读缓存 + 写缓存）。
+    pub last_prompt: u64,
+}
+
+impl TokenTotals {
+    /// 记一次模型调用。
+    pub fn add_call(&mut self, input: u64, cache_read: u64, cache_write: u64, output: u64) {
+        self.input += input;
+        self.cache_read += cache_read;
+        self.cache_write += cache_write;
+        self.output += output;
+        self.last_prompt = input + cache_read + cache_write;
+    }
+
+    /// 撤回一次已记的调用（同一次调用在日志里分多行写、后一行用量更全时用）。
+    pub fn sub_call(&mut self, input: u64, cache_read: u64, cache_write: u64, output: u64) {
+        self.input = self.input.saturating_sub(input);
+        self.cache_read = self.cache_read.saturating_sub(cache_read);
+        self.cache_write = self.cache_write.saturating_sub(cache_write);
+        self.output = self.output.saturating_sub(output);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.input + self.cache_read + self.cache_write + self.output == 0
+    }
 }
 
 /// 一件还在跑的后台工作（transcript 里有启动回执、还没见到结局）。

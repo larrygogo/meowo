@@ -50,6 +50,8 @@ import { useChatSettings } from "./useChatSettings";
 import type { JournalState } from "./useJournal";
 
 export type ChatPageDraft = ComposerDraft & {
+  /** 发出去的原文：引用小框拼成 `> ` 引用块放在正文前面（joinComposerQuotes）。 */
+  outgoing: string;
   /** 发出去了：清掉这份草稿（期间又改过的不动）。 */
   clearSent: (sent: { prompt: string; attachments: ComposerDraft["attachments"] }) => void;
   /** 排队卡片的「放回输入框」。 */
@@ -297,7 +299,7 @@ export function ChatSessionPage(props: Props) {
   };
 
   const submit = async (interrupt = false) => {
-    const sent = { prompt: draft.prompt, attachments: draft.attachments };
+    const sent = { prompt: draft.outgoing, attachments: draft.attachments };
     const bare = sent.prompt.trim();
     if ((!bare && sent.attachments.length === 0) || send.sending) return;
     if (sendBlocked) { setSendError(sendBlocked); return; }
@@ -570,6 +572,9 @@ export function ChatSessionPage(props: Props) {
             starred: props.starred,
             onMore: props.onModelMore,
             onPickOther: props.onPickOther,
+            onCompact: chatUi?.compact_command
+              ? () => { setSendError(""); void send.send({ prompt: chatUi.compact_command!, attachments: [] }); }
+              : null,
           })]}
           below={sendError ? <div className="chat-send-error">
             <span role="alert">{sendError}</span>

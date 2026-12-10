@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendQuote, pickQuote, quoteBlock, QuoteSelection } from "./QuoteSelection";
+import { findQuoteSource, joinComposerQuotes, pickQuote, quoteBlock, QuoteSelection, splitComposerQuotes, splitUserQuotes } from "./QuoteSelection";
 
 afterEach(() => {
   cleanup();
@@ -13,15 +13,67 @@ describe("引用块", () => {
     expect(quoteBlock("第一行\n\n\n\n第二行\r\n第三行")).toBe("> 第一行\n>\n> 第二行\n> 第三行");
   });
 
-  it("接在输入框已有内容后面：可以连引几段，中间夹自己的话；光标位置在末尾", () => {
-    const first = appendQuote("", "顺手把全局圆角从 6 改成 8");
-    expect(first).toBe("> 顺手把全局圆角从 6 改成 8\n\n");
-    const second = appendQuote(`${first}这个不要动   \n`, "第三点");
-    expect(second).toBe("> 顺手把全局圆角从 6 改成 8\n\n这个不要动\n\n> 第三点\n\n");
+  it("引用小框拼进发出去的原文：引用块在前、各段空一行；没有引用时正文原样", () => {
+    expect(joinComposerQuotes([], "  原样  ")).toBe("  原样  ");
+    expect(joinComposerQuotes(["第一段\n\n第二行", "另一句"], "会漏吗？")).toBe("> 第一段\n>\n> 第二行\n\n> 另一句\n\n会漏吗？");
+    expect(joinComposerQuotes(["只有引用"], "  ")).toBe("> 只有引用\n\n");
+  });
+
+  it("原文装回输入框：引用行回到小框，其余进正文；拼了再拆得回原样", () => {
+    expect(splitComposerQuotes("a > b\n没有引用")).toEqual({ quotes: [], own: "a > b\n没有引用" });
+    const quotes = ["第一段\n\n第二行", "另一句"];
+    expect(splitComposerQuotes(joinComposerQuotes(quotes, "会漏吗？"))).toEqual({ quotes, own: "会漏吗？" });
+    expect(splitComposerQuotes(joinComposerQuotes(quotes, ""))).toEqual({ quotes, own: "" });
   });
 
   it("太长的引用截断并加省略号", () => {
     expect(quoteBlock("字".repeat(2100)).length).toBeLessThan(2010);
+  });
+});
+
+describe("用户气泡拆出引用段", () => {
+  it("引用块与正文交错的原文拆回引用段与正文段，引用前后的空行去掉", () => {
+    const body = "> 第一段\n>\n> 第二行\n\n这句改哪？\n\n> 另一句\n\n会漏吗？";
+    expect(splitUserQuotes(body)).toEqual([
+      { quote: true, text: "第一段\n\n第二行" },
+      { quote: false, text: "这句改哪？" },
+      { quote: true, text: "另一句" },
+      { quote: false, text: "会漏吗？" },
+    ]);
+  });
+
+  it("缩进后的 > 和行内 > 不算引用", () => {
+    expect(splitUserQuotes("if a > b\n  > 不是引用\n>不带空格也不是")).toEqual([
+      { quote: false, text: "if a > b\n  > 不是引用\n>不带空格也不是" },
+    ]);
+  });
+});
+
+describe("引用小框找回原文", () => {
+  afterEach(() => { document.body.innerHTML = ""; });
+
+  function mount(html: string) {
+    document.body.innerHTML = html;
+    return document.getElementById("from")!;
+  }
+
+  it("忽略空白差异找到原文，从近往远找，只找这条消息之前的回复", () => {
+    const from = mount(`
+      <article class="chat-message is-assistant"><div class="chat-text" id="old"><p>规则都收进了 <code>login.ts</code></p></div></article>
+      <article class="chat-message is-assistant"><div class="chat-text" id="near"><p>规则都收进了</p><p><code>login.ts</code>，删掉了重复判断</p></div></article>
+      <article class="chat-message is-user"><button id="from">引用</button></article>
+      <article class="chat-message is-assistant"><div class="chat-text"><p>规则都收进了 login.ts</p></div></article>`);
+    const range = findQuoteSource(from, "规则都收进了\nlogin.ts")!;
+    expect(range.toString().replace(/\s+/g, "")).toBe("规则都收进了login.ts");
+    expect(document.getElementById("near")!.contains(range.startContainer)).toBe(true);
+  });
+
+  it("超长被截断的引用退回按开头定位；原文不在页面上返回 null", () => {
+    const from = mount(`
+      <article class="chat-message is-assistant"><div class="chat-text"><p>${"甲".repeat(50)}乙</p></div></article>
+      <article class="chat-message is-user"><button id="from">引用</button></article>`);
+    expect(findQuoteSource(from, `${"甲".repeat(50)}丙…`)).not.toBeNull();
+    expect(findQuoteSource(from, "页面上没有的话")).toBeNull();
   });
 });
 

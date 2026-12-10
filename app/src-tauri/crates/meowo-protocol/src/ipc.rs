@@ -651,6 +651,10 @@ pub struct ChatHistoryDto {
     pub context_pct: Option<i64>,
     #[cfg_attr(test, ts(type = "number | null"))]
     pub context_window: Option<i64>,
+    /// 本会话累计的 token 去向与缓存时钟。None = 这家日志读不到拆分用量。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub token_usage: Option<TokenUsageDto>,
     /// 会话跑在哪个账号（profile id）上；缺省 = 默认账号。上下文卡片据此查这个对话所用账号的额度。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
@@ -2258,4 +2262,28 @@ mod tests {
         );
         assert_eq!(PendingReviewKind::from_stored("future"), None);
     }
+}
+
+/// 一个会话累计的 token 去向（见 `ChatHistoryDto::token_usage`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsageDto {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub input: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub cache_read: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub cache_write: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub output: u64,
+    /// 最近一次调用送进去的整段上下文。
+    #[cfg_attr(test, ts(type = "number"))]
+    pub last_prompt: u64,
+    /// 最近一次模型调用的时间（Unix 毫秒）。
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub last_call_ms: Option<i64>,
+    /// 最近一次写缓存的保留时长（秒）；分不出时为 null，前端不显示缓存倒计时。
+    pub cache_ttl_secs: Option<u32>,
 }

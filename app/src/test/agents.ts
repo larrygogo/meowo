@@ -200,6 +200,8 @@ export function chatUi(provider: string, custom: SlashCommand[] = []): ChatUi | 
     attention_patterns: ATTENTION_PATTERNS[provider] ?? [],
     model_presets: MODEL_PRESETS[provider] ?? [],
     model_select_command: provider === "claude" ? "/model" : null,
+    // 与后端同源:五家插件都声明了 /compact。
+    compact_command: "/compact",
     // 与后端同源:claude 插件 model_select_reply(2.1.322 包内模板取证)。
     model_select_reply: provider === "claude" ? { confirm_pattern: "set model to ", reject_pattern: CLAUDE_MODEL_REJECT_PATTERN } : null,
     // 对话中途切换的二次确认框：取共享样例里的规格（Rust 测试逐字核对与插件声明一致）。
@@ -453,6 +455,9 @@ export function descriptors(installed: string[]): AgentDescriptor[] {
     // 与后端同源：只有 Claude 声明了账号级 API 接入（RelayCap::api_profiles）。
     supports_api_profiles: id === "claude" && SUPPORTS_PROFILES.has(id),
     supports_context: SUPPORTS_CONTEXT.has(id),
+    supports_token_usage: ["claude", "codex", "kimi"].includes(id),
+    supports_idle_compact: id === "claude",
+    supports_auto_compact: id === "claude" || id === "codex",
     supports_chat_export: SUPPORTS_CHAT_EXPORT.has(id),
     // 旧用例明确覆盖原生CLI路径；协议托管用例需单独开启能力并给真实结构化历史。
     // 与后端事实对齐:claude/codex/kimi 声明了 CrossAccountSession(会话能搬去另一个账号);

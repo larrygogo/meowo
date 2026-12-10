@@ -139,7 +139,7 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
   activity?: TurnActivity;
   /** 会话进程是否还活着（后台子任务的「进行中」只在活着时成立）。缺省沿用外层。 */
   alive?: boolean;
-  /** 回合折叠：已结束的回复只露最终回答，过程收成一行。对话窗固定开，缺省关留给测试看完整过程。 */
+  /** 回合折叠：已结束的回复只露最终回答，过程收成一行。对话窗固定关（回合过程照常展开显示）。 */
   foldTurns?: boolean;
 }) {
   useRecheckPathLinksWhenSettled(activity);

@@ -30,6 +30,8 @@ struct TranscriptSample {
     /// agent 自己起的标题(claude 的 ai-title / custom-title)。None = 还没起或该 agent 不从
     /// transcript 取标题,此时顶栏用 DB 标题。
     title: Option<String>,
+    /// 累计 token 去向（见 ChatHistoryDto::token_usage）。
+    tokens: Option<meowo_agent::TokenTotals>,
     /// 采样时 DB 里的标题。DB 标题一变(改名)缓存立刻作废:改名会往 transcript 追加
     /// custom-title,不作废的话顶栏要拿着旧 ai-title 再撑最多 5 秒,侧栏却已是新名。
     db_title: Option<String>,
@@ -248,6 +250,7 @@ fn load_chat_history(
         agent_modes: Vec::new(),
         context_pct: context.used_pct,
         context_window: context.window_size,
+        token_usage: None,
         profile: header.profile.clone(),
         current_activity: header.current_activity.clone(),
         // 与看板 tab_class 的地基同源（live_view）：DB 的 running 在进程死后、
@@ -378,6 +381,7 @@ fn load_chat_history(
                     errored: info.as_ref().is_some_and(|info| info.error.is_some()),
                     busy_subagents: info.as_ref().map_or(0, |info| info.busy_subagents),
                     busy_shells: info.as_ref().map_or(0, |info| info.busy_shells),
+                    tokens: info.as_ref().and_then(|info| info.tokens),
                     title: info
                         .and_then(|info| info.title)
                         .filter(|_| super::agent_resolves_transcript_title(&history.provider)),
@@ -392,6 +396,15 @@ fn load_chat_history(
         history.errored = sample.errored;
         history.busy_subagents = sample.busy_subagents;
         history.busy_shells = sample.busy_shells;
+        history.token_usage = sample.tokens.map(|t| meowo_protocol::ipc::TokenUsageDto {
+            input: t.input,
+            cache_read: t.cache_read,
+            cache_write: t.cache_write,
+            output: t.output,
+            last_prompt: t.last_prompt,
+            last_call_ms: t.last_call_ms,
+            cache_ttl_secs: t.cache_ttl_secs,
+        });
         // 侧栏/看板列表显示的是 transcript 里 claude 起的标题(live_item 覆盖 task_title),
         // DB 要等这一回合的 Stop hook 才同步。顶栏只读 DB 时首回合内两边对不上
         // (2026-11-04 手机实拍:顶栏是首条 prompt,侧栏已是 ai-title)。
@@ -1790,6 +1803,7 @@ mod tests {
             errored: false,
             busy_subagents: 0,
             busy_shells: 0,
+            tokens: None,
             title: Some("ai 起的".into()),
             db_title: Some("首条 prompt".into()),
         };

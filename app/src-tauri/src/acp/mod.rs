@@ -396,13 +396,26 @@ pub(crate) async fn send_acp_prompt(
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let input = adapter::PromptInput { text, attachments: attachments.unwrap_or_default() };
-        let plain = input.to_plain_text();
-        // 先判再写：CLI 收到这句就触发 UserPromptSubmit，答复得在那之前写好（同 write_managed_terminal）。
-        crate::typed_input::submitted(&crate::db_path(), session_id, &plain);
-        prompt(app, session_id, input)
+        send_prompt_input_blocking(app, session_id, input)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// 后端自己替用户发一句（换账号前的压缩），和对话页发送同一条路。
+pub(crate) fn send_prompt_blocking(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
+    send_prompt_input_blocking(app, session_id, adapter::PromptInput::plain(text))
+}
+
+fn send_prompt_input_blocking(
+    app: tauri::AppHandle,
+    session_id: i64,
+    input: adapter::PromptInput,
+) -> Result<(), String> {
+    let plain = input.to_plain_text();
+    // 先判再写：CLI 收到这句就触发 UserPromptSubmit，答复得在那之前写好（同 write_managed_terminal）。
+    crate::typed_input::submitted(&crate::db_path(), session_id, &plain);
+    prompt(app, session_id, input)
 }
 
 #[tauri::command]
