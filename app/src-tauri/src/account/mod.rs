@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 pub use meowo_agent::{Account, USAGE_UNSUPPORTED};
 
+mod idle;
+
 /// 用量缓存的新鲜期：期内的 force 刷新直接吃缓存，不打 API。
 const USAGE_FRESH_MS: i64 = 60_000;
 
@@ -261,7 +263,17 @@ fn fetch_with_policy(
         }
     };
     let p = crate::ports::HostPorts::for_agent(id);
-    let result = account_cap(id).ok_or(UNAVAILABLE)?.fetch_usage(inst, &p.as_ports());
+    let cap = account_cap(id).ok_or(UNAVAILABLE)?;
+    let mut result = cap.fetch_usage(inst, &p.as_ports());
+    // 登录过期（切到久没用的账号最常见）：账号上没进程在跑时替它刷新一次再取。有进程在跑就不动，
+    // 刷新会把它手里的 refresh token 作废；它自己会刷新。
+    if result.as_ref().is_err_and(|code| code == meowo_agent::USAGE_EXPIRED) && account_idle(id, inst) {
+        match cap.refresh_login(inst, &p.as_ports()) {
+            Ok(()) => result = cap.fetch_usage(inst, &p.as_ports()),
+            Err(code) if code == USAGE_UNSUPPORTED => {}
+            Err(code) => result = Err(code),
+        }
+    }
     let mut map = BACKOFF.lock().unwrap_or_else(|e| e.into_inner());
     match &result {
         Ok(_) => {
@@ -282,6 +294,19 @@ fn fetch_with_policy(
         (Err(_), Some(u)) => Ok(u),
         (r, _) => r,
     }
+}
+
+/// 这个账号上没有这家的进程在跑。
+fn account_idle(id: AgentId, inst: &meowo_agent::Installation) -> bool {
+    let Some(plugin) = meowo_agent::by_id(id.as_str()) else {
+        return false;
+    };
+    // 区分账号用的变量名：随便拿一个账号目录问插件，取变量名。
+    let keys: Vec<String> = plugin
+        .installation_for_profile(&std::env::temp_dir())
+        .map(|i| i.profile_env().into_iter().map(|(k, _)| k).collect())
+        .unwrap_or_default();
+    idle::account_idle(plugin.process_names(), &inst.profile_env(), &keys)
 }
 
 /// 某个 Claude 账号最近的 statusline 额度，合上 `base` 里 statusline 没有的泳道。

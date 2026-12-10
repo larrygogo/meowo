@@ -191,4 +191,12 @@ pub trait AccountCap: Sync {
     fn usage_supported(&self, _inst: &Installation, _ports: &Ports) -> bool {
         true
     }
+
+    /// 替这个账号刷新过期的登录（换新 access token 并写回凭据）。默认不支持。
+    ///
+    /// 刷新会轮换 refresh token，正在这个账号上跑的 CLI 手里那份随之作废、下次自己刷新就失败。
+    /// 所以宿主只在确认没有进程跑在这个账号上时才调它；插件不自行判断。
+    fn refresh_login(&self, _inst: &Installation, _ports: &Ports) -> Result<(), String> {
+        Err(USAGE_UNSUPPORTED.into())
+    }
 }

@@ -171,6 +171,11 @@ pub mod test_api {
     pub fn secret_key(provider: &str, id: &str) -> String {
         crate::relay::profile_secret_key(provider, id)
     }
+    /// 对话界面建会话行（不起进程），返回这一行记下的账号。
+    pub fn chat_row_profile(provider: &str, cwd: &str, native_id: &str, env: &[(String, String)]) -> Option<String> {
+        let sid = crate::acp::session::create_row(provider, cwd, native_id, 1, env).ok()?;
+        crate::open_store(&crate::db_path()).ok()?.session_profile(sid).ok().flatten()
+    }
     pub fn is_api(provider: &str, id: &str) -> bool {
         super::super::is_api(provider, Some(id))
     }

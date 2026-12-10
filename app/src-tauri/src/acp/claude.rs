@@ -508,7 +508,7 @@ fn spawn(
     // 会话 id 是我们定的，先建行再开读：hook 上报（SessionStart 等）按同一个 id 落到这一行。
     // 重新打开时沿用原行，只换 pid、回到等待。
     let row = match reopen {
-        Reopen::No | Reopen::Fork { .. } => super::session::create_row("claude", cwd, &claude_id, pid),
+        Reopen::No | Reopen::Fork { .. } => super::session::create_row("claude", cwd, &claude_id, pid, env),
         Reopen::Row { sid, .. } => super::revive_row(sid, pid).map(|_| sid),
     };
     let sid = match row {

@@ -157,6 +157,12 @@ fn api_profiles_end_to_end() {
     let content = get(&env_o, "OPENCODE_CONFIG_CONTENT").expect("应注入配置");
     assert!(content.contains("https://oc.example.com/v1") && content.contains("sk-o") && content.contains("meowo-relay/ds-1"));
 
+    // ── 7. 对话界面建的会话记下账号：对话里多数家不开 hook，等不到 reporter 写；漏记时恢复
+    //       落回默认账号，Codex 的中转参数跟着丢。 ──
+    let cwd = meowo_dir.to_string_lossy().to_string();
+    assert_eq!(api::chat_row_profile("codex", &cwd, "thread-api", &env_c).as_deref(), Some(c.as_str()));
+    assert_eq!(api::chat_row_profile("kimi", &cwd, "session-default", &[]), None);
+
     let _ = std::fs::remove_dir_all(&claude_dir);
     let _ = std::fs::remove_dir_all(&meowo_dir);
 }
