@@ -2524,6 +2524,7 @@ New sessions already use System default's versions, and session history isn't af
         ? "Account switched. Restart the 1 running session of this agent onto the new account too? Its conversation is kept."
         : `Account switched. Restart the ${n} running sessions of this agent onto the new account too? Their conversations are kept.`,
     switchRestartConfirmLabel: "Restart them",
+    switchDeferred: (n: number) => `${n} ${n === 1 ? "session switches" : "sessions switch"} to the new account after finishing the current task`,
     // Accounts section rebuilt after Orca's Settings › Accounts (2026-11-27).
     accountsGroupDesc: (agent: string) => `Optional. Meowo can use your normal ${agent} login. Add accounts only if you want quick switching. `,
     usagePollingLabel: (agent: string) => `${agent} usage polling`,

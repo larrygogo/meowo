@@ -53,7 +53,7 @@ describe("RemoteUsage", () => {
     api.listProfiles.mockImplementation(async () => [profile(null, "", true)]);
     api.setActiveProfile.mockResolvedValue(undefined);
     api.sessionsOffActiveProfileCount.mockResolvedValue(0);
-    api.applyActiveProfileToSessions.mockResolvedValue(0);
+    api.applyActiveProfileToSessions.mockResolvedValue({ restarted: 0, deferred: 0 });
     api.getSettings.mockResolvedValue({ profile_switch_running: "ask" });
     confirm.appConfirm.mockResolvedValue(true);
   });
@@ -211,7 +211,7 @@ describe("RemoteUsage", () => {
       api.setActiveProfile.mockImplementation(async () => { calls.push("set"); });
       api.sessionsOffActiveProfileCount.mockImplementation(async () => { calls.push("count"); return 2; });
       confirm.appConfirm.mockImplementation(async () => { calls.push("confirm"); return true; });
-      api.applyActiveProfileToSessions.mockImplementation(async () => { calls.push("apply"); return 2; });
+      api.applyActiveProfileToSessions.mockImplementation(async () => { calls.push("apply"); return { restarted: 2, deferred: 0 }; });
       render(<RemoteUsage />);
 
       const button = await screen.findByRole("button", { name: "切换到工作" });
@@ -228,6 +228,17 @@ describe("RemoteUsage", () => {
       const list = within(await screen.findByRole("group", { name: "Claude 账号" }));
       await waitFor(() => expect(list.getByRole("button", { name: "切换到系统默认" })).toBeTruthy());
       expect(list.queryByRole("button", { name: "切换到工作" })).toBeNull();
+    });
+
+    it("切换：还在干活的会话等完成当前任务再换，并说明有几个", async () => {
+      api.getAccounts.mockResolvedValue([payload("claude", { usage: usage(30) })]);
+      api.listProfiles.mockResolvedValue(twoProfiles());
+      api.sessionsOffActiveProfileCount.mockResolvedValue(3);
+      api.getSettings.mockResolvedValue({ profile_switch_running: "restart" });
+      api.applyActiveProfileToSessions.mockResolvedValue({ restarted: 1, deferred: 2 });
+      render(<RemoteUsage />);
+      fireEvent.click(await screen.findByRole("button", { name: "切换到工作" }));
+      expect((await screen.findByRole("status")).textContent).toBe("2 个会话完成当前任务后再切换到新账号");
     });
 
     it("切换：与桌面同一份设置，直接重启不问、留在原账号不重启", async () => {

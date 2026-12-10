@@ -920,6 +920,7 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
 .remote-settings-desc { margin-top: 2px; color: var(--cc-text-faint); font-size: 12px; }
 .remote-settings-row .pswitch { flex: 0 0 auto; }
 .remote-settings-error { margin-top: 6px; color: var(--cc-fail-text); font-size: 12px; }
+.remote-settings-note { margin-top: 6px; color: var(--cc-text-dim); font-size: 12px; }
 
 .remote-usage-provider { padding: 12px 0; }
 .remote-usage-provider + .remote-usage-provider { border-top: var(--hairline) solid var(--cc-border); }
@@ -1080,6 +1081,7 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
 .remote-settings-screen .remote-settings-label { font-size: 16px; line-height: 1.35; }
 .remote-settings-screen .remote-settings-desc { font-size: 13px; line-height: 1.4; }
 .remote-settings-screen .remote-settings-error { margin: 10px 4px 0; font-size: 13px; }
+.remote-settings-screen .remote-settings-note { margin: 10px 4px 0; font-size: 13px; }
 /* 分段控件的视觉高度与桌面同档（每格 28、凹槽 32），不靠把控件撑高来凑触屏尺寸——撑高后它比同屏的
    文字行、开关都粗一圈（leader 2026-11-11 定的统一原则）；44px 的命中面靠 ::after 上下各扩 8px。
    开关 51×31（iOS 开关的尺寸），靠触屏块 ::after 外扩 6px 到 43，再由所在行 56px 的留白隔开。 */

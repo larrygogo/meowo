@@ -79,23 +79,12 @@ pub(crate) async fn takeover_managed_terminal(
 
 /// 把单个托管会话就地重启（停 → 等收掉 → 按恢复计划接回同一会话）。`Ok(true)` = 真的重启了它；
 /// `Ok(false)` = 没动它（恰在此刻自己退出了 / start 判重收敛）。
-/// - 切账号：`overrides = None`，账号随恢复计划迁到活跃账号（该不该动由 [`sessions_off_active_profile`] 判）。
+/// - 切账号：`overrides = None`，账号随恢复计划迁到活跃账号（该不该动由 `sessions_off_active_profile` 判）。
 /// - 切模型 / 模式（session_settings 的 Restart 机制）：`overrides` 是要合并进启动选项的选择，
 ///   Kimi `-r <id> -m <alias>`（research-kimi-gemini §2.3）、Antigravity `--conversation <id> --model <id>`。
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-pub(crate) fn restart_session_with(
-    app: &tauri::AppHandle,
-    broker: &crate::pty::PtyBroker,
-    store: &meowo_store::Store,
-    sid: i64,
-    provider: &str,
-    overrides: Option<std::collections::HashMap<String, String>>,
-) -> Result<bool, String> {
-    restart_session_checked(app, broker, store, sid, provider, overrides, None)
-}
-
-/// 同 [`restart_session_with`]，`before_stop` 在杀进程前一刻复核（宿主自己执行排队的切模型时用：
-/// 从看屏到这里之间用户可能打了字、CLI 可能自己开了新回合，做空 N4）。复核不过就不杀、原样返回它的错误。
+///
+/// `before_stop` 在杀进程前一刻复核（从看屏到这里之间用户可能打了字、CLI 可能自己开了新回合，做空 N4）。
+/// 复核不过就不杀、原样返回它的错误。
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(crate) fn restart_session_checked(
     app: &tauri::AppHandle,

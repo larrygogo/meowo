@@ -1621,7 +1621,7 @@ pub(crate) fn screen_allows_switch(
     crate::session_query::tab_class(connected, status, None, screen, background_busy) == Some("waiting")
 }
 
-fn host_idle(state: &crate::AppState, history: &meowo_protocol::ipc::ChatHistoryDto) -> bool {
+pub(crate) fn host_idle(state: &crate::AppState, history: &meowo_protocol::ipc::ChatHistoryDto) -> bool {
     let screen = if history.screen_assumed {
         None
     } else {

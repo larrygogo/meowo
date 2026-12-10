@@ -2857,6 +2857,7 @@ export const zh = {
     switchRestartConfirm: (n: number) =>
       `账号已切换。要把该 Agent 运行中的 ${n} 个会话也重启到新账号吗？对话内容保留。`,
     switchRestartConfirmLabel: "重启这些会话",
+    switchDeferred: (n: number) => `${n} 个会话完成当前任务后再切换到新账号`,
     // 照 Orca 的同名设置：切换后运行中的会话怎么办。重启时对话内容保留（按会话 id 恢复）。
     // 照 Orca 设置 › Accounts 重做的账号区（2026-11-27）。
     accountsGroupDesc: (agent: string) => `可选。Meowo 直接用本机的 ${agent} 登录，需要快速切换时再添加账号。`,
