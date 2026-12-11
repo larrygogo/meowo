@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { parseToolJson } from "./quoted";
 
 type Invoke = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
 type Point = { x: number; y: number };
@@ -28,7 +29,7 @@ async function agentEvaluate<T>(expression: string): Promise<T> {
     tool: "browser_evaluate",
     args: { expression },
   });
-  return JSON.parse(result.text) as T;
+  return parseToolJson<T>(result.text);
 }
 
 const describeNative = process.platform === "win32" ? describe : describe.skip;

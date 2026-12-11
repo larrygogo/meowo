@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { parseToolJson } from "./quoted";
 
 type Invoke = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -70,9 +71,9 @@ describe("面板浏览器：跳转后直接用返回的编号", () => {
       expect(page.text).toContain(`page ${pathname}`);
       const clicked = await agent("browser_click", { ref: refOf(page.text, `Go ${pathname}`) });
       expect(clicked.text).toContain("已点击");
-      const hits = JSON.parse(
+      const hits = parseToolJson<string[]>(
         (await agent("browser_evaluate", { expression: "window.__hits || []" })).text,
-      ) as string[];
+      );
       expect(hits).toEqual([pathname]);
     }
   });
@@ -81,7 +82,7 @@ describe("面板浏览器：跳转后直接用返回的编号", () => {
     await agent("browser_navigate", { url: `${origin}/slow/r` });
     await agent("browser_evaluate", { expression: "window.__old = 1" });
     const page = await agent("browser_reload");
-    const fresh = JSON.parse((await agent("browser_evaluate", { expression: "window.__old || 0" })).text);
+    const fresh = parseToolJson<number>((await agent("browser_evaluate", { expression: "window.__old || 0" })).text);
     expect(fresh).toBe(0);
     const clicked = await agent("browser_click", { ref: refOf(page.text, "Go /slow/r") });
     expect(clicked.text).toContain("已点击");
