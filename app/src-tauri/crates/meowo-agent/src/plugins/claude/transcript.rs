@@ -4184,11 +4184,22 @@ mod tests {
         };
         let body = [line("m1", "2026-12-10T10:01:00.000Z", 5), line("m1", "2026-12-10T10:01:02.000Z", 7), line("m2", "2026-12-10T10:03:30.500Z", 2)].join("\n") + "\n";
         std::fs::write(&path, body).unwrap();
-        let t = crate::transcript::exact_token_timeline(&CLAUDE_TRANSCRIPT, path.to_str().unwrap()).unwrap();
-        let _ = std::fs::remove_file(&path);
+        let read = || {
+            let t = crate::transcript::exact_token_timeline(&CLAUDE_TRANSCRIPT, path.to_str().unwrap()).unwrap();
+            t.buckets().iter().filter(|(_, c)| c.iter().any(|n| *n > 0)).cloned().collect::<Vec<_>>()
+        };
         let ms = |s: &str| crate::codec::iso8601_to_unix_ms(s).unwrap();
-        let live: Vec<_> = t.buckets().iter().filter(|(_, c)| c.iter().any(|n| *n > 0)).cloned().collect();
-        assert_eq!(live, vec![(ms("2026-12-10T10:01:02.000Z"), [7, 0, 0, 1]), (ms("2026-12-10T10:03:30.500Z"), [2, 0, 0, 1])]);
+        assert_eq!(read(), vec![(ms("2026-12-10T10:01:02.000Z"), [7, 0, 0, 1]), (ms("2026-12-10T10:03:30.500Z"), [2, 0, 0, 1])]);
+        // 追加：只读新增的行，之前的照旧；没换行的半行先不算。
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        write!(f, "{}\n{}", line("m4", "2026-12-10T10:05:00.000Z", 3), line("m5", "2026-12-10T10:06:00.000Z", 9)).unwrap();
+        drop(f);
+        assert_eq!(read().len(), 3);
+        // 文件被重写得更短：从头来。
+        std::fs::write(&path, line("m9", "2026-12-10T11:00:00.000Z", 4) + "\n").unwrap();
+        assert_eq!(read(), vec![(ms("2026-12-10T11:00:00.000Z"), [4, 0, 0, 1])]);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// fork 会话开头复制来的父会话调用（`/branch` 带 forkedFrom，`--fork-session` 带外来的

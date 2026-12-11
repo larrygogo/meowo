@@ -2007,10 +2007,11 @@ impl Store {
     ///
     /// 「合并进默认账号」的安全门：进行中的会话 reporter 仍会把 profile id 写回
     /// `sessions.profile`，此刻合并会让它们变成设置里查不到的幽灵账号。
-    pub fn profile_live_session_count(&self, profile: &str) -> Result<i64, StoreError> {
+    /// 账号 id 只在一家里唯一：只数这一家的，别家同名账号有会话在跑不该拦住合并。
+    pub fn profile_live_session_count(&self, provider: &str, profile: &str) -> Result<i64, StoreError> {
         let n = self.conn.query_row(
-            "SELECT COUNT(*) FROM sessions WHERE profile = ?1 AND status IN ('running','waiting')",
-            [profile],
+            "SELECT COUNT(*) FROM sessions WHERE provider = ?1 AND profile = ?2 AND status IN ('running','waiting')",
+            rusqlite::params![provider, profile],
             |r| r.get(0),
         )?;
         Ok(n)
@@ -2924,8 +2925,9 @@ mod profile_rehome_tests {
             .set_session_status(ended, SessionStatus::Ended, 300)
             .unwrap();
 
-        assert_eq!(store.profile_live_session_count("work").unwrap(), 1);
-        assert_eq!(store.profile_live_session_count("other").unwrap(), 0);
+        assert_eq!(store.profile_live_session_count("claude", "work").unwrap(), 1);
+        assert_eq!(store.profile_live_session_count("claude", "other").unwrap(), 0);
+        assert_eq!(store.profile_live_session_count("codex", "work").unwrap(), 0, "别家同名账号不算");
     }
 
     /// 会话卡的 profile 必须透出原始 id——app 层据此解析展示名，前端据此决定显不显示徽章。

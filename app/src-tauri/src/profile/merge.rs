@@ -36,7 +36,7 @@ pub fn merge_into_default(provider: &str, id: &str) -> Result<(), String> {
     // 变成设置里查不到的幽灵账号，先请用户结束这些会话。
     let store = crate::open_store(&crate::db_path())?;
     let live = store
-        .profile_live_session_count(id)
+        .profile_live_session_count(provider, id)
         .map_err(|e| e.to_string())?;
     if live > 0 {
         return Err(coded("profile/has-live-sessions", live));

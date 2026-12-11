@@ -634,15 +634,63 @@ pub trait TranscriptParser: Send {
     fn exact_token_times(&mut self) {}
 }
 
-/// 从头读一遍 transcript，按调用时刻（毫秒）给出 token 时间线，不进缓存。
-/// 只给换过账号的会话用：要按换号时刻精确切开用量。
+/// 按调用时刻（毫秒）给出 token 时间线。只给换过账号的会话用：要按换号时刻精确切开用量，
+/// 看板缓存里 15 分钟一桶的时间线切不开。
+///
+/// 按路径缓存解析器和已读到的位置：用量卡每分钟问一次，日志只追加时只读新增的行，
+/// 不把几百 MB 的日志每分钟重读一遍；文件变短（被重写）就从头来。逐行流式读，不整份载入内存。
 pub fn exact_token_timeline(spec: &dyn TranscriptSpec, path: &str) -> Option<TokenTimeline> {
-    let buf = std::fs::read(path).ok()?;
-    let mut parser = spec.new_parser();
-    parser.exact_token_times();
-    let consumed = buf.iter().rposition(|&b| b == b'\n').map_or(0, |nl| nl + 1);
-    fold_complete_lines(parser.as_mut(), &buf[..consumed]);
-    Some(parser.to_info().token_timeline)
+    use std::io::{BufRead, Seek};
+    struct Entry {
+        parser: Box<dyn TranscriptParser>,
+        offset: u64,
+        used: u64,
+    }
+    /// 换过号、近 31 天还有动静的会话不多；超出就丢最久没用的。
+    const MAX_ENTRIES: usize = 32;
+    static CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, Entry>>> = std::sync::Mutex::new(None);
+    static TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    let len = std::fs::metadata(path).ok()?.len();
+    // 取出条目在锁外解析：第一次读大日志要好几秒，不能把别的会话堵在锁上。
+    let cached = CACHE.lock().ok().and_then(|mut c| c.get_or_insert_with(Default::default).remove(path));
+    let mut entry = match cached {
+        Some(e) if e.offset <= len => e,
+        _ => {
+            let mut parser = spec.new_parser();
+            parser.exact_token_times();
+            Entry { parser, offset: 0, used: 0 }
+        }
+    };
+    if entry.offset < len {
+        let mut file = std::fs::File::open(path).ok()?;
+        file.seek(std::io::SeekFrom::Start(entry.offset)).ok()?;
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let n = reader.read_until(b'\n', &mut line).ok()?;
+            // 末尾没换行的半行不算，留到下次（与看板缓存同口径）。
+            if n == 0 || line.last() != Some(&b'\n') {
+                break;
+            }
+            entry.offset += n as u64;
+            let text = String::from_utf8_lossy(&line);
+            entry.parser.fold_line(text.trim_end_matches(['\n', '\r']));
+        }
+    }
+    let timeline = entry.parser.to_info().token_timeline;
+    entry.used = TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut guard) = CACHE.lock() {
+        let cache = guard.get_or_insert_with(Default::default);
+        cache.insert(path.to_string(), entry);
+        if cache.len() > MAX_ENTRIES {
+            if let Some(oldest) = cache.iter().min_by_key(|(_, e)| e.used).map(|(k, _)| k.clone()) {
+                cache.remove(&oldest);
+            }
+        }
+    }
+    Some(timeline)
 }
 
 /// 把 assistant 正文清洗成卡片预览：合并所有空白为单空格、按**字符**截断到 ~180。

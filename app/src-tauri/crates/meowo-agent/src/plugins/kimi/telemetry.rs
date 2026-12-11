@@ -1299,9 +1299,18 @@ impl SubagentSpec for KimiSubagents {
 pub struct KimiTranscript;
 pub static KIMI_TRANSCRIPT: KimiTranscript = KimiTranscript;
 
+/// 看板轮询用的定位缓存：几个账号目录都要查一遍、比写入时间（见 [`session_dir`]），
+/// 每 ~2 秒对每条 kimi 会话都做一遍太费；记 30 秒，与 codex 同口径。
+static POLLED_WIRES: crate::transcript::PolledPaths =
+    crate::transcript::PolledPaths::new(std::time::Duration::from_secs(30));
+
 impl TranscriptSpec for KimiTranscript {
     fn new_parser(&self) -> Box<dyn TranscriptParser> {
         Box::new(KimiParser::default())
+    }
+
+    fn resolve_transcript_path_polled(&self, cwd: Option<&str>, session_id: &str) -> Option<PathBuf> {
+        POLLED_WIRES.get_or_resolve(session_id, || self.resolve_transcript_path(None, cwd, session_id))
     }
 
     fn resolve_transcript_path(
