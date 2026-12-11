@@ -1274,10 +1274,13 @@ pub fn codex_launch_prefix() -> Option<Vec<String>> {
 /// `managed_projects_dirs` 是同一条纪律）。
 pub(super) fn find_rollout(session_id: &str) -> Option<PathBuf> {
     let suffix = format!("{session_id}.jsonl");
+    // 切号恢复会在新账号目录留一份副本，codex 之后只写那份：几个目录都有时取最近写过的，
+    // 取第一个找到的会读到停在切号那一刻的旧副本（对话停住、新账号的用量也读不到）。
     std::iter::once(codex_home())
         .flatten()
         .chain(managed_codex_homes())
-        .find_map(|home| walk_find(&home.join("sessions"), &suffix, 6))
+        .filter_map(|home| walk_find(&home.join("sessions"), &suffix, 6))
+        .max_by_key(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())
 }
 
 /// 某份 `session_index.jsonl` 里该会话最后一次记下的线程名。空名不算。

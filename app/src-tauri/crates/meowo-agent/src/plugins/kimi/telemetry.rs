@@ -1741,7 +1741,8 @@ pub fn kimi_installed() -> bool {
 }
 
 /// 从 `session_index.jsonl` 查 session_id 对应的会话目录（kimi 的目录名带哈希，靠此索引而非自己算）。
-/// 依次查默认数据目录与全部受管 profile 目录：session_id 全局唯一，首个命中即返回。
+/// 查默认数据目录与全部受管 profile 目录。切号恢复会把会话目录拷进新账号，kimi 之后只写那份，
+/// 所以几个目录都有时取里面文件最近写过的一份，不取第一个找到的。
 /// reporter 由 profile 里的 kimi 派生时自带 `KIMI_CODE_HOME`，`kimi_share_dir()` 即命中；
 /// meowo-app 没有该变量，profile 会话靠 `managed_share_dirs()` 兜底。
 fn session_dir(session_id: &str) -> Option<PathBuf> {
@@ -1750,7 +1751,19 @@ fn session_dir(session_id: &str) -> Option<PathBuf> {
     candidates.extend(managed_share_dirs());
     candidates
         .into_iter()
-        .find_map(|dir| session_dir_in(&dir, session_id))
+        .filter_map(|dir| session_dir_in(&dir, session_id))
+        .max_by_key(|dir| newest_write(dir))
+}
+
+/// 目录里文件最近一次写入的时刻（只看一层）：目录自身的时间只在增删文件时变，追加写不算。
+fn newest_write(dir: &Path) -> Option<std::time::SystemTime> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(|meta| meta.is_file())
+        .filter_map(|meta| meta.modified().ok())
+        .max()
 }
 
 /// 在**某个**数据目录里查 session_id 的会话目录：先读 `session_index.jsonl`，查不到再扫

@@ -101,13 +101,15 @@ pub(crate) fn slug(name: &str) -> String {
 }
 
 /// 在已有 id 中取一个不冲突的：`work` → `work-2` → `work-3`…
-fn unique_id(existing: &[Profile], base: &str) -> String {
-    if !existing.iter().any(|p| p.id == base) {
+/// `used` 是会话记录里出现过的账号 id（含已删掉的账号）：复用它们，新账号就会继承旧会话的用量和归属。
+fn unique_id(existing: &[Profile], used: &[String], base: &str) -> String {
+    let taken = |cand: &str| existing.iter().any(|p| p.id == cand) || used.iter().any(|u| u == cand);
+    if !taken(base) {
         return base.to_string();
     }
     (2..)
         .map(|n| format!("{base}-{n}"))
-        .find(|cand| !existing.iter().any(|p| &p.id == cand))
+        .find(|cand| !taken(cand))
         .unwrap_or_else(|| base.to_string())
 }
 
@@ -750,10 +752,15 @@ pub(super) fn create_profile_sync(provider: &str, name: &str, api: Option<crate:
         let agent = plugin.id();
         let spec = plugin.profile().ok_or("该 agent 不支持多账号")?;
 
+        // 读不到库（极少见）就只避开现存账号，不挡建账号。
+        let used = crate::open_store(&crate::db_path())
+            .ok()
+            .and_then(|store| store.profile_ids_in_use(&provider).ok())
+            .unwrap_or_default();
         let created = crate::settings::update_settings(|s| {
             let existing = s.profiles.entry(provider.clone()).or_default();
             let base = if name.trim().is_empty() { "account".to_string() } else { slug(&name) };
-            let id = unique_id(existing, &base);
+            let id = unique_id(existing, &used, &base);
             let root = profile_root(&provider, &id);
             for dir in spec.dirs(&root) {
                 std::fs::create_dir_all(&dir).map_err(|e| coded("profile/create-dir-failed", e))?;
@@ -1051,7 +1058,7 @@ pub fn merge_into_default(provider: &str, id: &str) -> Result<(), String> {
 
     // 数据已并入，再把会话归属并过去。
     store
-        .rehome_profile_sessions(id)
+        .rehome_profile_sessions(provider, id)
         .map_err(|e| e.to_string())?;
     crate::settings::update_settings(|s| {
         let list = s.profiles.get_mut(provider).ok_or("没有这个账号")?;
@@ -1265,9 +1272,11 @@ mod tests {
                 name: "工作2".into(),
             },
         ];
-        assert_eq!(unique_id(&existing, "personal"), "personal");
-        assert_eq!(unique_id(&existing, "work"), "work-3");
-        assert_eq!(unique_id(&[], "work"), "work");
+        assert_eq!(unique_id(&existing, &[], "personal"), "personal");
+        assert_eq!(unique_id(&existing, &[], "work"), "work-3");
+        assert_eq!(unique_id(&[], &[], "work"), "work");
+        // 删掉的账号 id 还留在会话记录里：不复用。
+        assert_eq!(unique_id(&[], &["account".into(), "account-2".into()], "account"), "account-3");
     }
 
     /// 活跃 id 指向一个**已被删除**的 profile → 必须退回默认账号。

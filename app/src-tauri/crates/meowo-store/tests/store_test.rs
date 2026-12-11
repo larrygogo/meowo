@@ -43,8 +43,8 @@ fn completed_turn_reconciliation_does_not_override_new_activity_or_ended_session
 fn open_in_memory_creates_tables() {
     let store = Store::open_in_memory().expect("open");
     let count: i64 = store.raw_table_count().expect("count tables");
-    // 基础表（含持久队列、回合快照与恢复记录）外还有已删除的「Meowo 托管」会话留下的八张 managed_* 表。
-    assert_eq!(count, 21);
+    // 基础表（含持久队列、回合快照与恢复记录）、换号历史外还有已删除的「Meowo 托管」会话留下的八张 managed_* 表。
+    assert_eq!(count, 22);
 }
 
 // == Task 4 ==
@@ -1807,7 +1807,7 @@ fn migrate_drops_the_unused_events_table() {
 
     // 表本身消失（不是「还在但空了」）。
     let left: i64 = store.raw_table_count().expect("count tables");
-    assert_eq!(left, 21, "events 之外的基础表、持久队列、回合快照、PR 监控与停用的托管会话表应原样保留");
+    assert_eq!(left, 22, "events 之外的基础表、持久队列、回合快照、PR 监控、换号历史与停用的托管会话表应原样保留");
 
     // 其余表照常可用——迁移没把别的东西带走。
     let pid = store.upsert_project_by_root("/p", "p", 1).unwrap();

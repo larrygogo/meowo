@@ -1301,9 +1301,14 @@ impl ParseState {
             }
         }
         self.tokens.add_call(call[0], call[1], call[2], call[3]);
-        // fork 出来的会话开头复制了父会话的对话，这些行带 `forkedFrom`：用量已经记在父会话名下，
-        // 时间线再算一遍，按账号汇总时就成了双份。会话自身的累计（上下文、费用口径）照旧。
-        let timeline_at = at.filter(|_| v.get("forkedFrom").is_none());
+        // fork 出来的会话开头复制了父会话的对话：用量已经记在父会话名下，时间线再算一遍，
+        // 按账号汇总时就成了双份。会话自身的累计（上下文、费用口径）照旧。复制行有两种标记：
+        // `/branch` 带 `forkedFrom`；`--fork-session`（Meowo 对话里的 /fork）带 `requestSessionId`
+        // 且不等于本行的 `sessionId`，fork 自己的调用没有这个字段（2.1.332–2.1.340 真机日志）。
+        let str_of = |k: &str| v.get(k).and_then(|x| x.as_str());
+        let copied = v.get("forkedFrom").is_some()
+            || str_of("requestSessionId").is_some_and(|req| str_of("sessionId").is_some_and(|own| own != req));
+        let timeline_at = at.filter(|_| !copied);
         if let Some(t) = timeline_at {
             self.timeline.add(t, call);
         }
@@ -4167,15 +4172,20 @@ mod tests {
         assert_eq!(sum, [t.input, t.cache_read, t.cache_write, t.output]);
     }
 
-    /// fork 会话开头复制来的父会话调用（行带 `forkedFrom`）不进时间线，fork 自己的调用照记。
+    /// fork 会话开头复制来的父会话调用（`/branch` 带 forkedFrom，`--fork-session` 带外来的
+    /// requestSessionId）不进时间线，fork 自己的调用照记。
     #[test]
     fn token_timeline_skips_calls_copied_from_the_fork_parent() {
         let mut parser = CLAUDE_TRANSCRIPT.new_parser();
         parser.fold_line(r#"{"type":"assistant","forkedFrom":{"sessionId":"p","messageUuid":"u1"},"timestamp":"2026-12-10T10:01:00.000Z","message":{"id":"m1","role":"assistant","usage":{"input_tokens":50,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":5},"content":[]}}"#);
-        parser.fold_line(r#"{"type":"assistant","timestamp":"2026-12-10T10:20:00.000Z","message":{"id":"m2","role":"assistant","usage":{"input_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":3},"content":[]}}"#);
+        // --fork-session 的复制行：requestSessionId 是父会话。
+        parser.fold_line(r#"{"type":"assistant","sessionId":"f","requestSessionId":"p","timestamp":"2026-12-10T10:05:00.000Z","message":{"id":"m0","role":"assistant","usage":{"input_tokens":70,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":7},"content":[]}}"#);
+        parser.fold_line(r#"{"type":"assistant","sessionId":"f","timestamp":"2026-12-10T10:20:00.000Z","message":{"id":"m2","role":"assistant","usage":{"input_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":3},"content":[]}}"#);
+        // 本会话自己的请求（requestSessionId 等于自己）照记。
+        parser.fold_line(r#"{"type":"assistant","sessionId":"f","requestSessionId":"f","timestamp":"2026-12-10T10:21:00.000Z","message":{"id":"m3","role":"assistant","usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1},"content":[]}}"#);
         let info = parser.to_info();
         let ms = |s: &str| crate::codec::iso8601_to_unix_ms(s).unwrap();
-        assert_eq!(info.token_timeline.buckets(), &[(ms("2026-12-10T10:15:00.000Z"), [2, 0, 0, 3])]);
+        assert_eq!(info.token_timeline.buckets(), &[(ms("2026-12-10T10:15:00.000Z"), [3, 0, 0, 4])]);
     }
 
 

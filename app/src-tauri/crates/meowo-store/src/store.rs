@@ -2070,14 +2070,35 @@ impl Store {
         Ok(out)
     }
 
-    /// 把某账号名下的会话全部改挂默认账号（profile 置 NULL），返回行数。
-    /// 「合并进默认账号」用：数据目录并入后，会话归属也跟着并过去。
-    pub fn rehome_profile_sessions(&self, profile: &str) -> Result<usize, StoreError> {
-        let n = self.conn.execute(
-            "UPDATE sessions SET profile = NULL WHERE profile = ?1",
-            [profile],
+    /// 把某家某账号名下的会话全部改挂默认账号（profile 置 NULL），返回行数。
+    /// 「合并进默认账号」用：数据目录并入后，会话归属也跟着并过去，换号历史里的这个账号也算成默认账号。
+    /// 账号 id 只在一家里唯一（各家都可能有 `account`），所以只动这一家的会话。
+    pub fn rehome_profile_sessions(&self, provider: &str, profile: &str) -> Result<usize, StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE session_profile_history SET profile = NULL
+             WHERE profile = ?2 AND session_id IN (SELECT id FROM sessions WHERE provider = ?1)",
+            rusqlite::params![provider, profile],
         )?;
+        let n = tx.execute(
+            "UPDATE sessions SET profile = NULL WHERE provider = ?1 AND profile = ?2",
+            rusqlite::params![provider, profile],
+        )?;
+        tx.commit()?;
         Ok(n)
+    }
+
+    /// 这一家的会话用过的全部账号 id（当前挂着的和换号历史里的）。新建账号取 id 时避开它们：
+    /// 删掉的账号 id 若被新账号复用，旧会话的用量和恢复归属就会落到新账号头上。
+    pub fn profile_ids_in_use(&self, provider: &str) -> Result<Vec<String>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT profile FROM sessions WHERE provider = ?1 AND profile IS NOT NULL
+             UNION
+             SELECT h.profile FROM session_profile_history h JOIN sessions s ON s.id = h.session_id
+             WHERE s.provider = ?1 AND h.profile IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([provider], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     /// 取会话存的 cwd。
@@ -2809,13 +2830,35 @@ mod profile_rehome_tests {
         store.set_session_profile(b, Some("work")).unwrap();
         store.set_session_profile(c, Some("other")).unwrap();
 
-        assert_eq!(store.rehome_profile_sessions("work").unwrap(), 2);
+        assert_eq!(store.rehome_profile_sessions("claude", "work").unwrap(), 2);
         assert_eq!(store.session_profile(a).unwrap(), None);
         assert_eq!(store.session_profile(b).unwrap(), None);
         // 别的账号不受影响。
         assert_eq!(store.session_profile(c).unwrap(), Some("other".into()));
         // 再合并一次是幂等的（没有行可动）。
-        assert_eq!(store.rehome_profile_sessions("work").unwrap(), 0);
+        assert_eq!(store.rehome_profile_sessions("claude", "work").unwrap(), 0);
+    }
+
+    /// 合并只动这一家：别家同名账号的会话不动；换号历史里的这个账号一并算成默认账号。
+    /// 新建账号取 id 要避开的，是这一家会话用过的全部账号 id。
+    #[test]
+    fn rehome_is_per_provider_and_rewrites_history() {
+        let store = Store::open_in_memory().unwrap();
+        let pid = store.upsert_project_by_root("C:/root", "root", 100).unwrap();
+        let (a, _) = store.start_session(pid, "s-a", 0).unwrap();
+        let (b, _) = store.start_session(pid, "s-b", 0).unwrap();
+        store.conn.execute("UPDATE sessions SET provider = 'codex' WHERE id = ?1", [b]).unwrap();
+        store.set_session_profile_at(a, Some("account"), 1).unwrap();
+        store.set_session_profile_at(a, Some("other"), 1_000_000).unwrap();
+        store.set_session_profile_at(b, Some("account"), 1).unwrap();
+        let mut used = store.profile_ids_in_use("claude").unwrap();
+        used.sort();
+        assert_eq!(used, vec!["account".to_string(), "other".to_string()]);
+        assert_eq!(store.profile_ids_in_use("codex").unwrap(), vec!["account".to_string()]);
+
+        assert_eq!(store.rehome_profile_sessions("claude", "account").unwrap(), 0);
+        assert!(store.profile_sessions_since("claude", "account", 0).unwrap().is_empty(), "历史里的旧账号改成了默认账号");
+        assert_eq!(store.session_profile(b).unwrap().as_deref(), Some("account"), "别家同名账号不动");
     }
 
     /// 按账号统计 token 用的会话清单：只要这一家、这个账号、窗口内有动静的。
