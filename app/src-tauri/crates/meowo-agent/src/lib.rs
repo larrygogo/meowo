@@ -116,6 +116,7 @@ pub use transcript::{
     ChatDelta, ChatItem, ChatLineMark, ChatWindow, ToolSideImages, TranscriptCache, TranscriptEvent,
     TokenTimeline, TokenTotals, TranscriptInfo, TranscriptParser, TranscriptSpec, TurnError,
 };
+pub use transcript::exact_token_timeline;
 pub use trust::{trust_key, TrustPreset, WorkspaceTrustSpec};
 pub use variant::{DataDirSpec, Installation, LogoutPlan, Variant};
 pub use wiring::{backup_once, wire_hooks, WiringCap, WiringContext};

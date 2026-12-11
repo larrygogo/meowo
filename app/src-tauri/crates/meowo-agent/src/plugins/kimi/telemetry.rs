@@ -1635,6 +1635,9 @@ mod compatibility_errors {
 }
 
 impl TranscriptParser for KimiParser {
+    fn exact_token_times(&mut self) {
+        self.timeline = crate::transcript::TokenTimeline::exact();
+    }
     fn fold_line(&mut self, line: &str) {
         if line.contains("\"usage.record\"") {
             self.fold_usage(line);
@@ -1755,15 +1758,24 @@ fn session_dir(session_id: &str) -> Option<PathBuf> {
         .max_by_key(|dir| newest_write(dir))
 }
 
-/// 目录里文件最近一次写入的时刻（只看一层）：目录自身的时间只在增删文件时变，追加写不算。
+/// 目录里文件最近一次写入的时刻（往下看三层：对话日志在 `agents/main/wire.jsonl`）。
+/// 目录自身的时间只在增删文件时变，追加写不算，所以要看文件。
 fn newest_write(dir: &Path) -> Option<std::time::SystemTime> {
-    std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .filter_map(|entry| entry.metadata().ok())
-        .filter(|meta| meta.is_file())
-        .filter_map(|meta| meta.modified().ok())
-        .max()
+    fn walk(dir: &Path, depth: usize) -> Option<std::time::SystemTime> {
+        std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .filter_map(|entry| {
+                let meta = entry.metadata().ok()?;
+                if meta.is_dir() {
+                    (depth > 0).then(|| walk(&entry.path(), depth - 1)).flatten()
+                } else {
+                    meta.modified().ok()
+                }
+            })
+            .max()
+    }
+    walk(dir, 3)
 }
 
 /// 在**某个**数据目录里查 session_id 的会话目录：先读 `session_index.jsonl`，查不到再扫
@@ -2420,6 +2432,22 @@ mod tests {
     }
 
     use super::*;
+
+    /// 选副本看的是对话日志（agents/main/wire.jsonl）的写入时间，不是会话目录顶层的 state.json。
+    #[test]
+    fn newest_write_looks_into_the_wire_log() {
+        let root = std::env::temp_dir().join(format!("meowo-kimi-newest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.as_path();
+        std::fs::create_dir_all(dir.join("agents/main")).unwrap();
+        std::fs::write(dir.join("state.json"), "{}").unwrap();
+        let state_at = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(dir.join("state.json")).unwrap().set_modified(state_at).unwrap();
+        std::fs::write(dir.join("agents/main/wire.jsonl"), "{}\n").unwrap();
+        let wire_at = std::fs::metadata(dir.join("agents/main/wire.jsonl")).unwrap().modified().unwrap();
+        assert_eq!(newest_write(dir), Some(wire_at));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// 看板卡片的 AI 动态行（`preview`）。kimi 的 Stop hook 不带正文，跑动期间 DB 的
     /// `last_ai_text` 一直是空——预览兜底就是这条分析路径，`supports_analysis` 关着时

@@ -952,6 +952,9 @@ struct CodexParser {
 }
 
 impl TranscriptParser for CodexParser {
+    fn exact_token_times(&mut self) {
+        self.timeline = crate::transcript::TokenTimeline::exact();
+    }
     fn fold_line(&mut self, line: &str) {
         // 绝大多数行两样都不是：先按字面量筛，免得每行整解析一次 JSON（rollout 动辄十几 MB）。
         if line.contains("\"token_count\"") {
@@ -1007,7 +1010,7 @@ impl CodexParser {
         };
         // 回溯续写段的 session_meta 沿用同一个线程 id，前面的历史就是这个会话自己的，照旧累计。
         if self.thread_id.as_deref().is_some_and(|prev| prev != id) {
-            self.timeline = crate::transcript::TokenTimeline::default();
+            self.timeline.clear();
             self.thread_started = true;
         } else if self.thread_id.is_none() && value.pointer("/payload/forked_from_id").is_some_and(|v| !v.is_null()) {
             // 没拼父会话前缀的 fork：首个累计值同样含着父会话的用量。

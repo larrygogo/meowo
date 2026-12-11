@@ -460,19 +460,40 @@ pub struct TranscriptInfo {
     pub token_timeline: TokenTimeline,
 }
 
-/// 一个会话按时间分桶的 token 去向。桶长 15 分钟：所有时区的整点、半点、三刻都落在桶边界上，
+/// 一个会话按时间分桶的 token 去向。桶长默认 15 分钟：所有时区的整点、半点、三刻都落在桶边界上，
 /// 宿主按本地时间切天、切小时都不会把一个桶劈开。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// 会话中途换过账号时，宿主要按换号时刻把用量切开，15 分钟一桶太粗（切号后马上接着用的那几次
+/// 调用会整桶算给旧账号），这时另用 [`TokenTimeline::exact`] 按毫秒记。看板缓存里的时间线始终是 15 分钟桶，
+/// 不为极少数换过号的会话把每次调用都存一份。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenTimeline {
     /// （桶起点 Unix 毫秒，[未缓存输入, 读缓存, 写缓存, 输出]），按起点升序。
     buckets: Vec<(i64, [u64; 4])>,
+    bucket_ms: i64,
+}
+
+impl Default for TokenTimeline {
+    fn default() -> Self {
+        Self { buckets: Vec::new(), bucket_ms: Self::BUCKET_MS }
+    }
 }
 
 impl TokenTimeline {
     pub const BUCKET_MS: i64 = 15 * 60_000;
 
+    /// 不分桶、按调用时刻（毫秒）记。
+    pub fn exact() -> Self {
+        Self { buckets: Vec::new(), bucket_ms: 1 }
+    }
+
+    /// 清空已记的调用，桶长不变。
+    pub fn clear(&mut self) {
+        self.buckets.clear();
+    }
+
     fn slot(&mut self, at_ms: i64) -> &mut [u64; 4] {
-        let start = at_ms.div_euclid(Self::BUCKET_MS) * Self::BUCKET_MS;
+        let start = at_ms.div_euclid(self.bucket_ms) * self.bucket_ms;
         // 日志按时间写，几乎总是追加在末尾。
         let i = match self.buckets.last() {
             Some((last, _)) if *last == start => self.buckets.len() - 1,
@@ -608,6 +629,20 @@ impl TranscriptInfo {
 pub trait TranscriptParser: Send {
     fn fold_line(&mut self, line: &str);
     fn to_info(&self) -> TranscriptInfo;
+    /// token 时间线改按调用时刻记（见 [`TokenTimeline::exact`]），在折叠第一行之前调。
+    /// 不记时间线的解析器不用管。
+    fn exact_token_times(&mut self) {}
+}
+
+/// 从头读一遍 transcript，按调用时刻（毫秒）给出 token 时间线，不进缓存。
+/// 只给换过账号的会话用：要按换号时刻精确切开用量。
+pub fn exact_token_timeline(spec: &dyn TranscriptSpec, path: &str) -> Option<TokenTimeline> {
+    let buf = std::fs::read(path).ok()?;
+    let mut parser = spec.new_parser();
+    parser.exact_token_times();
+    let consumed = buf.iter().rposition(|&b| b == b'\n').map_or(0, |nl| nl + 1);
+    fold_complete_lines(parser.as_mut(), &buf[..consumed]);
+    Some(parser.to_info().token_timeline)
 }
 
 /// 把 assistant 正文清洗成卡片预览：合并所有空白为单空格、按**字符**截断到 ~180。

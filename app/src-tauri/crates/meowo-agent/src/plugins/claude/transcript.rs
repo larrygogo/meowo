@@ -1663,6 +1663,9 @@ impl TranscriptParser for ClaudeParser {
     fn to_info(&self) -> TranscriptInfo {
         self.0.to_info()
     }
+    fn exact_token_times(&mut self) {
+        self.0.timeline = crate::transcript::TokenTimeline::exact();
+    }
 }
 
 // ═══ 路径布局：~/.claude/projects/<encode(cwd)>/<session_id>.jsonl ═══
@@ -4170,6 +4173,22 @@ mod tests {
         let t = info.tokens.unwrap();
         let sum = info.token_timeline.buckets().iter().fold([0u64; 4], |a, (_, b)| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]]);
         assert_eq!(sum, [t.input, t.cache_read, t.cache_write, t.output]);
+    }
+
+    /// 精确模式（换过号的会话用）：按调用时刻记，同一 message id 的多行仍只算最后一行。
+    #[test]
+    fn exact_token_timeline_keeps_call_times() {
+        let path = std::env::temp_dir().join(format!("meowo-exact-tl-{}.jsonl", std::process::id()));
+        let line = |id: &str, at: &str, input: u64| {
+            format!(r#"{{"type":"assistant","timestamp":"{at}","message":{{"id":"{id}","role":"assistant","usage":{{"input_tokens":{input},"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1}},"content":[]}}}}"#)
+        };
+        let body = [line("m1", "2026-12-10T10:01:00.000Z", 5), line("m1", "2026-12-10T10:01:02.000Z", 7), line("m2", "2026-12-10T10:03:30.500Z", 2)].join("\n") + "\n";
+        std::fs::write(&path, body).unwrap();
+        let t = crate::transcript::exact_token_timeline(&CLAUDE_TRANSCRIPT, path.to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let ms = |s: &str| crate::codec::iso8601_to_unix_ms(s).unwrap();
+        let live: Vec<_> = t.buckets().iter().filter(|(_, c)| c.iter().any(|n| *n > 0)).cloned().collect();
+        assert_eq!(live, vec![(ms("2026-12-10T10:01:02.000Z"), [7, 0, 0, 1]), (ms("2026-12-10T10:03:30.500Z"), [2, 0, 0, 1])]);
     }
 
     /// fork 会话开头复制来的父会话调用（`/branch` 带 forkedFrom，`--fork-session` 带外来的

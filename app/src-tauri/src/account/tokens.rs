@@ -34,21 +34,23 @@ pub struct ProfileTokenUsage {
     pub buckets: Vec<TokenBucket>,
 }
 
-/// 把各会话的时间线加在一起，只留 `since_ms` 之后、落在这个账号时段里的桶。
+/// 把各会话的时间线加在一起，只留 `since_ms` 之后、落在这个账号时段里的调用，按 15 分钟出桶。
 ///
 /// 每个会话带着它在这个账号上的时段（左闭右开）：切过号的会话，切号前的用量属于旧账号。
-/// 桶按起点归属，所以切号那 15 分钟里的用量整桶算给切号前的账号。
+/// 时间线可以是 15 分钟桶（没换过号的会话，整段都在时段里），也可以是按调用时刻记的
+/// （换过号的会话，见 [`meowo_agent::TokenTimeline::exact`]）：判断时段用的都是记下的时刻。
 pub fn merge<'a>(
     timelines: impl IntoIterator<Item = (&'a meowo_agent::TokenTimeline, &'a [(i64, i64)])>,
     since_ms: i64,
 ) -> Vec<TokenBucket> {
+    let bucket = meowo_agent::TokenTimeline::BUCKET_MS;
     let mut sum: BTreeMap<i64, [u64; 4]> = BTreeMap::new();
     for (timeline, spans) in timelines {
-        for (start, call) in timeline.buckets() {
-            if *start < since_ms || !spans.iter().any(|(from, until)| from <= start && start < until) {
+        for (at, call) in timeline.buckets() {
+            if *at < since_ms || !spans.iter().any(|(from, until)| from <= at && at < until) {
                 continue;
             }
-            let slot = sum.entry(*start).or_default();
+            let slot = sum.entry(at.div_euclid(bucket) * bucket).or_default();
             for (acc, n) in slot.iter_mut().zip(call) {
                 *acc += n;
             }
@@ -58,6 +60,11 @@ pub fn merge<'a>(
         .filter(|(_, v)| v.iter().any(|n| *n > 0))
         .map(|(start_ms, [input, cache_read, cache_write, output])| TokenBucket { start_ms, input, cache_read, cache_write, output })
         .collect()
+}
+
+/// 整段都在这个账号上（没换过号）的会话，用缓存里 15 分钟一桶的时间线就够。
+fn whole_session(spans: &[(i64, i64)]) -> bool {
+    spans == [(i64::MIN, i64::MAX)]
 }
 
 /// 统计 `provider` 的账号 `profile` 近 31 天的 token 用量。
@@ -78,8 +85,13 @@ pub fn profile_token_usage(
     let timelines: Vec<(meowo_agent::TokenTimeline, &[(i64, i64)])> = sessions
         .iter()
         .filter_map(|s| {
-            crate::session_query::analyze_transcript(tx_cache, provider, s.cwd.as_deref(), &s.native_id)
-                .map(|info| (info.token_timeline, s.spans.as_slice()))
+            let timeline = if whole_session(&s.spans) {
+                crate::session_query::analyze_transcript(tx_cache, provider, s.cwd.as_deref(), &s.native_id)
+                    .map(|info| info.token_timeline)
+            } else {
+                crate::session_query::exact_token_timeline(provider, s.cwd.as_deref(), &s.native_id)
+            };
+            timeline.map(|t| (t, s.spans.as_slice()))
         })
         .collect();
     Ok(ProfileTokenUsage { supported, bucket_ms, buckets: merge(timelines.iter().map(|(t, spans)| (t, *spans)), since) })
@@ -112,17 +124,18 @@ mod tests {
         assert!(merge(std::iter::empty(), 0).is_empty());
     }
 
-    /// 切过号的会话只算属于这个账号的时段：切号前那段不算，切回来之后的又算。
+    /// 切过号的会话按调用时刻判断归属：切号那一刻之后的调用归这个账号，哪怕和切号前的调用落在同一个 15 分钟里。
     #[test]
-    fn merge_keeps_only_buckets_inside_the_accounts_spans() {
+    fn merge_splits_exact_calls_at_the_switch_moment() {
         let b = meowo_agent::TokenTimeline::BUCKET_MS;
-        let mut t = meowo_agent::TokenTimeline::default();
-        for i in 0..6 {
-            t.add(i * b, [1, 0, 0, 0]);
-        }
-        // 切号发生在第 2 个桶中间：这个桶归切号前的账号。
-        let spans: &[(i64, i64)] = &[(2 * b + 60_000, 4 * b), (5 * b, i64::MAX)];
-        let starts: Vec<i64> = merge([(&t, spans)], 0).iter().map(|x| x.start_ms).collect();
-        assert_eq!(starts, vec![3 * b, 5 * b]);
+        let mut t = meowo_agent::TokenTimeline::exact();
+        t.add(2 * b + 10_000, [1, 0, 0, 0]); // 切号前，同一桶
+        t.add(2 * b + 70_000, [10, 0, 0, 0]); // 切号后，同一桶
+        t.add(3 * b + 5, [100, 0, 0, 0]); // 又切走之后
+        t.add(5 * b + 1, [1000, 0, 0, 0]); // 切回来
+        let spans: &[(i64, i64)] = &[(2 * b + 60_000, 3 * b), (5 * b, i64::MAX)];
+        let got: Vec<(i64, u64)> = merge([(&t, spans)], 0).iter().map(|x| (x.start_ms, x.input)).collect();
+        assert_eq!(got, vec![(2 * b, 10), (5 * b, 1000)]);
+        assert!(!whole_session(spans) && whole_session(&[(i64::MIN, i64::MAX)]));
     }
 }

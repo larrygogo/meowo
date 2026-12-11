@@ -2091,7 +2091,7 @@ pub fn run() {
             profile::rename_profile,
             profile::set_active_profile,
             profile::delete_profile,
-            profile::merge_profile_into_default,
+            profile::merge::merge_profile_into_default,
             profile::archive_profile_set_aside,
             new_session,
             copy_session_to_provider,
