@@ -1,7 +1,7 @@
 import type { RefObject, SetStateAction } from "react";
 import { hasEscLayers } from "../../escLayers";
 import { useT } from "../../i18n";
-import { imeComposing } from "../../ime";
+import { enterSends, imeComposing } from "../../ime";
 import { remoteUi } from "../../remoteMode";
 import { cardLockHint, type CardLock } from "../../views/chat/composerCardLock";
 import { runningPlaceholder, runningSendMode } from "../../views/chat/sendCopy";
@@ -77,6 +77,7 @@ export function ComposerInput(props: ComposerInputProps) {
   } = props;
   const prompt = composer.prompt;
   return <textarea
+    enterKeyHint={enterSends() ? "send" : "enter"}
     ref={promptInputRef}
     value={prompt}
     rows={1}
@@ -132,7 +133,8 @@ export function ComposerInput(props: ComposerInputProps) {
         else void sendPrompt();
         return;
       }
-      if (event.key === "Enter" && !event.shiftKey && !imeComposing(event)) {
+      // 手机触屏上回车留给换行，发送走发送钮。
+      if (event.key === "Enter" && !event.shiftKey && !imeComposing(event) && enterSends()) {
         event.preventDefault();
         void sendPrompt();
       }
