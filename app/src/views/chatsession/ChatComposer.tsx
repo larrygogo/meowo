@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from "rea
 import { hasEscLayers } from "../../escLayers";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
-import { imeComposing } from "../../ime";
+import { enterSends, imeComposing } from "../../ime";
 import { icCollapse, icExpand } from "../../icons/glyphs.chat";
 import { icPencil } from "../../icons/glyphs";
 import { ComposeActions } from "../../features/composer/ComposeActions";
@@ -231,6 +231,7 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
         ref={inputRef}
         value={prompt}
         rows={1}
+        enterKeyHint={enterSends() ? "send" : "enter"}
         aria-label={t.chat.inputLabel}
         role="combobox"
         aria-autocomplete="list"
@@ -339,7 +340,9 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
               return;
             }
           }
-          if (event.key === "Enter" && !event.shiftKey && !imeComposing(event)) {
+          // 手机触屏上裸回车留给换行（软键盘没有 Shift+Enter），发送走发送钮；Ctrl/⌘+Enter 仍发。
+          if (event.key === "Enter" && !event.shiftKey && !imeComposing(event)
+            && (enterSends() || event.ctrlKey || event.metaKey)) {
             event.preventDefault();
             // 占位许诺的「Ctrl+Enter 中断并发送」：此前与裸 Enter 同走 onSubmit，回合在跑时只是排队。
             if ((event.ctrlKey || event.metaKey) && canInterrupt && hasDraft) {

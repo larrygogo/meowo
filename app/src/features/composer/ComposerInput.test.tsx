@@ -41,6 +41,29 @@ describe("输入框外框", () => {
     expect(sendPrompt).toHaveBeenCalledTimes(1);
   });
 
+  it("手机触屏上回车换行不发送，Ctrl+Enter 仍发；电脑上打开远程页照旧回车发送", () => {
+    const matchMedia = window.matchMedia;
+    try {
+      setRemote(true);
+      window.matchMedia = ((query: string) => ({ matches: query === "(pointer: coarse)" })) as never;
+      const phone = setup();
+      expect(phone.input.getAttribute("enterkeyhint")).toBe("enter");
+      fireEvent.keyDown(phone.input, { key: "Enter" });
+      expect(phone.sendPrompt).not.toHaveBeenCalled();
+      fireEvent.keyDown(phone.input, { key: "Enter", ctrlKey: true });
+      expect(phone.sendPrompt).toHaveBeenCalledTimes(1);
+      phone.unmount();
+
+      window.matchMedia = (() => ({ matches: false })) as never;
+      const laptop = setup();
+      expect(laptop.input.getAttribute("enterkeyhint")).toBe("send");
+      fireEvent.keyDown(laptop.input, { key: "Enter" });
+      expect(laptop.sendPrompt).toHaveBeenCalledTimes(1);
+    } finally {
+      window.matchMedia = matchMedia;
+    }
+  });
+
   it("Ctrl+Enter 在有草稿且可中断时走中断后发送", () => {
     const { input, sendPrompt, interruptAndSend, props } = setup((current) => {
       current.canInterrupt = true;
