@@ -2290,6 +2290,7 @@ export const en: Dict = {
     usageNotLoggedIn: "Not signed in",
     usageRelay: "API relay",
     usageApi: "API account",
+    usageApiToday: (tokens: string) => `${tokens} tokens today`,
     usageUsedPct: (pct: number) => `${pct}% used`,
     settingsBack: "Back to Settings",
     update: "Software update",

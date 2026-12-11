@@ -15,6 +15,7 @@ import {
   type ProviderUsage,
   type UsageLane,
   listAgents,
+  profileTokenUsage,
   type AgentDescriptor,
 } from "../api";
 import { appConfirm } from "../confirm";
@@ -28,6 +29,8 @@ import { icChevronRight } from "../icons/glyphs.chat";
 import { busyProps } from "../busyButton";
 import { fmtUpdatedAt } from "../views/usage/usageView";
 import { ApiTokenUsage } from "../views/usage/ApiTokenUsage";
+import { byHour, sumSlots, totalTokens } from "../views/usage/tokenBuckets";
+import { fmtTokens } from "../views/chat/ContextMeter";
 
 function providerLabel(provider: string): string {
   return provider ? provider[0].toUpperCase() + provider.slice(1) : provider;
@@ -227,6 +230,27 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
     remount(provider, error);
   };
 
+  // API 账号没有官方额度：首页行尾写今天用了多少 token（按会话日志统计，不联网）。
+  const [apiToday, setApiToday] = useState<Record<string, number>>({});
+  const apiKeys = (accounts ?? []).filter((a) => a.active_is_api && a.active_profile_id).map((a) => `${a.provider}:${a.active_profile_id}`).join(",");
+  useEffect(() => {
+    if (!onOpen || !apiKeys) return;
+    let alive = true;
+    for (const key of apiKeys.split(",")) {
+      const [provider, profile] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
+      profileTokenUsage(provider as ProviderAccountPayload["provider"], profile)
+        .then((usage) => {
+          if (!alive || !usage.supported) return;
+          const today = totalTokens(sumSlots(byHour(usage.buckets, Date.now())));
+          setApiToday((prev) => ({ ...prev, [provider]: today }));
+        })
+        .catch(() => {});
+    }
+    return () => {
+      alive = false;
+    };
+  }, [onOpen, apiKeys]);
+
   if (onOpen) {
     return (
       <>
@@ -245,7 +269,7 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
                 key={account.provider}
                 icon={<span className="remote-usage-logo" style={tintStyle(account.provider)}><ProviderIcon /></span>}
                 label={agentLabel(account.provider)}
-                value={usageSummary(account, t)}
+                value={usageSummary(account, t, apiToday[account.provider])}
                 onClick={() => onOpen(account.provider)}
               />
             );
@@ -285,8 +309,8 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
 }
 
 /** 首页行尾的一句摘要：用得最多的那条额度（百分比），没有就说明为什么没有。只读缓存，不联网。 */
-function usageSummary(account: ProviderAccountPayload, t: Dict): string | undefined {
-  if (account.active_is_api) return t.remote.usageApi;
+function usageSummary(account: ProviderAccountPayload, t: Dict, apiTodayTokens?: number): string | undefined {
+  if (account.active_is_api) return apiTodayTokens != null ? t.remote.usageApiToday(fmtTokens(apiTodayTokens)) : t.remote.usageApi;
   if (account.account == null) return t.remote.usageNotLoggedIn;
   if (account.relay_enabled) return t.remote.usageRelay;
   const pcts = (account.usage?.lanes ?? []).map((lane) => lane.used_pct).filter((pct): pct is number => pct != null);
