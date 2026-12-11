@@ -2527,6 +2527,7 @@ export const en: Dict = {
     addProfile: "Add account",
     shareLine: (shared: string[], own: string[]) =>
       (shared.length ? `Accounts share ${shared.join(", ")}. ` : "") + `${own.join(" and ")} stay separate.`,
+    apiOnlyShareLine: "API accounts share session history with the system default.",
     ownLogin: "Sign-in",
     ownQuota: "Quota",
     shareTopic: {

@@ -157,9 +157,8 @@ pub(crate) fn profile_secret_key(agent: &str, id: &str) -> String {
 
 /// 声明了账号级 API 接入的插件能力；没声明返回 None。
 pub(crate) fn api_profile_cap(agent: &str) -> Option<&'static dyn meowo_agent::RelayCap> {
-    let plugin = meowo_agent::by_id(agent)?;
-    plugin.profile()?;
-    plugin.relay().filter(|cap| cap.api_profiles())
+    // 不要求支持多个登录账号：没有账号目录的家（antigravity），API 账号与默认账号共用数据目录。
+    meowo_agent::by_id(agent)?.relay().filter(|cap| cap.api_profiles())
 }
 
 /// 清洗并校验 API 账号配置（保存前调用）。校验规则与全局中转一致，只是模型可以留空。

@@ -54,7 +54,7 @@ import { isSignedIn, profileIdentity as identity, profileLabel, sameAccountName 
 /** 默认账号在前端的行 key —— 后端给的 id 是 `null`（它不在 settings.profiles 里）。 */
 const DEFAULT_KEY = "__default__";
 
-export function ProfileList({ provider, agentName, highlightLogin = false, movesSessionsAcrossAccounts, profileShares, switchRunning, onSwitchRunningChange, usagePolling, onUsagePollingChange, onChanged, viewingProfile, onViewUsage, loginState, onStartLogin, onCancelLogin, apiRelay = null, apiModelOptional = false }: {
+export function ProfileList({ provider, agentName, highlightLogin = false, movesSessionsAcrossAccounts, profileShares, switchRunning, onSwitchRunningChange, usagePolling, onUsagePollingChange, onChanged, viewingProfile, onViewUsage, loginState, onStartLogin, onCancelLogin, apiRelay = null, apiModelOptional = false, loginProfiles = true, supportsLogin = true }: {
   provider: AgentId;
   /** agent 的展示名（「用本机当前的 Claude 登录」）。 */
   agentName: string;
@@ -79,6 +79,10 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
   onCancelLogin: () => Promise<boolean>;
   /** 能添加 API 账号时是插件声明的接入能力（后端 supports_api_profiles）；null = 不给入口。 */
   apiRelay?: RelayUi | null;
+  /** 能添加登录账号（后端 supports_profiles）。false = 只能加 API 账号，它们和系统默认共用数据目录。 */
+  loginProfiles?: boolean;
+  /** Meowo 能拉起登录（后端 supports_login）。false 时系统默认卡不给「登录」，也不因没登录挡住切回。 */
+  supportsLogin?: boolean;
   /** API 账号的模型能否留空（后端 api_model_optional）。 */
   apiModelOptional?: boolean;
 }) {
@@ -297,8 +301,8 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
         <span className="acct-desc">{isSignedIn(system) ? a.systemDefaultDesc(agentName) : system.account ? a.signInRequired : a.systemDefaultSignedOut(agentName)}</span>
       </button>
       <div className="acct-acts">
-        {switchButton(system, DEFAULT_KEY, isSignedIn(system))}
-        {!isSignedIn(system) && signInButton(system, DEFAULT_KEY, system.account ? a.signInAgain : a.login, highlightLogin)}
+        {switchButton(system, DEFAULT_KEY, isSignedIn(system) || !supportsLogin)}
+        {!isSignedIn(system) && supportsLogin && signInButton(system, DEFAULT_KEY, system.account ? a.signInAgain : a.login, highlightLogin)}
       </div>
     </div>
   );
@@ -436,7 +440,7 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
         {/* 共用说明并进分区说明：Orca「账户」下只有一行说明，这里也压成一行（协调人 2026-11-28 对照）。 */}
         <div className="acct-group-desc">
           {a.accountsGroupDesc(agentName)}
-          <span data-testid={"profile-share-" + provider}>{shareLine(profileShares, t)}</span>
+          <span data-testid={"profile-share-" + provider}>{loginProfiles ? shareLine(profileShares, t) : a.apiOnlyShareLine}</span>
         </div>
       </div>
       <div className="row-card acct-group-card">
@@ -447,16 +451,18 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
               <div className="acct-head-sub">{a.accountsSub}</div>
             </div>
             <div className="acct-head-acts">
-              <button
-                type="button"
-                className="acct-add"
-                data-testid={"profile-add-" + provider}
-                disabled={(loginPending && !addingId) || undefined}
-                {...busyProps(busy || addingId !== null, () => void add())}
-              >
-                <Icon glyph={addingId ? icRefreshCw : icPlus} size={12} className={addingId ? "spin" : undefined} />
-                {a.addProfile}
-              </button>
+              {loginProfiles && (
+                <button
+                  type="button"
+                  className="acct-add"
+                  data-testid={"profile-add-" + provider}
+                  disabled={(loginPending && !addingId) || undefined}
+                  {...busyProps(busy || addingId !== null, () => void add())}
+                >
+                  <Icon glyph={addingId ? icRefreshCw : icPlus} size={12} className={addingId ? "spin" : undefined} />
+                  {a.addProfile}
+                </button>
+              )}
               {apiRelay && !addingId && (
                 <button
                   type="button"

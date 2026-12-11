@@ -2085,6 +2085,21 @@ describe("AccountSection API 账号", () => {
     expect(screen.queryByTestId("agent-access-codex")).toBeNull();
   });
 
+  it("Antigravity 只能加 API 账号：没有添加登录账号和登录按钮，没登录也能切回系统默认", async () => {
+    api.listAgents.mockResolvedValue(descriptors(["claude", "antigravity"]));
+    api.listProfiles.mockResolvedValue([
+      { id: null, name: "", active: false, account: null, set_aside: [] },
+      { ...apiRow({ id: "gw", active: true }), api: { base_url: "https://gw.example.com", model: "gemini-2.5-pro", auth: "bearer", env_options: [], host: "gw.example.com", has_secret: true, protocol: "genai" } },
+    ]);
+    render(<AccountSection mode="accounts" />);
+    await selectAgent(/Antigravity/);
+    expect(await screen.findByTestId("profile-add-api-antigravity")).toBeTruthy();
+    expect(screen.queryByTestId("profile-add-antigravity")).toBeNull();
+    expect(screen.queryByTestId("profile-login-antigravity-__default__")).toBeNull();
+    expect(screen.getByTestId("profile-switch-antigravity-__default__")).toBeTruthy();
+    expect(screen.getByTestId("profile-share-antigravity").textContent).toBe(zh.account.apiOnlyShareLine);
+  });
+
   it("添加：填地址和 Key 才能保存，模型留空就不传默认模型", async () => {
     api.listProfiles.mockResolvedValue([{ id: null, name: "", active: true, account: { email: "a@b.c" }, set_aside: [] }]);
     api.createApiProfile.mockResolvedValue("a-example-com");

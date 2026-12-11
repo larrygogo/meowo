@@ -1689,28 +1689,28 @@
           "needle": "",
           "note": "运行时拼接：状态栏右侧的模式名、模型名、effort 分别渲染，中间点由模板插入；`auto` 在程序文件里是通用词，不搜",
           "rule": "literal:auto · ",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:358"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:359"
         },
         {
           "legacy": false,
           "needle": "",
           "note": "运行时拼接：同 auto · ",
           "rule": "literal:accept-edits · ",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:362"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:363"
         },
         {
           "legacy": false,
           "needle": "",
           "note": "运行时拼接：同 auto · ",
           "rule": "literal:plan · ",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:366"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:367"
         },
         {
           "legacy": false,
           "needle": "write-in",
           "note": "",
           "rule": "literal:write-in",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:515"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:516"
         },
         {
           "legacy": false,
@@ -1724,7 +1724,7 @@
           "needle": "auto mode: edits",
           "note": "1.5.18 真机 run2/27：auto 档空输入框的占位；plan / accept-edits 档各有一句，default 档没有占位",
           "rule": "composer.empty",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:402"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:403"
         },
         {
           "legacy": false,
@@ -1766,56 +1766,56 @@
           "needle": "run this command?",
           "note": "同 screen:approval_panel",
           "rule": "attention:antigravity:command-approval",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:424"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:425"
         },
         {
           "legacy": false,
           "needle": "yes, run command",
           "note": "1.5.18 真机 run2/05；agy.exe 1 处。文件审批 `Yes, allow creation`、访问 `Yes, allow access`、工具 `Yes, allow tool call` 各 1 处",
           "rule": "option:antigravity:command-approval#0",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:440"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:441"
         },
         {
           "legacy": false,
           "needle": "in this conversation for commands that start with",
           "note": "1.5.18 真机 run2/05；agy.exe 格式串 `Yes, and always allow in this conversation for commands that start with '%s'`",
           "rule": "option:antigravity:command-approval#1",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:446"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:447"
         },
         {
           "legacy": false,
           "needle": "(persist to %s)",
           "note": "1.5.18 真机 run2/05；agy.exe 里 4 个格式串都以 `(Persist to %s)` 结尾",
           "rule": "option:antigravity:command-approval#2",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:452"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:453"
         },
         {
           "legacy": false,
           "needle": "yes, and always allow non-workspace access",
           "note": "1.5.18 dev 实例实拍 2026-11-26（写 ~/.meowo 下的 Lead 任务文件时的文件审批）；agy.exe 1 处",
           "rule": "option:antigravity:command-approval#3",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:460"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:461"
         },
         {
           "legacy": false,
           "needle": "no, cancel",
           "note": "1.5.18 真机 run2/05；agy.exe 1 处。另有 `No, deny creation` / `No, deny access` / `No, deny tool call`",
           "rule": "option:antigravity:command-approval#4",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:466"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:467"
         },
         {
           "legacy": false,
           "needle": "",
           "note": "同 screen:question_form：格式串 `Question %d/%d`，不搜",
           "rule": "attention:antigravity:question",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:482"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:483"
         },
         {
           "legacy": false,
           "needle": "do you trust the contents of this project?",
           "note": "1.5.18 真机 run1/00_start；agy.exe 1 处",
           "rule": "attention:antigravity:trust",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:495"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/antigravity/mod.rs:496"
         },
         {
           "legacy": false,

@@ -28,6 +28,7 @@ pub mod hook;
 mod lead;
 mod models;
 mod proto;
+mod relay;
 mod store;
 pub mod telemetry;
 
@@ -576,6 +577,10 @@ impl AgentPlugin for Antigravity {
     }
     fn proxy(&self) -> Option<&'static crate::proxy::ProxySpec> {
         Some(&PROXY)
+    }
+    /// 只有 API 账号（模型网关），没有多个登录账号：见 relay.rs。
+    fn relay(&self) -> Option<&'static dyn crate::RelayCap> {
+        Some(&relay::RELAY)
     }
     /// 每次模型调用都记了已用量与窗口大小（gen_metadata 的 context_window_metadata）。
     fn provides_context(&self) -> bool {

@@ -2852,6 +2852,8 @@ export const zh = {
     // 「新账号的登录与会话历史相互独立」成了错的（2026-11-27）。
     shareLine: (shared: string[], own: string[]) =>
       (shared.length ? `各账号共用${shared.join("、")}，` : "") + `${own.join("和")}各自独立。`,
+    // 只能加 API 账号的家（antigravity）：API 账号不另建目录，会话历史和系统默认是同一份。
+    apiOnlyShareLine: "API 账号和系统默认共用会话历史。",
     ownLogin: "登录",
     ownQuota: "额度",
     shareTopic: {

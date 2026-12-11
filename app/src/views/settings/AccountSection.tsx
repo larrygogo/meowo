@@ -578,7 +578,8 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   const relayEnabled = settings?.relay?.per_agent[provider]?.enabled ?? payload?.relay_enabled ?? false;
   // 有账号列表时，登录 / 退出都在列表的卡片上做（照 Orca：只有一处入口）。之前卡片头和列表各一套同名按钮，
   // 头部那套作用于「当前活跃账号」，用户分不清点的是哪个账号。
-  const listsProfiles = isInstalled && supportsProfiles && !relayEnabled;
+  // 只能建 API 账号的家（antigravity）也列：系统默认 + API 账号。
+  const listsProfiles = isInstalled && (supportsProfiles || supportsApiProfiles) && !relayEnabled;
   // 当前账号是 API 账号：没有登录态，但能用；卡头不报「未登录」，也不显示官方额度。
   const apiActive = isInstalled && !relayEnabled && (payload?.active_is_api ?? false);
   const isLoggedIn = isInstalled && ((acc != null && !acc.login_expired) || relayEnabled || apiActive);
@@ -1069,7 +1070,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
 
 
     </div>
-    {/* 多账号：已装且支持时才给。不支持的（antigravity）连列表都不显示——它只有一个账号，
+    {/* 多账号：已装且支持（登录账号或 API 账号）时才给。两样都不支持的连列表都不显示——
         列一个孤零零的「默认账号」除了占地方没有任何信息。
         中转模式下也不给：账号列表管的是官方登录身份，中转与之互斥，列出来只会误导。 */}
     {showAccount && listsProfiles && (
@@ -1095,6 +1096,8 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
         onCancelLogin={onCancelLogin}
         apiRelay={supportsApiProfiles ? relay ?? null : null}
         apiModelOptional={apiModelOptional}
+        loginProfiles={supportsProfiles}
+        supportsLogin={supportsLogin}
       />
     )}
     </>

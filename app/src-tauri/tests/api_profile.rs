@@ -163,6 +163,28 @@ fn api_profiles_end_to_end() {
     assert_eq!(api::chat_row_profile("codex", &cwd, "thread-api", &env_c).as_deref(), Some(c.as_str()));
     assert_eq!(api::chat_row_profile("kimi", &cwd, "session-default", &[]), None);
 
+    // ── 8. 反重力：没有账号目录，API 账号和默认账号共用数据目录，只多注入网关变量 ──
+    let g = api::create("antigravity", "", "https://gw.example.com/v1", "gpt-g", "bearer", "sk-g").expect("建反重力账号");
+    let env_g = api::launch_env("antigravity", Some(&g));
+    assert_eq!(get(&env_g, "MEOWO_PROFILE"), Some(g.as_str()));
+    assert_eq!(get(&env_g, "AGY_LLM_GATEWAY_URL"), Some("https://gw.example.com/v1"), "Gemini 协议只去 /v1beta");
+    assert_eq!(get(&env_g, "AGY_LLM_GATEWAY_API_KEY"), Some("sk-g"));
+    assert_eq!(get(&env_g, "AGY_LLM_GATEWAY_MODELS"), Some("gpt-g"));
+    assert!(
+        env_g.iter().all(|(k, _)| !matches!(k.as_str(), "HOME" | "USERPROFILE" | "GEMINI_HOME")),
+        "不换目录：数据和默认账号是同一份"
+    );
+    let g_root = meowo_dir.join("profiles").join("antigravity").join(&g);
+    let entries: Vec<_> = std::fs::read_dir(&g_root).expect("账号根目录").flatten().map(|e| e.file_name()).collect();
+    assert_eq!(entries.len(), 1, "账号根里只放接入配置，不建数据目录：{entries:?}");
+    assert_eq!(api::launch_argv("antigravity", Some(&g), &["agy"]), vec!["agy".to_string()]);
+    api::set_active("antigravity", &g).expect("切到反重力 API 账号");
+    assert_eq!(api::pinned_model("antigravity").as_deref(), Some("gpt-g"));
+    assert_eq!(api::chat_row_profile("antigravity", &cwd, "agy-conv", &env_g).as_deref(), Some(g.as_str()));
+    api::remove("antigravity", &g).expect("删反重力账号");
+    assert!(!g_root.exists());
+    assert!(api::launch_env("antigravity", Some(&g)).is_empty());
+
     let _ = std::fs::remove_dir_all(&claude_dir);
     let _ = std::fs::remove_dir_all(&meowo_dir);
 }

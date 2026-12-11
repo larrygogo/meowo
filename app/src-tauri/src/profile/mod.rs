@@ -243,9 +243,17 @@ pub(crate) fn env_of(agent: meowo_agent::AgentId, id: Option<&str>) -> Vec<(Stri
         return Vec::new();
     };
     let Some(inst) = plugin.installation_for_profile(&profile_root(agent.as_str(), id)) else {
-        // 该 agent 不支持多账号（antigravity）→ 一个变量都不注入。绝不注入半套：
-        // 只给 MEOWO_PROFILE 而不给隔离变量，会把一个跑在**默认账号**上的会话记成 profile 的。
-        return Vec::new();
+        // 没有账号目录的家（antigravity）只有 API 账号：数据目录本来就和默认账号是同一个，
+        // 账号的全部差别就是接入变量。没配好接入（不是 API 账号、密钥没了）→ 一个变量都不注入：
+        // 只给 MEOWO_PROFILE，会把一个跑在默认登录上的会话记成这个账号的。
+        let Some(api) = api_of(agent.as_str(), id) else { return Vec::new() };
+        let api_env = crate::relay::profile_api_env(agent.as_str(), id, &api);
+        if api_env.is_empty() {
+            return Vec::new();
+        }
+        let mut env = vec![(PROFILE_ENV.to_string(), id.to_string())];
+        env.extend(api_env);
+        return env;
     };
     let mut env = inst.profile_env();
     env.push((PROFILE_ENV.to_string(), id.to_string()));
@@ -694,8 +702,9 @@ pub(crate) async fn list_profiles(provider: String) -> Vec<ProfileView> {
             },
         }];
 
-        // 不支持多账号的 agent 到此为止——绝不列出无从生效的 profile。
-        if plugin.profile().is_none() {
+        // 既没有账号目录、也不能建 API 账号的 agent 到此为止——绝不列出无从生效的 profile。
+        let login_profiles = plugin.profile().is_some();
+        if !login_profiles && crate::relay::api_profile_cap(&provider).is_none() {
             return out;
         }
 
@@ -703,6 +712,10 @@ pub(crate) async fn list_profiles(provider: String) -> Vec<ProfileView> {
             let is_active = active.as_deref() == Some(p.id.as_str());
             // API 账号不读登录态：目录里即便残留着旧凭据，启动时也是注入的 Key 说了算。
             let api = api_of(&provider, &p.id);
+            // 没有账号目录的家只认 API 账号（配置文件丢了的残留不列，列出来也切不过去）。
+            if !login_profiles && api.is_none() {
+                continue;
+            }
             let account = if api.is_some() {
                 None
             } else {
@@ -753,7 +766,12 @@ pub(super) fn create_profile_sync(provider: &str, name: &str, api: Option<crate:
     {
         let plugin = meowo_agent::by_id(&provider).ok_or("未知 agent")?;
         let agent = plugin.id();
-        let spec = plugin.profile().ok_or("该 agent 不支持多账号")?;
+        // 没有账号目录的家只能建 API 账号：账号根目录里只放接入配置，不建数据目录、不接线、
+        // 不同步——它和默认账号用的是同一个数据目录，同步就是自己拷自己。
+        let spec = plugin.profile();
+        if spec.is_none() && (api.is_none() || crate::relay::api_profile_cap(&provider).is_none()) {
+            return Err("该 agent 不支持多账号".into());
+        }
 
         // 读不到库（极少见）就只避开现存账号，不挡建账号。
         let used = crate::open_store(&crate::db_path())
@@ -765,6 +783,14 @@ pub(super) fn create_profile_sync(provider: &str, name: &str, api: Option<crate:
             let base = if name.trim().is_empty() { "account".to_string() } else { slug(&name) };
             let id = unique_id(existing, &used, &base);
             let root = profile_root(&provider, &id);
+            let Some(spec) = spec else {
+                std::fs::create_dir_all(&root).map_err(|e| coded("profile/create-dir-failed", e))?;
+                if let Some(api) = &api {
+                    write_api(&provider, &id, api)?;
+                }
+                existing.push(Profile { id: id.clone(), name: name.trim().to_string() });
+                return Ok(id);
+            };
             for dir in spec.dirs(&root) {
                 std::fs::create_dir_all(&dir).map_err(|e| coded("profile/create-dir-failed", e))?;
             }

@@ -104,8 +104,9 @@ pub struct AgentDescriptor {
     pub launch_options: &'static [crate::LaunchOption],
     /// 插件显式声明才存在；None 时前端不显示中转入口。
     pub relay: Option<crate::relay::RelayUi>,
-    /// 账号列表能添加「API 账号」（插件 `RelayCap::api_profiles` 且支持多账号）。为 true 时前端
-    /// 不再给全局「接入方式」，API Key 只在账号列表里配。
+    /// 账号列表能添加「API 账号」（插件 `RelayCap::api_profiles`）。为 true 时前端不再给全局
+    /// 「接入方式」，API Key 只在账号列表里配。不要求支持多个登录账号：没有账号目录的家
+    /// （antigravity）的 API 账号与默认账号共用数据目录，只多注入接入变量。
     pub supports_api_profiles: bool,
     /// API 账号的模型能否留空（插件 `RelayCap::api_model_optional`）。不能留空时账号的模型钉死会话模型。
     pub api_model_optional: bool,
@@ -188,7 +189,7 @@ impl AgentDescriptor {
             moves_sessions_across_accounts: plugin.cross_account_session().is_some(),
             profile_shares: plugin.profile().map(|p| p.topics.to_vec()).unwrap_or_default(),
             launch_options: plugin.launch_options(),
-            supports_api_profiles: plugin.profile().is_some() && plugin.relay().is_some_and(|cap| cap.api_profiles()),
+            supports_api_profiles: plugin.relay().is_some_and(|cap| cap.api_profiles()),
             api_model_optional: plugin.relay().is_some_and(|cap| cap.api_model_optional()),
             relay,
             mcp_config_unreadable: crate::mcp_config::unreadable(plugin.id().as_str()),
