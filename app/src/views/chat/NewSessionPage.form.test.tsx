@@ -18,6 +18,7 @@ const api = vi.hoisted(() => ({
   cancelLogin: vi.fn(),
   listSubdirectories: vi.fn(),
   installedAgentVersions: vi.fn(),
+  setApiProfileModel: vi.fn(),
 }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
@@ -270,6 +271,26 @@ describe("新建会话表单（新建页）", () => {
     expect(pill("nsp-option-model").textContent).toContain("claude-sonnet-5");
     // 权限档不被 relay 置灰。
     expect(pill("nsp-option-permission").disabled).toBe(false);
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalled());
+    expect(api.newSession.mock.calls[0][2]).not.toHaveProperty("model");
+  });
+
+  it("API 账号在中转上还有别的模型：模型档可选，选了改账号的模型，启动不另传模型", async () => {
+    api.getAccounts.mockResolvedValue([
+      { provider: "claude", account: null, usage: null, usage_supported: false, active_is_api: true, pinned_model: "m-a", api_models: ["m-a", "m-b"], api_profile_id: "acc" },
+    ]);
+    api.setApiProfileModel.mockResolvedValue(undefined);
+    api.newSession.mockResolvedValue(-1);
+    renderPage();
+    await screen.findByTestId("nsp-option-model");
+    await waitFor(() => expect(pill("nsp-option-model").disabled).toBe(false));
+    expect(pill("nsp-option-model").getAttribute("data-tip")).toBe(zh.newSession.relayAccountModel);
+    expect(pill("nsp-option-model").textContent).toContain("m-a");
+    fireEvent.click(pill("nsp-option-model"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /m-b/ }));
+    await waitFor(() => expect(api.setApiProfileModel).toHaveBeenCalledWith("claude", "acc", "m-b"));
+    await waitFor(() => expect(pill("nsp-option-model").textContent).toContain("m-b"));
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(api.newSession).toHaveBeenCalled());
     expect(api.newSession.mock.calls[0][2]).not.toHaveProperty("model");

@@ -106,6 +106,13 @@ fn api_profiles_end_to_end() {
     assert_eq!(get(&env_k, "KIMI_MODEL_API_KEY"), Some("sk-kimi"));
     assert_eq!(get(&env_k, "KIMI_MODEL_NAME"), Some("k"));
     assert_eq!(get(&env_k, "KIMI_MODEL_PROVIDER_TYPE"), Some("kimi"));
+    // 中转的其余模型写进这个账号自己的 config.toml（环境变量只认一个模型），密钥不进文件。
+    api::store_models("kimi", &kimi_id, &["k", "k2"]).unwrap();
+    let kimi_cfg = std::fs::read_to_string(meowo_dir.join("profiles").join("kimi").join(&kimi_id).join("config.toml"))
+        .expect("Kimi 账号目录里写了 config.toml");
+    assert!(kimi_cfg.contains("[models.k2]") && kimi_cfg.contains("__kimi_env__"), "{kimi_cfg}");
+    assert!(!kimi_cfg.contains("[models.k]"), "选定的模型由环境变量声明：{kimi_cfg}");
+    assert!(!kimi_cfg.contains("sk-kimi"));
     let migrated = s["active_profile"]["claude"].as_str().expect("原来启用着 → 设为当前账号").to_string();
     assert!(api::is_api("claude", &migrated));
     let env_m = api::launch_env("claude", Some(&migrated));
@@ -180,6 +187,16 @@ fn api_profiles_end_to_end() {
     assert_eq!(api::launch_argv("antigravity", Some(&g), &["agy"]), vec!["agy".to_string()]);
     api::set_active("antigravity", &g).expect("切到反重力 API 账号");
     assert_eq!(api::pinned_model("antigravity").as_deref(), Some("gpt-g"));
+    assert!(api::switchable_models("antigravity").is_empty(), "中转只报了一个模型：没得换");
+    // 后台拉到中转的模型列表：会话能换的模型全带上，选定的排第一；新建会话窗能换。
+    api::store_models("antigravity", &g, &["gpt-h", "gpt-g"]).unwrap();
+    assert_eq!(get(&api::launch_env("antigravity", Some(&g)), "AGY_LLM_GATEWAY_MODELS"), Some("gpt-g,gpt-h"));
+    assert_eq!(api::switchable_models("antigravity"), vec!["gpt-g".to_string(), "gpt-h".to_string()]);
+    assert!(api::set_model("antigravity", &g, "not-on-relay").is_err(), "中转没报过的模型不收");
+    api::set_model("antigravity", &g, "gpt-h").unwrap();
+    assert_eq!(api::pinned_model("antigravity").as_deref(), Some("gpt-h"));
+    assert_eq!(get(&api::launch_env("antigravity", Some(&g)), "AGY_LLM_GATEWAY_MODELS"), Some("gpt-h,gpt-g"));
+    api::set_model("antigravity", &g, "gpt-g").unwrap();
     assert_eq!(api::chat_row_profile("antigravity", &cwd, "agy-conv", &env_g).as_deref(), Some(g.as_str()));
     // 密钥丢了（备份恢复、DPAPI 解不开）：仍注入网关地址、只缺密钥，请求还是发往中转被拒，
     // 不能什么都不注入、静默改走共用的 Google 登录。

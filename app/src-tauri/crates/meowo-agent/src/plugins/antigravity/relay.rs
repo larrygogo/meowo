@@ -64,9 +64,11 @@ impl crate::RelayCap for AntigravityRelay {
             ("AGY_LLM_GATEWAY_API_KEY".to_string(), key.to_string()),
             ("AGY_LLM_GATEWAY_WIRE_PROTOCOL".to_string(), protocol.to_string()),
         ];
-        let model = config.model.trim();
-        if !model.is_empty() {
-            env.push(("AGY_LLM_GATEWAY_MODELS".to_string(), model.to_string()));
+        // 逗号分隔的多个模型，第一个是会话默认（1.5.28 实测：session/new 的 availableModels 按此列出，
+        // currentModelId 取第一个）。
+        let models = crate::profile_model_list(config);
+        if !models.is_empty() {
+            env.push(("AGY_LLM_GATEWAY_MODELS".to_string(), models.join(",")));
         }
         // 不另加 `x-goog-api-key` 头（`AGY_LLM_GATEWAY_HEADERS`）：1.5.28 实测地址带路径前缀
         // （`https://中转/gemini`）时再加这个头，`agy acp` 新建会话拿不到模型列表，第一句就报
@@ -101,11 +103,19 @@ mod tests {
     use crate::RelayCap;
 
     fn config<'a>(base_url: &'a str, model: &'a str, protocol: &'a str) -> crate::RelayConfig<'a> {
-        crate::RelayConfig { base_url, model, protocol, auth: "bearer", env_options: &[] }
+        crate::RelayConfig { base_url, model, protocol, auth: "bearer", env_options: &[], models: &[] }
     }
 
     fn get<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
         env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn gateway_lists_every_relay_model_with_the_chosen_one_first() {
+        let models = vec!["b".to_string(), "a".to_string(), " ".to_string(), "c".to_string()];
+        let cfg = crate::RelayConfig { models: &models, ..config("https://r", "a", "genai") };
+        let env = RELAY.profile_env(cfg, "k");
+        assert_eq!(get(&env, "AGY_LLM_GATEWAY_MODELS"), Some("a,b,c"));
     }
 
     #[test]

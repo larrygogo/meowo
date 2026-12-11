@@ -2052,6 +2052,10 @@ export type ProviderAccountPayload = {
   active_is_api?: boolean;
   /** 当前启动会钉死的模型（旧全局中转，或模型必填的家的当前 API 账号）；null = 模型菜单照常可选。 */
   pinned_model?: string | null;
+  /** 钉死的是当前 API 账号的模型时，中转上可换的全部模型（钉死的排第一）；少于两个时为空。 */
+  api_models?: string[];
+  /** `api_models` 非空时，那个 API 账号的 id（给 setApiProfileModel 用）。 */
+  api_profile_id?: string | null;
   /** 当前活跃账号的展示名；null/缺省 = 默认账号（不显示任何账号提示）。 */
   active_profile_name?: string | null;
   /** 当前活跃账号的 id；null = 默认账号。API 账号的 token 用量按它查。 */
@@ -2273,6 +2277,11 @@ export type ProfileApiView = ProfileApi & {
   host: string;
   has_secret: boolean;
 };
+
+/** 改 API 账号选定的模型（之后新开的会话都用它）。只认中转报过的模型。 */
+export function setApiProfileModel(provider: AgentId, id: string, model: string): Promise<void> {
+  return invoke("set_api_profile_model", { provider, id, model });
+}
 
 /** 新建 API 账号（建目录 + 接线 + 存密钥），返回 id。不会自动切过去。 */
 export function createApiProfile(provider: AgentId, name: string, api: ProfileApi, secret: string): Promise<string> {

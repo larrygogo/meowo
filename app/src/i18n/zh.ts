@@ -303,6 +303,7 @@ export const zh = {
     riskyChoiceSub: "跳过人工确认，Agent 可自主执行高风险操作",
     // relay 启用时模型由中转固定(后端 --model 压轴,面板选的不生效):置灰并注明固定值。
     relayPinnedModel: (model: string) => `当前 API 账号固定用 ${model}`,
+    relayAccountModel: "API 账号的模型，改了之后新开的会话都用它",
   },
   // 会话管理页（对照 Kimi Code 的会话管理）。
   // 已合并 worktree 的清理（归档后的撤销条、已完成会话的菜单、会话管理页批量清理）。

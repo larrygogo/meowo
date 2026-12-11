@@ -22,7 +22,7 @@ pub(crate) mod merge;
 pub use api::test_api;
 pub use merge::merge_into_default;
 use merge::merge_jsonl_no_loss;
-pub(crate) use api::migrate_global_relay;
+pub(crate) use api::{migrate_global_relay, refresh_all_models as refresh_all_api_models};
 
 /// 一个自定义 profile。默认账号**不在**这个列表里。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -301,6 +301,34 @@ pub(crate) fn pinned_model(agent: meowo_agent::AgentId) -> Option<String> {
     let api = api_of(agent.as_str(), &id)?;
     crate::relay::named_secret(&crate::relay::profile_secret_key(agent.as_str(), &id))?;
     Some(api.model).filter(|m| !m.trim().is_empty())
+}
+
+/// 新建会话能换的模型：只在钉死的是当前 API 账号的模型时给（旧全局中转钉死的不给）；
+/// 账号的模型排第一，再接中转报出来的其余模型。少于两个时为空：没得换，菜单照旧置灰。
+pub(crate) fn active_api_models(agent: meowo_agent::AgentId) -> Vec<String> {
+    let settings = crate::settings::load_settings();
+    if settings.relay.rule(agent).is_some() {
+        return Vec::new();
+    }
+    let Some(pinned) = pinned_model(agent) else { return Vec::new() };
+    let Some(api) = active_id(agent.as_str()).and_then(|id| api_of(agent.as_str(), &id)) else {
+        return Vec::new();
+    };
+    let mut out = vec![pinned];
+    for model in api.models.iter().map(|m| m.trim()).filter(|m| !m.is_empty()) {
+        if !out.iter().any(|m| m == model) {
+            out.push(model.to_string());
+        }
+    }
+    if out.len() < 2 { Vec::new() } else { out }
+}
+
+/// [`active_api_models`] 非空时，那个 API 账号的 id。
+pub(crate) fn active_api_models_id(agent: meowo_agent::AgentId) -> Option<String> {
+    if active_api_models(agent).is_empty() {
+        return None;
+    }
+    active_id(agent.as_str())
 }
 
 /// 当前活跃账号是不是 API 账号（用量、登录态显示据此改口径）。

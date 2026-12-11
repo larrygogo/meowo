@@ -135,6 +135,10 @@ pub(crate) struct ProfileApi {
     /// 插件定义的接口协议 value（Kimi、OpenCode 有）；空串按插件默认。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) protocol: String,
+    /// 中转报出来的全部模型：保存账号后、Meowo 启动时后台拉取（[`refresh_profile_models`]），
+    /// 会话里据此能换模型。表单不填它；改账号时沿用旧值，等下一次刷新。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) models: Vec<String>,
 }
 
 impl ProfileApi {
@@ -185,13 +189,27 @@ pub(crate) fn normalize_profile_api(agent: &str, api: &mut ProfileApi) -> Result
     cap.validate(relay_config_for(&rule, cap), variant)
 }
 
+/// 把 API 账号的模型列表写进该账号数据目录里 CLI 自己的配置（由插件决定写不写、怎么写）。
+pub(crate) fn write_profile_models(
+    cap: &'static dyn meowo_agent::RelayCap,
+    api: &ProfileApi,
+    data_dir: &std::path::Path,
+) -> Result<(), String> {
+    let rule = api.as_rule();
+    let mut config = relay_config_for(&rule, cap);
+    config.models = &api.models;
+    cap.write_profile_models(config, data_dir)
+}
+
 /// 不带密钥的那半套接入变量（值为空的变量一并去掉）。只给没有账号目录的家用：
 /// 它们的 API 账号和默认账号共用登录，密钥丢了若什么都不注入，会静默改走默认登录、
 /// 记到另一份额度上；带着地址不带密钥，请求仍发往中转、被拒，用户看得见。
 pub(crate) fn profile_api_env_without_key(agent: &str, api: &ProfileApi) -> Vec<(String, String)> {
     let Some(cap) = api_profile_cap(agent) else { return Vec::new() };
     let rule = api.as_rule();
-    let mut env = cap.profile_env(relay_config_for(&rule, cap), "");
+    let mut config = relay_config_for(&rule, cap);
+    config.models = &api.models;
+    let mut env = cap.profile_env(config, "");
     env.retain(|(_, value)| !value.is_empty());
     env
 }
@@ -202,7 +220,9 @@ pub(crate) fn profile_api_env(agent: &str, id: &str, api: &ProfileApi) -> Vec<(S
     let Some(cap) = api_profile_cap(agent) else { return Vec::new() };
     let Some(key) = named_secret(&profile_secret_key(agent, id)) else { return Vec::new() };
     let rule = api.as_rule();
-    let mut env = cap.profile_env(relay_config_for(&rule, cap), &key);
+    let mut config = relay_config_for(&rule, cap);
+    config.models = &api.models;
+    let mut env = cap.profile_env(config, &key);
     match crate::profile::compat::endpoint(agent, id, &api.base_url) {
         Ok(Some(endpoint)) => {
             for (name, value) in &mut env {
@@ -270,6 +290,7 @@ fn relay_config_for<'a>(
             &rule.auth
         },
         env_options: &rule.env_options,
+        models: &[],
     }
 }
 
@@ -714,7 +735,7 @@ pub(crate) async fn set_relay_secret(agent: String, secret: String) -> Result<()
 /// 渲染层要求的中转地址是否与已保存地址同源（scheme+host+port 全等）。
 /// 任一侧解析失败（未保存过 / 非法 URL / 非 http 系的 opaque origin）一律 false——
 /// 密钥宁可不发，也不发去没核对过的地方。路径允许不同：同源即同一中转服务。
-fn same_relay_origin(saved: &str, requested: &str) -> bool {
+pub(crate) fn same_relay_origin(saved: &str, requested: &str) -> bool {
     url::Url::parse(saved.trim())
         .ok()
         .zip(url::Url::parse(requested.trim()).ok())
@@ -809,6 +830,7 @@ pub(crate) async fn list_relay_models(
         },
         // 拉模型列表不需要附加环境变量；它们只随会话启动注入。
         env_options: &[],
+        models: &[],
     };
     cap.validate(config, installation.variant_tag)?;
     let request = cap.model_request(config);

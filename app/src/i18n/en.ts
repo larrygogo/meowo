@@ -240,6 +240,7 @@ export const en: Dict = {
     riskyChoiceSub: "Skips human confirmation. The agent can run high-risk actions on its own",
     // With relay enabled the model is pinned by the relay (backend --model wins): grey out and say so.
     relayPinnedModel: (model: string) => `The current API account always uses ${model}`,
+    relayAccountModel: "The API account's model. Changing it applies to every new session",
   },
   modes: {
     both: {
