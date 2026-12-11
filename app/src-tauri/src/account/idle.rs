@@ -156,8 +156,11 @@ mod tests {
 
     #[test]
     fn profile_is_busy_when_any_process_carries_its_identity() {
-        let cli = proc("claude.exe", &[], Some(&[("CLAUDE_CONFIG_DIR", "c:/users/u/.meowo/profiles/claude/work/")]));
-        assert!(runs(&cli, &work()), "分隔符、结尾斜杠、大小写不算差别");
+        let cli = proc("claude.exe", &[], Some(&[("CLAUDE_CONFIG_DIR", "C:/Users/u/.meowo/profiles/claude/work/")]));
+        assert!(runs(&cli, &work()), "分隔符、结尾斜杠不算差别");
+        // 只有 Windows 的路径不分大小写。
+        let lower = proc("claude.exe", &[], Some(&[("CLAUDE_CONFIG_DIR", "c:/users/u/.meowo/profiles/claude/work")]));
+        assert_eq!(runs(&lower, &work()), cfg!(windows), "大小写只在 Windows 上不算差别");
         // CLI 拉起的工具进程也带着身份变量。
         let tool = proc("bash.exe", &[], Some(&[("CLAUDE_CONFIG_DIR", "C:\\Users\\u\\.meowo\\profiles\\claude\\work")]));
         assert!(runs(&tool, &work()));
