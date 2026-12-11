@@ -102,14 +102,19 @@ pub(crate) async fn refresh_profile_models(agent: String, id: String) -> Result<
         Some(key),
     )
     .await?;
-    tauri::async_runtime::spawn_blocking(move || store_models(&agent, &id, models))
+    let fetched_from = api.base_url;
+    tauri::async_runtime::spawn_blocking(move || store_models(&agent, &id, &fetched_from, models))
         .await
         .map_err(|e| e.to_string())?
 }
 
 /// 存模型列表：重新读一遍账号配置再改（拉列表期间用户可能改过账号），只动 `models`。
-fn store_models(agent: &str, id: &str, models: Vec<String>) -> Result<(), String> {
+fn store_models(agent: &str, id: &str, fetched_from: &str, models: Vec<String>) -> Result<(), String> {
     let Some(mut api) = api_of(agent, id) else { return Ok(()) };
+    // 拉的途中用户把账号改到了别的中转：这份是旧中转的列表，丢掉（改账号时已另起一次刷新）。
+    if !crate::relay::same_relay_origin(fetched_from, &api.base_url) {
+        return Ok(());
+    }
     if api.models != models {
         api.models = models;
         write_api(agent, id, &api)?;
@@ -238,7 +243,8 @@ pub mod test_api {
     }
     /// 后台刷新拉到模型列表后的那一步（不联网）。
     pub fn store_models(provider: &str, id: &str, models: &[&str]) -> Result<(), String> {
-        super::store_models(provider, id, models.iter().map(|m| m.to_string()).collect())
+        let base_url = super::api_of(provider, id).map(|api| api.base_url).unwrap_or_default();
+        super::store_models(provider, id, &base_url, models.iter().map(|m| m.to_string()).collect())
     }
     /// 新建会话窗里换 API 账号的模型。
     pub fn set_model(provider: &str, id: &str, model: &str) -> Result<(), String> {

@@ -68,7 +68,8 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
     activeProfiles, relayPins, relaySwitch, pickApiModel, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, modelCatalog, uncertainModels, modelCatalogReady, dynamicChoices,
     surface, setSurface, supportsChat } = form;
   // 模型钉死在 API 账号上、而中转还有别的模型：菜单列中转的模型，选了改账号的模型；只有一个就置灰。
-  const apiSwitch = relaySwitch[provider];
+  // 手机端不给改账号（远程命令桥不开放改账号的命令），照旧置灰。
+  const apiSwitch = remote ? undefined : relaySwitch[provider];
   const pinnedTip = (pinned: string) => apiSwitch ? t.newSession.relayAccountModel : t.newSession.relayPinnedModel(pinned);
   const pinnedValue = (pinned: string) => apiSwitch ? pinned : "";
   const pinnedOptions = (pinned: string) => apiSwitch
