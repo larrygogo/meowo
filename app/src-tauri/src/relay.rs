@@ -833,12 +833,23 @@ async fn fetch_models(
     url: String,
     key: String,
 ) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || fetch_models_blocking(id, request, &url, &key))
+        .await
+        .map_err(|e| format!("查询模型失败：{e}"))?
+}
+
+fn fetch_models_blocking(
+    id: meowo_agent::AgentId,
+    request: meowo_agent::RelayModelRequest,
+    url: &str,
+    key: &str,
+) -> Result<Vec<String>, String> {
     use meowo_agent::{Body, HttpError, HttpRequest};
-    tauri::async_runtime::spawn_blocking(move || {
+    {
         let mut headers = vec![("Accept", "application/json")];
         let authorization;
         if request.auth == meowo_agent::RelayModelAuth::ApiKey {
-            headers.push(("x-api-key", key.as_str()));
+            headers.push(("x-api-key", key));
         } else {
             authorization = format!("Bearer {key}");
             headers.push(("Authorization", authorization.as_str()));
@@ -852,14 +863,14 @@ async fn fetch_models(
             .http
             .send(&HttpRequest {
                 method: "GET",
-                url: &url,
+                url,
                 headers: &headers,
                 body: Body::Empty,
                 timeout: Duration::from_secs(15),
             })
             .map_err(|e| match e {
                 HttpError::Status(code, body) => {
-                    let body = body.replace(&key, "<redacted>");
+                    let body = body.replace(key, "<redacted>");
                     let detail = body.trim().chars().take(4000).collect::<String>();
                     if detail.is_empty() {
                         format!("中转返回 HTTP {code}")
@@ -870,9 +881,45 @@ async fn fetch_models(
                 HttpError::Transport(message) => format!("连接中转失败：{message}"),
             })?;
         parse_model_ids(&body)
-    })
-    .await
-    .map_err(|e| format!("查询模型失败：{e}"))?
+    }
+}
+
+/// API 账号所接中转站的模型列表，会话模型菜单与启动参数白名单用（同步、可在任意线程调）。
+/// 登录账号、不支持账号级 API 的 agent、没存密钥 → None（调用方照旧用 CLI 的清单）；
+/// 查询失败 → `Some(Err)`。按（账号、地址、凭据类型、密钥）缓存：成功 10 分钟、失败 1 分钟内不重查——
+/// 新建页、对话页、启动校验都会来问，不能每次都打一遍中转站。
+pub(crate) fn profile_relay_models(agent: &str, profile: &str) -> Option<Result<Vec<String>, String>> {
+    // 键里带密钥的摘要（只在内存里）：换了密钥立刻重拉，不等缓存过期。
+    type Key = (String, String, String, String, u64);
+    type Cache = std::collections::HashMap<Key, (std::time::Instant, Result<Vec<String>, String>)>;
+    static CACHE: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
+
+    let id = crate::agent_id(agent)?;
+    let cap = api_profile_cap(agent)?;
+    let api = crate::profile::api_of(agent, profile)?;
+    let key = named_secret(&profile_secret_key(agent, profile))?;
+    let key_digest = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        hasher.finish()
+    };
+    let cache_key = (agent.to_string(), profile.to_string(), api.base_url.clone(), api.auth.clone(), key_digest);
+    let now = std::time::Instant::now();
+    if let Some((at, result)) = CACHE.lock().ok().and_then(|c| c.as_ref().and_then(|m| m.get(&cache_key).cloned())) {
+        let ttl = Duration::from_secs(if result.is_ok() { 600 } else { 60 });
+        if now.duration_since(at) < ttl {
+            return Some(result);
+        }
+    }
+    let rule = api.as_rule();
+    let request = cap.model_request(relay_config_for(&rule, cap));
+    let result = profile_models_url(&rule.base_url, request.anthropic_version)
+        .and_then(|url| fetch_models_blocking(id, request, &url, &key));
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.get_or_insert_with(Default::default).insert(cache_key, (now, result.clone()));
+    }
+    Some(result)
 }
 
 /// 合并到代理环境变量之后。返回值只交给终端启动器，不持久化、不打印。

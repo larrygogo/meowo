@@ -62,8 +62,8 @@ it("菜单型 CLI 读配置目录，换会话不串", async () => {
 it("claude 用模型目录改写预设标签", async () => {
   agentModels.mockResolvedValue([]);
   agentModelCatalog.mockResolvedValueOnce([
-    { id: "opus", label: "Opus 5.5", group: null, efforts: [], default_effort: null, is_default: false, uncertain: false },
-    { id: "fable", label: "Fable 5.1", group: null, efforts: [], default_effort: null, is_default: false, uncertain: false },
+    { id: "opus", label: "Opus 5.5", group: null, efforts: [], default_effort: null, is_default: false, uncertain: false, relay: false },
+    { id: "fable", label: "Fable 5.1", group: null, efforts: [], default_effort: null, is_default: false, uncertain: false, relay: false },
   ]);
   const ui = chatUi("claude");
   const { result } = renderHook(() => useModelPresets("claude", ui, 3));
@@ -76,15 +76,22 @@ it("claude 用模型目录改写预设标签", async () => {
 
 it("1M 变体跟随家族显示名", () => {
   const presets = [{ id: "opus", label: "Opus 5" }, { id: "opus[1m]", label: "Opus 5 (1M)" }, { id: "opusplan", label: "Opus Plan" }];
-  expect(applyCatalogLabels(presets, [{ id: "opus", label: "Opus 5.5", group: null, efforts: [], default_effort: null, is_default: false, uncertain: false }]).map((p) => p.label))
+  expect(applyCatalogLabels(presets, [{ id: "opus", label: "Opus 5.5", group: null, efforts: [], default_effort: null, is_default: false, uncertain: false, relay: false }]).map((p) => p.label))
     .toEqual(["Opus 5.5", "Opus 5.5 (1M)", "Opus Plan"]);
   expect(applyCatalogLabels(presets, [])).toBe(presets);
 });
 
 it("能内联选择的：CLI 清单在前（含具体型号），清单里没有的组合别名换好标签接在后面", () => {
-  const entry = (id: string, label: string) => ({ id, label, group: null, efforts: [], default_effort: null, is_default: false, uncertain: false });
+  const entry = (id: string, label: string) => ({ id, label, group: null, efforts: [], default_effort: null, is_default: false, uncertain: false, relay: false });
   const presets = [{ id: "opus", label: "Opus 5" }, { id: "opusplan", label: "Opus Plan" }, { id: "opus[1m]", label: "Opus 5 (1M)" }];
   expect(mergeCatalogPresets(presets, [entry("opus", "Opus 5.5"), entry("claude-opus-4-8", "Opus 4.8")]))
     .toEqual([{ id: "opus", label: "Opus 5.5" }, { id: "claude-opus-4-8", label: "Opus 4.8" }, { id: "opusplan", label: "Opus Plan" }, { id: "opus[1m]", label: "Opus 5.5 (1M)" }]);
   expect(mergeCatalogPresets(presets, [])).toBe(presets);
+});
+
+it("API 账号：清单来自中转站时只列中转站的，不接内置官方别名", () => {
+  const relay = (id: string) => ({ id, label: id, group: "relay.example.com", efforts: [], default_effort: null, is_default: false, uncertain: false, relay: true });
+  const presets = [{ id: "opus", label: "Opus 5" }, { id: "opusplan", label: "Opus Plan" }];
+  expect(mergeCatalogPresets(presets, [relay("glm-5"), relay("deepseek-v4")]))
+    .toEqual([{ id: "glm-5", label: "glm-5" }, { id: "deepseek-v4", label: "deepseek-v4" }]);
 });

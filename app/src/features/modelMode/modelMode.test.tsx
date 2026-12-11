@@ -336,6 +336,12 @@ describe("模型按钮", () => {
     expect(document.activeElement).toBe(button);
   });
 
+  it("中转站没给列表时，退回的官方型号在菜单里标「是否可用取决于你的账号」", () => {
+    renderModel({ modelCatalog: [{ id: "opus", label: "Opus", group: null, efforts: [], default_effort: null, is_default: false, uncertain: true, relay: false }] });
+    fireEvent.click(screen.getByRole("button", { name: zh.chat.switchModel }));
+    expect(screen.getByRole("menuitem", { name: /Opus 4\.7/ }).getAttribute("data-tip")).toBe(zh.modes.uncertain);
+  });
+
   it("档位跟在模型名后面", () => {
     const { container } = renderModel({ effortMenu: { levels: ["low", "high"], via: "command" } as never, shownEffort: "high" });
     expect(container.querySelector(".chat-model-pill-effort")?.textContent).toContain("·");

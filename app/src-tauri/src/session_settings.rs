@@ -23,6 +23,56 @@ pub(crate) fn catalog_for(
     env: &[(String, String)],
     cwd: Option<&Path>,
 ) -> Vec<ModelCatalogEntry> {
+    let relay = env
+        .iter()
+        .find(|(name, _)| name == crate::profile::PROFILE_ENV)
+        .and_then(|(_, profile)| relay_catalog(plugin.id().as_str(), profile));
+    if let Some(Ok(entries)) = relay {
+        return entries;
+    }
+    let mut entries = cli_catalog(plugin, env, cwd);
+    // 中转站没给出列表：仍列 CLI 的清单让用户有得选，但都是官方账号的型号，中转站未必认。
+    if relay.is_some() {
+        for entry in &mut entries {
+            entry.uncertain = true;
+        }
+    }
+    entries
+}
+
+/// API 账号的模型清单，以它所接中转站的 `/models` 为准。Claude Code 的 `list_models` 接了中转
+/// 也只报官方那套、一个请求都不发给中转站（2.1.341 实测），不问中转站，菜单就只剩写死的官方型号。
+/// None = 不是 API 账号（或没存密钥）；`Some(Err)` = 中转站没问到。
+/// 账号里填的默认模型即使中转站没列也排进来：会话本来就跑着它，菜单里得能切回去。
+pub(crate) fn relay_catalog(agent: &str, profile: &str) -> Option<Result<Vec<ModelCatalogEntry>, String>> {
+    let ids = crate::relay::profile_relay_models(agent, profile)?;
+    let api = crate::profile::api_of(agent, profile);
+    let default_model = api.as_ref().map(|api| api.model.trim().to_owned()).unwrap_or_default();
+    let group = api
+        .as_ref()
+        .and_then(|api| url::Url::parse(api.base_url.trim()).ok())
+        .and_then(|url| url.host_str().map(str::to_owned));
+    Some(ids.map(|mut ids| {
+        if !default_model.is_empty() && !ids.contains(&default_model) {
+            ids.insert(0, default_model.clone());
+        }
+        ids.into_iter()
+            .map(|id| {
+                let mut entry = ModelCatalogEntry::new(id.clone(), id);
+                entry.group = group.clone();
+                entry.is_default = entry.id == default_model;
+                entry.relay = true;
+                entry
+            })
+            .collect()
+    }))
+}
+
+fn cli_catalog(
+    plugin: &'static dyn AgentPlugin,
+    env: &[(String, String)],
+    cwd: Option<&Path>,
+) -> Vec<ModelCatalogEntry> {
     if let (Some(args), Some(request)) = (plugin.model_catalog_command(), plugin.model_catalog_stdin()) {
         let probed = probed_catalog(plugin, args, Some(request), env, cwd);
         return if probed.is_empty() { plugin.model_catalog(env) } else { probed };
