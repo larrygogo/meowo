@@ -1184,6 +1184,21 @@ pub(crate) fn analyze_transcript(
     Some(info)
 }
 
+/// 从头解析一遍这条会话，按调用时刻（毫秒）给出 token 时间线，不进缓存。
+/// 按账号统计时，换过号的会话要按换号时刻精确切开用量，缓存里 15 分钟一桶的时间线切不开。
+pub(crate) fn exact_token_timeline(
+    provider: &str,
+    cwd: Option<&str>,
+    cc_session_id: &str,
+) -> Option<meowo_agent::TokenTimeline> {
+    let spec = super::agent_transcript(provider).filter(|spec| spec.supports_analysis())?;
+    if spec.locates_by_export() && journal_owns(cc_session_id) {
+        return None;
+    }
+    let path = spec.resolve_transcript_path_polled(cwd, cc_session_id)?;
+    meowo_agent::exact_token_timeline(spec, path.to_str()?)
+}
+
 /// 这条会话的内容由对话日志管（对话会话、已有日志）。只对「定位会话文件 = 数据库导出」的家
 /// （OpenCode、Antigravity）问：它们的对话会话不该再为看板刷新、标题、错误徽标去导出（验收 6）。
 /// 「归日志管」缓存 10 秒（看板 ~2s 一刷）；「不归」不缓存：新建的对话会话在建行到标记之间会被问到，

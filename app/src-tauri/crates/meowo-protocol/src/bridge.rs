@@ -723,6 +723,9 @@ bridged_args!(RefreshProfileUsageArgs {
     profile: Option<String>
 });
 
+// 账号的 token 用量（API 账号的用量卡）：账号 id 必填，默认账号不统计。
+bridged_args!(ProfileTokenUsageArgs { provider: String, profile: String });
+
 bridged_args!(CheckProviderHooksArgs { provider: String });
 
 bridged_args!(RepairProviderHooksArgs { provider: String });

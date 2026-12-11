@@ -19,6 +19,7 @@ import {
   getAccounts,
   refreshUsage,
   refreshProfileUsage,
+  savedProfileUsage,
   checkProviderHooks,
   repairProviderHooks,
   logoutAgent,
@@ -50,7 +51,9 @@ import { useSettingsState } from "./state";
 import { agentSurface, globalSurface, withAgentSurface } from "../sessionSurface";
 import { RelayAccess } from "./RelayAccess";
 import { ProfileList } from "./ProfileAccounts";
-import { fmtResetIn, laneLabel, renderNote, usageFailure, usageFailureText, usageTone, type UsageFailure } from "../usage/usageView";
+import { ApiTokenUsage } from "../usage/ApiTokenUsage";
+import { InfoTip } from "./InfoTip";
+import { fmtResetIn, fmtUpdatedAt, laneLabel, renderNote, usageFailure, usageFailureText, usageTone, type UsageFailure } from "../usage/usageView";
 import { profileLabel, sameAccountName } from "../../profileLabel";
 import { useTauriEvent } from "../../hooks/useTauriEvent";
 import { ACTIVE_PROFILE_CHANGED } from "../island/useIslandUsage";
@@ -120,7 +123,7 @@ function UsageBar({ lane, label }: { lane: UsageLane; label: string }) {
 
 // 单个 provider 卡片：安装/登录/用量三态。已装且登录 = 现有账号信息 + 用量泳道 + 刷新按钮 + 贴纸显示开关；
 // 已装未登录 = 提示语；未装 = 一键安装按钮。
-function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, supportsApiProfiles = false, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, hookToggle = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, installMode = "app", homepage = null, onRecheck, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null, embedded = false, part, headExtra, onGoLogin }: {
+function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, supportsApiProfiles = false, apiModelOptional = false, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, hookToggle = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, installMode = "app", homepage = null, onRecheck, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null, embedded = false, part, headExtra, onGoLogin }: {
   provider: AgentId;
   /** 展示名，来自后端 list_agents()（产品名，不翻译）。 */
   name: string;
@@ -151,6 +154,8 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   supportsProfiles: boolean;
   /** 账号列表能添加 API 账号（后端 supports_api_profiles）；此时不再给全局「接入方式」。 */
   supportsApiProfiles?: boolean;
+  /** API 账号的模型能否留空（后端 api_model_optional）。 */
+  apiModelOptional?: boolean;
   /**
    * 切账号时该 agent 的会话能否跟着搬到新账号（后端 `moves_sessions_across_accounts`，
    * ＝插件声明了 `CrossAccountSession`）。true → 切换后可把运行中的会话重启到新账号；
@@ -230,8 +235,18 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
     const request = ++profileRequest.current;
     setProfileRefreshing(true);
     setProfileErr(null);
+    // 先摆上次成功的数字和时刻：账号在用不便刷新、或刷新失败时，卡片接着显示它，失败原因写在下面。
+    let fresh = false;
+    savedProfileUsage(provider, profile.id)
+      .then((saved) => {
+        if (fresh || !saved || profileRequest.current !== request) return;
+        setProfileUsage((cur) => cur ?? saved.usage);
+        setProfileUpdatedAt((cur) => cur ?? saved.fetchedAt);
+      })
+      .catch(() => {});
     refreshProfileUsage(provider, profile.id)
       .then((next) => {
+        fresh = true;
         if (profileRequest.current !== request) return;
         setProfileUsage(next);
         setProfileUpdatedAt(Date.now());
@@ -258,6 +273,13 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
     setProfileUsage(null);
     setProfileErr(null);
     setProfileUpdatedAt(null);
+    // API 账号没有官方额度，不发请求。
+    if (profile.api) {
+      profileRequest.current += 1;
+      setProfileRefreshing(false);
+      setProfileErr({ kind: "unsupported" });
+      return;
+    }
     loadProfileUsage(profile);
   };
   const profilesChanged = () => {
@@ -281,6 +303,12 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
     setProfileRefreshing(false);
     setProfileUpdatedAt(null);
   });
+  /** 要显示 token 用量的 API 账号：正在看的那个，或没在看别的时的当前账号。 */
+  const tokenProfile: { id: string; label: string } | null = viewingProfile
+    ? viewingProfile.api && viewingProfile.id ? { id: viewingProfile.id, label: profileLabel(viewingProfile, t) } : null
+    : payload?.active_is_api && payload.active_profile_id
+      ? { id: payload.active_profile_id, label: payload.active_profile_name || payload.active_profile_id }
+      : null;
   const shownUsage = viewingProfile ? profileUsage : usage;
   const shownErr = viewingProfile ? profileErr : err;
   const shownRefreshing = viewingProfile ? profileRefreshing : refreshing;
@@ -935,7 +963,17 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
       )}
 
 
-      {showAccount && ((isLoggedIn && !apiActive) || viewingProfile) && !relayEnabled && (
+      {/* API 账号没有官方额度：换成按会话日志统计的 token 用量。 */}
+      {showAccount && !relayEnabled && tokenProfile && (
+        <ApiTokenUsage
+          provider={provider}
+          profile={tokenProfile.id}
+          title={t.account.usageFor(tokenProfile.label)}
+          scopeTip={<InfoTip tip={t.account.tokenScopeTip} />}
+          agentName={name}
+        />
+      )}
+      {showAccount && ((isLoggedIn && !apiActive) || viewingProfile) && !relayEnabled && !tokenProfile && (
         <div className="provider-usage">
           <div className="usage-bar-head">
             <span className="usage-card-title">{viewingProfile ? t.account.usageFor(profileLabel(viewingProfile, t)) : t.account.quota}</span>
@@ -943,7 +981,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
                 「要不要现在跑大任务」依据的可能是十几分钟前的额度。 */}
             {shownUpdatedAt != null && (
               <span className="usage-updated">
-                {t.account.usageUpdatedAt(new Intl.DateTimeFormat(t.locale, { hour: "numeric", minute: "2-digit" }).format(shownUpdatedAt))}
+                {fmtUpdatedAt(shownUpdatedAt, t)}
               </span>
             )}
             <button className="icon-btn" data-tip={t.account.refresh} aria-label={t.account.refresh} disabled={shownErr?.kind === "unsupported" || (!viewingProfile && !(payload?.usage_supported ?? false) && !shownUsage)} {...busyProps(shownRefreshing, () => viewingProfile ? loadProfileUsage(viewingProfile) : onRefresh())}>
@@ -963,7 +1001,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
               )}
             </>
           ) : (!viewingProfile && !(payload?.usage_supported ?? false)) || shownErr?.kind === "unsupported" ? (
-            <div className="usage-stale">{t.account.usageUnsupported}</div>
+            <div className="usage-stale">{viewingProfile?.api ? t.account.apiNoQuota : t.account.usageUnsupported}</div>
           ) : shownErr ? (
             <div className="usage-stale">{usageFailureText(shownErr, t, name)}</div>
           ) : (
@@ -1056,6 +1094,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
         onStartLogin={onStartLogin}
         onCancelLogin={onCancelLogin}
         apiRelay={supportsApiProfiles ? relay ?? null : null}
+        apiModelOptional={apiModelOptional}
       />
     )}
     </>
@@ -1367,6 +1406,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
       supportsApiKeyLogin={cur.supports_api_key_login ?? false}
       supportsProfiles={cur.supports_profiles}
       supportsApiProfiles={cur.supports_api_profiles ?? false}
+      apiModelOptional={cur.api_model_optional ?? false}
       movesSessionsAcrossAccounts={cur.moves_sessions_across_accounts ?? false}
       profileShares={cur.profile_shares ?? []}
       supportsContext={cur.supports_context ?? true}

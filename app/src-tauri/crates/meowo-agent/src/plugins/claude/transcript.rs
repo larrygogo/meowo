@@ -1251,7 +1251,10 @@ struct ParseState {
     tokens: crate::transcript::TokenTotals,
     /// 上一次记账的调用：(message id, [未缓存输入, 读缓存, 写缓存, 输出])。CC 把一次回复按内容块
     /// 拆成几行写，每行带同一份 usage；同 id 的后一行替换前一行，不重复累加。
-    last_call: Option<(String, [u64; 4])>,
+    /// 第三项是那一行的时间（没有时间的行为 None，不进时间线）。
+    last_call: Option<(String, [u64; 4], Option<i64>)>,
+    /// `tokens` 按时间分桶。
+    timeline: crate::transcript::TokenTimeline,
     /// 已发启动回执、尚无结局信号的后台任务 id（Agent 委派的 agentId / 后台 Bash 的
     /// shell id）。结局信号有三形:
     /// user 行的 task-notification、排队送入的通知(queue-operation/attachment)、
@@ -1285,18 +1288,32 @@ impl ParseState {
             .and_then(|x| x.as_str())
             .unwrap_or_default()
             .to_string();
-        if let Some((prev_id, prev)) = &self.last_call {
+        let at = v
+            .get("timestamp")
+            .and_then(|x| x.as_str())
+            .and_then(crate::codec::iso8601_to_unix_ms);
+        if let Some((prev_id, prev, prev_at)) = &self.last_call {
             if !id.is_empty() && *prev_id == id {
                 self.tokens.sub_call(prev[0], prev[1], prev[2], prev[3]);
+                if let Some(t) = prev_at {
+                    self.timeline.sub(*t, *prev);
+                }
             }
         }
         self.tokens.add_call(call[0], call[1], call[2], call[3]);
-        self.last_call = Some((id, call));
-        if let Some(ms) = v
-            .get("timestamp")
-            .and_then(|x| x.as_str())
-            .and_then(crate::codec::iso8601_to_unix_ms)
-        {
+        // fork 出来的会话开头复制了父会话的对话：用量已经记在父会话名下，时间线再算一遍，
+        // 按账号汇总时就成了双份。会话自身的累计（上下文、费用口径）照旧。复制行有两种标记：
+        // `/branch` 带 `forkedFrom`；`--fork-session`（Meowo 对话里的 /fork）带 `requestSessionId`
+        // 且不等于本行的 `sessionId`，fork 自己的调用没有这个字段（2.1.332–2.1.340 真机日志）。
+        let str_of = |k: &str| v.get(k).and_then(|x| x.as_str());
+        let copied = v.get("forkedFrom").is_some()
+            || str_of("requestSessionId").is_some_and(|req| str_of("sessionId").is_some_and(|own| own != req));
+        let timeline_at = at.filter(|_| !copied);
+        if let Some(t) = timeline_at {
+            self.timeline.add(t, call);
+        }
+        self.last_call = Some((id, call, timeline_at));
+        if let Some(ms) = at {
             self.tokens.last_call_ms = Some(ms);
         }
         let cc = u.get("cache_creation");
@@ -1618,6 +1635,7 @@ impl ParseState {
             completed_at: None,
             ended_at: None,
             tokens: Some(self.tokens).filter(|t| !t.is_empty()),
+            token_timeline: self.timeline.clone(),
         }
     }
 }
@@ -1644,6 +1662,9 @@ impl TranscriptParser for ClaudeParser {
     }
     fn to_info(&self) -> TranscriptInfo {
         self.0.to_info()
+    }
+    fn exact_token_times(&mut self) {
+        self.0.timeline = crate::transcript::TokenTimeline::exact();
     }
 }
 
@@ -4120,6 +4141,83 @@ mod tests {
         assert_eq!(t.cache_ttl_secs, Some(3600));
         assert!(t.last_call_ms.is_some());
     }
+    /// 时间线：同一 message id 的后一行替换前一行（不重复计），按各行时间落进 15 分钟桶，侧链不算。
+    #[test]
+    fn token_timeline_buckets_by_call_time_without_double_counting() {
+        let line = |id: &str, side: bool, at: &str, input: u64, out: u64| {
+            format!(
+                r#"{{"type":"assistant","isSidechain":{side},"timestamp":"{at}","message":{{"id":"{id}","role":"assistant","usage":{{"input_tokens":{input},"cache_read_input_tokens":100,"cache_creation_input_tokens":0,"output_tokens":{out}}},"content":[]}}}}"#
+            )
+        };
+        let mut parser = CLAUDE_TRANSCRIPT.new_parser();
+        for l in [
+            line("m1", false, "2026-12-10T10:01:00.000Z", 10, 1),
+            line("m1", false, "2026-12-10T10:01:05.000Z", 10, 7),
+            line("s1", true, "2026-12-10T10:02:00.000Z", 999, 999),
+            line("m2", false, "2026-12-10T10:20:00.000Z", 2, 3),
+            line("m3", false, "2026-12-11T00:00:00.000Z", 1, 4),
+        ] {
+            parser.fold_line(&l);
+        }
+        let info = parser.to_info();
+        let ms = |s: &str| crate::codec::iso8601_to_unix_ms(s).unwrap();
+        assert_eq!(
+            info.token_timeline.buckets(),
+            &[
+                (ms("2026-12-10T10:00:00.000Z"), [10, 100, 0, 7]),
+                (ms("2026-12-10T10:15:00.000Z"), [2, 100, 0, 3]),
+                (ms("2026-12-11T00:00:00.000Z"), [1, 100, 0, 4]),
+            ]
+        );
+        // 时间线合计与累计值一致。
+        let t = info.tokens.unwrap();
+        let sum = info.token_timeline.buckets().iter().fold([0u64; 4], |a, (_, b)| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]]);
+        assert_eq!(sum, [t.input, t.cache_read, t.cache_write, t.output]);
+    }
+
+    /// 精确模式（换过号的会话用）：按调用时刻记，同一 message id 的多行仍只算最后一行。
+    #[test]
+    fn exact_token_timeline_keeps_call_times() {
+        let path = std::env::temp_dir().join(format!("meowo-exact-tl-{}.jsonl", std::process::id()));
+        let line = |id: &str, at: &str, input: u64| {
+            format!(r#"{{"type":"assistant","timestamp":"{at}","message":{{"id":"{id}","role":"assistant","usage":{{"input_tokens":{input},"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1}},"content":[]}}}}"#)
+        };
+        let body = [line("m1", "2026-12-10T10:01:00.000Z", 5), line("m1", "2026-12-10T10:01:02.000Z", 7), line("m2", "2026-12-10T10:03:30.500Z", 2)].join("\n") + "\n";
+        std::fs::write(&path, body).unwrap();
+        let read = || {
+            let t = crate::transcript::exact_token_timeline(&CLAUDE_TRANSCRIPT, path.to_str().unwrap()).unwrap();
+            t.buckets().iter().filter(|(_, c)| c.iter().any(|n| *n > 0)).cloned().collect::<Vec<_>>()
+        };
+        let ms = |s: &str| crate::codec::iso8601_to_unix_ms(s).unwrap();
+        assert_eq!(read(), vec![(ms("2026-12-10T10:01:02.000Z"), [7, 0, 0, 1]), (ms("2026-12-10T10:03:30.500Z"), [2, 0, 0, 1])]);
+        // 追加：只读新增的行，之前的照旧；没换行的半行先不算。
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        write!(f, "{}\n{}", line("m4", "2026-12-10T10:05:00.000Z", 3), line("m5", "2026-12-10T10:06:00.000Z", 9)).unwrap();
+        drop(f);
+        assert_eq!(read().len(), 3);
+        // 文件被重写得更短：从头来。
+        std::fs::write(&path, line("m9", "2026-12-10T11:00:00.000Z", 4) + "\n").unwrap();
+        assert_eq!(read(), vec![(ms("2026-12-10T11:00:00.000Z"), [4, 0, 0, 1])]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// fork 会话开头复制来的父会话调用（`/branch` 带 forkedFrom，`--fork-session` 带外来的
+    /// requestSessionId）不进时间线，fork 自己的调用照记。
+    #[test]
+    fn token_timeline_skips_calls_copied_from_the_fork_parent() {
+        let mut parser = CLAUDE_TRANSCRIPT.new_parser();
+        parser.fold_line(r#"{"type":"assistant","forkedFrom":{"sessionId":"p","messageUuid":"u1"},"timestamp":"2026-12-10T10:01:00.000Z","message":{"id":"m1","role":"assistant","usage":{"input_tokens":50,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":5},"content":[]}}"#);
+        // --fork-session 的复制行：requestSessionId 是父会话。
+        parser.fold_line(r#"{"type":"assistant","sessionId":"f","requestSessionId":"p","timestamp":"2026-12-10T10:05:00.000Z","message":{"id":"m0","role":"assistant","usage":{"input_tokens":70,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":7},"content":[]}}"#);
+        parser.fold_line(r#"{"type":"assistant","sessionId":"f","timestamp":"2026-12-10T10:20:00.000Z","message":{"id":"m2","role":"assistant","usage":{"input_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":3},"content":[]}}"#);
+        // 本会话自己的请求（requestSessionId 等于自己）照记。
+        parser.fold_line(r#"{"type":"assistant","sessionId":"f","requestSessionId":"f","timestamp":"2026-12-10T10:21:00.000Z","message":{"id":"m3","role":"assistant","usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1},"content":[]}}"#);
+        let info = parser.to_info();
+        let ms = |s: &str| crate::codec::iso8601_to_unix_ms(s).unwrap();
+        assert_eq!(info.token_timeline.buckets(), &[(ms("2026-12-10T10:15:00.000Z"), [3, 0, 0, 4])]);
+    }
+
 
     /// 压缩之后：缓存时钟清掉，「下一条要写多少」按压缩后的大小算；之后的新调用照常接着记。
     #[test]

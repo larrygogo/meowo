@@ -314,9 +314,12 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
                     label={t.newSession.launchOption.model}
                     tip={pinned !== undefined ? t.newSession.relayPinnedModel(pinned) : t.newSession.launchOption.model}
                     disabled={pinned !== undefined}
-                    // 存着的显式模型恰是默认那一行（值已折成空串）时，按默认行显示。
-                    value={rows.some((row) => row.value === (opts.model ?? "")) ? (opts.model ?? "") : ""}
-                    options={rows.map((row) => ({ ...row, group: row.group ?? undefined, short: row.value === "" && !row.tag ? t.newSession.defaultOf(t.newSession.launchOption.model) : row.label }))}
+                    // 存着的显式模型恰是默认那一行（值已折成空串）时，按默认行显示。钉死时只显示钉死的模型，
+                    // 不然按钮上写着 CLI 配置里的默认模型，实际跑的却是账号的模型。
+                    value={pinned !== undefined ? "" : rows.some((row) => row.value === (opts.model ?? "")) ? (opts.model ?? "") : ""}
+                    options={pinned !== undefined
+                      ? [{ value: "", label: pinned, short: pinned }]
+                      : rows.map((row) => ({ ...row, group: row.group ?? undefined, short: row.value === "" && !row.tag ? t.newSession.defaultOf(t.newSession.launchOption.model) : row.label }))}
                     onChange={(value) => setOpts((current) => {
                       const next = { ...current };
                       if (value) next.model = value;
@@ -348,8 +351,10 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
                     label={optionLabel}
                     tip={pinned !== undefined ? t.newSession.relayPinnedModel(pinned) : optionLabel}
                     disabled={pinned !== undefined}
-                    value={picked}
-                    options={option.choices.some((choice) => choice.traits)
+                    value={pinned !== undefined ? "" : picked}
+                    options={pinned !== undefined
+                      ? [{ value: "", label: pinned, short: pinned }]
+                      : option.choices.some((choice) => choice.traits)
                       // 带统一说法的栏（四家模式）：名字是统一说法，下一行一句话说明，行尾小字 CLI 原名。
                       // 权限档配统一图标、按分区画分隔线（同对话页）。
                       ? modeChoiceViews(t, option, cliDefaults, dynamicChoices).map((view) => ({

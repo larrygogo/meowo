@@ -97,7 +97,7 @@ pub(super) fn reopen_as_chat(
         Some(std::path::Path::new(&dir)),
         false,
     ));
-    let argv = crate::relay::augment_argv(agent.id(), argv);
+    let argv = crate::profile::argv_of(agent.id(), profile.as_deref(), argv);
     crate::acp::reopen(app, broker, sid, &provider, &argv, &header.cc_session_id, &dir, &env, &selections)?;
     // 接上了再写回实际账号：切账号的计数按会话行的账号判，不写回会一直数成「还在旧账号上」。
     #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -368,7 +368,7 @@ fn chat_relaunch(sid: i64, command: &str) -> Result<ChatRelaunch, String> {
         Some(std::path::Path::new(&dir)),
         false,
     ));
-    let argv = crate::relay::augment_argv(agent.id(), argv);
+    let argv = crate::profile::argv_of(agent.id(), profile.as_deref(), argv);
     Ok(ChatRelaunch { store, header, dir, stored, selections, env, argv })
 }
 

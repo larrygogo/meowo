@@ -47,6 +47,7 @@ import type { RefreshUsageArgs } from "./generated/contracts/bridge/RefreshUsage
 import type { ProviderArg } from "./generated/contracts/bridge/ProviderArg";
 import type { SetActiveProfileArgs } from "./generated/contracts/bridge/SetActiveProfileArgs";
 import type { RefreshProfileUsageArgs } from "./generated/contracts/bridge/RefreshProfileUsageArgs";
+import type { ProfileTokenUsageArgs } from "./generated/contracts/bridge/ProfileTokenUsageArgs";
 import type { FileMentionCandidatesArgs } from "./generated/contracts/bridge/FileMentionCandidatesArgs";
 import type { FilePathArgs } from "./generated/contracts/bridge/FilePathArgs";
 import type { FileSearchArgs } from "./generated/contracts/bridge/FileSearchArgs";
@@ -2049,8 +2050,12 @@ export type ProviderAccountPayload = {
   relay_enabled?: boolean;
   /** 当前账号是 API 账号：没有登录态和官方用量，但能用（不能当成「未登录」）。 */
   active_is_api?: boolean;
+  /** 当前启动会钉死的模型（旧全局中转，或模型必填的家的当前 API 账号）；null = 模型菜单照常可选。 */
+  pinned_model?: string | null;
   /** 当前活跃账号的展示名；null/缺省 = 默认账号（不显示任何账号提示）。 */
   active_profile_name?: string | null;
+  /** 当前活跃账号的 id；null = 默认账号。API 账号的 token 用量按它查。 */
+  active_profile_id?: string | null;
 };
 
 export function getAccounts(): Promise<ProviderAccountPayload[]> {
@@ -2063,6 +2068,22 @@ export function refreshUsage(provider: string): Promise<ProviderUsage> {
 /** 查看指定账号的用量，不切换 active；非 active 结果不写 active 缓存。桌面账号页专用。 */
 export function refreshProfileUsage(provider: AgentId, profile: string | null): Promise<ProviderUsage> {
   return invoke("refresh_profile_usage", { provider, profile } satisfies RefreshProfileUsageArgs);
+}
+
+/** 某账号上次成功取到的用量与时刻（毫秒）。 */
+export type SavedUsage = { usage: ProviderUsage; fetchedAt: number };
+/** 读某账号上次成功取到的用量，不联网；没有记录或是 API 账号时为 null。 */
+export function savedProfileUsage(provider: AgentId, profile: string | null): Promise<SavedUsage | null> {
+  return invoke("saved_profile_usage", { provider, profile } satisfies RefreshProfileUsageArgs);
+}
+
+/** 一个 15 分钟桶里的 token：未缓存输入、读缓存、写缓存、输出（含思考）。 */
+export type TokenBucket = { startMs: number; input: number; cacheRead: number; cacheWrite: number; output: number };
+/** 某账号近 31 天的 token 用量；supported=false 表示这家的会话日志里读不到拆分用量。 */
+export type ProfileTokenUsage = { supported: boolean; bucketMs: number; buckets: TokenBucket[] };
+/** 按会话日志统计某账号的 token 用量（API 账号拿不到官方额度时用），不联网。 */
+export function profileTokenUsage(provider: AgentId, profile: string): Promise<ProfileTokenUsage> {
+  return invoke("profile_token_usage", { provider, profile } satisfies ProfileTokenUsageArgs);
 }
 
 /** 某 provider 的 meowo-reporter hooks 接入状态。unknown = 无法确认（读取失败/位置未知）。 */
@@ -2239,10 +2260,12 @@ export type ProfileView = {
 /** API 账号的接入配置（后端 relay::ProfileApi）。密钥另传，不在这里。 */
 export type ProfileApi = {
   base_url: string;
-  /** 选填：默认模型，空串交给 Agent 自己的默认。 */
+  /** 模型：能留空的家（Claude）留空交给 Agent 自己的默认；其余家必填。 */
   model: string;
   auth: RelayAuth;
   env_options: string[];
+  /** 接口协议（有协议选项的家才有）；空串按插件默认。 */
+  protocol?: string;
 };
 
 export type ProfileApiView = ProfileApi & {
@@ -2267,8 +2290,8 @@ export function getProfileApiSecret(provider: AgentId, id: string): Promise<stri
 }
 
 /** 用 API 账号的配置查模型列表。secret 为空时用该账号已存的密钥（id 必填）。 */
-export function listProfileApiModels(provider: AgentId, id: string | null, baseUrl: string, auth: RelayAuth, secret: string): Promise<string[]> {
-  return invoke("list_profile_api_models", { provider, id, baseUrl, auth, secret: secret.trim() ? secret : null });
+export function listProfileApiModels(provider: AgentId, id: string | null, baseUrl: string, auth: RelayAuth, protocol: string, secret: string): Promise<string[]> {
+  return invoke("list_profile_api_models", { provider, id, baseUrl, auth, protocol: protocol || null, secret: secret.trim() ? secret : null });
 }
 
 /** 一项留存的冲突（后端 profile::SetAside）。 */

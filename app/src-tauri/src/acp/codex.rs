@@ -410,7 +410,7 @@ fn launch(
         Err(e) => return Err(fail(&mut child, e)),
     };
     let sid = match &resume {
-        None => match super::session::create_row("codex", cwd, &opened.thread_id, pid) {
+        None => match super::session::create_row("codex", cwd, &opened.thread_id, pid, env) {
             Ok(sid) => sid,
             Err(e) => return Err(fail(&mut child, e)),
         },

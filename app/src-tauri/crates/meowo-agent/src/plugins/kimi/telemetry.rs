@@ -1299,9 +1299,18 @@ impl SubagentSpec for KimiSubagents {
 pub struct KimiTranscript;
 pub static KIMI_TRANSCRIPT: KimiTranscript = KimiTranscript;
 
+/// 看板轮询用的定位缓存：几个账号目录都要查一遍、比写入时间（见 [`session_dir`]），
+/// 每 ~2 秒对每条 kimi 会话都做一遍太费；记 30 秒，与 codex 同口径。
+static POLLED_WIRES: crate::transcript::PolledPaths =
+    crate::transcript::PolledPaths::new(std::time::Duration::from_secs(30));
+
 impl TranscriptSpec for KimiTranscript {
     fn new_parser(&self) -> Box<dyn TranscriptParser> {
         Box::new(KimiParser::default())
+    }
+
+    fn resolve_transcript_path_polled(&self, cwd: Option<&str>, session_id: &str) -> Option<PathBuf> {
+        POLLED_WIRES.get_or_resolve(session_id, || self.resolve_transcript_path(None, cwd, session_id))
     }
 
     fn resolve_transcript_path(
@@ -1433,6 +1442,8 @@ struct KimiParser {
     ended_at: Option<i64>,
     /// 每条 `usage.record` 是一次模型调用的花费（含 `usageScope:"session"` 的压缩请求），逐条相加。
     tokens: crate::transcript::TokenTotals,
+    /// `tokens` 按时间分桶。
+    timeline: crate::transcript::TokenTimeline,
 }
 
 impl KimiParser {
@@ -1445,8 +1456,10 @@ impl KimiParser {
         }
         let Some(u) = v.get("usage") else { return };
         let g = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
-        self.tokens.add_call(g("inputOther"), g("inputCacheRead"), g("inputCacheCreation"), g("output"));
+        let call = [g("inputOther"), g("inputCacheRead"), g("inputCacheCreation"), g("output")];
+        self.tokens.add_call(call[0], call[1], call[2], call[3]);
         if let Some(ms) = v.get("time").and_then(|x| x.as_i64()) {
+            self.timeline.add(ms, call);
             self.tokens.last_call_ms = Some(ms);
         }
     }
@@ -1631,6 +1644,9 @@ mod compatibility_errors {
 }
 
 impl TranscriptParser for KimiParser {
+    fn exact_token_times(&mut self) {
+        self.timeline = crate::transcript::TokenTimeline::exact();
+    }
     fn fold_line(&mut self, line: &str) {
         if line.contains("\"usage.record\"") {
             self.fold_usage(line);
@@ -1693,6 +1709,7 @@ impl TranscriptParser for KimiParser {
             completed_at: self.completed_at,
             ended_at: self.ended_at,
             tokens: Some(self.tokens).filter(|t| !t.is_empty()),
+            token_timeline: self.timeline.clone(),
             ..TranscriptInfo::default()
         }
     }
@@ -1736,7 +1753,8 @@ pub fn kimi_installed() -> bool {
 }
 
 /// 从 `session_index.jsonl` 查 session_id 对应的会话目录（kimi 的目录名带哈希，靠此索引而非自己算）。
-/// 依次查默认数据目录与全部受管 profile 目录：session_id 全局唯一，首个命中即返回。
+/// 查默认数据目录与全部受管 profile 目录。切号恢复会把会话目录拷进新账号，kimi 之后只写那份，
+/// 所以几个目录都有时取里面文件最近写过的一份，不取第一个找到的。
 /// reporter 由 profile 里的 kimi 派生时自带 `KIMI_CODE_HOME`，`kimi_share_dir()` 即命中；
 /// meowo-app 没有该变量，profile 会话靠 `managed_share_dirs()` 兜底。
 fn session_dir(session_id: &str) -> Option<PathBuf> {
@@ -1745,7 +1763,28 @@ fn session_dir(session_id: &str) -> Option<PathBuf> {
     candidates.extend(managed_share_dirs());
     candidates
         .into_iter()
-        .find_map(|dir| session_dir_in(&dir, session_id))
+        .filter_map(|dir| session_dir_in(&dir, session_id))
+        .max_by_key(|dir| newest_write(dir))
+}
+
+/// 目录里文件最近一次写入的时刻（往下看三层：对话日志在 `agents/main/wire.jsonl`）。
+/// 目录自身的时间只在增删文件时变，追加写不算，所以要看文件。
+fn newest_write(dir: &Path) -> Option<std::time::SystemTime> {
+    fn walk(dir: &Path, depth: usize) -> Option<std::time::SystemTime> {
+        std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .filter_map(|entry| {
+                let meta = entry.metadata().ok()?;
+                if meta.is_dir() {
+                    (depth > 0).then(|| walk(&entry.path(), depth - 1)).flatten()
+                } else {
+                    meta.modified().ok()
+                }
+            })
+            .max()
+    }
+    walk(dir, 3)
 }
 
 /// 在**某个**数据目录里查 session_id 的会话目录：先读 `session_index.jsonl`，查不到再扫
@@ -2402,6 +2441,22 @@ mod tests {
     }
 
     use super::*;
+
+    /// 选副本看的是对话日志（agents/main/wire.jsonl）的写入时间，不是会话目录顶层的 state.json。
+    #[test]
+    fn newest_write_looks_into_the_wire_log() {
+        let root = std::env::temp_dir().join(format!("meowo-kimi-newest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.as_path();
+        std::fs::create_dir_all(dir.join("agents/main")).unwrap();
+        std::fs::write(dir.join("state.json"), "{}").unwrap();
+        let state_at = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(dir.join("state.json")).unwrap().set_modified(state_at).unwrap();
+        std::fs::write(dir.join("agents/main/wire.jsonl"), "{}\n").unwrap();
+        let wire_at = std::fs::metadata(dir.join("agents/main/wire.jsonl")).unwrap().modified().unwrap();
+        assert_eq!(newest_write(dir), Some(wire_at));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// 看板卡片的 AI 动态行（`preview`）。kimi 的 Stop hook 不带正文，跑动期间 DB 的
     /// `last_ai_text` 一直是空——预览兜底就是这条分析路径，`supports_analysis` 关着时
@@ -3825,6 +3880,16 @@ mod tests {
         let t = p.to_info().tokens.expect("tokens");
         assert_eq!((t.input, t.cache_read, t.cache_write, t.output), (11813, 8192, 5, 410));
         assert_eq!(t.last_call_ms, Some(2));
+    }
+
+    /// 时间线：每条 usage.record 按它的 time 落桶。
+    #[test]
+    fn token_timeline_buckets_each_usage_record() {
+        let mut p = KimiParser::default();
+        p.fold_line(r#"{"type":"usage.record","usage":{"inputOther":10,"output":1},"time":60000}"#);
+        p.fold_line(r#"{"type":"usage.record","usage":{"inputOther":5,"inputCacheRead":20,"output":2},"time":120000}"#);
+        p.fold_line(r#"{"type":"usage.record","usage":{"inputOther":1,"output":1},"time":900000}"#);
+        assert_eq!(p.to_info().token_timeline.buckets(), &[(0, [15, 20, 0, 3]), (900_000, [1, 0, 0, 1])]);
     }
 
 }

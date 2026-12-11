@@ -65,20 +65,20 @@ pub(super) fn ensure_session_profile_available(provider: &str, session_id: &str)
 /// （杀进程前先做一次可恢复副本 + 启动前补最终增量），无此判断第二遍会把整棵会话树
 /// （transcript 可达数百 MB）原样重拷一遍。Windows 的 CopyFileEx 保留写入时间，macOS
 /// 的 clonefile 亦然；平台不保留 mtime 时判定不成立，退化为照常复制，只是失去优化。
+///
+/// 目标比源更新时也不复制：那是目标账号上接着写过的内容，拿旧副本盖上去就把它丢了。
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-fn file_unchanged(source: &std::path::Path, target: &std::path::Path) -> bool {
+fn target_up_to_date(source: &std::path::Path, target: &std::path::Path) -> bool {
     let Some((source_meta, target_meta)) = std::fs::metadata(source)
         .ok()
         .zip(std::fs::metadata(target).ok())
     else {
         return false;
     };
-    source_meta.len() == target_meta.len()
-        && source_meta
-            .modified()
-            .ok()
-            .zip(target_meta.modified().ok())
-            .is_some_and(|(source_mtime, target_mtime)| source_mtime == target_mtime)
+    let Some((source_mtime, target_mtime)) = source_meta.modified().ok().zip(target_meta.modified().ok()) else {
+        return false;
+    };
+    target_mtime > source_mtime || (source_meta.len() == target_meta.len() && source_mtime == target_mtime)
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -93,7 +93,7 @@ fn copy_dir_merge(source: &std::path::Path, target: &std::path::Path) -> Result<
             .is_dir()
         {
             copy_dir_merge(&entry.path(), &destination)?;
-        } else if !file_unchanged(&entry.path(), &destination) {
+        } else if !target_up_to_date(&entry.path(), &destination) {
             std::fs::copy(entry.path(), destination).map_err(|error| error.to_string())?;
         }
     }
@@ -139,7 +139,7 @@ fn sync_session_files(
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        if !file_unchanged(source, &target) {
+        if !target_up_to_date(source, &target) {
             std::fs::copy(source, &target).map_err(|error| format!("同步会话失败：{error}"))?;
         }
     } else {
@@ -255,6 +255,26 @@ pub(super) fn record_resumed_profile(session_id: &str, profile: Option<&str>) {
 #[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
 mod cross_account_resume_tests {
     use super::sync_session_files;
+
+    /// 目标账号上接着写过的副本比源新：再从旧副本同步过去不能盖掉它（否则那段对话就丢了）。
+    /// 源比目标新时照常复制。
+    #[test]
+    fn copy_never_overwrites_a_newer_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        std::fs::write(src.join("wire.jsonl"), "old\n").unwrap();
+        std::fs::File::options().write(true).open(src.join("wire.jsonl")).unwrap().set_modified(old).unwrap();
+        std::fs::write(dst.join("wire.jsonl"), "old\nnew on target\n").unwrap();
+        super::copy_dir_merge(&src, &dst).unwrap();
+        assert_eq!(std::fs::read_to_string(dst.join("wire.jsonl")).unwrap(), "old\nnew on target\n");
+
+        std::fs::write(src.join("wire.jsonl"), "old\nnew on target\nnewer on source\n").unwrap();
+        super::copy_dir_merge(&src, &dst).unwrap();
+        assert_eq!(std::fs::read_to_string(dst.join("wire.jsonl")).unwrap(), "old\nnew on target\nnewer on source\n");
+    }
 
     /// 用**插件声明的真实规格**跑同步：目录名不再写死在宿主里，这些测试因此同时验证了
     /// 「规格取自插件」与「按规格搬对了东西」。

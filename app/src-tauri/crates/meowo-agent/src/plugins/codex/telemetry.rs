@@ -939,13 +939,32 @@ struct CodexParser {
     error: Option<TurnError>,
     /// rollout 里 `token_count.info.total_token_usage` 是 codex 自己记的累计值，取最新一条。
     tokens: Option<crate::transcript::TokenTotals>,
+    /// 上一条 token_count 的累计值：codex 每次调用后重报一遍累计，相邻两条相减才是这一次的用量。
+    last_total: [u64; 4],
+    /// 每次调用的用量按时间分桶。
+    timeline: crate::transcript::TokenTimeline,
+    /// 最近一条 session_meta 的线程 id。fork 出来的会话日志前面拼着父会话的前缀（lineage.rs），
+    /// 线程 id 一变，之前的调用就是父会话的，已经记在父会话名下。
+    thread_id: Option<String>,
+    /// 刚换到新线程、还没见到它的第一次调用：这一次按 `last_token_usage` 记，
+    /// 因为 fork 的首个累计值里含着父会话的全部用量。
+    thread_started: bool,
 }
 
 impl TranscriptParser for CodexParser {
+    fn exact_token_times(&mut self) {
+        self.timeline = crate::transcript::TokenTimeline::exact();
+    }
     fn fold_line(&mut self, line: &str) {
         // 绝大多数行两样都不是：先按字面量筛，免得每行整解析一次 JSON（rollout 动辄十几 MB）。
         if line.contains("\"token_count\"") {
             self.fold_token_count(line);
+            return;
+        }
+        // session_meta 首行动辄上百 KB（带整份 base_instructions）：只看行首确认类型。
+        // 不按紧凑格式比 `"type":"session_meta"`：别的写法（冒号后带空格）也得认，类型在解析后再核对。
+        if line.get(..160).unwrap_or(line).contains("\"session_meta\"") {
+            self.fold_session_meta(line);
             return;
         }
         if !line.contains("\"task_complete\"") && !line.contains("\"task_started\"") {
@@ -971,6 +990,7 @@ impl TranscriptParser for CodexParser {
         TranscriptInfo {
             error: self.error.clone(),
             tokens: self.tokens.filter(|t| !t.is_empty()),
+            token_timeline: self.timeline.clone(),
             ..TranscriptInfo::default()
         }
     }
@@ -978,6 +998,27 @@ impl TranscriptParser for CodexParser {
 
 impl CodexParser {
     /// `input_tokens` 已含读缓存与写缓存；拆成三份，未缓存输入 = 总输入 − 读 − 写。
+    fn fold_session_meta(&mut self, line: &str) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            return;
+        };
+        if value.get("type").and_then(|v| v.as_str()) != Some("session_meta") {
+            return;
+        }
+        let Some(id) = value.pointer("/payload/id").and_then(|v| v.as_str()) else {
+            return;
+        };
+        // 回溯续写段的 session_meta 沿用同一个线程 id，前面的历史就是这个会话自己的，照旧累计。
+        if self.thread_id.as_deref().is_some_and(|prev| prev != id) {
+            self.timeline.clear();
+            self.thread_started = true;
+        } else if self.thread_id.is_none() && value.pointer("/payload/forked_from_id").is_some_and(|v| !v.is_null()) {
+            // 没拼父会话前缀的 fork：首个累计值同样含着父会话的用量。
+            self.thread_started = true;
+        }
+        self.thread_id = Some(id.to_string());
+    }
+
     fn fold_token_count(&mut self, line: &str) {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
             return;
@@ -1011,6 +1052,23 @@ impl CodexParser {
             .get("timestamp")
             .and_then(|x| x.as_str())
             .and_then(crate::codec::iso8601_to_unix_ms);
+        // 同一累计值会重报（回合结束、限额刷新各报一次），相减为 0 不记；累计变小只会是换了计数起点，
+        // 整份当作这一次。
+        let prev = self.last_total;
+        let delta = if total == prev {
+            [0; 4]
+        } else if self.thread_started {
+            self.thread_started = false;
+            read(info.get("last_token_usage")).unwrap_or([0; 4])
+        } else if total.iter().zip(prev).all(|(t, p)| *t >= p) {
+            [total[0] - prev[0], total[1] - prev[1], total[2] - prev[2], total[3] - prev[3]]
+        } else {
+            total
+        };
+        self.last_total = total;
+        if let Some(at) = tokens.last_call_ms {
+            self.timeline.add(at, delta);
+        }
         self.tokens = Some(tokens);
     }
 }
@@ -1219,10 +1277,13 @@ pub fn codex_launch_prefix() -> Option<Vec<String>> {
 /// `managed_projects_dirs` 是同一条纪律）。
 pub(super) fn find_rollout(session_id: &str) -> Option<PathBuf> {
     let suffix = format!("{session_id}.jsonl");
+    // 切号恢复会在新账号目录留一份副本，codex 之后只写那份：几个目录都有时取最近写过的，
+    // 取第一个找到的会读到停在切号那一刻的旧副本（对话停住、新账号的用量也读不到）。
     std::iter::once(codex_home())
         .flatten()
         .chain(managed_codex_homes())
-        .find_map(|home| walk_find(&home.join("sessions"), &suffix, 6))
+        .filter_map(|home| walk_find(&home.join("sessions"), &suffix, 6))
+        .max_by_key(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())
 }
 
 /// 某份 `session_index.jsonl` 里该会话最后一次记下的线程名。空名不算。
@@ -2159,6 +2220,76 @@ mod tests {
         assert_eq!((t.input, t.cache_read, t.cache_write, t.output), (30, 60, 10, 5));
         assert_eq!(t.last_prompt, 100);
         assert!(t.last_call_ms.is_some());
+    }
+
+    /// 时间线：相邻两条累计值相减才是一次调用；同一累计值重报不重复计。
+    #[test]
+    fn token_timeline_takes_differences_of_running_totals() {
+        let line = |at: &str, input: u64, cached: u64, out: u64| {
+            format!(
+                r#"{{"timestamp":"{at}","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{input},"cached_input_tokens":{cached},"output_tokens":{out}}}}}}}}}"#
+            )
+        };
+        let mut p = CodexParser::default();
+        p.fold_line(&line("2026-12-10T10:00:00.000Z", 100, 60, 5));
+        p.fold_line(&line("2026-12-10T10:00:01.000Z", 100, 60, 5));
+        p.fold_line(&line("2026-12-10T23:59:00.000Z", 250, 160, 9));
+        let info = p.to_info();
+        let ms = |s: &str| crate::codec::iso8601_to_unix_ms(s).unwrap();
+        assert_eq!(
+            info.token_timeline.buckets(),
+            &[(ms("2026-12-10T10:00:00.000Z"), [40, 60, 0, 5]), (ms("2026-12-10T23:45:00.000Z"), [50, 100, 0, 4])]
+        );
+        let t = info.tokens.unwrap();
+        assert_eq!((t.input, t.cache_read, t.output), (90, 160, 9));
+    }
+
+    /// fork：日志前面拼着父会话的前缀，线程 id 换了之后才是 fork 自己的调用；
+    /// fork 的首个累计值含父会话用量，这一次按 last_token_usage 记。回溯续写段（同一线程 id）照旧累计。
+    #[test]
+    fn token_timeline_counts_only_the_forks_own_calls() {
+        let meta = |id: &str, forked: bool| {
+            let extra = if forked { r#","forked_from_id":"parent""# } else { "" };
+            format!(r#"{{"timestamp":"2026-12-10T09:00:00.000Z","type":"session_meta","payload":{{"id":"{id}"{extra},"base_instructions":"x"}}}}"#)
+        };
+        let tc = |at: &str, total: u64, last: u64| {
+            format!(
+                r#"{{"timestamp":"{at}","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{total},"cached_input_tokens":0,"output_tokens":0}},"last_token_usage":{{"input_tokens":{last},"cached_input_tokens":0,"output_tokens":0}}}}}}}}"#
+            )
+        };
+        let ms = |s: &str| crate::codec::iso8601_to_unix_ms(s).unwrap();
+        // 拼了父会话前缀的 fork。
+        let mut p = CodexParser::default();
+        for l in [
+            meta("parent", false),
+            tc("2026-12-10T09:01:00.000Z", 100, 100),
+            meta("parent", false), // 回溯续写段：同一线程，前面的照算
+            tc("2026-12-10T09:02:00.000Z", 150, 50),
+            meta("fork", true),
+            tc("2026-12-10T10:01:00.000Z", 170, 20),
+            tc("2026-12-10T10:02:00.000Z", 175, 5),
+        ] {
+            p.fold_line(&l);
+        }
+        assert_eq!(p.to_info().token_timeline.buckets(), &[(ms("2026-12-10T10:00:00.000Z"), [25, 0, 0, 0])]);
+        // 没拼前缀、只有 fork 自己的 rollout：首个累计值含父会话的 150。
+        let mut p = CodexParser::default();
+        for l in [meta("fork", true), tc("2026-12-10T10:01:00.000Z", 170, 20), tc("2026-12-10T10:02:00.000Z", 175, 5)] {
+            p.fold_line(&l);
+        }
+        assert_eq!(p.to_info().token_timeline.buckets(), &[(ms("2026-12-10T10:00:00.000Z"), [25, 0, 0, 0])]);
+        // 冒号后带空格的写法同样认得。
+        let mut p = CodexParser::default();
+        for l in [meta("parent", false), tc("2026-12-10T09:01:00.000Z", 100, 100), meta("fork", true).replace("\":", "\": "), tc("2026-12-10T10:01:00.000Z", 120, 20)] {
+            p.fold_line(&l);
+        }
+        assert_eq!(p.to_info().token_timeline.buckets(), &[(ms("2026-12-10T10:00:00.000Z"), [20, 0, 0, 0])]);
+        // 同一线程的续写段不清零。
+        let mut p = CodexParser::default();
+        for l in [meta("a", false), tc("2026-12-10T09:01:00.000Z", 100, 100), meta("a", false), tc("2026-12-10T09:02:00.000Z", 150, 50)] {
+            p.fold_line(&l);
+        }
+        assert_eq!(p.to_info().token_timeline.buckets(), &[(ms("2026-12-10T09:00:00.000Z"), [150, 0, 0, 0])]);
     }
 
 }

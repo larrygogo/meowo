@@ -817,10 +817,12 @@ async fn get_accounts() -> Vec<account::ProviderAccountPayload> {
                 usage_supported_any: account::usage_supported_any(p.id()),
                 relay_enabled: settings::load_settings().relay.enabled(p.id()),
                 active_is_api: profile::active_is_api(p.id().as_str()),
+                pinned_model: profile::pinned_model(p.id()),
                 active_profile_name: profile::active_display_name_in(
                     &settings::load_settings(),
                     p.id().as_str(),
                 ),
+                active_profile_id: profile::active_id(p.id().as_str()),
             })
             .collect()
     })
@@ -876,6 +878,43 @@ async fn refresh_profile_usage(
     tauri::async_runtime::spawn_blocking(move || {
         account::usage_of_profile(key, profile.as_deref())
             .map_err(|e| usage_error_code(e, account::usage_supported_for_profile(key, profile.as_deref())))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 某账号上次成功取到的用量和时刻，只读本地记录、不联网。查看账号时先显示它，
+/// 账号在用不便刷新或刷新失败时，界面靠它接着显示旧数字。
+#[tauri::command]
+async fn saved_profile_usage(provider: String, profile: Option<String>) -> Result<Option<account::SavedUsage>, String> {
+    let key = agent_id(&provider).ok_or("未知 agent")?;
+    if let Some(id) = profile.as_deref() {
+        if !profile::exists(&provider, id) {
+            return Err("没有这个账号".into());
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || account::saved_profile_usage(key, profile.as_deref()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 某个账号近 31 天的 token 用量（按 15 分钟分桶）：API 账号拿不到官方额度，界面靠它显示用了多少。
+/// 只读会话日志，不联网。
+#[tauri::command]
+async fn profile_token_usage(
+    state: tauri::State<'_, AppState>,
+    provider: String,
+    profile: String,
+) -> Result<account::tokens::ProfileTokenUsage, String> {
+    agent_id(&provider).ok_or("未知 agent")?;
+    if !profile::exists(&provider, &profile) {
+        return Err("没有这个账号".into());
+    }
+    let db = state.db_path.clone();
+    let tx_cache = state.tx_cache.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = open_store(&db)?;
+        account::tokens::profile_token_usage(&store, &tx_cache, &provider, &profile, account::now_ms_pub())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -2023,6 +2062,8 @@ pub fn run() {
             get_accounts,
             refresh_usage,
             refresh_profile_usage,
+            saved_profile_usage,
+            profile_token_usage,
             host_os,
             available_terminals,
             list_agents,
@@ -2050,7 +2091,7 @@ pub fn run() {
             profile::rename_profile,
             profile::set_active_profile,
             profile::delete_profile,
-            profile::merge_profile_into_default,
+            profile::merge::merge_profile_into_default,
             profile::archive_profile_set_aside,
             new_session,
             copy_session_to_provider,

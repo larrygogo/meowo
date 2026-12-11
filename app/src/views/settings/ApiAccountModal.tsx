@@ -24,11 +24,13 @@ import { busyProps } from "../../busyButton";
 import { ModelPicker } from "./RelayAccess";
 import { Switch } from "./widgets";
 
-export function ApiAccountModal({ provider, agentName, relay, profile, onClose, onSaved }: {
+export function ApiAccountModal({ provider, agentName, relay, modelOptional, profile, onClose, onSaved }: {
   provider: AgentId;
   agentName: string;
-  /** 插件声明的接入能力（凭据类型、推荐模型、附加变量）。 */
+  /** 插件声明的接入能力（协议、凭据类型、推荐模型、附加变量）。 */
   relay: RelayUi;
+  /** 模型能否留空（后端 api_model_optional）。不能留空时它就是会话的模型。 */
+  modelOptional: boolean;
   /** null = 新建；否则编辑这个 API 账号。 */
   profile: ProfileView | null;
   onClose: () => void;
@@ -42,6 +44,7 @@ export function ApiAccountModal({ provider, agentName, relay, profile, onClose, 
   const [secret, setSecret] = useState("");
   const [model, setModel] = useState(editing?.api.model ?? "");
   const [auth, setAuth] = useState<RelayAuth>(editing?.api.auth || relay.default_auth);
+  const [protocol, setProtocol] = useState<string>(editing?.api.protocol || relay.default_protocol);
   const [envOptions, setEnvOptions] = useState<string[]>(editing?.api.env_options ?? []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,7 +68,7 @@ export function ApiAccountModal({ provider, agentName, relay, profile, onClose, 
     setModels([]);
     setModelsError(null);
     setModelsLoading(false);
-  }, [baseUrl, auth, secret]);
+  }, [baseUrl, auth, protocol, secret]);
 
   const fetchModels = () => {
     if (modelsLoading) return;
@@ -76,19 +79,22 @@ export function ApiAccountModal({ provider, agentName, relay, profile, onClose, 
     const seq = ++modelsSeq.current;
     setModelsLoading(true);
     setModelsError(null);
-    listProfileApiModels(provider, editing?.id ?? null, baseUrl, auth, secret)
+    listProfileApiModels(provider, editing?.id ?? null, baseUrl, auth, protocol, secret)
       .then((list) => { if (seq === modelsSeq.current) setModels(list); })
       .catch((e) => { if (seq === modelsSeq.current) setModelsError(t.relay.modelFetchFailed(formatBackendError(e, t.locale))); })
       .finally(() => { if (seq === modelsSeq.current) setModelsLoading(false); });
   };
 
-  const ready = baseUrl.trim() !== "" && (secret.trim() !== "" || !!editing?.api.has_secret);
+  const ready =
+    baseUrl.trim() !== ""
+    && (secret.trim() !== "" || !!editing?.api.has_secret)
+    && (modelOptional || model.trim() !== "");
 
   const save = async () => {
     if (saving || !ready) return;
     setSaving(true);
     setError(null);
-    const api: ProfileApi = { base_url: baseUrl.trim(), model: model.trim(), auth, env_options: envOptions };
+    const api: ProfileApi = { base_url: baseUrl.trim(), model: model.trim(), auth, env_options: envOptions, protocol };
     try {
       let id: string;
       if (editing) {
@@ -109,7 +115,9 @@ export function ApiAccountModal({ provider, agentName, relay, profile, onClose, 
     value: option.value,
     label: option.value === "bearer" ? t.relay.bearer : option.value === "api_key" ? t.relay.apiKeyHeader : option.label,
   }));
-  const suggestions = relay.suggestions.find((g) => g.protocol === "")?.models ?? [];
+  const protocolOptions = relay.protocols;
+  const suggestions =
+    (relay.suggestions.find((g) => g.protocol === protocol) ?? relay.suggestions.find((g) => g.protocol === ""))?.models ?? [];
   const onEnter = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.nativeEvent.isComposing) void save();
   };
@@ -145,6 +153,12 @@ export function ApiAccountModal({ provider, agentName, relay, profile, onClose, 
             onKeyDown={onEnter}
           />
         </label>
+        {protocolOptions.length > 0 && (
+          <div className="acct-api-row">
+            <span className="acct-modal-label">{t.relay.protocol}</span>
+            <Dropdown value={protocol} options={protocolOptions} onChange={(v: string) => setProtocol(v)} />
+          </div>
+        )}
         {authOptions.length > 1 && (
           <div className="acct-api-row">
             <span className="acct-modal-label">{t.relay.authType}</span>
@@ -152,21 +166,21 @@ export function ApiAccountModal({ provider, agentName, relay, profile, onClose, 
           </div>
         )}
         <div className="acct-modal-field">
-          <span className="acct-modal-label">{a.apiModel}</span>
+          <span className="acct-modal-label">{modelOptional ? a.apiModel : a.apiModelRequired}</span>
           <ModelPicker
             value={model}
             fallback={suggestions}
             remote={models}
             loading={modelsLoading}
             error={modelsError}
-            placeholder={a.apiModelPlaceholder(agentName)}
+            placeholder={modelOptional ? a.apiModelPlaceholder(agentName) : a.apiModelRequiredPlaceholder}
             customHint={t.relay.modelHint}
             relayLabel={t.relay.relayModel}
             refreshLabel={modelsLoading ? t.relay.fetchingModels : t.relay.fetchModels}
             onOpen={() => { if (models.length === 0 && !modelsError && (secret.trim() || editing)) fetchModels(); }}
             onRefresh={fetchModels}
             onCommit={setModel}
-            allowClear
+            allowClear={modelOptional}
           />
         </div>
         <label className="acct-modal-field">

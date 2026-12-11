@@ -665,7 +665,7 @@ fn open_new(
         launched.kill();
         return Err(e);
     }
-    let sid = match create_row(provider, cwd, &acp_id, launched.pid) {
+    let sid = match create_row(provider, cwd, &acp_id, launched.pid, env) {
         Ok(sid) => sid,
         Err(e) => {
             launched.kill();
@@ -955,7 +955,13 @@ fn write_mode(
     Ok(())
 }
 
-pub(super) fn create_row(provider: &str, cwd: &str, acp_id: &str, pid: u32) -> Result<i64, String> {
+pub(crate) fn create_row(
+    provider: &str,
+    cwd: &str,
+    acp_id: &str,
+    pid: u32,
+    env: &[(String, String)],
+) -> Result<i64, String> {
     let store = crate::open_store(&crate::db_path())?;
     let now = crate::now_ms();
     let (root, name) = meowo_reporter::dispatch::project_root_and_name_pub(cwd);
@@ -969,6 +975,11 @@ pub(super) fn create_row(provider: &str, cwd: &str, acp_id: &str, pid: u32) -> R
     store.mark_created_in_meowo(sid).map_err(|e| e.to_string())?;
     store.set_session_provider(sid, provider).map_err(|e| e.to_string())?;
     store.set_session_cwd(sid, cwd, now).map_err(|e| e.to_string())?;
+    // 记下这条会话跑在哪个账号上：对话界面多数家不开 hook（Codex 对话关了 hook，ACP 各家没有
+    // SessionStart），等不到 reporter 写。漏记时恢复会落回默认账号，API 账号的中转参数也跟着丢。
+    if let Some(profile) = profile_in_env(env) {
+        store.set_session_profile(sid, Some(profile)).map_err(|e| e.to_string())?;
+    }
     // 写 pid：没有它，存活判定看不到这条会话，reaper 两分钟后就把它收尾成「已结束」。
     store
         .set_session_shared_pid(sid, i64::from(pid), now)
@@ -977,6 +988,13 @@ pub(super) fn create_row(provider: &str, cwd: &str, acp_id: &str, pid: u32) -> R
         .set_session_status(sid, meowo_store::SessionStatus::Waiting, now)
         .map_err(|e| e.to_string())?;
     Ok(sid)
+}
+
+fn profile_in_env(env: &[(String, String)]) -> Option<&str> {
+    env.iter()
+        .find(|(key, _)| key == crate::profile::PROFILE_ENV)
+        .map(|(_, value)| value.as_str())
+        .filter(|value| !value.is_empty())
 }
 
 /// 发一句话：立刻返回，回合在后台线程里跑完后把状态写回 waiting。

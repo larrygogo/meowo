@@ -305,7 +305,7 @@ pub(crate) fn start(
         launched.kill();
         return Err("OpenCode 建会话没有返回会话 id".into());
     };
-    let sid = match crate::acp::session::create_row("opencode", cwd, &oc_id, launched.pid) {
+    let sid = match crate::acp::session::create_row("opencode", cwd, &oc_id, launched.pid, env) {
         Ok(sid) => sid,
         Err(e) => {
             launched.kill();
@@ -392,7 +392,7 @@ pub(crate) fn fork(
         launched.kill();
         return Err("OpenCode 分叉对话没有返回新会话 id".into());
     };
-    let sid = match crate::acp::session::create_row("opencode", cwd, &new_id, launched.pid) {
+    let sid = match crate::acp::session::create_row("opencode", cwd, &new_id, launched.pid, env) {
         Ok(sid) => sid,
         Err(e) => {
             launched.kill();

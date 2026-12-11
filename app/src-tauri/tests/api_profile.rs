@@ -93,9 +93,19 @@ fn api_profiles_end_to_end() {
     api::migrate();
     let s = settings(&meowo_dir);
     assert!(s["relay"]["per_agent"].get("claude").is_none(), "Claude 的全局中转应已删除");
-    assert!(s["relay"]["per_agent"].get("kimi").is_some(), "别家的中转不动");
-    assert_eq!(api::secret("kimi").as_deref(), Some("sk-kimi"));
-    assert!(api::secret("claude").is_none(), "旧密钥搬走后应删掉");
+    assert!(s["relay"]["per_agent"].get("kimi").is_none(), "Kimi 的全局中转同样并入账号列表");
+    assert!(api::secret("kimi").is_none() && api::secret("claude").is_none(), "旧密钥搬走后应删掉");
+    // Kimi 原来没启用：建出账号但不设为当前账号；协议、模型、密钥都在。
+    assert!(s["active_profile"].get("kimi").is_none());
+    let kimi_rows = s["profiles"]["kimi"].as_array().expect("Kimi 多出一个账号");
+    assert_eq!(kimi_rows.len(), 1);
+    let kimi_id = kimi_rows[0]["id"].as_str().unwrap().to_string();
+    assert!(api::is_api("kimi", &kimi_id));
+    let env_k = api::launch_env("kimi", Some(&kimi_id));
+    assert_eq!(get(&env_k, "KIMI_MODEL_BASE_URL"), Some("https://kimi.example.com"));
+    assert_eq!(get(&env_k, "KIMI_MODEL_API_KEY"), Some("sk-kimi"));
+    assert_eq!(get(&env_k, "KIMI_MODEL_NAME"), Some("k"));
+    assert_eq!(get(&env_k, "KIMI_MODEL_PROVIDER_TYPE"), Some("kimi"));
     let migrated = s["active_profile"]["claude"].as_str().expect("原来启用着 → 设为当前账号").to_string();
     assert!(api::is_api("claude", &migrated));
     let env_m = api::launch_env("claude", Some(&migrated));
@@ -117,6 +127,41 @@ fn api_profiles_end_to_end() {
     let s = settings(&meowo_dir);
     assert!(s["relay"]["per_agent"].get("claude").is_none());
     assert_eq!(s["profiles"]["claude"].as_array().unwrap().len(), count);
+
+    // ── 5. Codex：账号的 provider 靠 -c 参数声明，模型必填并钉死 ──
+    assert!(
+        api::create("codex", "", "https://codex.example.com/v1", "", "bearer", "sk-c").is_err(),
+        "模型必填的家不能留空模型"
+    );
+    let c = api::create("codex", "", "https://codex.example.com/v1/", "gpt-x", "bearer", "sk-c").expect("建 Codex 账号");
+    let env_c = api::launch_env("codex", Some(&c));
+    assert_eq!(get(&env_c, "MEOWO_CODEX_RELAY_KEY"), Some("sk-c"));
+    let argv_c = api::launch_argv("codex", Some(&c), &["codex"]);
+    assert!(argv_c.iter().any(|a| a == "model_provider=\"meowo-relay\""), "{argv_c:?}");
+    assert!(argv_c.iter().any(|a| a == "model_providers.meowo-relay.base_url=\"https://codex.example.com/v1\""), "{argv_c:?}");
+    assert!(argv_c.iter().any(|a| a == "model=\"gpt-x\""), "{argv_c:?}");
+    // 默认账号与登录账号：参数原样。
+    assert_eq!(api::launch_argv("codex", None, &["codex"]), vec!["codex".to_string()]);
+    // 钉死模型：只在当前账号是它时；Claude 的模型选填，从不钉死。
+    assert_eq!(api::pinned_model("codex"), None);
+    api::set_active("codex", &c).unwrap();
+    assert_eq!(api::pinned_model("codex").as_deref(), Some("gpt-x"));
+    api::set_active("claude", &migrated).unwrap();
+    assert_eq!(api::pinned_model("claude"), None);
+    // Claude 账号不改参数（只走环境变量）。
+    assert_eq!(api::launch_argv("claude", Some(&migrated), &["claude"]), vec!["claude".to_string()]);
+
+    // ── 6. OpenCode：配置整段走环境变量 ──
+    let o = api::create("opencode", "", "https://oc.example.com/v1", "ds-1", "bearer", "sk-o").expect("建 OpenCode 账号");
+    let env_o = api::launch_env("opencode", Some(&o));
+    let content = get(&env_o, "OPENCODE_CONFIG_CONTENT").expect("应注入配置");
+    assert!(content.contains("https://oc.example.com/v1") && content.contains("sk-o") && content.contains("meowo-relay/ds-1"));
+
+    // ── 7. 对话界面建的会话记下账号：对话里多数家不开 hook，等不到 reporter 写；漏记时恢复
+    //       落回默认账号，Codex 的中转参数跟着丢。 ──
+    let cwd = meowo_dir.to_string_lossy().to_string();
+    assert_eq!(api::chat_row_profile("codex", &cwd, "thread-api", &env_c).as_deref(), Some(c.as_str()));
+    assert_eq!(api::chat_row_profile("kimi", &cwd, "session-default", &[]), None);
 
     let _ = std::fs::remove_dir_all(&claude_dir);
     let _ = std::fs::remove_dir_all(&meowo_dir);

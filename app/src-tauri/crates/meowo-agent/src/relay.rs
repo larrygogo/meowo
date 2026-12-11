@@ -66,6 +66,8 @@ pub enum RelayModelAuth {
 pub struct RelayModelRequest {
     pub auth: RelayModelAuth,
     pub anthropic_version: bool,
+    /// 用户填的地址不含版本段、CLI 自己拼 `/v1/...` 时为 true：列模型要补成 `<地址>/v1/models`。
+    pub base_omits_v1: bool,
 }
 
 pub trait RelayCap: Sync {
@@ -127,5 +129,17 @@ pub trait RelayCap: Sync {
     /// （会话里仍可换模型），且不改 argv——账号的注入口只有环境变量（见宿主 `profile::env_of`）。
     fn profile_env(&self, config: RelayConfig<'_>, key: &str) -> Vec<(String, String)> {
         self.launch_env(config, key)
+    }
+
+    /// API 账号要追加的启动参数（只在账号配了密钥时调用）。只靠环境变量接入的家不用改，
+    /// 原样返回；靠命令行声明 provider 的家（如 Codex 的 `-c`）在这里追加。
+    fn profile_argv(&self, _config: RelayConfig<'_>, argv: Vec<String>) -> Vec<String> {
+        argv
+    }
+
+    /// API 账号的模型能不能留空。能留空的家，填了也只作默认、会话里照常换模型；
+    /// 不能留空的家，账号的模型就是会话的模型，新建会话窗按它钉死。
+    fn api_model_optional(&self) -> bool {
+        false
     }
 }

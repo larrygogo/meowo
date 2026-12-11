@@ -239,7 +239,7 @@ export const en: Dict = {
     // Subtitle for risky tiers (contract LaunchChoice.risk=true): one line spelling out the cost.
     riskyChoiceSub: "Skips human confirmation. The agent can run high-risk actions on its own",
     // With relay enabled the model is pinned by the relay (backend --model wins): grey out and say so.
-    relayPinnedModel: (model: string) => `Pinned to ${model} by the API relay`,
+    relayPinnedModel: (model: string) => `The current API account always uses ${model}`,
   },
   modes: {
     both: {
@@ -2588,7 +2588,21 @@ Deletes this account's own folder and the sign-in saved in it. Your system defau
     apiBadge: "API",
     apiModelDefault: "Default model",
     apiNoSecret: "No API key yet. Edit the account to add one",
-    apiActive: "Using an API account. Official quota doesn't apply",
+    apiNoQuota: "API accounts have no official quota",
+    apiActive: "Using an API account",
+    tokenRange: "Time range",
+    tokenRangeToday: "Today",
+    tokenRangeWeek: "7 days",
+    tokenRangeMonth: "30 days",
+    tokenUnit: "tokens",
+    tokenEmpty: "No usage on this account yet",
+    tokenUnsupported: (agent) => `Usage tracking isn't available for ${agent} yet`,
+    tokenScopeTip: "Counts sessions opened in Meowo only, excluding subtasks",
+    tokenLoadFailed: "Couldn't read usage",
+    tokenChartToday: "Usage by hour today",
+    tokenChartDays: (n) => `Usage by day, last ${n} days`,
+    tokenSlot: (when, total) => `${when} ${total}`,
+    tokenSlotEmpty: (when) => `${when}: no usage`,
     editAccount: "Edit",
     apiAddTitle: "Add API account",
     apiEditTitle: "Edit API account",
@@ -2600,6 +2614,8 @@ Deletes this account's own folder and the sign-in saved in it. Your system defau
     apiSecretPlaceholder: "Official key or a token from your gateway",
     apiModel: "Default model",
     apiModelPlaceholder: (agent: string) => `Leave blank to use ${agent}'s default`,
+    apiModelRequired: "Model",
+    apiModelRequiredPlaceholder: "Pick or enter a model",
     apiSave: "Save",
     apiAdd: "Add",
     removeApiConfirm: (name: string) =>
@@ -2614,6 +2630,8 @@ Deletes this account and its saved API key. This can't be undone. Shared chat hi
     switchRunningKeep: "Never restart",
     agentsLoadFailed: "Couldn't load the agent list. Please retry",
     switchProfile: "Switch to this account",
+    switchAction: "Switch",
+    switchToNamed: (name: string) => `Switch to ${name}`,
     activeProfile: "Active",
     // Active-account hint shared by the session badge, account card, and new-session panel.
     // Hidden on the default account — users without custom accounts see nothing.

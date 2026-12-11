@@ -399,7 +399,11 @@ pub(crate) fn resume_argv_for(provider: Option<&str>, session_id: Option<&str>) 
             if sub.is_empty() {
                 return None;
             }
-            let mut argv = crate::relay::augment_argv(a.id(), crate::agent_launch::session_argv(a));
+            let mut argv = crate::profile::argv_of(
+                a.id(),
+                crate::profile::active_id(a.id().as_str()).as_deref(),
+                crate::agent_launch::session_argv(a),
+            );
             argv.extend(sub.iter().map(|s| s.to_string()));
             argv.push(session_id.to_string());
             Some(argv)

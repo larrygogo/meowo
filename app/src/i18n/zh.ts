@@ -302,7 +302,7 @@ export const zh = {
     // 高风险档(契约 LaunchChoice.risk=true)的副标题:与普通档拉开视觉,一句话说清代价。
     riskyChoiceSub: "跳过人工确认，Agent 可自主执行高风险操作",
     // relay 启用时模型由中转固定(后端 --model 压轴,面板选的不生效):置灰并注明固定值。
-    relayPinnedModel: (model: string) => `由中转固定为 ${model}`,
+    relayPinnedModel: (model: string) => `当前 API 账号固定用 ${model}`,
   },
   // 会话管理页（对照 Kimi Code 的会话管理）。
   // 已合并 worktree 的清理（归档后的撤销条、已完成会话的菜单、会话管理页批量清理）。
@@ -2922,7 +2922,21 @@ export const zh = {
     apiBadge: "API",
     apiModelDefault: "默认模型",
     apiNoSecret: "还没有 API Key，编辑后才能使用",
-    apiActive: "正在使用 API 账号，官方额度不适用",
+    apiNoQuota: "API 账号没有官方额度",
+    apiActive: "正在使用 API 账号",
+    tokenRange: "时间范围",
+    tokenRangeToday: "今天",
+    tokenRangeWeek: "7 天",
+    tokenRangeMonth: "30 天",
+    tokenUnit: "token",
+    tokenEmpty: "这个账号还没有用量记录",
+    tokenUnsupported: (agent: string) => `暂不支持统计 ${agent} 的用量`,
+    tokenScopeTip: "只统计在 Meowo 里打开的会话，不含子任务",
+    tokenLoadFailed: "读取用量失败",
+    tokenChartToday: "今天每小时的用量",
+    tokenChartDays: (n: number) => `近 ${n} 天每天的用量`,
+    tokenSlot: (when: string, total: string) => `${when} ${total}`,
+    tokenSlotEmpty: (when: string) => `${when} 没有用量`,
     editAccount: "编辑",
     apiAddTitle: "添加 API 账号",
     apiEditTitle: "编辑 API 账号",
@@ -2934,6 +2948,8 @@ export const zh = {
     apiSecretPlaceholder: "官方 Key 或中转给的 Token",
     apiModel: "默认模型",
     apiModelPlaceholder: (agent: string) => `留空用 ${agent} 的默认模型`,
+    apiModelRequired: "模型",
+    apiModelRequiredPlaceholder: "选择或填写模型",
     apiSave: "保存",
     apiAdd: "添加",
     removeApiConfirm: (name: string) =>
@@ -2948,6 +2964,8 @@ export const zh = {
     switchRunningKeep: "从不重启",
     agentsLoadFailed: "无法获取 Agent 名单，请重试",
     switchProfile: "切换到此账号",
+    switchAction: "切换",
+    switchToNamed: (name: string) => `切换到${name}`,
     activeProfile: "当前",
     // 活跃账号提示：会话徽章/账号卡片/新建面板共用。默认账号不显示——没建过账号的用户零感知。
     activeProfileBadge: (name: string) => `账号：${name}`,

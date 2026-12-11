@@ -249,21 +249,30 @@ describe("新建会话表单（新建页）", () => {
     expect(within(plain).getByText("Accept Edits")).toBeTruthy();
   });
 
-  it("relay 启用时 model 档置灰并注明「由中转固定为 X」，其余档不受影响", async () => {
+  it("后端说当前账号钉死了模型时，model 档置灰并注明，其余档不受影响", async () => {
+    // 钉死与否由后端按启动规则给出（pinned_model），前端不再自己读中转设置：设置里残留的旧规则不算数。
     api.getAccounts.mockResolvedValue([
-      { provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: true, relay_enabled: true },
+      { provider: "claude", account: null, usage: null, usage_supported: false, active_is_api: true, pinned_model: "claude-sonnet-5" },
     ]);
     api.getSettings.mockResolvedValue({
       default_agent: "claude",
       resume_terminal: "wt",
-      relay: { per_agent: { claude: { enabled: true, base_url: "https://r.example/v1", model: "claude-sonnet-5", protocol: "", auth: "bearer" } } },
+      relay: { per_agent: { claude: { enabled: true, base_url: "https://r.example/v1", model: "old-model", protocol: "", auth: "bearer" } } },
     });
+    // 上次在别的账号上选过模型：钉死后不能跟着发出去，否则会盖掉账号的模型。
+    localStorage.setItem("meowo-launch-selections", JSON.stringify({ claude: { model: "opus" } }));
+    api.newSession.mockResolvedValue(-1);
     renderPage();
     await screen.findByTestId("nsp-option-model");
     await waitFor(() => expect(pill("nsp-option-model").disabled).toBe(true));
     expect(pill("nsp-option-model").getAttribute("data-tip")).toBe(zh.newSession.relayPinnedModel("claude-sonnet-5"));
+    // 按钮上写的是实际要跑的模型，不是 CLI 配置里的默认模型。
+    expect(pill("nsp-option-model").textContent).toContain("claude-sonnet-5");
     // 权限档不被 relay 置灰。
     expect(pill("nsp-option-permission").disabled).toBe(false);
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalled());
+    expect(api.newSession.mock.calls[0][2]).not.toHaveProperty("model");
   });
 
   it("启动成功交回临时负 id；「正在启动」反馈由看板占位卡承担，不再 emit session-starting", async () => {

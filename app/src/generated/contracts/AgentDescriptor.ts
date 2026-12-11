@@ -147,6 +147,10 @@ relay: RelayUi | null,
  */
 supports_api_profiles: boolean, 
 /**
+ * API 账号的模型能否留空（插件 `RelayCap::api_model_optional`）。不能留空时账号的模型钉死会话模型。
+ */
+api_model_optional: boolean, 
+/**
  * Meowo 发图工具（与面板浏览器）要登记进这个 agent 自己的配置文件，但那份文件 Meowo 读不懂
  * （如用户手写坏了、或带注释的 JSONC，不能安全改写）时，这里是那份文件的路径；
  * 设置页据此提示「没能接上发图工具」。接上了、或这家不靠配置文件接线时不出现。

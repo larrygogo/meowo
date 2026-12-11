@@ -255,8 +255,16 @@ impl crate::RelayCap for CodexRelay {
         }
         argv
     }
+    fn api_profiles(&self) -> bool {
+        true
+    }
+    /// Codex 的 provider 只能用 `-c` 声明，API 账号走与全局中转同一套参数。
+    fn profile_argv(&self, config: crate::RelayConfig<'_>, argv: Vec<String>) -> Vec<String> {
+        self.augment_argv(config, true, argv)
+    }
     fn model_request(&self, _config: crate::RelayConfig<'_>) -> crate::RelayModelRequest {
         crate::RelayModelRequest {
+            base_omits_v1: false,
             auth: crate::RelayModelAuth::Bearer,
             anthropic_version: false,
         }

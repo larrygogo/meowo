@@ -208,4 +208,14 @@ CREATE TABLE IF NOT EXISTS work_groups (
     title      TEXT NOT NULL,
     created_at INTEGER NOT NULL
 );
+
+-- session_profile_history(v37):会话换过账号时记下「换之前在哪个账号、用到什么时候」。
+-- profile 为 NULL = 默认账号。按账号统计 token 时据此切时段,切号后旧用量不跟着搬家。
+CREATE TABLE IF NOT EXISTS session_profile_history (
+    session_id INTEGER NOT NULL,
+    profile    TEXT,
+    until_ms   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_session_profile_history_session
+    ON session_profile_history(session_id);
 "#;

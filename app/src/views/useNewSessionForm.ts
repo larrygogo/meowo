@@ -224,12 +224,10 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
             }
             setLoggedIn(m);
             setActiveProfiles(ap);
-            // relay_enabled 与后端 augment_argv 同一条判定（含密钥已存）；固定值取设置的
-            // 中转模型。enabled 但取不到 model 时宁可不置灰（误锁比漏提示更糟）。
+            // 钉死的模型由后端按启动时同一条规则给出（全局中转或当前 API 账号），这里不再自己读中转设置。
             const pins: Record<string, string> = {};
             for (const row of rows) {
-              const rule = settings.relay?.per_agent?.[row.provider as AgentId];
-              if (row.relay_enabled && rule?.model) pins[row.provider] = rule.model;
+              if (row.pinned_model) pins[row.provider] = row.pinned_model;
             }
             setRelayPins(pins);
             setHooksOff(settings.hooks_off ?? []);
@@ -360,6 +358,8 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
       // 设置还没读回来、用户也没改选时不替用户做主：不传，交给后端按设置定（redteam-1：全局选了 CLI 的人
       // 在设置回来之前点启动，会拿到对话会话）。
       if (surfaceSettings || surfacePick?.provider === provider) sent[CHAT_SESSION_MARKER] = surface;
+      // 模型钉死时界面写的是账号的模型，存着的旧选择不能跟着发出去。
+      if (relayPins[provider] !== undefined) delete sent.model;
       const tempId = await newSession(dir, provider, sent);
       clearStoredNewSessionDraft();
       // 启动成功才记：失败的组合不该成为下次的默认。跟全局的权限不记，下次照旧跟全局。

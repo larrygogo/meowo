@@ -343,7 +343,7 @@ pub(crate) fn start(
         launched.kill();
         return Err("Kimi 建会话没有返回会话 id".into());
     };
-    let sid = match crate::acp::session::create_row("kimi", cwd, &kap_id, launched.pid) {
+    let sid = match crate::acp::session::create_row("kimi", cwd, &kap_id, launched.pid, env) {
         Ok(sid) => sid,
         Err(e) => {
             launched.kill();
@@ -451,7 +451,7 @@ pub(crate) fn fork(
             .http
             .post(&format!("/api/v1/sessions/{new_id}/profile"), &json!({"agent_config": cfg}));
     }
-    let sid = match crate::acp::session::create_row("kimi", cwd, &new_id, launched.pid) {
+    let sid = match crate::acp::session::create_row("kimi", cwd, &new_id, launched.pid, env) {
         Ok(sid) => sid,
         Err(e) => {
             launched.kill();

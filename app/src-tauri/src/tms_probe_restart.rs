@@ -369,16 +369,18 @@ fn restart_argv(
     splice_stored_launch_args(&mut resume, provider, sid, None, Some(overrides));
     // 探针里的会话都没在 Meowo 记过用户发言（与生产的 last_user_text 为空同口径）。
     swap_unsent_resume(&mut resume, provider, native, false);
+    let agent = meowo_agent::resolve(Some(provider)).unwrap();
+    let resume = crate::profile::argv_of(agent.id(), None, resume);
     (resume, resolved.map(PathBuf::from).unwrap_or_else(|| cwd.to_path_buf()))
 }
 
 /// 后端「未建会话重开」的 argv：与 reopen_pending_with 同一组函数（launch_argv + args_for_selections，
-/// resuming=false）。relay::augment_argv 读的 settings.json 在 MEOWO_DB 旁（临时目录），没配中转时原样返回。
+/// resuming=false）。profile::argv_of 读的 settings.json 在 MEOWO_DB 旁（临时目录），没配中转时原样返回。
 fn fresh_argv(provider: &str, picks: &HashMap<String, String>, env: &[(String, String)], cwd: &Path) -> Vec<String> {
     let agent = meowo_agent::resolve(Some(provider)).unwrap();
     let mut argv = agent.launch_argv();
     argv.extend(crate::session_settings::args_for_selections(agent, picks, env, Some(cwd), false));
-    crate::relay::augment_argv(agent.id(), argv)
+    crate::profile::argv_of(agent.id(), crate::profile::active_id(agent.id().as_str()).as_deref(), argv)
 }
 
 /// apply_blocking 的校验与拆分（清单外的模型、未知的档报错）。

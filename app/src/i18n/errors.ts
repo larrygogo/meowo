@@ -410,6 +410,7 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "profile/has-live-sessions", tail: true, zh: "该账号还有进行中的会话，请先结束这些会话再合并；进行中会话数", en: "End this account's live sessions before merging; live sessions" },
   { m: "profile/api-write-failed", tail: true, zh: "没能保存账号配置，请重试", en: "Couldn't save the account settings. Try again" },
   { m: "relay/secret-required", zh: "请填写 API Key", en: "Enter an API key" },
+  { m: "relay/model-required", zh: "请填写模型", en: "Enter a model" },
   { m: "relay/api-profile-unsupported", tail: true, zh: "这个 Agent 不支持 API 账号", en: "This agent doesn't support API accounts" },
   { m: "profile/create-dir-failed", tail: true, zh: "创建账号目录失败", en: "Couldn't create the account folder" },
   { m: "profile/read-dir-failed", tail: true, zh: "读取账号目录失败", en: "Couldn't read the account folder" },

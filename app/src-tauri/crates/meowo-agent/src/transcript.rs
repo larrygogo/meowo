@@ -455,6 +455,90 @@ pub struct TranscriptInfo {
     pub ended_at: Option<i64>,
     /// 本会话主链累计的 token 去向（每次模型调用相加）。None = 这家日志里读不到拆分用量。
     pub tokens: Option<TokenTotals>,
+    /// `tokens` 按调用时间分桶（每桶 15 分钟）：按账号统计今天 / 近几天用了多少时用。
+    /// 只记带时间的调用；读不到拆分用量的家为空。
+    pub token_timeline: TokenTimeline,
+}
+
+/// 一个会话按时间分桶的 token 去向。桶长默认 15 分钟：所有时区的整点、半点、三刻都落在桶边界上，
+/// 宿主按本地时间切天、切小时都不会把一个桶劈开。
+///
+/// 会话中途换过账号时，宿主要按换号时刻把用量切开，15 分钟一桶太粗（切号后马上接着用的那几次
+/// 调用会整桶算给旧账号），这时另用 [`TokenTimeline::exact`] 按毫秒记。看板缓存里的时间线始终是 15 分钟桶，
+/// 不为极少数换过号的会话把每次调用都存一份。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenTimeline {
+    /// （桶起点 Unix 毫秒，[未缓存输入, 读缓存, 写缓存, 输出]），按起点升序。
+    buckets: Vec<(i64, [u64; 4])>,
+    bucket_ms: i64,
+}
+
+impl Default for TokenTimeline {
+    fn default() -> Self {
+        Self { buckets: Vec::new(), bucket_ms: Self::BUCKET_MS }
+    }
+}
+
+impl TokenTimeline {
+    pub const BUCKET_MS: i64 = 15 * 60_000;
+
+    /// 不分桶、按调用时刻（毫秒）记。
+    pub fn exact() -> Self {
+        Self { buckets: Vec::new(), bucket_ms: 1 }
+    }
+
+    /// 清空已记的调用，桶长不变。
+    pub fn clear(&mut self) {
+        self.buckets.clear();
+    }
+
+    fn slot(&mut self, at_ms: i64) -> &mut [u64; 4] {
+        let start = at_ms.div_euclid(self.bucket_ms) * self.bucket_ms;
+        // 日志按时间写，几乎总是追加在末尾。
+        let i = match self.buckets.last() {
+            Some((last, _)) if *last == start => self.buckets.len() - 1,
+            Some((last, _)) if *last < start => {
+                self.buckets.push((start, [0; 4]));
+                self.buckets.len() - 1
+            }
+            None => {
+                self.buckets.push((start, [0; 4]));
+                0
+            }
+            _ => match self.buckets.binary_search_by_key(&start, |(t, _)| *t) {
+                Ok(i) => i,
+                Err(i) => {
+                    self.buckets.insert(i, (start, [0; 4]));
+                    i
+                }
+            },
+        };
+        &mut self.buckets[i].1
+    }
+
+    /// 记一次调用：[未缓存输入, 读缓存, 写缓存, 输出]。
+    pub fn add(&mut self, at_ms: i64, call: [u64; 4]) {
+        if call.iter().all(|n| *n == 0) {
+            return;
+        }
+        let slot = self.slot(at_ms);
+        for (acc, n) in slot.iter_mut().zip(call) {
+            *acc += n;
+        }
+    }
+
+    /// 撤回一次已记的调用（同 [`TokenTotals::sub_call`]）。
+    pub fn sub(&mut self, at_ms: i64, call: [u64; 4]) {
+        let slot = self.slot(at_ms);
+        for (acc, n) in slot.iter_mut().zip(call) {
+            *acc = acc.saturating_sub(n);
+        }
+    }
+
+    /// （桶起点，[未缓存输入, 读缓存, 写缓存, 输出]），按起点升序。
+    pub fn buckets(&self) -> &[(i64, [u64; 4])] {
+        &self.buckets
+    }
 }
 
 /// 一个会话累计的 token 去向。每次模型调用都会把整段上下文再送一遍，所以 `cache_read`
@@ -545,6 +629,68 @@ impl TranscriptInfo {
 pub trait TranscriptParser: Send {
     fn fold_line(&mut self, line: &str);
     fn to_info(&self) -> TranscriptInfo;
+    /// token 时间线改按调用时刻记（见 [`TokenTimeline::exact`]），在折叠第一行之前调。
+    /// 不记时间线的解析器不用管。
+    fn exact_token_times(&mut self) {}
+}
+
+/// 按调用时刻（毫秒）给出 token 时间线。只给换过账号的会话用：要按换号时刻精确切开用量，
+/// 看板缓存里 15 分钟一桶的时间线切不开。
+///
+/// 按路径缓存解析器和已读到的位置：用量卡每分钟问一次，日志只追加时只读新增的行，
+/// 不把几百 MB 的日志每分钟重读一遍；文件变短（被重写）就从头来。逐行流式读，不整份载入内存。
+pub fn exact_token_timeline(spec: &dyn TranscriptSpec, path: &str) -> Option<TokenTimeline> {
+    use std::io::{BufRead, Seek};
+    struct Entry {
+        parser: Box<dyn TranscriptParser>,
+        offset: u64,
+        used: u64,
+    }
+    /// 换过号、近 31 天还有动静的会话不多；超出就丢最久没用的。
+    const MAX_ENTRIES: usize = 32;
+    static CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, Entry>>> = std::sync::Mutex::new(None);
+    static TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    let len = std::fs::metadata(path).ok()?.len();
+    // 取出条目在锁外解析：第一次读大日志要好几秒，不能把别的会话堵在锁上。
+    let cached = CACHE.lock().ok().and_then(|mut c| c.get_or_insert_with(Default::default).remove(path));
+    let mut entry = match cached {
+        Some(e) if e.offset <= len => e,
+        _ => {
+            let mut parser = spec.new_parser();
+            parser.exact_token_times();
+            Entry { parser, offset: 0, used: 0 }
+        }
+    };
+    if entry.offset < len {
+        let mut file = std::fs::File::open(path).ok()?;
+        file.seek(std::io::SeekFrom::Start(entry.offset)).ok()?;
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let n = reader.read_until(b'\n', &mut line).ok()?;
+            // 末尾没换行的半行不算，留到下次（与看板缓存同口径）。
+            if n == 0 || line.last() != Some(&b'\n') {
+                break;
+            }
+            entry.offset += n as u64;
+            let text = String::from_utf8_lossy(&line);
+            entry.parser.fold_line(text.trim_end_matches(['\n', '\r']));
+        }
+    }
+    let timeline = entry.parser.to_info().token_timeline;
+    entry.used = TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut guard) = CACHE.lock() {
+        let cache = guard.get_or_insert_with(Default::default);
+        cache.insert(path.to_string(), entry);
+        if cache.len() > MAX_ENTRIES {
+            if let Some(oldest) = cache.iter().min_by_key(|(_, e)| e.used).map(|(k, _)| k.clone()) {
+                cache.remove(&oldest);
+            }
+        }
+    }
+    Some(timeline)
 }
 
 /// 把 assistant 正文清洗成卡片预览：合并所有空白为单空格、按**字符**截断到 ~180。

@@ -11,6 +11,9 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 pub use meowo_agent::{Account, USAGE_UNSUPPORTED};
 
+mod idle;
+pub mod tokens;
+
 /// 用量缓存的新鲜期：期内的 force 刷新直接吃缓存，不打 API。插件可以声明得更长（见 [`fresh_ms`]）。
 const USAGE_FRESH_MS: i64 = 60_000;
 
@@ -52,6 +55,11 @@ fn read_json(path: &std::path::Path) -> Option<serde_json::Value> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
+/// 当前时刻（毫秒），给命令层用。
+pub fn now_ms_pub() -> i64 {
+    now_ms()
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -74,9 +82,14 @@ pub struct ProviderAccountPayload {
     pub relay_enabled: bool,
     /// 当前账号是 API 账号时为 true：没有登录态和官方用量，但能用（前端不能当成「未登录」）。
     pub active_is_api: bool,
+    /// 当前启动会被钉死的模型：旧的全局中转（启用时），或「模型必填」的家的当前 API 账号。
+    /// 新建会话窗据此把模型菜单置灰并显示这个模型；None = 模型菜单照常可选。
+    pub pinned_model: Option<String>,
     /// 当前活跃 profile 的展示名；None = 默认账号（前端不显示任何账号提示——
     /// 没建过 profile 的用户零感知，与 profile 功能的安全底线一致）。
     pub active_profile_name: Option<String>,
+    /// 当前活跃 profile 的 id；None = 默认账号。API 账号的 token 用量按它查。
+    pub active_profile_id: Option<String>,
 }
 
 // ═══ 能力取用 ═══
@@ -205,6 +218,7 @@ pub fn usage_of(id: AgentId, force: bool) -> Result<ProviderUsage, String> {
         eprintln!("Meowo usage[{id}]: 刷新期间账号已切换，丢弃旧账号结果");
         return Err(UNAVAILABLE.into());
     }
+    remember_profile_usage(id, &requested_profile, &u);
     Ok(u)
 }
 
@@ -278,7 +292,33 @@ fn fetch_with_policy(
         }
     };
     let p = crate::ports::HostPorts::for_agent(id);
-    let result = account_cap(id).ok_or(UNAVAILABLE)?.fetch_usage(inst, &p.as_ports());
+    let cap = account_cap(id).ok_or(UNAVAILABLE)?;
+    let mut result = cap.fetch_usage(inst, &p.as_ports());
+    // 登录过期（切到久没用的账号最常见）：账号上没进程在跑时替它刷新一次再取。有进程在跑就不动，
+    // 刷新会把它手里的 refresh token 作废；它自己会刷新。
+    let refresh_blocked = REFRESH_FAILED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .is_some_and(|until| now < *until);
+    if result.as_ref().is_err_and(|code| code == meowo_agent::USAGE_EXPIRED) && !refresh_blocked && account_idle(id, inst) {
+        match cap.refresh_login(inst, &p.as_ports()) {
+            Ok(()) => {
+                REFRESH_FAILED.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                result = cap.fetch_usage(inst, &p.as_ports());
+            }
+            Err(code) if code == USAGE_UNSUPPORTED => {}
+            Err(code) => {
+                if code == meowo_agent::USAGE_EXPIRED {
+                    REFRESH_FAILED
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key.clone(), now + REFRESH_FAILED_BACKOFF_MS);
+                }
+                result = Err(code);
+            }
+        }
+    }
     let mut map = BACKOFF.lock().unwrap_or_else(|e| e.into_inner());
     match &result {
         Ok(_) => {
@@ -300,6 +340,31 @@ fn fetch_with_policy(
         (r, _) => r,
     }
 }
+
+/// 这个账号上没有这家的进程在跑。
+fn account_idle(id: AgentId, inst: &meowo_agent::Installation) -> bool {
+    let Some(plugin) = meowo_agent::by_id(id.as_str()) else {
+        return false;
+    };
+    // 区分账号用的变量名：随便拿一个账号目录问插件，取变量名。
+    let keys: Vec<String> = plugin
+        .installation_for_profile(&std::env::temp_dir())
+        .map(|i| i.profile_env().into_iter().map(|(k, _)| k).collect())
+        .unwrap_or_default();
+    let profiles_dir = crate::profile::profile_root(id.as_str(), "_");
+    let profiles_dir = profiles_dir.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    idle::account_idle(&idle::AccountProbe {
+        process_names: plugin.process_names(),
+        identity: &inst.profile_env(),
+        keys: &keys,
+        profiles_dir: &profiles_dir,
+    })
+}
+
+/// 刷新登录失败（refresh token 也作废了）后多久不再试：要用户重新登录，反复扫进程、问刷新端点都白费。
+const REFRESH_FAILED_BACKOFF_MS: i64 = 30 * 60 * 1000;
+static REFRESH_FAILED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<ProfileUsageKey, i64>>> =
+    std::sync::LazyLock::new(Default::default);
 
 /// 某个 Claude 账号最近的 statusline 额度，合上 `base` 里 statusline 没有的泳道。
 fn statusline_usage(profile: &Option<String>, base: Option<&ProviderUsage>) -> Option<ProviderUsage> {
@@ -350,6 +415,9 @@ pub fn usage_of_profile(id: AgentId, profile: Option<&str>) -> Result<ProviderUs
         .get(&key)
         .and_then(|(_, r)| r.as_ref().ok().cloned());
     let result = fetch_with_policy(id, &requested, &inst, base.as_ref());
+    if let Ok(u) = &result {
+        remember_profile_usage(id, &requested, u);
+    }
     PROFILE_USAGE_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -475,6 +543,65 @@ fn write_cached_usage_for_profile(
     true
 }
 
+/// 每个账号最近一次成功取到的用量与时刻，按「agent → 账号 id（默认账号为空串）」落盘。
+///
+/// 账号上有进程在跑时不替它刷新登录，刷新失败要用户重新登录；这两种情况查看它只能拿到一个错误码。
+/// 有这份记录，界面就能接着显示上次的数字，标上是几点的。只存额度展示字段，没有凭据。
+fn saved_usage_path() -> Option<PathBuf> {
+    usage_cache_path().map(|p| p.with_file_name("profile-usage.json"))
+}
+
+static SAVED_USAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn remember_profile_usage(id: AgentId, profile: &Option<String>, usage: &ProviderUsage) {
+    if let Some(p) = saved_usage_path() {
+        remember_usage_at(&p, id, profile, usage, now_ms());
+    }
+}
+
+fn remember_usage_at(p: &std::path::Path, id: AgentId, profile: &Option<String>, usage: &ProviderUsage, at: i64) {
+    let Ok(usage) = serde_json::to_value(usage) else { return };
+    let _guard = SAVED_USAGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut root = read_json(p).filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}));
+    let Some(agents) = root.as_object_mut() else { return };
+    let slot = agents.entry(id.as_str()).or_insert_with(|| serde_json::json!({}));
+    if !slot.is_object() {
+        *slot = serde_json::json!({});
+    }
+    if let Some(m) = slot.as_object_mut() {
+        m.insert(profile.clone().unwrap_or_default(), serde_json::json!({ "at": at, "usage": usage }));
+    }
+    if let Ok(body) = serde_json::to_string(&root) {
+        let _ = meowo_agent::fsutil::write_atomic(p, &body);
+    }
+}
+
+/// 某账号上次成功取到的用量。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedUsage {
+    pub usage: ProviderUsage,
+    /// 取到的时刻（毫秒时间戳）。
+    pub fetched_at: i64,
+}
+
+/// 读某账号上次成功取到的用量；API 账号没有官方额度，不给。
+pub fn saved_profile_usage(id: AgentId, profile: Option<&str>) -> Option<SavedUsage> {
+    if crate::profile::is_api(id.as_str(), profile) {
+        return None;
+    }
+    saved_usage_at(&saved_usage_path()?, id, profile)
+}
+
+fn saved_usage_at(p: &std::path::Path, id: AgentId, profile: Option<&str>) -> Option<SavedUsage> {
+    let root = read_json(p)?;
+    let entry = root.get(id.as_str())?.get(profile.unwrap_or_default())?;
+    Some(SavedUsage {
+        usage: serde_json::from_value(entry.get("usage")?.clone()).ok()?,
+        fetched_at: entry.get("at")?.as_i64()?,
+    })
+}
+
 fn same_profile(requested: &Option<String>, current: &Option<String>) -> bool {
     requested == current
 }
@@ -536,6 +663,33 @@ pub fn cache_is_fresh(id: AgentId, fresh_ms: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_usage_is_kept_per_account_with_its_time() {
+        let dir = std::env::temp_dir().join(format!("meowo-saved-usage-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("profile-usage.json");
+        let _ = std::fs::remove_file(&p);
+        let claude = meowo_agent::id::CLAUDE;
+        let usage = |note: &str| ProviderUsage { lanes: vec![], note: Some(note.into()), plan: None };
+        assert!(saved_usage_at(&p, claude, Some("a")).is_none(), "没有记录时为空");
+        remember_usage_at(&p, claude, &Some("a".into()), &usage("a1"), 100);
+        remember_usage_at(&p, claude, &None, &usage("default"), 200);
+        remember_usage_at(&p, meowo_agent::id::CODEX, &Some("a".into()), &usage("codex-a"), 300);
+        remember_usage_at(&p, claude, &Some("a".into()), &usage("a2"), 400);
+        let a = saved_usage_at(&p, claude, Some("a")).expect("a 有记录");
+        assert_eq!((a.usage.note.as_deref(), a.fetched_at), (Some("a2"), 400), "同一账号只留最新一次");
+        let d = saved_usage_at(&p, claude, None).expect("默认账号有记录");
+        assert_eq!((d.usage.note.as_deref(), d.fetched_at), (Some("default"), 200));
+        let c = saved_usage_at(&p, meowo_agent::id::CODEX, Some("a")).expect("别家同名账号互不覆盖");
+        assert_eq!(c.usage.note.as_deref(), Some("codex-a"));
+        // 文件坏了不报错、也不影响之后写入。
+        std::fs::write(&p, "not json").unwrap();
+        assert!(saved_usage_at(&p, claude, Some("a")).is_none());
+        remember_usage_at(&p, claude, &Some("b".into()), &usage("b"), 500);
+        assert_eq!(saved_usage_at(&p, claude, Some("b")).map(|u| u.fetched_at), Some(500));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn statusline_only_counts_while_api_succeeded_recently() {

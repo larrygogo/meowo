@@ -325,8 +325,12 @@ impl crate::RelayCap for KimiRelay {
     ) -> Vec<String> {
         argv
     }
+    fn api_profiles(&self) -> bool {
+        true
+    }
     fn model_request(&self, config: crate::RelayConfig<'_>) -> crate::RelayModelRequest {
         crate::RelayModelRequest {
+            base_omits_v1: false,
             auth: if config.protocol == "anthropic" {
                 crate::RelayModelAuth::ApiKey
             } else {

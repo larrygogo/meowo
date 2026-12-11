@@ -36,6 +36,11 @@
   --caption-hover: rgba(255, 255, 255, 0.1);
   --switch-off: rgba(255, 255, 255, 0.16);
   --usage-track-bg: var(--fill-selected);
+  /* token 四类：同亮度同鲜艳度只换色相，哪一段长短一眼可比，不会因某色更亮而显得更多。 */
+  --tok-cache-read: oklch(0.8 0.13 128);
+  --tok-cache-write: oklch(0.8 0.13 250);
+  --tok-input: oklch(0.8 0.13 305);
+  --tok-output: oklch(0.8 0.13 20);
   /* 计数角标：深色用强调色淡底配强调色字；浅色淡底压在白卡上不显眼，换实心强调色底。 */
   --count-badge-bg: var(--cc-accent-soft);
   --count-badge-fg: var(--cc-accent-text);
@@ -433,6 +438,10 @@
   --caption-hover: rgba(0, 0, 0, 0.07);
   --switch-off: rgba(0, 0, 0, 0.16);
   --usage-track-bg: rgba(0, 0, 0, 0.08);
+  --tok-cache-read: oklch(0.58 0.14 128);
+  --tok-cache-write: oklch(0.58 0.14 250);
+  --tok-input: oklch(0.58 0.14 305);
+  --tok-output: oklch(0.58 0.14 20);
   --count-badge-bg: var(--cc-accent);
   --count-badge-fg: var(--cc-on-accent);
   /* 细线色对齐 Kimi Code 浅色板 line .13。 */
@@ -3050,6 +3059,35 @@ button.stab {
 .usage-reset { font-size: var(--text-2xs); color: var(--cc-text-faint); font-variant-numeric: tabular-nums; }
 .usage-extra { font-size: var(--text-xs); color: var(--cc-warn); margin-top: var(--sp-6); }
 .usage-stale { font-size: var(--text-xs); color: var(--cc-text-faint); padding: var(--sp-6) 0; }
+/* API 账号的 token 用量卡（views/usage/ApiTokenUsage.tsx）。 */
+.tok-usage .usage-bar-head { gap: var(--sp-2); }
+.tok-usage .info-tip { margin-left: var(--sp-2); }
+.tok-range { margin-left: auto; display: inline-flex; align-items: center; }
+.tok-range .seg-btn { font-size: var(--text-xs); padding: var(--sp-2) var(--sp-10); }
+.tok-seg-cacheRead { background: var(--tok-cache-read); }
+.tok-seg-cacheWrite { background: var(--tok-cache-write); }
+.tok-seg-input { background: var(--tok-input); }
+.tok-seg-output { background: var(--tok-output); }
+.tok-total { display: flex; align-items: baseline; gap: var(--sp-6); margin-bottom: var(--sp-12); font-variant-numeric: tabular-nums; }
+.tok-total-num { font-size: var(--text-base); font-weight: var(--fw-semibold); color: var(--cc-text); }
+.tok-total-unit { font-size: var(--text-xs); color: var(--cc-text-dim); }
+.tok-hit { margin-left: auto; font-size: var(--text-xs); color: var(--cc-text-dim); }
+.tok-hit.is-low { color: var(--cc-warn); }
+.tok-chart { display: flex; align-items: stretch; gap: var(--sp-8); height: 104px; margin-bottom: var(--sp-12); }
+.tok-chart.is-dense { gap: 3px; height: 72px; }
+.tok-col { flex: 1 1 0; display: flex; flex-direction: column; align-items: center; gap: var(--sp-4); min-width: 0; }
+.tok-col-plot { flex: 1 1 auto; width: 100%; display: flex; align-items: flex-end; justify-content: center; }
+.tok-col-bar { width: 100%; max-width: 28px; display: flex; flex-direction: column-reverse; min-height: 2px; border-radius: 3px 3px 1px 1px; overflow: hidden; background: var(--usage-track-bg); }
+.tok-col-bar > i { display: block; flex-basis: 0; min-height: 0; }
+.tok-col-bar > i.tok-seg-input, .tok-col-bar > i.tok-seg-output, .tok-col-bar > i.tok-seg-cacheWrite { min-height: 1px; }
+.tok-col-label { font-size: var(--text-2xs); color: var(--cc-text-faint); text-align: center; line-height: 14px; }
+.tok-axis { display: flex; justify-content: space-between; margin: calc(-1 * var(--sp-8)) 0 var(--sp-12); font-size: var(--text-2xs); color: var(--cc-text-faint); font-variant-numeric: tabular-nums; }
+.tok-legend { display: flex; flex-wrap: wrap; gap: var(--sp-4) var(--sp-24); margin: 0; font-size: var(--text-xs); }
+.tok-legend-row { display: flex; align-items: baseline; gap: var(--sp-8); }
+.tok-legend-row dt { color: var(--cc-text-dim); white-space: nowrap; display: inline-flex; align-items: center; gap: var(--sp-6); }
+.tok-legend-row dd { margin: 0; color: var(--cc-text); font-variant-numeric: tabular-nums; }
+.tok-scope-note { margin-top: var(--sp-8); font-size: var(--text-xs); color: var(--cc-text-faint); }
+.tok-dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
 /* 能力「不支持」的低调告知：一个带信息图标的小胶囊，读作「说明」而非漏排版的浮空灰字。
    它是背景信息、不是错误，故用中性 surface 底而非警示色。 */
 /* 与「配额」区块同款：上边框 + 同样的 14px/16px 内边距，让它与上面的区段同栏、左对齐，
@@ -3681,6 +3719,8 @@ select.ns-input {
   border-color: color-mix(in srgb, var(--ou-fg) 20%, transparent);
   background: color-mix(in srgb, var(--ou-accent) 15%, transparent);
 }
+/* 正在看用量的那张：描边加深，与「当前」的底色区分开。 */
+.acct-card.is-viewing { border-color: color-mix(in srgb, var(--ou-fg) 45%, transparent); }
 @media (hover: hover) {
   .acct-card:not(.is-active):hover { border-color: var(--ou-border); background: color-mix(in srgb, var(--ou-accent) 8%, transparent); }
 }
