@@ -181,6 +181,13 @@ fn api_profiles_end_to_end() {
     api::set_active("antigravity", &g).expect("切到反重力 API 账号");
     assert_eq!(api::pinned_model("antigravity").as_deref(), Some("gpt-g"));
     assert_eq!(api::chat_row_profile("antigravity", &cwd, "agy-conv", &env_g).as_deref(), Some(g.as_str()));
+    // 密钥丢了（备份恢复、DPAPI 解不开）：仍注入网关地址、只缺密钥，请求还是发往中转被拒，
+    // 不能什么都不注入、静默改走共用的 Google 登录。
+    api::set_secret(&api::secret_key("antigravity", &g), "").unwrap();
+    let env_lost = api::launch_env("antigravity", Some(&g));
+    assert_eq!(get(&env_lost, "MEOWO_PROFILE"), Some(g.as_str()));
+    assert_eq!(get(&env_lost, "AGY_LLM_GATEWAY_URL"), Some("https://gw.example.com/v1"));
+    assert_eq!(get(&env_lost, "AGY_LLM_GATEWAY_API_KEY"), None);
     api::remove("antigravity", &g).expect("删反重力账号");
     assert!(!g_root.exists());
     assert!(api::launch_env("antigravity", Some(&g)).is_empty());

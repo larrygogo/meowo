@@ -244,10 +244,14 @@ pub(crate) fn env_of(agent: meowo_agent::AgentId, id: Option<&str>) -> Vec<(Stri
     };
     let Some(inst) = plugin.installation_for_profile(&profile_root(agent.as_str(), id)) else {
         // 没有账号目录的家（antigravity）只有 API 账号：数据目录本来就和默认账号是同一个，
-        // 账号的全部差别就是接入变量。没配好接入（不是 API 账号、密钥没了）→ 一个变量都不注入：
-        // 只给 MEOWO_PROFILE，会把一个跑在默认登录上的会话记成这个账号的。
+        // 账号的全部差别就是接入变量。不是 API 账号 → 一个变量都不注入。
+        // 密钥没了也照样注入地址等变量、只缺密钥：什么都不注入会静默改走默认登录、
+        // 用掉另一份额度，而界面还写着「正在使用 API 账号」；缺密钥时请求被中转拒掉，看得见。
         let Some(api) = api_of(agent.as_str(), id) else { return Vec::new() };
-        let api_env = crate::relay::profile_api_env(agent.as_str(), id, &api);
+        let mut api_env = crate::relay::profile_api_env(agent.as_str(), id, &api);
+        if api_env.is_empty() {
+            api_env = crate::relay::profile_api_env_without_key(agent.as_str(), &api);
+        }
         if api_env.is_empty() {
             return Vec::new();
         }

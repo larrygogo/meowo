@@ -185,6 +185,17 @@ pub(crate) fn normalize_profile_api(agent: &str, api: &mut ProfileApi) -> Result
     cap.validate(relay_config_for(&rule, cap), variant)
 }
 
+/// 不带密钥的那半套接入变量（值为空的变量一并去掉）。只给没有账号目录的家用：
+/// 它们的 API 账号和默认账号共用登录，密钥丢了若什么都不注入，会静默改走默认登录、
+/// 记到另一份额度上；带着地址不带密钥，请求仍发往中转、被拒，用户看得见。
+pub(crate) fn profile_api_env_without_key(agent: &str, api: &ProfileApi) -> Vec<(String, String)> {
+    let Some(cap) = api_profile_cap(agent) else { return Vec::new() };
+    let rule = api.as_rule();
+    let mut env = cap.profile_env(relay_config_for(&rule, cap), "");
+    env.retain(|(_, value)| !value.is_empty());
+    env
+}
+
 /// API 账号启动时要注入的环境变量。没配密钥 → 空：不注入半套（只有地址没有凭据，
 /// agent 会静默去走登录，用户以为在用 API）。
 pub(crate) fn profile_api_env(agent: &str, id: &str, api: &ProfileApi) -> Vec<(String, String)> {
