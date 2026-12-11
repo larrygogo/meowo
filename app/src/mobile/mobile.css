@@ -1114,6 +1114,11 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
 .remote-settings-value { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--cc-text-faint); font-size: 14px; white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .remote-settings-chevron { flex: 0 0 auto; margin-right: -4px; color: var(--cc-text-faint); }
 .remote-settings-check { flex: 0 0 auto; color: var(--cc-text); }
+/* 导航行：名字不让位，值放不下时省略。否则 flex 把名字挤成 0 宽，名字和值叠在一起。 */
+.remote-settings-nav .remote-settings-text { flex: 0 0 auto; max-width: 70%; }
+.remote-settings-nav .remote-settings-value { margin-left: auto; }
+.remote-settings-nav .remote-settings-text + .remote-settings-chevron { margin-left: auto; }
+.remote-settings-nav .remote-settings-label { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .remote-settings-screen .remote-settings-value { font-size: 15px; }
 /* 分隔线：同卡相邻行之间画，起点让过图标列（有图标的行）。 */
 .remote-settings-screen .remote-settings-row + .remote-settings-row { border-top: 0; }

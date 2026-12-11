@@ -515,7 +515,7 @@ describe("RemoteUsage", () => {
       api.getAccounts.mockResolvedValue([payload("claude", { account: null, usage: usage(30), active_is_api: true })]);
       render(<RemoteUsage onOpen={() => {}} />);
       const row = await screen.findByRole("button", { name: /Claude/ });
-      expect(row.textContent).toContain(zh.account.apiActive);
+      expect(row.textContent).toContain(zh.remote.usageApi);
       expect(row.textContent).not.toContain("未登录");
       expect(row.textContent).not.toContain("30%");
     });

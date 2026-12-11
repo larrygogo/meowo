@@ -2289,6 +2289,7 @@ export const en: Dict = {
     usageEmpty: "No agents with usage information",
     usageNotLoggedIn: "Not signed in",
     usageRelay: "API relay",
+    usageApi: "API account",
     usageUsedPct: (pct: number) => `${pct}% used`,
     settingsBack: "Back to Settings",
     update: "Software update",

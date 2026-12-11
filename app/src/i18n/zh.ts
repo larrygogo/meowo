@@ -2597,6 +2597,7 @@ export const zh = {
     usageEmpty: "暂无支持查询用量的 Agent",
     usageNotLoggedIn: "未登录",
     usageRelay: "API 中转",
+    usageApi: "API 账号",
     usageUsedPct: (pct: number) => `已用 ${pct}%`,
     settingsBack: "返回设置",
     // 手机远程更新（remote_update.rs，2026-12-06 用户要求）。
