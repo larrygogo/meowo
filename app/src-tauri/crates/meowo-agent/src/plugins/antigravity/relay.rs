@@ -14,14 +14,16 @@ static RELAY_AUTH: [crate::RelayOption; 1] = [crate::RelayOption {
     value: "bearer",
     label: "Bearer Token",
 }];
+// OpenAI 排第一、做默认：中转站几乎都开着 `/v1/chat/completions`，Gemini 原生的
+// `/v1beta/models/<m>:streamGenerateContent` 只有部分中转支持，选错了 agy 只报一句 404。
 static RELAY_PROTOCOLS: [crate::RelayOption; 2] = [
-    crate::RelayOption {
-        value: "genai",
-        label: "Gemini",
-    },
     crate::RelayOption {
         value: "openai",
         label: "OpenAI Chat Completions",
+    },
+    crate::RelayOption {
+        value: "genai",
+        label: "Gemini",
     },
 ];
 static RELAY_SUGGESTIONS: [crate::RelaySuggestionGroup; 2] = [
@@ -51,14 +53,14 @@ impl crate::RelayCap for AntigravityRelay {
         crate::RelayUi {
             protocols: &RELAY_PROTOCOLS,
             auth_modes: &RELAY_AUTH,
-            default_protocol: "genai",
+            default_protocol: "openai",
             default_auth: "bearer",
             suggestions: &RELAY_SUGGESTIONS,
             env_options: &[],
         }
     }
     fn launch_env(&self, config: crate::RelayConfig<'_>, key: &str) -> Vec<(String, String)> {
-        let protocol = if config.protocol == "openai" { "openai" } else { "genai" };
+        let protocol = if config.protocol == "genai" { "genai" } else { "openai" };
         let mut env = vec![
             ("AGY_LLM_GATEWAY_URL".to_string(), gateway_url(config.base_url, protocol)),
             ("AGY_LLM_GATEWAY_API_KEY".to_string(), key.to_string()),

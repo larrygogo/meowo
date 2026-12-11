@@ -174,7 +174,9 @@ fn api_profiles_end_to_end() {
     let g = api::create("antigravity", "", "https://gw.example.com/v1", "gpt-g", "bearer", "sk-g").expect("建反重力账号");
     let env_g = api::launch_env("antigravity", Some(&g));
     assert_eq!(get(&env_g, "MEOWO_PROFILE"), Some(g.as_str()));
-    assert_eq!(get(&env_g, "AGY_LLM_GATEWAY_URL"), Some("https://gw.example.com/v1"), "Gemini 协议只去 /v1beta");
+    // 默认 OpenAI 协议：多数中转只开 `/v1/chat/completions`，填 `/v1` 结尾的地址时去掉版本段让 agy 自己拼。
+    assert_eq!(get(&env_g, "AGY_LLM_GATEWAY_WIRE_PROTOCOL"), Some("openai"));
+    assert_eq!(get(&env_g, "AGY_LLM_GATEWAY_URL"), Some("https://gw.example.com"), "不能拼成 /v1/v1beta 之类的 404 地址");
     assert_eq!(get(&env_g, "AGY_LLM_GATEWAY_API_KEY"), Some("sk-g"));
     assert_eq!(get(&env_g, "AGY_LLM_GATEWAY_MODELS"), Some("gpt-g"));
     assert!(
@@ -203,7 +205,7 @@ fn api_profiles_end_to_end() {
     api::set_secret(&api::secret_key("antigravity", &g), "").unwrap();
     let env_lost = api::launch_env("antigravity", Some(&g));
     assert_eq!(get(&env_lost, "MEOWO_PROFILE"), Some(g.as_str()));
-    assert_eq!(get(&env_lost, "AGY_LLM_GATEWAY_URL"), Some("https://gw.example.com/v1"));
+    assert_eq!(get(&env_lost, "AGY_LLM_GATEWAY_URL"), Some("https://gw.example.com"));
     assert_eq!(get(&env_lost, "AGY_LLM_GATEWAY_API_KEY"), None);
     api::remove("antigravity", &g).expect("删反重力账号");
     assert!(!g_root.exists());
