@@ -991,12 +991,16 @@ async fn available_terminals() -> Vec<String> {
 #[tauri::command]
 async fn list_agents() -> Vec<meowo_agent::descriptor::AgentDescriptor> {
     tauri::async_runtime::spawn_blocking(|| {
-        // 深度档总是列出（没装时新建页给安装入口）；基础档照 Orca 只在本机检测到可执行时才出现，
-        // 否则新建页会被几十家没装的 agent 淹没。
+        // 深度档总是列出（没装时新建页给 Meowo 自己的安装入口）；基础档只在本机检测到可执行时才出现，
+        // 否则新建页会被几十家没装的 agent 淹没。只为对话界面升上深度档、没有 Meowo 安装器的（grok、qwen-code）
+        // 照基础档的规矩：装了才列，没装时名单和升档前一样。
         let deep = meowo_agent::registry::deep();
+        let app_installs = |a: &dyn meowo_agent::AgentPlugin| {
+            meowo_agent::descriptor::InstallMode::of(a, cfg!(windows)) == meowo_agent::descriptor::InstallMode::App
+        };
         meowo_agent::all()
             .iter()
-            .filter(|a| deep.iter().any(|d| d.id() == a.id()) || a.is_installed())
+            .filter(|a| (deep.iter().any(|d| d.id() == a.id()) && app_installs(**a)) || a.is_installed())
             .map(|a| meowo_agent::descriptor::AgentDescriptor::of(*a))
             .collect::<Vec<_>>()
     })
@@ -1261,9 +1265,12 @@ mod cli_version_tests {
             ("v1.19.3", "1.19.3"),
             // `agy --version` 只打一行裸版本号（1.5.18 实测）。
             ("1.5.18", "1.5.18"),
+            // `grok --version` 带短 commit（1.0.106 实测），`qwen --version` 是裸版本号（0.29.1 实测）。
+            ("grok 1.0.106 (f5c6f2a85b5a)", "1.0.106"),
+            ("0.29.1", "0.29.1"),
         ] {
             assert_eq!(
-                parse_cli_version(text, &["codex", "Claude Code", "kimi", "agy"]).as_deref(),
+                parse_cli_version(text, &["codex", "Claude Code", "kimi", "agy", "grok"]).as_deref(),
                 Some(expected)
             );
         }
@@ -2485,7 +2492,7 @@ mod tests {
     #[test]
     fn host_code_does_not_branch_on_agent_identity() {
         // gemini 已退役（2026-11 换成 antigravity），仍在名单里：宿主也不许按这个旧 id 分支。
-        const AGENT_IDS: &[&str] = &["claude", "codex", "kimi", "antigravity", "gemini", "opencode"];
+        const AGENT_IDS: &[&str] = &["claude", "codex", "kimi", "antigravity", "gemini", "opencode", "grok", "qwen-code"];
         // 白名单：（文件, id, 理由）。只放「这个文件本身就是某一家的协议实现」这类，逐个 id 列，
         // 不按文件整个放行——同一文件里冒出别家的名字照样拦。
         const ALLOWED: &[(&str, &str, &str)] = &[
@@ -3648,6 +3655,17 @@ mod hooks_check_tests {
             .expect("claude 应已注册")
             .variants()[0]
             .hooks
+    }
+
+    #[test]
+    fn hookless_agents_report_none_not_missing() {
+        // 不接 hook 的 agent（grok、基础档的 copilot）不该被报成「尚未接入」：「修复连接」修不了它。
+        for id in ["grok", "copilot"] {
+            assert!(
+                matches!(crate::install::check_provider_hooks_blocking(id), HooksStatus::None),
+                "{id}"
+            );
+        }
     }
 
     #[test]

@@ -2727,13 +2727,11 @@ impl PtyBroker {
     /// attach 前置校验：会话确实由本进程的 PTY 持有，且 attach 服务已在监听。
     /// 刻意不返回 endpoint/token——它们经 discovery 文件（unix 下 0600）交给客户端，
     /// 不进外部终端的进程参数（argv 对同机其他进程可见，token 等于 PTY 完全接管权）。
+    ///
+    /// 按 [`Self::lookup`] 查（带临时 id 翻译）：不接 hook 的 agent 拉起当场就认领成真 id，
+    /// 新建会话随后拿临时 id 来 attach，直查会落空、误报「尚未接管」（grok 外部终端实测）。
     pub fn ensure_attachable(&self, session_id: i64) -> Result<(), String> {
-        if !self
-            .sessions
-            .lock()
-            .map_err(|_| LOCK_POISONED)?
-            .contains_key(&session_id)
-        {
+        if self.lookup(session_id)?.is_none() {
             return Err("该会话尚未由 Meowo 接管".into());
         }
         self.attach

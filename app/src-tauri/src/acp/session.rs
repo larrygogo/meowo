@@ -181,8 +181,15 @@ impl StartError {
         Self { kind: Kind::Other, message: message.into(), detail: None }
     }
 
-    /// 新建会话没有会话行可挂失败提示，整段作为错误文本交给调用方。
+    /// 新建会话没有会话行可挂失败提示，整段作为错误文本交给调用方。未登录只给那句人话：
+    /// CLI 原话（如 Grok 的「no auth method id provided」）对用户没有可做的事，只记日志。
     fn into_text(self) -> String {
+        if self.kind == Kind::Auth {
+            if let Some(d) = &self.detail {
+                eprintln!("[acp] 未登录：{d}");
+            }
+            return self.message;
+        }
         match self.detail {
             Some(d) => format!("{}\n{}", self.message, tail_chars(&d, 600)),
             None => self.message,
@@ -254,6 +261,10 @@ struct Launched {
 impl Launched {
     /// 启动途中失败都走这里（`abort` 也是）：结束子进程，同时吊销还没交出去的 MCP token。
     fn kill(&mut self) {
+        // 先杀子孙再杀本体（同 Codex、KAP 宿主）：npm 装的 CLI 在 Windows 上拉起的是 `<cli>.cmd`，本体是
+        // cmd.exe、干活的 node 是它的子进程；只杀 cmd.exe 时 node 一直挂着管道不退（qwen 0.29.1 实测 28 秒
+        // 不退），stdout 不 EOF，会话也收不了尾。
+        crate::proc::kill_descendants(self.child.id());
         let _ = self.child.kill();
         let _ = self.child.wait();
         if let Some(token) = self.mcp_token.take() {
@@ -273,7 +284,8 @@ fn startup_error(name: &str, what: &str, e: &AcpError, stderr: &str) -> StartErr
     if matches!(e, AcpError::Rpc { code: AUTH_REQUIRED, .. }) {
         return StartError {
             kind: Kind::Auth,
-            message: format!("{name} 没登录或登录已失效，先登录再开对话"),
+            // 新建页没有「去登录」按钮，这句就是用户能拿到的全部指引：说清在哪登录。
+            message: format!("{name} 没登录或登录已失效。新建会话时切到 CLI，在终端里登录后再开对话"),
             detail: Some(error_words(e)),
         };
     }
@@ -1325,6 +1337,8 @@ pub(crate) fn stop(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
     session.stopping.store(true, Ordering::Release);
     let mut child = session.child.lock().map_err(|_| "ACP 进程锁失效")?;
+    // 连子孙一起杀，理由见 Launched::kill。
+    crate::proc::kill_descendants(child.id());
     child.kill().map_err(|e| e.to_string())?;
     let _ = child.wait();
     Ok(())
@@ -1374,7 +1388,7 @@ fn on_incoming(
                     let reply = if method == "elicitation/create" {
                         ask_form(&broker, &provider, sid, &params)
                     } else {
-                        Ok(json!({"outcome": ask_permission(&broker, &provider, sid, &params)}))
+                        Ok(ask_permission(&broker, &provider, sid, &params))
                     };
                     let _ = peer.respond(id, reply);
                 });
@@ -1571,7 +1585,7 @@ fn hold(broker: &crate::pty::PtyBroker, sid: i64, request: &ApprovalRequest) -> 
     decision
 }
 
-/// 一个 ACP 权限请求走现有审批卡，返回 ACP 的 `outcome` 对象。
+/// 一个 ACP 权限请求走现有审批卡，返回 `session/request_permission` 的整个响应（`{outcome, ...}`）。
 fn ask_permission(
     broker: &crate::pty::PtyBroker,
     provider: &str,
@@ -1583,15 +1597,58 @@ fn ask_permission(
     // 这是在问用户，不是在要权限。
     if let Some(card) = interaction_question(provider, sid, params) {
         let decision = hold(broker, sid, &card);
-        return interaction_outcome(&decision, options);
+        return json!({"outcome": interaction_outcome(&decision, options)});
+    }
+    // 提问工具走权限请求、答案放响应顶层 `answers`（qwen 的 ask_user_question）：同上，不替用户答。
+    if let Some((card, questions)) = tool_questions(provider, sid, params) {
+        let decision = hold(broker, sid, &card);
+        return tool_questions_reply(&decision, &questions, options);
     }
     // 完全访问：宿主替用户允许，不弹卡。
     if get(sid).is_some_and(|s| s.auto_allow) {
-        return outcome_for(&ApprovalDecision::Allow, options);
+        return json!({"outcome": outcome_for(&ApprovalDecision::Allow, options)});
     }
     let request = approval_request(provider, sid, params);
     let decision = hold(broker, sid, &request);
-    outcome_for(&decision, options)
+    json!({"outcome": outcome_for(&decision, options)})
+}
+
+/// `toolCall._meta.toolName == "ask_user_question"` 且 `rawInput.questions` 是数组的权限请求是提问，
+/// 不是要权限（qwen 0.29.1：选项只有 Submit / Cancel，答案要放响应顶层 `answers`，键是问题序号
+/// 「0」「1」…、值是字符串；不带 answers 时模型收到「No valid answers were provided.」）。
+/// 题目形状和 Claude AskUserQuestion 一致，直接做成提问卡。按协议形状认，不按 agent 名认。
+fn tool_questions(provider: &str, sid: i64, params: &Value) -> Option<(ApprovalRequest, Vec<Value>)> {
+    let call = &params["toolCall"];
+    if call["_meta"]["toolName"] != "ask_user_question" {
+        return None;
+    }
+    let questions = call["rawInput"]["questions"].as_array().filter(|q| !q.is_empty())?.clone();
+    let call_id = call["toolCallId"].as_str().unwrap_or("question");
+    Some((question_card(provider, sid, call_id, questions.clone()), questions))
+}
+
+/// 提问卡的决定 → `{outcome, answers}`。作答了选「允许」那一项并按题号带答案；跳过、拒绝、
+/// 撤回都回 cancelled（模型收到「用户没有回答」，不会拿空答案往下做）。
+fn tool_questions_reply(decision: &ApprovalDecision, questions: &[Value], options: &[Value]) -> Value {
+    let ApprovalDecision::Answer(given) = decision else {
+        return json!({"outcome": {"outcome": "cancelled"}});
+    };
+    let mut answers = serde_json::Map::new();
+    for (i, q) in questions.iter().enumerate() {
+        let Some(text) = q["question"].as_str() else { continue };
+        let answer = match given.get(text) {
+            Some(Value::String(s)) => s.trim().to_string(),
+            Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+            _ => continue,
+        };
+        if !answer.is_empty() {
+            answers.insert(i.to_string(), Value::String(answer));
+        }
+    }
+    if answers.is_empty() {
+        return json!({"outcome": {"outcome": "cancelled"}});
+    }
+    json!({"outcome": outcome_for(&ApprovalDecision::Allow, options), "answers": answers})
 }
 
 pub(crate) fn approval_request(provider: &str, sid: i64, params: &Value) -> ApprovalRequest {
@@ -2214,6 +2271,8 @@ mod tests {
         assert_eq!(auth.kind, Kind::Auth);
         assert!(auth.message.contains("没登录"));
         assert_eq!(auth.detail.as_deref(), Some("no auth method id provided"));
+        let text = auth.into_text();
+        assert!(text.contains("在终端里登录") && !text.contains("no auth method"), "{text}");
         assert!(StartError::plain("x").into_text() == "x");
     }
 
@@ -2334,6 +2393,44 @@ mod tests {
         assert!(parse_form(&json!({"mode": "url", "url": "https://x"})).is_err());
         assert!(parse_form(&json!({"mode": "form", "requestedSchema": {"properties": {}}})).is_err());
         assert!(parse_form(&json!({"mode": "form", "requestedSchema": {"properties": {"n": {"type": "number"}}}})).is_err());
+    }
+
+    #[test]
+    fn ask_user_question_permission_becomes_a_question_with_indexed_answers() {
+        // qwen 0.29.1 实录的形状（隔离环境 + 本地假服务）。
+        let questions = json!([
+            {"question": "Which language should I use?", "header": "Lang", "multiSelect": false,
+             "options": [{"label": "Rust", "description": "systems"}, {"label": "Go", "description": "services"}]},
+            {"question": "Which parts?", "header": "Parts", "multiSelect": true,
+             "options": [{"label": "api"}, {"label": "ui"}]}
+        ]);
+        let params = json!({
+            "options": [{"optionId": "proceed_once", "name": "Submit", "kind": "allow_once"},
+                        {"optionId": "cancel", "name": "Cancel", "kind": "reject_once"}],
+            "toolCall": {"toolCallId": "call_552ddd", "title": "Ask user 2 questions", "kind": "think",
+                         "rawInput": {"questions": questions},
+                         "_meta": {"toolName": "ask_user_question", "qwenInteractionKind": "user_question"}}
+        });
+        let (card, qs) = tool_questions("qwen-code", 4, &params).unwrap();
+        assert_eq!(card.tool_name, "AskUserQuestion");
+        assert!(card.request_id.starts_with(QUESTION_PREFIX));
+        let input: Value = serde_json::from_str(&card.input).unwrap();
+        assert_eq!(input["questions"], questions);
+        let options = params["options"].as_array().unwrap();
+
+        let mut given = serde_json::Map::new();
+        given.insert("Which language should I use?".into(), json!("Rust"));
+        given.insert("Which parts?".into(), json!("api, ui"));
+        assert_eq!(
+            tool_questions_reply(&ApprovalDecision::Answer(given), &qs, options),
+            json!({"outcome": {"outcome": "selected", "optionId": "proceed_once"}, "answers": {"0": "Rust", "1": "api, ui"}})
+        );
+        // 跳过、拒绝、空答案都不能「提交」：否则模型拿空答案继续做。
+        for d in [ApprovalDecision::Pass, ApprovalDecision::Deny, ApprovalDecision::Allow, ApprovalDecision::Answer(serde_json::Map::new())] {
+            assert_eq!(tool_questions_reply(&d, &qs, options), json!({"outcome": {"outcome": "cancelled"}}));
+        }
+        // 普通权限请求不受影响。
+        assert!(tool_questions("qwen-code", 4, &json!({"toolCall": {"toolCallId": "c", "_meta": {"toolName": "write_file"}}})).is_none());
     }
 
     #[test]

@@ -199,8 +199,32 @@ pub const ANTIGRAVITY: TuiAgentConfig = TuiAgentConfig {
     ..TuiAgentConfig::basic("antigravity", "Antigravity CLI", "agy")
 };
 
+/// Grok（xAI 的 `grok`）。对话界面走 `grok agent stdio`（ACP），见 plugins/grok。
+pub const GROK: TuiAgentConfig = TuiAgentConfig {
+    process_names: &["grok", "grok.exe"],
+    // Why: resume_args 不声明。终端会话不接 hook，会话行的 id 是 Meowo 起的 `meowo-<token>`
+    // （meowo-pty `adopt_hookless`），`grok --resume <它>` 必败；对话会话的续接走 ACP `session/resume`，不用它。
+    // Why: 换行沿用基础档时的 Esc+CR（原基础档行，未另行取证）。
+    ..TuiAgentConfig::basic("grok", "Grok", "grok")
+};
+
+/// Qwen Code（`qwen`，npm 包 `@qwen-code/qwen-code`）。对话界面走 `qwen --acp`，见 plugins/qwen_code。
+pub const QWEN_CODE: TuiAgentConfig = TuiAgentConfig {
+    // Why: 会话本体是 node，Windows 上 PATH 里只有 npm 生成的 qwen.cmd；按名判活只认这两个名字，
+    // 与原基础档行一致（不收 node.exe，见 registry `owns_process` 的前科）。
+    process_names: &["qwen", "qwen.exe"],
+    // Why: `-r, --resume <id>`、`--session-id <id>`（0.29.1 `qwen --help`）。终端会话的 id 来自 hook 的
+    // SessionStart，与 ACP 会话同一套 uuid、同一处存储（~/.qwen/projects/<cwd>/chats/<id>.jsonl，
+    // headless.md「Session data is project-scoped JSONL」）。没发过消息的会话不落 jsonl，resume 会失败，
+    // 这时用 --session-id 按同一个 id 新开。
+    resume_args: &["--resume"],
+    fresh_session_args: &["--session-id"],
+    // Orca: Qwen 0.24.7 drops Enter for 500ms after paste on Windows/Node <20; delayed retry is harmless if the first submit landed.
+    ..TuiAgentConfig::basic("qwen-code", "Qwen Code", "qwen")
+};
+
 /// 深度档的行，按 id 查。
-static DEEP: &[&TuiAgentConfig] = &[&CLAUDE, &CODEX, &KIMI, &OPENCODE, &ANTIGRAVITY];
+static DEEP: &[&TuiAgentConfig] = &[&CLAUDE, &CODEX, &KIMI, &OPENCODE, &ANTIGRAVITY, &GROK, &QWEN_CODE];
 
 // ═══ 基础档 ═══
 
@@ -210,8 +234,8 @@ pub struct CatalogPlugin {
     variants: &'static [Variant],
 }
 
-/// 基础档不接 hook：事件表为空，`wire` 时解析不到数据目录直接跳过。
-static NO_HOOKS: HookSpec = HookSpec {
+/// 基础档不接 hook：事件表为空，`wire` 时解析不到数据目录直接跳过。深度档里同样不接 hook 的（grok）也用它。
+pub(crate) static NO_HOOKS: HookSpec = HookSpec {
     config_rel: "",
     format: ConfigFormat::ClaudeJson,
     missing: MissingConfig::Fail(crate::config::RepairReason::NotDetected),
@@ -571,17 +595,6 @@ basic_agents! {
         process_names: &["vibe", "vibe.exe", "mistral-vibe", "mistral-vibe.exe"],
         newline_input: Some(NEWLINE_ESC_CR),
     },
-    // Orca: Qwen 0.24.7 drops Enter for 500ms after paste on Windows/Node <20; delayed retry is harmless if the first submit landed.
-    QWEN_CODE = basic {
-        id: "qwen-code",
-        display_name: "Qwen Code",
-        detect_cmd: "qwen",
-        detect_cmd_aliases: &[],
-        launch_args: &[],
-        process_names: &["qwen", "qwen.exe"],
-        newline_input: Some(NEWLINE_ESC_CR),
-        family: crate::family::QWEN_CODE,
-    },
     // Orca: Rovo is an acli subcommand; passing an instruction there would run one-shot.
     ROVO = basic {
         id: "rovo",
@@ -623,18 +636,6 @@ basic_agents! {
         detect_cmd_aliases: &[],
         launch_args: &[],
         process_names: &["copilot", "copilot.exe"],
-        newline_input: Some(NEWLINE_ESC_CR),
-    },
-    // Orca: Why: argv (grok takes a positional prompt) so multi-line/special-char text isn't mangled as raw PTY keystrokes.
-    // Orca: Why: separator so prompts like `help`/`--version` aren't parsed as Grok CLI syntax.
-    // Orca: Grok’s shimmering logo never satisfies render quiet; its composer glyph arrives around 0.6s instead of the 8s timeout.
-    GROK = basic {
-        id: "grok",
-        display_name: "Grok",
-        detect_cmd: "grok",
-        detect_cmd_aliases: &[],
-        launch_args: &[],
-        process_names: &["grok", "grok.exe"],
         newline_input: Some(NEWLINE_ESC_CR),
     },
     // Orca: Muse 1.3 treats subcommand-shaped prompts as commands even after `--`.

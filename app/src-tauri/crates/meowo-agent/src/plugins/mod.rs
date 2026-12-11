@@ -76,8 +76,10 @@
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod grok;
 pub mod kimi;
 pub mod opencode;
+pub mod qwen_code;
 
 /// `attachment_mention` 的共用取值：已实测支持 `@绝对路径` 提及的 agent，探测到已装版本才用，
 /// 探测不到兜底 false——宁可多一段指令文本，不发对方可能不认的语法。各家的取证写在各自的方法上。
@@ -166,6 +168,20 @@ mod tests {
             "opencode/stable PreCompact[]=5",
             "opencode/stable PostCompact[]=5",
             "opencode/stable SessionTitle[]=5",
+            // grok 不接 hook，没有行。qwen-code 沿用 Claude 兼容家族的事件表（family::QWEN_CODE_EVENTS），
+            // 不写 timeout，取默认 5 秒。
+            "qwen-code/stable SessionStart[]=5",
+            "qwen-code/stable SessionEnd[]=5",
+            "qwen-code/stable UserPromptSubmit[]=5",
+            "qwen-code/stable PreToolUse[]=5",
+            "qwen-code/stable PostToolUse[]=5",
+            "qwen-code/stable PostToolUseFailure[]=5",
+            "qwen-code/stable PermissionRequest[]=5",
+            "qwen-code/stable Stop[]=5",
+            "qwen-code/stable StopFailure[]=5",
+            "qwen-code/stable Notification[]=5",
+            "qwen-code/stable SubagentStart[]=5",
+            "qwen-code/stable SubagentStop[]=5",
         ];
         assert_eq!(got, expected);
     }
@@ -191,6 +207,9 @@ mod tests {
             ("codex", "stable", Some((sub(&["login"]), &["logout"]))),
             ("antigravity", "stable", None),
             ("opencode", "stable", Some((sub(&["auth", "login"]), &[]))),
+            // 本任务不接账号：grok 的登录在它自己的 TUI / `grok login`，qwen 0.29.1 的 `qwen auth` 已移除。
+            ("grok", "stable", None),
+            ("qwen-code", "stable", None),
         ];
         assert_eq!(got, expected);
     }

@@ -27,6 +27,11 @@ export const PERMISSION_TIER_OF: Readonly<Record<string, PermissionTier>> = {
   "antigravity.approval.auto": "auto",
   "antigravity.approval.acceptEdits": "acceptEdits",
   "antigravity.approval.fullAccess": "fullAccess",
+  // Qwen Code（--approval-mode）。auto 是它没配置时的默认档（LLM 判断，危险的拦下）。
+  "qwen-code.approval.default": "ask",
+  "qwen-code.approval.autoEdit": "acceptEdits",
+  "qwen-code.approval.auto": "auto",
+  "qwen-code.approval.yolo": "fullAccess",
 };
 
 /** 这一档的统一名字；不是权限档（模型、工作模式……）返回 undefined，调用方照旧取别的文案。 */

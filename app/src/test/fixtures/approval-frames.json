@@ -255,6 +255,7 @@
       }
     ],
     "codex": [],
+    "grok": [],
     "kimi": [
       {
         "anchors": [],
@@ -383,7 +384,8 @@
         "tail_lines": null,
         "unparsed_keys": []
       }
-    ]
+    ],
+    "qwen-code": []
   },
   "frames": {
     "claude": {

@@ -30,3 +30,5 @@ pub const KIMI: AgentId = AgentId::new("kimi");
 pub const CODEX: AgentId = AgentId::new("codex");
 pub const ANTIGRAVITY: AgentId = AgentId::new("antigravity");
 pub const OPENCODE: AgentId = AgentId::new("opencode");
+pub const GROK: AgentId = AgentId::new("grok");
+pub const QWEN_CODE: AgentId = AgentId::new("qwen-code");
