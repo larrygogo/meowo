@@ -2087,7 +2087,8 @@ export function profileTokenUsage(provider: AgentId, profile: string): Promise<P
 }
 
 /** 某 provider 的 meowo-reporter hooks 接入状态。unknown = 无法确认（读取失败/位置未知）。 */
-export type HooksStatus = "installed" | "missing" | "unknown";
+/** none = 这家本来就不接 hook，不提示也不给修复入口。 */
+export type HooksStatus = "installed" | "missing" | "unknown" | "none";
 
 /** 新建一个全新会话：起托管 PTY，视图与终端类型由设置的 session_open_in / resume_terminal 决定。 */
 /** `options`：启动选项的选择（option id → choice id），映射成 flag 由后端按插件声明表完成。 */

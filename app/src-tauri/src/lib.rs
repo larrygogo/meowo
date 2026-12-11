@@ -3652,6 +3652,17 @@ mod hooks_check_tests {
     }
 
     #[test]
+    fn hookless_agents_report_none_not_missing() {
+        // 不接 hook 的 agent（grok、基础档的 copilot）不该被报成「尚未接入」：「修复连接」修不了它。
+        for id in ["grok", "copilot"] {
+            assert!(
+                matches!(crate::install::check_provider_hooks_blocking(id), HooksStatus::None),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
     fn claude_hooks_status_three_way() {
         use std::io::Write;
         let dir = std::env::temp_dir().join(format!("meowo-claude-hooks-{}", std::process::id()));

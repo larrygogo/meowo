@@ -347,6 +347,10 @@ fn stale_temp_id_still_reaches_the_rebound_pty() {
         .last_size
         .store(pack_size(100, 30), Ordering::Release);
     assert_eq!(broker.grid(-3), (100, 30));
+    // 外部终端 attach 的前置校验同理：不接 hook 的 agent（grok）拉起当场就换绑，新建会话随后
+    // 拿临时 id 来 attach。测试里 attach 服务没起，过了「已接管」这关就停在服务未启动。
+    assert_eq!(broker.ensure_attachable(-3).unwrap_err(), "attach 服务未启动");
+    assert_eq!(broker.ensure_attachable(-9).unwrap_err(), "该会话尚未由 Meowo 接管");
     // 结束会话同理，旧 id 一样要落到真 PTY 上。
     assert!(broker.stop(-3).is_ok());
     // 没有绑定的陌生 id 仍老实报「未运行」——翻译是补漏，不是兜底遮蔽。

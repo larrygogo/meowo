@@ -1441,6 +1441,8 @@ pub(crate) enum HooksStatus {
     Installed,
     Missing,
     Unknown,
+    /// 这家本来就不接 hook（grok、基础档）：没有可修的，前端不提示「尚未接入」。
+    None,
 }
 
 /// hooks 接入三态判定。纯路径 + 格式规格版，便于用临时文件单测（不碰真实数据目录）。
@@ -1493,10 +1495,13 @@ pub(crate) async fn check_provider_hooks(provider: String) -> Result<HooksStatus
         .map_err(|e| e.to_string())
 }
 
-fn check_provider_hooks_blocking(provider: &str) -> HooksStatus {
+pub(crate) fn check_provider_hooks_blocking(provider: &str) -> HooksStatus {
     let Some(id) = agent_id(provider) else {
         return HooksStatus::Unknown;
     };
+    if meowo_agent::resolve(Some(id.as_str())).is_some_and(|a| !a.reports_via_hooks()) {
+        return HooksStatus::None;
+    }
     plugin_hooks_status(install_for(id), id.as_str())
 }
 
