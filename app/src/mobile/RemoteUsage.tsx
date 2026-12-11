@@ -14,6 +14,8 @@ import {
   type ProviderAccountPayload,
   type ProviderUsage,
   type UsageLane,
+  listAgents,
+  type AgentDescriptor,
 } from "../api";
 import { appConfirm } from "../confirm";
 import { formatBackendError } from "../i18n/errors";
@@ -29,6 +31,17 @@ import { ApiTokenUsage } from "../views/usage/ApiTokenUsage";
 
 function providerLabel(provider: string): string {
   return provider ? provider[0].toUpperCase() + provider.slice(1) : provider;
+}
+
+/** 各家的名字取后端名单（与电脑设置页的账号卡同名），名单没到之前退回首字母大写。 */
+function useAgentLabel(): (id: string) => string {
+  const [agents, setAgents] = useState<AgentDescriptor[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    listAgents().then((list) => { if (live && Array.isArray(list)) setAgents(list); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
+  return (id) => agents?.find((a) => a.id === id)?.display_name ?? providerLabel(id);
 }
 
 function fmtResetIn(iso: string, t: Dict): string {
@@ -139,6 +152,7 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
   onOpen?: (provider: string) => void;
 } = {}) {
   const t = useT();
+  const agentLabel = useAgentLabel();
   const mounted = useRef(true);
   const [accounts, setAccounts] = useState<ProviderAccountPayload[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -230,7 +244,7 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
               <SettingsNavRow
                 key={account.provider}
                 icon={<span className="remote-usage-logo" style={tintStyle(account.provider)}><ProviderIcon /></span>}
-                label={providerLabel(account.provider)}
+                label={agentLabel(account.provider)}
                 value={usageSummary(account, t)}
                 onClick={() => onOpen(account.provider)}
               />
@@ -256,6 +270,7 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
           <ProviderUsageSection
             key={`${account.provider}#${generation[account.provider] ?? 0}`}
             account={account}
+            name={agentLabel(account.provider)}
             switchError={switchErrors[account.provider] ?? null}
             switchNotice={switchNotices[account.provider] ?? null}
             refreshOnMount={!!refreshOnMount[account.provider]}
@@ -296,8 +311,10 @@ export function SettingsNavRow({ icon, label, value, onClick }: {
   );
 }
 
-function ProviderUsageSection({ account, switchError, switchNotice, refreshOnMount, onSwitchStart, onSwitched }: {
+function ProviderUsageSection({ account, name, switchError, switchNotice, refreshOnMount, onSwitchStart, onSwitched }: {
   account: ProviderAccountPayload;
+  /** 这家的显示名。 */
+  name: string;
   switchError: string | null;
   switchNotice: string | null;
   /** 刚换过账号：挂载即拉一次新账号的用量。 */
@@ -308,7 +325,6 @@ function ProviderUsageSection({ account, switchError, switchNotice, refreshOnMou
 }) {
   const t = useT();
   const provider = account.provider;
-  const name = providerLabel(provider);
   const { Icon: ProviderIcon } = agentAssets(provider);
   const mounted = useRef(true);
   useEffect(() => {
@@ -481,7 +497,7 @@ function ProviderUsageSection({ account, switchError, switchNotice, refreshOnMou
   if (viewing) {
     // API 账号没有官方额度，也不是「未登录」。
     body = viewing.api && viewing.id ? (
-      <ApiTokenUsage provider={provider} profile={viewing.id} agentName={name} />
+      <ApiTokenUsage provider={provider} profile={viewing.id} agentName={name} scopeNote={t.account.tokenScopeTip} />
     ) : !viewing.account ? (
       <div className="usage-stale">{t.account.notLoggedIn}</div>
     ) : account.relay_enabled ? (
@@ -500,7 +516,7 @@ function ProviderUsageSection({ account, switchError, switchNotice, refreshOnMou
     );
   } else {
     body = account.active_is_api && account.active_profile_id ? (
-      <ApiTokenUsage provider={provider} profile={account.active_profile_id} agentName={name} />
+      <ApiTokenUsage provider={provider} profile={account.active_profile_id} agentName={name} scopeNote={t.account.tokenScopeTip} />
     ) : account.active_is_api ? (
       <div className="usage-stale">{t.account.apiActive}</div>
     ) : account.account == null ? (

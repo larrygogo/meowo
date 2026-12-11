@@ -24,7 +24,7 @@ const fmtPct = (r: number) => `${Math.floor(r * 1000) / 10}%`;
  * API 账号的用量卡：中转拿不到官方额度，就按会话日志统计这个账号用了多少 token。
  * 今天按小时、7 天和 30 天按天画堆叠柱，下面是四类明细。桌面设置页与手机页共用。
  */
-export function ApiTokenUsage({ provider, profile, title, scopeTip, agentName, now = Date.now }: {
+export function ApiTokenUsage({ provider, profile, title, scopeTip, scopeNote, agentName, now = Date.now }: {
   provider: AgentId;
   profile: string;
   /** 卡片标题（「xx · 用量」）；外面已有标题时（手机页）不传。 */
@@ -32,6 +32,8 @@ export function ApiTokenUsage({ provider, profile, title, scopeTip, agentName, n
   /** 标题旁说明统计口径的 ⓘ（桌面传 InfoTip）。不在本组件里引用：手机页被入口静态引用，
    *  InfoTip 会把设置页的图标注册表拖进入口包（icons.test 守着）。 */
   scopeTip?: ReactNode;
+  /** 没有 ⓘ 可点的地方（手机页），把口径写成图下一行小字。 */
+  scopeNote?: string;
   /** Agent 的显示名，用在「暂不支持统计」里。 */
   agentName: string;
   /** 测试注入当前时刻。 */
@@ -104,6 +106,7 @@ export function ApiTokenUsage({ provider, profile, title, scopeTip, agentName, n
     <div className="provider-usage tok-usage" data-testid={`token-usage-${provider}`}>
       {head}
       {body}
+      {showChart && scopeNote && <div className="tok-scope-note">{scopeNote}</div>}
     </div>
   );
 }

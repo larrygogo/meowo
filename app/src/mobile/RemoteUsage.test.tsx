@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   sessionsOffActiveProfileCount: vi.fn(),
   applyActiveProfileToSessions: vi.fn(),
   getSettings: vi.fn(),
+  listAgents: vi.fn(),
 }));
 const confirm = vi.hoisted(() => ({ appConfirm: vi.fn() }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
@@ -59,6 +60,7 @@ describe("RemoteUsage", () => {
     api.sessionsOffActiveProfileCount.mockResolvedValue(0);
     api.applyActiveProfileToSessions.mockResolvedValue({ restarted: 0, deferred: 0 });
     api.getSettings.mockResolvedValue({ profile_switch_running: "ask" });
+    api.listAgents.mockResolvedValue([]);
     confirm.appConfirm.mockResolvedValue(true);
   });
   afterEach(() => {
@@ -113,6 +115,13 @@ describe("RemoteUsage", () => {
     expect(screen.getByRole("region", { name: "Kimi" }).textContent).toContain("当前账号不支持用量查询");
     expect(screen.getByRole("region", { name: "Opencode" }).textContent).toContain("正在使用 API 中转，官方配额不适用");
     expect(screen.queryByRole("button", { name: /刷新 .* 用量/ })).toBeNull();
+  });
+
+  it("各家名字取后端名单，与电脑设置页同名", async () => {
+    api.listAgents.mockResolvedValue([{ id: "opencode", display_name: "OpenCode" }]);
+    api.getAccounts.mockResolvedValue([payload("opencode", { relay_enabled: true })]);
+    render(<RemoteUsage />);
+    expect(await screen.findByRole("region", { name: "OpenCode" })).toBeTruthy();
   });
 
   it("单独刷新成功后更新；失败后保留缓存并提示", async () => {
@@ -496,6 +505,8 @@ describe("RemoteUsage", () => {
       render(<RemoteUsage />);
       const claude = within(await screen.findByRole("region", { name: "Claude" }));
       expect(await claude.findByText("10.5k")).toBeTruthy();
+      // 手机上没有 ⓘ，统计口径写在图下。
+      expect(claude.getByText(zh.account.tokenScopeTip)).toBeTruthy();
       expect(api.profileTokenUsage).toHaveBeenCalledWith("claude", "relay");
       expect(claude.queryByRole("progressbar")).toBeNull();
     });

@@ -34,12 +34,18 @@ pub struct ProfileTokenUsage {
     pub buckets: Vec<TokenBucket>,
 }
 
-/// 把各会话的时间线加在一起，只留 `since_ms` 之后的桶。
-pub fn merge<'a>(timelines: impl IntoIterator<Item = &'a meowo_agent::TokenTimeline>, since_ms: i64) -> Vec<TokenBucket> {
+/// 把各会话的时间线加在一起，只留 `since_ms` 之后、落在这个账号时段里的桶。
+///
+/// 每个会话带着它在这个账号上的时段（左闭右开）：切过号的会话，切号前的用量属于旧账号。
+/// 桶按起点归属，所以切号那 15 分钟里的用量整桶算给切号前的账号。
+pub fn merge<'a>(
+    timelines: impl IntoIterator<Item = (&'a meowo_agent::TokenTimeline, &'a [(i64, i64)])>,
+    since_ms: i64,
+) -> Vec<TokenBucket> {
     let mut sum: BTreeMap<i64, [u64; 4]> = BTreeMap::new();
-    for timeline in timelines {
+    for (timeline, spans) in timelines {
         for (start, call) in timeline.buckets() {
-            if *start < since_ms {
+            if *start < since_ms || !spans.iter().any(|(from, until)| from <= start && start < until) {
                 continue;
             }
             let slot = sum.entry(*start).or_default();
@@ -69,12 +75,14 @@ pub fn profile_token_usage(
     }
     let since = now_ms - WINDOW_MS;
     let sessions = store.profile_sessions_since(provider, profile, since).map_err(|e| e.to_string())?;
-    let timelines: Vec<meowo_agent::TokenTimeline> = sessions
+    let timelines: Vec<(meowo_agent::TokenTimeline, &[(i64, i64)])> = sessions
         .iter()
-        .filter_map(|(native_id, cwd)| crate::session_query::analyze_transcript(tx_cache, provider, cwd.as_deref(), native_id))
-        .map(|info| info.token_timeline)
+        .filter_map(|s| {
+            crate::session_query::analyze_transcript(tx_cache, provider, s.cwd.as_deref(), &s.native_id)
+                .map(|info| (info.token_timeline, s.spans.as_slice()))
+        })
         .collect();
-    Ok(ProfileTokenUsage { supported, bucket_ms, buckets: merge(&timelines, since) })
+    Ok(ProfileTokenUsage { supported, bucket_ms, buckets: merge(timelines.iter().map(|(t, spans)| (t, *spans)), since) })
 }
 
 #[cfg(test)]
@@ -91,7 +99,8 @@ mod tests {
         let mut c = meowo_agent::TokenTimeline::default();
         c.add(b + 7, [1, 1, 1, 1]);
         c.add(5 * b, [0, 0, 0, 1]);
-        let got = merge([&a, &c], b);
+        let all: &[(i64, i64)] = &[(i64::MIN, i64::MAX)];
+        let got = merge([(&a, all), (&c, all)], b);
         assert_eq!(
             got,
             vec![
@@ -101,5 +110,19 @@ mod tests {
             "早于窗口的桶不算，同一时段两个会话相加"
         );
         assert!(merge(std::iter::empty(), 0).is_empty());
+    }
+
+    /// 切过号的会话只算属于这个账号的时段：切号前那段不算，切回来之后的又算。
+    #[test]
+    fn merge_keeps_only_buckets_inside_the_accounts_spans() {
+        let b = meowo_agent::TokenTimeline::BUCKET_MS;
+        let mut t = meowo_agent::TokenTimeline::default();
+        for i in 0..6 {
+            t.add(i * b, [1, 0, 0, 0]);
+        }
+        // 切号发生在第 2 个桶中间：这个桶归切号前的账号。
+        let spans: &[(i64, i64)] = &[(2 * b + 60_000, 4 * b), (5 * b, i64::MAX)];
+        let starts: Vec<i64> = merge([(&t, spans)], 0).iter().map(|x| x.start_ms).collect();
+        assert_eq!(starts, vec![3 * b, 5 * b]);
     }
 }

@@ -41,6 +41,15 @@ pub struct Store {
     pub(crate) hide_external: bool,
 }
 
+/// 一个会话在某个账号上的那几段时间，见 [`Store::profile_sessions_since`]。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileSessionSpans {
+    pub native_id: String,
+    pub cwd: Option<String>,
+    /// 左闭右开 `[from, until)`，按时间升序、互不重叠。
+    pub spans: Vec<(i64, i64)>,
+}
+
 /// 对话窗口一次读齐的会话头部信息（sessions + 关联 tasks）。
 #[derive(Debug, Clone)]
 pub struct SessionHeader {
@@ -240,7 +249,8 @@ impl Store {
     /// v34: sessions 加 created_in_meowo 列（在 Meowo 里建的会话；「显示外部会话」关时只列这些）。
     /// v35: （只在开发分支用过的回填，已作废；v36 的补列对 v35 库同样生效。）
     /// v36: sessions 加 origin_known 列（这条会话由认得 created_in_meowo 的版本写入，来源可信）。
-    const USER_VERSION: i64 = 36;
+    /// v37: 加 session_profile_history 表（会话换账号前在哪个账号、用到什么时候）。
+    const USER_VERSION: i64 = 37;
 
     /// 一次性建表 + 迁移 + 建索引，用 `PRAGMA user_version` 门控：已是最新版直接返回，
     /// 避免 statusline/hook 每次 open 都重跑 DDL 与注定失败的 ALTER（hot-path 浪费）。
@@ -1934,10 +1944,48 @@ impl Store {
         session_id: i64,
         profile: Option<&str>,
     ) -> Result<(), StoreError> {
-        self.conn.execute(
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        self.set_session_profile_at(session_id, profile, now)
+    }
+
+    /// 会话刚建好就打上的账号标签不算「换号」：建行和写账号是前后脚的两步，中间留了余量。
+    const PROFILE_LABEL_GRACE_MS: i64 = 60_000;
+
+    /// [`Store::set_session_profile`] 的可指定时刻版本。账号真的变了（不是建会话时首次打标签）
+    /// 就把旧账号连同截止时刻记进 `session_profile_history`：按账号统计 token 时，
+    /// 切号之前的用量仍算旧账号的，不跟着会话搬到新账号。
+    pub fn set_session_profile_at(
+        &self,
+        session_id: i64,
+        profile: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let row = tx.query_row(
+            "SELECT profile, started_at FROM sessions WHERE id = ?1",
+            [session_id],
+            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<i64>>(1)?)),
+        );
+        let (old, started_at) = match row {
+            Ok(v) => v,
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let old = old.filter(|p| !p.trim().is_empty());
+        let labelling = started_at.is_some_and(|t| now_ms - t < Self::PROFILE_LABEL_GRACE_MS);
+        if old.as_deref() != profile && !labelling {
+            tx.execute(
+                "INSERT INTO session_profile_history (session_id, profile, until_ms) VALUES (?1, ?2, ?3)",
+                rusqlite::params![session_id, old, now_ms],
+            )?;
+        }
+        tx.execute(
             "UPDATE sessions SET profile = ?1 WHERE id = ?2",
             rusqlite::params![profile, session_id],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1968,24 +2016,58 @@ impl Store {
         Ok(n)
     }
 
-    /// 某家某账号名下、`since_ms` 之后还有动静的会话：（原生会话 id，cwd），同一原生会话只出一次。
+    /// 某家某账号用过、`since_ms` 之后还有动静的会话：（原生会话 id，cwd，在这个账号上的时段）。
+    /// 时段是左闭右开的 `[from, until)`，两端用 `i64::MIN`/`i64::MAX` 表示不设限。
+    /// 会话换过账号的，只给属于这个账号的那几段；没换过的就是整段。
     /// 按账号统计 token 用：账号 id 只在一家里唯一，所以连 provider 一起比。
     pub fn profile_sessions_since(
         &self,
         provider: &str,
         profile: &str,
         since_ms: i64,
-    ) -> Result<Vec<(String, Option<String>)>, StoreError> {
+    ) -> Result<Vec<ProfileSessionSpans>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT cc_session_id, MAX(cwd) FROM sessions
-             WHERE provider = ?1 AND profile = ?2 AND COALESCE(last_event_at, started_at, 0) >= ?3
-               AND cc_session_id IS NOT NULL AND cc_session_id <> ''
-             GROUP BY cc_session_id",
+            "SELECT s.id, s.cc_session_id, s.cwd, s.profile FROM sessions s
+             WHERE s.provider = ?1 AND COALESCE(s.last_event_at, s.started_at, 0) >= ?3
+               AND s.cc_session_id IS NOT NULL AND s.cc_session_id <> ''
+               AND (s.profile = ?2 OR EXISTS (
+                   SELECT 1 FROM session_profile_history h WHERE h.session_id = s.id AND h.profile = ?2))",
         )?;
-        let rows = stmt.query_map(rusqlite::params![provider, profile, since_ms], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-        })?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let rows = stmt
+            .query_map(rusqlite::params![provider, profile, since_ms], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut hist = self.conn.prepare(
+            "SELECT profile, until_ms FROM session_profile_history WHERE session_id = ?1 ORDER BY until_ms, rowid",
+        )?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, native, cwd, current) in rows {
+            let past = hist
+                .query_map([id], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut spans: Vec<(i64, i64)> = Vec::new();
+            let mut from = i64::MIN;
+            let segments = past.into_iter().chain(std::iter::once((current, i64::MAX)));
+            for (owner, until) in segments {
+                if owner.as_deref() == Some(profile) && until > from {
+                    match spans.last_mut() {
+                        Some(last) if last.1 == from => last.1 = until,
+                        _ => spans.push((from, until)),
+                    }
+                }
+                from = from.max(until);
+            }
+            if !spans.is_empty() {
+                out.push(ProfileSessionSpans { native_id: native, cwd, spans });
+            }
+        }
+        Ok(out)
     }
 
     /// 把某账号名下的会话全部改挂默认账号（profile 置 NULL），返回行数。
@@ -2736,14 +2818,14 @@ mod profile_rehome_tests {
         assert_eq!(store.rehome_profile_sessions("work").unwrap(), 0);
     }
 
-    /// 按账号统计 token 用的会话清单：只要这一家、这个账号、窗口内有动静的，同一原生会话只出一次。
+    /// 按账号统计 token 用的会话清单：只要这一家、这个账号、窗口内有动静的。
     #[test]
     fn profile_sessions_since_filters_provider_profile_and_time() {
         let store = Store::open_in_memory().unwrap();
         let pid = store.upsert_project_by_root("C:/root", "root", 100).unwrap();
         let row = |cc: &str, provider: &str, profile: Option<&str>, last: i64| {
             let (id, _) = store.start_session(pid, cc, last).unwrap();
-            store.set_session_profile(id, profile).unwrap();
+            store.set_session_profile_at(id, profile, last).unwrap();
             store
                 .conn
                 .execute("UPDATE sessions SET provider = ?1, last_event_at = ?2, cwd = 'C:/w' WHERE id = ?3", rusqlite::params![provider, last, id])
@@ -2754,10 +2836,34 @@ mod profile_rehome_tests {
         row("c", "claude", Some("account"), 1_000);
         row("d", "codex", Some("other"), 1_000);
         row("e", "codex", None, 1_000);
-        let mut got = store.profile_sessions_since("codex", "account", 500).unwrap();
-        got.sort();
-        assert_eq!(got, vec![("a".to_string(), Some("C:/w".to_string()))]);
+        let got = store.profile_sessions_since("codex", "account", 500).unwrap();
+        assert_eq!(
+            got,
+            vec![ProfileSessionSpans { native_id: "a".into(), cwd: Some("C:/w".into()), spans: vec![(i64::MIN, i64::MAX)] }],
+            "建会话时首次打的账号标签不算换号，整段都归这个账号"
+        );
         assert_eq!(store.profile_sessions_since("codex", "account", 0).unwrap().len(), 2);
+    }
+
+    /// 切号后恢复：切号前的时段归旧账号，之后归新账号；切回来再接上。
+    #[test]
+    fn profile_switch_splits_the_session_into_spans() {
+        let store = Store::open_in_memory().unwrap();
+        let pid = store.upsert_project_by_root("C:/root", "root", 100).unwrap();
+        let (id, _) = store.start_session(pid, "k", 0).unwrap();
+        store.conn.execute("UPDATE sessions SET provider = 'kimi' WHERE id = ?1", [id]).unwrap();
+        store.set_session_profile_at(id, Some("a"), 10).unwrap();
+        store.set_session_profile_at(id, Some("a"), 500_000).unwrap(); // 没变，不记
+        store.set_session_profile_at(id, Some("b"), 1_000_000).unwrap();
+        store.set_session_profile_at(id, None, 2_000_000).unwrap();
+        store.set_session_profile_at(id, Some("a"), 3_000_000).unwrap();
+        store.conn.execute("UPDATE sessions SET last_event_at = 3_000_000 WHERE id = ?1", [id]).unwrap();
+        let spans = |p: &str| {
+            store.profile_sessions_since("kimi", p, 0).unwrap().into_iter().flat_map(|s| s.spans).collect::<Vec<_>>()
+        };
+        assert_eq!(spans("a"), vec![(i64::MIN, 1_000_000), (3_000_000, i64::MAX)]);
+        assert_eq!(spans("b"), vec![(1_000_000, 2_000_000)]);
+        assert!(spans("c").is_empty());
     }
 
     /// 合并的安全门只数 running/waiting：已结束的会话不挡合并。

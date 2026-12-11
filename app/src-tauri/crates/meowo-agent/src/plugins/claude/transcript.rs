@@ -1301,10 +1301,13 @@ impl ParseState {
             }
         }
         self.tokens.add_call(call[0], call[1], call[2], call[3]);
-        if let Some(t) = at {
+        // fork 出来的会话开头复制了父会话的对话，这些行带 `forkedFrom`：用量已经记在父会话名下，
+        // 时间线再算一遍，按账号汇总时就成了双份。会话自身的累计（上下文、费用口径）照旧。
+        let timeline_at = at.filter(|_| v.get("forkedFrom").is_none());
+        if let Some(t) = timeline_at {
             self.timeline.add(t, call);
         }
-        self.last_call = Some((id, call, at));
+        self.last_call = Some((id, call, timeline_at));
         if let Some(ms) = at {
             self.tokens.last_call_ms = Some(ms);
         }
@@ -4162,6 +4165,17 @@ mod tests {
         let t = info.tokens.unwrap();
         let sum = info.token_timeline.buckets().iter().fold([0u64; 4], |a, (_, b)| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]]);
         assert_eq!(sum, [t.input, t.cache_read, t.cache_write, t.output]);
+    }
+
+    /// fork 会话开头复制来的父会话调用（行带 `forkedFrom`）不进时间线，fork 自己的调用照记。
+    #[test]
+    fn token_timeline_skips_calls_copied_from_the_fork_parent() {
+        let mut parser = CLAUDE_TRANSCRIPT.new_parser();
+        parser.fold_line(r#"{"type":"assistant","forkedFrom":{"sessionId":"p","messageUuid":"u1"},"timestamp":"2026-12-10T10:01:00.000Z","message":{"id":"m1","role":"assistant","usage":{"input_tokens":50,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":5},"content":[]}}"#);
+        parser.fold_line(r#"{"type":"assistant","timestamp":"2026-12-10T10:20:00.000Z","message":{"id":"m2","role":"assistant","usage":{"input_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":3},"content":[]}}"#);
+        let info = parser.to_info();
+        let ms = |s: &str| crate::codec::iso8601_to_unix_ms(s).unwrap();
+        assert_eq!(info.token_timeline.buckets(), &[(ms("2026-12-10T10:15:00.000Z"), [2, 0, 0, 3])]);
     }
 
 

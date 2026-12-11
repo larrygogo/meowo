@@ -3085,6 +3085,7 @@ button.stab {
 .tok-legend-row { display: flex; align-items: baseline; gap: var(--sp-8); }
 .tok-legend-row dt { color: var(--cc-text-dim); white-space: nowrap; display: inline-flex; align-items: center; gap: var(--sp-6); }
 .tok-legend-row dd { margin: 0; color: var(--cc-text); font-variant-numeric: tabular-nums; }
+.tok-scope-note { margin-top: var(--sp-8); font-size: var(--text-xs); color: var(--cc-text-faint); }
 .tok-dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
 /* 能力「不支持」的低调告知：一个带信息图标的小胶囊，读作「说明」而非漏排版的浮空灰字。
    它是背景信息、不是错误，故用中性 surface 底而非警示色。 */
