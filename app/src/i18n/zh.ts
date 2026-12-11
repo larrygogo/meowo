@@ -2945,7 +2945,7 @@ export const zh = {
     apiName: "名称",
     apiNamePlaceholder: "留空显示地址",
     apiBaseUrl: "地址",
-    apiBaseUrlPlaceholder: "https://api.anthropic.com",
+    apiBaseUrlPlaceholder: "https://relay.example.com",
     apiKey: "API Key",
     apiSecretPlaceholder: "官方 Key 或中转给的 Token",
     apiModel: "默认模型",

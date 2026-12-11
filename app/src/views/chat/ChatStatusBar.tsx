@@ -6,6 +6,8 @@ import type { Dict } from "../../i18n/zh";
 import { useDismissable } from "../../hooks/useDismissable";
 import { busyProps } from "../../busyButton";
 import { useSettingsEffect } from "../../hooks/useSettings";
+import { useTauriEvent } from "../../hooks/useTauriEvent";
+import { ACTIVE_PROFILE_CHANGED } from "../island/useIslandUsage";
 import { isSignedIn, profileLabel } from "../../profileLabel";
 import { openSettingsAt } from "../../settingsNav";
 import { usageFailureText, type UsageFailure } from "../usage/usageView";
@@ -51,11 +53,15 @@ export function ChatStatusBar() {
     setPollingOff(s.usage_polling_disabled ?? []);
     setAccountsKey(JSON.stringify(s.active_profile ?? {}));
   });
+  // 设置页切号、删号走的是账号自己的事件，不发 settings-changed：不听它，状态条要等窗口重开
+  // 才换成新账号，切到 API 账号后还挂着上一个账号的官方额度。
+  const [profileTick, setProfileTick] = useState(0);
+  useTauriEvent<string>(ACTIVE_PROFILE_CHANGED, () => setProfileTick((n) => n + 1));
   // 读不到设置（非 Tauri 环境等）就当轮询开着，不能因此永远不取额度。
   useEffect(() => { getSettings().catch(() => setPollingOff((v) => v ?? [])); }, []);
   const polls = (p: string) => pollingOff !== null && !pollingOff.includes(p);
   useUsageCacheVersion();
-  const loaded = useUsageProviders(accountsKey);
+  const loaded = useUsageProviders(`${accountsKey}#${profileTick}`);
   const providers = loaded ?? [];
   const [open, setOpen] = useState(false);
   const providersRef = useRef(providers);

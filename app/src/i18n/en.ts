@@ -2610,7 +2610,7 @@ Deletes this account's own folder and the sign-in saved in it. Your system defau
     apiName: "Name",
     apiNamePlaceholder: "Leave blank to show the URL",
     apiBaseUrl: "URL",
-    apiBaseUrlPlaceholder: "https://api.anthropic.com",
+    apiBaseUrlPlaceholder: "https://relay.example.com",
     apiKey: "API key",
     apiSecretPlaceholder: "Official key or a token from your gateway",
     apiModel: "Default model",
