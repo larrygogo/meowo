@@ -1477,9 +1477,15 @@ export function ChatWindow() {
               handOffToChat();
               // 对话界面（ACP）的新会话：后端已经建好真实会话（正数 id），没有终端要等，第一句话直接发。
               if (tempId > 0) {
-                const text = [message, ...files.map((file) => file.path)].filter(Boolean).join("\n");
+                const prompt = message.trim();
+                const attachmentPaths = files.map((file) => file.path).filter(Boolean);
                 selectSession(tempId);
-                if (text) void sendAcpPrompt(tempId, text).catch((error) => setSendError(formatBackendError(error, t.locale)));
+                if (prompt || attachmentPaths.length > 0) {
+                  const call = attachmentPaths.length > 0
+                    ? sendAcpPrompt(tempId, prompt, attachmentPaths)
+                    : sendAcpPrompt(tempId, prompt);
+                  void call.catch((error) => setSendError(formatBackendError(error, t.locale)));
+                }
                 return;
               }
               // 第一句话：记下临时 id、先上屏「发送中」，等新会话终端就绪后注入（features/send/useFirstPrompt）。

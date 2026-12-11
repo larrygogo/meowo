@@ -348,10 +348,11 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
       // 不回传就会落到声明表的 default，与界面显示的配置默认档不一致（做空 M1）。
       const sent: Record<string, string> = { ...opts };
       for (const option of launchOptions) {
-        const shown = initialChoice(option, opts[option.id], cliDefaults);
+        const shown = initialChoice(option, opts[option.id], cliDefaults, modelCatalog.length > 0);
         const explicitDefault = option.choices.some((choice) => choice.id === option.default && choice.args.length > 0);
         // 显示的就是声明表默认、而默认档本就不带参数时不必回传（等价），其余一律回传。
         if (shown !== option.default || explicitDefault) sent[option.id] = shown;
+        else delete sent[option.id];
       }
       // 打开方式随启动选项一起传，键与后端的对话会话标记相同（后端取出后不落进终端会话的启动选择）。
       // 设置还没读回来、用户也没改选时不替用户做主：不传，交给后端按设置定（redteam-1：全局选了 CLI 的人
@@ -440,6 +441,9 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     agents, avail, opts, setOpts, loggedIn, activeProfiles, relayPins, loginOperations,
     swappedFrom, launchOptions, canLaunch, launch, repairHooks, doLogin, cancelLoginWait, warn, needLogin,
     cliDefaults, modelCatalog: staticModel ? [] : modelCatalog, dynamicChoices,
+    // 静态模型栏折进了 launchOptions，清单本身不外传；能不能用说不准的（中转站没给列表时的官方型号）单独给出。
+    uncertainModels: modelCatalog.filter((entry) => entry.uncertain).map((entry) => entry.id),
+    modelCatalogReady: modelCatalog.length > 0,
     surface, setSurface, supportsChat,
   };
 }

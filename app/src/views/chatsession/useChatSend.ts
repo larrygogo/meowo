@@ -71,8 +71,9 @@ export function useChatSend({ sessionId, history, running, turnRunningRef, turnR
   /** 发一句。返回 true 表示已交出去（发出或进了排队），调用方据此清掉输入框里这份草稿。 */
   const send = useCallback(async (draft: ChatDraft, queueId?: number): Promise<boolean> => {
     const sid = sessionRef.current;
-    const text = [draft.prompt.trim(), ...draft.attachments.map((file) => file.path)].filter(Boolean).join("\n");
-    if (!text) return false;
+    const prompt = draft.prompt.trim();
+    const attachmentPaths = draft.attachments.map((file) => file.path).filter(Boolean);
+    if (!prompt && attachmentPaths.length === 0) return false;
     if (queuesMidTurn && queueId == null && busyNow()) {
       try {
         // 停止后再发一句 = 接着来：扣下的先放回等待，再把这句排到队尾。先入队后放行的话，中间那一下这句
@@ -94,7 +95,11 @@ export function useChatSend({ sessionId, history, running, turnRunningRef, turnR
         if (sessionRef.current === sid) onErrorRef.current(formatBackendError(error, t.locale), reopenFallback ?? null);
         return false;
       }
-      await sendAcpPrompt(sid, text);
+      if (attachmentPaths.length > 0) {
+        await sendAcpPrompt(sid, prompt, attachmentPaths);
+      } else {
+        await sendAcpPrompt(sid, prompt);
+      }
       return true;
     } catch (error) {
       if (sessionRef.current === sid) fail(error);

@@ -511,7 +511,16 @@ bridged_args!(TakeoverManagedTerminalArgs {
 bridged_args!(SendAcpPromptArgs {
     #[cfg_attr(test, ts(type = "number"))]
     session_id: i64,
-    text: String
+    text: String,
+    #[serde(default)]
+    attachments: Option<Vec<String>>
+});
+
+bridged_args!(UndoChatTurnArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    #[serde(default)]
+    turn_id: Option<String>
 });
 
 bridged_args!(StopAcpSessionArgs {

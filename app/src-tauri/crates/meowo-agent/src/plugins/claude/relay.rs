@@ -24,14 +24,11 @@ static RELAY_ENV_OPTIONS: [crate::RelayEnvOption; 2] = [
         env: ("CLAUDE_CODE_ATTRIBUTION_HEADER", "0"),
     },
 ];
+/// 拉不到中转站模型列表时的候选。写家族别名而不是具体型号：Claude Code 按装着的版本把别名
+/// 解析成当前型号再发给中转站，写死的型号号会随 CLI 改版过时。
 static RELAY_SUGGESTIONS: [crate::RelaySuggestionGroup; 1] = [crate::RelaySuggestionGroup {
     protocol: "",
-    models: &[
-        "claude-fable-5",
-        "claude-opus-4-8",
-        "claude-sonnet-5",
-        "claude-haiku-4-5-20251001",
-    ],
+    models: &["opus", "fable", "sonnet", "haiku"],
 }];
 
 impl crate::RelayCap for ClaudeRelay {

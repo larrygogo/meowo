@@ -65,7 +65,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   const [restoreText] = useState(() => !prefillCwd || (initialDraft !== null && pathKey(initialDraft.promptCwd) === pathKey(prefillCwd)));
   const form = useNewSessionForm(prefillCwd, (prefill.provider ?? null) as AgentId | null, initialDraft);
   const { cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError, agents, avail, opts, setOpts,
-    activeProfiles, relayPins, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, modelCatalog, dynamicChoices,
+    activeProfiles, relayPins, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, modelCatalog, uncertainModels, modelCatalogReady, dynamicChoices,
     surface, setSurface, supportsChat } = form;
   const [message, setMessage] = useState(restoreText ? initialDraft?.prompt ?? "" : "");
   // 粘进来的截图/文件（用户反馈：新建页粘不了图，只能等会话起来再贴一次）。和对话页同一套
@@ -340,7 +340,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
                 const plan = !!planToggle(option);
                 const agentPill = option.id === "agent";
                 // 图标随选中的档变（第四轮 L4，与对话框的模式胶囊同一套，见 modeIcon.ts）。
-                const picked = initialChoice(option, opts[option.id], cliDefaults);
+                const picked = initialChoice(option, opts[option.id], cliDefaults, modelCatalogReady);
                 const modeIcon = guard || plan || agentPill ? <Icon glyph={modeIconGlyph(modeIconName(option, option.id, picked))} size={14} /> : undefined;
                 return (
                   <PillSelect
@@ -369,7 +369,8 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
                           short: t.chat.modeShortNames[`${option.id}.${choice.id}`]
                             ?? (choice.id === "default" && !guard ? t.newSession.defaultOf(optionLabel) : name),
                           risk: choice.risk,
-                          desc: launchChoiceSub(t, option, choice),
+                          desc: launchChoiceSub(t, option, choice)
+                            ?? (option.id === "model" && uncertainModels.includes(choice.id) ? t.modes.uncertain : undefined),
                         };
                       })}
                     onChange={(value) => setOpts((current) => ({ ...current, [option.id]: value }))}

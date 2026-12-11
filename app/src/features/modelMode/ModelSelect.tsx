@@ -132,7 +132,9 @@ export function ModelSelect(props: ModelSelectProps) {
         <ModelMenu
           title={agentDisplayName ?? t.chat.model}
           items={modelPresets.length > 0
-            ? modelPresets.map((preset) => ({ id: preset.id, label: preset.label, desc: t.chat.modelDesc[preset.id] ?? undefined }))
+            ? modelPresets.map((preset) => ({ id: preset.id, label: preset.label,
+              // 中转站没给列表时退回的官方型号：先标出能不能用说不准。
+              desc: modelCatalog.some((entry) => entry.id === preset.id && entry.uncertain) ? t.modes.uncertain : t.chat.modelDesc[preset.id] ?? undefined }))
             : modelCatalog.map((entry) => ({ id: entry.id, label: entry.label, group: entry.group, desc: entry.uncertain ? t.modes.uncertain : undefined }))}
           currentId={currentPresetId(modelPresets.length > 0 ? modelPresets : modelCatalog, history?.model, history?.contextWindow)}
           effort={effortMenu ? {

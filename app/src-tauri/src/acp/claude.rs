@@ -580,7 +580,19 @@ fn spawn(
             // 当前模型：启动时带了 --model 就是它，否则是清单第一项（Claude 把「默认（推荐）」排第一）。
             if let Some(mut options) = super::options::claude_models(&response) {
                 let launched = session.applied.lock().ok().and_then(|a| a.get("model").cloned());
-                options.model = launched.or_else(|| options.models.first().map(|m| m.id.clone()));
+                // API 账号：Claude 报的是官方那套（接了中转也一样），换成中转站列的。
+                let relay = env
+                    .iter()
+                    .find(|(name, _)| name == crate::profile::PROFILE_ENV)
+                    .and_then(|(_, profile)| crate::session_settings::relay_catalog(meowo_agent::id::CLAUDE.as_str(), profile))
+                    .and_then(Result::ok);
+                if let Some(relay) = relay {
+                    let default = relay.iter().find(|entry| entry.is_default).map(|entry| entry.id.clone());
+                    options.models = super::options::relay_models(&options.models, &relay);
+                    options.model = launched.or(default);
+                } else {
+                    options.model = launched.or_else(|| options.models.first().map(|m| m.id.clone()));
+                }
                 super::options::set(sid, options);
             }
         }
@@ -770,13 +782,14 @@ fn on_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>) {
     crate::watch::emit_board_changed(app, "chat-claude-closed");
 }
 
-/// 发一句话：写进 stdin 就返回，回合结束由 `result` 消息收。
-pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
+/// 发一句话：写进 stdin 就返回，回合结束由 `result` 消息收。支持原生图片多模态附件。
+pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapter::PromptInput) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
+    let display_text = input.to_plain_text();
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let now = crate::now_ms();
-        let _ = store.on_user_prompt(session_id, &text, now);
-        let _ = store.set_last_user_text(session_id, &text, now);
+        let _ = store.on_user_prompt(session_id, &display_text, now);
+        let _ = store.set_last_user_text(session_id, &display_text, now);
         let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, now);
     }
     crate::watch::emit_board_changed(&app, "chat-claude-prompt");
@@ -784,11 +797,15 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
     crate::chat::ensure_journal_for(session_id);
     apply_selections(&session, session_id);
     let uuid = new_uuid()?;
-    session.write(&user_message(&session.claude_session_id, &uuid, &text))?;
+    session.write(&user_message_input(&session.claude_session_id, &uuid, &input))?;
     // 写进去了才记：写失败（进程刚退出）这句由调用方退回排队，日志里不留一句没发出的话。
-    let outs = session.journal.lock().map(|mut j| j.begin_prompt(&text, &uuid, crate::now_ms())).unwrap_or_default();
+    let outs = session
+        .journal
+        .lock()
+        .map(|mut j| j.begin_prompt(&display_text, &uuid, crate::now_ms()))
+        .unwrap_or_default();
     crate::journal::write_outs(&app, session_id, outs);
-    request_title(&app, session_id, &session, &text);
+    request_title(&app, session_id, &session, &display_text);
     Ok(())
 }
 
@@ -905,6 +922,31 @@ mod option_tests {
         assert_eq!(title_of(&json!({})), None);
     }
 
+    #[test]
+    fn user_message_input_encodes_images_and_falls_back_non_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("demo.png");
+        let txt = dir.path().join("notes.txt");
+        std::fs::write(&png, b"\x89PNG\r\n").unwrap();
+        std::fs::write(&txt, b"hello").unwrap();
+        let msg = user_message_input(
+            "sess-1",
+            "u-1",
+            &crate::acp::adapter::PromptInput {
+                text: "describe this".into(),
+                attachments: vec![png.to_string_lossy().into_owned(), txt.to_string_lossy().into_owned()],
+            },
+        );
+        let content = msg["message"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "text");
+        assert!(content[0]["text"].as_str().unwrap().contains("describe this"));
+        assert!(content[0]["text"].as_str().unwrap().contains("notes.txt"));
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["source"]["type"], "base64");
+        assert_eq!(content[1]["source"]["media_type"], "image/png");
+    }
+
     /// 真机探针：用对话宿主同一套参数拉起本机 claude，发一句话再发起标题请求，确认回了标题、
     /// transcript 里有了标题（[`transcript_has_title`] 认得出）。会花一次很小的模型调用。
     /// 跑法：`CLAUDE_CONFIG_DIR=<已登录的配置目录> cargo test -p meowo-app --lib probe_generate_session_title -- --ignored`
@@ -956,11 +998,57 @@ mod option_tests {
 }
 
 /// `uuid` 由宿主定：CLI 接收这句时原样回显（`--replay-user-messages`），日志据此定它属于哪个回合。
+#[cfg(test)]
 pub(crate) fn user_message(claude_session_id: &str, uuid: &str, text: &str) -> Value {
+    user_message_input(claude_session_id, uuid, &super::adapter::PromptInput::plain(text.to_string()))
+}
+
+/// 组装 Claude stream-json `user` 帧：图片附件编为 Anthropic base64 `image` 块直传模型，
+/// 非图片或读取失败回退为路径文本，保证零丢失。
+pub(crate) fn user_message_input(
+    claude_session_id: &str,
+    uuid: &str,
+    input: &super::adapter::PromptInput,
+) -> Value {
+    use base64::Engine as _;
+    let mut blocks: Vec<Value> = Vec::new();
+    let mut fallback_paths: Vec<&str> = Vec::new();
+    for path_str in &input.attachments {
+        let path = std::path::Path::new(path_str);
+        if let Some(mime) = super::adapter::image_mime(path) {
+            if let Ok(bytes) = std::fs::read(path) {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+                blocks.push(json!({
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": mime,
+                        "data": encoded,
+                    }
+                }));
+                continue;
+            }
+        }
+        fallback_paths.push(path_str.as_str());
+    }
+    let mut text = input.text.clone();
+    for p in fallback_paths {
+        let trimmed = p.trim();
+        if trimmed.is_empty() || text.contains(trimmed) {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(trimmed);
+    }
+    if !text.is_empty() || blocks.is_empty() {
+        blocks.insert(0, json!({"type": "text", "text": text}));
+    }
     json!({
         "type": "user",
         "uuid": uuid,
-        "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+        "message": {"role": "user", "content": blocks},
         "parent_tool_use_id": null,
         "session_id": claude_session_id,
     })

@@ -322,6 +322,12 @@ impl AgentPlugin for Opencode {
         Some(&ACP)
     }
 
+    /// 对话界面改走 OpenCode 原生 HTTP + SSE 服务（`opencode serve`），解锁回合中直发
+    /// `prompt_async`、原生 `question.asked` 交互、图片多模态附件与 `/revert` 撤回。
+    fn chat_protocol(&self) -> Option<crate::acp::ChatProtocol> {
+        Some(crate::acp::ChatProtocol::OpencodeHttp)
+    }
+
     /// 对话界面里 agent 的提问（ACP `elicitation/create` 表单、Antigravity 的 `interaction_` 请求）由宿主
     /// 做成提问卡（acp/session.rs），走 broker 的提问通道作答。终端会话不经这条路。
     fn broker_question(&self) -> Option<&'static crate::caps::BrokerQuestionCap> {

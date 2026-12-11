@@ -16,7 +16,7 @@ use meowo_protocol::journal::{
 };
 use serde_json::Value;
 
-use super::timeline::{Assembler, Out, TextItem, TimelineEvent};
+use crate::acp::timeline::{Assembler, Out, TextItem, TimelineEvent};
 
 /// 工具输出在日志里最多留多少字（同 `acp_journal`）。
 const OUTPUT_MAX_CHARS: usize = 64 * 1024;

@@ -98,7 +98,7 @@ describe("ChatWindow 适配回归", () => {
       if (command === "managed_terminal_frame") return Promise.resolve(emptyComposerFrame("kimi"));
       if (command === "apply_session_settings") return Promise.resolve({ kind: "restarted", sessionId: 513, confirmed: false, reason: null });
       if (command === "agent_model_catalog") return Promise.resolve([
-        { id: "kimi-code/k3", label: "K3", group: "managed:kimi-code", efforts: [], default_effort: null, is_default: false, uncertain: false },
+        { id: "kimi-code/k3", label: "K3", group: "managed:kimi-code", efforts: [], default_effort: null, is_default: false, uncertain: false, relay: false },
       ]);
       return base(command, args);
     });
@@ -122,7 +122,7 @@ describe("ChatWindow 适配回归", () => {
       if (command === "managed_terminal_frame") return Promise.resolve({ ...frame, lines: [frame.lines[0], draftLine, frame.lines[2]] });
       if (command === "apply_session_settings") return Promise.resolve({ kind: "restarted", sessionId: 514, confirmed: false, reason: null });
       if (command === "agent_model_catalog") return Promise.resolve([
-        { id: "kimi-code/k3", label: "K3", group: "Kimi", efforts: [], default_effort: null, is_default: false, uncertain: false },
+        { id: "kimi-code/k3", label: "K3", group: "Kimi", efforts: [], default_effort: null, is_default: false, uncertain: false, relay: false },
       ]);
       return base(command, args);
     });

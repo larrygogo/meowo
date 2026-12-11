@@ -71,6 +71,17 @@ pub(crate) fn claude_models(initialize: &Value) -> Option<ChatOptionsDto> {
     (!models.is_empty()).then(|| ChatOptionsDto { models, ..Default::default() })
 }
 
+/// API 账号的会话：模型清单换成中转站列的（见 `session_settings::relay_catalog`）。中转站不报
+/// 思考档，沿用 Claude 默认模型（清单第一项）报的那份——档位是 Claude Code 自己的设置，跟着请求走。
+pub(crate) fn relay_models(claude: &[ChatModelDto], relay: &[meowo_agent::ModelCatalogEntry]) -> Vec<ChatModelDto> {
+    let efforts = claude.first().map(|m| m.efforts.clone()).unwrap_or_default();
+    relay
+        .iter()
+        .take(MAX_MODELS)
+        .map(|entry| ChatModelDto { id: clip(&entry.id), label: clip(&entry.label), efforts: efforts.clone() })
+        .collect()
+}
+
 /// Codex app-server 的 `model/list`（可能分几页）：不列 hidden 的，每个模型带自己支持的思考档。
 /// 当前值取 thread 打开时报的模型和思考档。
 pub(crate) fn codex_models(pages: &[Value], model: Option<&str>, effort: Option<&str>) -> Option<ChatOptionsDto> {
@@ -212,6 +223,21 @@ pub(crate) fn with_selections(mut options: ChatOptionsDto, selections: &HashMap<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// API 账号：模型换成中转站列的，思考档沿用 Claude 默认模型那份。
+    #[test]
+    fn relay_models_replace_claude_list_and_keep_default_efforts() {
+        let claude = vec![
+            ChatModelDto { id: "default".into(), label: "Default".into(), efforts: vec!["low".into(), "high".into()] },
+            ChatModelDto { id: "haiku".into(), label: "Haiku".into(), efforts: vec![] },
+        ];
+        let mut entry = meowo_agent::ModelCatalogEntry::new("glm-5", "glm-5");
+        entry.relay = true;
+        let out = relay_models(&claude, &[entry]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, "glm-5");
+        assert_eq!(out[0].efforts, vec!["low".to_string(), "high".to_string()]);
+    }
     use serde_json::json;
 
     #[test]

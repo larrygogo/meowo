@@ -6,7 +6,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
 import { COMPACTING_ACTIVITY } from "../../activity";
-import { agentName as apiAgentName, clearChatContext, historyTone, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
+import { agentName as apiAgentName, clearChatContext, continueChatTurn, historyTone, takeoverChatSession, undoChatTurn, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
 import { formatBackendError } from "../../i18n/errors";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
@@ -148,8 +148,8 @@ export function ChatSessionPage(props: Props) {
 
   props.pickModelRef.current = settings.pickModel;
 
-  // 对话进程报的失败（回合出错、未登录、服务商拒绝）显示在输入框下的错误条；同一条只上屏一次。
-  // 未登录给去设置登录的入口（登录流程在设置 › Agent）。等 Agent 名单到了再上屏，免得名字退回成 id。
+  // 对话进程报的失败（回合出错、未登录、服务商拒绝、会话占用）显示在输入框下的错误条；同一条只上屏一次。
+  // 动作按钮严格按协议声明的能力（chatContinue / chatTakeover）与失败类型提供，不按 Agent 名字分支。
   const shownFailureRef = useRef<{ session: number; seq: number } | null>(null);
   const failure = history?.acpFailure ?? null;
   useEffect(() => {
@@ -157,11 +157,33 @@ export function ChatSessionPage(props: Props) {
     const seen = shownFailureRef.current;
     if (seen && seen.session === sessionId && seen.seq === failure.seq) return;
     shownFailureRef.current = { session: sessionId, seq: failure.seq };
+    const actions: { label: string; run: () => void }[] = [];
+    if (failure.kind === "auth" && !remoteUi()) {
+      actions.push({ label: t.chat.acpFailureLogin, run: () => { if (provider) openAgentSettings(provider); } });
+    }
+    if (history?.chatTakeover && /40931|占用|occupied/i.test(failure.message)) {
+      actions.push({
+        label: t.chat.acpFailureTakeover,
+        run: () => {
+          void takeoverChatSession(sessionId)
+            .then(() => setSendError(""))
+            .catch((error) => setSendError(formatBackendError(error, t.locale)));
+        },
+      });
+    }
+    if (history?.chatContinue && failure.kind !== "auth") {
+      actions.push({
+        label: t.chat.acpFailureContinue,
+        run: () => {
+          void continueChatTurn(sessionId)
+            .then(() => setSendError(""))
+            .catch((error) => setSendError(formatBackendError(error, t.locale)));
+        },
+      });
+    }
     setSendError(
       chatFailureText(failure, apiAgentName(agents, provider ?? ""), t),
-      failure.kind === "auth" && !remoteUi()
-        ? { actions: [{ label: t.chat.acpFailureLogin, run: () => { if (provider) openAgentSettings(provider); } }] }
-        : null,
+      actions.length > 0 ? { actions } : null,
     );
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 按失败序号上屏一次，文案取当下
   }, [failure?.seq, sessionId, agents]);
@@ -171,6 +193,7 @@ export function ChatSessionPage(props: Props) {
     ? chatSlashRows(history.acpCommands, {
       modes: (chatUi?.chat_host_commands.modes ?? []).filter((mode) => !(history.acpFixedModes ?? []).includes(mode.option)),
       fork: history.acpFork,
+      undo: history.chatUndo,
       usage: chatUi?.chat_host_commands.usage ?? false,
       fallback: chatUi?.slash_commands,
       text: {
@@ -180,6 +203,7 @@ export function ChatSessionPage(props: Props) {
         clear: t.chat.chatSlashClear,
         compact: t.chat.chatSlashCompact,
         fork: t.chat.chatSlashFork,
+        undo: t.chat.chatSlashUndo,
         resume: t.chat.chatSlashResume,
         usage: t.chat.chatSlashUsage,
       },
@@ -247,6 +271,21 @@ export function ChatSessionPage(props: Props) {
         } catch (error) {
           setSendError(formatBackendError(error, t.locale));
           return true;
+        } finally {
+          send.setSending(false);
+        }
+        return true;
+      }
+      case "undo": {
+        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return true; }
+        if (running) { setSendError(t.chat.chatSlashBusy(name)); return true; }
+        send.setSending(true);
+        setSendError("");
+        try {
+          await send.ensureOpen();
+          await undoChatTurn(sessionId);
+        } catch (error) {
+          setSendError(formatBackendError(error, t.locale));
         } finally {
           send.setSending(false);
         }
