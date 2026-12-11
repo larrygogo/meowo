@@ -11,13 +11,30 @@ const invoke: Invoke = <T,>(command: string, args: Record<string, unknown> = {})
     return api(cmd, payload);
   }, command, args) as Promise<T>;
 
+// 本用例开跑时 app 刚冷启动半秒，窗口还在建/关，刚拿到的句柄可能下一刻就没了
+// （CI 上报 "No window could be found"）。逐个试、失败就跳过，整体最多等 30 秒，
+// 只认带 Tauri 桥的窗口。
 async function findAppWindow(): Promise<string> {
-  for (const handle of await browser.getWindowHandles()) {
-    await browser.switchToWindow(handle);
-    const url = await browser.execute(() => location.href);
-    if (!url.includes("about:blank")) return handle;
+  const deadline = Date.now() + 30_000;
+  let last: unknown = null;
+  while (Date.now() < deadline) {
+    for (const handle of await browser.getWindowHandles().catch(() => [] as string[])) {
+      try {
+        await browser.switchToWindow(handle);
+        const ready = await browser.execute(
+          () =>
+            !location.href.includes("about:blank") &&
+            typeof (window as unknown as { __TAURI__?: { core?: { invoke?: unknown } } }).__TAURI__?.core?.invoke ===
+              "function",
+        );
+        if (ready) return handle;
+      } catch (e) {
+        last = e;
+      }
+    }
+    await browser.pause(500);
   }
-  throw new Error("找不到 Meowo 主窗口");
+  throw new Error(`找不到 Meowo 主窗口${last ? `：${String(last)}` : ""}`);
 }
 
 // #304：macOS 上 browser_navigate 曾在新文档提交前就返回旧页面的快照，编号随即失效，
