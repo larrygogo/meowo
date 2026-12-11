@@ -84,6 +84,13 @@ impl AgentPlugin for Grok {
     fn acp(&self) -> Option<&'static crate::acp::AcpLaunchSpec> {
         Some(&ACP)
     }
+
+    /// 对话界面里的提问（ACP `elicitation/create` 表单）由宿主做成提问卡（acp/session.rs），
+    /// 走 broker 的提问通道作答；不声明时卡片能看不能答。终端会话不经这条路。
+    fn broker_question(&self) -> Option<&'static crate::caps::BrokerQuestionCap> {
+        Some(&crate::caps::BrokerQuestionCap)
+    }
+
     /// 会话存储的解析还没写（见模块说明），对话页内容全靠对话日志。
     fn telemetry(&self) -> Option<&'static dyn crate::caps::TelemetryCap> {
         Some(&crate::journal_only::TELEMETRY)

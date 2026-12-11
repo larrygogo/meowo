@@ -2334,8 +2334,9 @@ mod tests {
 
     #[test]
     fn broker_question_slot_is_explicit() {
-        // 五家都有提问通道：Claude 走 hook，Kimi、Antigravity、OpenCode 走 ACP 提问卡，Codex 走 app-server。
-        for id in ["claude", "kimi", "codex", "antigravity", "opencode"] {
+        // 都有提问通道：Claude 走 hook，Kimi、Antigravity、OpenCode、Grok、Qwen Code 走 ACP 提问卡，
+        // Codex 走 app-server。漏声明时对话里的提问卡能看不能答（「这个请求不能在这里回答」）。
+        for id in ["claude", "kimi", "codex", "antigravity", "opencode", "grok", "qwen-code"] {
             assert!(by_id(id).unwrap().broker_question().is_some(), "{id}");
         }
     }

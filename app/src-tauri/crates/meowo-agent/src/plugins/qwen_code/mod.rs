@@ -80,6 +80,13 @@ impl AgentPlugin for QwenCode {
     fn acp(&self) -> Option<&'static crate::acp::AcpLaunchSpec> {
         Some(&ACP)
     }
+
+    /// 对话界面里的提问（`ask_user_question` 走权限请求、ACP `elicitation/create` 表单）由宿主做成提问卡
+    /// （acp/session.rs），走 broker 的提问通道作答；不声明时卡片能看不能答。终端会话不经这条路。
+    fn broker_question(&self) -> Option<&'static crate::caps::BrokerQuestionCap> {
+        Some(&crate::caps::BrokerQuestionCap)
+    }
+
     fn telemetry(&self) -> Option<&'static dyn crate::caps::TelemetryCap> {
         Some(&telemetry::TELEMETRY)
     }
