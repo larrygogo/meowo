@@ -240,6 +240,7 @@ export const en: Dict = {
     riskyChoiceSub: "Skips human confirmation. The agent can run high-risk actions on its own",
     // With relay enabled the model is pinned by the relay (backend --model wins): grey out and say so.
     relayPinnedModel: (model: string) => `The current API account always uses ${model}`,
+    relayAccountModel: "The API account's model. Changing it applies to every new session",
   },
   modes: {
     both: {
@@ -2288,6 +2289,8 @@ export const en: Dict = {
     usageEmpty: "No agents with usage information",
     usageNotLoggedIn: "Not signed in",
     usageRelay: "API relay",
+    usageApi: "API account",
+    usageApiToday: (tokens: string) => `${tokens} tokens today`,
     usageUsedPct: (pct: number) => `${pct}% used`,
     settingsBack: "Back to Settings",
     update: "Software update",
@@ -2527,6 +2530,7 @@ export const en: Dict = {
     addProfile: "Add account",
     shareLine: (shared: string[], own: string[]) =>
       (shared.length ? `Accounts share ${shared.join(", ")}. ` : "") + `${own.join(" and ")} stay separate.`,
+    apiOnlyShareLine: "API accounts share session history with the system default.",
     ownLogin: "Sign-in",
     ownQuota: "Quota",
     shareTopic: {
@@ -2609,7 +2613,7 @@ Deletes this account's own folder and the sign-in saved in it. Your system defau
     apiName: "Name",
     apiNamePlaceholder: "Leave blank to show the URL",
     apiBaseUrl: "URL",
-    apiBaseUrlPlaceholder: "https://api.anthropic.com",
+    apiBaseUrlPlaceholder: "https://relay.example.com",
     apiKey: "API key",
     apiSecretPlaceholder: "Official key or a token from your gateway",
     apiModel: "Default model",

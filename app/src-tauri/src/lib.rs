@@ -818,6 +818,8 @@ async fn get_accounts() -> Vec<account::ProviderAccountPayload> {
                 relay_enabled: settings::load_settings().relay.enabled(p.id()),
                 active_is_api: profile::active_is_api(p.id().as_str()),
                 pinned_model: profile::pinned_model(p.id()),
+                api_profile_id: profile::active_api_models_id(p.id()),
+                api_models: profile::active_api_models(p.id()),
                 active_profile_name: profile::active_display_name_in(
                     &settings::load_settings(),
                     p.id().as_str(),
@@ -2087,6 +2089,7 @@ pub fn run() {
             profile::create_profile,
             profile::api::create_api_profile,
             profile::api::update_api_profile,
+            profile::api::set_api_profile_model,
             profile::api::get_profile_api_secret,
             profile::rename_profile,
             profile::set_active_profile,
@@ -2220,7 +2223,10 @@ pub fn run() {
             // 改指 target/debug——把槽位留给安装版。手动「修复连接」不经此门，仍可显式接线。
             // 旧的全局 API 中转并入账号列表（只动声明了账号级 API 接入的 agent）。这是数据迁移，
             // 不受上面的接线开关管；幂等，搬完就不再有可搬的。
-            std::thread::spawn(profile::migrate_global_relay);
+            std::thread::spawn(|| {
+                profile::migrate_global_relay();
+                profile::refresh_all_api_models();
+            });
             if setup::auto_wire_enabled() {
                 std::thread::spawn(|| {
                     setup::apply_all();

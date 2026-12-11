@@ -1204,7 +1204,10 @@ pub fn resolve_session_args(
         plugin.model_launch_flag(),
         selections.get("model"),
     ) {
-        if !declared_model(plugin, model) && crate::model_id_allowed(model, catalog) {
+        // 中转清单里的默认项就是 API 账号自己的模型，启动环境已经把它设成默认：不再传参数。
+        // Kimi 只认环境变量模型的别名 `__kimi_env_model__`，带真名 `-m` 会报「没有配置这个模型」。
+        let account_default = catalog.iter().any(|entry| entry.relay && entry.is_default && entry.id == *model);
+        if !account_default && !declared_model(plugin, model) && crate::model_id_allowed(model, catalog) {
             out.push(flag.to_string());
             out.push(model.clone());
         }
@@ -1267,6 +1270,24 @@ mod tests {
     }
 
     use super::*;
+
+    /// API 账号自己的模型（中转清单里的默认项）由启动环境设成默认：切回它不传 `-m`（Kimi 不认真名），
+    /// 换到中转的其他模型照常传。
+    #[test]
+    fn account_default_model_needs_no_model_flag() {
+        let kimi = by_id("kimi").unwrap();
+        let entry = |id: &str, is_default: bool| {
+            let mut e = ModelCatalogEntry::new(id.to_string(), id.to_string());
+            e.relay = true;
+            e.is_default = is_default;
+            e
+        };
+        let catalog = vec![entry("m1", true), entry("m2", false)];
+        let pick = |model: &str| std::collections::HashMap::from([("model".to_string(), model.to_string())]);
+        assert!(!resolve_session_args(kimi, &pick("m1"), &catalog, &[], true).contains(&"m1".to_string()));
+        let other = resolve_session_args(kimi, &pick("m2"), &catalog, &[], true);
+        assert!(other.windows(2).any(|w| w == ["-m".to_string(), "m2".to_string()]), "{other:?}");
+    }
 
     /// 计划栏与权限栏共用一个参数（Claude `--permission-mode`、Antigravity `--mode`）：选了计划时只传计划，
     /// 没选计划时照旧传权限档（2026-12-01 计划模式从权限里拆出来）。
@@ -1339,10 +1360,10 @@ mod tests {
             .filter(|p| p.relay().is_some())
             .map(|p| p.id().as_str())
             .collect();
-        // antigravity 没有可注入 base_url 的入口，不声明中转。
+        // antigravity 走模型网关变量（AGY_LLM_GATEWAY_*，取证见 plugins/antigravity/relay.rs）。
         assert_eq!(
             with,
-            ["claude", "kimi", "codex", "opencode"],
+            ["claude", "kimi", "codex", "antigravity", "opencode"],
             "中转覆盖面变了——新加的那家取证记录写进插件注释了吗？"
         );
         let kimi = by_id("kimi").unwrap().relay().unwrap();

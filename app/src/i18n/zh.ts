@@ -303,6 +303,7 @@ export const zh = {
     riskyChoiceSub: "跳过人工确认，Agent 可自主执行高风险操作",
     // relay 启用时模型由中转固定(后端 --model 压轴,面板选的不生效):置灰并注明固定值。
     relayPinnedModel: (model: string) => `当前 API 账号固定用 ${model}`,
+    relayAccountModel: "API 账号的模型，改了之后新开的会话都用它",
   },
   // 会话管理页（对照 Kimi Code 的会话管理）。
   // 已合并 worktree 的清理（归档后的撤销条、已完成会话的菜单、会话管理页批量清理）。
@@ -2596,6 +2597,8 @@ export const zh = {
     usageEmpty: "暂无支持查询用量的 Agent",
     usageNotLoggedIn: "未登录",
     usageRelay: "API 中转",
+    usageApi: "API 账号",
+    usageApiToday: (tokens: string) => `今天 ${tokens} token`,
     usageUsedPct: (pct: number) => `已用 ${pct}%`,
     settingsBack: "返回设置",
     // 手机远程更新（remote_update.rs，2026-12-06 用户要求）。
@@ -2852,6 +2855,8 @@ export const zh = {
     // 「新账号的登录与会话历史相互独立」成了错的（2026-11-27）。
     shareLine: (shared: string[], own: string[]) =>
       (shared.length ? `各账号共用${shared.join("、")}，` : "") + `${own.join("和")}各自独立。`,
+    // 只能加 API 账号的家（antigravity）：API 账号不另建目录，会话历史和系统默认是同一份。
+    apiOnlyShareLine: "API 账号和系统默认共用会话历史。",
     ownLogin: "登录",
     ownQuota: "额度",
     shareTopic: {
@@ -2943,7 +2948,7 @@ export const zh = {
     apiName: "名称",
     apiNamePlaceholder: "留空显示地址",
     apiBaseUrl: "地址",
-    apiBaseUrlPlaceholder: "https://api.anthropic.com",
+    apiBaseUrlPlaceholder: "https://relay.example.com",
     apiKey: "API Key",
     apiSecretPlaceholder: "官方 Key 或中转给的 Token",
     apiModel: "默认模型",

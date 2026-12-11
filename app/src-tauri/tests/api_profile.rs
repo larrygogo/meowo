@@ -106,6 +106,13 @@ fn api_profiles_end_to_end() {
     assert_eq!(get(&env_k, "KIMI_MODEL_API_KEY"), Some("sk-kimi"));
     assert_eq!(get(&env_k, "KIMI_MODEL_NAME"), Some("k"));
     assert_eq!(get(&env_k, "KIMI_MODEL_PROVIDER_TYPE"), Some("kimi"));
+    // 中转的其余模型写进这个账号自己的 config.toml（环境变量只认一个模型），密钥不进文件。
+    api::store_models("kimi", &kimi_id, &["k", "k2"]).unwrap();
+    let kimi_cfg = std::fs::read_to_string(meowo_dir.join("profiles").join("kimi").join(&kimi_id).join("config.toml"))
+        .expect("Kimi 账号目录里写了 config.toml");
+    assert!(kimi_cfg.contains("[models.k2]") && kimi_cfg.contains("__kimi_env__"), "{kimi_cfg}");
+    assert!(!kimi_cfg.contains("[models.k]"), "选定的模型由环境变量声明：{kimi_cfg}");
+    assert!(!kimi_cfg.contains("sk-kimi"));
     let migrated = s["active_profile"]["claude"].as_str().expect("原来启用着 → 设为当前账号").to_string();
     assert!(api::is_api("claude", &migrated));
     let env_m = api::launch_env("claude", Some(&migrated));
@@ -162,6 +169,47 @@ fn api_profiles_end_to_end() {
     let cwd = meowo_dir.to_string_lossy().to_string();
     assert_eq!(api::chat_row_profile("codex", &cwd, "thread-api", &env_c).as_deref(), Some(c.as_str()));
     assert_eq!(api::chat_row_profile("kimi", &cwd, "session-default", &[]), None);
+
+    // ── 8. 反重力：没有账号目录，API 账号和默认账号共用数据目录，只多注入网关变量 ──
+    let g = api::create("antigravity", "", "https://gw.example.com/v1", "gpt-g", "bearer", "sk-g").expect("建反重力账号");
+    let env_g = api::launch_env("antigravity", Some(&g));
+    assert_eq!(get(&env_g, "MEOWO_PROFILE"), Some(g.as_str()));
+    // 默认 OpenAI 协议：多数中转只开 `/v1/chat/completions`，填 `/v1` 结尾的地址时去掉版本段让 agy 自己拼。
+    assert_eq!(get(&env_g, "AGY_LLM_GATEWAY_WIRE_PROTOCOL"), Some("openai"));
+    assert_eq!(get(&env_g, "AGY_LLM_GATEWAY_URL"), Some("https://gw.example.com"), "不能拼成 /v1/v1beta 之类的 404 地址");
+    assert_eq!(get(&env_g, "AGY_LLM_GATEWAY_API_KEY"), Some("sk-g"));
+    assert_eq!(get(&env_g, "AGY_LLM_GATEWAY_MODELS"), Some("gpt-g"));
+    assert!(
+        env_g.iter().all(|(k, _)| !matches!(k.as_str(), "HOME" | "USERPROFILE" | "GEMINI_HOME")),
+        "不换目录：数据和默认账号是同一份"
+    );
+    let g_root = meowo_dir.join("profiles").join("antigravity").join(&g);
+    let entries: Vec<_> = std::fs::read_dir(&g_root).expect("账号根目录").flatten().map(|e| e.file_name()).collect();
+    assert_eq!(entries.len(), 1, "账号根里只放接入配置，不建数据目录：{entries:?}");
+    assert_eq!(api::launch_argv("antigravity", Some(&g), &["agy"]), vec!["agy".to_string()]);
+    api::set_active("antigravity", &g).expect("切到反重力 API 账号");
+    assert_eq!(api::pinned_model("antigravity").as_deref(), Some("gpt-g"));
+    assert!(api::switchable_models("antigravity").is_empty(), "中转只报了一个模型：没得换");
+    // 后台拉到中转的模型列表：会话能换的模型全带上，选定的排第一；新建会话窗能换。
+    api::store_models("antigravity", &g, &["gpt-h", "gpt-g"]).unwrap();
+    assert_eq!(get(&api::launch_env("antigravity", Some(&g)), "AGY_LLM_GATEWAY_MODELS"), Some("gpt-g,gpt-h"));
+    assert_eq!(api::switchable_models("antigravity"), vec!["gpt-g".to_string(), "gpt-h".to_string()]);
+    assert!(api::set_model("antigravity", &g, "not-on-relay").is_err(), "中转没报过的模型不收");
+    api::set_model("antigravity", &g, "gpt-h").unwrap();
+    assert_eq!(api::pinned_model("antigravity").as_deref(), Some("gpt-h"));
+    assert_eq!(get(&api::launch_env("antigravity", Some(&g)), "AGY_LLM_GATEWAY_MODELS"), Some("gpt-h,gpt-g"));
+    api::set_model("antigravity", &g, "gpt-g").unwrap();
+    assert_eq!(api::chat_row_profile("antigravity", &cwd, "agy-conv", &env_g).as_deref(), Some(g.as_str()));
+    // 密钥丢了（备份恢复、DPAPI 解不开）：仍注入网关地址、只缺密钥，请求还是发往中转被拒，
+    // 不能什么都不注入、静默改走共用的 Google 登录。
+    api::set_secret(&api::secret_key("antigravity", &g), "").unwrap();
+    let env_lost = api::launch_env("antigravity", Some(&g));
+    assert_eq!(get(&env_lost, "MEOWO_PROFILE"), Some(g.as_str()));
+    assert_eq!(get(&env_lost, "AGY_LLM_GATEWAY_URL"), Some("https://gw.example.com"));
+    assert_eq!(get(&env_lost, "AGY_LLM_GATEWAY_API_KEY"), None);
+    api::remove("antigravity", &g).expect("删反重力账号");
+    assert!(!g_root.exists());
+    assert!(api::launch_env("antigravity", Some(&g)).is_empty());
 
     let _ = std::fs::remove_dir_all(&claude_dir);
     let _ = std::fs::remove_dir_all(&meowo_dir);

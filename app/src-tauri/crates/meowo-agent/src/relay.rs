@@ -54,6 +54,9 @@ pub struct RelayConfig<'a> {
     pub auth: &'a str,
     /// 用户勾选的附加环境变量选项 id（来自 [`RelayUi::env_options`]）。
     pub env_options: &'a [String],
+    /// API 账号：中转报出来的全部模型（宿主在保存账号、启动 Meowo 时后台拉取）。
+    /// 会话里能切换的模型据此列出；全局中转和拉模型列表时为空。
+    pub models: &'a [String],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,4 +145,23 @@ pub trait RelayCap: Sync {
     fn api_model_optional(&self) -> bool {
         false
     }
+
+    /// API 账号的模型列表变了（保存账号、后台刷新）时，把它写进该账号数据目录里 CLI 自己的配置。
+    /// 只靠环境变量就能声明多个模型的家不用实现；环境变量只认一个模型的家（Kimi）在这里补齐。
+    /// 只在有账号目录的家调用，`data_dir` 是这个账号独占的目录，不会碰到默认账号的配置。
+    fn write_profile_models(&self, _config: RelayConfig<'_>, _data_dir: &std::path::Path) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// 会话里可切换的模型：账号选定的模型排第一，再接中转报出来的其余模型（去重、去空）。
+pub fn profile_model_list(config: RelayConfig<'_>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for model in std::iter::once(config.model).chain(config.models.iter().map(String::as_str)) {
+        let model = model.trim();
+        if !model.is_empty() && !out.iter().any(|m| m == model) {
+            out.push(model.to_string());
+        }
+    }
+    out
 }

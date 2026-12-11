@@ -33,6 +33,7 @@ fn migrate_global_relay_for(agent: &str) -> Result<(), String> {
             auth: rule.auth.clone(),
             env_options: rule.env_options.clone(),
             protocol: rule.protocol.clone(),
+            models: Vec::new(),
         };
         // 上次搬到一半（账号建了、旧配置没删）：认出同配置的 API 账号就复用。
         let existing = settings
@@ -76,6 +77,97 @@ fn migrate_global_relay_for(agent: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 账号的模型列表落到 CLI 自己的配置里（只有环境变量认不了多个模型的家要，如 Kimi 的 config.toml）。
+/// 没有账号目录的家（antigravity）不写：它的模型列表随启动环境变量带上。
+fn write_model_files(agent: &str, id: &str) {
+    let (Some(api), Some(cap)) = (api_of(agent, id), crate::relay::api_profile_cap(agent)) else { return };
+    let Some(agent_id) = crate::agent_id(agent) else { return };
+    let Some(inst) = super::installation_of(agent_id, id) else { return };
+    if let Err(e) = crate::relay::write_profile_models(cap, &api, &inst.data_dir) {
+        eprintln!("Meowo profile[{agent}/{id}]: 模型列表写不进 CLI 配置：{e}");
+    }
+}
+
+/// 向中转拉一次模型列表，存进账号配置并同步到 CLI 配置。拉不到就保留旧列表（中转临时不通
+/// 不该让会话里能换的模型变少）。保存账号后、Meowo 启动时在后台跑，不挡界面。
+pub(crate) async fn refresh_profile_models(agent: String, id: String) -> Result<(), String> {
+    let api = api_of(&agent, &id).ok_or("不是 API 账号")?;
+    let key = crate::relay::named_secret(&crate::relay::profile_secret_key(&agent, &id)).ok_or("没有密钥")?;
+    let models = crate::relay::list_profile_api_models(
+        agent.clone(),
+        Some(id.clone()),
+        api.base_url.clone(),
+        api.auth.clone(),
+        Some(api.protocol.clone()),
+        Some(key),
+    )
+    .await?;
+    let fetched_from = api.base_url;
+    tauri::async_runtime::spawn_blocking(move || store_models(&agent, &id, &fetched_from, models))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// 存模型列表：重新读一遍账号配置再改（拉列表期间用户可能改过账号），只动 `models`。
+fn store_models(agent: &str, id: &str, fetched_from: &str, models: Vec<String>) -> Result<(), String> {
+    let Some(mut api) = api_of(agent, id) else { return Ok(()) };
+    // 拉的途中用户把账号改到了别的中转：这份是旧中转的列表，丢掉（改账号时已另起一次刷新）。
+    if !crate::relay::same_relay_origin(fetched_from, &api.base_url) {
+        return Ok(());
+    }
+    if api.models != models {
+        api.models = models;
+        write_api(agent, id, &api)?;
+    }
+    write_model_files(agent, id);
+    Ok(())
+}
+
+/// 后台刷新一个账号的模型列表，失败只记日志。
+pub(crate) fn spawn_refresh_models(agent: &str, id: &str) {
+    let (agent, id) = (agent.to_string(), id.to_string());
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = refresh_profile_models(agent.clone(), id.clone()).await {
+            eprintln!("Meowo profile[{agent}/{id}]: 刷新模型列表失败：{e}");
+        }
+    });
+}
+
+/// Meowo 启动时刷新所有 API 账号的模型列表（中转上新加的模型，下次开会话就能选）。
+pub(crate) fn refresh_all_models() {
+    let settings = crate::settings::load_settings();
+    for (agent, profiles) in &settings.profiles {
+        for profile in profiles {
+            if api_of(agent, &profile.id).is_some() {
+                spawn_refresh_models(agent, &profile.id);
+            }
+        }
+    }
+}
+
+/// 新建会话窗里改 API 账号的模型：改的是账号选定的模型（之后新开的会话都用它），不改别的。
+/// 只认中转报过的模型或原来的模型，防止把账号改成中转上没有的名字。
+#[tauri::command]
+pub(crate) async fn set_api_profile_model(provider: String, id: String, model: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || set_model_sync(&provider, &id, &model))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn set_model_sync(provider: &str, id: &str, model: &str) -> Result<(), String> {
+    let mut api = api_of(provider, id).ok_or("没有这个账号")?;
+    let model = model.trim().to_string();
+    if model.is_empty() || (model != api.model && !api.models.contains(&model)) {
+        return Err(format!("中转没有这个模型：{model}"));
+    }
+    if api.model != model {
+        api.model = model;
+        write_api(provider, id, &api)?;
+        write_model_files(provider, id);
+    }
+    Ok(())
+}
+
 /// 新建一个 **API 账号**：和登录账号一样建目录、接线、共享默认配置，只是不拉起登录，
 /// 凭据是这里给的 API Key（存进加密存储，不进 settings、不进账号目录）。
 ///
@@ -87,11 +179,14 @@ pub(crate) async fn create_api_profile(
     api: crate::relay::ProfileApi,
     secret: String,
 ) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let agent = provider.clone();
+    let id = tauri::async_runtime::spawn_blocking(move || {
         create_api_profile_sync(&provider, &name, api, &secret)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    spawn_refresh_models(&agent, &id);
+    Ok(id)
 }
 
 fn create_api_profile_sync(
@@ -145,6 +240,19 @@ pub mod test_api {
     pub fn launch_argv(provider: &str, id: Option<&str>, base: &[&str]) -> Vec<String> {
         let agent = meowo_agent::by_id(provider).expect("已注册的 agent").id();
         super::super::argv_of(agent, id, base.iter().map(|s| s.to_string()).collect())
+    }
+    /// 后台刷新拉到模型列表后的那一步（不联网）。
+    pub fn store_models(provider: &str, id: &str, models: &[&str]) -> Result<(), String> {
+        let base_url = super::api_of(provider, id).map(|api| api.base_url).unwrap_or_default();
+        super::store_models(provider, id, &base_url, models.iter().map(|m| m.to_string()).collect())
+    }
+    /// 新建会话窗里换 API 账号的模型。
+    pub fn set_model(provider: &str, id: &str, model: &str) -> Result<(), String> {
+        super::set_model_sync(provider, id, model)
+    }
+    /// 新建会话窗能换的模型（少于两个为空）。
+    pub fn switchable_models(provider: &str) -> Vec<String> {
+        super::super::active_api_models(meowo_agent::by_id(provider).expect("已注册的 agent").id())
     }
     /// 新建会话窗会钉死的模型。
     pub fn pinned_model(provider: &str) -> Option<String> {
@@ -205,10 +313,15 @@ pub(crate) async fn update_api_profile(
     tauri::async_runtime::spawn_blocking(move || {
         let mut api = api;
         crate::relay::normalize_profile_api(&provider, &mut api)?;
-        if !exists(&provider, &id) || api_of(&provider, &id).is_none() {
+        let Some(old) = api_of(&provider, &id).filter(|_| exists(&provider, &id)) else {
             return Err("没有这个账号".to_string());
+        };
+        // 表单不带模型列表：同一个中转沿用旧列表，换了中转就清空，等下面的刷新重拉。
+        if api.models.is_empty() && crate::relay::same_relay_origin(&old.base_url, &api.base_url) {
+            api.models = old.models;
         }
         write_api(&provider, &id, &api)?;
+        write_model_files(&provider, &id);
         let secret = secret
             .map(|s| crate::relay::strip_invisible(&s).trim().to_string())
             .unwrap_or_default();
@@ -218,6 +331,7 @@ pub(crate) async fn update_api_profile(
                 &secret,
             )?;
         }
+        spawn_refresh_models(&provider, &id);
         Ok(())
     })
     .await

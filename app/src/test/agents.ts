@@ -30,8 +30,8 @@ const RELAYS: Record<string, AgentDescriptor["relay"]> = {
   claude: { protocols: [], auth_modes: [{ value: "bearer", label: "Bearer Token" }, { value: "api_key", label: "API Key (x-api-key)" }], default_protocol: "", default_auth: "bearer", suggestions: [{ protocol: "", models: ["claude-sonnet-5"] }], env_options: [] },
   codex: { protocols: [], auth_modes: [{ value: "bearer", label: "Bearer Token" }], default_protocol: "", default_auth: "bearer", suggestions: [{ protocol: "", models: ["gpt-5.4"] }], env_options: [] },
   kimi: { protocols: [{ value: "kimi", label: "Kimi" }, { value: "anthropic", label: "Anthropic Messages" }, { value: "openai", label: "OpenAI Chat Completions" }], auth_modes: [{ value: "bearer", label: "Bearer Token" }], default_protocol: "kimi", default_auth: "bearer", suggestions: [{ protocol: "kimi", models: ["kimi-for-coding"] }], env_options: [] },
-  // antigravity：插件没有声明中转能力（relay() 为 None），后端下发 null。
-  antigravity: null,
+  // antigravity：只有 API 账号（模型网关，plugins/antigravity/relay.rs），没有多个登录账号。
+  antigravity: { protocols: [{ value: "openai", label: "OpenAI Chat Completions" }, { value: "genai", label: "Gemini" }], auth_modes: [{ value: "bearer", label: "Bearer Token" }], default_protocol: "openai", default_auth: "bearer", suggestions: [{ protocol: "genai", models: ["gemini-2.5-pro"] }], env_options: [] },
   // opencode：中转＝往它配置里注入自定义 provider（OpenAI 兼容 / Anthropic）。
   opencode: { protocols: [{ value: "openai", label: "OpenAI 兼容" }, { value: "anthropic", label: "Anthropic Messages" }], auth_modes: [{ value: "bearer", label: "Bearer Token" }], default_protocol: "openai", default_auth: "bearer", suggestions: [{ protocol: "openai", models: ["gpt-5.4"] }], env_options: [] },
 };
@@ -452,9 +452,9 @@ export function descriptors(installed: string[]): AgentDescriptor[] {
     supports_login: SUPPORTS_ACCOUNT.has(id),
     supports_logout: SUPPORTS_ACCOUNT.has(id),
     supports_profiles: SUPPORTS_PROFILES.has(id),
-    // 与后端同源：有中转能力又支持多账号的家都声明了账号级 API 接入（RelayCap::api_profiles）；
-    // 只有 Claude 的模型可以留空。
-    supports_api_profiles: SUPPORTS_PROFILES.has(id) && RELAYS[id] != null,
+    // 与后端同源：有中转能力的家都声明了账号级 API 接入（RelayCap::api_profiles），antigravity
+    // 没有多个登录账号也能加 API 账号；只有 Claude 的模型可以留空。
+    supports_api_profiles: RELAYS[id] != null,
     api_model_optional: id === "claude",
     supports_context: SUPPORTS_CONTEXT.has(id),
     supports_token_usage: ["claude", "codex", "kimi"].includes(id),

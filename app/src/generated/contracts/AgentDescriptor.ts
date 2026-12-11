@@ -142,8 +142,9 @@ launch_options: Array<LaunchOption>,
  */
 relay: RelayUi | null, 
 /**
- * 账号列表能添加「API 账号」（插件 `RelayCap::api_profiles` 且支持多账号）。为 true 时前端
- * 不再给全局「接入方式」，API Key 只在账号列表里配。
+ * 账号列表能添加「API 账号」（插件 `RelayCap::api_profiles`）。为 true 时前端不再给全局
+ * 「接入方式」，API Key 只在账号列表里配。不要求支持多个登录账号：没有账号目录的家
+ * （antigravity）的 API 账号与默认账号共用数据目录，只多注入接入变量。
  */
 supports_api_profiles: boolean, 
 /**

@@ -85,6 +85,11 @@ pub struct ProviderAccountPayload {
     /// 当前启动会被钉死的模型：旧的全局中转（启用时），或「模型必填」的家的当前 API 账号。
     /// 新建会话窗据此把模型菜单置灰并显示这个模型；None = 模型菜单照常可选。
     pub pinned_model: Option<String>,
+    /// 钉死的是当前 API 账号的模型时，中转上可换的全部模型（钉死的排第一）。多于一个时，
+    /// 新建会话窗的模型菜单不置灰，选了就改账号的模型（`set_api_profile_model`）。
+    pub api_models: Vec<String>,
+    /// 当前 API 账号的 id（只在 `api_models` 非空时有），给 `set_api_profile_model` 用。
+    pub api_profile_id: Option<String>,
     /// 当前活跃 profile 的展示名；None = 默认账号（前端不显示任何账号提示——
     /// 没建过 profile 的用户零感知，与 profile 功能的安全底线一致）。
     pub active_profile_name: Option<String>,

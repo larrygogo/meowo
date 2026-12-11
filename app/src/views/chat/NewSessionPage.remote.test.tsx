@@ -34,6 +34,16 @@ beforeEach(() => {
 afterEach(() => { cleanup(); delete (globalThis as Record<string, unknown>).__MEOWO_REMOTE__; });
 
 describe("手机新建会话页", () => {
+  it("API 账号的模型在手机上照旧置灰（远程不开放改账号）", async () => {
+    api.getAccounts.mockResolvedValue([
+      { provider: "claude", account: null, usage: null, usage_supported: false, active_is_api: true, pinned_model: "m-a", api_models: ["m-a", "m-b"], api_profile_id: "acc" },
+    ]);
+    render(<NewSessionPage prefill={{ cwd: "C:/work/web-app" }} onLaunched={vi.fn()} onClose={vi.fn()} />);
+    const model = await screen.findByTestId("nsp-option-model");
+    await waitFor(() => expect(model.textContent).toContain("m-a"));
+    expect((model.querySelector("button") ?? model as HTMLButtonElement).hasAttribute("disabled") || (model as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("点最近项目芯片选目录，不写第一句话也能启动", async () => {
     api.newSession.mockResolvedValue(-5);
     const onLaunched = vi.fn();

@@ -21,6 +21,7 @@ import {
   type Settings,
   CHAT_SESSION_MARKER,
   installedAgentVersions,
+  setApiProfileModel,
 } from "../api";
 import { normalizePath, pathKey, unquotePath } from "../paths";
 import { useAgentListRefresh } from "../useAgents";
@@ -166,6 +167,8 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   // relay 启用的 provider → 中转固定的模型。中转的 --model 在 argv 里压轴（terminal.rs），
   // 面板选的模型静默不生效——model 档置灰并注明固定值，不留「选了却没生效」的坑。
   const [relayPins, setRelayPins] = useState<Record<string, string>>({});
+  // 钉死的是 API 账号的模型、而中转上还有别的模型：菜单不置灰，选了就改账号的模型。
+  const [relaySwitch, setRelaySwitch] = useState<Record<string, { id: string; models: string[] }>>({});
   // 用户在设置里关掉了「状态上报」的家族成员：本来就不接 hook，不提示「尚未接入」，也不给修复入口。
   const [hooksOff, setHooksOff] = useState<string[]>([]);
   // 打开方式（对话 / CLI）：默认按设置（这家单独选的 > 全局默认），新建时可以临时改，只管这一次。
@@ -226,10 +229,15 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
             setActiveProfiles(ap);
             // 钉死的模型由后端按启动时同一条规则给出（全局中转或当前 API 账号），这里不再自己读中转设置。
             const pins: Record<string, string> = {};
+            const switchable: Record<string, { id: string; models: string[] }> = {};
             for (const row of rows) {
               if (row.pinned_model) pins[row.provider] = row.pinned_model;
+              if (row.api_profile_id && (row.api_models?.length ?? 0) > 1) {
+                switchable[row.provider] = { id: row.api_profile_id, models: row.api_models ?? [] };
+              }
             }
             setRelayPins(pins);
+            setRelaySwitch(switchable);
             setHooksOff(settings.hooks_off ?? []);
             setSurfaceSettings({ agent_ui: settings.agent_ui ?? {}, agent_default_ui: settings.agent_default_ui });
           })
@@ -432,13 +440,24 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     setSurfacePick(pick);
     saveStoredNewSessionDraft({ surfacePick: pick });
   };
+  // 新建页里换 API 账号的模型：改的是账号的模型，写成功了才换按钮上的字。
+  const pickApiModel = async (model: string) => {
+    const target = relaySwitch[provider];
+    if (!target || model === relayPins[provider]) return;
+    try {
+      await setApiProfileModel(provider as AgentId, target.id, model);
+      setRelayPins((pins) => ({ ...pins, [provider]: model }));
+    } catch (e) {
+      setError(formatBackendError(e, t.locale));
+    }
+  };
   const warn = !hooksOff.includes(provider) && (hooks[provider] === "missing" || hooks[provider] === "unknown");
   // 已装但未登录才提示（loggedIn 为 null = 拿不到账号，不打扰）。
   const needLogin = loggedIn?.[provider] === false;
 
   return {
     cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError,
-    agents, avail, opts, setOpts, loggedIn, activeProfiles, relayPins, loginOperations,
+    agents, avail, opts, setOpts, loggedIn, activeProfiles, relayPins, relaySwitch, pickApiModel, loginOperations,
     swappedFrom, launchOptions, canLaunch, launch, repairHooks, doLogin, cancelLoginWait, warn, needLogin,
     cliDefaults, modelCatalog: staticModel ? [] : modelCatalog, dynamicChoices,
     // 静态模型栏折进了 launchOptions，清单本身不外传；能不能用说不准的（中转站没给列表时的官方型号）单独给出。

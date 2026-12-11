@@ -243,6 +243,14 @@ impl crate::RelayCap for OpencodeRelay {
         };
         let model = config.model.trim();
         let base = config.base_url.trim().trim_end_matches('/');
+        // 账号选定的模型是默认，中转报出来的其余模型一并声明，会话里才能切换。
+        let mut models = serde_json::Map::new();
+        for name in crate::profile_model_list(config) {
+            models.insert(name.clone(), serde_json::json!({ "name": name }));
+        }
+        if models.is_empty() {
+            models.insert(model.to_string(), serde_json::json!({ "name": model }));
+        }
         // 用 serde_json 组装，base_url/model/key 里的特殊字符自动转义（都可能来自用户输入）。
         let content = serde_json::json!({
             "$schema": "https://opencode.ai/config.json",
@@ -251,7 +259,7 @@ impl crate::RelayCap for OpencodeRelay {
                     "npm": npm,
                     "name": "Meowo Relay",
                     "options": { "baseURL": base, "apiKey": key },
-                    "models": { model: { "name": model } }
+                    "models": models
                 }
             },
             "model": format!("meowo-relay/{model}")
@@ -790,6 +798,7 @@ mod tests {
             protocol: "openai",
             auth: "bearer",
             env_options: &[],
+            models: &[],
         };
         let env = RELAY.launch_env(cfg, "sk-key");
         assert_eq!(env.len(), 1);
@@ -803,6 +812,25 @@ mod tests {
         assert_eq!(v["model"], "meowo-relay/gpt-5.4");
     }
 
+    /// API 账号：中转的其余模型一并声明，默认仍是账号选定的那个。
+    #[test]
+    fn relay_declares_every_account_model() {
+        let models = vec!["a".to_string(), "b".to_string()];
+        let cfg = crate::RelayConfig {
+            base_url: "https://r",
+            model: "b",
+            protocol: "openai",
+            auth: "bearer",
+            env_options: &[],
+            models: &models,
+        };
+        let env = RELAY.launch_env(cfg, "k");
+        let v: serde_json::Value = serde_json::from_str(&env[0].1).unwrap();
+        let declared = v["provider"]["meowo-relay"]["models"].as_object().unwrap();
+        assert_eq!(declared.len(), 2);
+        assert_eq!(v["model"], "meowo-relay/b");
+    }
+
     /// anthropic 协议换适配包（openai-compatible → anthropic）。
     #[test]
     fn relay_switches_sdk_package_by_protocol() {
@@ -812,6 +840,7 @@ mod tests {
             protocol: "anthropic",
             auth: "bearer",
             env_options: &[],
+            models: &[],
         };
         let env = RELAY.launch_env(cfg, "k");
         let v: serde_json::Value = serde_json::from_str(&env[0].1).unwrap();

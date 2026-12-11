@@ -511,11 +511,25 @@ describe("RemoteUsage", () => {
       expect(claude.queryByRole("progressbar")).toBeNull();
     });
 
+    it("设置首页的 API 账号行写今天用了多少 token", async () => {
+      const d = new Date();
+      api.getAccounts.mockResolvedValue([payload("claude", { account: null, usage: null, active_is_api: true, active_profile_id: "relay" })]);
+      api.profileTokenUsage.mockResolvedValue({
+        supported: true,
+        bucketMs: 900_000,
+        buckets: [{ startMs: new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(), input: 2_000, cacheRead: 8_000, cacheWrite: 0, output: 500 }],
+      });
+      render(<RemoteUsage onOpen={() => {}} />);
+      const row = await screen.findByRole("button", { name: /Claude/ });
+      await waitFor(() => expect(row.textContent).toContain(zh.remote.usageApiToday("10.5k")));
+      expect(api.profileTokenUsage).toHaveBeenCalledWith("claude", "relay");
+    });
+
     it("设置首页把当前 API 账号显示为 API 状态，不误报未登录或旧额度", async () => {
       api.getAccounts.mockResolvedValue([payload("claude", { account: null, usage: usage(30), active_is_api: true })]);
       render(<RemoteUsage onOpen={() => {}} />);
       const row = await screen.findByRole("button", { name: /Claude/ });
-      expect(row.textContent).toContain(zh.account.apiActive);
+      expect(row.textContent).toContain(zh.remote.usageApi);
       expect(row.textContent).not.toContain("未登录");
       expect(row.textContent).not.toContain("30%");
     });

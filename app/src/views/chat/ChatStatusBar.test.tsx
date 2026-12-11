@@ -4,7 +4,16 @@ import type { ProviderUsage } from "../../api";
 import { getAccounts, getSettings, listProfiles, refreshProfileUsage, type Settings } from "../../api";
 import { zh } from "../../i18n/zh";
 import { ChatStatusBar } from "./ChatStatusBar";
+import { ACTIVE_PROFILE_CHANGED } from "../island/useIslandUsage";
 import { fmtResetShort, resetChatUsageCache, resetUsageDisplay } from "./chatAccountUsage";
+
+const { listeners } = vi.hoisted(() => ({ listeners: new Map<string, (event: { payload: unknown }) => void>() }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (name: string, handler: (event: { payload: unknown }) => void) => {
+    listeners.set(name, handler);
+    return Promise.resolve(() => listeners.delete(name));
+  },
+}));
 
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
@@ -95,6 +104,19 @@ describe("ChatStatusBar 底部状态条", () => {
     expect(fmtResetShort("2026-11-28T00:12:00Z", now)).toBe("12m");
     expect(fmtResetShort("2026-11-28T03:39:00Z", now)).toBe("3h 39m");
     expect(fmtResetShort("2026-12-01T13:00:00Z", now)).toBe("3d 13h");
+  });
+
+  it("切到 API 账号后不再挂着上一个账号的官方额度", async () => {
+    vi.mocked(refreshProfileUsage).mockResolvedValue(usage([9, 79]));
+    render(bar());
+    const chip = await screen.findByTestId("chat-statusbar-usage");
+    await waitFor(() => expect(chip.textContent).toContain("9%"));
+    // 设置页切到 API 账号：后端只发账号事件，不发 settings-changed。
+    vi.mocked(listProfiles).mockImplementation(async (p) =>
+      (p === "claude" ? [{ id: "relay", name: "", active: true, account: null, set_aside: [], api: { host: "r.example" } }] : []) as never);
+    await waitFor(() => expect(listeners.has(ACTIVE_PROFILE_CHANGED)).toBe(true));
+    act(() => listeners.get(ACTIVE_PROFILE_CHANGED)!({ payload: "claude" }));
+    await waitFor(() => expect(screen.queryByText("9%", { exact: false })).toBeNull());
   });
 
   it("不用悬停：挂上就读各家当前账号的额度并常驻显示 5h / 7 天", async () => {

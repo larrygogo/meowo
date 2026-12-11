@@ -65,8 +65,16 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   const [restoreText] = useState(() => !prefillCwd || (initialDraft !== null && pathKey(initialDraft.promptCwd) === pathKey(prefillCwd)));
   const form = useNewSessionForm(prefillCwd, (prefill.provider ?? null) as AgentId | null, initialDraft);
   const { cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError, agents, avail, opts, setOpts,
-    activeProfiles, relayPins, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, modelCatalog, uncertainModels, modelCatalogReady, dynamicChoices,
+    activeProfiles, relayPins, relaySwitch, pickApiModel, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, modelCatalog, uncertainModels, modelCatalogReady, dynamicChoices,
     surface, setSurface, supportsChat } = form;
+  // 模型钉死在 API 账号上、而中转还有别的模型：菜单列中转的模型，选了改账号的模型；只有一个就置灰。
+  // 手机端不给改账号（远程命令桥不开放改账号的命令），照旧置灰。
+  const apiSwitch = remote ? undefined : relaySwitch[provider];
+  const pinnedTip = (pinned: string) => apiSwitch ? t.newSession.relayAccountModel : t.newSession.relayPinnedModel(pinned);
+  const pinnedValue = (pinned: string) => apiSwitch ? pinned : "";
+  const pinnedOptions = (pinned: string) => apiSwitch
+    ? apiSwitch.models.map((model) => ({ value: model, label: model, short: model }))
+    : [{ value: "", label: pinned, short: pinned }];
   const [message, setMessage] = useState(restoreText ? initialDraft?.prompt ?? "" : "");
   // 粘进来的截图/文件（用户反馈：新建页粘不了图，只能等会话起来再贴一次）。和对话页同一套
   // 落盘与附件形状，发出去后交给对话页的发送通道，原生贴图 / 附路径降级都在那边。
@@ -312,15 +320,15 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
                     testId="nsp-option-model"
                     variant="model"
                     label={t.newSession.launchOption.model}
-                    tip={pinned !== undefined ? t.newSession.relayPinnedModel(pinned) : t.newSession.launchOption.model}
-                    disabled={pinned !== undefined}
+                    tip={pinned !== undefined ? pinnedTip(pinned) : t.newSession.launchOption.model}
+                    disabled={pinned !== undefined && !apiSwitch}
                     // 存着的显式模型恰是默认那一行（值已折成空串）时，按默认行显示。钉死时只显示钉死的模型，
                     // 不然按钮上写着 CLI 配置里的默认模型，实际跑的却是账号的模型。
-                    value={pinned !== undefined ? "" : rows.some((row) => row.value === (opts.model ?? "")) ? (opts.model ?? "") : ""}
+                    value={pinned !== undefined ? pinnedValue(pinned) : rows.some((row) => row.value === (opts.model ?? "")) ? (opts.model ?? "") : ""}
                     options={pinned !== undefined
-                      ? [{ value: "", label: pinned, short: pinned }]
+                      ? pinnedOptions(pinned)
                       : rows.map((row) => ({ ...row, group: row.group ?? undefined, short: row.value === "" && !row.tag ? t.newSession.defaultOf(t.newSession.launchOption.model) : row.label }))}
-                    onChange={(value) => setOpts((current) => {
+                    onChange={(value) => pinned !== undefined ? void pickApiModel(value) : setOpts((current) => {
                       const next = { ...current };
                       if (value) next.model = value;
                       else delete next.model;
@@ -349,11 +357,11 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
                     variant={modeIcon ? "mode" : "model"}
                     icon={modeIcon}
                     label={optionLabel}
-                    tip={pinned !== undefined ? t.newSession.relayPinnedModel(pinned) : optionLabel}
-                    disabled={pinned !== undefined}
-                    value={pinned !== undefined ? "" : picked}
+                    tip={pinned !== undefined ? pinnedTip(pinned) : optionLabel}
+                    disabled={pinned !== undefined && !apiSwitch}
+                    value={pinned !== undefined ? pinnedValue(pinned) : picked}
                     options={pinned !== undefined
-                      ? [{ value: "", label: pinned, short: pinned }]
+                      ? pinnedOptions(pinned)
                       : option.choices.some((choice) => choice.traits)
                       // 带统一说法的栏（四家模式）：名字是统一说法，下一行一句话说明，行尾小字 CLI 原名。
                       // 权限档配统一图标、按分区画分隔线（同对话页）。
@@ -373,7 +381,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
                             ?? (option.id === "model" && uncertainModels.includes(choice.id) ? t.modes.uncertain : undefined),
                         };
                       })}
-                    onChange={(value) => setOpts((current) => ({ ...current, [option.id]: value }))}
+                    onChange={(value) => pinned !== undefined ? void pickApiModel(value) : setOpts((current) => ({ ...current, [option.id]: value }))}
                   />
                 );
               })}
