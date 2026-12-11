@@ -2474,6 +2474,11 @@ mod tests {
     #[test]
     fn every_agent_declares_an_mcp_attach() {
         for plugin in meowo_agent::registry::deep() {
+            // 只接了对话界面的两家（ACP 的 session/new 带空 mcpServers）没有 MCP 接法的取证，不声明。
+            if meowo_agent::registry::CHAT_ONLY_DEEP.contains(&plugin.id().as_str()) {
+                assert!(plugin.mcp_attach().is_none(), "{}", plugin.id().as_str());
+                continue;
+            }
             assert!(plugin.mcp_attach().is_some(), "{} 没有声明 mcp_attach", plugin.id().as_str());
         }
     }

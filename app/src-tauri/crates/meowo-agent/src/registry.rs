@@ -1095,9 +1095,11 @@ static KIMI: crate::plugins::kimi::Kimi = crate::plugins::kimi::Kimi;
 static CODEX: crate::plugins::codex::Codex = crate::plugins::codex::Codex;
 static ANTIGRAVITY: crate::plugins::antigravity::Antigravity = crate::plugins::antigravity::Antigravity;
 static OPENCODE: crate::plugins::opencode::Opencode = crate::plugins::opencode::Opencode;
+static GROK: crate::plugins::grok::Grok = crate::plugins::grok::Grok;
+static QWEN_CODE: crate::plugins::qwen_code::QwenCode = crate::plugins::qwen_code::QwenCode;
 
 /// 深度档：有完整插件的几家。加深度插件写 `plugins/<new>/` 再在此补一行。
-static DEEP: &[&dyn AgentPlugin] = &[&CLAUDE, &KIMI, &CODEX, &ANTIGRAVITY, &OPENCODE];
+static DEEP: &[&dyn AgentPlugin] = &[&CLAUDE, &KIMI, &CODEX, &ANTIGRAVITY, &OPENCODE, &GROK, &QWEN_CODE];
 
 /// 全部 agent：深度档在前，其后是启动声明表里的基础档（[`crate::catalog::BASIC`]）。
 static ALL: std::sync::LazyLock<Vec<&'static dyn AgentPlugin>> = std::sync::LazyLock::new(|| {
@@ -1243,6 +1245,11 @@ pub fn declared_model(plugin: &dyn AgentPlugin, model: &str) -> bool {
         .is_some_and(|option| option.choices.iter().any(|choice| choice.id == model))
 }
 
+/// 从基础档升上来、只接了对话界面（ACP）的深度档。终端那一侧（屏幕状态规则、斜杠命令表、代理、审批屏幕
+/// 识别）仍和基础档时一样不声明：没有取证。「每家深度档都得声明 X」的守卫对它们改为钉死「不声明」，
+/// 新加一家时仍要么声明、要么显式列进这里。只给守卫测试用（含宿主 crate 的测试），产品代码不该按它分支。
+pub const CHAT_ONLY_DEEP: &[&str] = &["grok", "qwen-code"];
+
 #[cfg(test)]
 mod tests {
     /// 压缩时机：只在用户定了值、这家声明了通道时才出参数；claude 走环境变量、codex 走 `-c`。
@@ -1291,7 +1298,7 @@ mod tests {
 
     #[test]
     fn by_id_matches_declared_id() {
-        for id in ["claude", "kimi", "codex", "antigravity", "opencode"] {
+        for id in ["claude", "kimi", "codex", "antigravity", "opencode", "grok", "qwen-code"] {
             assert_eq!(by_id(id).map(|p| p.id().as_str()), Some(id));
         }
         assert!(by_id("nope").is_none());
@@ -1302,7 +1309,7 @@ mod tests {
     fn registry_covers_every_provider_key() {
         let mut ids: Vec<&str> = deep().iter().map(|p| p.id().as_str()).collect();
         ids.sort_unstable();
-        assert_eq!(ids, vec!["antigravity", "claude", "codex", "kimi", "opencode"]);
+        assert_eq!(ids, vec!["antigravity", "claude", "codex", "grok", "kimi", "opencode", "qwen-code"]);
         // 全表 = 深度档 + 声明表里的每一行基础档，一个不漏、不重复。
         let mut expected: Vec<&str> = ids.clone();
         expected.extend(crate::catalog::BASIC.iter().map(|p| p.config.id.as_str()));
@@ -1702,10 +1709,18 @@ mod tests {
             ("opencode", false, false),
         ];
         assert_eq!(
-            deep().iter().map(|p| p.id().as_str()).collect::<Vec<_>>(),
+            deep()
+                .iter()
+                .map(|p| p.id().as_str())
+                .filter(|id| !super::CHAT_ONLY_DEEP.contains(id))
+                .collect::<Vec<_>>(),
             matrix.iter().map(|(id, ..)| *id).collect::<Vec<_>>(),
             "代理能力表要覆盖深度档全部 agent"
         );
+        // 只接了对话界面的两家没有代理取证，不声明（设置页不给它们代理开关）。
+        for id in super::CHAT_ONLY_DEEP {
+            assert!(by_id(id).unwrap().proxy().is_none(), "{id}");
+        }
         for (id, config_env, socks) in matrix {
             assert_eq!((spec(id).config_env, spec(id).socks), (config_env, socks), "{id}");
         }
@@ -1738,6 +1753,11 @@ mod tests {
         // 参数由用户自己接）。基础档不声明命令表（按定义），只查深度档。
         for p in deep() {
             let cmds = p.slash_commands();
+            // 只接了对话界面的两家：对话里的命令来自 ACP 的 available_commands，终端补全表没取证，不声明。
+            if super::CHAT_ONLY_DEEP.contains(&p.id().as_str()) {
+                assert!(cmds.is_empty(), "{}", p.id());
+                continue;
+            }
             assert!(!cmds.is_empty(), "{} 应声明斜杠命令表", p.id());
             assert!(cmds.contains(&"/help"), "{} 缺 /help", p.id());
             for c in cmds {

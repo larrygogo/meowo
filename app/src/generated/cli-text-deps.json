@@ -2059,6 +2059,50 @@
       ],
       "id": "opencode",
       "name": "OpenCode"
+    },
+    {
+      "command": "grok",
+      "declared_complete": false,
+      "entries": [
+        {
+          "legacy": false,
+          "needle": "do you trust the files in this folder",
+          "note": "",
+          "rule": "literal:do you trust the files in this folder",
+          "source": "app/src-tauri/crates/meowo-agent/src/chat_ui.rs:25"
+        },
+        {
+          "legacy": false,
+          "needle": "do you trust the contents of this directory",
+          "note": "",
+          "rule": "literal:do you trust the contents of this directory",
+          "source": "app/src-tauri/crates/meowo-agent/src/chat_ui.rs:27"
+        }
+      ],
+      "id": "grok",
+      "name": "Grok"
+    },
+    {
+      "command": "qwen",
+      "declared_complete": false,
+      "entries": [
+        {
+          "legacy": false,
+          "needle": "do you trust the files in this folder",
+          "note": "",
+          "rule": "literal:do you trust the files in this folder",
+          "source": "app/src-tauri/crates/meowo-agent/src/chat_ui.rs:25"
+        },
+        {
+          "legacy": false,
+          "needle": "do you trust the contents of this directory",
+          "note": "",
+          "rule": "literal:do you trust the contents of this directory",
+          "source": "app/src-tauri/crates/meowo-agent/src/chat_ui.rs:27"
+        }
+      ],
+      "id": "qwen-code",
+      "name": "Qwen Code"
     }
   ]
 }

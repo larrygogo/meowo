@@ -1,0 +1,114 @@
+//! qwen-code（Qwen Code，命令 `qwen`，npm 包 `@qwen-code/qwen-code`）插件。从基础档升上来接对话界面（ACP）。
+//!
+//! 终端会话照旧：hook 仍是 Claude 兼容家族的那份声明（[`crate::family::QWEN_CODE`]，`~/.qwen/settings.json`
+//! 里的 hooks 表），家族的「状态上报」开关和卸载时摘 hook 照样认它（[`crate::family::is_member`] 按 hook
+//! 形状认，不论档位）。新增的：
+//!
+//! - **ACP**：`qwen --acp`（0.29.1）。隔离 QWEN_HOME + 本地假模型服务实测：initialize → session/new →
+//!   set_config_option（model / reasoning_effort / mode）→ session/prompt（读文件、写文件各弹一次
+//!   `session/request_permission`）→ 结束进程 → 新进程 session/resume → 再发一句，全部走通（任务目录
+//!   agents/impl-1.md）。
+//! - **会话记录**：`~/.qwen/projects/<sanitized cwd>/chats/<id>.jsonl`，终端与 ACP 同一处、同一套 uuid，
+//!   见 [`telemetry`]。
+
+mod telemetry;
+
+use crate::{
+    id::{self, AgentId},
+    launch::{LaunchCandidate, LaunchSpec},
+    registry::AgentPlugin,
+    variant::{DataDirSpec, Variant},
+};
+
+/// Windows 上 PATH 里是 npm 生成的 qwen.cmd（[`crate::launch::resolve_on_path`] 回它的完整路径），对话进程
+/// 由宿主直接 `Command::new(qwen.cmd)` 拉起，实为 cmd.exe → node。只杀 cmd.exe 时 node 不会自己退
+/// （0.29.1 实测 28 秒仍在、stdout 不 EOF），所以通用 ACP 宿主结束会话时连子孙一起杀（acp/session.rs）；
+/// Meowo 被强制结束时还有 Job 对象兜底（chat_orphans）。
+static LAUNCH: LaunchSpec = LaunchSpec {
+    stem: crate::catalog::QWEN_CODE.detect_cmd,
+    candidates: &[LaunchCandidate::OnPath],
+};
+
+static VARIANTS: [Variant; 1] = [Variant {
+    tag: "stable",
+    data_dir: DATA_DIR,
+    hooks: &crate::family::QWEN_CODE.hooks,
+    // 0.29.1 的 `qwen auth` 已标 removed，认证在 settings 里配；本任务不接账号。
+    auth: None,
+    launch: &LAUNCH,
+    preflight_trust: true,
+}];
+
+const DATA_DIR: DataDirSpec = crate::family::QWEN_CODE.data_dir;
+
+pub struct QwenCode;
+
+/// 对话界面：`qwen --acp`。
+/// - 自动更新：更新检查只在交互界面渲染后跑（0.29.1 源码 `startPostRenderPrefetches`，只有 TUI 入口调），
+///   ACP 进程本来不查；另设 `QWEN_CODE_SKIP_UPDATE_CHECK_ONCE=true`（同一处判据的环境变量）兜底。
+///   settings 里的 `general.enableAutoUpdate` 是用户自己的文件，不替他改。
+/// - 最低版本不设：只实测过 0.29.1，没有更早版本缺 ACP 的依据；读不出版本时宿主本来就放行。
+/// - mode（隔离目录实测 `session/new` 的 `modes`）：plan / default / auto-edit / auto / yolo，各档描述
+///   「default：Require approval for file edits or shell commands」等。目前没有权限栏，宿主不会主动切档，
+///   会话按 qwen 自己的默认走；声明在这里供以后加权限栏时用。
+/// - 方言先用通用规则。
+static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
+    args: &["--acp"],
+    env: &[("QWEN_CODE_SKIP_UPDATE_CHECK_ONCE", "true")],
+    min_version: "",
+    modes: crate::acp::AcpModes {
+        ask: Some("default"),
+        accept_edits: Some("auto-edit"),
+        auto: Some("auto"),
+        full_access: Some("yolo"),
+    },
+    full_access_args: &[],
+    full_access_answers_requests: false,
+    extra_client_capabilities: "",
+    withheld_commands: &[],
+    plan_option: None,
+    dialect: crate::acp::AcpDialect::Generic,
+};
+
+impl AgentPlugin for QwenCode {
+    fn id(&self) -> AgentId {
+        id::QWEN_CODE
+    }
+    fn variants(&self) -> &'static [Variant] {
+        &VARIANTS
+    }
+    fn acp(&self) -> Option<&'static crate::acp::AcpLaunchSpec> {
+        Some(&ACP)
+    }
+    fn telemetry(&self) -> Option<&'static dyn crate::caps::TelemetryCap> {
+        Some(&telemetry::TELEMETRY)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stays_a_claude_family_member_after_promotion() {
+        assert!(QwenCode.reports_via_hooks());
+        assert!(crate::family::is_member("qwen-code"));
+        assert_eq!(QwenCode.variants()[0].data_dir.env, Some("QWEN_HOME"));
+    }
+
+    #[test]
+    fn acp_spec_matches_the_probe() {
+        let spec = QwenCode.acp().unwrap();
+        assert_eq!(spec.args, ["--acp"]);
+        assert_eq!(
+            spec.modes.mode_for(crate::acp::AcpTier::Ask),
+            Some("default")
+        );
+        assert_eq!(
+            spec.modes.mode_for(crate::acp::AcpTier::FullAccess),
+            Some("yolo")
+        );
+        assert_eq!(QwenCode.resume_args(), ["--resume"]);
+        assert_eq!(QwenCode.fresh_session_args(), ["--session-id"]);
+    }
+}

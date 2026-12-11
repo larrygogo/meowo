@@ -254,6 +254,10 @@ struct Launched {
 impl Launched {
     /// 启动途中失败都走这里（`abort` 也是）：结束子进程，同时吊销还没交出去的 MCP token。
     fn kill(&mut self) {
+        // 先杀子孙再杀本体（同 Codex、KAP 宿主）：npm 装的 CLI 在 Windows 上拉起的是 `<cli>.cmd`，本体是
+        // cmd.exe、干活的 node 是它的子进程；只杀 cmd.exe 时 node 一直挂着管道不退（qwen 0.29.1 实测 28 秒
+        // 不退），stdout 不 EOF，会话也收不了尾。
+        crate::proc::kill_descendants(self.child.id());
         let _ = self.child.kill();
         let _ = self.child.wait();
         if let Some(token) = self.mcp_token.take() {
@@ -1325,6 +1329,8 @@ pub(crate) fn stop(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
     session.stopping.store(true, Ordering::Release);
     let mut child = session.child.lock().map_err(|_| "ACP 进程锁失效")?;
+    // 连子孙一起杀，理由见 Launched::kill。
+    crate::proc::kill_descendants(child.id());
     child.kill().map_err(|e| e.to_string())?;
     let _ = child.wait();
     Ok(())

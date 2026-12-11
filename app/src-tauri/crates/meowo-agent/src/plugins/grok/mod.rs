@@ -1,0 +1,121 @@
+//! grok（xAI Grok CLI，命令 `grok`）插件。从基础档升上来，只为接对话界面（ACP）。
+//!
+//! 终端会话照旧：不接 hook（grok 没有 Claude 形状的 hook 配置），会话行由宿主在拉起托管终端时自己建，
+//! 状态靠 CLI 自报。新增的只有 [`ACP`] 与遥测桩：
+//!
+//! - **ACP**：`grok agent --no-leader stdio`（1.0.106 `grok agent --help`）。实测（隔离 GROK_HOME，未登录）
+//!   initialize 声明 `loadSession`、`sessionCapabilities.{list,resume,close}`，模型清单在
+//!   `_meta.modelState`；`session/new` 未登录回 ACP 的 -32000 Authentication required，宿主据此提示未登录。
+//! - **会话存储**：`~/.grok/sessions/<URL 编码的 cwd>/<UUIDv7>/updates.jsonl`，与终端同一处、同一套 id
+//!   （官方文档 17-sessions.md）。未登录取不到非空样本，还没写解析：对话会话的内容走 Meowo 自己的对话日志，
+//!   用 crate 级的 [`crate::journal_only`] 桩。
+
+use crate::{
+    id::{self, AgentId},
+    launch::{LaunchCandidate, LaunchSpec, Root},
+    registry::AgentPlugin,
+    variant::{DataDirSpec, Variant},
+};
+
+static LAUNCH: LaunchSpec = LaunchSpec {
+    stem: crate::catalog::GROK.detect_cmd,
+    candidates: &[
+        // 官方安装脚本的托管位置（本机 1.0.106：`~/.grok/bin/grok.exe`，真实 ~/.grok 只读确认）。
+        LaunchCandidate::Exe {
+            root: Root::Home,
+            sub: ".grok/bin",
+        },
+        LaunchCandidate::OnPath,
+    ],
+};
+
+static VARIANTS: [Variant; 1] = [Variant {
+    tag: "stable",
+    data_dir: DataDirSpec {
+        // 数据目录可由 GROK_HOME 改（隔离目录实测：sessions/、logs/、config.toml 都跟着搬）。
+        env: Some("GROK_HOME"),
+        env_suffix: "",
+        candidates: &[".grok"],
+    },
+    hooks: &crate::catalog::NO_HOOKS,
+    // 登录在 TUI / `grok login` 里做，凭据是 ~/.grok/auth.json；本任务不接账号（SPEC「不做」）。
+    auth: None,
+    launch: &LAUNCH,
+    preflight_trust: true,
+}];
+
+pub struct Grok;
+
+/// 对话界面：`grok agent --no-leader stdio`。
+/// - `--no-leader`：不连用户自己开着的 Grok 共享后台（leader），对话进程各管各的（`grok agent --help`）。
+///   它是 `agent` 的参数，必须在 `stdio` 之前：`stdio` 子命令只收 `--debug`、`--leader-socket`。
+/// - `GROK_DISABLE_AUTOUPDATER=1`：stdio agent 从托管安装（`$GROK_HOME/bin/grok`，正是 Meowo 拉起的那个）
+///   启动时会后台自更新，关掉，免得会话中途换二进制（官方文档的环境变量表）。
+/// - 最低版本不设：只实测过 1.0.106，没有更早版本缺 ACP 的依据；读不出版本时宿主本来就放行。
+/// - 权限档不声明 mode：未登录拿不到 `session/new` 的 `modes`，档名没有取证。完全访问的 `--always-approve`
+///   同样是 `agent` 的参数，宿主把 `full_access_args` 接在 `stdio` 之后会被拒（实测 unexpected argument），
+///   所以也不声明；没有权限栏时对话按 grok 默认（每次都问）走。
+/// - 方言先用通用规则。
+static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
+    args: &["agent", "--no-leader", "stdio"],
+    env: &[("GROK_DISABLE_AUTOUPDATER", "1")],
+    min_version: "",
+    modes: crate::acp::AcpModes {
+        ask: None,
+        accept_edits: None,
+        auto: None,
+        full_access: None,
+    },
+    full_access_args: &[],
+    full_access_answers_requests: false,
+    extra_client_capabilities: "",
+    withheld_commands: &[],
+    plan_option: None,
+    dialect: crate::acp::AcpDialect::Generic,
+};
+
+impl AgentPlugin for Grok {
+    fn id(&self) -> AgentId {
+        id::GROK
+    }
+    fn variants(&self) -> &'static [Variant] {
+        &VARIANTS
+    }
+    fn acp(&self) -> Option<&'static crate::acp::AcpLaunchSpec> {
+        Some(&ACP)
+    }
+    /// 会话存储的解析还没写（见模块说明），对话页内容全靠对话日志。
+    fn telemetry(&self) -> Option<&'static dyn crate::caps::TelemetryCap> {
+        Some(&crate::journal_only::TELEMETRY)
+    }
+    /// 没有 hook 也没有会话文件可读，上下文占用拿不到，如实标「不支持」。
+    fn provides_context(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acp_flags_sit_before_the_stdio_subcommand() {
+        let spec = Grok.acp().unwrap();
+        let stdio = spec.args.iter().position(|a| *a == "stdio").unwrap();
+        assert_eq!(
+            stdio,
+            spec.args.len() - 1,
+            "stdio 子命令只收 --debug/--leader-socket，agent 的参数要放在它前面"
+        );
+        assert!(spec.args.contains(&"--no-leader"));
+        assert!(spec.full_access_args.is_empty());
+        assert!(spec.env.contains(&("GROK_DISABLE_AUTOUPDATER", "1")));
+    }
+
+    #[test]
+    fn terminal_sessions_stay_hookless_without_resume() {
+        assert!(!Grok.reports_via_hooks());
+        assert!(Grok.resume_args().is_empty());
+        assert!(!crate::family::is_member("grok"));
+    }
+}

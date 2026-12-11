@@ -44,6 +44,7 @@ pub mod id;
 pub mod images;
 pub mod install;
 pub mod install_guide;
+pub mod journal_only;
 pub mod launch;
 pub mod launch_options;
 pub mod mcp_config;
