@@ -2153,6 +2153,9 @@ body.remote-ui .chat-annotator-notes input { height: 40px; font-size: 16px; }
   body.remote-ui .chat-outline-toggle { height: 36px; }
   body.remote-ui .chat-outline-toggle::after { inset: -4px; }
   body.remote-ui .chat-outline-item { min-height: 44px; }
+  /* 手机上正文每行都排满屏宽，跟着滚动的浮钮一定压住行尾的字。改成回复顶上单独一行、不跟随滚动；
+     要跳到某节先回到这条回复开头。 */
+  body.remote-ui .chat-outline { position: relative; height: auto; margin-bottom: var(--sp-4); }
 
 
   /* 编辑卡里的「还有 N 行 · 展开全部」17 高，在代码区（overflow: auto）的底边，外扩被裁掉：本身做到 44 高的一条。 */
