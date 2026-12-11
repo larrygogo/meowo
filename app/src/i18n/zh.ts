@@ -383,6 +383,15 @@ export const zh = {
       // 「Plan mode: research & plan only」
       "antigravity.work.plan": "只调研和出方案，不改文件",
       "antigravity.work.default": "按权限档执行",
+      // Qwen Code 0.29.1 `--help` 的 --approval-mode 说明。
+      // 「Require approval for file edits or shell commands」
+      "qwen-code.approval.default": "改文件和执行命令前都先问你",
+      // 「Automatically approve file edits」
+      "qwen-code.approval.autoEdit": "自动改文件，执行命令前仍先问你",
+      // 「LLM classifier auto-approves safe actions, blocks risky ones」
+      "qwen-code.approval.auto": "模型判断安全的自动做，危险的直接拦下",
+      // 「Automatically approve all tools」
+      "qwen-code.approval.yolo": "所有工具都不问直接执行",
       "codex.approval.default": "按 Codex 配置文件的设置",
       // Codex 0.167 /permissions「Read workspace files, with approval required for edits or internet access」
       "codex.approval.readOnly": "只读取工作区，改文件或联网前先问你",

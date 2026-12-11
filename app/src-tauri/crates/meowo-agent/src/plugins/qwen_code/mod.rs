@@ -49,8 +49,8 @@ pub struct QwenCode;
 ///   settings 里的 `general.enableAutoUpdate` 是用户自己的文件，不替他改。
 /// - 最低版本不设：只实测过 0.29.1，没有更早版本缺 ACP 的依据；读不出版本时宿主本来就放行。
 /// - mode（隔离目录实测 `session/new` 的 `modes`）：plan / default / auto-edit / auto / yolo，各档描述
-///   「default：Require approval for file edits or shell commands」等。目前没有权限栏，宿主不会主动切档，
-///   会话按 qwen 自己的默认走；声明在这里供以后加权限栏时用。
+///   「default：Require approval for file edits or shell commands」等。权限栏（[`QwenCode::launch_options`]）
+///   选了档时，宿主开会话后按这张表 `session/set_mode`；没选（跟 CLI 自己的设置）时不动。
 /// - 方言先用通用规则。
 static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
     args: &["--acp"],
@@ -90,6 +90,80 @@ impl AgentPlugin for QwenCode {
     fn telemetry(&self) -> Option<&'static dyn crate::caps::TelemetryCap> {
         Some(&telemetry::TELEMETRY)
     }
+
+    /// 权限栏（`qwen --help` 0.29.1：`--approval-mode` 收 plan / default / auto-edit / auto / yolo）。
+    /// 没配 approvalMode 时 0.29.1 默认就是 auto（隔离 HOME 下 TUI 首屏「已启用自动模式」、会话记录
+    /// `approvalMode:"auto"`），所以 auto 档不传参数、照 CLI 配置走；其余档显式传。plan 不列：
+    /// 它是只规划，不是权限档，以后要做单独一栏。
+    fn launch_options(&self) -> &'static [crate::LaunchOption] {
+        use crate::{Ask, LaunchChoice, LaunchOption, ModeSwitch, ModeTraits};
+        static OPTIONS: [LaunchOption; 1] = [LaunchOption {
+            id: "approval",
+            default: "auto",
+            choices: &[
+                LaunchChoice {
+                    id: "default",
+                    label: "default",
+                    args: &["--approval-mode", "default"],
+                    risk: false,
+                    // 「Require approval for file edits or shell commands」
+                    traits: Some(ModeTraits::new(Ask::Always, Ask::Always, false)),
+                    desc: Some("qwen-code.approval.default"),
+                    server: None,
+                },
+                LaunchChoice {
+                    id: "auto-edit",
+                    label: "auto-edit",
+                    args: &["--approval-mode", "auto-edit"],
+                    risk: false,
+                    // 「Automatically approve file edits」：命令仍问。
+                    traits: Some(ModeTraits::new(Ask::Never, Ask::Always, false)),
+                    desc: Some("qwen-code.approval.autoEdit"),
+                    server: None,
+                },
+                LaunchChoice {
+                    id: "auto",
+                    label: "auto",
+                    args: &[],
+                    risk: false,
+                    // 「LLM classifier auto-approves safe actions, blocks risky ones」
+                    traits: Some(ModeTraits::new(Ask::Risky, Ask::Risky, false)),
+                    desc: Some("qwen-code.approval.auto"),
+                    server: None,
+                },
+                LaunchChoice {
+                    id: "yolo",
+                    label: "yolo",
+                    args: &["--approval-mode", "yolo"],
+                    risk: true,
+                    // 「Automatically approve all tools」
+                    traits: Some(ModeTraits::new(Ask::Never, Ask::Never, false)),
+                    desc: Some("qwen-code.approval.yolo"),
+                    server: None,
+                },
+            ],
+            // 对话会话里由宿主 set_mode 当场切；终端会话空闲时带 `--resume <id> --approval-mode <档>` 重启接回。
+            switch: ModeSwitch::Restart,
+            resume_upgrade_only: false,
+            in_session_only: false,
+        }];
+        &OPTIONS
+    }
+
+    /// 权限档参数由 Meowo 独占（对话会话剥掉用户填的同类参数，终端会话以用户为准）。
+    fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
+        use crate::owned_flags::{Arity, Flag, OwnedFlags};
+        static OWNED: OwnedFlags = OwnedFlags {
+            permission: &[
+                Flag { names: &["--approval-mode"], arity: Arity::One },
+                Flag { names: &["--yolo", "-y"], arity: Arity::Switch },
+            ],
+            chat: &[],
+            permission_config_keys: &[],
+            config_flags: &[],
+        };
+        &OWNED
+    }
 }
 
 #[cfg(test)]
@@ -117,5 +191,30 @@ mod tests {
         );
         assert_eq!(QwenCode.resume_args(), ["--resume"]);
         assert_eq!(QwenCode.fresh_session_args(), ["--session-id"]);
+    }
+
+    /// 全局「请求批准」要落到 qwen 的 default 档并在对话里 set_mode（做空 redteam-2 P1：
+    /// 没有权限栏时档位为空，会话停在 qwen 默认的 auto）。没选档仍不动 CLI 设置。
+    #[test]
+    fn approval_choices_map_to_acp_tiers_and_modes() {
+        use crate::acp::{acp_permission_tier, AcpTier};
+        let opts = QwenCode.launch_options();
+        let spec = QwenCode.acp().unwrap();
+        let pick = |c: &str| std::collections::HashMap::from([("approval".to_string(), c.to_string())]);
+        for (choice, tier, mode) in [
+            ("default", AcpTier::Ask, "default"),
+            ("auto-edit", AcpTier::AcceptEdits, "auto-edit"),
+            ("auto", AcpTier::Auto, "auto"),
+            ("yolo", AcpTier::FullAccess, "yolo"),
+        ] {
+            let got = acp_permission_tier(opts, &pick(choice));
+            assert_eq!(got, Some(tier), "{choice}");
+            assert_eq!(spec.modes.mode_for(tier), Some(mode), "{choice}");
+        }
+        assert_eq!(acp_permission_tier(opts, &Default::default()), None);
+        assert_eq!(
+            crate::resolve_launch_args(opts, &pick("default")),
+            ["--approval-mode", "default"]
+        );
     }
 }

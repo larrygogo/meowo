@@ -181,8 +181,15 @@ impl StartError {
         Self { kind: Kind::Other, message: message.into(), detail: None }
     }
 
-    /// 新建会话没有会话行可挂失败提示，整段作为错误文本交给调用方。
+    /// 新建会话没有会话行可挂失败提示，整段作为错误文本交给调用方。未登录只给那句人话：
+    /// CLI 原话（如 Grok 的「no auth method id provided」）对用户没有可做的事，只记日志。
     fn into_text(self) -> String {
+        if self.kind == Kind::Auth {
+            if let Some(d) = &self.detail {
+                eprintln!("[acp] 未登录：{d}");
+            }
+            return self.message;
+        }
         match self.detail {
             Some(d) => format!("{}\n{}", self.message, tail_chars(&d, 600)),
             None => self.message,
@@ -277,7 +284,8 @@ fn startup_error(name: &str, what: &str, e: &AcpError, stderr: &str) -> StartErr
     if matches!(e, AcpError::Rpc { code: AUTH_REQUIRED, .. }) {
         return StartError {
             kind: Kind::Auth,
-            message: format!("{name} 没登录或登录已失效，先登录再开对话"),
+            // 新建页没有「去登录」按钮，这句就是用户能拿到的全部指引：说清在哪登录。
+            message: format!("{name} 没登录或登录已失效。新建会话时切到 CLI，在终端里登录后再开对话"),
             detail: Some(error_words(e)),
         };
     }
@@ -2263,6 +2271,8 @@ mod tests {
         assert_eq!(auth.kind, Kind::Auth);
         assert!(auth.message.contains("没登录"));
         assert_eq!(auth.detail.as_deref(), Some("no auth method id provided"));
+        let text = auth.into_text();
+        assert!(text.contains("在终端里登录") && !text.contains("no auth method"), "{text}");
         assert!(StartError::plain("x").into_text() == "x");
     }
 
