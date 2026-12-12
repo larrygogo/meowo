@@ -21,7 +21,7 @@ import { initialChoice, launchChoiceName, launchChoiceSub, modeChoiceViews, mode
 import { AgentAppIcon } from "./AgentAppIcon";
 
 import { useT } from "../../i18n";
-import { imeComposing } from "../../ime";
+import { enterSends, imeComposing } from "../../ime";
 import { useNewSessionForm } from "../useNewSessionForm";
 import { WorkspacePicker } from "./WorkspacePicker";
 import { openWorkspaceEditor } from "../../workspaces";
@@ -207,8 +207,9 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    // IME 合成中的回车是选候选词，不是发送。
-    if (event.key === "Enter" && !event.shiftKey && !imeComposing(event)) {
+    // IME 合成中的回车是选候选词，不是发送；手机触屏上裸回车留给换行，发送走发送钮，Ctrl/⌘+Enter 仍发。
+    if (event.key === "Enter" && !event.shiftKey && !imeComposing(event)
+      && (enterSends() || event.ctrlKey || event.metaKey)) {
       event.preventDefault();
       void submit();
     }
@@ -251,6 +252,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   const composer = (
         <div className={"nsp-composer" + (busy ? " is-busy" : "")}>
           <textarea
+            enterKeyHint={enterSends() ? "send" : "enter"}
             ref={textRef}
             className="nsp-input"
             data-testid="nsp-input"
