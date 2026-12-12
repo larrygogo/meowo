@@ -1,15 +1,13 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { type AgentId, type LiveSession, type QueuedPromptDto, agentName, getSessionAdminPage, listSubdirectories, pinWorkspace, promptQueueOrphans, promptQueueRestoreOrphan, savePastedAttachment } from "../../api";
-import { formatBackendError } from "../../i18n/errors";
-import { type Attachment, attachmentOf, base64OfBuffer, loadStoredNewSessionDraft, saveStoredNewSessionDraft } from "./drafts";
-import { prepareUploadQueued, UploadPrepareError } from "./prepareUpload";
+import { ATTACHMENT_LIMIT, mergeAttachments, pickAttachments, uploadFailureText, uploadFiles } from "../../features/composer/attachmentUpload";
+import { type AgentId, type LiveSession, type QueuedPromptDto, agentName, getSessionAdminPage, listSubdirectories, pinWorkspace, promptQueueOrphans, promptQueueRestoreOrphan } from "../../api";
+import { type Attachment, attachmentOf, loadStoredNewSessionDraft, saveStoredNewSessionDraft } from "./drafts";
 import { remoteUi } from "../../remoteMode";
 import { useRemotePhone } from "./useMediaQuery";
 import { ImageRef } from "./Message";
 import { AddMenu } from "./AddMenu";
 import { addFilesEntry } from "../../features/composer/addMenuEntries";
-import { pickFilesViaInput } from "./pickFiles";
 import { fmtShortAgo } from "../sticker/helpers";
 import { agentAssets, tintStyle } from "../../providers";
 import { normalizePath, pathKey } from "../../paths";
@@ -160,15 +158,14 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
     if (launched?.tempId != null) onLaunched(launched.tempId, provider, message.trim(), attachments);
   }
 
-  // 上限与对话页一致（12）：多出来的在那边也发不出去。超出要说出来，不能无声丢掉（对话页同款教训）。
+  // 加附件与对话页同一条流水线（features/composer/attachmentUpload）：同一个上限、同样的手机照片压缩，
+  // 超出或落盘失败都要说出来，不能无声丢掉。
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
-  const addAttachments = (fresh: Attachment[]) => {
-    const known = new Set(attachmentsRef.current.map((file) => file.path));
-    const unique = fresh.filter((file) => !known.has(file.path));
-    if (unique.length === 0) return;
-    if (attachmentsRef.current.length + unique.length > 12) setError(t.chat.attachmentLimit(12));
-    const next = [...attachmentsRef.current, ...unique].slice(0, 12);
+  const addAttachments = (added: Attachment[], overLimit = false) => {
+    const { next, overflow } = mergeAttachments(attachmentsRef.current, added);
+    if (overflow || overLimit) setError(t.chat.attachmentLimit(ATTACHMENT_LIMIT));
+    if (next.length === attachmentsRef.current.length) return;
     attachmentsRef.current = next;
     setAttachments(next);
   };
@@ -178,32 +175,21 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   /// 输入框左下角的「+」（与对话页同一个按钮）。新建页原先只能粘贴，而手机浏览器长按粘贴只给文字、
   /// 给不了图片，手机上就完全加不了附件（用户反馈 2026-12-06）。
   const chooseFiles = async () => {
-    if (remote) {
-      // 远程页没有系统文件对话框（plugin-dialog 拿不到源路径）：原生 <input type=file> 取 File，
-      // 再走与粘贴相同的落盘通道（对话页 chooseAttachments 同款）。
-      const files = await pickFilesViaInput();
-      if (files.length > 0) await pasteFiles(files);
+    const picked = await pickAttachments(t);
+    if ("files" in picked) {
+      if (picked.files.length > 0) await pasteFiles(picked.files);
       return;
     }
-    const selected = await open({ multiple: true, directory: false, title: t.chat.chooseAttachments });
-    addPaths(selected == null ? [] : Array.isArray(selected) ? selected : [selected]);
+    addPaths(picked.paths);
     textRef.current?.focus();
   };
 
   const pasteFiles = async (files: File[]) => {
     setPasting((count) => count + 1);
-    // 超过上限的那些不处理也不上传（之前先全部解码再截，多选的照片白白吃内存）。
-    const results = await Promise.allSettled(files.slice(0, 12).map(async (picked) => {
-      // 手机上与对话页同一套：大照片缩到 2048、HEIC 转 JPEG（prepareUpload.ts）。
-      const file = remoteUi() ? await prepareUploadQueued(picked) : picked;
-      const path = await savePastedAttachment(file.name || "pasted.png", base64OfBuffer(await file.arrayBuffer()));
-      return { ...attachmentOf(path), size: file.size };
-    }));
+    const { fresh, failed, overLimit } = await uploadFiles(files);
     setPasting((count) => count - 1);
-    const fresh = results.flatMap((entry) => (entry.status === "fulfilled" ? [entry.value] : []));
-    const failed = results.find((entry): entry is PromiseRejectedResult => entry.status === "rejected");
-    if (failed) setError(failed.reason instanceof UploadPrepareError ? t.chat.photoHeicUnsupported : formatBackendError(failed.reason, t.locale));
-    addAttachments(fresh);
+    if (failed !== undefined) setError(uploadFailureText(t, failed));
+    addAttachments(fresh, overLimit && failed === undefined);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
