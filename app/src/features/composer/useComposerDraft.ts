@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject, type SetStateAction } from "react";
 import type { ChatItem } from "../../api";
 import type { useT } from "../../i18n";
-import { imeComposing } from "../../ime";
+import { useHistoryRecall } from "./promptKeys";
 import { formatReviewComments, type ReviewComment } from "../../views/chat/diffComments";
 import { loadStoredDrafts, saveStoredDraft, type Attachment } from "../../views/chat/drafts";
 import { promptRecallText } from "../../views/chat/promptRecall";
@@ -91,7 +91,6 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
 
   // ↑ 取回历史消息(CLI 惯例):空输入框按 ↑ 进入浏览,↑/↓ 前后翻,翻回最新即回到空框;
   // 一旦手动编辑退出浏览态(当前文本保留成草稿)。只浏览自己发过的 user_text。
-  const historyNavRef = useRef<{ index: number } | null>(null);
   const userHistory = useMemo(
     // 召回规则与对话会话共用（chat/promptRecall）。
     () => items
@@ -99,7 +98,8 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
       .filter((text) => text.length > 0),
     [items],
   );
-  useEffect(() => { historyNavRef.current = null; }, [sessionId]);
+  const { recallKey, leaveRecall } = useHistoryRecall({ history: userHistory, idle: !outgoing.trim(), apply: absorb, inputRef: promptInputRef });
+  useEffect(() => { leaveRecall(); }, [sessionId, leaveRecall]);
 
   /// 换会话时取出要换上的草稿。claim=true：临时负 id 被认领成真 id——同一个 PTY 只是换了编号，
   /// 输入框的字和已粘的图原样跟过去，旧编号那条删掉；否则把当前草稿存进旧会话名下，取出新会话的。
@@ -119,8 +119,8 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
   const applyDraft = useCallback((draft: ComposerDraftValue | undefined) => {
     absorb(draft?.prompt ?? "");
     setAttachments(draft?.attachments ?? []);
-    historyNavRef.current = null;
-  }, [absorb]);
+    leaveRecall();
+  }, [absorb, leaveRecall]);
   /// 往某个会话的草稿表里改正文（终端输入框里的原稿搬进对话页时用，见 chat/nativeDraft）。
   const mergeStoredPrompt = useCallback((sid: number, merge: (prompt: string) => string) => {
     const stored = draftsRef.current.get(sid);
@@ -196,50 +196,6 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
     setAttachments((current) => [...files.filter((file) => !current.some((kept) => kept.path === file.path)), ...current]);
   };
 
-  /// ↑ / ↓ 召回自己发过的话。按下的键归召回处理时返回 true（调用方就此 return）。
-  /// 空框(或已在浏览态)时 ↑ 往前翻,↓ 往回,翻回最新回到空框。有草稿时 ↑ 保持原生光标语义,
-  /// 不抢多行编辑。浏览态下也只在光标位于首行时才翻上一条、末行时才翻下一条（shell 与 Claude Code
-  /// CLI 惯例）：召回一条多行提示词想改中间一行，按 ↑ 就被换成另一条（UI 调研 chat #12）。
-  /// 按逻辑行（换行符）判，不按软换行。
-  const recallKey = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
-    const caret = event.currentTarget;
-    const onFirstLine = !caret.value.slice(0, caret.selectionStart).includes("\n");
-    const onLastLine = !caret.value.slice(caret.selectionEnd).includes("\n");
-    if (event.key === "ArrowUp" && !imeComposing(event) && userHistory.length > 0
-      && (historyNavRef.current !== null || !outgoing.trim()) && onFirstLine) {
-      const at = historyNavRef.current?.index ?? userHistory.length;
-      if (at > 0) {
-        event.preventDefault();
-        const next = at - 1;
-        historyNavRef.current = { index: next };
-        absorb(userHistory[next]);
-        requestAnimationFrame(() => {
-          const el = promptInputRef.current;
-          el?.setSelectionRange(el.value.length, el.value.length);
-        });
-      }
-      return true;
-    }
-    if (event.key === "ArrowDown" && historyNavRef.current !== null && !imeComposing(event) && onLastLine) {
-      event.preventDefault();
-      const next = historyNavRef.current.index + 1;
-      if (next >= userHistory.length) {
-        historyNavRef.current = null;
-        absorb("");
-      } else {
-        historyNavRef.current = { index: next };
-        absorb(userHistory[next]);
-        requestAnimationFrame(() => {
-          const el = promptInputRef.current;
-          el?.setSelectionRange(el.value.length, el.value.length);
-        });
-      }
-      return true;
-    }
-    return false;
-  };
-  /// 手动编辑退出 ↑ 召回的浏览态。
-  const leaveRecall = () => { historyNavRef.current = null; };
 
   return {
     prompt, setPrompt, promptRef,

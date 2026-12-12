@@ -1,7 +1,8 @@
 import type { RefObject, SetStateAction } from "react";
 import { hasEscLayers } from "../../escLayers";
 import { useT } from "../../i18n";
-import { enterSends, imeComposing } from "../../ime";
+import { imeComposing } from "../../ime";
+import { enterIntent, enterKeyHint } from "./promptKeys";
 import { remoteUi } from "../../remoteMode";
 import { cardLockHint, type CardLock } from "../../views/chat/composerCardLock";
 import { runningPlaceholder, runningSendMode } from "../../views/chat/sendCopy";
@@ -77,7 +78,7 @@ export function ComposerInput(props: ComposerInputProps) {
   } = props;
   const prompt = composer.prompt;
   return <textarea
-    enterKeyHint={enterSends() ? "send" : "enter"}
+    enterKeyHint={enterKeyHint()}
     ref={promptInputRef}
     value={prompt}
     rows={1}
@@ -127,17 +128,11 @@ export function ComposerInput(props: ComposerInputProps) {
           return;
         }
       }
-      if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !imeComposing(event)) {
-        event.preventDefault();
-        if (canInterrupt && hasDraft) void interruptAndSend();
-        else void sendPrompt();
-        return;
-      }
-      // 手机触屏上回车留给换行，发送走发送钮。
-      if (event.key === "Enter" && !event.shiftKey && !imeComposing(event) && enterSends()) {
-        event.preventDefault();
-        void sendPrompt();
-      }
+      const intent = enterIntent(event);
+      if (!intent) return;
+      event.preventDefault();
+      if (intent === "modSend" && canInterrupt && hasDraft) void interruptAndSend();
+      else void sendPrompt();
     }}
   />;
 }
