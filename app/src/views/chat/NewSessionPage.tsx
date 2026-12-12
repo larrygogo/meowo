@@ -39,8 +39,10 @@ import { busyProps } from "../../busyButton";
 /** 「最近会话」列几条（对照 Kimi 新建页输入框下的最近会话，更多去会话管理页）。 */
 const RECENT_LIMIT = 5;
 
+import { type NewSessionPrefill } from "./useMainPages";
+
 export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, onMoreSessions, onClose }: {
-  prefill: { cwd?: string | null; provider?: string | null };
+  prefill: NewSessionPrefill;
   /** 点「最近会话」里的一条：直接回到那条会话接着聊。 */
   onOpenSession?: (sessionId: number) => void;
   /** 「查看更多」：去会话管理页，预选当前工作区。 */
@@ -60,9 +62,10 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   const [allDirsOpen, setAllDirsOpen] = useState(false);
   const [initialDraft] = useState(loadStoredNewSessionDraft);
   const prefillCwd = normalizePath(prefill.cwd ?? "");
+  const hasItemPrefill = prefill.initialPrompt != null || (prefill.initialAttachments?.length ?? 0) > 0;
   // 正文和附件是写给某个工作区的：带别的工作区预填打开（如工作区菜单里的「新建会话」）时不恢复，
   // 也不拿这页的空输入框覆盖它，回到原工作区或不带预填打开时还在（PR #287 审查）。
-  const [restoreText] = useState(() => !prefillCwd || (initialDraft !== null && pathKey(initialDraft.promptCwd) === pathKey(prefillCwd)));
+  const [restoreText] = useState(() => !hasItemPrefill && (!prefillCwd || (initialDraft !== null && pathKey(initialDraft.promptCwd) === pathKey(prefillCwd))));
   const form = useNewSessionForm(prefillCwd, (prefill.provider ?? null) as AgentId | null, initialDraft);
   const { cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError, agents, avail, opts, setOpts,
     activeProfiles, relayPins, relaySwitch, pickApiModel, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, modelCatalog, uncertainModels, modelCatalogReady, dynamicChoices,
@@ -75,10 +78,16 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   const pinnedOptions = (pinned: string) => apiSwitch
     ? apiSwitch.models.map((model) => ({ value: model, label: model, short: model }))
     : [{ value: "", label: pinned, short: pinned }];
-  const [message, setMessage] = useState(restoreText ? initialDraft?.prompt ?? "" : "");
+  const [message, setMessage] = useState(
+    hasItemPrefill ? (prefill.initialPrompt ?? "") : restoreText ? initialDraft?.prompt ?? "" : "",
+  );
   // 粘进来的截图/文件（用户反馈：新建页粘不了图，只能等会话起来再贴一次）。和对话页同一套
   // 落盘与附件形状，发出去后交给对话页的发送通道，原生贴图 / 附路径降级都在那边。
-  const [attachments, setAttachments] = useState<Attachment[]>(restoreText ? initialDraft?.attachments ?? [] : []);
+  const [attachments, setAttachments] = useState<Attachment[]>(
+    hasItemPrefill
+      ? (prefill.initialAttachments ?? [])
+      : restoreText ? initialDraft?.attachments ?? [] : [],
+  );
   const [blankText] = useState(() => ({ message, attachments }));
   // 没恢复草稿正文的这页，用户动过输入框之后才接管草稿里的正文。
   const ownsTextRef = useRef(restoreText);
@@ -470,6 +479,13 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
           <div className="nsp-where nsp-m-where" data-testid="nsp-where">
             {surfacePill}
           </div>
+          {prefill.itemId != null && prefill.itemTitle && (
+            <div className="nsp-item-banner" data-testid="nsp-item-banner">
+              {prefill.itemRole === "child"
+                ? t.items.newSessionChildOf(prefill.itemTitle)
+                : t.items.newSessionForItem(prefill.itemTitle)}
+            </div>
+          )}
           {orphansBlock}
           {notes}
         </div>
@@ -509,6 +525,13 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
           />
           {surfacePill}
         </div>
+        {prefill.itemId != null && prefill.itemTitle && (
+          <div className="nsp-item-banner" data-testid="nsp-item-banner">
+            {prefill.itemRole === "child"
+              ? t.items.newSessionChildOf(prefill.itemTitle)
+              : t.items.newSessionForItem(prefill.itemTitle)}
+          </div>
+        )}
         {orphansBlock}
         {composer}
 

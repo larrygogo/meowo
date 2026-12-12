@@ -108,7 +108,7 @@ pub struct SessionContext {
 /// 失败（busy handler 不生效）。IMMEDIATE 开局即取写锁（冲突走 busy_timeout 等待），
 /// 配本守卫保证任何错误路径都不会把写锁/未决事务留在连接上。
 pub(crate) struct ImmediateTx<'a> {
-    conn: &'a Connection,
+    pub(crate) conn: &'a Connection,
     committed: bool,
 }
 
@@ -250,7 +250,8 @@ impl Store {
     /// v35: （只在开发分支用过的回填，已作废；v36 的补列对 v35 库同样生效。）
     /// v36: sessions 加 origin_known 列（这条会话由认得 created_in_meowo 的版本写入，来源可信）。
     /// v37: 加 session_profile_history 表（会话换账号前在哪个账号、用到什么时候）。
-    const USER_VERSION: i64 = 37;
+    /// v38: 加 items / item_sessions / item_ledger 表（工作区事项主线、主从会话关联、AI 进展台账）。
+    const USER_VERSION: i64 = 38;
 
     /// 一次性建表 + 迁移 + 建索引，用 `PRAGMA user_version` 门控：已是最新版直接返回，
     /// 避免 statusline/hook 每次 open 都重跑 DDL 与注定失败的 ALTER（hot-path 浪费）。

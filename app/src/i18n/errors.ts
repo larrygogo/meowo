@@ -44,6 +44,13 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "pr/not_found", exact: true, zh: "没有找到这个 PR", en: "The pull request was not found" },
   { m: "pr/event_not_found", exact: true, zh: "当前会话里找不到这条 PR 动态", en: "This PR update isn't in the current session" },
   { m: "pr/monitor_not_found", exact: true, zh: "当前会话没有在监控这个 PR", en: "The current session isn't monitoring this PR" },
+  // 事项（主线）命令错误（src-tauri/src/items.rs）。
+  { m: "item/workspace_required", exact: true, zh: "请先选一个工作区", en: "Choose a workspace first" },
+  { m: "item/title_empty", exact: true, zh: "请先写清事项标题", en: "Enter a title for this item" },
+  { m: "item/not_found", exact: true, zh: "找不到这条事项，可能已被删除或合并", en: "This item wasn't found. It may have been deleted or merged" },
+  { m: "item/merge_same", exact: true, zh: "不能把事项和它自己合并", en: "Cannot merge an item into itself" },
+  { m: "item/invalid_image", exact: true, zh: "图片格式无法识别或已损坏", en: "The image couldn't be read or is damaged" },
+  { m: "item/store_failed", zh: "保存事项失败", en: "Failed to save item", tail: true },
   // 会话里切模型 / 模式（任务 20261114-tui-model-switch，src-tauri/src/session_settings.rs 与 lead_native 两个服务模块）。
   { m: "settings/current_unknown", exact: true, zh: "无法确认会话当前的模式，没有切换。打开模式菜单后再试", en: "Couldn't confirm the session's current mode, so nothing was switched. Open the mode menu and try again" },
   { m: "settings/composer_not_empty", exact: true, zh: "终端输入框里有未发送的内容，没有切换", en: "The terminal input box has unsent text, so nothing was switched" },

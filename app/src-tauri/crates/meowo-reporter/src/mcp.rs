@@ -37,6 +37,9 @@ const SEND_FILE: &str = meowo_agent::images::SEND_FILE;
 const NOTIFY_USER: &str = meowo_agent::images::NOTIFY_USER;
 const ASK_FORM: &str = meowo_agent::images::ASK_FORM;
 const SHOW_HTML: &str = meowo_agent::images::SHOW_HTML;
+const ADD_ITEM: &str = meowo_agent::images::ADD_ITEM;
+const UPDATE_ITEM: &str = meowo_agent::images::UPDATE_ITEM;
+const FINISH_ITEM: &str = meowo_agent::images::FINISH_ITEM;
 
 /// 不受浏览器开关约束的那组（发图、对照、方案卡、交文件、提醒、表单、视图卡）。
 fn is_image_tool(name: &str) -> bool {
@@ -163,6 +166,8 @@ const SEND_IMAGE_HINT: &str = concat!(
     "要用户看动效、交互、可以悬停看数值的图，或者几种交互方案对比时，用 show_html 把一段 HTML 嵌进对话（静态画面还是截图用 send_image）。页面要自带全部内容：CSS、JS、SVG 都内联，页面不联网（CDN 也加载不了）；跟随深浅主题用 prefers-color-scheme。页面里调用 meowo.send(\"一句话\") 会把这句话放进用户的输入框，适合做「选这个」之类的按钮。offer_choices 的方案也可以给 html，交互方案放进方案卡里比。",
     "\n\n",
     "起了 dev server 让用户看效果时，把地址写成可点的 http://localhost:端口 链接：用户在手机上点它，Meowo 会把这个端口开给手机看。所以页面里请求后端用相对路径（配 dev server 的 proxy），不要写死 http://localhost:3000 这类别的端口，手机上那个地址指向的是手机自己。dev server 要用你自己的后台运行方式起（让它留在你的进程下面），不要用 & 、nohup 或 Start-Process 把它甩出去，否则 Meowo 认不出它是这个会话的，不会开给手机。",
+    "\n\n",
+    "用户让你顺手记下一件事（如「记下来」「回头弄」），用 add_item 记进当前工作区（支持带图片路径），不要打断正在做的事；如果你正在推进一条已关联的事项，用 update_item 同步当前方案、阶段结论或进展台账（已做/在做/未做/不做），事项做完收尾时用 finish_item 收起并写一句最终结论。",
 );
 
 const INSTRUCTIONS_IMAGES_ONLY: &str = SEND_IMAGE_HINT;
@@ -189,6 +194,8 @@ const INSTRUCTIONS_WITH_BROWSER: &str = concat!(
     "要用户看动效、交互、可以悬停看数值的图，或者几种交互方案对比时，用 show_html 把一段 HTML 嵌进对话（静态画面还是截图用 send_image）。页面要自带全部内容：CSS、JS、SVG 都内联，页面不联网（CDN 也加载不了）；跟随深浅主题用 prefers-color-scheme。页面里调用 meowo.send(\"一句话\") 会把这句话放进用户的输入框，适合做「选这个」之类的按钮。offer_choices 的方案也可以给 html，交互方案放进方案卡里比。",
     "\n\n",
     "起了 dev server 让用户看效果时，把地址写成可点的 http://localhost:端口 链接：用户在手机上点它，Meowo 会把这个端口开给手机看。所以页面里请求后端用相对路径（配 dev server 的 proxy），不要写死 http://localhost:3000 这类别的端口，手机上那个地址指向的是手机自己。dev server 要用你自己的后台运行方式起（让它留在你的进程下面），不要用 & 、nohup 或 Start-Process 把它甩出去，否则 Meowo 认不出它是这个会话的，不会开给手机。",
+    "\n\n",
+    "用户让你顺手记下一件事（如「记下来」「回头弄」），用 add_item 记进当前工作区（支持带图片路径），不要打断正在做的事；如果你正在推进一条已关联的事项，用 update_item 同步当前方案、阶段结论或进展台账（已做/在做/未做/不做），事项做完收尾时用 finish_item 收起并写一句最终结论。",
 );
 
 /// 发图失败的回执固定以 `[Image error: <code>] ` 开头（contract.md）：app 侧的失败已带前缀，
@@ -215,6 +222,20 @@ fn prepare_args(tool: &str, mut args: Value) -> Value {
                     if let Some(path) = absolute_source(source, cwd.as_deref()) {
                         option[key] = json!(path.to_string_lossy());
                     }
+                }
+            }
+        }
+        return args;
+    }
+    if tool == ADD_ITEM {
+        let cwd = std::env::current_dir().ok();
+        if let Some(images) = args.get_mut("images").and_then(Value::as_array_mut) {
+            for img in images {
+                let Some(source) = img.as_str().map(str::trim) else {
+                    continue;
+                };
+                if let Some(path) = absolute_source(source, cwd.as_deref()) {
+                    *img = json!(path.to_string_lossy());
                 }
             }
         }
@@ -446,8 +467,78 @@ fn show_html_tool() -> Value {
     )
 }
 
+fn add_item_tool() -> Value {
+    tool(
+        ADD_ITEM,
+        "在 Meowo 工作区记下一条新事项（未开始状态，不启动新会话）。用户在当前会话中提到「记下来」「回头弄」或发现另一个待处理问题时调用。来源由 Meowo 按当前会话自动填写，不需要自己写。支持附带本机图片路径。",
+        json!({
+            "title": { "type": "string", "description": "事项标题，一句话说清要做什么（动词开头，60 字以内）" },
+            "note": { "type": "string", "description": "可选。背景、复现步骤、现象说明或链接" },
+            "workspace": { "type": "string", "description": "可选。目标工作区名称或目录；不填则记进当前会话所在工作区" },
+            "images": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "可选。要附带的本机图片路径列表（会复制到 Meowo 持久目录）"
+            }
+        }),
+        &["title"],
+    )
+}
+
+fn update_item_tool() -> Value {
+    let ledger_entry = json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "可选。条目稳定编号" },
+            "text": { "type": "string", "description": "这项具体内容（一句话）" },
+            "status": { "type": "string", "enum": ["open", "active", "done", "dropped"], "description": "open=待处理，active=正在做，done=已做完，dropped=决定不做" },
+            "note": { "type": "string", "description": "可选。补充说明或阶段结论" }
+        },
+        "required": ["text", "status"]
+    });
+    tool(
+        UPDATE_ITEM,
+        "更新当前会话关联事项的备注、当前方案、阶段结论或进展台账（只允许改当前会话关联的事项）。调研完或推进完一步后调用，这样用户在右侧进展面板就能一眼看到方案、已做/未做/不做的项，换另一个会话继续时也能自动带上结论。",
+        json!({
+            "item_id": { "type": "integer", "description": "可选。事项编号；不填则自动更新当前会话关联的事项" },
+            "note": { "type": "string", "description": "可选。更新事项备注或追加说明" },
+            "plan": { "type": "string", "description": "可选。当前推进方案（简明几句话）" },
+            "conclusion": { "type": "string", "description": "可选。阶段结论或根因总结（下次派子会话或换 Agent 继续时会自动带上）" },
+            "ledger": {
+                "type": "array",
+                "items": ledger_entry,
+                "description": "可选。整份最新进展台账列表（会替换旧台账）"
+            }
+        }),
+        &[],
+    )
+}
+
+fn finish_item_tool() -> Value {
+    tool(
+        FINISH_ITEM,
+        "把当前会话关联的事项标记为已完成并收起。只在确认这件事项已经收尾交付时调用。",
+        json!({
+            "item_id": { "type": "integer", "description": "可选。事项编号；不填则完成当前会话关联的事项" },
+            "conclusion": { "type": "string", "description": "可选。最终结论（比如改了什么、PR 或验证结果）" }
+        }),
+        &[],
+    )
+}
+
 fn tools(options: Options) -> Vec<Value> {
-    let mut list = vec![send_image_tool(), compare_images_tool(), offer_choices_tool(), send_file_tool(), notify_user_tool(), ask_form_tool(), show_html_tool()];
+    let mut list = vec![
+        send_image_tool(),
+        compare_images_tool(),
+        offer_choices_tool(),
+        send_file_tool(),
+        notify_user_tool(),
+        ask_form_tool(),
+        show_html_tool(),
+        add_item_tool(),
+        update_item_tool(),
+        finish_item_tool(),
+    ];
     if options.browser {
         list.extend(browser_tools());
     }
@@ -614,7 +705,20 @@ mod tests {
         .unwrap();
         assert_eq!(
             names(&list),
-            ["send_image", "compare_images", "offer_choices", "send_file", "notify_user", "ask_form", "show_html"].map(String::from).to_vec()
+            [
+                "send_image",
+                "compare_images",
+                "offer_choices",
+                "send_file",
+                "notify_user",
+                "ask_form",
+                "show_html",
+                "add_item",
+                "update_item",
+                "finish_item",
+            ]
+            .map(String::from)
+            .to_vec()
         );
         let reply = respond(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "browser_snapshot" } }), Some(&channel), IMAGES_ONLY).unwrap();
         assert_eq!(reply["result"]["isError"], true);

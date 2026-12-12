@@ -96,6 +96,8 @@ impl PtyHost for AppPtyHost {
         // 原函数只在非测试构建存在；pty 的调用点同样带 cfg(not(test))，测试里不会走到这里。
         #[cfg(not(test))]
         crate::prompt_queue::move_prompt_queue(db, from, to);
+        // 同步把临时负 id 挂靠的事项关联迁到认领后的正式会话 id。
+        crate::items::remap_session_link(db, from, to);
         #[cfg(test)]
         let _ = (db, from, to);
     }
@@ -170,6 +172,8 @@ impl PtyHost for AppPtyHost {
                 Some(app) => crate::chat_files::notify_user(&app, session_id, args),
                 None => Err("Meowo 还没准备好，提醒没发出去".to_string()),
             }
+        } else if tool == "add_item" || tool == "update_item" || tool == "finish_item" {
+            crate::items::handle_mcp_tool(app, session_id, tool, args)
         } else {
             crate::browser_agent::handle(session_id, tool, args)
         }

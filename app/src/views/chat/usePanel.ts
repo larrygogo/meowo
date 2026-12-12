@@ -227,6 +227,8 @@ export function usePanel(sessionId: number, cwd: string | null, onError: (messag
     openFiles: () => update((prev) => openSingleton(prev, "files")),
     /** Lead 面板「在侧边面板打开」、停靠区「已在侧边面板」那行：开着就切过去，没开就新加；面板收起时一并展开。 */
     openLead: () => update((prev) => openSingleton(prev, "lead")),
+    /** 事项「进展」页签：开着就切过去，没开就新加；面板收起时一并展开。 */
+    openItem: () => update((prev) => openSingleton(prev, "item")),
     /** 对话里点了改过的文件：打开「更改」并定位到它的 diff（path 为绝对路径，见 panelReveal.ts）。 */
     revealDiff: (path: string) => update((prev) => revealIn(prev, "diff", path)),
     /** 在「文件」里打开它：改动页的退路，以及对话里点了回复、读取/搜索行上的文件路径（有行号就定位到那一行）。 */
@@ -353,6 +355,8 @@ export function tabTitle(tab: PanelTab, shells: ReadonlyMap<number, ShellTermina
       return t.chat.filesTab;
     case "lead":
       return t.chat.leadEntry;
+    case "item":
+      return t.items.tabLabel;
     case "term":
     {
       const info = tab.shellId !== null ? shells.get(tab.shellId) : undefined;

@@ -3,6 +3,7 @@ import type { BrowserPaneInfo, ShellTerminalInfo } from "../../api";
 import { useT } from "../../i18n";
 import { BrowserPane } from "./BrowserPane";
 import { LeadPanelTab, type LeadTaskState } from "./LeadPanel";
+import { ItemProgressPanel } from "../../features/items/ItemProgressPanel";
 import { PathMenu, type PathMenuItem } from "./pathMenu";
 import type { ScmReveal } from "./SourceControl";
 import { filesTarget, locateChange } from "./panelReveal";
@@ -96,6 +97,7 @@ export const SidePanel = memo(function SidePanel(props: Props) {
     if (!open.has("files")) items.push({ key: "files", label: t.chat.filesTab, icon: ICONS.files, hint: mod(PANEL_SHORTCUTS.files), onSelect: actions.openFiles });
     // Lead 只在这个会话确实有任务时列：没任务的会话开出来只有一句「没有任务」。
     if (model.lead?.task && !open.has("lead")) items.push({ key: "lead", label: t.chat.leadEntry, icon: ICONS.lead, onSelect: actions.openLead });
+    if (model.itemData && !open.has("item")) items.push({ key: "item", label: t.items.tabLabel, icon: ICONS.item, onSelect: actions.openItem });
     return items;
   };
   const tabMenu = (tab: PanelTab, x: number, y: number) => {
@@ -239,6 +241,15 @@ export const SidePanel = memo(function SidePanel(props: Props) {
         )
         : <p className="side-panel-empty">{t.chat.diffNoRepo}</p>)}
       {active?.type === "lead" && !collapsed && <LeadPanelTab cwd={cwd} lead={model.lead ?? NO_LEAD} />}
+      {active?.type === "item" && !collapsed && model.itemData && (
+        <ItemProgressPanel
+          item={model.itemData.item}
+          allItems={model.itemData.allItems}
+          currentSessionId={model.sessionId}
+          sessionMap={model.itemData.sessionMap}
+          actions={model.itemData.actions}
+        />
+      )}
       {active?.type === "files" && (
         <FilesTab
           model={model}

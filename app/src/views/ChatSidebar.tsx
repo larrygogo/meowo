@@ -39,6 +39,10 @@ import { icChevronsDownUp, icChevronsUpDown, icClock, icFilter, icGrip, icMinus,
 import { icCheck, icChevronDown, icFolder, icFolderOpen, icFolders, icFoldersOpen, icMore, icSearch, icSettings } from "../icons/glyphs";
 import { canContinueHere, confirmContinueHere } from "../externalSessions";
 import { FALLBACK_GRID } from "./chat/terminalGrid";
+import type { ItemsStoreState } from "../features/items/useItems";
+import { SidebarChildSessions, SidebarWorkspaceItems } from "../features/items/SidebarItemTree";
+import { ItemCreateModal } from "../features/items/ItemCreateModal";
+import type { ItemDto } from "../api";
 
 /** 每翻一页新增的会话数。滚到底自动加载下一页，直到后端带回 next_cursor = null 为止。 */
 const PAGE_LIMIT = 60;
@@ -253,8 +257,12 @@ function SidebarEmptyNext({ newSessionActive, t }: { newSessionActive: boolean; 
   );
 }
 
-function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visibleOrderRef, attentionIdsRef, searchInputRef, width, remoteSettings = false, onSelect, onPrefetch, onCollapse, onOpenAdmin, onOpenSettings }: {
+function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSessionActive, approvalAwaitingIds, visibleOrderRef, attentionIdsRef, searchInputRef, width, remoteSettings = false, onSelect, onSelectItem, onStartItem, onPrefetch, onCollapse, onOpenAdmin, onOpenSettings }: {
   activeId: number;
+  /** 主区正开着未开始事项草稿页时的高亮 id。 */
+  activeItemId?: number | null;
+  /** 工作区事项全量状态（由 ChatWindow / RemoteSessionList 共享传入）。 */
+  itemsState?: ItemsStoreState;
   /** 主区正开着新建会话页：「新建会话」行高亮（对照 Kimi），会话行都不高亮。 */
   newSessionActive?: boolean;
   /** 有待授权请求的非当前会话：靠这里的徽标召唤用户。后端 **会** 为 broker 接管的审批把
@@ -275,6 +283,10 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
    *  宽屏走停靠侧栏、不进列表页，主题和保持唤醒找不到入口（调研 m7）。 */
   remoteSettings?: boolean;
   onSelect: (id: number) => void;
+  /** 选中未开始事项：主区打开轻草稿页。 */
+  onSelectItem?: (itemId: number) => void;
+  /** 创建完事项并选择「记下并交给 Agent」。 */
+  onStartItem?: (item: ItemDto) => void;
   /** 预取首屏（父层 historyCache）：手指按下、鼠标悬停片刻即触发，点进去时多半已有快照。 */
   onPrefetch?: (id: number) => void;
   onCollapse: () => void;
@@ -887,9 +899,21 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps -- sortMode 是重排信号，切排序方式时按置顶再排一次，保留原行为
   }, [sessions, starred, sortMode, agentFilter]);
+  // 「记一条事项」快速弹窗：null = 关闭，string = 预选工作区 cwd（空串表示由弹窗取首个）。
+  const [createItemWs, setCreateItemWs] = useState<string | null>(null);
+  const sessionMap = useMemo(() => {
+    const map = new Map<number, LiveSession>();
+    for (const s of sessions ?? []) map.set(s.session.id, s);
+    return map;
+  }, [sessions]);
+  const nestedChildren = itemsState?.nestedChildSessionIds;
   // 外部会话（不是在 Meowo 里建的）由后端按设置「显示外部会话」过滤：关着时根本不在这一页里，
   // 开着时和其他会话同一套排序、分组，不单独成组（2026-12-06 用户：勾上后按正常逻辑展示）。
-  const ordered = orderedAll;
+  // 已作为主线子会话挂载的会话在主线行下缩进展示，不再在顶层重复平铺。
+  const ordered = useMemo(() => {
+    if (!orderedAll || !nestedChildren || nestedChildren.size === 0 || search.trim()) return orderedAll;
+    return orderedAll.filter((s) => !nestedChildren.has(s.session.id));
+  }, [orderedAll, nestedChildren, search]);
   // 「继续」：与对话页门卡同一个接管（结束外部进程、在 Meowo 的终端里恢复），同一个确认框。
   // 成功后后端把它当托管会话，下一次刷新它就回到正常列表、恢复提醒；随即打开它。
   const [continuingId, setContinuingId] = useState<number | null>(null);
@@ -1513,6 +1537,25 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     );
   };
 
+  const renderItemWithChildren = (item: LiveSession) => {
+    const link = itemsState?.bySessionId.get(item.session.id);
+    const isMainWithChildren = link && link.mainSessionId === item.session.id && link.item.sessions.length > 1;
+    if (!isMainWithChildren) return renderItem(item);
+    return (
+      <Fragment key={`tree-${item.session.id}`}>
+        {renderItem(item)}
+        <SidebarChildSessions
+          item={link.item}
+          mainSessionId={item.session.id}
+          activeSessionId={activeId}
+          sessionMap={sessionMap}
+          approvalAwaitingIds={approvalAwaitingIds}
+          onSelectSession={onSelect}
+        />
+      </Fragment>
+    );
+  };
+
   return (
     <aside className="chat-sidebar" style={width != null ? { width } : undefined}>
       {/* macOS：红绿灯独占一行（52px 带内垂直居中），按钮行整行下移——挤在红绿灯
@@ -1546,6 +1589,18 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
           <Icon glyph={icPlusCircle} size={16} />
           <span>{t.sticker.newSession}</span>
         </button>
+        {itemsState && onSelectItem && (
+          <button
+            type="button"
+            className="chat-sidebar-note-item-btn"
+            data-tip={t.items.recordAction}
+            aria-label={t.items.recordAction}
+            data-testid="sidebar-new-item-btn"
+            onClick={() => setCreateItemWs(dirFilter ?? dirOptions[0]?.value ?? "")}
+          >
+            <span>{t.items.recordShort}</span>
+          </button>
+        )}
         {remoteSettings && <RemoteSettings />}
       </div>
       {/* 会话搜索（Ctrl/Cmd+F 聚焦）：标题/仓库名下沉后端 LIKE，与看板同一条通道。 */}
@@ -1800,7 +1855,19 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                   {/* 组内的行包一层：手机列表里它是一张分组卡（一组一张、行间细线），
                       别处 display: contents，布局与不包时逐像素一样。 */}
                   <div className="chat-sidebar-group-card">
-                  {shown.map(renderItem)}
+                  {!isFolded && itemsState && onSelectItem && group.cwd && (
+                    <SidebarWorkspaceItems
+                      items={itemsState.byWorkspace.get(pathKey(group.cwd)) ?? []}
+                      archivedView={archivedView}
+                      activeItemId={activeItemId}
+                      activeSessionId={activeId}
+                      sessionMap={sessionMap}
+                      approvalAwaitingIds={approvalAwaitingIds}
+                      onSelectItem={onSelectItem}
+                      onSelectSession={onSelect}
+                    />
+                  )}
+                  {shown.map(renderItemWithChildren)}
                   </div>
                 </div>
                 )}
@@ -1808,7 +1875,43 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
               );
             })
           // 不分组时整份列表也是一张卡（同分组卡），不再一行一卡。
-          : <div className="chat-sidebar-group-card">{(ordered ?? []).map(renderItem)}</div>}
+          : <div className="chat-sidebar-group-card">{(ordered ?? []).map(renderItemWithChildren)}</div>}
+        {/* 尚无任何会话、但已有未开始事项的工作区组：让新记下的事项立即可见可点。 */}
+        {!search.trim() && itemsState && onSelectItem && (() => {
+          const renderedWsKeys = new Set((renderedGroups ?? []).map((g) => pathKey(g.group.cwd ?? "")));
+          const orphanEntries = [...itemsState.byWorkspace.entries()].filter(([wsKey, list]) => {
+            if (renderedWsKeys.has(wsKey)) return false;
+            if (dirFilter && pathKey(dirFilter) !== wsKey) return false;
+            return list.some((it) => (archivedView ? it.done : !it.done));
+          });
+          if (orphanEntries.length === 0) return null;
+          return orphanEntries.map(([wsKey, list]) => {
+            const wsCwd = list[0]?.workspaceCwd ?? "";
+            return (
+              <div key={`item-only-${wsKey}`} className="chat-sidebar-group">
+                <WorkspaceHeader
+                  cwd={wsCwd}
+                  count={list.length}
+                  folded={false}
+                  onToggle={() => {}}
+                  leading={<Icon glyph={workspaceOf(wsCwd) ? icFoldersOpen : icFolderOpen} size={16} className="chat-workspace-folder" />}
+                />
+                <div className="chat-sidebar-group-card">
+                  <SidebarWorkspaceItems
+                    items={list}
+                    archivedView={archivedView}
+                    activeItemId={activeItemId}
+                    activeSessionId={activeId}
+                    sessionMap={sessionMap}
+                    approvalAwaitingIds={approvalAwaitingIds}
+                    onSelectItem={onSelectItem}
+                    onSelectSession={onSelect}
+                  />
+                </div>
+              </div>
+            );
+          });
+        })()}
         {/* 下一页在路上。挂在真实在途状态上：翻页失败会清掉它，不会留下一个永远
             转不完的 loading 行。 */}
         {sessions !== null && sessions.length > 0 && growing && (
@@ -1906,6 +2009,22 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
       )}
       {/* 常驻底部：会话列表可能很长并滚动，设置入口不能跟着滚走。
           远程 v1 不含设置页(宿主执行类,default-deny)——整条底栏隐藏。 */}
+      {createItemWs !== null && onSelectItem && (
+        <ItemCreateModal
+          defaultWorkspace={createItemWs || null}
+          workspaces={dirOptions}
+          onCreated={(created) => {
+            itemsState?.refresh();
+            onSelectItem(created.id);
+          }}
+          onStartNow={(created) => {
+            itemsState?.refresh();
+            if (onStartItem) onStartItem(created);
+            else onSelectItem(created.id);
+          }}
+          onClose={() => setCreateItemWs(null)}
+        />
+      )}
       {!remoteUi() && (
       <div className="chat-sidebar-footer">
         <button

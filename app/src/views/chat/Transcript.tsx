@@ -28,7 +28,8 @@ import { FoldScopeContext, foldScope } from "./foldMemory";
 import { isSubagentDelegation, type ToolResultItem } from "./shared";
 import { liveTurnStart, SessionAliveContext, TurnLiveContext, type TurnActivity } from "./toolState";
 import { markEntering, trackEntering, type EnterTrack } from "./enterMotion";
-import { isChoicesTool, isCompareTool, isFileTool, isFormTool, isImageMessage, isNotifyTool, isPlanNote, isViewTool } from "./imageTools";
+import { isChoicesTool, isCompareTool, isFileTool, isFormTool, isImageMessage, isItemTool, isNotifyTool, isPlanNote, isViewTool } from "./imageTools";
+import { ItemEventLine } from "../../features/items/ItemEventLine";
 import { PlanNote } from "./PlanPanel";
 import { ViewMessage } from "./ViewCard";
 import { FileMessage, NotifyMessage } from "./FileCard";
@@ -472,6 +473,8 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
               ? <NotifyMessage item={entry} result={results.get(entry.id)} />
               : isViewTool(entry)
               ? <ViewMessage item={entry} result={results.get(entry.id)} />
+              : isItemTool(entry)
+              ? <ItemEventLine item={entry} result={results.get(entry.id)} />
               : entry.name === ASK_TOOL
               ? <AskMessage item={entry} result={results.get(entry.id)} />
               : <SentImageMessage item={entry} result={results.get(entry.id)} />}

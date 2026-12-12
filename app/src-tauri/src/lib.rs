@@ -39,6 +39,7 @@ mod git_target;
 mod git_tool;
 mod hook_server;
 mod island;
+mod items;
 mod journal;
 mod lead;
 mod lead_conversation;
@@ -2125,6 +2126,17 @@ pub fn run() {
             workspace::workspace_list,
             workspace::workspace_create,
             workspace::workspace_update,
+            items::item_list,
+            items::item_get,
+            items::item_create,
+            items::item_update,
+            items::item_set_done,
+            items::item_delete,
+            items::item_link_session,
+            items::item_set_ledger_status,
+            items::item_split_ledger,
+            items::item_merge,
+            items::item_save_image,
             open_new_session_window,
             window::open_session_admin,
             open_latest_chat

@@ -1,0 +1,83 @@
+import type { ItemDto, ItemLedgerEntryDto } from "../../api";
+import type { Attachment } from "../../views/chat/drafts";
+
+/**
+ * 事项启动会话 / 派子会话 / 接着做时的预填提示词构造器（纯函数，无副作用）。
+ * 目的：把用户之前记下的文字、附图、已有方案与上一段结论带进新会话的第一句话，
+ * 避免用户重复复述背景。
+ */
+export function buildStartItemPrompt(item: ItemDto): { prompt: string; attachments: Attachment[] } {
+  const lines: string[] = [item.title.trim()];
+  if (item.note.trim()) {
+    lines.push("", item.note.trim());
+  }
+  if (item.plan.trim()) {
+    lines.push("", `当前方案：${item.plan.trim()}`);
+  }
+  if (item.conclusion.trim()) {
+    lines.push("", `已有结论：${item.conclusion.trim()}`);
+  }
+  return {
+    prompt: lines.join("\n").trim(),
+    attachments: itemAttachmentsToDraft(item),
+  };
+}
+
+/**
+ * 为已在进行中的事项派生子会话或接着做：带上主线标题、当前方案、已有结论，
+ * 以及可选聚焦的某条台账条目，让新开的 Agent 能直接接着推进。
+ */
+export function buildChildSessionPrompt(
+  item: ItemDto,
+  focusEntry?: ItemLedgerEntryDto | null,
+): { prompt: string; attachments: Attachment[] } {
+  const lines: string[] = [`主线事项：${item.title.trim()}`];
+  if (focusEntry) {
+    lines.push(`本次聚焦推进：${focusEntry.text.trim()}`);
+    if (focusEntry.note.trim()) {
+      lines.push(`补充说明：${focusEntry.note.trim()}`);
+    }
+  }
+  if (item.plan.trim()) {
+    lines.push("", `当前方案：\n${item.plan.trim()}`);
+  }
+  if (item.conclusion.trim()) {
+    lines.push("", `前序结论：\n${item.conclusion.trim()}`);
+  }
+  if (!item.plan.trim() && !item.conclusion.trim() && item.note.trim()) {
+    lines.push("", `背景说明：\n${item.note.trim()}`);
+  }
+  const activeOrOpen = item.ledger.filter((e) => e.status === "active" || e.status === "open");
+  if (!focusEntry && activeOrOpen.length > 0) {
+    lines.push(
+      "",
+      "未完成进展：",
+      ...activeOrOpen.map((e) => `- [${e.status === "active" ? "推进中" : "未开始"}] ${e.text}`),
+    );
+  }
+  return {
+    prompt: lines.join("\n").trim(),
+    attachments: itemAttachmentsToDraft(item),
+  };
+}
+
+/** 把事项持久化附件映射为新建页 / 输入框的 Attachment 结构。 */
+export function itemAttachmentsToDraft(item: ItemDto): Attachment[] {
+  return item.attachments
+    .filter((a) => a.path.trim().length > 0)
+    .map((a) => ({
+      path: a.path,
+      name: a.name || a.path.split(/[\\/]/).pop() || "image.png",
+      image: a.kind === "image" || /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(a.path),
+    }));
+}
+
+/** 判断一条事项是否已沉淀结构化内容（方案/结论/台账/多会话）：简单问答不主动打扰。 */
+export function itemHasRichProgress(item: ItemDto): boolean {
+  return (
+    item.plan.trim().length > 0
+    || item.conclusion.trim().length > 0
+    || item.ledger.length > 0
+    || item.sessions.length > 1
+  );
+}

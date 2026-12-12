@@ -80,7 +80,11 @@ describe("U2 断行", () => {
       // 小表单收起后展开看的回答（FormCard.tsx）：用户自己填的多行文字。
       ".chat-form-answer dd",
       // 子任务展开后的任务说明（SubagentBlock.tsx）：主 agent 写给子代理的要求，保留它的换行。
-      ".chat-subagent-prompt-text"]);
+      ".chat-subagent-prompt-text",
+      // 事项草稿结论、当前方案、上下文说明（ItemDraftPage / ItemProgressPanel）：多行正文保留换行。
+      ".item-draft-conclusion p",
+      ".item-plan-box",
+      ".item-context-note"]);
     // 规则写在这些元素或它们的后代上，已由退回列表覆盖（text-wrap-style 继承）。
     const covered = (selector: string) => /(^|[\s>(,])(pre|code)\b/.test(selector)
       || reset.some((sel) => sel.startsWith(".") && selector.includes(sel))

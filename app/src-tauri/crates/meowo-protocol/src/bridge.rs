@@ -739,3 +739,89 @@ bridged_args!(ListSubdirectoriesArgs {
     #[serde(default)]
     path: Option<String>
 });
+
+// ── 工作区「事项」（主线）命令参数（桌面与手机远程页共用） ──
+
+bridged_args!(ItemListArgs {
+    #[serde(default)]
+    workspace_cwd: Option<String>,
+    #[serde(default)]
+    include_done: Option<bool>
+});
+
+bridged_args!(ItemIdArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    id: i64
+});
+
+bridged_args!(ItemCreateArgs {
+    workspace_cwd: String,
+    title: String,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    attachments: Option<Vec<crate::item::ItemAttachmentDto>>
+});
+
+bridged_args!(ItemUpdateArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    id: i64,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    plan: Option<String>,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    attachments: Option<Vec<crate::item::ItemAttachmentDto>>
+});
+
+bridged_args!(ItemSetDoneArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    id: i64,
+    done: bool,
+    #[serde(default)]
+    conclusion: Option<String>
+});
+
+bridged_args!(ItemLinkSessionArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    item_id: i64,
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    summary: Option<String>
+});
+
+bridged_args!(ItemLedgerStatusArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    item_id: i64,
+    #[cfg_attr(test, ts(type = "number"))]
+    entry_id: i64,
+    status: String,
+    #[serde(default)]
+    note: Option<String>
+});
+
+bridged_args!(ItemSplitLedgerArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    item_id: i64,
+    #[cfg_attr(test, ts(type = "number"))]
+    entry_id: i64
+});
+
+bridged_args!(ItemMergeArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    target_id: i64,
+    #[cfg_attr(test, ts(type = "number"))]
+    source_id: i64
+});
+
+bridged_args!(ItemSaveImageArgs {
+    name: String,
+    base64: String
+});

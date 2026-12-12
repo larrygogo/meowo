@@ -143,6 +143,18 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "workspace_list",
     "workspace_create",
     "workspace_update",
+    // 工作区「事项」（主线）：手机与桌面共用同一套事项状态、进展台账与截图。
+    "item_list",
+    "item_get",
+    "item_create",
+    "item_update",
+    "item_set_done",
+    "item_delete",
+    "item_link_session",
+    "item_set_ledger_status",
+    "item_split_ledger",
+    "item_merge",
+    "item_save_image",
     "hide_workspace",
     "pin_workspace",
     "rename_session",
@@ -1164,6 +1176,88 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         "workspace_update" => {
             let a = args!(WorkspaceUpdateArgs);
             reply(crate::workspace::workspace_update(app.clone(), a.hub, a.name, a.dirs).await)
+        }
+        "item_list" => {
+            let a = args!(ItemListArgs);
+            reply(crate::items::item_list(a.workspace_cwd, a.include_done).await)
+        }
+        "item_get" => {
+            let a = args!(ItemIdArgs);
+            reply(crate::items::item_get(a.id).await)
+        }
+        "item_create" => {
+            let a = args!(ItemCreateArgs);
+            reply(
+                crate::items::item_create(
+                    app.clone(),
+                    a.workspace_cwd,
+                    a.title,
+                    a.note,
+                    a.attachments,
+                )
+                .await,
+            )
+        }
+        "item_update" => {
+            let a = args!(ItemUpdateArgs);
+            reply(
+                crate::items::item_update(
+                    app.clone(),
+                    a.id,
+                    a.title,
+                    a.note,
+                    a.plan,
+                    a.conclusion,
+                    a.attachments,
+                )
+                .await,
+            )
+        }
+        "item_set_done" => {
+            let a = args!(ItemSetDoneArgs);
+            reply(crate::items::item_set_done(app.clone(), a.id, a.done, a.conclusion).await)
+        }
+        "item_delete" => {
+            let a = args!(ItemIdArgs);
+            reply(crate::items::item_delete(app.clone(), a.id).await)
+        }
+        "item_link_session" => {
+            let a = args!(ItemLinkSessionArgs);
+            reply(
+                crate::items::item_link_session(
+                    app.clone(),
+                    a.item_id,
+                    a.session_id,
+                    a.role,
+                    a.summary,
+                )
+                .await,
+            )
+        }
+        "item_set_ledger_status" => {
+            let a = args!(ItemLedgerStatusArgs);
+            reply(
+                crate::items::item_set_ledger_status(
+                    app.clone(),
+                    a.item_id,
+                    a.entry_id,
+                    a.status,
+                    a.note,
+                )
+                .await,
+            )
+        }
+        "item_split_ledger" => {
+            let a = args!(ItemSplitLedgerArgs);
+            reply(crate::items::item_split_ledger(app.clone(), a.item_id, a.entry_id).await)
+        }
+        "item_merge" => {
+            let a = args!(ItemMergeArgs);
+            reply(crate::items::item_merge(app.clone(), a.target_id, a.source_id).await)
+        }
+        "item_save_image" => {
+            let a = args!(ItemSaveImageArgs);
+            reply(crate::items::item_save_image(a.name, a.base64).await)
         }
         "get_session_lineage" => {
             let a = args!(SessionArg);
@@ -3831,6 +3925,47 @@ Connection: close
             }
             "workspace_update" => parse::<WorkspaceUpdateArgs>(
                 br#"{"hub":"C:/m/workspaces/a-1","name":"fullstack","dirs":["C:/w/a"]}"#,
+            )
+            .map(|_| ()),
+            // api.ts item* 系列命令
+            "item_list" => parse::<ItemListArgs>(
+                br#"{"workspaceCwd":null,"includeDone":true}"#,
+            )
+            .and_then(|_| parse::<ItemListArgs>(br#"{"workspaceCwd":"C:/repo","includeDone":false}"#))
+            .map(|_| ()),
+            "item_get" | "item_delete" => {
+                parse::<ItemIdArgs>(br#"{"id":7}"#).map(|_| ())
+            }
+            "item_create" => parse::<ItemCreateArgs>(
+                br#"{"workspaceCwd":"C:/repo","title":"fix timeout","note":"details","attachments":[{"kind":"image","path":"C:/img/a.png","name":"a.png"}]}"#,
+            )
+            .map(|_| ()),
+            "item_update" => parse::<ItemUpdateArgs>(
+                br#"{"id":7,"title":"new title","note":null,"plan":"plan","conclusion":null,"attachments":null}"#,
+            )
+            .map(|_| ()),
+            "item_set_done" => parse::<ItemSetDoneArgs>(
+                br#"{"id":7,"done":true,"conclusion":"fixed"}"#,
+            )
+            .map(|_| ()),
+            "item_link_session" => parse::<ItemLinkSessionArgs>(
+                br#"{"itemId":7,"sessionId":-1,"role":"main","summary":null}"#,
+            )
+            .map(|_| ()),
+            "item_set_ledger_status" => parse::<ItemLedgerStatusArgs>(
+                br#"{"itemId":7,"entryId":3,"status":"dropped","note":null}"#,
+            )
+            .map(|_| ()),
+            "item_split_ledger" => parse::<ItemSplitLedgerArgs>(
+                br#"{"itemId":7,"entryId":3}"#,
+            )
+            .map(|_| ()),
+            "item_merge" => parse::<ItemMergeArgs>(
+                br#"{"targetId":1,"sourceId":2}"#,
+            )
+            .map(|_| ()),
+            "item_save_image" => parse::<ItemSaveImageArgs>(
+                br#"{"name":"shot.png","base64":"aGk="}"#,
             )
             .map(|_| ()),
             // api.ts:885（path 键恒发、无参发 null）

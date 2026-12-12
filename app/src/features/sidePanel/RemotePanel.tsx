@@ -1,14 +1,15 @@
 import { memo, useState } from "react";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
-import { icChevronLeft, icCollapse, icExpand, icGitBranch, icSidebarRight } from "../../icons/glyphs.chat";
+import { icChevronLeft, icCollapse, icExpand, icGitBranch, icList, icSidebarRight } from "../../icons/glyphs.chat";
 import { icFolder } from "../../icons/glyphs";
 import { useRemotePhone } from "../../views/chat/useMediaQuery";
+import { ItemProgressPanel } from "../items/ItemProgressPanel";
 import { changeReposOf, hasChanges, type SessionPanelModel } from "./model";
 import { ChangesTab, FilesTab, SessionPanelProviders, useSessionFileRoots } from "./tabs";
 import { usePanelEsc } from "./usePanelEsc";
 
-export type RemotePanelTab = "changes" | "files";
+export type RemotePanelTab = "changes" | "files" | "item";
 
 /**
  * 手机远程页（含宽屏桌面浏览器）的右侧面板：只有「文件」「更改」两页（不给终端、浏览器）。
@@ -35,9 +36,11 @@ export const RemotePanel = memo(function RemotePanel({ model, width, collapsed, 
   const t = useT();
   const phone = useRemotePhone();
   const changesAvailable = hasChanges(model);
+  const itemAvailable = !!model.itemData;
   const [internalTab, setInternalTab] = useState<RemotePanelTab | null>(null);
-  const tab = activeTab ?? internalTab ?? (changesAvailable ? "changes" : "files");
-  const showingChanges = tab === "changes" && changesAvailable;
+  const tab = activeTab ?? internalTab ?? (itemAvailable ? "item" : changesAvailable ? "changes" : "files");
+  const showingItem = tab === "item" && itemAvailable;
+  const showingChanges = !showingItem && tab === "changes" && changesAvailable;
   const selectTab = (next: RemotePanelTab) => {
     setInternalTab(next);
     onTabChange?.(next);
@@ -45,6 +48,8 @@ export const RemotePanel = memo(function RemotePanel({ model, width, collapsed, 
   const escOverrideRef = usePanelEsc(collapsed, onCollapse);
   const files = useSessionFileRoots(model);
   const repos = changeReposOf(model);
+
+  const phoneTitle = showingItem ? t.items.tabLabel : showingChanges ? t.chat.diffChangesTab : t.chat.filesTab;
 
   return (
     <aside
@@ -55,18 +60,24 @@ export const RemotePanel = memo(function RemotePanel({ model, width, collapsed, 
       {/* 最大化时对话卡（含承载窗口拖拽区的 .chat-bar）整体隐藏，
           面板头行因此也要是拖拽区；行内按钮不带该属性，点击不受影响（同 .chat-bar 约定）。 */}
       <header className="chat-diff-head" data-tauri-drag-region>
-        {/* 手机保留返回箭头和当前页标题；有 Git 改动时可再切到更改，没有时直接显示文件。 */}
+        {/* 手机保留返回箭头和当前页标题；有事项进展 / Git 改动时可切换，没有时直接显示文件。 */}
         {phone && (
           <>
             <button type="button" className="chat-diff-back" aria-label={t.chat.diffBack} onClick={onCollapse}>
               <Icon glyph={icChevronLeft} size={16} />
             </button>
-            <span className="chat-diff-title">{showingChanges ? t.chat.diffChangesTab : t.chat.filesTab}</span>
+            <span className="chat-diff-title">{phoneTitle}</span>
           </>
         )}
         {!phone && (
           <div className="chat-diff-tabs">
-            <button type="button" className={!showingChanges ? "is-active" : ""} onClick={() => selectTab("files")}>
+            {itemAvailable && (
+              <button type="button" className={showingItem ? "is-active" : ""} onClick={() => selectTab("item")}>
+                <Icon glyph={icList} size={12} />
+                {t.items.tabLabel}
+              </button>
+            )}
+            <button type="button" className={!showingItem && !showingChanges ? "is-active" : ""} onClick={() => selectTab("files")}>
               <Icon glyph={icFolder} size={12} />
               {t.chat.filesTab}
             </button>
@@ -80,14 +91,24 @@ export const RemotePanel = memo(function RemotePanel({ model, width, collapsed, 
         )}
         {/* 分支名刻意不显示：长分支名（feat/xxx-日期-作者）会把头行挤到换行。 */}
         <span className="chat-diff-spacer" />
-        {phone && changesAvailable && (
+        {phone && itemAvailable && !showingItem && (
+          <button
+            type="button"
+            className="chat-diff-action"
+            aria-label={t.items.tabLabel}
+            onClick={() => selectTab("item")}
+          >
+            <Icon glyph={icList} size={14} />
+          </button>
+        )}
+        {phone && (changesAvailable || showingItem) && (
           <button
             type="button"
             className="chat-diff-action"
             aria-label={showingChanges ? t.chat.filesTab : t.chat.diffChangesTab}
-            onClick={() => selectTab(showingChanges ? "files" : "changes")}
+            onClick={() => selectTab(showingChanges ? "files" : changesAvailable ? "changes" : "files")}
           >
-            <Icon glyph={showingChanges ? icFolder : icGitBranch} size={14} />
+            <Icon glyph={showingChanges || !changesAvailable ? icFolder : icGitBranch} size={14} />
           </button>
         )}
         {/* 最大化/还原：隐藏对话卡让面板占满整宽。图标走对角箭头——展开时两角向外，
@@ -108,7 +129,17 @@ export const RemotePanel = memo(function RemotePanel({ model, width, collapsed, 
         </button>}
       </header>
       <SessionPanelProviders model={model}>
-        {showingChanges && repos
+        {showingItem && model.itemData
+          ? (
+            <ItemProgressPanel
+              item={model.itemData.item}
+              allItems={model.itemData.allItems}
+              currentSessionId={model.sessionId}
+              sessionMap={model.itemData.sessionMap}
+              actions={model.itemData.actions}
+            />
+          )
+          : showingChanges && repos
           ? <ChangesTab model={model} repos={repos} escOverrideRef={escOverrideRef} visible={!collapsed} />
           : <FilesTab model={model} files={files} live={!collapsed} />}
       </SessionPanelProviders>
