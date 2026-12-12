@@ -15,9 +15,10 @@ import type { ChatUi } from "../../api";
 import { hasEscLayers } from "../../escLayers";
 import { zh } from "../../i18n/zh";
 import { useSessionScope } from "../../views/chat/sessionScope";
+import { chatSlashMatches, type ChatSlashRow } from "../../views/chat/chatSlashCommands";
 import { AtMenu } from "./AtMenu";
 import { SlashMenu } from "./SlashMenu";
-import { useComposerCompletion } from "./useComposerCompletion";
+import { useComposerCompletion, usePromptCompletion } from "./useComposerCompletion";
 
 const COMMANDS = [
   { name: "/model", description: "切换模型" },
@@ -218,5 +219,49 @@ describe("@ 文件补全菜单", () => {
     fireEvent.keyDown(input(), { key: "Escape" });
     expect(document.getElementById("chat-at-listbox")).toBeNull();
     expect(fallthrough).not.toHaveBeenCalled();
+  });
+});
+
+// 对话页走同一套（usePromptCompletion）：换成自己的命令表、按名字 + 说明搜。
+const CHAT_ROWS: ChatSlashRow[] = [
+  { name: "/plan", description: "进入计划模式", kind: "command" as const },
+  { name: "/planner", description: "方案助理", kind: "skill" as const },
+  { name: "/review", description: "审查改动", kind: "command" as const },
+];
+function ChatHarness({ onFallthrough = () => {} }: { onFallthrough?: (key: string) => void }) {
+  const [prompt, setPrompt] = useState("");
+  const promptInputRef = useRef<HTMLTextAreaElement>(null);
+  const completion = usePromptCompletion({
+    cwd: null, prompt, setPrompt, promptInputRef, commands: CHAT_ROWS,
+    match: (text) => chatSlashMatches(CHAT_ROWS, text.charAt(0), text.slice(1)),
+  });
+  return <>
+    <SlashMenu completion={completion} compactChrome={false} prompt={prompt} setPrompt={setPrompt} promptInputRef={promptInputRef} t={zh} />
+    <textarea ref={promptInputRef} aria-label="输入" value={prompt} role="combobox" {...completion.comboboxAria}
+      onChange={(event) => { setPrompt(event.target.value); completion.restartSlash(); }}
+      onKeyDown={(event) => { if (completion.completionKeyDown(event)) return; onFallthrough(event.key); }} />
+  </>;
+}
+
+describe("对话页：按名字和说明搜的命令表", () => {
+  it("完整敲出的命令名回车直接发，不补成更长的那条；方向键挪过的高亮回车才补全", () => {
+    const fallthrough = vi.fn();
+    render(<ChatHarness onFallthrough={fallthrough} />);
+    type("/plan");
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(fallthrough).toHaveBeenCalledWith("Enter");
+    expect(input().value).toBe("/plan");
+
+    fireEvent.keyDown(input(), { key: "ArrowDown" });
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(input().value).toBe("/planner ");
+  });
+
+  it("命令和技能都有时分两组，组头不占高亮", () => {
+    render(<ChatHarness />);
+    type("/");
+    const groups = [...document.querySelectorAll(".chat-slash-group")].map((node) => node.textContent);
+    expect(groups).toEqual([zh.chat.chatSlashCommands, zh.chat.chatSlashSkills]);
+    expect(selected()).toBe("/plan");
   });
 });

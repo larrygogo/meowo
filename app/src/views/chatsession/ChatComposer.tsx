@@ -17,11 +17,12 @@ import { addMenuComposeItem } from "../../features/composer/composeBarItems";
 import { addCommandEntry, addFilesEntry, addMentionEntry } from "../../features/composer/addMenuEntries";
 import { chatSendButtonsComposeItem } from "../../features/send/composeBarItems";
 import type { ToolbarItem } from "../../features/toolbarSlot/types";
-import { BottomSheet } from "../chat/BottomSheet";
 import { AttachmentTiles } from "../chat/AttachmentTiles";
 import { ComposerQuotes } from "../../features/composer/ComposerQuotes";
 import { chatSlashMatches, type ChatSlashRow } from "../chat/chatSlashCommands";
-import { detectAtToken, useAtFileCompletion, useSlashCompletion } from "../chat/composerCompletion";
+import { usePromptCompletion } from "../../features/composer/useComposerCompletion";
+import { SlashMenu } from "../../features/composer/SlashMenu";
+import { AtMenu } from "../../features/composer/AtMenu";
 import type { Attachment } from "../chat/drafts";
 
 export type ComposerDraft = {
@@ -79,10 +80,11 @@ type Props = {
 export function ChatComposer({ draft, slash, cwd, mention, history, placeholder, disabled, sending, canInterrupt, interrupting, sendBlocked, phone, onSubmit, onInterrupt, onInterruptSubmit, onEscEmpty, onTyping, barItems, above, below }: Props) {
   const t = useT();
   const { prompt, setPrompt, attachments, inputRef } = draft;
-  const { atQuery, setAtQuery, atFiles, setAtFiles, atActive, setAtIndex, pickAtFile } =
-    useAtFileCompletion({ cwd, prompt, setPrompt, promptInputRef: inputRef });
-  const { setSlashIndex, slashDismissed, setSlashDismissed, slashMenuRef, slashMatches, slashActive, slashArgHint } =
-    useSlashCompletion<ChatSlashRow>(prompt, slash ?? undefined, slash ? (text) => chatSlashMatches(slash, text.charAt(0), text.slice(1)) : undefined);
+  // `/` 命令、`@` 文件补全与终端会话同一套（features/composer）；这里换成对话页的命令表，按名字和说明搜。
+  const completion = usePromptCompletion<ChatSlashRow>({
+    cwd, prompt, setPrompt, promptInputRef: inputRef, commands: slash ?? undefined,
+    match: slash ? (text) => chatSlashMatches(slash, text.charAt(0), text.slice(1)) : undefined,
+  });
   const hasDraft = prompt.trim().length > 0 || draft.quotes.length > 0 || attachments.length > 0;
   const stopMode = canInterrupt && !hasDraft;
 
@@ -100,15 +102,6 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
   // 随内容长高；写长了给展开钮，展开后拉到约半屏，清空自动收回（与终端会话输入框同一份）。
   const { composerExpanded: expanded, setComposerExpanded: setExpanded, promptLong } = useComposerHeight({ prompt, view: "chat", promptInputRef: inputRef });
 
-  const fill = (next: string) => {
-    setPrompt(next);
-    setSlashIndex(0);
-    requestAnimationFrame(() => {
-      const el = inputRef.current;
-      el?.focus();
-      el?.setSelectionRange(next.length, next.length);
-    });
-  };
   const insert = (token: string, atStart = false) => {
     const el = inputRef.current;
     const caret = atStart ? 0 : (el?.selectionStart ?? prompt.length);
@@ -122,18 +115,6 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
       inputRef.current?.setSelectionRange(at, at);
     });
   };
-  const slashItem = (command: ChatSlashRow, index: number, phoneSheet: boolean) => (
-    <button type="button" key={command.name} role="option" id={phoneSheet ? undefined : `chat-slash-option-${index}`} aria-selected={index === slashActive} className="chat-slash-item"
-      style={!phoneSheet && index === slashActive ? { background: "var(--fill-selected)" } : undefined}
-      onMouseEnter={phoneSheet ? undefined : () => setSlashIndex(index)}
-      // 点选后焦点留在输入框（走查 C-2）：mousedown 不让按钮抢焦点。
-      onMouseDown={phoneSheet ? undefined : (event) => event.preventDefault()}
-      onClick={() => fill(command.name + " ")}>
-      <code>{command.name}</code>
-      <span>{command.description ?? t.chat.slashDesc[command.name] ?? ""}</span>
-    </button>
-  );
-
   return (
     <footer className={"chat-compose" + (expanded ? " is-expanded" : "")}>
       {(promptLong || expanded) && !phone && (
@@ -149,63 +130,8 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
         </button>
       )}
       {above}
-      {/* 手机上斜杠命令走底部面板：面板盖住输入框，自带搜索框，绑在同一份草稿上。 */}
-      {phone && slash && /^[/$]\S*$/.test(prompt) && !slashDismissed
-        && (prompt.startsWith("/") || slash.some((command) => command.name.startsWith("$"))) && (
-        <BottomSheet title={t.chat.slashSheetTitle} onClose={() => setSlashDismissed(true)}>
-          <input
-            className="chat-sheet-search"
-            autoFocus
-            value={prompt}
-            placeholder={t.chat.slashSheetSearch}
-            aria-label={t.chat.slashSheetSearch}
-            aria-controls="chat-slash-sheet-list"
-            onChange={(event) => { setPrompt(event.target.value); setSlashIndex(0); }}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                event.preventDefault();
-                const step = event.key === "ArrowDown" ? 1 : -1;
-                setSlashIndex((slashActive + step + slashMatches.length) % Math.max(1, slashMatches.length));
-              } else if (event.key === "Enter" && slashActive >= 0 && !imeComposing(event)) {
-                event.preventDefault();
-                fill(slashMatches[slashActive].name + " ");
-              }
-            }}
-          />
-          <div className="chat-sheet-list" role="listbox" id="chat-slash-sheet-list">
-            {slashMatches.length === 0
-              ? <div className="chat-sheet-empty">{t.chat.slashSheetEmpty}</div>
-              : slashMatches.map((command, index) => slashItem(command, index, true))}
-          </div>
-        </BottomSheet>
-      )}
-      {!phone && slashMatches.length > 0 && <div className="dd-menu chat-slash-menu" role="listbox" id="chat-slash-listbox" ref={slashMenuRef}>
-        {slashMatches.map((command, index) => [
-          // 「命令」「技能」两组，组头只在两组都有时出现。
-          command.kind && command.kind !== slashMatches[index - 1]?.kind && slashMatches.some((other) => other.kind !== command.kind)
-            ? <div key={`group:${command.kind}`} className="chat-slash-group" role="presentation">
-              {command.kind === "skill" ? t.chat.chatSlashSkills : t.chat.chatSlashCommands}
-            </div>
-            : null,
-          slashItem(command, index, false),
-        ])}
-      </div>}
-      {slashArgHint && <div className="dd-menu chat-slash-menu chat-slash-arg-hint" role="note">
-        <div className="chat-slash-item">
-          <code>{slashArgHint.name}</code>
-          <span>{slashArgHint.description ?? t.chat.slashDesc[slashArgHint.name] ?? ""}</span>
-        </div>
-      </div>}
-      {atFiles.length > 0 && atQuery !== null && <div className="dd-menu chat-slash-menu" role="listbox" id="chat-at-listbox">
-        {atFiles.map((rel, index) => (
-          <button type="button" key={rel} role="option" id={`chat-at-option-${index}`} aria-selected={index === atActive} className="chat-slash-item"
-            style={index === atActive ? { background: "var(--fill-selected)" } : undefined}
-            onMouseEnter={() => setAtIndex(index)}
-            onClick={() => pickAtFile(rel)}>
-            <code>@{rel}</code>
-          </button>
-        ))}
-      </div>}
+      <SlashMenu completion={completion} compactChrome={phone} prompt={prompt} setPrompt={setPrompt} promptInputRef={inputRef} t={t} />
+      <AtMenu completion={completion} />
       <ComposerQuotes quotes={draft.quotes} onRemove={draft.removeQuote} onFocusInput={() => inputRef.current?.focus()} />
       <AttachmentTiles files={attachments} onRemove={(event, file) => draft.removeAttachment(event.currentTarget, file.path)}
         imageExtra={(file) => <button type="button" className="chat-attachment-annotate" aria-label={`${t.chat.annotate} ${file.name}`} data-tip={t.chat.annotate} onClick={() => draft.annotate(file.path)}>
@@ -220,20 +146,15 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
         aria-label={t.chat.inputLabel}
         role="combobox"
         aria-autocomplete="list"
-        aria-expanded={slashMatches.length > 0 || (atQuery !== null && atFiles.length > 0)}
-        aria-controls={slashMatches.length > 0 ? "chat-slash-listbox" : atQuery !== null && atFiles.length > 0 ? "chat-at-listbox" : undefined}
-        aria-activedescendant={slashMatches.length > 0 && slashActive >= 0
-          ? `chat-slash-option-${slashActive}`
-          : atQuery !== null && atFiles.length > 0 && atActive >= 0 ? `chat-at-option-${atActive}` : undefined}
+        {...completion.comboboxAria}
         disabled={disabled}
         placeholder={escArmed && stopMode ? t.chat.escInterruptArmed : sendBlocked ?? placeholder}
         onChange={(event) => {
           setPrompt(event.target.value);
           onTyping();
-          setSlashIndex(0);
-          setSlashDismissed(false);
+          completion.restartSlash();
           leaveRecall();
-          setAtQuery(detectAtToken(event.target.value, event.target.selectionStart ?? event.target.value.length));
+          completion.trackAtToken(event.target);
         }}
         onPaste={(event) => {
           const files = Array.from(event.clipboardData?.files ?? []);
@@ -244,50 +165,7 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
         }}
         onKeyDown={(event) => {
           // 补全菜单开着时按键先归菜单：↑↓ 移动，Enter/Tab 写入（不是发送），Esc 收起。
-          if (slashMatches.length > 0) {
-            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-              event.preventDefault();
-              setSlashIndex((index) => (index + (event.key === "ArrowDown" ? 1 : slashMatches.length - 1)) % slashMatches.length);
-              return;
-            }
-            if (event.key === "Escape") {
-              event.preventDefault();
-              setSlashDismissed(true);
-              return;
-            }
-            // 输入已经是完整命令名时回车直接发（`/plan` 不补成 `/planner`）；高亮停在默认第一项、而它只是
-            // 说明里含这个词时也按原文处理。方向键挪过的高亮是用户选的，回车补全它；Tab 总是补全。
-            const highlighted = slashMatches[slashActive]?.name.toLowerCase() ?? "";
-            const typed = prompt.toLowerCase();
-            const exact = event.key === "Enter" && !event.shiftKey
-              && (highlighted === typed || (slashActive === 0 && !highlighted.startsWith(typed)));
-            if (!exact && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !imeComposing(event)))) {
-              event.preventDefault();
-              const command = slashMatches[slashActive];
-              if (command) setPrompt(command.name + " ");
-              setSlashIndex(0);
-              return;
-            }
-          }
-          if (atFiles.length > 0 && atQuery !== null) {
-            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-              event.preventDefault();
-              setAtIndex((index) => (index + (event.key === "ArrowDown" ? 1 : atFiles.length - 1)) % atFiles.length);
-              return;
-            }
-            if (event.key === "Escape") {
-              event.preventDefault();
-              setAtQuery(null);
-              setAtFiles([]);
-              return;
-            }
-            if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !imeComposing(event))) {
-              event.preventDefault();
-              const rel = atFiles[atActive];
-              if (rel) pickAtFile(rel);
-              return;
-            }
-          }
+          if (completion.completionKeyDown(event)) return;
           if (recallKey(event)) return;
           if (event.key === "Escape" && !prompt.trim() && draft.quotes.length === 0 && !imeComposing(event)) {
             if (onEscEmpty()) { event.preventDefault(); return; }
