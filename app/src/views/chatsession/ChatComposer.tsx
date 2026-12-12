@@ -7,7 +7,9 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from "rea
 import { hasEscLayers } from "../../escLayers";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
-import { enterSends, imeComposing } from "../../ime";
+import { imeComposing } from "../../ime";
+import { enterIntent, enterKeyHint, useHistoryRecall } from "../../features/composer/promptKeys";
+import { useComposerHeight } from "../../features/composer/useComposerDraft";
 import { icCollapse, icExpand } from "../../icons/glyphs.chat";
 import { icPencil } from "../../icons/glyphs";
 import { ComposeActions } from "../../features/composer/ComposeActions";
@@ -85,7 +87,7 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
   const stopMode = canInterrupt && !hasDraft;
 
   // ↑ 取回历史：空框（或已在浏览态）时往前翻，↓ 往回，翻回最新回到空框；手动编辑退出浏览态。
-  const historyNavRef = useRef<{ index: number } | null>(null);
+  const { recallKey, leaveRecall } = useHistoryRecall({ history, idle: !hasDraft, apply: draft.setOutgoing, inputRef });
   // 空框 Esc 停止的两段式：第一下只在占位里亮「再按 Esc 中断」，3 秒内第二下才停。
   const [escArmed, setEscArmed] = useState(false);
   useEffect(() => {
@@ -95,17 +97,8 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
   }, [escArmed]);
   useEffect(() => { setEscArmed(false); }, [stopMode]);
 
-  // 随内容长高（上限与 CSS max-height:150px 对齐）；写长了给展开钮，展开后拉到约半屏，清空自动收回。
-  const [expanded, setExpanded] = useState(false);
-  const promptLong = prompt.split("\n").length >= 4 || prompt.length > 300;
-  useEffect(() => { if (!prompt) setExpanded(false); }, [prompt]);
-  useEffect(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    const cap = expanded ? Math.min(Math.round(window.innerHeight * 0.55), 560) : 150;
-    el.style.height = `${expanded ? cap : Math.min(el.scrollHeight, cap)}px`;
-  }, [prompt, expanded, inputRef]);
+  // 随内容长高；写长了给展开钮，展开后拉到约半屏，清空自动收回（与终端会话输入框同一份）。
+  const { composerExpanded: expanded, setComposerExpanded: setExpanded, promptLong } = useComposerHeight({ prompt, view: "chat", promptInputRef: inputRef });
 
   const fill = (next: string) => {
     setPrompt(next);
@@ -129,14 +122,6 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
       inputRef.current?.setSelectionRange(at, at);
     });
   };
-  const recall = (text: string) => {
-    draft.setOutgoing(text);
-    requestAnimationFrame(() => {
-      const el = inputRef.current;
-      el?.setSelectionRange(el.value.length, el.value.length);
-    });
-  };
-
   const slashItem = (command: ChatSlashRow, index: number, phoneSheet: boolean) => (
     <button type="button" key={command.name} role="option" id={phoneSheet ? undefined : `chat-slash-option-${index}`} aria-selected={index === slashActive} className="chat-slash-item"
       style={!phoneSheet && index === slashActive ? { background: "var(--fill-selected)" } : undefined}
@@ -231,7 +216,7 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
         ref={inputRef}
         value={prompt}
         rows={1}
-        enterKeyHint={enterSends() ? "send" : "enter"}
+        enterKeyHint={enterKeyHint()}
         aria-label={t.chat.inputLabel}
         role="combobox"
         aria-autocomplete="list"
@@ -247,7 +232,7 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
           onTyping();
           setSlashIndex(0);
           setSlashDismissed(false);
-          historyNavRef.current = null;
+          leaveRecall();
           setAtQuery(detectAtToken(event.target.value, event.target.selectionStart ?? event.target.value.length));
         }}
         onPaste={(event) => {
@@ -303,32 +288,7 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
               return;
             }
           }
-          // ↑/↓ 只在光标位于首行/末行时翻（shell 与 Claude Code CLI 惯例），多行提示词中间照常移动光标。
-          const box = event.currentTarget;
-          const onFirstLine = !box.value.slice(0, box.selectionStart).includes("\n");
-          const onLastLine = !box.value.slice(box.selectionEnd).includes("\n");
-          if (event.key === "ArrowUp" && !imeComposing(event) && history.length > 0
-            && (historyNavRef.current !== null || !hasDraft) && onFirstLine) {
-            const at = historyNavRef.current?.index ?? history.length;
-            if (at > 0) {
-              event.preventDefault();
-              historyNavRef.current = { index: at - 1 };
-              recall(history[at - 1]);
-            }
-            return;
-          }
-          if (event.key === "ArrowDown" && historyNavRef.current !== null && !imeComposing(event) && onLastLine) {
-            event.preventDefault();
-            const next = historyNavRef.current.index + 1;
-            if (next >= history.length) {
-              historyNavRef.current = null;
-              draft.setOutgoing("");
-            } else {
-              historyNavRef.current = { index: next };
-              recall(history[next]);
-            }
-            return;
-          }
+          if (recallKey(event)) return;
           if (event.key === "Escape" && !prompt.trim() && draft.quotes.length === 0 && !imeComposing(event)) {
             if (onEscEmpty()) { event.preventDefault(); return; }
             // 没有待审批时，空框 Esc = 停止当前回合（走查 C-9），两段式；浮层开着时 Esc 归浮层。
@@ -340,17 +300,15 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
               return;
             }
           }
-          // 手机触屏上裸回车留给换行（软键盘没有 Shift+Enter），发送走发送钮；Ctrl/⌘+Enter 仍发。
-          if (event.key === "Enter" && !event.shiftKey && !imeComposing(event)
-            && (enterSends() || event.ctrlKey || event.metaKey)) {
-            event.preventDefault();
-            // 占位许诺的「Ctrl+Enter 中断并发送」：此前与裸 Enter 同走 onSubmit，回合在跑时只是排队。
-            if ((event.ctrlKey || event.metaKey) && canInterrupt && hasDraft) {
-              if (!interrupting) onInterruptSubmit();
-              return;
-            }
-            onSubmit();
+          const intent = enterIntent(event);
+          if (!intent) return;
+          event.preventDefault();
+          // 占位许诺的「Ctrl+Enter 中断并发送」：此前与裸 Enter 同走 onSubmit，回合在跑时只是排队。
+          if (intent === "modSend" && canInterrupt && hasDraft) {
+            if (!interrupting) onInterruptSubmit();
+            return;
           }
+          onSubmit();
         }}
       />
       {/* 底栏是插槽实例（D9/D10，与终端会话同一个 ComposeActions）：＋ 与发送钮由输入框贡献，
