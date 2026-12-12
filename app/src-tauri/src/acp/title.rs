@@ -4,7 +4,7 @@
 //! `kimi acp`、`codex app-server`）都不起，标题一直是首句的截断（2026-12-08 用户反馈；本机实测
 //! Claude 对话会话 506 个 0 个有标题，Kimi 26 个里 22 个没有，Codex 4 个全没有）。各家怎么起见各自宿主：
 //! Claude 发 `generate_session_title`，Kimi 调它的 `chat_title` 接口，Codex 开一个临时线程。
-//! OpenCode、Antigravity 在对话窗里照样自己起，不用管。
+//! OpenCode、Antigravity 在对话窗里自己起：OpenCode 走 SSE `session.updated`，Antigravity 等 ACP 宿主走 `session_info_update`。
 
 /// 一个进程里起标题最多失败这么多次，之后不再起。失败多是额度用完、没有登录、网络不通，每句话都再起一次
 /// 只会反复白耗额度和请求。
@@ -38,6 +38,11 @@ impl TitleGate {
     /// 这次不算尝试（这句话是空白，没有可起标题的内容）：放开，不记失败。
     pub(crate) fn skip(&self) {
         self.busy_or_done.store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    /// agent 自己把标题推过来了（如 ACP 的 `session_info_update`）：标成已起过，不再额外请求。
+    pub(crate) fn mark_done(&self) {
+        self.busy_or_done.store(true, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -86,14 +91,18 @@ fn is_provisional(stored: &str, first: &str) -> bool {
     stored == meowo_store::provisional_title(first)
 }
 
-/// 这家自己的记录里已经有这条会话的标题（Claude 的 `ai-title`/`custom-title`、Codex 的线程名……）。
-/// 恢复、分叉出来的会话据此决定还要不要起。
-pub(crate) fn agent_has_title(provider: &str, cwd: &str, agent_session_id: &str) -> bool {
+/// 读这家自己记录里的标题并清洗（Claude 的 `ai-title`/`custom-title`、Codex 的线程名、Antigravity 的摘要库……）。
+pub(crate) fn agent_title(provider: &str, cwd: &str, agent_session_id: &str) -> Option<String> {
     meowo_agent::by_id(provider)
         .and_then(|agent| agent.telemetry())
         .and_then(|telemetry| telemetry.transcript())
         .and_then(|spec| spec.resolve_title(None, Some(cwd), agent_session_id))
-        .is_some()
+        .and_then(|raw| clean(&raw))
+}
+
+/// 这家自己的记录里已经有这条会话的标题。恢复、分叉出来的会话据此决定还要不要起。
+pub(crate) fn agent_has_title(provider: &str, cwd: &str, agent_session_id: &str) -> bool {
+    agent_title(provider, cwd, agent_session_id).is_some()
 }
 
 /// 标题文字：去掉首尾空白与包着的引号，空白当没有。模型偶尔会把标题加上引号回来。

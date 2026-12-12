@@ -780,8 +780,13 @@ pub(crate) fn reopen(
         return Err(fail(StartError::plain(format!("会话没能恢复：{e}"))));
     }
     failure::clear(sid);
-    // 恢复的会话：agent 自己的记录里有标题、或库里的标题已经不是首句（起过、用户改过），就不再起。
-    let titled = super::title::agent_has_title(provider, cwd, &acp_id) || !super::title::still_provisional(sid);
+    // 恢复的会话：agent 自己的记录里已有标题时顺手补同步一次（首轮没走到 Stop 就结束的旧会话
+    // 标题仍停在首句截断，见 2026-12-12 Antigravity 实拍）；已有标题或用户改过名就不再起。
+    let agent_title = super::title::agent_title(provider, cwd, &acp_id);
+    if let Some(title) = agent_title.as_deref() {
+        super::title::adopt(&app, sid, title);
+    }
+    let titled = agent_title.is_some() || !super::title::still_provisional(sid);
     register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, opened, titled);
     Ok(())
 }
@@ -1370,7 +1375,7 @@ fn on_incoming(
                     mark_self_turn_running(app, sid);
                 }
             }
-            on_update(sid, &params);
+            on_update(app, sid, &params);
         }
         Incoming::Notification { .. } => {}
         Incoming::Request { id, method, params } => {
@@ -1537,8 +1542,34 @@ fn withheld_command<'a>(text: &'a str, withheld: &[&str]) -> Option<&'a str> {
     withheld.iter().any(|w| w.eq_ignore_ascii_case(name)).then_some(name)
 }
 
-fn on_update(sid: i64, params: &Value) {
+fn on_update(app: &tauri::AppHandle, sid: i64, params: &Value) {
+    apply_update(sid, params, |title| {
+        if let Some(session) = get(sid) {
+            session.titled.mark_done();
+        }
+        super::title::adopt(app, sid, title);
+    });
+}
+
+/// ACP `session_info_update` 携带的新标题（Antigravity 在首句后约 2s 推送；实测 2026-12-12
+/// `acp-server-*.log`: `Sending session_info_update ... title=...`）。不含 title、空串或 OpenCode
+/// 占位标题一律忽略。
+fn session_info_title(update: &Value) -> Option<String> {
+    if update["sessionUpdate"] != "session_info_update" {
+        return None;
+    }
+    update["title"]
+        .as_str()
+        .and_then(super::title::clean)
+        .filter(|t| !t.starts_with("New session - "))
+}
+
+fn apply_update(sid: i64, params: &Value, on_title: impl FnOnce(&str)) {
     let update = &params["update"];
+    if let Some(title) = session_info_title(update) {
+        on_title(&title);
+        return;
+    }
     if update["sessionUpdate"] == "available_commands_update" {
         let withheld = get(sid).map(|s| s.withheld).unwrap_or_default();
         if let Some(list) = super::commands::acp_available(update, withheld) {
@@ -2722,5 +2753,28 @@ mod tests {
         // 再收一次（abort 之后又 kill）不出错，也不碰别的 token。
         launched.kill();
         assert_eq!(broker.chat_token_owner(&reopened), Some(42));
+    }
+
+    #[test]
+    fn session_info_update_adopts_agent_title() {
+        let mut adopted = None;
+        apply_update(
+            1,
+            &json!({"update": {"sessionUpdate": "session_info_update", "title": "  \"GUI Pop-up Removal Suggestion\"  "}}),
+            |t| adopted = Some(t.to_string()),
+        );
+        assert_eq!(adopted.as_deref(), Some("GUI Pop-up Removal Suggestion"));
+
+        // 空串、null、缺 title（如 opencode 重试通知）与 OpenCode 占位标题都不采用。
+        for ignored in [
+            json!({"update": {"sessionUpdate": "session_info_update", "title": "   "}}),
+            json!({"update": {"sessionUpdate": "session_info_update", "title": null}}),
+            json!({"update": {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": null}}}),
+            json!({"update": {"sessionUpdate": "session_info_update", "title": "New session - 2026-12-12T15:00:00Z"}}),
+        ] {
+            let mut got = None;
+            apply_update(1, &ignored, |t| got = Some(t.to_string()));
+            assert_eq!(got, None, "不应采用：{ignored}");
+        }
     }
 }

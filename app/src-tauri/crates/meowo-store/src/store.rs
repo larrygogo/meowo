@@ -2467,12 +2467,52 @@ pub fn provisional_title(prompt: &str) -> String {
     truncate_chars(&sanitize_prompt(prompt), 60)
 }
 
-/// 清洗 prompt：剔除附件注入指令 + <system>…</system> 段 + 图片标记 + 折叠空白 + 去首尾空白。
+/// 清洗 prompt：剔除附件注入指令 + <system>…</system> 段 + 图片标记 + 末尾裸附件路径 + 折叠空白 + 去首尾空白。
 fn sanitize_prompt(s: &str) -> String {
-    strip_image_markers(&strip_system_segments(&strip_attachment_instruction(s)))
+    let step1 = strip_attachment_instruction(s);
+    let step2 = strip_system_segments(&step1);
+    let step3 = strip_image_markers(&step2);
+    strip_trailing_attachment_paths(&step3)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// 整行就是一个本地绝对路径（Windows 盘符或至少两段的 Unix 路径，与前端 Message.tsx 的 ABS_PATH 同口径）。
+fn is_standalone_abs_path(line: &str) -> bool {
+    let s = line.trim();
+    if s.is_empty() || s.ends_with(['/', '\\']) {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() >= 4
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        return true;
+    }
+    if let Some(rest) = s.strip_prefix('/') {
+        if let Some((first, tail)) = rest.split_once('/') {
+            return !first.is_empty()
+                && !first.chars().any(char::is_whitespace)
+                && !tail.is_empty();
+        }
+    }
+    false
+}
+
+/// 对话窗发图/发文件按「正文 + 每行一个裸路径」拼接（PromptInput::to_plain_text，不含指令头）：
+/// 只剥末尾连续的整行绝对路径，不让 `%TEMP%\meowo-paste\…` 进临时标题和最近消息；正文里手写提到的路径保留。
+fn strip_trailing_attachment_paths(s: &str) -> String {
+    let mut lines: Vec<&str> = s.lines().collect();
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    while lines.last().is_some_and(|l| is_standalone_abs_path(l)) {
+        lines.pop();
+    }
+    lines.join("\n")
 }
 
 /// meowo 自己的附件注入（promptWithAttachments → i18n attachmentInstruction，zh/en 两文）：
