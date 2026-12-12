@@ -61,6 +61,26 @@ describe("手机新建会话页", () => {
     expect(api.newSession.mock.calls[0][0]).toMatch(/billing$/);
   });
 
+  it("触屏上回车换行不启动，Ctrl+Enter 仍启动", async () => {
+    const matchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({ matches: query === "(pointer: coarse)", addEventListener() {}, removeEventListener() {} })) as never;
+    try {
+      api.newSession.mockResolvedValue(-6);
+      const onLaunched = vi.fn();
+      render(<NewSessionPage prefill={{ cwd: "C:/work/web-app" }} onLaunched={onLaunched} onClose={vi.fn()} />);
+      const input = screen.getByTestId("nsp-input");
+      expect(input.getAttribute("enterkeyhint")).toBe("enter");
+      fireEvent.change(input, { target: { value: "第一段" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(api.newSession).not.toHaveBeenCalled();
+      fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+      await waitFor(() => expect(onLaunched).toHaveBeenCalled());
+    } finally {
+      window.matchMedia = matchMedia;
+    }
+  });
+
   it("最近目录多时，排在后面的从「当前目录」底部面板一下选中，不用横滑到底", async () => {
     const many = ["a", "b", "c", "d", "e", "f", "g", "oldest"].map((name) => "C:/work/" + name);
     api.recentCwds.mockResolvedValue(many);
