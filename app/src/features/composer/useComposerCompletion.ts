@@ -4,7 +4,7 @@ import type { useT } from "../../i18n";
 import { imeComposing } from "../../ime";
 import { slashEntryAvailability } from "../../views/chat/availability";
 import { detectAtToken, useAtFileCompletion, useSlashCompletion } from "../../views/chat/composerCompletion";
-import type { SessionScope } from "../../views/chat/sessionScope";
+import { NO_SESSION_SCOPE, type SessionScope } from "../../views/chat/sessionScope";
 
 type T = ReturnType<typeof useT>;
 
@@ -24,10 +24,25 @@ export type ComposerCompletionDeps = {
   tone: string | null;
 };
 
-export type ComposerCompletion = ReturnType<typeof useComposerCompletion>;
+export type ComposerCompletion = PromptCompletion<SlashCommand>;
+export type PromptCompletion<C extends SlashCommand> = ReturnType<typeof usePromptCompletion<C>>;
 
 /**
- * 输入框的两套补全（`@` 文件、`/` 斜杠命令）在装配层的那一层：状态与取数仍是 views/chat/composerCompletion
+ * 终端会话输入框的补全：命令表来自 CLI 上报（chatUi.slash_commands），回合在跑时要开 CLI 菜单的命令置灰。
+ * 对话页（ChatComposer）直接用 usePromptCompletion，换成它自己的命令表与按名字 + 说明的搜索。
+ */
+export function useComposerCompletion({ cwd, prompt, setPrompt, promptInputRef, scope, chatUi, t, tone }: ComposerCompletionDeps) {
+  /// 补全里的这一项此刻选不了的原因（回合在跑时要开 CLI 菜单的命令）；选得了回 null。
+  const blocked = (name: string): string | null => {
+    const entry = slashEntryAvailability(t, chatUi, name, tone);
+    return entry.state === "disabled" ? entry.reason : null;
+  };
+  // 命令表还没上报时给空表：手机上打 `/` 照样弹面板、写「没有匹配的命令」，不让人以为没反应。
+  return usePromptCompletion<SlashCommand>({ cwd, prompt, setPrompt, promptInputRef, scope, commands: chatUi?.slash_commands ?? [], blocked });
+}
+
+/**
+ * 输入框的两套补全（`@` 文件、`/` 斜杠命令），对话页与终端会话共用：状态与取数仍是 views/chat/composerCompletion
  * 的两个 hook（effect 在这里按原来的先后注册：先 @ 再 /），这里补上
  * - slashBlocked：这一项此刻选不了的原因；
  * - completionKeyDown：输入框 onKeyDown 里归补全菜单的按键（菜单开着时先归菜单）；
@@ -35,16 +50,25 @@ export type ComposerCompletion = ReturnType<typeof useComposerCompletion>;
  * - 输入框作为 ARIA combobox 的三个属性。
  * 菜单本身的渲染在 SlashMenu / AtMenu。
  */
-export function useComposerCompletion({ cwd, prompt, setPrompt, promptInputRef, scope, chatUi, t, tone }: ComposerCompletionDeps) {
+export function usePromptCompletion<C extends SlashCommand>({ cwd, prompt, setPrompt, promptInputRef, scope = NO_SESSION_SCOPE, commands, match, blocked }: {
+  cwd: string | null;
+  prompt: string;
+  setPrompt: Dispatch<SetStateAction<string>>;
+  promptInputRef: RefObject<HTMLTextAreaElement>;
+  /** 会话级状态的归零登记处：补全的高亮、收起、@ 查询与候选换会话即清。 */
+  scope?: SessionScope;
+  /** 这家的斜杠命令表；undefined = 还不知道（手机底部面板不弹）。 */
+  commands: C[] | undefined;
+  /** 换一种匹配（按名字和说明搜）。给了它，完整敲出的命令名回车直接发、不补全（见 completionKeyDown）。 */
+  match?: (query: string) => C[];
+  /** 这一项此刻选不了的原因；不给 = 都选得了。 */
+  blocked?: (name: string) => string | null;
+}) {
   const at = useAtFileCompletion({ cwd, prompt, setPrompt, promptInputRef, scope });
   const { atQuery, setAtQuery, atFiles, setAtFiles, atActive, setAtIndex, pickAtFile } = at;
-  const slash = useSlashCompletion<SlashCommand>(prompt, chatUi?.slash_commands, undefined, scope);
+  const slash = useSlashCompletion<C>(prompt, commands, match, scope);
   const { setSlashIndex, setSlashDismissed, slashMatches, slashActive } = slash;
-  /// 补全里的这一项此刻选不了的原因（回合在跑时要开 CLI 菜单的命令）；选得了回 null。
-  const slashBlocked = (name: string): string | null => {
-    const entry = slashEntryAvailability(t, chatUi, name, tone);
-    return entry.state === "disabled" ? entry.reason : null;
-  };
+  const slashBlocked = (name: string): string | null => blocked?.(name) ?? null;
   /// 输入框 onKeyDown 里归补全菜单的那几个键；返回 true = 已处理，调用方就此 return。
   /// 补全菜单开着时按键先归菜单：↑↓ 移动高亮，Enter/Tab 把高亮项写进输入框
   /// （不是发送——此前菜单展开时 Enter 直接把半截命令发出去了），Esc 收起。
@@ -59,6 +83,13 @@ export function useComposerCompletion({ cwd, prompt, setPrompt, promptInputRef, 
         event.preventDefault();
         setSlashDismissed(true);
         return true;
+      }
+      // 按名字 + 说明搜的命令表（对话页）：输入已是完整命令名时回车直接发（`/plan` 不补成 `/planner`）；
+      // 高亮停在默认第一项、而它只是说明里含这个词时也按原文处理。方向键挪过的高亮是用户选的，回车补全它；Tab 总是补全。
+      if (match && event.key === "Enter" && !event.shiftKey) {
+        const highlighted = slashMatches[slashActive]?.name.toLowerCase() ?? "";
+        const typed = prompt.toLowerCase();
+        if (highlighted === typed || (slashActive === 0 && !highlighted.startsWith(typed))) return false;
       }
       if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !imeComposing(event))) {
         event.preventDefault();
@@ -113,5 +144,5 @@ export function useComposerCompletion({ cwd, prompt, setPrompt, promptInputRef, 
       ? `chat-slash-option-${slashActive}`
       : atQuery !== null && atFiles.length > 0 && atActive >= 0 ? `chat-at-option-${atActive}` : undefined,
   };
-  return { at, slash, slashBlocked, completionKeyDown, restartSlash, trackAtToken, comboboxAria };
+  return { at, slash, commands, slashBlocked, completionKeyDown, restartSlash, trackAtToken, comboboxAria };
 }
