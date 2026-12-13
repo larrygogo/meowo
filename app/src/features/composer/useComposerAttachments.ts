@@ -69,8 +69,10 @@ export function useComposerAttachments({
   /// 粘贴文件/图片：webview 的剪贴板只给 File 内容、拿不到源路径，而附件协议是「路径列表
   /// 交给 CLI 自己读」——先经宿主落成临时文件拿到路径，再走与文件选择器完全相同的流程。
   /// 截图（剪贴板位图）与资源管理器里复制的文件都会出现在 clipboardData.files 里。
+  const [pending, setPending] = useSessionState(scope, 0);
   const pasteAttachments = async (files: File[]) => {
-    const { fresh, failed, overLimit } = await uploadFiles(files);
+    setPending(count => count + 1);
+    const { fresh, failed, overLimit } = await uploadFiles(files).finally(() => setPending(count => count - 1));
     const claimed = claimedRef.current;
     const claimedSelf = mountedRef.current && claimed?.from === sessionId && activeSessionRef.current === claimed.to;
     if (!isCurrentOperation() && !claimedSelf) return;
@@ -141,6 +143,7 @@ export function useComposerAttachments({
 
   return {
     attachmentNotice, setAttachmentNotice,
+    uploading: pending > 0,
     imageDraftBlocked, setImageDraftBlocked, clearImageDraftBlock,
     annotating, annotate, replyWithImage, closeAnnotation, finishAnnotation,
     addPaths, removeAttachment, pasteAttachments, chooseAttachments,

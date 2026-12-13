@@ -125,8 +125,9 @@ CREATE TABLE IF NOT EXISTS prompt_queue (
     position    INTEGER
 );
 
-CREATE INDEX IF NOT EXISTS ix_prompt_queue_active ON prompt_queue(session_id, id)
-    WHERE state IN ('held', 'delivering', 'failed');
+CREATE INDEX IF NOT EXISTS ix_prompt_queue_live ON prompt_queue(session_id, id)
+    WHERE state IN ('held', 'paused', 'delivering', 'failed');
+CREATE INDEX IF NOT EXISTS ix_prompt_queue_delivery ON prompt_queue(session_id) WHERE state = 'delivering';
 
 CREATE TABLE IF NOT EXISTS turn_checkpoints (
     session_id  INTEGER NOT NULL,

@@ -141,7 +141,8 @@ export const TurnFold = memo(function TurnFold({ id, steps, durationMs, activity
 
   const tools = steps.filter((step): step is Extract<ProcessStep, { kind: "tool" }> => step.kind === "tool");
   // 在跑（不是等批准）且有调用：组头写一句进行时的分类计数，后面小字是最新那次调用（见 liveHead）。
-  const live = activity === "running" && tools.length > 0 ? liveHead(tools, cwd, t) : null;
+  const activeTools = activity === "running" ? tools.filter(({ result }) => !result || result.background) : [];
+  const live = activeTools.length > 0 ? liveHead(activeTools, cwd, t) : null;
   if (live) {
     return (
       <div className={"turn-fold is-running is-live" + (open ? " is-open" : "")}>

@@ -1926,6 +1926,9 @@ export const zh = {
     sentImageUrlRejected: "只能发送本地图片。网络图片需要 Agent 先下载到本地再发送。",
     sentImageOpen: "查看大图",
     imageLoading: "图片加载中",
+    saveDraftFailed: "草稿保存失败。请先复制内容备份",
+    uploadPending: "附件处理中，请稍后发送",
+    uploadTooBig: "单个附件上限 32 MB，每批上限 96 MB",
     // 网络图片默认不下载（防追踪），点了才由 Meowo 下载；同一会话里这个域名之后的图自动加载。
     remoteImageLoad: "点击加载图片",
     remoteImageTip: (host: string, name: string) => `${name} 来自 ${host}。点击后由 Meowo 下载显示，本会话里这个网站的其他图片也会自动加载`,

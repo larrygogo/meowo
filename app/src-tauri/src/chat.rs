@@ -1093,6 +1093,44 @@ use meowo_agent::fsutil::{paste_root, PASTE_MAX_BYTES};
 /// 附件缩略图能预览的图片扩展名（与前端 drafts.ts 的 IMAGE_EXTENSIONS 同一口径）。
 const PREVIEW_IMAGE_EXTS: [&str; 9] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico"];
 
+fn pasted_files_root() -> std::path::PathBuf {
+    meowo_agent::images::images_root().map(|root| root.with_file_name("attachments")).unwrap_or_else(paste_root)
+}
+
+fn reserve_paste(root: &Path, size: u64) -> Result<(), String> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::Instant;
+    type Usage = HashMap<std::path::PathBuf, (Instant, u64)>;
+    static CACHE: LazyLock<Mutex<Usage>> = LazyLock::new(Mutex::default);
+    let mut cache = CACHE.lock().map_err(|error| error.to_string())?;
+    let mut used = match cache.get(root) {
+        Some((stamp, used)) if stamp.elapsed().as_secs() < 300 => *used,
+        _ => {
+            std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
+            let mut total = 0;
+            for folder in std::fs::read_dir(root).map_err(|error| error.to_string())?.flatten() {
+                if folder.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    for file in std::fs::read_dir(folder.path()).into_iter().flatten().flatten() {
+                        total += file.metadata().map_or(0, |meta| meta.len());
+                    }
+                }
+            }
+            cache.insert(root.to_owned(), (Instant::now(), total));
+            total
+        }
+    };
+    used += size;
+    if used > 5 * 1024 * 1024 * 1024 {
+        cache.remove(root);
+        return Err("attachment/storage_full".into());
+    }
+    if let Some(entry) = cache.get_mut(root) {
+        entry.1 = used;
+    }
+    Ok(())
+}
+
 fn pasted_images_root() -> std::path::PathBuf {
     meowo_agent::images::images_root().map(|root| root.join("pasted")).unwrap_or_else(paste_root)
 }
@@ -1206,7 +1244,8 @@ fn save_pasted_attachment_blocking(
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let extension = Path::new(&safe).extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase();
-    let root = if PREVIEW_IMAGE_EXTS.contains(&extension.as_str()) { pasted_images_root() } else { paste_root() };
+    let root = if PREVIEW_IMAGE_EXTS.contains(&extension.as_str()) { pasted_images_root() } else { pasted_files_root() };
+    reserve_paste(&root, bytes.len() as u64)?;
     let dir = root.join(format!("{}-{seq}", super::now_ms()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(safe);
@@ -1226,7 +1265,6 @@ const PASTE_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 
 /// 绝不阻塞启动、不打扰用户。
 pub(crate) fn spawn_paste_cleanup() {
     std::thread::spawn(|| {
-        cleanup_expired_under(&paste_root());
         cleanup_expired_under(&meowo_agent::fsutil::handoff_root());
         // 顺带扫掉数据目录里原子写留下的 tmp 残渣（`*.tmp.<pid>.<序号>`）。挂这条线程
         // 而不是另起一条:同为「启动期一次性的盘面回收」,跑完即散。只扫 ~/.meowo
@@ -1414,6 +1452,10 @@ fn capture_screen_region_blocking(_generation: u64) -> Result<Option<String>, St
         .status()
         .map_err(|e| format!("无法打开截图：{e}"))?;
     if status.success() && path.is_file() {
+        if let Err(error) = reserve_paste(&pasted_images_root(), path.metadata().map_err(|error| error.to_string())?.len()) {
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
+        }
         Ok(Some(path.to_string_lossy().into_owned()))
     } else {
         let _ = std::fs::remove_dir(&dir);
@@ -1436,6 +1478,7 @@ fn save_capture_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<String, St
     let dir = pasted_images_root().join(format!("{}-capture", super::now_ms()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("screenshot.png");
+    reserve_paste(&pasted_images_root(), png.len() as u64)?;
     std::fs::write(&path, png).map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().into_owned())
 }
@@ -1718,8 +1761,7 @@ mod tests {
         let data = base64::engine::general_purpose::STANDARD.encode(b"x");
         let path = save_pasted_attachment_blocking("..\\..\\evil.exe".into(), data).unwrap();
         let path = std::path::PathBuf::from(path);
-        // basename 化 + 过滤分隔符：无论名字长什么样，都只能落在 meowo-paste 里。
-        assert!(path.starts_with(std::env::temp_dir().join("meowo-paste")));
+        assert!(path.starts_with(super::pasted_files_root()));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

@@ -95,6 +95,16 @@ pub(crate) fn prompt_queue_cancel(
 }
 
 #[tauri::command]
+pub(crate) fn prompt_queue_claim_batch(app: tauri::AppHandle, state: tauri::State<'_, crate::AppState>, session_id: i64) -> Result<Vec<QueuedPromptDto>, String> {
+    let items = crate::open_store(&state.db_path).map_err(|error| error.to_string())?
+        .claim_batch(session_id, crate::now_ms()).map_err(|error| error.to_string())?;
+    if !items.is_empty() {
+        emit(&app, session_id);
+    }
+    items.into_iter().map(dto).collect()
+}
+
+#[tauri::command]
 pub(crate) fn prompt_queue_claim(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,

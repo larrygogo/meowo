@@ -246,7 +246,7 @@ describe("回合结构", () => {
     const { rerender } = render(<Transcript sessionId={2} items={running} agent={agent} activity="running" />);
     const fold = () => document.querySelector(".turn-fold")!;
     expect(fold().classList.contains("is-open")).toBe(false);
-    expect(fold().querySelector(".turn-fold-sentence")?.textContent).toBe("正在运行 1 条命令、读取 1 个文件");
+    expect(fold().querySelector(".turn-fold-sentence")?.textContent).toBe("正在读取 1 个文件");
     expect(fold().querySelector(".turn-fold-latest")?.textContent).toBe("src/a.ts");
     rerender(<Transcript sessionId={2} items={[
       ...running,

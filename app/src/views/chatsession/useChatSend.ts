@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  cancelAcpTurn, promptQueueClaim, promptQueueEnqueue, promptQueueFinish, promptQueueList, promptQueueRelease, promptQueueRetry,
+  cancelAcpTurn, promptQueueClaim, promptQueueEnqueue, promptQueueClaimBatch, promptQueueRelease, promptQueueRetry,
   reopenChatSession, sendAcpPrompt, type ChatHistory, type QueuedPromptDto,
 } from "../../api";
 import { formatBackendError } from "../../i18n/errors";
@@ -15,17 +15,7 @@ import { usePromptQueue } from "../chat/usePromptQueue";
 
 export type ChatDraft = { prompt: string; attachments: Attachment[] };
 
-async function settleDelivery(sid: number, id: number, delivered: boolean) {
-  for (const delay of [0, 150, 500]) {
-    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-    try {
-      await promptQueueFinish(sid, id, delivered);
-      return;
-    } catch (error) {
-      if (delay === 500) throw error;
-    }
-  }
-}
+import { settleDelivery, useAutoDelivery } from "../../features/send/queueDelivery";
 
 type Options = {
   sessionId: number;
@@ -175,11 +165,7 @@ export function useChatSend({ sessionId, history, running, turnRunningRef, turnR
   }, [queueBusy, send, refreshQueue, fail]);
 
   // 回合结束、没被停止扣下：排着的按先后自动发出。
-  useEffect(() => {
-    if (running || turnRunning || queueBusy || !history?.connected || heldByStop) return;
-    const next = queue.find((item) => item.state === "held");
-    if (next) void deliver(next);
-  }, [running, turnRunning, queueBusy, history?.connected, heldByStop, queue, deliver]);
+  useAutoDelivery(queue, !running && !turnRunning && !queueBusy && !!history?.connected && !heldByStop, deliver);
 
   const retryQueued = useCallback((item: QueuedPromptDto) => {
     const sid = sessionRef.current;
@@ -222,13 +208,9 @@ export function useChatSend({ sessionId, history, running, turnRunningRef, turnR
       await promptQueueRelease(sid);
       if (sessionRef.current !== sid) { abortedOnSwitch = true; return; }
       const drafts = [];
-      for (const item of await promptQueueList(sid)) {
-        if (sessionRef.current !== sid) { abortedOnSwitch = true; return; }
-        if (item.state !== "held") continue;
-        const current = await promptQueueClaim(sid, item.id);
-        if (!current) continue;
+      for (const item of await promptQueueClaimBatch(sid)) {
         claimed.push(item.id);
-        drafts.push(current.draft);
+        drafts.push(item.draft);
       }
       if (claimed.length === 0) return;
       if (sessionRef.current !== sid) { abortedOnSwitch = true; return; }

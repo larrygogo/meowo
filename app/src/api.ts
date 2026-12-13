@@ -476,6 +476,10 @@ export function promptQueueCancel(sessionId: number, id: number): Promise<boolea
   return invoke("prompt_queue_cancel", { sessionId, id } satisfies PromptQueueEntryArgs);
 }
 
+export function promptQueueClaimBatch(sessionId: number): Promise<QueuedPromptDto[]> {
+  return invoke("prompt_queue_claim_batch", { sessionId } satisfies SessionArg);
+}
+
 export function promptQueueClaim(sessionId: number, id: number): Promise<QueuedPromptDto | null> {
   return invoke("prompt_queue_claim", { sessionId, id } satisfies PromptQueueEntryArgs);
 }

@@ -199,6 +199,11 @@ export function ChatWindow() {
   } = useSessionView({ sessionId, scope: sessionScope, hasTerminal: caps.terminal, cliView });
   const [sending, setSending] = useSessionState(sessionScope, false);
   const [sendError, setSendErrorText] = useSessionState(sessionScope, "");
+  useEffect(() => {
+    const warn = () => setSendErrorText(t.chat.saveDraftFailed);
+    window.addEventListener("draft-save-error", warn);
+    return () => window.removeEventListener("draft-save-error", warn);
+  }, [setSendErrorText, t]);
   // 错误条上的出路（重试 / 看终端画面，见 chat/SendErrorExits）。和错误文案一起写、一起清：
   // 任何一次 setSendError（换成别的错误、打字清空、发送前复位）都把上一条的出路作废，
   // 「重试」不会挂到不相干的下一条错误上。
@@ -1217,6 +1222,7 @@ export function ChatWindow() {
   // 第一句话与交接注入）：features/send/useSendPipeline。它的 effect（补认领、注入、自动投递、回执对账、中断兜底）
   // 在这里按原来的先后注册。会弹菜单的斜杠命令改走下方的菜单编排（openTerminalMenu，按下发送那一刻才读）。
   const send = useSendPipeline({
+    uploading: composerFiles.uploading,
     scope: sessionScope, sessionId, t, history, chatUi, provider, cwd, dirGone, dirGoneOrigin, launchInfo, chatPage, chatShown, tone, toneRef, loading,
     items, itemsRef, setItemsFor, offsetRef, queueAcks, refreshRef, undoPendingRef, sending, setSending, setSendError,
     isCurrentOperation, activeSessionRef, leftBlockedRef, interactionBlockedRef, blockedMessage,

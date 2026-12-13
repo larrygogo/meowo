@@ -11,7 +11,8 @@ import { zh } from "../i18n/zh";
 
 vi.mock("./ManagedTerminal", () => ({ ManagedTerminal: () => <div>PTY</div> }));
 
-function queueHarness(initial: { status?: string; screenState?: string | null; busySubagents?: number } = {}) {
+function queueHarness(initial: { status?: string; screenState?: string | null; busySubagents?: number; failFinishOnce?: boolean } = {}) {
+  let failFinish = initial.failFinishOnce;
   markRemoteUi();
   let status = initial.status ?? "running";
   let queued: QueuedPromptDto[] = [];
@@ -34,6 +35,10 @@ function queueHarness(initial: { status?: string; screenState?: string | null; b
       return Promise.resolve({ ...found, state: "delivering" });
     }
     if (command === "prompt_queue_finish") {
+      if (failFinish) {
+        failFinish = false;
+        return Promise.reject(new Error("offline"));
+      }
       queued = queued.map((entry) => entry.id === args?.id ? { ...entry, state: args.delivered ? "delivered" : "failed" } : entry);
       return Promise.resolve(true);
     }
@@ -57,7 +62,7 @@ function queueHarness(initial: { status?: string; screenState?: string | null; b
 
 describe("ChatWindow 持久队列", () => {
   it("回合结束后才领取并写入，结算后不再重复投递", async () => {
-    const harness = queueHarness();
+    const harness = queueHarness({ failFinishOnce: true });
     render(<ChatWindow />);
     const box = await adapter.box();
     fireEvent.change(box, { target: { value: "回合结束后继续" } });

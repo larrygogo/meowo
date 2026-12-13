@@ -228,6 +228,7 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "prompt_queue_edit",
     "prompt_queue_cancel",
     "prompt_queue_claim",
+    "prompt_queue_claim_batch",
     "prompt_queue_finish",
     "prompt_queue_reorder",
     "prompt_queue_retry",
@@ -1873,6 +1874,10 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         "prompt_queue_cancel" => {
             let a = args!(PromptQueueEntryArgs);
             reply(crate::prompt_queue::prompt_queue_cancel(app.clone(), state, a.session_id, a.id))
+        }
+        "prompt_queue_claim_batch" => {
+            let a = args!(SessionArg);
+            reply(crate::prompt_queue::prompt_queue_claim_batch(app.clone(), state, a.session_id))
         }
         "prompt_queue_claim" => {
             let a = args!(PromptQueueEntryArgs);
@@ -3720,7 +3725,7 @@ Connection: close
             .and_then(|()| parse::<ResolveChatImageArgs>(br#"{"src":"a.png"}"#).map(|_| ())),
             "prompt_queue_orphans" => Ok(()),
             "prompt_queue_restore_orphan" => parse::<PromptQueueEntryArgs>(br#"{"sessionId":-1,"id":1}"#).map(|_| ()),
-            "prompt_queue_list" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
+            "prompt_queue_list" | "prompt_queue_claim_batch" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
             "checkpoint_turns" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
             "checkpoint_turn_detail" => parse::<CheckpointTurnArgs>(br#"{"sessionId":42,"turn":1}"#).map(|_| ()),
             "checkpoint_file_diff" => parse::<CheckpointFileArgs>(br#"{"sessionId":42,"turn":1,"repoRoot":"C:/repo","path":"src/a.ts"}"#).map(|_| ()),
