@@ -86,6 +86,7 @@ struct KimiKapSession {
     app: tauri::AppHandle,
     stderr: StderrTail,
     stopping: AtomicBool,
+    cleanup_done: Mutex<bool>,
     mcp_token: Option<String>,
     models_raw: Mutex<Value>,
     skills: Mutex<HashMap<String, String>>,
@@ -306,6 +307,7 @@ fn register(
         app: app.clone(),
         stderr,
         stopping: AtomicBool::new(false),
+        cleanup_done: Mutex::new(false),
         mcp_token,
         models_raw: Mutex::new(models_raw),
         skills: Mutex::new(skill_paths),
@@ -563,13 +565,36 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: PromptInput)
                     }
                 }
                 Err(e) => {
+                    // 回合没起来（且发送前不在跑）：把乐观写入的 Running 退回等待，避免会话永久卡在运行中。
+                    let alive = !s.stopping.load(Ordering::Acquire)
+                        && get(session_id).is_some_and(|cur| Arc::ptr_eq(&cur, &s));
+                    if !busy && !s.is_busy() && alive {
+                        if let Ok(store) = crate::open_store(&crate::db_path()) {
+                            let _ = store.set_session_status(
+                                session_id,
+                                meowo_store::SessionStatus::Waiting,
+                                crate::now_ms(),
+                            );
+                        }
+                    }
                     let kind = if e.code == Some(CODE_SESSION_OCCUPIED) { Kind::Other } else { e.kind() };
                     failure::report(session_id, kind, format!("Kimi 发送失败：{e}"), None);
                     crate::watch::emit_board_changed(&app_bg, "kimi-kap-send-err");
                 }
             }
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            if !busy {
+                if let Ok(store) = crate::open_store(&crate::db_path()) {
+                    let _ = store.set_session_status(
+                        session_id,
+                        meowo_store::SessionStatus::Waiting,
+                        crate::now_ms(),
+                    );
+                }
+            }
+            e.to_string()
+        })?;
     Ok(())
 }
 
@@ -773,33 +798,10 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
 }
 
 pub(crate) fn stop(session_id: i64) -> Result<(), String> {
-    let Some(session) = sessions().lock().ok().and_then(|mut t| t.remove(&session_id)) else {
+    let Some(session) = get(session_id) else {
         return Ok(());
     };
-    crate::acp::adapter::unbind(session_id, crate::acp::adapter::Kind::KimiKap);
-    session.stopping.store(true, Ordering::Release);
-    session.cancel_open_cards();
-    session.ws_writer.close();
-    session.http.shutdown_best_effort();
-    crate::proc::kill_descendants(session.pid);
-    if let Ok(mut child) = session.child.lock() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    if let Some(token) = &session.mcp_token {
-        session.broker.revoke_chat_token(token);
-    }
-    crate::acp::commands::forget(session_id);
-    crate::acp::options::forget(session_id);
-    if let Ok(mut j) = session.journal.lock() {
-        let outs = j.on_closed(crate::now_ms(), JournalTurnState::Interrupted);
-        drop(j);
-        crate::journal::write_outs(&session.app, session_id, outs);
-    }
-    if let Ok(store) = crate::open_store(&crate::db_path()) {
-        let _ = store.end_session(session_id, crate::now_ms());
-    }
-    crate::watch::emit_board_changed(&session.app, "kimi-kap-stop");
+    teardown(&session.app, session_id, &session, true);
     Ok(())
 }
 
@@ -866,15 +868,15 @@ fn on_ws_frame(app: &tauri::AppHandle, sid: i64, session: &Arc<KimiKapSession>, 
             if !outs.is_empty() {
                 crate::journal::write_outs(app, sid, outs);
             }
+            if surface_journal_error(sid, kind, err_msg) && kind != "turn.ended" {
+                crate::watch::emit_board_changed(app, "kimi-kap-notice-err");
+            }
             if kind == "turn.started" {
                 if let Ok(store) = crate::open_store(&crate::db_path()) {
                     let _ = store.set_session_status(sid, meowo_store::SessionStatus::Running, at);
                 }
                 crate::watch::emit_board_changed(app, "kimi-kap-turn-start");
             } else if kind == "turn.ended" {
-                if let Some(msg) = err_msg {
-                    failure::report(sid, failure::classify(&msg), format!("Kimi 这一轮出错：{msg}"), Some(msg));
-                }
                 let more_turns = frame["turn"]["continuation"].as_str() == Some("turn");
                 if !more_turns {
                     if let Ok(store) = crate::open_store(&crate::db_path()) {
@@ -889,16 +891,53 @@ fn on_ws_frame(app: &tauri::AppHandle, sid: i64, session: &Arc<KimiKapSession>, 
     }
 }
 
+/// 将 `KimiJournal::on_frame` 返回的错误原话上报到会话失败条（包含非 `turn.ended` 的 `notice` 错误帧）。
+fn surface_journal_error(sid: i64, kind: &str, err_msg: Option<String>) -> bool {
+    let Some(msg) = err_msg else {
+        return false;
+    };
+    let summary = if kind == "turn.ended" {
+        format!("Kimi 这一轮出错：{msg}")
+    } else {
+        format!("Kimi 提示错误：{msg}")
+    };
+    failure::report(sid, failure::classify(&msg), summary, Some(msg));
+    true
+}
+
 fn on_ws_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<KimiKapSession>) {
-    let was_stopping = session.stopping.load(Ordering::Acquire);
-    let removed = sessions().lock().ok().and_then(|mut t| {
-        t.get(&sid).is_some_and(|cur| Arc::ptr_eq(cur, session)).then(|| t.remove(&sid)).flatten()
-    });
-    if removed.is_none() {
+    teardown(app, sid, session, false);
+}
+
+fn teardown(app: &tauri::AppHandle, sid: i64, session: &Arc<KimiKapSession>, from_stop: bool) {
+    if from_stop {
+        session.stopping.store(true, Ordering::Release);
+    }
+    let mut done = session.cleanup_done.lock().unwrap_or_else(|e| e.into_inner());
+    if *done {
         return;
     }
-    crate::acp::adapter::unbind(sid, crate::acp::adapter::Kind::KimiKap);
+    // 只有当前仍登记在会话表里的这一代实例才收尾，避免旧连接回调误伤已重开的同 sid 新会话。
+    let is_current = sessions()
+        .lock()
+        .ok()
+        .is_some_and(|t| t.get(&sid).is_some_and(|cur| Arc::ptr_eq(cur, session)));
+    if !is_current {
+        *done = true;
+        return;
+    }
+    let was_stopping = from_stop || session.stopping.load(Ordering::Acquire);
     session.cancel_open_cards();
+    session.ws_writer.close();
+    if from_stop {
+        session.http.shutdown_best_effort();
+    }
+    // 无论主动停止还是 WS 意外断开，都必须清理子进程树并 wait() 回收，避免孤儿进程占会话锁或留僵尸。
+    crate::proc::kill_descendants(session.pid);
+    if let Ok(mut child) = session.child.lock() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     if let Some(token) = &session.mcp_token {
         session.broker.revoke_chat_token(token);
     }
@@ -919,7 +958,17 @@ fn on_ws_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<KimiKapSession>)
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let _ = store.end_session(sid, crate::now_ms());
     }
-    crate::watch::emit_board_changed(app, "kimi-kap-closed");
+    // 先完成子进程回收与 store.end_session，再移出会话表并解绑适配器，
+    // 避免 stop() 或 is_active 刚变假时 reopen / continue_in_terminal 抢跑。
+    if let Ok(mut t) = sessions().lock() {
+        if t.get(&sid).is_some_and(|cur| Arc::ptr_eq(cur, session)) {
+            t.remove(&sid);
+            crate::acp::adapter::unbind(sid, crate::acp::adapter::Kind::KimiKap);
+        }
+    }
+    *done = true;
+    drop(done);
+    crate::watch::emit_board_changed(app, if from_stop { "kimi-kap-stop" } else { "kimi-kap-closed" });
 }
 
 fn sync_agent_state(sid: i64, session: &KimiKapSession, frame: &Value) {
@@ -1061,6 +1110,27 @@ mod tests {
         assert_eq!(state.status, "idle");
         assert_eq!(state.model.as_deref(), Some("k3"));
         assert!(state.plan_mode);
+    }
+
+    #[test]
+    fn notice_error_frame_surfaces_to_session_failure() {
+        let sid = -9_420_008;
+        failure::clear(sid);
+        let mut j = KimiJournal::new();
+        let frame = json!({
+            "type": "notice",
+            "level": "error",
+            "code": "auth.expired",
+            "title": "凭据失效",
+            "detail": "401 Unauthorized",
+            "event_created_at": "2026-12-13T00:00:00Z"
+        });
+        let (_, err) = j.on_frame(&frame, 100);
+        assert!(surface_journal_error(sid, "notice", err));
+        let got = failure::current(sid).expect("error notice 应上报到 failure");
+        assert_eq!(got.kind, "auth");
+        assert!(got.message.contains("401 Unauthorized"));
+        failure::clear(sid);
     }
 
     #[test]

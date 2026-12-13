@@ -1238,6 +1238,7 @@ const LOOP_STOPPED_PREFIX: &str = "Loop stopped";
 struct ParseState {
     custom: Option<String>,
     ai: Option<String>,
+    last_reply_model: Option<String>,
     last_text: Option<(String, bool)>, // (正文, model 是否 <synthetic>)
     /// 最近一条正文之后会话又往前走了（用户发了新的一句、模型又出了 thinking/工具调用）。
     /// 错误只认「停在末尾」的那一条：CC 把 API 错误写成一条 synthetic 正文就结束回合，
@@ -1391,6 +1392,15 @@ impl ParseState {
                 }
             }
             Some("assistant") => {
+                if v.get("isSidechain").and_then(|x| x.as_bool()) != Some(true) {
+                    if let Some(model) = v.pointer("/message/model")
+                        .and_then(|value| value.as_str())
+                        .map(str::trim)
+                        .filter(|model| !model.is_empty() && *model != "<synthetic>")
+                    {
+                        self.last_reply_model = Some(model.to_owned());
+                    }
+                }
                 // 上下文已用量：每条 assistant（含纯 tool_use）都带 usage，取最新一条。
                 if let Some(u) = v.get("message").and_then(|m| m.get("usage")) {
                     let g = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
@@ -1614,6 +1624,7 @@ impl ParseState {
         });
         TranscriptInfo {
             title: self.custom.clone().or_else(|| self.ai.clone()),
+            last_reply_model: self.last_reply_model.clone(),
             error,
             context_tokens: self.last_usage,
             context_pct,
@@ -3062,6 +3073,19 @@ fn structured_patch(v: &serde_json::Value) -> Option<Vec<DiffHunk>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn last_reply_model_comes_from_the_main_conversation() {
+        let mut state = super::ParseState::default();
+        for line in [
+            r#"{"type":"assistant","isSidechain":false,"message":{"model":"older"}}"#,
+            r#"{"type":"assistant","isSidechain":false,"message":{"model":"claude-opus-5-5","content":[{"type":"tool_use"}]}}"#,
+            r#"{"type":"assistant","isSidechain":true,"message":{"model":"subagent"}}"#,
+            r#"{"type":"assistant","message":{"model":"<synthetic>"}}"#,
+        ] {
+            state.fold_line(line);
+        }
+        assert_eq!(state.to_info().last_reply_model.as_deref(), Some("claude-opus-5-5"));
+    }
     use super::*;
 
     // 实拍形状（2.1.311，f3686466 末两行）：cost-state 之后紧跟 continued-in。

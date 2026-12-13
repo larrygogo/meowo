@@ -128,10 +128,13 @@ export function ChatSessionPage(props: Props) {
   const showsAnything = useMemo(() => journalShowsAnything(entries), [entries]);
   const running = tone === "running" || journal.turnRunning;
 
+  const sessionRef = useRef(sessionId);
+  sessionRef.current = sessionId;
+
   const send = useChatSend({
     sessionId,
     history,
-    running: tone === "running",
+    running,
     turnRunning: journal.turnRunning,
     turnRunningRef: journal.turnRunningRef,
     onError: (message, fallback) => setSendError(message, fallback ? { actions: [fallback] } : null),
@@ -213,6 +216,7 @@ export function ChatSessionPage(props: Props) {
   // 卡片区：等待中的审批、提问卡（日志驱动，见 RequestDock）。有卡在等时发送先拦并说明（chat/composerCardLock）。
   const dockRef = useRef<RequestDockHandle>(null);
   const [dockState, setDockState] = useState<RequestDockState>({ approval: false, question: false });
+  useEffect(() => { setDockState({ approval: false, question: false }); }, [sessionId]);
   const cardLock = composerCardLock({
     terminalCard: null,
     brokerApproval: dockState.approval,
@@ -223,77 +227,89 @@ export function ChatSessionPage(props: Props) {
   });
   const sendBlocked = cardLock.send ? cardLockHint(cardLock, t) || t.chat.cardLockPrompt : null;
 
-  const runHostCommand = async (host: { command: ChatHostCommand; name: string; args: string; mode?: { option: string; choice: string } }): Promise<boolean> => {
+  const runHostCommand = async (host: { command: ChatHostCommand; name: string; args: string; mode?: { option: string; choice: string } }): Promise<"handled" | "failed" | "none"> => {
     const { name } = host;
+    const sid = sessionId;
     switch (host.command) {
       case "model": {
         // Agent 还没报模型（进程刚起、清单还在拉）时不开空菜单，留着草稿说明一句。
-        if (settings.models.length === 0) { setSendError(t.chat.chatSlashNoModels); return true; }
-        if (!host.args) { props.modelButtonRef.current?.click(); return true; }
+        if (settings.models.length === 0) { setSendError(t.chat.chatSlashNoModels); return "failed"; }
+        if (!host.args) { setSendError(""); props.modelButtonRef.current?.click(); return "handled"; }
         const wanted = host.args.toLowerCase();
         const entry = settings.models.find((model) => model.id.toLowerCase() === wanted || model.label.toLowerCase() === wanted);
-        if (!entry) { setSendError(t.chat.chatSlashNoModel(host.args)); return true; }
+        if (!entry) { setSendError(t.chat.chatSlashNoModel(host.args)); return "failed"; }
+        setSendError("");
         settings.pickModel(entry.id);
-        return true;
+        return "handled";
       }
       case "effort": {
-        if (!settings.effortMenu) { setSendError(t.chat.chatSlashNoEffort); return true; }
-        if (!host.args) { props.modelButtonRef.current?.click(); return true; }
+        if (!settings.effortMenu) { setSendError(t.chat.chatSlashNoEffort); return "failed"; }
+        if (!host.args) { setSendError(""); props.modelButtonRef.current?.click(); return "handled"; }
         const level = matchEffort(settings.effortMenu.levels, host.args);
-        if (!level) { setSendError(t.chat.chatSlashNoEffortLevel(host.args, settings.effortMenu.levels.join(", "))); return true; }
+        if (!level) { setSendError(t.chat.chatSlashNoEffortLevel(host.args, settings.effortMenu.levels.join(", "))); return "failed"; }
+        setSendError("");
         settings.pickEffort(level);
-        return true;
+        return "handled";
       }
       case "mode": {
         // 带参数的 `/plan 说明` 不归 Meowo：原样发给 Agent。
-        if (host.args || !host.mode) return false;
+        if (host.args || !host.mode) return "none";
+        setSendError("");
         settings.settings.request({ modes: { [host.mode.option]: host.mode.choice }, label: name });
-        return true;
+        return "handled";
       }
       case "fork":
       case "resume":
       case "usage": {
-        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return true; }
+        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return "failed"; }
         if (host.command === "fork") {
-          if (running) { setSendError(t.chat.chatSlashBusy(name)); return true; }
+          if (running) { setSendError(t.chat.chatSlashBusy(name)); return "failed"; }
+          setSendError("");
           await props.onFork();
-        } else if (host.command === "resume") props.onResume();
-        else props.onUsage();
-        return true;
+        } else if (host.command === "resume") {
+          setSendError("");
+          props.onResume();
+        } else {
+          setSendError("");
+          props.onUsage();
+        }
+        return "handled";
       }
       case "clear": {
-        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return true; }
-        if (running) { setSendError(t.chat.chatSlashBusy(name)); return true; }
+        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return "failed"; }
+        if (running) { setSendError(t.chat.chatSlashBusy(name)); return "failed"; }
         send.setSending(true);
         setSendError("");
         try {
-          props.onReset(await clearChatContext(sessionId));
+          props.onReset(await clearChatContext(sid));
         } catch (error) {
-          setSendError(formatBackendError(error, t.locale));
-          return true;
+          if (sessionRef.current === sid) setSendError(formatBackendError(error, t.locale));
+          return "failed";
         } finally {
-          send.setSending(false);
+          if (sessionRef.current === sid) send.setSending(false);
         }
-        return true;
+        return "handled";
       }
       case "undo": {
-        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return true; }
-        if (running) { setSendError(t.chat.chatSlashBusy(name)); return true; }
+        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return "failed"; }
+        if (running) { setSendError(t.chat.chatSlashBusy(name)); return "failed"; }
         send.setSending(true);
         setSendError("");
         try {
-          await send.ensureOpen();
-          await undoChatTurn(sessionId);
+          await send.ensureOpen(sid);
+          if (sessionRef.current !== sid) return "failed";
+          await undoChatTurn(sid);
         } catch (error) {
-          setSendError(formatBackendError(error, t.locale));
+          if (sessionRef.current === sid) setSendError(formatBackendError(error, t.locale));
+          return "failed";
         } finally {
-          send.setSending(false);
+          if (sessionRef.current === sid) send.setSending(false);
         }
-        return true;
+        return "handled";
       }
       case "compact": {
-        if (running) { setSendError(t.chat.chatSlashBusy(name)); return true; }
-        return false;
+        if (running) { setSendError(t.chat.chatSlashBusy(name)); return "failed"; }
+        return "none";
       }
     }
   };
@@ -308,10 +324,11 @@ export function ChatSessionPage(props: Props) {
       if (!history?.acp) void send.ensureOpen().catch(() => {});
       const host = chatHostCommand(bare, slash);
       if (host) {
-        const handled = await runHostCommand(host);
-        if (handled) {
+        // 用返回值而不是 sendErrorRef 判成败：同一微任务里 React 尚未重渲染，读 ref 会拿到旧错误态。
+        const outcome = await runHostCommand(host);
+        if (outcome !== "none") {
           // 出错时草稿留着（错误条上说原因），做成了才清。
-          if (!sendErrorRef.current) draft.clearSent(sent);
+          if (outcome === "handled") draft.clearSent(sent);
           return;
         }
       }
@@ -326,8 +343,6 @@ export function ChatSessionPage(props: Props) {
     const handed = interrupt && running ? await send.interruptAndSend(sent) : await send.send(sent);
     if (handed) draft.clearSent(sent);
   };
-  const sendErrorRef = useRef(sendError);
-  sendErrorRef.current = sendError;
 
   // 出错卡「继续」、检查卡「让 AI 重跑」这些消息里的动作。对话会话不支持撤回。
   const sendRef = useRef(send.send);
@@ -362,8 +377,13 @@ export function ChatSessionPage(props: Props) {
   // 加载更早：顶部哨兵滚到离顶不到 200px 自动翻一页（人已离开底部或内容不满一屏时），不摆按钮；失败时露重试。前插后保持当前看的那一行不动。
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [earlierError, setEarlierError] = useState(false);
+  useEffect(() => {
+    setLoadingEarlier(false);
+    setEarlierError(false);
+  }, [sessionId]);
   const loadEarlier = async () => {
     if (loadingEarlier) return;
+    const sid = sessionId;
     const el = scrollRef.current;
     const prevHeight = el?.scrollHeight ?? 0;
     const prevTop = el?.scrollTop ?? 0;
@@ -371,9 +391,11 @@ export function ChatSessionPage(props: Props) {
     setEarlierError(false);
     try {
       await journal.loadEarlier();
+      if (sessionRef.current !== sid) return;
       // 跳过一次自动吸底，否则用户会被弹回最新消息；落位后按位置重算吸底状态（同终端会话的做法）。
       followRef.current = false;
       requestAnimationFrame(() => {
+        if (sessionRef.current !== sid) return;
         const node = scrollRef.current;
         if (!node) return;
         // 保位是程序化定位：必须瞬移，smooth 会把「保持原位」动画成一次上下滑动。
@@ -386,9 +408,9 @@ export function ChatSessionPage(props: Props) {
         setAtBottom(at);
       });
     } catch {
-      setEarlierError(true);
+      if (sessionRef.current === sid) setEarlierError(true);
     } finally {
-      setLoadingEarlier(false);
+      if (sessionRef.current === sid) setLoadingEarlier(false);
     }
   };
   const loadEarlierRef = useRef(loadEarlier);
@@ -530,6 +552,7 @@ export function ChatSessionPage(props: Props) {
           onError={(error) => setSendError(formatBackendError(error, t.locale))}
         />
         {props.dirGone ?? <ChatComposer
+          sessionId={sessionId}
           draft={draft}
           slash={slash}
           cwd={cwd}

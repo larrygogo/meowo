@@ -84,7 +84,7 @@ pub(crate) fn relay_models(claude: &[ChatModelDto], relay: &[meowo_agent::ModelC
 
 /// Codex app-server 的 `model/list`（可能分几页）：不列 hidden 的，每个模型带自己支持的思考档。
 /// 当前值取 thread 打开时报的模型和思考档。
-pub(crate) fn codex_models(pages: &[Value], model: Option<&str>, effort: Option<&str>) -> Option<ChatOptionsDto> {
+pub(crate) fn codex_models(pages: &[Value], model: Option<&str>, effort: Option<&str>, relay: Option<Vec<String>>) -> Option<ChatOptionsDto> {
     let models: Vec<ChatModelDto> = pages
         .iter()
         .filter_map(|page| page["data"].as_array())
@@ -106,12 +106,26 @@ pub(crate) fn codex_models(pages: &[Value], model: Option<&str>, effort: Option<
         })
         .take(MAX_MODELS)
         .collect();
+    let models = merge_relay(models, relay);
     (!models.is_empty()).then(|| ChatOptionsDto {
         models,
         model: model.map(clip),
         effort: effort.map(clip),
         ..Default::default()
     })
+}
+
+pub(crate) fn merge_relay(models: Vec<ChatModelDto>, relay: Option<Vec<String>>) -> Vec<ChatModelDto> {
+    if let Some(ids) = relay {
+        let mut levels: HashMap<_, _> = models.into_iter().map(|entry| (entry.id, entry.efforts)).collect();
+        ids.into_iter().take(MAX_MODELS).map(|id| ChatModelDto {
+            efforts: levels.remove(&id).unwrap_or_default(),
+            label: clip(&id),
+            id: clip(&id),
+        }).collect()
+    } else {
+        models
+    }
 }
 
 /// ACP 配置项里 category 为 `category` 的 select。思考档有多个时取选项最多的那个。
@@ -241,6 +255,14 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn relay_ids_replace_codex_catalog() {
+        let pages = [json!({"data":[{"model":"native"},{"model":"shared","displayName":"Shared","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]})];
+        let options = codex_models(&pages, Some("shared"), None, Some(vec!["custom".into(), "shared".into()])).unwrap();
+        assert_eq!(options.models.iter().map(|model| model.label.as_str()).collect::<Vec<_>>(), ["custom", "shared"]);
+        assert_eq!(options.models[1].efforts, ["high"]);
+    }
+
+    #[test]
     fn codex_models_skip_hidden_and_keep_thread_values() {
         // 形状取自 codex 0.167.2 的 model/list（两页，第二页带一个 hidden 模型）。
         let pages = [
@@ -248,7 +270,7 @@ mod tests {
                 "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "ultra"}]}], "nextCursor": "p2"}),
             json!({"data": [{"id": "gpt-reserve", "model": "gpt-reserve", "hidden": true}], "nextCursor": null}),
         ];
-        let options = codex_models(&pages, Some("gpt-6.1-sol"), Some("low")).unwrap();
+        let options = codex_models(&pages, Some("gpt-6.1-sol"), Some("low"), None).unwrap();
         assert_eq!(options.models.len(), 1);
         assert_eq!(options.models[0].label, "GPT-6.1-Sol");
         assert_eq!(options.models[0].efforts, ["low", "ultra"]);

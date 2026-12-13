@@ -168,9 +168,17 @@ impl Assembler {
                 }
                 if close {
                     self.open.remove(&id);
+                    if self.texts.remove(&id).is_some() {
+                        self.text_order.retain(|t| t != &id);
+                    }
                     self.remember_settled(id.clone());
                 } else if running(&body) {
-                    self.open.insert(id.clone(), body.clone());
+                    if let (JournalBody::Message { role, text, .. }, Some(slot)) = (&body, self.texts.get_mut(&id)) {
+                        // 流式缓冲已建立时同步更新它，不另写一份进 self.open，避免两处状态分叉。
+                        *slot = (*role, text.clone());
+                    } else {
+                        self.open.insert(id.clone(), body.clone());
+                    }
                 } else {
                     self.open.remove(&id);
                 }
@@ -183,13 +191,24 @@ impl Assembler {
                 }
                 let streamed = self.texts.remove(&id);
                 self.text_order.retain(|t| t != &id);
+                // OpenCode 可能先经 Item(Running) 写入初始片段，随后直接或经 delta 再 TextClose；
+                // 必须同时移出 self.open，否则 TurnEnd 会把旧的 Running 快照再写一遍覆盖终态。
+                let open_text = match self.open.remove(&id) {
+                    Some(JournalBody::Message { role: r, text: t, .. }) => Some((r, t)),
+                    Some(other) => {
+                        self.open.insert(id.clone(), other);
+                        None
+                    }
+                    None => None,
+                };
                 if self.anon.as_ref().is_some_and(|(_, a)| a == &id) {
                     self.anon = None;
                 }
-                let (role, full) = match (text, streamed) {
-                    (Some(text), _) => (role, text),
-                    (None, Some((r, t))) => (r, t),
-                    (None, None) => (role, String::new()),
+                let (role, full) = match (text, streamed, open_text) {
+                    (Some(text), _, _) => (role, text),
+                    (None, Some((r, t)), _) => (r, t),
+                    (None, None, Some((r, t))) => (r, t),
+                    (None, None, None) => (role, String::new()),
                 };
                 self.remember_settled(id.clone());
                 // 文字为空也写：之前写过的进行中条目靠这一条才变成已完成（界面不显示空文字）。
@@ -240,7 +259,17 @@ impl Assembler {
         };
         let entry = self.texts.entry(id.clone()).or_insert_with(|| {
             self.text_order.push(id.clone());
-            (role, String::new())
+            // OpenCode 的 message.part.updated 可能先以 Item(Running) 写入开头片段，随后再推
+            // message.part.delta；把已有正文迁进流式缓冲并移出 self.open，既不丢前文也不在 TurnEnd 重复收尾。
+            let seed = match self.open.remove(&id) {
+                Some(JournalBody::Message { text: prev, .. }) => prev,
+                Some(other) => {
+                    self.open.insert(id.clone(), other);
+                    String::new()
+                }
+                None => String::new(),
+            };
+            (role, seed)
         });
         entry.1.push_str(text);
         let body = JournalBody::Message { role: entry.0, text: entry.1.clone(), state: Some(JournalItemState::Running) };
@@ -256,6 +285,9 @@ impl Assembler {
         }
         self.texts.clear();
         for (id, body) in std::mem::take(&mut self.open) {
+            if self.is_settled(&id) {
+                continue;
+            }
             out.push(self.out(id.clone(), settle_body(body, open_tools)));
             self.remember_settled(id);
         }
@@ -275,6 +307,12 @@ impl Assembler {
         self.turn = None;
         self.turn_started = None;
         self.anon = None;
+    }
+
+    pub(crate) fn reopen_subagent(&mut self, id: &str) {
+        if self.settled_set.remove(id) {
+            self.settled.retain(|key| key != id);
+        }
     }
 
     fn remember_settled(&mut self, id: String) {
@@ -398,6 +436,85 @@ mod tests {
         let row = |t: &str| JournalBody::Status { text: t.into(), label: None, presentation: "error".into() };
         assert_eq!(a.apply(TimelineEvent::Item { id: "e".into(), body: Box::new(row("1")), close: false }).len(), 1);
         assert_eq!(a.apply(TimelineEvent::Item { id: "e".into(), body: Box::new(row("2")), close: false }).len(), 1, "同一行可以再写");
+        assert!(a.is_idle());
+    }
+
+    #[test]
+    fn running_message_then_delta_and_close_never_rewritten_at_turn_end() {
+        let mut a = Assembler::new("oc");
+        a.apply(TimelineEvent::TurnOpen { turn: "t1".into(), at: 1 });
+        let init = a.apply(TimelineEvent::Item {
+            id: "oc:msg:p1".into(),
+            body: Box::new(JournalBody::Message {
+                role: JournalRole::Assistant,
+                text: "Hello".into(),
+                state: Some(JournalItemState::Running),
+            }),
+            close: false,
+        });
+        assert_eq!(text(&init[0]), "Hello");
+
+        // 增量必须续在已有初始文本后面，不能抹掉 "Hello"。
+        let delta = a.apply(TimelineEvent::TextDelta {
+            item: TextItem::Named("oc:msg:p1".into()),
+            role: JournalRole::Assistant,
+            text: " world".into(),
+        });
+        assert_eq!(text(&delta[0]), "Hello world");
+
+        let closed = a.apply(TimelineEvent::TextClose {
+            id: "oc:msg:p1".into(),
+            role: JournalRole::Assistant,
+            text: Some("Hello world".into()),
+        });
+        assert_eq!(text(&closed[0]), "Hello world");
+
+        // TurnEnd 不得再吐出一条旧的 "Hello" 快照覆盖已完成的回复。
+        let end = a.apply(TimelineEvent::TurnEnd {
+            turn: None,
+            at: 2,
+            state: JournalTurnState::Completed,
+            open_tools: JournalToolState::Completed,
+            divider: false,
+        });
+        assert!(
+            !end.iter().any(|o| matches!(o.body, JournalBody::Message { .. })),
+            "已 TextClose 的消息不应在 TurnEnd 被重写: {end:?}"
+        );
+        assert!(a.is_idle());
+    }
+
+    #[test]
+    fn running_message_closed_directly_without_delta_is_not_rewritten_at_turn_end() {
+        let mut a = Assembler::new("oc");
+        a.apply(TimelineEvent::TurnOpen { turn: "t1".into(), at: 1 });
+        a.apply(TimelineEvent::Item {
+            id: "oc:think:r1".into(),
+            body: Box::new(JournalBody::Message {
+                role: JournalRole::Reasoning,
+                text: "先想想".into(),
+                state: Some(JournalItemState::Running),
+            }),
+            close: false,
+        });
+        let closed = a.apply(TimelineEvent::TextClose {
+            id: "oc:think:r1".into(),
+            role: JournalRole::Reasoning,
+            text: Some("先想想，再动手".into()),
+        });
+        assert_eq!(text(&closed[0]), "先想想，再动手");
+
+        let end = a.apply(TimelineEvent::TurnEnd {
+            turn: None,
+            at: 2,
+            state: JournalTurnState::Completed,
+            open_tools: JournalToolState::Completed,
+            divider: false,
+        });
+        assert!(
+            !end.iter().any(|o| matches!(o.body, JournalBody::Message { .. })),
+            "直接 TextClose 的思考条目不应在 TurnEnd 被旧快照覆盖: {end:?}"
+        );
         assert!(a.is_idle());
     }
 }

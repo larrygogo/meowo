@@ -482,6 +482,16 @@ fn tool_line(idx: i64, step: &Step, ts: Option<i64>, settled: bool) -> Value {
     })
 }
 
+pub(super) fn is_child(session_id: &str) -> Option<bool> {
+    let conn = open(&data_dir()?.join("conversation_summaries.db"))?;
+    conn.query_row(
+        "SELECT coalesce(parent_conversation_id, '') <> '' OR coalesce(nesting_depth, 0) > 0
+         FROM conversation_summaries WHERE conversation_id = ?1",
+        [session_id],
+        |row| row.get(0),
+    ).ok()
+}
+
 /// 对话标题与会话列表信息都在 `conversation_summaries.db`（agy 自己生成；还没起好是空串）。
 pub(super) fn conversation_title(session_id: &str) -> Option<String> {
     let path = data_dir()?.join("conversation_summaries.db");

@@ -152,6 +152,10 @@ pub enum HookPayload {
 }
 
 pub trait AgentPlugin: Sync {
+    fn profile_model_id(&self, model: &str) -> String {
+        model.to_owned()
+    }
+
     fn id(&self) -> AgentId;
     /// 默认读启动声明表（[`crate::catalog`]）。表里没有这一家时退回 id。
     fn display_name(&self) -> &'static str {

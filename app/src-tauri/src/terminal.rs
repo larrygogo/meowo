@@ -416,7 +416,18 @@ pub(crate) async fn new_session_inner(
     let launch_surface = selections.remove(CHAT_SESSION_MARKER);
     // 当前账号钉死了模型（全局中转或模型必填的 API 账号）：丢掉用户以前选的模型。不然对话里它会
     // 填进 thread/start 的 model、终端里变成 `-m`，盖掉账号的模型，中转只认它配置的那个。
-    if crate::profile::pinned_model(agent.id()).is_some() {
+    let active_profile = crate::profile::active_id(agent.id().as_str());
+    let relay_profile = selections.remove("relay_profile");
+    if let Some(profile) = relay_profile.as_ref() {
+        if active_profile.as_ref() != Some(profile)
+            || !selections.get("model").is_some_and(|model| crate::profile::active_api_models(agent.id()).contains(model))
+        {
+            return Err("settings/model_unknown".into());
+        }
+        if let Some(model) = selections.get_mut("model") {
+            *model = agent.profile_model_id(model);
+        }
+    } else if crate::profile::pinned_model(agent.id()).is_some() {
         selections.remove("model");
     }
     // 代理 + 中转 **+ 当前活跃账号的隔离变量**（`CLAUDE_CONFIG_DIR` 等），三者都在
@@ -425,7 +436,6 @@ pub(crate) async fn new_session_inner(
     // 这里曾经只注入代理（`proxy::launch_env`），于是多账号完全不生效：设置页明明切到了另一个
     // 账号，新开的会话却仍跑在默认账号上——而且毫无迹象，用户只能靠 `/status` 里的邮箱才发现。
     // 新建会话是**用户切换账号后最先走的一条路**，漏了它等于整个功能没做。
-    let active_profile = crate::profile::active_id(agent.id().as_str());
     let env = launch_env_for_profile(Some(&provider), active_profile.as_deref());
     // PTY 冷启动与杀软扫描可能阻塞数秒，放 blocking 池；首次 SessionStart hook 会把临时 PTY
     // 认领为真实数据库 session。
@@ -433,12 +443,14 @@ pub(crate) async fn new_session_inner(
         // 动态的两类（清单里的模型 `-m`、opencode 自定义 agent）要现读清单校验，放 blocking 池里。
         let profile_env = crate::profile::env_of(agent.id(), active_profile.as_deref());
         // 选了模型却进不了参数（清单里没有）要报错，不能静默按默认模型启动（做空 H3）。
-        crate::session_settings::check_model_selection(
-            agent,
-            &selections,
-            &profile_env,
-            Some(std::path::Path::new(&dir)),
-        )?;
+        if relay_profile.is_none() {
+            crate::session_settings::check_model_selection(
+                agent,
+                &selections,
+                &profile_env,
+                Some(std::path::Path::new(&dir)),
+            )?;
+        }
         // 设置里填的自定义命令找不到：报错，不悄悄换回默认程序。
         crate::agent_launch::check_command(agent)?;
         // 用户把这家切到了对话界面：拉起这家的结构化协议进程（ACP / Claude stream-json / Codex

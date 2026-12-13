@@ -242,7 +242,7 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
         .then((usage) => {
           if (!alive || !usage.supported) return;
           const today = totalTokens(sumSlots(byHour(usage.buckets, Date.now())));
-          setApiToday((prev) => ({ ...prev, [provider]: today }));
+          setApiToday((prev) => ({ ...prev, [key]: today }));
         })
         .catch(() => {});
     }
@@ -269,7 +269,7 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
                 key={account.provider}
                 icon={<span className="remote-usage-logo" style={tintStyle(account.provider)}><ProviderIcon /></span>}
                 label={agentLabel(account.provider)}
-                value={usageSummary(account, t, apiToday[account.provider])}
+                value={usageSummary(account, t, apiToday[`${account.provider}:${account.active_profile_id}`])}
                 onClick={() => onOpen(account.provider)}
               />
             );

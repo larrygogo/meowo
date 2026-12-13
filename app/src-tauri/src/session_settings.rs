@@ -2175,6 +2175,9 @@ fn apply_to_idle_chat(
     }
     let model = model.filter(|m| !m.is_empty());
     persist(store, session_id, modes, model);
+    if let Some(model) = model {
+        pin_model(store, session_id, model);
+    }
     if let Some(effort) = effort {
         persist(store, session_id, &HashMap::from([("effort".to_string(), effort.to_string())]), None);
     }

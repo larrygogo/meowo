@@ -24,9 +24,11 @@ pub(crate) struct OpencodeHttp {
 impl OpencodeHttp {
     pub(crate) fn new(origin: String, password: &str) -> Self {
         let creds = base64::engine::general_purpose::STANDARD.encode(format!("opencode:{password}"));
+        // 只连 127.0.0.1：显式不走代理，避免系统 HTTP(S)_PROXY 截走本机控制流量。
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(5))
             .timeout(HTTP_TIMEOUT)
+            .try_proxy_from_env(false)
             .build();
         Self { agent, origin, auth_header: format!("Basic {creds}") }
     }
@@ -57,6 +59,7 @@ impl OpencodeHttp {
         let short = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_millis(400))
             .timeout(Duration::from_millis(1200))
+            .try_proxy_from_env(false)
             .build();
         let url = format!("{}/instance/dispose", self.origin);
         let _ = short.post(&url).set("Authorization", &self.auth_header).call();
@@ -102,6 +105,23 @@ pub(crate) fn split_model_id(raw: &str) -> Option<Value> {
         return None;
     }
     Some(json!({"providerID": provider, "modelID": model}))
+}
+
+/// 从 `GET /config/providers` 的 `default` 映射（`{providerID: modelID}`）里解析默认模型 `"provider/model"`。
+pub(crate) fn default_model_from_providers(resp: &Value) -> Option<String> {
+    let defaults = resp["default"].as_object()?;
+    if let Some(providers) = resp["providers"].as_array() {
+        for prov in providers {
+            let Some(pid) = prov["id"].as_str().filter(|s| !s.is_empty()) else { continue };
+            if let Some(mid) = defaults.get(pid).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                return Some(format!("{pid}/{mid}"));
+            }
+        }
+    }
+    defaults.iter().find_map(|(pid, mid)| {
+        let mid = mid.as_str().filter(|s| !s.is_empty())?;
+        (!pid.is_empty()).then(|| format!("{pid}/{mid}"))
+    })
 }
 
 /// 解析 `GET /config/providers` → Meowo 模型与思考档目录。
@@ -232,5 +252,22 @@ mod tests {
         assert_eq!(opts.models.len(), 1);
         assert_eq!(opts.models[0].id, "anthropic/claude-sonnet-4");
         assert!(opts.models[0].efforts.contains(&"high".to_string()));
+    }
+
+    #[test]
+    fn extracts_default_model_from_providers_response() {
+        let raw = json!({
+            "providers": [
+                {"id": "openai", "models": {"gpt-5": {}}},
+                {"id": "anthropic", "models": {"claude-sonnet-4": {}}}
+            ],
+            "default": {
+                "anthropic": "claude-sonnet-4",
+                "openai": "gpt-5"
+            }
+        });
+        assert_eq!(default_model_from_providers(&raw).as_deref(), Some("openai/gpt-5"));
+        assert_eq!(default_model_from_providers(&json!({"default": {"anthropic": "claude-sonnet-4"}})).as_deref(), Some("anthropic/claude-sonnet-4"));
+        assert_eq!(default_model_from_providers(&json!({})), None);
     }
 }

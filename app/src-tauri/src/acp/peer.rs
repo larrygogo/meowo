@@ -101,11 +101,11 @@ impl Peer {
                     };
                     route(msg, &pending, &on_incoming);
                 }
+                closed.store(true, Ordering::Release);
                 let waiters: Vec<_> = pending
                     .lock()
                     .map(|mut p| p.drain().map(|(_, tx)| tx).collect())
                     .unwrap_or_default();
-                closed.store(true, Ordering::Release);
                 for tx in waiters {
                     let _ = tx.send(Err(AcpError::Closed));
                 }
@@ -133,7 +133,13 @@ impl Peer {
     pub fn request(&self, method: &str, params: Value, timeout: Option<Duration>) -> Reply {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = channel();
-        self.pending.lock().map_err(|_| AcpError::Closed)?.insert(id, tx);
+        {
+            let mut pending = self.pending.lock().map_err(|_| AcpError::Closed)?;
+            if self.is_closed() {
+                return Err(AcpError::Closed);
+            }
+            pending.insert(id, tx);
+        }
         if let Err(e) = self.write(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})) {
             if let Ok(mut p) = self.pending.lock() {
                 p.remove(&id);

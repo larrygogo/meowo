@@ -134,7 +134,7 @@ export function slashArgCommand<C extends { name: string }>(commands: C[] | unde
 /** "/xx" 且尚未输入空格时给补全候选；带上参数后收成一行参数提示（slashArgHint）。
  *  键盘交互：默认高亮第一项，↑↓ 移动，Enter/Tab 选中写入（不是发送），Esc 收起本次
  *  （dismissed 期间不再弹出，继续输入即恢复）。高亮随每次输入重置回第一项。 */
-export function useSlashCompletion<C extends { name: string }>(
+export function useSlashCompletion<C extends { name: string; kind?: string | null }>(
   prompt: string,
   commands: C[] | undefined,
   /** 换一种匹配（对话界面会话按名字和说明搜、分组限条数）。拿到的是 `/xx` 这段输入，已排除带空格的。 */
@@ -146,11 +146,17 @@ export function useSlashCompletion<C extends { name: string }>(
   const [slashDismissed, setSlashDismissed] = useSessionState(scope, false);
   const slashMenuRef = useRef<HTMLDivElement>(null);
   const triggered = (prompt.charAt(0) === "/" || prompt.charAt(0) === "$") && !/\s/.test(prompt);
+  const matched = !slashDismissed && match && triggered ? match(prompt) : [];
+  const skillFirst = matched.some((command) => command.name === prompt && command.kind === "skill");
   const slashMatches = slashDismissed
     ? []
     : match
       // 换了匹配的（对话界面会话）保留和输入完全相同的那条并排在最前，回车直接发它。
-      ? triggered ? match(prompt).sort((a, b) => Number(b.name === prompt) - Number(a.name === prompt)) : []
+      ? triggered ? matched.sort((left, right) => {
+        const exact = Number(right.name === prompt) - Number(left.name === prompt);
+        if (exact) return exact;
+        return (Number(left.kind === "skill") - Number(right.kind === "skill")) * (skillFirst ? -1 : 1);
+      }) : []
       : slashMatchesFor(commands, prompt);
   const slashArgHint = slashDismissed ? null : slashArgCommand(commands, prompt);
   // 候选变少时高亮可能越界（如退格删字后），钳回最后一项；无候选时无高亮。

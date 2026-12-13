@@ -103,7 +103,13 @@ impl OpencodeJournal {
         match kind {
             "session.status" => self.on_status(&props["status"], at),
             "session.idle" => {
+                let was_active = self.is_running();
                 self.busy = false;
+                if !was_active {
+                    // OpenCode 收尾会先后推 session.status(idle) 与 session.idle（出错时还会先推 session.error）；
+                    // 没有活跃回合时不再重复报告 ended，避免重复递增 turns 或误收下一轮。
+                    return (Vec::new(), false, None);
+                }
                 let outs = self.asm.apply(TimelineEvent::TurnEnd {
                     turn: None,
                     at,
@@ -114,6 +120,7 @@ impl OpencodeJournal {
                 (outs, true, None)
             }
             "session.error" => {
+                let was_active = self.is_running();
                 self.busy = false;
                 let msg = extract_error_msg(&props["error"]);
                 let mut outs = self.asm.apply(TimelineEvent::Item {
@@ -125,14 +132,16 @@ impl OpencodeJournal {
                     }),
                     close: true,
                 });
-                outs.extend(self.asm.apply(TimelineEvent::TurnEnd {
-                    turn: None,
-                    at,
-                    state: JournalTurnState::Failed,
-                    open_tools: JournalToolState::Failed,
-                    divider: false,
-                }));
-                (outs, true, Some(msg))
+                if was_active {
+                    outs.extend(self.asm.apply(TimelineEvent::TurnEnd {
+                        turn: None,
+                        at,
+                        state: JournalTurnState::Failed,
+                        open_tools: JournalToolState::Failed,
+                        divider: false,
+                    }));
+                }
+                (outs, was_active, Some(msg))
             }
             "message.updated" => {
                 if let (Some(id), Some(role)) = (props["info"]["id"].as_str(), props["info"]["role"].as_str()) {
@@ -165,7 +174,11 @@ impl OpencodeJournal {
                 (self.ensure_turn_open(at), false, None)
             }
             "idle" => {
+                let was_active = self.is_running();
                 self.busy = false;
+                if !was_active {
+                    return (Vec::new(), false, None);
+                }
                 let outs = self.asm.apply(TimelineEvent::TurnEnd {
                     turn: None,
                     at,
@@ -442,5 +455,74 @@ mod tests {
         assert!(ended && !j.is_running());
         assert_eq!(j.last_reply(), "好了");
         assert!(done.iter().any(|o| matches!(o.body, JournalBody::Turn { state: JournalTurnState::Completed, .. })));
+    }
+
+    #[test]
+    fn part_updated_initial_text_then_delta_close_and_idle_preserves_full_text() {
+        let mut j = OpencodeJournal::new();
+        j.on_event(&json!({"type": "session.status", "properties": {"status": {"type": "busy"}}}), 1);
+        j.on_event(&json!({"type": "message.updated", "properties": {"info": {"id": "msg_2", "role": "assistant"}}}), 2);
+
+        // 先通过 message.part.updated 收到初始片段（无 time.end），再通过 delta 续写。
+        let (init, _, _) = j.on_event(
+            &json!({"type": "message.part.updated", "properties": {"part": {"id": "prt_a", "messageID": "msg_2", "type": "text", "text": "Hello"}}}),
+            3,
+        );
+        assert!(matches!(&init[0].body, JournalBody::Message { role: JournalRole::Assistant, text, state: Some(JournalItemState::Running) } if text == "Hello"));
+
+        let (delta, _, _) = j.on_event(
+            &json!({"type": "message.part.delta", "properties": {"partID": "prt_a", "field": "text", "delta": " world"}}),
+            4,
+        );
+        assert!(matches!(&delta[0].body, JournalBody::Message { role: JournalRole::Assistant, text, state: Some(JournalItemState::Running) } if text == "Hello world"));
+
+        let (closed, _, _) = j.on_event(
+            &json!({"type": "message.part.updated", "properties": {"part": {"id": "prt_a", "messageID": "msg_2", "type": "text", "text": "Hello world", "time": {"start": 3, "end": 5}}}}),
+            5,
+        );
+        assert!(matches!(&closed[0].body, JournalBody::Message { role: JournalRole::Assistant, text, state: Some(JournalItemState::Completed) } if text == "Hello world"));
+
+        // 思考条目走同样路径：先初始片段，再带 time.end 关闭。
+        j.on_event(
+            &json!({"type": "message.part.updated", "properties": {"part": {"id": "prt_r", "messageID": "msg_2", "type": "reasoning", "text": "先看"}}}),
+            6,
+        );
+        let (r_closed, _, _) = j.on_event(
+            &json!({"type": "message.part.updated", "properties": {"part": {"id": "prt_r", "messageID": "msg_2", "type": "reasoning", "text": "先看再改", "time": {"start": 6, "end": 7}}}}),
+            7,
+        );
+        assert!(matches!(&r_closed[0].body, JournalBody::Message { role: JournalRole::Reasoning, text, state: Some(JournalItemState::Completed) } if text == "先看再改"));
+
+        let (idle_outs, ended, _) = j.on_event(&json!({"type": "session.idle", "properties": {}}), 8);
+        assert!(ended);
+        assert_eq!(j.last_reply(), "Hello world");
+        assert!(
+            !idle_outs.iter().any(|o| matches!(o.body, JournalBody::Message { .. })),
+            "session.idle 不应再回写旧的 Hello / 先看 快照: {idle_outs:?}"
+        );
+    }
+
+    #[test]
+    fn duplicate_idle_and_error_events_only_end_turn_once() {
+        let mut j = OpencodeJournal::new();
+
+        // 空闲状态下收到多余 session.idle 不应报告结束。
+        let (idle0, ended0, _) = j.on_event(&json!({"type": "session.idle", "properties": {}}), 1);
+        assert!(!ended0 && idle0.is_empty());
+
+        // 第一轮：busy → status(idle) → trailing session.idle，只应结束一次。
+        j.on_event(&json!({"type": "session.status", "properties": {"status": {"type": "busy"}}}), 10);
+        let (_, ended1, _) = j.on_event(&json!({"type": "session.status", "properties": {"status": {"type": "idle"}}}), 11);
+        assert!(ended1 && !j.is_running());
+        let (dup_outs, ended_dup, _) = j.on_event(&json!({"type": "session.idle", "properties": {}}), 12);
+        assert!(!ended_dup && dup_outs.is_empty());
+
+        // 第二轮：busy → session.error → status(idle) → session.idle，也只应结束一次。
+        j.on_event(&json!({"type": "session.status", "properties": {"status": {"type": "busy"}}}), 20);
+        let (_, ended_err, err_msg) = j.on_event(&json!({"type": "session.error", "properties": {"error": {"message": "boom"}}}), 21);
+        assert!(ended_err && err_msg.as_deref() == Some("boom") && !j.is_running());
+        let (_, ended_after_err1, _) = j.on_event(&json!({"type": "session.status", "properties": {"status": {"type": "idle"}}}), 22);
+        let (_, ended_after_err2, _) = j.on_event(&json!({"type": "session.idle", "properties": {}}), 23);
+        assert!(!ended_after_err1 && !ended_after_err2);
     }
 }

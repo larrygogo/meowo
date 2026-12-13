@@ -2,7 +2,7 @@
 // 作答经 broker 回给宿主（宿主在 acp::requests::hold 里扣着 Agent 的请求）。对话会话没有终端画面，
 // 屏幕识别、往终端落键、「去终端作答」都不在这里。
 
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { hasEscLayers } from "../../escLayers";
 import type { JournalItem } from "../../generated/contracts/JournalItem";
 import { useT } from "../../i18n";
@@ -14,6 +14,7 @@ import { answersRepresentable, composeAnswers, parseAskUserQuestions, type Quest
 import { approvalCardModel, cardBadge, cardTitle, type ApprovalChoice } from "../chat/requestCard";
 import { runtimeRequestBrokerLive } from "../chat/runtimeRequest";
 import { useApprovalChannel } from "../chat/useApprovalChannel";
+import { useSessionScope } from "../chat/sessionScope";
 import { journalAdmits } from "./projection";
 
 export type RequestDockState = {
@@ -50,12 +51,25 @@ export const RequestDock = forwardRef<RequestDockHandle, Props>(function Request
   activeSessionRef.current = sessionId;
   // 对话会话只有对话视图：审批通道要的视图开关在这里恒为对话。
   const viewRef = useRef<"chat" | "terminal">("chat");
-  const [sendError, setSendError] = useState("");
-  useEffect(() => { if (sendError) onError(sendError); }, [sendError, onError]);
+  // 直接通过 ref 转发错误，不留粘滞本地状态：父组件每次重渲染传新的 onError 箭头函数，留着本地
+  // sendError + effect 会把已经关闭的错误反复灌回父组件。
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const forwardError = useCallback<Dispatch<SetStateAction<string>>>((next) => {
+    const message = typeof next === "function" ? next("") : next;
+    if (message) onErrorRef.current(message);
+  }, []);
+  const scope = useSessionScope();
+  const prevSessionRef = useRef(sessionId);
+  useEffect(() => {
+    if (prevSessionRef.current === sessionId) return;
+    prevSessionRef.current = sessionId;
+    scope.reset();
+  }, [sessionId, scope]);
   const {
     approval: liveApproval, setApproval, approvalCountdown, approvalTimedOut,
     structuredQuestion: liveQuestion, setStructuredQuestion, answeringApprovalIdRef,
-  } = useApprovalChannel({ sessionId, activeSessionRef, viewRef, setView: () => {}, setSendError });
+  } = useApprovalChannel({ sessionId, activeSessionRef, viewRef, setView: () => {}, setSendError: forwardError, scope });
   const approval = liveApproval && journalAdmits(journal, liveApproval.requestId) ? liveApproval : null;
   const question = liveQuestion && journalAdmits(journal, liveQuestion.requestId) ? liveQuestion : null;
   const broker = useBrokerResolver(sessionId);

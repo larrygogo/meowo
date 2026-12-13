@@ -317,6 +317,10 @@ static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
 };
 
 impl AgentPlugin for Opencode {
+    fn profile_model_id(&self, model: &str) -> String {
+        format!("meowo-relay/{model}")
+    }
+
     /// 对话里 `/plan` 切到 plan agent（ACP mode 配置项，见 `AcpLaunchSpec::plan_option`）。
     fn chat_host_commands(&self) -> crate::chat_ui::ChatHostCommands {
         use crate::chat_ui::{ChatHostCommands, ChatModeCommand};

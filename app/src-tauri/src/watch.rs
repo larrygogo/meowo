@@ -1479,10 +1479,11 @@ pub(crate) fn spawn_liveness_watch(
                 // 活跃即存活」这一半；收尾（end_orphaned_idle / reap_and_alive_ids）有意用比看板更窄
                 // 的口径（只收确证的孤儿），下面的通知准入则与看板同一个 live_view（见 notify_view）。
                 // try_state：本线程可能早于 AppState 注册，拿不到就按空集处理（等同旧行为）。
-                let pty_live = app
+                let mut pty_live = app
                     .try_state::<crate::AppState>()
                     .map(|state| state.ptys.active_session_ids())
                     .unwrap_or_default();
+                pty_live.extend(crate::acp::active_session_ids());
                 let orphaned = store
                     .end_orphaned_idle(RESUME_GRACE_MS, now_ms(), &pty_live)
                     .unwrap_or(0);

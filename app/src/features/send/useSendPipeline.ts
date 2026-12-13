@@ -130,6 +130,7 @@ export function useSendPipeline({
   const interruptLockRef = useSessionRef<symbol | null>(scope, null);
   // 先上屏再发送（用户要求，对照微信）：正文消息不再占住输入框的 sending，而是按会话串成
   // 一条链依次写进终端——连发几条按顺序落，不会互相插键；切走会话也不中断。
+  const enqueuing = useRef(new Set<number>());
   const sendQueueRef = useRef(createSendQueue());
   /// 发送类动作的公共守卫:sending 置位/清错 → 终端占用检查 → 确保可写终端 → 执行 body,
   /// 统一 catch/收尾。sendText/sendWithClipboardImages/changeMode 三个入口共用——门控语义
@@ -453,14 +454,19 @@ export function useSendPipeline({
         setSendError(blockedMessage());
         return;
       }
+      if (enqueuing.current.has(sid)) return;
+      enqueuing.current.add(sid);
       try {
         if (!await leaveSubagentViewBeforeWrite()) return;
         const queued = await promptQueueEnqueue(sid, { prompt, attachments });
+        if (!isCurrentOperation()) return;
         upsertPromptQueue(queued);
         clearSubmittedDraft();
         await refreshPromptQueue();
       } catch (error) {
         if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
+      } finally {
+        enqueuing.current.delete(sid);
       }
       return;
     }

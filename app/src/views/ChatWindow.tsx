@@ -1484,7 +1484,15 @@ export function ChatWindow() {
                   const call = attachmentPaths.length > 0
                     ? sendAcpPrompt(tempId, prompt, attachmentPaths)
                     : sendAcpPrompt(tempId, prompt);
-                  void call.catch((error) => setSendError(formatBackendError(error, t.locale)));
+                  void call.catch((error) => {
+                    if (activeSessionRef.current !== tempId) {
+                      composer.restoreFailedPrompt(tempId, message, files);
+                      return;
+                    }
+                    composer.setOutgoing((current) => [message, current].filter(Boolean).join("\n\n"));
+                    setAttachments((current) => [...files.filter((file) => !current.some((kept) => kept.path === file.path)), ...current]);
+                    setSendError(formatBackendError(error, t.locale));
+                  });
                 }
                 return;
               }

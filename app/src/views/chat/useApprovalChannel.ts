@@ -363,8 +363,11 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
       });
     }
   });
-  // 会话切换：清掉旧会话的题面卡；竞态暂存的题面若属于新会话（事件先于切换抵达）则领养。
+  // 会话切换：清掉旧会话的审批与题面卡（不传 scope 的调用方也能安全隔离）；竞态暂存的题面若属于新会话（事件先于切换抵达）则领养。
   useEffect(() => {
+    setApproval(null);
+    setBrokerOwnsReview(false);
+    answeringApprovalIdRef.current = null;
     // 徽标的使命是「把人带过来」，人到了就退场——审批经 pending-approval-cleared 也会清，
     // 但轮询取回（事件错过）与题面（无 cleared 事件）两条路都只能靠这里收尾。
     setApprovalAwaitingIds((prev) => {

@@ -32,6 +32,7 @@ import { useLoginOperations } from "../hooks/useLoginOperations";
 import { useT, repairFailMessage } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
 import { initialChoice, withModelCatalog } from "./chat/modeChoices";
+import { remoteUi } from "../remoteMode";
 import { agentSurface, chatVersionOk, type SessionSurface } from "./sessionSurface";
 import { clearStoredNewSessionDraft, saveStoredNewSessionDraft, type NewSessionDraft } from "./chat/drafts";
 
@@ -169,6 +170,8 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   const [relayPins, setRelayPins] = useState<Record<string, string>>({});
   // 钉死的是 API 账号的模型、而中转上还有别的模型：菜单不置灰，选了就改账号的模型。
   const [relaySwitch, setRelaySwitch] = useState<Record<string, { id: string; models: string[] }>>({});
+  const [sessionPick, setSessionPick] = useState<{ provider: string; profile: string; model: string }>();
+  const selected = sessionPick?.provider === provider && sessionPick.profile === relaySwitch[provider]?.id ? sessionPick : undefined;
   // 用户在设置里关掉了「状态上报」的家族成员：本来就不接 hook，不提示「尚未接入」，也不给修复入口。
   const [hooksOff, setHooksOff] = useState<string[]>([]);
   // 打开方式（对话 / CLI）：默认按设置（这家单独选的 > 全局默认），新建时可以临时改，只管这一次。
@@ -367,7 +370,10 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
       // 在设置回来之前点启动，会拿到对话会话）。
       if (surfaceSettings || surfacePick?.provider === provider) sent[CHAT_SESSION_MARKER] = surface;
       // 模型钉死时界面写的是账号的模型，存着的旧选择不能跟着发出去。
-      if (relayPins[provider] !== undefined) delete sent.model;
+      if (selected) {
+        sent.model = selected.model;
+        sent.relay_profile = selected.profile;
+      } else if (relayPins[provider] !== undefined) delete sent.model;
       const tempId = await newSession(dir, provider, sent);
       clearStoredNewSessionDraft();
       // 启动成功才记：失败的组合不该成为下次的默认。跟全局的权限不记，下次照旧跟全局。
@@ -443,7 +449,12 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   // 新建页里换 API 账号的模型：改的是账号的模型，写成功了才换按钮上的字。
   const pickApiModel = async (model: string) => {
     const target = relaySwitch[provider];
-    if (!target || model === relayPins[provider]) return;
+    if (!target) return;
+    if (remoteUi()) {
+      setSessionPick({ provider, profile: target.id, model });
+      return;
+    }
+    if (model === relayPins[provider]) return;
     try {
       await setApiProfileModel(provider as AgentId, target.id, model);
       setRelayPins((pins) => ({ ...pins, [provider]: model }));
@@ -457,7 +468,8 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
 
   return {
     cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError,
-    agents, avail, opts, setOpts, loggedIn, activeProfiles, relayPins, relaySwitch, pickApiModel, loginOperations,
+    agents, avail, opts, setOpts, loggedIn, activeProfiles, relaySwitch, pickApiModel, loginOperations,
+    relayPins: selected ? { ...relayPins, [provider]: selected.model } : relayPins,
     swappedFrom, launchOptions, canLaunch, launch, repairHooks, doLogin, cancelLoginWait, warn, needLogin,
     cliDefaults, modelCatalog: staticModel ? [] : modelCatalog, dynamicChoices,
     // 静态模型栏折进了 launchOptions，清单本身不外传；能不能用说不准的（中转站没给列表时的官方型号）单独给出。

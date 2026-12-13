@@ -49,7 +49,7 @@ export function useComposerAttachments({
   // 终端输入框里有 Meowo 认不出、清不掉的残图：发送先拦下，等用户在终端清完点「已清理」。
   const [imageDraftBlocked, setImageDraftBlocked] = useState(false);
   /// 图片标注：path 是要标的附件；replace 非空时标完替换掉这张附件。
-  const [annotating, setAnnotating] = useState<{ path: string; replace: string | null } | null>(null);
+  const [annotating, setAnnotating] = useSessionState<{ path: string; replace: string | null } | null>(scope, null);
 
   /// 按路径加附件（文件选择器、拖放）：去重、截到上限，超了给提示。
   /// 提示按 ref 里的当前值预判；updater 内不做副作用。
@@ -92,7 +92,7 @@ export function useComposerAttachments({
   /// 附件卡上的「标注」：标完换成带框的那张。
   const annotate = (path: string) => setAnnotating({ path, replace: path });
   // 大图里的「圈出来回复」（imageReply.ts）：标好的图作为新附件，不替换已有附件。
-  const replyWithImage = useCallback((path: string) => setAnnotating({ path, replace: null }), []);
+  const replyWithImage = useCallback((path: string) => setAnnotating({ path, replace: null }), [setAnnotating]);
   const closeAnnotation = () => setAnnotating(null);
   const finishAnnotation = async ({ png, notes }: { png: Blob | null; notes: string[] }) => {
     const target = annotating;

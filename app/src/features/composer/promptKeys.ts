@@ -55,23 +55,31 @@ export function useHistoryRecall({ history, idle, apply, inputRef }: {
     const onFirstLine = !box.value.slice(0, box.selectionStart).includes("\n");
     const onLastLine = !box.value.slice(box.selectionEnd).includes("\n");
     if (event.key === "ArrowUp" && history.length > 0 && (navRef.current !== null || idle) && onFirstLine) {
-      const at = navRef.current?.index ?? history.length;
+      // 换会话或 /undo 让 history 变短时先钳住游标，避免 history[at - 1] 为 undefined 传进 show() 崩掉引用拆分。
+      const at = navRef.current === null
+        ? history.length
+        : Math.max(0, Math.min(navRef.current.index, history.length));
       if (at > 0) {
-        event.preventDefault();
-        navRef.current = { index: at - 1 };
-        show(history[at - 1]);
+        const prev = history[at - 1];
+        if (prev !== undefined) {
+          event.preventDefault();
+          navRef.current = { index: at - 1 };
+          show(prev);
+        }
       }
       return true;
     }
     if (event.key === "ArrowDown" && navRef.current !== null && onLastLine) {
       event.preventDefault();
-      const next = navRef.current.index + 1;
-      if (next >= history.length) {
+      const clamped = Math.max(0, Math.min(navRef.current.index, history.length));
+      const next = clamped + 1;
+      const entry = next < history.length ? history[next] : undefined;
+      if (entry === undefined) {
         navRef.current = null;
         apply("");
       } else {
         navRef.current = { index: next };
-        show(history[next]);
+        show(entry);
       }
       return true;
     }

@@ -235,6 +235,7 @@ pub fn dispatch(
             // Claude/Kimi 官方 hooks 文档：失败或手动中断替代 Stop。只收尾已有会话，且不把错误串当 AI 正文。
             if let Some(sid) = lookup_session(store, ev)? {
                 crate::checkpoint::finish_turn(store, sid, store.session_turns(sid)? + 1, now_ms);
+                store.finish_turn(sid, None, now_ms)?;
                 store.clear_pending_review(sid, now_ms)?;
                 store.clear_current_activity(sid, now_ms)?;
                 store.set_session_status(sid, SessionStatus::Waiting, now_ms)?;

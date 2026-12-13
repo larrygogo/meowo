@@ -189,6 +189,7 @@ export function useTimelineSync({
       // 存储恢复的会话加载成功:解除恢复标记,此后的瞬时失败按普通失败处理。
       takeRestoredSession(sessionId);
     } catch (error) {
+      if (activeSessionRef.current !== sessionId) return;
       // 远程从 localStorage 恢复的会话可能已被删/归档:恒失败会卡在「读取失败」,
       // 空态与自动拉抽屉都进不去。首败即放弃恢复回「选会话」空态(误伤瞬时网络
       // 抖动可接受——抽屉在场,点回去即可);用户手选的会话不受此影响。
@@ -198,6 +199,7 @@ export function useTimelineSync({
         } catch {
           /* ignore */
         }
+        activeSessionRef.current = 0;
         setSessionId(0);
         setLoading(false);
         return;
@@ -296,10 +298,10 @@ export function useTimelineSync({
     } catch {
       // 失败不清空已有消息：顶部挂一行错误文案和重试按钮（此前静默吞掉）。
       // 哨兵在出错期间停摆，免得滚到顶就反复重试。
-      setEarlierError(true);
+      if (activeSessionRef.current === sessionId) setEarlierError(true);
     } finally {
       busyRef.current = false;
-      setLoadingEarlier(false);
+      if (activeSessionRef.current === sessionId) setLoadingEarlier(false);
     }
   };
 

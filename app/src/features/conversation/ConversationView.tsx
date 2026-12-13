@@ -133,7 +133,7 @@ export function ConversationView(props: ConversationViewProps) {
     <RevealChangeContext.Provider value={contexts.revealChange}>
     <RevealFileContext.Provider value={contexts.revealFile}>
     {chatPage ? (
-      <ChatSessionPage {...chatPageProps} foldTurns={false} />
+      <ChatSessionPage key={sessionId} {...chatPageProps} foldTurns={false} />
     ) : <>
     <ChatActionsContext.Provider value={contexts.chatActions}>
     <EchoPhaseContext.Provider value={contexts.echoPhases}>

@@ -24,6 +24,7 @@ import { usePromptCompletion } from "../../features/composer/useComposerCompleti
 import { SlashMenu } from "../../features/composer/SlashMenu";
 import { AtMenu } from "../../features/composer/AtMenu";
 import type { Attachment } from "../chat/drafts";
+import { useSessionScope } from "../chat/sessionScope";
 
 export type ComposerDraft = {
   /** 输入框里自己写的话（不含引用小框）。 */
@@ -45,6 +46,7 @@ export type ComposerDraft = {
 };
 
 type Props = {
+  sessionId?: number;
   draft: ComposerDraft;
   slash: ChatSlashRow[] | null;
   cwd: string | null;
@@ -77,12 +79,13 @@ type Props = {
   below?: ReactNode;
 };
 
-export function ChatComposer({ draft, slash, cwd, mention, history, placeholder, disabled, sending, canInterrupt, interrupting, sendBlocked, phone, onSubmit, onInterrupt, onInterruptSubmit, onEscEmpty, onTyping, barItems, above, below }: Props) {
+export function ChatComposer({ sessionId, draft, slash, cwd, mention, history, placeholder, disabled, sending, canInterrupt, interrupting, sendBlocked, phone, onSubmit, onInterrupt, onInterruptSubmit, onEscEmpty, onTyping, barItems, above, below }: Props) {
   const t = useT();
   const { prompt, setPrompt, attachments, inputRef } = draft;
+  const scope = useSessionScope();
   // `/` 命令、`@` 文件补全与终端会话同一套（features/composer）；这里换成对话页的命令表，按名字和说明搜。
   const completion = usePromptCompletion<ChatSlashRow>({
-    cwd, prompt, setPrompt, promptInputRef: inputRef, commands: slash ?? undefined,
+    cwd, prompt, setPrompt, promptInputRef: inputRef, scope, commands: slash ?? undefined,
     match: slash ? (text) => chatSlashMatches(slash, text.charAt(0), text.slice(1)) : undefined,
   });
   const hasDraft = prompt.trim().length > 0 || draft.quotes.length > 0 || attachments.length > 0;
@@ -98,6 +101,15 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
     return () => window.clearTimeout(timer);
   }, [escArmed]);
   useEffect(() => { setEscArmed(false); }, [stopMode]);
+  // 即使不重挂组件，换会话也要清补全、历史浏览游标和两段式 Esc 武装态，防止串到新会话。
+  const prevSessionRef = useRef(sessionId);
+  useEffect(() => {
+    if (prevSessionRef.current === sessionId) return;
+    prevSessionRef.current = sessionId;
+    scope.reset();
+    leaveRecall();
+    setEscArmed(false);
+  }, [sessionId, scope, leaveRecall]);
 
   // 随内容长高；写长了给展开钮，展开后拉到约半屏，清空自动收回（与终端会话输入框同一份）。
   const { composerExpanded: expanded, setComposerExpanded: setExpanded, promptLong } = useComposerHeight({ prompt, view: "chat", promptInputRef: inputRef });
@@ -168,7 +180,7 @@ export function ChatComposer({ draft, slash, cwd, mention, history, placeholder,
           if (completion.completionKeyDown(event)) return;
           if (recallKey(event)) return;
           if (event.key === "Escape" && !prompt.trim() && draft.quotes.length === 0 && !imeComposing(event)) {
-            if (onEscEmpty()) { event.preventDefault(); return; }
+            if (!hasEscLayers() && onEscEmpty()) { event.preventDefault(); return; }
             // 没有待审批时，空框 Esc = 停止当前回合（走查 C-9），两段式；浮层开着时 Esc 归浮层。
             if (stopMode && !interrupting && !hasEscLayers()) {
               event.preventDefault();

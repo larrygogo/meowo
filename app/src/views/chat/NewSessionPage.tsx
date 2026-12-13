@@ -66,9 +66,8 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
     activeProfiles, relayPins, relaySwitch, pickApiModel, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, modelCatalog, uncertainModels, modelCatalogReady, dynamicChoices,
     surface, setSurface, supportsChat } = form;
   // 模型钉死在 API 账号上、而中转还有别的模型：菜单列中转的模型，选了改账号的模型；只有一个就置灰。
-  // 手机端不给改账号（远程命令桥不开放改账号的命令），照旧置灰。
-  const apiSwitch = remote ? undefined : relaySwitch[provider];
-  const pinnedTip = (pinned: string) => apiSwitch ? t.newSession.relayAccountModel : t.newSession.relayPinnedModel(pinned);
+  const apiSwitch = relaySwitch[provider];
+  const pinnedTip = (pinned: string) => apiSwitch ? (remote ? t.newSession.launchOption.model : t.newSession.relayAccountModel) : t.newSession.relayPinnedModel(pinned);
   const pinnedValue = (pinned: string) => apiSwitch ? pinned : "";
   const pinnedOptions = (pinned: string) => apiSwitch
     ? apiSwitch.models.map((model) => ({ value: model, label: model, short: model }))
@@ -299,7 +298,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
               )}
               {/* 模型清单来自 CLI 自己（配置文件或离线子命令），默认档写成配置里的那个模型（leader 2026-11-14：
                   新建页的选项与默认值来自 CLI 当前配置）。不选 = 不传 -m，CLI 照自己的配置。 */}
-              {modelCatalog.length > 0 && (() => {
+              {(modelCatalog.length > 0 || (apiSwitch && !launchOptions.some((option) => option.id === "model"))) && (() => {
                 const pinned = relayPins[provider];
                 const rows = modelChoiceRows(t, modelCatalog, cliDefaults);
                 return (

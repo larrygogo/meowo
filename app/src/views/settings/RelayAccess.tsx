@@ -125,6 +125,8 @@ export function ModelPicker({
 }) {
   const [text, setText] = useState(value);
   const [open, setOpen] = useState(false);
+  // 已选值用于编辑和提交，只有本次打开后主动输入的文字才用于筛选。
+  const [query, setQuery] = useState("");
   const [pos, setPos] = useState({ left: 0, top: 0, width: 0, maxHeight: 260, opensUp: false });
   // ↑/↓ 键盘导航的高亮项（-1 = 无高亮，此时 Enter 走自由文本提交）；输入或重开菜单时复位。
   const [activeIdx, setActiveIdx] = useState(-1);
@@ -141,6 +143,7 @@ export function ModelPicker({
   commitRef.current = commit;
   const show = () => {
     setActiveIdx(-1);
+    setQuery("");
     setOpen(true);
     onOpen();
   };
@@ -202,7 +205,7 @@ export function ModelPicker({
 
   const remoteSet = new Set(remote);
   const options = [...new Set([...remote, ...fallback])].filter((model) =>
-    model.toLowerCase().includes(text.trim().toLowerCase()),
+    model.toLowerCase().includes(query.trim().toLowerCase()),
   );
   const choose = (model: string) => {
     setText(model);
@@ -225,7 +228,7 @@ export function ModelPicker({
         aria-controls={open ? listId : undefined}
         aria-activedescendant={open && activeIdx >= 0 && activeIdx < options.length ? `${listId}-${activeIdx}` : undefined}
         onFocus={show}
-        onChange={(e) => { setText(e.target.value); setActiveIdx(-1); setOpen(true); }}
+        onChange={(e) => { setText(e.target.value); setQuery(e.target.value); setActiveIdx(-1); setOpen(true); }}
         onKeyDown={(e) => {
           if (e.key === "ArrowDown") {
             e.preventDefault();
@@ -265,7 +268,7 @@ export function ModelPicker({
         data-tip={refreshLabel}
         aria-label={refreshLabel}
         onMouseDown={(e) => e.preventDefault()}
-        {...busyProps(loading, () => { setOpen(true); onRefresh(); })}
+        {...busyProps(loading, () => { if (!open) { setQuery(""); setActiveIdx(-1); } setOpen(true); onRefresh(); })}
       >
         <Icon glyph={icRefresh} size={14} />
       </button>

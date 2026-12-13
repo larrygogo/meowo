@@ -80,9 +80,23 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
   }, []);
   // 草稿落盘:400ms 防抖合并连续击键;空草稿删条目(发送成功清空输入框即自动清理)。
   // 每会话一个 key,只写/删自己这条——多窗并存互不覆盖,无读-改-写竞态。
+  const pendingSave = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const flush = () => pendingSave.current?.();
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, [sessionId]);
   useEffect(() => {
     if (sessionId <= 0) return;
-    const timer = window.setTimeout(() => saveStoredDraft(sessionId, outgoing, attachments), 400);
+    const save = () => {
+      pendingSave.current = null;
+      saveStoredDraft(sessionId, outgoing, attachments);
+    };
+    pendingSave.current = save;
+    const timer = window.setTimeout(save, 400);
     return () => window.clearTimeout(timer);
   }, [sessionId, outgoing, attachments]);
   // submitToTerminal 回车前复核用的实时镜像:闭包里读 state 会拿到过期值。
@@ -197,8 +211,17 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
   };
 
 
+  const restoreFailedPrompt = (sid: number, message: string, files: Attachment[]) => {
+    const stored = draftsRef.current.get(sid);
+    const prompt = [message, stored?.prompt].filter(Boolean).join("\n\n");
+    const attachments = [...files, ...(stored?.attachments ?? []).filter((file) => !files.some((sent) => sent.path === file.path))];
+    draftsRef.current.set(sid, { prompt, attachments });
+    saveStoredDraft(sid, prompt, attachments);
+  };
+
   return {
     prompt, setPrompt, promptRef,
+    restoreFailedPrompt,
     quotes, removeQuote, outgoing, outgoingRef, setOutgoing,
     attachments, setAttachments, attachmentsRef,
     promptInputRef,

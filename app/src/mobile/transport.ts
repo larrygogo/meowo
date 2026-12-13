@@ -19,7 +19,10 @@ const TOKEN_KEY = "meowo.remote.token";
 const AUTH_LOST_EVENT = "meowo:remote-auth-lost";
 export { NEW_SESSION_EVENT };
 
+let memoryToken: string | null | undefined;
+
 export function getToken(): string | null {
+  if (memoryToken !== undefined) return memoryToken;
   try {
     return localStorage.getItem(TOKEN_KEY);
   } catch {
@@ -30,7 +33,9 @@ export function getToken(): string | null {
 export function setToken(token: string): void {
   try {
     localStorage.setItem(TOKEN_KEY, token);
+    memoryToken = undefined;
   } catch {
+    memoryToken = token;
     /* 隐私模式禁写:留内存态,刷新即回配对页,可接受 */
   }
   // 重新配对 = 解除失效闩,后续 401 才能再次触发回闸门;主 token 换代通常意味着
@@ -42,7 +47,9 @@ export function setToken(token: string): void {
 export function clearToken(): void {
   try {
     localStorage.removeItem(TOKEN_KEY);
+    memoryToken = undefined;
   } catch {
+    memoryToken = null;
     /* ignore */
   }
   fileToken = null;

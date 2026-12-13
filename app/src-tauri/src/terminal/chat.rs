@@ -84,9 +84,8 @@ pub(super) fn reopen_as_chat(
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     let profile = prepare_session_for_active_profile(&provider, &header.cc_session_id)?;
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let profile = profile_of_session(&header.cc_session_id)
-        .or_else(|| crate::profile::active_id(agent.id().as_str()));
-    let env = launch_env_for_profile(Some(&provider), profile.as_deref());
+    let profile = profile_of_session(&header.cc_session_id);
+    let env = super::account::launch_env_for_exact_profile(agent, profile.as_deref());
     let profile_env = crate::profile::env_of(agent.id(), profile.as_deref());
     crate::agent_launch::check_command(agent)?;
     let mut argv = crate::agent_launch::chat_session_argv(agent, &selections);
@@ -355,9 +354,8 @@ fn chat_relaunch(sid: i64, command: &str) -> Result<ChatRelaunch, String> {
     stored.remove(CHAT_CLEARED_MARKER);
     let mut selections = stored.clone();
     selections.remove(CHAT_SESSION_MARKER);
-    let profile = profile_of_session(&header.cc_session_id)
-        .or_else(|| crate::profile::active_id(agent.id().as_str()));
-    let env = launch_env_for_profile(Some(&header.provider), profile.as_deref());
+    let profile = profile_of_session(&header.cc_session_id);
+    let env = super::account::launch_env_for_exact_profile(agent, profile.as_deref());
     let profile_env = crate::profile::env_of(agent.id(), profile.as_deref());
     crate::agent_launch::check_command(agent)?;
     let mut argv = crate::agent_launch::chat_session_argv(agent, &selections);
