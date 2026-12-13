@@ -89,11 +89,14 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
     promptQueueOrphans().then((items) => setOrphans(Array.isArray(items) ? items : [])).catch(() => {});
   }, []);
   const restoreOrphan = async (item: QueuedPromptDto) => {
-    const restored = await promptQueueRestoreOrphan(item.sessionId, item.id).catch(() => null);
-    if (!restored) return;
-    setMessage(restored.draft.prompt);
-    setAttachments(restored.draft.attachments.map((file) => ({ ...file })));
+    const merged = mergeAttachments(attachmentsRef.current, item.draft.attachments.map(file => attachmentOf(file.path)));
+    if (merged.overflow) return setError(t.chat.attachmentLimit(ATTACHMENT_LIMIT));
+    const prompt = [message, item.draft.prompt].filter(Boolean).join("\n\n");
+    if (!saveStoredNewSessionDraft({ prompt, promptCwd: cwd, attachments: merged.next })) return setError(t.chat.saveDraftFailed);
+    setMessage(prompt);
+    setAttachments(merged.next);
     setOrphans((current) => current.filter((entry) => entry.id !== item.id));
+    await promptQueueRestoreOrphan(item.sessionId, item.id).catch(() => setError(t.chat.saveDraftFailed));
     textRef.current?.focus();
   };
   // 还在落盘的粘贴数：大截图写盘要一会儿，「Ctrl+V 紧接回车」会在图回来之前就把会话发出去，

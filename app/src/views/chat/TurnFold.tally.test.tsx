@@ -27,6 +27,10 @@ describe("折叠摘要按浏览器、集成分句", () => {
   it("在跑时的组头同样分开计数", () => {
     const steps = [step("mcp__meowo__browser_open"), step("mcp__linear__list_issues", "other", false)];
     const view = render(<TurnFold id="f2" steps={steps} durationMs={null} activity="running">{null}</TurnFold>);
-    expect(view.container.querySelector(".turn-fold-sentence")?.textContent).toBe("正在使用 1 次浏览器、调用 1 次集成");
+    expect(view.container.querySelector(".turn-fold-sentence")?.textContent).toBe("正在调用 1 次集成");
+    const done = [step("mcp__meowo__browser_open"), step("mcp__linear__list_issues")];
+    view.rerender(<TurnFold id="f2" steps={done} durationMs={null} activity="running">{null}</TurnFold>);
+    expect(view.container.querySelector(".turn-fold-sentence")).toBeNull();
+    expect(view.container.textContent).toContain("用了 1 次浏览器 · 调用了 1 次集成");
   });
 });

@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cancelAcpTurn, promptQueueEnqueue, promptQueueFinish, promptQueueRelease, sendAcpPrompt, type ChatHistory, type QueuedPromptDto } from "../../api";
 import { useChatSend } from "./useChatSend";
-import { promptQueueList } from "../../api";
+import { promptQueueClaim, promptQueueList } from "../../api";
 
 const calls: string[] = [];
 const queued = (id: number, prompt = "顺便看看"): QueuedPromptDto => ({ id, sessionId: 7, state: "held", draft: { prompt, attachments: [] } } as unknown as QueuedPromptDto);
@@ -13,6 +13,11 @@ vi.mock("../../hooks/useTauriEvent", () => ({ useTauriEvent: () => {} }));
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   promptQueueList: vi.fn(async () => stored),
+  promptQueueClaimBatch: vi.fn(async () => {
+    const items = stored.filter(item => item.state === "held");
+    for (const item of items) calls.push(`claim ${item.id}`);
+    return items;
+  }),
   promptQueueEnqueue: vi.fn(async () => { calls.push("enqueue"); return queued(9); }),
   promptQueueClaim: vi.fn(async (_sid: number, id: number) => { calls.push(`claim ${id}`); return stored.find((item) => item.id === id) ?? null; }),
   promptQueueFinish: vi.fn(async () => true),
@@ -32,6 +37,20 @@ function setup() {
 
 describe("回合中不收话的对话会话：中断并发送", () => {
   beforeEach(() => { calls.length = 0; stored = []; vi.clearAllMocks(); });
+
+  it("自动领取失败后不会立刻重复领取", async () => {
+    stored = [queued(3)];
+    vi.mocked(promptQueueClaim).mockRejectedValueOnce(new Error("offline"));
+    const { unmount } = renderHook(() => useChatSend({
+      sessionId: 7, history, running: false, turnRunning: false, turnRunningRef: { current: false }, onError: () => {},
+    }));
+    vi.mocked(promptQueueClaim).mockImplementationOnce(() => new Promise(() => {}));
+    await act(async () => {});
+    unmount();
+    const count = vi.mocked(promptQueueClaim).mock.calls.length;
+    vi.mocked(promptQueueClaim).mockReset();
+    expect(count).toBe(1);
+  });
 
   it("入队成功后刷新失败仍清草稿", async () => {
     const { result } = setup();

@@ -50,6 +50,7 @@ import { useChatSettings } from "./useChatSettings";
 import type { JournalState } from "./useJournal";
 
 export type ChatPageDraft = ComposerDraft & {
+  uploading?: boolean;
   /** 发出去的原文：引用小框拼成 `> ` 引用块放在正文前面（joinComposerQuotes）。 */
   outgoing: string;
   /** 发出去了：清掉这份草稿（期间又改过的不动）。 */
@@ -225,7 +226,7 @@ export function ChatSessionPage(props: Props) {
     terminalMenuOpen: false,
     reportedBlocked: history?.screenBlockedKind ?? null,
   });
-  const sendBlocked = cardLock.send ? cardLockHint(cardLock, t) || t.chat.cardLockPrompt : null;
+  const sendBlocked = draft.uploading ? t.chat.uploadPending : cardLock.send ? cardLockHint(cardLock, t) || t.chat.cardLockPrompt : null;
 
   const runHostCommand = async (host: { command: ChatHostCommand; name: string; args: string; mode?: { option: string; choice: string } }): Promise<"handled" | "failed" | "none"> => {
     const { name } = host;

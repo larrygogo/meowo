@@ -29,6 +29,7 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "lead/opencode_http_identity", exact: true, zh: "回答已保存，但没能连上这个会话的 OpenCode。重新打开会话后再试", en: "Answer saved, but Meowo couldn't connect to OpenCode for this session. Reopen the session and try again." },
   { m: "lead/opencode_parent_unresolved", exact: true, zh: "回答已保存；找不到子任务所属的主会话，请打开会话发一句话继续", en: "Answer saved. The main session for this subtask was not found; open it and send any message to continue." },
   { m: "queue/not_editable", exact: true, zh: "这条消息已开始交给 Agent，不能再编辑", en: "This message is already being handed to the agent and can no longer be edited" },
+  { m: "attachment/storage_full", exact: true, zh: "附件目录已满。请清理不用的文件后重试", en: "Attachment storage is full. Remove unused files and try again." },
   { m: "queue/not_cancellable", exact: true, zh: "这条消息已开始交给 Agent，不能取消", en: "This message is already being handed to the agent and cannot be cancelled" },
   // 拖拽排序时有一条刚被领走或取消：整批不动，列表随即刷新成最新顺序。
   { m: "queue/not_reorderable", exact: true, zh: "有消息刚交给 Agent 或被取消，顺序没有调整", en: "A message was just handed to the agent or cancelled, so the order was not changed" },

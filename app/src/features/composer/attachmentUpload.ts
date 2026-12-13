@@ -26,11 +26,21 @@ export type UploadedAttachment = Attachment & { size: number };
  * ImageRef 按路径回读（base64 常驻 state 是每图 1.33 倍体积的白付内存）。
  */
 export async function uploadFiles(files: File[]): Promise<{ fresh: UploadedAttachment[]; failed: unknown; overLimit: boolean }> {
-  const results = await Promise.allSettled(files.slice(0, ATTACHMENT_LIMIT).map(async (picked) => {
+  const selected = files.slice(0, ATTACHMENT_LIMIT);
+  const limit = 32 * 1024 * 1024;
+  if (selected.some(file => file.size > limit) || selected.reduce((sum, file) => sum + file.size, 0) > 3 * limit) {
+    return { fresh: [], failed: "attachment/size", overLimit: false };
+  }
+  const results: PromiseSettledResult<UploadedAttachment>[] = [];
+  const upload = async (picked: File) => {
     const file = remoteUi() ? await prepareUploadQueued(picked) : picked;
+    if (file.size > limit) throw new Error("attachment/size");
     const path = await savePastedAttachment(file.name || "pasted.png", base64OfBuffer(await file.arrayBuffer()));
     return { ...attachmentOf(path), size: file.size };
-  }));
+  };
+  for (let offset = 0; offset < selected.length; offset += 2) {
+    results.push(...await Promise.allSettled(selected.slice(offset, offset + 2).map(upload)));
+  }
   const fresh = results.flatMap((entry) => (entry.status === "fulfilled" ? [entry.value] : []));
   const failed = results.find((entry): entry is PromiseRejectedResult => entry.status === "rejected")?.reason;
   return { fresh, failed, overLimit: files.length > ATTACHMENT_LIMIT };
@@ -38,6 +48,7 @@ export async function uploadFiles(files: File[]): Promise<{ fresh: UploadedAttac
 
 /** 落盘失败给用户看的原因。与其余错误路径同一口径（String(reason) 会把英文技术串原样上屏）。 */
 export function uploadFailureText(t: T, reason: unknown): string {
+  if (reason === "attachment/size" || (reason instanceof Error && reason.message === "attachment/size")) return t.chat.uploadTooBig;
   return reason instanceof UploadPrepareError ? t.chat.photoHeicUnsupported : formatBackendError(reason, t.locale);
 }
 

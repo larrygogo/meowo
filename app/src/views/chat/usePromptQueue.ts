@@ -8,7 +8,9 @@ export function usePromptQueue(sessionId: number) {
   const [items, setItems] = useState<readonly QueuedPromptDto[]>([]);
   const upsert = useCallback((item: QueuedPromptDto) => {
     revision.current++;
-    setItems((current) => [...current.filter((entry) => entry.id !== item.id), item].sort((a, b) => a.id - b.id));
+    setItems(current => current.some(entry => entry.id === item.id)
+      ? current.map(entry => entry.id === item.id ? item : entry)
+      : [...current, item]);
   }, []);
   const refresh = useCallback(async () => {
     const request = ++revision.current;

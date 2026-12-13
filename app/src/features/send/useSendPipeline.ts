@@ -4,10 +4,11 @@
 // 在 ChatWindow 原来 withSendGuard 那段的位置调用：中间的 effect（补认领、注入、自动投递、回执对账、中断兜底）
 // 与原来一样按这个顺序注册，前后都没有夹别的 effect。
 // 发送锁、中断锁登记在 sessionScope：换会话时随 sessionScope.reset() 作废（原来在 resetTo 里紧挨着手工置空）。
-import { useEffect, useMemo, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
+import { useMemo, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
+import { settleDelivery, useAutoDelivery } from "./queueDelivery";
 import {
   clipboardRestore, clipboardSetImage, getChatHistory, historyTurnTone, managedTerminalSnapshot, openNewSessionWindow,
-  managedTerminalScreen, promptQueueClaim, promptQueueEnqueue, promptQueueFinish, promptQueueRelease, sendBackgroundPrompt, writeManagedTerminal,
+  managedTerminalScreen, promptQueueClaim, promptQueueEnqueue, promptQueueRelease, sendBackgroundPrompt, writeManagedTerminal,
   type ChatHistory, type ChatItem, type ChatUi, type PendingApproval, type QueuedPromptDto, type RuntimeRequest,
 } from "../../api";
 import type { useT } from "../../i18n";
@@ -40,6 +41,7 @@ type T = ReturnType<typeof useT>;
 export type SendPipelineDeps = {
   scope: SessionScope;
   sessionId: number;
+  uploading?: boolean;
   t: T;
   history: ChatHistory | null;
   chatUi: ChatUi | null;
@@ -104,6 +106,7 @@ export type SendPipelineDeps = {
 export type SendPipeline = ReturnType<typeof useSendPipeline>;
 
 export function useSendPipeline({
+  uploading,
   scope, sessionId, t, history, chatUi, provider, cwd, dirGone, dirGoneOrigin, launchInfo, chatPage, chatShown, tone, toneRef, loading,
   items, itemsRef, setItemsFor, offsetRef, queueAcks, refreshRef, undoPendingRef, sending, setSending, setSendError,
   isCurrentOperation, activeSessionRef, leftBlockedRef, interactionBlockedRef, blockedMessage,
@@ -359,6 +362,7 @@ export function useSendPipeline({
     onQueueSettled?: (handedOff: boolean) => void,
   ) => {
     const { prompt, attachments } = override ?? composerDraft;
+    if (!override && uploading) return setSendError(t.chat.uploadPending);
     if ((!prompt.trim() && attachments.length === 0) || sending || !isCurrentOperation()
       || sendLockRef.current || interruptLockRef.current) return;
     // 重发（override）同样走这里：输入框里若正是这段原文（失败后被退回的），一并清掉。
@@ -562,20 +566,16 @@ export function useSendPipeline({
       if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
     } finally {
       if (claimed) {
-        await promptQueueFinish(item.sessionId, item.id, handedOff).catch(() => {});
+        await settleDelivery(item.sessionId, item.id, handedOff).catch(error => {
+          if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
+        });
       }
       setQueueBusy(false);
       await refreshPromptQueue().catch(() => {});
     }
   };
-  useEffect(() => {
-    const connected = history?.connected ?? (sessionId < 0 && launchInfo != null);
-    // 对话会话的排队由 ChatSessionPage 自己投递。
-    if (chatPage || tone === "running" || queueBusy || loading || !connected || queueHeldByStop) return;
-    const next = persistedQueue.find((item) => item.state === "held");
-    if (next) void deliverQueued(next);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 投递函数读取当前会话快照；队列、忙闲与连接变化才触发
-  }, [chatPage, tone, persistedQueue, queueBusy, loading, history?.connected, sessionId, launchInfo, queueHeldByStop]);
+  const queueConnected = history?.connected ?? (sessionId < 0 && launchInfo != null);
+  useAutoDelivery(persistedQueue, !chatPage && tone !== "running" && !queueBusy && !loading && queueConnected && !queueHeldByStop, deliverQueued);
   /// 失败气泡的「重发」：收掉这条失败回执，用它当时的草稿重新走一遍发送。
   const retryOutgoing = (id: number) => {
     const entry = outgoingStore.get(sessionId).find((item) => item.id === id);

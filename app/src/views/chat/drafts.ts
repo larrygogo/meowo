@@ -45,7 +45,7 @@ export function loadStoredDrafts(): Map<number, { prompt: string; attachments: A
   try {
     // 旧版整表迁移：逐条落成按会话 key 再删整表；中途失败留下次启动再迁（整表还在）。
     const legacy = localStorage.getItem(DRAFTS_KEY);
-    if (legacy) {
+    if (legacy) try {
       for (const [id, value] of Object.entries(JSON.parse(legacy) as Record<string, StoredDraft>)) {
         // 落盘用 parseStoredDraft 的规范化结果而不是原始 value——否则未清洗的
         // attachments(以及非数字 at)会被原样迁进新格式。at 非数字时按现在计,
@@ -56,13 +56,14 @@ export function loadStoredDrafts(): Map<number, { prompt: string; attachments: A
         localStorage.setItem(DRAFT_KEY_PREFIX + id, JSON.stringify({ ...parsed, at }));
       }
       localStorage.removeItem(DRAFTS_KEY);
-    }
+    } catch { window.dispatchEvent(new Event("draft-save-error")); }
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
       if (!key?.startsWith(DRAFT_KEY_PREFIX)) continue;
       const id = Number(key.slice(DRAFT_KEY_PREFIX.length));
       if (!Number.isSafeInteger(id)) continue;
-      const draft = parseStoredDraft(JSON.parse(localStorage.getItem(key) || "null"));
+      let draft;
+      try { draft = parseStoredDraft(JSON.parse(localStorage.getItem(key) || "null")); } catch { continue; }
       if (draft) map.set(id, draft);
     }
   } catch { /* 坏数据当无草稿 */ }
@@ -77,7 +78,9 @@ export function saveStoredDraft(sessionId: number, prompt: string, attachments: 
       localStorage.removeItem(DRAFT_KEY_PREFIX + sessionId);
     } else {
       const draft: StoredDraft = { prompt, attachments, at: Date.now() };
+      const existing = localStorage.getItem(DRAFT_KEY_PREFIX + sessionId);
       localStorage.setItem(DRAFT_KEY_PREFIX + sessionId, JSON.stringify(draft));
+      if (existing !== null) return;
     }
     // LRU 保 20 条：先收集再删——localStorage.key 按下标枚举，边删边数会跳项。
     const stored: { key: string; at: number }[] = [];
@@ -92,7 +95,7 @@ export function saveStoredDraft(sessionId: number, prompt: string, attachments: 
       stored.sort((a, b) => b.at - a.at);
       for (const stale of stored.slice(20)) localStorage.removeItem(stale.key);
     }
-  } catch { /* 存储失败不影响输入 */ }
+  } catch { window.dispatchEvent(new Event("draft-save-error")); }
 }
 
 /** 新建页草稿只记用户在新建页亲手改过的东西：没改过的项每次打开现取（设置里的默认 Agent、
@@ -144,11 +147,15 @@ export function loadStoredNewSessionDraft(): NewSessionDraft | null {
 }
 
 /** 各块状态分别写自己负责的字段，避免输入区与表单的保存 effect 互相覆盖。 */
-export function saveStoredNewSessionDraft(patch: Partial<NewSessionDraft>): void {
+export function saveStoredNewSessionDraft(patch: Partial<NewSessionDraft>): boolean {
   try {
     const next = { ...(loadStoredNewSessionDraft() ?? emptyNewSessionDraft()), ...patch };
     localStorage.setItem(NEW_SESSION_DRAFT_KEY, JSON.stringify(next));
-  } catch { /* 存储失败不影响继续新建 */ }
+    return true;
+  } catch {
+    window.dispatchEvent(new Event("draft-save-error"));
+    return false;
+  }
 }
 
 export function clearStoredNewSessionDraft(): void {
