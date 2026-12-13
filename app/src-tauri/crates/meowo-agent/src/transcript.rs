@@ -428,6 +428,7 @@ pub struct TurnError {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TranscriptInfo {
     pub title: Option<String>,
+    pub last_reply_model: Option<String>,
     pub error: Option<TurnError>,
     /// 最近一条带 usage 的 assistant 回合的「上下文已用 token 数」
     /// = input + cache_creation + cache_read + output。无 usage 时为 None。

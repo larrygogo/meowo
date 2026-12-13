@@ -67,7 +67,7 @@ struct AcpSession {
     /// 本回合 agent 回复的正文累积（agent_message_chunk），回合结束时写进 last_ai_text。
     reply: Mutex<String>,
     /// 还没答的权限请求、提问 id，中断或退出时撤卡。
-    open_requests: Mutex<Vec<String>>,
+    open_requests: super::OpenRequests,
     /// 撤卡要经审批表（中断时用）。
     broker: crate::pty::PtyBroker,
     /// 完全访问且这家声明由宿主答权限请求：直接允许，不弹卡。
@@ -77,6 +77,7 @@ struct AcpSession {
     /// 用户主动结束（[`stop`]）：进程退出不算意外，不报错。
     stopping: AtomicBool,
     /// `session/new|resume|load` 的回包：会话进行中改权限档时据它决定写 configOption 还是 set_mode。
+    current_model: Mutex<Option<String>>,
     opened: Value,
     /// 对话里不给用的命令（插件声明），不进命令目录。
     withheld: &'static [&'static str],
@@ -552,11 +553,12 @@ fn register(
         acp_session_id: acp_id,
         name,
         reply: Mutex::default(),
-        open_requests: Mutex::default(),
+        open_requests: Default::default(),
         broker: broker.clone(),
         auto_allow,
         stderr,
         stopping: AtomicBool::new(false),
+        current_model: Mutex::default(),
         opened,
         withheld,
         config: Mutex::new(config),
@@ -578,7 +580,7 @@ fn register(
     let _ = slot.set(sid);
     // 挂上之前进程就退了：读线程的 Closed 因为槽还空被跳过，这里补一次收尾（收尾只对表里的会话生效一次）。
     if peer.is_closed() {
-        on_closed(app, broker, sid);
+        on_closed(app, broker, sid, &peer);
     }
     crate::watch::emit_board_changed(app, "acp-start");
 }
@@ -780,8 +782,13 @@ pub(crate) fn reopen(
         return Err(fail(StartError::plain(format!("会话没能恢复：{e}"))));
     }
     failure::clear(sid);
-    // 恢复的会话：agent 自己的记录里有标题、或库里的标题已经不是首句（起过、用户改过），就不再起。
-    let titled = super::title::agent_has_title(provider, cwd, &acp_id) || !super::title::still_provisional(sid);
+    // 恢复的会话：agent 自己的记录里已有标题时顺手补同步一次（首轮没走到 Stop 就结束的旧会话
+    // 标题仍停在首句截断，见 2026-12-12 Antigravity 实拍）；已有标题或用户改过名就不再起。
+    let agent_title = super::title::agent_title(provider, cwd, &acp_id);
+    if let Some(title) = agent_title.as_deref() {
+        super::title::adopt(&app, sid, title);
+    }
+    let titled = agent_title.is_some() || !super::title::still_provisional(sid);
     register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, opened, titled);
     Ok(())
 }
@@ -1281,9 +1288,7 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
         .peer
         .notify("session/cancel", json!({"sessionId": session.acp_session_id}))
         .map_err(|e| e.to_string());
-    for request_id in session.open_requests.lock().map(|r| r.clone()).unwrap_or_default() {
-        session.broker.cancel_external_approval(&request_id);
-    }
+    session.open_requests.cancel_all(&session.broker, false);
     sent
 }
 
@@ -1370,7 +1375,7 @@ fn on_incoming(
                     mark_self_turn_running(app, sid);
                 }
             }
-            on_update(sid, &params);
+            on_update(app, sid, &params);
         }
         Incoming::Notification { .. } => {}
         Incoming::Request { id, method, params } => {
@@ -1380,29 +1385,39 @@ fn on_incoming(
                 return;
             }
             // 等人作答可能要很久，不能占着读线程。
-            let broker = broker.clone();
+            let Some(session) = get(sid).filter(|session| Arc::ptr_eq(&session.peer, &peer)) else { return };
+            let Some(key) = session.open_requests.reserve(None) else { return };
             let provider = provider.to_string();
             let _ = std::thread::Builder::new()
                 .name("acp-request".into())
                 .spawn(move || {
                     let reply = if method == "elicitation/create" {
-                        ask_form(&broker, &provider, sid, &params)
+                        ask_form(&session, &key, &provider, sid, &params)
                     } else {
-                        Ok(ask_permission(&broker, &provider, sid, &params))
+                        Ok(ask_permission(&session, &key, &provider, sid, &params))
                     };
+                    session.open_requests.release(&key);
                     let _ = peer.respond(id, reply);
                 });
         }
-        Incoming::Closed => on_closed(app, broker, sid),
+        Incoming::Closed => {
+            if let Some(peer) = peer.get() {
+                on_closed(app, broker, sid, peer);
+            }
+        }
     }
 }
 
 /// 进程退出：撤卡、收尾会话行。不是用户结束的，把 stderr 末尾作为原因显示出来。只对还在会话表里的会话做一次。
-fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
-    let Some(session) = sessions().lock().ok().and_then(|mut s| s.remove(&sid)) else {
+fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64, peer: &Arc<Peer>) {
+    let Some(session) = sessions().lock().ok().and_then(|mut sessions| {
+        if !Arc::ptr_eq(&sessions.get(&sid)?.peer, peer) {
+            return None;
+        }
+        sessions.remove(&sid)
+    }) else {
         return;
     };
-    super::adapter::unbind(sid, super::adapter::Kind::Acp);
     hold_back(&session, sid, take_pending(&session));
     // 结束对话（或进程退出）同样不自动发：重新打开后由用户决定（Orca 关闭对话时同样撤回没发出的消息）。
     crate::prompt_queue::pause(app, sid);
@@ -1410,9 +1425,7 @@ fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
     crate::journal::write_outs(app, sid, outs);
     super::commands::forget(sid);
     super::options::forget(sid);
-    for request_id in session.open_requests.lock().map(|r| r.clone()).unwrap_or_default() {
-        broker.cancel_external_approval(&request_id);
-    }
+    session.open_requests.cancel_all(broker, true);
     if let Some(token) = &session.mcp_token {
         broker.revoke_chat_token(token);
     }
@@ -1432,6 +1445,7 @@ fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let _ = store.end_session(sid, crate::now_ms());
     }
+    super::adapter::unbind(sid, super::adapter::Kind::Acp);
     crate::watch::emit_board_changed(app, "acp-closed");
 }
 
@@ -1441,7 +1455,11 @@ fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
 fn apply_selections(session: &AcpSession, sid: i64) {
     let selections = crate::session_settings::stored_selections_of(sid);
     let config = session.config.lock().map(|c| c.clone()).unwrap_or_default();
-    for (want, label) in pending_writes(&config, &session.opened["models"], &selections, session.plan_option) {
+    let mut models = session.opened["models"].clone();
+    if let Some(model) = session.current_model.lock().ok().and_then(|model| model.clone()) {
+        models["currentModelId"] = Value::String(model);
+    }
+    for (want, label) in pending_writes(&config, &models, &selections, session.plan_option) {
         let result = match &want {
             Write::Config { id, value } => session
                 .peer
@@ -1462,7 +1480,11 @@ fn apply_selections(session: &AcpSession, sid: i64) {
                     json!({"sessionId": session.acp_session_id, "modelId": model}),
                     Some(SETUP_TIMEOUT),
                 )
-                .map(|_| ()),
+                .map(|_| {
+                    if let Ok(mut current) = session.current_model.lock() {
+                        *current = Some(model.clone());
+                    }
+                }),
         };
         if let Err(e) = result {
             failure::report(
@@ -1537,8 +1559,34 @@ fn withheld_command<'a>(text: &'a str, withheld: &[&str]) -> Option<&'a str> {
     withheld.iter().any(|w| w.eq_ignore_ascii_case(name)).then_some(name)
 }
 
-fn on_update(sid: i64, params: &Value) {
+fn on_update(app: &tauri::AppHandle, sid: i64, params: &Value) {
+    apply_update(sid, params, |title| {
+        if let Some(session) = get(sid) {
+            session.titled.mark_done();
+        }
+        super::title::adopt(app, sid, title);
+    });
+}
+
+/// ACP `session_info_update` 携带的新标题（Antigravity 在首句后约 2s 推送；实测 2026-12-12
+/// `acp-server-*.log`: `Sending session_info_update ... title=...`）。不含 title、空串或 OpenCode
+/// 占位标题一律忽略。
+fn session_info_title(update: &Value) -> Option<String> {
+    if update["sessionUpdate"] != "session_info_update" {
+        return None;
+    }
+    update["title"]
+        .as_str()
+        .and_then(super::title::clean)
+        .filter(|t| !t.starts_with("New session - "))
+}
+
+fn apply_update(sid: i64, params: &Value, on_title: impl FnOnce(&str)) {
     let update = &params["update"];
+    if let Some(title) = session_info_title(update) {
+        on_title(&title);
+        return;
+    }
     if update["sessionUpdate"] == "available_commands_update" {
         let withheld = get(sid).map(|s| s.withheld).unwrap_or_default();
         if let Some(list) = super::commands::acp_available(update, withheld) {
@@ -1565,29 +1613,16 @@ fn on_update(sid: i64, params: &Value) {
 }
 
 /// 一张卡挂到审批表上等人作答，记进 open_requests 以便中断、退出时撤回。不设截止时间。
-fn hold(broker: &crate::pty::PtyBroker, sid: i64, request: &ApprovalRequest) -> ApprovalDecision {
-    let session = get(sid);
-    if let Some(s) = &session {
-        if let Ok(mut open) = s.open_requests.lock() {
-            open.push(request.request_id.clone());
-        }
-    }
-    let decision = match &session {
-        Some(s) => super::requests::hold(&s.app, broker, request, super::requests::Subject::Tool, NO_DEADLINE),
-        // 会话已经不在表里（进程刚退出）：没有日志可写，照旧挂卡（随即被撤回）。
-        None => broker.hold_external_approval(request, NO_DEADLINE),
-    };
-    if let Some(s) = &session {
-        if let Ok(mut open) = s.open_requests.lock() {
-            open.retain(|id| id != &request.request_id);
-        }
-    }
-    decision
+fn hold(session: &AcpSession, key: &str, request: &ApprovalRequest) -> ApprovalDecision {
+    session.open_requests.hold(key, &request.request_id, || {
+        super::requests::hold(&session.app, &session.broker, request, super::requests::Subject::Tool, NO_DEADLINE)
+    })
 }
 
 /// 一个 ACP 权限请求走现有审批卡，返回 `session/request_permission` 的整个响应（`{outcome, ...}`）。
 fn ask_permission(
-    broker: &crate::pty::PtyBroker,
+    session: &AcpSession,
+    key: &str,
     provider: &str,
     sid: i64,
     params: &Value,
@@ -1596,20 +1631,20 @@ fn ask_permission(
     // Antigravity 没有表单能力时把提问伪装成权限请求：做成提问卡，完全访问也不替用户答：
     // 这是在问用户，不是在要权限。
     if let Some(card) = interaction_question(provider, sid, params) {
-        let decision = hold(broker, sid, &card);
+        let decision = hold(session, key, &card);
         return json!({"outcome": interaction_outcome(&decision, options)});
     }
     // 提问工具走权限请求、答案放响应顶层 `answers`（qwen 的 ask_user_question）：同上，不替用户答。
     if let Some((card, questions)) = tool_questions(provider, sid, params) {
-        let decision = hold(broker, sid, &card);
+        let decision = hold(session, key, &card);
         return tool_questions_reply(&decision, &questions, options);
     }
     // 完全访问：宿主替用户允许，不弹卡。
-    if get(sid).is_some_and(|s| s.auto_allow) {
+    if session.auto_allow {
         return json!({"outcome": outcome_for(&ApprovalDecision::Allow, options)});
     }
     let request = approval_request(provider, sid, params);
-    let decision = hold(broker, sid, &request);
+    let decision = hold(session, key, &request);
     json!({"outcome": outcome_for(&decision, options)})
 }
 
@@ -1759,7 +1794,8 @@ fn interaction_outcome(decision: &ApprovalDecision, options: &[Value]) -> Value 
 /// `{action:"cancel"}`，拒绝回 `{action:"decline"}`。表单看不懂时回 -32602
 /// `Unsupported ACP elicitation form`。
 fn ask_form(
-    broker: &crate::pty::PtyBroker,
+    session: &AcpSession,
+    key: &str,
     provider: &str,
     sid: i64,
     params: &Value,
@@ -1767,7 +1803,7 @@ fn ask_form(
     let form = parse_form(params).map_err(|e| (-32602, e))?;
     let call_id = params["toolCallId"].as_str().unwrap_or("form");
     let card = question_card(provider, sid, call_id, form.questions());
-    let decision = hold(broker, sid, &card);
+    let decision = hold(session, key, &card);
     Ok(form.reply(&decision))
 }
 
@@ -2722,5 +2758,28 @@ mod tests {
         // 再收一次（abort 之后又 kill）不出错，也不碰别的 token。
         launched.kill();
         assert_eq!(broker.chat_token_owner(&reopened), Some(42));
+    }
+
+    #[test]
+    fn session_info_update_adopts_agent_title() {
+        let mut adopted = None;
+        apply_update(
+            1,
+            &json!({"update": {"sessionUpdate": "session_info_update", "title": "  \"GUI Pop-up Removal Suggestion\"  "}}),
+            |t| adopted = Some(t.to_string()),
+        );
+        assert_eq!(adopted.as_deref(), Some("GUI Pop-up Removal Suggestion"));
+
+        // 空串、null、缺 title（如 opencode 重试通知）与 OpenCode 占位标题都不采用。
+        for ignored in [
+            json!({"update": {"sessionUpdate": "session_info_update", "title": "   "}}),
+            json!({"update": {"sessionUpdate": "session_info_update", "title": null}}),
+            json!({"update": {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": null}}}),
+            json!({"update": {"sessionUpdate": "session_info_update", "title": "New session - 2026-12-12T15:00:00Z"}}),
+        ] {
+            let mut got = None;
+            apply_update(1, &ignored, |t| got = Some(t.to_string()));
+            assert_eq!(got, None, "不应采用：{ignored}");
+        }
     }
 }

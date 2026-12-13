@@ -88,6 +88,9 @@ pub fn wire_hooks(
     cap: Option<&dyn WiringCap>,
     ctx: &WiringContext,
 ) -> Option<RepairReason> {
+    if inst.hooks.config_rel.is_empty() {
+        return None;
+    }
     let path = inst.config_path();
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,

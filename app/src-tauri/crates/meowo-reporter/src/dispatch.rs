@@ -237,7 +237,7 @@ pub fn dispatch(
                 crate::checkpoint::finish_turn(store, sid, store.session_turns(sid)? + 1, now_ms);
                 store.clear_pending_review(sid, now_ms)?;
                 store.clear_current_activity(sid, now_ms)?;
-                store.set_session_status(sid, SessionStatus::Waiting, now_ms)?;
+                store.finish_turn(sid, None, now_ms)?;
             }
         }
         "PermissionResult" => {

@@ -70,7 +70,7 @@ struct ClaudeSession {
     pending: Mutex<HashMap<String, Sender<Value>>>,
     next_id: AtomicU64,
     /// 还没答的权限请求：CLI 的控制请求 id → 审批表里的 request_id。中断、CLI 撤销或退出时撤卡。
-    open_requests: Mutex<HashMap<String, String>>,
+    open_requests: super::OpenRequests,
     broker: crate::pty::PtyBroker,
     /// stderr 的尾巴：启动失败（未登录、参数不认）时拿它说清原因。
     stderr_tail: Arc<Mutex<String>>,
@@ -235,16 +235,6 @@ impl ClaudeSession {
         }
     }
 
-    fn cancel_open_cards(&self) {
-        let open: Vec<String> = self
-            .open_requests
-            .lock()
-            .map(|r| r.values().cloned().collect())
-            .unwrap_or_default();
-        for request_id in open {
-            self.broker.cancel_external_approval(&request_id);
-        }
-    }
 }
 
 fn sessions() -> &'static Mutex<HashMap<i64, Arc<ClaudeSession>>> {
@@ -530,7 +520,7 @@ fn spawn(
         claude_session_id: claude_id,
         pending: Mutex::default(),
         next_id: AtomicU64::new(1),
-        open_requests: Mutex::default(),
+        open_requests: Default::default(),
         broker: broker.clone(),
         stderr_tail,
         full_access: std::sync::atomic::AtomicBool::new(tier == Some(meowo_agent::acp::AcpTier::FullAccess)),
@@ -701,10 +691,12 @@ fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, ms
             let mode_at_request = session.permission_mode.lock().ok().and_then(|m| m.clone());
             // 等人作答可能要几分钟，不能占着读线程。
             let session = session.clone();
+            let Some(key) = session.open_requests.reserve(Some(request_id.clone())) else { return };
             let _ = std::thread::Builder::new()
                 .name("claude-chat-permission".into())
                 .spawn(move || {
-                    let response = ask_permission(&session, sid, &request_id, &request, mode_at_request.as_deref());
+                    let response = ask_permission(&session, sid, &key, &request, mode_at_request.as_deref());
+                    session.open_requests.release(&key);
                     let _ = session.write(&json!({"type": "control_response", "response": {
                         "subtype": "success", "request_id": request_id, "response": response,
                     }}));
@@ -713,14 +705,7 @@ fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, ms
         // CLI 自己撤回了还没答的权限请求（回合被中断等）：卡片随之消失。
         "control_cancel_request" => {
             let id = msg["request_id"].as_str().unwrap_or_default();
-            let card = session
-                .open_requests
-                .lock()
-                .ok()
-                .and_then(|mut r| r.remove(id));
-            if let Some(card) = card {
-                session.broker.cancel_external_approval(&card);
-            }
+            session.open_requests.cancel_key(&session.broker, id);
         }
         // 一个回合结束（含被中断、出错）：回到等待，最后一句回复写进 last_ai_text。
         // 出错的回合（is_error、subtype=error_*）在输入框上方说清原因，不让失败无声。
@@ -751,8 +736,12 @@ fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, ms
 
 fn on_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>) {
     if let Ok(mut s) = sessions().lock() {
+        if !s.get(&sid).is_some_and(|current| Arc::ptr_eq(current, session)) {
+            return;
+        }
         s.remove(&sid);
-        super::adapter::unbind(sid, super::adapter::Kind::Claude);
+    } else {
+        return;
     }
     super::commands::forget(sid);
     super::options::forget(sid);
@@ -760,11 +749,12 @@ fn on_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>) {
     if let Ok(mut p) = session.pending.lock() {
         p.clear();
     }
-    session.cancel_open_cards();
+    session.open_requests.cancel_all(&session.broker, true);
     if let Some(token) = &session.mcp_token {
         session.broker.revoke_chat_token(token);
     }
     if let Ok(mut child) = session.child.lock() {
+        crate::proc::kill_descendants(child.id());
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -779,6 +769,7 @@ fn on_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>) {
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let _ = store.end_session(sid, crate::now_ms());
     }
+    super::adapter::unbind(sid, super::adapter::Kind::Claude);
     crate::watch::emit_board_changed(app, "chat-claude-closed");
 }
 
@@ -797,13 +788,12 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
     crate::chat::ensure_journal_for(session_id);
     apply_selections(&session, session_id);
     let uuid = new_uuid()?;
+    let mut journal = session.journal.lock().map_err(|error| error.to_string())?;
+    session.interrupted.store(false, std::sync::atomic::Ordering::Relaxed);
     session.write(&user_message_input(&session.claude_session_id, &uuid, &input))?;
     // 写进去了才记：写失败（进程刚退出）这句由调用方退回排队，日志里不留一句没发出的话。
-    let outs = session
-        .journal
-        .lock()
-        .map(|mut j| j.begin_prompt(&display_text, &uuid, crate::now_ms()))
-        .unwrap_or_default();
+    let outs = journal.begin_prompt(&display_text, &uuid, crate::now_ms());
+    drop(journal);
     crate::journal::write_outs(&app, session_id, outs);
     request_title(&app, session_id, &session, &display_text);
     Ok(())
@@ -1065,7 +1055,7 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     if let Ok(mut j) = session.journal.lock() {
         j.on_cancel();
     }
-    session.cancel_open_cards();
+    session.open_requests.cancel_all(&session.broker, false);
     let wait = Some(Duration::from_secs(5));
     let atomic = session.cancel_queued_supported.load(Ordering::Relaxed);
     let mut request = json!({"subtype": "interrupt"});
@@ -1141,6 +1131,7 @@ pub(crate) fn stop(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
     session.stopping.store(true, std::sync::atomic::Ordering::Relaxed);
     let mut child = session.child.lock().map_err(|_| "Claude 进程锁失效")?;
+    crate::proc::kill_descendants(child.id());
     child.kill().map_err(|e| e.to_string())?;
     let _ = child.wait();
     Ok(())
@@ -1158,17 +1149,13 @@ fn ask_permission(
         return permission_response(&ApprovalDecision::Allow, &request["input"]);
     }
     let card = approval_request(sid, request);
-    if let Ok(mut open) = session.open_requests.lock() {
-        open.insert(control_id.to_string(), card.request_id.clone());
-    }
     // 计划审批（ExitPlanMode）：卡片标明是计划，带计划正文。
     let plan = (request["tool_name"].as_str() == Some("ExitPlanMode"))
         .then(|| request["input"]["plan"].as_str().unwrap_or_default().to_string());
     let subject = plan.clone().map_or(super::requests::Subject::Tool, super::requests::Subject::Plan);
-    let decision = super::requests::hold(&session.app, &session.broker, &card, subject, APPROVAL_TIMEOUT);
-    if let Ok(mut open) = session.open_requests.lock() {
-        open.remove(control_id);
-    }
+    let decision = session.open_requests.hold(control_id, &card.request_id, || {
+        super::requests::hold(&session.app, &session.broker, &card, subject, APPROVAL_TIMEOUT)
+    });
     if plan.is_some() && matches!(decision, ApprovalDecision::Allow | ApprovalDecision::AllowWithPermissions(_)) {
         session.leave_plan(sid);
     }

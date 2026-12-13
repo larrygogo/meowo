@@ -19,7 +19,7 @@ pub(crate) struct ChatMtimes {
     samples: std::collections::HashMap<i64, (i64, TranscriptSample)>,
 }
 
-/// 对话窗从 transcript 分析器取的两样东西,一起节流。
+/// 对话窗从同一次 transcript 分析中读取这些状态，避免轮询时分别扫描。
 #[derive(Clone, Default)]
 struct TranscriptSample {
     errored: bool,
@@ -30,6 +30,7 @@ struct TranscriptSample {
     /// agent 自己起的标题(claude 的 ai-title / custom-title)。None = 还没起或该 agent 不从
     /// transcript 取标题,此时顶栏用 DB 标题。
     title: Option<String>,
+    last_reply_model: Option<String>,
     /// 累计 token 去向（见 ChatHistoryDto::token_usage）。
     tokens: Option<meowo_agent::TokenTotals>,
     /// 采样时 DB 里的标题。DB 标题一变(改名)缓存立刻作废:改名会往 transcript 追加
@@ -382,6 +383,7 @@ fn load_chat_history(
                     busy_subagents: info.as_ref().map_or(0, |info| info.busy_subagents),
                     busy_shells: info.as_ref().map_or(0, |info| info.busy_shells),
                     tokens: info.as_ref().and_then(|info| info.tokens),
+                    last_reply_model: info.as_ref().and_then(|info| info.last_reply_model.clone()),
                     title: info
                         .and_then(|info| info.title)
                         .filter(|_| super::agent_resolves_transcript_title(&history.provider)),
@@ -396,6 +398,8 @@ fn load_chat_history(
         history.errored = sample.errored;
         history.busy_subagents = sample.busy_subagents;
         history.busy_shells = sample.busy_shells;
+        // 对话模式可能没有 statusline 上报，用最近一次真实回复补齐；刚切换的模型仍优先。
+        history.model = history.model.or(sample.last_reply_model);
         history.token_usage = sample.tokens.map(|t| meowo_protocol::ipc::TokenUsageDto {
             input: t.input,
             cache_read: t.cache_read,
@@ -1805,6 +1809,7 @@ mod tests {
             busy_shells: 0,
             tokens: None,
             title: Some("ai 起的".into()),
+            last_reply_model: None,
             db_title: Some("首条 prompt".into()),
         };
         cache.put_sample(7, 1_000, sample);

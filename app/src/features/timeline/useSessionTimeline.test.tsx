@@ -306,10 +306,9 @@ describe("切会话不串", () => {
     act(() => { pending = result.current.sync.loadEarlier(); });
     act(() => result.current.switchTo(2));
     await flush();
-    // 翻页与轮询共用在途闸：A 的翻页没回来之前 B 的首读等着（原样）。
-    expect(shown(result)).toEqual([]);
+    expect(shown(result)).toEqual(["2-recent"]);
     await act(async () => { page.resolve(hist(1, [text("1-old")], { hasMore: false })); await pending; });
-    expect(shown(result)).toEqual([]);
+    expect(shown(result)).toEqual(["2-recent"]);
     expect(diag.logChatEvent).toHaveBeenCalledWith(2, expect.objectContaining({ reason: "late_discarded", detail: expect.objectContaining({ via: "earlier" }) }));
     await act(async () => { await result.current.sync.refresh(); });
     expect(shown(result)).toEqual(["2-recent"]);

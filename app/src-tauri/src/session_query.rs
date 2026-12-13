@@ -739,7 +739,8 @@ fn counts_for_store(
 pub(crate) fn managed_running_now(app: &tauri::AppHandle) -> Result<i64, String> {
     use tauri::Manager;
     let state = app.state::<super::AppState>();
-    let pty_live = state.ptys.active_session_ids();
+    let mut pty_live = state.ptys.active_session_ids();
+    pty_live.extend(crate::acp::active_session_ids());
     let approvals = state.ptys.pending_approval_session_ids();
     let screen_states = state.ptys.status_screen_states();
     let pendings = state.ptys.pending_launches().len() as i64;

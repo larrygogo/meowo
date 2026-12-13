@@ -185,7 +185,7 @@ fn read_request(stream: std::net::TcpStream) -> Result<(LocalRequest, String), (
 
 fn forward(target: &Target, request: &LocalRequest) -> Result<Upstream, String> {
     let original = send(target, request, target.summarize)?;
-    if target.summarize || !has_updates(request) {
+    if !(400..500).contains(&original.status) || target.summarize || !has_updates(request) {
         if original.status == 404 {
             let mut original = original;
             let buffered = match original.body.take() {

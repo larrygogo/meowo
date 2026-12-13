@@ -387,8 +387,9 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
     const body = promptWithAttachments(text, attachments, t.chat.attachmentInstruction);
     // 多行（带附件说明）包成粘贴写进去，换行才不会被当成回车提前发出。文字与回车分两次写、中间隔一拍
     // （同 ChatWindow 的 SUBMIT_GAP_MS）：同一块里的回车会被 TUI 当成粘贴内容的一部分，只换行不提交。
-    send(body.includes("\n") ? `\x1b[200~${body}\x1b[201~` : body);
-    window.setTimeout(() => send("\r"), 250);
+    setError(null);
+    void writeManagedTerminal(sessionId, body.includes("\n") ? `\x1b[200~${body}\x1b[201~` : body)
+      .then(() => window.setTimeout(() => send("\r"), 250), () => setError(t.chat.remoteKeyFailed));
     setText("");
     setAttachments([]);
   };

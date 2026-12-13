@@ -265,7 +265,11 @@ impl ChatAdapter for ClaudeAdapter {
         let mode = if ctx.after.get("work").map(String::as_str) == Some("plan") {
             Some("plan")
         } else {
-            picked.filter(|p| LIVE.contains(p))
+            match picked {
+                Some("own") | None => Some("default"),
+                Some("bypassPermissions") => Some("bypassPermissions"),
+                other => other.filter(|mode| LIVE.contains(mode)),
+            }
         };
         let Some(mode) = mode else { return Ok(false) };
         super::claude::set_permission_mode(ctx.session_id, mode).map(|_| true)

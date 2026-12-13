@@ -26,7 +26,7 @@ pub(crate) struct CodexJournal {
     started: HashMap<String, Value>,
     /// 子代理活动：子线程 id → 它那一行的条目 id。started、completed 两条的条目 id 不同，按子线程认作一行；
     /// 子代理在后面的回合才结束时也回到原来那一行。
-    subagents: HashMap<String, String>,
+    subagents: HashMap<String, (String, String, bool)>,
 }
 
 impl Default for CodexJournal {
@@ -502,14 +502,19 @@ impl CodexJournal {
         }
         let label = segments.iter().skip(usize::from(segments.first() == Some(&"root"))).copied().collect::<Vec<_>>().join("/");
         let done = s(item, "kind") == Some("completed");
-        let key = match self.subagents.get(&thread) {
-            Some(key) => key.clone(),
-            None => {
-                let key = self.key(&format!("subagent-{thread}"));
-                self.subagents.insert(thread.clone(), key.clone());
-                key
-            }
-        };
+        let initial = self.key(&format!("subagent-{thread}"));
+        let entry = self.subagents.entry(thread.clone()).or_insert_with(|| (initial, thread.clone(), false));
+        if entry.2 {
+            return Vec::new();
+        }
+        if !label.is_empty() {
+            entry.1 = label;
+        }
+        entry.2 = done;
+        let (key, label, _) = entry.clone();
+        if done {
+            self.asm.reopen_subagent(&key);
+        }
         let body = JournalBody::ToolCall {
             name: "spawn_agent".into(),
             tool_kind: ToolKind::Agent,

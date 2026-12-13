@@ -84,9 +84,11 @@ pub(crate) struct KapHttp {
 
 impl KapHttp {
     pub(crate) fn new(ep: &KapEndpoint) -> Self {
+        // 只连 127.0.0.1：显式不走代理，避免系统 HTTP(S)_PROXY 截走本机控制流量。
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(5))
             .timeout(HTTP_TIMEOUT)
+            .try_proxy_from_env(false)
             .build();
         Self { agent, origin: ep.origin.clone(), token: ep.token.clone() }
     }
@@ -157,6 +159,7 @@ impl KapHttp {
         let short = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_millis(500))
             .timeout(SHUTDOWN_TIMEOUT)
+            .try_proxy_from_env(false)
             .build();
         let url = format!("{}/api/v1/shutdown", self.origin);
         let _ = short

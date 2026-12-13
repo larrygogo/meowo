@@ -14,8 +14,10 @@ pub(crate) struct SseReader {
 impl SseReader {
     /// 发起 GET 请求并等待 `200 OK`，随后保持长连接逐条读出 SSE 事件的 `data` 正文。
     pub(crate) fn connect(url: &str, auth_header: Option<&str>, connect_timeout: Duration) -> Result<Self, String> {
+        // 只连 127.0.0.1：显式不走代理，避免系统 HTTP(S)_PROXY 截走本机事件流。
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(connect_timeout)
+            .try_proxy_from_env(false)
             // SSE 是长连接推送，不设整请求读超时。
             .build();
         let mut req = agent.get(url).set("Accept", "text/event-stream");

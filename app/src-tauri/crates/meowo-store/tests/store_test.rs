@@ -478,6 +478,49 @@ fn attachment_only_prompt_keeps_placeholder_title() {
         .unwrap();
     assert_eq!(store.get_task(tid).unwrap().title, "(未命名会话)");
 }
+
+/// 对话窗发图/发文件会按「正文 + 每行一个裸路径」拼进文本（PromptInput::to_plain_text），
+/// 临时标题与最近消息都应剥掉末尾的裸附件路径，但保留正文中间提到的路径与斜杠命令。
+#[test]
+fn trailing_attachment_paths_are_stripped_from_title_and_last_user_text() {
+    let store = Store::open_in_memory().unwrap();
+    let pid = store.upsert_project_by_root("/p", "p", 100).unwrap();
+    let (sid, tid) = store.start_session(pid, "agy-att", 200).unwrap();
+    let prompt = "感觉GUI是不是可以不需要这个弹窗了\nC:\\Users\\35122\\AppData\\Local\\Temp\\meowo-paste\\1797088886721-1\\image.png";
+    store.on_user_prompt(sid, prompt, 300).unwrap();
+    store.set_last_user_text(sid, prompt, 300).unwrap();
+    assert_eq!(store.get_task(tid).unwrap().title, "感觉GUI是不是可以不需要这个弹窗了");
+    assert_eq!(
+        store
+            .live_sessions(None, None, None, None, 1000)
+            .unwrap()
+            .into_iter()
+            .find(|l| l.session.id == sid)
+            .unwrap()
+            .last_user_text
+            .as_deref(),
+        Some("感觉GUI是不是可以不需要这个弹窗了")
+    );
+
+    // 多个附件（Windows + Unix）、纯附件、斜杠命令与正文中间路径的边界。
+    assert_eq!(
+        meowo_store::provisional_title("看下这两个文件\nC:\\Users\\John Doe\\shot.png\n/tmp/meowo-paste/1/spec.pdf"),
+        "看下这两个文件"
+    );
+    assert_eq!(
+        meowo_store::provisional_title("C:\\Users\\35122\\AppData\\Local\\Temp\\meowo-paste\\1-1\\image.png"),
+        ""
+    );
+    assert_eq!(meowo_store::provisional_title("/compact"), "/compact");
+    assert_eq!(
+        meowo_store::provisional_title("C:\\foo\\bar.rs\n这一行有 bug"),
+        "C:\\foo\\bar.rs 这一行有 bug"
+    );
+    assert_eq!(
+        meowo_store::provisional_title("讨论 C:/work/proj 的问题"),
+        "讨论 C:/work/proj 的问题"
+    );
+}
 // == session cwd ==
 #[test]
 fn set_and_get_session_cwd() {

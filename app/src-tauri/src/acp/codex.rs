@@ -111,7 +111,7 @@ struct CodexSession {
     /// 本回合最后一条 agent 回复（`item/completed` 的 agentMessage），回合结束写进 last_ai_text。
     reply: Mutex<Option<String>>,
     /// 还没答的审批卡、问题卡 request_id，中断或退出时撤卡。
-    open_requests: Mutex<Vec<String>>,
+    open_requests: super::OpenRequests,
     /// 改文件条目的改动清单（`item/started` 的 fileChange.changes，按 item id）：改文件审批请求本身
     /// 不带改动，卡片从这里取。
     file_changes: Mutex<HashMap<String, Value>>,
@@ -152,27 +152,10 @@ enum TitleOutcome {
 }
 
 impl CodexSession {
-    fn cancel_open_cards(&self) {
-        for request_id in self
-            .open_requests
-            .lock()
-            .map(|r| r.clone())
-            .unwrap_or_default()
-        {
-            self.broker.cancel_external_approval(&request_id);
-        }
-    }
-
-    /// 挂一张卡等人作答，期间记进 open_requests 以便撤卡。
-    fn hold(&self, card: &ApprovalRequest) -> ApprovalDecision {
-        if let Ok(mut open) = self.open_requests.lock() {
-            open.push(card.request_id.clone());
-        }
-        let decision = super::requests::hold(&self.app, &self.broker, card, super::requests::Subject::Tool, APPROVAL_WAIT);
-        if let Ok(mut open) = self.open_requests.lock() {
-            open.retain(|id| id != &card.request_id);
-        }
-        decision
+    fn hold(&self, key: &str, card: &ApprovalRequest) -> ApprovalDecision {
+        self.open_requests.hold(key, &card.request_id, || {
+            super::requests::hold(&self.app, &self.broker, card, super::requests::Subject::Tool, APPROVAL_WAIT)
+        })
     }
 }
 
@@ -445,7 +428,7 @@ fn launch(
         permission: opened.permission,
         turn_id: Mutex::default(),
         reply: Mutex::default(),
-        open_requests: Mutex::default(),
+        open_requests: Default::default(),
         file_changes: Mutex::default(),
         journal: Mutex::default(),
         stopping: AtomicBool::new(false),
@@ -464,6 +447,10 @@ fn launch(
         .insert(sid, session);
     super::adapter::bind(sid, super::adapter::Kind::Codex);
     let _ = slot.set(sid);
+    if peer_cell.get().is_some_and(|peer| peer.is_closed()) {
+        on_incoming(&app, sid, &peer_cell, Incoming::Closed);
+        return Err(AcpError::Closed.to_string());
+    }
     failure::clear(sid);
     super::commands::forget(sid);
     super::options::forget(sid);
@@ -692,8 +679,24 @@ fn refresh_models(sid: i64) {
                     break;
                 }
             }
+            let relay = crate::open_store(&crate::db_path()).ok()
+                .and_then(|store| store.session_profile(sid).ok().flatten())
+                .and_then(|profile| {
+                    let api = crate::profile::api_of("codex", &profile)?;
+                    let mut ids = crate::relay::profile_relay_models("codex", &profile)
+                        .and_then(Result::ok).unwrap_or(api.models);
+                    let default = api.model.trim();
+                    if !default.is_empty() {
+                        ids.retain(|id| id != default);
+                        ids.insert(0, default.to_string());
+                    }
+                    (!ids.is_empty()).then_some(ids)
+                });
+            if !get(sid).is_some_and(|current| Arc::ptr_eq(&current, &session)) {
+                return;
+            }
             if let Some(options) =
-                super::options::codex_models(&pages, session.model.as_deref(), session.effort.as_deref())
+                super::options::codex_models(&pages, session.model.as_deref(), session.effort.as_deref(), relay)
             {
                 super::options::set(sid, options);
             }
@@ -905,7 +908,7 @@ pub(crate) fn turn_start_params(thread_id: &str, text: &str) -> Value {
 /// 中断当前回合（`turn/interrupt`），挂着的卡一并撤掉；codex 随后发 `turn/completed`（interrupted）。
 pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
-    session.cancel_open_cards();
+    session.open_requests.cancel_all(&session.broker, false);
     let Some(turn) = session.turn_id.lock().ok().and_then(|t| t.clone()) else {
         return Ok(()); // 没有在跑的回合
     };
@@ -972,29 +975,38 @@ fn on_incoming(app: &tauri::AppHandle, sid: i64, peer: &OnceLock<Arc<Peer>>, msg
                 return;
             };
             // 等人作答可能很久，不能占着读线程。
+            let Some(session) = get(sid).filter(|session| Arc::ptr_eq(&session.peer, &peer)) else { return };
+            let Some(key) = session.open_requests.reserve(None) else { return };
             let _ = std::thread::Builder::new()
                 .name("codex-chat-request".into())
                 .spawn(move || {
                     let reply = match kind {
-                        Ask::Approval => {
-                            Ok(json!({"decision": ask_permission(sid, &method, &params)}))
-                        }
-                        Ask::Question => ask_question(sid, &params),
-                        Ask::McpTool => Ok(ask_mcp_tool(sid, &params)),
+                        Ask::Approval => Ok(json!({"decision": ask_permission(&session, &key, sid, &method, &params)})),
+                        Ask::Question => ask_question(&session, &key, sid, &params),
+                        Ask::McpTool => Ok(ask_mcp_tool(&session, &key, sid, &params)),
                     };
+                    session.open_requests.release(&key);
                     let _ = peer.respond(id, reply.map_err(|e| (-32001, e)));
                 });
         }
         Incoming::Closed => {
-            let removed = sessions().lock().ok().and_then(|mut s| s.remove(&sid));
-            super::adapter::unbind(sid, super::adapter::Kind::Codex);
+            let removed = sessions().lock().ok().and_then(|mut sessions| {
+                let current = sessions.get(&sid)?;
+                if !Arc::ptr_eq(&current.peer, peer.get()?) {
+                    return None;
+                }
+                sessions.remove(&sid)
+            });
+            if removed.is_none() {
+                return;
+            }
             super::commands::forget(sid);
             super::options::forget(sid);
             if let Some(session) = removed {
                 if let Some(token) = &session.mcp_token {
                     session.broker.revoke_chat_token(token);
                 }
-                session.cancel_open_cards();
+                session.open_requests.cancel_all(&session.broker, true);
                 // 日志里还开着的条目和回合按中断收尾，重开后不会一直转圈。
                 let outs = session.journal.lock().map(|mut j| j.on_stopped(crate::now_ms())).unwrap_or_default();
                 write_journal(app, sid, outs);
@@ -1017,6 +1029,7 @@ fn on_incoming(app: &tauri::AppHandle, sid: i64, peer: &OnceLock<Arc<Peer>>, msg
             if let Ok(store) = crate::open_store(&crate::db_path()) {
                 let _ = store.end_session(sid, crate::now_ms());
             }
+            super::adapter::unbind(sid, super::adapter::Kind::Codex);
             crate::watch::emit_board_changed(app, "chat-codex-closed");
         }
     }
@@ -1352,16 +1365,13 @@ pub(crate) fn safe_reply(method: &str) -> Result<Value, String> {
     }
 }
 
-fn ask_permission(sid: i64, method: &str, params: &Value) -> &'static str {
-    let Some(session) = get(sid) else {
-        return "cancel";
-    };
+fn ask_permission(session: &CodexSession, key: &str, sid: i64, method: &str, params: &Value) -> &'static str {
     let changes = params["itemId"]
         .as_str()
         .and_then(|id| session.file_changes.lock().ok()?.get(id).cloned());
     let card = approval_request(sid, method, params, changes.as_ref());
     let offered = offered_decisions(params);
-    decision_for(&session.hold(&card), &offered)
+    decision_for(&session.hold(key, &card), &offered)
 }
 
 /// 审批的四种决定（Orca `CODEX_APPROVAL_DECISIONS`）。
@@ -1678,10 +1688,9 @@ pub(crate) fn question_reply(decision: &ApprovalDecision, ids: &[(String, String
     json!({"answers": answers})
 }
 
-fn ask_question(sid: i64, params: &Value) -> Result<Value, String> {
-    let session = get(sid).ok_or("对话界面会话已结束")?;
+fn ask_question(session: &CodexSession, key: &str, sid: i64, params: &Value) -> Result<Value, String> {
     let (card, ids) = question_request(sid, params).ok_or("这次提问没有能显示的问题")?;
-    Ok(question_reply(&session.hold(&card), &ids))
+    Ok(question_reply(&session.hold(key, &card), &ids))
 }
 
 // ---- MCP 工具调用审批 ----
@@ -1769,12 +1778,10 @@ pub(crate) fn mcp_reply(decision: &ApprovalDecision, persist_session: bool) -> V
     }
 }
 
-fn ask_mcp_tool(sid: i64, params: &Value) -> Value {
-    let Some(session) = get(sid) else {
-        return mcp_reply(&ApprovalDecision::Pass, false);
-    };
-    let card = mcp_tool_request(sid, params);
-    mcp_reply(&session.hold(&card), mcp_persists_session(params))
+fn ask_mcp_tool(session: &CodexSession, key: &str, sid: i64, params: &Value) -> Value {
+    let mut card = mcp_tool_request(sid, params);
+    card.request_id.push_str(&format!("-{key}"));
+    mcp_reply(&session.hold(key, &card), mcp_persists_session(params))
 }
 
 #[cfg(test)]

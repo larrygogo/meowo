@@ -7,7 +7,7 @@
 //
 // 会话级的状态（加载中、失败、同步中断、加载更早、送达回执、读取位置）登记在 sessionScope，换会话时由
 // 装配层的 scope.reset() 一并归零；切归属与读快照要带上新会话的 id，由 resetTo 在归零之后调 enter(id)。
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChatItem } from "../../api";
 import { logChatEvent } from "../../views/chat/chatDiag";
 import type { PromptAck } from "../../views/chat/outgoingPrompts";
@@ -95,7 +95,7 @@ export function useSessionTimeline({ sessionId, scope }: {
   //（后端整读/翻页响应里的 earliest）。0 = 还没首读或已翻到文件头。
   const earliestRef = useSessionRef(scope, 0);
   // 轮询与「加载更早」共用的在途闸：两者都会写 items，交叉执行时先返回的一方会被后返回的覆盖。
-  const busyRef = useRef(false);
+  const busyRef = useMemo(() => ({ current: false, sessionId }), [sessionId]);
 
   /** 切到会话 id：列表归属切过去，看过的会话直接用快照出画面。必须在 scope.reset() 之后调——
    *  同一批更新里后写的生效，快照要盖过归零。返回快照，history 等时间线以外的部分由调用方写。 */

@@ -307,7 +307,13 @@ pub fn restore(repo: &Path, reference: &str) -> Result<(), String> {
     for path in current.difference(&target) {
         let full = repo.join(safe_relative(path)?);
         match std::fs::remove_file(&full) {
-            Ok(()) => {}
+            Ok(()) => {
+                for parent in full.ancestors().skip(1) {
+                    if parent == repo || std::fs::remove_dir(parent).is_err() {
+                        break;
+                    }
+                }
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("checkpoint/remove_failed:{path}:{error}")),
         }

@@ -28,7 +28,9 @@ use crate::acp::runtime::{
 };
 use crate::acp::sse_client::SseReader;
 
-use self::client::{build_parts, parse_commands, parse_models, split_model_id, OpencodeHttp};
+use self::client::{
+    build_parts, default_model_from_providers, parse_commands, parse_models, split_model_id, OpencodeHttp,
+};
 use self::interactions::{build_permission_card, build_question_card, permission_reply, question_reply};
 use self::journal::OpencodeJournal;
 
@@ -43,8 +45,11 @@ struct OpencodeSession {
     app: tauri::AppHandle,
     stderr: StderrTail,
     stopping: AtomicBool,
+    cleanup_done: Mutex<bool>,
     auto_allow: bool,
     mcp_token: Option<String>,
+    /// 服务端上报的默认模型（`"provider/model"`），供未手动选模型时 `/compact` 调 `/summarize` 使用。
+    default_model: Option<String>,
     /// 当前选中的 agent（`build` / `plan`）。
     agent_name: Mutex<String>,
     journal: Mutex<OpencodeJournal>,
@@ -67,9 +72,25 @@ impl OpencodeSession {
 
     fn next_message_id(&self) -> String {
         let seq = self.msg_seq.fetch_add(1, Ordering::Relaxed) + 1;
-        // 遵循 OpenCode 的 `msg_` 前缀要求（OpenAPI 正则 `^msg`）。
-        format!("msg_{:012x}{:06x}", crate::now_ms() as u64, seq)
+        ascending_message_id(crate::now_ms(), seq)
     }
+}
+
+/// 按 OpenCode 原生 `Identifier.ascending("message")` 格式生成消息 id：
+/// `msg_` + `(毫秒时间戳 × 0x1000 + 计数)` 低 48 位的 12 位小写 hex + 14 位 base62 随机串。
+/// 会话内消息按 id 字典序排序，未左移的时间戳会排在 OpenCode 生成的助手回复之前，打乱多轮顺序。
+fn ascending_message_id(ts_ms: i64, seq: u64) -> String {
+    const BASE62: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let counter = ((seq.saturating_sub(1)) % 0x0FFF) + 1;
+    let now = (ts_ms.max(0) as u64).wrapping_mul(0x1000).wrapping_add(counter) & 0xFFFF_FFFF_FFFF;
+    let mut rnd = [0u8; 14];
+    if getrandom::fill(&mut rnd).is_err() {
+        for (i, b) in rnd.iter_mut().enumerate() {
+            *b = ((seq.wrapping_add(i as u64)) & 0xFF) as u8;
+        }
+    }
+    let tail: String = rnd.iter().map(|b| BASE62[(*b as usize) % 62] as char).collect();
+    format!("msg_{now:012x}{tail}")
 }
 
 fn sessions() -> &'static Mutex<HashMap<i64, Arc<OpencodeSession>>> {
@@ -251,7 +272,13 @@ fn register(
     crate::acp::options::forget(sid);
 
     let providers = http.get("/config/providers").unwrap_or(Value::Null);
-    if let Some(opts) = parse_models(&providers, None, None) {
+    let config_model = http
+        .get("/config")
+        .ok()
+        .and_then(|c| c["model"].as_str().map(str::to_string))
+        .filter(|m| split_model_id(m).is_some());
+    let default_model = config_model.or_else(|| default_model_from_providers(&providers));
+    if let Some(opts) = parse_models(&providers, default_model.as_deref(), None) {
         crate::acp::options::set(sid, opts);
     }
     let cmds = http.get("/command").unwrap_or(Value::Null);
@@ -267,8 +294,10 @@ fn register(
         app: app.clone(),
         stderr,
         stopping: AtomicBool::new(false),
+        cleanup_done: Mutex::new(false),
         auto_allow,
         mcp_token,
+        default_model,
         agent_name: Mutex::new(agent_name),
         journal: Mutex::new(OpencodeJournal::new()),
         open_interactions: Mutex::default(),
@@ -433,6 +462,7 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: PromptInput)
     if display_text.trim().is_empty() {
         return Ok(());
     }
+    let busy = session.journal.lock().is_ok_and(|j| j.is_running());
     let msg_id = session.next_message_id();
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let now = crate::now_ms();
@@ -474,11 +504,35 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: PromptInput)
             body.insert("parts".into(), Value::Array(parts));
             let path = format!("/session/{}/prompt_async", s.oc_session_id);
             if let Err(e) = s.http.post(&path, Some(&Value::Object(body))) {
+                let still_busy = s.journal.lock().is_ok_and(|j| j.is_running());
+                let alive = !s.stopping.load(Ordering::Acquire)
+                    && get(session_id).is_some_and(|cur| Arc::ptr_eq(&cur, &s));
+                // 回合没起来：把乐观写入的 Running 退回等待，避免会话永久卡在运行中。
+                if !busy && !still_busy && alive {
+                    if let Ok(store) = crate::open_store(&crate::db_path()) {
+                        let _ = store.set_session_status(
+                            session_id,
+                            meowo_store::SessionStatus::Waiting,
+                            crate::now_ms(),
+                        );
+                    }
+                }
                 failure::report(session_id, failure::classify(&e), format!("OpenCode 发送失败：{e}"), None);
                 crate::watch::emit_board_changed(&app_bg, "opencode-http-send-err");
             }
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            if !busy {
+                if let Ok(store) = crate::open_store(&crate::db_path()) {
+                    let _ = store.set_session_status(
+                        session_id,
+                        meowo_store::SessionStatus::Waiting,
+                        crate::now_ms(),
+                    );
+                }
+            }
+            e.to_string()
+        })?;
     Ok(())
 }
 
@@ -512,6 +566,52 @@ pub(crate) fn undo_turn(app: tauri::AppHandle, session_id: i64, message_id: Opti
     Ok(())
 }
 
+fn resolve_compact_model(
+    stored: &HashMap<String, String>,
+    options: Option<&meowo_protocol::ipc::ChatOptionsDto>,
+    default_model: Option<&str>,
+) -> Option<Value> {
+    let candidates = [
+        stored.get("model").map(String::as_str),
+        options.and_then(|o| o.model.as_deref()),
+        default_model,
+        options.and_then(|o| o.models.first().map(|m| m.id.as_str())),
+    ];
+    candidates.into_iter().flatten().find_map(split_model_id)
+}
+
+fn is_registered_server_command(cmds: &[meowo_protocol::ipc::ChatCommandDto], cmd: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    if matches!(lower.as_str(), "clear" | "compact" | "undo") {
+        return false;
+    }
+    cmds.iter().any(|c| c.name.eq_ignore_ascii_case(cmd))
+}
+
+fn dispatch_server_slash(
+    http: &OpencodeHttp,
+    oc_session_id: &str,
+    cmds: &[meowo_protocol::ipc::ChatCommandDto],
+    compact_model: Option<Value>,
+    cmd: &str,
+    args: &str,
+) -> Result<bool, String> {
+    if cmd.eq_ignore_ascii_case("compact") {
+        let model = compact_model.ok_or_else(|| "当前没有可用模型，无法压缩上下文".to_string())?;
+        http.post(&format!("/session/{oc_session_id}/summarize"), Some(&model))
+            .map_err(|e| format!("OpenCode 压缩上下文失败：{e}"))?;
+        return Ok(true);
+    }
+    if !is_registered_server_command(cmds, cmd) {
+        return Ok(false);
+    }
+    let body = json!({"command": cmd, "arguments": args});
+    // 已注册的斜杠命令失败或超时必须返回错误，不能回退到 prompt_async 导致同一条命令执行两次。
+    http.post(&format!("/session/{oc_session_id}/command"), Some(&body))
+        .map_err(|e| format!("执行 OpenCode 命令 /{cmd} 失败：{e}"))?;
+    Ok(true)
+}
+
 fn try_slash_command(
     app: &tauri::AppHandle,
     session: &Arc<OpencodeSession>,
@@ -524,30 +624,16 @@ fn try_slash_command(
         Some((c, a)) => (c, a.trim()),
         None => (rest, ""),
     };
-    let lower = cmd.to_ascii_lowercase();
-    if lower == "undo" {
+    if cmd.eq_ignore_ascii_case("undo") {
         undo_turn(app.clone(), sid, None)?;
         return Ok(Some(true));
     }
-    if lower == "compact" {
-        let stored = crate::session_settings::stored_selections_of(sid);
-        if let Some(m) = stored.get("model").and_then(|m| split_model_id(m)) {
-            session
-                .http
-                .post(&format!("/session/{}/summarize", session.oc_session_id), Some(&m))
-                .map_err(|e| format!("OpenCode 压缩上下文失败：{e}"))?;
-            return Ok(Some(true));
-        }
-    }
-    let body = json!({"command": cmd, "arguments": args});
-    if session
-        .http
-        .post(&format!("/session/{}/command", session.oc_session_id), Some(&body))
-        .is_ok()
-    {
-        return Ok(Some(true));
-    }
-    Ok(Some(false))
+    let stored = crate::session_settings::stored_selections_of(sid);
+    let opts = crate::acp::options::get(sid);
+    let compact_model = resolve_compact_model(&stored, opts.as_ref(), session.default_model.as_deref());
+    let cmds = crate::acp::commands::get(sid).unwrap_or_default();
+    let handled = dispatch_server_slash(&session.http, &session.oc_session_id, &cmds, compact_model, cmd, args)?;
+    Ok(Some(handled))
 }
 
 pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
@@ -561,32 +647,10 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
 }
 
 pub(crate) fn stop(session_id: i64) -> Result<(), String> {
-    let Some(session) = sessions().lock().ok().and_then(|mut t| t.remove(&session_id)) else {
+    let Some(session) = get(session_id) else {
         return Ok(());
     };
-    crate::acp::adapter::unbind(session_id, crate::acp::adapter::Kind::OpencodeHttp);
-    session.stopping.store(true, Ordering::Release);
-    session.cancel_open_cards();
-    session.http.dispose_best_effort();
-    crate::proc::kill_descendants(session.pid);
-    if let Ok(mut child) = session.child.lock() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    if let Some(token) = &session.mcp_token {
-        session.broker.revoke_chat_token(token);
-    }
-    crate::acp::commands::forget(session_id);
-    crate::acp::options::forget(session_id);
-    if let Ok(mut j) = session.journal.lock() {
-        let outs = j.on_closed(crate::now_ms(), JournalTurnState::Interrupted);
-        drop(j);
-        crate::journal::write_outs(&session.app, session_id, outs);
-    }
-    if let Ok(store) = crate::open_store(&crate::db_path()) {
-        let _ = store.end_session(session_id, crate::now_ms());
-    }
-    crate::watch::emit_board_changed(&session.app, "opencode-http-stop");
+    teardown(&session.app, session_id, &session, true);
     Ok(())
 }
 
@@ -650,10 +714,16 @@ fn on_sse_event(app: &tauri::AppHandle, sid: i64, session: &Arc<OpencodeSession>
                 }
                 crate::watch::emit_board_changed(app, "opencode-http-busy");
             }
-            if ended {
-                if let Some(msg) = err_msg {
-                    failure::report(sid, failure::classify(&msg), format!("OpenCode 这一轮出错：{msg}"), Some(msg));
+            if let Some(msg) = err_msg {
+                failure::report(sid, failure::classify(&msg), format!("OpenCode 这一轮出错：{msg}"), Some(msg));
+                if !ended {
+                    if let Ok(store) = crate::open_store(&crate::db_path()) {
+                        let _ = store.set_session_status(sid, meowo_store::SessionStatus::Waiting, at);
+                    }
+                    crate::watch::emit_board_changed(app, "opencode-http-err");
                 }
+            }
+            if ended {
                 if let Ok(store) = crate::open_store(&crate::db_path()) {
                     let last = (!reply.trim().is_empty()).then_some(reply.as_str());
                     let _ = store.finish_turn(sid, last, at);
@@ -666,15 +736,37 @@ fn on_sse_event(app: &tauri::AppHandle, sid: i64, session: &Arc<OpencodeSession>
 }
 
 fn on_sse_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<OpencodeSession>) {
-    let was_stopping = session.stopping.load(Ordering::Acquire);
-    let removed = sessions().lock().ok().and_then(|mut t| {
-        t.get(&sid).is_some_and(|cur| Arc::ptr_eq(cur, session)).then(|| t.remove(&sid)).flatten()
-    });
-    if removed.is_none() {
+    teardown(app, sid, session, false);
+}
+
+fn teardown(app: &tauri::AppHandle, sid: i64, session: &Arc<OpencodeSession>, from_stop: bool) {
+    if from_stop {
+        session.stopping.store(true, Ordering::Release);
+    }
+    let mut done = session.cleanup_done.lock().unwrap_or_else(|e| e.into_inner());
+    if *done {
         return;
     }
-    crate::acp::adapter::unbind(sid, crate::acp::adapter::Kind::OpencodeHttp);
+    // 只有当前仍登记在会话表里的这一代实例才收尾，避免旧连接回调误伤已重开的同 sid 新会话。
+    let is_current = sessions()
+        .lock()
+        .ok()
+        .is_some_and(|t| t.get(&sid).is_some_and(|cur| Arc::ptr_eq(cur, session)));
+    if !is_current {
+        *done = true;
+        return;
+    }
+    let was_stopping = from_stop || session.stopping.load(Ordering::Acquire);
     session.cancel_open_cards();
+    if from_stop {
+        session.http.dispose_best_effort();
+    }
+    // 无论主动停止还是 SSE 意外断开，都必须清理子进程树并 wait() 回收，避免孤儿进程占锁或留僵尸。
+    crate::proc::kill_descendants(session.pid);
+    if let Ok(mut child) = session.child.lock() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     if let Some(token) = &session.mcp_token {
         session.broker.revoke_chat_token(token);
     }
@@ -695,7 +787,17 @@ fn on_sse_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<OpencodeSession
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let _ = store.end_session(sid, crate::now_ms());
     }
-    crate::watch::emit_board_changed(app, "opencode-http-closed");
+    // 先完成子进程回收与 store.end_session，再移出会话表并解绑适配器，
+    // 避免 stop() 或 is_active 刚变假时 reopen / continue_in_terminal 抢跑。
+    if let Ok(mut t) = sessions().lock() {
+        if t.get(&sid).is_some_and(|cur| Arc::ptr_eq(cur, session)) {
+            t.remove(&sid);
+            crate::acp::adapter::unbind(sid, crate::acp::adapter::Kind::OpencodeHttp);
+        }
+    }
+    *done = true;
+    drop(done);
+    crate::watch::emit_board_changed(app, if from_stop { "opencode-http-stop" } else { "opencode-http-closed" });
 }
 
 fn sync_todos(sid: i64, props: &Value) {
@@ -797,6 +899,94 @@ mod tests {
             Some("http://127.0.0.1:55822")
         );
         assert_eq!(extract_origin("starting..."), None);
+    }
+
+    #[test]
+    fn ascending_message_id_sorts_after_opencode_native_ids() {
+        let t0: i64 = 1_770_000_000_000;
+        let user1 = ascending_message_id(t0, 1);
+        // 模拟 OpenCode 原生 Identifier.ascending("message") 生成的第一轮助手回复 id。
+        let native_now = ((t0 + 500) as u64).wrapping_mul(0x1000).wrapping_add(1) & 0xFFFF_FFFF_FFFF;
+        let assistant1 = format!("msg_{native_now:012x}00000000000000");
+        let user2 = ascending_message_id(t0 + 1000, 2);
+        let user2_same_ms = ascending_message_id(t0 + 1000, 3);
+
+        assert!(user1.starts_with("msg_"));
+        assert_eq!(user1.len(), 30);
+        assert!(user1 < assistant1, "{user1} 应排在第一轮助手回复 {assistant1} 之前");
+        assert!(assistant1 < user2, "第二轮用户消息 {user2} 必须排在第一轮助手回复 {assistant1} 之后");
+        assert!(user2 < user2_same_ms, "同毫秒内应按计数递增: {user2} < {user2_same_ms}");
+    }
+
+    #[test]
+    fn compact_resolves_default_model_and_failed_slash_command_does_not_fall_through() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use meowo_protocol::ipc::{ChatCommandDto, ChatModelDto, ChatOptionsDto};
+
+        // 1. 未显式选模型时，/compact 应从 options / default_model 回退解析模型。
+        let empty = HashMap::new();
+        let opts = ChatOptionsDto {
+            models: vec![ChatModelDto { id: "openai/gpt-5".into(), label: "GPT-5".into(), efforts: vec![] }],
+            model: Some("anthropic/claude-sonnet-4".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_compact_model(&empty, Some(&opts), None),
+            Some(json!({"providerID": "anthropic", "modelID": "claude-sonnet-4"}))
+        );
+        assert_eq!(
+            resolve_compact_model(&empty, None, Some("openai/gpt-5")),
+            Some(json!({"providerID": "openai", "modelID": "gpt-5"}))
+        );
+
+        // 2. 起本地桩服务验证：/compact 命中 /summarize；已注册命令报错返回 Err 而非 Ok(false)；未注册斜杠文本放行。
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                use std::io::{BufRead, BufReader};
+                let mut reader = BufReader::new(&stream);
+                let mut req = String::new();
+                reader.read_line(&mut req).unwrap();
+                let mut length = 0;
+                for line in reader.by_ref().lines() {
+                    let line = line.unwrap();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap();
+                        }
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                if req.starts_with("POST /session/ses_1/summarize ") {
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+                } else {
+                    let _ = stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 19\r\n\r\n{\"error\":\"timeout\"}");
+                }
+            }
+        });
+
+        let http = OpencodeHttp::new(format!("http://{addr}"), "pw");
+        let cmds = vec![
+            ChatCommandDto { name: "compact".into(), kind: "command".into(), token: "/".into(), description: None, argument_hint: None },
+            ChatCommandDto { name: "review".into(), kind: "command".into(), token: "/".into(), description: None, argument_hint: None },
+        ];
+        let compact_model = resolve_compact_model(&empty, None, Some("anthropic/claude-sonnet-4"));
+        assert_eq!(dispatch_server_slash(&http, "ses_1", &cmds, compact_model.clone(), "compact", ""), Ok(true));
+
+        // 已注册的 /review 失败时必须返回 Err，防止上层回退 prompt_async 二次执行。
+        let err = dispatch_server_slash(&http, "ses_1", &cmds, compact_model.clone(), "review", "main").unwrap_err();
+        assert!(err.contains("review"), "unexpected err: {err}");
+
+        // 未注册路径（如 /etc/hosts）直接放行，不打 /command。
+        assert_eq!(dispatch_server_slash(&http, "ses_1", &cmds, compact_model, "etc/hosts", ""), Ok(false));
+
+        server.join().unwrap();
     }
 
     /// 隔离真机探针：在临时 `OPENCODE_CONFIG_DIR` / `XDG_DATA_HOME` 里拉起真实 `opencode serve`，
