@@ -2,6 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cancelAcpTurn, promptQueueEnqueue, promptQueueFinish, promptQueueRelease, sendAcpPrompt, type ChatHistory, type QueuedPromptDto } from "../../api";
 import { useChatSend } from "./useChatSend";
+import { promptQueueList } from "../../api";
 
 const calls: string[] = [];
 const queued = (id: number, prompt = "顺便看看"): QueuedPromptDto => ({ id, sessionId: 7, state: "held", draft: { prompt, attachments: [] } } as unknown as QueuedPromptDto);
@@ -31,6 +32,23 @@ function setup() {
 
 describe("回合中不收话的对话会话：中断并发送", () => {
   beforeEach(() => { calls.length = 0; stored = []; vi.clearAllMocks(); });
+
+  it("入队成功后刷新失败仍清草稿", async () => {
+    const { result } = setup();
+    vi.mocked(promptQueueList).mockRejectedValueOnce(new Error("offline"));
+    await act(async () => {
+      expect(await result.current.send({ prompt: "测试", attachments: [] })).toBe(true);
+    });
+  });
+
+  it("结算失败只重试结算", async () => {
+    stored = [queued(3)];
+    const { result } = setup();
+    vi.mocked(promptQueueFinish).mockRejectedValueOnce(new Error("offline"));
+    await act(() => result.current.deliver(queued(3)));
+    expect(promptQueueFinish).toHaveBeenCalledTimes(2);
+    expect(sendAcpPrompt).toHaveBeenCalledTimes(1);
+  });
 
   it("Ctrl+Enter：这句排到队尾，停掉当前回合，排着的连同这句合成一句马上发出", async () => {
     stored = [queued(3, "先排的"), queued(9, "顺便看看")];

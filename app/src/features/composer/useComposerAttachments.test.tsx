@@ -182,6 +182,15 @@ describe("粘贴", () => {
 });
 
 describe("图片标注", () => {
+  it("附件已满时保留标注并拦住孤立说明", async () => {
+    const { result } = setup();
+    act(() => result.current.files.addPaths(Array.from({ length: ATTACHMENT_LIMIT }, (_, index) => `${index}.png`), ""));
+    act(() => result.current.files.replyWithImage("other.png"));
+    const before = result.current.draft.prompt;
+    await act(() => result.current.files.finishAnnotation({ png: null, notes: ["说明"] }));
+    expect(result.current.draft.prompt).toBe(before);
+    expect(result.current.files.attachmentNotice).toBe(zh.chat.attachmentLimit(ATTACHMENT_LIMIT));
+  });
   it("附件卡上的标注：标完换成带框的那张，红框说明接在正文后面，焦点回输入框", async () => {
     const { result, env: { input } } = setup();
     act(() => {
