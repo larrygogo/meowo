@@ -206,7 +206,21 @@ pub(crate) fn item_body(item: &Value, stream: Option<&str>, done: bool) -> Optio
     };
     match ty {
         "userMessage" => {
-            let text = s(item, "text").map(str::to_string).or_else(|| text_content(item, "content"))?;
+            let mut text = s(item, "text").map(str::to_string).or_else(|| text_content(item, "content")).unwrap_or_default();
+            for part in item["content"].as_array().into_iter().flatten() {
+                if part["type"] != "localImage" {
+                    continue;
+                }
+                if let Some(path) = s(part, "path").filter(|path| !path.trim().is_empty()) {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&format!("[Image: source: {path}]"));
+                }
+            }
+            if text.is_empty() {
+                return None;
+            }
             Some(JournalBody::Message { role: JournalRole::User, text, state: None })
         }
         "agentMessage" => {
@@ -725,6 +739,18 @@ mod tests {
     fn shell_wrapper_is_stripped_from_title() {
         let body = item_body(&json!({"type": "commandExecution", "id": "c", "command": r#""C:\Program Files\PowerShell\7\pwsh.exe" -Command 'echo hi'"#, "status": "completed", "exitCode": 0}), None, true);
         assert!(matches!(body, Some(JournalBody::ToolCall { title, .. }) if title == "echo hi"));
+    }
+
+    #[test]
+    fn user_message_preserves_screenshots() {
+        for prefix in ["", "hello"] {
+            let item = json!({"type":"userMessage", "content":[{"type":"text","text":prefix},
+                {"type":"localImage","path":"C:/my screenshot.png"}, {"type":"localImage","path":"C:/2.png"}]});
+            let expected = format!("{prefix}\n[Image: source: C:/my screenshot.png]\n[Image: source: C:/2.png]");
+            assert_eq!(item_body(&item, None, true), Some(JournalBody::Message {
+                role: JournalRole::User, text: expected.trim().into(), state: None,
+            }));
+        }
     }
 
     #[test]

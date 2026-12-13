@@ -1091,7 +1091,11 @@ use meowo_agent::fsutil::{paste_root, PASTE_MAX_BYTES};
 /// 既避免同名互踩，附件条上又能显示原始文件名。扩展名过白名单（见
 /// [`PASTE_EXT_ALLOWLIST`]）：名单外一律追加 `.bin`，杜绝可执行文件借「粘贴」落盘。
 /// 附件缩略图能预览的图片扩展名（与前端 drafts.ts 的 IMAGE_EXTENSIONS 同一口径）。
-const PREVIEW_IMAGE_EXTS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+const PREVIEW_IMAGE_EXTS: [&str; 9] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico"];
+
+fn pasted_images_root() -> std::path::PathBuf {
+    meowo_agent::images::images_root().map(|root| root.join("pasted")).unwrap_or_else(paste_root)
+}
 
 /// 让这一张图能经 asset 协议预览：只放行这一个文件，不放开它所在的目录。
 ///
@@ -1201,7 +1205,9 @@ fn save_pasted_attachment_blocking(
     let safe = neutralize_paste_name(safe);
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = paste_root().join(format!("{}-{seq}", super::now_ms()));
+    let extension = Path::new(&safe).extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let root = if PREVIEW_IMAGE_EXTS.contains(&extension.as_str()) { pasted_images_root() } else { paste_root() };
+    let dir = root.join(format!("{}-{seq}", super::now_ms()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(safe);
     std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
@@ -1397,7 +1403,7 @@ fn capture_screen_region_blocking(generation: u64) -> Result<Option<String>, Str
 
 #[cfg(target_os = "macos")]
 fn capture_screen_region_blocking(_generation: u64) -> Result<Option<String>, String> {
-    let dir = paste_root().join(format!("{}-capture", super::now_ms()));
+    let dir = pasted_images_root().join(format!("{}-capture", super::now_ms()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("screenshot.png");
     // -i 交互框选，-x 不放快门声；用户按 Esc 时退出码 0 但不出文件。
@@ -1427,7 +1433,7 @@ fn save_capture_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<String, St
     image
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
-    let dir = paste_root().join(format!("{}-capture", super::now_ms()));
+    let dir = pasted_images_root().join(format!("{}-capture", super::now_ms()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("screenshot.png");
     std::fs::write(&path, png).map_err(|e| e.to_string())?;
@@ -1701,7 +1707,7 @@ mod tests {
         let path = save_pasted_attachment_blocking("shot.png".into(), data).unwrap();
         let path = std::path::PathBuf::from(path);
         assert_eq!(path.file_name().and_then(|n| n.to_str()), Some("shot.png"));
-        assert!(path.starts_with(std::env::temp_dir().join("meowo-paste")));
+        assert!(path.starts_with(meowo_agent::images::images_root().unwrap().join("pasted")));
         assert_eq!(std::fs::read(&path).unwrap(), b"png-bytes");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
