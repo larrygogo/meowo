@@ -14,6 +14,15 @@ afterEach(() => { vi.clearAllMocks(); });
 // 2026-11-18 用户报：排队的消息会串到别的会话里面去发送。换会话那一帧、以及旧会话的刷新晚到时，
 // 钩子不能把上一个会话的排队消息交给新会话的投递逻辑。
 describe("排队消息只属于自己的会话", () => {
+  it("同一会话旧响应不能覆盖新列表", async () => {
+    let finish = () => {};
+    list.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve([]); }));
+    const { result } = renderHook(() => usePromptQueue(10));
+    list.mockResolvedValueOnce([entry(1, 10)]);
+    await act(() => result.current.refresh());
+    await act(async () => finish());
+    expect(result.current.items).toHaveLength(1);
+  });
   it("换会话的那一帧就不再交出上一个会话的条目", async () => {
     list.mockResolvedValueOnce([entry(1, 10)]);
     const { result, rerender } = renderHook(({ sid }) => usePromptQueue(sid), { initialProps: { sid: 10 } });

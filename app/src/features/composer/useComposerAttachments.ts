@@ -96,8 +96,13 @@ export function useComposerAttachments({
   const closeAnnotation = () => setAnnotating(null);
   const finishAnnotation = async ({ png, notes }: { png: Blob | null; notes: string[] }) => {
     const target = annotating;
-    setAnnotating(null);
     if (!target) return;
+    const full = () => !target.replace && attachmentsRef.current.length >= ATTACHMENT_LIMIT
+      && (png || !attachmentsRef.current.some(file => file.path === target.path));
+    if (full()) {
+      setAttachmentNotice(t.chat.attachmentLimit(ATTACHMENT_LIMIT));
+      return;
+    }
     let path = target.path;
     if (png) {
       try {
@@ -108,6 +113,11 @@ export function useComposerAttachments({
       }
     }
     if (!isCurrentOperation()) return;
+    if (full()) {
+      setAttachmentNotice(t.chat.attachmentLimit(ATTACHMENT_LIMIT));
+      return;
+    }
+    setAnnotating(null);
     const next = attachmentOf(path);
     setAttachments((current) => {
       if (target.replace) return current.map((file) => (file.path === target.replace ? next : file));

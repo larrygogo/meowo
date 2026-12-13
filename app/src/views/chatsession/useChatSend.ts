@@ -15,6 +15,18 @@ import { usePromptQueue } from "../chat/usePromptQueue";
 
 export type ChatDraft = { prompt: string; attachments: Attachment[] };
 
+async function settleDelivery(sid: number, id: number, delivered: boolean) {
+  for (const delay of [0, 150, 500]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    try {
+      await promptQueueFinish(sid, id, delivered);
+      return;
+    } catch (error) {
+      if (delay === 500) throw error;
+    }
+  }
+}
+
 type Options = {
   sessionId: number;
   history: ChatHistory | null;
@@ -99,7 +111,7 @@ export function useChatSend({ sessionId, history, running, turnRunningRef, turnR
         const queued = await promptQueueEnqueue(sid, { prompt: draft.prompt, attachments: draft.attachments });
         if (sessionRef.current === sid) {
           upsert(queued);
-          await refreshQueue();
+          void refreshQueue().catch(() => {});
         }
         return sessionRef.current === sid;
       } catch (error) {
@@ -154,7 +166,7 @@ export function useChatSend({ sessionId, history, running, turnRunningRef, turnR
     } catch (error) {
       if (sessionRef.current === sid) fail(error);
     } finally {
-      if (claimed && !abortedOnSwitch) await promptQueueFinish(sid, item.id, handedOff).catch(() => {});
+      if (claimed && !abortedOnSwitch) await settleDelivery(sid, item.id, handedOff).catch(fail);
       if (sessionRef.current === sid) {
         setQueueBusy(false);
         await refreshQueue().catch(() => {});
@@ -231,7 +243,7 @@ export function useChatSend({ sessionId, history, running, turnRunningRef, turnR
       // 停止键的「正在中断」在这里收：新回合紧接着开跑，「回合停下」那一下前端常常赶不上，靠 running
       // 变假来收会一直转圈、停止键点不动（2026-12-06 dev 实测）。
       if (!abortedOnSwitch) {
-        for (const id of claimed) await promptQueueFinish(sid, id, handedOff).catch(() => {});
+        for (const id of claimed) await settleDelivery(sid, id, handedOff).catch(fail);
       }
       if (sessionRef.current === sid) {
         setInterrupting(false);
