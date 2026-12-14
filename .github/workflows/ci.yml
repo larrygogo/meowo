@@ -17,7 +17,59 @@ concurrency:
 jobs:
   # 前端：与平台无关，只在 Linux 上跑一次。Rust 部分要按平台编（cfg(macos) 代码只在 macOS 上
   # 编得到），放在下面的 check 双矩阵里。两个 job 并行。
-  frontend:
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      ui_only: ${{ steps.paths.outputs.ui_only }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+      - id: paths
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --no-renames --name-only -z "$BASE" HEAD > "$RUNNER_TEMP/paths"
+          while IFS= read -r -d '' path; do
+            [[ $path =~ ^app/src/(views|features|chat)/.+[.]tsx?$ ]] || exit 0
+          done < "$RUNNER_TEMP/paths"
+          echo 'ui_only=true' >> "$GITHUB_OUTPUT"
+
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: 安装 Bun
+        id: bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        # 版本与重试的理由见 check job 同名步骤。
+        continue-on-error: true
+        with:
+          bun-version-file: .bun-version
+      - name: 安装 Bun（重试）
+        if: steps.bun.outcome == 'failure'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Bun 包缓存
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
+      - name: 安装前端依赖
+        working-directory: app
+        run: bun install --frozen-lockfile
+      - working-directory: app
+        run: bunx vitest run --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -53,9 +105,6 @@ jobs:
         # eval 本身要真实 CLI 和额度，手动跑（node scripts/eval/run.mjs）；这里只跑评分器的正反例，
         # 并核对 eval 取的 Meowo 文案（拒绝文本、起标题指令、资料围栏）在源码里还找得到。
         run: node --test scripts/eval/grade.test.mjs
-      - name: 前端单测
-        working-directory: app
-        run: bunx vitest run
       - name: Agent 桥接契约
         run: node scripts/test-agent-contracts.mjs
       - name: 发布说明与试用通道脚本
@@ -87,11 +136,35 @@ jobs:
         working-directory: app
         run: bun run build:mobile
 
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: web
+          path: |
+            app/dist
+            app/dist-mobile
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  frontend:
+    needs: [build, unit]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.build.result }}" = success && test "${{ needs.unit.result }}" = success
+
   check:
+    name: ${{ matrix.task }} (${{ matrix.platform }})
+    needs: [scope, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.scope.outputs.ui_only != 'true' }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     strategy:
       fail-fast: false
       matrix:
         platform: [windows-latest, macos-latest]
+        task: [check, clippy]
     runs-on: ${{ matrix.platform }}
     # 冷缓存 + macOS 全量编译约 15-25 分钟；默认 360 分钟的兜底只会烧配额。
     timeout-minutes: 60
@@ -113,13 +186,6 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
-      # setup-bun 只缓存 bun 二进制，不缓存包下载：没有这层缓存时每次 bun install
-      # 都全量走网络。key 按 lockfile 内容滚动。
-      - name: Bun 包缓存
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
       # 不带 @stable：rustc/clippy 版本由 app/src-tauri/rust-toolchain.toml 固定，
       # 本地与 CI 必须同一版本（否则 -D warnings 下的 lint 集漂移 = 「在我机器上是好的」）。
       # components 也在那个文件里声明，这里不再重复。
@@ -133,46 +199,26 @@ jobs:
         with:
           # workspace 根在 app/src-tauri（全部 Rust 都住那里），target/ 也在它下面。
           workspaces: app/src-tauri
-          # 默认只在 job 成功时落盘缓存——而「PR 上连续修 lint」恰恰是连续失败的场景，
-          # 不开这个每推一次都从零编译整个依赖树。
-          cache-on-failure: true
-      - name: 生成并校验前后端 IPC 契约
-        working-directory: app/src-tauri
-        # meowo-agent / meowo-store 的 --lib 也在导出（AgentDescriptor / ChatUi 一族、
-        # LiveSession / Session 等，见 docs/architecture/consistency-backlog.md P1-1）；
-        # 集成测试不参与导出，不必跑。
-        run: cargo test -p meowo-protocol -p meowo-agent -p meowo-store --lib && git diff --exit-code -- ../src/generated/contracts ../src/generated/cli-text-deps.json
-      - name: 安装前端依赖
-        working-directory: app
-        run: bun install --frozen-lockfile
-      # 前端产物在这里只为满足 Tauri 编译期校验（frontendDist / resources 必须存在，缺了
-      # cargo test / clippy 直接编不过）。前端单测、类型检查的结论归 frontend job，不在两个
-      # 平台各跑一遍（与平台无关，此前每个 PR 在 Windows、macOS 各花 2 分多钟重复跑）。
-      - name: 构建前端(tsc + vite build)
-        working-directory: app
-        run: bun run build
-      # tauri.conf.json 的 resources 还打包移动端页面(../dist-mobile),同样在编译期校验。
-      # 该产物由 beforeBuildCommand 的 build:mobile 产出;测试/clippy 不走那个钩子,这里补跑。
-      - name: 构建移动端页面(dist-mobile)
-        working-directory: app
-        run: bun run build:mobile
-      # tauri_build 在编译期校验 externalBin 文件存在，编译 meowo-app 前必须先备好 sidecar
-      - name: 准备 meowo-reporter sidecar
-        run: bun scripts/prepare-sidecar.mjs
-      # 同理：tauri.windows.conf.json 的 resources（打包的 ConPTY）也在编译期校验。
-      # 打包路径由 beforeBuildCommand 自动获取；测试/clippy 不走那个钩子，这里补跑。
-      # 非 Windows 平台脚本自跳过；哈希命中时不重复下载。
-      - name: 准备打包版 ConPTY
-        run: bun scripts/fetch-conpty.mjs
+          cache-on-failure: false
+          cache-workspace-crates: true
+          key: complete-v2-${{ matrix.task }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: web
+          path: app
+      - run: bun scripts/prepare-sidecar.mjs --debug
+      - run: bun scripts/fetch-conpty.mjs
       - name: Rust 测试
+        if: matrix.task == 'check'
         working-directory: app/src-tauri
-        run: cargo test --workspace
+        run: cargo test --workspace && git diff --exit-code -- ../src/generated/contracts ../src/generated/cli-text-deps.json
       # --all-targets 覆盖测试/示例代码：不带它时 #[cfg(test)] 里的 lint 完全不检查，
       # 而本地开发普遍带（本地比 CI 严 = CI 门禁形同虚设）。matrix 含 macos-latest，
       # macOS 专属模块（src/macos/**）**只有**在这里才被编译——Windows 开发机无法交叉
       # 验证它（objc2 要编译 Objective-C，需 macOS SDK；实测不可行），改那些文件后
       # 必须靠这条 CI 兜底，本地全绿不代表它们能编译。
       - name: Rust clippy
+        if: matrix.task == 'clippy'
         working-directory: app/src-tauri
         run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -280,7 +326,7 @@ jobs:
           # 与 check job 分开的 key：那边是 cargo check/clippy 的产物，这边是
           # `--features e2e` 的 debug 二进制，profile 与 feature 都不同，混用只会互相顶掉。
           key: e2e
-          cache-on-failure: true
+          cache-on-failure: false
       - name: 安装前端依赖
         working-directory: app
         run: bun install --frozen-lockfile

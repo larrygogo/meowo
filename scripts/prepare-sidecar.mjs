@@ -61,9 +61,10 @@ if (triple === "universal-apple-darwin") {
   // meowo-store/agent 及全部传递依赖被完整编两遍(release CI 实测白花 1m39s)。
   // 交叉编译(triple ≠ 宿主)仍必须带 --target,产物目录也随之带 triple。
   const cross = triple !== hostTriple();
-  run(`cargo build --release -p meowo-reporter${cross ? ` --target ${triple}` : ""}`);
+  const debug = process.argv.includes("--debug");
+  run(`cargo build ${debug ? "" : "--release "}-p meowo-reporter${cross ? ` --target ${triple}` : ""}`);
   const ext = triple.includes("windows") ? ".exe" : "";
-  const src = join(workspace, "target", ...(cross ? [triple] : []), "release", `meowo-reporter${ext}`);
+  const src = join(workspace, "target", ...(cross ? [triple] : []), debug ? "debug" : "release", `meowo-reporter${ext}`);
   const dst = join(outDir, `meowo-reporter-${triple}${ext}`);
   copyFileSync(src, dst);
   console.log(`sidecar 就绪: ${dst}`);
