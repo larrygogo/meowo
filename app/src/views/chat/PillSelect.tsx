@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from "react";
+import { useLayoutEffect, useState, type ReactElement } from "react";
 import { useMenuPopup } from "../menu";
 import { SheetOnPhone } from "./BottomSheet";
 import { useRemotePhone } from "./useMediaQuery";
@@ -61,7 +61,14 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
 }) {
   const [open, setOpen] = useState(false);
   const phone = useRemotePhone();
-  const ui = useMenuPopup({ cssPositioned: true, open, setOpen });
+  // 桌面走 fixed 定位（useMenuPopup 按视口剩余空间翻转或钳 maxHeight 内滚、左右不越出窗口）：
+  // 此前 cssPositioned 固定向下弹且只按整窗 100vh 限高，新建页输入框在窗口中部，7+ Agent / 长模型清单
+  // 会直接冲出窗口底边且不触发自身滚动（用户实拍反馈）。手机走底部抽屉，不用 fixed 坐标。
+  const ui = useMenuPopup({ align: "left", cssPositioned: phone, open, setOpen });
+  const { relayout } = ui;
+  const hasFooter = footer !== undefined;
+  // 菜单打开期间选项异步增减（如模型清单探测完成）时重测高度与位置。
+  useLayoutEffect(() => { relayout(); }, [relayout, options.length, hasFooter]);
   const current = options.find((option) => option.value === value);
   return (
     <div className={"chat-model" + (variant === "model" ? " chat-model-select" : "")} ref={ui.ref} onKeyDown={ui.onKeyDown} data-testid={testId}>
@@ -125,7 +132,20 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
         return (
           // 手机上包成底部面板（同对话页的模型 / + 菜单）：贴着输入框上弹的菜单在键盘弹起后只剩两三行。
           <SheetOnPhone phone={phone} title={label} onClose={() => setOpen(false)} ownsEscape={false}>
-          <div className={phone ? "chat-sheet-list" : "dd-menu chat-model-menu" + (grouped ? " chat-model-quick" : "")} role="menu">
+          <div
+            ref={phone ? undefined : ui.menuRef}
+            className={phone ? "chat-sheet-list" : "dd-menu chat-model-menu" + (grouped ? " chat-model-quick" : "")}
+            role="menu"
+            // 显式把未用的边置回 auto：.chat-model-menu / .chat-model-select 的 CSS 规则带有 bottom/left/right，
+            // 省略时这些规则会与 inline fixed 坐标叠在一起拉坏尺寸。
+            style={phone ? undefined : {
+              position: "fixed",
+              top: ui.pos.top ?? "auto",
+              bottom: ui.pos.bottom ?? "auto",
+              left: ui.pos.left ?? "auto",
+              right: ui.pos.right ?? "auto",
+            }}
+          >
             {grouped ? <div className="chat-model-quick-section is-list">{rows}</div> : rows}
             {footer && (
               <>

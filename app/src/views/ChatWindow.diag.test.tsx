@@ -108,8 +108,16 @@ describe("对话窗运行日志", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_model_catalog", expect.anything()));
     await act(async () => { await Promise.resolve(); });
     fireEvent.click(await screen.findByRole("button", { name: "切换模型" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "K3" }));
-    await screen.findByText(zh.chat.settingsUnconfirmed);
+    const model = await screen.findByRole("menuitem", { name: "K3" });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(model); });
+      expect(screen.queryByText(zh.chat.settingsUnconfirmed)).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+      expect(screen.queryByText(zh.chat.settingsUnconfirmed)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
     expect(lineOf("switch_unconfirmed")!.message)
       .toBe("kind=switch_unconfirmed · provider=kimi · session=804 · reason=tui_value_not_seen · what=model");
   });

@@ -30,6 +30,7 @@ mod models;
 mod proto;
 mod relay;
 mod store;
+mod subagents;
 pub mod telemetry;
 
 use crate::{

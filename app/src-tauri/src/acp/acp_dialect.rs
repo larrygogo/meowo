@@ -32,6 +32,12 @@ pub(crate) struct Dialect {
     /// 会自己开回合（后台任务结束的通知）、回合里不收新 prompt，回合结束由宿主凭它自己的记录收尾
     /// （`AcpJournal::on_agent_idle`）。这种回合要算「在跑」：会话标运行中，排着的话等它结束再发。
     pub self_turns: bool,
+    /// `ToolKind::Agent` 调用是后台异步启动（Antigravity 的 `invoke_subagent` ~150ms 即报 completed，
+    /// 实际子代理刚在后台开跑）：工具完成回执只标成后台运行中，真正结局由主会话记录/侧车状态补齐。
+    pub async_subagent: bool,
+    /// 走 `AGY_LLM_GATEWAY_*` 网关模型列表：屏蔽默认的 model / thought_level 选项改用网关模型，
+    /// 并在 OpenAI 协议含思考档后缀模型时由本机网关把拆开的 `reasoning_effort` 还原回模型名。
+    pub gateway_models: bool,
 }
 
 /// 方言钩子：(ACP 会话 id, 启动环境变量) → 回合其实失败时的原因。
@@ -64,6 +70,8 @@ static GENERIC: Dialect = Dialect {
     reactive: false,
     silent_failure: none_silent,
     self_turns: false,
+    async_subagent: false,
+    gateway_models: false,
 };
 
 // Kimi 2.9.0：后台命令结束会自己开一轮（wire 里 `turn.prompt` 的 origin.kind 为 task），回合中再发
@@ -89,6 +97,8 @@ static ANTIGRAVITY: Dialect = Dialect {
     reactive: true,
     silent_failure: none_silent,
     self_turns: false,
+    async_subagent: true,
+    gateway_models: true,
 };
 
 pub(crate) fn of(dialect: AcpDialect) -> &'static Dialect {
@@ -212,7 +222,31 @@ fn opencode_info_retry(update: &Value) -> Option<Option<String>> {
 
 // ---------- Antigravity ----------
 
+/// Antigravity `invoke_subagent` 参数 → 可读的子任务标题（优先 `Role`，其次 `Prompt` 首行）。
+pub(crate) fn antigravity_subagent_title(input: &Value) -> Option<String> {
+    let o = object(input)?;
+    if let Some(role) = first_str(o, &["Role", "role"]).map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(role.to_string());
+    }
+    let prompt = first_str(o, &["Prompt", "prompt"])?;
+    let line = prompt.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let clipped: String = line.chars().take(120).collect();
+    Some(if line.chars().count() > 120 { format!("{clipped}…") } else { clipped })
+}
+
 fn antigravity_normalize(u: &mut Value) {
+    // 2026-12-13 真机 ACP 样本（session 4309 / 4239）：agy 把子代理调用发成
+    // `name: "invoke_subagent", kind: "other", title: "Run invoke_subagent"`，
+    // 这里规整成 `kind: "agent"` 并从参数里取可读标题，界面才能按子任务块与子任务面板展示。
+    let is_subagent = u["name"].as_str() == Some("invoke_subagent")
+        || u["title"].as_str() == Some("Run invoke_subagent");
+    if is_subagent {
+        u["name"] = Value::String("invoke_subagent".into());
+        u["kind"] = Value::String("agent".into());
+        if let Some(title) = antigravity_subagent_title(&u["rawInput"]) {
+            u["title"] = Value::String(title);
+        }
+    }
     if let Some(input) = object(&u["rawInput"]) {
         if let Some(command) = first_str(input, &["CommandLine", "command_line", "commandLine"]).map(str::to_string) {
             let cwd = first_str(input, &["Cwd", "WorkingDirectory", "working_dir", "workingDir", "cwd"]).map(str::to_string);

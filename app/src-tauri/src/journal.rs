@@ -179,11 +179,17 @@ const IMPORT_PREFIX: &str = "import:";
 /// 记子任务定位之前写进库的派子代理工具卡：补出定位，宿主和界面照样只读定位字段。
 /// 导入条目按本模块的 id 格式认；适配器写的条目交给各家日志转换器认（[`crate::acp::legacy_subagent_locator`]）。
 fn fill_legacy_subagent(item_id: &str, body: &mut JournalBody) {
+    crate::acp::fill_legacy_subagent(item_id, body);
     let JournalBody::ToolCall { tool_kind: ToolKind::Agent, input, subagent: subagent @ None, .. } = body else { return };
     *subagent = match item_id.strip_prefix(IMPORT_PREFIX) {
         Some(raw) => Some(SubagentLocator { call_id: Some(raw.to_string()), threads: Vec::new() }),
         None => crate::acp::legacy_subagent_locator(item_id, input.as_deref()),
     };
+}
+
+/// 已缓存的 Tauri AppHandle（首次读写日志后即有；供不带 AppHandle 的命令异步补齐后台委派结局）。
+pub(crate) fn app_handle() -> Option<tauri::AppHandle> {
+    host().lock().ok()?.app.clone()
 }
 
 fn emit(app: &tauri::AppHandle, batches: Vec<JournalBatch>) {
@@ -470,27 +476,42 @@ pub(crate) struct DelegationEnd {
     pub text: String,
 }
 
-/// 记成「已中断」的子任务委派的调用 id。后台派出的子任务在 Meowo 重启时会被收成已中断（内存里等结局的表
-/// 随进程没了，启动收尾也只认「运行中」），但 Agent 进程没跟着退出，子任务照常跑完、完成通知照常写进会话文件
-/// （2026-12-09 实拍：22:56 派出，22:59:40 Meowo 重装重启，22:59:50 通知到达，对话里一直是已中断）。
-/// 这里列出这类条目，交给 `chat::reconcile_delegations` 去会话文件里找结局。
-pub(crate) fn stranded_delegations(sid: i64) -> Vec<String> {
-    let Ok(mut h) = host().lock() else { return Vec::new() };
-    let Ok(store) = h.store() else { return Vec::new() };
-    let Ok(rows) = store.all(sid) else { return Vec::new() };
-    rows.iter().filter_map(|row| stranded(row).map(|(call, _)| call)).collect()
+/// 记成「已中断」或仍在后台运行中的子任务委派：(调用 id 列表, 是否含运行中的后台委派)。
+/// - Meowo 重启时后台子任务会被收成已中断，但 Agent 进程没退出，子任务照常跑完并把通知写进会话文件；
+/// - Antigravity 的 `invoke_subagent` 异步启动后在日志里标成 `Running + background`，结局同样落在会话库里。
+///
+/// 两种情况都交给 `chat::reconcile_delegations` 补齐结局。
+pub(crate) fn pending_delegations(sid: i64) -> (Vec<String>, bool) {
+    let Ok(mut h) = host().lock() else { return (Vec::new(), false) };
+    let Ok(store) = h.store() else { return (Vec::new(), false) };
+    let Ok(rows) = store.all(sid) else { return (Vec::new(), false) };
+    let mut calls = Vec::new();
+    let mut has_running = false;
+    for row in &rows {
+        if let Some((call, body)) = stranded(row) {
+            if matches!(body, JournalBody::ToolCall { state: JournalToolState::Running, .. }) {
+                has_running = true;
+            }
+            calls.push(call);
+        }
+    }
+    (calls, has_running)
 }
 
-/// 已中断、记着调用 id 的子任务委派：（调用 id, 条目正文）。
+/// 待补齐结局的子任务委派（已中断，或运行中的后台子代理）：(调用 id, 条目正文)。
 fn stranded(row: &JournalRow) -> Option<(String, JournalBody)> {
     if row.kind != "tool_call" {
         return None;
     }
     let mut body: JournalBody = serde_json::from_str(&row.body).ok()?;
     fill_legacy_subagent(&row.item_id, &mut body);
-    let JournalBody::ToolCall { tool_kind: ToolKind::Agent, state: JournalToolState::Interrupted, subagent: Some(loc), .. } = &body else {
+    let JournalBody::ToolCall { tool_kind: ToolKind::Agent, state, background, subagent: Some(loc), .. } = &body else {
         return None;
     };
+    let pending = *state == JournalToolState::Interrupted || (*state == JournalToolState::Running && *background);
+    if !pending {
+        return None;
+    }
     let call = loc.call_id.clone()?;
     Some((call, body))
 }
@@ -695,7 +716,12 @@ pub(crate) fn from_chat_items(items: &[ChatItem], fallback_at: i64) -> Vec<Impor
 }
 
 /// 一次工具调用在旧时间线里是两条：调用（ToolUse）和结果（ToolResult，跑完才有）。
-fn tool_items(out: &mut Vec<ChatItem>, item: &JournalItem, use_: (String, ToolKind, String, Option<ToolDetail>), result: Option<(String, JournalToolState, Option<i64>)>) {
+fn tool_items(
+    out: &mut Vec<ChatItem>,
+    item: &JournalItem,
+    use_: (String, ToolKind, String, Option<ToolDetail>),
+    result: Option<(String, JournalToolState, Option<i64>, bool)>,
+) {
     tool_items_with_plan(out, item, use_, result, None);
 }
 
@@ -703,7 +729,7 @@ fn tool_items_with_plan(
     out: &mut Vec<ChatItem>,
     item: &JournalItem,
     use_: (String, ToolKind, String, Option<ToolDetail>),
-    result: Option<(String, JournalToolState, Option<i64>)>,
+    result: Option<(String, JournalToolState, Option<i64>, bool)>,
     plan: Option<String>,
 ) {
     let timestamp = Some(ms_stamp(item.created_at));
@@ -720,7 +746,9 @@ fn tool_items_with_plan(
         plan,
     });
     // 后台子代理在跑时已经有启动回执（同前端 journal.ts、journalSteps.ts）：照样给回执，由 mark_delegation 记成在跑。
-    if let Some((text, state, exit_code)) = result.filter(|(text, state, _)| *state != JournalToolState::Running || (delegation && !text.is_empty())) {
+    if let Some((text, state, exit_code, _)) = result.filter(|(text, state, _, bg)| {
+        *state != JournalToolState::Running || (delegation && (*bg || !text.is_empty()))
+    }) {
         out.push(ChatItem::ToolResult {
             id: format!("{}:result", item.id),
             // 回执的时间是条目最后一次更新（跑完那一刻）：和调用同一时刻的话耗时恒为 0，工具行不显示耗时。
@@ -832,7 +860,7 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
                     item,
                     // 修好之前写进库的 ACP 编辑详情是整份文件全文（一次 1.6MB），读出时剥成改动段。
                     (name.clone(), *tool_kind, title.clone(), detail.clone().map(crate::acp::acp_journal::slim_detail)),
-                    Some((output.clone().unwrap_or_default(), *state, *exit_code)),
+                    Some((output.clone().unwrap_or_default(), *state, *exit_code, *background)),
                 );
                 if *tool_kind == ToolKind::Agent {
                     mark_delegation(&mut out[from..], title, subagent.as_ref().map_or(1, SubagentLocator::count), *state);
@@ -845,7 +873,7 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
                 let kind = if !files.is_empty() && files.iter().all(|f| f.op == "add") { ToolKind::Write } else { ToolKind::Edit };
                 let summary = files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>().join(", ");
                 let detail = (!files.is_empty()).then(|| ToolDetail::Patch { files: files.clone() });
-                tool_items(&mut out, item, ("apply_patch".into(), kind, summary, detail), Some((String::new(), *state, None)));
+                tool_items(&mut out, item, ("apply_patch".into(), kind, summary, detail), Some((String::new(), *state, None, false)));
             }
             JournalBody::Status { presentation, text, label } => match presentation.as_str() {
                 "compaction" => out.push(ChatItem::Meta { id, timestamp, kind: "compact".into(), compaction: None }),
@@ -856,7 +884,7 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
                     &mut out,
                     item,
                     ("update_plan".into(), ToolKind::Other, plan_title(text), None),
-                    Some((String::new(), JournalToolState::Completed, None)),
+                    Some((String::new(), JournalToolState::Completed, None, false)),
                     Some(text.clone()),
                 ),
                 // 正在重试：分隔行，meta 只有 kind 一个字段，标签和原因编进去（同 handoff: 前缀的做法）。

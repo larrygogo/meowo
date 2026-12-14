@@ -2246,6 +2246,7 @@ button.stab {
   to { opacity: 1; transform: translateY(0); }
 }
 .dd-item {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2274,8 +2275,8 @@ button.stab {
    （2026-12-01 用户：「颜色和图标也要一致」）。只染档名，前缀「与所有智能体相同 ·」、行尾小字不变色。 */
 :is(.dd-item.risk, .dd-val.risk) :is(.dd-label, .dd-ico) { color: var(--cc-warn-text); }
 .dd-prefix { flex: none; }
-/* 菜单分区之间的分隔线（同 .chat-model-sep）。 */
-.dd-sep { height: var(--hairline); background: var(--cc-border); margin: var(--sp-4) var(--sp-6); }
+/* 菜单分区之间的分隔线（同 .chat-model-sep）：flex:none 防止限高内滚时被压缩成 0 消失。 */
+.dd-sep { flex: none; height: var(--hairline); background: var(--cc-border); margin: var(--sp-4) var(--sp-6); }
 /* 选项下的风险副标题：独立成行、可换行（父级 .dd-item 整行 nowrap）。 */
 /* 说明行默认灰；只有高风险档（.risk）才转红。此前一律红字，普通档的说明也像警告
    （新建页权限菜单用户实拍「说明全是红的」）。 */
@@ -4265,15 +4266,12 @@ select.ns-input {
 /* 一行放不下时先压缩模型名并省略；极端窄宽下保留可点的模型钮并横滑，不折行也不压住发送钮。 */
 .nsp-chips > .chat-model-select { min-width: 64px; }
 .nsp-chips > .chat-model:not(.chat-model-select), .nsp-chips > .chat-model-select:has(.nsp-agent-mark) { flex: none; }
-/* 滚动容器会裁掉向下展开的菜单；打开时与手机端同样解除裁切。 */
-.nsp-chips:has(.chat-model-menu) { overflow: visible; }
+/* 菜单由 PillSelect 走 fixed 定位并按视口剩余空间翻转/限高内滚，不再需要解除 .nsp-chips 裁切或硬钉向下。 */
 .nsp-agent-mark { display: inline-flex; }
 /* 第二条对齐线（图标后面的文字，量过）：目录名与勾选文字在 340，Agent 胶囊的名字原在 335.5、最近会话标题在 339/341/341
    ——agent 图标有 11px 和 13px 两种宽，文字跟着错开。图标槽统一成 14px（与文件夹图标、勾选方框同宽），
    图标靠左放（墨迹左缘仍在第一条线 320 上），槽后间距凑成 6px，文字都落到 340。 */
 .nsp-chips .chat-model-button .nsp-agent-mark { width: 14px; margin-right: var(--sp-2); }
-/* 新建页输入框下方是空白，胶囊菜单向下展开：向上会盖住工作区选择器，只露出它顶边一截像个空胶囊（2026-11-14 实拍）。 */
-.nsp-chips .chat-model-menu { bottom: auto; top: calc(100% + var(--sp-8)); }
 /* 工作区选择：输入框上方左侧一枚小钮（对照 Kimi），菜单名字白、路径灰，选中整行底色加灰勾。 */
 .nsp-ws { align-self: flex-start; margin-left: var(--sp-10); }
 /* 输入框上方「会话怎么开」一行：目录钮、打开方式胶囊、worktree 勾选横排。行整体沿用目录钮原来的左边距，
@@ -4283,7 +4281,6 @@ select.ns-input {
 /* 和目录钮同一种浅底小钮，一行里看着是同一类东西；字号也跟目录钮一样。 */
 .nsp-where .chat-model .chat-model-button { height: var(--btn-h-lg); border-radius: var(--radius-md); background: var(--fill-hover); font-size: var(--text-sm); font-weight: var(--fw-semibold); }
 .nsp-where .chat-model .chat-model-button:hover:not(:disabled, [aria-disabled="true"]), .nsp-where .chat-model .chat-model-button[aria-expanded="true"] { background: var(--fill-selected); }
-.nsp-where .chat-model-menu { bottom: auto; top: calc(100% + var(--sp-8)); }
 /* 新建页的对齐线（按视觉内容算，visual/ 截图量过）：框内外的内容都落在离外框 20px 的一条竖线上——
    文件夹图标、输入框的文字、Agent 胶囊的图标、「最近会话」标题与各行图标。
    --nsp-inset = 按钮外边距 + 内边距。 */
@@ -8070,7 +8067,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 @media (hover: hover) {
   :is(.chat-compose, .nsp-composer, .nsp-where) .chat-model-item:not(.is-active):not(:disabled, [aria-disabled="true"]):hover { background: var(--fill-hover); }
 }
-.chat-model-item { display: flex; align-items: center; gap: var(--sp-14); width: 100%; padding: var(--sp-9) var(--sp-11); border: 0; background: transparent; text-align: left; cursor: pointer; }
+.chat-model-item { flex-shrink: 0; display: flex; align-items: center; gap: var(--sp-14); width: 100%; padding: var(--sp-9) var(--sp-11); border: 0; background: transparent; text-align: left; cursor: pointer; }
 .chat-model-item-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
 .chat-model-item-name { color: var(--cc-text); font-size: var(--text-sm); font-weight: var(--fw-medium); }
 .chat-model-item-desc { color: var(--cc-text-faint); font-size: var(--text-xs); line-height: var(--leading-normal); }
@@ -9696,8 +9693,8 @@ button.btn-primary[aria-disabled="true"]:is(:hover, :active) { background: var(-
 .tp-menu-cap { padding: var(--sp-4) var(--sp-10) var(--sp-2); font-size: var(--text-xs); color: var(--cc-text-faint); }
 .tp-menu-sep { height: var(--hairline); background: var(--cc-border); margin: var(--sp-4) var(--sp-6); }
 /* 胶囊菜单底部的动作项（新建会话 Agent 菜单的「安装更多 agent…」）：一条细线隔开，字色压淡，
-   读起来是「去别处做事」而不是又一个可选值。 */
-.chat-model-sep { height: var(--hairline); background: var(--cc-border); margin: var(--sp-4) var(--sp-6); }
+   读起来是「去别处做事」而不是又一个可选值。flex:none 防止限高内滚时细线被压缩成 0 消失。 */
+.chat-model-sep { flex: none; height: var(--hairline); background: var(--cc-border); margin: var(--sp-4) var(--sp-6); }
 .chat-model-item.is-footer { color: var(--cc-text-dim); }
 
 /* ---------- 提示块：信息 / 提醒 / 出错 ---------- */

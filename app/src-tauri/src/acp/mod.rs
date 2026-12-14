@@ -25,6 +25,7 @@ pub mod options;
 pub mod failure;
 pub mod peer;
 pub mod requests;
+mod agy_gateway;
 pub mod session;
 pub mod title;
 
@@ -34,6 +35,11 @@ pub(crate) const REQUEST_PREFIX: &str = "acp-";
 /// 旧日志里派子代理的工具卡（记子任务定位之前写的）：交给各家日志转换器认，各自只认自己写的条目 id 或字段格式。
 pub(crate) fn legacy_subagent_locator(item_id: &str, input: Option<&str>) -> Option<meowo_protocol::journal::SubagentLocator> {
     claude_journal::legacy_subagent_locator(item_id).or_else(|| codex_journal::legacy_subagent_locator(input))
+}
+
+/// 旧日志里尚未标成 `ToolKind::Agent` 的子代理调用（Antigravity `acp:tool:*` 的 `invoke_subagent`）：读出时补齐。
+pub(crate) fn fill_legacy_subagent(item_id: &str, body: &mut meowo_protocol::journal::JournalBody) {
+    acp_journal::fill_legacy_subagent(item_id, body);
 }
 
 /// 重新打开已结束的对话会话时沿用原会话行：复活成等待、记新进程 pid。各宿主的 `reopen` 共用。

@@ -112,7 +112,7 @@ function pushTool(
   // 后台命令在跑：启动回执照样给，回执上记一个在跑的后台任务（和终端会话解析后台命令启动回执的形状一样），
   // 停靠栏的「后台命令」据此认出它（同后端 journal::background_receipt）。
   const background = result.state === "running" && !!result.background && use.kind !== "agent";
-  if (result.state === "running" && !(use.kind === "agent" && result.text) && !background) return;
+  if (result.state === "running" && !(use.kind === "agent" && (result.background || result.text)) && !background) return;
   out.push({
     type: "tool_result",
     id: `${item.id}:result`,

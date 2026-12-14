@@ -43,6 +43,15 @@ describe("日志条目 → 工具卡入参", () => {
     const plain = { ...item, body: { ...item.body, output: undefined } } as JournalItem;
     expect(journalToolStep(plain)?.result).toBeUndefined();
     expect(journalToChatItems([plain]).some((entry) => entry.type === "tool_result")).toBe(false);
+    // Antigravity ACP 后台子代理：ACP 不返回启动文本，靠 background=true 标成在跑，与 journalToChatItems 一致。
+    const agyBg: JournalItem = {
+      ...item,
+      id: "acp:tool:call_1",
+      body: { kind: "tool_call", name: "invoke_subagent", toolKind: "agent", title: "Table Auditor", input: "{}", state: "running", background: true },
+    } as JournalItem;
+    const agyStep = journalToolStep(agyBg);
+    expect(agyStep?.result?.subagent).toEqual({ running: 1, completed: 0, failed: 0 });
+    expect(agyStep?.result).toEqual(strip(journalToChatItems([agyBg]).find((entry) => entry.type === "tool_result")!));
   });
 
   // 2026-12-05 手机实拍：后台命令还在跑，工具行写着「已中断」——条目 running、没有回执，被当成回合停了没结果。

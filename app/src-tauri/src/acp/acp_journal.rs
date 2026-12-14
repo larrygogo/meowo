@@ -15,10 +15,12 @@
 use std::collections::HashMap;
 
 use meowo_protocol::ipc::{ToolDetail, ToolKind};
-use meowo_protocol::journal::{JournalBody, JournalItemState, JournalRole, JournalToolState, JournalTurnState};
+use meowo_protocol::journal::{
+    JournalBody, JournalItemState, JournalRole, JournalToolState, JournalTurnState, SubagentLocator,
+};
 use serde_json::Value;
 
-use super::acp_dialect::{error_data_words, Dialect};
+use super::acp_dialect::{antigravity_subagent_title, error_data_words, Dialect};
 use super::timeline::{Assembler, Out, TextItem, TimelineEvent};
 
 /// 用户点停止后这么久之内，回合外来的内容不再另开一个 agent 回合（Orca `STOP_GRACE_MS`）。
@@ -42,6 +44,8 @@ struct Tool {
     output: Option<String>,
     exit: Option<i64>,
     state: JournalToolState,
+    background: bool,
+    subagent: Option<SubagentLocator>,
 }
 
 impl Tool {
@@ -55,8 +59,36 @@ impl Tool {
             output: self.output.clone(),
             state: self.state,
             exit_code: self.exit,
-            background: false,
-            subagent: None,
+            background: self.background,
+            subagent: self.subagent.clone(),
+        }
+    }
+}
+
+const TOOL_PREFIX: &str = "acp:tool:";
+
+/// 旧日志（接 Antigravity 子任务之前写的）里的 `invoke_subagent`：写库时落成了 `toolKind: "other"`、
+/// `title: "Run invoke_subagent"`、`subagent: null`。读出时原位补齐，历史会话打开也能显示和展开子任务。
+pub(crate) fn fill_legacy_subagent(item_id: &str, body: &mut JournalBody) {
+    let Some(raw_call_id) = item_id.strip_prefix(TOOL_PREFIX) else { return };
+    let JournalBody::ToolCall { name, tool_kind, title, input, subagent, .. } = body else { return };
+    if name != "invoke_subagent" {
+        return;
+    }
+    if *tool_kind == ToolKind::Other {
+        *tool_kind = ToolKind::Agent;
+    }
+    if subagent.is_none() {
+        *subagent = Some(SubagentLocator {
+            call_id: Some(raw_call_id.to_string()),
+            threads: Vec::new(),
+        });
+    }
+    if matches!(title.as_str(), "Run invoke_subagent" | "invoke_subagent" | "") {
+        if let Some(parsed) = input.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()) {
+            if let Some(better) = antigravity_subagent_title(&parsed) {
+                *title = better;
+            }
         }
     }
 }
@@ -96,6 +128,7 @@ fn kind_of(acp_kind: Option<&str>) -> ToolKind {
         Some("search") => ToolKind::Search,
         Some("execute") => ToolKind::Run,
         Some("fetch") => ToolKind::Web,
+        Some("agent") => ToolKind::Agent,
         _ => ToolKind::Other,
     }
 }
@@ -417,7 +450,7 @@ impl AcpJournal {
 
     fn on_tool(&mut self, u: &Value, first: bool, at: i64, out: &mut Vec<Out>) {
         let Some(call_id) = s(u, "toolCallId").map(str::to_string) else { return };
-        let id = format!("acp:tool:{call_id}");
+        let id = format!("{TOOL_PREFIX}{call_id}");
         if self.asm.is_settled(&id) {
             return;
         }
@@ -461,7 +494,37 @@ impl AcpJournal {
         }
         let output = output_text(u).map(cap).or_else(|| prev.as_ref().and_then(|p| p.output.clone()));
         let exit = u["rawOutput"]["exitCode"].as_i64().or_else(|| prev.as_ref().and_then(|p| p.exit));
-        let tool = Tool { name, kind, detail, title, input, output, exit, state };
+        let subagent = prev.as_ref().and_then(|p| p.subagent.clone()).or_else(|| {
+            (kind == ToolKind::Agent).then(|| SubagentLocator {
+                call_id: Some(call_id.clone()),
+                threads: Vec::new(),
+            })
+        });
+        // Antigravity 的 invoke_subagent 是在后台启动子代理后立刻报 completed（2026-12-13 实测 ~150ms）：
+        // 标成后台运行并从当前回合摘离（回合结束时不把它收成失败/中断），真正结局由 transcript/侧车补齐。
+        let async_launched = self.dialect.async_subagent
+            && kind == ToolKind::Agent
+            && state == JournalToolState::Completed
+            && !cancelled;
+        if async_launched {
+            let tool = Tool {
+                name,
+                kind,
+                detail,
+                title,
+                input,
+                output,
+                exit,
+                state: JournalToolState::Running,
+                background: true,
+                subagent,
+            };
+            self.asm.detach(&id);
+            self.tools.remove(&call_id);
+            out.push(Out { id, turn_id: self.turn(), body: tool.body(), now: false });
+            return;
+        }
+        let tool = Tool { name, kind, detail, title, input, output, exit, state, background: false, subagent };
         let done = state != JournalToolState::Running;
         out.extend(self.item(id, tool.body(), done));
         if done {
@@ -904,5 +967,90 @@ mod tests {
         assert!(old.len() < 200 && new.contains("row 2500 edited"), "{old:?}");
         let small = ToolDetail::Edit { path: "a".into(), old: "x".into(), new: "y".into(), replace_all: true, truncated: false };
         assert_eq!(slim_detail(small.clone()), small);
+    }
+
+    /// 2026-12-13 真机 ACP 样本（session 4309）：agy 把子代理调用发成 kind=other、title="Run invoke_subagent"，
+    /// 且 ~150ms 即报 completed。这里应归类为 Agent、取可读标题、记调用 id 定位、标后台运行中，回合结束时不误收。
+    #[test]
+    fn antigravity_invoke_subagent_is_background_agent_surviving_turn_end() {
+        let mut j = journal(AcpDialect::Antigravity);
+        j.begin_prompt("审一下 PR", 1);
+        let start = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_102939",
+                "name": "invoke_subagent",
+                "title": "Run invoke_subagent",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {"Role": "Table Auditor", "TypeName": "research", "Prompt": "请审查表格"}
+            })),
+            2,
+        );
+        assert!(matches!(
+            &start[0].body,
+            JournalBody::ToolCall {
+                tool_kind: ToolKind::Agent,
+                title,
+                state: JournalToolState::Running,
+                background: false,
+                subagent: Some(loc),
+                ..
+            } if title == "Table Auditor" && loc.call_id.as_deref() == Some("call_102939")
+        ));
+
+        let launched = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_102939",
+                "status": "completed"
+            })),
+            3,
+        );
+        assert!(matches!(
+            &launched[0].body,
+            JournalBody::ToolCall {
+                tool_kind: ToolKind::Agent,
+                title,
+                state: JournalToolState::Running,
+                background: true,
+                subagent: Some(loc),
+                ..
+            } if title == "Table Auditor" && loc.call_id.as_deref() == Some("call_102939")
+        ));
+
+        // 回合结束时不应把已摘离的后台子代理改成 Failed/Completed。
+        let end = j.on_prompt_result(&cur(&j), Some("end_turn"), 4);
+        assert!(
+            !end.iter().any(|o| o.id == "acp:tool:call_102939"),
+            "后台子代理应保持在跑，不随主回合收尾"
+        );
+    }
+
+    /// 历史 chat-journal.db 里已写库的 Antigravity invoke_subagent（toolKind=other, subagent=None）读出时自动补齐。
+    #[test]
+    fn fill_legacy_subagent_upgrades_stored_antigravity_rows() {
+        let mut body = JournalBody::ToolCall {
+            name: "invoke_subagent".into(),
+            tool_kind: ToolKind::Other,
+            detail: None,
+            title: "Run invoke_subagent".into(),
+            input: Some(r#"{"Role":"Frontend Auditor","TypeName":"research","Prompt":"audit"}"#.into()),
+            output: None,
+            state: JournalToolState::Completed,
+            exit_code: None,
+            background: false,
+            subagent: None,
+        };
+        fill_legacy_subagent("acp:tool:call_999", &mut body);
+        assert!(matches!(
+            body,
+            JournalBody::ToolCall {
+                tool_kind: ToolKind::Agent,
+                title,
+                subagent: Some(loc),
+                ..
+            } if title == "Frontend Auditor" && loc.call_id.as_deref() == Some("call_999")
+        ));
     }
 }

@@ -2,7 +2,8 @@ import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cancelAcpTurn, promptQueueEnqueue, promptQueueFinish, promptQueueRelease, sendAcpPrompt, type ChatHistory, type QueuedPromptDto } from "../../api";
 import { useChatSend } from "./useChatSend";
-import { promptQueueClaim, promptQueueList } from "../../api";
+import { promptQueueClaim, promptQueueClaimBatch, promptQueueList, promptQueueRetry } from "../../api";
+import { useAutoDelivery } from "../../features/send/queueDelivery";
 
 const calls: string[] = [];
 const queued = (id: number, prompt = "顺便看看"): QueuedPromptDto => ({ id, sessionId: 7, state: "held", draft: { prompt, attachments: [] } } as unknown as QueuedPromptDto);
@@ -21,6 +22,7 @@ vi.mock("../../api", async (importOriginal) => ({
   promptQueueEnqueue: vi.fn(async () => { calls.push("enqueue"); return queued(9); }),
   promptQueueClaim: vi.fn(async (_sid: number, id: number) => { calls.push(`claim ${id}`); return stored.find((item) => item.id === id) ?? null; }),
   promptQueueFinish: vi.fn(async () => true),
+  promptQueueRetry: vi.fn(async () => true),
   cancelAcpTurn: vi.fn(async () => { calls.push("cancel"); }),
   promptQueueRelease: vi.fn(async () => { calls.push("release"); }),
   sendAcpPrompt: vi.fn(async (_sid: number, text: string) => { calls.push(`send ${text}`); }),
@@ -37,6 +39,41 @@ function setup() {
 
 describe("回合中不收话的对话会话：中断并发送", () => {
   beforeEach(() => { calls.length = 0; stored = []; vi.clearAllMocks(); });
+
+  it.each([false, true])("领取中切换会话归还消息，批量 %s", async batch => {
+    stored = batch ? [queued(3), queued(9)] : [queued(3)];
+    const hook = renderHook((sessionId: number) => useChatSend({
+      sessionId, history, running: true, turnRunning: true, turnRunningRef: { current: true }, onError: () => {},
+    }), { initialProps: 7 });
+    let resume!: () => void;
+    const pending = new Promise<void>(resolve => { resume = resolve; });
+    if (batch) vi.mocked(promptQueueClaimBatch).mockImplementationOnce(() => pending.then(() => stored));
+    else vi.mocked(promptQueueClaim).mockImplementationOnce(() => pending.then(() => stored[0]));
+    let delivery!: Promise<void>;
+    await act(async () => {
+      delivery = batch ? hook.result.current.interruptAndRelease() : hook.result.current.deliver(stored[0]);
+    });
+    hook.rerender(8);
+    await act(async () => { resume(); await delivery; });
+    expect(sendAcpPrompt).not.toHaveBeenCalled();
+    for (const item of stored) expect(promptQueueRetry).toHaveBeenCalledWith(7, item.id);
+  });
+
+  it("三次失败后仍会退避重试", async () => {
+    vi.useFakeTimers();
+    const deliver = vi.fn(async () => {});
+    const hook = renderHook(() => useAutoDelivery([queued(3)], true, deliver));
+    try {
+      for (const delay of [1000, 2000, 4000]) {
+        hook.rerender();
+        await act(async () => { await vi.advanceTimersByTimeAsync(delay); });
+      }
+      expect(deliver).toHaveBeenCalledTimes(4);
+    } finally {
+      hook.unmount();
+      vi.useRealTimers();
+    }
+  });
 
   it("自动领取失败后不会立刻重复领取", async () => {
     stored = [queued(3)];

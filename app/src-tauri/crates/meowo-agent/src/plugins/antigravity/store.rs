@@ -492,6 +492,144 @@ pub(super) fn is_child(session_id: &str) -> Option<bool> {
     ).ok()
 }
 
+/// 子代理在 `conversation_summaries.db` 里的实时状态与最后修改时间（2026-12-13 实测：
+/// `CASCADE_RUN_STATUS_RUNNING` / `CASCADE_RUN_STATUS_IDLE`，被叫停时 `killed != 0`）。
+pub(super) fn subagent_status(session_id: &str) -> Option<(String, Option<String>)> {
+    let conn = open(&data_dir()?.join("conversation_summaries.db"))?;
+    let (status, killed, modified): (String, i64, String) = conn
+        .query_row(
+            "SELECT coalesce(status, ''), coalesce(killed, 0), coalesce(last_modified_time, '')
+             FROM conversation_summaries WHERE conversation_id = ?1",
+            [session_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .ok()??;
+    let normalized = if killed != 0 {
+        "failed"
+    } else {
+        match status.as_str() {
+            "CASCADE_RUN_STATUS_RUNNING" => "running",
+            "CASCADE_RUN_STATUS_IDLE" => "completed",
+            _ => return None,
+        }
+    };
+    Some((normalized.to_string(), normalize_summary_time(&modified)))
+}
+
+/// `conversation_summaries.last_modified_time`（实拍 `2026-12-13 01:50:26.2044575+00:00`）→ ISO-8601。
+fn normalize_summary_time(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with("0001-01-01") {
+        return None;
+    }
+    let iso = trimmed.replacen(' ', "T", 1);
+    Some(if let Some(prefix) = iso.strip_suffix("+00:00") {
+        format!("{prefix}Z")
+    } else {
+        iso
+    })
+}
+
+/// 直接在父会话库里按 `tool_call.id` 找子代理 `conversationId`：主会话前面若有未定稿的并行步骤，
+/// JSONL 导出会停在它前面，直接查库可以让展开子任务与状态探测立刻命中心仪的侧车库。
+pub(super) fn find_subagent_conv_in_db(parent_session_id: &str, call_id: &str) -> Option<String> {
+    let conn = open(&db_path(parent_session_id)?)?;
+    let mut stmt = conn
+        .prepare("SELECT idx, step_payload FROM steps WHERE step_type IN (?1, ?2) ORDER BY idx DESC")
+        .ok()?;
+    let rows = stmt
+        .query_map([step_type::GENERIC, step_type::INVOKE_SUBAGENT], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<Vec<u8>>>(1)?))
+        })
+        .ok()?;
+    for row in rows.filter_map(Result::ok) {
+        let (idx, Some(blob)) = row else { continue };
+        let Some(step) = proto::decode::<Step>(&blob) else { continue };
+        if step.r#type == step_type::INVOKE_SUBAGENT {
+            if format!("step-{idx}") == call_id {
+                if let Some(sub) = step.invoke_subagent.filter(|s| !s.conversation_id.is_empty()) {
+                    return Some(sub.conversation_id);
+                }
+            }
+            continue;
+        }
+        let Some(tc) = step.metadata.as_ref().and_then(|m| m.tool_call.as_ref()) else {
+            continue;
+        };
+        if tc.id != call_id || tc.name != "invoke_subagent" {
+            continue;
+        }
+        let output = step
+            .generic
+            .as_ref()
+            .and_then(|g| g.result.as_ref())
+            .map(|r| strip_result_header(&r.result))
+            .unwrap_or_default();
+        if let Some(conv) = super::subagents::extract_conversation_id(output) {
+            return Some(conv);
+        }
+    }
+    None
+}
+
+/// 子代理对话库累计消耗的 token（口径同 Claude：最近一次请求的输入上下文 + 全程输出之和，
+/// 按库与 WAL 的修改时间缓存，面板每 5 秒轮询时没动就不重读）。
+pub(super) fn stream_tokens(session_id: &str) -> Option<u64> {
+    type Stamp = (Option<SystemTime>, Option<SystemTime>);
+    type TokenCache = HashMap<String, (Stamp, Option<u64>)>;
+    static CACHE: LazyLock<Mutex<TokenCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let db = db_path(session_id)?;
+    let stamp = db_stamp(&db);
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((seen, tokens)) = cache.get(session_id) {
+            if *seen == stamp {
+                return *tokens;
+            }
+        }
+    }
+    let conn = open(&db)?;
+    let tokens = stream_tokens_conn(&conn);
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.insert(session_id.to_string(), (stamp, tokens));
+    }
+    tokens
+}
+
+pub(super) fn stream_tokens_conn(conn: &Connection) -> Option<u64> {
+    let mut stmt = conn.prepare("SELECT data FROM gen_metadata ORDER BY idx ASC").ok()?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, Option<Vec<u8>>>(0))
+        .ok()?;
+    let mut latest_input: Option<u64> = None;
+    let mut outputs: u64 = 0;
+    for blob in rows.filter_map(Result::ok).flatten() {
+        let Some(meta) = proto::decode::<proto::GeneratorMetadata>(&blob) else {
+            continue;
+        };
+        let Some(usage) = meta.chat_model.and_then(|m| m.usage) else {
+            continue;
+        };
+        let input = usage
+            .input_tokens
+            .saturating_add(usage.cache_read_tokens)
+            .saturating_add(usage.cache_write_tokens);
+        if input > 0 {
+            latest_input = Some(input);
+        }
+        outputs = outputs.saturating_add(usage.output_tokens);
+    }
+    let total = latest_input.unwrap_or(0).saturating_add(outputs);
+    (total > 0).then_some(total)
+}
+
+/// 从导出的缓存路径（`<safe>.<gen>.jsonl` 或 `<safe>.jsonl`）反取会话 id。
+pub(super) fn session_id_from_cache(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?.strip_suffix(".jsonl")?;
+    let id = name.split('.').next()?;
+    safe_name(id)
+}
+
 /// 对话标题与会话列表信息都在 `conversation_summaries.db`（agy 自己生成；还没起好是空串）。
 pub(super) fn conversation_title(session_id: &str) -> Option<String> {
     let path = data_dir()?.join("conversation_summaries.db");

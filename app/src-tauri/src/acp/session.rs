@@ -59,6 +59,7 @@ const PROVIDER_ERROR_NAMES: &[&str] = &[
 ];
 
 struct AcpSession {
+    _gateway: Option<super::agy_gateway::Gateway>,
     peer: Arc<Peer>,
     child: Mutex<Child>,
     acp_session_id: String,
@@ -238,6 +239,7 @@ pub(crate) fn surface_of<'a>(settings: &'a crate::settings::Settings, agent_id: 
 
 /// 已拉起、握过手的子进程，还没挂到会话表上。
 struct Launched {
+    gateway: Option<super::agy_gateway::Gateway>,
     child: Child,
     pid: u32,
     peer: Arc<Peer>,
@@ -435,6 +437,8 @@ fn launch(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    let gateway = super::agy_gateway::attach(super::acp_dialect::of(spec.dialect), env, &mut cmd)
+        .map_err(|err| StartError::plain(err.to_string()))?;
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
@@ -479,6 +483,7 @@ fn launch(
     let _ = peer_cell.set(peer.clone());
 
     let mut launched = Launched {
+        gateway,
         child,
         pid,
         peer,
@@ -537,7 +542,9 @@ fn register(
     }
     super::commands::forget(sid);
     super::options::forget(sid);
-    let config: Vec<Value> = opened["configOptions"].as_array().cloned().unwrap_or_default();
+    let dialect = super::acp_dialect::of(dialect);
+    let mut config: Vec<Value> = opened["configOptions"].as_array().cloned().unwrap_or_default();
+    prefer_gateway_models(&mut config, &opened["models"], dialect, &env);
     match super::options::acp_options(&config, &opened["models"]) {
         Some(options) => super::options::set(sid, options),
         None => super::options::forget(sid),
@@ -548,6 +555,7 @@ fn register(
         }
     }
     let session = Arc::new(AcpSession {
+        _gateway: launched.gateway,
         peer: peer.clone(),
         child: Mutex::new(child),
         acp_session_id: acp_id,
@@ -564,8 +572,8 @@ fn register(
         config: Mutex::new(config),
         plan_option,
         forkable,
-        journal: Mutex::new(super::acp_journal::AcpJournal::new(super::acp_dialect::of(dialect))),
-        dialect: super::acp_dialect::of(dialect),
+        journal: Mutex::new(super::acp_journal::AcpJournal::new(dialect)),
+        dialect,
         launch_env: env,
         mcp_token,
         outbox: Mutex::default(),
@@ -1216,6 +1224,10 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
         }
     };
     crate::journal::write_outs(app, session_id, outs);
+    if session.dialect.async_subagent {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || crate::chat::reconcile_delegations(&app, session_id));
+    }
     let reply = session.reply.lock().map(|r| r.clone()).unwrap_or_default();
     // 后面还排着消息就不收尾成等待：否则看板闪一下空闲、回合结束提醒提前发出。
     let more = session.outbox.lock().map(|o| !o.pending.is_empty()).unwrap_or(false);
@@ -1452,13 +1464,33 @@ fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64, p
 /// 整条消息是一条斜杠命令、且这家声明对话里不给用：返回命令名（带参数也算）。
 /// 下一条消息发出前，把存档里选的模型、思考档、计划写给 Agent（与 Agent 当前值相同的不写）。
 /// 写不进去的照实提示，这一轮按 Agent 原来的设置发出（选择留着，不拦这句话）。
-fn apply_selections(session: &AcpSession, sid: i64) {
-    let selections = crate::session_settings::stored_selections_of(sid);
-    let config = session.config.lock().map(|c| c.clone()).unwrap_or_default();
+fn prefer_gateway_models(
+    config: &mut Vec<Value>,
+    models: &Value,
+    dialect: &super::acp_dialect::Dialect,
+    env: &[(String, String)],
+) {
+    if dialect.gateway_models
+        && env.iter().any(|(key, _)| key == "AGY_LLM_GATEWAY_MODELS")
+        && models["availableModels"].as_array().is_some_and(|list| !list.is_empty())
+    {
+        config.retain(|item| item["id"] != "model" && item["category"] != "model" && item["category"] != "thought_level");
+    }
+}
+
+fn selection_state(session: &AcpSession) -> (Vec<Value>, Value) {
+    let mut config = session.config.lock().map(|cfg| cfg.clone()).unwrap_or_default();
     let mut models = session.opened["models"].clone();
+    prefer_gateway_models(&mut config, &models, session.dialect, &session.launch_env);
     if let Some(model) = session.current_model.lock().ok().and_then(|model| model.clone()) {
         models["currentModelId"] = Value::String(model);
     }
+    (config, models)
+}
+
+fn apply_selections(session: &AcpSession, sid: i64) {
+    let selections = crate::session_settings::stored_selections_of(sid);
+    let (config, models) = selection_state(session);
     for (want, label) in pending_writes(&config, &models, &selections, session.plan_option) {
         let result = match &want {
             Write::Config { id, value } => session
@@ -1547,8 +1579,8 @@ fn pending_writes(
 
 /// 配置项变了：重算推给前端的模型、思考档清单。
 fn refresh_options(session: &AcpSession, sid: i64) {
-    let config = session.config.lock().map(|c| c.clone()).unwrap_or_default();
-    match super::options::acp_options(&config, &session.opened["models"]) {
+    let (config, models) = selection_state(session);
+    match super::options::acp_options(&config, &models) {
         Some(options) => super::options::set(sid, options),
         None => super::options::forget(sid),
     }
@@ -2737,6 +2769,7 @@ mod tests {
         .unwrap();
         let spec = meowo_agent::registry::by_id("kimi").and_then(|a| a.acp()).unwrap();
         let mut launched = Launched {
+            gateway: None,
             child,
             pid: 0,
             peer: Peer::start(Box::new(std::io::empty()), Box::new(std::io::sink()), |_| {}),

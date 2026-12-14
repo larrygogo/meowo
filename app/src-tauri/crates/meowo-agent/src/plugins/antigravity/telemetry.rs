@@ -12,12 +12,12 @@ use serde_json::Value;
 use crate::{
     caps::{HookContext, StopOutputs, TelemetryCap},
     transcript::{
-        CompactionDetail, ToolDetail, ToolFacts, ToolKind, TranscriptEvent, TranscriptInfo,
-        TranscriptParser, TranscriptSpec, TurnError,
+        CompactionDetail, SubagentOutcome, SubagentRef, SubagentSpec, ToolDetail, ToolFacts,
+        ToolKind, TranscriptEvent, TranscriptInfo, TranscriptParser, TranscriptSpec, TurnError,
     },
 };
 
-use super::store;
+use super::{store, subagents};
 
 pub static TELEMETRY: AntigravityTelemetry = AntigravityTelemetry;
 pub static TRANSCRIPT: AntigravityTranscript = AntigravityTranscript;
@@ -59,6 +59,7 @@ struct AntigravityParser {
     context_tokens: Option<u64>,
     context_pct: Option<u8>,
     preview: Option<String>,
+    active_subagents: std::collections::HashSet<String>,
 }
 
 impl TranscriptParser for AntigravityParser {
@@ -89,6 +90,30 @@ impl TranscriptParser for AntigravityParser {
                     self.preview = crate::transcript::preview_text(text);
                 }
             }
+            Some("tool")
+                if value.get("name").and_then(Value::as_str) == Some("invoke_subagent")
+                    && value.get("status").and_then(Value::as_str) == Some("done") =>
+            {
+                let output = value.get("output").and_then(Value::as_str).unwrap_or_default();
+                if let Some(conv) = subagents::extract_conversation_id(output) {
+                    self.active_subagents.insert(conv);
+                }
+            }
+            Some("system") => {
+                let text = value.get("text").and_then(Value::as_str).unwrap_or_default();
+                match subagents::parse_system_event(text) {
+                    Some(
+                        subagents::SystemSubagentEvent::Completed { conversation_id, .. }
+                        | subagents::SystemSubagentEvent::Failed { conversation_id, .. },
+                    ) => {
+                        self.active_subagents.remove(&conversation_id);
+                    }
+                    Some(subagents::SystemSubagentEvent::AllStopped) => {
+                        self.active_subagents.clear();
+                    }
+                    None => {}
+                }
+            }
             _ => {}
         }
     }
@@ -99,6 +124,7 @@ impl TranscriptParser for AntigravityParser {
             context_tokens: self.context_tokens,
             context_pct: self.context_pct,
             preview: self.preview.clone(),
+            busy_subagents: self.active_subagents.len() as u32,
             ..TranscriptInfo::default()
         }
     }
@@ -161,10 +187,14 @@ impl TranscriptSpec for AntigravityTranscript {
     fn supports_analysis(&self) -> bool {
         true
     }
+
+    fn subagents(&self) -> Option<&'static dyn SubagentSpec> {
+        Some(&subagents::AntigravitySubagents)
+    }
 }
 
 /// epoch 毫秒 → ISO-8601 UTC（`ChatItem.timestamp` 与 claude 同形）。
-fn iso_from_ms(ms: i64) -> String {
+pub(super) fn iso_from_ms(ms: i64) -> String {
     let secs = crate::codec::unix_to_iso8601(ms.div_euclid(1000));
     let millis = ms.rem_euclid(1000);
     format!("{}.{millis:03}Z", secs.trim_end_matches('Z'))
@@ -188,6 +218,7 @@ pub(super) fn parse_line(line: &str) -> Vec<TranscriptEvent> {
         Some("assistant") => assistant_events(&id, timestamp, &value),
         Some("tool") => tool_events(timestamp, &value),
         Some("subagent") => subagent_events(&id, timestamp, &value),
+        Some("system") => subagents::system_events(&id, timestamp, &value),
         Some("error") => turn_error(&value)
             .map(|error| TranscriptEvent::TurnError {
                 id,
@@ -292,14 +323,16 @@ fn tool_events(timestamp: Option<String>, value: &Value) -> Vec<TranscriptEvent>
         Some((_, summary, detail)) => (summary, detail),
         None => (tool_summary(name, args, title), tool_detail(name, args)),
     };
+    let kind = tool_kind(name);
+    let subagent_ref = (kind == ToolKind::Agent).then(|| subagents::detect_call_ref(args, title));
     let call = TranscriptEvent::ToolCall {
         id: call_id.clone(),
         timestamp: timestamp.clone(),
-        kind: tool_kind(name),
+        kind,
         summary,
         detail,
         name: crate::images::canonical_meowo_tool(name, MEOWO_PREFIX),
-        subagent: None,
+        subagent: subagent_ref,
         plan: None,
     };
     let (text, is_error, interrupted) = match str_of(value, "status") {
@@ -322,6 +355,47 @@ fn tool_events(timestamp: Option<String>, value: &Value) -> Vec<TranscriptEvent>
         "interrupted" => (String::new(), false, true),
         _ => (str_of(value, "output").to_string(), false, false),
     };
+    let subagent_outcome = (kind == ToolKind::Agent).then(|| {
+        if interrupted {
+            SubagentOutcome {
+                running: 0,
+                completed: 0,
+                failed: 0,
+                background_running: false,
+                task_id: None,
+                interrupted: true,
+            }
+        } else if is_error {
+            SubagentOutcome {
+                running: 0,
+                completed: 0,
+                failed: 1,
+                background_running: false,
+                task_id: None,
+                interrupted: false,
+            }
+        } else if let Some(conv_id) = subagents::extract_conversation_id(&text) {
+            // agy 的 invoke_subagent 异步启动子代理后 ~150ms 即返回 conversationId，此时子代理才刚开始跑，
+            // 真正结局由后续的 `kind: "system"` 汇报或失败通知按 task_id 归回（2026-12-13 真机库实测）。
+            SubagentOutcome {
+                running: 1,
+                completed: 0,
+                failed: 0,
+                background_running: false,
+                task_id: Some(conv_id),
+                interrupted: false,
+            }
+        } else {
+            SubagentOutcome {
+                running: 0,
+                completed: 1,
+                failed: 0,
+                background_running: false,
+                task_id: None,
+                interrupted: false,
+            }
+        }
+    });
     let ended = value
         .get("end")
         .and_then(Value::as_i64)
@@ -335,7 +409,7 @@ fn tool_events(timestamp: Option<String>, value: &Value) -> Vec<TranscriptEvent>
             tool_call_id: Some(call_id),
             text,
             is_error,
-            subagent: None,
+            subagent: subagent_outcome,
             patch: None,
             facts: ToolFacts {
                 interrupted,
@@ -357,15 +431,28 @@ fn subagent_events(id: &str, timestamp: Option<String>, value: &Value) -> Vec<Tr
         .chars()
         .take(800)
         .collect();
+    let status = str_of(value, "status");
+    let is_error = status == "error";
+    let interrupted = status == "interrupted";
+    let conv = value
+        .get("conversation")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     vec![
         TranscriptEvent::ToolCall {
             id: id.to_string(),
             timestamp: timestamp.clone(),
             kind: ToolKind::Agent,
-            summary,
+            summary: summary.clone(),
             detail: None,
             name: "invoke_subagent".into(),
-            subagent: None,
+            subagent: Some(SubagentRef {
+                description: summary,
+                agent_type: None,
+                count: 1,
+            }),
             plan: None,
         },
         TranscriptEvent::ToolResult {
@@ -373,11 +460,18 @@ fn subagent_events(id: &str, timestamp: Option<String>, value: &Value) -> Vec<Tr
             timestamp,
             tool_call_id: Some(id.to_string()),
             text: String::new(),
-            is_error: str_of(value, "status") == "error",
-            subagent: None,
+            is_error,
+            subagent: Some(SubagentOutcome {
+                running: 0,
+                completed: u32::from(!is_error && !interrupted),
+                failed: u32::from(is_error),
+                background_running: false,
+                task_id: conv,
+                interrupted,
+            }),
             patch: None,
             facts: ToolFacts {
-                interrupted: str_of(value, "status") == "interrupted",
+                interrupted,
                 ..ToolFacts::default()
             },
         },
@@ -432,7 +526,7 @@ fn tool_summary(name: &str, args: Option<&Value>, title: Option<&str>) -> String
         "grep_search" | "find_by_name" | "glob" => &["Query", "Pattern", "SearchPath"],
         "search_web" => &["Query", "query"],
         "read_url_content" => &["Url"],
-        "invoke_subagent" => &["Prompt"],
+        "invoke_subagent" => &["Role", "Prompt"],
         _ => &[],
     };
     let text = first_str(args, keys)
@@ -578,5 +672,57 @@ mod tests {
         };
         assert_eq!(result(denied), Some((false, true, String::new())));
         assert_eq!(result(failed), Some((true, false, "file does not exist".to_string())));
+    }
+
+    /// `invoke_subagent` 派出子代理带 SubagentRef 与运行中结局，收到子代理汇报/失败后按 task_id 归回并更新忙数。
+    #[test]
+    fn invoke_subagent_and_system_completion_track_subagent_lifecycle() {
+        let conv = "f8386288-c5cc-4406-8148-17834eac23e0";
+        let launch = serde_json::json!({
+            "idx": 28, "kind": "tool", "ts": 1000, "end": 1150,
+            "id": "call_1", "name": "invoke_subagent",
+            "args": {"Role": "Table Auditor", "TypeName": "research", "Prompt": "审查表格"},
+            "status": "done",
+            "output": format!("Created the following subagent:\n{{\"conversationId\":\"{conv}\"}}"),
+        })
+        .to_string();
+        let events = parse_line(&launch);
+        assert!(matches!(
+            &events[0],
+            TranscriptEvent::ToolCall {
+                kind: ToolKind::Agent,
+                subagent: Some(r),
+                ..
+            } if r.description == "Table Auditor" && r.agent_type.as_deref() == Some("research") && r.count == 1
+        ));
+        assert!(matches!(
+            &events[1],
+            TranscriptEvent::ToolResult {
+                subagent: Some(o),
+                ..
+            } if o.running == 1 && o.completed == 0 && o.task_id.as_deref() == Some(conv)
+        ));
+
+        let done = serde_json::json!({
+            "idx": 76, "kind": "system", "ts": 5000,
+            "text": format!("[Message] timestamp=2026-12-13T16:27:14Z sender={conv} priority=MESSAGE_PRIORITY_HIGH content=审查完成"),
+        })
+        .to_string();
+        let done_events = parse_line(&done);
+        assert!(matches!(
+            &done_events[0],
+            TranscriptEvent::ToolResult {
+                text,
+                is_error: false,
+                subagent: Some(o),
+                ..
+            } if text == "审查完成" && o.running == 0 && o.completed == 1 && o.task_id.as_deref() == Some(conv)
+        ));
+
+        let mut parser = AntigravityParser::default();
+        parser.fold_line(&launch);
+        assert_eq!(parser.to_info().busy_subagents, 1);
+        parser.fold_line(&done);
+        assert_eq!(parser.to_info().busy_subagents, 0);
     }
 }

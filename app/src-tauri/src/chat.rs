@@ -651,7 +651,8 @@ pub(crate) fn reconcile_delegations(app: &tauri::AppHandle, session_id: i64) {
     use std::sync::{Mutex, OnceLock};
     static SCANNED: OnceLock<Mutex<HashMap<i64, u64>>> = OnceLock::new();
 
-    let calls: HashSet<String> = crate::journal::stranded_delegations(session_id).into_iter().collect();
+    let (pending, has_running) = crate::journal::pending_delegations(session_id);
+    let calls: HashSet<String> = pending.into_iter().collect();
     if calls.is_empty() {
         return;
     }
@@ -666,12 +667,29 @@ pub(crate) fn reconcile_delegations(app: &tauri::AppHandle, session_id: i64) {
     let Some(path) = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id) else { return };
     let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     let scanned = SCANNED.get_or_init(Default::default);
-    if scanned.lock().ok().and_then(|m| m.get(&session_id).copied()) == Some(len) {
+    // 只有全是历史已中断委派时才按文件长度跳过重读；仍有运行中的后台委派时需实时检查侧车终态。
+    if !has_running && scanned.lock().ok().and_then(|m| m.get(&session_id).copied()) == Some(len) {
         return;
     }
     let Ok(text) = std::fs::read(&path) else { return };
     let text = String::from_utf8_lossy(&text);
-    let ends = delegation_ends(spec, &text, &calls);
+    let mut ends = delegation_ends(spec, &text, &calls);
+    // 主会话里没有汇报通知的委派（例如未调用 send_message 直接结束的子代理），向侧车探测终态兜底。
+    for call_id in &calls {
+        if ends.contains_key(call_id) {
+            continue;
+        }
+        if let Some(probe) = meowo_agent::transcript::probe_subagent_state(spec, &path, call_id) {
+            let state = match probe.status.as_str() {
+                "completed" => Some(meowo_protocol::journal::JournalToolState::Completed),
+                "failed" => Some(meowo_protocol::journal::JournalToolState::Failed),
+                _ => None,
+            };
+            if let Some(state) = state {
+                ends.insert(call_id.clone(), crate::journal::DelegationEnd { state, text: String::new() });
+            }
+        }
+    }
     if let Ok(mut m) = scanned.lock() {
         m.insert(session_id, len);
     }
@@ -872,6 +890,14 @@ fn probe_subagents(
         };
         if let Some(probe) = probe {
             probes.insert(tool_use_id.clone(), probe);
+        }
+    }
+    // 侧车实测发现已有后台子任务进入终态：异步回写日志（补齐状态与汇报正文），不阻塞本次探测返回。
+    if probes.values().any(|p| matches!(p.status.as_str(), "completed" | "failed"))
+        && crate::journal::imported(session_id)
+    {
+        if let Some(app) = crate::journal::app_handle() {
+            tauri::async_runtime::spawn_blocking(move || reconcile_delegations(&app, session_id));
         }
     }
     Ok(probes)

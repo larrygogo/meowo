@@ -68,7 +68,14 @@ impl crate::RelayCap for AntigravityRelay {
         ];
         // 逗号分隔的多个模型，第一个是会话默认（1.5.28 实测：session/new 的 availableModels 按此列出，
         // currentModelId 取第一个）。
-        let models = crate::profile_model_list(config);
+        let default = config.model.trim();
+        let high = format!("{default}-high");
+        let model = if default.starts_with("gemini-") && !config.models.iter().any(|id| id == default) && config.models.contains(&high) {
+            high.as_str()
+        } else {
+            default
+        };
+        let models = crate::profile_model_list(crate::RelayConfig { model, ..config });
         if !models.is_empty() {
             env.push(("AGY_LLM_GATEWAY_MODELS".to_string(), models.join(",")));
         }
@@ -110,6 +117,14 @@ mod tests {
 
     fn get<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
         env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn stale_base_does_not_duplicate_high() {
+        let models = vec!["gemini-4-neon-low".into(), "gemini-4-neon-high".into()];
+        let cfg = crate::RelayConfig { models: &models, ..config("https://r", "gemini-4-neon", "openai") };
+        let env = RELAY.profile_env(cfg, "k");
+        assert_eq!(get(&env, "AGY_LLM_GATEWAY_MODELS"), Some("gemini-4-neon-high,gemini-4-neon-low"));
     }
 
     #[test]
