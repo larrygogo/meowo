@@ -33,6 +33,7 @@ import { zh } from "../../i18n/zh";
 import { normalizePath } from "../../paths";
 
 beforeEach(() => {
+  localStorage.removeItem("meowo-last-agent");
   localStorage.removeItem("meowo-new-session-draft");
   localStorage.removeItem("meowo-launch-selections");
   Object.values(api).forEach((m) => m.mockReset());

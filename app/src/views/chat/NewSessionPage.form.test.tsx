@@ -72,6 +72,7 @@ beforeEach(() => {
   Object.values(api).forEach((m) => m.mockReset());
   // 启动成功会记住这次的启动选项（useNewSessionForm 的 LAUNCH_OPTS_KEY），不清会串到下一条用例。
   localStorage.removeItem("meowo-launch-selections");
+  localStorage.removeItem("meowo-last-agent");
   localStorage.removeItem("meowo-new-session-draft");
   emitMock.mockClear();
   ev.loginCbs.length = 0;
@@ -91,6 +92,16 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("新建会话表单（新建页）", () => {
+  it("清空草稿后仍记住手动选择的 Agent", async () => {
+    renderPage();
+    await screen.findByTestId("nsp-agent");
+    pickAgent("Codex");
+    cleanup();
+    localStorage.removeItem("meowo-new-session-draft");
+    renderPage();
+    await waitFor(() => expect(pill("nsp-agent").textContent).toContain("Codex"));
+  });
+
   it("打开方式默认按设置，临时改成对话只管这一次并随 newSession 传给后端", async () => {
     api.newSession.mockResolvedValue(-1);
     api.getSettings.mockResolvedValue({ ...(await api.getSettings()), agent_ui: {}, agent_default_ui: "terminal" });
