@@ -101,4 +101,49 @@ describe("useSessionChanges", () => {
     expect(api.getGitDiffSummary).not.toHaveBeenCalled();
     expect(api.getGitChangesOverview).not.toHaveBeenCalled();
   });
+
+  it("refresh 在途时切去别的会话，旧会话晚到的清单不会覆盖新会话或粘进新会话", async () => {
+    api.getGitDiffSummary.mockResolvedValue(repoSummary);
+    let releaseRefresh: (value: RepoChangesDto[]) => void = () => {};
+    api.getGitChangesOverview
+      .mockResolvedValueOnce([repo("C:/other/repo-x")])
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseRefresh = resolve; }))
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const { result, rerender } = renderHook((args: Args) => useSessionChanges(args), {
+      initialProps: { ...base, sessionId: 1, cwd: "C:/other", panelVisible: true },
+    });
+    await waitFor(() => expect(result.current.repos?.map((r) => r.root)).toEqual(["C:/other/repo-x"]));
+
+    // 会话 1 点刷新（在途）→ 切到会话 2（它的请求尚未返回）→ 会话 1 的响应晚到。
+    act(() => result.current.refresh());
+    rerender({ ...base, sessionId: 2, cwd: "C:/w", panelVisible: true });
+    await act(async () => { releaseRefresh([repo("C:/other/repo-x")]); });
+
+    expect(result.current.repos).toBeNull();
+    const session2Calls = api.getGitChangesOverview.mock.calls.filter(([cwd]) => cwd === "C:/w");
+    expect(session2Calls.length).toBeGreaterThan(0);
+    for (const [, touched] of session2Calls) {
+      expect(touched).not.toContain("C:/other/repo-x");
+    }
+  });
+
+  it("同一工作目录的两个会话切换时，旧会话晚到的仓库清单不会粘进新会话", async () => {
+    api.getGitDiffSummary.mockResolvedValue(notRepo);
+    let releaseFirst: (value: RepoChangesDto[]) => void = () => {};
+    api.getGitChangesOverview
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseFirst = resolve; }))
+      .mockResolvedValue([repo("C:/w/repo-a")]);
+    const { result, rerender } = renderHook((args: Args) => useSessionChanges(args), {
+      initialProps: { ...base, sessionId: 1, cwd: "C:/w", touchedKey: "C:/other/repo-x/a.ts", panelVisible: true },
+    });
+    await waitFor(() => expect(api.getGitChangesOverview).toHaveBeenCalledTimes(1));
+
+    // 同 cwd 切到会话 2，随后会话 1 的在途请求回来（带着 repo-x）。
+    rerender({ ...base, sessionId: 2, cwd: "C:/w", touchedKey: "", panelVisible: true });
+    await act(async () => { releaseFirst([repo("C:/other/repo-x")]); });
+
+    await waitFor(() => expect(result.current.repos?.map((r) => r.root)).toEqual(["C:/w/repo-a"]));
+    const secondCall = api.getGitChangesOverview.mock.calls[1];
+    expect(secondCall[1]).not.toContain("C:/other/repo-x");
+  });
 });

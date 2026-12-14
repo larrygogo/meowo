@@ -32,12 +32,34 @@ export type JournalState = {
   loadEarlier: () => Promise<boolean | null>;
 };
 
+type OwnedJournal = {
+  owner: number;
+  list: JournalItem[] | null;
+  ready: boolean;
+  hasMore: boolean;
+  turnRunning: boolean;
+};
+
+const emptyJournal = (owner: number): OwnedJournal => ({
+  owner,
+  list: null,
+  ready: false,
+  hasMore: false,
+  turnRunning: false,
+});
+
 export function useJournal({ sessionId, live, cursorHint, onLoaded }: Options): JournalState {
-  const [list, setList] = useState<JournalItem[] | null>(null);
-  const [ready, setReady] = useState(false);
-  const [hasMore, setHasMore] = useState(false);
-  const [turnRunning, setTurnRunning] = useState(false);
+  // 日志状态挂上归属（owner），与 useSessionTimeline 同口径：切会话那一帧 effect 还没跑，
+  // 若不按归属屏蔽，下游的 useSessionActivity → useSessionChanges 会把上一会话改过的文件
+  // 当成本会话的 touched 发给后端，把别的项目的仓库永久粘进本会话（2026-12-14 客户反馈）。
+  const [state, setState] = useState<OwnedJournal>(() => emptyJournal(sessionId));
+  const owns = live && state.owner === sessionId;
+  const list = owns ? state.list : null;
+  const ready = owns ? state.ready : false;
+  const hasMore = owns ? state.hasMore : false;
+  const turnRunning = owns ? state.turnRunning : false;
   const turnRunningRef = useRef(false);
+  turnRunningRef.current = turnRunning;
   const timelineRef = useRef<JournalTimeline | null>(null);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
@@ -47,10 +69,15 @@ export function useJournal({ sessionId, live, cursorHint, onLoaded }: Options): 
   const render = useCallback((timeline: JournalTimeline) => {
     if (timelineRef.current !== timeline || sessionRef.current !== timeline.sessionId) return;
     const next = timeline.list();
-    setList(next);
     const running = next.some((item) => item.body.kind === "turn" && item.body.state === "running");
     turnRunningRef.current = running;
-    setTurnRunning(running);
+    setState((prev) => ({
+      owner: timeline.sessionId,
+      list: next,
+      ready: prev.owner === timeline.sessionId ? prev.ready : false,
+      hasMore: prev.owner === timeline.sessionId ? prev.hasMore : timeline.hasMore,
+      turnRunning: running,
+    }));
   }, []);
 
   const catchUp = useCallback(async (timeline: JournalTimeline) => {
@@ -63,17 +90,14 @@ export function useJournal({ sessionId, live, cursorHint, onLoaded }: Options): 
   }, [render]);
 
   useEffect(() => {
-    setList(null);
-    setHasMore(false);
+    setState(emptyJournal(sessionId));
     if (!live) {
       timelineRef.current = null;
       turnRunningRef.current = false;
-      setTurnRunning(false);
       return;
     }
     const timeline = new JournalTimeline(sessionId);
     timelineRef.current = timeline;
-    setReady(false);
     let retry: number | undefined;
     const load = () => {
       chatJournalSnapshot(sessionId)
@@ -82,8 +106,11 @@ export function useJournal({ sessionId, live, cursorHint, onLoaded }: Options): 
           const result = timeline.apply(batch);
           if (result !== "ignored") render(timeline);
           if (result === "gap") void catchUp(timeline);
-          setReady(true);
-          setHasMore(timeline.hasMore);
+          setState((prev) => ({
+            ...(prev.owner === timeline.sessionId ? prev : emptyJournal(timeline.sessionId)),
+            ready: true,
+            hasMore: timeline.hasMore,
+          }));
           // 长会话只读了尾部一页：顶上给「加载更早」（6.14）。
           onLoadedRef.current?.(timeline.hasMore);
         })
@@ -122,7 +149,7 @@ export function useJournal({ sessionId, live, cursorHint, onLoaded }: Options): 
     if (timelineRef.current !== timeline || sessionRef.current !== timeline.sessionId) return timeline.hasMore;
     timeline.prepend(batch);
     render(timeline);
-    setHasMore(timeline.hasMore);
+    setState((prev) => (prev.owner === timeline.sessionId ? { ...prev, hasMore: timeline.hasMore } : prev));
     return timeline.hasMore;
   }, [render]);
 

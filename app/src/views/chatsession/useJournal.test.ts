@@ -1,0 +1,105 @@
+import { renderHook, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { JournalBatch } from "../../generated/contracts/JournalBatch";
+import type { JournalItem } from "../../generated/contracts/JournalItem";
+
+const api = vi.hoisted(() => ({
+  chatJournalSnapshot: vi.fn(),
+  chatJournalSince: vi.fn(),
+}));
+vi.mock("../../api", () => api);
+vi.mock("../../hooks/useTauriEvent", () => ({ useTauriEvent: vi.fn() }));
+
+import { useJournal } from "./useJournal";
+
+const editItem = (id: string, path: string): JournalItem => ({
+  id,
+  ord: 1,
+  seq: 1,
+  turnId: "t1",
+  createdAt: 1000,
+  updatedAt: 1000,
+  body: {
+    kind: "tool_call",
+    name: "Edit",
+    toolKind: "edit",
+    title: path,
+    detail: { kind: "edit", path, old: "a", new: "b", replace_all: false, truncated: false },
+    state: "completed",
+  },
+});
+
+const batchOf = (sessionId: number, items: JournalItem[], hasMore = false): JournalBatch => ({
+  sessionId,
+  from: 0,
+  cursor: items.length,
+  reset: true,
+  hasMore,
+  items,
+});
+
+beforeEach(() => {
+  api.chatJournalSnapshot.mockReset();
+  api.chatJournalSince.mockReset();
+});
+
+describe("useJournal", () => {
+  it("切会话的首帧同步归零归属，下游 effect 拿不到上一会话的日志条目", async () => {
+    api.chatJournalSnapshot.mockImplementation((sessionId: number) => {
+      if (sessionId === 1) {
+        return Promise.resolve(batchOf(1, [
+          editItem("e1", "D:/other/repo-x/src/App.ts"),
+          { id: "turn1", ord: 2, seq: 2, turnId: "t1", createdAt: 1000, updatedAt: 1000, body: { kind: "turn", turnId: "t1", state: "running" } },
+        ], true));
+      }
+      return new Promise(() => {});
+    });
+
+    const seenInDownstreamEffect: Array<{ sessionId: number; list: JournalItem[] | null }> = [];
+    const { result, rerender } = renderHook(
+      ({ sessionId, live }: { sessionId: number; live: boolean }) => {
+        const journal = useJournal({ sessionId, live, cursorHint: 0 });
+        // 模拟 ChatWindow 里排在 useJournal 之后的 useSessionActivity → useSessionChanges：
+        // 切会话那一帧 commit 里的 effect 读到的必须是新会话（null），不能把旧会话改过的文件带进新会话。
+        useEffect(() => {
+          seenInDownstreamEffect.push({ sessionId, list: journal.list });
+        }, [sessionId, journal.list]);
+        return journal;
+      },
+      { initialProps: { sessionId: 1, live: true } },
+    );
+
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.list?.length).toBe(2);
+    expect(result.current.hasMore).toBe(true);
+    expect(result.current.turnRunning).toBe(true);
+    expect(result.current.turnRunningRef.current).toBe(true);
+
+    rerender({ sessionId: 2, live: true });
+
+    expect(result.current.list).toBeNull();
+    expect(result.current.ready).toBe(false);
+    expect(result.current.hasMore).toBe(false);
+    expect(result.current.turnRunning).toBe(false);
+    expect(result.current.turnRunningRef.current).toBe(false);
+    const forSession2 = seenInDownstreamEffect.filter((entry) => entry.sessionId === 2);
+    expect(forSession2.length).toBeGreaterThan(0);
+    expect(forSession2.every((entry) => entry.list === null)).toBe(true);
+  });
+
+  it("live 切回 false 时同步隐藏上一会话日志", async () => {
+    api.chatJournalSnapshot.mockResolvedValue(batchOf(1, [editItem("e1", "D:/a/x.ts")]));
+    const { result, rerender } = renderHook(
+      ({ sessionId, live }: { sessionId: number; live: boolean }) => useJournal({ sessionId, live, cursorHint: 0 }),
+      { initialProps: { sessionId: 1, live: true } },
+    );
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.list?.length).toBe(1);
+
+    rerender({ sessionId: 1, live: false });
+
+    expect(result.current.list).toBeNull();
+    expect(result.current.ready).toBe(false);
+  });
+});
