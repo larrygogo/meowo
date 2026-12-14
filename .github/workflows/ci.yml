@@ -136,6 +136,16 @@ jobs:
         working-directory: app
         run: bun run build:mobile
 
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: web
+          path: |
+            app/dist
+            app/dist-mobile
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
   frontend:
     needs: [build, unit]
     if: always()
@@ -145,8 +155,8 @@ jobs:
 
   check:
     name: ${{ matrix.task }} (${{ matrix.platform }})
-    needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.ui_only != 'true' }}
+    needs: [scope, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.scope.outputs.ui_only != 'true' }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -154,7 +164,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: [windows-latest, macos-latest]
-        task: [check, clippy, crates]
+        task: [check, clippy]
     runs-on: ${{ matrix.platform }}
     # 冷缓存 + macOS 全量编译约 15-25 分钟；默认 360 分钟的兜底只会烧配额。
     timeout-minutes: 60
@@ -164,7 +174,6 @@ jobs:
       # 这么做，这里补齐——同一仓库两套标准比两边都不 pin 更糟：会让人以为已经防住了。
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: 安装 Bun
-        if: matrix.task != 'crates'
         id: bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         # 版本钉在 .bun-version（与本地开发一致）：不钉时每次都拉最新版，新版刚发布时 runner 上没有缓存、
@@ -173,18 +182,10 @@ jobs:
         with:
           bun-version-file: .bun-version
       - name: 安装 Bun（重试）
-        if: matrix.task != 'crates' && steps.bun.outcome == 'failure'
+        if: steps.bun.outcome == 'failure'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
-      # setup-bun 只缓存 bun 二进制，不缓存包下载：没有这层缓存时每次 bun install
-      # 都全量走网络。key 按 lockfile 内容滚动。
-      - name: Bun 包缓存
-        if: matrix.task != 'crates'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
       # 不带 @stable：rustc/clippy 版本由 app/src-tauri/rust-toolchain.toml 固定，
       # 本地与 CI 必须同一版本（否则 -D warnings 下的 lint 集漂移 = 「在我机器上是好的」）。
       # components 也在那个文件里声明，这里不再重复。
@@ -201,25 +202,16 @@ jobs:
           cache-on-failure: false
           cache-workspace-crates: true
           key: complete-v2-${{ matrix.task }}
-      - name: 并行准备前端资源和 Rust sidecar
-        if: matrix.task != 'crates'
-        shell: bash
-        run: |
-          bun scripts/prepare-sidecar.mjs --debug &
-          reporter_pid=$!
-          bun scripts/fetch-conpty.mjs
-          cd app
-          bun install --frozen-lockfile
-          bun run build
-          bun run build:mobile
-          wait "$reporter_pid"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: web
+          path: app
+      - run: bun scripts/prepare-sidecar.mjs --debug
+      - run: bun scripts/fetch-conpty.mjs
       - name: Rust 测试
-        if: matrix.task != 'clippy'
-        env:
-          PACKAGES: ${{ matrix.task == 'check' && '-p meowo-app' || '--workspace --exclude meowo-app' }}
-        shell: bash
+        if: matrix.task == 'check'
         working-directory: app/src-tauri
-        run: cargo test $PACKAGES && git diff --exit-code -- ../src/generated/contracts ../src/generated/cli-text-deps.json
+        run: cargo test --workspace && git diff --exit-code -- ../src/generated/contracts ../src/generated/cli-text-deps.json
       # --all-targets 覆盖测试/示例代码：不带它时 #[cfg(test)] 里的 lint 完全不检查，
       # 而本地开发普遍带（本地比 CI 严 = CI 门禁形同虚设）。matrix 含 macos-latest，
       # macOS 专属模块（src/macos/**）**只有**在这里才被编译——Windows 开发机无法交叉
