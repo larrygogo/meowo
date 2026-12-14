@@ -144,6 +144,7 @@ jobs:
       - run: test "${{ needs.build.result }}" = success && test "${{ needs.unit.result }}" = success
 
   check:
+    name: ${{ matrix.task }} (${{ matrix.platform }})
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.ui_only != 'true' }}
     env:
@@ -153,6 +154,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: [windows-latest, macos-latest]
+        task: [check, clippy]
     runs-on: ${{ matrix.platform }}
     # 冷缓存 + macOS 全量编译约 15-25 分钟；默认 360 分钟的兜底只会烧配额。
     timeout-minutes: 60
@@ -194,10 +196,9 @@ jobs:
         with:
           # workspace 根在 app/src-tauri（全部 Rust 都住那里），target/ 也在它下面。
           workspaces: app/src-tauri
-          # 默认只在 job 成功时落盘缓存——而「PR 上连续修 lint」恰恰是连续失败的场景，
-          # 不开这个每推一次都从零编译整个依赖树。
-          cache-on-failure: true
-          key: compact-debug-v1
+          cache-on-failure: false
+          cache-workspace-crates: true
+          key: complete-v2-${{ matrix.task }}
       - name: 并行准备前端资源和 Rust sidecar
         shell: bash
         run: |
@@ -210,6 +211,9 @@ jobs:
           bun run build:mobile
           wait "$reporter_pid"
       - name: Rust 测试
+        if: matrix.task == 'check'
+        env:
+          RUST_TEST_THREADS: "8"
         working-directory: app/src-tauri
         run: cargo test --workspace && git diff --exit-code -- ../src/generated/contracts ../src/generated/cli-text-deps.json
       # --all-targets 覆盖测试/示例代码：不带它时 #[cfg(test)] 里的 lint 完全不检查，
@@ -218,6 +222,7 @@ jobs:
       # 验证它（objc2 要编译 Objective-C，需 macOS SDK；实测不可行），改那些文件后
       # 必须靠这条 CI 兜底，本地全绿不代表它们能编译。
       - name: Rust clippy
+        if: matrix.task == 'clippy'
         working-directory: app/src-tauri
         run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -325,7 +330,7 @@ jobs:
           # 与 check job 分开的 key：那边是 cargo check/clippy 的产物，这边是
           # `--features e2e` 的 debug 二进制，profile 与 feature 都不同，混用只会互相顶掉。
           key: e2e
-          cache-on-failure: true
+          cache-on-failure: false
       - name: 安装前端依赖
         working-directory: app
         run: bun install --frozen-lockfile
