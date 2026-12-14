@@ -92,6 +92,15 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("新建会话表单（新建页）", () => {
+  it("上次选择已卸载时清除记录并优先使用默认 Agent", async () => {
+    localStorage.setItem("meowo-last-agent", "kimi");
+    api.listAgents.mockResolvedValue(descriptors(["claude", "codex"]));
+    api.getSettings.mockResolvedValue({ default_agent: "codex" });
+    renderPage();
+    await waitFor(() => expect(pill("nsp-agent").textContent).toContain("Codex"));
+    expect(localStorage.getItem("meowo-last-agent")).toBeNull();
+  });
+
   it("清空草稿后仍记住手动选择的 Agent", async () => {
     renderPage();
     await screen.findByTestId("nsp-agent");

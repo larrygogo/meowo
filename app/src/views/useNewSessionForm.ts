@@ -115,11 +115,7 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   const [provider, setProviderState] = useState<AgentId>(() => {
     if (startProvider) return startProvider;
     if (draft?.provider) return draft.provider;
-    try {
-      return localStorage.getItem("meowo-last-agent") ?? "";
-    } catch {
-      return "";
-    }
+    return lastAgent() ?? "";
   });
   // 用户操作入口才记进草稿；最近目录预填、默认 Agent、未装时换人这些自动改动走 *State，不记
   // （PR #287 审查：打开就整份写入，设置里改的默认 Agent / 最近目录下次都不生效）。
@@ -129,9 +125,7 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   };
   const setProvider = (value: AgentId) => {
     setProviderState(value);
-    try {
-      localStorage.setItem("meowo-last-agent", value);
-    } catch {}
+    rememberAgent(value);
     saveStoredNewSessionDraft({ provider: value });
   };
   const [recent, setRecent] = useState<string[]>([]);
@@ -316,11 +310,19 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   // 选中的却是 claude，没有一个字解释。记下「本来要用谁」，在 Agent 区下说一句。
   const [swappedFrom, setSwappedFrom] = useState<string | null>(null);
   useEffect(() => {
-    if (provider && avail && avail.length > 0 && !avail.includes(provider)) {
+    if (!agents || !provider) return;
+    const installed = agents.filter((agent) => agent.installed).map((agent) => agent.id);
+    if (installed.includes(provider)) return;
+    if (lastAgent() === provider) rememberAgent(null);
+    if (!installed.length) return;
+    let cancelled = false;
+    getSettings().then((settings) => settings?.default_agent).catch(() => null).then((preferred) => {
+      if (cancelled) return;
       setSwappedFrom(provider);
-      setProviderState(avail[0]);
-    }
-  }, [avail, provider]);
+      setProviderState(preferred && installed.includes(preferred) ? preferred : installed[0]);
+    });
+    return () => { cancelled = true; };
+  }, [agents, provider]);
   // 只在会话里能切的栏（Codex 协作模式）没有启动参数，新建页不显示。
   // CLI 自己配置里的默认值、模型清单、自定义 agent：打开新建页、换 agent、换目录时现读
   // （leader 2026-11-14：新建页的选项与默认值来自 CLI 当前配置）。
@@ -487,3 +489,4 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     surface, setSurface, supportsChat,
   };
 }
+import { lastAgent, rememberAgent } from "./lastAgent";
