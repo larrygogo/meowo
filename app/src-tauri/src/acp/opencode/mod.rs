@@ -944,8 +944,22 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
+            let timeout = std::time::Duration::from_secs(10);
+            listener.set_nonblocking(true).unwrap();
             for _ in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
+                let deadline = std::time::Instant::now() + timeout;
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(std::time::Instant::now() < deadline, "missing slash request");
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        Err(error) => panic!("accept failed: {error}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(timeout)).unwrap();
                 use std::io::{BufRead, BufReader};
                 let mut reader = BufReader::new(&stream);
                 let mut req = String::new();
@@ -964,9 +978,9 @@ mod tests {
                 }
                 reader.read_exact(&mut vec![0; length]).unwrap();
                 if req.starts_with("POST /session/ses_1/summarize ") {
-                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}");
                 } else {
-                    let _ = stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 19\r\n\r\n{\"error\":\"timeout\"}");
+                    let _ = stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 19\r\n\r\n{\"error\":\"timeout\"}");
                 }
             }
         });
