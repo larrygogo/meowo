@@ -212,8 +212,6 @@ jobs:
           wait "$reporter_pid"
       - name: Rust 测试
         if: matrix.task == 'check'
-        env:
-          RUST_TEST_THREADS: "8"
         working-directory: app/src-tauri
         run: cargo test --workspace && git diff --exit-code -- ../src/generated/contracts ../src/generated/cli-text-deps.json
       # --all-targets 覆盖测试/示例代码：不带它时 #[cfg(test)] 里的 lint 完全不检查，
