@@ -202,9 +202,9 @@ jobs:
           cache-workspace-crates: true
           key: complete-v2-${{ matrix.task }}
       - name: 并行准备前端资源和 Rust sidecar
+        if: matrix.task != 'crates'
         shell: bash
         run: |
-        if: matrix.task != 'crates'
           bun scripts/prepare-sidecar.mjs --debug &
           reporter_pid=$!
           bun scripts/fetch-conpty.mjs
