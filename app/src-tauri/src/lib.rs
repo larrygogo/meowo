@@ -17,6 +17,7 @@ mod chat_choices;
 mod chat_forms;
 mod chat_views;
 mod chat_files;
+mod device_context;
 mod chat_orphans;
 mod chat_search;
 mod chat_images;

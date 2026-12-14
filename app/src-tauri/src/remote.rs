@@ -1026,7 +1026,7 @@ async fn gzip_if_accepted(resp: Response, req_headers: &HeaderMap) -> Response {
 
 tokio::task_local! {
     /// 本次 /rpc 请求的 Host 头（只给 preview_open 用；dispatch 的其余分支不看它）。
-    static REQUEST_HOST: Option<String>;
+    pub(crate) static REQUEST_HOST: Option<String>;
 }
 
 // 各臂参数结构体住在 meowo_protocol::bridge（camelCase + deny_unknown_fields 由那边的
