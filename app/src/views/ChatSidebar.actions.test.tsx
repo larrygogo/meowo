@@ -5,6 +5,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const invoke = vi.hoisted(() => vi.fn());
+let refresh: () => void;
+vi.mock("../hooks/useBoardRefresh", () => ({
+  useBoardRefresh: (callback: () => void) => { refresh = callback; },
+}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 vi.mock("../platform", () => ({ isMac: () => false }));
@@ -38,7 +42,7 @@ const archived = () => invoke.mock.calls.filter(([c]) => c === "set_archived").m
 
 function setup(items: LiveSession[], activeId = 99) {
   invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
-    if (command === "get_live_sessions_page") return Promise.resolve(items);
+    if (command === "get_live_sessions_page" && !handlers[command]) return Promise.resolve(items);
     if (command === "get_settings") return Promise.resolve({ card_menu_mode: "context" });
     if (command === "confirm_dialog") { confirms.push(String(args?.message)); return Promise.resolve(confirmAnswer); }
     const handler = handlers[command];
@@ -52,6 +56,26 @@ const row = async (name: string) => (await screen.findByRole("button", { name: n
 const tick = (ms = 10) => act(() => new Promise((r) => setTimeout(r, ms)));
 
 afterEach(cleanup);
+it("手机轮询在标记完成期间返回或晚于写入返回，都不会让会话重新出现", async () => {
+  const items = [session(1, "待完成"), session(2, "保留")];
+  let finish!: () => void;
+  handlers.set_archived = () => new Promise<void>((resolve) => { finish = resolve; });
+  setup(items);
+  fireEvent.contextMenu(await row("待完成"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "标记完成" }));
+  await waitFor(() => expect(archived()).toEqual([1]));
+  expect(screen.queryByText("待完成")).toBeNull();
+  await act(async () => refresh());
+  expect(screen.queryByText("待完成")).toBeNull();
+  let respond!: () => void;
+  handlers.get_live_sessions_page = () => new Promise((resolve) => { respond = () => resolve(items); });
+  await act(async () => refresh());
+  await act(async () => finish());
+  handlers.get_live_sessions_page = () => [session(2, "已刷新")];
+  await act(async () => respond());
+  expect(screen.queryByText("待完成")).toBeNull();
+  expect(await row("已刷新")).toBeTruthy();
+});
 beforeEach(() => {
   invoke.mockReset();
   localStorage.clear();

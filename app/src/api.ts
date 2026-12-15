@@ -1025,9 +1025,24 @@ export function setPushPaused(paused: boolean): Promise<void> {
   return invoke("set_push_paused", { paused } satisfies SetPushPausedArgs);
 }
 
-/** 归档 / 还原会话（键为 DB 数字主键，不是 cc_session_id）。 */
-export function setArchived(sessionId: number, archived: boolean): Promise<void> {
-  return invoke("set_archived", { sessionId, archived } satisfies SetArchivedArgs);
+const pendingArchives = new Map<number, { archived: boolean }>();
+let archiveRevision = 0;
+
+// 手机轮询可能在归档写入前读到旧列表，写入后才返回。跨过写入结果的读需要重取，
+// 写入还没结束时则只滤掉正在离开当前标签页的会话。
+export function sidebarArchiveState() {
+  return { revision: archiveRevision, pending: pendingArchives };
+}
+
+export async function setArchived(sessionId: number, archived: boolean): Promise<void> {
+  const change = { archived };
+  pendingArchives.set(sessionId, change);
+  try {
+    await invoke("set_archived", { sessionId, archived } satisfies SetArchivedArgs);
+  } finally {
+    if (pendingArchives.get(sessionId) === change) pendingArchives.delete(sessionId);
+    archiveRevision++;
+  }
 }
 
 /** 会话所在 worktree 能不能清理（PR 已合并、无改动、无未推提交…）。判定全在桌面端，手机端经桥拿同一份。 */
