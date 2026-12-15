@@ -5,9 +5,13 @@
 import type { AgentId } from "../../api";
 import type { SessionSurface } from "../sessionSurface";
 
+export type AnnotationBox = { x: number; y: number; w: number; h: number; note: string };
 export type Attachment = { path: string; name: string; image: boolean;
   /** 字节数，仅粘贴来源有（File.size 现成）；文件选择器只给路径，拿大小要多一次 IPC，不值。 */
-  size?: number };
+  size?: number;
+  /** 再次标注从原图恢复可编辑的框。保留原说明块，用于辨认用户改过的正文。 */
+  annotation?: { label: string; source: string; boxes: AnnotationBox[]; block: string };
+};
 
 /** 附件卡片的体积行。附件都是本地小文件，GB 档没有出场机会。 */
 export function formatBytes(bytes: number): string {

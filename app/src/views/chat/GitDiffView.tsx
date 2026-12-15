@@ -873,7 +873,8 @@ function cappedCache<T>(prev: Map<string, T>, key: string, value: T): Map<string
 }
 
 /** 「文件」页签：可搜索（文件名 + 内容）的懒加载目录树 + 单文件文本查看（返回行 + pre 文本）。 */
-export function FilesView({ cwd, sessionCwd = null, live = false, reveal = null, onRevealed, client = workspaceFileClient }: {
+export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, reveal = null, onRevealed, client = workspaceFileClient }: {
+  rootPicker?: ReactNode;
   cwd: string;
   /** 会话原始目录：远程端用它授权虚拟工作区的实体目录。 */
   sessionCwd?: string | null;
@@ -1406,7 +1407,7 @@ export function FilesView({ cwd, sessionCwd = null, live = false, reveal = null,
       <div className="chat-files-browse">
       <div className="chat-files-head">
         <FolderIcon />
-        <span className="chat-files-root" data-tip={cwd}>{folderName(cwd)}</span>
+        {rootPicker ?? <span className="chat-files-root" data-tip={cwd}>{folderName(cwd)}</span>}
         <button type="button" className="chat-diff-iconbtn" aria-label={t.chat.filesRefreshTree} data-tip={t.chat.filesRefreshTree} onClick={refreshTree}>
           <RefreshIcon />
         </button>

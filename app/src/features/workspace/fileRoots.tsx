@@ -1,3 +1,4 @@
+import { Dropdown } from "../../views/menu";
 import { folderName } from "../../paths";
 import { useT } from "../../i18n";
 import { useWorkspaces, workspaceOf } from "../../workspaces";
@@ -52,26 +53,26 @@ export function useWorkspaceFileRoots(
   return workspaceFileRootModel(cwd, selectedRoot, workspaceOf(cwd)?.dirs ?? [], extraRoots);
 }
 
-export function WorkspaceFileRootTabs({ root, roots, onSelect }: {
+export function WorkspaceFileRootPicker({ root, roots, onSelect }: {
   root: string;
   roots: readonly FileRootItem[];
   onSelect: (root: string) => void;
 }) {
   const t = useT();
-  if (roots.length === 0) return null;
+  const current = roots.find(item => sameFileRoot(item.path, root));
   return (
-    <div className="files-roots" role="group" aria-label={t.chat.filesRepoSwitch}>
-      {roots.map((item) => (
-        <button
-          key={item.path}
-          type="button"
-          aria-pressed={sameFileRoot(item.path, root)}
-          data-tip={item.path}
-          onClick={() => onSelect(item.path)}
-        >
-          {item.label || t.chat.filesWorkdir}
-        </button>
-      ))}
+    <div className="files-roots" data-tip={root}>
+      <Dropdown
+        align="left"
+        label={t.chat.filesRepoSwitch + " · " + (current?.label || folderName(root))}
+        value={current?.path ?? root}
+        options={roots.map(item => ({
+          value: item.path,
+          label: item.label || folderName(item.path),
+          sub: item.label ? item.path : t.chat.filesWorkdir + " · " + item.path,
+        }))}
+        onChange={onSelect}
+      />
     </div>
   );
 }
