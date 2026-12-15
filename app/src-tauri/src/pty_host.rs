@@ -128,6 +128,9 @@ impl PtyHost for AppPtyHost {
     fn open_chat_window_quiet(&self, app: tauri::AppHandle, session_id: i64) {
         crate::window::open_chat_window_quiet(app, session_id);
     }
+    fn terminal_is_light(&self, app: &tauri::AppHandle) -> bool {
+        !crate::window::theme_is_dark(app, &crate::settings::load_settings().theme)
+    }
 
     fn prepare_shell_command(&self, command: &mut CommandBuilder, shell: &str) {
         crate::shell_claude::prepare(command, shell);

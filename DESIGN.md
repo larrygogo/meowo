@@ -280,7 +280,7 @@ Meowo 是放在桌面边上、长时间开着的工具：看板贴纸告诉你�
 - **交互底色**固定四级：`fill-hover`、`fill-selected`、`fill-selected-hover`、`fill-tab`；控件默认透明。
 - **细线**：除 `border` 外还有 `--line-subtle`（白 5%）和 `--line-strong`（白 18%），浅色换成黑 5% / 15%。
 - **语法色与工具着色**（`--cc-syn-*`，深色）：keyword `#c4a0f5`、string `#b9cf9c`、number `#f58fc8`、comment `#9b9d94`、func `#7ab6ff`、type `#d9cfa4`、attr `#e9b8cd`、builtin `#62d0ec`。和青柠、状态色两两色差 ΔE2000 ≥ 10；工具行着色复用语法色。
-- **终端**不论主题恒为深底（`--term-*`），光标是青柠。
+- **终端**跟随主题明暗（`--term-*`）：深色底 `#101112` 配青柠光标，浅色底 `#fdfdfe` 配墨色光标、浅色 ANSI 16 色板与 xterm 最小对比度保护（4.5:1）。
 - **贴纸底色**是用户可选的预设（无色、经典、石青、苔绿、暮紫、玫粉、琥珀），每种预设有深浅两套低饱和底色，配合不透明度和系统材质使用，定义在 `@app/src/appearance.ts`。
 
 以上对比度约束有测试守护（`brandPalette.test.ts`、`a11yStyles.test.ts`），改色值时不达标会直接失败。交互底色、文字档和 `primary-soft` 都是半透明色，对比度要先叠到实际底色上再算，测试就是这样算的；直接拿两个半透明值比会得出 1:1。
