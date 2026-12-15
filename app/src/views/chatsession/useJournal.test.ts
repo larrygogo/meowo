@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   chatJournalSince: vi.fn(),
 }));
 vi.mock("../../api", () => api);
+vi.mock("../../remoteMode", () => ({ remoteUi: () => true }));
 vi.mock("../../hooks/useTauriEvent", () => ({ useTauriEvent: vi.fn() }));
 
 import { useJournal } from "./useJournal";
@@ -45,6 +46,29 @@ beforeEach(() => {
 });
 
 describe("useJournal", () => {
+  it("手机从列表返回时直接恢复正文和分页，只补离开后的变化", async () => {
+    const first = editItem("a", "a.ts");
+    api.chatJournalSnapshot.mockResolvedValueOnce(batchOf(1, [first], true))
+      .mockImplementation(() => new Promise(() => {}));
+    api.chatJournalSince.mockResolvedValue({
+      sessionId: 1, reset: false, from: 1, cursor: 2,
+      items: [{ ...editItem("b", "b.ts"), ord: 2, seq: 2 }],
+    });
+    const { result, rerender } = renderHook(
+      (id: number) => useJournal({ sessionId: id, live: id > 0, cursorHint: 1 }),
+      { initialProps: 1 },
+    );
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    rerender(0);
+    expect(result.current.list).toBeNull();
+    rerender(1);
+    expect(result.current.list).toEqual([first]);
+    expect(result.current.hasMore).toBe(true);
+    await waitFor(() => expect(result.current.list).toHaveLength(2));
+    expect(api.chatJournalSince).toHaveBeenCalledWith(1, 1);
+    expect(api.chatJournalSnapshot).toHaveBeenCalledTimes(1);
+  });
+
   it("切会话的首帧同步归零归属，下游 effect 拿不到上一会话的日志条目", async () => {
     api.chatJournalSnapshot.mockImplementation((sessionId: number) => {
       if (sessionId === 1) {
