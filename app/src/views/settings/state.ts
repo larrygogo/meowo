@@ -150,6 +150,7 @@ export function useSettingsState() {
         sharedRef.current = next;
         setSettingsState(next);
         await setSettings(next);
+        if (p.default_agent) rememberAgent(null);
         setLastError(null);
         return null;
       } catch (err) {
@@ -175,3 +176,4 @@ export function useSettingsState() {
   const clearError = () => setLastError(null);
   return [settings, patch, lastError, clearError] as const;
 }
+import { rememberAgent } from "../lastAgent";

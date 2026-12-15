@@ -17,6 +17,7 @@ import { descriptors } from "../../test/agents";
 import { zh } from "../../i18n/zh";
 
 beforeEach(() => {
+  localStorage.removeItem("meowo-last-agent");
   localStorage.removeItem("meowo-new-session-draft");
   (globalThis as Record<string, unknown>).__MEOWO_REMOTE__ = true;
   Object.values(api).forEach((m) => m.mockReset());

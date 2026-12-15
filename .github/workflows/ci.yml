@@ -154,7 +154,27 @@ jobs:
       - run: test "${{ needs.build.result }}" = success && test "${{ needs.unit.result }}" = success
 
   check:
-    name: ${{ matrix.task }} (${{ matrix.platform }})
+    name: check (${{ matrix.platform }})
+    needs: [scope, build, rust]
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows-latest, macos-latest]
+    runs-on: ubuntu-latest
+    steps:
+      - name: 验证构建与 Rust 矩阵结果
+        run: |
+          test "${{ needs.scope.result }}" = success
+          test "${{ needs.build.result }}" = success
+          if [[ "${{ needs.scope.outputs.ui_only }}" == true ]]; then
+            test "${{ needs.rust.result }}" = skipped
+          else
+            test "${{ needs.rust.result }}" = success
+          fi
+
+  rust:
+    name: Rust ${{ matrix.task }} (${{ matrix.platform }})
     needs: [scope, build]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.scope.outputs.ui_only != 'true' }}
     env:
