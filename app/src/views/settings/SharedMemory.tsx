@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { busyProps } from "../../busyButton";
 import { invoke } from "@tauri-apps/api/core";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
@@ -45,27 +46,27 @@ export function SharedMemory() {
         <div className="row-desc">{labels.hint}</div>
         <input type="search" aria-label={labels.search} placeholder={labels.search} value={query}
           onChange={event => { setQuery(event.target.value); setConfirm(undefined); }} />
-        <button type="button" className="sbtn" disabled={busy} onClick={() => refresh()}>{labels.refresh}</button>
+        <button type="button" className="sbtn" {...busyProps(busy, () => refresh())}>{labels.refresh}</button>
         {error && <div role="alert" className="row-desc is-error">{error}</div>}
         {!busy && !error && matches?.length === 0 && <div className="row-desc">{labels.empty}</div>}
       </div>
     </div>
     {matches?.map(item => <div className="row" key={item.id}>
       <div className="row-text" style={{ overflowWrap: "anywhere" }}>
-        {draft?.id === item.id ? <input value={draft.text} aria-label={labels.edit} disabled={busy}
+        {draft?.id === item.id ? <input value={draft.text} aria-label={labels.edit} readOnly={busy}
           onChange={event => setDraft({ ...draft, text: event.target.value })} /> : <div className="row-label">{item.text}</div>}
         <div className="row-desc">{item.scope || labels.global} · {labels.session} #{item.session}</div>
       </div>
       {draft?.id === item.id ? <>
-        <button type="button" className="sbtn" disabled={busy} onClick={() => setDraft(undefined)}>{labels.cancel}</button>
-        <button type="button" className="sbtn" disabled={busy || !draft.text.trim()} onClick={() => refresh(undefined, draft)}>{labels.approve}</button>
+        <button type="button" className="sbtn" {...busyProps(busy, () => setDraft(undefined))}>{labels.cancel}</button>
+        <button type="button" className="sbtn" disabled={!draft.text.trim()} {...busyProps(busy, () => refresh(undefined, draft))}>{labels.approve}</button>
       </> : <>
       {confirm === item.id && <button type="button" className="sbtn" onClick={() => setConfirm(undefined)}>{labels.cancel}</button>}
-      <button type="button" className="sbtn" disabled={busy} onClick={() => {
+      <button type="button" className="sbtn" {...busyProps(busy, () => {
         if (confirm === item.id) void refresh(item.id);
         else setConfirm(item.id);
-      }}>{confirm === item.id ? labels.confirm : labels.forget}</button>
-      {confirm !== item.id && <button type="button" className="sbtn" disabled={busy || !!draft} onClick={() => setDraft(item)}>{item.expired ? labels.expired : item.pending ? labels.review : labels.edit}</button>}
+      })}>{confirm === item.id ? labels.confirm : labels.forget}</button>
+      {confirm !== item.id && <button type="button" className="sbtn" disabled={!!draft} {...busyProps(busy, () => setDraft(item))}>{item.expired ? labels.expired : item.pending ? labels.review : labels.edit}</button>}
       </>}
     </div>)}
   </details>;

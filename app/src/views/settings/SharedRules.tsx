@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { busyProps } from "../../busyButton";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useT } from "../../i18n";
@@ -77,7 +78,8 @@ export function SharedRules() {
       <div className="row">
         <div className="row-text" style={{ minWidth: 0, display: "grid", gap: 8 }}>
           <div className="row-desc">{labels.hint}</div>
-          <select aria-label={labels.scope} value={scope} disabled={busy} onChange={event => {
+          <select aria-label={labels.scope} value={scope} aria-disabled={busy} onChange={event => {
+            if (busy) return;
             const value = event.target.value;
             if (value !== "pick") return setScope(value);
             void open({ directory: true }).then(path => {
@@ -88,13 +90,13 @@ export function SharedRules() {
             <option value="pick">{labels.pick}</option>
             {[...paths].map(path => <option key={path} value={path}>{path}</option>)}
           </select>
-          <textarea aria-label={labels.title} rows={4} disabled={busy || !draft} value={(scope ? draft?.projects[scope] : draft?.global) ?? ""}
+          <textarea aria-label={labels.title} rows={4} disabled={!draft} readOnly={busy} value={(scope ? draft?.projects[scope] : draft?.global) ?? ""}
             onChange={event => edit(event.target.value)} style={{ resize: "vertical", minWidth: 0, padding: 8, font: "inherit", color: "inherit", background: "var(--bg)", borderRadius: 6 }} />
           {error != null && <div role="alert" className="row-desc is-error">{formatBackendError(error, t.locale)}</div>}
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <button className="sbtn btn-primary" type="button" disabled={busy || !dirty} onClick={save}>{labels.save}</button>
+            <button className="sbtn btn-primary" type="button" disabled={!dirty} {...busyProps(busy, save)}>{labels.save}</button>
             {saved && <span role="status" className="row-desc">{labels.saved}</span>}
-            {error != null && <button type="button" className="sbtn" disabled={busy} onClick={() => { setBusy(true); setRevision(value => value + 1); }}>{dirty ? labels.reset : labels.reload}</button>}
+            {error != null && <button type="button" className="sbtn" {...busyProps(busy, () => { setBusy(true); setRevision(value => value + 1); })}>{dirty ? labels.reset : labels.reload}</button>}
           </div>
           {workspaces.length > 0 && <details>
             <summary className="row-desc" style={{ cursor: "pointer" }}>{labels.files}</summary>

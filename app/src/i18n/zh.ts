@@ -2306,7 +2306,7 @@ export const zh = {
       pick: "选择文件夹…",
       files: "工作区说明文件", check: "重新检查", current: "与已保存规则一致", pending: "下次启动时更新", edited: "文件已修改，已暂停刷新", unknown: "无法确认",
       title: "公共规则", scope: "适用范围", global: "全部工作区", save: "保存全部", saved: "已保存", reload: "重新载入", reset: "放弃草稿并重新载入",
-      hint: "单目录工作区加载对应项目规则。直接打开目录时，智能体可通过 session_context 读取规则。清空后保存即可移除。",
+      hint: "单目录工作区加载对应项目规则。直接打开目录时，Agent 可通过 session_context 读取规则。清空后保存即可移除。",
     },
     networkGroup: "网络",
     // 设置页分组（对照 Kimi 设置的分节）。
