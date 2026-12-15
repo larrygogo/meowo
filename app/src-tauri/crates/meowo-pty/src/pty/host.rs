@@ -119,6 +119,8 @@ pub trait PtyHost: Send + Sync {
     fn chat_window_in_view(&self, app: &tauri::AppHandle) -> bool;
     /// 不抢焦点地打开对话窗到指定会话。
     fn open_chat_window_quiet(&self, app: tauri::AppHandle, session_id: i64);
+    /// 宿主当前生效主题是否为浅色（含 system 跟随系统解析结果），用于启动 PTY 时写入 `COLORFGBG`。
+    fn terminal_is_light(&self, app: &tauri::AppHandle) -> bool;
 
     // ── 面板终端（shell_terminal，不经 broker）──
 
@@ -217,6 +219,9 @@ impl PtyHost for NoopHost {
         false
     }
     fn open_chat_window_quiet(&self, _: tauri::AppHandle, _: i64) {}
+    fn terminal_is_light(&self, _: &tauri::AppHandle) -> bool {
+        false
+    }
     /// 不注入 claude 函数，只做宿主注入失败时的那条退路：非 PowerShell 一律按登录 shell（`-l`）起。
     /// 这样 shell_terminal 的单测起的 shell 和产品里注入失败时同形，也不在测试里写账号指针和包装脚本。
     fn prepare_shell_command(&self, command: &mut CommandBuilder, shell: &str) {

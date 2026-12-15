@@ -57,6 +57,15 @@ pub(crate) fn record_input(session: i64) {
     }
 }
 
+pub(crate) fn rebind_input(from: i64, to: i64) {
+    let Ok(mut inputs) = INPUTS.lock() else { return };
+    let Some(previous) = inputs.0.remove(&from) else { return };
+    let current = inputs.0.entry(to).or_insert(previous);
+    if previous.1 > current.1 {
+        *current = previous;
+    }
+}
+
 pub(crate) fn hint(app: &tauri::AppHandle, session: i64) -> String {
     let source = INPUTS.lock().map(|inputs| inputs.source(session, Instant::now())).unwrap_or("未知");
     let focused = app.get_window("chat").and_then(|window| window.is_focused().ok()).unwrap_or(false);
@@ -81,6 +90,55 @@ pub(crate) fn hint(app: &tauri::AppHandle, session: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn recent_source(session: i64) -> &'static str {
+        INPUTS.lock().unwrap().source(session, Instant::now())
+    }
+
+    #[tokio::test]
+    async fn verify_phone_scope_handoff() {
+        let stable = 981226;
+        record_input(stable);
+        assert_eq!(recent_source(stable), "电脑");
+        crate::remote::REQUEST_HOST
+            .scope(Some("localhost".to_string()), async {
+                tokio::task::spawn_blocking(|| ()).await.unwrap();
+                record_input(stable);
+            })
+            .await;
+        assert_eq!(recent_source(stable), "手机桥");
+        assert_eq!(recent_source(stable + 1), "未知");
+        record_input(stable);
+        assert_eq!(recent_source(stable), "电脑");
+    }
+
+    #[test]
+    fn rebinding_keeps_latest_source() {
+        use crate::pty::PtyHost;
+        let provisional = -981229;
+        let stable = 981229;
+        let now = Instant::now();
+        {
+            let mut inputs = INPUTS.lock().unwrap();
+            inputs.record(provisional, false, now - Duration::from_secs(2));
+            inputs.record(stable, true, now);
+        }
+        crate::pty_host::AppPtyHost.reassign_panels(provisional, stable);
+        assert_eq!(recent_source(stable), "手机桥");
+        assert_eq!(recent_source(provisional), "未知");
+    }
+
+    #[test]
+    fn verify_first_submit_after_rebinding() {
+        use crate::pty::PtyHost;
+        let provisional = -981228;
+        let stable = 981228;
+        assert!(submitted("\r"));
+        record_input(provisional);
+        assert_eq!(recent_source(provisional), "电脑");
+        crate::pty_host::AppPtyHost.reassign_panels(provisional, stable);
+        assert_eq!(recent_source(stable), "电脑");
+    }
 
     #[test]
     fn visible_surface_and_input() {

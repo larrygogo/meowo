@@ -3267,3 +3267,9 @@ fn pty_exit_keeps_chat_token_issued_for_same_session() {
     assert!(broker.chat_token_owner(&chat).is_none());
     assert!(!broker.attach.chat_tokens.lock().unwrap().contains(&chat));
 }
+
+#[test]
+fn colorfgbg_matches_terminal_theme() {
+    assert_eq!(colorfgbg(false), "15;0");
+    assert_eq!(colorfgbg(true), "0;15");
+}

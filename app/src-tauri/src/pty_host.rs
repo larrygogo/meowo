@@ -112,6 +112,7 @@ impl PtyHost for AppPtyHost {
         let _ = (db, from, to);
     }
     fn reassign_panels(&self, from: i64, to: i64) {
+        crate::device_context::rebind_input(from, to);
         crate::browser_agent::reassign_panels(from, to);
     }
     fn migrate_queued_settings(&self, from: i64, to: i64) {
@@ -139,6 +140,9 @@ impl PtyHost for AppPtyHost {
     }
     fn open_chat_window_quiet(&self, app: tauri::AppHandle, session_id: i64) {
         crate::window::open_chat_window_quiet(app, session_id);
+    }
+    fn terminal_is_light(&self, app: &tauri::AppHandle) -> bool {
+        !crate::window::theme_is_dark(app, &crate::settings::load_settings().theme)
     }
 
     fn prepare_shell_command(&self, command: &mut CommandBuilder, shell: &str) {

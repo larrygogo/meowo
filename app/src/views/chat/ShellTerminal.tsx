@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
-import { terminalTheme } from "../terminalTheme";
+import { subscribeTerminalTheme, terminalContrastRatio, terminalTheme } from "../terminalTheme";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -55,6 +55,12 @@ export function ShellTerminal({ id, visible, onRestart }: {
       lineHeight: style.line,
       scrollback: 5000,
       theme: terminalTheme(),
+      minimumContrastRatio: terminalContrastRatio(),
+    });
+    const stopTheme = subscribeTerminalTheme(() => {
+      if (!terminal.options) return;
+      terminal.options.theme = terminalTheme();
+      terminal.options.minimumContrastRatio = terminalContrastRatio();
     });
     termRef.current = terminal;
     const fit = new FitAddon();
@@ -148,6 +154,7 @@ export function ShellTerminal({ id, visible, onRestart }: {
 
     return () => {
       disposed = true;
+      stopTheme();
       observer.disconnect();
       input.dispose();
       resize.dispose();

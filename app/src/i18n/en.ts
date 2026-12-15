@@ -2009,6 +2009,7 @@ export const en: Dict = {
       pick: "Choose folder…",
       files: "Workspace instruction files", check: "Check again", current: "Matches saved rules", pending: "Updates on next launch", edited: "Local edits detected, updates paused", unknown: "Unverified",
       title: "Shared rules", scope: "Scope", global: "All workspaces", save: "Save all", saved: "Saved", reload: "Reload", reset: "Discard drafts and reload",
+      placeholder: "Write shared rules for this scope. Clear and save to remove.",
       hint: "Single-folder workspaces load project rules. In a directly opened folder, agents can request rules via session_context. Clear and save to remove.",
     },
     networkGroup: "Network",
