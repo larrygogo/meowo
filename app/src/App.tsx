@@ -20,7 +20,7 @@ import type { IslandCompactStyle } from "./api";
 import { type Item, type Tab } from "./views/sticker/types";
 import { Island, IslandStrip, ISLAND_ALERT_SIZE, ISLAND_EAR, ISLAND_PILL_HEIGHT, ISLAND_STRIP_SIZE } from "./views/Island";
 import { IslandPanel } from "./views/island/IslandPanel";
-import { liveIslandUsage, orderIslandUsage, useIslandUsage } from "./views/island/useIslandUsage";
+import { liveIslandUsage, useIslandUsage } from "./views/island/useIslandUsage";
 import { openIslandSession, type IslandOpenError } from "./views/island/openSession";
 import { byUrgency, islandCounts, islandTone, menubarSegments } from "./views/Island";
 import { EYES_BUSY_AT, useEyeCue, useEyeMode } from "./views/island/islandParts";
@@ -576,7 +576,6 @@ export function App() {
   );
   // macOS 菜单栏图标：眼睛的神态 + 右边的富文本（menubar.rs / tray_anim.rs / status_title.rs）。
   // 由这里推而不是后端自己数：这里看得到所有连着的会话（含另一个 Meowo 实例开的）和额度。
-  // 额度不限「正在用的」那几家：没会话在跑时也要显示（用户要空闲时也有信息）。
   const t = useT();
   const menubarRef = useRef("");
   // 菜单栏的眼睛和灵动岛上的同一个表情（useEyeMode 同一套规则，输入也和 Island.tsx 一致）。
@@ -591,9 +590,8 @@ export function App() {
   });
   useEffect(() => {
     if (!isMac()) return;
-    const tone = islandTone(islandCounts(stripSessions));
-    const quota = orderIslandUsage(usage, quotaProviders, activeProviders)[0];
-    const segments = menubarSegments(stripSessions, tone, quota?.pct ?? null, {
+    const tone = islandTone(menubarCounts);
+    const segments = menubarSegments(stripSessions, tone, {
       toneLabel: sessionToneLabels(t),
       untitled: t.sticker.waitingFirstInput,
     });
@@ -601,7 +599,7 @@ export function App() {
     if (key === menubarRef.current) return;
     menubarRef.current = key;
     invoke("set_menubar_status", { tone, segments, mood: menubarMood }).catch(() => {});
-  }, [stripSessions, usage, quotaProviders, activeProviders, t, menubarMood]);
+  }, [stripSessions, menubarCounts, t, menubarMood]);
 
   // monitor 只在启动还原时有；平时不带，后端缺参即按窗口当前所在屏。
   const layout = useCallback((width: number, height: number, centerRatio: number | null = null, monitor: string | null = null) =>

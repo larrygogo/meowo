@@ -59,15 +59,14 @@ export type MenubarSegment =
 const MENUBAR_TITLE_MAX = 16;
 
 /// macOS 菜单栏图标右边显示什么（用户 2026-11-05：「像 QQ 音乐那种」）：像 QQ 音乐显示歌词那样，
-/// 显示最要紧的那个会话的标题和状态词，其余会话折成「+N」；没有会话时显示额度。
+/// 显示最要紧的那个会话的标题和状态词，其余会话折成「+N」。空闲时只留图标，节省菜单栏空间。
 ///
 /// 只用菜单栏主文字色（label），不用彩色和发灰的次要色：颜色只放在眼睛上（眼睛就是状态灯），
 /// 文字前也不再放状态图标。实拍过绿眼睛 + 灰勾 + 白标题 + 灰状态词，用户嫌「太不和谐」。
-/// 显示的会话就是决定眼睛神态的那个（tone 同 islandTone）：眼睛绿了，文字就得是在跑的那个。
+/// 显示的会话就是决定眼睛神态的那个（tone 同 islandTone）。
 export function menubarSegments(
   sessions: readonly Item[],
   tone: IslandTone,
-  quotaUsedPct: number | null,
   labels: { toneLabel: Record<string, string>; untitled: string },
 ): MenubarSegment[] {
   const ordered = byUrgency(sessions);
@@ -78,13 +77,6 @@ export function menubarSegments(
     const title = chars.length > MENUBAR_TITLE_MAX ? `${chars.slice(0, MENUBAR_TITLE_MAX).join("")}…` : chars.join("");
     const more = ordered.length > 1 ? `  +${ordered.length - 1}` : "";
     return [{ kind: "text", text: `${title}${state ? ` · ${state}` : ""}${more}`, color: "label" }];
-  }
-  if (quotaUsedPct != null && Number.isFinite(quotaUsedPct)) {
-    const used = Math.round(Math.min(100, Math.max(0, quotaUsedPct)));
-    return [
-      { kind: "symbol", name: "gauge.medium", color: "label" },
-      { kind: "text", text: ` ${used}%`, color: "label" },
-    ];
   }
   return [];
 }
