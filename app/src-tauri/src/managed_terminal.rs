@@ -395,12 +395,15 @@ pub(crate) async fn write_managed_terminal(
             .await.ok().flatten().map(|line| (board, line));
     }
     let submitted = crate::device_context::submitted(&data);
-    write_pty(state, session_id, data).await?;
-    if let Some((board, line)) = memory_input {
-        crate::shared_memory::remember(board, &line);
-    }
+    write_pty(state.clone(), session_id, data).await?;
     if submitted {
         crate::device_context::record_input(session_id);
+        if let Some(bound) = state.ptys.binding(session_id) {
+            crate::device_context::rebind_input(session_id, bound);
+        }
+    }
+    if let Some((board, line)) = memory_input {
+        crate::shared_memory::remember(board, &line);
     }
     Ok(())
 }
