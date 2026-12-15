@@ -7873,7 +7873,6 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 @media (prefers-reduced-motion: reduce) { .ou .is-spinning { animation: none; } }
 
 /* 状态条（StatusBarSurface：h-6 px-3 gap-4 border-t text-xs，底色 titlebar→card） */
-.chat-window:has(> .chat-statusbar-wrap:not([hidden])) .chat-surface { margin-bottom: 0; }
 .chat-statusbar.ou {
   flex: 0 0 auto; height: 24px; min-height: 24px; box-sizing: border-box;
   display: flex; align-items: center; gap: 16px; padding: 0 12px;
