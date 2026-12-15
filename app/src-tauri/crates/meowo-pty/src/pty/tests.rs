@@ -444,6 +444,7 @@ fn managed_with_child(
         probe: ScreenProbe::new(24, 80, "claude".into()),
         last_size: AtomicU32::new(0),
         modes: AtomicU32::new(0),
+        gateway: Mutex::new(None),
     })
 }
 
@@ -2852,6 +2853,7 @@ fn tms_probe_program_status_background_sessions() {
             probe: ScreenProbe::new(40, 120, provider.into()),
             last_size: AtomicU32::new(0),
             modes: AtomicU32::new(0),
+            gateway: Mutex::new(None),
         });
         // writer 线程：与生产一样，代答只经 input_tx 写回。
         let writer = Arc::new(Mutex::new(pair.master.take_writer().unwrap()));

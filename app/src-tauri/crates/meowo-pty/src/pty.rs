@@ -567,6 +567,8 @@ struct ManagedPty {
     /// 输出流里此刻开着的 DEC 私有模式位图（位序 = [`ModeTracker::TRACKED`] 下标），
     /// 由 reader 线程单趟维护，snapshot 无锁读取。用途见 DTO `modes` 字段注释。
     modes: AtomicU32,
+    /// 会话级附加守卫（如 Antigravity 本机网关代理），收尾时显式释放、避免被停滞的读线程长持。
+    gateway: Mutex<Option<Box<dyn host::SessionGuard>>>,
 }
 
 /// 一个在线的外部同步终端（attach 客户端）。pid 是客户端上报的自身进程号，供查重
@@ -1177,6 +1179,9 @@ fn finalize_exit(
     if let Ok(mut subscribers) = managed.subscribers.lock() {
         subscribers.clear();
     }
+    if let Ok(mut gateway) = managed.gateway.lock() {
+        drop(gateway.take());
+    }
     // 会话结束，面板里它开的终端和浏览器一起关（用户要求）。等一会儿再判：就地重启
     // （切模型、接管换参数）也会先走这里退出，紧接着起新进程——那种不算结束，
     // 不能把用户的 dev server 一并杀掉。没认领的临时会话（负 id）一样要关：在信任页
@@ -1368,7 +1373,7 @@ use screen::*;
 mod approval;
 use approval::*;
 mod host;
-pub use host::{set_host, LaunchPlan, McpSession, PtyHost, RemoteLaunch};
+pub use host::{set_host, LaunchPlan, McpSession, PtyHost, RemoteLaunch, SessionGuard};
 
 /// 宿主能力入口（见 pty/host.rs）。宿主在 run() 第一步注册，正常不会走到未注册。
 /// 测试（本 crate 的单测、宿主经 test-support 跑的单测）不经 run()，回退到空实现；发行构建未注册
@@ -1622,6 +1627,17 @@ impl PtyBroker {
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         command.env("FORCE_COLOR", "1");
+        // 本机网关代理（Antigravity OpenAI 网关档位还原）：必须在 env 写入 command 之后，
+        // 把 AGY_LLM_GATEWAY_URL 改写到本机监听端口；spawn 失败时随局部变量 drop 自动停掉。
+        let gateway = match host().attach_gateway(provider, env, &mut command) {
+            Ok(gateway) => gateway,
+            Err(error) => {
+                if let Some(scoped) = &issued_scoped {
+                    self.revoke_scoped_token(scoped);
+                }
+                return Err(error);
+            }
+        };
         // Lead 原生续跑（Codex）：在环境与 MCP 参数都定稿后，把配置覆盖交给每会话 app-server、
         // TUI 改以 --remote 连它；条件不满足时原样内嵌启动（见宿主 lead_native::codex_app_server，经 PtyHost::prepare_remote_launch）。
         let codex_remote = host().prepare_remote_launch(
@@ -1683,6 +1699,7 @@ impl PtyBroker {
             probe: ScreenProbe::new(pty_size.rows, pty_size.cols, provider.to_string()),
             last_size: AtomicU32::new(pack_size(pty_size.cols, pty_size.rows)),
             modes: AtomicU32::new(0),
+            gateway: Mutex::new(gateway),
         });
         // writer 线程：唯一直接触碰 ConPTY 输入管道的地方。写失败（管道断）即退出；
         // ManagedPty 被收尾丢弃后 tx 断开，recv 出错线程随之结束。它若卡死在一次

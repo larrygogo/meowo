@@ -25,7 +25,7 @@ pub mod options;
 pub mod failure;
 pub mod peer;
 pub mod requests;
-mod agy_gateway;
+pub(crate) mod agy_gateway;
 pub mod session;
 pub mod title;
 
