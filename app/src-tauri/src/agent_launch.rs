@@ -222,6 +222,7 @@ pub(crate) fn user_env(id: meowo_agent::AgentId) -> Vec<(String, String)> {
 /// 设置页展开行要显示的、settings.json 里没有的东西。
 #[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct AgentLaunchInfo {
+    reasoning_levels: &'static [&'static str],
     /// 不填命令时 Meowo 用的程序（输入框占位）。设了自定义命令时给裸名。
     default_command: String,
     /// 填了命令但找不到这个程序 → 用户填的原文。
@@ -239,6 +240,7 @@ fn info_of(id: &str) -> Result<AgentLaunchInfo, String> {
         agent.launch_argv().join(" ")
     };
     Ok(AgentLaunchInfo {
+        reasoning_levels: agent.launch_reasoning_levels(),
         default_command,
         command_missing: meowo_agent::command_override::missing(id),
         args_dropped_in_chat: user_args_dropped_in_chat(agent),

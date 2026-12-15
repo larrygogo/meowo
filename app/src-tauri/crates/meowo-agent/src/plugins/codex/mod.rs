@@ -599,6 +599,10 @@ impl AgentPlugin for Codex {
         }];
         &MODES
     }
+    fn launch_reasoning_levels(&self) -> &'static [&'static str] {
+        &["Low", "Medium", "High", "XHigh", "Max", "Ultra", "Persistent"]
+    }
+
     fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
         use crate::owned_flags::{Arity, Flag, OwnedFlags};
         // 拼法取自 `codex --help`；权限根键是 config.toml 里决定审批与沙箱的那几项。

@@ -70,8 +70,6 @@ export function quoteArg(arg: string): string {
 
 export const joinArgs = (args: string[]) => args.map(quoteArg).join(" ");
 
-const effortLevels = ["Low", "Medium", "High", "XHigh", "Max", "Ultra", "Persistent"];
-
 // Codex 对重复配置取最后一项。清除默认值时要一并移除旧覆盖，否则会恢复更早的档位。
 export function codexEffortArgs(args: string[]) {
   const rest: string[] = [];
@@ -136,6 +134,7 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
   // 已存的参数切成标签块；后端存的文本万一切不开（手改过 settings.json），整串当一块显示。
   const toChips = (text: string) => splitArgs(text) ?? (text ? [text] : []);
   const chips = toChips(saved.args);
+  const effortLevels = info?.reasoning_levels ?? [];
   const effort = codexEffortArgs(chips).level;
   const saveArgs = (next: (current: string) => string, onSaved?: () => void) => {
     const before = argsLatest.current;
@@ -222,7 +221,7 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
         {errorOf("command")}
       </div>
 
-      {id === "codex" && (
+      {effortLevels.length > 0 && (
         <div className="agent-launch-field">
           <label className="agent-launch-label" htmlFor="codex-default-effort">{t.account.launchEffort}</label>
           <select
