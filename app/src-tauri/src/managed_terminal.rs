@@ -392,7 +392,12 @@ pub(crate) async fn write_managed_terminal(
         };
         let _ = tauri::async_runtime::spawn_blocking(move || crate::typed_input::feed(&db, board, &typed, composer)).await;
     }
-    write_pty(state, session_id, data).await.inspect(|_| crate::device_context::record_input(session_id))
+    let submitted = crate::device_context::submitted(&data);
+    write_pty(state, session_id, data).await?;
+    if submitted {
+        crate::device_context::record_input(session_id);
+    }
+    Ok(())
 }
 
 /// 往托管终端写输入，不记作用户输入。

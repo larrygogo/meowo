@@ -1895,6 +1895,7 @@ pub fn run() {
             dismiss_interactive_question,
             awaiting_interaction_sessions,
             stop_managed_terminal,
+            device_context::report_session_view,
             register_terminal_viewer,
             unregister_terminal_viewer,
             register_approval_consumer,

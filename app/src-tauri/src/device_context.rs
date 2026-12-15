@@ -25,6 +25,31 @@ impl Inputs {
     }
 }
 
+static VIEWS: LazyLock<Mutex<HashMap<i64, bool>>> = LazyLock::new(Default::default);
+
+#[tauri::command]
+pub(crate) fn report_session_view(session_id: i64, chat: Option<bool>) {
+    if let Ok(mut views) = VIEWS.lock() {
+        if let Some(chat) = chat {
+            views.insert(session_id, chat);
+        } else {
+            views.remove(&session_id);
+        }
+    }
+}
+
+fn visible_chat(session: i64) -> Option<bool> {
+    VIEWS.lock().ok()?.get(&session).copied()
+}
+
+pub(crate) fn submitted(data: &str) -> bool {
+    data.ends_with(['\r', '\n'])
+}
+
+pub(crate) fn needs_hint(tool: &str) -> bool {
+    matches!(tool, "browser_open" | "browser_snapshot" | "browser_navigate")
+}
+
 pub(crate) fn record_input(session: i64) {
     let mobile = crate::remote::REQUEST_HOST.try_with(|_| ()).is_ok();
     if let Ok(mut inputs) = INPUTS.lock() {
@@ -39,7 +64,8 @@ pub(crate) fn hint(app: &tauri::AppHandle, session: i64) -> String {
         state.ptys.viewed_session_ids().contains(&session)
     });
     let mobile = crate::managed_terminal::mobile_terminal_active(session);
-    let mode = if crate::acp::owns_session(session) {
+    let chat = if source == "手机桥" || mobile { None } else { visible_chat(session) };
+    let mode = if chat.unwrap_or_else(|| crate::acp::owns_session(session)) {
         "对话模式，可使用图片、表单和交互卡片。"
     } else {
         "终端模式，用纯文本给出结果、选项和下一步，避免依赖卡片。"
@@ -55,6 +81,22 @@ pub(crate) fn hint(app: &tauri::AppHandle, session: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_surface_and_input() {
+        report_session_view(41, Some(true));
+        assert_eq!(visible_chat(41), Some(true));
+        report_session_view(41, Some(false));
+        assert_eq!(visible_chat(41), Some(false));
+        assert_eq!(visible_chat(42), None);
+        report_session_view(41, None);
+        assert_eq!(visible_chat(41), None);
+        assert!(!submitted("\x1b[A"));
+        assert!(!submitted("x"));
+        assert!(submitted("hello\r"));
+        assert!(!needs_hint("browser_evaluate"));
+        assert!(needs_hint("browser_snapshot"));
+    }
 
     #[test]
     fn handoff_and_expiry() {

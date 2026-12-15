@@ -175,6 +175,9 @@ impl PtyHost for AppPtyHost {
             }
         } else {
             let mut result = crate::browser_agent::handle(session_id, tool, args)?;
+            if !crate::device_context::needs_hint(tool) {
+                return Ok(result);
+            }
             if let (Some(app), Some(text)) = (app(), result.get_mut("text")) {
                 if let Some(body) = text.as_str() {
                     *text = format!("{}\n{body}", crate::device_context::hint(&app, session_id)).into();
