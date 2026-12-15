@@ -55,6 +55,8 @@ pub struct AntigravityTranscript;
 /// 越过那次出错，清掉（与 opencode 同一判据）。
 #[derive(Default)]
 struct AntigravityParser {
+    totals: crate::transcript::TokenTotals,
+    timeline: crate::transcript::TokenTimeline,
     error: Option<TurnError>,
     context_tokens: Option<u64>,
     context_pct: Option<u8>,
@@ -63,6 +65,10 @@ struct AntigravityParser {
 }
 
 impl TranscriptParser for AntigravityParser {
+    fn exact_token_times(&mut self) {
+        self.timeline = crate::transcript::TokenTimeline::exact();
+    }
+
     fn fold_line(&mut self, line: &str) {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             return;
@@ -76,6 +82,13 @@ impl TranscriptParser for AntigravityParser {
             Some("user") => self.error = None,
             Some("assistant") => {
                 self.error = None;
+                if let Some(call) = value.get("usage").and_then(|v| <[u64; 4] as serde::Deserialize>::deserialize(v).ok()) {
+                    let [input, read, write, output] = call;
+                    self.totals.add_call(input, read, write, output);
+                    if let Some(ms) = value.get("ts").and_then(Value::as_i64) {
+                        self.timeline.add(ms, call);
+                    }
+                }
                 let tokens = value.get("context_tokens").and_then(Value::as_u64);
                 if let Some(tokens) = tokens {
                     self.context_tokens = Some(tokens);
@@ -120,6 +133,8 @@ impl TranscriptParser for AntigravityParser {
 
     fn to_info(&self) -> TranscriptInfo {
         TranscriptInfo {
+            tokens: (!self.totals.is_empty()).then_some(self.totals),
+            token_timeline: self.timeline.clone(),
             error: self.error.clone(),
             context_tokens: self.context_tokens,
             context_pct: self.context_pct,
