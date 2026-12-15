@@ -27,7 +27,8 @@ use serde_json::{json, Value};
 use super::proto::{self, status, step_type, Step};
 
 /// 缓存格式版本进目录名：行结构一变，旧缓存整体作废，不必写迁移。
-const CACHE_REL: &str = "cache/antigravity/v1";
+// 旧导出缺少按次用量，换目录让历史会话从原库重新导出。
+const CACHE_REL: &str = "cache/antigravity/v2";
 
 /// 工具输出的落盘上限（字符）。命令和读文件的输出动辄几十 KB，对话页只做预览。
 const TOOL_OUTPUT_MAX_CHARS: usize = 16_000;
@@ -227,6 +228,7 @@ fn load_steps(conn: &Connection, after: Option<i64>) -> rusqlite::Result<Vec<(i6
 /// 每次模型调用的模型名与上下文占用，按它产出的 step idx 索引。
 #[derive(Debug, Clone, Default, PartialEq)]
 struct GenInfo {
+    usage: Option<[u64; 4]>,
     model: Option<String>,
     context_tokens: Option<u64>,
     context_window: Option<u64>,
@@ -261,6 +263,7 @@ fn load_gen_infos(conn: &Connection, from: i64) -> HashMap<i64, GenInfo> {
             .chat_start_metadata
             .and_then(|start| start.context_window_metadata);
         let info = GenInfo {
+            usage: None,
             model: Some(model.model_display_name)
                 .filter(|s| !s.is_empty())
                 .or(Some(model.response_model).filter(|s| !s.is_empty())),
@@ -274,8 +277,18 @@ fn load_gen_infos(conn: &Connection, from: i64) -> HashMap<i64, GenInfo> {
                 .filter(|v| *v > 0)
                 .map(|v| v as u64),
         };
+        // 一次调用可能生成多个 step，固定记在最早的一条，增量导出跨过游标也不会重记。
+        let first = meta.step_indices.iter().min().copied();
         for idx in meta.step_indices {
-            out.entry(i64::from(idx)).or_insert_with(|| info.clone());
+            out.entry(i64::from(idx)).or_insert_with(|| {
+                let mut entry = info.clone();
+                if Some(idx) == first {
+                    entry.usage = model.usage.as_ref().map(|u| [
+                        u.input_tokens, u.cache_read_tokens, u.cache_write_tokens, u.output_tokens,
+                    ]);
+                }
+                entry
+            });
         }
     }
     out
@@ -395,6 +408,7 @@ fn step_line(idx: i64, step: &Step, gen: Option<&GenInfo>) -> Option<Value> {
                 "model": gen.and_then(|g| g.model.clone()),
                 "context_tokens": gen.and_then(|g| g.context_tokens),
                 "context_window": gen.and_then(|g| g.context_window),
+                "usage": gen.and_then(|g| g.usage),
             })
         }),
         step_type::GENERIC => Some(tool_line(idx, step, ts, settled)),
