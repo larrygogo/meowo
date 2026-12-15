@@ -1,13 +1,25 @@
 import { useEffect, useState } from "react";
-import { busyProps } from "../../busyButton";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { busyProps } from "../../busyButton";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { useWorkspaces } from "../../workspaces";
+import { Dropdown } from "../menu";
+import { InfoTip } from "./InfoTip";
+import { Icon } from "../../icons/Icon";
+import { icAlert, icChevronDown, icFolder, icGlobe, icRefresh } from "../../icons/glyphs";
 
 type Rules = { global: string; projects: Record<string, string> };
 type FileState = "current" | "pending" | "edited" | "unknown";
+
+// 菜单里的「选择文件夹…」哨兵值：含空字符，不会与真实路径冲突。
+const PICK_SCOPE = "\0pick";
+
+function folderName(path: string): string {
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  return parts.at(-1) ?? path;
+}
 
 export function SharedRules() {
   const t = useT();
@@ -22,6 +34,8 @@ export function SharedRules() {
   const [revision, setRevision] = useState(0);
   const [states, setStates] = useState<Record<string, FileState>>({});
   const [check, setCheck] = useState(0);
+  const [filesOpen, setFilesOpen] = useState(false);
+
   useEffect(() => {
     if (!previous || !workspaces.length) return;
     let active = true;
@@ -30,6 +44,7 @@ export function SharedRules() {
     }).catch(() => { if (active) setStates({}); });
     return () => { active = false; };
   }, [previous, workspaces, check]);
+
   useEffect(() => {
     let active = true;
     invoke<Rules>("shared_rules_load").then(data => {
@@ -50,6 +65,7 @@ export function SharedRules() {
   for (const path of Object.keys(draft?.projects ?? {})) paths.add(path);
   if (scope) paths.add(scope);
   const dirty = JSON.stringify(previous) !== JSON.stringify(draft);
+
   function edit(text: string) {
     if (!draft) return;
     setSaved(false);
@@ -58,6 +74,15 @@ export function SharedRules() {
     else if (scope) delete projects[scope];
     setDraft({ global: scope ? draft.global : text, projects });
   }
+
+  function changeScope(value: string) {
+    if (busy) return;
+    if (value !== PICK_SCOPE) return setScope(value);
+    void open({ directory: true }).then(path => {
+      if (typeof path === "string" && path) setScope(path);
+    }).catch(setError);
+  }
+
   async function save() {
     setBusy(true);
     try {
@@ -72,41 +97,113 @@ export function SharedRules() {
       setBusy(false);
     }
   }
+
+  const scopeOptions = [
+    { value: "", label: labels.global, icon: <Icon glyph={icGlobe} size={14} />, section: 0 },
+    ...[...paths].map(path => ({
+      value: path,
+      label: folderName(path),
+      sub: path,
+      icon: <Icon glyph={icFolder} size={14} />,
+      section: 1,
+    })),
+    { value: PICK_SCOPE, label: labels.pick, section: 2 },
+  ];
+
   return <>
     <div className="sec-caption">{labels.title}</div>
-    <div className="row-card">
-      <div className="row">
-        <div className="row-text" style={{ minWidth: 0, display: "grid", gap: 8 }}>
-          <div className="row-desc">{labels.hint}</div>
-          <select aria-label={labels.scope} value={scope} aria-disabled={busy} onChange={event => {
-            if (busy) return;
-            const value = event.target.value;
-            if (value !== "pick") return setScope(value);
-            void open({ directory: true }).then(path => {
-              if (path) setScope(path);
-            }).catch(setError);
-          }} style={{ minWidth: 0, color: "inherit", background: "var(--bg)" }}>
-            <option value="">{labels.global}</option>
-            <option value="pick">{labels.pick}</option>
-            {[...paths].map(path => <option key={path} value={path}>{path}</option>)}
-          </select>
-          <textarea aria-label={labels.title} rows={4} disabled={!draft} readOnly={busy} value={(scope ? draft?.projects[scope] : draft?.global) ?? ""}
-            onChange={event => edit(event.target.value)} style={{ resize: "vertical", minWidth: 0, padding: 8, font: "inherit", color: "inherit", background: "var(--bg)", borderRadius: 6 }} />
-          {error != null && <div role="alert" className="row-desc is-error">{formatBackendError(error, t.locale)}</div>}
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <button className="sbtn btn-primary" type="button" disabled={!dirty} {...busyProps(busy, save)}>{labels.save}</button>
-            {saved && <span role="status" className="row-desc">{labels.saved}</span>}
-            {error != null && <button type="button" className="sbtn" {...busyProps(busy, () => { setBusy(true); setRevision(value => value + 1); })}>{dirty ? labels.reset : labels.reload}</button>}
+    <div className="row-card sr-card">
+      <div className="row sr-scope-row">
+        <div className="row-text">
+          <div className="row-label">
+            {labels.scope}
+            <InfoTip tip={labels.hint} />
           </div>
-          {workspaces.length > 0 && <details>
-            <summary className="row-desc" style={{ cursor: "pointer" }}>{labels.files}</summary>
-            {workspaces.map(workspace => <div className="row-desc" key={workspace.hub}>
-              {workspace.name} · {labels[states[workspace.hub] ?? "unknown"]}
-            </div>)}
-            <button type="button" className="sbtn" onClick={() => setCheck(value => value + 1)}>{labels.check}</button>
-          </details>}
+          {scope && <div className="row-desc sr-scope-path" title={scope}>{scope}</div>}
+        </div>
+        <Dropdown
+          label={labels.scope}
+          value={scope}
+          busy={busy}
+          options={scopeOptions}
+          onChange={changeScope}
+        />
+      </div>
+
+      <div className="row row-col sr-editor-row">
+        <textarea
+          className="ns-input sr-textarea"
+          aria-label={labels.title}
+          placeholder={labels.placeholder}
+          rows={5}
+          disabled={!draft}
+          readOnly={busy}
+          value={(scope ? draft?.projects[scope] : draft?.global) ?? ""}
+          onChange={event => edit(event.target.value)}
+        />
+        {error != null && (
+          <div role="alert" className="sr-alert">
+            <Icon glyph={icAlert} size={14} className="sr-alert-ico" />
+            <span className="sr-alert-text">{formatBackendError(error, t.locale)}</span>
+          </div>
+        )}
+        <div className="sr-actions">
+          <span role="status" className="settings-saved">{saved ? labels.saved : ""}</span>
+          <div className="sr-actions-right">
+            {error != null && (
+              <button
+                type="button"
+                className="sbtn"
+                {...busyProps(busy, () => { setBusy(true); setRevision(value => value + 1); })}
+              >
+                {dirty ? labels.reset : labels.reload}
+              </button>
+            )}
+            <button className="sbtn btn-primary" type="button" disabled={!dirty} {...busyProps(busy, save)}>
+              {labels.save}
+            </button>
+          </div>
         </div>
       </div>
+
+      {workspaces.length > 0 && <>
+        <button
+          type="button"
+          className="row sr-disclosure"
+          aria-expanded={filesOpen}
+          onClick={() => setFilesOpen(value => !value)}
+        >
+          <span className="row-text">
+            <span className="row-label">{labels.files}</span>
+          </span>
+          <span className="sr-disclosure-meta">
+            <span className="sr-count">{workspaces.length}</span>
+            <Icon glyph={icChevronDown} size={14} className={"sr-chev" + (filesOpen ? " is-open" : "")} />
+          </span>
+        </button>
+        {filesOpen && (
+          <div className="sr-files-panel">
+            {workspaces.map(workspace => {
+              const st = states[workspace.hub] ?? "unknown";
+              return (
+                <div className="sr-file-row" key={workspace.hub}>
+                  <span className="sr-file-name" title={workspace.hub}>{workspace.name}</span>
+                  <span className={`sr-file-state is-${st}`}>
+                    <span className="sr-state-dot" aria-hidden="true" />
+                    {labels[st]}
+                  </span>
+                </div>
+              );
+            })}
+            <div className="sr-files-foot">
+              <button type="button" className="sbtn sr-btn-sm" onClick={() => setCheck(value => value + 1)}>
+                <Icon glyph={icRefresh} size={12} />
+                <span>{labels.check}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </>}
     </div>
   </>;
 }
