@@ -2,7 +2,7 @@
 // 由 tauri.conf.json 的 bundle.resources 打进安装包,运行时 remote.rs 从 resource_dir()/dist-mobile
 // 静态托管。base="/" 因为内嵌 server 把它挂在根路径。与主 app 构建(tauri)、demo 构建互不影响。
 // 用法:cd app && bun run build:mobile
-import { defineConfig, type Plugin, type ResolvedConfig } from "vite";
+import { defineConfig, transformWithEsbuild, type Plugin, type ResolvedConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { extname, join, resolve } from "node:path";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -78,8 +78,19 @@ function homeScreenAssets(): Plugin {
   };
 }
 
+function lowerXtermLogicalAssignment(): Plugin {
+  return {
+    name: "meowo:lower-xterm-logical-assignment",
+    apply: "build",
+    transform(source, id) {
+      if (!id.endsWith("/@xterm/xterm/lib/xterm.mjs")) return;
+      return transformWithEsbuild(source, id, { loader: "js", target: "es2020" });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), precompressBrotli(), homeScreenAssets()],
+  plugins: [react(), lowerXtermLogicalAssignment(), precompressBrotli(), homeScreenAssets()],
   base: "/",
   build: {
     outDir: resolve(__dirname, "dist-mobile"),
