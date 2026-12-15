@@ -18,13 +18,10 @@
 
 
 /* ===== 深色调色板（唯一一份）=====
-   根元素默认就是深色；终端页签不论主题恒为深色（xterm 画布是深底），同一块直接挂到
-   .chat-window.is-terminal 上，不再整组抄一遍（UI 调研 sys7：此前 :root、.chat-window、
-   .is-terminal 三处各写一份，0.5.15 起漏抄过状态色、语法色、面板底色，每次都是实拍才发现）。
-   放在所有 :root 块之前：几个守护测试按第一个「:root {」取深色值。
-   :where() 把终端那一支的特异度降到 0：对话窗的文字四档（.chat-window，0,1,0）照常压过这里的全局四档，
-   终端页签与对话页签同一套文字档。浅色值在 :root[data-theme="light"]，只作用在根元素，碰不到终端页签。 */
-:where(.chat-window.is-terminal), :root {
+   根元素默认就是深色；浅色值集中在下方 :root[data-theme="light"]，终端页签与对话页签一样
+   跟随主题切换，不再强制深色。
+   放在所有 :root 块之前：几个守护测试按第一个「:root {」取深色值。 */
+:root {
   --cc-bg-rgb: 16, 17, 18;
   --cc-border: rgba(255, 255, 255, 0.12);
   /* 控件墨色（UI 调研 sys7）：此前按「深色写白 alpha、浅色补一条黑 alpha 组件补丁」两头维护，
@@ -151,8 +148,7 @@
      输入框、分隔线、表格、代码块、按钮仍用细线：那是可用性需要（看得出哪里能输入、哪里是格子）。 */
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.24), 0 2px 8px -2px rgba(0, 0, 0, 0.28);
   --edge-float: inset 0 0 0 var(--hairline) rgba(255, 255, 255, 0.06);
-  /* 字重四档（U1，2026-11-18）：这里是深色值，浅色块还原成 400/500/600/700。放在与终端页签共用的深色块里：
-     终端页签不论主题恒为深底，浅色主题下也取这组（下面的 font-weight 让页签里没写字重的文字重新按本档继承）。
+  /* 字重四档（U1，2026-11-18）：这里是深色值，浅色块还原成 400/500/600/700。
      浅字压深底会「晕开」（irradiation：亮笔画在暗底上视觉上变粗），中文细笔画更明显，
      所以深色下按可变字体数值整体降一档。Inter Variable 与 Noto Sans SC Variable 的 wght 轴都是 100–900，
      任意数值直接取到。取值由 flow-states / chat 深色截图对比定（progress.md U1）。
@@ -315,9 +311,8 @@
    旧档 --r-* / --fs-* / --cc-surface* / --cc-selected / --cc-shadow-* 已全部迁走并删除，
    scripts/lint-tokens.mjs 在 bun run lint 里拦截重新引用（UI 调研 sys2）。 */
 :root {
-  /* 终端配色（托管终端、面板终端及其浮层）：终端恒为深底，深浅主题同值。xterm 主题经
-     terminalTheme.ts 读这里；浮层文字/底色也只认这组，改版前写死的绿色光标、绿调灰选区与浮层灰
-     已清掉（UI 调研 sys6：与品牌色对不上）。 */
+  /* 终端配色（托管终端、面板终端及其浮层）：深色默认在此定义，浅色在 :root[data-theme="light"] 覆写。
+     xterm 主题经 terminalTheme.ts 读这里并随 data-theme 热更新。 */
   --term-bg: #101112;
   --term-bg-rgb: 16, 17, 18;
   --term-fg: rgba(255, 255, 255, 0.9);
@@ -327,26 +322,20 @@
   --term-cursor: #d4f64c;
   --term-selection: rgba(212, 246, 76, 0.25);
   --term-warn: #ffb829;
-  /* 白色叠层阶梯（P2-10）：恒坐在深底上的组件（终端及其浮层、图片灯箱、Agent 操作胶囊、灵动岛、
+  /* 白色叠层阶梯（P2-10）：恒坐在深底上的组件（图片灯箱、Agent 操作胶囊、灵动岛、
      品牌色图标块）与浅色主题下的白色高光，统一从这里取白 alpha，按百分比命名（同 --sp-* 按 px 命名）。
      随主题变化的悬停/选中/分隔仍走 --fill-* / --line-*，不从这里取。相邻档（10/12、17/18 等）是各处
      原值照搬，没有按视觉合并——要并档先截图对比。各主题同值，不在主题块里重定义。 */
-  --white-06: rgba(255, 255, 255, 0.06);
   --white-08: rgba(255, 255, 255, 0.08);
   --white-09: rgba(255, 255, 255, 0.09);
   --white-10: rgba(255, 255, 255, 0.1);
   --white-12: rgba(255, 255, 255, 0.12);
   --white-14: rgba(255, 255, 255, 0.14);
-  --white-16: rgba(255, 255, 255, 0.16);
-  --white-17: rgba(255, 255, 255, 0.17);
-  --white-18: rgba(255, 255, 255, 0.18);
   --white-20: rgba(255, 255, 255, 0.2);
   --white-22: rgba(255, 255, 255, 0.22);
   --white-28: rgba(255, 255, 255, 0.28);
-  --white-30: rgba(255, 255, 255, 0.3);
   --white-35: rgba(255, 255, 255, 0.35);
   --white-40: rgba(255, 255, 255, 0.4);
-  --white-45: rgba(255, 255, 255, 0.45);
   --white-60: rgba(255, 255, 255, 0.6);
   --white-62: rgba(255, 255, 255, 0.62);
   --white-86: rgba(255, 255, 255, 0.86);
@@ -531,6 +520,17 @@
   --cc-tone-pink: #93467e;
   --cc-tone-teal: #1f6878;
   --cc-tool-verb-weight: var(--fw-regular);
+  /* 浅色终端配色：底色取内容面 --cc-panel-bg（#fdfdfe），切对话/终端页签保持 L0→L1 层次不跳色；
+     光标与选区走浅色强调色墨色（青柠铺白底对比度仅 1.18:1，遵守 DESIGN.md 不把青柠铺白底）。 */
+  --term-bg: #fdfdfe;
+  --term-bg-rgb: 253, 253, 254;
+  --term-fg: rgba(16, 17, 20, 0.92);
+  --term-fg-2: rgba(16, 17, 20, 0.78);
+  --term-fg-dim: rgba(16, 17, 20, 0.7);
+  --term-fg-faint: rgba(16, 17, 20, 0.62);
+  --term-cursor: #151618;
+  --term-selection: rgba(21, 22, 24, 0.16);
+  --term-warn: #ad7400;
   /* 浅色下投影更淡、顶部高光用近白，模拟纸卡浮在暖白底上；底部一道极淡暗边强化厚度。 */
   --fw-regular: 400;
   --fw-medium: 500;
@@ -4009,8 +4009,8 @@ select.ns-input {
 .tb-pr.is-draft { --pr-color: var(--cc-text-faint); --pr-text: var(--cc-text-faint); }
 /* 紫字取 GitHub 已合并的文字档：深 #bc8cff 在 14% 叠底上 ≥4.78:1、浅 #6f42c1 5.61:1。 */
 .tb-pr.is-merged { --pr-color: #a371f7; --pr-text: #bc8cff; }
-/* 浅色保留补丁：已合并紫字在白底上 #bc8cff 只有约 2.4:1，压深到 #6f42c1；终端页签恒深色不套用。 */
-:root[data-theme="light"] .chat-window:not(.is-terminal) .tb-pr.is-merged { --pr-text: #6f42c1; }
+/* 浅色保留补丁：已合并紫字在白底上 #bc8cff 只有约 2.4:1，压深到 #6f42c1。 */
+:root[data-theme="light"] .chat-window .tb-pr.is-merged { --pr-text: #6f42c1; }
 .tb-pr.is-closed { --pr-color: var(--cc-err-vivid); --pr-text: var(--cc-fail-text); }
 .tb-git-del { color: var(--cc-fail-text); }
 .chat-todo-btn { position: relative; width: var(--icon-button-sm); height: var(--icon-button-sm); display: grid; place-items: center; border: 0; border-radius: var(--radius-md); color: var(--cc-text-dim); background: transparent; cursor: pointer; }
@@ -4465,8 +4465,7 @@ select.ns-input {
    各自不再有底色、圆角和上边线。右、下各留 8；侧栏不停靠（窄窗抽屉 / 手动收起）时左边也留 8，
    内容面四角都是完整圆角，不再有贴边的半张卡。
    --cc-bg 在面内重指向内容面底色：transcript 气泡等一票 color-mix(var(--cc-bg)…) 的后代要贴它混，
-   贴窗口底会在面里泛出脏边。终端页签不另设：深色调色板共用块挂在 .chat-window.is-terminal 上，
-   --cc-panel-bg 在终端页签恒为深色值。 */
+   贴窗口底会在面里泛出脏边。 */
 .chat-surface {
   --sheet-gap: 8px;
   --chat-card-bg: var(--cc-panel-bg);
@@ -5494,9 +5493,7 @@ button.chat-choice-pick:hover .chat-choice-text { background: var(--fill-hover);
 /* macOS（未实测）最大化且侧栏不停靠时，红绿灯压在面板头行左上：让位同标题行（84 − 8），
    头行取 36px 让中线对上红绿灯。 */
 :root.platform-macos .chat-window.is-sidebar-undocked .chat-body.is-diff-max .chat-diff-head { padding-left: 76px; min-height: 36px; }
-/* 面板与会话信息栏都在内容面里：底色、--cc-bg 继承自 .chat-surface，只留左边一条细线。
-   终端页签下也不另设：--cc-panel-bg 由深色调色板共用块给出深色值。 */
-/* --cc-syn-* 的终端压深已并入 .chat-window.is-terminal 统一变量块，面板不再单独特调。 */
+/* 面板与会话信息栏都在内容面里：底色、--cc-bg 继承自 .chat-surface，只留左边一条细线。 */
 .chat-diff-head { flex: 0 0 auto; display: flex; align-items: center; gap: var(--sp-8); min-height: 44px; box-sizing: border-box; padding: var(--sp-8) var(--sp-8) var(--sp-8) var(--sp-12); border-bottom: var(--hairline) solid var(--cc-border); }
 /* 面板页签（文件/更改）：与标题栏 .chat-view-tabs 同款分段控件。 */
 /* flex 行里标签组默认会被压缩，CJK 二字会被挤成竖排——禁止收缩 + 不换行。 */
@@ -5505,13 +5502,11 @@ button.chat-choice-pick:hover .chat-choice-text { background: var(--fill-hover);
 .chat-diff-tabs button.is-active { color: var(--cc-text); background: var(--cc-panel-raised); box-shadow: var(--shadow-sm); }
 /* 面板里的终端占满面板剩余高度；退出提示贴底，不挡最后几行输出。 */
 .chat-diff-panel .shell-term { flex: 1; }
-.shell-term-exit { position: absolute; left: 12px; right: 12px; bottom: 8px; z-index: calc(var(--z-raised) + 1); padding: var(--sp-6) var(--sp-10); border-radius: var(--radius-md); color: var(--term-fg-dim); background: rgba(35, 36, 33, 0.94); font-size: var(--text-xs); pointer-events: none; }
-/* 终端恒为深底，错误字取深色板的错误文字档，不跟主题。 */
-.shell-term-exit.is-error { color: #ff8580; }
+.shell-term-exit { position: absolute; left: 12px; right: 12px; bottom: 8px; z-index: calc(var(--z-raised) + 1); padding: var(--sp-6) var(--sp-10); border-radius: var(--radius-md); color: var(--term-fg-dim); background: color-mix(in srgb, var(--cc-menu-bg) 96%, transparent); box-shadow: var(--edge-float), var(--shadow-menu); font-size: var(--text-xs); pointer-events: none; }
+.shell-term-exit.is-error { color: var(--cc-fail-text); }
 /* 退出条带「重启」（walkthrough P-13）：按钮要能点，整条不再穿透。 */
 .shell-term-exit.is-exited { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-6); pointer-events: auto; }
-/* 终端退出条恒为深底，链接按钮用固定浅字，避免浅色主题下继承深墨色 --cc-accent-text 看不见。 */
-.shell-term-exit.is-exited .scm-link-btn { margin-left: 0; color: #fff; }
+.shell-term-exit.is-exited .scm-link-btn { margin-left: 0; color: var(--term-fg); }
 .shell-term-exit-hint { color: var(--term-fg-dim); opacity: 0.7; }
 /* 会话信息栏（同 Kimi Code 的 SessionInfoTabs）：面板收起时停靠在对话右侧，窄窗改成浮层。 */
 .session-info { display: flex; flex-direction: column; gap: var(--sp-16); padding: var(--sp-12) var(--sp-8); color: var(--cc-text); font-size: var(--text-sm); overflow-y: auto; }
@@ -7606,8 +7601,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
   .panel-lead .lead-head-end { flex: none; }
 }
 /* 对话窗文字四档改用 Kimi 原值（用户 2026-10-29 定：取代此前为卡面对比度调亮一档的 .50/.62）。
-   color 也要在这里重设：继承下来的是 body 上按旧值算好的颜色，只改变量不会重算。
-   浅色规则排除终端页签——终端页整窗强制深色（见下方 .is-terminal）。 */
+   color 也要在这里重设：继承下来的是 body 上按旧值算好的颜色，只改变量不会重算。 */
 .chat-window {
   --cc-text: var(--kt-dark-1);
   --cc-chat-text: var(--kt-dark-1);
@@ -7615,23 +7609,12 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
   --cc-text-faint: var(--kt-dark-3);
   color: var(--cc-text);
 }
-/* 浅色保留补丁：对话窗文字四档换成 Kimi 浅色那组；终端页签恒深色，排除。 */
-:root[data-theme="light"] .chat-window:not(.is-terminal) {
+/* 浅色保留补丁：对话窗（含终端页签）文字四档换成 Kimi 浅色那组。 */
+:root[data-theme="light"] .chat-window {
   --cc-text: var(--kt-light-1);
   --cc-chat-text: var(--kt-light-1);
   --cc-text-dim: var(--kt-light-2);
   --cc-text-faint: var(--kt-light-3);
-}
-/* 终端视图强制深色：xterm 底色写死 #121212，浅色主题下会话页发白、切进终端观感割裂。
-   深色变量由文件开头的「深色调色板」共用块直接挂到窗口容器上，覆盖 light 主题的 root 覆写——
-   标题栏 / 侧栏 / 输入框全部跟着变深，与终端底色连成一片。深色主题下本就是这些值，无副作用。 */
-.chat-window.is-terminal {
-  /* 必须直接覆盖 --cc-window-bg / --cc-bg：--cc-bg 在根上按贴纸透明度算成带 alpha 的值，
-     终端底要不透明，与对话视图同底（--cc-window-bg），切换对话/终端页签时底色不跳档。
-     其余深色变量来自上方「深色调色板」共用块。 */
-  --cc-bg: var(--cc-window-bg);
-  color: var(--cc-text);
-  background: var(--cc-bg);
 }
 
 /* ——对话窗口的功能扩展件（晚于重设计段，可覆盖其同名样式）—— */
@@ -8473,14 +8456,14 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-terminal-pane { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* 终端视图下的 broker 审批横幅：hook 劫走的审批在 TUI 里不显示，这里是唯一提示。
    悬浮在终端上缘居中，琥珀 = 与待审批状态色一致。 */
-/* 7G-3：横幅原是第三套橙（硬编码 #f0883e 系）。改吃 --cc-warn-vivid，与徽标/pill 同源。
-   底色仍是深色的暖底——它浮在终端画面上，必须不透光。 */
-.chat-terminal-approval { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: calc(var(--z-sticky) + 1); display: flex; align-items: center; gap: var(--sp-10); max-width: calc(100% - 40px); padding: var(--sp-6) var(--sp-12); border: 0; border-radius: var(--radius-md); background: rgba(34, 35, 37, 0.96); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-warn) 70%, transparent), var(--shadow-menu); color: var(--term-fg); font-size: var(--text-xs); }
-.chat-terminal-approval button { flex: none; padding: var(--sp-3) var(--sp-10); min-height: var(--btn-h-sm); border: 0; border-radius: var(--radius-sm); background: var(--white-10); color: var(--term-fg); font-size: var(--text-xs); cursor: pointer; }
-.chat-terminal-approval button:hover { background: var(--white-14); }
+/* 7G-3：横幅原是第三套橙（硬编码 #f0883e 系）。改吃 --term-warn，与徽标/pill 同源，
+   底色走 --cc-menu-bg 随主题明暗切换且保持近不透光。 */
+.chat-terminal-approval { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: calc(var(--z-sticky) + 1); display: flex; align-items: center; gap: var(--sp-10); max-width: calc(100% - 40px); padding: var(--sp-6) var(--sp-12); border: 0; border-radius: var(--radius-md); background: color-mix(in srgb, var(--cc-menu-bg) 96%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-warn) 70%, transparent), var(--shadow-menu); color: var(--term-fg); font-size: var(--text-xs); }
+.chat-terminal-approval button { flex: none; padding: var(--sp-3) var(--sp-10); min-height: var(--btn-h-sm); border: 0; border-radius: var(--radius-sm); background: var(--fill-selected); color: var(--term-fg); font-size: var(--text-xs); cursor: pointer; }
+.chat-terminal-approval button:hover { background: var(--fill-selected-hover); }
 .chat-scroll[hidden] { display: none; }
 /* 终端下方的后台状态行：和终端同底色，一行小字，不抢终端的视线。点用运行色但不呼吸（后台命令不是模型在干活）。 */
-.chat-terminal-status { flex: none; display: flex; align-items: center; gap: var(--sp-8); min-height: 28px; padding: 0 var(--sp-12); background: var(--term-bg); box-shadow: inset 0 1px 0 var(--white-06); color: var(--white-60); font-size: var(--text-xs); }
+.chat-terminal-status { flex: none; display: flex; align-items: center; gap: var(--sp-8); min-height: 28px; padding: 0 var(--sp-12); background: var(--term-bg); box-shadow: inset 0 1px 0 var(--line-subtle); color: var(--term-fg-dim); font-size: var(--text-xs); }
 .chat-terminal-status-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--cc-ok-vivid); }
 .chat-terminal-pane.is-background { position: fixed; left: -12000px; top: 0; width: 1000px; height: 700px; opacity: 0; pointer-events: none; }
 /* ── 统一审批卡(ApprovalCard)──
@@ -8527,7 +8510,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-remote-cli-ended button:not(.btn-primary) { border-color: var(--cc-border); background: transparent; color: var(--cc-text); }
 .chat-remote-keys.is-full { flex: 1; min-height: 0; }
 .chat-remote-keys.is-full .chat-remote-screen { position: relative; flex: 1; min-height: 0; max-height: none; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
-/* xterm 画的整屏：底色与桌面终端一致（终端恒为深底）。xterm 还没画出第一帧前，挂载点不占位也不能 display:none，
+/* xterm 画的整屏：底色随 --term-bg 与桌面终端一致。xterm 还没画出第一帧前，挂载点不占位也不能 display:none，
    否则它量不到字格尺寸。viewport 背景同桌面那条（xterm.css 默认纯黑会在底部露出一条）。 */
 .chat-remote-screen.is-xterm { background: var(--term-bg); }
 .chat-remote-xterm.is-idle { position: absolute; visibility: hidden; pointer-events: none; }
@@ -8537,7 +8520,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
    横向条同桌面隐藏。 */
 .chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical,
 .chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical .slider { width: 4px !important; }
-.chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical .slider { background: var(--white-45); border-radius: var(--radius-full); }
+.chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical .slider { background: var(--scrollbar-thumb-hover); border-radius: var(--radius-full); }
 .chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.horizontal { display: none !important; }
 /* 整页时按键排成一行横向滑动，不折成两三行挤占画面。 */
 .chat-remote-keyscroll { display: contents; }
@@ -8613,11 +8596,11 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
   width: 6px !important;
 }
 .managed-terminal-host .xterm .xterm-scrollable-element > .scrollbar.vertical .slider {
-  background: var(--white-18);
+  background: var(--scrollbar-thumb);
   border-radius: var(--radius-full);
 }
 .managed-terminal-host .xterm .xterm-scrollable-element > .scrollbar.vertical .slider:hover {
-  background: var(--white-30);
+  background: var(--scrollbar-thumb-hover);
 }
 /* 终端底部那条深色横条是 xterm 的水平滚动条（同上，VS Code 派生，默认 10px 深色）。
    TUI 内容按 cols 适配终端宽度，横向几乎只因像素取整的 1-2px 溢出而触发它，没有实际
@@ -8639,52 +8622,53 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
   padding: var(--sp-16);
   border: 0;
   border-radius: var(--radius-lg);
-  background: rgba(34, 35, 37, 0.96);
+  background: color-mix(in srgb, var(--cc-menu-bg) 96%, transparent);
   /* 异常退出是要人处理的事：与待批准卡同一条规矩，一圈 1px 的琥珀环。 */
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-warn) 70%, transparent), var(--shadow-menu);
   text-align: center;
 }
 /* 正常退出（码 0）不是警示：描边收中性色，与异常退出的警示黄拉开（P2-6）。 */
-.managed-terminal-exit-card.is-clean { box-shadow: inset 0 0 0 var(--hairline) var(--white-17), var(--shadow-menu); }
+.managed-terminal-exit-card.is-clean { box-shadow: inset 0 0 0 var(--hairline) var(--line-strong), var(--shadow-menu); }
 /* 说明文字限宽换行：一整句横贯终端宽度时，与下方窄小的控件比例失衡。 */
 .managed-terminal-cover-msg { max-width: 380px; line-height: 1.6; }
 /* 权限下拉与动作按钮排成一行并等高（dd-btn 28px），窄窗允许换行仍居中。 */
 .managed-terminal-cover-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-8); }
-.managed-terminal-spinner { width: 20px; height: 20px; border: 2px solid var(--white-12); border-top-color: var(--term-fg-2); border-radius: 50%; animation: managed-terminal-spin var(--dur-spin) linear infinite; }
+.managed-terminal-spinner { width: 20px; height: 20px; border: 2px solid var(--cc-border); border-top-color: var(--term-fg-2); border-radius: 50%; animation: managed-terminal-spin var(--dur-spin) linear infinite; }
 @keyframes managed-terminal-spin { to { transform: rotate(360deg); } }
 /* 中性按钮：绿色是主题点缀（光标/状态点），成块的控件不刷主题色，保持清爽。
    只限直接子级——权限 Dropdown 的 dd-btn/dd-item 也是 button 且嵌在封面 DOM 里，
    面板级 `button` 选择器会把下拉菜单的每一项都刷成带框小盒子（真实翻车过）。 */
 .managed-terminal-cover > button,
 .managed-terminal-exit-card > button,
-.managed-terminal-cover-actions > button { padding: var(--sp-8) var(--sp-14); border: 0; border-radius: var(--radius-md); color: var(--term-fg); background: var(--white-10); cursor: pointer; font-size: var(--text-sm); }
+.managed-terminal-cover-actions > button { padding: var(--sp-8) var(--sp-14); border: 0; border-radius: var(--radius-md); color: var(--term-fg); background: var(--fill-selected); cursor: pointer; font-size: var(--text-sm); }
 /* 行内按钮等高对齐 dd-btn；排在基础规则之后靠源序取胜。 */
 .managed-terminal-cover-actions > button { height: calc(var(--btn-h-md) * var(--cc-ui)); padding: 0 var(--sp-14); }
 /* 并排两件套观感对齐：下拉跟按钮同圆角/字号/底色与边框亮度，读作同一条操作栏。
    边框限 :not(.open)——展开态保留 .dd-btn.open 的主题色描边。 */
-.managed-terminal-cover-actions .dd-btn { border-radius: var(--radius-md); font-size: var(--text-xs); background: var(--white-06); }
-.managed-terminal-cover-actions .dd-btn:not(.open) { border-color: var(--white-16); }
+.managed-terminal-cover-actions .dd-btn { border-radius: var(--radius-md); font-size: var(--text-xs); background: var(--fill-hover); }
+.managed-terminal-cover-actions .dd-btn:not(.open) { border-color: var(--line-strong); }
 .managed-terminal-cover > button:hover:not([aria-disabled="true"]),
 .managed-terminal-exit-card > button:hover:not([aria-disabled="true"]),
-.managed-terminal-cover-actions > button:hover:not([aria-disabled="true"]) { background: var(--white-14); }
+.managed-terminal-cover-actions > button:hover:not([aria-disabled="true"]) { background: var(--fill-selected-hover); }
 .managed-terminal-cover > button:is(:disabled, [aria-disabled="true"]),
 .managed-terminal-exit-card > button:is(:disabled, [aria-disabled="true"]),
 .managed-terminal-cover-actions > button:is(:disabled, [aria-disabled="true"]) { opacity: .55; cursor: default; }
 .managed-terminal-actions { position: absolute; top: 8px; right: 20px; z-index: calc(var(--z-raised) + 3); display: flex; gap: var(--sp-6); opacity: 0; transition: opacity var(--dur-base) var(--ease-in-out); }
-.managed-terminal-error { position: absolute; left: 20px; right: 20px; bottom: 10px; z-index: calc(var(--z-raised) + 3); padding: var(--sp-6) var(--sp-10); border: 0; border-radius: var(--radius-md); color: #ff8580; background: rgba(34, 35, 37, 0.96); box-shadow: inset 0 0 0 1px rgba(255, 92, 87, 0.7); font-size: var(--text-xs); line-height: 1.35; text-align: left; overflow-wrap: anywhere; }
+.managed-terminal-error { position: absolute; left: 20px; right: 20px; bottom: 10px; z-index: calc(var(--z-raised) + 3); padding: var(--sp-6) var(--sp-10); border: 0; border-radius: var(--radius-md); color: var(--cc-fail-text); background: color-mix(in srgb, var(--cc-menu-bg) 96%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cc-err-vivid) 70%, transparent), var(--shadow-menu); font-size: var(--text-xs); line-height: 1.35; text-align: left; overflow-wrap: anywhere; }
 /* 输出流停滞警示（ConPTY 管道疑似僵死，见 ManagedTerminal 的 terminalStreamStalled）：
    警示黄与错误红区分——它是诊断提示不是操作失败，且常驻到重启终端为止。 */
-.managed-terminal-error.is-stalled { color: #ffb454; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-warn) 70%, transparent); cursor: default; }
+.managed-terminal-error.is-stalled { color: var(--cc-warn-text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-warn) 70%, transparent), var(--shadow-menu); cursor: default; }
 /* 横幅内的动作组(结束会话/关闭):文案在左,按钮靠右排开——横幅不再只告知不给出口。 */
 .managed-terminal-error { display: flex; align-items: center; gap: var(--sp-8); }
 .managed-terminal-error > span { flex: 1 1 auto; }
-.managed-terminal-error button { flex: 0 0 auto; padding: var(--sp-3) var(--sp-8); border: 0; border-radius: var(--radius-sm); color: var(--term-fg); background: var(--white-10); font-size: var(--text-2xs); cursor: pointer; }
-.managed-terminal-error button:hover:not(:disabled, [aria-disabled="true"]) { background: var(--white-12); }
+.managed-terminal-error button { flex: 0 0 auto; padding: var(--sp-3) var(--sp-8); border: 0; border-radius: var(--radius-sm); color: var(--term-fg); background: var(--fill-selected); font-size: var(--text-2xs); cursor: pointer; }
+.managed-terminal-error button:hover:not(:disabled, [aria-disabled="true"]) { background: var(--fill-selected-hover); }
 .managed-terminal-error button:is(:disabled, [aria-disabled="true"]) { opacity: .55; cursor: default; }
-.managed-terminal-actions button { padding: var(--sp-4) var(--sp-8); border: var(--hairline) solid var(--white-17); border-radius: var(--radius-md); color: var(--term-fg-dim); background: rgba(34, 35, 37, 0.96); font-size: var(--text-2xs); cursor: pointer; }
-/* ── 终端内搜索条(Ctrl+F,ManagedTerminal):浮在终端右上角,深色底不遮 TUI 主体;
+.managed-terminal-actions button { padding: var(--sp-4) var(--sp-8); border: var(--hairline) solid var(--line-strong); border-radius: var(--radius-md); color: var(--term-fg-dim); background: color-mix(in srgb, var(--cc-menu-bg) 96%, transparent); box-shadow: var(--shadow-sm); font-size: var(--text-2xs); cursor: pointer; }
+.managed-terminal-actions button:hover { color: var(--term-fg); }
+/* ── 终端内搜索条(Ctrl+F,ManagedTerminal):浮在终端右上角,随主题取浮层底不遮 TUI 主体;
    z 高于 hover 才显形的操作条(managed-terminal-actions),同区不打架。 ── */
-.term-search { position: absolute; top: 8px; right: 20px; z-index: calc(var(--z-sticky) + 1); display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-4) var(--sp-6); border: 0; border-radius: var(--radius-lg); background: rgb(34, 35, 37); box-shadow: 0 0 0 var(--hairline) var(--white-17), var(--shadow-menu); }
+.term-search { position: absolute; top: 8px; right: 20px; z-index: calc(var(--z-sticky) + 1); display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-4) var(--sp-6); border: 0; border-radius: var(--radius-lg); background: var(--cc-menu-bg); box-shadow: 0 0 0 var(--hairline) var(--line-strong), var(--shadow-menu); }
 /* 搜索条和「在外部终端同步打开」同挂 top:8px / right:20px：搜索条虽然层级更高，但底色原先是 96%
    不透明，按钮的字从上下箭头后面透出来（qa-term-search 实拍：搜索条 730–1012、按钮 895–1012，整个
    按钮都压在搜索条底下）。搜索条开着时把那排按钮藏掉（它在 DOM 里排在搜索条后面），底色改成实色，
@@ -8696,9 +8680,9 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-terminal-approval ~ * .term-search { top: 46px; }
 .term-search-input { width: 180px; border: 0; outline: none; background: transparent; color: var(--term-fg); font-size: var(--text-sm); padding: var(--sp-2) var(--sp-4); }
 .term-search-input::placeholder { color: var(--term-fg-faint); }
-.term-search-miss { flex: 0 0 auto; color: var(--term-warn); font-size: var(--text-2xs); padding: 0 var(--sp-2); }
+.term-search-miss { flex: 0 0 auto; color: var(--cc-warn-text); font-size: var(--text-2xs); padding: 0 var(--sp-2); }
 .term-search-btn { display: inline-flex; align-items: center; justify-content: center; width: var(--icon-button-sm); height: var(--icon-button-sm); border: 0; border-radius: var(--radius-sm); color: var(--term-fg-dim); background: transparent; cursor: pointer; font-size: var(--text-xs); line-height: 1; }
-.term-search-btn:hover { color: var(--term-fg); background: var(--white-10); }
+.term-search-btn:hover { color: var(--term-fg); background: var(--fill-selected); }
 .term-search-btn.is-close { font-size: var(--text-base); }
 .managed-terminal:hover .managed-terminal-actions { opacity: 1; }
 /* 悬停可点内容(URL/文件路径)时的操作提示(T-4):固定右下角、不吃指针,不挡画面。 */
@@ -8709,8 +8693,9 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
   z-index: calc(var(--z-raised) + 3);
   padding: var(--sp-3) var(--sp-8);
   border-radius: var(--radius-md);
-  background: rgba(34, 35, 37, 0.96);
-  border: var(--hairline) solid var(--white-17);
+  background: color-mix(in srgb, var(--cc-menu-bg) 96%, transparent);
+  border: var(--hairline) solid var(--line-strong);
+  box-shadow: var(--shadow-sm);
   color: var(--term-fg-dim);
   font-size: var(--text-2xs);
   pointer-events: none;

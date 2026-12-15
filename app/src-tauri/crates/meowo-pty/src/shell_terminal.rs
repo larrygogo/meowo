@@ -258,22 +258,36 @@ fn encode(bytes: &[u8]) -> String {
 
 #[tauri::command]
 pub async fn shell_terminal_open(
+    app: tauri::AppHandle,
     state: tauri::State<'_, ShellTerminals>,
     owner: i64,
     cwd: String,
     cols: u16,
     rows: u16,
 ) -> Result<ShellTerminalInfo, String> {
-    state.open(owner, &cwd, cols, rows)
+    let light = crate::pty::host().terminal_is_light(&app);
+    state.open_with_theme(owner, &cwd, cols, rows, light)
 }
 
 impl ShellTerminals {
+    #[cfg(test)]
     fn open(
         &self,
         owner: i64,
         cwd: &str,
         cols: u16,
         rows: u16,
+    ) -> Result<ShellTerminalInfo, String> {
+        self.open_with_theme(owner, cwd, cols, rows, false)
+    }
+
+    fn open_with_theme(
+        &self,
+        owner: i64,
+        cwd: &str,
+        cols: u16,
+        rows: u16,
+        light: bool,
     ) -> Result<ShellTerminalInfo, String> {
         if !std::path::Path::new(&cwd).is_dir() {
             return Err(format!("目录不存在: {cwd}"));
@@ -296,6 +310,7 @@ impl ShellTerminals {
         command.env_remove("NO_COLOR");
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        command.env("COLORFGBG", crate::pty::colorfgbg(light));
         let mut child: Box<dyn Child + Send + Sync> = pair
             .slave
             .spawn_command(command)

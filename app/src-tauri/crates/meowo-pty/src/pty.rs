@@ -1373,6 +1373,16 @@ pub use host::{set_host, LaunchPlan, McpSession, PtyHost, RemoteLaunch};
 /// 宿主能力入口（见 pty/host.rs）。宿主在 run() 第一步注册，正常不会走到未注册。
 /// 测试（本 crate 的单测、宿主经 test-support 跑的单测）不经 run()，回退到空实现；发行构建未注册
 /// 说明装配错了，直接报错，不静默降级成「没有 Lead、没有面板、不杀进程」。
+/// 按当前终端明暗返回标准 `COLORFGBG`（前景色;背景色）：浅底黑字 `0;15`，深底白字 `15;0`。
+/// 不走 OSC 11 或先于前端挂接启动的 CLI 靠它第一时间选对浅色/深色配色。
+pub(crate) fn colorfgbg(light: bool) -> &'static str {
+    if light {
+        "0;15"
+    } else {
+        "15;0"
+    }
+}
+
 pub(crate) fn host() -> &'static dyn PtyHost {
     #[cfg(any(test, feature = "test-support"))]
     {
@@ -1622,6 +1632,7 @@ impl PtyBroker {
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         command.env("FORCE_COLOR", "1");
+        command.env("COLORFGBG", colorfgbg(host().terminal_is_light(&app)));
         // Lead 原生续跑（Codex）：在环境与 MCP 参数都定稿后，把配置覆盖交给每会话 app-server、
         // TUI 改以 --remote 连它；条件不满足时原样内嵌启动（见宿主 lead_native::codex_app_server，经 PtyHost::prepare_remote_launch）。
         let codex_remote = host().prepare_remote_launch(
