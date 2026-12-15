@@ -2,7 +2,7 @@
 //   src-tauri/icons 下的 png / ico / icns（Windows 托盘图标就是 icon.ico，window.rs 取默认窗口图标）、
 //   README 的 docs/images/logo.png、官网的 site/public/logo.png 与 favicon.ico。
 // 前端里的 logo（设置页、引导示意图、手机页、演示页）都是 import 这里的 128x128*.png，跟着就换了。
-// 不管的：macOS 菜单栏的单色模板（gen-menubar-template.mjs）、NSIS 安装器位图（仓库根 scripts/generate-nsis-bitmaps.py）。
+// macOS 菜单栏按 icon.svg 的几何比例在 tray_anim.rs 里绘制，NSIS 安装器位图见 scripts/generate-nsis-bitmaps.py。
 //
 // 做法：render-icon.mjs（Playwright）把 svg 渲成 1024 母图 → `tauri icon` 出各尺寸到临时目录 →
 // 只把仓库里已经跟踪的那几个文件名拷回去（tauri icon 还会吐 android/ ios/ 两个目录，用不上）。

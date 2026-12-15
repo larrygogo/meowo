@@ -5,57 +5,116 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::AppHandle;
 
 use crate::macos::notch;
+use crate::tray_anim::{self, Face, Mood};
 
-/// 菜单栏空闲图标（全空闲时回落）：单色 36×36 条形图，黑+alpha 掩码、其余透明，照真实 app logo 比例复刻。
-/// macOS 按菜单栏明暗自动反色。原始 RGBA（行优先、上到下），不走 PNG 解码以免引入 image-png feature。
-const MENUBAR_ICON_RGBA: &[u8] = include_bytes!("../../icons/menubar-template.rgba");
-const MENUBAR_ICON_SIZE: u32 = 36;
+/// 前端能看到所有实例的会话。状态和表情要同时切换，避免提醒首帧染到旧表情上。
+static STATUS: Mutex<(Mood, Face)> = Mutex::new((Mood::Idle, Face::Auto));
 
-/// 菜单栏图标的神态（眼睛，见 tray_anim.rs）。由前端经 set_menubar_status 推来：前端能看到
-/// 所有连着的会话（含另一个 Meowo 实例开的）和各家额度，watch 线程只数本实例的会话——
-/// dev 与安装版并存时算出 0，图标就一直不动（2026-11-05 Mac 实测）。
-static MOOD: Mutex<crate::tray_anim::Mood> = Mutex::new(crate::tray_anim::Mood::Idle);
-/// 灵动岛眼睛的表情（同由前端推来）。颜色仍按 MOOD（tone），神态按它画。
-static FACE: Mutex<crate::tray_anim::Face> = Mutex::new(crate::tray_anim::Face::Auto);
-
-/// 前端推来的整体状态与标题（一段段文字和 SF Symbol，前端拼好，status_title.rs 画成富文本）。
-pub fn set_status(app: &AppHandle, tone: &str, mood: Option<&str>, segments: &[crate::macos::status_title::Segment]) {
-    *MOOD.lock().unwrap_or_else(|e| e.into_inner()) = crate::tray_anim::Mood::parse(tone);
-    *FACE.lock().unwrap_or_else(|e| e.into_inner()) = crate::tray_anim::Face::parse(mood);
+pub fn set_status(
+    app: &AppHandle,
+    tone: &str,
+    mood: Option<&str>,
+    segments: &[crate::macos::status_title::Segment],
+) {
+    *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = (Mood::parse(tone), Face::parse(mood));
     crate::macos::status_title::apply(app, segments);
 }
 
-/// watch 线程每轮的计数。菜单栏现在全由前端推（见 MOOD），这里不再动图标；入口留着是因为
-/// watch.rs 的统计同时喂 Windows 托盘提示，两边共用一处计数。
+/// watch.rs 只统计本实例，供 Windows 托盘提示用。macOS 用上面的跨实例状态。
 pub fn update_tray_status(app: &AppHandle, running: usize, waiting: usize) {
     let _ = (app, running, waiting);
 }
 
-/// 图标动画线程：约 10 帧/秒算一帧，和上一帧一样就不重发（空闲时只有眨眼那一下在变）。
+#[derive(Default)]
+struct BarStyle {
+    dark: bool,
+    reduce_motion: bool,
+}
+
+/// 桌面背景能改变菜单栏明暗，应用主题不足以决定提醒帧的底色。
+fn bar_style(tray: &tauri::tray::TrayIcon) -> Option<BarStyle> {
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send};
+    use objc2_foundation::{NSArray, NSString};
+
+    tray.with_inner_tray_icon(|inner| {
+        let item = inner.ns_status_item()?;
+        // SAFETY：with_inner_tray_icon 在主线程执行，item 持有按钮。所有 AppKit 对象都留在闭包内。
+        unsafe {
+            let ptr: *const AnyObject = Retained::as_ptr(&item).cast();
+            let button: *mut AnyObject = msg_send![ptr, button];
+            if button.is_null() {
+                return None;
+            }
+            let appearance: *mut AnyObject = msg_send![button, effectiveAppearance];
+            let light = NSString::from_str("NSAppearanceNameAqua");
+            let dark = NSString::from_str("NSAppearanceNameDarkAqua");
+            let names = NSArray::from_slice(&[&*light, &*dark]);
+            let best: Option<Retained<NSString>> =
+                msg_send![appearance, bestMatchFromAppearancesWithNames: &*names];
+            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let reduce: Bool = msg_send![workspace, accessibilityDisplayShouldReduceMotion];
+            Some(BarStyle {
+                dark: best?.isEqualToString(&dark),
+                reduce_motion: reduce.as_bool(),
+            })
+        }
+    })
+    .ok()
+    .flatten()
+}
+
+fn icon_image(frame: &tray_anim::Frame) -> tauri::image::Image<'_> {
+    tauri::image::Image::new(
+        &frame.pixels,
+        tray_anim::WIDTH as u32,
+        tray_anim::HEIGHT as u32,
+    )
+}
+
 fn spawn_icon_animator(app: AppHandle) {
+    use std::time::{Duration, Instant};
+
     std::thread::spawn(move || {
-        let start = std::time::Instant::now();
-        let mut last: Vec<u8> = Vec::new();
+        let mut start = Instant::now();
+        let mut prev_mood = None;
+        let mut last = None;
+        let mut style = BarStyle::default();
+        let mut checked = start;
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(100));
             let Some(tray) = app.tray_by_id("meowo-tray") else {
                 continue;
             };
-            let mood = *MOOD.lock().unwrap_or_else(|e| e.into_inner());
-            let face = *FACE.lock().unwrap_or_else(|e| e.into_inner());
-            // 在跑 / 要你处理 / 出错的眼睛上色（用户要「有颜色」），其余用模板图跟菜单栏深浅色。
-            let tint = crate::tray_anim::tint(mood);
-            let frame = crate::tray_anim::render_rgba(start.elapsed().as_secs_f32(), mood, face, tint);
-            if frame == last {
+            let (mood, face) = *STATUS.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = prev_mood != Some(mood);
+            if changed {
+                start = Instant::now();
+                prev_mood = Some(mood);
+            }
+            // 进入提醒时立即取色，停留期间跟踪桌面和辅助功能变化，避免每帧都唤醒主线程。
+            if changed || checked.elapsed() >= Duration::from_secs(2) {
+                if let Some(current) = bar_style(&tray) {
+                    style = current;
+                }
+                checked = Instant::now();
+            }
+            let t = if style.reduce_motion {
+                0.0
+            } else {
+                start.elapsed().as_secs_f32()
+            };
+            let frame = tray_anim::render(t, mood, face, style.dark);
+            if last.as_ref() == Some(&frame) {
                 continue;
             }
-            let image = tauri::image::Image::new(
-                &frame,
-                crate::tray_anim::WIDTH as u32,
-                crate::tray_anim::HEIGHT as u32,
-            );
-            let _ = tray.set_icon_with_as_template(Some(image), tint.is_none());
-            last = frame;
+            if tray
+                .set_icon_with_as_template(Some(icon_image(&frame)), frame.is_template)
+                .is_ok()
+            {
+                last = Some(frame);
+            }
         }
     });
 }
@@ -150,11 +209,11 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let boot_settings = crate::load_settings();
     let menu = build_tray_menu(app, crate::ui_lang(&boot_settings))?;
 
-    // 菜单栏用单色模板图标（彩色 app 图标在菜单栏里偏花，且不随明暗反色）；Dock/设置页仍用彩色图标。
-    let icon = tauri::image::Image::new(MENUBAR_ICON_RGBA, MENUBAR_ICON_SIZE, MENUBAR_ICON_SIZE);
+    // 启动和动画共用同一张脸，避免首帧闪过旧图标。
+    let initial = tray_anim::render(0.0, Mood::Idle, Face::Open, false);
     TrayIconBuilder::with_id("meowo-tray")
-        .icon(icon)
-        .icon_as_template(true)
+        .icon(icon_image(&initial))
+        .icon_as_template(initial.is_template)
         .tooltip("Meowo")
         .menu(&menu)
         .show_menu_on_left_click(false) // 左键不弹菜单 => 留给右键
