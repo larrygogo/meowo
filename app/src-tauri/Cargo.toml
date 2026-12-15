@@ -101,7 +101,7 @@ encoding_rs = "0.8"
 # ureq 只服务 ports.rs 的 HttpPort 实现——插件层只认 trait，不依赖 HTTP 栈。
 # socks-proxy：SOCKS 支持在 ureq 是**编译期 feature**，不开的话 `socks5://` 代理能解析、
 # 但连接时才失败。Clash / V2Ray 用户用 socks5 是常态，必须开。
-ureq = { version = "2", features = ["json", "socks-proxy"] }
+ureq = { version = "2", features = ["json", "socks-proxy", "native-certs"] }
 # 直下安装要校验二进制的 SHA-256（Phase 3 曾随 codex setup 迁走，现因 run_direct_install 复用）
 sha2 = "0.10"
 # /download 流式下载：mpsc 接收端实现 Stream（axum 已间接依赖，不新增下载量）。
