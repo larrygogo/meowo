@@ -308,6 +308,7 @@ pub(crate) async fn send_background_prompt(
     })
     .await
     .map_err(|e| e.to_string())?
+    .inspect(|_| crate::device_context::record_input(session_id))
 }
 
 /// 查花名册拿这个会话的接入点。阻塞（读库 + 读文件），只在 spawn_blocking 里调。
@@ -391,7 +392,12 @@ pub(crate) async fn write_managed_terminal(
         };
         let _ = tauri::async_runtime::spawn_blocking(move || crate::typed_input::feed(&db, board, &typed, composer)).await;
     }
-    write_pty(state, session_id, data).await
+    let submitted = crate::device_context::submitted(&data);
+    write_pty(state, session_id, data).await?;
+    if submitted {
+        crate::device_context::record_input(session_id);
+    }
+    Ok(())
 }
 
 /// 往托管终端写输入，不记作用户输入。
@@ -555,6 +561,10 @@ impl RemoteFits {
         self.leases.remove(&sid)?;
         self.desktop.get(&sid).copied()
     }
+}
+
+pub(crate) fn mobile_terminal_active(session: i64) -> bool {
+    remote_fits().leases.get(&session).is_some_and(|until| *until > std::time::Instant::now())
 }
 
 fn remote_fits() -> std::sync::MutexGuard<'static, RemoteFits> {

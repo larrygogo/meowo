@@ -100,11 +100,14 @@ fn respond(message: &Value, channel: Option<&(String, String)>, options: Options
             // 没有 Meowo 会话令牌（外部终端、Kimi 桌面版、Antigravity App/IDE 读到同一份配置）时
             // 工具列表是空的，也不给说明：否则这段话会进那边模型的系统提示，教它用一组根本不存在的工具。
             if channel.is_some() {
-                result["instructions"] = json!(if options.browser {
+                use meowo_protocol::runtime_context::{BROWSER, HOST, SESSION};
+                let details = if options.browser {
                     INSTRUCTIONS_WITH_BROWSER
                 } else {
                     INSTRUCTIONS_IMAGES_ONLY
-                });
+                };
+                let browser = if options.browser { BROWSER } else { "" };
+                result["instructions"] = json!(format!("{HOST}{browser}{SESSION}\n\n{details}"));
             }
             result
         }
@@ -117,7 +120,7 @@ fn respond(message: &Value, channel: Option<&(String, String)>, options: Options
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let (content, is_error) = match channel {
-                Some(_) if !is_image_tool(name) && !options.browser => (
+                Some(_) if name != "session_context" && !is_image_tool(name) && !options.browser => (
                     vec![json!({ "type": "text", "text": "用户在 Meowo 设置里关掉了「允许 agent 操作面板浏览器」，这组工具现在不能用。" })],
                     true,
                 ),
@@ -168,7 +171,7 @@ const SEND_IMAGE_HINT: &str = concat!(
 const INSTRUCTIONS_IMAGES_ONLY: &str = SEND_IMAGE_HINT;
 
 const INSTRUCTIONS_WITH_BROWSER: &str = concat!(
-    "这是 Meowo 对话窗右侧面板里的浏览器，用户就在旁边看着。凡是要打开网页、在网站上操作（填表、点按钮、查信息）、看本地 dev server 效果的，都优先用这组工具，不用找别的浏览器扩展或桌面控制。需要登录的网站，打开后让用户直接在面板里登录，再继续。用法：先 browser_open 或 browser_snapshot 拿到元素编号（如 e12），再按编号 browser_click / browser_type。提交、付款这类不可撤销的操作，先跟用户确认。面板通常比桌面浏览器窄，快照开头会写当前视口：测响应式布局或按 UA 出页面的 SSR 网站前先看一眼，需要桌面版、手机版或特定请求头时先用 browser_emulate 设好再测。",
+    "用法：先 browser_open 或 browser_snapshot 拿到元素编号（如 e12），再按编号 browser_click / browser_type。提交、付款这类不可撤销的操作，先跟用户确认。面板通常比桌面浏览器窄，快照开头会写当前视口：测响应式布局或按 UA 出页面的 SSR 网站前先看一眼，需要桌面版、手机版或特定请求头时先用 browser_emulate 设好再测。",
     "\n\n",
     "想让用户看到一张图（你截的图、画的图表、改过的图标、找到的参考图）时，用 send_image 把它发给用户：给本地图片文件的路径，可带一句说明。网络上的图先用你自己的下载工具存到本地再发。图片会直接显示在用户的对话里；只在路径里提到图片，用户是看不到的。",
     "\n\n",
@@ -448,6 +451,7 @@ fn show_html_tool() -> Value {
 
 fn tools(options: Options) -> Vec<Value> {
     let mut list = vec![send_image_tool(), compare_images_tool(), offer_choices_tool(), send_file_tool(), notify_user_tool(), ask_form_tool(), show_html_tool()];
+    list.push(tool("session_context", meowo_protocol::runtime_context::SESSION, json!({}), &[]));
     if options.browser {
         list.extend(browser_tools());
     }
@@ -459,7 +463,7 @@ fn browser_tools() -> Vec<Value> {
     vec![
         tool(
             "browser_open",
-            "打开面板浏览器（没有就新建一个页签），给了 url 就跳过去。返回页面快照。",
+            &format!("{}{} 没有页签时新建，给了 url 就跳转。返回页面快照。", meowo_protocol::runtime_context::HOST, meowo_protocol::runtime_context::BROWSER),
             json!({ "url": { "type": "string", "description": "可选。网址，localhost:5173 这类会自动补 http://" } }),
             &[],
         ),
@@ -614,12 +618,21 @@ mod tests {
         .unwrap();
         assert_eq!(
             names(&list),
-            ["send_image", "compare_images", "offer_choices", "send_file", "notify_user", "ask_form", "show_html"].map(String::from).to_vec()
+            ["send_image", "compare_images", "offer_choices", "send_file", "notify_user", "ask_form", "show_html", "session_context"].map(String::from).to_vec()
         );
         let reply = respond(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "browser_snapshot" } }), Some(&channel), IMAGES_ONLY).unwrap();
         assert_eq!(reply["result"]["isError"], true);
         let init = respond(&json!({ "jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {} }), Some(&channel), IMAGES_ONLY).unwrap();
         assert!(!init["result"]["instructions"].as_str().unwrap().contains("browser_open"));
+    }
+
+    #[test]
+    fn browser_default_is_visible_in_tool_list() {
+        let all = tools(ALL);
+        let open = all.iter().find(|entry| entry["name"] == "browser_open").unwrap();
+        assert!(open["description"].as_str().unwrap().contains("默认优先"));
+        assert!(open["description"].as_str().unwrap().contains("手机无法接管"));
+        assert!(!INSTRUCTIONS_WITH_BROWSER.contains("用户就在旁边"));
     }
 
     #[test]

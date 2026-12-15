@@ -153,7 +153,10 @@ impl PtyHost for AppPtyHost {
         tool: &str,
         args: &Value,
     ) -> Result<Value, String> {
-        if tool == "send_image" {
+        if tool == "session_context" {
+            let app = app().ok_or("Meowo 还没准备好")?;
+            Ok(serde_json::json!({ "text": crate::device_context::hint(&app, session_id) }))
+        } else if tool == "send_image" {
             crate::chat_images::send_image(args)
         } else if tool == "compare_images" {
             crate::chat_images::compare_images(args)
@@ -171,7 +174,16 @@ impl PtyHost for AppPtyHost {
                 None => Err("Meowo 还没准备好，提醒没发出去".to_string()),
             }
         } else {
-            crate::browser_agent::handle(session_id, tool, args)
+            let mut result = crate::browser_agent::handle(session_id, tool, args)?;
+            if !crate::device_context::needs_hint(tool) {
+                return Ok(result);
+            }
+            if let (Some(app), Some(text)) = (app(), result.get_mut("text")) {
+                if let Some(body) = text.as_str() {
+                    *text = format!("{}\n{body}", crate::device_context::hint(&app, session_id)).into();
+                }
+            }
+            Ok(result)
         }
     }
 }

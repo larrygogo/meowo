@@ -17,6 +17,7 @@ mod chat_choices;
 mod chat_forms;
 mod chat_views;
 mod chat_files;
+mod device_context;
 mod chat_orphans;
 mod chat_search;
 mod chat_images;
@@ -1894,6 +1895,7 @@ pub fn run() {
             dismiss_interactive_question,
             awaiting_interaction_sessions,
             stop_managed_terminal,
+            device_context::report_session_view,
             register_terminal_viewer,
             unregister_terminal_viewer,
             register_approval_consumer,
