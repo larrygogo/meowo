@@ -8084,7 +8084,8 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 /* 思考程度分段（对照 Kimi 的「思考 Low/High/Max」）：标签左、分段右，选中段浮起一层。 */
 .chat-model-effort { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-6) var(--sp-12); padding: var(--sp-8) var(--sp-12); }
 .chat-model-effort-label { flex: none; white-space: nowrap; color: var(--cc-text); font-size: var(--text-sm); font-weight: var(--fw-medium); }
-.chat-model-effort-seg { flex: none; display: inline-flex; padding: 2px; border-radius: var(--radius-md); background: var(--fill-selected); }
+.chat-model-effort-seg { flex: none; display: inline-flex; flex-wrap: wrap; max-width: 100%; padding: 2px; border-radius: var(--radius-md); background: var(--fill-selected); }
+.chat-model-effort-seg button { flex: 1 0 auto; }
 .chat-model-effort-seg button { padding: var(--sp-4) var(--sp-9); border: 0; border-radius: calc(var(--radius-md) - 2px); background: transparent; color: var(--cc-text-dim); font-size: var(--text-sm); cursor: pointer; }
 .chat-model-effort-seg button:hover:not(:disabled) { color: var(--cc-text); }
 .chat-model-effort-seg button.is-active { background: var(--cc-panel-raised); color: var(--cc-text); box-shadow: var(--shadow-sm); }
@@ -8284,9 +8285,8 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 
 /* 侧栏底部的设置入口：与列表分隔，列表滚动时它固定在底部。 */
 /* 不带分割线：外壳区域是一整片安静的底色，设置入口靠间距与 hover 自证是按钮。
-   左右缩进 8px 与头部/工具条/列表对齐。 */
-/* 右缘 1px 同侧栏头（.chat-sidebar-head）：整宽「打开设置」的右缘与列表滚动条对齐。 */
-.chat-sidebar-footer { flex: 0 0 auto; padding: var(--sp-6) 1px var(--sp-6) var(--sp-8); }
+   底部没有滚动条占位，左右等距才能与列表项对齐。 */
+.chat-sidebar-footer { flex: 0 0 auto; padding: var(--sp-6) var(--sp-8); }
 .chat-sidebar-settings { display: flex; align-items: center; gap: var(--sp-9); width: 100%; padding: var(--sp-8) var(--sp-10); border: 0; border-radius: var(--radius-md); color: var(--cc-text-dim); background: transparent; font: inherit; font-size: var(--text-sm); text-align: left; cursor: pointer; }
 .chat-sidebar-settings:hover { color: var(--cc-text); background: var(--fill-hover); }
 .chat-sidebar-settings svg { flex: 0 0 auto; }
