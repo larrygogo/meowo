@@ -60,8 +60,7 @@ describe("ChatSidebar", () => {
     expect(onSelect).toHaveBeenCalledWith(150);
   });
 
-  /// 未读点：回合结束时没在看的会话挂一个小圆点；当前打开的那条不挂（正在看就是已读）。
-  it("未读会话显示未读点，当前会话不显示", async () => {
+  it("未读会话不显示蓝点", async () => {
     invoke.mockImplementation((command: string) => {
       if (command === "get_live_sessions_page") {
         return Promise.resolve([
@@ -74,9 +73,8 @@ describe("ChatSidebar", () => {
     });
     render(<ChatSidebar activeId={163} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
     await screen.findByRole("button", { name: /错过回复的/ });
-    // 只数会话行上的点：列表固定分组后，组头也会汇总出一个未读点。
     const rowDots = Array.from(document.querySelectorAll(".chat-sidebar-item")).flatMap((row) => within(row as HTMLElement).queryAllByRole("img", { name: "有新回复" }));
-    expect(rowDots).toHaveLength(1);
+    expect(rowDots).toHaveLength(0);
   });
 
   /// 列表已加载后刷新连续失败：第三次才挂「同步中断」，一次成功即撤。
@@ -125,8 +123,7 @@ describe("ChatSidebar", () => {
     expect(await screen.findByRole("button", { name: /在跑的/ })).toBeTruthy();
   });
 
-  /// 组展开时组头点和行上的点同一个优先级（2026-11-18 用户截图：行上琥珀「等待」、组头青柠「未读」不一致）。
-  it("组展开时组头点跟行一致：有等待就显示等待，不显示未读", async () => {
+  it("工作区展开和收起时都显示等待状态", async () => {
     localStorage.removeItem("meowo-chat-sidebar-folded-dirs");
     const rows = [
       session(2, "错过回复的", { connected: true, unread: true, session: { id: 2, cc_session_id: "cc-2", status: "waiting" } } as Partial<LiveSession>),
@@ -138,13 +135,11 @@ describe("ChatSidebar", () => {
     const head = container.querySelector(".chat-sidebar-group-head")!;
     expect(head.querySelector(".chat-sidebar-dot.is-unread")).toBeNull();
     expect(head.querySelector(".chat-sidebar-dot.is-waiting")).toBeTruthy();
-    // 折起来以后行看不见，组头改报未读。
     fireEvent.click(head);
-    await waitFor(() => expect(container.querySelector(".chat-sidebar-group-head .chat-sidebar-dot.is-unread")).toBeTruthy());
+    await waitFor(() => expect(container.querySelector(".chat-sidebar-group-head .chat-sidebar-dot.is-waiting")).toBeTruthy());
   });
 
-  /// 组折起来时：未读压过等待/运行（行上的未读点看不见），但让位于出错。
-  it("组头汇总未读，出错时让位给出错", async () => {
+  it("组头优先显示出错状态", async () => {
     let rows = [
       session(1, "正在看的", { connected: true, session: { id: 1, cc_session_id: "cc-1", status: "waiting" } } as Partial<LiveSession>),
       session(2, "错过回复的", { connected: true, unread: true, session: { id: 2, cc_session_id: "cc-2", status: "waiting" } } as Partial<LiveSession>),
@@ -154,7 +149,7 @@ describe("ChatSidebar", () => {
     const { container, unmount } = render(<ChatSidebar activeId={1} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
     await screen.findByRole("button", { name: /错过回复的/ });
     fireEvent.click(container.querySelector(".chat-sidebar-group-head")!);
-    await waitFor(() => expect(container.querySelector(".chat-sidebar-dot.is-unread")).toBeTruthy());
+    await waitFor(() => expect(container.querySelector(".chat-sidebar-group-head .chat-sidebar-dot.is-waiting")).toBeTruthy());
     unmount();
 
     rows = [...rows, session(3, "出错的", { connected: true, errored: true, session: { id: 3, cc_session_id: "cc-3", status: "waiting" } } as Partial<LiveSession>)];
@@ -494,8 +489,7 @@ describe("ChatSidebar", () => {
     const heading = toggle.closest(".chat-sidebar-list-section") as HTMLElement;
     expect(within(heading).queryByRole("button", { name: "全部折叠" })).toBeNull();
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    // 节里有没看的回复：收起后标题上留一个未读点。
-    expect(within(heading).getByRole("img", { name: "有新回复" })).toBeTruthy();
+    expect(within(heading).queryByRole("img", { name: "有新回复" })).toBeNull();
     // 记住：重新挂载照样收着。
     unmount();
     render(<ChatSidebar activeId={0} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
