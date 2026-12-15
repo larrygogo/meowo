@@ -1,5 +1,6 @@
 mod account;
 mod typed_input;
+mod shared_memory;
 mod agent_launch;
 mod acp;
 mod agent_state_rules;
@@ -2126,6 +2127,12 @@ pub fn run() {
             hide_workspace,
             pin_workspace,
             workspace::workspace_list,
+            workspace::shared_rules_load,
+            shared_memory::shared_memory_list,
+            shared_memory::shared_memory_approve,
+            shared_memory::shared_memory_forget,
+            workspace::shared_rules_status,
+            workspace::shared_rules_save,
             workspace::workspace_create,
             workspace::workspace_update,
             open_new_session_window,

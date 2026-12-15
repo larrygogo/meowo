@@ -367,6 +367,7 @@ pub(crate) async fn write_managed_terminal(
     data: String,
 ) -> Result<(), String> {
     // 先判再写：hook 进程起来要几十毫秒，答复得在 Claude Code 收到这一行、触发 UserPromptSubmit 之前写好。
+    let mut memory_input = None;
     if let Some(board) = state.ptys.board_id(session_id) {
         let db = state.db_path.clone();
         let typed = data.clone();
@@ -390,10 +391,14 @@ pub(crate) async fn write_managed_terminal(
                 _ => None,
             }
         };
-        let _ = tauri::async_runtime::spawn_blocking(move || crate::typed_input::feed(&db, board, &typed, composer)).await;
+        memory_input = tauri::async_runtime::spawn_blocking(move || crate::typed_input::feed(&db, board, &typed, composer))
+            .await.ok().flatten().map(|line| (board, line));
     }
     let submitted = crate::device_context::submitted(&data);
     write_pty(state, session_id, data).await?;
+    if let Some((board, line)) = memory_input {
+        crate::shared_memory::remember(board, &line);
+    }
     if submitted {
         crate::device_context::record_input(session_id);
     }

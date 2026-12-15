@@ -451,7 +451,9 @@ fn show_html_tool() -> Value {
 
 fn tools(options: Options) -> Vec<Value> {
     let mut list = vec![send_image_tool(), compare_images_tool(), offer_choices_tool(), send_file_tool(), notify_user_tool(), ask_form_tool(), show_html_tool()];
-    list.push(tool("session_context", meowo_protocol::runtime_context::SESSION, json!({}), &[]));
+    list.push(tool("session_context", meowo_protocol::runtime_context::SESSION, json!({
+        "query": {"type":"string", "description":"传入空格分隔的任务关键词以召回相关公共记忆，例如 Bun 发布。"}
+    }), &[]));
     if options.browser {
         list.extend(browser_tools());
     }

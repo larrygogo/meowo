@@ -595,7 +595,9 @@ fn send_prompt_input_blocking(
     let plain = input.to_plain_text();
     // 先判再写：CLI 收到这句就触发 UserPromptSubmit，答复得在那之前写好（同 write_managed_terminal）。
     crate::typed_input::submitted(&crate::db_path(), session_id, &plain);
-    prompt(app, session_id, input)
+    prompt(app, session_id, input)?;
+    crate::shared_memory::remember(session_id, &plain);
+    Ok(())
 }
 
 #[tauri::command]

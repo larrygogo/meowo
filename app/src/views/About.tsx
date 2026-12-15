@@ -30,6 +30,8 @@ import { Icon } from "../icons/Icon";
 import { icBell, icClose, icContrast, icSearch, icSettings } from "../icons/glyphs";
 import { icArrowLeft } from "../icons/glyphs.scm";
 import { icChevronRight } from "../icons/glyphs.chat";
+import { SharedRules } from "./settings/SharedRules";
+import { SharedMemory } from "./settings/SharedMemory";
 import { TeamSection, useTeamDraft } from "./settings/TeamSection";
 import { icBot, icCards, icGitPr, icInfo, icKeyboard, icSmartphone, icUserCircle } from "../icons/glyphs.settings";
 import { busyProps } from "../busyButton";
@@ -358,6 +360,8 @@ export function GeneralSection({ searching = false, onOpenTeam }: { searching?: 
 
       {/* 网络代理放在通用页最后（审查 2026-11-19）：首屏留给语言、自启、更新和「运行」组；
           代理是装好后很少再动的一项，自定义地址和各 Agent 的单独设置都挂在它名下。 */}
+      <SharedRules />
+      <SharedMemory />
       <div className="sec-caption">{t.settings.networkGroup}</div>
       <div className="row-card">
         <ProxyRows expandAll={searching} onError={setProxyError} />
