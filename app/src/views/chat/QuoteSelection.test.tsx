@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findQuoteSource, joinComposerQuotes, pickQuote, quoteBlock, QuoteSelection, splitComposerQuotes, splitUserQuotes } from "./QuoteSelection";
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   cleanup();
   window.getSelection()?.removeAllRanges();
 });
@@ -117,6 +118,17 @@ describe("选中 AI 正文浮出「引用」", () => {
     expect(onQuote).toHaveBeenCalledWith("顺手把全局按钮圆角从 6 改成 8。");
     expect(window.getSelection()!.isCollapsed).toBe(true);
     expect(screen.queryByRole("button", { name: "引用" })).toBeNull();
+  });
+
+  it.each([700, 280])("触屏视口高度 %i 时给上下可能出现的系统菜单留空间", (height) => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    vi.stubGlobal("innerHeight", height);
+    mount();
+    select("a");
+    const top = parseFloat(screen.getByRole("button", { name: "引用" }).style.top);
+    expect(top).toBeGreaterThanOrEqual(8);
+    expect(top + 36).toBeLessThanOrEqual(height - 8);
+    expect(Math.max(top - 220, 200 - top - 36)).toBeGreaterThanOrEqual(72);
   });
 
   it("选的是用户自己的消息、或选区为空：不出按钮", () => {
