@@ -2532,6 +2532,8 @@ export const en: Dict = {
     launchCommand: "Command",
     launchCommandReset: "Reset",
     launchCommandMissing: "Program not found. New sessions will fail to start.",
+    launchEffort: "Default reasoning effort for new sessions",
+    followCodex: "Use Codex settings",
     launchArgs: "Arguments",
     launchArgsChatDropped: "Chat sessions skip the permission, tool, system prompt, and settings arguments here and use the permission you pick. Terminal sessions use them.",
     launchArgsPlaceholder: "No extra arguments, e.g. --verbose",
