@@ -645,8 +645,7 @@ impl Notified {
     /// 下次再进入时 prev 为空，照常重新通知。种类差异挂在种类上：
     /// - 首轮（`seeded = false`）只播种不发；错误/等待首轮写指纹（旧闻不炸），待审批/屏幕阻塞
     ///   首轮**不写**（[`NotifyKind::seeds_on_first_round`]）。
-    /// - 被「正在看」抑制（[`suppressed_by_viewing`]）时不写指纹：抑制的前提「他就在屏幕前」只在
-    ///   此刻成立。写了指纹，用户切走后这件事就永远静音；不写，离开注视后的下一轮照常补发。
+    /// - 前台看过的回复也要记录，否则切走后同一轮会再次触发通知和未读点。
     #[cfg(test)]
     pub(crate) fn step(
         &mut self,
@@ -696,7 +695,7 @@ impl Notified {
         let fp = hit.fingerprint();
         let suppressed = suppressed_by_viewing(kind, viewing);
         let fired = seeded && should_notify(table.get(sid).map(String::as_str), Some(fp)) && !suppressed;
-        if (seeded || kind.seeds_on_first_round()) && !suppressed {
+        if seeded || kind.seeds_on_first_round() {
             table.insert(sid.to_string(), fp.to_string());
         }
         fired
@@ -901,6 +900,13 @@ pub(crate) fn is_unread(session_id: i64) -> bool {
         .lock()
         .map(|set| set.contains(&session_id))
         .unwrap_or(false)
+}
+
+#[tauri::command]
+pub(crate) fn mark_session_read(app: tauri::AppHandle, session_id: i64) {
+    if UNREAD.lock().is_ok_and(|mut set| set.remove(&session_id)) {
+        emit_board_changed(&app, "session-read");
+    }
 }
 
 fn set_unread(session_id: i64, unread: bool) {
@@ -1942,13 +1948,12 @@ mod attention_tests {
         }
     }
 
-    /// 被「正在看」抑制只作用于等待，且抑制时不写指纹：用户切走后下一轮照常补发。
-    /// 要人做决定的三种正在看也发。
     #[test]
-    fn viewing_suppresses_waiting_without_recording_it() {
+    fn viewed_completion_stays_read_until_next_turn() {
         let mut notified = Notified::default();
         assert!(!notified.step("s", Some(Attention::Waiting), true, true));
-        assert_eq!(notified.recorded(NotifyKind::Waiting, "s"), None);
+        assert!(!notified.step("s", Some(Attention::Waiting), false, true));
+        assert!(!notified.step("s", None, false, true));
         assert!(notified.step("s", Some(Attention::Waiting), false, true));
         for hit in [Attention::Error("e"), Attention::Pending("approval"), Attention::Blocked] {
             let mut notified = Notified::default();

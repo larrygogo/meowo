@@ -4,7 +4,7 @@ import { LazyFilesView } from "../../views/chat/lazyDiff";
 import { PathMentionContext } from "../../views/chat/pathMenu";
 import { PanelPromptContext } from "../../views/chat/panelPrompt";
 import { SourceControl, type ScmReveal } from "../../views/chat/SourceControl";
-import { useWorkspaceFileRoots, WorkspaceFileRootTabs, type FileRootItem } from "../workspace/fileRoots";
+import { useWorkspaceFileRoots, WorkspaceFileRootPicker, type FileRootItem } from "../workspace/fileRoots";
 import type { SessionPanelModel } from "./model";
 
 /**
@@ -37,12 +37,20 @@ export function FilesTab({ model, files, live, reveal = null, onRevealed }: {
   reveal?: { rel: string; nonce: number; line?: number | null } | null;
   onRevealed?: (nonce: number) => void;
 }) {
+  const rootPicker = files.roots.length > 1 ? (
+    <WorkspaceFileRootPicker root={files.root} roots={files.roots} onSelect={model.onSelectRoot} />
+  ) : null;
+  // 切目录重挂，避免树展开态和选中文件跨目录串场。
   return (
-    <>
-      <WorkspaceFileRootTabs root={files.root} roots={files.roots} onSelect={model.onSelectRoot} />
-      {/* key=root：切目录即重挂，树展开态和选中文件不跨目录串场。sessionCwd 给远程端授权用。 */}
-      <LazyFilesView key={files.root} cwd={files.root} sessionCwd={model.cwd} live={live} reveal={reveal} onRevealed={onRevealed} />
-    </>
+    <LazyFilesView
+      key={files.root}
+      cwd={files.root}
+      rootPicker={rootPicker}
+      sessionCwd={model.cwd}
+      live={live}
+      reveal={reveal}
+      onRevealed={onRevealed}
+    />
   );
 }
 

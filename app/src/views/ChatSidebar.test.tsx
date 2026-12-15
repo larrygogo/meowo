@@ -567,7 +567,11 @@ describe("ChatSidebar", () => {
     fireEvent.contextMenu(await screen.findByRole("button", { name: /旧一/ }));
     fireEvent.click(screen.getByRole("menuitem", { name: "多选" }));
     expect(screen.getByText("已选 1 条")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /旧三/ }), { shiftKey: true });
+    const lastTitle = screen.getByText("旧三");
+    // Shift 连选的文字高亮发生在 mousedown，单测 click 覆盖不到。
+    expect(fireEvent.mouseDown(lastTitle, { shiftKey: true, button: 0 })).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /旧三/ }));
+    fireEvent.click(lastTitle, { shiftKey: true });
     expect(screen.getByText("已选 3 条")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "标记完成" }));
     await waitFor(() => expect(invoke.mock.calls.filter(([c]) => c === "set_archived").map(([, a]) => a.sessionId)).toEqual([2, 3, 4]));

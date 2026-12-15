@@ -24,7 +24,7 @@ export function AttachmentTiles({ files, onRemove, imageExtra, className }: {
   );
   return <div className={"chat-attachments" + (className ? ` ${className}` : "")}>
     {files.map((file) => file.image ? (
-      <div className="chat-attachment is-image" key={file.path} data-tip={file.path}>
+      <div className="chat-attachment is-image" key={file.path} data-annotation={file.annotation?.label} data-tip={file.path}>
         <ImageRef path={file.path} />
         {remove(file)}
         {imageExtra?.(file)}
