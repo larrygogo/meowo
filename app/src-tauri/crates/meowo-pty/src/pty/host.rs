@@ -37,6 +37,9 @@ pub trait RemoteLaunch: Send {
     fn abort(self: Box<Self>);
 }
 
+/// 随托管 PTY 会话生灭的附加资源守卫（例如本机网关代理），会话收尾或启动失败时 drop。
+pub trait SessionGuard: Send + Sync {}
+
 pub trait PtyHost: Send + Sync {
     // ── 启动装配（start_spawned 里按这个顺序调用）──
 
@@ -60,6 +63,13 @@ pub trait PtyHost: Send + Sync {
     fn lead_launch_args(&self, provider: &str, env: &[(String, String)], session: Option<McpSession<'_>>) -> Vec<String>;
     /// 统一记忆：单仓库工作区的会话把自动记忆指到所属仓库的启动参数（宿主 memory_scope）。
     fn memory_launch_args(&self, provider: &str, env: &[(String, String)], cwd: Option<&str>, argv: &[String]) -> Vec<String>;
+    /// 为托管终端挂载会话级本机代理（如 Antigravity OpenAI 网关档位还原）；不需要时返回 Ok(None)。
+    fn attach_gateway(
+        &self,
+        provider: &str,
+        env: &[(String, String)],
+        command: &mut CommandBuilder,
+    ) -> Result<Option<Box<dyn SessionGuard>>, String>;
     /// Lead 原生续跑（Codex）：条件满足时改写 command 走每会话服务端；否则 None、原样启动。
     fn prepare_remote_launch(
         &self,
@@ -174,6 +184,14 @@ impl PtyHost for NoopHost {
     }
     fn memory_launch_args(&self, _: &str, _: &[(String, String)], _: Option<&str>, _: &[String]) -> Vec<String> {
         Vec::new()
+    }
+    fn attach_gateway(
+        &self,
+        _: &str,
+        _: &[(String, String)],
+        _: &mut CommandBuilder,
+    ) -> Result<Option<Box<dyn SessionGuard>>, String> {
+        Ok(None)
     }
     fn prepare_remote_launch(&self, _: i64, _: &str, _: &[(String, String)], _: &mut CommandBuilder) -> Option<Box<dyn RemoteLaunch>> {
         None

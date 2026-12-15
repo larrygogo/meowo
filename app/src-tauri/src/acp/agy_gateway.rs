@@ -23,7 +23,7 @@ fn restore_model(body: &mut Value, catalog: &str) {
     }
 }
 
-pub(super) struct Gateway(tauri::async_runtime::JoinHandle<()>);
+pub(crate) struct Gateway(tauri::async_runtime::JoinHandle<()>);
 
 impl Drop for Gateway {
     fn drop(&mut self) {
@@ -31,11 +31,7 @@ impl Drop for Gateway {
     }
 }
 
-pub(super) fn attach(
-    dialect: &super::acp_dialect::Dialect,
-    env: &[(String, String)],
-    cmd: &mut Command,
-) -> io::Result<Option<Gateway>> {
+fn gateway_endpoint(env: &[(String, String)], enabled: bool) -> io::Result<Option<(Gateway, String, String)>> {
     let get = |key: &str| {
         env.iter()
             .rev()
@@ -45,7 +41,7 @@ pub(super) fn attach(
     };
     let catalog = get("AGY_LLM_GATEWAY_MODELS");
     let base = get("AGY_LLM_GATEWAY_URL");
-    if !dialect.gateway_models
+    if !enabled
         || get("AGY_LLM_GATEWAY_WIRE_PROTOCOL") != "openai"
         || base.is_empty()
         || !catalog.split(',').any(|id| {
@@ -66,10 +62,22 @@ pub(super) fn attach(
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let token = getrandom::u64().map_err(|err| io::Error::other(err.to_string()))?;
-    cmd.env(
-        "AGY_LLM_GATEWAY_URL",
-        format!("http://{}/{token:x}", listener.local_addr()?),
-    );
+    let local_url = format!("http://{}/{token:x}", listener.local_addr()?);
+    let mut no_proxy = env
+        .iter()
+        .rev()
+        .find(|(name, _)| name.eq_ignore_ascii_case("no_proxy"))
+        .map(|(_, value)| value.clone())
+        .or_else(|| std::env::var("NO_PROXY").ok().or_else(|| std::env::var("no_proxy").ok()))
+        .unwrap_or_default();
+    for host in ["127.0.0.1", "localhost", "::1"] {
+        if !no_proxy.split(',').any(|item| item.trim() == host) {
+            if !no_proxy.is_empty() {
+                no_proxy.push(',');
+            }
+            no_proxy.push_str(host);
+        }
+    }
     let route = post(
         move |headers: HeaderMap, axum::Json(mut body): axum::Json<Value>| async move {
             restore_model(&mut body, &catalog);
@@ -98,11 +106,47 @@ pub(super) fn attach(
     let router = Router::new()
         .route(&format!("/{token:x}/v1/chat/completions"), route)
         .layer(DefaultBodyLimit::max(128 * 1024 * 1024));
-    Ok(Some(Gateway(tauri::async_runtime::spawn(async move {
+    let handle = tauri::async_runtime::spawn(async move {
         if let Ok(socket) = tokio::net::TcpListener::from_std(listener) {
             let _ = axum::serve(socket, router).await;
         }
-    }))))
+    });
+    Ok(Some((Gateway(handle), local_url, no_proxy)))
+}
+
+pub(super) fn attach(
+    dialect: &super::acp_dialect::Dialect,
+    env: &[(String, String)],
+    cmd: &mut Command,
+) -> io::Result<Option<Gateway>> {
+    let Some((gateway, local_url, no_proxy)) = gateway_endpoint(env, dialect.gateway_models)? else {
+        return Ok(None);
+    };
+    cmd.env("AGY_LLM_GATEWAY_URL", local_url);
+    cmd.env("NO_PROXY", &no_proxy);
+    cmd.env("no_proxy", &no_proxy);
+    Ok(Some(gateway))
+}
+
+/// 托管终端启动时挂载本机网关代理：与对话模式共用同一份模型档位还原逻辑。
+/// 实拍（2026-12-15）：`agy` 1.5.31 在 OpenAI 网关模式下会把 `gemini-4-neon-xhigh` 拆成
+/// `model: "gemini-4-neon"` + `reasoning_effort: "xhigh"`，未经过本机代理时中转站直接返回
+/// `Model unavailable`，终端模式无法发消息。
+pub(crate) fn attach_pty(
+    provider: &str,
+    env: &[(String, String)],
+    cmd: &mut portable_pty::CommandBuilder,
+) -> io::Result<Option<Gateway>> {
+    let enabled = meowo_agent::resolve(Some(provider))
+        .and_then(|agent| agent.acp())
+        .is_some_and(|spec| super::acp_dialect::of(spec.dialect).gateway_models);
+    let Some((gateway, local_url, no_proxy)) = gateway_endpoint(env, enabled)? else {
+        return Ok(None);
+    };
+    cmd.env("AGY_LLM_GATEWAY_URL", local_url);
+    cmd.env("NO_PROXY", &no_proxy);
+    cmd.env("no_proxy", &no_proxy);
+    Ok(Some(gateway))
 }
 
 #[test]
@@ -167,4 +211,88 @@ fn restores_only_listed_effort_variants() {
     restore_model(&mut body, "gemini-4-neon,gemini-4-neon-high");
     assert_eq!(body["model"], "gemini-4-neon-high");
     assert_eq!(body["stream"], true);
+}
+
+#[test]
+fn attach_pty_rewrites_gateway_url_and_restores_xhigh_effort_variant() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let env = vec![
+        (
+            "AGY_LLM_GATEWAY_URL".into(),
+            format!("http://{}", socket.local_addr().unwrap()),
+        ),
+        ("AGY_LLM_GATEWAY_API_KEY".into(), "local-test".into()),
+        (
+            "AGY_LLM_GATEWAY_MODELS".into(),
+            "gemini-4-neon-high,gemini-4-neon-xhigh".into(),
+        ),
+        ("AGY_LLM_GATEWAY_WIRE_PROTOCOL".into(), "openai".into()),
+    ];
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let router = Router::new().route(
+        "/v1/chat/completions",
+        post(move |axum::Json(body): axum::Json<Value>| async move {
+            sender.send(body).unwrap();
+            (
+                StatusCode::OK,
+                axum::Json(serde_json::json!({"id": "ok"})),
+            )
+        }),
+    );
+    let server = tauri::async_runtime::spawn(async move {
+        axum::serve(tokio::net::TcpListener::from_std(socket).unwrap(), router)
+            .await
+            .unwrap()
+    });
+    let mut cmd = portable_pty::CommandBuilder::new("agy");
+    for (key, value) in &env {
+        cmd.env(key, value);
+    }
+    let gateway = attach_pty("antigravity", &env, &mut cmd)
+        .unwrap()
+        .expect("antigravity 终端模式应挂载本机网关代理");
+    let local_url = cmd
+        .get_env("AGY_LLM_GATEWAY_URL")
+        .and_then(|v| v.to_str())
+        .expect("应重写 AGY_LLM_GATEWAY_URL")
+        .to_string();
+    assert!(local_url.starts_with("http://127.0.0.1:"), "实际地址: {local_url}");
+    let no_proxy = cmd
+        .get_env("NO_PROXY")
+        .and_then(|v| v.to_str())
+        .expect("应写入 NO_PROXY 绕过系统代理");
+    assert!(no_proxy.contains("127.0.0.1"));
+
+    let status = rt.block_on(async {
+        reqwest::Client::new()
+            .post(format!("{local_url}/v1/chat/completions"))
+            .header("authorization", "Bearer local-test")
+            .header("content-type", "application/json")
+            .body(
+                serde_json::json!({
+                    "model": "gemini-4-neon",
+                    "reasoning_effort": "xhigh",
+                    "messages": [{"role": "user", "content": "hi"}]
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .status()
+    });
+    assert_eq!(status, StatusCode::OK);
+    let forwarded = receiver.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    assert_eq!(forwarded["model"], "gemini-4-neon-xhigh");
+
+    drop(gateway);
+    server.abort();
+
+    let mut other = portable_pty::CommandBuilder::new("claude");
+    assert!(attach_pty("claude", &env, &mut other).unwrap().is_none());
 }
