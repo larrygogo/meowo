@@ -8095,8 +8095,14 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-model-effort { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-6) var(--sp-12); padding: var(--sp-8) var(--sp-12); }
 .chat-model-effort-label { flex: none; white-space: nowrap; color: var(--cc-text); font-size: var(--text-sm); font-weight: var(--fw-medium); }
 .chat-model-effort-seg { flex: none; display: inline-flex; flex-wrap: wrap; max-width: 100%; padding: 2px; border-radius: var(--radius-md); background: var(--fill-selected); }
-.chat-model-effort-seg button { flex: 1 0 auto; }
-.chat-model-effort-seg button { padding: var(--sp-4) var(--sp-9); border: 0; border-radius: calc(var(--radius-md) - 2px); background: transparent; color: var(--cc-text-dim); font-size: var(--text-sm); cursor: pointer; }
+.chat-model-effort-seg button { flex: 1 0 auto; padding: var(--sp-4) var(--sp-9); border: 0; border-radius: calc(var(--radius-md) - 2px); background: transparent; color: var(--cc-text-dim); font-size: var(--text-sm); cursor: pointer; }
+/* 七档时按可用宽度切换一行和四加三，避免最长的 Persistent 单独占一行。 */
+.chat-model-menu.chat-model-quick:has(.chat-model-effort-seg > :nth-child(7)) { width: 400px; min-width: 0; }
+.chat-model-effort-seg:has(> :nth-child(7)) { width: 100%; container-type: inline-size; font-size: var(--text-xs); }
+.chat-model-effort-seg:has(> :nth-child(7)) button { padding-inline: var(--sp-4); font-size: inherit; }
+@container (max-width: 28em) {
+  .chat-model-effort-seg:has(> :nth-child(7)) button { flex-basis: 25%; }
+}
 .chat-model-effort-seg button:hover:not(:disabled) { color: var(--cc-text); }
 .chat-model-effort-seg button.is-active { background: var(--cc-panel-raised); color: var(--cc-text); box-shadow: var(--shadow-sm); }
 .chat-model-effort-seg button:is(:disabled, [aria-disabled="true"]) { cursor: progress; }

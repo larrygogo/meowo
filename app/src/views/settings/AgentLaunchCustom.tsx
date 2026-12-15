@@ -70,6 +70,29 @@ export function quoteArg(arg: string): string {
 
 export const joinArgs = (args: string[]) => args.map(quoteArg).join(" ");
 
+// Codex 对重复配置取最后一项。清除默认值时要一并移除旧覆盖，否则会恢复更早的档位。
+export function codexEffortArgs(args: string[]) {
+  const rest: string[] = [];
+  let level = "";
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--") break;
+    const paired = arg === "-c" || arg === "--config";
+    const config = paired ? args[i + 1] : arg.match(/^(?:--config=|-c)(.+)$/)?.[1];
+    const match = config?.trim().match(/^model_reasoning_effort\s*=\s*["']?([\w-]+)["']?$/);
+    if (match) {
+      level = match[1];
+      if (paired) i++;
+    } else {
+      rest.push(arg);
+    }
+  }
+  const tail = args.includes("--") ? args.slice(args.indexOf("--")) : [];
+  return { level, set: (value: string) => value
+    ? [...rest, "-c", "model_reasoning_effort=" + value, ...tail]
+    : [...rest, ...tail] };
+}
+
 const RemoveIcon = () => <Icon glyph={icClose} size={12} />;
 
 export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; config?: AgentLaunchConfig }) {
@@ -111,6 +134,8 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
   // 已存的参数切成标签块；后端存的文本万一切不开（手改过 settings.json），整串当一块显示。
   const toChips = (text: string) => splitArgs(text) ?? (text ? [text] : []);
   const chips = toChips(saved.args);
+  const effortLevels = info?.reasoning_levels ?? [];
+  const effort = codexEffortArgs(chips).level;
   const saveArgs = (next: (current: string) => string, onSaved?: () => void) => {
     const before = argsLatest.current;
     const value = next(before);
@@ -195,6 +220,25 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
         )}
         {errorOf("command")}
       </div>
+
+      {effortLevels.length > 0 && (
+        <div className="agent-launch-field">
+          <label className="agent-launch-label" htmlFor="codex-default-effort">{t.account.launchEffort}</label>
+          <select
+            className="ns-input agent-launch-input"
+            id="codex-default-effort"
+            value={effort}
+            onChange={(event) => {
+              const next = event.currentTarget.value;
+              saveArgs(current => joinArgs(codexEffortArgs(toChips(current)).set(next)));
+            }}
+          >
+            <option value="">{t.account.followCodex}</option>
+            {effort && !effortLevels.some(label => label.toLowerCase() === effort) && <option value={effort}>{effort}</option>}
+            {effortLevels.map(label => <option key={label} value={label.toLowerCase()}>{label}</option>)}
+          </select>
+        </div>
+      )}
 
       <div className="agent-launch-field">
         <label className="agent-launch-label" htmlFor={"agent-args-" + id}>{t.account.launchArgs}</label>
