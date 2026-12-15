@@ -155,7 +155,13 @@ impl PtyHost for AppPtyHost {
     ) -> Result<Value, String> {
         if tool == "session_context" {
             let app = app().ok_or("Meowo 还没准备好")?;
-            Ok(serde_json::json!({ "text": crate::device_context::hint(&app, session_id) }))
+            let mut text = crate::device_context::hint(&app, session_id);
+            if let Some(cwd) = crate::open_store(&crate::db_path()).ok().and_then(|store| store.session_cwd(session_id).ok().flatten()) {
+                text.push_str(&crate::workspace::shared_rules::direct(&crate::workspace::root(), std::path::Path::new(&cwd)));
+                let query = args.get("query").and_then(Value::as_str).unwrap_or_default();
+                text.push_str(&crate::shared_memory::recall(std::path::Path::new(&cwd), query));
+            }
+            Ok(serde_json::json!({ "text": text }))
         } else if tool == "send_image" {
             crate::chat_images::send_image(args)
         } else if tool == "compare_images" {

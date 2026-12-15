@@ -49,6 +49,8 @@ pub fn owner(cwd: &str) -> Option<(String, String)> {
     meowo_protocol::workspace::owner(&root(), cwd)
 }
 
+pub mod shared_rules;
+
 /// 启动时要交给 agent 的实体目录：cwd 是中枢目录时，取登记里磁盘上还在的目录。
 /// 新建与恢复都在启动时现读，编辑工作区后恢复旧会话就按新列表（验收 4）。
 pub fn grant_dirs(cwd: Option<&str>) -> Vec<PathBuf> {
@@ -62,19 +64,15 @@ fn grant_dirs_at(root: &Path, cwd: Option<&str>) -> Vec<PathBuf> {
     let Some(manifest) = meowo_protocol::workspace::read_manifest(root, Path::new(cwd)) else {
         return Vec::new();
     };
-    let instructions = Path::new(cwd).join("AGENTS.md");
-    if let Ok(existing) = std::fs::read_to_string(&instructions) {
-        if !existing.contains(meowo_protocol::runtime_context::HOST) && existing == render_agents_md(&manifest, false) {
-            let _ = crate::fsutil::write_atomic(&instructions, &agents_md(&manifest));
-        }
-    }
     // 启动时按建立时的同一套规则复核：登记文件万一被改（手动、或别的程序），越界的目录也不交出去、不预写信任。
-    manifest
+    let dirs: Vec<_> = manifest
         .dirs
         .iter()
         .map(PathBuf::from)
         .filter(|p| p.is_dir() && dir_rule(p, root).is_ok())
-        .collect()
+        .collect();
+    shared_rules::refresh(root, Path::new(cwd), &manifest, &dirs);
+    dirs
 }
 
 /// 远程文件浏览的根目录授权（2026-12-07 用户：会话目录及其子目录、挂载目录、会话相关的 worktree）。
@@ -365,7 +363,10 @@ fn write_agent_files(dir: &Path, manifest: &Manifest) -> Result<(), String> {
     let write = |file: &str, body: &str| {
         std::fs::write(dir.join(file), body).map_err(|e| format!("workspace/write_failed:{e}"))
     };
-    write("AGENTS.md", &agents_md(manifest))?;
+    let root = dir.parent().ok_or("workspace/not_found")?;
+    let dirs: Vec<_> = manifest.dirs.iter().map(PathBuf::from).filter(|path| path.is_dir() && dir_rule(path, root).is_ok()).collect();
+    let instructions = shared_rules::render(root, manifest, &dirs).unwrap_or_else(|| agents_md(manifest));
+    write("AGENTS.md", &instructions)?;
     write("CLAUDE.md", "@AGENTS.md\n")?;
     write("GEMINI.md", "@AGENTS.md\n")
 }
@@ -401,6 +402,11 @@ pub fn update_in(root: &Path, hub: &str, name: &str, dirs: &[String]) -> Result<
     let name = clean_name(name)?;
     let dirs = clean_dirs(dirs, root, &old.dirs)?;
     check_unique(root, &name, Some(&hub_path))?;
+    if matches!(shared_rules::status(root, &hub_path), "edited" | "unknown")
+        || ["CLAUDE.md", "GEMINI.md"].iter().any(|file| std::fs::read_to_string(hub_path.join(file)).as_deref().ok() != Some("@AGENTS.md\n"))
+    {
+        return Err("workspace/instructions_changed".into());
+    }
     let manifest = Manifest { name, dirs, ..old };
     write_agent_files(&hub_path, &manifest)?;
     write_manifest(root, &hub_path, &manifest)?;
@@ -478,6 +484,56 @@ mod tests {
         dir
     }
 
+
+    #[test]
+    fn shared_rules_refresh_and_isolate_projects() {
+        let base = tmp("shared-rules");
+        let root = base.join("workspaces");
+        let project = base.join("front");
+        let other = base.join("api");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let path = project.to_string_lossy().into_owned();
+        let single = create_in(&root, "single", std::slice::from_ref(&path), 1000).unwrap();
+        let multi = create_in(&root, "multi", &[path.clone(), other.to_string_lossy().into_owned()], 2000).unwrap();
+        let refresh = |hub: &str| {
+            grant_dirs_at(&root, Some(hub));
+            std::fs::read_to_string(Path::new(hub).join("AGENTS.md")).unwrap()
+        };
+        let original = refresh(&single.hub);
+        let config = base.join("rules.json");
+        let rules = serde_json::json!({"global":"use-pnpm", "projects":{(path.clone()):"use-bun"}});
+        let original_rules = shared_rules::load(&root).unwrap();
+        let updated_rules = serde_json::from_value(rules).unwrap();
+        shared_rules::save(&root, &original_rules, &updated_rules).unwrap();
+        assert!(shared_rules::save(&root, &original_rules, &original_rules).is_err());
+        let fresh = create_in(&root, "fresh", std::slice::from_ref(&path), 3000).unwrap();
+        let generated = Path::new(&fresh.hub).join("AGENTS.md");
+        assert!(std::fs::read_to_string(&generated).unwrap().contains("use-bun"));
+        update_in(&root, &fresh.hub, "renamed", &[other.to_string_lossy().into_owned()]).unwrap();
+        let updated = std::fs::read_to_string(&generated).unwrap();
+        assert!(updated.contains("use-pnpm") && !updated.contains("use-bun"));
+        let first = refresh(&single.hub);
+        assert!(shared_rules::direct(&root, &project).contains("use-bun"));
+        assert!(!shared_rules::direct(&root, &other).contains("use-bun"));
+        assert!(shared_rules::direct(&root, Path::new(&single.hub)).is_empty());
+        assert_eq!(shared_rules::status(&root, Path::new(&single.hub)), "current");
+        assert!(first.contains("use-bun"));
+        assert_eq!(first.matches("use-pnpm").count(), 1);
+        assert_eq!(refresh(&single.hub), first);
+        let shared = refresh(&multi.hub);
+        assert!(shared.contains("use-pnpm") && !shared.contains("use-bun"));
+        std::fs::write(&config, "{").unwrap();
+        assert_eq!(refresh(&single.hub), first);
+        let custom = shared.replace("use-pnpm", "custom-global");
+        std::fs::write(Path::new(&multi.hub).join("AGENTS.md"), &custom).unwrap();
+        std::fs::write(&config, "{}").unwrap();
+        assert_eq!(refresh(&single.hub), original);
+        assert_eq!(refresh(&multi.hub), custom);
+        assert_eq!(shared_rules::status(&root, Path::new(&multi.hub)), "edited");
+        assert!(update_in(&root, &multi.hub, "edited", &[path]).is_err());
+        assert_eq!(refresh(&multi.hub), custom);
+    }
 
     #[test]
     fn create_writes_manifest_beside_hub_and_agent_files_inside_and_lists() {
