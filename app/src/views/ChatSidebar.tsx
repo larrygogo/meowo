@@ -1246,6 +1246,12 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
         aria-current={item.session.id === activeId ? "true" : undefined}
         // 多选态是切换语义，用 aria-pressed：aria-selected 对 role=button 无效（读屏收不到）。
         aria-pressed={selectedIds.size > 0 ? selectedIds.has(item.session.id) : undefined}
+        onMouseDown={(event) => {
+          if (editing || event.button !== 0 || !event.shiftKey) return;
+          // 浏览器在按下时就会跨行选中文字。拦截后手动移焦，方便接着用 Shift+方向键连选。
+          event.preventDefault();
+          event.currentTarget.focus({ preventScroll: true });
+        }}
         // 预取：触屏按下即读（到点击生效还有一百多毫秒），鼠标悬停 150ms 再读。多选态点行是勾选，不预取。
         onPointerDown={(event) => {
           if (selectedIds.size === 0 && !editing) onPrefetch?.(item.session.id);

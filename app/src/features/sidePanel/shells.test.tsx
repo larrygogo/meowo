@@ -5,8 +5,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.resolve([])
 // 页签内容经 lazyDiff 懒加载；这里只看两种外壳把什么目录交给同一个页签。
 vi.mock("../../views/chat/lazyDiff", () => ({
   LazyChangesView: () => <div>改动内容</div>,
-  LazyFilesView: ({ cwd, sessionCwd }: { cwd: string; sessionCwd: string | null }) => (
-    <div data-testid="files" data-cwd={cwd} data-session={sessionCwd ?? ""}>文件内容</div>
+  LazyFilesView: ({ rootPicker, cwd, sessionCwd }: { rootPicker?: React.ReactNode; cwd: string; sessionCwd: string | null }) => (
+    <div data-testid="files" data-cwd={cwd} data-session={sessionCwd ?? ""}>{rootPicker}文件内容</div>
   ),
 }));
 vi.mock("../../views/chat/useMediaQuery", async (importOriginal) => ({
@@ -48,7 +48,8 @@ describe("桌面侧栏与手机面板共用一个会话模型", () => {
     const phoneFiles = screen.getByTestId("files");
     expect([phoneFiles.dataset.cwd, phoneFiles.dataset.session]).toEqual(["C:/repo-feat", "C:/repo"]);
     // 手机上点顶部的「工作目录」切回会话目录：经 model 通知上层，与「更改」共用选中。
-    fireEvent.click(screen.getByRole("button", { name: "工作目录" }));
+    fireEvent.click(screen.getByRole("button", { name: /选择要浏览的目录/ }));
+    fireEvent.click(screen.getByRole("option", { name: "repo" }));
     expect(onSelectRoot).toHaveBeenLastCalledWith("C:/repo");
   });
 

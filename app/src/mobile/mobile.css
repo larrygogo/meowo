@@ -1997,7 +1997,7 @@ body.remote-ui .chat-modal-overlay {
 body.remote-ui .chat-modal { max-height: calc(var(--app-height, 100dvh) - 24px); overflow-y: auto; }
 body.remote-ui .chat-model-picker { max-height: calc(var(--app-height, 100dvh) - 24px); }
 body.remote-ui .ws-editor-list { max-height: min(calc(var(--app-height, 100dvh) * 0.45), 320px); }
-body.remote-ui .chat-annotator-notes input { height: 40px; font-size: 16px; }
+body.remote-ui .chat-annotator-note input { height: 40px; font-size: 16px; }
 
 /* ── 触控命中面全量补齐（2026-12-06）──────────────────────────────────────────────
    用户反馈「手机上很多按钮特别小，不利于操作」。用 visual/touchAudit.mjs 把手机全部场景里的可点控件

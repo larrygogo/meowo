@@ -198,13 +198,32 @@ describe("图片标注", () => {
       result.current.draft.setPrompt("看这里 ");
     });
     act(() => result.current.files.annotate("C:/shot.png"));
-    expect(result.current.files.annotating).toEqual({ path: "C:/shot.png", replace: "C:/shot.png" });
+    expect(result.current.files.annotating).toEqual({ path: "C:/shot.png", replace: "C:/shot.png", label: "A" });
     await act(() => result.current.files.finishAnnotation({ png: new Blob(["x"]), notes: ["按钮歪了", "", "颜色不对"] }));
     expect(result.current.files.annotating).toBeNull();
-    expect(paths(result.current.draft.attachments)).toEqual(["C:/paste/1/screenshot-annotated.png"]);
-    expect(result.current.draft.prompt).toBe(`看这里\n\n${zh.chat.annotateNotesIntro}\n1. 按钮歪了\n3. 颜色不对`);
+    expect(paths(result.current.draft.attachments)).toEqual(["C:/paste/1/screenshot-A.png"]);
+    expect(result.current.draft.prompt).toBe(`看这里\n\n${zh.chat.annotateNotesIntro("A")}\nA1. 按钮歪了\nA3. 颜色不对`);
     await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
     expect(document.activeElement).toBe(input);
+  });
+
+  it("同名多图的说明按图片区分，移除附件只清理对应的自动说明", async () => {
+    const { result } = setup();
+    for (const name of ["first", "second"]) {
+      act(() => result.current.files.replyWithImage("C:/" + name + "/shot.png"));
+      await act(() => result.current.files.finishAnnotation({ png: new Blob(["x"]), notes: [name] }));
+    }
+    expect(result.current.draft.prompt).toContain("A1. first");
+    expect(result.current.draft.prompt).toContain("B1. second");
+    const [first, second] = result.current.draft.attachments;
+    expect(first.name).not.toBe(second.name);
+    act(() => result.current.files.removeAttachment(document.createElement("button"), first.path));
+    expect(result.current.draft.prompt).not.toContain("A1. first");
+    expect(result.current.draft.prompt).toContain("B1. second");
+    act(() => result.current.files.annotate(second.path));
+    await act(() => result.current.files.finishAnnotation({ png: new Blob(["x"]), notes: ["updated"] }));
+    expect(result.current.draft.prompt).not.toContain("B1. second");
+    expect(result.current.draft.prompt).toContain("B1. updated");
   });
 
   it("大图里的「圈出来回复」：作为新附件加进来，不替换；没画框就用原图", async () => {

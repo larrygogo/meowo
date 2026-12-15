@@ -1035,6 +1035,19 @@ export function ChatWindow() {
   // 会话的「更改」）。只把可见性压成收起、不卸载：回到会话时终端、浏览器、打开的文件原样还在；
   // 走 visible=false 而不是藏 DOM，面板里的浏览器是原生 webview，只有收起态才会把它藏掉。
   const pageCovered = adminOpen || !!newSessionOpen || settingsOpen;
+  useEffect(() => {
+    if (remoteUi() || pageCovered || sessionId <= 0) return;
+    // 快速切走时后台轮询可能看不到这次打开，前台直接确认已读。
+    const markRead = () => {
+      if (document.hasFocus() && !document.hidden) {
+        void invoke("mark_session_read", { sessionId }).catch(console.error);
+      }
+    };
+    markRead();
+    window.addEventListener("focus", markRead);
+    return () => window.removeEventListener("focus", markRead);
+  }, [sessionId, pageCovered]);
+
   // 右侧面板整块（页签状态、宽度、信息栏、快捷键、reveal、Lead、「更改」数据、面板模型）见 features/sidePanel。
   // 标题栏、命令面板、ReviewBar、停靠区、对话会话页读它的结果，<SidePanelHost> 渲染面板本身。
   const panelHost = useSidePanelHost({
@@ -1391,6 +1404,8 @@ export function ChatWindow() {
   const dialogMounts = <ChatWindowDialogs
     annotation={composerFiles.annotating ? {
       path: composerFiles.annotating.path,
+      label: composerFiles.annotating.label,
+      initialBoxes: composerFiles.annotating.initialBoxes,
       onDone: (result) => void composerFiles.finishAnnotation(result),
       onClose: composerFiles.closeAnnotation,
     } : null}
