@@ -1,5 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { checkAgentUpdates } from "../../api";
+import { openSettingsAt } from "../../settingsNav";
 import type { ProviderUsage } from "../../api";
 import { getAccounts, getSettings, listProfiles, refreshProfileUsage, type Settings } from "../../api";
 import { zh } from "../../i18n/zh";
@@ -15,8 +17,10 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 
+vi.mock("../../settingsNav", () => ({ openSettingsAt: vi.fn() }));
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
+  checkAgentUpdates: vi.fn(async () => []),
   refreshProfileUsage: vi.fn(),
   listProfiles: vi.fn(async () => []),
   getSettings: vi.fn(async () => ({ usage_polling_disabled: [] })),
@@ -37,6 +41,22 @@ const usage = (pcts: number[]): ProviderUsage => ({
 });
 
 const bar = () => <ChatStatusBar />;
+it("汇总可更新的 CLI，点击打开账号页，重新检测无更新后隐藏", async () => {
+  vi.mocked(refreshProfileUsage).mockResolvedValue(usage([20]));
+  const info = { installed_version: "1", latest_version: "2", update_available: true };
+  vi.mocked(checkAgentUpdates).mockResolvedValueOnce([
+    { ...info, provider: "claude" },
+    { ...info, provider: "kimi" },
+    { ...info, provider: "codex", update_available: false },
+  ]);
+  render(bar());
+  const button = await screen.findByRole("button", { name: "可更新 2" });
+  fireEvent.click(button);
+  expect(openSettingsAt).toHaveBeenCalledWith("accounts");
+  fireEvent.focus(window);
+  await waitFor(() => expect(button.isConnected).toBe(false));
+});
+
 /** 已登录的账号行（get_accounts）。 */
 const acctRow = (provider: string, extra: Record<string, unknown> = {}) => ({ provider, account: { email: "a@b.c" }, usage: null, usage_supported: true, ...extra });
 /** 一家的当前账号（list_profiles 里 active 的那个）。 */
