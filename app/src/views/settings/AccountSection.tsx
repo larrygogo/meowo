@@ -2,7 +2,7 @@
 // 从 About.tsx 抽出（体量最大、最内聚，且已被 About.account.test.tsx 单独覆盖）。
 import { chatVersionOk } from "../sessionSurface";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { appConfirm } from "../../confirm";
+import { confirmAgentUpdate } from "../confirmAgentUpdate";
 import {
   listAllAgents,
   recheckAgents,
@@ -29,7 +29,6 @@ import {
   openInstallLog,
   checkAgentUpdates,
   installedAgentVersions,
-  getLiveSessionsPage,
   type AgentUpdateInfo,
   type ProviderAccountPayload,
   type ProviderUsage,
@@ -464,27 +463,9 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
     </button>
   );
 
-  // 「更新」= 重跑幂等安装（五条安装通道装的都是 latest）。仿 U0-12：重装前先看该 provider
-  // 有没有活跃托管会话——更新会重拉 agent 本体，正在跑的会话可能当场出事，n>0 必须过危险
-  // 确认（主按钮说后果）；查询失败按 0 处理，不挡流程。busy 态复用安装中的转圈+取消，不另造。
   const startUpdate = async () => {
     if (installState === "installing") return;
-    let managed = 0;
-    try {
-      const page = await getLiveSessionsPage("all", null, null, 200);
-      managed = page.items.filter((l) => l.connected && l.pty_managed && l.provider === provider).length;
-    } catch {
-      /* 查询失败按 0 处理，不挡更新 */
-    }
-    if (managed > 0) {
-      const ok = await appConfirm(t.account.updateConfirm(managed), {
-        title: t.account.update,
-        danger: true,
-        confirmLabel: t.account.update,
-      });
-      if (!ok) return;
-    }
-    onStartInstall();
+    if (await confirmAgentUpdate([provider], t)) onStartInstall();
   };
 
   /** 拉起交互式登录。成功 spawn 后不清 busy——等 login-done（或 5 分钟超时 / 用户取消）才落回。 */
