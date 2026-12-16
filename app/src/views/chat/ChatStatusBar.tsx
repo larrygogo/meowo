@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
+import { AgentUpdateBadge } from "./AgentUpdateBadge";
 import { SidebarUsageWarning } from "./SidebarUsageWarning";
 import { usageName, getAccounts, getSettings, listProfiles, type AgentId, type ProfileView } from "../../api";
 import { useAgents } from "../../useAgents";
@@ -125,6 +126,7 @@ export function ChatStatusBar({ inSidebar = false }: { inSidebar?: boolean }) {
           />
         )}
       </UsageArea>
+      <AgentUpdateBadge />
       {providers.map((o) => <UsagePoller key={o.provider} provider={o.provider} profile={o.profile} poll={polls(o.provider)} />)}
     </div>
   );
