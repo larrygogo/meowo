@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { checkAgentUpdates } from "../../api";
+import { checkAgentUpdates, installAgent } from "../../api";
 import { openSettingsAt } from "../../settingsNav";
 import type { ProviderUsage } from "../../api";
 import { getAccounts, getSettings, listProfiles, refreshProfileUsage, type Settings } from "../../api";
@@ -21,6 +21,9 @@ vi.mock("../../settingsNav", () => ({ openSettingsAt: vi.fn() }));
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   checkAgentUpdates: vi.fn(async () => []),
+  installsInProgress: vi.fn(async () => []),
+  installAgent: vi.fn(async () => {}),
+  getLiveSessionsPage: vi.fn(async () => ({ items: [], next_cursor: null })),
   refreshProfileUsage: vi.fn(),
   listProfiles: vi.fn(async () => []),
   getSettings: vi.fn(async () => ({ usage_polling_disabled: [] })),
@@ -41,7 +44,7 @@ const usage = (pcts: number[]): ProviderUsage => ({
 });
 
 const bar = () => <ChatStatusBar />;
-it("汇总可更新的 CLI，点击打开账号页，重新检测无更新后隐藏", async () => {
+it("在状态栏展开 CLI 更新并全部更新，重新检测无更新后隐藏", async () => {
   vi.mocked(refreshProfileUsage).mockResolvedValue(usage([20]));
   const info = { installed_version: "1", latest_version: "2", update_available: true };
   vi.mocked(checkAgentUpdates).mockResolvedValueOnce([
@@ -52,9 +55,24 @@ it("汇总可更新的 CLI，点击打开账号页，重新检测无更新后隐
   render(bar());
   const button = await screen.findByRole("button", { name: "可更新 2" });
   fireEvent.click(button);
-  expect(openSettingsAt).toHaveBeenCalledWith("accounts");
+  expect(openSettingsAt).not.toHaveBeenCalled();
+  expect(screen.getAllByText("1 → 2")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "全部更新" }));
+  await waitFor(() => expect(installAgent).toHaveBeenCalledTimes(2));
+  expect(installAgent).toHaveBeenCalledWith("claude");
+  expect(installAgent).toHaveBeenCalledWith("kimi");
   fireEvent.focus(window);
   await waitFor(() => expect(button.isConnected).toBe(false));
+  vi.mocked(checkAgentUpdates).mockResolvedValueOnce([{ ...info, provider: "kimi" }]);
+  fireEvent.focus(window);
+  const single = await screen.findByRole("button", { name: "可更新 1" });
+  expect(single.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(single);
+  expect(screen.queryByText("全部更新")).toBeNull();
+  act(() => { listeners.get("install-done")?.({ payload: { provider: "kimi", ok: false } }); });
+  fireEvent.click(await screen.findByRole("button", { name: "更新" }));
+  await waitFor(() => expect(installAgent).toHaveBeenCalledTimes(3));
+  expect(installAgent).toHaveBeenLastCalledWith("kimi");
 });
 
 /** 已登录的账号行（get_accounts）。 */
