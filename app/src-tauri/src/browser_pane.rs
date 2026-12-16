@@ -632,7 +632,7 @@ pub(crate) fn sync_agent_bar(app: &tauri::AppHandle, id: u32) {
     }) else {
         // 页签已经关了。
         if let Some(bar) = app.get_webview(&bar_label(id)) {
-            let _ = bar.hide();
+            conceal_bar(&bar);
         }
         return;
     };
@@ -657,6 +657,7 @@ pub(crate) fn sync_agent_bar(app: &tauri::AppHandle, id: u32) {
         if !want || !entry.fitted {
             let hide = entry.visible;
             entry.visible = false;
+            entry.applied = None;
             (None, false, hide)
         } else {
             let rect = bar_rect(info.origin, info.shown, entry.size);
@@ -668,7 +669,7 @@ pub(crate) fn sync_agent_bar(app: &tauri::AppHandle, id: u32) {
         }
     };
     if hide {
-        let _ = bar.hide();
+        conceal_bar(&bar);
     }
     if let Some((x, y, width, height)) = move_to {
         let _ = bar.set_bounds(Rect {
@@ -679,6 +680,13 @@ pub(crate) fn sync_agent_bar(app: &tauri::AppHandle, id: u32) {
     if show {
         show_on_top(&bar);
     }
+}
+
+fn conceal_bar(bar: &tauri::Webview) {
+    // 收起网页后胶囊仍可能盖住输入框（2026-12-16 用户截图）。先移出窗口，
+    // 即使原生视图又被显示，也不会挡住输入框。下次展开时重新下发位置。
+    let _ = bar.set_bounds(parked_rect(BAR_DEFAULT));
+    let _ = bar.hide();
 }
 
 /// 显示胶囊并压到网页视图上面（两个都是窗口的子视图）。不用 wry 的 show：它是
