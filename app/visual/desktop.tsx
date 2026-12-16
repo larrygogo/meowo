@@ -524,6 +524,9 @@ async function boot(): Promise<React.ReactNode> {
     }
     setExtraMock((cmd, args) => {
       if (cmd === "agent_launch_info") {
+        if ((args as { agentId: string }).agentId === "codex") {
+          return { default_command: "codex", command_missing: null, reasoning_levels: ["Low", "Medium", "High", "XHigh", "Max", "Ultra", "Persistent"] };
+        }
         return launch === "missing"
           ? { default_command: "claude", command_missing: "D:\\tools\\claude-wrap.cmd" }
           : { default_command: launch ? "claude" : "C:\\Users\\demo\\.local\\bin\\claude.exe", command_missing: null };

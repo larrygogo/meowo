@@ -19,6 +19,8 @@ const api = vi.hoisted(() => ({
   listSubdirectories: vi.fn(),
   installedAgentVersions: vi.fn(),
   setApiProfileModel: vi.fn(),
+  agentLaunchDefaults: vi.fn(),
+  agentModelCatalog: vi.fn(),
 }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
@@ -79,6 +81,8 @@ beforeEach(() => {
   ev.profileCbs.length = 0;
   api.recentCwds.mockResolvedValue([]);
   api.checkProviderHooks.mockResolvedValue("installed");
+  api.agentLaunchDefaults.mockResolvedValue(null);
+  api.agentModelCatalog.mockResolvedValue([]);
   api.getSettings.mockResolvedValue({ default_agent: "claude", resume_terminal: "wt" });
   api.listAgents.mockResolvedValue(descriptors(["claude", "codex", "kimi"]));
   api.installedAgentVersions.mockResolvedValue([]);
@@ -314,6 +318,45 @@ describe("新建会话表单（新建页）", () => {
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(api.newSession).toHaveBeenCalled());
     expect(api.newSession.mock.calls[0][2]).not.toHaveProperty("model");
+  });
+
+  it("自建账号沿用 Agent 思考等级，单次改选只传给当前会话", async () => {
+    api.listAgents.mockResolvedValue(descriptors(["codex"]));
+    api.getSettings.mockResolvedValue({ default_agent: "codex", agent_launch: { codex: { args: "-c model_reasoning_effort=xhigh" } } });
+    api.agentLaunchDefaults.mockResolvedValue({ model: "official", choices: { effort: "low" }, reasoning_levels: ["low", "high", "xhigh"] });
+    api.agentModelCatalog.mockResolvedValue([]);
+    api.getAccounts.mockResolvedValue([{ provider: "codex", account: {}, api_profile_id: "self", pinned_model: "astra", api_models: ["astra", "other"] }]);
+    api.newSession.mockResolvedValue(-7);
+    renderPage();
+    await waitFor(() => expect(pill("nsp-option-model").textContent).toContain("astra · XHigh"));
+    fireEvent.click(pill("nsp-option-model"));
+    expect(screen.getByRole("radio", { name: "XHigh" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("radio", { name: "High" }));
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "codex", expect.objectContaining({ effort: "high" })));
+    expect(api.newSession.mock.calls[0][2]).not.toHaveProperty("model");
+    expect(api.setApiProfileModel).not.toHaveBeenCalled();
+    expect(localStorage.getItem("meowo-launch-selections")).not.toContain("effort");
+  });
+
+  it("只提供固定模型时仍可打开菜单，按模型限制档位，沿用默认不写覆盖", async () => {
+    api.listAgents.mockResolvedValue(descriptors(["codex"]));
+    api.getSettings.mockResolvedValue({ default_agent: "codex" });
+    api.agentLaunchDefaults.mockResolvedValue({ model: null, choices: { effort: "high" }, reasoning_levels: ["low", "high", "xhigh"] });
+    api.agentModelCatalog.mockResolvedValue([{ id: "astra", label: "Astra", efforts: ["low", "high"], default_effort: "low" }]);
+    api.getAccounts.mockResolvedValue([{ provider: "codex", account: {}, pinned_model: "astra" }]);
+    api.newSession.mockResolvedValue(-7);
+    renderPage();
+    await waitFor(() => expect(pill("nsp-option-model").textContent).toBe("astra · High"));
+    fireEvent.click(pill("nsp-option-model"));
+    expect(screen.getAllByRole("radio")).toHaveLength(2);
+    fireEvent.keyDown(screen.getByRole("radio", { name: "High" }), { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(screen.getByRole("radio", { name: "Low" }));
+    expect(pill("nsp-option-model").textContent).toBe("astra · Low");
+    fireEvent.click(screen.getByRole("radio", { name: "High" }));
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalled());
+    expect(api.newSession.mock.calls[0][2]).not.toHaveProperty("effort");
   });
 
   it("启动成功交回临时负 id；「正在启动」反馈由看板占位卡承担，不再 emit session-starting", async () => {

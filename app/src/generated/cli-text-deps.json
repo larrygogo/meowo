@@ -1377,21 +1377,21 @@
           "needle": "do you trust the files in this folder",
           "note": "0.16x 之前的信任页标题；0.166.0 改为 `Trust this folder?`（codex.exe 里 `do you trust` 0 处）",
           "rule": "literal:do you trust the files in this folder",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:584"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:589"
         },
         {
           "legacy": true,
           "needle": "do you trust the contents of this directory",
           "note": "更早版本的信任页标题；0.166.0 已无",
           "rule": "literal:do you trust the contents of this directory",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:585"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:590"
         },
         {
           "legacy": false,
           "needle": "trust this folder?",
           "note": "",
           "rule": "literal:trust this folder?",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:586"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:591"
         },
         {
           "legacy": false,
@@ -1517,28 +1517,28 @@
           "needle": "Ask Codex to do anything",
           "note": "0.167.2 真机 2026-11-14（probe_tui_script cells）：空输入框的暗色占位",
           "rule": "composer.empty",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:486"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:491"
         },
         {
           "legacy": false,
           "needle": "Pasted Content ",
           "note": "0.167.2 真机 2026-11-14（tests/probe_draft_fidelity.rs）：粘贴 5120 字后输入框里只剩这个占位（60 行的粘贴是 `[Pasted Content 2219 chars]`）；codex.exe 含模板 `[Pasted Content ` + 字数 + ` chars]`",
           "rule": "composer.paste",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:501"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:506"
         },
         {
           "legacy": false,
           "needle": "",
           "note": "0.167.2 真机 2026-11-14（tests/probe_draft_fidelity.rs）：45 行草稿只画最后 22 行，首行最右一列画 `↑`。标记只有一个箭头字符，程序文件里没有可搜的原样片段，只做样例测试",
           "rule": "composer.overflow",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:502"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:507"
         },
         {
           "legacy": false,
           "needle": "[image #",
           "note": "0.166.0 codex.exe 含 `- [Image #…]` 模板（附件占位，与输入框里的贴图占位同一写法）",
           "rule": "clipboard_image",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:526"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/mod.rs:531"
         },
         {
           "legacy": false,

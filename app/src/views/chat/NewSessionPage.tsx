@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { PromptInput } from "../../features/composer/PromptInput";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ATTACHMENT_LIMIT, mergeAttachments, pickAttachments, uploadFailureText, uploadFiles } from "../../features/composer/attachmentUpload";
 import { type AgentId, type LiveSession, type QueuedPromptDto, agentName, getSessionAdminPage, listSubdirectories, pinWorkspace, promptQueueOrphans, promptQueueRestoreOrphan } from "../../api";
 import { type Attachment, attachmentOf, loadStoredNewSessionDraft, saveStoredNewSessionDraft } from "./drafts";
 import { remoteUi } from "../../remoteMode";
 import { useRemotePhone } from "./useMediaQuery";
-import { ImageRef } from "./Message";
+import { AttachmentTiles } from "./AttachmentTiles";
 import { AddMenu } from "./AddMenu";
 import { addFilesEntry } from "../../features/composer/addMenuEntries";
 import { fmtShortAgo } from "../sticker/helpers";
@@ -19,7 +20,7 @@ import { initialChoice, launchChoiceName, launchChoiceSub, modeChoiceViews, mode
 import { AgentAppIcon } from "./AgentAppIcon";
 
 import { useT } from "../../i18n";
-import { enterIntent, enterKeyHint } from "../../features/composer/promptKeys";
+import { enterIntent } from "../../features/composer/promptKeys";
 import { useNewSessionForm } from "../useNewSessionForm";
 import { WorkspacePicker } from "./WorkspacePicker";
 import { openWorkspaceEditor } from "../../workspaces";
@@ -63,9 +64,9 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   const [restoreText] = useState(() => !prefillCwd || (initialDraft !== null && pathKey(initialDraft.promptCwd) === pathKey(prefillCwd)));
   const form = useNewSessionForm(prefillCwd, (prefill.provider ?? null) as AgentId | null, initialDraft);
   const { cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError, agents, avail, opts, setOpts,
-    activeProfiles, relayPins, relaySwitch, pickApiModel, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, modelCatalog, uncertainModels, modelCatalogReady, dynamicChoices,
+    activeProfiles, relayPins, relaySwitch, pickApiModel, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, effort, modelCatalog, uncertainModels, modelCatalogReady, dynamicChoices,
     surface, setSurface, supportsChat } = form;
-  // 模型钉死在 API 账号上、而中转还有别的模型：菜单列中转的模型，选了改账号的模型；只有一个就置灰。
+  // 账号只有一个模型时也能调思考等级。模型由账号固定，思考等级只作用于这次启动。
   const apiSwitch = relaySwitch[provider];
   const pinnedTip = (pinned: string) => apiSwitch ? (remote ? t.newSession.launchOption.model : t.newSession.relayAccountModel) : t.newSession.relayPinnedModel(pinned);
   const pinnedValue = (pinned: string) => apiSwitch ? pinned : "";
@@ -238,8 +239,8 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   );
   const composer = (
         <div className={"nsp-composer" + (busy ? " is-busy" : "")}>
-          <textarea
-            enterKeyHint={enterKeyHint()}
+          <PromptInput
+            onPasteFiles={pasteFiles}
             ref={textRef}
             className="nsp-input"
             data-testid="nsp-input"
@@ -250,29 +251,17 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
             aria-disabled={busy || undefined}
             onChange={(event) => setMessage(event.target.value)}
             onKeyDown={onKeyDown}
-            onPaste={(event) => {
-              const files = Array.from(event.clipboardData?.files ?? []);
-              if (files.length === 0) return; // 纯文本粘贴照常走默认行为
-              // 有文件就整次接管：默认行为会把文件名当正文粘进输入框。
-              event.preventDefault();
-              void pasteFiles(files);
+          />
+          <AttachmentTiles
+            className="nsp-attachments"
+            testId="nsp-attachments"
+            files={attachments}
+            busy={busy}
+            onRemove={(event, file) => {
+              focusAfterRemoval(event.currentTarget, { list: ".chat-attachments", item: "[data-attachment-remove]", fallback: () => textRef.current });
+              setAttachments((items) => items.filter((item) => item.path !== file.path));
             }}
           />
-          {attachments.length > 0 && (
-            <div className="chat-attachments nsp-attachments" data-testid="nsp-attachments">
-              {attachments.map((file) => (
-                <div className={"chat-attachment" + (file.image ? " is-image" : "")} key={file.path} data-tip={file.path}>
-                  {file.image ? <ImageRef path={file.path} /> : <span className="chat-file-name">{file.name}</span>}
-                  <button type="button" data-attachment-remove="" aria-label={`${t.chat.removeAttachment} ${file.name}`}
-                    {...busyProps(busy, (event: MouseEvent<HTMLButtonElement>) => {
-                      // 同对话页 composer（走查 C-10 的兄弟场景）：焦点交给下一个「×」，没有了回输入框。
-                      focusAfterRemoval(event.currentTarget, { list: ".chat-attachments", item: "[data-attachment-remove]", fallback: () => textRef.current });
-                      setAttachments((items) => items.filter((item) => item.path !== file.path));
-                    })}>×</button>
-                </div>
-              ))}
-            </div>
-          )}
           <div className="nsp-bar">
             {/* 放在胶囊条外面：手机上胶囊条横向滚动，「+」放进去会被滚走。 */}
             <AddMenu phone={phone} disabled={busy} entries={[addFilesEntry(t, () => void chooseFiles())]} />
@@ -301,16 +290,17 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
               )}
               {/* 模型清单来自 CLI 自己（配置文件或离线子命令），默认档写成配置里的那个模型（leader 2026-11-14：
                   新建页的选项与默认值来自 CLI 当前配置）。不选 = 不传 -m，CLI 照自己的配置。 */}
-              {(modelCatalog.length > 0 || (apiSwitch && !launchOptions.some((option) => option.id === "model"))) && (() => {
+              {(modelCatalog.length > 0 || ((apiSwitch || effort) && !launchOptions.some((option) => option.id === "model"))) && (() => {
                 const pinned = relayPins[provider];
                 const rows = modelChoiceRows(t, modelCatalog, cliDefaults);
                 return (
                   <PillSelect
                     testId="nsp-option-model"
-                    variant="model"
+                    variant="catalog"
+                    effort={effort}
                     label={t.newSession.launchOption.model}
                     tip={pinned !== undefined ? pinnedTip(pinned) : t.newSession.launchOption.model}
-                    disabled={pinned !== undefined && !apiSwitch}
+                    disabled={pinned !== undefined && !apiSwitch && !effort}
                     // 存着的显式模型恰是默认那一行（值已折成空串）时，按默认行显示。钉死时只显示钉死的模型，
                     // 不然按钮上写着 CLI 配置里的默认模型，实际跑的却是账号的模型。
                     value={pinned !== undefined ? pinnedValue(pinned) : rows.some((row) => row.value === (opts.model ?? "")) ? (opts.model ?? "") : ""}

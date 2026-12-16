@@ -8101,6 +8101,11 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 @container (max-width: 28em) {
   .chat-model-effort-seg:has(> :nth-child(7)) button { flex-basis: 25%; }
 }
+/* 设置页多一项「跟随 Codex 配置」，窄栏下给完整文案独占一行。 */
+@container (max-width: 38em) {
+  .agent-launch-field .chat-model-effort-seg:has(> :nth-child(8)) button:first-child { flex-basis: 100%; }
+  .agent-launch-field .chat-model-effort-seg:has(> :nth-child(8)) button { flex-basis: 25%; }
+}
 .chat-model-effort-seg button:hover:not(:disabled) { color: var(--cc-text); }
 .chat-model-effort-seg button.is-active { background: var(--cc-panel-raised); color: var(--cc-text); box-shadow: var(--shadow-sm); }
 .chat-model-effort-seg button:is(:disabled, [aria-disabled="true"]) { cursor: progress; }

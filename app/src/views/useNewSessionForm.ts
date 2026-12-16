@@ -26,6 +26,7 @@ import {
 import { normalizePath, pathKey, unquotePath } from "../paths";
 import { useAgentListRefresh } from "../useAgents";
 import { useTauriEvent } from "../hooks/useTauriEvent";
+import { codexEffortArgs, splitArgs } from "../features/modelMode/launchArgs";
 import { useSettingsEffect } from "../hooks/useSettings";
 import { ACTIVE_PROFILE_CHANGED } from "./island/useIslandUsage";
 import { useLoginOperations } from "../hooks/useLoginOperations";
@@ -264,8 +265,10 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在打开新建页时初始化一次；startProvider 与 draft 都是打开时的快照，之后不变
   }, []);
   // 「显示外部会话」切换后，最近文件夹的口径跟着变（后端只列 Meowo 会话用过的目录）：开着的新建页当场重拉。
+  const [launchConfigs, setLaunchConfigs] = useState<Settings["agent_launch"]>();
   const showExternalRef = useRef<boolean | undefined>(undefined);
   useSettingsEffect((s) => {
+    setLaunchConfigs(s.agent_launch);
     const shown = s.show_external_sessions ?? false;
     if (showExternalRef.current !== undefined && showExternalRef.current !== shown) loadRecent();
     showExternalRef.current = shown;
@@ -334,6 +337,34 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     .filter((option) => !option.in_session_only)
     .map((option) => withModelCatalog(option, modelCatalog, ownOpts[option.id]));
   const opts = withInheritedPermission(launchOptions, ownOpts);
+  const pinned = selected?.model ?? relayPins[provider];
+  const configured = cliDefaults?.model || modelCatalog.find((item) => item.is_default)?.id;
+  const model = pinned ?? (modelCatalog.some((item) => item.id === opts.model) ? opts.model : configured);
+  const entry = modelCatalog.find((item) => item.id === model);
+  const supported = cliDefaults?.reasoning_levels ?? [];
+  const levels = entry?.efforts?.length ? supported.filter((level) => entry.efforts.includes(level)) : supported;
+  // 单次改选随模型和账号走，不能混进记住上次权限等选项的本地存储。
+  const [effortPick, setEffortPick] = useState<{
+    model?: string;
+    provider: string;
+    level: string;
+    profile?: string | null;
+  }>();
+  const profile = activeProfiles[provider];
+  const picked = effortPick?.provider === provider
+    && effortPick.model === model
+    && effortPick.profile === profile
+    && levels.includes(effortPick.level)
+    ? effortPick.level : undefined;
+  const launchArgs = launchConfigs?.[provider]?.args;
+  const agentDefault = supported.length && launchArgs ? codexEffortArgs(splitArgs(launchArgs) ?? []).level : "";
+  const defaultEffort = agentDefault || cliDefaults?.choices.effort || entry?.default_effort || "";
+  const effort = levels.length ? {
+    levels,
+    current: picked ?? defaultEffort,
+    busy,
+    onPick: (level: string) => setEffortPick(level === defaultEffort ? undefined : { model, provider, profile, level }),
+  } : undefined;
   const staticModel = launchOptions.some((option) => option.id === "model");
   useEffect(() => {
     let cancelled = false;
@@ -348,7 +379,7 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
       agentDynamicModeChoices(provider, dir).then((value) => { if (!cancelled) setDynamicChoices(value); }).catch(() => {});
     }, 400);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [provider, cwd]);
+  }, [provider, cwd, profile]);
   // 7T-6：Enter 与「启动」钮此前各判各的——按钮 disabled 含「一个 agent 都没装/还在
   // 检测」，Enter 路径只看目录和 busy，于是在没装 CLI 的机器上回车照样发 newSession，
   // 拿一条后端错误回来。守卫抽出来，两条路径共用。
@@ -385,6 +416,8 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
         sent.model = selected.model;
         sent.relay_profile = selected.profile;
       } else if (relayPins[provider] !== undefined) delete sent.model;
+      if (picked) sent.effort = picked;
+      else delete sent.effort;
       const tempId = await newSession(dir, provider, sent);
       clearStoredNewSessionDraft();
       // 启动成功才记：失败的组合不该成为下次的默认。跟全局的权限不记，下次照旧跟全局。
@@ -482,7 +515,7 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     agents, avail, opts, setOpts, loggedIn, activeProfiles, relaySwitch, pickApiModel, loginOperations,
     relayPins: selected ? { ...relayPins, [provider]: selected.model } : relayPins,
     swappedFrom, launchOptions, canLaunch, launch, repairHooks, doLogin, cancelLoginWait, warn, needLogin,
-    cliDefaults, modelCatalog: staticModel ? [] : modelCatalog, dynamicChoices,
+    cliDefaults, effort, modelCatalog: staticModel ? [] : modelCatalog, dynamicChoices,
     // 静态模型栏折进了 launchOptions，清单本身不外传；能不能用说不准的（中转站没给列表时的官方型号）单独给出。
     uncertainModels: modelCatalog.filter((entry) => entry.uncertain).map((entry) => entry.id),
     modelCatalogReady: modelCatalog.length > 0,
