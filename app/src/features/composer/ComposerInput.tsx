@@ -1,8 +1,9 @@
+import { PromptInput } from "./PromptInput";
 import type { RefObject, SetStateAction } from "react";
 import { hasEscLayers } from "../../escLayers";
 import { useT } from "../../i18n";
 import { imeComposing } from "../../ime";
-import { enterIntent, enterKeyHint } from "./promptKeys";
+import { enterIntent } from "./promptKeys";
 import { remoteUi } from "../../remoteMode";
 import { cardLockHint, type CardLock } from "../../views/chat/composerCardLock";
 import { runningPlaceholder, runningSendMode } from "../../views/chat/sendCopy";
@@ -77,8 +78,8 @@ export function ComposerInput(props: ComposerInputProps) {
     suggestion, acceptSuggestion, chatShown, approval, stop, t,
   } = props;
   const prompt = composer.prompt;
-  return <textarea
-    enterKeyHint={enterKeyHint()}
+  return <PromptInput
+    onPasteFiles={pasteAttachments}
     ref={promptInputRef}
     value={prompt}
     rows={1}
@@ -97,12 +98,6 @@ export function ComposerInput(props: ComposerInputProps) {
       completion.restartSlash();
       composer.leaveRecall();
       completion.trackAtToken(event.target);
-    }}
-    onPaste={(event) => {
-      const files = Array.from(event.clipboardData?.files ?? []);
-      if (files.length === 0) return;
-      event.preventDefault();
-      void pasteAttachments(files);
     }}
     onKeyDown={(event) => {
       if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !imeComposing(event)

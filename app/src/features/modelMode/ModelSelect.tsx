@@ -8,7 +8,7 @@ import { remoteUi } from "../../remoteMode";
 import { controlAvailability, effortEntry, modelListMechanism, modelMenuState, savesDefaultHint } from "../../views/chat/availability";
 import { readStarred } from "../../views/chat/ModelPicker";
 import { currentPresetId } from "../../views/chat/modelLabels";
-import { ModelMenu, effortLabel } from "../../views/chat/ModelMenu";
+import { ModelMenu, ModelLabel } from "../../views/chat/ModelMenu";
 import type { useSessionSettings } from "../../views/chat/useSessionSettings";
 import type { useMenuPopup } from "../../views/menu";
 import { assignRef } from "./assignRef";
@@ -118,11 +118,7 @@ export function ModelSelect(props: ModelSelectProps) {
         {/* 只在窄主列（data-narrow）显示，顶替被收掉的模型名。 */}
         <span className="chat-model-narrow-icon" aria-hidden="true"><Icon glyph={icSparkles} size={14} /></span>
         {/* data-short：名字不超过 8 个字符，手机上不收缩、按钮贴合内容（mobile.css）；更长的才省略号截断。 */}
-        <span className="chat-model-label" data-short={[...(history?.model || t.chat.model)].length <= 8 ? "" : undefined}>
-          {history?.model || t.chat.model}
-          {/* 「模型 · 档位」（对照 Kimi 的 K3.1 Pro · Max）：档位影响回答深度与耗时，常看常换。 */}
-          {effortMenu && shownEffort && <span className="chat-model-pill-effort"> · {effortLabel(shownEffort)}</span>}
-        </span>
+        <ModelLabel name={history?.model || t.chat.model} effort={effortMenu ? shownEffort : null} />
         {/* 静默探测时把箭头换成转圈：这一下点击确实在做事，但做的事不在屏幕上。 */}
         {modelProbing || modelPicking || sessionSettings.applying
           ? <span className="chat-model-spinner" aria-hidden="true" />

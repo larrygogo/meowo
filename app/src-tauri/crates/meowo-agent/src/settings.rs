@@ -135,6 +135,10 @@ pub struct LaunchDefaults {
     pub model: Option<String>,
     #[cfg_attr(test, ts(type = "Record<string, string>"))]
     pub choices: std::collections::BTreeMap<String, String>,
+    // 自建账号常常只返回模型名。没有逐模型档位时，仍可用插件支持的启动档位。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub reasoning_levels: Option<Vec<String>>,
 }
 
 /// 运行时才知道的模式选项（OpenCode 用户自定义的 primary agent，来自 `opencode agent list`）。

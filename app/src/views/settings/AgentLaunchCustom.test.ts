@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { codexEffortArgs, joinArgs, splitArgs } from "./AgentLaunchCustom";
+import { codexEffortArgs, joinArgs, splitArgs } from "../../features/modelMode/launchArgs";
 
 it("思考等级读取最后一个覆盖值，重设时保留其他参数", () => {
   const args = ["-c", "model_reasoning_effort=low", "--model", "custom", '--config=model_reasoning_effort="high"'];

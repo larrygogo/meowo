@@ -16,7 +16,7 @@ import type { TerminalAttention, TerminalAttentionOption } from "../../terminalA
 import { effortEntry, modelMenuState } from "../../views/chat/availability";
 import { logChatEvent } from "../../views/chat/chatDiag";
 import { readStarred, type ModelPickerItem } from "../../views/chat/ModelPicker";
-import { effortLabel } from "../../views/chat/ModelMenu";
+import { effortLabel } from "./EffortChoices";
 import { currentPresetId } from "../../views/chat/modelLabels";
 import type { SendErrorExit } from "../../views/chat/SendErrorExits";
 import { useSessionRef, useSessionState, useSessionTimer, type SessionScope } from "../../views/chat/sessionScope";

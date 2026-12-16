@@ -4,4 +4,4 @@
  * 新建会话页的默认值：CLI 自己配置里此刻的默认模型与各栏默认档（打开新建页时现读）。
  * `choices` 的值是启动选项里的 choice id；读不到的栏不出现，前端退回插件声明的 default。
  */
-export type LaunchDefaults = { model: string | null, choices: Record<string, string>, };
+export type LaunchDefaults = { model: string | null, choices: Record<string, string>, reasoning_levels?: Array<string>, };
