@@ -170,6 +170,17 @@ describe("ChatStatusBar 底部状态条", () => {
     await waitFor(() => expect(screen.queryByTestId("chat-statusbar-card")).toBeNull());
   });
 
+  it("侧栏单独显示登录过期提示，点击可以打开用量面板", async () => {
+    vi.mocked(refreshProfileUsage).mockRejectedValue("USAGE_EXPIRED");
+    render(<ChatStatusBar inSidebar />);
+    const warning = await screen.findByRole("button", { name: new RegExp(zh.chat.usageShortExpired) });
+    fireEvent.click(warning);
+    expect(await screen.findByTestId("chat-statusbar-card")).toBeTruthy();
+    screen.getByTestId("chat-statusbar-provider-row").focus();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.activeElement).toBe(warning);
+  });
+
   it("凭据过期且没有旧数字：⚠ + 短文案，详情说清原因、不给重试", async () => {
     vi.mocked(refreshProfileUsage).mockRejectedValue("USAGE_EXPIRED");
     render(bar());

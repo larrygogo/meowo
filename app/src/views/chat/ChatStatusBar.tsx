@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { AgentUpdateBadge } from "./AgentUpdateBadge";
+import { SidebarUsageWarning } from "./SidebarUsageWarning";
 import { usageName, getAccounts, getSettings, listProfiles, type AgentId, type ProfileView } from "../../api";
 import { useAgents } from "../../useAgents";
 import type { Dict } from "../../i18n/zh";
@@ -41,7 +42,7 @@ type T = Dict;
  * - 没有「使用详情与历史」：Meowo 没有 token 用量统计页，放一个点了没去处的入口是骗人。
  * - 账号行点了不切换账号：切换账号在设置里做，那边会问已开的对话要不要跟着换。
  */
-export function ChatStatusBar() {
+export function ChatStatusBar({ inSidebar = false }: { inSidebar?: boolean }) {
   const t = useT();
   const display = useUsageDisplay();
   const mode = useUsageMode();
@@ -73,8 +74,8 @@ export function ChatStatusBar() {
     providersRef.current.forEach((o) => { void loadUsage(o.provider, o.profile, false); });
   }, [open]);
   const wrapRef = useRef<HTMLDivElement>(null);
-  const btnRef = useRef<HTMLButtonElement>(null);
-  useDismissable(wrapRef, { open, onClose: () => setOpen(false), escFocusReturn: () => btnRef.current });
+  const opener = useRef<HTMLButtonElement | null>(null);
+  useDismissable(wrapRef, { open, onClose: () => setOpen(false), escFocusReturn: () => opener.current });
   const now = useMinuteClock();
   const compactBar = mode === "compact";
 
@@ -84,6 +85,9 @@ export function ChatStatusBar() {
     .map((o) => ({ provider: o.provider, name: o.name, profile: o.profile, state: usageStateOf(o.provider, o.profile) }))
     .filter((c) => chipVisible(c.state))
     .sort((a, b) => usageRank(a.provider) - usageRank(b.provider));
+  // 窄侧栏在折叠多家用量时会把登录提示一并藏进 +N。单列提示，有缓存的用量仍保留。
+  const expired = inSidebar ? chips.filter((c) => c.state.failure?.kind === "expired") : [];
+  const rowChips = chips.filter((c) => !expired.includes(c) || usedSections(c.state.usage?.lanes).length > 0);
   const refreshing = providers.some((o) => usageStateOf(o.provider, o.profile).fetching);
   const refreshAll = () => {
     providers.forEach((o) => { void loadUsage(o.provider, o.profile, true); });
@@ -92,19 +96,22 @@ export function ChatStatusBar() {
   return (
     <div className="chat-statusbar ou" data-testid="chat-statusbar" role="contentinfo">
       <UsageArea
-        chips={chips}
+        chips={rowChips}
+        expired={expired}
         display={display}
         mode={mode}
         compactBar={compactBar}
         now={now}
         t={t}
         wrapRef={wrapRef}
-        btnRef={btnRef}
         open={open}
-        onToggle={() => setOpen((v) => !v)}
+        onToggle={(event) => {
+          opener.current = event.currentTarget;
+          setOpen((v) => !v);
+        }}
         refreshing={refreshing}
         onRefresh={refreshAll}
-        empty={loaded !== null && chips.length === 0}
+        empty={loaded !== null && rowChips.length === 0}
       >
         {open && (
           <Roster
@@ -145,10 +152,11 @@ function UsagePoller({ provider, profile, poll }: { provider: string; profile: s
  * Orca StatusBarUsageArea：一个按钮里并排各家，放不下时按 usageRowLayout 的三档收窄、再收进「+N」。
  * 宽度从一排看不见的测量副本上读（三档各一份），选哪档不影响测出来的宽度，不会来回跳。
  */
-function UsageArea({ chips, display, mode, compactBar, now, t, wrapRef, btnRef, open, onToggle, refreshing, onRefresh, empty, children }: {
+function UsageArea({ chips, expired, display, mode, compactBar, now, t, wrapRef, open, onToggle, refreshing, onRefresh, empty, children }: {
+  expired: Chip[];
   chips: Chip[]; display: UsageDisplay; mode: UsageMode; compactBar: boolean; now: number; t: T;
-  wrapRef: React.RefObject<HTMLDivElement>; btnRef: React.RefObject<HTMLButtonElement>;
-  open: boolean; onToggle: () => void; refreshing: boolean; onRefresh: () => void;
+  wrapRef: React.RefObject<HTMLDivElement>;
+  open: boolean; onToggle: React.MouseEventHandler<HTMLButtonElement>; refreshing: boolean; onRefresh: () => void;
   /** 没有一家能查用量（都没登录）：按钮写「使用量」，点开还能去管理账号。 */
   empty: boolean; children: React.ReactNode;
 }) {
@@ -201,10 +209,10 @@ function UsageArea({ chips, display, mode, compactBar, now, t, wrapRef, btnRef, 
   return (
     // 面板放在会裁切的用量区外面（Orca 的面板走 portal，同样不受裁切）。
     <div className="ou-usage-wrap" ref={wrapRef}>
+    {expired.length > 0 && <SidebarUsageWarning expired={expired} open={open} onToggle={onToggle} />}
     <div className="ou-usage-area" ref={areaRef}>
       <div className="ou-usage-row">
         <button
-          ref={btnRef}
           type="button"
           className={"ou-trigger" + (compactBar ? " is-compact" : "")}
           data-testid="chat-statusbar-usage"
@@ -440,7 +448,9 @@ function Roster({ providers, display, mode, now, t, refreshing, onRefreshAll, on
       <div className="ou-rule" />
       {/* 照 Orca「所有代理」：每家能查用量的 agent 一行（主人 2026-11-30：
           「orca 上可以显示我的所有供应商账号，meowo 只显示了 claude」）。 */}
-      {rosterOrder(providers).map((o) => <UsageProviderRow key={o.provider} provider={o.provider} profile={o.profile} agentName={o.name} {...rowProps} />)}
+      <div className="ou-roster-providers">
+        {rosterOrder(providers).map((o) => <UsageProviderRow key={o.provider} provider={o.provider} profile={o.profile} agentName={o.name} {...rowProps} />)}
+      </div>
       <div className="ou-rule" />
       <button type="button" className="ou-item ou-roster-foot" onClick={manage} onPointerEnter={() => { clearHover(); setPanel(null); }}>
         {t.chat.usageManageAccounts}
