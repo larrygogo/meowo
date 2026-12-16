@@ -15,6 +15,7 @@ import { replyPreviewText } from "./chat/replyPreview";
 import { useAgents } from "../useAgents";
 import { openSettings, openSettingsAt } from "../settingsNav";
 import { useBoardRefresh } from "../hooks/useBoardRefresh";
+import { sidebarArchiveState } from "../api";
 import { confirmMarkDone, markDoneEndsWork, pickNextAfterArchive, useSessionActions } from "../hooks/useSessionActions";
 import { useSettingsEffect } from "../hooks/useSettings";
 import { folderName, parentSegment, pathKey, worktreeNameOf } from "../paths";
@@ -426,7 +427,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   // 追加而非替换：后端对整页做 connected-first 排序，扩大 limit 可能把更深处的活会话
   // 顶到列表最上方——用户正停在底部等下一页，上方插行会让视口内容跳走。已加载段的
   // 重排交给下一次 refresh（那时用户多半不在翻页途中）。
-  const load = useCallback((mode: "refresh" | "grow") => {
+  const load = useCallback((mode: "refresh" | "grow"): Promise<void> => {
+    const { revision, pending } = sidebarArchiveState();
     const lim = limitRef.current;
     const dir = dirFilterRef.current;
     // 目录走专用 cwd 参数(后端斜杠归一后精确比较),不复用 search 的子串 LIKE——
@@ -446,6 +448,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
         if (dirFilterRef.current !== dir) return;
         if (archivedViewRef.current !== arch) return;
         if ((searchRef.current.trim() || null) !== q) return;
+        if (revision !== sidebarArchiveState().revision) return loadRef.current(mode);
         setReachedEnd(page.next_cursor === null);
         if (mode === "refresh") {
           loadedQueryRef.current = q ?? "";
@@ -456,7 +459,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
         // 行级结构共享(与看板共用 reconcileRows):board-changed 多为空转刷新,不做这层的话
         // 每 400ms 就是「整表重取 + 重建几百个卡片元素 + 全表 DOM reconcile」,而侧栏没有
         // 虚拟化、几百条全在 DOM 里。命中时整表引用不变,setState 直接短路。
-        const fresh = reconcileRows(rowCacheRef.current, page.items);
+        const items = pending.size ? page.items.filter((row) => pending.get(row.session.id)?.archived !== !arch) : page.items;
+        const fresh = reconcileRows(rowCacheRef.current, items);
         // 记下列表已知的标题/agent/目录：点进去首读未回时顶栏先用它（historyCache.peekSessionMeta）。
         for (const row of page.items) {
           noteSessionMeta(row.session.id, { title: row.task_title, provider: row.provider, cwd: row.cwd });
@@ -962,25 +966,15 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     return next;
   });
   // 组头 / 收起的节标题上的汇总点：折起来时它是唯一的状态出口，取里面最强的召唤。
-  const summaryDot = (items: readonly LiveSession[], isFolded: boolean) => {
+  const summaryDot = (items: readonly LiveSession[]) => {
     const approval = items.some((item) => approvalAwaitingIds.has(item.session.id));
     const tone = items
       .map((item) => liveSessionTone(item))
       .reduce<SessionTone | null>((best, cur) => (best && TONE_RANK[best] >= TONE_RANK[cur] ? best : cur), null);
     const showDot = !!tone && TONE_RANK[tone] > 0;
-    // 未读排在出错之后、等待/运行之前（对照 Kimi 分组汇总：审批 > 提问 > 失败 > 未读）：
-    // 组折起来时行上的未读点看不见，组头只剩一个黄/绿点，「跑完了你还没看」就丢了。
-    // 当前会话不算（正在看就是已读，与行上的未读点同口径）。
-    // 组展开时会话行就在下面，组头点要和行上的点同一个优先级（待授权 > 状态 > 未读），否则同一个会话
-    // 行上是琥珀色「等待」、组头却是青柠色「未读」（2026-11-18 用户截图：「这里颜色不一致」）。
-    // 折起来时行看不见，才让未读压过等待/运行。
-    const unread = (isFolded ? (!tone || TONE_RANK[tone] < TONE_RANK.error) : !showDot)
-      && items.some((item) => item.unread && item.session.id !== activeId);
     return approval
       ? <i className="chat-sidebar-dot is-approval" role="img" aria-label={t.vocab.request.approval} data-tip={t.vocab.request.approval} />
-      : unread
-        ? <i className="chat-sidebar-dot is-unread" role="img" aria-label={t.chat.unread} data-tip={t.chat.unread} />
-        : showDot && <i className={`chat-sidebar-dot is-${tone}`} role="img" aria-label={sessionStatusLabel(t, tone)} data-tip={sessionStatusLabel(t, tone)} />;
+      : showDot && <i className={`chat-sidebar-dot is-${tone}`} role="img" aria-label={sessionStatusLabel(t, tone)} data-tip={sessionStatusLabel(t, tone)} />;
   };
   // 点小节标题收起整节（2026-12-06 用户：「希望有个折叠可以把整个会话或者整个工作区都折叠起来」）。
   // 「全部折叠」只把各组折成组头，组多时一节照样占满一屏；整节收起后只剩标题（对照 VS Code / Slack 侧栏分节）。
@@ -1379,12 +1373,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
         <span className="chat-sidebar-lead">
           {awaitingApproval
             ? <i className="chat-sidebar-dot is-approval" role="img" aria-label={t.vocab.request.approval} data-tip={t.vocab.request.approval} />
-            : showDot
-              ? <i className={`chat-sidebar-dot is-${tone}` + (retryLabel ? " is-retrying" : "")} role="img" aria-label={retryLabel ?? sessionStatusLabel(t, tone)} data-tip={retryLabel ?? sessionStatusLabel(t, tone)} />
-              // 未读点（对照 Kimi 的 unread-dot）：回合结束时你没在看；当前会话不显示（正在看就是已读）。
-              : item.unread && item.session.id !== activeId && (
-                <i className="chat-sidebar-unread" role="img" aria-label={t.chat.unread} data-tip={t.chat.unread} />
-              )}
+            : showDot &&
+            <i className={`chat-sidebar-dot is-${tone}` + (retryLabel ? " is-retrying" : "")} role="img" aria-label={retryLabel ?? sessionStatusLabel(t, tone)} data-tip={retryLabel ?? sessionStatusLabel(t, tone)} />}
         </span>
         <span className="chat-sidebar-text">
           {editing ? (
@@ -1719,7 +1709,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
         )}
         {renderedGroups
           ? renderedGroups.map(({ group, isFolded, sectionHidden, shown }, index) => {
-              const groupDot = summaryDot(group.items, isFolded);
+              const groupDot = summaryDot(group.items);
               // 目录分组的组头汇总「N 项待处理」（对照 Kimi 的 attentionTitle）：组折起来也知道里面有几件要你决定。
               const attention = group.items.filter((item) => approvalAwaitingIds.has(item.session.id)
                 || liveSessionTone(item) === "pending").length;
@@ -1748,7 +1738,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                       <span className="chat-sidebar-section-chev" aria-hidden="true"><Icon glyph={icChevronDown} size={remoteUi() ? 16 : 14} /></span>
                       <span className="chat-sidebar-section-title">{sectionName}</span>
                       {/* 收起后这一节只剩标题：节里有要你处理的、在跑的、没看的，标题上留一个汇总点，「收起即失明」不行。 */}
-                      {sectionHidden && summaryDot(groups!.filter((entry) => entry.section === section).flatMap((entry) => entry.items), true)}
+                      {sectionHidden && summaryDot(groups!.filter((entry) => entry.section === section).flatMap((entry) => entry.items))}
                     </span>
                     {/* 「全部折叠」放回右侧、和筛选并排：跟在标题后面时，「工作区」「会话」字数不同，上下两节的按钮
                         错开 12px（2026-12-06 用户：「感觉都没对齐」；Orca 那里只有一节，碰不到这个问题）。 */}

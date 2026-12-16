@@ -4681,7 +4681,6 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 .chat-sidebar-dot.is-pending { background: var(--cc-warn-vivid); animation: chat-running-pulse var(--dur-pulse-slow) ease-in-out infinite; }
 .chat-sidebar-dot.is-error { background: var(--cc-err-vivid); }
 .chat-sidebar-dot.is-running.is-retrying { background: var(--cc-warn-vivid); }
-.chat-sidebar-dot.is-unread { background: var(--cc-tone-blue); }
 /* 待授权：比 pending 更急的脉冲——授权在阻塞 agent，召唤强度最高。 */
 .chat-sidebar-dot.is-approval { background: var(--cc-warn-vivid); animation: chat-running-pulse var(--dur-pulse-fast) ease-in-out infinite; }
 /* 文本列吃满剩余宽度：右侧「⋯」按钮靠 margin-left:auto 贴边，文本超长时先截断自己。 */
@@ -4827,7 +4826,6 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 .chat-sidebar-item.is-active { background: var(--fill-selected); }
 .chat-sidebar-lead { flex: 0 0 16px; height: calc(var(--text-sm) * 1.4); display: inline-flex; align-items: center; justify-content: center; }
 .chat-sidebar-lead .chat-sidebar-dot { position: static; width: 7px; height: 7px; box-shadow: none; }
-.chat-sidebar-lead .chat-sidebar-unread { margin: 0; }
 .chat-sidebar-name { font-weight: var(--fw-regular); line-height: 1.4; }
 .chat-sidebar-item.is-active .chat-sidebar-name { font-weight: var(--fw-regular); }
 /* 标题吃满整行再做右端渐隐（Kimi 的 mask，不用省略号）：短标题的盒子同样铺满，渐隐只落在空白处。 */
