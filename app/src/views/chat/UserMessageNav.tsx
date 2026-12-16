@@ -47,11 +47,11 @@ export function userNavEntry(id: string, text: string): UserNavEntry | null {
   return null;
 }
 
-/// 竖条贴在阅读列右侧的最小留白：标题要在这段空白里滑出来，不够就改贴窗口右缘、
+/// 刻度贴在阅读列右侧的最小留白：标题要在这段空白里滑出来，不够就改贴窗口右缘、
 /// 标题往左展开（Kimi 的 ConversationToc 不够 160px 时直接隐藏；meowo 有「铺满」宽度
 /// 选项，那时根本没有右侧留白，隐藏等于永远没有导航）。
 const SIDE_MIN = 160;
-/// 竖条与阅读列的间距（Kimi 同值）。
+/// 刻度与阅读列的间距（Kimi 同值）。
 const SIDE_GAP = 14;
 /// 标题展开的上限与贴右缘的留白（Kimi ConversationToc 的 240 / 12）：标题最多滑到滚动区右缘前
 /// 12px，空间不够就截短，不会滑出窗口。
@@ -67,9 +67,7 @@ const NAV_HIDDEN_QUERY = "(hover: none), (max-width: 680px)";
 // jsdom 没有 matchMedia，按显示处理（测试语义不变）。
 const navHiddenNow = () => typeof window.matchMedia === "function" && window.matchMedia(NAV_HIDDEN_QUERY).matches;
 
-/// 用户消息目录（对照 Kimi 的 ConversationToc，用户 2026-10-29 要求替换此前「横线 + 悬停
-/// 弹出列表」的形态）：阅读列右侧一列 3px 竖条，平时半透明；悬停整列不透明，标题从竖条
-/// 旁原地滑出，不弹卡片；当前读到的那条竖条加深，悬停的那条变强调色。点一条跳到它。
+/// 用户消息目录：短线标记阅读位置，悬停或键盘聚焦时展开带序号的标题。
 /// 绝对定位在 .chat-main（position: relative）里、贴着滚动区，不随内容滚走。
 /// 终端会话给 items（按上面的规则换算）；对话会话给已经算好的 entries（读日志条目，见 chatsession/journalFacts）。
 export const UserMessageNav = memo(function UserMessageNav({ items, entries: given, scrollRef }: {
@@ -81,6 +79,7 @@ export const UserMessageNav = memo(function UserMessageNav({ items, entries: giv
   const entries = useMemo(() => given ?? userNavEntries(items ?? []), [given, items]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [box, setBox] = useState<{ top: number; height: number; left: number | null; expand: number } | null>(null);
+  const [dismissed, setDismissed] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
@@ -106,7 +105,7 @@ export const UserMessageNav = memo(function UserMessageNav({ items, entries: giv
       const col = raw.endsWith("px") ? Number.parseFloat(raw) : Number.NaN;
       const colWidth = Number.isFinite(col) ? Math.min(col, width) : width;
       const left = (width - colWidth) / 2 - SIDE_GAP >= SIDE_MIN ? scroller.offsetLeft + (width + colWidth) / 2 + SIDE_GAP : null;
-      // 标题可展开宽度：竖条右侧到滚动区右缘（贴窗口右缘时标题往左展开，按左侧阅读列外的空间算）。
+      // 标题可展开宽度：刻度右侧到滚动区右缘（贴窗口右缘时标题往左展开，按左侧阅读列外的空间算）。
       const room = left != null ? scroller.offsetLeft + width - left - EXPAND_EDGE : (width - colWidth) / 2 + colWidth - EXPAND_EDGE;
       const expand = Math.max(0, Math.min(EXPAND_MAX, Math.round(room)));
       const next = { top: scroller.offsetTop, height: scroller.clientHeight, left, expand };
@@ -184,29 +183,35 @@ export const UserMessageNav = memo(function UserMessageNav({ items, entries: giv
       if (frames > 0) window.requestAnimationFrame(() => align(frames - 1));
     };
     align(4);
+    if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      el.animate?.([{ backgroundColor: "var(--fill-selected)" }, { backgroundColor: "transparent" }], { duration: 650 });
+    }
     setActiveId(id);
   };
   return (
     <nav
-      className={"chat-msg-nav" + (box?.left == null ? " is-edge" : "")}
+      className={"chat-msg-nav" + (box?.left == null ? " is-edge" : "") + (dismissed ? " is-dismissed" : "")}
+      onPointerLeave={() => setDismissed(false)}
       aria-label={t.chat.messageNav}
       style={box ? { top: box.top, height: box.height, left: box.left ?? undefined, ["--nav-expand" as string]: `${box.expand}px` } : undefined}
     >
       <div className="chat-msg-nav-list" ref={listRef}>
-        {entries.map((entry) => (
+        {entries.map((entry, index) => (
           <button
             type="button"
             key={entry.id}
             data-nav-id={entry.id}
             className={"chat-msg-nav-item" + (entry.id === activeId ? " is-active" : "")}
-            // 收起态下文字是 display:none、横线 aria-hidden：读屏的浏览模式不聚焦就读，
-            // 没有显式名字就是一排无名按钮（PR #87 评审指出）。
             aria-label={entry.kind === "image" ? t.chat.messageNavImage : entry.label}
             aria-current={entry.id === activeId ? "true" : undefined}
-            onClick={() => jump(entry.id)}
+            onClick={(event) => {
+              setDismissed(event.detail > 0);
+              jump(entry.id);
+            }}
           >
             <i className="chat-msg-nav-bar" aria-hidden="true" />
             <span className="chat-msg-nav-label">
+              <span className="chat-msg-nav-index" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
               {entry.kind === "command" && (
                 <Icon glyph={icTerminal} size={12} />
               )}
