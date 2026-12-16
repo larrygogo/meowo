@@ -66,6 +66,8 @@ const ISLAND_ALERT_LINGER_MS = 3_000;
 const ISLAND_ALERT_HOVER_MAX_MS = 15_000;
 /// 收回动画时长，与 styles.css 的 --dur-island（.island-shell.is-leaving 在用）同源。
 const ISLAND_LEAVE_MS = 180;
+// 菜单栏释放焦点、NSPanel 成为 key 的过程中，WebKit 可能短暂失焦。
+const MENUBAR_FOCUS_SETTLE_MS = 160;
 
 const TAB_KEY = "meowo-tab";
 const PAGE_SIZE = 100; // 贴纸会话每页条数，与首屏一致
@@ -608,17 +610,21 @@ export function App() {
   // 毛玻璃是一显示就整块出现的，先显示的话会先闪一块空玻璃（2026-11-05 Mac 录屏）。
   // 藏着的窗口里 WebView 可能停了 requestAnimationFrame，所以再挂一个 80ms 的定时器兜底，谁先到用谁。
   // 菜单栏落点收起时面板内容本来就留在窗口里（见渲染处），这里多半只是等尺寸变化画完。
-  const showWhenPainted = useCallback((focus: boolean) => {
+  const showWhenPainted = useCallback((focus: boolean, onShown?: () => void) => {
     let done = false;
     const show = () => {
-      if (done) return;
+      if (done || islandModeRef.current !== (focus ? "expanded" : "alert")) return;
       done = true;
-      invoke("island_set_visible", { visible: true, focus }).catch(() => {});
+      invoke("island_set_visible", { visible: true, focus }).catch(() => {}).finally(onShown);
     };
-    window.setTimeout(show, 80);
+    const fallback = window.setTimeout(show, 80);
     if (typeof window.requestAnimationFrame === "function") {
       window.requestAnimationFrame(() => window.requestAnimationFrame(show));
     }
+    return () => {
+      done = true;
+      window.clearTimeout(fallback);
+    };
   }, []);
   // 最近一次收起面板的时刻。菜单栏落点下点图标关面板：按下时「点了外面」先把面板收了，松手时
   // 图标的点击才到，不挡一下就又展开了（录屏里关了又弹开）。
@@ -715,13 +721,11 @@ export function App() {
     // ref 先同步改：重渲染落地前到达的测量回调读到的就已经是新形态，不会去缩窗口。
     islandModeRef.current = mode;
     setIslandMode(mode);
-    // macOS 的岛是非激活面板：展开时让它成为 key，Esc 和「点外面收起」（失焦）才接得到。
-    if (isMac()) showWhenPainted(true);
     // 展开过就不算「临时露出」了：收起时按极简模式回到细条。
     setStripPeek(false);
     transitioningRef.current = false;
     loadStrip();
-  }, [layout, loadStrip, setStripPeek, showWhenPainted]);
+  }, [layout, loadStrip, setStripPeek]);
 
   const expand = useCallback(() => {
     const mode = islandModeRef.current;
@@ -1044,17 +1048,26 @@ export function App() {
   // 60ms 一拍：一次普通点击按下约 100ms，间隔再长会漏。
   useEffect(() => {
     if (islandMode !== "expanded" || closing) return;
+    // 从原生窗口真正显示后开始计时，避免把绘制等待算进去。Esc 和图标点击直接走 collapse。
+    const menubar = host.kind === "menubar";
+    let dismissAfter = menubar ? Infinity : 0;
+    const cancelShow = isMac() ? showWhenPainted(true, () => {
+      if (menubar) dismissAfter = performance.now() + MENUBAR_FOCUS_SETTLE_MS;
+    }) : undefined;
+    let disposed = false;
+    const canDismiss = () => !disposed && !draggingRef.current && performance.now() >= dismissAfter;
     const onBlur = () => {
-      if (!draggingRef.current) collapse();
+      if (canDismiss()) collapse();
     };
     window.addEventListener("blur", onBlur);
     let busy = false;
     const id = window.setInterval(() => {
-      if (draggingRef.current || busy) return;
+      if (busy || !canDismiss()) return;
       busy = true;
       invoke<boolean>("mouse_pressed_outside_window")
         .then((outside) => {
-          if (outside) collapse();
+          // 上一次展开时发出的查询，可能在面板再次打开后才返回。
+          if (outside && canDismiss()) collapse();
         })
         .catch(() => {})
         .finally(() => {
@@ -1062,10 +1075,12 @@ export function App() {
         });
     }, 60);
     return () => {
+      disposed = true;
+      cancelShow?.();
       window.removeEventListener("blur", onBlur);
       window.clearInterval(id);
     };
-  }, [islandMode, closing, collapse]);
+  }, [islandMode, closing, collapse, host.kind, showWhenPainted]);
 
   // 展开态的键盘出口：Esc 收回（P2-12 同一课）。注册 Esc 层，展开的面板本身就是一层浮层。
   useEffect(() => {
