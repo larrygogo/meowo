@@ -19,7 +19,7 @@ import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { Icon } from "../../icons/Icon";
 import { icClose } from "../../icons/glyphs";
-import { EffortChoices } from "../../features/modelMode/EffortChoices";
+import { Dropdown } from "../menu";
 import { codexEffortArgs, joinArgs, splitArgs } from "../../features/modelMode/launchArgs";
 import { InfoTip } from "./InfoTip";
 
@@ -66,8 +66,13 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
   // 已存的参数切成标签块；后端存的文本万一切不开（手改过 settings.json），整串当一块显示。
   const toChips = (text: string) => splitArgs(text) ?? (text ? [text] : []);
   const chips = toChips(saved.args);
-  const effortLevels = info?.reasoning_levels?.map((level) => level.toLowerCase()) ?? [];
+  const effortLevels = info?.reasoning_levels ?? [];
   const effort = codexEffortArgs(chips).level;
+  const effortOptions = effortLevels.map((label) => ({ value: label.toLowerCase(), label }));
+  // 配置可能来自更新版本的 CLI，保留当前值，便于用户识别和切回默认。
+  if (effort && !effortOptions.some((option) => option.value === effort)) {
+    effortOptions.unshift({ value: effort, label: effort });
+  }
   const saveArgs = (next: (current: string) => string, onSaved?: () => void) => {
     const before = argsLatest.current;
     const value = next(before);
@@ -156,12 +161,15 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
       {effortLevels.length > 0 && (
         <div className="agent-launch-field">
           <span className="agent-launch-label">{t.account.launchEffort}</span>
-          <EffortChoices
+          <Dropdown
+            align="left"
             label={t.account.launchEffort}
-            followLabel={t.account.followCodex}
-            levels={effort && !effortLevels.includes(effort) ? [effort, ...effortLevels] : effortLevels}
-            current={effort}
-            onPick={(next) => saveArgs(current => joinArgs(codexEffortArgs(toChips(current)).set(next)))}
+            value={effort}
+            options={[
+              { value: "", label: t.account.followCodex },
+              ...effortOptions,
+            ]}
+            onChange={(next) => saveArgs(current => joinArgs(codexEffortArgs(toChips(current)).set(next)))}
           />
         </div>
       )}

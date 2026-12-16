@@ -9,15 +9,11 @@ export function effortLabel(level: string): string {
   return level === "xhigh" ? "XHigh" : level.charAt(0).toUpperCase() + level.slice(1);
 }
 
-export function EffortChoices({ label, levels, current, busy, onPick, followLabel }: ModelEffort & {
-  label: string;
-  followLabel?: string;
-}) {
-  const options = followLabel ? ["", ...levels] : levels;
-  const focusIndex = Math.max(0, options.indexOf(current));
+export function EffortChoices({ label, levels, current, busy, onPick }: ModelEffort & { label: string }) {
+  const focusIndex = Math.max(0, levels.indexOf(current));
   return (
     <div className="chat-model-effort-seg" role="radiogroup" aria-label={label} aria-busy={busy || undefined}>
-      {options.map((level, index) => (
+      {levels.map((level, index) => (
         <button
           type="button"
           key={level}
@@ -34,12 +30,12 @@ export function EffortChoices({ label, levels, current, busy, onPick, followLabe
             event.preventDefault();
             event.stopPropagation();
             if (busy) return;
-            const next = (index + (previous ? -1 : 1) + options.length) % options.length;
+            const next = (index + (previous ? -1 : 1) + levels.length) % levels.length;
             event.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
-            onPick(options[next]);
+            onPick(levels[next]);
           }}
         >
-          {level ? effortLabel(level) : followLabel}
+          {effortLabel(level)}
         </button>
       ))}
     </div>
