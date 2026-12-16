@@ -8408,8 +8408,8 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
   display: grid; place-items: center; padding: 0; width: var(--icon-button-xs); height: var(--icon-button-xs);
   background: transparent; border: 0; color: var(--cc-text-dim); border-radius: var(--radius-sm); cursor: pointer;
 }
-.chat-msg-nav-search button:hover { color: var(--cc-text); background: var(--fill-hover); }
-.chat-msg-nav-search button:disabled { opacity: .5; cursor: wait; }
+.chat-msg-nav-search button:hover:not([aria-disabled="true"]) { color: var(--cc-text); background: var(--fill-hover); }
+.chat-msg-nav-search button[aria-disabled="true"] { opacity: .5; cursor: wait; }
 .chat-msg-nav-empty { border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
 /* 300 轮对话逐行淡入会同时启动 300 个动画。只展开列表的裁剪区，让指针能直接移进标题。 */
 .chat-msg-nav-list {

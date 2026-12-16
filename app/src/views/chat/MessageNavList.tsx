@@ -1,4 +1,5 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { busyProps } from "../../busyButton";
 import { useDismissable } from "../../hooks/useDismissable";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
@@ -174,8 +175,8 @@ export function MessageNavList({ entries, activeId, box, history, jump }: Props)
               onChange={(event) => { setQuery(event.target.value); scrollTo(0); }} />
             <span role="status">{total}</span>
             {canPage && (
-              <button type="button" onClick={() => void earlier()} aria-label={earlierLabel} data-tip={earlierLabel}
-                disabled={history?.loadingEarlier}>
+              <button type="button" aria-label={earlierLabel} data-tip={earlierLabel}
+                {...busyProps(!!history?.loadingEarlier, () => void earlier())}>
                 <Icon glyph={history?.earlierError ? icRefresh : icArrowUp} size={14} />
               </button>
             )}
