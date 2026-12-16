@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { MemoryAutomation } from "./MemoryAutomation";
 import { busyProps } from "../../busyButton";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
@@ -7,18 +8,18 @@ import { SearchHint } from "./InfoTip";
 import { Icon } from "../../icons/Icon";
 import { icAlert, icChevronDown, icClose, icRefresh, icSearch } from "../../icons/glyphs";
 
-type Memory = { id: number; scope: string; text: string; session: number; last_session?: number | null; archived?: boolean; pending: boolean; expired: boolean };
+export type Memory = { id: number; scope: string; text: string; session: number; last_session?: number | null; archived?: boolean; pending: boolean; expired: boolean };
 
 function folderName(path: string): string {
   const parts = path.split(/[\\/]+/).filter(Boolean);
   return parts.at(-1) ?? path;
 }
 
-export function SharedMemory() {
+export function SharedMemory({ pendingItems }: { pendingItems?: Memory[] }) {
   const t = useT();
   const labels = t.settings.sharedMemory;
-  const [open, setOpen] = useState(false);
-  const [items, setItems] = useState<Memory[]>();
+  const [open, setOpen] = useState(!!pendingItems);
+  const [items, setItems] = useState<Memory[] | undefined>(pendingItems);
   const [query, setQuery] = useState("");
   const [confirm, setConfirm] = useState<number>();
   const [draft, setDraft] = useState<Memory>();
@@ -53,11 +54,12 @@ export function SharedMemory() {
     if (next) void refresh();
   }
 
-  const matches = items?.filter(item => `${item.text} ${item.scope}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const visible = pendingItems ? items?.filter(item => item.pending && !item.archived) : items;
+  const matches = visible?.filter(item => `${item.text} ${item.scope}`.toLowerCase().includes(query.trim().toLowerCase()));
 
   return (
     <div className="row-card sm-card">
-      <button
+      {!pendingItems && <button
         type="button"
         className="row sm-head"
         aria-expanded={open}
@@ -71,9 +73,10 @@ export function SharedMemory() {
           {items !== undefined && <span className="sr-count">{items.length}</span>}
           <Icon glyph={icChevronDown} size={14} className={"sr-chev" + (open ? " is-open" : "")} />
         </span>
-      </button>
+      </button>}
 
       {open && <>
+        {!pendingItems && <MemoryAutomation />}
         <div className="row row-col sm-controls">
           <div className="sm-toolbar">
             <div className="sm-search">
@@ -103,7 +106,7 @@ export function SharedMemory() {
               <span>{labels.refresh}</span>
             </button>
           </div>
-          <div className="row-desc is-full sm-hint">{labels.hint}</div>
+          {!pendingItems && <div className="row-desc is-full sm-hint">{labels.hint}</div>}
           {error && (
             <div role="alert" className="sr-alert">
               <Icon glyph={icAlert} size={14} className="sr-alert-ico" />

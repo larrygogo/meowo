@@ -19,6 +19,8 @@ fn init(db: &Connection) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS memory_recall(session INTEGER, memory INTEGER, seen INTEGER, PRIMARY KEY(session,memory));
         CREATE INDEX IF NOT EXISTS recall_by_memory ON memory_recall(memory,seen);
         CREATE TABLE IF NOT EXISTS memory_progress(session INTEGER PRIMARY KEY,cursor INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS memory_auto(hub TEXT PRIMARY KEY, enabled INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS memory_budget(day TEXT PRIMARY KEY, used INTEGER NOT NULL, attempted INTEGER NOT NULL, failed INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS memory_scan(id INTEGER PRIMARY KEY,cursor INTEGER);
         CREATE TABLE IF NOT EXISTS memory_archive(id INTEGER PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS memories(
@@ -40,6 +42,7 @@ fn open() -> rusqlite::Result<Connection> {
     Ok(db)
 }
 
+pub(crate) mod automation;
 mod history;
 pub(crate) use history::semantic::{review_prompt, submit_review};
 mod scopes;
@@ -394,6 +397,17 @@ fn forget(db: &Connection, id: i64) -> rusqlite::Result<()> {
     tx.execute("UPDATE memories SET body=NULL WHERE id=?", [id])?;
     tx.commit()?;
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn pending_memory_count() -> Result<i64, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        open()?.query_row(
+            "SELECT count(*) FROM pending_memory JOIN memories USING(id)
+             WHERE body IS NOT NULL AND id NOT IN memory_archive",
+            [], |row| row.get::<_, i64>(0),
+        )
+    }).await.map_err(|_| "memory/read")?.map_err(|_| "memory/read".into())
 }
 
 #[tauri::command]

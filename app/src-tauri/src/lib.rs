@@ -2130,6 +2130,8 @@ pub fn run() {
             workspace::workspace_list,
             workspace::shared_rules_load,
             shared_memory::shared_memory_list,
+            shared_memory::pending_memory_count,
+            shared_memory::automation::memory_automation,
             shared_memory::shared_memory_approve,
             shared_memory::shared_memory_forget,
             workspace::shared_rules_status,

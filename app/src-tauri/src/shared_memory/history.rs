@@ -102,6 +102,7 @@ fn candidate(line: &str, scopes: &Scopes) -> Option<(String, String)> {
 }
 
 pub(super) fn scan(db: &Connection) -> rusqlite::Result<()> {
+    if !automation::enabled(db, "")? { return Ok(()); }
     let path = crate::db_path().with_file_name("chat-journal.db");
     if !path.is_file() {
         return Ok(());
@@ -115,6 +116,7 @@ pub(super) fn scan(db: &Connection) -> rusqlite::Result<()> {
             .session_cwd(sid)
             .ok()
             .flatten()
+            .filter(|dir| automation::allowed(db, dir).unwrap_or(false))
             .map(|dir| Scopes::resolve(Path::new(&dir), None))
     };
     replay(db, &journal, resolve)

@@ -2007,6 +2007,8 @@ export const en: Dict = {
     archivedOpenAdmin: "Open Session management",
     listGroup: "Lists",
     sharedMemory: {
+      pendingTitle: "Memories to review",
+      auto: "Organize memories automatically", autoHint: "After 10 minutes of inactivity, Codex reviews past and new messages in selected workspaces. This uses model quota. You approve each suggestion.", today: "Calls today", failedAuto: "Last review failed. Check your Codex sign-in.",
       archived: "Review archived memory",
       recalled: "Last recalled in session",
       workspace: "Workspace",
