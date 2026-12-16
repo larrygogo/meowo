@@ -1,14 +1,12 @@
-/**
- * 对话里的链接要不要在右侧面板的浏览器里打开。
- *
- * 只接本机地址（localhost / 127.x / 0.0.0.0 / [::1]）：agent 起的 dev server 就在旁边看，
- * 不必切到系统浏览器。别的网址照旧交给系统浏览器——登录态、密码管理器、扩展都在那边。
- * 处理函数由对话窗注册；没注册（手机端、测试、贴纸窗）时一律走系统浏览器。
- */
+// 自动预览只接本机地址，其他网址由用户在菜单里明确选择。
 let handler: ((url: string) => void) | null = null;
 
 export function setPanelLinkHandler(next: ((url: string) => void) | null): void {
   handler = next;
+}
+
+export function getPanelLinkHandler() {
+  return handler;
 }
 
 export function isLocalDevUrl(href: string): boolean {
