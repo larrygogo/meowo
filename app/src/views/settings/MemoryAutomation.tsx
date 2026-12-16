@@ -5,6 +5,7 @@ import { formatBackendError } from "../../i18n/errors";
 import { Switch } from "./widgets";
 
 type Automation = {
+  manual: boolean;
   enabled: boolean;
   used: number;
   limit: number;
@@ -27,11 +28,11 @@ export function MemoryAutomation() {
     return () => { active = false; };
   }, [t.locale]);
 
-  async function change(enabled: boolean, hub?: string) {
+  async function change(args: { enabled?: boolean; hub?: string; manual?: boolean }) {
     setBusy(true);
     setError("");
     try {
-      setState(await invoke<Automation>("memory_automation", { enabled, hub }));
+      setState(await invoke<Automation>("memory_automation", args));
     } catch (reason) {
       setError(formatBackendError(reason, t.locale));
     } finally {
@@ -47,12 +48,20 @@ export function MemoryAutomation() {
           <span className="row-desc">{labels.autoHint}</span>
           <span className="row-desc">{labels.today} {state.used}/{state.limit}</span>
         </div>
-        <Switch label={labels.auto} checked={state.enabled} disabled={busy} onChange={() => void change(!state.enabled)} />
+        <Switch label={labels.auto} checked={state.enabled} disabled={busy} onChange={() => void change({ enabled: !state.enabled })} />
+      </div>
+      <div className="row">
+        <div className="row-text">
+          <span className="row-label">{labels.manual}</span>
+          <span className="row-desc">{labels.manualHint}</span>
+        </div>
+        <Switch label={labels.manual} checked={state.manual} disabled={busy}
+          onChange={() => void change({ manual: !state.manual })} />
       </div>
       {state.spaces.map(space => <div className="row" key={space.hub}>
         <span className="row-text"><span className="row-label">{space.name}</span></span>
         <Switch label={space.name} disabled={busy || !state.enabled} checked={space.enabled}
-          onChange={() => void change(!space.enabled, space.hub)} />
+          onChange={() => void change({ enabled: !space.enabled, hub: space.hub })} />
       </div>)}
     </>}
     {(error || state?.failed) && <div role="alert" className="row">{error || labels.failedAuto}</div>}

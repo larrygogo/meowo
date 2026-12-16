@@ -26,7 +26,13 @@ pub(super) fn session_enabled(db: &Connection, sid: i64) -> rusqlite::Result<boo
     allowed(db, cwd.as_deref().unwrap_or_default())
 }
 
-fn settings(db: &Connection, hub: Option<String>, value: Option<bool>) -> rusqlite::Result<Value> {
+const MANUAL: &str = "manual-review";
+
+pub(super) fn manual_review(db: &Connection) -> rusqlite::Result<bool> {
+    enabled(db, MANUAL)
+}
+
+fn settings(db: &Connection, hub: Option<String>, value: Option<bool>, manual: Option<bool>) -> rusqlite::Result<Value> {
     let spaces = crate::workspace::list_in(&crate::workspace::root());
     if let Some(on) = value {
         if let Some(key) = &hub {
@@ -39,20 +45,24 @@ fn settings(db: &Connection, hub: Option<String>, value: Option<bool>) -> rusqli
             params![hub.unwrap_or_default(), on],
         )?;
     }
+    if let Some(on) = manual {
+        db.execute("INSERT OR REPLACE INTO memory_auto VALUES(?,?)", params![MANUAL, on])?;
+    }
     let mut rows = Vec::new();
     for s in spaces {
         rows.push(json!({"hub":s.hub,"name":s.name,"enabled":enabled(db,&s.hub)?}));
     }
     let (used,failed):(i64,bool)=db.query_row("SELECT coalesce(max(used),0),coalesce(max(failed),0) FROM memory_budget WHERE day=date('now','localtime')",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
-    Ok(json!({"enabled":enabled(db,"")?,"spaces":rows,"used":used,"limit":LIMIT,"failed":failed}))
+    Ok(json!({"manual":manual_review(db)?,"enabled":enabled(db,"")?,"spaces":rows,"used":used,"limit":LIMIT,"failed":failed}))
 }
 
 #[tauri::command]
 pub(crate) async fn memory_automation(
     hub: Option<String>,
     enabled: Option<bool>,
+    manual: Option<bool>,
 ) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || open().and_then(|db| settings(&db, hub, enabled)))
+    tauri::async_runtime::spawn_blocking(move || open().and_then(|db| settings(&db, hub, enabled, manual)))
         .await
         .map_err(|_| "memory/read")?
         .map_err(|_| "memory/read".into())

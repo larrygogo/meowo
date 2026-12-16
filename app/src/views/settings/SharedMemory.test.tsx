@@ -58,10 +58,14 @@ it("编辑并确认保存单条记忆", async () => {
 it("暂停自动整理后保留工作区选择", async () => {
   const spaces = [{ name: "Demo", hub: "A", enabled: true }];
   invoke.mockImplementation(async (cmd, args) => cmd === "memory_automation"
-    ? { enabled: args?.enabled ?? true, spaces, used: 0, limit: 12 } : []);
+    ? { manual: args?.manual ?? false, enabled: args?.enabled ?? true, spaces, used: 0, limit: 12 } : []);
   render(<SharedMemory />);
   fireEvent.click(screen.getByRole("button", { name: new RegExp(zh.settings.sharedMemory.title) }));
   const master = await screen.findByRole("switch", { name: "自动整理记忆" });
+  const manual = screen.getByRole("switch", { name: "手动确认记忆" });
+  expect(manual.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(manual);
+  await waitFor(() => expect(manual.getAttribute("aria-checked")).toBe("true"));
   fireEvent.click(master);
   await waitFor(() => expect(master.getAttribute("aria-checked")).toBe("false"));
   const space = screen.getByRole("switch", { name: "Demo" });

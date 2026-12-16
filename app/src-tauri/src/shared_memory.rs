@@ -164,6 +164,8 @@ fn insert_in(
     pending: bool,
     live: bool,
 ) -> rusqlite::Result<()> {
+    let suggested = pending;
+    let pending = suggested && automation::manual_review(tx)?;
     let note = history::normalize(text);
     let text = note.as_str();
     let digest = Sha256::digest(text.as_bytes()).to_vec();
@@ -174,6 +176,13 @@ fn insert_in(
             |row| row.get::<_, bool>(0),
         )?
     {
+        return Ok(());
+    }
+    // 重扫旧候选时保留用户之前的复核状态。
+    if suggested && !pending && tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM memories WHERE scope=? AND digest=? AND body IS NOT NULL)",
+        params![scope, digest], |row| row.get::<_, bool>(0),
+    )? {
         return Ok(());
     }
     if !pending {
@@ -484,13 +493,17 @@ mod tests {
     }
 
     #[test]
-    fn suggestions_require_review() {
+    fn manual_suggestions_require_review() {
         let db = Connection::open_in_memory().unwrap();
         init(&db).unwrap();
+        db.execute("INSERT INTO memory_auto VALUES('manual-review',1)", []).unwrap();
         capture(&db, "A", 8, "这个项目以后统一使用 Bun").unwrap();
         assert!(entries(&db, Some("A")).unwrap().is_empty());
         let pending = entries(&db, None).unwrap();
         assert_eq!(pending.len(), 1);
+        db.execute("DELETE FROM memory_auto", []).unwrap();
+        capture(&db, "A", 9, "这个项目以后统一使用 Bun").unwrap();
+        assert!(entries(&db, Some("A")).unwrap().is_empty());
         approve(&db, pending[0].id, "使用 Bun").unwrap();
         capture(&db, "A", 8, "这个项目以后统一使用 Bun").unwrap();
         assert_eq!(entries(&db, None).unwrap().len(), 1);

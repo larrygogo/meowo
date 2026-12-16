@@ -205,8 +205,8 @@ fn history_review_and_replay() {
     run();
     let items = entries(&db, None).unwrap();
     assert_eq!(items.len(), 1);
-    assert!(items[0].pending);
-    assert!(ranked(&db, "A", "").unwrap().is_empty());
+    assert!(!items[0].pending);
+    assert_eq!(ranked(&db, "A", "").unwrap().len(), 1);
     forget(&db, items[0].id).unwrap();
     db.execute("DELETE FROM memory_scan", []).unwrap();
     run();
