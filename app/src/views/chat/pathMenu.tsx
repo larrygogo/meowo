@@ -20,8 +20,8 @@ import { moveMenuFocus } from "../menu";
 import type { Dict } from "../../i18n/zh";
 import { Icon } from "../../icons/Icon";
 import { icAt, icCode, icCopy } from "../../icons/glyphs.chat";
-import { icFolderOpen, icMore } from "../../icons/glyphs";
-import { icAppWindow, icExternal } from "../../icons/glyphs.scm";
+import { icFolderOpen, icMore, icExternal } from "../../icons/glyphs";
+import { icAppWindow } from "../../icons/glyphs.scm";
 
 /** cwd + rel 拼绝对路径（复制路径用）：cwd 是本机形态，Windows 下 rel 的正斜杠翻成反斜杠。 */
 export function joinAbsPath(cwd: string, rel: string): string {
