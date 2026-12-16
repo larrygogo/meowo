@@ -15,6 +15,7 @@ import { replyPreviewText } from "./chat/replyPreview";
 import { useAgents } from "../useAgents";
 import { openSettings, openSettingsAt } from "../settingsNav";
 import { useBoardRefresh } from "../hooks/useBoardRefresh";
+import { sidebarArchiveState } from "../api";
 import { confirmMarkDone, markDoneEndsWork, pickNextAfterArchive, useSessionActions } from "../hooks/useSessionActions";
 import { useSettingsEffect } from "../hooks/useSettings";
 import { folderName, parentSegment, pathKey, worktreeNameOf } from "../paths";
@@ -425,7 +426,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   // 追加而非替换：后端对整页做 connected-first 排序，扩大 limit 可能把更深处的活会话
   // 顶到列表最上方——用户正停在底部等下一页，上方插行会让视口内容跳走。已加载段的
   // 重排交给下一次 refresh（那时用户多半不在翻页途中）。
-  const load = useCallback((mode: "refresh" | "grow") => {
+  const load = useCallback((mode: "refresh" | "grow"): Promise<void> => {
+    const { revision, pending } = sidebarArchiveState();
     const lim = limitRef.current;
     const dir = dirFilterRef.current;
     // 目录走专用 cwd 参数(后端斜杠归一后精确比较),不复用 search 的子串 LIKE——
@@ -445,6 +447,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
         if (dirFilterRef.current !== dir) return;
         if (archivedViewRef.current !== arch) return;
         if ((searchRef.current.trim() || null) !== q) return;
+        if (revision !== sidebarArchiveState().revision) return loadRef.current(mode);
         setReachedEnd(page.next_cursor === null);
         if (mode === "refresh") {
           loadedQueryRef.current = q ?? "";
@@ -455,7 +458,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
         // 行级结构共享(与看板共用 reconcileRows):board-changed 多为空转刷新,不做这层的话
         // 每 400ms 就是「整表重取 + 重建几百个卡片元素 + 全表 DOM reconcile」,而侧栏没有
         // 虚拟化、几百条全在 DOM 里。命中时整表引用不变,setState 直接短路。
-        const fresh = reconcileRows(rowCacheRef.current, page.items);
+        const items = pending.size ? page.items.filter((row) => pending.get(row.session.id)?.archived !== !arch) : page.items;
+        const fresh = reconcileRows(rowCacheRef.current, items);
         // 记下列表已知的标题/agent/目录：点进去首读未回时顶栏先用它（historyCache.peekSessionMeta）。
         for (const row of page.items) {
           noteSessionMeta(row.session.id, { title: row.task_title, provider: row.provider, cwd: row.cwd });
