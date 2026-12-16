@@ -104,7 +104,7 @@ describe("ChatWindow", () => {
       return Promise.resolve();
     });
     render(<ChatWindow />);
-    await screen.findByText("最近的消息");
+    await screen.findByText("最近的消息", { selector: ".chat-text" });
     const payload = {
       sessionId: 34, requestId: "request-scroll", provider: "claude", toolName: "AskUserQuestion",
       description: null,

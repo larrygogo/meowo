@@ -6,12 +6,12 @@ import { useState, type MutableRefObject } from "react";
 import type { ChatHistory, ChatUi } from "../../api";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
-import { icCheck, icChevronDown } from "../../icons/glyphs";
+import { icChevronDown } from "../../icons/glyphs";
 import { icSparkles } from "../../icons/glyphs.chat";
 import { useMenuPopup } from "../menu";
-import { SheetOnPhone } from "../chat/BottomSheet";
+import { ChoiceMenu, ChoiceRow } from "../../features/modelMode/ChoiceMenu";
 import { ContextMeter } from "../chat/ContextMeter";
-import { ModelMenu, effortLabel } from "../chat/ModelMenu";
+import { ModelMenu, ModelLabel } from "../chat/ModelMenu";
 import { modelMenuState, modeMenuAvailability } from "../chat/availability";
 import { launchChoiceName, launchChoiceSub, modeChoiceViews } from "../chat/modeChoices";
 import { modeIconGlyph, modeIconName, permissionTierGlyph } from "../chat/modeIcon";
@@ -119,7 +119,7 @@ export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, di
         <span className="chat-model-label">{value}</span>
         {interactive && <Icon glyph={icChevronDown} size={12} className="chat-model-chevron" />}
       </button>
-      {open && interactive && <SheetOnPhone phone={phone} title={label} onClose={() => setModeMenu(null)} ownsEscape={false}><div className={phone ? "chat-sheet-list" : "dd-menu chat-model-menu"} role="menu">
+      {open && interactive && <ChoiceMenu phone={phone} title={label} onClose={() => setModeMenu(null)}>
         {menuAvailability.queuedNote && <div className="chat-model-quick-status" role="status">{menuAvailability.queuedNote}</div>}
         {options.map((option, index) => {
           const active = state?.value === option.value;
@@ -128,37 +128,26 @@ export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, di
           const desc = blockedReason ?? modeDesc(option.value);
           const view = viewOf(option.value);
           const previousSection = index > 0 ? viewOf(options[index - 1].value)?.section : undefined;
-          // 权限档菜单：分区之间画分隔线（2026-12-01 用户要求）。
-          const sep = index > 0 && view?.section !== undefined && view.section !== previousSection
-            ? <div className="chat-model-sep" role="separator" key={"sep:" + option.value} />
-            : null;
-          return [sep, <button
-            type="button"
+          return <ChoiceRow
             key={option.value}
-            role="menuitem"
-            aria-disabled={blockedReason !== null || undefined}
-            aria-label={desc ? option.label : undefined}
-            aria-describedby={desc ? `chat-mode-desc-${dimension}-${option.value}` : undefined}
-            className={"chat-model-item" + (active ? " is-active" : "") + (riskOf(option.value) ? " is-risk" : "")}
-            onClick={() => {
-              if (blockedReason !== null) return;
+            label={option.label}
+            active={active}
+            blocked={blockedReason !== null}
+            desc={desc}
+            detail={view?.detail}
+            risk={riskOf(String(option.value))}
+            icon={view?.tier && <Icon glyph={permissionTierGlyph(view.tier)} size={14} />}
+            separator={index > 0 && view?.section !== undefined && view.section !== previousSection}
+            onPick={() => {
               // 选完焦点还给触发钮（走查 C-1）；手机是底部面板，不程序化聚焦。
               if (!phone) modeUi.btnRef.current?.focus();
               setModeMenu(null);
               if (active) return;
               settings.settings.request({ modes: { [dimension]: option.value }, label: view?.short ?? option.label });
             }}
-          >
-            {view?.tier && <span className="chat-model-icon" aria-hidden="true"><Icon glyph={permissionTierGlyph(view.tier)} size={14} /></span>}
-            <span className="chat-model-item-text">
-              <span className="chat-model-item-name">{option.label}</span>
-              {desc && <span className="chat-model-item-desc" id={`chat-mode-desc-${dimension}-${option.value}`}>{desc}</span>}
-            </span>
-            {view?.detail && <span className="chat-model-item-detail">{view.detail}</span>}
-            <span className="chat-model-check-slot" aria-hidden="true">{active && <Icon glyph={icCheck} size={16} className="chat-model-check" />}</span>
-          </button>];
+          />;
         })}
-      </div></SheetOnPhone>}
+      </ChoiceMenu>}
     </div>;
   });
 
@@ -188,10 +177,7 @@ export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, di
         onClick={() => { setModeMenu(null); setModelOpen((open) => !open); }}
       >
         <span className="chat-model-narrow-icon" aria-hidden="true"><Icon glyph={icSparkles} size={14} /></span>
-        <span className="chat-model-label" data-short={[...modelName].length <= 8 ? "" : undefined}>
-          {modelName}
-          {effortMenu && shownEffort && <span className="chat-model-pill-effort"> · {effortLabel(shownEffort)}</span>}
-        </span>
+        <ModelLabel name={modelName} effort={effortMenu ? shownEffort : null} />
         {settings.settings.applying
           ? <span className="chat-model-spinner" aria-hidden="true" />
           : models.length > 0 && <Icon glyph={icChevronDown} size={12} className="chat-model-chevron" />}

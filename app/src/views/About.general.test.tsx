@@ -71,11 +71,11 @@ describe("「防止电脑休眠」组：关卡那一行跟着 Lead 是否装着"
 });
 
 describe("网络代理在通用页最后", () => {
-  it("分组顺序：（首卡）→ 运行 → Lead 工作流 → 网络；网络代理不在首卡", async () => {
+  it("分组顺序：（首卡）→ 运行 → Lead 工作流 → 公共规则 → 网络；网络代理不在首卡", async () => {
     api.leadWorkflowInstalled.mockResolvedValue(false);
     const { container } = render(<GeneralSection />);
     const modeRow = (await screen.findByText(zh.proxy.mode)).closest(".row-card")!;
-    expect(Array.from(container.querySelectorAll(".sec-caption")).map((el) => el.textContent)).toEqual([zh.settings.runGroup, zh.settings.leadGroup, zh.settings.networkGroup]);
+    expect(Array.from(container.querySelectorAll(".sec-caption")).map((el) => el.textContent)).toEqual([zh.settings.runGroup, zh.settings.leadGroup, zh.settings.sharedRules.title, zh.settings.networkGroup]);
     const cards = Array.from(container.querySelectorAll(":scope > .row-card"));
     expect(cards.at(-1)).toBe(modeRow);
     expect(cards[0]!.textContent).toContain(zh.settings.autoUpdate);

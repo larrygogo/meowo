@@ -19,6 +19,7 @@ import { useJournal } from "./chatsession/useJournal";
 import { isApprovalEndedNotice } from "./chat/requestCard";
 import { useModelControls } from "./chat/useModelControls";
 import { ChatStatusBar } from "./chat/ChatStatusBar";
+import "./chat/macFloatingPanes.css";
 import { splitUserText } from "./chat/Message";
 import { parseUserText } from "./chat/localCommand";
 import { outgoingStore } from "./chat/outgoingPrompts";
@@ -1035,6 +1036,19 @@ export function ChatWindow() {
   // 会话的「更改」）。只把可见性压成收起、不卸载：回到会话时终端、浏览器、打开的文件原样还在；
   // 走 visible=false 而不是藏 DOM，面板里的浏览器是原生 webview，只有收起态才会把它藏掉。
   const pageCovered = adminOpen || !!newSessionOpen || settingsOpen;
+  useEffect(() => {
+    if (remoteUi() || pageCovered || sessionId <= 0) return;
+    // 快速切走时后台轮询可能看不到这次打开，前台直接确认已读。
+    const markRead = () => {
+      if (document.hasFocus() && !document.hidden) {
+        void invoke("mark_session_read", { sessionId }).catch(console.error);
+      }
+    };
+    markRead();
+    window.addEventListener("focus", markRead);
+    return () => window.removeEventListener("focus", markRead);
+  }, [sessionId, pageCovered]);
+
   // 右侧面板整块（页签状态、宽度、信息栏、快捷键、reveal、Lead、「更改」数据、面板模型）见 features/sidePanel。
   // 标题栏、命令面板、ReviewBar、停靠区、对话会话页读它的结果，<SidePanelHost> 渲染面板本身。
   const panelHost = useSidePanelHost({
@@ -1382,15 +1396,19 @@ export function ChatWindow() {
     }),
   ];
 
-  // 底部额度状态条全局统一：对话页、新建页、会话管理页、设置页都是同一条，内容不随当前对话变。
-  const statusBar = !remoteUi() ? (
+  // 抽屉收起或切到设置时，侧栏会隐藏。用量入口随之回到窗口底部。
+  // 固定节点引用，避免输入框每次击键都让 memo 过的侧栏重绘。
+  const usageInSidebar = isMac() && panes.dockedSidebar && !settingsOpen;
+  const statusBar = useMemo(() => !remoteUi() ? (
     <div className="chat-statusbar-wrap">
-      <ChatStatusBar />
+      <ChatStatusBar inSidebar={usageInSidebar} />
     </div>
-  ) : null;
+  ) : null, [usageInSidebar]);
   const dialogMounts = <ChatWindowDialogs
     annotation={composerFiles.annotating ? {
       path: composerFiles.annotating.path,
+      label: composerFiles.annotating.label,
+      initialBoxes: composerFiles.annotating.initialBoxes,
       onDone: (result) => void composerFiles.finishAnnotation(result),
       onClose: composerFiles.closeAnnotation,
     } : null}
@@ -1429,6 +1447,7 @@ export function ChatWindow() {
         onPrefetch: prefetchSession,
       } : null}
       sidebar={{
+        statusBar: usageInSidebar ? statusBar : null,
         activeId: newSessionOpen ? 0 : sessionId,
         newSessionActive: newSessionOpen != null,
         approvalAwaitingIds,
@@ -1460,7 +1479,7 @@ export function ChatWindow() {
       mainRef={chatMainRef}
       mainHidden={adminOpen || !!newSessionOpen}
       panel={<SidePanelHost host={panelHost} width={shownPanelWidth} sessionPrUrls={sessionPrUrls} />}
-      statusBar={statusBar}
+      statusBar={usageInSidebar ? null : statusBar}
       dialogs={dialogMounts}
       pages={<>
       {adminOpen && (

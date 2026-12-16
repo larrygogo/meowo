@@ -66,7 +66,7 @@ describe("文字按钮三档高度 24/28/32", () => {
   // 文字按钮基类清单（图标按钮另走 --icon-button-*，标题栏窗控、灵动岛、手机触控按钮不在此列）。
   const TEXT_BUTTONS = [
     ".nsp-ws-btn", ".nsp-note-btn", ".sa-btn-q", ".chat-diff-layout button",
-    ".chat-diff-cmt-actions button", ".scm-commit-btn", ".scm-forge-btn", ".files-roots button",
+    ".chat-diff-cmt-actions button", ".scm-commit-btn", ".scm-forge-btn", ".files-roots .dd-btn",
     ".chat-approval-reason button", ".chat-approval button", ".chat-review-bar button", ".managed-terminal-cover-actions > button",
     ".chat-resume-permission .dd-btn",
   ];

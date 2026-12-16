@@ -14,7 +14,7 @@ export type ChatWindowDialogsProps = {
 
 export function ChatWindowDialogs({ annotation, rename, quickSwitcher, shortcuts, modelMarket, children }: ChatWindowDialogsProps) {
   return <>
-    {annotation && <ImageAnnotator {...annotation} />}
+    {annotation && <ImageAnnotator key={annotation.path} {...annotation} />}
     {rename && <RenameModal {...rename} />}
     {quickSwitcher && <QuickSwitcher {...quickSwitcher} />}
     {shortcuts && <ShortcutSheet {...shortcuts} />}

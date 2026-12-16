@@ -1,6 +1,6 @@
 [package]
 name = "meowo-app"
-version = "0.9.2"
+version = "0.9.4"
 edition = "2021"
 
 # 全部 Rust 都住在 app/src-tauri 下:本包既是 Tauri 应用 crate,也是 workspace 根
@@ -61,6 +61,7 @@ e2e = ["dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
 tauri-build = { workspace = true }
 
 [dependencies]
+tempfile = "3"
 meowo-agent = { path = "crates/meowo-agent" }
 meowo-protocol = { path = "crates/meowo-protocol" }
 meowo-store = { path = "crates/meowo-store" }
@@ -101,9 +102,10 @@ encoding_rs = "0.8"
 # ureq 只服务 ports.rs 的 HttpPort 实现——插件层只认 trait，不依赖 HTTP 栈。
 # socks-proxy：SOCKS 支持在 ureq 是**编译期 feature**，不开的话 `socks5://` 代理能解析、
 # 但连接时才失败。Clash / V2Ray 用户用 socks5 是常态，必须开。
-ureq = { version = "2", features = ["json", "socks-proxy"] }
+ureq = { version = "2", features = ["json", "socks-proxy", "native-certs"] }
 # 直下安装要校验二进制的 SHA-256（Phase 3 曾随 codex setup 迁走，现因 run_direct_install 复用）
 sha2 = "0.10"
+rusqlite = { workspace = true }
 # /download 流式下载：mpsc 接收端实现 Stream（axum 已间接依赖，不新增下载量）。
 futures-core = "0.3"
 # 系统语言检测（Settings.language = auto 时解析界面/通知语言）。
@@ -216,10 +218,7 @@ meowo-pty = { path = "crates/meowo-pty", features = ["test-support"] }
 tauri = { workspace = true, features = ["test"] }
 # test-util：看门狗单测用 paused time 快进时钟，不真等 60 秒。
 tokio = { version = "1", features = ["test-util", "macros", "rt", "time"] }
-# 已停用的「Meowo 托管」会话的回归测试要按旧表结构直插存量行（本版本已无写入口）；store 已依赖它，不新增 crate。
-rusqlite = { workspace = true }
 # 团队安装测试（team/tests.rs）在临时目录里装卸；reporter 已依赖它，不新增 crate。
-tempfile = "3"
 # 「宿主不按 agent 身份分支」守卫按语法树扫源码（lib.rs host_code_does_not_branch_on_agent_identity）。
 # 原先逐行数花括号跳过测试模块，字符串里的花括号会让计数失衡，把后面的生产代码整段当测试跳过
 # （terminal.rs 的 `provider != "claude"` 就这样漏了）。两者已在依赖树里（serde_derive 等），只在测试构建开启。

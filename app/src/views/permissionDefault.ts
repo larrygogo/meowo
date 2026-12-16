@@ -7,10 +7,18 @@ import type { AgentDescriptor, LaunchChoice, LaunchOption } from "../api";
 import { ALL_AGENTS_TIERS, permissionTierOf, type AllAgentsTier } from "../i18n/permissionTiers";
 
 const ALL_AGENTS_KEY = "meowo-permission-all";
+export const LAUNCH_OPTS_KEY = "meowo-launch-selections";
+export const LAUNCH_OPTS_V2_KEY = "meowo-launch-selections-v2";
 
 export function loadAllAgentsTier(): AllAgentsTier {
   try {
     const raw = localStorage.getItem(ALL_AGENTS_KEY);
+    // 旧版没改过全局权限时也没有这个键。仅在启动选项和迁移记录都不存在时初始化，
+    // 这样老用户升级后仍跟随各 Agent 自己的设置，新用户启动过会话后也能保留完全访问。
+    if (raw === null && localStorage.getItem(LAUNCH_OPTS_V2_KEY) === null && localStorage.getItem(LAUNCH_OPTS_KEY) === null) {
+      localStorage.setItem(ALL_AGENTS_KEY, "fullAccess");
+      return "fullAccess";
+    }
     return ALL_AGENTS_TIERS.find((tier) => tier === raw) ?? "own";
   } catch {
     return "own";

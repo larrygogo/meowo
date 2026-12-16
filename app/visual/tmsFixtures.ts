@@ -50,8 +50,11 @@ const CATALOG: Record<TmsProvider, ReturnType<typeof entry>[]> = {
   ],
 };
 
-const DEFAULTS: Record<TmsProvider, { model: string | null; choices: Record<string, string> }> = {
-  codex: { model: "gpt-5.6-terra", choices: { approval: "ask" } },
+const DEFAULTS: Record<TmsProvider, { model: string | null; choices: Record<string, string>; reasoning_levels?: string[] }> = {
+  codex: {
+    model: "gpt-5.6-terra", choices: { approval: "ask", effort: "xhigh" },
+    reasoning_levels: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+  },
   // Kimi 配置默认 yolo：「每步都问」没有启动参数，应显示为置灰（configLocked）。
   kimi: { model: "kimi-code/k3.1-pro", choices: { permission: "yolo" } },
   antigravity: { model: "gemini-4-neon-high", choices: { approval: "auto" } },

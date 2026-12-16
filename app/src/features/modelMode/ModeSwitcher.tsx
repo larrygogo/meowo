@@ -4,10 +4,10 @@ import type { ModeControl } from "../../generated/contracts/ModeControl";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
 import { icArrowLeftRight } from "../../icons/glyphs.chat";
-import { icCheck, icChevronDown } from "../../icons/glyphs";
+import { icChevronDown } from "../../icons/glyphs";
 import { modeFromScreen } from "../../terminalAttention";
 import { controlAvailability, modeButtonMechanism, modeMenuAvailability } from "../../views/chat/availability";
-import { SheetOnPhone } from "../../views/chat/BottomSheet";
+import { ChoiceMenu, ChoiceRow } from "./ChoiceMenu";
 import { launchChoiceName, launchChoiceSub, modeChoiceViews } from "../../views/chat/modeChoices";
 import { modeIconGlyph, modeIconName, permissionTierGlyph } from "../../views/chat/modeIcon";
 import { mustDefer, type useSessionSettings } from "../../views/chat/useSessionSettings";
@@ -241,7 +241,7 @@ export function ModeSwitcher(props: ModeSwitcherProps) {
       </button>
       {/* 手机上换成底部面板（对照 Kimi 手机端的模式切换）：内容同一份，仍挂在 modeMenuUi.ref
           容器里，点面板内不算「点外面」，Esc/点外关闭照旧由菜单负责。 */}
-      {modeMenu === dimension && options.length > 0 && <SheetOnPhone phone={compactChrome} title={label} onClose={() => setModeMenu(null)} ownsEscape={false}><div className={compactChrome ? "chat-sheet-list" : "dd-menu chat-model-menu"} role="menu">
+      {modeMenu === dimension && options.length > 0 && <ChoiceMenu phone={compactChrome} title={label} onClose={() => setModeMenu(null)}>
         {/* 此刻点了会怎样由 chat/availability 统一定：会排到稍后自动执行的先在菜单顶上说明，
             做不成的档置灰并把原因写在档名下面。只按键轮换的（claude 的 Shift+Tab）回合中照常可切。 */}
         {menuAvailability.queuedNote && (
@@ -256,27 +256,22 @@ export function ModeSwitcher(props: ModeSwitcherProps) {
           const blockedReason = active ? null
             : unreachable(String(option.value)) ? t.chat.modeUnreachableHere
               : availability.state === "disabled" ? availability.reason : null;
-          const busyBlocked = blockedReason !== null;
           // 置灰的档：说明行换成原因（什么时候能用、该去哪里做）。
           const optionDesc = blockedReason ?? modeDesc(String(option.value));
           // 权限档菜单：每档配统一图标，分区之间画分隔线（2026-12-01 用户要求）。
           const optionView = viewOf(String(option.value));
           const previousSection = optionIndex > 0 ? viewOf(String(options[optionIndex - 1].value))?.section : undefined;
-          const sep = optionIndex > 0 && optionView?.section !== undefined && optionView.section !== previousSection
-            ? <div className="chat-model-sep" role="separator" key={"sep:" + option.value} />
-            : null;
-          return [sep, <button
-            type="button"
+          return <ChoiceRow
             key={option.value}
-            role="menuitem"
-            // aria-disabled 而不是 disabled：项仍可用方向键走到、读屏念得到，只是点了不动。
-            aria-disabled={busyBlocked || undefined}
-            // 说明行不进名字（同 Dropdown 的 dd-sub），读屏名字只报档名。
-            aria-label={optionDesc ? option.label : undefined}
-            aria-describedby={optionDesc ? `chat-mode-desc-${dimension}-${option.value}` : undefined}
-            className={"chat-model-item" + (active ? " is-active" : "") + (riskOf(String(option.value)) ? " is-risk" : "")}
-            onClick={() => {
-              if (busyBlocked) return;
+            label={option.label}
+            active={active}
+            blocked={blockedReason !== null}
+            desc={optionDesc}
+            detail={resumePick ? undefined : optionView?.detail}
+            risk={riskOf(String(option.value))}
+            icon={optionView?.tier && <Icon glyph={permissionTierGlyph(optionView.tier)} size={14} />}
+            separator={optionIndex > 0 && optionView?.section !== undefined && optionView.section !== previousSection}
+            onPick={() => {
               // 选完把焦点还给触发钮：菜单项随菜单卸载，不接住焦点就掉到 body，
               // 键盘用户得从窗口顶上重新 Tab（走查 C-1）。同 Dropdown/PillSelect 的做法。
               // 手机是底部面板、触屏操作，程序化聚焦只会在 WebKit 上画出一圈焦点环，不做。
@@ -318,18 +313,9 @@ export function ModeSwitcher(props: ModeSwitcherProps) {
                 });
               }
             }}
-          >
-            {optionView?.tier && <span className="chat-model-icon" aria-hidden="true"><Icon glyph={permissionTierGlyph(optionView.tier)} size={14} /></span>}
-            <span className="chat-model-item-text">
-              <span className="chat-model-item-name">{option.label}</span>
-              {optionDesc && <span className="chat-model-item-desc" id={`chat-mode-desc-${dimension}-${option.value}`}>{optionDesc}</span>}
-            </span>
-            {!resumePick && viewOf(String(option.value))?.detail && <span className="chat-model-item-detail">{viewOf(String(option.value))?.detail}</span>}
-            {/* 对勾占固定槽位（未选中行也占），右侧 CLI 原名列各行右缘对齐（第三轮 C5）。 */}
-            <span className="chat-model-check-slot" aria-hidden="true">{active && <Icon glyph={icCheck} size={16} className="chat-model-check" />}</span>
-          </button>];
+          />;
         })}
-      </div></SheetOnPhone>}
+      </ChoiceMenu>}
     </div>;
     if (!planSplit || !control?.cycle_input) return pill;
     const cycleInput = control.cycle_input;

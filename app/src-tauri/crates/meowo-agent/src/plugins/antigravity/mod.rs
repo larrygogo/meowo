@@ -186,6 +186,10 @@ impl AgentPlugin for Antigravity {
     fn dir_grant(&self, dirs: &[&std::path::Path], _env: &[(String, String)]) -> Option<crate::lead_paths::LeadDirGrant> {
         Some(crate::lead_paths::LeadDirGrant::Args(crate::lead_paths::add_dir_args(dirs)))
     }
+    fn reports_token_usage(&self) -> bool {
+        true
+    }
+
     fn usage_name(&self) -> &'static str {
         "Antigravity"
     }

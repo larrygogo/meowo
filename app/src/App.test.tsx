@@ -601,6 +601,46 @@ describe("App · macOS 灵动岛", () => {
   };
   const visibleCalls = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "island_set_visible").map(([, args]) => args);
 
+  it("菜单栏弹窗接管焦点时的短暂失焦不会关窗，稳定后失焦仍收起", async () => {
+    mac = true;
+    seedHost({ kind: "menubar", notchWidth: 0, notchHeight: 0 });
+    render(<App />);
+    await waitFor(() => expect(visibleCalls().at(-1)).toEqual({ visible: false, focus: false }));
+    vi.useFakeTimers();
+    try {
+      await act(async () => { emitTrayToggle(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(visibleCalls().at(-1)).toEqual({ visible: true, focus: true });
+      act(() => { window.dispatchEvent(new Event("blur")); });
+      expect(visibleCalls().at(-1)).toEqual({ visible: true, focus: true });
+      expect(invoke).not.toHaveBeenCalledWith("mouse_pressed_outside_window");
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+      expect(invoke).toHaveBeenCalledWith("mouse_pressed_outside_window");
+      act(() => { window.dispatchEvent(new Event("blur")); });
+      expect(visibleCalls().at(-1)).toEqual({ visible: false, focus: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("菜单栏弹窗还在等绘制时按 Esc，延迟显示不会重新打开窗口", async () => {
+    mac = true;
+    seedHost({ kind: "menubar", notchWidth: 0, notchHeight: 0 });
+    render(<App />);
+    await waitFor(() => expect(visibleCalls().at(-1)).toEqual({ visible: false, focus: false }));
+    const before = visibleCalls().length;
+    vi.useFakeTimers();
+    try {
+      await act(async () => { emitTrayToggle(); });
+      fireEvent.keyDown(window, { key: "Escape" });
+      await act(async () => { await vi.advanceTimersByTimeAsync(130); });
+      expect(visibleCalls().slice(before)).toEqual([{ visible: false, focus: false }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("有刘海：胶囊高度等于刘海高，内容分到刘海两侧，摆好后不抢焦点地显示", async () => {
     mac = true;
     seedHost({ kind: "notch", notchWidth: 180, notchHeight: 32 });

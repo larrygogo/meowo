@@ -18,6 +18,7 @@ mod cli_text;
 mod exec_script;
 mod lead;
 mod lineage;
+pub mod memory;
 mod subagents;
 pub mod setup;
 pub mod telemetry;
@@ -407,10 +408,12 @@ impl AgentPlugin for Codex {
         env: &[(String, String)],
         _cwd: Option<&std::path::Path>,
     ) -> crate::LaunchDefaults {
-        codex_home(env)
+        let mut defaults = codex_home(env)
             .and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok())
             .map(|content| parse_config_defaults(&content))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        defaults.reasoning_levels = Some(self.launch_reasoning_levels().iter().map(|s| s.to_ascii_lowercase()).collect());
+        defaults
     }
     /// 「自动审查」首轮只读的根因（真机第四轮 N7，evidence/round4-n7）：Windows 上没配 Windows 沙箱时，
     /// Codex 读配置会把 workspace-write 降成 read-only（上游 codex-rs/config/src/config_toml.rs
@@ -451,14 +454,17 @@ impl AgentPlugin for Codex {
                         .any(|pair| pair == ["--sandbox", "workspace-write"])
                 })
         });
-        if !cfg!(windows) || !workspace_write {
-            return Vec::new();
+        let mut args = Vec::new();
+        if cfg!(windows) && workspace_write && !windows_sandbox_configured_in_layers(codex_home(env).as_deref(), cwd) {
+            args.extend(["-c".into(), "windows.sandbox=unelevated".into()]);
         }
-        if windows_sandbox_configured_in_layers(codex_home(env).as_deref(), cwd) {
-            Vec::new()
-        } else {
-            vec!["-c".into(), "windows.sandbox=unelevated".into()]
+        // Codex 同名配置取最后一项。仅在用户手动改选时追加，覆盖设置页的默认档。
+        if let Some(level) = selections.get("effort").filter(|level| {
+            self.launch_reasoning_levels().iter().any(|known| known.eq_ignore_ascii_case(level))
+        }) {
+            args.extend(["-c".into(), format!("model_reasoning_effort={}", level.to_ascii_lowercase())]);
         }
+        args
     }
     /// Esc 中断当前回合:codex 状态行自述 "esc to interrupt"(真机 capture 在档,
     /// 见 docs/research/tui-menu-captures-2026-07.md)。排队键 Tab 在空闲时同样直接提交
@@ -599,6 +605,10 @@ impl AgentPlugin for Codex {
         }];
         &MODES
     }
+    fn launch_reasoning_levels(&self) -> &'static [&'static str] {
+        &["Low", "Medium", "High", "XHigh", "Max", "Ultra", "Persistent"]
+    }
+
     fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
         use crate::owned_flags::{Arity, Flag, OwnedFlags};
         // 拼法取自 `codex --help`；权限根键是 config.toml 里决定审批与沙箱的那几项。
@@ -884,6 +894,9 @@ fn parse_config_defaults(content: &str) -> crate::LaunchDefaults {
         model: top.get("model").filter(|m| !m.is_empty()).cloned(),
         ..Default::default()
     };
+    if let Some(level) = top.get("model_reasoning_effort") {
+        out.choices.insert("effort".into(), level.trim_matches('\'').to_ascii_lowercase());
+    }
     let tier = telemetry::permission_tier(
         top.get("approval_policy")
             .map(String::as_str)
@@ -1614,6 +1627,18 @@ mod tests {
         let catalog = super::parse_debug_models(output);
         assert_eq!(catalog.len(), 1);
         assert_eq!(catalog[0].default_effort.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn launch_effort_overrides_only_this_session() {
+        let defaults = parse_config_defaults("model_reasoning_effort = 'low'\n[profiles.other]\nmodel_reasoning_effort = 'max'");
+        assert_eq!(defaults.choices.get("effort").map(String::as_str), Some("low"));
+        let args = |level: &str| {
+            let selections = std::collections::HashMap::from([("effort".into(), level.to_string())]);
+            Codex.extra_launch_args(&selections, &[], None)
+        };
+        assert_eq!(args("xhigh"), vec!["-c", "model_reasoning_effort=xhigh"]);
+        assert!(args("unknown").is_empty());
     }
 
     #[test]

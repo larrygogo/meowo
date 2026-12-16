@@ -25,7 +25,7 @@ pub mod options;
 pub mod failure;
 pub mod peer;
 pub mod requests;
-mod agy_gateway;
+pub(crate) mod agy_gateway;
 pub mod session;
 pub mod title;
 
@@ -579,6 +579,7 @@ pub(crate) async fn send_acp_prompt(
     })
     .await
     .map_err(|e| e.to_string())?
+    .inspect(|_| crate::device_context::record_input(session_id))
 }
 
 /// 后端自己替用户发一句（换账号前的压缩），和对话页发送同一条路。
@@ -594,7 +595,9 @@ fn send_prompt_input_blocking(
     let plain = input.to_plain_text();
     // 先判再写：CLI 收到这句就触发 UserPromptSubmit，答复得在那之前写好（同 write_managed_terminal）。
     crate::typed_input::submitted(&crate::db_path(), session_id, &plain);
-    prompt(app, session_id, input)
+    prompt(app, session_id, input)?;
+    crate::shared_memory::remember(session_id, &plain);
+    Ok(())
 }
 
 #[tauri::command]

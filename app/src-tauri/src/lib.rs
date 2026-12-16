@@ -1,5 +1,6 @@
 mod account;
 mod typed_input;
+mod shared_memory;
 mod agent_launch;
 mod acp;
 mod agent_state_rules;
@@ -17,6 +18,7 @@ mod chat_choices;
 mod chat_forms;
 mod chat_views;
 mod chat_files;
+mod device_context;
 mod chat_orphans;
 mod chat_search;
 mod chat_images;
@@ -1894,6 +1896,8 @@ pub fn run() {
             dismiss_interactive_question,
             awaiting_interaction_sessions,
             stop_managed_terminal,
+            device_context::report_session_view,
+            watch::mark_session_read,
             register_terminal_viewer,
             unregister_terminal_viewer,
             register_approval_consumer,
@@ -2124,6 +2128,14 @@ pub fn run() {
             hide_workspace,
             pin_workspace,
             workspace::workspace_list,
+            workspace::shared_rules_load,
+            shared_memory::shared_memory_list,
+            shared_memory::pending_memory_count,
+            shared_memory::automation::memory_automation,
+            shared_memory::shared_memory_approve,
+            shared_memory::shared_memory_forget,
+            workspace::shared_rules_status,
+            workspace::shared_rules_save,
             workspace::workspace_create,
             workspace::workspace_update,
             open_new_session_window,
@@ -2132,6 +2144,7 @@ pub fn run() {
         ])
         .setup(move |app| {
             crate::acp::prewarm_versions();
+            crate::shared_memory::start();
             // hook 事件服务先于任何托管终端启动：之后拉起的终端才拿得到端口（hook_server.rs）。
             hook_server::start();
             // 【临时测试后门，验证外部终端恢复链路，测完删除】

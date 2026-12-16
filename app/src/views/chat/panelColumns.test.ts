@@ -65,6 +65,6 @@ describe("文件树：文件行补箭头位", () => {
 describe("终端搜索条", () => {
   it("开着时藏掉同一个角上的按钮，底色不透明", () => {
     expect(rule(".term-search ~ .managed-terminal-actions")).toContain("visibility: hidden");
-    expect(rule(".term-search")).toContain("background: rgb(34, 35, 37)");
+    expect(rule(".term-search")).toContain("background: var(--cc-menu-bg)");
   });
 });

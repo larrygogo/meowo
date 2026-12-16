@@ -95,7 +95,7 @@ bun run visual:compare <基线目录> <新目录>
 - 正式开拍前有一遍预热（每个场景用 800×600 的小视口各开一次，只为让 vite 把模块转译完）。预热不检查关键元素、也不留现场图：这个宽度下侧栏是收起的，找不到侧栏里的元素是正常的。
 - 安全区（刘海、home 横条）：Playwright 的设备模拟里 `env(safe-area-inset-*)` 恒为 0。场景上写 `safeArea: { top, bottom, left, right }`，`shoot.mjs` 用 Chromium 的 CDP（`Emulation.setSafeAreaInsetsOverride`）覆盖这组值，`qa-m-changes-safe` 就是这么拍的。只在 Chromium 下生效，`--engine webkit` 时跳过；这只验证 CSS 取到了值，不等于真机验证。
 - 桌面 harness 关掉了 WebGL，xterm 退回 DOM 渲染：WebGL 画布在截图那一帧是空的，托管终端场景（`qa-term*`）会整片漆黑。所以这些图验证的是终端的排版、配色、搜索命中与链接提示，不验证 WebGL 渲染器本身。
-- 托管终端场景（`qa-term*`）的浅色图整窗是深色，不是 harness 没切主题：产品规定终端页签不论主题恒为深色（`styles.css` 的 `.chat-window.is-terminal`）。浅色图与深色图只差一个 DEV 角标。
+- 托管终端场景（`qa-term*`）随主题明暗切换（深底 `#101112` / 浅底 `#fdfdfe`），浅色图与深色图应分别核对终端画布与浮层可读性。
 
 ## 注意
 

@@ -308,6 +308,7 @@ pub(crate) async fn send_background_prompt(
     })
     .await
     .map_err(|e| e.to_string())?
+    .inspect(|_| crate::device_context::record_input(session_id))
 }
 
 /// 查花名册拿这个会话的接入点。阻塞（读库 + 读文件），只在 spawn_blocking 里调。
@@ -366,6 +367,7 @@ pub(crate) async fn write_managed_terminal(
     data: String,
 ) -> Result<(), String> {
     // 先判再写：hook 进程起来要几十毫秒，答复得在 Claude Code 收到这一行、触发 UserPromptSubmit 之前写好。
+    let mut memory_input = None;
     if let Some(board) = state.ptys.board_id(session_id) {
         let db = state.db_path.clone();
         let typed = data.clone();
@@ -389,9 +391,21 @@ pub(crate) async fn write_managed_terminal(
                 _ => None,
             }
         };
-        let _ = tauri::async_runtime::spawn_blocking(move || crate::typed_input::feed(&db, board, &typed, composer)).await;
+        memory_input = tauri::async_runtime::spawn_blocking(move || crate::typed_input::feed(&db, board, &typed, composer))
+            .await.ok().flatten().map(|line| (board, line));
     }
-    write_pty(state, session_id, data).await
+    let submitted = crate::device_context::submitted(&data);
+    write_pty(state.clone(), session_id, data).await?;
+    if submitted {
+        crate::device_context::record_input(session_id);
+        if let Some(bound) = state.ptys.binding(session_id) {
+            crate::device_context::rebind_input(session_id, bound);
+        }
+    }
+    if let Some((board, line)) = memory_input {
+        crate::shared_memory::remember(board, &line);
+    }
+    Ok(())
 }
 
 /// 往托管终端写输入，不记作用户输入。
@@ -555,6 +569,10 @@ impl RemoteFits {
         self.leases.remove(&sid)?;
         self.desktop.get(&sid).copied()
     }
+}
+
+pub(crate) fn mobile_terminal_active(session: i64) -> bool {
+    remote_fits().leases.get(&session).is_some_and(|until| *until > std::time::Instant::now())
 }
 
 fn remote_fits() -> std::sync::MutexGuard<'static, RemoteFits> {

@@ -1,0 +1,20 @@
+.cli-updates { flex: none; display: flex; }
+.ou-menu.cli-update-list {
+  bottom: calc(100% + var(--sp-8));
+  right: var(--sp-8);
+  width: 320px;
+  max-height: 65vh;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 16px;
+}
+.chat-sidebar-footer .cli-update-list { left: var(--sp-8); right: auto; }
+.cli-update-list > header, .cli-update-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding: var(--sp-8);
+}
+.cli-update-info { flex: 1; min-width: 0; display: grid; overflow-wrap: anywhere; }
+.cli-update-info [role="alert"] { color: var(--cc-error-text); }

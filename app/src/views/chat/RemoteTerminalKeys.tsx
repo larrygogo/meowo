@@ -5,7 +5,8 @@ import { busyProps } from "../../busyButton";
 import { formatBackendError } from "../../i18n/errors";
 import { type Attachment, attachmentOf, base64OfBuffer, loadStoredDrafts, promptWithAttachments, saveStoredDraft } from "./drafts";
 import { prepareUploadQueued, UploadPrepareError } from "./prepareUpload";
-import { terminalTheme } from "../terminalTheme";
+import type { ITheme } from "@xterm/xterm";
+import { subscribeTerminalTheme, terminalContrastRatio, terminalTheme } from "../terminalTheme";
 
 /// 手机上的终端画面 + 按键 + 输入框。两处用：CLI 会话的整页（RemoteCliView，`full`），以及审批/提问
 /// 认不出来时卡片里的兜底小窗。
@@ -80,6 +81,7 @@ function measureGrid(el: HTMLElement, cell: Cell | null): { cols: number; rows: 
 type XtermLike = {
   cols: number; rows: number; resize(cols: number, rows: number): void; write(data: string | Uint8Array): void; dispose(): void;
   reset(): void; scrollLines(amount: number): void;
+  options?: { theme?: ITheme; minimumContrastRatio?: number };
   _core?: { _renderService?: { dimensions?: { css?: { cell?: Cell } } } };
 };
 
@@ -105,6 +107,7 @@ async function createScreenTerminal(host: HTMLElement): Promise<XtermLike | null
       fontSize,
       fontFamily: style.fontFamily,
       theme: terminalTheme(),
+      minimumContrastRatio: terminalContrastRatio(),
       allowProposedApi: false,
     });
     term.open(host);
@@ -222,6 +225,11 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
     let timer = 0;
     let term: XtermLike | null = null;
     let stopTouch: (() => void) | null = null;
+    const stopTheme = subscribeTerminalTheme(() => {
+      if (!term?.options) return;
+      term.options.theme = terminalTheme();
+      term.options.minimumContrastRatio = terminalContrastRatio();
+    });
     /** 后端跟踪到的、此刻开着的私有模式（备用屏、鼠标上报），决定手指滚动往哪送。 */
     let modes: number[] = [];
     // 发给 TUI 的滚动攒 50ms 一批：拖动和惯性每帧都会折出一两行，逐帧一条请求会把远程桥塞满（探针实测一次拖动 15 条）。
@@ -322,7 +330,7 @@ export function RemoteTerminalKeys({ sessionId, full = false }: { sessionId: num
         .finally(() => { inflight = false; if (!cancelled) schedule(); });
     };
     tick();
-    return () => { cancelled = true; kickRef.current = null; window.clearTimeout(timer); window.clearTimeout(flushTimer); stopTouch?.(); term?.dispose(); cellRef.current = null; };
+    return () => { cancelled = true; kickRef.current = null; window.clearTimeout(timer); window.clearTimeout(flushTimer); stopTheme(); stopTouch?.(); term?.dispose(); cellRef.current = null; };
   }, [sessionId, full]);
 
   // 整页时让终端按手机屏幕的宽度排版（后端 fit_remote_terminal）。终端原本按电脑窗口排（一百多列），

@@ -340,13 +340,12 @@ mod tests {
         let out = Command::new("git").current_dir(repo).args(args).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
-    fn repo() -> PathBuf {
-        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let repo = std::env::temp_dir().join(format!("meowo-review-{}-{unique}", std::process::id()));
-        std::fs::create_dir_all(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
-        git(&repo, &["remote", "add", "origin", "https://github.com/acme/repo.git"]);
-        repo
+    fn repo() -> tempfile::TempDir {
+        // macOS CI 上并行用例拿到了同一时间戳，两个 git init 同时写入同一目录。
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        git(dir.path(), &["remote", "add", "origin", "https://github.com/acme/repo.git"]);
+        dir
     }
     fn pr_json(comments: serde_json::Value, checks: &str, head: &str) -> String {
         serde_json::json!({
@@ -369,7 +368,8 @@ mod tests {
 
     #[test]
     fn poll_seeds_first_then_dedupes_comments_and_check_transitions() {
-        let repo = repo();
+        let dir = repo();
+        let repo = dir.path();
         let phase = std::sync::Arc::new(AtomicUsize::new(0));
         let api_phase = phase.clone();
         let api = FakeApi::new(move |_method, url, body| {
@@ -409,7 +409,8 @@ mod tests {
 
     #[test]
     fn writes_go_to_rest_and_line_comment_pins_current_head() {
-        let repo = repo();
+        let dir = repo();
+        let repo = dir.path();
         let api = FakeApi::new(|_method, url, _body| {
             if url.ends_with("/graphql") {
                 return serde_json::json!({ "data": { "repository": { "pullRequest": { "meowoId": "PR_1", "headRefOid": "current-head" } } } });

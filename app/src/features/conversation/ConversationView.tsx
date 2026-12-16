@@ -23,6 +23,7 @@ import { RunningBar, SnakeSpinner, TurnAnnouncer, runningActivityView, useCliSta
 import { runningReceipt, runningSendMode } from "../../views/chat/sendCopy";
 import { ChatCwdContext } from "../../views/chat/ToolActivity";
 import { turnActivityOf } from "../../views/chat/toolState";
+import { TerminalReplies } from "../../views/chat/TerminalReplies";
 import { Transcript, type TranscriptAgent } from "../../views/chat/Transcript";
 import { TranscriptSearch } from "../../views/chat/TranscriptSearch";
 import { UserMessageNav } from "../../views/chat/UserMessageNav";
@@ -281,7 +282,8 @@ export function ConversationView(props: ConversationViewProps) {
       <TranscriptSearch scrollRef={scrollRef} onClose={onCloseSearch} />
     )}
     {chatShown && !loading && timelineItems.length > 0 && (
-      <UserMessageNav items={timelineItems} scrollRef={scrollRef} />
+      <UserMessageNav key={sessionId} items={timelineItems} scrollRef={scrollRef}
+        history={{ hasEarlier, loadingEarlier, earlierError, loadEarlier: props.loadEarlier }} />
     )}
     <div ref={overlayRef} className={"chat-approval-overlay" + (hasOverlayCard && chatShown ? " is-active" : "")}>
       <RequestCards {...cardProps} />
@@ -293,6 +295,7 @@ export function ConversationView(props: ConversationViewProps) {
         className={`chat-terminal-pane${view !== "terminal" ? " is-background" : ""}`}
         aria-hidden={view !== "terminal"}
       >
+        {view === "terminal" && <TerminalReplies key={sessionId} items={timelineItems} t={t} />}
         {view === "terminal" && !cliView && terminalApproval.present && !chatUi?.permission_prompt_races_hook && (
           <div className="chat-terminal-approval" role="status">
             <span>{t.chat.terminalApprovalBanner}{terminalApproval.timedOut ? ` · ${t.chat.approvalTimedOut}` : terminalApproval.countdown ? ` · ${terminalApproval.countdown}` : ""}</span>

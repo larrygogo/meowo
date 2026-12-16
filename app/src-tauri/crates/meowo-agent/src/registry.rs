@@ -445,6 +445,10 @@ pub trait AgentPlugin: Sync {
         &[]
     }
 
+    fn launch_reasoning_levels(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// 宿主独占的启动参数（权限档、工具名单、系统提示，见 [`crate::owned_flags`]）。用户填的启动参数里出现它们时，
     /// 对话会话剥掉，终端会话以用户为准、Meowo 不再追加自己的权限参数。没声明的家不处理。
     fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {

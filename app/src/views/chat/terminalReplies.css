@@ -1,0 +1,12 @@
+.terminal-replies {
+  flex: none;
+  max-height: 32%;
+  overflow: auto;
+  padding: var(--sp-6) var(--sp-12);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.terminal-replies summary { cursor: pointer; font-weight: 600; }
+.terminal-replies details > div { white-space: pre-wrap; }

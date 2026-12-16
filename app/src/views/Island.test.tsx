@@ -711,19 +711,17 @@ describe("macOS 菜单栏富文本", () => {
   const labels = { toneLabel: zh.vocab.session, untitled: "未命名" };
   it("显示决定眼睛神态的那个会话：标题 · 状态词，其余折成 +N，只用主文字色", () => {
     const sessions = [mk({ task_title: "跑着的" }), mk({ task_title: "跑完的", status: "waiting", unread: true })];
-    // 眼睛按 islandTone 是「在跑」（绿）：文字就得是在跑的那个，不是排在前面的未读跑完。
-    expect(menubarSegments(sessions, "running", 12, labels)).toEqual([
+    // 眼睛按 islandTone 是「在跑」，即使未读会话排在前面也显示运行中的标题。
+    expect(menubarSegments(sessions, "running", labels)).toEqual([
       { kind: "text", text: `跑着的 · ${zh.vocab.session.running}  +1`, color: "label" },
     ]);
   });
-  it("标题太长省略；没会话显示额度；都没有就空", () => {
-    const long = menubarSegments([mk({ task_title: "一二三四五六七八九十一二三四五六七八" })], "running", null, labels);
+  it("标题太长时省略", () => {
+    const long = menubarSegments([mk({ task_title: "一二三四五六七八九十一二三四五六七八" })], "running", labels);
     expect(long[0].kind === "text" && long[0].text.startsWith("一二三四五六七八九十一二三四五六… · ")).toBe(true);
-    expect(menubarSegments([], "idle", 90.4, labels)).toEqual([
-      { kind: "symbol", name: "gauge.medium", color: "label" },
-      { kind: "text", text: " 90%", color: "label" },
-    ]);
-    expect(menubarSegments([], "idle", null, labels)).toEqual([]);
+  });
+  it("空闲时菜单栏只显示喵呜图标", () => {
+    expect(menubarSegments([], "idle", labels)).toEqual([]);
   });
 });
 

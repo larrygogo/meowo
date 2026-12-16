@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { remoteUi } from "../../remoteMode";
 import { useSessionReset, type SessionScope } from "../../views/chat/sessionScope";
@@ -19,6 +20,14 @@ export function useSessionView({ sessionId, scope, hasTerminal, cliView }: {
     remoteUi() ? "chat" : sessionId < 0 ? storedViewPref() : "chat",
   );
   const chatShown = view === "chat" && !cliView;
+  useEffect(() => {
+    if (remoteUi() || sessionId === 0) return;
+    const report = (chat: boolean | null) => {
+      void invoke("report_session_view", { sessionId, chat }).catch(() => {});
+    };
+    report(chatShown);
+    return () => report(null);
+  }, [sessionId, chatShown]);
   const setView = useCallback<Dispatch<SetStateAction<SessionView>>>((next) => {
     setViewState((prev) => {
       const resolved = typeof next === "function" ? next(prev) : next;

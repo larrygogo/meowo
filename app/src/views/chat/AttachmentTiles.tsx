@@ -1,4 +1,5 @@
 import type { MouseEvent, ReactNode } from "react";
+import { busyProps } from "../../busyButton";
 import { Icon } from "../../icons/Icon";
 import { icFile } from "../../icons/glyphs.chat";
 import { useT } from "../../i18n";
@@ -10,21 +11,23 @@ import { ImageRef } from "./Message";
  * 排进队列的消息与刚才输入框里看到的是同一副样子（此前排队卡片只写「N 个附件」，看不出是哪几张图）。
  * 不给 onRemove 就是只读。
  */
-export function AttachmentTiles({ files, onRemove, imageExtra, className }: {
+export function AttachmentTiles({ files, onRemove, imageExtra, className, testId, busy = false }: {
   files: readonly Attachment[];
   onRemove?: (event: MouseEvent<HTMLButtonElement>, file: Attachment) => void;
   /** 图片缩略图上的额外按钮（输入框的「标注」）。 */
   imageExtra?: (file: Attachment) => ReactNode;
   className?: string;
+  testId?: string;
+  busy?: boolean;
 }) {
   const t = useT();
   if (files.length === 0) return null;
   const remove = (file: Attachment) => onRemove && (
-    <button type="button" data-attachment-remove="" aria-label={`${t.chat.removeAttachment} ${file.name}`} onClick={(event) => onRemove(event, file)}>×</button>
+    <button type="button" data-attachment-remove="" aria-label={`${t.chat.removeAttachment} ${file.name}`} {...busyProps(busy, (event: MouseEvent<HTMLButtonElement>) => onRemove(event, file))}>×</button>
   );
-  return <div className={"chat-attachments" + (className ? ` ${className}` : "")}>
+  return <div data-testid={testId} className={"chat-attachments" + (className ? ` ${className}` : "")}>
     {files.map((file) => file.image ? (
-      <div className="chat-attachment is-image" key={file.path} data-tip={file.path}>
+      <div className="chat-attachment is-image" key={file.path} data-annotation={file.annotation?.label} data-tip={file.path}>
         <ImageRef path={file.path} />
         {remove(file)}
         {imageExtra?.(file)}

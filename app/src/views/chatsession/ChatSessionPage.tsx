@@ -385,24 +385,24 @@ export function ChatSessionPage(props: Props) {
   const loadEarlier = async () => {
     if (loadingEarlier) return;
     const sid = sessionId;
-    const el = scrollRef.current;
-    const prevHeight = el?.scrollHeight ?? 0;
-    const prevTop = el?.scrollTop ?? 0;
     setLoadingEarlier(true);
     setEarlierError(false);
     try {
       await journal.loadEarlier();
       if (sessionRef.current !== sid) return;
+      // 等历史返回再量，保留请求期间从目录跳转后的阅读位置。
+      const el = scrollRef.current;
+      const distance = el ? el.scrollHeight - el.scrollTop : 0;
       // 跳过一次自动吸底，否则用户会被弹回最新消息；落位后按位置重算吸底状态（同终端会话的做法）。
       followRef.current = false;
       requestAnimationFrame(() => {
         if (sessionRef.current !== sid) return;
         const node = scrollRef.current;
-        if (!node) return;
+        if (!node || node !== el) return;
         // 保位是程序化定位：必须瞬移，smooth 会把「保持原位」动画成一次上下滑动。
         const behavior = node.style.scrollBehavior;
         node.style.scrollBehavior = "auto";
-        node.scrollTop = prevTop + (node.scrollHeight - prevHeight);
+        node.scrollTop = node.scrollHeight - distance;
         node.style.scrollBehavior = behavior;
         const at = node.scrollHeight - node.scrollTop - node.clientHeight <= ANCHOR_PX;
         followRef.current = at;
@@ -520,7 +520,10 @@ export function ChatSessionPage(props: Props) {
       </main>
       <ChatTextZoom scrollRef={scrollRef} active={active} />
       {searchOpen && active && ready && showsAnything && <TranscriptSearch scrollRef={scrollRef} onClose={onCloseSearch} />}
-      {active && ready && showsAnything && <UserMessageNav entries={navEntries} scrollRef={scrollRef} />}
+      {active && ready && showsAnything && (
+        <UserMessageNav entries={navEntries} scrollRef={scrollRef}
+          history={{ hasEarlier: journal.hasMore, loadingEarlier, earlierError, loadEarlier }} />
+      )}
       <div ref={overlayRef} className={"chat-approval-overlay" + ((dockState.approval || dockState.question) && active ? " is-active" : "")}>
         <RequestDock
           ref={dockRef}

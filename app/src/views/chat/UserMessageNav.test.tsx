@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createRef } from "react";
 import type { ChatItem } from "../../api";
+import { TooltipLayer } from "../../Tooltip";
 import { UserMessageNav, userNavEntries } from "./UserMessageNav";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -46,7 +47,168 @@ describe("userNavEntries", () => {
   });
 });
 
+describe("UserMessageNav 滚动", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  function setup() {
+    vi.useFakeTimers();
+    const scrollRef = createRef<HTMLElement>();
+    const items = [user("u1", "第一条"), user("u2", "第二条"), user("u3", "第三条")];
+    const { unmount } = render(<>
+      <main ref={scrollRef}>{items.map((item) => <article key={item.id} data-msg-id={item.id} />)}</main>
+      <UserMessageNav items={items} scrollRef={scrollRef} />
+      <TooltipLayer />
+    </>);
+    const main = scrollRef.current!;
+    Object.defineProperties(main, { scrollHeight: { value: 1200 }, clientHeight: { value: 300 } });
+    const articles = Array.from(main.querySelectorAll("article"));
+    articles.forEach((el, i) => {
+      el.getBoundingClientRect = () => new DOMRect(0, i * 400 - main.scrollTop, 300, 50);
+      el.scrollIntoView = vi.fn(() => { main.scrollTop = i * 400; });
+    });
+    const buttons = screen.getAllByRole("button");
+    const frame = () => act(() => { vi.advanceTimersToNextFrame(); });
+    return { main, articles, buttons, frame, unmount };
+  }
+
+  it("只在标题被截断时预览，提示位于目录左侧", () => {
+    const { buttons } = setup();
+    const button = buttons[0];
+    const label = within(button).getByText("第一条");
+    button.getBoundingClientRect = () => new DOMRect(700, 100, 240, 32);
+    Object.defineProperty(label, "clientWidth", { value: 100 });
+    fireEvent.mouseOver(label);
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.mouseOut(label, { relatedTarget: document.body });
+    Object.defineProperty(label, "scrollWidth", { value: 180 });
+    fireEvent.mouseOver(label);
+    act(() => { vi.advanceTimersByTime(400); });
+    const tip = screen.getByRole("tooltip");
+    expect(tip.textContent).toBe("第一条");
+    expect(parseFloat(tip.style.left) + tip.offsetWidth).toBeLessThan(700);
+  });
+
+  it("跨过阅读线只更新当前项，连续滚动复用同一批消息节点", () => {
+    const { main, buttons, frame } = setup();
+    const scan = vi.spyOn(main, "querySelectorAll");
+    frame();
+    for (const [top, index] of [[40, 0], [299, 0], [300, 1], [580, 1], [900, 2]]) {
+      main.scrollTop = top;
+      fireEvent.scroll(main);
+      frame();
+      expect(buttons.filter((button) => button.ariaCurrent === "true")).toEqual([buttons[index]]);
+    }
+    expect(scan.mock.calls.filter(([selector]) => selector.includes("data-msg-id")).length).toBeLessThanOrEqual(1);
+  });
+
+  it("跳转到位后只在布局漂移时校正，滚轮接管后不拉回", () => {
+    const { main, articles, buttons, frame } = setup();
+    fireEvent.click(buttons[1]);
+    frame();
+    expect(articles[1].scrollIntoView).toHaveBeenCalledTimes(1);
+    main.scrollTop -= 80;
+    frame();
+    expect(main.scrollTop).toBe(400);
+    fireEvent.wheel(main, { deltaY: 120 });
+    main.scrollTop += 120;
+    frame();
+    expect(main.scrollTop).toBe(520);
+  });
+
+  it("连续跳转只校正最后一次，卸载时停止", () => {
+    const { main, articles, buttons, frame, unmount } = setup();
+    fireEvent.click(buttons[1]);
+    fireEvent.click(buttons[2]);
+    main.scrollTop = 680;
+    frame();
+    expect(articles[1].scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(main.scrollTop).toBe(800);
+    unmount();
+    main.scrollTop = 680;
+    frame();
+    expect(main.scrollTop).toBe(680);
+  });
+
+  it("多条短消息同时越过阅读线时，优先标记刚跳到的目标", () => {
+    const { main, articles, buttons, frame } = setup();
+    articles[2].getBoundingClientRect = () => new DOMRect(0, 460 - main.scrollTop, 300, 50);
+    fireEvent.click(buttons[1]);
+    fireEvent.scroll(main);
+    frame();
+    expect(buttons[1].ariaCurrent).toBe("true");
+    fireEvent.wheel(main, { deltaY: 120 });
+    main.scrollTop += 120;
+    fireEvent.scroll(main);
+    frame();
+    expect(buttons[2].ariaCurrent).toBe("true");
+  });
+});
+
 describe("UserMessageNav", () => {
+  it("挑选时锁定消息和序号，前插、改标题和追加都不改变点击目标，移出后同步", () => {
+    const scrollRef = createRef<HTMLElement>();
+    const before = [user("a", "开头"), user("b", "准备点击"), user("c", "结尾")];
+    const after = [user("old", "更早"), before[0], user("b", "改过的标题"), before[2], user("d", "刚发出")];
+    const view = (items: ChatItem[]) => <>
+      <main ref={scrollRef}>{items.map((item) => <article key={item.id} data-msg-id={item.id} />)}</main>
+      <UserMessageNav items={items} scrollRef={scrollRef} />
+    </>;
+    const { rerender } = render(view(before));
+    const nav = screen.getByRole("navigation");
+    const row = within(nav).getByRole("button", { name: "准备点击" });
+    fireEvent.pointerEnter(row);
+    rerender(view(after));
+    expect(row.textContent).toBe("02准备点击");
+    expect(nav.querySelectorAll("[data-nav-id]")).toHaveLength(3);
+    const target = scrollRef.current!.querySelector<HTMLElement>('[data-msg-id="b"]')!;
+    target.scrollIntoView = vi.fn();
+    fireEvent.click(row, { detail: 1 });
+    expect(target.scrollIntoView).toHaveBeenCalledTimes(1);
+    fireEvent.pointerLeave(nav);
+    expect(within(nav).getByRole("button", { name: "改过的标题" }).textContent).toBe("03改过的标题");
+    expect(nav.querySelectorAll("[data-nav-id]")).toHaveLength(5);
+  });
+
+  it("长目录只渲染可视区附近的行，能搜到远处消息并用回车跳转", () => {
+    const scrollRef = createRef<HTMLElement>();
+    const items = Array.from({ length: 1000 }, (_, i) => user(String(i), i === 712 ? "Review 目标" : "其他"));
+    render(<>
+      <main ref={scrollRef}><article data-msg-id="712" /></main>
+      <UserMessageNav items={items} scrollRef={scrollRef} />
+    </>);
+    const nav = screen.getByRole("navigation");
+    expect(nav.querySelectorAll("[data-nav-id]").length).toBeLessThan(50);
+    fireEvent.pointerEnter(nav);
+    const input = within(nav).getByRole("searchbox");
+    fireEvent.change(input, { target: { value: "review" } });
+    expect(within(nav).getByRole("button", { name: "Review 目标" }).textContent).toBe("713Review 目标");
+    const target = scrollRef.current!.querySelector("article")!;
+    target.scrollIntoView = vi.fn();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(target.scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
+  it("从目录补一页历史时保留搜索词，能找到新加载的旧消息", async () => {
+    const scrollRef = createRef<HTMLElement>();
+    const recent = [user("a", "今天"), user("b", "现在")];
+    const loadEarlier = vi.fn(async () => rerender(view(true)));
+    const view = (loaded: boolean) => <>
+      <main ref={scrollRef} />
+      <UserMessageNav items={loaded ? [user("old", "上周"), ...recent] : recent} scrollRef={scrollRef}
+        history={{ hasEarlier: !loaded, loadingEarlier: false, earlierError: false, loadEarlier }} />
+    </>;
+    const { rerender } = render(view(false));
+    const nav = screen.getByRole("navigation");
+    fireEvent.pointerEnter(nav);
+    const input = within(nav).getByRole("searchbox");
+    fireEvent.change(input, { target: { value: "上周" } });
+    await act(async () => { fireEvent.click(within(nav).getByRole("button", { name: "更早的消息" })); });
+    expect(loadEarlier).toHaveBeenCalledTimes(1);
+    expect(within(nav).getByRole("button", { name: "上周" })).toBeTruthy();
+    expect(within(nav).queryByRole("button", { name: "今天" })).toBeNull();
+  });
+
   it("少于两条不渲染;点导航项把对应气泡滚进视口并标为当前", () => {
     const scrollRef = createRef<HTMLElement>();
     const { rerender } = render(<>

@@ -5,13 +5,12 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
 import type { PluggableList } from "unified";
-import { openLink, revealTerminalPath } from "../api";
+import { revealTerminalPath } from "../api";
 import { markPathMissing, usePathExists } from "./pathLinks";
 import { remoteUi } from "../remoteMode";
-import { openInPanel } from "./chat/panelLinks";
+import { useLinkPreview } from "./chat/useLinkPreview";
 import { localFileTarget } from "./chat/panelReveal";
 import { FileTarget } from "./chat/FileTarget";
-import { openPhonePreview } from "./chat/phonePreview";
 import { useT } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
 // 语法高亮复用文件/diff 面板的同一套 hljs 基建（highlight.ts）：语言表、回退策略、
@@ -399,13 +398,13 @@ function LinkCode({ text, kind, cwd = "" }: { text: string; kind: "url" | "path"
   // 还没读完就没了。现在停留到用户点 × 或下一次点开成功（设计准则「含原因的提示读完前不消失」）。
   const [failed, setFailed] = useState<string | null>(null);
   const codeRef = useRef<HTMLElement>(null);
+  const link = useLinkPreview(text.trim(), setFailed);
   const open = () => {
     // 拖选这段文字（想复制）松手时也会触发 click：有选区就当是在选字，不打开。
     if (window.getSelection()?.toString()) return;
     const value = text.trim();
-    // 手机上的本机网址：经电脑上的预览代理打开（phonePreview.ts），打不开的原因同样就地显示。
-    const preview = kind === "url" ? openPhonePreview(value, t.chat.previewOpening) : null;
-    void (preview ?? (kind === "url" ? openLink(value) : revealTerminalPath(cwd, stripLineSuffix(value)))).then(
+    if (kind === "url") return link.open();
+    void revealTerminalPath(cwd, stripLineSuffix(value)).then(
       () => setFailed(null),
       (e) => {
         // 查过在、点开时已经没了（被删、被移走）：退回普通代码就说明了一切，不在句子里另插提示。
@@ -421,12 +420,14 @@ function LinkCode({ text, kind, cwd = "" }: { text: string; kind: "url" | "path"
         className="chat-md-link-code"
         role="link"
         tabIndex={0}
-        data-tip={kind === "url" ? t.chat.codeOpenLink : t.chat.codeRevealPath}
+        {...(kind === "url" ? link.events : { "data-tip": t.chat.codeRevealPath })}
         onClick={open}
         onKeyDown={(event) => {
-          if (event.key === "Enter") open();
+          if (kind === "url" && event.altKey) link.events.onKeyDown(event);
+          else if (event.key === "Enter") open();
         }}
       >{breakableCode(text)}</code>
+      {link.preview}
       {failed && (
         <span className="chat-md-link-error">
           <span role="status">{failed}</span>
@@ -521,27 +522,21 @@ function MarkdownLink({ href, children }: { href: string; children: ReactNode })
   // 手机预览打不开（还没启动、不是本会话的端口……）要说出来，同 LinkCode：就地跟在链接后面，点 × 收起。
   const [failed, setFailed] = useState<string | null>(null);
   const linkRef = useRef<HTMLAnchorElement>(null);
+  const link = useLinkPreview(href, setFailed);
   return (
     <>
       <a
         ref={linkRef}
         href={href}
-        data-tip={href}
+        {...link.events}
         onClick={(event) => {
           event.preventDefault();
-          // 本机地址（dev server）：桌面在右侧面板的浏览器里打开，手机经电脑上的预览代理打开；
-          // 其余交给系统浏览器。
-          if (openInPanel(href)) return;
-          const preview = openPhonePreview(href, t.chat.previewOpening);
-          if (preview) {
-            void preview.then(() => setFailed(null), (e) => setFailed(formatBackendError(e, t.locale)));
-            return;
-          }
-          void openLink(href).catch(() => {});
+          link.open();
         }}
       >
         {children}
       </a>
+      {link.preview}
       {failed && (
         <span className="chat-md-link-error">
           <span role="status">{failed}</span>
