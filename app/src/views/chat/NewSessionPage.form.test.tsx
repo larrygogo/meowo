@@ -72,6 +72,8 @@ beforeEach(() => {
   Object.values(api).forEach((m) => m.mockReset());
   // 启动成功会记住这次的启动选项（useNewSessionForm 的 LAUNCH_OPTS_KEY），不清会串到下一条用例。
   localStorage.removeItem("meowo-launch-selections");
+  localStorage.removeItem("meowo-launch-selections-v2");
+  localStorage.removeItem("meowo-permission-all");
   localStorage.removeItem("meowo-last-agent");
   localStorage.removeItem("meowo-new-session-draft");
   emitMock.mockClear();
@@ -120,7 +122,7 @@ describe("新建会话表单（新建页）", () => {
     fireEvent.click(pill("nsp-surface"));
     fireEvent.click(screen.getByRole("menuitem", { name: zh.newSession.surfaceChat }));
     fireEvent.click(screen.getByTestId("nsp-send"));
-    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "claude", { "meowo.ui": "chat" }));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "claude", { permission: "bypassPermissions", "meowo.ui": "chat" }));
   });
 
   it("CLI 版本不够用对话界面：打开方式锁在 CLI，传给后端的也是 CLI（与设置页同一判定）", async () => {
@@ -132,7 +134,7 @@ describe("新建会话表单（新建页）", () => {
     await waitFor(() => expect(pill("nsp-surface").disabled).toBe(true));
     expect(pill("nsp-surface").textContent).toBe(zh.newSession.surfaceCli);
     fireEvent.click(screen.getByTestId("nsp-send"));
-    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "claude", { "meowo.ui": "terminal" }));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "claude", { permission: "bypassPermissions", "meowo.ui": "terminal" }));
   });
 
   it("同一事件批次重复点击只启动一个终端", async () => {
@@ -202,7 +204,7 @@ describe("新建会话表单（新建页）", () => {
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
     expect(api.newSession).not.toHaveBeenCalled();
     fireEvent.keyDown(input, { key: "Enter", isComposing: false });
-    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "claude", { "meowo.ui": "chat" }));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "claude", { permission: "bypassPermissions", "meowo.ui": "chat" }));
   });
 
   it("启动失败后换工作区 / 换 agent 清掉旧错误：错误不滞留到下一次动作", async () => {

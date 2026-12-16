@@ -1,4 +1,4 @@
-import { withInheritedPermission, withoutInheritedPermission } from "./permissionDefault";
+import { LAUNCH_OPTS_KEY, LAUNCH_OPTS_V2_KEY, loadAllAgentsTier, withInheritedPermission, withoutInheritedPermission } from "./permissionDefault";
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
   type AgentId,
@@ -47,7 +47,6 @@ import { clearStoredNewSessionDraft, saveStoredNewSessionDraft, type NewSessionD
  *  未知 id 由后端声明表忽略/落默认，脏数据无害。 */
 /// 设置页「会话」里的新建会话默认值读写的也是这一份（对照 Kimi 的「Agent 默认值」）：
 /// 两边改的是同一件事，新建时改了会记住，设置里改了下次新建就预选它。
-const LAUNCH_OPTS_KEY = "meowo-launch-selections";
 export function loadStoredOpts(): Record<string, Record<string, string>> {
   try {
     const raw = JSON.parse(localStorage.getItem(LAUNCH_OPTS_KEY) ?? "{}");
@@ -59,15 +58,15 @@ export function loadStoredOpts(): Record<string, Record<string, string>> {
 
 /** 2026-12-01 权限栏改了两处，之前记下的选择迁一次：
  *  - Claude 的 `default` 现在是「请求批准」（显式 `--permission-mode default`），原来的 `default`（不带参数、
- *    跟 Claude 自己的配置）改名 `own`。旧记录里的 `default` 去掉，改为跟全局（全局默认就是各 agent
- *    自己的设置），行为与改名前一样。
+ *    跟 Claude 自己的配置）改名 `own`。旧记录里的 `default` 去掉，改为跟全局（旧版默认跟随各 Agent 自己的设置）。
  *  - 计划模式从权限栏拆成单独的计划栏（work）：Claude 权限栏的 `plan`、Antigravity 审批栏的 `plan`
  *    挪到计划栏，权限改回跟全局。 */
 function migrateStoredOpts(raw: Record<string, Record<string, string>>): Record<string, Record<string, string>> {
-  const MARK = "meowo-launch-selections-v2";
   try {
-    if (localStorage.getItem(MARK)) return raw;
-    localStorage.setItem(MARK, "1");
+    if (localStorage.getItem(LAUNCH_OPTS_V2_KEY)) return raw;
+    // 新建页会先读启动选项，需在写入迁移标记前识别初次安装。
+    loadAllAgentsTier();
+    localStorage.setItem(LAUNCH_OPTS_V2_KEY, "1");
   } catch {
     return raw;
   }

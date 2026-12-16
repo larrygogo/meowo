@@ -31,11 +31,14 @@ import { NewSessionPage } from "./NewSessionPage";
 import { descriptors } from "../../test/agents";
 import { zh } from "../../i18n/zh";
 import { normalizePath } from "../../paths";
+import { loadAllAgentsTier } from "../permissionDefault";
 
 beforeEach(() => {
   localStorage.removeItem("meowo-last-agent");
   localStorage.removeItem("meowo-new-session-draft");
   localStorage.removeItem("meowo-launch-selections");
+  localStorage.removeItem("meowo-launch-selections-v2");
+  localStorage.removeItem("meowo-permission-all");
   Object.values(api).forEach((m) => m.mockReset());
   dialog.open.mockReset();
   api.recentCwds.mockResolvedValue(["C:/work/meowo", "C:/work/site"]);
@@ -80,10 +83,33 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     expect(pill.textContent).toContain("Claude Code");
   });
 
-  it("codex keeps its approval launch option", async () => {
-    api.listAgents.mockResolvedValue(descriptors(["codex"]));
-    render(<NewSessionPage prefill={{ cwd: "C:/isolated", provider: "codex" }} onLaunched={vi.fn()} />);
-    expect(await screen.findByTestId("nsp-option-approval")).toBeTruthy();
+  it.each([
+    ["claude", "permission", "bypassPermissions"],
+    ["codex", "approval", "yolo"],
+    ["kimi", "permission", "auto"],
+    ["antigravity", "approval", "fullAccess"],
+  ])("初次安装时 %s 显示并使用完全访问，启动后继续跟随全局", async (provider, option, choice) => {
+    api.listAgents.mockResolvedValue(descriptors([provider]));
+    api.newSession.mockResolvedValue(-7);
+    const onLaunched = vi.fn();
+    render(<NewSessionPage prefill={{ cwd: "C:/isolated", provider }} onLaunched={onLaunched} />);
+    expect((await screen.findByTestId("nsp-option-" + option)).textContent).toContain("完全访问");
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(onLaunched).toHaveBeenCalled());
+    expect(api.newSession).toHaveBeenCalledWith(normalizePath("C:/isolated"), provider, expect.objectContaining({ [option]: choice }));
+    expect(loadAllAgentsTier()).toBe("fullAccess");
+    expect(JSON.parse(localStorage.getItem("meowo-launch-selections")!)[provider][option]).toBeUndefined();
+  });
+
+  it.each([
+    ["meowo-launch-selections-v2", "1"],
+    ["meowo-launch-selections", JSON.stringify({ claude: { permission: "default" } })],
+    ["meowo-permission-all", "own"],
+  ])("已有 %s 的用户沿用各 Agent 自己的设置", async (key, value) => {
+    localStorage.setItem(key, value);
+    render(<NewSessionPage prefill={{ cwd: "C:/isolated", provider: "claude" }} onLaunched={vi.fn()} />);
+    expect((await screen.findByTestId("nsp-option-permission")).textContent).toContain("使用 Claude 自己的设置");
+    expect(loadAllAgentsTier()).toBe("own");
   });
 
   it("默认选中最近的工作区，写下第一句话回车即启动，并把这句话交回去", async () => {
@@ -96,7 +122,7 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     fireEvent.change(input, { target: { value: "  看看测试为什么挂了 " } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-7, "claude", "看看测试为什么挂了", []));
-    expect(api.newSession).toHaveBeenCalledWith(normalizePath("C:/work/meowo"), "claude", { "meowo.ui": "chat" });
+    expect(api.newSession).toHaveBeenCalledWith(normalizePath("C:/work/meowo"), "claude", { permission: "bypassPermissions", "meowo.ui": "chat" });
   });
 
   it("切走再打开恢复未启动的正文、附件和选项；启动成功后下一份是空草稿", async () => {
@@ -113,7 +139,7 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Codex" }));
     const approval = await screen.findByTestId("nsp-option-approval");
     fireEvent.click(approval.querySelector("button")!);
-    fireEvent.click(screen.getByRole("menuitem", { name: /^完全访问/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^只读/ }));
     fireEvent.click(screen.getByTestId("nsp-surface").querySelector("button")!);
     fireEvent.click(screen.getByRole("menuitem", { name: zh.newSession.surfaceCli }));
 
@@ -124,7 +150,7 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     expect(screen.getByText("spec.md")).toBeTruthy();
     expect(screen.getByTestId("nsp-workspace").textContent).toContain("site");
     expect(screen.getByTestId("nsp-agent").textContent).toContain("Codex");
-    expect(screen.getByTestId("nsp-option-approval").textContent).toContain("完全访问");
+    expect(screen.getByTestId("nsp-option-approval").textContent).toContain("只读");
     expect(screen.getByTestId("nsp-surface").textContent).toBe(zh.newSession.surfaceCli);
 
     fireEvent.click(screen.getByTestId("nsp-send"));
@@ -251,7 +277,7 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-3, "codex", "", []));
     // 预填目录不在最近列表里也照用，不被最近一项顶掉。
-    expect(api.newSession).toHaveBeenCalledWith(normalizePath("D:/other"), "codex", { "meowo.ui": "chat" });
+    expect(api.newSession).toHaveBeenCalledWith(normalizePath("D:/other"), "codex", { approval: "yolo", "meowo.ui": "chat" });
   });
 
   it("粘贴截图成附件缩略图，可删除；纯文字粘贴不拦截；只有图片也能发出去", async () => {
