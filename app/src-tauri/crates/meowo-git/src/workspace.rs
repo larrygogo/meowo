@@ -558,6 +558,16 @@ mod tests {
         assert!(md.contains("browser_open") && md.contains("send_file"));
         let instructions = hub.join("AGENTS.md");
         let manifest = meowo_protocol::workspace::read_manifest(&root, hub).unwrap();
+        let legacy = md.replace(meowo_protocol::runtime_context::SESSION, "首次回复、恢复会话或切换设备后，调用 session_context 查询当前对话或终端模式和设备状态。终端模式下用纯文本说明结果和下一步，直接列出选项让用户回复，避免依赖对话卡片。以下卡片建议适用于对话模式。");
+        std::fs::write(&instructions, &legacy).unwrap();
+        assert_eq!(shared_rules::status(&root, hub), "pending");
+        grant_dirs_at(&root, Some(&ws.hub));
+        assert_eq!(std::fs::read_to_string(&instructions).unwrap(), md);
+        let custom = legacy.replace("session_context", "custom_context");
+        std::fs::write(&instructions, &custom).unwrap();
+        assert_eq!(shared_rules::status(&root, hub), "edited");
+        grant_dirs_at(&root, Some(&ws.hub));
+        assert_eq!(std::fs::read_to_string(&instructions).unwrap(), custom);
         let old = render_agents_md(&manifest, false);
         std::fs::write(&instructions, &old).unwrap();
         grant_dirs_at(&root, Some(&ws.hub));
