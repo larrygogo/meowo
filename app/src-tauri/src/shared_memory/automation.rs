@@ -2,7 +2,7 @@ use super::*;
 use history::semantic;
 use serde_json::{json, Value};
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const LIMIT: i64 = 12;
@@ -143,34 +143,9 @@ pub(super) fn tick(db: &Connection) -> rusqlite::Result<()> {
 fn classify(lines: &[String]) -> Option<Vec<usize>> {
     let dir = tempfile::tempdir().ok()?;
     let output = dir.path().join("selection.json");
-    let mut cmd = Command::new("codex");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let profile = crate::db_path()
-        .with_file_name("profiles")
-        .join("codex/codex");
-    if profile.is_dir() {
-        cmd.env("CODEX_HOME", profile);
-    }
-    let mut child = cmd
-        .current_dir(dir.path())
-        .args([
-            "exec",
-            "--ephemeral",
-            "--ignore-user-config",
-            "--ignore-rules",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "read-only",
-            "-c",
-            "features.shell_tool=false",
-            "--output-last-message",
-        ])
-        .arg(&output)
-        .arg("-")
+    let mut child = meowo_agent::plugins::codex::memory::review_command(
+        &crate::db_path().with_file_name("profiles"), dir.path(), &output,
+    )
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

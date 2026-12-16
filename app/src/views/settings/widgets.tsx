@@ -52,7 +52,9 @@ export function SavedNote({ shown, fx = "" }: { shown: boolean; fx?: string }) {
   return <span className={"settings-saved" + fx} role="status">{shown ? t.settings.saved : ""}</span>;
 }
 
-export function Switch({ checked, onChange, disabled, label }: { checked: boolean; onChange: () => void; disabled?: boolean; label: string }) {
+import { busyProps } from "../../busyButton";
+
+export function Switch({ checked, onChange, disabled, label, busy = false }: { busy?: boolean; checked: boolean; onChange: () => void; disabled?: boolean; label: string }) {
   return (
     <button
       type="button"
@@ -61,7 +63,7 @@ export function Switch({ checked, onChange, disabled, label }: { checked: boolea
       aria-label={label}
       disabled={disabled}
       className={"pswitch" + (checked ? " on" : "")}
-      onClick={onChange}
+      {...busyProps(busy, onChange)}
     >
       <span className="pswitch-knob" />
     </button>

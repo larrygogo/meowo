@@ -2007,7 +2007,7 @@ export const en: Dict = {
     archivedOpenAdmin: "Open Session management",
     listGroup: "Lists",
     sharedMemory: {
-      manual: "Review memories manually", manualHint: "New memories are saved automatically. Turn this on to approve them in the chat status bar first.",
+      manual: "Require memory approval", manualHint: "New memories are saved automatically. Turn this on to approve them in the chat status bar first.",
       pendingTitle: "Memories to review",
       auto: "Organize memories automatically", autoHint: "After 10 minutes of inactivity, Codex reviews past and new messages in selected workspaces. This uses model quota.", today: "Calls today", failedAuto: "Last review failed. Check your Codex sign-in.",
       archived: "Review archived memory",

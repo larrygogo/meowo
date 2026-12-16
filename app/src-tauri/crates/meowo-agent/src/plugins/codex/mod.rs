@@ -18,6 +18,7 @@ mod cli_text;
 mod exec_script;
 mod lead;
 mod lineage;
+pub mod memory;
 mod subagents;
 pub mod setup;
 pub mod telemetry;

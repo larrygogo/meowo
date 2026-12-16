@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
+import { busyProps } from "../../busyButton";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { useT } from "../../i18n";
 import { AppModal } from "../AppModal";
-import { SharedMemory, type Memory } from "../settings/SharedMemory";
+import type { Memory } from "../settings/SharedMemory";
 import { formatBackendError } from "../../i18n/errors";
+
+const SharedMemory = lazy(async () => ({ default: (await import("../settings/SharedMemory")).SharedMemory }));
 
 export function MemoryNotice() {
   const t = useT();
@@ -51,7 +54,7 @@ export function MemoryNotice() {
 
   if (!count && !items && !error) return null;
   return <>
-    <button type="button" className="ou-trigger ou-update" disabled={busy} onClick={review}>
+    <button type="button" className="ou-trigger ou-update" {...busyProps(busy, review)}>
       {labels.pendingTitle} <span className="sr-count">{count}</span>
     </button>
     {(items || error) && createPortal(
@@ -60,7 +63,7 @@ export function MemoryNotice() {
           <div className="row"><strong className="row-text">{labels.pendingTitle}</strong>
             <button type="button" className="sbtn" onClick={close}>{t.chat.close}</button>
           </div>
-          {error ? <div role="alert">{error}</div> : <SharedMemory pendingItems={items} />}
+          {error ? <div role="alert">{error}</div> : <Suspense fallback={null}><SharedMemory pendingItems={items} /></Suspense>}
         </div>
       </AppModal>, document.body)}
   </>;
