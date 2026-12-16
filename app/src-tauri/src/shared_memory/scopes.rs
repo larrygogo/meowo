@@ -43,7 +43,11 @@ fn repository(dir: &Path) -> String {
         }
         Some(key(common.parent()?))
     };
-    linked().unwrap_or_else(|| key(root))
+    // Match the canonical worktree path even through symlinks or Windows short names.
+    linked().unwrap_or_else(|| match root.canonicalize() {
+        Ok(real) => key(&real),
+        Err(_) => key(root),
+    })
 }
 
 impl Scopes {
