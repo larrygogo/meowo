@@ -599,6 +599,8 @@ export const zh = {
     // 离开期间第一条新消息上方的分隔线（chat/newRows.tsx）。
     newRows: "新消息",
     messageNav: "用户消息导航",
+    messageNavSearch: "搜索我的消息",
+    messageNavEarlier: "更早的消息",
     messageNavImage: "[图片]",
     switcherTitle: "命令面板",
     switcherPlaceholder: "搜索会话或命令（↑↓ 选择，Enter 打开 / 执行）",

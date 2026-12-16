@@ -485,6 +485,8 @@ export const en: Dict = {
     jumpLatest: "Jump to latest",
     newRows: "New",
     messageNav: "Message navigator",
+    messageNavSearch: "Search my messages",
+    messageNavEarlier: "Earlier messages",
     messageNavImage: "[Image]",
     switcherTitle: "Command palette",
     switcherPlaceholder: "Search sessions or commands (↑↓ to select, Enter to open / run)",

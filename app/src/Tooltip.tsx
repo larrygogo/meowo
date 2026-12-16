@@ -5,10 +5,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 const SHOW_DELAY = 320; // 悬停多久才弹：原生 title 约 500ms 偏迟钝，这里稍快更跟手
-const GAP = 7; // 提示框与锚点元素的垂直间距
+const GAP = 7; // 提示框与锚点元素的间距
 const MARGIN = 6; // 距窗口边的最小余量（贴纸窗仅 360px 宽，需夹边防溢出）
 
-type Tip = { text: string; rect: DOMRect; above?: boolean } | null;
+type Tip = { text: string; rect: DOMRect; placement?: string } | null;
+
+function readTip(el: HTMLElement): Tip {
+  // 快速扫过消息目录时无需逐行量宽，停稳后只为确实省略了文字的项弹提示。
+  const label = el.querySelector<HTMLElement>("[data-tip-overflow]");
+  if (label && label.scrollWidth <= label.clientWidth) return null;
+  return { text: el.dataset.tip ?? "", rect: el.getBoundingClientRect(), placement: el.dataset.tipPlacement };
+}
 
 export function TooltipLayer() {
   const [tip, setTip] = useState<Tip>(null);
@@ -58,7 +65,7 @@ export function TooltipLayer() {
       setTip(null); // 先撤掉上一个，切换元素时不串显旧文案
       timer.current = window.setTimeout(() => {
         if (anchor.current !== el) return;
-        setTip({ text: el.getAttribute("data-tip") || "", rect: el.getBoundingClientRect(), above: el.getAttribute("data-tip-placement") === "top" });
+        setTip(readTip(el));
       }, SHOW_DELAY);
     };
     const onOver = (e: MouseEvent) => show(e.target);
@@ -93,7 +100,7 @@ export function TooltipLayer() {
       clear();
       timer.current = window.setTimeout(() => {
         if (anchor.current !== el || document.body.classList.contains("is-sidebar-dragging")) return;
-        setTip({ text: el.getAttribute("data-tip") || "", rect: el.getBoundingClientRect(), above: el.getAttribute("data-tip-placement") === "top" });
+        setTip(readTip(el));
       }, 500);
     };
     const onPointerEnd = (e: PointerEvent) => {
@@ -165,7 +172,12 @@ export function TooltipLayer() {
     let top = below;
     // data-tip-placement="top"：优先往上弹。面板浏览器工具栏下面紧贴着原生网页视图，
     // 往下弹的提示会被它盖住看不见。
-    if ((tip.above || below + bh > vh - MARGIN) && above >= MARGIN) top = above;
+    if ((tip.placement === "top" || below + bh > vh - MARGIN) && above >= MARGIN) top = above;
+    // 目录的上下都是可点击项，左侧放得下时让出整列。
+    if (tip.placement === "left" && rect.left - GAP - bw >= MARGIN) {
+      left = rect.left - GAP - bw;
+      top = rect.top + (rect.height - bh) / 2;
+    }
     top = Math.max(MARGIN, Math.min(top, vh - bh - MARGIN));
     box.style.left = `${Math.round(left)}px`;
     box.style.top = `${Math.round(top)}px`;

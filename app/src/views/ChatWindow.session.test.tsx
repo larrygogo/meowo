@@ -45,7 +45,7 @@ describe("ChatWindow", () => {
       return Promise.resolve();
     });
     render(<ChatWindow />);
-    await screen.findByText("最近的消息");
+    await screen.findByText("最近的消息", { selector: ".chat-text" });
     // 不再摆「加载更早」按钮，平常顶部什么都不占。
     expect(screen.queryByRole("button", { name: /加载更早/ })).toBeNull();
     // 被裁掉的消息此刻不在 DOM 里——这正是首屏省下的成本。
@@ -95,7 +95,7 @@ describe("ChatWindow", () => {
       return Promise.resolve();
     });
     render(<ChatWindow />);
-    await screen.findByText("最近的消息");
+    await screen.findByText("最近的消息", { selector: ".chat-text" });
     await waitFor(() => expect(document.querySelector(".chat-earlier-sentinel")).toBeTruthy());
     revealEarlier();
     expect(await screen.findByText(zh.chat.loadEarlierFailed)).toBeTruthy();

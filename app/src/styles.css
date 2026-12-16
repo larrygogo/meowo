@@ -368,7 +368,6 @@
   --leading-body: calc(22 / 14);
   /* 错误文字：错误色压一档正文色，深浅主题都保持可读（此前 70/75/80% 三种比例并存）。 */
   --cc-err-text: color-mix(in srgb, var(--cc-err) 75%, var(--cc-text));
-  --dur-hover-intent: 0.25s;
   /* 图标按钮三档（Kimi 同值）：行内小动作 20 · 常规 26 · 输入框主按钮 32。 */
   --icon-button-xs: 20px;
   --icon-button-sm: 26px;
@@ -8386,20 +8385,48 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-msg-nav {
   position: absolute; z-index: calc(var(--z-sticky) + 1); display: flex; flex-direction: column;
   justify-content: center; pointer-events: none; width: var(--nav-expand, 240px);
-  --nav-clip: inset(0 calc(100% - 32px) 0 0);
-  --nav-delay: 0s;
+  --nav-rail: calc(20px + 2 * var(--sp-6));
 }
-.chat-msg-nav.is-edge { right: var(--sp-6); --nav-clip: inset(0 0 0 calc(100% - 32px)); }
+.chat-msg-nav.is-edge { right: var(--sp-6); }
+.chat-msg-nav-body { position: relative; flex: none; --nav-corner: var(--radius-lg); }
+.chat-msg-nav.is-open .chat-msg-nav-body { pointer-events: auto; }
+.chat-msg-nav-body:has(.chat-msg-nav-search) { --nav-corner: 0px; }
+/* 搜索框在列表上方预留的空白里出现，首行的位置从移入到筛选都固定。 */
+.chat-msg-nav-search, .chat-msg-nav-empty {
+  display: flex; align-items: center; gap: var(--sp-6); height: var(--nav-row); padding: 0 var(--sp-10);
+  margin-left: var(--nav-rail); background: var(--cc-menu-bg);
+  color: var(--cc-text-faint); font-size: var(--text-xs);
+}
+.chat-msg-nav.is-edge :is(.chat-msg-nav-search, .chat-msg-nav-empty) { margin: 0 var(--nav-rail) 0 0; }
+.chat-msg-nav-search {
+  position: absolute; inset: auto 0 100%; pointer-events: auto; border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  box-shadow: inset 0 calc(-1 * var(--hairline)) var(--cc-border);
+}
+.chat-msg-nav-search input { flex: 1; min-width: 0; background: transparent; color: var(--cc-text); font: inherit; border: 0; outline: none; padding: 0; }
+.chat-msg-nav-search input::placeholder { color: var(--cc-text-faint); }
+.chat-msg-nav-search:focus-within { box-shadow: inset 0 calc(-1 * var(--hairline)) var(--cc-tone-blue); }
+.chat-msg-nav-search button {
+  display: grid; place-items: center; padding: 0; width: var(--icon-button-xs); height: var(--icon-button-xs);
+  background: transparent; border: 0; color: var(--cc-text-dim); border-radius: var(--radius-sm); cursor: pointer;
+}
+.chat-msg-nav-search button:hover:not([aria-disabled="true"]) { color: var(--cc-text); background: var(--fill-hover); }
+.chat-msg-nav-search button[aria-disabled="true"] { opacity: .5; cursor: wait; }
+.chat-msg-nav-empty { border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+/* 300 轮对话逐行淡入会同时启动 300 个动画。只展开列表的裁剪区，让指针能直接移进标题。 */
 .chat-msg-nav-list {
-  position: relative; pointer-events: auto; max-height: max(64px, calc(100% - 160px));
-  padding: var(--sp-6) 0; overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain;
-  clip-path: var(--nav-clip); transition: clip-path var(--dur-enter) var(--ease-out) var(--nav-delay);
+  position: relative; pointer-events: auto; height: 100%; overflow-anchor: none;
+  overflow-y: auto; overscroll-behavior: contain;
+  border-radius: var(--nav-corner) var(--nav-corner) var(--radius-lg) var(--radius-lg);
+  clip-path: inset(0 calc(100% - var(--nav-rail)) 0 0);
+  transition: clip-path var(--dur-fast) var(--ease-out);
 }
-.chat-msg-nav-list::-webkit-scrollbar { display: none; }
-.chat-msg-nav:hover:not(.is-dismissed):not(:has(:focus-visible)) { --nav-delay: var(--dur-hover-intent); }
-.chat-msg-nav:is(:hover:not(.is-dismissed), :has(:focus-visible)) { --nav-clip: inset(-24px); --nav-opacity: 1; }
+/* 滚动条始终放在标题外侧，保留刻度原来的命中位置。 */
+.chat-msg-nav-list::-webkit-scrollbar-track { background: var(--cc-menu-bg); }
+.chat-msg-nav.is-edge .chat-msg-nav-list { direction: rtl; clip-path: inset(0 0 0 calc(100% - var(--nav-rail))); }
+.chat-msg-nav-list > div { direction: ltr; box-sizing: border-box; }
+.chat-msg-nav.is-open .chat-msg-nav-list { clip-path: inset(0); }
 .chat-msg-nav-item {
-  display: flex; align-items: center; width: 100%; min-height: 32px; padding: 0; border: 0;
+  display: flex; align-items: center; width: 100%; height: var(--nav-row, 32px); padding: 0; border: 0;
   background: none; color: var(--cc-text-dim); font: inherit; font-size: var(--text-xs); text-align: left; cursor: pointer;
 }
 .chat-msg-nav.is-edge .chat-msg-nav-item { flex-direction: row-reverse; }
@@ -8410,11 +8437,10 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 }
 .chat-msg-nav.is-edge .chat-msg-nav-bar { transform-origin: right; }
 .chat-msg-nav-label {
-  flex: 1; display: flex; align-items: center; gap: var(--sp-8); min-width: 0; min-height: 32px;
+  flex: 1; display: flex; align-items: center; gap: var(--sp-8); min-width: 0; height: 100%;
   padding: var(--sp-6) var(--sp-10); line-height: 18px; background: var(--cc-menu-bg);
-  opacity: var(--nav-opacity, 0); transition: opacity var(--dur-base) var(--ease-out) var(--nav-delay);
 }
-.chat-msg-nav-item:first-child .chat-msg-nav-label { border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+.chat-msg-nav-item[aria-posinset="1"] .chat-msg-nav-label { border-radius: var(--nav-corner) var(--nav-corner) 0 0; }
 .chat-msg-nav-item:last-child .chat-msg-nav-label { border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
 .chat-msg-nav-index { flex: none; font-variant-numeric: tabular-nums; opacity: .72; }
 .chat-msg-nav-label svg { flex: none; }
@@ -8425,10 +8451,6 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-msg-nav-item:is(:hover, :focus-visible):not(.is-active) { color: var(--cc-text); }
 .chat-msg-nav-item:is(:hover, :focus-visible) .chat-msg-nav-bar { opacity: 1; transform: scaleX(1); }
 .chat-msg-nav-item:is(:hover, :focus-visible) .chat-msg-nav-label { background-image: linear-gradient(var(--fill-hover), var(--fill-hover)); }
-.chat-msg-nav:not(.is-dismissed) .chat-msg-nav-item:hover .chat-msg-nav-text,
-.chat-msg-nav-item:focus-visible .chat-msg-nav-text {
-  white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4;
-}
 /* 跳转落点留白：气泡不贴着滚动区上沿。 */
 .chat-message[data-msg-id] { scroll-margin-top: var(--sp-16); }
 /* 触屏没有悬停，窄屏上竖条会压住正文：手机远程页与窄窗都不挂。
