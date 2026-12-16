@@ -282,7 +282,8 @@ export function ConversationView(props: ConversationViewProps) {
       <TranscriptSearch scrollRef={scrollRef} onClose={onCloseSearch} />
     )}
     {chatShown && !loading && timelineItems.length > 0 && (
-      <UserMessageNav items={timelineItems} scrollRef={scrollRef} />
+      <UserMessageNav key={sessionId} items={timelineItems} scrollRef={scrollRef}
+        history={{ hasEarlier, loadingEarlier, earlierError, loadEarlier: props.loadEarlier }} />
     )}
     <div ref={overlayRef} className={"chat-approval-overlay" + (hasOverlayCard && chatShown ? " is-active" : "")}>
       <RequestCards {...cardProps} />

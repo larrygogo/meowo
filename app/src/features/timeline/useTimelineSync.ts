@@ -259,9 +259,6 @@ export function useTimelineSync({
     busyRef.current = true;
     setLoadingEarlier(true);
     setEarlierError(false);
-    const el = scrollRef.current;
-    const prevHeight = el?.scrollHeight ?? 0;
-    const prevTop = el?.scrollTop ?? 0;
     try {
       const page = await getChatHistory(sessionId, 0, undefined, earliestRef.current);
       if (activeSessionRef.current !== sessionId) {
@@ -276,6 +273,9 @@ export function useTimelineSync({
       // 等）由 reduceChatEvents 的既有规则顺带处理。
       // 与轮询共用 busyRef，此处 items 闭包就是当前值，可以先算合并结果再一次性落。
       const merged = reduceChatEvents(reduceChatEvents([], page.items, true), items, false);
+      // 请求发出后用户还可能从目录跳转，保留前插这一刻距底部的距离。
+      const el = scrollRef.current;
+      const distance = el ? el.scrollHeight - el.scrollTop : 0;
       setItemsFor(sessionId, merged);
       earliestRef.current = page.earliest;
       setHasEarlier(page.hasMore);
@@ -283,11 +283,11 @@ export function useTimelineSync({
       followRef.current = false;
       requestAnimationFrame(() => {
         const node = scrollRef.current;
-        if (!node) return;
+        if (!node || node !== el || activeSessionRef.current !== sessionId) return;
         // 保位是程序化定位：必须瞬移，smooth 会把「保持原位」动画成一次上下滑动。
         const behavior = node.style.scrollBehavior;
         node.style.scrollBehavior = "auto";
-        node.scrollTop = prevTop + (node.scrollHeight - prevHeight);
+        node.scrollTop = node.scrollHeight - distance;
         node.style.scrollBehavior = behavior;
         // 按落位重算吸底状态。内容不足一屏时 scrollTop 仍是 0，不会有 scroll 事件来
         // 恢复 followRef，漏掉这一步会让之后的新消息再也不自动滚到底。
