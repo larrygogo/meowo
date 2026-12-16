@@ -254,7 +254,8 @@ function SidebarEmptyNext({ newSessionActive, t }: { newSessionActive: boolean; 
   );
 }
 
-function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visibleOrderRef, attentionIdsRef, searchInputRef, width, remoteSettings = false, onSelect, onPrefetch, onCollapse, onOpenAdmin, onOpenSettings }: {
+function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visibleOrderRef, attentionIdsRef, searchInputRef, width, remoteSettings = false, statusBar, onSelect, onPrefetch, onCollapse, onOpenAdmin, onOpenSettings }: {
+  statusBar?: React.ReactNode;
   activeId: number;
   /** 主区正开着新建会话页：「新建会话」行高亮（对照 Kimi），会话行都不高亮。 */
   newSessionActive?: boolean;
@@ -1904,6 +1905,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
           远程 v1 不含设置页(宿主执行类,default-deny)——整条底栏隐藏。 */}
       {!remoteUi() && (
       <div className="chat-sidebar-footer">
+        {statusBar}
         <button
           type="button"
           className="chat-sidebar-settings"

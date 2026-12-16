@@ -1,0 +1,121 @@
+/* 桌面主窗的三栏共享底色。保留原有侧栏宽度和内容面边距，拖动分隔条时测量仍与 paneLayout 一致。 */
+:root.platform-macos .chat-window:has(> .chat-body:not([hidden])) {
+  background: var(--cc-panel-bg);
+}
+
+:root.platform-macos .chat-window:has(> .chat-body:not([hidden]) > .chat-sidebar) {
+  background: transparent;
+}
+
+:root.platform-macos .chat-body {
+  isolation: isolate;
+}
+
+/* 让系统材质只从左侧栏透出。边缘留白画在底层，账号弹层可越过侧栏边界。 */
+:root.platform-macos .chat-body:has(> .chat-sidebar)::before {
+  content: "";
+  position: absolute;
+  inset: 8px auto 8px 8px;
+  width: calc(var(--docked-sidebar-w) - 8px);
+  z-index: calc(var(--z-base) - 1);
+  pointer-events: none;
+  border-radius: var(--radius-2xl);
+  background: color-mix(in srgb, var(--cc-l0) 24%, var(--cc-panel-bg));
+  box-shadow: 0 0 0 var(--radius-2xl) var(--cc-panel-bg), inset 0 0 0 var(--hairline) var(--cc-border);
+}
+
+:root.platform-macos .chat-body > .chat-sidebar {
+  box-sizing: border-box;
+  padding: 0 var(--sp-4) 8px calc(8px + var(--sp-4));
+}
+
+:root.platform-macos .chat-body > .chat-sidebar .chat-sidebar-mac-strip {
+  justify-content: flex-end;
+  padding-right: var(--sp-6);
+}
+
+:root.platform-macos .chat-body > .chat-sidebar .chat-sidebar-tabs,
+:root.platform-macos .chat-body > .chat-sidebar .chat-sidebar-tabs button {
+  border-radius: var(--radius-full);
+}
+
+:root.platform-macos .chat-body > .chat-sidebar .chat-sidebar-item.is-active {
+  background: var(--cc-panel-raised);
+  box-shadow: var(--shadow-sm);
+}
+
+:root.platform-macos .chat-sidebar-item.is-active .chat-sidebar-name {
+  font-weight: var(--fw-medium);
+}
+
+:root.platform-macos .chat-body > .chat-sidebar :is(.chat-workspace-folder, .chat-sidebar-new svg, .chat-sidebar-search-icon) {
+  color: var(--cc-tone-blue);
+}
+
+/* 内容面外的顶、右、底三条 8px 留白与对话列连成一体。 */
+:root.platform-macos .chat-body > .chat-surface {
+  border-radius: 0;
+  box-shadow: 8px 0 0 8px var(--cc-panel-bg);
+}
+
+:root.platform-macos .chat-body:not(.is-diff-max) .chat-diff-panel {
+  border-left-color: transparent;
+  border-radius: var(--radius-2xl);
+  background: var(--cc-window-bg);
+  overflow: clip;
+}
+
+:root.platform-macos .chat-message.is-user .chat-user-bubble {
+  border-radius: var(--radius-2xl);
+  background: color-mix(in srgb, var(--cc-tone-blue) 8%, var(--cc-panel-bg));
+}
+
+:root.platform-macos .chat-sidebar-footer .chat-statusbar.ou {
+  height: auto;
+  padding: var(--sp-8) var(--sp-6) var(--sp-4);
+  border-top: var(--hairline) solid var(--cc-border);
+  background: transparent;
+}
+
+:root.platform-macos .chat-sidebar-footer .ou-usage-wrap {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-4);
+}
+
+:root.platform-macos .chat-sidebar-footer .ou-usage-area {
+  flex: none;
+  min-width: 0;
+}
+
+:root.platform-macos .chat-sidebar-footer .ou-sidebar-expired {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  padding: var(--sp-4);
+  background: transparent;
+  color: var(--cc-warn-text);
+  border: 0;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  cursor: pointer;
+}
+
+:root.platform-macos .chat-sidebar-footer .ou-sidebar-expired:hover {
+  background: var(--fill-hover);
+}
+
+:root.platform-macos .chat-sidebar-footer .ou-sidebar-expired span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root.platform-macos .chat-sidebar-footer .ou-roster {
+  max-width: calc(100vw - 2 * var(--sp-24));
+}
+
+/* 只有账号列表滚动。详情弹层相对外层菜单定位，须能伸到侧栏以外。 */
+:root.platform-macos .chat-sidebar-footer .ou-roster-providers {
+  max-height: max(72px, calc(100vh - 310px));
+  overflow: auto;
+}
