@@ -13,7 +13,7 @@ afterEach(() => {
 
 it("展开后搜索、取消遗忘，再确认遗忘并刷新", async () => {
   invoke.mockResolvedValueOnce([{ id: 4, scope: "workspace:/app", last_session: 23, text: "Bun", session: 10, pending: false, expired: false }])
-    .mockResolvedValueOnce(undefined).mockResolvedValueOnce([]);
+    .mockResolvedValueOnce(null).mockResolvedValueOnce(undefined).mockResolvedValueOnce([]);
   const { container } = render(<SharedMemory />);
   expect(container.querySelector("details")).toBeNull();
 
@@ -30,7 +30,7 @@ it("展开后搜索、取消遗忘，再确认遗忘并刷新", async () => {
 
   fireEvent.click(screen.getByRole("button", { name: zh.settings.sharedMemory.forget }));
   fireEvent.click(screen.getByRole("button", { name: zh.settings.sharedMemory.cancel }));
-  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(invoke).toHaveBeenCalledTimes(2);
 
   fireEvent.click(screen.getByRole("button", { name: zh.settings.sharedMemory.forget }));
   fireEvent.click(screen.getByRole("button", { name: zh.settings.sharedMemory.confirm }));
@@ -40,7 +40,7 @@ it("展开后搜索、取消遗忘，再确认遗忘并刷新", async () => {
 
 it("编辑并确认保存单条记忆", async () => {
   invoke.mockResolvedValueOnce([{ id: 7, scope: "", text: "用 pnpm", session: 2, pending: true, expired: false }])
-    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(null).mockResolvedValueOnce(undefined)
     .mockResolvedValueOnce([{ id: 7, scope: "", text: "用 bun", session: 2, pending: false, expired: false }]);
   render(<SharedMemory />);
   fireEvent.click(screen.getByRole("button", { name: new RegExp(zh.settings.sharedMemory.title) }));
@@ -53,4 +53,22 @@ it("编辑并确认保存单条记忆", async () => {
 
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("shared_memory_approve", { id: 7, text: "用 bun" }));
   await screen.findByText("用 bun");
+});
+
+it("暂停自动整理后保留工作区选择", async () => {
+  const spaces = [{ name: "Demo", hub: "A", enabled: true }];
+  invoke.mockImplementation(async (cmd, args) => cmd === "memory_automation"
+    ? { manual: args?.manual ?? false, enabled: args?.enabled ?? true, spaces, used: 0, limit: 12 } : []);
+  render(<SharedMemory />);
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(zh.settings.sharedMemory.title) }));
+  const master = await screen.findByRole("switch", { name: "自动整理记忆" });
+  const manual = screen.getByRole("switch", { name: "手动确认记忆" });
+  expect(manual.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(manual);
+  await waitFor(() => expect(manual.getAttribute("aria-checked")).toBe("true"));
+  fireEvent.click(master);
+  await waitFor(() => expect(master.getAttribute("aria-checked")).toBe("false"));
+  const space = screen.getByRole("switch", { name: "Demo" });
+  expect(space.getAttribute("aria-checked")).toBe("true");
+  expect(space.hasAttribute("disabled")).toBe(true);
 });

@@ -71,7 +71,12 @@ pub(crate) fn start() {
                 if let Err(error) = open().and_then(|db| tidy(&db)) {
                     eprintln!("memory/upkeep: {error}");
                 }
-                std::thread::sleep(Duration::from_secs(24 * 3600));
+                for _ in 0..288 {
+                    if let Err(error) = open().and_then(|db| super::automation::tick(&db)) {
+                        eprintln!("memory/automation: {error}");
+                    }
+                    std::thread::sleep(Duration::from_secs(300));
+                }
             }
         });
 }

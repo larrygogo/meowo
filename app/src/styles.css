@@ -7886,6 +7886,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .ou-more > span { grid-column: 1; grid-row: 1; }
 .ou-more-ghost { visibility: hidden; }
 .ou-trigger { display: inline-flex; align-items: center; gap: 12px; padding: 2px 4px; border-radius: 4px; }
+.chat-modal.memory-review-modal { width: min(620px, 92vw); max-height: 80vh; overflow: auto; }
 .ou-trigger.is-compact { gap: 14px; }
 .ou-trigger.is-static { cursor: default; }
 @media (hover: hover) { button.ou-trigger:hover { background: color-mix(in srgb, var(--ou-accent) 70%, transparent); } }

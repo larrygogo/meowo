@@ -2304,6 +2304,9 @@ export const zh = {
     // 「会话列表」「已完成会话」两个单行分组合成一组（设置页精简 2026-11-19）。
     listGroup: "列表",
     sharedMemory: {
+      manual: "手动确认记忆", manualHint: "默认自动保存新提炼的记忆。开启后，需在聊天状态栏确认才生效。",
+      pendingTitle: "待确认记忆",
+      auto: "自动整理记忆", autoHint: "对话空闲 10 分钟后，Codex 会分批筛选所选工作区的历史和新消息，消耗模型额度。", today: "今日已调用", failedAuto: "上次整理失败，请检查 Codex 登录状态。",
       archived: "已归档，点此复核",
       recalled: "最近召回会话",
       workspace: "工作区",
