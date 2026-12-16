@@ -12,7 +12,7 @@ afterEach(() => {
 });
 
 it("展开后搜索、取消遗忘，再确认遗忘并刷新", async () => {
-  invoke.mockResolvedValueOnce([{ id: 4, scope: "/app", text: "Bun", session: 10, pending: false, expired: false }])
+  invoke.mockResolvedValueOnce([{ id: 4, scope: "workspace:/app", last_session: 23, text: "Bun", session: 10, pending: false, expired: false }])
     .mockResolvedValueOnce(undefined).mockResolvedValueOnce([]);
   const { container } = render(<SharedMemory />);
   expect(container.querySelector("details")).toBeNull();
@@ -20,6 +20,8 @@ it("展开后搜索、取消遗忘，再确认遗忘并刷新", async () => {
   const toggle = screen.getByRole("button", { name: new RegExp(zh.settings.sharedMemory.title) });
   fireEvent.click(toggle);
   await screen.findByText("Bun");
+  expect(screen.getByText("工作区 · app")).toBeTruthy();
+  expect(screen.getByText("最近召回会话 #23")).toBeTruthy();
 
   const search = screen.getByRole("searchbox");
   fireEvent.change(search, { target: { value: "npm" } });
