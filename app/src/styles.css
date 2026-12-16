@@ -3468,6 +3468,7 @@ select.ns-input {
    环境变量每行用 subgrid 共享这三列：变量名落在标签列。 */
 /* 命令 / 启动参数 / 环境变量：标签在上、输入框占满整行，三项左边线一致，窄窗也不用另排。 */
 .agent-launch-field { display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-4) 0; }
+.agent-launch-field .dd-btn { width: 100%; height: var(--btn-h-lg); padding-inline: var(--sp-8); }
 .agent-launch-label { font-size: 12px; line-height: 16px; color: var(--stg-muted-fg); }
 /* 「恢复默认」放在标签行右端，输入框和下面两个框右边线对齐。 */
 .agent-launch-head { display: flex; align-items: center; justify-content: space-between; min-height: 16px; }

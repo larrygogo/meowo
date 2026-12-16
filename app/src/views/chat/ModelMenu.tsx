@@ -1,14 +1,24 @@
+import { EffortChoices, effortLabel, type ModelEffort } from "../../features/modelMode/EffortChoices";
 import type { ReactNode } from "react";
 import { useT } from "../../i18n";
-import { SheetOnPhone } from "./BottomSheet";
+import { ChoiceMenu, type MenuPosition } from "../../features/modelMode/ChoiceMenu";
 import { Icon } from "../../icons/Icon";
 import { icMenu } from "../../icons/glyphs.chat";
 import { icCheck } from "../../icons/glyphs";
 
 /** group：分段标题（kimi 配置里的 provider，如 `managed:kimi-code`）；缺省归入引擎名那段。 */
-export type ModelMenuItem = { id: string; label: string; desc?: string; group?: string | null };
+export type ModelMenuItem = { id: string; label: string; desc?: string; tag?: string; detail?: string; group?: string | null };
 /** 收藏的其他引擎条目：detail 写引擎名（同名「默认模型」靠它区分）。 */
 export type ModelMenuStarred = { id: string; label: string; detail: string };
+
+export function ModelLabel({ name, effort }: { name: string; effort?: string | null }) {
+  return (
+    <span className="chat-model-label" data-short={[...name].length <= 8 ? "" : undefined}>
+      {name}
+      {effort && <span className="chat-model-pill-effort"> · {effortLabel(effort)}</span>}
+    </span>
+  );
+}
 
 /// 模型按钮的就地菜单（对照 Kimi 输入框上的模型下拉，结构逐段对齐：收藏 → 当前引擎的模型 →
 /// 换模型的代价 → 更多模型…，段间分隔线；右缘对齐按钮向左展开）。
@@ -17,12 +27,7 @@ export type ModelMenuStarred = { id: string; label: string; detail: string };
 /// 弹一个带搜索框的对话框是重操作。每行只放模型名：说明文字放进悬停提示——逐行两行高时
 /// 七八个模型就把菜单撑出一屏，提醒与「更多」被挤到看不见（实拍）。
 /// 清单还没学到时，探测中/读不到的状态也在菜单里表达（按钮本身只负责开关）。
-/// 思考程度的显示名：CLI 的档位参数是小写单词，菜单与按钮照 CLI 自己的写法首字母大写。
-export function effortLabel(level: string): string {
-  return level === "xhigh" ? "XHigh" : level.charAt(0).toUpperCase() + level.slice(1);
-}
-
-export function ModelMenu({ title, items, currentId, starred = [], effort, probing, unavailable, cacheHint, savesDefault, queuedNote, blocked, loadBlocked, onSelect, onLoad, onMore, onGoTerminal, phone, onClose }: {
+export function ModelMenu({ title, position, items, currentId, starred = [], effort, probing, unavailable, cacheHint, savesDefault, queuedNote, blocked, loadBlocked, onSelect, onLoad, onMore, onGoTerminal, phone, onClose }: {
   /** 当前引擎名（分组头）。 */
   title: string;
   items: ModelMenuItem[];
@@ -32,7 +37,8 @@ export function ModelMenu({ title, items, currentId, starred = [], effort, probi
   starred?: ModelMenuStarred[];
   /// 思考程度分段控件（对照 Kimi 菜单里的「思考 Low/High/Max」）。当前模型不支持
   /// （CLI 没报档位）或引擎不支持时不传，整段不显示。
-  effort?: { levels: readonly string[]; current: string; busy: boolean; onPick: (level: string) => void };
+  effort?: ModelEffort;
+  position?: MenuPosition;
   probing: boolean;
   /** 读不到清单时的说明；null = 不是这个状态。 */
   unavailable: string | null;
@@ -92,7 +98,8 @@ export function ModelMenu({ title, items, currentId, starred = [], effort, probi
         aria-disabled={(!active && !!blocked) || undefined}
         onClick={() => { if (active) onClose(); else if (!blocked) onSelect(item.id); }}
       >
-        <span className="chat-model-item-name">{item.label}</span>
+        <span className="chat-model-item-name">{item.label}{item.tag && <span className="chat-model-item-tag">{item.tag}</span>}</span>
+        {item.detail && <span className="chat-model-item-detail">{item.detail}</span>}
         {active && check}
       </button>
     );
@@ -137,23 +144,7 @@ export function ModelMenu({ title, items, currentId, starred = [], effort, probi
     sections.push(
       <div className="chat-model-quick-section chat-model-effort" key="effort">
         <span className="chat-model-effort-label">{t.chat.effortLabel}</span>
-        <div className="chat-model-effort-seg" role="radiogroup" aria-label={t.chat.effortLabel} aria-busy={effort.busy || undefined}>
-          {effort.levels.map((level) => (
-            <button
-              type="button"
-              key={level}
-              role="radio"
-              aria-checked={effort.current === level}
-              className={effort.current === level ? "is-active" : undefined}
-              // 切换在途用 aria-disabled：原先 disabled 会把刚按下、正聚焦的这颗钮的焦点踢到 body
-              //（走查 C-1 同类：Chromium/WebView2 对被禁用的焦点元素一律失焦）。
-              aria-disabled={effort.busy || undefined}
-              onClick={() => { if (effort.current !== level && !effort.busy) effort.onPick(level); }}
-            >
-              {effortLabel(level)}
-            </button>
-          ))}
-        </div>
+        <EffortChoices label={t.chat.effortLabel} {...effort} />
       </div>,
     );
   }
@@ -179,10 +170,8 @@ export function ModelMenu({ title, items, currentId, starred = [], effort, probi
     );
   }
   return (
-    <SheetOnPhone phone={phone} title={t.chat.switchModel} onClose={onClose} ownsEscape={false}>
-      <div className={phone ? "chat-sheet-list chat-model-quick" : "dd-menu chat-model-menu chat-model-quick"} role="menu" aria-label={title}>
-        {sections}
-      </div>
-    </SheetOnPhone>
+    <ChoiceMenu phone={phone} title={t.chat.switchModel} label={title} position={position} onClose={onClose} quick>
+      {sections}
+    </ChoiceMenu>
   );
 }

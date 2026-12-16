@@ -1,3 +1,4 @@
+import { PromptInput } from "../../features/composer/PromptInput";
 // 对话会话的输入框：斜杠菜单（Meowo 自己执行的几条 + Agent 报的目录）、@ 文件补全、附件、↑ 取回历史、
 // Enter 发送、空框 Esc（先归审批卡的两段式拒绝，再是两段式停止）。草稿（文字与附件）由窗口外壳保存：
 // 引用、面板「添加到对话」、审查评论这些入口都在外壳，两种会话共用一份。
@@ -8,16 +9,15 @@ import { hasEscLayers } from "../../escLayers";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
 import { imeComposing } from "../../ime";
-import { enterIntent, enterKeyHint, useHistoryRecall } from "../../features/composer/promptKeys";
+import { enterIntent, useHistoryRecall } from "../../features/composer/promptKeys";
 import { useComposerHeight } from "../../features/composer/useComposerDraft";
 import { icCollapse, icExpand } from "../../icons/glyphs.chat";
-import { icPencil } from "../../icons/glyphs";
 import { ComposeActions } from "../../features/composer/ComposeActions";
 import { addMenuComposeItem } from "../../features/composer/composeBarItems";
 import { addCommandEntry, addFilesEntry, addMentionEntry } from "../../features/composer/addMenuEntries";
 import { chatSendButtonsComposeItem } from "../../features/send/composeBarItems";
 import type { ToolbarItem } from "../../features/toolbarSlot/types";
-import { AttachmentTiles } from "../chat/AttachmentTiles";
+import { ComposerAttachmentStrip } from "../../features/composer/ComposerAttachmentStrip";
 import { ComposerQuotes } from "../../features/composer/ComposerQuotes";
 import { chatSlashMatches, type ChatSlashRow } from "../chat/chatSlashCommands";
 import { usePromptCompletion } from "../../features/composer/useComposerCompletion";
@@ -145,16 +145,17 @@ export function ChatComposer({ sessionId, draft, slash, cwd, mention, history, p
       <SlashMenu completion={completion} compactChrome={phone} prompt={prompt} setPrompt={setPrompt} promptInputRef={inputRef} t={t} />
       <AtMenu completion={completion} />
       <ComposerQuotes quotes={draft.quotes} onRemove={draft.removeQuote} onFocusInput={() => inputRef.current?.focus()} />
-      <AttachmentTiles files={attachments} onRemove={(event, file) => draft.removeAttachment(event.currentTarget, file.path)}
-        imageExtra={(file) => <button type="button" className="chat-attachment-annotate" aria-label={`${t.chat.annotate} ${file.name}`} data-tip={t.chat.annotate} onClick={() => draft.annotate(file.path)}>
-          <Icon glyph={icPencil} size={12} />
-        </button>} />
-      {draft.notice && <div className="chat-send-error" role="status"><span>{draft.notice}</span></div>}
-      <textarea
+      <ComposerAttachmentStrip
+        attachments={attachments}
+        notice={draft.notice}
+        onRemove={draft.removeAttachment}
+        onAnnotate={draft.annotate}
+      />
+      <PromptInput
         ref={inputRef}
         value={prompt}
         rows={1}
-        enterKeyHint={enterKeyHint()}
+        onPasteFiles={draft.pasteFiles}
         aria-label={t.chat.inputLabel}
         role="combobox"
         aria-autocomplete="list"
@@ -167,13 +168,6 @@ export function ChatComposer({ sessionId, draft, slash, cwd, mention, history, p
           completion.restartSlash();
           leaveRecall();
           completion.trackAtToken(event.target);
-        }}
-        onPaste={(event) => {
-          const files = Array.from(event.clipboardData?.files ?? []);
-          if (files.length === 0) return;
-          // 有文件就整次接管：默认行为会把文件名当正文粘进输入框。
-          event.preventDefault();
-          draft.pasteFiles(files);
         }}
         onKeyDown={(event) => {
           // 补全菜单开着时按键先归菜单：↑↓ 移动，Enter/Tab 写入（不是发送），Esc 收起。
