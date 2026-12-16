@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { checkAgentUpdates, type AgentUpdateInfo } from "../../api";
+import { busyProps } from "../../busyButton";
 import { useInstallOperations } from "../../hooks/useInstallOperations";
 import { useDismissable } from "../../hooks/useDismissable";
 import { useT } from "../../i18n";
@@ -60,7 +61,7 @@ export function AgentUpdateBadge() {
             <strong className="ou-roster-name">{t.account.cliUpdates}</strong>
             {ready.length > 1 && (
               <button type="button" className="provider-card-action provider-card-action-sm"
-                disabled={checking} onClick={() => void start(ready)}>{t.account.updateAllCli}</button>
+                {...busyProps(checking, () => void start(ready))}>{t.account.updateAllCli}</button>
             )}
           </header>
           {updates.map(({ provider, installed_version, latest_version }) => {
@@ -76,7 +77,7 @@ export function AgentUpdateBadge() {
                 </div>
                 {op?.phase === "installing" ? <span role="status">{t.account.installing}</span> : (
                   <button type="button" className="provider-card-action provider-card-action-sm"
-                    disabled={checking} onClick={() => void start([provider])}>{t.account.update}</button>
+                    {...busyProps(checking, () => void start([provider]))}>{t.account.update}</button>
                 )}
               </div>
             );
