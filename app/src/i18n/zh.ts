@@ -2304,11 +2304,14 @@ export const zh = {
     // 「会话列表」「已完成会话」两个单行分组合成一组（设置页精简 2026-11-19）。
     listGroup: "列表",
     sharedMemory: {
+      archived: "已归档，点此复核",
+      recalled: "最近召回会话",
+      workspace: "工作区",
       expired: "已满 90 天，点此复核",
       review: "待确认", edit: "编辑", approve: "确认保存",
       title: "公共记忆", search: "搜索内容或项目", session: "来源会话", global: "全局", refresh: "刷新", empty: "没有匹配的记忆",
       forget: "遗忘", confirm: "确认遗忘", cancel: "取消",
-      hint: "在对话中单独发送「记住：内容」保存到当前项目，或发送「全局记住：内容」跨项目使用。限单行 500 字，多目录工作区仅支持全局记忆。",
+      hint: "支持记忆工具的 Agent 可主动保存长期偏好和决定。也可单独发送「记住：内容」「工作区记住：内容」或「全局记住：内容」。多目录下「记住」默认保存到工作区。",
     },
     sharedRules: {
       pick: "选择文件夹…",

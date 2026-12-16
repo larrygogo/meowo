@@ -7,7 +7,7 @@ import { SearchHint } from "./InfoTip";
 import { Icon } from "../../icons/Icon";
 import { icAlert, icChevronDown, icClose, icRefresh, icSearch } from "../../icons/glyphs";
 
-type Memory = { id: number; scope: string; text: string; session: number; pending: boolean; expired: boolean };
+type Memory = { id: number; scope: string; text: string; session: number; last_session?: number | null; archived?: boolean; pending: boolean; expired: boolean };
 
 function folderName(path: string): string {
   const parts = path.split(/[\\/]+/).filter(Boolean);
@@ -140,10 +140,11 @@ export function SharedMemory() {
                 )}
                 <div className="sm-meta">
                   <span className="sm-scope-tag" title={item.scope || labels.global}>
-                    {item.scope ? folderName(item.scope) : labels.global}
+                    {item.scope.startsWith("workspace:") ? labels.workspace + " · " + folderName(item.scope) : item.scope ? folderName(item.scope) : labels.global}
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>{labels.session} #{item.session}</span>
+                  {item.last_session != null && <span>{labels.recalled} #{item.last_session}</span>}
                 </div>
               </div>
 
@@ -178,7 +179,7 @@ export function SharedMemory() {
                     disabled={!!draft}
                     {...busyProps(busy, () => setDraft(item))}
                   >
-                    {item.expired ? labels.expired : item.pending ? labels.review : labels.edit}
+                    {item.archived ? labels.archived : item.expired ? labels.expired : item.pending ? labels.review : labels.edit}
                   </button>
                   <button
                     type="button"
