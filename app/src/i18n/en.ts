@@ -2007,11 +2007,14 @@ export const en: Dict = {
     archivedOpenAdmin: "Open Session management",
     listGroup: "Lists",
     sharedMemory: {
+      archived: "Review archived memory",
+      recalled: "Last recalled in session",
+      workspace: "Workspace",
       expired: "Review after 90 days",
       review: "Pending review", edit: "Edit", approve: "Confirm and save",
       title: "Shared memory", search: "Search memories or projects", session: "Source session", global: "Global", refresh: "Refresh", empty: "No matching memories",
       forget: "Forget", confirm: "Confirm removal", cancel: "Cancel",
-      hint: "Send “Remember: text” in chat for this project or “Remember globally: text” across projects. Use one line up to 500 characters. Multi-folder workspaces support global memory only.",
+      hint: "Supported agents can save preferences and decisions. Use Remember: for a project (workspace for multiple folders), or Remember globally: for all projects.",
     },
     sharedRules: {
       pick: "Choose folder…",
