@@ -133,8 +133,20 @@
     "id": "call_3686821717273637877",
     "timestamp": "2026-11-26T07:15:06.902Z",
     "name": "ask_question",
-    "kind": "other",
-    "summary": "{\"questions\":[{\"is_multi_select\":false,\"options\":[\"(Recommended) a.txt\",\"b.txt\"],\"question\":\"请选择要创建的文件名：\"}]}"
+    "kind": "ask",
+    "summary": "{\"questions\":[{\"is_multi_select\":false,\"options\":[\"(Recommended) a.txt\",\"b.txt\"],\"question\":\"请选择要创建的文件名：\"}]}",
+    "detail": {
+      "kind": "ask",
+      "questions": [
+        "请选择要创建的文件名："
+      ],
+      "answers": [
+        {
+          "question": "请选择要创建的文件名：",
+          "answer": "b.txt"
+        }
+      ]
+    }
   },
   {
     "type": "tool_result",

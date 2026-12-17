@@ -476,7 +476,8 @@ fn load_chat_history(
     // 导出缓存换代（antigravity /rewind 后整份重导到新文件）或跨账号恢复后，旧页的字节上界同样失效；不能先按before读取再检查路径。
     let path_changed = prev.as_ref().is_some_and(|entry| entry.path != path);
     if let Some(end) = before.filter(|_| !path_changed) {
-        if let Some(window) = meowo_agent::read_chat_window(spec, &path, end, FIRST_PAGE_ITEMS) {
+        if let Some(mut window) = meowo_agent::read_chat_window(spec, &path, end, FIRST_PAGE_ITEMS) {
+            crate::mcp_receipts::upgrade_chat_items(session_id, &mut window.items);
             history.items = window.items;
             history.has_more = window.has_more;
             history.earliest = window.start;
@@ -524,7 +525,8 @@ fn load_chat_history(
             value: mode.value,
         })
         .collect();
-    let items = delta.items;
+    let mut items = delta.items;
+    crate::mcp_receipts::upgrade_chat_items(session_id, &mut items);
     // hasMore/earliest 只在整读（首读或 reset 重读）里有意义：首屏被裁成尾部一屏时，
     // start 指向保留窗口的首行字节（>0 = 前面还有更早历史），它就是向上翻页的上界。
     // 增量响应里这两字段前端不采信（earliest 恒置 0 防误用）。

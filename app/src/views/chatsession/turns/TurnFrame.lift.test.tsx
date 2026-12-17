@@ -90,6 +90,53 @@ describe("对话会话：同一个提问只画一次", () => {
     expect(root.querySelectorAll(".chat-ask-receipt")).toHaveLength(1);
     expect(root.textContent!.split(QUESTION).length - 1).toBe(1);
   });
+
+  it("非 Claude 提问工具（ask_question / ask_user_question / question）有请求回执时同样只画一次，没有请求时按 ToolKind::Ask 画回执", () => {
+    for (const toolName of ["ask_question", "ask_user_question", "question"]) {
+      const items = turn("completed");
+      const askAt = items.findIndex((item) => item.id === "ask");
+      const call: JournalItem = {
+        ...items[askAt],
+        id: `ask-call-${toolName}`,
+        body: {
+          kind: "tool_call",
+          name: toolName,
+          toolKind: "ask",
+          title: toolName,
+          detail: { kind: "ask", questions: [QUESTION], answers: [{ question: QUESTION, answer: "附" }] },
+          input: JSON.stringify({ questions: [{ question: QUESTION }] }),
+          output: JSON.stringify({ "0": "附" }),
+          state: "completed",
+        } as JournalItem["body"],
+      };
+      items.splice(askAt, 0, call);
+      const root = render(<JournalTranscript sessionId={9} items={items} activity="idle" />).container;
+      expect(root.querySelectorAll(".chat-ask-receipt"), toolName).toHaveLength(1);
+      cleanup();
+    }
+
+    // 没有单独的 request 条目（如导入的历史会话）：ToolKind::Ask 自己也能在时间线画出提问回执，不退化成普通工具行。
+    const base = turn("completed");
+    const askAt = base.findIndex((item) => item.id === "ask");
+    const onlyTool = base.slice();
+    onlyTool[askAt] = {
+      ...base[askAt],
+      id: "ask-only",
+      body: {
+        kind: "tool_call",
+        name: "ask_question",
+        toolKind: "ask",
+        title: "ask_question",
+        detail: { kind: "ask", questions: [QUESTION], answers: [{ question: QUESTION, answer: "不附" }] },
+        input: JSON.stringify({ questions: [{ question: QUESTION }] }),
+        output: "Selected: 不附",
+        state: "completed",
+      } as JournalItem["body"],
+    };
+    const root = render(<JournalTranscript sessionId={9} items={onlyTool} activity="idle" foldTurns />).container;
+    expect(order(root)).toEqual(["回合栏", "正文:数据整理", "提问", "正文:报告发你", "文件卡"]);
+    expect(root.querySelector(".chat-ask-receipt-answer")?.textContent).toBe("不附");
+  });
 });
 
 describe("对话会话：被思考切开的回答不折前半段", () => {

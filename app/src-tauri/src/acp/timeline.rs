@@ -164,9 +164,19 @@ impl Assembler {
             }
             TimelineEvent::TurnEnd { turn, at, state, open_tools, divider } => self.end_turn(turn, at, state, open_tools, divider, &mut out),
             TimelineEvent::Item { id, body, close } => {
-                let body = *body;
+                let mut body = *body;
                 if self.is_settled(&id) {
                     return out;
+                }
+                if let JournalBody::ToolCall { name, tool_kind, detail, title, input, output, .. } = &mut body {
+                    meowo_agent::tool_semantics::canonicalize_tool_call(
+                        name,
+                        tool_kind,
+                        title,
+                        detail,
+                        input.as_deref(),
+                        output.as_deref(),
+                    );
                 }
                 // 工具、改动打断没名字的文字流（之后的文字另起一行）；状态行（重试、出错）不打断。
                 if matches!(body, JournalBody::ToolCall { .. } | JournalBody::Diff { .. }) {
@@ -522,5 +532,89 @@ mod tests {
             "直接 TextClose 的思考条目不应在 TurnEnd 被旧快照覆盖: {end:?}"
         );
         assert!(a.is_idle());
+    }
+
+    /// 跨管线矩阵测试：不论哪个对话管线（OpenCode / KAP / ACP）经 Assembler 写入工具调用，
+    /// Meowo 8 种卡片工具名、发图（ToolKind::Image + ToolDetail::Image）以及各家提问工具（ToolKind::Ask +
+    /// ToolDetail::Ask）都由公共层统一规整，不再因管线漏写逻辑而退化。
+    #[test]
+    fn cross_pipeline_matrix_canonicalizes_meowo_cards_and_ask_tools() {
+        use meowo_protocol::ipc::{AskAnswerPair, ToolDetail, ToolKind};
+        use super::super::acp_dialect;
+        use super::super::acp_journal::AcpJournal;
+        use super::super::kap::journal::KimiJournal;
+        use super::super::opencode::journal::OpencodeJournal;
+        use serde_json::json;
+
+        // 1. OpenCode 原生 SSE 管线：meowo_* 8 种卡片 + question
+        let mut oc = OpencodeJournal::new();
+        oc.on_event(&json!({"type": "session.status", "properties": {"status": {"type": "busy"}}}), 1);
+        for short in meowo_agent::images::IMAGE_TOOLS {
+            let raw_name = format!("meowo_{short}");
+            let input = if *short == "send_image" {
+                json!({"source": "C:/oc.png", "caption": "OC图"})
+            } else {
+                json!({"x": 1})
+            };
+            let (outs, _, _) = oc.on_event(&json!({
+                "type": "message.part.updated",
+                "properties": {"part": {"id": format!("p_{short}"), "messageID": "m1", "type": "tool", "callID": short, "tool": raw_name, "state": {"status": "completed", "input": input, "output": "ok"}}}
+            }), 2);
+            let want_name = format!("mcp__meowo__{short}");
+            assert!(matches!(&outs[0].body, JournalBody::ToolCall { name, .. } if name == &want_name), "opencode {short}: {outs:?}");
+            if *short == "send_image" {
+                assert!(matches!(&outs[0].body, JournalBody::ToolCall { tool_kind: ToolKind::Image, detail: Some(ToolDetail::Image { source, .. }), .. } if source == "C:/oc.png"));
+            }
+        }
+        let (oc_ask, _, _) = oc.on_event(&json!({
+            "type": "message.part.updated",
+            "properties": {"part": {"id": "p_ask", "messageID": "m1", "type": "tool", "callID": "ask1", "tool": "question", "state": {"status": "completed", "input": {"questions": [{"question": "继续吗？"}]}, "output": r#"{"0":"继续"}"#}}}
+        }), 3);
+        assert!(matches!(
+            &oc_ask[0].body,
+            JournalBody::ToolCall { tool_kind: ToolKind::Ask, detail: Some(ToolDetail::Ask { questions, answers: Some(answers) }), .. }
+            if questions == &["继续吗？"] && answers == &[AskAnswerPair { question: "继续吗？".into(), answer: "继续".into() }]
+        ), "opencode ask: {oc_ask:?}");
+
+        // 2. Kimi KAP 管线：裸名 send_image
+        let mut kap = KimiJournal::new();
+        let _ = kap.on_frame(&json!({"type": "turn.started", "turn": {"turn_id": "t1", "status": "running"}}), 9);
+        let (kap_img, _) = kap.on_frame(&json!({
+            "type": "item.started",
+            "item": {"type": "tool_call", "item_id": "k1", "name": "send_image", "status": "running", "input": {"source": "C:/kap.png", "caption": "KAP图"}}
+        }), 10);
+        assert!(matches!(
+            &kap_img.last().unwrap().body,
+            JournalBody::ToolCall { name, tool_kind: ToolKind::Image, detail: Some(ToolDetail::Image { source, .. }), .. }
+            if name == "mcp__meowo__send_image" && source == "C:/kap.png"
+        ), "kap send_image: {kap_img:?}");
+
+        // 3. 通用 ACP（Qwen / Antigravity）管线：ask_user_question / ask_question 均归 Ask 且带结构化问答。
+        for (dialect, tool_name, use_meta) in [
+            (meowo_agent::acp::AcpDialect::Generic, "ask_user_question", true),
+            (meowo_agent::acp::AcpDialect::Antigravity, "ask_question", false),
+        ] {
+            let mut acp = AcpJournal::new(acp_dialect::of(dialect));
+            acp.begin_prompt("问我", 1);
+            let mut update = json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "a1",
+                "kind": "other",
+                "status": "completed",
+                "rawInput": {"questions": [{"question": "选哪项？"}]},
+                "content": [{"type": "content", "content": {"type": "text", "text": r#"{"0":"选项一"}"#}}]
+            });
+            if use_meta {
+                update["_meta"] = json!({"toolName": tool_name});
+            } else {
+                update["name"] = json!(tool_name);
+            }
+            let outs = acp.on_update(&json!({"update": update}), 2);
+            assert!(matches!(
+                &outs[0].body,
+                JournalBody::ToolCall { tool_kind: ToolKind::Ask, detail: Some(ToolDetail::Ask { questions, answers: Some(answers) }), .. }
+                if questions == &["选哪项？"] && answers == &[AskAnswerPair { question: "选哪项？".into(), answer: "选项一".into() }]
+            ), "acp {tool_name}: {outs:?}");
+        }
     }
 }

@@ -47,6 +47,7 @@ mod lead;
 mod lead_conversation;
 mod lead_native;
 mod lead_runtime;
+mod mcp_receipts;
 mod memory_scope;
 mod team;
 mod team_personal;
