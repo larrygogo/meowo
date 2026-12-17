@@ -9,6 +9,7 @@ function credentials(sdp: string) {
 }
 
 // 在原有候选之外追加路由器实际分配的地址。凭据取自本次加密协商，仅交给本机。
+// 凭据在生成应答时就已确定，可以和地址收集同时申请，不必排在后面。
 export async function mapDirectPort(peer: RTCPeerConnection, key: string, offer: string, answer: string) {
   const local = credentials(answer);
   const remote = credentials(offer);
@@ -27,10 +28,7 @@ export async function mapDirectPort(peer: RTCPeerConnection, key: string, offer:
       candidate: `candidate:meowo1 1 udp 16777215 ${route.local} ${route.internal} typ host`,
       sdpMLineIndex: 0,
     });
-    const extra = `a=candidate:meowo2 1 udp 16777215 ${route.address} ${route.external} typ srflx raddr 0.0.0.0 rport 0\r\n`;
-    const end = answer.indexOf("a=end-of-candidates");
-    const sdp = end >= 0 ? answer.slice(0, end) + extra + answer.slice(end) : answer.trimEnd() + "\r\n" + extra;
-    return { answer: sdp, close };
+    return { candidate: `a=candidate:meowo2 1 udp 16777215 ${route.address} ${route.external} typ srflx raddr 0.0.0.0 rport 0`, close };
   } catch {
     close();
     return null;

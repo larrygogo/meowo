@@ -12,9 +12,8 @@ it("电脑只给手机额外发送网关分配的公网地址，断开时释放�
   vi.mocked(invoke).mockResolvedValue(route);
   const peer = { addIceCandidate: vi.fn(async () => {}) } as unknown as RTCPeerConnection;
   const mapping = await mapDirectPort(peer, "key", offer, answer);
-  expect(mapping?.answer).toContain("203.0.113.18 58111 typ srflx");
-  expect(mapping?.answer).not.toContain(route.local);
-  expect(mapping?.answer.endsWith("a=end-of-candidates\r\n")).toBe(true);
+  expect(mapping?.candidate).toBe("a=candidate:meowo2 1 udp 16777215 203.0.113.18 58111 typ srflx raddr 0.0.0.0 rport 0");
+  expect(mapping?.candidate).not.toContain(route.local);
   expect(peer.addIceCandidate).toHaveBeenCalledWith(expect.objectContaining({ candidate: expect.stringContaining("192.168.1.12 52345 typ host") }));
   mapping?.close();
   mapping?.close();

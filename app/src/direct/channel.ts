@@ -77,39 +77,54 @@ export function signalUrl(origin: string, room: string, id: string) {
   return origin.replace(/^http/, "ws") + "/signal/" + room + "/" + id;
 }
 
+// 浏览器要等每个 STUN 服务器应答或重试到底才报告收集完成。实测只要一个服务器不应答，
+// 完成就会拖到约 40 秒。拿到第一个公网映射后再等一小段，让其他出口和地址族跟上。
+const SETTLE_MS = 600;
+// 一个公网映射都没有时也不再久等：同网候选已就绪，电脑还能从手机的检查里发现对方地址。
+const GATHER_LIMIT_MS = 3000;
+
 // 一次交换完整 SDP，避免逐个候选占用信令请求。STUN 无响应时仍可用同网候选。
 export async function gather(pc: RTCPeerConnection, desc: RTCSessionDescriptionInit): Promise<string> {
   // 只建一个数据通道。补齐浏览器已通过事件交付、尚未写进本地 SDP 的候选。
   // Chromium 事件里会多出 ufrag 和网络开销，用候选的前八个标准字段去重。
   const identity = (line: string) => line.split(/\s+/, 8).join(" ").toLowerCase();
   const candidates = new Map<string, string>();
+  let finish = () => {};
+  const done = new Promise<void>(resolve => { finish = resolve; });
+  let settle: ReturnType<typeof setTimeout> | undefined;
   pc.onicecandidate = ({ candidate }) => {
     if (!candidate?.candidate) return;
     const line = "a=" + candidate.candidate;
     candidates.set(identity(line), line);
+    if (!settle && line.split(/\s+/)[7] === "srflx") settle = setTimeout(finish, SETTLE_MS);
   };
-  await pc.setLocalDescription(desc);
-  if (pc.iceGatheringState !== "complete") {
-    await new Promise<void>((resolve) => {
-      const finish = () => {
-        clearTimeout(timer);
-        pc.onicegatheringstatechange = null;
-        resolve();
-      };
-      const timer = setTimeout(finish, 4500);
-      pc.onicegatheringstatechange = () => {
-        if (pc.iceGatheringState === "complete") finish();
-      };
-    });
+  pc.onicegatheringstatechange = () => {
+    if (pc.iceGatheringState === "complete") finish();
+  };
+  try {
+    await pc.setLocalDescription(desc);
+    if (pc.iceGatheringState !== "complete") {
+      const limit = setTimeout(finish, GATHER_LIMIT_MS);
+      await done;
+      clearTimeout(limit);
+    }
+  } finally {
+    clearTimeout(settle);
+    pc.onicecandidate = null;
+    pc.onicegatheringstatechange = null;
   }
-  pc.onicecandidate = null;
   const sdp = pc.localDescription?.sdp;
   // 实测对接 0.9.4 时，即便邀请里没有候选，手机仍可向电脑发起 ICE 检查。
   // 电脑可从收到的检查中发现手机的地址，不能在发出邀请前就判定失败。
   if (!sdp) throw new Error("remote/unreachable");
   for (const line of sdp.split(/\r?\n/)) candidates.delete(identity(line));
-  if (!candidates.size) return sdp;
-  const extra = [...candidates.values()].join("\r\n") + "\r\n";
+  return withCandidates(sdp, [...candidates.values()]);
+}
+
+// 候选放在 end-of-candidates 之前，否则对端会忽略。
+export function withCandidates(sdp: string, lines: string[]) {
+  if (!lines.length) return sdp;
+  const extra = lines.join("\r\n") + "\r\n";
   const end = sdp.indexOf("a=end-of-candidates");
   if (end >= 0) return sdp.slice(0, end) + extra + sdp.slice(end);
   return sdp.trimEnd() + "\r\n" + extra;
