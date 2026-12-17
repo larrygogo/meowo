@@ -988,7 +988,7 @@ export const en: Dict = {
     // Stale group header: leftovers of the previous task after the user started a new turn,
     // before the agent has written the new task's to-dos.
     todoPrevTask: (done: number, total: number) => `Previous task ${done}/${total}`,
-    todoBadgeTip: "Task progress",
+    todoBadgeTip: vocab.notify.progress,
     diff: "View changes",
     diffNoRepo: "This directory is not inside a git repository",
     diffNoGit: "git was not found; cannot show changes",
@@ -1613,8 +1613,9 @@ export const en: Dict = {
     },
     notifyTitle: "Notified you",
     notifyFailed: "The notification didn't go out",
-    notifyLevels: { needs_you: "Needs you", done: "Done", info: "Info" },
+    notifyLevels: vocab.notify,
     notifyOutcome: {
+      chat: "",
       shown: "",
       viewing: "You were watching, so no popup",
       disabled: "Notifications are off, so no popup",

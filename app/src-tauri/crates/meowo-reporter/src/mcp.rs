@@ -155,7 +155,7 @@ const SEND_IMAGE_HINT: &str = concat!(
     "
 
 ",
-    "交付物（安装包、报告、导出的表格或 PDF、日志压缩包）用 send_file 交给用户，不要在回复里贴长路径让用户自己找。长任务做完、或者你卡住了需要用户决定时，用 notify_user 提醒用户；平常的每一步不要提醒。",
+    "交付物（安装包、报告、导出的表格或 PDF、日志压缩包）用 send_file 交给用户，不要在回复里贴长路径让用户自己找。用 notify_user 按场景选择提醒类型。长任务的关键进度用 progress 静默记录，避免逐步提醒。",
     "
 
 ",
@@ -181,7 +181,7 @@ const INSTRUCTIONS_WITH_BROWSER: &str = concat!(
     "
 
 ",
-    "交付物（安装包、报告、导出的表格或 PDF、日志压缩包）用 send_file 交给用户，不要在回复里贴长路径让用户自己找。长任务做完、或者你卡住了需要用户决定时，用 notify_user 提醒用户；平常的每一步不要提醒。",
+    "交付物（安装包、报告、导出的表格或 PDF、日志压缩包）用 send_file 交给用户，不要在回复里贴长路径让用户自己找。用 notify_user 按场景选择提醒类型。长任务的关键进度用 progress 静默记录，避免逐步提醒。",
     "
 
 ",
@@ -396,12 +396,16 @@ fn send_file_tool() -> Value {
 }
 
 fn notify_user_tool() -> Value {
+    use meowo_agent::images::NotifyLevel;
+    let levels: Vec<_> = NotifyLevel::ALL.iter().map(|level| level.as_str()).collect();
     tool(
         NOTIFY_USER,
-        "主动提醒用户：走用户在 Meowo 里设置好的通知（电脑系统通知，设置了 Bark 的话手机也会收到），点通知会打开这个会话。只在用户值得放下手头的事来看时用：长任务做完了（done），或者你卡住了、需要用户决定才能继续（needs_you）。平常的每一步、能自己决定的事不要提醒，提醒多了用户会把通知关掉。用户正看着这个会话时，done 和 info 不会弹出来，needs_you 照弹；同一会话一分钟内重复的提醒会被合并。你会收到实际结果：提醒到了、用户正在看所以没弹、用户关了通知，或者太频繁被合并。",
+        "在对话里显示提醒卡片。仅在有重要进展、结果或需要用户介入时用，避免逐步提醒。progress 只在对话中显示。其余按用户的电脑和手机推送设置提醒，点击通知打开会话。用户正在查看时只有 needs_you 和 action 会弹出。两者共用 15 秒间隔，失败和普通提醒分别有 1 分钟间隔。回执会说明实际去向。",
         json!({
             "message": { "type": "string", "description": "提醒的内容，一两句话，说清发生了什么、要用户做什么" },
-            "level": { "type": "string", "enum": ["needs_you", "done", "info"], "description": "可选，默认 done。needs_you：卡住了、等用户决定；done：做完了；info：普通消息" }
+            "level": { "type": "string", "enum": levels, "description": "done 长任务已完成（默认）。progress 关键进度。preview 页面可预览，可带 url。review 成果待验收，写明检查点。warning 有影响结果的风险。error 任务失败，说明原因和下一步。action 需要用户本人登录或授权。needs_you 需要用户决定才能继续。info 其他重要消息。" },
+            "percent": { "type": "integer", "minimum": 0, "maximum": 100, "description": "仅 progress 可选。填写有依据的完成百分比，未知时省略。" },
+            "url": { "type": "string", "maxLength": 2048, "description": "可选，卡片里可点击的 HTTP 或 HTTPS 地址，例如预览页面、验收用的 PR。请省略含账号、令牌等敏感信息的链接。" }
         }),
         &["message"],
     )
@@ -649,6 +653,20 @@ mod tests {
         assert!(open["description"].as_str().unwrap().contains("默认优先"));
         assert!(open["description"].as_str().unwrap().contains("手机无法接管"));
         assert!(!INSTRUCTIONS_WITH_BROWSER.contains("用户就在旁边"));
+    }
+
+    #[test]
+    fn notify_user_describes_card_scenarios() {
+        let schema = &notify_user_tool()["inputSchema"];
+        assert_eq!(schema["required"], json!(["message"]));
+        let props = &schema["properties"];
+        for name in ["needs_you", "done", "info", "progress", "preview", "review", "action", "warning", "error"] {
+            assert!(props["level"]["enum"].as_array().unwrap().contains(&json!(name)), "{name}");
+            assert!(props["level"]["description"].as_str().unwrap().contains(name), "{name}");
+        }
+        assert_eq!(props["percent"]["minimum"], 0);
+        assert_eq!(props["percent"]["maximum"], 100);
+        assert_eq!(props["url"]["type"], "string");
     }
 
     #[test]

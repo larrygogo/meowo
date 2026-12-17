@@ -8,4 +8,4 @@ pub const BROWSER: &str = concat!(
     "遇到登录等必须本人操作的步骤，保留页面，说明需要在电脑端哪个标签页做什么，暂停该步骤。用户回复完成后先用 browser_snapshot 确认当前页面再继续。",
 );
 
-pub const DELIVERY: &str = "展示图片用 send_image，交付文件用 send_file，界面前后对比用 compare_images，交互预览用 show_html。多项信息用 ask_form 收集，视觉方案用 offer_choices 让用户选择。长任务完成或需要用户介入时用 notify_user。";
+pub const DELIVERY: &str = "展示图片用 send_image，交付文件用 send_file，界面前后对比用 compare_images，交互预览用 show_html。多项信息用 ask_form 收集，视觉方案用 offer_choices 让用户选择。用 notify_user 按场景提醒用户，长任务的关键进度用 progress，预览用 preview，验收用 review，完成用 done，风险用 warning，失败用 error，需要本人操作用 action，需要决定用 needs_you。";

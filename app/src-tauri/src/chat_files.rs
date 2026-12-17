@@ -4,9 +4,8 @@
 //! 存快照而不是记原路径：之后 agent 再改原文件，用户拿到的仍是交付那一刻的版本（Claude.ai
 //! present_files 的坑是用户下载到旧版，调研 research/landscape.md 第 2 节）。同内容重复交只存一份。
 //!
-//! notify_user：走用户已有的通知通道（系统通知 + Bark），遵守通知总开关；「做完了 / 普通消息」在用户
-//! 正看这个会话时不弹，「等你决定」照弹（与 watch.rs suppressed_by_viewing 同一非对称纪律）；同一会话
-//! 一分钟内重复的合并。回执如实告诉 agent 结果，不假装成功（竞品「工具说成功、手机没收到」的坑）。
+//! notify_user：进度只留在对话里，操作和决定沿用待审批提醒，失败沿用出错开关。
+//! 回执如实告诉 agent 结果，不假装成功（竞品「工具说成功、手机没收到」的坑）。
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -14,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::watch::{decision_toast, NotifyKind};
+use meowo_agent::images::NotifyLevel as Level;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -293,29 +294,22 @@ pub(crate) async fn delivered_file_exists(path: String) -> bool {
 
 // ── notify_user ────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Level {
-    NeedsYou,
-    Done,
-    Info,
-}
-
-impl Level {
-    fn parse(raw: Option<&str>) -> Level {
-        match raw.map(str::trim) {
-            Some("needs_you") => Level::NeedsYou,
-            Some("info") => Level::Info,
-            _ => Level::Done,
-        }
+/// 提醒卡共用现有通知开关和灵动岛种类，避免显示为失败却受「等待输入」开关控制。
+pub(crate) fn notify_route(level: Level) -> (NotifyKind, &'static str) {
+    match level {
+        Level::NeedsYou | Level::Action => (NotifyKind::Blocked, "blocked"),
+        Level::Error => (NotifyKind::Error, "error"),
+        _ => (NotifyKind::Waiting, "waiting"),
     }
 }
 
 /// 这次提醒怎么处理。回执按它（加上各路的实际去向）如实写给 agent。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Decision {
+    ChatOnly,
     /// 同一会话刚提醒过：合并，哪一路都不发。
     Throttled,
-    /// 用户正看着这个会话（只对「做完了 / 消息」）：哪一路都不发，话照样显示在对话里。
+    /// 用户正看着这个会话，话照样显示在对话里。
     Viewing,
     /// 发：灵动岛与 Bark 照发；系统通知看用户按种类的开关（toast）。
     Deliver { toast: bool },
@@ -327,29 +321,34 @@ const THROTTLE: Duration = Duration::from_secs(60);
 const THROTTLE_NEEDS_YOU: Duration = Duration::from_secs(15);
 const MESSAGE_MAX: usize = 300;
 
-/// 每个会话、每一档各记一次时间：「需要你决定」只和上一条「需要你决定」比，前面刚发过一条「做完了」
-/// 不能把它合并掉（要人做决定的提醒不能被藏起来，独立审查复核发现）。
-static LAST_NOTIFY: Mutex<Option<HashMap<(i64, bool), Instant>>> = Mutex::new(None);
+/// 普通提醒、失败、需要本人介入各自限频，避免预览刚就绪就把失败或登录提示合并掉。
+type NotifyTimes = HashMap<(i64, NotifyKind), Instant>;
+static LAST_NOTIFY: Mutex<Option<NotifyTimes>> = Mutex::new(None);
 
 /// 纯判定（单测用）。toast_enabled = 通知总开关且这一类勾着（与 watch.rs notify_kind_enabled 同一判据）。
 /// 与 watch.rs liveness 同一套：总开关与种类开关只管电脑系统通知，Bark 只看它自己的暂停；
-/// 「正在看」抑制做完了 / 消息，不抑制需要你决定（suppressed_by_viewing 的非对称纪律）。
+/// 正在查看时只弹需要本人操作或决定的提醒。
 pub(crate) fn decide(level: Level, toast_enabled: bool, viewing: bool, since_last: Option<Duration>) -> Decision {
-    let window = if level == Level::NeedsYou { THROTTLE_NEEDS_YOU } else { THROTTLE };
+    if level == Level::Progress {
+        return Decision::ChatOnly;
+    }
+    let urgent = decision_toast(notify_route(level).0);
+    let window = if urgent { THROTTLE_NEEDS_YOU } else { THROTTLE };
     if since_last.is_some_and(|d| d < window) {
         return Decision::Throttled;
     }
-    if viewing && level != Level::NeedsYou {
+    if viewing && !urgent {
         return Decision::Viewing;
     }
     Decision::Deliver { toast: toast_enabled }
 }
 
-/// 回执正文与对话卡片上的去向（shown / viewing / disabled / throttled）。不说没做到的事：
+/// 回执正文与对话卡片上的去向。不说没做到的事：
 /// Bark 没设置、暂停了、刚推过同样内容都写明；网络发送结果拿不到，只说「已交给手机推送」。
 pub(crate) fn receipt(decision: Decision, push: Option<crate::push::PushOutcome>) -> (String, &'static str) {
     use crate::push::PushOutcome;
     match decision {
+        Decision::ChatOnly => ("进度已显示在对话里，未发送外部通知。".into(), "chat"),
         Decision::Throttled => (
             "同一会话刚提醒过，这条合并了，哪一路都没有再发。不要频繁提醒。".into(),
             "throttled",
@@ -376,22 +375,40 @@ pub(crate) fn receipt(decision: Decision, push: Option<crate::push::PushOutcome>
     }
 }
 
-/// 判定并记账（调用方持锁）：按「会话 × 是否需要你决定」各自计时，放行的才记时间。
+/// 判定并记账（调用方持锁），只对发出的通知计时。
 fn admit(
-    last: &mut HashMap<(i64, bool), Instant>,
+    last: &mut NotifyTimes,
     session_id: i64,
     level: Level,
     toast_enabled: bool,
     viewing: bool,
     now: Instant,
 ) -> Decision {
-    let key = (session_id, level == Level::NeedsYou);
+    let key = (session_id, notify_route(level).0);
     let since_last = last.get(&key).map(|at| now.duration_since(*at));
     let decision = decide(level, toast_enabled, viewing, since_last);
     if matches!(decision, Decision::Deliver { .. }) {
         last.insert(key, now);
     }
     decision
+}
+
+fn notify_card(args: &Value, level: Level, message: &str) -> Value {
+    let mut card = json!({ "level": level.as_str(), "message": message });
+    if level == Level::Progress {
+        if let Some(percent) = args["percent"].as_u64().filter(|n| *n <= 100) {
+            card["percent"] = json!(percent);
+        }
+    }
+    // 链接只放在对话卡片，避免把查询参数一起推到锁屏。可选字段有误时仍保留正文。
+    if let Some(raw) = args["url"].as_str().map(str::trim).filter(|s| s.len() <= 2048) {
+        if let Ok(url) = url::Url::parse(raw) {
+            if matches!(url.scheme(), "http" | "https") && url.username().is_empty() && url.password().is_none() {
+                card["url"] = json!(url.as_str());
+            }
+        }
+    }
+    card
 }
 
 pub(crate) fn notify_user(app: &tauri::AppHandle, session_id: i64, args: &Value) -> Result<Value, String> {
@@ -418,8 +435,7 @@ pub(crate) fn notify_user(app: &tauri::AppHandle, session_id: i64, args: &Value)
         .map(|state| state.ptys.viewed_session_ids())
         .unwrap_or_default();
     let viewing = crate::watch::is_viewing_session(chat_focused, &viewed, session_id);
-    let toast_enabled =
-        crate::settings::notify_kind_enabled(&settings, if level == Level::NeedsYou { "blocked" } else { "waiting" });
+    let toast_enabled = crate::settings::notify_kind_enabled(&settings, notify_route(level).1);
     let now = Instant::now();
     // 判定与记账在同一把锁里：两条提醒同时到也只放过一条。
     let decision = {
@@ -431,19 +447,15 @@ pub(crate) fn notify_user(app: &tauri::AppHandle, session_id: i64, args: &Value)
             app,
             &settings,
             session_id,
-            level == Level::NeedsYou,
+            level,
             &message,
             toast,
         )),
         _ => None,
     };
     let (text, outcome) = receipt(decision, push);
-    let level_name = match level {
-        Level::NeedsYou => "needs_you",
-        Level::Done => "done",
-        Level::Info => "info",
-    };
-    let card = json!({ "level": level_name, "message": message, "outcome": outcome });
+    let mut card = notify_card(args, level, &message);
+    card["outcome"] = json!(outcome);
     Ok(json!({ "text": format!("{text}\n{NOTIFY_MARKER}{card}]") }))
 }
 
@@ -544,6 +556,33 @@ mod tests {
         assert!(!root.join("old").exists());
         assert!(!root.join("mid").exists());
         assert!(root.join("new").exists());
+    }
+
+    #[test]
+    fn notify_progress_stays_in_chat_and_does_not_delay_completion() {
+        let mut last = HashMap::new();
+        let now = Instant::now();
+        for viewing in [true, false] {
+            let decision = admit(&mut last, 1, Level::parse(Some("progress")), true, viewing, now);
+            assert_eq!(receipt(decision, None).1, "chat");
+        }
+        assert!(last.is_empty());
+        assert_eq!(admit(&mut last, 1, Level::Done, true, false, now), Decision::Deliver { toast: true });
+    }
+
+    #[test]
+    fn notify_action_and_failure_survive_recent_ordinary_updates() {
+        let mut last = HashMap::new();
+        let now = Instant::now();
+        let mut send = |level, viewing| admit(&mut last, 1, Level::parse(Some(level)), true, viewing, now);
+        let delivered = Decision::Deliver { toast: true };
+        assert_eq!(send("preview", false), delivered);
+        assert_eq!(send("review", false), Decision::Throttled);
+        assert_eq!(send("warning", false), Decision::Throttled);
+        assert_eq!(send("error", false), delivered);
+        assert_eq!(send("error", false), Decision::Throttled);
+        assert_eq!(send("action", true), delivered);
+        assert_eq!(send("needs_you", true), Decision::Throttled);
     }
 
     #[test]

@@ -517,7 +517,7 @@ export const components: Components = {
   },
 };
 
-function MarkdownLink({ href, children }: { href: string; children: ReactNode }) {
+export function MarkdownLink({ href, children }: { href: string; children: ReactNode }) {
   const t = useT();
   // 手机预览打不开（还没启动、不是本会话的端口……）要说出来，同 LinkCode：就地跟在链接后面，点 × 收起。
   const [failed, setFailed] = useState<string | null>(null);

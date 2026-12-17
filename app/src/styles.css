@@ -5222,16 +5222,35 @@ button.chat-turn-changes-toggle:hover { background: var(--fill-hover); color: va
 .chat-file-btn.is-icon:hover { background: var(--fill-hover); box-shadow: none; color: var(--cc-text); }
 .chat-file[data-missing] .chat-file-name, .chat-file[data-missing] .chat-file-icon { color: var(--cc-text-faint); }
 .chat-file-pending { height: 62px; width: min(440px, 100%); }
-/* AI 主动提醒（notify_user）：对话里一行，铃铛 + 「提醒了你 · 级别 · 没弹出的原因」+ 内容。
-   「等你决定」铃铛用警示色，其余中性。 */
-.chat-notify { display: flex; align-items: flex-start; gap: var(--sp-8); max-width: min(520px, 100%); padding: var(--sp-8) var(--sp-12); border-radius: var(--radius-lg); background: var(--fill-selected); }
-.chat-notify-icon { flex: none; display: grid; place-items: center; margin-top: 2px; color: var(--cc-text-dim); }
-.chat-notify[data-level="needs_you"] .chat-notify-icon { color: var(--cc-warn); }
-.chat-notify-body { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
-.chat-notify-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-6); color: var(--cc-text-faint); font-size: var(--text-xs); }
-.chat-notify-title { color: var(--cc-text-dim); font-weight: var(--fw-medium); }
-.chat-notify-level::before, .chat-notify-note::before { content: "·"; margin-right: var(--sp-6); }
-.chat-notify-text { color: var(--cc-text); font-size: var(--text-base); line-height: var(--leading-normal); overflow-wrap: anywhere; }
+/* 提醒类型放在行首，次要的送达说明在窄屏上整段换行。 */
+.chat-notify {
+  --notify-tone: var(--cc-text-dim);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  max-width: min(520px, 100%);
+  padding: var(--sp-10) var(--sp-12);
+  border-radius: var(--radius-lg);
+  background: var(--fill-selected);
+  overflow-wrap: anywhere;
+}
+.chat-notify[data-level="done"] { --notify-tone: var(--cc-ok-text); }
+.chat-notify[data-level="preview"], .chat-notify[data-level="progress"] { --notify-tone: var(--cc-tone-blue); }
+.chat-notify[data-level="review"] { --notify-tone: var(--cc-tone-purple); }
+.chat-notify:is([data-level="needs_you"], [data-level="action"], [data-level="warning"]) { --notify-tone: var(--cc-warn-text); }
+.chat-notify[data-level="error"] { --notify-tone: var(--cc-err-text); }
+.chat-notify-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-10); font-size: var(--text-xs); }
+.chat-notify-title { display: inline-flex; align-items: center; gap: var(--sp-6); color: var(--notify-tone); font-size: var(--text-sm); font-weight: var(--fw-semibold); }
+.chat-notify-note { margin-left: auto; color: var(--cc-text-faint); }
+.chat-notify-progress { display: inline-flex; align-items: center; gap: var(--sp-8); margin-left: auto; color: var(--cc-text-dim); font-variant-numeric: tabular-nums; }
+.chat-notify-progress [role="progressbar"] { width: 6em; height: var(--sp-4); border-radius: var(--radius-full); background: var(--fill-tab); overflow: hidden; }
+.chat-notify-progress [role="progressbar"] > span { display: block; height: 100%; border-radius: inherit; background: var(--cc-brand-line); }
+.chat-notify-text { color: var(--cc-text); font-size: var(--text-base); line-height: var(--leading-normal); }
+.chat-notify-link { font-size: var(--text-sm); }
+.chat-notify-link a { display: inline-block; max-width: 100%; }
+@media (pointer: coarse) {
+  .chat-notify-link a { display: inline-flex; align-items: center; min-height: 44px; }
+}
 .chat-sent-pending { display: flex; align-items: center; justify-content: center; gap: var(--sp-8); width: 240px; max-width: 100%; height: 120px; border-radius: var(--radius-lg); background: var(--fill-selected); color: var(--cc-text-faint); font-size: var(--text-sm); }
 .chat-sent-failed { display: flex; align-items: flex-start; gap: var(--sp-9); width: fit-content; max-width: min(360px, 100%); padding: var(--sp-10) var(--sp-14) var(--sp-10) var(--sp-12); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-lg); color: var(--cc-text-dim); }
 .chat-sent-failed > svg { flex: 0 0 auto; margin-top: 1px; color: var(--cc-warn-text); }
@@ -8240,15 +8259,15 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 /* 引用块里最后一段带着 .chat-md p 的 12px 下外边距，竖线下面比上面多出 12（实拍上 6 下 18）。 */
 .chat-md blockquote > :last-child { margin-bottom: 0; }
 .chat-md hr { margin: var(--sp-14) 0; border: 0; border-top: var(--hairline) solid var(--cc-border); }
-.chat-md a { color: var(--cc-accent-text); text-decoration: underline 2px var(--link-line); text-underline-offset: 3px; }
-.chat-md a:hover { text-decoration-color: var(--cc-brand-line); }
+.chat-md a, .chat-notify-link a { color: var(--cc-accent-text); text-decoration: underline 2px var(--link-line); text-underline-offset: 3px; }
+.chat-md a:hover, .chat-notify-link a:hover { text-decoration-color: var(--cc-brand-line); }
 /* 行内代码里的网址/本地路径（ChatMarkdown 的 LinkCode）：保留代码底色，加虚下划线表示能点，悬停变链接色。 */
 .chat-md code.chat-md-link-code { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
 .chat-md code.chat-md-link-code:hover, .chat-md code.chat-md-link-code:focus-visible { color: var(--cc-accent-text); text-decoration-style: solid; text-decoration-color: var(--cc-brand-line); outline: none; }
-.chat-md .chat-md-link-error { margin-left: 6px; font-size: 0.9em; color: var(--cc-err-text); }
+:is(.chat-md, .chat-notify-link) .chat-md-link-error { margin-left: var(--sp-6); font-size: 0.9em; color: var(--cc-err-text); }
 /* × 关掉链接打不开的提示（做空第一轮 #13）：提示不再自收，得有手动关的出口。 */
-.chat-md .chat-md-link-error-close { margin-left: var(--sp-4); padding: 0 var(--sp-4); border: 0; border-radius: var(--radius-xs); background: transparent; color: inherit; font: inherit; line-height: 1; cursor: pointer; }
-.chat-md .chat-md-link-error-close:hover { background: var(--fill-hover); }
+:is(.chat-md, .chat-notify-link) .chat-md-link-error-close { margin-left: var(--sp-4); padding: 0 var(--sp-4); border: 0; border-radius: var(--radius-xs); background: transparent; color: inherit; font: inherit; line-height: 1; cursor: pointer; }
+:is(.chat-md, .chat-notify-link) .chat-md-link-error-close:hover { background: var(--fill-hover); }
 /* 表格外壳：表格自己横滚，「复制表格」压在右下角一行，弱色不抢正文。 */
 /* 贴表格的实际宽度：表格本身是 display:block（为了横向滚动），外壳原先铺满正文列，「复制表格」
    靠右对齐后离表格右端 256px（qa-md 实拍），面板越宽离得越远。 */
