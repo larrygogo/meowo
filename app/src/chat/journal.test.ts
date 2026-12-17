@@ -34,6 +34,27 @@ describe("JournalTimeline", () => {
     expect([t.floor, t.hasMore, t.cursor]).toEqual([null, false, 10]);
   });
 
+  it("长回合被分页截断时：快照附带的 turns 进时间线但不拉低 floor，且回合收尾推送不受 floor 丢弃", () => {
+    const t = new JournalTimeline(7);
+    const turn = (seq: number, state: "running" | "completed", completedAt?: number): JournalItem => ({
+      id: "turn:t1", ord: 1, seq, turnId: "t1", createdAt: 1000, updatedAt: completedAt ?? 1000,
+      body: { kind: "turn", turnId: "t1", state, startedAt: 1000, ...(completedAt !== undefined ? { completedAt } : {}) },
+    });
+    const tail: JournalItem[] = [
+      { ...msg("m5", 5, 5, "第五步"), turnId: "t1" },
+      { ...msg("m6", 6, 6, "第六步"), turnId: "t1" },
+    ];
+    t.apply({ ...batch(0, 6, tail, true), turns: [turn(1, "running")], hasMore: true });
+    // floor 仍由 items 决定（ord=5），向上翻页不会跳过 ord=2..4。
+    expect(t.floor).toBe(5);
+    expect(t.hasMore).toBe(true);
+    expect(t.list().map((i) => i.id)).toEqual(["turn:t1", "m5", "m6"]);
+    // 回合结束时，turn:t1 的 ord(1) < floor(5)，但更新必须被接收，不能卡死在 running。
+    expect(t.apply(batch(6, 7, [turn(7, "completed", 9000)]))).toBe("applied");
+    const updatedTurn = t.list().find((i) => i.id === "turn:t1");
+    expect(updatedTurn?.body).toEqual({ kind: "turn", turnId: "t1", state: "completed", startedAt: 1000, completedAt: 9000 });
+  });
+
   it("漏了一批时不收，等补齐；补齐后重复推来的不动", () => {
     const t = new JournalTimeline(7);
     t.apply(batch(0, 1, [msg("a", 1, 1, "你")], true));

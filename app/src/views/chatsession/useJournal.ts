@@ -73,9 +73,12 @@ export function useJournal({ sessionId, live, cursorHint, onLoaded }: Options): 
     if (timelineRef.current !== timeline || sessionRef.current !== timeline.sessionId) return;
     const next = timeline.list();
     if (remoteUi() && timeline.ready && timeline.sessionId > 0) {
-      const { sessionId: id, cursor, hasMore } = timeline;
+      const { sessionId: id, cursor, hasMore, floor } = timeline;
       recent.delete(id);
-      recent.set(id, { sessionId: id, cursor, hasMore, items: next, from: 0, reset: true });
+      // 缓存快照同样把落在 floor 之前的回合行拆到 turns 里，避免回放时把 floor 拉低、翻页跳过中间内容。
+      const turns = floor === null ? [] : next.filter((item) => item.ord < floor && item.body.kind === "turn");
+      const items = floor === null ? next : next.filter((item) => item.ord >= floor);
+      recent.set(id, { sessionId: id, cursor, hasMore, items, ...(turns.length > 0 ? { turns } : {}), from: 0, reset: true });
       if (recent.size > 8) {
         const oldest = recent.keys().next().value;
         if (oldest !== undefined) recent.delete(oldest);

@@ -247,6 +247,11 @@ pub struct JournalBatch {
     #[cfg_attr(test, ts(type = "number"))]
     pub from: i64,
     pub items: Vec<JournalItem>,
+    /// 本页条目所属的回合行（`kind == "turn"`）里，因长回合超过一页而落在分页窗口之前的那些，
+    /// 以及仍在运行中的回合行。单独放而不塞进 `items`，免得拉低分页下沿 `floor`（向上翻页会跳过中间条目）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<JournalItem>>", optional))]
+    pub turns: Vec<JournalItem>,
     /// true：界面丢掉手里的全部条目，以这一批为准（快照、清空）。
     #[serde(default)]
     pub reset: bool,
