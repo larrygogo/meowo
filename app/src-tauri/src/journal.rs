@@ -109,7 +109,7 @@ impl Host {
             }
         };
         let cursor = rows.last().map(|r| r.seq).unwrap_or(from);
-        Ok(Some(JournalBatch { session_id: sid, cursor, from, items: rows.iter().filter_map(to_item).collect(), reset: false, has_more: false }))
+        Ok(Some(JournalBatch { session_id: sid, cursor, from, items: rows.iter().filter_map(to_item).collect(), turns: Vec::new(), reset: false, has_more: false }))
     }
 
     fn flush_all(&mut self) -> Vec<JournalBatch> {
@@ -275,12 +275,67 @@ pub(crate) fn snapshot(sid: i64) -> Result<JournalBatch, String> {
     let store = h.store()?;
     let cursor = store.cursor(sid).map_err(|e| e.to_string())?;
     let rows = store.all(sid).map_err(|e| e.to_string())?;
-    Ok(JournalBatch { session_id: sid, cursor, from: 0, items: rows.iter().filter_map(to_item).collect(), reset: true, has_more: false })
+    Ok(JournalBatch { session_id: sid, cursor, from: 0, items: rows.iter().filter_map(to_item).collect(), turns: Vec::new(), reset: true, has_more: false })
 }
 
 /// 长会话首开只取尾部这么多条，往上翻每次再取这么多（取自 Orca 的分页读取；条数同终端会话首读的
 /// FIRST_PAGE_ITEMS）。3000 条的会话整份读要 2.1 秒、JS 堆 56MB（6.14 基线）。
 pub(crate) const PAGE_ITEMS: usize = 200;
+
+/// 分页窗口内条目的回合行（`kind == "turn"`）被裁在更早一页时，把这些回合行补在 `turns` 里：
+/// 长回合超过 200 条时，用户消息与回合行都不在尾部页，前端拿不到回合状态与开始时刻，
+/// 每次切回会话都会退回本地 `Date.now()` 从 0 重新计时，运行条、子任务和回合尾卡也一起判错（2026-12-17）。
+fn missing_turns(
+    store: &JournalStore,
+    sid: i64,
+    items: &[JournalItem],
+    has_more: bool,
+    include_running: bool,
+) -> Result<Vec<JournalItem>, String> {
+    if !has_more {
+        return Ok(Vec::new());
+    }
+    let Some(min_ord) = items.first().map(|item| item.ord) else {
+        return Ok(Vec::new());
+    };
+    let present: std::collections::HashSet<&str> = items
+        .iter()
+        .filter_map(|item| match &item.body {
+            JournalBody::Turn { turn_id, .. } => Some(turn_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let wanted: std::collections::HashSet<&str> = items
+        .iter()
+        .filter_map(|item| item.turn_id.as_deref())
+        .filter(|tid| !present.contains(tid))
+        .collect();
+    if wanted.is_empty() && !include_running {
+        return Ok(Vec::new());
+    }
+    let rows = store.turns_before(sid, min_ord).map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .filter_map(to_item)
+        .filter(|item| match &item.body {
+            JournalBody::Turn { turn_id, state, .. } => {
+                wanted.contains(turn_id.as_str())
+                    || (include_running
+                        && *state == meowo_protocol::journal::JournalTurnState::Running
+                        && !present.contains(turn_id.as_str()))
+            }
+            _ => false,
+        })
+        .collect())
+}
+
+fn page_in(store: &JournalStore, sid: i64, before: Option<i64>, limit: usize) -> Result<JournalBatch, String> {
+    let cursor = store.cursor(sid).map_err(|e| e.to_string())?;
+    let (rows, has_more) = store.page(sid, before, limit).map_err(|e| e.to_string())?;
+    let items: Vec<JournalItem> = rows.iter().filter_map(to_item).collect();
+    let turns = missing_turns(store, sid, &items, has_more, before.is_none())?;
+    Ok(JournalBatch { session_id: sid, cursor, from: 0, items, turns, reset: before.is_none(), has_more })
+}
 
 /// 分页快照：`before` 为 None 是尾部一页（reset，界面以它为准）；否则是显示顺序在 `before` 之前的一页
 /// （不 reset，界面前插）。`has_more` 说明前面还有没有。
@@ -288,10 +343,7 @@ pub(crate) fn page(sid: i64, before: Option<i64>) -> Result<JournalBatch, String
     flush();
     let Ok(mut h) = host().lock() else { return Err("日志库被锁住".into()) };
     let store = h.store()?;
-    let cursor = store.cursor(sid).map_err(|e| e.to_string())?;
-    let (rows, has_more) = store.page(sid, before, PAGE_ITEMS).map_err(|e| e.to_string())?;
-    let items = rows.iter().filter_map(to_item).collect();
-    Ok(JournalBatch { session_id: sid, cursor, from: 0, items, reset: before.is_none(), has_more })
+    page_in(store, sid, before, PAGE_ITEMS)
 }
 
 /// 从 `floor`（含）起的整份（界面已往上翻到这里，整份重发时不把翻出来的旧内容丢掉）。
@@ -301,7 +353,9 @@ pub(crate) fn from_ord(sid: i64, floor: i64) -> Result<JournalBatch, String> {
     let store = h.store()?;
     let cursor = store.cursor(sid).map_err(|e| e.to_string())?;
     let (rows, has_more) = store.from_ord(sid, floor).map_err(|e| e.to_string())?;
-    Ok(JournalBatch { session_id: sid, cursor, from: 0, items: rows.iter().filter_map(to_item).collect(), reset: true, has_more })
+    let items: Vec<JournalItem> = rows.iter().filter_map(to_item).collect();
+    let turns = missing_turns(store, sid, &items, has_more, true)?;
+    Ok(JournalBatch { session_id: sid, cursor, from: 0, items, turns, reset: true, has_more })
 }
 
 /// 用户说的第一句；日志里没有（老会话没导入过）就是 None。
@@ -318,7 +372,7 @@ pub(crate) fn since(sid: i64, cursor: i64) -> Result<JournalBatch, String> {
     let store = h.store()?;
     let now = store.cursor(sid).map_err(|e| e.to_string())?;
     let rows = store.since(sid, cursor).map_err(|e| e.to_string())?;
-    Ok(JournalBatch { session_id: sid, cursor: now, from: cursor, items: rows.iter().filter_map(to_item).collect(), reset: false, has_more: false })
+    Ok(JournalBatch { session_id: sid, cursor: now, from: cursor, items: rows.iter().filter_map(to_item).collect(), turns: Vec::new(), reset: false, has_more: false })
 }
 
 /// 这条会话的日志是否已经定了来源：从 CLI 会话文件导入过，或是对话模式新开的（[`mark_native`]）。
@@ -438,7 +492,7 @@ pub(crate) fn settle_orphan(app: &tauri::AppHandle, sid: i64) -> bool {
             }
         };
         let cursor = rows.last().map(|r| r.seq).unwrap_or(from);
-        JournalBatch { session_id: sid, cursor, from, items: rows.iter().filter_map(to_item).collect(), reset: false, has_more: false }
+        JournalBatch { session_id: sid, cursor, from, items: rows.iter().filter_map(to_item).collect(), turns: Vec::new(), reset: false, has_more: false }
     };
     emit(app, vec![batch]);
     true
@@ -1195,5 +1249,39 @@ mod tests {
         assert!(matches!(&back[1], ChatItem::ToolUse { kind: ToolKind::Run, detail: Some(ToolDetail::Command { .. }), .. }));
         assert!(matches!(&back[2], ChatItem::ToolResult { is_error: true, exit_code: Some(1), .. }));
         assert!(matches!(&back[3], ChatItem::AssistantText { text, .. } if text == "好了"));
+    }
+
+    /// 长回合超过一页时，首屏尾部页的 `items` 里不含回合行，`turns` 必须补回该回合的回合行，
+    /// 并且 `items` 的起始 `ord` 保持分页下沿不变（不把回合行混进 items 破坏向上翻页）。
+    #[test]
+    fn page_carries_cropped_turn_rows_without_shifting_floor() {
+        use meowo_protocol::journal::JournalTurnState;
+        let store = JournalStore::open_in_memory().unwrap();
+        let write = |id: &str, turn: &str, body: JournalBody, at: i64| JournalWrite {
+            item_id: id.into(),
+            kind: kind_of(&body).into(),
+            turn_id: Some(turn.into()),
+            body: serde_json::to_string(&body).unwrap(),
+            at,
+        };
+        store
+            .write(
+                7,
+                &[
+                    write("turn:t0", "t0", JournalBody::Turn { turn_id: "t0".into(), state: JournalTurnState::Completed, started_at: Some(100), completed_at: Some(200) }, 100),
+                    write("u0", "t0", JournalBody::Message { role: JournalRole::User, text: "旧".into(), state: Some(JournalItemState::Completed) }, 101),
+                    write("turn:t1", "t1", JournalBody::Turn { turn_id: "t1".into(), state: JournalTurnState::Running, started_at: Some(1000), completed_at: None }, 1000),
+                    write("u1", "t1", JournalBody::Message { role: JournalRole::User, text: "继续".into(), state: Some(JournalItemState::Completed) }, 1001),
+                    write("a1", "t1", JournalBody::Message { role: JournalRole::Assistant, text: "第一步".into(), state: Some(JournalItemState::Completed) }, 2000),
+                    write("a2", "t1", JournalBody::Message { role: JournalRole::Assistant, text: "第二步".into(), state: Some(JournalItemState::Completed) }, 3000),
+                ],
+            )
+            .unwrap();
+        let batch = page_in(&store, 7, None, 2).unwrap();
+        assert!(batch.has_more);
+        assert_eq!(batch.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["a1", "a2"]);
+        assert_eq!(batch.turns.len(), 1);
+        assert_eq!(batch.turns[0].id, "turn:t1");
+        assert!(matches!(batch.turns[0].body, JournalBody::Turn { state: JournalTurnState::Running, started_at: Some(1000), .. }));
     }
 }

@@ -95,6 +95,21 @@ export function journalLastUserAt(list: readonly JournalItem[]): number | null {
   return users.length > 0 ? users[users.length - 1].createdAt : null;
 }
 
+/**
+ * 当前运行中回合的开始时刻（毫秒）；没有在跑的回合行时退回最后一条用户消息的时刻。
+ * 长回合超过首屏 200 条分页时，用户消息已被裁出首屏，而后端会在 `JournalBatch.turns` 里
+ * 补回被裁掉的回合行（含 `startedAt`），优先用它能避免每次进入会话计时都从 0 开始（2026-12-17）。
+ */
+export function journalTurnStartedAt(list: readonly JournalItem[]): number | null {
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const item = list[index];
+    if (item.body.kind !== "turn") continue;
+    if (item.body.state === "running") return item.body.startedAt ?? item.createdAt;
+    break;
+  }
+  return journalLastUserAt(list);
+}
+
 /** 用户消息导航。新时间线每条用户消息各有锚点（不像终端会话把连续纯图消息并成一组），所以逐条列。 */
 export function journalNavEntries(list: readonly JournalItem[]): UserNavEntry[] {
   return journalUserMessages(list).flatMap((message) => {

@@ -126,4 +126,33 @@ describe("useJournal", () => {
     expect(result.current.list).toBeNull();
     expect(result.current.ready).toBe(false);
   });
+
+  it("手机缓存回放带截断回合行时：不拉低 floor 且保留 turnRunning 与回合起点", async () => {
+    const turn: JournalItem = {
+      id: "turn:t1", ord: 1, seq: 1, turnId: "t1", createdAt: 1000, updatedAt: 1000,
+      body: { kind: "turn", turnId: "t1", state: "running", startedAt: 1000 },
+    };
+    const tail: JournalItem = { ...editItem("e1", "a.ts"), ord: 250, seq: 250 };
+    api.chatJournalSnapshot.mockResolvedValueOnce({
+      sessionId: 1, from: 0, cursor: 250, reset: true, hasMore: true, items: [tail], turns: [turn],
+    });
+    api.chatJournalSince.mockResolvedValue({
+      sessionId: 1, reset: false, from: 250, cursor: 250, items: [],
+    });
+    const { result, rerender } = renderHook(
+      (id: number) => useJournal({ sessionId: id, live: id > 0, cursorHint: 250 }),
+      { initialProps: 1 },
+    );
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.turnRunning).toBe(true);
+    // 切走再切回：从缓存恢复后翻页 before 仍用 ord=250 而不是 turn 的 ord=1。
+    rerender(0);
+    rerender(1);
+    expect(result.current.turnRunning).toBe(true);
+    api.chatJournalSnapshot.mockResolvedValueOnce({
+      sessionId: 1, from: 0, cursor: 250, reset: false, hasMore: false, items: [],
+    });
+    await result.current.loadEarlier();
+    expect(api.chatJournalSnapshot).toHaveBeenLastCalledWith(1, 250);
+  });
 });

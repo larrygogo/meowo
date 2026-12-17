@@ -84,8 +84,17 @@ export class JournalTimeline {
   }
 
   private merge(batch: JournalBatch) {
+    // 被裁在分页窗口之前的回合行（batch.turns）：不受 floor 过滤，也不参与 floor 计算。
+    // 这样长回合超过首屏分页时，回合行仍在线上，回合状态、计时起点与在跑工具都能拿到，
+    // 而向上翻页（before = floor）不会把中间页跳过。
+    for (const turn of batch.turns ?? []) {
+      const prev = this.items.get(turn.id);
+      if (!prev || prev.seq <= turn.seq) this.items.set(turn.id, turn);
+    }
     for (const item of batch.items) {
-      if (this.floor !== null && item.ord < this.floor) continue;
+      // 回合行（kind === "turn"）不画内容行，它可能在长回合里早就落在 floor 之前；
+      // 回合结束时推送它的更新必须照收，否则前端会一直停在旧的 running 状态（2026-12-17）。
+      if (this.floor !== null && item.ord < this.floor && item.body.kind !== "turn") continue;
       const prev = this.items.get(item.id);
       if (!prev || prev.seq <= item.seq) this.items.set(item.id, item);
     }

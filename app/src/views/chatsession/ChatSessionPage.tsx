@@ -38,8 +38,8 @@ import { JumpToLatest } from "../chat/JumpToLatest";
 import { ChatComposer, type ComposerDraft } from "./ChatComposer";
 import { chatSettingsComposeItem } from "../../features/modelMode/composeBarItems";
 import {
-  journalCompacting, journalContentCount, journalUnseenKind, journalDockFacts, journalHasOutput, journalLastUserAt, journalLiveTool, journalNavEntries,
-  journalPromptHistory, journalShowsAnything,
+  journalCompacting, journalContentCount, journalUnseenKind, journalDockFacts, journalHasOutput, journalLiveTool, journalNavEntries,
+  journalPromptHistory, journalShowsAnything, journalTurnStartedAt,
 } from "./journalFacts";
 import { JournalTranscript } from "./JournalTranscript";
 import type { TaskUpdateCache } from "../../chat/transcriptTodos";
@@ -437,7 +437,7 @@ export function ChatSessionPage(props: Props) {
   const runningSinceRef = useRef<number | null>(null);
   if (!running) runningSinceRef.current = null;
   else runningSinceRef.current ??= Date.now();
-  const lastUserAt = useMemo(() => journalLastUserAt(entries), [entries]);
+  const turnStartedAt = useMemo(() => journalTurnStartedAt(entries), [entries]);
   const navEntries = useMemo(() => journalNavEntries(entries), [entries]);
   // 停靠栏：任务清单的 TaskUpdate 解析按条目 id 缓存（同终端会话 DockWork 里那份的理由），换会话整只丢。
   const dockActivity = turnActivityOf(tone);
@@ -491,7 +491,7 @@ export function ChatSessionPage(props: Props) {
         {ready && running && (
           <RunningBar
             store={cliStatusStore}
-            turnStartedAt={lastUserAt ?? runningSinceRef.current}
+            turnStartedAt={turnStartedAt ?? runningSinceRef.current}
             override={compacting ? t.chat.compacting : null}
             fallbackVerb={hasOutput ? t.chat.working : t.chat.requesting}
             activity={runningActivity}
