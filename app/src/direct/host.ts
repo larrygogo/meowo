@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { connection, gather, signalUrl, wire } from "./channel";
+import { connection, gather, signalUrl, wire, withCandidates } from "./channel";
 import { openSignal, sealSignal, signalKeys } from "./pairing";
 import { mapDirectPort } from "./portMapping";
 
@@ -63,16 +63,20 @@ export function hostDirect(config: Config, respond: Respond, status: (online: bo
       channel.onerror = close;
       serve(channel, config.key, respond);
     };
+    let mapped: ReturnType<typeof mapDirectPort> | undefined;
     try {
       await pc.setRemoteDescription({ type: "offer", sdp });
-      const answer = await gather(pc, await pc.createAnswer());
-      if (peers.get(id) !== close) return;
-      mapping = await mapDirectPort(pc, config.key, sdp, answer);
+      const local = await pc.createAnswer();
+      // 网关不支持映射时要等应答超时，和地址收集同时进行，不叠加等待。
+      mapped = mapDirectPort(pc, config.key, sdp, local.sdp ?? "");
+      const answer = await gather(pc, local);
+      mapping = await mapped;
       if (peers.get(id) !== close) return mapping?.close();
-      const sealed = await sealSignal(await keys, "answer:" + id, mapping?.answer ?? answer);
+      const sealed = await sealSignal(await keys, "answer:" + id, withCandidates(answer, mapping ? [mapping.candidate] : []));
       if (peers.get(id) === close) ws.send(id + sealed);
     } catch {
       close();
+      if (!mapping) void mapped?.then(item => item?.close());
     }
   }
 
