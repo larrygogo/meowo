@@ -165,6 +165,25 @@ describe("ChatWindow 远程门控", () => {
     expect(screen.queryByText("工作区没有改动")).toBeNull();
   });
 
+  it("刷新时网络暂时不可达，保留上次会话直到用户主动返回列表", async () => {
+    markRemoteUi();
+    setNarrow(true);
+    localStorage.setItem("meowo-remote-last-session", "7");
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "get_chat_history") return Promise.reject(new Error("remote/unreachable"));
+      return runningSessionImpl(command, args);
+    });
+    render(<ChatWindow />);
+    await waitFor(() => expect(invoke.mock.calls.some(([command]) => command === "get_chat_history")).toBe(true));
+    await screen.findByText("立即重试");
+    expect(localStorage.getItem("meowo-remote-last-session")).toBe("7");
+    runningSessionWithRepo();
+    fireEvent.click(screen.getByText("立即重试"));
+    await screen.findByText("在跑");
+    fireEvent.click(screen.getByRole("button", { name: "返回会话列表" }));
+    await waitFor(() => expect(localStorage.getItem("meowo-remote-last-session")).toBeNull());
+  });
+
   it("手机远程:首开进会话列表,可选会话并返回,返回后不再恢复上次会话", async () => {
     markRemoteUi();
     setNarrow(true);

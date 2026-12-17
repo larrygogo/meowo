@@ -1634,6 +1634,7 @@ export type Settings = {
   remote_access_port: number;
   /** 远程桥绑定网卡：all = 所有网卡(默认,旧行为) / loopback = 仅本机 / tailscale = 仅 Tailscale。 */
   remote_access_bind: RemoteBindMode;
+  remote_direct_origin?: string;
   /** 手机预览：手机上点对话里的本机链接，经电脑上的代理打开 dev server（remote_preview.rs）。默认开。 */
   remote_preview_enabled: boolean;
   /** 远程访问 token。由 remote_access_info 惰性生成落盘；get_settings 不返回明文(恒空串),
@@ -1982,6 +1983,7 @@ export type RemoteIpCandidate = {
 
 /** 设置页远程访问配对信息（桌面专用命令，不经 /rpc）。 */
 export type RemoteAccessInfo = {
+  direct?: { origin: string; key: string } | null;
   enabled: boolean;
   port: number;
   /** 惰性生成的 token；二维码 URL = http://<ip>:<port>/#token=<token>。 */

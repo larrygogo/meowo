@@ -13,6 +13,8 @@ import { formatBackendError } from "../../i18n/errors";
 import { useSettingsState } from "./state";
 import { Switch, SettingsError, SavedNote, useSavedFlash } from "./widgets";
 import { Dropdown } from "../menu";
+import { DirectAccess } from "./DirectAccess";
+import { listen } from "@tauri-apps/api/event";
 
 /// 端口输入：本地草稿 + 失焦/回车提交（同 NetworkSection 的 UrlInput，避免每键一存打后端）。
 function PortInput({ value, onCommit, conflict }: {
@@ -66,19 +68,21 @@ export function RemoteAccessCard() {
   // patchError 与兄弟分区同款：开关/端口落盘被拒时不能静默回滚（开关自己弹回去零解释）。
   const [settings, patch, patchError, clearPatchError] = useSettingsState();
   const [info, setInfo] = useState<RemoteAccessInfo | null>(null);
-  const [selectedIp, setSelectedIp] = useState<string | null>(null);
+  const [choice, setSelectedIp] = useState<string | null>(null);
   const { shown: copied, flash: flashCopied, fx: copiedFx } = useFlash();
 
   const refresh = useCallback(() => {
     remoteAccessInfo()
       .then((i) => {
         setInfo(i);
-        // 保留用户已选地址；失效或首取时落到首位候选（后端 Tailscale 优先排序）。
-        setSelectedIp((cur) => (cur && i.ips.some((c) => c.ip === cur) ? cur : (i.ips[0]?.ip ?? null)));
       })
       .catch(() => {});
   }, []);
   useEffect(refresh, [refresh]);
+  useEffect(() => {
+    const unsub = listen("direct-changed", refresh);
+    return () => { void unsub.then(fn => fn()); };
+  }, [refresh]);
 
   const enabled = settings?.remote_access_enabled ?? false;
   const port = settings?.remote_access_port ?? 18620;
@@ -119,8 +123,15 @@ export function RemoteAccessCard() {
     { value: "tailscale" as const, label: t.remote.bindTailscale },
   ];
 
-  const url =
-    enabled && selectedIp && info?.token
+  const origin = settings?.remote_direct_origin ?? "";
+  const direct = origin && info?.direct?.origin === origin ? info.direct : null;
+  // 设置落盘早于直连服务启动。只记住用户亲自选的地址，避免旧响应抢走新二维码。
+  const selectedIp = choice && info?.ips.some(c => c.ip === choice)
+    ? choice
+    : direct ? "direct" : info?.ips[0]?.ip ?? null;
+  const url = selectedIp === "direct"
+    ? enabled && direct ? direct.origin + "/#direct=" + direct.key : null
+    : enabled && selectedIp && info?.token
       ? // 二维码按本实例**实际监听**端口生成（boundPort）：多实例共享 settings.json 时
         // info.port 是被另一实例改过的配置值，照它生成会指向别的实例的 server（实拍：
         // dev 改 18622 后，安装版 QR 指向 18622 而它自己还听在 18621）。
@@ -152,6 +163,7 @@ export function RemoteAccessCard() {
     kind === "tailscale" ? t.remote.netTailscale : t.remote.netLan;
   const candidates = info?.ips ?? [];
   const ipOptions = candidates.map((c) => ({ value: c.ip, label: `${kindLabel(c.kind)} · ${c.ip}` }));
+  if (direct) ipOptions.unshift({ value: "direct", label: t.remote.directTitle });
   const selectedKind = candidates.find((c) => c.ip === selectedIp)?.kind ?? null;
   // 启动失败是端口被占：贴在端口行说（换个端口就是解法），不另起一块报错。
   const portConflict = info?.lastError === "remote/port_in_use" ? formatBackendError(info.lastError, t.locale) : null;
@@ -167,6 +179,10 @@ export function RemoteAccessCard() {
         <Switch checked={enabled} onChange={toggle} label={t.remote.enable} />
       </div>
 
+      {enabled && <DirectAccess origin={origin} onChange={next => {
+        setSelectedIp(null);
+        void patch({ remote_direct_origin: next }).then(refreshSettled);
+      }} />}
       <div className="row remote-port-row">
         <div className="row-text">
           <div className="row-label">{t.remote.port}</div>
@@ -236,6 +252,7 @@ export function RemoteAccessCard() {
                 </button>
               </div>
               {regenState?.kind === "done" && <div className="row-desc" role="status">{t.remote.regenerateDone}</div>}
+              {selectedIp === "direct" && <div className="row-desc">{t.remote.directHint}</div>}
               {selectedKind && (
                 <div className="row-desc">
                   {selectedKind === "tailscale" ? t.remote.hintTailscale : t.remote.hintLan}

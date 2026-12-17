@@ -1232,6 +1232,29 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
   color: var(--cc-text);
 }
 
+.remote-gate.direct-gate { z-index: var(--z-modal); }
+.direct-shell { display: contents; }
+.direct-resuming {
+  position: fixed;
+  inset: env(safe-area-inset-top, 0px) 0 auto;
+  z-index: var(--z-modal);
+  height: 3px;
+  overflow: hidden;
+  background: var(--fill-hover);
+  pointer-events: none;
+}
+.direct-resuming::before {
+  content: "";
+  display: block;
+  width: 40%;
+  height: 100%;
+  background: var(--cc-accent);
+  animation: direct-resume var(--dur-indet) ease-in-out infinite alternate;
+}
+@keyframes direct-resume { to { transform: translateX(150%); } }
+@media (prefers-reduced-motion: reduce) {
+  .direct-resuming::before { width: 100%; animation: none; }
+}
 .remote-gate-card {
   width: min(380px, 100%);
   display: flex;

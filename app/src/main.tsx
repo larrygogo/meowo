@@ -79,6 +79,9 @@ const webviewLabel = (() => {
   }
 })();
 const agentBarId = webviewLabel.startsWith("bpbar-") ? Number(webviewLabel.slice(6)) : null;
+if (label === "main" && webviewLabel === "main") {
+  void import("./direct/host").then(({ startDirectHost }) => startDirectHost()).catch(() => {});
+}
 if (agentBarId !== null) document.documentElement.classList.add("agent-bar-host");
 
 // 套用外观设置（明暗/不透明度各窗都套；界面缩放下发贴纸窗与对话窗）。
