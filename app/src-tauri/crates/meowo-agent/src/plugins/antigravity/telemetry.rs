@@ -329,7 +329,11 @@ fn tool_events(timestamp: Option<String>, value: &Value) -> Vec<TranscriptEvent>
     let call_id = str_of(value, "id").to_string();
     let args = value.get("args").filter(|v| !v.is_null());
     let (mcp_name, args) = unwrap_mcp_call(name, args);
-    let name = mcp_name.as_deref().unwrap_or(name);
+    let name = match mcp_name {
+        Some(mcp) => mcp,
+        None => crate::images::canonical_meowo_tool(name, MEOWO_PREFIX),
+    };
+    let name = name.as_str();
     let title = value
         .get("title")
         .and_then(Value::as_str)
@@ -348,7 +352,7 @@ fn tool_events(timestamp: Option<String>, value: &Value) -> Vec<TranscriptEvent>
         kind,
         summary,
         detail,
-        name: crate::images::canonical_meowo_tool(name, MEOWO_PREFIX),
+        name: name.to_string(),
         subagent: subagent_ref,
         plan: None,
     };
@@ -515,15 +519,16 @@ fn tool_kind(name: &str) -> ToolKind {
     }
 }
 
-/// Meowo 发图工具在 agy 里的全名：MCP 工具急加载时注册成 `mcp_<服务器>_<工具>`
-/// （agy 文档 mcp.md「Tool loading」）。
-const SEND_IMAGE: &str = "mcp_meowo_send_image";
-/// Meowo 的 MCP 工具在 agy 里的前缀；对话页上换成统一的 `mcp__meowo__<工具>`。
+/// Meowo 发图工具在对话页上的统一名（急加载 `mcp_meowo_send_image` 先经 `canonical_meowo_tool`
+/// 换成它，懒加载 `call_mcp_tool` 直接拆成它）。
+const SEND_IMAGE: &str = "mcp__meowo__send_image";
+/// Meowo 的 MCP 工具在 agy 急加载时的前缀（agy 文档 mcp.md「Tool loading」）。
 const MEOWO_PREFIX: &str = "mcp_meowo_";
 
 /// agy 懒加载 MCP 时不再按工具注册，模型统一调 `call_mcp_tool`，真正的服务器、工具和参数在
-/// `{ServerName, ToolName, Arguments}` 里（2026-12-17 真机库实测）。拆回急加载时的
-/// `mcp_<服务器>_<工具>` 与内层参数，后面的分类、摘要和 Meowo 卡片识别照旧。
+/// `{ServerName, ToolName, Arguments}` 里（2026-12-17 真机库实测）。直接拆成前端统一的
+/// `mcp__<服务器>__<工具>` 与内层参数（与 ACP / Codex 同一口径，第三方 MCP 也能按「服务 · 工具」
+/// 和插头图标展示）。
 fn unwrap_mcp_call<'a>(
     name: &str,
     args: Option<&'a Value>,
@@ -536,7 +541,7 @@ fn unwrap_mcp_call<'a>(
             let inner = args
                 .and_then(|a| a.get("Arguments"))
                 .filter(|v| !v.is_null());
-            (Some(format!("mcp_{server}_{tool}")), inner)
+            (Some(format!("mcp__{server}__{tool}")), inner)
         }
         None => (None, args),
     }
@@ -712,7 +717,10 @@ mod tests {
         let (name, kind, summary) = call(image).unwrap();
         assert_eq!((name.as_str(), kind, summary.as_str()), ("mcp__meowo__send_image", ToolKind::Image, "改后"));
         let other = r#"{"idx":7,"kind":"tool","id":"c3","name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"get_issue","Arguments":{"n":1}},"status":"done","output":"ok"}"#;
-        assert_eq!(call(other).unwrap().0, "mcp_github_get_issue");
+        assert_eq!(call(other).unwrap().0, "mcp__github__get_issue");
+        let eager = r#"{"idx":8,"kind":"tool","id":"c4","name":"mcp_meowo_send_image","args":{"source":"C:\\b.png","caption":"急加载"},"status":"done","output":"ok"}"#;
+        let (ename, ekind, esummary) = call(eager).unwrap();
+        assert_eq!((ename.as_str(), ekind, esummary.as_str()), ("mcp__meowo__send_image", ToolKind::Image, "急加载"));
     }
 
     /// 审批面板上被拒绝的调用是用户的选择，不标红；真的失败标红并带上错误原文。

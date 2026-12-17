@@ -475,6 +475,7 @@ impl AcpJournal {
         };
         // 已认出的 MCP 工具名不让后续更新改掉：后续更新常只带状态，方言按 kind 猜的名字会把它改回「execute」。
         let known_mcp = prev.as_ref().map(|p| p.name.clone()).filter(|n| n.starts_with("mcp__"));
+        let had_mcp = known_mcp.is_some();
         let name = known_mcp
             .or_else(|| (self.dialect.tool_name)(u))
             .or_else(|| s(u, "name").map(str::to_string))
@@ -484,7 +485,12 @@ impl AcpJournal {
             .or_else(|| s(u, "title").map(str::to_string))
             .or_else(|| s(u, "kind").map(str::to_string))
             .unwrap_or_else(|| "tool".into());
-        let title = s(u, "title").map(str::to_string).or_else(|| prev.as_ref().map(|p| p.title.clone())).unwrap_or_else(|| name.clone());
+        // 后续只带状态的更新常仍带 agy 的泛化标题「MCP Tool xxx」，不让它盖掉已提好的参数摘要或发图说明。
+        let incoming_title = s(u, "title").filter(|t| !(had_mcp && t.starts_with("MCP Tool ")));
+        let mut title = incoming_title
+            .map(str::to_string)
+            .or_else(|| prev.as_ref().map(|p| p.title.clone()))
+            .unwrap_or_else(|| name.clone());
         let mut kind = s(u, "kind").map(|k| kind_of(Some(k))).or_else(|| prev.as_ref().map(|p| p.kind)).unwrap_or(ToolKind::Other);
         if kind == ToolKind::Run && name.starts_with("mcp__") {
             kind = ToolKind::Other;
@@ -495,7 +501,11 @@ impl AcpJournal {
             // 发图：对话页按 Image 类画图片消息（与 codex_journal 同一个口径）。
             kind = ToolKind::Image;
             if u["rawInput"].is_object() {
-                detail = meowo_agent::images::send_image_call(&u["rawInput"]).2.or(detail);
+                let (_, summary, d) = meowo_agent::images::send_image_call(&u["rawInput"]);
+                if !summary.is_empty() {
+                    title = summary;
+                }
+                detail = d.or(detail);
             }
         } else if let Some((k, d)) = diff_detail(&u["content"]) {
             kind = k;
@@ -503,10 +513,12 @@ impl AcpJournal {
         } else if let Some((k, d)) = (kind == ToolKind::Edit && detail.is_none()).then(|| input_edit_detail(&u["rawInput"])).flatten() {
             kind = k;
             detail = Some(d);
-        } else if let Some(command) = u["rawInput"]["command"].as_str().filter(|c| !c.is_empty()) {
-            kind = ToolKind::Run;
-            let description = s(&u["rawInput"], "description").map(str::to_string);
-            detail = Some(ToolDetail::Command { command: command.to_string(), description });
+        } else if !name.starts_with("mcp__") {
+            if let Some(command) = u["rawInput"]["command"].as_str().filter(|c| !c.is_empty()) {
+                kind = ToolKind::Run;
+                let description = s(&u["rawInput"], "description").map(str::to_string);
+                detail = Some(ToolDetail::Command { command: command.to_string(), description });
+            }
         }
         let output = output_text(u).map(cap).or_else(|| prev.as_ref().and_then(|p| p.output.clone()));
         let exit = u["rawOutput"]["exitCode"].as_i64().or_else(|| prev.as_ref().and_then(|p| p.exit));
@@ -1018,8 +1030,69 @@ mod tests {
             })),
             4,
         );
-        assert!(matches!(&image[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Image, detail: Some(ToolDetail::Image { source, .. }), .. }
-            if name == "mcp__meowo__send_image" && source == "C:/a.png"));
+        assert!(matches!(&image[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Image, title, detail: Some(ToolDetail::Image { source, .. }), .. }
+            if name == "mcp__meowo__send_image" && title == "改后" && source == "C:/a.png"));
+        let image_done = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "c2", "kind": "execute",
+                "title": "MCP Tool send_image", "status": "completed",
+                "content": [{"type": "content", "content": {"type": "text", "text": "[Image: source: C:/a.png]"}}]
+            })),
+            5,
+        );
+        assert!(matches!(&image_done[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Image, title, detail: Some(ToolDetail::Image { source, .. }), .. }
+            if name == "mcp__meowo__send_image" && title == "改后" && source == "C:/a.png"));
+
+        // 早期空 ServerName/ToolName 不锁死名字，后续更新补上真名后恢复识别。
+        j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call", "toolCallId": "c3", "name": "call_mcp_tool", "kind": "execute",
+                "title": "MCP Tool show_html", "status": "pending",
+                "rawInput": {"ServerName": "", "ToolName": "", "Arguments": {}}
+            })),
+            6,
+        );
+        let recovered = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "c3", "kind": "execute",
+                "title": "MCP Tool show_html", "status": "in_progress",
+                "rawInput": {"ServerName": "meowo", "ToolName": "show_html", "Arguments": {"html": "<p>ok</p>"}}
+            })),
+            7,
+        );
+        assert!(matches!(&recovered[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Other, .. } if name == "mcp__meowo__show_html"));
+
+        // 非卡片 MCP 标题取参数 JSON 且不被后续泛化标题覆盖；参数带 command 也不被劫持成命令行工具。
+        let nav = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call", "toolCallId": "c4", "name": "call_mcp_tool", "kind": "execute",
+                "title": "MCP Tool browser_navigate", "status": "in_progress",
+                "rawInput": {"ServerName": "meowo", "ToolName": "browser_navigate", "Arguments": {"url": "https://ippure.com/"}}
+            })),
+            8,
+        );
+        assert!(matches!(&nav[0].body, JournalBody::ToolCall { name, title, .. }
+            if name == "mcp__meowo__browser_navigate" && title == r#"{"url":"https://ippure.com/"}"#));
+        let nav_done = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "c4", "kind": "execute",
+                "title": "MCP Tool browser_navigate", "status": "completed"
+            })),
+            9,
+        );
+        assert!(matches!(&nav_done[0].body, JournalBody::ToolCall { title, .. }
+            if title == r#"{"url":"https://ippure.com/"}"#));
+
+        let mcp_cmd = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call", "toolCallId": "c5", "name": "call_mcp_tool", "kind": "execute",
+                "title": "MCP Tool exec", "status": "in_progress",
+                "rawInput": {"ServerName": "ssh", "ToolName": "exec", "Arguments": {"command": "ls", "host": "box"}}
+            })),
+            10,
+        );
+        assert!(matches!(&mcp_cmd[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Other, detail: None, .. }
+            if name == "mcp__ssh__exec"));
     }
 
     /// qwen-code 0.29.1 源码（createTranscriptToolCallStartUpdate）：没有 name，真名在 `_meta.toolName`，title 是描述。
