@@ -117,6 +117,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use tauri::Manager;
 
+pub(crate) mod direct;
+
 /// token 最短长度（十六进制字符数，= 16 字节熵）。手改 settings.json 塞短 token 属
 /// 自毁行为，这里拦下：门都不开，好过开一扇纸门。generate_token 产出 64 位。
 const MIN_TOKEN_LEN: usize = 32;
@@ -359,6 +361,8 @@ pub(crate) struct RemoteRuntime {
 
 #[derive(Default)]
 struct RuntimeInner {
+    direct: Option<direct::DirectConfig>,
+    mappings: std::collections::HashMap<String, direct::mapping::Active>,
     running: Option<Running>,
     /// 最近一次启动失败原因（端口被占/token 缺失…），设置页（PR4）据此显示。
     last_error: Option<String>,
@@ -490,6 +494,7 @@ pub(crate) struct IpCandidate {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RemoteAccessInfo {
+    direct: Option<direct::DirectConfig>,
     enabled: bool,
     port: u32,
     /// 惰性生成并持久化的 token；二维码 URL = `http://<ip>:<port>/#token=<token>`。
@@ -517,15 +522,17 @@ pub(crate) async fn remote_access_info(app: tauri::AppHandle) -> Result<RemoteAc
     })
     .await
     .map_err(|e| e.to_string())??;
-    let (last_error, bound_port) = {
+    let (last_error, bound_port, direct) = {
         let runtime = app.state::<RemoteRuntime>();
         let inner = runtime.inner.lock().unwrap_or_else(|e| e.into_inner());
         (
             inner.last_error.clone(),
             inner.running.as_ref().map(|r| r.port),
+            inner.direct.clone(),
         )
     };
     Ok(RemoteAccessInfo {
+        direct,
         enabled: settings.remote_access_enabled,
         port: settings.remote_access_port,
         token: settings.remote_access_token,
@@ -707,11 +714,15 @@ fn token_matches(expected: &str, provided: &str) -> bool {
 pub(crate) fn apply(app: &tauri::AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        // 读盘和切换放在同一把锁下，快速关开时避免较早读出的旧凭据最后生效。
+        let runtime = app.state::<RemoteRuntime>();
+        let _serial = runtime.apply_lock.lock().await;
         let Ok(settings) =
             tauri::async_runtime::spawn_blocking(crate::settings::load_settings).await
         else {
             return;
         };
+        direct::update(&app, &settings);
         apply_with(
             &app,
             settings.remote_access_enabled,
@@ -731,7 +742,6 @@ async fn apply_with(
     bind_mode: &str,
 ) {
     let runtime = app.state::<RemoteRuntime>();
-    let _serial = runtime.apply_lock.lock().await;
 
     let set_error = |error: Option<String>| {
         let mut inner = runtime.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -2842,6 +2852,30 @@ Connection: close
     }
 
     #[test]
+    fn direct_pairing_tracks_access_and_never_reuses_http_credentials() {
+        let token = "ab".repeat(32);
+        let origin = "https://p2p.meowo.io";
+        let key = |enabled, url: &str, secret: &str| {
+            direct::config(enabled, url, secret).map(|c| c.key)
+        };
+        assert_eq!(key(false, origin, &token), None);
+        for url in ["", "http://insecure.workers.dev", "https://u@x.y.workers.dev", "https://x.y.workers.dev.evil", "https://x.y.workers.dev/path"] {
+            assert_eq!(key(true, url, &token), None);
+        }
+        assert_eq!(key(true, origin, ""), None);
+        let first = key(true, origin, &token).unwrap();
+        assert_eq!(key(true, "https://p2p.meowo.io.example.com", &token), None);
+        assert!(key(true, "https://meowo.example.workers.dev", &token).is_some());
+        assert_eq!(first.len(), 64);
+        assert_ne!(first, token);
+        assert_ne!(key(true, origin, &"cd".repeat(32)), Some(first.clone()));
+        assert_ne!(key(true, "https://new.example.workers.dev", &token), Some(first));
+        for name in ["direct_request", "direct_config", "direct_port_open", "direct_port_close", "remote_access_info", "regenerate_remote_token"] {
+            assert!(!BRIDGED_COMMANDS.contains(&name));
+        }
+    }
+
+    #[test]
     fn token_compare_rejects_mismatch_and_empty() {
         assert!(token_matches("abcd", "abcd"));
         assert!(!token_matches("abcd", "abce"));
@@ -3018,6 +3052,7 @@ Connection: close
     #[test]
     fn remote_access_info_serializes_camel_case() {
         let info = RemoteAccessInfo {
+            direct: None,
             enabled: true,
             port: 18620,
             token: "tok".into(),

@@ -95,6 +95,9 @@ export const ENTRIES: ErrorEntry[] = [
   // 改成 `remote/<code>` 结构化 reason（与后端「模块/代码」同规），文案落回这里。
   // 不说「正在重试」：轮询会自己重试，但发消息等一次性请求超时就是失败了，那样说是误导。
   { m: "remote/timeout", exact: true, zh: "连不上桌面端，请求超时", en: "Couldn't reach the desktop app. The request timed out." },
+  { m: "remote/unreachable", exact: true, zh: "直连中断，请重新连接", en: "P2P connection lost. Please reconnect." },
+  { m: "remote/http_413", exact: true, zh: "内容超过直连大小限制，请改用局域网或 Tailscale", en: "This exceeds the P2P size limit. Use LAN or Tailscale." },
+  { m: "preview/direct", exact: true, zh: "预览本机网页请通过局域网或 Tailscale 连接", en: "Connect over LAN or Tailscale to preview local sites." },
   // 远程桥 git 只读命令的收口（remote.rs ensure_session_dir / 改动清单校验）。
   { m: "remote/not_session_dir", exact: true, zh: "只能查看会话目录里的改动", en: "Only changes in the session folder can be viewed" },
   // 手机预览（remote_preview.rs）：点对话里的本机链接打不开时，就地显示在链接后面。

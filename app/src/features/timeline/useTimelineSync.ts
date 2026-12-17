@@ -190,10 +190,10 @@ export function useTimelineSync({
       takeRestoredSession(sessionId);
     } catch (error) {
       if (activeSessionRef.current !== sessionId) return;
-      // 远程从 localStorage 恢复的会话可能已被删/归档:恒失败会卡在「读取失败」,
-      // 空态与自动拉抽屉都进不去。首败即放弃恢复回「选会话」空态(误伤瞬时网络
-      // 抖动可接受——抽屉在场,点回去即可);用户手选的会话不受此影响。
-      if (takeRestoredSession(sessionId)) {
+      // 手机刷新时先挂载会话再建立直连。网络暂时不可达时保留恢复目标，
+      // 等下一次轮询；已删除或归档的会话仍回到列表。
+      const unavailable = error instanceof Error && ["remote/unreachable", "remote/timeout"].includes(error.message);
+      if (!unavailable && takeRestoredSession(sessionId)) {
         try {
           localStorage.removeItem(REMOTE_LAST_SESSION_KEY);
         } catch {

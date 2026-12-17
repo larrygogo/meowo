@@ -10,6 +10,8 @@ import { markRemoteUi, REMOTE_SETTINGS_EVENT, REMOTE_SETTINGS_PULL_EVENT } from 
 import { installRemoteTransport, getToken } from "./transport";
 import { getSettings } from "../api";
 import { TokenGate } from "./TokenGate";
+import { directMode } from "../direct/client";
+import { DirectGate } from "../direct/DirectGate";
 import { RemoteApp } from "./RemoteApp";
 import { bootI18n, I18nProvider, useT } from "../i18n";
 import { WindowErrorBoundary } from "../ErrorBoundary";
@@ -24,6 +26,7 @@ import { keepFormFieldInView } from "./formFieldInView";
 import { remoteChatText } from "../chatTextSize";
 
 markRemoteUi();
+const PairingGate = directMode ? DirectGate : TokenGate;
 installRemoteTransport();
 installInputModality();
 bootAppearance({ scale: false });
@@ -107,9 +110,9 @@ void bootI18n().then(() => {
         {/* 渲染崩溃时整页换成「出错了 / 重新加载」，不白屏（ErrorBoundary.tsx）。 */}
         <WindowErrorBoundary>
           <React.Suspense fallback={<RemoteBoot />}>
-            <TokenGate onReady={pullSettings}>
+            <PairingGate onReady={pullSettings}>
               <RemoteApp />
-            </TokenGate>
+            </PairingGate>
           </React.Suspense>
         </WindowErrorBoundary>
         <RemoteTitle />

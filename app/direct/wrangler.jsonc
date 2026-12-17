@@ -1,0 +1,16 @@
+{
+  "name": "meowo-direct",
+  "main": "./worker.mjs",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "../dist-direct",
+    "binding": "ASSETS",
+    "run_worker_first": ["/signal/*"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
+}

@@ -332,6 +332,7 @@ async fn check_update_inner(
     {
         let handle = app.clone();
         builder = builder.on_before_exit(move || {
+            remote::direct::mapping::shutdown(&handle);
             // Codex app-server 不在 TUI 的进程树里，收托管终端杀不到它（做空 R1）。
             lead_native::codex_app_server::retire_all();
             crate::acp::retire_all();
@@ -2045,6 +2046,10 @@ pub fn run() {
             get_sticker_window_state,
             set_sticker_window_state,
             remote::remote_access_info,
+            remote::direct::direct_config,
+            remote::direct::mapping::direct_port_open,
+            remote::direct::mapping::direct_port_close,
+            remote::direct::direct_request,
             remote::regenerate_remote_token,
             push::test_bark_push,
             mark_onboarding_seen,
@@ -2323,6 +2328,7 @@ pub fn run() {
             // 一并残留）。同时删掉 approval-broker.json，否则下一个 reporter 会拿着已失效的
             // 端点去连一个可能已被回收的端口。
             if matches!(event, tauri::RunEvent::Exit) {
+                remote::direct::mapping::shutdown(app);
                 // Codex app-server 由 Meowo 直接 spawn、不在 ConPTY 里：不收就会带着正在跑的回合在后台
                 // 无人看着继续（做空 R1）。
                 lead_native::codex_app_server::retire_all();
