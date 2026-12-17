@@ -36,7 +36,7 @@ fn two_reporters() {
         let call = if session == 1 {
             json!({"name":"memory_save","arguments":{"scope":"project","text":"fixture-486","review":false}})
         } else {
-            json!({"name":"session_context","arguments":{}})
+            json!({"name":"session_context","arguments":{"query":"fixture-486"}})
         };
         writeln!(
             process.stdin.take().unwrap(),
@@ -65,7 +65,7 @@ fn two_reporters() {
         };
         let mut reply = match tool.as_str() {
             "memory_save" => scopes::persist(&db, &scopes, session, &args).unwrap(),
-            "session_context" => json!({"text":render(&db,&scopes,"",session)}),
+            "session_context" => json!({"text":render(&db,&scopes,&query_text(&args),session)}),
             _ => panic!(),
         };
         reply["ok"] = json!(true);

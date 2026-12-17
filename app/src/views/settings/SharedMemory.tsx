@@ -1,37 +1,76 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { MemoryAutomation } from "./MemoryAutomation";
 import { busyProps } from "../../busyButton";
+import { Dropdown } from "../menu";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { SearchHint } from "./InfoTip";
 import { Icon } from "../../icons/Icon";
 import { icAlert, icChevronDown, icClose, icRefresh, icSearch } from "../../icons/glyphs";
 
-export type Memory = { id: number; scope: string; text: string; session: number; last_session?: number | null; archived?: boolean; pending: boolean; expired: boolean };
+export type Memory = {
+  kind?: "decision" | "preference" | "correction" | "fact" | "lesson" | "task";
+  suggestion?: "outdated" | "duplicate" | "forget";
+  reference?: number;
+  topic?: string;
+  keywords?: string;
+  version?: number;
+  previous?: number;
+  conflict?: boolean;
+  feedback?: "irrelevant" | "helpful" | "outdated";
+  id: number; scope: string; text: string; session: number; last_session?: number | null; archived?: boolean; pending: boolean; expired: boolean };
 
 function folderName(path: string): string {
   const parts = path.split(/[\\/]+/).filter(Boolean);
   return parts.at(-1) ?? path;
 }
 
-export function SharedMemory({ pendingItems }: { pendingItems?: Memory[] }) {
+export function SharedMemory({ pendingItems, expanded = false }: { pendingItems?: Memory[]; expanded?: boolean }) {
   const t = useT();
   const labels = t.settings.sharedMemory;
-  const [open, setOpen] = useState(!!pendingItems);
+  const [open, setOpen] = useState(!!pendingItems || expanded);
+  const [filter, setFilter] = useState<"all" | "active" | "conflicts" | "tasks" | "history" | "pendingTitle" | "cleanup">("all");
+  const [historyId, setHistoryId] = useState<number>();
+  useEffect(() => {
+    if (!expanded) return;
+    let active = true;
+    invoke<Memory[]>("shared_memory_list").then(
+      result => { if (active && Array.isArray(result)) setItems(result); },
+      reason => { if (active) setError(formatBackendError(reason, t.locale)); },
+    );
+    return () => { active = false; };
+  }, [expanded, t.locale]);
   const [items, setItems] = useState<Memory[] | undefined>(pendingItems);
+  const [scope, setScope] = useState("*");
+  const [bulk, setBulk] = useState(false);
+  const [selection, setSelection] = useState<number[]>([]);
+  const [forgetting, setForgetting] = useState(false);
+  const [options, setOptions] = useState(!expanded);
   const [query, setQuery] = useState("");
   const [confirm, setConfirm] = useState<number>();
   const [draft, setDraft] = useState<Memory>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  async function refresh(remove?: number, update?: Memory) {
+  function resetSelection() {
+    setConfirm(undefined);
+    setSelection([]);
+    setForgetting(false);
+  }
+
+  async function refresh(remove?: number, update?: Memory, action?: "approve" | "forget" | "keep" | "archive", target?: Memory) {
     if (busy) return;
     setBusy(true);
     setError("");
     setConfirm(undefined);
     try {
+      if (action) {
+        const targets = target ? [target] : action === "approve" ? approvable : action === "archive" ? toArchive : selected;
+        await invoke("shared_memory_batch", {
+          action, entries: targets.map(({ id, version }) => ({ id, version: version ?? 1 })),
+        });
+      }
       if (update) {
         await invoke("shared_memory_approve", { id: update.id, text: update.text });
         setDraft(undefined);
@@ -40,8 +79,17 @@ export function SharedMemory({ pendingItems }: { pendingItems?: Memory[] }) {
         await invoke("shared_memory_forget", { id: remove });
         setItems(current => current?.filter(item => item.id !== remove));
       }
-      setItems(await invoke<Memory[]>("shared_memory_list"));
+      resetSelection();
+      const updated = await invoke<Memory[]>("shared_memory_list");
+      setItems(updated);
+      if (scope !== "*" && !updated.some(entry => entry.scope === scope)) setScope("*");
     } catch (reason) {
+      if (action && reason === "memory/changed") {
+        resetSelection();
+        setBulk(false);
+        const current = await invoke<Memory[]>("shared_memory_list").catch(() => undefined);
+        if (current) setItems(current);
+      }
       setError(formatBackendError(reason, t.locale));
     } finally {
       setBusy(false);
@@ -54,12 +102,32 @@ export function SharedMemory({ pendingItems }: { pendingItems?: Memory[] }) {
     if (next) void refresh();
   }
 
-  const visible = pendingItems ? items?.filter(item => item.pending && !item.archived) : items;
-  const matches = visible?.filter(item => `${item.text} ${item.scope}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const matches = items?.filter(item => {
+    if (pendingItems && (!(item.pending || item.suggestion) || item.archived)) return false;
+    if (scope !== "*" && scope !== item.scope) return false;
+    switch (filter) {
+      case "active": if (item.archived || item.pending || item.expired) return false; break;
+      case "conflicts": if (!item.conflict || item.archived) return false; break;
+      case "tasks": if (item.kind !== "task") return false; break;
+      case "pendingTitle": if (!(item.pending || item.suggestion) || item.archived) return false; break;
+      case "cleanup": if (!item.suggestion) return false; break;
+      case "history": if (!item.archived) return false; break;
+    }
+    return [item.text, item.scope, item.topic, item.keywords].join(" ").toLowerCase().includes(query.trim().toLowerCase());
+  });
+
+  const selected = matches?.filter(item => selection.includes(item.id)) ?? [];
+  const toArchive = selected.filter(item => item.suggestion && item.suggestion !== "forget");
+  const approvable = selected.filter(item => item.pending && !item.archived && !item.conflict && !item.previous);
+  const scopes = Array.from(new Set(items?.filter(item => !pendingItems || ((item.pending || item.suggestion) && !item.archived)).map(item => item.scope)));
+  const scopeOptions = [{ value: "*", label: labels.allScopes }, ...scopes.map(value => ({
+    value, label: value.startsWith("workspace:") ? labels.workspace + " · " + folderName(value) : folderName(value) || labels.global,
+    sub: value || undefined,
+  }))];
 
   return (
     <div className="row-card sm-card">
-      {!pendingItems && <button
+      {!pendingItems && !expanded && <button
         type="button"
         className="row sm-head"
         aria-expanded={open}
@@ -76,9 +144,24 @@ export function SharedMemory({ pendingItems }: { pendingItems?: Memory[] }) {
       </button>}
 
       {open && <>
-        {!pendingItems && <MemoryAutomation />}
+        {!pendingItems && !expanded && <MemoryAutomation />}
         <div className="row row-col sm-controls">
-          <div className="sm-toolbar">
+          {!pendingItems && <div className="sm-toolbar" style={{ flexWrap: "wrap" }}>
+            {(["all", "active", "pendingTitle", "cleanup", "conflicts", "tasks", "history"] as const).map(key => (
+              <button
+                key={key}
+                type="button"
+                className={"sbtn sr-btn-sm" + (filter === key ? "" : " btn-ghost")}
+                aria-pressed={filter === key}
+                disabled={!!draft}
+                onClick={() => { setFilter(key); resetSelection(); }}
+              >{labels[key]}</button>
+            ))}
+          </div>}
+          <div className="sm-toolbar sm-find">
+            {scopes.length > 1 && <Dropdown label={labels.allScopes} value={scope}
+              options={scopeOptions} disabled={!!draft} busy={busy}
+              onChange={value => { setScope(value); resetSelection(); }} />}
             <div className="sm-search">
               <Icon glyph={icSearch} size={14} className="sm-search-ico" />
               <input
@@ -86,27 +169,55 @@ export function SharedMemory({ pendingItems }: { pendingItems?: Memory[] }) {
                 className="sm-search-input"
                 aria-label={labels.search}
                 placeholder={labels.search}
+                readOnly={!!draft || busy}
                 value={query}
-                onChange={event => { setQuery(event.target.value); setConfirm(undefined); }}
+                onChange={event => { setQuery(event.target.value); resetSelection(); }}
               />
-              {query && (
+              {query && !draft && (
                 <button
                   type="button"
                   className="sm-search-clear"
                   aria-label={t.settings.searchClear}
                   data-tip={t.settings.searchClear}
-                  onClick={() => { setQuery(""); setConfirm(undefined); }}
+                  onClick={() => { setQuery(""); resetSelection(); }}
                 >
                   <Icon glyph={icClose} size={12} />
                 </button>
               )}
             </div>
-            <button type="button" className="sbtn sm-refresh" {...busyProps(busy, () => refresh())}>
+            <button type="button" className="sbtn" disabled={!!draft}
+              {...busyProps(busy, () => { resetSelection(); setBulk(!bulk); })}>
+              {bulk ? labels.cancel : labels.bulk}
+            </button>
+            <button type="button" className="sbtn sm-refresh" aria-label={labels.refresh} disabled={!!draft} {...busyProps(busy, () => refresh())}>
               <Icon glyph={icRefresh} size={14} className={busy ? "sm-spin" : undefined} />
-              <span>{labels.refresh}</span>
+
             </button>
           </div>
-          {!pendingItems && <div className="row-desc is-full sm-hint">{labels.hint}</div>}
+          {bulk && <div className="sm-toolbar sm-batch">
+            <button type="button" className="sbtn sr-btn-sm" {...busyProps(busy, () => {
+              setSelection(selected.length ? [] : matches?.map(item => item.id) ?? []);
+              setForgetting(false);
+            })}>{selected.length ? labels.deselect : labels.selectResults}</button>
+            <span role="status">{labels.chosen(selected.length)}</span>
+            {approvable.length > 0 && !forgetting &&
+              <button type="button" className="sbtn sr-btn-sm" {...busyProps(busy, () => refresh(undefined, undefined, "approve"))}>
+                {labels.acceptCount(approvable.length)}
+              </button>}
+            {toArchive.length > 0 && !forgetting &&
+              <button type="button" className="sbtn sr-btn-sm" {...busyProps(busy, () => refresh(undefined, undefined, "archive"))}>
+                {labels.archive} {toArchive.length}
+              </button>}
+            {selected.length > 0 && <button type="button" className="sbtn sr-btn-sm sm-btn-danger"
+              {...busyProps(busy, () => forgetting ? refresh(undefined, undefined, "forget") : setForgetting(true))}>
+              {forgetting ? labels.confirmCount(selected.length) : labels.removeCount(selected.length)}
+            </button>}
+            {selected.some(item => item.conflict) && <span>{labels.manualConflict}</span>}
+          </div>}
+          {expanded && <button type="button" className="sbtn btn-ghost sr-btn-sm sm-options" aria-expanded={options}
+            onClick={() => setOptions(!options)}>{labels.options}
+            <Icon glyph={icChevronDown} size={14} className={"sr-chev" + (options ? " is-open" : "")} />
+          </button>}
           {error && (
             <div role="alert" className="sr-alert">
               <Icon glyph={icAlert} size={14} className="sr-alert-ico" />
@@ -115,28 +226,47 @@ export function SharedMemory({ pendingItems }: { pendingItems?: Memory[] }) {
           )}
         </div>
 
+        {expanded && options && <>
+          <MemoryAutomation />
+          <div className="row"><div className="row-desc sm-hint">{labels.hint}</div></div>
+        </>}
         {!busy && !error && matches?.length === 0 && (
           <div className="sm-empty">{labels.empty}</div>
         )}
 
         {matches?.map(item => {
+          const reference = item.reference && items?.find(entry => entry.id === item.reference);
+          const previous = item.previous && items?.find(entry => entry.id === item.previous);
           const editing = draft?.id === item.id;
           const confirming = confirm === item.id;
           return (
             <div className="row sm-item" key={item.id}>
+              {bulk && <input type="checkbox" className="sm-checkbox" aria-label={item.text}
+                checked={selection.includes(item.id)} onChange={event => {
+                  if (busy) return;
+                  setForgetting(false);
+                  setSelection(event.target.checked ? [...selection, item.id] : selection.filter(id => id !== item.id));
+                }} />}
               <div className="row-text sm-item-text">
                 {editing ? (
-                  <input
+                  <textarea
+                    rows={3}
                     className="ns-input sm-edit-input"
                     value={draft.text}
                     aria-label={labels.edit}
                     readOnly={busy}
                     autoFocus
                     onKeyDown={event => {
-                      if (event.key === "Enter" && !busy && draft.text.trim()) void refresh(undefined, draft);
-                      else if (event.key === "Escape" && !busy) setDraft(undefined);
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        if (!busy && draft.text.trim()) void refresh(undefined, draft);
+                      } else if (event.key === "Escape" && !busy) {
+                        event.stopPropagation();
+                        setDraft(undefined);
+                      }
                     }}
-                    onChange={event => setDraft({ ...draft, text: event.target.value })}
+                    onChange={event => setDraft({ ...draft, text: event.target.value.replace(/[\r\n]+/g, " ") })}
                   />
                 ) : (
                   <div className="row-label sm-item-body">{item.text}</div>
@@ -146,12 +276,34 @@ export function SharedMemory({ pendingItems }: { pendingItems?: Memory[] }) {
                     {item.scope.startsWith("workspace:") ? labels.workspace + " · " + folderName(item.scope) : item.scope ? folderName(item.scope) : labels.global}
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span>{labels.session} #{item.session}</span>
+                  <button type="button" className="sbtn btn-ghost sr-btn-sm" onClick={() => {
+                    void invoke("open_chat_window", { sessionId: item.session }).catch(reason => setError(formatBackendError(reason, t.locale)));
+                  }}>{labels.session} #{item.session}</button>
+                  {item.pending && !item.archived && <span className="sm-state">{item.conflict ? labels.conflicts : labels.review}</span>}
+                  {item.kind && <span>{labels.types[item.kind]}</span>}
+                  {item.feedback && <span>{labels.reactions[item.feedback]}</span>}
                   {item.last_session != null && <span>{labels.recalled} #{item.last_session}</span>}
+                  {previous && !item.conflict && (
+                    <button type="button" className="sbtn btn-ghost sr-btn-sm"
+                      aria-expanded={historyId === item.id}
+                      onClick={() => setHistoryId(historyId === item.id ? undefined : item.id)}>
+                      {labels.history} · v{item.version}
+                    </button>
+                  )}
                 </div>
+                {item.suggestion && <div className="row-desc">
+                  <span className="sm-state">{labels.reasons[item.suggestion]}</span>
+                  {reference && <div>{reference.text}</div>}
+                </div>}
+                {previous && (item.conflict || historyId === item.id) && (
+                  <div className="row-desc">
+                    <span>{item.conflict ? labels.replacing : labels.previous} · #{previous.session}</span>
+                    <div>{previous.text}</div>
+                  </div>
+                )}
               </div>
 
-              <div className="sm-item-actions">
+              {!bulk && <div className="sm-item-actions">
                 {editing ? <>
                   <button type="button" className="sbtn sr-btn-sm" {...busyProps(busy, () => setDraft(undefined))}>
                     {labels.cancel}
@@ -176,23 +328,33 @@ export function SharedMemory({ pendingItems }: { pendingItems?: Memory[] }) {
                     {labels.confirm}
                   </button>
                 </> : <>
+                  {item.suggestion && <>
+                    <button type="button" className="sbtn sr-btn-sm" disabled={!!draft}
+                      {...busyProps(busy, () => refresh(undefined, undefined, "keep", item))}>{labels.keep}</button>
+                    {item.suggestion !== "forget" && <button type="button" className="sbtn sr-btn-sm" disabled={!!draft}
+                      {...busyProps(busy, () => refresh(undefined, undefined, "archive", item))}>{labels.archive}</button>}
+                  </>}
+                  {item.pending && !item.archived && !item.conflict && !item.previous &&
+                    <button type="button" className="sbtn sr-btn-sm" disabled={!!draft}
+                      {...busyProps(busy, () => refresh(undefined, item))}>{labels.quick}</button>}
                   <button
                     type="button"
                     className={"sbtn sr-btn-sm" + (item.expired || item.pending ? " sm-btn-warn" : "")}
                     disabled={!!draft}
                     {...busyProps(busy, () => setDraft(item))}
                   >
-                    {item.archived ? labels.archived : item.expired ? labels.expired : item.pending ? labels.review : labels.edit}
+                    {item.archived ? labels.archived : item.expired ? labels.expired : item.conflict ? labels.review : labels.edit}
                   </button>
                   <button
                     type="button"
                     className="sbtn btn-ghost sr-btn-sm sm-btn-forget"
+                    disabled={!!draft}
                     {...busyProps(busy, () => setConfirm(item.id))}
                   >
                     {labels.forget}
                   </button>
                 </>}
-              </div>
+              </div>}
             </div>
           );
         })}

@@ -1401,9 +1401,9 @@ export function ChatWindow() {
   const usageInSidebar = isMac() && panes.dockedSidebar && !settingsOpen;
   const statusBar = useMemo(() => !remoteUi() ? (
     <div className="chat-statusbar-wrap">
-      <ChatStatusBar inSidebar={usageInSidebar} />
+      <ChatStatusBar inSidebar={usageInSidebar} sessionId={sessionId} />
     </div>
-  ) : null, [usageInSidebar]);
+  ) : null, [usageInSidebar, sessionId]);
   const dialogMounts = <ChatWindowDialogs
     annotation={composerFiles.annotating ? {
       path: composerFiles.annotating.path,

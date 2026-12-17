@@ -46,6 +46,9 @@ export function MemoryAutomation() {
         <div className="row-text">
           <span className="row-label">{labels.auto}</span>
           <span className="row-desc">{labels.autoHint}</span>
+          {state.enabled && !state.spaces.some(space => space.enabled) && (
+            <span className="row-desc">{labels.noSpace}</span>
+          )}
           <span className="row-desc">{labels.today} {state.used}/{state.limit}</span>
         </div>
         <Switch label={labels.auto} checked={state.enabled} busy={busy} onChange={() => void change({ enabled: !state.enabled })} />
