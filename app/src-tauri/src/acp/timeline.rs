@@ -75,6 +75,12 @@ pub(crate) struct Assembler {
     settled_set: HashSet<String>,
 }
 
+/// 开始和完成复用同一条日志。开始时只更新运行条，避免提前画出「上下文已压缩」。
+pub(crate) fn compaction_status(done: bool) -> JournalBody {
+    let presentation = if done { "compaction" } else { "compacting" };
+    JournalBody::Status { text: String::new(), label: None, presentation: presentation.into() }
+}
+
 /// 快照是否处在进行中（回合结束时要收尾的）。
 fn running(body: &JournalBody) -> bool {
     match body {
