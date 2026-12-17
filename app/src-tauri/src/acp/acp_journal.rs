@@ -66,6 +66,8 @@ impl Tool {
 }
 
 const TOOL_PREFIX: &str = "acp:tool:";
+/// Meowo 发图工具在对话页上的统一名字（前端 imageTools.ts）。
+const MEOWO_SEND_IMAGE: &str = "mcp__meowo__send_image";
 
 /// 旧日志（接 Antigravity 子任务之前写的）里的 `invoke_subagent`：写库时落成了 `toolKind: "other"`、
 /// `title: "Run invoke_subagent"`、`subagent: null`。读出时原位补齐，历史会话打开也能显示和展开子任务。
@@ -471,17 +473,31 @@ impl AcpJournal {
             Some("pending" | "in_progress") => JournalToolState::Running,
             _ => prev.as_ref().map_or(JournalToolState::Running, |p| p.state),
         };
-        let name = (self.dialect.tool_name)(u)
+        // 已认出的 MCP 工具名不让后续更新改掉：后续更新常只带状态，方言按 kind 猜的名字会把它改回「execute」。
+        let known_mcp = prev.as_ref().map(|p| p.name.clone()).filter(|n| n.starts_with("mcp__"));
+        let name = known_mcp
+            .or_else(|| (self.dialect.tool_name)(u))
             .or_else(|| s(u, "name").map(str::to_string))
+            // qwen-code 0.29 把真名放在 `_meta.toolName`（MCP 工具是 `mcp__<服务器>__<工具>`），title 是给人看的描述。
+            .or_else(|| s(&u["_meta"], "toolName").map(str::to_string))
             .or_else(|| prev.as_ref().map(|p| p.name.clone()))
             .or_else(|| s(u, "title").map(str::to_string))
             .or_else(|| s(u, "kind").map(str::to_string))
             .unwrap_or_else(|| "tool".into());
         let title = s(u, "title").map(str::to_string).or_else(|| prev.as_ref().map(|p| p.title.clone())).unwrap_or_else(|| name.clone());
         let mut kind = s(u, "kind").map(|k| kind_of(Some(k))).or_else(|| prev.as_ref().map(|p| p.kind)).unwrap_or(ToolKind::Other);
+        if kind == ToolKind::Run && name.starts_with("mcp__") {
+            kind = ToolKind::Other;
+        }
         let input = input_text(&u["rawInput"]).or_else(|| prev.as_ref().and_then(|p| p.input.clone()));
         let mut detail = prev.as_ref().and_then(|p| p.detail.clone());
-        if let Some((k, d)) = diff_detail(&u["content"]) {
+        if name == MEOWO_SEND_IMAGE {
+            // 发图：对话页按 Image 类画图片消息（与 codex_journal 同一个口径）。
+            kind = ToolKind::Image;
+            if u["rawInput"].is_object() {
+                detail = meowo_agent::images::send_image_call(&u["rawInput"]).2.or(detail);
+            }
+        } else if let Some((k, d)) = diff_detail(&u["content"]) {
             kind = k;
             detail = Some(d);
         } else if let Some((k, d)) = (kind == ToolKind::Edit && detail.is_none()).then(|| input_edit_detail(&u["rawInput"])).flatten() {
@@ -967,6 +983,59 @@ mod tests {
         assert!(old.len() < 200 && new.contains("row 2500 edited"), "{old:?}");
         let small = ToolDetail::Edit { path: "a".into(), old: "x".into(), new: "y".into(), replace_all: true, truncated: false };
         assert_eq!(slim_detail(small.clone()), small);
+    }
+
+    /// 2026-12-17 真机样本：agy 的 MCP 调用报成 kind=execute、title="MCP Tool show_html"，工具名在
+    /// rawInput.ToolName。要拆回 Meowo 统一名，后续只带状态的更新（仍是 execute）不能把名字改回去；发图按 Image 类。
+    #[test]
+    fn antigravity_mcp_call_keeps_meowo_tool_name() {
+        let mut j = journal(AcpDialect::Antigravity);
+        j.begin_prompt("发个效果", 1);
+        let start = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call", "toolCallId": "c1", "name": "call_mcp_tool", "kind": "execute",
+                "title": "MCP Tool show_html", "status": "in_progress",
+                "rawInput": {"ServerName": "meowo", "ToolName": "show_html", "Arguments": {"html": "<p>x</p>"}}
+            })),
+            2,
+        );
+        assert!(matches!(&start[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Other, input: Some(i), .. }
+            if name == "mcp__meowo__show_html" && i.contains("<p>x</p>") && !i.contains("ServerName")));
+        let done = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "c1", "kind": "execute",
+                "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "ok"}}]
+            })),
+            3,
+        );
+        assert!(matches!(&done[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Other, .. } if name == "mcp__meowo__show_html"));
+
+        let image = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call", "toolCallId": "c2", "name": "call_mcp_tool", "kind": "execute",
+                "title": "MCP Tool send_image", "status": "in_progress",
+                "rawInput": {"ServerName": "meowo", "ToolName": "send_image", "Arguments": {"source": "C:/a.png", "caption": "改后"}}
+            })),
+            4,
+        );
+        assert!(matches!(&image[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Image, detail: Some(ToolDetail::Image { source, .. }), .. }
+            if name == "mcp__meowo__send_image" && source == "C:/a.png"));
+    }
+
+    /// qwen-code 0.29.1 源码（createTranscriptToolCallStartUpdate）：没有 name，真名在 `_meta.toolName`，title 是描述。
+    #[test]
+    fn generic_tool_name_falls_back_to_meta_tool_name() {
+        let mut j = journal(AcpDialect::Generic);
+        j.begin_prompt("发个效果", 1);
+        let out = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call", "toolCallId": "q1", "kind": "other", "status": "in_progress",
+                "title": "{\"html\":\"<p>x</p>\"}", "rawInput": {"html": "<p>x</p>"},
+                "_meta": {"toolName": "mcp__meowo__show_html", "provenance": "mcp", "serverId": "meowo"}
+            })),
+            2,
+        );
+        assert!(matches!(&out[0].body, JournalBody::ToolCall { name, .. } if name == "mcp__meowo__show_html"));
     }
 
     /// 2026-12-13 真机 ACP 样本（session 4309）：agy 把子代理调用发成 kind=other、title="Run invoke_subagent"，

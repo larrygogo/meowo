@@ -247,6 +247,19 @@ fn antigravity_normalize(u: &mut Value) {
             u["title"] = Value::String(title);
         }
     }
+    // 2026-12-17 真机样本：MCP 调用报成 `kind: "execute", title: "MCP Tool show_html"`，真正的服务器、
+    // 工具和参数在 `rawInput: {ServerName, ToolName, Arguments}`。拆回 `mcp__<服务器>__<工具>` 与内层参数，
+    // 对话页才认得出 Meowo 的卡片工具。
+    if let Some(input) = object(&u["rawInput"]) {
+        let server = first_str(input, &["ServerName"]).map(str::to_string);
+        let tool = first_str(input, &["ToolName"]).map(str::to_string);
+        if let (Some(server), Some(tool)) = (server, tool) {
+            let args = input.get("Arguments").cloned().unwrap_or(json!({}));
+            u["name"] = Value::String(format!("mcp__{server}__{tool}"));
+            u["kind"] = Value::String("other".into());
+            u["rawInput"] = args;
+        }
+    }
     if let Some(input) = object(&u["rawInput"]) {
         if let Some(command) = first_str(input, &["CommandLine", "command_line", "commandLine"]).map(str::to_string) {
             let cwd = first_str(input, &["Cwd", "WorkingDirectory", "working_dir", "workingDir", "cwd"]).map(str::to_string);
@@ -275,7 +288,12 @@ fn antigravity_normalize(u: &mut Value) {
 
 /// 跑命令的工具名写死成 execute，免得整条命令行当工具名。
 fn antigravity_tool_name(u: &Value) -> Option<String> {
-    (u["kind"] == "execute").then(|| "execute".to_string())
+    if let Some(name) = u["name"].as_str().filter(|n| n.starts_with("mcp__")) {
+        return Some(name.to_string());
+    }
+    // 只带状态的后续更新也会报 `kind: "execute"`：标题是 MCP 调用的不当命令，名字留给开头那条定。
+    let mcp_title = u["title"].as_str().is_some_and(|t| t.starts_with("MCP Tool "));
+    (u["kind"] == "execute" && !mcp_title).then(|| "execute".to_string())
 }
 
 const POISONED_MODEL: &str = "Antigravity 丢了模型配置，已重置这条会话。再发一次消息即可继续。";
