@@ -328,6 +328,8 @@ fn tool_events(timestamp: Option<String>, value: &Value) -> Vec<TranscriptEvent>
     let name = if name.is_empty() { "tool" } else { name };
     let call_id = str_of(value, "id").to_string();
     let args = value.get("args").filter(|v| !v.is_null());
+    let (mcp_name, args) = unwrap_mcp_call(name, args);
+    let name = mcp_name.as_deref().unwrap_or(name);
     let title = value
         .get("title")
         .and_then(Value::as_str)
@@ -519,6 +521,27 @@ const SEND_IMAGE: &str = "mcp_meowo_send_image";
 /// Meowo 的 MCP 工具在 agy 里的前缀；对话页上换成统一的 `mcp__meowo__<工具>`。
 const MEOWO_PREFIX: &str = "mcp_meowo_";
 
+/// agy 懒加载 MCP 时不再按工具注册，模型统一调 `call_mcp_tool`，真正的服务器、工具和参数在
+/// `{ServerName, ToolName, Arguments}` 里（2026-12-17 真机库实测）。拆回急加载时的
+/// `mcp_<服务器>_<工具>` 与内层参数，后面的分类、摘要和 Meowo 卡片识别照旧。
+fn unwrap_mcp_call<'a>(
+    name: &str,
+    args: Option<&'a Value>,
+) -> (Option<String>, Option<&'a Value>) {
+    if name != "call_mcp_tool" {
+        return (None, args);
+    }
+    match first_str(args, &["ServerName"]).zip(first_str(args, &["ToolName"])) {
+        Some((server, tool)) => {
+            let inner = args
+                .and_then(|a| a.get("Arguments"))
+                .filter(|v| !v.is_null());
+            (Some(format!("mcp_{server}_{tool}")), inner)
+        }
+        None => (None, args),
+    }
+}
+
 /// 参数里第一个存在的字符串值。agy 的工具参数是 PascalCase（`CommandLine`、`Path`）。
 fn first_str(args: Option<&Value>, keys: &[&str]) -> Option<String> {
     let args = args?;
@@ -672,6 +695,24 @@ mod tests {
         let info = parser.to_info();
         assert!(info.error.is_none());
         assert_eq!(info.context_pct, Some(25));
+    }
+
+    /// 懒加载形态的 `call_mcp_tool` 拆回真正的工具：Meowo 的工具换成统一名，发图按内层参数出摘要。
+    #[test]
+    fn lazy_call_mcp_tool_unwraps_to_the_real_tool() {
+        let call = |line: &str| {
+            parse_line(line).into_iter().find_map(|e| match e {
+                TranscriptEvent::ToolCall { name, kind, summary, .. } => Some((name, kind, summary)),
+                _ => None,
+            })
+        };
+        let view = r#"{"idx":5,"kind":"tool","id":"c1","name":"call_mcp_tool","args":{"ServerName":"meowo","ToolName":"show_html","Arguments":{"html":"<p>x</p>","title":"预览"}},"status":"done","output":"ok"}"#;
+        assert_eq!(call(view).unwrap().0, "mcp__meowo__show_html");
+        let image = r#"{"idx":6,"kind":"tool","id":"c2","name":"call_mcp_tool","args":{"ServerName":"meowo","ToolName":"send_image","Arguments":{"source":"C:\\a.png","caption":"改后"}},"status":"done","output":"ok"}"#;
+        let (name, kind, summary) = call(image).unwrap();
+        assert_eq!((name.as_str(), kind, summary.as_str()), ("mcp__meowo__send_image", ToolKind::Image, "改后"));
+        let other = r#"{"idx":7,"kind":"tool","id":"c3","name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"get_issue","Arguments":{"n":1}},"status":"done","output":"ok"}"#;
+        assert_eq!(call(other).unwrap().0, "mcp_github_get_issue");
     }
 
     /// 审批面板上被拒绝的调用是用户的选择，不标红；真的失败标红并带上错误原文。
