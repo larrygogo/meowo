@@ -849,7 +849,7 @@ pub(crate) fn suppressed_by_viewing(kind: NotifyKind, viewing: bool) -> bool {
 
 /// 通知种类（[`Attention::kind`]）。种类之间的行为差异（被看着时是否抑制、首轮是否播种、
 /// 是否决策版）都挂在种类上，通知循环只按种类查，不再四段各写一遍。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum NotifyKind {
     /// 会话出错。
     Error,
@@ -1106,12 +1106,12 @@ pub(crate) fn show_app_notification(app: &tauri::AppHandle, title: String, body:
 
 /// agent 主动提醒（MCP 工具 notify_user，chat_files.rs）：灵动岛 + Bark + 系统通知，三路各自由调用方决定发不发
 /// （与上面 liveness 循环同一套：灵动岛与 Bark 只看「正在看」，系统通知另外过按种类的开关）。
-/// 「需要你决定」用决策版 toast（长驻 + 打开会话按钮）与 Bark 加急，同待审批。返回 Bark 这一路的去向。
+/// 需要本人介入时用决策版 toast（长驻 + 打开会话按钮）与 Bark 加急，同待审批。
 pub(crate) fn show_agent_notification(
     app: &tauri::AppHandle,
     settings: &crate::settings::Settings,
     session_id: i64,
-    needs_you: bool,
+    level: meowo_agent::images::NotifyLevel,
     message: &str,
     toast: bool,
 ) -> crate::push::PushOutcome {
@@ -1131,12 +1131,13 @@ pub(crate) fn show_agent_notification(
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| project.clone());
     let pid = header.as_ref().and_then(|h| h.pid).unwrap_or(0);
-    let label = tr(lang, if needs_you { "notify.agentNeedsYou" } else { "notify.agentSays" });
+    let (kind, toggle) = crate::chat_files::notify_route(level);
+    let label = crate::settings::status_word(lang, "notify", level.as_str());
     let title = format!("{project} · {label}");
     emit_island_alert(
         app,
         session_id,
-        if needs_you { "blocked" } else { "waiting" },
+        toggle,
         &display_title,
         &project,
         Some(message.to_string()),
@@ -1147,7 +1148,7 @@ pub(crate) fn show_agent_notification(
             title: title.clone(),
             body: message.to_string(),
             session_id,
-            urgent: needs_you,
+            urgent: decision_toast(kind),
         },
     );
     if toast {
@@ -1161,7 +1162,7 @@ pub(crate) fn show_agent_notification(
             cwd,
             None,
             false,
-            if needs_you { NotifyKind::Blocked } else { NotifyKind::Waiting },
+            kind,
             lang.to_string(),
             settings.notification_sound,
         );

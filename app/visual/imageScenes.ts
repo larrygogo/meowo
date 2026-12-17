@@ -272,6 +272,25 @@ export function imageSceneItems(part: string, lang: Lang): { items: ChatItem[]; 
       ],
     };
   }
+  if (part === "notify") {
+    const cards = [
+      { level: "progress", message: zh ? "已检查 24 个页面，还剩 8 个。" : "Checked 24 pages, 8 to go.", percent: 75, outcome: "chat" },
+      { level: "preview", message: zh ? "登录页已更新，点链接试试新布局。" : "The new login layout is ready to try.", url: "http://localhost:5173/login" },
+      { level: "review", message: zh ? "请在手机上确认键盘弹出后，登录按钮仍然可见。" : "Check that the sign-in button stays visible when the phone keyboard opens.", outcome: "viewing" },
+      { level: "action", message: zh ? "请在电脑的「测试账号」标签页扫码登录，完成后回复我。" : "Scan the QR code in the Test account tab on your computer and reply when signed in." },
+      { level: "warning", message: zh ? "旧版本无法读取新版配置，升级前请先备份。" : "Older versions cannot read the new settings. Back up before upgrading." },
+      { level: "error", message: zh ? "签名证书已过期，安装包生成失败。请更新证书后重试。" : "The signing certificate expired. Renew it and retry the build." },
+    ];
+    const items = cards.flatMap((card, index) => {
+      const id = `n${index}`;
+      const time = at((cards.length - index) * 120);
+      return [
+        { type: "tool_use", id, timestamp: time, name: "mcp__meowo__notify_user", kind: "other", summary: "" } as ChatItem,
+        receipt(id, time, `[Notify: ${JSON.stringify({ outcome: "shown", ...card })}]`),
+      ];
+    });
+    return { running: false, items: [user("u", 900, zh ? "检查登录页，再打一个测试包。" : "Check the sign-in page and build a test installer."), ...items] };
+  }
   if (part === "deliver") {
     // AI 交文件（send_file）与主动提醒（notify_user）：一个刚交的安装包、一份已被清理的旧日志包、两条提醒
     // （做完了：用户正看着所以没弹；需要你决定：正看着也弹）。任务 20261123-agent-abilities。

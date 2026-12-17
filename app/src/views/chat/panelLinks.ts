@@ -9,6 +9,17 @@ export function getPanelLinkHandler() {
   return handler;
 }
 
+/** 卡片里的地址会跨设备、随历史回放。只接受完整的网页地址，过滤能隐藏实际主机名的账号前缀。 */
+export function safeLink(href: string): string | null {
+  try {
+    const url = new URL(href);
+    if (url.username || url.password) return null;
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 export function isLocalDevUrl(href: string): boolean {
   try {
     const url = new URL(href);

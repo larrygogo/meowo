@@ -37,8 +37,8 @@ const result = (id: string, text: string, isError = false): Extract<ChatItem, { 
   ({ type: "tool_result", id: `r-${id}`, timestamp: null, tool_use_id: id, text, is_error: isError });
 const fileReceipt = (extra: Record<string, unknown> = {}) =>
   `文件已交给用户：Meowo-setup.exe（21.2 MB）。\n[File: ${JSON.stringify({ name: "Meowo-setup.exe", size: 22235771, path: SNAP, sha256: "0123456789abcdef", caption: "装好后试试 Tab", ...extra })}]`;
-const notifyReceipt = (outcome: string, level = "done") =>
-  `已提醒用户。\n[Notify: ${JSON.stringify({ level, message: "打包好了，装上试试", outcome })}]`;
+const notifyReceipt = (outcome: string, level = "done", extra: Record<string, unknown> = {}) =>
+  `已提醒用户。\n[Notify: ${JSON.stringify({ level, message: "打包好了，装上试试", outcome, ...extra })}]`;
 
 describe("回执解析", () => {
   it("文件卡：名字、大小、快照路径、说明；坏了返回 null", () => {
@@ -115,6 +115,42 @@ describe("文件卡", () => {
 });
 
 describe("提醒行", () => {
+  it.each([
+    ["progress", "任务进度"], ["preview", "可以预览"], ["review", "待验收"],
+    ["action", "需要你操作"], ["warning", "风险提示"], ["error", "任务失败"],
+  ])("显示 %s 的类型和消息", (level, label) => {
+    render(<ToolActivity item={call("n", "mcp__meowo__notify_user")} result={result("n", notifyReceipt("shown", level))} />);
+    expect(screen.getByTestId("notify-line").dataset.level).toBe(level);
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(screen.getByText("打包好了，装上试试")).toBeTruthy();
+  });
+
+  it("进度只在对话里显示，零进度也有刻度，缺失或异常的百分比不画进度条", () => {
+    const card = (percent?: number) => <ToolActivity item={call("p", "mcp__meowo__notify_user")}
+      result={result("p", notifyReceipt("chat", "progress", { percent }))} />;
+    const { rerender } = render(card(0));
+    expect(screen.getByRole("progressbar", { name: "任务进度" })).toBeTruthy();
+    expect(screen.getByText("0%")).toBeTruthy();
+    expect(screen.queryByText("提醒了你")).toBeNull();
+    for (const invalid of [undefined, -1, 1.5, 101]) {
+      rerender(card(invalid));
+      expect(screen.queryByRole("progressbar")).toBeNull();
+    }
+  });
+
+  it("预览卡只给有效的网页地址提供链接", () => {
+    const card = (url: string) => <ToolActivity item={call("v", "mcp__meowo__notify_user")}
+      result={result("v", notifyReceipt("viewing", "preview", { url }))} />;
+    const url = "http://localhost:5173/home";
+    const { rerender } = render(card(url));
+    expect(screen.getByRole("link").getAttribute("href")).toBe(url);
+    for (const invalid of ["javascript:alert(1)", "file:///tmp/test", "https://", "https://user:pass@example.org/"]) {
+      rerender(card(invalid));
+      expect(screen.queryByRole("link")).toBeNull();
+      expect(screen.getByText("可以预览")).toBeTruthy();
+    }
+  });
+
   it("弹出来了：只写「提醒了你 · 做完了」和内容", () => {
     render(<ToolActivity item={call("n1", "mcp__meowo__notify_user")} result={result("n1", notifyReceipt("shown"))} />);
     const line = screen.getByTestId("notify-line");

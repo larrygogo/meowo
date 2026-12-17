@@ -19,7 +19,7 @@ import { pushEscLayer } from "../../escLayers";
 import { remoteUi } from "../../remoteMode";
 import { ChatActionsContext } from "./chatActions";
 import { ImageFailure } from "./ChatImage";
-import { openInPanel } from "./panelLinks";
+import { openInPanel, safeLink } from "./panelLinks";
 import { openPhonePreview } from "./phonePreview";
 import { useToolRunState } from "./toolState";
 import type { ToolCall, ToolOutcome } from "./toolSteps";
@@ -70,18 +70,6 @@ function asMessage(data: unknown): Message | null {
   if (record.jsonrpc !== "2.0" || typeof record.method !== "string") return null;
   const params = typeof record.params === "object" && record.params !== null ? record.params as Record<string, unknown> : {};
   return { method: record.method, params };
-}
-
-/** 只认 http(s) 绝对地址，返回规范化后的写法；其余（javascript:、file:、相对地址）一律不认。 */
-function safeLink(href: string): string | null {
-  try {
-    const url = new URL(href);
-    // 带账号密码的地址（https://github.com@evil.example/）专门用来骗眼睛，不认。
-    if (url.username || url.password) return null;
-    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
-  } catch {
-    return null;
-  }
 }
 
 /** 页面里 http(s) 链接：本机地址桌面进右侧面板、手机走预览代理，其余交给系统浏览器（与正文链接同一套）。

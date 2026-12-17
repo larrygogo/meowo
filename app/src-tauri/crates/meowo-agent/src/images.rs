@@ -139,7 +139,7 @@ pub const COMPARE_IMAGES: &str = "compare_images";
 pub const OFFER_CHOICES: &str = "offer_choices";
 /// 交文件：把本机一个文件复制一份快照，在对话里显示成文件卡（桌面可打开、手机可下载，chat_files.rs）。
 pub const SEND_FILE: &str = "send_file";
-/// 主动提醒：走用户已有的通知通道（系统通知、Bark），用户正看这个会话时不弹（chat_files.rs）。
+/// 主动提醒：卡片类型和通知去向分开，是否推送由宿主按场景决定（chat_files.rs）。
 pub const NOTIFY_USER: &str = "notify_user";
 /// 小表单：一次问用户 1~8 件事，用户在对话里填好提交，卡片替用户发一条消息（chat_forms.rs）。
 pub const ASK_FORM: &str = "ask_form";
@@ -148,6 +148,46 @@ pub const SHOW_HTML: &str = "show_html";
 /// 只把内容交给用户、不改用户任何东西、不对外发送的工具（发图、对照、方案卡、交文件、提醒、表单、视图卡）：
 /// 五家都免逐次审批，也不受浏览器开关约束。方案卡、表单的「回复」是用户自己点的，工具本身不替用户做任何事。
 pub const IMAGE_TOOLS: &[&str] = &[SEND_IMAGE, COMPARE_IMAGES, OFFER_CHOICES, SEND_FILE, NOTIFY_USER, ASK_FORM, SHOW_HTML];
+
+/// MCP 枚举与宿主共用一张表，避免工具能选到的类型被宿主当成默认的「做完了」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotifyLevel {
+    NeedsYou,
+    Done,
+    Info,
+    Progress,
+    Preview,
+    Review,
+    Action,
+    Warning,
+    Error,
+}
+
+impl NotifyLevel {
+    pub const ALL: &'static [Self] = &[
+        Self::NeedsYou, Self::Done, Self::Info, Self::Progress, Self::Preview,
+        Self::Review, Self::Action, Self::Warning, Self::Error,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "needs_you",
+            Self::Done => "done",
+            Self::Info => "info",
+            Self::Progress => "progress",
+            Self::Preview => "preview",
+            Self::Review => "review",
+            Self::Action => "action",
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
+
+    pub fn parse(raw: Option<&str>) -> Self {
+        let name = raw.unwrap_or_default().trim();
+        Self::ALL.iter().copied().find(|level| level.as_str() == name).unwrap_or(Self::Done)
+    }
+}
 
 /// Meowo 自己的 MCP 工具（发图、浏览器）在对话页上统一叫 `mcp__meowo__<工具>`：claude、kimi
 /// 原样就是这个形态，codex 的命名空间形态由插件拼成它。antigravity（`mcp_meowo_<工具>`）与 opencode

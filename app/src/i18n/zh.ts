@@ -1162,7 +1162,7 @@ export const zh = {
     // 「上一任务」残留区（stale）：用户已开新回合、新任务的清单还没写出来时,旧任务的
     // 待办收进这个弱化折叠区,不再冒充当前进度。
     todoPrevTask: (done: number, total: number) => `上一任务 ${done}/${total}`,
-    todoBadgeTip: "任务进度",
+    todoBadgeTip: vocab.notify.progress,
     diff: "查看改动",
     diffNoRepo: "当前目录不在 git 仓库中",
     diffNoGit: "未检测到 git，无法查看改动",
@@ -1847,11 +1847,12 @@ export const zh = {
       log: "日志",
       other: "文件",
     },
-    // AI 主动提醒（Meowo 的 notify_user 工具）：对话里一行，写明实际去向。
+    // 通知标题和对话卡片共用类型名，切换设备后也能对上。
     notifyTitle: "提醒了你",
     notifyFailed: "提醒没能发出",
-    notifyLevels: { needs_you: "需要你决定", done: "做完了", info: "消息" },
+    notifyLevels: vocab.notify,
     notifyOutcome: {
+      chat: "",
       shown: "",
       viewing: "你正在查看这个会话，所以没有弹出通知",
       disabled: "通知已关闭，所以没有弹出",
