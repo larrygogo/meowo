@@ -54,6 +54,18 @@ body.remote-ui .chat-scroll > * {
   content-visibility: visible;
 }
 
+/* 紧凑布局用滚动条提示阅读位置，宽窗由消息目录接替。共享样式同时隐藏了标准和 WebKit 滚动条。 */
+body.remote-ui .chat-window.is-remote-compact .chat-scroll { scrollbar-width: auto; }
+body.remote-ui .chat-window.is-remote-compact .chat-scroll::-webkit-scrollbar { display: block; }
+/* WebKit 实测短对话仍会忽略 scrollbar-gutter: stable。固定从右侧留白里给全局滚动条留出 6px，
+   避免对话变长时正文重新折行。轨道透明，内容溢出才有滑块。 */
+@supports selector(::-webkit-scrollbar) {
+  body.remote-ui .chat-window.is-remote-compact .chat-scroll {
+    overflow-y: scroll;
+    padding-right: calc(var(--chat-side-padding) - 6px);
+  }
+}
+
 /* 顶栏拖拽区在真浏览器里无意义(没有可拖的窗口),但仍占 data-tauri-drag-region 的高度做安全区留白。
    7M-2:桌面规则是 height:42px 定高,加上 padding-top 后刘海机(safe-area 44~59px)的内容盒
    被吃成负数,☰ 直接溢出压到下面的标题行。改 min-height 把安全区**加**在 42px 之外。

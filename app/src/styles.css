@@ -4952,7 +4952,8 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
      改用文档流内的 ::before 占位——它随内容一起滚走，吸顶元素才能贴到顶。
      审批卡的让位留白不在这里：写进 padding-bottom 会成为滚动区的最小高度，矮窗/手机键盘态
      压不下去、把输入框挤出窗口（UI 优化 c2/m2），改由内容末尾的 .chat-overlay-spacer 占位。 */
-  padding: 0 max(34px, calc((100% - var(--chat-col)) / 2)) var(--chat-section-gap);
+  --chat-side-padding: max(34px, calc((100% - var(--chat-col)) / 2));
+  padding: 0 var(--chat-side-padding) var(--chat-section-gap);
 }
 /* 审批卡从 composer 上沿向上溢出、盖住末尾几百像素，不补这段留白就滚不出来（7C-2）。
    占位块随内容滚动，不抬高滚动区的最小高度；实高由 ChatWindow 的 overlay 观察者回写。 */
@@ -7583,7 +7584,10 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
    外层 article 上：加在正文上是「按内容收窄后的宽度再打 88 折」，短消息也被挤成两行（用户实拍
    「好的，2144 关掉」折行）。 */
 @media (max-width: 680px) {
-  .chat-scroll { padding-left: max(12px, env(safe-area-inset-left, 0px)); padding-right: max(12px, env(safe-area-inset-right, 0px)); }
+  .chat-scroll {
+    --chat-side-padding: max(12px, env(safe-area-inset-right, 0px));
+    padding-left: max(12px, env(safe-area-inset-left, 0px));
+  }
   .chat-compose { margin-bottom: var(--sp-12); width: calc(100% - 24px); }
   .chat-approval { width: calc(100% - 24px); }
   /* 停靠条内边距保持 16：胶囊左缘落在审批卡文字那条线上（原来窄窗收成 8，胶囊 x=28，
@@ -8453,9 +8457,6 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-msg-nav-item:is(:hover, :focus-visible) .chat-msg-nav-label { background-image: linear-gradient(var(--fill-hover), var(--fill-hover)); }
 /* 跳转落点留白：气泡不贴着滚动区上沿。 */
 .chat-message[data-msg-id] { scroll-margin-top: var(--sp-16); }
-/* 触屏没有悬停，窄屏上竖条会压住正文：手机远程页与窄窗都不挂。
-   查询串与 UserMessageNav.tsx 的 NAV_HIDDEN_QUERY 同口径（那边据此停掉滚动监听），改动要同步。 */
-@media (hover: none), (max-width: 680px) { .chat-msg-nav { display: none; } }
 
 /* ? 快捷键速查表：双列 dl（组合键 / 描述）。 */
 /* 460 → 500：按键列加宽了 34（见 .chat-shortcuts-row dt），弹层跟着加宽，说明列保持原来的 270 左右，

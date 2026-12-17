@@ -1,8 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { type ChatItem } from "../../api";
+import { remoteUi } from "../../remoteMode";
 import { MessageNavList, type NavBox, type NavHistory } from "./MessageNavList";
 import { imageOnlyPaths, splitUserText } from "./Message";
 import { parseUserText } from "./localCommand";
+import { REMOTE_PHONE_QUERY, useMediaQuery } from "./useMediaQuery";
 
 /** 一条导航项：id 对应气泡上的 data-msg-id；kind 决定前缀图标与空正文时的占位。 */
 export type UserNavEntry = { id: string; label: string; kind: "text" | "command" | "image" };
@@ -58,13 +60,6 @@ const EXPAND_EDGE = 12;
 
 const escapeId = (id: string) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id.replace(/"/g, '\\"'));
 
-/// 与 styles.css 里 `.chat-msg-nav { display: none }` 的媒体查询同口径，改一处要同步另一处。
-/// 隐藏时 CSS 只是不画，滚动监听照跑：手机远程页 300 轮长会话实测（4x 降速）滚动期间
-/// 这里的逐帧定位吃掉约 1s 脚本时间，帧间隔中位数掉到 33ms——「网页端滚动卡」即此。
-const NAV_HIDDEN_QUERY = "(hover: none), (max-width: 680px)";
-// jsdom 没有 matchMedia，按显示处理（测试语义不变）。
-const navHiddenNow = () => typeof window.matchMedia === "function" && window.matchMedia(NAV_HIDDEN_QUERY).matches;
-
 /// 用户消息目录：短线标记阅读位置，悬停或键盘聚焦时展开带序号的标题。
 /// 绝对定位在 .chat-main（position: relative）里、贴着滚动区，不随内容滚走。
 /// 终端会话给 items（按上面的规则换算）；对话会话给已经算好的 entries（读日志条目，见 chatsession/journalFacts）。
@@ -74,15 +69,8 @@ export const UserMessageNav = memo(function UserMessageNav({ items, entries: giv
   scrollRef: RefObject<HTMLElement>;
   history?: NavHistory;
 }) {
-  const [hidden, setHidden] = useState(navHiddenNow);
-  useEffect(() => {
-    if (typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia(NAV_HIDDEN_QUERY);
-    const sync = () => setHidden(mq.matches);
-    sync();
-    mq.addEventListener("change", sync);
-    return () => mq.removeEventListener("change", sync);
-  }, []);
+  // 远程页按布局与滚动条互斥，触屏宽窗也显示目录。隐藏时卸载监听，避免长会话逐帧定位拖慢滚动。
+  const hidden = useMediaQuery(remoteUi() ? REMOTE_PHONE_QUERY : "(hover: none), (max-width: 680px)");
 
   const entries = useMemo(() => hidden ? [] : given ?? userNavEntries(items ?? []), [hidden, given, items]);
   // 翻页函数会随时间线每次更新而变化，点击时取最新版本。
