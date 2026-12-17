@@ -162,7 +162,7 @@ export function RunningBar({ store, turnStartedAt, override, fallbackVerb, activ
   const detail = fresh ? fresh.detail : turnStartedAt !== null ? fmtElapsed(now - turnStartedAt) : null;
   // 不是 live region：动词每几秒换一个（Pondering / Cogitating…）、活动行每次工具调用都换，
   // 放在 polite 区里读屏会被连续打断（调研 i10，与 G-16 状态点播报风暴同类）。
-  // 读屏播报交给常驻的 TurnAnnouncer，只说稳定的「工作中 / 回复完成」。
+  // 读屏播报交给常驻的 TurnAnnouncer，只说稳定的回合状态。
   return (
     <div className="chat-running">
       <div className="chat-running-line">
@@ -183,18 +183,18 @@ export function RunningBar({ store, turnStartedAt, override, fallbackVerb, activ
 }
 
 /// 回合状态的读屏播报：常驻节点（运行条随回合结束卸载，卸载的 live region 读屏不播），
-/// 只放稳定的状态句。进入运行播「工作中」，同一会话从运行到停下播一次「回复完成」，
+/// 只放稳定的状态句。压缩开始和结束各播一次，同一会话从运行到停下播一次「回复完成」，
 /// 切会话清空，不把上一个会话的结束算到新会话头上。
-export function TurnAnnouncer({ running, sessionId }: { running: boolean; sessionId: number }) {
+export function TurnAnnouncer({ running, sessionId, compacting = false }: { running: boolean; sessionId: number; compacting?: boolean }) {
   const t = useT();
   const [text, setText] = useState("");
   const prev = useRef({ running, sessionId });
   useEffect(() => {
     const last = prev.current;
     prev.current = { running, sessionId };
-    if (last.sessionId !== sessionId) { setText(running ? t.chat.liveWorking : ""); return; }
-    if (running && !last.running) setText(t.chat.liveWorking);
-    else if (!running && last.running) setText(t.chat.liveReplyDone);
-  }, [running, sessionId, t]);
+    if (running) setText(compacting ? t.chat.compacting : t.chat.liveWorking);
+    else if (last.sessionId !== sessionId) setText("");
+    else if (last.running) setText(t.chat.liveReplyDone);
+  }, [running, sessionId, compacting, t]);
   return <div className="chat-sronly" role="status" aria-live="polite">{text}</div>;
 }

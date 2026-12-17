@@ -15,7 +15,7 @@ use meowo_protocol::journal::{
 use serde_json::Value;
 
 pub(crate) use super::timeline::Out;
-use super::timeline::{Assembler, TextItem, TimelineEvent};
+use super::timeline::{compaction_status, Assembler, TextItem, TimelineEvent};
 
 /// Codex app-server 通知的翻译层：只把通知翻成中间事件，条目怎么写由公共组装器决定（和 ACP 共用）。
 pub(crate) struct CodexJournal {
@@ -311,7 +311,7 @@ pub(crate) fn item_body(item: &Value, stream: Option<&str>, done: bool) -> Optio
             let text = stream.map(str::to_string).or_else(|| text_content(item, "text"))?;
             Some(JournalBody::Status { text, label: None, presentation: "plan".into() })
         }
-        "contextCompaction" => Some(JournalBody::Status { text: String::new(), label: None, presentation: "compaction".into() }),
+        "contextCompaction" => Some(compaction_status(done)),
         _ => None,
     }
 }
@@ -473,7 +473,7 @@ impl CodexJournal {
             }
             "thread/compacted" => {
                 let id = format!("compaction:{at}");
-                self.item(id, JournalBody::Status { text: String::new(), label: None, presentation: "compaction".into() }, false)
+                self.item(id, compaction_status(true), false)
             }
             _ => {
                 let Some(ty) = stream_type(method) else { return Vec::new() };
@@ -592,6 +592,19 @@ mod tests {
             JournalBody::ToolCall { output, .. } => output.as_deref().unwrap_or(""),
             _ => "",
         }
+    }
+
+    #[test]
+    fn compaction_shows_progress_until_the_same_item_completes() {
+        let mut j = CodexJournal::default();
+        j.on("turn/started", &json!({"turn": {"id": "t1"}}), 1);
+        let params = json!({"item": {"type": "contextCompaction", "id": "c1"}});
+        let start = j.on("item/started", &params, 2);
+        assert!(matches!(&start[0].body, JournalBody::Status { presentation, .. } if presentation == "compacting"));
+        let end = j.on("item/completed", &params, 3);
+        assert_eq!(start[0].id, end[0].id);
+        assert!(matches!(&end[0].body, JournalBody::Status { presentation, .. } if presentation == "compaction"));
+        assert!(j.on("item/started", &params, 4).is_empty());
     }
 
     #[test]

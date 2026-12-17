@@ -51,7 +51,7 @@ subagent?: SubagentLocator, } | { "kind": "diff", files: Array<PatchFile>, state
  */
 label?: string, 
 /**
- * clear | compaction | plan | error | notice | retry；读不懂的按普通提示显示。
+ * clear | compacting（仅运行条）| compaction（完成分隔线）| plan | error | notice | retry；读不懂的按普通提示显示。
  */
 presentation: string, } | { "kind": "turn", turnId: string, state: JournalTurnState, startedAt?: number, completedAt?: number, } | { "kind": "request", 
 /**

@@ -103,6 +103,21 @@ export function journalNavEntries(list: readonly JournalItem[]): UserNavEntry[] 
   });
 }
 
+/** 压缩被打断时可能只收到回合结束。只看最后一回合，长回合的首行可能还在上一页。 */
+export function journalCompacting(list: readonly JournalItem[]): boolean {
+  let pending: JournalItem | undefined;
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const item = list[index];
+    const body = item.body;
+    if (body.kind === "turn") return body.state === "running" && pending?.turnId === body.turnId;
+    if (pending || body.kind !== "status") continue;
+    if (body.presentation === "compacting") pending = item;
+    // 旧版 Codex 的 thread/compacted 单独写一条完成记录。
+    if (body.presentation === "compaction" || body.presentation === "interrupted" || body.presentation === "error") return false;
+  }
+  return pending !== undefined;
+}
+
 /** 正在跑的回合里，最后一条还没收场的工具调用怎么写在运行条上；没有在跑的回合或没有在跑的调用为 null。 */
 export function journalLiveTool(list: readonly JournalItem[], t: Dict): { text: string; tip: string | undefined } | null {
   let turnId: string | null = null;

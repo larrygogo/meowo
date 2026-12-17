@@ -16,7 +16,7 @@ use meowo_protocol::journal::{
 };
 use serde_json::Value;
 
-use crate::acp::timeline::{Assembler, Out, TextItem, TimelineEvent};
+use crate::acp::timeline::{compaction_status, Assembler, Out, TextItem, TimelineEvent};
 
 /// 工具输出在日志里最多留多少字（同 `acp_journal`）。
 const OUTPUT_MAX_CHARS: usize = 64 * 1024;
@@ -507,23 +507,20 @@ impl KimiJournal {
         if item["kind"].as_str() != Some("compaction") {
             return Vec::new();
         }
-        let status = item["status"].as_str().unwrap_or("running");
-        let outcome = item["outcome"].as_str();
-        let (text, presentation, close) = match (status, outcome) {
-            ("ended", Some("failed")) => {
-                let reason = item["error"]["message"].as_str().unwrap_or("上下文压缩失败");
-                (format!("上下文压缩失败：{reason}"), "error", true)
+        let close = item["status"] == "ended";
+        let body = if close && item["outcome"] == "failed" {
+            let reason = item["error"]["message"].as_str().unwrap_or("上下文压缩失败");
+            JournalBody::Status {
+                text: format!("上下文压缩失败：{reason}"),
+                label: Some("压缩".into()),
+                presentation: "error".into(),
             }
-            ("ended", _) => ("已压缩上下文".to_string(), "notice", true),
-            _ => ("正在压缩上下文…".to_string(), "notice", false),
+        } else {
+            compaction_status(close)
         };
         self.asm.apply(TimelineEvent::Item {
             id: format!("kap:sys:{item_id}"),
-            body: Box::new(JournalBody::Status {
-                text,
-                label: Some("压缩".into()),
-                presentation: presentation.into(),
-            }),
+            body: Box::new(body),
             close,
         })
     }
@@ -709,6 +706,22 @@ fn extract_detail_from_input(name: &str, input: &Value) -> Option<ToolDetail> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn compaction_progress_is_replaced_by_its_outcome() {
+        for (outcome, expected) in [("success", "compaction"), ("failed", "error")] {
+            let mut j = KimiJournal::new();
+            j.on_frame(&json!({"type":"turn.started", "turn":{"turn_id":"t1"}}), 1);
+            let mut item = json!({"type":"system", "item_id":"c1", "kind":"compaction", "status":"running"});
+            let (start, _) = j.on_frame(&json!({"type":"item.started", "item":item}), 2);
+            assert!(matches!(&start[0].body, JournalBody::Status { presentation, .. } if presentation == "compacting"));
+            item["status"] = json!("ended");
+            item["outcome"] = json!(outcome);
+            let (end, _) = j.on_frame(&json!({"type":"item.ended", "item":item}), 3);
+            assert_eq!(start[0].id, end[0].id);
+            assert!(matches!(&end[0].body, JournalBody::Status { presentation, .. } if presentation == expected));
+        }
+    }
 
     #[test]
     fn streams_turn_reasoning_tool_and_reply_and_dedups_local_steer() {

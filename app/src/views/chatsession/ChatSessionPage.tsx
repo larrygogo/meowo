@@ -37,7 +37,7 @@ import { JumpToLatest } from "../chat/JumpToLatest";
 import { ChatComposer, type ComposerDraft } from "./ChatComposer";
 import { chatSettingsComposeItem } from "../../features/modelMode/composeBarItems";
 import {
-  journalContentCount, journalUnseenKind, journalDockFacts, journalHasOutput, journalLastUserAt, journalLiveTool, journalNavEntries,
+  journalCompacting, journalContentCount, journalUnseenKind, journalDockFacts, journalHasOutput, journalLastUserAt, journalLiveTool, journalNavEntries,
   journalPromptHistory, journalShowsAnything,
 } from "./journalFacts";
 import { JournalTranscript } from "./JournalTranscript";
@@ -433,7 +433,7 @@ export function ChatSessionPage(props: Props) {
 
   // 运行条：压缩中的说法顶替首行；次行是还没回执的那一步工具调用。
   const cliStatusStore = useCliStatusStore();
-  const compacting = history?.currentActivity === COMPACTING_ACTIVITY;
+  const compacting = useMemo(() => journalCompacting(entries), [entries]) || history?.currentActivity === COMPACTING_ACTIVITY;
   const liveTool = useMemo(() => journalLiveTool(entries, t), [entries, t]);
   const runningActivity = compacting ? null
     : liveTool ?? (history?.currentActivity ? runningActivityView(history.currentActivity, t.chat.compacting, t.chat.running) : null);
@@ -496,7 +496,7 @@ export function ChatSessionPage(props: Props) {
           </SessionAliveContext.Provider>
           <JumpToLatest atBottom={atBottom} running={running} unseenCount={unseenCount} onJump={jumpToLatest} />
         </>}
-        <TurnAnnouncer running={ready && running} sessionId={sessionId} />
+        <TurnAnnouncer running={ready && running} sessionId={sessionId} compacting={compacting} />
         <CardAnnouncer />
         {ready && running && (
           <RunningBar
