@@ -52,11 +52,11 @@ export function AgentUpdateBadge() {
   return (
     <div ref={wrap} className="cli-updates">
       <button ref={trigger} type="button" className="provider-badge agent-row-update"
-        aria-expanded={open} onClick={() => setOpen(!open)}>
+        aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>
         {t.account.rosterUpdate} {updates.length}
       </button>
       {open && (
-        <section className="ou-menu cli-update-list" aria-label={t.account.cliUpdates}>
+        <section className="ou-menu cli-update-list" role="dialog" aria-label={t.account.cliUpdates}>
           <header>
             <strong className="ou-roster-name">{t.account.cliUpdates}</strong>
             {ready.length > 1 && (

@@ -5,6 +5,7 @@ import { openSettingsAt } from "../../settingsNav";
 import type { ProviderUsage } from "../../api";
 import { getAccounts, getSettings, listProfiles, refreshProfileUsage, type Settings } from "../../api";
 import { zh } from "../../i18n/zh";
+import { occluded } from "./BrowserPane";
 import { ChatStatusBar } from "./ChatStatusBar";
 import { ACTIVE_PROFILE_CHANGED } from "../island/useIslandUsage";
 import { fmtResetShort, resetChatUsageCache, resetUsageDisplay } from "./chatAccountUsage";
@@ -44,6 +45,21 @@ const usage = (pcts: number[]): ProviderUsage => ({
 });
 
 const bar = () => <ChatStatusBar />;
+it("CLI 更新弹窗只在和浏览器重叠时遮挡网页，按 Esc 后恢复", async () => {
+  vi.mocked(refreshProfileUsage).mockResolvedValue(usage([20]));
+  vi.mocked(checkAgentUpdates).mockResolvedValueOnce([
+    { provider: "codex", installed_version: "1", latest_version: "2", update_available: true },
+  ]);
+  render(bar());
+  fireEvent.click(await screen.findByRole("button", { name: "可更新 1" }));
+  const popup = screen.getByLabelText(zh.account.cliUpdates);
+  popup.getBoundingClientRect = () => new DOMRect(480, 460, 320, 100);
+  const browser = new DOMRect(400, 0, 400, 560);
+  expect(occluded(browser)).toBe(true);
+  expect(occluded(new DOMRect(0, 0, 400, 560))).toBe(false);
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(occluded(browser)).toBe(false);
+});
 it("在状态栏展开 CLI 更新并全部更新，重新检测无更新后隐藏", async () => {
   vi.mocked(refreshProfileUsage).mockResolvedValue(usage([20]));
   const info = { installed_version: "1", latest_version: "2", update_available: true };
