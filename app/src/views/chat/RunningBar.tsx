@@ -11,7 +11,7 @@ import { fmtElapsed, type CliRetry, type CliStatus } from "./cliStatus";
 import { liveTurnStart } from "./toolState";
 import type { Dict } from "../../i18n/zh";
 import { toolShortName } from "./ToolIcon";
-import { isChoicesTool, isCompareTool, isFileTool, isFormTool, isNotifyTool, isViewTool } from "./imageTools";
+import { isChoicesTool, isCompareTool, isCopyTool, isFileTool, isFormTool, isNotifyTool, isViewTool } from "./imageTools";
 
 // 运行条活动文本的展示清洗：剥掉「cd <目录> && 」前缀（保留可能的 ›/> 提示符）。
 // 状态条截断成单行后，冗长的项目路径会把真正在跑的命令挤出可视区；完整原文在 title 里。
@@ -71,6 +71,7 @@ export function liveCallActivity(item: ToolCall, t: Dict): { text: string; tip: 
   if (isNotifyTool(item)) return { text: t.chat.turnToolDoing.notify, tip: undefined };
   if (isFormTool(item)) return { text: t.chat.turnToolDoing.form, tip: undefined };
   if (isViewTool(item)) return { text: t.chat.turnToolDoing.view, tip: undefined };
+  if (isCopyTool(item)) return { text: t.chat.turnToolDoing.copy, tip: undefined };
   const summary = item.summary.trim();
   const name = toolShortName(item.name, item.kind, t);
   // 认不得的工具摘要可能是整段参数 JSON，不上运行条。

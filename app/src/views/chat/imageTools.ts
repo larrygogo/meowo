@@ -9,6 +9,8 @@ export const NOTIFY_TOOL = "mcp__meowo__notify_user";
 export const FORM_TOOL = "mcp__meowo__ask_form";
 /** HTML 视图卡（show_html）。 */
 export const VIEW_TOOL = "mcp__meowo__show_html";
+/** 可复制文案卡（show_copyable）。 */
+export const COPY_TOOL = "mcp__meowo__show_copyable";
 /** Agent 自己更新的计划（日志里 presentation=plan 的条目，前端和手机页都换成这个名字）。 */
 export const PLAN_NOTE_TOOL = "update_plan";
 
@@ -18,13 +20,17 @@ export function isPlanNote(item: { name: string; plan?: string | null }): boolea
   return item.name === PLAN_NOTE_TOOL && !!item.plan?.trim();
 }
 
-/// 说给人看的消息卡（发图、改前改后对照、方案卡、交文件、提醒、表单、视图卡）：排在正文里，不收进过程块，运行条不露工具原名。
+/// 说给人看的消息卡（发图、改前改后对照、方案卡、交文件、提醒、表单、视图卡、可复制卡）：排在正文里，不收进过程块，运行条不露工具原名。
 export function isImageMessage(item: { kind: string; name: string }): boolean {
-  return item.kind === "image" || item.name === COMPARE_TOOL || item.name === CHOICES_TOOL || item.name === FILE_TOOL || item.name === NOTIFY_TOOL || item.name === FORM_TOOL || item.name === VIEW_TOOL;
+  return item.kind === "image" || item.name === COMPARE_TOOL || item.name === CHOICES_TOOL || item.name === FILE_TOOL || item.name === NOTIFY_TOOL || item.name === FORM_TOOL || item.name === VIEW_TOOL || item.name === COPY_TOOL;
 }
 
 export function isViewTool(item: { name: string }): boolean {
   return item.name === VIEW_TOOL;
+}
+
+export function isCopyTool(item: { name: string }): boolean {
+  return item.name === COPY_TOOL;
 }
 
 export function isFileTool(item: { name: string }): boolean {

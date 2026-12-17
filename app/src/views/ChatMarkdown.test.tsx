@@ -17,6 +17,23 @@ describe("ChatMarkdown 表格", () => {
   });
 });
 
+describe("ChatMarkdown 引用块复制", () => {
+  it("引用块带轻量复制按钮并复制纯文本", async () => {
+    const writes: string[] = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (value: string) => { writes.push(value); } },
+    });
+    render(<ChatMarkdown text={"> 查了 GUI 代码：同步字段正常。\n>\n> 我这边也会把单条新增改成默认启用。"} />);
+    expect(document.querySelector(".chat-md-quote blockquote")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "复制" }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toContain("查了 GUI 代码：同步字段正常。");
+    expect(writes[0]).toContain("我这边也会把单条新增改成默认启用。");
+  });
+});
+
 describe("ChatMarkdown 代码块换行", () => {
   /// 换行钮只在横向溢出时出现；点一次对所有代码块生效（全局偏好），再点关回去。
   it("溢出才给换行钮，开关作用于所有代码块", () => {

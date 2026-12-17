@@ -145,9 +145,20 @@ pub const NOTIFY_USER: &str = "notify_user";
 pub const ASK_FORM: &str = "ask_form";
 /// HTML 视图卡：一段 HTML（或本机 .html）存成快照，在对话里嵌成能点能动的小页面（chat_views.rs）。
 pub const SHOW_HTML: &str = "show_html";
-/// 只把内容交给用户、不改用户任何东西、不对外发送的工具（发图、对照、方案卡、交文件、提醒、表单、视图卡）：
+/// 可复制文案卡：起草好可直接复制发给别人的回复、邮件、公告等，桌面和手机都能一键复制（chat_copy.rs）。
+pub const SHOW_COPYABLE: &str = "show_copyable";
+/// 只把内容交给用户、不改用户任何东西、不对外发送的工具（发图、对照、方案卡、交文件、提醒、表单、视图卡、可复制卡）：
 /// 五家都免逐次审批，也不受浏览器开关约束。方案卡、表单的「回复」是用户自己点的，工具本身不替用户做任何事。
-pub const IMAGE_TOOLS: &[&str] = &[SEND_IMAGE, COMPARE_IMAGES, OFFER_CHOICES, SEND_FILE, NOTIFY_USER, ASK_FORM, SHOW_HTML];
+pub const IMAGE_TOOLS: &[&str] = &[
+    SEND_IMAGE,
+    COMPARE_IMAGES,
+    OFFER_CHOICES,
+    SEND_FILE,
+    NOTIFY_USER,
+    ASK_FORM,
+    SHOW_HTML,
+    SHOW_COPYABLE,
+];
 
 /// MCP 枚举与宿主共用一张表，避免工具能选到的类型被宿主当成默认的「做完了」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1553,6 +1564,9 @@ mod tests {
         assert_eq!(canonical_meowo_tool("meowo_show_html", "meowo_"), "mcp__meowo__show_html");
         assert_eq!(canonical_meowo_tool("mcp__meowo__show_html", "mcp_meowo_"), "mcp__meowo__show_html");
         assert!(IMAGE_TOOLS.contains(&SHOW_HTML));
+        assert_eq!(canonical_meowo_tool("mcp_meowo_show_copyable", "mcp_meowo_"), "mcp__meowo__show_copyable");
+        assert_eq!(canonical_meowo_tool("meowo_show_copyable", "meowo_"), "mcp__meowo__show_copyable");
+        assert!(IMAGE_TOOLS.contains(&SHOW_COPYABLE));
     }
 
     use super::*;

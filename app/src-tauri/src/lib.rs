@@ -15,6 +15,7 @@ mod browser_pane;
 mod browser_permission;
 mod chat;
 mod chat_choices;
+mod chat_copy;
 mod chat_forms;
 mod chat_views;
 mod chat_files;

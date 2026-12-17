@@ -9,19 +9,21 @@ import { useT } from "../../i18n";
 import { parseAskUserQuestions } from "./askUserQuestion";
 import { sentImageReceipt } from "./ChatImage";
 import { parseCompareReceipt } from "./CompareCard";
+import { parseCopyReceipt } from "./CopyCard";
 import { parseFileReceipt } from "./FileCard";
-import { CHOICES_TOOL, COMPARE_TOOL, FILE_TOOL, FORM_TOOL, VIEW_TOOL } from "./imageTools";
+import { CHOICES_TOOL, COMPARE_TOOL, COPY_TOOL, FILE_TOOL, FORM_TOOL, VIEW_TOOL } from "./imageTools";
 import { useToolRunState } from "./toolState";
 import type { ToolCall, ToolOutcome } from "./toolSteps";
 import { parseViewReceipt } from "./ViewCard";
 
 export const ASK_TOOL = "AskUserQuestion";
 
-/** 交付物的种类，按回答下方的排序：图与页面紧跟回答，再是文件，最后是对照。 */
-export type DeliverableKind = "image" | "view" | "file" | "compare";
-const DELIVERABLE_ORDER: Record<DeliverableKind, number> = { image: 0, view: 1, file: 2, compare: 3 };
+/** 交付物的种类，按回答下方的排序：可复制文案与图/页面紧跟回答，再是文件，最后是对照。 */
+export type DeliverableKind = "copy" | "image" | "view" | "file" | "compare";
+const DELIVERABLE_ORDER: Record<DeliverableKind, number> = { copy: 0, image: 1, view: 2, file: 3, compare: 4 };
 
 export function deliverableKind(item: { kind: string; name: string }): DeliverableKind | null {
+  if (item.name === COPY_TOOL) return "copy";
   if (item.kind === "image") return "image";
   if (item.name === VIEW_TOOL) return "view";
   if (item.name === FILE_TOOL) return "file";
@@ -35,7 +37,8 @@ export function deliverableKind(item: { kind: string; name: string }): Deliverab
 export function deliveredKind(item: ToolCall, result: ToolOutcome | undefined): DeliverableKind | null {
   const kind = deliverableKind(item);
   if (!kind || !result || result.is_error || result.interrupted) return null;
-  const ok = kind === "image" ? sentImageReceipt(result).images.length > 0
+  const ok = kind === "copy" ? parseCopyReceipt(result.text) !== null
+    : kind === "image" ? sentImageReceipt(result).images.length > 0
     : kind === "file" ? parseFileReceipt(result.text) !== null
     : kind === "view" ? parseViewReceipt(result.text) !== null
     : parseCompareReceipt(result.text) !== null;

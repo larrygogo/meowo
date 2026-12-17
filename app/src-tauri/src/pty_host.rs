@@ -203,6 +203,8 @@ impl PtyHost for AppPtyHost {
             crate::chat_forms::ask_form(args)
         } else if tool == "show_html" {
             crate::chat_views::show_html(args)
+        } else if tool == "show_copyable" {
+            crate::chat_copy::show_copyable(args)
         } else if tool == "notify_user" {
             match app() {
                 Some(app) => crate::chat_files::notify_user(&app, session_id, args),
