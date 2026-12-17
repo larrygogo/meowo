@@ -54,7 +54,8 @@ impl Host {
         Ok(self.store.as_ref().expect("刚打开"))
     }
 
-    fn queue(&mut self, sid: i64, item_id: String, turn_id: Option<String>, body: JournalBody) {
+    fn queue(&mut self, sid: i64, item_id: String, turn_id: Option<String>, mut body: JournalBody) {
+        crate::mcp_receipts::upgrade_journal_body(sid, &mut body);
         if let JournalBody::Turn { turn_id: id, state, .. } = &body {
             if *state == meowo_protocol::journal::JournalTurnState::Running {
                 self.open_turns.insert(sid, id.clone());

@@ -995,6 +995,7 @@ fn read_stream(subagents: &dyn SubagentSpec, path: &Path) -> Option<Vec<ChatItem
         .flat_map(|line| subagents.parse_stream_line(line))
         .map(ChatItem::from)
         .collect();
+    canonicalize_chat_items(&mut items);
     sanitize_image_refs(&mut items);
     Some(items)
 }
@@ -1397,12 +1398,53 @@ fn parse_lines(spec: &dyn TranscriptSpec, path: &Path, base: u64, buf: &[u8]) ->
         } else {
             let mut items: Vec<ChatItem> =
                 spec.parse_transcript_line_in(path, line).into_iter().map(ChatItem::from).collect();
-            snapshot_written_images(&mut items);
+            postprocess_items(&mut items);
             items
         };
         out.push(ParsedLine { start, modes, mark, exit, images, items });
     }
     out
+}
+
+/// 终端模式公共后处理：先做跨 Agent 工具语义规整（Meowo MCP 统一名、发图、提问），
+/// 再清掉伪造图片引用，最后按调用 id 给写出的图片补快照引用行。
+fn postprocess_items(items: &mut [ChatItem]) {
+    canonicalize_chat_items(items);
+    snapshot_written_images(items);
+}
+
+/// 所有终端插件（含子代理侧车流）共用的一道工具语义收口：
+/// - Meowo MCP 工具名归一 + 发图归 Image / 补详情；
+/// - 各家内置提问工具（AskUserQuestion / ask_question / ask_user_question / question 等）归 Ask，
+///   并把同一批里已到的回执答案一并填进 `ToolDetail::Ask`；跨行回执由前端兜底或二次读时展示。
+fn canonicalize_chat_items(items: &mut [ChatItem]) {
+    let mut outputs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for item in items.iter() {
+        if let ChatItem::ToolResult {
+            tool_use_id: Some(id),
+            is_error: false,
+            interrupted: false,
+            text,
+            ..
+        } = item
+        {
+            outputs.insert(id.clone(), text.clone());
+        }
+    }
+    for item in items.iter_mut() {
+        if let ChatItem::ToolUse {
+            id,
+            name,
+            kind,
+            summary,
+            detail,
+            ..
+        } = item
+        {
+            let output = outputs.get(id.as_str()).map(String::as_str);
+            crate::tool_semantics::canonicalize_tool_call(name, kind, summary, detail, None, output);
+        }
+    }
 }
 
 /// 写出 / 修改图片文件的调用：调用处登记它写的图片路径，回执处按调用 id 留快照并在回执末尾

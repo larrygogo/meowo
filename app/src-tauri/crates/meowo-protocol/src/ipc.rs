@@ -226,8 +226,20 @@ pub enum ToolKind {
     /// agent 主动发给用户的图（Meowo MCP 的 `send_image`）。对话页把它显示成一条图片消息，
     /// 不是收起的工具行：图片路径在回执的 `[Image: source: …]` 引用行里，说明在 detail 里。
     Image,
+    /// agent 向用户提问并等待作答（Claude `AskUserQuestion`、agy `ask_question`、qwen `ask_user_question`、
+    /// OpenCode `question` 等）。对话页把它画成提问回执，而不是折叠进工作过程的普通工具行。
+    Ask,
     #[default]
     Other,
+}
+
+/// 一道提问的题目与回答（[`ToolDetail::Ask`] 用）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+pub struct AskAnswerPair {
+    pub question: String,
+    pub answer: String,
 }
 
 /// 一次补丁里对单个文件的改动（codex 的 `apply_patch` 一次可以改多个文件）。
@@ -306,6 +318,14 @@ pub enum ToolDetail {
     Image {
         source: String,
         caption: Option<String>,
+    },
+    /// 向用户提问（[`ToolKind::Ask`]）：结构化题目列表，以及（若能从回执/宿主拿到）问答对。
+    /// 前端优先读这里的题目和问答，不再依赖 Claude 专属的 `AskUserQuestion` 名称和英文回执正则。
+    Ask {
+        questions: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        answers: Option<Vec<AskAnswerPair>>,
     },
 }
 

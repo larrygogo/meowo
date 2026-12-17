@@ -191,25 +191,35 @@ impl PtyHost for AppPtyHost {
                 text.push_str(&crate::shared_memory::recall(std::path::Path::new(&cwd), &query, session_id, args.get("project").and_then(Value::as_str)));
             }
             Ok(serde_json::json!({ "text": text }))
-        } else if tool == "send_image" {
-            crate::chat_images::send_image(args)
-        } else if tool == "compare_images" {
-            crate::chat_images::compare_images(args)
-        } else if tool == "offer_choices" {
-            crate::chat_choices::offer_choices(args)
-        } else if tool == "send_file" {
-            crate::chat_files::send_file(args)
-        } else if tool == "ask_form" {
-            crate::chat_forms::ask_form(args)
-        } else if tool == "show_html" {
-            crate::chat_views::show_html(args)
-        } else if tool == "show_copyable" {
-            crate::chat_copy::show_copyable(args)
-        } else if tool == "notify_user" {
-            match app() {
-                Some(app) => crate::chat_files::notify_user(&app, session_id, args),
-                None => Err("Meowo 还没准备好，提醒没发出去".to_string()),
+        } else if matches!(
+            tool,
+            "send_image"
+                | "compare_images"
+                | "offer_choices"
+                | "send_file"
+                | "ask_form"
+                | "show_html"
+                | "show_copyable"
+                | "notify_user"
+        ) {
+            let outcome = match tool {
+                "send_image" => crate::chat_images::send_image(args),
+                "compare_images" => crate::chat_images::compare_images(args),
+                "offer_choices" => crate::chat_choices::offer_choices(args),
+                "send_file" => crate::chat_files::send_file(args),
+                "ask_form" => crate::chat_forms::ask_form(args),
+                "show_html" => crate::chat_views::show_html(args),
+                "show_copyable" => crate::chat_copy::show_copyable(args),
+                "notify_user" => match app() {
+                    Some(app) => crate::chat_files::notify_user(&app, session_id, args),
+                    None => Err("Meowo 还没准备好，提醒没发出去".to_string()),
+                },
+                _ => unreachable!(),
+            };
+            if let Ok(ref value) = outcome {
+                crate::mcp_receipts::record(session_id, tool, args, value);
             }
+            outcome
         } else {
             let mut result = crate::browser_agent::handle(session_id, tool, args)?;
             if !crate::device_context::needs_hint(tool) {

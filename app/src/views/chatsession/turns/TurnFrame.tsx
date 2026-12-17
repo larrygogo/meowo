@@ -7,7 +7,7 @@ import { ReplyFold, TurnFold } from "../../chat/TurnFold";
 import { isImageMessage } from "../../chat/imageTools";
 import type { ProcessStep } from "../../chat/toolSteps";
 import { TurnLiveContext, type TurnActivity } from "../../chat/toolState";
-import { deliveredKind, isAskTool, sortDeliverables, type DeliverableKind } from "../../chat/turnOutputs";
+import { deliveredKind, isAskTool, isNativeAskTool, sortDeliverables, type DeliverableKind } from "../../chat/turnOutputs";
 import { journalProcessStep, journalToolStep } from "../journalSteps";
 import { lastTextIndex, turnDurationMs, type TurnView } from "../projection";
 import type { RowRegistry } from "../rows/registry";
@@ -41,12 +41,12 @@ export const TurnFrame = memo(function TurnFrame({ turn, activity, foldTurns, re
   type Entry = { node: ReactNode; mode: Mode; segment: number; ids: string[]; ask?: boolean; rank?: DeliverableKind };
   const entries: Entry[] = [];
   let foldStart = -1;
-  // 有提问请求记录的那几种提问工具：回执由请求那一行画（问了什么、你答了什么），发起提问的工具行不再画，
-  // 不然同一个问题上下各出现一次（2026-12-04 用户截图）。做法取自 Orca native-chat 的 NativeChatMessageRow：
-  // 答过的卡显示回执，告诉 Agent 答案的那一行什么都不画（MIT）。Meowo 自己的方案卡、小表单没有请求记录，照旧画。
-  const askedByRequest = new Set(turn.segments.flatMap((segment) =>
-    segment.kind === "request" && segment.item.body.kind === "request" && segment.item.body.requestKind === "question"
-      ? [segment.item.body.toolName] : []));
+  // 有提问请求记录时，回执由请求那一行画（问了什么、你答了什么），发起这次提问的内置提问工具行不再画，
+  // 不然同一个问题上下各出现一次（2026-12-04 用户截图）。按语义（isNativeAskTool）去重，兼容各家提问工具名
+  // （AskUserQuestion / ask_question / ask_user_question / question 等），不再只认 Claude 名字。
+  // Meowo 自己的方案卡、小表单没有请求记录，照旧画。
+  const hasQuestionRequest = turn.segments.some((segment) =>
+    segment.kind === "request" && segment.item.body.kind === "request" && segment.item.body.requestKind === "question");
   turn.segments.forEach((segment, index) => {
     if (foldStart < 0 && segment.kind !== "user") foldStart = entries.length;
     if (segment.kind === "process") {
@@ -60,7 +60,7 @@ export const TurnFrame = memo(function TurnFrame({ turn, activity, foldTurns, re
         const step = journalToolStep(item);
         const rank = step && !step.call.subagent && done ? deliveredKind(step.call, step.result) : null;
         const ask = !!step && !step.call.subagent && isAskTool(step.call);
-        if (ask && askedByRequest.has(step.call.name)) continue;
+        if (ask && hasQuestionRequest && isNativeAskTool(step.call)) continue;
         const delegated = !!step?.call.subagent;
         if (!rank && !ask && !delegated && !(step && isImageMessage(step.call))) {
           run.push(item);
