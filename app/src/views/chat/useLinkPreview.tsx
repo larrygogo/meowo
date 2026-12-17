@@ -6,6 +6,9 @@ import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { Icon } from "../../icons/Icon";
 import { icGlobe, icExternal } from "../../icons/glyphs";
+import { icCopy } from "../../icons/glyphs.chat";
+import { ContextMenu } from "../ContextMenu";
+import { copyPlainText } from "./clipboard";
 import { getPanelLinkHandler } from "./panelLinks";
 import { openPhonePreview } from "./phonePreview";
 import "./linkPreview.css";
@@ -13,6 +16,7 @@ import "./linkPreview.css";
 export function useLinkPreview(href: string, setFailed: (error: string | null) => void) {
   const t = useT();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   const card = useRef<HTMLDivElement>(null);
   const timer = useRef<number | undefined>(undefined);
   const cancel = () => window.clearTimeout(timer.current);
@@ -28,6 +32,8 @@ export function useLinkPreview(href: string, setFailed: (error: string | null) =
   }
   useDismissable(card, {
     open: !!anchor, onClose: close, closeOnScroll: true, closeOnBlur: true, closeOnResize: true,
+    // 预览靠悬停出现，原链接也在卡片外。拦下这次点击会让停留过的链接要点两次。
+    swallowOutsideClick: false,
     escFocusReturn: () => card.current?.contains(document.activeElement) ? anchor : null,
   });
   useLayoutEffect(() => {
@@ -50,9 +56,21 @@ export function useLinkPreview(href: string, setFailed: (error: string | null) =
     onMouseEnter(event: MouseEvent<HTMLElement>) {
       cancel();
       const target = event.currentTarget;
-      if (getPanelLinkHandler() && !event.buttons) timer.current = window.setTimeout(() => setAnchor(target), 260);
+      if (!menuAt && getPanelLinkHandler() && !event.buttons) timer.current = window.setTimeout(() => setAnchor(target), 260);
     },
     onMouseLeave: leave,
+    onContextMenu(event: MouseEvent<HTMLElement>) {
+      if (!getPanelLinkHandler()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      if (event.clientX === 0 && event.clientY === 0) {
+        const rect = event.currentTarget.getBoundingClientRect();
+        setMenuAt({ x: rect.left, y: rect.bottom });
+      } else {
+        setMenuAt({ x: event.clientX, y: event.clientY });
+      }
+    },
     onKeyDown(event: KeyboardEvent<HTMLElement>) {
       if (event.key === "Enter" && event.altKey) {
         event.preventDefault();
@@ -69,5 +87,20 @@ export function useLinkPreview(href: string, setFailed: (error: string | null) =
       </button>
     </div>, document.body,
   );
-  return { events, open, preview };
+  const menu = menuAt && createPortal(
+    <ContextMenu
+      {...menuAt}
+      onClose={() => setMenuAt(null)}
+      items={[
+        {
+          key: "copy", label: t.chat.codeCopy, icon: <Icon glyph={icCopy} size={14} />,
+          onSelect: () => void copyPlainText(href).then((ok) => setFailed(ok ? null : t.chat.copyFailed)),
+        },
+        "sep",
+        { key: "panel", label: t.chat.browserOpenInMeowo, icon: <Icon glyph={icGlobe} size={14} />, onSelect: () => open() },
+        { key: "external", label: t.chat.browserOpenExternal, icon: <Icon glyph={icExternal} size={14} />, onSelect: () => open(true) },
+      ]}
+    />, document.body,
+  );
+  return { events, open, preview: menu ?? preview };
 }

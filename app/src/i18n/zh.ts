@@ -1192,6 +1192,7 @@ export const zh = {
     browserForward: "前进",
     browserReload: "刷新",
     browserAddress: "搜索或输入网址",
+    browserOpenInMeowo: "在 Meowo 打开",
     browserOpenExternal: "在系统浏览器打开",
     browserStartHint: "输入网址，或点对话里的 localhost 链接",
     panelLabel: "右侧面板",

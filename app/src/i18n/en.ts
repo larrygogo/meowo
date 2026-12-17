@@ -1018,6 +1018,7 @@ export const en: Dict = {
     browserForward: "Forward",
     browserReload: "Reload",
     browserAddress: "Search or enter address",
+    browserOpenInMeowo: "Open in Meowo",
     browserOpenExternal: "Open in system browser",
     browserStartHint: "Enter an address, or click a localhost link in the chat",
     panelLabel: "Side panel",
