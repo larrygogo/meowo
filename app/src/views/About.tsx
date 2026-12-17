@@ -49,8 +49,8 @@ const openExt = (url: string) => openUrl(url).catch((e) => console.error("[about
 // account，外部入口 openSettingsAt("account") 不用改）；四个提醒事件、提示音、任务栏、手机推送原来散在
 // 通用 / 外观 / 手机远程三处，集中成「通知」。「手机远程」仍单独成区（对照 Kimi「远程控制」）。
 // account = Agent 页（装、更新、打开方式）；accounts = 账号页（登录、多账号、中转、配额），2026-12 从 Agent 页拆出。
-export type Section = "general" | "appearance" | "notify" | "sessions" | "account" | "accounts" | "github" | "remote" | "shortcuts" | "about";
-const SECTION_ORDER: Section[] = ["account", "accounts", "general", "sessions", "github", "remote", "appearance", "notify", "shortcuts", "about"];
+export type Section = "general" | "memory" | "appearance" | "notify" | "sessions" | "account" | "accounts" | "github" | "remote" | "shortcuts" | "about";
+const SECTION_ORDER: Section[] = ["account", "accounts", "general", "memory", "sessions", "github", "remote", "appearance", "notify", "shortcuts", "about"];
 
 
 // 打开未连接会话用的终端：按平台给不同选项。WKWebView 的 UA 含 "Mac"/"Win"，与 main.tsx 同步判定一致。
@@ -361,7 +361,6 @@ export function GeneralSection({ searching = false, onOpenTeam }: { searching?: 
       {/* 网络代理放在通用页最后（审查 2026-11-19）：首屏留给语言、自启、更新和「运行」组；
           代理是装好后很少再动的一项，自定义地址和各 Agent 的单独设置都挂在它名下。 */}
       <SharedRules />
-      <SharedMemory />
       <div className="sec-caption">{t.settings.networkGroup}</div>
       <div className="row-card">
         <ProxyRows expandAll={searching} onError={setProxyError} />
@@ -993,7 +992,7 @@ export function AboutSection({
 type GeneralView = "main" | "team";
 
 const NAV_ICONS: Record<Section, () => React.JSX.Element> = {
-  general: IconGear, appearance: IconAppearance, notify: IconBell, sessions: IconCards, account: IconAgent, accounts: IconAccounts,
+  general: IconGear, memory: IconCards, appearance: IconAppearance, notify: IconBell, sessions: IconCards, account: IconAgent, accounts: IconAccounts,
   github: IconGithub, remote: IconPhone, shortcuts: IconKeyboard, about: IconInfo,
 };
 
@@ -1001,7 +1000,7 @@ const NAV_ICONS: Record<Section, () => React.JSX.Element> = {
 type NavGroupId = "capabilities" | "setup" | "interface" | "system";
 const NAV_GROUPS: ReadonlyArray<{ id: NavGroupId; sections: readonly Section[] }> = [
   { id: "capabilities", sections: ["account", "accounts"] },
-  { id: "setup", sections: ["general", "sessions", "github", "remote"] },
+  { id: "setup", sections: ["general", "memory", "sessions", "github", "remote"] },
   { id: "interface", sections: ["appearance", "notify", "shortcuts"] },
   { id: "system", sections: ["about"] },
 ];
@@ -1024,7 +1023,7 @@ export interface SettingsPageProps {
 export function resolveSection(raw: string | null): { sec: Section; agentView?: AgentView; generalView?: GeneralView } | null {
   switch (raw) {
     case "team": return { sec: "general", generalView: "team" };
-    case "general": case "appearance": case "notify": case "sessions": case "accounts": case "github": case "remote": case "shortcuts": case "about":
+    case "general": case "memory": case "appearance": case "notify": case "sessions": case "accounts": case "github": case "remote": case "shortcuts": case "about":
       return { sec: raw };
     case "account": return { sec: "account", agentView: "account" };
     case "extensions": return { sec: "account", agentView: "extensions" };
@@ -1209,6 +1208,7 @@ export function About({
     if (!body) return;
     const navLabels: Record<Section, string> = {
       general: t.settings.nav.general,
+      memory: t.settings.nav.memory,
       appearance: t.settings.nav.appearance,
       notify: `${t.settings.nav.notify} ${t.settings.navSearchExtra.notify}`,
       sessions: t.settings.nav.sessions,
@@ -1404,7 +1404,7 @@ export function About({
                         放在 h1 外面，标题的可访问名称不带这句。 */}
                   </div>
                 )}
-                {s === "general" ? (
+                {s === "memory" ? <SharedMemory key={searching ? "search" : "page"} expanded={!searching} /> : s === "general" ? (
                   inTeamPage ? (
                     <TeamSection onBack={leaveTeam} draft={teamDraft} nudge={teamNudge} />
                   ) : (

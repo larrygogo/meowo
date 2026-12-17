@@ -2291,7 +2291,7 @@ export const zh = {
     },
     // account = Agent 页（装、更新、打开方式）；登录、额度在 accounts「AI 提供商账号」页（2026-12 拆开）。
     // 侧栏四组：AI 能力 / 初始设置 / 界面 / 其他。Agents 不译成「代理」：「代理」在通用页指网络代理。
-    nav: { general: "通用", appearance: "外观", notify: "通知", sessions: "会话", account: "Agent", accounts: "AI 提供商账号", github: "集成", remote: "移动端", shortcuts: "快捷键", about: "关于" },
+    nav: { memory: "记忆", general: "通用", appearance: "外观", notify: "通知", sessions: "会话", account: "Agent", accounts: "AI 提供商账号", github: "集成", remote: "移动端", shortcuts: "快捷键", about: "关于" },
     // 设置搜索额外匹配的词（不显示）：导航名为排版改短后，旧名里的词仍要能搜到对应分区。
     navSearchExtra: { shortcuts: "键盘", notify: "提醒 推送 提示音", account: "安装 更新 扩展 技能 MCP 命令 插件 钩子 会话进度 状态上报", accounts: "账号 登录 退出 用量 配额 中转 API Key 多账号 灵动岛", remote: "手机远程 手机 远程", github: "代码托管 Git 提交身份 user.name user.email GitHub PR 登录 GitLab MR Gitea Forgejo Codeberg Bitbucket Gitee 企业版 令牌 账号" },
     searchPlaceholder: "搜索设置",
@@ -2308,9 +2308,19 @@ export const zh = {
     // 「会话列表」「已完成会话」两个单行分组合成一组（设置页精简 2026-11-19）。
     listGroup: "列表",
     sharedMemory: {
+      cleanup: "待整理", keep: "保留", archive: "归档",
+      reasons: { duplicate: "与这条记忆重复", outdated: "可能已被这条记忆替代", forget: "会话中提出了遗忘请求" },
+      bulk: "批量管理", selectResults: "全选当前结果", deselect: "清空选择", allScopes: "全部范围", options: "整理设置",
+      chosen: (n: number) => "已选 " + n + " 条", acceptCount: (n: number) => "确认 " + n + " 条", removeCount: (n: number) => "遗忘 " + n + " 条",
+      confirmCount: (n: number) => "确认遗忘 " + n + " 条", quick: "确认", manualConflict: "涉及替换的记忆需单独确认。",
+      provided: "已召回记忆",
+      all: "全部", active: "生效中", history: "历史版本", conflicts: "待解决", tasks: "任务", previous: "上一版", noSpace: "请先选择需要自动整理的工作区。",
+      types: { decision: "决策", fact: "事实", correction: "纠正", preference: "偏好", lesson: "经验", task: "任务" },
+      reactions: { irrelevant: "相关性低", helpful: "有帮助", outdated: "可能已过时" },
+      replacing: "确认后将替代这条记忆",
       manual: "手动确认记忆", manualHint: "默认自动保存新提炼的记忆。开启后，需在聊天状态栏确认才生效。",
       pendingTitle: "待确认记忆",
-      auto: "自动整理记忆", autoHint: "对话空闲 10 分钟后，Codex 会分批筛选所选工作区的历史和新消息，消耗模型额度。", today: "今日已调用", failedAuto: "上次整理失败，请检查 Codex 登录状态。",
+      auto: "自动整理记忆", autoHint: "对话空闲 10 分钟后，Codex 会分批筛选所选工作区的消息和记忆，标出重复或过时的内容，消耗模型额度。", today: "今日已调用", failedAuto: "上次整理失败，请检查 Codex 登录状态。",
       archived: "已归档，点此复核",
       recalled: "最近召回会话",
       workspace: "工作区",

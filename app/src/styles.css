@@ -10085,6 +10085,20 @@ pre.tp-code .tp-caret { color: var(--cc-err-text); }
 .settings .sbtn.sm-refresh { display: inline-flex; align-items: center; gap: var(--sp-6); }
 .sm-spin { animation: spin var(--dur-spin) linear infinite; }
 .sm-hint { margin-top: 0; }
+.sm-find, .sm-batch { flex-wrap: wrap; }
+.sm-find .dd { max-width: 30%; }
+.sm-find .sm-search { min-width: 150px; }
+.sm-batch { color: var(--cc-text-dim); font-size: var(--text-xs); }
+.settings .sm-controls .sm-options { align-self: flex-start; display: inline-flex; gap: var(--sp-4); align-items: center; }
+.sm-checkbox { accent-color: var(--cc-accent); margin: var(--sp-4) 0 0; cursor: pointer; }
+.sm-state { color: var(--cc-warn-text); }
+.settings textarea.ns-input.sm-edit-input { resize: vertical; min-height: 5em; line-height: 1.5; padding: var(--sp-8); }
+.sm-card { container-type: inline-size; }
+@container (max-width: 540px) {
+  .settings .row.sm-item { flex-wrap: wrap; }
+  .sm-item-actions { margin-left: auto; }
+  .sm-item-text { flex-basis: 80%; }
+}
 .sm-empty {
   padding: var(--sp-24) 20px;
   border-top: var(--hairline) solid var(--stg-border, var(--cc-border));

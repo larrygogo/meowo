@@ -265,6 +265,7 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "memory/capture", zh: "有记忆未能保存。", en: "A memory could not be saved." },
   { m: "workspace/instructions_changed", zh: "工作区说明文件有改动或无法核对，已暂停更新。请先检查说明文件和公共规则。", en: "Workspace instructions changed or could not be verified. Check the files and shared rules before updating." },
   { m: "memory/read", zh: "暂时无法读取公共记忆。", en: "Couldn’t load shared memories." },
+  { m: "memory/changed", zh: "部分记忆已更新或存在冲突，本次批量操作已取消。", en: "A memory changed or conflicts with another. The batch was canceled." },
   { m: "memory/write", zh: "无法更新公共记忆，请重试。", en: "Couldn’t update shared memories. Try again." },
   { m: "rules/read", zh: "无法读取 rules.json，请检查读取权限。", en: "Check read permissions for rules.json." },
   { m: "rules/write", zh: "无法保存规则，请检查写入权限。", en: "Couldn’t save rules. Check write permissions." },

@@ -44,7 +44,8 @@ pub(in crate::shared_memory) fn load(db: &Connection, journal: &Connection, sess
         let normalized = normalize(text);
         let digest = Sha256::digest(normalized.as_bytes()).to_vec();
         if db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM memories WHERE session=? AND digest=?)",
+            "SELECT EXISTS(SELECT 1 FROM memories WHERE session=?1 AND digest=?2
+             UNION ALL SELECT 1 FROM memory_sources WHERE session=?1 AND digest=?2)",
             params![session, digest],
             |row| row.get::<_, bool>(0),
         )? {

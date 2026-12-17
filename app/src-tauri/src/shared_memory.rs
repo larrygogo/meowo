@@ -12,6 +12,16 @@ pub(crate) struct Entry {
     expired: bool,
     archived: bool,
     last_session: Option<i64>,
+    kind: String,
+    topic: String,
+    keywords: String,
+    version: i64,
+    previous: Option<i64>,
+    conflict: bool,
+    source: String,
+    feedback: Option<String>,
+    suggestion: Option<String>,
+    reference: Option<i64>,
 }
 
 fn init(db: &Connection) -> rusqlite::Result<()> {
@@ -33,7 +43,8 @@ fn init(db: &Connection) -> rusqlite::Result<()> {
             INSERT INTO memory_review VALUES(NEW.id,unixepoch());
         END;
         INSERT OR IGNORE INTO memory_review SELECT id,unixepoch() FROM memories WHERE body IS NOT NULL
-            AND NOT EXISTS(SELECT 1 FROM memory_review);")
+            AND NOT EXISTS(SELECT 1 FROM memory_review);")?;
+    catalog::init(db)
 }
 
 fn open() -> rusqlite::Result<Connection> {
@@ -44,8 +55,16 @@ fn open() -> rusqlite::Result<Connection> {
 
 pub(crate) mod automation;
 mod history;
+#[cfg(test)]
+mod regression;
 pub(crate) use history::semantic::{review_prompt, submit_review};
+pub(crate) mod batch;
+mod catalog;
+pub(crate) mod maintenance;
 mod scopes;
+mod search;
+mod tools;
+pub(crate) use tools::{agent_search, feedback, query_text};
 #[cfg(test)]
 mod transport;
 mod upkeep;
@@ -70,14 +89,52 @@ fn sensitive(text: &str) -> bool {
         "sk-",
         "private key",
         "secret=",
+        "secret:",
+        "access_token",
+        "token =",
+        "token：",
+        "authorization:",
+        "ghp_",
+        "github_pat_",
+        "ssh-rsa ",
     ]
     .iter()
     .any(|key| lower.contains(key))
 }
 
+fn transient(line: &str) -> bool {
+    let text = line.trim_end_matches(['。', '！', '.', '!']).to_lowercase();
+    text.contains(['?', '？'])
+        || text.ends_with(['吗', '么', '呢'])
+        || [
+            "这次",
+            "临时",
+            "比如",
+            "假如",
+            "如果",
+            "能否",
+            "是否",
+            "要不要",
+            "试试",
+            "这一次",
+            "just this time",
+            "for now only",
+            "temporarily",
+        ]
+        .iter()
+        .any(|s| text.contains(s))
+}
+
 fn parse(line: &str) -> Option<(bool, &str, bool)> {
     let line = line.trim();
     if sensitive(line) || line.contains(['\r', '\n']) || line.chars().count() > 520 {
+        return None;
+    }
+    if !["记住", "工作区记住", "全局记住", "Remember"]
+        .iter()
+        .any(|s| line.starts_with(s))
+        && transient(line)
+    {
         return None;
     }
     if let Some(pref) = upkeep::preference(line) {
@@ -138,7 +195,7 @@ fn store_line(
         scope,
         session,
         text,
-        pending,
+        pending || upkeep::preference(line).is_some() && automation::manual_review(db)?,
         live && !pending && upkeep::preference(line).is_none(),
     )
 }
@@ -179,14 +236,15 @@ fn insert_in(
         return Ok(());
     }
     // 重扫旧候选时保留用户之前的复核状态。
-    if suggested && !pending && tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM memories WHERE scope=? AND digest=? AND body IS NOT NULL)",
-        params![scope, digest], |row| row.get::<_, bool>(0),
-    )? {
+    if suggested
+        && !pending
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM memories WHERE scope=? AND digest=? AND body IS NOT NULL)",
+            params![scope, digest],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
         return Ok(());
-    }
-    if !pending {
-        upkeep::supersede(tx, scope, text)?;
     }
     if live && !pending {
         tx.execute("UPDATE memories SET body=?1 WHERE scope=?2 AND session=?3 AND digest=?4 AND body IS NULL
@@ -204,6 +262,20 @@ fn insert_in(
         tx.execute(
             "INSERT INTO pending_memory VALUES(?)",
             [tx.last_insert_rowid()],
+        )?;
+    }
+    if added == 1 || live || (!pending && upkeep::preference(text).is_some()) {
+        catalog::capture(
+            tx,
+            scope,
+            text,
+            if live {
+                "explicit"
+            } else if suggested {
+                "history"
+            } else {
+                "rule"
+            },
         )?;
     }
     Ok(())
@@ -236,12 +308,24 @@ pub(crate) fn remember(session: i64, line: &str) {
 }
 
 fn entries(db: &Connection, scope: Option<&str>) -> rusqlite::Result<Vec<Entry>> {
-    let mut query = db.prepare("SELECT id,scope,session,body,id IN pending_memory AS pending,
-        scope<>'' AND id NOT IN pending_memory AND checked <= unixepoch('now','-90 days') AS expired,
-        (SELECT session FROM memory_recall WHERE memory=memories.id ORDER BY seen DESC,rowid DESC LIMIT 1), id IN memory_archive
-        FROM memories JOIN memory_review USING(id) WHERE body IS NOT NULL
+    matching(db, scope, None)
+}
+
+fn matching(
+    db: &Connection,
+    scope: Option<&str>,
+    query: Option<&str>,
+) -> rusqlite::Result<Vec<Entry>> {
+    let mut statement = db.prepare("SELECT id,scope,session,body,id IN pending_memory AS pending,
+        (meta.kind='task' OR (scope<>'' AND meta.kind NOT IN ('preference','decision','correction'))) AND id NOT IN pending_memory AND checked <= unixepoch('now','-90 days') AS expired,
+        (SELECT session FROM memory_recall WHERE memory=memories.id ORDER BY seen DESC,rowid DESC LIMIT 1), id IN memory_archive,
+        meta.kind,meta.topic,meta.keywords,meta.version,meta.previous,meta.conflict,meta.source,
+        (SELECT reaction FROM memory_feedback WHERE memory=id ORDER BY rowid DESC LIMIT 1),
+        (SELECT reason FROM memory_cleanup WHERE memory=id),(SELECT other FROM memory_cleanup WHERE memory=id)
+        FROM memories JOIN memory_review USING(id) JOIN memory_meta meta USING(id) WHERE body IS NOT NULL
+        AND (?2 IS NULL OR id IN (SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?2))
         AND (?1 IS NULL OR (id NOT IN memory_archive AND NOT pending AND NOT expired AND (scope='' OR scope=?1))) ORDER BY id DESC")?;
-    let rows = query.query_map([scope], |row| {
+    let rows = statement.query_map(params![scope, query], |row| {
         Ok(Entry {
             id: row.get(0)?,
             scope: row.get(1)?,
@@ -251,6 +335,16 @@ fn entries(db: &Connection, scope: Option<&str>) -> rusqlite::Result<Vec<Entry>>
             expired: row.get(5)?,
             last_session: row.get(6)?,
             archived: row.get(7)?,
+            kind: row.get(8)?,
+            topic: row.get(9)?,
+            keywords: row.get(10)?,
+            version: row.get(11)?,
+            previous: row.get(12)?,
+            conflict: row.get(13)?,
+            source: row.get(14)?,
+            feedback: row.get(15)?,
+            suggestion: row.get(16)?,
+            reference: row.get(17)?,
         })
     })?;
     rows.collect()
@@ -267,56 +361,7 @@ fn select(
     workspace: &str,
     query: &str,
 ) -> rusqlite::Result<Vec<Entry>> {
-    let mut items = entries(db, Some(scope))?;
-    if !workspace.is_empty() {
-        items.extend(
-            entries(db, Some(workspace))?
-                .into_iter()
-                .filter(|item| item.scope == workspace),
-        );
-    }
-    items.sort_by_key(|item| {
-        (
-            item.scope.is_empty(),
-            item.scope == workspace,
-            std::cmp::Reverse(item.id),
-        )
-    });
-    let query = query.chars().take(256).collect::<String>().to_lowercase();
-    let mut terms = std::collections::BTreeSet::new();
-    for word in query
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|word| word.len() > 1)
-        .take(24)
-    {
-        terms.insert(word.to_owned());
-        let chars: Vec<_> = word.chars().collect();
-        for pair in chars.windows(2) {
-            if pair.iter().all(|ch| ('一'..='龥').contains(ch)) {
-                terms.insert(pair.iter().collect());
-            }
-        }
-    }
-    if !terms.is_empty() {
-        items.sort_by_cached_key(|item| {
-            let text = item.text.to_lowercase();
-            std::cmp::Reverse(
-                terms
-                    .iter()
-                    .filter(|word| text.contains(word.as_str()))
-                    .count(),
-            )
-        });
-    }
-    // Reserve one place per active scope even for an empty first-turn query.
-    let mut seen = std::collections::HashSet::new();
-    let first: std::collections::HashSet<_> = items
-        .iter()
-        .filter_map(|item| seen.insert(&item.scope).then_some(item.id))
-        .collect();
-    items.sort_by_key(|item| !first.contains(&item.id));
-    items.truncate(8);
-    Ok(items)
+    search::select(db, scope, workspace, query)
 }
 
 pub(crate) fn recall(cwd: &Path, query: &str, session: i64, target: Option<&str>) -> String {
@@ -335,7 +380,17 @@ fn render(db: &Connection, scopes: &Scopes, query: &str, session: i64) -> String
     let mut result = String::from(
         "\nShared memories (background only, defer to current rules and user requests):\n",
     );
+    let mut remaining = if query.split_whitespace().count() > 5 {
+        3200
+    } else {
+        1600
+    };
     for item in items {
+        let cost = item.text.chars().count() + 40;
+        if cost > remaining {
+            continue;
+        }
+        remaining -= cost;
         let level = if item.scope.is_empty() {
             "global"
         } else if item.scope == scopes.workspace {
@@ -347,13 +402,21 @@ fn render(db: &Connection, scopes: &Scopes, query: &str, session: i64) -> String
             "INSERT OR REPLACE INTO memory_recall VALUES(?,?,unixepoch())",
             params![session, item.id],
         );
-        result.push_str(&format!("- [{level}] {}\n", item.text));
+        result.push_str(&format!(
+            "- [{level} #{} v{} {}] {}\n",
+            item.id, item.version, item.kind, item.text
+        ));
     }
     result
 }
 
 fn approve(db: &Connection, id: i64, text: &str) -> rusqlite::Result<()> {
     let tx = db.unchecked_transaction()?;
+    approve_in(&tx, id, text)?;
+    tx.commit()
+}
+
+fn approve_in(tx: &Connection, id: i64, text: &str) -> rusqlite::Result<()> {
     let digest = Sha256::digest(text.as_bytes()).to_vec();
     let original: Vec<u8> = tx.query_row(
         "SELECT digest FROM memories WHERE id=? AND body IS NOT NULL",
@@ -375,14 +438,14 @@ fn approve(db: &Connection, id: i64, text: &str) -> rusqlite::Result<()> {
     let scope: String = tx.query_row("SELECT scope FROM memories WHERE id=?", [id], |row| {
         row.get(0)
     })?;
-    upkeep::supersede(&tx, &scope, text)?;
     tx.execute("DELETE FROM memory_archive WHERE id=?", [id])?;
+    catalog::approve(tx, id, &scope, text, original != digest)?;
     tx.execute("DELETE FROM pending_memory WHERE id=?", [id])?;
     tx.execute(
         "UPDATE memory_review SET checked=unixepoch() WHERE id=?",
         [id],
     )?;
-    tx.commit()
+    Ok(())
 }
 
 #[tauri::command]
@@ -395,28 +458,63 @@ pub(crate) async fn shared_memory_approve(id: i64, text: String) -> Result<(), S
     {
         return Err("memory/write".into());
     }
-    open()
-        .and_then(|db| approve(&db, id, text))
+    let text = text.to_owned();
+    tauri::async_runtime::spawn_blocking(move || open().and_then(|db| approve(&db, id, &text)))
+        .await
+        .map_err(|_| "memory/write")?
         .map_err(|_| "memory/write".into())
 }
 
 fn forget(db: &Connection, id: i64) -> rusqlite::Result<()> {
     let tx = db.unchecked_transaction()?;
+    forget_in(&tx, id)?;
+    tx.commit()
+}
+
+fn forget_in(tx: &Connection, id: i64) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM memory_recall WHERE memory=?", [id])?;
+    catalog::erase(tx, id)?;
     tx.execute("UPDATE memories SET body=NULL WHERE id=?", [id])?;
-    tx.commit()?;
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn recalled_memories(
+    session: i64,
+) -> Result<Vec<(i64, String, String, i64)>, String> {
+    tauri::async_runtime::spawn_blocking(move ||{
+        let db=open()?;
+        let mut stmt=db.prepare("SELECT m.id,m.body,COALESCE(f.reaction,''),meta.version FROM memory_recall r JOIN memory_meta meta ON meta.id=r.memory
+            JOIN memories m ON m.id=r.memory LEFT JOIN memory_feedback f ON f.session=r.session AND f.memory=m.id
+            WHERE r.session=? AND m.body IS NOT NULL AND m.id NOT IN memory_archive AND m.id NOT IN pending_memory ORDER BY r.seen DESC,r.rowid")?;
+        let rows=stmt.query_map([session],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+    }).await.map_err(|_|"memory/read")?.map_err(|_|"memory/read".into())
+}
+
+#[tauri::command]
+pub(crate) async fn memory_reaction(session: i64, id: i64, reaction: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        feedback(session, &serde_json::json!({"id":id,"reaction":reaction})).map(|_| ())
+    })
+    .await
+    .map_err(|_| "memory/write")?
+    .map_err(|_| "memory/write".into())
 }
 
 #[tauri::command]
 pub(crate) async fn pending_memory_count() -> Result<i64, String> {
     tauri::async_runtime::spawn_blocking(|| {
         open()?.query_row(
-            "SELECT count(*) FROM pending_memory JOIN memories USING(id)
-             WHERE body IS NOT NULL AND id NOT IN memory_archive",
-            [], |row| row.get::<_, i64>(0),
+            "SELECT count(*) FROM memories WHERE body IS NOT NULL AND id NOT IN memory_archive
+             AND (id IN pending_memory OR id IN (SELECT memory FROM memory_cleanup))",
+            [],
+            |row| row.get::<_, i64>(0),
         )
-    }).await.map_err(|_| "memory/read")?.map_err(|_| "memory/read".into())
+    })
+    .await
+    .map_err(|_| "memory/read")?
+    .map_err(|_| "memory/read".into())
 }
 
 #[tauri::command]
@@ -424,15 +522,17 @@ pub(crate) async fn shared_memory_list() -> Result<Vec<Entry>, String> {
     if WRITE_FAILED.swap(false, std::sync::atomic::Ordering::AcqRel) {
         return Err("memory/capture".into());
     }
-    open()
-        .and_then(|db| entries(&db, None))
+    tauri::async_runtime::spawn_blocking(|| open().and_then(|db| entries(&db, None)))
+        .await
+        .map_err(|_| "memory/read")?
         .map_err(|_| "memory/read".into())
 }
 
 #[tauri::command]
 pub(crate) async fn shared_memory_forget(id: i64) -> Result<(), String> {
-    open()
-        .and_then(|db| forget(&db, id))
+    tauri::async_runtime::spawn_blocking(move || open().and_then(|db| forget(&db, id)))
+        .await
+        .map_err(|_| "memory/write")?
         .map_err(|_| "memory/write".into())
 }
 
@@ -496,7 +596,8 @@ mod tests {
     fn manual_suggestions_require_review() {
         let db = Connection::open_in_memory().unwrap();
         init(&db).unwrap();
-        db.execute("INSERT INTO memory_auto VALUES('manual-review',1)", []).unwrap();
+        db.execute("INSERT INTO memory_auto VALUES('manual-review',1)", [])
+            .unwrap();
         capture(&db, "A", 8, "这个项目以后统一使用 Bun").unwrap();
         assert!(entries(&db, Some("A")).unwrap().is_empty());
         let pending = entries(&db, None).unwrap();

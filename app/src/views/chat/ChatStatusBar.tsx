@@ -43,7 +43,7 @@ type T = Dict;
  * - 没有「使用详情与历史」：Meowo 没有 token 用量统计页，放一个点了没去处的入口是骗人。
  * - 账号行点了不切换账号：切换账号在设置里做，那边会问已开的对话要不要跟着换。
  */
-export function ChatStatusBar({ inSidebar = false }: { inSidebar?: boolean }) {
+export function ChatStatusBar({ inSidebar = false, sessionId }: { inSidebar?: boolean; sessionId?: number }) {
   const t = useT();
   const display = useUsageDisplay();
   const mode = useUsageMode();
@@ -127,7 +127,7 @@ export function ChatStatusBar({ inSidebar = false }: { inSidebar?: boolean }) {
           />
         )}
       </UsageArea>
-      <MemoryNotice />
+      <MemoryNotice key={sessionId} sessionId={sessionId} />
       <AgentUpdateBadge />
       {providers.map((o) => <UsagePoller key={o.provider} provider={o.provider} profile={o.profile} poll={polls(o.provider)} />)}
     </div>
