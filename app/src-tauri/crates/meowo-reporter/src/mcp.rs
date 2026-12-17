@@ -37,6 +37,7 @@ const SEND_FILE: &str = meowo_agent::images::SEND_FILE;
 const NOTIFY_USER: &str = meowo_agent::images::NOTIFY_USER;
 const ASK_FORM: &str = meowo_agent::images::ASK_FORM;
 const SHOW_HTML: &str = meowo_agent::images::SHOW_HTML;
+const SHOW_COPYABLE: &str = meowo_agent::images::SHOW_COPYABLE;
 
 /// 不受浏览器开关约束的那组（发图、对照、方案卡、交文件、提醒、表单、视图卡）。
 fn is_image_tool(name: &str) -> bool {
@@ -165,6 +166,8 @@ const SEND_IMAGE_HINT: &str = concat!(
 ",
     "要用户看动效、交互、可以悬停看数值的图，或者几种交互方案对比时，用 show_html 把一段 HTML 嵌进对话（静态画面还是截图用 send_image）。页面要自带全部内容：CSS、JS、SVG 都内联，页面不联网（CDN 也加载不了）；跟随深浅主题用 prefers-color-scheme。页面里调用 meowo.send(\"一句话\") 会把这句话放进用户的输入框，适合做「选这个」之类的按钮。offer_choices 的方案也可以给 html，交互方案放进方案卡里比。",
     "\n\n",
+    "替用户起草要直接复制发给别人的回复、邮件、公告、PR 说明或几版备选文案时，用 show_copyable 发一张可复制卡片（带标题和一键复制），不要只放进普通引用块里让用户手动划选；调用后不必在正文里重复贴一遍。",
+    "\n\n",
     "起了 dev server 让用户看效果时，把地址写成可点的 http://localhost:端口 链接：用户在手机上点它，Meowo 会把这个端口开给手机看。所以页面里请求后端用相对路径（配 dev server 的 proxy），不要写死 http://localhost:3000 这类别的端口，手机上那个地址指向的是手机自己。dev server 要用你自己的后台运行方式起（让它留在你的进程下面），不要用 & 、nohup 或 Start-Process 把它甩出去，否则 Meowo 认不出它是这个会话的，不会开给手机。",
 );
 
@@ -190,6 +193,8 @@ const INSTRUCTIONS_WITH_BROWSER: &str = concat!(
 
 ",
     "要用户看动效、交互、可以悬停看数值的图，或者几种交互方案对比时，用 show_html 把一段 HTML 嵌进对话（静态画面还是截图用 send_image）。页面要自带全部内容：CSS、JS、SVG 都内联，页面不联网（CDN 也加载不了）；跟随深浅主题用 prefers-color-scheme。页面里调用 meowo.send(\"一句话\") 会把这句话放进用户的输入框，适合做「选这个」之类的按钮。offer_choices 的方案也可以给 html，交互方案放进方案卡里比。",
+    "\n\n",
+    "替用户起草要直接复制发给别人的回复、邮件、公告、PR 说明或几版备选文案时，用 show_copyable 发一张可复制卡片（带标题和一键复制），不要只放进普通引用块里让用户手动划选；调用后不必在正文里重复贴一遍。",
     "\n\n",
     "起了 dev server 让用户看效果时，把地址写成可点的 http://localhost:端口 链接：用户在手机上点它，Meowo 会把这个端口开给手机看。所以页面里请求后端用相对路径（配 dev server 的 proxy），不要写死 http://localhost:3000 这类别的端口，手机上那个地址指向的是手机自己。dev server 要用你自己的后台运行方式起（让它留在你的进程下面），不要用 & 、nohup 或 Start-Process 把它甩出去，否则 Meowo 认不出它是这个会话的，不会开给手机。",
 );
@@ -453,8 +458,30 @@ fn show_html_tool() -> Value {
     )
 }
 
+fn show_copyable_tool() -> Value {
+    let item = json!({
+        "type": "object",
+        "properties": {
+            "label": { "type": "string", "description": "可选。这条文案的短标签，比如「简短版」「详细版」「邮件正文」" },
+            "text": { "type": "string", "description": "要给用户复制的完整纯文本内容，保留分段换行" }
+        },
+        "required": ["text"]
+    });
+    tool(
+        SHOW_COPYABLE,
+        "在对话里显示一张可一键复制的文案卡片（桌面和手机都能直接点复制）。用在替用户起草好要直接发给别人的内容：飞书/微信回复、邮件、公告、PR 描述、客户说明、几版备选话术等。只给一段时传 text；要给多版或多段时传 items（1~6 条，每条可带 label）。纯文本展示与复制，贴进聊天软件或邮件最干净。调用后立即返回确认，不必在正文里再把同一段文案重复贴一遍。",
+        json!({
+            "title": { "type": "string", "description": "可选。卡片标题或用途，几个字，比如「回复章然」「群公告草稿」" },
+            "text": { "type": "string", "description": "单段可复制纯文本，保留换行。和 items 二选一" },
+            "items": { "type": "array", "minItems": 1, "maxItems": 6, "description": "多段可复制条目（如简短版/详细版、主题/正文）。和 text 二选一", "items": item },
+            "note": { "type": "string", "description": "可选。卡片底部的简短提示，比如适用对象或发送前需确认的占位信息" }
+        }),
+        &[],
+    )
+}
+
 fn tools(options: Options) -> Vec<Value> {
-    let mut list = vec![send_image_tool(), compare_images_tool(), offer_choices_tool(), send_file_tool(), notify_user_tool(), ask_form_tool(), show_html_tool()];
+    let mut list = vec![send_image_tool(), compare_images_tool(), offer_choices_tool(), send_file_tool(), notify_user_tool(), ask_form_tool(), show_html_tool(), show_copyable_tool()];
     let keywords = json!({"type":"array","maxItems":12,"items":{"type":"string","maxLength":64}});
     let fields = json!({
         "scope":{"type":"string","enum":["global","workspace","project"]},
@@ -659,7 +686,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             names(&list),
-            ["send_image", "compare_images", "offer_choices", "send_file", "notify_user", "ask_form", "show_html", "memory_save", "memory_update", "memory_forget", "memory_feedback", "memory_review", "memory_search", "session_context"].map(String::from).to_vec()
+            ["send_image", "compare_images", "offer_choices", "send_file", "notify_user", "ask_form", "show_html", "show_copyable", "memory_save", "memory_update", "memory_forget", "memory_feedback", "memory_review", "memory_search", "session_context"].map(String::from).to_vec()
         );
         let reply = respond(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "browser_snapshot" } }), Some(&channel), IMAGES_ONLY).unwrap();
         assert_eq!(reply["result"]["isError"], true);

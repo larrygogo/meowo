@@ -221,7 +221,8 @@ body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .
   /* 消息正文/代码块同样放开:HTTP 非 secure context 下 navigator.clipboard 不存在,
      复制按钮走 execCommand 回退,手动框选是最后一条兜底——全禁了内容一个字拿不走。 */
   body.remote-ui .chat-message,
-  body.remote-ui .chat-md-pre {
+  body.remote-ui .chat-md-pre,
+  body.remote-ui .chat-copy-text {
     -webkit-user-select: text;
     user-select: text;
   }
@@ -271,6 +272,7 @@ body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .
      仍点不准（手机仿真实测）。 */
   body.remote-ui .chat-md-pre-copy::after,
   body.remote-ui .chat-md-table-copy::after,
+  body.remote-ui .chat-md-quote-copy::after,
   body.remote-ui .chat-queued-dismiss::after,
   body.remote-ui .chat-jump-latest::after,
   /* 改动面板的收起钮（手机上它就是「回到对话」）与文件页的返回钮。 */
@@ -2085,6 +2087,12 @@ body.remote-ui .chat-annotator-note input { height: 40px; font-size: 16px; }
 
   /* 列表/树切换 36×34：上下 4 只到 42，补到 5。 */
   body.remote-ui .chat-diff-layout button::after { top: -5px; bottom: -5px; }
+
+  /* 可复制卡片的按钮在触屏下保持足够间距与点击热区，避免「微调」与「复制」误触。 */
+  body.remote-ui .chat-copy-actions { gap: var(--sp-8); }
+  body.remote-ui .chat-copy-btn { min-height: 30px; }
+  body.remote-ui .chat-copy-btn::after { inset: -7px -4px; }
+  body.remote-ui .chat-md-quote-copy { opacity: 1; }
 
   /* 文件卡的「下载」是链接（<a>），按钮的通用热区挂不上：给它同样的透明外扩，卡片内边距 10 里上下各扩 8。 */
   body.remote-ui .chat-file-btn { position: relative; }

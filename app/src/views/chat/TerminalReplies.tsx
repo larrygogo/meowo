@@ -5,7 +5,8 @@ import { parseChoicesReceipt } from "./ChoiceCard";
 import { parseFormReceipt } from "./FormCard";
 import { looksLikeCardReply } from "./formReply";
 import { choiceFollowUps, formFollowUps, renderReply } from "./richReplies";
-import { isChoicesTool, isFormTool, isImageMessage, isCompareTool, isFileTool, isNotifyTool, isViewTool } from "./imageTools";
+import { isChoicesTool, isFormTool, isImageMessage, isCompareTool, isCopyTool, isFileTool, isNotifyTool, isViewTool } from "./imageTools";
+import { parseCopyReceipt } from "./CopyCard";
 import { parseFileReceipt, parseNotifyReceipt } from "./FileCard";
 import { parseViewReceipt } from "./ViewCard";
 import { parseCompareReceipt } from "./CompareCard";
@@ -19,6 +20,10 @@ function outputText(item: ToolCall, result: ToolOutcome, t: Dict) {
     return [file?.name, file?.caption, file?.path];
   }
   if (isViewTool(item)) return [parseViewReceipt(result.text)?.title];
+  if (isCopyTool(item)) {
+    const card = parseCopyReceipt(result.text);
+    return [card?.title ?? card?.items[0]?.label ?? t.chat.copyCardTag, card?.note];
+  }
   if (isNotifyTool(item)) return [parseNotifyReceipt(result.text)?.message];
   if (isCompareTool(item)) {
     const comparison = parseCompareReceipt(result.text);
