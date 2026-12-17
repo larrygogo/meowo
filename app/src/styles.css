@@ -4944,7 +4944,10 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 /* 「已完成」页顶部的批量清理入口：轻量文字按钮，不和会话条目抢视觉。 */
 .chat-scroll {
   flex: 1;
-  overflow: auto;
+  /* 对话区只纵向滚动：代码块/表格/多图行各自处理横滚；若用 overflow: auto，
+     触屏右对齐按钮的 ::after 外扩越过紧凑态 6px 右留白会把主滚动区撑出横向滚动条（2026-12-17 手机实拍 IMG_2990）。 */
+  overflow-x: hidden;
+  overflow-y: auto;
   scroll-behavior: smooth;
   /* compose 在文档流内、不再盖住滚动区，底部留白与顶部对称即可。
      顶部留白不能用 padding：Chromium 里 sticky top:0 贴着的是内容盒上沿，
