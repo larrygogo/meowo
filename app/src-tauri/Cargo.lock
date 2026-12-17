@@ -2779,7 +2779,7 @@ dependencies = [
 
 [[package]]
 name = "meowo-app"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "arboard",
  "axum",
