@@ -122,6 +122,15 @@ impl TranscriptSpec for OpencodeTranscript {
         store::materialize(session_id)
     }
 
+    fn resolve_transcript_for_installation(
+        &self,
+        installation: &crate::Installation,
+        _cwd: Option<&str>,
+        session_id: &str,
+    ) -> Option<std::path::PathBuf> {
+        store::materialize_for_installation(session_id, installation)
+    }
+
     /// opencode 自己用小模型起的标题（库里 session.title）。2026-11 起采用（用户定：各家都用
     /// agent 自己起的标题，同 Claude 的 ai-title）；还没起好时是「New session - 时间」，不采。
     fn resolve_title(&self, _: Option<&str>, _: Option<&str>, session_id: &str) -> Option<String> {
