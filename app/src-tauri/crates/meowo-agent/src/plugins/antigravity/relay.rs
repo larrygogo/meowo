@@ -48,7 +48,36 @@ fn gateway_url(base_url: &str, protocol: &str) -> String {
     base.strip_suffix(suffix).unwrap_or(base).to_string()
 }
 
+pub const LEVELS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+
+pub fn split_variant(id: &str) -> Option<(&str, &str)> {
+    let (base, level) = id.rsplit_once('-')?;
+    ((base.starts_with("gemini-") || base.starts_with("claude-")) && LEVELS.contains(&level))
+        .then_some((base, level))
+}
+
 impl crate::RelayCap for AntigravityRelay {
+    fn profile_variant<'a>(&self, model: &str, effort: Option<&str>, offered: &[&'a str]) -> Option<&'a str> {
+        // 与 ACP 的折叠条件一致，单档和有独立基础型号的清单仍按原始 id 启动。
+        if offered.contains(&model) {
+            return None;
+        }
+        let mut variants = offered.iter().copied().filter_map(|id| {
+            let (base, level) = split_variant(id)?;
+            (base == model).then_some((id, level))
+        });
+        let (first, first_level) = variants.next()?;
+        let mut selected = first;
+        let mut grouped = false;
+        for (id, level) in variants {
+            grouped |= level != first_level;
+            if effort == Some(level) {
+                selected = id;
+            }
+        }
+        grouped.then_some(selected)
+    }
+
     fn ui(&self) -> crate::RelayUi {
         crate::RelayUi {
             protocols: &RELAY_PROTOCOLS,
@@ -70,7 +99,7 @@ impl crate::RelayCap for AntigravityRelay {
         // currentModelId 取第一个）。
         let default = config.model.trim();
         let high = format!("{default}-high");
-        let model = if default.starts_with("gemini-") && !config.models.iter().any(|id| id == default) && config.models.contains(&high) {
+        let model = if default.starts_with("gemini-") && !config.models.iter().any(|item| item.id == default) && config.models.iter().any(|item| item.id == high) {
             high.as_str()
         } else {
             default
@@ -121,7 +150,10 @@ mod tests {
 
     #[test]
     fn stale_base_does_not_duplicate_high() {
-        let models = vec!["gemini-4-neon-low".into(), "gemini-4-neon-high".into()];
+        let models = vec![
+            crate::RelayModel::new("gemini-4-neon-low", "gemini-4-neon-low"),
+            crate::RelayModel::new("gemini-4-neon-high", "gemini-4-neon-high"),
+        ];
         let cfg = crate::RelayConfig { models: &models, ..config("https://r", "gemini-4-neon", "openai") };
         let env = RELAY.profile_env(cfg, "k");
         assert_eq!(get(&env, "AGY_LLM_GATEWAY_MODELS"), Some("gemini-4-neon-high,gemini-4-neon-low"));
@@ -129,7 +161,12 @@ mod tests {
 
     #[test]
     fn gateway_lists_every_relay_model_with_the_chosen_one_first() {
-        let models = vec!["b".to_string(), "a".to_string(), " ".to_string(), "c".to_string()];
+        let models = vec![
+            crate::RelayModel::new("b", "b"),
+            crate::RelayModel::new("a", "a"),
+            crate::RelayModel::new(" ", " "),
+            crate::RelayModel::new("c", "c"),
+        ];
         let cfg = crate::RelayConfig { models: &models, ..config("https://r", "a", "genai") };
         let env = RELAY.profile_env(cfg, "k");
         assert_eq!(get(&env, "AGY_LLM_GATEWAY_MODELS"), Some("a,b,c"));

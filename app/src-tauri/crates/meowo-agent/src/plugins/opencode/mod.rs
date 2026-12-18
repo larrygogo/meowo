@@ -246,7 +246,16 @@ impl crate::RelayCap for OpencodeRelay {
         // 账号选定的模型是默认，中转报出来的其余模型一并声明，会话里才能切换。
         let mut models = serde_json::Map::new();
         for name in crate::profile_model_list(config) {
-            models.insert(name.clone(), serde_json::json!({ "name": name }));
+            let row = config.models.iter().find(|row| row.id == name);
+            let label = row.map(|row| row.label.as_str()).filter(|s| !s.is_empty()).unwrap_or(&name);
+            let mut info = serde_json::json!({ "name": label });
+            // OpenCode 的 OpenAI 适配器按 variants.<档位>.reasoningEffort 取值，见 opencode_http 真机探针。
+            if let Some(row) = row.filter(|row| config.protocol == "openai" && !row.efforts.is_empty()) {
+                for level in &row.efforts {
+                    info["variants"][level] = serde_json::json!({ "reasoningEffort": level });
+                }
+            }
+            models.insert(name, info);
         }
         if models.is_empty() {
             models.insert(model.to_string(), serde_json::json!({ "name": model }));
@@ -819,7 +828,9 @@ mod tests {
     /// API 账号：中转的其余模型一并声明，默认仍是账号选定的那个。
     #[test]
     fn relay_declares_every_account_model() {
-        let models = vec!["a".to_string(), "b".to_string()];
+        let mut other = crate::RelayModel::new("a", "Alpha");
+        other.efforts = vec!["low".into(), "high".into()];
+        let models = vec![other, crate::RelayModel::new("b", "b")];
         let cfg = crate::RelayConfig {
             base_url: "https://r",
             model: "b",
@@ -832,6 +843,9 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&env[0].1).unwrap();
         let declared = v["provider"]["meowo-relay"]["models"].as_object().unwrap();
         assert_eq!(declared.len(), 2);
+        assert_eq!(declared["a"]["name"], "Alpha");
+        assert_eq!(declared["a"]["variants"]["high"]["reasoningEffort"], "high");
+        assert!(declared["b"].get("variants").is_none());
         assert_eq!(v["model"], "meowo-relay/b");
     }
 

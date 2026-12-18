@@ -85,6 +85,13 @@ pub(super) fn reopen_as_chat(
     let profile = prepare_session_for_active_profile(&provider, &header.cc_session_id)?;
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let profile = profile_of_session(&header.cc_session_id);
+    let stale_model = prepare_resume_model(
+        agent,
+        header.profile.as_deref(),
+        profile.as_deref(),
+        Some(std::path::Path::new(&dir)),
+        &mut selections,
+    );
     let env = super::account::launch_env_for_exact_profile(agent, profile.as_deref());
     let profile_env = crate::profile::env_of(agent.id(), profile.as_deref());
     crate::agent_launch::check_command(agent)?;
@@ -101,6 +108,9 @@ pub(super) fn reopen_as_chat(
     // Codex 跨服务商接力会绑定到新线程，旧线程 id 这时已经查不到原行。
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     let _ = store.set_session_profile(sid, profile.as_deref());
+    if let Some(model) = stale_model.as_deref() {
+        let _ = store.clear_launch_model_if(sid, model);
+    }
     if adopt {
         // 接上了才补标记：失败时这条会话还是 CLI 会话，恢复照旧回终端。写不进去不致命。
         let mut stored = selections.clone();

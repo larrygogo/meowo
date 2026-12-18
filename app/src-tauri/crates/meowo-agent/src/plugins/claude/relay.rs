@@ -78,6 +78,9 @@ impl crate::RelayCap for ClaudeRelay {
     fn api_profiles(&self) -> bool {
         true
     }
+    fn native_model_prefix(&self) -> Option<&'static str> {
+        Some("anthropic/")
+    }
     fn api_model_optional(&self) -> bool {
         true
     }

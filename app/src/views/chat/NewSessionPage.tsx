@@ -70,9 +70,10 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   const apiSwitch = relaySwitch[provider];
   const pinnedTip = (pinned: string) => apiSwitch ? (remote ? t.newSession.launchOption.model : t.newSession.relayAccountModel) : t.newSession.relayPinnedModel(pinned);
   const pinnedValue = (pinned: string) => apiSwitch ? pinned : "";
-  const pinnedOptions = (pinned: string) => apiSwitch
-    ? apiSwitch.models.map((model) => ({ value: model, label: model, short: model }))
-    : [{ value: "", label: pinned, short: pinned }];
+  const pinnedOptions = (pinned: string) => (apiSwitch?.models ?? [pinned]).map((model) => {
+    const label = modelCatalog.find((entry) => entry.relay && entry.id === model)?.label || model;
+    return { value: pinnedValue(model), label, short: label };
+  });
   const [message, setMessage] = useState(restoreText ? initialDraft?.prompt ?? "" : "");
   // 粘进来的截图/文件（用户反馈：新建页粘不了图，只能等会话起来再贴一次）。和对话页同一套
   // 落盘与附件形状，发出去后交给对话页的发送通道，原生贴图 / 附路径降级都在那边。

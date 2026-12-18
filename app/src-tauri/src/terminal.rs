@@ -194,13 +194,9 @@ fn splice_stored_launch_args(
     sid: i64,
     target_profile: Option<&str>,
     overrides: Option<&std::collections::HashMap<String, String>>,
-) {
-    let Some(agent) = meowo_agent::resolve(Some(provider)) else {
-        return;
-    };
-    let Ok(store) = open_store(&db_path()) else {
-        return;
-    };
+) -> Option<String> {
+    let agent = meowo_agent::resolve(Some(provider))?;
+    let store = open_store(&db_path()).ok()?;
     let mut selections: std::collections::HashMap<String, String> = store
         .session_launch_args(sid)
         .ok()
@@ -215,12 +211,26 @@ fn splice_stored_launch_args(
             let _ = store.set_session_launch_args(sid, &json);
         }
     }
+    let explicit_model = overrides.is_some_and(|o| o.contains_key("model"));
+    let stale_model = if explicit_model {
+        None
+    } else {
+        store.session_header(sid).ok().and_then(|header| {
+            prepare_resume_model(
+                agent,
+                header.profile.as_deref(),
+                target_profile,
+                header.cwd.as_deref().map(std::path::Path::new),
+                &mut selections,
+            )
+        })
+    };
     // 用运行时观测校正存档的模型档：用户在**终端里**手动 /model 切换不经 GUI，存档
     // 不知道——不校正的话，恢复回放的旧档会把那次切换覆盖掉（实拍：1M 档回落 200K）。
     // 观测源是 statusline 上报的 session_context（display_name + 精确窗口大小），只做
     // 保守推断，认不出就保持存档——见 [`corrected_model_choice`]。本次接管带显式覆盖
     // 时用户刚亲手选过，观测不再插手。
-    if overrides.is_none_or(|o| !o.contains_key("model")) {
+    if !explicit_model {
         if let Some(stored) = selections.get("model").cloned() {
             let observed = store
                 .session_header(sid)
@@ -246,15 +256,13 @@ fn splice_stored_launch_args(
     } else {
         stored_args(agent, &store, sid, &selections, target_profile)
     };
-    if args.is_empty() {
-        return;
-    }
     // resume argv = launch 前缀 + resume 子命令 + 会话 id（registry::resume_argv 的构造）。
     let sub_len = agent.resume_args().len();
     let insert_at = resume.len().saturating_sub(sub_len + 1);
     for (offset, arg) in args.into_iter().enumerate() {
         resume.insert(insert_at + offset, arg);
     }
+    stale_model
 }
 
 /// 存档里的启动选项翻成参数（含压缩时机）。

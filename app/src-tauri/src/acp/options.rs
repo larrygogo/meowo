@@ -50,82 +50,98 @@ fn strings(value: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Claude 握手回复里的 `models`：`value` 是 `--model`/`set_model` 认的值，`displayName` 展示，
-/// `supportedEffortLevels` 是这个模型的思考档（`supportsEffort` 为假时没有）。
-pub(crate) fn claude_models(initialize: &Value) -> Option<ChatOptionsDto> {
-    let list = initialize["models"].as_array()?;
-    let models: Vec<ChatModelDto> = list
-        .iter()
-        .filter_map(|m| {
-            let id = m["value"].as_str()?;
-            let label = m["displayName"].as_str().unwrap_or(id);
-            let efforts = if m["supportsEffort"].as_bool() == Some(false) {
-                Vec::new()
+fn chat_models(entries: Vec<meowo_agent::ModelCatalogEntry>) -> Vec<ChatModelDto> {
+    entries.into_iter().take(MAX_MODELS).map(|entry| ChatModelDto {
+        // id 会原样写回协议，截断可能让两个不同模型变成同一个。
+        id: entry.id,
+        label: clip(&entry.label),
+        efforts: entry.efforts,
+        default_effort: entry.default_effort,
+    }).collect()
+}
+
+/// Claude 的 value 是可选别名，resolvedModel 是同一条目在中转常见的完整版本号。
+pub(crate) fn claude_models(
+    initialize: &Value,
+    relay: Option<Vec<meowo_agent::RelayModel>>,
+    current: Option<String>,
+) -> Option<ChatOptionsDto> {
+    let mut native = Vec::new();
+    let mut resolved = Vec::new();
+    let mut default_version = None;
+    for row in initialize["models"].as_array().into_iter().flatten() {
+        let Some(id) = row["value"].as_str().filter(|s| !s.is_empty()) else { continue };
+        if row["disabled"] == true {
+            continue;
+        }
+        let mut entry = meowo_agent::ModelCatalogEntry::new(id, row["displayName"].as_str().unwrap_or(id));
+        if row["supportsEffort"] != false {
+            entry.efforts = strings(&row["supportedEffortLevels"]);
+        }
+        if let Some(version) = row["resolvedModel"].as_str().filter(|s| !s.is_empty() && *s != id) {
+            let mut alias = entry.clone();
+            alias.id = version.to_owned();
+            if id == "default" {
+                alias.label = version.to_owned();
+                default_version = Some(alias);
             } else {
-                strings(&m["supportedEffortLevels"])
-            };
-            Some(ChatModelDto { id: clip(id), label: clip(label), efforts })
-        })
-        .take(MAX_MODELS)
-        .collect();
-    (!models.is_empty()).then(|| ChatOptionsDto { models, ..Default::default() })
+                resolved.push(alias);
+            }
+        }
+        native.push(entry);
+    }
+    let (entries, model) = if let Some(mut models) = relay {
+        // Claude Code 2.1.352 的 default 和 opus 可能指向同一个版本。优先采用具体型号的名称和档位。
+        let model = current.or_else(|| default_version.as_ref().map(|m| m.id.clone()));
+        if let Some(id) = model.as_deref().filter(|id| models.iter().any(|m| m.id == *id)) {
+            crate::relay::catalog::prefer(&mut models, id);
+        }
+        native.extend(resolved);
+        native.extend(default_version);
+        (crate::relay::catalog::entries(meowo_agent::id::CLAUDE.as_str(), models, &native), model)
+    } else {
+        let model = current.or_else(|| native.first().map(|m| m.id.clone()));
+        (native, model)
+    };
+    let models = chat_models(entries);
+    (!models.is_empty()).then_some(ChatOptionsDto { models, model, ..Default::default() })
 }
 
-/// API 账号的会话：模型清单换成中转站列的（见 `session_settings::relay_catalog`）。中转站不报
-/// 思考档，沿用 Claude 默认模型（清单第一项）报的那份——档位是 Claude Code 自己的设置，跟着请求走。
-pub(crate) fn relay_models(claude: &[ChatModelDto], relay: &[meowo_agent::ModelCatalogEntry]) -> Vec<ChatModelDto> {
-    let efforts = claude.first().map(|m| m.efforts.clone()).unwrap_or_default();
-    relay
-        .iter()
-        .take(MAX_MODELS)
-        .map(|entry| ChatModelDto { id: clip(&entry.id), label: clip(&entry.label), efforts: efforts.clone() })
-        .collect()
-}
-
-/// Codex app-server 的 `model/list`（可能分几页）：不列 hidden 的，每个模型带自己支持的思考档。
-/// 当前值取 thread 打开时报的模型和思考档。
-pub(crate) fn codex_models(pages: &[Value], model: Option<&str>, effort: Option<&str>, relay: Option<Vec<String>>) -> Option<ChatOptionsDto> {
-    let models: Vec<ChatModelDto> = pages
-        .iter()
-        .filter_map(|page| page["data"].as_array())
-        .flatten()
-        .filter(|m| m["hidden"].as_bool() != Some(true))
+/// Codex app-server 的 model/list 按页返回。中转对同一型号没有补充说明时沿用 CLI 的档位。
+pub(crate) fn codex_models(
+    pages: &[Value],
+    model: Option<&str>,
+    effort: Option<&str>,
+    relay: Option<Vec<meowo_agent::RelayModel>>,
+) -> Option<ChatOptionsDto> {
+    let native: Vec<_> = pages.iter()
+        .filter_map(|page| page["data"].as_array()).flatten()
+        .filter(|m| m["hidden"] != true)
         .filter_map(|m| {
             let id = m["model"].as_str().or_else(|| m["id"].as_str())?;
-            let label = m["displayName"].as_str().unwrap_or(id);
-            let efforts = m["supportedReasoningEfforts"]
-                .as_array()
-                .map(|list| {
-                    list.iter()
-                        .filter_map(|e| e["reasoningEffort"].as_str().map(clip))
-                        .take(MAX_LEVELS)
-                        .collect()
-                })
-                .unwrap_or_default();
-            Some(ChatModelDto { id: clip(id), label: clip(label), efforts })
-        })
-        .take(MAX_MODELS)
-        .collect();
-    let models = merge_relay(models, relay);
-    (!models.is_empty()).then(|| ChatOptionsDto {
+            let mut entry = meowo_agent::ModelCatalogEntry::new(id, m["displayName"].as_str().unwrap_or(id));
+            entry.efforts = m["supportedReasoningEfforts"].as_array().into_iter().flatten()
+                .filter_map(|e| e["reasoningEffort"].as_str().map(clip)).take(MAX_LEVELS).collect();
+            entry.default_effort = m["defaultReasoningEffort"].as_str().map(clip);
+            Some(entry)
+        }).collect();
+    let entries = if let Some(mut relay) = relay {
+        if let Some(current) = model.filter(|id| relay.iter().any(|item| item.id == *id)) {
+            crate::relay::catalog::prefer(&mut relay, current);
+        }
+        crate::relay::catalog::entries(meowo_agent::id::CODEX.as_str(), relay, &native)
+    } else {
+        native
+    };
+    let models = chat_models(entries);
+    // 缓存只记 thread 的原始档位。若提前补上旧模型的默认值，切模型后菜单会把它当成用户选择。
+    let options = ChatOptionsDto {
         models,
-        model: model.map(clip),
+        model: model.map(str::to_owned),
         effort: effort.map(clip),
         ..Default::default()
-    })
-}
-
-pub(crate) fn merge_relay(models: Vec<ChatModelDto>, relay: Option<Vec<String>>) -> Vec<ChatModelDto> {
-    if let Some(ids) = relay {
-        let mut levels: HashMap<_, _> = models.into_iter().map(|entry| (entry.id, entry.efforts)).collect();
-        ids.into_iter().take(MAX_MODELS).map(|id| ChatModelDto {
-            efforts: levels.remove(&id).unwrap_or_default(),
-            label: clip(&id),
-            id: clip(&id),
-        }).collect()
-    } else {
-        models
-    }
+    };
+    (!options.models.is_empty()).then_some(options)
 }
 
 /// ACP 配置项里 category 为 `category` 的 select。思考档有多个时取选项最多的那个。
@@ -157,13 +173,13 @@ pub(crate) fn select_choices(option: &Value) -> Vec<(String, String)> {
 
 /// ACP 的模型与思考档：模型取 category 为 model 的配置项，没有就取 `models.availableModels`；
 /// 思考档取 category 为 thought_level 的配置项。都没报时返回 None。
-pub(crate) fn acp_options(config: &[Value], models_state: &Value) -> Option<ChatOptionsDto> {
+pub(crate) fn acp_options(config: &[Value], models_state: &Value, gateway: bool) -> Option<ChatOptionsDto> {
     let mut out = ChatOptionsDto::default();
     if let Some(option) = config_option(config, "model") {
         out.models = select_choices(option)
             .into_iter()
             .take(MAX_MODELS)
-            .map(|(id, label)| ChatModelDto { id, label, efforts: Vec::new() })
+            .map(|(id, label)| ChatModelDto { id, label, efforts: Vec::new(), default_effort: None })
             .collect();
         out.model = option["currentValue"].as_str().map(clip);
     } else if let Some(list) = models_state["availableModels"].as_array() {
@@ -171,11 +187,14 @@ pub(crate) fn acp_options(config: &[Value], models_state: &Value) -> Option<Chat
             .iter()
             .filter_map(|m| {
                 let id = m["modelId"].as_str()?;
-                Some(ChatModelDto { id: clip(id), label: clip(m["name"].as_str().unwrap_or(id)), efforts: Vec::new() })
+                Some(ChatModelDto { id: clip(id), label: clip(m["name"].as_str().unwrap_or(id)), efforts: Vec::new(), default_effort: None })
             })
             .take(MAX_MODELS)
             .collect();
         out.model = models_state["currentModelId"].as_str().map(clip);
+        if gateway {
+            super::agy_gateway::group_variants(&mut out);
+        }
     }
     if let Some(option) = config_option(config, "thought_level") {
         out.efforts = select_choices(option).into_iter().take(MAX_LEVELS).map(|(id, _)| id).collect();
@@ -211,7 +230,7 @@ pub(crate) fn kap_models(response: &Value, model: Option<&str>, effort: Option<&
             if !efforts.is_empty() && !always_thinking && !efforts.iter().any(|e| e == "off") {
                 efforts.insert(0, "off".into());
             }
-            Some(ChatModelDto { id: clip(id), label: clip(label), efforts })
+            Some(ChatModelDto { id: clip(id), label: clip(label), efforts, default_effort: m["default_effort"].as_str().map(clip) })
         })
         .take(MAX_MODELS)
         .collect();
@@ -223,14 +242,33 @@ pub(crate) fn kap_models(response: &Value, model: Option<&str>, effort: Option<&
     })
 }
 
+/// 展示与发请求共用同一套校验。切换后旧档位不再可用时，回到新模型声明的默认档。
+fn supported_effort<'a>(options: &'a ChatOptionsDto, model: Option<&str>, effort: Option<&'a str>) -> Option<&'a str> {
+    let Some(entry) = options.models.iter().find(|entry| Some(entry.id.as_str()) == model) else {
+        return effort;
+    };
+    let levels = if entry.efforts.is_empty() { &options.efforts } else { &entry.efforts };
+    [effort, entry.default_effort.as_deref()].into_iter().flatten()
+        .find(|value| levels.iter().any(|s| s == value))
+}
+
+pub(super) fn turn_effort(sid: i64, model: Option<&str>, effort: Option<&str>) -> Option<String> {
+    let Some(options) = get(sid) else { return effort.map(str::to_owned) };
+    supported_effort(&options, model.or(options.model.as_deref()), effort).map(str::to_owned)
+}
+
 /// 对话会话推给前端的可选项：Agent 报的清单，当前值以存档里用户选的为准（还没写过去也照选的显示）。
 pub(crate) fn with_selections(mut options: ChatOptionsDto, selections: &HashMap<String, String>) -> ChatOptionsDto {
     if let Some(model) = selections.get("model") {
+        if let Some((base, level)) = super::agy_gateway::legacy_variant(&options, model) {
+            options.model = Some(base.to_owned());
+            options.effort = Some(level.to_owned());
+            return options;
+        }
         options.model = Some(model.clone());
     }
-    if let Some(effort) = selections.get("effort") {
-        options.effort = Some(effort.clone());
-    }
+    let effort = selections.get("effort").or(options.effort.as_ref()).map(String::as_str);
+    options.effort = supported_effort(&options, options.model.as_deref(), effort).map(str::to_owned);
     options
 }
 
@@ -238,28 +276,117 @@ pub(crate) fn with_selections(mut options: ChatOptionsDto, selections: &HashMap<
 mod tests {
     use super::*;
 
-    /// API 账号：模型换成中转站列的，思考档沿用 Claude 默认模型那份。
-    #[test]
-    fn relay_models_replace_claude_list_and_keep_default_efforts() {
-        let claude = vec![
-            ChatModelDto { id: "default".into(), label: "Default".into(), efforts: vec!["low".into(), "high".into()] },
-            ChatModelDto { id: "haiku".into(), label: "Haiku".into(), efforts: vec![] },
-        ];
-        let mut entry = meowo_agent::ModelCatalogEntry::new("glm-5", "glm-5");
-        entry.relay = true;
-        let out = relay_models(&claude, &[entry]);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].id, "glm-5");
-        assert_eq!(out[0].efforts, vec!["low".to_string(), "high".to_string()]);
-    }
     use serde_json::json;
+
+    #[test]
+    fn relay_review_codex_switch_uses_same_default_for_menu_and_turn() {
+        let mut a = meowo_agent::RelayModel::new("a", "A");
+        a.efforts = vec!["medium".into(), "high".into()];
+        a.default_effort = Some("medium".into());
+        let mut b = meowo_agent::RelayModel::new("b", "B");
+        b.efforts = a.efforts.clone();
+        b.default_effort = Some("high".into());
+        let options = codex_models(&[], Some("a"), None, Some(vec![a, b])).unwrap();
+        let mut picks = HashMap::from([("model".into(), "b".into())]);
+        let turn = supported_effort(&options, Some("b"), None);
+        assert_eq!(turn, Some("high"));
+        assert_eq!(with_selections(options.clone(), &picks).effort.as_deref(), turn);
+        picks.insert("effort".into(), "medium".into());
+        assert_eq!(with_selections(options, &picks).effort.as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn relay_review_claude_follows_resolved_default_and_prefers_named_alias() {
+        let init = json!({"models":[
+            {"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default"},
+            {"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus","supportedEffortLevels":["low","high"]}
+        ]});
+        let relay = vec![
+            meowo_agent::RelayModel::new("aaa", "AAA"),
+            meowo_agent::RelayModel::new("claude-opus-5-5", "claude-opus-5-5"),
+        ];
+        let opts = claude_models(&init, Some(relay.clone()), None).unwrap();
+        assert_eq!(opts.model.as_deref(), Some("claude-opus-5-5"));
+        let opus = opts.models.iter().find(|m| m.id == "claude-opus-5-5").unwrap();
+        assert_eq!(opus.label, "Opus");
+        assert_eq!(opus.efforts, ["low", "high"]);
+        let other = claude_models(&json!({}), Some(relay), None).unwrap();
+        assert!(other.model.is_none());
+        let large = (0..=MAX_MODELS).map(|i| meowo_agent::RelayModel::new(format!("model-{i}"), "M")).collect();
+        let active = format!("model-{MAX_MODELS}");
+        let opts = claude_models(&init, Some(large), Some(active.clone())).unwrap();
+        assert!(opts.models.iter().any(|m| m.id == active));
+    }
+
+    #[test]
+    fn relay_review_new_session_keeps_opencode_account_id() {
+        let raw = "openai/gpt-5.5";
+        let row = meowo_agent::RelayModel::new(raw, "GPT-5.5");
+        let entries = crate::relay::catalog::entries("opencode", vec![row], &[]);
+        assert_eq!(entries[0].id, raw);
+        assert_eq!(entries[0].label, "GPT-5.5");
+        let plugin = meowo_agent::by_id("opencode").unwrap();
+        assert_eq!(plugin.profile_model_id(&entries[0].id), "meowo-relay/openai/gpt-5.5");
+    }
+
+    #[test]
+    fn relay_matches_claude_alias_and_version_without_guessing_unknown_models() {
+        let init = json!({"models":[
+            {"value":"default","supportedEffortLevels":["high"]},
+            {"value":"opus","resolvedModel":"claude-opus-4-8","displayName":"Opus 4.8",
+              "supportedEffortLevels":["low","max"]}
+        ]});
+        let mut custom = meowo_agent::RelayModel::new("custom", "Custom");
+        custom.efforts = vec!["low".into(), "high".into()];
+        let relay = vec![
+            meowo_agent::RelayModel::new("glm-5", "glm-5"),
+            meowo_agent::RelayModel::new("claude-opus-4-8", "claude-opus-4-8"),
+            custom,
+        ];
+        let out = claude_models(&init, Some(relay), None).unwrap();
+        assert!(out.models[0].efforts.is_empty());
+        assert_eq!(out.models[1].label, "Opus 4.8");
+        assert_eq!(out.models[1].efforts, ["low", "max"]);
+        assert_eq!(out.models[2].efforts, ["low", "high"]);
+    }
 
     #[test]
     fn relay_ids_replace_codex_catalog() {
         let pages = [json!({"data":[{"model":"native"},{"model":"shared","displayName":"Shared","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]})];
-        let options = codex_models(&pages, Some("shared"), None, Some(vec!["custom".into(), "shared".into()])).unwrap();
-        assert_eq!(options.models.iter().map(|model| model.label.as_str()).collect::<Vec<_>>(), ["custom", "shared"]);
+        let options = codex_models(&pages, Some("shared"), None, Some(vec![
+            meowo_agent::RelayModel::new("custom", "custom"),
+            meowo_agent::RelayModel::new("shared", "shared"),
+        ])).unwrap();
+        assert_eq!(options.models.iter().map(|model| model.label.as_str()).collect::<Vec<_>>(), ["Shared", "custom"]);
+        assert_eq!(options.models[0].efforts, ["high"]);
+    }
+
+    #[test]
+    fn relay_prefers_default_metadata_and_matches_provider_qualified_ids() {
+        let pages = [json!({"data":[{"model":"gpt-example","displayName":"GPT Example",
+            "supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]})];
+        let mut selected = meowo_agent::RelayModel::new("custom", "Custom");
+        selected.efforts = vec!["low".into(), "medium".into()];
+        selected.default_effort = Some("medium".into());
+        let relay = vec![
+            meowo_agent::RelayModel::new("openai/gpt-example", "openai/gpt-example"),
+            selected,
+        ];
+        let options = codex_models(&pages, Some("custom"), Some("high"), Some(relay)).unwrap();
+        let options = with_selections(options, &HashMap::new());
+        assert_eq!(options.models[0].label, "Custom");
+        assert_eq!(options.models[0].efforts, ["low", "medium"]);
+        assert_eq!(options.effort.as_deref(), Some("medium"));
+        assert_eq!(options.models[1].id, "openai/gpt-example");
+        assert_eq!(options.models[1].label, "GPT Example");
         assert_eq!(options.models[1].efforts, ["high"]);
+    }
+
+    #[test]
+    fn relay_switch_drops_stale_effort() {
+        let options = claude_models(&json!({"models":[{"value":"haiku","supportsEffort":false}]}), None, None).unwrap();
+        let selections = HashMap::from([("model".into(), "haiku".into()), ("effort".into(), "high".into())]);
+        assert_eq!(with_selections(options, &selections).effort, None);
     }
 
     #[test]
@@ -284,10 +411,10 @@ mod tests {
             {"value": "default", "displayName": "Default (recommended)", "supportsEffort": true, "supportedEffortLevels": ["low", "high"]},
             {"value": "haiku", "displayName": "Haiku", "supportsEffort": false, "supportedEffortLevels": ["low"]},
         ]});
-        let options = claude_models(&init).unwrap();
+        let options = claude_models(&init, None, None).unwrap();
         assert_eq!(options.models[0].efforts, ["low", "high"]);
         assert!(options.models[1].efforts.is_empty());
-        assert!(claude_models(&json!({})).is_none());
+        assert!(claude_models(&json!({}), None, None).is_none());
     }
 
     #[test]
@@ -300,7 +427,7 @@ mod tests {
                 "options": [{"value": "off"}, {"value": "on"}, {"value": "high"}]}),
             json!({"id": "mode", "category": "mode", "type": "select", "currentValue": "default", "options": [{"value": "default"}]}),
         ];
-        let options = acp_options(&config, &Value::Null).unwrap();
+        let options = acp_options(&config, &Value::Null, false).unwrap();
         assert_eq!(options.models.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(), ["K3", "kimi-code/k3.1-pro"]);
         assert_eq!(options.model.as_deref(), Some("kimi-code/k3"));
         assert_eq!(options.efforts, ["off", "on", "high"]);
@@ -308,11 +435,36 @@ mod tests {
     }
 
     #[test]
+    fn relay_gateway_falls_back_when_previous_model_only_level_is_unavailable() {
+        let state = json!({"currentModelId":"gemini-4-neon-xhigh","availableModels":[
+            {"modelId":"gemini-4-neon-xhigh"},{"modelId":"gemini-4-neon-low"},
+            {"modelId":"gemini-4-carbon-high"},{"modelId":"gemini-4-carbon-low"}
+        ]});
+        let picks = HashMap::from([("model".into(),"gemini-4-carbon".into()),("effort".into(),"xhigh".into())]);
+        let out = with_selections(acp_options(&[], &state, true).unwrap(), &picks);
+        let id = super::super::agy_gateway::selected_variant(&state, &picks);
+        assert_eq!(id, Some(format!("gemini-4-carbon-{}", out.effort.unwrap())));
+    }
+
+    #[test]
+    fn relay_gateway_groups_only_offered_effort_variants() {
+        let state = json!({"currentModelId":"gemini-4-neon-high","availableModels":[
+            {"modelId":"gemini-4-neon-high"}, {"modelId":"gemini-4-neon-low"},
+            {"modelId":"gemini-only-high"}, {"modelId":"custom-low"}
+        ]});
+        let options = acp_options(&[], &state, true).unwrap();
+        assert_eq!(options.model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(options.effort.as_deref(), Some("high"));
+        assert_eq!(options.models[0].efforts, ["low","high"]);
+        assert_eq!(options.models.len(), 3);
+    }
+
+    #[test]
     fn acp_options_fall_back_to_models_state() {
         let state = json!({"availableModels": [{"modelId": "g", "name": "Gemini"}], "currentModelId": "g"});
-        let options = acp_options(&[], &state).unwrap();
+        let options = acp_options(&[], &state, false).unwrap();
         assert_eq!(options.models[0].label, "Gemini");
-        assert!(acp_options(&[], &Value::Null).is_none());
+        assert!(acp_options(&[], &Value::Null, false).is_none());
     }
 
     #[test]

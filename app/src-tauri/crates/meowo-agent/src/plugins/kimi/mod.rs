@@ -328,6 +328,9 @@ impl crate::RelayCap for KimiRelay {
     fn api_profiles(&self) -> bool {
         true
     }
+    fn profile_efforts(&self, model: &mut crate::RelayModel) {
+        include_off(&mut model.efforts, model.always_thinking);
+    }
     fn model_request(&self, config: crate::RelayConfig<'_>) -> crate::RelayModelRequest {
         crate::RelayModelRequest {
             base_omits_v1: false,
@@ -387,14 +390,36 @@ fn merge_env_models(text: &str, config: crate::RelayConfig<'_>) -> Result<Option
         models.remove(name);
     }
     for name in &wanted {
-        if models.get(name).is_some() {
-            continue; // 已有：我们上次写的照旧，用户自己配的同名模型不覆盖
+        if models.get(name).is_some_and(|entry| !ours(entry)) {
+            continue;
         }
-        let mut entry = Table::new();
-        entry.insert("provider", value(KIMI_ENV_PROVIDER));
-        entry.insert("model", value(name.as_str()));
-        entry.insert("max_context_size", value(KIMI_DEFAULT_CONTEXT));
-        models.insert(name, Item::Table(entry));
+        if models.get(name).is_none() {
+            let mut entry = Table::new();
+            entry.insert("provider", value(KIMI_ENV_PROVIDER));
+            entry.insert("model", value(name.as_str()));
+            entry.insert("max_context_size", value(KIMI_DEFAULT_CONTEXT));
+            models.insert(name, Item::Table(entry));
+        }
+        let Some(model) = config.models.iter().find(|model| model.id == *name) else { continue };
+        let Some(entry) = models.get_mut(name).and_then(Item::as_table_like_mut) else { continue };
+        // 旧条目也要刷新，避免切换协议后还带着上次的档位。off 是 Kimi 自己补的开关。
+        for key in ["display_name", "support_efforts", "default_effort", "capabilities"] {
+            entry.remove(key);
+        }
+        if !model.label.is_empty() && model.label != model.id {
+            entry.insert("display_name", value(&model.label));
+        }
+        let efforts: toml_edit::Array = model.efforts.iter()
+            .map(String::as_str).filter(|level| *level != "off").collect();
+        if !efforts.is_empty() {
+            entry.insert("support_efforts", value(efforts));
+            if let Some(level) = model.default_effort.as_deref().filter(|level| *level != "off") {
+                entry.insert("default_effort", value(level));
+            }
+            if model.always_thinking {
+                entry.insert("capabilities", value(toml_edit::Array::from_iter(["always_thinking"])));
+            }
+        }
     }
     let next = doc.to_string();
     Ok((next != text).then_some(next))
@@ -1110,63 +1135,25 @@ fn config_path(env: &[(String, String)]) -> Option<std::path::PathBuf> {
     }
 }
 
-/// 逐行解析 `config.toml` 的 `[models."<别名>"]` 段（不引 toml 依赖，同 telemetry 的
-/// `context_window` 既有范式）。只取菜单要的三项：显示名、所属 provider、支持的思考档位。
-/// `[models."x".sub]` 这类子表不算模型段；多行数组不解析（kimi 自己写出的是单行）。
+/// toml_edit 写出的简单别名没有引号（[models.k2]），含斜杠的才会带引号，按 TOML 语义读取两种形式。
 fn parse_model_catalog(content: &str) -> Vec<crate::ModelCatalogEntry> {
-    fn toml_str(value: &str) -> Option<String> {
-        let inner = value.trim().strip_prefix('"')?.strip_suffix('"')?;
-        Some(inner.replace("\\\"", "\"").replace("\\\\", "\\"))
-    }
-    let default_model = top_level_value(content, "default_model");
-    let mut out = Vec::new();
-    let mut current: Option<crate::ModelCatalogEntry> = None;
-    // `always_thinking` 的模型没有 off 档（kimi 的 segmentsFor），段尾统一补。
-    let mut always_on = false;
-    for line in content.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            out.extend(current.take().map(|entry| with_off(entry, always_on)));
-            always_on = false;
-            if let Some(alias) = line
-                .strip_prefix("[models.\"")
-                .and_then(|rest| rest.strip_suffix("\"]"))
-            {
-                let mut entry = crate::ModelCatalogEntry::new(alias, alias);
-                entry.is_default = default_model.as_deref() == Some(alias);
-                current = Some(entry);
-            }
-            continue;
-        }
-        let Some(entry) = current.as_mut() else {
-            continue;
-        };
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        match key.trim() {
-            "display_name" => {
-                if let Some(label) = toml_str(value).filter(|label| !label.is_empty()) {
-                    entry.label = label;
-                }
-            }
-            "provider" => entry.group = toml_str(value).map(|provider| provider_label(&provider)),
-            "default_effort" => entry.default_effort = toml_str(value),
-            "capabilities" => always_on = value.contains("\"always_thinking\""),
-            "support_efforts" => {
-                entry.efforts = value
-                    .trim()
-                    .trim_start_matches('[')
-                    .trim_end_matches(']')
-                    .split(',')
-                    .filter_map(toml_str)
-                    .collect();
-            }
-            _ => {}
-        }
-    }
-    out.extend(current.map(|entry| with_off(entry, always_on)));
-    out
+    use toml_edit::{DocumentMut, Item, Value};
+    let Ok(doc) = content.parse::<DocumentMut>() else { return Vec::new() };
+    let Some(models) = doc.get("models").and_then(Item::as_table_like) else { return Vec::new() };
+    let default_model = doc.get("default_model").and_then(Item::as_str);
+    models.iter().filter_map(|(alias, model)| {
+        let model = model.as_table_like()?;
+        let field = |key: &str| model.get(key).and_then(Item::as_str);
+        let values = |key: &str| model.get(key).and_then(Item::as_array)
+            .into_iter().flatten().filter_map(Value::as_str);
+        let label = field("display_name").filter(|s| !s.is_empty()).unwrap_or(alias);
+        let mut entry = crate::ModelCatalogEntry::new(alias, label);
+        entry.is_default = default_model == Some(alias);
+        entry.group = field("provider").map(provider_label);
+        entry.default_effort = field("default_effort").map(str::to_owned);
+        entry.efforts = values("support_efforts").map(str::to_owned).collect();
+        Some(with_off(entry, values("capabilities").any(|s| s == "always_thinking")))
+    }).collect()
 }
 
 /// 分组名用人话：`managed:kimi-code` 这类是 Kimi 自家托管的 provider（config.toml 里
@@ -1183,10 +1170,14 @@ fn provider_label(provider: &str) -> String {
 /// kimi 的档位列表 = `support_efforts`，非 always_thinking 的模型前面多一个 `off`
 /// （kimi.exe `segmentsFor`）。没声明 support_efforts 的是开关型模型，不给档位。
 fn with_off(mut entry: crate::ModelCatalogEntry, always_on: bool) -> crate::ModelCatalogEntry {
-    if !entry.efforts.is_empty() && !always_on {
-        entry.efforts.insert(0, "off".to_string());
-    }
+    include_off(&mut entry.efforts, always_on);
     entry
+}
+
+fn include_off(efforts: &mut Vec<String>, always_on: bool) {
+    if !efforts.is_empty() && !always_on && !efforts.iter().any(|s| s == "off") {
+        efforts.insert(0, "off".to_string());
+    }
 }
 
 /// `/undo` 的拒绝行（见 `undo_control` 注释的出处）。宿主按 `(?i)` 编译、逐行匹配。
@@ -1196,14 +1187,18 @@ pub(crate) const UNDO_REJECT_PATTERN: &str = r"cannot undo while streaming|canno
 mod tests {
     use super::*;
 
-    fn relay_config<'a>(model: &'a str, models: &'a [String]) -> crate::RelayConfig<'a> {
+    fn relay_config<'a>(model: &'a str, models: &'a [crate::RelayModel]) -> crate::RelayConfig<'a> {
         crate::RelayConfig { base_url: "https://r/v1", model, protocol: "openai", auth: "bearer", env_options: &[], models }
     }
 
     #[test]
     fn env_models_merge_keeps_user_config_and_skips_the_env_model() {
         let user = "default_model = \"mine\"\n\n[models.mine]\nprovider = \"own\"\nmodel = \"x\"\nmax_context_size = 1000\n";
-        let models = vec!["a".to_string(), "b/c".to_string(), "mine".to_string()];
+        let models = vec![
+            crate::RelayModel::new("a", "a"),
+            crate::RelayModel::new("b/c", "b/c"),
+            crate::RelayModel::new("mine", "mine"),
+        ];
         let next = merge_env_models(user, relay_config("a", &models)).unwrap().expect("有变化");
         let doc: toml_edit::DocumentMut = next.parse().unwrap();
         assert!(doc["models"].get("a").is_none(), "选定的模型已由环境变量声明，不重复写");
@@ -1221,8 +1216,24 @@ mod tests {
     }
 
     #[test]
+    fn relay_refresh_updates_only_managed_model_efforts() {
+        let mut model = crate::RelayModel::new("b", "Beta");
+        model.efforts = vec!["low".into(), "high".into()];
+        model.default_effort = Some("high".into());
+        let initial = merge_env_models("", relay_config("a", &[crate::RelayModel::new("b", "b")])).unwrap().unwrap();
+        let updated = merge_env_models(&initial, relay_config("a", &[model])).unwrap().unwrap();
+        let catalog = parse_model_catalog(&updated);
+        assert_eq!(catalog[0].label, "Beta");
+        assert_eq!(catalog[0].efforts, ["off", "low", "high"]);
+        assert_eq!(catalog[0].default_effort.as_deref(), Some("high"));
+        let cleared = merge_env_models(&updated, relay_config("a", &[crate::RelayModel::new("b", "b")])).unwrap().unwrap();
+        assert!(parse_model_catalog(&cleared)[0].efforts.is_empty());
+    }
+
+    #[test]
     fn env_models_merge_leaves_an_absent_config_alone_when_nothing_to_add() {
-        assert_eq!(merge_env_models("", relay_config("a", &["a".to_string()])).unwrap(), None);
+        let only_a = [crate::RelayModel::new("a", "a")];
+        assert_eq!(merge_env_models("", relay_config("a", &only_a)).unwrap(), None);
         assert!(merge_env_models("not = [toml", relay_config("a", &[])).is_err());
     }
 

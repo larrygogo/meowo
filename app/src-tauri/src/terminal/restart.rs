@@ -245,7 +245,7 @@ pub(super) fn start_external_resume(
         eprintln!("记录 Meowo 拉起标记失败（会话 {sid}）: {e}");
     }
     if supports_cross_account_resume(Some(&provider)) {
-        record_resumed_profile(&session_id, plan.target_profile.as_deref());
+        record_resumed_profile(&session_id, plan.target_profile.as_deref(), plan.stale_model.as_deref());
     }
     Ok(())
 }
@@ -347,6 +347,7 @@ struct ResumeLaunch {
     revived: Option<i64>,
     /// 实际恢复账号（跨账号迁移后可能与原账号不同），成功后写回 DB 用。
     target_profile: Option<String>,
+    stale_model: Option<String>,
 }
 
 /// 恢复启动的共用前置：可判定失败的守卫 → 恢复计划 → 启动选项/附加目录回放 →
@@ -413,7 +414,7 @@ fn prepare_resume_launch(
     }
     drop_chat_marker(sid);
     // 回放会话的启动选项（权限模式等；接管时的改选合并写回），按实际恢复账号解析配置。
-    splice_stored_launch_args(
+    let stale_model = splice_stored_launch_args(
         &mut resume,
         provider,
         sid,
@@ -448,6 +449,7 @@ fn prepare_resume_launch(
         env,
         revived,
         target_profile,
+        stale_model,
     })
 }
 
@@ -474,6 +476,7 @@ pub(crate) fn start_managed_resume_sized(
         env,
         revived,
         target_profile,
+        stale_model,
     } = prepare_resume_launch(
         &app,
         sid,
@@ -518,7 +521,7 @@ pub(crate) fn start_managed_resume_sized(
     // 只有会跨账号迁移的 agent 需要把账号写回 DB——它的会话账号刚刚可能变了。
     // 其余 agent 的 target_profile 恒等于原账号，写回是纯粹的冗余 DB 写。
     if supports_cross_account_resume(Some(&provider)) {
-        record_resumed_profile(&session_id, target_profile.as_deref());
+        record_resumed_profile(&session_id, target_profile.as_deref(), stale_model.as_deref());
     }
     // 秒退探测：CLI 拒绝启动时（典型：resume 一个正被另一进程占用的会话，claude 直接报错
     // 退出），spawn 本身是成功的，错误只打印在 PTY 里就死了——不在这截获，用户看到的只有

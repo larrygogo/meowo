@@ -566,23 +566,21 @@ fn spawn(
             if let Some(list) = super::commands::claude_initialize(&response) {
                 super::commands::set(sid, list);
             }
-            // 同一份回复带模型清单（每个模型自己的思考档），对话页的模型、思考档菜单用它。
-            // 当前模型：启动时带了 --model 就是它，否则是清单第一项（Claude 把「默认（推荐）」排第一）。
-            if let Some(mut options) = super::options::claude_models(&response) {
-                let launched = session.applied.lock().ok().and_then(|a| a.get("model").cloned());
-                // API 账号：Claude 报的是官方那套（接了中转也一样），换成中转站列的。
-                let relay = env
-                    .iter()
-                    .find(|(name, _)| name == crate::profile::PROFILE_ENV)
-                    .and_then(|(_, profile)| crate::session_settings::relay_catalog(meowo_agent::id::CLAUDE.as_str(), profile))
-                    .and_then(Result::ok);
-                if let Some(relay) = relay {
-                    let default = relay.iter().find(|entry| entry.is_default).map(|entry| entry.id.clone());
-                    options.models = super::options::relay_models(&options.models, &relay);
-                    options.model = launched.or(default);
-                } else {
-                    options.model = launched.or_else(|| options.models.first().map(|m| m.id.clone()));
-                }
+            // Claude 接中转时仍报官方清单，用握手补齐能力，保留中转实际能路由的 id。
+            let launched = session.applied.lock().ok().and_then(|a| a.get("model").cloned());
+            let agent = meowo_agent::id::CLAUDE.as_str();
+            let relay = env.iter()
+                .find(|(name, _)| name == crate::profile::PROFILE_ENV)
+                .and_then(|(_, profile)| {
+                    let api = crate::profile::api_of(agent, profile)?;
+                    let models = crate::relay::catalog::for_profile(agent, profile, &api)?.ok()?;
+                    Some((api.model, models))
+                });
+            let (current, models) = match relay {
+                Some((default, models)) => (launched.or_else(|| (!default.is_empty()).then_some(default)), Some(models)),
+                None => (launched, None),
+            };
+            if let Some(options) = super::options::claude_models(&response, models, current) {
                 super::options::set(sid, options);
             }
         }
@@ -858,13 +856,21 @@ fn launched_model(argv: &[String]) -> HashMap<String, String> {
 /// `apply_flag_settings{effortLevel}`，Claude 2.1.334 实测，agents/probes/claude-set-model-effort.jsonl）。
 /// 写不进去的照实提示，这一句照常发出（选择留着，下一句再试）。
 fn apply_selections(session: &ClaudeSession, sid: i64) {
-    let selections = crate::session_settings::stored_selections_of(sid);
+    let mut selections = crate::session_settings::stored_selections_of(sid);
+    match super::options::turn_effort(sid, selections.get("model").map(String::as_str), selections.get("effort").map(String::as_str)) {
+        Some(level) => { selections.insert("effort".into(), level); }
+        None => { selections.remove("effort"); }
+    }
     let applied = session.applied.lock().map(|a| a.clone()).unwrap_or_default();
     for (key, request, label) in claude_writes(&selections, &applied) {
         match session.control(request, Some(Duration::from_secs(10))) {
             Ok(_) => {
-                if let (Some(value), Ok(mut applied)) = (selections.get(key), session.applied.lock()) {
-                    applied.insert(key.to_string(), value.clone());
+                if let Ok(mut applied) = session.applied.lock() {
+                    if let Some(value) = selections.get(key) {
+                        applied.insert(key.to_string(), value.clone());
+                    } else {
+                        applied.remove(key);
+                    }
                 }
             }
             Err(e) => {
@@ -885,7 +891,9 @@ pub(crate) fn claude_writes(
     if let Some(model) = changed("model") {
         out.push(("model", json!({"subtype": "set_model", "model": model}), "模型"));
     }
-    if let Some(effort) = changed("effort") {
+    // Claude Code 2.1.352 实测 set_model 会沿用上次写入的档位，显式发 null 才恢复模型默认值。
+    let effort = selections.get("effort");
+    if effort != applied.get("effort") {
         out.push(("effort", json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}}), "思考档"));
     }
     out
@@ -894,6 +902,17 @@ pub(crate) fn claude_writes(
 #[cfg(test)]
 mod option_tests {
     use super::*;
+
+    #[test]
+    fn relay_review_clears_previous_effort_after_model_change() {
+        let applied = HashMap::from([("model".into(), "opus".into()), ("effort".into(), "low".into())]);
+        let next = HashMap::from([("model".into(), "sonnet".into())]);
+        let writes = claude_writes(&next, &applied);
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0].1["subtype"], "set_model");
+        assert_eq!(writes[1].1, json!({"subtype":"apply_flag_settings","settings":{"effortLevel": null}}));
+        assert!(claude_writes(&next, &next).is_empty());
+    }
 
     #[test]
     fn only_changed_selections_become_control_requests() {

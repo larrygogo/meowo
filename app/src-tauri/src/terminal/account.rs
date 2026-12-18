@@ -244,8 +244,59 @@ pub(super) fn prepare_session_for_active_profile(
     Ok(target_profile)
 }
 
+/// 切到另一套 API 或切回登录账号时，旧模型会覆盖目标账号的默认值。
+/// 先只调整本次启动参数，接上后再清理存档，免得恢复失败时丢掉旧账号的选择。
+pub(super) fn prepare_resume_model(
+    agent: &'static dyn meowo_agent::AgentPlugin,
+    source: Option<&str>,
+    target: Option<&str>,
+    cwd: Option<&std::path::Path>,
+    selections: &mut std::collections::HashMap<String, String>,
+) -> Option<String> {
+    if source == target || !selections.contains_key("model") {
+        return None;
+    }
+    let api = |id: &str| crate::profile::api_of(agent.id().as_str(), id);
+    let source_api = source.and_then(api);
+    let target_api = target.and_then(api);
+    filter_resume_model(agent, selections, source_api.as_ref(), target_api.as_ref(), |model| {
+        if meowo_agent::declared_model(agent, model) {
+            return true;
+        }
+        let env = crate::profile::env_of(agent.id(), target);
+        let catalog = crate::session_settings::catalog_for(agent, &env, cwd);
+        meowo_agent::model_id_allowed(model, &catalog)
+    })
+}
+
+fn filter_resume_model(
+    agent: &dyn meowo_agent::AgentPlugin,
+    selections: &mut std::collections::HashMap<String, String>,
+    source_api: Option<&crate::relay::ProfileApi>,
+    target_api: Option<&crate::relay::ProfileApi>,
+    official_supports: impl FnOnce(&str) -> bool,
+) -> Option<String> {
+    let model = selections.get("model")?;
+    let compatible = match target_api {
+        Some(api) => {
+            // 存档里是会话选项，账号里是中转的原始型号。用启动时同一套映射校验。
+            let offered: Vec<_> = std::iter::once(api.model.trim())
+                .chain(api.models.iter().map(|item| item.id.as_str()))
+                .filter(|id| !id.is_empty())
+                .collect();
+            offered.is_empty()
+                || offered.iter().any(|id| agent.profile_model_id(id) == *model)
+                || agent.relay().is_some_and(|cap| {
+                    cap.profile_variant(model, selections.get("effort").map(String::as_str), &offered).is_some()
+                })
+        }
+        None => source_api.is_none() || official_supports(model),
+    };
+    if compatible { None } else { selections.remove("model") }
+}
+
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-pub(super) fn record_resumed_profile(session_id: &str, profile: Option<&str>) {
+pub(super) fn record_resumed_profile(session_id: &str, profile: Option<&str>, stale_model: Option<&str>) {
     let Ok(store) = open_store(&db_path()) else {
         return;
     };
@@ -253,11 +304,73 @@ pub(super) fn record_resumed_profile(session_id: &str, profile: Option<&str>) {
         return;
     };
     let _ = store.set_session_profile(id, profile);
+    if let Some(model) = stale_model {
+        let _ = store.clear_launch_model_if(id, model);
+    }
 }
 
 #[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
 mod cross_account_resume_tests {
     use super::sync_session_files;
+
+    #[test]
+    fn relay_review_switch_account_accepts_qualified_and_grouped_models() {
+        for (provider, selected, offered) in [
+            ("antigravity", "gemini-4-neon", vec!["gemini-4-neon-high", "gemini-4-neon-low"]),
+            ("opencode", "meowo-relay/openai/gpt-5.5", vec!["openai/gpt-5.5"]),
+        ] {
+            let api = crate::relay::ProfileApi {
+                models: offered.into_iter().map(|id| meowo_agent::RelayModel::new(id, id)).collect(),
+                ..Default::default()
+            };
+            let mut picks = std::collections::HashMap::from([
+                ("model".into(), selected.to_owned()),
+                ("effort".into(), "low".into()),
+            ]);
+            let agent = meowo_agent::by_id(provider).unwrap();
+            let dropped = super::filter_resume_model(agent, &mut picks, None, Some(&api), |_| false);
+            assert_eq!(dropped, None, "{provider}");
+        }
+    }
+
+    #[test]
+    fn switching_api_accounts_replays_only_compatible_models() {
+        let api = crate::relay::ProfileApi {
+            model: "api-default".into(),
+            models: vec![meowo_agent::RelayModel::new("shared", "shared")],
+            ..Default::default()
+        };
+        let check = |from, to, model: &str| {
+            let mut selections = std::collections::HashMap::from([
+                ("model".into(), model.to_string()),
+                ("permission".into(), "ask".into()),
+            ]);
+            let agent = meowo_agent::by_id("codex").unwrap();
+            let removed = super::filter_resume_model(agent, &mut selections, from, to, |id| id == "shared");
+            assert_eq!(selections["permission"], "ask");
+            assert_eq!(removed.is_some(), !selections.contains_key("model"));
+            removed
+        };
+        assert_eq!(check(None, Some(&api), "official").as_deref(), Some("official"));
+        assert_eq!(check(Some(&api), None, "api-default").as_deref(), Some("api-default"));
+        assert_eq!(check(None, Some(&api), "shared"), None);
+        assert_eq!(check(Some(&api), None, "shared"), None);
+        assert_eq!(check(None, None, "official"), None);
+        assert_eq!(check(None, Some(&api), "api-default"), None);
+    }
+
+    #[test]
+    fn clearing_a_stale_model_keeps_concurrent_edits() {
+        let store = meowo_store::Store::open_in_memory().unwrap();
+        let pid = store.upsert_project_by_root("C:/root", "root", 100).unwrap();
+        let (sid, _) = store.start_session(pid, "test", 100).unwrap();
+        let args = r#"{"model":"new","permission":"ask"}"#;
+        store.set_session_launch_args(sid, args).unwrap();
+        store.clear_launch_model_if(sid, "old").unwrap();
+        assert_eq!(store.session_launch_args(sid).unwrap().as_deref(), Some(args));
+        store.clear_launch_model_if(sid, "new").unwrap();
+        assert_eq!(store.session_launch_args(sid).unwrap().as_deref(), Some(r#"{"permission":"ask"}"#));
+    }
 
     /// 目标账号上接着写过的副本比源新：再从旧副本同步过去不能盖掉它（否则那段对话就丢了）。
     /// 源比目标新时照常复制。

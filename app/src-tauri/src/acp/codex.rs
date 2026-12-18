@@ -760,14 +760,7 @@ fn refresh_models(sid: i64, profile: Option<String>) {
             }
             let relay = profile.and_then(|profile| {
                 let api = crate::profile::api_of("codex", &profile)?;
-                let mut ids = crate::relay::profile_relay_models("codex", &profile)
-                    .and_then(Result::ok).unwrap_or(api.models);
-                let default = api.model.trim();
-                if !default.is_empty() {
-                    ids.retain(|id| id != default);
-                    ids.insert(0, default.to_string());
-                }
-                (!ids.is_empty()).then_some(ids)
+                crate::relay::catalog::for_profile("codex", &profile, &api)?.ok()
             });
             if !get(sid).is_some_and(|current| Arc::ptr_eq(&current, &session)) {
                 return;
@@ -862,14 +855,15 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
         .unwrap_or_default();
     let plan = selections.get("collaboration").map(String::as_str) == Some("plan");
     // 对话里选过的模型、思考档每回合带上（turn/start 的 model、effort），没选过沿用 thread 的。
-    let (model, effort) = turn_model(&selections, session.model.as_deref(), session.effort.as_deref());
+    let (model, requested) = turn_model(&selections, session.model.as_deref(), session.effort.as_deref());
+    let effort = super::options::turn_effort(session_id, model, requested);
     if let Some(model) = selections.get("model") {
         params["model"] = json!(model);
     }
-    if let Some(effort) = selections.get("effort") {
-        params["effort"] = json!(effort);
+    if let Some(level) = effort.as_deref().filter(|level| selections.contains_key("effort") || Some(*level) != requested) {
+        params["effort"] = json!(level);
     }
-    if let Some(mode) = collaboration_mode(plan, model, effort) {
+    if let Some(mode) = collaboration_mode(plan, model, effort.as_deref()) {
         params["collaborationMode"] = mode;
     }
     // 权限档也每回合带上（对话里切过的下一句就生效）：没选（跟 Codex 自己的配置）就不带。

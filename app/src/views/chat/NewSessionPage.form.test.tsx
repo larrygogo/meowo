@@ -341,6 +341,21 @@ describe("新建会话表单（新建页）", () => {
     expect(localStorage.getItem("meowo-launch-selections")).not.toContain("effort");
   });
 
+  it("中转展示匹配的模型名，旧思考档不适用时按模型默认档启动", async () => {
+    api.listAgents.mockResolvedValue(descriptors(["codex"]));
+    api.getSettings.mockResolvedValue({ default_agent: "codex", agent_launch: { codex: { args: "-c model_reasoning_effort=persistent" } } });
+    api.agentLaunchDefaults.mockResolvedValue({ model: null, choices: {}, reasoning_levels: ["low", "medium", "high", "persistent"] });
+    api.agentModelCatalog.mockResolvedValue([
+      { id: "openai/gpt-5.5", label: "GPT-5.5", relay: true, efforts: ["low", "medium", "high"], default_effort: "medium" },
+    ]);
+    api.getAccounts.mockResolvedValue([{ provider: "codex", account: {}, pinned_model: "openai/gpt-5.5" }]);
+    api.newSession.mockResolvedValue(-7);
+    renderPage();
+    await waitFor(() => expect(pill("nsp-option-model").textContent).toBe("GPT-5.5 · Medium"));
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "codex", expect.objectContaining({ effort: "medium" })));
+  });
+
   it("只提供固定模型时仍可打开菜单，按模型限制档位，沿用默认不写覆盖", async () => {
     api.listAgents.mockResolvedValue(descriptors(["codex"]));
     api.getSettings.mockResolvedValue({ default_agent: "codex" });
