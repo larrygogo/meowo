@@ -1,7 +1,8 @@
 // 自建信令节点：给到 Cloudflare 线路不好的地区多一条近路。房间规则直接复用 worker.mjs，
 // 两边行为一致；这里只补上 Durable Object 的那几个接口。TLS 交给前面的 Caddy。
 // 运行：bun direct/standalone.mjs（PORT 默认 8787，只听本机）。
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdirSync } from "node:fs";
+import { Database } from "bun:sqlite";
 
 const PORT = Number(process.env.PORT || 8787);
 // 手机页始终从主站加载，自建节点只接受主站来的手机连接。
@@ -19,6 +20,38 @@ const { Room, route } = new Function("DurableObject", source + "\nreturn { Room,
 
 const rooms = new Map();
 let total = 0;
+
+// 连接统计：手机每次建连成功或失败发一条，不含配对密钥、房间号和 IP，只用来看线路质量。
+const DATA_DIR = process.env.STATE_DIRECTORY || "/var/lib/meowo-signal";
+mkdirSync(DATA_DIR, { recursive: true });
+const db = new Database(DATA_DIR + "/metrics.db");
+db.run(`create table if not exists connects (
+  at integer not null, ok integer not null, stage text, via text, route text,
+  total_ms integer, ws_ms integer, answer_ms integer, open_ms integer, client text, steps text)`);
+db.run("create index if not exists connects_at on connects(at)");
+const insert = db.prepare("insert into connects values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+const word = (value, max = 24) => typeof value === "string" && /^[\w .:/()\u2192\u2717-]{0,700}$/.test(value) ? value.slice(0, max) : null;
+const ms = value => Number.isFinite(value) && value >= 0 && value < 600000 ? Math.round(value) : null;
+// 每个来源 IP 每分钟最多 20 条，挡住刷数据。IP 只在内存里计数，不落盘。
+const budget = new Map();
+setInterval(() => budget.clear(), 60000);
+
+async function record(request, server) {
+  // Caddy 反代过来，真实来源在 X-Forwarded-For 第一个。
+  const ip = request.headers.get("x-forwarded-for")?.split(",")[0].trim() || server.requestIP(request)?.address || "";
+  const used = (budget.get(ip) ?? 0) + 1;
+  budget.set(ip, used);
+  if (used > 20) return;
+  try {
+    const text = await request.text();
+    if (text.length > 2048) return;
+    const m = JSON.parse(text);
+    insert.run(Date.now(), m.ok ? 1 : 0, word(m.stage), word(m.via, 8), word(m.route, 8),
+      ms(m.total), ms(m.ws), ms(m.answer), ms(m.open), word(m.client, 40), word(m.steps, 600));
+  } catch (error) {
+    console.error("metrics:", error?.message ?? error);
+  }
+}
 
 function roomFor(name) {
   let entry = rooms.get(name);
@@ -51,6 +84,11 @@ const server = Bun.serve({
   fetch(request, server) {
     const url = new URL(request.url);
     if (url.pathname === "/health") return new Response("ok");
+    if (url.pathname === "/metrics") {
+      // 手机页用 sendBeacon 发，跨域但不需要读响应，所以不开放 CORS 读取。
+      if (request.method !== "POST" || !GUEST_ORIGINS.includes(request.headers.get("Origin"))) return new Response(null, { status: 404 });
+      return record(request, server).then(() => new Response(null, { status: 204 }));
+    }
     const match = route.exec(url.pathname);
     if (!match || url.search || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response(null, { status: 404 });

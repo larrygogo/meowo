@@ -45,6 +45,35 @@ function reportSteps(line: string) {
   for (const text of lines) void directRequest({ kind: "steps", text: text.slice(0, 1500) }).catch(() => {});
 }
 
+// 匿名线路统计，发给自建的香港节点（不经 Cloudflare）。不含密钥、房间号和对话内容。
+const METRICS_URL = "https://hk.p2p.meowo.io/metrics";
+
+function clientName() {
+  const ua = navigator.userAgent;
+  const ios = /OS (\d+)_/.exec(ua)?.[1];
+  const android = /Android (\d+)/.exec(ua)?.[1];
+  const browser = /MicroMessenger/.test(ua) ? "wechat" : /CriOS|Chrome/.test(ua) ? "chrome" : /Safari/.test(ua) ? "safari" : "other";
+  return `${ios ? "ios" + ios : android ? "android" + android : "desktop"} ${browser}`;
+}
+
+function sendMetric(ok: boolean, stage: string, via: string, route: string, steps: string[]) {
+  // 只统计官方页面；自建 Worker 的用户数据不发到我们这里。
+  if (!directMode || location.origin !== "https://p2p.meowo.io" || typeof navigator.sendBeacon !== "function") return;
+  const at = (name: string) => {
+    const found = steps.find(s => s.startsWith(name + " "));
+    return found ? Math.round(Number(found.split(" ").pop()?.replace("s", "")) * 1000) : undefined;
+  };
+  const last = steps[steps.length - 1] ?? "";
+  try {
+    navigator.sendBeacon(METRICS_URL, JSON.stringify({
+      ok, stage, via, route, client: clientName(),
+      total: Math.round(Number(last.split(" ").pop()?.replace("s", "")) * 1000),
+      ws: at("ws " + via) ?? at("ws"), answer: at("answer"), open: at("open"),
+      steps: steps.slice(1).join(" / ").slice(0, 600),
+    }));
+  } catch { /* 统计失败不影响使用 */ }
+}
+
 const describe = (id: string) => `${new Date().toISOString()} ${id.slice(0, 6) || "------"} ${navigator.userAgent.slice(-80)}`;
 
 export function relayServers(text: string): RTCIceServer[] {
@@ -130,6 +159,7 @@ export function connectDirect(key = activeKey, retry = true) {
   let pc: RTCPeerConnection | undefined;
   const sockets: WebSocket[] = [];
   let signalId = "";
+  let signalVia = "";
   let closed = false;
   let timer: ReturnType<typeof setTimeout>;
   const started = performance.now();
@@ -152,6 +182,7 @@ export function connectDirect(key = activeKey, retry = true) {
     mark("✗");
     lastSteps = steps.join(" → ");
     rememberFailure(`${describe(signalId)} ${lastFailure} ${lastSteps}`);
+    if (status !== "connected") sendMetric(false, stage, signalVia, "", steps);
     const reconnect = status === "connected" && retry;
     dispose();
     if (reconnect) connectDirect(key, false);
@@ -185,7 +216,7 @@ export function connectDirect(key = activeKey, retry = true) {
             other.close();
           }
           id = signalId = tag;
-          via = new URL(origin).hostname.split(".")[0];
+          via = signalVia = new URL(origin).hostname.split(".")[0];
           resolve(candidate);
         };
         candidate.onclose = () => { if (--left === 0) reject(new Error("remote/unreachable")); };
@@ -246,6 +277,7 @@ export function connectDirect(key = activeKey, retry = true) {
       void connectionRoute(peer).then(found => {
         if (closed) return;
         reportSteps(`${describe(id)} ${found ?? "?"} ${lastSteps}`);
+        sendMetric(true, "", via, found ?? "", steps);
       }).catch(() => {});
     };
     dc.onerror = dc.onclose = failed;
