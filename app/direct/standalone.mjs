@@ -85,9 +85,10 @@ const server = Bun.serve({
     const url = new URL(request.url);
     if (url.pathname === "/health") return new Response("ok");
     if (url.pathname === "/metrics") {
-      // 手机页用 sendBeacon 发，跨域但不需要读响应，所以不开放 CORS 读取。
-      if (request.method !== "POST" || !GUEST_ORIGINS.includes(request.headers.get("Origin"))) return new Response(null, { status: 404 });
-      return record(request, server).then(() => new Response(null, { status: 204 }));
+      // 手机页用 CORS fetch 发 text/plain（简单请求，无预检）。回 ACAO 只为浏览器不报错，响应体是空的。
+      const from = request.headers.get("Origin");
+      if (request.method !== "POST" || !GUEST_ORIGINS.includes(from)) return new Response(null, { status: 404 });
+      return record(request, server).then(() => new Response(null, { status: 204, headers: { "Access-Control-Allow-Origin": from } }));
     }
     const match = route.exec(url.pathname);
     if (!match || url.search || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {

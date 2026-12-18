@@ -21,7 +21,8 @@ function serve(dc: RTCDataChannel, key: string, respond: Respond, log: Log) {
         const request: unknown = JSON.parse(new TextDecoder().decode(bytes));
         // 手机报来的连接耗时由电脑自己写日志，手机不能借这条路往电脑写别的。
         const steps = request as { kind?: unknown; text?: unknown };
-        if (steps.kind === "steps" && typeof steps.text === "string") {
+        if (steps.kind === "ping") data = NO_CONTENT;
+        else if (steps.kind === "steps" && typeof steps.text === "string") {
           log("phone " + steps.text.slice(0, 1500));
           data = NO_CONTENT;
         } else data = new Uint8Array(await respond(key, request));

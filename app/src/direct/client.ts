@@ -58,20 +58,24 @@ function clientName() {
 
 function sendMetric(ok: boolean, stage: string, via: string, route: string, steps: string[]) {
   // 只统计官方页面；自建 Worker 的用户数据不发到我们这里。
-  if (!directMode || location.origin !== "https://p2p.meowo.io" || typeof navigator.sendBeacon !== "function") return;
+  if (!directMode || location.origin !== "https://p2p.meowo.io") return;
   const at = (name: string) => {
     const found = steps.find(s => s.startsWith(name + " "));
     return found ? Math.round(Number(found.split(" ").pop()?.replace("s", "")) * 1000) : undefined;
   };
   const last = steps[steps.length - 1] ?? "";
-  try {
-    navigator.sendBeacon(METRICS_URL, JSON.stringify({
+  // 不用 sendBeacon：页面设了 no-referrer，Safari 发 beacon 时 Origin 填 null，节点据此拒收。
+  // CORS 模式的 fetch 带真实 Origin；text/plain 是简单请求，不触发预检，读不到响应也无妨。
+  void fetch(METRICS_URL, {
+    method: "POST", mode: "cors", keepalive: true, credentials: "omit",
+    headers: { "Content-Type": "text/plain" },
+    body: JSON.stringify({
       ok, stage, via, route, client: clientName(),
       total: Math.round(Number(last.split(" ").pop()?.replace("s", "")) * 1000),
       ws: at("ws " + via) ?? at("ws"), answer: at("answer"), open: at("open"),
       steps: steps.slice(1).join(" / ").slice(0, 600),
-    }));
-  } catch { /* 统计失败不影响使用 */ }
+    }),
+  }).catch(() => { /* 统计失败不影响使用 */ });
 }
 
 const describe = (id: string) => `${new Date().toISOString()} ${id.slice(0, 6) || "------"} ${navigator.userAgent.slice(-80)}`;
@@ -137,6 +141,7 @@ let activeKey = "";
 let restored = false;
 export const restoringDirect = () => restored;
 let close: (() => void) | undefined;
+let drop: (() => void) | undefined;
 let send: Send | undefined;
 const pending = new Map<number, { resolve: (data: Uint8Array) => void; reject: (reason: unknown) => void }>();
 let nextId = 0;
@@ -181,7 +186,8 @@ export function connectDirect(key = activeKey, retry = true) {
     lastFailure = stage;
     mark("✗");
     lastSteps = steps.join(" → ");
-    rememberFailure(`${describe(signalId)} ${lastFailure} ${lastSteps}`);
+    // 用着用着断开（多半是手机锁屏、切后台）记成 dropped，别和建连失败混在一起。
+    rememberFailure(`${describe(signalId)} ${status === "connected" ? "dropped" : lastFailure} ${lastSteps}`);
     if (status !== "connected") sendMetric(false, stage, signalVia, "", steps);
     const reconnect = status === "connected" && retry;
     dispose();
@@ -189,6 +195,7 @@ export function connectDirect(key = activeKey, retry = true) {
     else report("failed");
   };
   close = dispose;
+  drop = failed;
   timer = setTimeout(failed, 24000);
 
   async function establish() {
@@ -414,6 +421,28 @@ async function enableFiles() {
   await navigator.serviceWorker.ready;
 }
 
+// 手机锁屏或切后台后，电脑那头往往已经断开，手机这边的通道却仍显示 open，请求发进去要等满
+// 60 秒才失败（症状：点进会话一直「正在加载」）。回到前台立刻探一次、平时每 15 秒探一次，
+// 5 秒没回就当断线，直接重连。旧版电脑不认 ping 会回 400，有回应就算通。
+const PROBE_EVERY_MS = 15000;
+const PROBE_TIMEOUT_MS = 5000;
+let probing = false;
+
+export async function probeDirect() {
+  if (probing || status !== "connected" || !send) return;
+  probing = true;
+  const key = activeKey;
+  const fail = drop;
+  const signal = AbortSignal.timeout(PROBE_TIMEOUT_MS);
+  try {
+    await directRequest({ kind: "ping" }, signal);
+  } catch {
+    if (signal.aborted && key === activeKey && fail === drop && status === "connected") fail?.();
+  } finally {
+    probing = false;
+  }
+}
+
 export function bootDirect() {
   const stored = "meowo.direct.key";
   let key = directKeyFromLink(location.href, location.origin);
@@ -429,8 +458,12 @@ export function bootDirect() {
   if ("serviceWorker" in navigator) void enableFiles().catch(() => {});
   connectDirect(key ?? "");
   const resume = () => {
-    if (!document.hidden && status === "failed") connectDirect();
+    if (document.hidden) return;
+    if (status === "failed") connectDirect();
+    else void probeDirect();
   };
+  setInterval(() => { if (!document.hidden) void probeDirect(); }, PROBE_EVERY_MS);
+  window.addEventListener("pageshow", resume);
   document.addEventListener("visibilitychange", resume);
   window.addEventListener("online", resume);
 }
