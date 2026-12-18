@@ -613,6 +613,15 @@ pub(crate) fn writes_journal(provider: &str) -> bool {
     crate::acp::adapter::writes_journal(provider)
 }
 
+/// 搜索和交接与对话页读同一份历史。终端会话切换过通道后，旧日志可能已经过时。
+pub(crate) fn uses_journal_history(provider: &str, session_id: i64) -> bool {
+    writes_journal(provider)
+        && crate::journal::imported(session_id)
+        && crate::session_settings::stored_selections_of(session_id)
+            .get(crate::terminal::CHAT_SESSION_MARKER)
+            .is_some_and(|ui| ui == "chat")
+}
+
 /// 还没有日志的对话会话：从 CLI 会话文件整份导入一次。没有会话文件（新会话）就不导，
 /// 适配器写第一条时日志自然就有了。
 pub(crate) fn ensure_journal(session_id: i64, spec: &dyn meowo_agent::TranscriptSpec, path: Option<&Path>) {

@@ -1329,6 +1329,17 @@ impl TranscriptSpec for KimiTranscript {
             })
     }
 
+    fn resolve_transcript_for_installation(
+        &self,
+        installation: &crate::Installation,
+        _cwd: Option<&str>,
+        session_id: &str,
+    ) -> Option<PathBuf> {
+        let dir = session_dir_in(&installation.data_dir, session_id)?;
+        let path = dir.join("agents").join("main").join("wire.jsonl");
+        path.exists().then_some(path)
+    }
+
     /// kimi 自己的会话标题：`state.json` 的 `title`，只认它起的（`titleKind: generated`）
     /// 和用户改的（`custom` / `isCustomTitle`）。`replaceable` 是首句截出来的临时名，和
     /// Meowo 自己的临时标题同源，不采。
@@ -1797,7 +1808,13 @@ fn newest_write(dir: &Path) -> Option<std::time::SystemTime> {
 /// 对话页空白、上下文与改名一并静默落空。
 fn session_dir_in(share_dir: &Path, session_id: &str) -> Option<PathBuf> {
     if let Some(dir) = session_dir_from_index(share_dir, session_id) {
-        return Some(dir);
+        // 迁移后索引可能失效或仍指向旧账号，这两种情况都继续在本账号里找。
+        if dir.is_dir() && matches!(
+            (std::fs::canonicalize(share_dir), std::fs::canonicalize(&dir)),
+            (Ok(root), Ok(path)) if path.starts_with(&root)
+        ) {
+            return Some(dir);
+        }
     }
     // 会话目录名就是 session id（实测 session_index.jsonl：sessionDir 末段 == sessionId）。
     std::fs::read_dir(share_dir.join("sessions"))
@@ -2436,6 +2453,10 @@ mod tests {
             super::session_dir_in(&root, &session).map(|p| p.to_string_lossy().replace('\\', "/")),
             Some(indexed.to_string_lossy().replace('\\', "/"))
         );
+
+        // 搬过目录之后索引可能仍指向旧地址。
+        std::fs::remove_dir(&indexed).unwrap();
+        assert_eq!(super::session_dir_in(&root, &session), Some(dir));
 
         let _ = std::fs::remove_dir_all(&root);
     }

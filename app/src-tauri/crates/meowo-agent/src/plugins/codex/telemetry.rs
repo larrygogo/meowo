@@ -1113,6 +1113,17 @@ impl TranscriptSpec for CodexTranscript {
         Some(super::lineage::chat_path(&current, session_id))
     }
 
+    fn resolve_transcript_for_installation(
+        &self,
+        installation: &crate::Installation,
+        _cwd: Option<&str>,
+        session_id: &str,
+    ) -> Option<PathBuf> {
+        let known = find_rollout_in_home(&installation.data_dir, session_id)?;
+        let current = super::lineage::current_rollout(&known, session_id);
+        Some(super::lineage::chat_path(&current, session_id))
+    }
+
     fn resume_files(
         &self,
         source_dir: Option<&Path>,
@@ -1121,7 +1132,7 @@ impl TranscriptSpec for CodexTranscript {
         // 上一次切换留下的副本可能与原件同一时间写入，优先沿用会话所属账号。
         // 原账号已删除时，仍允许用其他账号留存的副本恢复。
         let known = source_dir
-            .and_then(|home| walk_find(&home.join("sessions"), &format!("-{session_id}.jsonl"), 6))
+            .and_then(|home| find_rollout_in_home(home, session_id))
             .or_else(|| find_rollout(session_id));
         let Some(known) = known else {
             return Ok(Vec::new());
@@ -1325,6 +1336,10 @@ fn thread_name_in(index: &Path, session_id: &str) -> Option<String> {
 /// `plugins/codex` 的 `PROFILE` 声明）。
 fn managed_codex_homes() -> Vec<PathBuf> {
     crate::managed_profile_dirs(crate::id::CODEX.as_str())
+}
+
+fn find_rollout_in_home(home: &Path, session_id: &str) -> Option<PathBuf> {
+    walk_find(&home.join("sessions"), &format!("-{session_id}.jsonl"), 6)
 }
 
 fn walk_find(dir: &Path, suffix: &str, depth: usize) -> Option<PathBuf> {

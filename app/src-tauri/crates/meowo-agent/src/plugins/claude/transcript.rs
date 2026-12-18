@@ -1960,9 +1960,16 @@ pub fn transcript_path_in(
 /// 不依赖 cwd，直接在 ~/.claude/projects/*/ 下按 `<session_id>.jsonl` 找 transcript。
 /// transcript 文件名即 session_id（全局唯一），对 cwd 缺失/编码不一致都免疫。
 pub fn find_transcript_by_session(session_id: &str) -> Option<std::path::PathBuf> {
-    let file = format!("{session_id}.jsonl");
     let mut projects = vec![projects_dir()?];
     projects.extend(managed_projects_dirs());
+    find_transcript_in_projects(projects, session_id)
+}
+
+fn find_transcript_in_projects(
+    projects: impl IntoIterator<Item = std::path::PathBuf>,
+    session_id: &str,
+) -> Option<std::path::PathBuf> {
+    let file = format!("{session_id}.jsonl");
     let candidates = projects
         .into_iter()
         .flat_map(|projects| {
@@ -2983,6 +2990,22 @@ impl TranscriptSpec for ClaudeTranscript {
         session_id: &str,
     ) -> Option<std::path::PathBuf> {
         resolve_path(transcript_path, cwd, session_id)
+    }
+
+    fn resolve_transcript_for_installation(
+        &self,
+        installation: &crate::Installation,
+        cwd: Option<&str>,
+        session_id: &str,
+    ) -> Option<std::path::PathBuf> {
+        let data_dir = &installation.data_dir;
+        if let Some(path) = cwd.and_then(|cwd| {
+            let path = transcript_path_in(data_dir, cwd, session_id);
+            path.exists().then_some(path)
+        }) {
+            return Some(path);
+        }
+        find_transcript_in_projects([data_dir.join("projects")], session_id)
     }
 
     fn resolve_transcript_path_polled(
