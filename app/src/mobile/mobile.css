@@ -1280,6 +1280,7 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
 .remote-gate-card h1 { margin: 0; font-size: 22px; font-weight: var(--fw-semibold); line-height: 1.25; text-align: center; letter-spacing: -0.015em; }
 .remote-gate-card > p { text-align: center; }
 .remote-gate-card p { margin: 0; color: var(--cc-text-dim); font-size: 14px; line-height: 1.55; }
+.remote-gate-card p.direct-steps { font: 11px/1.5 var(--cc-font-mono, ui-monospace, monospace); word-break: break-all; user-select: text; }
 /* 出错提示：错误色字 + 同色淡底，是这一屏里最重的元素。 */
 .remote-gate-card .remote-gate-err {
   margin-top: 4px;

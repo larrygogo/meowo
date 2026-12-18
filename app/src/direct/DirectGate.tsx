@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useT } from "../i18n";
 import logoUrl from "../../src-tauri/icons/128x128@2x.png";
-import { connectDirect, directDiagnostic, directFailure, directStatus, forgetDirect, restoringDirect, subscribeDirect } from "./client";
+import { connectDirect, directDiagnostic, directFailure, directStatus, directSteps, forgetDirect, restoringDirect, subscribeDirect } from "./client";
 import { directKeyFromLink } from "./pairing";
 
 export function DirectGate({ children, onReady }: { children: ReactNode; onReady?: () => void }) {
@@ -45,8 +45,9 @@ export function DirectGate({ children, onReady }: { children: ReactNode; onReady
         {state === "failed" && <>
           <p role="alert">{t.remote[directFailure()]}</p>
           {diagnostic && <p>
-            {t.remote.directDetails(diagnostic.phase, diagnostic.phone, diagnostic.desktop, diagnostic.accepted)}
+            {t.remote.directDetails(diagnostic.phase, diagnostic.phone, diagnostic.desktop, diagnostic.accepted, diagnostic.relay)}
           </p>}
+          {directSteps() && <p className="direct-steps">{directSteps()}</p>}
           <button className="btn-primary" onClick={() => connectDirect()}>{t.settings.retry}</button>
           <button onClick={() => { setStarted(false); forgetDirect(); }}>{t.remote.directReset}</button>
         </>}

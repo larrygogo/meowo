@@ -56,7 +56,7 @@ export function wire(dc: RTCDataChannel, receive: (id: number, bytes: Uint8Array
   };
 }
 
-export function connection() {
+export function connection(relays: RTCIceServer[] = []) {
   // 在使用 Fake-IP 的家庭网络实测，域名和 IPv4 地址探测会得到两个出口，
   // 加上单独的 IPv6 探测后才能得到第三个可跨网使用的候选。
   const servers = [
@@ -65,12 +65,20 @@ export function connection() {
   ];
   try {
     return new RTCPeerConnection({
-      iceServers: [...servers, { urls: "stun:[2606:4700:49::]:3478" }],
+      iceServers: [...servers, { urls: "stun:[2606:4700:49::]:3478" }, ...relays],
     });
   } catch (error) {
     if (!(error instanceof DOMException) || error.name !== "SyntaxError") throw error;
-    return new RTCPeerConnection({ iceServers: servers });
+    return new RTCPeerConnection({ iceServers: [...servers, ...relays] });
   }
+}
+
+// 主站在内地 4G 下常被调度到欧洲、丢包严重。电脑同时挂在这些近处节点上，手机两边一起连，谁先通用谁。
+// 节点只转发加密信令，房间规则与主站同一份代码（direct/standalone.mjs）。
+const SIGNAL_MIRRORS: Record<string, string[]> = { "https://p2p.meowo.io": ["https://hk.p2p.meowo.io"] };
+
+export function signalOrigins(origin: string) {
+  return [origin, ...(SIGNAL_MIRRORS[origin] ?? [])];
 }
 
 export function signalUrl(origin: string, room: string, id: string) {
@@ -161,4 +169,26 @@ export async function acceptAnswer(pc: RTCPeerConnection, sdp: string) {
     pc.addIceCandidate({ candidate, sdpMLineIndex: 0 })
   ));
   return results.filter(result => result.status === "fulfilled").length;
+}
+
+export type Route = "relay" | "lan" | "ipv6" | "ipv4";
+
+const privateV4 = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
+
+// 连上之后读当前选中的地址对，告诉用户这次走的是哪条路。Safari 不报 transport，退回找已提名的那对。
+export async function connectionRoute(pc: RTCPeerConnection): Promise<Route | null> {
+  const stats = await pc.getStats();
+  let selected: string | undefined;
+  stats.forEach(item => { if (item.type === "transport" && item.selectedCandidatePairId) selected = item.selectedCandidatePairId; });
+  let pair: { localCandidateId: string; remoteCandidateId: string } | undefined;
+  stats.forEach(item => {
+    if (item.type === "candidate-pair" && (selected ? item.id === selected : item.nominated && item.state === "succeeded")) pair = item;
+  });
+  if (!pair) return null;
+  const local = stats.get(pair.localCandidateId);
+  const remote = stats.get(pair.remoteCandidateId);
+  if (local?.candidateType === "relay" || remote?.candidateType === "relay") return "relay";
+  const addresses = [local?.address, remote?.address].filter((a): a is string => Boolean(a) && !a.endsWith(".local"));
+  if (local?.candidateType === "host" && (remote?.candidateType === "host" || addresses.some(a => privateV4.test(a)))) return "lan";
+  return addresses.some(a => a.includes(":")) ? "ipv6" : "ipv4";
 }

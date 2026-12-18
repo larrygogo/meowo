@@ -13,7 +13,8 @@ import { formatBackendError } from "../../i18n/errors";
 import { useSettingsState } from "./state";
 import { Switch, SettingsError, SavedNote, useSavedFlash } from "./widgets";
 import { Dropdown } from "../menu";
-import { DirectAccess } from "./DirectAccess";
+import { DirectAccess, RelayAccess } from "./DirectAccess";
+import { InfoTip } from "./InfoTip";
 import { listen } from "@tauri-apps/api/event";
 
 /// 端口输入：本地草稿 + 失焦/回车提交（同 NetworkSection 的 UrlInput，避免每键一存打后端）。
@@ -164,60 +165,19 @@ export function RemoteAccessCard() {
   const candidates = info?.ips ?? [];
   const ipOptions = candidates.map((c) => ({ value: c.ip, label: `${kindLabel(c.kind)} · ${c.ip}` }));
   if (direct) ipOptions.unshift({ value: "direct", label: t.remote.directTitle });
-  const selectedKind = candidates.find((c) => c.ip === selectedIp)?.kind ?? null;
   // 启动失败是端口被占：贴在端口行说（换个端口就是解法），不另起一块报错。
   const portConflict = info?.lastError === "remote/port_in_use" ? formatBackendError(info.lastError, t.locale) : null;
 
   return (
     <>
+    {/* 主卡只放每次都要用的：开关、扫码、手机预览。服务地址、中转、端口、网卡、令牌这些配一次就不再碰，收进「高级」。 */}
     <div className="row-card remote-access-card">
       <div className="row">
         <div className="row-text">
           <div className="row-label">{t.remote.enable}</div>
-          <div className="row-desc">{t.remote.enableDesc}</div>
         </div>
         <Switch checked={enabled} onChange={toggle} label={t.remote.enable} />
       </div>
-
-      {enabled && <DirectAccess origin={origin} onChange={next => {
-        setSelectedIp(null);
-        void patch({ remote_direct_origin: next }).then(refreshSettled);
-      }} />}
-      <div className="row remote-port-row">
-        <div className="row-text">
-          <div className="row-label">{t.remote.port}</div>
-          <div className="row-desc">{t.remote.portDesc}</div>
-        </div>
-        <PortInput value={port} onCommit={changePort} conflict={portConflict} />
-      </div>
-
-      <div className="row">
-        <div className="row-text">
-          <div className="row-label">{t.remote.bind}</div>
-          {/* 选 all 时把明文风险顶到说明位——这是唯一把令牌暴露给整个同网段的模式。 */}
-          <div className="row-desc is-full">{bind === "all" ? t.remote.bindWarnAll : t.remote.bindDesc}</div>
-        </div>
-        <Dropdown value={bind} options={bindOptions} onChange={changeBind} />
-      </div>
-
-      <div className="row">
-        <div className="row-text">
-          <div className="row-label">{t.remote.preview}</div>
-          <div className="row-desc is-full">{t.remote.previewDesc}</div>
-        </div>
-        <Switch checked={previewOn} onChange={togglePreview} label={t.remote.preview} />
-      </div>
-
-
-      {/* 配置与实际监听分叉（多实例共享 settings.json，另一实例改端口写盘而本实例
-          listener 未跟随）：不是错误——本实例服务本身健康，但配置值已不可信，说明白。 */}
-      {enabled && info?.boundPort != null && info.boundPort !== port && (
-        <div className="row">
-          <div className="row-text">
-            <div className="row-desc">{t.remote.boundMismatch(port, info.boundPort)}</div>
-          </div>
-        </div>
-      )}
 
       {enabled &&
         (url && svg ? (
@@ -225,7 +185,6 @@ export function RemoteAccessCard() {
           <div className="row remote-pair-row">
             <div className="row-text">
               <div className="row-label">{t.remote.scan}</div>
-              <div className="row-desc">{t.remote.scanHint}</div>
               {/* 不配文字标签:选项本身是「Tailscale · IP」已自解释,窄列里标签只会被挤成竖排。 */}
               {ipOptions.length > 1 && (
                 <div className="remote-ip-pick">
@@ -237,27 +196,7 @@ export function RemoteAccessCard() {
                 <button type="button" className={"remote-copy fb-press" + copiedFx} onClick={copy}>
                   {copied ? t.remote.copied : t.remote.copy}
                 </button>
-                {/* 换发即吊销:apply 比对 token 差异重启 server,已配对手机全部 401 回配对页。
-                    但无可逆破坏——重新扫码即可配对,不销毁任何数据,故不用 danger 红(S-14)。 */}
-                <button
-                  type="button"
-                  className="remote-copy"
-                  onClick={() => {
-                    void appConfirm(t.remote.regenerateConfirm, { title: t.remote.regenerate, confirmLabel: t.remote.regenerate }).then((yes) => {
-                      if (yes) regenerate();
-                    });
-                  }}
-                >
-                  {t.remote.regenerate}
-                </button>
               </div>
-              {regenState?.kind === "done" && <div className="row-desc" role="status">{t.remote.regenerateDone}</div>}
-              {selectedIp === "direct" && <div className="row-desc">{t.remote.directHint}</div>}
-              {selectedKind && (
-                <div className="row-desc">
-                  {selectedKind === "tailscale" ? t.remote.hintTailscale : t.remote.hintLan}
-                </div>
-              )}
             </div>
             {/* renderSVG 产出完整 <svg> 字符串，本地生成、不含用户可注入内容。 */}
             <div className="remote-qr" dangerouslySetInnerHTML={{ __html: svg }} />
@@ -270,8 +209,68 @@ export function RemoteAccessCard() {
             </div>
           </div>
         ))}
+
+      {enabled && (
+        <div className="row">
+          <div className="row-text">
+            <div className="row-label">{t.remote.preview}<InfoTip tip={t.remote.previewDesc} /></div>
+          </div>
+          <Switch checked={previewOn} onChange={togglePreview} label={t.remote.preview} />
+        </div>
+      )}
       {/* 手机推送（Bark）搬到「通知」页（设置页精简 2026-11-19）：推送不依赖远程访问，和别的提醒放一起才找得到。 */}
     </div>
+
+    {enabled && (
+      <section>
+        <div className="sec-caption">{t.remote.advanced}</div>
+        <div className="row-card remote-access-card">
+          <DirectAccess origin={origin} onChange={next => {
+            setSelectedIp(null);
+            void patch({ remote_direct_origin: next }).then(refreshSettled);
+          }} />
+          {origin && <RelayAccess />}
+          <div className="row remote-port-row">
+            <div className="row-text">
+              <div className="row-label">{t.remote.port}</div>
+              {/* 配置与实际监听分叉（多实例共享 settings.json，另一实例改端口写盘而本实例
+                  listener 未跟随）：不是错误——本实例服务本身健康，但配置值已不可信，说明白。 */}
+              {info?.boundPort != null && info.boundPort !== port && (
+                <div className="row-desc is-full">{t.remote.boundMismatch(port, info.boundPort)}</div>
+              )}
+            </div>
+            <PortInput value={port} onCommit={changePort} conflict={portConflict} />
+          </div>
+          <div className="row">
+            <div className="row-text">
+              <div className="row-label">{t.remote.bind}</div>
+              {/* 选 all 时把明文风险顶到说明位——这是唯一把令牌暴露给整个同网段的模式。 */}
+              {bind === "all" && <div className="row-desc is-full">{t.remote.bindWarnAll}</div>}
+            </div>
+            <Dropdown value={bind} options={bindOptions} onChange={changeBind} />
+          </div>
+          <div className="row">
+            <div className="row-text">
+              <div className="row-label">{t.remote.token}</div>
+              {regenState?.kind === "done" && <div className="row-desc" role="status">{t.remote.regenerateDone}</div>}
+            </div>
+            {/* 换发即吊销:apply 比对 token 差异重启 server,已配对手机全部 401 回配对页。
+                但无可逆破坏——重新扫码即可配对,不销毁任何数据,故不用 danger 红(S-14)。 */}
+            <button
+              type="button"
+              className="remote-copy"
+              onClick={() => {
+                void appConfirm(t.remote.regenerateConfirm, { title: t.remote.regenerate, confirmLabel: t.remote.regenerate }).then((yes) => {
+                  if (yes) regenerate();
+                });
+              }}
+            >
+              {t.remote.regenerate}
+            </button>
+          </div>
+        </div>
+      </section>
+    )}
     {/* 报错放在卡片外、紧跟其后（此前夹在卡片两行之间，用户实拍「位置不对」）。端口被占贴在端口行
         （portConflict），这里只剩保存失败与其余启动失败。7S-7：错误统一走 SettingsError（带 ×、role=alert）。 */}
     <SettingsError preformatted error={patchError} onDismiss={clearPatchError} />

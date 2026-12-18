@@ -366,6 +366,10 @@ pub(crate) struct Settings {
     /// 留空时不联系协商服务，升级不会自动开启跨网直连。
     #[serde(default)]
     pub(crate) remote_direct_origin: String,
+    /// 自建中转连接串 `turn://密钥@地址:端口`。直连打不通时经它转发。含密钥，和远程
+    /// token 一样不随 get_settings/settings-changed 下发，只经 set_direct_relay 写入。
+    #[serde(default)]
+    pub(crate) remote_direct_relay: String,
     /// 手机预览（remote_preview.rs）：手机上点对话里的本机链接，经远程桥旁开一个端口代理到
     /// 电脑上的 dev server。缺省开（leader 2026-11-24 关卡 B 选「远程访问开着就自动可用」），
     /// 只在远程访问开着时生效；关掉后已开的预览代理立即回收。
@@ -464,6 +468,7 @@ impl Default for Settings {
             remote_access_port: default_remote_port(),
             remote_access_bind: default_remote_bind(),
             remote_direct_origin: String::new(),
+            remote_direct_relay: String::new(),
             remote_preview_enabled: true,
             remote_access_token: String::new(),
             bark_url: String::new(),
@@ -815,6 +820,7 @@ mod load_tests {
 /// （preserve_independently_managed_fields）。纯函数便于单测。
 fn without_remote_token(mut s: Settings) -> Settings {
     s.remote_access_token = String::new();
+    s.remote_direct_relay = String::new();
     s
 }
 
@@ -953,6 +959,8 @@ fn preserve_independently_managed_fields(incoming: &mut Settings, current: &Sett
     // 远程 token 由 remote_access_info 惰性生成落盘；设置窗打开期间刚生成的 token
     // 不得被旧快照的空串抹掉（enabled/port 是设置窗自己编辑的字段，仍以快照为准）。
     incoming.remote_access_token = current.remote_access_token.clone();
+    // 中转连接串含密钥，窗口拿到的是空串，只由 set_direct_relay 改。
+    incoming.remote_direct_relay = current.remote_direct_relay.clone();
     // 贴纸窗口几何（W-17）由贴纸窗经 set_sticker_window_state 独立维护；设置窗不编辑它，
     // 一次外观保存不得把窗口打开期间的移动/吸附/pin 变更用旧快照盖掉。
     incoming.sticker_window = current.sticker_window.clone();
@@ -1431,6 +1439,7 @@ mod tests {
     fn local_egress_strips_remote_token_only() {
         let s = Settings {
             remote_access_token: "1f1325d4deadbeef".into(),
+            remote_direct_relay: "turn://relaysecretfeedface00@203.0.113.5:3478".into(),
             remote_access_port: 18621,
             remote_access_bind: "tailscale".into(),
             ..Default::default()
@@ -1442,6 +1451,7 @@ mod tests {
         let json = serde_json::to_string(&out).unwrap();
         assert!(json.contains(r#""remote_access_token":"""#));
         assert!(!json.contains("deadbeef"));
+        assert!(!json.contains("feedface"));
     }
 
     #[test]

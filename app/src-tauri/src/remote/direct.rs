@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use tauri::Emitter;
 
 pub(crate) mod mapping;
+pub(crate) mod relay;
 
 #[derive(Clone, PartialEq, serde::Serialize)]
 pub(crate) struct DirectConfig {
