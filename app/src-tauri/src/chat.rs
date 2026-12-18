@@ -10,6 +10,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tauri::State;
 
+mod history_model;
+
 /// 每个会话的 transcript（mtime, path）：用来发现长度不变的重写，以及 transcript 在不同账号目录之间的搬迁。
 #[derive(Default)]
 pub(crate) struct ChatMtimes {
@@ -31,6 +33,7 @@ struct TranscriptSample {
     /// transcript 取标题,此时顶栏用 DB 标题。
     title: Option<String>,
     last_reply_model: Option<String>,
+    turn_model: Option<meowo_agent::transcript::TurnModel>,
     /// 累计 token 去向（见 ChatHistoryDto::token_usage）。
     tokens: Option<meowo_agent::TokenTotals>,
     /// 采样时 DB 里的标题。DB 标题一变(改名)缓存立刻作废:改名会往 transcript 追加
@@ -228,6 +231,7 @@ fn load_chat_history(
         },
         super::now_ms(),
     );
+    let selections = crate::session_settings::stored_selections(&store, session_id);
     let mut history = ChatHistory {
         retired_managed: None,
         session_id,
@@ -310,9 +314,7 @@ fn load_chat_history(
         },
         acp_failure: crate::acp::failure::current(session_id),
         acp_commands: crate::acp::commands(session_id),
-        acp_options: crate::acp::is_active(session_id)
-            .then(|| crate::acp::chat_options(session_id, &crate::session_settings::stored_selections_of(session_id)))
-            .flatten(),
+        acp_options: crate::acp::chat_options(session_id, &selections),
         acp_fork: crate::acp::can_fork(session_id),
         chat_mid_turn_input: crate::acp::adapter::capabilities(&header.provider)
             .is_some_and(|c| c.mid_turn_input),
@@ -322,11 +324,8 @@ fn load_chat_history(
             .is_some_and(|c| c.continue_turn),
         chat_takeover: crate::acp::adapter::capabilities(&header.provider)
             .is_some_and(|c| c.takeover),
-        cleared_context: crate::session_settings::stored_selections_of(session_id)
-            .contains_key(crate::terminal::CHAT_CLEARED_MARKER),
-        chat_session: crate::session_settings::stored_selections_of(session_id)
-            .get(crate::terminal::CHAT_SESSION_MARKER)
-            .is_some_and(|ui| ui == "chat"),
+        cleared_context: selections.contains_key(crate::terminal::CHAT_CLEARED_MARKER),
+        chat_session: selections.get(crate::terminal::CHAT_SESSION_MARKER).is_some_and(|ui| ui == "chat"),
         journal: false,
         archived: header.archived,
         cwd_missing: false,
@@ -337,9 +336,6 @@ fn load_chat_history(
         predecessor_id: header.predecessor_id,
         superseded_by: header.superseded_by,
     };
-    // 刚切成功、还没有新回复的模型以宿主存档为准（最终做空 P1/P2）：对话页、手机、换会话回来、重启
-    // Meowo 后读到的都是它，不再靠前端内存里的钉子。
-    history.model = super::session_settings::pinned_history_model(&store, session_id, history.model.take());
     // 已停用的「Meowo 托管」会话（PR #172 删除托管路线）：照常走原生记录读取——绑定过原生 id 的，
     // cc_session_id 就是 CLI 自己的会话 id，对话页能看到 CLI 落盘的记录；前端据此换门卡文案。
     let running = view.alive;
@@ -384,6 +380,7 @@ fn load_chat_history(
                     busy_shells: info.as_ref().map_or(0, |info| info.busy_shells),
                     tokens: info.as_ref().and_then(|info| info.tokens),
                     last_reply_model: info.as_ref().and_then(|info| info.last_reply_model.clone()),
+                    turn_model: info.as_ref().and_then(|info| info.turn_model.clone()),
                     title: info
                         .and_then(|info| info.title)
                         .filter(|_| super::agent_resolves_transcript_title(&history.provider)),
@@ -398,8 +395,7 @@ fn load_chat_history(
         history.errored = sample.errored;
         history.busy_subagents = sample.busy_subagents;
         history.busy_shells = sample.busy_shells;
-        // 对话模式可能没有 statusline 上报，用最近一次真实回复补齐；刚切换的模型仍优先。
-        history.model = history.model.or(sample.last_reply_model);
+        history_model::restore(&store, &mut history, sample.last_reply_model, sample.turn_model);
         history.token_usage = sample.tokens.map(|t| meowo_protocol::ipc::TokenUsageDto {
             input: t.input,
             cache_read: t.cache_read,
@@ -1889,13 +1885,9 @@ mod tests {
     fn transcript_sample_expires_on_time_or_when_db_title_changes() {
         let mut cache = ChatMtimes::default();
         let sample = TranscriptSample {
-            errored: false,
-            busy_subagents: 0,
-            busy_shells: 0,
-            tokens: None,
             title: Some("ai 起的".into()),
-            last_reply_model: None,
             db_title: Some("首条 prompt".into()),
+            ..Default::default()
         };
         cache.put_sample(7, 1_000, sample);
         let hit = cache.sample_cached(7, 1_000 + TRANSCRIPT_SAMPLE_MS - 1, Some("首条 prompt"));

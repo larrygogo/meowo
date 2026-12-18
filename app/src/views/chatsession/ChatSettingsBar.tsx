@@ -10,6 +10,7 @@ import { icChevronDown } from "../../icons/glyphs";
 import { icSparkles } from "../../icons/glyphs.chat";
 import { useMenuPopup } from "../menu";
 import { ChoiceMenu, ChoiceRow } from "../../features/modelMode/ChoiceMenu";
+import { effortLabel } from "../../features/modelMode/EffortChoices";
 import { ContextMeter } from "../chat/ContextMeter";
 import { ModelMenu, ModelLabel } from "../chat/ModelMenu";
 import { modelMenuState, modeMenuAvailability } from "../chat/availability";
@@ -153,6 +154,7 @@ export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, di
 
   const { models, effortMenu, shownEffort } = settings;
   const modelName = settings.modelLabel || t.chat.model;
+  const modelTip = shownEffort ? `${modelName} · ${effortLabel(shownEffort)}` : modelName;
   const hasModelMenu = models.length > 0 || !!effortMenu || (starred?.length ?? 0) > 0 || !!onMore;
   return <>
     {modeButtons}
@@ -165,7 +167,7 @@ export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, di
         compactBlocked={disabled || sending || tone === "running"}
       />
     )}
-    {(hasModelMenu || history?.model) && <div className="chat-model chat-model-select" ref={modelUi.ref} onKeyDown={modelUi.onKeyDown}>
+    {(hasModelMenu || settings.modelLabel) && <div className="chat-model chat-model-select" ref={modelUi.ref} onKeyDown={modelUi.onKeyDown}>
       <button
         ref={(node) => { assignRef(modelUi.btnRef, node); modelButtonRef.current = node; }}
         type="button"
@@ -173,11 +175,11 @@ export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, di
         disabled={!hasModelMenu || disabled}
         aria-label={t.chat.switchModel}
         aria-expanded={modelOpen}
-        data-tip={history?.model ? `${t.chat.switchModel}: ${history.model}` : t.chat.switchModel}
+        data-tip={settings.modelLabel ? `${t.chat.switchModel}: ${modelTip}` : t.chat.switchModel}
         onClick={() => { setModeMenu(null); setModelOpen((open) => !open); }}
       >
         <span className="chat-model-narrow-icon" aria-hidden="true"><Icon glyph={icSparkles} size={14} /></span>
-        <ModelLabel name={modelName} effort={effortMenu ? shownEffort : null} />
+        <ModelLabel name={modelName} effort={shownEffort} />
         {settings.settings.applying
           ? <span className="chat-model-spinner" aria-hidden="true" />
           : models.length > 0 && <Icon glyph={icChevronDown} size={12} className="chat-model-chevron" />}

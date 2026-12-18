@@ -827,7 +827,7 @@ pub(crate) fn stored_selections_of(session_id: i64) -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
-fn stored_selections(store: &meowo_store::Store, session_id: i64) -> HashMap<String, String> {
+pub(crate) fn stored_selections(store: &meowo_store::Store, session_id: i64) -> HashMap<String, String> {
     store
         .session_launch_args(session_id)
         .ok()

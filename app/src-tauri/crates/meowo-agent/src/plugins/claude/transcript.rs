@@ -1625,6 +1625,7 @@ impl ParseState {
         TranscriptInfo {
             title: self.custom.clone().or_else(|| self.ai.clone()),
             last_reply_model: self.last_reply_model.clone(),
+            turn_model: None,
             error,
             context_tokens: self.last_usage,
             context_pct,
