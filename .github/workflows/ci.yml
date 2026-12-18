@@ -15,8 +15,8 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  # 前端：与平台无关，只在 Linux 上跑一次。Rust 部分要按平台编（cfg(macos) 代码只在 macOS 上
-  # 编得到），放在下面的 check 双矩阵里。两个 job 并行。
+  # Rust 也会读前端源码。api.ts、生成契约和测试样例要跑原生检查；
+  # window.rs 还会核对 styles.css 的窗口底色，普通样式和翻译改动则只需前端检查。
   scope:
     runs-on: ubuntu-latest
     outputs:
@@ -33,7 +33,13 @@ jobs:
         run: |
           git diff --no-renames --name-only -z "$BASE" HEAD > "$RUNNER_TEMP/paths"
           while IFS= read -r -d '' path; do
-            [[ $path =~ ^app/src/(views|features|chat)/.+[.]tsx?$ ]] || exit 0
+            case "$path" in
+              app/src/api.ts|app/src/generated/*|app/src/test/*) exit 0 ;;
+              app/src/styles.css)
+                git diff --quiet --text -G'--cc-window-bg:' "$BASE" HEAD -- "$path" || exit 0 ;;
+              app/src/*.ts|app/src/*.tsx|app/src/*.css|app/visual/*.webp) ;;
+              *) exit 0 ;;
+            esac
           done < "$RUNNER_TEMP/paths"
           echo 'ui_only=true' >> "$GITHUB_OUTPUT"
 
@@ -183,8 +189,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows-latest, macos-latest]
-        task: [check, clippy]
+        # #409 的 macOS 测试排队 10 分 34 秒。两项共用一次调度、缓存恢复和 sidecar 构建。
+        include:
+          - { platform: windows-latest, task: check }
+          - { platform: windows-latest, task: clippy }
+          - { platform: macos-latest, task: check }
     runs-on: ${{ matrix.platform }}
     # 冷缓存 + macOS 全量编译约 15-25 分钟；默认 360 分钟的兜底只会烧配额。
     timeout-minutes: 60
@@ -231,6 +240,10 @@ jobs:
       - name: Rust 测试
         if: matrix.task == 'check'
         working-directory: app/src-tauri
+        # Windows 的临时 SQLite 库会频繁刷盘，用 runner 的工作盘存放测试临时文件。
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: cargo test --workspace && git diff --exit-code -- ../src/generated/contracts ../src/generated/cli-text-deps.json
       # --all-targets 覆盖测试/示例代码：不带它时 #[cfg(test)] 里的 lint 完全不检查，
       # 而本地开发普遍带（本地比 CI 严 = CI 门禁形同虚设）。matrix 含 macos-latest，
@@ -238,7 +251,7 @@ jobs:
       # 验证它（objc2 要编译 Objective-C，需 macOS SDK；实测不可行），改那些文件后
       # 必须靠这条 CI 兜底，本地全绿不代表它们能编译。
       - name: Rust clippy
-        if: matrix.task == 'clippy'
+        if: matrix.task == 'clippy' || runner.os == 'macOS'
         working-directory: app/src-tauri
         run: cargo clippy --workspace --all-targets -- -D warnings
 
