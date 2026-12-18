@@ -175,7 +175,8 @@ export function connectDirect(key = activeKey, retry = true) {
       answered(data.slice(32));
     };
     // 每次都问电脑有没有自建中转，结果留到下次用。旧版电脑不回，等一会儿按没有处理。
-    void opened.then(async () => {
+    // 信令服务只认「问询在邀请之前」，邀请必须等问询发出后再发，否则连接会被断开。
+    const asked = opened.then(async () => {
       const hello = await sealSignal(keys, "hello:" + id, "relay");
       if (closed) return;
       socket.send(id + "~" + hello);
@@ -247,7 +248,7 @@ export function connectDirect(key = activeKey, retry = true) {
     }
     if (closed) return;
     const offer = await sealSignal(keys, "offer:" + id, local);
-    await opened;
+    await asked;
     if (closed) return;
     stage = "directNoAnswer";
     try {
