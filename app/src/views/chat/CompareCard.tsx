@@ -4,7 +4,7 @@
 //
 // 后端回执（chat_images.rs compare_receipt）：依次是改前、改后、（有变化时）差异图的引用行，最后一行
 // `[Image compare: {JSON}]` 是变化比例、两张图尺寸、变化范围和说明。界面只认统一工具名，不按 Provider 分支。
-import { memo, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { isRemotePath, safeFileSrc } from "../../assetSrc";
 import { useT } from "../../i18n";
 import { fileNameOf, ImageFailure, imageErrorText, lightboxActions, sentImageReceipt, useImageLoad, useInView } from "./ChatImage";
@@ -56,7 +56,7 @@ function parseSummary(text: string): CompareSummary | null {
   };
 }
 
-/** 拖动多远才算拖（像素）。短于它的按下抬起是「点一下看大图」。 */
+/** 拖动多远才算拖（像素）。短于它的按下抬起是「点一下切换整图」。 */
 const DRAG_PX = 4;
 
 export const CompareMessage = memo(function CompareMessage({ item, result }: { item: ToolCall; result?: ToolOutcome }) {
@@ -88,7 +88,7 @@ export const CompareMessage = memo(function CompareMessage({ item, result }: { i
   );
 });
 
-/** 画布比这个高宽比还高（整页长截图）时，舞台限高、标「长图」，点开看全图。 */
+/** 画布比这个高宽比还高（整页长截图）时，舞台限高、标「长图」，双击或按回车看全图。 */
 const TALL_RATIO = 1.3;
 
 /// 长图被舞台裁掉下半截时，把露出来的那一段对准变化范围的中间（做空复验：变化在被裁掉的部分时，
@@ -109,6 +109,7 @@ function CompareCard({ before, after, diff, summary }: { before: string; after: 
   const beforeLoad = useImageLoad(before);
   const afterLoad = useImageLoad(after);
   const drag = useRef<{ id: number; x: number; moved: boolean } | null>(null);
+  const suppressClick = useRef(false);
   const stageRef = useRef<HTMLDivElement>(null);
   const [diffFailed, setDiffFailed] = useState(false);
 
@@ -155,8 +156,17 @@ function CompareCard({ before, after, diff, summary }: { before: string; after: 
     if (rect.width <= 0) return;
     setSplit(Math.min(100, Math.max(0, ((clientX - rect.left) / rect.width) * 100)));
   };
+  const selectSide = (clientX: number) => {
+    if (mode !== "swipe") return false;
+    const stage = stageRef.current;
+    const rect = stage?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return false;
+    setSplit(clientX - rect.left < rect.width / 2 ? 100 : 0);
+    return true;
+  };
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
+    suppressClick.current = false;
     drag.current = { id: event.pointerId, x: event.clientX, moved: false };
   };
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -173,8 +183,24 @@ function CompareCard({ before, after, diff, summary }: { before: string; after: 
     const current = drag.current;
     drag.current = null;
     if (!current || current.id !== event.pointerId) return;
-    // 没拖动就是点一下：看大图，从当前看的那张开始。
-    if (!current.moved && ready) setGallery(openIndex());
+    if (current.moved) {
+      suppressClick.current = true;
+      return;
+    }
+    // 滑动视图里点左半边显示改前，点右半边显示改后。拖动仍然可以停在任意位置。
+    suppressClick.current = false;
+    if (selectSide(event.clientX)) return;
+    if (ready) setGallery(openIndex());
+  };
+  const onClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (suppressClick.current) {
+      suppressClick.current = false;
+      return;
+    }
+    selectSide(event.clientX);
+  };
+  const onDoubleClick = () => {
+    if (ready) setGallery(openIndex());
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.shiftKey ? 10 : 2;
@@ -205,10 +231,12 @@ function CompareCard({ before, after, diff, summary }: { before: string; after: 
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerCancel={() => { drag.current = null; }}
+        onPointerCancel={() => { drag.current = null; suppressClick.current = true; }}
+        onClick={onClick}
+        onDoubleClick={onDoubleClick}
         onKeyDown={onKeyDown}
       >
-        {/* 画布按两张图的真实比例；舞台限高，整页长截图只露顶部一段（点开看全图）。 */}
+        {/* 画布按两张图的真实比例；舞台限高，整页长截图只露顶部一段（双击或按回车看全图）。 */}
         <div className="chat-compare-canvas" style={{ aspectRatio: `${width} / ${height}`, transform: focusShift(tall, bounds, height) }}>
           {view === "swipe" ? (
             <>

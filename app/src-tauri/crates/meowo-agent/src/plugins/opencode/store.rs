@@ -170,18 +170,7 @@ pub(super) fn materialize(session_id: &str) -> Option<PathBuf> {
             return Some(hit.path.clone());
         }
     }
-    let dir = crate::meowo_data_root()?.join(CACHE_REL);
-    std::fs::create_dir_all(&dir).ok()?;
-    // dev 与安装版共享 ~/.meowo（见 AGENTS.md「多实例」），两边同时开着同一个对话就会并发
-    // 追加同一份文件；文件锁把「读游标 → 查库 → 追加」整段串行化。
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join(format!("{safe}.lock")))
-        .ok()?;
-    lock.lock().ok()?;
-    let path = export_locked(&conn, session_id, &dir, &safe)?;
+    let path = export_with_lock(&conn, session_id, &safe)?;
     if let Ok(mut exports) = EXPORTS.lock() {
         exports.insert(
             session_id.to_string(),
@@ -192,6 +181,50 @@ pub(super) fn materialize(session_id: &str) -> Option<PathBuf> {
         );
     }
     Some(path)
+}
+
+/// 会话库跟着启动时的 XDG_DATA_HOME 走。即使托管账号目录已删，也不能去默认库里找同名会话。
+pub(super) fn materialize_for_installation(
+    session_id: &str,
+    installation: &crate::Installation,
+) -> Option<PathBuf> {
+    let data = if installation.profile.is_some() {
+        installation.profile_env().into_iter()
+            .find(|(key, _)| key == "XDG_DATA_HOME")
+            .map(|(_, value)| PathBuf::from(value))?
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| crate::home_dir().map(|home| crate::join_rel(&home, ".local/share")))?
+    };
+    let db = data.join(DB_SUBDIR).join(DB_FILE);
+    let conn = open(&db)?;
+    conn.query_row("SELECT 1 FROM session WHERE id = ?1", [session_id], |_| Ok(())).ok()?;
+    let safe = safe_name(session_id)?;
+    let cache_key = format!("{safe}-{}", cache_key(&db));
+    export_with_lock(&conn, session_id, &cache_key)
+}
+
+fn export_with_lock(conn: &Connection, session_id: &str, safe: &str) -> Option<PathBuf> {
+    let dir = crate::meowo_data_root()?.join(CACHE_REL);
+    std::fs::create_dir_all(&dir).ok()?;
+    // dev 与安装版共享 ~/.meowo，文件锁把「读游标 → 查库 → 追加」整段串行化。
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(format!("{safe}.lock")))
+        .ok()?;
+    lock.lock().ok()?;
+    export_locked(conn, session_id, &dir, safe)
+}
+
+fn cache_key(db: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    db.hash(&mut hash);
+    hash.finish()
 }
 
 fn export_locked(conn: &Connection, session_id: &str, dir: &Path, safe: &str) -> Option<PathBuf> {
@@ -661,6 +694,11 @@ pub(super) mod test_support {
     /// 建一个与 opencode 1.19.3 同构（只含用到的列）的内存库。
     pub fn memory_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn);
+        conn
+    }
+
+    pub fn init_db(conn: &Connection) {
         conn.execute_batch(
             "CREATE TABLE session (id TEXT PRIMARY KEY, revert TEXT);
              CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT);
@@ -668,7 +706,6 @@ pub(super) mod test_support {
              INSERT INTO session VALUES ('ses_1', NULL);",
         )
         .unwrap();
-        conn
     }
 
     pub fn msg(conn: &Connection, id: &str, data: Value) {
@@ -726,6 +763,52 @@ mod tests {
     }
     use super::test_support::*;
     use super::*;
+
+    #[test]
+    fn handoff_uses_only_the_profiles_database() {
+        let _env = crate::env_guard();
+        let root = std::env::temp_dir().join(format!("meowo_opencode_handoff_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let xdg = root.join("xdg");
+        let profile = root.join("profiles/opencode/api");
+        let seed = |dir: &Path, text: &str| {
+            let dir = dir.join(DB_SUBDIR);
+            std::fs::create_dir_all(&dir).unwrap();
+            let conn = Connection::open(dir.join(DB_FILE)).unwrap();
+            init_db(&conn);
+            msg(&conn, "msg_1", json!({"role":"user","time":{"created":1}}));
+            part(&conn, "prt_1", "msg_1", json!({"type":"text","text":text}));
+        };
+        seed(&xdg, "xdg");
+        seed(&root.join(".local/share"), "default");
+        seed(&profile.join("data"), "api");
+        let saved = ["MEOWO_DB", "USERPROFILE", "XDG_DATA_HOME"].map(|k| (k, std::env::var_os(k)));
+        std::env::set_var("MEOWO_DB", root.join("board.db"));
+        std::env::set_var("USERPROFILE", &root);
+        std::env::set_var("XDG_DATA_HOME", &xdg);
+        let agent = crate::by_id("opencode").unwrap();
+        let spec = agent.telemetry().unwrap().transcript().unwrap();
+        let read = |inst: crate::Installation| {
+            let path = spec.resolve_transcript_for_installation(&inst, None, "ses_1")?;
+            crate::read_chat_delta(spec, &path, 0, None).items.into_iter().find_map(|item| match item {
+                crate::ChatItem::UserText { text, .. } => Some(text),
+                _ => None,
+            })
+        };
+        let api = read(agent.installation_for_profile(&profile).unwrap());
+        let missing = read(agent.installation_for_profile(&profile.with_file_name("deleted")).unwrap());
+        let default = read(agent.default_installation().unwrap());
+        for (key, value) in saved {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(api.as_deref(), Some("api"));
+        assert_eq!(missing, None);
+        assert_eq!(default.as_deref(), Some("xdg"));
+    }
 
     fn seed_turn(conn: &Connection) {
         msg(
