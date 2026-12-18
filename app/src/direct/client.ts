@@ -46,6 +46,19 @@ export function saveRelay(room: string, servers: RTCIceServer[]) {
   try { localStorage.setItem(RELAY_KEY, JSON.stringify({ room, servers, until: relayUntil(servers) })); } catch { /* 隐私模式 */ }
 }
 
+// 只在电脑始终没回时记下「没有中转」。回复晚到也照样覆盖，不能被超时反过来抹掉。
+export function waitForRelay(room: string, reply: Promise<RTCIceServer[]>): Promise<RTCIceServer[]> {
+  let answered = false;
+  void reply.then(() => { answered = true; });
+  return Promise.race([
+    reply,
+    new Promise<RTCIceServer[]>(resolve => setTimeout(() => {
+      if (!answered) saveRelay(room, []);
+      resolve([]);
+    }, RELAY_WAIT_MS)),
+  ]);
+}
+
 export function loadRelay(room: string): RTCIceServer[] | null {
   try {
     const saved = JSON.parse(localStorage.getItem(RELAY_KEY) ?? "null") as { room?: string; servers?: RTCIceServer[]; until?: number } | null;
@@ -152,13 +165,7 @@ export function connectDirect(key = activeKey, retry = true) {
       const hello = await sealSignal(keys, "hello:" + id, "relay");
       if (!closed) socket.send(id + "~" + hello);
     }).catch(() => {});
-    const relays = loadRelay(keys.room) ?? await Promise.race([
-      relayReply,
-      new Promise<RTCIceServer[]>(resolve => setTimeout(() => {
-        saveRelay(keys.room, []);
-        resolve([]);
-      }, RELAY_WAIT_MS)),
-    ]);
+    const relays = loadRelay(keys.room) ?? await waitForRelay(keys.room, relayReply);
     if (closed) return;
     const peer = pc = connection(relays);
     const dc = peer.createDataChannel("meowo-v1");

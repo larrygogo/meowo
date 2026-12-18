@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { loadRelay, relayServers, saveRelay } from "./client";
+import { loadRelay, relayServers, saveRelay, waitForRelay } from "./client";
 import { hostDirect } from "./host";
 import { openSignal, sealSignal, signalKeys } from "./pairing";
 
@@ -33,6 +33,26 @@ it("中转凭据按配对缓存，提前十分钟作废；电脑没配中转时�
   expect(loadRelay("room-a")).toEqual([]);
   vi.setSystemTime(1_700_000_000_000 + 3000_000 + 3600_000);
   expect(loadRelay("room-a")).toBeNull();
+});
+
+it("电脑及时回了中转，等待超时后也不会把缓存改成没有中转", async () => {
+  vi.useFakeTimers();
+  const server = { ...turn, username: `${Math.floor(Date.now() / 1000) + 3600}:meowo` };
+  const reply = Promise.resolve([server]).then(servers => {
+    saveRelay("room-a", servers);
+    return servers;
+  });
+  await expect(waitForRelay("room-a", reply)).resolves.toEqual([server]);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(loadRelay("room-a")).toEqual([server]);
+});
+
+it("电脑一直不回时按没有中转处理，并记住这个结果", async () => {
+  vi.useFakeTimers();
+  const result = waitForRelay("room-a", new Promise(() => {}));
+  await vi.advanceTimersByTimeAsync(1500);
+  await expect(result).resolves.toEqual([]);
+  expect(loadRelay("room-a")).toEqual([]);
 });
 
 class FakeSocket {
