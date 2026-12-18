@@ -2246,6 +2246,8 @@ export const en: Dict = {
     styleElevated: "Elevated",
     styleFlat: "Flat",
     islandGroup: "Island",
+    islandVisible: "Show Island",
+    islandVisibleDesc: "Hide the Island without changing your desktop notifications.",
     islandCompact: "Collapsed view",
     islandCompactOptions: { counts: "Overview", focus: "Most urgent", minimal: "Dots" } as Record<string, string>,
     islandStrip: "Minimal mode",

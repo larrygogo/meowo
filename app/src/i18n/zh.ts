@@ -2552,6 +2552,8 @@ export const zh = {
     styleElevated: "立体感",
     styleFlat: "扁平",
     islandGroup: "灵动岛",
+    islandVisible: "显示灵动岛",
+    islandVisibleDesc: "隐藏灵动岛后，桌面通知仍按原设置显示。",
     islandCompact: "收起时显示",
     // 「极简」这个名字让给了下面的极简模式（细条），这一档改叫「圆点」。
     islandCompactOptions: { counts: "概览", focus: "最要紧的会话", minimal: "圆点" } as Record<string, string>,

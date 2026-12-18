@@ -11,6 +11,7 @@ let emitIslandAlert: (e: { payload: unknown }) => void = () => {};
 let emitRecallSticker: () => void = () => {};
 const unlisten = vi.fn();
 let emitTitlebar: (e: { payload: unknown }) => void = () => {};
+const settingsListeners = new Set<(e: { payload: unknown }) => void>();
 // 贴纸 2026-11-05 在两个平台都删了，App 只剩灵动岛。macOS 用例把 isMac 打开，落点由
 // island_host 的 mock 返回值决定（刘海 / 菜单栏）。
 let mac = false;
@@ -127,6 +128,10 @@ vi.mock("./api", () => ({
 // 按事件名分别路由：board-changed / recall-sticker / island-alert 各自记下最新的回调。
 vi.mock("@tauri-apps/api/event", () => ({
   listen: (event: string, cb: (e: { payload: unknown }) => void) => {
+    if (event === "settings-changed") {
+      settingsListeners.add(cb);
+      return Promise.resolve(() => settingsListeners.delete(cb));
+    }
     if (event === "recall-sticker") emitRecallSticker = cb as unknown as () => void;
     if (event === "island-alert") emitIslandAlert = cb;
     if (event === "island-titlebar") emitTitlebar = cb;
@@ -154,6 +159,7 @@ import { App } from "./App";
 import { zh } from "./i18n/zh";
 
 beforeEach(() => {
+  settingsListeners.clear();
   getLiveSessionsCounts.mockReset();
   getLiveSessionsCounts.mockResolvedValue({ total: 0, running: 0, waiting: 0, archived: 0 });
   getLiveSessionsPage.mockReset();
@@ -175,6 +181,57 @@ const layoutCalls = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd ===
 const alertOf = (sessionId: number, title: string, kind = "approval") =>
   ({ payload: { sessionId, kind, title, project: "p", detail: null } });
 const booted = () => waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith("island_layout", expect.anything()));
+
+describe("灵动岛显隐", () => {
+  const changeVisibility = async (visible: boolean) => {
+    extraSettings = { ...extraSettings, island_visible: visible };
+    await act(async () => {
+      settingsListeners.forEach((cb) => cb({ payload: extraSettings }));
+    });
+  };
+
+  it("已隐藏时启动不显示胶囊，重新开启后沿用极简模式", async () => {
+    extraSettings = { island_visible: false, island_strip: true };
+    const { container } = render(<App />);
+    await act(async () => {});
+    expect(container.firstChild).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith("show_sticker");
+    await changeVisibility(true);
+    await waitFor(() => expect(container.querySelector(".isl-strip")).toBeTruthy());
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("show_sticker"));
+  });
+
+  it("隐藏时清掉当前和排队的提醒，期间的新提醒不补弹", async () => {
+    const { container } = render(<App />);
+    await booted();
+    act(() => {
+      emitIslandAlert(alertOf(1, "当前提醒"));
+      emitIslandAlert(alertOf(2, "排队提醒"));
+    });
+    expect(await screen.findByText("当前提醒")).toBeTruthy();
+    await changeVisibility(false);
+    expect(invoke).toHaveBeenCalledWith("island_set_visible", { visible: false, focus: false });
+    expect(container.firstChild).toBeNull();
+    act(() => emitIslandAlert(alertOf(3, "隐藏期间的提醒")));
+    await changeVisibility(true);
+    await waitFor(() => expect(container.querySelector(".isl-notch.is-compact")).toBeTruthy());
+    expect(screen.queryByText(/提醒$/)).toBeNull();
+  });
+
+  it("Mac 隐藏时不在刘海上显示，重新开启后不抢焦点", async () => {
+    mac = true;
+    extraSettings = { island_visible: false };
+    vi.mocked(invoke).mockImplementation((cmd) => Promise.resolve(
+      cmd === "island_host" ? { kind: "notch", notchWidth: 180, notchHeight: 32 } : undefined,
+    ));
+    render(<App />);
+    await act(async () => {});
+    const show = { visible: true, focus: false };
+    expect(invoke).not.toHaveBeenCalledWith("island_set_visible", show);
+    await changeVisibility(true);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("island_set_visible", show));
+  });
+});
 
 describe("#31 提醒可关、可清空、悬停有上限", () => {
   it("点 × 关掉当前这条，排队的下一条接着弹", async () => {
