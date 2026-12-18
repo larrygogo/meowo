@@ -164,38 +164,80 @@ jobs:
   mac_route:
     name: Mac PR ${{ github.event.number }} ${{ github.sha }}
     needs: scope
-    if: github.event_name == 'pull_request' && github.repository == 'larrygogo/meowo' && needs.scope.outputs.ui_only != 'true'
+    # 仓库变量在 Mac 关机时也能切换。跳过调度后 hosted_mac 仍会执行完整检查。
+    if: >-
+      github.event_name == 'pull_request' && github.repository == 'larrygogo/meowo' &&
+      needs.scope.outputs.ui_only != 'true' && vars.MACOS_RUNNER != 'github'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 185
     permissions:
       statuses: read
+      pull-requests: read
     outputs:
       result: ${{ steps.route.outputs.result }}
     steps:
       - id: route
-        name: 等待 Mac 接单，离线或未审核时交给 GitHub
+        name: 等待 Mac mini，贴 ci:github-macos 标签可切换到 GitHub
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        shell: bash
+          PR_NUMBER: ${{ github.event.number }}
+          OWNER_PR: ${{ github.event.pull_request.user.id == 15634028 && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}
+        shell: python
         run: |
-          key="$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT $GITHUB_SHA"
-          deadline=45
-          while (( SECONDS < deadline )); do
-            if state=$(timeout 8 gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" |
-              jq -r --arg key "$key" 'first(.[] | select(.creator.id == 15634028 and .context == "meowo/mac-mini" and .description == $key) | .state) // ""'); then
-              case "$state" in
-                pending) deadline=720 ;;
-                success|failure)
-                  echo "result=$state" >> "$GITHUB_OUTPUT"
-                  echo "Mac mini · $state"
-                  exit 0 ;;
-                error) break ;;
-              esac
-            fi
-            sleep 5
-          done
-          echo "GitHub · macos-latest"
+          import json, os, subprocess, time
+
+          env = os.environ
+          key = f'{env["GITHUB_RUN_ID"]}.{env["GITHUB_RUN_ATTEMPT"]} {env["GITHUB_SHA"]}'
+
+          def api(path):
+              url = f'repos/{env["GITHUB_REPOSITORY"]}/{path}'
+              return json.loads(subprocess.check_output(["gh", "api", url], timeout=8))
+
+          def finish(state):
+              with open(env["GITHUB_OUTPUT"], "a") as output:
+                  print(f"result={state}", file=output)
+              print("Mac mini ·", state)
+
+          def wait():
+              start = time.monotonic()
+              deadline = start + (90 if env["OWNER_PR"] == "true" else 45)
+              check_labels = start
+              last = None
+              while time.monotonic() < deadline:
+                  if time.monotonic() - start >= 180 * 60:
+                      print("::error::等待 Mac mini 超过 3 小时，请重跑或指定 GitHub")
+                      return finish("failure")
+                  try:
+                      # 重跑仍会携带旧事件。读取当前标签，排队时也能直接切换。
+                      if time.monotonic() >= check_labels:
+                          labels = api(f'pulls/{env["PR_NUMBER"]}')["labels"]
+                          if any(label["name"].lower() == "ci:github-macos" for label in labels):
+                              break
+                          check_labels = time.monotonic() + 20
+                      for entry in api(f'commits/{env["HEAD_SHA"]}/statuses?per_page=100'):
+                          if entry["creator"]["id"] != 15634028 or entry["context"] != "meowo/mac-mini":
+                              continue
+                          state = entry["state"]
+                          queued = entry["description"] == key + " queued" and state == "pending"
+                          if entry["description"] != key and not queued:
+                              continue
+                          if state in ("success", "failure"):
+                              return finish(state)
+                          if state == "error":
+                              return print("Mac mini 不可用，转到 GitHub")
+                          # 调度器每 90 秒发一次新状态。同一条旧记录不能延长等待。
+                          if state == "pending" and entry["id"] != last:
+                              last = entry["id"]
+                              deadline = time.monotonic() + 300
+                              print("Mac mini ·", "排队中" if queued else "已接单", flush=True)
+                          break
+                  except (subprocess.SubprocessError, ValueError, OSError):
+                      print("暂时读不到 GitHub 状态，稍后重试", flush=True)
+                  time.sleep(10 if last else 5)
+              print("GitHub · macos-latest")
+
+          wait()
 
   check:
     name: check (${{ matrix.platform }})
