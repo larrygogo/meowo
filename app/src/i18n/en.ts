@@ -2343,9 +2343,19 @@ export const en: Dict = {
     directAnswer: "The browser could not process the computer’s reply. Try scanning in another browser.",
     directHandshake: "The computer was reachable, but the secure channel could not open. Try connecting again.",
     directFailed: "Your computer replied, but the direct connection failed. Switch to cellular data or scan the Tailscale code.",
-    directDetails: (phase: string, phone: { ipv4: number; ipv6: number }, pc: { ipv4: number; ipv6: number }, accepted: number | null) =>
+    directDetails: (phase: string, phone: { ipv4: number; ipv6: number }, pc: { ipv4: number; ipv6: number }, accepted: number | null, relay: boolean) =>
       `${phase} · IPv4 / IPv6 · Phone ${phone.ipv4}/${phone.ipv6} · PC ${pc.ipv4}/${pc.ipv6}` +
-      (accepted === null ? "" : ` · Accepted ${accepted}`),
+      (accepted === null ? "" : ` · Accepted ${accepted}`) + (relay ? " · Relay on" : " · No relay"),
+    relayTitle: "Relay server",
+    relayDesc: "Forwards traffic when a direct connection fails",
+    relayOn: (address: string) => `On · ${address}`,
+    relayPlaceholder: "turn://secret@host:port",
+    relaySave: "Save",
+    relayRemove: "Remove",
+    relayInvalid: "Use the format turn://secret@host:port",
+    relayFailed: "Couldn’t save. Try again.",
+    route: "Connection",
+    routes: { relay: "Relay", lan: "Local network", ipv6: "Direct · IPv6", ipv4: "Direct · IPv4" },
     directReset: "Pair again",
     gateHint: "Scanning the code pairs automatically. You can also paste the address or token copied from Settings → Mobile in Meowo on your computer.",
     gateTokenLabel: "Address or token",

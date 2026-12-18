@@ -1,4 +1,4 @@
-import { acceptAnswer, candidateCounts, connection, gather, signalUrl, wire, type Send } from "./channel";
+import { acceptAnswer, candidateCounts, connection, connectionRoute, gather, signalUrl, wire, type Route, type Send } from "./channel";
 import { directKeyFromLink, hex, openSignal, sealSignal, signalKeys } from "./pairing";
 
 export const directMode = import.meta.env.MODE === "direct";
@@ -11,10 +11,50 @@ type Diagnostic = {
   desktop: AddressCounts;
   accepted: number | null;
   phase: "SDP" | "ICE" | "DTLS" | "SCTP";
+  relay: boolean;
 };
 let lastDiagnostic: Diagnostic | undefined;
 export const directDiagnostic = () => lastDiagnostic;
 let lastFailure: Failure = "directFailed";
+let route: Route | null = null;
+/** 当前连接走的路线。连上后异步读出，读不到时为 null。 */
+export const directRoute = () => (status === "connected" ? route : null);
+
+// 中转凭据按配对房间缓存，下次扫码不用再等电脑回复。电脑没配中转也记一小时，免得每次空等。
+const RELAY_KEY = "meowo.direct.relay";
+const RELAY_WAIT_MS = 1500;
+
+export function relayServers(text: string): RTCIceServer[] {
+  const parsed: unknown = JSON.parse(text);
+  const list = (parsed as { iceServers?: unknown })?.iceServers;
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 2).filter((item): item is RTCIceServer => {
+    const { urls, username, credential } = (item ?? {}) as Record<string, unknown>;
+    return Array.isArray(urls) && urls.length > 0 && urls.length <= 4 &&
+      urls.every(url => typeof url === "string" && /^turns?:/.test(url)) &&
+      typeof username === "string" && typeof credential === "string";
+  });
+}
+
+function relayUntil(servers: RTCIceServer[]) {
+  if (!servers.length) return Date.now() + 3600_000;
+  const expires = Math.min(...servers.map(s => Number(String(s.username).split(":")[0]) * 1000));
+  return Number.isFinite(expires) ? expires - 600_000 : 0;
+}
+
+export function saveRelay(room: string, servers: RTCIceServer[]) {
+  try { localStorage.setItem(RELAY_KEY, JSON.stringify({ room, servers, until: relayUntil(servers) })); } catch { /* 隐私模式 */ }
+}
+
+export function loadRelay(room: string): RTCIceServer[] | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(RELAY_KEY) ?? "null") as { room?: string; servers?: RTCIceServer[]; until?: number } | null;
+    if (saved?.room !== room || !Array.isArray(saved.servers) || !(Number(saved.until) > Date.now())) return null;
+    return saved.servers;
+  } catch {
+    return null;
+  }
+}
 export const directFailure = () => lastFailure;
 let status: Status = "empty";
 const listeners = new Set<() => void>();
@@ -80,15 +120,60 @@ export function connectDirect(key = activeKey, retry = true) {
   async function establish() {
     const keys = await signalKeys(key);
     if (closed) return;
-    const peer = pc = connection();
-    const dc = peer.createDataChannel("meowo-v1");
     const id = hex(crypto.getRandomValues(new Uint8Array(16)));
+    stage = "directService";
+    const socket = ws = new WebSocket(signalUrl(location.origin, keys.room, id));
+    const opened = new Promise<void>(resolve => socket.addEventListener("open", () => resolve(), { once: true }));
+    let relayed: (servers: RTCIceServer[]) => void = () => {};
+    const relayReply = new Promise<RTCIceServer[]>(resolve => { relayed = resolve; });
+    let answered: (sealed: string) => void = () => {};
+    socket.onclose = event => {
+      if (event.code === 4004) stage = "directOffline";
+      failed();
+    };
+    socket.onmessage = ({ data }) => {
+      if (typeof data !== "string" || !data.startsWith(id)) return failed();
+      if (data[32] === "~") {
+        void openSignal(keys, "relay:" + id, data.slice(33))
+          .then(text => {
+            const servers = relayServers(text);
+            saveRelay(keys.room, servers);
+            relayed(servers);
+          })
+          .catch(() => relayed([]));
+        return;
+      }
+      socket.onclose = socket.onmessage = null;
+      socket.close();
+      answered(data.slice(32));
+    };
+    // 每次都问电脑有没有自建中转，结果留到下次用。旧版电脑不回，等一会儿按没有处理。
+    void opened.then(async () => {
+      const hello = await sealSignal(keys, "hello:" + id, "relay");
+      if (!closed) socket.send(id + "~" + hello);
+    }).catch(() => {});
+    const relays = loadRelay(keys.room) ?? await Promise.race([
+      relayReply,
+      new Promise<RTCIceServer[]>(resolve => setTimeout(() => {
+        saveRelay(keys.room, []);
+        resolve([]);
+      }, RELAY_WAIT_MS)),
+    ]);
+    if (closed) return;
+    const peer = pc = connection(relays);
+    const dc = peer.createDataChannel("meowo-v1");
     dc.onopen = () => {
       if (closed) return;
       clearTimeout(timer);
       send = wire(dc, (seq, bytes) => pending.get(seq)?.resolve(bytes));
       retry = true;
+      route = null;
       report("connected");
+      void connectionRoute(peer).then(found => {
+        if (closed) return;
+        route = found;
+        listeners.forEach(fn => fn());
+      }).catch(() => {});
     };
     dc.onerror = dc.onclose = failed;
     peer.oniceconnectionstatechange = () => {
@@ -108,22 +193,15 @@ export function connectDirect(key = activeKey, retry = true) {
       if (peer.connectionState === "failed" || peer.connectionState === "closed" ||
           (peer.connectionState === "disconnected" && status === "connected")) failed();
     };
-    // Safari 刷新时 WebRTC 会重建。信令握手可与地址探测并行，等两者完成再发一次邀请。
-    stage = "directService";
-    const socket = ws = new WebSocket(signalUrl(location.origin, keys.room, id));
-    socket.onclose = event => {
-      if (event.code === 4004) stage = "directOffline";
-      failed();
-    };
-    socket.onmessage = ({ data }) => {
-      if (typeof data !== "string" || !data.startsWith(id)) return failed();
-      socket.onclose = socket.onmessage = null;
-      socket.close();
-      void openSignal(keys, "answer:" + id, data.slice(32))
+    let local: string;
+    answered = sealed => {
+      void openSignal(keys, "answer:" + id, sealed)
         .then(async sdp => {
           if (closed) return;
           stage = "directAnswer";
-          diagnostic = { phone: candidateCounts(local), desktop: candidateCounts(sdp), phase: "SDP", accepted: null };
+          diagnostic = {
+            phone: candidateCounts(local), desktop: candidateCounts(sdp), phase: "SDP", accepted: null, relay: relays.length > 0,
+          };
           const accepted = await acceptAnswer(peer, sdp);
           if (closed) return;
           diagnostic.accepted = accepted;
@@ -134,7 +212,6 @@ export function connectDirect(key = activeKey, retry = true) {
         })
         .catch(failed);
     };
-    let local: string;
     try {
       local = await gather(peer, await peer.createOffer());
     } catch {
@@ -143,14 +220,10 @@ export function connectDirect(key = activeKey, retry = true) {
     }
     if (closed) return;
     const offer = await sealSignal(keys, "offer:" + id, local);
+    await opened;
     if (closed) return;
-    const invite = () => {
-      if (closed) return;
-      stage = "directNoAnswer";
-      try { socket.send(id + offer); } catch { failed(); }
-    };
-    if (socket.readyState === WebSocket.OPEN) invite();
-    else socket.onopen = invite;
+    stage = "directNoAnswer";
+    try { socket.send(id + offer); } catch { failed(); }
   }
   void establish().catch(failed);
 }
@@ -252,7 +325,10 @@ export function bootDirect() {
 }
 
 export function forgetDirect() {
-  try { localStorage.removeItem("meowo.direct.key"); } catch { /* 隐私模式 */ }
+  try {
+    localStorage.removeItem("meowo.direct.key");
+    localStorage.removeItem(RELAY_KEY);
+  } catch { /* 隐私模式 */ }
   disconnectDirect();
 }
 

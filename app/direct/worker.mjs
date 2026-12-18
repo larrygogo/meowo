@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
-// 房间是配对密钥的单向摘要。每个手机 WebSocket 只能提交一份加密邀请，
-// 电脑答复后关闭。会话数据始终走 RTCDataChannel。
+// 房间是配对密钥的单向摘要。每个手机 WebSocket 可以先问一次中转凭据（id 后带 ~），
+// 再提交一份加密邀请，电脑答复邀请后关闭。会话数据始终走 RTCDataChannel。
 const route = /^\/signal\/([0-9a-f]{64})\/(host|[0-9a-f]{32})$/;
 
 export default {
@@ -45,21 +45,28 @@ export class Room extends DurableObject {
     if (typeof message !== "string" || message.length > 32768) return socket.close(1009, "size");
     const [tag] = this.ctx.getTags(socket);
     const id = message.slice(0, 32);
-    if (!/^[a-f0-9]{32}$/.test(id) || !/^[A-Za-z0-9+/]{40,}={0,2}$/.test(message.slice(32))) {
+    const hello = message[32] === "~";
+    if (!/^[a-f0-9]{32}$/.test(id) || !/^[A-Za-z0-9+/]{40,}={0,2}$/.test(message.slice(hello ? 33 : 32))) {
       return socket.close(1008, "invalid");
     }
     if (tag === "host") {
       const [guest] = this.ctx.getWebSockets(id);
-      if (guest?.deserializeAttachment()?.offered && guest.readyState === WebSocket.OPEN) {
+      const state = guest?.deserializeAttachment() ?? {};
+      if (!guest || guest.readyState !== WebSocket.OPEN) return;
+      if (hello && state.hello && !state.relayed && !state.offered) {
+        guest.serializeAttachment({ ...state, relayed: true });
+        guest.send(message);
+      } else if (!hello && state.offered) {
         guest.send(message);
         guest.close(1000, "answered");
       }
       return;
     }
-    if (tag !== id || socket.deserializeAttachment()?.offered) return socket.close(1008, "duplicate");
+    const state = socket.deserializeAttachment() ?? {};
+    if (tag !== id || state.offered || (hello && state.hello)) return socket.close(1008, "duplicate");
     const host = this.ctx.getWebSockets("host").find(ws => ws.readyState === WebSocket.OPEN);
     if (!host) return socket.close(4004, "offline");
-    socket.serializeAttachment({ offered: true });
+    socket.serializeAttachment({ ...state, [hello ? "hello" : "offered"]: true });
     host.send(message);
   }
 

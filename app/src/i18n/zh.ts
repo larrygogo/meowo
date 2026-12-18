@@ -2616,9 +2616,19 @@ export const zh = {
     directAnswer: "浏览器无法处理电脑的连接信息。请改用其他浏览器扫码",
     directHandshake: "已找到电脑，加密通道未能建立。请重新连接",
     directFailed: "电脑已回应，当前网络直连失败。可切换到手机流量，或改扫 Tailscale 二维码",
-    directDetails: (phase: string, phone: { ipv4: number; ipv6: number }, pc: { ipv4: number; ipv6: number }, accepted: number | null) =>
+    directDetails: (phase: string, phone: { ipv4: number; ipv6: number }, pc: { ipv4: number; ipv6: number }, accepted: number | null, relay: boolean) =>
       `${phase} · IPv4 / IPv6 · 手机 ${phone.ipv4}/${phone.ipv6} · 电脑 ${pc.ipv4}/${pc.ipv6}` +
-      (accepted === null ? "" : ` · 接受 ${accepted}`),
+      (accepted === null ? "" : ` · 接受 ${accepted}`) + (relay ? " · 有中转" : " · 无中转"),
+    relayTitle: "中转服务器",
+    relayDesc: "直连不通时经这台服务器转发",
+    relayOn: (address: string) => `已启用 · ${address}`,
+    relayPlaceholder: "turn://密钥@地址:端口",
+    relaySave: "保存",
+    relayRemove: "移除",
+    relayInvalid: "格式应为 turn://密钥@地址:端口",
+    relayFailed: "保存失败，请重试",
+    route: "连接方式",
+    routes: { relay: "中转", lan: "局域网直连", ipv6: "IPv6 直连", ipv4: "IPv4 直连" },
     directReset: "重新配对",
     port: "端口",
     portDesc: "手机连接用的端口，默认 18620",

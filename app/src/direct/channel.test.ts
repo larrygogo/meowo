@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 
 afterEach(() => { vi.useRealTimers(); });
-import { acceptAnswer, candidateCounts, connection, gather } from "./channel";
+import { acceptAnswer, candidateCounts, connection, connectionRoute, gather } from "./channel";
 
 it("分别统计 Wi-Fi 和移动网络探测到的 IPv4 和 IPv6 映射，避免误判网络", () => {
   const sdp = [
@@ -159,4 +159,25 @@ it("浏览器先报告收集完成时立即发出，不等计时", async () => {
   void gather(pc, { type: "offer" }).then(value => { sdp = value; });
   await vi.advanceTimersByTimeAsync(120);
   expect(sdp).toBe("v=0\r\n");
+});
+
+function statsOf(items: Record<string, unknown>[]) {
+  const map = new Map(items.map(item => [item.id as string, item]));
+  return { getStats: async () => map } as unknown as RTCPeerConnection;
+}
+
+it("按选中的地址对说明这次走中转、局域网还是公网直连", async () => {
+  const pair = (local: object, remote: object, transport = true) => statsOf([
+    ...(transport ? [{ id: "t", type: "transport", selectedCandidatePairId: "p" }] : []),
+    { id: "p", type: "candidate-pair", localCandidateId: "l", remoteCandidateId: "r", nominated: true, state: "succeeded" },
+    { id: "l", ...local }, { id: "r", ...remote },
+  ]);
+  expect(await connectionRoute(pair({ candidateType: "relay", address: "203.0.113.5" }, { candidateType: "srflx" }))).toBe("relay");
+  expect(await connectionRoute(pair({ candidateType: "srflx" }, { candidateType: "relay" }))).toBe("relay");
+  expect(await connectionRoute(pair({ candidateType: "host", address: "a.local" }, { candidateType: "host", address: "b.local" }))).toBe("lan");
+  expect(await connectionRoute(pair({ candidateType: "host", address: "a.local" }, { candidateType: "prflx", address: "192.168.1.9" }))).toBe("lan");
+  expect(await connectionRoute(pair({ candidateType: "srflx", address: "2001:db8::1" }, { candidateType: "prflx", address: "" }))).toBe("ipv6");
+  // Safari 不报 transport，按已提名的那对判断。
+  expect(await connectionRoute(pair({ candidateType: "srflx", address: "198.51.100.2" }, { candidateType: "srflx", address: "203.0.113.9" }, false))).toBe("ipv4");
+  expect(await connectionRoute(statsOf([]))).toBeNull();
 });

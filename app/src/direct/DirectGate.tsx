@@ -45,7 +45,7 @@ export function DirectGate({ children, onReady }: { children: ReactNode; onReady
         {state === "failed" && <>
           <p role="alert">{t.remote[directFailure()]}</p>
           {diagnostic && <p>
-            {t.remote.directDetails(diagnostic.phase, diagnostic.phone, diagnostic.desktop, diagnostic.accepted)}
+            {t.remote.directDetails(diagnostic.phase, diagnostic.phone, diagnostic.desktop, diagnostic.accepted, diagnostic.relay)}
           </p>}
           <button className="btn-primary" onClick={() => connectDirect()}>{t.settings.retry}</button>
           <button onClick={() => { setStarted(false); forgetDirect(); }}>{t.remote.directReset}</button>

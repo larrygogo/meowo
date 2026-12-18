@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { getSettings, remoteUpdateStatus, setKeepAwake, setPushPaused, type Settings, type ThemeMode } from "../api";
 import { remoteThemeMode, setRemoteThemeMode } from "../appearance";
 import { useDismissable } from "../hooks/useDismissable";
@@ -8,12 +8,13 @@ import { REMOTE_SETTINGS_EVENT } from "../remoteMode";
 import { CHAT_TEXT_DEFAULT, remoteChatText, useChatTextPrefs } from "../chatTextSize";
 import { Switch } from "../views/settings/widgets";
 import { Icon } from "../icons/Icon";
-import { icBell, icCheck, icContrast, icDownload, icMonitor, icSettings } from "../icons/glyphs";
+import { icBell, icCheck, icContrast, icDownload, icGlobe, icMonitor, icSettings } from "../icons/glyphs";
 import { icChevronLeft, icTextSize } from "../icons/glyphs.chat";
 import { RemoteUsage, SettingsNavRow } from "./RemoteUsage";
 import { ChatTextSizeControls } from "./TextSizeSheet";
 import { RemoteUpdatePanel } from "./RemoteUpdate";
 import { useRemotePhone } from "../views/chat/useMediaQuery";
+import { directMode, directRoute, subscribeDirect } from "../direct/client";
 
 /** 设置里推进去的子页。首页只放开关和导航行，内容多的（外观三选一、某家的账号与用量）各占一页。 */
 export type RemoteSettingsPage = { kind: "theme" } | { kind: "textSize" } | { kind: "update" } | { kind: "usage"; provider: string };
@@ -42,6 +43,7 @@ function RemoteSettingsBody({ active, page, onPage }: {
   const [error, setError] = useState(false);
   // 电脑上 Meowo 的版本号，「软件更新」行尾显示。读不到（旧版电脑没有这条命令）就不显示。
   const [hostVersion, setHostVersion] = useState<string | null>(null);
+  const route = useSyncExternalStore(subscribeDirect, directRoute);
 
   // 打开时取一次最新设置；开着期间电脑那边改了（12s 轮询发现变化）也跟上。
   useEffect(() => {
@@ -136,6 +138,13 @@ function RemoteSettingsBody({ active, page, onPage }: {
       value={textSize.size === CHAT_TEXT_DEFAULT ? t.remote.textSizeDefault : t.remote.textSizePoints(textSize.size)}
       onClick={() => onPage({ kind: "textSize" })}
     />
+    {directMode && route && (
+      <div className="remote-settings-row">
+        <span className="remote-settings-icon" aria-hidden="true"><Icon glyph={icGlobe} size={20} /></span>
+        <span className="remote-settings-text"><span className="remote-settings-label">{t.remote.route}</span></span>
+        <span className="remote-settings-value">{t.remote.routes[route]}</span>
+      </div>
+    )}
     </div>
 
     <div className="remote-settings-group">{t.remote.settingsDesktop}</div>

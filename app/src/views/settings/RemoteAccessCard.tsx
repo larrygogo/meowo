@@ -13,7 +13,7 @@ import { formatBackendError } from "../../i18n/errors";
 import { useSettingsState } from "./state";
 import { Switch, SettingsError, SavedNote, useSavedFlash } from "./widgets";
 import { Dropdown } from "../menu";
-import { DirectAccess } from "./DirectAccess";
+import { DirectAccess, RelayAccess } from "./DirectAccess";
 import { listen } from "@tauri-apps/api/event";
 
 /// 端口输入：本地草稿 + 失焦/回车提交（同 NetworkSection 的 UrlInput，避免每键一存打后端）。
@@ -183,6 +183,7 @@ export function RemoteAccessCard() {
         setSelectedIp(null);
         void patch({ remote_direct_origin: next }).then(refreshSettled);
       }} />}
+      {enabled && origin && <RelayAccess />}
       <div className="row remote-port-row">
         <div className="row-text">
           <div className="row-label">{t.remote.port}</div>

@@ -6,6 +6,7 @@ import { mapDirectPort } from "./portMapping";
 
 type Config = { origin: string; key: string };
 type Respond = (key: string, request: unknown) => Promise<ArrayBuffer>;
+type Relay = () => Promise<RTCIceServer | null>;
 
 function serve(dc: RTCDataChannel, key: string, respond: Respond) {
   let active = 0;
@@ -27,7 +28,7 @@ function serve(dc: RTCDataChannel, key: string, respond: Respond) {
   });
 }
 
-export function hostDirect(config: Config, respond: Respond, status: (online: boolean) => void) {
+export function hostDirect(config: Config, respond: Respond, status: (online: boolean) => void, relay: Relay = async () => null) {
   const peers = new Map<string, () => void>();
   let stopped = false;
   let socket: WebSocket | undefined;
@@ -36,12 +37,23 @@ export function hostDirect(config: Config, respond: Respond, status: (online: bo
   let delay = 1000;
   const keys = signalKeys(config.key);
 
+  // 手机建连前先问中转。凭据只发给能解开这条问询的配对手机。
+  async function answerRelay(ws: WebSocket, id: string, sealed: string) {
+    await openSignal(await keys, "hello:" + id, sealed);
+    const server = await relay().catch(() => null);
+    const reply = await sealSignal(await keys, "relay:" + id, JSON.stringify({ iceServers: server ? [server] : [] }));
+    if (!stopped && socket === ws) ws.send(id + "~" + reply);
+  }
+
   async function accept(ws: WebSocket, packet: string) {
     const id = packet.slice(0, 32);
     if (!/^[0-9a-f]{32}$/.test(id) || packet.length > 32768) return;
+    if (packet[32] === "~") return answerRelay(ws, id, packet.slice(33));
     const sdp = await openSignal(await keys, "offer:" + id, packet.slice(32));
     if (stopped || socket !== ws || peers.has(id) || peers.size >= 8) return;
-    const pc = connection();
+    const server = await relay().catch(() => null);
+    if (stopped || socket !== ws || peers.has(id) || peers.size >= 8) return;
+    const pc = connection(server ? [server] : []);
     let mapping: Awaited<ReturnType<typeof mapDirectPort>> = null;
     const close = () => {
       if (peers.get(id) !== close) return;
@@ -139,7 +151,8 @@ export async function startDirectHost() {
     report(false);
     const config = await invoke<Config | null>("direct_config");
     if (config && current === sequence && typeof RTCPeerConnection === "function") {
-      stop = hostDirect(config, (key, request) => invoke<ArrayBuffer>("direct_request", { key, request }), report);
+      stop = hostDirect(config, (key, request) => invoke<ArrayBuffer>("direct_request", { key, request }), report,
+        () => invoke<RTCIceServer | null>("direct_relay"));
     }
   }
   await listen("direct-changed", () => void refresh());
