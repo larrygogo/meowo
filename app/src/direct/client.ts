@@ -27,6 +27,7 @@ const SOCKETS = 2;
 const EXTRA_SOCKETS_AT = [3000, 6000, 10000, 15000];
 // 连接耗时报给电脑写进它的诊断日志，不经第三方。失败那次没有通道可走，先存着，下次连上补报。
 const FAILED_KEY = "meowo.direct.failed";
+const DEVICE_KEY = "meowo.direct.device";
 
 function rememberFailure(line: string) {
   try {
@@ -56,7 +57,28 @@ function clientName() {
   return `${ios ? "ios" + ios : android ? "android" + android : "desktop"} ${browser}`;
 }
 
-function sendMetric(ok: boolean, stage: string, via: string, route: string, steps: string[]) {
+// 随机设备号只用来把同一台手机的几条记录串起来看（比如反复断线的是不是同一台），和配对、账号都无关。
+function deviceId() {
+  try {
+    let id = localStorage.getItem(DEVICE_KEY);
+    if (!id) localStorage.setItem(DEVICE_KEY, id = hex(crypto.getRandomValues(new Uint8Array(4))));
+    return id;
+  } catch {
+    return "";
+  }
+}
+
+// 页面最近一次在后台待了多久。断线多半发生在锁屏、切后台之后，带上它才分得清原因。
+let hiddenAt = 0;
+let away = 0;
+if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => {
+  if (document.hidden) hiddenAt = performance.now();
+  else if (hiddenAt) away = performance.now() - hiddenAt;
+});
+
+type Metric = { kind: "connect" | "drop"; ok: boolean; stage: string; via: string; route: string; steps: string[]; up?: number };
+
+function sendMetric({ kind, ok, stage, via, route, steps, up }: Metric) {
   // 只统计官方页面；自建 Worker 的用户数据不发到我们这里。
   if (!directMode || location.origin !== "https://p2p.meowo.io") return;
   const at = (name: string) => {
@@ -70,7 +92,8 @@ function sendMetric(ok: boolean, stage: string, via: string, route: string, step
     method: "POST", mode: "cors", keepalive: true, credentials: "omit",
     headers: { "Content-Type": "text/plain" },
     body: JSON.stringify({
-      ok, stage, via, route, client: clientName(),
+      kind, ok, stage, via, route, client: clientName(), device: deviceId(),
+      up: up === undefined ? undefined : Math.round(up), away: kind === "drop" ? Math.round(away) : undefined,
       total: Math.round(Number(last.split(" ").pop()?.replace("s", "")) * 1000),
       ws: at("ws " + via) ?? at("ws"), answer: at("answer"), open: at("open"),
       steps: steps.slice(1).join(" / ").slice(0, 600),
@@ -141,7 +164,7 @@ let activeKey = "";
 let restored = false;
 export const restoringDirect = () => restored;
 let close: (() => void) | undefined;
-let drop: (() => void) | undefined;
+let drop: ((why?: unknown) => void) | undefined;
 let send: Send | undefined;
 const pending = new Map<number, { resolve: (data: Uint8Array) => void; reject: (reason: unknown) => void }>();
 let nextId = 0;
@@ -165,6 +188,8 @@ export function connectDirect(key = activeKey, retry = true) {
   const sockets: WebSocket[] = [];
   let signalId = "";
   let signalVia = "";
+  let route = "";
+  let openedAt = 0;
   let closed = false;
   let timer: ReturnType<typeof setTimeout>;
   const started = performance.now();
@@ -180,15 +205,20 @@ export function connectDirect(key = activeKey, retry = true) {
     for (const job of pending.values()) job.reject(new Error("remote/unreachable"));
     pending.clear();
   };
-  const failed = () => {
+  // why 是断开的直接原因（通道关闭、探活超时、ICE 状态），事件回调传进来的 Event 不算。
+  const failed = (why?: unknown) => {
     if (closed) return;
+    const cause = typeof why === "string" ? why : "";
     lastDiagnostic = diagnostic;
     lastFailure = stage;
-    mark("✗");
+    mark(cause ? "✗ " + cause : "✗");
     lastSteps = steps.join(" → ");
     // 用着用着断开（多半是手机锁屏、切后台）记成 dropped，别和建连失败混在一起。
-    rememberFailure(`${describe(signalId)} ${status === "connected" ? "dropped" : lastFailure} ${lastSteps}`);
-    if (status !== "connected") sendMetric(false, stage, signalVia, "", steps);
+    const dropped = status === "connected";
+    rememberFailure(`${describe(signalId)} ${dropped ? "dropped" : lastFailure} ${lastSteps}`);
+    sendMetric(dropped
+      ? { kind: "drop", ok: false, stage: cause || "unknown", via: signalVia, route, steps, up: performance.now() - openedAt }
+      : { kind: "connect", ok: false, stage, via: signalVia, route: "", steps });
     const reconnect = status === "connected" && retry;
     dispose();
     if (reconnect) connectDirect(key, false);
@@ -196,7 +226,7 @@ export function connectDirect(key = activeKey, retry = true) {
   };
   close = dispose;
   drop = failed;
-  timer = setTimeout(failed, 24000);
+  timer = setTimeout(() => failed("timeout"), 24000);
 
   async function establish() {
     const keys = await signalKeys(key);
@@ -277,17 +307,20 @@ export function connectDirect(key = activeKey, retry = true) {
       if (closed) return;
       clearTimeout(timer);
       mark("open");
+      openedAt = performance.now();
       lastSteps = steps.join(" → ");
       send = wire(dc, (seq, bytes) => pending.get(seq)?.resolve(bytes));
       retry = true;
       report("connected");
       void connectionRoute(peer).then(found => {
         if (closed) return;
+        route = found ?? "";
         reportSteps(`${describe(id)} ${found ?? "?"} ${lastSteps}`);
-        sendMetric(true, "", via, found ?? "", steps);
+        sendMetric({ kind: "connect", ok: true, stage: "", via, route, steps });
       }).catch(() => {});
     };
-    dc.onerror = dc.onclose = failed;
+    dc.onerror = () => failed("channel error");
+    dc.onclose = () => failed("channel closed");
     peer.oniceconnectionstatechange = () => {
       if (closed || !diagnostic) return;
       if (["connected", "completed"].includes(peer.iceConnectionState) && diagnostic.phase !== "SCTP") {
@@ -304,7 +337,7 @@ export function connectDirect(key = activeKey, retry = true) {
       }
       // 首次探测时 disconnected 可以恢复。等浏览器确认失败或到达总超时。
       if (peer.connectionState === "failed" || peer.connectionState === "closed" ||
-          (peer.connectionState === "disconnected" && status === "connected")) failed();
+          (peer.connectionState === "disconnected" && status === "connected")) failed("peer " + peer.connectionState);
     };
     let local: string;
     answered = sealed => {
@@ -437,7 +470,7 @@ export async function probeDirect() {
   try {
     await directRequest({ kind: "ping" }, signal);
   } catch {
-    if (signal.aborted && key === activeKey && fail === drop && status === "connected") fail?.();
+    if (signal.aborted && key === activeKey && fail === drop && status === "connected") fail?.("probe timeout");
   } finally {
     probing = false;
   }
