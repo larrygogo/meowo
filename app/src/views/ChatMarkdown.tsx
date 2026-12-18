@@ -334,6 +334,33 @@ function CopyableTable({ children }: { children?: ReactNode }) {
   );
 }
 
+/// 带「复制」按钮的引用块兜底：AI 没调 show_copyable、或历史消息里用引用块起草了给别人发的话时，
+/// 仍可直接一键复制纯文本（与 CopyableTable 同风格，避免用户手动跨行划选）。
+function CopyableBlockquote({ children }: { children?: ReactNode }) {
+  const t = useT();
+  const quoteRef = useRef<HTMLQuoteElement>(null);
+  const { shown: copied, flash: flashCopied, fx: copiedFx } = useFlash();
+  const copy = async () => {
+    const el = quoteRef.current;
+    if (!el) return;
+    const text = (el.innerText ?? el.textContent ?? "").trim();
+    if (!text) return;
+    if (await copyPlainText(text)) flashCopied();
+  };
+  return (
+    <div className="chat-md-quote">
+      <blockquote ref={quoteRef}>{children}</blockquote>
+      <button
+        type="button"
+        className={"chat-md-quote-copy fb-press" + copiedFx}
+        onClick={() => void copy()}
+      >
+        {copied ? t.chat.codeCopied : t.chat.codeCopy}
+      </button>
+    </div>
+  );
+}
+
 /// 行内代码里的网址和本地绝对路径可以点（用户 2026-11-06：回复里给的安装包路径想点开）。
 /// 网址在默认浏览器打开；路径在文件管理器里选中，不打开也不运行（.exe 点一下就装上太危险）。
 /// 路径只认绝对路径：`C:\…`、`\\server\…`，或至少两段的 `/a/b`。单段的 `/model` 是斜杠命令，不算。
@@ -462,6 +489,7 @@ function HighlightedCode({ className, text, lang, children }: { className?: stri
 export const components: Components = {
   pre: ({ children }) => <CopyablePre>{children}</CopyablePre>,
   table: ({ children }) => <CopyableTable>{children}</CopyableTable>,
+  blockquote: ({ children }) => <CopyableBlockquote>{children}</CopyableBlockquote>,
   // ASCII 框图的对齐前提是「中文恰为两倍拉丁宽」，但代码字体 Consolas 没有中文字形，
   // 中文会回退到比例失配的雅黑；Windows 自带字体里也不存在框线半角 + 中文两倍宽的组合。
   // 故检测到框线字符的代码块直接按网格重排（见 renderGrid）；普通代码块原样输出。
@@ -517,7 +545,7 @@ export const components: Components = {
   },
 };
 
-function MarkdownLink({ href, children }: { href: string; children: ReactNode }) {
+export function MarkdownLink({ href, children }: { href: string; children: ReactNode }) {
   const t = useT();
   // 手机预览打不开（还没启动、不是本会话的端口……）要说出来，同 LinkCode：就地跟在链接后面，点 × 收起。
   const [failed, setFailed] = useState<string | null>(null);

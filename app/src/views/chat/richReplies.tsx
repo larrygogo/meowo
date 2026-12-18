@@ -1,8 +1,9 @@
 import type { ChatItem } from "../../api";
 import type { ToolCall, ToolOutcome } from "./toolSteps";
 import { SentImageMessage } from "./ChatImage";
-import { isChoicesTool, isCompareTool, isFileTool, isFormTool, isNotifyTool, isViewTool } from "./imageTools";
+import { isChoicesTool, isCompareTool, isCopyTool, isFileTool, isFormTool, isNotifyTool, isViewTool } from "./imageTools";
 import { ViewMessage } from "./ViewCard";
+import { CopyMessage } from "./CopyCard";
 import { FileMessage, NotifyMessage } from "./FileCard";
 import { ChoiceMessage, parseChoicesReceipt } from "./ChoiceCard";
 import { FormMessage, parseFormReceipt } from "./FormCard";
@@ -19,6 +20,7 @@ export function renderReply(item: ToolCall, result?: ToolOutcome, conversation?:
   if (isFileTool(item)) return <FileMessage {...props} />;
   if (isNotifyTool(item)) return <NotifyMessage {...props} />;
   if (isViewTool(item)) return <ViewMessage {...props} />;
+  if (isCopyTool(item)) return <CopyMessage {...props} />;
   if (isChoicesTool(item)) return <ChoiceMessage {...props} {...interaction(choiceFollowUps, choiceText)} />;
   if (isFormTool(item)) return <FormMessage {...props} {...interaction(formFollowUps, parseFormReceipt)} />;
   return null;

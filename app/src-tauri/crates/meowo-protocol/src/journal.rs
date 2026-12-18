@@ -97,7 +97,7 @@ pub enum JournalBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(test, ts(optional))]
         label: Option<String>,
-        /// clear | compaction | plan | error | notice | retry；读不懂的按普通提示显示。
+        /// clear | compacting（仅运行条）| compaction（完成分隔线）| plan | error | notice | retry；读不懂的按普通提示显示。
         presentation: String,
     },
     /// 一个回合的起止。
@@ -247,6 +247,11 @@ pub struct JournalBatch {
     #[cfg_attr(test, ts(type = "number"))]
     pub from: i64,
     pub items: Vec<JournalItem>,
+    /// 本页条目所属的回合行（`kind == "turn"`）里，因长回合超过一页而落在分页窗口之前的那些，
+    /// 以及仍在运行中的回合行。单独放而不塞进 `items`，免得拉低分页下沿 `floor`（向上翻页会跳过中间条目）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<JournalItem>>", optional))]
+    pub turns: Vec<JournalItem>,
     /// true：界面丢掉手里的全部条目，以这一批为准（快照、清空）。
     #[serde(default)]
     pub reset: bool,

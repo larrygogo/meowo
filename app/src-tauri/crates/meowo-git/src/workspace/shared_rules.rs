@@ -41,11 +41,12 @@ fn managed_suffix(text: &str) -> bool {
 
 // 本机旧版工作区的会话说明缺少记忆指引，仍需逐字核对其余模板和规则校验值。
 fn managed_file(existing: &str, manifest: &Manifest) -> bool {
-    use meowo_protocol::runtime_context::SESSION;
+    use meowo_protocol::runtime_context::{PREVIOUS_SESSION, SESSION};
     const LEGACY_SESSION: &str = "首次回复、恢复会话或切换设备后，调用 session_context 查询当前对话或终端模式和设备状态。终端模式下用纯文本说明结果和下一步，直接列出选项让用户回复，避免依赖对话卡片。以下卡片建议适用于对话模式。";
     let current = agents_md(manifest);
     existing.strip_prefix(&current).is_some_and(managed_suffix)
         || existing == render_agents_md(manifest, false)
+        || existing.strip_prefix(&current.replacen(SESSION, PREVIOUS_SESSION, 1)).is_some_and(managed_suffix)
         || existing.strip_prefix(&current.replacen(SESSION, LEGACY_SESSION, 1)).is_some_and(managed_suffix)
 }
 

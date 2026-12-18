@@ -89,11 +89,28 @@ function lowerXtermLogicalAssignment(): Plugin {
   };
 }
 
-export default defineConfig({
-  plugins: [react(), lowerXtermLogicalAssignment(), precompressBrotli(), homeScreenAssets()],
+// 公网页面独立构建，避免公网域名上的浏览器回退到明文 HTTP 桥。
+function directAssets(): Plugin {
+  return {
+    name: "meowo:direct",
+    enforce: "post",
+    generateBundle(_, bundle) {
+      const page = bundle["mobile.html"];
+      if (!page) throw new Error("Missing mobile.html");
+      delete bundle["mobile.html"];
+      page.fileName = "index.html";
+      bundle["index.html"] = page;
+      this.emitFile({ type: "asset", fileName: "direct-files.js", source: readFileSync(resolve(__dirname, "direct/direct-files.js")) });
+      this.emitFile({ type: "asset", fileName: "_headers", source: "/*\n  Referrer-Policy: no-referrer\n  X-Content-Type-Options: nosniff\n  Content-Security-Policy: frame-ancestors 'none'; base-uri 'none'; object-src 'none'\n" });
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => ({
+  plugins: [react(), lowerXtermLogicalAssignment(), mode === "direct" ? directAssets() : precompressBrotli(), homeScreenAssets()],
   base: "/",
   build: {
-    outDir: resolve(__dirname, "dist-mobile"),
+    outDir: resolve(__dirname, mode === "direct" ? "dist-direct" : "dist-mobile"),
     emptyOutDir: true,
     rollupOptions: {
       input: resolve(__dirname, "mobile.html"),
@@ -105,4 +122,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

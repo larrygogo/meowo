@@ -1,0 +1,145 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { connection, gather, signalUrl, wire } from "./channel";
+import { openSignal, sealSignal, signalKeys } from "./pairing";
+import { mapDirectPort } from "./portMapping";
+
+type Config = { origin: string; key: string };
+type Respond = (key: string, request: unknown) => Promise<ArrayBuffer>;
+
+function serve(dc: RTCDataChannel, key: string, respond: Respond) {
+  let active = 0;
+  const send = wire(dc, (id, bytes) => {
+    if (++active > 32) return dc.close();
+    void (async () => {
+      let data: Uint8Array;
+      try {
+        const request: unknown = JSON.parse(new TextDecoder().decode(bytes));
+        data = new Uint8Array(await respond(key, request));
+      } catch (error) {
+        const status = error === "remote/too_large" ? 413 : 400;
+        data = new TextEncoder().encode(JSON.stringify({ status, headers: [] }) + "\n");
+      } finally {
+        active--;
+      }
+      if (dc.readyState === "open") send(id, data);
+    })().catch(() => dc.close());
+  });
+}
+
+export function hostDirect(config: Config, respond: Respond, status: (online: boolean) => void) {
+  const peers = new Map<string, () => void>();
+  let stopped = false;
+  let socket: WebSocket | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  let delay = 1000;
+  const keys = signalKeys(config.key);
+
+  async function accept(ws: WebSocket, packet: string) {
+    const id = packet.slice(0, 32);
+    if (!/^[0-9a-f]{32}$/.test(id) || packet.length > 32768) return;
+    const sdp = await openSignal(await keys, "offer:" + id, packet.slice(32));
+    if (stopped || socket !== ws || peers.has(id) || peers.size >= 8) return;
+    const pc = connection();
+    let mapping: Awaited<ReturnType<typeof mapDirectPort>> = null;
+    const close = () => {
+      if (peers.get(id) !== close) return;
+      clearTimeout(expiry);
+      peers.delete(id);
+      mapping?.close();
+      pc.close();
+    };
+    peers.set(id, close);
+    const expiry = setTimeout(close, 18000);
+    pc.onconnectionstatechange = () => {
+      if (["failed", "closed", "disconnected"].includes(pc.connectionState)) close();
+    };
+    pc.ondatachannel = ({ channel }) => {
+      if (channel.label !== "meowo-v1") return close();
+      pc.ondatachannel = () => close();
+      clearTimeout(expiry);
+      channel.onclose = close;
+      channel.onerror = close;
+      serve(channel, config.key, respond);
+    };
+    try {
+      await pc.setRemoteDescription({ type: "offer", sdp });
+      const createdAnswer = await pc.createAnswer();
+      // NAT-PMP 申请和 ICE 收集互不依赖。并行启动后，网关不支持映射时的
+      // 回退等待会被 ICE 收集覆盖，电脑端不会再额外卡一段时间。
+      const gatheredAnswer = gather(pc, createdAnswer);
+      mapping = await mapDirectPort(pc, config.key, sdp, createdAnswer.sdp ?? "", gatheredAnswer);
+      if (peers.get(id) !== close) return mapping?.close();
+      const sealed = await sealSignal(await keys, "answer:" + id, mapping?.answer ?? await gatheredAnswer);
+      if (peers.get(id) === close) ws.send(id + sealed);
+    } catch {
+      close();
+    }
+  }
+
+  async function connect() {
+    const { room } = await keys;
+    if (stopped) return;
+    const ws = new WebSocket(signalUrl(config.origin, room, "host"));
+    socket = ws;
+    let healthy = true;
+    ws.onopen = () => {
+      if (stopped) return ws.close();
+      status(true);
+      delay = 1000;
+      heartbeat = setInterval(() => {
+        if (!healthy || ws.readyState !== WebSocket.OPEN) return ws.close();
+        healthy = false;
+        ws.send("ping");
+      }, 30000);
+    };
+    ws.onmessage = ({ data }) => {
+      if (data === "pong") healthy = true;
+      else if (typeof data === "string") void accept(ws, data).catch(() => {});
+    };
+    ws.onclose = event => {
+      clearInterval(heartbeat);
+      if (stopped) return;
+      status(false);
+      if (event.reason === "replaced") {
+        for (const close of peers.values()) close();
+        return;
+      }
+      retry = setTimeout(() => void connect().catch(() => status(false)), delay);
+      delay = Math.min(30000, delay * 2);
+    };
+  }
+  void connect().catch(() => status(false));
+  return () => {
+    stopped = true;
+    clearTimeout(retry);
+    clearInterval(heartbeat);
+    socket?.close();
+    for (const close of peers.values()) close();
+  };
+}
+
+// 只在常驻主窗启动。设置窗口关闭、聊天窗口切换都不应中断手机连接。
+export async function startDirectHost() {
+  const events = new BroadcastChannel("meowo.direct.status");
+  let online = false;
+  let stop: (() => void) | undefined;
+  let sequence = 0;
+  const report = (ready: boolean) => {
+    online = ready;
+    events.postMessage(ready);
+  };
+  events.onmessage = e => { if (e.data === "status") report(online); };
+  async function refresh() {
+    const current = ++sequence;
+    stop?.();
+    report(false);
+    const config = await invoke<Config | null>("direct_config");
+    if (config && current === sequence && typeof RTCPeerConnection === "function") {
+      stop = hostDirect(config, (key, request) => invoke<ArrayBuffer>("direct_request", { key, request }), report);
+    }
+  }
+  await listen("direct-changed", () => void refresh());
+  await refresh();
+}

@@ -1,5 +1,7 @@
 use super::*;
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 
 #[derive(Default)]
 pub(super) struct Scopes {
@@ -89,7 +91,16 @@ pub(crate) fn agent_save(session: i64, args: &Value) -> Result<Value, String> {
         .ok_or("memory/session")?;
     let scopes = Scopes::resolve(Path::new(&cwd), args["project"].as_str());
     let db = open().map_err(|_| "memory/open")?;
-    persist(&db, &scopes, session, args)
+    let mut checked = args.clone();
+    let evidence = args["evidence"]
+        .as_str()
+        .or_else(|| args["text"].as_str())
+        .ok_or("memory/text")?;
+    let verified = super::tools::verify_source(session, evidence);
+    if !verified {
+        checked["review"] = Value::Bool(true);
+    }
+    persist(&db, &scopes, session, &checked)
 }
 
 pub(super) fn persist(
@@ -112,18 +123,7 @@ pub(super) fn persist(
         Some("project") if !scopes.project.is_empty() => &scopes.project,
         _ => return Err("memory/scope".into()),
     };
-    let review = args["review"].as_bool().ok_or("memory/review")?;
-    let note = super::history::normalize(text);
-    let text = note.as_str();
-    insert(db, scope, session, text, review, false).map_err(|_| "memory/write")?;
-    let pending = db
-        .query_row(
-            "SELECT id IN pending_memory FROM memories WHERE scope=? AND body=?",
-            params![scope, text],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(|_| "memory/forgotten")?;
-    Ok(json!({"text":if pending {"待确认"} else {"已记住"}}))
+    tools::write(db, scope, session, text, args)
 }
 
 #[test]
@@ -168,9 +168,24 @@ fn isolated_scopes_and_clean_repository() {
         )
         .unwrap();
     }
-    assert_eq!(select(&db, &a.project, &a.workspace, "").unwrap().len(), 3);
-    assert_eq!(select(&db, &b.project, &b.workspace, "").unwrap().len(), 1);
-    assert_eq!(select(&db, &a.project, &b.workspace, "").unwrap().len(), 2);
+    assert_eq!(
+        select(&db, &a.project, &a.workspace, "global project workspace")
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        select(&db, &b.project, &b.workspace, "global project workspace")
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        select(&db, &a.project, &b.workspace, "global project workspace")
+            .unwrap()
+            .len(),
+        2
+    );
     let save = json!({"scope":"project","review":false,"text":"project"});
     assert!(persist(&db, &b, 2, &save).is_err());
     let id = select(&db, &a.project, &a.workspace, "project").unwrap()[0].id;

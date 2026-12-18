@@ -1,10 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { checkAgentUpdates, installAgent } from "../../api";
+import { checkAgentUpdates, installAgent, profileTokenUsage } from "../../api";
 import { openSettingsAt } from "../../settingsNav";
 import type { ProviderUsage } from "../../api";
 import { getAccounts, getSettings, listProfiles, refreshProfileUsage, type Settings } from "../../api";
 import { zh } from "../../i18n/zh";
+import { occluded } from "./BrowserPane";
 import { ChatStatusBar } from "./ChatStatusBar";
 import { ACTIVE_PROFILE_CHANGED } from "../island/useIslandUsage";
 import { fmtResetShort, resetChatUsageCache, resetUsageDisplay } from "./chatAccountUsage";
@@ -21,6 +22,7 @@ vi.mock("../../settingsNav", () => ({ openSettingsAt: vi.fn() }));
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   checkAgentUpdates: vi.fn(async () => []),
+  profileTokenUsage: vi.fn(),
   installsInProgress: vi.fn(async () => []),
   installAgent: vi.fn(async () => {}),
   getLiveSessionsPage: vi.fn(async () => ({ items: [], next_cursor: null })),
@@ -44,6 +46,35 @@ const usage = (pcts: number[]): ProviderUsage => ({
 });
 
 const bar = () => <ChatStatusBar />;
+it("随主窗显示和隐藏 Meowo 更新提示", async () => {
+  vi.mocked(refreshProfileUsage).mockResolvedValue(usage([20]));
+  const main = new BroadcastChannel("meowo-update");
+  try {
+    main.onmessage = () => main.postMessage({ status: "ready", version: "2.0.0" });
+    render(bar());
+    const badge = await screen.findByRole("button", { name: /Meowo.*2\.0\.0/ });
+    expect(badge.getAttribute("data-tip")).toContain(zh.sticker.updateReady);
+    main.postMessage({ status: "latest" });
+    await waitFor(() => expect(badge.isConnected).toBe(false));
+  } finally {
+    main.close();
+  }
+});
+it("CLI 更新弹窗只在和浏览器重叠时遮挡网页，按 Esc 后恢复", async () => {
+  vi.mocked(refreshProfileUsage).mockResolvedValue(usage([20]));
+  vi.mocked(checkAgentUpdates).mockResolvedValueOnce([
+    { provider: "codex", installed_version: "1", latest_version: "2", update_available: true },
+  ]);
+  render(bar());
+  fireEvent.click(await screen.findByRole("button", { name: "可更新 1" }));
+  const popup = screen.getByLabelText(zh.account.cliUpdates);
+  popup.getBoundingClientRect = () => new DOMRect(480, 460, 320, 100);
+  const browser = new DOMRect(400, 0, 400, 560);
+  expect(occluded(browser)).toBe(true);
+  expect(occluded(new DOMRect(0, 0, 400, 560))).toBe(false);
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(occluded(browser)).toBe(false);
+});
 it("在状态栏展开 CLI 更新并全部更新，重新检测无更新后隐藏", async () => {
   vi.mocked(refreshProfileUsage).mockResolvedValue(usage([20]));
   const info = { installed_version: "1", latest_version: "2", update_available: true };
@@ -142,6 +173,22 @@ describe("ChatStatusBar 底部状态条", () => {
     expect(fmtResetShort("2026-11-28T00:12:00Z", now)).toBe("12m");
     expect(fmtResetShort("2026-11-28T03:39:00Z", now)).toBe("3h 39m");
     expect(fmtResetShort("2026-12-01T13:00:00Z", now)).toBe("3d 13h");
+  });
+
+  it("当前 API 账号只统计今天的本地 token，包含缓存", async () => {
+    vi.mocked(getAccounts).mockResolvedValue([acctRow("claude", {
+      account: null, active_is_api: true, active_profile_id: "relay", usage_supported: false,
+    })] as never);
+    const bucket = { startMs: Date.now(), input: 100, output: 20, cacheRead: 30, cacheWrite: 5 };
+    vi.mocked(profileTokenUsage).mockResolvedValue({ supported: true, bucketMs: 900000,
+      buckets: [bucket, { ...bucket, startMs: 0 }] });
+    render(bar());
+    const chip = await screen.findByTestId("chat-statusbar-usage");
+    await waitFor(() => expect(chip.textContent).toContain("今天 155 tokens"));
+    expect(profileTokenUsage).toHaveBeenCalledWith("claude", "relay");
+    expect(refreshProfileUsage).not.toHaveBeenCalled();
+    fireEvent.click(chip);
+    expect(screen.getByRole("menu").textContent).toContain("155 tokens");
   });
 
   it("切到 API 账号后不再挂着上一个账号的官方额度", async () => {

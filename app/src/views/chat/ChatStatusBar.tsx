@@ -2,8 +2,12 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { MemoryNotice } from "./MemoryNotice";
 import { AgentUpdateBadge } from "./AgentUpdateBadge";
+import { useUsageProviders, type UsageProvider } from "./useUsageProviders";
+import { fmtTokens } from "./ContextMeter";
+import { byHour, sumSlots, totalTokens } from "../usage/tokenBuckets";
+import { MeowoUpdateBadge } from "./MeowoUpdateBadge";
 import { SidebarUsageWarning } from "./SidebarUsageWarning";
-import { usageName, getAccounts, getSettings, listProfiles, type AgentId, type ProfileView } from "../../api";
+import { getSettings, type ProfileView } from "../../api";
 import { useAgents } from "../../useAgents";
 import type { Dict } from "../../i18n/zh";
 import { useDismissable } from "../../hooks/useDismissable";
@@ -43,7 +47,7 @@ type T = Dict;
  * - 没有「使用详情与历史」：Meowo 没有 token 用量统计页，放一个点了没去处的入口是骗人。
  * - 账号行点了不切换账号：切换账号在设置里做，那边会问已开的对话要不要跟着换。
  */
-export function ChatStatusBar({ inSidebar = false }: { inSidebar?: boolean }) {
+export function ChatStatusBar({ inSidebar = false, sessionId }: { inSidebar?: boolean; sessionId?: number }) {
   const t = useT();
   const display = useUsageDisplay();
   const mode = useUsageMode();
@@ -64,8 +68,11 @@ export function ChatStatusBar({ inSidebar = false }: { inSidebar?: boolean }) {
   useEffect(() => { getSettings().catch(() => setPollingOff((v) => v ?? [])); }, []);
   const polls = (p: string) => pollingOff !== null && !pollingOff.includes(p);
   useUsageCacheVersion();
-  const loaded = useUsageProviders(`${accountsKey}#${profileTick}`);
-  const providers = loaded ?? [];
+  const now = useMinuteClock();
+  const [tokenTick, setTokenTick] = useState(0);
+  const loaded = useUsageProviders(`${accountsKey}#${profileTick}`, Math.floor(now / 60000), tokenTick);
+  const providers = (loaded ?? []).filter((o) => !o.api);
+  const apiRows = (loaded ?? []).filter((o) => o.api);
   const [open, setOpen] = useState(false);
   const providersRef = useRef(providers);
   providersRef.current = providers;
@@ -77,20 +84,20 @@ export function ChatStatusBar({ inSidebar = false }: { inSidebar?: boolean }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
   useDismissable(wrapRef, { open, onClose: () => setOpen(false), escFocusReturn: () => opener.current });
-  const now = useMinuteClock();
   const compactBar = mode === "compact";
 
   // 照 Orca：一行并排所有已登录 agent，按 Orca 的固定次序排。还没读到、或者根本查不了（没订阅）时
   // 不占位置（Orca isProviderConfigured）；读到过数字之后出错照样留着，带个警示号。
-  const chips: Chip[] = providers
-    .map((o) => ({ provider: o.provider, name: o.name, profile: o.profile, state: usageStateOf(o.provider, o.profile) }))
-    .filter((c) => chipVisible(c.state))
+  const chips: Chip[] = (loaded ?? [])
+    .map((o) => ({ ...o, state: usageStateOf(o.provider, o.profile) }))
+    .filter((c) => c.api || chipVisible(c.state))
     .sort((a, b) => usageRank(a.provider) - usageRank(b.provider));
   // 窄侧栏在折叠多家用量时会把登录提示一并藏进 +N。单列提示，有缓存的用量仍保留。
   const expired = inSidebar ? chips.filter((c) => c.state.failure?.kind === "expired") : [];
   const rowChips = chips.filter((c) => !expired.includes(c) || usedSections(c.state.usage?.lanes).length > 0);
   const refreshing = providers.some((o) => usageStateOf(o.provider, o.profile).fetching);
   const refreshAll = () => {
+    if (apiRows.length) setTokenTick((tick) => tick + 1);
     providers.forEach((o) => { void loadUsage(o.provider, o.profile, true); });
   };
 
@@ -116,7 +123,7 @@ export function ChatStatusBar({ inSidebar = false }: { inSidebar?: boolean }) {
       >
         {open && (
           <Roster
-            providers={providers.filter((o) => getUsageEntry(o.provider, o.profile)?.failure?.kind !== "unsupported" || !!getUsageEntry(o.provider, o.profile)?.usage)}
+            providers={(loaded ?? []).filter((o) => o.api || getUsageEntry(o.provider, o.profile)?.failure?.kind !== "unsupported" || !!getUsageEntry(o.provider, o.profile)?.usage)}
             display={display}
             mode={mode}
             now={now}
@@ -127,15 +134,16 @@ export function ChatStatusBar({ inSidebar = false }: { inSidebar?: boolean }) {
           />
         )}
       </UsageArea>
-      <MemoryNotice />
+      <MemoryNotice key={sessionId} sessionId={sessionId} />
       <AgentUpdateBadge />
+      <MeowoUpdateBadge />
       {providers.map((o) => <UsagePoller key={o.provider} provider={o.provider} profile={o.profile} poll={polls(o.provider)} />)}
     </div>
   );
 }
 
 /** 状态条上的一家。 */
-type Chip = { provider: string; name: string; profile: string | null; state: UsageState };
+type Chip = UsageProvider & { state: UsageState };
 
 /** 一家要不要占一格（Orca isProviderConfigured）：名单里都是已登录、能查用量的，所以还在读的先占一格「···」；
  *  只有查了才知道查不了（没订阅）、又没有旧数字的不占。其余错误（过期、网络……）占一格带警示号。 */
@@ -205,7 +213,11 @@ function UsageArea({ chips, expired, display, mode, compactBar, now, t, wrapRef,
   const shownChips = chips.filter((c) => !layout.collapsed.includes(c.provider));
   const hiddenChips = chips.filter((c) => layout.collapsed.includes(c.provider));
   const showUnit = shownChips.some((c) => usedSections(c.state.usage?.lanes).length > 0);
-  const segment = (c: Chip, segMode: UsageMode, segNarrow: boolean) => (
+  const segment = (c: Chip, segMode: UsageMode, segNarrow: boolean) => c.api ? (
+    <span className="ou-seg" data-tip={t.account.tokenScopeTip}>
+      <ProviderIcon provider={c.provider} />{tokenLabel(c, t)}
+    </span>
+  ) : (
     <Segment provider={c.provider} state={c.state} sections={usedSections(c.state.usage?.lanes)} mode={segMode} narrow={segNarrow} agentName={c.name} display={display} now={now} t={t} />
   );
   return (
@@ -272,6 +284,7 @@ function MoreChip({ count, total, title }: { count: number; total: number; title
 
 /** 收进「+N」的那家在提示里怎么写（Orca formatUsageChipTitle）：名字 + 最紧那一项。 */
 function chipTitle(c: Chip, display: UsageDisplay, t: T): string {
+  if (c.api) return `${c.name} ${tokenLabel(c, t)}`;
   const head = tightest(usedSections(c.state.usage?.lanes), "all");
   return head ? `${c.name} ${panelLabel(head, t)} ${shown(head.used, display)}%` : c.name;
 }
@@ -451,7 +464,12 @@ function Roster({ providers, display, mode, now, t, refreshing, onRefreshAll, on
       {/* 照 Orca「所有代理」：每家能查用量的 agent 一行（主人 2026-11-30：
           「orca 上可以显示我的所有供应商账号，meowo 只显示了 claude」）。 */}
       <div className="ou-roster-providers">
-        {rosterOrder(providers).map((o) => <UsageProviderRow key={o.provider} provider={o.provider} profile={o.profile} agentName={o.name} {...rowProps} />)}
+        {rosterOrder(providers).map((o) => o.api ? (
+          <button key={o.provider} type="button" className="ou-item" onClick={manage} data-tip={t.account.tokenScopeTip}
+            onPointerEnter={() => { clearHover(); setPanel(null); }}>
+            <ProviderIcon provider={o.provider} />{o.name} · API · {tokenLabel(o, t)}
+          </button>
+        ) : <UsageProviderRow key={o.provider} provider={o.provider} profile={o.profile} agentName={o.name} {...rowProps} />)}
       </div>
       <div className="ou-rule" />
       <button type="button" className="ou-item ou-roster-foot" onClick={manage} onPointerEnter={() => { clearHover(); setPanel(null); }}>
@@ -462,7 +480,12 @@ function Roster({ providers, display, mode, now, t, refreshing, onRefreshAll, on
   );
 }
 
-type UsageProvider = { provider: string; name: string; profile: string | null };
+
+function tokenLabel(o: UsageProvider, t: T) {
+  if (o.tokens === undefined) return "···";
+  if (o.tokens === null) return "—";
+  return `${t.account.tokenRangeToday} ${fmtTokens(o.tokens)} tokens`;
+}
 
 /** 状态条上各家的次序，照 Orca use-status-bar-controller 的 rosterProviders（Claude → Codex → Antigravity →
  *  OpenCode Go → Kimi，跟当前对话是哪家无关）。纯展示用的次序表；不认识的排在最后、保持原序。 */
@@ -480,35 +503,6 @@ function rosterOrder(providers: UsageProvider[]): UsageProvider[] {
     .map((o) => ({ o, u: used(o), r: usageRank(o.provider) }))
     .sort((a, b) => b.u - a.u || a.r - b.r)
     .map((e) => e.o);
-}
-
-/** 能查用量的 agent（已登录、有用量能力、没走中转），带上它当前用的账号。`reloadKey` 变了重读
- *  （设置里换了当前账号）。 */
-function useUsageProviders(reloadKey: string): UsageProvider[] | null {
-  const { agents } = useAgents();
-  // null = 还没读完：这时不写「使用量」占位，免得先闪一下再换成各家。
-  const [list, setList] = useState<{ provider: string; profile: string | null }[] | null>(null);
-  useEffect(() => {
-    let alive = true;
-    getAccounts()
-      .then((accts) => {
-        const wanted = accts.filter((a) => a.account != null && (a.usage_supported_any ?? a.usage_supported) && !a.relay_enabled);
-        return Promise.all(wanted.map((a) =>
-          listProfiles(a.provider as AgentId)
-            .then((rows) => {
-              const active = rows.find((p) => p.active);
-              // 当前账号得是登录着的：要重新登录的账号查了也只会回「需要登录」。
-              // API 账号没有官方用量可查。
-              return active && !active.api && isSignedIn(active) ? { provider: a.provider, profile: active.id } : null;
-            })
-            .catch(() => ({ provider: a.provider, profile: null })),
-        ));
-      })
-      .then((rows) => { if (alive) setList(rows.filter((r): r is { provider: string; profile: string | null } => r !== null)); })
-      .catch(() => { if (alive) setList([]); });
-    return () => { alive = false; };
-  }, [reloadKey]);
-  return list?.map((o) => ({ ...o, name: usageName(agents ?? [], o.provider) })) ?? null;
 }
 
 type RowShared = {

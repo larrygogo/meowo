@@ -30,6 +30,17 @@
     },
     "concept": {
       "subagent": "子任务"
+    },
+    "notify": {
+      "needs_you": "需要你决定",
+      "done": "做完了",
+      "info": "消息",
+      "progress": "任务进度",
+      "preview": "可以预览",
+      "review": "待验收",
+      "action": "需要你操作",
+      "warning": "风险提示",
+      "error": "任务失败"
     }
   },
   "en": {
@@ -63,6 +74,17 @@
     },
     "concept": {
       "subagent": "Subtask"
+    },
+    "notify": {
+      "needs_you": "Decision needed",
+      "done": "Task complete",
+      "info": "Info",
+      "progress": "Task progress",
+      "preview": "Ready to preview",
+      "review": "Ready for review",
+      "action": "Action required",
+      "warning": "Warning",
+      "error": "Task failed"
     }
   }
 }

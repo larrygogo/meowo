@@ -42,7 +42,8 @@ pub(super) fn normalize(line: &str) -> String {
 
 fn eligible(line: &str) -> bool {
     let lower = line.to_lowercase();
-    if line.chars().count() > 180
+    if transient(line)
+        || line.chars().count() > 180
         || line.chars().any(char::is_control)
         || line.contains(['?', '？', '@', '=', ':', '：', '/'])
         || sensitive(line)
@@ -102,7 +103,9 @@ fn candidate(line: &str, scopes: &Scopes) -> Option<(String, String)> {
 }
 
 pub(super) fn scan(db: &Connection) -> rusqlite::Result<()> {
-    if !automation::enabled(db, "")? { return Ok(()); }
+    if !automation::enabled(db, "")? {
+        return Ok(());
+    }
     let path = crate::db_path().with_file_name("chat-journal.db");
     if !path.is_file() {
         return Ok(());
@@ -111,15 +114,24 @@ pub(super) fn scan(db: &Connection) -> rusqlite::Result<()> {
     let Ok(store) = crate::open_store(&crate::db_path()) else {
         return Ok(());
     };
-    let resolve = |sid| {
-        store
-            .session_cwd(sid)
-            .ok()
-            .flatten()
-            .filter(|dir| automation::allowed(db, dir).unwrap_or(false))
-            .map(|dir| Scopes::resolve(Path::new(&dir), None))
-    };
-    replay(db, &journal, resolve)
+    let hubs = db
+        .prepare(
+            "SELECT hub FROM memory_auto WHERE enabled=1 AND hub<>'' AND hub<>'manual-review'",
+        )?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for hub in hubs {
+        let workspace = Scopes::resolve(Path::new(&hub), None);
+        if workspace.workspace.is_empty() {
+            continue;
+        }
+        replay(db, &journal, &hub, |sid| {
+            let dir = store.session_cwd(sid).ok().flatten()?;
+            (dir == hub && automation::allowed(db, &hub).unwrap_or(false))
+                .then(|| Scopes::resolve(Path::new(&dir), None))
+        })?;
+    }
+    Ok(())
 }
 
 pub(super) mod semantic;
@@ -127,11 +139,12 @@ pub(super) mod semantic;
 fn replay(
     db: &Connection,
     journal: &Connection,
+    hub: &str,
     resolve: impl Fn(i64) -> Option<Scopes>,
 ) -> rusqlite::Result<()> {
     let mut cursor: i64 = db.query_row(
-        "SELECT COALESCE(MAX(cursor),0) FROM memory_scan WHERE id=1",
-        [],
+        "SELECT COALESCE(MAX(cursor),0) FROM memory_workspace_scan WHERE hub=?",
+        [hub],
         |row| row.get(0),
     )?;
     let mut scopes = std::collections::HashMap::new();
@@ -163,10 +176,17 @@ fn replay(
                 continue;
             };
             if let Some((key, note)) = candidate(&text, scope) {
-                insert(db, &key, sid, &note, true, false)?;
+                let known: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM memory_sources WHERE session=? AND digest=?)",
+                    params![sid, Sha256::digest(note.as_bytes()).to_vec()],
+                    |row| row.get(0),
+                )?;
+                if !known {
+                    insert(db, &key, sid, &note, true, false)?;
+                }
             }
         }
-        db.execute("INSERT INTO memory_scan VALUES(1,?) ON CONFLICT(id) DO UPDATE SET cursor=max(cursor,excluded.cursor)",[cursor])?;
+        db.execute("INSERT INTO memory_workspace_scan VALUES(?,?) ON CONFLICT(hub) DO UPDATE SET cursor=max(cursor,excluded.cursor)",params![hub,cursor])?;
     }
     Ok(())
 }
@@ -194,7 +214,7 @@ fn history_review_and_replay() {
             .unwrap();
     }
     let run = || {
-        replay(&db, &journal, |_| {
+        replay(&db, &journal, "W", |_| {
             Some(Scopes {
                 project: "A".into(),
                 workspace: "W".into(),
@@ -206,9 +226,9 @@ fn history_review_and_replay() {
     let items = entries(&db, None).unwrap();
     assert_eq!(items.len(), 1);
     assert!(!items[0].pending);
-    assert_eq!(ranked(&db, "A", "").unwrap().len(), 1);
+    assert_eq!(ranked(&db, "A", "Bun").unwrap().len(), 1);
     forget(&db, items[0].id).unwrap();
-    db.execute("DELETE FROM memory_scan", []).unwrap();
+    db.execute("DELETE FROM memory_workspace_scan", []).unwrap();
     run();
     assert!(entries(&db, None).unwrap().is_empty());
 }

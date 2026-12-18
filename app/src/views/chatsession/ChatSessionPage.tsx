@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, t
 import { COMPACTING_ACTIVITY } from "../../activity";
 import { agentName as apiAgentName, clearChatContext, continueChatTurn, historyTone, takeoverChatSession, undoChatTurn, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
 import { formatBackendError } from "../../i18n/errors";
+import { useEarlierSentinel } from "../../features/timeline/useEarlierSentinel";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
 import { icClock } from "../../icons/glyphs.chat";
@@ -29,7 +30,7 @@ import { runningPlaceholder, runningSendMode } from "../chat/sendCopy";
 import { SessionAliveContext, turnActivityOf } from "../chat/toolState";
 import { TranscriptSearch } from "../chat/TranscriptSearch";
 import { useOverlayMetrics } from "../chat/useOverlayMetrics";
-import { ANCHOR_PX, useStickToBottom } from "../chat/useStickToBottom";
+import { ANCHOR_PX, FOLLOW_PX, useStickToBottom } from "../chat/useStickToBottom";
 import { useDismissKeyboardOnDrag } from "../chat/useDismissKeyboardOnDrag";
 import { NewRowsContext, useNewRowsMarker } from "../chat/newRows";
 import { UserMessageNav } from "../chat/UserMessageNav";
@@ -37,8 +38,8 @@ import { JumpToLatest } from "../chat/JumpToLatest";
 import { ChatComposer, type ComposerDraft } from "./ChatComposer";
 import { chatSettingsComposeItem } from "../../features/modelMode/composeBarItems";
 import {
-  journalContentCount, journalUnseenKind, journalDockFacts, journalHasOutput, journalLastUserAt, journalLiveTool, journalNavEntries,
-  journalPromptHistory, journalShowsAnything,
+  journalCompacting, journalContentCount, journalUnseenKind, journalDockFacts, journalHasOutput, journalLiveTool, journalNavEntries,
+  journalPromptHistory, journalShowsAnything, journalTurnStartedAt,
 } from "./journalFacts";
 import { JournalTranscript } from "./JournalTranscript";
 import type { TaskUpdateCache } from "../../chat/transcriptTodos";
@@ -375,7 +376,7 @@ export function ChatSessionPage(props: Props) {
   const newRows = useNewRowsMarker({ memoryKey: `chat:${sessionId}`, view: rowsView, visible: active, scrollRef, reveal: revealAt });
   useOverlayMetrics({ overlayRef, scrollRef, followRef, touchingRef });
 
-  // 加载更早：顶部哨兵滚到离顶不到 200px 自动翻一页（人已离开底部或内容不满一屏时），不摆按钮；失败时露重试。前插后保持当前看的那一行不动。
+  // 前插历史后保持当前看的那一行不动；加载失败时在顶部露出重试。
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [earlierError, setEarlierError] = useState(false);
   useEffect(() => {
@@ -393,6 +394,8 @@ export function ChatSessionPage(props: Props) {
       // 等历史返回再量，保留请求期间从目录跳转后的阅读位置。
       const el = scrollRef.current;
       const distance = el ? el.scrollHeight - el.scrollTop : 0;
+      // 只有原本贴底时才放宽误差，否则短首屏刚上翻就会被拉回底部。
+      const threshold = followRef.current ? ANCHOR_PX : FOLLOW_PX;
       // 跳过一次自动吸底，否则用户会被弹回最新消息；落位后按位置重算吸底状态（同终端会话的做法）。
       followRef.current = false;
       requestAnimationFrame(() => {
@@ -404,7 +407,7 @@ export function ChatSessionPage(props: Props) {
         node.style.scrollBehavior = "auto";
         node.scrollTop = node.scrollHeight - distance;
         node.style.scrollBehavior = behavior;
-        const at = node.scrollHeight - node.scrollTop - node.clientHeight <= ANCHOR_PX;
+        const at = node.scrollHeight - node.scrollTop - node.clientHeight <= threshold;
         followRef.current = at;
         setAtBottom(at);
       });
@@ -414,26 +417,13 @@ export function ChatSessionPage(props: Props) {
       if (sessionRef.current === sid) setLoadingEarlier(false);
     }
   };
-  const loadEarlierRef = useRef(loadEarlier);
-  loadEarlierRef.current = loadEarlier;
-  const sentinelRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const node = sentinelRef.current;
-    if (!node || typeof IntersectionObserver !== "function" || earlierError) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting) || loadingEarlier) return;
-      // 贴底时不翻页，除非内容还不满一屏（滚不动也离不开底部，不补就看不到更早的）。
-      const root = scrollRef.current;
-      if (followRef.current && root && root.scrollHeight > root.clientHeight) return;
-      void loadEarlierRef.current();
-    }, { root: scrollRef.current ?? null, rootMargin: "200px 0px 0px 0px" });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [journal.hasMore, loadingEarlier, earlierError, followRef]);
+  const sentinelRef = useEarlierSentinel({
+    scrollRef, followRef, loadEarlier, enabled: active && journal.hasMore && !loadingEarlier && !earlierError,
+  });
 
   // 运行条：压缩中的说法顶替首行；次行是还没回执的那一步工具调用。
   const cliStatusStore = useCliStatusStore();
-  const compacting = history?.currentActivity === COMPACTING_ACTIVITY;
+  const compacting = useMemo(() => journalCompacting(entries), [entries]) || history?.currentActivity === COMPACTING_ACTIVITY;
   const liveTool = useMemo(() => journalLiveTool(entries, t), [entries, t]);
   const runningActivity = compacting ? null
     : liveTool ?? (history?.currentActivity ? runningActivityView(history.currentActivity, t.chat.compacting, t.chat.running) : null);
@@ -447,7 +437,7 @@ export function ChatSessionPage(props: Props) {
   const runningSinceRef = useRef<number | null>(null);
   if (!running) runningSinceRef.current = null;
   else runningSinceRef.current ??= Date.now();
-  const lastUserAt = useMemo(() => journalLastUserAt(entries), [entries]);
+  const turnStartedAt = useMemo(() => journalTurnStartedAt(entries), [entries]);
   const navEntries = useMemo(() => journalNavEntries(entries), [entries]);
   // 停靠栏：任务清单的 TaskUpdate 解析按条目 id 缓存（同终端会话 DockWork 里那份的理由），换会话整只丢。
   const dockActivity = turnActivityOf(tone);
@@ -496,12 +486,12 @@ export function ChatSessionPage(props: Props) {
           </SessionAliveContext.Provider>
           <JumpToLatest atBottom={atBottom} running={running} unseenCount={unseenCount} onJump={jumpToLatest} />
         </>}
-        <TurnAnnouncer running={ready && running} sessionId={sessionId} />
+        <TurnAnnouncer running={ready && running} sessionId={sessionId} compacting={compacting} />
         <CardAnnouncer />
         {ready && running && (
           <RunningBar
             store={cliStatusStore}
-            turnStartedAt={lastUserAt ?? runningSinceRef.current}
+            turnStartedAt={turnStartedAt ?? runningSinceRef.current}
             override={compacting ? t.chat.compacting : null}
             fallbackVerb={hasOutput ? t.chat.working : t.chat.requesting}
             activity={runningActivity}

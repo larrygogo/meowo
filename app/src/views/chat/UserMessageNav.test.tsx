@@ -236,6 +236,24 @@ describe("UserMessageNav", () => {
     expect(button.getAttribute("aria-current")).toBe("true");
   });
 
+  it.each([
+    { width: 820, touch: false, show: false },
+    { width: 1280, touch: true, show: true },
+  ])("远程页按窗口宽度切换消息目录（$width px，触屏 $touch）", ({ width, touch, show }) => {
+    vi.stubGlobal("__MEOWO_REMOTE__", true);
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: (touch && query.includes("(hover: none)")) || width <= Number(query.match(/max-width: (\d+)px/)?.[1]),
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+    try {
+      const scrollRef = createRef<HTMLElement>();
+      render(<UserMessageNav items={[user("a", "第一条"), user("b", "第二条")]} scrollRef={scrollRef} />);
+      expect(!!screen.queryByRole("navigation")).toBe(show);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("触屏/窄窗命中隐藏查询时不渲染、不挂滚动监听", () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     try {

@@ -169,7 +169,15 @@ impl PtyHost for AppPtyHost {
         tool: &str,
         args: &Value,
     ) -> Result<Value, String> {
-        if tool == "memory_save" {
+        if tool == "memory_forget" {
+            crate::shared_memory::maintenance::request_forget(session_id,args)
+        } else if tool == "memory_search" {
+            crate::shared_memory::agent_search(session_id,args)
+        } else if tool == "memory_feedback" {
+            crate::shared_memory::feedback(session_id,args)
+        } else if tool == "memory_update" && (args["supersedes"].as_i64().is_none() || args["version"].as_i64().is_none()) {
+            Err("memory/stale".into())
+        } else if matches!(tool, "memory_save" | "memory_update") {
             crate::shared_memory::agent_save(session_id, args)
         } else if tool == "memory_review" {
             crate::shared_memory::submit_review(session_id, args)
@@ -179,8 +187,8 @@ impl PtyHost for AppPtyHost {
             if let Some(cwd) = crate::open_store(&crate::db_path()).ok().and_then(|store| store.session_cwd(session_id).ok().flatten()) {
                 text.push_str(&crate::workspace::shared_rules::direct(&crate::workspace::root(), std::path::Path::new(&cwd)));
                 text.push_str(&crate::shared_memory::review_prompt(session_id));
-                let query = args.get("query").and_then(Value::as_str).unwrap_or_default();
-                text.push_str(&crate::shared_memory::recall(std::path::Path::new(&cwd), query, session_id, args.get("project").and_then(Value::as_str)));
+                let query = crate::shared_memory::query_text(args);
+                text.push_str(&crate::shared_memory::recall(std::path::Path::new(&cwd), &query, session_id, args.get("project").and_then(Value::as_str)));
             }
             Ok(serde_json::json!({ "text": text }))
         } else if tool == "send_image" {
@@ -195,6 +203,8 @@ impl PtyHost for AppPtyHost {
             crate::chat_forms::ask_form(args)
         } else if tool == "show_html" {
             crate::chat_views::show_html(args)
+        } else if tool == "show_copyable" {
+            crate::chat_copy::show_copyable(args)
         } else if tool == "notify_user" {
             match app() {
                 Some(app) => crate::chat_files::notify_user(&app, session_id, args),

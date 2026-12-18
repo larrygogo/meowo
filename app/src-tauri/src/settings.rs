@@ -363,6 +363,9 @@ pub(crate) struct Settings {
     /// tailscale 模式找不到接口时拒绝启动而非回退 0.0.0.0（见 remote.rs resolve_bind_addr）。
     #[serde(default = "default_remote_bind")]
     pub(crate) remote_access_bind: String,
+    /// 留空时不联系协商服务，升级不会自动开启跨网直连。
+    #[serde(default)]
+    pub(crate) remote_direct_origin: String,
     /// 手机预览（remote_preview.rs）：手机上点对话里的本机链接，经远程桥旁开一个端口代理到
     /// 电脑上的 dev server。缺省开（leader 2026-11-24 关卡 B 选「远程访问开着就自动可用」），
     /// 只在远程访问开着时生效；关掉后已开的预览代理立即回收。
@@ -460,6 +463,7 @@ impl Default for Settings {
             remote_access_enabled: false,
             remote_access_port: default_remote_port(),
             remote_access_bind: default_remote_bind(),
+            remote_direct_origin: String::new(),
             remote_preview_enabled: true,
             remote_access_token: String::new(),
             bark_url: String::new(),
@@ -527,8 +531,6 @@ pub(crate) fn tr(lang: &str, key: &str) -> &'static str {
     match (lang, key) {
         ("en", "notify.open") => "Open session",
         ("en", "notify.pushTest") => "Phone push is working",
-        ("en", "notify.agentNeedsYou") => "AI needs you",
-        ("en", "notify.agentSays") => "Message from AI",
         ("en", "tray.chat") => "Open chat window",
         ("en", "tray.recall") => "Recall sticker",
         ("en", "tray.guide") => "Getting started",
@@ -562,8 +564,6 @@ pub(crate) fn tr(lang: &str, key: &str) -> &'static str {
         ("en", "menu.close") => "Close Window",
         (_, "notify.open") => "打开会话",
         (_, "notify.pushTest") => "手机推送已接通",
-        (_, "notify.agentNeedsYou") => "AI 需要你决定",
-        (_, "notify.agentSays") => "AI 提醒你",
         (_, "tray.chat") => "打开对话窗口",
         (_, "tray.recall") => "找回贴纸",
         (_, "tray.guide") => "使用引导",

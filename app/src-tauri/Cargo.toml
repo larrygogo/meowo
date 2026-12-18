@@ -105,6 +105,8 @@ encoding_rs = "0.8"
 ureq = { version = "2", features = ["json", "socks-proxy", "native-certs"] }
 # 直下安装要校验二进制的 SHA-256（Phase 3 曾随 codex setup 迁走，现因 run_direct_install 复用）
 sha2 = "0.10"
+# WebRTC 的 STUN MESSAGE-INTEGRITY（RFC 8445），沿用 rustls 依赖的实现。
+ring = "0.17"
 rusqlite = { workspace = true }
 # /download 流式下载：mpsc 接收端实现 Stream（axum 已间接依赖，不新增下载量）。
 futures-core = "0.3"
@@ -129,7 +131,7 @@ flate2 = "1"
 # tokio 经 tauri 传递引入，但 tauri 默认不开 net（现由 updater→reqwest 链传递打开）——
 # 远程桥的 TcpListener 依赖它，显式声明不把编译成败押在别人的依赖树上。
 # time：更新下载的停顿看门狗（lib.rs stall_watchdog）要 tokio::time::sleep。
-tokio = { version = "1", features = ["net", "sync", "time", "io-util", "rt"] }
+tokio = { version = "1", features = ["net", "sync", "time", "io-util", "rt", "macros"] }
 # 手机预览代理（remote_preview.rs）：要逐个改写请求/响应头、透传 websocket 升级，axum 的路由层
 # 用不上，直接用 hyper 的连接级 API。四个都已在依赖树里（axum / reqwest 传递引入，lock 已锁），零新增。
 # io-util：websocket 升级后两端对拷（copy_bidirectional）；rt：task_local 把 /rpc 的 Host 带给 preview_open。
@@ -152,7 +154,7 @@ sysinfo = "0.32"
 # codex hook 预信任的 trusted_hash 计算（SHA-256）。
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_Foundation", "Win32_System_Threading", "Win32_System_Power", "Win32_System_Diagnostics_ToolHelp", "Win32_NetworkManagement_IpHelper", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_Security_Cryptography", "Win32_Security_Credentials", "Win32_System_DataExchange", "Win32_System_Console", "Wdk_System_Threading", "Win32_Storage_FileSystem", "Win32_System_JobObjects"] }
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_Foundation", "Win32_System_Threading", "Win32_System_Power", "Win32_System_Diagnostics_ToolHelp", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_Security_Cryptography", "Win32_Security_Credentials", "Win32_System_DataExchange", "Win32_System_Console", "Wdk_System_Threading", "Win32_Storage_FileSystem", "Win32_System_JobObjects"] }
 uiautomation = "0.25"
 tauri-winrt-notification = "0.7"
 # 点击 toast 后从"通知中心"移除本应用的已投递通知（tauri-winrt-notification 本身不暴露历史清除）。

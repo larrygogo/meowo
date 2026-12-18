@@ -95,12 +95,42 @@ export function journalLastUserAt(list: readonly JournalItem[]): number | null {
   return users.length > 0 ? users[users.length - 1].createdAt : null;
 }
 
+/**
+ * 当前运行中回合的开始时刻（毫秒）；没有在跑的回合行时退回最后一条用户消息的时刻。
+ * 长回合超过首屏 200 条分页时，用户消息已被裁出首屏，而后端会在 `JournalBatch.turns` 里
+ * 补回被裁掉的回合行（含 `startedAt`），优先用它能避免每次进入会话计时都从 0 开始（2026-12-17）。
+ */
+export function journalTurnStartedAt(list: readonly JournalItem[]): number | null {
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const item = list[index];
+    if (item.body.kind !== "turn") continue;
+    if (item.body.state === "running") return item.body.startedAt ?? item.createdAt;
+    break;
+  }
+  return journalLastUserAt(list);
+}
+
 /** 用户消息导航。新时间线每条用户消息各有锚点（不像终端会话把连续纯图消息并成一组），所以逐条列。 */
 export function journalNavEntries(list: readonly JournalItem[]): UserNavEntry[] {
   return journalUserMessages(list).flatMap((message) => {
     const entry = userNavEntry(message.id, message.text);
     return entry ? [entry] : [];
   });
+}
+
+/** 压缩被打断时可能只收到回合结束。只看最后一回合，长回合的首行可能还在上一页。 */
+export function journalCompacting(list: readonly JournalItem[]): boolean {
+  let pending: JournalItem | undefined;
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const item = list[index];
+    const body = item.body;
+    if (body.kind === "turn") return body.state === "running" && pending?.turnId === body.turnId;
+    if (pending || body.kind !== "status") continue;
+    if (body.presentation === "compacting") pending = item;
+    // 旧版 Codex 的 thread/compacted 单独写一条完成记录。
+    if (body.presentation === "compaction" || body.presentation === "interrupted" || body.presentation === "error") return false;
+  }
+  return pending !== undefined;
 }
 
 /** 正在跑的回合里，最后一条还没收场的工具调用怎么写在运行条上；没有在跑的回合或没有在跑的调用为 null。 */

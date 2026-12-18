@@ -18,6 +18,7 @@ import { userNavEntries } from "../chat/UserMessageNav";
 import {
   journalCalls, journalContentCount, journalConversationLines, journalDockFacts, journalHasOutput, journalLastUserAt,
   journalLiveTool, journalNavEntries, journalPromptHistory, journalRecentTexts, journalShowsAnything, journalTurnCalls,
+  journalTurnStartedAt,
 } from "./journalFacts";
 import { promptRecallText } from "../chat/promptRecall";
 
@@ -273,5 +274,24 @@ describe("日志侧与 ChatItem 侧不一样、日志侧对的地方", () => {
     const live: SessionLive = { activity: "running", alive: true };
     expect(journalDockFacts(list, live, new Map()).backgroundTasks.subagents.map((task) => task.state)).toEqual(["stop"]);
     expect(chatDockTimeline(journalToChatItems(list), live).backgroundTasks.subagents.map((task) => task.state)).toEqual(["run"]);
+  });
+
+  // 2026-12-17 用户实拍：单回合超过 200 条分页后用户消息不在首屏，但后端经 turns 补回了运行中回合行。
+  it("长回合超过首屏分页：用户消息不在列表里时，journalTurnStartedAt 仍从运行中回合行取真实起点", () => {
+    const startedAt = 1_797_491_672_719;
+    const list: JournalItem[] = [
+      { id: "turn:t1", ord: 1, seq: 1, turnId: "t1", createdAt: startedAt, updatedAt: startedAt, body: { kind: "turn", turnId: "t1", state: "running", startedAt } },
+      { id: "a1", ord: 250, seq: 250, turnId: "t1", createdAt: startedAt + 60_000, updatedAt: startedAt + 60_000, body: { kind: "message", role: "assistant", text: "还在跑", state: "completed" } },
+      { id: "c1", ord: 251, seq: 251, turnId: "t1", createdAt: startedAt + 61_000, updatedAt: startedAt + 61_000, body: { kind: "tool_call", name: "shell", toolKind: "run", title: "cargo test", detail: { kind: "command", command: "cargo test", description: "跑测试" }, state: "running" } },
+    ];
+    expect(journalLastUserAt(list)).toBeNull();
+    expect(journalTurnStartedAt(list)).toBe(startedAt);
+    expect(journalLiveTool(list, zh)?.text).toBe("跑测试");
+    // 回合结束后不再沿用旧回合的 startedAt，退回最后一条用户消息（本页没有则为 null）。
+    const done: JournalItem[] = [
+      { ...list[0], seq: 252, updatedAt: startedAt + 70_000, body: { kind: "turn", turnId: "t1", state: "completed", startedAt, completedAt: startedAt + 70_000 } },
+      ...list.slice(1),
+    ];
+    expect(journalTurnStartedAt(done)).toBeNull();
   });
 });

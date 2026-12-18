@@ -29,6 +29,52 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("RemoteAccessCard", () => {
+  it("草稿恢复只回填地址，正在用自建服务时恢复会切换服务", async () => {
+    api.getSettings.mockResolvedValue({ ...SETTINGS_DEFAULTS, remote_access_enabled: true });
+    api.remoteAccessInfo.mockResolvedValue({ enabled: true, port: 18620, token: TOKEN, ips: [], lastError: null });
+    render(<RemoteAccessCard />);
+    const input = await screen.findByLabelText(zh.remote.directOrigin) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "bad" } });
+    fireEvent.click(screen.getByRole("button", { name: "恢复默认" }));
+    expect(input.value).toBe("https://p2p.meowo.io");
+    expect(api.setSettings).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "https://meowo.demo.workers.dev" } });
+    fireEvent.click(screen.getByRole("button", { name: zh.remote.directStart }));
+    await screen.findByRole("button", { name: zh.remote.directOff });
+    fireEvent.click(screen.getByRole("button", { name: "恢复默认" }));
+    await waitFor(() => expect(api.setSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ remote_direct_origin: "https://p2p.meowo.io" }),
+    ));
+    expect(screen.queryByRole("button", { name: "恢复默认" })).toBeNull();
+  });
+
+  it("开启直连后才保存预填的服务地址", async () => {
+    api.getSettings.mockResolvedValue({ ...SETTINGS_DEFAULTS, remote_access_enabled: true });
+    api.remoteAccessInfo.mockResolvedValue({ enabled: true, port: 18620, token: TOKEN, ips: [], lastError: null });
+    render(<RemoteAccessCard />);
+    const button = await screen.findByRole("button", { name: zh.remote.directStart });
+    expect(api.setSettings).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(api.setSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ remote_direct_origin: "https://p2p.meowo.io" }),
+    ));
+  });
+
+  it("已部署的直连优先，配对链接不带 HTTP 令牌", async () => {
+    const origin = "https://meowo.demo.workers.dev";
+    const key = "ac".repeat(32);
+    api.getSettings.mockResolvedValue({ ...SETTINGS_DEFAULTS, remote_access_enabled: true, remote_direct_origin: origin });
+    api.remoteAccessInfo.mockResolvedValue({
+      enabled: true, port: 18620, token: TOKEN, direct: { origin, key },
+      ips: [{ ip: "100.64.0.7", kind: "tailscale" }], lastError: null,
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(<RemoteAccessCard />);
+    fireEvent.click(await screen.findByText(zh.remote.copy));
+    expect(writeText).toHaveBeenCalledWith(origin + "/#direct=" + key);
+  });
+
   it("开启后二维码在场,复制拿到含 token 的完整地址;有 Tailscale 默认选它", async () => {
     api.getSettings.mockResolvedValue({
       ...SETTINGS_DEFAULTS,

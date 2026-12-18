@@ -264,11 +264,11 @@ describe("有意移除的项：哪个分区都没有，搜也搜不到", () => {
 });
 
 describe("分区结构", () => {
-  it("导航 10 项分四组：AI 能力（Agent、AI 提供商账号）→ 初始设置 → 界面 → 其他", async () => {
+  it("导航 11 项分四组：AI 能力（Agent、AI 提供商账号）→ 初始设置 → 界面 → 其他", async () => {
     render(<About />);
     await screen.findByPlaceholderText(zh.settings.searchPlaceholder);
     const labels = Array.from(document.querySelectorAll(".side-nav .nav-item span:not(.nav-tag)")).map((el) => el.textContent);
-    expect(labels).toEqual(["Agent", "AI 提供商账号", "通用", "会话", "集成", "移动端", "外观", "通知", "快捷键", "关于"]);
+    expect(labels).toEqual(["Agent", "AI 提供商账号", "通用", "记忆", "会话", "集成", "移动端", "外观", "通知", "快捷键", "关于"]);
     expect(Array.from(document.querySelectorAll(".side-nav-group-title")).map((el) => el.textContent)).toEqual(["AI 能力", "初始设置", "界面", "其他"]);
     // 「AI 提供商账号」带「可选」标签：不配也能用。
     expect(document.querySelector(".side-nav .nav-item .nav-tag-muted")?.textContent).toBe(zh.settings.optionalTag);

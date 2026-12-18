@@ -9,7 +9,7 @@ import type { TurnActivity } from "./toolState";
 import { ChatCwdContext, toolSummary } from "./ToolActivity";
 import { useRememberedOpen } from "./foldMemory";
 import { NewRowsFoldMark } from "./newRows";
-import { isChoicesTool, isCompareTool, isFormTool, isViewTool } from "./imageTools";
+import { isChoicesTool, isCompareTool, isCopyTool, isFormTool, isViewTool } from "./imageTools";
 
 /// 连续活动的汇总块（对照 Kimi 的 ActivityRun）：两段正文之间 ≥2 条思考/工具收成一行摘要。
 /// 默认收起，进行中也收着：在跑时摘要写一句进行时的计数加最新调用（liveHead），停在审批、提问上写
@@ -44,6 +44,7 @@ function currentClause(steps: ProcessStep[], cwd: string | null, t: Dict, waitin
     if (isChoicesTool(item)) return { text: doing.choices, toolId: item.id };
     if (isFormTool(item)) return { text: doing.form, toolId: item.id };
     if (isViewTool(item)) return { text: doing.view, toolId: item.id };
+    if (isCopyTool(item)) return { text: doing.copy, toolId: item.id };
     const subject = clip(toolSummary(item, cwd).replace(/\/ /g, "/"));
     const verb = kind === "read" || kind === "edit" || kind === "write" || kind === "search" || kind === "web" ? doing[kind] : null;
     return { text: verb && subject ? verb(subject) : doing.other, toolId: item.id };
