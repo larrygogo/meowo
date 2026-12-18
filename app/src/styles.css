@@ -7961,6 +7961,18 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-modal.memory-review-modal .memory-review-head { flex: none; width: auto; }
 .chat-modal.memory-review-modal .memory-review-list { display: flex; flex-direction: column; }
 .chat-modal.memory-review-modal .memory-review-item { flex: none; width: auto; }
+.memory-review-note, .memory-review-actions [role="status"] {
+  color: var(--cc-text-dim);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.memory-review-note strong { display: block; color: var(--cc-text); margin-bottom: var(--sp-4); }
+.memory-review-hint { margin: 0 20px var(--sp-6); }
+.memory-review-actions { justify-content: space-between; }
+.memory-review-actions [role="group"] { gap: var(--sp-4); }
+.memory-review-actions [role="status"] { min-width: 3em; }
+.memory-review-actions [role="group"] .sbtn.sr-btn-sm { padding-inline: var(--sp-8); }
 .memory-review-body { min-width: 0; }
 .memory-review-scope { display: inline-flex; max-width: 100%; margin-top: var(--sp-6); padding: 2px var(--sp-6); border-radius: var(--radius-xs); background: var(--fill-hover); color: var(--cc-text-faint); font-size: var(--text-2xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ou-trigger.is-compact { gap: 14px; }
