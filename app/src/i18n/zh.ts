@@ -1873,7 +1873,7 @@ export const zh = {
     compareNone: "没有变化",
     compareRegion: (w: number, h: number) => `范围 ${w}×${h}`,
     compareSizes: (before: string, after: string) => `尺寸 ${before} → ${after}`,
-    compareSlider: "拖动比较改前改后，点一下看大图",
+    compareSlider: "拖动比较改前改后，点击左右侧显示整图，双击查看大图",
     compareSliderValue: (after: number) => `改后图片显示 ${after}%`,
     // 「点一个」方案卡（Meowo 的 offer_choices 工具，ChoiceCard.tsx）。
     choicesPreparing: "正在准备方案…",

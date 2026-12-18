@@ -1636,7 +1636,7 @@ export const en: Dict = {
     compareNone: "No change",
     compareRegion: (w, h) => `Area ${w}×${h}`,
     compareSizes: (before, after) => `Size ${before} → ${after}`,
-    compareSlider: "Drag to compare before and after; click to enlarge",
+    compareSlider: "Drag to compare before and after. Click either side to show that image, double-click to enlarge",
     compareSliderValue: (after) => `Showing ${after}% of the after image`,
     choicesPreparing: "Preparing options…",
     choicesFailed: "The options card didn't come through",
