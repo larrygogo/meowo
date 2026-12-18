@@ -16,7 +16,7 @@ import {
 import { useBoardRefresh } from "./hooks/useBoardRefresh";
 import { useSettingsEffect } from "./hooks/useSettings";
 import { useTauriEvent } from "./hooks/useTauriEvent";
-import type { IslandCompactStyle } from "./api";
+import type { IslandCompactStyle, Settings } from "./api";
 import { type Item, type Tab } from "./views/sticker/types";
 import { Island, IslandStrip, ISLAND_ALERT_SIZE, ISLAND_EAR, ISLAND_PILL_HEIGHT, ISLAND_STRIP_SIZE } from "./views/Island";
 import { IslandPanel } from "./views/island/IslandPanel";
@@ -100,6 +100,32 @@ function totalFor(filter: Tab, counts: LiveSessionCounts): number {
 
 
 export function App() {
+  // 灵动岛关掉后主窗口仍负责自动更新，设置变化也要能唤回它。
+  const { status: upStatus, version: upVersion } = useUpdate({ automatic: true });
+  useEffect(() => {
+    // 后开的对话窗也能取到当前状态，避免每个窗口各自检查和下载。
+    const channel = new BroadcastChannel("meowo-update");
+    const publish = () => channel.postMessage({ status: upStatus, version: upVersion });
+    channel.onmessage = ({ data }) => {
+      if (data === "request") publish();
+    };
+    publish();
+    return () => channel.close();
+  }, [upStatus, upVersion]);
+
+  const [settings, applySettings] = useState<Settings | null>(null);
+  useSettingsEffect(applySettings);
+  const visible = settings?.island_visible ?? true;
+  useEffect(() => {
+    if (visible) return;
+    void invoke("island_set_visible", { visible: false, focus: false }).catch(() => {});
+    if (isMac()) void invoke("set_menubar_status", { tone: "idle", segments: [], mood: "open" }).catch(() => {});
+  }, [visible]);
+  // 卸载后同时停掉光标和额度轮询、清空提醒队列，再显示时从收起态开始。
+  return visible ? <IslandWindow settings={settings} /> : null;
+}
+
+function IslandWindow({ settings }: { settings: Settings | null }) {
   // 启动显示闸门（W-4/W-17）：贴纸几何（尺寸/吸附边/置顶）在 settings.json，需一次 IPC 读取；
   // 读完并完成「沿用折叠 / 还原正常尺寸」之前不渲染内容、不显示窗口——否则闪一帧
   // 「默认尺寸大框里的错误内容」。后端 show_after_grace 兜底不变。
@@ -152,18 +178,6 @@ export function App() {
     applyPinned(!pinnedRef.current);
     updateStickerWindowState({ pinned: pinnedRef.current });
   }, [applyPinned]);
-  // 只读检查：仅驱动贴纸设置钮上的更新红点；下载/安装由更新窗口（views/Updater）全权负责。
-  const { status: upStatus, version: upVersion } = useUpdate({ automatic: true });
-  useEffect(() => {
-    // 后开的对话窗也能取到当前状态，避免每个窗口各自检查和下载。
-    const channel = new BroadcastChannel("meowo-update");
-    const publish = () => channel.postMessage({ status: upStatus, version: upVersion });
-    channel.onmessage = ({ data }) => {
-      if (data === "request") publish();
-    };
-    publish();
-    return () => channel.close();
-  }, [upStatus, upVersion]);
 
   // 折叠条恒显示全部「连接中」会话（running + waiting），与当前选中 tab 无关——
   // 故独立于分页 items 单独加载（按状态查，覆盖旧但仍连接的会话，不受 tab/分页窗口影响）。
@@ -561,7 +575,8 @@ export function App() {
     // 没刘海时面板按 macOS 菜单栏弹出面板画（styles.css 的 :root.island-menubar）。
     root.classList.toggle("island-menubar", host.kind === "menubar");
   }, [host]);
-  useSettingsEffect((settings) => {
+  useEffect(() => {
+    if (!settings) return;
     const notifyExternal = settings.notify_external_sessions ?? false;
     if (notifyExternalRef.current !== notifyExternal) {
       notifyExternalRef.current = notifyExternal;
@@ -575,7 +590,7 @@ export function App() {
     if (typeof settings.island_alert_seconds === "number") {
       islandAlertMsRef.current = Math.min(30, Math.max(2, settings.island_alert_seconds)) * 1000;
     }
-  });
+  }, [settings, loadStrip]);
   const { usage, meta: usageMeta } = useIslandUsage();
   // 额度按「正在用的」排：在跑/要处理的会话的 agent 在前，再按设置顺序。
   const activeProviders = useMemo(
@@ -1036,6 +1051,7 @@ export function App() {
         if (cancelled) return;
         applyPinned(s.pinned);
         await layoutCompact(s.island_center ?? 0.5, s.island_monitor);
+        if (cancelled) return;
         // 刘海落点摆好就显示（不抢键盘）；菜单栏落点平时藏着，等点图标。
         if (hostRef.current.kind === "notch") await invoke("island_set_visible", { visible: true, focus: false });
       } catch (err) {

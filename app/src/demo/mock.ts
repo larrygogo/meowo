@@ -47,6 +47,7 @@ export const store: Store = {
     sticker_style: "flat",
     sticker_color: "neutral",
     island_compact: "counts",
+    island_visible: true,
     island_strip: false,
     island_auto_strip: true,
     island_alerts: ["waiting", "approval", "question", "error"],

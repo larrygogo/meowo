@@ -1609,6 +1609,7 @@ export type Settings = {
   sticker_color: string;
   /** 灵动岛（Windows）收起时显示什么。 */
   island_compact: IslandCompactStyle;
+  island_visible: boolean;
   /** 灵动岛极简模式：收起时只在屏幕顶边留一条细条。 */
   island_strip: boolean;
   /** 灵动岛压在前台最大化窗口的标题栏上时自动收成细条（Windows）。缺省开。 */

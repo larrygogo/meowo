@@ -675,6 +675,7 @@ function AppearanceSection() {
   const uiScale = settings?.ui_scale ?? SETTINGS_DEFAULTS.ui_scale;
   const stickerStyle = settings?.sticker_style ?? SETTINGS_DEFAULTS.sticker_style;
   const islandCompact = settings?.island_compact ?? SETTINGS_DEFAULTS.island_compact;
+  const islandVisible = settings?.island_visible ?? SETTINGS_DEFAULTS.island_visible;
   const islandStrip = settings?.island_strip ?? SETTINGS_DEFAULTS.island_strip;
   const islandAutoStrip = settings?.island_auto_strip ?? SETTINGS_DEFAULTS.island_auto_strip;
   const islandAlertSeconds = settings?.island_alert_seconds ?? SETTINGS_DEFAULTS.island_alert_seconds;
@@ -727,20 +728,26 @@ function AppearanceSection() {
       {(IS_WIN || IS_MAC) && <>
         <div className="sec-caption">{t.settings.islandGroup}</div>
         <div className="row-card">
-          {IS_WIN && <div className="row">
+          <div className="row">
+            <div className="row-text">
+              <div className="row-label">{t.settings.islandVisible}<InfoTip tip={t.settings.islandVisibleDesc} /></div>
+            </div>
+            <Switch checked={islandVisible} onChange={() => patch({ island_visible: !islandVisible })} label={t.settings.islandVisible} />
+          </div>
+          {islandVisible && IS_WIN && <div className="row">
             <div className="row-text">
               <div className="row-label">{t.settings.islandStrip}<InfoTip tip={t.settings.islandStripDesc} /></div>
             </div>
             <Switch checked={islandStrip} onChange={() => patch({ island_strip: !islandStrip })} label={t.settings.islandStrip} />
           </div>}
           {/* 最大化窗口在前台时自动收细条（关卡 A 定案，i6）。只有 Windows：macOS 岛钉在刘海/菜单栏，不挡标题栏。 */}
-          {IS_WIN && <div className="row">
+          {islandVisible && IS_WIN && <div className="row">
             <div className="row-text">
               <div className="row-label">{t.settings.islandAutoStrip}<InfoTip tip={t.settings.islandAutoStripDesc} /></div>
             </div>
             <Switch checked={islandAutoStrip} onChange={() => patch({ island_auto_strip: !islandAutoStrip })} label={t.settings.islandAutoStrip} />
           </div>}
-          <div className="row">
+          {islandVisible && <div className="row">
             <div className="row-text">
               <div className="row-label">{t.settings.islandCompact}</div>
               <SearchHint text={t.settings.searchHint.islandCompact} />
@@ -751,8 +758,8 @@ function AppearanceSection() {
               onChange={(v) => patch({ island_compact: v })}
               label={t.settings.islandCompact}
             />
-          </div>
-          <div className="row">
+          </div>}
+          {islandVisible && <div className="row">
             <div className="row-text">
               <div className="row-label">{t.settings.islandAlertSeconds}</div>
               <SearchHint text={t.settings.searchHint.islandAlertSeconds} />
@@ -763,7 +770,7 @@ function AppearanceSection() {
               onChange={(v) => patch({ island_alert_seconds: v })}
               label={t.settings.islandAlertSeconds}
             />
-          </div>
+          </div>}
           {/* 「自动弹出提醒」四个事件搬去「通知」页的矩阵（灵动岛弹出那一列，字段仍是 island_alerts）；
               「提醒停留」管的是岛自己的样子，留在这里。 */}
         </div>
