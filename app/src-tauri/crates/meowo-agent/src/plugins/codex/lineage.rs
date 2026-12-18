@@ -206,6 +206,10 @@ fn compose(current: &Path, thread_id: &str) -> Option<PathBuf> {
     if safe.is_empty() {
         return None;
     }
+    // 切号会原样复制文件名。把账号的 sessions 根也纳入缓存前缀，清旧代时只清本账号。
+    let mut scope = DefaultHasher::new();
+    sessions_root(current)?.hash(&mut scope);
+    let safe = format!("{safe}-{:016x}", scope.finish());
     // 代号 = 整条链（含当前段文件名）的指纹：又回溯一次链就变，换文件名让宿主重置。
     let mut hasher = DefaultHasher::new();
     for (path, end) in &parents {
@@ -348,6 +352,16 @@ mod tests {
         let composed = chat_path(&current, tid);
         let body = std::fs::read_to_string(&composed).unwrap();
         assert!(body.contains("先做甲") && body.contains("改做丙") && !body.contains("再做乙"));
+
+        // 同名同长的分段在另一个账号里可能有不同的续写。
+        let other_day = home.join("api/sessions/2026/10/30");
+        std::fs::create_dir_all(&other_day).unwrap();
+        std::fs::copy(&root, other_day.join(root.file_name().unwrap())).unwrap();
+        let other = other_day.join(seg1.file_name().unwrap());
+        std::fs::write(&other, format!("{}{}", meta(Some((tid, kept.len()))), line("改做丁"))).unwrap();
+        let api_cache = chat_path(&other, tid);
+        assert!(std::fs::read_to_string(&api_cache).unwrap().ends_with(&line("改做丁")));
+        assert_eq!(std::fs::read_to_string(&composed).unwrap(), body);
 
         // 续写段增长 → 同一文件原地追加。
         std::fs::OpenOptions::new()

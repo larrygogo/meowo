@@ -820,6 +820,16 @@ pub trait TranscriptSpec: Sync {
         cwd: Option<&str>,
         session_id: &str,
     ) -> Option<PathBuf>;
+    /// 交接只读会话所属账号。同一个会话可能同时存在于多个账号，不能按全局修改时间选。
+    fn resolve_transcript_for_installation(
+        &self,
+        _installation: &crate::Installation,
+        cwd: Option<&str>,
+        session_id: &str,
+    ) -> Option<PathBuf> {
+        self.resolve_transcript_path(None, cwd, session_id)
+    }
+
     /// 跨账号恢复需要 CLI 原生文件。空列表表示未在本机找到，已找到但历史不完整则报错。
     /// 大多数 Agent 只有一份正文，分页历史由插件按依赖顺序列出各段。
     fn resume_files(
