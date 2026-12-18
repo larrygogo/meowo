@@ -341,7 +341,9 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   const model = pinned ?? (modelCatalog.some((item) => item.id === opts.model) ? opts.model : configured);
   const entry = modelCatalog.find((item) => item.id === model);
   const supported = cliDefaults?.reasoning_levels ?? [];
-  const levels = entry?.efforts?.length ? supported.filter((level) => entry.efforts.includes(level)) : supported;
+  const levels = entry?.relay || entry?.efforts?.length
+    ? supported.filter((level) => entry.efforts.includes(level))
+    : supported;
   // 单次改选随模型和账号走，不能混进记住上次权限等选项的本地存储。
   const [effortPick, setEffortPick] = useState<{
     model?: string;
@@ -357,7 +359,10 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     ? effortPick.level : undefined;
   const launchArgs = launchConfigs?.[provider]?.args;
   const agentDefault = supported.length && launchArgs ? codexEffortArgs(splitArgs(launchArgs) ?? []).level : "";
-  const defaultEffort = agentDefault || cliDefaults?.choices.effort || entry?.default_effort || "";
+  const configuredEffort = agentDefault || cliDefaults?.choices.effort;
+  const defaultEffort = [configuredEffort, entry?.default_effort].find((level) => level && levels.includes(level)) ?? "";
+  // 账号的默认档可能超出当前模型上限，要把实际显示的回退档也传给 CLI。
+  const fallbackEffort = entry?.relay && configuredEffort !== defaultEffort ? defaultEffort : undefined;
   const effort = levels.length ? {
     levels,
     current: picked ?? defaultEffort,
@@ -415,7 +420,8 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
         sent.model = selected.model;
         sent.relay_profile = selected.profile;
       } else if (relayPins[provider] !== undefined) delete sent.model;
-      if (picked) sent.effort = picked;
+      const launchEffort = picked ?? fallbackEffort;
+      if (launchEffort) sent.effort = launchEffort;
       else delete sent.effort;
       const tempId = await newSession(dir, provider, sent);
       clearStoredNewSessionDraft();

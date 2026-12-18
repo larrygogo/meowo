@@ -1475,6 +1475,16 @@ impl Store {
         Ok(())
     }
 
+    /// 账号切换成功后只清理本次跳过的旧模型，保留重启期间另选的模型和其他设置。
+    pub fn clear_launch_model_if(&self, session_id: i64, model: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE sessions SET launch_args = json_remove(launch_args, '$.model')
+             WHERE id = ?1 AND json_valid(launch_args) AND json_extract(launch_args, '$.model') = ?2",
+            rusqlite::params![session_id, model],
+        )?;
+        Ok(())
+    }
+
     /// 读会话的启动选项选择 map（JSON 对象）。NULL/行不存在 → None。
     pub fn session_launch_args(&self, session_id: i64) -> Result<Option<String>, StoreError> {
         use rusqlite::OptionalExtension;

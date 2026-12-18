@@ -613,6 +613,10 @@ pub struct ChatModelDto {
     pub label: String,
     /// 这个模型可选的思考档（Claude 每个模型各报一份）。
     pub efforts: Vec<String>,
+    /// 切换模型时，原来的档位不适用就采用该模型声明的默认档。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub default_effort: Option<String>,
 }
 
 /// 已停用的「Meowo 托管」会话的对话页提示。

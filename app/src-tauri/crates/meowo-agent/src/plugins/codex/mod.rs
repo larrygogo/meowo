@@ -259,6 +259,9 @@ impl crate::RelayCap for CodexRelay {
     fn api_profiles(&self) -> bool {
         true
     }
+    fn native_model_prefix(&self) -> Option<&'static str> {
+        Some("openai/")
+    }
     /// Codex 的 provider 只能用 `-c` 声明，API 账号走与全局中转同一套参数。
     fn profile_argv(&self, config: crate::RelayConfig<'_>, argv: Vec<String>) -> Vec<String> {
         self.augment_argv(config, true, argv)

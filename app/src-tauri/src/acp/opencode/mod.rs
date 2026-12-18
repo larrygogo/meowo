@@ -484,7 +484,11 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: PromptInput)
         .or_else(|| session.agent_name.lock().ok().map(|a| a.clone()))
         .unwrap_or_else(|| "build".into());
     let model_val = stored.get("model").and_then(|m| split_model_id(m));
-    let variant = stored.get("effort").filter(|e| !e.is_empty()).cloned();
+    let variant = crate::acp::options::turn_effort(
+        session_id,
+        stored.get("model").map(String::as_str),
+        stored.get("effort").map(String::as_str).filter(|e| !e.is_empty()),
+    );
 
     let s = session.clone();
     let app_bg = app.clone();
@@ -927,7 +931,7 @@ mod tests {
         // 1. 未显式选模型时，/compact 应从 options / default_model 回退解析模型。
         let empty = HashMap::new();
         let opts = ChatOptionsDto {
-            models: vec![ChatModelDto { id: "openai/gpt-5".into(), label: "GPT-5".into(), efforts: vec![] }],
+            models: vec![ChatModelDto { id: "openai/gpt-5".into(), label: "GPT-5".into(), efforts: vec![], default_effort: None }],
             model: Some("anthropic/claude-sonnet-4".into()),
             ..Default::default()
         };

@@ -7,4 +7,8 @@ export type ChatModelDto = { id: string, label: string,
 /**
  * 这个模型可选的思考档（Claude 每个模型各报一份）。
  */
-efforts: Array<string>, };
+efforts: Array<string>, 
+/**
+ * 切换模型时，原来的档位不适用就采用该模型声明的默认档。
+ */
+defaultEffort?: string, };

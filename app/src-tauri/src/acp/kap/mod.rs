@@ -243,7 +243,7 @@ fn launch(
         let _ = child.wait();
         revoke();
     })?;
-    let http = KapHttp::new(&endpoint);
+    let http = KapHttp::new(&endpoint, env);
     Ok(Launched {
         child,
         pid,
@@ -287,7 +287,10 @@ fn register(
     crate::acp::commands::forget(sid);
     crate::acp::options::forget(sid);
 
-    let models_raw = http.get("/api/v1/models").unwrap_or(Value::Null);
+    let mut models_raw = http.get("/api/v1/models").unwrap_or(Value::Null);
+    if let Some(model) = &http.env_model {
+        client::restore_env_model(&mut models_raw, model);
+    }
     if let Some(opts) = crate::acp::options::kap_models(&models_raw, None, None) {
         crate::acp::options::set(sid, opts);
     }
@@ -400,7 +403,7 @@ pub(crate) fn reopen(
         }
     };
     if !rebound {
-        if let Some(cfg) = selections_to_agent_config(selections) {
+        if let Some(cfg) = selections_to_agent_config(selections, launched.http.env_model.as_ref()) {
             if let Err(e) = launched
                 .http
                 .post(&format!("/api/v1/sessions/{kap_id}/profile"), &json!({"agent_config": cfg}))
@@ -448,7 +451,7 @@ pub(crate) fn fork(
         launched.kill();
         return Err("Kimi 分叉对话没有返回新会话 id".into());
     };
-    if let Some(cfg) = selections_to_agent_config(selections) {
+    if let Some(cfg) = selections_to_agent_config(selections, launched.http.env_model.as_ref()) {
         let _ = launched
             .http
             .post(&format!("/api/v1/sessions/{new_id}/profile"), &json!({"agent_config": cfg}));
@@ -480,7 +483,7 @@ pub(crate) fn apply_profile(
         cfg.insert("plan_mode".into(), json!(plan));
     }
     if let Some(m) = model.filter(|m| !m.trim().is_empty()) {
-        cfg.insert("model".into(), json!(m));
+        cfg.insert("model".into(), json!(client::kap_model_id(m, session.http.env_model.as_ref())));
     }
     if let Some(e) = effort.filter(|e| !e.trim().is_empty()) {
         cfg.insert("thinking".into(), json!(e));
@@ -687,9 +690,14 @@ fn sync_stored_options(session: &KimiKapSession, sid: i64) {
     let cur = session.agent.lock().map(|a| a.clone()).unwrap_or_default();
     let mut patch = Map::new();
     if let Some(m) = stored.get("model").filter(|m| !m.is_empty() && cur.model.as_deref() != Some(m.as_str())) {
-        patch.insert("model".into(), json!(m));
+        patch.insert("model".into(), json!(client::kap_model_id(m, session.http.env_model.as_ref())));
     }
-    if let Some(e) = stored.get("effort").filter(|e| !e.is_empty() && cur.thinking.as_deref() != Some(e.as_str())) {
+    let effort = crate::acp::options::turn_effort(
+        sid,
+        stored.get("model").map(String::as_str).or(cur.model.as_deref()),
+        stored.get("effort").map(String::as_str),
+    );
+    if let Some(e) = effort.filter(|e| !e.is_empty() && cur.thinking.as_deref() != Some(e.as_str())) {
         patch.insert("thinking".into(), json!(e));
     }
     if let Some(p) = stored
@@ -975,6 +983,11 @@ fn sync_agent_state(sid: i64, session: &KimiKapSession, frame: &Value) {
     let snapshot = match session.agent.lock() {
         Ok(mut state) => {
             state.apply(frame);
+            if state.model.as_deref() == Some(client::ENV_ALIAS) {
+                if let Some(model) = &session.http.env_model {
+                    state.model = Some(model.id.clone());
+                }
+            }
             state.clone()
         }
         Err(_) => return,

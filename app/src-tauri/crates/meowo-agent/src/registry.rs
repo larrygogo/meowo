@@ -1216,10 +1216,15 @@ pub fn resolve_session_args(
     ) {
         // 中转清单里的默认项就是 API 账号自己的模型，启动环境已经把它设成默认：不再传参数。
         // Kimi 只认环境变量模型的别名 `__kimi_env_model__`，带真名 `-m` 会报「没有配置这个模型」。
-        let account_default = catalog.iter().any(|entry| entry.relay && entry.is_default && entry.id == *model);
+        let variant = plugin.relay().and_then(|cap| {
+            let offered: Vec<_> = catalog.iter().filter(|m| m.relay).map(|m| m.id.as_str()).collect();
+            cap.profile_variant(model, selections.get("effort").map(String::as_str), &offered)
+        });
+        let model = variant.unwrap_or(model);
+        let account_default = variant.is_none() && catalog.iter().any(|entry| entry.relay && entry.is_default && entry.id == model);
         if !account_default && !declared_model(plugin, model) && crate::model_id_allowed(model, catalog) {
             out.push(flag.to_string());
-            out.push(model.clone());
+            out.push(model.to_owned());
         }
     }
     if let Some((option_id, _, flag)) = plugin.dynamic_mode_choices() {
@@ -1285,6 +1290,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn relay_review_gateway_resume_uses_offered_variant() {
+        let agy = by_id("antigravity").unwrap();
+        let mut catalog: Vec<_> = ["gemini-4-neon-high", "gemini-4-neon-low"].into_iter().map(|id| {
+            let mut entry = ModelCatalogEntry::new(id, id);
+            entry.relay = true;
+            entry
+        }).collect();
+        let picked = std::collections::HashMap::from([
+            ("model".into(), "gemini-4-neon".into()), ("effort".into(), "low".into())
+        ]);
+        let args = resolve_session_args(agy, &picked, &catalog, &[], true);
+        assert!(args.windows(2).any(|w| w == ["--model", "gemini-4-neon-low"]));
+        catalog.pop();
+        let args = resolve_session_args(agy, &picked, &catalog, &[], true);
+        assert!(!args.iter().any(|arg| arg == "--model"));
+    }
 
     /// API 账号自己的模型（中转清单里的默认项）由启动环境设成默认：切回它不传 `-m`（Kimi 不认真名），
     /// 换到中转的其他模型照常传。
