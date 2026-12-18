@@ -1,4 +1,4 @@
-import { acceptAnswer, candidateCounts, connection, connectionRoute, gather, signalUrl, wire, type Route, type Send } from "./channel";
+import { acceptAnswer, candidateCounts, connection, connectionRoute, gather, signalOrigins, signalUrl, wire, type Route, type Send } from "./channel";
 import { directKeyFromLink, hex, openSignal, sealSignal, signalKeys } from "./pairing";
 
 export const directMode = import.meta.env.MODE === "direct";
@@ -169,12 +169,17 @@ export function connectDirect(key = activeKey, retry = true) {
     stage = "directService";
     // 出境线路丢包时，建连的包丢一个就要多等约 1 秒重发。同时开两条，用先连上的那条。
     let id = "";
+    let via = "";
+    const origins = signalOrigins(location.origin);
+    let attempts = 0;
     const link = new Promise<WebSocket>((resolve, reject) => {
       let left = SOCKETS + EXTRA_SOCKETS_AT.length;
       const attempt = () => {
         if (closed || id) return;
         const tag = hex(crypto.getRandomValues(new Uint8Array(16)));
-        const candidate = new WebSocket(signalUrl(location.origin, keys.room, tag));
+        // 主站和近处节点轮流开，两条首发各走一边。
+        const origin = origins[attempts++ % origins.length];
+        const candidate = new WebSocket(signalUrl(origin, keys.room, tag));
         sockets.push(candidate);
         candidate.onopen = () => {
           for (const other of sockets) {
@@ -183,6 +188,7 @@ export function connectDirect(key = activeKey, retry = true) {
             other.close();
           }
           id = signalId = tag;
+          via = new URL(origin).hostname.split(".")[0];
           resolve(candidate);
         };
         candidate.onclose = () => { if (--left === 0) reject(new Error("remote/unreachable")); };
@@ -197,7 +203,7 @@ export function connectDirect(key = activeKey, retry = true) {
     // 每次都问电脑有没有自建中转，结果留到下次用。旧版电脑不回，等一会儿按没有处理。
     // 信令服务只认「问询在邀请之前」，邀请必须等问询发出后再发，否则连接会被断开。
     const asked = link.then(async socket => {
-      mark("ws");
+      mark(`ws ${via}`);
       socket.onclose = event => {
         mark(`close ${event.code}`);
         if (event.code === 4004) stage = "directOffline";

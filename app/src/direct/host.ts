@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { connection, gather, signalUrl, wire, withCandidates } from "./channel";
+import { connection, gather, signalOrigins, signalUrl, wire, withCandidates } from "./channel";
 import { openSignal, sealSignal, signalKeys } from "./pairing";
 import { mapDirectPort } from "./portMapping";
 
@@ -176,9 +176,19 @@ export async function startDirectHost() {
     report(false);
     const config = await invoke<Config | null>("direct_config");
     if (config && current === sequence && typeof RTCPeerConnection === "function") {
-      stop = hostDirect(config, (key, request) => invoke<ArrayBuffer>("direct_request", { key, request }), report,
+      // 主站和近处节点各挂一条，任一条在线就算在线。手机从哪条来，就从哪条答复。
+      const origins = signalOrigins(config.origin);
+      const online = new Set<string>();
+      const stops = origins.map(origin => hostDirect({ ...config, origin },
+        (key, request) => invoke<ArrayBuffer>("direct_request", { key, request }),
+        ready => {
+          if (ready) online.add(origin);
+          else online.delete(origin);
+          report(online.size > 0);
+        },
         () => invoke<RTCIceServer | null>("direct_relay"),
-        line => void invoke("diag_log", { scope: "direct", message: line }).catch(() => {}));
+        line => void invoke("diag_log", { scope: "direct", message: `${new URL(origin).hostname.split(".")[0]} ${line}` }).catch(() => {})));
+      stop = () => stops.forEach(fn => fn());
     }
   }
   await listen("direct-changed", () => void refresh());

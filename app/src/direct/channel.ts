@@ -73,6 +73,14 @@ export function connection(relays: RTCIceServer[] = []) {
   }
 }
 
+// 主站在内地 4G 下常被调度到欧洲、丢包严重。电脑同时挂在这些近处节点上，手机两边一起连，谁先通用谁。
+// 节点只转发加密信令，房间规则与主站同一份代码（direct/standalone.mjs）。
+const SIGNAL_MIRRORS: Record<string, string[]> = { "https://p2p.meowo.io": ["https://hk.p2p.meowo.io"] };
+
+export function signalOrigins(origin: string) {
+  return [origin, ...(SIGNAL_MIRRORS[origin] ?? [])];
+}
+
 export function signalUrl(origin: string, room: string, id: string) {
   return origin.replace(/^http/, "ws") + "/signal/" + room + "/" + id;
 }
