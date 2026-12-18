@@ -159,9 +159,47 @@ jobs:
     steps:
       - run: test "${{ needs.build.result }}" = success && test "${{ needs.unit.result }}" = success
 
+  # 公开仓库的 PR 能改工作流。只有私有仓库能调度 Mac，公开 CI 只读仓库主人的状态回报。
+  # 名称里的 PR 号与合并提交供 Mac 查询。每次重跑都要匹配新的 run_attempt。
+  mac_route:
+    name: Mac PR ${{ github.event.number }} ${{ github.sha }}
+    needs: scope
+    if: github.event_name == 'pull_request' && github.repository == 'larrygogo/meowo' && needs.scope.outputs.ui_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      statuses: read
+    outputs:
+      result: ${{ steps.route.outputs.result }}
+    steps:
+      - id: route
+        name: 等待 Mac 接单，离线或未审核时交给 GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          key="$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT $GITHUB_SHA"
+          deadline=45
+          while (( SECONDS < deadline )); do
+            if state=$(timeout 8 gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" |
+              jq -r --arg key "$key" 'first(.[] | select(.creator.id == 15634028 and .context == "meowo/mac-mini" and .description == $key) | .state) // ""'); then
+              case "$state" in
+                pending) deadline=720 ;;
+                success|failure)
+                  echo "result=$state" >> "$GITHUB_OUTPUT"
+                  echo "Mac mini · $state"
+                  exit 0 ;;
+                error) break ;;
+              esac
+            fi
+            sleep 5
+          done
+          echo "GitHub · macos-latest"
+
   check:
     name: check (${{ matrix.platform }})
-    needs: [scope, build, rust]
+    needs: [scope, build, rust, mac_route, hosted_mac]
     if: always()
     strategy:
       fail-fast: false
@@ -175,29 +213,33 @@ jobs:
           test "${{ needs.build.result }}" = success
           if [[ "${{ needs.scope.outputs.ui_only }}" == true ]]; then
             test "${{ needs.rust.result }}" = skipped
-          else
+            test "${{ needs.hosted_mac.result }}" = skipped
+          elif [[ "${{ matrix.platform }}" == windows-latest ]]; then
             test "${{ needs.rust.result }}" = success
+          elif [[ "${{ needs.mac_route.outputs.result }}" != "" ]]; then
+            test "${{ needs.mac_route.result }}" = success
+            test "${{ needs.mac_route.outputs.result }}" = success
+          else
+            test "${{ needs.hosted_mac.result }}" = success
           fi
 
   rust:
     name: Rust ${{ matrix.task }} (${{ matrix.platform }})
     needs: [scope, build]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.scope.outputs.ui_only != 'true' }}
-    env:
+    env: &rust-env
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     strategy:
       fail-fast: false
       matrix:
-        # #409 的 macOS 测试排队 10 分 34 秒。两项共用一次调度、缓存恢复和 sidecar 构建。
         include:
           - { platform: windows-latest, task: check }
           - { platform: windows-latest, task: clippy }
-          - { platform: macos-latest, task: check }
     runs-on: ${{ matrix.platform }}
     # 冷缓存 + macOS 全量编译约 15-25 分钟；默认 360 分钟的兜底只会烧配额。
     timeout-minutes: 60
-    steps:
+    steps: &rust-steps
       # 第三方 action 一律 pin 到完整 commit SHA：tag 可被重新指向，等于让别人的仓库
       # 对我们的 CI 有持续写权限（CI 能读代码、能拿 GITHUB_TOKEN）。release.yml 早已
       # 这么做，这里补齐——同一仓库两套标准比两边都不 pin 更糟：会让人以为已经防住了。
@@ -230,7 +272,8 @@ jobs:
           workspaces: app/src-tauri
           cache-on-failure: false
           cache-workspace-crates: true
-          key: complete-v2-${{ matrix.task }}
+          # macOS 拆成单独 job 后沿用原 rust job 的缓存前缀，避免首次全量编译。
+          shared-key: complete-v2-${{ matrix.task }}-rust
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: web
@@ -254,6 +297,21 @@ jobs:
         if: matrix.task == 'clippy' || runner.os == 'macOS'
         working-directory: app/src-tauri
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+  # Windows 不等 Mac。main、手动触发、未接单、回报中断都走完整的 GitHub macOS 检查。
+  hosted_mac:
+    name: Rust check (macos-latest)
+    needs: [scope, build, mac_route]
+    if: >-
+      !cancelled() && needs.scope.result == 'success' && needs.build.result == 'success' &&
+      needs.scope.outputs.ui_only != 'true' && needs.mac_route.outputs.result == ''
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        task: [check]
+    env: *rust-env
+    steps: *rust-steps
 
   # 依赖漏洞审计：第三方 crate / npm 包出现已知 CVE 时给出门禁/告警。
   audit:
