@@ -1,5 +1,5 @@
 import { busyProps } from "../../busyButton";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { useT } from "../../i18n";
@@ -19,6 +19,7 @@ function folderName(path: string): string {
 export function MemoryNotice({ sessionId }: { sessionId?: number }) {
   const t = useT();
   const labels = t.settings.sharedMemory;
+  const impactId = useId();
   const [recalled, setRecalled] = useState<Recall[]>([]);
   const [showRecalled, setShowRecalled] = useState(false);
   const [draft, setDraft] = useState<{ id: number; text: string | null }>();
@@ -94,6 +95,68 @@ export function MemoryNotice({ sessionId }: { sessionId?: number }) {
     setItems(undefined);
   }
 
+  function describeScope(scope: string) {
+    if (!scope) return { label: labels.global, sessions: labels.globalSessions };
+    if (scope.startsWith("workspace:")) {
+      const name = folderName(scope.slice("workspace:".length));
+      return { label: `${labels.workspace} · ${name}`, sessions: labels.workspaceSessions(name) };
+    }
+    const name = folderName(scope);
+    return { label: `${labels.repository} · ${name}`, sessions: labels.repositorySessions(name) };
+  }
+
+  function renderMemory([id, text, choice, version, scope]: Recall) {
+    const { label, sessions } = describeScope(scope);
+    const active = draft?.id === id;
+    const deleting = active && draft.text === null;
+    return (
+      <div key={id} className="row row-col memory-review-item" role="listitem">
+        <div className="memory-review-body">
+          {active && draft.text !== null ? (
+            <textarea rows={3} className="ns-input sm-edit-input" autoFocus readOnly={busy}
+              aria-label={labels.editMemory} aria-describedby={impactId} value={draft.text}
+              onChange={event => setDraft({ id, text: event.target.value.replace(/[\r\n]+/g, " ") })} />
+          ) : <div className="row-label sm-item-body">{text}</div>}
+          <span className="memory-review-scope">{label}</span>
+        </div>
+        {active ? <>
+          <div id={impactId} className="memory-review-note">
+            {deleting && <strong>{labels.deleteQuestion}</strong>}
+            {deleting ? labels.deleteImpact(sessions) : labels.editImpact(sessions)}
+          </div>
+          <div className="sm-toolbar sm-find">
+            <button type="button" className="sbtn sr-btn-sm" autoFocus={deleting} aria-describedby={impactId}
+              {...busyProps(busy, () => setDraft(undefined))}>{labels.cancel}</button>
+            <button type="button" className={"sbtn sr-btn-sm" + (deleting ? " sm-btn-danger" : " btn-primary")}
+              aria-describedby={impactId} disabled={draft.text !== null && !draft.text.trim()}
+              {...busyProps(busy, () => applyEdit(id, version, draft.text?.trim() ?? null))}>
+              {deleting ? labels.confirmDelete : labels.approve}
+            </button>
+          </div>
+        </> : (
+          <div className="sm-toolbar sm-find memory-review-actions">
+            <div className="sm-toolbar sm-find" role="group" aria-label={labels.rateMemory}>
+              <span role="status">{choice ? labels.rated : labels.rate}</span>
+              {(["helpful", "irrelevant", "outdated"] as const).map(reaction => (
+                <button type="button" key={reaction} aria-pressed={reaction === choice}
+                  className={"sbtn sr-btn-sm" + (reaction === choice ? "" : " btn-ghost")}
+                  {...busyProps(busy, () => reactTo(id, reaction))}>
+                  {labels.reactions[reaction]}
+                </button>
+              ))}
+            </div>
+            <div className="sm-toolbar sm-find">
+              <button type="button" className="sbtn sr-btn-sm" disabled={!!draft}
+                onClick={() => setDraft({ id, text })}>{labels.editMemory}</button>
+              <button type="button" className="sbtn sr-btn-sm btn-ghost sm-btn-forget" disabled={!!draft}
+                onClick={() => setDraft({ id, text: null })}>{labels.deleteMemory}</button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   if (!showRecalled && !count && !items && !error && !recalled.length) return null;
   const title = showRecalled ? labels.provided : labels.pendingTitle;
   return <>
@@ -109,47 +172,12 @@ export function MemoryNotice({ sessionId }: { sessionId?: number }) {
           <div className="row memory-review-head"><strong className="row-text">{title}</strong>
             <button type="button" className="sbtn" onClick={close}>{t.chat.close}</button>
           </div>
-          {showRecalled && !recalled.length && <div className="sm-empty">{labels.empty}</div>}
-          {error ? <div role="alert">{error}</div> : showRecalled ? <div className="memory-review-list" role="list">
-            {recalled.map(([id, text, choice, version, scope]) => (
-            <div key={id} className="row row-col memory-review-item" role="listitem">
-              <div className="memory-review-body">
-                {draft?.id === id && draft.text !== null ? (
-                  <textarea rows={3} className="ns-input sm-edit-input" autoFocus readOnly={busy}
-                    aria-label={labels.edit} value={draft.text}
-                    onChange={event => setDraft({ id, text: event.target.value.replace(/[\r\n]+/g, " ") })} />
-                ) : <div className="row-label sm-item-body">{text}</div>}
-                <span className="memory-review-scope">
-                  {scope.startsWith("workspace:")
-                    ? `${labels.workspace} · ${folderName(scope.slice("workspace:".length))}`
-                    : scope ? `${labels.repository} · ${folderName(scope)}` : labels.global}
-                </span>
-              </div>
-              <div className="sm-toolbar sm-find">
-                {draft?.id === id ? <>
-                  <button type="button" className="sbtn sr-btn-sm" {...busyProps(busy, () => setDraft(undefined))}>{labels.cancel}</button>
-                  <button type="button" className={"sbtn sr-btn-sm" + (draft.text === null ? " sm-btn-danger" : " btn-primary")}
-                    disabled={draft.text !== null && !draft.text.trim()}
-                    {...busyProps(busy, () => applyEdit(id, version, draft.text?.trim() ?? null))}>
-                    {draft.text === null ? labels.confirm : labels.approve}
-                  </button>
-                </> : <>
-                  <button type="button" className="sbtn sr-btn-sm" disabled={!!draft}
-                    onClick={() => setDraft({ id, text })}>{labels.edit}</button>
-                  <button type="button" className="sbtn sr-btn-sm btn-ghost" disabled={!!draft}
-                    onClick={() => setDraft({ id, text: null })}>{labels.forget}</button>
-                {(["helpful", "irrelevant", "outdated"] as const).map(reaction => (
-                  <button type="button" key={reaction} aria-pressed={reaction === choice}
-                    className={"sbtn sr-btn-sm" + (reaction === choice ? "" : " btn-ghost")}
-                    {...busyProps(busy, () => reactTo(id, reaction))}>
-                    {labels.reactions[reaction]}
-                  </button>
-                ))}
-                </>}
-              </div>
-            </div>
-            ))}
-          </div> : <Suspense fallback={null}><SharedMemory pendingItems={items} /></Suspense>}
+          {error ? <div role="alert">{error}</div> : showRecalled ? (
+            recalled.length ? <>
+              <div className="memory-review-note memory-review-hint">{labels.providedHint}</div>
+              <div className="memory-review-list" role="list">{recalled.map(renderMemory)}</div>
+            </> : <div className="sm-empty">{labels.empty}</div>
+          ) : <Suspense fallback={null}><SharedMemory pendingItems={items} /></Suspense>}
         </div>
       </AppModal>, document.body)}
   </>;
