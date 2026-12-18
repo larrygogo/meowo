@@ -14,7 +14,7 @@ import { RemoteUsage, SettingsNavRow } from "./RemoteUsage";
 import { ChatTextSizeControls } from "./TextSizeSheet";
 import { RemoteUpdatePanel } from "./RemoteUpdate";
 import { useRemotePhone } from "../views/chat/useMediaQuery";
-import { directMode, directRoute, subscribeDirect } from "../direct/client";
+import { directMode, directRoute, directSteps, subscribeDirect } from "../direct/client";
 
 /** 设置里推进去的子页。首页只放开关和导航行，内容多的（外观三选一、某家的账号与用量）各占一页。 */
 export type RemoteSettingsPage = { kind: "theme" } | { kind: "textSize" } | { kind: "update" } | { kind: "usage"; provider: string };
@@ -141,7 +141,10 @@ function RemoteSettingsBody({ active, page, onPage }: {
     {directMode && route && (
       <div className="remote-settings-row">
         <span className="remote-settings-icon" aria-hidden="true"><Icon glyph={icGlobe} size={20} /></span>
-        <span className="remote-settings-text"><span className="remote-settings-label">{t.remote.route}</span></span>
+        <span className="remote-settings-text">
+          <span className="remote-settings-label">{t.remote.route}</span>
+          <span className="remote-settings-desc direct-steps">{directSteps()}</span>
+        </span>
         <span className="remote-settings-value">{t.remote.routes[route]}</span>
       </div>
     )}

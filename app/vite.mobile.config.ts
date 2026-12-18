@@ -101,7 +101,7 @@ function directAssets(): Plugin {
       page.fileName = "index.html";
       bundle["index.html"] = page;
       this.emitFile({ type: "asset", fileName: "direct-files.js", source: readFileSync(resolve(__dirname, "direct/direct-files.js")) });
-      this.emitFile({ type: "asset", fileName: "_headers", source: "/*\n  Referrer-Policy: no-referrer\n  X-Content-Type-Options: nosniff\n  Content-Security-Policy: frame-ancestors 'none'; base-uri 'none'; object-src 'none'\n" });
+      this.emitFile({ type: "asset", fileName: "_headers", source: "/*\n  Referrer-Policy: no-referrer\n  X-Content-Type-Options: nosniff\n  Content-Security-Policy: frame-ancestors 'none'; base-uri 'none'; object-src 'none'\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n" });
     },
   };
 }

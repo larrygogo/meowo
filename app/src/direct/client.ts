@@ -18,7 +18,7 @@ export const directDiagnostic = () => lastDiagnostic;
 let lastFailure: Failure = "directFailed";
 let route: Route | null = null;
 let lastSteps = "";
-/** 上次失败前各步骤的耗时，截图即可看出卡在哪一步。 */
+/** 上次连接各步骤的耗时（page 是打开网页到开始连接用的时间），截图即可看出慢在哪一步。 */
 export const directSteps = () => lastSteps;
 /** 当前连接走的路线。连上后异步读出，读不到时为 null。 */
 export const directRoute = () => (status === "connected" ? route : null);
@@ -112,7 +112,7 @@ export function connectDirect(key = activeKey, retry = true) {
   let closed = false;
   let timer: ReturnType<typeof setTimeout>;
   const started = performance.now();
-  const steps: string[] = [];
+  const steps = [`page ${(started / 1000).toFixed(1)}s`];
   const mark = (name: string) => steps.push(`${name} ${((performance.now() - started) / 1000).toFixed(1)}s`);
   const dispose = () => {
     if (closed) return;
@@ -191,6 +191,8 @@ export function connectDirect(key = activeKey, retry = true) {
     dc.onopen = () => {
       if (closed) return;
       clearTimeout(timer);
+      mark("open");
+      lastSteps = steps.join(" → ");
       send = wire(dc, (seq, bytes) => pending.get(seq)?.resolve(bytes));
       retry = true;
       route = null;
