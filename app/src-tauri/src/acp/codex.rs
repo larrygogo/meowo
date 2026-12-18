@@ -455,7 +455,8 @@ fn launch(
     super::commands::forget(sid);
     super::options::forget(sid);
     refresh_skills(sid, false);
-    refresh_models(sid);
+    // 恢复成功返回后调用方才会更新会话行，先按这次进程实际收到的账号刷新模型。
+    refresh_models(sid, super::session::profile_in_env(env).map(str::to_owned));
     crate::watch::emit_board_changed(
         &app,
         if resume.is_some() {
@@ -488,7 +489,7 @@ pub(crate) struct OpenedThread {
     /// 应答里的审批策略 + 沙箱合成的权限档 id（同 TUI `/permissions` 四档；对不上任何一档为 None），
     /// 底栏「没选过」时显示它（取自 Orca codex 的上报权限档，MIT）。
     pub(crate) permission: Option<&'static str>,
-    /// 原 thread 没存下来，换成了新开的 thread。
+    /// 原 thread 没存下来，或跨服务商从原历史分叉，需要把原会话行改绑到新 thread。
     pub(crate) superseded: bool,
 }
 
@@ -510,6 +511,23 @@ pub(crate) fn open_thread(
     let (opened, superseded) = match resume {
         None => (start()?, false),
         Some((prior, exchanged)) => {
+            // Codex 0.179 实测，直接 resume 会沿用旧服务商（官方切 API 仍用官方），
+            // 反向报 modelProviderNotConfigured。显式给 resume 换服务商也会被拒绝。
+            let target = configured_provider(&request, cwd)?;
+            if let Some(target) = target {
+                let prior_meta = request(
+                    "thread/read",
+                    json!({"threadId": prior, "includeTurns": false}),
+                );
+                if let Ok(meta) = prior_meta {
+                    if crosses_provider(meta["thread"]["modelProvider"].as_str(), target) {
+                        if meta["thread"]["id"].as_str() != Some(prior) {
+                            return Err("session/provider-mismatch".into());
+                        }
+                        return fork_for_account(&request, cwd, policy, prior, target);
+                    }
+                }
+            }
             let resume_once = || request("thread/resume", thread_resume_params(prior, cwd, policy));
             let mut result = resume_once();
             if matches!(&result, Err(AcpError::Rpc { message, .. }) if is_archived_error(message, prior)) {
@@ -523,7 +541,13 @@ pub(crate) fn open_thread(
                 result = resume_once();
             }
             match result {
-                Ok(v) => (v, false),
+                Ok(v) => {
+                    // 旧版或已归档的 thread 可能读不到元数据。即使 resume 成功也要防止用错账号。
+                    if target.is_some_and(|to| crosses_provider(opened_provider(&v), to)) {
+                        return Err("session/provider-mismatch".into());
+                    }
+                    (v, false)
+                }
                 Err(AcpError::Rpc { code, message, .. }) if is_no_rollout_error(code, &message, prior) => {
                     if exchanged {
                         return Err(format!(
@@ -546,6 +570,61 @@ pub(crate) fn open_thread(
         }
     }
     Ok(parsed)
+}
+
+// 只处理 Meowo 注入的中转和官方服务之间的切换。用户自配的其他服务商仍由 Codex 处理。
+fn crosses_provider(source: Option<&str>, target: &str) -> bool {
+    matches!(
+        (source, target),
+        (Some("openai"), "meowo-relay") | (Some("meowo-relay"), "openai")
+    )
+}
+
+fn configured_provider(
+    request: &impl Fn(&str, Value) -> Result<Value, AcpError>,
+    cwd: &str,
+) -> Result<Option<&'static str>, String> {
+    // 读这个 app-server 合并了 -c 和项目配置后的值，避免启动期间全局活跃账号又变了。
+    let config = match request("config/read", json!({"cwd": cwd})) {
+        Ok(config) => config,
+        Err(AcpError::Rpc { code: -32601, .. }) => return Ok(None),
+        Err(e) => return Err(format!("会话没能恢复：{e}")),
+    };
+    Ok(match config.pointer("/config/model_provider") {
+        Some(Value::Null) => Some("openai"),
+        Some(Value::String(id)) if id == "openai" => Some("openai"),
+        Some(Value::String(id)) if id == "meowo-relay" => Some("meowo-relay"),
+        _ => None,
+    })
+}
+
+fn opened_provider(reply: &Value) -> Option<&str> {
+    reply["modelProvider"]
+        .as_str()
+        .or_else(|| reply["thread"]["modelProvider"].as_str())
+}
+
+fn fork_for_account(
+    request: &impl Fn(&str, Value) -> Result<Value, AcpError>,
+    cwd: &str,
+    policy: Option<&Value>,
+    prior: &str,
+    target: &str,
+) -> Result<OpenedThread, String> {
+    // 原账号的模型在目标账号上可能不可用。保留权限档与 MCP 配置，模型由目标账号选择。
+    let mut params = thread_resume_params(prior, cwd, policy);
+    params["modelProvider"] = json!(target);
+    let reply = request("thread/fork", params).map_err(|e| format!("会话没能恢复：{e}"))?;
+    if opened_provider(&reply) != Some(target)
+        || reply["thread"]["modelProvider"].as_str().is_some_and(|id| id != target)
+    {
+        return Err("session/provider-mismatch".into());
+    }
+    let opened = parse_opened(&reply, true)?;
+    if opened.thread_id.is_empty() || opened.thread_id == prior {
+        return Err("session/provider-mismatch".into());
+    }
+    Ok(opened)
 }
 
 /// `thread/fork`：从 `from` 分出新 thread（参数同 thread/start，另带 threadId）。分出来的 id 和原来的一样算失败。
@@ -662,7 +741,7 @@ fn refresh_skills(sid: i64, force: bool) {
 }
 
 /// 后台读一次模型清单（`model/list`，跟着 nextCursor 翻页）存进选项层：对话页的模型、思考档菜单用它。
-fn refresh_models(sid: i64) {
+fn refresh_models(sid: i64, profile: Option<String>) {
     let Some(session) = get(sid) else { return };
     let _ = std::thread::Builder::new()
         .name("codex-chat-models".into())
@@ -679,19 +758,17 @@ fn refresh_models(sid: i64) {
                     break;
                 }
             }
-            let relay = crate::open_store(&crate::db_path()).ok()
-                .and_then(|store| store.session_profile(sid).ok().flatten())
-                .and_then(|profile| {
-                    let api = crate::profile::api_of("codex", &profile)?;
-                    let mut ids = crate::relay::profile_relay_models("codex", &profile)
-                        .and_then(Result::ok).unwrap_or(api.models);
-                    let default = api.model.trim();
-                    if !default.is_empty() {
-                        ids.retain(|id| id != default);
-                        ids.insert(0, default.to_string());
-                    }
-                    (!ids.is_empty()).then_some(ids)
-                });
+            let relay = profile.and_then(|profile| {
+                let api = crate::profile::api_of("codex", &profile)?;
+                let mut ids = crate::relay::profile_relay_models("codex", &profile)
+                    .and_then(Result::ok).unwrap_or(api.models);
+                let default = api.model.trim();
+                if !default.is_empty() {
+                    ids.retain(|id| id != default);
+                    ids.insert(0, default.to_string());
+                }
+                (!ids.is_empty()).then_some(ids)
+            });
             if !get(sid).is_some_and(|current| Arc::ptr_eq(&current, &session)) {
                 return;
             }
@@ -2324,12 +2401,74 @@ mod tests {
         let log = calls.clone();
         let replies = Mutex::new(VecDeque::from(replies));
         let request = move |method: &str, _params: Value| {
+            match method {
+                "config/read" => return Ok(json!({"config":{"model_provider":null}})),
+                "thread/read" => return Ok(json!({"thread":{"id":"old","modelProvider":"openai"}})),
+                _ => {}
+            }
             log.lock().unwrap().push(method.to_string());
             let (expect, reply) = replies.lock().unwrap().pop_front().expect("多余的调用");
             assert_eq!(expect, method);
             reply
         };
         (request, calls)
+    }
+
+    #[test]
+    fn account_handoff_forks_only_between_official_and_relay() {
+        for (source, target) in [("openai", "meowo-relay"), ("meowo-relay", "openai")] {
+            let policy = json!({"sandbox": "read-only", "config": {"test": true}});
+            let request = |method: &str, params: Value| match method {
+                "thread/read" => {
+                    assert_eq!(params, json!({"threadId":"old","includeTurns":false}));
+                    Ok(json!({"thread": {"id":"old","modelProvider":source}}))
+                }
+                "config/read" => Ok(json!({"config": {
+                    "model_provider": (target != "openai").then_some(target)
+                }})),
+                "thread/fork" => {
+                    assert_eq!(params["threadId"], "old");
+                    assert_eq!(params["modelProvider"], target);
+                    assert_eq!(params["sandbox"], "read-only");
+                    assert_eq!(params["config"], policy["config"]);
+                    assert_eq!(params["excludeTurns"], true);
+                    assert!(params.get("model").is_none(), "旧账号的模型不一定可用");
+                    Ok(json!({"thread":{"id":"new","modelProvider":target},"modelProvider":target}))
+                }
+                _ => panic!("账号切换不应调用 {method}"),
+            };
+            let opened = open_thread(request, "D:/w", Some(&policy), Some("old-model"), Some(("old", true))).unwrap();
+            assert!(opened.superseded);
+            assert_eq!(opened.thread_id, "new");
+        }
+    }
+
+    #[test]
+    fn account_handoff_refuses_unrelated_history() {
+        let request = |method: &str, _: Value| match method {
+            "config/read" => Ok(json!({"config":{"model_provider":"meowo-relay"}})),
+            "thread/read" => Ok(json!({"thread":{"id":"other","modelProvider":"openai"}})),
+            _ => panic!("读取了别的会话，不应调用 {method}"),
+        };
+        assert!(open_thread(request, "D:/w", None, None, Some(("old", true))).is_err());
+    }
+
+    #[test]
+    fn account_handoff_rejects_wrong_provider_or_unchanged_thread() {
+        for reply in [
+            json!({"thread":{"id":"old"}, "modelProvider":"meowo-relay"}),
+            json!({"thread":{"id":"new"}, "modelProvider":"openai"}),
+            json!({"thread":{"id":"new"}}),
+        ] {
+            let request = |method: &str, _: Value| match method {
+                "thread/read" => Ok(json!({"thread":{"id":"old","modelProvider":"openai"}})),
+                "config/read" => Ok(json!({"config":{"model_provider":"meowo-relay"}})),
+                "thread/fork" => Ok(reply.clone()),
+                "thread/resume" => Ok(json!({"thread":{"id":"old"},"modelProvider":"openai"})),
+                _ => panic!("{method}"),
+            };
+            assert!(open_thread(request, "D:/w", None, None, Some(("old", true))).is_err());
+        }
     }
 
     #[test]

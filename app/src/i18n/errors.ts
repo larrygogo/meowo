@@ -76,6 +76,8 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "lead/opencode_choice_not_found", exact: true, zh: "OpenCode 选择框里没找到这一项", en: "That item wasn't found in OpenCode's picker" },
   { m: "lead/opencode_switch_invalid", exact: true, zh: "这个名称无法在 OpenCode 里选择，没有切换。请从菜单重新选择", en: "That name can't be selected in OpenCode, so nothing was switched. Choose again from the menu" },
   { m: "lead/opencode_", zh: "回答已保存；暂时连不上 OpenCode 本机服务，稍后会自动重试，也可点重试", en: "Answer saved. The local OpenCode service is unreachable for now; it will retry automatically, or you can retry." },
+  { m: "session/incomplete-history", exact: true, zh: "这条会话缺少部分历史记录。请切回原账号再试", en: "Part of this conversation’s history is missing. Switch back to the original account and try again." },
+  { m: "session/provider-mismatch", exact: true, zh: "Codex 未能使用所选账号恢复会话。请检查账号配置后重试", en: "Codex couldn’t resume this conversation with the selected account. Check your account settings and try again." },
   // 已停用的「Meowo 托管」会话没绑定原生 id，没有可恢复的 CLI 会话（managed_terminal.rs start_managed_terminal）。
   { m: "session/managed_retired_unbound", exact: true, zh: "这类会话已停止支持，也没有可接续的 CLI 会话。可以查看记录，或新建会话", en: "This session type is no longer supported and has no CLI session to continue. You can view its history or start a new session" },
   { m: "lead/owner_not_managed", exact: true, zh: "此关卡归属原生终端会话，请从原终端继续", en: "This gate belongs to a native terminal session. Continue from its original terminal." },

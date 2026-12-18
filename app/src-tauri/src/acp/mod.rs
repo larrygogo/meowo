@@ -62,7 +62,7 @@ pub(crate) fn revive_row(sid: i64, pid: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// 重新打开时原会话没存下来、新开了一个：同一行改指新的原生会话 id。
+/// 未存盘的空会话重开、跨服务商分叉后，仍沿用原会话行。
 pub(crate) fn rebind_row(sid: i64, new_id: &str) -> Result<(), String> {
     let store = crate::open_store(&crate::db_path())?;
     store.rebind_session_id(sid, new_id).map_err(|e| e.to_string())
