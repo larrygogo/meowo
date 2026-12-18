@@ -1113,6 +1113,23 @@ impl TranscriptSpec for CodexTranscript {
         Some(super::lineage::chat_path(&current, session_id))
     }
 
+    fn resume_files(
+        &self,
+        source_dir: Option<&Path>,
+        session_id: &str,
+    ) -> Result<Vec<PathBuf>, String> {
+        // 上一次切换留下的副本可能与原件同一时间写入，优先沿用会话所属账号。
+        // 原账号已删除时，仍允许用其他账号留存的副本恢复。
+        let known = source_dir
+            .and_then(|home| walk_find(&home.join("sessions"), &format!("-{session_id}.jsonl"), 6))
+            .or_else(|| find_rollout(session_id));
+        let Some(known) = known else {
+            return Ok(Vec::new());
+        };
+        let current = super::lineage::current_rollout(&known, session_id);
+        super::lineage::resume_files(&current)
+    }
+
     /// codex 自己起的线程名：`<CODEX_HOME>/session_index.jsonl` 里该会话**最后一条**的
     /// `thread_name`（它按追加写，/rename 也是再追加一条）。实测是模型概括的短句，
     /// 如「Identify dominant color」，不是首句原文。

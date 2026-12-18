@@ -1017,7 +1017,7 @@ pub(crate) fn create_row(
     Ok(sid)
 }
 
-fn profile_in_env(env: &[(String, String)]) -> Option<&str> {
+pub(super) fn profile_in_env(env: &[(String, String)]) -> Option<&str> {
     env.iter()
         .find(|(key, _)| key == crate::profile::PROFILE_ENV)
         .map(|(_, value)| value.as_str())

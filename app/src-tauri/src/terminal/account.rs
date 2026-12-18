@@ -219,25 +219,28 @@ pub(super) fn prepare_session_for_active_profile(
     // 用户自设该 agent 的 config-home（插件本就当一等配置支持）或 transcript 被清理策略
     // 删掉时都查不到，而 agent 自己的 resume 找得到会话。若目标账号已与默认共享历史目录，
     // 直接按目标账号恢复；未共享时退回该会话记录的账号原样恢复。
-    let Some(source) = agent
-        .telemetry()
-        .and_then(|cap| cap.transcript())
-        // 只给 session_id：hook 路径与 cwd 都不在手边，交给该 agent 的全局查找。
-        .and_then(|spec| spec.resolve_transcript_path(None, None, session_id))
-    else {
+    let stored = profile_of_session(session_id);
+    let source_dir = crate::profile::data_dir(provider, stored.as_deref());
+    let files = match agent.telemetry().and_then(|cap| cap.transcript()) {
+        Some(transcript) => transcript.resume_files(source_dir.as_deref(), session_id)?,
+        None => Vec::new(),
+    };
+    if files.is_empty() {
         let shares_history = crate::profile::shares_history_with_default(
             agent.id().as_str(),
             target_profile.as_deref(),
         );
         return Ok(fallback_profile_when_transcript_missing(
             target_profile,
-            profile_of_session(session_id),
+            stored,
             shares_history,
         ));
-    };
+    }
     let target_root = crate::profile::data_dir(provider, target_profile.as_deref())
         .ok_or("无法定位当前账号目录")?;
-    sync_session_files(spec, &source, &target_root, session_id)?;
+    for source in files {
+        sync_session_files(spec, &source, &target_root, session_id)?;
+    }
     Ok(target_profile)
 }
 

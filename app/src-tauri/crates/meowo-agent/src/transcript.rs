@@ -820,6 +820,18 @@ pub trait TranscriptSpec: Sync {
         cwd: Option<&str>,
         session_id: &str,
     ) -> Option<PathBuf>;
+    /// 跨账号恢复需要 CLI 原生文件。空列表表示未在本机找到，已找到但历史不完整则报错。
+    /// 大多数 Agent 只有一份正文，分页历史由插件按依赖顺序列出各段。
+    fn resume_files(
+        &self,
+        _source_dir: Option<&Path>,
+        session_id: &str,
+    ) -> Result<Vec<PathBuf>, String> {
+        Ok(self
+            .resolve_transcript_path(None, None, session_id)
+            .into_iter()
+            .collect())
+    }
     /// 高频轮询（看板/侧栏每 ~2s 一次刷新）专用的定位：允许实现对「找不到」做短期负缓存，
     /// 代价是文件后来出现时最多晚一个 TTL 才被发现。默认等同 [`Self::resolve_transcript_path`]
     /// （不缓存）。一次性动作（恢复、接续、交接）必须走原方法——它们要的是此刻的真相。

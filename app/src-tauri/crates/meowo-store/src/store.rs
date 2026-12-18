@@ -1499,22 +1499,29 @@ impl Store {
     /// 旧守卫（`last_event_at <= now`）会把整次收尾静默丢掉,而 end 是**唯一没有自愈**的
     /// 转换,丢一次卡片就永远活着。误杀方向有自愈:resume 复活走 revive_for_resume/
     /// revive_if_ended,新活动走 revive_if_ended_running。last_event_at 取 MAX 防时钟倒退。
-    /// 对话界面重新打开时换了新的原生会话 id（原会话没交换过回合、CLI 没存下来，只能新开）：
-    /// 同一行改指新 id，左侧仍是这一行。新 id 已被别的行占用时报错，不并行。
-    pub fn rebind_session_id(&self, session_id: i64, new_cc_session_id: &str) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE sessions SET cc_session_id=?2 WHERE id=?1",
-            rusqlite::params![session_id, new_cc_session_id],
-        )?;
-        Ok(())
-    }
-
     pub fn end_session(&self, session_id: i64, now_ms: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE sessions SET status = 'ended', pending_review = NULL, pid = NULL, \
                  ended_at = ?1, last_event_at = MAX(last_event_at, ?1) WHERE id = ?2",
             rusqlite::params![now_ms, session_id],
         )?;
+        Ok(())
+    }
+
+    /// 跨服务商分叉与未存盘的空会话重开都可能换原生 id。会话行与按原生 id 查的上下文一起换，
+    /// 否则换完会话仍在，底栏的用量却空了。新 id 已被占用时整笔回滚。
+    pub fn rebind_session_id(&self, session_id: i64, new_cc_session_id: &str) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE session_context SET cc_session_id=?2 WHERE cc_session_id=(
+                 SELECT cc_session_id FROM sessions WHERE id=?1)",
+            rusqlite::params![session_id, new_cc_session_id],
+        )?;
+        tx.execute(
+            "UPDATE sessions SET cc_session_id=?2 WHERE id=?1",
+            rusqlite::params![session_id, new_cc_session_id],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -2900,6 +2907,17 @@ mod profile_rehome_tests {
         assert_eq!(store.rehome_profile_sessions("claude", "account").unwrap(), 0);
         assert!(store.profile_sessions_since("claude", "account", 0).unwrap().is_empty(), "历史里的旧账号改成了默认账号");
         assert_eq!(store.session_profile(b).unwrap().as_deref(), Some("account"), "别家同名账号不动");
+    }
+
+    #[test]
+    fn account_handoff_keeps_context_on_the_same_row() {
+        let store = Store::open_in_memory().unwrap();
+        let project = store.upsert_project_by_root("C:/root", "root", 100).unwrap();
+        let (sid, _) = store.start_session(project, "before", 100).unwrap();
+        store.set_session_context("before", Some(18), Some(1000), Some("demo"), 101).unwrap();
+        store.rebind_session_id(sid, "after").unwrap();
+        assert_eq!(store.session_context("after").unwrap().used_pct, Some(18));
+        assert_eq!(store.find_session_id_pub("after").unwrap(), Some(sid));
     }
 
     /// 按账号统计 token 用的会话清单：只要这一家、这个账号、窗口内有动静的。

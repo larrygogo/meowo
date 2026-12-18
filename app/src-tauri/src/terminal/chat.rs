@@ -98,9 +98,9 @@ pub(super) fn reopen_as_chat(
     ));
     let argv = crate::profile::argv_of(agent.id(), profile.as_deref(), argv);
     crate::acp::reopen(app, broker, sid, &provider, &argv, &header.cc_session_id, &dir, &env, &selections)?;
-    // 接上了再写回实际账号：切账号的计数按会话行的账号判，不写回会一直数成「还在旧账号上」。
+    // Codex 跨服务商接力会绑定到新线程，旧线程 id 这时已经查不到原行。
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    record_resumed_profile(&header.cc_session_id, profile.as_deref());
+    let _ = store.set_session_profile(sid, profile.as_deref());
     if adopt {
         // 接上了才补标记：失败时这条会话还是 CLI 会话，恢复照旧回终端。写不进去不致命。
         let mut stored = selections.clone();
