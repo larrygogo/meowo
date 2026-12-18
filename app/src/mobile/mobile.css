@@ -282,6 +282,12 @@ body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .
   body.remote-ui .chat-prompt-queue [data-attachment-remove]::after {
     inset: -12px;
   }
+  /* 引用块和表格的「复制」右对齐贴在消息列右缘，手机紧凑态右侧留白让出 6px 滚动条后只剩 6px；
+     往右只扩 6px（左侧仍是空白，保持 -12px），避免把 .chat-scroll 的 scrollWidth 撑大。 */
+  body.remote-ui .chat-md-table-copy::after,
+  body.remote-ui .chat-md-quote-copy::after {
+    right: -6px;
+  }
   /* 排队面板（输入框上方）：和输入框同宽。编辑框底下的取消、保存直接做成 36px 高。
      行里的编辑、删除、插话、标题折叠钮都是 26px 高，原来靠这里上下各扩 9 补到 44，可后面「排队消息」那条
      （给对话流里那摞气泡写的）把这几颗的 ::after 关了、只留 styles.css 的 ::before，排队面板这边实际是：
