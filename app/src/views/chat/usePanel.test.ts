@@ -27,6 +27,43 @@ const panes: Record<number, unknown[]> = {
 const shells: Record<number, unknown[]> = { 1: [{ id: 3, owner: 1, title: "pwsh", exited: false }], 2: [] };
 
 describe("面板与后端进程对号", () => {
+  it("页签在浏览器创建期间被关闭，迟到的原生视图也要关掉", async () => {
+    let finish!: (info: unknown) => void;
+    const opening = new Promise((resolve) => { finish = resolve; });
+    invoke.mockImplementation(async (cmd: string) => cmd === "browser_pane_open" ? opening : []);
+    const { result } = renderHook(() => usePanel(1, null, () => {}));
+    act(() => result.current.actions.newBrowser());
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("browser_pane_open", expect.anything()));
+    await act(async () => result.current.actions.close(result.current.state.tabs[0].key));
+    expect(result.current.state.tabs).toHaveLength(0);
+    await act(async () => finish(panes[1][0]));
+    expect(invoke).toHaveBeenCalledWith("browser_pane_close", { id: 5 });
+    expect(result.current.panes.has(5)).toBe(false);
+  });
+
+  it("浏览器创建时切换会话，回到原会话只保留一个页签", async () => {
+    let finish!: (info: unknown) => void;
+    const opening = new Promise((resolve) => { finish = resolve; });
+    let ready = false;
+    invoke.mockImplementation(async (cmd: string, args?: { owner?: number }) => {
+      if (cmd === "browser_pane_open") return opening;
+      if (cmd === "browser_pane_list" && args?.owner === 1 && ready) return panes[1];
+      return [];
+    });
+    const { result, rerender } = renderHook(({ id }) => usePanel(id, null, () => {}), { initialProps: { id: 1 } });
+    act(() => result.current.actions.newBrowser("https://example.com/"));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("browser_pane_open", expect.anything()));
+    await act(async () => rerender({ id: 2 }));
+    ready = true;
+    await act(async () => finish(panes[1][0]));
+    expect(result.current.panes.has(5)).toBe(false);
+    expect(loadPanel(1).tabs[0]).toMatchObject({ paneId: 5 });
+    await act(async () => rerender({ id: 1 }));
+    expect(result.current.state.tabs).toHaveLength(1);
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "browser_pane_open")).toHaveLength(1);
+    expect(invoke).not.toHaveBeenCalledWith("browser_pane_close", expect.anything());
+  });
+
   it("切走再切回来，不会重开浏览器和终端，也不会多出页签（实拍：每切回来一次多一个）", async () => {
     const state: PanelState = {
       tabs: [
