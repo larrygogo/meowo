@@ -424,11 +424,19 @@ pub struct TurnError {
     pub fingerprint: String,
 }
 
+/// 开始一轮时实际使用的设置。档位缺失时不能沿用前一轮的值。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnModel {
+    pub model: String,
+    pub effort: Option<String>,
+}
+
 /// 单次扫 transcript 的产物：标题、错误与上下文已用量。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TranscriptInfo {
     pub title: Option<String>,
     pub last_reply_model: Option<String>,
+    pub turn_model: Option<TurnModel>,
     pub error: Option<TurnError>,
     /// 最近一条带 usage 的 assistant 回合的「上下文已用 token 数」
     /// = input + cache_creation + cache_read + output。无 usage 时为 None。
