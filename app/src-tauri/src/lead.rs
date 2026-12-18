@@ -58,6 +58,8 @@ fn log_hidden(cwd: &str, session: Option<&str>, hidden: bool) {
 /// 就唤醒模型。会话的 claude 进程已经不在（例如 Meowo 重启时托管终端随之退出），后台就没有人在等——
 /// 这时由这里把会话以托管终端恢复（--resume），恢复后 SessionStart 上的 wait 发现已作答，立刻唤醒。
 /// 恢复失败不影响作答本身：答复已落盘，用户下次打开会话时一样会被注入。
+// 参数即前端 invoke 的键（与 AnswerLeadGateArgs 一一对应），收进结构体会改变桥上的形状。
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub(crate) async fn answer_lead_gate(
     app: tauri::AppHandle,
@@ -66,6 +68,8 @@ pub(crate) async fn answer_lead_gate(
     choice: String,
     note: String,
     version: Option<String>,
+    answers: Option<Vec<meowo_protocol::ipc::LeadQuestionAnswerDto>>,
+    check_notes: Option<Vec<meowo_protocol::ipc::LeadCheckNoteDto>>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         // 按关卡 id 找任务：关卡可能挂在非 active 的旧任务里（做空审查 M4）
@@ -76,7 +80,7 @@ pub(crate) async fn answer_lead_gate(
             &db,
             &cwd,
             &gate_id,
-            &LeadGateAnswerDto { choice, note },
+            &LeadGateAnswerDto { choice, note, answers: answers.unwrap_or_default(), check_notes: check_notes.unwrap_or_default() },
             Some(app.clone()),
             version.as_deref(),
         )?;
@@ -184,7 +188,7 @@ use std::path::{Path, PathBuf};
 /// 保持只读（REVIEW 共用，写不了文件时把完整报告作为答复返回）。
 const REDTEAM_HEADER: &str = "---\nname: lead-redteam\ndescription: 独立对照规格和证据验证交付，不修改源码。\ntools: Read, Grep, Glob, Bash, Write\n---\n\n";
 /// 安装文件里的标记：卸载只删带它的文件，用户自己写的同名文件不碰。
-pub(crate) const MANAGED_MARK: &str = "由 Meowo 安装和管理";
+pub(crate) use meowo_git::team::MANAGED_MARK;
 /// wait（asyncRewake）最多挂 7 天，hook timeout 设得更长一点，交给 reporter 自己按时退出。
 const WAIT_TIMEOUT_SECS: u64 = 8 * 24 * 3600;
 
@@ -1119,7 +1123,7 @@ mod install_tests {
 
         install_into(&dir, "C:/m/meowo-reporter.exe", None).unwrap();
         assert_eq!(
-            std::fs::read_to_string(dir.join("settings.json.cckb-bak")).unwrap(),
+            std::fs::read_to_string(dir.join("settings.json.meowo-bak")).unwrap(),
             original
         );
         // 把 mtime 拨回很久以前：第二次只要发生了写入，mtime 必然变化，不受文件系统时间粒度影响。

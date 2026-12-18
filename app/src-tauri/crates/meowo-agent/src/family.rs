@@ -111,10 +111,11 @@ pub static OPENCLAUDE_EVENTS: [HookEvent; 8] = [
     HookEvent::plain("PermissionRequest"),
 ];
 
-// 覆盖目录的环境变量照 Orca：Qwen 认 QWEN_CONFIG_DIR（qwen-code/workspace-trust.ts），
-// CodeBuddy 认 CODEBUDDY_CONFIG_DIR（codebuddy-acp-launch-spec.ts）；其余两家 Orca 没有记载。
+// 覆盖目录的环境变量：Qwen 认 QWEN_HOME（0.29.1 源码 `Storage.getGlobalQwenDir` 只读这一个，包里没有
+// QWEN_CONFIG_DIR 这个串；隔离目录实测 settings、会话记录都跟着搬），CodeBuddy 认 CODEBUDDY_CONFIG_DIR
+// （Orca codebuddy-acp-launch-spec.ts）；其余两家 Orca 没有记载。
 pub const QWEN_CODE: ClaudeFamily =
-    claude_family(Some("QWEN_CONFIG_DIR"), &[".qwen"], &QWEN_CODE_EVENTS);
+    claude_family(Some("QWEN_HOME"), &[".qwen"], &QWEN_CODE_EVENTS);
 pub const QODER: ClaudeFamily = claude_family(None, &[".qoder"], &QODER_EVENTS);
 pub const QODER_CN: ClaudeFamily = claude_family(None, &[".qoder-cn"], &QODER_EVENTS);
 pub const CODEBUDDY: ClaudeFamily =
@@ -160,18 +161,25 @@ pub fn strip_hooks(text: &str, agent_id: &str, command: CommandSpec) -> Option<S
     serde_json::to_string_pretty(&root).ok().map(|s| s + "\n")
 }
 
-/// 这个 id 是不是 Claude 兼容家族的成员（声明表里写了 `family:`、有 hook 事件表的基础档）。
+/// 这个 id 是不是 Claude 兼容家族的成员。
 pub fn is_member(id: &str) -> bool {
     member(id).is_some()
 }
 
+/// 家族成员 = 首选变体的 hook 是「Claude 形状的 settings + 带 `--provider` 的 reporter 命令 + 非空事件表」，
+/// 不论在基础档（声明表里写了 `family:`）还是已升成深度档插件（qwen-code 升深度档后仍用家族的 hook 声明）。
+/// 只扫基础档的话，升档那家的「状态上报」开关和卸载时摘 hook 都会漏掉。Claude 自己不带 `--provider`
+/// （靠 settings 文件位置区分），不算成员。
 fn member(id: &str) -> Option<&'static dyn crate::registry::AgentPlugin> {
-    use crate::registry::AgentPlugin;
-    crate::catalog::BASIC
+    crate::registry::all()
         .iter()
-        .find(|p| p.id().as_str() == id)
-        .filter(|p| p.variants().first().is_some_and(|v| !v.hooks.events.is_empty()))
-        .map(|p| *p as &dyn AgentPlugin)
+        .copied()
+        .filter(|p| p.id().as_str() == id)
+        .find(|p| p.variants().first().is_some_and(|v| is_family_hooks(v.hooks)))
+}
+
+fn is_family_hooks(hooks: &HookSpec) -> bool {
+    hooks.format == ConfigFormat::ClaudeJson && hooks.command.with_provider && !hooks.events.is_empty()
 }
 
 /// 撤掉一家家族成员的 Meowo hook（设置页关掉「状态上报」、卸载 Meowo 时用）。只摘 Meowo 写的条目。
@@ -191,8 +199,7 @@ pub fn uninstall_one(id: &str) -> Option<String> {
 
 /// 卸载 Meowo 时撤掉所有家族成员的 hook（reporter `uninstall-cleanup` 调）。返回做了什么，每处一行。
 pub fn uninstall_sweep() -> Vec<String> {
-    use crate::registry::AgentPlugin;
-    crate::catalog::BASIC
+    crate::registry::all()
         .iter()
         .filter_map(|p| uninstall_one(p.id().as_str()))
         .collect()
@@ -251,9 +258,23 @@ mod tests {
             .filter(|p| p.reports_via_hooks())
             .map(|p| p.id().as_str().to_string())
             .collect();
-        assert_eq!(fam.len(), 5, "{fam:?}");
-        for id in ["qwen-code", "qoder", "qoder-cn", "codebuddy", "openclaude"] {
+        assert_eq!(fam.len(), 4, "{fam:?}");
+        for id in ["qoder", "qoder-cn", "codebuddy", "openclaude"] {
             assert!(fam.iter().any(|f| f == id), "{id}");
         }
+    }
+
+    /// 家族成员按 hook 形状认，不论在哪一档：qwen-code 升成深度档插件后，「状态上报」开关和卸载摘 hook
+    /// 仍要认它；Claude（不带 --provider）和别的深度档、不接 hook 的 grok 都不是成员。
+    #[test]
+    fn membership_covers_family_members_promoted_to_deep_plugins() {
+        let mut members: Vec<&str> = crate::registry::all()
+            .iter()
+            .map(|p| p.id().as_str())
+            .filter(|id| is_member(id))
+            .collect();
+        members.sort_unstable();
+        assert_eq!(members, ["codebuddy", "openclaude", "qoder", "qoder-cn", "qwen-code"]);
+        assert!(crate::registry::deep().iter().any(|p| p.id().as_str() == "qwen-code"));
     }
 }

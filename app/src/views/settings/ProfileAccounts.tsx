@@ -47,12 +47,14 @@ import { remoteUi } from "../../remoteMode";
 import { busyProps } from "../../busyButton";
 import { AppModal } from "../AppModal";
 import type { ShareTopic } from "../../generated/contracts/ShareTopic";
+import type { RelayUi } from "../../generated/contracts/RelayUi";
+import { ApiAccountModal } from "./ApiAccountModal";
 import { isSignedIn, profileIdentity as identity, profileLabel, sameAccountName } from "../../profileLabel";
 
 /** 默认账号在前端的行 key —— 后端给的 id 是 `null`（它不在 settings.profiles 里）。 */
 const DEFAULT_KEY = "__default__";
 
-export function ProfileList({ provider, agentName, highlightLogin = false, movesSessionsAcrossAccounts, profileShares, switchRunning, onSwitchRunningChange, usagePolling, onUsagePollingChange, onChanged, viewingProfile, onViewUsage, loginState, onStartLogin, onCancelLogin }: {
+export function ProfileList({ provider, agentName, highlightLogin = false, movesSessionsAcrossAccounts, profileShares, switchRunning, onSwitchRunningChange, usagePolling, onUsagePollingChange, onChanged, viewingProfile, onViewUsage, loginState, onStartLogin, onCancelLogin, apiRelay = null, apiModelOptional = false, loginProfiles = true, supportsLogin = true }: {
   provider: AgentId;
   /** agent 的展示名（「用本机当前的 Claude 登录」）。 */
   agentName: string;
@@ -75,9 +77,19 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
   loginState: LoginOperationState | undefined;
   onStartLogin: (profile?: string | null) => Promise<boolean>;
   onCancelLogin: () => Promise<boolean>;
+  /** 能添加 API 账号时是插件声明的接入能力（后端 supports_api_profiles）；null = 不给入口。 */
+  apiRelay?: RelayUi | null;
+  /** 能添加登录账号（后端 supports_profiles）。false = 只能加 API 账号，它们和系统默认共用数据目录。 */
+  loginProfiles?: boolean;
+  /** Meowo 能拉起登录（后端 supports_login）。false 时系统默认卡不给「登录」，也不因没登录挡住切回。 */
+  supportsLogin?: boolean;
+  /** API 账号的模型能否留空（后端 api_model_optional）。 */
+  apiModelOptional?: boolean;
 }) {
   const t = useT();
   const a = t.account;
+  // API 账号弹窗：undefined = 关着，null = 新建，否则编辑这一行。
+  const [apiEditing, setApiEditing] = useState<ProfileView | null | undefined>(undefined);
   const [rows, setRows] = useState<ProfileView[] | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const sharesHistory = profileShares.includes("history");
@@ -196,7 +208,8 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
   const remove = async (p: ProfileView) => {
     if (!p.id) return;
     const label = profileLabel(p, t);
-    const yes = await appConfirm(sharesHistory ? a.removeAccountConfirmShared(label) : a.removeAccountConfirm(label), {
+    const message = p.api ? a.removeApiConfirm(label) : sharesHistory ? a.removeAccountConfirmShared(label) : a.removeAccountConfirm(label);
+    const yes = await appConfirm(message, {
       title: a.removeAccountTitle,
       danger: true,
       confirmLabel: a.removeAccountConfirmLabel,
@@ -225,7 +238,12 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
         }));
       if (!ok) return;
       // 重启失败不连累切换：设置已经写进去了，错误就地显示。
-      await applyActiveProfileToSessions(provider).catch((e) => setErr(formatBackendError(e, t.locale)));
+      const moved = await applyActiveProfileToSessions(provider).catch((e) => {
+        setErr(formatBackendError(e, t.locale));
+        return null;
+      });
+      // 还在干活的会话不打断，等它完成当前任务再换，告诉用户为什么它们还没换过去。
+      if (moved && moved.deferred > 0) setNotice(a.switchDeferred(moved.deferred));
     });
   };
 
@@ -234,19 +252,19 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
   const systemEmail = system ? identity(system) : null;
   const runtime = runtimeLabel();
 
-  // 凭据彻底失效的账号查了也只会回「需要登录」，不给入口。
-  const usageButton = (p: ProfileView, key: string) =>
-    isSignedIn(p) && (
+  // 点卡片 = 看这个账号的用量；切换只走这个按钮（误点卡片不会换掉正在用的账号）。
+  // 当前账号、没法用的账号（未登录、API 账号缺密钥）不给。
+  const viewingKey = viewingProfile ? viewingProfile.id ?? DEFAULT_KEY : null;
+  const switchButton = (p: ProfileView, key: string, usable: boolean) =>
+    !p.active && usable && (
       <button
         type="button"
         className="acct-act"
-        data-testid={"profile-usage-" + provider + "-" + key}
-        aria-label={a.viewProfileUsage(profileLabel(p, t))}
-        // 只在点开看别的账号时标按下：默认看的就是当前账号，当前行常亮一块底色像是被选中了。
-        aria-pressed={viewingProfile ? (viewingProfile.id ?? DEFAULT_KEY) === key : undefined}
-        {...busyProps(busy, () => onViewUsage(p))}
+        data-testid={"profile-switch-" + provider + "-" + key}
+        aria-label={a.switchToNamed(profileLabel(p, t))}
+        {...busyProps(busy, () => switchTo(p))}
       >
-        {a.viewUsage}
+        {a.switchAction}
       </button>
     );
 
@@ -268,12 +286,13 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
 
   // 系统默认行：Orca 的写法是「系统默认：邮箱」+ 一句来源说明，没有改名/移除。
   const systemRow = system && (
-    <div className={"acct-card" + (system.active ? " is-active" : "")} data-testid={"profile-" + provider + "-" + DEFAULT_KEY}>
+    <div className={"acct-card" + (system.active ? " is-active" : "") + (viewingKey === DEFAULT_KEY ? " is-viewing" : "")} data-testid={"profile-" + provider + "-" + DEFAULT_KEY}>
       <button
         type="button"
         className="acct-main"
-        data-tip={system.active ? undefined : a.switchProfile}
-        {...busyProps(busy || system.active, () => switchTo(system))}
+        aria-label={a.viewProfileUsage(profileLabel(system, t))}
+        aria-pressed={viewingKey === DEFAULT_KEY}
+        {...busyProps(busy, () => onViewUsage(system))}
       >
         <span className="acct-title-row">
           <span className="acct-name">{systemEmail ? a.systemDefaultNamed(systemEmail) : a.systemDefault}</span>
@@ -282,13 +301,67 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
         <span className="acct-desc">{isSignedIn(system) ? a.systemDefaultDesc(agentName) : system.account ? a.signInRequired : a.systemDefaultSignedOut(agentName)}</span>
       </button>
       <div className="acct-acts">
-        {usageButton(system, DEFAULT_KEY)}
-        {!isSignedIn(system) && signInButton(system, DEFAULT_KEY, system.account ? a.signInAgain : a.login, highlightLogin)}
+        {switchButton(system, DEFAULT_KEY, isSignedIn(system) || !supportsLogin)}
+        {!isSignedIn(system) && supportsLogin && signInButton(system, DEFAULT_KEY, system.account ? a.signInAgain : a.login, highlightLogin)}
       </div>
     </div>
   );
 
+  // API 账号一行：没有登录和用量，标题旁挂「API」，详情是地址和默认模型；动作是编辑、移除。
+  const apiRow = (p: ProfileView) => {
+    const key = p.id!;
+    const api = p.api!;
+    const usable = api.has_secret;
+    const label = profileLabel(p, t);
+    // 没起名时标题就是主机名，下一行不再重复它。
+    const detail = usable ? [label === api.host ? null : api.host, api.model || a.apiModelDefault].filter(Boolean).join(" · ") : a.apiNoSecret;
+    return (
+      <div
+        key={key}
+        className={"acct-card" + (p.active ? " is-active" : "") + (viewingKey === key ? " is-viewing" : "") + (usable ? "" : " needs-sign-in")}
+        data-testid={"profile-" + provider + "-" + key}
+      >
+        <button
+          type="button"
+          className="acct-main"
+          aria-label={a.viewProfileUsage(label)}
+          aria-pressed={viewingKey === key}
+          {...busyProps(busy, () => onViewUsage(p))}
+        >
+          <span className="acct-title-row">
+            <span className="acct-name">{label}</span>
+            <span className="acct-badge acct-badge-runtime">{a.apiBadge}</span>
+            {p.active && <span className="acct-badge">{a.activeProfile}</span>}
+          </span>
+          <span className="acct-desc" data-tip={detail}>{detail}</span>
+        </button>
+        <div className="acct-acts">
+          {switchButton(p, key, usable)}
+          <button
+            type="button"
+            className="acct-act"
+            data-testid={"profile-edit-" + provider + "-" + key}
+            {...busyProps(busy, () => setApiEditing(p))}
+          >
+            <Icon glyph={icPencil} size={12} />
+            {a.editAccount}
+          </button>
+          <button
+            type="button"
+            className="acct-act acct-act-danger"
+            data-testid={"profile-remove-" + provider + "-" + key}
+            {...busyProps(busy, () => void remove(p))}
+          >
+            <Icon glyph={icTrash} size={12} />
+            {a.removeAccount}
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   const managedRow = (p: ProfileView) => {
+    if (p.api) return apiRow(p);
     const key = p.id!;
     const label = profileLabel(p, t);
     const email = identity(p);
@@ -302,14 +375,15 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
     return (
       <Fragment key={key}>
         <div
-          className={"acct-card" + (p.active ? " is-active" : "") + (needsSignIn ? " needs-sign-in" : "")}
+          className={"acct-card" + (p.active ? " is-active" : "") + (viewingKey === key ? " is-viewing" : "") + (needsSignIn ? " needs-sign-in" : "")}
           data-testid={"profile-" + provider + "-" + key}
         >
           <button
             type="button"
             className="acct-main"
-            data-tip={p.active || needsSignIn ? undefined : a.switchProfile}
-            {...busyProps(busy || p.active || needsSignIn, () => switchTo(p))}
+            aria-label={a.viewProfileUsage(label)}
+            aria-pressed={viewingKey === key}
+            {...busyProps(busy, () => onViewUsage(p))}
           >
             <span className="acct-title-row">
               <span className="acct-name">{label}</span>
@@ -320,7 +394,7 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
           </button>
           {!adding && (
             <div className="acct-acts">
-              {usageButton(p, key)}
+              {switchButton(p, key, !needsSignIn)}
               <button
                 type="button"
                 className="acct-act"
@@ -366,7 +440,7 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
         {/* 共用说明并进分区说明：Orca「账户」下只有一行说明，这里也压成一行（协调人 2026-11-28 对照）。 */}
         <div className="acct-group-desc">
           {a.accountsGroupDesc(agentName)}
-          <span data-testid={"profile-share-" + provider}>{shareLine(profileShares, t)}</span>
+          <span data-testid={"profile-share-" + provider}>{loginProfiles ? shareLine(profileShares, t) : a.apiOnlyShareLine}</span>
         </div>
       </div>
       <div className="row-card acct-group-card">
@@ -377,16 +451,29 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
               <div className="acct-head-sub">{a.accountsSub}</div>
             </div>
             <div className="acct-head-acts">
-              <button
-                type="button"
-                className="acct-add"
-                data-testid={"profile-add-" + provider}
-                disabled={(loginPending && !addingId) || undefined}
-                {...busyProps(busy || addingId !== null, () => void add())}
-              >
-                <Icon glyph={addingId ? icRefreshCw : icPlus} size={12} className={addingId ? "spin" : undefined} />
-                {a.addProfile}
-              </button>
+              {loginProfiles && (
+                <button
+                  type="button"
+                  className="acct-add"
+                  data-testid={"profile-add-" + provider}
+                  disabled={(loginPending && !addingId) || undefined}
+                  {...busyProps(busy || addingId !== null, () => void add())}
+                >
+                  <Icon glyph={addingId ? icRefreshCw : icPlus} size={12} className={addingId ? "spin" : undefined} />
+                  {a.addProfile}
+                </button>
+              )}
+              {apiRelay && !addingId && (
+                <button
+                  type="button"
+                  className="acct-add"
+                  data-testid={"profile-add-api-" + provider}
+                  {...busyProps(busy, () => setApiEditing(null))}
+                >
+                  <Icon glyph={icPlus} size={12} />
+                  {a.addApiProfile}
+                </button>
+              )}
               {addingId && (
                 <button type="button" className="acct-act" data-testid={"profile-add-cancel-" + provider} onClick={cancelAdd}>
                   <Icon glyph={icClose} size={12} />
@@ -444,6 +531,21 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
           </div>
         )}
       </div>
+      {apiRelay && apiEditing !== undefined && (
+        <ApiAccountModal
+          provider={provider}
+          agentName={agentName}
+          relay={apiRelay}
+          modelOptional={apiModelOptional}
+          profile={apiEditing}
+          onClose={() => setApiEditing(undefined)}
+          onSaved={() => {
+            setApiEditing(undefined);
+            reload();
+            onChanged();
+          }}
+        />
+      )}
       {renaming && (
         <RenameAccountModal
           profile={renaming}

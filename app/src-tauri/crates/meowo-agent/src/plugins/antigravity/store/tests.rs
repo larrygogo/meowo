@@ -248,3 +248,31 @@ fn real_conversation_db_exports() {
         assert!(line["kind"] == "skip" || line["kind"] == "system" || !events.is_empty() || line["text"] == "", "行没产出事件: {line}");
     }
 }
+
+#[test]
+fn relay_usage_counts_one_call_across_steps() {
+    let conn = memory_db();
+    for idx in 1..=2 {
+        put(&conn, idx, &reply("ok", status::DONE, &[]));
+    }
+    put_gen(&conn, 0, &GeneratorMetadata {
+        step_indices: vec![1, 2],
+        chat_model: Some(ChatModel {
+            usage: Some(ModelUsage {
+                input_tokens: 7,
+                cache_read_tokens: 5,
+                cache_write_tokens: 3,
+                output_tokens: 2,
+            }),
+            ..Default::default()
+        }),
+    });
+    let plugin = crate::by_id("antigravity").unwrap();
+    let mut parser = plugin.telemetry().unwrap().transcript().unwrap().new_parser();
+    parser.exact_token_times();
+    for line in collect_lines(&conn, None).unwrap() {
+        parser.fold_line(&line);
+    }
+    assert_eq!(parser.to_info().token_timeline.buckets(), &[(101_000, [7, 5, 3, 2])]);
+    assert!(plugin.reports_token_usage());
+}

@@ -212,6 +212,40 @@ pub(crate) fn mentioned_skills<'a>(text: &str, known: &'a HashMap<String, String
     out
 }
 
+/// KAP `GET /api/v1/sessions/{id}/skills` 的回复：`{skills: [{name, description?, path?, scopes?}]}`。
+/// 前面补宿主路由的 `clear`、`compact`、`undo`；仅限 `tui` 作用域的技能不列进对话页。
+pub(crate) fn kap_skills(response: &Value) -> Vec<ChatCommandDto> {
+    let mut out = vec![
+        row("clear".into(), "command", "/", None, None),
+        row("compact".into(), "command", "/", None, None),
+        row("undo".into(), "command", "/", None, None),
+    ];
+    for skill in response["skills"].as_array().into_iter().flatten() {
+        let tui_only = skill["scopes"]
+            .as_array()
+            .is_some_and(|s| !s.is_empty() && s.iter().all(|v| v.as_str() == Some("tui")));
+        if tui_only {
+            continue;
+        }
+        let Some(name) = name_of(&skill["name"]) else { continue };
+        let description = text_of(&skill["description"], MAX_DESCRIPTION);
+        push_unique(&mut out, row(name, "skill", "/", description, None));
+    }
+    out
+}
+
+/// KAP 技能名 → 文件路径（`POST /sessions/{id}/skills/{name}:activate` 或 prompt.skills 查表用）。
+pub(crate) fn kap_skill_paths(response: &Value) -> HashMap<String, String> {
+    let mut paths = HashMap::new();
+    for skill in response["skills"].as_array().into_iter().flatten() {
+        if let Some(name) = name_of(&skill["name"]) {
+            let path = skill["path"].as_str().unwrap_or("").to_string();
+            paths.entry(name).or_insert(path);
+        }
+    }
+    paths
+}
+
 fn normalize(path: &str) -> String {
     path.replace('\\', "/").trim_end_matches('/').to_lowercase()
 }

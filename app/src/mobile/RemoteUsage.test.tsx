@@ -7,10 +7,13 @@ const api = vi.hoisted(() => ({
   refreshUsage: vi.fn(),
   listProfiles: vi.fn(),
   refreshProfileUsage: vi.fn(),
+  savedProfileUsage: vi.fn(),
+  profileTokenUsage: vi.fn(),
   setActiveProfile: vi.fn(),
   sessionsOffActiveProfileCount: vi.fn(),
   applyActiveProfileToSessions: vi.fn(),
   getSettings: vi.fn(),
+  listAgents: vi.fn(),
 }));
 const confirm = vi.hoisted(() => ({ appConfirm: vi.fn() }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
@@ -52,9 +55,12 @@ describe("RemoteUsage", () => {
     // 默认每家只有默认账号一条：不出列表，与改版前一致。
     api.listProfiles.mockImplementation(async () => [profile(null, "", true)]);
     api.setActiveProfile.mockResolvedValue(undefined);
+    api.savedProfileUsage.mockResolvedValue(null);
+    api.profileTokenUsage.mockResolvedValue({ supported: true, bucketMs: 900_000, buckets: [] });
     api.sessionsOffActiveProfileCount.mockResolvedValue(0);
-    api.applyActiveProfileToSessions.mockResolvedValue(0);
+    api.applyActiveProfileToSessions.mockResolvedValue({ restarted: 0, deferred: 0 });
     api.getSettings.mockResolvedValue({ profile_switch_running: "ask" });
+    api.listAgents.mockResolvedValue([]);
     confirm.appConfirm.mockResolvedValue(true);
   });
   afterEach(() => {
@@ -109,6 +115,13 @@ describe("RemoteUsage", () => {
     expect(screen.getByRole("region", { name: "Kimi" }).textContent).toContain("当前账号不支持用量查询");
     expect(screen.getByRole("region", { name: "Opencode" }).textContent).toContain("正在使用 API 中转，官方配额不适用");
     expect(screen.queryByRole("button", { name: /刷新 .* 用量/ })).toBeNull();
+  });
+
+  it("各家名字取后端名单，与电脑设置页同名", async () => {
+    api.listAgents.mockResolvedValue([{ id: "opencode", display_name: "OpenCode" }]);
+    api.getAccounts.mockResolvedValue([payload("opencode", { relay_enabled: true })]);
+    render(<RemoteUsage />);
+    expect(await screen.findByRole("region", { name: "OpenCode" })).toBeTruthy();
   });
 
   it("单独刷新成功后更新；失败后保留缓存并提示", async () => {
@@ -201,6 +214,19 @@ describe("RemoteUsage", () => {
       expect(screen.queryByRole("alert")).toBeNull();
     });
 
+    it("账号登录过期查不到新数时，接着显示上次的数字，并说刷新失败", async () => {
+      api.getAccounts.mockResolvedValue([payload("claude", { usage: usage(30) })]);
+      api.listProfiles.mockResolvedValue(twoProfiles());
+      api.savedProfileUsage.mockResolvedValue({ usage: usage(55), fetchedAt: Date.now() - 86_400_000 });
+      api.refreshProfileUsage.mockRejectedValue("USAGE_EXPIRED");
+      render(<RemoteUsage />);
+
+      fireEvent.click(await screen.findByRole("button", { name: "查看工作的用量" }));
+      await waitFor(() => expect(screen.getByRole("progressbar", { name: "5 小时配额" }).getAttribute("aria-valuenow")).toBe("55"));
+      expect((await screen.findByRole("alert")).textContent).toBe(zh.account.refreshFailed);
+      expect(api.savedProfileUsage).toHaveBeenCalledWith("claude", "work");
+    });
+
     it("切换：setActive → 问后端计数 → 确认 → 重启，再整页重载", async () => {
       api.getAccounts.mockResolvedValue([payload("claude", { usage: usage(30) })]);
       api.listProfiles.mockResolvedValueOnce(twoProfiles()).mockResolvedValue([
@@ -211,7 +237,7 @@ describe("RemoteUsage", () => {
       api.setActiveProfile.mockImplementation(async () => { calls.push("set"); });
       api.sessionsOffActiveProfileCount.mockImplementation(async () => { calls.push("count"); return 2; });
       confirm.appConfirm.mockImplementation(async () => { calls.push("confirm"); return true; });
-      api.applyActiveProfileToSessions.mockImplementation(async () => { calls.push("apply"); return 2; });
+      api.applyActiveProfileToSessions.mockImplementation(async () => { calls.push("apply"); return { restarted: 2, deferred: 0 }; });
       render(<RemoteUsage />);
 
       const button = await screen.findByRole("button", { name: "切换到工作" });
@@ -230,6 +256,38 @@ describe("RemoteUsage", () => {
       expect(list.queryByRole("button", { name: "切换到工作" })).toBeNull();
     });
 
+    it("Codex 的 API 账号：列出地址和模型，点卡不联网，单独按钮切过去", async () => {
+      api.getAccounts.mockResolvedValue([payload("codex", { usage: usage(30) })]);
+      const relay = profile("relay1", "中转", false, {
+        account: null,
+        api: { base_url: "https://r.example.com/v1", model: "gpt-x", auth: "bearer", env_options: [], protocol: "", host: "r.example.com", has_secret: true },
+      });
+      api.listProfiles.mockResolvedValue([profile(null, "", true), relay]);
+      render(<RemoteUsage />);
+
+      const list = within(await screen.findByRole("group", { name: "Codex 账号" }));
+      expect(list.getByText("r.example.com · gpt-x")).toBeTruthy();
+      fireEvent.click(list.getByRole("button", { name: "查看中转的用量" }));
+      expect(await screen.findByText(zh.account.tokenEmpty)).toBeTruthy();
+      expect(api.profileTokenUsage).toHaveBeenCalledWith("codex", "relay1");
+      expect(api.refreshProfileUsage).not.toHaveBeenCalled();
+      expect(api.setActiveProfile).not.toHaveBeenCalled();
+
+      fireEvent.click(list.getByRole("button", { name: "切换到中转" }));
+      await waitFor(() => expect(api.setActiveProfile).toHaveBeenCalledWith("codex", "relay1"));
+    });
+
+    it("切换：还在干活的会话等完成当前任务再换，并说明有几个", async () => {
+      api.getAccounts.mockResolvedValue([payload("claude", { usage: usage(30) })]);
+      api.listProfiles.mockResolvedValue(twoProfiles());
+      api.sessionsOffActiveProfileCount.mockResolvedValue(3);
+      api.getSettings.mockResolvedValue({ profile_switch_running: "restart" });
+      api.applyActiveProfileToSessions.mockResolvedValue({ restarted: 1, deferred: 2 });
+      render(<RemoteUsage />);
+      fireEvent.click(await screen.findByRole("button", { name: "切换到工作" }));
+      expect((await screen.findByRole("status")).textContent).toBe("2 个会话完成当前任务后再切换到新账号");
+    });
+
     it("切换：与桌面同一份设置，直接重启不问、留在原账号不重启", async () => {
       api.getAccounts.mockResolvedValue([payload("claude", { usage: usage(30) })]);
       api.listProfiles.mockResolvedValue(twoProfiles());
@@ -245,6 +303,8 @@ describe("RemoteUsage", () => {
       api.getAccounts.mockResolvedValue([payload("claude", { usage: usage(30) })]);
       api.listProfiles.mockResolvedValue(twoProfiles());
       api.setActiveProfile.mockResolvedValue(undefined);
+    api.savedProfileUsage.mockResolvedValue(null);
+    api.profileTokenUsage.mockResolvedValue({ supported: true, bucketMs: 900_000, buckets: [] });
       api.sessionsOffActiveProfileCount.mockResolvedValue(2);
       api.getSettings.mockResolvedValue({ profile_switch_running: "keep" });
       render(<RemoteUsage />);
@@ -388,6 +448,90 @@ describe("RemoteUsage", () => {
       render(<RemoteUsage />);
       expect((await screen.findByRole("alert")).textContent).toContain("账号列表读取失败");
       expect(screen.getByRole("progressbar", { name: "5 小时配额" })).toBeTruthy();
+    });
+
+    it("API 账号：显示主机与模型、可切换；没有密钥不给切；查看不联网、不显示官方额度", async () => {
+      const apiView = (host: string, model: string, hasSecret: boolean) => ({
+        base_url: `https://${host}`,
+        model,
+        auth: "bearer" as const,
+        env_options: [],
+        host,
+        has_secret: hasSecret,
+      });
+      api.getAccounts.mockResolvedValue([payload("claude", { usage: usage(30) })]);
+      api.listProfiles.mockResolvedValue([
+        profile(null, "", true),
+        profile("relay", "中转甲", false, { account: null, api: apiView("a.example.com", "claude-opus-5-5", true) }),
+        profile("empty", "空号", false, { account: null, api: apiView("b.example.com", "", false) }),
+      ]);
+      render(<RemoteUsage />);
+
+      const list = within(await screen.findByRole("group", { name: "Claude 账号" }));
+      const relay = list.getByRole("button", { name: "查看中转甲的用量" });
+      expect(relay.textContent).toContain("a.example.com · claude-opus-5-5");
+      expect(relay.textContent).toContain("API");
+      expect(list.getByRole("button", { name: "切换到中转甲" })).toBeTruthy();
+      expect(list.getByRole("button", { name: "查看空号的用量" }).textContent).toContain("还没有 API Key");
+      expect(list.queryByRole("button", { name: "切换到空号" })).toBeNull();
+
+      fireEvent.click(relay);
+      expect(await screen.findByText(zh.account.tokenEmpty)).toBeTruthy();
+      expect(api.profileTokenUsage).toHaveBeenCalledWith("claude", "relay");
+      expect(screen.queryByRole("progressbar")).toBeNull();
+      expect(api.refreshProfileUsage).not.toHaveBeenCalled();
+
+      fireEvent.click(list.getByRole("button", { name: "切换到中转甲" }));
+      await waitFor(() => expect(api.setActiveProfile).toHaveBeenCalledWith("claude", "relay"));
+    });
+
+    it("当前是 API 账号：不显示旧账号额度，也不给刷新", async () => {
+      api.getAccounts.mockResolvedValue([payload("claude", { usage: null, active_is_api: true })]);
+      render(<RemoteUsage />);
+      const claude = within(await screen.findByRole("region", { name: "Claude" }));
+      expect(claude.getByText(zh.account.apiActive)).toBeTruthy();
+      expect(claude.queryByRole("progressbar")).toBeNull();
+      expect(claude.queryByRole("button", { name: /刷新/ })).toBeNull();
+    });
+
+    it("当前 API 账号：显示 token 用量，按账号 id 查", async () => {
+      const d = new Date();
+      api.getAccounts.mockResolvedValue([payload("claude", { usage: null, active_is_api: true, active_profile_id: "relay" })]);
+      api.profileTokenUsage.mockResolvedValue({
+        supported: true,
+        bucketMs: 900_000,
+        buckets: [{ startMs: new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(), input: 2_000, cacheRead: 8_000, cacheWrite: 0, output: 500 }],
+      });
+      render(<RemoteUsage />);
+      const claude = within(await screen.findByRole("region", { name: "Claude" }));
+      expect(await claude.findByText("10.5k")).toBeTruthy();
+      // 手机上没有 ⓘ，统计口径写在图下。
+      expect(claude.getByText(zh.account.tokenScopeTip)).toBeTruthy();
+      expect(api.profileTokenUsage).toHaveBeenCalledWith("claude", "relay");
+      expect(claude.queryByRole("progressbar")).toBeNull();
+    });
+
+    it("设置首页的 API 账号行写今天用了多少 token", async () => {
+      const d = new Date();
+      api.getAccounts.mockResolvedValue([payload("claude", { account: null, usage: null, active_is_api: true, active_profile_id: "relay" })]);
+      api.profileTokenUsage.mockResolvedValue({
+        supported: true,
+        bucketMs: 900_000,
+        buckets: [{ startMs: new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(), input: 2_000, cacheRead: 8_000, cacheWrite: 0, output: 500 }],
+      });
+      render(<RemoteUsage onOpen={() => {}} />);
+      const row = await screen.findByRole("button", { name: /Claude/ });
+      await waitFor(() => expect(row.textContent).toContain(zh.remote.usageApiToday("10.5k")));
+      expect(api.profileTokenUsage).toHaveBeenCalledWith("claude", "relay");
+    });
+
+    it("设置首页把当前 API 账号显示为 API 状态，不误报未登录或旧额度", async () => {
+      api.getAccounts.mockResolvedValue([payload("claude", { account: null, usage: usage(30), active_is_api: true })]);
+      render(<RemoteUsage onOpen={() => {}} />);
+      const row = await screen.findByRole("button", { name: /Claude/ });
+      expect(row.textContent).toContain(zh.remote.usageApi);
+      expect(row.textContent).not.toContain("未登录");
+      expect(row.textContent).not.toContain("30%");
     });
   });
 });

@@ -1,8 +1,8 @@
 // 设置窗口的共享状态层：设置对象的默认占位与读写 hook。
 // 各 section（general/appearance/account）与主 About 共用，避免从 About.tsx 反向导入成环。
 import { useState, useEffect } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { getSettings, setSettings, type Settings } from "../../api";
+import { useTauriEvent } from "../../hooks/useTauriEvent";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 
@@ -10,6 +10,9 @@ export const SETTINGS_DEFAULTS: Settings = {
   notifications_enabled: true,
   attention_flash_enabled: true,
   notify_external_sessions: false,
+  worktree_auto_clean: false,
+  idle_compact_min: 100000,
+  auto_compact_at: 0,
   show_external_sessions: false,
   auto_update_enabled: true,
   theme: "dark",
@@ -52,6 +55,7 @@ export const SETTINGS_DEFAULTS: Settings = {
   remote_access_enabled: false,
   remote_access_port: 18620,
   remote_access_bind: "all",
+  remote_direct_origin: "",
   remote_preview_enabled: true,
   remote_access_token: "",
   bark_url: "",
@@ -60,7 +64,6 @@ export const SETTINGS_DEFAULTS: Settings = {
   keep_awake_while_running: true,
   keep_awake_for_lead_gate: true,
   notification_sound: true,
-  chat_fold_turns: true,
 };
 
 // ── 模块级共享态（每个 webview 窗口一份）──
@@ -98,28 +101,11 @@ export function useSettingsState() {
   // 跨窗同步：设置窗与 Onboarding 同开时各持一份快照，整对象写回会把对方刚改的字段
   // 静默打回去（后端只保护 profiles/onboarding_seen）。订阅广播让本快照跟上任何来源
   // 的写入；自己 patch 引发的回声是同值覆盖，无害。
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    try {
-      listen<Settings>("settings-changed", (event) => {
-        sharedRef.current = event.payload;
-        setSettingsState(event.payload);
-        sharedLoadRef.current = Promise.resolve(event.payload);
-      })
-        .then((dispose) => {
-          if (cancelled) dispose();
-          else unlisten = dispose;
-        })
-        .catch(() => {});
-    } catch {
-      /* 非 Tauri 环境（测试/浏览器） */
-    }
-    return () => {
-      cancelled = true;
-      try { unlisten?.(); } catch { /* noop */ }
-    };
-  }, []);
+  useTauriEvent<Settings>("settings-changed", (event) => {
+    sharedRef.current = event.payload;
+    setSettingsState(event.payload);
+    sharedLoadRef.current = Promise.resolve(event.payload);
+  });
   const reload = (fresh = false): Promise<Settings> => {
     if (fresh || !sharedLoadRef.current) {
       sharedLoadRef.current = getSettings()
@@ -165,6 +151,7 @@ export function useSettingsState() {
         sharedRef.current = next;
         setSettingsState(next);
         await setSettings(next);
+        if (p.default_agent) rememberAgent(null);
         setLastError(null);
         return null;
       } catch (err) {
@@ -190,3 +177,4 @@ export function useSettingsState() {
   const clearError = () => setLastError(null);
   return [settings, patch, lastError, clearError] as const;
 }
+import { rememberAgent } from "../lastAgent";

@@ -33,6 +33,7 @@ bun run visual:compare <基线目录> <新目录>
 - `?max=1`：右侧面板最大化（`panel-*` 与 `flow-md` 等带面板的场景都认）。
 - `--jobs <n>`：并发页数，默认 4。
 - `--engine webkit`：换 WebKit 拍（默认 Chromium，对应 Windows 的 WebView2）。
+- `TOUCH_AUDIT=<json 路径>`：拍手机场景时顺带量触控命中面（`touchAudit.mjs`：从每个可点控件中心逐像素 `elementFromPoint`，算上 `::after` 热区、扣掉被裁和被邻居压住的部分），再用 `node visual/touch-audit-report.mjs <json>` 汇总不到 44px 的控件和每个方向挡住它的元素。改手机端样式后跑一遍：`TOUCH_AUDIT=<仓库外>/a.json bun run visual:shoot --out <仓库外目录> --filter "^(mobile|qa-m-).*__(zh|en)__(light|dark)__"`（深色也要带上：有几个手机场景只拍深色）。一半被停靠栏、顶栏盖住或滚出滚动区的控件不量尺寸，但露出来的部分照样查抢点。已知例外：底部面板把手（贴面板上沿，32 高，点遮罩或下滑同样能关）、diff 行号槽的「评论这一行」（高度受代码行距约束）；另有几处是场景里控件正好挨着浮层或滚到边缘，同一控件在别的场景达标。
 - `compare.mjs --tolerance <0~255>`：单通道允许的差值，默认 0（严格一致）；`--out <目录>` 指定差异图位置。
 
 全量 384 张（`--list` 看确切数），本机三分钟左右。
@@ -94,7 +95,7 @@ bun run visual:compare <基线目录> <新目录>
 - 正式开拍前有一遍预热（每个场景用 800×600 的小视口各开一次，只为让 vite 把模块转译完）。预热不检查关键元素、也不留现场图：这个宽度下侧栏是收起的，找不到侧栏里的元素是正常的。
 - 安全区（刘海、home 横条）：Playwright 的设备模拟里 `env(safe-area-inset-*)` 恒为 0。场景上写 `safeArea: { top, bottom, left, right }`，`shoot.mjs` 用 Chromium 的 CDP（`Emulation.setSafeAreaInsetsOverride`）覆盖这组值，`qa-m-changes-safe` 就是这么拍的。只在 Chromium 下生效，`--engine webkit` 时跳过；这只验证 CSS 取到了值，不等于真机验证。
 - 桌面 harness 关掉了 WebGL，xterm 退回 DOM 渲染：WebGL 画布在截图那一帧是空的，托管终端场景（`qa-term*`）会整片漆黑。所以这些图验证的是终端的排版、配色、搜索命中与链接提示，不验证 WebGL 渲染器本身。
-- 托管终端场景（`qa-term*`）的浅色图整窗是深色，不是 harness 没切主题：产品规定终端页签不论主题恒为深色（`styles.css` 的 `.chat-window.is-terminal`）。浅色图与深色图只差一个 DEV 角标。
+- 托管终端场景（`qa-term*`）随主题明暗切换（深底 `#101112` / 浅底 `#fdfdfe`），浅色图与深色图应分别核对终端画布与浮层可读性。
 
 ## 注意
 

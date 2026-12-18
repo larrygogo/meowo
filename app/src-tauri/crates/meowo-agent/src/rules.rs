@@ -317,6 +317,11 @@ mod tests {
         }
         let ids: Vec<String> = bundled_files().into_iter().map(|f| f.id).collect();
         for p in crate::registry::deep() {
+            // 只接了对话界面的两家没有屏幕规则取证，和基础档时一样靠 CLI 自报状态。
+            if crate::registry::CHAT_ONLY_DEEP.contains(&p.id().as_str()) {
+                assert!(!ids.contains(&p.id().as_str().to_string()), "{} 有规则了就从 CHAT_ONLY_DEEP 里拿掉", p.id());
+                continue;
+            }
             assert!(ids.contains(&p.id().as_str().to_string()), "{} 缺内置规则", p.id());
         }
     }

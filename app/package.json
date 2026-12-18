@@ -1,7 +1,7 @@
 {
   "name": "meowo-frontend",
   "private": true,
-  "version": "0.9.0",
+  "version": "0.9.5",
   "type": "module",
   "scripts": {
     "preinstall": "bun ../scripts/ensure-bun.mjs",
@@ -14,6 +14,7 @@
     "demo:webp": "node scripts/record-demo.mjs",
     "demo:build": "vite build -c vite.demo.config.ts && vite build -c vite.mascot.config.ts",
     "build:mobile": "vite build -c vite.mobile.config.ts",
+    "build:direct": "vite build -c vite.mobile.config.ts --mode direct",
     "audit:deps": "bun scripts/audit-gate.mjs",
     "visual:shoot": "node visual/shoot.mjs",
     "visual:compare": "node visual/compare.mjs"

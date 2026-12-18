@@ -35,6 +35,10 @@ export const SELECT_SESSION_EVENT = "meowo:remote-select-session";
  *  remoteUi() 下额外订阅它——桌面改主题/语言,手机不再要刷新才跟上。 */
 export const REMOTE_SETTINGS_EVENT = "meowo:remote-settings-changed";
 
+/** 请 mobile 入口立刻拉一次设置、不等 12s 那一拍（transport 在改设置的命令成功后派发）：
+ *  手机上点「固定」后，图钉和菜单里的「取消固定」要马上跟上。 */
+export const REMOTE_SETTINGS_PULL_EVENT = "meowo:remote-settings-pull";
+
 /** 图片加载失败的页内通知（ImageRef 派发、transport 监听）。<img> 拿不到 HTTP 状态码，
  *  分不清「凭据过期」与「文件真没了」，所以交给 transport 重领 /file 降级凭据来判别：
  *  桌面端重启后主 token 不变而降级凭据换代，开着的手机页拿旧凭据读图全 401，此前

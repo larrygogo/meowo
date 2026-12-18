@@ -319,6 +319,7 @@ impl Probe {
             &meowo_protocol::ipc::LeadGateAnswerDto {
                 choice: "go".into(),
                 note,
+                ..Default::default()
             },
             None,
         );

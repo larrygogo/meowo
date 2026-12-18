@@ -95,6 +95,16 @@ pub(crate) fn prompt_queue_cancel(
 }
 
 #[tauri::command]
+pub(crate) fn prompt_queue_claim_batch(app: tauri::AppHandle, state: tauri::State<'_, crate::AppState>, session_id: i64) -> Result<Vec<QueuedPromptDto>, String> {
+    let items = crate::open_store(&state.db_path).map_err(|error| error.to_string())?
+        .claim_batch(session_id, crate::now_ms()).map_err(|error| error.to_string())?;
+    if !items.is_empty() {
+        emit(&app, session_id);
+    }
+    items.into_iter().map(dto).collect()
+}
+
+#[tauri::command]
 pub(crate) fn prompt_queue_claim(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
@@ -382,12 +392,12 @@ mod tests {
 
     #[test]
     fn restart_holds_back_only_chat_sessions_that_queue_on_the_host() {
-        for acp in ["kimi", "opencode", "antigravity"] {
-            assert!(held_back_on_restart(acp, &ui("chat")), "{acp} 对话会话重启后扣下");
-            assert!(!held_back_on_restart(acp, &HashMap::new()), "{acp} 终端会话照旧");
+        // Antigravity 走通用 ACP，回合中不能直发，重启后扣下宿主队列。
+        assert!(held_back_on_restart("antigravity", &ui("chat")), "antigravity 对话会话重启后扣下");
+        assert!(!held_back_on_restart("antigravity", &HashMap::new()), "antigravity 终端会话照旧");
+        // Claude、Codex、Kimi（KAP）、OpenCode（HTTP+SSE）回合中能直发，不走宿主排队。
+        for direct in ["claude", "codex", "kimi", "opencode"] {
+            assert!(!held_back_on_restart(direct, &ui("chat")), "{direct} 对话会话不走宿主排队");
         }
-        // Claude、Codex 回合中能接话，不走宿主排队
-        assert!(!held_back_on_restart("claude", &ui("chat")));
-        assert!(!held_back_on_restart("codex", &ui("chat")));
     }
 }

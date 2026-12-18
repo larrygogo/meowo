@@ -99,7 +99,7 @@ describe("对话窗运行日志", () => {
       if (command === "managed_terminal_frame") return Promise.resolve(emptyComposerFrame("kimi"));
       if (command === "apply_session_settings") return Promise.resolve({ kind: "applied", sessionId: 804, confirmed: false, reason: null });
       if (command === "agent_model_catalog") return Promise.resolve([
-        { id: "kimi-code/k3", label: "K3", group: "managed:kimi-code", efforts: [], default_effort: null, is_default: false, uncertain: false },
+        { id: "kimi-code/k3", label: "K3", group: "managed:kimi-code", efforts: [], default_effort: null, is_default: false, uncertain: false, relay: false },
       ]);
       return base(command, args);
     });
@@ -108,8 +108,16 @@ describe("对话窗运行日志", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_model_catalog", expect.anything()));
     await act(async () => { await Promise.resolve(); });
     fireEvent.click(await screen.findByRole("button", { name: "切换模型" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "K3" }));
-    await screen.findByText(zh.chat.settingsUnconfirmed);
+    const model = await screen.findByRole("menuitem", { name: "K3" });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(model); });
+      expect(screen.queryByText(zh.chat.settingsUnconfirmed)).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+      expect(screen.queryByText(zh.chat.settingsUnconfirmed)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
     expect(lineOf("switch_unconfirmed")!.message)
       .toBe("kind=switch_unconfirmed · provider=kimi · session=804 · reason=tui_value_not_seen · what=model");
   });
@@ -120,7 +128,7 @@ describe("对话窗运行日志", () => {
       if (command === "managed_terminal_frame") return Promise.resolve(emptyComposerFrame("codex"));
       if (command === "apply_session_settings") return Promise.reject("settings/model_unknown");
       if (command === "agent_model_catalog") return Promise.resolve([
-        { id: "gpt-6.1-sol", label: "GPT-6.1-Sol", group: null, efforts: [], default_effort: null, is_default: false, uncertain: false },
+        { id: "gpt-6.1-sol", label: "GPT-6.1-Sol", group: null, efforts: [], default_effort: null, is_default: false, uncertain: false, relay: false },
       ]);
       return base(command, args);
     });

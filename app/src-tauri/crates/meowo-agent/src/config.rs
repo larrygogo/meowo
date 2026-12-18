@@ -142,6 +142,12 @@ impl CommandSpec {
 pub struct HookEvent {
     pub name: &'static str,
     pub matcher: Option<&'static str>,
+    /// 原样写进 CLI 配置的 `timeout` 值，**单位是目标 CLI 自己的单位**——现役五家都是秒，
+    /// 已移除的 gemini 插件是毫秒（本文件测试里的 `PS_CALL_EVENTS` 仍模拟那种 CLI）。这里不换成
+    /// `Duration`：单位属于配置格式而不是事件，且 codex 的信任哈希把这个数原样算进去，换算错一位
+    /// 就让已信任的 hook 全部失效。各插件声明的值由 `plugins::tests` 钉住。逐条合并的格式（JSON、
+    /// kimi TOML）里，已有我方条目只在声明了非默认值（≠5）时才迁移到声明值，默认 5 的条目沿用
+    /// 用户已有值；antigravity 整块重写 Meowo 那一段，总是写声明值。
     pub timeout: u64,
 }
 
@@ -311,7 +317,9 @@ mod kimi_toml {
     }
 
     /// 幂等合并 `[[hooks]]`：逐事件找认领条目（event 相符 + command 可认领），路径不符则更新
-    /// command；缺则追加 `{event, command, timeout=5}`。用户条目一概不动。
+    /// command；缺则追加 `{event, command, timeout=<声明值>}`。用户条目一概不动。
+    /// timeout 迁移规则与 JSON 路径相同：声明为默认 5 时沿用条目已有值（用户可能手调过），
+    /// 声明了非默认值才把我方条目改成声明值。
     ///
     /// 纪律（源码调研 kimi 0.20）：kimi 自身会全量重写此文件（注释全丢）——幂等判定只按
     /// (event, command) 内容匹配，绝不依赖注释标记。
@@ -411,6 +419,12 @@ mod kimi_toml {
                     };
                     changed = true;
                 }
+                if ev.timeout != 5
+                    && t.get("timeout").and_then(|v| v.as_integer()) != Some(timeout_value(ev.timeout))
+                {
+                    t.insert("timeout", value(timeout_value(ev.timeout)));
+                    changed = true;
+                }
                 i += 1;
             }
             if !found {
@@ -420,7 +434,7 @@ mod kimi_toml {
                     t.insert("matcher", value(m));
                 }
                 t.insert("command", value(desired_cmd.clone()));
-                t.insert("timeout", value(5));
+                t.insert("timeout", value(timeout_value(ev.timeout)));
                 arr.push(t);
                 changed = true;
             }
@@ -430,6 +444,11 @@ mod kimi_toml {
         } else {
             Merge::Unchanged
         }
+    }
+
+    /// TOML 整数是 i64；声明值超出范围（现役声明不可能）时钳到上限，不 panic。
+    fn timeout_value(timeout: u64) -> i64 {
+        i64::try_from(timeout).unwrap_or(i64::MAX)
     }
 
     /// 认领到的 reporter 路径。解析失败 → None（调用方对「读不出来」另有 Unknown 通道）。
@@ -947,6 +966,8 @@ const MEOWO_REPORTER = __MEOWO_REPORTER__
 const MEOWO_PROVIDER = __MEOWO_PROVIDER__
 
 let reporting = Promise.resolve()
+// 每个会话上报过的标题：session.updated 很频繁（每条消息都发），标题没变就不派生 reporter。
+const reportedTitles = new Map()
 
 function meowoReport(payload) {
   // 没有 session_id 就无从落库，直接丢弃（reporter 侧同样会拒，这里省一次进程派生）。
@@ -1018,6 +1039,17 @@ export const MeowoReporter = async ({ directory }) => ({
       case "session.error":
         await meowoReport({ hook_event_name: "StopFailure", session_id: props.sessionID, cwd: directory })
         break
+      // opencode 用小模型异步起标题，常常比回合结束（idle）晚几秒到；之后若再没有事件，Meowo 就一直
+      // 显示首句。标题定下来时单独报一次，reporter 只同步标题。占位标题与子会话不报。
+      case "session.updated": {
+        const info = props.info ?? {}
+        const title = typeof info.title === "string" ? info.title.trim() : ""
+        const placeholder = title.startsWith("New session - ") || title.startsWith("Child session - ")
+        if (!info.id || info.parentID || !title || placeholder || reportedTitles.get(info.id) === title) break
+        reportedTitles.set(info.id, title)
+        await meowoReport({ hook_event_name: "SessionTitle", session_id: info.id, cwd: info.directory ?? directory })
+        break
+      }
       // OpenCode 官方 SDK 的 session.compacted 负载以 sessionID 关联会话。
       case "session.compacted":
         await meowoReport({ hook_event_name: "PostCompact", session_id: props.sessionID, cwd: directory })
@@ -1711,6 +1743,35 @@ mod tests {
             panic!("应补 matcher");
         };
         assert!(out.contains(r#"matcher = "^ReadMediaFile$""#), "{out}");
+    }
+
+    /// timeout 跟声明走：新增条目写声明值；声明非默认值时把我方旧条目迁移过去，用户自有条目
+    /// 不动；声明为默认 5 时沿用我方条目已有值（用户手调过的不被改回）。
+    #[test]
+    fn kimi_timeout_follows_declaration() {
+        static LONG: [HookEvent; 1] = [HookEvent::plain("Stop").with_timeout(30)];
+        static SPEC: HookSpec = HookSpec { events: &LONG, ..KT };
+        let r = "C:/x/meowo-reporter.exe";
+        let EnsureOutcome::Changed(out) = SPEC.ensure_hooks("", r, "kimi") else {
+            panic!("应写入");
+        };
+        assert!(out.contains("timeout = 30"), "{out}");
+        assert_eq!(SPEC.ensure_hooks(&out, r, "kimi"), EnsureOutcome::Unchanged);
+
+        let user = "[[hooks]]\nevent = \"Stop\"\ncommand = \"notify-send done\"\ntimeout = 7\n";
+        let ours = format!("[[hooks]]\nevent = \"Stop\"\ncommand = \"{r} --provider kimi\"\ntimeout = 5\n");
+        let EnsureOutcome::Changed(out) = SPEC.ensure_hooks(&format!("{user}\n{ours}"), r, "kimi") else {
+            panic!("应迁移");
+        };
+        assert!(out.contains("timeout = 7"), "用户条目不动：{out}");
+        assert!(out.contains("timeout = 30"), "我方条目迁移：{out}");
+        assert!(!out.contains("timeout = 5"), "{out}");
+
+        // 声明为默认 5：我方条目上手调过的 12 保留，不算变更。
+        static PLAIN: [HookEvent; 1] = [HookEvent::plain("Stop")];
+        static DEFAULT: HookSpec = HookSpec { events: &PLAIN, ..KT };
+        let tuned = format!("[[hooks]]\nevent = \"Stop\"\ncommand = \"{r} --provider kimi\"\ntimeout = 12\n");
+        assert_eq!(DEFAULT.ensure_hooks(&tuned, r, "kimi"), EnsureOutcome::Unchanged);
     }
 
     #[test]

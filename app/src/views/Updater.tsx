@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "../api";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LogicalSize } from "@tauri-apps/api/dpi";
 import { getVersion } from "@tauri-apps/api/app";
@@ -255,7 +255,7 @@ export function Updater() {
             )}
             {/* manifest 的 notes 缺失/过简时，完整改动去 Releases 看——想先读改动再决定的
                 用户此前要绕道设置页才能找到这个链接。 */}
-            <button className="up-changelog" onClick={() => void invoke("open_url", { url: "https://github.com/larrygogo/meowo/releases" }).catch(() => {})}>
+            <button className="up-changelog" onClick={() => void openUrl("https://github.com/larrygogo/meowo/releases").catch(() => {})}>
               {t.updater.fullChangelog}
             </button>
           </>

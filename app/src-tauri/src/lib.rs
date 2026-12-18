@@ -1,5 +1,6 @@
 mod account;
 mod typed_input;
+mod shared_memory;
 mod agent_launch;
 mod acp;
 mod agent_state_rules;
@@ -14,10 +15,13 @@ mod browser_pane;
 mod browser_permission;
 mod chat;
 mod chat_choices;
+mod chat_copy;
 mod chat_forms;
 mod chat_views;
 mod chat_files;
+mod device_context;
 mod chat_orphans;
+mod chat_search;
 mod chat_images;
 mod checkpoints;
 mod clean_env;
@@ -43,6 +47,8 @@ mod lead;
 mod lead_conversation;
 mod lead_native;
 mod lead_runtime;
+mod mcp_receipts;
+mod memory_scope;
 mod team;
 mod team_personal;
 // 只有 macOS 的菜单栏用；放在 macos 模块外是为了 Windows 开发机上也能跑单测。
@@ -53,7 +59,9 @@ mod ports;
 mod power;
 mod prompt_queue;
 mod pty;
+mod pty_host;
 mod push;
+mod redact;
 mod relay;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod tray_anim;
@@ -100,8 +108,9 @@ mod wtnew;
 use chat::{
     capture_screen_region, clipboard_restore, clipboard_set_image, clipboard_text,
     get_chat_history, get_subagent_transcript, probe_subagent_states, refresh_session_model,
-    allow_image_preview, refresh_session_todos, save_pasted_attachment, search_chat_transcripts,
+    allow_image_preview, refresh_session_todos, save_pasted_attachment,
 };
+use chat_search::search_chat_transcripts;
 use fsutil::{
     file_mention_candidates, list_dir_entries, list_file_openers, open_path_with, read_file_text,
     read_image_preview, reveal_path_in_file_manager, reveal_terminal_path, search_project_files, terminal_paths_exist,
@@ -202,7 +211,6 @@ use std::sync::{
 use tauri_plugin_updater::UpdaterExt;
 
 pub mod setup;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, State};
 // Manager：跨平台都要(install_downloaded_update 在 spawn_blocking 里 app.state::<AppState>(),
 // 以及 Windows setup 的 app.get_webview_window("main") 出屏救援/子类化)。
@@ -326,6 +334,7 @@ async fn check_update_inner(
     {
         let handle = app.clone();
         builder = builder.on_before_exit(move || {
+            remote::direct::mapping::shutdown(&handle);
             // Codex app-server 不在 TUI 的进程树里，收托管终端杀不到它（做空 R1）。
             lead_native::codex_app_server::retire_all();
             crate::acp::retire_all();
@@ -703,10 +712,7 @@ fn install_downloaded_on_exit(app: &tauri::AppHandle) {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    meowo_store::now_ms()
 }
 
 pub(crate) fn db_path() -> PathBuf {
@@ -715,7 +721,8 @@ pub(crate) fn db_path() -> PathBuf {
     }
     // 单测绝不碰用户的真实库：没设 MEOWO_DB 的用例原先会打开 ~/.meowo/board.db 并按新 schema
     // 迁移它（2026-12-06 redteam 实证：全量 --lib 把正在用的库提前迁到了新版本，安装版之后写入的
-    // 会话错过回填）。测试进程统一落到临时目录下的一份库。
+    // 会话错过回填）。测试进程统一落到临时目录下的一份库。这个 cfg(test) 特判必须留在宿主
+    // 自己这里：下层 crate 的 cfg(test) 在宿主跑测试时不生效（见 meowo_store::host）。
     #[cfg(test)]
     {
         return std::env::temp_dir()
@@ -723,10 +730,7 @@ pub(crate) fn db_path() -> PathBuf {
             .join("board.db");
     }
     #[allow(unreachable_code)]
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".meowo").join("board.db")
+    meowo_store::db_path()
 }
 
 /// 从旧品牌 cc-kanban 迁移本地数据目录到 ~/.meowo。
@@ -769,7 +773,7 @@ pub(crate) fn migrate_legacy_data() {
 }
 
 fn open_store(path: &std::path::Path) -> Result<Store, String> {
-    Store::open(path).map_err(|e| e.to_string())
+    meowo_store::open_store(path)
 }
 
 /// 前端/DB 传来的 provider 串 → agent 身份。**未知 id → `None`**，绝不冒名成默认 agent：
@@ -809,7 +813,7 @@ async fn get_accounts() -> Vec<account::ProviderAccountPayload> {
             .map(|p| account::ProviderAccountPayload {
                 provider: p.id().as_str().to_string(),
                 account: account::account_of_display(p.id()),
-                usage: if settings::load_settings().relay.enabled(p.id()) {
+                usage: if settings::load_settings().relay.enabled(p.id()) || profile::active_is_api(p.id().as_str()) {
                     None
                 } else {
                     account::read_cached_usage(p.id())
@@ -817,10 +821,15 @@ async fn get_accounts() -> Vec<account::ProviderAccountPayload> {
                 usage_supported: account::usage_supported(p.id()),
                 usage_supported_any: account::usage_supported_any(p.id()),
                 relay_enabled: settings::load_settings().relay.enabled(p.id()),
+                active_is_api: profile::active_is_api(p.id().as_str()),
+                pinned_model: profile::pinned_model(p.id()),
+                api_profile_id: profile::active_api_models_id(p.id()),
+                api_models: profile::active_api_models(p.id()),
                 active_profile_name: profile::active_display_name_in(
                     &settings::load_settings(),
                     p.id().as_str(),
                 ),
+                active_profile_id: profile::active_id(p.id().as_str()),
             })
             .collect()
     })
@@ -876,6 +885,43 @@ async fn refresh_profile_usage(
     tauri::async_runtime::spawn_blocking(move || {
         account::usage_of_profile(key, profile.as_deref())
             .map_err(|e| usage_error_code(e, account::usage_supported_for_profile(key, profile.as_deref())))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 某账号上次成功取到的用量和时刻，只读本地记录、不联网。查看账号时先显示它，
+/// 账号在用不便刷新或刷新失败时，界面靠它接着显示旧数字。
+#[tauri::command]
+async fn saved_profile_usage(provider: String, profile: Option<String>) -> Result<Option<account::SavedUsage>, String> {
+    let key = agent_id(&provider).ok_or("未知 agent")?;
+    if let Some(id) = profile.as_deref() {
+        if !profile::exists(&provider, id) {
+            return Err("没有这个账号".into());
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || account::saved_profile_usage(key, profile.as_deref()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 某个账号近 31 天的 token 用量（按 15 分钟分桶）：API 账号拿不到官方额度，界面靠它显示用了多少。
+/// 只读会话日志，不联网。
+#[tauri::command]
+async fn profile_token_usage(
+    state: tauri::State<'_, AppState>,
+    provider: String,
+    profile: String,
+) -> Result<account::tokens::ProfileTokenUsage, String> {
+    agent_id(&provider).ok_or("未知 agent")?;
+    if !profile::exists(&provider, &profile) {
+        return Err("没有这个账号".into());
+    }
+    let db = state.db_path.clone();
+    let tx_cache = state.tx_cache.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = open_store(&db)?;
+        account::tokens::profile_token_usage(&store, &tx_cache, &provider, &profile, account::now_ms_pub())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -950,12 +996,16 @@ async fn available_terminals() -> Vec<String> {
 #[tauri::command]
 async fn list_agents() -> Vec<meowo_agent::descriptor::AgentDescriptor> {
     tauri::async_runtime::spawn_blocking(|| {
-        // 深度档总是列出（没装时新建页给安装入口）；基础档照 Orca 只在本机检测到可执行时才出现，
-        // 否则新建页会被几十家没装的 agent 淹没。
+        // 深度档总是列出（没装时新建页给 Meowo 自己的安装入口）；基础档只在本机检测到可执行时才出现，
+        // 否则新建页会被几十家没装的 agent 淹没。只为对话界面升上深度档、没有 Meowo 安装器的（grok、qwen-code）
+        // 照基础档的规矩：装了才列，没装时名单和升档前一样。
         let deep = meowo_agent::registry::deep();
+        let app_installs = |a: &dyn meowo_agent::AgentPlugin| {
+            meowo_agent::descriptor::InstallMode::of(a, cfg!(windows)) == meowo_agent::descriptor::InstallMode::App
+        };
         meowo_agent::all()
             .iter()
-            .filter(|a| deep.iter().any(|d| d.id() == a.id()) || a.is_installed())
+            .filter(|a| (deep.iter().any(|d| d.id() == a.id()) && app_installs(**a)) || a.is_installed())
             .map(|a| meowo_agent::descriptor::AgentDescriptor::of(*a))
             .collect::<Vec<_>>()
     })
@@ -1220,9 +1270,12 @@ mod cli_version_tests {
             ("v1.19.3", "1.19.3"),
             // `agy --version` 只打一行裸版本号（1.5.18 实测）。
             ("1.5.18", "1.5.18"),
+            // `grok --version` 带短 commit（1.0.106 实测），`qwen --version` 是裸版本号（0.29.1 实测）。
+            ("grok 1.0.106 (f5c6f2a85b5a)", "1.0.106"),
+            ("0.29.1", "0.29.1"),
         ] {
             assert_eq!(
-                parse_cli_version(text, &["codex", "Claude Code", "kimi", "agy"]).as_deref(),
+                parse_cli_version(text, &["codex", "Claude Code", "kimi", "agy", "grok"]).as_deref(),
                 Some(expected)
             );
         }
@@ -1401,6 +1454,7 @@ async fn agent_model_catalog(
     app: tauri::AppHandle,
     provider: String,
     session_id: Option<i64>,
+    cwd: Option<String>,
 ) -> Vec<meowo_agent::ModelCatalogEntry> {
     tauri::async_runtime::spawn_blocking(move || {
         let Some(plugin) = meowo_agent::resolve(Some(&provider)) else {
@@ -1420,11 +1474,15 @@ async fn agent_model_catalog(
             ))
         });
         // 没有会话（新建页）时按当前活跃账号的环境读：启动时校验用的也是它（做空 L3）。
+        // 目录用新建页填的那个，和发送时同一个缓存键：清单随项目变的家（opencode）发送时就不用再问一次 CLI。
         let (sid, env, cwd) = match session {
             Some((sid, env, cwd)) => (Some(sid), env, cwd),
             None => {
                 let active = profile::active_id(plugin.id().as_str());
-                (None, profile::env_of(plugin.id(), active.as_deref()), None)
+                let dir = cwd
+                    .as_deref()
+                    .and_then(|d| terminal::validate_new_session_cwd(d).ok());
+                (None, profile::env_of(plugin.id(), active.as_deref()), dir)
             }
         };
         session_settings::session_catalog(
@@ -1638,6 +1696,14 @@ pub fn run() {
     harden_dll_search_path();
     // 安装版把 stderr 接进 ~/.meowo/logs（dev 不接）。要赶在任何 eprintln! 之前。
     diaglog::install();
+    // meowo-git 需要的宿主能力：代理读 settings；PR 监视器事件走宿主通知/推送；取消 git 任务杀整棵
+    // 子孙树。都是函数指针、不依赖 AppHandle，所以在一切线程和 IPC 之前注册：拆 crate 前这些是编译期
+    // 直接调用，注册晚了会有一段时间请求绕过代理、取消 push 留下 git/ssh 孤儿进程。
+    meowo_git::host_hooks::set_proxy_resolver(|| ports::resolve_proxy(None));
+    meowo_git::host_hooks::set_pr_event_notifier(forge::review::notify_pr_event);
+    meowo_git::host_hooks::set_process_killer(proc::kill_descendants);
+    // pty 的宿主能力（pty/host.rs）：同样是在一切线程和 IPC 之前注册。
+    pty::set_host(&pty_host::AppPtyHost);
     // 关掉系统级「严重错误」模态:空光驱/断链网络盘在被探测(如远程目录浏览的盘符
     // 枚举 is_dir)时,默认会在宿主机弹「请将磁盘插入驱动器」硬模态并卡住调用线程。
     // 进程级一次设定,让这类探测安静地返回错误。
@@ -1825,7 +1891,7 @@ pub fn run() {
             managed_terminal_pending_launch,
             write_managed_terminal,
             resize_managed_terminal, fit_remote_terminal, send_background_prompt,
-            acp::send_acp_prompt, acp::cancel_acp_turn, journal::chat_journal_snapshot, journal::chat_journal_since, acp::stop_acp_session, terminal::reopen_chat_session, origin_continue::continue_in_origin, terminal::continue_in_chat, terminal::continue_in_terminal, terminal::clear_chat_context, terminal::fork_chat_session, setup::set_agent_hooks, agent_launch::agent_launch_info, agent_launch::set_agent_command,
+            acp::send_acp_prompt, acp::cancel_acp_turn, acp::undo_chat_turn, acp::continue_chat_turn, acp::takeover_chat_session, journal::chat_journal_snapshot, journal::chat_journal_since, acp::stop_acp_session, terminal::reopen_chat_session, origin_continue::continue_in_origin, terminal::continue_in_chat, terminal::continue_in_terminal, terminal::clear_chat_context, terminal::fork_chat_session, setup::set_agent_hooks, agent_launch::agent_launch_info, agent_launch::set_agent_command,
             agent_launch::set_agent_launch_args, agent_launch::set_agent_env,
             screen_detect_explain,
             screen_detect_explain_text,
@@ -1833,6 +1899,8 @@ pub fn run() {
             dismiss_interactive_question,
             awaiting_interaction_sessions,
             stop_managed_terminal,
+            device_context::report_session_view,
+            watch::mark_session_read,
             register_terminal_viewer,
             unregister_terminal_viewer,
             register_approval_consumer,
@@ -1880,6 +1948,7 @@ pub fn run() {
             worktree::worktree_status,
             worktree::remove_session_worktree,
             worktree::list_cleanable_worktrees,
+            worktree::auto::remove_worktree_path,
             forge::git_push,
             forge::git_push_start,
             forge::git_pull_start,
@@ -1907,6 +1976,7 @@ pub fn run() {
             prompt_queue::prompt_queue_edit,
             prompt_queue::prompt_queue_cancel,
             prompt_queue::prompt_queue_claim,
+            prompt_queue::prompt_queue_claim_batch,
             prompt_queue::prompt_queue_finish,
             prompt_queue::prompt_queue_reorder,
             prompt_queue::prompt_queue_retry,
@@ -1949,12 +2019,16 @@ pub fn run() {
             browser_pane::browser_pane_emulate,
             browser_pane::browser_pane_close,
             browser_pane::browser_pane_set_agent_paused,
+            browser_pane::browser_pane_agent_bar_state,
+            browser_pane::browser_pane_agent_bar_fit,
             browser_pane::browser_pane_answer_permission,
             browser_pane::browser_pane_reveal_download,
             #[cfg(feature = "e2e")]
             browser_agent::browser_agent_e2e,
             #[cfg(all(feature = "e2e", windows))]
             browser_pane::browser_pane_e2e_native_click,
+            #[cfg(feature = "e2e")]
+            browser_pane::browser_pane_e2e_agent_bar,
             shell_terminal::shell_terminal_open,
             shell_terminal::shell_terminal_list,
             shell_terminal::shell_terminal_attach,
@@ -1974,6 +2048,13 @@ pub fn run() {
             get_sticker_window_state,
             set_sticker_window_state,
             remote::remote_access_info,
+            remote::direct::direct_config,
+            remote::direct::mapping::direct_port_open,
+            remote::direct::mapping::direct_port_close,
+            remote::direct::direct_request,
+            remote::direct::relay::direct_relay,
+            remote::direct::relay::direct_relay_address,
+            remote::direct::relay::set_direct_relay,
             remote::regenerate_remote_token,
             push::test_bark_push,
             mark_onboarding_seen,
@@ -1984,6 +2065,7 @@ pub fn run() {
             get_relay_secret_status,
             get_relay_secrets,
             list_relay_models,
+            relay::list_profile_api_models,
             set_relay_secret,
             check_update,
             open_stable_rollback,
@@ -2004,6 +2086,8 @@ pub fn run() {
             get_accounts,
             refresh_usage,
             refresh_profile_usage,
+            saved_profile_usage,
+            profile_token_usage,
             host_os,
             available_terminals,
             list_agents,
@@ -2025,10 +2109,14 @@ pub fn run() {
             agent_updates::installed_agent_versions,
             profile::list_profiles,
             profile::create_profile,
+            profile::api::create_api_profile,
+            profile::api::update_api_profile,
+            profile::api::set_api_profile_model,
+            profile::api::get_profile_api_secret,
             profile::rename_profile,
             profile::set_active_profile,
             profile::delete_profile,
-            profile::merge_profile_into_default,
+            profile::merge::merge_profile_into_default,
             profile::archive_profile_set_aside,
             new_session,
             copy_session_to_provider,
@@ -2050,6 +2138,18 @@ pub fn run() {
             hide_workspace,
             pin_workspace,
             workspace::workspace_list,
+            workspace::shared_rules_load,
+            shared_memory::shared_memory_list,
+            shared_memory::pending_memory_count,
+            shared_memory::recalled_memories,
+            shared_memory::maintenance::edit_recalled_memory,
+            shared_memory::memory_reaction,
+            shared_memory::automation::memory_automation,
+            shared_memory::shared_memory_approve,
+            shared_memory::shared_memory_forget,
+            shared_memory::batch::shared_memory_batch,
+            workspace::shared_rules_status,
+            workspace::shared_rules_save,
             workspace::workspace_create,
             workspace::workspace_update,
             open_new_session_window,
@@ -2058,6 +2158,7 @@ pub fn run() {
         ])
         .setup(move |app| {
             crate::acp::prewarm_versions();
+            crate::shared_memory::start();
             // hook 事件服务先于任何托管终端启动：之后拉起的终端才拿得到端口（hook_server.rs）。
             hook_server::start();
             // 【临时测试后门，验证外部终端恢复链路，测完删除】
@@ -2155,6 +2256,12 @@ pub fn run() {
             // dev 构建默认不自动接线：hook/statusline 是全局单槽位（~/.claude/settings.json 等），
             // 后启动者必然静默抢线（wiring 的 bundled.or(claimed)），dev 一开安装版的接线就被
             // 改指 target/debug——把槽位留给安装版。手动「修复连接」不经此门，仍可显式接线。
+            // 旧的全局 API 中转并入账号列表（只动声明了账号级 API 接入的 agent）。这是数据迁移，
+            // 不受上面的接线开关管；幂等，搬完就不再有可搬的。
+            std::thread::spawn(|| {
+                profile::migrate_global_relay();
+                profile::refresh_all_api_models();
+            });
             if setup::auto_wire_enabled() {
                 std::thread::spawn(|| {
                     setup::apply_all();
@@ -2194,6 +2301,8 @@ pub fn run() {
             // %TEMP%\meowo-paste / meowo-handoff 没有任何 OS 侧回收（Windows 不清 %TEMP%），
             // 启动时后台按 mtime 清过期附件与交接文件（TTL 与回读方的取舍见 chat::PASTE_TTL）。
             chat::spawn_paste_cleanup();
+            // 已合并、闲置的 worktree：设置里打开后，后台每 30 分钟清一轮（见 worktree/auto.rs）。
+            worktree::spawn_auto_clean(app.handle().clone());
             // 对话图片的持久目录：asset 协议放行 + 后台按总量上限回收（见 chat_images::init）。
             chat_images::init(app.handle());
             // 首次启动（新装 / 老用户升级后第一次）自动弹使用引导。延迟一拍让贴纸先画出来，
@@ -2228,6 +2337,7 @@ pub fn run() {
             // 一并残留）。同时删掉 approval-broker.json，否则下一个 reporter 会拿着已失效的
             // 端点去连一个可能已被回收的端口。
             if matches!(event, tauri::RunEvent::Exit) {
+                remote::direct::mapping::shutdown(app);
                 // Codex app-server 由 Meowo 直接 spawn、不在 ConPTY 里：不收就会带着正在跑的回合在后台
                 // 无人看着继续（做空 R1）。
                 lead_native::codex_app_server::retire_all();
@@ -2244,6 +2354,32 @@ pub fn run() {
                 install_downloaded_on_exit(app);
             }
         });
+}
+
+#[cfg(test)]
+mod test_data_isolation_tests {
+    /// 宿主单测经 meowo-git 读写的 workspaces / forge.json / github.json 必须和宿主的库在同一个临时目录。
+    /// 拆 crate 时 meowo-git 自己的 cfg(test) 在宿主测试里不生效，这些路径曾落回用户真实的 ~/.meowo；
+    /// 现在靠宿主 dev-dependencies 打开的 test-support 特性兜住，掉了这里就红。
+    #[test]
+    fn meowo_git_paths_follow_host_test_db() {
+        if std::env::var_os("MEOWO_DB").is_some() {
+            return; // 显式指库时两边都跟 MEOWO_DB 走，不是这里要防的情况
+        }
+        let host_dir = super::db_path().parent().unwrap().to_path_buf();
+        assert!(host_dir.starts_with(std::env::temp_dir()), "宿主单测库不在临时目录：{}", host_dir.display());
+        assert_eq!(crate::workspace::root().parent().unwrap(), host_dir);
+    }
+
+    /// 同上，管 meowo-pty：broker 认领、退出时读写的会话库必须和宿主的库是同一份临时库
+    /// （终端解耦第 2b 步拆 crate 时补的守卫；掉了 test-support 特性这里就红）。
+    #[test]
+    fn meowo_pty_db_follows_host_test_db() {
+        if std::env::var_os("MEOWO_DB").is_some() {
+            return; // 显式指库时两边都跟 MEOWO_DB 走，不是这里要防的情况
+        }
+        assert_eq!(meowo_pty::db_path(), super::db_path());
+    }
 }
 
 #[cfg(test)]
@@ -2313,8 +2449,7 @@ mod tests {
         shell_join_for_windows, strip_jsonc_comments, tab_match_score,
     };
     use crate::watch::{
-        is_viewing_session, pending_fingerprint, screen_blocked_fingerprint, should_notify,
-        suppressed_by_viewing, waiting_fingerprint, NotifyKind,
+        attention, is_viewing_session, should_notify, suppressed_by_viewing, Attention, NotifyKind,
     };
 
     /// 通知抑制的非对称：用户正看着某会话时不弹它的「等待你回复」（他就在屏幕前），
@@ -2342,163 +2477,275 @@ mod tests {
 
     /// 屏幕阻塞通知的让位与去重：错误/已有 pending_review 时不发（那两条各自会发），
     /// 同一次阻塞只发一条，状态离开 blocked 后清空条目、下次阻塞重新通知。
+    /// （原测 screen_blocked_fingerprint；阶梯收进 attention 后改测它，规则逐条保留。）
     #[test]
     fn screen_blocked_notification_defers_and_dedupes() {
         // 让位：错误优先、已有 hook 事件驱动的待审批时不重复打扰。
         assert_eq!(
-            screen_blocked_fingerprint(true, false, Some("blocked")),
-            None
+            attention(Some("e"), None, Some("blocked"), "running", false),
+            Some(Attention::Error("e"))
         );
         assert_eq!(
-            screen_blocked_fingerprint(false, true, Some("blocked")),
-            None
+            attention(None, Some("approval"), Some("blocked"), "running", false),
+            Some(Attention::Pending("approval"))
         );
         // 非 blocked 状态不发。
-        assert_eq!(
-            screen_blocked_fingerprint(false, false, Some("working")),
-            None
-        );
-        assert_eq!(screen_blocked_fingerprint(false, false, None), None);
+        assert_eq!(attention(None, None, Some("working"), "running", false), None);
+        assert_eq!(attention(None, None, None, "running", false), None);
         // blocked：发，且指纹稳定 —— 同一次阻塞期间不重复弹（agent 不产出、时间戳不动，
-        // 指纹刻意不掺 last_event_at，见函数文档）。
-        let first = screen_blocked_fingerprint(false, false, Some("blocked"));
-        assert!(first.is_some());
-        assert!(!should_notify(first.as_deref(), first.as_deref()));
+        // 指纹刻意不掺 last_event_at，见 Attention 文档）。
+        let first = attention(None, None, Some("blocked"), "running", false).map(Attention::fingerprint);
+        assert_eq!(first, Some("blocked"));
+        assert!(!should_notify(first, first));
         // 阻塞解除 → None（调用方据此清条目），再次阻塞时 prev 为空 → 重新通知。
-        assert_eq!(screen_blocked_fingerprint(false, false, Some("idle")), None);
-        assert!(should_notify(None, first.as_deref()));
+        assert_eq!(attention(None, None, Some("idle"), "running", false), None);
+        assert!(should_notify(None, first));
     }
 
     /// 宿主侧不得按 agent 身份分支：能力差异一律走 `AgentPlugin` 的能力槽，
     /// 由插件声明（registry.rs 的既定原则「加 agent 只动 plugins/」）。
     ///
-    /// 这条断言扫的是**宿主自己的源码**，历史上清理过两批：`detect.rs` 的
-    /// `match provider`（改为插件声明屏幕规则）与 `terminal.rs` 的 `== "claude"`
-    /// （改为插件声明跨账号会话迁移）。硬编码回潮不会让任何测试失败、也不会有功能
+    /// 历史上清理过几批：`detect.rs` 的 `match provider`（改为插件声明屏幕规则）、`terminal.rs` 的
+    /// `== "claude"`（改为插件声明跨账号会话迁移）、`agent_updates.rs` 的版本来源表与「没有会话文件
+    /// 也能在终端接着」（改为启动声明表里的字段）。硬编码回潮不会让任何测试失败、也不会有功能
     /// 报错——只会让下一个 agent 悄悄少一块能力，所以只能靠这里守。
+    ///
+    /// 扫法（2026-12 重写）：从 `lib.rs`/`main.rs` 顺着 `mod` 声明走完整棵模块树，用 syn 解析，
+    /// 剔除 `#[cfg(test)]`/`#[test]` 的条目后找值恰为 agent id 的字符串字面量（宏参数里的也算）。
+    /// 旧做法有两个盲区，都实测漏过真分支：
+    /// - 文件名单手写，只列了 154 个文件里的 49 个（`agent_updates.rs`、`acp/` 都不在）；
+    /// - 逐行数花括号跳过测试模块，字符串里的 `{` 会让计数失衡，把其后的生产代码整段当测试跳过
+    ///   （`terminal.rs` 的 `provider != "claude"` 就在名单里，照样漏了）。
     ///
     /// 注释与测试代码不算（写具体 agent 名是正常的举例与固件）。
     #[test]
     fn host_code_does_not_branch_on_agent_identity() {
-        // 全量名单：宿主 src/ 下所有模块（含 macOS 专属——include_str 只读文本，不参与
-        // cfg 编译，Windows 上照样扫得到）。曾只列 6 个文件，`bgpty.rs`/`relay.rs` 等都在
-        // 盲区；实测扩列时全部文件的生产段本就干净（字面量都在各自测试模块里），说明
-        // 纪律已内化——守卫的作用是防回潮。新增 src/*.rs 记得补这里（漏补不会红，但该
-        // 文件就不设防了）。lib.rs 自身也在列：production_lines 会剔除其内联测试模块。
-        const HOST_SOURCES: &[(&str, &str)] = &[
-            ("app_bundle.rs", include_str!("app_bundle.rs")),
-            ("bgpty.rs", include_str!("bgpty.rs")),
-            ("browser_agent.rs", include_str!("browser_agent.rs")),
-            ("browser_pane.rs", include_str!("browser_pane.rs")),
-            (
-                "browser_permission.rs",
-                include_str!("browser_permission.rs"),
-            ),
-            ("chat.rs", include_str!("chat.rs")),
-            ("chat_images.rs", include_str!("chat_images.rs")),
-            ("confirm.rs", include_str!("confirm.rs")),
-            ("detect.rs", include_str!("detect.rs")),
-            ("envpath.rs", include_str!("envpath.rs")),
-            ("install.rs", include_str!("install.rs")),
-            ("lib.rs", include_str!("lib.rs")),
-            ("managed_terminal.rs", include_str!("managed_terminal.rs")),
-            ("proc.rs", include_str!("proc.rs")),
-            ("proxy.rs", include_str!("proxy.rs")),
-            ("pty.rs", include_str!("pty.rs")),
-            ("relay.rs", include_str!("relay.rs")),
-            ("remote.rs", include_str!("remote.rs")),
-            ("session_command.rs", include_str!("session_command.rs")),
-            ("session_query.rs", include_str!("session_query.rs")),
-            ("session_settings.rs", include_str!("session_settings.rs")),
-            ("shell_terminal.rs", include_str!("shell_terminal.rs")),
-            ("settings.rs", include_str!("settings.rs")),
-            ("snap.rs", include_str!("snap.rs")),
-            ("snap_layout.rs", include_str!("snap_layout.rs")),
-            ("term_script.rs", include_str!("term_script.rs")),
-            ("terminal.rs", include_str!("terminal.rs")),
-            ("typed_input.rs", include_str!("typed_input.rs")),
-            ("watch.rs", include_str!("watch.rs")),
-            ("wezterm.rs", include_str!("wezterm.rs")),
-            ("window.rs", include_str!("window.rs")),
-            ("account/mod.rs", include_str!("account/mod.rs")),
-            ("profile/mod.rs", include_str!("profile/mod.rs")),
-            ("setup/mod.rs", include_str!("setup/mod.rs")),
-            ("macos/menubar.rs", include_str!("macos/menubar.rs")),
-            ("macos/mod.rs", include_str!("macos/mod.rs")),
-            ("macos/notify.rs", include_str!("macos/notify.rs")),
-            ("macos/panel.rs", include_str!("macos/panel.rs")),
-            ("macos/terminal.rs", include_str!("macos/terminal.rs")),
-            // 2026-11-13 补：Provider 兼容新增的宿主文件（做空第二轮指出守卫没覆盖到）。
-            ("lead.rs", include_str!("lead.rs")),
-            ("lead_conversation.rs", include_str!("lead_conversation.rs")),
-            ("lead_runtime.rs", include_str!("lead_runtime.rs")),
-            // 2026-11-13 补（第一轮做空 M7）：原生 TUI 续跑与账号共享。probe*.rs 是 #[cfg(test)] 的真机
-            // 探针模块（固件里写 provider 名是正常的），不在列。
-            ("lead_native/mod.rs", include_str!("lead_native/mod.rs")),
-            ("lead_native/server.rs", include_str!("lead_native/server.rs")),
-            ("lead_native/waiter.rs", include_str!("lead_native/waiter.rs")),
-            ("lead_native/ws.rs", include_str!("lead_native/ws.rs")),
-            ("lead_native/codex_app_server.rs", include_str!("lead_native/codex_app_server.rs")),
-            ("lead_native/opencode_http.rs", include_str!("lead_native/opencode_http.rs")),
-            ("profile/share.rs", include_str!("profile/share.rs")),
+        // gemini 已退役（2026-11 换成 antigravity），仍在名单里：宿主也不许按这个旧 id 分支。
+        const AGENT_IDS: &[&str] = &["claude", "codex", "kimi", "antigravity", "gemini", "opencode", "grok", "qwen-code"];
+        // 白名单：（文件, id, 理由）。只放「这个文件本身就是某一家的协议实现」这类，逐个 id 列，
+        // 不按文件整个放行——同一文件里冒出别家的名字照样拦。
+        const ALLOWED: &[(&str, &str, &str)] = &[
+            ("acp/claude.rs", "claude", "Claude stream-json 对话协议的宿主端：按 ChatProtocol::Claude 分派进来，本身只服务这一家"),
+            ("acp/claude_journal.rs", "claude", "Claude 对话协议的事件流落盘，只服务这一家"),
+            ("acp/codex.rs", "codex", "`codex app-server` 对话协议的宿主端：按 ChatProtocol::Codex 分派进来，本身只服务这一家"),
+            ("acp/codex_journal.rs", "codex", "Codex 对话协议的事件流落盘，只服务这一家"),
+            ("acp/kap/mod.rs", "kimi", "Kimi KAP（`kimi web --port 0 --json`）对话协议的宿主端：按 ChatProtocol::KimiKap 分派进来，本身只服务这一家"),
+            ("acp/kap/interactions.rs", "kimi", "Kimi KAP 交互卡映射：只服务 ChatProtocol::KimiKap 这一家"),
+            ("acp/opencode/mod.rs", "opencode", "OpenCode 原生 HTTP+SSE（`opencode serve`）对话协议的宿主端：按 ChatProtocol::OpencodeHttp 分派进来，本身只服务这一家"),
+            ("acp/opencode/interactions.rs", "opencode", "OpenCode HTTP+SSE 交互卡映射：只服务 ChatProtocol::OpencodeHttp 这一家"),
         ];
-        for (name, source) in HOST_SOURCES {
-            for (index, line) in production_lines(source) {
-                let code = line.trim_start();
-                if code.starts_with("//") {
-                    continue; // 注释里举例说明是正常的
+
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest.join("src");
+        let mut files = Vec::new();
+        for entry in ["lib.rs", "main.rs"] {
+            collect_production_files(&root.join(entry), &mut files);
+        }
+        // 从宿主拆出去、宿主经再导出原样使用的 crate 也是宿主代码（托管终端、git 工作区），一并守。
+        // meowo-agent 是插件层，按 agent 分支是它的本职，不在此列。
+        for krate in ["crates/meowo-pty/src/lib.rs", "crates/meowo-git/src/lib.rs"] {
+            collect_production_files(&manifest.join(krate), &mut files);
+        }
+        files.sort();
+        files.dedup();
+        // 模块树没走通（入口改名、路径算错）会静默把守卫变成空转——先钉住下限。
+        assert!(files.len() > 100, "只扫到 {} 个宿主源文件，模块树遍历可能失灵", files.len());
+
+        let mut offences = Vec::new();
+        let mut used = std::collections::HashSet::new();
+        for path in &files {
+            let rel = path.strip_prefix(&root).or_else(|_| path.strip_prefix(manifest)).unwrap().to_string_lossy().replace('\\', "/");
+            let ast = parse_source(path);
+            let mut finder = AgentIdLiterals { ids: AGENT_IDS, hits: Vec::new() };
+            syn::visit::Visit::visit_file(&mut finder, &ast);
+            for (line, id) in finder.hits {
+                if let Some(allowed) = ALLOWED.iter().find(|(file, allowed_id, _)| *file == rel && *allowed_id == id) {
+                    used.insert((allowed.0, allowed.1));
+                    continue;
                 }
-                // gemini 已退役（2026-11 换成 antigravity），仍在名单里：宿主也不许按这个旧 id 分支。
-                for id in ["claude", "codex", "kimi", "antigravity", "gemini", "opencode"] {
-                    assert!(
-                        !code.contains(&format!("\"{id}\"")),
-                        "{name}:{} 按 agent 身份分支了（{id}）——该能力应走 AgentPlugin 的能力槽：\n  {code}",
-                        index + 1
-                    );
+                offences.push(format!("{rel}:{line} 按 agent 身份分支了（\"{id}\"）"));
+            }
+        }
+        assert!(
+            offences.is_empty(),
+            "宿主按 agent 身份分支——该能力应走 AgentPlugin 的能力槽或 catalog 的声明：\n  {}",
+            offences.join("\n  ")
+        );
+        // 白名单里的写法已经不在代码里了：删掉对应条目，别让它替以后的回潮放行。
+        let stale: Vec<_> = ALLOWED.iter().filter(|(file, id, _)| !used.contains(&(*file, *id))).collect();
+        assert!(stale.is_empty(), "白名单条目已失效，删掉：{stale:?}");
+        assert!(ALLOWED.iter().all(|(_, _, reason)| reason.chars().count() > 10), "白名单每条都要写理由");
+    }
+
+    /// 守卫自检：规则失灵会让守卫空转，比没有守卫更危险（它让人以为已经防住了）。
+    #[test]
+    fn identity_guard_sees_through_test_code_and_macros() {
+        let source = r#"
+            fn a(p: &str) -> bool { p == "claude" }
+            fn b(p: &str) -> bool { matches!(p, "kimi" | "x") }
+            #[cfg(test)]
+            mod tests { fn t() { let s = "{"; let _ = "codex"; } }
+            fn c(p: &str) -> bool { p != "opencode" }
+            #[cfg(all(test, windows))]
+            fn d() -> &'static str { "antigravity" }
+            #[cfg(not(test))]
+            fn e() -> &'static str { "gemini" }
+            // "codex" 写在注释里不算
+        "#;
+        let ast = syn::parse_file(source).unwrap();
+        let ids = &["claude", "codex", "kimi", "antigravity", "gemini", "opencode"];
+        let mut finder = AgentIdLiterals { ids, hits: Vec::new() };
+        syn::visit::Visit::visit_file(&mut finder, &ast);
+        let found: Vec<&str> = finder.hits.iter().map(|(_, id)| *id).collect();
+        // 测试模块里的 "{" 不会让其后的 "opencode" 逃掉（旧的数括号做法正是栽在这里）。
+        assert_eq!(found, ["claude", "kimi", "opencode", "gemini"]);
+    }
+
+    fn parse_source(path: &std::path::Path) -> syn::File {
+        let source = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("读不了 {}：{e}", path.display()));
+        syn::parse_file(&source).unwrap_or_else(|e| panic!("解析不了 {}：{e}", path.display()))
+    }
+
+    /// 顺着 `mod x;` 收集参与非测试编译的源文件。测试专用的模块（`#[cfg(test)] mod tests;`、
+    /// 真机探针）整个不进来。
+    fn collect_production_files(file: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        out.push(file.to_path_buf());
+        let ast = parse_source(file);
+        let parent = file.parent().unwrap();
+        let stem = file.file_stem().unwrap().to_string_lossy();
+        // lib.rs / main.rs / mod.rs 的子模块与自己同目录；foo.rs 的子模块在 foo/ 下。
+        let children = if matches!(stem.as_ref(), "lib" | "main" | "mod") { parent.to_path_buf() } else { parent.join(&*stem) };
+        collect_mod_files(&ast.items, parent, &children, out);
+    }
+
+    fn collect_mod_files(
+        items: &[syn::Item],
+        file_dir: &std::path::Path,
+        children: &std::path::Path,
+        out: &mut Vec<std::path::PathBuf>,
+    ) {
+        for item in items {
+            let syn::Item::Mod(module) = item else { continue };
+            if is_test_only(&module.attrs) {
+                continue;
+            }
+            let name = module.ident.to_string();
+            if let Some((_, inline)) = &module.content {
+                collect_mod_files(inline, file_dir, &children.join(&name), out);
+                continue;
+            }
+            let explicit = module.attrs.iter().find_map(|attr| match &attr.meta {
+                syn::Meta::NameValue(nv) if nv.path.is_ident("path") => match &nv.value {
+                    syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(file_dir.join(s.value())),
+                    _ => None,
+                },
+                _ => None,
+            });
+            let path = explicit.unwrap_or_else(|| {
+                let flat = children.join(format!("{name}.rs"));
+                if flat.exists() { flat } else { children.join(&name).join("mod.rs") }
+            });
+            assert!(path.exists(), "找不到模块 {name} 的源文件（{}）", path.display());
+            collect_production_files(&path, out);
+        }
+    }
+
+    /// `#[test]`，或 cfg 条件**必然**要求 test（`test`、`all(.., test, ..)`）。`any(test, ..)`、
+    /// `not(test)` 在正式构建里也可能成立，按生产代码扫。
+    fn is_test_only(attrs: &[syn::Attribute]) -> bool {
+        fn requires_test(meta: &syn::Meta) -> bool {
+            match meta {
+                syn::Meta::Path(path) => path.is_ident("test"),
+                syn::Meta::List(list) if list.path.is_ident("all") => list
+                    .parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+                    .is_ok_and(|nested| nested.iter().any(requires_test)),
+                _ => false,
+            }
+        }
+        attrs.iter().any(|attr| {
+            attr.path().is_ident("test")
+                || (attr.path().is_ident("cfg") && attr.parse_args::<syn::Meta>().is_ok_and(|m| requires_test(&m)))
+        })
+    }
+
+    /// 找值恰为 agent id 的字符串字面量，跳过测试专用的条目。宏参数（`matches!`、`format!`）syn 不展开，
+    /// 这里逐个 token 看。
+    struct AgentIdLiterals<'a> {
+        ids: &'a [&'static str],
+        hits: Vec<(usize, &'static str)>,
+    }
+
+    impl AgentIdLiterals<'_> {
+        fn check(&mut self, value: &str, span: proc_macro2::Span) {
+            if let Some(id) = self.ids.iter().find(|id| **id == value) {
+                self.hits.push((span.start().line, id));
+            }
+        }
+
+        fn scan_tokens(&mut self, tokens: proc_macro2::TokenStream) {
+            for token in tokens {
+                match token {
+                    proc_macro2::TokenTree::Group(group) => self.scan_tokens(group.stream()),
+                    proc_macro2::TokenTree::Literal(lit) => {
+                        if let Ok(s) = syn::parse_str::<syn::LitStr>(&lit.to_string()) {
+                            self.check(&s.value(), lit.span());
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
     }
 
-    /// 逐行产出源码的**生产段**（跳过 `#[cfg(test)]` 模块的整个花括号区间），
-    /// 附带 1 起始的行号。
-    ///
-    /// 曾经用 `split("#[cfg(test)]").next()` 一刀切到首个测试标记为止——那假设测试都在
-    /// 文件末尾。`terminal.rs` 的内联测试模块在 31% 处，其后还有 43 个顶层定义全部
-    /// 逃过检查（实测：在其后植入 `provider == "claude"`，守卫照样通过）。守卫的盲区
-    /// 比没有守卫更危险：它让人以为已经防住了。
-    fn production_lines(source: &str) -> Vec<(usize, &str)> {
-        let mut out = Vec::new();
-        let mut depth = 0i32; // 测试模块内的花括号深度；0 = 不在测试模块里
-        let mut in_test = false;
-        for (index, line) in source.lines().enumerate() {
-            let trimmed = line.trim_start();
-            // `#[test]` 也作触发器：字符串字面量里的花括号会让深度计数失衡、提前退出
-            // 跳过区（lib.rs 自扫时实测踩到），此后遇到下一个测试函数的 `#[test]` 即
-            // 重新进入跳过——生产代码不会出现该属性，误触发不存在。
-            if !in_test
-                && (trimmed.starts_with("#[cfg(test)]")
-                    || trimmed.starts_with("#[cfg(all(test")
-                    || trimmed.starts_with("#[test]"))
-            {
-                in_test = true;
-                depth = 0;
-                continue;
+    impl<'ast> syn::visit::Visit<'ast> for AgentIdLiterals<'_> {
+        fn visit_item(&mut self, item: &'ast syn::Item) {
+            let attrs = match item {
+                syn::Item::Const(i) => &i.attrs,
+                syn::Item::Enum(i) => &i.attrs,
+                syn::Item::Fn(i) => &i.attrs,
+                syn::Item::Impl(i) => &i.attrs,
+                syn::Item::Macro(i) => &i.attrs,
+                syn::Item::Mod(i) => &i.attrs,
+                syn::Item::Static(i) => &i.attrs,
+                syn::Item::Struct(i) => &i.attrs,
+                syn::Item::Trait(i) => &i.attrs,
+                syn::Item::Type(i) => &i.attrs,
+                syn::Item::Use(i) => &i.attrs,
+                _ => return syn::visit::visit_item(self, item),
+            };
+            if !is_test_only(attrs) {
+                syn::visit::visit_item(self, item);
             }
-            if in_test {
-                // 数花括号找模块结束。字符串/字符字面量里的花括号会干扰计数，但测试
-                // 模块里的括号总体平衡，实践中足够；真出偏差会表现为**多**跳过一段，
-                // 那是安全方向（守卫更严只会误报，不会漏报）。
-                depth += line.matches('{').count() as i32;
-                depth -= line.matches('}').count() as i32;
-                if depth <= 0 && line.contains('}') {
-                    in_test = false;
-                }
-                continue;
-            }
-            out.push((index + 1, line));
         }
-        out
+
+        fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+            if !is_test_only(&f.attrs) {
+                syn::visit::visit_impl_item_fn(self, f);
+            }
+        }
+
+        fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
+            let attrs = match stmt {
+                syn::Stmt::Local(l) => &l.attrs,
+                syn::Stmt::Macro(m) => &m.attrs,
+                _ => return syn::visit::visit_stmt(self, stmt),
+            };
+            if !is_test_only(attrs) {
+                syn::visit::visit_stmt(self, stmt);
+            }
+        }
+
+        fn visit_attribute(&mut self, _: &'ast syn::Attribute) {
+            // 属性（doc 注释、serde rename、cfg）不是分支。
+        }
+
+        fn visit_lit_str(&mut self, s: &'ast syn::LitStr) {
+            self.check(&s.value(), s.span());
+        }
+
+        fn visit_macro(&mut self, m: &'ast syn::Macro) {
+            self.scan_tokens(m.tokens.clone());
+        }
     }
 
     /// DLL 搜索路径收紧必须在 `run()` 的**最前面**（任何 LoadLibrary 之前）——托管 PTY
@@ -3301,41 +3548,53 @@ mod tests {
         assert!(!should_notify(Some("a"), None)); // 错误消失 → 不弹（由清除处理）
     }
 
+    /// 待审批通知的指纹与让位（原测 pending_fingerprint；改测 attention，规则逐条保留）。
     #[test]
     fn pending_fingerprint_rules() {
-        // errored 优先 → None(让位错误)。
-        assert_eq!(pending_fingerprint(true, Some("approval")), None);
-        // pending 为 Some 且未出错 → 指纹即 kind 本身(不掺 last_event_at,
-        // 同一条审批挂着期间时间戳跳动不会重复弹,见 watch.rs 注释)。
+        let fp = |a: Option<Attention<'static>>| a.map(Attention::fingerprint);
+        // errored 优先 → 不发待审批(让位错误)。
         assert_eq!(
-            pending_fingerprint(false, Some("question")).as_deref(),
+            attention(Some("e"), Some("approval"), None, "running", false),
+            Some(Attention::Error("e"))
+        );
+        // pending 为 Some 且未出错 → 指纹即 kind 本身(不掺 last_event_at,
+        // 同一条审批挂着期间时间戳跳动不会重复弹,见 Attention 文档)。
+        assert_eq!(
+            fp(attention(None, Some("question"), None, "running", false)),
             Some("question")
         );
-        // 无 pending → None。
-        assert_eq!(pending_fingerprint(false, None), None);
+        // 无 pending → 不发待审批。
+        assert_eq!(attention(None, None, None, "running", false), None);
         // kind 变化 = 新审批 → 新指纹。
         assert_ne!(
-            pending_fingerprint(false, Some("approval")),
-            pending_fingerprint(false, Some("question"))
+            fp(attention(None, Some("approval"), None, "running", false)),
+            fp(attention(None, Some("question"), None, "running", false))
         );
     }
 
+    /// 待交互通知的指纹与让位（原测 waiting_fingerprint；改测 attention，规则逐条保留）。
     #[test]
     fn waiting_fingerprint_rules() {
-        // 错误优先:无指纹。
-        assert_eq!(waiting_fingerprint(true, false, "waiting", false), None);
-        // pending 优先:无 waiting 指纹(让位 pending)。
-        assert_eq!(waiting_fingerprint(false, true, "waiting", false), None);
+        // 错误优先:不发等待。
+        assert_eq!(
+            attention(Some("e"), None, None, "waiting", false),
+            Some(Attention::Error("e"))
+        );
+        // pending 优先:不发等待(让位 pending)。
+        assert_eq!(
+            attention(None, Some("approval"), None, "waiting", false),
+            Some(Attention::Pending("approval"))
+        );
         // 纯 waiting:指纹恒为 "waiting"(不掺时间戳,同一次等待只弹一次;
         // status 离开 waiting 后条目被清,下一回合重新通知)。
         assert_eq!(
-            waiting_fingerprint(false, false, "waiting", false).as_deref(),
+            attention(None, None, None, "waiting", false).map(Attention::fingerprint),
             Some("waiting")
         );
-        // 非 waiting 状态:None。
-        assert_eq!(waiting_fingerprint(false, false, "running", false), None);
-        // 后台子任务/后台 Bash 还在跑：主回合停了也不是「等你」，不发。
-        assert_eq!(waiting_fingerprint(false, false, "waiting", true), None);
+        // 非 waiting 状态:不发。
+        assert_eq!(attention(None, None, None, "running", false), None);
+        // 后台子任务还在跑：主回合停了也不是「等你」，不发。
+        assert_eq!(attention(None, None, None, "waiting", true), None);
     }
 
     #[test]
@@ -3425,6 +3684,17 @@ mod hooks_check_tests {
             .expect("claude 应已注册")
             .variants()[0]
             .hooks
+    }
+
+    #[test]
+    fn hookless_agents_report_none_not_missing() {
+        // 不接 hook 的 agent（grok、基础档的 copilot）不该被报成「尚未接入」：「修复连接」修不了它。
+        for id in ["grok", "copilot"] {
+            assert!(
+                matches!(crate::install::check_provider_hooks_blocking(id), HooksStatus::None),
+                "{id}"
+            );
+        }
     }
 
     #[test]

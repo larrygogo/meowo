@@ -118,6 +118,9 @@ pub struct ModelCatalogEntry {
     /// 这个模型能不能用要看服务端（如个人账号的预览模型取决于配额与实验开关，离线算不准；
     /// 出处是已移除的 gemini 插件，research-kimi-gemini §3.1），菜单如实标出。
     pub uncertain: bool,
+    /// 来自 API 账号所接中转站的 `/models`：中转站支持哪些模型以它为准，菜单只列这些，
+    /// 不再拼插件内置的官方别名（那是官方账号的清单，中转站未必认）。
+    pub relay: bool,
 }
 
 impl ModelCatalogEntry {
@@ -130,6 +133,7 @@ impl ModelCatalogEntry {
             default_effort: None,
             is_default: false,
             uncertain: false,
+            relay: false,
         }
     }
 }
@@ -148,6 +152,10 @@ pub enum HookPayload {
 }
 
 pub trait AgentPlugin: Sync {
+    fn profile_model_id(&self, model: &str) -> String {
+        model.to_owned()
+    }
+
     fn id(&self) -> AgentId;
     /// 默认读启动声明表（[`crate::catalog`]）。表里没有这一家时退回 id。
     fn display_name(&self) -> &'static str {
@@ -206,6 +214,17 @@ pub trait AgentPlugin: Sync {
     /// 其后再接 session_id。空 = 该 agent 不支持恢复会话。
     fn resume_args(&self) -> &'static [&'static str] {
         crate::catalog::config(self.id()).map_or(&[], |c| c.resume_args)
+    }
+
+    /// 找不到会话文件时代替 [`resume_args`](Self::resume_args) 的参数，其后接同一个 session id
+    /// （claude `--session-id`）。空 = 没有会话文件就没法恢复。见 catalog 的同名字段。
+    fn fresh_session_args(&self) -> &'static [&'static str] {
+        crate::catalog::config(self.id()).map_or(&[], |c| c.fresh_session_args)
+    }
+
+    /// 最新版本的权威来源。None = 不参与更新检查。见 catalog 的同名字段。
+    fn latest_version(&self) -> Option<crate::catalog::LatestVersionSource> {
+        crate::catalog::config(self.id()).and_then(|c| c.latest_version)
     }
 
     /// ACP 启动声明（见 [`crate::acp`]）。None = 这家没有「对话界面」，只有终端。
@@ -285,6 +304,24 @@ pub trait AgentPlugin: Sync {
     }
 
     fn model_select_command(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// 按会话调压缩时机的启动开关（见 [`CompactionKnobs`]）。默认全空 = 这家只能改它自己的全局配置，
+    /// Meowo 的「闲置时提前压缩」「自动压缩点」对它不生效，设置页标「不支持」。
+    fn compaction_knobs(&self) -> CompactionKnobs {
+        CompactionKnobs::default()
+    }
+
+    /// 会话日志里读得到按次的拆分用量（读缓存 / 写缓存 / 输入 / 输出），见 `TranscriptInfo::tokens`。
+    /// false = 对话页「本会话用量」写「不支持」。
+    fn reports_token_usage(&self) -> bool {
+        false
+    }
+
+    /// 压缩当前对话上下文的命令（如 `/compact`）。对话页「压缩」按钮把它写进托管会话。
+    /// None = 这家没有可从外部触发的压缩命令，前端不出按钮。
+    fn compact_command(&self) -> Option<&'static str> {
         None
     }
 
@@ -408,6 +445,16 @@ pub trait AgentPlugin: Sync {
         &[]
     }
 
+    fn launch_reasoning_levels(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// 宿主独占的启动参数（权限档、工具名单、系统提示，见 [`crate::owned_flags`]）。用户填的启动参数里出现它们时，
+    /// 对话会话剥掉，终端会话以用户为准、Meowo 不再追加自己的权限参数。没声明的家不处理。
+    fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
+        &crate::owned_flags::OwnedFlags::NONE
+    }
+
     /// 对话页能力总装：内置表（插件按变体声明）∪ 从安装实况发现的自定义命令 + 模型预设。
     /// GUI 每次打开会话问一次——装了新命令/换了版本，下一次询问就反映，无需重启。
     fn chat_ui(&self, ctx: &crate::chat_ui::ChatUiContext) -> crate::chat_ui::ChatUi {
@@ -461,6 +508,7 @@ pub trait AgentPlugin: Sync {
             slash_commands: crate::chat_ui::merge_commands(&builtin_commands, custom),
             model_presets: self.model_presets().to_vec(),
             model_select_command: self.model_select_command(),
+            compact_command: self.compact_command(),
             model_select_reply: self.model_select_reply(),
             switch_confirm: self.switch_confirm(),
             model_menu_command: self.model_menu_command(),
@@ -708,6 +756,12 @@ pub trait AgentPlugin: Sync {
         None
     }
 
+    /// [`Self::model_catalog_command`] 列出的清单会不会随工作目录变（opencode 读项目里的 opencode.json）。
+    /// 宿主按这个决定清单缓存要不要分目录存：不随目录变的，新建页打开时问到的清单发送时直接复用。
+    fn model_catalog_reads_project(&self) -> bool {
+        false
+    }
+
     /// 会话里切模型的机制（见 [`crate::ModelSwitch`]）。None = 没有确定的方式（退回终端菜单兜底）。
     fn model_switch(&self) -> Option<crate::ModelSwitch> {
         None
@@ -747,6 +801,19 @@ pub trait AgentPlugin: Sync {
     /// [`Self::dir_grant`] 的参数只在这个版本起实测过时返回下限：更老的 CLI 不认这个参数会直接退出
     /// （redteam-1 问题 1 同类风险），宿主读不出版本或版本不到就不加。None = 不看版本。
     fn dir_grant_floor(&self) -> Option<(u32, u32, u32)> {
+        None
+    }
+
+    /// 这家 CLI 给「项目根是 `project_root`」的会话存自动记忆的目录（统一记忆第 1 阶段）。`env` 是这次
+    /// 启动的环境（多账号的数据目录变量在里面）。None = 这家没有按项目存的自动记忆，或算不准（宁可不动）。
+    fn memory_dir(&self, _project_root: &Path, _env: &[(String, String)]) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// 让这次启动把自动记忆读写到 `dir` 的启动参数。None = 不支持，或用户自己指定过记忆目录、或已有的启动
+    /// 参数 `argv`（用户填的启动参数等，不含可执行文件）里有会被它顶掉的同名参数（尊重用户，不覆盖）。
+    /// 宿主只在单仓库工作区的托管会话上调（见宿主 memory_scope 模块）。
+    fn memory_redirect_args(&self, _dir: &Path, _env: &[(String, String)], _argv: &[String]) -> Option<Vec<String>> {
         None
     }
 
@@ -840,6 +907,12 @@ pub trait AgentPlugin: Sync {
     /// 没有自报时的 [`Self::screen_rules`]。
     fn reported_working_idle_rules(&self) -> &'static [crate::screen::ScreenRule] {
         crate::rules::for_agent(self.id().as_str()).reported_working_idle
+    }
+
+    /// 当前会话在工作目录之外的产物根（手机桥展示其中的截图）。None = 该 agent 没有
+    /// 已取证的会话产物目录；实现必须按会话 id 收口，不能返回整个数据目录。
+    fn session_artifact_root(&self, _session_id: &str) -> Option<std::path::PathBuf> {
+        None
     }
 
     /// 会话遥测（Stop 正文/模型、上下文占用、transcript、重命名回写）。None = 全部降级。
@@ -1030,9 +1103,11 @@ static KIMI: crate::plugins::kimi::Kimi = crate::plugins::kimi::Kimi;
 static CODEX: crate::plugins::codex::Codex = crate::plugins::codex::Codex;
 static ANTIGRAVITY: crate::plugins::antigravity::Antigravity = crate::plugins::antigravity::Antigravity;
 static OPENCODE: crate::plugins::opencode::Opencode = crate::plugins::opencode::Opencode;
+static GROK: crate::plugins::grok::Grok = crate::plugins::grok::Grok;
+static QWEN_CODE: crate::plugins::qwen_code::QwenCode = crate::plugins::qwen_code::QwenCode;
 
 /// 深度档：有完整插件的几家。加深度插件写 `plugins/<new>/` 再在此补一行。
-static DEEP: &[&dyn AgentPlugin] = &[&CLAUDE, &KIMI, &CODEX, &ANTIGRAVITY, &OPENCODE];
+static DEEP: &[&dyn AgentPlugin] = &[&CLAUDE, &KIMI, &CODEX, &ANTIGRAVITY, &OPENCODE, &GROK, &QWEN_CODE];
 
 /// 全部 agent：深度档在前，其后是启动声明表里的基础档（[`crate::catalog::BASIC`]）。
 static ALL: std::sync::LazyLock<Vec<&'static dyn AgentPlugin>> = std::sync::LazyLock::new(|| {
@@ -1139,7 +1214,10 @@ pub fn resolve_session_args(
         plugin.model_launch_flag(),
         selections.get("model"),
     ) {
-        if !declared_model(plugin, model) && crate::model_id_allowed(model, catalog) {
+        // 中转清单里的默认项就是 API 账号自己的模型，启动环境已经把它设成默认：不再传参数。
+        // Kimi 只认环境变量模型的别名 `__kimi_env_model__`，带真名 `-m` 会报「没有配置这个模型」。
+        let account_default = catalog.iter().any(|entry| entry.relay && entry.is_default && entry.id == *model);
+        if !account_default && !declared_model(plugin, model) && crate::model_id_allowed(model, catalog) {
             out.push(flag.to_string());
             out.push(model.clone());
         }
@@ -1178,9 +1256,53 @@ pub fn declared_model(plugin: &dyn AgentPlugin, model: &str) -> bool {
         .is_some_and(|option| option.choices.iter().any(|choice| choice.id == model))
 }
 
+/// 从基础档升上来、只接了对话界面（ACP）的深度档。终端那一侧（屏幕状态规则、斜杠命令表、代理、审批屏幕
+/// 识别）仍和基础档时一样不声明：没有取证。「每家深度档都得声明 X」的守卫对它们改为钉死「不声明」，
+/// 新加一家时仍要么声明、要么显式列进这里。只给守卫测试用（含宿主 crate 的测试），产品代码不该按它分支。
+pub const CHAT_ONLY_DEEP: &[&str] = &["grok", "qwen-code"];
+
 #[cfg(test)]
 mod tests {
+    /// 压缩时机：只在用户定了值、这家声明了通道时才出参数；claude 走环境变量、codex 走 `-c`。
+    #[test]
+    fn compaction_knobs_only_emit_declared_channels() {
+        let prefs = CompactionPrefs { idle_min: Some(100_000), auto_at: Some(200_000) };
+        let claude = by_id("claude").unwrap().compaction_knobs();
+        assert_eq!(
+            claude.env(prefs),
+            vec![
+                ("CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS".to_string(), "100000".to_string()),
+                ("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(), "200000".to_string()),
+            ]
+        );
+        assert!(claude.args(prefs).is_empty());
+        let codex = by_id("codex").unwrap().compaction_knobs();
+        assert!(codex.env(prefs).is_empty());
+        assert_eq!(codex.args(prefs), vec!["-c".to_string(), "model_auto_compact_token_limit=200000".to_string()]);
+        assert!(codex.args(CompactionPrefs::default()).is_empty());
+        let kimi = by_id("kimi").unwrap().compaction_knobs();
+        assert!(!kimi.supports_idle() && !kimi.supports_auto());
+    }
+
     use super::*;
+
+    /// API 账号自己的模型（中转清单里的默认项）由启动环境设成默认：切回它不传 `-m`（Kimi 不认真名），
+    /// 换到中转的其他模型照常传。
+    #[test]
+    fn account_default_model_needs_no_model_flag() {
+        let kimi = by_id("kimi").unwrap();
+        let entry = |id: &str, is_default: bool| {
+            let mut e = ModelCatalogEntry::new(id.to_string(), id.to_string());
+            e.relay = true;
+            e.is_default = is_default;
+            e
+        };
+        let catalog = vec![entry("m1", true), entry("m2", false)];
+        let pick = |model: &str| std::collections::HashMap::from([("model".to_string(), model.to_string())]);
+        assert!(!resolve_session_args(kimi, &pick("m1"), &catalog, &[], true).contains(&"m1".to_string()));
+        let other = resolve_session_args(kimi, &pick("m2"), &catalog, &[], true);
+        assert!(other.windows(2).any(|w| w == ["-m".to_string(), "m2".to_string()]), "{other:?}");
+    }
 
     /// 计划栏与权限栏共用一个参数（Claude `--permission-mode`、Antigravity `--mode`）：选了计划时只传计划，
     /// 没选计划时照旧传权限档（2026-12-01 计划模式从权限里拆出来）。
@@ -1205,7 +1327,7 @@ mod tests {
 
     #[test]
     fn by_id_matches_declared_id() {
-        for id in ["claude", "kimi", "codex", "antigravity", "opencode"] {
+        for id in ["claude", "kimi", "codex", "antigravity", "opencode", "grok", "qwen-code"] {
             assert_eq!(by_id(id).map(|p| p.id().as_str()), Some(id));
         }
         assert!(by_id("nope").is_none());
@@ -1216,7 +1338,7 @@ mod tests {
     fn registry_covers_every_provider_key() {
         let mut ids: Vec<&str> = deep().iter().map(|p| p.id().as_str()).collect();
         ids.sort_unstable();
-        assert_eq!(ids, vec!["antigravity", "claude", "codex", "kimi", "opencode"]);
+        assert_eq!(ids, vec!["antigravity", "claude", "codex", "grok", "kimi", "opencode", "qwen-code"]);
         // 全表 = 深度档 + 声明表里的每一行基础档，一个不漏、不重复。
         let mut expected: Vec<&str> = ids.clone();
         expected.extend(crate::catalog::BASIC.iter().map(|p| p.config.id.as_str()));
@@ -1245,14 +1367,20 @@ mod tests {
         assert!(by_id(DEFAULT_ID.as_str()).is_some());
     }
 
+    /// 覆盖面按深度档全表算（不是挑几家断言），新加一家不声明也会在这里被问到。
     #[test]
     fn relay_is_an_explicit_plugin_capability_and_kimi_legacy_is_rejected() {
-        for id in ["claude", "codex", "kimi"] {
-            assert!(
-                by_id(id).and_then(|plugin| plugin.relay()).is_some(),
-                "{id} 必须显式声明 relay"
-            );
-        }
+        let with: Vec<&str> = deep()
+            .iter()
+            .filter(|p| p.relay().is_some())
+            .map(|p| p.id().as_str())
+            .collect();
+        // antigravity 走模型网关变量（AGY_LLM_GATEWAY_*，取证见 plugins/antigravity/relay.rs）。
+        assert_eq!(
+            with,
+            ["claude", "kimi", "codex", "antigravity", "opencode"],
+            "中转覆盖面变了——新加的那家取证记录写进插件注释了吗？"
+        );
         let kimi = by_id("kimi").unwrap().relay().unwrap();
         assert!(kimi.supports_variant("modern"));
         assert!(!kimi.supports_variant("legacy"));
@@ -1600,6 +1728,32 @@ mod tests {
         assert!(!spec("codex").socks);
         assert!(spec("kimi").socks);
 
+        // 全表钉死：深度档每一家都得在这张表里有一行（新加一家没补行就失败），
+        // antigravity（Go 标准库从 HTTPS_PROXY 读 socks5）与 opencode（socks 未接到主请求）也在内。
+        let matrix = [
+            ("claude", true, false),
+            ("kimi", false, true),
+            ("codex", false, false),
+            ("antigravity", false, true),
+            ("opencode", false, false),
+        ];
+        assert_eq!(
+            deep()
+                .iter()
+                .map(|p| p.id().as_str())
+                .filter(|id| !super::CHAT_ONLY_DEEP.contains(id))
+                .collect::<Vec<_>>(),
+            matrix.iter().map(|(id, ..)| *id).collect::<Vec<_>>(),
+            "代理能力表要覆盖深度档全部 agent"
+        );
+        // 只接了对话界面的两家没有代理取证，不声明（设置页不给它们代理开关）。
+        for id in super::CHAT_ONLY_DEEP {
+            assert!(by_id(id).unwrap().proxy().is_none(), "{id}");
+        }
+        for (id, config_env, socks) in matrix {
+            assert_eq!((spec(id).config_env, spec(id).socks), (config_env, socks), "{id}");
+        }
+
         // 不支持 socks 的两家：给它们一个 socks 串必须当场拒绝，且一个键都不写。
         for id in ["claude", "codex"] {
             assert!(
@@ -1628,6 +1782,11 @@ mod tests {
         // 参数由用户自己接）。基础档不声明命令表（按定义），只查深度档。
         for p in deep() {
             let cmds = p.slash_commands();
+            // 只接了对话界面的两家：对话里的命令来自 ACP 的 available_commands，终端补全表没取证，不声明。
+            if super::CHAT_ONLY_DEEP.contains(&p.id().as_str()) {
+                assert!(cmds.is_empty(), "{}", p.id());
+                continue;
+            }
             assert!(!cmds.is_empty(), "{} 应声明斜杠命令表", p.id());
             assert!(cmds.contains(&"/help"), "{} 缺 /help", p.id());
             for c in cmds {
@@ -2162,6 +2321,10 @@ mod tests {
     /// 读它们自己起的标题，属于「生成的」，用户在 Meowo 改过名就不覆盖（2026-11 用户定）。
     #[test]
     fn telemetry_slot_reflects_declared_capabilities() {
+        // 深度档五家都声明了遥测：缺一家＝对话页、标题、上下文占用整块降级。
+        for p in deep() {
+            assert!(p.telemetry().is_some(), "{} 应声明遥测", p.id());
+        }
         let claude = by_id("claude").unwrap().telemetry().expect("claude 有遥测");
         assert!(claude.transcript().is_some());
         assert!(claude.resolves_transcript_title());
@@ -2200,8 +2363,9 @@ mod tests {
 
     #[test]
     fn broker_question_slot_is_explicit() {
-        // 五家都有提问通道：Claude 走 hook，Kimi、Antigravity、OpenCode 走 ACP 提问卡，Codex 走 app-server。
-        for id in ["claude", "kimi", "codex", "antigravity", "opencode"] {
+        // 都有提问通道：Claude 走 hook，Kimi、Antigravity、OpenCode、Grok、Qwen Code 走 ACP 提问卡，
+        // Codex 走 app-server。漏声明时对话里的提问卡能看不能答（「这个请求不能在这里回答」）。
+        for id in ["claude", "kimi", "codex", "antigravity", "opencode", "grok", "qwen-code"] {
             assert!(by_id(id).unwrap().broker_question().is_some(), "{id}");
         }
     }
@@ -2216,3 +2380,53 @@ mod tests {
         }
     }
 }
+
+/// 按会话调压缩时机的启动开关。只放「这一次启动有效、不写用户配置文件」的通道。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CompactionKnobs {
+    /// 闲置压缩的上下文门槛（token 数）走的环境变量：上下文到这么大、会话闲置到缓存快过期时，
+    /// CLI 自己先压缩，回来时不用整段重写缓存。
+    pub idle_min_env: Option<&'static str>,
+    /// 自动压缩点（token 数）走的环境变量。
+    pub auto_at_env: Option<&'static str>,
+    /// 自动压缩点走的 `-c key=value` 配置键。
+    pub auto_at_config_key: Option<&'static str>,
+}
+
+/// 用户在 Meowo 里定的压缩时机（token 数）。None = 跟随 CLI 自己的设置。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CompactionPrefs {
+    pub idle_min: Option<u64>,
+    pub auto_at: Option<u64>,
+}
+
+impl CompactionKnobs {
+    /// 这次启动要加的环境变量。
+    pub fn env(&self, prefs: CompactionPrefs) -> Vec<(String, String)> {
+        let mut env = Vec::new();
+        if let (Some(key), Some(n)) = (self.idle_min_env, prefs.idle_min) {
+            env.push((key.to_string(), n.to_string()));
+        }
+        if let (Some(key), Some(n)) = (self.auto_at_env, prefs.auto_at) {
+            env.push((key.to_string(), n.to_string()));
+        }
+        env
+    }
+
+    /// 这次启动要加的命令行参数。
+    pub fn args(&self, prefs: CompactionPrefs) -> Vec<String> {
+        match (self.auto_at_config_key, prefs.auto_at) {
+            (Some(key), Some(n)) => vec!["-c".to_string(), format!("{key}={n}")],
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn supports_idle(&self) -> bool {
+        self.idle_min_env.is_some()
+    }
+
+    pub fn supports_auto(&self) -> bool {
+        self.auto_at_env.is_some() || self.auto_at_config_key.is_some()
+    }
+}
+

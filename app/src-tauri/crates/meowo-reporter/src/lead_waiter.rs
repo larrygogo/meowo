@@ -754,7 +754,7 @@ mod tests {
                 "Q-1",
                 &meowo_protocol::ipc::LeadGateAnswerDto {
                     choice: "go".into(),
-                    note: "ok".into(),
+                    note: "ok".into(), ..Default::default()
                 },
             )
             .unwrap();
@@ -776,7 +776,7 @@ mod tests {
         wait_for_record(&fx.task, |record| record.gate.is_empty());
         std::fs::write(fx.task.join("gate.json"), json!({"id":"A-2","type":"A","status":"pending"}).to_string()).unwrap();
         let next = lead::publication::publish(&fx.task, first.version.as_deref()).unwrap();
-        lead::answer_gate_checked(&fx.task, "A-2", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"second".into()}, next.version.as_deref()).unwrap();
+        lead::answer_gate_checked(&fx.task, "A-2", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"second".into(), ..Default::default()}, next.version.as_deref()).unwrap();
         let output = handle.join().unwrap().stdout.unwrap();
         assert!(output.contains("second") && output.contains("publication-2"));
         assert_eq!(std::fs::read_to_string(fx.task.join(".delivered")).unwrap(), "A-2");
@@ -792,7 +792,7 @@ mod tests {
         wait_for_record(&fx.task, |record| record.gate == "Q-1");
         std::fs::write(fx.task.join("gate.json"), json!({"id":"A-2","type":"A","status":"pending"}).to_string()).unwrap();
         let next = lead::publication::publish(&fx.task, first.version.as_deref()).unwrap();
-        lead::answer_gate_checked(&fx.task, "A-2", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"never-deliver".into()}, next.version.as_deref()).unwrap();
+        lead::answer_gate_checked(&fx.task, "A-2", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"never-deliver".into(), ..Default::default()}, next.version.as_deref()).unwrap();
         let output = handle.join().unwrap().stdout.unwrap();
         assert!(output.contains("关卡版本已更换"));
         assert!(!output.contains("never-deliver"));
@@ -823,7 +823,7 @@ mod tests {
             lead::publication::consume(&fx.task, "Q-1", first.version.as_deref().unwrap()).unwrap();
             std::fs::write(fx.task.join("gate.json"), json!({"id":"A-2","type":"A","status":"pending"}).to_string()).unwrap();
             let next = lead::publication::publish(&fx.task, first.version.as_deref()).unwrap();
-            lead::answer_gate_checked(&fx.task, "A-2", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"target-only".into()}, next.version.as_deref()).unwrap();
+            lead::answer_gate_checked(&fx.task, "A-2", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"target-only".into(), ..Default::default()}, next.version.as_deref()).unwrap();
             let output = match early {
                 Some(handle) => handle.join().unwrap(),
                 None => wait_target(&fx.registry, "A-2"),
@@ -864,7 +864,7 @@ mod tests {
         assert_eq!(binding, ("A-2".into(), target.version.clone()));
         std::fs::write(fx.task.join("gate.json"), json!({"id":"A-3","type":"A","status":"pending"}).to_string()).unwrap();
         let next = lead::publication::publish(&fx.task, target.version.as_deref()).unwrap();
-        lead::answer_gate_checked(&fx.task, "A-3", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"must-not-deliver".into()}, next.version.as_deref()).unwrap();
+        lead::answer_gate_checked(&fx.task, "A-3", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"must-not-deliver".into(), ..Default::default()}, next.version.as_deref()).unwrap();
         resume_tx.send(()).unwrap();
         let out = handle.join().unwrap().stdout.unwrap();
         assert!(out.contains("关卡版本已更换") && !out.contains("must-not-deliver"));
@@ -899,7 +899,7 @@ mod tests {
         wait_for_record(&fx.task, |record| record.gate == "A-2");
         std::fs::write(fx.task.join("gate.json"), json!({"id":"A-2","type":"A","status":"pending"}).to_string()).unwrap();
         let next = lead::publication::publish(&fx.task, first.version.as_deref()).unwrap();
-        lead::answer_gate_checked(&fx.task, "A-2", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"handled".into()}, next.version.as_deref()).unwrap();
+        lead::answer_gate_checked(&fx.task, "A-2", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"handled".into(), ..Default::default()}, next.version.as_deref()).unwrap();
         lead::publication::consume(&fx.task, "A-2", next.version.as_deref().unwrap()).unwrap();
         let out = handle.join().unwrap().stdout.unwrap();
         assert!(!out.contains("超时") && !out.contains("没等到"));
@@ -1130,7 +1130,7 @@ mod tests {
             "Q-2",
             &meowo_protocol::ipc::LeadGateAnswerDto {
                 choice: "go".into(),
-                note: String::new(),
+                note: String::new(), ..Default::default()
             },
         )
         .unwrap();
@@ -1251,7 +1251,7 @@ mod tests {
             "Q-2",
             &meowo_protocol::ipc::LeadGateAnswerDto {
                 choice: "go".into(),
-                note: String::new(),
+                note: String::new(), ..Default::default()
             },
         )
         .unwrap();

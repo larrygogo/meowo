@@ -1,7 +1,7 @@
 //! 真机探针：Kimi 原生 TUI 切模型、切模式（任务 .lead/20261114-tui-model-switch，验收 #3 #4 #7 #8）。
 //!
 //! Kimi 走「带参数重启接回」机制（ModelSwitch::RestartResume）：后端 apply_session_settings 空闲时
-//! 先 [`crate::session_settings::plan`] 拆计划，再 restart_session_with → prepare_resume_launch 拼
+//! 先 [`crate::session_settings::plan`] 拆计划，再 restart_session_checked → prepare_resume_launch 拼
 //! argv（resolve_resume_plan + splice_stored_launch_args + swap_unsent_resume）重启；未建会话的临时 id
 //! 走 reopen_pending_with（launch_argv + args_for_selections）。这些都要 AppHandle / PtyBroker，探针不起
 //! Meowo，就用**同一组拼 argv 的函数**算出参数，自己在 PTY 里重启（与 broker.stop 一样硬杀子进程），
@@ -355,7 +355,7 @@ fn selections(pairs: &[(&str, &str)]) -> HashMap<String, String> {
 
 /// 后端「带参重启接回」的 argv：与 prepare_resume_launch 同一组函数（resolve_resume_plan →
 /// splice_stored_launch_args 合并覆盖并写回 → swap_unsent_resume），调用前旧进程须已结束（与
-/// restart_session_with 先 stop 再 prepare 的顺序一致）。返回 (argv, cwd)。
+/// restart_session_checked 先 stop 再 prepare 的顺序一致）。返回 (argv, cwd)。
 fn restart_argv(
     provider: &str,
     sid: i64,
@@ -369,16 +369,18 @@ fn restart_argv(
     splice_stored_launch_args(&mut resume, provider, sid, None, Some(overrides));
     // 探针里的会话都没在 Meowo 记过用户发言（与生产的 last_user_text 为空同口径）。
     swap_unsent_resume(&mut resume, provider, native, false);
+    let agent = meowo_agent::resolve(Some(provider)).unwrap();
+    let resume = crate::profile::argv_of(agent.id(), None, resume);
     (resume, resolved.map(PathBuf::from).unwrap_or_else(|| cwd.to_path_buf()))
 }
 
 /// 后端「未建会话重开」的 argv：与 reopen_pending_with 同一组函数（launch_argv + args_for_selections，
-/// resuming=false）。relay::augment_argv 读的 settings.json 在 MEOWO_DB 旁（临时目录），没配中转时原样返回。
+/// resuming=false）。profile::argv_of 读的 settings.json 在 MEOWO_DB 旁（临时目录），没配中转时原样返回。
 fn fresh_argv(provider: &str, picks: &HashMap<String, String>, env: &[(String, String)], cwd: &Path) -> Vec<String> {
     let agent = meowo_agent::resolve(Some(provider)).unwrap();
     let mut argv = agent.launch_argv();
     argv.extend(crate::session_settings::args_for_selections(agent, picks, env, Some(cwd), false));
-    crate::relay::augment_argv(agent.id(), argv)
+    crate::profile::argv_of(agent.id(), crate::profile::active_id(agent.id().as_str()).as_deref(), argv)
 }
 
 /// apply_blocking 的校验与拆分（清单外的模型、未知的档报错）。

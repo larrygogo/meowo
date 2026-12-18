@@ -5,6 +5,8 @@ edition = "2021"
 
 [dependencies]
 base64 = "0.22"
+# text::decode_text_bytes 的 GBK 兜底（与宿主、meowo-git 原来同版本）。
+encoding_rs = "0.8"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

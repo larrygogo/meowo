@@ -5,13 +5,12 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
 import type { PluggableList } from "unified";
-import { openLink, revealTerminalPath } from "../api";
+import { revealTerminalPath } from "../api";
 import { markPathMissing, usePathExists } from "./pathLinks";
 import { remoteUi } from "../remoteMode";
-import { openInPanel } from "./chat/panelLinks";
+import { useLinkPreview } from "./chat/useLinkPreview";
 import { localFileTarget } from "./chat/panelReveal";
 import { FileTarget } from "./chat/FileTarget";
-import { openPhonePreview } from "./chat/phonePreview";
 import { useT } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
 // 语法高亮复用文件/diff 面板的同一套 hljs 基建（highlight.ts）：语言表、回退策略、
@@ -335,6 +334,33 @@ function CopyableTable({ children }: { children?: ReactNode }) {
   );
 }
 
+/// 带「复制」按钮的引用块兜底：AI 没调 show_copyable、或历史消息里用引用块起草了给别人发的话时，
+/// 仍可直接一键复制纯文本（与 CopyableTable 同风格，避免用户手动跨行划选）。
+function CopyableBlockquote({ children }: { children?: ReactNode }) {
+  const t = useT();
+  const quoteRef = useRef<HTMLQuoteElement>(null);
+  const { shown: copied, flash: flashCopied, fx: copiedFx } = useFlash();
+  const copy = async () => {
+    const el = quoteRef.current;
+    if (!el) return;
+    const text = (el.innerText ?? el.textContent ?? "").trim();
+    if (!text) return;
+    if (await copyPlainText(text)) flashCopied();
+  };
+  return (
+    <div className="chat-md-quote">
+      <blockquote ref={quoteRef}>{children}</blockquote>
+      <button
+        type="button"
+        className={"chat-md-quote-copy fb-press" + copiedFx}
+        onClick={() => void copy()}
+      >
+        {copied ? t.chat.codeCopied : t.chat.codeCopy}
+      </button>
+    </div>
+  );
+}
+
 /// 行内代码里的网址和本地绝对路径可以点（用户 2026-11-06：回复里给的安装包路径想点开）。
 /// 网址在默认浏览器打开；路径在文件管理器里选中，不打开也不运行（.exe 点一下就装上太危险）。
 /// 路径只认绝对路径：`C:\…`、`\\server\…`，或至少两段的 `/a/b`。单段的 `/model` 是斜杠命令，不算。
@@ -399,13 +425,13 @@ function LinkCode({ text, kind, cwd = "" }: { text: string; kind: "url" | "path"
   // 还没读完就没了。现在停留到用户点 × 或下一次点开成功（设计准则「含原因的提示读完前不消失」）。
   const [failed, setFailed] = useState<string | null>(null);
   const codeRef = useRef<HTMLElement>(null);
+  const link = useLinkPreview(text.trim(), setFailed);
   const open = () => {
     // 拖选这段文字（想复制）松手时也会触发 click：有选区就当是在选字，不打开。
     if (window.getSelection()?.toString()) return;
     const value = text.trim();
-    // 手机上的本机网址：经电脑上的预览代理打开（phonePreview.ts），打不开的原因同样就地显示。
-    const preview = kind === "url" ? openPhonePreview(value, t.chat.previewOpening) : null;
-    void (preview ?? (kind === "url" ? openLink(value) : revealTerminalPath(cwd, stripLineSuffix(value)))).then(
+    if (kind === "url") return link.open();
+    void revealTerminalPath(cwd, stripLineSuffix(value)).then(
       () => setFailed(null),
       (e) => {
         // 查过在、点开时已经没了（被删、被移走）：退回普通代码就说明了一切，不在句子里另插提示。
@@ -421,12 +447,14 @@ function LinkCode({ text, kind, cwd = "" }: { text: string; kind: "url" | "path"
         className="chat-md-link-code"
         role="link"
         tabIndex={0}
-        data-tip={kind === "url" ? t.chat.codeOpenLink : t.chat.codeRevealPath}
+        {...(kind === "url" ? link.events : { "data-tip": t.chat.codeRevealPath })}
         onClick={open}
         onKeyDown={(event) => {
-          if (event.key === "Enter") open();
+          if (kind === "url" && event.altKey) link.events.onKeyDown(event);
+          else if (event.key === "Enter") open();
         }}
       >{breakableCode(text)}</code>
+      {link.preview}
       {failed && (
         <span className="chat-md-link-error">
           <span role="status">{failed}</span>
@@ -461,6 +489,7 @@ function HighlightedCode({ className, text, lang, children }: { className?: stri
 export const components: Components = {
   pre: ({ children }) => <CopyablePre>{children}</CopyablePre>,
   table: ({ children }) => <CopyableTable>{children}</CopyableTable>,
+  blockquote: ({ children }) => <CopyableBlockquote>{children}</CopyableBlockquote>,
   // ASCII 框图的对齐前提是「中文恰为两倍拉丁宽」，但代码字体 Consolas 没有中文字形，
   // 中文会回退到比例失配的雅黑；Windows 自带字体里也不存在框线半角 + 中文两倍宽的组合。
   // 故检测到框线字符的代码块直接按网格重排（见 renderGrid）；普通代码块原样输出。
@@ -516,32 +545,26 @@ export const components: Components = {
   },
 };
 
-function MarkdownLink({ href, children }: { href: string; children: ReactNode }) {
+export function MarkdownLink({ href, children }: { href: string; children: ReactNode }) {
   const t = useT();
   // 手机预览打不开（还没启动、不是本会话的端口……）要说出来，同 LinkCode：就地跟在链接后面，点 × 收起。
   const [failed, setFailed] = useState<string | null>(null);
   const linkRef = useRef<HTMLAnchorElement>(null);
+  const link = useLinkPreview(href, setFailed);
   return (
     <>
       <a
         ref={linkRef}
         href={href}
-        data-tip={href}
+        {...link.events}
         onClick={(event) => {
           event.preventDefault();
-          // 本机地址（dev server）：桌面在右侧面板的浏览器里打开，手机经电脑上的预览代理打开；
-          // 其余交给系统浏览器。
-          if (openInPanel(href)) return;
-          const preview = openPhonePreview(href, t.chat.previewOpening);
-          if (preview) {
-            void preview.then(() => setFailed(null), (e) => setFailed(formatBackendError(e, t.locale)));
-            return;
-          }
-          void openLink(href).catch(() => {});
+          link.open();
         }}
       >
         {children}
       </a>
+      {link.preview}
       {failed && (
         <span className="chat-md-link-error">
           <span role="status">{failed}</span>

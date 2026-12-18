@@ -1,4 +1,4 @@
-use super::{fixed_choices, parse_gate, review_checks_raw};
+use super::{answer_valid, parse_gate, review_checks_raw};
 use meowo_protocol::ipc::{LeadGateAnswerDto, LeadGateDto};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -222,22 +222,14 @@ fn initial_state(task: &Path) -> Result<State, String> {
     Ok(state)
 }
 
+/// 未初始化任务里还挂着的 pending 草稿不记进发布记录：没有回执的 pending C 对用户不可见（见
+/// `lead::read_gate_checked`），它只可能是还没发布的草稿，冻结它只会让 agent 白白换 id 重发
+/// （2026-12-08 任务 20261208-meowo-pty-crate：先写草稿再 initialize，原 id 被冻结作废）。
 pub fn initialize(task: &Path) -> Result<(), String> {
     let _migration = super::lock_gate(task)?;
     let _lock = lock(task)?;
     if load(task)?.is_some() { return Ok(()); }
-    let mut state = initial_state(task)?;
-    if state.records.is_empty() {
-        if let Some(raw) = read_bounded(&task.join("gate.json"))? {
-            let mut gate = parse_gate(&raw).ok_or("lead/gate_invalid")?;
-            if gate.kind == "C" && gate.status == "pending" {
-                state.generation = 1;
-                gate.version = Some(version(1));
-                state.records.push(Record { generation: 1, gate, withdrawn: true, legacy: true, previous: None });
-            }
-        }
-    }
-    save(task, &state)
+    save(task, &initial_state(task)?)
 }
 
 pub fn publish(task: &Path, expected: Option<&str>) -> Result<LeadGateDto, String> {
@@ -251,13 +243,19 @@ pub(super) fn publish_checked(
 ) -> Result<LeadGateDto, String> {
     let _migration = super::lock_gate(task)?;
     let _lock = lock(task)?;
+    // 没初始化就顺手初始化，和显式 initialize 一样先落盘：初始化可能刚从签收回执恢复出一个已接受的决定，
+    // 后面草稿校验失败也不能把它丢了，status 要能看到它、agent 要先消费它（2026-12-08 做空审查 P2）。
     let mut state = match load(task)? {
         Some(state) => state,
         None => {
-            if read_bounded(&task.join("gate.json"))?.and_then(|raw| parse_gate(&raw)).is_some_and(|gate| gate.kind == "C") {
-                return Err("lead/publication_initialize_required".into());
+            let state = initial_state(task)?;
+            save(task, &state)?;
+            // 初始化刚导入了一个已作答、还没消费的决定：先让 agent 去消费它（与显式 initialize 后再发布同一个结果，
+            // 做空审查第 2 轮 L1：原先报 gate_invalid，agent 想不到要去看 status）。
+            if state.current.is_some_and(|index| state.records[index].gate.status == "answered") {
+                return Err("lead/decision_unconsumed".into());
             }
-            initial_state(task)?
+            state
         }
     };
     let raw = read_bounded(&task.join("gate.json"))?.ok_or("lead/gate_missing")?;
@@ -265,6 +263,7 @@ pub(super) fn publish_checked(
     if gate.status != "pending" || gate.answer.is_some() {
         return Err("lead/gate_invalid".into());
     }
+    super::lint::check_shape(&gate)?;
     if let Some(record) = find_record(task, &state, &gate.id)? {
         let mut frozen = record.gate.clone();
         frozen.status = "pending".into();
@@ -325,12 +324,7 @@ pub fn answer(task: &Path, id: &str, expected: &str, answer: &LeadGateAnswerDto)
     if gate.status != "pending" {
         return if gate.answer.as_ref() == Some(answer) { Ok(()) } else { Err("lead/gate_closed".into()) };
     }
-    let valid = match fixed_choices(&gate.kind) {
-        Some(choices) => choices.contains(&answer.choice.as_str()),
-        None if gate.kind == "Q" && answer.choice == "other" && !gate.options.iter().any(|option| option.id == "other") => !answer.note.trim().is_empty(),
-        None => gate.options.iter().any(|option| option.id == answer.choice),
-    };
-    if !valid { return Err("lead/gate_bad_choice".into()); }
+    if !answer_valid(gate, answer) { return Err("lead/gate_bad_choice".into()); }
     gate.answer = Some(answer.clone());
     gate.status = "answered".into();
     save(task, &state)

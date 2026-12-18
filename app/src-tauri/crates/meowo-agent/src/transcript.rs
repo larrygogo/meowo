@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 /// agent 自己的 transcript，避免把光标移动、spinner 和重绘误当正文。
 pub use meowo_protocol::ipc::{
     ChatItem, CompactionDetail, DiffHunk, PatchFile, SubagentBranchProbeDto, SubagentOutcome,
-    SubagentProbeDto, SubagentRef, SubagentRun, ToolDetail, ToolKind,
+    SubagentProbeDto, SubagentRef, SubagentRun, SubagentStepDto, ToolDetail, ToolKind,
 };
 
 /// 工具回执上除正文之外的显式事实（见 `ChatItem::ToolResult` 的同名字段）。
@@ -428,6 +428,7 @@ pub struct TurnError {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TranscriptInfo {
     pub title: Option<String>,
+    pub last_reply_model: Option<String>,
     pub error: Option<TurnError>,
     /// 最近一条带 usage 的 assistant 回合的「上下文已用 token 数」
     /// = input + cache_creation + cache_read + output。无 usage 时为 None。
@@ -450,6 +451,138 @@ pub struct TranscriptInfo {
     pub background_tasks: Vec<BackgroundTask>,
     /// 最近主回合的正式完成时间；新回合开始即清空，不能用旧完成记录压掉新活动。
     pub completed_at: Option<i64>,
+    /// 最近主回合的结束时间，不分完成、失败、取消；新回合开始即清空。对话界面收 agent 自己开的回合用：
+    /// 那种回合以失败结束时没有 `completed_at`，只凭它不收的话会话一直「运行中」。只有 Kimi 填。
+    pub ended_at: Option<i64>,
+    /// 本会话主链累计的 token 去向（每次模型调用相加）。None = 这家日志里读不到拆分用量。
+    pub tokens: Option<TokenTotals>,
+    /// `tokens` 按调用时间分桶（每桶 15 分钟）：按账号统计今天 / 近几天用了多少时用。
+    /// 只记带时间的调用；读不到拆分用量的家为空。
+    pub token_timeline: TokenTimeline,
+}
+
+/// 一个会话按时间分桶的 token 去向。桶长默认 15 分钟：所有时区的整点、半点、三刻都落在桶边界上，
+/// 宿主按本地时间切天、切小时都不会把一个桶劈开。
+///
+/// 会话中途换过账号时，宿主要按换号时刻把用量切开，15 分钟一桶太粗（切号后马上接着用的那几次
+/// 调用会整桶算给旧账号），这时另用 [`TokenTimeline::exact`] 按毫秒记。看板缓存里的时间线始终是 15 分钟桶，
+/// 不为极少数换过号的会话把每次调用都存一份。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenTimeline {
+    /// （桶起点 Unix 毫秒，[未缓存输入, 读缓存, 写缓存, 输出]），按起点升序。
+    buckets: Vec<(i64, [u64; 4])>,
+    bucket_ms: i64,
+}
+
+impl Default for TokenTimeline {
+    fn default() -> Self {
+        Self { buckets: Vec::new(), bucket_ms: Self::BUCKET_MS }
+    }
+}
+
+impl TokenTimeline {
+    pub const BUCKET_MS: i64 = 15 * 60_000;
+
+    /// 不分桶、按调用时刻（毫秒）记。
+    pub fn exact() -> Self {
+        Self { buckets: Vec::new(), bucket_ms: 1 }
+    }
+
+    /// 清空已记的调用，桶长不变。
+    pub fn clear(&mut self) {
+        self.buckets.clear();
+    }
+
+    fn slot(&mut self, at_ms: i64) -> &mut [u64; 4] {
+        let start = at_ms.div_euclid(self.bucket_ms) * self.bucket_ms;
+        // 日志按时间写，几乎总是追加在末尾。
+        let i = match self.buckets.last() {
+            Some((last, _)) if *last == start => self.buckets.len() - 1,
+            Some((last, _)) if *last < start => {
+                self.buckets.push((start, [0; 4]));
+                self.buckets.len() - 1
+            }
+            None => {
+                self.buckets.push((start, [0; 4]));
+                0
+            }
+            _ => match self.buckets.binary_search_by_key(&start, |(t, _)| *t) {
+                Ok(i) => i,
+                Err(i) => {
+                    self.buckets.insert(i, (start, [0; 4]));
+                    i
+                }
+            },
+        };
+        &mut self.buckets[i].1
+    }
+
+    /// 记一次调用：[未缓存输入, 读缓存, 写缓存, 输出]。
+    pub fn add(&mut self, at_ms: i64, call: [u64; 4]) {
+        if call.iter().all(|n| *n == 0) {
+            return;
+        }
+        let slot = self.slot(at_ms);
+        for (acc, n) in slot.iter_mut().zip(call) {
+            *acc += n;
+        }
+    }
+
+    /// 撤回一次已记的调用（同 [`TokenTotals::sub_call`]）。
+    pub fn sub(&mut self, at_ms: i64, call: [u64; 4]) {
+        let slot = self.slot(at_ms);
+        for (acc, n) in slot.iter_mut().zip(call) {
+            *acc = acc.saturating_sub(n);
+        }
+    }
+
+    /// （桶起点，[未缓存输入, 读缓存, 写缓存, 输出]），按起点升序。
+    pub fn buckets(&self) -> &[(i64, [u64; 4])] {
+        &self.buckets
+    }
+}
+
+/// 一个会话累计的 token 去向。每次模型调用都会把整段上下文再送一遍，所以 `cache_read`
+/// 通常远大于其余几项——长会话的花费主要在这里。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TokenTotals {
+    /// 没走缓存的输入。
+    pub input: u64,
+    /// 命中缓存读取的输入。
+    pub cache_read: u64,
+    /// 写进缓存的输入（缓存过期后重来一遍也算在这里）。
+    pub cache_write: u64,
+    /// 输出（含思考）。
+    pub output: u64,
+    /// 最近一次模型调用的时间（Unix 毫秒）。缓存从这一刻起计时。
+    pub last_call_ms: Option<i64>,
+    /// 最近一次写缓存用的保留时长（秒）。日志里分不出时为 None。
+    pub cache_ttl_secs: Option<u32>,
+    /// 最近一次调用送进去的整段上下文（未缓存输入 + 读缓存 + 写缓存）。
+    pub last_prompt: u64,
+}
+
+impl TokenTotals {
+    /// 记一次模型调用。
+    pub fn add_call(&mut self, input: u64, cache_read: u64, cache_write: u64, output: u64) {
+        self.input += input;
+        self.cache_read += cache_read;
+        self.cache_write += cache_write;
+        self.output += output;
+        self.last_prompt = input + cache_read + cache_write;
+    }
+
+    /// 撤回一次已记的调用（同一次调用在日志里分多行写、后一行用量更全时用）。
+    pub fn sub_call(&mut self, input: u64, cache_read: u64, cache_write: u64, output: u64) {
+        self.input = self.input.saturating_sub(input);
+        self.cache_read = self.cache_read.saturating_sub(cache_read);
+        self.cache_write = self.cache_write.saturating_sub(cache_write);
+        self.output = self.output.saturating_sub(output);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.input + self.cache_read + self.cache_write + self.output == 0
+    }
 }
 
 /// 一件还在跑的后台工作（transcript 里有启动回执、还没见到结局）。
@@ -497,6 +630,68 @@ impl TranscriptInfo {
 pub trait TranscriptParser: Send {
     fn fold_line(&mut self, line: &str);
     fn to_info(&self) -> TranscriptInfo;
+    /// token 时间线改按调用时刻记（见 [`TokenTimeline::exact`]），在折叠第一行之前调。
+    /// 不记时间线的解析器不用管。
+    fn exact_token_times(&mut self) {}
+}
+
+/// 按调用时刻（毫秒）给出 token 时间线。只给换过账号的会话用：要按换号时刻精确切开用量，
+/// 看板缓存里 15 分钟一桶的时间线切不开。
+///
+/// 按路径缓存解析器和已读到的位置：用量卡每分钟问一次，日志只追加时只读新增的行，
+/// 不把几百 MB 的日志每分钟重读一遍；文件变短（被重写）就从头来。逐行流式读，不整份载入内存。
+pub fn exact_token_timeline(spec: &dyn TranscriptSpec, path: &str) -> Option<TokenTimeline> {
+    use std::io::{BufRead, Seek};
+    struct Entry {
+        parser: Box<dyn TranscriptParser>,
+        offset: u64,
+        used: u64,
+    }
+    /// 换过号、近 31 天还有动静的会话不多；超出就丢最久没用的。
+    const MAX_ENTRIES: usize = 32;
+    static CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, Entry>>> = std::sync::Mutex::new(None);
+    static TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    let len = std::fs::metadata(path).ok()?.len();
+    // 取出条目在锁外解析：第一次读大日志要好几秒，不能把别的会话堵在锁上。
+    let cached = CACHE.lock().ok().and_then(|mut c| c.get_or_insert_with(Default::default).remove(path));
+    let mut entry = match cached {
+        Some(e) if e.offset <= len => e,
+        _ => {
+            let mut parser = spec.new_parser();
+            parser.exact_token_times();
+            Entry { parser, offset: 0, used: 0 }
+        }
+    };
+    if entry.offset < len {
+        let mut file = std::fs::File::open(path).ok()?;
+        file.seek(std::io::SeekFrom::Start(entry.offset)).ok()?;
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let n = reader.read_until(b'\n', &mut line).ok()?;
+            // 末尾没换行的半行不算，留到下次（与看板缓存同口径）。
+            if n == 0 || line.last() != Some(&b'\n') {
+                break;
+            }
+            entry.offset += n as u64;
+            let text = String::from_utf8_lossy(&line);
+            entry.parser.fold_line(text.trim_end_matches(['\n', '\r']));
+        }
+    }
+    let timeline = entry.parser.to_info().token_timeline;
+    entry.used = TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut guard) = CACHE.lock() {
+        let cache = guard.get_or_insert_with(Default::default);
+        cache.insert(path.to_string(), entry);
+        if cache.len() > MAX_ENTRIES {
+            if let Some(oldest) = cache.iter().min_by_key(|(_, e)| e.used).map(|(k, _)| k.clone()) {
+                cache.remove(&oldest);
+            }
+        }
+    }
+    Some(timeline)
 }
 
 /// 把 assistant 正文清洗成卡片预览：合并所有空白为单空格、按**字符**截断到 ~180。
@@ -625,6 +820,18 @@ pub trait TranscriptSpec: Sync {
         cwd: Option<&str>,
         session_id: &str,
     ) -> Option<PathBuf>;
+    /// 跨账号恢复需要 CLI 原生文件。空列表表示未在本机找到，已找到但历史不完整则报错。
+    /// 大多数 Agent 只有一份正文，分页历史由插件按依赖顺序列出各段。
+    fn resume_files(
+        &self,
+        _source_dir: Option<&Path>,
+        session_id: &str,
+    ) -> Result<Vec<PathBuf>, String> {
+        Ok(self
+            .resolve_transcript_path(None, None, session_id)
+            .into_iter()
+            .collect())
+    }
     /// 高频轮询（看板/侧栏每 ~2s 一次刷新）专用的定位：允许实现对「找不到」做短期负缓存，
     /// 代价是文件后来出现时最多晚一个 TTL 才被发现。默认等同 [`Self::resolve_transcript_path`]
     /// （不缓存）。一次性动作（恢复、接续、交接）必须走原方法——它们要的是此刻的真相。
@@ -800,6 +1007,7 @@ fn read_stream(subagents: &dyn SubagentSpec, path: &Path) -> Option<Vec<ChatItem
         .flat_map(|line| subagents.parse_stream_line(line))
         .map(ChatItem::from)
         .collect();
+    canonicalize_chat_items(&mut items);
     sanitize_image_refs(&mut items);
     Some(items)
 }
@@ -882,7 +1090,47 @@ pub fn probe_subagent_state(
     tool_use_id: &str,
 ) -> Option<SubagentProbeDto> {
     let subagents = spec.subagents()?;
-    let streams = subagents.locate_streams(main_transcript, tool_use_id);
+    probe_streams(subagents, subagents.locate_streams(main_transcript, tool_use_id))
+}
+
+/// 按子会话 id 实测（对话日志里的委派记着子会话 id，见 [`read_subagent_threads`]）。口径同 [`probe_subagent_state`]。
+pub fn probe_subagent_threads(
+    spec: &dyn TranscriptSpec,
+    main_transcript: Option<&Path>,
+    thread_ids: &[String],
+) -> Option<SubagentProbeDto> {
+    let subagents = spec.subagents()?;
+    probe_streams(subagents, subagents.streams_for_threads(main_transcript, thread_ids))
+}
+
+/// 读「当前一步」时只看侧车尾部这么多字节：最近一次工具调用一定在末尾附近，不为它整读大文件。
+const STEP_TAIL_BYTES: u64 = 64 * 1024;
+
+/// 侧车流里最近的一次工具调用（还在跑的子任务此刻在做的一步）。只读尾部窗口，按需调用。
+fn last_step(subagents: &dyn SubagentSpec, path: &Path) -> Option<SubagentStepDto> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let cut = len > STEP_TAIL_BYTES;
+    if cut {
+        file.seek(SeekFrom::Start(len - STEP_TAIL_BYTES)).ok()?;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    // 从中间切入时首行多半是半条 JSON，丢掉。
+    let lines = text.lines().skip(usize::from(cut));
+    lines
+        .flat_map(|line| subagents.parse_stream_line(line))
+        .map(ChatItem::from)
+        .filter_map(|item| match item {
+            ChatItem::ToolUse { name, kind, summary, .. } => Some(SubagentStepDto { name, kind, summary }),
+            _ => None,
+        })
+        .last()
+}
+
+fn probe_streams(subagents: &dyn SubagentSpec, streams: Vec<SubagentStream>) -> Option<SubagentProbeDto> {
     if streams.is_empty() {
         return None;
     }
@@ -936,8 +1184,19 @@ pub fn probe_subagent_state(
                 .filter(|_| !branch_running),
         });
     }
-    // 状态读不出但有用量（claude）：照样回，状态标 unknown，由主链回执定状态。
-    if !known && tokens.is_none() {
+    // 当前一步：取还在跑的那几条流里最后一条（一批并行时显示最近派出的那条在做什么）。claude 的侧车不记结局
+    // （status unknown），只要主链还没回执，前端就按在跑显示，这里照样读。
+    let activity = if running || !known {
+        streams
+            .iter()
+            .rev()
+            .filter(|stream| !matches!(stream.status.as_deref(), Some("completed" | "failed")))
+            .find_map(|stream| last_step(subagents, &stream.path))
+    } else {
+        None
+    };
+    // 状态读不出但有用量或当前一步（claude）：照样回，状态标 unknown，由主链回执定状态。
+    if !known && tokens.is_none() && activity.is_none() {
         return None;
     }
     let status = if !known {
@@ -956,6 +1215,7 @@ pub fn probe_subagent_state(
         branches,
         tokens,
         description,
+        activity,
     })
 }
 
@@ -1150,12 +1410,53 @@ fn parse_lines(spec: &dyn TranscriptSpec, path: &Path, base: u64, buf: &[u8]) ->
         } else {
             let mut items: Vec<ChatItem> =
                 spec.parse_transcript_line_in(path, line).into_iter().map(ChatItem::from).collect();
-            snapshot_written_images(&mut items);
+            postprocess_items(&mut items);
             items
         };
         out.push(ParsedLine { start, modes, mark, exit, images, items });
     }
     out
+}
+
+/// 终端模式公共后处理：先做跨 Agent 工具语义规整（Meowo MCP 统一名、发图、提问），
+/// 再清掉伪造图片引用，最后按调用 id 给写出的图片补快照引用行。
+fn postprocess_items(items: &mut [ChatItem]) {
+    canonicalize_chat_items(items);
+    snapshot_written_images(items);
+}
+
+/// 所有终端插件（含子代理侧车流）共用的一道工具语义收口：
+/// - Meowo MCP 工具名归一 + 发图归 Image / 补详情；
+/// - 各家内置提问工具（AskUserQuestion / ask_question / ask_user_question / question 等）归 Ask，
+///   并把同一批里已到的回执答案一并填进 `ToolDetail::Ask`；跨行回执由前端兜底或二次读时展示。
+fn canonicalize_chat_items(items: &mut [ChatItem]) {
+    let mut outputs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for item in items.iter() {
+        if let ChatItem::ToolResult {
+            tool_use_id: Some(id),
+            is_error: false,
+            interrupted: false,
+            text,
+            ..
+        } = item
+        {
+            outputs.insert(id.clone(), text.clone());
+        }
+    }
+    for item in items.iter_mut() {
+        if let ChatItem::ToolUse {
+            id,
+            name,
+            kind,
+            summary,
+            detail,
+            ..
+        } = item
+        {
+            let output = outputs.get(id.as_str()).map(String::as_str);
+            crate::tool_semantics::canonicalize_tool_call(name, kind, summary, detail, None, output);
+        }
+    }
 }
 
 /// 写出 / 修改图片文件的调用：调用处登记它写的图片路径，回执处按调用 id 留快照并在回执末尾

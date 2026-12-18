@@ -200,7 +200,7 @@ fn probe_gate_delivery_hold_and_after_restart() {
     std::thread::sleep(Duration::from_secs(10)); // 让本轮结束、后台 wait 起来
     println!("[probe] 关卡挂起 {hang}s …");
     std::thread::sleep(Duration::from_secs(hang));
-    meowo_reporter::lead::answer_gate(&task, "B-1", &LeadGateAnswerDto { choice: "2".into(), note: String::new() }).unwrap();
+    meowo_reporter::lead::answer_gate(&task, "B-1", &LeadGateAnswerDto { choice: "2".into(), note: String::new(), ..Default::default() }).unwrap();
     let sid = claimed.clone().unwrap();
     let woke1 = wait_transcript(&sid, "选择=2", Duration::from_secs(120));
     println!("[probe] 第一段（挂 {hang}s 后作答）：{}\n{}", if woke1 { "已唤醒" } else { "未唤醒" }, tui.tail());
@@ -211,7 +211,7 @@ fn probe_gate_delivery_hold_and_after_restart() {
     let mut tui = tui;
     let _ = tui.child.kill();
     std::thread::sleep(Duration::from_secs(3));
-    meowo_reporter::lead::answer_gate(&task, "B-2", &LeadGateAnswerDto { choice: "1".into(), note: String::new() }).unwrap();
+    meowo_reporter::lead::answer_gate(&task, "B-2", &LeadGateAnswerDto { choice: "1".into(), note: String::new(), ..Default::default() }).unwrap();
     let tui2 = Tui::spawn(&work, &db, &settings_file, &["--resume".into(), sid.clone()]);
     let woke2 = wait_transcript(&sid, "选择=1", Duration::from_secs(180));
     // 再等一会儿：确认之后的 Stop 不会把同一个答复再送一次

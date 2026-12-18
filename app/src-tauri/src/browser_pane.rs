@@ -36,20 +36,27 @@ const BLANK: &str = "about:blank";
 /// 都收不到人工键鼠；Agent 的 eval、渲染和 CapturePreview 不受影响。页面 JS 看不见也改不了
 /// 这个原生状态，避免了主世界输入门被网页调用 `set(false)` 或替换全局对象绕过。
 #[cfg(windows)]
-pub(crate) fn set_agent_input_locked(app: &tauri::AppHandle, id: u32, locked: bool) {
+pub(crate) fn sync_agent_input(app: &tauri::AppHandle, id: u32) {
     let Ok(webview) = webview(app, id) else {
         return;
     };
+    let panes = app.state::<BrowserPanes>().panes.clone();
     if let Err(error) = webview.with_webview(move |platform| unsafe {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+        // 主线程执行前可能已接管，按此刻的控制权决定，避免延迟到达的旧指令再锁住网页。
+        let enabled = panes.lock().ok().and_then(|map| {
+            map.get(&id)
+                .map(|info| control_allows_human_input(info.agent_active, info.agent_paused))
+        });
+        let Some(enabled) = enabled else { return };
         let controller = platform.controller();
         let mut hwnd = HWND::default();
         if let Err(error) = controller.ParentWindow(&mut hwnd) {
             eprintln!("[browser] 页签 {id} 原生输入开关找不到句柄：{error}");
             return;
         }
-        let _ = EnableWindow(hwnd, !locked);
+        let _ = EnableWindow(hwnd, enabled);
     }) {
         eprintln!("[browser] 页签 {id} 原生输入开关下发失败：{error}");
     }
@@ -125,9 +132,7 @@ pub(crate) fn browser_pane_e2e_native_click(
 /// WKWebView 没有等价的逐视图输入开关；其他平台仍禁用工具栏并保留接管，但不注入可被
 /// 网页篡改的 JS 输入门。macOS 的原生视图隔离需另行实机实现与验证。
 #[cfg(not(windows))]
-pub(crate) fn set_agent_input_locked(app: &tauri::AppHandle, id: u32, locked: bool) {
-    let _ = (app, id, locked);
-}
+pub(crate) fn sync_agent_input(_app: &tauri::AppHandle, _id: u32) {}
 
 fn control_allows_human_input(agent_active: bool, agent_paused: bool) -> bool {
     !agent_active || agent_paused
@@ -194,9 +199,15 @@ pub(crate) struct BrowserPaneInfo {
     /// 每次接管/交还都换代；排队中的旧调用即使看到已交还也不能续跑。
     #[serde(skip)]
     pub(crate) agent_generation: u64,
+    /// 操作这个页签的 agent 叫什么（"Claude" / "Kimi"，即插件的 usage_name）。agent 第一次
+    /// 用这个页签时查一次；查不到是 None，界面写「Agent」。
+    pub(crate) agent_name: Option<String>,
+    /// agent 眼下在做的那一步（提示条上写「点击「登录」」）。停手时清掉。
+    pub(crate) agent_action: Option<AgentAction>,
     /// 页面缩放比例（1.0 = 100%），「…」菜单里调。
     pub(crate) zoom: f64,
-    /// 最近几次下载，旧的在前（见 `download_started`）。
+    /// 后台保留进行中的下载以免撞名，推给面板的只取最近几条。
+    #[serde(serialize_with = "serialize_recent_downloads")]
     pub(crate) downloads: Vec<BrowserDownload>,
     /// 网页在等用户答复的权限请求，只给排在最前的一条（见 browser_permission.rs）。
     pub(crate) permission: Option<BrowserPermission>,
@@ -217,6 +228,9 @@ pub(crate) struct BrowserPaneInfo {
     /// 面板里实际显示的尺寸（不抬下限），设备模拟按它算缩放比例。
     #[serde(skip)]
     shown: (f64, f64),
+    /// 在面板上时的左上角（窗口内逻辑坐标），提示胶囊按它摆在网页底部中间。
+    #[serde(skip)]
+    origin: (f64, f64),
     /// 正在生效或正要生效的模拟尺寸。面板变化时的补发在主线程上现读它（见 `refit_later`），
     /// set_emulation 一开始就改它、失败再改回，补发就不会把旧尺寸写回去。
     #[serde(skip)]
@@ -224,9 +238,20 @@ pub(crate) struct BrowserPaneInfo {
     /// agent 用过这个页签：收起时挪到窗口外接着渲染，而不是藏起来。见 `Placement`。
     #[serde(skip)]
     keep_rendering: bool,
-    /// 同一个页签的 Agent 工具调用串行；锁随页签状态释放，不留全局残留。
+    /// 原生视图创建完成前只接收回调，避免列表或 Agent 提前选中。
+    #[serde(skip)]
+    pub(crate) ready: bool,
+    /// 人工操作与 Agent 工具共用，避免接管时新旧动作交错。
     #[serde(skip)]
     pub(crate) operation: Arc<Mutex<()>>,
+}
+
+/// agent 的一步操作，给提示条用。`kind` 由前端翻译成人话（navigate / click / type …，见
+/// browser_agent.rs 的 `action_of`），`target` 是网址、元素名或按键，原样显示。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct AgentAction {
+    pub(crate) kind: &'static str,
+    pub(crate) target: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -254,8 +279,25 @@ pub(crate) struct BrowserDownload {
     pub(crate) path: Option<PathBuf>,
 }
 
-/// 最多记几次下载。面板里只显示最新一条，留几条是为了并发下载时完成事件对得上号。
+/// 面板历史记录的上限。
 const MAX_DOWNLOADS: usize = 5;
+
+fn serialize_recent_downloads<S: serde::Serializer>(
+    list: &[BrowserDownload],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    list[list.len().saturating_sub(MAX_DOWNLOADS)..].serialize(serializer)
+}
+
+// 历史之外仍在下载的文件也占着路径，等完成事件到达后才能释放。
+fn trim_downloads(list: &mut Vec<BrowserDownload>) {
+    let start = list.len().saturating_sub(MAX_DOWNLOADS);
+    for index in (0..start).rev() {
+        if list[index].state != DownloadState::Progress {
+            list.remove(index);
+        }
+    }
+}
 
 static NEXT_DOWNLOAD: AtomicU32 = AtomicU32::new(1);
 
@@ -273,7 +315,6 @@ fn file_name_of(path: &Path, url: &str) -> String {
         .unwrap_or_else(|| url.rsplit('/').next().unwrap_or(url).to_string())
 }
 
-/// 下载开始：记一条「下载中」，超出上限丢最旧的。
 pub(crate) fn download_started(list: &mut Vec<BrowserDownload>, url: &str, destination: &Path) {
     list.push(BrowserDownload {
         id: NEXT_DOWNLOAD.fetch_add(1, Ordering::Relaxed),
@@ -282,37 +323,43 @@ pub(crate) fn download_started(list: &mut Vec<BrowserDownload>, url: &str, desti
         url_key: url_key(url),
         path: Some(destination.to_path_buf()),
     });
-    if list.len() > MAX_DOWNLOADS {
-        let excess = list.len() - MAX_DOWNLOADS;
-        list.drain(..excess);
-    }
+    trim_downloads(list);
 }
 
-/// 下载结束：找同网址、还在下载中的最近一条改状态。完成事件给了路径就以它为准（WebView2
-/// 重名时可能另起名字）。对不上号（已被挤出列表）返回 false。
+/// 同网址的下载可以乱序结束，先对预定路径。macOS 不给路径，WebView2 有时会另起名字，
+/// 这两种情况才退回同网址最新的下载。
 pub(crate) fn download_finished(
-    list: &mut [BrowserDownload],
+    list: &mut Vec<BrowserDownload>,
     url: &str,
     path: Option<PathBuf>,
     success: bool,
 ) -> bool {
     let key = url_key(url);
-    let Some(entry) = list
-        .iter_mut()
-        .rev()
-        .find(|entry| entry.url_key == key && entry.state == DownloadState::Progress)
-    else {
+    let path = path.filter(|p| !p.as_os_str().is_empty());
+    let exact = path.as_ref().and_then(|p| {
+        list.iter()
+            .rposition(|entry| entry.url_key == key && entry.path.as_ref() == Some(p))
+    });
+    let Some(index) = exact.or_else(|| {
+        list.iter()
+            .rposition(|entry| entry.url_key == key && entry.state == DownloadState::Progress)
+    }) else {
         return false;
     };
+    let entry = &mut list[index];
+    if entry.state != DownloadState::Progress {
+        return false;
+    }
     entry.state = if success {
         DownloadState::Done
     } else {
         DownloadState::Failed
     };
-    if let Some(path) = path.filter(|path| !path.as_os_str().is_empty()) {
+    if let Some(path) = path {
         entry.file_name = file_name_of(&path, url);
         entry.path = Some(path);
     }
+    trim_downloads(list);
     true
 }
 
@@ -425,47 +472,8 @@ pub(crate) struct BrowserPanes {
     pub(crate) panes: Arc<Mutex<HashMap<u32, BrowserPaneInfo>>>,
 }
 
-impl BrowserPanes {
-    /// 会话换了编号（新会话认领、/clear 换代）：浏览器归属跟过去。
-    pub(crate) fn reassign_owner(&self, from: i64, to: i64) {
-        if let Ok(mut map) = self.panes.lock() {
-            for info in map.values_mut().filter(|info| info.owner == from) {
-                info.owner = to;
-            }
-        }
-    }
-
-    /// 会话结束 / 关闭时关掉它在面板里开的所有浏览器。
-    pub(crate) fn close_owner(&self, app: &tauri::AppHandle, owner: i64) {
-        let ids: Vec<u32> = match self.panes.lock() {
-            Ok(mut map) => {
-                let ids: Vec<u32> = map
-                    .values()
-                    .filter(|info| info.owner == owner)
-                    .map(|info| info.id)
-                    .collect();
-                for id in &ids {
-                    map.remove(id);
-                }
-                ids
-            }
-            Err(_) => return,
-        };
-        for id in ids {
-            crate::browser_permission::forget(app, id);
-            if let Ok(webview) = webview(app, id) {
-                let _ = webview.close();
-            }
-        }
-    }
-
-    /// chat 窗口销毁时调用：子 webview 已随窗口没了，表里的记录也作废。
-    pub(crate) fn clear(&self) {
-        if let Ok(mut panes) = self.panes.lock() {
-            panes.clear();
-        }
-    }
-}
+mod lifecycle;
+pub(crate) use lifecycle::dispose;
 
 pub(crate) fn label_of(id: u32) -> String {
     format!("chat-browser-{id}")
@@ -526,12 +534,330 @@ pub(crate) fn allowed(url: &Url, dev_url: Option<&Url>) -> bool {
     true
 }
 
+/// 腾讯云充值页先开空白窗口再提交订单。这里跳到空白页会打断原页提交，
+/// 表单目标由 popup_form.js 在提交前处理（WebView2 本地 POST 实测）。
+fn popup_navigation(url: &Url) -> Option<&Url> {
+    (url.as_str() != BLANK).then_some(url)
+}
+
 pub(crate) fn emit_state(app: &tauri::AppHandle, info: &BrowserPaneInfo) {
     let _ = app.emit_to(
         tauri::EventTarget::webview("chat"),
         "browser-pane-state",
         info,
     );
+    if app.get_webview(&bar_label(info.id)).is_some() {
+        let _ = app.emit_to(
+            tauri::EventTarget::webview(bar_label(info.id)),
+            "browser-pane-state",
+            info,
+        );
+    }
+    sync_agent_bar(app, info.id);
+}
+
+// ── 提示胶囊：agent 在操作或用户接管时，浮在网页底部中间（同 ego lite 的任务胶囊）。──
+// 原先是网页上方一整条提示条，占一行、和网页内容离得远。胶囊做成单独的一个小原生视图叠在网页
+// 上面，不画进网页：Windows 上 agent 操作期间整页人工输入被 EnableWindow 锁住，画在网页里的
+// 「接管」点不动；单独的视图有自己的句柄，不跟着锁，网页也伪造不了里面的按钮。
+// 视图加载的是应用自己的前端（main.tsx 按 webview label 渲染 AgentBar），量出胶囊大小后回报，
+// 这里按大小摆位。
+
+pub(crate) fn bar_label(id: u32) -> String {
+    format!("bpbar-{id}")
+}
+
+/// 胶囊视图量到的尺寸（含阴影留白），还没回报时用默认值；`creating` 防止重复建。
+struct Bar {
+    size: (f64, f64),
+    creating: bool,
+    /// 最近一次是显示还是藏起（原生视图本身问不出可见性）。
+    visible: bool,
+    /// 最近一次摆到的位置。状态事件很密（每步操作、标题、加载都发），位置和显隐没变就不再
+    /// 下发：wry 的显示是 ShowWindow(SW_SHOW)，反复下发会和用户刚好点在网页上的那一下抢。
+    applied: Option<(f64, f64, f64, f64)>,
+    /// 视图里的胶囊已经画出来并报过尺寸。之前不显示：前端还在启动时视图是空的，摆出来只会
+    /// 按默认尺寸挡住网页一块、点上去什么也没有。
+    fitted: bool,
+}
+
+fn bars() -> &'static Mutex<HashMap<u32, Bar>> {
+    static BARS: std::sync::OnceLock<Mutex<HashMap<u32, Bar>>> = std::sync::OnceLock::new();
+    BARS.get_or_init(Default::default)
+}
+
+const BAR_DEFAULT: (f64, f64) = (360.0, 72.0);
+/// 胶囊视图下沿离网页下沿的距离（视图自己还留了一圈阴影的位置）。
+const BAR_GAP: f64 = 6.0;
+
+/// 胶囊在窗口里的位置：网页底部居中；比网页还宽时收窄到网页宽度。
+pub(crate) fn bar_rect(
+    origin: (f64, f64),
+    shown: (f64, f64),
+    size: (f64, f64),
+) -> (f64, f64, f64, f64) {
+    let width = size.0.min((shown.0 - 8.0).max(1.0));
+    let height = size.1.min(shown.1.max(1.0));
+    let x = origin.0 + (shown.0 - width) / 2.0;
+    let y = origin.1 + (shown.1 - height - BAR_GAP).max(0.0);
+    (x, y, width, height)
+}
+
+/// 网页在面板上、并且 agent 在操作或用户接管中才显示胶囊。
+fn bar_wanted(info: &BrowserPaneInfo) -> bool {
+    info.placement == Placement::OnScreen && (info.agent_active || info.agent_paused)
+}
+
+/// 按页签此刻的状态摆放 / 藏起 / 建出胶囊。
+///
+/// 不收调用方手里的状态快照，进来现读，并且整段串行：agent 线程上的状态更新是先改完、出锁、
+/// 再广播的，广播时手里的快照可能已经过时。用户在 agent 操作中收起面板时，收起那一下先把胶囊
+/// 藏了，紧跟着一条带旧快照（「还在面板上」）的广播又把它显示出来，胶囊就留在对话输入框上面
+/// （2026-12-08 用户截图）。
+pub(crate) fn sync_agent_bar(app: &tauri::AppHandle, id: u32) {
+    static SYNC: Mutex<()> = Mutex::new(());
+    let _serial = SYNC.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(info) = app.try_state::<BrowserPanes>().and_then(|state| {
+        state
+            .panes
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&id).cloned())
+    }) else {
+        // 页签已经关了。
+        if let Some(bar) = app.get_webview(&bar_label(id)) {
+            conceal_bar(&bar);
+        }
+        return;
+    };
+    let info = &info;
+    let want = bar_wanted(info);
+    let Some(bar) = app.get_webview(&bar_label(id)) else {
+        if want {
+            create_bar(app, id);
+        }
+        return;
+    };
+    // 在锁里算好要做什么，出锁再下发（下发可能回主线程）。
+    let (move_to, show, hide) = {
+        let Ok(mut map) = bars().lock() else { return };
+        let entry = map.entry(id).or_insert(Bar {
+            size: BAR_DEFAULT,
+            creating: false,
+            visible: false,
+            applied: None,
+            fitted: false,
+        });
+        if !want || !entry.fitted {
+            let hide = entry.visible;
+            entry.visible = false;
+            entry.applied = None;
+            (None, false, hide)
+        } else {
+            let rect = bar_rect(info.origin, info.shown, entry.size);
+            let move_to = (entry.applied != Some(rect)).then_some(rect);
+            let show = !entry.visible;
+            entry.applied = Some(rect);
+            entry.visible = true;
+            (move_to, show, false)
+        }
+    };
+    if hide {
+        conceal_bar(&bar);
+    }
+    if let Some((x, y, width, height)) = move_to {
+        let _ = bar.set_bounds(Rect {
+            position: LogicalPosition::new(x, y).into(),
+            size: LogicalSize::new(width, height).into(),
+        });
+    }
+    if show {
+        show_on_top(&bar);
+    }
+}
+
+fn conceal_bar(bar: &tauri::Webview) {
+    // 收起网页后胶囊仍可能盖住输入框（2026-12-16 用户截图）。先移出窗口，
+    // 即使原生视图又被显示，也不会挡住输入框。下次展开时重新下发位置。
+    let _ = bar.set_bounds(parked_rect(BAR_DEFAULT));
+    let _ = bar.hide();
+}
+
+/// 显示胶囊并压到网页视图上面（两个都是窗口的子视图）。不用 wry 的 show：它是
+/// ShowWindow(SW_SHOW)，会顺带激活；胶囊正好在用户点网页的那一刻出来时，那一下会丢
+/// （e2e 偶发：接管后第一下人工点击没进网页）。这里用不激活的 SW_SHOWNA。
+#[cfg(windows)]
+fn show_on_top(bar: &tauri::Webview) {
+    let _ = bar.with_webview(|platform| unsafe {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, ShowWindow, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNA,
+        };
+        let controller = platform.controller();
+        let mut hwnd = HWND::default();
+        if controller.ParentWindow(&mut hwnd).is_ok() {
+            let _ = ShowWindow(hwnd, SW_SHOWNA);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+        let _ = controller.SetIsVisible(true);
+    });
+}
+
+#[cfg(not(windows))]
+fn show_on_top(bar: &tauri::Webview) {
+    let _ = bar.show();
+}
+
+/// 第一次要显示时建胶囊视图。add_child 要回主线程等结果，放到后台任务里做；建好后按当时的状态
+/// 重新摆一次。
+fn create_bar(app: &tauri::AppHandle, id: u32) {
+    {
+        let Ok(mut map) = bars().lock() else { return };
+        let bar = map.entry(id).or_insert(Bar {
+            size: BAR_DEFAULT,
+            creating: false,
+            visible: false,
+            applied: None,
+            fitted: false,
+        });
+        if bar.creating {
+            return;
+        }
+        bar.creating = true;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let created = app.get_window("chat").map(|window| {
+            let builder = WebviewBuilder::new(bar_label(id), WebviewUrl::App("index.html".into()))
+                .transparent(true)
+                .background_color(tauri::webview::Color(0, 0, 0, 0))
+                .focused(false);
+            window.add_child(
+                builder,
+                LogicalPosition::new(-(BAR_DEFAULT.0 + 64.0), 0.0),
+                LogicalSize::new(BAR_DEFAULT.0, BAR_DEFAULT.1),
+            )
+        });
+        if let Ok(mut map) = bars().lock() {
+            if let Some(bar) = map.get_mut(&id) {
+                bar.creating = false;
+            }
+        }
+        match created {
+            Some(Ok(_)) => {
+                let alive = app
+                    .state::<BrowserPanes>()
+                    .panes
+                    .lock()
+                    .ok()
+                    .is_some_and(|map| map.contains_key(&id));
+                if alive {
+                    sync_agent_bar(&app, id);
+                } else {
+                    // 建的过程中页签已经关了。
+                    close_bar(&app, id);
+                }
+            }
+            Some(Err(error)) => eprintln!("[browser] 页签 {id} 提示胶囊建不出来：{error}"),
+            None => {}
+        }
+    });
+}
+
+fn close_bar(app: &tauri::AppHandle, id: u32) {
+    if let Ok(mut map) = bars().lock() {
+        map.remove(&id);
+    }
+    if let Some(bar) = app.get_webview(&bar_label(id)) {
+        let _ = bar.close();
+    }
+}
+
+/// e2e：胶囊此刻摆在哪（相对网页左上角的逻辑坐标）、是否显示。
+#[cfg(feature = "e2e")]
+#[tauri::command]
+pub(crate) fn browser_pane_e2e_agent_bar(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, BrowserPanes>,
+    id: u32,
+) -> Result<serde_json::Value, String> {
+    let info = state
+        .panes
+        .lock()
+        .map_err(|e| e.to_string())?
+        .get(&id)
+        .cloned()
+        .ok_or("browser_pane/not_found")?;
+    let (size, visible) = bars()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).map(|bar| (bar.size, bar.visible)))
+        .unwrap_or((BAR_DEFAULT, false));
+    let (x, y, width, height) = bar_rect(info.origin, info.shown, size);
+    Ok(serde_json::json!({
+        "exists": app.get_webview(&bar_label(id)).is_some(),
+        "visible": visible,
+        "x": x - info.origin.0,
+        "y": y - info.origin.1,
+        "width": width,
+        "height": height,
+    }))
+}
+
+/// 胶囊视图启动时取一次状态（之后靠 browser-pane-state 事件）。
+#[tauri::command]
+pub(crate) fn browser_pane_agent_bar_state(
+    state: tauri::State<'_, BrowserPanes>,
+    id: u32,
+) -> Result<BrowserPaneInfo, String> {
+    let map = state.panes.lock().map_err(|e| e.to_string())?;
+    map.get(&id)
+        .cloned()
+        .ok_or_else(|| "browser_pane/not_found".into())
+}
+
+/// 胶囊视图量到自己的尺寸（逻辑像素，含阴影留白），按它重新摆位。
+#[tauri::command]
+pub(crate) fn browser_pane_agent_bar_fit(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, BrowserPanes>,
+    id: u32,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    if !(width.is_finite() && height.is_finite() && width >= 1.0 && height >= 1.0) {
+        return Err("browser_pane/bad_size".into());
+    }
+    let size = (width.min(800.0), height.min(200.0));
+    if let Ok(mut map) = bars().lock() {
+        let bar = map.entry(id).or_insert(Bar {
+            size,
+            creating: false,
+            visible: false,
+            applied: None,
+            fitted: false,
+        });
+        bar.size = size;
+        bar.fitted = true;
+    }
+    if !state
+        .panes
+        .lock()
+        .map_err(|e| e.to_string())?
+        .contains_key(&id)
+    {
+        return Err("browser_pane/not_found".into());
+    }
+    sync_agent_bar(&app, id);
+    Ok(())
 }
 
 pub(crate) fn update(
@@ -579,14 +905,23 @@ pub(crate) fn parse_target(app: &tauri::AppHandle, raw: &str) -> Result<Url, Str
 pub(crate) async fn browser_pane_open(
     app: tauri::AppHandle,
     window: tauri::Window,
-    state: tauri::State<'_, BrowserPanes>,
     owner: i64,
     url: Option<String>,
 ) -> Result<BrowserPaneInfo, String> {
     if window.label() != "chat" {
         return Err("browser_pane/not_chat_window".into());
     }
-    open_pane(&app, &window, &state, owner, url.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        open_pane(
+            &app,
+            &window,
+            &app.state::<BrowserPanes>(),
+            owner,
+            url.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 在 chat 窗口里建一个藏着的浏览器子 webview 并登记。前端的「新建浏览器」和 agent
@@ -602,45 +937,12 @@ pub(crate) fn open_pane(
     owner: i64,
     url: Option<&str>,
 ) -> Result<BrowserPaneInfo, String> {
-    if state.panes.lock().map(|map| map.len()).unwrap_or(0) >= MAX_PANES {
-        return Err("browser_pane/too_many".into());
-    }
     let app = app.clone();
     let target = match url.map(str::trim).filter(|u| !u.is_empty()) {
         Some(raw) => parse_target(&app, raw)?,
         None => Url::parse(BLANK).map_err(|e| e.to_string())?,
     };
-    let id = {
-        let mut next = state.next_id.lock().map_err(|e| e.to_string())?;
-        *next += 1;
-        *next
-    };
-    let info = BrowserPaneInfo {
-        id,
-        owner,
-        url: target.to_string(),
-        title: String::new(),
-        loading: target.as_str() != BLANK,
-        agent_active: false,
-        agent_paused: false,
-        agent_generation: 0,
-        zoom: 1.0,
-        downloads: Vec::new(),
-        permission: None,
-        blocked: None,
-        emulation: None,
-        placement: Placement::Hidden,
-        viewport: DEFAULT_VIEWPORT,
-        shown: DEFAULT_VIEWPORT,
-        emulation_target: None,
-        keep_rendering: false,
-        operation: Arc::new(Mutex::new(())),
-    };
-    state
-        .panes
-        .lock()
-        .map_err(|e| e.to_string())?
-        .insert(id, info.clone());
+    let id = state.reserve(owner, &target)?;
 
     let dev_url = app.config().build.dev_url.clone();
     let nav_dev = dev_url.clone();
@@ -652,6 +954,7 @@ pub(crate) fn open_pane(
     let download_app = app.clone();
     let download_panes = state.panes.clone();
     let builder = WebviewBuilder::new(label_of(id), WebviewUrl::External(target))
+        .initialization_script(include_str!("browser_pane/popup_form.js"))
         // 页内跳转同样过一遍白名单：页面自己把 location 改到 tauri.localhost 也拦得住。
         .on_navigation(move |url| allowed(url, nav_dev.as_ref()))
         .on_page_load(move |page, payload| {
@@ -707,9 +1010,11 @@ pub(crate) fn open_pane(
         })
         // target=_blank 和 window.open：面板里没有「新窗口」，就在当前页签里打开。
         .on_new_window(move |url, _| {
-            if allowed(&url, dev_url.as_ref()) {
-                if let Some(webview) = popup_app.get_webview(&label_of(id)) {
-                    let _ = webview.navigate(url);
+            if let Some(url) = popup_navigation(&url) {
+                if allowed(url, dev_url.as_ref()) {
+                    if let Some(webview) = popup_app.get_webview(&label_of(id)) {
+                        let _ = webview.navigate(url.clone());
+                    }
                 }
             }
             NewWindowResponse::Deny
@@ -721,7 +1026,10 @@ pub(crate) fn open_pane(
         Ok(webview) => {
             let _ = webview.hide();
             crate::browser_permission::install(&app, &webview, id);
-            Ok(info)
+            state.finish_open(id).inspect_err(|_| {
+                // 会话关闭时可能还查不到正在创建的原生视图。
+                let _ = dispose(&app, id);
+            })
         }
         Err(e) => {
             if let Ok(mut panes) = state.panes.lock() {
@@ -742,7 +1050,7 @@ pub(crate) fn browser_pane_list(
     };
     let mut list: Vec<BrowserPaneInfo> = map
         .values()
-        .filter(|info| info.owner == owner)
+        .filter(|info| info.ready && info.owner == owner)
         .cloned()
         .collect();
     list.sort_by_key(|info| info.id);
@@ -832,6 +1140,7 @@ pub(crate) async fn browser_pane_set_bounds(
         conceal(&webview, info)?;
         let parked = was != Placement::Parked && info.placement == Placement::Parked;
         drop(map);
+        sync_agent_bar(&app, id);
         if parked {
             refit_later(&app, &webview, id);
         }
@@ -849,8 +1158,10 @@ pub(crate) async fn browser_pane_set_bounds(
     // 面板拖宽拖窄：模拟尺寸不变，按新面板重算缩放，整页仍在面板里看得到。
     let resized = info.shown != (width, height) || info.placement != Placement::OnScreen;
     info.shown = (width, height);
+    info.origin = (x, y);
     info.placement = Placement::OnScreen;
     drop(map);
+    sync_agent_bar(&app, id);
     if resized {
         refit_later(&app, &webview, id);
     }
@@ -858,6 +1169,24 @@ pub(crate) async fn browser_pane_set_bounds(
 }
 
 /// 页签此刻给页面的实际视口：在面板上就是面板尺寸，收起时是 parked 尺寸。
+/// DevTools 协议的输入坐标不认设备模拟的缩放：模拟把页面缩进面板（fit_scale）后，坐标要按缩放后
+/// 的位置给。Agent 的真实点击用它把元素坐标换过去（e2e 实测：桌面模拟缩到 0.7 时不乘就点空）。
+/// 页面缩放（zoom）协议自己会换算，乘了反而点偏（e2e 实测 125% 时点空）。
+pub(crate) fn input_scale(state: &BrowserPanes, id: u32) -> f64 {
+    state
+        .panes
+        .lock()
+        .ok()
+        .and_then(|map| {
+            map.get(&id).map(|info| {
+                info.emulation_target.as_ref().map_or(1.0, |m| {
+                    crate::browser_emulation::fit_scale(m, view_size(info))
+                })
+            })
+        })
+        .unwrap_or(1.0)
+}
+
 fn view_size(info: &BrowserPaneInfo) -> (f64, f64) {
     if info.placement == Placement::OnScreen {
         info.shown
@@ -880,6 +1209,7 @@ pub(crate) fn set_emulation(
     check: &dyn Fn() -> Result<(), String>,
 ) -> Result<bool, String> {
     use crate::browser_emulation::{calls, needs_reload, run_calls};
+    let webview = webview(app, id)?;
     let (before, view) = {
         let mut map = state.panes.lock().map_err(|e| e.to_string())?;
         let info = map.get_mut(&id).ok_or("browser_pane/not_found")?;
@@ -887,7 +1217,6 @@ pub(crate) fn set_emulation(
         info.emulation_target = next.as_ref().and_then(|e| e.metrics.clone());
         (info.emulation.clone(), view_size(info))
     };
-    let webview = webview(app, id)?;
     let applied = run_calls(&webview, calls(before.as_ref(), next.as_ref(), view), check)
         .and_then(|()| check());
     if let Err(error) = applied {
@@ -925,27 +1254,14 @@ pub(crate) async fn browser_pane_emulate(
         "height": height,
         "user_agent": user_agent.filter(|ua| !ua.trim().is_empty()),
     }))?;
-    // CDP 每一步要等主线程回调（最长数秒）：放到 blocking 线程上等，不占 async 运行时。
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<BrowserPanes>();
-        // 和 Agent 的浏览器操作同一把页签锁串行：否则人工切设备与 Agent 的 browser_emulate 同时进行时，
-        // 两边的 CDP 交错、记录的目标和实际对不上（独立审查复验指出）。
-        let operation = state
-            .panes
-            .lock()
-            .map_err(|e| e.to_string())?
-            .get(&id)
-            .map(|info| info.operation.clone())
-            .ok_or("browser_pane/not_found")?;
-        let _operation = operation.lock().map_err(|e| e.to_string())?;
-        let check = || ensure_human_action_allowed(&state, id);
-        if set_emulation(&app, &state, id, next, &check)? {
-            webview(&app, id)?.reload().map_err(|e| e.to_string())?;
+    human_operation(app, id, move |app, state| {
+        let check = || ensure_human_action_allowed(state, id);
+        if set_emulation(app, state, id, next, &check)? {
+            webview(app, id)?.reload().map_err(|e| e.to_string())?;
         }
         Ok(())
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -957,9 +1273,12 @@ pub(crate) async fn browser_pane_navigate(
 ) -> Result<(), String> {
     ensure_human_action_allowed(&state, id)?;
     let target = parse_target(&app, &url)?;
-    webview(&app, id)?
-        .navigate(target)
-        .map_err(|e| e.to_string())
+    human_operation(app, id, move |app, _| {
+        webview(app, id)?
+            .navigate(target)
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// 后退 / 前进 / 刷新。前两个 Tauri 没有原生接口，用页面自己的 history。
@@ -971,12 +1290,48 @@ pub(crate) async fn browser_pane_action(
     action: String,
 ) -> Result<(), String> {
     ensure_human_action_allowed(&state, id)?;
-    let webview = webview(&app, id)?;
+    human_operation(app, id, move |app, state| {
+        pane_action(app, state, id, &action)
+    })
+    .await
+}
+
+// 接管立即生效，旧操作仍可能在等主线程回调。只在后台线程等它退出，再检查一次控制权。
+async fn human_operation(
+    app: tauri::AppHandle,
+    id: u32,
+    run: impl FnOnce(&tauri::AppHandle, &BrowserPanes) -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<BrowserPanes>();
+        let operation = state
+            .panes
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(&id)
+            .ok_or("browser_pane/not_found")?
+            .operation
+            .clone();
+        let _operation = operation.lock().map_err(|e| e.to_string())?;
+        ensure_human_action_allowed(&state, id)?;
+        run(&app, &state)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn pane_action(
+    app: &tauri::AppHandle,
+    state: &BrowserPanes,
+    id: u32,
+    action: &str,
+) -> Result<(), String> {
+    let webview = webview(app, id)?;
     // 缩放档位同 Chromium（Ctrl+滚轮也能缩，WebView2 自带）。
     const STEPS: &[f64] = &[0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
     let zoom_to = |next: f64| -> Result<(), String> {
         webview.set_zoom(next).map_err(|e| e.to_string())?;
-        update(&app, &state.panes, id, |info| info.zoom = next);
+        update(app, &state.panes, id, |info| info.zoom = next);
         Ok(())
     };
     let current = state
@@ -985,7 +1340,7 @@ pub(crate) async fn browser_pane_action(
         .ok()
         .and_then(|map| map.get(&id).map(|info| info.zoom))
         .unwrap_or(1.0);
-    match action.as_str() {
+    match action {
         "back" => webview.eval("history.back()").map_err(|e| e.to_string()),
         "forward" => webview.eval("history.forward()").map_err(|e| e.to_string()),
         "reload" => webview.reload().map_err(|e| e.to_string()),
@@ -1023,18 +1378,16 @@ pub(crate) fn browser_pane_set_agent_paused(
         info.agent_paused = paused;
         if paused {
             info.agent_active = false;
+            info.agent_action = None;
         }
     });
-    let input_locked = state
-        .panes
-        .lock()
-        .ok()
-        .and_then(|map| {
-            map.get(&id)
-                .map(|info| !control_allows_human_input(info.agent_active, info.agent_paused))
-        })
-        .unwrap_or(false);
-    set_agent_input_locked(&app, id, input_locked);
+    sync_agent_input(&app, id);
+    // 接管后页面里「agent 在操作」的光晕和鼠标马上熄掉，不等 agent 那边的空闲收尾。
+    if paused {
+        if let Ok(webview) = webview(&app, id) {
+            let _ = webview.eval("window.__meowoAgent && window.__meowoAgent.hideCursor()");
+        }
+    }
 }
 
 #[tauri::command]
@@ -1043,14 +1396,19 @@ pub(crate) async fn browser_pane_close(
     state: tauri::State<'_, BrowserPanes>,
     id: u32,
 ) -> Result<(), String> {
-    if let Ok(mut panes) = state.panes.lock() {
-        panes.remove(&id);
-    }
-    crate::browser_permission::forget(&app, id);
+    // 先撤销登记，让等待中的 Agent 在下一次检查时退出，网页也立即让开。
+    let removed = state.panes.lock().map_err(|e| e.to_string())?.remove(&id);
+    let Some(info) = removed else { return Ok(()) };
+    close_bar(&app, id);
     if let Ok(webview) = webview(&app, id) {
-        webview.close().map_err(|e| e.to_string())?;
+        let _ = webview.hide();
     }
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = info.operation.lock().unwrap_or_else(|e| e.into_inner());
+        dispose(&app, id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 面板里对网页权限请求点了「允许 / 阻止」。permission 是用户看到的那条请求的编号：
@@ -1137,6 +1495,33 @@ mod tests {
     }
 
     #[test]
+    fn same_url_downloads_finish_by_path_even_when_the_first_finishes_first() {
+        let mut list = Vec::new();
+        let url = "https://a.test/report";
+        let first = Path::new("C:/dl/report.csv");
+        let second = Path::new("C:/dl/report (1).csv");
+        download_started(&mut list, url, first);
+        download_started(&mut list, url, second);
+        assert!(download_finished(&mut list, url, Some(first.into()), true));
+        assert_eq!(list[0].state, DownloadState::Done);
+        assert_eq!(list[1].state, DownloadState::Progress);
+        assert!(!download_finished(
+            &mut list,
+            url,
+            Some(first.into()),
+            false
+        ));
+        assert!(download_finished(
+            &mut list,
+            url,
+            Some(second.into()),
+            false
+        ));
+        assert_eq!(list[1].state, DownloadState::Failed);
+        assert_eq!(list[1].path.as_deref(), Some(second));
+    }
+
+    #[test]
     fn same_url_downloaded_twice_finishes_the_latest_one() {
         let mut list = Vec::new();
         download_started(&mut list, "https://a.test/f.txt", Path::new("C:/dl/f.txt"));
@@ -1151,18 +1536,49 @@ mod tests {
     }
 
     #[test]
-    fn download_list_keeps_only_the_latest() {
+    fn early_download_finishing_after_history_fills_does_not_complete_a_newer_copy() {
         let mut list = Vec::new();
-        for n in 0..(MAX_DOWNLOADS + 3) {
-            download_started(&mut list, &format!("https://a.test/{n}"), Path::new(""));
+        let url = "https://a.test/report";
+        for n in 0..=MAX_DOWNLOADS {
+            download_started(&mut list, url, &PathBuf::from(format!("{n}.csv")));
         }
+        assert!(download_finished(
+            &mut list,
+            url,
+            Some("0.csv".into()),
+            true
+        ));
         assert_eq!(list.len(), MAX_DOWNLOADS);
+        assert!(list
+            .iter()
+            .all(|entry| entry.state == DownloadState::Progress));
+    }
+
+    #[test]
+    fn download_list_keeps_only_the_latest() {
+        let panes = BrowserPanes::default();
+        let id = panes.reserve(1, &Url::parse(BLANK).unwrap()).unwrap();
+        let mut info = panes.finish_open(id).unwrap();
+        for n in 0..(MAX_DOWNLOADS + 3) {
+            download_started(
+                &mut info.downloads,
+                &format!("https://a.test/{n}"),
+                Path::new(""),
+            );
+        }
+        let json = serde_json::to_value(&info).unwrap();
+        let list = json["downloads"].as_array().unwrap();
+        assert_eq!(list.len(), MAX_DOWNLOADS);
+        assert_eq!(list[0]["fileName"], "3");
         // 没有文件名时取网址最后一段。
         assert_eq!(
-            list.last().unwrap().file_name,
+            list.last().unwrap()["fileName"],
             format!("{}", MAX_DOWNLOADS + 2)
         );
-        let ids: Vec<u32> = list.iter().map(|entry| entry.id).collect();
+        let ids: Vec<u64> = list
+            .iter()
+            .map(|entry| entry["id"].as_u64().unwrap())
+            .collect();
         assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
@@ -1253,6 +1669,20 @@ mod tests {
     }
 
     #[test]
+    fn agent_bar_sits_bottom_center_and_never_overflows_the_page() {
+        // 网页 900×600 摆在 (40, 80)：胶囊 300×66 水平居中，下沿离网页下沿 BAR_GAP。
+        let (x, y, w, h) = bar_rect((40.0, 80.0), (900.0, 600.0), (300.0, 66.0));
+        assert_eq!((x, w, h), (340.0, 300.0, 66.0));
+        assert_eq!(y + h, 80.0 + 600.0 - BAR_GAP);
+        // 网页比胶囊还窄：收窄到网页宽度内（左右各留 4px），仍居中。
+        let (x, _, w, _) = bar_rect((0.0, 0.0), (200.0, 600.0), (300.0, 66.0));
+        assert_eq!((x, w), (4.0, 192.0));
+        // 网页比胶囊还矮：贴着网页顶，不跑到网页上面去。
+        let (_, y, _, h) = bar_rect((0.0, 100.0), (900.0, 40.0), (300.0, 66.0));
+        assert_eq!((y, h), (100.0, 40.0));
+    }
+
+    #[test]
     fn parked_viewport_follows_the_panel_but_never_gets_tiny() {
         // 正常宽度的面板：原样沿用，收起前后排版一致。
         assert_eq!(parked_viewport((520.0, 700.0)), (520.0, 700.0));
@@ -1305,5 +1735,13 @@ mod tests {
             Some(&dev)
         ));
         assert!(allowed(&url("http://localhost:5173/"), Some(&dev)));
+    }
+
+    #[test]
+    fn blank_popup_stays_on_the_current_tab_for_form_fallback() {
+        let blank = Url::parse(BLANK).unwrap();
+        let target = Url::parse("https://pay.example.test/order").unwrap();
+        assert!(popup_navigation(&blank).is_none());
+        assert_eq!(popup_navigation(&target), Some(&target));
     }
 }

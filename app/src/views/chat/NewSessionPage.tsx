@@ -1,14 +1,14 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { PromptInput } from "../../features/composer/PromptInput";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { type AgentId, type LiveSession, type QueuedPromptDto, agentName, getSessionAdminPage, listSubdirectories, pinWorkspace, promptQueueOrphans, promptQueueRestoreOrphan, savePastedAttachment } from "../../api";
-import { formatBackendError } from "../../i18n/errors";
-import { type Attachment, attachmentOf, base64OfBuffer } from "./drafts";
-import { prepareUploadQueued, UploadPrepareError } from "./prepareUpload";
+import { ATTACHMENT_LIMIT, mergeAttachments, pickAttachments, uploadFailureText, uploadFiles } from "../../features/composer/attachmentUpload";
+import { type AgentId, type LiveSession, type QueuedPromptDto, agentName, getSessionAdminPage, listSubdirectories, pinWorkspace, promptQueueOrphans, promptQueueRestoreOrphan } from "../../api";
+import { type Attachment, attachmentOf, loadStoredNewSessionDraft, saveStoredNewSessionDraft } from "./drafts";
 import { remoteUi } from "../../remoteMode";
 import { useRemotePhone } from "./useMediaQuery";
-import { ImageRef } from "./Message";
+import { AttachmentTiles } from "./AttachmentTiles";
 import { AddMenu } from "./AddMenu";
-import { pickFilesViaInput } from "./pickFiles";
+import { addFilesEntry } from "../../features/composer/addMenuEntries";
 import { fmtShortAgo } from "../sticker/helpers";
 import { agentAssets, tintStyle } from "../../providers";
 import { normalizePath, pathKey } from "../../paths";
@@ -20,7 +20,7 @@ import { initialChoice, launchChoiceName, launchChoiceSub, modeChoiceViews, mode
 import { AgentAppIcon } from "./AgentAppIcon";
 
 import { useT } from "../../i18n";
-import { imeComposing } from "../../ime";
+import { enterIntent } from "../../features/composer/promptKeys";
 import { useNewSessionForm } from "../useNewSessionForm";
 import { WorkspacePicker } from "./WorkspacePicker";
 import { openWorkspaceEditor } from "../../workspaces";
@@ -57,24 +57,47 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   const phone = useRemotePhone();
   const [browsing, setBrowsing] = useState(false);
   const [allDirsOpen, setAllDirsOpen] = useState(false);
-  const form = useNewSessionForm(normalizePath(prefill.cwd ?? ""), (prefill.provider ?? null) as AgentId | null);
+  const [initialDraft] = useState(loadStoredNewSessionDraft);
+  const prefillCwd = normalizePath(prefill.cwd ?? "");
+  // 正文和附件是写给某个工作区的：带别的工作区预填打开（如工作区菜单里的「新建会话」）时不恢复，
+  // 也不拿这页的空输入框覆盖它，回到原工作区或不带预填打开时还在（PR #287 审查）。
+  const [restoreText] = useState(() => !prefillCwd || (initialDraft !== null && pathKey(initialDraft.promptCwd) === pathKey(prefillCwd)));
+  const form = useNewSessionForm(prefillCwd, (prefill.provider ?? null) as AgentId | null, initialDraft);
   const { cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError, agents, avail, opts, setOpts,
-    activeProfiles, relayPins, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, modelCatalog, dynamicChoices,
+    activeProfiles, relayPins, relaySwitch, pickApiModel, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, effort, modelCatalog, uncertainModels, modelCatalogReady, dynamicChoices,
     surface, setSurface, supportsChat } = form;
-  const [message, setMessage] = useState("");
+  // 账号只有一个模型时也能调思考等级。模型由账号固定，思考等级只作用于这次启动。
+  const apiSwitch = relaySwitch[provider];
+  const pinnedTip = (pinned: string) => apiSwitch ? (remote ? t.newSession.launchOption.model : t.newSession.relayAccountModel) : t.newSession.relayPinnedModel(pinned);
+  const pinnedValue = (pinned: string) => apiSwitch ? pinned : "";
+  const pinnedOptions = (pinned: string) => apiSwitch
+    ? apiSwitch.models.map((model) => ({ value: model, label: model, short: model }))
+    : [{ value: "", label: pinned, short: pinned }];
+  const [message, setMessage] = useState(restoreText ? initialDraft?.prompt ?? "" : "");
   // 粘进来的截图/文件（用户反馈：新建页粘不了图，只能等会话起来再贴一次）。和对话页同一套
   // 落盘与附件形状，发出去后交给对话页的发送通道，原生贴图 / 附路径降级都在那边。
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attachments, setAttachments] = useState<Attachment[]>(restoreText ? initialDraft?.attachments ?? [] : []);
+  const [blankText] = useState(() => ({ message, attachments }));
+  // 没恢复草稿正文的这页，用户动过输入框之后才接管草稿里的正文。
+  const ownsTextRef = useRef(restoreText);
+  useEffect(() => {
+    if (!ownsTextRef.current && message === blankText.message && attachments === blankText.attachments) return;
+    ownsTextRef.current = true;
+    saveStoredNewSessionDraft({ prompt: message, attachments, promptCwd: cwd });
+  }, [message, attachments, cwd, blankText]);
   const [orphans, setOrphans] = useState<QueuedPromptDto[]>([]);
   useEffect(() => {
     promptQueueOrphans().then((items) => setOrphans(Array.isArray(items) ? items : [])).catch(() => {});
   }, []);
   const restoreOrphan = async (item: QueuedPromptDto) => {
-    const restored = await promptQueueRestoreOrphan(item.sessionId, item.id).catch(() => null);
-    if (!restored) return;
-    setMessage(restored.draft.prompt);
-    setAttachments(restored.draft.attachments.map((file) => ({ ...file })));
+    const merged = mergeAttachments(attachmentsRef.current, item.draft.attachments.map(file => attachmentOf(file.path)));
+    if (merged.overflow) return setError(t.chat.attachmentLimit(ATTACHMENT_LIMIT));
+    const prompt = [message, item.draft.prompt].filter(Boolean).join("\n\n");
+    if (!saveStoredNewSessionDraft({ prompt, promptCwd: cwd, attachments: merged.next })) return setError(t.chat.saveDraftFailed);
+    setMessage(prompt);
+    setAttachments(merged.next);
     setOrphans((current) => current.filter((entry) => entry.id !== item.id));
+    await promptQueueRestoreOrphan(item.sessionId, item.id).catch(() => setError(t.chat.saveDraftFailed));
     textRef.current?.focus();
   };
   // 还在落盘的粘贴数：大截图写盘要一会儿，「Ctrl+V 紧接回车」会在图回来之前就把会话发出去，
@@ -129,20 +152,23 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
     // N-1（走查 2026-11-12）：失败后焦点回到输入框，改完目录或 Agent 直接再按回车。启动期间输入框改成
     // 只读而不是 disabled（被禁用的聚焦控件会把焦点踢到 body）；发送钮同理用 aria-disabled。
     if (!launched) { window.setTimeout(() => textRef.current?.focus(), 0); return; }
+    // 启动成功会清草稿；这页没碰过的、写给别的工作区的正文和附件放回去，不跟着这条会话一起清掉。
+    if (!ownsTextRef.current && initialDraft && (initialDraft.prompt || initialDraft.attachments.length > 0)) {
+      saveStoredNewSessionDraft({ prompt: initialDraft.prompt, attachments: initialDraft.attachments, promptCwd: initialDraft.promptCwd });
+    }
     // 旧后端桌面命令不回临时 id（null）：会话照样起来、reveal 照样切过去，只是第一句话
     // 没法记到它身上——放回输入框不现实（页面随即关掉），宁可不清空让用户看见。
     if (launched?.tempId != null) onLaunched(launched.tempId, provider, message.trim(), attachments);
   }
 
-  // 上限与对话页一致（12）：多出来的在那边也发不出去。超出要说出来，不能无声丢掉（对话页同款教训）。
+  // 加附件与对话页同一条流水线（features/composer/attachmentUpload）：同一个上限、同样的手机照片压缩，
+  // 超出或落盘失败都要说出来，不能无声丢掉。
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
-  const addAttachments = (fresh: Attachment[]) => {
-    const known = new Set(attachmentsRef.current.map((file) => file.path));
-    const unique = fresh.filter((file) => !known.has(file.path));
-    if (unique.length === 0) return;
-    if (attachmentsRef.current.length + unique.length > 12) setError(t.chat.attachmentLimit(12));
-    const next = [...attachmentsRef.current, ...unique].slice(0, 12);
+  const addAttachments = (added: Attachment[], overLimit = false) => {
+    const { next, overflow } = mergeAttachments(attachmentsRef.current, added);
+    if (overflow || overLimit) setError(t.chat.attachmentLimit(ATTACHMENT_LIMIT));
+    if (next.length === attachmentsRef.current.length) return;
     attachmentsRef.current = next;
     setAttachments(next);
   };
@@ -152,37 +178,26 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   /// 输入框左下角的「+」（与对话页同一个按钮）。新建页原先只能粘贴，而手机浏览器长按粘贴只给文字、
   /// 给不了图片，手机上就完全加不了附件（用户反馈 2026-12-06）。
   const chooseFiles = async () => {
-    if (remote) {
-      // 远程页没有系统文件对话框（plugin-dialog 拿不到源路径）：原生 <input type=file> 取 File，
-      // 再走与粘贴相同的落盘通道（对话页 chooseAttachments 同款）。
-      const files = await pickFilesViaInput();
-      if (files.length > 0) await pasteFiles(files);
+    const picked = await pickAttachments(t);
+    if ("files" in picked) {
+      if (picked.files.length > 0) await pasteFiles(picked.files);
       return;
     }
-    const selected = await open({ multiple: true, directory: false, title: t.chat.chooseAttachments });
-    addPaths(selected == null ? [] : Array.isArray(selected) ? selected : [selected]);
+    addPaths(picked.paths);
     textRef.current?.focus();
   };
 
   const pasteFiles = async (files: File[]) => {
     setPasting((count) => count + 1);
-    // 超过上限的那些不处理也不上传（之前先全部解码再截，多选的照片白白吃内存）。
-    const results = await Promise.allSettled(files.slice(0, 12).map(async (picked) => {
-      // 手机上与对话页同一套：大照片缩到 2048、HEIC 转 JPEG（prepareUpload.ts）。
-      const file = remoteUi() ? await prepareUploadQueued(picked) : picked;
-      const path = await savePastedAttachment(file.name || "pasted.png", base64OfBuffer(await file.arrayBuffer()));
-      return { ...attachmentOf(path), size: file.size };
-    }));
+    const { fresh, failed, overLimit } = await uploadFiles(files);
     setPasting((count) => count - 1);
-    const fresh = results.flatMap((entry) => (entry.status === "fulfilled" ? [entry.value] : []));
-    const failed = results.find((entry): entry is PromiseRejectedResult => entry.status === "rejected");
-    if (failed) setError(failed.reason instanceof UploadPrepareError ? t.chat.photoHeicUnsupported : formatBackendError(failed.reason, t.locale));
-    addAttachments(fresh);
+    if (failed !== undefined) setError(uploadFailureText(t, failed));
+    addAttachments(fresh, overLimit && failed === undefined);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    // IME 合成中的回车是选候选词，不是发送。
-    if (event.key === "Enter" && !event.shiftKey && !imeComposing(event)) {
+    // 回车规则与对话页同一份（输入法选词、手机触屏换行都不启动；Ctrl/⌘+Enter 启动）。
+    if (enterIntent(event)) {
       event.preventDefault();
       void submit();
     }
@@ -224,7 +239,8 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   );
   const composer = (
         <div className={"nsp-composer" + (busy ? " is-busy" : "")}>
-          <textarea
+          <PromptInput
+            onPasteFiles={pasteFiles}
             ref={textRef}
             className="nsp-input"
             data-testid="nsp-input"
@@ -235,32 +251,20 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
             aria-disabled={busy || undefined}
             onChange={(event) => setMessage(event.target.value)}
             onKeyDown={onKeyDown}
-            onPaste={(event) => {
-              const files = Array.from(event.clipboardData?.files ?? []);
-              if (files.length === 0) return; // 纯文本粘贴照常走默认行为
-              // 有文件就整次接管：默认行为会把文件名当正文粘进输入框。
-              event.preventDefault();
-              void pasteFiles(files);
+          />
+          <AttachmentTiles
+            className="nsp-attachments"
+            testId="nsp-attachments"
+            files={attachments}
+            busy={busy}
+            onRemove={(event, file) => {
+              focusAfterRemoval(event.currentTarget, { list: ".chat-attachments", item: "[data-attachment-remove]", fallback: () => textRef.current });
+              setAttachments((items) => items.filter((item) => item.path !== file.path));
             }}
           />
-          {attachments.length > 0 && (
-            <div className="chat-attachments nsp-attachments" data-testid="nsp-attachments">
-              {attachments.map((file) => (
-                <div className={"chat-attachment" + (file.image ? " is-image" : "")} key={file.path} data-tip={file.path}>
-                  {file.image ? <ImageRef path={file.path} /> : <span className="chat-file-name">{file.name}</span>}
-                  <button type="button" data-attachment-remove="" aria-label={`${t.chat.removeAttachment} ${file.name}`}
-                    {...busyProps(busy, (event: MouseEvent<HTMLButtonElement>) => {
-                      // 同对话页 composer（走查 C-10 的兄弟场景）：焦点交给下一个「×」，没有了回输入框。
-                      focusAfterRemoval(event.currentTarget, { list: ".chat-attachments", item: "[data-attachment-remove]", fallback: () => textRef.current });
-                      setAttachments((items) => items.filter((item) => item.path !== file.path));
-                    })}>×</button>
-                </div>
-              ))}
-            </div>
-          )}
           <div className="nsp-bar">
             {/* 放在胶囊条外面：手机上胶囊条横向滚动，「+」放进去会被滚走。 */}
-            <AddMenu phone={phone} disabled={busy} onFiles={() => void chooseFiles()} />
+            <AddMenu phone={phone} disabled={busy} entries={[addFilesEntry(t, () => void chooseFiles())]} />
             <div className="nsp-chips">
               {/* 底部这排与对话页 composer 的权限 / 模型胶囊同一套（PillSelect）：短名上胶囊、
                   完整名 + 灰色说明进菜单，高风险档才标红。 */}
@@ -286,20 +290,24 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
               )}
               {/* 模型清单来自 CLI 自己（配置文件或离线子命令），默认档写成配置里的那个模型（leader 2026-11-14：
                   新建页的选项与默认值来自 CLI 当前配置）。不选 = 不传 -m，CLI 照自己的配置。 */}
-              {modelCatalog.length > 0 && (() => {
+              {(modelCatalog.length > 0 || ((apiSwitch || effort) && !launchOptions.some((option) => option.id === "model"))) && (() => {
                 const pinned = relayPins[provider];
                 const rows = modelChoiceRows(t, modelCatalog, cliDefaults);
                 return (
                   <PillSelect
                     testId="nsp-option-model"
-                    variant="model"
+                    variant="catalog"
+                    effort={effort}
                     label={t.newSession.launchOption.model}
-                    tip={pinned !== undefined ? t.newSession.relayPinnedModel(pinned) : t.newSession.launchOption.model}
-                    disabled={pinned !== undefined}
-                    // 存着的显式模型恰是默认那一行（值已折成空串）时，按默认行显示。
-                    value={rows.some((row) => row.value === (opts.model ?? "")) ? (opts.model ?? "") : ""}
-                    options={rows.map((row) => ({ ...row, group: row.group ?? undefined, short: row.value === "" && !row.tag ? t.newSession.defaultOf(t.newSession.launchOption.model) : row.label }))}
-                    onChange={(value) => setOpts((current) => {
+                    tip={pinned !== undefined ? pinnedTip(pinned) : t.newSession.launchOption.model}
+                    disabled={pinned !== undefined && !apiSwitch && !effort}
+                    // 存着的显式模型恰是默认那一行（值已折成空串）时，按默认行显示。钉死时只显示钉死的模型，
+                    // 不然按钮上写着 CLI 配置里的默认模型，实际跑的却是账号的模型。
+                    value={pinned !== undefined ? pinnedValue(pinned) : rows.some((row) => row.value === (opts.model ?? "")) ? (opts.model ?? "") : ""}
+                    options={pinned !== undefined
+                      ? pinnedOptions(pinned)
+                      : rows.map((row) => ({ ...row, group: row.group ?? undefined, short: row.value === "" && !row.tag ? t.newSession.defaultOf(t.newSession.launchOption.model) : row.label }))}
+                    onChange={(value) => pinned !== undefined ? void pickApiModel(value) : setOpts((current) => {
                       const next = { ...current };
                       if (value) next.model = value;
                       else delete next.model;
@@ -319,7 +327,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
                 const plan = !!planToggle(option);
                 const agentPill = option.id === "agent";
                 // 图标随选中的档变（第四轮 L4，与对话框的模式胶囊同一套，见 modeIcon.ts）。
-                const picked = initialChoice(option, opts[option.id], cliDefaults);
+                const picked = initialChoice(option, opts[option.id], cliDefaults, modelCatalogReady);
                 const modeIcon = guard || plan || agentPill ? <Icon glyph={modeIconGlyph(modeIconName(option, option.id, picked))} size={14} /> : undefined;
                 return (
                   <PillSelect
@@ -328,10 +336,12 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
                     variant={modeIcon ? "mode" : "model"}
                     icon={modeIcon}
                     label={optionLabel}
-                    tip={pinned !== undefined ? t.newSession.relayPinnedModel(pinned) : optionLabel}
-                    disabled={pinned !== undefined}
-                    value={picked}
-                    options={option.choices.some((choice) => choice.traits)
+                    tip={pinned !== undefined ? pinnedTip(pinned) : optionLabel}
+                    disabled={pinned !== undefined && !apiSwitch}
+                    value={pinned !== undefined ? pinnedValue(pinned) : picked}
+                    options={pinned !== undefined
+                      ? pinnedOptions(pinned)
+                      : option.choices.some((choice) => choice.traits)
                       // 带统一说法的栏（四家模式）：名字是统一说法，下一行一句话说明，行尾小字 CLI 原名。
                       // 权限档配统一图标、按分区画分隔线（同对话页）。
                       ? modeChoiceViews(t, option, cliDefaults, dynamicChoices).map((view) => ({
@@ -346,10 +356,11 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
                           short: t.chat.modeShortNames[`${option.id}.${choice.id}`]
                             ?? (choice.id === "default" && !guard ? t.newSession.defaultOf(optionLabel) : name),
                           risk: choice.risk,
-                          desc: launchChoiceSub(t, option, choice),
+                          desc: launchChoiceSub(t, option, choice)
+                            ?? (option.id === "model" && uncertainModels.includes(choice.id) ? t.modes.uncertain : undefined),
                         };
                       })}
-                    onChange={(value) => setOpts((current) => ({ ...current, [option.id]: value }))}
+                    onChange={(value) => pinned !== undefined ? void pickApiModel(value) : setOpts((current) => ({ ...current, [option.id]: value }))}
                   />
                 );
               })}

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use meowo_agent::acp::{AcpLaunchSpec, AcpTier};
 use meowo_protocol::broker::{ApprovalDecision, ApprovalRequest};
+use meowo_protocol::journal::JournalTurnState;
 use serde_json::{json, Map, Value};
 
 use super::failure::{self, Kind};
@@ -58,6 +59,7 @@ const PROVIDER_ERROR_NAMES: &[&str] = &[
 ];
 
 struct AcpSession {
+    _gateway: Option<super::agy_gateway::Gateway>,
     peer: Arc<Peer>,
     child: Mutex<Child>,
     acp_session_id: String,
@@ -66,7 +68,7 @@ struct AcpSession {
     /// 本回合 agent 回复的正文累积（agent_message_chunk），回合结束时写进 last_ai_text。
     reply: Mutex<String>,
     /// 还没答的权限请求、提问 id，中断或退出时撤卡。
-    open_requests: Mutex<Vec<String>>,
+    open_requests: super::OpenRequests,
     /// 撤卡要经审批表（中断时用）。
     broker: crate::pty::PtyBroker,
     /// 完全访问且这家声明由宿主答权限请求：直接允许，不弹卡。
@@ -76,6 +78,7 @@ struct AcpSession {
     /// 用户主动结束（[`stop`]）：进程退出不算意外，不报错。
     stopping: AtomicBool,
     /// `session/new|resume|load` 的回包：会话进行中改权限档时据它决定写 configOption 还是 set_mode。
+    current_model: Mutex<Option<String>>,
     opened: Value,
     /// 对话里不给用的命令（插件声明），不进命令目录。
     withheld: &'static [&'static str],
@@ -92,11 +95,17 @@ struct AcpSession {
     dialect: &'static super::acp_dialect::Dialect,
     /// 启动时给进程的环境变量。
     launch_env: Vec<(String, String)>,
+    /// 这条会话挂 Meowo MCP（面板浏览器、发图、方案卡……）用的 scoped token，进程退出时吊销。
+    mcp_token: Option<String>,
     /// 还没发出的消息。同一时刻只投递一个 `session/prompt`，上一回合结束才发下一条：并发投递会让
     /// 两个回合的输出和结局对不上（redteam-3 N2）。界面在回合进行中发的话先进宿主队列（能看、能改、
     /// 能撤，同终端会话），这里只接住「回合已开始、界面还没见到」那一瞬间发来的。
     outbox: Mutex<Outbox>,
     app: tauri::AppHandle,
+    /// 哪一家（`kimi`、`opencode`…）。
+    provider: String,
+    /// 已经请求过（或正在请求）起标题，见 [`request_title`]。
+    titled: super::title::TitleGate,
 }
 
 #[derive(Default)]
@@ -147,10 +156,8 @@ impl StderrTail {
     fn text(&self) -> String {
         let bytes: Vec<u8> = self.buf.lock().map(|b| b.iter().copied().collect()).unwrap_or_default();
         // 截断处可能落在多字节字符中间，解出的替换符去掉。
-        String::from_utf8_lossy(&bytes)
-            .trim_start_matches('\u{FFFD}')
-            .trim()
-            .to_string()
+        // 这段会显示给用户：带着的密钥换掉（见 crate::redact）。
+        crate::redact::redact(String::from_utf8_lossy(&bytes).trim_start_matches('\u{FFFD}').trim())
     }
 
     /// 进程已经退出时，等 stderr 读到头再取（最多 `wait`），免得最后几行还在管道里。
@@ -176,8 +183,15 @@ impl StartError {
         Self { kind: Kind::Other, message: message.into(), detail: None }
     }
 
-    /// 新建会话没有会话行可挂失败提示，整段作为错误文本交给调用方。
+    /// 新建会话没有会话行可挂失败提示，整段作为错误文本交给调用方。未登录只给那句人话：
+    /// CLI 原话（如 Grok 的「no auth method id provided」）对用户没有可做的事，只记日志。
     fn into_text(self) -> String {
+        if self.kind == Kind::Auth {
+            if let Some(d) = &self.detail {
+                eprintln!("[acp] 未登录：{d}");
+            }
+            return self.message;
+        }
         match self.detail {
             Some(d) => format!("{}\n{}", self.message, tail_chars(&d, 600)),
             None => self.message,
@@ -225,6 +239,7 @@ pub(crate) fn surface_of<'a>(settings: &'a crate::settings::Settings, agent_id: 
 
 /// 已拉起、握过手的子进程，还没挂到会话表上。
 struct Launched {
+    gateway: Option<super::agy_gateway::Gateway>,
     child: Child,
     pid: u32,
     peer: Arc<Peer>,
@@ -239,12 +254,25 @@ struct Launched {
     dialect: meowo_agent::acp::AcpDialect,
     /// 启动时给进程的环境变量（账号目录等）：方言去 Agent 自己的数据目录查回合结局时要用。
     env: Vec<(String, String)>,
+    /// Meowo MCP 的 scoped token（见 [`issue_mcp_token`]）：挂上会话表时改绑到会话行，启动失败时吊销。
+    mcp_token: Option<String>,
+    broker: crate::pty::PtyBroker,
+    /// 哪一家（`kimi`、`opencode`…）：起标题按家分（见 [`request_title`]）。
+    provider: String,
 }
 
 impl Launched {
+    /// 启动途中失败都走这里（`abort` 也是）：结束子进程，同时吊销还没交出去的 MCP token。
     fn kill(&mut self) {
+        // 先杀子孙再杀本体（同 Codex、KAP 宿主）：npm 装的 CLI 在 Windows 上拉起的是 `<cli>.cmd`，本体是
+        // cmd.exe、干活的 node 是它的子进程；只杀 cmd.exe 时 node 一直挂着管道不退（qwen 0.29.1 实测 28 秒
+        // 不退），stdout 不 EOF，会话也收不了尾。
+        crate::proc::kill_descendants(self.child.id());
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(token) = self.mcp_token.take() {
+            self.broker.revoke_chat_token(&token);
+        }
     }
 
     /// 启动途中某一步失败：结束子进程，把 ACP 错误和 stderr 末尾整理成给用户看的错误（RPC 原话 +
@@ -259,7 +287,8 @@ fn startup_error(name: &str, what: &str, e: &AcpError, stderr: &str) -> StartErr
     if matches!(e, AcpError::Rpc { code: AUTH_REQUIRED, .. }) {
         return StartError {
             kind: Kind::Auth,
-            message: format!("{name} 没登录或登录已失效，先登录再开对话"),
+            // 新建页没有「去登录」按钮，这句就是用户能拿到的全部指引：说清在哪登录。
+            message: format!("{name} 没登录或登录已失效。新建会话时切到 CLI，在终端里登录后再开对话"),
             detail: Some(error_words(e)),
         };
     }
@@ -331,6 +360,14 @@ fn session_params(cwd: &str, session_id: Option<&str>) -> Value {
     params
 }
 
+/// 签发这条会话的 Meowo MCP token。重新打开的沿用原会话行；新开、分叉的这时还没有会话行，先记一个
+/// 不会和真实行撞上的负数占位（同 claude.rs），挂上会话表时改绑。没有 broker 端点时返回 None。
+fn issue_mcp_token(broker: &crate::pty::PtyBroker, owner: Option<i64>) -> Option<(String, String)> {
+    let owner = owner
+        .unwrap_or_else(|| i64::MIN / 2 - i64::from(std::process::id()) - (crate::now_ms() & 0xFFFF_FFFF));
+    crate::redact::issue_chat_token(broker, owner)
+}
+
 /// 拉起 `<cli> acp`、起读线程和 stderr 线程、握手。
 #[allow(clippy::too_many_arguments)]
 fn launch(
@@ -343,6 +380,7 @@ fn launch(
     cwd: &str,
     env: &[(String, String)],
     full_access: bool,
+    owner: Option<i64>,
 ) -> Result<Launched, StartError> {
     let mut cmd = Command::new(exe);
     cmd.args(spec.args)
@@ -360,30 +398,61 @@ fn launch(
     for (k, v) in spec.env {
         cmd.env(k, v);
     }
-    // 虚拟工作区：opencode 靠内联配置放行各目录（external_directory），这里只取环境变量；
+    // 走环境变量交 MCP 的 agent（opencode 的内联配置）：和终端会话同一份（pty.rs start_spawned），
+    // 之前对话会话漏了这一步。虚拟工作区的放行规则（opencode 也走这个变量）叠在它上面。
     // 参数形式的授权（--add-dir）`<cli> acp` 不收，目录改由 session_params 的协议字段交过去。
-    let mut grant_env = Vec::new();
+    let mut grant_env = crate::browser_agent::launch_env(provider, env);
     let _ = crate::lead_runtime::workspace_grant(provider, env, Some(cwd), &mut grant_env);
     for (k, v) in &grant_env {
         cmd.env(k, v);
     }
     // 托管终端注入的 hook 端点不给 ACP 进程：它没有终端，状态由这里直接写。
+    // 权限由这里经协议问（session/request_permission），hook 不再拦一次：现在这几家都不让 hook 决权，
+    // 标上是防哪家以后声明了 permission_hook_decides 时弹两张卡（同 claude.rs）。
     cmd.env_remove(meowo_reporter::hook_http::ENV_PORT)
-        .env_remove(meowo_reporter::hook_http::ENV_TOKEN);
+        .env_remove(meowo_reporter::hook_http::ENV_TOKEN)
+        .env(meowo_agent::acp::CHAT_HOST_ENV, "1");
+    // Meowo 的 MCP（面板浏览器、发图、方案卡、表单……）：kimi / antigravity 从数据目录的配置文件起
+    // reporter，凭据靠进程环境传下去；上面 clean_env 把继承来的剥掉了，又没人补，reporter 拿不到
+    // 凭据就给空工具列表，Kimi 说「无法控制 Meowo 的浏览器」（2026-12-08 用户实拍，wire 首行
+    // `mcp.tools_discovered serverName=meowo tools:[]`）。和 Claude 宿主（claude.rs）同一套。
+    let mcp_token = issue_mcp_token(broker, owner);
+    match &mcp_token {
+        Some((endpoint, token)) => {
+            cmd.env("MEOWO_PTY_ENDPOINT", endpoint)
+                .env("MEOWO_PTY_TOKEN", token)
+                .env("MEOWO_PTY_PROTOCOL", meowo_protocol::broker::CURRENT_PROTOCOL_VERSION.to_string());
+        }
+        None => {
+            cmd.env_remove("MEOWO_PTY_ENDPOINT").env_remove("MEOWO_PTY_TOKEN");
+        }
+    }
+    let revoke = || {
+        if let Some((_, token)) = &mcp_token {
+            broker.revoke_chat_token(token);
+        }
+    };
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| StartError::plain(format!("启动 {exe} acp 失败：{e}")))?;
+    let gateway = super::agy_gateway::attach(super::acp_dialect::of(spec.dialect), env, &mut cmd)
+        .map_err(|err| StartError::plain(err.to_string()))?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            revoke();
+            return Err(StartError::plain(format!("启动 {exe} acp 失败：{e}")));
+        }
+    };
     let pid = child.id();
     // Meowo 被强制结束时一并结束，不留孤儿进程（见 chat_orphans）。
     crate::chat_orphans::bind_to_app(&child);
     let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
         let _ = child.kill();
+        revoke();
         return Err(StartError::plain("拿不到 ACP 进程的标准输入输出"));
     };
     let stderr = StderrTail::follow(stderr);
@@ -414,6 +483,7 @@ fn launch(
     let _ = peer_cell.set(peer.clone());
 
     let mut launched = Launched {
+        gateway,
         child,
         pid,
         peer,
@@ -425,6 +495,9 @@ fn launch(
         plan_option: spec.plan_option,
         dialect: spec.dialect,
         env: env.to_vec(),
+        mcp_token: mcp_token.map(|(_, token)| token),
+        broker: broker.clone(),
+        provider: provider.to_string(),
     };
     let mut caps = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
     if let Ok(Value::Object(extra)) = serde_json::from_str::<Value>(spec.extra_client_capabilities) {
@@ -458,12 +531,20 @@ fn register(
     name: &'static str,
     auto_allow: bool,
     opened: Value,
+    titled: bool,
 ) {
     let forkable = fork_supported(&launched.initialized);
-    let Launched { child, peer, slot, stderr, early_commands, withheld, plan_option, dialect, env, .. } = launched;
+    let Launched { child, peer, slot, stderr, early_commands, withheld, plan_option, dialect, env, mcp_token, provider, .. } =
+        launched;
+    // 新会话签发时还没有会话行，记的是占位；回合（工具调用）只会在挂上之后开始。
+    if let Some(token) = &mcp_token {
+        broker.rebind_chat_token(token, sid);
+    }
     super::commands::forget(sid);
     super::options::forget(sid);
-    let config: Vec<Value> = opened["configOptions"].as_array().cloned().unwrap_or_default();
+    let dialect = super::acp_dialect::of(dialect);
+    let mut config: Vec<Value> = opened["configOptions"].as_array().cloned().unwrap_or_default();
+    prefer_gateway_models(&mut config, &opened["models"], dialect, &env);
     match super::options::acp_options(&config, &opened["models"]) {
         Some(options) => super::options::set(sid, options),
         None => super::options::forget(sid),
@@ -474,26 +555,31 @@ fn register(
         }
     }
     let session = Arc::new(AcpSession {
+        _gateway: launched.gateway,
         peer: peer.clone(),
         child: Mutex::new(child),
         acp_session_id: acp_id,
         name,
         reply: Mutex::default(),
-        open_requests: Mutex::default(),
+        open_requests: Default::default(),
         broker: broker.clone(),
         auto_allow,
         stderr,
         stopping: AtomicBool::new(false),
+        current_model: Mutex::default(),
         opened,
         withheld,
         config: Mutex::new(config),
         plan_option,
         forkable,
-        journal: Mutex::new(super::acp_journal::AcpJournal::new(super::acp_dialect::of(dialect))),
-        dialect: super::acp_dialect::of(dialect),
+        journal: Mutex::new(super::acp_journal::AcpJournal::new(dialect)),
+        dialect,
         launch_env: env,
+        mcp_token,
         outbox: Mutex::default(),
         app: app.clone(),
+        provider,
+        titled: super::title::TitleGate::new(titled),
     });
     if let Ok(mut table) = sessions().lock() {
         table.insert(sid, session);
@@ -502,7 +588,7 @@ fn register(
     let _ = slot.set(sid);
     // 挂上之前进程就退了：读线程的 Closed 因为槽还空被跳过，这里补一次收尾（收尾只对表里的会话生效一次）。
     if peer.is_closed() {
-        on_closed(app, broker, sid);
+        on_closed(app, broker, sid, &peer);
     }
     crate::watch::emit_board_changed(app, "acp-start");
 }
@@ -578,7 +664,7 @@ fn open_new(
     let name = agent.display_name();
     let full_access = tier == Some(AcpTier::FullAccess);
     let mut launched =
-        launch(&app, &broker, provider, name, spec, exe, cwd, env, full_access).map_err(StartError::into_text)?;
+        launch(&app, &broker, provider, name, spec, exe, cwd, env, full_access, None).map_err(StartError::into_text)?;
     let (method, params, what) = match fork_from {
         Some(from) => {
             if !fork_supported(&launched.initialized) {
@@ -601,7 +687,7 @@ fn open_new(
         launched.kill();
         return Err(e);
     }
-    let sid = match create_row(provider, cwd, &acp_id, launched.pid) {
+    let sid = match create_row(provider, cwd, &acp_id, launched.pid, env) {
         Ok(sid) => sid,
         Err(e) => {
             launched.kill();
@@ -613,7 +699,7 @@ fn open_new(
     if fork_from.is_none() {
         crate::journal::mark_native(sid);
     }
-    register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, created);
+    register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, created, false);
     Ok(sid)
 }
 
@@ -652,7 +738,7 @@ pub(crate) fn reopen(
         failure::report(sid, e.kind, e.message.clone(), e.detail);
         e.message
     };
-    let mut launched = launch(&app, &broker, provider, name, spec, exe, cwd, env, full_access).map_err(fail)?;
+    let mut launched = launch(&app, &broker, provider, name, spec, exe, cwd, env, full_access, Some(sid)).map_err(fail)?;
     let params = session_params(cwd, Some(prior_acp_id));
     let mut reopened = Err(AcpError::Rpc {
         code: -32601,
@@ -704,7 +790,14 @@ pub(crate) fn reopen(
         return Err(fail(StartError::plain(format!("会话没能恢复：{e}"))));
     }
     failure::clear(sid);
-    register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, opened);
+    // 恢复的会话：agent 自己的记录里已有标题时顺手补同步一次（首轮没走到 Stop 就结束的旧会话
+    // 标题仍停在首句截断，见 2026-12-12 Antigravity 实拍）；已有标题或用户改过名就不再起。
+    let agent_title = super::title::agent_title(provider, cwd, &acp_id);
+    if let Some(title) = agent_title.as_deref() {
+        super::title::adopt(&app, sid, title);
+    }
+    let titled = agent_title.is_some() || !super::title::still_provisional(sid);
+    register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, opened, titled);
     Ok(())
 }
 
@@ -889,7 +982,13 @@ fn write_mode(
     Ok(())
 }
 
-pub(super) fn create_row(provider: &str, cwd: &str, acp_id: &str, pid: u32) -> Result<i64, String> {
+pub(crate) fn create_row(
+    provider: &str,
+    cwd: &str,
+    acp_id: &str,
+    pid: u32,
+    env: &[(String, String)],
+) -> Result<i64, String> {
     let store = crate::open_store(&crate::db_path())?;
     let now = crate::now_ms();
     let (root, name) = meowo_reporter::dispatch::project_root_and_name_pub(cwd);
@@ -903,6 +1002,11 @@ pub(super) fn create_row(provider: &str, cwd: &str, acp_id: &str, pid: u32) -> R
     store.mark_created_in_meowo(sid).map_err(|e| e.to_string())?;
     store.set_session_provider(sid, provider).map_err(|e| e.to_string())?;
     store.set_session_cwd(sid, cwd, now).map_err(|e| e.to_string())?;
+    // 记下这条会话跑在哪个账号上：对话界面多数家不开 hook（Codex 对话关了 hook，ACP 各家没有
+    // SessionStart），等不到 reporter 写。漏记时恢复会落回默认账号，API 账号的中转参数也跟着丢。
+    if let Some(profile) = profile_in_env(env) {
+        store.set_session_profile(sid, Some(profile)).map_err(|e| e.to_string())?;
+    }
     // 写 pid：没有它，存活判定看不到这条会话，reaper 两分钟后就把它收尾成「已结束」。
     store
         .set_session_shared_pid(sid, i64::from(pid), now)
@@ -911,6 +1015,13 @@ pub(super) fn create_row(provider: &str, cwd: &str, acp_id: &str, pid: u32) -> R
         .set_session_status(sid, meowo_store::SessionStatus::Waiting, now)
         .map_err(|e| e.to_string())?;
     Ok(sid)
+}
+
+pub(super) fn profile_in_env(env: &[(String, String)]) -> Option<&str> {
+    env.iter()
+        .find(|(key, _)| key == crate::profile::PROFILE_ENV)
+        .map(|(_, value)| value.as_str())
+        .filter(|value| !value.is_empty())
 }
 
 /// 发一句话：立刻返回，回合在后台线程里跑完后把状态写回 waiting。
@@ -926,6 +1037,7 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
         let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, now);
     }
     crate::watch::emit_board_changed(&app, "acp-prompt");
+    request_title(&app, session_id, &session, &text);
     // 老会话（改动前开的、终端转来的）先从 CLI 存储导入一次，免得新回合先占了日志、旧内容再也导不进来。
     crate::chat::ensure_journal_for(session_id);
     let spawn = {
@@ -942,12 +1054,51 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
     Ok(())
 }
 
+/// 第一句发出后请这家起标题（见 [`super::title`]）。只有 Kimi 要宿主出面：`kimi acp` 不起标题，
+/// Kimi 自己的终端界面首轮结束后调它的 `chat_title` 接口起，这里调同一个接口，用这条会话所在账号的
+/// 官方登录。OpenCode、Antigravity 在对话窗里照样自己起，不用管。每个进程只成功起一次，失败（没有
+/// 官方登录、走中转、网络错）清标记，下一句再试。
+fn request_title(app: &tauri::AppHandle, sid: i64, session: &Arc<AcpSession>, text: &str) {
+    if session.provider != meowo_agent::id::KIMI.as_str() || !session.titled.begin() {
+        return;
+    }
+    let Some(description) = super::title::description(None, text) else {
+        session.titled.skip();
+        return;
+    };
+    let (app, worker) = (app.clone(), session.clone());
+    let spawned = std::thread::Builder::new()
+        .name("acp-title".into())
+        .spawn(move || match kimi_title(sid, &description) {
+            Some(title) => super::title::adopt(&app, sid, &title),
+            None => worker.titled.failed(),
+        });
+    if spawned.is_err() {
+        session.titled.failed();
+    }
+}
+
+/// 用这条会话所在 Kimi 账号的官方登录调 `chat_title`。走中转时没有官方登录，直接放弃。
+fn kimi_title(sid: i64, description: &str) -> Option<String> {
+    let kimi = meowo_agent::id::KIMI;
+    if crate::settings::load_settings().relay.enabled(kimi) {
+        return None;
+    }
+    let profile = crate::open_store(&crate::db_path()).ok()?.session_profile(sid).ok().flatten();
+    let inst = crate::account::installation_for_profile(kimi, profile.as_deref())?;
+    let ports = crate::ports::HostPorts::for_agent(kimi);
+    // chat_content 按 Kimi 自己的格式：每段 `user: …`。
+    let raw = meowo_agent::plugins::kimi::account::generate_chat_title(&inst, &ports.as_ports(), &format!("user: {description}"))?;
+    super::title::clean(&raw)
+}
+
 /// 按先后发出排着的消息，一条跑完再发下一条；排空就退出。
 fn drain(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64) {
     // 上一回合因为「后面还排着」没收尾成等待，留下的回复。排着的被停止取走、这里排空退出时补上收尾，
     // 不让会话一直停在运行中（redteam-5 N11）。
     let mut owed: Option<String> = None;
     loop {
+        wait_self_turn(session);
         let Some(text) = session.outbox.lock().ok().and_then(|mut o| {
             let next = o.pending.pop_front();
             o.draining = next.is_some();
@@ -968,6 +1119,14 @@ fn drain(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64) {
             Turn::Finished => owed = None,
             Turn::Deferred(reply) => owed = Some(reply),
         }
+    }
+}
+
+/// agent 自己开的回合还在跑：先不发，等它收尾（transcript 记了回合结束、进程退出）。这家回合中发
+/// `session/prompt` 只会被拒（-32600，会话 3627 实拍），话还留在发送队列里，停止时照常退回宿主队列。
+fn wait_self_turn(session: &AcpSession) {
+    while !session.stopping.load(Ordering::Acquire) && session.journal.lock().is_ok_and(|j| j.in_self_turn()) {
+        std::thread::sleep(std::time::Duration::from_millis(300));
     }
 }
 
@@ -1012,17 +1171,29 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
         .unwrap_or_default();
     crate::journal::write_outs(app, session_id, outs);
     apply_selections(session, session_id);
-    let result = session.peer.request(
-        "session/prompt",
-        json!({
-            "sessionId": session.acp_session_id,
-            "prompt": [{"type": "text", "text": text}],
-        }),
-        None,
+    let params = json!({
+        "sessionId": session.acp_session_id,
+        "prompt": [{"type": "text", "text": text}],
+    });
+    let result = send_prompt(
+        || {
+            // 被拒期间流进来的是 agent 那一轮的尾巴，回复只算被接下的这次。
+            if let Ok(mut reply) = session.reply.lock() {
+                reply.clear();
+            }
+            session.peer.request("session/prompt", params.clone(), None)
+        },
+        session.dialect.self_turns,
+        || !session.stopping.load(Ordering::Acquire) && session.journal.lock().is_ok_and(|j| j.awaiting(&turn)),
+        std::thread::sleep,
     );
     let at = crate::now_ms();
     let outs = match &result {
         Err(AcpError::Closed) => return Turn::Closed, // 进程退出由 Closed 处理收尾
+        // 等 agent 那一轮停下时用户点了停止：这句没发出去，回合按中断收，不报错。
+        Err(e) if turn_busy(e) && session.journal.lock().is_ok_and(|j| !j.awaiting(&turn)) => {
+            session.journal.lock().map(|mut j| j.on_prompt_result(&turn, Some("cancelled"), at)).unwrap_or_default()
+        }
         // 回合失败显示在输入框上方，不再吞掉；日志里同时记一行失败。
         Err(e) => {
             let kind = prompt_failure_kind(e);
@@ -1053,6 +1224,10 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
         }
     };
     crate::journal::write_outs(app, session_id, outs);
+    if session.dialect.async_subagent {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || crate::chat::reconcile_delegations(&app, session_id));
+    }
     let reply = session.reply.lock().map(|r| r.clone()).unwrap_or_default();
     // 后面还排着消息就不收尾成等待：否则看板闪一下空闲、回合结束提醒提前发出。
     let more = session.outbox.lock().map(|o| !o.pending.is_empty()).unwrap_or(false);
@@ -1062,6 +1237,42 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
     }
     finish(app, session_id, &reply);
     Turn::Finished
+}
+
+/// 这家回合中被拒时隔多久重发一次。
+const BUSY_RETRY_EVERY: Duration = Duration::from_millis(500);
+/// 最多等多久。agent 自己开的回合能跑好几分钟（会话 3627 实拍：6 个自发回合连跑 36 分钟），等不到
+/// 就报出去的话，这句又成了「另一回合在跑」的失败；真卡住时用户点停止即可脱身（`awaiting` 变 false）。
+const BUSY_RETRY_FOR: Duration = Duration::from_secs(30 * 60);
+
+/// agent 还在自己的回合里，拒了这条 `session/prompt`（Kimi 2.9.0：-32600「Invalid request: another turn
+/// is already in progress」，meowo.log 实拍 2026-12-07，会话 3591、3627）。
+fn turn_busy(e: &AcpError) -> bool {
+    matches!(e, AcpError::Rpc { code: -32600, message, .. } if message.contains("another turn"))
+}
+
+/// 发 `session/prompt`。会自己开回合的家（`Dialect::self_turns`）回合中被拒，就隔一会儿重发同一句，直到
+/// 被接下、用户点停止（`awaiting` 为 false）或到 [`BUSY_RETRY_FOR`]。
+/// 发送前已经等过 agent 回合收尾（`wait_self_turn`），仍会被拒的有两种：刚点停止，Kimi 还没退出那一轮
+/// （Ctrl+Enter 中断并发送、排队面板「插话」都是 cancel 后紧跟 prompt）；agent 回合刚收、下一轮还没出
+/// 第一段输出就又开了。两种都只能问 Kimi 本身，宿主这边没有信号可等，所以重发而不是去等日志。
+/// 同一句沿用已写进日志的回合，不另起一行用户消息。
+fn send_prompt(
+    mut send: impl FnMut() -> Result<Value, AcpError>,
+    self_turns: bool,
+    awaiting: impl Fn() -> bool,
+    sleep: impl Fn(Duration),
+) -> Result<Value, AcpError> {
+    let tries = BUSY_RETRY_FOR.as_millis() / BUSY_RETRY_EVERY.as_millis();
+    let mut tried = 0;
+    loop {
+        let result = send();
+        tried += 1;
+        match &result {
+            Err(e) if self_turns && turn_busy(e) && tried < tries && awaiting() => sleep(BUSY_RETRY_EVERY),
+            _ => return result,
+        }
+    }
 }
 
 /// 把还没发出的消息全部取走（停止、进程退出时）。
@@ -1075,17 +1286,67 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     // 排着的整体改成 paused（存库里，换窗口、手机页都不会自动发出，redteam-5 N10），用户再发一句才放行。
     hold_back(&session, session_id, take_pending(&session));
     crate::prompt_queue::pause(&session.app, session_id);
-    if let Ok(mut journal) = session.journal.lock() {
-        journal.on_cancel(crate::now_ms());
+    let now = crate::now_ms();
+    let outs = session.journal.lock().map(|mut j| j.on_cancel(now)).unwrap_or_default();
+    // 停的是 agent 自己开的回合：日志当场收了，库里状态也没有 prompt 返回来改，这里一并改回等待。
+    if !outs.is_empty() {
+        crate::journal::write_outs(&session.app, session_id, outs);
+        if let Ok(store) = crate::open_store(&crate::db_path()) {
+            let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Waiting, now);
+        }
+        crate::watch::emit_board_changed(&session.app, "acp-agent-turn-cancel");
     }
     let sent = session
         .peer
         .notify("session/cancel", json!({"sessionId": session.acp_session_id}))
         .map_err(|e| e.to_string());
-    for request_id in session.open_requests.lock().map(|r| r.clone()).unwrap_or_default() {
-        session.broker.cancel_external_approval(&request_id);
-    }
+    session.open_requests.cancel_all(&session.broker, false);
     sent
+}
+
+/// agent 自己开了一轮：会话标运行中。这种回合不经宿主的 prompt，库里状态没人改，会一直停在上一回合
+/// 收尾时的等待（实拍 2026-12-08，会话 3627：Kimi 自发回合连跑 36 分钟，看板一直「等待输入」；对话页
+/// 只剩日志回合一道闸，排着的话还是被发了出去，撞上 -32600）。
+/// 回合结束由 liveness 按 transcript 的回合结束校正回等待（`watch::reconcile_transcript_completion`）。
+fn mark_self_turn_running(app: &tauri::AppHandle, session_id: i64) {
+    if let Ok(store) = crate::open_store(&crate::db_path()) {
+        let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, crate::now_ms());
+    }
+    crate::watch::emit_board_changed(app, "acp-agent-turn");
+}
+
+/// agent 侧记录说主回合已结束：收掉 agent 自己开的回合（为什么见 `AcpJournal::on_agent_idle`）。
+pub(crate) fn settle_agent_turn(app: &tauri::AppHandle, session_id: i64, info: &meowo_agent::TranscriptInfo) {
+    let Some((ended_at, state)) = self_turn_end(info) else { return };
+    let Some(session) = get(session_id) else { return };
+    let error = info.error.as_ref().map(|e| e.raw.as_str());
+    let outs = session.journal.lock().map(|mut j| j.on_agent_idle(ended_at, state, error)).unwrap_or_default();
+    if outs.is_empty() {
+        return;
+    }
+    crate::journal::write_outs(app, session_id, outs);
+    // 正常完成的由 liveness 接着按 `completed_at` 改回等待（`watch::reconcile_transcript_completion`，
+    // 顺带记最后的回复）；没正常完成的没有 `completed_at`，`mark_self_turn_running` 标的运行中只能在这里改回。
+    if state != JournalTurnState::Completed {
+        if let Ok(store) = crate::open_store(&crate::db_path()) {
+            let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Waiting, crate::now_ms());
+        }
+    }
+    crate::watch::emit_board_changed(app, "acp-agent-turn-done");
+}
+
+/// transcript 说主回合在何时、以什么结局结束。`completed_at` 只记正常完成，失败（模型 503 之类）、取消结束的
+/// 要看不分原因的 `ended_at`：只凭前者的话，自发回合失败后对话页一直「运行中」、排着的话一直等着。
+fn self_turn_end(info: &meowo_agent::TranscriptInfo) -> Option<(i64, JournalTurnState)> {
+    let at = info.ended_at.or(info.completed_at)?;
+    let state = if info.completed_at == Some(at) {
+        JournalTurnState::Completed
+    } else if info.error.is_some() {
+        JournalTurnState::Failed
+    } else {
+        JournalTurnState::Interrupted
+    };
+    Some((at, state))
 }
 
 /// 结束 ACP 进程。会话行由 Closed 处理收尾成 ended；之后可以 [`reopen`] 回到对话，或在终端里接着。
@@ -1093,6 +1354,8 @@ pub(crate) fn stop(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
     session.stopping.store(true, Ordering::Release);
     let mut child = session.child.lock().map_err(|_| "ACP 进程锁失效")?;
+    // 连子孙一起杀，理由见 Launched::kill。
+    crate::proc::kill_descendants(child.id());
     child.kill().map_err(|e| e.to_string())?;
     let _ = child.wait();
     Ok(())
@@ -1110,10 +1373,21 @@ fn on_incoming(
         Incoming::Notification { method, params } if method == "session/update" => {
             // 先写日志（界面订阅它），再更新命令、配置和回复累积。
             if let Some(session) = get(sid) {
-                let outs = session.journal.lock().map(|mut j| j.on_update(&params, crate::now_ms())).unwrap_or_default();
+                let (outs, began) = session
+                    .journal
+                    .lock()
+                    .map(|mut j| {
+                        let before = j.in_self_turn();
+                        let outs = j.on_update(&params, crate::now_ms());
+                        (outs, !before && j.in_self_turn())
+                    })
+                    .unwrap_or_default();
                 crate::journal::write_outs(app, sid, outs);
+                if began {
+                    mark_self_turn_running(app, sid);
+                }
             }
-            on_update(sid, &params);
+            on_update(app, sid, &params);
         }
         Incoming::Notification { .. } => {}
         Incoming::Request { id, method, params } => {
@@ -1123,29 +1397,39 @@ fn on_incoming(
                 return;
             }
             // 等人作答可能要很久，不能占着读线程。
-            let broker = broker.clone();
+            let Some(session) = get(sid).filter(|session| Arc::ptr_eq(&session.peer, &peer)) else { return };
+            let Some(key) = session.open_requests.reserve(None) else { return };
             let provider = provider.to_string();
             let _ = std::thread::Builder::new()
                 .name("acp-request".into())
                 .spawn(move || {
                     let reply = if method == "elicitation/create" {
-                        ask_form(&broker, &provider, sid, &params)
+                        ask_form(&session, &key, &provider, sid, &params)
                     } else {
-                        Ok(json!({"outcome": ask_permission(&broker, &provider, sid, &params)}))
+                        Ok(ask_permission(&session, &key, &provider, sid, &params))
                     };
+                    session.open_requests.release(&key);
                     let _ = peer.respond(id, reply);
                 });
         }
-        Incoming::Closed => on_closed(app, broker, sid),
+        Incoming::Closed => {
+            if let Some(peer) = peer.get() {
+                on_closed(app, broker, sid, peer);
+            }
+        }
     }
 }
 
 /// 进程退出：撤卡、收尾会话行。不是用户结束的，把 stderr 末尾作为原因显示出来。只对还在会话表里的会话做一次。
-fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
-    let Some(session) = sessions().lock().ok().and_then(|mut s| s.remove(&sid)) else {
+fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64, peer: &Arc<Peer>) {
+    let Some(session) = sessions().lock().ok().and_then(|mut sessions| {
+        if !Arc::ptr_eq(&sessions.get(&sid)?.peer, peer) {
+            return None;
+        }
+        sessions.remove(&sid)
+    }) else {
         return;
     };
-    super::adapter::unbind(sid, super::adapter::Kind::Acp);
     hold_back(&session, sid, take_pending(&session));
     // 结束对话（或进程退出）同样不自动发：重新打开后由用户决定（Orca 关闭对话时同样撤回没发出的消息）。
     crate::prompt_queue::pause(app, sid);
@@ -1153,8 +1437,9 @@ fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
     crate::journal::write_outs(app, sid, outs);
     super::commands::forget(sid);
     super::options::forget(sid);
-    for request_id in session.open_requests.lock().map(|r| r.clone()).unwrap_or_default() {
-        broker.cancel_external_approval(&request_id);
+    session.open_requests.cancel_all(broker, true);
+    if let Some(token) = &session.mcp_token {
+        broker.revoke_chat_token(token);
     }
     if let Ok(mut child) = session.child.lock() {
         let _ = child.kill();
@@ -1172,16 +1457,41 @@ fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let _ = store.end_session(sid, crate::now_ms());
     }
+    super::adapter::unbind(sid, super::adapter::Kind::Acp);
     crate::watch::emit_board_changed(app, "acp-closed");
 }
 
 /// 整条消息是一条斜杠命令、且这家声明对话里不给用：返回命令名（带参数也算）。
 /// 下一条消息发出前，把存档里选的模型、思考档、计划写给 Agent（与 Agent 当前值相同的不写）。
 /// 写不进去的照实提示，这一轮按 Agent 原来的设置发出（选择留着，不拦这句话）。
+fn prefer_gateway_models(
+    config: &mut Vec<Value>,
+    models: &Value,
+    dialect: &super::acp_dialect::Dialect,
+    env: &[(String, String)],
+) {
+    if dialect.gateway_models
+        && env.iter().any(|(key, _)| key == "AGY_LLM_GATEWAY_MODELS")
+        && models["availableModels"].as_array().is_some_and(|list| !list.is_empty())
+    {
+        config.retain(|item| item["id"] != "model" && item["category"] != "model" && item["category"] != "thought_level");
+    }
+}
+
+fn selection_state(session: &AcpSession) -> (Vec<Value>, Value) {
+    let mut config = session.config.lock().map(|cfg| cfg.clone()).unwrap_or_default();
+    let mut models = session.opened["models"].clone();
+    prefer_gateway_models(&mut config, &models, session.dialect, &session.launch_env);
+    if let Some(model) = session.current_model.lock().ok().and_then(|model| model.clone()) {
+        models["currentModelId"] = Value::String(model);
+    }
+    (config, models)
+}
+
 fn apply_selections(session: &AcpSession, sid: i64) {
     let selections = crate::session_settings::stored_selections_of(sid);
-    let config = session.config.lock().map(|c| c.clone()).unwrap_or_default();
-    for (want, label) in pending_writes(&config, &session.opened["models"], &selections, session.plan_option) {
+    let (config, models) = selection_state(session);
+    for (want, label) in pending_writes(&config, &models, &selections, session.plan_option) {
         let result = match &want {
             Write::Config { id, value } => session
                 .peer
@@ -1202,7 +1512,11 @@ fn apply_selections(session: &AcpSession, sid: i64) {
                     json!({"sessionId": session.acp_session_id, "modelId": model}),
                     Some(SETUP_TIMEOUT),
                 )
-                .map(|_| ()),
+                .map(|_| {
+                    if let Ok(mut current) = session.current_model.lock() {
+                        *current = Some(model.clone());
+                    }
+                }),
         };
         if let Err(e) = result {
             failure::report(
@@ -1265,8 +1579,8 @@ fn pending_writes(
 
 /// 配置项变了：重算推给前端的模型、思考档清单。
 fn refresh_options(session: &AcpSession, sid: i64) {
-    let config = session.config.lock().map(|c| c.clone()).unwrap_or_default();
-    match super::options::acp_options(&config, &session.opened["models"]) {
+    let (config, models) = selection_state(session);
+    match super::options::acp_options(&config, &models) {
         Some(options) => super::options::set(sid, options),
         None => super::options::forget(sid),
     }
@@ -1277,8 +1591,34 @@ fn withheld_command<'a>(text: &'a str, withheld: &[&str]) -> Option<&'a str> {
     withheld.iter().any(|w| w.eq_ignore_ascii_case(name)).then_some(name)
 }
 
-fn on_update(sid: i64, params: &Value) {
+fn on_update(app: &tauri::AppHandle, sid: i64, params: &Value) {
+    apply_update(sid, params, |title| {
+        if let Some(session) = get(sid) {
+            session.titled.mark_done();
+        }
+        super::title::adopt(app, sid, title);
+    });
+}
+
+/// ACP `session_info_update` 携带的新标题（Antigravity 在首句后约 2s 推送；实测 2026-12-12
+/// `acp-server-*.log`: `Sending session_info_update ... title=...`）。不含 title、空串或 OpenCode
+/// 占位标题一律忽略。
+fn session_info_title(update: &Value) -> Option<String> {
+    if update["sessionUpdate"] != "session_info_update" {
+        return None;
+    }
+    update["title"]
+        .as_str()
+        .and_then(super::title::clean)
+        .filter(|t| !t.starts_with("New session - "))
+}
+
+fn apply_update(sid: i64, params: &Value, on_title: impl FnOnce(&str)) {
     let update = &params["update"];
+    if let Some(title) = session_info_title(update) {
+        on_title(&title);
+        return;
+    }
     if update["sessionUpdate"] == "available_commands_update" {
         let withheld = get(sid).map(|s| s.withheld).unwrap_or_default();
         if let Some(list) = super::commands::acp_available(update, withheld) {
@@ -1305,29 +1645,16 @@ fn on_update(sid: i64, params: &Value) {
 }
 
 /// 一张卡挂到审批表上等人作答，记进 open_requests 以便中断、退出时撤回。不设截止时间。
-fn hold(broker: &crate::pty::PtyBroker, sid: i64, request: &ApprovalRequest) -> ApprovalDecision {
-    let session = get(sid);
-    if let Some(s) = &session {
-        if let Ok(mut open) = s.open_requests.lock() {
-            open.push(request.request_id.clone());
-        }
-    }
-    let decision = match &session {
-        Some(s) => super::requests::hold(&s.app, broker, request, super::requests::Subject::Tool, NO_DEADLINE),
-        // 会话已经不在表里（进程刚退出）：没有日志可写，照旧挂卡（随即被撤回）。
-        None => broker.hold_external_approval(request, NO_DEADLINE),
-    };
-    if let Some(s) = &session {
-        if let Ok(mut open) = s.open_requests.lock() {
-            open.retain(|id| id != &request.request_id);
-        }
-    }
-    decision
+fn hold(session: &AcpSession, key: &str, request: &ApprovalRequest) -> ApprovalDecision {
+    session.open_requests.hold(key, &request.request_id, || {
+        super::requests::hold(&session.app, &session.broker, request, super::requests::Subject::Tool, NO_DEADLINE)
+    })
 }
 
-/// 一个 ACP 权限请求走现有审批卡，返回 ACP 的 `outcome` 对象。
+/// 一个 ACP 权限请求走现有审批卡，返回 `session/request_permission` 的整个响应（`{outcome, ...}`）。
 fn ask_permission(
-    broker: &crate::pty::PtyBroker,
+    session: &AcpSession,
+    key: &str,
     provider: &str,
     sid: i64,
     params: &Value,
@@ -1336,16 +1663,67 @@ fn ask_permission(
     // Antigravity 没有表单能力时把提问伪装成权限请求：做成提问卡，完全访问也不替用户答：
     // 这是在问用户，不是在要权限。
     if let Some(card) = interaction_question(provider, sid, params) {
-        let decision = hold(broker, sid, &card);
-        return interaction_outcome(&decision, options);
+        let decision = hold(session, key, &card);
+        return json!({"outcome": interaction_outcome(&decision, options)});
+    }
+    // 提问工具走权限请求、答案放响应顶层 `answers`（qwen 的 ask_user_question）：同上，不替用户答。
+    if let Some((card, questions)) = tool_questions(provider, sid, params) {
+        let decision = hold(session, key, &card);
+        return tool_questions_reply(&decision, &questions, options);
     }
     // 完全访问：宿主替用户允许，不弹卡。
-    if get(sid).is_some_and(|s| s.auto_allow) {
-        return outcome_for(&ApprovalDecision::Allow, options);
+    if session.auto_allow {
+        return json!({"outcome": outcome_for(&ApprovalDecision::Allow, options)});
     }
     let request = approval_request(provider, sid, params);
-    let decision = hold(broker, sid, &request);
-    outcome_for(&decision, options)
+    let decision = hold(session, key, &request);
+    json!({"outcome": outcome_for(&decision, options)})
+}
+
+/// 权限请求里的提问工具（`toolCall._meta.toolName` / `name` 命中已知提问工具名，或带 `questions` 数组）：
+/// 不是要权限（qwen 0.29.1：选项只有 Submit / Cancel，答案要放响应顶层 `answers`，键是问题序号
+/// 「0」「1」…、值是字符串；不带 answers 时模型收到「No valid answers were provided.」）。
+/// 题目形状和 Claude AskUserQuestion 一致，直接做成提问卡。按协议形状认，不按 agent 名认。
+fn tool_questions(provider: &str, sid: i64, params: &Value) -> Option<(ApprovalRequest, Vec<Value>)> {
+    let call = &params["toolCall"];
+    let tool_name = call["_meta"]["toolName"]
+        .as_str()
+        .or_else(|| call["name"].as_str())
+        .unwrap_or_default();
+    if !meowo_agent::tool_semantics::is_ask_tool_name(tool_name) {
+        return None;
+    }
+    let questions = call["rawInput"]["questions"]
+        .as_array()
+        .or_else(|| call["rawInput"]["Questions"].as_array())
+        .filter(|q| !q.is_empty())?
+        .clone();
+    let call_id = call["toolCallId"].as_str().unwrap_or("question");
+    Some((question_card(provider, sid, call_id, questions.clone()), questions))
+}
+
+/// 提问卡的决定 → `{outcome, answers}`。作答了选「允许」那一项并按题号带答案；跳过、拒绝、
+/// 撤回都回 cancelled（模型收到「用户没有回答」，不会拿空答案往下做）。
+fn tool_questions_reply(decision: &ApprovalDecision, questions: &[Value], options: &[Value]) -> Value {
+    let ApprovalDecision::Answer(given) = decision else {
+        return json!({"outcome": {"outcome": "cancelled"}});
+    };
+    let mut answers = serde_json::Map::new();
+    for (i, q) in questions.iter().enumerate() {
+        let Some(text) = q["question"].as_str() else { continue };
+        let answer = match given.get(text) {
+            Some(Value::String(s)) => s.trim().to_string(),
+            Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+            _ => continue,
+        };
+        if !answer.is_empty() {
+            answers.insert(i.to_string(), Value::String(answer));
+        }
+    }
+    if answers.is_empty() {
+        return json!({"outcome": {"outcome": "cancelled"}});
+    }
+    json!({"outcome": outcome_for(&ApprovalDecision::Allow, options), "answers": answers})
 }
 
 pub(crate) fn approval_request(provider: &str, sid: i64, params: &Value) -> ApprovalRequest {
@@ -1456,7 +1834,8 @@ fn interaction_outcome(decision: &ApprovalDecision, options: &[Value]) -> Value 
 /// `{action:"cancel"}`，拒绝回 `{action:"decline"}`。表单看不懂时回 -32602
 /// `Unsupported ACP elicitation form`。
 fn ask_form(
-    broker: &crate::pty::PtyBroker,
+    session: &AcpSession,
+    key: &str,
     provider: &str,
     sid: i64,
     params: &Value,
@@ -1464,7 +1843,7 @@ fn ask_form(
     let form = parse_form(params).map_err(|e| (-32602, e))?;
     let call_id = params["toolCallId"].as_str().unwrap_or("form");
     let card = question_card(provider, sid, call_id, form.questions());
-    let decision = hold(broker, sid, &card);
+    let decision = hold(session, key, &card);
     Ok(form.reply(&decision))
 }
 
@@ -1731,6 +2110,82 @@ impl Form {
 mod tests {
     use super::*;
 
+    fn busy() -> Result<Value, AcpError> {
+        Err(AcpError::Rpc { code: -32600, message: "Invalid request: another turn is already in progress".into(), data: None })
+    }
+
+    /// 中断 Kimi 自己开的回合后紧接着发下一句（Ctrl+Enter 中断并发送、排队面板「插话」），或收掉自发回合
+    /// 后它又开了一轮：Kimi 还没退出那一轮，`session/prompt` 被拒。要等它停下再发，不能当失败回合报出去。
+    #[test]
+    fn busy_prompt_is_resent_until_agent_takes_it() {
+        let calls = std::cell::Cell::new(0);
+        let send = || {
+            calls.set(calls.get() + 1);
+            if calls.get() < 4 { busy() } else { Ok(json!({"stopReason": "end_turn"})) }
+        };
+        let result = send_prompt(send, true, || true, |_| {});
+        assert_eq!(result.ok().and_then(|v| v["stopReason"].as_str().map(str::to_string)).as_deref(), Some("end_turn"));
+        assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn busy_prompt_gives_up_on_stop_other_dialects_and_other_errors() {
+        let calls = std::cell::Cell::new(0);
+        let calls = &calls;
+        let count = |r: fn() -> Result<Value, AcpError>| {
+            move || {
+                calls.set(calls.get() + 1);
+                r()
+            }
+        };
+        // 用户点了停止（回合不再等着被接下）：不再重发。
+        assert!(send_prompt(count(busy), true, || false, |_| {}).is_err_and(|e| turn_busy(&e)));
+        assert_eq!(calls.replace(0), 1);
+        // 不会自己开回合的家：原样报出。
+        assert!(send_prompt(count(busy), false, || true, |_| {}).is_err());
+        assert_eq!(calls.replace(0), 1);
+        // 别的错误不重发。
+        fn other() -> Result<Value, AcpError> {
+            Err(AcpError::Rpc { code: -32603, message: "Internal error".into(), data: None })
+        }
+        assert!(send_prompt(count(other), true, || true, |_| {}).is_err());
+        assert_eq!(calls.replace(0), 1);
+        // 一直被拒：到点放弃，照常报出。
+        assert!(send_prompt(count(busy), true, || true, |_| {}).is_err_and(|e| turn_busy(&e)));
+        assert!(calls.get() > 1);
+    }
+
+    /// Kimi 自己开的回合以失败结束（模型返回 503）：transcript 只有 `turn.ended reason:"failed"`，没有
+    /// `completed_at`。也要凭它收掉 agent 回合（按失败），不然会话一直「运行中」、排着的话一直等着。
+    #[test]
+    fn failed_self_turn_is_settled_from_kimi_wire() {
+        let dir = std::env::temp_dir().join(format!("meowo-selfturn-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wire = dir.join("wire.jsonl");
+        std::fs::write(
+            &wire,
+            concat!(
+                r#"{"type":"turn.prompt","agentId":"main","origin":{"kind":"task"},"time":1794802680000}"#, "\n",
+                r#"{"type":"turn.ended","agentId":"main","turnId":4,"reason":"failed","error":{"code":"provider.api_error","message":"Service Unavailable","details":{"statusCode":503},"retryable":true},"time":1794802690000}"#, "\n",
+            ),
+        )
+        .unwrap();
+        let spec = crate::agent_transcript("kimi").expect("kimi 有 transcript 分析");
+        let info = meowo_agent::TranscriptCache::new().analyze(spec, wire.to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut journal = super::super::acp_journal::AcpJournal::new(super::super::acp_dialect::of(meowo_agent::acp::AcpDialect::Kimi));
+        let chunk = json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "后台任务跑完了，接着看"}}});
+        journal.on_update(&chunk, 1794802681000);
+        assert!(journal.in_self_turn());
+        let (at, state) = self_turn_end(&info).expect("失败结束的自发回合也要能收");
+        assert_eq!((at, state), (1794802690000, JournalTurnState::Failed));
+        let outs = journal.on_agent_idle(at, state, info.error.as_ref().map(|e| e.raw.as_str()));
+        assert!(outs.iter().any(|o| matches!(&o.body, meowo_protocol::journal::JournalBody::Status { text, .. } if text == "Service Unavailable")));
+        assert!(matches!(outs.last().unwrap().body, meowo_protocol::journal::JournalBody::Turn { state: JournalTurnState::Failed, .. }));
+        assert!(!journal.in_self_turn(), "收完不再挡着排队的话");
+    }
+
     /// 对话界面宿主：cwd 是虚拟工作区的中枢目录时，new/load/resume/fork 都带 additionalDirectories；
     /// 其余目录不带（redteam-1 验收 3）。
     #[test]
@@ -1892,6 +2347,8 @@ mod tests {
         assert_eq!(auth.kind, Kind::Auth);
         assert!(auth.message.contains("没登录"));
         assert_eq!(auth.detail.as_deref(), Some("no auth method id provided"));
+        let text = auth.into_text();
+        assert!(text.contains("在终端里登录") && !text.contains("no auth method"), "{text}");
         assert!(StartError::plain("x").into_text() == "x");
     }
 
@@ -2012,6 +2469,44 @@ mod tests {
         assert!(parse_form(&json!({"mode": "url", "url": "https://x"})).is_err());
         assert!(parse_form(&json!({"mode": "form", "requestedSchema": {"properties": {}}})).is_err());
         assert!(parse_form(&json!({"mode": "form", "requestedSchema": {"properties": {"n": {"type": "number"}}}})).is_err());
+    }
+
+    #[test]
+    fn ask_user_question_permission_becomes_a_question_with_indexed_answers() {
+        // qwen 0.29.1 实录的形状（隔离环境 + 本地假服务）。
+        let questions = json!([
+            {"question": "Which language should I use?", "header": "Lang", "multiSelect": false,
+             "options": [{"label": "Rust", "description": "systems"}, {"label": "Go", "description": "services"}]},
+            {"question": "Which parts?", "header": "Parts", "multiSelect": true,
+             "options": [{"label": "api"}, {"label": "ui"}]}
+        ]);
+        let params = json!({
+            "options": [{"optionId": "proceed_once", "name": "Submit", "kind": "allow_once"},
+                        {"optionId": "cancel", "name": "Cancel", "kind": "reject_once"}],
+            "toolCall": {"toolCallId": "call_552ddd", "title": "Ask user 2 questions", "kind": "think",
+                         "rawInput": {"questions": questions},
+                         "_meta": {"toolName": "ask_user_question", "qwenInteractionKind": "user_question"}}
+        });
+        let (card, qs) = tool_questions("qwen-code", 4, &params).unwrap();
+        assert_eq!(card.tool_name, "AskUserQuestion");
+        assert!(card.request_id.starts_with(QUESTION_PREFIX));
+        let input: Value = serde_json::from_str(&card.input).unwrap();
+        assert_eq!(input["questions"], questions);
+        let options = params["options"].as_array().unwrap();
+
+        let mut given = serde_json::Map::new();
+        given.insert("Which language should I use?".into(), json!("Rust"));
+        given.insert("Which parts?".into(), json!("api, ui"));
+        assert_eq!(
+            tool_questions_reply(&ApprovalDecision::Answer(given), &qs, options),
+            json!({"outcome": {"outcome": "selected", "optionId": "proceed_once"}, "answers": {"0": "Rust", "1": "api, ui"}})
+        );
+        // 跳过、拒绝、空答案都不能「提交」：否则模型拿空答案继续做。
+        for d in [ApprovalDecision::Pass, ApprovalDecision::Deny, ApprovalDecision::Allow, ApprovalDecision::Answer(serde_json::Map::new())] {
+            assert_eq!(tool_questions_reply(&d, &qs, options), json!({"outcome": {"outcome": "cancelled"}}));
+        }
+        // 普通权限请求不受影响。
+        assert!(tool_questions("qwen-code", 4, &json!({"toolCall": {"toolCallId": "c", "_meta": {"toolName": "write_file"}}})).is_none());
     }
 
     #[test]
@@ -2242,5 +2737,90 @@ mod tests {
         assert_eq!(req.tool_name, "Write");
         assert_eq!(req.description.as_deref(), Some("Requesting approval to Writing hello.txt"));
         assert_eq!(req.input, "{}");
+    }
+
+    /// 对话会话挂 Meowo MCP 的 token：新开的先记负数占位（不会撞上真实会话行），启动途中失败（kill，
+    /// abort 也走它）立即吊销，不留下一张还能用的凭据（2026-12-08 Kimi 对话会话拿不到浏览器工具的修复）。
+    /// 真机：用当前 Kimi 账号的官方登录调 `chat_title`，和对话窗起标题走同一个函数。
+    /// `cargo test -p meowo-app --lib kimi_chat_title_live -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn kimi_chat_title_live() {
+        let inst = crate::account::installation_for_profile(meowo_agent::id::KIMI, None).expect("本机要装有 kimi");
+        let ports = crate::ports::HostPorts::for_agent(meowo_agent::id::KIMI);
+        let title = meowo_agent::plugins::kimi::account::generate_chat_title(
+            &inst,
+            &ports.as_ports(),
+            "user: 帮我看看为什么 meowo 的会话标题在创建后不会随着 agent 总结而更新",
+        );
+        eprintln!("Kimi 起的标题：{title:?}");
+        assert!(title.is_some());
+    }
+
+    #[test]
+    fn mcp_token_is_placeholder_owned_and_revoked_on_failed_launch() {
+        let broker = crate::pty::PtyBroker::default();
+        assert!(issue_mcp_token(&broker, None).is_none(), "端点没起来（无头）时不挂 MCP");
+        broker.set_endpoint_for_test("127.0.0.1:9".parse().unwrap());
+        let (endpoint, token) = issue_mcp_token(&broker, None).expect("有端点就签发");
+        assert_eq!(endpoint, "127.0.0.1:9");
+        assert!(broker.chat_token_owner(&token).is_some_and(|owner| owner < i64::MIN / 4));
+        // 重新打开沿用原会话行。
+        let (_, reopened) = issue_mcp_token(&broker, Some(42)).unwrap();
+        assert_eq!(broker.chat_token_owner(&reopened), Some(42));
+
+        let child = if cfg!(windows) {
+            Command::new("cmd").args(["/c", "exit"]).spawn()
+        } else {
+            Command::new("true").spawn()
+        }
+        .unwrap();
+        let spec = meowo_agent::registry::by_id("kimi").and_then(|a| a.acp()).unwrap();
+        let mut launched = Launched {
+            gateway: None,
+            child,
+            pid: 0,
+            peer: Peer::start(Box::new(std::io::empty()), Box::new(std::io::sink()), |_| {}),
+            slot: Arc::default(),
+            stderr: StderrTail::default(),
+            initialized: Value::Null,
+            early_commands: Arc::default(),
+            withheld: &[],
+            plan_option: None,
+            dialect: spec.dialect,
+            env: Vec::new(),
+            mcp_token: Some(token.clone()),
+            broker: broker.clone(),
+            provider: "kimi".into(),
+        };
+        launched.kill();
+        assert_eq!(broker.chat_token_owner(&token), None, "启动失败要吊销");
+        assert_eq!(broker.chat_token_owner(&reopened), Some(42), "只吊销自己那张");
+        // 再收一次（abort 之后又 kill）不出错，也不碰别的 token。
+        launched.kill();
+        assert_eq!(broker.chat_token_owner(&reopened), Some(42));
+    }
+
+    #[test]
+    fn session_info_update_adopts_agent_title() {
+        let mut adopted = None;
+        apply_update(
+            1,
+            &json!({"update": {"sessionUpdate": "session_info_update", "title": "  \"GUI Pop-up Removal Suggestion\"  "}}),
+            |t| adopted = Some(t.to_string()),
+        );
+        assert_eq!(adopted.as_deref(), Some("GUI Pop-up Removal Suggestion"));
+
+        // 空串、null、缺 title（如 opencode 重试通知）与 OpenCode 占位标题都不采用。
+        for ignored in [
+            json!({"update": {"sessionUpdate": "session_info_update", "title": "   "}}),
+            json!({"update": {"sessionUpdate": "session_info_update", "title": null}}),
+            json!({"update": {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": null}}}),
+            json!({"update": {"sessionUpdate": "session_info_update", "title": "New session - 2026-12-12T15:00:00Z"}}),
+        ] {
+            let mut got = None;
+            apply_update(1, &ignored, |t| got = Some(t.to_string()));
+            assert_eq!(got, None, "不应采用：{ignored}");
+        }
     }
 }

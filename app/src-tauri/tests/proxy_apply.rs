@@ -73,7 +73,7 @@ fn proxy_lands_in_claude_settings_json_end_to_end() {
     assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "x");
     // 写前必备份。
     assert!(
-        claude_dir.join("settings.json.cckb-bak").exists(),
+        claude_dir.join("settings.json.meowo-bak").exists(),
         "写前应留一份备份"
     );
 

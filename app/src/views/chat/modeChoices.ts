@@ -195,16 +195,21 @@ export function withModelCatalog(option: LaunchOption, catalog: readonly ModelCa
   const listed: LaunchChoice[] = catalog
     .filter((entry) => entry.id !== option.default)
     .map((entry) => ({ id: entry.id, label: entry.label, args: ["--model", entry.id], risk: false, traits: null, desc: null, server: null }));
-  const kept = option.choices.filter((choice) => choice.id === selected && choice.id !== option.default
+  // 中转站的清单（API 账号）不补：opusplan 这类内置组合别名中转站未必认。
+  const relay = catalog.some((entry) => entry.relay);
+  const kept = option.choices.filter((choice) => !relay && choice.id === selected && choice.id !== option.default
     && !catalog.some((entry) => entry.id === choice.id));
   return { ...option, choices: [...fallback, ...listed, ...kept] };
 }
 
 /** 新建页显示哪一档：用户明确选过非默认档的用它；否则按 CLI 配置的默认档显示（不传参数时 CLI 本来
  *  就用它，显示与实际一致）；都没有退回插件声明的 default。 */
-export function initialChoice(option: LaunchOption, stored: string | undefined, defaults?: LaunchDefaults | null): string {
+export function initialChoice(option: LaunchOption, stored: string | undefined, defaults?: LaunchDefaults | null, catalogReady = false): string {
   // 存的是被省掉的「默认」行（见 modeChoiceViews）：显示成配置那一档。
-  if (stored && stored !== option.default) return stored;
+  // 清单已读回来、存的型号却不在里面（换了 API 账号，上一个中转站的型号这个不认）：当没选过，
+  // 否则胶囊空白、启动还会被宿主以「清单外的模型」拒绝。清单没读回来时照旧用存的值。
+  const stale = catalogReady && option.id === "model" && !option.choices.some((choice) => choice.id === stored);
+  if (stored && stored !== option.default && !stale) return stored;
   const configured = defaults?.choices[option.id];
   if (configured && option.choices.some((choice) => choice.id === configured)) return configured;
   return option.default;

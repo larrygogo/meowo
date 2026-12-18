@@ -10,13 +10,12 @@ const api = vi.hoisted(() => ({
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
 
 import { RemoteSettings } from "./RemoteSettings";
-import { REMOTE_PREFS_EVENT, remoteTurnFolding } from "../remotePrefs";
 
 /** 手机设置面板：手机本地的两项不碰电脑；电脑的两项各走只改一个字段的接口。 */
 describe("RemoteSettings", () => {
   beforeEach(() => {
     localStorage.clear();
-    api.getSettings.mockResolvedValue({ keep_awake_while_running: true, bark_url: "", bark_paused: false, chat_fold_turns: false });
+    api.getSettings.mockResolvedValue({ keep_awake_while_running: true, bark_url: "", bark_paused: false });
     api.getAccounts.mockResolvedValue([]);
     api.setKeepAwake.mockResolvedValue(undefined);
     api.setPushPaused.mockResolvedValue(undefined);
@@ -55,24 +54,6 @@ describe("RemoteSettings", () => {
     await openPanel();
     fireEvent.click(await screen.findByRole("switch", { name: "手机推送" }));
     expect(api.setPushPaused).toHaveBeenCalledWith(true);
-  });
-
-  it("消息自动折叠只存在手机上,不调电脑接口", async () => {
-    await openPanel();
-    const changed = vi.fn();
-    window.addEventListener(REMOTE_PREFS_EVENT, changed);
-    try {
-      const sw = screen.getByRole("switch", { name: "消息自动折叠" });
-      expect(sw.getAttribute("aria-checked")).toBe("false");
-      act(() => { fireEvent.click(sw); });
-      expect(sw.getAttribute("aria-checked")).toBe("true");
-      expect(remoteTurnFolding()).toBe(true);
-      expect(changed).toHaveBeenCalledTimes(1);
-      expect(api.setKeepAwake).not.toHaveBeenCalled();
-      expect(api.setPushPaused).not.toHaveBeenCalled();
-    } finally {
-      window.removeEventListener(REMOTE_PREFS_EVENT, changed);
-    }
   });
 
   it("Esc 关闭面板", async () => {

@@ -11,7 +11,7 @@ import {
   primeFileToken,
   NEW_SESSION_EVENT,
 } from "./transport";
-import { FILE_TOKEN_REFRESHED_EVENT, IMAGE_LOAD_FAILED_EVENT } from "../remoteMode";
+import { FILE_TOKEN_REFRESHED_EVENT, IMAGE_LOAD_FAILED_EVENT, REMOTE_SETTINGS_PULL_EVENT } from "../remoteMode";
 
 // fetch 桩:记录每次调用,按测试预置的响应回。
 function mockFetch(response: { status: number; body: string }) {
@@ -138,6 +138,23 @@ describe("remote transport 切回前台重发", () => {
     setHidden(false);
     await Promise.resolve();
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("remote transport 改设置后立刻拉设置", () => {
+  it("pin_workspace 成功后请求立刻拉一次设置；读命令和失败的写不请求", async () => {
+    setToken("tok");
+    const pull = vi.fn();
+    window.addEventListener(REMOTE_SETTINGS_PULL_EVENT, pull);
+    mockFetch({ status: 200, body: "null" });
+    await invoke("get_live_sessions_page", { pageSize: 20 });
+    expect(pull).not.toHaveBeenCalled();
+    await invoke("pin_workspace", { cwd: "C:/repo", pinned: true });
+    expect(pull).toHaveBeenCalledTimes(1);
+    mockFetch({ status: 400, body: JSON.stringify("remote/not_session_dir") });
+    await expect(invoke("pin_workspace", { cwd: "C:/x", pinned: true })).rejects.toThrow();
+    expect(pull).toHaveBeenCalledTimes(1);
+    window.removeEventListener(REMOTE_SETTINGS_PULL_EVENT, pull);
   });
 });
 

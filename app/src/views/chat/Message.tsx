@@ -5,8 +5,7 @@ import { safeFileSrc } from "../../assetSrc";
 import { useT } from "../../i18n";
 import { deliveryStatusLabel } from "../../i18n/statusVocab";
 import { attachmentInstructionEn, attachmentInstructionZh } from "../../i18n/attachmentInstruction";
-import { allowImagePreview, revealTerminalPath, type ChatItem } from "../../api";
-import { fileKindIcon } from "./FileCard";
+import { allowImagePreview, type ChatItem } from "../../api";
 import type { CompactionDetail } from "../../generated/contracts/CompactionDetail";
 import { ChatMarkdown, PlainMarkdown } from "../ChatMarkdown";
 import { ErrorBoundary } from "../../ErrorBoundary";
@@ -27,6 +26,7 @@ import { icAlert, icCheck, icTerminal } from "../../icons/glyphs";
 import { busyProps } from "../../busyButton";
 import { ReplyOutline, useOutline } from "./ReplyOutline";
 import { NewRowsMark } from "./newRows";
+import { UserBubbleText } from "./UserBubble";
 
 export function MessageCopyButton({ text, className = "chat-message-copy" }: { text: string; className?: string }) {
   const t = useT();
@@ -52,13 +52,13 @@ export function MessageCopyButton({ text, className = "chat-message-copy" }: { t
 // tauri.conf.json）；scope 外/文件已删时 onError 回退成文件名徽章。
 // 路径**任何形式都不上屏**——包括 title：hover 提示与读屏都会念出它，而本地路径常含
 // 用户名等身份信息。要看是哪张图，缩略图本身与文件名就够了。
-const IMAGE_REF = /\[Image(?: #\d+)?: source: ([^\]]+?)\]/g;
+const IMAGE_REF = /\[Image(?: #\d+)?: source: ((?:(?!\[Image(?: #\d+)?: source: )[^\r\n])+?\.[a-zA-Z0-9]+|[^\r\n\]]+?)\]/g;
 
 // kimi 文本回退时不吃指令里的路径行,附件行「- <图片绝对路径>」原文落进 transcript
 // (claude 会转成上面的 [Image: source: …] 引用行)。有指令头时把这类行也抽成 chip。
 // 只认 Windows 绝对路径(盘符 + 反斜杠,与实测形态一致);路径可含空格,故不按空白切、
 // 整行捕获到扩展名收尾。扩展名口径与 ChatWindow 的 IMAGE_EXTENSIONS 保持一致。
-const IMAGE_PATH_LINE = /^- ([A-Za-z]:\\.+\.(?:png|jpe?g|gif|webp|bmp|svg))\s*$/i;
+const IMAGE_PATH_LINE = /^- ((?:[A-Za-z]:[\\/]|\/).+\.(?:png|jpe?g|gif|webp|bmp|svg|avif|ico))\s*$/i;
 
 /** 附件指令头（composer 注入给 CLI 的那句，见 i18n 的 attachmentInstruction）。
  *  图片已渲染成缩略图时，这句对人是纯噪音——按下方规则剥掉。直接从两份字典共用的那一处真源
@@ -69,7 +69,7 @@ const IMAGE_PATH_LINE = /^- ([A-Za-z]:\\.+\.(?:png|jpe?g|gif|webp|bmp|svg))\s*$/
  *  指令头下的「- 路径」行，以及对话会话发送时接在正文后面的裸路径行（useChatSend：正文 + 每行一个路径）。
  *  Unix 路径至少两段（排除「/compact」这类斜杠命令）。 */
 const ABS_PATH = /^(?:[A-Za-z]:[\\/].*[^\s\\/]|\/[^\s/][^/]*\/.*[^\s/])$/;
-const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|bmp|svg)$/i;
+const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|bmp|svg|avif|ico)$/i;
 
 const ATTACHMENT_INSTRUCTION_HEADERS = new Set(
   [attachmentInstructionZh, attachmentInstructionEn].map((make) => make("").trim()),
@@ -221,6 +221,7 @@ function CrossMessageBlock({ message }: { message: CrossMessage }) {
 /** 图片缩略图 + 点开灯箱。导出给 composer 的附件条复用：粘贴的图片与 transcript
  *  里的图片走同一套预览（按路径走 convertFileSrc，asset 读不到时回退文件名 chip）。 */
 export function ImageRef({ path }: { path: string }) {
+  const t = useT();
   const [failed, setFailed] = useState(false);
   const [expanded, setExpanded] = useState<{ items: GalleryItem[]; index: number } | null>(null);
   // 第一次加载失败多半是 asset 白名单没放行这个目录（拖进来、文件对话框选的图）：请宿主只放行这一个
@@ -242,7 +243,7 @@ export function ImageRef({ path }: { path: string }) {
     return (
       <span className="chat-image-chip" data-tip={name}>
         <Icon glyph={icImage} size={12} />
-        <span>{name}</span>
+        <span>{t.chat.imageErrors.unknown} · {name}</span>
       </span>
     );
   }
@@ -443,81 +444,6 @@ function UndoButton({ id, text }: { id: string; text: string }) {
   );
 }
 
-/// 用户气泡正文：超过 10 行收起并渐隐，底部给「展开全部」（对照 Kimi 的 u-text-wrap.is-clamped）。
-/// 贴进来的一大段日志、报错原样摊开能占好几屏，回答被挤到看不见的地方；用户自己写的
-/// 话通常一眼就认得，看开头足够。超没超按实测高度判（同 CrossMessageBlock），展开态按会话记住。
-/// 用户附件里的一个文件：类型图标 + 文件名 + 大写扩展名（做法取自 Orca 的 NativeChatFileCard，MIT）。
-/// 不显示大小：历史消息里只有路径，逐个去读文件大小不值得。点了在文件夹中定位；手机端宿主不放行
-/// 任意路径定位，只展示。路径不上屏（同 ImageRef：常含用户名）。
-function UserFileCard({ path }: { path: string }) {
-  const t = useT();
-  const name = path.split(/[\\/]/).pop() || path;
-  const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toUpperCase() ?? t.chat.attachmentFile;
-  const body = (
-    <>
-      <span className="chat-user-file-icon" aria-hidden="true"><Icon glyph={fileKindIcon(name)} size={16} /></span>
-      <span className="chat-user-file-text">
-        <span className="chat-user-file-name">{name}</span>
-        <span className="chat-user-file-meta">{ext}</span>
-      </span>
-    </>
-  );
-  if (remoteUi()) return <div className="chat-user-file">{body}</div>;
-  return (
-    <button type="button" className="chat-user-file" data-tip={t.chat.fileReveal} aria-label={`${name}，${t.chat.fileReveal}`}
-      onClick={() => void revealTerminalPath("", path).catch(() => {})}>
-      {body}
-    </button>
-  );
-}
-
-/// 用户气泡：附图在上、正文居中、文件卡在下，都在同一个气泡里（2026-12-04 用户要求优化附件展示，
-/// 三版样稿对照后定：图片、文件和这句话是一条消息，拆到气泡外会读成几条）。图片是 80px 方块，
-/// 点开看大图；做法取自 Orca 的 NativeChatUserMessageRow / NativeChatImageAttachments（MIT）。
-function UserBubbleText({ id, body, images = [], files = [] }: {
-  id: string;
-  body: string;
-  images?: { path: string; key: string }[];
-  files?: { path: string; key: string }[];
-}) {
-  const t = useT();
-  const [expanded, setExpanded] = useRememberedOpen(`user:${id}`, false);
-  const textRef = useRef<HTMLDivElement>(null);
-  const [overflowing, setOverflowing] = useState(false);
-  useEffect(() => {
-    const el = textRef.current;
-    if (!el) return;
-    // +4 容差：亚像素行高会让恰好 10 行的消息虚报溢出。
-    const measure = () => setOverflowing(el.scrollHeight > el.clientHeight + 4);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [body]);
-  const clamped = !expanded;
-  return (
-    <div className={"chat-user-text" + (clamped && overflowing ? " is-clamped" : "")}>
-      {/* 气泡（底色、内边距）在外层，限高与渐隐落在正文层：深色主题气泡色是半透明 rgba，
-          「渐变到气泡色」的遮罩盖不住字（UI 调研 chat #13 实拍无渐隐），只能对文字层 mask。
-          正文层保留 .chat-text：正文排版规则与按 .chat-text 找正文的地方都不用改。 */}
-      <div className={"chat-user-bubble" + (images.length || files.length ? " has-attachments" : "")}>
-        {images.length > 0 && (
-          <div className="chat-user-images">{images.map((image) => <ImageRef path={image.path} key={image.key} />)}</div>
-        )}
-        {body && <div ref={textRef} className={"chat-text chat-user-clip" + (clamped ? " is-clampable" : "")}>{body}</div>}
-        {files.length > 0 && (
-          <div className="chat-user-files">{files.map((file) => <UserFileCard path={file.path} key={file.key} />)}</div>
-        )}
-      </div>
-      {(overflowing || expanded) && (
-        <button type="button" className="chat-user-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          {expanded ? t.chat.approvalCollapse : t.chat.approvalExpand}
-        </button>
-      )}
-    </div>
-  );
-}
 
 /// 压缩分隔条（对照 Kimi 的「已自动压缩上下文（tokens）· 查看摘要」）：压缩后用户最想知道
 /// 它还记得什么，摘要就是答案。摘要默认收起、限高滚动（动辄上万字），开合按会话记住。

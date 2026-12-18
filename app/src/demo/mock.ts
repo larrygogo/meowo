@@ -19,6 +19,9 @@ export const store: Store = {
     notifications_enabled: true,
     attention_flash_enabled: true,
     notify_external_sessions: false,
+    worktree_auto_clean: false,
+    idle_compact_min: 100000,
+    auto_compact_at: 0,
     show_external_sessions: false,
     auto_update_enabled: true,
     theme: "dark",
@@ -64,7 +67,6 @@ export const store: Store = {
     keep_awake_while_running: true,
     keep_awake_for_lead_gate: true,
     notification_sound: true,
-    chat_fold_turns: true,
   },
 };
 
@@ -126,6 +128,7 @@ export function demoChatUi(): Record<string, unknown> {
         .map((name) => ({ name, description: null, source: "builtin" })),
       { name: "/deploy", description: "部署到预发环境", source: "project" },
     ].sort((a, b) => a.name.localeCompare(b.name)),
+    compact_command: "/compact",
     model_presets: [
       { id: "fable", label: "Fable 5" },
       { id: "opus", label: "Opus 5" },

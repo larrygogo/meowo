@@ -46,7 +46,7 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
   // 管理页打开时预选的工作区：新建页「最近会话 · 查看更多」带进来；侧栏菜单进来的不预选。
   const [adminWorkspaces, setAdminWorkspaces] = useState<string[]>([]);
   // 新建会话页（对照 Kimi：不弹窗，主区就地换成新建页）。nonce 让再点一次「新建会话」
-  // 换一份干净的表单（带上新的预填）。
+  // 带上新的预填；未启动的输入与选择由新建页草稿恢复，切去看别的会话不会丢。
   const [newSessionOpen, setNewSessionOpen] = useState(initialNewSession);
   // 应用内设置页：覆盖整窗内容区，主工作区隐藏不卸载。
   const [settingsRequest, setSettingsRequest] = useState<SettingsPageRequest | null>(initialSettings);

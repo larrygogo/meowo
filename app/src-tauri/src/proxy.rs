@@ -243,38 +243,7 @@ fn normalize_proxy_url(url: &str) -> Result<Cow<'_, str>, String> {
 /// 代理凭据是另一回事）。两处共用这一个函数，避免各写各的漏一处。
 ///
 /// 只动 userinfo：host/port/scheme 原样保留，日志仍然定位得到是哪个代理出的问题。
-pub(crate) fn redact_credentials(url: &str) -> Cow<'_, str> {
-    let (prefix, rest) = match url.split_once("://") {
-        Some((scheme, rest)) => (format!("{scheme}://"), rest),
-        None => (String::new(), url),
-    };
-    // rsplit：密码里含 `@` 时也只认最后一个分隔符（与 ureq_compatible_url 同一口径）。
-    let Some((_, hostport)) = rest.rsplit_once('@') else {
-        return Cow::Borrowed(url);
-    };
-    Cow::Owned(format!("{prefix}***@{hostport}"))
-}
-
-/// ureq 2.x 自己用字符串切分代理地址，不会按 URL 规则解码 userinfo。其它消费者（reqwest、
-/// 模型 CLI）需要标准的百分号编码，因此只在交给 ureq 的最后一刻把用户名和密码还原。
-pub(crate) fn ureq_compatible_url(url: &str) -> Cow<'_, str> {
-    let (prefix, rest) = match url.split_once("://") {
-        Some((scheme, rest)) => (format!("{scheme}://"), rest),
-        None => (String::new(), url),
-    };
-    let Some((credentials, hostport)) = rest.rsplit_once('@') else {
-        return Cow::Borrowed(url);
-    };
-    let Some((user, pass)) = credentials.split_once(':') else {
-        return Cow::Borrowed(url);
-    };
-    if !credentials.contains('%') {
-        return Cow::Borrowed(url);
-    }
-    let user = percent_encoding::percent_decode_str(user).decode_utf8_lossy();
-    let pass = percent_encoding::percent_decode_str(pass).decode_utf8_lossy();
-    Cow::Owned(format!("{prefix}{user}:{pass}@{hostport}"))
-}
+pub use meowo_git::proxy_url::{redact_credentials, ureq_compatible_url};
 
 /// 拆 `host[:port]`。IPv6 字面量按 `[::1]:1080` 形态处理——否则末位冒号会切进地址内部。
 fn split_host_port(hostport: &str) -> (&str, Option<&str>) {

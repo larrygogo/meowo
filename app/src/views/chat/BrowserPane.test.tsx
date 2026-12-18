@@ -63,25 +63,17 @@ describe("面板浏览器", () => {
     expect(invoke).toHaveBeenCalledWith("browser_pane_navigate", { id: 5, url: "github.com" });
   });
 
-  it("agent 操作时显示提示，可以接管；接管后可以交还", () => {
+  it("agent 操作时锁住地址栏和导航，接管后解开；提示与接管不在面板 DOM 里（是浮在网页上的胶囊）", () => {
     const { rerender } = render(<BrowserPane info={pane({ agentActive: true })} visible suggestions={[]} />);
-    expect(screen.getByRole("status").textContent).toContain("Agent 正在控制此页面");
-    expect(document.querySelector(".browser-pane-view")?.classList.contains("is-agent")).toBe(true);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("button", { name: "我来接管" })).toBeNull();
+    // 网页四周不再留边框（原生网页尺寸不随 Agent 开停变化），「归 Agent」由页面里的光晕表达。
+    expect(document.querySelector(".browser-pane-view")?.classList.contains("is-agent")).toBe(false);
     expect(screen.getByRole("textbox", { name: "搜索或输入网址" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "后退" }).hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("button", { name: "我来接管" }).hasAttribute("disabled")).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "我来接管" }));
-    expect(invoke).toHaveBeenCalledWith("browser_pane_set_agent_paused", { id: 5, paused: true });
     rerender(<BrowserPane info={pane({ agentPaused: true })} visible suggestions={[]} />);
     expect(screen.getByRole("textbox", { name: "搜索或输入网址" }).hasAttribute("disabled")).toBe(false);
     expect(screen.getByRole("button", { name: "后退" }).hasAttribute("disabled")).toBe(false);
-    // 接管后：不再画绿框，提示条显示已接管多久。
-    expect(document.querySelector(".browser-pane-view")?.classList.contains("is-agent")).toBe(false);
-    expect(screen.getByRole("status").textContent).toContain("你已接管0:00");
-    fireEvent.click(screen.getByRole("button", { name: "交还 Agent" }));
-    expect(invoke).toHaveBeenCalledWith("browser_pane_set_agent_paused", { id: 5, paused: false });
-    rerender(<BrowserPane info={pane()} visible suggestions={[]} />);
-    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("agent 控制时网页权限仍由用户答复，不随人工导航一起锁住", () => {

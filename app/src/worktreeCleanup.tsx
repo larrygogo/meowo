@@ -7,6 +7,7 @@ import {
   getSessionAdminPage,
   listCleanableWorktrees,
   removeSessionWorktree,
+  removeWorktreePath,
   worktreeStatus,
   type WorktreeStatusDto,
 } from "./api";
@@ -80,10 +81,11 @@ export type RemovalOutcome =
 /**
  * 完整删除流程。`askFirst=false` 用于批量清理——清单已经整体确认过，不再逐个问；
  * 但占用进程那一道照样逐个问：结束哪个程序必须让用户看到名字。
+ * `sessionId` 为 null：清单里没有会话的 worktree（agent 在终端里自己建的），按目录删。
  */
 export async function runWorktreeRemoval(
   t: Dict,
-  sessionId: number,
+  sessionId: number | null,
   status: Pick<WorktreeStatusDto, "path" | "branch" | "ignored">,
   askFirst = true,
 ): Promise<RemovalOutcome> {
@@ -99,8 +101,10 @@ export async function runWorktreeRemoval(
     // 后端只结束用户在确认框里看过的那批进程：确认后又冒出新进程时它会再返回占用清单，
     // 这里就再问一次（最多三轮，防止有进程不停地重新拉起）。
     const expected = status.path ?? "";
+    const remove = (pids: number[]) =>
+      sessionId == null ? removeWorktreePath(expected, pids) : removeSessionWorktree(sessionId, expected, pids);
     let confirmed: number[] = [];
-    let result = await removeSessionWorktree(sessionId, expected, confirmed);
+    let result = await remove(confirmed);
     for (let round = 0; !result.removed && result.blockers.length > 0; round += 1) {
       if (round >= 3) return { kind: "failed", message: t.worktree.busyLoop };
       const names = result.blockers.map((p) => `${p.name} (${p.pid})`).join("\n");
@@ -111,7 +115,7 @@ export async function runWorktreeRemoval(
       });
       if (!kill) return { kind: "cancelled" };
       confirmed = result.blockers.map((p) => p.pid);
-      result = await removeSessionWorktree(sessionId, expected, confirmed);
+      result = await remove(confirmed);
     }
     if (!result.removed) return { kind: "failed", message: t.worktree.reason.unknown };
     return { kind: "removed", branchDeleted: result.branchDeleted };
@@ -121,7 +125,8 @@ export async function runWorktreeRemoval(
 }
 
 /**
- * 批量清理已完成会话的 worktree（会话管理页和侧栏「已完成」页共用；手机端走后者）。
+ * 批量清理已合并的 worktree（会话管理页和侧栏「已完成」页共用；手机端走后者）。清单是 Meowo 知道的
+ * 全部 worktree：已完成会话的，加上会话所在仓库里没有会话的（agent 在终端里自己建的）。
  * 清单整体确认一次，之后逐个删；某个 worktree 有程序占着时仍会单独问——结束哪个程序
  * 必须让用户看到名字。返回给用户看的结果文字。
  */
@@ -138,8 +143,9 @@ export async function runBatchCleanup(t: Dict): Promise<string> {
     }
     const lines = ready.map((item) => {
       const name = item.sessionIds.map((id) => titles.get(id)).find(Boolean);
+      const merged = item.status.containedIn ? `\n    ${t.worktree.containedIn(item.status.containedIn)}` : "";
       const extra = item.status.ignored.length > 0 ? `\n    ${t.worktree.ignoredInline(item.status.ignored.join(", "))}` : "";
-      return `• ${name ? `${name} — ` : ""}${item.status.path ?? ""} (${item.status.branch ?? ""})${extra}`;
+      return `• ${name ? `${name} — ` : ""}${item.status.path ?? ""} (${item.status.branch ?? ""})${merged}${extra}`;
     });
     const yes = await appConfirm(t.worktree.batchMessage(lines.join("\n"), all.length - ready.length), {
       title: t.worktree.batchTitle,
@@ -150,7 +156,7 @@ export async function runBatchCleanup(t: Dict): Promise<string> {
     let ok = 0;
     const failures: string[] = [];
     for (const item of ready) {
-      const outcome = await runWorktreeRemoval(t, item.sessionIds[0], item.status, false);
+      const outcome = await runWorktreeRemoval(t, item.sessionIds[0] ?? null, item.status, false);
       if (outcome.kind === "removed") ok += 1;
       else if (outcome.kind === "failed") failures.push(t.worktree.batchFailedItem(item.status.path ?? "", outcome.message));
     }

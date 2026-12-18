@@ -44,9 +44,12 @@ pub mod id;
 pub mod images;
 pub mod install;
 pub mod install_guide;
+pub mod journal_only;
 pub mod launch;
 pub mod launch_options;
 pub mod mcp_config;
+pub mod owned_flags;
+pub mod memory_scope;
 pub mod lead_install;
 pub mod lead_paths;
 pub mod plugins;
@@ -61,6 +64,7 @@ pub mod retired;
 pub mod rules;
 pub mod screen;
 pub mod settings;
+pub mod tool_semantics;
 pub mod transcript;
 pub mod trust;
 pub mod variant;
@@ -73,7 +77,7 @@ pub use account::{
     Account, AccountCap, ApiKeyLoginCap, ProviderUsage, UsageKind, UsageLane, USAGE_EXPIRED, USAGE_NETWORK,
     USAGE_RATE_LIMITED, USAGE_SERVER, USAGE_UNSUPPORTED,
 };
-pub use auth::{AuthScheme, CredentialSource, OAuthRefresh};
+pub use auth::{AuthScheme, CredentialSource, LoginEntry, OAuthRefresh};
 pub use caps::{
     BackgroundControl, BackgroundEndpoint, ContextUsage, HookContext, RuntimeCap, SessionRuntime,
     StopOutputs, TelemetryCap,
@@ -102,20 +106,21 @@ pub use ports::{Body, HttpError, HttpPort, HttpRequest, KeychainPort, NoKeychain
 pub use profile::ProfileSpec;
 pub use proxy::{is_socks, ProxySpec};
 pub use registry::{
-    all, by_id, installation, is_agent_process, resolve, AgentPlugin, ForkMode, HookPayload, McpApproval, McpAttach,
+    all, by_id, installation, is_agent_process, resolve, AgentPlugin, CompactionKnobs, CompactionPrefs, ForkMode, HookPayload, McpApproval, McpAttach,
     ModelCatalogEntry, ModelPreset, resolve_session_args, declared_model, DEFAULT_ID,
 };
 pub use relay::{
-    RelayCap, RelayConfig, RelayEnvOption, RelayModelAuth, RelayModelRequest, RelayOption,
+    profile_model_list, RelayCap, RelayConfig, RelayEnvOption, RelayModelAuth, RelayModelRequest, RelayOption,
     RelaySuggestionGroup, RelayUi,
 };
 pub use transcript::{
     default_resolve_cwd, read_chat_delta, read_chat_delta_paged, read_chat_window, AgentMode,
     ChatDelta, ChatItem, ChatLineMark, ChatWindow, ToolSideImages, TranscriptCache, TranscriptEvent,
-    TranscriptInfo, TranscriptParser, TranscriptSpec, TurnError,
+    TokenTimeline, TokenTotals, TranscriptInfo, TranscriptParser, TranscriptSpec, TurnError,
 };
+pub use transcript::exact_token_timeline;
 pub use trust::{trust_key, TrustPreset, WorkspaceTrustSpec};
-pub use variant::{DataDirSpec, Installation, Variant};
+pub use variant::{DataDirSpec, Installation, LogoutPlan, Variant};
 pub use wiring::{backup_once, wire_hooks, WiringCap, WiringContext};
 
 use std::path::{Path, PathBuf};

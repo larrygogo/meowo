@@ -14,7 +14,6 @@ import {
   type MutableRefObject,
   type SetStateAction,
 } from "react";
-import { listen } from "@tauri-apps/api/event";
 import {
   awaitingInteractionSessions,
   pendingInteraction,
@@ -25,14 +24,16 @@ import {
 } from "../../api";
 import { asRuntimeApproval, asRuntimeRequest, runtimeRequestBrokerLive } from "./runtimeRequest";
 import { approvalEndedNotice, hasNoDeadline } from "./requestCard";
+import { useTauriEvent } from "../../hooks/useTauriEvent";
 import { useT } from "../../i18n";
 import { remoteUi } from "../../remoteMode";
 import { WINDOW_CLOSE_CANCELLED_EVENT } from "./windowClose";
+import { NO_SESSION_SCOPE, useSessionState, type SessionScope } from "./sessionScope";
 
 /** 远程审批租约续约周期（ms）。须显著小于后端 REMOTE_CONSUMER_TTL_MS(60s),留足网络抖动余量。 */
 export const REMOTE_CONSUMER_HEARTBEAT_MS = 20_000;
 
-export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setView, setSendError, onProcessRestart }: {
+export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setView, setSendError, onProcessRestart, scope = NO_SESSION_SCOPE }: {
   sessionId: number;
   /** 当前会话 id 的实时镜像（mount-once 监听里的闭包 state 是过期值）。 */
   activeSessionRef: MutableRefObject<number>;
@@ -41,13 +42,15 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
   setSendError: Dispatch<SetStateAction<string>>;
   /** 会话的托管进程换了代（轮询里的 ptyGeneration 变了）。手机页收不到 pty-restarted 事件，靠这条知道。 */
   onProcessRestart?: () => void;
+  /** 会话级状态的归零登记处：审批卡与「broker 接管了审批」换会话即清（ChatWindow 传；RequestDock 不传）。 */
+  scope?: SessionScope;
 }) {
   const onProcessRestartRef = useRef(onProcessRestart);
   onProcessRestartRef.current = onProcessRestart;
   // 上一次轮询看到的进程代次。换会话后的第一次只记基线，不算换代。
   const generationRef = useRef<{ session: number; value: number } | null>(null);
   const t = useT();
-  const [approval, setApproval] = useState<RuntimeRequest | null>(null);
+  const [approval, setApproval] = useSessionState<RuntimeRequest | null>(scope, null);
   // 实时镜像：pending-approval-cleared 的 mount-once 监听里要判「卡是否还挂着」，
   // 闭包 state 是过期值。tRef 同理（提示文案随界面语言）。
   const approvalLiveRef = useRef<RuntimeRequest | null>(null);
@@ -111,7 +114,7 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
   // 回落 TUI），所以这里是兜底：切换竞态期间、以及消费者已注册在别的会话时到达的请求。
   // 只进不出会越攒越多——clear 事件、切到该会话、请求落到当前会话三条路径都负责摘除。
   const [approvalAwaitingIds, setApprovalAwaitingIds] = useState<ReadonlySet<number>>(() => new Set());
-  const [brokerOwnsReview, setBrokerOwnsReview] = useState(false);
+  const [brokerOwnsReview, setBrokerOwnsReview] = useSessionState(scope, false);
 
   useEffect(() => {
     if (sessionId <= 0) return;
@@ -234,6 +237,7 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
     };
     tick();
     return () => { cancelled = true; window.clearTimeout(timer); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, [sessionId, setSendError]);
 
   // 远程徽标扫描:pending-approval 系 push 事件到不了浏览器,非当前会话的审批/题面
@@ -270,68 +274,61 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
     };
   }, []);
 
-  useEffect(() => {
-    let unApproval: (() => void) | undefined;
-    let unCleared: (() => void) | undefined;
-    let cancelled = false;
-    listen<PendingApproval | RuntimeRequest>("pending-approval", (event) => {
-      pushProvenRef.current = true;
-      if (event.payload.sessionId === activeSessionRef.current) {
-        setApprovalAwaitingIds((prev) => {
-          if (!prev.has(event.payload.sessionId)) return prev;
-          const next = new Set(prev);
-          next.delete(event.payload.sessionId);
-          return next;
-        });
-        setBrokerOwnsReview(true);
-        setApproval(asRuntimeApproval(event.payload));
-        // 用户正在终端视图里操作时别把界面切回对话（焦点在 xterm，切换会打断输入）；
-        // 不在终端才拉回来——审批卡在对话页，没人看就等于卡住。
-        if (viewRef.current !== "terminal") setView("chat");
-      } else {
-        // 别的会话要授权：不切窗不抢焦点（后端只闪任务栏），侧边栏亮徽标等用户自己过去。
-        setApprovalAwaitingIds((prev) => {
-          if (prev.has(event.payload.sessionId)) return prev;
-          const next = new Set(prev);
-          next.add(event.payload.sessionId);
-          return next;
-        });
-      }
-    }).then((fn) => { if (cancelled) fn(); else unApproval = fn; }).catch(() => {});
-    // endedStatus：外部审批（对话界面宿主）被撤回或超时时后端带上，提示条照实说「已取消 / 已过期」。
-    listen<PendingApproval & { endedStatus?: "cancelled" | "expired" }>("pending-approval-cleared", (event) => {
-      pushProvenRef.current = true;
+  useTauriEvent<PendingApproval | RuntimeRequest>("pending-approval", (event) => {
+    pushProvenRef.current = true;
+    if (event.payload.sessionId === activeSessionRef.current) {
       setApprovalAwaitingIds((prev) => {
         if (!prev.has(event.payload.sessionId)) return prev;
         const next = new Set(prev);
         next.delete(event.payload.sessionId);
         return next;
       });
-      if (event.payload.sessionId === activeSessionRef.current) {
-        // 卡还挂着时被 cleared = 在终端答掉 / 300s 超时回落——不是本窗口的 decideApproval
-        // （那条路先行 setApproval(null)，这里读到的已是 null）。凭空消失分不清是自己漏点
-        // 还是超时（与题面卡 questionExpired 同一课），说清卡去哪了。
-        if (
-          approvalLiveRef.current?.requestId === event.payload.requestId
-          && event.payload.requestId !== answeringApprovalIdRef.current
-        ) {
-          setSendError(approvalEndedNotice(event.payload.endedStatus, tRef.current));
-        }
-        setApproval((current) => current?.requestId === event.payload.requestId ? null : current);
-        setLiveQuestionId((current) => (current === event.payload.requestId ? null : current));
-        // 对话界面宿主的提问被中断（取消）：照实说「已取消」，不等轮询发现题面没了再说成「在别处处理」。
-        if (event.payload.endedStatus === "cancelled") {
-          setStructuredQuestion((current) => {
-            if (current?.requestId !== event.payload.requestId) return current;
-            setSendError(tRef.current.chat.questionCancelledNotice);
-            return null;
-          });
-        }
+      setBrokerOwnsReview(true);
+      setApproval(asRuntimeApproval(event.payload));
+      // 用户正在终端视图里操作时别把界面切回对话（焦点在 xterm，切换会打断输入）；
+      // 不在终端才拉回来——审批卡在对话页，没人看就等于卡住。
+      if (viewRef.current !== "terminal") setView("chat");
+    } else {
+      // 别的会话要授权：不切窗不抢焦点（后端只闪任务栏），侧边栏亮徽标等用户自己过去。
+      setApprovalAwaitingIds((prev) => {
+        if (prev.has(event.payload.sessionId)) return prev;
+        const next = new Set(prev);
+        next.add(event.payload.sessionId);
+        return next;
+      });
+    }
+  });
+  // endedStatus：外部审批（对话界面宿主）被撤回或超时时后端带上，提示条照实说「已取消 / 已过期」。
+  useTauriEvent<PendingApproval & { endedStatus?: "cancelled" | "expired" }>("pending-approval-cleared", (event) => {
+    pushProvenRef.current = true;
+    setApprovalAwaitingIds((prev) => {
+      if (!prev.has(event.payload.sessionId)) return prev;
+      const next = new Set(prev);
+      next.delete(event.payload.sessionId);
+      return next;
+    });
+    if (event.payload.sessionId === activeSessionRef.current) {
+      // 卡还挂着时被 cleared = 在终端答掉 / 300s 超时回落——不是本窗口的 decideApproval
+      // （那条路先行 setApproval(null)，这里读到的已是 null）。凭空消失分不清是自己漏点
+      // 还是超时（与题面卡 questionExpired 同一课），说清卡去哪了。
+      if (
+        approvalLiveRef.current?.requestId === event.payload.requestId
+        && event.payload.requestId !== answeringApprovalIdRef.current
+      ) {
+        setSendError(approvalEndedNotice(event.payload.endedStatus, tRef.current));
       }
-    }).then((fn) => { if (cancelled) fn(); else unCleared = fn; }).catch(() => {});
-    return () => { cancelled = true; unApproval?.(); unCleared?.(); };
-    // eslint 语义上 setView/setSendError 是稳定 setter、ref 是稳定引用,mount-once 成立。
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- 只在挂载时订阅一次，用到的 setter 与 ref 引用稳定
+      setApproval((current) => current?.requestId === event.payload.requestId ? null : current);
+      setLiveQuestionId((current) => (current === event.payload.requestId ? null : current));
+      // 对话界面宿主的提问被中断（取消）：照实说「已取消」，不等轮询发现题面没了再说成「在别处处理」。
+      if (event.payload.endedStatus === "cancelled") {
+        setStructuredQuestion((current) => {
+          if (current?.requestId !== event.payload.requestId) return current;
+          setSendError(tRef.current.chat.questionCancelledNotice);
+          return null;
+        });
+      }
+    }
+  });
 
   // AskUserQuestion 题面直达。事件与 chat-session-changed 存在竞态（后端先切窗再发题面，
   // 前端两个事件到达顺序不保证）：无论当下会话是否匹配都先暂存进 ref，会话切换完成的
@@ -341,38 +338,36 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
   // 顺序竞态。窗口留长了就成了幽灵卡的来源——答完收卡后切走再切回来，effect 会把
   // 早已了结的问题重新弹出来（实测踩过）。
   const lastInteractiveQuestionRef = useRef<{ payload: RuntimeRequest; at: number } | null>(null);
+  useTauriEvent<PendingApproval | RuntimeRequest>("interactive-question", (event) => {
+    pushProvenRef.current = true;
+    const payload = asRuntimeRequest(event.payload);
+    lastInteractiveQuestionRef.current = { payload, at: Date.now() };
+    if (payload.sessionId === activeSessionRef.current) {
+      // 题面卡就是处理面：抑制 pendingReview 的「去终端处理」降级卡（与 broker 审批同理）。
+      setBrokerOwnsReview(true);
+      setStructuredQuestion(payload);
+      // push 到卡出现、用户在下一轮 poll 前就点收起时，liveQuestionId 还停在上一题
+      // 的值（或 null），折叠条会被判死秒清——push 这条路径同样要同步（复核指出）。
+      setLiveQuestionId(payload.requestId);
+      // 与审批一致：用户正在终端视图操作时不抢（提问卡两视图都渲染，人在哪边都能看见
+      // 能作答），否则拉回对话页。
+      if (viewRef.current !== "terminal") setView("chat");
+    } else {
+      // 别的会话在提问：与审批同策略（后端不切窗只闪任务栏），侧栏亮徽标等用户自己
+      // 过去；过去后题面靠 pendingInteraction 轮询从后端表里取回。
+      setApprovalAwaitingIds((prev) => {
+        if (prev.has(payload.sessionId)) return prev;
+        const next = new Set(prev);
+        next.add(payload.sessionId);
+        return next;
+      });
+    }
+  });
+  // 会话切换：清掉旧会话的审批与题面卡（不传 scope 的调用方也能安全隔离）；竞态暂存的题面若属于新会话（事件先于切换抵达）则领养。
   useEffect(() => {
-    let un: (() => void) | undefined;
-    let cancelled = false;
-    listen<PendingApproval | RuntimeRequest>("interactive-question", (event) => {
-      pushProvenRef.current = true;
-      const payload = asRuntimeRequest(event.payload);
-      lastInteractiveQuestionRef.current = { payload, at: Date.now() };
-      if (payload.sessionId === activeSessionRef.current) {
-        // 题面卡就是处理面：抑制 pendingReview 的「去终端处理」降级卡（与 broker 审批同理）。
-        setBrokerOwnsReview(true);
-        setStructuredQuestion(payload);
-        // push 到卡出现、用户在下一轮 poll 前就点收起时，liveQuestionId 还停在上一题
-        // 的值（或 null），折叠条会被判死秒清——push 这条路径同样要同步（复核指出）。
-        setLiveQuestionId(payload.requestId);
-        // 与审批一致：用户正在终端视图操作时不抢（提问卡两视图都渲染，人在哪边都能看见
-        // 能作答），否则拉回对话页。
-        if (viewRef.current !== "terminal") setView("chat");
-      } else {
-        // 别的会话在提问：与审批同策略（后端不切窗只闪任务栏），侧栏亮徽标等用户自己
-        // 过去；过去后题面靠 pendingInteraction 轮询从后端表里取回。
-        setApprovalAwaitingIds((prev) => {
-          if (prev.has(payload.sessionId)) return prev;
-          const next = new Set(prev);
-          next.add(payload.sessionId);
-          return next;
-        });
-      }
-    }).then((fn) => { if (cancelled) fn(); else un = fn; }).catch(() => {});
-    return () => { cancelled = true; un?.(); };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- 只在挂载时订阅一次，用到的 setter 引用稳定
-  // 会话切换：清掉旧会话的题面卡；竞态暂存的题面若属于新会话（事件先于切换抵达）则领养。
-  useEffect(() => {
+    setApproval(null);
+    setBrokerOwnsReview(false);
+    answeringApprovalIdRef.current = null;
     // 徽标的使命是「把人带过来」，人到了就退场——审批经 pending-approval-cleared 也会清，
     // 但轮询取回（事件错过）与题面（无 cleared 事件）两条路都只能靠这里收尾。
     setApprovalAwaitingIds((prev) => {
@@ -390,6 +385,7 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
       setStructuredQuestion(null);
       setLiveQuestionId(null);
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, [sessionId]);
 
   return {

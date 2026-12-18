@@ -10,7 +10,7 @@ vi.mock("../../api", async (importOriginal) => ({
 }));
 
 import { leaveRows, NewRowsContext, NOT_SEEN, resetNewRowsMemory, returnRows, settleRows, useNewRowsMarker, type RowsView } from "./newRows";
-import { countsAsUnseen } from "./useStickToBottom";
+import { unseenKind } from "./useStickToBottom";
 import { ChatCwdContext } from "./ToolActivity";
 import { Transcript } from "./Transcript";
 import { JournalTranscript } from "../chatsession/JournalTranscript";
@@ -25,7 +25,7 @@ const user = (id: string, s: number, text = "问"): ChatItem => ({ type: "user_t
 const say = (id: string, s: number, text = "答"): ChatItem => ({ type: "assistant_text", id, timestamp: at(s), text });
 const tool = (id: string, s: number): ChatItem => ({ type: "tool_use", id, timestamp: at(s), name: "Bash", kind: "run", summary: "{}" } as ChatItem);
 const stampOf = (item: ChatItem) => (item.timestamp ? Date.parse(item.timestamp) : null);
-const viewOf = (items: ChatItem[]): RowsView<ChatItem> => ({ items, idOf: (item) => item.id, counts: countsAsUnseen, stampOf });
+const viewOf = (items: ChatItem[]): RowsView<ChatItem> => ({ items, idOf: (item) => item.id, kind: unseenKind, stampOf });
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -83,7 +83,7 @@ describe("认出离开期间的第一条新消息", () => {
 });
 
 /** 一个最小的时间线页：一条条画消息，滚动区几何由测试钉上。 */
-function Page({ sessionKey, items, visible = true, reveal }: { sessionKey: string; items: ChatItem[]; visible?: boolean; reveal: (el: HTMLElement, unseen: number) => void }) {
+function Page({ sessionKey, items, visible = true, reveal }: { sessionKey: string; items: ChatItem[]; visible?: boolean; reveal: (el: HTMLElement, fromId: string) => void }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const view = useMemo(() => viewOf(items), [items]);
   const marker = useNewRowsMarker({ memoryKey: sessionKey, view, visible, scrollRef, reveal });
@@ -115,7 +115,7 @@ describe("回到会话", () => {
     expect(line?.nextElementSibling?.textContent).toContain("离开时写的");
     expect(reveal).toHaveBeenCalledTimes(1);
     expect(reveal.mock.calls[0][0]).toBe(line);
-    expect(reveal.mock.calls[0][1]).toBe(2);
+    expect(reveal.mock.calls[0][1]).toBe("a2");
   });
 
   it("离开期间没有新消息：不画线，也不挪视口（照旧到底）", () => {
@@ -194,7 +194,7 @@ describe("回到会话", () => {
   });
 });
 
-function FoldPage({ sessionKey, items, reveal }: { sessionKey: string; items: ChatItem[]; reveal: (el: HTMLElement, unseen: number) => void }) {
+function FoldPage({ sessionKey, items, reveal }: { sessionKey: string; items: ChatItem[]; reveal: (el: HTMLElement, fromId: string) => void }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const view = useMemo(() => viewOf(items), [items]);
   const marker = useNewRowsMarker({ memoryKey: sessionKey, view, visible: true, scrollRef, reveal });

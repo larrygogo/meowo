@@ -9,7 +9,7 @@ import type { TurnActivity } from "./toolState";
 import { ChatCwdContext, toolSummary } from "./ToolActivity";
 import { useRememberedOpen } from "./foldMemory";
 import { NewRowsFoldMark } from "./newRows";
-import { isChoicesTool, isCompareTool, isFormTool, isViewTool } from "./imageTools";
+import { isChoicesTool, isCompareTool, isCopyTool, isFormTool, isViewTool } from "./imageTools";
 
 /// 连续活动的汇总块（对照 Kimi 的 ActivityRun）：两段正文之间 ≥2 条思考/工具收成一行摘要。
 /// 默认收起，进行中也收着：在跑时摘要写一句进行时的计数加最新调用（liveHead），停在审批、提问上写
@@ -44,6 +44,7 @@ function currentClause(steps: ProcessStep[], cwd: string | null, t: Dict, waitin
     if (isChoicesTool(item)) return { text: doing.choices, toolId: item.id };
     if (isFormTool(item)) return { text: doing.form, toolId: item.id };
     if (isViewTool(item)) return { text: doing.view, toolId: item.id };
+    if (isCopyTool(item)) return { text: doing.copy, toolId: item.id };
     const subject = clip(toolSummary(item, cwd).replace(/\/ /g, "/"));
     const verb = kind === "read" || kind === "edit" || kind === "write" || kind === "search" || kind === "web" ? doing[kind] : null;
     return { text: verb && subject ? verb(subject) : doing.other, toolId: item.id };
@@ -141,7 +142,8 @@ export const TurnFold = memo(function TurnFold({ id, steps, durationMs, activity
 
   const tools = steps.filter((step): step is Extract<ProcessStep, { kind: "tool" }> => step.kind === "tool");
   // 在跑（不是等批准）且有调用：组头写一句进行时的分类计数，后面小字是最新那次调用（见 liveHead）。
-  const live = activity === "running" && tools.length > 0 ? liveHead(tools, cwd, t) : null;
+  const activeTools = activity === "running" ? tools.filter(({ result }) => !result || result.background) : [];
+  const live = activeTools.length > 0 ? liveHead(activeTools, cwd, t) : null;
   if (live) {
     return (
       <div className={"turn-fold is-running is-live" + (open ? " is-open" : "")}>

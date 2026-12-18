@@ -3,7 +3,7 @@
  * 1) CLI 自举清单（`opencode models` 一类非交互子命令，agentModels）——最优先；
  * 2) 从 CLI 菜单学到的真实标签（modelLabels，随版本存取）；
  * 3) 插件内置别名（chatUi.model_presets）作为没学到之前的兜底。
- * 静默探测/菜单编排仍在 ChatWindow（与 sendText、终端 attention 交织），这里只管数据。
+ * 静默探测/菜单编排在 features/modelMode/useModelMenuOrchestration（与 sendText、终端 attention 交织），这里只管数据。
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { agentModelCatalog, agentModels, type ChatUi, type ModelCatalogEntry, type ModelPreset } from "../../api";
@@ -76,10 +76,13 @@ export function useModelPresets(provider: string | null, chatUi: ChatUi | null, 
 /// 用目录里的家族显示名改写预设标签（claude：`opus` → `Opus 5.5`，`opus[1m]` → `Opus 5.5 (1M)`）。
 /// 目录里没有的预设（opusplan 这类组合别名）保留原标签。
 /** 能内联选择的（claude）：CLI 现列的清单排在前面（顺序和名字都照它的 /model 菜单，含 Opus 4.8
- *  这类具体型号）；插件内置、清单里没有的组合别名（opusplan、opus[1m]）换好标签后接在后面。 */
+ *  这类具体型号）；插件内置、清单里没有的组合别名（opusplan、opus[1m]）换好标签后接在后面。
+ *  API 账号的清单来自中转站（entry.relay），只列它。 */
 export function mergeCatalogPresets(presets: ModelPreset[], catalog: readonly ModelCatalogEntry[]): ModelPreset[] {
   if (catalog.length === 0) return presets;
   const listed = catalog.map((entry) => ({ id: entry.id, label: entry.label }));
+  // API 账号：清单是中转站列的，内置的官方别名中转站未必认，不再接在后面。
+  if (catalog.some((entry) => entry.relay)) return listed;
   const rest = applyCatalogLabels(presets, catalog).filter((preset) => !catalog.some((entry) => entry.id === preset.id));
   return [...listed, ...rest];
 }

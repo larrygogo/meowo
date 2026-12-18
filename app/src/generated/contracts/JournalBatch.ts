@@ -14,6 +14,11 @@ cursor: number,
  */
 from: number, items: Array<JournalItem>, 
 /**
+ * 本页条目所属的回合行（`kind == "turn"`）里，因长回合超过一页而落在分页窗口之前的那些，
+ * 以及仍在运行中的回合行。单独放而不塞进 `items`，免得拉低分页下沿 `floor`（向上翻页会跳过中间条目）。
+ */
+turns?: Array<JournalItem>, 
+/**
  * true：界面丢掉手里的全部条目，以这一批为准（快照、清空）。
  */
 reset: boolean, 

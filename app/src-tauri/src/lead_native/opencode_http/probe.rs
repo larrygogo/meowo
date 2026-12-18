@@ -544,6 +544,7 @@ fn opencode_tui_lead_continuation_probe() {
             &LeadGateAnswerDto {
                 choice: "go".into(),
                 note: format!("After updating gate.json, reply with exactly {nonce1}"),
+                ..Default::default()
             },
             None,
         )?;
@@ -608,6 +609,7 @@ fn opencode_tui_lead_continuation_probe() {
                 &LeadGateAnswerDto {
                     choice: "go".into(),
                     note: format!("After updating gate.json, reply with exactly {nonce}"),
+                    ..Default::default()
                 },
                 None,
             );
@@ -760,6 +762,7 @@ fn opencode_tui_lead_continuation_probe() {
             &LeadGateAnswerDto {
                 choice: "go".into(),
                 note: format!("After updating gate.json, reply with exactly {nonce2}"),
+                ..Default::default()
             },
             None,
         )?;

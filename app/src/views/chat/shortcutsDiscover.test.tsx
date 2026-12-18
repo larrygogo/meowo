@@ -7,7 +7,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.resolve(nul
 vi.mock("../../platform", async (o) => ({ ...(await o<typeof import("../../platform")>()), isMac: () => false }));
 
 import { ShortcutList } from "./WindowModals";
-import { ChatTitleBar } from "./ChatTitleBar";
+import { TestTitleBar as ChatTitleBar } from "../../features/titleBar/testing";
 import { SourceControl } from "./SourceControl";
 import { zh } from "../../i18n/zh";
 

@@ -20,6 +20,7 @@ fn good() -> Facts {
         locked: false,
         nested: 0,
         hidden: 0,
+        contained_in: None,
     }
 }
 
@@ -173,8 +174,8 @@ fn 目录包含关系不把同前缀的兄弟目录算进去() {
 
 // ═══ 真实 git 仓库 ═══
 
-struct Sandbox {
-    root: PathBuf,
+pub(crate) struct Sandbox {
+    pub(crate) root: PathBuf,
 }
 
 impl Drop for Sandbox {
@@ -185,7 +186,7 @@ impl Drop for Sandbox {
     }
 }
 
-fn run(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn run(dir: &Path, args: &[&str]) -> String {
     let out = StdCommand::new("git")
         .arg("-C")
         .arg(dir)
@@ -223,15 +224,15 @@ fn count_files(dir: &Path) -> usize {
 
 /// 远端（bare）+ 主检出 + 一个 linked worktree（分支 feat/done，已推到远端），
 /// worktree 里的 node_modules 是指向主检出 `deps/` 的链接，和真实项目一样被 .gitignore 忽略。
-struct Fixture {
-    _sandbox: Sandbox,
-    main: PathBuf,
-    remote: PathBuf,
-    wt: PathBuf,
-    deps: PathBuf,
+pub(crate) struct Fixture {
+    pub(crate) _sandbox: Sandbox,
+    pub(crate) main: PathBuf,
+    pub(crate) remote: PathBuf,
+    pub(crate) wt: PathBuf,
+    pub(crate) deps: PathBuf,
 }
 
-fn fixture(tag: &str) -> Fixture {
+pub(crate) fn fixture(tag: &str) -> Fixture {
     let root = std::env::temp_dir().join(format!(
         "meowo-wt-{tag}-{}-{}",
         std::process::id(),
@@ -308,11 +309,11 @@ fn merged(head: String) -> impl Fn(&Path) -> PrLookup {
 }
 
 /// 测试里「用户在确认框看到的目录」就是此刻解析出的 worktree 根目录。
-fn top_of(dir: &Path) -> String {
+pub(crate) fn top_of(dir: &Path) -> String {
     run(dir, &["rev-parse", "--show-toplevel"])
 }
 
-fn nobody(_: &str) -> u32 {
+pub(crate) fn nobody(_: &str) -> u32 {
     0
 }
 
@@ -806,7 +807,7 @@ fn 确认时看到的目录和此刻解析出的不一致时拒绝() {
 
 // ═══ 没有 gh 时的本地判定（2026-11-10 关卡 Q-no-gh） ═══
 
-fn no_gh(_: &Path) -> PrLookup {
+pub(crate) fn no_gh(_: &Path) -> PrLookup {
     PrLookup::Unavailable
 }
 

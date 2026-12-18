@@ -126,7 +126,6 @@ const ITEMS: Item[] = [
   { before: "外观 · 外观模式", field: "theme", sec: "appearance", label: zh.settings.theme },
   { before: "外观 · 界面缩放", field: "ui_scale", sec: "appearance", label: zh.settings.fontSize },
   { before: "外观 · 对话内容宽度", field: "chat_content_width", sec: "appearance", label: zh.settings.chatWidth },
-  { before: "外观 · 消息自动折叠", field: "chat_fold_turns", sec: "appearance", label: zh.settings.turnFolding, toggle: zh.settings.turnFolding },
   { before: "外观 · 灵动岛 · 极简模式", field: "island_strip", sec: "appearance", label: zh.settings.islandStrip, toggle: zh.settings.islandStrip },
   { before: "外观 · 灵动岛 · 避开最大化窗口", field: "island_auto_strip", sec: "appearance", label: zh.settings.islandAutoStrip, toggle: zh.settings.islandAutoStrip },
   { before: "外观 · 灵动岛 · 收起时显示", field: "island_compact", sec: "appearance", label: zh.settings.islandCompact },
@@ -265,11 +264,11 @@ describe("有意移除的项：哪个分区都没有，搜也搜不到", () => {
 });
 
 describe("分区结构", () => {
-  it("导航 10 项分四组：AI 能力（Agent、AI 提供商账号）→ 初始设置 → 界面 → 其他", async () => {
+  it("导航 11 项分四组：AI 能力（Agent、AI 提供商账号）→ 初始设置 → 界面 → 其他", async () => {
     render(<About />);
     await screen.findByPlaceholderText(zh.settings.searchPlaceholder);
     const labels = Array.from(document.querySelectorAll(".side-nav .nav-item span:not(.nav-tag)")).map((el) => el.textContent);
-    expect(labels).toEqual(["Agent", "AI 提供商账号", "通用", "会话", "集成", "移动端", "外观", "通知", "快捷键", "关于"]);
+    expect(labels).toEqual(["Agent", "AI 提供商账号", "通用", "记忆", "会话", "集成", "移动端", "外观", "通知", "快捷键", "关于"]);
     expect(Array.from(document.querySelectorAll(".side-nav-group-title")).map((el) => el.textContent)).toEqual(["AI 能力", "初始设置", "界面", "其他"]);
     // 「AI 提供商账号」带「可选」标签：不配也能用。
     expect(document.querySelector(".side-nav .nav-item .nav-tag-muted")?.textContent).toBe(zh.settings.optionalTag);

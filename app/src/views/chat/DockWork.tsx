@@ -5,7 +5,9 @@
 /// 只交数据，入口何时出现（dockEntries）是可单测的纯函数。
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { probeSubagentStates, type ChatItem, type ChatHistory } from "../../api";
+import { recordSubagentSteps, useSubagentStepProbe } from "./subagentActivity";
 import { buildTranscriptTodos, type TaskUpdateCache, type TranscriptTodo } from "../../chat/transcriptTodos";
 import { pushEscLayer } from "../../escLayers";
 import { swallowDismissClick } from "../../dismissClick";
@@ -15,7 +17,9 @@ import { latestPlan, latestPlanReviewed, PlanPanel } from "./PlanPanel";
 import { collectBackgroundTasks, TasksDockPanel, type BackgroundTask, type TaskProbe } from "./TasksPanel";
 import { TodoListItems, type TodoRow } from "./TodoPanel";
 import { requestOpenSubagent } from "./openSubagent";
-import { LeadGateCard, LeadPanel, LeadPill, useLeadTask, type LeadTaskState } from "./LeadPanel";
+import { LeadGateCard, LeadPanel, LeadPill, leadTaskTitle, useLeadTask, type LeadTaskState } from "./LeadPanel";
+import { BottomSheet } from "./BottomSheet";
+import { useRemotePhone } from "./useMediaQuery";
 import { ASSUME_LIVE, type SessionLive } from "./toolState";
 import type { PanelState } from "./panelTabs";
 import { remoteUi } from "../../remoteMode";
@@ -129,6 +133,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   loading: boolean;
 }) {
   const t = useT();
+  const phone = useRemotePhone();
   const items = givenItems ?? NO_ITEMS;
   const [panel, setPanel] = useState<Panel | null>(null);
   const toggle = (next: Panel) => setPanel((current) => (current === next ? null : next));
@@ -167,6 +172,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   useEffect(() => { taskUpdateCacheRef.current = new Map(); }, [sessionId]);
   // 子代理面板的 token 与最初委派的说明：向侧车实测（probe_subagent_states），拿不到的 provider 不显示。
   const probeSubagents = useCallback((ids: string[]) => probeSubagentStates(sessionId, ids).then((probes) => {
+    recordSubagentSteps(sessionId, probes);
     const out: Record<string, TaskProbe> = {};
     for (const [id, probe] of Object.entries(probes)) out[id] = { tokens: probe.tokens, description: probe.description };
     return out;
@@ -186,6 +192,13 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
     // eslint-disable-next-line react-hooks/exhaustive-deps -- live 是每次渲染新建的对象，按它的两个字段比
     [items, facts, history?.plan, planMode, planPending, live?.activity, live?.alive],
   );
+  // 对话里在跑的子任务行要显示它此刻在做的一步：这里统一探测一次（续上的子任务没有对应的子任务块，不探测）。
+  const runningSubagentIds = useMemo(
+    () => backgroundTasks.subagents.filter((task) => task.state === "run" && !task.resumed).map((task) => task.id),
+    [backgroundTasks],
+  );
+  // 子任务面板开着时它自己每 5 秒探测一次（要用量），顺带记下当前一步；这一路让给它，不两路同时读侧车。
+  useSubagentStepProbe(sessionId, runningSubagentIds, panel === "subagents" && backgroundTasks.subagents.length > 0);
 
   // 开着的面板：Esc 关（走层栈，审批卡的 Esc 不抢）；点面板外关（对照 Kimi 的 ChatDock）。
   // 入口胶囊本身除外：它的 click 自己负责开合，若这里先在 pointerdown 关掉，随后的 click
@@ -265,6 +278,9 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
       ? <TasksDockPanel key="subagents" title={t.chat.tasksSubagents} icon={<SparklesPillIcon className="dock-work-title-icon" />} tasks={backgroundTasks.subagents} onClose={close} probe={probeSubagents}
           onOpen={(task) => { if (requestOpenSubagent(task.id)) close(); }} />
     : null;
+  // 手机不再把 Lead 挤在胶囊和输入框上方：可视区全高交给面板，正文独立滚动。
+  // portal 到 body 避免输入框的 backdrop-filter 变成 fixed 包含块；Esc 仍由上面的 dock 层统一处理。
+  const leadPhoneOpen = phone && panel === "lead" && !!leadTask && !leadInPanel;
   return (
     <>
       {/* 关卡卡片挪进了侧边面板的 Lead 页签：页签不在眼前（面板收起或在看别的页签）时，这里留一行
@@ -278,7 +294,13 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
       )}
       {/* 面板的锚点：零高、紧贴胶囊行上方（在关卡卡片之后），面板从这里向上弹，盖在关卡卡片上，
           而不是顶到关卡卡片上面去。 */}
-      {panel && <div className="dock-work-anchor" ref={anchorRef}>{openPanel}</div>}
+      {panel && <div className="dock-work-anchor" ref={anchorRef}>{leadPhoneOpen ? null : openPanel}</div>}
+      {leadPhoneOpen && createPortal(
+        <BottomSheet className="lead-sheet" title={leadTaskTitle(leadTask)} onClose={close} ownsEscape={false}>
+          {openPanel}
+        </BottomSheet>,
+        document.body,
+      )}
       {!loading && (
         <div className="dock-workbar">
           {leadTask && (leadTab && leadInPanel

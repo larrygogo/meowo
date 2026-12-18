@@ -1,0 +1,173 @@
+/* 小图按自身尺寸收拢弹窗。缩放和编辑只改变画布内的内容。 */
+.chat-modal.chat-annotator {
+  width: fit-content;
+  max-width: calc(100vw - 24px);
+  max-height: calc(var(--app-height, 100dvh) - 32px);
+  padding: var(--sp-12);
+  gap: var(--sp-12);
+}
+.chat-annotator-head, .chat-annotator-tools, .chat-annotator-zoom, .chat-annotator-note {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+}
+.chat-annotator-head {
+  flex-wrap: wrap;
+  padding-inline: var(--sp-4);
+  gap: var(--sp-8);
+  color: var(--cc-text);
+}
+.chat-annotator-size {
+  color: var(--cc-text-dim);
+  font-size: var(--text-xs);
+}
+.chat-annotator-tools { margin-left: auto; }
+.chat-annotator-zoom {
+  background: var(--fill-hover);
+  border-radius: var(--radius-md);
+  padding: var(--sp-2);
+  gap: 0;
+}
+.chat-annotator .icon-btn { width: var(--icon-button-sm); height: var(--icon-button-sm); }
+.chat-annotator .icon-btn[aria-pressed="true"] { background: var(--fill-selected); color: var(--cc-text); }
+.chat-annotator .chat-annotator-percent {
+  width: 4em;
+  font-size: var(--text-xs);
+  color: var(--cc-text);
+  font-variant-numeric: tabular-nums;
+}
+.chat-annotator-stage {
+  position: relative;
+  width: var(--annotation-width);
+  height: var(--annotation-height);
+  min-height: 96px;
+  max-width: 100%;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background-color: var(--cc-code-bg);
+  background-image: radial-gradient(var(--line-strong) 0.7px, transparent 0.9px);
+  background-size: 16px 16px;
+}
+.chat-annotator-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+.chat-annotator-sheet { position: absolute; transition-property: none; }
+.chat-annotator-sheet canvas { display: block; cursor: crosshair; transition-property: none; }
+.chat-annotator-viewport.is-panning canvas { cursor: grab; }
+.chat-annotator-viewport.is-panning:active canvas { cursor: grabbing; }
+.chat-annotator-viewport.is-panning .chat-annotator-badge { pointer-events: none; }
+.chat-annotator-box {
+  position: absolute;
+  pointer-events: none;
+  transition-property: none;
+  outline: 2px solid var(--annotation-color);
+  outline-offset: -1px;
+  border-radius: var(--radius-xs);
+}
+.chat-annotator-box.is-active { background: color-mix(in srgb, var(--annotation-color) 6%, transparent); }
+.chat-annotator-badge {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  pointer-events: auto;
+  bottom: 100%;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 var(--sp-3);
+  border: none;
+  border-radius: var(--radius-sm) var(--radius-sm) var(--radius-sm) 0;
+  background: var(--annotation-color);
+  color: white;
+  cursor: pointer;
+  font-size: var(--text-xs);
+  font-weight: var(--fw-semibold);
+}
+.chat-annotator-badge:hover { filter: brightness(1.12); }
+.chat-annotator-note {
+  position: absolute;
+  padding: var(--sp-6);
+  width: min(300px, calc(100% - 16px));
+  background: var(--cc-menu-bg);
+  box-shadow: var(--edge-float), var(--shadow-menu);
+  border-radius: var(--radius-lg);
+}
+.chat-annotator-note input {
+  flex: 1;
+  min-width: 0;
+  padding: 0 var(--sp-6);
+  height: var(--btn-h-md);
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--cc-text);
+  outline: none;
+}
+.chat-annotator-note .icon-btn:hover { color: var(--cc-err-text); }
+.chat-annotator-note .btn-primary {
+  display: grid;
+  place-items: center;
+  width: var(--btn-h-md);
+  height: var(--btn-h-md);
+  border: 0;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+.chat-annotator .chat-modal-actions { align-items: center; }
+.chat-annotator-modes {
+  margin-right: auto;
+  display: flex;
+  gap: var(--sp-4);
+  align-items: center;
+}
+.chat-annotator-modes button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-6);
+  height: var(--btn-h-lg);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--cc-text-dim);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.chat-annotator-modes button[aria-pressed] { padding: 0 var(--sp-10); }
+.chat-annotator-modes button:hover:not(:disabled) { background: var(--fill-hover); }
+.chat-annotator-modes button[aria-pressed="true"] { background: var(--fill-selected); color: var(--cc-text); }
+.chat-annotator .ns-btn { flex: none; }
+.chat-annotator-gesture { display: none; }
+@media (pointer: coarse) {
+  .chat-annotator-gesture {
+    display: block;
+    font-size: var(--text-xs);
+    color: var(--cc-text-dim);
+    text-align: center;
+  }
+  .chat-annotator-badge { min-width: 28px; height: 24px; }
+}
+@media (max-width: 520px), (pointer: coarse) {
+  .chat-annotator-size, .chat-annotator-head > svg { display: none; }
+  .chat-annotator-head { padding: 0; gap: var(--sp-4); }
+  .chat-annotator .chat-modal-actions { flex-wrap: wrap; }
+  .chat-annotator .icon-btn { min-width: 32px; min-height: 32px; }
+  .chat-annotator-modes button, .chat-annotator .ns-btn { min-height: 40px; }
+  .chat-annotator-modes button[aria-pressed] { padding: 0 var(--sp-6); }
+  .chat-annotator .ns-btn { padding-inline: var(--sp-8); }
+}
+@media (max-width: 520px) {
+  .chat-modal.chat-annotator {
+    width: 100%;
+    max-width: calc(100vw - 12px);
+    padding: var(--sp-10);
+  }
+  .chat-annotator-stage { width: 100%; height: calc(var(--app-height, 100dvh) - 196px); }
+  .chat-annotator .chat-modal-actions { gap: var(--sp-4); }
+}

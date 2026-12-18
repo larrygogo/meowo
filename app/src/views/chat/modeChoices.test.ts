@@ -134,8 +134,8 @@ describe("模式统一说法", () => {
   /// （值为空串 = 不传 -m）并标「默认」；读不到才留「默认（按 CLI 配置）」。
   it("新建页模型清单：默认模型只留一行并标默认", () => {
     const catalog = [
-      { id: "k3", label: "K3", group: null, uncertain: false, is_default: false },
-      { id: "k31", label: "K3.1 Pro", group: null, uncertain: false, is_default: true },
+      { id: "k3", label: "K3", group: null, uncertain: false, relay: false, is_default: false },
+      { id: "k31", label: "K3.1 Pro", group: null, uncertain: false, relay: false, is_default: true },
     ] as never[];
     const byFlag = modelChoiceRows(zh, catalog, null);
     expect(byFlag.map((row) => [row.value, row.label, row.tag ?? null])).toEqual([["k3", "K3", null], ["", "K3.1 Pro", "默认"]]);
@@ -148,8 +148,8 @@ describe("模式统一说法", () => {
   /// 第四轮 M1：配置里的模型不在清单里时单独一行标默认（不传 -m）；清单自带的默认模型不标、可以带 -m 单独选。
   it("新建页模型清单：配置模型不在清单里时单列一行", () => {
     const catalog = [
-      { id: "gpt-5.6", label: "GPT-5.6", group: null, uncertain: false, is_default: true },
-      { id: "gpt-5.6-mini", label: "GPT-5.6 Mini", group: null, uncertain: false, is_default: false },
+      { id: "gpt-5.6", label: "GPT-5.6", group: null, uncertain: false, relay: false, is_default: true },
+      { id: "gpt-5.6-mini", label: "GPT-5.6 Mini", group: null, uncertain: false, relay: false, is_default: false },
     ] as never[];
     const rows = modelChoiceRows(zh, catalog, { model: "my-proxy-model", choices: {} });
     expect(rows.map((row) => [row.value, row.label, row.tag ?? null])).toEqual([
@@ -176,6 +176,20 @@ describe("模式统一说法", () => {
 
   });
 
+  it("新建页模型栏：清单读回来后存的型号不在里面才作废，没读回来照旧用存的", () => {
+    const model = optionOf("claude", "model");
+    const entry = (id: string, relay: boolean) => ({ id, label: id, group: null, efforts: [], default_effort: null, is_default: false, uncertain: false, relay });
+    // 登录账号：清单还在读，上次选的具体型号照旧带上。
+    expect(initialChoice(model, "claude-opus-4-8", null, false)).toBe("claude-opus-4-8");
+    // 换成 API 账号：中转站清单里没有上次的型号，回到默认。
+    const relayed = withModelCatalog(model, [entry("relay-only-model-x", true)], "claude-opus-4-8");
+    expect(initialChoice(relayed, "claude-opus-4-8", null, true)).toBe(model.default);
+    expect(initialChoice(relayed, "relay-only-model-x", null, true)).toBe("relay-only-model-x");
+    // 中转站清单不补内置组合别名。
+    const kept = withModelCatalog(model, [entry("relay-only-model-x", true)], "opusplan");
+    expect(kept.choices.map((choice) => choice.id)).not.toContain("opusplan");
+  });
+
   /// Kimi 2.6 首条消息前的屏幕原文（research-kimi-gemini §2.6 e4 Q1）；窄终端会折行。
   it("认出等第一条消息的原文，折行也认", () => {
     const marker = "No session yet — one will be created on your first message.";
@@ -188,7 +202,7 @@ describe("模式统一说法", () => {
 });
 
 describe("静态模型栏按 CLI 清单展开", () => {
-  const entry = (id: string, label: string) => ({ id, label, group: null, efforts: [], default_effort: null, is_default: false, uncertain: false });
+  const entry = (id: string, label: string) => ({ id, label, group: null, efforts: [], default_effort: null, is_default: false, uncertain: false, relay: false });
   const catalog = [entry("opus", "Opus 5.5"), entry("fable", "Fable 5.2"), entry("claude-opus-4-8", "Opus 4.8")];
 
   it("默认档在前，其后照 CLI 顺序和名字，不再列写死的别名", () => {

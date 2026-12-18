@@ -299,7 +299,7 @@ fn published_wait_ignores_drafts_and_consumes_only_through_protocol() {
     assert!(server.request(f.call(1), &auth).is_none());
     f.gate("draft-only", "answered");
     assert!(server.tick().is_none());
-    lead::answer_gate_checked(&f.task, "published", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"frozen answer".into()}, published.version.as_deref()).unwrap();
+    lead::answer_gate_checked(&f.task, "published", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"frozen answer".into(), ..Default::default()}, published.version.as_deref()).unwrap();
     let response = server.tick().unwrap();
     assert_eq!(response["result"]["isError"], false);
     let text = response["result"]["content"][0]["text"].as_str().unwrap();
@@ -362,7 +362,7 @@ fn worktree_wait_uses_main_checkout_and_rejects_ambiguous_explicit_task() {
     let auth = |t: Option<&str>, c| f.authenticate(t, c);
     let mut server = Server::default();
     assert!(server.request(f.call(1), &auth).is_none());
-    lead::answer_gate_checked(&f.task, "main-gate", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"from main".into()}, published.version.as_deref()).unwrap();
+    lead::answer_gate_checked(&f.task, "main-gate", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:"from main".into(), ..Default::default()}, published.version.as_deref()).unwrap();
     assert!(server.tick().unwrap().to_string().contains("from main"));
     let local = worktree.join(".lead/demo");
     fs::create_dir_all(&local).unwrap();
@@ -378,4 +378,19 @@ fn worktree_wait_uses_main_checkout_and_rejects_ambiguous_explicit_task() {
     let mut request = f.call(4);
     request["params"]["arguments"] = json!({"gateId":"main-gate"});
     assert!(server.request(request, &auth).unwrap().to_string().contains("from main"));
+}
+
+/// 做空审查 P1：未初始化任务里还没发布的 C 草稿，原生线程的等待器也看不到（与面板同一口径）。
+#[test]
+fn unpublished_review_draft_is_invisible_to_the_native_waiter() {
+    let temp = tempfile::tempdir().unwrap();
+    let task = temp.path().join(".lead/demo");
+    fs::create_dir_all(&task).unwrap();
+    fs::write(task.join("acceptance.json"), "[]").unwrap();
+    fs::write(task.join("gate.json"), serde_json::json!({"id":"c-draft","type":"C","status":"pending","review":{"revision":"b1","checks":[]}}).to_string()).unwrap();
+    assert!(gate_checked(&task).unwrap().is_none());
+    fs::write(task.join("gate.json"), serde_json::json!({"id":"q-1","type":"Q","status":"pending"}).to_string()).unwrap();
+    assert_eq!(gate_checked(&task).unwrap().unwrap().id, "q-1");
+    lead::publication::publish(&task, None).unwrap();
+    assert_eq!(gate_checked(&task).unwrap().unwrap().version.as_deref(), Some("publication-1"));
 }

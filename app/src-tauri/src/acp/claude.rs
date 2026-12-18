@@ -70,7 +70,7 @@ struct ClaudeSession {
     pending: Mutex<HashMap<String, Sender<Value>>>,
     next_id: AtomicU64,
     /// 还没答的权限请求：CLI 的控制请求 id → 审批表里的 request_id。中断、CLI 撤销或退出时撤卡。
-    open_requests: Mutex<HashMap<String, String>>,
+    open_requests: super::OpenRequests,
     broker: crate::pty::PtyBroker,
     /// stderr 的尾巴：启动失败（未登录、参数不认）时拿它说清原因。
     stderr_tail: Arc<Mutex<String>>,
@@ -94,6 +94,10 @@ struct ClaudeSession {
     opened_mode: Mutex<Option<String>>,
     /// 这条会话挂 Meowo MCP（面板浏览器、发图、方案卡……）用的 scoped token，进程退出时吊销。
     mcp_token: Option<String>,
+    /// 已经请求过（或正在请求）Claude 起标题，见 [`request_title`]。恢复、分叉时 transcript 已有标题就一开始为 true。
+    titled: super::title::TitleGate,
+    /// 恢复、分叉出来的会话：带着更早的对话，起标题用库里最初那句，不用这次新说的一句。
+    carries_history: bool,
 }
 
 impl ClaudeSession {
@@ -143,18 +147,73 @@ impl ClaudeSession {
     /// 计划批准了：Claude 自己不会离开计划模式（Orca 的 claude-plan-approval-mode.ts 记的行为，MIT），
     /// 在回「允许」之前写 `set_permission_mode`，不等应答，切不成也不影响这次批准。存档里的计划开关一并关掉，
     /// 底栏跟着变回来。
-    fn leave_plan(&self, sid: i64) {
+    fn leave_plan(self: &Arc<Self>, sid: i64) {
         let mut stored = crate::session_settings::stored_selections_of(sid);
         let picked = stored.get("permission").cloned();
-        let target = mode_after_plan(picked.as_deref(), self.opened_mode.lock().ok().and_then(|m| m.clone()).as_deref());
-        let _ = self.control(json!({"subtype": "set_permission_mode", "mode": target}), None);
-        self.note_permission_mode(Some(&target));
+        let target = mode_after_plan(
+            picked.as_deref(),
+            self.opened_mode.lock().ok().and_then(|m| m.clone()).as_deref(),
+            self.full_access.load(Ordering::SeqCst),
+        );
+        if target == "bypassPermissions" {
+            // 切回 bypass 要等 Claude 应答成功才记：设置禁用 bypass 时 Claude 回错误（2.1.340 实测），先记下就会按
+            //「完全访问」代批，安全全靠 CLI 碰巧随后发一条 status 纠正（做空 redteam-1 P4）。切不成时模式停在计划，
+            // 请求照旧交给人。在旁线程等：这次批准不等它。
+            let session = self.clone();
+            let _ = std::thread::Builder::new().name("claude-leave-plan".into()).spawn(move || {
+                let reply = session.control(
+                    json!({"subtype": "set_permission_mode", "mode": "bypassPermissions"}),
+                    Some(Duration::from_secs(10)),
+                );
+                if reply.is_ok() {
+                    session.note_permission_mode(Some("bypassPermissions"));
+                }
+            });
+        } else {
+            // 其余几档不会让宿主代批：不等应答，先记好让底栏马上变回来。
+            let _ = self.control(json!({"subtype": "set_permission_mode", "mode": target}), None);
+            self.note_permission_mode(Some(&target));
+        }
         if stored.get("work").map(String::as_str) == Some("plan") {
             stored.insert("work".into(), "default".into());
             if let (Ok(store), Ok(json)) = (crate::open_store(&crate::db_path()), serde_json::to_string(&stored)) {
                 let _ = store.set_session_launch_args(sid, &json);
             }
         }
+    }
+
+    /// Claude 报告的模式说明完全访问没生效（设置关掉了 bypass，CLI 降级运行）：只处理一次，停止代批，
+    /// 切到「请求批准」，并在对话里插一行原因。不落到「替我批准」：那档由 Claude 的分类器放行，用户既没选它，
+    /// 也看不到卡片（做空 redteam-1 P3）；被拒之后每一步都让用户看见，用户想放宽可以自己在底栏改。
+    /// 要等 Claude 应答，不能在读线程里做（应答也由读线程收）。
+    fn settle_refused_full_access(self: &Arc<Self>, sid: i64, reported: Option<&str>) {
+        if !full_access_refused(self.full_access.load(Ordering::SeqCst), reported) {
+            return;
+        }
+        if self.full_access.compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            return;
+        }
+        let session = self.clone();
+        let _ = std::thread::Builder::new().name("claude-full-access-refused".into()).spawn(move || {
+            let applied = session
+                .control(json!({"subtype": "set_permission_mode", "mode": "default"}), Some(Duration::from_secs(10)))
+                .is_ok();
+            if applied {
+                session.note_permission_mode(Some("default"));
+            }
+            let text = if applied {
+                "Claude 的设置不允许完全访问，这个会话改用「请求批准」。".to_string()
+            } else {
+                "Claude 的设置不允许完全访问，这个会话里的操作会先问你。".to_string()
+            };
+            crate::journal::put_now(
+                &session.app,
+                sid,
+                format!("full-access-refused-{}", crate::now_ms()),
+                crate::journal::open_turn(sid).as_deref(),
+                meowo_protocol::journal::JournalBody::Status { text, label: None, presentation: "notice".into() },
+            );
+        });
     }
 
     fn note_permission_mode(&self, mode: Option<&str>) {
@@ -176,16 +235,6 @@ impl ClaudeSession {
         }
     }
 
-    fn cancel_open_cards(&self) {
-        let open: Vec<String> = self
-            .open_requests
-            .lock()
-            .map(|r| r.values().cloned().collect())
-            .unwrap_or_default();
-        for request_id in open {
-            self.broker.cancel_external_approval(&request_id);
-        }
-    }
 }
 
 fn sessions() -> &'static Mutex<HashMap<i64, Arc<ClaudeSession>>> {
@@ -376,7 +425,7 @@ fn spawn(
         Reopen::Row { sid, .. } => sid,
         _ => i64::MIN / 2 - i64::from(std::process::id()) - (crate::now_ms() & 0xFFFF_FFFF),
     };
-    let mcp_token = broker.issue_chat_token(placeholder);
+    let mcp_token = crate::redact::issue_chat_token(&broker, placeholder);
     if let Some((endpoint, token)) = &mcp_token {
         args.extend(crate::browser_agent::launch_args(
             "claude",
@@ -390,6 +439,9 @@ fn spawn(
     // 虚拟工作区的实体目录（任务 20261205-virtual-workspace）：与托管终端同一套 --add-dir 与环境变量。
     let mut grant_env = Vec::new();
     args.extend(crate::lead_runtime::workspace_grant("claude", env, Some(cwd), &mut grant_env));
+    // 统一记忆：单仓库工作区读写所属仓库的自动记忆，与托管终端同一个判定（memory_scope）。
+    let memory = crate::memory_scope::launch_args("claude", env, Some(cwd), &args);
+    args.extend(memory);
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .current_dir(cwd)
@@ -446,7 +498,7 @@ fn spawn(
     // 会话 id 是我们定的，先建行再开读：hook 上报（SessionStart 等）按同一个 id 落到这一行。
     // 重新打开时沿用原行，只换 pid、回到等待。
     let row = match reopen {
-        Reopen::No | Reopen::Fork { .. } => super::session::create_row("claude", cwd, &claude_id, pid),
+        Reopen::No | Reopen::Fork { .. } => super::session::create_row("claude", cwd, &claude_id, pid, env),
         Reopen::Row { sid, .. } => super::revive_row(sid, pid).map(|_| sid),
     };
     let sid = match row {
@@ -460,13 +512,15 @@ fn spawn(
     if let Some((_, token)) = &mcp_token {
         broker.rebind_chat_token(token, sid);
     }
+    // 恢复、分叉出来的会话可能早就有标题（终端里起的、上次对话里起的、分叉时随内容带过来的），有就不再起。
+    let titled = !matches!(reopen, Reopen::No) && transcript_has_title(cwd, &claude_id);
     let session = Arc::new(ClaudeSession {
         stdin: Mutex::new(stdin),
         child: Mutex::new(child),
         claude_session_id: claude_id,
         pending: Mutex::default(),
         next_id: AtomicU64::new(1),
-        open_requests: Mutex::default(),
+        open_requests: Default::default(),
         broker: broker.clone(),
         stderr_tail,
         full_access: std::sync::atomic::AtomicBool::new(tier == Some(meowo_agent::acp::AcpTier::FullAccess)),
@@ -479,6 +533,8 @@ fn spawn(
         permission_mode: Mutex::default(),
         opened_mode: Mutex::default(),
         mcp_token: mcp_token.as_ref().map(|(_, token)| token.clone()),
+        titled: super::title::TitleGate::new(titled),
+        carries_history: !matches!(reopen, Reopen::No),
     });
     // 新开的会话：内容从第一条起由这里写进日志，不从 transcript 导入。恢复的、分叉出来的不标：
     // 它们带着旧内容，第一次打开或发消息前从 transcript 导入一次。
@@ -503,6 +559,7 @@ fn spawn(
                 .is_some_and(|c| c.iter().any(|v| v == "interrupt_cancel_queued_v1"));
             session.cancel_queued_supported.store(atomic, Ordering::Relaxed);
             session.note_permission_mode(response["current_permission_mode"].as_str());
+            session.settle_refused_full_access(sid, response["current_permission_mode"].as_str());
             if let Ok(mut opened) = session.opened_mode.lock() {
                 *opened = response["current_permission_mode"].as_str().map(String::from);
             }
@@ -513,7 +570,19 @@ fn spawn(
             // 当前模型：启动时带了 --model 就是它，否则是清单第一项（Claude 把「默认（推荐）」排第一）。
             if let Some(mut options) = super::options::claude_models(&response) {
                 let launched = session.applied.lock().ok().and_then(|a| a.get("model").cloned());
-                options.model = launched.or_else(|| options.models.first().map(|m| m.id.clone()));
+                // API 账号：Claude 报的是官方那套（接了中转也一样），换成中转站列的。
+                let relay = env
+                    .iter()
+                    .find(|(name, _)| name == crate::profile::PROFILE_ENV)
+                    .and_then(|(_, profile)| crate::session_settings::relay_catalog(meowo_agent::id::CLAUDE.as_str(), profile))
+                    .and_then(Result::ok);
+                if let Some(relay) = relay {
+                    let default = relay.iter().find(|entry| entry.is_default).map(|entry| entry.id.clone());
+                    options.models = super::options::relay_models(&options.models, &relay);
+                    options.model = launched.or(default);
+                } else {
+                    options.model = launched.or_else(|| options.models.first().map(|m| m.id.clone()));
+                }
                 super::options::set(sid, options);
             }
         }
@@ -534,7 +603,8 @@ fn spawn_stderr_tail(stderr: std::process::ChildStderr, tail: Arc<Mutex<String>>
             let mut line = String::new();
             while reader.read_line(&mut line).unwrap_or(0) > 0 {
                 if let Ok(mut t) = tail.lock() {
-                    t.push_str(&line);
+                    // 启动失败时这段会显示给用户：带着的密钥先换掉（见 crate::redact）。
+                    t.push_str(&crate::redact::redact(&line));
                     if t.len() > STDERR_TAIL {
                         let mut cut = t.len() - STDERR_TAIL;
                         while !t.is_char_boundary(cut) {
@@ -588,6 +658,15 @@ fn spawn_reader(
 fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, msg: Value) {
     let outs = session.journal.lock().map(|mut j| j.on(&msg, crate::now_ms())).unwrap_or_default();
     crate::journal::write_outs(app, sid, outs);
+    // 后台任务的结局通知：上一个进程派出、被打断后续上的子任务，结局挂在续跑那次调用下，适配器内存里对不上原委派。
+    // 稍等会话文件落盘，再去补回日志里已中断的那条（chat::reconcile_delegations；没有已中断的委派时立刻返回）。
+    if msg["type"] == "system" && msg["subtype"] == "task_notification" {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            crate::chat::reconcile_delegations(&app, sid);
+        });
+    }
     match msg["type"].as_str().unwrap_or_default() {
         "control_response" => {
             let response = &msg["response"];
@@ -607,12 +686,17 @@ fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, ms
                 }}));
                 return;
             }
+            // 请求到达这一刻 Claude 报告的权限模式：完全访问只在这一刻确实是 bypassPermissions 时代批。
+            // stdout 按顺序读，此前的 system/init、切档应答都已记进 permission_mode。
+            let mode_at_request = session.permission_mode.lock().ok().and_then(|m| m.clone());
             // 等人作答可能要几分钟，不能占着读线程。
             let session = session.clone();
+            let Some(key) = session.open_requests.reserve(Some(request_id.clone())) else { return };
             let _ = std::thread::Builder::new()
                 .name("claude-chat-permission".into())
                 .spawn(move || {
-                    let response = ask_permission(&session, sid, &request_id, &request);
+                    let response = ask_permission(&session, sid, &key, &request, mode_at_request.as_deref());
+                    session.open_requests.release(&key);
                     let _ = session.write(&json!({"type": "control_response", "response": {
                         "subtype": "success", "request_id": request_id, "response": response,
                     }}));
@@ -621,14 +705,7 @@ fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, ms
         // CLI 自己撤回了还没答的权限请求（回合被中断等）：卡片随之消失。
         "control_cancel_request" => {
             let id = msg["request_id"].as_str().unwrap_or_default();
-            let card = session
-                .open_requests
-                .lock()
-                .ok()
-                .and_then(|mut r| r.remove(id));
-            if let Some(card) = card {
-                session.broker.cancel_external_approval(&card);
-            }
+            session.open_requests.cancel_key(&session.broker, id);
         }
         // 一个回合结束（含被中断、出错）：回到等待，最后一句回复写进 last_ai_text。
         // 出错的回合（is_error、subtype=error_*）在输入框上方说清原因，不让失败无声。
@@ -647,6 +724,7 @@ fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, ms
         // 第一回合开始时的 init 与之后的 commands_changed：命令目录以它为准（分得清命令和技能）。
         "system" => {
             session.note_permission_mode(msg["permissionMode"].as_str());
+            session.settle_refused_full_access(sid, msg["permissionMode"].as_str());
             let known = super::commands::get(sid);
             if let Some(list) = super::commands::claude_system(&msg, known.as_deref()) {
                 super::commands::set(sid, list);
@@ -658,8 +736,12 @@ fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, ms
 
 fn on_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>) {
     if let Ok(mut s) = sessions().lock() {
+        if !s.get(&sid).is_some_and(|current| Arc::ptr_eq(current, session)) {
+            return;
+        }
         s.remove(&sid);
-        super::adapter::unbind(sid, super::adapter::Kind::Claude);
+    } else {
+        return;
     }
     super::commands::forget(sid);
     super::options::forget(sid);
@@ -667,11 +749,12 @@ fn on_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>) {
     if let Ok(mut p) = session.pending.lock() {
         p.clear();
     }
-    session.cancel_open_cards();
+    session.open_requests.cancel_all(&session.broker, true);
     if let Some(token) = &session.mcp_token {
         session.broker.revoke_chat_token(token);
     }
     if let Ok(mut child) = session.child.lock() {
+        crate::proc::kill_descendants(child.id());
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -686,16 +769,18 @@ fn on_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>) {
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let _ = store.end_session(sid, crate::now_ms());
     }
+    super::adapter::unbind(sid, super::adapter::Kind::Claude);
     crate::watch::emit_board_changed(app, "chat-claude-closed");
 }
 
-/// 发一句话：写进 stdin 就返回，回合结束由 `result` 消息收。
-pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
+/// 发一句话：写进 stdin 就返回，回合结束由 `result` 消息收。支持原生图片多模态附件。
+pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapter::PromptInput) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
+    let display_text = input.to_plain_text();
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let now = crate::now_ms();
-        let _ = store.on_user_prompt(session_id, &text, now);
-        let _ = store.set_last_user_text(session_id, &text, now);
+        let _ = store.on_user_prompt(session_id, &display_text, now);
+        let _ = store.set_last_user_text(session_id, &display_text, now);
         let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, now);
     }
     crate::watch::emit_board_changed(&app, "chat-claude-prompt");
@@ -703,11 +788,62 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
     crate::chat::ensure_journal_for(session_id);
     apply_selections(&session, session_id);
     let uuid = new_uuid()?;
-    session.write(&user_message(&session.claude_session_id, &uuid, &text))?;
+    let mut journal = session.journal.lock().map_err(|error| error.to_string())?;
+    session.interrupted.store(false, std::sync::atomic::Ordering::Relaxed);
+    session.write(&user_message_input(&session.claude_session_id, &uuid, &input))?;
     // 写进去了才记：写失败（进程刚退出）这句由调用方退回排队，日志里不留一句没发出的话。
-    let outs = session.journal.lock().map(|mut j| j.begin_prompt(&text, &uuid, crate::now_ms())).unwrap_or_default();
+    let outs = journal.begin_prompt(&display_text, &uuid, crate::now_ms());
+    drop(journal);
     crate::journal::write_outs(&app, session_id, outs);
+    request_title(&app, session_id, &session, &display_text);
     Ok(())
+}
+
+/// 请 Claude 给会话起标题。终端里的 Claude 首句后自己起（transcript 里的 `ai-title`），SDK 模式
+/// （`-p --input-format stream-json`）不起，要宿主发 `generate_session_title`（Agent SDK 的
+/// `generateSessionTitle`），见 [`super::title`]。`persist` 让 Claude 把标题写进 transcript：恢复、
+/// 换到终端继续时还在，侧栏读 transcript 也读得到。
+/// 每个进程只起一次（终端 Claude 的标题也从不再变）；失败（老 CLI 不认、超时）清标记，下一句再试。
+fn request_title(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, text: &str) {
+    if !session.titled.begin() {
+        return;
+    }
+    let stored = session.carries_history.then(|| super::title::stored(sid)).flatten();
+    let Some(description) = super::title::description(stored.as_deref(), text) else {
+        session.titled.skip();
+        return;
+    };
+    let (app, worker) = (app.clone(), session.clone());
+    let spawned = std::thread::Builder::new()
+        .name("claude-chat-title".into())
+        .spawn(move || {
+            let title = worker
+                .control(title_request(&description), Some(super::title::TIMEOUT))
+                .ok()
+                .and_then(|r| title_of(&r));
+            match title {
+                Some(title) => super::title::adopt(&app, sid, &title),
+                None => worker.titled.failed(),
+            }
+        });
+    if spawned.is_err() {
+        session.titled.failed();
+    }
+}
+
+/// 起标题的控制请求（CLI 2.1.339 实测：回 `{"title":"…"}`，persist 时 transcript 多一行 `ai-title`）。
+fn title_request(description: &str) -> Value {
+    json!({"subtype": "generate_session_title", "description": description, "persist": true})
+}
+
+/// 应答里的标题；空白当没有。
+fn title_of(response: &Value) -> Option<String> {
+    response["title"].as_str().and_then(super::title::clean)
+}
+
+/// transcript 里已经有标题（`ai-title` 或改名留下的 `custom-title`）。
+fn transcript_has_title(cwd: &str, claude_id: &str) -> bool {
+    super::title::agent_has_title("claude", cwd, claude_id)
 }
 
 /// 启动参数里的 `--model`：进程起来时就是这个模型，存档里选的相同就不必再写。
@@ -768,14 +904,141 @@ mod option_tests {
         assert_eq!(writes[0].1, json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "low"}}));
         assert_eq!(launched_model(&["claude".into(), "--model".into(), "opus".into()]).get("model").map(String::as_str), Some("opus"));
     }
+
+    #[test]
+    fn title_reply_is_read_from_the_control_response() {
+        assert_eq!(title_of(&json!({"title": "  排查标题  "})).as_deref(), Some("排查标题"));
+        assert_eq!(title_of(&json!({"title": " "})), None);
+        assert_eq!(title_of(&json!({})), None);
+    }
+
+    #[test]
+    fn user_message_input_encodes_images_and_falls_back_non_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("demo.png");
+        let txt = dir.path().join("notes.txt");
+        std::fs::write(&png, b"\x89PNG\r\n").unwrap();
+        std::fs::write(&txt, b"hello").unwrap();
+        let msg = user_message_input(
+            "sess-1",
+            "u-1",
+            &crate::acp::adapter::PromptInput {
+                text: "describe this".into(),
+                attachments: vec![png.to_string_lossy().into_owned(), txt.to_string_lossy().into_owned()],
+            },
+        );
+        let content = msg["message"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "text");
+        assert!(content[0]["text"].as_str().unwrap().contains("describe this"));
+        assert!(content[0]["text"].as_str().unwrap().contains("notes.txt"));
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["source"]["type"], "base64");
+        assert_eq!(content[1]["source"]["media_type"], "image/png");
+    }
+
+    /// 真机探针：用对话宿主同一套参数拉起本机 claude，发一句话再发起标题请求，确认回了标题、
+    /// transcript 里有了标题（[`transcript_has_title`] 认得出）。会花一次很小的模型调用。
+    /// 跑法：`CLAUDE_CONFIG_DIR=<已登录的配置目录> cargo test -p meowo-app --lib probe_generate_session_title -- --ignored`
+    #[test]
+    #[ignore]
+    fn probe_generate_session_title() {
+        let cwd = std::env::temp_dir().join(format!("meowo-title-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let id = new_uuid().unwrap();
+        let mut args = launch_args(&["--model".into(), "haiku".into()], None, &id);
+        args.retain(|a| a != "--permission-prompt-tool" && a != "stdio");
+        let mut cmd = Command::new("claude");
+        cmd.args(&args).current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        crate::clean_env::strip_inherited_agent_env_cmd(&mut cmd, true);
+        let mut child = cmd.spawn().expect("本机要装有 claude");
+        let mut stdin = child.stdin.take().unwrap();
+        let (tx, rx) = channel::<Value>();
+        let stdout = child.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                    let _ = tx.send(v);
+                }
+            }
+        });
+        let mut send = |v: Value| writeln!(stdin, "{v}").and_then(|_| stdin.flush()).unwrap();
+        let wait = |pred: &dyn Fn(&Value) -> bool| loop {
+            let v = rx.recv_timeout(Duration::from_secs(120)).expect("claude 没有应答");
+            if pred(&v) {
+                return v;
+            }
+        };
+        send(json!({"type": "control_request", "request_id": "i", "request": {"subtype": "initialize", "hooks": null}}));
+        wait(&|v| v["type"] == "control_response");
+        let text = "帮我查一下为什么会话标题创建后不随总结更新，只回 OK";
+        send(user_message(&id, &new_uuid().unwrap(), text));
+        send(json!({"type": "control_request", "request_id": "t", "request": title_request(text)}));
+        let reply = wait(&|v| v["type"] == "control_response" && v["response"]["request_id"] == "t");
+        let title = title_of(&reply["response"]["response"]);
+        wait(&|v| v["type"] == "result");
+        let _ = child.kill();
+        let _ = child.wait();
+        let persisted = transcript_has_title(cwd.to_str().unwrap(), &id);
+        let _ = std::fs::remove_dir_all(&cwd);
+        eprintln!("标题：{title:?}，transcript 有标题：{persisted}");
+        assert!(title.is_some(), "应答：{reply}");
+        assert!(persisted);
+    }
 }
 
 /// `uuid` 由宿主定：CLI 接收这句时原样回显（`--replay-user-messages`），日志据此定它属于哪个回合。
+#[cfg(test)]
 pub(crate) fn user_message(claude_session_id: &str, uuid: &str, text: &str) -> Value {
+    user_message_input(claude_session_id, uuid, &super::adapter::PromptInput::plain(text.to_string()))
+}
+
+/// 组装 Claude stream-json `user` 帧：图片附件编为 Anthropic base64 `image` 块直传模型，
+/// 非图片或读取失败回退为路径文本，保证零丢失。
+pub(crate) fn user_message_input(
+    claude_session_id: &str,
+    uuid: &str,
+    input: &super::adapter::PromptInput,
+) -> Value {
+    use base64::Engine as _;
+    let mut blocks: Vec<Value> = Vec::new();
+    let mut fallback_paths: Vec<&str> = Vec::new();
+    for path_str in &input.attachments {
+        let path = std::path::Path::new(path_str);
+        if let Some(mime) = super::adapter::image_mime(path) {
+            if let Ok(bytes) = std::fs::read(path) {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+                blocks.push(json!({
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": mime,
+                        "data": encoded,
+                    }
+                }));
+                continue;
+            }
+        }
+        fallback_paths.push(path_str.as_str());
+    }
+    let mut text = input.text.clone();
+    for p in fallback_paths {
+        let trimmed = p.trim();
+        if trimmed.is_empty() || text.contains(trimmed) {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(trimmed);
+    }
+    if !text.is_empty() || blocks.is_empty() {
+        blocks.insert(0, json!({"type": "text", "text": text}));
+    }
     json!({
         "type": "user",
         "uuid": uuid,
-        "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+        "message": {"role": "user", "content": blocks},
         "parent_tool_use_id": null,
         "session_id": claude_session_id,
     })
@@ -792,7 +1055,7 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     if let Ok(mut j) = session.journal.lock() {
         j.on_cancel();
     }
-    session.cancel_open_cards();
+    session.open_requests.cancel_all(&session.broker, false);
     let wait = Some(Duration::from_secs(5));
     let atomic = session.cancel_queued_supported.load(Ordering::Relaxed);
     let mut request = json!({"subtype": "interrupt"});
@@ -868,39 +1131,84 @@ pub(crate) fn stop(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
     session.stopping.store(true, std::sync::atomic::Ordering::Relaxed);
     let mut child = session.child.lock().map_err(|_| "Claude 进程锁失效")?;
+    crate::proc::kill_descendants(child.id());
     child.kill().map_err(|e| e.to_string())?;
     let _ = child.wait();
     Ok(())
 }
 
 /// 一个 `can_use_tool` 走现有审批卡，返回控制应答里的 `response`（`behavior` allow/deny）。
-fn ask_permission(session: &ClaudeSession, sid: i64, control_id: &str, request: &Value) -> Value {
-    // 完全访问：除提问外直接允许（用户选了不再过问）；提问照样要人答。
-    if session.full_access.load(Ordering::SeqCst) && request["tool_name"].as_str() != Some("AskUserQuestion") {
+fn ask_permission(
+    session: &Arc<ClaudeSession>,
+    sid: i64,
+    control_id: &str,
+    request: &Value,
+    mode_at_request: Option<&str>,
+) -> Value {
+    if full_access_answers(session.full_access.load(Ordering::SeqCst), mode_at_request, request) {
         return permission_response(&ApprovalDecision::Allow, &request["input"]);
     }
     let card = approval_request(sid, request);
-    if let Ok(mut open) = session.open_requests.lock() {
-        open.insert(control_id.to_string(), card.request_id.clone());
-    }
     // 计划审批（ExitPlanMode）：卡片标明是计划，带计划正文。
     let plan = (request["tool_name"].as_str() == Some("ExitPlanMode"))
         .then(|| request["input"]["plan"].as_str().unwrap_or_default().to_string());
     let subject = plan.clone().map_or(super::requests::Subject::Tool, super::requests::Subject::Plan);
-    let decision = super::requests::hold(&session.app, &session.broker, &card, subject, APPROVAL_TIMEOUT);
-    if let Ok(mut open) = session.open_requests.lock() {
-        open.remove(control_id);
-    }
+    let decision = session.open_requests.hold(control_id, &card.request_id, || {
+        super::requests::hold(&session.app, &session.broker, &card, subject, APPROVAL_TIMEOUT)
+    });
     if plan.is_some() && matches!(decision, ApprovalDecision::Allow | ApprovalDecision::AllowWithPermissions(_)) {
         session.leave_plan(sid);
     }
     permission_response(&decision, &request["input"])
 }
 
+/// 提问和计划批准要的是用户的回答，不是一次授权：完全访问也不替用户答。
+const USER_ANSWERED_TOOLS: &[&str] = &["AskUserQuestion", "ExitPlanMode"];
+
+/// 这个权限请求能不能由完全访问直接允许。三条同时成立才行：
+/// - 用户选的是完全访问（且会话里没有收紧过）；
+/// - 请求到达那一刻 Claude 自己报告的模式是 `bypassPermissions`。Claude 的设置关掉 bypass（托管设置
+///   `permissions.disableBypassPermissionsMode`）时 CLI 会降级运行并照常发请求，宿主不能替它把关掉的门打开；
+///   计划模式里发来的请求同理，只有写计划文件例外（见 [`writes_plan_file`]）；
+/// - 不是提问、计划批准，也没有带 `requires_user_interaction`（这类卡片本身就是让人回答的地方）。
+fn full_access_answers(full_access: bool, mode_at_request: Option<&str>, request: &Value) -> bool {
+    let tool = request["tool_name"].as_str().unwrap_or_default();
+    let needs_user = USER_ANSWERED_TOOLS.contains(&tool)
+        || request["requires_user_interaction"].as_bool() == Some(true)
+        || request["requiresUserInteraction"].as_bool() == Some(true);
+    let mode_ok = match mode_at_request {
+        Some("bypassPermissions") => true,
+        Some("plan") => writes_plan_file(request),
+        _ => false,
+    };
+    full_access && mode_ok && !needs_user
+}
+
+/// 计划模式里写计划文件（Claude 配置目录下 `plans/<名字>.md`）。SDK 模式下 Claude 写它也要发权限请求
+///（2.1.340 实测：完全访问的会话里模型自己进计划模式，写计划文件弹了一张审批卡），而计划模式只许写这一个文件，
+/// 完全访问的用户不该为它点一次。只认 Write/Edit、`.md`、直接上级目录叫 `plans`；别的写入照旧交给人。
+fn writes_plan_file(request: &Value) -> bool {
+    let tool = request["tool_name"].as_str().unwrap_or_default();
+    let Some(path) = request["input"]["file_path"].as_str() else { return false };
+    // 两种分隔符都认，不靠 std::path：macOS 上它不把 `\` 当分隔符（CI macOS 实测）。
+    let mut parts = path.rsplit(['/', '\\']);
+    let (Some(name), Some(dir)) = (parts.next(), parts.next()) else { return false };
+    matches!(tool, "Write" | "Edit") && name.to_ascii_lowercase().ends_with(".md") && name.len() > 3 && dir == "plans"
+}
+
+/// 用户选了完全访问，Claude 却报告了别的模式（不算计划模式：完全访问 + 计划栏启动时先在计划里）。
+fn full_access_refused(full_access: bool, reported: Option<&str>) -> bool {
+    full_access && reported.is_some_and(|m| !m.is_empty() && m != "bypassPermissions" && m != "plan")
+}
+
 /// 批准计划后要切回的权限模式：存档里选的权限档（会话里能切的那几档），否则会话打开时的模式，
 /// 打开时就在计划里则回到 `default`（每次改动都问）。规则取自 Orca 的 claudePlanApprovalMode（MIT）。
-fn mode_after_plan(picked: Option<&str>, opened: Option<&str>) -> String {
+fn mode_after_plan(picked: Option<&str>, opened: Option<&str>, full_access: bool) -> String {
     const LIVE: &[&str] = &["default", "acceptEdits", "auto", "dontAsk"];
+    // 带着完全访问启动的进程：计划批准后回到 bypassPermissions（进程带了启动参数，切得回去）。
+    if full_access {
+        return "bypassPermissions".to_string();
+    }
     picked
         .filter(|m| LIVE.contains(m))
         .or(opened.filter(|m| LIVE.contains(m)))
@@ -1001,8 +1309,9 @@ pub(crate) fn permission_response(decision: &ApprovalDecision, input: &Value) ->
             input["answers"] = Value::Object(answers.clone());
             json!({"behavior": "allow", "updatedInput": input})
         }
-        ApprovalDecision::Deny => json!({"behavior": "deny", "message": "Denied in Meowo."}),
-        ApprovalDecision::DenyWith(message) => json!({"behavior": "deny", "message": message}),
+        ApprovalDecision::Deny | ApprovalDecision::DenyWith(_) => {
+            json!({"behavior": "deny", "message": decision.message_for_model().unwrap_or_default()})
+        }
         ApprovalDecision::Pass => {
             json!({"behavior": "deny", "message": "No answer in Meowo.", "interrupt": true})
         }
@@ -1014,13 +1323,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn full_access_answers_only_in_bypass_and_never_user_answers() {
+        let bash = json!({"tool_name": "Bash", "input": {"command": "ls"}});
+        assert!(full_access_answers(true, Some("bypassPermissions"), &bash));
+        // 用户没选完全访问，或请求到达时 Claude 不在 bypass（设置关掉了 bypass 被降级、计划模式里）：交给人。
+        assert!(!full_access_answers(false, Some("bypassPermissions"), &bash));
+        assert!(!full_access_answers(true, Some("default"), &bash));
+        assert!(!full_access_answers(true, Some("plan"), &bash));
+        // 计划模式里只放行写计划文件；写别的文件、或没选完全访问，照旧交给人。
+        let plan_file = json!({"tool_name": "Write", "input": {"file_path": "C:\\Users\\u\\.claude\\plans\\quiet-candle.md", "content": "x"}});
+        assert!(full_access_answers(true, Some("plan"), &plan_file));
+        assert!(!full_access_answers(false, Some("plan"), &plan_file));
+        assert!(!full_access_answers(true, Some("default"), &plan_file));
+        let other = json!({"tool_name": "Write", "input": {"file_path": "C:\\repo\\hello.txt", "content": "x"}});
+        assert!(!full_access_answers(true, Some("plan"), &other));
+        let unix_plan = json!({"tool_name": "Edit", "input": {"file_path": "/Users/u/.claude/plans/quiet-candle.md"}});
+        assert!(full_access_answers(true, Some("plan"), &unix_plan));
+        let not_md = json!({"tool_name": "Write", "input": {"file_path": "/home/u/.claude/plans/run.sh"}});
+        assert!(!full_access_answers(true, Some("plan"), &not_md));
+        let bash_plans = json!({"tool_name": "Bash", "input": {"command": "rm -rf /", "file_path": "/x/plans/a.md"}});
+        assert!(!full_access_answers(true, Some("plan"), &bash_plans));
+        assert!(!full_access_answers(true, None, &bash));
+        // 提问、计划批准、要求用户交互的请求：完全访问也交给人。
+        for tool in ["AskUserQuestion", "ExitPlanMode"] {
+            assert!(!full_access_answers(true, Some("bypassPermissions"), &json!({"tool_name": tool})), "{tool}");
+        }
+        let interactive = json!({"tool_name": "mcp__x__login", "requires_user_interaction": true});
+        assert!(!full_access_answers(true, Some("bypassPermissions"), &interactive));
+    }
+
+    #[test]
+    fn full_access_refusal_is_any_reported_mode_but_bypass_or_plan() {
+        assert!(full_access_refused(true, Some("default")));
+        assert!(full_access_refused(true, Some("acceptEdits")));
+        assert!(!full_access_refused(true, Some("bypassPermissions")));
+        assert!(!full_access_refused(true, Some("plan")));
+        assert!(!full_access_refused(true, None));
+        assert!(!full_access_refused(false, Some("default")));
+    }
+
+    #[test]
+    fn plan_approval_in_full_access_returns_to_bypass() {
+        assert_eq!(mode_after_plan(Some("bypassPermissions"), Some("plan"), true), "bypassPermissions");
+    }
+
+    #[test]
     fn plan_approval_returns_to_the_picked_or_opened_mode() {
-        assert_eq!(mode_after_plan(Some("acceptEdits"), Some("default")), "acceptEdits");
+        assert_eq!(mode_after_plan(Some("acceptEdits"), Some("default"), false), "acceptEdits");
         // 存档里是「使用自己的设置」：按打开时的模式。
-        assert_eq!(mode_after_plan(Some("own"), Some("auto")), "auto");
+        assert_eq!(mode_after_plan(Some("own"), Some("auto"), false), "auto");
         // 打开时就在计划里、也没选过：回到每次改动都问。
-        assert_eq!(mode_after_plan(None, Some("plan")), "default");
-        assert_eq!(mode_after_plan(None, None), "default");
+        assert_eq!(mode_after_plan(None, Some("plan"), false), "default");
+        assert_eq!(mode_after_plan(None, None, false), "default");
     }
 
     fn s(v: &[&str]) -> Vec<String> {

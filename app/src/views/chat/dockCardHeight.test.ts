@@ -29,9 +29,11 @@ describe("停靠面板不越过标题栏", () => {
     expect(body).toContain("overflow: hidden");
     expect(rule(css, ".dock-work-body")).toContain("overflow-y: auto");
   });
-  it("四种面板都由 DockWork 渲染进同一个锚点", () => {
+  it("桌面四种面板由同一个锚点渲染；手机 Lead 改走全屏 portal", () => {
     const src = read("./DockWork.tsx");
-    expect(src).toContain('<div className="dock-work-anchor" ref={anchorRef}>{openPanel}</div>');
+    expect(src).toContain('<div className="dock-work-anchor" ref={anchorRef}>{leadPhoneOpen ? null : openPanel}</div>');
+    expect(src).toContain('<BottomSheet className="lead-sheet"');
+    expect(src).toContain("document.body");
     // 面板不许再作为 dock 的直接子节点渲染（那样又回到挂 dock 上沿）。
     expect(src.match(/^ {6}\{panel === /gm)).toBeNull();
   });

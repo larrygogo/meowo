@@ -11,15 +11,20 @@
 //     或转成页内事件(新建会话),其余静默 no-op。
 //  3. convertFileSrc —— 图片资源。桌面走 asset:// 协议,远程改指 `/file?path=&token=`(Message.tsx 零改)。
 import { mockIPC, mockWindows, mockConvertFileSrc } from "@tauri-apps/api/mocks";
+import { bootDirect, directFileUrl, directMode, directRpc, forgetDirect, hasDirectKey } from "../direct/client";
 // open_new_session_window 转成的页内导航事件。常量本体在 remoteMode(ChatWindow 也要
 // 监听它收抽屉,不能反向 import 移动端模块),这里转出口保持 mobile 侧引用不变。
-import { FILE_TOKEN_REFRESHED_EVENT, IMAGE_LOAD_FAILED_EVENT, NEW_SESSION_EVENT } from "../remoteMode";
+import { FILE_TOKEN_REFRESHED_EVENT, IMAGE_LOAD_FAILED_EVENT, NEW_SESSION_EVENT, REMOTE_SETTINGS_PULL_EVENT } from "../remoteMode";
 
 const TOKEN_KEY = "meowo.remote.token";
 const AUTH_LOST_EVENT = "meowo:remote-auth-lost";
 export { NEW_SESSION_EVENT };
 
+let memoryToken: string | null | undefined;
+
 export function getToken(): string | null {
+  if (directMode) return hasDirectKey() ? "direct" : null;
+  if (memoryToken !== undefined) return memoryToken;
   try {
     return localStorage.getItem(TOKEN_KEY);
   } catch {
@@ -30,7 +35,9 @@ export function getToken(): string | null {
 export function setToken(token: string): void {
   try {
     localStorage.setItem(TOKEN_KEY, token);
+    memoryToken = undefined;
   } catch {
+    memoryToken = token;
     /* 隐私模式禁写:留内存态,刷新即回配对页,可接受 */
   }
   // 重新配对 = 解除失效闩,后续 401 才能再次触发回闸门;主 token 换代通常意味着
@@ -40,9 +47,12 @@ export function setToken(token: string): void {
 }
 
 export function clearToken(): void {
+  if (directMode) return forgetDirect();
   try {
     localStorage.removeItem(TOKEN_KEY);
+    memoryToken = undefined;
   } catch {
+    memoryToken = null;
     /* ignore */
   }
   fileToken = null;
@@ -104,6 +114,7 @@ export type ProbeResult = "ok" | "unauthorized" | "unreachable";
  *  与主路径同一判据:200 + 非 JSON 是门户/反代劫持页,不算验证通过——否则闸门
  *  放行错令牌,用户进到一个每发请求都炸的界面。 */
 export async function probeToken(token: string): Promise<ProbeResult> {
+  if (directMode) return "unauthorized";
   try {
     const res = await fetch("/rpc/host_os", {
       method: "POST",
@@ -183,6 +194,9 @@ export function onAuthLost(fn: () => void): () => void {
 // 假订阅 id 计数器:plugin:event|listen 的返回值只用于后续 unlisten 配对,远程无真事件源,
 // 给个自增数即可满足 @tauri-apps/api/event 的类型契约(它会 await 这个 Promise<number>)。
 let fakeListenerId = 0;
+
+/** 会写设置的白名单命令（后端走 patch_settings 或改 hidden_workspaces）。 */
+const SETTINGS_WRITES = new Set(["pin_workspace", "hide_workspace", "set_workspace_order", "set_keep_awake", "set_push_paused"]);
 
 /** 允许跑满 90s 的慢命令:大附件上传、spawn/接管类(new_session 冷启动 CLI 在慢机上
  *  轻松超 20s——客户端 abort 不撤销服务端副作用,超时误杀会导致「以为失败去重试,
@@ -267,14 +281,15 @@ async function rpcOnce(cmd: string, args: unknown, own: AbortController | null):
   }
   let res: Response;
   try {
-    res = await fetch(`/rpc/${encodeURIComponent(cmd)}`, {
+    const body = JSON.stringify(args ?? {});
+    const signal = own ? linkSignal(rpcSignal(rpcTimeout(cmd, args)), own) : rpcSignal(rpcTimeout(cmd, args));
+    res = directMode ? await directRpc(cmd, body, signal) : await fetch(`/rpc/${encodeURIComponent(cmd)}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Meowo-Token": token ?? "",
       },
-      body: JSON.stringify(args ?? {}),
-      signal: own ? linkSignal(rpcSignal(rpcTimeout(cmd, args)), own) : rpcSignal(rpcTimeout(cmd, args)),
+      body, signal,
     });
   } catch (e) {
     const name = (e as { name?: string } | null)?.name;
@@ -317,9 +332,10 @@ async function rpcOnce(cmd: string, args: unknown, own: AbortController | null):
 /** 安装远程传输层。必须在任何组件 import 触发 invoke 前调用(mobile/main.tsx 最早期)。 */
 export function installRemoteTransport(): void {
   // 先收 hash 里的 token 再装桥:装完桥的下一行(bootAppearance)就会发第一发 rpc。
-  primeTokenFromHash();
+  if (directMode) bootDirect();
+  else primeTokenFromHash();
   // 已配对(含刚从 hash 收取):顺手领 /file 降级凭据;未配对时 TokenGate 验证通过后再领。
-  primeFileToken();
+  if (!directMode) primeFileToken();
   mockWindows("chat");
   mockConvertFileSrc("windows");
 
@@ -329,6 +345,7 @@ export function installRemoteTransport(): void {
   }).__TAURI_INTERNALS__;
   if (internals) {
     internals.convertFileSrc = (path: string, protocol?: string) => {
+      if (directMode) return directFileUrl(path, protocol);
       // 优先降级凭据(primeFileToken 领取);未就绪时回退主 token,保首屏图片可加载。
       const token = fileToken ?? getToken() ?? "";
       // HTML 视图卡(chat_views.rs):走 /view/,服务端校验后 302 到只对这一页有效的口令,页面脚本拿不到凭据。
@@ -336,7 +353,7 @@ export function installRemoteTransport(): void {
       return `/file?path=${encodeURIComponent(path)}&token=${encodeURIComponent(token)}`;
     };
   }
-  window.addEventListener(IMAGE_LOAD_FAILED_EVENT, refreshFileToken);
+  if (!directMode) window.addEventListener(IMAGE_LOAD_FAILED_EVENT, refreshFileToken);
   watchResume();
 
   mockIPC(async (cmd, args) => {
@@ -395,6 +412,9 @@ export function installRemoteTransport(): void {
     }
 
     // — 其余:白名单 command,转发到内嵌 server —
-    return rpc(cmd, args);
+    const result = await rpc(cmd, args);
+    // 改设置的命令：成功后立刻拉一次设置，界面不等 12s 轮询（桌面靠 settings-changed 推送，手机收不到）。
+    if (SETTINGS_WRITES.has(cmd)) window.dispatchEvent(new Event(REMOTE_SETTINGS_PULL_EVENT));
+    return result;
   });
 }

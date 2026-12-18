@@ -18,13 +18,10 @@
 
 
 /* ===== 深色调色板（唯一一份）=====
-   根元素默认就是深色；终端页签不论主题恒为深色（xterm 画布是深底），同一块直接挂到
-   .chat-window.is-terminal 上，不再整组抄一遍（UI 调研 sys7：此前 :root、.chat-window、
-   .is-terminal 三处各写一份，0.5.15 起漏抄过状态色、语法色、面板底色，每次都是实拍才发现）。
-   放在所有 :root 块之前：几个守护测试按第一个「:root {」取深色值。
-   :where() 把终端那一支的特异度降到 0：对话窗的文字四档（.chat-window，0,1,0）照常压过这里的全局四档，
-   终端页签与对话页签同一套文字档。浅色值在 :root[data-theme="light"]，只作用在根元素，碰不到终端页签。 */
-:where(.chat-window.is-terminal), :root {
+   根元素默认就是深色；浅色值集中在下方 :root[data-theme="light"]，终端页签与对话页签一样
+   跟随主题切换，不再强制深色。
+   放在所有 :root 块之前：几个守护测试按第一个「:root {」取深色值。 */
+:root {
   --cc-bg-rgb: 16, 17, 18;
   --cc-border: rgba(255, 255, 255, 0.12);
   /* 控件墨色（UI 调研 sys7）：此前按「深色写白 alpha、浅色补一条黑 alpha 组件补丁」两头维护，
@@ -36,6 +33,11 @@
   --caption-hover: rgba(255, 255, 255, 0.1);
   --switch-off: rgba(255, 255, 255, 0.16);
   --usage-track-bg: var(--fill-selected);
+  /* token 四类：同亮度同鲜艳度只换色相，哪一段长短一眼可比，不会因某色更亮而显得更多。 */
+  --tok-cache-read: oklch(0.8 0.13 128);
+  --tok-cache-write: oklch(0.8 0.13 250);
+  --tok-input: oklch(0.8 0.13 305);
+  --tok-output: oklch(0.8 0.13 20);
   /* 计数角标：深色用强调色淡底配强调色字；浅色淡底压在白卡上不显眼，换实心强调色底。 */
   --count-badge-bg: var(--cc-accent-soft);
   --count-badge-fg: var(--cc-accent-text);
@@ -146,8 +148,7 @@
      输入框、分隔线、表格、代码块、按钮仍用细线：那是可用性需要（看得出哪里能输入、哪里是格子）。 */
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.24), 0 2px 8px -2px rgba(0, 0, 0, 0.28);
   --edge-float: inset 0 0 0 var(--hairline) rgba(255, 255, 255, 0.06);
-  /* 字重四档（U1，2026-11-18）：这里是深色值，浅色块还原成 400/500/600/700。放在与终端页签共用的深色块里：
-     终端页签不论主题恒为深底，浅色主题下也取这组（下面的 font-weight 让页签里没写字重的文字重新按本档继承）。
+  /* 字重四档（U1，2026-11-18）：这里是深色值，浅色块还原成 400/500/600/700。
      浅字压深底会「晕开」（irradiation：亮笔画在暗底上视觉上变粗），中文细笔画更明显，
      所以深色下按可变字体数值整体降一档。Inter Variable 与 Noto Sans SC Variable 的 wght 轴都是 100–900，
      任意数值直接取到。取值由 flow-states / chat 深色截图对比定（progress.md U1）。
@@ -194,6 +195,8 @@
   /* 卡片立体投影：接触阴影(贴边) + 较深远投影(浮起) + 顶部内高光(受光面) + 底部内暗边(厚度)。 */
   --card-elev-hover: 0 3px 6px rgba(0, 0, 0, 0.34), 0 14px 30px -4px rgba(0, 0, 0, 0.6),
     inset 0 1px 0 rgba(255, 255, 255, 0.15), inset 0 -1px 0 rgba(0, 0, 0, 0.24);
+  /* 吸边缩略条的内沿顶高光（.cstrip），深浅主题同值；扁平风清零。 */
+  --cstrip-highlight: inset 0 1px 0 var(--white-10);
   /* 动效时长：transition / animation 的时长与延迟只许从这一组取（scripts/lint-tokens.mjs 拦写死的非零时长）。
      过渡四档：hover/按压反馈 fast、状态与表面切换 base、位移/展开 slow、
      slower 给「量在变」的长过渡（额度条、进度环滑到新值）和小装饰的淡入弹出，短了看不出是从哪变到哪。
@@ -308,9 +311,8 @@
    旧档 --r-* / --fs-* / --cc-surface* / --cc-selected / --cc-shadow-* 已全部迁走并删除，
    scripts/lint-tokens.mjs 在 bun run lint 里拦截重新引用（UI 调研 sys2）。 */
 :root {
-  /* 终端配色（托管终端、面板终端及其浮层）：终端恒为深底，深浅主题同值。xterm 主题经
-     terminalTheme.ts 读这里；浮层文字/底色也只认这组，改版前写死的绿色光标、绿调灰选区与浮层灰
-     已清掉（UI 调研 sys6：与品牌色对不上）。 */
+  /* 终端配色（托管终端、面板终端及其浮层）：深色默认在此定义，浅色在 :root[data-theme="light"] 覆写。
+     xterm 主题经 terminalTheme.ts 读这里并随 data-theme 热更新。 */
   --term-bg: #101112;
   --term-bg-rgb: 16, 17, 18;
   --term-fg: rgba(255, 255, 255, 0.9);
@@ -320,6 +322,24 @@
   --term-cursor: #d4f64c;
   --term-selection: rgba(212, 246, 76, 0.25);
   --term-warn: #ffb829;
+  /* 白色叠层阶梯（P2-10）：恒坐在深底上的组件（图片灯箱、Agent 操作胶囊、灵动岛、
+     品牌色图标块）与浅色主题下的白色高光，统一从这里取白 alpha，按百分比命名（同 --sp-* 按 px 命名）。
+     随主题变化的悬停/选中/分隔仍走 --fill-* / --line-*，不从这里取。相邻档（10/12、17/18 等）是各处
+     原值照搬，没有按视觉合并——要并档先截图对比。各主题同值，不在主题块里重定义。 */
+  --white-08: rgba(255, 255, 255, 0.08);
+  --white-09: rgba(255, 255, 255, 0.09);
+  --white-10: rgba(255, 255, 255, 0.1);
+  --white-12: rgba(255, 255, 255, 0.12);
+  --white-14: rgba(255, 255, 255, 0.14);
+  --white-20: rgba(255, 255, 255, 0.2);
+  --white-22: rgba(255, 255, 255, 0.22);
+  --white-28: rgba(255, 255, 255, 0.28);
+  --white-35: rgba(255, 255, 255, 0.35);
+  --white-40: rgba(255, 255, 255, 0.4);
+  --white-60: rgba(255, 255, 255, 0.6);
+  --white-62: rgba(255, 255, 255, 0.62);
+  --white-86: rgba(255, 255, 255, 0.86);
+  --white-90: rgba(255, 255, 255, 0.9);
   --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 8px;
@@ -348,7 +368,6 @@
   --leading-body: calc(22 / 14);
   /* 错误文字：错误色压一档正文色，深浅主题都保持可读（此前 70/75/80% 三种比例并存）。 */
   --cc-err-text: color-mix(in srgb, var(--cc-err) 75%, var(--cc-text));
-  --dur-hover-intent: 0.25s;
   /* 图标按钮三档（Kimi 同值）：行内小动作 20 · 常规 26 · 输入框主按钮 32。 */
   --icon-button-xs: 20px;
   --icon-button-sm: 26px;
@@ -407,6 +426,10 @@
   --caption-hover: rgba(0, 0, 0, 0.07);
   --switch-off: rgba(0, 0, 0, 0.16);
   --usage-track-bg: rgba(0, 0, 0, 0.08);
+  --tok-cache-read: oklch(0.58 0.14 128);
+  --tok-cache-write: oklch(0.58 0.14 250);
+  --tok-input: oklch(0.58 0.14 305);
+  --tok-output: oklch(0.58 0.14 20);
   --count-badge-bg: var(--cc-accent);
   --count-badge-fg: var(--cc-on-accent);
   /* 细线色对齐 Kimi Code 浅色板 line .13。 */
@@ -496,6 +519,17 @@
   --cc-tone-pink: #93467e;
   --cc-tone-teal: #1f6878;
   --cc-tool-verb-weight: var(--fw-regular);
+  /* 浅色终端配色：底色取内容面 --cc-panel-bg（#fdfdfe），切对话/终端页签保持 L0→L1 层次不跳色；
+     光标与选区走浅色强调色墨色（青柠铺白底对比度仅 1.18:1，遵守 DESIGN.md 不把青柠铺白底）。 */
+  --term-bg: #fdfdfe;
+  --term-bg-rgb: 253, 253, 254;
+  --term-fg: rgba(16, 17, 20, 0.92);
+  --term-fg-2: rgba(16, 17, 20, 0.78);
+  --term-fg-dim: rgba(16, 17, 20, 0.7);
+  --term-fg-faint: rgba(16, 17, 20, 0.62);
+  --term-cursor: #151618;
+  --term-selection: rgba(21, 22, 24, 0.16);
+  --term-warn: #ad7400;
   /* 浅色下投影更淡、顶部高光用近白，模拟纸卡浮在暖白底上；底部一道极淡暗边强化厚度。 */
   --fw-regular: 400;
   --fw-medium: 500;
@@ -681,9 +715,9 @@ html, body {
   top: 3px;
   bottom: 3px;
   border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--white-12);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 2px 6px -2px rgba(0, 0, 0, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    inset 0 1px 0 var(--white-12);
   transition: left var(--dur-slow) var(--ease-spring), width var(--dur-slow) var(--ease-spring); /* 轻微回弹，强化「移动」 */
   z-index: var(--z-base);
 }
@@ -726,7 +760,7 @@ button.stab {
 /* tab 文字雕刻质感(同用量读数):上沿暗 / 下沿亮，刻入凹槽感。深浅各一套(text-shadow 继承到 .stab-n)。 */
 .stab { text-shadow: 0 1px 1px rgba(0, 0, 0, 0.5); }
 /* 浅色保留补丁：雕刻高光方向相反（白色下沿），不是同一个值换深浅，token 表达不了。 */
-:root[data-theme="light"] .stab { text-shadow: 0 1px 0 rgba(255, 255, 255, 0.9); }
+:root[data-theme="light"] .stab { text-shadow: 0 1px 0 var(--white-90); }
 /* 负 margin + 等量 padding：把滚动可视区向左右各扩 8px，容纳卡片(尤其 hover)立体阴影
    不被裁；卡片本身位置/宽度不变，滚动条仍贴右边缘。底部 padding 给 hover 向下阴影留空间，
    margin-bottom 再留一条底部留白让贴纸底部圆角完整呈现。 */
@@ -760,7 +794,7 @@ button.stab {
 .stk-utab { position: relative; }
 /* 用量 provider 标签：图标小、padding 更小，热区补齐（7G-10）。 */
 .stk-utab::before { content: ""; position: absolute; inset: -5px; }
-.stk-utab.on { opacity: 1; background: rgba(255, 255, 255, 0.08); }
+.stk-utab.on { opacity: 1; background: var(--white-08); }
 .stk-utab:hover:not(.on) { opacity: 0.75; }
 /* 浅色保留补丁：贴纸拟物材质的选中凹面，与 .stk-uscreen 同一套深浅取值。 */
 :root[data-theme="light"] .stk-utab.on { background: rgba(0, 0, 0, 0.08); }
@@ -1017,8 +1051,8 @@ button.stab {
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  /* 物理感只保留内沿顶高光（外投影禁用，见上）。 */
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  /* 物理感只保留内沿顶高光（外投影禁用，见上）；扁平风把 --cstrip-highlight 清零。 */
+  box-shadow: var(--cstrip-highlight);
   /* 条身即拖拽区（拖离边缘恢复普通窗口）：抓取指针把可拖亮出来（P2-14）。
      拖拽中切 grabbing 走 .win-dragging——OS 拖动接管后 :active 不可靠（同 .drag 注释）。 */
   cursor: grab;
@@ -1363,8 +1397,8 @@ button.stab {
   background: #000;
 }
 .obm-island-row { display: flex; align-items: center; gap: 8px; height: 10px; }
-.obm-island-panel .obm-island-bar { height: 5px; background: rgba(255, 255, 255, 0.28); opacity: 1; }
-.obm-island-panel .obm-island-dot.is-off { background: rgba(255, 255, 255, 0.4); }
+.obm-island-panel .obm-island-bar { height: 5px; background: var(--white-28); opacity: 1; }
+.obm-island-panel .obm-island-dot.is-off { background: var(--white-40); }
 .obm-island-btn { flex: none; width: 30px; height: 10px; border-radius: var(--radius-full); background: var(--obm-lime); }
 
 /* 引导内嵌设置：与设置页分组卡同款（一张 L2 卡、行间细线，标签左、控件右），即时写入生效 */
@@ -2211,6 +2245,7 @@ button.stab {
   to { opacity: 1; transform: translateY(0); }
 }
 .dd-item {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2239,8 +2274,8 @@ button.stab {
    （2026-12-01 用户：「颜色和图标也要一致」）。只染档名，前缀「与所有智能体相同 ·」、行尾小字不变色。 */
 :is(.dd-item.risk, .dd-val.risk) :is(.dd-label, .dd-ico) { color: var(--cc-warn-text); }
 .dd-prefix { flex: none; }
-/* 菜单分区之间的分隔线（同 .chat-model-sep）。 */
-.dd-sep { height: var(--hairline); background: var(--cc-border); margin: var(--sp-4) var(--sp-6); }
+/* 菜单分区之间的分隔线（同 .chat-model-sep）：flex:none 防止限高内滚时被压缩成 0 消失。 */
+.dd-sep { flex: none; height: var(--hairline); background: var(--cc-border); margin: var(--sp-4) var(--sp-6); }
 /* 选项下的风险副标题：独立成行、可换行（父级 .dd-item 整行 nowrap）。 */
 /* 说明行默认灰；只有高风险档（.risk）才转红。此前一律红字，普通档的说明也像警告
    （新建页权限菜单用户实拍「说明全是红的」）。 */
@@ -2284,6 +2319,8 @@ button.stab {
 /* 配对行:二维码钉在行右控件位,不随 .row 通用规则漂移(此前该类无定义,布局全靠
    .row 撑——自审 L9)。 */
 .remote-pair-row .remote-qr { margin-left: auto; }
+.remote-access-card .direct-url { flex: 1 1 220px; margin-top: var(--sp-4); }
+.remote-access-card .direct-url input { flex: 1; width: 0; min-width: 0; }
 /* 二维码白底留边:深色主题下纯 SVG 直贴会与背景糊在一起,扫不出来。 */
 .remote-qr {
   background: #fff;
@@ -2522,7 +2559,8 @@ button.stab {
 .relay-model-picker.open .relay-model-chev { transform: rotate(180deg); }
 .relay-model-menu {
   position: fixed;
-  z-index: var(--z-popup);
+  /* 挂在 body 上；API 账号弹窗（z-modal）里也要盖在弹窗之上。 */
+  z-index: calc(var(--z-modal) + 1);
   max-height: min(260px, calc(100vh - 12px));
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -2823,7 +2861,7 @@ button.stab {
   /* Claude 官方 app 图标样式：固定珊瑚橙方块底 + 白 sunburst（currentColor=#fff），与全局强调色无关。 */
   background: linear-gradient(135deg, #e8956f, #d97757);
   color: #fff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 3px 8px -1px rgba(217, 119, 87, 0.16);
+  box-shadow: inset 0 1px 0 var(--white-28), 0 3px 8px -1px rgba(217, 119, 87, 0.16);
 }
 /* kimi/codex 自带品牌色圆角方块底，铺满外框，不再套中性背景。 */
 .provider-card-icon:not(.provider-card-icon-tile) {
@@ -3023,6 +3061,35 @@ button.stab {
 .usage-reset { font-size: var(--text-2xs); color: var(--cc-text-faint); font-variant-numeric: tabular-nums; }
 .usage-extra { font-size: var(--text-xs); color: var(--cc-warn); margin-top: var(--sp-6); }
 .usage-stale { font-size: var(--text-xs); color: var(--cc-text-faint); padding: var(--sp-6) 0; }
+/* API 账号的 token 用量卡（views/usage/ApiTokenUsage.tsx）。 */
+.tok-usage .usage-bar-head { gap: var(--sp-2); }
+.tok-usage .info-tip { margin-left: var(--sp-2); }
+.tok-range { margin-left: auto; display: inline-flex; align-items: center; }
+.tok-range .seg-btn { font-size: var(--text-xs); padding: var(--sp-2) var(--sp-10); }
+.tok-seg-cacheRead { background: var(--tok-cache-read); }
+.tok-seg-cacheWrite { background: var(--tok-cache-write); }
+.tok-seg-input { background: var(--tok-input); }
+.tok-seg-output { background: var(--tok-output); }
+.tok-total { display: flex; align-items: baseline; gap: var(--sp-6); margin-bottom: var(--sp-12); font-variant-numeric: tabular-nums; }
+.tok-total-num { font-size: var(--text-base); font-weight: var(--fw-semibold); color: var(--cc-text); }
+.tok-total-unit { font-size: var(--text-xs); color: var(--cc-text-dim); }
+.tok-hit { margin-left: auto; font-size: var(--text-xs); color: var(--cc-text-dim); }
+.tok-hit.is-low { color: var(--cc-warn); }
+.tok-chart { display: flex; align-items: stretch; gap: var(--sp-8); height: 104px; margin-bottom: var(--sp-12); }
+.tok-chart.is-dense { gap: 3px; height: 72px; }
+.tok-col { flex: 1 1 0; display: flex; flex-direction: column; align-items: center; gap: var(--sp-4); min-width: 0; }
+.tok-col-plot { flex: 1 1 auto; width: 100%; display: flex; align-items: flex-end; justify-content: center; }
+.tok-col-bar { width: 100%; max-width: 28px; display: flex; flex-direction: column-reverse; min-height: 2px; border-radius: 3px 3px 1px 1px; overflow: hidden; background: var(--usage-track-bg); }
+.tok-col-bar > i { display: block; flex-basis: 0; min-height: 0; }
+.tok-col-bar > i.tok-seg-input, .tok-col-bar > i.tok-seg-output, .tok-col-bar > i.tok-seg-cacheWrite { min-height: 1px; }
+.tok-col-label { font-size: var(--text-2xs); color: var(--cc-text-faint); text-align: center; line-height: 14px; }
+.tok-axis { display: flex; justify-content: space-between; margin: calc(-1 * var(--sp-8)) 0 var(--sp-12); font-size: var(--text-2xs); color: var(--cc-text-faint); font-variant-numeric: tabular-nums; }
+.tok-legend { display: flex; flex-wrap: wrap; gap: var(--sp-4) var(--sp-24); margin: 0; font-size: var(--text-xs); }
+.tok-legend-row { display: flex; align-items: baseline; gap: var(--sp-8); }
+.tok-legend-row dt { color: var(--cc-text-dim); white-space: nowrap; display: inline-flex; align-items: center; gap: var(--sp-6); }
+.tok-legend-row dd { margin: 0; color: var(--cc-text); font-variant-numeric: tabular-nums; }
+.tok-scope-note { margin-top: var(--sp-8); font-size: var(--text-xs); color: var(--cc-text-faint); }
+.tok-dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
 /* 能力「不支持」的低调告知：一个带信息图标的小胶囊，读作「说明」而非漏排版的浮空灰字。
    它是背景信息、不是错误，故用中性 surface 底而非警示色。 */
 /* 与「配额」区块同款：上边框 + 同样的 14px/16px 内边距，让它与上面的区段同栏、左对齐，
@@ -3091,6 +3158,7 @@ button.stab {
 :root[data-sticker-style="flat"],
 :root[data-sticker-style="flat"][data-theme="light"] {
   --card-elev-hover: none;
+  --cstrip-highlight: none;
 }
 /* 状态槽底面 token（--ind-face）：.stk-ind 与 .run-mask 必须同底色——run-mask 是
    RunBadge 环形错觉的内遮罩，两者不同色时环中心是一块突兀的异色块。
@@ -3117,14 +3185,10 @@ button.stab {
 :root[data-sticker-style="flat"][data-theme="light"] .stab {
   text-shadow: none;
 }
-/* 吸边缩略条：去外投影/内高光。
+/* 吸边缩略条：内高光走 --cstrip-highlight，在上方 token 块里清零；描边与基础样式同值，不再重写。
    LED 圆点这里**什么都不做**：它的基础样式本就只有一个纯色背景（.cstrip-running/.cstrip-waiting），
    没有高光可去。此处曾写着「去顶部高光」，实际却给圆点**加**了一圈 0.5px 暗环——注释与代码相反，
    扁平风反倒比立体风多了个描边。扁平的定义就是纯色面，圆点保持素圆即可。 */
-:root[data-sticker-style="flat"] .cstrip {
-  box-shadow: none;
-  border: var(--hairline) solid var(--cc-border);
-}
 
 /* ===== 全局自定义提示框（替代原生 title）：主题表面色软框，圆角 + 细描边 + 柔阴影 + 淡入。
    由 Tooltip.tsx 控制位置，position:fixed 穿透 overflow。底色取不透明表面（同下拉菜单 .dd-menu），
@@ -3405,6 +3469,7 @@ select.ns-input {
    环境变量每行用 subgrid 共享这三列：变量名落在标签列。 */
 /* 命令 / 启动参数 / 环境变量：标签在上、输入框占满整行，三项左边线一致，窄窗也不用另排。 */
 .agent-launch-field { display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-4) 0; }
+.agent-launch-field .dd-btn { width: 100%; height: var(--btn-h-lg); padding-inline: var(--sp-8); }
 .agent-launch-label { font-size: 12px; line-height: 16px; color: var(--stg-muted-fg); }
 /* 「恢复默认」放在标签行右端，输入框和下面两个框右边线对齐。 */
 .agent-launch-head { display: flex; align-items: center; justify-content: space-between; min-height: 16px; }
@@ -3657,6 +3722,8 @@ select.ns-input {
   border-color: color-mix(in srgb, var(--ou-fg) 20%, transparent);
   background: color-mix(in srgb, var(--ou-accent) 15%, transparent);
 }
+/* 正在看用量的那张：描边加深，与「当前」的底色区分开。 */
+.acct-card.is-viewing { border-color: color-mix(in srgb, var(--ou-fg) 45%, transparent); }
 @media (hover: hover) {
   .acct-card:not(.is-active):hover { border-color: var(--ou-border); background: color-mix(in srgb, var(--ou-accent) 8%, transparent); }
 }
@@ -3743,6 +3810,11 @@ select.ns-input {
 .acct-modal-input.ns-input { flex: none; width: 100%; }
 .acct-modal-hint { font-size: var(--text-xs); line-height: var(--leading-normal); color: var(--cc-text-faint); }
 /* 照 Orca：「重置为默认」是靠左的纯文字钮（btn-ghost 透明底），和取消/保存拉开。 */
+/* 添加 / 编辑 API 账号：地址和 Key 要看得清，比默认弹窗宽；文本项标签在上，下拉项标签在左、下拉靠右。 */
+.chat-modal.acct-api-modal { width: 440px; }
+.acct-api-fields { display: flex; flex-direction: column; gap: var(--sp-14); }
+.acct-api-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-12); }
+.acct-api-env { display: flex; flex-direction: column; gap: var(--sp-10); padding-top: var(--sp-2); }
 .ns-btn.acct-modal-reset { margin-right: auto; }
 .ns-btn.acct-modal-reset:disabled { opacity: 0.5; cursor: default; }
 
@@ -3826,17 +3898,17 @@ select.ns-input {
    分支胶囊不参与收缩，只给分支名按标题行宽度封顶（自带省略号）：曾让胶囊整体先收缩，
    长标题时它被压到 0 宽，改动数溢出盖在 PR 编号上，显示成「+4#38」（实拍）。 */
 /* 9em → 12em：9em 连图标与 ⋯ 只读得出 3～4 个字（实拍 150% 缩放的 620 窗「重构登…」），认不出是哪个会话。
-   12em 约 7 个汉字；不够时功能按钮进 ⋯ 菜单让位（titleOverflow.planTitleBar 读这个值）。 */
+   12em 约 7 个汉字；不够时功能按钮进 ⋯ 菜单让位（features/toolbarSlot 的 planSlot 读这个值）。 */
 .chat-title-menu { flex: 1 1 auto; min-width: 12em; }
 /* 可收起项的外壳（ChatTitleBar 的 OverflowSlot）：平时就是一个不伸缩的 flex 项。收起时不卸载，
    改为绝对定位退出排版流、不可见不可点，自然宽度照样量得到，收起逻辑不必「先显示再量」
-   （titleOverflow.fitTitleBar；验收 #24 实测门限写死时 1440 宽 150% 缩放按钮出界）。 */
+   （features/toolbarSlot 的 fitSlot；验收 #24 实测门限写死时 1440 宽 150% 缩放按钮出界）。 */
 .chat-bar-slot { flex: none; display: flex; align-items: center; }
 .chat-bar-slot[aria-hidden="true"] { position: absolute; top: 0; left: 0; visibility: hidden; pointer-events: none; }
 .chat-bar .tb-git { flex-shrink: 0; }
 .chat-bar .tb-git-branch { max-width: 14cqi; }
 /* 标题显示不全时，先收纯信息，再收功能，标题最后才省略。收哪几档由 ChatTitleBar 按实测宽度算好
-   写在栏上的 data-compact 里（titleOverflow.planTitleBar），顺序：PR 状态字与领先/落后数 → 分支名
+   写在栏上的 data-compact 里（features/toolbarSlot 的 planSlot），顺序：PR 状态字与领先/落后数 → 分支名
    → 项目名 → 「结束会话」只留图标。原来是 @container chat-bar 的 900 / 760 / 400 三个固定门限，
    不看栏上摆了什么也不乘界面缩放：实拍 1280 宽开面板带 PR 时标题栏 792px 一样没收，标题 69px 而
    分支名 94px；150% 缩放的 620 窗标题只剩 3 个字而「结束会话」四个字占 71px。
@@ -3887,17 +3959,15 @@ select.ns-input {
 .ws-editor-add:hover { background: var(--fill-hover); }
 .ws-editor-add svg { color: var(--cc-text-dim); }
 /* 恢复/接管时的权限改选下拉：跟随所在操作条排布（终端封面列 / 发送错误行）。
-   background/border 必须显式写中性：在 compose 里会被 `.chat-compose button` 的
-   accent 皮染成绿底，与提示条的中性灰和接管钮的红描边撞色（用户实拍反馈）。 */
+   相对 .dd-btn 基件改成透明底 + 细描边，与提示条的中性灰、接管钮的红描边并排不撞色（用户实拍反馈）。 */
 .chat-resume-permission { display: inline-flex; }
 .chat-resume-permission .dd-btn { min-width: 168px; height: calc(var(--btn-h-md) * var(--cc-ui)); padding: 0 var(--sp-9); font-size: var(--text-base); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-dim); }
 /* 触屏点过会一直留着 :hover：菜单与下拉的悬停底色只在有悬停能力的指针下给（第四轮 L5，同 C4）。 */
 @media (hover: hover) {
   .chat-resume-permission .dd-btn:hover { background: var(--fill-hover); color: var(--cc-text); }
 }
-/* 菜单项同样要防 `.chat-compose button` 的 accent 皮（38px 高、绿底绿描边——菜单里
-   一排绿卡片，用户实拍反馈）：归位到 .dd-item 的中性默认。 */
-.chat-resume-permission .dd-item { height: auto; min-height: 0; padding: var(--sp-7) var(--sp-10); border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--cc-text-dim); font-size: var(--text-base); }
+/* 菜单项比通用条目更紧凑：不吃 :where() 条目基件的 30px 最小高与内边距。 */
+.chat-resume-permission .dd-item { min-height: 0; padding: var(--sp-7) var(--sp-10); border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--cc-text-dim); font-size: var(--text-base); }
 /* 触屏点过会一直留着 :hover：菜单与下拉的悬停底色只在有悬停能力的指针下给（第四轮 L5，同 C4）。 */
 @media (hover: hover) {
   .chat-resume-permission .dd-item:hover { background: var(--fill-hover); color: var(--cc-text); }
@@ -3941,8 +4011,8 @@ select.ns-input {
 .tb-pr.is-draft { --pr-color: var(--cc-text-faint); --pr-text: var(--cc-text-faint); }
 /* 紫字取 GitHub 已合并的文字档：深 #bc8cff 在 14% 叠底上 ≥4.78:1、浅 #6f42c1 5.61:1。 */
 .tb-pr.is-merged { --pr-color: #a371f7; --pr-text: #bc8cff; }
-/* 浅色保留补丁：已合并紫字在白底上 #bc8cff 只有约 2.4:1，压深到 #6f42c1；终端页签恒深色不套用。 */
-:root[data-theme="light"] .chat-window:not(.is-terminal) .tb-pr.is-merged { --pr-text: #6f42c1; }
+/* 浅色保留补丁：已合并紫字在白底上 #bc8cff 只有约 2.4:1，压深到 #6f42c1。 */
+:root[data-theme="light"] .chat-window .tb-pr.is-merged { --pr-text: #6f42c1; }
 .tb-pr.is-closed { --pr-color: var(--cc-err-vivid); --pr-text: var(--cc-fail-text); }
 .tb-git-del { color: var(--cc-fail-text); }
 .chat-todo-btn { position: relative; width: var(--icon-button-sm); height: var(--icon-button-sm); display: grid; place-items: center; border: 0; border-radius: var(--radius-md); color: var(--cc-text-dim); background: transparent; cursor: pointer; }
@@ -4010,67 +4080,86 @@ select.ns-input {
 .chat-queued-bubble { min-width: 0; max-width: min(100%, 560px); padding: var(--sp-8) calc(15px * var(--cc-ui)); border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm) var(--radius-xl); background: var(--cc-user-bubble); color: var(--cc-chat-text); font-size: var(--text-base); line-height: var(--leading-body); white-space: pre-wrap; overflow-wrap: anywhere; opacity: .7; }
 .chat-queued-dismiss { flex: 0 0 auto; width: 18px; height: 18px; padding: 0; display: grid; place-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-faint); font: inherit; font-size: var(--text-xs); line-height: 1; cursor: pointer; }
 .chat-queued-dismiss:hover { color: var(--cc-text); background: var(--fill-selected); }
-/* Meowo 攒着的排队消息（还没交给 CLI）。对照 Kimi Code 客户端的队列：右对齐的一列气泡，
-   编辑、取消是气泡里的小图标（悬停或聚焦才亮，触屏常亮），只有队首左边常显一颗「现在交给 Agent」。
-   此前每条后面跟一排品牌色文字链接，三条就是三排，手机上还折行。 */
-.chat-prompt-queue .chat-queued-turn { position: relative; }
-/* 标题行固定 32px：折叠钮和「全部清空 / 全部继续」同排，收起后整块只剩这一行，不随按钮出现而跳高。 */
-.chat-queue-head { min-height: 32px; padding-right: 0; }
-.chat-queue-fold { height: 24px; padding: 0 var(--sp-6); display: inline-flex; align-items: center; gap: var(--sp-4); border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit; cursor: pointer; }
-.chat-queue-fold:hover { background: var(--fill-selected); color: var(--cc-text); }
-/* 配色走按钮基件（btn-secondary / btn-primary），这里只定尺寸：24px 一档，和折叠钮同高。 */
-.chat-queue-head-action { height: var(--btn-h-sm); padding: 0 var(--sp-8); display: inline-flex; align-items: center; gap: var(--sp-4); border: 0; border-radius: var(--radius-sm); font: inherit; white-space: nowrap; cursor: pointer; }
-.chat-queue-bubble { display: flex; align-items: flex-end; gap: var(--sp-6); padding-right: var(--sp-6); opacity: 1; }
-.chat-queue-text { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-4); }
-.chat-queue-body { min-width: 0; opacity: .72; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; transition: opacity var(--dur-fast) var(--ease-out); }
-.chat-queued-turn.is-held .chat-queue-body { cursor: text; }
-.chat-queue-bubble:hover .chat-queue-body { opacity: .9; }
-.chat-queue-chip { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--cc-text-faint); font-size: var(--text-xs); }
-.chat-queue-tools { flex: 0 0 auto; display: inline-flex; align-items: center; gap: var(--sp-2); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
-.chat-queue-bubble:hover .chat-queue-tools, .chat-queue-bubble:focus-within .chat-queue-tools,
-.chat-queued-turn:is(.is-failed, .is-delivering) .chat-queue-tools { opacity: 1; }
+/* 终端模式里 CLI 自己排着的消息（还在对话末尾的气泡）：状态写在气泡里，动作是气泡里的小图标（悬停或聚焦才亮，触屏常亮）。 */
+.chat-queued-stack .chat-queue-bubble { display: flex; align-items: flex-end; gap: var(--sp-6); padding-right: var(--sp-6); opacity: 1; }
+.chat-queued-stack .chat-queue-text { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-4); }
+.chat-queued-stack .chat-queue-body { min-width: 0; opacity: .72; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.chat-queued-stack .chat-queue-tools { flex: 0 0 auto; display: inline-flex; align-items: center; gap: var(--sp-2); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
+.chat-queued-stack .chat-queue-bubble:is(:hover, :focus-within) .chat-queue-tools, .chat-queued-stack .chat-queued-turn.is-failed .chat-queue-tools { opacity: 1; }
 .chat-queue-tool { position: relative; width: 22px; height: 22px; padding: 0; display: grid; place-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-faint); cursor: pointer; }
 .chat-queue-tool:hover:not([aria-disabled="true"]) { background: var(--fill-selected); color: var(--cc-text); }
 .chat-queue-tool[aria-disabled="true"] { cursor: default; opacity: .5; }
-.chat-queue-send { flex: 0 0 auto; width: 24px; height: 24px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: var(--cc-on-accent); background: var(--cc-accent); cursor: pointer; opacity: 0; transition: opacity var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-in-out), transform var(--dur-fast) var(--ease-out); }
-.chat-queue-send.is-first, .chat-queued-turn:hover .chat-queue-send, .chat-queue-send:focus-visible { opacity: 1; }
-.chat-queue-send:hover:not([aria-disabled="true"]) { background: var(--cc-accent-dim); }
-.chat-queue-send:active:not([aria-disabled="true"]) { transform: scale(.92); }
-.chat-queue-send[aria-disabled="true"] { cursor: default; color: var(--cc-text-faint); background: var(--fill-selected); }
-/* 桌面原生拖放与触屏指针拖动共用落点反馈；仅手柄禁用触摸滚动，正文仍可正常滑动。 */
-.chat-queue-bubble:has(> .chat-queue-grip) { padding-left: var(--sp-6); }
-.chat-queue-grip { flex: 0 0 auto; align-self: center; width: 18px; height: 22px; padding: 0; display: grid; place-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-faint); opacity: .6; cursor: grab; }
-.chat-queue-grip:hover, .chat-queue-grip:focus-visible { opacity: 1; background: var(--fill-selected); }
-.chat-queue-grip { touch-action: none; }
-.chat-queue-grip:active { cursor: grabbing; }
-.chat-queued-turn.is-dragging .chat-queue-bubble { opacity: .45; }
-.chat-queued-turn.drop-before::before, .chat-queued-turn.drop-after::after { content: ""; position: absolute; left: 0; right: 0; height: 2px; border-radius: var(--radius-full, 999px); background: var(--cc-accent); pointer-events: none; }
-.chat-queued-turn.drop-before::before { top: calc(var(--sp-8) / -2 - 1px); }
-.chat-queued-turn.drop-after::after { bottom: calc(var(--sp-8) / -2 - 1px); }
-.chat-prompt-queue .chat-queued-turn:has(> .chat-queue-editor) { width: min(100%, 560px); }
-.chat-queue-editor { width: 100%; display: flex; flex-direction: column; gap: var(--sp-6); }
-/* 触屏没有悬停：图标常亮，44px 命中面用看不见的外扩热区补，视觉尺寸不变。 */
 @media (hover: none) {
-  /* 发送钮仍只给队首（与 Kimi 手机端一致）：触屏常亮所有发送钮又会堆回一列主按钮。 */
-  .chat-queue-tools, .chat-queue-send.is-first { opacity: 1; }
-  .chat-queue-send:not(.is-first) { display: none; }
-  .chat-queue-grip { position: relative; touch-action: none; user-select: none; -webkit-touch-callout: none; }
-  .chat-queue-grip::before { content: ""; position: absolute; inset: -11px -6px; }
-  .chat-queue-tool::before, .chat-queue-send::before { content: ""; position: absolute; inset: -11px; }
-  .chat-queue-send { position: relative; }
+  .chat-queued-stack .chat-queue-tools { opacity: 1; }
+  .chat-queue-tool::before { content: ""; position: absolute; inset: -11px; }
 }
-.chat-queue-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--sp-8); }
-.chat-queue-edit { width: 100%; min-height: 72px; max-height: 180px; resize: vertical; padding: var(--sp-8); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-lg); background: var(--cc-l0); color: var(--cc-text); font: inherit; line-height: var(--leading-body); outline: none; }
-.chat-queue-edit:focus { border-color: var(--cc-accent); }
-.chat-queue-attachments { display: flex; flex-wrap: wrap; gap: var(--sp-4); color: var(--cc-text-dim); font-size: var(--text-xs); }
-.chat-queue-attachments span { display: inline-flex; align-items: center; gap: var(--sp-2); }
-.chat-queue-attachments button { border: 0; background: transparent; color: inherit; cursor: pointer; }
-.chat-queue-attachment-count { color: var(--cc-text-faint); font-size: var(--text-xs); }
+
+/* Meowo 攒着、还没交给 CLI 的消息：贴在输入框正上方的一块面板，一条一行（照 Orca native-chat 的队列）。
+   此前是对话末尾的一摞气泡，附件按输入框的尺寸整块摊开，手机上三条就占掉大半屏、把正在跑的回合推出屏幕。
+   标题行写状态和条数、可折叠；每行：手柄或图标、正文（一行截断，附件摘要在下面一行）、编辑和删除、「插话」。
+   编辑和删除在桌面上悬停才出现，触屏常显；「插话」只有队首常显（同 Orca、Kimi：整列不堆一排主按钮）。 */
+.chat-prompt-queue { width: min(var(--chat-col), calc(100% - 48px)); margin: 0 auto var(--sp-8); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-xl); background: var(--cc-panel-raised); color: var(--cc-text-dim); font-size: var(--text-sm); box-shadow: var(--shadow-sm); }
+.chat-queue-head { display: flex; align-items: center; gap: var(--sp-8); min-height: 36px; padding: 0 var(--sp-8) 0 var(--sp-6); }
+.chat-queue-fold { flex: none; height: 26px; padding: 0 var(--sp-6); display: inline-flex; align-items: center; gap: var(--sp-6); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-dim); font: inherit; cursor: pointer; }
+.chat-queue-title { color: var(--cc-text); font-weight: var(--fw-medium); }
+.chat-queue-count { min-width: 18px; height: 18px; padding: 0 5px; display: inline-grid; place-items: center; border-radius: var(--radius-full); background: var(--fill-selected); color: var(--cc-text-dim); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.chat-queue-hint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-faint); font-size: var(--text-xs); }
+/* 配色走按钮基件（btn-secondary / btn-primary），这里只定尺寸。 */
+.chat-queue-head-action { flex: none; height: var(--btn-h-sm); padding: 0 var(--sp-8); display: inline-flex; align-items: center; gap: var(--sp-4); border: 0; border-radius: var(--radius-sm); font: inherit; font-size: var(--text-xs); white-space: nowrap; cursor: pointer; }
+.chat-queue-list { margin: 0; padding: 0 var(--sp-4) var(--sp-4); list-style: none; max-height: 264px; overflow-y: auto; }
+.chat-queue-list:has(.is-editing) { max-height: none; }
+.chat-queue-row { position: relative; display: flex; align-items: center; gap: var(--sp-8); min-height: 36px; padding: var(--sp-4) var(--sp-6) var(--sp-4) var(--sp-4); border-radius: var(--radius-md); }
+.chat-queue-row + .chat-queue-row { margin-top: 1px; }
+.chat-queue-lead { flex: none; width: 22px; height: 22px; padding: 0; display: grid; place-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-faint); }
+.chat-queue-grip { cursor: grab; touch-action: none; user-select: none; -webkit-touch-callout: none; }
+.chat-queue-grip:active { cursor: grabbing; }
+.chat-queue-row.is-failed .chat-queue-lead { color: var(--cc-warn); }
+.chat-prompt-queue .chat-queue-text { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+.chat-queue-row.is-held .chat-queue-text, .chat-queue-row.is-paused .chat-queue-text { cursor: text; }
+.chat-prompt-queue .chat-queue-body { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text); }
+.chat-queue-row.is-failed .chat-queue-body { color: var(--cc-text-dim); }
+.chat-queue-sub { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--cc-text-faint); font-size: var(--text-xs); }
+.chat-queue-sub.is-warn { color: var(--cc-warn-text, var(--cc-warn)); }
+.chat-queue-files { max-width: 100%; margin-top: 3px; display: inline-flex; align-items: center; gap: 3px; color: var(--cc-text-faint); font-size: var(--text-xs); }
+.chat-queue-thumb, .chat-prompt-queue .chat-queue-thumb .chat-image-thumb-btn { display: block; width: 24px; height: 24px; border-radius: var(--radius-xs); }
+.chat-prompt-queue .chat-queue-thumb .chat-image-thumb { width: 24px; height: 24px; border-radius: var(--radius-xs); box-shadow: none; }
+.chat-queue-more { padding: 0 2px; }
+.chat-queue-file { min-width: 0; margin-left: 3px; display: inline-flex; align-items: center; gap: 3px; }
+.chat-queue-file > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-prompt-queue .chat-queue-tools { flex: none; display: inline-flex; gap: 1px; }
+.chat-prompt-queue .chat-queue-tool { width: 26px; height: 26px; }
+.chat-queue-send { flex: none; height: 26px; padding: 0 var(--sp-8) 0 var(--sp-6); display: inline-flex; align-items: center; gap: var(--sp-4); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-full); background: transparent; color: var(--cc-text); font: inherit; font-size: var(--text-xs); font-weight: var(--fw-medium); white-space: nowrap; cursor: pointer; }
+.chat-queue-row.is-head .chat-queue-send { border-color: transparent; background: var(--cc-accent); color: var(--cc-on-accent); }
+.chat-queue-send[aria-disabled="true"] { cursor: default; opacity: .5; }
+@media (hover: hover) {
+  .chat-queue-fold:hover { background: var(--fill-selected); color: var(--cc-text); }
+  .chat-queue-row:not(.is-editing):hover { background: var(--fill-selected); }
+  .chat-prompt-queue .chat-queue-tool:hover:not([aria-disabled="true"]) { background: var(--fill-selected-hover); }
+  .chat-queue-send:hover:not([aria-disabled="true"]) { background: var(--fill-selected-hover); }
+  .chat-queue-row.is-head .chat-queue-send:hover:not([aria-disabled="true"]) { background: var(--cc-accent-dim); }
+  .chat-queue-row:not(:hover):not(:focus-within) .chat-queue-tools { opacity: 0; }
+  .chat-queue-row:not(.is-head):not(.is-failed):not(:hover):not(:focus-within) .chat-queue-send { opacity: 0; }
+}
+/* 触屏：编辑、删除常显；发送钮只给队首，免得每行一颗。 */
+@media (hover: none) { .chat-queue-row:not(.is-head):not(.is-failed) .chat-queue-send { display: none; } }
+/* 拖拽：桌面指针与触屏共用落点反馈。 */
+.chat-queue-row.is-dragging { opacity: .45; }
+.chat-queue-row.drop-before::before, .chat-queue-row.drop-after::after { content: ""; position: absolute; left: var(--sp-6); right: var(--sp-6); height: 2px; border-radius: var(--radius-full); background: var(--cc-accent); pointer-events: none; }
+.chat-queue-row.drop-before::before { top: -1px; }
+.chat-queue-row.drop-after::after { bottom: -1px; }
+/* 编辑：这一行就地换成一个小输入框（照 Orca：编辑用的是输入框的长相，不是另一种表单）。 */
+.chat-queue-row.is-editing { padding: var(--sp-4); }
+.chat-queue-editor { width: 100%; display: flex; flex-direction: column; gap: var(--sp-6); padding: var(--sp-8) var(--sp-8) var(--sp-6); border: var(--hairline) solid var(--cc-accent); border-radius: var(--radius-lg); background: var(--cc-l0); }
+.chat-queue-editor-head { display: flex; align-items: center; gap: var(--sp-6); color: var(--cc-text-faint); font-size: var(--text-xs); }
+/* 附件与输入框里同一副长相（AttachmentTiles）。纵向容器里 flex-basis 100% 会变成「高度占满」，与新建页同一个坑，这里取消。 */
+.chat-prompt-queue .chat-attachments { flex: none; max-width: 100%; padding-bottom: 0; }
+.chat-queue-edit { width: 100%; min-height: 44px; max-height: 160px; padding: 0 var(--sp-2); border: 0; background: transparent; color: var(--cc-text); font: inherit; font-size: var(--text-base); line-height: var(--leading-body); outline: none; resize: none; field-sizing: content; }
+.chat-queue-actions { display: flex; align-items: center; gap: var(--sp-6); }
+.chat-prompt-queue .chat-queue-add { width: 30px; height: 30px; color: var(--cc-text-dim); }
+.chat-queue-keys { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-faint); font-size: var(--text-xs); }
+.chat-queue-btn { flex: none; height: var(--btn-h-md); padding: 0 var(--sp-12); border: 0; border-radius: var(--radius-md); font: inherit; font-size: var(--text-sm); cursor: pointer; }
+.chat-queue-btn[aria-disabled="true"] { cursor: default; opacity: .5; }
 .chat-queued-tag { flex: 0 0 auto; color: var(--cc-text-faint); font-size: var(--text-xs); }
-/* 「打断并发送」:破坏性次级动作,琥珀描边与发送按钮区分,不抢主视觉。
-   .chat-compose 前缀必须有:compose 里有一条 `.chat-compose button` 的 accent 皮肤
-   (38px 高、强调色边框+填充,发送键专属),特异性盖过单类名——缺前缀时本按钮被刷成
-   大绿块。height/min-height 一并重置回自然高度。 */
 
 /* 标题栏幽灵按钮的共同基样式:视图页签与「结束会话」是并排的视觉同类,尺寸/字号/圆角
    必须一处定义、一起变。 */
@@ -4173,14 +4262,18 @@ select.ns-input {
 .nsp-input { width: 100%; min-height: 72px; max-height: 240px; padding: var(--sp-3) calc(var(--nsp-inset) - var(--sp-8) - 1px); resize: none; border: 0; outline: none; color: var(--cc-text); background: transparent; font-family: inherit; font-size: var(--text-base); line-height: var(--leading-body); field-sizing: content; }
 .nsp-input::placeholder { color: var(--cc-text-faint); }
 .nsp-bar { display: flex; align-items: center; gap: var(--sp-8); }
-.nsp-chips { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-4); }
+/* 滚动容器会裁掉胶囊向外画的 2px 焦点环：四周各留 3px 再用负外边距抵掉，布局不变（同手机版 .nsp-phone .nsp-chips）。 */
+.nsp-chips { flex: 1; min-width: 0; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--sp-4); overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: none; padding: 3px; margin: -3px; }
+.nsp-chips::-webkit-scrollbar { display: none; }
+/* 一行放不下时先压缩模型名并省略；极端窄宽下保留可点的模型钮并横滑，不折行也不压住发送钮。 */
+.nsp-chips > .chat-model-select { min-width: 64px; }
+.nsp-chips > .chat-model:not(.chat-model-select), .nsp-chips > .chat-model-select:has(.nsp-agent-mark) { flex: none; }
+/* 菜单由 PillSelect 走 fixed 定位并按视口剩余空间翻转/限高内滚，不再需要解除 .nsp-chips 裁切或硬钉向下。 */
 .nsp-agent-mark { display: inline-flex; }
 /* 第二条对齐线（图标后面的文字，量过）：目录名与勾选文字在 340，Agent 胶囊的名字原在 335.5、最近会话标题在 339/341/341
    ——agent 图标有 11px 和 13px 两种宽，文字跟着错开。图标槽统一成 14px（与文件夹图标、勾选方框同宽），
    图标靠左放（墨迹左缘仍在第一条线 320 上），槽后间距凑成 6px，文字都落到 340。 */
 .nsp-chips .chat-model-button .nsp-agent-mark { width: 14px; margin-right: var(--sp-2); }
-/* 新建页输入框下方是空白，胶囊菜单向下展开：向上会盖住工作区选择器，只露出它顶边一截像个空胶囊（2026-11-14 实拍）。 */
-.nsp-chips .chat-model-menu { bottom: auto; top: calc(100% + var(--sp-8)); }
 /* 工作区选择：输入框上方左侧一枚小钮（对照 Kimi），菜单名字白、路径灰，选中整行底色加灰勾。 */
 .nsp-ws { align-self: flex-start; margin-left: var(--sp-10); }
 /* 输入框上方「会话怎么开」一行：目录钮、打开方式胶囊、worktree 勾选横排。行整体沿用目录钮原来的左边距，
@@ -4190,7 +4283,6 @@ select.ns-input {
 /* 和目录钮同一种浅底小钮，一行里看着是同一类东西；字号也跟目录钮一样。 */
 .nsp-where .chat-model .chat-model-button { height: var(--btn-h-lg); border-radius: var(--radius-md); background: var(--fill-hover); font-size: var(--text-sm); font-weight: var(--fw-semibold); }
 .nsp-where .chat-model .chat-model-button:hover:not(:disabled, [aria-disabled="true"]), .nsp-where .chat-model .chat-model-button[aria-expanded="true"] { background: var(--fill-selected); }
-.nsp-where .chat-model-menu { bottom: auto; top: calc(100% + var(--sp-8)); }
 /* 新建页的对齐线（按视觉内容算，visual/ 截图量过）：框内外的内容都落在离外框 20px 的一条竖线上——
    文件夹图标、输入框的文字、Agent 胶囊的图标、「最近会话」标题与各行图标。
    --nsp-inset = 按钮外边距 + 内边距。 */
@@ -4375,8 +4467,7 @@ select.ns-input {
    各自不再有底色、圆角和上边线。右、下各留 8；侧栏不停靠（窄窗抽屉 / 手动收起）时左边也留 8，
    内容面四角都是完整圆角，不再有贴边的半张卡。
    --cc-bg 在面内重指向内容面底色：transcript 气泡等一票 color-mix(var(--cc-bg)…) 的后代要贴它混，
-   贴窗口底会在面里泛出脏边。终端页签不另设：深色调色板共用块挂在 .chat-window.is-terminal 上，
-   --cc-panel-bg 在终端页签恒为深色值。 */
+   贴窗口底会在面里泛出脏边。 */
 .chat-surface {
   --sheet-gap: 8px;
   --chat-card-bg: var(--cc-panel-bg);
@@ -4400,7 +4491,10 @@ select.ns-input {
 body.remote-ui .chat-window.is-remote-compact .chat-surface { margin: 0; border-radius: 0; box-shadow: none; }
 /* 高对比度模式下 box-shadow 不画，补一条真边框，内容面的边界才看得见。 */
 @media (forced-colors: active) { .chat-surface { border: 1px solid CanvasText; /* 保留 1px：高对比度下要一条实打实的边 */ } }
-.chat-main { overflow: hidden; }
+/* clip 不是滚动容器：hidden 的 .chat-main 有溢出（后台托管终端那层 fixed 的保活面板就撑出一截）时，
+   scrollIntoView / 聚焦会把它也滚上去，顶栏移出窗口、输入框下面空一条（2026-12-07 用户截图：点子任务面板里
+   出错的那一行后对话框上移；visual harness 复现 scrollTop 44，clip 后 0）。手机端同一现象见 mobile.css 表单那条。 */
+.chat-main { overflow: clip; }
 /* 窄窗（useSidebarLayout 的 matchMedia 门限，100% 缩放时 880px、随界面缩放抬高）浮窗侧栏：Kimi 式全高抽屉，挂在
    .chat-window（position:relative）上从最顶盖到最底——锚在 chat-body 会被顶栏截一刀。
    scrim 轻压暗承担点外关闭；面板不透明底 + 右缘阴影（停靠形态的透明底在浮窗下会
@@ -4589,7 +4683,6 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 .chat-sidebar-dot.is-pending { background: var(--cc-warn-vivid); animation: chat-running-pulse var(--dur-pulse-slow) ease-in-out infinite; }
 .chat-sidebar-dot.is-error { background: var(--cc-err-vivid); }
 .chat-sidebar-dot.is-running.is-retrying { background: var(--cc-warn-vivid); }
-.chat-sidebar-dot.is-unread { background: var(--cc-brand-line); }
 /* 待授权：比 pending 更急的脉冲——授权在阻塞 agent，召唤强度最高。 */
 .chat-sidebar-dot.is-approval { background: var(--cc-warn-vivid); animation: chat-running-pulse var(--dur-pulse-fast) ease-in-out infinite; }
 /* 文本列吃满剩余宽度：右侧「⋯」按钮靠 margin-left:auto 贴边，文本超长时先截断自己。 */
@@ -4683,7 +4776,9 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
    比「会话」矮 7px，字高出 3.5px，来回切页签时小标题上下跳（qa-side-ws：字的 y 169.5 对 166）。 */
 /* 会话列表里「工作区 / 会话」两节的小标题（2026-12-06 用户：默认分成两组）。 */
 /* 右内边距按图标墨迹量：节标题右侧按钮（24px 框、14px 图标）的墨迹右缘与目录行悬停按钮（20px 框、12px 图标）同落在 224（宽 240 时）。 */
-.chat-sidebar-list-section { display: flex; align-items: center; gap: 2px; padding: var(--sp-6) calc(var(--sp-4) - 1px) 0 var(--sp-10); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); user-select: none; }
+/* 列表是会滚动的纵向 flex：内容超出时子项默认会被压扁。分节标题设了 min-height（手机 44px）就会被压到那个值，
+   折叠后内容不超出又弹回原高，标题跟着上下跳几像素；不让它参与压缩。 */
+.chat-sidebar-list-section { flex-shrink: 0; display: flex; align-items: center; gap: 2px; padding: var(--sp-6) calc(var(--sp-4) - 1px) 0 var(--sp-10); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); user-select: none; }
 .chat-sidebar-section-label { display: flex; align-items: center; min-height: var(--btn-h-sm); flex: 1; min-width: 0; color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); user-select: none; }
 /* 分节标题照 Orca：标题区整块是收起整节的按钮（盖在下面、透明），箭头常驻在标题左边、收起转向右，悬停只亮箭头那一格。
    对齐（量过）：箭头中心与下面的文件夹图标、会话状态点同在 24，标题文字与目录名、会话名同起于 38。 */
@@ -4733,7 +4828,6 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 .chat-sidebar-item.is-active { background: var(--fill-selected); }
 .chat-sidebar-lead { flex: 0 0 16px; height: calc(var(--text-sm) * 1.4); display: inline-flex; align-items: center; justify-content: center; }
 .chat-sidebar-lead .chat-sidebar-dot { position: static; width: 7px; height: 7px; box-shadow: none; }
-.chat-sidebar-lead .chat-sidebar-unread { margin: 0; }
 .chat-sidebar-name { font-weight: var(--fw-regular); line-height: 1.4; }
 .chat-sidebar-item.is-active .chat-sidebar-name { font-weight: var(--fw-regular); }
 /* 标题吃满整行再做右端渐隐（Kimi 的 mask，不用省略号）：短标题的盒子同样铺满，渐隐只落在空白处。 */
@@ -4852,7 +4946,10 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
 /* 「已完成」页顶部的批量清理入口：轻量文字按钮，不和会话条目抢视觉。 */
 .chat-scroll {
   flex: 1;
-  overflow: auto;
+  /* 对话区只纵向滚动：代码块/表格/多图行各自处理横滚；若用 overflow: auto，
+     触屏右对齐按钮的 ::after 外扩越过紧凑态 6px 右留白会把主滚动区撑出横向滚动条（2026-12-17 手机实拍 IMG_2990）。 */
+  overflow-x: hidden;
+  overflow-y: auto;
   scroll-behavior: smooth;
   /* compose 在文档流内、不再盖住滚动区，底部留白与顶部对称即可。
      顶部留白不能用 padding：Chromium 里 sticky top:0 贴着的是内容盒上沿，
@@ -4860,7 +4957,8 @@ body.is-sidebar-dragging, body.is-sidebar-dragging * { cursor: grabbing !importa
      改用文档流内的 ::before 占位——它随内容一起滚走，吸顶元素才能贴到顶。
      审批卡的让位留白不在这里：写进 padding-bottom 会成为滚动区的最小高度，矮窗/手机键盘态
      压不下去、把输入框挤出窗口（UI 优化 c2/m2），改由内容末尾的 .chat-overlay-spacer 占位。 */
-  padding: 0 max(34px, calc((100% - var(--chat-col)) / 2)) var(--chat-section-gap);
+  --chat-side-padding: max(34px, calc((100% - var(--chat-col)) / 2));
+  padding: 0 var(--chat-side-padding) var(--chat-section-gap);
 }
 /* 审批卡从 composer 上沿向上溢出、盖住末尾几百像素，不补这段留白就滚不出来（7C-2）。
    占位块随内容滚动，不抬高滚动区的最小高度；实高由 ChatWindow 的 overlay 观察者回写。 */
@@ -5022,26 +5120,26 @@ button.chat-turn-changes-toggle:hover { background: var(--fill-hover); color: va
 .chat-lightbox-stage img[data-status="error"] { visibility: hidden; }
 .chat-lightbox-loading { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; animation: lightbox-loading-in var(--dur-fast) var(--ease-out) calc(var(--dur-fast) * 2) both; }
 @keyframes lightbox-loading-in { from { opacity: 0; } to { opacity: 1; } }
-.chat-lightbox-failed { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: var(--sp-6); max-width: min(360px, calc(100% - 32px)); padding: var(--sp-16) var(--sp-22); border-radius: var(--radius-lg); background: rgba(255, 255, 255, .08); color: #fff; font-size: var(--text-sm); text-align: center; }
-.chat-lightbox-failed-name { color: rgba(255, 255, 255, .6); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.chat-lightbox-failed { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: var(--sp-6); max-width: min(360px, calc(100% - 32px)); padding: var(--sp-16) var(--sp-22); border-radius: var(--radius-lg); background: var(--white-08); color: #fff; font-size: var(--text-sm); text-align: center; }
+.chat-lightbox-failed-name { color: var(--white-60); font-size: var(--text-xs); overflow-wrap: anywhere; }
 /* 沉浸式（2026-11-22）：图是主角，界面收在上下两条渐变里，不再是右上角一排同样重量的实心按钮。
    上条：左边「2 / 5」与文件名，右边复制、保存、在文件夹中显示、关闭（幽灵按钮）。下条：说明、手机圆点、缩放。
    两条都避开安全区（刘海、底部横条，与 mobile.css 的标题行同一个做法）。 */
 .chat-lightbox-top, .chat-lightbox-bottom { position: absolute; left: 0; right: 0; z-index: calc(var(--z-raised) + 1); color: #fff; transition: opacity var(--dur-fast) var(--ease-out); }
 .chat-lightbox-top { top: 0; display: flex; align-items: center; gap: var(--sp-10); padding: calc(10px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) var(--sp-18) calc(18px + env(safe-area-inset-left, 0px)); background: linear-gradient(rgba(0, 0, 0, .55), rgba(0, 0, 0, 0)); pointer-events: none; }
 .chat-lightbox-top > * { pointer-events: auto; }
-.chat-lightbox-count { flex: none; font-size: var(--text-sm); font-variant-numeric: tabular-nums; color: rgba(255, 255, 255, .86); }
-.chat-lightbox-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); color: rgba(255, 255, 255, .6); }
+.chat-lightbox-count { flex: none; font-size: var(--text-sm); font-variant-numeric: tabular-nums; color: var(--white-86); }
+.chat-lightbox-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); color: var(--white-60); }
 .chat-lightbox-bar { flex: none; display: flex; align-items: center; gap: var(--sp-2); }
-.chat-lightbox-bar button, .chat-lightbox-zoombar button { min-width: 34px; height: 34px; padding: 0 var(--sp-8); display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-6); border: 0; border-radius: var(--radius-md); background: transparent; color: rgba(255, 255, 255, .9); font-size: var(--text-sm); cursor: pointer; }
-.chat-lightbox-bar button:hover, .chat-lightbox-zoombar button:hover { background: rgba(255, 255, 255, .12); color: #fff; }
+.chat-lightbox-bar button, .chat-lightbox-zoombar button { min-width: 34px; height: 34px; padding: 0 var(--sp-8); display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-6); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--white-90); font-size: var(--text-sm); cursor: pointer; }
+.chat-lightbox-bar button:hover, .chat-lightbox-zoombar button:hover { background: var(--white-12); color: #fff; }
 /* 灯箱恒为深黑底，完成态用固定亮绿，浅色主题不吃深青 --cc-ok-text（对比度仅 3.4:1）。 */
 .chat-lightbox-bar .chat-lightbox-action[data-state="done"] { color: #7ee2a8; }
 .chat-lightbox-close { margin-left: var(--sp-4); }
 .chat-lightbox-note { align-self: center; max-width: 280px; padding: var(--sp-4) var(--sp-8); border-radius: var(--radius-md); background: rgba(0, 0, 0, .6); color: #fff; font-size: var(--text-xs); }
 /* 左右切换：圆形半透明，放在舞台两侧中线（Telegram 桌面、Claude.ai 的位置）。 */
-.chat-lightbox-nav { position: absolute; top: 50%; z-index: calc(var(--z-raised) + 1); width: 44px; height: 44px; margin-top: -22px; display: grid; place-items: center; border: 0; border-radius: 50%; background: rgba(255, 255, 255, .12); color: #fff; cursor: pointer; transition: opacity var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out); }
-.chat-lightbox-nav:hover { background: rgba(255, 255, 255, .22); }
+.chat-lightbox-nav { position: absolute; top: 50%; z-index: calc(var(--z-raised) + 1); width: 44px; height: 44px; margin-top: -22px; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--white-12); color: #fff; cursor: pointer; transition: opacity var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out); }
+.chat-lightbox-nav:hover { background: var(--white-22); }
 .chat-lightbox-nav.is-prev { left: calc(16px + env(safe-area-inset-left, 0px)); }
 .chat-lightbox-nav .is-mirrored { transform: scaleX(-1); }
 .chat-lightbox-nav.is-next { right: calc(16px + env(safe-area-inset-right, 0px)); }
@@ -5050,7 +5148,7 @@ button.chat-turn-changes-toggle:hover { background: var(--fill-hover); color: va
 /* 发图时 agent 附的那句话：看大图时也知道这张图是干什么的。 */
 .chat-lightbox-caption { max-width: min(720px, 100%); color: #fff; font-size: var(--text-sm); line-height: var(--leading-normal); text-align: center; overflow-wrap: anywhere; text-shadow: 0 1px 2px rgba(0, 0, 0, .6); }
 .chat-lightbox-dots { display: none; gap: 6px; }
-.chat-lightbox-dots span { width: 6px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .35); }
+.chat-lightbox-dots span { width: 6px; height: 6px; border-radius: 3px; background: var(--white-35); }
 .chat-lightbox-dots span[data-current] { background: #fff; }
 .chat-lightbox-zoombar { display: flex; gap: var(--sp-2); padding: var(--sp-2); border-radius: var(--radius-md); background: rgba(0, 0, 0, .55); }
 .chat-lightbox-zoombar .chat-lightbox-zoom { min-width: 92px; font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
@@ -5129,16 +5227,35 @@ button.chat-turn-changes-toggle:hover { background: var(--fill-hover); color: va
 .chat-file-btn.is-icon:hover { background: var(--fill-hover); box-shadow: none; color: var(--cc-text); }
 .chat-file[data-missing] .chat-file-name, .chat-file[data-missing] .chat-file-icon { color: var(--cc-text-faint); }
 .chat-file-pending { height: 62px; width: min(440px, 100%); }
-/* AI 主动提醒（notify_user）：对话里一行，铃铛 + 「提醒了你 · 级别 · 没弹出的原因」+ 内容。
-   「等你决定」铃铛用警示色，其余中性。 */
-.chat-notify { display: flex; align-items: flex-start; gap: var(--sp-8); max-width: min(520px, 100%); padding: var(--sp-8) var(--sp-12); border-radius: var(--radius-lg); background: var(--fill-selected); }
-.chat-notify-icon { flex: none; display: grid; place-items: center; margin-top: 2px; color: var(--cc-text-dim); }
-.chat-notify[data-level="needs_you"] .chat-notify-icon { color: var(--cc-warn); }
-.chat-notify-body { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
-.chat-notify-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-6); color: var(--cc-text-faint); font-size: var(--text-xs); }
-.chat-notify-title { color: var(--cc-text-dim); font-weight: var(--fw-medium); }
-.chat-notify-level::before, .chat-notify-note::before { content: "·"; margin-right: var(--sp-6); }
-.chat-notify-text { color: var(--cc-text); font-size: var(--text-base); line-height: var(--leading-normal); overflow-wrap: anywhere; }
+/* 提醒类型放在行首，次要的送达说明在窄屏上整段换行。 */
+.chat-notify {
+  --notify-tone: var(--cc-text-dim);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  max-width: min(520px, 100%);
+  padding: var(--sp-10) var(--sp-12);
+  border-radius: var(--radius-lg);
+  background: var(--fill-selected);
+  overflow-wrap: anywhere;
+}
+.chat-notify[data-level="done"] { --notify-tone: var(--cc-ok-text); }
+.chat-notify[data-level="preview"], .chat-notify[data-level="progress"] { --notify-tone: var(--cc-tone-blue); }
+.chat-notify[data-level="review"] { --notify-tone: var(--cc-tone-purple); }
+.chat-notify:is([data-level="needs_you"], [data-level="action"], [data-level="warning"]) { --notify-tone: var(--cc-warn-text); }
+.chat-notify[data-level="error"] { --notify-tone: var(--cc-err-text); }
+.chat-notify-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-10); font-size: var(--text-xs); }
+.chat-notify-title { display: inline-flex; align-items: center; gap: var(--sp-6); color: var(--notify-tone); font-size: var(--text-sm); font-weight: var(--fw-semibold); }
+.chat-notify-note { margin-left: auto; color: var(--cc-text-faint); }
+.chat-notify-progress { display: inline-flex; align-items: center; gap: var(--sp-8); margin-left: auto; color: var(--cc-text-dim); font-variant-numeric: tabular-nums; }
+.chat-notify-progress [role="progressbar"] { width: 6em; height: var(--sp-4); border-radius: var(--radius-full); background: var(--fill-tab); overflow: hidden; }
+.chat-notify-progress [role="progressbar"] > span { display: block; height: 100%; border-radius: inherit; background: var(--cc-brand-line); }
+.chat-notify-text { color: var(--cc-text); font-size: var(--text-base); line-height: var(--leading-normal); }
+.chat-notify-link { font-size: var(--text-sm); }
+.chat-notify-link a { display: inline-block; max-width: 100%; }
+@media (pointer: coarse) {
+  .chat-notify-link a { display: inline-flex; align-items: center; min-height: 44px; }
+}
 .chat-sent-pending { display: flex; align-items: center; justify-content: center; gap: var(--sp-8); width: 240px; max-width: 100%; height: 120px; border-radius: var(--radius-lg); background: var(--fill-selected); color: var(--cc-text-faint); font-size: var(--text-sm); }
 .chat-sent-failed { display: flex; align-items: flex-start; gap: var(--sp-9); width: fit-content; max-width: min(360px, 100%); padding: var(--sp-10) var(--sp-14) var(--sp-10) var(--sp-12); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-lg); color: var(--cc-text-dim); }
 .chat-sent-failed > svg { flex: 0 0 auto; margin-top: 1px; color: var(--cc-warn-text); }
@@ -5209,6 +5326,38 @@ button.chat-choice-pick:hover .chat-choice-text { background: var(--fill-hover);
 /* HTML 视图卡（show_html，ViewCard.tsx）。复用文件卡的语言：细边框、raised 底、标题行；页面本体占满卡宽，
    高度由页面报的高度决定（JS 内联）。放大不换 iframe（换了页面状态丢失）：卡片原地切成铺满窗口的定位。 */
 .chat-view-message { align-items: stretch; }
+/* 可复制文案卡（show_copyable，CopyCard.tsx）：与视图卡同系容器（细底色分层 + 阴影，无实线外框），
+   顶栏标题/标签 + 一键复制主动作，正文保留纯文本换行并支持原地微调与长文折叠。 */
+.chat-copy-message { align-items: stretch; }
+.chat-copy { width: min(640px, 100%); display: flex; flex-direction: column; border-radius: var(--radius-lg); background: var(--cc-panel-raised); box-shadow: var(--shadow-card); overflow: hidden; }
+.chat-copy-top { display: flex; align-items: center; gap: var(--sp-8); min-height: 36px; padding: var(--sp-4) var(--sp-12); border-bottom: var(--hairline) solid var(--line-subtle); }
+.chat-copy-list { display: flex; flex-direction: column; }
+.chat-copy-item + .chat-copy-item { border-top: var(--hairline) solid var(--line-subtle); }
+.chat-copy-head { display: flex; align-items: center; gap: var(--sp-8); min-height: 38px; padding: var(--sp-6) var(--sp-8) var(--sp-6) var(--sp-12); border-bottom: var(--hairline) solid var(--line-subtle); }
+.chat-copy-item.is-multi .chat-copy-head { min-height: 34px; border-bottom: 0; padding-bottom: 0; }
+.chat-copy-heading { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-6); }
+.chat-copy-tag { flex: none; color: var(--cc-text-faint); font-size: var(--text-xs); }
+.chat-copy-title, .chat-copy-label { min-width: 0; overflow: hidden; color: var(--cc-text); font-size: var(--text-sm); font-weight: var(--fw-medium); white-space: nowrap; text-overflow: ellipsis; }
+.chat-copy-edited { flex: none; padding: 1px var(--sp-6); border-radius: var(--radius-full); background: var(--cc-accent-soft); color: var(--cc-accent-text); font-size: var(--text-2xs); }
+.chat-copy-count { flex: none; margin-left: auto; color: var(--cc-text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.chat-copy-actions { flex: none; display: flex; align-items: center; gap: var(--sp-4); }
+.chat-copy-btn { height: var(--btn-h-sm); display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-4); padding: 0 var(--sp-8); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-dim); font: inherit; font-size: var(--text-xs); white-space: nowrap; cursor: pointer; transition: background var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out); }
+.chat-copy-btn:hover { background: var(--fill-hover); color: var(--cc-text); }
+.chat-copy-btn:focus-visible { outline: 2px solid var(--cc-accent); outline-offset: -2px; }
+.chat-copy-btn.is-icon { width: var(--btn-h-sm); padding: 0; }
+.chat-copy-btn.is-lead { background: var(--fill-selected); color: var(--cc-text); font-weight: var(--fw-medium); }
+.chat-copy-btn.is-lead:hover { background: var(--fill-selected-hover); }
+.chat-copy-body { padding: var(--sp-10) var(--sp-12); }
+.chat-copy-body.is-folded { max-height: calc(var(--text-base) * var(--leading-body) * 8 + var(--sp-10)); overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 42px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 42px), transparent); }
+.chat-copy-text { color: var(--cc-text-chat); font-size: var(--text-base); line-height: var(--leading-body); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.chat-copy-editor-wrap { padding: var(--sp-8) var(--sp-12) var(--sp-10); }
+.chat-copy-editor { width: 100%; min-width: 0; padding: var(--sp-8) var(--sp-10); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-md); background: var(--cc-window-bg); color: var(--cc-text); font: inherit; font-size: var(--text-base); line-height: var(--leading-body); resize: vertical; }
+.chat-copy-editor:focus { outline: none; border-color: var(--cc-accent); }
+.chat-copy-fold { display: block; width: 100%; min-height: var(--btn-h-sm); margin: 0; padding: var(--sp-4) var(--sp-12) var(--sp-8); border: 0; background: transparent; color: var(--cc-text-dim); font: inherit; font-size: var(--text-xs); text-align: left; cursor: pointer; }
+.chat-copy-fold:hover { color: var(--cc-text); }
+.chat-copy-fold:focus-visible { outline: 2px solid var(--cc-accent); outline-offset: -2px; }
+.chat-copy-note { padding: var(--sp-6) var(--sp-12) var(--sp-8); border-top: var(--hairline) solid var(--line-subtle); color: var(--cc-text-faint); font-size: var(--text-xs); line-height: var(--leading-normal); overflow-wrap: anywhere; }
+.chat-copy-pending { width: min(640px, 100%); height: 74px; }
 .chat-view { width: min(720px, 100%); display: flex; flex-direction: column; border: var(--hairline) solid var(--line-subtle); border-radius: var(--radius-lg); background: var(--cc-panel-raised); overflow: hidden; }
 .chat-view-head { display: flex; align-items: center; gap: var(--sp-8); min-height: 36px; padding: 0 var(--sp-6) 0 var(--sp-12); border-bottom: var(--hairline) solid var(--line-subtle); }
 .chat-view-tag { flex: none; color: var(--cc-text-faint); font-size: var(--text-xs); }
@@ -5399,9 +5548,7 @@ button.chat-choice-pick:hover .chat-choice-text { background: var(--fill-hover);
 /* macOS（未实测）最大化且侧栏不停靠时，红绿灯压在面板头行左上：让位同标题行（84 − 8），
    头行取 36px 让中线对上红绿灯。 */
 :root.platform-macos .chat-window.is-sidebar-undocked .chat-body.is-diff-max .chat-diff-head { padding-left: 76px; min-height: 36px; }
-/* 面板与会话信息栏都在内容面里：底色、--cc-bg 继承自 .chat-surface，只留左边一条细线。
-   终端页签下也不另设：--cc-panel-bg 由深色调色板共用块给出深色值。 */
-/* --cc-syn-* 的终端压深已并入 .chat-window.is-terminal 统一变量块，面板不再单独特调。 */
+/* 面板与会话信息栏都在内容面里：底色、--cc-bg 继承自 .chat-surface，只留左边一条细线。 */
 .chat-diff-head { flex: 0 0 auto; display: flex; align-items: center; gap: var(--sp-8); min-height: 44px; box-sizing: border-box; padding: var(--sp-8) var(--sp-8) var(--sp-8) var(--sp-12); border-bottom: var(--hairline) solid var(--cc-border); }
 /* 面板页签（文件/更改）：与标题栏 .chat-view-tabs 同款分段控件。 */
 /* flex 行里标签组默认会被压缩，CJK 二字会被挤成竖排——禁止收缩 + 不换行。 */
@@ -5410,13 +5557,11 @@ button.chat-choice-pick:hover .chat-choice-text { background: var(--fill-hover);
 .chat-diff-tabs button.is-active { color: var(--cc-text); background: var(--cc-panel-raised); box-shadow: var(--shadow-sm); }
 /* 面板里的终端占满面板剩余高度；退出提示贴底，不挡最后几行输出。 */
 .chat-diff-panel .shell-term { flex: 1; }
-.shell-term-exit { position: absolute; left: 12px; right: 12px; bottom: 8px; z-index: calc(var(--z-raised) + 1); padding: var(--sp-6) var(--sp-10); border-radius: var(--radius-md); color: var(--term-fg-dim); background: rgba(35, 36, 33, 0.94); font-size: var(--text-xs); pointer-events: none; }
-/* 终端恒为深底，错误字取深色板的错误文字档，不跟主题。 */
-.shell-term-exit.is-error { color: #ff8580; }
+.shell-term-exit { position: absolute; left: 12px; right: 12px; bottom: 8px; z-index: calc(var(--z-raised) + 1); padding: var(--sp-6) var(--sp-10); border-radius: var(--radius-md); color: var(--term-fg-dim); background: color-mix(in srgb, var(--cc-menu-bg) 96%, transparent); box-shadow: var(--edge-float), var(--shadow-menu); font-size: var(--text-xs); pointer-events: none; }
+.shell-term-exit.is-error { color: var(--cc-fail-text); }
 /* 退出条带「重启」（walkthrough P-13）：按钮要能点，整条不再穿透。 */
 .shell-term-exit.is-exited { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-6); pointer-events: auto; }
-/* 终端退出条恒为深底，链接按钮用固定浅字，避免浅色主题下继承深墨色 --cc-accent-text 看不见。 */
-.shell-term-exit.is-exited .scm-link-btn { margin-left: 0; color: #fff; }
+.shell-term-exit.is-exited .scm-link-btn { margin-left: 0; color: var(--term-fg); }
 .shell-term-exit-hint { color: var(--term-fg-dim); opacity: 0.7; }
 /* 会话信息栏（同 Kimi Code 的 SessionInfoTabs）：面板收起时停靠在对话右侧，窄窗改成浮层。 */
 .session-info { display: flex; flex-direction: column; gap: var(--sp-16); padding: var(--sp-12) var(--sp-8); color: var(--cc-text); font-size: var(--text-sm); overflow-y: auto; }
@@ -5487,19 +5632,29 @@ button.chat-choice-pick:hover .chat-choice-text { background: var(--fill-hover);
 .browser-emu-size .ns-field { flex: 1 1 0; min-width: 0; }
 .browser-emu-times { padding-bottom: var(--sp-8); color: var(--cc-text-faint); }
 .browser-pane-error { flex: none; padding: var(--sp-6) var(--sp-10); color: var(--cc-fail-text); font-size: var(--text-xs); }
-/* agent 操作提示条：在工具栏下方，网页之上（不压在原生视图上，原生视图在它下面开始）。 */
-/* 控制中：浅绿底，和下方网页四周的绿框连成一块（框见 .browser-pane-view.is-agent），绿色也是网页里
-   Agent 鼠标的颜色。原先是一条灰底小字，和「出了什么提示」的其他横条长得一样，用户说不好看、
-   不如 Kimi（2026-11-18 截图）。接管后退回中性灰底，显示已接管多久。 */
-.browser-pane-agent { flex: none; display: flex; align-items: center; gap: var(--sp-8); min-width: 0; padding: var(--sp-6) var(--sp-8) var(--sp-6) var(--sp-10); color: var(--cc-text); background: color-mix(in srgb, var(--cc-ok-vivid) 14%, var(--cc-bg)); font-size: var(--text-xs); }
-.browser-pane-agent.is-paused { border-bottom: var(--hairline) solid var(--cc-border); background: var(--fill-hover); }
-/* 「我来接管」用同一个绿，不用应用主色：主色黄绿紧挨着青绿条，两种绿打架（2026-11-18 截图自验）。
-   字取页面底色：深色主题是深字压亮绿，浅色主题是白字压深绿。 */
-.browser-pane-agent:not(.is-paused) button { border-color: transparent; background: var(--cc-ok-vivid); color: var(--cc-bg); font-weight: var(--fw-semibold); }
-.browser-pane-agent:not(.is-paused) button:hover { background: color-mix(in srgb, var(--cc-ok-vivid) 85%, var(--cc-text)); }
-.browser-pane-agent-text { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: var(--sp-6); overflow: hidden; white-space: nowrap; }
-.browser-pane-agent-text strong { flex: none; font-weight: var(--fw-semibold); }
-.browser-pane-agent-text span { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--cc-text-dim); font-variant-numeric: tabular-nums; }
+/* Agent 操作提示胶囊（AgentBar.tsx）：浮在网页底部中间，照 ego lite 的任务胶囊。它是后端叠在网页上的
+   一个透明小原生视图（browser_pane.rs 的 sync_agent_bar），整页只有这一块，所以底色全透明、胶囊居中。
+   原先网页上方一整条提示条：占一行、离网页内容远，接管后整条变灰像出了错（2026-12-08 用户：「接管的
+   样式还是很丑」，看过 ego lite 后定为胶囊）。胶囊固定深色、不跟主题：叠在任意网页上，深色在浅色和
+   深色网站上都分得出来；背后是原生网页，backdrop-filter 糊不到，所以用接近不透明的底。
+   控制中：转圈（绿色同网页里的光晕）+「谁在操作 / 哪一步」+ 次要按钮「我来接管」；
+   接管后：手形 +「你在操作 / 谁已暂停多久」+ 白色实心「交还 <名字>」，此刻唯一要按的就是它。 */
+html.agent-bar-host, html.agent-bar-host body, html.agent-bar-host #root { background: transparent !important; overflow: hidden; }
+.agent-bar-stage { position: fixed; inset: 0; display: grid; place-items: center; }
+/* 胶囊定宽、两行字始终都在：宽度跟着文字走时，操作一频繁（「点击「登录」」→「在「搜索」里输入」）胶囊就一会儿宽
+   一会儿窄，「我来接管」跟着左右跳，用户点不中（2026-12-08 用户反馈）。文字放不下就省略，按钮钉在右端不动。
+   面板比胶囊还窄时贴着视图宽度缩。宽度和 AgentBar.tsx 的 AGENT_BAR_WIDTH 一致。 */
+.agent-bar { box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: min(340px, calc(100vw - 24px)); padding: 6px 6px 6px 12px; border-radius: 14px; color: #fff; background: rgba(28, 29, 32, 0.94); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28), inset 0 0 0 1px var(--white-09); font-size: 13px; line-height: 1.3; white-space: nowrap; user-select: none; cursor: default; }
+.agent-bar-icon { flex: none; display: grid; place-items: center; width: 18px; height: 18px; color: #fff; }
+.agent-bar-spin { width: 13px; height: 13px; border-radius: 50%; border: 2px solid var(--white-22); border-top-color: #34d399; animation: agent-bar-spin var(--dur-spin) linear infinite; }
+@keyframes agent-bar-spin { to { transform: rotate(360deg); } }
+.agent-bar-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.agent-bar-text strong { overflow: hidden; text-overflow: ellipsis; font-weight: var(--fw-semibold); }
+.agent-bar-text span { min-height: 1.3em; overflow: hidden; text-overflow: ellipsis; color: var(--white-62); font-size: 12px; font-variant-numeric: tabular-nums; }
+.agent-bar button { flex: none; margin-left: 6px; height: 30px; padding: 0 12px; border: 0; border-radius: 9px; color: #fff; background: var(--white-12); font: inherit; font-weight: var(--fw-semibold); cursor: pointer; }
+.agent-bar button:hover { background: var(--white-20); }
+.agent-bar button.is-resume { color: #111; background: #fff; }
+.agent-bar button.is-resume:hover { background: #e6e6e6; }
 /* 网页权限请求与下载提示（BrowserPane.tsx）。与 agent 提示条同一条横条语言，画在网页区域上方的
    HTML 里：原生网页视图盖不住它，页签切走时随面板一起藏，不像 WebView2 原生框那样四处飘。 */
 .browser-pane-notice { flex: none; display: flex; align-items: center; gap: var(--sp-8); min-width: 0; padding: var(--sp-6) var(--sp-10); border-bottom: var(--hairline) solid var(--cc-border); color: var(--cc-text); background: var(--fill-hover); font-size: var(--text-xs); }
@@ -5514,9 +5669,6 @@ button.chat-choice-pick:hover .chat-choice-text { background: var(--fill-hover);
 .browser-pane-notice button:is(:disabled, [aria-disabled="true"]) { opacity: .5; cursor: default; }
 .browser-pane-notice .browser-pane-notice-close { padding: 0 var(--sp-6); border: 0; background: transparent; color: var(--cc-text-faint); font-size: var(--text-base); line-height: 1; }
 .browser-pane-notice .browser-pane-notice-close:hover { color: var(--cc-text); }
-.browser-pane-agent-dot { flex: none; margin-inline: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--cc-ok-vivid); animation: browser-agent-pulse var(--dur-pulse) var(--ease-in-out) infinite; }
-.browser-pane-agent.is-paused .browser-pane-agent-dot { animation: none; background: var(--cc-text-faint); }
-.browser-pane-agent button { flex: none; margin-left: auto; height: calc(var(--btn-h-sm) * var(--cc-ui)); padding: 0 var(--sp-10); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-sm); color: var(--cc-text); background: var(--cc-bg); font: inherit; cursor: pointer; }
 .side-panel-tab-agent { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--cc-ok-vivid); animation: browser-agent-pulse var(--dur-pulse) var(--ease-in-out) infinite; }
 /* 呼吸只变颜色、不变透明度：灯压在图标上，半透明时会透出下面的线条（实拍）。
    暗相是强调色和底色按比例混出来的实色，始终不透明。 */
@@ -5527,11 +5679,8 @@ button.chat-choice-pick:hover .chat-choice-text { background: var(--fill-hover);
 /* 网页在等用户答复权限请求：琥珀色静态点（与「待批准」同色系），区别于 agent 操作中的脉冲点。 */
 .side-panel-tab-waiting { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--cc-warn-vivid); }
 .chat-panel-waiting-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--cc-warn-vivid); box-shadow: 0 0 0 2px var(--cc-bg); }
-@media (prefers-reduced-motion: reduce) { .browser-pane-agent-dot, .side-panel-tab-agent, .chat-panel-agent-dot, .browser-pane-view.is-agent { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .agent-bar-spin, .side-panel-tab-agent, .chat-panel-agent-dot { animation: none; } }
 .browser-pane-view { position: relative; flex: 1; min-height: 0; background: var(--cc-bg); }
-/* Agent 控制中：占位区域留 3px 内边距，原生网页只盖内容区（BrowserPane 量位置时扣掉它），
-   露出来的一圈就是绿框，跟着提示条上的点一起呼吸。 */
-.browser-pane-view.is-agent { padding: 3px; background: var(--cc-ok-vivid); animation: browser-agent-pulse calc(var(--dur-pulse) * 2) var(--ease-in-out) infinite; }
 .browser-pane-start { padding: var(--sp-30) var(--sp-18); color: var(--cc-text-faint); font-size: var(--text-xs); text-align: center; }
 .browser-pane-start ul { margin: var(--sp-14) 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; align-items: center; gap: var(--sp-6); }
 /* 地址单行、不超过面板宽：头部省略号收缩，尾部固定露出（见 BrowserPane 里 URL_TAIL_CHARS）。 */
@@ -5953,10 +6102,19 @@ button.scm-check-name:hover { text-decoration: underline; }
 .scm-discard-note { font-size: var(--text-xs); color: var(--cc-fail-text); }
 .scm-discard-repo { font-size: var(--text-xs); color: var(--cc-text-dim); }
 /* 「文件」页签顶上的目录切换：工作目录 + 本会话用过的 worktree，与「更改」共用选中。 */
-.files-roots { flex: 0 0 auto; display: flex; flex-wrap: wrap; gap: var(--sp-4); padding: var(--sp-8) var(--sp-8) 0; }
-.files-roots button { max-width: 100%; height: var(--btn-h-sm); padding: 0 var(--sp-8); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--cc-text-dim); font: inherit; font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-.files-roots button:hover { color: var(--cc-text); background: var(--fill-hover); }
-.files-roots button[aria-pressed="true"] { color: var(--cc-text); background: var(--fill-selected); }
+.files-roots { flex: 1; min-width: 0; }
+.files-roots .dd-btn {
+  min-width: 0;
+  max-width: 100%;
+  height: var(--btn-h-sm);
+  padding: 0 var(--sp-6);
+  background: transparent;
+  color: var(--cc-text);
+  font-size: var(--text-xs);
+  font-weight: var(--fw-medium);
+}
+.files-roots .dd-menu { max-width: min(360px, calc(100vw - var(--sp-24))); }
+.files-roots .dd-sub { overflow-wrap: anywhere; }
 .chat-modal .ns-btn.is-danger { border-color: transparent; background: var(--cc-err-vivid); color: var(--cc-panel-raised); }
 .chat-modal .ns-btn.is-danger:hover { background: color-mix(in srgb, var(--cc-err-vivid) 86%, var(--cc-panel-raised)); }
 /* 触屏没有悬停：行内操作常驻，不然手机上点不到暂存 / 放弃。 */
@@ -6063,7 +6221,7 @@ button.chat-image-chip.is-gated:hover > .chat-image-chip-reason { color: var(--c
   margin-left: auto;
   padding: var(--sp-11) calc(15px * var(--cc-ui));
   border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm) var(--radius-xl);
-  background: var(--cc-user-bubble);
+  background: color-mix(in srgb, var(--cc-tone-blue) 10%, var(--cc-user-bubble));
   font-size: var(--text-base);
   line-height: var(--leading-body);
 }
@@ -6091,6 +6249,14 @@ button.chat-user-file:hover { background: var(--fill-hover); }
    气泡底色不参与；「展开全部」压在渐隐区正中。行数按 lh 算，跟字号走。 */
 .chat-user-text { position: relative; display: flex; flex-direction: column; align-items: flex-end; }
 .chat-user-clip.is-clampable { max-height: 10lh; overflow: hidden; }
+/* 引用小框（微信引用回复的样子）：在气泡下方、右对齐，灰底小字最多两行；底色比气泡浅一档，
+   一眼看出它不是这条消息的正文。可点：跳回原文；原文不在页面上时就地展开全文。 */
+.chat-user-quotes { display: flex; flex-direction: column; align-items: flex-end; gap: var(--sp-4); margin-top: var(--sp-6); }
+.chat-user-quote { box-sizing: border-box; max-width: 100%; padding: var(--sp-6) var(--sp-10); border: 0; border-radius: var(--radius-sm); background: var(--fill-hover); color: var(--cc-text-faint); font: inherit; font-size: var(--text-xs); line-height: var(--leading-normal); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; transition: background var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out); }
+.chat-user-quote:hover { background: var(--fill-selected); color: var(--cc-text-dim); }
+.chat-user-quote:not(.is-open) .chat-user-quote-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+/* 跳回原文时标出引的那一段（QuoteSelection 的 revealQuoteSource），2.4 秒后撤掉。 */
+::highlight(chat-quote-source) { background-color: color-mix(in srgb, var(--cc-brand-line) 28%, transparent); }
 .chat-user-text.is-clamped .chat-user-clip {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 4lh), transparent calc(100% - 0.5lh));
   mask-image: linear-gradient(to bottom, #000 calc(100% - 4lh), transparent calc(100% - 0.5lh));
@@ -6525,6 +6691,13 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .chat-review-bar .chat-review-bar-close { display: grid; place-items: center; width: var(--btn-h-sm); padding: 0; }
 .chat-review-bar button { height: var(--btn-h-sm); padding: 0 var(--sp-8); border: 0; border-radius: var(--radius-sm); background: var(--fill-selected); color: var(--cc-text); font: inherit; cursor: pointer; }
 .chat-review-bar button:hover { background: var(--fill-selected-hover); }
+/* 输入框上方的引用小框（照微信的引用回复）：灰底小字最多两行，右边 ×。和发出去后气泡下方的引用框同一种底色、字号，
+   输入时和发出后长得一样。独占一行排在附件条前面（order/flex 同 .chat-attachments）。 */
+.chat-compose-quotes { order: 0; flex: 0 0 100%; width: 100%; display: flex; flex-direction: column; gap: var(--sp-4); padding-bottom: var(--sp-4); }
+.chat-compose-quote { box-sizing: border-box; display: flex; align-items: flex-start; gap: var(--sp-6); min-width: 0; padding: var(--sp-6) var(--sp-4) var(--sp-6) var(--sp-10); border-radius: var(--radius-sm); background: var(--fill-hover); color: var(--cc-text-faint); font-size: var(--text-xs); line-height: var(--leading-normal); }
+.chat-compose-quote-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.chat-compose-quote-remove { flex: none; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--cc-text-faint); cursor: pointer; transition: background var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out); }
+.chat-compose-quote-remove:hover { background: var(--fill-selected); color: var(--cc-text); }
 .chat-attachments { width: 100%; display: flex; gap: var(--sp-7); overflow-x: auto; padding-bottom: var(--sp-2); order: 0; flex: 0 0 100%; }
 /* flex-basis 100% 是给对话窗输入框（横向换行）用的，让附件条独占一行。新建会话页的输入卡
    是纵向排列，100% 就成了「高度占满整张卡」：附件条被撑高、× 浮在缩略图上方很远，
@@ -6545,14 +6718,12 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .chat-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; color: var(--cc-text); font-size: var(--text-xs); }
 .chat-file-name::before, .chat-file-name::after { content: "\200e"; }
 .chat-file-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-faint); font-size: var(--text-2xs); letter-spacing: .02em; }
-/* × 是行内小操作钮:双类名压过 `.chat-compose button` 的 accent 皮肤(那是发送按钮专属,
-   同特异性时后写的赢,曾把 × 刷成一个绿框方块贴在胶囊右侧)。 */
 /* 移除 × 统一悬浮在芯片右上角（图片与文件同款深色圆钮，两种芯片视觉一致）。
    :not(.chat-image-thumb-btn)：图片附件的缩略图容器也是 <button>（ImageRef），
    这套绝对定位是「移除 ×」专属——不排除的话缩略图按钮被抽出文档流，
    芯片塌成 0×0，附件条只剩一条 2px 的缝（实拍反馈「显示不出来」的根因）。 */
-:is(.chat-compose, .nsp-composer, .nsp-where) .chat-attachment button:not(.chat-image-thumb-btn) { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; min-height: 0; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: #fff; background: rgba(0, 0, 0, 0.55); font-size: var(--text-xs); line-height: 1; cursor: pointer; }
-:is(.chat-compose, .nsp-composer, .nsp-where) .chat-attachment button:not(.chat-image-thumb-btn):hover { color: #fff; background: rgba(0, 0, 0, 0.78); }
+:is(.chat-compose, .nsp-composer, .nsp-where, .chat-prompt-queue) .chat-attachment button:not(.chat-image-thumb-btn) { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; min-height: 0; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: #fff; background: rgba(0, 0, 0, 0.55); font-size: var(--text-xs); line-height: 1; cursor: pointer; }
+:is(.chat-compose, .nsp-composer, .nsp-where, .chat-prompt-queue) .chat-attachment button:not(.chat-image-thumb-btn):hover { color: #fff; background: rgba(0, 0, 0, 0.78); }
 /* 图片附件：缩略图本体即卡片（点开进灯箱，ImageRef），移除钮悬浮右上角。
    宽度回落为内容宽（文件卡的 220px 定宽不适用于 76px 缩略图）。 */
 /* 图片附件左下角的「标注」：悬停才出，不和右上角的 × 抢位置。 */
@@ -6562,22 +6733,22 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .chat-compose .chat-attachment.is-image:has(.chat-image-chip) button.chat-attachment-annotate { display: none; }
 /* 触屏没有悬停：标注按钮常显。 */
 @media (pointer: coarse) { .chat-compose .chat-attachment button.chat-attachment-annotate { opacity: 1; } }
-/* 截图标注弹层（ImageAnnotator）：画布按可用区域等比缩小，框画在原图坐标上。 */
-.chat-modal.chat-annotator { width: min(800px, calc(100vw - 48px)); max-height: calc(100vh - 48px); overflow: auto; }
-.chat-annotator-hint { color: var(--cc-text-dim); font-size: var(--text-xs); }
-.chat-annotator-stage { display: grid; place-items: center; padding: var(--sp-8); border-radius: var(--radius-md); background: var(--cc-code-bg); }
-.chat-annotator-stage canvas { display: block; max-width: 100%; cursor: crosshair; touch-action: none; }
-.chat-annotator-notes { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--sp-6); }
-.chat-annotator-notes li { display: flex; align-items: center; gap: var(--sp-8); }
-.chat-annotator-num { flex: none; width: 20px; height: 20px; display: grid; place-items: center; border-radius: var(--radius-xs); background: var(--cc-err-vivid); color: var(--cc-panel-raised); font-variant-numeric: tabular-nums; font-size: var(--text-xs); font-weight: var(--fw-medium); }
-.chat-annotator-notes input { flex: 1; min-width: 0; height: var(--btn-h-md); padding: 0 var(--sp-8); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-md); background: var(--cc-panel-raised); color: var(--cc-text); font: inherit; font-size: var(--text-xs); outline: none; }
-.chat-annotator-notes input:focus { border-color: var(--cc-accent); }
-.chat-annotator-notes button { flex: none; width: var(--icon-button-sm); height: var(--icon-button-sm); padding: 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--cc-text-faint); cursor: pointer; }
-.chat-annotator-notes button:hover { background: var(--fill-hover); color: var(--cc-text); }
+.chat-attachment.is-image[data-annotation]::after {
+  content: attr(data-annotation);
+  position: absolute;
+  top: var(--sp-3);
+  left: var(--sp-3);
+  pointer-events: none;
+  padding: var(--sp-1) var(--sp-5);
+  background: var(--cc-menu-bg);
+  color: var(--cc-text);
+  border-radius: var(--radius-xs);
+  font-size: var(--text-xs);
+  font-weight: var(--fw-semibold);
+}
 .chat-attachment.is-image { position: relative; width: auto; max-width: none; height: auto; padding: 0; border: 0; background: transparent; }
-/* 缩略图容器按钮：压过 `.chat-compose button` 的 accent 皮肤（同 slash-item / model-button
-   的老坑）——否则被强制 38px 高 + 14px 内边距 + accent 底，图片被按钮裁没。 */
-:is(.chat-compose, .nsp-composer, .nsp-where) .chat-image-thumb-btn { width: auto; height: auto; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; overflow: hidden; cursor: zoom-in; }
+/* 缩略图容器按钮：去掉按钮的内边距、边框和底色，尺寸跟着图片走。 */
+:is(.chat-compose, .nsp-composer, .nsp-where, .chat-prompt-queue) .chat-image-thumb-btn { min-height: 0; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; overflow: hidden; cursor: zoom-in; }
 .chat-attachment.is-image .chat-image-thumb { width: 76px; height: 56px; border-radius: var(--radius-md); box-shadow: none; }
 /* 工具行按钮统一 28px 高 + 常规小圆角（用户不要药丸/纯圆）：附件、模型、模式一排等高。 */
 .chat-compose .chat-attach-button, .nsp-bar .chat-attach-button { width: var(--icon-button-md); height: var(--icon-button-md); padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: var(--cc-text-dim); background: transparent; }
@@ -6585,7 +6756,8 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 /* compose 内按钮的中性基座：只放全员共用的交互位（布局弹性/手型/禁用态）。
    此前这里是发送按钮的 accent 皮（38px 绿底绿描边），而受益者早已全部自带完整样式，
    皮只剩被逐个用更高特异性「解毒」的份（两次用户实拍撞色都由它引起）。新按钮从此
-   不再需要先中性化再上样式；既有的解毒规则同值保留（属冗余，视觉验证轮可清）。 */
+   不再需要先中性化再上样式。原先各处的「解毒」规则已逐条核对（P2-10）：只为抵消旧皮的
+   height: auto 已删；其余声明在覆盖浏览器按钮默认样式或 :where() 条目基件，仍要保留。 */
 .chat-compose button { flex: 0 0 auto; cursor: pointer; }
 .chat-compose button:is(:disabled, [aria-disabled="true"]) { opacity: .45; cursor: default; }
 /* 发送错误/接管提示/斜杠菜单等待条：中性信息卡片，不再整句刷红——此前红字 + 权限下拉
@@ -6707,7 +6879,7 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .chat-workspace-head > .chat-sidebar-group-head { flex: 1 1 auto; min-width: 0; }
 .chat-workspace-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-medium); color: var(--cc-text); }
 /* 未读点：强调色小圆点（Kimi 的 unread-dot，属于强调色配额里的「小指示物」）。 */
-.chat-sidebar-unread { flex: 0 0 auto; width: 7px; height: 7px; margin-left: var(--sp-4); border-radius: 50%; background: var(--cc-brand-line); }
+.chat-sidebar-unread { flex: 0 0 auto; width: 7px; height: 7px; margin-left: var(--sp-4); border-radius: 50%; background: var(--cc-tone-blue); }
 .chat-workspace-attention { flex: 0 0 auto; color: var(--cc-warn-text); font-size: var(--text-xs); font-weight: var(--fw-regular); }
 .chat-workspace-action { flex: 0 0 auto; width: var(--icon-button-xs); height: var(--icon-button-xs); padding: 0; display: grid; place-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-faint); cursor: pointer; }
 .chat-workspace-action:hover { color: var(--cc-text); background: var(--fill-hover); }
@@ -6772,6 +6944,8 @@ button.chat-user-file:hover { background: var(--fill-hover); }
    在桌面上是悬停才显示的空行，不收这段，栏和问题之间会空出一大截（2026-12-04 打样实拍）。 */
 /* 底线画在栏头下：展开后整个回合（含回答）排在栏里，线挂在容器上会跑到回答下面。 */
 .turn-fold.is-reply { margin: calc(var(--chat-turn-gap) / -2 - var(--sp-12)) 0 var(--chat-block-gap); }
+/* 「新消息」分隔线紧挨着收起的回复折叠头时不再上提：上提会让折叠头盖住分隔线，两行挤在一起。 */
+.chat-new-rows + .turn-fold.is-reply { margin-top: 0; }
 .turn-fold.is-reply > .turn-fold-head { border-bottom: var(--hairline) solid var(--cc-border); width: 100%; min-height: calc(32px * var(--cc-ui)); padding: var(--sp-4) 0; border-radius: 0; color: var(--cc-text-faint); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .turn-fold.is-reply > .turn-fold-head:hover { background: transparent; color: var(--cc-text-dim); }
 .turn-fold.is-reply > .turn-fold-head > .chat-tool-chevron { margin-left: auto; }
@@ -6909,8 +7083,11 @@ button.chat-user-file:hover { background: var(--fill-hover); }
    卡片变窄、矮屏里被压成内滚的空白框（visual qa-m-lead-kbd 375×476 实拍）。 */
 /* 放卡时整个面板一起滚、标题行吸顶：只让清单区滚的话，矮屏（SE 键盘态 375×376）里头部、阶段、页签就占掉
    两百多像素，卡片只剩一条缝（visual qa-m-lead-se 实拍）。 */
-.dock-work-panel.panel-lead:has(.lead-gate-card) { overflow-y: auto; overscroll-behavior: contain; }
-.dock-work-panel.panel-lead:has(.lead-gate-card) > .dock-work-body { flex: none; overflow: visible; }
+/* 滚动边界用 none 不用 contain：contain 仍保留面板自己的回弹，Windows 触控板滚到头时 WebView2 把内容层整块
+   拉出去，正文越过吸顶标题、画到面板圆角外面（用户 2026-12-08 实拍）。正文区自成 z-index:0 的层叠上下文，
+   卡片里的遮罩、吸顶等合成层都关在它里面，压不过 z-index:1 的标题行。 */
+.dock-work-panel.panel-lead:has(.lead-gate-card) { overflow-y: auto; overscroll-behavior: none; }
+.dock-work-panel.panel-lead:has(.lead-gate-card) > .dock-work-body { flex: none; overflow: visible; position: relative; z-index: var(--z-base); }
 .dock-work-panel.panel-lead:has(.lead-gate-card) > .dock-work-head { position: sticky; top: 0; z-index: var(--z-raised); padding-bottom: var(--sp-8); background: var(--cc-menu-bg); }
 .dock-work-body > .lead-gate-card.chat-approval { width: auto; max-height: none; overflow: visible; margin: 0 0 var(--sp-12); animation: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cc-warn-vivid) 70%, transparent); }
 .dock-work-body > .lead-gate-card.chat-approval .chat-approval-copy { max-height: none; overflow: visible; }
@@ -7109,7 +7286,8 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .lead-stale-list { margin: var(--sp-4) 0 0; padding-left: var(--sp-16); }
 .lead-stale-list li { margin: var(--sp-2) 0; overflow-wrap: anywhere; }
 .lead-stale-id { font-variant-numeric: tabular-nums; color: var(--cc-text-dim); }
-.lead-stale-rev { margin-left: var(--sp-6); color: var(--cc-text-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 证据版本单独一行、可换行：agent 写的 revision 不一定是短 commit 号，可能是一整句说明（手机上 nowrap 曾撑出卡片）。 */
+.lead-stale-rev { display: block; color: var(--cc-text-faint); font-variant-numeric: tabular-nums; }
 /* 摘要不再自己限高：卡片正文（.chat-approval-copy）已限高内滚，里面再收一层要点两次（2026-12-05 用户）。 */
 .lead-gate-summary { font-size: var(--text-sm); }
 /* 审批卡的标题圆点挂在 .chat-approval-copy strong 上；摘要是 markdown，加粗不该带圆点（实拍）。 */
@@ -7138,6 +7316,18 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 /* 占位字走主题变量：浏览器默认的 rgb(117,117,117) 压在深色卡面 rgb(34,35,37) 上对比度只有 3.41。 */
 .lead-gate-note::placeholder { color: var(--cc-text-faint); }
 .lead-gate-error { margin-top: var(--sp-4); color: var(--cc-warn-text); font-size: var(--text-xs); }
+/* 多题卡：题与题之间一条细线，题号用暗色数字；选项沿用 .lead-gate-option。 */
+.lead-gate-questions { list-style: none; margin: var(--sp-8) 0 0; padding: 0; }
+.lead-gate-question { padding: var(--sp-8) 0; border-top: var(--hairline) solid var(--cc-border); }
+.lead-gate-question:first-child { border-top: 0; padding-top: 0; }
+.lead-gate-question-prompt { display: flex; gap: var(--sp-8); margin: 0; font-weight: var(--fw-semibold); color: var(--cc-text); }
+.lead-gate-question-n { flex: none; color: var(--cc-text-dim); font-variant-numeric: tabular-nums; }
+.lead-gate-question-detail { margin: var(--sp-2) 0 0; color: var(--cc-text-dim); font-size: var(--text-xs); }
+.lead-gate-question .lead-gate-options { margin-block: var(--sp-4); }
+.lead-gate-count { order: 2; margin-right: auto; color: var(--cc-text-dim); font-size: var(--text-xs); }
+/* 驳回时逐项意见：项名一行、意见框一行，空着不发。 */
+.lead-check-notes { list-style: none; margin: var(--sp-8) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-8); }
+.lead-check-notes-t { display: block; margin-bottom: var(--sp-2); color: var(--cc-text-dim); font-size: var(--text-xs); }
 .chat-plan-doc { font-size: var(--text-base); line-height: var(--leading-body); }
 /* 时间线里的计划卡：和提醒卡同一层级的浅底卡片，正文直接可读（redteam-7 N17）。 */
 .chat-plan-note { max-width: min(680px, 100%); padding: var(--sp-10) var(--sp-14); border-radius: var(--radius-lg); background: var(--fill-selected); }
@@ -7174,105 +7364,103 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 
 /* 子任务：一次委派出去的独立工作。不并进「N 次工具操作」那一坨——它代表一整段
    自成一体的过程，展开的是子任务自己的时间线（可再嵌套，Claude 的 spawnDepth）。
-   用左侧强调条与工具组区分：同为可展开容器，但语义层级不同。 */
-/* 与工具组同一条规则：收起 = 安静单行(身份由品牌色图标 + 状态胶囊承担)，
-   展开 = 才是带品牌色左轨的卡片。 */
+   2026-12-09 改版：收起时和平铺的工具行同一套排版（图标压在正文左轴、20px 图标格、8px 间距、
+   正文字号），行里只有标题抢眼；状态只留徽章和状态色文字，类型挪进展开后的过程末尾。
+   展开不再是抬高一档带阴影的卡片：内容缩进到标题那条线下，和工具行展开的结果块同一种层级。 */
 .chat-subagent {
   position: relative;
-  margin: var(--sp-2) 0 var(--sp-24);
-  border: var(--hairline) solid transparent;
-  border-left: 2px solid transparent;
-  border-radius: var(--radius-lg);
-  /* 刻意不用 overflow: hidden 裁圆角：它会让本元素成为「最近的滚动祖先」，
-     而它自己又不滚动，于是下面 summary 的 sticky 直接失效。改由 summary
-     自带上圆角贴合边框。 */
-}
-.chat-subagent[open] {
-  /* 展开的卡不描边（U4）：卡面抬一档 + 卡片阴影；边框留成透明，几何与收起态一致。 */
-  border-color: transparent;
-  border-left: var(--hairline) solid transparent;
-  background: var(--cc-panel-raised);
-  box-shadow: var(--shadow-card);
+  margin: 0 0 var(--chat-block-gap);
+  border-radius: var(--radius-md);
 }
 /* 子任务里嵌的时间线不重复「今天」日期条：外层已经交代过日期，卡里再画一条横线只是噪声。 */
 .chat-subagent-body .chat-day-sep { display: none; }
+/* 子任务里的每段回复不带时间和整段复制：那是给主对话回合用的，嵌在过程里只是一排噪声。 */
+.chat-subagent-body .chat-turn-foot { display: none; }
+/* 子代理回复里的表格也不带「复制表格」：过程是给人扫一眼的，要用就看结论或主 agent 的转述。 */
+.chat-subagent-body .chat-md-table-copy,
+.chat-subagent-body .chat-md-quote-copy { display: none; }
 .chat-subagent > summary::-webkit-details-marker { display: none; }
 .chat-subagent > summary {
   min-height: calc(34px * var(--cc-ui));
-  /* 左 13：图标是 18px 的盒子、墨迹从 2px 处起，这样图标墨迹和卡内正文落在同一条线上（原 12，同一张卡里差 2）。 */
-  padding: 0 var(--sp-12) 0 var(--sp-13);
+  padding: var(--sp-6) var(--sp-12) var(--sp-6) 0;
   display: flex;
   align-items: center;
-  gap: var(--sp-9);
+  gap: var(--sp-8);
   list-style: none;
   cursor: pointer;
   color: var(--cc-text-dim);
-  font-size: var(--text-xs);
+  font-size: var(--text-base);
   /* 吸顶：子任务展开后内容很长，收起入口必须一直在手边，不能逼用户往回滚一屏找。
      不透明底色只在展开态给（见下）——收起态是透明单行，sticky 无从生效也无需底色。 */
   position: sticky;
   top: 0;
   z-index: calc(var(--z-raised) + 1);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
 }
 .chat-subagent > summary:hover { background: var(--fill-hover); }
-/* 次行小字（结论已交、后台仍在运行，做空第二轮）：折到第二行，与描述左对齐（图标 18px + 行间距）。 */
-.chat-subagent > summary.has-note { flex-wrap: wrap; row-gap: 0; padding-bottom: var(--sp-5); }
-.chat-subagent-note { flex: 1 0 100%; padding-left: calc(18px + var(--sp-9)); color: var(--cc-text-faint); font-size: var(--text-xs); line-height: 1.3; }
-.chat-subagent[open] > summary {
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-  border-bottom: var(--hairline) solid var(--line-subtle);
-  /* 吸顶时下方内容不得从标题底下透出来；与卡面同色。 */
-  background: var(--cc-panel-raised);
-}
+/* 次行小字（结论已交、后台仍在运行）：折到第二行，与标题左对齐（图标 20px + 间距 8）。 */
+.chat-subagent > summary.has-note { flex-wrap: wrap; row-gap: var(--sp-2); }
+.chat-subagent-note { flex: 1 0 100%; min-width: 0; padding-left: calc(20px + var(--sp-8)); color: var(--cc-text-faint); font-size: var(--text-xs); line-height: 1.4; }
+/* 展开后吸顶时下方内容不得从标题底下透出来：与对话区同色。 */
+.chat-subagent[open] > summary { background: var(--cc-bg); }
+.chat-subagent[open] > summary:hover { background: linear-gradient(var(--fill-hover), var(--fill-hover)), var(--cc-bg); }
 .chat-subagent[open] > summary .chat-tool-chevron { transform: rotate(90deg); }
 .chat-subagent > summary .chat-tool-chevron { margin-left: 0; font-size: calc(17px * var(--cc-ui)); }
 .chat-subagent-icon {
-  width: 18px;
+  width: 20px;
   height: 18px;
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-  color: var(--cc-text-dim);
+  color: var(--cc-text-faint);
 }
 /* 在跑的委派:图标本体呼吸脉冲——折叠状态下扫一眼即知里面有活儿。只动透明度不动
    尺寸(scale 会让整行文字跟着抖)。reduced-motion 由全局通配兜底关停。 */
-.chat-subagent-icon.is-running { animation: chat-subagent-breathe var(--dur-pulse-slow) var(--ease-in-out) infinite; }
+.chat-subagent-icon.is-running { color: var(--cc-text-dim); animation: chat-subagent-breathe var(--dur-pulse-slow) var(--ease-in-out) infinite; }
 @keyframes chat-subagent-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+/* 只给读屏的文字（「子任务」、单个子任务跑完的「已完成」）：视觉上由图标和勾承担。 */
+.chat-subagent-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* 执行时长:灰小字,等宽数字防逐秒滴答时整行抖动。 */
 .chat-subagent-time { flex: 0 0 auto; color: var(--cc-text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
-.chat-subagent-label { flex: 0 0 auto; font-weight: var(--fw-medium); color: var(--cc-text); }
-/* 描述是这行的主信息，占据剩余宽度；过长省略而不是把徽标挤出去。 */
-/* flex: 0 1 auto 而非 1：只收缩不拉伸——拉伸会把状态胶囊和 chevron 推到 720px 行末，
-   一行小字又被摊成横幅；短描述时整行应当聚在左侧(与工具组行同一形态)。 */
-.chat-subagent-desc { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 类型胶囊可以收缩并省略（最多让到 4em）：此前胶囊不收缩、行又裁溢出，150% 缩放下
-   `general-purpose` 被齐刷刷切掉一半、没有省略号（做空审查）。主列再窄（data-slim）就整颗收掉，
-   把宽度留给描述——类型是次要信息，展开子任务后仍看得到。 */
-.chat-main[data-slim] .chat-subagent-type { display: none; }
-.chat-subagent-type {
-  flex: 0 1 auto;
-  min-width: 4em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: var(--sp-2) var(--sp-7);
-  border-radius: var(--radius-full);
-  background: var(--fill-selected);
-  color: var(--cc-text-dim);
-  font-size: var(--text-xs);
-  letter-spacing: 0.02em;
-}
-/* 嵌套时间线自带外边距，容器只补两侧留白。 */
-/* 左右 16（扣掉卡自己的 1px 边框）：正文与审批卡文字同一条内容线（原 12，偏左 3）。 */
-.chat-subagent-body { padding: var(--sp-8) calc(var(--sp-16) - var(--hairline)) var(--sp-2); }
-.chat-subagent-hint { padding: var(--sp-8) var(--sp-4) var(--sp-12); color: var(--cc-text-faint); font-size: var(--text-xs); }
-/* 已结束子任务的结论与过程两段的小标题：和提示语同一档灰色小字，只用来分段，不抢正文。 */
-.chat-subagent-section { padding: var(--sp-4) var(--sp-4) var(--sp-2); color: var(--cc-text-faint); font-size: var(--text-xs); }
+.chat-subagent-kind { flex: 0 0 auto; color: var(--cc-text-dim); font-size: var(--text-xs); }
+/* 标题是这行的主信息：正文色，只收缩不拉伸——拉伸会把状态和箭头推到行末，一行小字被摊成横幅。
+   窄窗下先让「当前一步」收缩（flex-shrink 大），标题最后才省略。 */
+.chat-subagent-desc { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text); }
+/* 在跑时它此刻在做的一步：灰色等宽小字。基准宽 0、只吃标题等排完后的剩余空间（最多到自身宽度），
+   所以窄了先把它省略到没有，标题才开始收；按比例收缩（flex-shrink 大数）会让标题也被压掉零点几像素而先出省略号。 */
+.chat-subagent-activity { min-width: 0; flex: 1 1 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-faint); font-family: var(--cc-mono); font-size: var(--text-xs); }
+/* 展开的内容缩进到标题那条线下（图标 20 + 间距 8），和工具行展开后的结果块一样从正文轴往里收一格。 */
+.chat-subagent-body { padding: var(--sp-4) 0 var(--sp-8) calc(20px + var(--sp-8)); }
+.chat-subagent-hint { padding: var(--sp-6) 0 var(--sp-8); color: var(--cc-text-faint); font-size: var(--text-xs); }
+/* 结论、过程、任务说明的小标题：和提示语同一档灰色小字，只用来分段，不抢正文。 */
+.chat-subagent-section { padding: var(--sp-4) 0 var(--sp-4); color: var(--cc-text-faint); font-size: var(--text-xs); }
 /* 结论限高内滚：报告可能有几屏长，30vh 让下面的过程标题和收起入口留在同一屏内。 */
-.chat-subagent-conclusion-body { max-height: 30vh; overflow-y: auto; padding: 0 var(--sp-4) var(--sp-8); color: var(--cc-text); font-size: var(--text-base); }
+.chat-subagent-conclusion-body { max-height: 30vh; overflow-y: auto; padding: 0 0 var(--sp-8); color: var(--cc-text); font-size: var(--text-base); }
 /* 结论与过程之间一条细线：结论内滚到底时，读者分得清哪里是报告的结尾、哪里起是过程。 */
-.chat-subagent-conclusion + .chat-subagent-section { margin-top: var(--sp-4); padding-top: var(--sp-8); border-top: var(--hairline) solid var(--line-subtle); }
+.chat-subagent-section.is-process { margin-top: var(--sp-4); padding-top: var(--sp-10); border-top: var(--hairline) solid var(--line-subtle); }
+/* 任务说明：主 agent 写给子代理的要求。用用户气泡的底色但铺满整列、不靠右，说明它是「交代下去的话」
+   而不是用户本人的消息；默认三行，点开看全文。 */
+.chat-subagent-prompt { margin: var(--sp-2) 0 var(--sp-8); padding: var(--sp-6) var(--sp-12) var(--sp-8); border-radius: var(--radius-lg); background: var(--cc-user-bubble); }
+.chat-subagent-prompt > .chat-subagent-section { padding: 0 0 var(--sp-2); }
+.chat-subagent-prompt-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--cc-text);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.chat-subagent-prompt.is-full .chat-subagent-prompt-text { display: block; -webkit-line-clamp: unset; }
 /* 子任务时间线限高内滚：一个子任务可以有上百条，全铺开会把主对话推到几屏之外。
    50vh 留出足够上下文，又保证收起入口始终在同一屏内。 */
 .chat-subagent-scroll {
@@ -7280,68 +7468,46 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
   overflow-y: auto;
   /* 同 .chat-tool pre：不设 overscroll-behavior，让到边界后能带动对话区。 */
 }
-/* 一次派一批（kimi 的 AgentSwarm 可达十几个）：每个分支自己折叠，展开一个不牵连其余。 */
-.chat-subagent-branch {
-  margin: var(--sp-4) 0;
-  border: var(--hairline) solid transparent;
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--cc-bg) 96%, var(--cc-text) 4%);
-}
+/* 过程末尾的类型一行：最次要的信息，灰小字。 */
+.chat-subagent-meta { padding: var(--sp-6) 0 0; color: var(--cc-text-faint); font-size: var(--text-xs); }
+/* 一次派一批（kimi 的 AgentSwarm 可达十几个）：每个分支自己折叠，展开一个不牵连其余。
+   分支行和子任务行同一种平铺行，不再套一层浅底卡片。 */
+.chat-subagent-branch { margin: 0; border-radius: var(--radius-md); }
 .chat-subagent-branch > summary::-webkit-details-marker { display: none; }
 .chat-subagent-branch > summary {
-  min-height: calc(34px * var(--cc-ui));
-  padding: 0 var(--sp-11) 0 var(--sp-12);
+  min-height: calc(32px * var(--cc-ui));
+  padding: 0 var(--sp-12) 0 0;
   display: flex;
   align-items: center;
-  gap: var(--sp-9);
+  gap: var(--sp-8);
   list-style: none;
   cursor: pointer;
   border-radius: var(--radius-md);
 }
 .chat-subagent-branch > summary:hover { background: var(--fill-hover); }
-.chat-subagent-branch[open] > summary {
-  border-bottom: var(--hairline) solid var(--line-subtle);
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
-}
 .chat-subagent-branch[open] > summary .chat-tool-chevron { transform: rotate(90deg); }
-.chat-subagent-branch > .chat-subagent-scroll { padding: var(--sp-4) var(--sp-8); }
+.chat-subagent-branch > .chat-subagent-prompt,
+.chat-subagent-branch > .chat-subagent-scroll { margin-left: var(--sp-16); }
 .chat-subagent-branch-label {
   flex: 0 0 auto;
   color: var(--cc-text);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: var(--fw-medium);
-  letter-spacing: 0.04em;
 }
 .chat-subagent-branch-count { flex: 1; min-width: 0; color: var(--cc-text-faint); font-size: var(--text-xs); }
-/* 状态徽标：进行中用中性灰（避免十几个分支同时闪成一片彩色），完成绿、失败红。 */
+/* 状态：徽章 + 状态色文字，不画胶囊底（行里只有标题该抢眼）。进行中用中性灰字（十几个分支同时
+   在跑时不闪成一片彩色），完成绿、失败红。 */
 .chat-subagent-status {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: var(--sp-5);
-  padding: var(--sp-2) var(--sp-7);
-  border-radius: var(--radius-full);
   font-size: var(--text-xs);
-  letter-spacing: 0.02em;
-  background: var(--fill-selected);
   color: var(--cc-text-dim);
 }
-/* 状态图标由共用的 TodoBadge(.chat-todo-badge.is-sm)承担——进行中是旋转绿环,
-   与进度面板同一套视觉语言(原脉冲点已随之退役)。 */
-.chat-subagent-status.is-completed {
-  background: color-mix(in srgb, var(--cc-ok-vivid) 14%, transparent);
-  color: var(--cc-ok-text);
-}
-/* 7G-13：accent 混色的文字在**浅色**下只有 3.8～4.1:1（深色下 7.5:1 无事）——
-   --cc-accent 是品牌填充色，浅色档它本就偏亮，再混进深文字也拉不回来。
-   图标落在窗底，直接吃 --cc-accent-text 即 4.8:1；两个绿底胶囊（类型 / 已完成）底色
-   已带 accent，--cc-accent-text 在上面只有 4.1:1，再压深 15% 到约 5.3:1。
-   只点名这三处：复核发现裸 .chat-subagent-status 也被覆盖过，特异性 (0,3,0) 压过
-   .is-failed 的 (0,2,0)，浅色下失败胶囊变成红底绿字、运行中也变绿——那是回归。 */
-.chat-subagent-status.is-failed {
-  background: color-mix(in srgb, var(--cc-err-vivid) 14%, transparent);
-  color: var(--cc-fail-text);
-}
+.chat-subagent-status.is-completed { color: var(--cc-ok-text); }
+.chat-subagent-status.is-failed { color: var(--cc-fail-text); }
+.chat-subagent-status.is-interrupted { color: var(--cc-text-faint); }
 .chat-subagent-hint.is-error { color: var(--cc-err-text); }
 /* 嵌套层级里收掉底部大间距，避免层层叠加后拉出一大片空白。 */
 .chat-subagent-body .chat-flat-steps,
@@ -7422,8 +7588,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-compose .chat-send-button.is-stop { background: var(--cc-text); color: var(--cc-panel-raised); }
 .chat-compose .chat-send-button.is-stop:hover:not(:disabled, [aria-disabled="true"]) { background: var(--cc-err-vivid); color: var(--cc-panel-raised); }
 /* 就地接管按钮：错误文案旁边直接给出出路，不必跨页去终端页找。
-   .chat-compose 前缀压过 `.chat-compose button` 的 accent 皮肤：
-   结束外部进程是破坏性动作，红描边小药丸，不该披发送键的大绿皮。 */
+   结束外部进程是破坏性动作：红描边小药丸。 */
 /* Composer 门卡横幅：会话被外部终端占用/已结束/已被接替时，composer 禁用而非卸载
    （草稿不被藏起），门卡降成输入区上方的一条横幅——说明 + 权限下拉 + 接管/恢复/
    前往新会话按钮就是此刻唯一可行的动线。 */
@@ -7476,7 +7641,10 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
    外层 article 上：加在正文上是「按内容收窄后的宽度再打 88 折」，短消息也被挤成两行（用户实拍
    「好的，2144 关掉」折行）。 */
 @media (max-width: 680px) {
-  .chat-scroll { padding-left: max(12px, env(safe-area-inset-left, 0px)); padding-right: max(12px, env(safe-area-inset-right, 0px)); }
+  .chat-scroll {
+    --chat-side-padding: max(12px, env(safe-area-inset-right, 0px));
+    padding-left: max(12px, env(safe-area-inset-left, 0px));
+  }
   .chat-compose { margin-bottom: var(--sp-12); width: calc(100% - 24px); }
   .chat-approval { width: calc(100% - 24px); }
   /* 停靠条内边距保持 16：胶囊左缘落在审批卡文字那条线上（原来窄窗收成 8，胶囊 x=28，
@@ -7502,8 +7670,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
   .panel-lead .lead-head-end { flex: none; }
 }
 /* 对话窗文字四档改用 Kimi 原值（用户 2026-10-29 定：取代此前为卡面对比度调亮一档的 .50/.62）。
-   color 也要在这里重设：继承下来的是 body 上按旧值算好的颜色，只改变量不会重算。
-   浅色规则排除终端页签——终端页整窗强制深色（见下方 .is-terminal）。 */
+   color 也要在这里重设：继承下来的是 body 上按旧值算好的颜色，只改变量不会重算。 */
 .chat-window {
   --cc-text: var(--kt-dark-1);
   --cc-chat-text: var(--kt-dark-1);
@@ -7511,23 +7678,12 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
   --cc-text-faint: var(--kt-dark-3);
   color: var(--cc-text);
 }
-/* 浅色保留补丁：对话窗文字四档换成 Kimi 浅色那组；终端页签恒深色，排除。 */
-:root[data-theme="light"] .chat-window:not(.is-terminal) {
+/* 浅色保留补丁：对话窗（含终端页签）文字四档换成 Kimi 浅色那组。 */
+:root[data-theme="light"] .chat-window {
   --cc-text: var(--kt-light-1);
   --cc-chat-text: var(--kt-light-1);
   --cc-text-dim: var(--kt-light-2);
   --cc-text-faint: var(--kt-light-3);
-}
-/* 终端视图强制深色：xterm 底色写死 #121212，浅色主题下会话页发白、切进终端观感割裂。
-   深色变量由文件开头的「深色调色板」共用块直接挂到窗口容器上，覆盖 light 主题的 root 覆写——
-   标题栏 / 侧栏 / 输入框全部跟着变深，与终端底色连成一片。深色主题下本就是这些值，无副作用。 */
-.chat-window.is-terminal {
-  /* 必须直接覆盖 --cc-window-bg / --cc-bg：--cc-bg 在根上按贴纸透明度算成带 alpha 的值，
-     终端底要不透明，与对话视图同底（--cc-window-bg），切换对话/终端页签时底色不跳档。
-     其余深色变量来自上方「深色调色板」共用块。 */
-  --cc-bg: var(--cc-window-bg);
-  color: var(--cc-text);
-  background: var(--cc-bg);
 }
 
 /* ——对话窗口的功能扩展件（晚于重设计段，可覆盖其同名样式）—— */
@@ -7594,8 +7750,8 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-slash-menu { position: absolute; bottom: calc(100% + var(--sp-8)); left: 0; width: 300px; max-height: 264px; overflow-y: auto; padding: var(--sp-6); border-radius: var(--radius-lg); }
 /* 对话界面会话的补全分「命令」「技能」两组：组头小字、不可选。 */
 .chat-slash-group { padding: var(--sp-6) var(--sp-8) var(--sp-3); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); }
-/* .chat-compose 前缀同模型菜单：压过 `.chat-compose button` 的 accent 皮肤。 */
-.chat-compose .chat-slash-item { display: flex; align-items: baseline; gap: var(--sp-12); width: 100%; height: auto; min-height: 0; padding: var(--sp-8) var(--sp-11); border: 0; border-radius: var(--radius-md); background: transparent; text-align: left; cursor: pointer; }
+/* 斜杠 / @ 补全菜单条目。 */
+.chat-compose .chat-slash-item { display: flex; align-items: baseline; gap: var(--sp-12); width: 100%; min-height: 0; padding: var(--sp-8) var(--sp-11); border: 0; border-radius: var(--radius-md); background: transparent; text-align: left; cursor: pointer; }
 .chat-compose .chat-slash-item:hover { background: var(--fill-hover); }
 /* 回合在跑时要开 CLI 菜单的命令：置灰，右侧的说明换成原因。用 aria-disabled 而不是 disabled，键盘高亮仍能停上去读到原因。 */
 .chat-slash-item[aria-disabled="true"] { cursor: default; }
@@ -7620,9 +7776,8 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-main[data-narrow] .chat-compose .chat-model-narrow-icon { display: inline-flex; }
 .chat-main[data-narrow] .chat-compose .chat-model-label { display: none; }
 .chat-main[data-narrow] .chat-compose .chat-model-button { padding: 0 var(--sp-7); }
-/* 下面几组都带 .chat-compose 前缀：compose 里有一条 `.chat-compose button` 的 accent 皮肤
-   （主题色边框+底色），那是发送按钮专属的，特异性却盖过单类名——菜单类控件必须
-   用更高特异性重置回中性，否则整个菜单被刷成大片主题色。 */
+/* 下面几组的容器前缀当初是为压过 `.chat-compose button` 的 accent 皮（已中性化，P2-10）；
+   前缀现在仍决定它们与同名单类规则（如 .chat-model-item）谁赢，去掉前要逐条核对层叠。 */
 /* 无描边（实拍反馈「不要圆框」）：静态是纯文字，hover 的胶囊底自己就是可点暗示。
    留 1px 透明边占位，hover 出现底色时尺寸不跳。 */
 :is(.chat-compose, .nsp-composer, .nsp-where) .chat-model-button { display: inline-flex; align-items: center; gap: var(--sp-4); height: calc(32px * var(--cc-ui)); min-height: 0; max-width: 100%; padding: 0 var(--sp-10); border: var(--hairline) solid transparent; border-radius: var(--radius-md); color: var(--cc-text-dim); background: transparent; font-size: var(--text-base); cursor: pointer; }
@@ -7643,10 +7798,10 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-context.is-unsupported { opacity: .6; }
 .chat-context.is-unsupported .chat-context-ring-fg { stroke: transparent; }
 /* 圆环改成可点的按钮（悬停 150ms 或点击弹卡片，照 Orca 的上下文圈）：
-   .chat-compose 前缀压过 `.chat-compose button` 的 accent 皮肤，按钮只占圆环那么大。 */
+   按钮只占圆环那么大：去掉按钮的边框与底色，内边距收到 2px。 */
 .chat-context-wrap { position: relative; display: inline-flex; flex: 0 0 auto; }
 .chat-compose .chat-context {
-  height: auto; min-height: 0; padding: var(--sp-2); margin: 0;
+  min-height: 0; padding: var(--sp-2); margin: 0;
   border: 0; border-radius: var(--radius-full); background: transparent; color: var(--cc-text-faint);
 }
 @media (hover: hover) { .chat-compose .chat-context:hover { background: var(--fill-hover); } }
@@ -7680,11 +7835,18 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-context-bar.is-warn > i { background: var(--cc-warn-vivid); }
 .chat-context-bar.is-full > i { background: var(--cc-err-vivid); }
 .chat-context-note { color: var(--cc-text-faint); font-size: var(--text-2xs); }
+.chat-context-note.is-cold, .chat-context-amount.is-low { color: var(--cc-warn); }
+.chat-context-tokens { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: var(--sp-4) var(--sp-16); margin: 0; }
+.chat-context-token-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-8); }
+.chat-context-token-row > * { line-height: 1.4; }
+.chat-context-token-row dt { color: var(--cc-text-dim); white-space: nowrap; }
+.chat-context-token-row dd { margin: 0; color: var(--cc-text); font-variant-numeric: tabular-nums; }
+.chat-compose .chat-context-card .chat-context-compact { align-self: flex-start; min-height: 0; height: 28px; padding: 0 var(--sp-12); margin-top: var(--sp-2); border-radius: var(--radius-md); font-size: var(--text-xs); }
 .chat-context-skeleton { display: flex; flex-direction: column; gap: var(--sp-6); }
 .chat-context-skeleton > i { display: block; height: 6px; border-radius: var(--radius-full); background: var(--usage-track-bg); }
 .chat-context-fail { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-8); color: var(--cc-text-dim); }
 .chat-compose .chat-context-card .chat-context-retry {
-  height: auto; min-height: 0; padding: var(--sp-2) var(--sp-8); margin: 0;
+  min-height: 0; padding: var(--sp-2) var(--sp-8); margin: 0;
   border: var(--hairline) solid var(--line-strong); border-radius: var(--radius-md);
   background: transparent; color: var(--cc-text); font-size: var(--text-xs);
 }
@@ -7763,7 +7925,6 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 @media (prefers-reduced-motion: reduce) { .ou .is-spinning { animation: none; } }
 
 /* 状态条（StatusBarSurface：h-6 px-3 gap-4 border-t text-xs，底色 titlebar→card） */
-.chat-window:has(> .chat-statusbar-wrap:not([hidden])) .chat-surface { margin-bottom: 0; }
 .chat-statusbar.ou {
   flex: 0 0 auto; height: 24px; min-height: 24px; box-sizing: border-box;
   display: flex; align-items: center; gap: 16px; padding: 0 12px;
@@ -7785,8 +7946,39 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .ou-more > span { grid-column: 1; grid-row: 1; }
 .ou-more-ghost { visibility: hidden; }
 .ou-trigger { display: inline-flex; align-items: center; gap: 12px; padding: 2px 4px; border-radius: 4px; }
+.chat-modal.memory-review-modal { width: min(620px, 92vw); max-height: 80vh; overflow: auto; }
+.chat-modal.memory-review-modal .memory-review-content {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-height: 0;
+  height: auto;
+  margin: calc(var(--sp-16) * -1);
+  padding: var(--sp-16);
+  background: transparent;
+  overflow: visible;
+}
+.chat-modal.memory-review-modal .memory-review-head { flex: none; width: auto; }
+.chat-modal.memory-review-modal .memory-review-list { display: flex; flex-direction: column; }
+.chat-modal.memory-review-modal .memory-review-item { flex: none; width: auto; }
+.memory-review-note, .memory-review-actions [role="status"] {
+  color: var(--cc-text-dim);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.memory-review-note strong { display: block; color: var(--cc-text); margin-bottom: var(--sp-4); }
+.memory-review-hint { margin: 0 20px var(--sp-6); }
+.memory-review-actions { justify-content: space-between; }
+.memory-review-actions [role="group"] { gap: var(--sp-4); }
+.memory-review-actions [role="status"] { min-width: 3em; }
+.memory-review-actions [role="group"] .sbtn.sr-btn-sm { padding-inline: var(--sp-8); }
+.memory-review-body { min-width: 0; }
+.memory-review-scope { display: inline-flex; max-width: 100%; margin-top: var(--sp-6); padding: 2px var(--sp-6); border-radius: var(--radius-xs); background: var(--fill-hover); color: var(--cc-text-faint); font-size: var(--text-2xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ou-trigger.is-compact { gap: 14px; }
 .ou-trigger.is-static { cursor: default; }
+.ou-trigger.ou-update { gap: 4px; font: inherit; color: var(--ou-muted-fg); }
+.ou-update:is(:hover, :focus-visible) { color: var(--ou-fg); }
 @media (hover: hover) { button.ou-trigger:hover { background: color-mix(in srgb, var(--ou-accent) 70%, transparent); } }
 .ou-unit-compact { display: inline-flex; align-items: center; gap: 14px; }
 .ou-unit-compact > i { display: block; width: 1px; height: 12px; background: color-mix(in srgb, var(--ou-muted-fg) 60%, transparent); }
@@ -7937,13 +8129,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .ou-signin { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; height: 24px; box-sizing: border-box; padding: 5px 10px; border-radius: 8px; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--ou-link) !important; }
 @media (hover: hover) { .ou-signin:hover { text-decoration: underline; text-underline-offset: 4px; } }
 .ou-panel-manage { width: 100%; box-sizing: border-box; }
-/* 输入区 :is(button) 通用样式会改按钮高度与底色，斜杠菜单条目压回菜单条目（尺寸、悬停底见文末「弹出菜单」）。 */
-.chat-compose .chat-slash-menu .dd-item { height: auto; border: 0; color: var(--cc-text-dim); background: transparent; }
-/* 触屏点过会一直留着 :hover：菜单与下拉的悬停底色只在有悬停能力的指针下给（第四轮 L5，同 C4）。 */
-@media (hover: hover) {
-  .chat-compose .chat-slash-menu .dd-item:hover { color: var(--cc-text); background: var(--fill-selected); }
-}
-:is(.chat-compose, .nsp-composer, .nsp-where) .chat-model-item { height: auto; min-height: 0; padding: var(--sp-9) var(--sp-11); border: 0; border-radius: var(--radius-md); color: inherit; background: transparent; }
+:is(.chat-compose, .nsp-composer, .nsp-where) .chat-model-item { min-height: 0; padding: var(--sp-9) var(--sp-11); border: 0; border-radius: var(--radius-md); color: inherit; background: transparent; }
 /* 模型菜单：双行卡片项（名称 + 描述），当前模型右侧打勾。表面/阴影仍继承 .dd-menu。 */
 /* 按内容定宽：浮层绝对定位在很窄的按钮容器里，只设 min-width 时长模型名会折成两行（托管会话截图，2026-11-13）。
    上限防止超长名字把菜单撑出窗口，超出才省略。 */
@@ -7963,7 +8149,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 @media (hover: hover) {
   :is(.chat-compose, .nsp-composer, .nsp-where) .chat-model-item:not(.is-active):not(:disabled, [aria-disabled="true"]):hover { background: var(--fill-hover); }
 }
-.chat-model-item { display: flex; align-items: center; gap: var(--sp-14); width: 100%; padding: var(--sp-9) var(--sp-11); border: 0; background: transparent; text-align: left; cursor: pointer; }
+.chat-model-item { flex-shrink: 0; display: flex; align-items: center; gap: var(--sp-14); width: 100%; padding: var(--sp-9) var(--sp-11); border: 0; background: transparent; text-align: left; cursor: pointer; }
 .chat-model-item-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
 .chat-model-item-name { color: var(--cc-text); font-size: var(--text-sm); font-weight: var(--fw-medium); }
 .chat-model-item-desc { color: var(--cc-text-faint); font-size: var(--text-xs); line-height: var(--leading-normal); }
@@ -7998,8 +8184,15 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 /* 思考程度分段（对照 Kimi 的「思考 Low/High/Max」）：标签左、分段右，选中段浮起一层。 */
 .chat-model-effort { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-6) var(--sp-12); padding: var(--sp-8) var(--sp-12); }
 .chat-model-effort-label { flex: none; white-space: nowrap; color: var(--cc-text); font-size: var(--text-sm); font-weight: var(--fw-medium); }
-.chat-model-effort-seg { flex: none; display: inline-flex; padding: 2px; border-radius: var(--radius-md); background: var(--fill-selected); }
-.chat-model-effort-seg button { padding: var(--sp-4) var(--sp-9); border: 0; border-radius: calc(var(--radius-md) - 2px); background: transparent; color: var(--cc-text-dim); font-size: var(--text-sm); cursor: pointer; }
+.chat-model-effort-seg { flex: none; display: inline-flex; flex-wrap: wrap; max-width: 100%; padding: 2px; border-radius: var(--radius-md); background: var(--fill-selected); }
+.chat-model-effort-seg button { flex: 1 0 auto; padding: var(--sp-4) var(--sp-9); border: 0; border-radius: calc(var(--radius-md) - 2px); background: transparent; color: var(--cc-text-dim); font-size: var(--text-sm); cursor: pointer; }
+/* 七档时按可用宽度切换一行和四加三，避免最长的 Persistent 单独占一行。 */
+.chat-model-menu.chat-model-quick:has(.chat-model-effort-seg > :nth-child(7)) { width: 400px; min-width: 0; }
+.chat-model-effort-seg:has(> :nth-child(7)) { width: 100%; container-type: inline-size; font-size: var(--text-xs); }
+.chat-model-effort-seg:has(> :nth-child(7)) button { padding-inline: var(--sp-4); font-size: inherit; }
+@container (max-width: 28em) {
+  .chat-model-effort-seg:has(> :nth-child(7)) button { flex-basis: 25%; }
+}
 .chat-model-effort-seg button:hover:not(:disabled) { color: var(--cc-text); }
 .chat-model-effort-seg button.is-active { background: var(--cc-panel-raised); color: var(--cc-text); box-shadow: var(--shadow-sm); }
 .chat-model-effort-seg button:is(:disabled, [aria-disabled="true"]) { cursor: progress; }
@@ -8130,19 +8323,26 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-md code.chat-md-diagram { line-height: var(--leading-tight); }
 .chat-md .chat-md-cell2 { display: inline-block; width: 2ch; text-align: center; }
 .chat-md .chat-md-cell1 { display: inline-block; width: 1ch; text-align: center; }
+.chat-md-quote { margin: 0 0 var(--sp-12); display: flex; flex-direction: column; }
+.chat-md-quote > blockquote { margin-bottom: var(--sp-4); }
+.chat-md-quote-copy { align-self: flex-end; padding: var(--sp-2) var(--sp-6); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-faint); font-size: var(--text-xs); cursor: pointer; opacity: 0; transition: opacity var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out), background var(--dur-fast) var(--ease-in-out); }
+.chat-md-quote:hover .chat-md-quote-copy, .chat-md-quote-copy:focus-visible, .chat-md-quote-copy.fb-flash { opacity: 1; }
+.chat-md-quote-copy:hover { color: var(--cc-text); background: var(--fill-hover); }
+.chat-md-quote-copy:focus-visible { outline: 2px solid var(--cc-accent); outline-offset: -2px; }
+@media (hover: none) { .chat-md-quote-copy { opacity: 1; } }
 .chat-md blockquote { margin: 0 0 var(--sp-12); padding: var(--sp-2) var(--sp-12); border-left: 2px solid var(--line-strong); color: var(--cc-text-dim); }
 /* 引用块里最后一段带着 .chat-md p 的 12px 下外边距，竖线下面比上面多出 12（实拍上 6 下 18）。 */
 .chat-md blockquote > :last-child { margin-bottom: 0; }
 .chat-md hr { margin: var(--sp-14) 0; border: 0; border-top: var(--hairline) solid var(--cc-border); }
-.chat-md a { color: var(--cc-accent-text); text-decoration: underline 2px var(--link-line); text-underline-offset: 3px; }
-.chat-md a:hover { text-decoration-color: var(--cc-brand-line); }
+.chat-md a, .chat-notify-link a { color: var(--cc-accent-text); text-decoration: underline 2px var(--link-line); text-underline-offset: 3px; }
+.chat-md a:hover, .chat-notify-link a:hover { text-decoration-color: var(--cc-brand-line); }
 /* 行内代码里的网址/本地路径（ChatMarkdown 的 LinkCode）：保留代码底色，加虚下划线表示能点，悬停变链接色。 */
 .chat-md code.chat-md-link-code { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
 .chat-md code.chat-md-link-code:hover, .chat-md code.chat-md-link-code:focus-visible { color: var(--cc-accent-text); text-decoration-style: solid; text-decoration-color: var(--cc-brand-line); outline: none; }
-.chat-md .chat-md-link-error { margin-left: 6px; font-size: 0.9em; color: var(--cc-err-text); }
+:is(.chat-md, .chat-notify-link) .chat-md-link-error { margin-left: var(--sp-6); font-size: 0.9em; color: var(--cc-err-text); }
 /* × 关掉链接打不开的提示（做空第一轮 #13）：提示不再自收，得有手动关的出口。 */
-.chat-md .chat-md-link-error-close { margin-left: var(--sp-4); padding: 0 var(--sp-4); border: 0; border-radius: var(--radius-xs); background: transparent; color: inherit; font: inherit; line-height: 1; cursor: pointer; }
-.chat-md .chat-md-link-error-close:hover { background: var(--fill-hover); }
+:is(.chat-md, .chat-notify-link) .chat-md-link-error-close { margin-left: var(--sp-4); padding: 0 var(--sp-4); border: 0; border-radius: var(--radius-xs); background: transparent; color: inherit; font: inherit; line-height: 1; cursor: pointer; }
+:is(.chat-md, .chat-notify-link) .chat-md-link-error-close:hover { background: var(--fill-hover); }
 /* 表格外壳：表格自己横滚，「复制表格」压在右下角一行，弱色不抢正文。 */
 /* 贴表格的实际宽度：表格本身是 display:block（为了横向滚动），外壳原先铺满正文列，「复制表格」
    靠右对齐后离表格右端 256px（qa-md 实拍），面板越宽离得越远。 */
@@ -8166,6 +8366,29 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-md td { overflow-wrap: anywhere; }
 /* 表头左对齐：浏览器默认居中，和左对齐的单元格错开（chat #13）。 */
 .chat-md th { color: var(--cc-text-dim); font-size: var(--text-xs); font-weight: var(--fw-medium); text-align: start; word-break: keep-all; border-bottom-color: var(--line-strong); }
+.chat-message .chat-md {
+  --reply-link: color-mix(in srgb, var(--cc-tone-blue) 76%, var(--cc-text));
+}
+.chat-message .chat-md li::marker { color: var(--cc-text-dim); }
+.chat-message .chat-md > ol > li + li { margin-top: var(--sp-12); }
+.chat-message .chat-md a {
+  color: var(--reply-link);
+  text-decoration: underline 1px color-mix(in srgb, currentColor 32%, transparent);
+}
+.chat-message .chat-md a:hover { text-decoration-color: currentColor; }
+.chat-message .chat-md th {
+  background: color-mix(in srgb, var(--cc-tone-blue) 7%, transparent);
+  color: var(--cc-text);
+  font-weight: var(--fw-semibold);
+}
+.chat-message .chat-md :not(pre) > code:not(.chat-md-link-code) {
+  color: color-mix(in srgb, var(--cc-text) 80%, var(--cc-tone-blue));
+  background: color-mix(in srgb, var(--cc-text) 6%, transparent);
+  padding: var(--sp-1) var(--sp-4);
+  box-decoration-break: clone;
+}
+.chat-message .chat-md code.chat-md-link-code { color: var(--reply-link); }
+.chat-message .chat-md blockquote { border-left-color: var(--reply-link); }
 .chat-md input[type="checkbox"] { margin-right: var(--sp-5); }
 /* 文件面板 markdown 预览的文档化排版：.chat-md 的标题与间距是按聊天气泡收敛的
    （标题≈正文、段距贴紧），整篇 README 照搬会失去层级、读着累。这里恢复文档比例：
@@ -8198,22 +8421,21 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 
 /* 侧栏底部的设置入口：与列表分隔，列表滚动时它固定在底部。 */
 /* 不带分割线：外壳区域是一整片安静的底色，设置入口靠间距与 hover 自证是按钮。
-   左右缩进 8px 与头部/工具条/列表对齐。 */
-/* 右缘 1px 同侧栏头（.chat-sidebar-head）：整宽「打开设置」的右缘与列表滚动条对齐。 */
-.chat-sidebar-footer { flex: 0 0 auto; padding: var(--sp-6) 1px var(--sp-6) var(--sp-8); }
+   底部没有滚动条占位，左右等距才能与列表项对齐。 */
+.chat-sidebar-footer { flex: 0 0 auto; padding: var(--sp-6) var(--sp-8); }
 .chat-sidebar-settings { display: flex; align-items: center; gap: var(--sp-9); width: 100%; padding: var(--sp-8) var(--sp-10); border: 0; border-radius: var(--radius-md); color: var(--cc-text-dim); background: transparent; font: inherit; font-size: var(--text-sm); text-align: left; cursor: pointer; }
 .chat-sidebar-settings:hover { color: var(--cc-text); background: var(--fill-hover); }
 .chat-sidebar-settings svg { flex: 0 0 auto; }
 
-/* 「加载更早的对话」：首读只回尾部若干条，更早的按需取。 */
+/* 「加载更早的对话」：首读只回尾部若干条，更早的滚到顶自动取；平常不占位，只在加载中和失败时露一行。 */
 /* 哨兵：IntersectionObserver 的观察目标，本身只是 1px 的占位条。 */
 .chat-earlier-sentinel { height: 1px; }
 .chat-load-earlier { display: flex; justify-content: center; flex-wrap: wrap; gap: var(--chat-group-gap); padding: var(--sp-4) 0 var(--chat-section-gap); }
-/* 「加载更早」的失败行：复用 .chat-send-error 皮肤，落在按钮下一行（横排会挤歪居中胶囊）。 */
-.chat-load-earlier .chat-send-error { flex-basis: 100%; margin: 0 var(--sp-14); }
+.chat-load-earlier.is-loading { color: var(--cc-text-dim); font-size: var(--text-xs); }
+/* 失败行：复用 .chat-send-error 皮肤，文案一行、重试按钮在下一行居中。 */
+.chat-load-earlier .chat-send-error { flex-basis: 100%; margin: 0 var(--sp-14); text-align: center; }
 .chat-load-earlier button { min-height: var(--btn-h-md); padding: 0 var(--sp-14); border: 0; border-radius: var(--radius-md); color: var(--cc-text-dim); background: var(--fill-selected); font-size: var(--text-xs); cursor: pointer; }
 .chat-load-earlier button:hover:not(:disabled, [aria-disabled="true"]) { color: var(--cc-text); background: var(--fill-selected-hover); }
-.chat-load-earlier button:is(:disabled, [aria-disabled="true"]) { opacity: .6; cursor: default; }
 
 /* 「回到最新」悬浮钮：sticky 钉在滚动视口底缘（贴底时组件不渲染，不占位）。
    底色必须不透明：--fill-hover 是半透明表面色，浮层压在消息上会被正文穿透成一团花字
@@ -8257,51 +8479,78 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
    选中与点击；只有列表本体接收指针。 */
 /* z-index:6 与令牌层的 5/8/9 同一条链（吸底钮 5 < 导航 6 < 审批卡 8 < broker 卡 9），
    命名档里插不进这一格，保持字面值。 */
-/* 用户消息目录（对照 Kimi 的 ConversationToc）：竖条列垂直居中、平时半透明，悬停后标题从竖条旁展开。
-   贴阅读列右侧时往右展开；留白不够时（is-edge，含「铺满」宽度）贴窗口右缘往左展开、垫一块底板。
-   展开不再逐条拉 max-width：每条各自 0→220px 走同一条先快后慢的曲线，短标题一瞬到头、长标题
-   慢慢长，看着快慢不一（用户实拍）。改为标题按自身宽度排好、左对齐成一列，整列用 clip-path 从
-   竖条一侧整体揭开——所有标题同一速度、同一时刻露出。被裁掉的部分也不接指针，收起时不挡正文。 */
-.chat-msg-nav { position: absolute; z-index: calc(var(--z-sticky) + 1); display: flex; flex-direction: column; justify-content: center; pointer-events: none; --nav-rest: 0.5; }
-.chat-msg-nav.is-edge { right: 0; }
-/* 平时半透明只压竖条（--nav-rest 乘进竖条的 opacity），不再给整列 opacity:.5：标题文字收起时本就被
-   clip-path 裁掉看不见，整列半透明只会让 axe 按半透明算对比度（深色 2.91、浅色 2.37，验收 #23），
-   展开后的标题在过渡里也发灰。竖条的 opacity 自带过渡，悬停意图延迟见下方 transition-delay。 */
-.chat-msg-nav:hover, .chat-msg-nav:has(:focus-visible) { --nav-rest: 1; }
-/* --nav-peek：收起时露出的竖条带宽度（竖条 + 两侧一点余量），其余裁掉。 */
-.chat-msg-nav-list { --nav-peek: 12px; pointer-events: auto; display: flex; flex-direction: column; gap: 7px; max-height: calc(100% - 160px); padding: var(--sp-8) 0; overflow-y: auto; scrollbar-width: none; clip-path: inset(0 calc(100% - var(--nav-peek)) 0 0); transition: clip-path var(--dur-slow) var(--ease-out); }
-.chat-msg-nav-list::-webkit-scrollbar { display: none; }
-.chat-msg-nav:hover .chat-msg-nav-list, .chat-msg-nav:has(:focus-visible) .chat-msg-nav-list { clip-path: inset(0 0 0 0); }
-.chat-msg-nav-item { display: flex; align-items: center; gap: var(--sp-10); flex: none; height: 18px; padding: 0; border: 0; background: none; color: var(--cc-text-dim); font: inherit; font-size: var(--text-xs); text-align: left; white-space: nowrap; cursor: pointer; }
-.chat-msg-nav-bar { flex: none; width: 3px; height: 14px; border-radius: var(--radius-full); background: var(--cc-text); opacity: calc(0.25 * var(--nav-rest)); transition: opacity var(--dur-fast) var(--ease-out), height var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out); }
-/* 标题最宽到滚动区右缘前（--nav-expand 由组件按实际空间量出，Kimi 的 240/12）。 */
-.chat-msg-nav-label { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; max-width: min(220px, max(0px, calc(var(--nav-expand, 240px) - 13px))); overflow: hidden; transition: color var(--dur-fast) var(--ease-out); }
+/* 标题列和刻度共用滚动容器，裁掉收起部分的命中区，避免挡住正文。 */
+.chat-msg-nav {
+  position: absolute; z-index: calc(var(--z-sticky) + 1); display: flex; flex-direction: column;
+  justify-content: center; pointer-events: none; width: var(--nav-expand, 240px);
+  --nav-rail: calc(20px + 2 * var(--sp-6));
+}
+.chat-msg-nav.is-edge { right: var(--sp-6); }
+.chat-msg-nav-body { position: relative; flex: none; --nav-corner: var(--radius-lg); }
+.chat-msg-nav.is-open .chat-msg-nav-body { pointer-events: auto; }
+.chat-msg-nav-body:has(.chat-msg-nav-search) { --nav-corner: 0px; }
+/* 搜索框在列表上方预留的空白里出现，首行的位置从移入到筛选都固定。 */
+.chat-msg-nav-search, .chat-msg-nav-empty {
+  display: flex; align-items: center; gap: var(--sp-6); height: var(--nav-row); padding: 0 var(--sp-10);
+  margin-left: var(--nav-rail); background: var(--cc-menu-bg);
+  color: var(--cc-text-faint); font-size: var(--text-xs);
+}
+.chat-msg-nav.is-edge :is(.chat-msg-nav-search, .chat-msg-nav-empty) { margin: 0 var(--nav-rail) 0 0; }
+.chat-msg-nav-search {
+  position: absolute; inset: auto 0 100%; pointer-events: auto; border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  box-shadow: inset 0 calc(-1 * var(--hairline)) var(--cc-border);
+}
+.chat-msg-nav-search input { flex: 1; min-width: 0; background: transparent; color: var(--cc-text); font: inherit; border: 0; outline: none; padding: 0; }
+.chat-msg-nav-search input::placeholder { color: var(--cc-text-faint); }
+.chat-msg-nav-search:focus-within { box-shadow: inset 0 calc(-1 * var(--hairline)) var(--cc-tone-blue); }
+.chat-msg-nav-search button {
+  display: grid; place-items: center; padding: 0; width: var(--icon-button-xs); height: var(--icon-button-xs);
+  background: transparent; border: 0; color: var(--cc-text-dim); border-radius: var(--radius-sm); cursor: pointer;
+}
+.chat-msg-nav-search button:hover:not([aria-disabled="true"]) { color: var(--cc-text); background: var(--fill-hover); }
+.chat-msg-nav-search button[aria-disabled="true"] { opacity: .5; cursor: wait; }
+.chat-msg-nav-empty { border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+/* 300 轮对话逐行淡入会同时启动 300 个动画。只展开列表的裁剪区，让指针能直接移进标题。 */
+.chat-msg-nav-list {
+  position: relative; pointer-events: auto; height: 100%; overflow-anchor: none;
+  overflow-y: auto; overscroll-behavior: contain;
+  border-radius: var(--nav-corner) var(--nav-corner) var(--radius-lg) var(--radius-lg);
+  clip-path: inset(0 calc(100% - var(--nav-rail)) 0 0);
+  transition: clip-path var(--dur-fast) var(--ease-out);
+}
+/* 滚动条始终放在标题外侧，保留刻度原来的命中位置。 */
+.chat-msg-nav-list::-webkit-scrollbar-track { background: var(--cc-menu-bg); }
+.chat-msg-nav.is-edge .chat-msg-nav-list { direction: rtl; clip-path: inset(0 0 0 calc(100% - var(--nav-rail))); }
+.chat-msg-nav-list > div { direction: ltr; box-sizing: border-box; }
+.chat-msg-nav.is-open .chat-msg-nav-list { clip-path: inset(0); }
+.chat-msg-nav-item {
+  display: flex; align-items: center; width: 100%; height: var(--nav-row, 32px); padding: 0; border: 0;
+  background: none; color: var(--cc-text-dim); font: inherit; font-size: var(--text-xs); text-align: left; cursor: pointer;
+}
+.chat-msg-nav.is-edge .chat-msg-nav-item { flex-direction: row-reverse; }
+.chat-msg-nav-bar {
+  flex: none; width: 20px; height: 3px; margin: 0 var(--sp-6); border-radius: var(--radius-full);
+  background: currentColor; opacity: .4; transform: scaleX(.45); transform-origin: left;
+  transition: transform var(--dur-base) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+}
+.chat-msg-nav.is-edge .chat-msg-nav-bar { transform-origin: right; }
+.chat-msg-nav-label {
+  flex: 1; display: flex; align-items: center; gap: var(--sp-8); min-width: 0; height: 100%;
+  padding: var(--sp-6) var(--sp-10); line-height: 18px; background: var(--cc-menu-bg);
+}
+.chat-msg-nav-item[aria-posinset="1"] .chat-msg-nav-label { border-radius: var(--nav-corner) var(--nav-corner) 0 0; }
+.chat-msg-nav-item:last-child .chat-msg-nav-label { border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.chat-msg-nav-index { flex: none; font-variant-numeric: tabular-nums; opacity: .72; }
 .chat-msg-nav-label svg { flex: none; }
 .chat-msg-nav-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-msg-nav:hover .chat-msg-nav-bar, .chat-msg-nav:has(:focus-visible) .chat-msg-nav-bar { height: 18px; opacity: 0.35; }
-/* 贴右缘形态：竖条在右、标题在左（左对齐成一列，与 Kimi 的目录同读法），底板随揭开一起出现。
-   收起时只露右缘那条竖条带，底板透明；展开时底板与标题同一节拍淡入。阴影会被 clip-path 裁掉，
-   改用一圈细描边勾出底板。 */
-.chat-msg-nav.is-edge .chat-msg-nav-list { --nav-peek: 22px; padding: var(--sp-8) var(--sp-10); border: var(--hairline) solid transparent; border-right: 0; border-radius: var(--radius-md) 0 0 var(--radius-md); background: transparent; clip-path: inset(0 0 0 calc(100% - var(--nav-peek))); transition: clip-path var(--dur-slow) var(--ease-out), background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out); }
-.chat-msg-nav.is-edge:hover .chat-msg-nav-list, .chat-msg-nav.is-edge:has(:focus-visible) .chat-msg-nav-list { clip-path: inset(0 0 0 0); background: var(--cc-menu-bg); border-color: var(--cc-border); }
-.chat-msg-nav.is-edge .chat-msg-nav-item { flex-direction: row-reverse; }
-.chat-msg-nav.is-edge .chat-msg-nav-label { flex: 1 1 auto; justify-content: flex-start; }
-.chat-msg-nav-item.is-active .chat-msg-nav-bar { height: 18px; opacity: calc(0.65 * var(--nav-rest)); }
-.chat-msg-nav-item.is-active .chat-msg-nav-label { color: var(--cc-text); }
-.chat-msg-nav-item:hover .chat-msg-nav-bar, .chat-msg-nav-item:focus-visible .chat-msg-nav-bar { opacity: 1; }
-.chat-msg-nav-item:hover .chat-msg-nav-label, .chat-msg-nav-item:focus-visible .chat-msg-nav-label { color: var(--cc-text); }
-.chat-msg-nav-item:focus-visible { outline: none; }
-/* 悬停意图延迟（Kimi 的 --duration-hover-intent）：揭开、底板、竖条变高都等 .25s 再一起动——
-   鼠标只是路过时不展开。收起不等。键盘聚焦不延迟。 */
-.chat-msg-nav:hover:not(:has(:focus-visible)) .chat-msg-nav-list { transition-delay: var(--dur-hover-intent); }
-.chat-msg-nav:hover:not(:has(:focus-visible)) .chat-msg-nav-bar { transition-delay: var(--dur-hover-intent), var(--dur-hover-intent), 0s; }
-/* 展开只认悬停与键盘聚焦（:has(:focus-visible)）：用 :focus-within 的话鼠标点完一项按钮留着
-   焦点，移开后标题一直摊在正文上（实测）。 */
+.chat-msg-nav-item.is-active { color: var(--cc-tone-blue); }
+.chat-msg-nav-item.is-active .chat-msg-nav-bar { opacity: 1; transform: scaleX(.85); }
+.chat-msg-nav-item:is(:hover, :focus-visible) { outline: none; }
+.chat-msg-nav-item:is(:hover, :focus-visible):not(.is-active) { color: var(--cc-text); }
+.chat-msg-nav-item:is(:hover, :focus-visible) .chat-msg-nav-bar { opacity: 1; transform: scaleX(1); }
+.chat-msg-nav-item:is(:hover, :focus-visible) .chat-msg-nav-label { background-image: linear-gradient(var(--fill-hover), var(--fill-hover)); }
 /* 跳转落点留白：气泡不贴着滚动区上沿。 */
 .chat-message[data-msg-id] { scroll-margin-top: var(--sp-16); }
-/* 触屏没有悬停，窄屏上竖条会压住正文：手机远程页与窄窗都不挂。
-   查询串与 UserMessageNav.tsx 的 NAV_HIDDEN_QUERY 同口径（那边据此停掉滚动监听），改动要同步。 */
-@media (hover: none), (max-width: 680px) { .chat-msg-nav { display: none; } }
 
 /* ? 快捷键速查表：双列 dl（组合键 / 描述）。 */
 /* 460 → 500：按键列加宽了 34（见 .chat-shortcuts-row dt），弹层跟着加宽，说明列保持原来的 270 左右，
@@ -8369,14 +8618,14 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-terminal-pane { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* 终端视图下的 broker 审批横幅：hook 劫走的审批在 TUI 里不显示，这里是唯一提示。
    悬浮在终端上缘居中，琥珀 = 与待审批状态色一致。 */
-/* 7G-3：横幅原是第三套橙（硬编码 #f0883e 系）。改吃 --cc-warn-vivid，与徽标/pill 同源。
-   底色仍是深色的暖底——它浮在终端画面上，必须不透光。 */
-.chat-terminal-approval { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: calc(var(--z-sticky) + 1); display: flex; align-items: center; gap: var(--sp-10); max-width: calc(100% - 40px); padding: var(--sp-6) var(--sp-12); border: 0; border-radius: var(--radius-md); background: rgba(34, 35, 37, 0.96); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-warn) 70%, transparent), var(--shadow-menu); color: var(--term-fg); font-size: var(--text-xs); }
-.chat-terminal-approval button { flex: none; padding: var(--sp-3) var(--sp-10); min-height: var(--btn-h-sm); border: 0; border-radius: var(--radius-sm); background: rgba(255,255,255,.1); color: var(--term-fg); font-size: var(--text-xs); cursor: pointer; }
-.chat-terminal-approval button:hover { background: rgba(255,255,255,.14); }
+/* 7G-3：横幅原是第三套橙（硬编码 #f0883e 系）。改吃 --term-warn，与徽标/pill 同源，
+   底色走 --cc-menu-bg 随主题明暗切换且保持近不透光。 */
+.chat-terminal-approval { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: calc(var(--z-sticky) + 1); display: flex; align-items: center; gap: var(--sp-10); max-width: calc(100% - 40px); padding: var(--sp-6) var(--sp-12); border: 0; border-radius: var(--radius-md); background: color-mix(in srgb, var(--cc-menu-bg) 96%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-warn) 70%, transparent), var(--shadow-menu); color: var(--term-fg); font-size: var(--text-xs); }
+.chat-terminal-approval button { flex: none; padding: var(--sp-3) var(--sp-10); min-height: var(--btn-h-sm); border: 0; border-radius: var(--radius-sm); background: var(--fill-selected); color: var(--term-fg); font-size: var(--text-xs); cursor: pointer; }
+.chat-terminal-approval button:hover { background: var(--fill-selected-hover); }
 .chat-scroll[hidden] { display: none; }
 /* 终端下方的后台状态行：和终端同底色，一行小字，不抢终端的视线。点用运行色但不呼吸（后台命令不是模型在干活）。 */
-.chat-terminal-status { flex: none; display: flex; align-items: center; gap: var(--sp-8); min-height: 28px; padding: 0 var(--sp-12); background: var(--term-bg); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06); color: rgba(255, 255, 255, 0.6); font-size: var(--text-xs); }
+.chat-terminal-status { flex: none; display: flex; align-items: center; gap: var(--sp-8); min-height: 28px; padding: 0 var(--sp-12); background: var(--term-bg); box-shadow: inset 0 1px 0 var(--line-subtle); color: var(--term-fg-dim); font-size: var(--text-xs); }
 .chat-terminal-status-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--cc-ok-vivid); }
 .chat-terminal-pane.is-background { position: fixed; left: -12000px; top: 0; width: 1000px; height: 700px; opacity: 0; pointer-events: none; }
 /* ── 统一审批卡(ApprovalCard)──
@@ -8423,7 +8672,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-remote-cli-ended button:not(.btn-primary) { border-color: var(--cc-border); background: transparent; color: var(--cc-text); }
 .chat-remote-keys.is-full { flex: 1; min-height: 0; }
 .chat-remote-keys.is-full .chat-remote-screen { position: relative; flex: 1; min-height: 0; max-height: none; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
-/* xterm 画的整屏：底色与桌面终端一致（终端恒为深底）。xterm 还没画出第一帧前，挂载点不占位也不能 display:none，
+/* xterm 画的整屏：底色随 --term-bg 与桌面终端一致。xterm 还没画出第一帧前，挂载点不占位也不能 display:none，
    否则它量不到字格尺寸。viewport 背景同桌面那条（xterm.css 默认纯黑会在底部露出一条）。 */
 .chat-remote-screen.is-xterm { background: var(--term-bg); }
 .chat-remote-xterm.is-idle { position: absolute; visibility: hidden; pointer-events: none; }
@@ -8433,7 +8682,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
    横向条同桌面隐藏。 */
 .chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical,
 .chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical .slider { width: 4px !important; }
-.chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical .slider { background: rgba(255, 255, 255, 0.45); border-radius: var(--radius-full); }
+.chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical .slider { background: var(--scrollbar-thumb-hover); border-radius: var(--radius-full); }
 .chat-remote-xterm .xterm .xterm-scrollable-element > .scrollbar.horizontal { display: none !important; }
 /* 整页时按键排成一行横向滑动，不折成两三行挤占画面。 */
 .chat-remote-keyscroll { display: contents; }
@@ -8509,11 +8758,11 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
   width: 6px !important;
 }
 .managed-terminal-host .xterm .xterm-scrollable-element > .scrollbar.vertical .slider {
-  background: rgba(255, 255, 255, 0.18);
+  background: var(--scrollbar-thumb);
   border-radius: var(--radius-full);
 }
 .managed-terminal-host .xterm .xterm-scrollable-element > .scrollbar.vertical .slider:hover {
-  background: rgba(255, 255, 255, 0.3);
+  background: var(--scrollbar-thumb-hover);
 }
 /* 终端底部那条深色横条是 xterm 的水平滚动条（同上，VS Code 派生，默认 10px 深色）。
    TUI 内容按 cols 适配终端宽度，横向几乎只因像素取整的 1-2px 溢出而触发它，没有实际
@@ -8535,52 +8784,53 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
   padding: var(--sp-16);
   border: 0;
   border-radius: var(--radius-lg);
-  background: rgba(34, 35, 37, 0.96);
+  background: color-mix(in srgb, var(--cc-menu-bg) 96%, transparent);
   /* 异常退出是要人处理的事：与待批准卡同一条规矩，一圈 1px 的琥珀环。 */
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-warn) 70%, transparent), var(--shadow-menu);
   text-align: center;
 }
 /* 正常退出（码 0）不是警示：描边收中性色，与异常退出的警示黄拉开（P2-6）。 */
-.managed-terminal-exit-card.is-clean { box-shadow: inset 0 0 0 var(--hairline) rgba(255, 255, 255, 0.17), var(--shadow-menu); }
+.managed-terminal-exit-card.is-clean { box-shadow: inset 0 0 0 var(--hairline) var(--line-strong), var(--shadow-menu); }
 /* 说明文字限宽换行：一整句横贯终端宽度时，与下方窄小的控件比例失衡。 */
 .managed-terminal-cover-msg { max-width: 380px; line-height: 1.6; }
 /* 权限下拉与动作按钮排成一行并等高（dd-btn 28px），窄窗允许换行仍居中。 */
 .managed-terminal-cover-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-8); }
-.managed-terminal-spinner { width: 20px; height: 20px; border: 2px solid rgba(255,255,255,.12); border-top-color: var(--term-fg-2); border-radius: 50%; animation: managed-terminal-spin var(--dur-spin) linear infinite; }
+.managed-terminal-spinner { width: 20px; height: 20px; border: 2px solid var(--cc-border); border-top-color: var(--term-fg-2); border-radius: 50%; animation: managed-terminal-spin var(--dur-spin) linear infinite; }
 @keyframes managed-terminal-spin { to { transform: rotate(360deg); } }
 /* 中性按钮：绿色是主题点缀（光标/状态点），成块的控件不刷主题色，保持清爽。
    只限直接子级——权限 Dropdown 的 dd-btn/dd-item 也是 button 且嵌在封面 DOM 里，
    面板级 `button` 选择器会把下拉菜单的每一项都刷成带框小盒子（真实翻车过）。 */
 .managed-terminal-cover > button,
 .managed-terminal-exit-card > button,
-.managed-terminal-cover-actions > button { padding: var(--sp-8) var(--sp-14); border: 0; border-radius: var(--radius-md); color: var(--term-fg); background: rgba(255,255,255,.1); cursor: pointer; font-size: var(--text-sm); }
+.managed-terminal-cover-actions > button { padding: var(--sp-8) var(--sp-14); border: 0; border-radius: var(--radius-md); color: var(--term-fg); background: var(--fill-selected); cursor: pointer; font-size: var(--text-sm); }
 /* 行内按钮等高对齐 dd-btn；排在基础规则之后靠源序取胜。 */
 .managed-terminal-cover-actions > button { height: calc(var(--btn-h-md) * var(--cc-ui)); padding: 0 var(--sp-14); }
 /* 并排两件套观感对齐：下拉跟按钮同圆角/字号/底色与边框亮度，读作同一条操作栏。
    边框限 :not(.open)——展开态保留 .dd-btn.open 的主题色描边。 */
-.managed-terminal-cover-actions .dd-btn { border-radius: var(--radius-md); font-size: var(--text-xs); background: rgba(255,255,255,.06); }
-.managed-terminal-cover-actions .dd-btn:not(.open) { border-color: rgba(255,255,255,.16); }
+.managed-terminal-cover-actions .dd-btn { border-radius: var(--radius-md); font-size: var(--text-xs); background: var(--fill-hover); }
+.managed-terminal-cover-actions .dd-btn:not(.open) { border-color: var(--line-strong); }
 .managed-terminal-cover > button:hover:not([aria-disabled="true"]),
 .managed-terminal-exit-card > button:hover:not([aria-disabled="true"]),
-.managed-terminal-cover-actions > button:hover:not([aria-disabled="true"]) { background: rgba(255,255,255,.14); }
+.managed-terminal-cover-actions > button:hover:not([aria-disabled="true"]) { background: var(--fill-selected-hover); }
 .managed-terminal-cover > button:is(:disabled, [aria-disabled="true"]),
 .managed-terminal-exit-card > button:is(:disabled, [aria-disabled="true"]),
 .managed-terminal-cover-actions > button:is(:disabled, [aria-disabled="true"]) { opacity: .55; cursor: default; }
 .managed-terminal-actions { position: absolute; top: 8px; right: 20px; z-index: calc(var(--z-raised) + 3); display: flex; gap: var(--sp-6); opacity: 0; transition: opacity var(--dur-base) var(--ease-in-out); }
-.managed-terminal-error { position: absolute; left: 20px; right: 20px; bottom: 10px; z-index: calc(var(--z-raised) + 3); padding: var(--sp-6) var(--sp-10); border: 0; border-radius: var(--radius-md); color: #ff8580; background: rgba(34, 35, 37, 0.96); box-shadow: inset 0 0 0 1px rgba(255, 92, 87, 0.7); font-size: var(--text-xs); line-height: 1.35; text-align: left; overflow-wrap: anywhere; }
+.managed-terminal-error { position: absolute; left: 20px; right: 20px; bottom: 10px; z-index: calc(var(--z-raised) + 3); padding: var(--sp-6) var(--sp-10); border: 0; border-radius: var(--radius-md); color: var(--cc-fail-text); background: color-mix(in srgb, var(--cc-menu-bg) 96%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cc-err-vivid) 70%, transparent), var(--shadow-menu); font-size: var(--text-xs); line-height: 1.35; text-align: left; overflow-wrap: anywhere; }
 /* 输出流停滞警示（ConPTY 管道疑似僵死，见 ManagedTerminal 的 terminalStreamStalled）：
    警示黄与错误红区分——它是诊断提示不是操作失败，且常驻到重启终端为止。 */
-.managed-terminal-error.is-stalled { color: #ffb454; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-warn) 70%, transparent); cursor: default; }
+.managed-terminal-error.is-stalled { color: var(--cc-warn-text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-warn) 70%, transparent), var(--shadow-menu); cursor: default; }
 /* 横幅内的动作组(结束会话/关闭):文案在左,按钮靠右排开——横幅不再只告知不给出口。 */
 .managed-terminal-error { display: flex; align-items: center; gap: var(--sp-8); }
 .managed-terminal-error > span { flex: 1 1 auto; }
-.managed-terminal-error button { flex: 0 0 auto; padding: var(--sp-3) var(--sp-8); border: 0; border-radius: var(--radius-sm); color: var(--term-fg); background: rgba(255,255,255,.1); font-size: var(--text-2xs); cursor: pointer; }
-.managed-terminal-error button:hover:not(:disabled, [aria-disabled="true"]) { background: rgba(255,255,255,.12); }
+.managed-terminal-error button { flex: 0 0 auto; padding: var(--sp-3) var(--sp-8); border: 0; border-radius: var(--radius-sm); color: var(--term-fg); background: var(--fill-selected); font-size: var(--text-2xs); cursor: pointer; }
+.managed-terminal-error button:hover:not(:disabled, [aria-disabled="true"]) { background: var(--fill-selected-hover); }
 .managed-terminal-error button:is(:disabled, [aria-disabled="true"]) { opacity: .55; cursor: default; }
-.managed-terminal-actions button { padding: var(--sp-4) var(--sp-8); border: var(--hairline) solid rgba(255, 255, 255, 0.17); border-radius: var(--radius-md); color: var(--term-fg-dim); background: rgba(34, 35, 37, 0.96); font-size: var(--text-2xs); cursor: pointer; }
-/* ── 终端内搜索条(Ctrl+F,ManagedTerminal):浮在终端右上角,深色底不遮 TUI 主体;
+.managed-terminal-actions button { padding: var(--sp-4) var(--sp-8); border: var(--hairline) solid var(--line-strong); border-radius: var(--radius-md); color: var(--term-fg-dim); background: color-mix(in srgb, var(--cc-menu-bg) 96%, transparent); box-shadow: var(--shadow-sm); font-size: var(--text-2xs); cursor: pointer; }
+.managed-terminal-actions button:hover { color: var(--term-fg); }
+/* ── 终端内搜索条(Ctrl+F,ManagedTerminal):浮在终端右上角,随主题取浮层底不遮 TUI 主体;
    z 高于 hover 才显形的操作条(managed-terminal-actions),同区不打架。 ── */
-.term-search { position: absolute; top: 8px; right: 20px; z-index: calc(var(--z-sticky) + 1); display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-4) var(--sp-6); border: 0; border-radius: var(--radius-lg); background: rgb(34, 35, 37); box-shadow: 0 0 0 var(--hairline) rgba(255, 255, 255, 0.17), var(--shadow-menu); }
+.term-search { position: absolute; top: 8px; right: 20px; z-index: calc(var(--z-sticky) + 1); display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-4) var(--sp-6); border: 0; border-radius: var(--radius-lg); background: var(--cc-menu-bg); box-shadow: 0 0 0 var(--hairline) var(--line-strong), var(--shadow-menu); }
 /* 搜索条和「在外部终端同步打开」同挂 top:8px / right:20px：搜索条虽然层级更高，但底色原先是 96%
    不透明，按钮的字从上下箭头后面透出来（qa-term-search 实拍：搜索条 730–1012、按钮 895–1012，整个
    按钮都压在搜索条底下）。搜索条开着时把那排按钮藏掉（它在 DOM 里排在搜索条后面），底色改成实色，
@@ -8592,9 +8842,9 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-terminal-approval ~ * .term-search { top: 46px; }
 .term-search-input { width: 180px; border: 0; outline: none; background: transparent; color: var(--term-fg); font-size: var(--text-sm); padding: var(--sp-2) var(--sp-4); }
 .term-search-input::placeholder { color: var(--term-fg-faint); }
-.term-search-miss { flex: 0 0 auto; color: var(--term-warn); font-size: var(--text-2xs); padding: 0 var(--sp-2); }
+.term-search-miss { flex: 0 0 auto; color: var(--cc-warn-text); font-size: var(--text-2xs); padding: 0 var(--sp-2); }
 .term-search-btn { display: inline-flex; align-items: center; justify-content: center; width: var(--icon-button-sm); height: var(--icon-button-sm); border: 0; border-radius: var(--radius-sm); color: var(--term-fg-dim); background: transparent; cursor: pointer; font-size: var(--text-xs); line-height: 1; }
-.term-search-btn:hover { color: var(--term-fg); background: rgba(255,255,255,.10); }
+.term-search-btn:hover { color: var(--term-fg); background: var(--fill-selected); }
 .term-search-btn.is-close { font-size: var(--text-base); }
 .managed-terminal:hover .managed-terminal-actions { opacity: 1; }
 /* 悬停可点内容(URL/文件路径)时的操作提示(T-4):固定右下角、不吃指针,不挡画面。 */
@@ -8605,8 +8855,9 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
   z-index: calc(var(--z-raised) + 3);
   padding: var(--sp-3) var(--sp-8);
   border-radius: var(--radius-md);
-  background: rgba(34, 35, 37, 0.96);
-  border: var(--hairline) solid rgba(255, 255, 255, 0.17);
+  background: color-mix(in srgb, var(--cc-menu-bg) 96%, transparent);
+  border: var(--hairline) solid var(--line-strong);
+  box-shadow: var(--shadow-sm);
   color: var(--term-fg-dim);
   font-size: var(--text-2xs);
   pointer-events: none;
@@ -9276,7 +9527,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 :root.island-menubar .isl-panel, :root.island-menubar .isl-notch.is-alert {
   border-radius: 14px;
   background: rgba(0, 0, 0, 0.32);
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 0 0 0.5px var(--white-14);
 }
 /* 毛玻璃上不透明的深灰块太沉：控件底换成半透明的亮色，透出底下的材质。 */
 :root.island-menubar .isl-stage, :root.island-menubar .island-shell {
@@ -9589,8 +9840,8 @@ button.btn-primary[aria-disabled="true"]:is(:hover, :active) { background: var(-
 .tp-menu-cap { padding: var(--sp-4) var(--sp-10) var(--sp-2); font-size: var(--text-xs); color: var(--cc-text-faint); }
 .tp-menu-sep { height: var(--hairline); background: var(--cc-border); margin: var(--sp-4) var(--sp-6); }
 /* 胶囊菜单底部的动作项（新建会话 Agent 菜单的「安装更多 agent…」）：一条细线隔开，字色压淡，
-   读起来是「去别处做事」而不是又一个可选值。 */
-.chat-model-sep { height: var(--hairline); background: var(--cc-border); margin: var(--sp-4) var(--sp-6); }
+   读起来是「去别处做事」而不是又一个可选值。flex:none 防止限高内滚时细线被压缩成 0 消失。 */
+.chat-model-sep { flex: none; height: var(--hairline); background: var(--cc-border); margin: var(--sp-4) var(--sp-6); }
 .chat-model-item.is-footer { color: var(--cc-text-dim); }
 
 /* ---------- 提示块：信息 / 提醒 / 出错 ---------- */
@@ -9720,4 +9971,270 @@ pre.tp-code .tp-caret { color: var(--cc-err-text); }
 @media (pointer: coarse) {
   body.remote-ui .chat-sidebar-continue { display: inline-flex; height: 24px; padding: 0 var(--sp-8); }
   body.remote-ui .chat-sidebar-act:has(.chat-sidebar-continue) .chat-sidebar-time { display: none; }
+}
+
+/* ── 公共规则与公共记忆（views/settings/SharedRules.tsx & SharedMemory.tsx） ──
+   此前使用原生 select、裸 textarea / search input 与未包 .row-text 的 details/summary
+   （.row 的 justify-content: flex-end 把标题推到最右缘，白底输入框在深色卡片上刺眼）。
+   统一走设置窗卡片语言：自绘 Dropdown、--stg-search-bg 输入面、可折叠按钮行与状态色档。 */
+.sr-card .dd-btn { max-width: 240px; }
+.sr-scope-path { font-family: var(--cc-mono); font-size: var(--text-2xs); overflow-wrap: anywhere; }
+.settings .row.sr-editor-row { border-top: 0; padding-top: var(--sp-4); padding-bottom: var(--sp-14); gap: var(--sp-10); }
+.settings .ns-input.sr-textarea {
+  flex: none;
+  width: 100%;
+  height: auto;
+  min-height: 116px;
+  padding: var(--sp-10) var(--sp-12);
+  background: var(--stg-search-bg, var(--cc-panel-raised));
+  border-color: var(--stg-input-border, var(--cc-border));
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  resize: vertical;
+}
+.settings .ns-input.sr-textarea:hover:not(:focus):not(:disabled) { border-color: var(--line-strong); }
+.settings .ns-input.sr-textarea:focus { border-color: var(--cc-accent); }
+.sr-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-8);
+  padding: var(--sp-8) var(--sp-10);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--cc-err) 10%, transparent);
+  color: var(--cc-fail-text);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+.sr-alert-ico { flex: none; margin-top: 2px; }
+.sr-alert-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sr-actions { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-8); }
+.sr-actions-right { margin-left: auto; display: flex; align-items: center; gap: var(--sp-8); }
+
+/* 折叠按钮行（工作区说明文件、公共记忆卡片头）：满宽可点，内边距与普通 .settings .row 的 20px 对齐。 */
+.settings .row.sr-disclosure,
+.settings .row.sm-head {
+  position: relative;
+  width: 100%;
+  margin: 0;
+  padding: var(--sp-10) 20px;
+  border: 0;
+  background: transparent;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-in-out);
+}
+.settings .row.sr-disclosure::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 20px;
+  right: 20px;
+  height: var(--hairline);
+  background: var(--stg-border, var(--cc-border));
+}
+@media (hover: hover) {
+  .settings .row.sr-disclosure:hover,
+  .settings .row.sm-head:hover { background: var(--fill-hover); }
+}
+:root[data-im="kbd"] .settings .row.sr-disclosure:focus-visible,
+:root[data-im="kbd"] .settings .row.sm-head:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--cc-brand-line);
+}
+.sr-disclosure-meta { flex: none; display: inline-flex; align-items: center; gap: var(--sp-8); color: var(--cc-text-faint); }
+.sr-count {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 var(--sp-6);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-full);
+  background: var(--fill-hover);
+  color: var(--cc-text-dim);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+}
+.sr-chev { transition: transform var(--dur-base) var(--ease-out); }
+.sr-chev.is-open { transform: rotate(180deg); }
+
+.sr-files-panel { padding: var(--sp-4) 20px var(--sp-14); display: flex; flex-direction: column; gap: var(--sp-4); }
+.sr-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-12);
+  min-height: 28px;
+  padding: var(--sp-4) var(--sp-10);
+  border-radius: var(--radius-sm);
+  background: var(--fill-hover);
+}
+.sr-file-name { font-size: var(--text-sm); color: var(--cc-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.sr-file-state {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.sr-state-dot { width: 6px; height: 6px; border-radius: var(--radius-full); background: var(--cc-text-faint); flex: none; }
+.sr-file-state.is-current { color: var(--cc-ok-text); }
+.sr-file-state.is-current .sr-state-dot { background: var(--cc-ok); }
+.sr-file-state.is-pending { color: var(--cc-warn-text); }
+.sr-file-state.is-pending .sr-state-dot { background: var(--cc-warn); }
+.sr-file-state.is-edited { color: var(--cc-fail-text); }
+.sr-file-state.is-edited .sr-state-dot { background: var(--cc-err); }
+.sr-file-state.is-unknown { color: var(--cc-text-dim); }
+.sr-files-foot { display: flex; justify-content: flex-end; margin-top: var(--sp-6); }
+
+/* 紧凑行内按钮（重新检查、记忆条目操作）：走 --btn-h-md 28px 档。 */
+.settings .sbtn.sr-btn-sm {
+  height: var(--btn-h-md);
+  padding: 0 var(--sp-10);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  font-size: var(--text-xs);
+}
+
+/* 公共记忆卡片 */
+.settings .row.sm-controls { border-top: var(--hairline) solid var(--stg-border, var(--cc-border)); padding-top: var(--sp-12); padding-bottom: var(--sp-12); gap: var(--sp-8); }
+.sm-toolbar { display: flex; align-items: center; gap: var(--sp-8); }
+.sm-search {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: var(--btn-h-lg);
+  box-sizing: border-box;
+  border-radius: var(--radius-md);
+  background: var(--stg-search-bg, var(--cc-panel-raised));
+  border: var(--hairline) solid var(--stg-input-border, var(--cc-border));
+  transition: border-color var(--dur-fast) var(--ease-in-out);
+}
+.sm-search:hover:not(:focus-within) { border-color: var(--line-strong); }
+.sm-search:focus-within { border-color: var(--cc-accent); }
+.sm-search-ico {
+  position: absolute;
+  left: var(--sp-10);
+  pointer-events: none;
+  color: var(--cc-text-faint);
+}
+.sm-search-input {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  appearance: none;
+  border: 0;
+  outline: none;
+  background: transparent;
+  padding: 0 var(--sp-28) 0 var(--sp-30);
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--cc-text);
+}
+.sm-search-input::placeholder { color: var(--cc-text-faint); }
+.sm-search-input::-webkit-search-cancel-button { display: none; }
+.sm-search-clear {
+  position: absolute;
+  right: var(--sp-4);
+  width: var(--icon-button-xs);
+  height: var(--icon-button-xs);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--cc-text-faint);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out);
+}
+.sm-search-clear:hover { background: var(--fill-selected); color: var(--cc-text); }
+.settings .sbtn.sm-refresh { display: inline-flex; align-items: center; gap: var(--sp-6); }
+.sm-spin { animation: spin var(--dur-spin) linear infinite; }
+.sm-hint { margin-top: 0; }
+.sm-find, .sm-batch { flex-wrap: wrap; }
+.sm-find .dd { max-width: 30%; }
+.sm-find .sm-search { min-width: 150px; }
+.sm-batch { color: var(--cc-text-dim); font-size: var(--text-xs); }
+.settings .sm-controls .sm-options { align-self: flex-start; display: inline-flex; gap: var(--sp-4); align-items: center; }
+.sm-checkbox { accent-color: var(--cc-accent); margin: var(--sp-4) 0 0; cursor: pointer; }
+.sm-state { color: var(--cc-warn-text); }
+.settings textarea.ns-input.sm-edit-input { resize: vertical; min-height: 5em; line-height: 1.5; padding: var(--sp-8); }
+.sm-card { container-type: inline-size; }
+@container (max-width: 540px) {
+  .settings .row.sm-item { flex-wrap: wrap; }
+  .sm-item-actions { margin-left: auto; }
+  .sm-item-text { flex-basis: 80%; }
+}
+.sm-empty {
+  padding: var(--sp-24) 20px;
+  border-top: var(--hairline) solid var(--stg-border, var(--cc-border));
+  text-align: center;
+  font-size: var(--text-sm);
+  color: var(--cc-text-faint);
+}
+.settings .row.sm-item { align-items: flex-start; padding-top: var(--sp-12); padding-bottom: var(--sp-12); }
+.sm-item-text { min-width: 0; }
+.sm-item-body { font-weight: var(--fw-regular); line-height: 1.5; overflow-wrap: anywhere; }
+.settings .ns-input.sm-edit-input {
+  flex: none;
+  width: 100%;
+  background: var(--stg-search-bg, var(--cc-panel-raised));
+  border-color: var(--stg-input-border, var(--cc-border));
+  font-size: var(--text-sm);
+}
+.sm-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+  margin-top: var(--sp-6);
+  font-size: var(--text-xs);
+  color: var(--cc-text-dim);
+}
+.sm-scope-tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 220px;
+  height: 20px;
+  padding: 0 var(--sp-6);
+  border-radius: var(--radius-xs);
+  background: var(--fill-hover);
+  color: var(--cc-text-dim);
+  font-family: var(--cc-mono);
+  font-size: var(--text-2xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sm-item-actions { flex: none; display: flex; align-items: center; gap: var(--sp-6); padding-top: 1px; }
+.settings .sbtn.sm-btn-danger {
+  color: var(--cc-fail-text);
+  background: color-mix(in srgb, var(--cc-err) 12%, transparent);
+}
+.settings .sbtn.sm-btn-danger:hover:not(:disabled, [aria-disabled="true"]) {
+  background: color-mix(in srgb, var(--cc-err) 20%, transparent);
+}
+.settings .sbtn.sm-btn-warn {
+  color: var(--cc-warn-text);
+  background: color-mix(in srgb, var(--cc-warn) 12%, transparent);
+}
+.settings .sbtn.sm-btn-warn:hover:not(:disabled, [aria-disabled="true"]) {
+  background: color-mix(in srgb, var(--cc-warn) 20%, transparent);
+}
+.settings .sbtn.sm-btn-forget:hover:not(:disabled, [aria-disabled="true"]) {
+  color: var(--cc-fail-text);
+  background: color-mix(in srgb, var(--cc-err) 10%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sr-chev { transition: none; }
+  .sm-spin { animation: none; }
 }

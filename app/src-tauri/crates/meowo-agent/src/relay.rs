@@ -54,6 +54,9 @@ pub struct RelayConfig<'a> {
     pub auth: &'a str,
     /// 用户勾选的附加环境变量选项 id（来自 [`RelayUi::env_options`]）。
     pub env_options: &'a [String],
+    /// API 账号：中转报出来的全部模型（宿主在保存账号、启动 Meowo 时后台拉取）。
+    /// 会话里能切换的模型据此列出；全局中转和拉模型列表时为空。
+    pub models: &'a [String],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +69,8 @@ pub enum RelayModelAuth {
 pub struct RelayModelRequest {
     pub auth: RelayModelAuth,
     pub anthropic_version: bool,
+    /// 用户填的地址不含版本段、CLI 自己拼 `/v1/...` 时为 true：列模型要补成 `<地址>/v1/models`。
+    pub base_omits_v1: bool,
 }
 
 pub trait RelayCap: Sync {
@@ -114,4 +119,49 @@ pub trait RelayCap: Sync {
         argv: Vec<String>,
     ) -> Vec<String>;
     fn model_request(&self, config: RelayConfig<'_>) -> RelayModelRequest;
+
+    /// 能否把 API 接入做成**账号**（账号列表里的「API 账号」，与登录账号并列切换）。
+    ///
+    /// 声明了的插件，宿主不再给它全局的「接入方式」入口：同一份 API Key 两处可配，
+    /// 且全局中转一开就盖住所有账号，用户分不清在用哪个（leader 2026-12-10 定：并入账号列表）。
+    fn api_profiles(&self) -> bool {
+        false
+    }
+
+    /// API 账号启动时注入的环境变量。与 [`Self::launch_env`] 的区别：模型只作默认值，不钉死
+    /// （会话里仍可换模型），且不改 argv——账号的注入口只有环境变量（见宿主 `profile::env_of`）。
+    fn profile_env(&self, config: RelayConfig<'_>, key: &str) -> Vec<(String, String)> {
+        self.launch_env(config, key)
+    }
+
+    /// API 账号要追加的启动参数（只在账号配了密钥时调用）。只靠环境变量接入的家不用改，
+    /// 原样返回；靠命令行声明 provider 的家（如 Codex 的 `-c`）在这里追加。
+    fn profile_argv(&self, _config: RelayConfig<'_>, argv: Vec<String>) -> Vec<String> {
+        argv
+    }
+
+    /// API 账号的模型能不能留空。能留空的家，填了也只作默认、会话里照常换模型；
+    /// 不能留空的家，账号的模型就是会话的模型，新建会话窗按它钉死。
+    fn api_model_optional(&self) -> bool {
+        false
+    }
+
+    /// API 账号的模型列表变了（保存账号、后台刷新）时，把它写进该账号数据目录里 CLI 自己的配置。
+    /// 只靠环境变量就能声明多个模型的家不用实现；环境变量只认一个模型的家（Kimi）在这里补齐。
+    /// 只在有账号目录的家调用，`data_dir` 是这个账号独占的目录，不会碰到默认账号的配置。
+    fn write_profile_models(&self, _config: RelayConfig<'_>, _data_dir: &std::path::Path) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// 会话里可切换的模型：账号选定的模型排第一，再接中转报出来的其余模型（去重、去空）。
+pub fn profile_model_list(config: RelayConfig<'_>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for model in std::iter::once(config.model).chain(config.models.iter().map(String::as_str)) {
+        let model = model.trim();
+        if !model.is_empty() && !out.iter().any(|m| m == model) {
+            out.push(model.to_string());
+        }
+    }
+    out
 }

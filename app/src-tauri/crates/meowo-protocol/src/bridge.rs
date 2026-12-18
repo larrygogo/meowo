@@ -119,6 +119,21 @@ bridged_args!(FileMentionCandidatesArgs {
     query: String
 });
 
+// 工作区文件浏览：sessionCwd 用于远程端授权挂载目录；桌面命令忽略它。
+bridged_args!(FilePathArgs {
+    cwd: String,
+    rel: String,
+    #[serde(default)]
+    session_cwd: Option<String>
+});
+
+bridged_args!(FileSearchArgs {
+    cwd: String,
+    query: String,
+    #[serde(default)]
+    session_cwd: Option<String>
+});
+
 // 手机预览（app remote_preview.rs）：手机上点了对话里的本机链接。sessionId 用来认「这个端口
 // 是不是这个会话起的」。
 bridged_args!(PreviewOpenArgs {
@@ -139,7 +154,13 @@ bridged_args!(AnswerLeadGateArgs {
     choice: String,
     note: String,
     #[serde(default)]
-    version: Option<String>
+    version: Option<String>,
+    /// 多题关卡逐题的答复（choice 为 answers 时）。旧版前端不发。
+    #[serde(default)]
+    answers: Option<Vec<crate::ipc::LeadQuestionAnswerDto>>,
+    /// 验收卡驳回时逐项的意见。
+    #[serde(default)]
+    check_notes: Option<Vec<crate::ipc::LeadCheckNoteDto>>
 });
 
 bridged_args!(RetryLeadGateDeliveryArgs {
@@ -377,6 +398,12 @@ bridged_args!(RemoveSessionWorktreeArgs {
     confirmed_pids: Vec<u32>
 });
 
+bridged_args!(RemoveWorktreePathArgs {
+    path: String,
+    #[cfg_attr(test, ts(type = "readonly number[]"))]
+    confirmed_pids: Vec<u32>
+});
+
 bridged_args!(MoveSessionRankArgs {
     #[cfg_attr(test, ts(type = "number"))]
     session_id: i64,
@@ -484,7 +511,16 @@ bridged_args!(TakeoverManagedTerminalArgs {
 bridged_args!(SendAcpPromptArgs {
     #[cfg_attr(test, ts(type = "number"))]
     session_id: i64,
-    text: String
+    text: String,
+    #[serde(default)]
+    attachments: Option<Vec<String>>
+});
+
+bridged_args!(UndoChatTurnArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    #[serde(default)]
+    turn_id: Option<String>
 });
 
 bridged_args!(StopAcpSessionArgs {
@@ -590,7 +626,10 @@ bridged_args!(AgentModelsArgs {
 bridged_args!(AgentModelCatalogArgs {
     provider: String,
     #[cfg_attr(test, ts(type = "number | null", optional))]
-    session_id: Option<i64>
+    session_id: Option<i64>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(type = "string | null", optional))]
+    cwd: Option<String>
 });
 
 bridged_args!(AgentLaunchDefaultsArgs {
@@ -683,6 +722,9 @@ bridged_args!(RefreshProfileUsageArgs {
     #[serde(default)]
     profile: Option<String>
 });
+
+// 账号的 token 用量（API 账号的用量卡）：账号 id 必填，默认账号不统计。
+bridged_args!(ProfileTokenUsageArgs { provider: String, profile: String });
 
 bridged_args!(CheckProviderHooksArgs { provider: String });
 

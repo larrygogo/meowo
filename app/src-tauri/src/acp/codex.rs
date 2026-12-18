@@ -89,7 +89,8 @@ impl StderrTail {
             .lock()
             .map(|b| b.iter().copied().collect())
             .unwrap_or_default();
-        String::from_utf8_lossy(&bytes).trim().to_string()
+        // 这段会显示给用户：带着的密钥换掉（见 crate::redact）。
+        crate::redact::redact(String::from_utf8_lossy(&bytes).trim())
     }
 }
 
@@ -110,7 +111,7 @@ struct CodexSession {
     /// 本回合最后一条 agent 回复（`item/completed` 的 agentMessage），回合结束写进 last_ai_text。
     reply: Mutex<Option<String>>,
     /// 还没答的审批卡、问题卡 request_id，中断或退出时撤卡。
-    open_requests: Mutex<Vec<String>>,
+    open_requests: super::OpenRequests,
     /// 改文件条目的改动清单（`item/started` 的 fileChange.changes，按 item id）：改文件审批请求本身
     /// 不带改动，卡片从这里取。
     file_changes: Mutex<HashMap<String, Value>>,
@@ -128,30 +129,33 @@ struct CodexSession {
     skills: Mutex<HashMap<String, String>>,
     /// 审批、提问写进对话日志要用（[`super::requests::hold`]）。
     app: tauri::AppHandle,
+    /// 已经请求过（或正在请求）起标题，见 [`request_title`]。恢复、分叉时 thread 已有名字就一开始为 true。
+    titled: super::title::TitleGate,
+    /// 恢复、分叉出来的会话：带着更早的对话，起标题用库里最初那句。
+    carries_history: bool,
+    /// 起标题用的临时 thread：thread id → 等它回合结束的人。它的通知不进主时间线（见 [`on_notification`]）。
+    title_threads: Mutex<HashMap<String, TitleWait>>,
+}
+
+/// 一个起标题的临时 thread：攒它的回复，回合结束时交出去。
+struct TitleWait {
+    text: Option<String>,
+    done: std::sync::mpsc::Sender<TitleOutcome>,
+}
+
+/// 起标题临时 thread 的结局。
+enum TitleOutcome {
+    /// 回合结束：回复（失败或没有回复时为 None）。
+    Done(Option<String>),
+    /// 模型要动用工具：起标题不该用任何工具，当场放弃这次标题并中断这个回合。
+    UsedTool { turn: Option<String> },
 }
 
 impl CodexSession {
-    fn cancel_open_cards(&self) {
-        for request_id in self
-            .open_requests
-            .lock()
-            .map(|r| r.clone())
-            .unwrap_or_default()
-        {
-            self.broker.cancel_external_approval(&request_id);
-        }
-    }
-
-    /// 挂一张卡等人作答，期间记进 open_requests 以便撤卡。
-    fn hold(&self, card: &ApprovalRequest) -> ApprovalDecision {
-        if let Ok(mut open) = self.open_requests.lock() {
-            open.push(card.request_id.clone());
-        }
-        let decision = super::requests::hold(&self.app, &self.broker, card, super::requests::Subject::Tool, APPROVAL_WAIT);
-        if let Ok(mut open) = self.open_requests.lock() {
-            open.retain(|id| id != &card.request_id);
-        }
-        decision
+    fn hold(&self, key: &str, card: &ApprovalRequest) -> ApprovalDecision {
+        self.open_requests.hold(key, &card.request_id, || {
+            super::requests::hold(&self.app, &self.broker, card, super::requests::Subject::Tool, APPROVAL_WAIT)
+        })
     }
 }
 
@@ -282,6 +286,7 @@ fn launch(
     fork_from: Option<String>,
 ) -> Result<i64, String> {
     let agent = meowo_agent::registry::by_id("codex").ok_or("未知 agent")?;
+    let carries_history = resume.is_some() || fork_from.is_some();
     let hooks_off = meowo_agent::plugins::codex::chat_hooks_off_args(env);
     // 虚拟工作区的实体目录：可写根的 `-c` 由 split_argv 分到 app-server 一侧（任务 20261205-virtual-workspace）。
     let mut grant_env = Vec::new();
@@ -356,7 +361,7 @@ fn launch(
     let _ = peer.notify("initialized", json!({}));
     // Meowo 的 MCP（方案卡、表单、发图……）作为线程配置挂上，token 按这条会话签发。新会话还没有
     // 会话行，先记占位、建好行再改绑。之前对话会话一直没挂，Codex 说「offer_choices 不可用」（实测）。
-    let mcp_token = broker.issue_chat_token(resume.as_ref().map_or(i64::MIN / 2 - i64::from(pid), |r| r.sid));
+    let mcp_token = crate::redact::issue_chat_token(&broker, resume.as_ref().map_or(i64::MIN / 2 - i64::from(pid), |r| r.sid));
     let mut policy = policy;
     if let Some((endpoint, token)) = &mcp_token {
         let session = crate::browser_agent::McpSessionEnv { endpoint, token, protocol: meowo_protocol::broker::CURRENT_PROTOCOL_VERSION };
@@ -388,7 +393,7 @@ fn launch(
         Err(e) => return Err(fail(&mut child, e)),
     };
     let sid = match &resume {
-        None => match super::session::create_row("codex", cwd, &opened.thread_id, pid) {
+        None => match super::session::create_row("codex", cwd, &opened.thread_id, pid, env) {
             Ok(sid) => sid,
             Err(e) => return Err(fail(&mut child, e)),
         },
@@ -408,6 +413,10 @@ fn launch(
     if let Some((_, token)) = &mcp_token {
         broker.rebind_chat_token(token, sid);
     }
+    // 恢复、分叉出来的 thread 可能早有名字（终端里起的、上次对话里起的），有就不再起。
+    // 恢复、分叉的会话：Codex 线程已有名字，或库里的标题已经不是首句（用户改过名，这时不写回 Codex），就不再起。
+    let titled = carries_history
+        && (super::title::agent_has_title("codex", cwd, &opened.thread_id) || !super::title::still_provisional(sid));
     let session = Arc::new(CodexSession {
         peer,
         child: Mutex::new(child),
@@ -419,7 +428,7 @@ fn launch(
         permission: opened.permission,
         turn_id: Mutex::default(),
         reply: Mutex::default(),
-        open_requests: Mutex::default(),
+        open_requests: Default::default(),
         file_changes: Mutex::default(),
         journal: Mutex::default(),
         stopping: AtomicBool::new(false),
@@ -428,6 +437,9 @@ fn launch(
         cwd: cwd.to_string(),
         skills: Mutex::default(),
         app: app.clone(),
+        titled: super::title::TitleGate::new(titled),
+        carries_history,
+        title_threads: Mutex::default(),
     });
     sessions()
         .lock()
@@ -435,11 +447,16 @@ fn launch(
         .insert(sid, session);
     super::adapter::bind(sid, super::adapter::Kind::Codex);
     let _ = slot.set(sid);
+    if peer_cell.get().is_some_and(|peer| peer.is_closed()) {
+        on_incoming(&app, sid, &peer_cell, Incoming::Closed);
+        return Err(AcpError::Closed.to_string());
+    }
     failure::clear(sid);
     super::commands::forget(sid);
     super::options::forget(sid);
     refresh_skills(sid, false);
-    refresh_models(sid);
+    // 恢复成功返回后调用方才会更新会话行，先按这次进程实际收到的账号刷新模型。
+    refresh_models(sid, super::session::profile_in_env(env).map(str::to_owned));
     crate::watch::emit_board_changed(
         &app,
         if resume.is_some() {
@@ -472,7 +489,7 @@ pub(crate) struct OpenedThread {
     /// 应答里的审批策略 + 沙箱合成的权限档 id（同 TUI `/permissions` 四档；对不上任何一档为 None），
     /// 底栏「没选过」时显示它（取自 Orca codex 的上报权限档，MIT）。
     pub(crate) permission: Option<&'static str>,
-    /// 原 thread 没存下来，换成了新开的 thread。
+    /// 原 thread 没存下来，或跨服务商从原历史分叉，需要把原会话行改绑到新 thread。
     pub(crate) superseded: bool,
 }
 
@@ -494,6 +511,23 @@ pub(crate) fn open_thread(
     let (opened, superseded) = match resume {
         None => (start()?, false),
         Some((prior, exchanged)) => {
+            // Codex 0.179 实测，直接 resume 会沿用旧服务商（官方切 API 仍用官方），
+            // 反向报 modelProviderNotConfigured。显式给 resume 换服务商也会被拒绝。
+            let target = configured_provider(&request, cwd)?;
+            if let Some(target) = target {
+                let prior_meta = request(
+                    "thread/read",
+                    json!({"threadId": prior, "includeTurns": false}),
+                );
+                if let Ok(meta) = prior_meta {
+                    if crosses_provider(meta["thread"]["modelProvider"].as_str(), target) {
+                        if meta["thread"]["id"].as_str() != Some(prior) {
+                            return Err("session/provider-mismatch".into());
+                        }
+                        return fork_for_account(&request, cwd, policy, prior, target);
+                    }
+                }
+            }
             let resume_once = || request("thread/resume", thread_resume_params(prior, cwd, policy));
             let mut result = resume_once();
             if matches!(&result, Err(AcpError::Rpc { message, .. }) if is_archived_error(message, prior)) {
@@ -507,7 +541,13 @@ pub(crate) fn open_thread(
                 result = resume_once();
             }
             match result {
-                Ok(v) => (v, false),
+                Ok(v) => {
+                    // 旧版或已归档的 thread 可能读不到元数据。即使 resume 成功也要防止用错账号。
+                    if target.is_some_and(|to| crosses_provider(opened_provider(&v), to)) {
+                        return Err("session/provider-mismatch".into());
+                    }
+                    (v, false)
+                }
                 Err(AcpError::Rpc { code, message, .. }) if is_no_rollout_error(code, &message, prior) => {
                     if exchanged {
                         return Err(format!(
@@ -530,6 +570,61 @@ pub(crate) fn open_thread(
         }
     }
     Ok(parsed)
+}
+
+// 只处理 Meowo 注入的中转和官方服务之间的切换。用户自配的其他服务商仍由 Codex 处理。
+fn crosses_provider(source: Option<&str>, target: &str) -> bool {
+    matches!(
+        (source, target),
+        (Some("openai"), "meowo-relay") | (Some("meowo-relay"), "openai")
+    )
+}
+
+fn configured_provider(
+    request: &impl Fn(&str, Value) -> Result<Value, AcpError>,
+    cwd: &str,
+) -> Result<Option<&'static str>, String> {
+    // 读这个 app-server 合并了 -c 和项目配置后的值，避免启动期间全局活跃账号又变了。
+    let config = match request("config/read", json!({"cwd": cwd})) {
+        Ok(config) => config,
+        Err(AcpError::Rpc { code: -32601, .. }) => return Ok(None),
+        Err(e) => return Err(format!("会话没能恢复：{e}")),
+    };
+    Ok(match config.pointer("/config/model_provider") {
+        Some(Value::Null) => Some("openai"),
+        Some(Value::String(id)) if id == "openai" => Some("openai"),
+        Some(Value::String(id)) if id == "meowo-relay" => Some("meowo-relay"),
+        _ => None,
+    })
+}
+
+fn opened_provider(reply: &Value) -> Option<&str> {
+    reply["modelProvider"]
+        .as_str()
+        .or_else(|| reply["thread"]["modelProvider"].as_str())
+}
+
+fn fork_for_account(
+    request: &impl Fn(&str, Value) -> Result<Value, AcpError>,
+    cwd: &str,
+    policy: Option<&Value>,
+    prior: &str,
+    target: &str,
+) -> Result<OpenedThread, String> {
+    // 原账号的模型在目标账号上可能不可用。保留权限档与 MCP 配置，模型由目标账号选择。
+    let mut params = thread_resume_params(prior, cwd, policy);
+    params["modelProvider"] = json!(target);
+    let reply = request("thread/fork", params).map_err(|e| format!("会话没能恢复：{e}"))?;
+    if opened_provider(&reply) != Some(target)
+        || reply["thread"]["modelProvider"].as_str().is_some_and(|id| id != target)
+    {
+        return Err("session/provider-mismatch".into());
+    }
+    let opened = parse_opened(&reply, true)?;
+    if opened.thread_id.is_empty() || opened.thread_id == prior {
+        return Err("session/provider-mismatch".into());
+    }
+    Ok(opened)
 }
 
 /// `thread/fork`：从 `from` 分出新 thread（参数同 thread/start，另带 threadId）。分出来的 id 和原来的一样算失败。
@@ -646,7 +741,7 @@ fn refresh_skills(sid: i64, force: bool) {
 }
 
 /// 后台读一次模型清单（`model/list`，跟着 nextCursor 翻页）存进选项层：对话页的模型、思考档菜单用它。
-fn refresh_models(sid: i64) {
+fn refresh_models(sid: i64, profile: Option<String>) {
     let Some(session) = get(sid) else { return };
     let _ = std::thread::Builder::new()
         .name("codex-chat-models".into())
@@ -663,8 +758,22 @@ fn refresh_models(sid: i64) {
                     break;
                 }
             }
+            let relay = profile.and_then(|profile| {
+                let api = crate::profile::api_of("codex", &profile)?;
+                let mut ids = crate::relay::profile_relay_models("codex", &profile)
+                    .and_then(Result::ok).unwrap_or(api.models);
+                let default = api.model.trim();
+                if !default.is_empty() {
+                    ids.retain(|id| id != default);
+                    ids.insert(0, default.to_string());
+                }
+                (!ids.is_empty()).then_some(ids)
+            });
+            if !get(sid).is_some_and(|current| Arc::ptr_eq(&current, &session)) {
+                return;
+            }
             if let Some(options) =
-                super::options::codex_models(&pages, session.model.as_deref(), session.effort.as_deref())
+                super::options::codex_models(&pages, session.model.as_deref(), session.effort.as_deref(), relay)
             {
                 super::options::set(sid, options);
             }
@@ -684,20 +793,24 @@ fn compact_with_args(text: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
 
-pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
+pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapter::PromptInput) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
     crate::chat::ensure_journal_for(session_id);
-    if compact_with_args(&text) {
+    if input.attachments.is_empty() && compact_with_args(&input.text) {
         return Err("/compact 后面不用加内容".into());
     }
+    let display_text = input.to_plain_text();
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let now = crate::now_ms();
-        let _ = store.on_user_prompt(session_id, &text, now);
-        let _ = store.set_last_user_text(session_id, &text, now);
+        let _ = store.on_user_prompt(session_id, &display_text, now);
+        let _ = store.set_last_user_text(session_id, &display_text, now);
         let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, now);
     }
     crate::watch::emit_board_changed(&app, "chat-codex-prompt");
-    if is_compact(&text) {
+    if !(input.attachments.is_empty() && is_compact(&input.text)) {
+        request_title(&app, session_id, &session, &display_text);
+    }
+    if input.attachments.is_empty() && is_compact(&input.text) {
         let params = json!({"threadId": session.thread_id});
         if let Err(e) = session.peer.request("thread/compact/start", params, Some(RPC_TIMEOUT)) {
             if let Ok(store) = crate::open_store(&crate::db_path()) {
@@ -710,13 +823,35 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
         }
         return Ok(());
     }
+    // 图片附件走 Codex app-server 原生 `localImage` 块，非图片附件并入文本路径。
+    let mut image_paths: Vec<String> = Vec::new();
+    let mut text_body = input.text.clone();
+    for path_str in &input.attachments {
+        let path = std::path::Path::new(path_str);
+        if super::adapter::image_mime(path).is_some() && path.is_file() {
+            image_paths.push(path_str.clone());
+        } else {
+            let trimmed = path_str.trim();
+            if !trimmed.is_empty() && !text_body.contains(trimmed) {
+                if !text_body.is_empty() {
+                    text_body.push('\n');
+                }
+                text_body.push_str(trimmed);
+            }
+        }
+    }
     // 每回合带上协作模式（计划 / 默认），读这条会话存的选择：新建时选的计划、对话里切过的都算。
     // codex 只在计划模式下给模型提问工具（request_user_input）。
-    let mut params = turn_start_params(&session.thread_id, &text);
+    let mut params = turn_start_params(&session.thread_id, &text_body);
+    if let Some(items) = params["input"].as_array_mut() {
+        for img in image_paths {
+            items.push(json!({"type": "localImage", "path": img}));
+        }
+    }
     // 消息里用 `$名字` 点到的技能：带上技能条目，codex 才按技能执行（只认 skills/list 报过的）。
-    if let (Ok(skills), Some(input)) = (session.skills.lock(), params["input"].as_array_mut()) {
-        for (name, path) in super::commands::mentioned_skills(&text, &skills) {
-            input.push(json!({"type": "skill", "name": name, "path": path}));
+    if let (Ok(skills), Some(items)) = (session.skills.lock(), params["input"].as_array_mut()) {
+        for (name, path) in super::commands::mentioned_skills(&text_body, &skills) {
+            items.push(json!({"type": "skill", "name": name, "path": path}));
         }
     }
     let store = crate::open_store(&crate::db_path()).ok();
@@ -775,6 +910,28 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
     Ok(())
 }
 
+/// 撤回上一轮（Codex app-server 原生 `thread/rollback`，`numTurns: 1`）。
+pub(crate) fn undo_turn(app: tauri::AppHandle, session_id: i64) -> Result<(), String> {
+    let session = get(session_id).ok_or("对话界面会话已结束")?;
+    let params = json!({"threadId": session.thread_id, "numTurns": 1});
+    session
+        .peer
+        .request("thread/rollback", params, Some(RPC_TIMEOUT))
+        .map_err(|e| format!("Codex 撤回上一轮失败：{e}"))?;
+    crate::journal::put_now(
+        &app,
+        session_id,
+        format!("codex:undo-{}", crate::now_ms()),
+        None,
+        meowo_protocol::journal::JournalBody::Status {
+            text: "已撤回上一轮对话".into(),
+            label: Some("撤回".into()),
+            presentation: "notice".into(),
+        },
+    );
+    Ok(())
+}
+
 /// 权限档换成 `turn/start` 的字段：`approvalPolicy`、`approvalsReviewer` 原样带；沙箱写成对象形式的
 /// `sandboxPolicy`。只读、完全访问有固定写法；可写工作区要带可写目录等细节，用 thread 打开时 codex 报的那份，
 /// 报的不是可写工作区就不带（沿用 thread 当前的沙箱）。
@@ -828,7 +985,7 @@ pub(crate) fn turn_start_params(thread_id: &str, text: &str) -> Value {
 /// 中断当前回合（`turn/interrupt`），挂着的卡一并撤掉；codex 随后发 `turn/completed`（interrupted）。
 pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
-    session.cancel_open_cards();
+    session.open_requests.cancel_all(&session.broker, false);
     let Some(turn) = session.turn_id.lock().ok().and_then(|t| t.clone()) else {
         return Ok(()); // 没有在跑的回合
     };
@@ -895,29 +1052,38 @@ fn on_incoming(app: &tauri::AppHandle, sid: i64, peer: &OnceLock<Arc<Peer>>, msg
                 return;
             };
             // 等人作答可能很久，不能占着读线程。
+            let Some(session) = get(sid).filter(|session| Arc::ptr_eq(&session.peer, &peer)) else { return };
+            let Some(key) = session.open_requests.reserve(None) else { return };
             let _ = std::thread::Builder::new()
                 .name("codex-chat-request".into())
                 .spawn(move || {
                     let reply = match kind {
-                        Ask::Approval => {
-                            Ok(json!({"decision": ask_permission(sid, &method, &params)}))
-                        }
-                        Ask::Question => ask_question(sid, &params),
-                        Ask::McpTool => Ok(ask_mcp_tool(sid, &params)),
+                        Ask::Approval => Ok(json!({"decision": ask_permission(&session, &key, sid, &method, &params)})),
+                        Ask::Question => ask_question(&session, &key, sid, &params),
+                        Ask::McpTool => Ok(ask_mcp_tool(&session, &key, sid, &params)),
                     };
+                    session.open_requests.release(&key);
                     let _ = peer.respond(id, reply.map_err(|e| (-32001, e)));
                 });
         }
         Incoming::Closed => {
-            let removed = sessions().lock().ok().and_then(|mut s| s.remove(&sid));
-            super::adapter::unbind(sid, super::adapter::Kind::Codex);
+            let removed = sessions().lock().ok().and_then(|mut sessions| {
+                let current = sessions.get(&sid)?;
+                if !Arc::ptr_eq(&current.peer, peer.get()?) {
+                    return None;
+                }
+                sessions.remove(&sid)
+            });
+            if removed.is_none() {
+                return;
+            }
             super::commands::forget(sid);
             super::options::forget(sid);
             if let Some(session) = removed {
                 if let Some(token) = &session.mcp_token {
                     session.broker.revoke_chat_token(token);
                 }
-                session.cancel_open_cards();
+                session.open_requests.cancel_all(&session.broker, true);
                 // 日志里还开着的条目和回合按中断收尾，重开后不会一直转圈。
                 let outs = session.journal.lock().map(|mut j| j.on_stopped(crate::now_ms())).unwrap_or_default();
                 write_journal(app, sid, outs);
@@ -940,6 +1106,7 @@ fn on_incoming(app: &tauri::AppHandle, sid: i64, peer: &OnceLock<Arc<Peer>>, msg
             if let Ok(store) = crate::open_store(&crate::db_path()) {
                 let _ = store.end_session(sid, crate::now_ms());
             }
+            super::adapter::unbind(sid, super::adapter::Kind::Codex);
             crate::watch::emit_board_changed(app, "chat-codex-closed");
         }
     }
@@ -951,6 +1118,10 @@ fn write_journal(app: &tauri::AppHandle, sid: i64, outs: Vec<super::codex_journa
 
 fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Value) {
     let Some(session) = get(sid) else { return };
+    // 起标题的临时 thread：收它的回复，回合结束交给等着的人，不进主时间线。
+    if on_title_thread(&session, method, params) {
+        return;
+    }
     // 子代理的子线程也走同一个 app-server，它的回合和条目通知带的是子线程的 threadId。只认主线程的：
     // 子线程的 turn/completed 进来会把主线程的回合提前收掉，条目会混进主时间线（实测：派子代理那条
     // 丢了，子代理的命令和回复出现在主对话里）。子线程的内容在展开子任务块时从它自己的 rollout 读。
@@ -1021,6 +1192,188 @@ fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Valu
     }
 }
 
+/// 起标题用的系统提示词，取自 Codex 自己终端界面起标题用的那段（codex 程序内 `tui/src/app/thread_title.rs`），
+/// 字数上限按侧栏能放下的定。
+const TITLE_INSTRUCTIONS: &str = "Generate a concise, single-line task title of at most 40 characters and under five words where possible. Start with an imperative verb. Capitalize only the first word unless the user's language, proper nouns, acronyms, or code terms require otherwise. Preserve ticket references exactly. Write in the user's language. Do not use quotes, markdown, or trailing punctuation. Do not answer the request.";
+
+/// 请 Codex 给会话起标题。Codex 只在自己的终端界面里起（第一句后用上面那段提示词另跑一次模型），
+/// `codex app-server` 不起，对话窗里的 Codex 会话标题一直是首句（2026-12-08 实测 4 个全是）。这里照它的做法：
+/// 在同一个 app-server 上开一个临时 thread（`ephemeral`，不落盘、不进 thread 列表，实测），系统提示词换成
+/// 起标题那段、只读、不审批、思考档 low，把这一句发过去，拿回复当标题，再 `thread/name/set` 写回主 thread
+/// （Codex 自己的会话列表、`codex resume` 也显示它）。会用掉这个账号一点额度，同终端里 Codex 起标题。
+/// 每个进程只成功起一次；失败（额度用完、超时、模型想用工具）下一句再试，最多失败三次（见 [`super::title::MAX_FAILURES`]）。
+fn request_title(app: &tauri::AppHandle, sid: i64, session: &Arc<CodexSession>, text: &str) {
+    if !session.titled.begin() {
+        return;
+    }
+    let stored = session.carries_history.then(|| super::title::stored(sid)).flatten();
+    let Some(description) = super::title::description(stored.as_deref(), text) else {
+        session.titled.skip();
+        return;
+    };
+    let (app, worker) = (app.clone(), session.clone());
+    let spawned = std::thread::Builder::new()
+        .name("codex-chat-title".into())
+        .spawn(move || match generate_title(&worker, &description) {
+            Some(title) => {
+                super::title::adopt(&app, sid, &title);
+                // 用户在等标题的这几秒里改了名，库里没采用，Codex 那边也不写，免得两边名字不一样。
+                if super::title::stored(sid).as_deref() != Some(title.as_str()) {
+                    return;
+                }
+                let named = json!({"threadId": worker.thread_id, "name": title});
+                if let Err(e) = worker.peer.request("thread/name/set", named, Some(RPC_TIMEOUT)) {
+                    eprintln!("[codex] 会话 {sid} 标题写回 Codex 失败：{e}");
+                }
+            }
+            None => worker.titled.failed(),
+        });
+    if spawned.is_err() {
+        session.titled.failed();
+    }
+}
+
+/// 临时 thread 跑一轮，回它的回复。
+///
+/// 起标题只要一句话，不该碰任何工具，而这句话可能是用户贴来的网页、日志：线程放在一个空的临时目录里
+/// （读不到项目文件，也不加载项目的 AGENTS.md、`.codex/config.toml`），关掉插件、联网搜索、各类工具和这家配的
+/// 全部 MCP 服务；模型仍要动用工具时当场中断、放弃这次标题。读不到 MCP 清单就不起（关不掉的工具宁可不开线程）。
+fn generate_title(session: &CodexSession, description: &str) -> Option<String> {
+    let cwd = title_cwd()?;
+    let cwd = cwd.to_string_lossy().into_owned();
+    let config = session.peer.request("config/read", json!({"cwd": cwd}), Some(RPC_TIMEOUT)).ok()?;
+    let mcp_off = mcp_servers_off(&config)?;
+    let opened = session
+        .peer
+        .request("thread/start", title_thread_params(&cwd, session.model.as_deref(), mcp_off), Some(RPC_TIMEOUT))
+        .ok()?;
+    let thread = opened["thread"]["id"].as_str()?.to_string();
+    let (done, rx) = std::sync::mpsc::channel();
+    session.title_threads.lock().ok()?.insert(thread.clone(), TitleWait { text: None, done });
+    let mut turn = turn_start_params(&thread, description);
+    turn["effort"] = json!("low");
+    let outcome = match session.peer.request("turn/start", turn, Some(RPC_TIMEOUT)) {
+        Ok(_) => rx.recv_timeout(super::title::TIMEOUT).ok(),
+        Err(_) => None,
+    };
+    if let Ok(mut waits) = session.title_threads.lock() {
+        waits.remove(&thread);
+    }
+    match outcome? {
+        TitleOutcome::Done(text) => super::title::clean(&text?),
+        TitleOutcome::UsedTool { turn } => {
+            if let Some(turn) = turn {
+                let _ = session.peer.request(
+                    "turn/interrupt",
+                    json!({"threadId": thread, "turnId": turn}),
+                    Some(RPC_TIMEOUT),
+                );
+            }
+            None
+        }
+    }
+}
+
+/// 起标题线程的工作目录：系统临时目录下一个空目录。万一里面有了东西（别的程序写进来），换一个新的空目录。
+fn title_cwd() -> Option<std::path::PathBuf> {
+    let base = std::env::temp_dir().join("meowo-title-empty");
+    let is_empty = |dir: &std::path::Path| std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none());
+    if std::fs::create_dir_all(&base).is_ok() && is_empty(&base) {
+        return Some(base);
+    }
+    let fresh = std::env::temp_dir().join(format!("meowo-title-empty-{}-{}", std::process::id(), crate::now_ms()));
+    std::fs::create_dir_all(&fresh).ok()?;
+    Some(fresh)
+}
+
+/// 起标题线程要关掉的工具：插件、联网搜索、命令、图片、浏览器、子代理、记忆这些开关。
+const TITLE_FEATURES_OFF: &[&str] = &[
+    "plugins",
+    "hooks",
+    "shell_tool",
+    "unified_exec",
+    "view_image",
+    "image_generation",
+    "apps",
+    "browser_use",
+    "in_app_browser",
+    "computer_use",
+    "multi_agent",
+    "memories",
+];
+
+/// `config/read` 的应答里列出的每个 MCP 服务都写一条 `enabled = false`。名字不像正常的服务名、或者某个服务
+/// 由线程配置管不到的托管层打开（关不掉）时返回 None：这种情况不开线程。
+fn mcp_servers_off(config: &Value) -> Option<serde_json::Map<String, Value>> {
+    const LAYERS_OVER_THREAD: &[&str] = &["legacyManagedConfigTomlFromFile", "legacyManagedConfigTomlFromMdm"];
+    let servers = match &config["config"]["mcp_servers"] {
+        Value::Null => serde_json::Map::new(),
+        Value::Object(map) => map.clone(),
+        _ => return None,
+    };
+    let mut off = serde_json::Map::new();
+    for name in servers.keys() {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            return None;
+        }
+        let layer = config["origins"][format!("mcp_servers.{name}.enabled")]["name"]["type"].as_str();
+        if layer.is_some_and(|l| LAYERS_OVER_THREAD.contains(&l)) {
+            return None;
+        }
+        off.insert(format!("mcp_servers.{name}.enabled"), json!(false));
+    }
+    Some(off)
+}
+
+/// 起标题的临时 thread 参数。`mcp_off` 是 [`mcp_servers_off`] 的结果。
+pub(crate) fn title_thread_params(cwd: &str, model: Option<&str>, mcp_off: serde_json::Map<String, Value>) -> Value {
+    let mut config = mcp_off;
+    for feature in TITLE_FEATURES_OFF {
+        config.insert(format!("features.{feature}"), json!(false));
+    }
+    config.insert("web_search".into(), json!("disabled"));
+    let mut params = json!({
+        "cwd": cwd,
+        "ephemeral": true,
+        "baseInstructions": TITLE_INSTRUCTIONS,
+        "approvalPolicy": "never",
+        "sandbox": "read-only",
+        "config": config,
+    });
+    if let Some(model) = model {
+        params["model"] = json!(model);
+    }
+    params
+}
+
+/// 起标题线程里出现的条目是不是工具调用。只认得出的几种「说话」条目放行，其余（命令、改文件、MCP、搜索、
+/// 看图、子代理……以及以后新加的种类）都算工具。
+fn is_tool_item(item: &Value) -> bool {
+    !matches!(item["type"].as_str(), Some("agentMessage" | "reasoning" | "userMessage"))
+}
+
+/// 这条通知属于起标题的临时 thread 就收下（回复攒起来，回合结束交出去）并返回 true。
+fn on_title_thread(session: &CodexSession, method: &str, params: &Value) -> bool {
+    let Some(thread) = params["threadId"].as_str() else { return false };
+    let Ok(mut waits) = session.title_threads.lock() else { return false };
+    let Some(wait) = waits.get_mut(thread) else { return false };
+    match method {
+        "item/started" | "item/completed" if is_tool_item(&params["item"]) => {
+            let turn = params["turnId"].as_str().map(str::to_string);
+            let _ = wait.done.send(TitleOutcome::UsedTool { turn });
+        }
+        "item/completed" if params["item"]["type"] == "agentMessage" => {
+            wait.text = params["item"]["text"].as_str().map(str::to_string);
+        }
+        "turn/completed" => {
+            let ok = params["turn"]["status"] != "failed";
+            let _ = wait.done.send(TitleOutcome::Done(wait.text.take().filter(|_| ok)));
+        }
+        _ => {}
+    }
+    true
+}
+
 /// 通知带的 threadId 不是这条会话的主线程（子代理的子线程）。不带 threadId 的（技能变更、账号类）不算。
 pub(crate) fn is_foreign_thread(params: &Value, main: &str) -> bool {
     params["threadId"].as_str().is_some_and(|t| t != main)
@@ -1089,16 +1442,13 @@ pub(crate) fn safe_reply(method: &str) -> Result<Value, String> {
     }
 }
 
-fn ask_permission(sid: i64, method: &str, params: &Value) -> &'static str {
-    let Some(session) = get(sid) else {
-        return "cancel";
-    };
+fn ask_permission(session: &CodexSession, key: &str, sid: i64, method: &str, params: &Value) -> &'static str {
     let changes = params["itemId"]
         .as_str()
         .and_then(|id| session.file_changes.lock().ok()?.get(id).cloned());
     let card = approval_request(sid, method, params, changes.as_ref());
     let offered = offered_decisions(params);
-    decision_for(&session.hold(&card), &offered)
+    decision_for(&session.hold(key, &card), &offered)
 }
 
 /// 审批的四种决定（Orca `CODEX_APPROVAL_DECISIONS`）。
@@ -1415,10 +1765,9 @@ pub(crate) fn question_reply(decision: &ApprovalDecision, ids: &[(String, String
     json!({"answers": answers})
 }
 
-fn ask_question(sid: i64, params: &Value) -> Result<Value, String> {
-    let session = get(sid).ok_or("对话界面会话已结束")?;
+fn ask_question(session: &CodexSession, key: &str, sid: i64, params: &Value) -> Result<Value, String> {
     let (card, ids) = question_request(sid, params).ok_or("这次提问没有能显示的问题")?;
-    Ok(question_reply(&session.hold(&card), &ids))
+    Ok(question_reply(&session.hold(key, &card), &ids))
 }
 
 // ---- MCP 工具调用审批 ----
@@ -1506,12 +1855,10 @@ pub(crate) fn mcp_reply(decision: &ApprovalDecision, persist_session: bool) -> V
     }
 }
 
-fn ask_mcp_tool(sid: i64, params: &Value) -> Value {
-    let Some(session) = get(sid) else {
-        return mcp_reply(&ApprovalDecision::Pass, false);
-    };
-    let card = mcp_tool_request(sid, params);
-    mcp_reply(&session.hold(&card), mcp_persists_session(params))
+fn ask_mcp_tool(session: &CodexSession, key: &str, sid: i64, params: &Value) -> Value {
+    let mut card = mcp_tool_request(sid, params);
+    card.request_id.push_str(&format!("-{key}"));
+    mcp_reply(&session.hold(key, &card), mcp_persists_session(params))
 }
 
 #[cfg(test)]
@@ -1524,6 +1871,60 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn title_thread_is_ephemeral_read_only_and_uses_the_title_prompt() {
+        let p = title_thread_params("C:/w", Some("gpt-x"), serde_json::Map::new());
+        assert_eq!(p["ephemeral"], true);
+        assert_eq!(p["sandbox"], "read-only");
+        assert_eq!(p["approvalPolicy"], "never");
+        assert_eq!(p["model"], "gpt-x");
+        assert!(p["baseInstructions"].as_str().unwrap().contains("Do not answer the request"));
+        assert!(title_thread_params("C:/w", None, serde_json::Map::new()).get("model").is_none());
+    }
+
+    /// 起标题线程关掉工具：命令、插件、联网搜索、每个 MCP 服务都关。
+    #[test]
+    fn title_thread_turns_tools_and_every_mcp_server_off() {
+        let config = json!({
+            "config": {"mcp_servers": {"github": {}, "meowo": {}}},
+            "origins": {"mcp_servers.github.enabled": {"name": {"type": "user"}}},
+        });
+        let off = mcp_servers_off(&config).unwrap();
+        let p = title_thread_params("C:/tmp/empty", None, off);
+        for key in ["features.shell_tool", "features.unified_exec", "features.plugins", "features.multi_agent"] {
+            assert_eq!(p["config"][key], false, "{key}");
+        }
+        assert_eq!(p["config"]["web_search"], "disabled");
+        assert_eq!(p["config"]["mcp_servers.github.enabled"], false);
+        assert_eq!(p["config"]["mcp_servers.meowo.enabled"], false);
+        // 没有 MCP 服务：照样能起。
+        assert!(mcp_servers_off(&json!({"config": {}})).is_some_and(|m| m.is_empty()));
+        // 托管层打开的服务关不掉、名字不像服务名：不开线程。
+        let managed = json!({
+            "config": {"mcp_servers": {"corp": {}}},
+            "origins": {"mcp_servers.corp.enabled": {"name": {"type": "legacyManagedConfigTomlFromMdm"}}},
+        });
+        assert!(mcp_servers_off(&managed).is_none());
+        assert!(mcp_servers_off(&json!({"config": {"mcp_servers": {"a.b": {}}}})).is_none());
+    }
+
+    /// 起标题线程里只有说话的条目算正常；命令、改文件、MCP 调用，以及不认识的新种类都算工具。
+    #[test]
+    fn title_thread_treats_anything_but_talk_as_a_tool() {
+        for kind in ["agentMessage", "reasoning", "userMessage"] {
+            assert!(!is_tool_item(&json!({"type": kind})), "{kind}");
+        }
+        for kind in ["commandExecution", "fileChange", "mcpToolCall", "webSearch", "somethingNew"] {
+            assert!(is_tool_item(&json!({"type": kind})), "{kind}");
+        }
+    }
+
+    #[test]
+    fn title_cwd_is_an_empty_directory() {
+        let dir = title_cwd().unwrap();
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+    }
 
     #[test]
     fn child_thread_notifications_are_not_the_main_threads() {
@@ -1794,6 +2195,51 @@ mod tests {
 
     /// 真机：重新打开。没发过话的 thread 没有 rollout，`thread/resume` 报「没有 rollout」：没交换过回合时
     /// 新开一个；交换过回合时报没能恢复。不发回合，不用额度。
+    /// 真机：起标题的临时 thread 不进 thread 列表、回合能跑完，`thread/name/set` 能给真实 thread 写名字。
+    /// `cargo test -p meowo-app --lib acp::codex::tests::real_codex_title -- --ignored --nocapture`（会用掉一点额度；
+    /// 额度用完时临时 thread 的回合以 usageLimitExceeded 失败，标题为空，其余断言照样成立）。
+    #[test]
+    #[ignore]
+    fn real_codex_title() {
+        let live = Live::start("title");
+        let cwd = live.dir.to_string_lossy().into_owned();
+        let config = live.request("config/read", json!({"cwd": cwd})).unwrap();
+        let opened = live.request("thread/start", title_thread_params(&cwd, None, mcp_servers_off(&config).unwrap())).unwrap();
+        let tid = opened["thread"]["id"].as_str().unwrap().to_string();
+        eprintln!("临时 thread ephemeral={}", opened["thread"]["ephemeral"]);
+        let mut turn = turn_start_params(&tid, "帮我看看为什么 meowo 的会话标题在创建后不会随着 agent 总结而更新");
+        turn["effort"] = json!("low");
+        live.request("turn/start", turn).unwrap();
+        let mut text = None;
+        loop {
+            match live.rx.recv_timeout(std::time::Duration::from_secs(90)).unwrap() {
+                Incoming::Notification { method, params } if params["threadId"] == tid.as_str() => {
+                    if method == "item/completed" && params["item"]["type"] == "agentMessage" {
+                        text = params["item"]["text"].as_str().map(str::to_string);
+                    }
+                    if method == "turn/completed" {
+                        eprintln!("回合结束：{}，错误：{}", params["turn"]["status"], params["turn"]["error"]["codexErrorInfo"]);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        eprintln!("临时 thread 的标题：{:?}", text.as_deref().and_then(super::super::title::clean));
+        let listed = live.request("thread/list", json!({})).unwrap();
+        assert!(!listed.to_string().contains(&tid), "临时 thread 不该进 thread 列表");
+
+        // 写回：给一个真实 thread 起名，thread/read 读得到。
+        let main = live.request("thread/start", thread_start_params(&cwd, None, None)).unwrap();
+        let main_id = main["thread"]["id"].as_str().unwrap().to_string();
+        let set = live.request("thread/name/set", json!({"threadId": main_id, "name": "排查会话标题不更新"}));
+        eprintln!("thread/name/set：{set:?}");
+        set.unwrap();
+        let read = live.request("thread/read", json!({"threadId": main_id})).unwrap();
+        eprintln!("thread/read name：{}", read["thread"]["name"]);
+        assert_eq!(read["thread"]["name"], "排查会话标题不更新");
+    }
+
     /// `cargo test -p meowo-app --lib acp::codex::tests::real_codex_reopen -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -1955,12 +2401,74 @@ mod tests {
         let log = calls.clone();
         let replies = Mutex::new(VecDeque::from(replies));
         let request = move |method: &str, _params: Value| {
+            match method {
+                "config/read" => return Ok(json!({"config":{"model_provider":null}})),
+                "thread/read" => return Ok(json!({"thread":{"id":"old","modelProvider":"openai"}})),
+                _ => {}
+            }
             log.lock().unwrap().push(method.to_string());
             let (expect, reply) = replies.lock().unwrap().pop_front().expect("多余的调用");
             assert_eq!(expect, method);
             reply
         };
         (request, calls)
+    }
+
+    #[test]
+    fn account_handoff_forks_only_between_official_and_relay() {
+        for (source, target) in [("openai", "meowo-relay"), ("meowo-relay", "openai")] {
+            let policy = json!({"sandbox": "read-only", "config": {"test": true}});
+            let request = |method: &str, params: Value| match method {
+                "thread/read" => {
+                    assert_eq!(params, json!({"threadId":"old","includeTurns":false}));
+                    Ok(json!({"thread": {"id":"old","modelProvider":source}}))
+                }
+                "config/read" => Ok(json!({"config": {
+                    "model_provider": (target != "openai").then_some(target)
+                }})),
+                "thread/fork" => {
+                    assert_eq!(params["threadId"], "old");
+                    assert_eq!(params["modelProvider"], target);
+                    assert_eq!(params["sandbox"], "read-only");
+                    assert_eq!(params["config"], policy["config"]);
+                    assert_eq!(params["excludeTurns"], true);
+                    assert!(params.get("model").is_none(), "旧账号的模型不一定可用");
+                    Ok(json!({"thread":{"id":"new","modelProvider":target},"modelProvider":target}))
+                }
+                _ => panic!("账号切换不应调用 {method}"),
+            };
+            let opened = open_thread(request, "D:/w", Some(&policy), Some("old-model"), Some(("old", true))).unwrap();
+            assert!(opened.superseded);
+            assert_eq!(opened.thread_id, "new");
+        }
+    }
+
+    #[test]
+    fn account_handoff_refuses_unrelated_history() {
+        let request = |method: &str, _: Value| match method {
+            "config/read" => Ok(json!({"config":{"model_provider":"meowo-relay"}})),
+            "thread/read" => Ok(json!({"thread":{"id":"other","modelProvider":"openai"}})),
+            _ => panic!("读取了别的会话，不应调用 {method}"),
+        };
+        assert!(open_thread(request, "D:/w", None, None, Some(("old", true))).is_err());
+    }
+
+    #[test]
+    fn account_handoff_rejects_wrong_provider_or_unchanged_thread() {
+        for reply in [
+            json!({"thread":{"id":"old"}, "modelProvider":"meowo-relay"}),
+            json!({"thread":{"id":"new"}, "modelProvider":"openai"}),
+            json!({"thread":{"id":"new"}}),
+        ] {
+            let request = |method: &str, _: Value| match method {
+                "thread/read" => Ok(json!({"thread":{"id":"old","modelProvider":"openai"}})),
+                "config/read" => Ok(json!({"config":{"model_provider":"meowo-relay"}})),
+                "thread/fork" => Ok(reply.clone()),
+                "thread/resume" => Ok(json!({"thread":{"id":"old"},"modelProvider":"openai"})),
+                _ => panic!("{method}"),
+            };
+            assert!(open_thread(request, "D:/w", None, None, Some(("old", true))).is_err());
+        }
     }
 
     #[test]

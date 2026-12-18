@@ -84,14 +84,15 @@ describe("useDismissable（弹层关闭语义统一实现，G-1）", () => {
     expect(onClose).toHaveBeenCalledTimes(3);
   });
 
-  it("interceptOutsideClick：点外关闭时 stopPropagation，点击不穿透到 document 冒泡监听", () => {
+  it("interceptOutsideClick：点外关闭时拦住冒泡和链接的默认导航", () => {
     const onClose = vi.fn();
     const docClick = vi.fn();
     document.addEventListener("click", docClick);
     render(<Host onClose={onClose} options={{ outsideEvent: "click", interceptOutsideClick: true }} />);
-    fireEvent.click(screen.getByTestId("outside"));
+    const allowed = fireEvent.click(screen.getByTestId("outside"));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(docClick).not.toHaveBeenCalled();
     document.removeEventListener("click", docClick);
+    expect(allowed).toBe(false);
   });
 });

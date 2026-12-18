@@ -1,9 +1,8 @@
 //! `check_agent_updates` 命令：各**已安装** agent 的版本与更新状态。
 //!
 //! 本机版本复用 `crate::probe_cli_version`（`<launch_argv> --version`，进程级缓存）；
-//! 最新版本按 agent 各自的权威源拉取——npm 系走 registry 的 `/latest` JSON；claude 与 kimi
-//! 走纯文本版本号（分别是 `downloads.claude.ai` 的直下渠道与 `code.kimi.com`，均不在 npm 发布
-//! 或 npm 滞后）。出站一律经 `ports::HostPorts::for_agent`
+//! 最新版本按 agent 各自的权威源拉取（插件的 `latest_version`，声明在 catalog）——npm 系走
+//! registry 的 `/latest` JSON，其余走纯文本版本号。出站一律经 `ports::HostPorts::for_agent`
 //! 的 ureq 客户端（代理按 agent 解析）。
 //!
 //! 探测失败（网络/解析/形态不对）一律表现为 `latest_version: None, update_available: false`，
@@ -13,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+use meowo_agent::catalog::LatestVersionSource as LatestSource;
 use meowo_agent::{Body, HttpRequest};
 
 /// 单个请求的超时。各 agent 并行拉取（见 `for_each_installed`），最坏 ~5s。
@@ -28,29 +28,6 @@ pub struct AgentUpdateInfo {
     /// None = 探测失败/无来源，UI 据此不显示更新入口。
     pub latest_version: Option<String>,
     pub update_available: bool,
-}
-
-/// 最新版本的权威来源。
-enum LatestSource {
-    /// npm registry：`https://registry.npmjs.org/<pkg>/latest` 的 JSON `.version`。
-    Npm(&'static str),
-    /// 纯文本版本号 URL（claude 的直下渠道、kimi：发布物不走 npm 或 npm 滞后）。
-    PlainText(&'static str),
-}
-
-/// 各 agent 的最新版本来源。返回 None 的 agent 不参与更新检查（latest_version 恒 None）。
-fn latest_source(id: meowo_agent::AgentId) -> Option<LatestSource> {
-    Some(match id.as_str() {
-        // claude 的安装通道是 downloads.claude.ai 直下二进制（见 install.rs），latest 也取同一
-        // 渠道的纯文本版本号文件——若走 npm registry，npm 发布滞后时更新提示就跟着滞后。
-        "claude" => LatestSource::PlainText("https://downloads.claude.ai/claude-code-releases/latest"),
-        "codex" => LatestSource::Npm("@openai/codex"),
-        // antigravity（agy）不参与：它自己在后台升级（2026-11-26 本机实测 1.5.17 → 1.5.18 发生在两次
-        // 启动之间），也没有公开的纯文本版本号地址，Meowo 再提示一遍只会和它的自动更新打架。
-        "opencode" => LatestSource::Npm("opencode-ai"),
-        "kimi" => LatestSource::PlainText("https://code.kimi.com/kimi-code/latest"),
-        _ => return None,
-    })
 }
 
 /// 版本号形态校验：`x.y.z` 纯数字三段。取回的文本若被中间设备换成一页 HTML（Cloudflare
@@ -135,9 +112,9 @@ pub(crate) fn invalidate_update_cache(provider: &str) {
 }
 
 /// 拉取某 agent 的最新版本。任何网络/解析失败 → None。
-fn fetch_latest(id: meowo_agent::AgentId) -> Option<String> {
-    let source = latest_source(id)?;
-    let ports = crate::ports::HostPorts::for_agent(id);
+fn fetch_latest(plugin: &dyn meowo_agent::AgentPlugin) -> Option<String> {
+    let source = plugin.latest_version()?;
+    let ports = crate::ports::HostPorts::for_agent(plugin.id());
     let url: String = match &source {
         LatestSource::Npm(pkg) => format!("https://registry.npmjs.org/{pkg}/latest"),
         LatestSource::PlainText(u) => u.to_string(),
@@ -172,7 +149,7 @@ fn probe_one(plugin: &'static dyn meowo_agent::AgentPlugin) -> AgentUpdateInfo {
         }
     }
     let installed_version = crate::probe_cli_version(plugin);
-    let latest_version = fetch_latest(plugin.id());
+    let latest_version = fetch_latest(plugin);
     let update_available = match (installed_version.as_deref(), latest_version.as_deref()) {
         (Some(i), Some(l)) => {
             compare_versions(i, l).is_some_and(|o| o == std::cmp::Ordering::Less)
@@ -303,7 +280,7 @@ mod tests {
     fn claude_latest_source_is_direct_release_channel() {
         // 与 install.rs 的直下安装同一渠道（downloads.claude.ai 的纯文本版本号），
         // 不走 npm——npm 发布滞后时，更新提示不该跟着滞后。
-        let src = latest_source(meowo_agent::AgentId::new("claude")).expect("claude 应有 latest 源");
+        let src = meowo_agent::by_id("claude").and_then(|p| p.latest_version()).expect("claude 应有 latest 源");
         let LatestSource::PlainText(url) = src else {
             panic!("claude 的 latest 源必须是直下渠道的纯文本版本号，而不是 npm");
         };
@@ -311,6 +288,16 @@ mod tests {
             url,
             "https://downloads.claude.ai/claude-code-releases/latest"
         );
+    }
+
+    /// 自己后台升级的 agent 不参与（agy：Meowo 再提示一遍只会和它的自动更新打架）；其余深度档都有来源。
+    #[test]
+    fn latest_sources_follow_plugin_declarations() {
+        let has = |id: &str| meowo_agent::by_id(id).and_then(|p| p.latest_version()).is_some();
+        assert!(!has("antigravity"));
+        for id in ["claude", "codex", "kimi", "opencode"] {
+            assert!(has(id), "{id} 应声明最新版本来源");
+        }
     }
 
     #[test]

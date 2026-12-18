@@ -181,6 +181,21 @@ pub struct SubagentProbeDto {
     /// 旧前端没有此字段时按 `#[serde(default)]` 拿到空列表，退回聚合 `status` 的口径。
     #[serde(default)]
     pub branches: Vec<SubagentBranchProbeDto>,
+    /// 还在跑时它此刻在做的一步：侧车里最近的一次工具调用。对话里折叠的子任务行据此写「读取 src/a.ts」，
+    /// 不用展开就知道它在干什么。已结束、或侧车尾部还没有工具调用时为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub activity: Option<SubagentStepDto>,
+}
+
+/// 子任务的一步（见 [`SubagentProbeDto::activity`]）：和对话里的工具行同一组字段，界面用同一套动词和摘要。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+pub struct SubagentStepDto {
+    pub name: String,
+    pub kind: ToolKind,
+    pub summary: String,
 }
 
 /// 工具调用的语义类别。由各家插件在适配层按**自己的工具名表**给出，前端只认这个字段，
@@ -211,8 +226,20 @@ pub enum ToolKind {
     /// agent 主动发给用户的图（Meowo MCP 的 `send_image`）。对话页把它显示成一条图片消息，
     /// 不是收起的工具行：图片路径在回执的 `[Image: source: …]` 引用行里，说明在 detail 里。
     Image,
+    /// agent 向用户提问并等待作答（Claude `AskUserQuestion`、agy `ask_question`、qwen `ask_user_question`、
+    /// OpenCode `question` 等）。对话页把它画成提问回执，而不是折叠进工作过程的普通工具行。
+    Ask,
     #[default]
     Other,
+}
+
+/// 一道提问的题目与回答（[`ToolDetail::Ask`] 用）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+pub struct AskAnswerPair {
+    pub question: String,
+    pub answer: String,
 }
 
 /// 一次补丁里对单个文件的改动（codex 的 `apply_patch` 一次可以改多个文件）。
@@ -291,6 +318,14 @@ pub enum ToolDetail {
     Image {
         source: String,
         caption: Option<String>,
+    },
+    /// 向用户提问（[`ToolKind::Ask`]）：结构化题目列表，以及（若能从回执/宿主拿到）问答对。
+    /// 前端优先读这里的题目和问答，不再依赖 Claude 专属的 `AskUserQuestion` 名称和英文回执正则。
+    Ask {
+        questions: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        answers: Option<Vec<AskAnswerPair>>,
     },
 }
 
@@ -636,6 +671,10 @@ pub struct ChatHistoryDto {
     pub context_pct: Option<i64>,
     #[cfg_attr(test, ts(type = "number | null"))]
     pub context_window: Option<i64>,
+    /// 本会话累计的 token 去向与缓存时钟。None = 这家日志读不到拆分用量。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub token_usage: Option<TokenUsageDto>,
     /// 会话跑在哪个账号（profile id）上；缺省 = 默认账号。上下文卡片据此查这个对话所用账号的额度。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
@@ -719,9 +758,18 @@ pub struct ChatHistoryDto {
     /// 对话界面会话能 `/fork`（Claude、Codex；ACP 看这家声明了分叉能力没有）。
     #[serde(default)]
     pub acp_fork: bool,
-    /// 对话会话回合进行中能直接收话（Claude、Codex）。false 的（ACP 各家）回合中发的话进宿主排队卡片。
+    /// 对话会话回合进行中能直接收话（Claude、Codex、Kimi KAP、OpenCode HTTP）。false 的（通用 ACP）回合中发的话进宿主排队卡片。
     #[serde(default)]
     pub chat_mid_turn_input: bool,
+    /// 对话会话支持原位撤回上一轮（Kimi KAP `:undo`、OpenCode `/revert`、Codex `thread/rollback`）。
+    #[serde(default)]
+    pub chat_undo: bool,
+    /// 对话会话支持中断/失败后原位继续上一轮（Kimi KAP `:continue`）。
+    #[serde(default)]
+    pub chat_continue: bool,
+    /// 对话会话支持接管被另一窗口占用的会话（Kimi KAP `:takeover`）。
+    #[serde(default)]
+    pub chat_takeover: bool,
     /// 这一段是对话里 `/clear` 接出来的：时间线里和上一段之间的分界线写「已清空上下文」。
     #[serde(default)]
     pub cleared_context: bool,
@@ -1580,6 +1628,10 @@ pub struct WorktreeStatusDto {
     pub count: Option<u32>,
     /// 可清理时：被 git 忽略、又不是构建产物的文件（`.env`、`.lead/` 等），删除前列给用户看。
     pub ignored: Vec<String>,
+    /// 没有 PR 但已合进另一个仍在远端的分支时，那个分支的名字（如 `origin/sprint/integrate`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub contained_in: Option<String>,
 }
 
 /// 占着 worktree 目录的进程（删除前列给用户确认）。
@@ -1725,6 +1777,10 @@ pub struct LeadTaskDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub legacy_kept: Option<String>,
+    /// 任务目录 outputs.json 里的成果；没有文件为空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<LeadOutputDto>>", optional))]
+    pub outputs: Vec<LeadOutputDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1902,6 +1958,27 @@ pub struct LeadGateDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub version: Option<String>,
+    /// B、Q 的多道题：一题一个决定，每题单独作答（照 Orca 的「One decision per --ask」）。有题时 options 为空，
+    /// 答复的 choice 固定为 `answers`、逐题写在 answer.answers。旧卡没有这一项。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<LeadGateQuestionDto>>", optional))]
+    pub questions: Vec<LeadGateQuestionDto>,
+}
+
+/// 多题关卡的一道题。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct LeadGateQuestionDto {
+    pub id: String,
+    /// 问题本身，一句话。
+    pub prompt: String,
+    /// 为什么问、推荐理由，可空。
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub options: Vec<LeadGateOptionDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1931,10 +2008,55 @@ pub struct LeadGateOptionDto {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub struct LeadGateAnswerDto {
     pub choice: String,
     #[serde(default)]
     pub note: String,
+    /// 多题关卡逐题的答复（choice 为 `answers`）。没写到的题即跳过。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<LeadQuestionAnswerDto>>", optional))]
+    pub answers: Vec<LeadQuestionAnswerDto>,
+    /// 验收卡驳回时逐项的意见（只认冻结范围里的验收项）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<LeadCheckNoteDto>>", optional))]
+    pub check_notes: Vec<LeadCheckNoteDto>,
+}
+
+/// 一道题的答复：选了哪个选项（option id），或自己写的话；两者都空不出现。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct LeadQuestionAnswerDto {
+    pub question: String,
+    #[serde(default)]
+    pub choice: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// 验收卡驳回时某一项的意见。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct LeadCheckNoteDto {
+    pub id: String,
+    pub note: String,
+}
+
+/// 任务的成果（outputs.json 的一项）：PR、链接、文件、截图。面板做成可点的胶囊。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct LeadOutputDto {
+    /// pr / url / file / image
+    pub kind: String,
+    pub label: String,
+    /// 网址或本机绝对路径。
+    pub target: String,
 }
 
 /// 「文件」页签单文件文本内容（read_file_text 的返回）。
@@ -2160,4 +2282,28 @@ mod tests {
         );
         assert_eq!(PendingReviewKind::from_stored("future"), None);
     }
+}
+
+/// 一个会话累计的 token 去向（见 `ChatHistoryDto::token_usage`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsageDto {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub input: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub cache_read: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub cache_write: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub output: u64,
+    /// 最近一次调用送进去的整段上下文。
+    #[cfg_attr(test, ts(type = "number"))]
+    pub last_prompt: u64,
+    /// 最近一次模型调用的时间（Unix 毫秒）。
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub last_call_ms: Option<i64>,
+    /// 最近一次写缓存的保留时长（秒）；分不出时为 null，前端不显示缓存倒计时。
+    pub cache_ttl_secs: Option<u32>,
 }

@@ -12,12 +12,12 @@ use serde_json::Value;
 use crate::{
     caps::{HookContext, StopOutputs, TelemetryCap},
     transcript::{
-        CompactionDetail, ToolDetail, ToolFacts, ToolKind, TranscriptEvent, TranscriptInfo,
-        TranscriptParser, TranscriptSpec, TurnError,
+        CompactionDetail, SubagentOutcome, SubagentRef, SubagentSpec, ToolDetail, ToolFacts,
+        ToolKind, TranscriptEvent, TranscriptInfo, TranscriptParser, TranscriptSpec, TurnError,
     },
 };
 
-use super::store;
+use super::{store, subagents};
 
 pub static TELEMETRY: AntigravityTelemetry = AntigravityTelemetry;
 pub static TRANSCRIPT: AntigravityTranscript = AntigravityTranscript;
@@ -55,13 +55,20 @@ pub struct AntigravityTranscript;
 /// 越过那次出错，清掉（与 opencode 同一判据）。
 #[derive(Default)]
 struct AntigravityParser {
+    totals: crate::transcript::TokenTotals,
+    timeline: crate::transcript::TokenTimeline,
     error: Option<TurnError>,
     context_tokens: Option<u64>,
     context_pct: Option<u8>,
     preview: Option<String>,
+    active_subagents: std::collections::HashSet<String>,
 }
 
 impl TranscriptParser for AntigravityParser {
+    fn exact_token_times(&mut self) {
+        self.timeline = crate::transcript::TokenTimeline::exact();
+    }
+
     fn fold_line(&mut self, line: &str) {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             return;
@@ -75,6 +82,13 @@ impl TranscriptParser for AntigravityParser {
             Some("user") => self.error = None,
             Some("assistant") => {
                 self.error = None;
+                if let Some(call) = value.get("usage").and_then(|v| <[u64; 4] as serde::Deserialize>::deserialize(v).ok()) {
+                    let [input, read, write, output] = call;
+                    self.totals.add_call(input, read, write, output);
+                    if let Some(ms) = value.get("ts").and_then(Value::as_i64) {
+                        self.timeline.add(ms, call);
+                    }
+                }
                 let tokens = value.get("context_tokens").and_then(Value::as_u64);
                 if let Some(tokens) = tokens {
                     self.context_tokens = Some(tokens);
@@ -89,16 +103,43 @@ impl TranscriptParser for AntigravityParser {
                     self.preview = crate::transcript::preview_text(text);
                 }
             }
+            Some("tool")
+                if value.get("name").and_then(Value::as_str) == Some("invoke_subagent")
+                    && value.get("status").and_then(Value::as_str) == Some("done") =>
+            {
+                let output = value.get("output").and_then(Value::as_str).unwrap_or_default();
+                if let Some(conv) = subagents::extract_conversation_id(output) {
+                    self.active_subagents.insert(conv);
+                }
+            }
+            Some("system") => {
+                let text = value.get("text").and_then(Value::as_str).unwrap_or_default();
+                match subagents::parse_system_event(text) {
+                    Some(
+                        subagents::SystemSubagentEvent::Completed { conversation_id, .. }
+                        | subagents::SystemSubagentEvent::Failed { conversation_id, .. },
+                    ) => {
+                        self.active_subagents.remove(&conversation_id);
+                    }
+                    Some(subagents::SystemSubagentEvent::AllStopped) => {
+                        self.active_subagents.clear();
+                    }
+                    None => {}
+                }
+            }
             _ => {}
         }
     }
 
     fn to_info(&self) -> TranscriptInfo {
         TranscriptInfo {
+            tokens: (!self.totals.is_empty()).then_some(self.totals),
+            token_timeline: self.timeline.clone(),
             error: self.error.clone(),
             context_tokens: self.context_tokens,
             context_pct: self.context_pct,
             preview: self.preview.clone(),
+            busy_subagents: self.active_subagents.len() as u32,
             ..TranscriptInfo::default()
         }
     }
@@ -161,10 +202,14 @@ impl TranscriptSpec for AntigravityTranscript {
     fn supports_analysis(&self) -> bool {
         true
     }
+
+    fn subagents(&self) -> Option<&'static dyn SubagentSpec> {
+        Some(&subagents::AntigravitySubagents)
+    }
 }
 
 /// epoch 毫秒 → ISO-8601 UTC（`ChatItem.timestamp` 与 claude 同形）。
-fn iso_from_ms(ms: i64) -> String {
+pub(super) fn iso_from_ms(ms: i64) -> String {
     let secs = crate::codec::unix_to_iso8601(ms.div_euclid(1000));
     let millis = ms.rem_euclid(1000);
     format!("{}.{millis:03}Z", secs.trim_end_matches('Z'))
@@ -188,6 +233,7 @@ pub(super) fn parse_line(line: &str) -> Vec<TranscriptEvent> {
         Some("assistant") => assistant_events(&id, timestamp, &value),
         Some("tool") => tool_events(timestamp, &value),
         Some("subagent") => subagent_events(&id, timestamp, &value),
+        Some("system") => subagents::system_events(&id, timestamp, &value),
         Some("error") => turn_error(&value)
             .map(|error| TranscriptEvent::TurnError {
                 id,
@@ -282,6 +328,12 @@ fn tool_events(timestamp: Option<String>, value: &Value) -> Vec<TranscriptEvent>
     let name = if name.is_empty() { "tool" } else { name };
     let call_id = str_of(value, "id").to_string();
     let args = value.get("args").filter(|v| !v.is_null());
+    let (mcp_name, args) = unwrap_mcp_call(name, args);
+    let name = match mcp_name {
+        Some(mcp) => mcp,
+        None => crate::images::canonical_meowo_tool(name, MEOWO_PREFIX),
+    };
+    let name = name.as_str();
     let title = value
         .get("title")
         .and_then(Value::as_str)
@@ -292,14 +344,16 @@ fn tool_events(timestamp: Option<String>, value: &Value) -> Vec<TranscriptEvent>
         Some((_, summary, detail)) => (summary, detail),
         None => (tool_summary(name, args, title), tool_detail(name, args)),
     };
+    let kind = tool_kind(name);
+    let subagent_ref = (kind == ToolKind::Agent).then(|| subagents::detect_call_ref(args, title));
     let call = TranscriptEvent::ToolCall {
         id: call_id.clone(),
         timestamp: timestamp.clone(),
-        kind: tool_kind(name),
+        kind,
         summary,
         detail,
-        name: crate::images::canonical_meowo_tool(name, MEOWO_PREFIX),
-        subagent: None,
+        name: name.to_string(),
+        subagent: subagent_ref,
         plan: None,
     };
     let (text, is_error, interrupted) = match str_of(value, "status") {
@@ -322,6 +376,47 @@ fn tool_events(timestamp: Option<String>, value: &Value) -> Vec<TranscriptEvent>
         "interrupted" => (String::new(), false, true),
         _ => (str_of(value, "output").to_string(), false, false),
     };
+    let subagent_outcome = (kind == ToolKind::Agent).then(|| {
+        if interrupted {
+            SubagentOutcome {
+                running: 0,
+                completed: 0,
+                failed: 0,
+                background_running: false,
+                task_id: None,
+                interrupted: true,
+            }
+        } else if is_error {
+            SubagentOutcome {
+                running: 0,
+                completed: 0,
+                failed: 1,
+                background_running: false,
+                task_id: None,
+                interrupted: false,
+            }
+        } else if let Some(conv_id) = subagents::extract_conversation_id(&text) {
+            // agy 的 invoke_subagent 异步启动子代理后 ~150ms 即返回 conversationId，此时子代理才刚开始跑，
+            // 真正结局由后续的 `kind: "system"` 汇报或失败通知按 task_id 归回（2026-12-13 真机库实测）。
+            SubagentOutcome {
+                running: 1,
+                completed: 0,
+                failed: 0,
+                background_running: false,
+                task_id: Some(conv_id),
+                interrupted: false,
+            }
+        } else {
+            SubagentOutcome {
+                running: 0,
+                completed: 1,
+                failed: 0,
+                background_running: false,
+                task_id: None,
+                interrupted: false,
+            }
+        }
+    });
     let ended = value
         .get("end")
         .and_then(Value::as_i64)
@@ -335,7 +430,7 @@ fn tool_events(timestamp: Option<String>, value: &Value) -> Vec<TranscriptEvent>
             tool_call_id: Some(call_id),
             text,
             is_error,
-            subagent: None,
+            subagent: subagent_outcome,
             patch: None,
             facts: ToolFacts {
                 interrupted,
@@ -357,15 +452,28 @@ fn subagent_events(id: &str, timestamp: Option<String>, value: &Value) -> Vec<Tr
         .chars()
         .take(800)
         .collect();
+    let status = str_of(value, "status");
+    let is_error = status == "error";
+    let interrupted = status == "interrupted";
+    let conv = value
+        .get("conversation")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     vec![
         TranscriptEvent::ToolCall {
             id: id.to_string(),
             timestamp: timestamp.clone(),
             kind: ToolKind::Agent,
-            summary,
+            summary: summary.clone(),
             detail: None,
             name: "invoke_subagent".into(),
-            subagent: None,
+            subagent: Some(SubagentRef {
+                description: summary,
+                agent_type: None,
+                count: 1,
+            }),
             plan: None,
         },
         TranscriptEvent::ToolResult {
@@ -373,11 +481,18 @@ fn subagent_events(id: &str, timestamp: Option<String>, value: &Value) -> Vec<Tr
             timestamp,
             tool_call_id: Some(id.to_string()),
             text: String::new(),
-            is_error: str_of(value, "status") == "error",
-            subagent: None,
+            is_error,
+            subagent: Some(SubagentOutcome {
+                running: 0,
+                completed: u32::from(!is_error && !interrupted),
+                failed: u32::from(is_error),
+                background_running: false,
+                task_id: conv,
+                interrupted,
+            }),
             patch: None,
             facts: ToolFacts {
-                interrupted: str_of(value, "status") == "interrupted",
+                interrupted,
                 ..ToolFacts::default()
             },
         },
@@ -404,11 +519,33 @@ fn tool_kind(name: &str) -> ToolKind {
     }
 }
 
-/// Meowo 发图工具在 agy 里的全名：MCP 工具急加载时注册成 `mcp_<服务器>_<工具>`
-/// （agy 文档 mcp.md「Tool loading」）。
-const SEND_IMAGE: &str = "mcp_meowo_send_image";
-/// Meowo 的 MCP 工具在 agy 里的前缀；对话页上换成统一的 `mcp__meowo__<工具>`。
+/// Meowo 发图工具在对话页上的统一名（急加载 `mcp_meowo_send_image` 先经 `canonical_meowo_tool`
+/// 换成它，懒加载 `call_mcp_tool` 直接拆成它）。
+const SEND_IMAGE: &str = "mcp__meowo__send_image";
+/// Meowo 的 MCP 工具在 agy 急加载时的前缀（agy 文档 mcp.md「Tool loading」）。
 const MEOWO_PREFIX: &str = "mcp_meowo_";
+
+/// agy 懒加载 MCP 时不再按工具注册，模型统一调 `call_mcp_tool`，真正的服务器、工具和参数在
+/// `{ServerName, ToolName, Arguments}` 里（2026-12-17 真机库实测）。直接拆成前端统一的
+/// `mcp__<服务器>__<工具>` 与内层参数（与 ACP / Codex 同一口径，第三方 MCP 也能按「服务 · 工具」
+/// 和插头图标展示）。
+fn unwrap_mcp_call<'a>(
+    name: &str,
+    args: Option<&'a Value>,
+) -> (Option<String>, Option<&'a Value>) {
+    if name != "call_mcp_tool" {
+        return (None, args);
+    }
+    match first_str(args, &["ServerName"]).zip(first_str(args, &["ToolName"])) {
+        Some((server, tool)) => {
+            let inner = args
+                .and_then(|a| a.get("Arguments"))
+                .filter(|v| !v.is_null());
+            (Some(format!("mcp__{server}__{tool}")), inner)
+        }
+        None => (None, args),
+    }
+}
 
 /// 参数里第一个存在的字符串值。agy 的工具参数是 PascalCase（`CommandLine`、`Path`）。
 fn first_str(args: Option<&Value>, keys: &[&str]) -> Option<String> {
@@ -432,7 +569,7 @@ fn tool_summary(name: &str, args: Option<&Value>, title: Option<&str>) -> String
         "grep_search" | "find_by_name" | "glob" => &["Query", "Pattern", "SearchPath"],
         "search_web" => &["Query", "query"],
         "read_url_content" => &["Url"],
-        "invoke_subagent" => &["Prompt"],
+        "invoke_subagent" => &["Role", "Prompt"],
         _ => &[],
     };
     let text = first_str(args, keys)
@@ -565,6 +702,27 @@ mod tests {
         assert_eq!(info.context_pct, Some(25));
     }
 
+    /// 懒加载形态的 `call_mcp_tool` 拆回真正的工具：Meowo 的工具换成统一名，发图按内层参数出摘要。
+    #[test]
+    fn lazy_call_mcp_tool_unwraps_to_the_real_tool() {
+        let call = |line: &str| {
+            parse_line(line).into_iter().find_map(|e| match e {
+                TranscriptEvent::ToolCall { name, kind, summary, .. } => Some((name, kind, summary)),
+                _ => None,
+            })
+        };
+        let view = r#"{"idx":5,"kind":"tool","id":"c1","name":"call_mcp_tool","args":{"ServerName":"meowo","ToolName":"show_html","Arguments":{"html":"<p>x</p>","title":"预览"}},"status":"done","output":"ok"}"#;
+        assert_eq!(call(view).unwrap().0, "mcp__meowo__show_html");
+        let image = r#"{"idx":6,"kind":"tool","id":"c2","name":"call_mcp_tool","args":{"ServerName":"meowo","ToolName":"send_image","Arguments":{"source":"C:\\a.png","caption":"改后"}},"status":"done","output":"ok"}"#;
+        let (name, kind, summary) = call(image).unwrap();
+        assert_eq!((name.as_str(), kind, summary.as_str()), ("mcp__meowo__send_image", ToolKind::Image, "改后"));
+        let other = r#"{"idx":7,"kind":"tool","id":"c3","name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"get_issue","Arguments":{"n":1}},"status":"done","output":"ok"}"#;
+        assert_eq!(call(other).unwrap().0, "mcp__github__get_issue");
+        let eager = r#"{"idx":8,"kind":"tool","id":"c4","name":"mcp_meowo_send_image","args":{"source":"C:\\b.png","caption":"急加载"},"status":"done","output":"ok"}"#;
+        let (ename, ekind, esummary) = call(eager).unwrap();
+        assert_eq!((ename.as_str(), ekind, esummary.as_str()), ("mcp__meowo__send_image", ToolKind::Image, "急加载"));
+    }
+
     /// 审批面板上被拒绝的调用是用户的选择，不标红；真的失败标红并带上错误原文。
     #[test]
     fn denied_tool_is_interrupted_and_failed_tool_is_an_error() {
@@ -578,5 +736,57 @@ mod tests {
         };
         assert_eq!(result(denied), Some((false, true, String::new())));
         assert_eq!(result(failed), Some((true, false, "file does not exist".to_string())));
+    }
+
+    /// `invoke_subagent` 派出子代理带 SubagentRef 与运行中结局，收到子代理汇报/失败后按 task_id 归回并更新忙数。
+    #[test]
+    fn invoke_subagent_and_system_completion_track_subagent_lifecycle() {
+        let conv = "f8386288-c5cc-4406-8148-17834eac23e0";
+        let launch = serde_json::json!({
+            "idx": 28, "kind": "tool", "ts": 1000, "end": 1150,
+            "id": "call_1", "name": "invoke_subagent",
+            "args": {"Role": "Table Auditor", "TypeName": "research", "Prompt": "审查表格"},
+            "status": "done",
+            "output": format!("Created the following subagent:\n{{\"conversationId\":\"{conv}\"}}"),
+        })
+        .to_string();
+        let events = parse_line(&launch);
+        assert!(matches!(
+            &events[0],
+            TranscriptEvent::ToolCall {
+                kind: ToolKind::Agent,
+                subagent: Some(r),
+                ..
+            } if r.description == "Table Auditor" && r.agent_type.as_deref() == Some("research") && r.count == 1
+        ));
+        assert!(matches!(
+            &events[1],
+            TranscriptEvent::ToolResult {
+                subagent: Some(o),
+                ..
+            } if o.running == 1 && o.completed == 0 && o.task_id.as_deref() == Some(conv)
+        ));
+
+        let done = serde_json::json!({
+            "idx": 76, "kind": "system", "ts": 5000,
+            "text": format!("[Message] timestamp=2026-12-13T16:27:14Z sender={conv} priority=MESSAGE_PRIORITY_HIGH content=审查完成"),
+        })
+        .to_string();
+        let done_events = parse_line(&done);
+        assert!(matches!(
+            &done_events[0],
+            TranscriptEvent::ToolResult {
+                text,
+                is_error: false,
+                subagent: Some(o),
+                ..
+            } if text == "审查完成" && o.running == 0 && o.completed == 1 && o.task_id.as_deref() == Some(conv)
+        ));
+
+        let mut parser = AntigravityParser::default();
+        parser.fold_line(&launch);
+        assert_eq!(parser.to_info().busy_subagents, 1);
+        parser.fold_line(&done);
+        assert_eq!(parser.to_info().busy_subagents, 0);
     }
 }

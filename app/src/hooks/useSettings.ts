@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getSettings, type Settings } from "../api";
+import { remoteUi, REMOTE_SETTINGS_EVENT } from "../remoteMode";
 
 /**
  * subscribe-first 读取 settings 的统一实现：先订 `settings-changed` 再 fetch 一次，
@@ -34,6 +35,14 @@ export function useSettingsEffect(apply: (settings: Settings) => void): void {
     } catch {
       /* 非 Tauri 环境（测试/浏览器） */
     }
+    // 远程页：Tauri 事件到不了浏览器（listen 是空桩），改订 mobile 入口轮询派发的页内事件。
+    // 此前侧栏的固定 / 工作区顺序只在挂载时读一次，手机上点「固定」要整页刷新才看得到。
+    const onRemote = (event: Event) => {
+      eventApplied = true;
+      applyRef.current((event as CustomEvent<Settings>).detail);
+    };
+    const remote = remoteUi();
+    if (remote) window.addEventListener(REMOTE_SETTINGS_EVENT, onRemote);
     getSettings()
       .then((settings) => {
         if (!eventApplied && !cancelled) applyRef.current(settings);
@@ -41,6 +50,7 @@ export function useSettingsEffect(apply: (settings: Settings) => void): void {
       .catch(() => {});
     return () => {
       cancelled = true;
+      if (remote) window.removeEventListener(REMOTE_SETTINGS_EVENT, onRemote);
       try { unlisten?.(); } catch { /* noop */ }
     };
   }, []);

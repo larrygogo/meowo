@@ -12,9 +12,17 @@ use std::path::PathBuf;
 
 use meowo_agent::WiringContext;
 
+pub(crate) mod api;
+pub(crate) mod compat;
 mod share;
 mod share_link;
 mod share_sync;
+pub(crate) mod merge;
+
+pub use api::test_api;
+pub use merge::merge_into_default;
+use merge::merge_jsonl_no_loss;
+pub(crate) use api::{migrate_global_relay, refresh_all_models as refresh_all_api_models};
 
 /// 一个自定义 profile。默认账号**不在**这个列表里。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -23,6 +31,23 @@ pub(crate) struct Profile {
     pub(crate) id: String,
     /// 展示名（用户填的，可以是中文）。
     pub(crate) name: String,
+}
+
+/// API 账号的接入配置文件，放在账号私有根目录里（不在 settings.json）：旧版 Meowo 读 settings
+/// 时会丢掉不认识的字段、下次落盘就没了，而账号目录只有我们自己会写。有这个文件 = API 账号：
+/// 不登录，启动时注入这里的地址、模型和另存的密钥（见 [`env_of`]）。目录、共享和接线与登录账号一样。
+const API_FILE: &str = "meowo-api.json";
+
+fn api_path(agent: &str, id: &str) -> PathBuf {
+    profile_root(agent, id).join(API_FILE)
+}
+
+fn write_api(agent: &str, id: &str, api: &crate::relay::ProfileApi) -> Result<(), String> {
+    let path = api_path(agent, id);
+    let body = serde_json::to_string_pretty(api).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, body).map_err(|e| coded("profile/api-write-failed", e))?;
+    std::fs::rename(&tmp, &path).map_err(|e| coded("profile/api-write-failed", e))
 }
 
 /// 所有 profile 的根：`~/.meowo/profiles`。
@@ -79,13 +104,15 @@ pub(crate) fn slug(name: &str) -> String {
 }
 
 /// 在已有 id 中取一个不冲突的：`work` → `work-2` → `work-3`…
-fn unique_id(existing: &[Profile], base: &str) -> String {
-    if !existing.iter().any(|p| p.id == base) {
+/// `used` 是会话记录里出现过的账号 id（含已删掉的账号）：复用它们，新账号就会继承旧会话的用量和归属。
+fn unique_id(existing: &[Profile], used: &[String], base: &str) -> String {
+    let taken = |cand: &str| existing.iter().any(|p| p.id == cand) || used.iter().any(|u| u == cand);
+    if !taken(base) {
         return base.to_string();
     }
     (2..)
         .map(|n| format!("{base}-{n}"))
-        .find(|cand| !existing.iter().any(|p| &p.id == cand))
+        .find(|cand| !taken(cand))
         .unwrap_or_else(|| base.to_string())
 }
 
@@ -133,6 +160,9 @@ pub(crate) fn active_display_name_in(s: &crate::settings::Settings, agent: &str)
         .clone();
     if !name.trim().is_empty() {
         return Some(name);
+    }
+    if let Some(api) = api_of(agent, &id) {
+        return Some(api_label(&api));
     }
     // 照 Orca：账号名是可选的，没起名就显示登录邮箱（「添加账号」直接登录，不先问名字）。
     let email = meowo_agent::by_id(agent)
@@ -213,13 +243,110 @@ pub(crate) fn env_of(agent: meowo_agent::AgentId, id: Option<&str>) -> Vec<(Stri
         return Vec::new();
     };
     let Some(inst) = plugin.installation_for_profile(&profile_root(agent.as_str(), id)) else {
-        // 该 agent 不支持多账号（antigravity）→ 一个变量都不注入。绝不注入半套：
-        // 只给 MEOWO_PROFILE 而不给隔离变量，会把一个跑在**默认账号**上的会话记成 profile 的。
-        return Vec::new();
+        // 没有账号目录的家（antigravity）只有 API 账号：数据目录本来就和默认账号是同一个，
+        // 账号的全部差别就是接入变量。不是 API 账号 → 一个变量都不注入。
+        // 密钥没了也照样注入地址等变量、只缺密钥：什么都不注入会静默改走默认登录、
+        // 用掉另一份额度，而界面还写着「正在使用 API 账号」；缺密钥时请求被中转拒掉，看得见。
+        let Some(api) = api_of(agent.as_str(), id) else { return Vec::new() };
+        let mut api_env = crate::relay::profile_api_env(agent.as_str(), id, &api);
+        if api_env.is_empty() {
+            api_env = crate::relay::profile_api_env_without_key(agent.as_str(), &api);
+        }
+        if api_env.is_empty() {
+            return Vec::new();
+        }
+        let mut env = vec![(PROFILE_ENV.to_string(), id.to_string())];
+        env.extend(api_env);
+        return env;
     };
     let mut env = inst.profile_env();
     env.push((PROFILE_ENV.to_string(), id.to_string()));
+    if let Some(api) = api_of(agent.as_str(), id) {
+        env.extend(crate::relay::profile_api_env(agent.as_str(), id, &api));
+    }
     env
+}
+
+/// 用这个账号启动时的参数：先叠全局中转（没声明 API 账号的家仍用它），再叠账号自己的 API 接入。
+/// 与 [`env_of`] 配对：每条启动路径拿到账号后，环境走 env_of、参数走这里，不再各自读中转设置。
+pub(crate) fn argv_of(agent: meowo_agent::AgentId, id: Option<&str>, argv: Vec<String>) -> Vec<String> {
+    let argv = crate::relay::augment_argv(agent, argv);
+    match id.and_then(|id| api_of(agent.as_str(), id).map(|api| (id, api))) {
+        Some((id, api)) => crate::relay::profile_api_argv(agent.as_str(), id, &api, argv),
+        None => argv,
+    }
+}
+
+/// 该账号的 API 接入配置（登录账号 → None）。id 先过 [`slug`] 口径：它会被拼进路径。
+pub(crate) fn api_of(agent: &str, id: &str) -> Option<crate::relay::ProfileApi> {
+    if slug(id) != id {
+        return None;
+    }
+    let raw = std::fs::read_to_string(api_path(agent, id)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// 当前启动会钉死的模型（见 `ProviderAccountPayload::pinned_model`）。旧全局中转优先，
+/// 与 [`argv_of`] 的叠加顺序一致。
+pub(crate) fn pinned_model(agent: meowo_agent::AgentId) -> Option<String> {
+    let settings = crate::settings::load_settings();
+    if let Some(rule) = settings.relay.rule(agent) {
+        return Some(rule.model.clone()).filter(|m| !m.trim().is_empty());
+    }
+    let cap = crate::relay::api_profile_cap(agent.as_str())?;
+    if cap.api_model_optional() {
+        return None;
+    }
+    let id = active_id(agent.as_str())?;
+    let api = api_of(agent.as_str(), &id)?;
+    crate::relay::named_secret(&crate::relay::profile_secret_key(agent.as_str(), &id))?;
+    Some(api.model).filter(|m| !m.trim().is_empty())
+}
+
+/// 新建会话能换的模型：只在钉死的是当前 API 账号的模型时给（旧全局中转钉死的不给）；
+/// 账号的模型排第一，再接中转报出来的其余模型。少于两个时为空：没得换，菜单照旧置灰。
+pub(crate) fn active_api_models(agent: meowo_agent::AgentId) -> Vec<String> {
+    let settings = crate::settings::load_settings();
+    if settings.relay.rule(agent).is_some() {
+        return Vec::new();
+    }
+    let Some(pinned) = pinned_model(agent) else { return Vec::new() };
+    let Some(api) = active_id(agent.as_str()).and_then(|id| api_of(agent.as_str(), &id)) else {
+        return Vec::new();
+    };
+    let mut out = vec![pinned];
+    for model in api.models.iter().map(|m| m.trim()).filter(|m| !m.is_empty()) {
+        if !out.iter().any(|m| m == model) {
+            out.push(model.to_string());
+        }
+    }
+    if out.len() < 2 { Vec::new() } else { out }
+}
+
+/// [`active_api_models`] 非空时，那个 API 账号的 id。
+pub(crate) fn active_api_models_id(agent: meowo_agent::AgentId) -> Option<String> {
+    if active_api_models(agent).is_empty() {
+        return None;
+    }
+    active_id(agent.as_str())
+}
+
+/// 当前活跃账号是不是 API 账号（用量、登录态显示据此改口径）。
+pub(crate) fn active_is_api(agent: &str) -> bool {
+    active_id(agent).is_some_and(|id| api_of(agent, &id).is_some())
+}
+
+/// 指定账号是不是 API 账号。`None`（默认账号）永远不是。
+pub(crate) fn is_api(agent: &str, id: Option<&str>) -> bool {
+    id.is_some_and(|id| api_of(agent, id).is_some())
+}
+
+/// API 账号没起名时显示的名字：地址的主机名。
+fn api_label(api: &crate::relay::ProfileApi) -> String {
+    url::Url::parse(api.base_url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_else(|| api.base_url.clone())
 }
 
 /// 某 profile 的安装实况（读它的登录态、给它接线都用它）。`None` = 默认账号或该 agent 不支持多账号。
@@ -356,6 +483,33 @@ pub(crate) struct ProfileView {
     /// 首次对齐时和默认账号冲突、留在账号目录里待用户处理的条目。默认账号恒为空。
     /// 之前只写日志（红队 1 问题 4）：用户不知道账号里有东西没合进来。
     pub(crate) set_aside: Vec<SetAside>,
+    /// 有值 = API 账号（此时 `account` 恒为 None，前端不按「未登录」处理）。
+    pub(crate) api: Option<ProfileApiView>,
+}
+
+/// API 账号给前端的样子：配置原样，密钥只说有没有（明文另走 [`get_profile_api_secret`]）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct ProfileApiView {
+    pub(crate) base_url: String,
+    pub(crate) model: String,
+    pub(crate) auth: String,
+    pub(crate) env_options: Vec<String>,
+    pub(crate) protocol: String,
+    /// 地址的主机名（卡片上显示用）。
+    pub(crate) host: String,
+    pub(crate) has_secret: bool,
+}
+
+fn api_view(agent: &str, id: &str, api: &crate::relay::ProfileApi) -> ProfileApiView {
+    ProfileApiView {
+        base_url: api.base_url.clone(),
+        model: api.model.clone(),
+        auth: api.auth.clone(),
+        protocol: api.protocol.clone(),
+        env_options: api.env_options.clone(),
+        host: api_label(api),
+        has_secret: crate::relay::named_secret(&crate::relay::profile_secret_key(agent, id)).is_some(),
+    }
 }
 
 /// 一项留存的冲突。
@@ -529,11 +683,17 @@ pub(crate) const ACTIVE_PROFILE_CHANGED: &str = "active-profile-changed";
 
 fn notify_active_profile_changed(app: &tauri::AppHandle, provider: &str) {
     use tauri::Emitter;
+    after_active_profile_changed(provider);
+    let _ = app.emit(ACTIVE_PROFILE_CHANGED, provider);
+}
+
+/// 活跃账号变了之后、不依赖窗口的收尾：终端页签的 claude 指针、按账号缓存的用量。
+/// 启动迁移时还没有窗口，只走这一段。
+pub(crate) fn after_active_profile_changed(provider: &str) {
     if provider == meowo_agent::id::CLAUDE.as_str() {
         crate::shell_claude::write_pointer();
     }
     crate::account::forget_profile_usage(provider);
-    let _ = app.emit(ACTIVE_PROFILE_CHANGED, provider);
 }
 
 /// 该 agent 不支持多账号（antigravity）→ **只返回默认账号一条**，前端据此不给「添加账号」入口。
@@ -561,6 +721,7 @@ pub(crate) async fn list_profiles(provider: String) -> Vec<ProfileView> {
                 .unwrap_or_default(),
             active: default_active,
             set_aside: Vec::new(),
+            api: None,
             account: {
                 let a = plugin
                     .resolve()
@@ -573,20 +734,31 @@ pub(crate) async fn list_profiles(provider: String) -> Vec<ProfileView> {
             },
         }];
 
-        // 不支持多账号的 agent 到此为止——绝不列出无从生效的 profile。
-        if plugin.profile().is_none() {
+        // 既没有账号目录、也不能建 API 账号的 agent 到此为止——绝不列出无从生效的 profile。
+        let login_profiles = plugin.profile().is_some();
+        if !login_profiles && crate::relay::api_profile_cap(&provider).is_none() {
             return out;
         }
 
         for p in s.profiles.get(&provider).into_iter().flatten() {
             let is_active = active.as_deref() == Some(p.id.as_str());
-            let account =
-                installation_of(id, &p.id).and_then(|inst| crate::account::account_in(id, &inst));
+            // API 账号不读登录态：目录里即便残留着旧凭据，启动时也是注入的 Key 说了算。
+            let api = api_of(&provider, &p.id);
+            // 没有账号目录的家只认 API 账号（配置文件丢了的残留不列，列出来也切不过去）。
+            if !login_profiles && api.is_none() {
+                continue;
+            }
+            let account = if api.is_some() {
+                None
+            } else {
+                installation_of(id, &p.id).and_then(|inst| crate::account::account_in(id, &inst))
+            };
             out.push(ProfileView {
                 id: Some(p.id.clone()),
                 name: p.name.clone(),
                 active: is_active,
                 set_aside: set_aside_for(&provider, &p.id),
+                api: api.as_ref().map(|api| api_view(&provider, &p.id, api)),
                 account: if is_active {
                     crate::account::with_cached_plan(id, account)
                 } else {
@@ -615,16 +787,42 @@ fn coded(code: &str, detail: impl std::fmt::Display) -> String {
 /// 目录名取 `account`、`account-2`…，展示名存空串。登录没完成时由前端把这个空账号撤掉。
 #[tauri::command]
 pub(crate) async fn create_profile(provider: String, name: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || create_profile_sync(&provider, &name, None))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+pub(super) fn create_profile_sync(provider: &str, name: &str, api: Option<crate::relay::ProfileApi>) -> Result<String, String> {
+    let provider = provider.to_string();
+    let name = name.to_string();
+    {
         let plugin = meowo_agent::by_id(&provider).ok_or("未知 agent")?;
         let agent = plugin.id();
-        let spec = plugin.profile().ok_or("该 agent 不支持多账号")?;
+        // 没有账号目录的家只能建 API 账号：账号根目录里只放接入配置，不建数据目录、不接线、
+        // 不同步——它和默认账号用的是同一个数据目录，同步就是自己拷自己。
+        let spec = plugin.profile();
+        if spec.is_none() && (api.is_none() || crate::relay::api_profile_cap(&provider).is_none()) {
+            return Err("该 agent 不支持多账号".into());
+        }
 
+        // 读不到库（极少见）就只避开现存账号，不挡建账号。
+        let used = crate::open_store(&crate::db_path())
+            .ok()
+            .and_then(|store| store.profile_ids_in_use(&provider).ok())
+            .unwrap_or_default();
         let created = crate::settings::update_settings(|s| {
             let existing = s.profiles.entry(provider.clone()).or_default();
             let base = if name.trim().is_empty() { "account".to_string() } else { slug(&name) };
-            let id = unique_id(existing, &base);
+            let id = unique_id(existing, &used, &base);
             let root = profile_root(&provider, &id);
+            let Some(spec) = spec else {
+                std::fs::create_dir_all(&root).map_err(|e| coded("profile/create-dir-failed", e))?;
+                if let Some(api) = &api {
+                    write_api(&provider, &id, api)?;
+                }
+                existing.push(Profile { id: id.clone(), name: name.trim().to_string() });
+                return Ok(id);
+            };
             for dir in spec.dirs(&root) {
                 std::fs::create_dir_all(&dir).map_err(|e| coded("profile/create-dir-failed", e))?;
             }
@@ -632,6 +830,9 @@ pub(crate) async fn create_profile(provider: String, name: String) -> Result<Str
                 eprintln!(
                     "Meowo profile[{provider}/{id}]: 接线未完成（{reason:?}），可稍后手动修复"
                 );
+            }
+            if let Some(api) = &api {
+                write_api(&provider, &id, api)?;
             }
             sync_user_extensions(&provider, &id);
             existing.push(Profile { id: id.clone(), name: name.trim().to_string() });
@@ -648,9 +849,7 @@ pub(crate) async fn create_profile(provider: String, name: String) -> Result<Str
             crate::browser_agent::sync_mcp_files();
         }
         created
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    }
 }
 
 /// 给账号改名。`id = None` → **默认账号**（它的名字单独存在 `default_profile_names` 里）。
@@ -752,7 +951,22 @@ pub(crate) async fn delete_profile(
     id: String,
 ) -> Result<(), String> {
     let changed = provider.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || remove_profile_sync(&provider, &id))
+        .await
+        .map_err(|e| e.to_string())?;
+    if result.is_ok() {
+        notify_active_profile_changed(&app, &changed);
+    }
+    result
+}
+
+/// 删除账号的同步实现（[`delete_profile`] 与新建 API 账号失败时的回滚共用）。
+pub(super) fn remove_profile_sync(provider: &str, id: &str) -> Result<(), String> {
+    let provider = provider.to_string();
+    let id = id.to_string();
+    {
+        // 目录删掉之前先看它是不是 API 账号（配置文件就在目录里）。
+        let was_api = api_of(&provider, &id).is_some();
         let (removed, was_active) = crate::settings::update_settings(|s| {
             let list = s.profiles.get_mut(&provider).ok_or("没有这个账号")?;
             let pos = list.iter().position(|p| p.id == id).ok_or("没有这个账号")?;
@@ -791,14 +1005,15 @@ pub(crate) async fn delete_profile(
                 crate::account::clear_cached_usage(agent.id());
             }
         }
+        // API 账号的密钥跟着账号走：账号没了，留在加密存储里的 Key 再也没有入口能看到或删掉。
+        crate::profile::compat::forget(&provider, &id);
+        if was_api {
+            if let Err(e) = crate::relay::set_named_secret(&crate::relay::profile_secret_key(&provider, &id), "") {
+                eprintln!("Meowo profile[{provider}/{id}]: 删除 API 密钥未完成：{e}");
+            }
+        }
         Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    if result.is_ok() {
-        notify_active_profile_changed(&app, &changed);
     }
-    result
 }
 
 /// 「改用系统默认」：把这个账号留存的冲突项（[`set_aside_in`] 列出的那些）整个**移走**到
@@ -857,199 +1072,10 @@ fn archive_items(items: &[SetAside], dest: &std::path::Path) -> Result<usize, St
     Ok(items.len())
 }
 
-/// 把一个账号**合并进默认账号**：数据目录递归并入、会话改挂默认账号、账号从设置移除。
-///
-/// 与删除账号的根本区别是**数据全留下**。安全约束（顺序不能换）：
-/// 1. 文件合并用**不覆盖**语义——目标已存在的一律跳过，默认账号的凭据/配置天然不会被碰；
-///    `history.jsonl` 特判为按行追加去重。任何一步失败整体中止，settings/DB 都不动。
-/// 2. 文件并入完成后才把会话改挂默认账号、从 settings 移除 profile。
-/// 3. 最后 best-effort 删 profile 目录——数据在默认目录已有副本，删不掉只是残留，无害。
-#[tauri::command]
-pub(crate) async fn merge_profile_into_default(
-    app: tauri::AppHandle,
-    provider: String,
-    id: String,
-) -> Result<(), String> {
-    let changed = provider.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || merge_into_default(&provider, &id))
-        .await
-        .map_err(|e| e.to_string())?;
-    if result.is_ok() {
-        notify_active_profile_changed(&app, &changed);
-    }
-    result
-}
-
-/// 合并的同步实现（命令只是它的 spawn_blocking 包装；集成测试直接调它）。
-pub fn merge_into_default(provider: &str, id: &str) -> Result<(), String> {
-    let plugin = meowo_agent::by_id(provider).ok_or("未知 agent")?;
-    // profile 必须在册且目录还在（同 exists 的口径：防「设置里有、目录没了」的半态）。
-    if !exists(provider, id) {
-        return Err("没有这个账号".to_string());
-    }
-    // 进行中的会话 reporter 仍会把 profile id 写回 sessions.profile——此刻合并会让它们
-    // 变成设置里查不到的幽灵账号，先请用户结束这些会话。
-    let store = crate::open_store(&crate::db_path())?;
-    let live = store
-        .profile_live_session_count(id)
-        .map_err(|e| e.to_string())?;
-    if live > 0 {
-        return Err(coded("profile/has-live-sessions", live));
-    }
-
-    let src = data_dir(provider, Some(id)).ok_or("找不到该账号的数据目录")?;
-    let dst = data_dir(provider, None).ok_or("找不到默认账号的数据目录")?;
-    // 文件合并失败 → 整体中止：settings/DB 尚未动，重试不会有半态。
-    merge_dir_no_overwrite(&src, &dst)?;
-
-    // 数据已并入，再把会话归属并过去。
-    store
-        .rehome_profile_sessions(id)
-        .map_err(|e| e.to_string())?;
-    crate::settings::update_settings(|s| {
-        let list = s.profiles.get_mut(provider).ok_or("没有这个账号")?;
-        let pos = list.iter().position(|p| p.id == id).ok_or("没有这个账号")?;
-        list.remove(pos);
-        if s.active_profile.get(provider).is_some_and(|a| a == id) {
-            s.active_profile.remove(provider);
-        }
-        Ok(())
-    })?;
-    // 用量缓存按 agent 分键、不按 profile：账号集合变了，那份额度的归属就说不清了
-    // （与 set_active_profile 清缓存同理由）。
-    crate::account::clear_cached_usage(plugin.id());
-
-    // best-effort 删 profile 目录：merge_dir_no_overwrite 已保证会话日志无损并入
-    // （前缀取超集、真分叉存 .bak 侧车），此刻删源目录不会销毁任何唯一副本。
-    let root = profile_root(provider, id);
-    if root.is_dir() {
-        if let Err(e) = std::fs::remove_dir_all(&root) {
-            eprintln!(
-                "Meowo profile[{provider}/{id}]: 合并后删除账号目录失败（数据已并入默认账号，残留目录无害）：{e}"
-            );
-        }
-    }
-    Ok(())
-}
-
-/// 递归把 `src` 并入 `dst`，**不覆盖**：目标已存在的文件一律跳过。
-/// 两类例外（都是追加式日志，跳过等于丢数据）：
-/// - `history.jsonl`：目标已存在时按行追加去重（两边的会话历史都保住）；
-/// - 其余 `*.jsonl`（transcript 等会话日志）：走 [`merge_jsonl_no_loss`] 的无损消解。
-///   跨 profile 恢复会在默认目录留下同名**陈旧**副本（`sync_claude_session_files` 的
-///   拷贝产物），若按「已存在即跳过」处理，唯一含有后续消息的新副本就永远并不过来，
-///   随后的删目录把它销毁——对话历史被不可逆地截断到陈旧副本。
-fn merge_dir_no_overwrite(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
-    // 目标根目录可能压根不存在：`data_dir(provider, None)` 只算路径、不建目录，一个从没在
-    // 默认账号下跑过该 agent 的用户点「合并进默认账号」时，~/.claude 就是不存在的。
-    // 下面只为**子**目录建目录，成不成于是取决于 read_dir 先吐出目录还是文件——先目录就
-    // 顺带建出来了，先文件就 fs::copy 报「系统找不到指定的路径」。这一行把它定死。
-    std::fs::create_dir_all(dst).map_err(|e| coded("profile/create-dir-failed", e))?;
-    for entry in std::fs::read_dir(src).map_err(|e| coded("profile/read-dir-failed", e))? {
-        let entry = entry.map_err(|e| coded("profile/read-dir-failed", e))?;
-        let name = entry.file_name();
-        let from = entry.path();
-        let to = dst.join(&name);
-        // 链接（junction / 符号链接）不合并：账号里的链接是共享 skill 时建的（见 [`share`]），
-        // 指向默认目录本身。活链接跟进去等于拿默认目录跟自己合并；死链接会走到下面的
-        // fs::copy，报「拒绝访问」，整个合并中止（做空审查问题 1）。
-        if entry.file_type().is_ok_and(|t| t.is_symlink()) {
-            continue;
-        }
-        if from.is_dir() {
-            if !to.exists() {
-                std::fs::create_dir_all(&to).map_err(|e| coded("profile/create-dir-failed", e))?;
-            }
-            merge_dir_no_overwrite(&from, &to)?;
-        } else if name == "history.jsonl" && to.is_file() {
-            merge_history_jsonl(&from, &to)?;
-        } else if to.is_file() && name.to_string_lossy().ends_with(".jsonl") {
-            merge_jsonl_no_loss(&from, &to)?;
-        } else if !to.exists() {
-            // 目标没有才复制——默认账号的凭据/配置绝不会被覆盖。
-            std::fs::copy(&from, &to)
-                .map_err(|e| coded("profile/copy-failed", format!("{}: {e}", from.display())))?;
-        }
-    }
-    Ok(())
-}
-
-/// 追加式日志（`*.jsonl`）同名冲突的**无损**消解：
-/// - 一方是另一方的前缀（同一会话的不同进度快照）→ 目标保留/换成超集，零丢失；
-/// - 真分叉（两边各自长出了内容）→ 目标不动，源侧完整存为 `.merge-conflict.bak`
-///   侧车。合并后删除 profile 目录不再可能销毁唯一副本；`.bak` 不以 `.jsonl` 结尾，
-///   不会被 claude 的 transcript 扫描（按 `<sid>.jsonl` 命名）误认。
-pub(super) fn merge_jsonl_no_loss(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
-    let read = |p: &std::path::Path| {
-        std::fs::read(p)
-            .map_err(|e| coded("profile/read-file-failed", format!("{}: {e}", p.display())))
-    };
-    let src = read(from)?;
-    let dst = read(to)?;
-    if dst.len() >= src.len() && dst.starts_with(&src) {
-        return Ok(()); // 目标已是超集（或相同），源无新内容。
-    }
-    if src.starts_with(&dst) {
-        // 源是目标的续写（目标停在陈旧副本）：用超集覆盖——旧内容一字节不少。
-        std::fs::copy(from, to)
-            .map_err(|e| coded("profile/copy-failed", format!("{}: {e}", from.display())))?;
-        return Ok(());
-    }
-    // 真分叉：哪边都不能丢。默认侧优先保位，源侧存侧车（重名时递增序号，不覆盖旧侧车）。
-    let name = to
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let mut bak = to.with_file_name(format!("{name}.merge-conflict.bak"));
-    let mut n = 1;
-    while bak.exists() {
-        n += 1;
-        bak = to.with_file_name(format!("{name}.merge-conflict-{n}.bak"));
-    }
-    std::fs::copy(from, &bak)
-        .map_err(|e| coded("profile/copy-failed", format!("{}: {e}", from.display())))?;
-    Ok(())
-}
-
-/// history.jsonl 特判：把源文件里**目标还没有的行**追加到目标末尾（按整行去重，保住两边历史）。
-fn merge_history_jsonl(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
-    let existing = std::fs::read_to_string(dst)
-        .map_err(|e| coded("profile/read-file-failed", format!("history.jsonl: {e}")))?;
-    // mut + insert 判重：源文件**自己**也可能有重复行（两个 profile 从同一份历史分叉出来，
-    // 各自又追加过同样的命令）。只对着目标查的话，那些行会被原样追加两遍。
-    let mut known: std::collections::HashSet<&str> = existing.lines().collect();
-    let incoming = std::fs::read_to_string(src)
-        .map_err(|e| coded("profile/read-file-failed", format!("history.jsonl: {e}")))?;
-    let mut append = String::new();
-    // 目标末尾没有换行时先补一个，否则追加的第一行会黏在既有末行上。
-    if !existing.is_empty() && !existing.ends_with('\n') {
-        append.push('\n');
-    }
-    for line in incoming.lines() {
-        // insert 返回 false = 这行已经见过（目标里有，或本次已追加过一次）。
-        if line.is_empty() || !known.insert(line) {
-            continue;
-        }
-        append.push_str(line);
-        append.push('\n');
-    }
-    if append.is_empty() {
-        return Ok(());
-    }
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(dst)
-        .map_err(|e| coded("profile/write-file-failed", format!("history.jsonl: {e}")))?;
-    file.write_all(append.as_bytes())
-        .map_err(|e| coded("profile/write-file-failed", format!("history.jsonl: {e}")))?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::merge::merge_dir_no_overwrite;
 
     /// id 会被拼进文件系统路径——`../` 这类输入必须在这里就被折平，否则接线会写到用户目录之外。
     /// 会让「这家当前用的是哪个账号」变掉的三条路径，都要清用量缓存再通知窗口：缓存按 agent 存，
@@ -1057,9 +1083,10 @@ mod tests {
     /// 这里按源码核对三处都在。
     #[test]
     fn every_path_that_changes_the_active_profile_clears_cached_usage() {
-        let source = include_str!("mod.rs");
-        let production = source.split("#[cfg(test)]").next().unwrap();
-        for name in ["async fn set_active_profile(", "async fn delete_profile(", "pub fn merge_into_default("] {
+        // 合并进默认账号在 merge.rs 里。
+        let source = [include_str!("mod.rs"), include_str!("merge.rs")].map(|s| s.split("#[cfg(test)]").next().unwrap()).concat();
+        let production = source.as_str();
+        for name in ["async fn set_active_profile(", "fn remove_profile_sync(", "pub fn merge_into_default("] {
             let start = production.find(name).unwrap_or_else(|| panic!("找不到 {name}"));
             let body = &production[start..];
             let end = body[1..].find("
@@ -1118,9 +1145,11 @@ mod tests {
                 name: "工作2".into(),
             },
         ];
-        assert_eq!(unique_id(&existing, "personal"), "personal");
-        assert_eq!(unique_id(&existing, "work"), "work-3");
-        assert_eq!(unique_id(&[], "work"), "work");
+        assert_eq!(unique_id(&existing, &[], "personal"), "personal");
+        assert_eq!(unique_id(&existing, &[], "work"), "work-3");
+        assert_eq!(unique_id(&[], &[], "work"), "work");
+        // 删掉的账号 id 还留在会话记录里：不复用。
+        assert_eq!(unique_id(&[], &["account".into(), "account-2".into()], "account"), "account-3");
     }
 
     /// 活跃 id 指向一个**已被删除**的 profile → 必须退回默认账号。

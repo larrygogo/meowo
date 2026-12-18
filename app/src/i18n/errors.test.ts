@@ -3,7 +3,7 @@ import { formatBackendError } from "./errors";
 
 describe("formatBackendError", () => {
   it("Lead 发布错误有双语映射且不冒称答复已保存", () => {
-    const codes = ["gate_unreadable", "publication_unreadable", "publication_invalid", "publication_history_missing", "publication_too_large", "publication_write_failed", "publication_busy", "publication_initialize_required", "answer_too_large", "gate_id_reused", "decision_unconsumed", "command_invalid", "task_missing"];
+    const codes = ["gate_unreadable", "publication_unreadable", "publication_invalid", "publication_history_missing", "publication_too_large", "publication_write_failed", "publication_busy", "gate_unpublished", "answer_too_large", "gate_id_reused", "decision_unconsumed", "command_invalid", "task_missing"];
     for (const code of codes) {
       const reason = `lead/${code}`;
       const zh = formatBackendError(reason, "zh-CN");

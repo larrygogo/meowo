@@ -31,7 +31,7 @@ export type ChatSlashRow = {
   mode?: { option: string; choice: string };
 };
 
-export type ChatHostCommand = "model" | "effort" | "mode" | "clear" | "compact" | "fork" | "resume" | "usage";
+export type ChatHostCommand = "model" | "effort" | "mode" | "clear" | "compact" | "fork" | "undo" | "resume" | "usage";
 
 export type ChatSlashText = {
   model: string;
@@ -41,6 +41,7 @@ export type ChatSlashText = {
   clear: string;
   compact: string;
   fork: string;
+  undo?: string;
   resume: string;
   usage: string;
 };
@@ -50,6 +51,8 @@ export type ChatSlashOptions = {
   modes: readonly ChatModeCommand[];
   /** Agent 支持分叉（ChatHistoryDto.acpFork）。 */
   fork: boolean;
+  /** Agent 支持原位撤回上一轮（ChatHistoryDto.chatUndo）。 */
+  undo?: boolean;
   /** 插件声明了 `/usage`。 */
   usage: boolean;
   /** Agent 还没报目录时垫底的命令（终端那份命令表，只取用户级、项目级）。 */
@@ -75,6 +78,7 @@ export function chatSlashRows(reported: ChatCommandDto[] | undefined, opts: Chat
     { name: "/clear", description: text.clear, kind: "command", host: "clear" },
     { name: "/compact", description: text.compact, kind: "command", host: "compact" },
     ...(opts.fork ? [{ name: "/fork", description: text.fork, kind: "command" as const, host: "fork" as const }] : []),
+    ...(opts.undo ? [{ name: "/undo", description: text.undo ?? "", kind: "command" as const, host: "undo" as const }] : []),
     { name: "/resume", description: text.resume, kind: "command", host: "resume" },
     ...(opts.usage ? [{ name: "/usage", description: text.usage, kind: "command" as const, host: "usage" as const }] : []),
   ];

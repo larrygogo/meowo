@@ -2,25 +2,15 @@
 // 面板、源代码管理都要用这份菜单，原先直接从 GitDiffView 引，等于把整个改动面板（连同
 // rehype-raw 的 HTML 解析器）静态拖进对话窗主 chunk，ChatWindow 那里的懒加载形同虚设
 // （vite 构建警告「GitDiffView is dynamically imported … but also statically imported」）。
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
-} from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { listFileOpeners, openPathWith, revealPathInFileManager, type FileOpenerDto } from "../../api";
-import { pushEscLayer } from "../../escLayers";
-import { restoreFocus, useFocusOrigin } from "../../focusRestore";
 import { useT } from "../../i18n";
+import { ContextMenu as PathMenu, type ContextMenuItem as PathMenuItem } from "../ContextMenu";
 import type { Dict } from "../../i18n/zh";
 import { Icon } from "../../icons/Icon";
 import { icAt, icCode, icCopy } from "../../icons/glyphs.chat";
-import { icFolderOpen, icMore } from "../../icons/glyphs";
-import { icAppWindow, icExternal } from "../../icons/glyphs.scm";
+import { icFolderOpen, icMore, icExternal } from "../../icons/glyphs";
+import { icAppWindow } from "../../icons/glyphs.scm";
 
 /** cwd + rel 拼绝对路径（复制路径用）：cwd 是本机形态，Windows 下 rel 的正斜杠翻成反斜杠。 */
 export function joinAbsPath(cwd: string, rel: string): string {
@@ -71,7 +61,7 @@ export function useFileOpeners(cwd: string, rel: string | null): FileOpenerDto[]
   return openers;
 }
 
-export type PathMenuItem = { key: string; label: string; icon: ReactNode; onSelect: () => void; /** 右侧的快捷键提示。 */ hint?: string };
+export { PathMenu, type PathMenuItem };
 
 /** 路径菜单里的「添加到对话」：把相对路径插进输入框（ChatWindow 经 SidePanel 提供，照 Kimi Code
  *  文件树的同名项）。没人提供（手机页、老的 GitDiffView 面板）就不出这一项。 */
@@ -122,115 +112,6 @@ export function buildPathMenuItems(
       onSelect: () => void openPathWith(cwd, rel, "default").catch(() => {}),
     },
   ];
-}
-
-/** 路径操作菜单：fixed 定位 + 钳位，点外/Esc/失焦/滚动关闭，roving focus——
- *  行为对齐 CardContextMenu（那份注释里的踩坑理由这里全部适用，不再复述）。 */
-export function PathMenu({ x, y, items, onClose }: {
-  x: number;
-  y: number;
-  items: (PathMenuItem | "sep")[];
-  onClose: () => void;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  // 打开前的焦点（「更多操作」按钮）在渲染阶段记，同 AppModal（walkthrough P-2）。
-  const prev = useFocusOrigin();
-  const [pos, setPos] = useState({ left: x, top: y });
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const pad = 4;
-    setPos({
-      left: Math.max(pad, Math.min(x, window.innerWidth - el.offsetWidth - pad)),
-      top: Math.max(pad, Math.min(y, window.innerHeight - el.offsetHeight - pad)),
-    });
-  }, [x, y]);
-  useEffect(() => {
-    const clickAway = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    const ctxAway = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) onClose();
-    };
-    const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      onClose();
-    };
-    const closeOnScroll = (e: Event) => {
-      if (ref.current && e.target instanceof Node && ref.current.contains(e.target)) return;
-      onClose();
-    };
-    const popLayer = pushEscLayer();
-    document.addEventListener("click", clickAway, true);
-    document.addEventListener("contextmenu", ctxAway, true);
-    document.addEventListener("keydown", key);
-    window.addEventListener("blur", onClose);
-    window.addEventListener("scroll", closeOnScroll, true);
-    return () => {
-      popLayer();
-      document.removeEventListener("click", clickAway, true);
-      document.removeEventListener("contextmenu", ctxAway, true);
-      document.removeEventListener("keydown", key);
-      window.removeEventListener("blur", onClose);
-      window.removeEventListener("scroll", closeOnScroll, true);
-    };
-  }, [onClose]);
-  useEffect(() => {
-    ref.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-    return () => {
-      // 「更多操作」按钮在菜单收起后 display:none（行失去 focus-within、aria-expanded 变 false），直接 focus()
-      // 无效，焦点落到 body（walkthrough P-11，wk3b-rowmore）。restoreFocus 先点亮同一行再还给它。
-      // eslint-disable-next-line react-hooks/exhaustive-deps -- 关闭时读当下的菜单节点判断焦点在不在菜单里；节点挂载期内不变，读当下值与挂载时快照等价
-      if (document.activeElement === document.body || ref.current?.contains(document.activeElement)) {
-        restoreFocus(prev);
-      }
-    };
-  }, [prev]);
-  const onMenuKeyDown = (e: ReactKeyboardEvent) => {
-    const nodes = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
-    if (nodes.length === 0) return;
-    const cur = nodes.indexOf(document.activeElement as HTMLElement);
-    let next: number;
-    if (e.key === "ArrowDown") next = cur >= 0 ? (cur + 1) % nodes.length : 0;
-    else if (e.key === "ArrowUp") next = cur >= 0 ? (cur - 1 + nodes.length) % nodes.length : nodes.length - 1;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = nodes.length - 1;
-    else if ((e.key === "Enter" || e.key === " ") && cur >= 0) {
-      e.preventDefault();
-      (document.activeElement as HTMLElement).click();
-      return;
-    } else return;
-    e.preventDefault();
-    nodes[next]?.focus();
-  };
-  return (
-    <div ref={ref} className="ctx-menu" role="menu" style={pos} onClick={(e) => e.stopPropagation()} onKeyDown={onMenuKeyDown}>
-      {items.map((item, index) =>
-        item === "sep" ? (
-          <div key={`sep-${index}`} className="ctx-sep" role="separator" />
-        ) : (
-          <button
-            key={item.key}
-            type="button"
-            role="menuitem"
-            className="ctx-item"
-            onClick={() => {
-              item.onSelect();
-              onClose();
-            }}
-          >
-            {item.icon}
-            {item.label}
-            {item.hint && <kbd className="ctx-hint">{item.hint}</kbd>}
-          </button>
-        ),
-      )}
-    </div>
-  );
 }
 
 /** 树行/结果行右键菜单：按需拉该文件类型的打开方式清单（目录不拉——只有

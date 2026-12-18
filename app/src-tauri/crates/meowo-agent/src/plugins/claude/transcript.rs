@@ -164,6 +164,41 @@ fn text_from_content(value: &serde_json::Value) -> String {
         .unwrap_or_default()
 }
 
+/// 工具回执正文。回执里带了内嵌图片块时，CC 会给每张图再补一个只有
+/// `[Image: source: <会话目录>\tool-results\mcp-*-blob-*.png]` 的文字块（告诉模型图另存在哪，
+/// 2026-12-08 kimi-cu 截图实测）。图已经由图片块落进 images/tool/ 并出引用行
+/// （见 [`tool_result_image_refs`]），这些补充块不进正文：否则同一张图出两次，
+/// 而且那个路径在 Meowo 可读目录之外，前端只能显示成坏图。
+fn tool_result_text(content: &serde_json::Value) -> String {
+    let Some(parts) = content.as_array() else {
+        return text_from_content(content);
+    };
+    let has_image = parts
+        .iter()
+        .any(|part| part.get("type").and_then(|x| x.as_str()) == Some("image"));
+    if !has_image {
+        return text_from_content(content);
+    }
+    let kept: Vec<serde_json::Value> = parts
+        .iter()
+        .filter(|part| {
+            let text = part
+                .as_str()
+                .or_else(|| part.get("text").and_then(|v| v.as_str()));
+            !text.is_some_and(is_image_ref_only)
+        })
+        .cloned()
+        .collect();
+    text_from_content(&serde_json::Value::Array(kept))
+}
+
+/// 整段只有图片引用行（可以多行、可以带空行），没有别的文字。
+fn is_image_ref_only(text: &str) -> bool {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty()).peekable();
+    lines.peek().is_some()
+        && lines.all(|line| line.starts_with("[Image") && line.contains(": source: ") && line.ends_with(']'))
+}
+
 fn compact_json(value: Option<&serde_json::Value>, max: usize) -> String {
     let mut s = value
         .map(|v| {
@@ -753,7 +788,7 @@ fn parse_events(line: &str, allow_sidechain: bool) -> Vec<TranscriptEvent> {
                                 }
                             }),
                         Some("tool_result") => {
-                            let text = text_from_content(
+                            let text = tool_result_text(
                                 block.get("content").unwrap_or(&serde_json::Value::Null),
                             );
                             // 后台委派的启动回执(`Async agent launched…`)标 running——
@@ -1203,6 +1238,7 @@ const LOOP_STOPPED_PREFIX: &str = "Loop stopped";
 struct ParseState {
     custom: Option<String>,
     ai: Option<String>,
+    last_reply_model: Option<String>,
     last_text: Option<(String, bool)>, // (正文, model 是否 <synthetic>)
     /// 最近一条正文之后会话又往前走了（用户发了新的一句、模型又出了 thinking/工具调用）。
     /// 错误只认「停在末尾」的那一条：CC 把 API 错误写成一条 synthetic 正文就结束回合，
@@ -1212,6 +1248,14 @@ struct ParseState {
     /// 预览仍取 last_text，不受它影响。
     moved_on: bool,
     last_usage: Option<u64>,           // 最近一条 assistant 的上下文已用 token
+    /// 主链累计的 token 去向。
+    tokens: crate::transcript::TokenTotals,
+    /// 上一次记账的调用：(message id, [未缓存输入, 读缓存, 写缓存, 输出])。CC 把一次回复按内容块
+    /// 拆成几行写，每行带同一份 usage；同 id 的后一行替换前一行，不重复累加。
+    /// 第三项是那一行的时间（没有时间的行为 None，不进时间线）。
+    last_call: Option<(String, [u64; 4], Option<i64>)>,
+    /// `tokens` 按时间分桶。
+    timeline: crate::transcript::TokenTimeline,
     /// 已发启动回执、尚无结局信号的后台任务 id（Agent 委派的 agentId / 后台 Bash 的
     /// shell id）。结局信号有三形:
     /// user 行的 task-notification、排队送入的通知(queue-operation/attachment)、
@@ -1227,6 +1271,61 @@ struct ParseState {
 }
 
 impl ParseState {
+    /// 一条 assistant 行的用量记进累计。同一 message id 的多行只算最后一行。
+    fn fold_call_usage(&mut self, v: &serde_json::Value, u: &serde_json::Value) {
+        let g = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+        let call = [
+            g("input_tokens"),
+            g("cache_read_input_tokens"),
+            g("cache_creation_input_tokens"),
+            g("output_tokens"),
+        ];
+        if call.iter().all(|n| *n == 0) {
+            return;
+        }
+        let id = v
+            .get("message")
+            .and_then(|m| m.get("id"))
+            .and_then(|x| x.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let at = v
+            .get("timestamp")
+            .and_then(|x| x.as_str())
+            .and_then(crate::codec::iso8601_to_unix_ms);
+        if let Some((prev_id, prev, prev_at)) = &self.last_call {
+            if !id.is_empty() && *prev_id == id {
+                self.tokens.sub_call(prev[0], prev[1], prev[2], prev[3]);
+                if let Some(t) = prev_at {
+                    self.timeline.sub(*t, *prev);
+                }
+            }
+        }
+        self.tokens.add_call(call[0], call[1], call[2], call[3]);
+        // fork 出来的会话开头复制了父会话的对话：用量已经记在父会话名下，时间线再算一遍，
+        // 按账号汇总时就成了双份。会话自身的累计（上下文、费用口径）照旧。复制行有两种标记：
+        // `/branch` 带 `forkedFrom`；`--fork-session`（Meowo 对话里的 /fork）带 `requestSessionId`
+        // 且不等于本行的 `sessionId`，fork 自己的调用没有这个字段（2.1.332–2.1.340 真机日志）。
+        let str_of = |k: &str| v.get(k).and_then(|x| x.as_str());
+        let copied = v.get("forkedFrom").is_some()
+            || str_of("requestSessionId").is_some_and(|req| str_of("sessionId").is_some_and(|own| own != req));
+        let timeline_at = at.filter(|_| !copied);
+        if let Some(t) = timeline_at {
+            self.timeline.add(t, call);
+        }
+        self.last_call = Some((id, call, timeline_at));
+        if let Some(ms) = at {
+            self.tokens.last_call_ms = Some(ms);
+        }
+        let cc = u.get("cache_creation");
+        let ttl = |k: &str| cc.and_then(|c| c.get(k)).and_then(|x| x.as_u64()).unwrap_or(0);
+        if ttl("ephemeral_1h_input_tokens") > 0 {
+            self.tokens.cache_ttl_secs = Some(3600);
+        } else if ttl("ephemeral_5m_input_tokens") > 0 {
+            self.tokens.cache_ttl_secs = Some(300);
+        }
+    }
+
     /// 折叠一行 JSONL：只关心 title / assistant / 后台任务信号行，其它快速跳过（不解析）。
     fn fold_line(&mut self, line: &str) {
         let has_title = line.contains("-title");
@@ -1247,6 +1346,24 @@ impl ParseState {
             || line.contains(WAKEUP_SCHEDULED_PREFIX)
             || line.contains(LOOP_STOPPED_PREFIX)
             || line.contains("resumedAgentId");
+        // 压缩边界：旧前缀的缓存从此作废，卡片的「缓存还剩多久 / 下一条要重写多少」改按压缩后的大小算。
+        // 只认 system 行：正文或工具输出里提到这个词的 assistant / user 行照常往下走。
+        if line.contains("\"compact_boundary\"") && line.contains("\"system\"") {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                if v.get("type").and_then(|x| x.as_str()) == Some("system")
+                    && v.get("subtype").and_then(|x| x.as_str()) == Some("compact_boundary")
+                {
+                    self.tokens.last_prompt = v
+                        .get("compactMetadata")
+                        .and_then(|m| m.get("postTokens"))
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0);
+                    self.tokens.last_call_ms = None;
+                    self.last_call = None;
+                    return;
+                }
+            }
+        }
         if !has_title && !has_assistant && !has_task_signal && !user_prompt {
             return;
         }
@@ -1275,6 +1392,15 @@ impl ParseState {
                 }
             }
             Some("assistant") => {
+                if v.get("isSidechain").and_then(|x| x.as_bool()) != Some(true) {
+                    if let Some(model) = v.pointer("/message/model")
+                        .and_then(|value| value.as_str())
+                        .map(str::trim)
+                        .filter(|model| !model.is_empty() && *model != "<synthetic>")
+                    {
+                        self.last_reply_model = Some(model.to_owned());
+                    }
+                }
                 // 上下文已用量：每条 assistant（含纯 tool_use）都带 usage，取最新一条。
                 if let Some(u) = v.get("message").and_then(|m| m.get("usage")) {
                     let g = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
@@ -1284,6 +1410,9 @@ impl ParseState {
                         + g("output_tokens");
                     if used > 0 {
                         self.last_usage = Some(used);
+                    }
+                    if v.get("isSidechain").and_then(|x| x.as_bool()) != Some(true) {
+                        self.fold_call_usage(&v, u);
                     }
                 }
                 // 取该 assistant 消息 content 数组里所有 text 块，空格拼接（对齐 moshi）；无 text 块则 None（如纯 tool_use）。
@@ -1495,6 +1624,7 @@ impl ParseState {
         });
         TranscriptInfo {
             title: self.custom.clone().or_else(|| self.ai.clone()),
+            last_reply_model: self.last_reply_model.clone(),
             error,
             context_tokens: self.last_usage,
             context_pct,
@@ -1514,6 +1644,9 @@ impl ParseState {
                 tasks
             },
             completed_at: None,
+            ended_at: None,
+            tokens: Some(self.tokens).filter(|t| !t.is_empty()),
+            token_timeline: self.timeline.clone(),
         }
     }
 }
@@ -1540,6 +1673,9 @@ impl TranscriptParser for ClaudeParser {
     }
     fn to_info(&self) -> TranscriptInfo {
         self.0.to_info()
+    }
+    fn exact_token_times(&mut self) {
+        self.0.timeline = crate::transcript::TokenTimeline::exact();
     }
 }
 
@@ -1666,7 +1802,7 @@ fn title_scan_backward(
 /// 把 cwd 编码成 Claude Code 在 ~/.claude/projects 下的子目录名：
 /// 非 ASCII 字母数字的字符一律换成 `-`（与 CC 的 `[^a-zA-Z0-9] -> '-'` 规则一致，
 /// 含下划线、中文、括号等）。
-fn encode_cwd(cwd: &str) -> String {
+pub(super) fn encode_cwd(cwd: &str) -> String {
     cwd.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
@@ -1797,7 +1933,7 @@ fn has_conversation(path: &std::path::Path) -> bool {
 }
 
 /// 候选副本的新鲜度：mtime 为主、字节数为副。跨 profile 恢复用 `fs::copy` 同步副本
-/// （mtime 原样保留，见 terminal.rs 的 sync 注释），两份副本的 mtime **恒平手**——
+/// （mtime 原样保留，见 terminal/account.rs 的 sync 注释），两份副本的 mtime **恒平手**——
 /// 纯 mtime 的 `max_by_key` 平手取最后一个候选,等于按目录遍历顺序钉死在任意一份上,
 /// 之后哪份先被写入还会在轮询间反复翻转（chat 端表现为 reset 全量重载抖动）。
 /// transcript 是追加式日志：平手时字节更多的那份才是含后续消息的活副本。
@@ -2937,6 +3073,19 @@ fn structured_patch(v: &serde_json::Value) -> Option<Vec<DiffHunk>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn last_reply_model_comes_from_the_main_conversation() {
+        let mut state = super::ParseState::default();
+        for line in [
+            r#"{"type":"assistant","isSidechain":false,"message":{"model":"older"}}"#,
+            r#"{"type":"assistant","isSidechain":false,"message":{"model":"claude-opus-5-5","content":[{"type":"tool_use"}]}}"#,
+            r#"{"type":"assistant","isSidechain":true,"message":{"model":"subagent"}}"#,
+            r#"{"type":"assistant","message":{"model":"<synthetic>"}}"#,
+        ] {
+            state.fold_line(line);
+        }
+        assert_eq!(state.to_info().last_reply_model.as_deref(), Some("claude-opus-5-5"));
+    }
     use super::*;
 
     // 实拍形状（2.1.311，f3686466 末两行）：cost-state 之后紧跟 continued-in。
@@ -3405,6 +3554,22 @@ mod tests {
         let path = text.split("[Image: source: ").nth(1).and_then(|rest| rest.strip_suffix(']')).map(PathBuf::from).unwrap();
         assert!(path.exists());
         // 回执图进持久目录 images/tool/（按内容哈希去重，别的测试可能存了同一张，故不删）。
+        assert!(path.starts_with(crate::images::images_root().unwrap().join("tool")), "{text}");
+    }
+
+    /// MCP 截图回执的真实形态（2026-12-08，CC 调 kimi-cu get_app_state，base64 换成 1×1 PNG、路径换成中性名）：
+    /// content 是「文字 + image 块 + CC 自己补的一行 `[Image: source: <会话目录>\tool-results\mcp-*-blob-*.png]`」。
+    /// 那行指向 CLI 另存的同一张图，在 Meowo 可读目录之外，前端去加载只会得到坏图芯片；
+    /// 图已经由 image 块落进 images/tool/，回执里只能留这一条引用行。
+    #[test]
+    fn mcp_screenshot_receipt_keeps_only_persistent_image_ref() {
+        let line = r#"{"type":"user","uuid":"kimi-shot","message":{"role":"user","content":[{"tool_use_id":"toolu_kimi","type":"tool_result","content":[{"type":"text","text":"{\"pid\": 1}"},{"type":"image","source":{"type":"base64","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==","media_type":"image/png"}},{"type":"text","text":"[Image: source: C:\\Users\\me\\.meowo\\profiles\\claude\\work\\projects\\C--repo\\0b5f\\tool-results\\mcp-kimi-cu-blob-1796695798923-t8i5mo.png]"}]}]}}"#;
+        let items = parse_chat_items(line);
+        let ChatItem::ToolResult { text, .. } = &items[0] else { panic!("expected ToolResult") };
+        assert!(!text.contains("tool-results"), "{text}");
+        let refs: Vec<&str> = text.lines().filter(|l| l.starts_with("[Image: source: ")).collect();
+        assert_eq!(refs.len(), 1, "{text}");
+        let path = refs[0].strip_prefix("[Image: source: ").and_then(|r| r.strip_suffix(']')).map(PathBuf::from).unwrap();
         assert!(path.starts_with(crate::images::images_root().unwrap().join("tool")), "{text}");
     }
 
@@ -3974,6 +4139,132 @@ mod tests {
         assert_eq!(parser.to_info(), full);
         assert_eq!(parser.to_info().title.as_deref(), Some("标题X"));
         assert_eq!(parser.to_info().context_tokens, Some(40000));
+    }
+
+    /// 累计用量：同一 message id 分几行写只算一次（取最后一行），侧链行不算，缓存时长按写缓存的档位认。
+    #[test]
+    fn token_totals_dedupe_by_message_id_and_skip_sidechain() {
+        let line = |id: &str, side: bool, input: u64, read: u64, write: u64, out: u64, ttl: &str| {
+            format!(
+                r#"{{"type":"assistant","isSidechain":{side},"timestamp":"2026-12-10T10:00:00.000Z","message":{{"id":"{id}","role":"assistant","usage":{{"input_tokens":{input},"cache_read_input_tokens":{read},"cache_creation_input_tokens":{write},"output_tokens":{out},"cache_creation":{{"{ttl}":{write}}}}},"content":[]}}}}"#
+            )
+        };
+        let mut parser = CLAUDE_TRANSCRIPT.new_parser();
+        for l in [
+            line("m1", false, 10, 100, 50, 1, "ephemeral_5m_input_tokens"),
+            line("m1", false, 10, 100, 50, 7, "ephemeral_5m_input_tokens"),
+            line("s1", true, 999, 999, 999, 999, "ephemeral_5m_input_tokens"),
+            line("m2", false, 2, 160, 0, 3, "ephemeral_1h_input_tokens"),
+            line("m3", false, 1, 0, 200, 4, "ephemeral_1h_input_tokens"),
+        ] {
+            parser.fold_line(&l);
+        }
+        let t = parser.to_info().tokens.expect("tokens");
+        assert_eq!((t.input, t.cache_read, t.cache_write, t.output), (13, 260, 250, 14));
+        assert_eq!(t.last_prompt, 201);
+        assert_eq!(t.cache_ttl_secs, Some(3600));
+        assert!(t.last_call_ms.is_some());
+    }
+    /// 时间线：同一 message id 的后一行替换前一行（不重复计），按各行时间落进 15 分钟桶，侧链不算。
+    #[test]
+    fn token_timeline_buckets_by_call_time_without_double_counting() {
+        let line = |id: &str, side: bool, at: &str, input: u64, out: u64| {
+            format!(
+                r#"{{"type":"assistant","isSidechain":{side},"timestamp":"{at}","message":{{"id":"{id}","role":"assistant","usage":{{"input_tokens":{input},"cache_read_input_tokens":100,"cache_creation_input_tokens":0,"output_tokens":{out}}},"content":[]}}}}"#
+            )
+        };
+        let mut parser = CLAUDE_TRANSCRIPT.new_parser();
+        for l in [
+            line("m1", false, "2026-12-10T10:01:00.000Z", 10, 1),
+            line("m1", false, "2026-12-10T10:01:05.000Z", 10, 7),
+            line("s1", true, "2026-12-10T10:02:00.000Z", 999, 999),
+            line("m2", false, "2026-12-10T10:20:00.000Z", 2, 3),
+            line("m3", false, "2026-12-11T00:00:00.000Z", 1, 4),
+        ] {
+            parser.fold_line(&l);
+        }
+        let info = parser.to_info();
+        let ms = |s: &str| crate::codec::iso8601_to_unix_ms(s).unwrap();
+        assert_eq!(
+            info.token_timeline.buckets(),
+            &[
+                (ms("2026-12-10T10:00:00.000Z"), [10, 100, 0, 7]),
+                (ms("2026-12-10T10:15:00.000Z"), [2, 100, 0, 3]),
+                (ms("2026-12-11T00:00:00.000Z"), [1, 100, 0, 4]),
+            ]
+        );
+        // 时间线合计与累计值一致。
+        let t = info.tokens.unwrap();
+        let sum = info.token_timeline.buckets().iter().fold([0u64; 4], |a, (_, b)| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]]);
+        assert_eq!(sum, [t.input, t.cache_read, t.cache_write, t.output]);
+    }
+
+    /// 精确模式（换过号的会话用）：按调用时刻记，同一 message id 的多行仍只算最后一行。
+    #[test]
+    fn exact_token_timeline_keeps_call_times() {
+        let path = std::env::temp_dir().join(format!("meowo-exact-tl-{}.jsonl", std::process::id()));
+        let line = |id: &str, at: &str, input: u64| {
+            format!(r#"{{"type":"assistant","timestamp":"{at}","message":{{"id":"{id}","role":"assistant","usage":{{"input_tokens":{input},"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1}},"content":[]}}}}"#)
+        };
+        let body = [line("m1", "2026-12-10T10:01:00.000Z", 5), line("m1", "2026-12-10T10:01:02.000Z", 7), line("m2", "2026-12-10T10:03:30.500Z", 2)].join("\n") + "\n";
+        std::fs::write(&path, body).unwrap();
+        let read = || {
+            let t = crate::transcript::exact_token_timeline(&CLAUDE_TRANSCRIPT, path.to_str().unwrap()).unwrap();
+            t.buckets().iter().filter(|(_, c)| c.iter().any(|n| *n > 0)).cloned().collect::<Vec<_>>()
+        };
+        let ms = |s: &str| crate::codec::iso8601_to_unix_ms(s).unwrap();
+        assert_eq!(read(), vec![(ms("2026-12-10T10:01:02.000Z"), [7, 0, 0, 1]), (ms("2026-12-10T10:03:30.500Z"), [2, 0, 0, 1])]);
+        // 追加：只读新增的行，之前的照旧；没换行的半行先不算。
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        write!(f, "{}\n{}", line("m4", "2026-12-10T10:05:00.000Z", 3), line("m5", "2026-12-10T10:06:00.000Z", 9)).unwrap();
+        drop(f);
+        assert_eq!(read().len(), 3);
+        // 文件被重写得更短：从头来。
+        std::fs::write(&path, line("m9", "2026-12-10T11:00:00.000Z", 4) + "\n").unwrap();
+        assert_eq!(read(), vec![(ms("2026-12-10T11:00:00.000Z"), [4, 0, 0, 1])]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// fork 会话开头复制来的父会话调用（`/branch` 带 forkedFrom，`--fork-session` 带外来的
+    /// requestSessionId）不进时间线，fork 自己的调用照记。
+    #[test]
+    fn token_timeline_skips_calls_copied_from_the_fork_parent() {
+        let mut parser = CLAUDE_TRANSCRIPT.new_parser();
+        parser.fold_line(r#"{"type":"assistant","forkedFrom":{"sessionId":"p","messageUuid":"u1"},"timestamp":"2026-12-10T10:01:00.000Z","message":{"id":"m1","role":"assistant","usage":{"input_tokens":50,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":5},"content":[]}}"#);
+        // --fork-session 的复制行：requestSessionId 是父会话。
+        parser.fold_line(r#"{"type":"assistant","sessionId":"f","requestSessionId":"p","timestamp":"2026-12-10T10:05:00.000Z","message":{"id":"m0","role":"assistant","usage":{"input_tokens":70,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":7},"content":[]}}"#);
+        parser.fold_line(r#"{"type":"assistant","sessionId":"f","timestamp":"2026-12-10T10:20:00.000Z","message":{"id":"m2","role":"assistant","usage":{"input_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":3},"content":[]}}"#);
+        // 本会话自己的请求（requestSessionId 等于自己）照记。
+        parser.fold_line(r#"{"type":"assistant","sessionId":"f","requestSessionId":"f","timestamp":"2026-12-10T10:21:00.000Z","message":{"id":"m3","role":"assistant","usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1},"content":[]}}"#);
+        let info = parser.to_info();
+        let ms = |s: &str| crate::codec::iso8601_to_unix_ms(s).unwrap();
+        assert_eq!(info.token_timeline.buckets(), &[(ms("2026-12-10T10:15:00.000Z"), [3, 0, 0, 4])]);
+    }
+
+
+    /// 压缩之后：缓存时钟清掉，「下一条要写多少」按压缩后的大小算；之后的新调用照常接着记。
+    #[test]
+    fn compact_boundary_resets_cache_clock_to_post_tokens() {
+        let mut parser = CLAUDE_TRANSCRIPT.new_parser();
+        parser.fold_line(r#"{"type":"assistant","timestamp":"2026-12-10T10:00:00.000Z","message":{"id":"m1","role":"assistant","usage":{"input_tokens":1,"cache_read_input_tokens":367000,"cache_creation_input_tokens":195,"output_tokens":9,"cache_creation":{"ephemeral_1h_input_tokens":195}},"content":[]}}"#);
+        parser.fold_line(r#"{"type":"system","subtype":"compact_boundary","uuid":"b1","compactMetadata":{"trigger":"manual","preTokens":367196,"postTokens":15853}}"#);
+        let t = parser.to_info().tokens.expect("tokens");
+        assert_eq!((t.last_prompt, t.last_call_ms), (15_853, None));
+        assert_eq!(t.cache_read, 367_000, "累计不回退");
+        parser.fold_line(r#"{"type":"assistant","timestamp":"2026-12-10T10:01:00.000Z","message":{"id":"m2","role":"assistant","usage":{"input_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":16000,"output_tokens":5,"cache_creation":{"ephemeral_1h_input_tokens":16000}},"content":[]}}"#);
+        let t = parser.to_info().tokens.expect("tokens");
+        assert_eq!(t.last_prompt, 16_003);
+        assert!(t.last_call_ms.is_some());
+    }
+
+    /// 正文里提到 compact_boundary 的 assistant 行照常记用量（redteam-2 复现）。
+    #[test]
+    fn assistant_line_mentioning_compact_boundary_still_counts() {
+        let mut parser = CLAUDE_TRANSCRIPT.new_parser();
+        parser.fold_line(r#"{"type":"assistant","timestamp":"2026-12-10T10:00:00.000Z","message":{"id":"m1","role":"assistant","usage":{"input_tokens":1,"cache_read_input_tokens":500,"cache_creation_input_tokens":0,"output_tokens":2},"content":[{"type":"text","text":"解析 \"compact_boundary\" 行"}]}}"#);
+        let t = parser.to_info().tokens.expect("tokens");
+        assert_eq!(t.cache_read, 500);
     }
 
     #[test]
@@ -4608,6 +4899,11 @@ mod tests {
             "sidechain 行必须被解析，实际：{items:?}"
         );
         assert!(matches!(&items[1], ChatItem::ToolUse { name, .. } if name == "Bash"));
+        // 主链还没回执时，探测带回它此刻在做的一步（侧车最近的工具调用），对话里折叠的子任务行据此显示。
+        let probe = crate::transcript::probe_subagent_state(&CLAUDE_TRANSCRIPT, &main, "toolu_target").expect("有当前一步就有探测结果");
+        let step = probe.activity.expect("侧车尾部有工具调用");
+        assert_eq!((step.name.as_str(), step.kind), ("Bash", crate::transcript::ToolKind::Run));
+        assert!(step.summary.contains("rg foo"), "摘要是命令原文：{}", step.summary);
 
         // 对不上的 toolUseId 不该硬凑一个流出来。
         assert!(

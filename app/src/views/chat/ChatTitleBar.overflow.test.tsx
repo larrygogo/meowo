@@ -4,8 +4,8 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { useContext } from "react";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.resolve(null)) }));
-import { ChatTitleBar } from "./ChatTitleBar";
-import { TitleOverflowContext } from "./titleOverflow";
+import { TestTitleBar as ChatTitleBar } from "../../features/titleBar/testing";
+import { TitleOverflowContext } from "../../features/titleBar/titleOverflow";
 
 // jsdom 没有布局：标题栏报成指定宽，每个可收起项 40px、结束会话 72px、面板开关 28px，
 // 标题区保底宽按 0 算（jsdom 读不到 styles.css 的 min-width）。

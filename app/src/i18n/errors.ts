@@ -29,6 +29,7 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "lead/opencode_http_identity", exact: true, zh: "回答已保存，但没能连上这个会话的 OpenCode。重新打开会话后再试", en: "Answer saved, but Meowo couldn't connect to OpenCode for this session. Reopen the session and try again." },
   { m: "lead/opencode_parent_unresolved", exact: true, zh: "回答已保存；找不到子任务所属的主会话，请打开会话发一句话继续", en: "Answer saved. The main session for this subtask was not found; open it and send any message to continue." },
   { m: "queue/not_editable", exact: true, zh: "这条消息已开始交给 Agent，不能再编辑", en: "This message is already being handed to the agent and can no longer be edited" },
+  { m: "attachment/storage_full", exact: true, zh: "附件目录已满。请清理不用的文件后重试", en: "Attachment storage is full. Remove unused files and try again." },
   { m: "queue/not_cancellable", exact: true, zh: "这条消息已开始交给 Agent，不能取消", en: "This message is already being handed to the agent and cannot be cancelled" },
   // 拖拽排序时有一条刚被领走或取消：整批不动，列表随即刷新成最新顺序。
   { m: "queue/not_reorderable", exact: true, zh: "有消息刚交给 Agent 或被取消，顺序没有调整", en: "A message was just handed to the agent or cancelled, so the order was not changed" },
@@ -52,6 +53,7 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "settings/applies_on_open", exact: true, zh: "会话没有在运行，下次打开时自动切换", en: "The session isn't running. It will switch the next time it opens" },
   { m: "settings/busy_now", exact: true, zh: "会话刚开始处理任务，空闲后自动切换", en: "The session just started working. It will switch once it's idle" },
   { m: "settings/background_busy", exact: true, zh: "后台子任务还在运行，结束后自动切换", en: "Background subtasks are still running. It will switch once they finish" },
+  { m: "terminal/chat_session_live", exact: true, zh: "这条会话正在对话中运行，没有另外打开终端。要在终端里使用，请点「在终端中继续」", en: "This session is running in chat, so no terminal was opened. To use it in a terminal, choose Continue in terminal" },
   { m: "terminal/restart_stuck", exact: true, zh: "当前会话没能结束，没有切换。稍后再试", en: "The current session didn't stop, so nothing was switched. Try again in a moment" },
   { m: "lead/opencode_choice_reverted", exact: true, zh: "OpenCode 没选中这个模型，已切回原来的", en: "OpenCode didn't pick that model, so it was switched back" },
   { m: "lead/opencode_choice_mismatch", exact: true, zh: "OpenCode 没选中这个模型，也没能切回原来的", en: "OpenCode didn't pick that model and couldn't switch back" },
@@ -74,6 +76,8 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "lead/opencode_choice_not_found", exact: true, zh: "OpenCode 选择框里没找到这一项", en: "That item wasn't found in OpenCode's picker" },
   { m: "lead/opencode_switch_invalid", exact: true, zh: "这个名称无法在 OpenCode 里选择，没有切换。请从菜单重新选择", en: "That name can't be selected in OpenCode, so nothing was switched. Choose again from the menu" },
   { m: "lead/opencode_", zh: "回答已保存；暂时连不上 OpenCode 本机服务，稍后会自动重试，也可点重试", en: "Answer saved. The local OpenCode service is unreachable for now; it will retry automatically, or you can retry." },
+  { m: "session/incomplete-history", exact: true, zh: "这条会话缺少部分历史记录。请切回原账号再试", en: "Part of this conversation’s history is missing. Switch back to the original account and try again." },
+  { m: "session/provider-mismatch", exact: true, zh: "Codex 未能使用所选账号恢复会话。请检查账号配置后重试", en: "Codex couldn’t resume this conversation with the selected account. Check your account settings and try again." },
   // 已停用的「Meowo 托管」会话没绑定原生 id，没有可恢复的 CLI 会话（managed_terminal.rs start_managed_terminal）。
   { m: "session/managed_retired_unbound", exact: true, zh: "这类会话已停止支持，也没有可接续的 CLI 会话。可以查看记录，或新建会话", en: "This session type is no longer supported and has no CLI session to continue. You can view its history or start a new session" },
   { m: "lead/owner_not_managed", exact: true, zh: "此关卡归属原生终端会话，请从原终端继续", en: "This gate belongs to a native terminal session. Continue from its original terminal." },
@@ -93,6 +97,9 @@ export const ENTRIES: ErrorEntry[] = [
   // 改成 `remote/<code>` 结构化 reason（与后端「模块/代码」同规），文案落回这里。
   // 不说「正在重试」：轮询会自己重试，但发消息等一次性请求超时就是失败了，那样说是误导。
   { m: "remote/timeout", exact: true, zh: "连不上桌面端，请求超时", en: "Couldn't reach the desktop app. The request timed out." },
+  { m: "remote/unreachable", exact: true, zh: "直连中断，请重新连接", en: "P2P connection lost. Please reconnect." },
+  { m: "remote/http_413", exact: true, zh: "内容超过直连大小限制，请改用局域网或 Tailscale", en: "This exceeds the P2P size limit. Use LAN or Tailscale." },
+  { m: "preview/direct", exact: true, zh: "预览本机网页请通过局域网或 Tailscale 连接", en: "Connect over LAN or Tailscale to preview local sites." },
   // 远程桥 git 只读命令的收口（remote.rs ensure_session_dir / 改动清单校验）。
   { m: "remote/not_session_dir", exact: true, zh: "只能查看会话目录里的改动", en: "Only changes in the session folder can be viewed" },
   // 手机预览（remote_preview.rs）：点对话里的本机链接打不开时，就地显示在链接后面。
@@ -255,6 +262,15 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "workspace/dir_missing:", tail: true, zh: "这个文件夹不存在：", en: "This folder doesn't exist: " },
   { m: "workspace/dir_too_broad:", tail: true, zh: "不能添加整个磁盘或用户主目录，请选具体的项目文件夹：", en: "You can't add a whole drive or your home folder. Choose a project folder instead: " },
   { m: "workspace/dir_inside_meowo:", tail: true, zh: "不能添加 Meowo 的数据目录，或包含它的文件夹：", en: "You can't add Meowo's data folder or a folder that contains it: " },
+  { m: "rules/conflict", zh: "规则已更改或正在保存。请复制草稿，再重新载入。", en: "Rules changed or are being saved. Copy your draft before reloading." },
+  { m: "rules/invalid", zh: "请修正 rules.json 的格式，再重新载入。", en: "Fix the format of rules.json and reload." },
+  { m: "memory/capture", zh: "有记忆未能保存。", en: "A memory could not be saved." },
+  { m: "workspace/instructions_changed", zh: "工作区说明文件有改动或无法核对，已暂停更新。请先检查说明文件和公共规则。", en: "Workspace instructions changed or could not be verified. Check the files and shared rules before updating." },
+  { m: "memory/read", zh: "暂时无法读取公共记忆。", en: "Couldn’t load shared memories." },
+  { m: "memory/changed", zh: "部分记忆已更新或存在冲突，本次批量操作已取消。", en: "A memory changed or conflicts with another. The batch was canceled." },
+  { m: "memory/write", zh: "无法更新公共记忆，请重试。", en: "Couldn’t update shared memories. Try again." },
+  { m: "rules/read", zh: "无法读取 rules.json，请检查读取权限。", en: "Check read permissions for rules.json." },
+  { m: "rules/write", zh: "无法保存规则，请检查写入权限。", en: "Couldn’t save rules. Check write permissions." },
   { m: "workspace/write_failed:", tail: true, zh: "没能保存工作区：", en: "Couldn't save the workspace: " },
   // ── 已合并 worktree 的清理（worktree.rs）。判定原因码前端另有展示文案，这里兜删除时的失败 ──
   { m: "worktree/busy", exact: true, zh: "目录还被占用（可能有终端停在里面），什么都没删", en: "The folder is still in use (maybe a terminal is open in it). Nothing was deleted." },
@@ -407,6 +423,10 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "profile/archive-failed", tail: true, zh: "没能移到归档文件夹，可能有程序占用。关掉后重试", en: "Couldn't move them to the archive folder. Something may be using them. Close it and retry" },
   { m: "profile/delete-dir-failed", tail: true, zh: "账号目录没能删掉，入口已恢复。关掉占用它的程序后重试", en: "Couldn't delete the account folder, so the entry was restored. Close whatever is using it and retry" },
   { m: "profile/has-live-sessions", tail: true, zh: "该账号还有进行中的会话，请先结束这些会话再合并；进行中会话数", en: "End this account's live sessions before merging; live sessions" },
+  { m: "profile/api-write-failed", tail: true, zh: "没能保存账号配置，请重试", en: "Couldn't save the account settings. Try again" },
+  { m: "relay/secret-required", zh: "请填写 API Key", en: "Enter an API key" },
+  { m: "relay/model-required", zh: "请填写模型", en: "Enter a model" },
+  { m: "relay/api-profile-unsupported", tail: true, zh: "这个 Agent 不支持 API 账号", en: "This agent doesn't support API accounts" },
   { m: "profile/create-dir-failed", tail: true, zh: "创建账号目录失败", en: "Couldn't create the account folder" },
   { m: "profile/read-dir-failed", tail: true, zh: "读取账号目录失败", en: "Couldn't read the account folder" },
   { m: "profile/copy-failed", tail: true, zh: "复制账号数据失败", en: "Couldn't copy account data" },
@@ -520,7 +540,7 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "lead/publication_write_failed", exact: true, zh: "关卡记录未能保存，请检查文件访问权限和磁盘空间后重试", en: "The gate record could not be saved. Check file permissions and disk space, then retry" },
   { m: "lead/waiter_required", exact: true, zh: "这个 Kimi 会话还没启动本关卡的等待器，请让 Agent 先启动再发布", en: "This Kimi session hasn't started the waiter for this gate. Ask the agent to start it, then publish" },
   { m: "lead/publication_busy", exact: true, zh: "关卡正在处理另一项操作，请稍后重试", en: "Another gate operation is in progress. Retry shortly" },
-  { m: "lead/publication_initialize_required", exact: true, zh: "这个任务的关卡记录还没初始化，请让 Agent 先初始化", en: "This task's gate records aren't initialized yet. Ask the agent to initialize them first" },
+  { m: "lead/gate_unpublished", exact: true, zh: "这张验收卡 Agent 还没正式发出，稍等几秒会出现正式的卡片", en: "The agent hasn't issued this review card yet. The issued card will appear in a few seconds" },
   { m: "lead/answer_too_large", exact: true, zh: "答复超过容量限制，未保存，请缩短意见后重试", en: "The answer exceeds the size limit and was not saved. Shorten the note and retry" },
   { m: "lead/gate_id_reused", exact: true, zh: "这个关卡编号已经使用过，请让 Agent 用新编号重新发布", en: "This gate ID has already been used. Ask the agent to publish with a new ID" },
   { m: "lead/decision_unconsumed", exact: true, zh: "Agent 还没有处理你的上一条回答，请让 Agent 先处理它", en: "The agent hasn't handled your previous answer yet. Ask it to handle that first" },
@@ -536,6 +556,12 @@ export const ENTRIES: ErrorEntry[] = [
   // 卡片会在报这个错时自己重读关卡（LeadGateCard 的 STALE_GATE），不叫人去找对话窗里没有的「刷新」（走查 C-11）。
   { m: "lead/gate_bad_choice", exact: true, zh: "选项不属于当前关卡，已重新读取，请重选", en: "That option isn't part of this gate. It was reloaded, so pick again." },
   { m: "lead/gate_closed", exact: true, zh: "这个关卡已经回答过了", en: "This gate has already been answered" },
+  { m: "lead/gate_too_many_questions", exact: true, zh: "一张卡最多 5 道题，请让 Agent 拆成几张卡", en: "A card can hold at most 5 questions. Ask the agent to split it" },
+  { m: "lead/gate_too_many_options", exact: true, zh: "一道题最多 8 个选项，请让 Agent 精简选项", en: "A question can have at most 8 options. Ask the agent to trim them" },
+  { m: "lead/gate_questions_kind", exact: true, zh: "只有决定卡和提问卡能分多道题", en: "Only decision and question cards can have several questions" },
+  { m: "lead/gate_question_invalid", exact: true, zh: "关卡里的题目格式不对，请让 Agent 检查后重发", en: "A question on this card is malformed. Ask the agent to fix it and reissue" },
+  { m: "lead/outputs_invalid", exact: true, zh: "成果清单格式不对，没能显示，其余内容不受影响", en: "The outputs list is malformed and wasn't shown. Everything else is unaffected" },
+  { m: "lead/status_conflict", exact: true, zh: "任务标成了完成，但还有没处理的关卡或没通过的验收项", en: "The task is marked done, but a gate is still open or a check hasn't passed" },
   // ── 窗口 ──
   { m: "创建对话窗口失败", tail: true, zh: "打开对话窗口失败", en: "Couldn't open the chat window" },
   { m: "打开对话窗口失败", tail: true, zh: "打开对话窗口失败", en: "Couldn't open the chat window" },

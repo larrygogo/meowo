@@ -6,9 +6,9 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
 import { COMPACTING_ACTIVITY } from "../../activity";
-import { agentName as apiAgentName, clearChatContext, historyTone, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
-import { busyProps } from "../../busyButton";
+import { agentName as apiAgentName, clearChatContext, continueChatTurn, historyTone, takeoverChatSession, undoChatTurn, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
 import { formatBackendError } from "../../i18n/errors";
+import { useEarlierSentinel } from "../../features/timeline/useEarlierSentinel";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
 import { icClock } from "../../icons/glyphs.chat";
@@ -30,16 +30,16 @@ import { runningPlaceholder, runningSendMode } from "../chat/sendCopy";
 import { SessionAliveContext, turnActivityOf } from "../chat/toolState";
 import { TranscriptSearch } from "../chat/TranscriptSearch";
 import { useOverlayMetrics } from "../chat/useOverlayMetrics";
-import { ANCHOR_PX, useStickToBottom } from "../chat/useStickToBottom";
+import { ANCHOR_PX, FOLLOW_PX, useStickToBottom } from "../chat/useStickToBottom";
 import { useDismissKeyboardOnDrag } from "../chat/useDismissKeyboardOnDrag";
 import { NewRowsContext, useNewRowsMarker } from "../chat/newRows";
 import { UserMessageNav } from "../chat/UserMessageNav";
-import { ChevronDownIcon } from "../sticker/icons";
+import { JumpToLatest } from "../chat/JumpToLatest";
 import { ChatComposer, type ComposerDraft } from "./ChatComposer";
-import { ChatSettingsBar } from "./ChatSettingsBar";
+import { chatSettingsComposeItem } from "../../features/modelMode/composeBarItems";
 import {
-  journalContentCount, journalCountsAsUnseen, journalDockFacts, journalHasOutput, journalLastUserAt, journalLiveTool, journalNavEntries,
-  journalPromptHistory, journalShowsAnything,
+  journalCompacting, journalContentCount, journalUnseenKind, journalDockFacts, journalHasOutput, journalLiveTool, journalNavEntries,
+  journalPromptHistory, journalShowsAnything, journalTurnStartedAt,
 } from "./journalFacts";
 import { JournalTranscript } from "./JournalTranscript";
 import type { TaskUpdateCache } from "../../chat/transcriptTodos";
@@ -51,6 +51,9 @@ import { useChatSettings } from "./useChatSettings";
 import type { JournalState } from "./useJournal";
 
 export type ChatPageDraft = ComposerDraft & {
+  uploading?: boolean;
+  /** 发出去的原文：引用小框拼成 `> ` 引用块放在正文前面（joinComposerQuotes）。 */
+  outgoing: string;
   /** 发出去了：清掉这份草稿（期间又改过的不动）。 */
   clearSent: (sent: { prompt: string; attachments: ComposerDraft["attachments"] }) => void;
   /** 排队卡片的「放回输入框」。 */
@@ -127,10 +130,13 @@ export function ChatSessionPage(props: Props) {
   const showsAnything = useMemo(() => journalShowsAnything(entries), [entries]);
   const running = tone === "running" || journal.turnRunning;
 
+  const sessionRef = useRef(sessionId);
+  sessionRef.current = sessionId;
+
   const send = useChatSend({
     sessionId,
     history,
-    running: tone === "running",
+    running,
     turnRunning: journal.turnRunning,
     turnRunningRef: journal.turnRunningRef,
     onError: (message, fallback) => setSendError(message, fallback ? { actions: [fallback] } : null),
@@ -147,8 +153,8 @@ export function ChatSessionPage(props: Props) {
 
   props.pickModelRef.current = settings.pickModel;
 
-  // 对话进程报的失败（回合出错、未登录、服务商拒绝）显示在输入框下的错误条；同一条只上屏一次。
-  // 未登录给去设置登录的入口（登录流程在设置 › Agent）。等 Agent 名单到了再上屏，免得名字退回成 id。
+  // 对话进程报的失败（回合出错、未登录、服务商拒绝、会话占用）显示在输入框下的错误条；同一条只上屏一次。
+  // 动作按钮严格按协议声明的能力（chatContinue / chatTakeover）与失败类型提供，不按 Agent 名字分支。
   const shownFailureRef = useRef<{ session: number; seq: number } | null>(null);
   const failure = history?.acpFailure ?? null;
   useEffect(() => {
@@ -156,11 +162,33 @@ export function ChatSessionPage(props: Props) {
     const seen = shownFailureRef.current;
     if (seen && seen.session === sessionId && seen.seq === failure.seq) return;
     shownFailureRef.current = { session: sessionId, seq: failure.seq };
+    const actions: { label: string; run: () => void }[] = [];
+    if (failure.kind === "auth" && !remoteUi()) {
+      actions.push({ label: t.chat.acpFailureLogin, run: () => { if (provider) openAgentSettings(provider); } });
+    }
+    if (history?.chatTakeover && /40931|占用|occupied/i.test(failure.message)) {
+      actions.push({
+        label: t.chat.acpFailureTakeover,
+        run: () => {
+          void takeoverChatSession(sessionId)
+            .then(() => setSendError(""))
+            .catch((error) => setSendError(formatBackendError(error, t.locale)));
+        },
+      });
+    }
+    if (history?.chatContinue && failure.kind !== "auth") {
+      actions.push({
+        label: t.chat.acpFailureContinue,
+        run: () => {
+          void continueChatTurn(sessionId)
+            .then(() => setSendError(""))
+            .catch((error) => setSendError(formatBackendError(error, t.locale)));
+        },
+      });
+    }
     setSendError(
       chatFailureText(failure, apiAgentName(agents, provider ?? ""), t),
-      failure.kind === "auth" && !remoteUi()
-        ? { actions: [{ label: t.chat.acpFailureLogin, run: () => { if (provider) openAgentSettings(provider); } }] }
-        : null,
+      actions.length > 0 ? { actions } : null,
     );
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 按失败序号上屏一次，文案取当下
   }, [failure?.seq, sessionId, agents]);
@@ -170,6 +198,7 @@ export function ChatSessionPage(props: Props) {
     ? chatSlashRows(history.acpCommands, {
       modes: (chatUi?.chat_host_commands.modes ?? []).filter((mode) => !(history.acpFixedModes ?? []).includes(mode.option)),
       fork: history.acpFork,
+      undo: history.chatUndo,
       usage: chatUi?.chat_host_commands.usage ?? false,
       fallback: chatUi?.slash_commands,
       text: {
@@ -179,6 +208,7 @@ export function ChatSessionPage(props: Props) {
         clear: t.chat.chatSlashClear,
         compact: t.chat.chatSlashCompact,
         fork: t.chat.chatSlashFork,
+        undo: t.chat.chatSlashUndo,
         resume: t.chat.chatSlashResume,
         usage: t.chat.chatSlashUsage,
       },
@@ -188,6 +218,7 @@ export function ChatSessionPage(props: Props) {
   // 卡片区：等待中的审批、提问卡（日志驱动，见 RequestDock）。有卡在等时发送先拦并说明（chat/composerCardLock）。
   const dockRef = useRef<RequestDockHandle>(null);
   const [dockState, setDockState] = useState<RequestDockState>({ approval: false, question: false });
+  useEffect(() => { setDockState({ approval: false, question: false }); }, [sessionId]);
   const cardLock = composerCardLock({
     terminalCard: null,
     brokerApproval: dockState.approval,
@@ -196,70 +227,97 @@ export function ChatSessionPage(props: Props) {
     terminalMenuOpen: false,
     reportedBlocked: history?.screenBlockedKind ?? null,
   });
-  const sendBlocked = cardLock.send ? cardLockHint(cardLock, t) || t.chat.cardLockPrompt : null;
+  const sendBlocked = draft.uploading ? t.chat.uploadPending : cardLock.send ? cardLockHint(cardLock, t) || t.chat.cardLockPrompt : null;
 
-  const runHostCommand = async (host: { command: ChatHostCommand; name: string; args: string; mode?: { option: string; choice: string } }): Promise<boolean> => {
+  const runHostCommand = async (host: { command: ChatHostCommand; name: string; args: string; mode?: { option: string; choice: string } }): Promise<"handled" | "failed" | "none"> => {
     const { name } = host;
+    const sid = sessionId;
     switch (host.command) {
       case "model": {
         // Agent 还没报模型（进程刚起、清单还在拉）时不开空菜单，留着草稿说明一句。
-        if (settings.models.length === 0) { setSendError(t.chat.chatSlashNoModels); return true; }
-        if (!host.args) { props.modelButtonRef.current?.click(); return true; }
+        if (settings.models.length === 0) { setSendError(t.chat.chatSlashNoModels); return "failed"; }
+        if (!host.args) { setSendError(""); props.modelButtonRef.current?.click(); return "handled"; }
         const wanted = host.args.toLowerCase();
         const entry = settings.models.find((model) => model.id.toLowerCase() === wanted || model.label.toLowerCase() === wanted);
-        if (!entry) { setSendError(t.chat.chatSlashNoModel(host.args)); return true; }
+        if (!entry) { setSendError(t.chat.chatSlashNoModel(host.args)); return "failed"; }
+        setSendError("");
         settings.pickModel(entry.id);
-        return true;
+        return "handled";
       }
       case "effort": {
-        if (!settings.effortMenu) { setSendError(t.chat.chatSlashNoEffort); return true; }
-        if (!host.args) { props.modelButtonRef.current?.click(); return true; }
+        if (!settings.effortMenu) { setSendError(t.chat.chatSlashNoEffort); return "failed"; }
+        if (!host.args) { setSendError(""); props.modelButtonRef.current?.click(); return "handled"; }
         const level = matchEffort(settings.effortMenu.levels, host.args);
-        if (!level) { setSendError(t.chat.chatSlashNoEffortLevel(host.args, settings.effortMenu.levels.join(", "))); return true; }
+        if (!level) { setSendError(t.chat.chatSlashNoEffortLevel(host.args, settings.effortMenu.levels.join(", "))); return "failed"; }
+        setSendError("");
         settings.pickEffort(level);
-        return true;
+        return "handled";
       }
       case "mode": {
         // 带参数的 `/plan 说明` 不归 Meowo：原样发给 Agent。
-        if (host.args || !host.mode) return false;
+        if (host.args || !host.mode) return "none";
+        setSendError("");
         settings.settings.request({ modes: { [host.mode.option]: host.mode.choice }, label: name });
-        return true;
+        return "handled";
       }
       case "fork":
       case "resume":
       case "usage": {
-        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return true; }
+        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return "failed"; }
         if (host.command === "fork") {
-          if (running) { setSendError(t.chat.chatSlashBusy(name)); return true; }
+          if (running) { setSendError(t.chat.chatSlashBusy(name)); return "failed"; }
+          setSendError("");
           await props.onFork();
-        } else if (host.command === "resume") props.onResume();
-        else props.onUsage();
-        return true;
+        } else if (host.command === "resume") {
+          setSendError("");
+          props.onResume();
+        } else {
+          setSendError("");
+          props.onUsage();
+        }
+        return "handled";
       }
       case "clear": {
-        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return true; }
-        if (running) { setSendError(t.chat.chatSlashBusy(name)); return true; }
+        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return "failed"; }
+        if (running) { setSendError(t.chat.chatSlashBusy(name)); return "failed"; }
         send.setSending(true);
         setSendError("");
         try {
-          props.onReset(await clearChatContext(sessionId));
+          props.onReset(await clearChatContext(sid));
         } catch (error) {
-          setSendError(formatBackendError(error, t.locale));
-          return true;
+          if (sessionRef.current === sid) setSendError(formatBackendError(error, t.locale));
+          return "failed";
         } finally {
-          send.setSending(false);
+          if (sessionRef.current === sid) send.setSending(false);
         }
-        return true;
+        return "handled";
+      }
+      case "undo": {
+        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return "failed"; }
+        if (running) { setSendError(t.chat.chatSlashBusy(name)); return "failed"; }
+        send.setSending(true);
+        setSendError("");
+        try {
+          await send.ensureOpen(sid);
+          if (sessionRef.current !== sid) return "failed";
+          await undoChatTurn(sid);
+        } catch (error) {
+          if (sessionRef.current === sid) setSendError(formatBackendError(error, t.locale));
+          return "failed";
+        } finally {
+          if (sessionRef.current === sid) send.setSending(false);
+        }
+        return "handled";
       }
       case "compact": {
-        if (running) { setSendError(t.chat.chatSlashBusy(name)); return true; }
-        return false;
+        if (running) { setSendError(t.chat.chatSlashBusy(name)); return "failed"; }
+        return "none";
       }
     }
   };
 
-  const submit = async () => {
-    const sent = { prompt: draft.prompt, attachments: draft.attachments };
+  const submit = async (interrupt = false) => {
+    const sent = { prompt: draft.outgoing, attachments: draft.attachments };
     const bare = sent.prompt.trim();
     if ((!bare && sent.attachments.length === 0) || send.sending) return;
     if (sendBlocked) { setSendError(sendBlocked); return; }
@@ -268,10 +326,11 @@ export function ChatSessionPage(props: Props) {
       if (!history?.acp) void send.ensureOpen().catch(() => {});
       const host = chatHostCommand(bare, slash);
       if (host) {
-        const handled = await runHostCommand(host);
-        if (handled) {
+        // 用返回值而不是 sendErrorRef 判成败：同一微任务里 React 尚未重渲染，读 ref 会拿到旧错误态。
+        const outcome = await runHostCommand(host);
+        if (outcome !== "none") {
           // 出错时草稿留着（错误条上说原因），做成了才清。
-          if (!sendErrorRef.current) draft.clearSent(sent);
+          if (outcome === "handled") draft.clearSent(sent);
           return;
         }
       }
@@ -283,10 +342,9 @@ export function ChatSessionPage(props: Props) {
       }
     }
     setSendError("");
-    if (await send.send(sent)) draft.clearSent(sent);
+    const handed = interrupt && running ? await send.interruptAndSend(sent) : await send.send(sent);
+    if (handed) draft.clearSent(sent);
   };
-  const sendErrorRef = useRef(sendError);
-  sendErrorRef.current = sendError;
 
   // 出错卡「继续」、检查卡「让 AI 重跑」这些消息里的动作。对话会话不支持撤回。
   const sendRef = useRef(send.send);
@@ -305,67 +363,67 @@ export function ChatSessionPage(props: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const contentCount = useMemo(() => journalContentCount(entries), [entries]);
+  // 时间线视图：吸底、未读数、新消息分隔线共用（未读按回复数，见 chat/unseen.ts）。
+  const rowsView = useMemo(() => ({ items: entries, idOf: journalRowId, kind: journalUnseenKind, stampOf: journalRowStamp }), [entries]);
   const { followRef, touchingRef, atBottom, setAtBottom, onScroll, jumpToLatest, resetForSession, revealAt, unseenCount } =
-    useStickToBottom({ scrollRef, visible: active, timelineItems: entries, contentCount });
+    useStickToBottom({ scrollRef, visible: active, view: rowsView });
   // 手机上键盘弹着时拖动对话就收键盘。
   useDismissKeyboardOnDrag(scrollRef);
   // layout 而不是普通 effect：下面的「新消息」分隔线要在复位之后才把视口停到线上，普通 effect 晚于它，
   // 会把刚停好的位置重新打开跟随、钉回底部。
   useLayoutEffect(() => { resetForSession(); }, [sessionId, resetForSession]);
   // 离开期间的新消息：回来停在第一条上并画分隔线（chat/newRows.tsx），口径同未读数。
-  const rowsView = useMemo(() => ({ items: entries, idOf: journalRowId, counts: journalCountsAsUnseen, stampOf: journalRowStamp }), [entries]);
   const newRows = useNewRowsMarker({ memoryKey: `chat:${sessionId}`, view: rowsView, visible: active, scrollRef, reveal: revealAt });
   useOverlayMetrics({ overlayRef, scrollRef, followRef, touchingRef });
 
-  // 加载更早：顶部哨兵滚到离顶不到 200px 自动翻一页（人已离开底部时），按钮兜底。前插后保持当前看的那一行不动。
+  // 前插历史后保持当前看的那一行不动；加载失败时在顶部露出重试。
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [earlierError, setEarlierError] = useState(false);
+  useEffect(() => {
+    setLoadingEarlier(false);
+    setEarlierError(false);
+  }, [sessionId]);
   const loadEarlier = async () => {
     if (loadingEarlier) return;
-    const el = scrollRef.current;
-    const prevHeight = el?.scrollHeight ?? 0;
-    const prevTop = el?.scrollTop ?? 0;
+    const sid = sessionId;
     setLoadingEarlier(true);
     setEarlierError(false);
     try {
       await journal.loadEarlier();
+      if (sessionRef.current !== sid) return;
+      // 等历史返回再量，保留请求期间从目录跳转后的阅读位置。
+      const el = scrollRef.current;
+      const distance = el ? el.scrollHeight - el.scrollTop : 0;
+      // 只有原本贴底时才放宽误差，否则短首屏刚上翻就会被拉回底部。
+      const threshold = followRef.current ? ANCHOR_PX : FOLLOW_PX;
       // 跳过一次自动吸底，否则用户会被弹回最新消息；落位后按位置重算吸底状态（同终端会话的做法）。
       followRef.current = false;
       requestAnimationFrame(() => {
+        if (sessionRef.current !== sid) return;
         const node = scrollRef.current;
-        if (!node) return;
+        if (!node || node !== el) return;
         // 保位是程序化定位：必须瞬移，smooth 会把「保持原位」动画成一次上下滑动。
         const behavior = node.style.scrollBehavior;
         node.style.scrollBehavior = "auto";
-        node.scrollTop = prevTop + (node.scrollHeight - prevHeight);
+        node.scrollTop = node.scrollHeight - distance;
         node.style.scrollBehavior = behavior;
-        const at = node.scrollHeight - node.scrollTop - node.clientHeight <= ANCHOR_PX;
+        const at = node.scrollHeight - node.scrollTop - node.clientHeight <= threshold;
         followRef.current = at;
         setAtBottom(at);
       });
     } catch {
-      setEarlierError(true);
+      if (sessionRef.current === sid) setEarlierError(true);
     } finally {
-      setLoadingEarlier(false);
+      if (sessionRef.current === sid) setLoadingEarlier(false);
     }
   };
-  const loadEarlierRef = useRef(loadEarlier);
-  loadEarlierRef.current = loadEarlier;
-  const sentinelRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const node = sentinelRef.current;
-    if (!node || typeof IntersectionObserver !== "function" || earlierError) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting) || loadingEarlier || followRef.current) return;
-      void loadEarlierRef.current();
-    }, { root: scrollRef.current ?? null, rootMargin: "200px 0px 0px 0px" });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [journal.hasMore, loadingEarlier, earlierError, followRef]);
+  const sentinelRef = useEarlierSentinel({
+    scrollRef, followRef, loadEarlier, enabled: active && journal.hasMore && !loadingEarlier && !earlierError,
+  });
 
   // 运行条：压缩中的说法顶替首行；次行是还没回执的那一步工具调用。
   const cliStatusStore = useCliStatusStore();
-  const compacting = history?.currentActivity === COMPACTING_ACTIVITY;
+  const compacting = useMemo(() => journalCompacting(entries), [entries]) || history?.currentActivity === COMPACTING_ACTIVITY;
   const liveTool = useMemo(() => journalLiveTool(entries, t), [entries, t]);
   const runningActivity = compacting ? null
     : liveTool ?? (history?.currentActivity ? runningActivityView(history.currentActivity, t.chat.compacting, t.chat.running) : null);
@@ -379,7 +437,7 @@ export function ChatSessionPage(props: Props) {
   const runningSinceRef = useRef<number | null>(null);
   if (!running) runningSinceRef.current = null;
   else runningSinceRef.current ??= Date.now();
-  const lastUserAt = useMemo(() => journalLastUserAt(entries), [entries]);
+  const turnStartedAt = useMemo(() => journalTurnStartedAt(entries), [entries]);
   const navEntries = useMemo(() => journalNavEntries(entries), [entries]);
   // 停靠栏：任务清单的 TaskUpdate 解析按条目 id 缓存（同终端会话 DockWork 里那份的理由），换会话整只丢。
   const dockActivity = turnActivityOf(tone);
@@ -413,31 +471,27 @@ export function ChatSessionPage(props: Props) {
         ) : <>
           {journal.hasMore && <>
             <div ref={sentinelRef} className="chat-earlier-sentinel" aria-hidden="true" />
-            <div className="chat-load-earlier">
-              <button type="button" {...busyProps(loadingEarlier, () => void loadEarlier())}>
-                {loadingEarlier ? t.chat.loadingEarlier : t.chat.loadEarlier}
-              </button>
-              {earlierError && <span className="chat-send-error" role="status">{t.chat.loadEarlierFailed}</span>}
-            </div>
+            {loadingEarlier && <div className="chat-load-earlier is-loading" role="status">{t.chat.loadingEarlier}</div>}
+            {earlierError && !loadingEarlier && (
+              <div className="chat-load-earlier" role="status">
+                <span className="chat-send-error">{t.chat.loadEarlierFailed}</span>
+                <button type="button" onClick={() => void loadEarlier()}>{t.chat.retryNow}</button>
+              </div>
+            )}
           </>}
           <SessionAliveContext.Provider value={history?.connected ?? false}>
             <NewRowsContext.Provider value={newRows.id}>
               <JournalTranscript sessionId={sessionId} items={shown} activity={turnActivityOf(tone)} foldTurns={foldTurns} />
             </NewRowsContext.Provider>
           </SessionAliveContext.Provider>
-          {!atBottom && (
-            <button type="button" className={"chat-jump-latest" + (running ? " is-running" : "")} onClick={jumpToLatest}>
-              {running ? <SnakeSpinner /> : <ChevronDownIcon />}{t.chat.jumpLatest}
-              {unseenCount > 0 && <span className="chat-jump-latest-count" aria-live="polite">{unseenCount > 99 ? "99+" : unseenCount}</span>}
-            </button>
-          )}
+          <JumpToLatest atBottom={atBottom} running={running} unseenCount={unseenCount} onJump={jumpToLatest} />
         </>}
-        <TurnAnnouncer running={ready && running} sessionId={sessionId} />
+        <TurnAnnouncer running={ready && running} sessionId={sessionId} compacting={compacting} />
         <CardAnnouncer />
         {ready && running && (
           <RunningBar
             store={cliStatusStore}
-            turnStartedAt={lastUserAt ?? runningSinceRef.current}
+            turnStartedAt={turnStartedAt ?? runningSinceRef.current}
             override={compacting ? t.chat.compacting : null}
             fallbackVerb={hasOutput ? t.chat.working : t.chat.requesting}
             activity={runningActivity}
@@ -452,24 +506,14 @@ export function ChatSessionPage(props: Props) {
             </div>
           </div>
         )}
-        <QueuedPrompts
-          sessionId={sessionId}
-          items={send.queue}
-          busy={send.queueBusy}
-          heldByStop={queueHeld}
-          // 回合在跑时不给钮（Agent 不收回合中途的输入）；按停止后才给「现在交给 Agent」。
-          deliverLabel={send.queuesMidTurn && running ? null : t.chat.queueDeliver}
-          onDeliver={(item) => void send.deliver(item)}
-          onRetry={send.retryQueued}
-          onRestore={(item) => { draft.restore(item.draft.prompt, queueAttachments(item.draft)); draft.inputRef.current?.focus(); }}
-          onChanged={() => void send.refreshQueue().catch((error) => setSendError(formatBackendError(error, t.locale)))}
-          onError={(error) => setSendError(formatBackendError(error, t.locale))}
-        />
         <div className="chat-overlay-spacer" aria-hidden="true" />
       </main>
       <ChatTextZoom scrollRef={scrollRef} active={active} />
       {searchOpen && active && ready && showsAnything && <TranscriptSearch scrollRef={scrollRef} onClose={onCloseSearch} />}
-      {active && ready && showsAnything && <UserMessageNav entries={navEntries} scrollRef={scrollRef} />}
+      {active && ready && showsAnything && (
+        <UserMessageNav entries={navEntries} scrollRef={scrollRef}
+          history={{ hasEarlier: journal.hasMore, loadingEarlier, earlierError, loadEarlier }} />
+      )}
       <div ref={overlayRef} className={"chat-approval-overlay" + ((dockState.approval || dockState.question) && active ? " is-active" : "")}>
         <RequestDock
           ref={dockRef}
@@ -486,7 +530,23 @@ export function ChatSessionPage(props: Props) {
         <DockWork sessionId={sessionId} cwd={cwd} ccSessionId={history ? history.ccSessionId ?? null : undefined} lead={props.lead} leadTab={props.leadTab}
           facts={dockFacts} history={history} loading={!ready} returnFocusTo={draft.inputRef}
           live={dockLive} />
+        {/* 排队面板贴在输入框正上方（照 Orca）：排着的是还没发出的草稿，不放进对话流。 */}
+        <QueuedPrompts
+          sessionId={sessionId}
+          items={send.queue}
+          busy={send.queueBusy}
+          heldByStop={queueHeld}
+          // 回合在跑、Agent 不收回合中途的输入（Kimi、Antigravity 等走 ACP 的）：钮是「中断并处理」，
+          // 停掉当前回合后排着的按先后发出；其余时候直接交给 Agent。
+          deliverLabel={send.queuesMidTurn && running ? t.chat.interjectNow : t.chat.queueDeliver}
+          onDeliver={(item) => void (send.queuesMidTurn && running ? send.interruptAndRelease() : send.deliver(item))}
+          onRetry={send.retryQueued}
+          onRestore={(item) => { draft.restore(item.draft.prompt, queueAttachments(item.draft)); draft.inputRef.current?.focus(); }}
+          onChanged={() => void send.refreshQueue().catch((error) => setSendError(formatBackendError(error, t.locale)))}
+          onError={(error) => setSendError(formatBackendError(error, t.locale))}
+        />
         {props.dirGone ?? <ChatComposer
+          sessionId={sessionId}
           draft={draft}
           slash={slash}
           cwd={cwd}
@@ -501,6 +561,7 @@ export function ChatSessionPage(props: Props) {
           phone={phone}
           onSubmit={() => void submit()}
           onInterrupt={() => void send.interrupt()}
+          onInterruptSubmit={() => void submit(true)}
           onEscEmpty={() => dockRef.current?.escFromComposer() ?? false}
           onTyping={() => { if (sendError) setSendError(""); }}
           above={<>
@@ -513,22 +574,25 @@ export function ChatSessionPage(props: Props) {
               </div>
             ) : <div className="chat-send-error" role="status"><span>{notice}</span></div>)}
           </>}
-          footer={<ChatSettingsBar
-            settings={settings}
-            history={history}
-            chatUi={chatUi}
-            tone={tone}
-            agentName={agentName}
-            disabled={gated}
-            sending={send.sending}
-            phone={phone}
-            hasContent={contentCount > 0}
-            modelButtonRef={props.modelButtonRef}
-            permissionButtonRef={props.permissionButtonRef}
-            starred={props.starred}
-            onMore={props.onModelMore}
-            onPickOther={props.onPickOther}
-          />}
+          barItems={[chatSettingsComposeItem({
+            settings,
+            history,
+            chatUi,
+            tone,
+            agentName,
+            disabled: gated,
+            sending: send.sending,
+            phone,
+            hasContent: contentCount > 0,
+            modelButtonRef: props.modelButtonRef,
+            permissionButtonRef: props.permissionButtonRef,
+            starred: props.starred,
+            onMore: props.onModelMore,
+            onPickOther: props.onPickOther,
+            onCompact: chatUi?.compact_command
+              ? () => { setSendError(""); void send.send({ prompt: chatUi.compact_command!, attachments: [] }); }
+              : null,
+          })]}
           below={sendError ? <div className="chat-send-error">
             <span role="alert">{sendError}</span>
             <SendErrorExits

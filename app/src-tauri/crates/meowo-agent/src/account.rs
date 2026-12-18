@@ -187,8 +187,22 @@ pub trait AccountCap: Sync {
     /// 回传前端；读不到官方 OAuth 凭据时应返回 [`USAGE_UNSUPPORTED`]。
     fn fetch_usage(&self, inst: &Installation, ports: &Ports) -> Result<ProviderUsage, String>;
 
+    /// 两次联网取用量的最短间隔（毫秒）：期内的刷新都复用上一次的结果。默认 60 秒（一次 HTTP 请求）；
+    /// 取一次要起整个 CLI 的家（agy `-p /usage`）声明得更长。
+    fn usage_refetch_ms(&self) -> i64 {
+        60_000
+    }
+
     /// 该 agent 当前是否支持用量查询（如 claude 在第三方登录下不支持）。默认支持。
     fn usage_supported(&self, _inst: &Installation, _ports: &Ports) -> bool {
         true
+    }
+
+    /// 替这个账号刷新过期的登录（换新 access token 并写回凭据）。默认不支持。
+    ///
+    /// 刷新会轮换 refresh token，正在这个账号上跑的 CLI 手里那份随之作废、下次自己刷新就失败。
+    /// 所以宿主只在确认没有进程跑在这个账号上时才调它；插件不自行判断。
+    fn refresh_login(&self, _inst: &Installation, _ports: &Ports) -> Result<(), String> {
+        Err(USAGE_UNSUPPORTED.into())
     }
 }

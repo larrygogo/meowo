@@ -71,9 +71,20 @@ pub(crate) fn claude_models(initialize: &Value) -> Option<ChatOptionsDto> {
     (!models.is_empty()).then(|| ChatOptionsDto { models, ..Default::default() })
 }
 
+/// API 账号的会话：模型清单换成中转站列的（见 `session_settings::relay_catalog`）。中转站不报
+/// 思考档，沿用 Claude 默认模型（清单第一项）报的那份——档位是 Claude Code 自己的设置，跟着请求走。
+pub(crate) fn relay_models(claude: &[ChatModelDto], relay: &[meowo_agent::ModelCatalogEntry]) -> Vec<ChatModelDto> {
+    let efforts = claude.first().map(|m| m.efforts.clone()).unwrap_or_default();
+    relay
+        .iter()
+        .take(MAX_MODELS)
+        .map(|entry| ChatModelDto { id: clip(&entry.id), label: clip(&entry.label), efforts: efforts.clone() })
+        .collect()
+}
+
 /// Codex app-server 的 `model/list`（可能分几页）：不列 hidden 的，每个模型带自己支持的思考档。
 /// 当前值取 thread 打开时报的模型和思考档。
-pub(crate) fn codex_models(pages: &[Value], model: Option<&str>, effort: Option<&str>) -> Option<ChatOptionsDto> {
+pub(crate) fn codex_models(pages: &[Value], model: Option<&str>, effort: Option<&str>, relay: Option<Vec<String>>) -> Option<ChatOptionsDto> {
     let models: Vec<ChatModelDto> = pages
         .iter()
         .filter_map(|page| page["data"].as_array())
@@ -95,12 +106,26 @@ pub(crate) fn codex_models(pages: &[Value], model: Option<&str>, effort: Option<
         })
         .take(MAX_MODELS)
         .collect();
+    let models = merge_relay(models, relay);
     (!models.is_empty()).then(|| ChatOptionsDto {
         models,
         model: model.map(clip),
         effort: effort.map(clip),
         ..Default::default()
     })
+}
+
+pub(crate) fn merge_relay(models: Vec<ChatModelDto>, relay: Option<Vec<String>>) -> Vec<ChatModelDto> {
+    if let Some(ids) = relay {
+        let mut levels: HashMap<_, _> = models.into_iter().map(|entry| (entry.id, entry.efforts)).collect();
+        ids.into_iter().take(MAX_MODELS).map(|id| ChatModelDto {
+            efforts: levels.remove(&id).unwrap_or_default(),
+            label: clip(&id),
+            id: clip(&id),
+        }).collect()
+    } else {
+        models
+    }
 }
 
 /// ACP 配置项里 category 为 `category` 的 select。思考档有多个时取选项最多的那个。
@@ -170,6 +195,34 @@ pub(crate) fn merge_config(config: &mut Vec<Value>, incoming: &[Value]) {
     }
 }
 
+/// KAP `GET /api/v1/models` 的回复：`{items: [{model, display_name?, capabilities?, support_efforts?}]}`。
+/// 非 `always_thinking` 且带 `support_efforts` 的模型在前面补 `"off"` 档，与 Kimi TUI / 模型目录一致。
+pub(crate) fn kap_models(response: &Value, model: Option<&str>, effort: Option<&str>) -> Option<ChatOptionsDto> {
+    let list = response["items"].as_array()?;
+    let models: Vec<ChatModelDto> = list
+        .iter()
+        .filter_map(|m| {
+            let id = m["model"].as_str().filter(|s| !s.is_empty())?;
+            let label = m["display_name"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
+            let mut efforts = strings(&m["support_efforts"]);
+            let always_thinking = m["capabilities"]
+                .as_array()
+                .is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some("always_thinking")));
+            if !efforts.is_empty() && !always_thinking && !efforts.iter().any(|e| e == "off") {
+                efforts.insert(0, "off".into());
+            }
+            Some(ChatModelDto { id: clip(id), label: clip(label), efforts })
+        })
+        .take(MAX_MODELS)
+        .collect();
+    (!models.is_empty()).then(|| ChatOptionsDto {
+        models,
+        model: model.map(clip),
+        effort: effort.map(clip),
+        ..Default::default()
+    })
+}
+
 /// 对话会话推给前端的可选项：Agent 报的清单，当前值以存档里用户选的为准（还没写过去也照选的显示）。
 pub(crate) fn with_selections(mut options: ChatOptionsDto, selections: &HashMap<String, String>) -> ChatOptionsDto {
     if let Some(model) = selections.get("model") {
@@ -184,7 +237,30 @@ pub(crate) fn with_selections(mut options: ChatOptionsDto, selections: &HashMap<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// API 账号：模型换成中转站列的，思考档沿用 Claude 默认模型那份。
+    #[test]
+    fn relay_models_replace_claude_list_and_keep_default_efforts() {
+        let claude = vec![
+            ChatModelDto { id: "default".into(), label: "Default".into(), efforts: vec!["low".into(), "high".into()] },
+            ChatModelDto { id: "haiku".into(), label: "Haiku".into(), efforts: vec![] },
+        ];
+        let mut entry = meowo_agent::ModelCatalogEntry::new("glm-5", "glm-5");
+        entry.relay = true;
+        let out = relay_models(&claude, &[entry]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, "glm-5");
+        assert_eq!(out[0].efforts, vec!["low".to_string(), "high".to_string()]);
+    }
     use serde_json::json;
+
+    #[test]
+    fn relay_ids_replace_codex_catalog() {
+        let pages = [json!({"data":[{"model":"native"},{"model":"shared","displayName":"Shared","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]})];
+        let options = codex_models(&pages, Some("shared"), None, Some(vec!["custom".into(), "shared".into()])).unwrap();
+        assert_eq!(options.models.iter().map(|model| model.label.as_str()).collect::<Vec<_>>(), ["custom", "shared"]);
+        assert_eq!(options.models[1].efforts, ["high"]);
+    }
 
     #[test]
     fn codex_models_skip_hidden_and_keep_thread_values() {
@@ -194,7 +270,7 @@ mod tests {
                 "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "ultra"}]}], "nextCursor": "p2"}),
             json!({"data": [{"id": "gpt-reserve", "model": "gpt-reserve", "hidden": true}], "nextCursor": null}),
         ];
-        let options = codex_models(&pages, Some("gpt-6.1-sol"), Some("low")).unwrap();
+        let options = codex_models(&pages, Some("gpt-6.1-sol"), Some("low"), None).unwrap();
         assert_eq!(options.models.len(), 1);
         assert_eq!(options.models[0].label, "GPT-6.1-Sol");
         assert_eq!(options.models[0].efforts, ["low", "ultra"]);

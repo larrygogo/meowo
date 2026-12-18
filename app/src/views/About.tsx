@@ -30,25 +30,27 @@ import { Icon } from "../icons/Icon";
 import { icBell, icClose, icContrast, icSearch, icSettings } from "../icons/glyphs";
 import { icArrowLeft } from "../icons/glyphs.scm";
 import { icChevronRight } from "../icons/glyphs.chat";
+import { SharedRules } from "./settings/SharedRules";
+import { SharedMemory } from "./settings/SharedMemory";
 import { TeamSection, useTeamDraft } from "./settings/TeamSection";
 import { icBot, icCards, icGitPr, icInfo, icKeyboard, icSmartphone, icUserCircle } from "../icons/glyphs.settings";
 import { busyProps } from "../busyButton";
 import { effectiveChannel, isPrerelease } from "../updateChannel";
-import { openStableRollback } from "../api";
+import { openStableRollback, openUrl } from "../api";
 
 const REPO = "github.com/larrygogo/meowo";
 const REPO_URL = "https://github.com/larrygogo/meowo";
 const SITE = "meowo.io";
 const SITE_URL = "https://meowo.io";
-const openExt = (url: string) => invoke("open_url", { url }).catch((e) => console.error("[about] 打开链接失败：", url, e));
+const openExt = (url: string) => openUrl(url).catch((e) => console.error("[about] 打开链接失败：", url, e));
 
 // 分区按「用户要找的事」分（设置页精简 2026-11-19，对照 macOS 系统设置 / Linear / Raycast 的分组）：
 // 「网络」整页只有代理一项，并进通用；「扩展」和账号各有一个同样的 Agent 下拉，并进 Agent 页（id 沿用
 // account，外部入口 openSettingsAt("account") 不用改）；四个提醒事件、提示音、任务栏、手机推送原来散在
 // 通用 / 外观 / 手机远程三处，集中成「通知」。「手机远程」仍单独成区（对照 Kimi「远程控制」）。
 // account = Agent 页（装、更新、打开方式）；accounts = 账号页（登录、多账号、中转、配额），2026-12 从 Agent 页拆出。
-export type Section = "general" | "appearance" | "notify" | "sessions" | "account" | "accounts" | "github" | "remote" | "shortcuts" | "about";
-const SECTION_ORDER: Section[] = ["account", "accounts", "general", "sessions", "github", "remote", "appearance", "notify", "shortcuts", "about"];
+export type Section = "general" | "memory" | "appearance" | "notify" | "sessions" | "account" | "accounts" | "github" | "remote" | "shortcuts" | "about";
+const SECTION_ORDER: Section[] = ["account", "accounts", "general", "memory", "sessions", "github", "remote", "appearance", "notify", "shortcuts", "about"];
 
 
 // 打开未连接会话用的终端：按平台给不同选项。WKWebView 的 UA 含 "Mac"/"Win"，与 main.tsx 同步判定一致。
@@ -358,6 +360,7 @@ export function GeneralSection({ searching = false, onOpenTeam }: { searching?: 
 
       {/* 网络代理放在通用页最后（审查 2026-11-19）：首屏留给语言、自启、更新和「运行」组；
           代理是装好后很少再动的一项，自定义地址和各 Agent 的单独设置都挂在它名下。 */}
+      <SharedRules />
       <div className="sec-caption">{t.settings.networkGroup}</div>
       <div className="row-card">
         <ProxyRows expandAll={searching} onError={setProxyError} />
@@ -536,10 +539,57 @@ export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: (
             label={t.settings.showExternal}
           />
         </div>
+        {/* 后台定期清理已合并、闲置的 worktree（worktree/auto.rs）。默认关：不替所有用户默认删目录。
+            手动的「清理已合并 worktree」在会话管理页，判定是同一套。 */}
+        <div className="row">
+          <div className="row-text">
+            <div className="row-label">{t.settings.worktreeAutoClean}<InfoTip tip={t.settings.worktreeAutoCleanDesc} /></div>
+            <SearchHint text={t.settings.searchHint.worktreeAutoClean} />
+          </div>
+          <Switch
+            checked={settings?.worktree_auto_clean ?? false}
+            onChange={() => patch({ worktree_auto_clean: !(settings?.worktree_auto_clean ?? false) })}
+            label={t.settings.worktreeAutoClean}
+          />
+        </div>
+      </div>
+      <div className="sec-caption">{t.settings.tokenGroup}</div>
+      <div className="row-card">
+        {/* 压缩时机：启动会话时按会话传给声明了通道的 Agent（不写它们的配置文件），新开或重新打开的会话生效。 */}
+        <div className="row">
+          <div className="row-text">
+            <div className="row-label">{t.settings.idleCompact}<InfoTip tip={t.settings.idleCompactDesc(compactNames(agents, "supports_idle_compact"))} /></div>
+            <SearchHint text={t.settings.searchHint.compaction} />
+          </div>
+          <Switch
+            checked={(settings?.idle_compact_min ?? 100_000) > 0}
+            onChange={() => patch({ idle_compact_min: (settings?.idle_compact_min ?? 100_000) > 0 ? 0 : 100_000 })}
+            label={t.settings.idleCompact}
+          />
+        </div>
+        <div className="row">
+          <div className="row-text">
+            <div className="row-label">{t.settings.autoCompact}<InfoTip tip={t.settings.autoCompactDesc(compactNames(agents, "supports_auto_compact"))} /></div>
+            <SearchHint text={t.settings.searchHint.compaction} />
+          </div>
+          <Segmented
+            value={settings?.auto_compact_at ?? 0}
+            options={AUTO_COMPACT_POINTS.map((value) => ({ value, label: value === 0 ? t.settings.autoCompactFollow : t.settings.autoCompactAt(value / 10_000) }))}
+            onChange={(value) => patch({ auto_compact_at: value })}
+            label={t.settings.autoCompact}
+          />
+        </div>
       </div>
       <SettingsError preformatted error={patchError} onDismiss={clearPatchError} />
     </>
   );
+}
+
+const AUTO_COMPACT_POINTS = [0, 200_000, 300_000];
+
+/** 声明了某个压缩通道的 Agent 名字，给说明文字用。 */
+function compactNames(agents: AgentDescriptor[], flag: "supports_idle_compact" | "supports_auto_compact"): string {
+  return agents.filter((agent) => agent[flag]).map((agent) => agent.display_name).join(" / ");
 }
 
 const themeOptions = (t: Dict): { value: ThemeMode; label: string }[] => [
@@ -633,7 +683,6 @@ function AppearanceSection() {
   const termLine = settings?.terminal_line_height ?? SETTINGS_DEFAULTS.terminal_line_height;
   const termBack = settings?.terminal_scrollback ?? SETTINGS_DEFAULTS.terminal_scrollback;
   const chatWidth = settings?.chat_content_width ?? SETTINGS_DEFAULTS.chat_content_width;
-  const turnFolding = settings?.chat_fold_turns ?? SETTINGS_DEFAULTS.chat_fold_turns;
   // 滑杆草稿（拖动中本地显示，松手才提交）：见 useSliderDraft。
   const opacityDraft = useSliderDraft((v) => void patch({ opacity: v }));
   const termFontDraft = useSliderDraft((v) => void patch({ terminal_font_size: v }));
@@ -667,12 +716,6 @@ function AppearanceSection() {
             <SearchHint text={t.settings.searchHint.chatWidth} />
           </div>
           <Segmented value={chatWidth} options={chatWidthOptions(t)} onChange={(v) => patch({ chat_content_width: v })} label={t.settings.chatWidth} />
-        </div>
-        <div className="row">
-          <div className="row-text">
-            <div className="row-label">{t.settings.turnFolding}<InfoTip tip={t.settings.turnFoldingDesc} /></div>
-          </div>
-          <Switch checked={turnFolding} onChange={() => patch({ chat_fold_turns: !turnFolding })} label={t.settings.turnFolding} />
         </div>
       </div>
 
@@ -949,7 +992,7 @@ export function AboutSection({
 type GeneralView = "main" | "team";
 
 const NAV_ICONS: Record<Section, () => React.JSX.Element> = {
-  general: IconGear, appearance: IconAppearance, notify: IconBell, sessions: IconCards, account: IconAgent, accounts: IconAccounts,
+  general: IconGear, memory: IconCards, appearance: IconAppearance, notify: IconBell, sessions: IconCards, account: IconAgent, accounts: IconAccounts,
   github: IconGithub, remote: IconPhone, shortcuts: IconKeyboard, about: IconInfo,
 };
 
@@ -957,7 +1000,7 @@ const NAV_ICONS: Record<Section, () => React.JSX.Element> = {
 type NavGroupId = "capabilities" | "setup" | "interface" | "system";
 const NAV_GROUPS: ReadonlyArray<{ id: NavGroupId; sections: readonly Section[] }> = [
   { id: "capabilities", sections: ["account", "accounts"] },
-  { id: "setup", sections: ["general", "sessions", "github", "remote"] },
+  { id: "setup", sections: ["general", "memory", "sessions", "github", "remote"] },
   { id: "interface", sections: ["appearance", "notify", "shortcuts"] },
   { id: "system", sections: ["about"] },
 ];
@@ -980,7 +1023,7 @@ export interface SettingsPageProps {
 export function resolveSection(raw: string | null): { sec: Section; agentView?: AgentView; generalView?: GeneralView } | null {
   switch (raw) {
     case "team": return { sec: "general", generalView: "team" };
-    case "general": case "appearance": case "notify": case "sessions": case "accounts": case "github": case "remote": case "shortcuts": case "about":
+    case "general": case "memory": case "appearance": case "notify": case "sessions": case "accounts": case "github": case "remote": case "shortcuts": case "about":
       return { sec: raw };
     case "account": return { sec: "account", agentView: "account" };
     case "extensions": return { sec: "account", agentView: "extensions" };
@@ -1165,6 +1208,7 @@ export function About({
     if (!body) return;
     const navLabels: Record<Section, string> = {
       general: t.settings.nav.general,
+      memory: t.settings.nav.memory,
       appearance: t.settings.nav.appearance,
       notify: `${t.settings.nav.notify} ${t.settings.navSearchExtra.notify}`,
       sessions: t.settings.nav.sessions,
@@ -1360,7 +1404,7 @@ export function About({
                         放在 h1 外面，标题的可访问名称不带这句。 */}
                   </div>
                 )}
-                {s === "general" ? (
+                {s === "memory" ? <SharedMemory key={searching ? "search" : "page"} expanded={!searching} /> : s === "general" ? (
                   inTeamPage ? (
                     <TeamSection onBack={leaveTeam} draft={teamDraft} nudge={teamNudge} />
                   ) : (

@@ -37,8 +37,9 @@ static SEQ: AtomicU32 = AtomicU32::new(1);
 
 /// 记下一条失败。`detail` 是 CLI 或服务商原话（stderr 末尾等），过长截掉前面，留最后 2000 字。
 pub(crate) fn report(session_id: i64, kind: Kind, message: impl Into<String>, detail: Option<String>) {
+    // CLI 原话里可能带着 API Key 一类的密钥（「invalid api key sk-…」）：显示前换掉。
     let detail = detail
-        .map(|d| d.trim().to_string())
+        .map(|d| crate::redact::redact(d.trim()))
         .filter(|d| !d.is_empty())
         .map(|d| {
             let chars: Vec<char> = d.chars().collect();
@@ -51,7 +52,7 @@ pub(crate) fn report(session_id: i64, kind: Kind, message: impl Into<String>, de
     let dto = ChatFailureDto {
         seq: SEQ.fetch_add(1, Ordering::Relaxed),
         kind: kind.as_str().to_string(),
-        message: message.into(),
+        message: crate::redact::redact(&message.into()),
         detail,
     };
     eprintln!("[acp] 会话 {session_id} 失败（{}）：{}", dto.kind, dto.message);

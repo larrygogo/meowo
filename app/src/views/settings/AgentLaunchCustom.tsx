@@ -19,56 +19,11 @@ import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { Icon } from "../../icons/Icon";
 import { icClose } from "../../icons/glyphs";
+import { Dropdown } from "../menu";
+import { codexEffortArgs, joinArgs, splitArgs } from "../../features/modelMode/launchArgs";
 import { InfoTip } from "./InfoTip";
 
 const EMPTY: AgentLaunchConfig = { command: "", args: "", env_names: [] };
-
-/**
- * 按后端 `split_args` 同样的规则切分（只用来画标签块；保存仍交给后端校验）：
- * 单引号里原样；双引号里只认 `\"`；引号外反斜杠只在空白或引号前转义。没闭合的引号返回 null。
- */
-export function splitArgs(raw: string): string[] | null {
-  const out: string[] = [];
-  let cur = "";
-  let has = false;
-  let quote: "'" | '"' | null = null;
-  for (let i = 0; i < raw.length; i++) {
-    const c = raw[i];
-    const next = raw[i + 1];
-    if (quote === "'") {
-      if (c === "'") quote = null;
-      else cur += c;
-    } else if (quote === '"') {
-      if (c === "\\" && next === '"') { cur += '"'; i++; }
-      else if (c === '"') quote = null;
-      else cur += c;
-    } else if (/\s/.test(c)) {
-      if (has) { out.push(cur); cur = ""; has = false; }
-    } else if (c === "'" || c === '"') {
-      quote = c; has = true;
-    } else if (c === "\\" && next !== undefined && (/\s/.test(next) || next === "'" || next === '"')) {
-      cur += next; has = true; i++;
-    } else {
-      cur += c; has = true;
-    }
-  }
-  if (quote) return null;
-  if (has) out.push(cur);
-  return out;
-}
-
-/**
- * 把一个参数写回能被 `splitArgs` 原样切回来的文本。以反斜杠结尾的（`C:\proj\`）也要加引号：
- * 不加的话它和后面的空格会被读成「转义空白」，跟下一个参数并成一个（redteam-3 N5）。
- * 一律用单引号（里面原样，结尾的反斜杠也安全）；参数里本身的单引号写成 `'"'"'`，
- * 相邻的引号段会拼成同一个参数。
- */
-export function quoteArg(arg: string): string {
-  if (arg !== "" && !/[\s'"]/.test(arg) && !arg.endsWith("\\")) return arg;
-  return `'${arg.replace(/'/g, `'"'"'`)}'`;
-}
-
-export const joinArgs = (args: string[]) => args.map(quoteArg).join(" ");
 
 const RemoveIcon = () => <Icon glyph={icClose} size={12} />;
 
@@ -97,7 +52,7 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
     let alive = true;
     agentLaunchInfo(id).then((next) => { if (alive) setInfo(next); }).catch(() => {});
     return () => { alive = false; };
-  }, [id, saved.command]);
+  }, [id, saved.command, saved.args]);
 
   const fail = (field: "command" | "args" | "env") => (e: unknown) => setError({ field, text: formatBackendError(e, t.locale) });
 
@@ -111,6 +66,13 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
   // 已存的参数切成标签块；后端存的文本万一切不开（手改过 settings.json），整串当一块显示。
   const toChips = (text: string) => splitArgs(text) ?? (text ? [text] : []);
   const chips = toChips(saved.args);
+  const effortLevels = info?.reasoning_levels ?? [];
+  const effort = codexEffortArgs(chips).level;
+  const effortOptions = effortLevels.map((label) => ({ value: label.toLowerCase(), label }));
+  // 配置可能来自更新版本的 CLI，保留当前值，便于用户识别和切回默认。
+  if (effort && !effortOptions.some((option) => option.value === effort)) {
+    effortOptions.unshift({ value: effort, label: effort });
+  }
   const saveArgs = (next: (current: string) => string, onSaved?: () => void) => {
     const before = argsLatest.current;
     const value = next(before);
@@ -196,6 +158,22 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
         {errorOf("command")}
       </div>
 
+      {effortLevels.length > 0 && (
+        <div className="agent-launch-field">
+          <span className="agent-launch-label">{t.account.launchEffort}</span>
+          <Dropdown
+            align="left"
+            label={t.account.launchEffort}
+            value={effort}
+            options={[
+              { value: "", label: t.account.followCodex },
+              ...effortOptions,
+            ]}
+            onChange={(next) => saveArgs(current => joinArgs(codexEffortArgs(toChips(current)).set(next)))}
+          />
+        </div>
+      )}
+
       <div className="agent-launch-field">
         <label className="agent-launch-label" htmlFor={"agent-args-" + id}>{t.account.launchArgs}</label>
         {/* 点框里空白处也落到输入框上，和普通输入框手感一致。 */}
@@ -240,6 +218,9 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
           />
         </div>
         {errorOf("args")}
+        {info?.args_dropped_in_chat && (
+          <p className="agent-cfg-note" data-testid={"agent-args-chat-note-" + id}>{t.account.launchArgsChatDropped}</p>
+        )}
       </div>
 
       <div className="agent-launch-field">

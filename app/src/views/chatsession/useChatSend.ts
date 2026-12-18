@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  cancelAcpTurn, promptQueueClaim, promptQueueEnqueue, promptQueueFinish, promptQueueRelease, promptQueueRetry,
+  cancelAcpTurn, promptQueueClaim, promptQueueEnqueue, promptQueueClaimBatch, promptQueueRelease, promptQueueRetry,
   reopenChatSession, sendAcpPrompt, type ChatHistory, type QueuedPromptDto,
 } from "../../api";
 import { formatBackendError } from "../../i18n/errors";
@@ -14,6 +14,8 @@ import { queueAttachments } from "../chat/QueuedPrompts";
 import { usePromptQueue } from "../chat/usePromptQueue";
 
 export type ChatDraft = { prompt: string; attachments: Attachment[] };
+
+import { settleDelivery, useAutoDelivery } from "../../features/send/queueDelivery";
 
 type Options = {
   sessionId: number;
@@ -50,17 +52,29 @@ export function useChatSend({ sessionId, history, running, turnRunningRef, turnR
 
   // 对话进程停着（应用重启、结束过）时重新打开：在跑就直接返回；同一条会话并发的几次共用一个请求，失败的不留。
   const reopenRef = useRef<{ sid: number; promise: Promise<void> } | null>(null);
-  useEffect(() => { reopenRef.current = null; }, [sessionId]);
-  const ensureOpen = useCallback((): Promise<void> => {
+  // 入队在途锁：回合在跑时快速连按 Enter / 双击发送不会把同一句重复入队两次。
+  const enqueuingRef = useRef(false);
+  // 停止：session/cancel（后端按适配器分发：Claude 中断、Codex turn/interrupt、ACP session/cancel）。
+  const [interrupting, setInterrupting] = useState(false);
+  useEffect(() => { if (!running) setInterrupting(false); }, [running]);
+  // 换会话时归零本地在途态，防止上一条会话的发送中/中断中/排队占用/入队锁残留到新会话。
+  useEffect(() => {
+    reopenRef.current = null;
+    enqueuingRef.current = false;
+    setSending(false);
+    setInterrupting(false);
+    setQueueBusy(false);
+  }, [sessionId]);
+  const ensureOpen = useCallback((targetSid: number = sessionRef.current): Promise<void> => {
     const current = historyRef.current;
     if (!current || current.acp || !current.chatSession) return Promise.resolve();
     const pending = reopenRef.current;
-    if (pending && pending.sid === sessionRef.current) return pending.promise;
-    const promise = reopenChatSession(sessionRef.current).catch((error) => {
+    if (pending && pending.sid === targetSid) return pending.promise;
+    const promise = reopenChatSession(targetSid).catch((error) => {
       if (reopenRef.current?.promise === promise) reopenRef.current = null;
       throw error;
     });
-    reopenRef.current = { sid: sessionRef.current, promise };
+    reopenRef.current = { sid: targetSid, promise };
     return promise;
   }, []);
 
@@ -69,32 +83,49 @@ export function useChatSend({ sessionId, history, running, turnRunningRef, turnR
   const queuesMidTurn = history?.chatMidTurnInput !== true;
 
   /** 发一句。返回 true 表示已交出去（发出或进了排队），调用方据此清掉输入框里这份草稿。 */
-  const send = useCallback(async (draft: ChatDraft, queueId?: number): Promise<boolean> => {
-    const sid = sessionRef.current;
-    const text = [draft.prompt.trim(), ...draft.attachments.map((file) => file.path)].filter(Boolean).join("\n");
-    if (!text) return false;
+  const send = useCallback(async (draft: ChatDraft, queueId?: number, targetSid?: number, onDispatch?: () => void): Promise<boolean> => {
+    const sid = targetSid ?? sessionRef.current;
+    // 调用方显式指定目标会话（如 deliver / interruptAndRelease）且中途已切走：立刻中止，不能串发到新会话。
+    if (sid !== sessionRef.current) return false;
+    const prompt = draft.prompt.trim();
+    const attachmentPaths = draft.attachments.map((file) => file.path).filter(Boolean);
+    if (!prompt && attachmentPaths.length === 0) return false;
     if (queuesMidTurn && queueId == null && busyNow()) {
+      if (enqueuingRef.current) return false;
+      enqueuingRef.current = true;
       try {
         // 停止后再发一句 = 接着来：扣下的先放回等待，再把这句排到队尾。先入队后放行的话，中间那一下这句
         // 已经能领、扣下的还领不走，别的窗口（手机页）会先把这句发出去（真机 jpause 实测）。
         if (heldRef.current) await promptQueueRelease(sid);
-        upsert(await promptQueueEnqueue(sid, { prompt: draft.prompt, attachments: draft.attachments }));
-        await refreshQueue();
-        return true;
+        if (sessionRef.current !== sid) return false;
+        const queued = await promptQueueEnqueue(sid, { prompt: draft.prompt, attachments: draft.attachments });
+        if (sessionRef.current === sid) {
+          upsert(queued);
+          void refreshQueue().catch(() => {});
+        }
+        return sessionRef.current === sid;
       } catch (error) {
         if (sessionRef.current === sid) fail(error);
         return false;
+      } finally {
+        if (sessionRef.current === sid) enqueuingRef.current = false;
       }
     }
     setSending(true);
     try {
       try {
-        await ensureOpen();
+        await ensureOpen(sid);
       } catch (error) {
         if (sessionRef.current === sid) onErrorRef.current(formatBackendError(error, t.locale), reopenFallback ?? null);
         return false;
       }
-      await sendAcpPrompt(sid, text);
+      if (sessionRef.current !== sid) return false;
+      onDispatch?.();
+      if (attachmentPaths.length > 0) {
+        await sendAcpPrompt(sid, prompt, attachmentPaths);
+      } else {
+        await sendAcpPrompt(sid, prompt);
+      }
       return true;
     } catch (error) {
       if (sessionRef.current === sid) fail(error);
@@ -105,56 +136,137 @@ export function useChatSend({ sessionId, history, running, turnRunningRef, turnR
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 忙闲读 ref，取当下值
   }, [queuesMidTurn, ensureOpen, upsert, refreshQueue, fail, t.locale, reopenFallback]);
 
+  const finishClaims = useCallback(async (sid: number, ids: number[], dispatched: boolean, delivered: boolean) => {
+    const restore = !dispatched && sessionRef.current !== sid;
+    for (const id of ids) {
+      try {
+        const settled = await settleDelivery(sid, id, delivered);
+        if (restore && settled) await promptQueueRetry(sid, id);
+      } catch (error) {
+        if (sessionRef.current === sid) fail(error);
+      }
+    }
+  }, [fail]);
+
   /** 排队卡片上的「现在交给 Agent」与回合结束后的自动续发：领一条、发出、记结局。 */
   const deliver = useCallback(async (item: QueuedPromptDto) => {
     if (queueBusy || item.sessionId !== sessionRef.current) return;
+    const sid = item.sessionId;
     setQueueBusy(true);
     let claimed = false;
     let handedOff = false;
+    let dispatched = false;
     try {
-      if (item.state === "paused") await promptQueueRelease(item.sessionId);
-      const current = await promptQueueClaim(item.sessionId, item.id);
+      if (item.state === "paused") await promptQueueRelease(sid);
+      if (sessionRef.current !== sid) return;
+      const current = await promptQueueClaim(sid, item.id);
       if (!current) return;
       claimed = true;
-      handedOff = await send({ prompt: current.draft.prompt, attachments: queueAttachments(current.draft) }, item.id);
+      if (sessionRef.current !== sid) return;
+      handedOff = await send({ prompt: current.draft.prompt, attachments: queueAttachments(current.draft) }, item.id, sid, () => { dispatched = true; });
     } catch (error) {
-      fail(error);
+      if (sessionRef.current === sid) fail(error);
     } finally {
-      if (claimed) await promptQueueFinish(item.sessionId, item.id, handedOff).catch(() => {});
-      setQueueBusy(false);
-      await refreshQueue().catch(() => {});
+      if (claimed) await finishClaims(sid, [item.id], dispatched, handedOff);
+      if (sessionRef.current === sid) {
+        setQueueBusy(false);
+        await refreshQueue().catch(() => {});
+      }
     }
-  }, [queueBusy, send, refreshQueue, fail]);
+  }, [queueBusy, send, refreshQueue, fail, finishClaims]);
 
   // 回合结束、没被停止扣下：排着的按先后自动发出。
-  useEffect(() => {
-    if (running || turnRunning || queueBusy || !history?.connected || heldByStop) return;
-    const next = queue.find((item) => item.state === "held");
-    if (next) void deliver(next);
-  }, [running, turnRunning, queueBusy, history?.connected, heldByStop, queue, deliver]);
+  useAutoDelivery(queue, !running && !turnRunning && !queueBusy && !!history?.connected && !heldByStop, deliver);
 
   const retryQueued = useCallback((item: QueuedPromptDto) => {
-    void promptQueueRetry(sessionRef.current, item.id).then(() => refreshQueue()).catch(fail);
+    const sid = sessionRef.current;
+    void promptQueueRetry(sid, item.id)
+      .then(() => { if (sessionRef.current === sid) return refreshQueue(); })
+      .catch((error) => { if (sessionRef.current === sid) fail(error); });
   }, [refreshQueue, fail]);
 
-  // 停止：session/cancel（后端按适配器分发：Claude 中断、Codex turn/interrupt、ACP session/cancel）。
-  const [interrupting, setInterrupting] = useState(false);
-  useEffect(() => { if (!running) setInterrupting(false); }, [running]);
   const interrupt = useCallback(async () => {
     if (interrupting) return;
+    const sid = sessionRef.current;
     setInterrupting(true);
     try {
-      await cancelAcpTurn(sessionRef.current);
+      await cancelAcpTurn(sid);
     } catch (error) {
-      setInterrupting(false);
-      fail(error);
+      if (sessionRef.current === sid) {
+        setInterrupting(false);
+        fail(error);
+      }
     }
   }, [interrupting, fail]);
+
+  // 中断并处理：停掉当前回合，排着的几条合成一句马上发出。Kimi、Antigravity 这类走 ACP 的回合中不收话
+  // （Kimi 2.9.0 包内 assertNoActiveTurn：another turn is already in progress），想立刻插话只能先停再发。
+  // 合成一句而不是逐条发：逐条发时刚按 Ctrl+Enter 的那句要等前面排着的整整跑完一轮（2026-12-06 dev 实测）；
+  // Kimi 自己的「ctrl-s 立即插入」也是把排着的一次性全部插进去（包内 steer(promptIds)）。
+  // 停止本会把排着的扣下（redteam-4 N6），这里用户要的正是接着发，停完立刻放行再全部领走；领取期间占住
+  // queueBusy，免得自动续发抢先领走一条单发。新回合排在被停的回合后面发出，由后端发送队列保证先后。
+  const interruptAndRelease = useCallback(async () => {
+    if (interrupting || queueBusy) return;
+    const sid = sessionRef.current;
+    setInterrupting(true);
+    setQueueBusy(true);
+    const claimed: number[] = [];
+    let handedOff = false;
+    let dispatched = false;
+    try {
+      await cancelAcpTurn(sid);
+      if (sessionRef.current !== sid) return;
+      await promptQueueRelease(sid);
+      if (sessionRef.current !== sid) return;
+      const drafts = [];
+      for (const item of await promptQueueClaimBatch(sid)) {
+        claimed.push(item.id);
+        drafts.push(item.draft);
+      }
+      if (claimed.length === 0) return;
+      if (sessionRef.current !== sid) return;
+      handedOff = await send({
+        prompt: drafts.map((draft) => draft.prompt.trim()).filter(Boolean).join("\n\n"),
+        attachments: drafts.flatMap(queueAttachments),
+      }, claimed[0], sid, () => { dispatched = true; });
+    } catch (error) {
+      if (sessionRef.current === sid) fail(error);
+    } finally {
+      // 停止键的「正在中断」在这里收：新回合紧接着开跑，「回合停下」那一下前端常常赶不上，靠 running
+      // 变假来收会一直转圈、停止键点不动（2026-12-06 dev 实测）。
+      await finishClaims(sid, claimed, dispatched, handedOff);
+      if (sessionRef.current === sid) {
+        setInterrupting(false);
+        setQueueBusy(false);
+        await refreshQueue().catch(() => {});
+      }
+    }
+  }, [interrupting, queueBusy, send, fail, refreshQueue, finishClaims]);
+
+  /** 中断并发送（Ctrl+Enter）：这句先排到队尾，再中断并处理。返回 true 表示已交出去。 */
+  const interruptAndSend = useCallback(async (draft: ChatDraft): Promise<boolean> => {
+    if (interrupting || enqueuingRef.current) return false;
+    const sid = sessionRef.current;
+    if (!draft.prompt.trim() && draft.attachments.length === 0) return false;
+    enqueuingRef.current = true;
+    try {
+      const queued = await promptQueueEnqueue(sid, { prompt: draft.prompt, attachments: draft.attachments });
+      if (sessionRef.current !== sid) return false;
+      upsert(queued);
+    } catch (error) {
+      if (sessionRef.current === sid) fail(error);
+      return false;
+    } finally {
+      if (sessionRef.current === sid) enqueuingRef.current = false;
+    }
+    await interruptAndRelease();
+    return true;
+  }, [interrupting, upsert, fail, interruptAndRelease]);
 
   return {
     sending, setSending, send, ensureOpen,
     queue, queueBusy, heldByStop, refreshQueue, deliver, retryQueued,
-    interrupt, interrupting,
+    interrupt, interrupting, interruptAndRelease, interruptAndSend,
     /** 回合在跑时发的话进排队（界面上发送钮的说法跟着变）。 */
     queuesMidTurn,
   };

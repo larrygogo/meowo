@@ -121,6 +121,15 @@ impl Variant {
     }
 }
 
+/// 退出登录的做法（[`Installation::logout_plan`]）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogoutPlan {
+    /// 跑 CLI 自带的非交互登出命令（完整 argv：启动 argv + 登出子命令）。
+    Command(Vec<String>),
+    /// CLI 没有登出命令：删掉这份凭据文件。
+    RemoveCredentials(PathBuf),
+}
+
 /// probe 命中后的运行时事实。setup / account / reporter 三条链路都以它为唯一输入，
 /// 不再各自重推「这个 agent 的目录到底是哪个」。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,14 +200,24 @@ impl Installation {
     /// 该变体无鉴权、或未声明登录入口（`login: None`）→ None。与 `launch_argv` 同源，故同样是
     /// 绝对路径优先。
     ///
-    /// **空子命令是合法的**：`login: Some(&[])` 表示「裸启动即登录」——CLI 没有登录子命令，跑它本身
-    /// 就会引导认证（已移除的 gemini 插件即如此）。此前空切片被当成「无入口」而返回 None，这种 agent 无从表达，
-    /// 前端的登录按钮点下去只能得到一句「拉起登录失败」。
+    /// **裸启动是合法入口**：`login: Some(LoginEntry::BareLaunch)` 表示「裸启动即登录」——CLI 没有登录
+    /// 子命令，跑它本身就会引导认证（已移除的 gemini 插件即如此），登录 argv 就是启动 argv。
     pub fn login_argv(&self) -> Option<Vec<String>> {
-        let args = self.auth?.login?;
+        let args = self.auth?.login?.args();
         let mut argv = self.launch_argv();
         argv.extend(args.iter().map(|s| s.to_string()));
         Some(argv)
+    }
+
+    /// 退出登录怎么做——宿主登出与能力描述（`supports_logout`）共用的唯一判定。
+    ///
+    /// 声明了登出子命令就跑命令；没声明但有凭据文件就删凭据；两者都没有（如无鉴权声明的
+    /// antigravity）→ None，不提供登出。
+    pub fn logout_plan(&self) -> Option<LogoutPlan> {
+        match self.logout_argv() {
+            Some(argv) => Some(LogoutPlan::Command(argv)),
+            None => self.credentials_path().map(LogoutPlan::RemoveCredentials),
+        }
     }
 
     /// 非交互式退出登录 argv。CLI 未声明登出入口时返回 None，由宿主按凭据来源安全清理。
@@ -305,7 +324,7 @@ mod tests {
         credentials: CredentialSource::File("cred.json"),
         refresh: None,
         default_base_url: "",
-        login: Some(&["auth", "login"]),
+        login: Some(crate::auth::LoginEntry::Subcommand(&["auth", "login"])),
         logout_args: &["auth", "logout"],
     };
     /// 有鉴权但**无**登录入口（如凭据全由外部工具写入）。
@@ -321,7 +340,7 @@ mod tests {
         credentials: CredentialSource::File("cred.json"),
         refresh: None,
         default_base_url: "",
-        login: Some(&[]),
+        login: Some(crate::auth::LoginEntry::BareLaunch),
         logout_args: &[],
     };
     /// 凭据不在 data_dir 底下（opencode：插件在配置目录，凭据在数据目录）。
@@ -329,7 +348,7 @@ mod tests {
         credentials: CredentialSource::HomeFile(".local/share/x/auth.json"),
         refresh: None,
         default_base_url: "",
-        login: Some(&["auth", "login"]),
+        login: Some(crate::auth::LoginEntry::Subcommand(&["auth", "login"])),
         logout_args: &[],
     };
 
@@ -377,7 +396,7 @@ mod tests {
     /// 它没有登录子命令，跑 `gemini` 本身就会引导认证。于是它被判成没有入口，而前端仍旧亮出登录按钮，
     /// 点下去只得到一句「拉起登录失败」。
     ///
-    /// `login: None`（真的没有入口）与 `login: Some(&[])`（入口就是启动它自己）必须泾渭分明。
+    /// `login: None`（真的没有入口）与 `login: Some(LoginEntry::BareLaunch)`（入口就是启动它自己）必须泾渭分明。
     #[test]
     fn login_argv_supports_bare_launch_as_the_login_flow() {
         let inst = inst_with_auth(Some(&AUTH_LOGIN_ON_LAUNCH));
@@ -408,6 +427,26 @@ mod tests {
             inst.credentials_path(),
             Some(PathBuf::from("/nowhere").join("cred.json"))
         );
+    }
+
+    /// 登出判定：有登出子命令跑命令；没有就删凭据文件；连鉴权声明都没有则不提供登出。
+    #[test]
+    fn logout_plan_prefers_command_then_credentials_file() {
+        assert_eq!(
+            inst_with_auth(Some(&AUTH_WITH_LOGIN)).logout_plan(),
+            Some(LogoutPlan::Command(vec![
+                "x".to_string(),
+                "auth".to_string(),
+                "logout".to_string()
+            ]))
+        );
+        assert_eq!(
+            inst_with_auth(Some(&AUTH_NO_LOGIN)).logout_plan(),
+            Some(LogoutPlan::RemoveCredentials(
+                PathBuf::from("/nowhere").join("cred.json")
+            ))
+        );
+        assert_eq!(inst_with_auth(None).logout_plan(), None);
     }
 
     #[test]

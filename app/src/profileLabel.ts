@@ -9,15 +9,17 @@ export function profileIdentity(p: Pick<ProfileView, "account">): string | null 
   return p.account?.email ?? p.account?.display_name ?? p.account?.login_label ?? null;
 }
 
-/** 真能用的登录：有账号资料且凭据没彻底失效（失效的保留资料只为认得出是哪个账号）。 */
-export function isSignedIn(p: Pick<ProfileView, "account">): boolean {
+/** 真能用的登录：有账号资料且凭据没彻底失效（失效的保留资料只为认得出是哪个账号）。
+ *  API 账号没有登录这回事，存了密钥就能用。 */
+export function isSignedIn(p: Pick<ProfileView, "account" | "api">): boolean {
+  if (p.api) return p.api.has_secret;
   return !!p.account && !p.account.login_expired;
 }
 
-/** 卡片标题 / 「某某的用量」里的名字。 */
-export function profileLabel(p: Pick<ProfileView, "id" | "name" | "account">, t: Dict): string {
+/** 卡片标题 / 「某某的用量」里的名字。API 账号没起名显示地址的主机名。 */
+export function profileLabel(p: Pick<ProfileView, "id" | "name" | "account" | "api">, t: Dict): string {
   if (p.id === null) return t.account.systemDefault;
-  return p.name.trim() || profileIdentity(p) || t.account.unnamedAccount;
+  return p.name.trim() || profileIdentity(p) || p.api?.host || t.account.unnamedAccount;
 }
 
 /** 账号名和下面那行邮箱指的是不是同一个邮箱。大小写不计；Gmail 不认本地部分的点和 `+后缀`

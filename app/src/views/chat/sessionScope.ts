@@ -30,16 +30,28 @@ export function useSessionScope(): SessionScope {
   return scopeRef.current;
 }
 
+/// 不归零的作用域：共用的 hook 在别的调用方（不传 scope）那里照旧是普通状态。
+export const NO_SESSION_SCOPE: SessionScope = { register: () => {}, reset: () => {} };
+
 function useKey(): symbol {
   return useRef(Symbol("session-scoped")).current;
 }
 
-/// 同 useState，换会话时回到初始值。
-export function useSessionState<T>(scope: SessionScope, initial: T): [T, Dispatch<SetStateAction<T>>] {
+/// 同 useState，换会话时回到初始值。初始值给函数时（同 useState 的惰性初值）每次归零都重新取一份：
+/// 数组、对象这类初值换会话时要的是「新的空表」，同原先 resetTo 里的 `setXxx([])`，下游按引用比较的依赖照旧会变。
+export function useSessionState<T>(scope: SessionScope, initial: T | (() => T)): [T, Dispatch<SetStateAction<T>>] {
   const [value, setValue] = useState(initial);
   const initialRef = useRef(initial);
-  scope.register(useKey(), () => setValue(initialRef.current));
+  scope.register(useKey(), () => {
+    const init = initialRef.current;
+    setValue(typeof init === "function" ? (init as () => T)() : init);
+  });
   return [value, setValue];
+}
+
+/// 登记一条自定义的归零动作（模块内部的复位函数，如滚动跟随的 resetForSession）。归零写在模块里、紧挨着它管的状态。
+export function useSessionReset(scope: SessionScope, reset: () => void): void {
+  scope.register(useKey(), reset);
 }
 
 /// 同 useRef，换会话时回到初始值。

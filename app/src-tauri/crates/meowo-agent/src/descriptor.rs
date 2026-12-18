@@ -75,6 +75,12 @@ pub struct AgentDescriptor {
     /// 为 false（opencode：会话 token 在它自己库里，不经 hook）时，
     /// 前端显式标注「上下文占用：不支持」——不留空白让用户以为是 bug。
     pub supports_context: bool,
+    /// 对话页能显示本会话的拆分用量。
+    pub supports_token_usage: bool,
+    /// 能按会话设「闲置时提前压缩」的门槛（见 [`crate::CompactionKnobs`]）。
+    pub supports_idle_compact: bool,
+    /// 能按会话设「自动压缩点」。
+    pub supports_auto_compact: bool,
     /// 这个 agent 的会话历史能不能**导出交接**（＝transcript 能力槽 + `supports_chat()`）。
     ///
     /// 决定「切换引擎」入口的可见性：为 false（无结构化 transcript；现役五家都有）的
@@ -98,6 +104,12 @@ pub struct AgentDescriptor {
     pub launch_options: &'static [crate::LaunchOption],
     /// 插件显式声明才存在；None 时前端不显示中转入口。
     pub relay: Option<crate::relay::RelayUi>,
+    /// 账号列表能添加「API 账号」（插件 `RelayCap::api_profiles`）。为 true 时前端不再给全局
+    /// 「接入方式」，API Key 只在账号列表里配。不要求支持多个登录账号：没有账号目录的家
+    /// （antigravity）的 API 账号与默认账号共用数据目录，只多注入接入变量。
+    pub supports_api_profiles: bool,
+    /// API 账号的模型能否留空（插件 `RelayCap::api_model_optional`）。不能留空时账号的模型钉死会话模型。
+    pub api_model_optional: bool,
     /// Meowo 发图工具（与面板浏览器）要登记进这个 agent 自己的配置文件，但那份文件 Meowo 读不懂
     /// （如用户手写坏了、或带注释的 JSONC，不能安全改写）时，这里是那份文件的路径；
     /// 设置页据此提示「没能接上发图工具」。接上了、或这家不靠配置文件接线时不出现。
@@ -164,9 +176,12 @@ impl AgentDescriptor {
             supports_login: plugin.resolve().is_some_and(|inst| inst.login_argv().is_some()),
             supports_logout: plugin
                 .resolve()
-                .is_some_and(|inst| inst.logout_argv().is_some() || inst.credentials_path().is_some()),
+                .is_some_and(|inst| inst.logout_plan().is_some()),
             supports_profiles: plugin.profile().is_some(),
             supports_context: plugin.provides_context(),
+            supports_token_usage: plugin.reports_token_usage(),
+            supports_idle_compact: plugin.compaction_knobs().supports_idle(),
+            supports_auto_compact: plugin.compaction_knobs().supports_auto(),
             supports_chat_export: plugin
                 .telemetry()
                 .and_then(|telemetry| telemetry.transcript())
@@ -174,6 +189,8 @@ impl AgentDescriptor {
             moves_sessions_across_accounts: plugin.cross_account_session().is_some(),
             profile_shares: plugin.profile().map(|p| p.topics.to_vec()).unwrap_or_default(),
             launch_options: plugin.launch_options(),
+            supports_api_profiles: plugin.relay().is_some_and(|cap| cap.api_profiles()),
+            api_model_optional: plugin.relay().is_some_and(|cap| cap.api_model_optional()),
             relay,
             mcp_config_unreadable: crate::mcp_config::unreadable(plugin.id().as_str()),
             homepage: crate::install_guide::guide_for(plugin.id()).map(|g| g.homepage.to_string()),

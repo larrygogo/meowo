@@ -61,7 +61,7 @@ const cardScene = scene.startsWith("mobile-card-") ? scene.slice("mobile-card-".
 const toolScene = scene.startsWith("mobile-tools-") ? scene.slice("mobile-tools-".length) : null;
 // mobile-images-<段>：图片消息与缩略图（数据在 imageScenes.ts，与桌面 flow-images-* 同一份）。
 const imageScene = scene.startsWith("mobile-images-") ? scene.slice("mobile-images-".length) : null;
-const inChat = tmsChat || cardScene !== null || toolScene !== null || imageScene !== null || scene === "mobile-chat" || scene === "mobile-cli" || scene === "mobile-dir-gone" || scene === "mobile-dir-gone-continue" || scene === "mobile-changes" || scene === "mobile-idle" || scene === "mobile-lead" || scene === "mobile-lead-c" || scene === "mobile-lead-rich" || scene === "mobile-question" || scene === "mobile-tasks" || scene === "mobile-queued" || scene === "mobile-checkpoints" || scene === "mobile-pr-review";
+const inChat = tmsChat || cardScene !== null || toolScene !== null || imageScene !== null || scene === "mobile-chat" || scene === "mobile-cli" || scene === "mobile-dir-gone" || scene === "mobile-dir-gone-continue" || scene === "mobile-changes" || scene === "mobile-idle" || scene === "mobile-lead" || scene === "mobile-lead-c" || scene === "mobile-lead-rich" || scene === "mobile-lead-long" || scene === "mobile-question" || scene === "mobile-tasks" || scene === "mobile-queued" || scene === "mobile-checkpoints" || scene === "mobile-pr-review";
 /// 后台任务的假数据：判据是「回执带子任务结局」（与 TasksPanel 同口径），一条调用配一条回执。
 function taskItems(zh: boolean): unknown[] {
   const at = (minutes: number) => new Date(FIXED_NOW - minutes * 60_000).toISOString();
@@ -177,10 +177,11 @@ setExtraMock((cmd, args) => {
   if (scene === "mobile-queued" && cmd === "pending_interaction") return { approval: null, question: null };
   if (scene === "mobile-queued" && cmd === "get_chat_history") return { ...(chat(cmd) as object), pendingReview: null };
   // 模型菜单要有切换命令才点得开；权限模式要有可选项才出菜单（与桌面补看场景同一份补丁）。
-  if (cmd === "agent_chat_ui" && (scene === "mobile-idle" || scene === "mobile-lead" || scene === "mobile-lead-c" || scene === "mobile-lead-rich")) return patchChatUi(demoChatUi());
+  if (cmd === "agent_chat_ui" && (scene === "mobile-idle" || scene === "mobile-lead" || scene === "mobile-lead-c" || scene === "mobile-lead-rich" || scene === "mobile-lead-long")) return patchChatUi(demoChatUi());
   if (cmd === "lead_task_snapshot" && scene === "mobile-lead") return leadTask(lang);
   if (cmd === "lead_task_snapshot" && scene === "mobile-lead-c") return leadTask(lang, "C");
   if (cmd === "lead_task_snapshot" && scene === "mobile-lead-rich") return leadTask(lang, "rich");
+  if (cmd === "lead_task_snapshot" && scene === "mobile-lead-long") return leadTask(lang, "long");
   if (scene === "mobile-tasks") {
     // 模型按钮带档位（「Fable 5.2 · Medium」）：要 effort 能力 + 历史里有模型与档位。
     if (cmd === "agent_chat_ui") return patchChatUi(demoChatUi());
@@ -192,8 +193,8 @@ setExtraMock((cmd, args) => {
     return { approval: null, question: { ...base, requestId: "visual-question", toolName: "AskUserQuestion", description: null, input: questionInput(lang), answerable: true } };
   }
   if (scene === "mobile-question" && cmd === "get_chat_history") return { ...(chat(cmd) as object), pendingReview: "question" };
-  if ((scene === "mobile-idle" || scene === "mobile-lead" || scene === "mobile-lead-c" || scene === "mobile-lead-rich") && cmd === "pending_interaction") return { approval: null, question: null };
-  if ((scene === "mobile-idle" || scene === "mobile-lead" || scene === "mobile-lead-c" || scene === "mobile-lead-rich") && cmd === "get_chat_history") return { ...(chat(cmd) as object), pendingReview: null, status: "waiting" };
+  if ((scene === "mobile-idle" || scene === "mobile-lead" || scene === "mobile-lead-c" || scene === "mobile-lead-rich" || scene === "mobile-lead-long") && cmd === "pending_interaction") return { approval: null, question: null };
+  if ((scene === "mobile-idle" || scene === "mobile-lead" || scene === "mobile-lead-c" || scene === "mobile-lead-rich" || scene === "mobile-lead-long") && cmd === "get_chat_history") return { ...(chat(cmd) as object), pendingReview: null, status: "waiting" };
   // 列表的空态与首载失败。
   if (cmd === "get_live_sessions_page" && scene === "mobile-list-empty") return [];
   if (cmd === "get_live_sessions_page" && scene === "mobile-list-error") throw new Error("offline");
@@ -205,6 +206,15 @@ setExtraMock((cmd, args) => {
   if (cmd === "get_live_sessions_page" && scene === "mobile-list-reply") return replySessions(lang);
   // 「工作区」页签：几条常见长短的目录，第一条是固定的（mock 设置里 pinned_workspaces 就是 web-app），
   // 看图钉与常显的「⋯」在触屏上怎么排。
+  // 0.9.0 起「工作区」页签只列虚拟工作区（workspace_list），不再列最近目录；没有这份 mock 页签是空的，场景一直失败。
+  if (cmd === "workspace_list" && scene === "mobile-list-ws") {
+    const hub = (id: string) => `C:/Users/demo/.meowo/workspaces/${id}`;
+    return [
+      { hub: hub("web-app-1a2b3c"), name: "web-app", dirs: [{ path: "C:/Users/demo/workspace/web-app", exists: true, isGit: true }], createdAt: FIXED_NOW, hidden: false },
+      { hub: hub("billing-4d5e6f"), name: "billing", dirs: [{ path: "C:/Users/demo/workspace/billing", exists: true, isGit: true }, { path: "C:/Users/demo/workspace/billing-api", exists: true, isGit: true }], createdAt: FIXED_NOW, hidden: false },
+      { hub: hub("login-refactor-7a8b9c"), name: "login-form-validation-refactor", dirs: [{ path: "C:/Users/demo/.meowo/worktrees/web-app/login-form-validation-refactor", exists: true, isGit: true }], createdAt: FIXED_NOW, hidden: false },
+    ];
+  }
   if (cmd === "recent_cwds" && scene === "mobile-list-ws") {
     return ["C:\\Users\\demo\\workspace\\web-app", "C:\\Users\\demo\\workspace\\billing", "C:\\Users\\demo\\.meowo\\worktrees\\web-app\\login-form-validation-refactor", "C:\\Users\\demo\\Desktop"];
   }
@@ -224,7 +234,7 @@ setExtraMock((cmd, args) => {
   return checkpointSceneMock(cmd) ?? reviewSceneMock(cmd) ?? scmMock(cmd) ?? panel(cmd, args) ?? chat(cmd);
 });
 installMocks("chat");
-if (imageScene !== null) imageSceneBoot();
+if (imageScene !== null || scene === "mobile-queued") imageSceneBoot();
 // 真手机页（transport.ts）把 convertFileSrc 改指 /file?path=&token=，交文件卡的「下载」由它换成 /download。
 // 这里没有远程桥，只对交付目录里的文件照样改一次，让手机截图里看得到「下载」。
 {
@@ -238,9 +248,8 @@ if (imageScene !== null) imageSceneBoot();
 if (scene === "mobile-list-grouped") localStorage.setItem("meowo-chat-sidebar-group-mode", "dir");
 store.settings.language = lang;
 store.settings.theme = theme;
-// ?on=1：设置屏的开关全拍成「开」（消息自动折叠、防休眠、手机推送）。
+// ?on=1：设置屏的开关全拍成「开」（防休眠、手机推送）。
 if (q.get("on")) {
-  store.settings.chat_fold_turns = true;
   store.settings.bark_url = "https://api.day.app/visual";
 }
 bootAppearance({ scale: false });

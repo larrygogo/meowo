@@ -66,7 +66,7 @@ export function qaFlowBoot(scene: string, lang: Lang): void {
   const it = internals();
   // mockIPC 不提供 convertFileSrc：用户消息里的图片引用会抛错。假截图映射到一张内嵌 SVG。
   if (it) it.convertFileSrc = (path) => (path.endsWith("shot.png") ? SHOT : path);
-  if (scene.startsWith("flow-images-")) imageSceneBoot();
+  if (scene.startsWith("flow-images-") || scene.startsWith("flow-queued")) imageSceneBoot();
   // 输入框里带一张图片附件（草稿恢复）：缩略图上的铅笔进截图标注。
   if (scene === "flow-annotate") {
     localStorage.setItem(`meowo-chat-draft:${CHAT_SESSION_ID}`, JSON.stringify({ prompt: "", attachments: [{ path: "C:/tmp/shot.png", name: "shot.png", image: true }], at: 0 }));
@@ -76,6 +76,7 @@ export function qaFlowBoot(scene: string, lang: Lang): void {
     "flow-md": [{ key: "files", type: "files" }],
     "flow-browser": [{ key: "b1", type: "browser", paneId: 7, url: "http://localhost:5173/", title: "Vite" }],
     "flow-browser-paused": [{ key: "b1", type: "browser", paneId: 7, url: "http://localhost:5173/", title: "Vite" }],
+    "flow-browser-active": [{ key: "b1", type: "browser", paneId: 7, url: "http://localhost:5173/", title: "Vite" }],
     "flow-browser-idle": [{ key: "b1", type: "browser", paneId: 7, url: "http://localhost:5173/", title: "Vite" }],
     "flow-browser-blank": [{ key: "b1", type: "browser", paneId: 7, url: "about:blank", title: "" }],
     "flow-browser-emu": [{ key: "b1", type: "browser", paneId: 7, url: "http://localhost:5173/", title: "Vite" }],
@@ -99,7 +100,7 @@ export function promptQueueScene(lang: Lang): unknown[] {
   });
   return [
     item(1, zh ? "跑完之后再开一个 PR。" : "Open a PR after that finishes.", "held", [
-      { path: "C:/tmp/login.png", name: "login.png", image: true },
+      { path: "C:/tmp/login.png", name: "login.png", image: true }, { path: "C:/tmp/chart.png", name: "chart.png", image: true }, { path: "C:/tmp/server.log", name: "server.log", image: false, size: 18432 },
     ]),
     item(2, zh ? "顺便把 README 里登录那一节也更新一下，迁移说明里写清楚密码长度下限变了。" : "Also update the sign-in section of the README and mention the new minimum password length.", "held"),
     item(3, zh ? "这条还没交给 Agent" : "This one has not been handed off", "failed"),
@@ -198,7 +199,7 @@ export function qaFlowMock(scene: string, lang: Lang, chat: (cmd: string) => unk
     if (cmd === "read_file_text") return { relPath: "README.md", truncated: false, binary: false, text: zh
       ? "# web-app\n\n登录、注册与找回密码的前端。\n\n## 开发\n\n```bash\nbun install\nbun run dev\n```\n\n- 校验规则在 `src/schemas/`\n- 组件在 `src/components/`\n\n> 改校验规则前先看 [迁移说明](docs/migration.md)。\n\n| 命令 | 作用 |\n|---|---|\n| `bun run test` | 跑单测 |\n| `bun run build` | 打包 |\n"
       : "# web-app\n\nFront end for sign-in, sign-up and password reset.\n\n## Development\n\n```bash\nbun install\nbun run dev\n```\n\n- Validation rules live in `src/schemas/`\n- Components live in `src/components/`\n\n> Read the [migration notes](docs/migration.md) before changing a rule.\n\n| Command | What it does |\n|---|---|\n| `bun run test` | Unit tests |\n| `bun run build` | Bundle |\n" };
-    if (cmd === "browser_pane_list") return [{ id: 7, owner: CHAT_SESSION_ID, url: kind === "browser-blank" ? "about:blank" : "http://localhost:5173/", title: "Vite", loading: false, agentActive: kind === "browser" || kind === "browser-paused", agentPaused: kind === "browser-paused", zoom: 1,
+    if (cmd === "browser_pane_list") return [{ id: 7, owner: CHAT_SESSION_ID, url: kind === "browser-blank" ? "about:blank" : "http://localhost:5173/", title: "Vite", loading: false, agentActive: kind === "browser" || kind === "browser-paused" || kind === "browser-active", agentPaused: kind === "browser-paused", agentName: "Claude", agentAction: kind === "browser" || kind === "browser-active" ? { kind: "click", target: zh ? "登录" : "Sign in" } : null, zoom: 1,
       downloads: kind === "browser" ? [{ id: 1, fileName: "report-2026-11.pdf", state: "done" }] : [], permission: kind === "browser" ? { id: 3, kind: "camera", host: "localhost:5173" } : null, blocked: null,
       // Agent 用 browser_emulate 切到手机并加了一个请求头：地址栏旁出现模拟标记。
       emulation: kind === "browser-emu" ? { metrics: { device: "mobile", width: 390, height: 844 }, userAgent: "Mozilla/5.0 (iPhone)", headerNames: ["Accept-Language"] } : null }];
@@ -258,7 +259,7 @@ export function qaFlowMock(scene: string, lang: Lang, chat: (cmd: string) => unk
         { type: "tool_result", id: "bg-s1r", timestamp: at(3.47), tool_use_id: "bg-s1", text: "{\"success\":true,\"message\":\"Resuming agent acb4b19\"}", is_error: false, subagent: { running: 1, completed: 0, failed: 0, task_id: "acb4b19" } },
         { type: "assistant_text", id: "bg-t1", timestamp: at(3), text: zh ? "两个子代理都在后台跑，结果回来我再汇总。" : "Both subagents are running in the background; I'll summarize when they report back." },
       ];
-      if (cmd === "probe_subagent_states") return { "bg-a1": { status: "unknown", branches: [], tokens: 341_712 }, "bg-a2": { status: "unknown", branches: [], tokens: 26_548 }, acb4b19: { status: "unknown", branches: [], tokens: 540_812, description: zh ? "复核 SourceControl 的暂存逻辑" : "Review the staging logic in SourceControl" } };
+      if (cmd === "probe_subagent_states") return { "bg-a1": { status: "unknown", branches: [], tokens: 341_712, activity: { name: "Bash", kind: "run", summary: "cargo test -p meowo-agent --lib" } }, "bg-a2": { status: "unknown", branches: [], tokens: 26_548 }, acb4b19: { status: "unknown", branches: [], tokens: 540_812, description: zh ? "复核 SourceControl 的暂存逻辑" : "Review the staging logic in SourceControl" } };
       if (cmd === "get_chat_history") {
         if (kind === "api-stalled") return { ...base(), items: items.slice(0, 3), pendingReview: null, status: "running", screenState: "working", busySubagents: 0 };
         return { ...base(), items, pendingReview: null, status: "waiting", screenState: "idle", busySubagents: 2 };

@@ -326,6 +326,12 @@ impl AccountCap for AntigravityAccount {
     fn usage_supported(&self, _inst: &Installation, ports: &Ports) -> bool {
         read_token(ports).is_some()
     }
+
+    /// `agy -p /usage` 每次都完整起一遍 agy 并连服务端（约 5 秒）。灵动岛、每个对话窗的状态条各自轮询，
+    /// 按默认 60 秒一天要起两三百个 agy（2026-12-10 实测 255 次）。额度按周、按 5 小时算，10 分钟足够新。
+    fn usage_refetch_ms(&self) -> i64 {
+        10 * 60_000
+    }
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ fn draft(task: &Path, id: &str) {
 }
 
 fn choice(choice: &str) -> LeadGateAnswerDto {
-    LeadGateAnswerDto { choice: choice.into(), note: String::new() }
+    LeadGateAnswerDto { choice: choice.into(), note: String::new(), ..Default::default() }
 }
 
 #[test]
@@ -580,25 +580,120 @@ fn migration_lock_contention_is_bounded_and_retryable() {
     assert!(exists(task));
 }
 
+/// 2026-12-08 真实顺序：agent 没跑 initialize 就写了 C 草稿。publish 自己初始化、按原 id 发第 1 次；
+/// 发布前草稿对所有读关卡的入口不可见，在草稿上接受报未发布而不是「旧版」。
 #[test]
-fn initialize_retires_pending_c_id_even_if_review_is_added_later() {
+fn publish_initializes_on_demand_and_keeps_the_draft_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let task = temp.path();
+    let items = json!([{"id":"P1","check":"done","passes":true},{"id":"leader","check":"approve","passes":false,"by":"leader"}]);
+    fs::write(task.join("acceptance.json"), items.to_string()).unwrap();
+    let mut gate = json!({"id":"c-draft","type":"C","title":"review","status":"pending"});
+    fs::write(task.join("gate.json"), gate.to_string()).unwrap();
+    // 发布前：草稿对读关卡的入口不可见，在它上面接受报未发布。
+    assert!(super::super::read_gate_checked(task).unwrap().is_none());
+    assert_eq!(super::super::answer_gate(task, "c-draft", &choice("accept")), Err("lead/gate_unpublished".into()));
+    // 没有 review：不能发；初始化照常落盘（与显式 initialize 一致），但没有挂出任何卡。
+    assert_eq!(publish(task, None).unwrap_err(), "lead/review_reissue");
+    assert!(exists(task));
+    assert!(read(task).unwrap().is_none());
+    gate["review"] = json!({"revision":"build-1","checks":review_checks_raw(&items.to_string()).unwrap()});
+    fs::write(task.join("gate.json"), gate.to_string()).unwrap();
+    let published = publish(task, None).unwrap();
+    assert_eq!((published.id.as_str(), published.version.as_deref()), ("c-draft", Some("publication-1")));
+    let shown = super::super::read_gate_checked(task).unwrap().unwrap();
+    assert_eq!(shown.id, "c-draft");
+    assert!(shown.review.is_some());
+    answer(task, "c-draft", "publication-1", &choice("accept")).unwrap();
+}
+
+/// 先写 C 草稿、后补 initialize（今天出事时 agent 的顺序）：草稿不被当旧卡冻结，原 id 照常发布。
+#[test]
+fn initialize_after_a_c_draft_does_not_retire_its_id() {
     let temp = tempfile::tempdir().unwrap();
     let task = temp.path();
     let items = json!([{"id":"leader","check":"approve","passes":false,"by":"leader"}]);
     fs::write(task.join("acceptance.json"), items.to_string()).unwrap();
-    let mut gate = json!({"id":"old-c","type":"C","title":"review","status":"pending"});
+    let gate = json!({"id":"c-draft","type":"C","title":"review","status":"pending",
+        "review":{"revision":"build-1","checks":review_checks_raw(&items.to_string()).unwrap()}});
     fs::write(task.join("gate.json"), gate.to_string()).unwrap();
-    assert_eq!(publish(task, None).unwrap_err(), "lead/publication_initialize_required");
-    assert!(!exists(task));
     initialize(task).unwrap();
     assert!(read(task).unwrap().is_none());
-    assert!(contains_gate_id(task, "old-c").unwrap());
-    let before = fs::read(task.join(STATE_FILE)).unwrap();
-    gate["review"] = json!({"revision":"new-build","checks":review_checks_raw(&items.to_string()).unwrap()});
+    assert!(!contains_gate_id(task, "c-draft").unwrap());
+    assert_eq!(publish(task, None).unwrap().id, "c-draft");
+}
+
+/// 做空审查 P2：作答写完回执就崩溃、又漏跑 initialize，直接 publish 也要先把已接受的决定落盘，
+/// status 能看到它、后面的新卡被 decision_unconsumed 拦住，不会把它丢了。
+#[test]
+fn publish_without_initialize_keeps_a_recovered_receipt_decision() {
+    let temp = tempfile::tempdir().unwrap();
+    let task = temp.path();
+    let items = json!([{"id":"leader","check":"approve","passes":false,"by":"leader"}]);
+    fs::write(task.join("acceptance.json"), items.to_string()).unwrap();
+    let gate = json!({"id":"c-old","type":"C","title":"review","status":"pending","review":{"revision":"b1","checks":review_checks_raw(&items.to_string()).unwrap()}});
     fs::write(task.join("gate.json"), gate.to_string()).unwrap();
-    assert_eq!(publish(task, None).unwrap_err(), "lead/gate_id_reused");
-    assert_eq!(fs::read(task.join(STATE_FILE)).unwrap(), before);
-    gate["id"] = json!("new-c");
-    fs::write(task.join("gate.json"), gate.to_string()).unwrap();
-    assert_eq!(publish(task, None).unwrap().id, "new-c");
+    super::super::tests::seed_legacy_receipt(task, "c-old");
+    assert_eq!(publish(task, None).unwrap_err(), "lead/decision_unconsumed");
+    let kept = read(task).unwrap().unwrap();
+    assert_eq!((kept.id.as_str(), kept.status.as_str()), ("c-old", "answered"));
+    assert_eq!(kept.answer, Some(choice("accept")));
+    fs::write(task.join("gate.json"), json!({"id":"a-next","type":"A","status":"pending"}).to_string()).unwrap();
+    assert_eq!(publish(task, kept.version.as_deref()).unwrap_err(), "lead/decision_unconsumed");
+}
+
+fn draft_questions(task: &Path, id: &str, questions: serde_json::Value) {
+    fs::write(task.join("gate.json"), json!({"id":id,"type":"B","title":"导出功能怎么分享","summary":"这几件要你定。","options":[],"questions":questions,"status":"pending"}).to_string()).unwrap();
+}
+
+fn qa(question: &str, choice: &str, text: &str) -> meowo_protocol::ipc::LeadQuestionAnswerDto {
+    meowo_protocol::ipc::LeadQuestionAnswerDto { question: question.into(), choice: choice.into(), text: text.into() }
+}
+
+#[test]
+fn multi_question_gate_is_answered_per_question_and_skips_are_allowed() {
+    let temp = tempfile::tempdir().unwrap();
+    let task = temp.path();
+    draft_questions(task, "q1", json!([
+        {"id":"share","prompt":"分享给谁？","options":[{"id":"public","label":"公开","recommended":true},{"id":"mine","label":"只给我加的人"}]},
+        {"id":"weeks","prompt":"投入上限两周行不行？","options":[{"id":"two","label":"两周"},{"id":"one","label":"一周"}]},
+        {"id":"lang","prompt":"第一版只出中文？","options":[{"id":"zh","label":"只出中文"}]}
+    ]));
+    let gate = publish(task, None).unwrap();
+    assert_eq!(gate.questions.len(), 3);
+    let version = gate.version.as_deref().unwrap();
+    let answer_of = |answers: Vec<meowo_protocol::ipc::LeadQuestionAnswerDto>| LeadGateAnswerDto { choice: "answers".into(), answers, ..Default::default() };
+    // 单题写法、不属于这道题的选项、没有的题、同一题答两次、空答、一题都没答：都不收。
+    for bad in [
+        choice("public"),
+        answer_of(vec![qa("share", "two", "")]),
+        answer_of(vec![qa("nope", "public", "")]),
+        answer_of(vec![qa("share", "public", ""), qa("share", "mine", "")]),
+        answer_of(vec![qa("share", "", "  ")]),
+        answer_of(vec![]),
+    ] {
+        assert_eq!(answer(task, "q1", version, &bad).unwrap_err(), "lead/gate_bad_choice", "{bad:?}");
+    }
+    // 选一题、自己写一题、跳过一题。
+    let good = answer_of(vec![qa("share", "mine", ""), qa("weeks", "", "一周就够，先做第一段")]);
+    answer(task, "q1", version, &good).unwrap();
+    let stored = read(task).unwrap().unwrap();
+    assert_eq!(stored.answer.as_ref(), Some(&good));
+    let text = super::super::describe_answer(&stored, &good);
+    assert!(text.contains("第 1 题「分享给谁？」（share）→ 选 mine（只给我加的人）"), "{text}");
+    assert!(text.contains("第 2 题「投入上限两周行不行？」（weeks）→ 自己写：一周就够，先做第一段"), "{text}");
+    assert!(text.contains("第 3 题「第一版只出中文？」（lang）→ 跳过"), "{text}");
+}
+
+#[test]
+fn publish_rejects_badly_shaped_question_gates() {
+    let temp = tempfile::tempdir().unwrap();
+    let task = temp.path();
+    let six: Vec<_> = (0..6).map(|i| json!({"id":format!("q{i}"),"prompt":"选哪个？","options":[{"id":"a","label":"甲"}]})).collect();
+    draft_questions(task, "q6", json!(six));
+    assert_eq!(publish(task, None).unwrap_err(), "lead/gate_too_many_questions");
+    draft_questions(task, "dup", json!([{"id":"a","prompt":"甲？"},{"id":"a","prompt":"乙？"}]));
+    assert_eq!(publish(task, None).unwrap_err(), "lead/gate_question_invalid");
+    fs::write(task.join("gate.json"), json!({"id":"c","type":"C","title":"验收","summary":"","options":[],"questions":[{"id":"a","prompt":"甲？"}],"status":"pending"}).to_string()).unwrap();
+    assert_eq!(publish(task, None).unwrap_err(), "lead/gate_questions_kind");
 }

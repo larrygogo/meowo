@@ -308,6 +308,7 @@ pub(crate) async fn send_background_prompt(
     })
     .await
     .map_err(|e| e.to_string())?
+    .inspect(|_| crate::device_context::record_input(session_id))
 }
 
 /// 查花名册拿这个会话的接入点。阻塞（读库 + 读文件），只在 spawn_blocking 里调。
@@ -366,6 +367,7 @@ pub(crate) async fn write_managed_terminal(
     data: String,
 ) -> Result<(), String> {
     // 先判再写：hook 进程起来要几十毫秒，答复得在 Claude Code 收到这一行、触发 UserPromptSubmit 之前写好。
+    let mut memory_input = None;
     if let Some(board) = state.ptys.board_id(session_id) {
         let db = state.db_path.clone();
         let typed = data.clone();
@@ -389,9 +391,21 @@ pub(crate) async fn write_managed_terminal(
                 _ => None,
             }
         };
-        let _ = tauri::async_runtime::spawn_blocking(move || crate::typed_input::feed(&db, board, &typed, composer)).await;
+        memory_input = tauri::async_runtime::spawn_blocking(move || crate::typed_input::feed(&db, board, &typed, composer))
+            .await.ok().flatten().map(|line| (board, line));
     }
-    write_pty(state, session_id, data).await
+    let submitted = crate::device_context::submitted(&data);
+    write_pty(state.clone(), session_id, data).await?;
+    if submitted {
+        crate::device_context::record_input(session_id);
+        if let Some(bound) = state.ptys.binding(session_id) {
+            crate::device_context::rebind_input(session_id, bound);
+        }
+    }
+    if let Some((board, line)) = memory_input {
+        crate::shared_memory::remember(board, &line);
+    }
+    Ok(())
 }
 
 /// 往托管终端写输入，不记作用户输入。
@@ -555,6 +569,10 @@ impl RemoteFits {
         self.leases.remove(&sid)?;
         self.desktop.get(&sid).copied()
     }
+}
+
+pub(crate) fn mobile_terminal_active(session: i64) -> bool {
+    remote_fits().leases.get(&session).is_some_and(|until| *until > std::time::Instant::now())
 }
 
 fn remote_fits() -> std::sync::MutexGuard<'static, RemoteFits> {
@@ -863,7 +881,7 @@ mod retired_resume_tests {
     /// 切账号重启、关卡自动恢复都只经过 prepare_resume_launch。
     #[test]
     fn every_resume_entry_passes_the_retired_guard() {
-        let source = include_str!("terminal.rs");
+        let source = include_str!("terminal/restart.rs");
         let start = source.find("fn prepare_resume_launch(").unwrap();
         let body = &source[start..];
         let guard = body.find("reject_retired_unbound").expect("prepare_resume_launch 要调用守卫");
@@ -966,5 +984,23 @@ mod orphan_stop_tests {
         let alive = std::collections::HashSet::from([FAKE_PID]);
         assert_eq!(stop_orphan_by_pid(&db, 424242, &alive), None);
         let _ = std::fs::remove_file(&db);
+    }
+}
+
+#[cfg(test)]
+mod dismiss_guard_tests {
+    /// 桌面与手机的「收卡」都走 dismiss_interactive_question 命令；命令要用持有感知的版本，
+    /// 改回无条件的 clear_interactive_question 就又能删掉挂起中的题面（独立审查指出命令层无守护）。
+    /// 原在 pty 的单测里扫本文件源码；pty 拆进 meowo-pty 后挪回命令所在的这里。放在文件末尾：find 找的是
+    /// 第一处，测试自己的字面量必须排在命令定义之后。
+    #[test]
+    fn dismiss_command_uses_the_hold_aware_path() {
+        let source = include_str!("managed_terminal.rs");
+        let start = source
+            .find("fn dismiss_interactive_question(")
+            .expect("命令还在");
+        let body = &source[start..start + source[start..].find("\n}").unwrap()];
+        assert!(body.contains("dismiss_settled_interactive_question(session_id)"));
+        assert!(!body.contains("clear_interactive_question"));
     }
 }

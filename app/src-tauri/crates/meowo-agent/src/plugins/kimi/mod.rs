@@ -162,7 +162,7 @@ const AUTH_MODERN: AuthScheme = AuthScheme {
     default_base_url: "https://api.kimi.com/coding/v1",
     // `kimi login`。config.toml 正是由它生成——故 MissingConfig::Fail(NeedLogin) 的提示可直接
     // 引导用户点登录（两者指向同一个动作）。
-    login: Some(&["login"]),
+    login: Some(crate::auth::LoginEntry::Subcommand(&["login"])),
     // 当前 kimi-code CLI 没有 logout 子命令；宿主只删除下方声明的凭据文件。
     logout_args: &[],
 };
@@ -325,8 +325,12 @@ impl crate::RelayCap for KimiRelay {
     ) -> Vec<String> {
         argv
     }
+    fn api_profiles(&self) -> bool {
+        true
+    }
     fn model_request(&self, config: crate::RelayConfig<'_>) -> crate::RelayModelRequest {
         crate::RelayModelRequest {
+            base_omits_v1: false,
             auth: if config.protocol == "anthropic" {
                 crate::RelayModelAuth::ApiKey
             } else {
@@ -335,6 +339,65 @@ impl crate::RelayCap for KimiRelay {
             anthropic_version: config.protocol == "anthropic",
         }
     }
+    fn write_profile_models(&self, config: crate::RelayConfig<'_>, data_dir: &std::path::Path) -> Result<(), String> {
+        let path = data_dir.join("config.toml");
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("读取 {} 失败：{e}", path.display())),
+        };
+        let Some(next) = merge_env_models(&text, config)? else { return Ok(()) };
+        std::fs::write(&path, next).map_err(|e| format!("写入 {} 失败：{e}", path.display()))
+    }
+}
+
+/// `KIMI_MODEL_*` 生成的 provider 名（kimi-code 2.9.1 `env-model.ts` 的 `ENV_MODEL_PROVIDER_KEY`）。
+/// 环境变量只能声明一个模型；config.toml 里引用这个 provider 的模型共用同一个中转地址和密钥，
+/// 密钥因此不用写进文件（2.9.1 实测：config.toml 加载在前、环境变量合并在后，引用照常解析，切换后请求带对应 model）。
+const KIMI_ENV_PROVIDER: &str = "__kimi_env__";
+/// kimi-code 对环境变量模型的默认上下文长度（`DEFAULT_MAX_CONTEXT_SIZE`），config.toml 里的模型必须带这一项。
+const KIMI_DEFAULT_CONTEXT: i64 = 262_144;
+
+/// 把中转的其余模型写进 config.toml 的 `[models.*]`：只增删 provider 是 [`KIMI_ENV_PROVIDER`] 的条目
+/// （都是 Meowo 写的），用户自己的模型、provider 和其他设置原样保留。无变化返回 None。
+fn merge_env_models(text: &str, config: crate::RelayConfig<'_>) -> Result<Option<String>, String> {
+    use toml_edit::{value, DocumentMut, Item, Table};
+    let mut doc: DocumentMut = text.parse().map_err(|e| format!("config.toml 不是合法的 TOML：{e}"))?;
+    let pinned = config.model.trim();
+    // 选定的模型已由环境变量声明，这里只补其余的。
+    let wanted: Vec<String> = crate::profile_model_list(config).into_iter().filter(|m| m != pinned).collect();
+    if doc.get("models").is_none() {
+        if wanted.is_empty() {
+            return Ok(None);
+        }
+        let mut table = Table::new();
+        table.set_implicit(true);
+        doc.insert("models", Item::Table(table));
+    }
+    let Some(models) = doc.get_mut("models").and_then(Item::as_table_like_mut) else {
+        return Err("config.toml 的 models 不是表".into());
+    };
+    let ours = |item: &Item| item.get("provider").and_then(Item::as_str) == Some(KIMI_ENV_PROVIDER);
+    let stale: Vec<String> = models
+        .iter()
+        .filter(|(name, item)| ours(item) && !wanted.iter().any(|w| w == name))
+        .map(|(name, _)| name.to_string())
+        .collect();
+    for name in &stale {
+        models.remove(name);
+    }
+    for name in &wanted {
+        if models.get(name).is_some() {
+            continue; // 已有：我们上次写的照旧，用户自己配的同名模型不覆盖
+        }
+        let mut entry = Table::new();
+        entry.insert("provider", value(KIMI_ENV_PROVIDER));
+        entry.insert("model", value(name.as_str()));
+        entry.insert("max_context_size", value(KIMI_DEFAULT_CONTEXT));
+        models.insert(name, Item::Table(entry));
+    }
+    let next = doc.to_string();
+    Ok((next != text).then_some(next))
 }
 
 fn modern_launch_options() -> &'static [crate::LaunchOption] {
@@ -490,6 +553,13 @@ static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
 impl AgentPlugin for Kimi {
     fn acp(&self) -> Option<&'static crate::acp::AcpLaunchSpec> {
         Some(&ACP)
+    }
+
+    /// 对话界面走官方 KAP 1.0.0（`kimi web --port 0 --json`），不再走 `kimi acp`：
+    /// `kimi acp` 不暴露 steer 且对回合中 `session/prompt` 返回 -32600，导致必须排队；
+    /// KAP 原生支持回合中 `/steer`、独立 `plan_mode`、结构化审批/提问与标题生成。
+    fn chat_protocol(&self) -> Option<crate::acp::ChatProtocol> {
+        Some(crate::acp::ChatProtocol::KimiKap)
     }
 
     /// `--add-dir`（kimi 2.7.2 `--help`：Add an additional workspace directory）。
@@ -694,6 +764,22 @@ impl AgentPlugin for Kimi {
             new_id_pattern: r"Forked to (session_[0-9a-fA-F-]+)",
         })
     }
+    fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
+        use crate::owned_flags::{Arity, Flag, OwnedFlags};
+        // 拼法取自 `kimi --help`（0.4x）。计划模式 `--plan` 也决定能不能动手，和权限档一起让给用户。
+        static OWNED: OwnedFlags = OwnedFlags {
+            permission: &[
+                Flag { names: &["-y", "--yolo"], arity: Arity::Switch },
+                Flag { names: &["--auto"], arity: Arity::Switch },
+                Flag { names: &["--plan"], arity: Arity::Switch },
+            ],
+            chat: &[Flag { names: &["--agent-file"], arity: Arity::One }],
+            permission_config_keys: &[],
+            config_flags: &[],
+        };
+        &OWNED
+    }
+
     /// 启动 flag 取自 `kimi --help`（kimi-code 0.2x 实测）：`--auto` / `-y, --yolo` 是权限档，
     /// `--plan` 是计划模式。维度 id 与 [`Self::mode_controls`] 对齐，前端两处共用同一套文案。
     ///
@@ -866,9 +952,9 @@ impl AgentPlugin for Kimi {
     /// `@` 是 kimi 自己的一等文件引用语法(官方文档;TUI 输 `@` 有补全)。它是**文本级**
     /// 惯例——wire.jsonl 实测 turn.prompt 原样保留 @路径文本、由模型自行读取,TUI 补全
     /// 同样只是插入路径文本。故注入 `@路径` 与用户手敲等价,即 kimi 的原生形态。
-    /// 版本探测不到时兜底 false。
+    /// 版本探测不到时兜底 false（见 [`super::mention_when_version_known`]）。
     fn attachment_mention(&self, version: Option<&str>) -> bool {
-        version.is_some()
+        super::mention_when_version_known(version)
     }
     /// kimi TUI 的原生图片附加：触发键读系统剪贴板并把图片缓存为 blob 原生附加（composer
     /// 显示 `[image #N (W×H)]` 占位；旧版是 `[image:…]`，marker 正则两种形态都覆盖；
@@ -915,6 +1001,14 @@ impl AgentPlugin for Kimi {
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    fn reports_token_usage(&self) -> bool {
+        true
+    }
+
+    fn compact_command(&self) -> Option<&'static str> {
+        Some("/compact")
     }
 
     fn slash_commands(&self) -> &'static [&'static str] {
@@ -1101,6 +1195,36 @@ pub(crate) const UNDO_REJECT_PATTERN: &str = r"cannot undo while streaming|canno
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn relay_config<'a>(model: &'a str, models: &'a [String]) -> crate::RelayConfig<'a> {
+        crate::RelayConfig { base_url: "https://r/v1", model, protocol: "openai", auth: "bearer", env_options: &[], models }
+    }
+
+    #[test]
+    fn env_models_merge_keeps_user_config_and_skips_the_env_model() {
+        let user = "default_model = \"mine\"\n\n[models.mine]\nprovider = \"own\"\nmodel = \"x\"\nmax_context_size = 1000\n";
+        let models = vec!["a".to_string(), "b/c".to_string(), "mine".to_string()];
+        let next = merge_env_models(user, relay_config("a", &models)).unwrap().expect("有变化");
+        let doc: toml_edit::DocumentMut = next.parse().unwrap();
+        assert!(doc["models"].get("a").is_none(), "选定的模型已由环境变量声明，不重复写");
+        assert_eq!(doc["models"]["b/c"]["provider"].as_str(), Some(KIMI_ENV_PROVIDER));
+        assert_eq!(doc["models"]["b/c"]["model"].as_str(), Some("b/c"));
+        assert_eq!(doc["models"]["b/c"]["max_context_size"].as_integer(), Some(KIMI_DEFAULT_CONTEXT));
+        assert_eq!(doc["models"]["mine"]["provider"].as_str(), Some("own"), "用户自己的同名模型不覆盖");
+        assert_eq!(doc["default_model"].as_str(), Some("mine"));
+        // 再合一次没有变化；列表变短时只删我们写的。
+        assert_eq!(merge_env_models(&next, relay_config("a", &models)).unwrap(), None);
+        let shorter = merge_env_models(&next, relay_config("a", &[])).unwrap().expect("删掉旧条目");
+        let doc: toml_edit::DocumentMut = shorter.parse().unwrap();
+        assert!(doc["models"].get("b/c").is_none());
+        assert_eq!(doc["models"]["mine"]["provider"].as_str(), Some("own"));
+    }
+
+    #[test]
+    fn env_models_merge_leaves_an_absent_config_alone_when_nothing_to_add() {
+        assert_eq!(merge_env_models("", relay_config("a", &["a".to_string()])).unwrap(), None);
+        assert!(merge_env_models("not = [toml", relay_config("a", &[])).is_err());
+    }
 
     #[test]
     fn compatibility_process_scope_preserves_multisession_services() {

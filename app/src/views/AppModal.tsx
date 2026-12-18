@@ -3,7 +3,8 @@
 // 承诺落空，Tab 会跑出弹层落进背景，屏幕阅读器也读得到背景。这里一次给全：
 // Esc 关、Tab 焦点循环、挂载初始焦点、卸载归还焦点、背景 inert。
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { pushEscLayer } from "../escLayers";
+import { pushEscLayer, topEscLayer } from "../escLayers";
+import { imeComposing } from "../ime";
 import { FOCUSABLE, restoreFocus, useFocusOrigin } from "../focusRestore";
 
 export function AppModal({
@@ -29,7 +30,8 @@ export function AppModal({
   // 打开前的焦点在渲染阶段记（walkthrough P-2）：effect 里读到的已经是子元素 autoFocus 后的弹层按钮。
   const prev = useFocusOrigin();
   // 注册 Esc 层（escLayers.ts）：弹层存续期间窗口级「Esc=拒绝审批」让位。
-  useEffect(() => pushEscLayer(), []);
+  const layer = useRef(Symbol("modal"));
+  useEffect(() => pushEscLayer(layer.current), []);
   useEffect(() => {
     const dlg = dlgRef.current;
     const overlay = overlayRef.current;
@@ -56,11 +58,13 @@ export function AppModal({
   }, [prev]);
 
   const handleKeyDown = (e: ReactKeyboardEvent) => {
+    if (imeComposing(e)) return;
     onKeyDown?.(e);
     if (e.defaultPrevented) return;
     if (e.key === "Escape") {
       // Esc 关弹层并截停：preventDefault + stopPropagation 双标记——窗口级「Esc=拒绝审批」
       // 监听靠层栈/标记让路（RenameModal 曾漏掉，关弹层顺手把 agent 的审批请求拒了）。
+      if (!topEscLayer(layer.current)) return;
       e.preventDefault();
       e.stopPropagation();
       onClose();

@@ -68,6 +68,7 @@ export function respondWithHistory(history: unknown, approval: unknown = null) {
     // 增量语义必须模拟：组件把每次轮询返回的 items **追加**进 transcript，真实后端
     // 只回 offset 之后的新事件。无视 offset 每轮都回整批，慢机上测试跨过 650ms
     // 轮询间隔时同一批会被追加两遍——Windows CI 上「找到多个元素」的抖动即源于此。
+    if (command === "browser_pane_open") return Promise.resolve({ id: 1, url: args?.url, title: "" });
     if (command === "get_chat_history") {
       // connected 是 DTO 必填字段(存活校正的数据源):老夹具没写它时补 true,
       // 避免 mock 形状与真实后端分叉、被 `?? false` 静默降级成离线语义。
@@ -102,7 +103,7 @@ export async function deliverQueuedNow() {
   await act(async () => {});
   if (before > 0 && !document.querySelector(".chat-prompt-queue")) return;
   // 队首发送钮的名字随这家 CLI 的处理方式变（立即插入当前回合 / 现在交给 Agent），按钮本身认类名。
-  const sendButton = () => document.querySelector<HTMLButtonElement>(".chat-prompt-queue .chat-queue-send.is-first");
+  const sendButton = () => document.querySelector<HTMLButtonElement>(".chat-prompt-queue .chat-queue-row.is-head .chat-queue-send");
   await waitFor(() => expect(Boolean(sendButton() || invoke.mock.calls.filter(([command]) => command === "prompt_queue_finish").length > before)).toBe(true), { timeout: 4_000 });
   const button = sendButton();
   if (button) fireEvent.click(button);
@@ -164,8 +165,32 @@ export function queueFallback(command: string, args?: Record<string, unknown>): 
   return null;
 }
 
+/** 「加载更早」靠顶部哨兵进视口自动触发（没有按钮可点）。jsdom 没有 IntersectionObserver：
+ *  换上一个按需触发的假观察者，revealEarlier() 模拟「滚到顶」，只对哨兵生效，不碰图片懒加载。 */
+export function stubEarlierObserver(): { revealEarlier: () => void } {
+  const live = new Set<{ callback: IntersectionObserverCallback; targets: Element[] }>();
+  class FakeObserver {
+    private readonly entry: { callback: IntersectionObserverCallback; targets: Element[] };
+    constructor(callback: IntersectionObserverCallback) { this.entry = { callback, targets: [] }; live.add(this.entry); }
+    observe(target: Element) { this.entry.targets.push(target); }
+    unobserve() {}
+    disconnect() { live.delete(this.entry); }
+    takeRecords() { return []; }
+  }
+  vi.stubGlobal("IntersectionObserver", FakeObserver);
+  return {
+    revealEarlier: () => act(() => {
+      for (const { callback, targets } of [...live]) {
+        const hits = targets.filter((target) => target.classList.contains("chat-earlier-sentinel"));
+        if (hits.length) callback(hits.map((target) => ({ isIntersecting: true, target }) as unknown as IntersectionObserverEntry), {} as IntersectionObserver);
+      }
+    }),
+  };
+}
+
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   promptQueues.clear();
   invoke.mockReset();
   openDialog.mockReset();

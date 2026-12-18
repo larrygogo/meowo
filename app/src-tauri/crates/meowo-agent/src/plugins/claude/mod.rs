@@ -24,6 +24,10 @@ pub mod account;
 mod catalog;
 mod cli_text;
 mod model_list;
+mod owned;
+mod profile_spec;
+use profile_spec::{CROSS_ACCOUNT, PROFILE};
+mod relay;
 pub mod fleet;
 pub mod install;
 pub mod setup;
@@ -83,227 +87,6 @@ static HOOKS: HookSpec = HookSpec {
     },
 };
 
-/// Claude Code 公开 OAuth client id 与刷新端点。macOS 把凭据存进登录 Keychain 的通用密码
-/// （service = `Claude Code-credentials`），其它平台落 `<data>/.credentials.json`。
-/// `account` 是写回 Keychain 时的条目名兜底值——读得到实际 account 时以实际值为准。
-///
-/// 用量端点（`api.anthropic.com/api/oauth/usage`）不在此处：`AuthScheme` 只管「凭据在哪 +
-/// 怎么刷新」，用量是 account 侧的事。
-/// 多账号：`CLAUDE_CONFIG_DIR` 一个变量就把整个数据目录搬走（凭据、settings.json、历史全在里面）。
-///
-/// macOS 上 claude 的凭据默认在 Keychain 而非文件——但**设了 `CLAUDE_CONFIG_DIR` 之后不影响隔离**：
-/// 各 profile 的 hooks / settings / 历史都各自独立，而 Keychain 那份凭据是全局的，等于所有 profile
-/// 共享同一个登录身份。**这一条尚未解决**（见 `creds_rel` 指向的文件回退路径），macOS 上要真正切换
-/// 账号还需要额外轮换 Keychain 条目。Windows / Linux 无此问题。
-use crate::profile::ShareTopic;
-static PROFILE: crate::profile::ProfileSpec = crate::profile::ProfileSpec {
-    envs: &[("CLAUDE_CONFIG_DIR", "")],
-    data_rel: "",
-    creds_rel: ".credentials.json",
-    share: &SHARE,
-    topics: &[
-        ShareTopic::Rules,
-        ShareTopic::Settings,
-        ShareTopic::Plugins,
-        ShareTopic::Skills,
-        ShareTopic::Commands,
-        ShareTopic::Mcp,
-        ShareTopic::History,
-    ],
-};
-
-/// 默认账号里带进每个 Claude 账号的东西：完全照 Orca（stablyai/orca c1bd89d
-/// `claude-profile-provisioning.ts` / `-history.ts` / `-prompt-history.ts` / `-state.ts` /
-/// `-settings.ts`），2026-11-27 leader 决定。
-///
-/// - 默认目录的条目全部共享（目录链接、文件复制、CLAUDE.md 引用），排除表照 Orca 的
-///   `CLAUDE_RUNTIME_STATE_ENTRIES`：凭据、账号身份、守护进程、缓存、遥测等运行时状态；
-/// - settings.json 按顶层键同步（默认改了哪个键就同步哪个键）；
-/// - `.claude.json` 只合并 Orca 白名单里的用户配置键，MCP 按服务器合并；
-/// - 会话历史目录与输入历史并进默认目录，所有账号共用。`sessions` 是各目录守护进程的进程
-///   登记表，保持私有。
-static SHARE: [crate::profile::ShareSurface; 5] = {
-    use crate::profile::{ShareFormat::Json, SharePick, ShareSurface as S};
-    [
-        S::AllEntries {
-            exclude: &[
-                // Orca CLAUDE_RUNTIME_STATE_ENTRIES
-                ".claude.json",
-                ".claude.json.backup",
-                ".credentials.json",
-                ".session_ingress_token",
-                "active-time.json",
-                "antproto.json",
-                "api-dumps",
-                "backups",
-                "bridge-spawn",
-                "cache",
-                "ccr",
-                "ccr-home-seed.json",
-                "chrome",
-                "computer-use.lock",
-                "daemon",
-                "debug",
-                "downloads",
-                "dump-prompts",
-                "feedback",
-                "feedback-bundles",
-                "file-history",
-                "file-transfers",
-                "gh-pr-status-cache.json",
-                "hfi-auth.json",
-                "history.jsonl",
-                "ide",
-                "image-cache",
-                "jobs",
-                "local",
-                "local-settings",
-                "logs",
-                "loop.md",
-                "mcp-discovery-cache",
-                "mcp-needs-auth-cache.json",
-                "mcp-skill-archives",
-                "paste-cache",
-                "plans",
-                "policy-limits.json",
-                "project-settings",
-                "projects",
-                "remote",
-                "remote-control",
-                "remote-settings.json",
-                "scratch",
-                "seed-admin",
-                "server-sessions.json",
-                "server.lock",
-                "session-env",
-                "sessions",
-                "shares",
-                "shell-snapshots",
-                "startup-perf",
-                "state",
-                "stats-cache.json",
-                "statsig",
-                "storage-v2",
-                "systemd",
-                "tasks",
-                "teams",
-                "telemetry",
-                "todos",
-                "traces",
-                "uploads",
-                "usage-data",
-                // 走专门路径的（Orca 的 UNSHARED_ENTRIES 另加的：settings 与会话历史目录）
-                "settings.json",
-                "transcripts",
-            ],
-            exclude_prefixes: &["daemon", "agent-memory"],
-            import: &["CLAUDE.md"],
-        },
-        S::Keys {
-            file: "settings.json",
-            format: Json,
-            at: &[],
-            pick: SharePick::All,
-            exact_first: true,
-        },
-        // Orca SHARED_CONFIG_KEYS / SHARED_PROJECT_KEYS。
-        S::ClaudeState {
-            file: ".claude.json",
-            default_from_home: ".claude.json",
-            keys: &[
-                "apiKeyHelper",
-                "installMethod",
-                "autoUpdates",
-                "autoUpdatesProtectedForNative",
-                "theme",
-                "verbose",
-                "preferredNotifChannel",
-                "shiftEnterKeyBindingInstalled",
-                "editorMode",
-                "hasUsedBackslashReturn",
-                "autoCompactEnabled",
-                "autoScrollEnabled",
-                "showTurnDuration",
-                "externalEditorContext",
-                "showMessageTimestamps",
-                "diffTool",
-                "env",
-                "todoFeatureEnabled",
-                "showExpandedTodos",
-                "briefTranscript",
-                "diffSidebarOpen",
-                "messageIdleNotifThresholdMs",
-                "autoConnectIde",
-                "autoInstallIdeExtension",
-                "fileCheckpointingEnabled",
-                "terminalProgressBarEnabled",
-                "showStatusInTerminalTab",
-                "taskCompleteNotifEnabled",
-                "inputNeededNotifEnabled",
-                "agentPushNotifEnabled",
-                "respectGitignore",
-                "claudeInChromeDefaultEnabled",
-                "hasCompletedClaudeInChromeOnboarding",
-                "lspRecommendationDisabled",
-                "lspRecommendationNeverPlugins",
-                "copyFullResponse",
-                "copyOnSelect",
-                "leftArrowOpensAgents",
-                "defaultToAgentsView",
-                "prStatusFooterEnabled",
-                "remoteControlAtStartup",
-                "autoUploadSessions",
-                "autoAddRemoteControlDaemonWorker",
-                "remoteDialogSeen",
-                "workflowSizeGuideline",
-                "favoritePlugins",
-                "preferTmuxOverIterm2",
-                "codeReviewLastEffort",
-                "codeReviewLastMaxFindings",
-                "bypassPermissionsModeAccepted",
-                "mcpServers",
-            ],
-            project_keys: &[
-                "allowedTools",
-                "mcpContextUris",
-                "mcpServers",
-                "enabledMcpjsonServers",
-                "disabledMcpjsonServers",
-                "hasClaudeMdExternalIncludesApproved",
-                "hasTrustDialogAccepted",
-            ],
-        },
-        // Orca CLAUDE_PROFILE_HISTORY_DIRS。
-        S::HistoryDirs {
-            dirs: &[
-                "projects",
-                "session-env",
-                "file-history",
-                "shell-snapshots",
-                "todos",
-                "paste-cache",
-                "tasks",
-                "plans",
-                "transcripts",
-            ],
-        },
-        S::PromptHistory { file: "history.jsonl" },
-    ]
-};
-
-/// Claude 的会话可跨账号继续：`claude --resume <id>` 只认 `CLAUDE_CONFIG_DIR` 下的
-/// 会话数据，把这几处 session 级数据复制到目标账号目录后即可在新账号下接着跑。
-///
-/// 只列 session 级数据——credentials / settings / plugins 一概不搬（那是账号本身，
-/// 搬过去等于把两个账号合并）。
-static CROSS_ACCOUNT: crate::profile::CrossAccountSession = crate::profile::CrossAccountSession {
-    // `<root>/projects/<项目>/<session-id>.jsonl`
-    transcript_depth: 3,
-    session_dir_up: 0,
-    session_buckets: &["file-history", "session-env", "tasks"],
-    subagents_beside_transcript: true,
-};
-
 /// 目录已删的会话在原项目里继续：正文按工作目录分目录存（`projects/<编码后的目录>/<id>.jsonl`），
 /// 续接前复制一份到新目录对应的位置，CLI 便续写这份副本。实测见 [`crate::relocate`]。
 static RESUME_ELSEWHERE: crate::relocate::ResumeElsewhere = crate::relocate::ResumeElsewhere {
@@ -311,6 +94,12 @@ static RESUME_ELSEWHERE: crate::relocate::ResumeElsewhere = crate::relocate::Res
     copy_record: Some(transcript::copy_record_for_cwd),
 };
 
+/// Claude Code 公开 OAuth client id 与刷新端点。macOS 把凭据存进登录 Keychain 的通用密码
+/// （service = `Claude Code-credentials`），其它平台落 `<data>/.credentials.json`。
+/// `account` 是写回 Keychain 时的条目名兜底值——读得到实际 account 时以实际值为准。
+///
+/// 用量端点（`api.anthropic.com/api/oauth/usage`）不在此处：`AuthScheme` 只管「凭据在哪 +
+/// 怎么刷新」，用量是 account 侧的事。
 static AUTH: AuthScheme = AuthScheme {
     credentials: CredentialSource::KeychainOrFile {
         service: "Claude Code-credentials",
@@ -324,7 +113,7 @@ static AUTH: AuthScheme = AuthScheme {
     default_base_url: "",
     // 实测（claude --help / claude auth --help）：登录在 `auth` 子命令下，**没有** `claude login`。
     // 另有 `claude setup-token`（长期 token），不是交互式 OAuth 登录，不用它。
-    login: Some(&["auth", "login"]),
+    login: Some(crate::auth::LoginEntry::Subcommand(&["auth", "login"])),
     logout_args: &["auth", "logout"],
 };
 
@@ -377,97 +166,7 @@ static PROXY: crate::proxy::ProxySpec = crate::proxy::ProxySpec {
     socks_keys: &[],
 };
 
-struct ClaudeRelay;
-static RELAY: ClaudeRelay = ClaudeRelay;
-static RELAY_AUTH: [crate::RelayOption; 2] = [
-    crate::RelayOption {
-        value: "bearer",
-        label: "Bearer Token",
-    },
-    crate::RelayOption {
-        value: "api_key",
-        label: "API Key (x-api-key)",
-    },
-];
-/// 中转文档常附带的两个 Claude Code 环境变量，做成可勾选项随中转注入：
-/// 关掉遥测/自动更新等外联（中转场景下它们只会增加噪音），以及去掉归因标识头。
-static RELAY_ENV_OPTIONS: [crate::RelayEnvOption; 2] = [
-    crate::RelayEnvOption {
-        id: "disable_nonessential_traffic",
-        label: "Disable non-essential traffic",
-        env: ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
-    },
-    crate::RelayEnvOption {
-        id: "no_attribution_header",
-        label: "Omit attribution header",
-        env: ("CLAUDE_CODE_ATTRIBUTION_HEADER", "0"),
-    },
-];
-static RELAY_SUGGESTIONS: [crate::RelaySuggestionGroup; 1] = [crate::RelaySuggestionGroup {
-    protocol: "",
-    models: &[
-        "claude-fable-5",
-        "claude-opus-4-8",
-        "claude-sonnet-5",
-        "claude-haiku-4-5-20251001",
-    ],
-}];
-
-impl crate::RelayCap for ClaudeRelay {
-    fn ui(&self) -> crate::RelayUi {
-        crate::RelayUi {
-            protocols: &[],
-            auth_modes: &RELAY_AUTH,
-            default_protocol: "",
-            default_auth: "bearer",
-            suggestions: &RELAY_SUGGESTIONS,
-            env_options: &RELAY_ENV_OPTIONS,
-        }
-    }
-    fn launch_env(&self, config: crate::RelayConfig<'_>, key: &str) -> Vec<(String, String)> {
-        let mut env = vec![
-            (
-                "ANTHROPIC_BASE_URL".into(),
-                config.base_url.trim().trim_end_matches('/').into(),
-            ),
-            (
-                (if config.auth == "api_key" {
-                    "ANTHROPIC_API_KEY"
-                } else {
-                    "ANTHROPIC_AUTH_TOKEN"
-                })
-                .into(),
-                key.into(),
-            ),
-        ];
-        // 用户勾选的附加环境变量（只取本插件声明过的 id，未声明的一律忽略）。
-        for option in &RELAY_ENV_OPTIONS {
-            if config.env_options.iter().any(|id| id == option.id) {
-                env.push((option.env.0.into(), option.env.1.into()));
-            }
-        }
-        env
-    }
-    fn augment_argv(
-        &self,
-        config: crate::RelayConfig<'_>,
-        _has_secret: bool,
-        mut argv: Vec<String>,
-    ) -> Vec<String> {
-        argv.extend(["--model".into(), config.model.trim().into()]);
-        argv
-    }
-    fn model_request(&self, config: crate::RelayConfig<'_>) -> crate::RelayModelRequest {
-        crate::RelayModelRequest {
-            auth: if config.auth == "api_key" {
-                crate::RelayModelAuth::ApiKey
-            } else {
-                crate::RelayModelAuth::Bearer
-            },
-            anthropic_version: true,
-        }
-    }
-}
+static RELAY: relay::ClaudeRelay = relay::ClaudeRelay;
 
 static BROKER_QUESTION: crate::caps::BrokerQuestionCap = crate::caps::BrokerQuestionCap;
 static BROKER_APPROVAL: crate::caps::BrokerApprovalCap = crate::caps::BrokerApprovalCap;
@@ -486,6 +185,42 @@ impl AgentPlugin for Claude {
 
     fn dir_grant_env(&self) -> &'static [(&'static str, &'static str)] {
         &[("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1")]
+    }
+
+    /// 自动记忆在 `<CLAUDE_CONFIG_DIR>/projects/<编码后的项目根>/memory`（官方 memory 文档；2.1.339 实测：
+    /// 在 worktree 的子目录里问，给出的是主仓库根编码出的那一份，所以项目根由宿主按 git 公共目录算）。
+    /// 编码规则与会话记录目录同一条（[`transcript::encode_cwd`]）。编码超过 200 字符时 CC 改成截断加哈希，
+    /// 这里算不出同一个名字，宁可不动。
+    fn memory_dir(&self, project_root: &std::path::Path, env: &[(String, String)]) -> Option<std::path::PathBuf> {
+        let encoded = transcript::encode_cwd(&project_root.to_string_lossy());
+        if encoded.is_empty() || encoded.len() > 200 {
+            return None;
+        }
+        Some(config_dir(env)?.join("projects").join(encoded).join("memory"))
+    }
+
+    /// `--settings '{"autoMemoryDirectory":"<dir>"}'`：只对这一次启动生效，不改用户的 settings.json
+    /// （2026-12-09 实测 2.1.339：`claude -p --settings` 后记忆目录换成指定目录，并读到了其中 MEMORY.md 的内容）。
+    /// 不用环境变量 `CLAUDE_COWORK_MEMORY_PATH_OVERRIDE`：同样实测有效，但它是未公开的内部变量；也不用
+    /// `CLAUDE_CODE_PROJECT_DIR_NAME`：它连会话记录一起搬走，Meowo 按 cwd 找会话记录会找不到。
+    ///
+    /// 用户在 settings.json 里自己设过 `autoMemoryDirectory` 的不覆盖。启动参数里已经有 `--settings` 的也不加：
+    /// claude 只认最后一个 `--settings`，追加一个会把用户那份（hooks、env 等）整份顶掉（2026-12-09 审查实测 2.1.340）。
+    /// 路径里有 cmd 会解释的字符时也不加：
+    /// npm 装的 claude 可能经 `.cmd` 包装启动，JSON 里的引号再加上这些字符会被 cmd 拆坏（同 profile/share.rs 的顾虑）。
+    fn memory_redirect_args(&self, dir: &std::path::Path, env: &[(String, String)], argv: &[String]) -> Option<Vec<String>> {
+        if argv.iter().any(|a| a == "--settings" || a.starts_with("--settings=")) {
+            return None;
+        }
+        let text = dir.to_string_lossy();
+        if text.chars().any(|c| matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"')) {
+            return None;
+        }
+        if user_memory_dir_configured(&config_dir(env)?) {
+            return None;
+        }
+        let settings = serde_json::json!({ "autoMemoryDirectory": text }).to_string();
+        Some(vec!["--settings".into(), settings])
     }
 
     fn pretrust_meowo_workspace(&self, inst: Option<&crate::variant::Installation>, dirs: &[String]) {
@@ -625,12 +360,35 @@ impl AgentPlugin for Claude {
         .collect()
     }
 
+    fn compaction_knobs(&self) -> crate::registry::CompactionKnobs {
+        use crate::registry::CompactionKnobs;
+        CompactionKnobs {
+            // 2.1.341 起有；门槛最低 100000，低于它 CLI 按 100000 算。
+            idle_min_env: Some("CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS"),
+            // 优先级高于 settings 里的 autoCompactWindow，只对这次启动有效。
+            auto_at_env: Some("CLAUDE_CODE_AUTO_COMPACT_WINDOW"),
+            auto_at_config_key: None,
+        }
+    }
+
+    fn reports_token_usage(&self) -> bool {
+        true
+    }
+
+    fn compact_command(&self) -> Option<&'static str> {
+        Some("/compact")
+    }
+
     fn slash_commands(&self) -> &'static [&'static str] {
         &[
             "/add-dir", "/clear", "/compact", "/config", "/cost", "/help", "/init", "/mcp",
             "/memory", "/model", "/resume", "/review", "/status",
         ]
     }
+    fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
+        &owned::OWNED
+    }
+
     /// 启动选项（实测 `claude --help`）：`--model <alias>` 与 `--permission-mode
     /// <default|plan|acceptEdits|bypassPermissions>`。default 项一律不传 flag——CLI 的默认
     /// 行为由 CLI 自己决定，不替它猜。
@@ -825,9 +583,9 @@ impl AgentPlugin for Claude {
     }
     /// 提交文本里的 `@绝对路径` 会被原生附加(2.1.217 headless 实测:禁用全部读文件工具
     /// 仍能答出文件内容)。图片例外——@提及不产生图像块,前端已按此退回指令文本。
-    /// 版本探测不到时兜底 false。
+    /// 版本探测不到时兜底 false（见 [`super::mention_when_version_known`]）。
     fn attachment_mention(&self, version: Option<&str>) -> bool {
-        version.is_some()
+        super::mention_when_version_known(version)
     }
     /// claude TUI 的 Ctrl-V 读系统剪贴板并把图片原生附加,composer 显示 `[Image #N]`。
     /// (@提及对图片无效——不产生图像块,故图片的原生化只有这条剪贴板通道。)
@@ -1473,6 +1231,88 @@ impl AgentPlugin for Claude {
     }
     fn profile(&self) -> Option<&'static crate::profile::ProfileSpec> {
         Some(&PROFILE)
+    }
+}
+
+/// 这次启动用的数据目录：会话环境里的 `CLAUDE_CONFIG_DIR`（多账号）优先，否则默认账号的。
+fn config_dir(env: &[(String, String)]) -> Option<std::path::PathBuf> {
+    env.iter()
+        .rev()
+        .find(|(key, value)| key == "CLAUDE_CONFIG_DIR" && !value.is_empty())
+        .map(|(_, value)| std::path::PathBuf::from(value))
+        .or_else(|| crate::home_dir().map(|home| home.join(".claude")))
+}
+
+/// 用户级 settings.json 里自己设过 `autoMemoryDirectory`（非空字符串）。文件不在、读不了、不是合法 JSON
+/// 都按没设过算：坏文件 claude 自己也读不出这个键。
+fn user_memory_dir_configured(config_dir: &std::path::Path) -> bool {
+    std::fs::read_to_string(config_dir.join("settings.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|v| v.get("autoMemoryDirectory").and_then(|d| d.as_str()).map(|d| !d.trim().is_empty()))
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+    use crate::registry::AgentPlugin;
+
+    fn tmp(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("meowo-claude-mem-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn env_for(dir: &std::path::Path) -> Vec<(String, String)> {
+        vec![("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned())]
+    }
+
+    #[test]
+    fn memory_dir_follows_config_dir_and_cc_encoding() {
+        let config = tmp("dir");
+        let got = Claude.memory_dir(std::path::Path::new(r"C:\Users\me\Desktop\workspace\meowo"), &env_for(&config)).unwrap();
+        assert_eq!(got, config.join("projects").join("C--Users-me-Desktop-workspace-meowo").join("memory"));
+        // 太长的路径 CC 会截断加哈希，算不准就不给。
+        let long = format!(r"C:\{}", "a".repeat(220));
+        assert_eq!(Claude.memory_dir(std::path::Path::new(&long), &env_for(&config)), None);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn redirect_args_are_a_settings_json_unless_user_chose_a_dir() {
+        let config = tmp("args");
+        let dir = std::path::Path::new(r"C:\Users\me\.claude\projects\C--repo\memory");
+        let args = Claude.memory_redirect_args(dir, &env_for(&config), &[]).unwrap();
+        assert_eq!(args[0], "--settings");
+        let v: serde_json::Value = serde_json::from_str(&args[1]).unwrap();
+        assert_eq!(v["autoMemoryDirectory"], dir.to_string_lossy().as_ref());
+
+        // 用户自己设过：尊重，不加。
+        std::fs::write(config.join("settings.json"), r#"{"autoMemoryDirectory":"D:\\mine"}"#).unwrap();
+        assert_eq!(Claude.memory_redirect_args(dir, &env_for(&config), &[]), None);
+        // 坏文件、空值按没设过。
+        std::fs::write(config.join("settings.json"), "{ not json").unwrap();
+        assert!(Claude.memory_redirect_args(dir, &env_for(&config), &[]).is_some());
+        std::fs::write(config.join("settings.json"), r#"{"autoMemoryDirectory":"  "}"#).unwrap();
+        assert!(Claude.memory_redirect_args(dir, &env_for(&config), &[]).is_some());
+        // cmd 会解释的字符：不加。
+        assert_eq!(Claude.memory_redirect_args(std::path::Path::new(r"C:\a&b\memory"), &env_for(&config), &[]), None);
+        // 启动参数里已有 --settings（两种写法）：claude 只认最后一个，追加会顶掉用户那份，不加。
+        let user = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(Claude.memory_redirect_args(dir, &env_for(&config), &user(&["--model", "opus", "--settings", r"C:\x\my.json"])), None);
+        assert_eq!(Claude.memory_redirect_args(dir, &env_for(&config), &user(&[r#"--settings={"env":{}}"#])), None);
+        assert!(Claude.memory_redirect_args(dir, &env_for(&config), &user(&["--setting-sources", "user"])).is_some());
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    /// 默认账号（会话 env 里没有 CLAUDE_CONFIG_DIR）：子进程启动前会剥掉继承来的 CLAUDE_CONFIG_DIR
+    /// （meowo-pty clean_env），claude 实际用的是 `~/.claude`。这里也得算到那儿，不能跟 Meowo 进程自己的环境走。
+    #[test]
+    fn default_account_config_dir_ignores_inherited_env() {
+        let home = crate::home_dir().unwrap();
+        assert_eq!(config_dir(&[]), Some(home.join(".claude")));
     }
 }
 

@@ -81,7 +81,7 @@ function HeroHooks() {
         <span className="obm-hooks-line is-added">+ "hooks": meowo-reporter</span>
         <span className="obm-hooks-line"><i className="obm-island-bar" style={{ width: 64 }} /></span>
       </div>
-      <span className="obm-hooks-bak">settings.json.cckb-bak</span>
+      <span className="obm-hooks-bak">settings.json.meowo-bak</span>
     </div>
   );
 }

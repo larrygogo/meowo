@@ -237,7 +237,7 @@ pub fn dispatch(
                 crate::checkpoint::finish_turn(store, sid, store.session_turns(sid)? + 1, now_ms);
                 store.clear_pending_review(sid, now_ms)?;
                 store.clear_current_activity(sid, now_ms)?;
-                store.set_session_status(sid, SessionStatus::Waiting, now_ms)?;
+                store.finish_turn(sid, None, now_ms)?;
             }
         }
         "PermissionResult" => {
@@ -285,6 +285,13 @@ pub fn dispatch(
             if let Some(sid) = lookup_session(store, ev)? {
                 store.clear_current_activity(sid, now_ms)?;
                 store.set_session_status(sid, SessionStatus::Waiting, now_ms)?;
+            }
+        }
+        // agent 的标题定下来了（opencode 的插件在 session.updated 时报；它起标题常比回合结束晚几秒，
+        // 只靠 Stop 会漏）。只同步标题，不碰状态；查不到会话不建。
+        "SessionTitle" => {
+            if let Some(sid) = lookup_session(store, ev)? {
+                apply_title(store, ev, sid, now_ms, provider)?;
             }
         }
         "PermissionRequest" => {

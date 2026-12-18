@@ -7,6 +7,7 @@ import type { ChatOptionsDto } from "./ChatOptionsDto";
 import type { PendingReviewKind } from "./PendingReviewKind";
 import type { RetiredManagedDto } from "./RetiredManagedDto";
 import type { TodoDto } from "./TodoDto";
+import type { TokenUsageDto } from "./TokenUsageDto";
 
 export type ChatHistoryDto = { 
 /**
@@ -34,6 +35,10 @@ undone?: boolean, pendingReview: PendingReviewKind | null, model: string | null,
  * CLI 不报，这里为 None，前端据此不显示档位控件。
  */
 effort?: string, agentModes: Array<AgentModeDto>, contextPct: number | null, contextWindow: number | null, 
+/**
+ * 本会话累计的 token 去向与缓存时钟。None = 这家日志读不到拆分用量。
+ */
+tokenUsage?: TokenUsageDto, 
 /**
  * 会话跑在哪个账号（profile id）上；缺省 = 默认账号。上下文卡片据此查这个对话所用账号的额度。
  */
@@ -135,9 +140,21 @@ acpOptions?: ChatOptionsDto,
  */
 acpFork: boolean, 
 /**
- * 对话会话回合进行中能直接收话（Claude、Codex）。false 的（ACP 各家）回合中发的话进宿主排队卡片。
+ * 对话会话回合进行中能直接收话（Claude、Codex、Kimi KAP、OpenCode HTTP）。false 的（通用 ACP）回合中发的话进宿主排队卡片。
  */
 chatMidTurnInput: boolean, 
+/**
+ * 对话会话支持原位撤回上一轮（Kimi KAP `:undo`、OpenCode `/revert`、Codex `thread/rollback`）。
+ */
+chatUndo: boolean, 
+/**
+ * 对话会话支持中断/失败后原位继续上一轮（Kimi KAP `:continue`）。
+ */
+chatContinue: boolean, 
+/**
+ * 对话会话支持接管被另一窗口占用的会话（Kimi KAP `:takeover`）。
+ */
+chatTakeover: boolean, 
 /**
  * 这一段是对话里 `/clear` 接出来的：时间线里和上一段之间的分界线写「已清空上下文」。
  */

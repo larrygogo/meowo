@@ -13,8 +13,7 @@
 const layers = new Set<symbol>();
 
 /** 注册一个 Esc 消费层，返回注销函数（幂等，可安全在 effect cleanup 里调用）。 */
-export function pushEscLayer(): () => void {
-  const token = Symbol("esc-layer");
+export function pushEscLayer(token = Symbol("esc-layer")): () => void {
   layers.add(token);
   return () => {
     layers.delete(token);
@@ -22,6 +21,10 @@ export function pushEscLayer(): () => void {
 }
 
 /** 当前是否有浮层在消费 Esc（窗口级全局动作应让位）。 */
+export function topEscLayer(token: symbol): boolean {
+  return Array.from(layers).at(-1) === token;
+}
+
 export function hasEscLayers(): boolean {
   return layers.size > 0;
 }

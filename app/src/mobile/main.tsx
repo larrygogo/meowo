@@ -6,10 +6,12 @@
 //  - ChatWindow 用 React.lazy 延迟到渲染期加载(RemoteApp.tsx),那时桥早已就位。
 import React, { useEffect } from "react";
 import ReactDOM from "react-dom/client";
-import { markRemoteUi, REMOTE_SETTINGS_EVENT } from "../remoteMode";
+import { markRemoteUi, REMOTE_SETTINGS_EVENT, REMOTE_SETTINGS_PULL_EVENT } from "../remoteMode";
 import { installRemoteTransport, getToken } from "./transport";
 import { getSettings } from "../api";
 import { TokenGate } from "./TokenGate";
+import { directMode } from "../direct/client";
+import { DirectGate } from "../direct/DirectGate";
 import { RemoteApp } from "./RemoteApp";
 import { bootI18n, I18nProvider, useT } from "../i18n";
 import { WindowErrorBoundary } from "../ErrorBoundary";
@@ -24,6 +26,7 @@ import { keepFormFieldInView } from "./formFieldInView";
 import { remoteChatText } from "../chatTextSize";
 
 markRemoteUi();
+const PairingGate = directMode ? DirectGate : TokenGate;
 installRemoteTransport();
 installInputModality();
 bootAppearance({ scale: false });
@@ -74,6 +77,8 @@ const pullSettings = () => {
 };
 // 扫码路径:令牌在装桥时就从 hash 收走了,这里已能直接对齐。
 pullSettings();
+// 手机上改了设置（固定工作区、拖分组顺序等）：transport 在命令成功后请求立刻拉一次。
+window.addEventListener(REMOTE_SETTINGS_PULL_EVENT, pullSettings);
 // 锁屏或切后台时不拉，回到前台那刻补一次。
 window.setInterval(() => {
   if (!document.hidden) pullSettings();
@@ -105,9 +110,9 @@ void bootI18n().then(() => {
         {/* 渲染崩溃时整页换成「出错了 / 重新加载」，不白屏（ErrorBoundary.tsx）。 */}
         <WindowErrorBoundary>
           <React.Suspense fallback={<RemoteBoot />}>
-            <TokenGate onReady={pullSettings}>
+            <PairingGate onReady={pullSettings}>
               <RemoteApp />
-            </TokenGate>
+            </PairingGate>
           </React.Suspense>
         </WindowErrorBoundary>
         <RemoteTitle />

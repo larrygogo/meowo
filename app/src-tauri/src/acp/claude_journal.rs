@@ -20,8 +20,8 @@
 
 use std::collections::HashMap;
 
-use meowo_protocol::ipc::{ChatItem, DiffHunk, PatchFile, ToolDetail};
-use meowo_protocol::journal::{JournalBody, JournalItemState, JournalRole, JournalToolState, JournalTurnState};
+use meowo_protocol::ipc::{ChatItem, DiffHunk, PatchFile, ToolDetail, ToolKind};
+use meowo_protocol::journal::{JournalBody, JournalItemState, JournalRole, JournalToolState, JournalTurnState, SubagentLocator};
 use serde_json::Value;
 
 pub(crate) use super::timeline::Out;
@@ -44,6 +44,10 @@ pub(crate) struct ClaudeJournal {
     /// 转到后台跑的工具（后台子代理、后台命令）：tool_use id → (进行中的快照, 所属回合)。
     /// 结果里只是「已启动」回执，真正的结局等 `system/task_notification`。
     background: HashMap<String, (JournalBody, Option<String>)>,
+    /// 后台子代理的 agentId → 派它的 tool_use id。SendMessage 续上时只给 agentId，靠它找回原卡片。
+    agents: HashMap<String, String>,
+    /// 已收尾的后台子代理：tool_use id → (定稿的快照, 所属回合)。被续上时从这里取出来重新标成在跑。
+    settled: HashMap<String, (JournalBody, Option<String>)>,
 }
 
 impl Default for ClaudeJournal {
@@ -57,6 +61,8 @@ impl Default for ClaudeJournal {
             unechoed: HashMap::new(),
             opener: None,
             background: HashMap::new(),
+            agents: HashMap::new(),
+            settled: HashMap::new(),
         }
     }
 }
@@ -87,8 +93,20 @@ fn patched(detail: Option<ToolDetail>, hunks: Vec<DiffHunk>) -> Option<ToolDetai
     Some(ToolDetail::Patch { files: vec![PatchFile { path, op: op.into(), move_to: None, hunks, added, removed, truncated: false }] })
 }
 
+const TOOL_PREFIX: &str = "claude:tool:";
+
 fn tool_id(tool_use_id: &str) -> String {
-    format!("claude:tool:{tool_use_id}")
+    format!("{TOOL_PREFIX}{tool_use_id}")
+}
+
+/// 派子代理的工具卡记下会话文件里的原始调用 id：日志条目 id 带了前缀，展开子任务时按原始 id 认委派。
+fn subagent_locator(kind: ToolKind, tool_use_id: &str) -> Option<SubagentLocator> {
+    (kind == ToolKind::Agent).then(|| SubagentLocator { call_id: Some(tool_use_id.to_string()), threads: Vec::new() })
+}
+
+/// 旧日志（记子任务定位之前写的）里的派子代理工具卡：按本适配器的条目 id 格式补出定位。
+pub(crate) fn legacy_subagent_locator(item_id: &str) -> Option<SubagentLocator> {
+    item_id.strip_prefix(TOOL_PREFIX).and_then(|raw| subagent_locator(ToolKind::Agent, raw))
 }
 
 /// 工具结果只是「转到后台」的回执：后台子代理（`status: async_launched`）或后台命令（带 `backgroundTaskId`）。
@@ -96,6 +114,13 @@ fn tool_id(tool_use_id: &str) -> String {
 fn launched_in_background(msg: &Value) -> bool {
     let result = &msg["tool_use_result"];
     result["status"] == "async_launched" || result["isAsync"] == true || result["backgroundTaskId"].is_string()
+}
+
+/// SendMessage 把一个已经收尾的子代理续上时，回执里的 agentId（2.1.340：
+/// `{"success":true,"message":"Resuming agent aed1aa8","resumedAgentId":"aed1aa8e3890e8a62",…}`）。
+/// 子代理还在跑时发的消息只是排队，没有这个字段。
+fn resumed_agent(msg: &Value) -> Option<&str> {
+    msg["tool_use_result"]["resumedAgentId"].as_str().filter(|id| !id.is_empty())
 }
 
 impl ClaudeJournal {
@@ -118,7 +143,7 @@ impl ClaudeJournal {
     /// 用户消息一行。不收尾：回显后可能要改挂到新开的回合下面。立即写（界面马上看到自己发的话）。
     fn user_row(&mut self, id: String, text: &str) -> Vec<Out> {
         let body = JournalBody::Message { role: JournalRole::User, text: text.to_string(), state: Some(JournalItemState::Completed) };
-        let mut rows = self.asm.apply(TimelineEvent::Item { id, body, close: false });
+        let mut rows = self.asm.apply(TimelineEvent::Item { id, body: Box::new(body), close: false });
         rows.iter_mut().for_each(|o| o.now = true);
         rows
     }
@@ -220,7 +245,7 @@ impl ClaudeJournal {
         for uuid in withdrawn {
             if let Some((id, text)) = self.unechoed.remove(uuid) {
                 let body = JournalBody::Message { role: JournalRole::User, text: String::new(), state: Some(JournalItemState::Completed) };
-                out.extend(self.asm.apply(TimelineEvent::Item { id, body, close: true }));
+                out.extend(self.asm.apply(TimelineEvent::Item { id, body: Box::new(body), close: true }));
                 texts.push(text);
             }
         }
@@ -291,9 +316,10 @@ impl ClaudeJournal {
                         state: JournalToolState::Running,
                         exit_code: None,
                         background: false,
+                        subagent: subagent_locator(*kind, tool_use_id),
                     };
                     self.tools.insert(tool_use_id.to_string(), body.clone());
-                    out.extend(self.asm.apply(TimelineEvent::Item { id: tool_id(tool_use_id), body, close: false }));
+                    out.extend(self.asm.apply(TimelineEvent::Item { id: tool_id(tool_use_id), body: Box::new(body), close: false }));
                 }
                 _ => {}
             }
@@ -303,7 +329,7 @@ impl ClaudeJournal {
             for item in parsed.unwrap_or_else(|| parse_line(msg)) {
                 if let ChatItem::TurnError { label, text, .. } = item {
                     let body = JournalBody::Status { text, label: Some(label), presentation: "error".into() };
-                    out.extend(self.asm.apply(TimelineEvent::Item { id: format!("claude:error:{message}"), body, close: true }));
+                    out.extend(self.asm.apply(TimelineEvent::Item { id: format!("claude:error:{message}"), body: Box::new(body), close: true }));
                 }
             }
         }
@@ -321,7 +347,7 @@ impl ClaudeJournal {
             let ChatItem::ToolResult { tool_use_id: Some(tool_use_id), text, is_error, exit_code, interrupted, patch, .. } = item else {
                 continue;
             };
-            let Some(JournalBody::ToolCall { name, tool_kind, detail, title, input, .. }) = self.tools.remove(&tool_use_id) else {
+            let Some(JournalBody::ToolCall { name, tool_kind, detail, title, input, subagent, .. }) = self.tools.remove(&tool_use_id) else {
                 continue;
             };
             // 用户点了停止后 CLI 给还在跑的工具回一条出错结果（「The user doesn't want to proceed…」，
@@ -350,26 +376,57 @@ impl ClaudeJournal {
                 state,
                 exit_code: exit_code.map(i64::from),
                 background,
+                subagent,
             };
             if background {
                 // 不交给组装器：回合结束时它会把还开着的工具一并收成已完成。直接写一条进行中的，
                 // 记下来等结局通知。
+                if let Some(agent) = msg["tool_use_result"]["agentId"].as_str().filter(|id| !id.is_empty()) {
+                    self.agents.insert(agent.to_string(), tool_use_id.clone());
+                }
                 let turn = self.asm.turn().map(String::from);
                 self.asm.detach(&tool_id(&tool_use_id));
                 self.background.insert(tool_use_id.clone(), (body.clone(), turn.clone()));
                 out.push(Out { id: tool_id(&tool_use_id), turn_id: turn, body, now: false });
                 continue;
             }
-            out.extend(self.asm.apply(TimelineEvent::Item { id: tool_id(&tool_use_id), body, close: true }));
+            out.extend(self.asm.apply(TimelineEvent::Item { id: tool_id(&tool_use_id), body: Box::new(body), close: true }));
+            if !is_error {
+                out.extend(self.resume_agent(msg));
+            }
         }
         out
     }
 
+    /// SendMessage 续上了一个已收尾的后台子代理：把原来那张卡片重新标成在跑，等它下一次的结局通知。
+    /// 此前第一次完成后卡片就定格在「完成」，续上这段停靠栏看不见，状态行却说「后台子任务还在运行」
+    /// （2026-12-10 用户截图：同一屏两处说法相反）。
+    fn resume_agent(&mut self, msg: &Value) -> Vec<Out> {
+        let Some(agent) = resumed_agent(msg) else { return Vec::new() };
+        let Some(origin) = self.agents.get(agent).cloned() else { return Vec::new() };
+        let Some((mut body, turn)) = self.settled.remove(&origin) else { return Vec::new() };
+        if let JournalBody::ToolCall { state, background, .. } = &mut body {
+            *state = JournalToolState::Running;
+            *background = true;
+        }
+        self.background.insert(origin.clone(), (body.clone(), turn.clone()));
+        vec![Out { id: tool_id(&origin), turn_id: turn, body, now: false }]
+    }
+
     /// 后台任务结束（`system/task_notification`，带 `tool_use_id` 和 `status`，2.1.336 程序文件里的形状）。
-    /// 同一个子代理被续派后会再通知一次，第一次收尾后就不再管。
+    /// 重复的通知（已经收尾、没被续上）不再写。续上后的那次通知可能挂在续上它的 SendMessage 上，
+    /// 按 tool_use id 找不到时再按 task_id（就是 agentId）找回原卡片。
     fn on_task_notification(&mut self, msg: &Value) -> Vec<Out> {
-        let Some(tool_use_id) = msg["tool_use_id"].as_str() else { return Vec::new() };
-        let Some((mut body, turn)) = self.background.remove(tool_use_id) else { return Vec::new() };
+        let by_task = || msg["task_id"].as_str().and_then(|task| self.agents.get(task)).cloned();
+        let Some(tool_use_id) = msg["tool_use_id"]
+            .as_str()
+            .filter(|id| self.background.contains_key(*id))
+            .map(String::from)
+            .or_else(by_task)
+        else {
+            return Vec::new();
+        };
+        let Some((mut body, turn)) = self.background.remove(&tool_use_id) else { return Vec::new() };
         let end = match msg["status"].as_str().unwrap_or_default() {
             "completed" => JournalToolState::Completed,
             "failed" => JournalToolState::Failed,
@@ -382,7 +439,10 @@ impl ClaudeJournal {
                 *output = Some(summary.to_string());
             }
         }
-        vec![Out { id: tool_id(tool_use_id), turn_id: turn, body, now: false }]
+        if self.agents.values().any(|origin| *origin == tool_use_id) {
+            self.settled.insert(tool_use_id.clone(), (body.clone(), turn.clone()));
+        }
+        vec![Out { id: tool_id(&tool_use_id), turn_id: turn, body, now: false }]
     }
 
     fn on_system(&mut self, msg: &Value) -> Vec<Out> {
@@ -404,7 +464,7 @@ impl ClaudeJournal {
             }
             _ => return Vec::new(),
         };
-        self.asm.apply(TimelineEvent::Item { id: format!("claude:system:{uuid}"), body, close: true })
+        self.asm.apply(TimelineEvent::Item { id: format!("claude:system:{uuid}"), body: Box::new(body), close: true })
     }
 
     fn on_result(&mut self, msg: &Value, at: i64) -> Vec<Out> {
@@ -429,7 +489,7 @@ impl ClaudeJournal {
             if let Some(text) = super::claude::result_error(msg) {
                 let body = JournalBody::Status { text, label: Some("回合出错".into()), presentation: "error".into() };
                 let id = format!("claude:result:{}", msg["uuid"].as_str().unwrap_or_default());
-                out.extend(self.asm.apply(TimelineEvent::Item { id, body, close: true }));
+                out.extend(self.asm.apply(TimelineEvent::Item { id, body: Box::new(body), close: true }));
             }
         }
         let open_tools = if cancelled { JournalToolState::Interrupted } else { JournalToolState::Completed };
@@ -641,6 +701,56 @@ agentId: a1"}]}]},
         assert_eq!(tool_state(&outs, "claude:tool:toolu_bg"), Some(JournalToolState::Completed));
         assert_eq!(outs[0].turn_id.as_deref(), Some("prompt:1"));
         assert!(j.on(&json!({"type":"system","subtype":"task_notification","task_id":"a1","tool_use_id":"toolu_bg","status":"completed"}), 10).is_empty());
+    }
+
+    /// 2026-12-10 用户截图那一条（2.1.340，回执形状取自真实 transcript，id 缩短）：子代理完成后
+    /// 被 SendMessage 续上，原卡片要重新算在跑，下一次通知（不论挂在原调用还是 SendMessage 上）再收尾。
+    #[test]
+    fn resumed_agent_runs_again_until_next_notification() {
+        let mut j = ClaudeJournal::default();
+        j.begin_prompt("修隔离问题", "u1", 1);
+        run(&mut j, &[
+            json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_fix","name":"Agent","input":{"description":"修复子进程隔离审查问题","prompt":"修","run_in_background":true}}]}}),
+            json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"tool_use_id":"toolu_fix","type":"tool_result","content":[{"type":"text","text":"Async agent launched successfully.\nagentId: aed1"}]}]},
+                "tool_use_result":{"isAsync":true,"status":"async_launched","agentId":"aed1","description":"修复子进程隔离审查问题"}}),
+            json!({"type":"result","subtype":"success","is_error":false}),
+        ]);
+        let id = "claude:tool:toolu_fix";
+        let done = j.on(&json!({"type":"system","subtype":"task_notification","task_id":"aed1","tool_use_id":"toolu_fix","status":"completed"}), 5);
+        assert_eq!(tool_state(&done, id), Some(JournalToolState::Completed));
+
+        j.begin_prompt("继续修剩下两个", "u2", 6);
+        let outs = run(&mut j, &[
+            json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m2","content":[{"type":"tool_use","id":"toolu_send","name":"SendMessage","input":{"to":"aed1","summary":"复核剩 2 个中级问题，继续修","message":"继续修"}}]}}),
+            json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"tool_use_id":"toolu_send","type":"tool_result","content":[{"type":"text","text":"{\"success\":true,\"message\":\"Resuming agent aed1\",\"resumedAgentId\":\"aed1\"}"}]}]},
+                "tool_use_result":{"success":true,"message":"Resuming agent aed1","resumedAgentId":"aed1","revivedAgentId":"aed1","pin":{"id":"aed1","name":"aed1","ref":"d7cef3"}}}),
+            json!({"type":"result","subtype":"success","is_error":false}),
+        ]);
+        assert_eq!(tool_state(&outs, id), Some(JournalToolState::Running), "续上后原卡片重新在跑");
+        assert!(is_background(&outs, id));
+        assert_eq!(tool_state(&outs, "claude:tool:toolu_send"), Some(JournalToolState::Completed));
+        let row = outs.iter().rev().find(|o| o.id == id).unwrap();
+        assert_eq!(row.turn_id.as_deref(), Some("prompt:1"), "卡片留在派它的那个回合");
+
+        // 续上后的通知挂在 SendMessage 上：按 task_id 找回原卡片。
+        let again = j.on(&json!({"type":"system","subtype":"task_notification","task_id":"aed1","tool_use_id":"toolu_send","status":"completed"}), 9);
+        assert_eq!(tool_state(&again, id), Some(JournalToolState::Completed));
+        assert!(!is_background(&again, id));
+        assert!(j.on(&json!({"type":"system","subtype":"task_notification","task_id":"aed1","tool_use_id":"toolu_fix","status":"completed"}), 10).is_empty(), "重复通知不再写");
+    }
+
+    /// 子代理还在跑时发的消息只是排队，回执没有 resumedAgentId，不碰原卡片。
+    #[test]
+    fn queued_message_to_running_agent_changes_nothing() {
+        let mut j = ClaudeJournal::default();
+        j.begin_prompt("x", "u1", 1);
+        let outs = run(&mut j, &[
+            json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_send","name":"SendMessage","input":{"to":"a9","message":"补充一句"}}]}}),
+            json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"tool_use_id":"toolu_send","type":"tool_result","content":"Message queued for delivery to a9"}]},
+                "tool_use_result":{"success":true,"message":"Message queued for delivery to a9"}}),
+        ]);
+        assert!(outs.iter().all(|o| o.id != "claude:tool:toolu_a9"));
+        assert_eq!(tool_state(&outs, "claude:tool:toolu_send"), Some(JournalToolState::Completed));
     }
 
     /// 后台命令同理；进程退出时还在后台的收成已中断。

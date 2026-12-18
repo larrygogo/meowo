@@ -9,7 +9,7 @@ import {
 } from "../../api";
 import { useT } from "../../i18n";
 import { chatModeStates } from "../chat/chatModeStates";
-import { effortLabel } from "../chat/ModelMenu";
+import { effortLabel } from "../../features/modelMode/EffortChoices";
 import { currentPresetId } from "../chat/modelLabels";
 import { useModelPresets } from "../chat/useModelPresets";
 import { useSessionSettings } from "../chat/useSessionSettings";

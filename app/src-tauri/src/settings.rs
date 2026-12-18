@@ -5,6 +5,18 @@ use std::path::PathBuf;
 use tauri::Emitter;
 use tauri_plugin_autostart::ManagerExt;
 
+fn default_idle_compact_min() -> u64 {
+    100_000
+}
+
+/// 设置里的压缩时机换成插件要的形态（0 = 跟随 CLI）。
+pub(crate) fn compaction_prefs(settings: &Settings) -> meowo_agent::CompactionPrefs {
+    meowo_agent::CompactionPrefs {
+        idle_min: (settings.idle_compact_min > 0).then_some(settings.idle_compact_min),
+        auto_at: (settings.auto_compact_at > 0).then_some(settings.auto_compact_at),
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -178,6 +190,10 @@ pub(crate) struct Settings {
     /// 当前打开的那条除外（2026-12-05 用户要求「勾了才显示」）。老 settings.json 缺席 → 关。
     #[serde(default)]
     pub(crate) show_external_sessions: bool,
+    /// 后台自动清理已合并、闲置一小时以上的 worktree（worktree/auto.rs）。缺省关：Meowo 不替所有用户
+    /// 默认删目录；老 settings.json 缺席 → 关。
+    #[serde(default)]
+    pub(crate) worktree_auto_clean: bool,
     /// 自动检查并下载软件更新。缺省开启，兼容老 settings.json。
     #[serde(default = "default_true")]
     pub(crate) auto_update_enabled: bool,
@@ -223,6 +239,13 @@ pub(crate) struct Settings {
     /// 缺席即全开，老 settings.json 和以后新接入的 agent 都不用迁移。
     #[serde(default)]
     pub(crate) usage_polling_disabled: Vec<String>,
+    /// 闲置时提前压缩：上下文到这个大小、会话闲置到缓存快过期时，由 CLI 自己先压缩（启动时按会话传给支持的
+    /// agent，不写它们的配置文件）。缺省 100000；0 = 关闭（跟随 CLI 自己的设置）。
+    #[serde(default = "default_idle_compact_min")]
+    pub(crate) idle_compact_min: u64,
+    /// 自动压缩点（token 数），启动时按会话传给支持的 agent。0 / 缺省 = 跟随 CLI 自己的设置。
+    #[serde(default)]
+    pub(crate) auto_compact_at: u64,
     /// 是否显示卡片 hover「轻推」预览（最近一条 AI 正文）。缺省开启，兼容老 settings.json。
     #[serde(default = "default_true")]
     pub(crate) preview_enabled: bool,
@@ -340,6 +363,13 @@ pub(crate) struct Settings {
     /// tailscale 模式找不到接口时拒绝启动而非回退 0.0.0.0（见 remote.rs resolve_bind_addr）。
     #[serde(default = "default_remote_bind")]
     pub(crate) remote_access_bind: String,
+    /// 留空时不联系协商服务，升级不会自动开启跨网直连。
+    #[serde(default)]
+    pub(crate) remote_direct_origin: String,
+    /// 自建中转连接串 `turn://密钥@地址:端口`。直连打不通时经它转发。含密钥，和远程
+    /// token 一样不随 get_settings/settings-changed 下发，只经 set_direct_relay 写入。
+    #[serde(default)]
+    pub(crate) remote_direct_relay: String,
     /// 手机预览（remote_preview.rs）：手机上点对话里的本机链接，经远程桥旁开一个端口代理到
     /// 电脑上的 dev server。缺省开（leader 2026-11-24 关卡 B 选「远程访问开着就自动可用」），
     /// 只在远程访问开着时生效；关掉后已开的预览代理立即回收。
@@ -377,12 +407,6 @@ pub(crate) struct Settings {
     /// toast 走 silent、macOS 不挂 sound。老 settings.json 缺席 = 开，与改之前的行为一致。
     #[serde(default = "default_true")]
     pub(crate) notification_sound: bool,
-    /// 对话里回合结束后，把最终回答之前的工作过程（思考、工具、中途的话）收进「用时 X」一行
-    /// （设置「消息自动折叠」）。默认开：2026-12-04 用户确认按 Orca 的做法回合结束只露回答。
-    /// 原字段 `chat_turn_folding` 默认关、且整份落盘，老用户的文件里都写着 false，只改默认值
-    /// 到不了他们，所以换了新键；旧键读入即丢。纯显示偏好，只有对话窗读（含手机页）。
-    #[serde(default = "default_true")]
-    pub(crate) chat_fold_turns: bool,
     /// 贴纸主窗口几何（W-17，见 [`StickerWindowState`]）。兼容老 settings.json：缺席 →
     /// 全 None/false，前端启动时从 localStorage 旧键（及后端从 window-state 旧文件）一次性迁移。
     #[serde(default)]
@@ -395,6 +419,7 @@ impl Default for Settings {
             notifications_enabled: true,
             attention_flash_enabled: true,
             notify_external_sessions: false,
+            worktree_auto_clean: false,
             show_external_sessions: false,
             auto_update_enabled: true,
             update_channel: None,
@@ -408,6 +433,8 @@ impl Default for Settings {
             card_menu_mode: default_card_menu_mode(),
             profile_switch_running: default_profile_switch_running(),
             usage_polling_disabled: Vec::new(),
+            idle_compact_min: default_idle_compact_min(),
+            auto_compact_at: 0,
             preview_enabled: true,
             click_through_enabled: false,
             browser_agent: true,
@@ -440,6 +467,8 @@ impl Default for Settings {
             remote_access_enabled: false,
             remote_access_port: default_remote_port(),
             remote_access_bind: default_remote_bind(),
+            remote_direct_origin: String::new(),
+            remote_direct_relay: String::new(),
             remote_preview_enabled: true,
             remote_access_token: String::new(),
             bark_url: String::new(),
@@ -449,7 +478,6 @@ impl Default for Settings {
             keep_awake_while_running: true,
             keep_awake_for_lead_gate: true,
             notification_sound: true,
-            chat_fold_turns: true,
             sticker_window: StickerWindowState::default(),
         }
     }
@@ -508,8 +536,6 @@ pub(crate) fn tr(lang: &str, key: &str) -> &'static str {
     match (lang, key) {
         ("en", "notify.open") => "Open session",
         ("en", "notify.pushTest") => "Phone push is working",
-        ("en", "notify.agentNeedsYou") => "AI needs you",
-        ("en", "notify.agentSays") => "Message from AI",
         ("en", "tray.chat") => "Open chat window",
         ("en", "tray.recall") => "Recall sticker",
         ("en", "tray.guide") => "Getting started",
@@ -543,8 +569,6 @@ pub(crate) fn tr(lang: &str, key: &str) -> &'static str {
         ("en", "menu.close") => "Close Window",
         (_, "notify.open") => "打开会话",
         (_, "notify.pushTest") => "手机推送已接通",
-        (_, "notify.agentNeedsYou") => "AI 需要你决定",
-        (_, "notify.agentSays") => "AI 提醒你",
         (_, "tray.chat") => "打开对话窗口",
         (_, "tray.recall") => "找回贴纸",
         (_, "tray.guide") => "使用引导",
@@ -796,6 +820,7 @@ mod load_tests {
 /// （preserve_independently_managed_fields）。纯函数便于单测。
 fn without_remote_token(mut s: Settings) -> Settings {
     s.remote_access_token = String::new();
+    s.remote_direct_relay = String::new();
     s
 }
 
@@ -934,6 +959,8 @@ fn preserve_independently_managed_fields(incoming: &mut Settings, current: &Sett
     // 远程 token 由 remote_access_info 惰性生成落盘；设置窗打开期间刚生成的 token
     // 不得被旧快照的空串抹掉（enabled/port 是设置窗自己编辑的字段，仍以快照为准）。
     incoming.remote_access_token = current.remote_access_token.clone();
+    // 中转连接串含密钥，窗口拿到的是空串，只由 set_direct_relay 改。
+    incoming.remote_direct_relay = current.remote_direct_relay.clone();
     // 贴纸窗口几何（W-17）由贴纸窗经 set_sticker_window_state 独立维护；设置窗不编辑它，
     // 一次外观保存不得把窗口打开期间的移动/吸附/pin 变更用旧快照盖掉。
     incoming.sticker_window = current.sticker_window.clone();
@@ -1302,22 +1329,18 @@ mod tests {
     }
 
     #[test]
-    fn old_settings_json_defaults_notification_sound_on_and_turn_folding_on() {
-        // 老 settings.json 无这两个字段：提示音保持原来的「有声」；回合折叠默认开。
+    fn old_settings_json_defaults_notification_sound_on() {
+        // 老 settings.json 无此字段：提示音保持原来的「有声」。
         let v: Settings = serde_json::from_str("{}").unwrap();
         assert!(v.notification_sound);
-        assert!(v.chat_fold_turns);
         assert!(Settings::default().notification_sound);
-        assert!(Settings::default().chat_fold_turns);
-        // 旧键 chat_turn_folding（老版本整份落盘，人人都是 false）读入即丢，不压住新默认。
-        let legacy: Settings = serde_json::from_str(r#"{"chat_turn_folding":false}"#).unwrap();
-        assert!(legacy.chat_fold_turns);
-        assert!(!serde_json::to_string(&legacy).unwrap().contains("chat_turn_folding"));
-        let flipped: Settings =
-            serde_json::from_str(r#"{"notification_sound":false,"chat_fold_turns":false}"#)
+        // 已下线的折叠开关（chat_turn_folding / chat_fold_turns）读入即丢，不再写回。
+        let legacy: Settings =
+            serde_json::from_str(r#"{"notification_sound":false,"chat_turn_folding":false,"chat_fold_turns":false}"#)
                 .unwrap();
-        assert!(!flipped.notification_sound);
-        assert!(!flipped.chat_fold_turns);
+        assert!(!legacy.notification_sound);
+        let out = serde_json::to_string(&legacy).unwrap();
+        assert!(!out.contains("chat_turn_folding") && !out.contains("chat_fold_turns"));
     }
 
     #[test]
@@ -1416,6 +1439,7 @@ mod tests {
     fn local_egress_strips_remote_token_only() {
         let s = Settings {
             remote_access_token: "1f1325d4deadbeef".into(),
+            remote_direct_relay: "turn://relaysecretfeedface00@203.0.113.5:3478".into(),
             remote_access_port: 18621,
             remote_access_bind: "tailscale".into(),
             ..Default::default()
@@ -1427,6 +1451,7 @@ mod tests {
         let json = serde_json::to_string(&out).unwrap();
         assert!(json.contains(r#""remote_access_token":"""#));
         assert!(!json.contains("deadbeef"));
+        assert!(!json.contains("feedface"));
     }
 
     #[test]

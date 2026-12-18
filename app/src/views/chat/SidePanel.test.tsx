@@ -14,12 +14,13 @@ vi.mock("./BrowserPane", () => ({
 // SidePanel / SourceControl 经 lazyDiff 按需取 GitDiffView 的两个大组件（拆 chunk，见 lazyDiff.tsx）。
 vi.mock("./lazyDiff", () => ({
   LazyChangesView: () => <div>改动内容</div>,
-  LazyFilesView: ({ cwd }: { cwd: string }) => <div data-testid="files" data-cwd={cwd}>文件内容</div>,
+  LazyFilesView: ({ rootPicker, cwd }: { rootPicker?: React.ReactNode; cwd: string }) => <div data-testid="files" data-cwd={cwd}>{rootPicker}文件内容</div>,
 }));
 
 import type { BrowserPaneInfo, GitDiffSummaryDto, ShellTerminalInfo } from "../../api";
 import type { PanelState } from "./panelTabs";
-import { SidePanel, tabsCompact } from "./SidePanel";
+import { tabsCompact } from "./SidePanel";
+import { LegacySidePanel as SidePanel } from "../../features/sidePanel/testing";
 import type { PanelActions } from "./usePanel";
 
 afterEach(cleanup);
@@ -163,9 +164,11 @@ describe("右侧面板", () => {
     rerender(<SidePanel {...props} state={files} selectedRoot="C:/repo" />);
     expect(screen.getByTestId("files").getAttribute("data-cwd")).toBe("C:\\repo");
     // 「文件」顶上可切：点 worktree 通知上层（与「更改」共用），点「工作目录」切回工作目录本身。
-    fireEvent.click(screen.getByRole("button", { name: "repo-wt" }));
+    fireEvent.click(screen.getByRole("button", { name: /选择要浏览的目录/ }));
+    fireEvent.click(screen.getByRole("option", { name: "repo-wt" }));
     expect(onSelectRoot).toHaveBeenLastCalledWith("C:/repo-wt");
-    fireEvent.click(screen.getByRole("button", { name: "工作目录" }));
+    fireEvent.click(screen.getByRole("button", { name: /选择要浏览的目录/ }));
+    fireEvent.click(screen.getByRole("option", { name: "repo" }));
     expect(onSelectRoot).toHaveBeenLastCalledWith("C:\\repo");
     // 做空复现：工作目录不是仓库（会话开在 workspace）时，选过子仓库后也能回到工作目录本身。
     const notRepo = { ...props, cwd: "C:/w", summary: { ...summary, isRepo: false }, repos: [{ ...repos[1], root: "C:/w/projA", name: "projA" }] };

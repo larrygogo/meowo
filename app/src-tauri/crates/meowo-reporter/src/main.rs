@@ -413,27 +413,14 @@ fn approval_outcome(
             })),
             true,
         ),
-        Decision::Deny => (
+        // 拒绝（含带理由的拒绝）：回给模型的文本写明下一步，见 DENIED_FOR_MODEL。比丢弃决策（放行被拒的工具）安全。
+        Decision::Deny | Decision::DenyWith(_) => (
             Some(serde_json::json!({
                 "hookSpecificOutput": {
                     "hookEventName": "PermissionRequest",
                     "decision": {
                         "behavior": "deny",
-                        "message": "Denied in Meowo."
-                    }
-                }
-            })),
-            true,
-        ),
-        // 审批桥不会产生带文本的拒绝（那是提问代答的形态），到达即按普通拒绝处理、
-        // 文本透传——比丢弃决策（放行被拒的工具）安全。
-        Decision::DenyWith(message) => (
-            Some(serde_json::json!({
-                "hookSpecificOutput": {
-                    "hookEventName": "PermissionRequest",
-                    "decision": {
-                        "behavior": "deny",
-                        "message": message,
+                        "message": decision.message_for_model().unwrap_or_default(),
                     }
                 }
             })),
@@ -604,6 +591,16 @@ mod tests {
         assert!(settled);
         let out = output.unwrap();
         assert_eq!(out["hookSpecificOutput"]["decision"]["behavior"], "deny");
-        assert_eq!(out["hookSpecificOutput"]["decision"]["message"], "原因");
+        let message = out["hookSpecificOutput"]["decision"]["message"].as_str().unwrap();
+        assert!(message.contains("原因") && message.contains("instead of retrying"), "{message}");
+    }
+
+    /// 普通拒绝回给模型的文本写明下一步：别重试、别换工具绕过去（只写「被拒了」模型常原样重试）。
+    #[test]
+    fn approval_outcome_deny_tells_model_not_to_retry() {
+        let (output, settled) = approval_outcome(ApprovalDecision::Deny);
+        assert!(settled);
+        let message = output.unwrap()["hookSpecificOutput"]["decision"]["message"].as_str().unwrap().to_string();
+        assert!(message.contains("Do not retry"), "{message}");
     }
 }

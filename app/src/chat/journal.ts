@@ -3,6 +3,7 @@ import type { JournalBatch } from "../generated/contracts/JournalBatch";
 import type { JournalBody } from "../generated/contracts/JournalBody";
 import type { JournalItem } from "../generated/contracts/JournalItem";
 import type { JournalToolState } from "../generated/contracts/JournalToolState";
+import type { SubagentLocator } from "../generated/contracts/SubagentLocator";
 import type { ToolDetail } from "../generated/contracts/ToolDetail";
 import type { ToolKind } from "../generated/contracts/ToolKind";
 
@@ -83,8 +84,17 @@ export class JournalTimeline {
   }
 
   private merge(batch: JournalBatch) {
+    // 被裁在分页窗口之前的回合行（batch.turns）：不受 floor 过滤，也不参与 floor 计算。
+    // 这样长回合超过首屏分页时，回合行仍在线上，回合状态、计时起点与在跑工具都能拿到，
+    // 而向上翻页（before = floor）不会把中间页跳过。
+    for (const turn of batch.turns ?? []) {
+      const prev = this.items.get(turn.id);
+      if (!prev || prev.seq <= turn.seq) this.items.set(turn.id, turn);
+    }
     for (const item of batch.items) {
-      if (this.floor !== null && item.ord < this.floor) continue;
+      // 回合行（kind === "turn"）不画内容行，它可能在长回合里早就落在 floor 之前；
+      // 回合结束时推送它的更新必须照收，否则前端会一直停在旧的 running 状态（2026-12-17）。
+      if (this.floor !== null && item.ord < this.floor && item.body.kind !== "turn") continue;
       const prev = this.items.get(item.id);
       if (!prev || prev.seq <= item.seq) this.items.set(item.id, item);
     }
@@ -111,7 +121,7 @@ function pushTool(
   // 后台命令在跑：启动回执照样给，回执上记一个在跑的后台任务（和终端会话解析后台命令启动回执的形状一样），
   // 停靠栏的「后台命令」据此认出它（同后端 journal::background_receipt）。
   const background = result.state === "running" && !!result.background && use.kind !== "agent";
-  if (result.state === "running" && !(use.kind === "agent" && result.text) && !background) return;
+  if (result.state === "running" && !(use.kind === "agent" && (result.background || result.text)) && !background) return;
   out.push({
     type: "tool_result",
     id: `${item.id}:result`,
@@ -127,17 +137,15 @@ function pushTool(
 }
 
 /**
- * 派子代理的工具卡画成子任务块：调用上挂任务描述，回执上挂结局（同后端 journal::mark_delegation）。
- * 子线程数取 input 里记的 receiverThreadIds（Codex），没有按 1 个算。
+ * 一次委派派出了几个子任务：子任务定位里的子会话数，没有按 1 个算（同后端 SubagentLocator::count）。
+ * 定位由写日志的适配器填，这里不认各家的字段名。
  */
-function markDelegation(out: ChatItem[], from: number, title: string, input: string | null, state: JournalToolState) {
-  let count = 1;
-  try {
-    const ids = input ? (JSON.parse(input) as { receiverThreadIds?: unknown }).receiverThreadIds : undefined;
-    if (Array.isArray(ids) && ids.length > 0) count = ids.length;
-  } catch {
-    // input 不是 JSON：按 1 个算
-  }
+export function delegatedCount(locator: SubagentLocator | null | undefined): number {
+  return Math.max(locator?.threads?.length ?? 0, 1);
+}
+
+/** 派子代理的工具卡画成子任务块：调用上挂任务描述，回执上挂结局（同后端 journal::mark_delegation）。 */
+function markDelegation(out: ChatItem[], from: number, title: string, count: number, state: JournalToolState) {
   for (let i = from; i < out.length; i++) {
     const chat = out[i];
     if (chat.type === "tool_use") out[i] = { ...chat, subagent: { description: title, agent_type: null, count } };
@@ -268,7 +276,7 @@ export function journalToChatItems(items: JournalItem[]): ChatItem[] {
           { name: body.name, kind: body.toolKind ?? "other", summary: body.title, detail: body.detail },
           { text: body.output ?? "", state: body.state, exitCode: body.exitCode, background: body.background },
         );
-        if (body.toolKind === "agent") markDelegation(out, from, body.title, body.input ?? null, body.state);
+        if (body.toolKind === "agent") markDelegation(out, from, body.title, delegatedCount(body.subagent), body.state);
         break;
       }
       case "diff": {

@@ -11,9 +11,11 @@ import { deliveredDownloadSrc } from "../../assetSrc";
 import { useT } from "../../i18n";
 import type { Dict } from "../../i18n/zh";
 import { formatBackendError } from "../../i18n/errors";
-import { Icon } from "../../icons/Icon";
-import { icFile, icFileText, icFileZip, icImage, icPackage, icTerminalBox } from "../../icons/glyphs.chat";
-import { icBell, icDownload, icFolderOpen } from "../../icons/glyphs";
+import { Icon, type Glyph } from "../../icons/Icon";
+import { icClock, icFile, icFileText, icFileZip, icFlag, icImage, icPackage, icTerminalBox } from "../../icons/glyphs.chat";
+import { icAlert, icBell, icCircleCheck, icDownload, icFolderOpen, icGlobe, icHand, icShieldAlert, icStopCircle } from "../../icons/glyphs";
+import { MarkdownLink } from "../ChatMarkdown";
+import { safeLink } from "./panelLinks";
 import { remoteUi } from "../../remoteMode";
 import { useFlash } from "../../hooks/useFlash";
 import { ImageFailure } from "./ChatImage";
@@ -21,9 +23,21 @@ import { useToolRunState } from "./toolState";
 import type { ToolCall, ToolOutcome } from "./toolSteps";
 
 export type DeliveredFile = { name: string; size: number; path: string; caption: string | null };
-export type NotifyLevel = "needs_you" | "done" | "info";
-export type NotifyOutcome = "shown" | "viewing" | "disabled" | "throttled";
-export type NotifySummary = { level: NotifyLevel; message: string; outcome: NotifyOutcome };
+export type NotifyLevel = keyof Dict["chat"]["notifyLevels"];
+export type NotifyOutcome = keyof Dict["chat"]["notifyOutcome"];
+export type NotifySummary = { level: NotifyLevel; message: string; outcome: NotifyOutcome; percent?: number; url?: string };
+
+const NOTIFY_ICON: Record<NotifyLevel, Glyph> = {
+  needs_you: icAlert,
+  done: icCircleCheck,
+  info: icBell,
+  progress: icClock,
+  preview: icGlobe,
+  review: icFlag,
+  action: icHand,
+  warning: icShieldAlert,
+  error: icStopCircle,
+};
 
 const FILE_MARKER = "[File: ";
 const NOTIFY_MARKER = "[Notify: ";
@@ -50,10 +64,17 @@ export function parseFileReceipt(text: string): DeliveredFile | null {
 export function parseNotifyReceipt(text: string): NotifySummary | null {
   const raw = markerJson(text, NOTIFY_MARKER);
   if (!raw || typeof raw.message !== "string") return null;
-  const level: NotifyLevel = raw.level === "needs_you" || raw.level === "info" ? raw.level : "done";
-  const outcomes: NotifyOutcome[] = ["shown", "viewing", "disabled", "throttled"];
+  const level = typeof raw.level === "string" && Object.prototype.hasOwnProperty.call(NOTIFY_ICON, raw.level)
+    ? raw.level as NotifyLevel : "done";
+  const outcomes: NotifyOutcome[] = ["shown", "viewing", "disabled", "throttled", "chat"];
   const outcome = outcomes.includes(raw.outcome as NotifyOutcome) ? raw.outcome as NotifyOutcome : "shown";
-  return { level, message: raw.message, outcome };
+  const card: NotifySummary = { level, message: raw.message, outcome };
+  const percent = raw.percent;
+  if (level === "progress" && typeof percent === "number" && Number.isInteger(percent) && percent >= 0 && percent <= 100) {
+    card.percent = percent;
+  }
+  if (typeof raw.url === "string") card.url = safeLink(raw.url) ?? undefined;
+  return card;
 }
 
 export function formatSize(bytes: number): string {
@@ -224,7 +245,7 @@ export function FileCard({ file }: { file: DeliveredFile }) {
   );
 }
 
-/** 一条 notify_user 调用：一行「提醒了你」，写明级别和实际去向（没弹出来的要说为什么）。 */
+/** 提醒保留发出时的进度快照，历史消息不显示持续运转的动画。 */
 export const NotifyMessage = memo(function NotifyMessage({ item, result }: { item: ToolCall; result?: ToolOutcome }) {
   const t = useT();
   const state = useToolRunState(result);
@@ -237,18 +258,25 @@ export const NotifyMessage = memo(function NotifyMessage({ item, result }: { ite
       </article>
     );
   }
-  const note = summary.outcome === "shown" ? null : t.chat.notifyOutcome[summary.outcome];
+  const { level, outcome, percent, url } = summary;
+  const label = t.chat.notifyLevels[level];
+  const note = outcome === "shown" ? t.chat.notifyTitle : t.chat.notifyOutcome[outcome];
   return (
-    <article className="chat-message chat-notify" data-level={summary.level} data-enter-id={item.id} data-testid="notify-line">
-      <span className="chat-notify-icon" aria-hidden="true"><Icon glyph={icBell} size={14} /></span>
-      <div className="chat-notify-body">
-        <span className="chat-notify-head">
-          <span className="chat-notify-title">{t.chat.notifyTitle}</span>
-          <span className="chat-notify-level">{t.chat.notifyLevels[summary.level]}</span>
-          {note && <span className="chat-notify-note">{note}</span>}
-        </span>
-        <span className="chat-notify-text">{summary.message}</span>
+    <article className="chat-message chat-notify" data-level={level} data-enter-id={item.id} data-testid="notify-line">
+      <div className="chat-notify-head">
+        <span className="chat-notify-title"><Icon glyph={NOTIFY_ICON[level]} size={16} />{label}</span>
+        {percent !== undefined && (
+          <span className="chat-notify-progress">
+            <span role="progressbar" aria-label={label} aria-valuenow={percent}>
+              <span style={{ width: `${percent}%` }} />
+            </span>
+            {percent}%
+          </span>
+        )}
+        {note && <span className="chat-notify-note">{note}</span>}
       </div>
+      <div className="chat-notify-text">{summary.message}</div>
+      {url && <div className="chat-notify-link"><MarkdownLink href={url}><bdi dir="ltr">{url}</bdi></MarkdownLink></div>}
     </article>
   );
 });

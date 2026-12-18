@@ -329,9 +329,9 @@ fn read_credentials_root(inst: &Installation, ports: &Ports) -> Option<serde_jso
     read_json_file(&credentials_path(inst)?)
 }
 
-/// 读 access token，**只读不刷新**（照 Orca）。过期了返回 [`USAGE_EXPIRED`]：替 CLI 刷新会轮换
-/// refresh token，CLI 进程里拿着的旧 refresh token 随之作废，下次它自己刷新就失败、要用户重新登录；
-/// 多账号时每个账号都可能撞上。等 CLI 下次运行自己刷新，额度就回来了。
+/// 读 access token，**只读不刷新**。过期了返回 [`USAGE_EXPIRED`]：替 CLI 刷新会轮换 refresh token，
+/// CLI 进程里拿着的旧 refresh token 随之作废，下次它自己刷新就失败、要用户重新登录。刷新另走
+/// [`refresh_credentials`]，由宿主确认账号上没有 claude 在跑时才调。
 fn read_access_token(inst: &Installation, ports: &Ports) -> Result<String, String> {
     let root = read_credentials_root(inst, ports);
     // 读不到可用 OAuth 凭据 → 视为第三方/非官方登录，用量接口不适用，返回标记码。
@@ -345,6 +345,83 @@ fn read_access_token(inst: &Installation, ports: &Ports) -> Result<String, Strin
         return Err(USAGE_EXPIRED.into());
     }
     Ok(access.to_string())
+}
+
+/// 刷新后把新凭据写回原存储（保留其余字段）。
+fn write_credentials_root(inst: &Installation, ports: &Ports, value: &serde_json::Value) -> Result<(), String> {
+    if ports.keychain.available() {
+        let (service, fallback_account) = keychain_spec(inst);
+        let body = serde_json::to_string(value).map_err(|e| e.to_string())?;
+        // 读得到实际 account 就按同名更新；读不到用变体表声明的兜底值。
+        let account = ports
+            .keychain
+            .read_account(service)
+            .unwrap_or_else(|| fallback_account.to_string());
+        return ports.keychain.write_password(service, &account, &body);
+    }
+    let path = credentials_path(inst).ok_or("解析不到 claude 凭据路径")?;
+    let body = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    crate::fsutil::write_atomic_secure(&path, &body).map_err(|e| e.to_string())
+}
+
+/// 用 refresh token 换新 access token 并写回凭据。access token 还有效时什么都不做。
+fn refresh_credentials(inst: &Installation, ports: &Ports) -> Result<(), String> {
+    use std::sync::Mutex;
+    // 串行化：并发刷新会各自拿轮换后作废的 refresh token 重复请求、互相覆盖。持锁后重读凭据再判
+    // 一次过期，刚被别处刷新过就直接返回。
+    static REFRESH_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = REFRESH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let root = read_credentials_root(inst, ports);
+    if oauth_credentials_missing(root.as_ref()) {
+        return Err(USAGE_UNSUPPORTED.into());
+    }
+    let root = root.expect("oauth_credentials_missing 已排除 None");
+    let oauth = root.get("claudeAiOauth").ok_or(USAGE_UNSUPPORTED)?;
+    let str_of = |key: &str| oauth.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let (access, refresh) = (str_of("accessToken"), str_of("refreshToken"));
+    let expires_at = oauth.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0);
+    if !access.is_empty() && !is_token_expired(expires_at, now_ms()) {
+        return Ok(());
+    }
+    if refresh.is_empty() {
+        return Err(USAGE_EXPIRED.into());
+    }
+    // 刷新端点与 client_id 来自变体表；返回 invalid_client 即该变体的 client_id 与本机 claude 不符。
+    let spec = claude_auth(inst).and_then(|a| a.refresh).ok_or(USAGE_UNSUPPORTED)?;
+    let text = ports
+        .http
+        .send(&HttpRequest {
+            method: "POST",
+            url: spec.token_url,
+            headers: &[],
+            body: Body::Json(serde_json::json!({
+                "grant_type": "refresh_token",
+                "refresh_token": refresh,
+                "client_id": spec.client_id,
+            })),
+            timeout: HTTP_TIMEOUT,
+        })
+        // refresh token 已失效（400 invalid_grant）归为过期：要用户重新登录，和原来的提示一致。
+        .map_err(|e| match &e {
+            crate::ports::HttpError::Status(400, body) if body.contains("invalid_grant") => USAGE_EXPIRED.to_string(),
+            _ => classify_usage_http_error(&e),
+        })?;
+    let body: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let new_access = body
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .ok_or("刷新响应缺 access_token")?;
+    let new_refresh = body.get("refresh_token").and_then(|v| v.as_str()).unwrap_or(&refresh);
+    // 钳到 [600s, 24h]：服务端异常返回 0/负数会写回一个立刻过期的时间、每次都刷；超大值会让
+    // now + expires_in*1000 溢出。
+    let expires_in = body
+        .get("expires_in")
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+        .unwrap_or(3600)
+        .clamp(600, 86400);
+    let merged = merge_credentials(&root, new_access, new_refresh, now_ms() + expires_in * 1000);
+    write_credentials_root(inst, ports, &merged)
 }
 
 /// 联网拉实时用量。缓存/限频/退避归宿主编排层，本函数只负责拿一次；失败按分类码返回。
@@ -478,6 +555,10 @@ impl AccountCap for ClaudeAccount {
     /// 读不到可用的 Anthropic OAuth 凭据（第三方/中转登录，或尚未登录）→ 用量接口不适用。
     fn usage_supported(&self, inst: &Installation, ports: &Ports) -> bool {
         !oauth_credentials_missing(read_credentials_root(inst, ports).as_ref())
+    }
+
+    fn refresh_login(&self, inst: &Installation, ports: &Ports) -> Result<(), String> {
+        refresh_credentials(inst, ports)
     }
 }
 
@@ -692,6 +773,83 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(got.unwrap_err(), USAGE_EXPIRED);
         assert_eq!(after, body, "凭据原样不动");
+    }
+
+    /// 假刷新端点：按给定结果应答，并记下被问了几次。
+    struct FakeTokenEndpoint {
+        reply: fn() -> Result<String, crate::ports::HttpError>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+    impl crate::ports::HttpPort for FakeTokenEndpoint {
+        fn send(&self, req: &HttpRequest) -> Result<String, crate::ports::HttpError> {
+            assert!(req.url.contains("/oauth/token"), "只该问刷新端点：{}", req.url);
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (self.reply)()
+        }
+        fn download(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+            _: Duration,
+            _: &mut dyn FnMut(u64, Option<u64>),
+        ) -> Result<u64, crate::ports::HttpError> {
+            unreachable!()
+        }
+    }
+
+    fn refresh_with(credentials: serde_json::Value, endpoint: &FakeTokenEndpoint, tag: &str) -> (Result<(), String>, serde_json::Value) {
+        let root = std::env::temp_dir().join(format!("meowo-claude-refresh-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let inst = crate::by_id("claude").unwrap().installation_for_profile(&root).expect("claude 支持多账号");
+        std::fs::write(root.join(".credentials.json"), credentials.to_string()).unwrap();
+        let ports = Ports { http: endpoint, keychain: &crate::ports::NoKeychain, local_cli: &crate::ports::NoLocalCli };
+        let got = ClaudeAccount.refresh_login(&inst, &ports);
+        let after = serde_json::from_str(&std::fs::read_to_string(root.join(".credentials.json")).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        (got, after)
+    }
+
+    #[test]
+    fn refresh_login_writes_new_tokens_and_clamps_expiry() {
+        let endpoint = FakeTokenEndpoint {
+            reply: || Ok(r#"{"access_token":"new","refresh_token":"newr","expires_in":9223372036854775807}"#.into()),
+            calls: Default::default(),
+        };
+        let before = now_ms();
+        let (got, after) = refresh_with(
+            json!({"claudeAiOauth":{"accessToken":"old","refreshToken":"oldr","expiresAt":0,"subscriptionType":"max"}}),
+            &endpoint,
+            "ok",
+        );
+        got.expect("刷新应成功");
+        assert_eq!(after["claudeAiOauth"]["accessToken"], "new");
+        assert_eq!(after["claudeAiOauth"]["refreshToken"], "newr");
+        assert_eq!(after["claudeAiOauth"]["subscriptionType"], "max", "其余字段保留");
+        let expires_at = after["claudeAiOauth"]["expiresAt"].as_i64().unwrap();
+        assert!(expires_at >= before + 86_400_000 && expires_at <= now_ms() + 86_400_000, "钳到 24h：{expires_at}");
+    }
+
+    #[test]
+    fn refresh_login_reports_expired_when_refresh_token_is_dead() {
+        let endpoint = FakeTokenEndpoint {
+            reply: || Err(crate::ports::HttpError::Status(400, r#"{"error":"invalid_grant"}"#.into())),
+            calls: Default::default(),
+        };
+        let creds = json!({"claudeAiOauth":{"accessToken":"old","refreshToken":"oldr","expiresAt":0}});
+        let (got, after) = refresh_with(creds.clone(), &endpoint, "dead");
+        assert_eq!(got.unwrap_err(), USAGE_EXPIRED);
+        assert_eq!(after, creds, "凭据原样不动");
+    }
+
+    #[test]
+    fn refresh_login_skips_network_while_token_is_valid() {
+        let endpoint = FakeTokenEndpoint { reply: || Ok("{}".into()), calls: Default::default() };
+        let creds = json!({"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":now_ms() + 3_600_000}});
+        let (got, after) = refresh_with(creds.clone(), &endpoint, "valid");
+        got.unwrap();
+        assert_eq!(endpoint.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(after, creds);
     }
 
     #[test]

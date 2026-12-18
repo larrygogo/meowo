@@ -18,6 +18,7 @@ mod cli_text;
 mod exec_script;
 mod lead;
 mod lineage;
+pub mod memory;
 mod subagents;
 pub mod setup;
 pub mod telemetry;
@@ -106,8 +107,8 @@ static SHARE: [crate::profile::ShareSurface; 5] = {
     ]
 };
 
-/// codex 的会话可跨账号继续：resume 只按 `$CODEX_HOME/sessions/**` 找 rollout 文件，
-/// 把那一个文件按原相对路径复制进目标账号目录即可在新账号下接着跑。
+/// codex 的会话可跨账号继续：按原相对路径复制 `$CODEX_HOME/sessions/**` 中的 rollout。
+/// 0.179 的分叉与回溯会引用父段，须按 `lineage::resume_files` 一并复制。
 ///
 /// 实测（codex 0.152.0，本机 2026-09-08）：
 /// - 空 `CODEX_HOME` 下 `codex exec resume <id>` → `Error: thread/resume failed: no rollout found
@@ -137,7 +138,7 @@ static AUTH: AuthScheme = AuthScheme {
     refresh: None,
     default_base_url: "",
     // `codex login`（另有 `codex login status`，但 kimi 无 status 子命令，登录态检测统一走读凭据）。
-    login: Some(&["login"]),
+    login: Some(crate::auth::LoginEntry::Subcommand(&["login"])),
     logout_args: &["logout"],
 };
 
@@ -255,8 +256,16 @@ impl crate::RelayCap for CodexRelay {
         }
         argv
     }
+    fn api_profiles(&self) -> bool {
+        true
+    }
+    /// Codex 的 provider 只能用 `-c` 声明，API 账号走与全局中转同一套参数。
+    fn profile_argv(&self, config: crate::RelayConfig<'_>, argv: Vec<String>) -> Vec<String> {
+        self.augment_argv(config, true, argv)
+    }
     fn model_request(&self, _config: crate::RelayConfig<'_>) -> crate::RelayModelRequest {
         crate::RelayModelRequest {
+            base_omits_v1: false,
             auth: crate::RelayModelAuth::Bearer,
             anthropic_version: false,
         }
@@ -399,10 +408,12 @@ impl AgentPlugin for Codex {
         env: &[(String, String)],
         _cwd: Option<&std::path::Path>,
     ) -> crate::LaunchDefaults {
-        codex_home(env)
+        let mut defaults = codex_home(env)
             .and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok())
             .map(|content| parse_config_defaults(&content))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        defaults.reasoning_levels = Some(self.launch_reasoning_levels().iter().map(|s| s.to_ascii_lowercase()).collect());
+        defaults
     }
     /// 「自动审查」首轮只读的根因（真机第四轮 N7，evidence/round4-n7）：Windows 上没配 Windows 沙箱时，
     /// Codex 读配置会把 workspace-write 降成 read-only（上游 codex-rs/config/src/config_toml.rs
@@ -443,14 +454,17 @@ impl AgentPlugin for Codex {
                         .any(|pair| pair == ["--sandbox", "workspace-write"])
                 })
         });
-        if !cfg!(windows) || !workspace_write {
-            return Vec::new();
+        let mut args = Vec::new();
+        if cfg!(windows) && workspace_write && !windows_sandbox_configured_in_layers(codex_home(env).as_deref(), cwd) {
+            args.extend(["-c".into(), "windows.sandbox=unelevated".into()]);
         }
-        if windows_sandbox_configured_in_layers(codex_home(env).as_deref(), cwd) {
-            Vec::new()
-        } else {
-            vec!["-c".into(), "windows.sandbox=unelevated".into()]
+        // Codex 同名配置取最后一项。仅在用户手动改选时追加，覆盖设置页的默认档。
+        if let Some(level) = selections.get("effort").filter(|level| {
+            self.launch_reasoning_levels().iter().any(|known| known.eq_ignore_ascii_case(level))
+        }) {
+            args.extend(["-c".into(), format!("model_reasoning_effort={}", level.to_ascii_lowercase())]);
         }
+        args
     }
     /// Esc 中断当前回合:codex 状态行自述 "esc to interrupt"(真机 capture 在档,
     /// 见 docs/research/tui-menu-captures-2026-07.md)。排队键 Tab 在空闲时同样直接提交
@@ -506,9 +520,9 @@ impl AgentPlugin for Codex {
     }
 
     /// `@绝对路径 正文` 提交后模型自行读取该文件（实测 0.162.1：Read secret.txt → 答对）。
-    /// 与 kimi 同为文本级惯例。版本探测不到时兜底 false。
+    /// 与 kimi 同为文本级惯例。版本探测不到时兜底 false（见 [`super::mention_when_version_known`]）。
     fn attachment_mention(&self, version: Option<&str>) -> bool {
-        version.is_some()
+        super::mention_when_version_known(version)
     }
     /// Ctrl-V 读系统剪贴板原生附加图片，composer 落出 `[Image #N]`；提交后模型答对了测试图
     /// 的颜色（probe_tui_script 实测 0.162.1）。粘贴键用默认的 Ctrl-V。
@@ -544,6 +558,23 @@ impl AgentPlugin for Codex {
         .collect()
     }
 
+    fn compaction_knobs(&self) -> crate::registry::CompactionKnobs {
+        use crate::registry::CompactionKnobs;
+        CompactionKnobs {
+            idle_min_env: None,
+            auto_at_env: None,
+            auto_at_config_key: Some("model_auto_compact_token_limit"),
+        }
+    }
+
+    fn reports_token_usage(&self) -> bool {
+        true
+    }
+
+    fn compact_command(&self) -> Option<&'static str> {
+        Some("/compact")
+    }
+
     fn slash_commands(&self) -> &'static [&'static str] {
         &[
             "/clear", "/compact", "/diff", "/help", "/model", "/new", "/review", "/status",
@@ -574,6 +605,35 @@ impl AgentPlugin for Codex {
         }];
         &MODES
     }
+    fn launch_reasoning_levels(&self) -> &'static [&'static str] {
+        &["Low", "Medium", "High", "XHigh", "Max", "Ultra", "Persistent"]
+    }
+
+    fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
+        use crate::owned_flags::{Arity, Flag, OwnedFlags};
+        // 拼法取自 `codex --help`；权限根键是 config.toml 里决定审批与沙箱的那几项。
+        static OWNED: OwnedFlags = OwnedFlags {
+            permission: &[
+                Flag { names: &["-a", "--ask-for-approval"], arity: Arity::One },
+                Flag { names: &["-s", "--sandbox"], arity: Arity::One },
+                Flag { names: &["--dangerously-bypass-approvals-and-sandbox", "--yolo"], arity: Arity::Switch },
+                Flag { names: &["--full-auto"], arity: Arity::Switch },
+                Flag { names: &["--approve-for-me"], arity: Arity::Switch },
+                Flag { names: &["--dangerously-bypass-hook-trust"], arity: Arity::Switch },
+            ],
+            chat: &[],
+            permission_config_keys: &[
+                "approval_policy",
+                "sandbox_mode",
+                "approvals_reviewer",
+                "sandbox_workspace_write",
+                "sandbox_permissions",
+            ],
+            config_flags: &["-c", "--config"],
+        };
+        &OWNED
+    }
+
     /// 启动选项按 0.167.2 TUI `/permissions` 的四档（Read Only / Ask for approval / Approve for me /
     /// Full Access，exp6 `screen-permissions.txt` 原文，research-codex-opencode §9）。旧版的
     /// 「Full Auto」（`-a never -s workspace-write`）不再是任何一档，存了它的老会话按默认档恢复。
@@ -834,6 +894,9 @@ fn parse_config_defaults(content: &str) -> crate::LaunchDefaults {
         model: top.get("model").filter(|m| !m.is_empty()).cloned(),
         ..Default::default()
     };
+    if let Some(level) = top.get("model_reasoning_effort") {
+        out.choices.insert("effort".into(), level.trim_matches('\'').to_ascii_lowercase());
+    }
     let tier = telemetry::permission_tier(
         top.get("approval_policy")
             .map(String::as_str)
@@ -1564,6 +1627,18 @@ mod tests {
         let catalog = super::parse_debug_models(output);
         assert_eq!(catalog.len(), 1);
         assert_eq!(catalog[0].default_effort.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn launch_effort_overrides_only_this_session() {
+        let defaults = parse_config_defaults("model_reasoning_effort = 'low'\n[profiles.other]\nmodel_reasoning_effort = 'max'");
+        assert_eq!(defaults.choices.get("effort").map(String::as_str), Some("low"));
+        let args = |level: &str| {
+            let selections = std::collections::HashMap::from([("effort".into(), level.to_string())]);
+            Codex.extra_launch_args(&selections, &[], None)
+        };
+        assert_eq!(args("xhigh"), vec!["-c", "model_reasoning_effort=xhigh"]);
+        assert!(args("unknown").is_empty());
     }
 
     #[test]

@@ -47,7 +47,10 @@ import type { RefreshUsageArgs } from "./generated/contracts/bridge/RefreshUsage
 import type { ProviderArg } from "./generated/contracts/bridge/ProviderArg";
 import type { SetActiveProfileArgs } from "./generated/contracts/bridge/SetActiveProfileArgs";
 import type { RefreshProfileUsageArgs } from "./generated/contracts/bridge/RefreshProfileUsageArgs";
+import type { ProfileTokenUsageArgs } from "./generated/contracts/bridge/ProfileTokenUsageArgs";
 import type { FileMentionCandidatesArgs } from "./generated/contracts/bridge/FileMentionCandidatesArgs";
+import type { FilePathArgs } from "./generated/contracts/bridge/FilePathArgs";
+import type { FileSearchArgs } from "./generated/contracts/bridge/FileSearchArgs";
 import type { ForkSessionArgs } from "./generated/contracts/bridge/ForkSessionArgs";
 import type { ContinueInTerminalArgs } from "./generated/contracts/bridge/ContinueInTerminalArgs";
 import type { GetChatHistoryArgs } from "./generated/contracts/bridge/GetChatHistoryArgs";
@@ -83,6 +86,7 @@ import type { NewSessionArgs } from "./generated/contracts/bridge/NewSessionArgs
 import type { RecentCwdsArgs } from "./generated/contracts/bridge/RecentCwdsArgs";
 import type { RegisterApprovalConsumerArgs } from "./generated/contracts/bridge/RegisterApprovalConsumerArgs";
 import type { RemoveSessionWorktreeArgs } from "./generated/contracts/bridge/RemoveSessionWorktreeArgs";
+import type { RemoveWorktreePathArgs } from "./generated/contracts/bridge/RemoveWorktreePathArgs";
 import type { RenameSessionArgs } from "./generated/contracts/bridge/RenameSessionArgs";
 import type { ResizeManagedTerminalArgs } from "./generated/contracts/bridge/ResizeManagedTerminalArgs";
 import type { ResolvePendingApprovalArgs } from "./generated/contracts/bridge/ResolvePendingApprovalArgs";
@@ -113,6 +117,7 @@ import type { SearchChatTranscriptsArgs } from "./generated/contracts/bridge/Sea
 import type { SendBackgroundPromptArgs } from "./generated/contracts/bridge/SendBackgroundPromptArgs";
 import type { SessionArg } from "./generated/contracts/bridge/SessionArg";
 import type { SendAcpPromptArgs } from "./generated/contracts/bridge/SendAcpPromptArgs";
+import type { UndoChatTurnArgs } from "./generated/contracts/bridge/UndoChatTurnArgs";
 import type { StopAcpSessionArgs } from "./generated/contracts/bridge/StopAcpSessionArgs";
 import type { SetArchivedArgs } from "./generated/contracts/bridge/SetArchivedArgs";
 import type { SetKeepAwakeArgs } from "./generated/contracts/bridge/SetKeepAwakeArgs";
@@ -385,6 +390,18 @@ export function openLink(url: string): Promise<void> {
   return invoke("open_link", { url });
 }
 
+/** 应用自己发起的外链（关于页、更新窗里的官网 / 发布页）。后端只放行可信域白名单，
+ *  比 openLink 更严：这类入口的目标用户没机会审视。 */
+export function openUrl(url: string): Promise<void> {
+  return invoke("open_url", { url });
+}
+
+/** 让后端聚焦（必要时打开）对话窗并切到设置页。窗口内优先走 settingsNav 的原地切页，
+ *  灵动岛等没有设置页的窗口才直接调它。远程桥对它返 null。 */
+export function openSettingsWindow(): Promise<void> {
+  return invoke("open_settings");
+}
+
 /**
  * 把粘贴进对话输入框的图片/文件内容落成临时文件，返回绝对路径。
  * webview 剪贴板拿不到源文件路径（File 只有内容），附件协议却是「路径列表交给 CLI 读」，
@@ -406,7 +423,8 @@ export type ResolveChatImageResult = { path: string } | { error: ChatImageError 
 /// 正文 Markdown 里的图片（本地路径、相对会话目录的路径、http(s) 网址）交给后端：校验是真图片后复制或下载进
 /// ~/.meowo/images，回持久路径，页面再按路径经 asset 协议（手机经 /file）显示。页面不直连第三方，CSP 不放宽。
 /// 手机端经远程桥，参数结构体在 meowo-protocol 的 bridge.rs。sessionId 是图所在的会话：手机桥只在该会话的
-/// 工作目录与 ~/.meowo/images 内解析本地路径（越界一律 forbidden）。桌面命令不认这个参数，多带的键 Tauri 会忽略。
+/// 工作目录、后端按会话推导的 Agent 产物目录与 ~/.meowo/images 内解析本地路径（越界一律 forbidden）。
+/// 桌面命令不认这个参数，多带的键 Tauri 会忽略。
 export function resolveChatImage(src: string, cwd: string | null, sessionId: number | null = null): Promise<ResolveChatImageResult> {
   return invoke("resolve_chat_image", { src, cwd, sessionId } satisfies ResolveChatImageArgs);
 }
@@ -456,6 +474,10 @@ export function promptQueueReorder(sessionId: number, ids: number[]): Promise<bo
 
 export function promptQueueCancel(sessionId: number, id: number): Promise<boolean> {
   return invoke("prompt_queue_cancel", { sessionId, id } satisfies PromptQueueEntryArgs);
+}
+
+export function promptQueueClaimBatch(sessionId: number): Promise<QueuedPromptDto[]> {
+  return invoke("prompt_queue_claim_batch", { sessionId } satisfies SessionArg);
 }
 
 export function promptQueueClaim(sessionId: number, id: number): Promise<QueuedPromptDto | null> {
@@ -596,14 +618,33 @@ export function attachBackgroundSession(sessionId: number): Promise<void> {
  * 向后台会话发一条消息。走 Agent 守护进程的控制通道，不经过 PTY——后台 worker 不消费
  * stdin，往它的终端写按键会石沉大海。发出后 agent 就开始干活，回复照常落进 transcript。
  */
-/** 对话界面（ACP）会话发一句话：宿主转成 session/prompt，立即返回，回合在后台跑。 */
-export function sendAcpPrompt(sessionId: number, text: string): Promise<void> {
-  return invoke("send_acp_prompt", { sessionId, text } satisfies SendAcpPromptArgs);
+/** 对话界面会话发一句话（支持原生附件路径，不支持的协议自动回退为文本路径）。 */
+export function sendAcpPrompt(sessionId: number, text: string, attachments?: string[]): Promise<void> {
+  return invoke("send_acp_prompt", {
+    sessionId,
+    text,
+    ...(attachments && attachments.length > 0 ? { attachments } : {}),
+  } satisfies SendAcpPromptArgs);
 }
 
-/** 中断对话界面（ACP）会话的当前回合（session/cancel）。 */
+/** 中断对话界面会话的当前回合。 */
 export function cancelAcpTurn(sessionId: number): Promise<void> {
   return invoke("cancel_acp_turn", { sessionId } satisfies SessionArg);
+}
+
+/** 撤回对话界面会话的上一轮（Kimi KAP `:undo`、OpenCode `/revert`、Codex `thread/rollback`）。 */
+export function undoChatTurn(sessionId: number, turnId?: string): Promise<void> {
+  return invoke("undo_chat_turn", { sessionId, turnId: turnId ?? null } satisfies UndoChatTurnArgs);
+}
+
+/** 中断或失败后原位继续上一轮（Kimi KAP `:continue`）。 */
+export function continueChatTurn(sessionId: number): Promise<void> {
+  return invoke("continue_chat_turn", { sessionId } satisfies SessionArg);
+}
+
+/** 接管被外部窗口占用的会话（Kimi KAP `:takeover`）。 */
+export function takeoverChatSession(sessionId: number): Promise<void> {
+  return invoke("takeover_chat_session", { sessionId } satisfies SessionArg);
 }
 
 /** Claude 兼容家族成员的「状态上报」开关：关 = 摘掉 Meowo 的 hook、启动不再接；开 = 立即接线。 */
@@ -622,7 +663,7 @@ export type AgentLaunchConfig = {
 };
 
 /** settings.json 里没有、展开行要显示的：不填命令时用的程序，和填了却找不到的程序原文。 */
-export type AgentLaunchInfo = { default_command: string; command_missing: string | null };
+export type AgentLaunchInfo = { default_command: string; command_missing: string | null; args_dropped_in_chat: boolean; reasoning_levels?: string[] };
 
 export function agentLaunchInfo(agentId: string): Promise<AgentLaunchInfo> {
   return invoke<AgentLaunchInfo>("agent_launch_info", { agentId });
@@ -797,6 +838,10 @@ export type BrowserPaneInfo = {
   agentActive: boolean;
   /** 用户点了「接管」，agent 的操作会被拒绝。 */
   agentPaused: boolean;
+  /** 操作这个页签的 agent 叫什么（"Claude" / "Kimi"），没查到是 null。 */
+  agentName?: string | null;
+  /** agent 眼下这一步；kind 见 i18n 的 browserAgentSteps，target 是网址、元素名或按键。停手时为 null。 */
+  agentAction?: { kind: string; target: string | null } | null;
   /** 页面缩放比例（1 = 100%）。 */
   zoom: number;
   /** 最近几次下载，旧的在前；面板只显示最后一条。 */
@@ -848,6 +893,14 @@ export function browserPaneAction(id: number, action: "back" | "forward" | "relo
 /** 「接管」/「交还」：接管后 agent 的浏览器操作一律拒绝。 */
 export function setBrowserPaneAgentPaused(id: number, paused: boolean): Promise<void> {
   return invoke("browser_pane_set_agent_paused", { id, paused });
+}
+/** 浮在网页上的提示胶囊（views/chat/AgentBar.tsx）启动时取一次页签状态。 */
+export function agentBarState(id: number): Promise<BrowserPaneInfo> {
+  return invoke("browser_pane_agent_bar_state", { id });
+}
+/** 提示胶囊量到自己的大小（含阴影留白），后端按它摆在网页底部中间。 */
+export function fitAgentBar(id: number, width: number, height: number): Promise<void> {
+  return invoke("browser_pane_agent_bar_fit", { id, width, height });
 }
 export function closeBrowserPane(id: number): Promise<void> {
   return invoke("browser_pane_close", { id });
@@ -972,9 +1025,24 @@ export function setPushPaused(paused: boolean): Promise<void> {
   return invoke("set_push_paused", { paused } satisfies SetPushPausedArgs);
 }
 
-/** 归档 / 还原会话（键为 DB 数字主键，不是 cc_session_id）。 */
-export function setArchived(sessionId: number, archived: boolean): Promise<void> {
-  return invoke("set_archived", { sessionId, archived } satisfies SetArchivedArgs);
+const pendingArchives = new Map<number, { archived: boolean }>();
+let archiveRevision = 0;
+
+// 手机轮询可能在归档写入前读到旧列表，写入后才返回。跨过写入结果的读需要重取，
+// 写入还没结束时则只滤掉正在离开当前标签页的会话。
+export function sidebarArchiveState() {
+  return { revision: archiveRevision, pending: pendingArchives };
+}
+
+export async function setArchived(sessionId: number, archived: boolean): Promise<void> {
+  const change = { archived };
+  pendingArchives.set(sessionId, change);
+  try {
+    await invoke("set_archived", { sessionId, archived } satisfies SetArchivedArgs);
+  } finally {
+    if (pendingArchives.get(sessionId) === change) pendingArchives.delete(sessionId);
+    archiveRevision++;
+  }
 }
 
 /** 会话所在 worktree 能不能清理（PR 已合并、无改动、无未推提交…）。判定全在桌面端，手机端经桥拿同一份。 */
@@ -989,7 +1057,14 @@ export function removeSessionWorktree(sessionId: number, expectedPath: string, c
   // expectedPath：用户在确认框里看到的目录；后端此刻解析出的对不上就拒绝，不拿这次确认去删别处。
   return invoke("remove_session_worktree", { sessionId, expectedPath, confirmedPids } satisfies RemoveSessionWorktreeArgs);
 }
-/** 已归档会话所在的 worktree（去重）及各自判定，批量清理用。 */
+/**
+ * 按目录删 worktree：清单里没有会话的那些（agent 在终端里自己建的）用它。后端只认清理清单里出现过的目录，
+ * 判定和 removeSessionWorktree 同一套；占用进程的处理也一样。
+ */
+export function removeWorktreePath(path: string, confirmedPids: number[]): Promise<WorktreeRemovalDto> {
+  return invoke("remove_worktree_path", { path, confirmedPids } satisfies RemoveWorktreePathArgs);
+}
+/** Meowo 知道的全部 worktree（任何会话目录所在仓库的，不论里面有没有会话）及各自判定，批量清理用。 */
 export function listCleanableWorktrees(): Promise<CleanableWorktreeDto[]> {
   return invoke("list_cleanable_worktrees");
 }
@@ -1211,32 +1286,37 @@ export function forgeLoginCancel(): Promise<void> {
 }
 
 /** 「文件」页签：列出 cwd 下 rel 目录的直接子条目（目录在前，后端已排序并跳过 .git）。 */
-export function listDirEntries(cwd: string, rel: string): Promise<DirEntryDto[]> {
-  return invoke("list_dir_entries", { cwd, rel });
+export function listDirEntries(cwd: string, rel: string, sessionCwd?: string | null): Promise<DirEntryDto[]> {
+  return invoke("list_dir_entries", { cwd, rel, ...(sessionCwd ? { sessionCwd } : {}) } satisfies FilePathArgs);
 }
 
 /** 「文件」页签：读取 cwd 下 rel 文件的文本（后端封顶 200KB、嗅探二进制，见 FileTextDto 注释）。 */
-export function readFileText(cwd: string, rel: string): Promise<FileTextDto> {
-  return invoke("read_file_text", { cwd, rel });
+export function readFileText(cwd: string, rel: string, sessionCwd?: string | null): Promise<FileTextDto> {
+  return invoke("read_file_text", { cwd, rel, ...(sessionCwd ? { sessionCwd } : {}) } satisfies FilePathArgs);
 }
 
 /** 「文件」页签：图片预览（后端按扩展名识别、读盘转 data URL，超 8MB 回 tooLarge）。 */
-export function readImagePreview(cwd: string, rel: string): Promise<ImagePreviewDto> {
-  return invoke("read_image_preview", { cwd, rel });
+export function readImagePreview(cwd: string, rel: string, sessionCwd?: string | null): Promise<ImagePreviewDto> {
+  return invoke("read_image_preview", { cwd, rel, ...(sessionCwd ? { sessionCwd } : {}) } satisfies FilePathArgs);
 }
 
 /** 「文件」页签：cwd 下按文件/目录名与文本内容搜索（大小写不敏感，后端带命中/扫描上限）。 */
-export function searchProjectFiles(cwd: string, query: string): Promise<SearchResultDto> {
-  return invoke("search_project_files", { cwd, query });
+export function searchProjectFiles(cwd: string, query: string, sessionCwd?: string | null): Promise<SearchResultDto> {
+  return invoke("search_project_files", { cwd, query, ...(sessionCwd ? { sessionCwd } : {}) } satisfies FileSearchArgs);
 }
-/** 输入框 `@` 补全候选（只回相对路径，目录带 `/`，不读文件内容）。手机端用它：上面两个
- *  文件浏览命令是远程拒绝项。传参改动须同步 meowo_protocol::bridge 的 FileMentionCandidatesArgs。 */
+/** 输入框 `@` 补全候选（只回相对路径，目录带 `/`，不读文件内容）。
+ *  文件浏览四命令经 Remote 的会话与挂载目录授权；传参改动须同步 meowo_protocol::bridge。 */
 export function fileMentionCandidates(cwd: string, query: string): Promise<string[]> {
   return invoke("file_mention_candidates", { cwd, query } satisfies FileMentionCandidatesArgs);
 }
 
 export type { LeadTaskDto } from "./generated/contracts/LeadTaskDto";
 export type { LeadGateDto } from "./generated/contracts/LeadGateDto";
+import type { LeadQuestionAnswerDto } from "./generated/contracts/LeadQuestionAnswerDto";
+import type { LeadCheckNoteDto } from "./generated/contracts/LeadCheckNoteDto";
+export type { LeadQuestionAnswerDto, LeadCheckNoteDto };
+export type { LeadGateQuestionDto } from "./generated/contracts/LeadGateQuestionDto";
+export type { LeadOutputDto } from "./generated/contracts/LeadOutputDto";
 export type { LeadCheckDto } from "./generated/contracts/LeadCheckDto";
 export type { LeadProviderInstallationDto } from "./generated/contracts/LeadProviderInstallationDto";
 
@@ -1293,8 +1373,15 @@ export function openTeamPersonal(target: "folder" | "config" | "taste"): Promise
 }
 
 /// 回答关卡：A 用 confirm/revise，C 用 accept/reject，B 用方案 id；note 为附加意见。
-export function answerLeadGate(cwd: string, gateId: string, choice: string, note: string, version?: string): Promise<void> {
-  return invoke("answer_lead_gate", { cwd, gateId, choice, note, ...(version ? { version } : {}) } satisfies AnswerLeadGateArgs);
+/// 多题卡 choice 为 "answers"、按题放进 answers；C 驳回可带逐项意见 checkNotes。
+export function answerLeadGate(cwd: string, gateId: string, choice: string, note: string, version?: string,
+  extra?: { answers?: LeadQuestionAnswerDto[]; checkNotes?: LeadCheckNoteDto[] }): Promise<void> {
+  return invoke("answer_lead_gate", {
+    cwd, gateId, choice, note,
+    ...(version ? { version } : {}),
+    ...(extra?.answers?.length ? { answers: extra.answers } : {}),
+    ...(extra?.checkNotes?.length ? { checkNotes: extra.checkNotes } : {}),
+  } satisfies AnswerLeadGateArgs);
 }
 
 export function retryLeadGateDelivery(cwd: string, gateId: string): Promise<void> {
@@ -1423,8 +1510,10 @@ export function getLiveSessionsPage(
     ...(order !== "activity" ? { order } : {}),
     ...(includeExternal ? { includeExternal } : {}),
   } satisfies GetLiveSessionsPageArgs).then((res) => {
-    // 旧后端 / demo mock 仍返回裸数组：给不满 limit 视作到底，满页时按旧约定用末项续查
-    // （旧后端本就只有这套语义）。undefined = 后端没有该命令，静默降级为空列表。
+    // 真实后端只返回分页形态（前后端同包发布，手机页也由同一个桌面端提供），不会再有「旧后端」。
+    // 裸数组分支只服务测试和演示里的 mock：约 60 处 mock 返回数组，其中分页用例依赖「满页按末项
+    // 续查」。要删这个分支，先把这些 mock 改成 { items, next_cursor }。
+    // undefined = 测试里没 mock 这条命令，静默降级为空列表。
     if (Array.isArray(res)) {
       const rows = res as LiveSession[];
       const last = rows[rows.length - 1];
@@ -1457,6 +1546,12 @@ export type Settings = {
   /** 外部终端的会话也提醒（缺省 false：外部会话不弹通知、不上灵动岛）。可选：旧后端不带。 */
   notify_external_sessions?: boolean;
   show_external_sessions?: boolean;
+  /** 后台自动清理已合并、闲置一小时以上的 worktree（缺省 false）。可选：旧后端不带。 */
+  worktree_auto_clean?: boolean;
+  /** 闲置时提前压缩的上下文门槛（token）；0 = 跟随 Agent 自己的设置。可选：旧后端不带（后端缺省 100000）。 */
+  idle_compact_min?: number;
+  /** 自动压缩点（token）；0 = 跟随 Agent 自己的设置。可选：旧后端不带。 */
+  auto_compact_at?: number;
   /** 自动检查并在后台下载软件更新。 */
   auto_update_enabled: boolean;
   /** 更新通道。null / 缺省 = 没设过，按当前装的版本推断（见 updateChannel.ts）。可选：旧后端不带。 */
@@ -1539,6 +1634,7 @@ export type Settings = {
   remote_access_port: number;
   /** 远程桥绑定网卡：all = 所有网卡(默认,旧行为) / loopback = 仅本机 / tailscale = 仅 Tailscale。 */
   remote_access_bind: RemoteBindMode;
+  remote_direct_origin?: string;
   /** 手机预览：手机上点对话里的本机链接，经电脑上的代理打开 dev server（remote_preview.rs）。默认开。 */
   remote_preview_enabled: boolean;
   /** 远程访问 token。由 remote_access_info 惰性生成落盘；get_settings 不返回明文(恒空串),
@@ -1558,8 +1654,6 @@ export type Settings = {
   keep_awake_for_lead_gate: boolean;
   /** 系统通知带提示音（关掉只静音，通知照弹）。 */
   notification_sound: boolean;
-  /** 回合结束后把最终回答之前的工作过程收成一行（对照 Kimi「消息自动折叠」）。 */
-  chat_fold_turns: boolean;
   /** 贴纸主窗口几何（W-17）。设置窗不编辑它；后端 set_settings 落盘前以磁盘值回填。
    *  读写走 windowState.ts 的 get/set_sticker_window_state，这里仅为快照对齐。 */
   sticker_window?: {
@@ -1775,8 +1869,8 @@ export function agentChatUi(provider: AgentId, cwd: string | null, sessionId?: n
  * 该 agent 在用户本机配置里的模型目录（后端读 CLI 自己的配置文件，不起进程、不碰会话）。
  * 空表 = 该 CLI 没声明这项能力或配置读不到。
  */
-export function agentModelCatalog(provider: string, sessionId?: number): Promise<ModelCatalogEntry[]> {
-  return invoke<ModelCatalogEntry[] | null>("agent_model_catalog", { provider, sessionId: sessionId ?? null } satisfies AgentModelCatalogArgs).then((models) => models ?? []);
+export function agentModelCatalog(provider: string, sessionId?: number, cwd?: string | null): Promise<ModelCatalogEntry[]> {
+  return invoke<ModelCatalogEntry[] | null>("agent_model_catalog", { provider, sessionId: sessionId ?? null, cwd: cwd ?? null } satisfies AgentModelCatalogArgs).then((models) => models ?? []);
 }
 
 /** 新建页默认值：CLI 自己配置里此刻的默认模型与各栏默认档（后端现读，不缓存）。 */
@@ -1889,6 +1983,7 @@ export type RemoteIpCandidate = {
 
 /** 设置页远程访问配对信息（桌面专用命令，不经 /rpc）。 */
 export type RemoteAccessInfo = {
+  direct?: { origin: string; key: string } | null;
   enabled: boolean;
   port: number;
   /** 惰性生成的 token；二维码 URL = http://<ip>:<port>/#token=<token>。 */
@@ -1908,6 +2003,16 @@ export function remoteAccessInfo(): Promise<RemoteAccessInfo> {
 }
 
 /** 重新生成远程访问令牌（桌面专用）。换发即吊销:server 重启,已配对手机全部回配对页。 */
+/** 自建中转的地址（不含密钥）。没配或格式不对时为 null。 */
+export function directRelayAddress(): Promise<string | null> {
+  return invoke("direct_relay_address");
+}
+
+/** 保存自建中转连接串；空串表示移除。 */
+export function setDirectRelay(link: string): Promise<void> {
+  return invoke("set_direct_relay", { link });
+}
+
 export function regenerateRemoteToken(): Promise<void> {
   return invoke("regenerate_remote_token");
 }
@@ -1974,8 +2079,18 @@ export type ProviderAccountPayload = {
   /** 任一账号能查用量（当前账号要重新登录时 usage_supported 为 false，这个仍可能为 true）。缺省按 usage_supported。 */
   usage_supported_any?: boolean;
   relay_enabled?: boolean;
+  /** 当前账号是 API 账号：没有登录态和官方用量，但能用（不能当成「未登录」）。 */
+  active_is_api?: boolean;
+  /** 当前启动会钉死的模型（旧全局中转，或模型必填的家的当前 API 账号）；null = 模型菜单照常可选。 */
+  pinned_model?: string | null;
+  /** 钉死的是当前 API 账号的模型时，中转上可换的全部模型（钉死的排第一）；少于两个时为空。 */
+  api_models?: string[];
+  /** `api_models` 非空时，那个 API 账号的 id（给 setApiProfileModel 用）。 */
+  api_profile_id?: string | null;
   /** 当前活跃账号的展示名；null/缺省 = 默认账号（不显示任何账号提示）。 */
   active_profile_name?: string | null;
+  /** 当前活跃账号的 id；null = 默认账号。API 账号的 token 用量按它查。 */
+  active_profile_id?: string | null;
 };
 
 export function getAccounts(): Promise<ProviderAccountPayload[]> {
@@ -1990,8 +2105,25 @@ export function refreshProfileUsage(provider: AgentId, profile: string | null): 
   return invoke("refresh_profile_usage", { provider, profile } satisfies RefreshProfileUsageArgs);
 }
 
+/** 某账号上次成功取到的用量与时刻（毫秒）。 */
+export type SavedUsage = { usage: ProviderUsage; fetchedAt: number };
+/** 读某账号上次成功取到的用量，不联网；没有记录或是 API 账号时为 null。 */
+export function savedProfileUsage(provider: AgentId, profile: string | null): Promise<SavedUsage | null> {
+  return invoke("saved_profile_usage", { provider, profile } satisfies RefreshProfileUsageArgs);
+}
+
+/** 一个 15 分钟桶里的 token：未缓存输入、读缓存、写缓存、输出（含思考）。 */
+export type TokenBucket = { startMs: number; input: number; cacheRead: number; cacheWrite: number; output: number };
+/** 某账号近 31 天的 token 用量；supported=false 表示这家的会话日志里读不到拆分用量。 */
+export type ProfileTokenUsage = { supported: boolean; bucketMs: number; buckets: TokenBucket[] };
+/** 按会话日志统计某账号的 token 用量（API 账号拿不到官方额度时用），不联网。 */
+export function profileTokenUsage(provider: AgentId, profile: string): Promise<ProfileTokenUsage> {
+  return invoke("profile_token_usage", { provider, profile } satisfies ProfileTokenUsageArgs);
+}
+
 /** 某 provider 的 meowo-reporter hooks 接入状态。unknown = 无法确认（读取失败/位置未知）。 */
-export type HooksStatus = "installed" | "missing" | "unknown";
+/** none = 这家本来就不接 hook，不提示也不给修复入口。 */
+export type HooksStatus = "installed" | "missing" | "unknown" | "none";
 
 /** 新建一个全新会话：起托管 PTY，视图与终端类型由设置的 session_open_in / resume_terminal 决定。 */
 /** `options`：启动选项的选择（option id → choice id），映射成 flag 由后端按插件声明表完成。 */
@@ -2157,7 +2289,51 @@ export type ProfileView = {
   account: Account | null;
   /** 首次对齐时和默认账号冲突、留在账号目录里待用户处理的条目。默认账号恒为空。 */
   set_aside: ProfileSetAside[];
+  /** 有值 = API 账号（此时 account 恒为 null）。老后端没有这个字段。 */
+  api?: ProfileApiView | null;
 };
+
+/** API 账号的接入配置（后端 relay::ProfileApi）。密钥另传，不在这里。 */
+export type ProfileApi = {
+  base_url: string;
+  /** 模型：能留空的家（Claude）留空交给 Agent 自己的默认；其余家必填。 */
+  model: string;
+  auth: RelayAuth;
+  env_options: string[];
+  /** 接口协议（有协议选项的家才有）；空串按插件默认。 */
+  protocol?: string;
+};
+
+export type ProfileApiView = ProfileApi & {
+  /** 地址的主机名（没起名时卡片显示它）。 */
+  host: string;
+  has_secret: boolean;
+};
+
+/** 改 API 账号选定的模型（之后新开的会话都用它）。只认中转报过的模型。 */
+export function setApiProfileModel(provider: AgentId, id: string, model: string): Promise<void> {
+  return invoke("set_api_profile_model", { provider, id, model });
+}
+
+/** 新建 API 账号（建目录 + 接线 + 存密钥），返回 id。不会自动切过去。 */
+export function createApiProfile(provider: AgentId, name: string, api: ProfileApi, secret: string): Promise<string> {
+  return invoke("create_api_profile", { provider, name, api, secret });
+}
+
+/** 改 API 账号的配置；secret 为空串表示密钥不变。 */
+export function updateApiProfile(provider: AgentId, id: string, api: ProfileApi, secret: string): Promise<void> {
+  return invoke("update_api_profile", { provider, id, api, secret: secret.trim() ? secret : null });
+}
+
+/** 编辑框回填用的明文密钥（只走本机）。 */
+export function getProfileApiSecret(provider: AgentId, id: string): Promise<string> {
+  return invoke("get_profile_api_secret", { provider, id });
+}
+
+/** 用 API 账号的配置查模型列表。secret 为空时用该账号已存的密钥（id 必填）。 */
+export function listProfileApiModels(provider: AgentId, id: string | null, baseUrl: string, auth: RelayAuth, protocol: string, secret: string): Promise<string[]> {
+  return invoke("list_profile_api_models", { provider, id, baseUrl, auth, protocol: protocol || null, secret: secret.trim() ? secret : null });
+}
 
 /** 一项留存的冲突（后端 profile::SetAside）。 */
 export type ProfileSetAside = {
@@ -2220,13 +2396,16 @@ export function sessionsOffActiveProfileCount(provider: AgentId): Promise<number
 
 /**
  * 把该 agent 正在托管运行的会话就地重启到**当前活跃账号**（＝替用户做掉「结束会话 → 恢复」）。
- * 返回真正重启了几个。
+ * 返回立刻重启了几个（restarted）、还在干活所以等它空下来再换的有几个（deferred：回合在跑、子任务没结束、
+ * 等审批、终端输入框有字）。后者由后端每几秒看一次，空了自动换，不用前端再调。
  *
  * 必须在 {@link setActiveProfile} 之后调：后端按「此刻的活跃账号」恢复。会杀进程，
  * 故调用前必须让用户确认。不支持跨账号搬会话的 agent（descriptor 的
  * `moves_sessions_across_accounts` 为 false）后端直接返回 0，不动任何会话。
  */
-export function applyActiveProfileToSessions(provider: AgentId): Promise<number> {
+export type ProfileMove = { restarted: number; deferred: number };
+
+export function applyActiveProfileToSessions(provider: AgentId): Promise<ProfileMove> {
   return invoke("apply_active_profile_to_sessions", { provider } satisfies ProviderArg);
 }
 
@@ -2286,6 +2465,8 @@ export type LoginDone = LoginDoneEvent;
 
 /** 该 provider 是否已登录：账号能解析出来就算登录（三家判据各异，已在后端 account() 内收敛）。 */
 export function isLoggedIn(payload: ProviderAccountPayload | undefined): boolean {
+  // 当前是 API 账号：凭据是 Key，不走 OAuth 登录，亮登录入口只会登进错的地方。
+  if (payload?.active_is_api) return true;
   // 凭据彻底失效（login_expired）的账号资料还在，但已登不上，按未登录处理。
   return !!payload?.account && !payload.account.login_expired;
 }

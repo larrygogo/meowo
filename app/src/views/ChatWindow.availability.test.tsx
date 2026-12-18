@@ -113,7 +113,7 @@ describe("五家的模式菜单在回合中：没有「列出来点了才报错�
 
 describe("Codex 思考档（走查输入 B7）", () => {
   const catalog = [
-    { id: "gpt-6.1-sol", label: "GPT-6.1-Sol", group: null, efforts: ["low", "medium", "high"], default_effort: "medium", is_default: true, uncertain: false },
+    { id: "gpt-6.1-sol", label: "GPT-6.1-Sol", group: null, efforts: ["low", "medium", "high"], default_effort: "medium", is_default: true, uncertain: false, relay: false },
   ];
   const withCatalog = (applied: unknown) => (command: string) => {
     if (command === "agent_model_catalog") return Promise.resolve(catalog);
@@ -200,7 +200,7 @@ describe("能力确实不同的地方：位置不变，说得清为什么（走�
     first.unmount();
 
     setup(792, "codex", "waiting", { model: "GPT-6.1-Sol" }, (command) => command === "agent_model_catalog"
-      ? Promise.resolve([{ id: "gpt-6.1-sol", label: "GPT-6.1-Sol", group: null, efforts: ["low", "high"], default_effort: null, is_default: true, uncertain: false }]) : undefined);
+      ? Promise.resolve([{ id: "gpt-6.1-sol", label: "GPT-6.1-Sol", group: null, efforts: ["low", "high"], default_effort: null, is_default: true, uncertain: false, relay: false }]) : undefined);
     render(<ChatWindow />);
     await screen.findByText("适配-792");
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_model_catalog", expect.anything()));

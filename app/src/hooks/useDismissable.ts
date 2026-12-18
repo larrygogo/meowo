@@ -71,7 +71,11 @@ export function useDismissable(
     const popLayer = pushEscLayer();
     const onPointer = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) {
-        if (interceptOutsideClick) e.stopPropagation();
+        if (interceptOutsideClick) {
+          e.stopPropagation();
+          // 捕获阶段拦住了链接本身的 onClick，也要替它取消 WebView 的默认跳转。
+          if (outsideEvent === "click") e.preventDefault();
+        }
         if (outsideEvent === "pointerdown" && swallowOutsideClick) swallowDismissClick();
         onCloseRef.current();
       }

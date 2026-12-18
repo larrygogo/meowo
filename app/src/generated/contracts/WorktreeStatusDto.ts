@@ -22,4 +22,8 @@ count: number | null,
 /**
  * 可清理时：被 git 忽略、又不是构建产物的文件（`.env`、`.lead/` 等），删除前列给用户看。
  */
-ignored: Array<string>, };
+ignored: Array<string>, 
+/**
+ * 没有 PR 但已合进另一个仍在远端的分支时，那个分支的名字（如 `origin/sprint/integrate`）。
+ */
+containedIn?: string, };

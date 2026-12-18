@@ -46,7 +46,6 @@ fn run_with_owner(args: &[String], kimi_pid: Option<u32>) -> Result<Value, Strin
             if operation == "initialize" { publication::initialize(&task)?; }
         }
         "publish" if id.is_none() => {
-            if !publication::exists(&task) { return Err("lead/publication_initialize_required".into()); }
             let expected = expected.ok_or("lead/command_invalid")?;
             publication::publish_checked(&task, (expected != "none").then_some(expected), |gate| {
                 let Some(pid) = kimi_pid else { return Ok(()); };
@@ -69,7 +68,13 @@ fn run_with_owner(args: &[String], kimi_pid: Option<u32>) -> Result<Value, Strin
         issues.push(reason);
         Vec::new()
     });
+    if let Some(conflict) = super::status_conflict(&task) { issues.push(conflict.into()); }
     match publication::view(&task, checks) {
+        // 发布后附上问法提示：照常发布，agent 看到后自己决定要不要撤回重写（lint.rs）。
+        Ok(Some(view)) if operation == "publish" => {
+            let advice = view.gate.as_ref().map(super::lint::advise).unwrap_or_default();
+            Ok(json!({"initialized":true, "snapshotAvailable":true, "gate":view.gate, "checks":view.checks, "issues":issues, "advice":advice}))
+        }
         Ok(Some(view)) => Ok(json!({"initialized":true, "snapshotAvailable":true, "gate":view.gate, "checks":view.checks, "issues":issues})),
         Ok(None) => Ok(json!({"initialized":false, "snapshotAvailable":true, "issues":issues})),
         Err(reason) if operation != "status" => {
@@ -99,7 +104,6 @@ mod tests {
         fs::write(task.join("acceptance.json"), "[]").unwrap();
         let draft = json!({"id":"one","type":"A","status":"pending"}).to_string();
         fs::write(task.join("gate.json"), &draft).unwrap();
-        assert_eq!(call(&task, "publish", &["--version", "none"]).unwrap_err(), "lead/publication_initialize_required");
         call(&task, "initialize", &[]).unwrap();
         assert!(call(&task, "publish", &[]).is_err());
         let first = call(&task, "publish", &["--version", "none"]).unwrap();
@@ -108,13 +112,28 @@ mod tests {
         assert!(call(&task, "publish", &["--version", "none"]).unwrap()["gate"].is_null());
         fs::write(task.join("gate.json"), json!({"id":"two","type":"A","status":"pending"}).to_string()).unwrap();
         call(&task, "publish", &["--version", "none"]).unwrap();
-        publication::answer(&task, "two", "publication-2", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:String::new()}).unwrap();
+        publication::answer(&task, "two", "publication-2", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:String::new(), ..Default::default()}).unwrap();
         let before = fs::read(task.join("gate.json")).unwrap();
         let consumed = call(&task, "consume", &["--id", "two", "--version", "publication-2"]).unwrap();
         assert_eq!(consumed["gate"]["status"], "consumed");
         assert_eq!(fs::read(task.join("gate.json")).unwrap(), before);
         fs::write(task.join("gate.json"), draft).unwrap();
         assert_eq!(call(&task, "publish", &["--version", "none"]).unwrap()["gate"]["id"], "two");
+    }
+
+    /// 漏跑 initialize 直接 publish：命令自己初始化，不再返回 initialize_required。
+    #[test]
+    fn publish_without_initialize_initializes_and_publishes() {
+        let temp = tempfile::tempdir().unwrap();
+        let task = temp.path().join(".lead/20261208-command");
+        fs::create_dir_all(&task).unwrap();
+        fs::write(task.join("acceptance.json"), "[]").unwrap();
+        fs::write(task.join("gate.json"), json!({"id":"c-1","type":"C","status":"pending","review":{"revision":"build-1","checks":[]}}).to_string()).unwrap();
+        assert_eq!(call(&task, "status", &[]).unwrap()["initialized"], false);
+        let published = call(&task, "publish", &["--version", "none"]).unwrap();
+        assert_eq!(published["initialized"], true);
+        assert_eq!(published["gate"]["id"], "c-1");
+        assert_eq!(published["gate"]["version"], "publication-1");
     }
 
     #[test]
@@ -131,7 +150,7 @@ mod tests {
         assert_eq!(published["gate"]["id"], "one");
         assert_eq!(published["issues"], json!(["lead/acceptance_invalid"]));
         assert_eq!(call(&task, "status", &[]).unwrap()["gate"]["id"], "one");
-        publication::answer(&task, "one", "publication-1", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:String::new()}).unwrap();
+        publication::answer(&task, "one", "publication-1", &meowo_protocol::ipc::LeadGateAnswerDto {choice:"confirm".into(),note:String::new(), ..Default::default()}).unwrap();
         assert_eq!(call(&task, "consume", &["--id", "one", "--version", "publication-1"]).unwrap()["gate"]["status"], "consumed");
         fs::write(task.join("gate.json"), json!({"id":"two","type":"A","status":"pending"}).to_string()).unwrap();
         call(&task, "publish", &["--version", "publication-1"]).unwrap();
@@ -173,5 +192,19 @@ mod tests {
         assert!(call(temp.path(), "status", &["--task", "x"]).is_err());
         assert!(call(temp.path(), "status", &["--session", "x"]).is_err());
         assert!(run(&["status".into(), "--task".into()]).is_err());
+    }
+
+    #[test]
+    fn publish_returns_advice_but_still_publishes() {
+        let temp = tempfile::tempdir().unwrap();
+        let task = temp.path().join(".lead/20261208-advice");
+        fs::create_dir_all(&task).unwrap();
+        fs::write(task.join("acceptance.json"), "[]").unwrap();
+        fs::write(task.join("gate.json"), json!({"id":"Q-1","type":"Q","title":"导出功能：9 个问题一次答完","summary":"M6 已过。","options":[{"id":"all","label":"全部按推荐"},{"id":"revise","label":"有要改的"}],"status":"pending"}).to_string()).unwrap();
+        let out = call(&task, "publish", &["--version", "none"]).unwrap();
+        assert_eq!(out["gate"]["id"], "Q-1");
+        let codes: Vec<&str> = out["advice"].as_array().unwrap().iter().map(|a| a["code"].as_str().unwrap()).collect();
+        assert_eq!(codes, ["bundled_choices", "no_question", "jargon"]);
+        assert!(call(&task, "status", &[]).unwrap().get("advice").is_none());
     }
 }

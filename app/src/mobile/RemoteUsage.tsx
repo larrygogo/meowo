@@ -6,6 +6,7 @@ import {
   getAccounts,
   listProfiles,
   refreshProfileUsage,
+  savedProfileUsage,
   refreshUsage,
   sessionsOffActiveProfileCount,
   setActiveProfile,
@@ -13,6 +14,9 @@ import {
   type ProviderAccountPayload,
   type ProviderUsage,
   type UsageLane,
+  listAgents,
+  profileTokenUsage,
+  type AgentDescriptor,
 } from "../api";
 import { appConfirm } from "../confirm";
 import { formatBackendError } from "../i18n/errors";
@@ -23,9 +27,24 @@ import { Icon } from "../icons/Icon";
 import { icRefreshCw } from "../icons/glyphs";
 import { icChevronRight } from "../icons/glyphs.chat";
 import { busyProps } from "../busyButton";
+import { fmtUpdatedAt } from "../views/usage/usageView";
+import { ApiTokenUsage } from "../views/usage/ApiTokenUsage";
+import { byHour, sumSlots, totalTokens } from "../views/usage/tokenBuckets";
+import { fmtTokens } from "../views/chat/ContextMeter";
 
 function providerLabel(provider: string): string {
   return provider ? provider[0].toUpperCase() + provider.slice(1) : provider;
+}
+
+/** 各家的名字取后端名单（与电脑设置页的账号卡同名），名单没到之前退回首字母大写。 */
+function useAgentLabel(): (id: string) => string {
+  const [agents, setAgents] = useState<AgentDescriptor[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    listAgents().then((list) => { if (live && Array.isArray(list)) setAgents(list); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
+  return (id) => agents?.find((a) => a.id === id)?.display_name ?? providerLabel(id);
 }
 
 function fmtResetIn(iso: string, t: Dict): string {
@@ -136,6 +155,7 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
   onOpen?: (provider: string) => void;
 } = {}) {
   const t = useT();
+  const agentLabel = useAgentLabel();
   const mounted = useRef(true);
   const [accounts, setAccounts] = useState<ProviderAccountPayload[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -144,6 +164,8 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
   const [generation, setGeneration] = useState<Record<string, number>>({});
   // 「账号已切、重启会话失败」的错误由这里保管：小节重挂载后仍要就地显示。
   const [switchErrors, setSwitchErrors] = useState<Record<string, string | undefined>>({});
+  // 「还在干活、完成当前任务后再换」的会话数说明，同样要挺过小节重挂载。
+  const [switchNotices, setSwitchNotices] = useState<Record<string, string | undefined>>({});
   // 刚换过账号的那几家：重挂载后自动拉一次新账号的用量。后端切换时清了缓存，不拉就是一片
   // 「暂无缓存」——而换账号正是因为额度用完，切完第一眼要看新账号还剩多少（桌面同样自动刷新；
   // 独立审查 2026-11-15）。
@@ -202,10 +224,32 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只看活跃账号映射的变化；remount 每次渲染新建
   }, [JSON.stringify(activeProfiles ?? null)]);
 
-  const onSwitched = (provider: string, newId: string | null, error: string | null) => {
+  const onSwitched = (provider: string, newId: string | null, error: string | null, notice: string | null = null) => {
     if (seenActive.current) seenActive.current = { ...seenActive.current, [provider]: newId ?? "" };
+    setSwitchNotices((prev) => ({ ...prev, [provider]: notice ?? undefined }));
     remount(provider, error);
   };
+
+  // API 账号没有官方额度：首页行尾写今天用了多少 token（按会话日志统计，不联网）。
+  const [apiToday, setApiToday] = useState<Record<string, number>>({});
+  const apiKeys = (accounts ?? []).filter((a) => a.active_is_api && a.active_profile_id).map((a) => `${a.provider}:${a.active_profile_id}`).join(",");
+  useEffect(() => {
+    if (!onOpen || !apiKeys) return;
+    let alive = true;
+    for (const key of apiKeys.split(",")) {
+      const [provider, profile] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
+      profileTokenUsage(provider as ProviderAccountPayload["provider"], profile)
+        .then((usage) => {
+          if (!alive || !usage.supported) return;
+          const today = totalTokens(sumSlots(byHour(usage.buckets, Date.now())));
+          setApiToday((prev) => ({ ...prev, [key]: today }));
+        })
+        .catch(() => {});
+    }
+    return () => {
+      alive = false;
+    };
+  }, [onOpen, apiKeys]);
 
   if (onOpen) {
     return (
@@ -224,8 +268,8 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
               <SettingsNavRow
                 key={account.provider}
                 icon={<span className="remote-usage-logo" style={tintStyle(account.provider)}><ProviderIcon /></span>}
-                label={providerLabel(account.provider)}
-                value={usageSummary(account, t)}
+                label={agentLabel(account.provider)}
+                value={usageSummary(account, t, apiToday[`${account.provider}:${account.active_profile_id}`])}
                 onClick={() => onOpen(account.provider)}
               />
             );
@@ -250,10 +294,12 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
           <ProviderUsageSection
             key={`${account.provider}#${generation[account.provider] ?? 0}`}
             account={account}
+            name={agentLabel(account.provider)}
             switchError={switchErrors[account.provider] ?? null}
+            switchNotice={switchNotices[account.provider] ?? null}
             refreshOnMount={!!refreshOnMount[account.provider]}
             onSwitchStart={() => onSwitchStart(account.provider)}
-            onSwitched={(newId, error) => onSwitched(account.provider, newId, error)}
+            onSwitched={(newId, error, notice) => onSwitched(account.provider, newId, error, notice)}
           />
         ))}
       </div>
@@ -263,7 +309,8 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
 }
 
 /** 首页行尾的一句摘要：用得最多的那条额度（百分比），没有就说明为什么没有。只读缓存，不联网。 */
-function usageSummary(account: ProviderAccountPayload, t: Dict): string | undefined {
+function usageSummary(account: ProviderAccountPayload, t: Dict, apiTodayTokens?: number): string | undefined {
+  if (account.active_is_api) return apiTodayTokens != null ? t.remote.usageApiToday(fmtTokens(apiTodayTokens)) : t.remote.usageApi;
   if (account.account == null) return t.remote.usageNotLoggedIn;
   if (account.relay_enabled) return t.remote.usageRelay;
   const pcts = (account.usage?.lanes ?? []).map((lane) => lane.used_pct).filter((pct): pct is number => pct != null);
@@ -288,18 +335,20 @@ export function SettingsNavRow({ icon, label, value, onClick }: {
   );
 }
 
-function ProviderUsageSection({ account, switchError, refreshOnMount, onSwitchStart, onSwitched }: {
+function ProviderUsageSection({ account, name, switchError, switchNotice, refreshOnMount, onSwitchStart, onSwitched }: {
   account: ProviderAccountPayload;
+  /** 这家的显示名。 */
+  name: string;
   switchError: string | null;
+  switchNotice: string | null;
   /** 刚换过账号：挂载即拉一次新账号的用量。 */
   refreshOnMount: boolean;
   onSwitchStart: () => void;
   /** 账号已切到 newId（error 非空 = 切了但重启会话失败）。由父级重载这一家。 */
-  onSwitched: (newId: string | null, error: string | null) => void;
+  onSwitched: (newId: string | null, error: string | null, notice?: string | null) => void;
 }) {
   const t = useT();
   const provider = account.provider;
-  const name = providerLabel(provider);
   const { Icon: ProviderIcon } = agentAssets(provider);
   const mounted = useRef(true);
   useEffect(() => {
@@ -368,8 +417,18 @@ function ProviderUsageSection({ account, switchError, refreshOnMount, onSwitchSt
     const request = ++viewRequest.current;
     setViewLoading(true);
     setViewError(null);
+    // 先摆上次成功的数字和时刻：账号在用不便刷新、或刷新失败时接着显示它。
+    let fresh = false;
+    savedProfileUsage(provider, profile.id)
+      .then((saved) => {
+        if (fresh || !saved || !mounted.current || viewRequest.current !== request) return;
+        setViewUsage((cur) => cur ?? saved.usage);
+        setViewUpdatedAt((cur) => cur ?? saved.fetchedAt);
+      })
+      .catch(() => {});
     refreshProfileUsage(provider, profile.id)
       .then((next) => {
+        fresh = true;
         if (!mounted.current || viewRequest.current !== request) return;
         setViewUsage(next);
         setViewUpdatedAt(Date.now());
@@ -419,6 +478,7 @@ function ProviderUsageSection({ account, switchError, refreshOnMount, onSwitchSt
       return;
     }
     let restartError: string | null = null;
+    let notice: string | null = null;
     try {
       // 与桌面同一份设置「切换后运行中的会话」：留在原账号 → 不碰；直接重启 → 不问。
       // 读不到设置按「每次问」，最保守。
@@ -435,20 +495,23 @@ function ProviderUsageSection({ account, switchError, refreshOnMount, onSwitchSt
             danger: true,
             confirmLabel: t.account.switchRestartConfirmLabel,
           }));
-        if (ok) await applyActiveProfileToSessions(provider);
+        if (ok) {
+          const moved = await applyActiveProfileToSessions(provider);
+          if (moved.deferred > 0) notice = t.account.switchDeferred(moved.deferred);
+        }
       }
     } catch (e) {
       restartError = formatBackendError(e, t.locale);
     }
-    onSwitched(profile.id, restartError);
+    onSwitched(profile.id, restartError, notice);
   };
 
   const multi = profiles != null && profiles.length > 1;
   const viewingKey = viewing ? profileKey(viewing) : null;
   const activeProfile = profiles?.find((p) => p.active) ?? null;
   const canRefresh = viewing
-    ? viewing.account != null && !account.relay_enabled
-    : account.account != null && account.usage_supported && !account.relay_enabled;
+    ? viewing.account != null && !viewing.api && !account.relay_enabled
+    : account.account != null && account.usage_supported && !account.relay_enabled && !account.active_is_api;
   const isRefreshing = viewing ? viewLoading : refreshing;
   const refreshDisabled = viewing ? viewError === "unsupported" : error === "unsupported";
   const shownUpdatedAt = viewing ? viewUpdatedAt : updatedAt;
@@ -456,12 +519,18 @@ function ProviderUsageSection({ account, switchError, refreshOnMount, onSwitchSt
 
   let body: ReactNode;
   if (viewing) {
-    body = !viewing.account ? (
+    // API 账号没有官方额度，也不是「未登录」。
+    body = viewing.api && viewing.id ? (
+      <ApiTokenUsage provider={provider} profile={viewing.id} agentName={name} scopeNote={t.account.tokenScopeTip} />
+    ) : !viewing.account ? (
       <div className="usage-stale">{t.account.notLoggedIn}</div>
     ) : account.relay_enabled ? (
       <div className="usage-stale">{t.account.relayActive}</div>
     ) : viewUsage ? (
-      <UsageLanes usage={viewUsage} />
+      <>
+        <UsageLanes usage={viewUsage} />
+        {viewError === "error" && <div className="usage-stale" role="alert">{t.account.refreshFailed}</div>}
+      </>
     ) : viewError === "unsupported" ? (
       <div className="usage-stale">{t.account.usageUnsupported}</div>
     ) : viewError === "error" ? (
@@ -470,7 +539,11 @@ function ProviderUsageSection({ account, switchError, refreshOnMount, onSwitchSt
       <div className="usage-stale">{t.account.loading}</div>
     );
   } else {
-    body = account.account == null ? (
+    body = account.active_is_api && account.active_profile_id ? (
+      <ApiTokenUsage provider={provider} profile={account.active_profile_id} agentName={name} scopeNote={t.account.tokenScopeTip} />
+    ) : account.active_is_api ? (
+      <div className="usage-stale">{t.account.apiActive}</div>
+    ) : account.account == null ? (
       <div className="usage-stale">{t.account.notLoggedIn}</div>
     ) : account.relay_enabled ? (
       <div className="usage-stale">{t.account.relayActive}</div>
@@ -514,7 +587,10 @@ function ProviderUsageSection({ account, switchError, refreshOnMount, onSwitchSt
             // 描述行说「这是哪个账号」，套餐是徽章（同桌面 ProfileList）。
             // 未登录的账号手机上登不了：切过去（还可能把会话重启过去）就是一条手机上修不好的路，
             // 不给切换，描述行说清去哪登录（桌面同一行就有「登录」，手机没有；独立审查 2026-11-15）。
-            const desc = p.account?.email ?? p.account?.display_name ?? p.account?.login_label ?? t.remote.profileLoginOnDesktop;
+            // API 账号说地址和默认模型；没存 Key 的手机上补不了，同样指去桌面。
+            const desc = p.api
+              ? p.api.has_secret ? [p.api.host, p.api.model].filter(Boolean).join(" · ") : t.account.apiNoSecret
+              : p.account?.email ?? p.account?.display_name ?? p.account?.login_label ?? t.remote.profileLoginOnDesktop;
             const selected = viewingKey ? viewingKey === key : p.active;
             return (
               <div key={key} className={"remote-profile-row" + (selected ? " is-selected" : "")}>
@@ -530,12 +606,13 @@ function ProviderUsageSection({ account, switchError, refreshOnMount, onSwitchSt
                   <span className="remote-profile-name-row">
                     <span className="remote-profile-name">{label}</span>
                     {p.account?.plan && <span className="profile-badge profile-badge-plan">{p.account.plan}</span>}
+                    {p.api && <span className="profile-badge profile-badge-plan">{t.account.apiBadge}</span>}
                   </span>
                   <span className="remote-profile-desc">{desc}</span>
                 </button>
                 {p.active ? (
                   <span className="profile-badge">{t.account.activeProfile}</span>
-                ) : !p.account ? null : (
+                ) : !(p.api ? p.api.has_secret : p.account) ? null : (
                   <button
                     type="button"
                     className="provider-card-action provider-card-action-sm remote-profile-switch"
@@ -552,6 +629,7 @@ function ProviderUsageSection({ account, switchError, refreshOnMount, onSwitchSt
       )}
       {profilesFailed && <div className="usage-stale" role="alert">{t.remote.profilesLoadFailed}</div>}
       {shownSwitchError && <div className="remote-settings-error" role="alert">{shownSwitchError}</div>}
+      {switchNotice && !shownSwitchError && <div className="remote-settings-note" role="status">{switchNotice}</div>}
       {multi && (
         <div className="remote-usage-for">
           {t.account.usageFor(viewing ? profileLabel(viewing, t) : activeProfile ? profileLabel(activeProfile, t) : t.account.systemDefault)}
@@ -560,7 +638,7 @@ function ProviderUsageSection({ account, switchError, refreshOnMount, onSwitchSt
       <div className="remote-usage-body">{body}</div>
       {shownUpdatedAt != null && (
         <div className="remote-usage-updated">
-          {t.account.usageUpdatedAt(new Intl.DateTimeFormat(t.locale, { hour: "numeric", minute: "2-digit" }).format(shownUpdatedAt))}
+          {fmtUpdatedAt(shownUpdatedAt, t)}
         </div>
       )}
     </section>

@@ -28,7 +28,9 @@ pub mod hook;
 mod lead;
 mod models;
 mod proto;
+mod relay;
 mod store;
+mod subagents;
 pub mod telemetry;
 
 use crate::{
@@ -124,6 +126,17 @@ static VARIANTS: [Variant; 1] = [Variant {
 
 pub struct Antigravity;
 
+/// 截图等会话产物在 `brain/<会话 id>`（用户手机实拍 scratch/pr280-final 的 Markdown 图片）。
+/// id 只收 CLI 实际使用的 ASCII 标识字符，不能借分隔符或 `..` 把可读根拼到整个 brain。
+fn artifact_root(data_dir: &std::path::Path, session_id: &str) -> Option<std::path::PathBuf> {
+    if session_id.is_empty()
+        || !session_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return None;
+    }
+    Some(data_dir.join("brain").join(session_id))
+}
+
 /// 对话界面：`agy acp`，ACP 会话与终端共用 agy 的对话库，
 /// 恢复用 `--conversation`。
 /// - `AGY_CLI_DISABLE_AUTO_UPDATE`：防 Windows 上后台自更新抢焦点、中途换二进制（Orca 同款）。
@@ -173,11 +186,18 @@ impl AgentPlugin for Antigravity {
     fn dir_grant(&self, dirs: &[&std::path::Path], _env: &[(String, String)]) -> Option<crate::lead_paths::LeadDirGrant> {
         Some(crate::lead_paths::LeadDirGrant::Args(crate::lead_paths::add_dir_args(dirs)))
     }
+    fn reports_token_usage(&self) -> bool {
+        true
+    }
+
     fn usage_name(&self) -> &'static str {
         "Antigravity"
     }
     fn variants(&self) -> &'static [Variant] {
         &VARIANTS
+    }
+    fn session_artifact_root(&self, session_id: &str) -> Option<std::path::PathBuf> {
+        artifact_root(&self.resolve()?.data_dir, session_id)
     }
     fn lead(&self) -> Option<&'static dyn crate::lead_install::LeadCap> {
         Some(&lead::CAP)
@@ -242,6 +262,21 @@ impl AgentPlugin for Antigravity {
     }
     fn parse_model_catalog_output(&self, output: &str) -> Vec<crate::ModelCatalogEntry> {
         models::parse_catalog(output, self.resolve().map(|inst| inst.data_dir).as_deref())
+    }
+
+    fn owned_flags(&self) -> &'static crate::owned_flags::OwnedFlags {
+        use crate::owned_flags::{Arity, Flag, OwnedFlags};
+        // 档位表里用到的两个参数（`--mode` 同时管计划模式）。
+        static OWNED: OwnedFlags = OwnedFlags {
+            permission: &[
+                Flag { names: &["--mode"], arity: Arity::One },
+                Flag { names: &["--dangerously-skip-permissions"], arity: Arity::Switch },
+            ],
+            chat: &[],
+            permission_config_keys: &[],
+            config_flags: &[],
+        };
+        &OWNED
     }
 
     /// 启动模式（`agy --help`：`--mode` 只收 accept-edits / auto / plan）。不传时 agy 用 auto
@@ -489,6 +524,10 @@ impl AgentPlugin for Antigravity {
     }
 
     /// 帮助面板里的命令（run1/03_help_commands*.txt）。只列对话页常用、行为已知的几条。
+    fn compact_command(&self) -> Option<&'static str> {
+        Some("/compact")
+    }
+
     fn slash_commands(&self) -> &'static [&'static str] {
         &[
             "/clear",
@@ -543,6 +582,10 @@ impl AgentPlugin for Antigravity {
     }
     fn proxy(&self) -> Option<&'static crate::proxy::ProxySpec> {
         Some(&PROXY)
+    }
+    /// 只有 API 账号（模型网关），没有多个登录账号：见 relay.rs。
+    fn relay(&self) -> Option<&'static dyn crate::RelayCap> {
+        Some(&relay::RELAY)
     }
     /// 每次模型调用都记了已用量与窗口大小（gen_metadata 的 context_window_metadata）。
     fn provides_context(&self) -> bool {

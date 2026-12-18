@@ -74,6 +74,9 @@ vi.stubGlobal("ResizeObserver", MockResizeObserver);
 const openNewSessionWindowMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("./api", () => ({
   openNewSessionWindow: () => openNewSessionWindowMock(),
+  // 灵动岛打开会话 / 打开设置走 api.ts 的封装：转回（被 mock 的）core invoke，断言照旧看 invoke 收到的命令。
+  openChatWindow: async (sessionId: number) => (await import("@tauri-apps/api/core")).invoke("open_chat_window", { sessionId }),
+  openSettingsWindow: async () => (await import("@tauri-apps/api/core")).invoke("open_settings"),
   getLiveSessionsCounts: () => getLiveSessionsCounts(),
   // 与真实 api.ts 同款归一化：允许各测试继续用「裸数组」写 mock 数据，这里补上
   // { items, next_cursor } 包装（给满 limit → 用末项当游标；给不满 → 到底）。
@@ -597,6 +600,46 @@ describe("App · macOS 灵动岛", () => {
     );
   };
   const visibleCalls = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "island_set_visible").map(([, args]) => args);
+
+  it("菜单栏弹窗接管焦点时的短暂失焦不会关窗，稳定后失焦仍收起", async () => {
+    mac = true;
+    seedHost({ kind: "menubar", notchWidth: 0, notchHeight: 0 });
+    render(<App />);
+    await waitFor(() => expect(visibleCalls().at(-1)).toEqual({ visible: false, focus: false }));
+    vi.useFakeTimers();
+    try {
+      await act(async () => { emitTrayToggle(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(visibleCalls().at(-1)).toEqual({ visible: true, focus: true });
+      act(() => { window.dispatchEvent(new Event("blur")); });
+      expect(visibleCalls().at(-1)).toEqual({ visible: true, focus: true });
+      expect(invoke).not.toHaveBeenCalledWith("mouse_pressed_outside_window");
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+      expect(invoke).toHaveBeenCalledWith("mouse_pressed_outside_window");
+      act(() => { window.dispatchEvent(new Event("blur")); });
+      expect(visibleCalls().at(-1)).toEqual({ visible: false, focus: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("菜单栏弹窗还在等绘制时按 Esc，延迟显示不会重新打开窗口", async () => {
+    mac = true;
+    seedHost({ kind: "menubar", notchWidth: 0, notchHeight: 0 });
+    render(<App />);
+    await waitFor(() => expect(visibleCalls().at(-1)).toEqual({ visible: false, focus: false }));
+    const before = visibleCalls().length;
+    vi.useFakeTimers();
+    try {
+      await act(async () => { emitTrayToggle(); });
+      fireEvent.keyDown(window, { key: "Escape" });
+      await act(async () => { await vi.advanceTimersByTimeAsync(130); });
+      expect(visibleCalls().slice(before)).toEqual([{ visible: false, focus: false }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("有刘海：胶囊高度等于刘海高，内容分到刘海两侧，摆好后不抢焦点地显示", async () => {
     mac = true;

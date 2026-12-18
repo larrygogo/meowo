@@ -78,13 +78,26 @@ describe("子任务整页（手机）", () => {
     window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
   });
 
-  it("桌面：子任务面板点这一行，就地展开", () => {
+  // 只滚对话区，不用 scrollIntoView：它会连带滚动外层，把整个对话窗往上拽（2026-12-07 用户反馈）。
+  it("桌面：子任务面板点这一行，就地展开，只滚对话区", () => {
     Element.prototype.scrollIntoView = vi.fn();
-    const view = mount();
+    const scroller = document.body.appendChild(document.createElement("main"));
+    scroller.className = "chat-scroll";
+    const scrollTo = vi.fn();
+    scroller.scrollTo = scrollTo as typeof scroller.scrollTo;
+    const view = render(
+      <I18nProvider initial="zh">
+        <SubagentBlock sessionId={7} item={call} outcome={{ running: 0, completed: 1, failed: 0 }} settled />
+      </I18nProvider>,
+      { container: scroller },
+    );
     act(() => { requestOpenSubagent("toolu_a"); });
     expect(view.container.querySelector("details.chat-subagent")?.hasAttribute("open")).toBe(true);
-    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" }));
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).toBeNull();
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    scroller.remove();
   });
 
   it("桌面：仍在对话流里就地展开，不推整页", () => {

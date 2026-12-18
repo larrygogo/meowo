@@ -37,6 +37,7 @@ function segmentKind(item: JournalItem): Segment["kind"] | "skip" {
     case "diff":
       return "process";
     case "status":
+      if (body.presentation === "compacting") return "skip";
       return body.presentation === "plan" ? "plan" : "notice";
     case "request":
       return "request";

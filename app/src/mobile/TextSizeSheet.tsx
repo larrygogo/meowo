@@ -37,7 +37,7 @@ export function ChatTextSizeControls() {
           onChange={(e) => remoteChatText.set({ size: Number(e.target.value) })}
           aria-label={t.remote.textSize}
           aria-valuetext={t.remote.textSizePoints(size)}
-          style={{ background: `linear-gradient(90deg, var(--cc-accent) ${fill}%, var(--cc-border) ${fill}%)` }}
+          style={{ "--fill": `${fill}%` } as React.CSSProperties}
         />
         <span className="m-text-size-a is-large" aria-hidden="true">A</span>
       </div>

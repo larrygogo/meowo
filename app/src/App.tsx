@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -8,6 +7,7 @@ import {
   getSettings,
   setSettings,
   openNewSessionWindow,
+  openSettingsWindow,
   LiveSession,
   LiveSessionCounts,
   PageCursor,
@@ -15,11 +15,12 @@ import {
 } from "./api";
 import { useBoardRefresh } from "./hooks/useBoardRefresh";
 import { useSettingsEffect } from "./hooks/useSettings";
+import { useTauriEvent } from "./hooks/useTauriEvent";
 import type { IslandCompactStyle } from "./api";
 import { type Item, type Tab } from "./views/sticker/types";
 import { Island, IslandStrip, ISLAND_ALERT_SIZE, ISLAND_EAR, ISLAND_PILL_HEIGHT, ISLAND_STRIP_SIZE } from "./views/Island";
 import { IslandPanel } from "./views/island/IslandPanel";
-import { liveIslandUsage, orderIslandUsage, useIslandUsage } from "./views/island/useIslandUsage";
+import { liveIslandUsage, useIslandUsage } from "./views/island/useIslandUsage";
 import { openIslandSession, type IslandOpenError } from "./views/island/openSession";
 import { byUrgency, islandCounts, islandTone, menubarSegments } from "./views/Island";
 import { EYES_BUSY_AT, useEyeCue, useEyeMode } from "./views/island/islandParts";
@@ -65,6 +66,8 @@ const ISLAND_ALERT_LINGER_MS = 3_000;
 const ISLAND_ALERT_HOVER_MAX_MS = 15_000;
 /// 收回动画时长，与 styles.css 的 --dur-island（.island-shell.is-leaving 在用）同源。
 const ISLAND_LEAVE_MS = 180;
+// 菜单栏释放焦点、NSPanel 成为 key 的过程中，WebKit 可能短暂失焦。
+const MENUBAR_FOCUS_SETTLE_MS = 160;
 
 const TAB_KEY = "meowo-tab";
 const PAGE_SIZE = 100; // 贴纸会话每页条数，与首屏一致
@@ -150,7 +153,17 @@ export function App() {
     updateStickerWindowState({ pinned: pinnedRef.current });
   }, [applyPinned]);
   // 只读检查：仅驱动贴纸设置钮上的更新红点；下载/安装由更新窗口（views/Updater）全权负责。
-  const { status: upStatus } = useUpdate({ automatic: true });
+  const { status: upStatus, version: upVersion } = useUpdate({ automatic: true });
+  useEffect(() => {
+    // 后开的对话窗也能取到当前状态，避免每个窗口各自检查和下载。
+    const channel = new BroadcastChannel("meowo-update");
+    const publish = () => channel.postMessage({ status: upStatus, version: upVersion });
+    channel.onmessage = ({ data }) => {
+      if (data === "request") publish();
+    };
+    publish();
+    return () => channel.close();
+  }, [upStatus, upVersion]);
 
   // 折叠条恒显示全部「连接中」会话（running + waiting），与当前选中 tab 无关——
   // 故独立于分页 items 单独加载（按状态查，覆盖旧但仍连接的会话，不受 tab/分页窗口影响）。
@@ -575,7 +588,6 @@ export function App() {
   );
   // macOS 菜单栏图标：眼睛的神态 + 右边的富文本（menubar.rs / tray_anim.rs / status_title.rs）。
   // 由这里推而不是后端自己数：这里看得到所有连着的会话（含另一个 Meowo 实例开的）和额度。
-  // 额度不限「正在用的」那几家：没会话在跑时也要显示（用户要空闲时也有信息）。
   const t = useT();
   const menubarRef = useRef("");
   // 菜单栏的眼睛和灵动岛上的同一个表情（useEyeMode 同一套规则，输入也和 Island.tsx 一致）。
@@ -590,9 +602,8 @@ export function App() {
   });
   useEffect(() => {
     if (!isMac()) return;
-    const tone = islandTone(islandCounts(stripSessions));
-    const quota = orderIslandUsage(usage, quotaProviders, activeProviders)[0];
-    const segments = menubarSegments(stripSessions, tone, quota?.pct ?? null, {
+    const tone = islandTone(menubarCounts);
+    const segments = menubarSegments(stripSessions, tone, {
       toneLabel: sessionToneLabels(t),
       untitled: t.sticker.waitingFirstInput,
     });
@@ -600,7 +611,7 @@ export function App() {
     if (key === menubarRef.current) return;
     menubarRef.current = key;
     invoke("set_menubar_status", { tone, segments, mood: menubarMood }).catch(() => {});
-  }, [stripSessions, usage, quotaProviders, activeProviders, t, menubarMood]);
+  }, [stripSessions, menubarCounts, t, menubarMood]);
 
   // monitor 只在启动还原时有；平时不带，后端缺参即按窗口当前所在屏。
   const layout = useCallback((width: number, height: number, centerRatio: number | null = null, monitor: string | null = null) =>
@@ -609,17 +620,21 @@ export function App() {
   // 毛玻璃是一显示就整块出现的，先显示的话会先闪一块空玻璃（2026-11-05 Mac 录屏）。
   // 藏着的窗口里 WebView 可能停了 requestAnimationFrame，所以再挂一个 80ms 的定时器兜底，谁先到用谁。
   // 菜单栏落点收起时面板内容本来就留在窗口里（见渲染处），这里多半只是等尺寸变化画完。
-  const showWhenPainted = useCallback((focus: boolean) => {
+  const showWhenPainted = useCallback((focus: boolean, onShown?: () => void) => {
     let done = false;
     const show = () => {
-      if (done) return;
+      if (done || islandModeRef.current !== (focus ? "expanded" : "alert")) return;
       done = true;
-      invoke("island_set_visible", { visible: true, focus }).catch(() => {});
+      invoke("island_set_visible", { visible: true, focus }).catch(() => {}).finally(onShown);
     };
-    window.setTimeout(show, 80);
+    const fallback = window.setTimeout(show, 80);
     if (typeof window.requestAnimationFrame === "function") {
       window.requestAnimationFrame(() => window.requestAnimationFrame(show));
     }
+    return () => {
+      done = true;
+      window.clearTimeout(fallback);
+    };
   }, []);
   // 最近一次收起面板的时刻。菜单栏落点下点图标关面板：按下时「点了外面」先把面板收了，松手时
   // 图标的点击才到，不挡一下就又展开了（录屏里关了又弹开）。
@@ -651,12 +666,7 @@ export function App() {
   useEffect(() => {
     if (!stripOn && stripPeekRef.current) setStripPeek(false);
   }, [stripOn, setStripPeek]);
-  useEffect(() => {
-    const un = listen<boolean>("island-titlebar", (event) => setTitlebarCovered(event.payload === true));
-    return () => {
-      un.then((f) => f());
-    };
-  }, []);
+  useTauriEvent<boolean>("island-titlebar", (event) => setTitlebarCovered(event.payload === true));
 
   // 胶囊临时露出期间轮询真实光标，连续两次在窗口外才缩回细条。不用 DOM 的 pointerleave：
   // 细条长成胶囊时窗口在改尺寸，会误报一串假 leave/enter（展开态收回用轮询同一个理由）。
@@ -721,13 +731,11 @@ export function App() {
     // ref 先同步改：重渲染落地前到达的测量回调读到的就已经是新形态，不会去缩窗口。
     islandModeRef.current = mode;
     setIslandMode(mode);
-    // macOS 的岛是非激活面板：展开时让它成为 key，Esc 和「点外面收起」（失焦）才接得到。
-    if (isMac()) showWhenPainted(true);
     // 展开过就不算「临时露出」了：收起时按极简模式回到细条。
     setStripPeek(false);
     transitioningRef.current = false;
     loadStrip();
-  }, [layout, loadStrip, setStripPeek, showWhenPainted]);
+  }, [layout, loadStrip, setStripPeek]);
 
   const expand = useCallback(() => {
     const mode = islandModeRef.current;
@@ -807,32 +815,31 @@ export function App() {
     dismissAlert();
   }, [dismissAlert]);
 
-  useEffect(() => {
-    const un = listen<IslandAlertEvent>("island-alert", (event) => {
-      const mode = islandModeRef.current;
-      if (mode === "expanded") return;
-      // 设置还没读到时（启动头一两秒）按全开处理，宁可多弹一次也别漏掉要人处理的事。
-      const enabled = islandAlertsRef.current;
-      if (enabled && !enabled.includes(islandAlertSwitch(event.payload.kind))) return;
-      // 同一会话排队中的旧提醒换成新的：一个会话接连变状态时只弹最新的那条，不连弹好几次。
-      const rest = alertQueueRef.current.filter((queued) => queued.sessionId !== event.payload.sessionId);
-      const urgent = isUrgentAlert(event.payload.kind);
-      // 急事排在已有急事之后、所有「跑完」之前：急事之间仍按先来后到。
-      const at = urgent ? rest.findIndex((queued) => !isUrgentAlert(queued.kind)) : -1;
-      alertQueueRef.current = at < 0 ? [...rest, event.payload] : [...rest.slice(0, at), event.payload, ...rest.slice(at)];
-      setAlertQueued(alertQueueRef.current.length);
-      // 正在显示「跑完」时让它提前让位。鼠标停在上面（倒计时已暂停）说明人在看，不打断。
-      const shown = shownAlertRef.current;
-      if (urgent && islandModeRef.current === "alert" && alertTimerRef.current != null && !alertHoverRef.current && shown && !isUrgentAlert(shown.event.kind)) {
-        const wait = Math.max(0, ISLAND_ALERT_YIELD_MS - (Date.now() - shown.at));
-        if (Date.now() + wait < alertDueRef.current) armAlertTimer(wait);
-      }
-      pumpAlert();
-    });
-    return () => {
-      un.then((f) => f());
-      if (alertTimerRef.current != null) window.clearTimeout(alertTimerRef.current);
-    };
+  useTauriEvent<IslandAlertEvent>("island-alert", (event) => {
+    const mode = islandModeRef.current;
+    if (mode === "expanded") return;
+    // 设置还没读到时（启动头一两秒）按全开处理，宁可多弹一次也别漏掉要人处理的事。
+    const enabled = islandAlertsRef.current;
+    if (enabled && !enabled.includes(islandAlertSwitch(event.payload.kind))) return;
+    // 同一会话排队中的旧提醒换成新的：一个会话接连变状态时只弹最新的那条，不连弹好几次。
+    const rest = alertQueueRef.current.filter((queued) => queued.sessionId !== event.payload.sessionId);
+    const urgent = isUrgentAlert(event.payload.kind);
+    // 急事排在已有急事之后、所有「跑完」之前：急事之间仍按先来后到。
+    const at = urgent ? rest.findIndex((queued) => !isUrgentAlert(queued.kind)) : -1;
+    alertQueueRef.current = at < 0 ? [...rest, event.payload] : [...rest.slice(0, at), event.payload, ...rest.slice(at)];
+    setAlertQueued(alertQueueRef.current.length);
+    // 正在显示「跑完」时让它提前让位。鼠标停在上面（倒计时已暂停）说明人在看，不打断。
+    const shown = shownAlertRef.current;
+    if (urgent && islandModeRef.current === "alert" && alertTimerRef.current != null && !alertHoverRef.current && shown && !isUrgentAlert(shown.event.kind)) {
+      const wait = Math.max(0, ISLAND_ALERT_YIELD_MS - (Date.now() - shown.at));
+      if (Date.now() + wait < alertDueRef.current) armAlertTimer(wait);
+    }
+    pumpAlert();
+  });
+  // 原先与 island-alert 订阅同一个 effect：订阅迁去 useTauriEvent 后，撤倒计时的清理时机原样保留
+  //（卸载、pumpAlert / armAlertTimer 换引用时）。
+  useEffect(() => () => {
+    if (alertTimerRef.current != null) window.clearTimeout(alertTimerRef.current);
   }, [pumpAlert, armAlertTimer]);
 
   const collapse = useCallback(() => {
@@ -954,24 +961,14 @@ export function App() {
 
   // 托盘找回：Windows 贴纸已删（2026-11-05 用户
   // 定案），岛本来就在顶上，找回就是展开面板。
-  useEffect(() => {
-    const un = listen("recall-sticker", () => expand());
-    return () => {
-      un.then((f) => f());
-    };
-  }, [expand]);
+  useTauriEvent("recall-sticker", () => expand());
 
   // macOS 没刘海时，菜单栏图标就是迷你岛：点它展开 / 收起面板（menubar.rs 的 on_left_click）。
-  useEffect(() => {
-    const un = listen("island-tray-toggle", () => {
-      if (islandModeRef.current === "expanded") collapse();
-      // 刚因为按下图标（算「点了外面」）收起的，这次点击是来关面板的，不再展开。
-      else if (Date.now() - lastCollapseRef.current > 500) expand();
-    });
-    return () => {
-      un.then((f) => f());
-    };
-  }, [expand, collapse]);
+  useTauriEvent("island-tray-toggle", () => {
+    if (islandModeRef.current === "expanded") collapse();
+    // 刚因为按下图标（算「点了外面」）收起的，这次点击是来关面板的，不再展开。
+    else if (Date.now() - lastCollapseRef.current > 500) expand();
+  });
 
   // macOS：几秒问一次落点。插上外接屏、合盖、开盖后，有没有刘海会变；变了就收起回胶囊、
   // 按新落点重摆（菜单栏落点下是藏起来）。
@@ -1061,17 +1058,26 @@ export function App() {
   // 60ms 一拍：一次普通点击按下约 100ms，间隔再长会漏。
   useEffect(() => {
     if (islandMode !== "expanded" || closing) return;
+    // 从原生窗口真正显示后开始计时，避免把绘制等待算进去。Esc 和图标点击直接走 collapse。
+    const menubar = host.kind === "menubar";
+    let dismissAfter = menubar ? Infinity : 0;
+    const cancelShow = isMac() ? showWhenPainted(true, () => {
+      if (menubar) dismissAfter = performance.now() + MENUBAR_FOCUS_SETTLE_MS;
+    }) : undefined;
+    let disposed = false;
+    const canDismiss = () => !disposed && !draggingRef.current && performance.now() >= dismissAfter;
     const onBlur = () => {
-      if (!draggingRef.current) collapse();
+      if (canDismiss()) collapse();
     };
     window.addEventListener("blur", onBlur);
     let busy = false;
     const id = window.setInterval(() => {
-      if (draggingRef.current || busy) return;
+      if (busy || !canDismiss()) return;
       busy = true;
       invoke<boolean>("mouse_pressed_outside_window")
         .then((outside) => {
-          if (outside) collapse();
+          // 上一次展开时发出的查询，可能在面板再次打开后才返回。
+          if (outside && canDismiss()) collapse();
         })
         .catch(() => {})
         .finally(() => {
@@ -1079,10 +1085,12 @@ export function App() {
         });
     }, 60);
     return () => {
+      disposed = true;
+      cancelShow?.();
       window.removeEventListener("blur", onBlur);
       window.clearInterval(id);
     };
-  }, [islandMode, closing, collapse]);
+  }, [islandMode, closing, collapse, host.kind, showWhenPainted]);
 
   // 展开态的键盘出口：Esc 收回（P2-12 同一课）。注册 Esc 层，展开的面板本身就是一层浮层。
   useEffect(() => {
@@ -1171,7 +1179,7 @@ export function App() {
             invoke("open_latest_chat").catch((err) => console.error("[island] 打开对话窗口失败：", err));
           })}
           onOpenSettings={() => panelAction(() => {
-            invoke("open_settings").catch((err) => console.error("[island] 打开设置失败：", err));
+            openSettingsWindow().catch((err) => console.error("[island] 打开设置失败：", err));
           })}
           // 按钮只反映用户自己的极简模式开关；最大化窗口触发的自动细条不算（不然点一下「退出」反而打开了它）。
           strip={islandStrip && host.kind === "floating"}

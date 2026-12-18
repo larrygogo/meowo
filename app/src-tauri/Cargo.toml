@@ -1,6 +1,6 @@
 [package]
 name = "meowo-app"
-version = "0.9.0"
+version = "0.9.5"
 edition = "2021"
 
 # 全部 Rust 都住在 app/src-tauri 下:本包既是 Tauri 应用 crate,也是 workspace 根
@@ -11,6 +11,8 @@ members = [
     "crates/meowo-agent",
     "crates/meowo-protocol",
     "crates/meowo-reporter",
+    "crates/meowo-git",
+    "crates/meowo-pty",
 ]
 resolver = "2"
 
@@ -59,10 +61,13 @@ e2e = ["dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
 tauri-build = { workspace = true }
 
 [dependencies]
+tempfile = "3"
 meowo-agent = { path = "crates/meowo-agent" }
 meowo-protocol = { path = "crates/meowo-protocol" }
 meowo-store = { path = "crates/meowo-store" }
 meowo-reporter = { path = "crates/meowo-reporter" }
+meowo-git = { path = "crates/meowo-git" }
+meowo-pty = { path = "crates/meowo-pty" }
 # protocol-asset：对话页图片附件缩略图经 asset 协议加载本地图（scope 见 tauri.conf.json）。
 # unstable：对话窗右侧面板的浏览器页签要在 chat 窗口里叠子 webview（Window::add_child）。
 tauri = { workspace = true, features = ["tray-icon", "macos-private-api", "protocol-asset", "unstable"] }
@@ -97,9 +102,12 @@ encoding_rs = "0.8"
 # ureq 只服务 ports.rs 的 HttpPort 实现——插件层只认 trait，不依赖 HTTP 栈。
 # socks-proxy：SOCKS 支持在 ureq 是**编译期 feature**，不开的话 `socks5://` 代理能解析、
 # 但连接时才失败。Clash / V2Ray 用户用 socks5 是常态，必须开。
-ureq = { version = "2", features = ["json", "socks-proxy"] }
+ureq = { version = "2", features = ["json", "socks-proxy", "native-certs"] }
 # 直下安装要校验二进制的 SHA-256（Phase 3 曾随 codex setup 迁走，现因 run_direct_install 复用）
 sha2 = "0.10"
+# WebRTC 的 STUN MESSAGE-INTEGRITY（RFC 8445），沿用 rustls 依赖的实现。
+ring = "0.17"
+rusqlite = { workspace = true }
 # /download 流式下载：mpsc 接收端实现 Stream（axum 已间接依赖，不新增下载量）。
 futures-core = "0.3"
 # 系统语言检测（Settings.language = auto 时解析界面/通知语言）。
@@ -115,6 +123,7 @@ tauri-plugin-single-instance = "2.4.3"
 # 远程访问桥（remote.rs）：局域网/Tailscale 内手机浏览器经 HTTP 使用对话页。
 # axum 本就在依赖树（e2e 插件的传递依赖，lock 已锁 0.8.9），提为常驻不引新版本；
 # 关默认特性只留用到的四项，控制 release（opt-level="s"）的体积增量。
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 # 远程桥 /rpc 响应的 gzip（remote.rs 的 gzip_if_accepted）。flate2 已在依赖树（lock 已锁 1.1.9，纯 Rust 后端），
 # 零新增；不用 tower-http 的 compression 特性：它要另拉 async-compression。
@@ -122,7 +131,7 @@ flate2 = "1"
 # tokio 经 tauri 传递引入，但 tauri 默认不开 net（现由 updater→reqwest 链传递打开）——
 # 远程桥的 TcpListener 依赖它，显式声明不把编译成败押在别人的依赖树上。
 # time：更新下载的停顿看门狗（lib.rs stall_watchdog）要 tokio::time::sleep。
-tokio = { version = "1", features = ["net", "sync", "time", "io-util", "rt"] }
+tokio = { version = "1", features = ["net", "sync", "time", "io-util", "rt", "macros"] }
 # 手机预览代理（remote_preview.rs）：要逐个改写请求/响应头、透传 websocket 升级，axum 的路由层
 # 用不上，直接用 hyper 的连接级 API。四个都已在依赖树里（axum / reqwest 传递引入，lock 已锁），零新增。
 # io-util：websocket 升级后两端对拷（copy_bidirectional）；rt：task_local 把 /rpc 的 Host 带给 preview_open。
@@ -145,7 +154,7 @@ sysinfo = "0.32"
 # codex hook 预信任的 trusted_hash 计算（SHA-256）。
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_Foundation", "Win32_System_Threading", "Win32_System_Power", "Win32_System_Diagnostics_ToolHelp", "Win32_NetworkManagement_IpHelper", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_Security_Cryptography", "Win32_Security_Credentials", "Win32_System_DataExchange", "Win32_System_Console", "Wdk_System_Threading", "Win32_Storage_FileSystem", "Win32_System_JobObjects"] }
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_Foundation", "Win32_System_Threading", "Win32_System_Power", "Win32_System_Diagnostics_ToolHelp", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_Security_Cryptography", "Win32_Security_Credentials", "Win32_System_DataExchange", "Win32_System_Console", "Wdk_System_Threading", "Win32_Storage_FileSystem", "Win32_System_JobObjects"] }
 uiautomation = "0.25"
 tauri-winrt-notification = "0.7"
 # 点击 toast 后从"通知中心"移除本应用的已投递通知（tauri-winrt-notification 本身不暴露历史清除）。
@@ -203,9 +212,17 @@ block2 = { version = "0.6", features = ["alloc"] }
 unexpected_cfgs = "allow"
 
 [dev-dependencies]
+# 宿主单测也要用 meowo-git 的测试沙箱（临时数据目录、set_test_root、forge::live），见 meowo-git 的 [features]。
+meowo-git = { path = "crates/meowo-git", features = ["test-support"] }
+# 同上：宿主单测经 meowo-pty 读写的库落临时目录、未注册 PtyHost 时用空实现（见 meowo-pty 的 [features]）。
+meowo-pty = { path = "crates/meowo-pty", features = ["test-support"] }
+# Remote 的真实 HTTP 契约测试需要无窗口 AppHandle / MockRuntime；只在测试构建开启，不进入发行版。
+tauri = { workspace = true, features = ["test"] }
 # test-util：看门狗单测用 paused time 快进时钟，不真等 60 秒。
 tokio = { version = "1", features = ["test-util", "macros", "rt", "time"] }
-# 已停用的「Meowo 托管」会话的回归测试要按旧表结构直插存量行（本版本已无写入口）；store 已依赖它，不新增 crate。
-rusqlite = { workspace = true }
 # 团队安装测试（team/tests.rs）在临时目录里装卸；reporter 已依赖它，不新增 crate。
-tempfile = "3"
+# 「宿主不按 agent 身份分支」守卫按语法树扫源码（lib.rs host_code_does_not_branch_on_agent_identity）。
+# 原先逐行数花括号跳过测试模块，字符串里的花括号会让计数失衡，把后面的生产代码整段当测试跳过
+# （terminal.rs 的 `provider != "claude"` 就这样漏了）。两者已在依赖树里（serde_derive 等），只在测试构建开启。
+syn = { version = "2", features = ["full", "visit", "parsing"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }

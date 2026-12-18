@@ -582,6 +582,35 @@ fn fetch_kimi_usage_live(inst: &Installation, ports: &Ports) -> Result<ProviderU
         .ok_or_else(|| "/usages 解析不出任何用量 lane（响应 schema 可能与旧版不同）".to_string())
 }
 
+// ═══ 会话标题 ═══
+
+/// 请 Kimi 给会话起标题：POST {base}/tools `{"method":"chat_title","params":{"chat_content":…}}`，
+/// 回 `{"title":"…"}`。这是 Kimi 自己的终端界面首轮结束后起标题走的同一个接口（kimi-code 包内
+/// `fetchChatTitle`，`packages/oauth/src/managed-tools.ts`）；`kimi acp` 不会自己起，对话窗里的 Kimi
+/// 会话因此一直停在首句（2026-12-08 实测：对话窗 26 个会话 22 个没标题）。`chat_content` 按 Kimi 的格式
+/// 写成 `user: …`。只对官方登录（managed OAuth）可用；没登录、走中转、请求失败都返回 None。
+pub fn generate_chat_title(inst: &Installation, ports: &Ports, chat_content: &str) -> Option<String> {
+    let access_token = ensure_valid_kimi_token(inst, ports)?;
+    let url = format!("{}/tools", kimi_base_url(inst));
+    let bearer = format!("Bearer {access_token}");
+    let text = ports
+        .http
+        .send(&HttpRequest {
+            method: "POST",
+            url: &url,
+            headers: &[("Authorization", &bearer), ("Accept", "application/json")],
+            body: Body::Json(serde_json::json!({"method": "chat_title", "params": {"chat_content": chat_content}})),
+            timeout: HTTP_TIMEOUT,
+        })
+        .ok()?;
+    parse_chat_title(&serde_json::from_str(&text).ok()?)
+}
+
+/// `chat_title` 回包里的标题；空白当没有。
+fn parse_chat_title(v: &Value) -> Option<String> {
+    v.get("title")?.as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string)
+}
+
 // ═══ AccountCap impl ═══
 
 pub struct KimiAccount;
@@ -665,6 +694,14 @@ mod user_label_tests {
     ///
     /// 这不是好看不好看的问题：多账号下如果只显示「已登录」，两个 kimi 账号的卡片**一模一样**，
     /// 用户根本分不清哪个是哪个。
+    /// `chat_title` 回包（2026-12-08 实测 api.kimi.com/coding/v1/tools）：`{"title":"排查会话标题不更新问题"}`。
+    #[test]
+    fn chat_title_reply_is_trimmed_and_blank_is_none() {
+        assert_eq!(parse_chat_title(&serde_json::json!({"title": " 排查会话标题不更新问题 "})).as_deref(), Some("排查会话标题不更新问题"));
+        assert_eq!(parse_chat_title(&serde_json::json!({"title": "  "})), None);
+        assert_eq!(parse_chat_title(&serde_json::json!({"error": "x"})), None);
+    }
+
     #[test]
     fn falls_back_to_user_id_when_kimi_gives_no_email() {
         // 实测的真实形状：有 user_id，没有 email。

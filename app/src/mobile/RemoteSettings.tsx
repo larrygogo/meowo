@@ -5,11 +5,10 @@ import { useDismissable } from "../hooks/useDismissable";
 import { useHistoryLayer } from "../hooks/useHistoryLayer";
 import { useT } from "../i18n";
 import { REMOTE_SETTINGS_EVENT } from "../remoteMode";
-import { remoteTurnFolding, setRemoteTurnFolding } from "../remotePrefs";
 import { CHAT_TEXT_DEFAULT, remoteChatText, useChatTextPrefs } from "../chatTextSize";
 import { Switch } from "../views/settings/widgets";
 import { Icon } from "../icons/Icon";
-import { icBell, icChat, icCheck, icContrast, icDownload, icMonitor, icSettings } from "../icons/glyphs";
+import { icBell, icCheck, icContrast, icDownload, icMonitor, icSettings } from "../icons/glyphs";
 import { icChevronLeft, icTextSize } from "../icons/glyphs.chat";
 import { RemoteUsage, SettingsNavRow } from "./RemoteUsage";
 import { ChatTextSizeControls } from "./TextSizeSheet";
@@ -23,7 +22,7 @@ export type RemoteSettingsPage = { kind: "theme" } | { kind: "textSize" } | { ki
 /// 宽屏（平板横屏、电脑浏览器）是侧栏头齿轮下的小面板（RemoteSettings）。
 /// 首页按 iOS 设置分组：开关就地拨，内容多的给导航行推进子页（2026-12-05 用户：「现在所有都堆在一起」，
 /// 原来几家的账号列表和用量条全摊在首页，一屏只看得到一家半）。
-/// - 这台手机：外观（子页三选一）、对话文字大小、消息自动折叠。只存手机浏览器里，不碰电脑。
+/// - 这台手机：外观（子页三选一）、对话文字大小。只存手机浏览器里，不碰电脑。
 /// - 电脑：运行时防止休眠、暂停手机推送。各走一个只改该字段的接口，整份 set_settings 远程仍禁止。
 ///   软件更新（子页，remote_update.rs）：行尾是电脑上的版本号，点进去检查、更新并重启。
 /// - 账号与用量：首页每家一行（用得最多的那条额度），点进去是这家的账号列表、用量与切换（2026-11-15 放开）。
@@ -40,7 +39,6 @@ function RemoteSettingsBody({ active, page, onPage }: {
   const [theme, setTheme] = useState<ThemeMode>(remoteThemeMode);
   const textSize = useChatTextPrefs(remoteChatText);
   const [settings, setSettingsState] = useState<Settings | null>(null);
-  const [fold, setFold] = useState<boolean | null>(remoteTurnFolding);
   const [error, setError] = useState(false);
   // 电脑上 Meowo 的版本号，「软件更新」行尾显示。读不到（旧版电脑没有这条命令）就不显示。
   const [hostVersion, setHostVersion] = useState<string | null>(null);
@@ -115,7 +113,6 @@ function RemoteSettingsBody({ active, page, onPage }: {
     );
   }
 
-  const foldOn = fold ?? settings?.chat_fold_turns !== false;
   const keepAwake = settings?.keep_awake_while_running ?? true;
   const pushOn = !(settings?.bark_paused ?? false);
   // 没配推送地址时开关没有意义（地址只能在电脑上填），不显示。
@@ -131,20 +128,6 @@ function RemoteSettingsBody({ active, page, onPage }: {
       value={themeOptions.find((option) => option.value === theme)?.label}
       onClick={() => onPage({ kind: "theme" })}
     />
-    <div className="remote-settings-row">
-      <span className="remote-settings-icon" aria-hidden="true"><Icon glyph={icChat} size={20} /></span>
-      <div className="remote-settings-text">
-        <div className="remote-settings-label">{t.settings.turnFolding}</div>
-      </div>
-      <Switch
-        checked={foldOn}
-        onChange={() => {
-          setFold(!foldOn);
-          setRemoteTurnFolding(!foldOn);
-        }}
-        label={t.settings.turnFolding}
-      />
-    </div>
     {/* 滑杆加行距分段占三行高，摊在首页又会把「电脑」那组挤下去；同外观，首页只给当前值，点进去调。
         子页与会话页顶栏菜单里的文字大小面板是同一组控件、同一份值。 */}
     <SettingsNavRow

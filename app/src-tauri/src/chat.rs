@@ -10,8 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tauri::State;
 
-/// Per-session transcript (mtime, path) used to detect same-length rewrites
-/// and transcript relocation across profiles.
+/// 每个会话的 transcript（mtime, path）：用来发现长度不变的重写，以及 transcript 在不同账号目录之间的搬迁。
 #[derive(Default)]
 pub(crate) struct ChatMtimes {
     entries: std::collections::HashMap<i64, ChatMtimeEntry>,
@@ -20,7 +19,7 @@ pub(crate) struct ChatMtimes {
     samples: std::collections::HashMap<i64, (i64, TranscriptSample)>,
 }
 
-/// 对话窗从 transcript 分析器取的两样东西,一起节流。
+/// 对话窗从同一次 transcript 分析中读取这些状态，避免轮询时分别扫描。
 #[derive(Clone, Default)]
 struct TranscriptSample {
     errored: bool,
@@ -31,6 +30,9 @@ struct TranscriptSample {
     /// agent 自己起的标题(claude 的 ai-title / custom-title)。None = 还没起或该 agent 不从
     /// transcript 取标题,此时顶栏用 DB 标题。
     title: Option<String>,
+    last_reply_model: Option<String>,
+    /// 累计 token 去向（见 ChatHistoryDto::token_usage）。
+    tokens: Option<meowo_agent::TokenTotals>,
     /// 采样时 DB 里的标题。DB 标题一变(改名)缓存立刻作废:改名会往 transcript 追加
     /// custom-title,不作废的话顶栏要拿着旧 ai-title 再撑最多 5 秒,侧栏却已是新名。
     db_title: Option<String>,
@@ -54,7 +56,7 @@ impl ChatMtimes {
         self.entries.get(&session_id).cloned()
     }
 
-    /// Compare-and-swap prevents a slower read from overwriting a newer observation.
+    /// 比较后再交换：慢的那次读取不会把更新的观察结果覆盖掉。
     fn put_if_current(
         &mut self,
         session_id: i64,
@@ -127,7 +129,7 @@ impl ChatMtimes {
     }
 }
 
-/// Far more than one screen, while keeping first-open IPC and DOM work bounded.
+/// 远超一屏的量，同时让首次打开时的 IPC 与 DOM 开销有上限。
 const FIRST_PAGE_ITEMS: usize = 200;
 
 /// 存活信号,带进 [`load_chat_history`]:进程表快照(TTL 缓存,与看板共享)加该会话的
@@ -136,17 +138,16 @@ const FIRST_PAGE_ITEMS: usize = 200;
 struct LiveSignals {
     alive: std::sync::Arc<std::collections::HashSet<i64>>,
     pty_live: bool,
-    /// broker 此刻还压着这个会话的审批请求。用于 `pending_review` 的存活校正
-    /// (见 session_query::pending_review_live):hook 落库的那一位在权限已放行后仍会
+    /// broker 此刻还压着这个会话的普通审批(PtyBroker::pending_approval,排除挂起代答的提问,
+    /// 与看板的 pending_approval_session_ids 同一判据)。用于 `pending_review` 的存活校正
+    /// (见 session_query::live_view):hook 落库的那一位在权限已放行后仍会
     /// 滞留到 PostToolUse——被放行的工具跑 20 分钟,对话页就错挂 20 分钟「Agent 请求权限」。
     broker_approval: bool,
     /// agent 自建后台会话的索引(claude FleetView),与看板共享同一份 TTL 快照。
     runtimes: std::sync::Arc<super::session_query::SessionRuntimeIndex>,
-    /// 托管 PTY 的屏幕状态(见 ChatHistoryDto.screen_state),纯内存查表。
-    screen_state: Option<&'static str>,
-    screen_assumed: bool,
-    /// CLI 自报 blocked 的原因（见 ChatHistoryDto.screen_blocked_kind）。
-    screen_blocked_kind: Option<&'static str>,
+    /// 托管 PTY 的屏幕检测结论(见 ChatHistoryDto.screen_state / screen_assumed /
+    /// screen_blocked_kind),纯内存查表。是否采信(只认确凿的)由 session_query::live_view 统一裁。
+    screen_sight: Option<crate::pty::ScreenSight>,
 }
 
 /// transcript 采样(错误徽标 + agent 起的标题)的重采样间隔:分析走共享 mtime 缓存,但 agent
@@ -210,6 +211,23 @@ fn load_chat_history(
             &header.provider,
             &header.cc_session_id,
         );
+    // 在线判定与「待批准」的存活校正：与看板、角标、通知循环同一个 live_view。
+    let view = super::session_query::live_view(
+        super::session_query::SessionFacts {
+            provider: &header.provider,
+            status: &header.status,
+            pid: header.pid,
+            last_event_at: header.last_event_at,
+            pending_review: header.pending_review.as_deref(),
+        },
+        super::session_query::LiveFacts {
+            alive: &live.alive,
+            pty_live: live.pty_live,
+            broker_holds_approval: live.broker_approval,
+            screen: live.screen_sight,
+        },
+        super::now_ms(),
+    );
     let mut history = ChatHistory {
         retired_managed: None,
         session_id,
@@ -227,32 +245,24 @@ fn load_chat_history(
         offset,
         reset: false,
         undone: false,
-        pending_review: super::session_query::pending_review_live(
-            &header.provider,
-            header.pending_review.as_deref(),
-            live.broker_approval,
-            live.screen_state == Some("working") && !live.screen_assumed,
-        )
-        .and_then(PendingReviewKind::from_stored),
+        pending_review: view.pending_review.and_then(PendingReviewKind::from_stored),
         model: context.model,
         effort: context.effort,
         agent_modes: Vec::new(),
         context_pct: context.used_pct,
         context_window: context.window_size,
+        token_usage: None,
         profile: header.profile.clone(),
         current_activity: header.current_activity.clone(),
-        // 与看板 tab_class 的地基同源（session_connected）：DB 的 running 在进程死后、
+        // 与看板 tab_class 的地基同源（live_view）：DB 的 running 在进程死后、
         // reaper 收尾前是滞留值，直接展示会出现「假运行中」。
-        connected: super::session_query::session_connected(
-            &header.status,
-            header.pid,
-            super::session_query::process_alive(header.pid, &live.alive, live.pty_live),
-            header.last_event_at,
-            super::now_ms(),
-        ),
-        screen_state: live.screen_state.map(str::to_string),
-        screen_assumed: live.screen_assumed,
-        screen_blocked_kind: live.screen_blocked_kind.map(str::to_string),
+        connected: view.connected,
+        screen_state: live.screen_sight.map(|sight| sight.state.to_string()),
+        screen_assumed: live.screen_sight.is_some_and(|sight| sight.fallback),
+        screen_blocked_kind: live
+            .screen_sight
+            .and_then(|sight| sight.blocked_kind)
+            .map(str::to_string),
         // 待办由 hook 落库（快照式待办工具），与 transcript 解析无关，故所有 provider 都取。
         todos: store
             .task_id_of_session_pub(session_id)
@@ -287,7 +297,7 @@ fn load_chat_history(
         // 强制切回对话页。本 GUI 自己 spawn 的 PTY 是最强的「交互态」证据。
         background,
         external: super::session_query::is_external_session(
-            super::session_query::pid_alive(header.pid, &live.alive),
+            view.pid_alive,
             live.pty_live,
             crate::acp::is_active(session_id),
             store.launched_by_meowo(session_id).unwrap_or(false),
@@ -304,7 +314,14 @@ fn load_chat_history(
             .then(|| crate::acp::chat_options(session_id, &crate::session_settings::stored_selections_of(session_id)))
             .flatten(),
         acp_fork: crate::acp::can_fork(session_id),
-        chat_mid_turn_input: crate::acp::adapter::mid_turn_input(&header.provider),
+        chat_mid_turn_input: crate::acp::adapter::capabilities(&header.provider)
+            .is_some_and(|c| c.mid_turn_input),
+        chat_undo: crate::acp::adapter::capabilities(&header.provider)
+            .is_some_and(|c| c.undo_turn),
+        chat_continue: crate::acp::adapter::capabilities(&header.provider)
+            .is_some_and(|c| c.continue_turn),
+        chat_takeover: crate::acp::adapter::capabilities(&header.provider)
+            .is_some_and(|c| c.takeover),
         cleared_context: crate::session_settings::stored_selections_of(session_id)
             .contains_key(crate::terminal::CHAT_CLEARED_MARKER),
         chat_session: crate::session_settings::stored_selections_of(session_id)
@@ -325,7 +342,7 @@ fn load_chat_history(
     history.model = super::session_settings::pinned_history_model(&store, session_id, history.model.take());
     // 已停用的「Meowo 托管」会话（PR #172 删除托管路线）：照常走原生记录读取——绑定过原生 id 的，
     // cc_session_id 就是 CLI 自己的会话 id，对话页能看到 CLI 落盘的记录；前端据此换门卡文案。
-    let running = super::session_query::process_alive(header.pid, &live.alive, live.pty_live);
+    let running = view.alive;
     // 目录已删除：只读回看（见 ChatHistoryDto::cwd_missing）。连着的会话不算，与侧栏同口径。
     if !history.connected && !running {
         if let Some(cwd) = header.cwd.as_deref().filter(|c| super::session_query::cwd_is_missing(Some(c))) {
@@ -365,6 +382,8 @@ fn load_chat_history(
                     errored: info.as_ref().is_some_and(|info| info.error.is_some()),
                     busy_subagents: info.as_ref().map_or(0, |info| info.busy_subagents),
                     busy_shells: info.as_ref().map_or(0, |info| info.busy_shells),
+                    tokens: info.as_ref().and_then(|info| info.tokens),
+                    last_reply_model: info.as_ref().and_then(|info| info.last_reply_model.clone()),
                     title: info
                         .and_then(|info| info.title)
                         .filter(|_| super::agent_resolves_transcript_title(&history.provider)),
@@ -379,6 +398,17 @@ fn load_chat_history(
         history.errored = sample.errored;
         history.busy_subagents = sample.busy_subagents;
         history.busy_shells = sample.busy_shells;
+        // 对话模式可能没有 statusline 上报，用最近一次真实回复补齐；刚切换的模型仍优先。
+        history.model = history.model.or(sample.last_reply_model);
+        history.token_usage = sample.tokens.map(|t| meowo_protocol::ipc::TokenUsageDto {
+            input: t.input,
+            cache_read: t.cache_read,
+            cache_write: t.cache_write,
+            output: t.output,
+            last_prompt: t.last_prompt,
+            last_call_ms: t.last_call_ms,
+            cache_ttl_secs: t.cache_ttl_secs,
+        });
         // 侧栏/看板列表显示的是 transcript 里 claude 起的标题(live_item 覆盖 task_title),
         // DB 要等这一回合的 Stop hook 才同步。顶栏只读 DB 时首回合内两边对不上
         // (2026-11-04 手机实拍:顶栏是首条 prompt,侧栏已是 ai-title)。
@@ -446,7 +476,8 @@ fn load_chat_history(
     // 导出缓存换代（antigravity /rewind 后整份重导到新文件）或跨账号恢复后，旧页的字节上界同样失效；不能先按before读取再检查路径。
     let path_changed = prev.as_ref().is_some_and(|entry| entry.path != path);
     if let Some(end) = before.filter(|_| !path_changed) {
-        if let Some(window) = meowo_agent::read_chat_window(spec, &path, end, FIRST_PAGE_ITEMS) {
+        if let Some(mut window) = meowo_agent::read_chat_window(spec, &path, end, FIRST_PAGE_ITEMS) {
+            crate::mcp_receipts::upgrade_chat_items(session_id, &mut window.items);
             history.items = window.items;
             history.has_more = window.has_more;
             history.earliest = window.start;
@@ -494,7 +525,8 @@ fn load_chat_history(
             value: mode.value,
         })
         .collect();
-    let items = delta.items;
+    let mut items = delta.items;
+    crate::mcp_receipts::upgrade_chat_items(session_id, &mut items);
     // hasMore/earliest 只在整读（首读或 reset 重读）里有意义：首屏被裁成尾部一屏时，
     // start 指向保留窗口的首行字节（>0 = 前面还有更早历史），它就是向上翻页的上界。
     // 增量响应里这两字段前端不采信（earliest 恒置 0 防误用）。
@@ -611,6 +643,120 @@ pub(crate) fn ensure_journal_for(session_id: i64) {
     ensure_journal(session_id, spec, path.as_deref());
 }
 
+/// 对话日志里「已中断」的后台子任务，去 CLI 会话文件里找它后来到达的完成通知，找到就把结局补回日志
+/// （来由见 [`crate::journal::stranded_delegations`]）。对话页首开时在后台跑一次，改动照常推给界面。
+///
+/// 只读含这些调用 id 的行再交给插件解析，不整份解析；会话文件没变长就不重读（没找到结局的条目每次首开都还在）。
+/// 认结局只看插件给出的子任务结局：`running == 0` 才是结局，派出时的回执是 `running == 1`。
+pub(crate) fn reconcile_delegations(app: &tauri::AppHandle, session_id: i64) {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{Mutex, OnceLock};
+    static SCANNED: OnceLock<Mutex<HashMap<i64, u64>>> = OnceLock::new();
+
+    let (pending, has_running) = crate::journal::pending_delegations(session_id);
+    let calls: HashSet<String> = pending.into_iter().collect();
+    if calls.is_empty() {
+        return;
+    }
+    let Ok(store) = super::open_store(&super::db_path()) else { return };
+    let Ok(header) = store.session_header(session_id) else { return };
+    let Some(spec) = meowo_agent::by_id(&header.provider)
+        .and_then(|agent| agent.telemetry())
+        .and_then(|telemetry| telemetry.transcript())
+    else {
+        return;
+    };
+    let Some(path) = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id) else { return };
+    let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let scanned = SCANNED.get_or_init(Default::default);
+    // 只有全是历史已中断委派时才按文件长度跳过重读；仍有运行中的后台委派时需实时检查侧车终态。
+    if !has_running && scanned.lock().ok().and_then(|m| m.get(&session_id).copied()) == Some(len) {
+        return;
+    }
+    let Ok(text) = std::fs::read(&path) else { return };
+    let text = String::from_utf8_lossy(&text);
+    let mut ends = delegation_ends(spec, &text, &calls);
+    // 主会话里没有汇报通知的委派（例如未调用 send_message 直接结束的子代理），向侧车探测终态兜底。
+    for call_id in &calls {
+        if ends.contains_key(call_id) {
+            continue;
+        }
+        if let Some(probe) = meowo_agent::transcript::probe_subagent_state(spec, &path, call_id) {
+            let state = match probe.status.as_str() {
+                "completed" => Some(meowo_protocol::journal::JournalToolState::Completed),
+                "failed" => Some(meowo_protocol::journal::JournalToolState::Failed),
+                _ => None,
+            };
+            if let Some(state) = state {
+                ends.insert(call_id.clone(), crate::journal::DelegationEnd { state, text: String::new() });
+            }
+        }
+    }
+    if let Ok(mut m) = scanned.lock() {
+        m.insert(session_id, len);
+    }
+    if !ends.is_empty() {
+        crate::journal::settle_delegations(app, session_id, &ends);
+    }
+}
+
+/// 会话文件里这些委派的最后一个结局。
+///
+/// 被打断的子任务常被主 agent 用 SendMessage 续上（2026-12-09 实拍 4 个全是）：「被打断」的通知只带子代理 id，
+/// 续跑段的结局通知挂在 SendMessage 那次调用下。所以先从派出回执里认出每个委派的子代理 id（插件给的
+/// `task_id`），再把按调用 id 或子代理 id 挂上的结局都归给原委派，按出现顺序取最后一个。终端会话的界面
+/// 按同一个 `task_id` 归属（见 claude 插件 task_notification_result）。
+fn delegation_ends(
+    spec: &dyn meowo_agent::transcript::TranscriptSpec,
+    text: &str,
+    calls: &std::collections::HashSet<String>,
+) -> std::collections::HashMap<String, crate::journal::DelegationEnd> {
+    use meowo_agent::transcript::TranscriptEvent;
+    use meowo_protocol::journal::JournalToolState;
+    let results = |keys: &dyn Fn(&str) -> bool| -> Vec<(String, String, meowo_protocol::ipc::SubagentOutcome)> {
+        text.lines()
+            .filter(|line| keys(line))
+            .flat_map(|line| spec.parse_transcript_line(line))
+            .filter_map(|event| match event {
+                TranscriptEvent::ToolResult { tool_call_id: Some(call), text, subagent: Some(outcome), .. } => Some((call, text, outcome)),
+                _ => None,
+            })
+            .collect()
+    };
+    // 子代理 id → 原委派的调用 id。
+    let mut owner: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (call, _, outcome) in results(&|line| calls.iter().any(|c| line.contains(c.as_str()))) {
+        if let Some(task) = outcome.task_id.filter(|_| calls.contains(&call)) {
+            owner.insert(task, call);
+        }
+    }
+    let mut ends = std::collections::HashMap::new();
+    let mentioned = |line: &str| calls.iter().chain(owner.keys()).any(|k| line.contains(k.as_str()));
+    for (call, text, outcome) in results(&mentioned) {
+        if outcome.running > 0 {
+            continue;
+        }
+        let delegation = if calls.contains(&call) {
+            call
+        } else if let Some(c) = outcome.task_id.as_ref().and_then(|t| owner.get(t)) {
+            c.clone()
+        } else {
+            continue;
+        };
+        let state = if outcome.failed > 0 {
+            JournalToolState::Failed
+        } else if outcome.interrupted {
+            JournalToolState::Interrupted
+        } else {
+            JournalToolState::Completed
+        };
+        ends.insert(delegation, crate::journal::DelegationEnd { state, text });
+    }
+    // 最后仍是「被打断」的不用改：日志里本来就是已中断。
+    ends.retain(|_, end| end.state != JournalToolState::Interrupted);
+    ends
+}
+
 /// 不走 [`load_chat_history`] 的增量路径：侧车流是已经写完的独立文件，整读一次即可，
 /// 也不该让历史轮询顺带承担它的成本。
 fn load_subagent_transcript(
@@ -627,40 +773,77 @@ fn load_subagent_transcript(
         .and_then(|telemetry| telemetry.transcript())
         .ok_or("该 Agent 不提供结构化会话记录")?;
     let path = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id);
-    // 对话日志里的委派记着子线程 id（Codex 对话会话），直接按 id 读子线程，不回主会话文件里认委派。
-    let threads = journal_threads(session_id, tool_use_id);
-    if !threads.is_empty() {
-        let runs = meowo_agent::transcript::read_subagent_threads(spec, path.as_deref(), &threads);
-        return if runs.is_empty() { Err("找不到该子任务的记录".into()) } else { Ok(runs) };
-    }
-    let path = path.ok_or("找不到会话记录文件")?;
-    // Claude 对话会话的工具卡 id 是日志条目 id（`claude:tool:<tool_use id>`），会话文件里认的是原始 id。
-    // 不剥的话对话会话里展开子任务一律「找不到该子任务的记录」（2026-12-04 实拍）。
-    let tool_use_id = tool_use_id.strip_prefix("claude:tool:").unwrap_or(tool_use_id);
-    let runs = meowo_agent::transcript::read_subagent_chat(spec, &path, tool_use_id);
+    let locator = journal_locator(session_id, tool_use_id).unwrap_or_default();
+    // 子任务是独立的子会话（日志里记着子会话 id）：直接按 id 读，不回主会话文件里认委派。
+    let runs = if !locator.threads.is_empty() {
+        meowo_agent::transcript::read_subagent_threads(spec, path.as_deref(), &locator.threads)
+    } else {
+        let path = path.ok_or("找不到会话记录文件")?;
+        // 日志条目 id 和会话文件里的调用 id 不同时，定位里记着原始 id（不认的话对话会话里展开子任务
+        // 一律「找不到该子任务的记录」，2026-12-04 实拍）；终端会话的卡片 id 本来就是原始 id。
+        let call_id = locator.call_id.as_deref().unwrap_or(tool_use_id);
+        meowo_agent::transcript::read_subagent_chat(spec, &path, call_id)
+    };
     if runs.is_empty() {
         return Err("找不到该子任务的记录".into());
     }
     Ok(runs)
 }
 
-/// 日志里这条工具卡记下的子线程 id（input 里的 `receiverThreadIds`）。不是日志会话、没记的返回空。
-fn journal_threads(session_id: i64, tool_use_id: &str) -> Vec<String> {
-    if !crate::journal::imported(session_id) {
-        return Vec::new();
+/// 日志里这条工具卡记下的子任务定位（写日志的适配器按自家协议填的，见 `SubagentLocator`）。
+/// 不是日志会话、找不到这条、没记的返回 None。
+fn journal_locator(session_id: i64, tool_use_id: &str) -> Option<meowo_protocol::journal::SubagentLocator> {
+    journal_locators(session_id).remove(tool_use_id)
+}
+
+/// 探测用的定位：在跑的子任务每几秒探测一次，不能每次都把整段日志读出来（长对话几千条、还要持日志库的锁）。
+/// 定位在派活时就写定、之后不变，所以按（会话, 条目 id）记住；只有问到没记过的 id 时才读一次日志。
+/// 读过一次仍没有定位的 id 也记下（记成 None），免得它每次探测都触发整份重读。
+fn probe_locators(
+    session_id: i64,
+    ids: &[String],
+) -> std::collections::HashMap<String, meowo_protocol::journal::SubagentLocator> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Cache = HashMap<i64, HashMap<String, Option<meowo_protocol::journal::SubagentLocator>>>;
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let lookup = |cache: &Cache| -> Option<HashMap<String, meowo_protocol::journal::SubagentLocator>> {
+        let session = cache.get(&session_id)?;
+        let mut out = HashMap::new();
+        for id in ids {
+            if let Some(locator) = session.get(id)? {
+                out.insert(id.clone(), locator.clone());
+            }
+        }
+        Some(out)
+    };
+    if let Some(hit) = lookup(&cache.lock().unwrap_or_else(|e| e.into_inner())) {
+        return hit;
     }
-    let Ok(batch) = crate::journal::snapshot(session_id) else { return Vec::new() };
+    let mut fresh: HashMap<String, Option<_>> = journal_locators(session_id).into_iter().map(|(id, l)| (id, Some(l))).collect();
+    for id in ids {
+        fresh.entry(id.clone()).or_insert(None);
+    }
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    guard.insert(session_id, fresh);
+    lookup(&guard).unwrap_or_default()
+}
+
+/// 这条会话日志里所有派子代理工具卡的定位，按条目 id 索引。不是日志会话时为空。
+fn journal_locators(session_id: i64) -> std::collections::HashMap<String, meowo_protocol::journal::SubagentLocator> {
+    if !crate::journal::imported(session_id) {
+        return Default::default();
+    }
+    let Ok(batch) = crate::journal::snapshot(session_id) else { return Default::default() };
     batch
         .items
-        .iter()
-        .find(|item| item.id == tool_use_id)
-        .and_then(|item| match &item.body {
-            meowo_protocol::journal::JournalBody::ToolCall { input: Some(input), .. } => serde_json::from_str::<serde_json::Value>(input).ok(),
+        .into_iter()
+        .filter_map(|item| match item.body {
+            meowo_protocol::journal::JournalBody::ToolCall { subagent: Some(locator), .. } => Some((item.id, locator)),
             _ => None,
         })
-        .and_then(|v| v["receiverThreadIds"].as_array().cloned())
-        .map(|ids| ids.iter().filter_map(|id| id.as_str().map(str::to_string)).collect())
-        .unwrap_or_default()
+        .collect()
 }
 
 /// 实测若干条**未结**委派此刻的状态（用户展开进度面板时按需调用）。
@@ -695,15 +878,28 @@ fn probe_subagents(
     else {
         return Ok(probes);
     };
-    let Some(path) =
-        spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id)
-    else {
-        return Ok(probes);
-    };
+    let path = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id);
+    let locators = probe_locators(session_id, tool_use_ids);
     for tool_use_id in tool_use_ids {
-        if let Some(probe) = meowo_agent::transcript::probe_subagent_state(spec, &path, tool_use_id)
-        {
+        // 定位同展开子任务（load_subagent_transcript）：记着子会话 id 的按 id 读，其余按调用 id 在主会话文件里认。
+        let locator = locators.get(tool_use_id);
+        let probe = match locator.filter(|l| !l.threads.is_empty()) {
+            Some(l) => meowo_agent::transcript::probe_subagent_threads(spec, path.as_deref(), &l.threads),
+            None => {
+                let call_id = locator.and_then(|l| l.call_id.as_deref()).unwrap_or(tool_use_id);
+                path.as_deref().and_then(|p| meowo_agent::transcript::probe_subagent_state(spec, p, call_id))
+            }
+        };
+        if let Some(probe) = probe {
             probes.insert(tool_use_id.clone(), probe);
+        }
+    }
+    // 侧车实测发现已有后台子任务进入终态：异步回写日志（补齐状态与汇报正文），不阻塞本次探测返回。
+    if probes.values().any(|p| matches!(p.status.as_str(), "completed" | "failed"))
+        && crate::journal::imported(session_id)
+    {
+        if let Some(app) = crate::journal::app_handle() {
+            tauri::async_runtime::spawn_blocking(move || reconcile_delegations(&app, session_id));
         }
     }
     Ok(probes)
@@ -861,7 +1057,7 @@ pub(crate) async fn get_chat_history(
     let runtimes = state.session_runtimes.clone();
     let pty_live = state.ptys.is_active(session_id);
     let broker_approval = state.ptys.pending_approval(session_id).is_some();
-    let screen_sight = state.ptys.screen_states().get(&session_id).copied();
+    let screen_sight = state.ptys.status_screen_states().get(&session_id).copied();
     tauri::async_runtime::spawn_blocking(move || {
         load_chat_history(
             &db_path,
@@ -872,9 +1068,7 @@ pub(crate) async fn get_chat_history(
                 pty_live,
                 runtimes: runtimes.snapshot(),
                 broker_approval,
-                screen_state: screen_sight.map(|sight| sight.state),
-                screen_assumed: screen_sight.is_some_and(|sight| sight.fallback),
-                screen_blocked_kind: screen_sight.and_then(|sight| sight.blocked_kind),
+                screen_sight,
             },
             session_id,
             ChatRead {
@@ -891,7 +1085,7 @@ pub(crate) async fn get_chat_history(
 /// 宿主自己读一次会话此刻的状态与模式（排队的切换在回合结束时由宿主执行，不依赖前端开着这个会话，
 /// 做空复核 M3）。与 get_chat_history 同一组原料，只读不翻页。
 pub(crate) fn session_snapshot(state: &super::AppState, session_id: i64) -> Option<ChatHistory> {
-    let screen_sight = state.ptys.screen_states().get(&session_id).copied();
+    let screen_sight = state.ptys.status_screen_states().get(&session_id).copied();
     load_chat_history(
         &state.db_path,
         &state.chat_mtimes,
@@ -901,9 +1095,7 @@ pub(crate) fn session_snapshot(state: &super::AppState, session_id: i64) -> Opti
             pty_live: state.ptys.is_active(session_id),
             runtimes: state.session_runtimes.snapshot(),
             broker_approval: state.ptys.pending_approval(session_id).is_some(),
-            screen_state: screen_sight.map(|sight| sight.state),
-            screen_assumed: screen_sight.is_some_and(|sight| sight.fallback),
-            screen_blocked_kind: screen_sight.and_then(|sight| sight.blocked_kind),
+            screen_sight,
         },
         session_id,
         ChatRead {
@@ -927,7 +1119,49 @@ use meowo_agent::fsutil::{paste_root, PASTE_MAX_BYTES};
 /// 既避免同名互踩，附件条上又能显示原始文件名。扩展名过白名单（见
 /// [`PASTE_EXT_ALLOWLIST`]）：名单外一律追加 `.bin`，杜绝可执行文件借「粘贴」落盘。
 /// 附件缩略图能预览的图片扩展名（与前端 drafts.ts 的 IMAGE_EXTENSIONS 同一口径）。
-const PREVIEW_IMAGE_EXTS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+const PREVIEW_IMAGE_EXTS: [&str; 9] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico"];
+
+fn pasted_files_root() -> std::path::PathBuf {
+    meowo_agent::images::images_root().map(|root| root.with_file_name("attachments")).unwrap_or_else(paste_root)
+}
+
+fn reserve_paste(root: &Path, size: u64) -> Result<(), String> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::Instant;
+    type Usage = HashMap<std::path::PathBuf, (Instant, u64)>;
+    static CACHE: LazyLock<Mutex<Usage>> = LazyLock::new(Mutex::default);
+    let mut cache = CACHE.lock().map_err(|error| error.to_string())?;
+    let mut used = match cache.get(root) {
+        Some((stamp, used)) if stamp.elapsed().as_secs() < 300 => *used,
+        _ => {
+            std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
+            let mut total = 0;
+            for folder in std::fs::read_dir(root).map_err(|error| error.to_string())?.flatten() {
+                if folder.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    for file in std::fs::read_dir(folder.path()).into_iter().flatten().flatten() {
+                        total += file.metadata().map_or(0, |meta| meta.len());
+                    }
+                }
+            }
+            cache.insert(root.to_owned(), (Instant::now(), total));
+            total
+        }
+    };
+    used += size;
+    if used > 5 * 1024 * 1024 * 1024 {
+        cache.remove(root);
+        return Err("attachment/storage_full".into());
+    }
+    if let Some(entry) = cache.get_mut(root) {
+        entry.1 = used;
+    }
+    Ok(())
+}
+
+fn pasted_images_root() -> std::path::PathBuf {
+    meowo_agent::images::images_root().map(|root| root.join("pasted")).unwrap_or_else(paste_root)
+}
 
 /// 让这一张图能经 asset 协议预览：只放行这一个文件，不放开它所在的目录。
 ///
@@ -1037,7 +1271,10 @@ fn save_pasted_attachment_blocking(
     let safe = neutralize_paste_name(safe);
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = paste_root().join(format!("{}-{seq}", super::now_ms()));
+    let extension = Path::new(&safe).extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let root = if PREVIEW_IMAGE_EXTS.contains(&extension.as_str()) { pasted_images_root() } else { pasted_files_root() };
+    reserve_paste(&root, bytes.len() as u64)?;
+    let dir = root.join(format!("{}-{seq}", super::now_ms()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(safe);
     std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
@@ -1056,7 +1293,6 @@ const PASTE_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 
 /// 绝不阻塞启动、不打扰用户。
 pub(crate) fn spawn_paste_cleanup() {
     std::thread::spawn(|| {
-        cleanup_expired_under(&paste_root());
         cleanup_expired_under(&meowo_agent::fsutil::handoff_root());
         // 顺带扫掉数据目录里原子写留下的 tmp 残渣（`*.tmp.<pid>.<序号>`）。挂这条线程
         // 而不是另起一条:同为「启动期一次性的盘面回收」,跑完即散。只扫 ~/.meowo
@@ -1233,7 +1469,7 @@ fn capture_screen_region_blocking(generation: u64) -> Result<Option<String>, Str
 
 #[cfg(target_os = "macos")]
 fn capture_screen_region_blocking(_generation: u64) -> Result<Option<String>, String> {
-    let dir = paste_root().join(format!("{}-capture", super::now_ms()));
+    let dir = pasted_images_root().join(format!("{}-capture", super::now_ms()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("screenshot.png");
     // -i 交互框选，-x 不放快门声；用户按 Esc 时退出码 0 但不出文件。
@@ -1244,6 +1480,10 @@ fn capture_screen_region_blocking(_generation: u64) -> Result<Option<String>, St
         .status()
         .map_err(|e| format!("无法打开截图：{e}"))?;
     if status.success() && path.is_file() {
+        if let Err(error) = reserve_paste(&pasted_images_root(), path.metadata().map_err(|error| error.to_string())?.len()) {
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
+        }
         Ok(Some(path.to_string_lossy().into_owned()))
     } else {
         let _ = std::fs::remove_dir(&dir);
@@ -1263,9 +1503,10 @@ fn save_capture_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<String, St
     image
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
-    let dir = paste_root().join(format!("{}-capture", super::now_ms()));
+    let dir = pasted_images_root().join(format!("{}-capture", super::now_ms()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("screenshot.png");
+    reserve_paste(&pasted_images_root(), png.len() as u64)?;
     std::fs::write(&path, png).map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().into_owned())
 }
@@ -1304,172 +1545,42 @@ pub(crate) async fn clipboard_text() -> Result<Option<String>, String> {
     .map_err(|e| e.to_string())?
 }
 
-// ── 对话内容全文搜索 ─────────────────────────────────────────────────────────
-// transcript 不落库(库里只有 last_user_text/last_ai_text 摘要),全文搜索按活跃序
-// 扫最近会话的 transcript 文件(JSONL)。这是**显式动作**(前端点按钮触发,不随击键),
-// 扫描量有硬上限,一次点击的等待压在秒级以内。
-
-/// 全文搜索的一条命中:会话 + 命中处摘录。每会话至多一条——结果回答的是
-/// 「哪个会话聊过它」,不是列出每一处。
-#[derive(serde::Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct TranscriptSearchHit {
-    pub session_id: i64,
-    pub title: String,
-    pub project_name: String,
-    pub excerpt: String,
-}
-
-/// 扫描上限:最近活跃的会话数(活跃+已归档合并后)、单文件读取字节数、总命中数。
-const TRANSCRIPT_SEARCH_SESSIONS: usize = 200;
-const TRANSCRIPT_SEARCH_FILE_BYTES: u64 = 8 * 1024 * 1024;
-const TRANSCRIPT_SEARCH_MAX_HITS: usize = 30;
-/// 单行超过它就跳过:transcript 里的粘贴图片是整行 base64,扫它只有噪声没有价值。
-const TRANSCRIPT_SEARCH_LINE_BYTES: usize = 200 * 1024;
-
-/// ASCII 大小写折叠的子串查找。不用 `to_lowercase`:某些 Unicode 小写化会变字节长度,
-/// 偏移映射回原串有越界/断字风险;逐字节 ASCII 折叠对中文(多字节原样比较)天然正确。
-fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
-    let h = haystack.as_bytes();
-    let n = needle.as_bytes();
-    if n.is_empty() || h.len() < n.len() {
-        return None;
-    }
-    (0..=h.len() - n.len()).find(|&i| h[i..i + n.len()].eq_ignore_ascii_case(n))
-}
-
-/// 摘录:命中位置前后各 ~60 字节,按 char 边界收敛,粗略还原 JSON 转义。
-fn excerpt_around(line: &str, at: usize, len: usize) -> String {
-    let start_target = at.saturating_sub(60);
-    let end_target = (at + len + 60).min(line.len());
-    let start = (0..=start_target)
-        .rev()
-        .find(|&i| line.is_char_boundary(i))
-        .unwrap_or(0);
-    let end = (end_target..=line.len())
-        .find(|&i| line.is_char_boundary(i))
-        .unwrap_or(line.len());
-    let mut text = line[start..end]
-        .replace("\\n", " ")
-        .replace("\\t", " ")
-        .replace("\\\"", "\"");
-    if start > 0 {
-        text = format!("…{text}");
-    }
-    if end < line.len() {
-        text.push('…');
-    }
-    text
-}
-
-/// 逐行扫一个 transcript 文件,返回首个命中处的摘录。
-/// 在对话日志里找：消息正文、工具标题和输出，按显示顺序取第一处命中。
-fn search_journal_excerpt(session_id: i64, needle: &str) -> Option<String> {
-    use meowo_protocol::journal::JournalBody;
-    let batch = crate::journal::snapshot(session_id).ok()?;
-    batch.items.iter().find_map(|item| {
-        let texts: Vec<&str> = match &item.body {
-            JournalBody::Message { text, .. } => vec![text.as_str()],
-            JournalBody::ToolCall { title, output, .. } => [Some(title.as_str()), output.as_deref()].into_iter().flatten().collect(),
-            JournalBody::Status { text, .. } => vec![text.as_str()],
-            _ => Vec::new(),
-        };
-        texts.into_iter().find_map(|t| {
-            t.lines().find_map(|line| find_ignore_ascii_case(line, needle).map(|at| excerpt_around(line, at, needle.len())))
-        })
-    })
-}
-
-fn search_file_excerpt(path: &Path, needle: &str) -> Option<String> {
-    use std::io::{BufRead, BufReader, Read};
-    let file = std::fs::File::open(path).ok()?;
-    let reader = BufReader::new(file.take(TRANSCRIPT_SEARCH_FILE_BYTES));
-    for line in reader.lines() {
-        let Ok(line) = line else { break };
-        if line.len() > TRANSCRIPT_SEARCH_LINE_BYTES {
-            continue;
-        }
-        if let Some(at) = find_ignore_ascii_case(&line, needle) {
-            return Some(excerpt_around(&line, at, needle.len()));
-        }
-    }
-    None
-}
-
-fn search_transcripts_blocking(
-    db_path: &Path,
-    query: &str,
-) -> Result<Vec<TranscriptSearchHit>, String> {
-    let needle = query.trim();
-    if needle.is_empty() {
-        return Ok(Vec::new());
-    }
-    // 与列表同一口径：「显示外部会话」关着时搜不到外部会话（搜到了也点不开列表里的那一行）。
-    let store = super::open_store(db_path)?.hiding_external(super::session_query::list_hides_external());
-    // 活跃与已归档各取一批(用户找旧对话时它多半已被收纳),合并后按活跃序截断。
-    let mut sessions = Vec::new();
-    for filter in ["all", "archived"] {
-        sessions.extend(
-            store
-                .live_sessions(Some(filter), None, None, None, TRANSCRIPT_SEARCH_SESSIONS)
-                .map_err(|e| e.to_string())?,
-        );
-    }
-    sessions.sort_by_key(|row| std::cmp::Reverse(row.session.last_event_at));
-    sessions.truncate(TRANSCRIPT_SEARCH_SESSIONS);
-    let mut hits = Vec::new();
-    for row in sessions {
-        if hits.len() >= TRANSCRIPT_SEARCH_MAX_HITS {
-            break;
-        }
-        let Some(spec) = meowo_agent::by_id(&row.provider)
-            .and_then(|agent| agent.telemetry())
-            .and_then(|telemetry| telemetry.transcript())
-            .filter(|spec| spec.supports_chat())
-        else {
-            continue;
-        };
-        // 内容归对话日志管的对话会话：搜日志，不定位会话文件（OpenCode、Antigravity 的定位就是导出；
-        // Codex、Kimi 的会话文件可能已被挪走，日志里还在。redteam-3 N3）。
-        let journal_owned = writes_journal(&row.provider)
-            && crate::journal::imported(row.session.id)
-            && crate::session_settings::stored_selections_of(row.session.id)
-                .get(crate::terminal::CHAT_SESSION_MARKER)
-                .is_some_and(|ui| ui == "chat");
-        let excerpt = if journal_owned {
-            search_journal_excerpt(row.session.id, needle)
-        } else {
-            spec.resolve_transcript_path(None, row.cwd.as_deref(), &row.session.cc_session_id)
-                .and_then(|path| search_file_excerpt(&path, needle))
-        };
-        if let Some(excerpt) = excerpt {
-            hits.push(TranscriptSearchHit {
-                session_id: row.session.id,
-                title: row.task_title.clone(),
-                project_name: row.project_name.clone(),
-                excerpt,
-            });
-        }
-    }
-    Ok(hits)
-}
-
-#[tauri::command]
-pub(crate) async fn search_chat_transcripts(
-    state: State<'_, super::AppState>,
-    query: String,
-) -> Result<Vec<TranscriptSearchHit>, String> {
-    let db_path = state.db_path.clone();
-    tauri::async_runtime::spawn_blocking(move || search_transcripts_blocking(&db_path, &query))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-// `@` 文件补全不另起命令:复用 fsutil::search_project_files(名称+内容双搜,跳过
-// 依赖/构建目录),前端取其中的文件名命中。
-
 #[cfg(test)]
 mod tests {
+    /// 2026-12-09 实拍形状：后台派出 → 进程退出后补发 stopped（只带子代理 id）→ SendMessage 续上 →
+    /// 续跑段完成（tool-use-id 指向 SendMessage 那次调用）。结局要归回原委派。
+    #[test]
+    fn delegation_end_follows_the_resumed_agent() {
+        use meowo_protocol::journal::JournalToolState;
+        let spec = meowo_agent::by_id("claude").and_then(|a| a.telemetry()).and_then(|t| t.transcript()).unwrap();
+        let notify = |uuid: &str, tool: Option<&str>, status: &str, summary: &str| {
+            let tool = tool.map(|t| format!("<tool-use-id>{t}</tool-use-id>\n")).unwrap_or_default();
+            let content = format!("<task-notification>\n<task-id>a0ag</task-id>\n{tool}<status>{status}</status>\n<summary>{summary}</summary>\n</task-notification>");
+            serde_json::json!({"type":"user","uuid":uuid,"isSidechain":false,"origin":{"kind":"task-notification"},
+                "message":{"role":"user","content":content}}).to_string()
+        };
+        let launch = r#"{"type":"user","uuid":"l1","isSidechain":false,"message":{"role":"user","content":[{"tool_use_id":"toolu_orig","type":"tool_result","content":[{"type":"text","text":"Async agent launched successfully. (This tool result is internal metadata — never quote or paste any part of it, including the agentId below, into a user-facing reply.)\nagentId: a0ag (internal ID - do not mention to user.)"}]}]}}"#;
+        let calls: std::collections::HashSet<String> = ["toolu_orig".to_string()].into();
+
+        let stopped = [launch.to_string(), notify("n1", None, "stopped", "didn't finish")].join("\n");
+        assert!(super::delegation_ends(spec, &stopped, &calls).is_empty(), "只被打断过的维持已中断");
+
+        let resumed = [
+            launch.to_string(),
+            notify("n1", None, "stopped", "didn't finish"),
+            notify("n2", Some("toolu_send"), "completed", "Agent \"拆分地图\" finished"),
+        ]
+        .join("\n");
+        let ends = super::delegation_ends(spec, &resumed, &calls);
+        let end = ends.get("toolu_orig").expect("续跑段的结局归回原委派");
+        assert_eq!(end.state, JournalToolState::Completed);
+        assert_eq!(end.text, "Agent \"拆分地图\" finished");
+
+        // 别的子代理的通知不归过来。
+        let other = [launch.to_string(), notify("n3", Some("toolu_x"), "completed", "x").replace("a0ag", "zz99")].join("\n");
+        assert!(super::delegation_ends(spec, &other, &calls).is_empty());
+    }
+
     #[test]
     fn journal_ord_survives_the_earliest_encoding() {
         for ord in [-5_i64, 0, 1, 3000] {
@@ -1535,9 +1646,7 @@ mod tests {
                     pty_live,
                     broker_approval: false,
                     runtimes: Default::default(),
-                    screen_state: None,
-                    screen_assumed: false,
-                    screen_blocked_kind: None,
+                    screen_sight: None,
                 },
                 id,
                 ChatRead::default(),
@@ -1582,9 +1691,7 @@ mod tests {
                     pty_live: true,
                     broker_approval: false,
                     runtimes: Default::default(),
-                    screen_state: None,
-                    screen_assumed: false,
-                    screen_blocked_kind: None,
+                    screen_sight: None,
                 },
                 cli,
                 ChatRead { offset: 0, full, before: None },
@@ -1633,9 +1740,7 @@ mod tests {
                     pty_live,
                     broker_approval: false,
                     runtimes: Default::default(),
-                    screen_state: None,
-                    screen_assumed: false,
-                    screen_blocked_kind: None,
+                    screen_sight: None,
                 },
                 id,
                 ChatRead::default(),
@@ -1673,7 +1778,7 @@ mod tests {
         let path = save_pasted_attachment_blocking("shot.png".into(), data).unwrap();
         let path = std::path::PathBuf::from(path);
         assert_eq!(path.file_name().and_then(|n| n.to_str()), Some("shot.png"));
-        assert!(path.starts_with(std::env::temp_dir().join("meowo-paste")));
+        assert!(path.starts_with(meowo_agent::images::images_root().unwrap().join("pasted")));
         assert_eq!(std::fs::read(&path).unwrap(), b"png-bytes");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -1684,8 +1789,7 @@ mod tests {
         let data = base64::engine::general_purpose::STANDARD.encode(b"x");
         let path = save_pasted_attachment_blocking("..\\..\\evil.exe".into(), data).unwrap();
         let path = std::path::PathBuf::from(path);
-        // basename 化 + 过滤分隔符：无论名字长什么样，都只能落在 meowo-paste 里。
-        assert!(path.starts_with(std::env::temp_dir().join("meowo-paste")));
+        assert!(path.starts_with(super::pasted_files_root()));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -1779,7 +1883,9 @@ mod tests {
             errored: false,
             busy_subagents: 0,
             busy_shells: 0,
+            tokens: None,
             title: Some("ai 起的".into()),
+            last_reply_model: None,
             db_title: Some("首条 prompt".into()),
         };
         cache.put_sample(7, 1_000, sample);

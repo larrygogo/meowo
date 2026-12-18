@@ -25,13 +25,24 @@ describe("errors.ts sentinel 对账", () => {
     const files: string[] = [];
     collectRs(join(here, "../../src-tauri/src"), files);
     collectRs(join(here, "../../src-tauri/crates"), files);
+    const transport = readFileSync(join(here, "../mobile/transport.ts"), "utf8");
+    const directHost = readFileSync(join(here, "../direct/host.ts"), "utf8");
+    // 直连的空响应沿用手机桥按 HTTP 状态码拼出的错误名，两端都要有对应出处。
+    const httpTemplate = transport.match(/remote\/http_\$\{res\.status\}/)?.[0];
+    const statusErrors = Array.from(directHost.matchAll(/\b[45]\d\d\b/g), ([status]) =>
+      httpTemplate?.replace("${res.status}", status),
+    );
     const corpus =
       files.map((file) => readFileSync(file, "utf8")).join("\n") +
       readFileSync(join(here, "zh.ts"), "utf8") +
       // 远程桥的 `remote/<code>` sentinel 由前端传输层自产（7M-7），出处在这里。
-      readFileSync(join(here, "../mobile/transport.ts"), "utf8") +
+      transport + statusErrors.join("\n") +
+      readFileSync(join(here, "../direct/client.ts"), "utf8") +
+      readFileSync(join(here, "../direct/channel.ts"), "utf8") +
       // 原生composer保护在写入前由前端判定，仍复用结构化reason与双语映射。
       readFileSync(join(here, "../views/ChatWindow.tsx"), "utf8") +
+      // 写入前的判定随发送管线搬到 features/send/useSendPipeline。
+      readFileSync(join(here, "../features/send/useSendPipeline.ts"), "utf8") +
       readFileSync(join(here, "../views/chat/LeadPanel.tsx"), "utf8");
     const missing = ENTRIES.filter((entry) => !corpus.includes(entry.m)).map((entry) => entry.m);
     expect(missing).toEqual([]);

@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import type { GitDiffSummaryDto } from "../../api";
-import { ChangesView, FilesView, GitDiffView } from "./GitDiffView";
+import { ChangesView, FilesView } from "./GitDiffView";
+import { LegacyRemotePanel as GitDiffView } from "../../features/sidePanel/testing";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),

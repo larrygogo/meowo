@@ -2,7 +2,7 @@
 // 从 About.tsx 抽出（体量最大、最内聚，且已被 About.account.test.tsx 单独覆盖）。
 import { chatVersionOk } from "../sessionSurface";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { appConfirm } from "../../confirm";
+import { confirmAgentUpdate } from "../confirmAgentUpdate";
 import {
   listAllAgents,
   recheckAgents,
@@ -19,6 +19,7 @@ import {
   getAccounts,
   refreshUsage,
   refreshProfileUsage,
+  savedProfileUsage,
   checkProviderHooks,
   repairProviderHooks,
   logoutAgent,
@@ -28,7 +29,6 @@ import {
   openInstallLog,
   checkAgentUpdates,
   installedAgentVersions,
-  getLiveSessionsPage,
   type AgentUpdateInfo,
   type ProviderAccountPayload,
   type ProviderUsage,
@@ -50,7 +50,9 @@ import { useSettingsState } from "./state";
 import { agentSurface, globalSurface, withAgentSurface } from "../sessionSurface";
 import { RelayAccess } from "./RelayAccess";
 import { ProfileList } from "./ProfileAccounts";
-import { fmtResetIn, laneLabel, renderNote, usageFailure, usageFailureText, usageTone, type UsageFailure } from "../usage/usageView";
+import { ApiTokenUsage } from "../usage/ApiTokenUsage";
+import { InfoTip } from "./InfoTip";
+import { fmtResetIn, fmtUpdatedAt, laneLabel, renderNote, usageFailure, usageFailureText, usageTone, type UsageFailure } from "../usage/usageView";
 import { profileLabel, sameAccountName } from "../../profileLabel";
 import { useTauriEvent } from "../../hooks/useTauriEvent";
 import { ACTIVE_PROFILE_CHANGED } from "../island/useIslandUsage";
@@ -120,7 +122,7 @@ function UsageBar({ lane, label }: { lane: UsageLane; label: string }) {
 
 // 单个 provider 卡片：安装/登录/用量三态。已装且登录 = 现有账号信息 + 用量泳道 + 刷新按钮 + 贴纸显示开关；
 // 已装未登录 = 提示语；未装 = 一键安装按钮。
-function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, hookToggle = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, installMode = "app", homepage = null, onRecheck, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null, embedded = false, part, headExtra, onGoLogin }: {
+function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, supportsApiProfiles = false, apiModelOptional = false, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, hookToggle = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, installMode = "app", homepage = null, onRecheck, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null, embedded = false, part, headExtra, onGoLogin }: {
   provider: AgentId;
   /** 展示名，来自后端 list_agents()（产品名，不翻译）。 */
   name: string;
@@ -149,6 +151,10 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
    * 不能靠「列表只有一条」推断——那与「只建了默认账号」长得一模一样。
    */
   supportsProfiles: boolean;
+  /** 账号列表能添加 API 账号（后端 supports_api_profiles）；此时不再给全局「接入方式」。 */
+  supportsApiProfiles?: boolean;
+  /** API 账号的模型能否留空（后端 api_model_optional）。 */
+  apiModelOptional?: boolean;
   /**
    * 切账号时该 agent 的会话能否跟着搬到新账号（后端 `moves_sessions_across_accounts`，
    * ＝插件声明了 `CrossAccountSession`）。true → 切换后可把运行中的会话重启到新账号；
@@ -228,8 +234,18 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
     const request = ++profileRequest.current;
     setProfileRefreshing(true);
     setProfileErr(null);
+    // 先摆上次成功的数字和时刻：账号在用不便刷新、或刷新失败时，卡片接着显示它，失败原因写在下面。
+    let fresh = false;
+    savedProfileUsage(provider, profile.id)
+      .then((saved) => {
+        if (fresh || !saved || profileRequest.current !== request) return;
+        setProfileUsage((cur) => cur ?? saved.usage);
+        setProfileUpdatedAt((cur) => cur ?? saved.fetchedAt);
+      })
+      .catch(() => {});
     refreshProfileUsage(provider, profile.id)
       .then((next) => {
+        fresh = true;
         if (profileRequest.current !== request) return;
         setProfileUsage(next);
         setProfileUpdatedAt(Date.now());
@@ -256,6 +272,13 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
     setProfileUsage(null);
     setProfileErr(null);
     setProfileUpdatedAt(null);
+    // API 账号没有官方额度，不发请求。
+    if (profile.api) {
+      profileRequest.current += 1;
+      setProfileRefreshing(false);
+      setProfileErr({ kind: "unsupported" });
+      return;
+    }
     loadProfileUsage(profile);
   };
   const profilesChanged = () => {
@@ -279,6 +302,12 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
     setProfileRefreshing(false);
     setProfileUpdatedAt(null);
   });
+  /** 要显示 token 用量的 API 账号：正在看的那个，或没在看别的时的当前账号。 */
+  const tokenProfile: { id: string; label: string } | null = viewingProfile
+    ? viewingProfile.api && viewingProfile.id ? { id: viewingProfile.id, label: profileLabel(viewingProfile, t) } : null
+    : payload?.active_is_api && payload.active_profile_id
+      ? { id: payload.active_profile_id, label: payload.active_profile_name || payload.active_profile_id }
+      : null;
   const shownUsage = viewingProfile ? profileUsage : usage;
   const shownErr = viewingProfile ? profileErr : err;
   const shownRefreshing = viewingProfile ? profileRefreshing : refreshing;
@@ -434,27 +463,9 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
     </button>
   );
 
-  // 「更新」= 重跑幂等安装（五条安装通道装的都是 latest）。仿 U0-12：重装前先看该 provider
-  // 有没有活跃托管会话——更新会重拉 agent 本体，正在跑的会话可能当场出事，n>0 必须过危险
-  // 确认（主按钮说后果）；查询失败按 0 处理，不挡流程。busy 态复用安装中的转圈+取消，不另造。
   const startUpdate = async () => {
     if (installState === "installing") return;
-    let managed = 0;
-    try {
-      const page = await getLiveSessionsPage("all", null, null, 200);
-      managed = page.items.filter((l) => l.connected && l.pty_managed && l.provider === provider).length;
-    } catch {
-      /* 查询失败按 0 处理，不挡更新 */
-    }
-    if (managed > 0) {
-      const ok = await appConfirm(t.account.updateConfirm(managed), {
-        title: t.account.update,
-        danger: true,
-        confirmLabel: t.account.update,
-      });
-      if (!ok) return;
-    }
-    onStartInstall();
+    if (await confirmAgentUpdate([provider], t)) onStartInstall();
   };
 
   /** 拉起交互式登录。成功 spawn 后不清 busy——等 login-done（或 5 分钟超时 / 用户取消）才落回。 */
@@ -548,11 +559,16 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   const relayEnabled = settings?.relay?.per_agent[provider]?.enabled ?? payload?.relay_enabled ?? false;
   // 有账号列表时，登录 / 退出都在列表的卡片上做（照 Orca：只有一处入口）。之前卡片头和列表各一套同名按钮，
   // 头部那套作用于「当前活跃账号」，用户分不清点的是哪个账号。
-  const listsProfiles = isInstalled && supportsProfiles && !relayEnabled;
-  const isLoggedIn = isInstalled && ((acc != null && !acc.login_expired) || relayEnabled);
+  // 只能建 API 账号的家（antigravity）也列：系统默认 + API 账号。
+  const listsProfiles = isInstalled && (supportsProfiles || supportsApiProfiles) && !relayEnabled;
+  // 当前账号是 API 账号：没有登录态，但能用；卡头不报「未登录」，也不显示官方额度。
+  const apiActive = isInstalled && !relayEnabled && (payload?.active_is_api ?? false);
+  const isLoggedIn = isInstalled && ((acc != null && !acc.login_expired) || relayEnabled || apiActive);
   // 无账号概念的 agent：已装即到此为止——它没有「登录」这回事，所以不报「未登录」、也不给登录按钮。
   const statusBadge = relayEnabled
     ? t.account.relayBadge
+    : apiActive
+    ? null
     : !isInstalled
     ? installed === false
       ? t.account.notInstalled
@@ -565,6 +581,8 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   // 回退链兜住没有邮箱的登录方式（如 codex 的 API key，只有 login_label）。
   const desc = relayEnabled
     ? t.account.relayActive
+    : apiActive
+    ? t.account.apiActive
     : isLoggedIn
     ? acc?.email ?? acc?.display_name ?? acc?.login_label ?? ""
     : installed === false
@@ -831,7 +849,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
 
       {/* 未安装时不给「接入方式」——还没有可运行的 agent，配官方账号还是中转都无从谈起，
           先把它装上。装好后这一段才出现。 */}
-      {showAccount && isInstalled && relay && (
+      {showAccount && isInstalled && relay && !supportsApiProfiles && (
         <RelayAccess
           agent={{ id: provider, display_name: name, relay }}
           settings={settings}
@@ -927,7 +945,17 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
       )}
 
 
-      {showAccount && (isLoggedIn || viewingProfile) && !relayEnabled && (
+      {/* API 账号没有官方额度：换成按会话日志统计的 token 用量。 */}
+      {showAccount && !relayEnabled && tokenProfile && (
+        <ApiTokenUsage
+          provider={provider}
+          profile={tokenProfile.id}
+          title={t.account.usageFor(tokenProfile.label)}
+          scopeTip={<InfoTip tip={t.account.tokenScopeTip} />}
+          agentName={name}
+        />
+      )}
+      {showAccount && ((isLoggedIn && !apiActive) || viewingProfile) && !relayEnabled && !tokenProfile && (
         <div className="provider-usage">
           <div className="usage-bar-head">
             <span className="usage-card-title">{viewingProfile ? t.account.usageFor(profileLabel(viewingProfile, t)) : t.account.quota}</span>
@@ -935,7 +963,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
                 「要不要现在跑大任务」依据的可能是十几分钟前的额度。 */}
             {shownUpdatedAt != null && (
               <span className="usage-updated">
-                {t.account.usageUpdatedAt(new Intl.DateTimeFormat(t.locale, { hour: "numeric", minute: "2-digit" }).format(shownUpdatedAt))}
+                {fmtUpdatedAt(shownUpdatedAt, t)}
               </span>
             )}
             <button className="icon-btn" data-tip={t.account.refresh} aria-label={t.account.refresh} disabled={shownErr?.kind === "unsupported" || (!viewingProfile && !(payload?.usage_supported ?? false) && !shownUsage)} {...busyProps(shownRefreshing, () => viewingProfile ? loadProfileUsage(viewingProfile) : onRefresh())}>
@@ -955,7 +983,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
               )}
             </>
           ) : (!viewingProfile && !(payload?.usage_supported ?? false)) || shownErr?.kind === "unsupported" ? (
-            <div className="usage-stale">{t.account.usageUnsupported}</div>
+            <div className="usage-stale">{viewingProfile?.api ? t.account.apiNoQuota : t.account.usageUnsupported}</div>
           ) : shownErr ? (
             <div className="usage-stale">{usageFailureText(shownErr, t, name)}</div>
           ) : (
@@ -1023,7 +1051,7 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
 
 
     </div>
-    {/* 多账号：已装且支持时才给。不支持的（antigravity）连列表都不显示——它只有一个账号，
+    {/* 多账号：已装且支持（登录账号或 API 账号）时才给。两样都不支持的连列表都不显示——
         列一个孤零零的「默认账号」除了占地方没有任何信息。
         中转模式下也不给：账号列表管的是官方登录身份，中转与之互斥，列出来只会误导。 */}
     {showAccount && listsProfiles && (
@@ -1047,6 +1075,10 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
         loginState={loginState}
         onStartLogin={onStartLogin}
         onCancelLogin={onCancelLogin}
+        apiRelay={supportsApiProfiles ? relay ?? null : null}
+        apiModelOptional={apiModelOptional}
+        loginProfiles={supportsProfiles}
+        supportsLogin={supportsLogin}
       />
     )}
     </>
@@ -1357,6 +1389,8 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
       supportsLogout={cur.supports_logout}
       supportsApiKeyLogin={cur.supports_api_key_login ?? false}
       supportsProfiles={cur.supports_profiles}
+      supportsApiProfiles={cur.supports_api_profiles ?? false}
+      apiModelOptional={cur.api_model_optional ?? false}
       movesSessionsAcrossAccounts={cur.moves_sessions_across_accounts ?? false}
       profileShares={cur.profile_shares ?? []}
       supportsContext={cur.supports_context ?? true}

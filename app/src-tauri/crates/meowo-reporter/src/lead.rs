@@ -14,6 +14,7 @@
 //! - guard（PreToolUse，仅 Claude）：lead-redteam 只许写任务目录 agents/ 下的审查报告，见 [`guard`]。
 
 pub mod command;
+pub mod lint;
 mod guard;
 mod reply;
 pub mod migrate;
@@ -533,6 +534,7 @@ fn clear_hint(data: &Value, cwd: Option<&str>) -> Option<String> {
 }
 
 fn session_context(task: &Path, sid: &str) -> Option<String> {
+    use meowo_protocol::quoted::fence_material;
     let phase = phase_of(task);
     if phase == "done" {
         return None;
@@ -560,16 +562,24 @@ fn session_context(task: &Path, sid: &str) -> Option<String> {
             "[lead] 这个项目有进行中的任务：{}（phase: {phase}）。如果用户这次说的事与它有关，就按 lead skill 的流程继续推进，不要等用户说“继续”；无关就正常处理用户的请求。",
             task.display()
         ),
-        format!("## SPEC.md（开头）\n{}", truncate(&read_text(&task.join("SPEC.md"), false), 600)),
+        // 任务文件的摘录包成参考资料（meowo_protocol::quoted）：它们是 Agent 自己或子代理写的，可能抄进了网页、
+        // 日志里的话；要求以用户这次说的和 lead skill 为准。
+        format!("## SPEC.md（开头）\n{}", fence_material("the task's SPEC.md (start)", &truncate(&read_text(&task.join("SPEC.md"), false), 600))),
         format!(
             "## 未通过的验收项（{}/{}）\n{}{}",
             agent_n,
             live,
-            if fail.is_empty() { "  无".to_owned() } else if agent_n > fail.len() { format!("{}\n  …另有 {} 条，完整清单见 acceptance.json", fail.join("\n"), agent_n - fail.len()) } else { fail.join("\n") },
+            // 验收项的文字也是 Agent 写进任务文件的，同样包成资料；条数和 leader 那行是 Meowo 自己算的，放外面。
+            if fail.is_empty() {
+                "  无".to_owned()
+            } else {
+                let more = if agent_n > fail.len() { format!("\n  …另有 {} 条，完整清单见 acceptance.json", agent_n - fail.len()) } else { String::new() };
+                format!("{}{more}", fence_material("the task's unfinished acceptance items", &fail.join("\n")))
+            },
             if leader_n > 0 { format!("\n  另有 {leader_n} 条待 leader 验收（by: leader），不用你勾，关卡 C 接受时会勾上") } else { String::new() }
         ),
-        format!("## progress.md（最近几行）\n{}", tail(&read_text(&task.join("progress.md"), true), 500)),
-        format!("## decisions.md（最近部分）\n{}", tail(&read_text(&task.join("decisions.md"), true), 400)),
+        format!("## progress.md（最近几行）\n{}", fence_material("the task's progress.md (end)", &tail(&read_text(&task.join("progress.md"), true), 500))),
+        format!("## decisions.md（最近部分）\n{}", fence_material("the task's decisions.md (end)", &tail(&read_text(&task.join("decisions.md"), true), 400))),
     ];
     if acceptance_unavailable {
         parts[2] = "## 验收清单不可读\nacceptance.json 缺失、损坏或超过 4MiB 读取上限；无法判断未完成项，不代表验收通过。请核对文件，精简内嵌内容并保留证据引用。".into();
@@ -623,8 +633,11 @@ fn claim(data: &Value, registry: &Path) -> Option<String> {
         return Some(json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": hint}}).to_string());
     }
     record_owner(&task, sid, registry);
-    let hint = misplaced_hint(&task, cwd.as_deref()?)?;
-    Some(json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": hint}}).to_string())
+    let hints: Vec<String> = [cwd.as_deref().and_then(|c| misplaced_hint(&task, c)), acceptance_hint(&task)].into_iter().flatten().collect();
+    if hints.is_empty() {
+        return None;
+    }
+    Some(json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": hints.join("\n\n")}}).to_string())
 }
 
 /// 面板拿来找任务的工作目录：Meowo 库里这个会话的 cwd（对话窗把它传给 lead_task_snapshot）。
@@ -737,7 +750,13 @@ fn record_owner(task: &Path, sid: &str, registry: &Path) {
     let registry_map = match read_checked(registry) {
         Ok(raw) => match serde_json::from_str::<Value>(&raw) {
             Ok(Value::Object(map)) => map,
-            _ => return,
+            // 内容坏了（断电留下的整片 NUL、半截 JSON）：原样挪开留作取证，从空表重建，其他会话下次认领时补回自己那条。
+            // 不能像读不出那样直接返回：实拍 2026-12-09 意外断电后登记表成了整片 NUL，此后每次认领都在这里返回、
+            // `.owner` 也不写，新建的任务全部无主，所有会话的 Lead 面板都看不到。
+            _ => {
+                let _ = std::fs::rename(registry, registry.with_extension("json.corrupt"));
+                serde_json::Map::new()
+            }
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
         Err(_) => return,
@@ -755,8 +774,16 @@ fn record_owner(task: &Path, sid: &str, registry: &Path) {
                                                     // 先写临时文件再 rename：直接 write 会先截断，并发认领时别的会话可能读到空表再写回，
                                                     // 把其他会话的映射冲掉（做空审查第二轮 L1）。
     let tmp = registry.with_extension(format!("tmp{}", std::process::id()));
-    if std::fs::write(&tmp, serde_json::to_string(&reg).unwrap_or_default()).is_ok() {
+    // 改名前先落盘：只 write 不 sync 时，断电可能留下「改名生效、内容还没写进去」的整片 NUL。
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        use std::io::Write;
+        f.write_all(serde_json::to_string(&reg).unwrap_or_default().as_bytes())?;
+        f.sync_all()
+    });
+    if written.is_ok() {
         let _ = std::fs::rename(&tmp, registry);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -1182,7 +1209,7 @@ fn stop_inner(data: &Value, registry: &Path, evidence: Option<&TurnEvidence>) ->
 // ---------------- 关卡（gate.json）与快照 ----------------
 
 use meowo_protocol::ipc::{
-    LeadCheckDto, LeadGateAnswerDto, LeadGateDto, LeadGateOptionDto, LeadTaskDto,
+    LeadCheckDto, LeadGateAnswerDto, LeadGateDto, LeadGateOptionDto, LeadGateQuestionDto, LeadOutputDto, LeadTaskDto,
 };
 
 /// A 确认规格 / B 拍板单向门 / C 看证据验收 / D 需要授权或亲手操作 / Q 访谈提问。
@@ -1209,11 +1236,31 @@ pub fn read_gate_checked(task: &Path) -> Result<Option<LeadGateDto>, String> {
         return publication::read(task);
     }
     match read_checked(&task.join("gate.json")) {
-        Ok(raw) => parse_gate(raw.trim_start_matches('\u{feff}')).map(Some).ok_or("lead/gate_invalid".into()),
+        Ok(raw) => {
+            let gate = parse_gate(raw.trim_start_matches('\u{feff}')).ok_or("lead/gate_invalid")?;
+            // 没有发布记录时，没有签收回执的 pending C 只可能是还没发布的草稿：旧路径永远不能接受它
+            // （要回执），展示出来用户点「通过」只会被拒（2026-12-08 用户截图：草稿被当成「旧版验收卡」）。
+            // 面板、终端回复、等待器、防休眠都经这里读，一处挡住。
+            if is_unpublished_review(task, &gate)? { return Ok(None); }
+            Ok(Some(gate))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) if error.to_string() == "lead/file_too_large" => Err("lead/file_too_large".into()),
         Err(_) => Err("lead/gate_unreadable".into()),
     }
+}
+
+/// 未初始化任务里、没有签收回执的 pending C：草稿，不是能作答的卡。
+fn is_unpublished_review(task: &Path, gate: &LeadGateDto) -> Result<bool, String> {
+    Ok(gate.kind == "C" && gate.status == "pending" && read_receipt(task, &gate.id)?.is_none())
+}
+
+/// 未初始化任务里那张还没发布的 C 草稿的 id（没有就 None）。按 id 找卡找不到时用它区分「草稿」与「卡没了」。
+fn unpublished_review_id(task: &Path) -> Option<String> {
+    if publication::exists(task) { return None; }
+    let raw = read_checked(&task.join("gate.json")).ok()?;
+    let gate = parse_gate(&raw)?;
+    is_unpublished_review(task, &gate).ok()?.then_some(gate.id)
 }
 
 pub(crate) fn parse_gate(raw: &str) -> Option<LeadGateDto> {
@@ -1248,29 +1295,98 @@ pub(crate) fn parse_gate(raw: &str) -> Option<LeadGateDto> {
         answer,
         review: v.get("review").and_then(|value| serde_json::from_value(value.clone()).ok()),
         version: Some(gate_version(&v)),
+        questions: v
+            .get("questions")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|q| serde_json::from_value::<LeadGateQuestionDto>(q.clone()).ok()).collect())
+            .unwrap_or_default(),
     })
+}
+
+/// 多题关卡答复里固定的 choice。
+pub const ANSWERS_CHOICE: &str = "answers";
+/// 一道题自己写的答复上限（字符）。
+const ANSWER_TEXT_LIMIT: usize = 2000;
+
+/// 答复是否属于这张卡。卡片、终端回复、发布记录三条作答路径共用这一处（原先两处各写一遍）。
+/// - A、C、D：固定选项；只有 C 驳回能带逐项意见，且只认冻结范围里的验收项。
+/// - B、Q 有多道题：choice 为 `answers`，逐题的选项必须是那道题的，没写到的题即跳过，但至少答一题。
+/// - B、Q 单题（旧卡）：选项 id；Q 另可选 other 只写意见。
+pub(crate) fn answer_valid(gate: &LeadGateDto, answer: &LeadGateAnswerDto) -> bool {
+    if !answer.check_notes.is_empty() {
+        let Some(review) = gate.review.as_ref().filter(|_| gate.kind == "C" && answer.choice == "reject") else { return false };
+        let mut seen = std::collections::HashSet::new();
+        if !answer.check_notes.iter().all(|n| !n.note.trim().is_empty() && seen.insert(n.id.as_str()) && review.checks.iter().any(|c| c.id == n.id)) {
+            return false;
+        }
+    }
+    if !gate.questions.is_empty() {
+        if answer.choice != ANSWERS_CHOICE || answer.answers.is_empty() { return false; }
+        let mut seen = std::collections::HashSet::new();
+        return answer.answers.iter().all(|a| {
+            let Some(q) = gate.questions.iter().find(|q| q.id == a.question) else { return false };
+            seen.insert(a.question.as_str())
+                && (a.choice.is_empty() || q.options.iter().any(|o| o.id == a.choice))
+                && (!a.choice.is_empty() || !a.text.trim().is_empty())
+                && a.text.chars().count() <= ANSWER_TEXT_LIMIT
+        });
+    }
+    if !answer.answers.is_empty() { return false; }
+    match fixed_choices(&gate.kind) {
+        Some(fixed) => fixed.contains(&answer.choice.as_str()),
+        // Q 是访谈：开放式问题常常没有合适的选项，允许选 other 只写意见（意见必填）。agent 自己写了 id 为
+        // other 的选项时，它就是普通选项（前端也不再追加「其他」）。
+        None if gate.kind == "Q" && answer.choice == "other" && !gate.options.iter().any(|o| o.id == "other") => {
+            !answer.note.trim().is_empty()
+        }
+        None => gate.options.iter().any(|o| o.id == answer.choice),
+    }
+}
+
+/// 写给 agent 的答复正文：多题逐题列出（题目 → 答案），没答的写「跳过」；验收逐项意见逐条列出。
+pub fn describe_answer(gate: &LeadGateDto, answer: &LeadGateAnswerDto) -> String {
+    let mut out = if gate.questions.is_empty() {
+        format!("选择 {}", answer.choice)
+    } else {
+        let lines: Vec<String> = gate.questions.iter().enumerate().map(|(i, q)| {
+            let reply = answer.answers.iter().find(|a| a.question == q.id);
+            let picked = reply.and_then(|a| q.options.iter().find(|o| o.id == a.choice));
+            let text = reply.map(|a| a.text.trim()).filter(|t| !t.is_empty());
+            let said = match (picked, text) {
+                (Some(o), Some(t)) => format!("选 {}（{}），补充：{t}", o.id, o.label),
+                (Some(o), None) => format!("选 {}（{}）", o.id, o.label),
+                (None, Some(t)) => format!("自己写：{t}"),
+                (None, None) => "跳过".to_owned(),
+            };
+            format!("第 {} 题「{}」（{}）→ {said}", i + 1, q.prompt, q.id)
+        }).collect();
+        format!("逐题作答：{}", lines.join("；"))
+    };
+    if !answer.check_notes.is_empty() {
+        let notes: Vec<String> = answer.check_notes.iter().map(|n| format!("{}：{}", n.id, n.note.trim())).collect();
+        out.push_str(&format!("；逐项意见：{}", notes.join("；")));
+    }
+    out
 }
 
 /// 带上任务目录与已发布版本，避免多个任务或重复投递时消费另一份决定。
 pub fn answer_message(task: &Path, g: &LeadGateDto) -> String {
-    let (choice, note) = g
-        .answer
-        .as_ref()
-        .map(|a| (a.choice.as_str(), a.note.as_str()))
-        .unwrap_or(("", ""));
-    let note = if note.trim().is_empty() {
+    let empty = LeadGateAnswerDto::default();
+    let answer = g.answer.as_ref().unwrap_or(&empty);
+    let choice = describe_answer(g, answer);
+    let note = if answer.note.trim().is_empty() {
         String::new()
     } else {
-        format!("，意见：{note}")
+        format!("，意见：{}", answer.note)
     };
     if publication::exists(task) {
         return format!(
-            "[lead] leader 已在 Meowo 里回答关卡 {}（{}）：选择 {choice}{note}。任务目录：{}。关卡 id：{}，版本：{}。按 Lead 技能的 reporter 命令先查询 status 核对这份已发布答复，把答复记进 decisions.md，再用 consume 指定同一任务、id 和版本确认接手，随后按答复继续。不要修改 gate.json 或发布状态文件来消费答复。",
+            "[lead] leader 已在 Meowo 里回答关卡 {}（{}）：{choice}{note}。任务目录：{}。关卡 id：{}，版本：{}。按 Lead 技能的 reporter 命令先查询 status 核对这份已发布答复，把答复记进 decisions.md，再用 consume 指定同一任务、id 和版本确认接手，随后按答复继续。不要修改 gate.json 或发布状态文件来消费答复。",
             g.kind, g.title, task.display(), g.id, g.version.as_deref().unwrap_or("")
         );
     }
     format!(
-        "[lead] leader 已在 Meowo 里回答关卡 {}（{}）：选择 {choice}{note}。任务目录：{}。读这个目录里的 gate.json 确认，把答复记进 decisions.md，把 gate.json 的 status 改成 consumed，然后按答复继续。",
+        "[lead] leader 已在 Meowo 里回答关卡 {}（{}）：{choice}{note}。任务目录：{}。读这个目录里的 gate.json 确认，把答复记进 decisions.md，把 gate.json 的 status 改成 consumed，然后按答复继续。",
         g.kind,
         g.title,
         task.display()
@@ -1352,26 +1468,16 @@ pub fn answer_gate_checked(task: &Path, gate_id: &str, answer: &LeadGateAnswerDt
     }
     // 选项必须是这个关卡的：A 只有 confirm/revise，C 只有 accept/reject，B 是 agent 写的方案 id
     // （做空审查第二轮 L5）。
-    let valid = match fixed_choices(&g.kind) {
-        Some(fixed) => fixed.contains(&answer.choice.as_str()),
-        // Q 是访谈：开放式问题常常没有合适的选项，允许选 other 只写意见（意见必填）。agent 自己写了 id 为
-        // other 的选项时，它就是普通选项（前端也不再追加「其他」）。
-        None if g.kind == "Q"
-            && answer.choice == "other"
-            && !g.options.iter().any(|o| o.id == "other") =>
-        {
-            !answer.note.trim().is_empty()
-        }
-        None => g.options.iter().any(|o| o.id == answer.choice),
-    };
-    if !valid {
+    if !answer_valid(&g, answer) {
         return Err("lead/gate_bad_choice".into());
     }
+    // 没有回执的 pending C 是还没发布的草稿（读关卡时已藏起来），不是旧卡：通过、驳回都不收，
+    // 单独报，卡片据此重读（做空审查第 2 轮 L2：原先只拦通过，驳回会写进用户看不见的草稿）。
+    if g.kind == "C" && receipt.is_none() { return Err("lead/gate_unpublished".into()); }
     if accepts_c {
         if version.is_none() {
             return Err("lead/review_reload".into());
         }
-        if receipt.is_none() { return Err("lead/review_reissue".into()); }
         let review = g.review.as_ref().ok_or("lead/review_reissue")?;
         if review.revision.trim().is_empty() {
             return Err("lead/review_changed".into());
@@ -1463,6 +1569,54 @@ fn review_checks_raw(raw: &str) -> Result<Vec<LeadCheckDto>, String> {
         }
         Ok(LeadCheckDto { id, check, passes: item.get("passes") == Some(&Value::Bool(true)), waived: waived(item).map(str::to_owned), leader: needs_leader(item), blocked: blocked(item).map(str::to_owned), evidence: item.get("evidence").filter(|value| !value.is_null()).map(|value| serde_json::from_value(value.clone()).map_err(|_| "lead/acceptance_invalid")).transpose()? })
     }).collect()
+}
+
+/// 验收清单哪里不合格式，写成给 agent 看的一句话（指到第几条、哪个字段、解析器原话）；合格返回 None。
+/// 面板对坏清单只能整份拒绝，用户看到的是「格式有误」，还得自己去找 agent 转述（2026-12-10 用户截图：
+/// 一条 evidence 写成了字符串，整份清单作废、关卡发不出去）。写入当下就把具体问题告诉 agent，让它自己改。
+fn acceptance_problem(raw: &str) -> Option<String> {
+    let items: Vec<Value> = match serde_json::from_str::<Value>(raw) {
+        Err(error) => return Some(format!("不是合法的 JSON（{error}）")),
+        Ok(Value::Array(items)) => items,
+        Ok(_) => return Some("顶层必须是数组".into()),
+    };
+    let mut ids = std::collections::HashSet::new();
+    for (index, item) in items.iter().enumerate() {
+        let n = index + 1;
+        let id = item.get("id").map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string())).unwrap_or_default();
+        if id.trim().is_empty() {
+            return Some(format!("第 {n} 条缺少 id"));
+        }
+        if !ids.insert(id.clone()) {
+            return Some(format!("第 {n} 条的 id {id} 和前面重复"));
+        }
+        if item.get("check").and_then(Value::as_str).is_none_or(|check| check.trim().is_empty()) {
+            return Some(format!("第 {n} 条（id {id}）缺少 check 文字"));
+        }
+        if let Some(evidence) = item.get("evidence").filter(|value| !value.is_null()) {
+            if let Err(error) = serde_json::from_value::<Vec<meowo_protocol::ipc::LeadEvidenceDto>>(evidence.clone()) {
+                return Some(format!(
+                    "第 {n} 条（id {id}）的 evidence 必须是对象数组，每个对象只含 command、result、revision、reference、limitations 五个字符串字段（解析器：{error}）"
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// 任务里的验收清单坏了时给 agent 的提示；清单还没建（刚开任务）或合格时返回 None。
+fn acceptance_hint(task: &Path) -> Option<String> {
+    let path = task.join("acceptance.json");
+    let raw = match read_checked(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) if error.to_string() == "lead/file_too_large" => {
+            return Some(format!("[lead] {} 超过 4MiB 读取上限，Lead 面板读不了，也发不出验收。请精简内嵌内容，长输出改放文件、在 evidence 的 reference 里写路径。", path.display()));
+        }
+        Err(error) => return Some(format!("[lead] {} 读不出来（{error}），Lead 面板显示不了验收清单。请检查文件编码（要 UTF-8）。", path.display())),
+    };
+    let problem = acceptance_problem(&raw)?;
+    Some(format!("[lead] {} 格式不对：{problem}。Lead 面板只能整份拒绝，用户看到「验收清单格式有误」、验收发不出去。请现在改好这一处，别的条目不要动。", path.display()))
 }
 
 /// 先保存答复，再按冻结范围签署；重试只补原条目，不能把新条目算进旧决定。
@@ -1592,7 +1746,13 @@ fn snapshot_inner(cwd: &str, session: Option<&str>, unfiltered: bool) -> Option<
             None
         }
     };
+    let outputs = read_outputs(&task).unwrap_or_else(|reason| {
+        issues.push(reason);
+        Vec::new()
+    });
+    if let Some(conflict) = status_conflict(&task) { issues.push(conflict.into()); }
     Some(LeadTaskDto {
+        outputs,
         delivery: None,
         issues: (!issues.is_empty()).then_some(issues),
         legacy_kept: migrate::kept_dirs(Path::new(cwd)).first().map(|d| d.display().to_string()),
@@ -1613,6 +1773,38 @@ fn snapshot_inner(cwd: &str, session: Option<&str>, unfiltered: bool) -> Option<
                     .find(|g| g.status == "pending")
             }),
     })
+}
+
+/// phase 写成 done，但还有没走完的关卡（待答、已答未接手）或未通过且未豁免的验收项：状态互相矛盾。
+/// 面板据此不把任务显示成完成，status 也把它报给 agent（照 Orca 的「有未完成的工作就不能关」，stablyai/orca#56254）。
+pub(crate) fn status_conflict(task: &Path) -> Option<&'static str> {
+    if phase_of(task) != "done" { return None; }
+    let open_gate = match publication::view(task, Vec::new()) {
+        Ok(Some(view)) => view.gate.is_some_and(|gate| gate.status != "consumed"),
+        Ok(None) => read_gate(task).is_some_and(|gate| gate.status != "consumed"),
+        Err(_) => false,
+    };
+    let failing = review_checks(task).is_ok_and(|checks| checks.iter().any(|check| !check.passes && check.waived.is_none()));
+    (open_gate || failing).then_some("lead/status_conflict")
+}
+
+const OUTPUT_KINDS: [&str; 4] = ["pr", "url", "file", "image"];
+const MAX_OUTPUTS: usize = 20;
+
+/// 任务目录的 outputs.json：agent 写的成果清单（PR、链接、文件、截图），面板做成可点的胶囊。
+/// 没有文件为空；写坏了报 `lead/outputs_invalid`，其余内容照常显示。
+fn read_outputs(task: &Path) -> Result<Vec<LeadOutputDto>, String> {
+    let raw = match read_checked(&task.join("outputs.json")) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err("lead/outputs_invalid".into()),
+    };
+    let outputs: Vec<LeadOutputDto> = serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|_| "lead/outputs_invalid")?;
+    if outputs.len() > MAX_OUTPUTS
+        || outputs.iter().any(|o| !OUTPUT_KINDS.contains(&o.kind.as_str()) || o.label.trim().is_empty() || o.target.trim().is_empty()) {
+        return Err("lead/outputs_invalid".into());
+    }
+    Ok(outputs)
 }
 
 /// 会话 cwd 所在项目的当前任务目录（`.lead/active` 指向的那个）。
@@ -1648,6 +1840,8 @@ pub fn task_of_gate_checked(cwd: &str, gate_id: &str) -> Result<PathBuf, String>
     let mut found = None;
     let mut visited = std::collections::HashSet::new();
     let mut skipped_invalid = false;
+    // 对着还没发布的 C 草稿作答（卡片来自旧快照）：报未发布，不报「卡没了」（做空审查 P3）。
+    let mut unpublished = false;
     for lead in lead_dirs(Path::new(cwd)) {
         let entries = match std::fs::read_dir(lead) {
             Ok(entries) => entries,
@@ -1663,6 +1857,10 @@ pub fn task_of_gate_checked(cwd: &str, gate_id: &str) -> Result<PathBuf, String>
                 publication::contains_gate_id(&path, gate_id)?
             } else {
                 match read_gate_checked(&path) {
+                    Ok(None) if unpublished_review_id(&path).as_deref() == Some(gate_id) => {
+                        unpublished = true;
+                        false
+                    }
                     Ok(gate) => gate.is_some_and(|gate| gate.id == gate_id),
                     Err(reason) if reason == "lead/gate_invalid" && invalid_gate_has_different_id(&path, gate_id) => {
                         skipped_invalid = true;
@@ -1677,7 +1875,7 @@ pub fn task_of_gate_checked(cwd: &str, gate_id: &str) -> Result<PathBuf, String>
             }
         }
     }
-    found.ok_or_else(|| if skipped_invalid { "lead/gate_invalid".into() } else { "lead/gate_missing".into() })
+    found.ok_or_else(|| if unpublished { "lead/gate_unpublished".into() } else if skipped_invalid { "lead/gate_invalid".into() } else { "lead/gate_missing".into() })
 }
 
 /// 按关卡 id 找它所在的任务目录（只读展示）。

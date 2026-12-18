@@ -20,7 +20,7 @@ const SRC = dirname(fileURLToPath(import.meta.url));
  * （`provider: "claude"`、`["claude"]`）——后者是首帧占位、默认文法自述、预览页固件，
  * 都会被后端下发的真值覆盖，不构成能力判断。
  */
-const AGENT_IDS = ["claude", "codex", "kimi", "antigravity", "opencode"];
+const AGENT_IDS = ["claude", "codex", "kimi", "antigravity", "opencode", "grok", "qwen-code"];
 
 /**
  * 守卫覆盖面：src/ 下**全部**生产 ts/tsx，自动枚举——手工名单必然漂移（曾只列 6 个

@@ -12,6 +12,7 @@ import { adapter, chatUiReady, eventListeners, invoke } from "./chatWindow.harne
 import { ChatWindow } from "./ChatWindow";
 import { zh } from "../i18n/zh";
 import { openSettingsAt } from "../settingsNav";
+import * as platform from "../platform";
 
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn(() => Promise.resolve("0.8.8")) }));
 vi.mock("../useUpdate", () => ({ useUpdate: () => ({ status: "idle", version: null }) }));
@@ -38,6 +39,27 @@ function setupWithSettings(sessionId: number) {
 }
 
 describe("ChatWindow 应用内设置页", () => {
+  it("macOS 把用量放到侧栏设置按钮上方，收起侧栏或进入设置后仍有唯一的用量入口", async () => {
+    const mac = vi.spyOn(platform, "isMac").mockReturnValue(true);
+    try {
+      setupWithSettings(801);
+      render(<ChatWindow />);
+      await chatUiReady();
+      const status = () => screen.getByTestId("chat-statusbar");
+      const sidebar = () => status().closest(".chat-sidebar-footer");
+      expect(sidebar()).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: zh.sticker.openSettings }));
+      const back = await screen.findByRole("button", { name: zh.settings.backToApp });
+      expect(status().closest(".chat-window > .chat-statusbar-wrap")).toBeTruthy();
+      fireEvent.click(back);
+      await waitFor(() => expect(sidebar()).toBeTruthy());
+      fireEvent.click(screen.getByRole("button", { name: zh.chat.sidebarCollapse }));
+      await waitFor(() => expect(status().closest(".chat-window > .chat-statusbar-wrap")).toBeTruthy());
+    } finally {
+      mac.mockRestore();
+    }
+  });
+
   it("点侧栏设置钮原地切入设置页，返回应用后草稿与滚动位置完整保留", async () => {
     setupWithSettings(801);
     render(<ChatWindow />);
@@ -56,7 +78,8 @@ describe("ChatWindow 应用内设置页", () => {
     fireEvent.click(screen.getByRole("button", { name: zh.sticker.openSettings }));
     const backBtn = await screen.findByRole("button", { name: zh.settings.backToApp });
     expect(backBtn).toBeTruthy();
-    expect(document.querySelector<HTMLElement>(".chat-statusbar-wrap")?.hidden).toBe(true);
+    // 底部额度状态条全局统一：设置页里也在。
+    expect(document.querySelector<HTMLElement>(".chat-statusbar-wrap")?.hidden).toBe(false);
     expect(invoke.mock.calls.filter(([cmd]) => cmd === "open_settings")).toHaveLength(0);
     // 顶部面包屑显示「设置 / 通用」。
     const breadcrumb = screen.getByRole("navigation", { name: zh.settings.breadcrumbLabel });

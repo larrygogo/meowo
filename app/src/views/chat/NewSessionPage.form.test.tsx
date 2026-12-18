@@ -18,6 +18,9 @@ const api = vi.hoisted(() => ({
   cancelLogin: vi.fn(),
   listSubdirectories: vi.fn(),
   installedAgentVersions: vi.fn(),
+  setApiProfileModel: vi.fn(),
+  agentLaunchDefaults: vi.fn(),
+  agentModelCatalog: vi.fn(),
 }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
@@ -71,11 +74,17 @@ beforeEach(() => {
   Object.values(api).forEach((m) => m.mockReset());
   // 启动成功会记住这次的启动选项（useNewSessionForm 的 LAUNCH_OPTS_KEY），不清会串到下一条用例。
   localStorage.removeItem("meowo-launch-selections");
+  localStorage.removeItem("meowo-launch-selections-v2");
+  localStorage.removeItem("meowo-permission-all");
+  localStorage.removeItem("meowo-last-agent");
+  localStorage.removeItem("meowo-new-session-draft");
   emitMock.mockClear();
   ev.loginCbs.length = 0;
   ev.profileCbs.length = 0;
   api.recentCwds.mockResolvedValue([]);
   api.checkProviderHooks.mockResolvedValue("installed");
+  api.agentLaunchDefaults.mockResolvedValue(null);
+  api.agentModelCatalog.mockResolvedValue([]);
   api.getSettings.mockResolvedValue({ default_agent: "claude", resume_terminal: "wt" });
   api.listAgents.mockResolvedValue(descriptors(["claude", "codex", "kimi"]));
   api.installedAgentVersions.mockResolvedValue([]);
@@ -89,6 +98,25 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("新建会话表单（新建页）", () => {
+  it("上次选择已卸载时清除记录并优先使用默认 Agent", async () => {
+    localStorage.setItem("meowo-last-agent", "kimi");
+    api.listAgents.mockResolvedValue(descriptors(["claude", "codex"]));
+    api.getSettings.mockResolvedValue({ default_agent: "codex" });
+    renderPage();
+    await waitFor(() => expect(pill("nsp-agent").textContent).toContain("Codex"));
+    expect(localStorage.getItem("meowo-last-agent")).toBeNull();
+  });
+
+  it("清空草稿后仍记住手动选择的 Agent", async () => {
+    renderPage();
+    await screen.findByTestId("nsp-agent");
+    pickAgent("Codex");
+    cleanup();
+    localStorage.removeItem("meowo-new-session-draft");
+    renderPage();
+    await waitFor(() => expect(pill("nsp-agent").textContent).toContain("Codex"));
+  });
+
   it("打开方式默认按设置，临时改成对话只管这一次并随 newSession 传给后端", async () => {
     api.newSession.mockResolvedValue(-1);
     api.getSettings.mockResolvedValue({ ...(await api.getSettings()), agent_ui: {}, agent_default_ui: "terminal" });
@@ -98,7 +126,7 @@ describe("新建会话表单（新建页）", () => {
     fireEvent.click(pill("nsp-surface"));
     fireEvent.click(screen.getByRole("menuitem", { name: zh.newSession.surfaceChat }));
     fireEvent.click(screen.getByTestId("nsp-send"));
-    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "claude", { "meowo.ui": "chat" }));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "claude", { permission: "bypassPermissions", "meowo.ui": "chat" }));
   });
 
   it("CLI 版本不够用对话界面：打开方式锁在 CLI，传给后端的也是 CLI（与设置页同一判定）", async () => {
@@ -110,7 +138,7 @@ describe("新建会话表单（新建页）", () => {
     await waitFor(() => expect(pill("nsp-surface").disabled).toBe(true));
     expect(pill("nsp-surface").textContent).toBe(zh.newSession.surfaceCli);
     fireEvent.click(screen.getByTestId("nsp-send"));
-    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "claude", { "meowo.ui": "terminal" }));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "claude", { permission: "bypassPermissions", "meowo.ui": "terminal" }));
   });
 
   it("同一事件批次重复点击只启动一个终端", async () => {
@@ -180,7 +208,7 @@ describe("新建会话表单（新建页）", () => {
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
     expect(api.newSession).not.toHaveBeenCalled();
     fireEvent.keyDown(input, { key: "Enter", isComposing: false });
-    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "claude", { "meowo.ui": "chat" }));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "claude", { permission: "bypassPermissions", "meowo.ui": "chat" }));
   });
 
   it("启动失败后换工作区 / 换 agent 清掉旧错误：错误不滞留到下一次动作", async () => {
@@ -248,21 +276,89 @@ describe("新建会话表单（新建页）", () => {
     expect(within(plain).getByText("Accept Edits")).toBeTruthy();
   });
 
-  it("relay 启用时 model 档置灰并注明「由中转固定为 X」，其余档不受影响", async () => {
+  it("后端说当前账号钉死了模型时，model 档置灰并注明，其余档不受影响", async () => {
+    // 钉死与否由后端按启动规则给出（pinned_model），前端不再自己读中转设置：设置里残留的旧规则不算数。
     api.getAccounts.mockResolvedValue([
-      { provider: "claude", account: { email: "a@b.c" }, usage: null, usage_supported: true, relay_enabled: true },
+      { provider: "claude", account: null, usage: null, usage_supported: false, active_is_api: true, pinned_model: "claude-sonnet-5" },
     ]);
     api.getSettings.mockResolvedValue({
       default_agent: "claude",
       resume_terminal: "wt",
-      relay: { per_agent: { claude: { enabled: true, base_url: "https://r.example/v1", model: "claude-sonnet-5", protocol: "", auth: "bearer" } } },
+      relay: { per_agent: { claude: { enabled: true, base_url: "https://r.example/v1", model: "old-model", protocol: "", auth: "bearer" } } },
     });
+    // 上次在别的账号上选过模型：钉死后不能跟着发出去，否则会盖掉账号的模型。
+    localStorage.setItem("meowo-launch-selections", JSON.stringify({ claude: { model: "opus" } }));
+    api.newSession.mockResolvedValue(-1);
     renderPage();
     await screen.findByTestId("nsp-option-model");
     await waitFor(() => expect(pill("nsp-option-model").disabled).toBe(true));
     expect(pill("nsp-option-model").getAttribute("data-tip")).toBe(zh.newSession.relayPinnedModel("claude-sonnet-5"));
+    // 按钮上写的是实际要跑的模型，不是 CLI 配置里的默认模型。
+    expect(pill("nsp-option-model").textContent).toContain("claude-sonnet-5");
     // 权限档不被 relay 置灰。
     expect(pill("nsp-option-permission").disabled).toBe(false);
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalled());
+    expect(api.newSession.mock.calls[0][2]).not.toHaveProperty("model");
+  });
+
+  it("API 账号在中转上还有别的模型：模型档可选，选了改账号的模型，启动不另传模型", async () => {
+    api.getAccounts.mockResolvedValue([
+      { provider: "claude", account: null, usage: null, usage_supported: false, active_is_api: true, pinned_model: "m-a", api_models: ["m-a", "m-b"], api_profile_id: "acc" },
+    ]);
+    api.setApiProfileModel.mockResolvedValue(undefined);
+    api.newSession.mockResolvedValue(-1);
+    renderPage();
+    await screen.findByTestId("nsp-option-model");
+    await waitFor(() => expect(pill("nsp-option-model").disabled).toBe(false));
+    expect(pill("nsp-option-model").getAttribute("data-tip")).toBe(zh.newSession.relayAccountModel);
+    expect(pill("nsp-option-model").textContent).toContain("m-a");
+    fireEvent.click(pill("nsp-option-model"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /m-b/ }));
+    await waitFor(() => expect(api.setApiProfileModel).toHaveBeenCalledWith("claude", "acc", "m-b"));
+    await waitFor(() => expect(pill("nsp-option-model").textContent).toContain("m-b"));
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalled());
+    expect(api.newSession.mock.calls[0][2]).not.toHaveProperty("model");
+  });
+
+  it("自建账号沿用 Agent 思考等级，单次改选只传给当前会话", async () => {
+    api.listAgents.mockResolvedValue(descriptors(["codex"]));
+    api.getSettings.mockResolvedValue({ default_agent: "codex", agent_launch: { codex: { args: "-c model_reasoning_effort=xhigh" } } });
+    api.agentLaunchDefaults.mockResolvedValue({ model: "official", choices: { effort: "low" }, reasoning_levels: ["low", "high", "xhigh"] });
+    api.agentModelCatalog.mockResolvedValue([]);
+    api.getAccounts.mockResolvedValue([{ provider: "codex", account: {}, api_profile_id: "self", pinned_model: "astra", api_models: ["astra", "other"] }]);
+    api.newSession.mockResolvedValue(-7);
+    renderPage();
+    await waitFor(() => expect(pill("nsp-option-model").textContent).toContain("astra · XHigh"));
+    fireEvent.click(pill("nsp-option-model"));
+    expect(screen.getByRole("radio", { name: "XHigh" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("radio", { name: "High" }));
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "codex", expect.objectContaining({ effort: "high" })));
+    expect(api.newSession.mock.calls[0][2]).not.toHaveProperty("model");
+    expect(api.setApiProfileModel).not.toHaveBeenCalled();
+    expect(localStorage.getItem("meowo-launch-selections")).not.toContain("effort");
+  });
+
+  it("只提供固定模型时仍可打开菜单，按模型限制档位，沿用默认不写覆盖", async () => {
+    api.listAgents.mockResolvedValue(descriptors(["codex"]));
+    api.getSettings.mockResolvedValue({ default_agent: "codex" });
+    api.agentLaunchDefaults.mockResolvedValue({ model: null, choices: { effort: "high" }, reasoning_levels: ["low", "high", "xhigh"] });
+    api.agentModelCatalog.mockResolvedValue([{ id: "astra", label: "Astra", efforts: ["low", "high"], default_effort: "low" }]);
+    api.getAccounts.mockResolvedValue([{ provider: "codex", account: {}, pinned_model: "astra" }]);
+    api.newSession.mockResolvedValue(-7);
+    renderPage();
+    await waitFor(() => expect(pill("nsp-option-model").textContent).toBe("astra · High"));
+    fireEvent.click(pill("nsp-option-model"));
+    expect(screen.getAllByRole("radio")).toHaveLength(2);
+    fireEvent.keyDown(screen.getByRole("radio", { name: "High" }), { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(screen.getByRole("radio", { name: "Low" }));
+    expect(pill("nsp-option-model").textContent).toBe("astra · Low");
+    fireEvent.click(screen.getByRole("radio", { name: "High" }));
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalled());
+    expect(api.newSession.mock.calls[0][2]).not.toHaveProperty("effort");
   });
 
   it("启动成功交回临时负 id；「正在启动」反馈由看板占位卡承担，不再 emit session-starting", async () => {

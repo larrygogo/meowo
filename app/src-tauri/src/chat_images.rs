@@ -618,10 +618,11 @@ fn resolve_into(
     cwd: Option<&str>,
     proxy: Option<&str>,
 ) -> Result<PathBuf, ImageError> {
-    resolve_scoped(root, readable, src, cwd, proxy, None)
+    resolve_scoped(root, readable, src, cwd, proxy, None, None)
 }
 
-/// 手机桥版（remote.rs）：本地路径只在会话目录 `session_cwd` 内或 Meowo 图片目录内解析。
+/// 手机桥版（remote.rs）：本地路径只在会话目录、当前 Agent 会话自己的产物目录或 Meowo
+/// 图片目录内解析。产物根由后端按 sessionId 查出，不信手机传来的 cwd 或会话标识。
 /// 桌面版不受限——桌面上显示的是用户自己机器上的文件；手机是另一台设备，经桥能读到的
 /// 必须收口，否则一行 `![](C:/Users/…/某图.png)` 就能把桌面上任意图片拿到手机上、
 /// 还能按「不存在 / 太大 / 成功」的不同回答探测桌面上有哪些文件（做空第一轮）。
@@ -630,17 +631,19 @@ fn resolve_bridged(
     readable: &[PathBuf],
     src: &str,
     session_cwd: Option<&Path>,
+    artifacts: Option<&Path>,
     proxy: Option<&str>,
 ) -> Result<PathBuf, ImageError> {
     let cwd = session_cwd.map(|p| p.to_string_lossy().into_owned());
-    resolve_scoped(root, readable, src, cwd.as_deref(), proxy, Some(session_cwd))
+    resolve_scoped(root, readable, src, cwd.as_deref(), proxy, Some(session_cwd), artifacts)
 }
+
 
 /// 手机端越界的统一回答：不管路径存不存在、多大，都是这一句。
 fn out_of_scope() -> ImageError {
     ImageError::new(
         ImageErrorCode::Forbidden,
-        "手机上只能显示这个会话目录或 Meowo 图片目录里的本地图片",
+        "手机上只能显示这个会话、当前 Agent 会话产物或 Meowo 图片目录里的本地图片",
     )
 }
 
@@ -652,6 +655,7 @@ fn resolve_scoped(
     cwd: Option<&str>,
     proxy: Option<&str>,
     bound: Option<Option<&Path>>,
+    artifacts: Option<&Path>,
 ) -> Result<PathBuf, ImageError> {
     let src = src.trim();
     // UNC 在任何文件系统访问之前拒（含 `%5C%5Chost` 这类编码过的，见 local_candidates）。
@@ -690,6 +694,7 @@ fn resolve_scoped(
         Some(session) => {
             images::resolve_within(readable, path).is_some()
                 || session.is_some_and(|session| images::resolve_within(&[session.to_path_buf()], path).is_some())
+                || artifacts.is_some_and(|root| images::resolve_within(&[root.to_path_buf()], path).is_some())
         }
     };
     if let Some(path) = candidates.iter().find(|path| path.is_file()) {
@@ -713,6 +718,7 @@ fn resolve_scoped(
             let path = lexical_normalize(path);
             readable.iter().any(|root| path.starts_with(lexical_normalize(root)))
                 || session.is_some_and(|session| path.starts_with(lexical_normalize(session)))
+                || artifacts.is_some_and(|root| path.starts_with(lexical_normalize(root)))
         }
     };
     let mut any_in_scope = false;
@@ -794,15 +800,15 @@ pub(crate) async fn resolve_chat_image_bridged(
     session_id: Option<i64>,
 ) -> Result<ResolvedChatImage, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let session_cwd = session_id.and_then(|id| {
-            crate::open_store(&db_path)
-                .ok()?
-                .session_cwd(id)
-                .ok()
-                .flatten()
-                .filter(|cwd| !cwd.is_empty())
-                .map(PathBuf::from)
-        });
+        let (session_cwd, artifacts) = session_id
+            .and_then(|id| {
+                let header = crate::open_store(&db_path).ok()?.session_header(id).ok()?;
+                let cwd = header.cwd.filter(|cwd| !cwd.is_empty()).map(PathBuf::from);
+                let artifacts = meowo_agent::resolve(Some(&header.provider))
+                    .and_then(|plugin| plugin.session_artifact_root(&header.cc_session_id));
+                Some((cwd, artifacts))
+            })
+            .unwrap_or_default();
         let proxy = crate::ports::resolve_proxy(None);
         ResolvedChatImage::from(images_root().and_then(|root| {
             resolve_bridged(
@@ -810,6 +816,7 @@ pub(crate) async fn resolve_chat_image_bridged(
                 &images::readable_roots(),
                 &src,
                 session_cwd.as_deref(),
+                artifacts.as_deref(),
                 proxy.as_deref(),
             )
         }))
@@ -1118,7 +1125,7 @@ mod tests {
             assert_eq!(err.code, ImageErrorCode::Forbidden, "{cwd}");
             assert!(started.elapsed() < Duration::from_millis(500), "{cwd} 碰了网络（{:?}）", started.elapsed());
             let started = std::time::Instant::now();
-            let err = resolve_bridged(&root, &readable, "docs/a.png", Some(Path::new(cwd)), None).unwrap_err();
+            let err = resolve_bridged(&root, &readable, "docs/a.png", Some(Path::new(cwd)), None, None).unwrap_err();
             assert_eq!(err.code, ImageErrorCode::Forbidden, "bridged {cwd}");
             assert!(started.elapsed() < Duration::from_millis(500), "bridged {cwd} 碰了网络");
         }
@@ -1401,7 +1408,7 @@ mod tests {
         let big = outside.join("big.png");
         std::fs::File::create(&big).unwrap().set_len(IMAGE_MAX_BYTES + 1).unwrap();
         let session = project.as_path();
-        let bridged = |src: &str| resolve_bridged(&root, &readable, src, Some(session), None);
+        let bridged = |src: &str| resolve_bridged(&root, &readable, src, Some(session), None, None);
 
         // 会话目录内：相对、绝对都行；图片目录里的原样返回。
         assert!(bridged("docs/ok.png").unwrap().starts_with(root.join("local")));
@@ -1449,9 +1456,58 @@ mod tests {
         }
 
         // 没有会话（或查不到会话目录）：只认图片目录。
-        let no_session = |src: &str| resolve_bridged(&root, &readable, src, None, None);
+        let no_session = |src: &str| resolve_bridged(&root, &readable, src, None, None, None);
         assert_eq!(no_session("docs/ok.png").unwrap_err(), answers[0]);
         assert_eq!(no_session(&ours.to_string_lossy()).unwrap(), ours);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 用户手机实拍：Antigravity 把本轮截图写在 brain/<会话 id>/scratch，桌面能看，手机桥却按
+    /// 会话目录外的绝对路径拒绝。只放行当前会话自己的产物目录，别的会话与目录仍统一 forbidden。
+    #[test]
+    fn bridged_resolve_allows_only_current_antigravity_artifacts() {
+        let dir = temp("bridge-antigravity-artifacts");
+        let root = dir.join("images");
+        let project = dir.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let brain = dir.join("home/.gemini/antigravity-cli/brain");
+        let current = brain.join("current-session/scratch/pr280-final");
+        let other = brain.join("other-session/scratch");
+        std::fs::create_dir_all(&current).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(current.join("phone.png"), PNG_1X1).unwrap();
+        std::fs::write(other.join("private.png"), PNG_1X1).unwrap();
+        let artifacts = Some(brain.join("current-session"));
+        let bridged = |src: &str| resolve_bridged(
+            &root,
+            std::slice::from_ref(&root),
+            src,
+            Some(&project),
+            artifacts.as_deref(),
+            None,
+        );
+
+        let shown = bridged(&current.join("phone.png").to_string_lossy()).unwrap();
+        assert!(shown.starts_with(root.join("local")));
+        assert_eq!(
+            bridged(&other.join("private.png").to_string_lossy()).unwrap_err().code,
+            ImageErrorCode::Forbidden
+        );
+        let escape = brain.join("current-session/scratch/../../other-session/scratch/private.png");
+        assert_eq!(bridged(&escape.to_string_lossy()).unwrap_err().code, ImageErrorCode::Forbidden);
+        std::fs::write(current.join("not-really.png"), "not an image").unwrap();
+        assert_eq!(
+            bridged(&current.join("not-really.png").to_string_lossy()).unwrap_err().code,
+            ImageErrorCode::NotImage
+        );
+        let link = current.join("linked.png");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(other.join("private.png"), &link).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(other.join("private.png"), &link).is_ok();
+        if linked {
+            assert_eq!(bridged(&link.to_string_lossy()).unwrap_err().code, ImageErrorCode::Forbidden);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

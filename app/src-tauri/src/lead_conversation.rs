@@ -355,7 +355,7 @@ mod tests {
                 "Q-probe",
                 &LeadGateAnswerDto {
                     choice: "go".into(),
-                    note: "Continue safely".into(),
+                    note: "Continue safely".into(), ..Default::default()
                 },
                 None,
             )
@@ -417,7 +417,7 @@ mod tests {
                 "Q-probe",
                 &LeadGateAnswerDto {
                     choice: "go".into(),
-                    note: "Different decision".into()
+                    note: "Different decision".into(), ..Default::default()
                 },
                 None
             ),
@@ -442,7 +442,7 @@ mod tests {
         let args: meowo_protocol::bridge::AnswerLeadGateArgs = serde_json::from_value(json!({
             "cwd":cwd,"gateId":gate.id,"choice":"accept","note":"checked frozen delivery","version":gate.version
         })).unwrap();
-        let answer = LeadGateAnswerDto { choice: args.choice.clone(), note: args.note.clone() };
+        let answer = LeadGateAnswerDto { choice: args.choice.clone(), note: args.note.clone(), ..Default::default() };
         let submit = |version: Option<&str>| answer_and_deliver_checked(&f.db, &args.cwd, &args.gate_id, &answer, None, version);
         assert_eq!(submit(Some("publication-0")), Err("lead/gate_changed".into()));
         assert_eq!(submit(args.version.as_deref()), Ok(false));
@@ -477,7 +477,7 @@ mod tests {
         let original = std::fs::read(second.join(".gate-publications.json")).unwrap();
         assert_eq!(answer_and_deliver_checked(
             &f.db, &f.root.to_string_lossy(), &first_gate.id,
-            &LeadGateAnswerDto { choice: "go".into(), note: "held before corruption".into() },
+            &LeadGateAnswerDto { choice: "go".into(), note: "held before corruption".into(), ..Default::default() },
             None, first_gate.version.as_deref(),
         ), Err("lead/publication_invalid".into()));
         assert_eq!(std::fs::read(second.join(".gate-publications.json")).unwrap(), original);
@@ -503,7 +503,7 @@ mod tests {
             let before = std::fs::read(second.join(".gate-publications.json")).unwrap();
             assert_eq!(answer_and_deliver_checked(
                 &f.db, &f.root.to_string_lossy(), &first.id,
-                &LeadGateAnswerDto { choice: "go".into(), note: "old card".into() },
+                &LeadGateAnswerDto { choice: "go".into(), note: "old card".into(), ..Default::default() },
                 None, first.version.as_deref(),
             ), Err("lead/gate_ambiguous".into()));
             assert_eq!(std::fs::read(second.join(".gate-publications.json")).unwrap(), before);

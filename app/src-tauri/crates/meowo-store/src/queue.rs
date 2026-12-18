@@ -176,11 +176,29 @@ impl Store {
     }
 
     /// 两个客户端可同时看到 held；只有完成这次状态迁移的一方可以写 CLI。paused 的领不走。
+    pub fn claim_batch(&self, session_id: i64, now_ms: i64) -> Result<Vec<QueuedPrompt>, StoreError> {
+        let tx = crate::store::ImmediateTx::begin(&self.conn)?;
+        let mut items = self.queued_prompts(session_id)?;
+        if items.iter().any(|item| item.state == "delivering") {
+            return Ok(Vec::new());
+        }
+        items.retain(|item| item.state == "held");
+        self.conn.execute("UPDATE prompt_queue SET state='delivering', updated_at=?2 WHERE session_id=?1 AND state='held'", [session_id, now_ms])?;
+        tx.commit()?;
+        for item in &mut items {
+            item.state = "delivering".into();
+            item.updated_at = now_ms;
+        }
+        Ok(items)
+    }
+
     pub fn claim_queued_prompt(&self, session_id: i64, id: i64, now_ms: i64) -> Result<Option<QueuedPrompt>, StoreError> {
         Ok(self
             .conn
             .query_row(
-                "UPDATE prompt_queue SET state = 'delivering', updated_at = ?3 WHERE session_id = ?1 AND id = ?2 AND state = 'held' RETURNING id, session_id, draft_json, state, created_at, updated_at",
+                "UPDATE prompt_queue SET state = 'delivering', updated_at = ?3 WHERE session_id = ?1 AND id = ?2 AND state = 'held'
+                 AND NOT EXISTS (SELECT 1 FROM prompt_queue WHERE session_id=?1 AND state='delivering')
+                 RETURNING id, session_id, draft_json, state, created_at, updated_at",
                 rusqlite::params![session_id, id, now_ms],
                 from_row,
             )
@@ -206,6 +224,7 @@ impl Store {
 
     /// 进程在 delivering 中消失时不能自动重写 CLI；转为失败，由用户确认重试。
     pub fn recover_prompt_deliveries(&self) -> Result<usize, StoreError> {
+        self.conn.execute("DELETE FROM prompt_queue WHERE id IN (SELECT id FROM prompt_queue WHERE state IN ('cancelled','delivered') AND updated_at > 1000000000000 AND updated_at < (strftime('%s','now') - 30*86400)*1000 LIMIT 5000)", [])?;
         let delivering = self.conn.execute("UPDATE prompt_queue SET state = 'failed' WHERE state = 'delivering'", [])?;
         // 临时负 id 跨重启会复用；启动时留下的 held 只能孤立保存，不能随下一次认领投进新会话。
         let orphaned = self.conn.execute("UPDATE prompt_queue SET state = 'orphaned' WHERE session_id < 0 AND state IN ('held', 'paused', 'failed', 'delivering')", [])?;
@@ -289,6 +308,15 @@ mod tests {
         assert!(!store.reorder_queued_prompts(7, &[b.id, b.id], 103).unwrap());
         let order: Vec<_> = store.queued_prompts(7).unwrap().into_iter().map(|item| item.draft_json).collect();
         assert_eq!(order, ["a", "b"]);
+    }
+
+    #[test]
+    fn single_claim_excludes_other_windows() {
+        let store = Store::open_in_memory().unwrap();
+        let first = store.enqueue_prompt(7, "first", 1).unwrap();
+        let second = store.enqueue_prompt(7, "second", 2).unwrap();
+        assert!(store.claim_queued_prompt(7, first.id, 3).unwrap().is_some());
+        assert!(store.claim_queued_prompt(7, second.id, 4).unwrap().is_none());
     }
 
     #[test]

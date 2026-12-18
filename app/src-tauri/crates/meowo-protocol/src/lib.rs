@@ -7,5 +7,8 @@ pub mod bridge;
 pub mod broker;
 pub mod ipc;
 pub mod journal;
+pub mod quoted;
 pub mod runtime_request;
+pub mod text;
+pub mod runtime_context;
 pub mod workspace;

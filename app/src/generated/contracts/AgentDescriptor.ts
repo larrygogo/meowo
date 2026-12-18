@@ -97,6 +97,18 @@ supports_profiles: boolean,
  */
 supports_context: boolean, 
 /**
+ * 对话页能显示本会话的拆分用量。
+ */
+supports_token_usage: boolean, 
+/**
+ * 能按会话设「闲置时提前压缩」的门槛（见 [`crate::CompactionKnobs`]）。
+ */
+supports_idle_compact: boolean, 
+/**
+ * 能按会话设「自动压缩点」。
+ */
+supports_auto_compact: boolean, 
+/**
  * 这个 agent 的会话历史能不能**导出交接**（＝transcript 能力槽 + `supports_chat()`）。
  *
  * 决定「切换引擎」入口的可见性：为 false（无结构化 transcript；现役五家都有）的
@@ -129,6 +141,16 @@ launch_options: Array<LaunchOption>,
  * 插件显式声明才存在；None 时前端不显示中转入口。
  */
 relay: RelayUi | null, 
+/**
+ * 账号列表能添加「API 账号」（插件 `RelayCap::api_profiles`）。为 true 时前端不再给全局
+ * 「接入方式」，API Key 只在账号列表里配。不要求支持多个登录账号：没有账号目录的家
+ * （antigravity）的 API 账号与默认账号共用数据目录，只多注入接入变量。
+ */
+supports_api_profiles: boolean, 
+/**
+ * API 账号的模型能否留空（插件 `RelayCap::api_model_optional`）。不能留空时账号的模型钉死会话模型。
+ */
+api_model_optional: boolean, 
 /**
  * Meowo 发图工具（与面板浏览器）要登记进这个 agent 自己的配置文件，但那份文件 Meowo 读不懂
  * （如用户手写坏了、或带注释的 JSONC，不能安全改写）时，这里是那份文件的路径；

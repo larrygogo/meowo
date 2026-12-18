@@ -5,9 +5,9 @@
  * 位置在副行工作区名之后：行首 16px 是 activityTone 的状态点（运行 / 待处理 / 出错），这里不抢那一格，
  * 颜色也只用 PR 四态（同标题栏 `.tb-pr`）和增删色，不与状态点同色系混用。
  */
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { GITHUB_CHANGED_EVENT, getSidebarGitBadges, type SidebarGitBadgeDto } from "../../api";
+import { useTauriEvent } from "../../hooks/useTauriEvent";
 import { remoteUi } from "../../remoteMode";
 import { useT } from "../../i18n";
 import { forgeKind, forgeText, kindOfUrl } from "./forgeWords";
@@ -55,6 +55,8 @@ export function useSidebarGitBadges(cwds: readonly (string | null | undefined)[]
     const unique = [...new Set(cwds.filter((cwd): cwd is string => !!cwd))].sort();
     return unique.slice(0, MAX_CWDS).join("\n");
   }, [cwds]);
+  // 轮询 effect 里当前这一轮的取数函数，供下面的事件订阅调用；effect 收尾时置空。
+  const fetchRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!key) return;
     const list = key.split("\n");
@@ -72,23 +74,18 @@ export function useSidebarGitBadges(cwds: readonly (string | null | undefined)[]
     const timer = window.setInterval(fetchNow, POLL_MS);
     const onVisible = () => { if (document.visibilityState === "visible") fetchNow(); };
     document.addEventListener("visibilitychange", onVisible);
-    // 设置里切了 GitHub 连接方式、登录或退出：PR 状态点马上按新的连接重取（后端缓存已作废）。
-    let offChanged: (() => void) | undefined;
-    if (!remoteUi()) {
-      try {
-        void listen(GITHUB_CHANGED_EVENT, fetchNow)
-          .then((off) => { if (alive) offChanged = off; else off(); })
-          .catch(() => {});
-      } catch { /* 非 Tauri 环境 */ }
-    }
+    fetchRef.current = fetchNow;
     return () => {
       alive = false;
-      offChanged?.();
+      fetchRef.current = null;
       window.clearTimeout(first);
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [key, store]);
+  // 设置里切了 GitHub 连接方式、登录或退出：PR 状态点马上按新的连接重取（后端缓存已作废）。
+  // 与轮询同生共死：没有目录时不订；远程页收不到宿主事件，也不订。
+  useTauriEvent(GITHUB_CHANGED_EVENT, () => fetchRef.current?.(), !!key && !remoteUi());
   return store;
 }
 

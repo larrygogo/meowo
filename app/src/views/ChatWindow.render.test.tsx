@@ -136,8 +136,9 @@ describe("ChatWindow", () => {
     // 子任务自成一行，不被并进「N 个操作」那一坨；摘要显示的是描述而不是整包参数。
     const summary = await screen.findByText("验证审批双轨");
     // 停靠条的入口也叫「子任务」（词表统一后与时间线同词），这里只认时间线块的标签。
-    expect(screen.getByText("子任务", { selector: ".chat-subagent-label" })).toBeTruthy();
-    expect(screen.getByText("general-purpose")).toBeTruthy();
+    // 「子任务」字样只给读屏（图标已表达类型），类型挪到展开后的末尾。
+    expect(screen.getByText("子任务", { selector: ".chat-subagent-sr" })).toBeTruthy();
+    expect(summary.closest("summary")!.textContent).not.toContain("general-purpose");
     expect(document.querySelector(".chat-activity-group")).toBeNull();
     // 未展开前绝不请求：一个会话可能有几十个子任务。
     expect(invoke).not.toHaveBeenCalledWith("get_subagent_transcript", expect.anything());
@@ -149,6 +150,7 @@ describe("ChatWindow", () => {
     };
     toggle(true);
     expect(await screen.findByText(visibleText("子任务的结论"))).toBeTruthy();
+    expect(screen.getByText("类型：general-purpose")).toBeTruthy();
     // 嵌套时间线沿用同一套渲染：里面的工具调用也是扁平行。
     expect(document.querySelector(".chat-subagent .chat-flat-steps .chat-tool")).toBeTruthy();
 
@@ -806,10 +808,11 @@ describe("ChatWindow", () => {
     // 用户消息按原文展示：行首 # 不得升格成标题。
     const user = screen.getByText("# 不是标题");
     expect(user.tagName).not.toMatch(/^H[1-6]$/);
-    // 链接不许让 webview 导航（这个窗口跳走就回不来了），必须交给后端开默认浏览器。
+    // 链接交给右侧浏览器面板，避免对话窗自身跳走。
     const link = screen.getByRole("link", { name: "官网" });
     fireEvent.click(link);
-    expect(invoke).toHaveBeenCalledWith("open_link", { url: "https://example.com/docs" });
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("browser_pane_open", expect.objectContaining({ url: "https://example.com/docs" })));
+    expect(invoke).not.toHaveBeenCalledWith("open_link", { url: "https://example.com/docs" });
     expect(window.location.href).not.toContain("example.com");
     // mailto: 这类非 http(s) 链接后端 open_link 必然拒绝，渲染层直接降级为纯文本——
     // 「可点却必失败」比不可点更糟。

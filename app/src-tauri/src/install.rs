@@ -623,41 +623,41 @@ pub(crate) async fn logout_agent(
     }
 
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some(argv) = inst.logout_argv() {
-            let (program, args) = argv.split_first().ok_or("登出命令为空")?;
-            let mut command = std::process::Command::new(program);
-            // 先清父进程继承的会话标记与隔离目录变量，确保登出「系统默认」时不会被外层 CLAUDE_CONFIG_DIR 劫持。
-            crate::clean_env::strip_inherited_agent_env_cmd(&mut command, true);
-            command
-                .args(args)
-                .envs(env)
-                .stdout(std::process::Stdio::null());
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                command.creation_flags(CREATE_NO_WINDOW);
+        // 跑登出命令还是删凭据，由插件声明决定（见 `Installation::logout_plan`），宿主不再自行推断。
+        match inst.logout_plan() {
+            Some(meowo_agent::LogoutPlan::Command(argv)) => {
+                let (program, args) = argv.split_first().ok_or("登出命令为空")?;
+                let mut command = std::process::Command::new(program);
+                // 先清父进程继承的会话标记与隔离目录变量，确保登出「系统默认」时不会被外层 CLAUDE_CONFIG_DIR 劫持。
+                crate::clean_env::strip_inherited_agent_env_cmd(&mut command, true);
+                command
+                    .args(args)
+                    .envs(env)
+                    .stdout(std::process::Stdio::null());
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    command.creation_flags(CREATE_NO_WINDOW);
+                }
+                let output = command
+                    .output()
+                    .map_err(|e| format!("启动登出命令失败：{e}"))?;
+                if !output.status.success() {
+                    let detail = stderr_excerpt(&output.stderr);
+                    let suffix = if detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!("：{detail}")
+                    };
+                    return Err(format!(
+                        "登出命令失败，退出码：{:?}{suffix}",
+                        output.status.code()
+                    ));
+                }
             }
-            let output = command
-                .output()
-                .map_err(|e| format!("启动登出命令失败：{e}"))?;
-            if !output.status.success() {
-                let detail = stderr_excerpt(&output.stderr);
-                let suffix = if detail.is_empty() {
-                    String::new()
-                } else {
-                    format!("：{detail}")
-                };
-                return Err(format!(
-                    "登出命令失败，退出码：{:?}{suffix}",
-                    output.status.code()
-                ));
-            }
-        } else {
-            let path = inst
-                .credentials_path()
-                .ok_or("该 agent 未声明登出入口或凭据位置")?;
-            remove_credentials_file(&path)?;
+            Some(meowo_agent::LogoutPlan::RemoveCredentials(path)) => remove_credentials_file(&path)?,
+            None => return Err("该 agent 未声明登出入口或凭据位置".into()),
         }
 
         // 支持 API Key 登录的 agent：key 也是凭据，登出必须一并清掉——只删凭据文件的话
@@ -1441,6 +1441,8 @@ pub(crate) enum HooksStatus {
     Installed,
     Missing,
     Unknown,
+    /// 这家本来就不接 hook（grok、基础档）：没有可修的，前端不提示「尚未接入」。
+    None,
 }
 
 /// hooks 接入三态判定。纯路径 + 格式规格版，便于用临时文件单测（不碰真实数据目录）。
@@ -1493,10 +1495,13 @@ pub(crate) async fn check_provider_hooks(provider: String) -> Result<HooksStatus
         .map_err(|e| e.to_string())
 }
 
-fn check_provider_hooks_blocking(provider: &str) -> HooksStatus {
+pub(crate) fn check_provider_hooks_blocking(provider: &str) -> HooksStatus {
     let Some(id) = agent_id(provider) else {
         return HooksStatus::Unknown;
     };
+    if meowo_agent::resolve(Some(id.as_str())).is_some_and(|a| !a.reports_via_hooks()) {
+        return HooksStatus::None;
+    }
     plugin_hooks_status(install_for(id), id.as_str())
 }
 

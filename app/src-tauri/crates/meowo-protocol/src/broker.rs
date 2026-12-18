@@ -75,7 +75,24 @@ pub enum ApprovalDecision {
     Pass,
 }
 
+/// 用户拒绝一次工具调用时回给模型的话。只写「被拒了」模型常会原样重试，或换个工具绕过去；这里写明下一步。
+pub const DENIED_FOR_MODEL: &str = "The user declined this in Meowo. Do not retry this call or work around it \
+with a different tool. Continue without it, or ask the user what they want instead.";
+
 impl ApprovalDecision {
+    /// 拒绝时交给模型的文本：用户写了理由就带上理由，并要求照理由办而不是重试。不是拒绝 → None。
+    pub fn message_for_model(&self) -> Option<String> {
+        match self {
+            Self::Deny => Some(DENIED_FOR_MODEL.to_string()),
+            Self::DenyWith(reason) if !reason.trim().is_empty() => Some(format!(
+                "The user declined this in Meowo and said:\n{}\nFollow that instead of retrying this call.",
+                reason.trim()
+            )),
+            Self::DenyWith(_) => Some(DENIED_FOR_MODEL.to_string()),
+            _ => None,
+        }
+    }
+
     pub fn as_wire(&self) -> String {
         match self {
             Self::Allow => "allow".into(),

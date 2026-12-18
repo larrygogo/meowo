@@ -67,6 +67,7 @@ export function RemoteUpdatePanel({ reload = reloadPage }: { reload?: () => void
 
   /** 跟着电脑上的进度走。`base` 是开始更新前电脑上的版本，重连后版本变了即成功。 */
   const follow = useCallback((base: string) => {
+    if (!alive.current) return;
     stopPolling();
     let installingSince: number | null = null;
     let target: string | null = null;

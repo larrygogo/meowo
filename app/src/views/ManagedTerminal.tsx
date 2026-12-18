@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as Rea
 import { listen } from "@tauri-apps/api/event";
 import { appConfirm } from "../confirm";
 import { Terminal } from "@xterm/xterm";
-import { terminalTheme } from "./terminalTheme";
+import { subscribeTerminalTheme, terminalContrastRatio, terminalTheme } from "./terminalTheme";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { SearchAddon } from "@xterm/addon-search";
@@ -34,6 +34,7 @@ import { useT } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
 import { pushEscLayer } from "../escLayers";
 import { useDismissable } from "../hooks/useDismissable";
+import { moveMenuFocus } from "./menu";
 import type { PtyExitEvent as ExitEvent } from "../generated/contracts/PtyExitEvent";
 import type { PtyOutputEvent as OutputEvent } from "../generated/contracts/PtyOutputEvent";
 import type { PtyRestartedEvent as RestartedEvent } from "../generated/contracts/PtyRestartedEvent";
@@ -630,9 +631,13 @@ export function ManagedTerminal({ sessionId, status, reviewPending = false, back
       // 占位默认值,真实值由设置(terminal_scrollback)经 applyTermStyle 下发——挂载时读一次,
       // settings-changed 热应用。
       scrollback: 5000,
-      // 配色取自 --term-*（terminalTheme.ts）：光标用品牌蓝点缀，选区是成片色块，用淡蓝保持清爽。
-      // 底色与对话视图同档（--cc-bg / --cc-window-bg = #101112），切页签时不跳色。
+      // 配色取自 --term-*（terminalTheme.ts），浅色下开启最小对比度保护并随 data-theme 热同步。
       theme: terminalTheme(),
+      minimumContrastRatio: terminalContrastRatio(),
+    });
+    const stopTheme = subscribeTerminalTheme(() => {
+      terminal.options.theme = terminalTheme();
+      terminal.options.minimumContrastRatio = terminalContrastRatio();
     });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
@@ -1610,6 +1615,7 @@ export function ManagedTerminal({ sessionId, status, reviewPending = false, back
       // 卸载时丢弃积压的移动采样:会话都换了,旧位置没有接收方。
       if (motionTimer !== null) window.clearTimeout(motionTimer);
       pendingMotion = null;
+      stopTheme();
       unOutput?.();
       unExit?.();
       unRestarted?.();
@@ -2055,22 +2061,7 @@ function TerminalContextMenu({
     ref.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();
   }, []);
   const onMenuKeyDown = (e: ReactKeyboardEvent) => {
-    const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? []);
-    if (items.length === 0) return;
-    const cur = items.indexOf(document.activeElement as HTMLElement);
-    let next: number;
-    if (e.key === "ArrowDown") next = cur >= 0 ? (cur + 1) % items.length : 0;
-    else if (e.key === "ArrowUp") next = cur >= 0 ? (cur - 1 + items.length) % items.length : items.length - 1;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = items.length - 1;
-    else if ((e.key === "Enter" || e.key === " ") && cur >= 0) {
-      // 显式激活：jsdom 不合成按钮的 Enter/Space 点击；preventDefault 挡住原生那次，只触发一回。
-      e.preventDefault();
-      (document.activeElement as HTMLElement).click();
-      return;
-    } else return;
-    e.preventDefault();
-    items[next]?.focus();
+    moveMenuFocus(e, Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? []));
   };
   const act = (fn: () => void) => () => {
     fn();

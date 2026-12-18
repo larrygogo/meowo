@@ -158,7 +158,7 @@ enum FilterState {
 /// 热路径：TUI 输出几乎每块都有 ESC，所以快路径不看 ESC，而是用 SIMD 子串搜索找完整前缀
 /// （[`memchr::memmem`]）。块里没有前缀、块尾也不是半截前缀时零拷贝直通——绝大多数块如此；
 /// 只有真含 7501 序列或跨块的块才走逐字节的慢路径（2026-11-26 基准：逐 ESC 状态机的写法让
-/// reader 管线吞吐掉到 85%，见宿主 bench_reader_pipeline_with_status_filter）。
+/// reader 管线吞吐掉到 85%，见 meowo-pty 的 bench_reader_pipeline_with_status_filter）。
 ///
 /// 摘除的理由：下游（xterm、外部终端、vt100 认屏幕、backlog 回放）都不需要它；外部终端
 /// 若也支持 7501，看到探测会再答一遍，第二份应答落进 agent 输入框。

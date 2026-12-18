@@ -25,6 +25,10 @@ export type ChatUi = { slash_commands: Array<SlashCommand>, model_presets: Array
  */
 model_select_command: string | null, 
 /**
+ * 压缩上下文的命令；None = 不出「压缩」按钮。
+ */
+compact_command: string | null, 
+/**
  * `model_select_command` 之后 CLI 的回话（见 [`CommandReply`]）；None = 前端用通用确认文案兜底。
  */
 model_select_reply: CommandReply | null, 

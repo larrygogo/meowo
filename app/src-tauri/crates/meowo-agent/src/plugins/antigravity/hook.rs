@@ -50,6 +50,9 @@ pub(super) fn normalize(raw: &str) -> HookPayload {
     let Some(session_id) = str_field(&payload, "conversationId").filter(|s| !s.is_empty()) else {
         return HookPayload::Ignore;
     };
+    if super::store::is_child(session_id) == Some(true) {
+        return HookPayload::Ignore;
+    }
     let mut out = Map::new();
     out.insert("hook_event_name".into(), json!(canonical));
     out.insert("session_id".into(), json!(session_id));

@@ -15,7 +15,7 @@ import { RemoteSessionList } from "./RemoteSessionList";
 /** 手机列表页的底栏：设置和新建原先是右上角齿轮与侧栏里的一行，改成底栏后三个入口都要到得了。 */
 describe("RemoteSessionList 底栏", () => {
   beforeEach(() => {
-    api.getSettings.mockResolvedValue({ keep_awake_while_running: true, bark_url: "", bark_paused: false, chat_fold_turns: false });
+    api.getSettings.mockResolvedValue({ keep_awake_while_running: true, bark_url: "", bark_paused: false });
     api.getAccounts.mockResolvedValue([]);
     api.openNewSessionWindow.mockResolvedValue(undefined);
   });
@@ -42,12 +42,11 @@ describe("RemoteSessionList 底栏", () => {
     expect(screen.getByRole("button", { name: "设置" }).getAttribute("aria-current")).toBe("page");
     // 外观是导航行（当前值写在行尾），三选一在子页里。
     expect(screen.getByRole("button", { name: /外观/ })).toBeTruthy();
-    expect(screen.getByRole("switch", { name: "消息自动折叠" })).toBeTruthy();
     expect(await screen.findByRole("switch", { name: "运行时防止休眠" })).toBeTruthy();
     expect(screen.getByTestId("sidebar").closest("[hidden]")).not.toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "会话" }));
-    expect(screen.queryByRole("switch", { name: "消息自动折叠" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "运行时防止休眠" })).toBeNull();
     expect(screen.getByTestId("sidebar").closest("[hidden]")).toBeNull();
   });
 
