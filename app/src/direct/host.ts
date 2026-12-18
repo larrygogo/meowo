@@ -7,8 +7,11 @@ import { mapDirectPort } from "./portMapping";
 type Config = { origin: string; key: string };
 type Respond = (key: string, request: unknown) => Promise<ArrayBuffer>;
 type Relay = () => Promise<RTCIceServer | null>;
+type Log = (line: string) => void;
 
-function serve(dc: RTCDataChannel, key: string, respond: Respond) {
+const NO_CONTENT = new TextEncoder().encode(JSON.stringify({ status: 204, headers: [] }) + "\n");
+
+function serve(dc: RTCDataChannel, key: string, respond: Respond, log: Log) {
   let active = 0;
   const send = wire(dc, (id, bytes) => {
     if (++active > 32) return dc.close();
@@ -16,7 +19,12 @@ function serve(dc: RTCDataChannel, key: string, respond: Respond) {
       let data: Uint8Array;
       try {
         const request: unknown = JSON.parse(new TextDecoder().decode(bytes));
-        data = new Uint8Array(await respond(key, request));
+        // 手机报来的连接耗时由电脑自己写日志，手机不能借这条路往电脑写别的。
+        const steps = request as { kind?: unknown; text?: unknown };
+        if (steps.kind === "steps" && typeof steps.text === "string") {
+          log("phone " + steps.text.slice(0, 1500));
+          data = NO_CONTENT;
+        } else data = new Uint8Array(await respond(key, request));
       } catch (error) {
         const status = error === "remote/too_large" ? 413 : 400;
         data = new TextEncoder().encode(JSON.stringify({ status, headers: [] }) + "\n");
@@ -28,7 +36,9 @@ function serve(dc: RTCDataChannel, key: string, respond: Respond) {
   });
 }
 
-export function hostDirect(config: Config, respond: Respond, status: (online: boolean) => void, relay: Relay = async () => null) {
+export function hostDirect(
+  config: Config, respond: Respond, status: (online: boolean) => void, relay: Relay = async () => null, log: Log = () => {},
+) {
   const peers = new Map<string, () => void>();
   let stopped = false;
   let socket: WebSocket | undefined;
@@ -50,15 +60,22 @@ export function hostDirect(config: Config, respond: Respond, status: (online: bo
     if (!/^[0-9a-f]{32}$/.test(id) || packet.length > 32768) return;
     if (packet[32] === "~") return answerRelay(ws, id, packet.slice(33));
     const sdp = await openSignal(await keys, "offer:" + id, packet.slice(32));
+    const started = performance.now();
+    const steps: string[] = [];
+    const mark = (name: string) => steps.push(`${name} ${((performance.now() - started) / 1000).toFixed(1)}s`);
+    const report = (end: string) => log(`host ${id.slice(0, 6)} offer → ${steps.join(" → ")}${steps.length ? " → " : ""}${end}`);
     if (stopped || socket !== ws || peers.has(id)) return;
     const server = await relay().catch(() => null);
     if (stopped || socket !== ws || peers.has(id)) return;
     // 手机断网或关页时，旧连接要等浏览器判定断开才释放。满了就先收掉最早的，不让新扫码石沉大海。
+    mark(server ? "relay" : "no-relay");
     while (peers.size >= 8) peers.values().next().value?.();
     const pc = connection(server ? [server] : []);
     let mapping: Awaited<ReturnType<typeof mapDirectPort>> = null;
+    let opened = false;
     const close = () => {
       if (peers.get(id) !== close) return;
+      if (!opened) report(`✗ ${pc.connectionState}`);
       clearTimeout(expiry);
       peers.delete(id);
       mapping?.close();
@@ -73,9 +90,12 @@ export function hostDirect(config: Config, respond: Respond, status: (online: bo
       if (channel.label !== "meowo-v1") return close();
       pc.ondatachannel = () => close();
       clearTimeout(expiry);
+      opened = true;
+      mark("open");
+      report("ok");
       channel.onclose = close;
       channel.onerror = close;
-      serve(channel, config.key, respond);
+      serve(channel, config.key, respond, log);
     };
     let mapped: ReturnType<typeof mapDirectPort> | undefined;
     try {
@@ -87,7 +107,10 @@ export function hostDirect(config: Config, respond: Respond, status: (online: bo
       mapping = await mapped;
       if (peers.get(id) !== close) return mapping?.close();
       const sealed = await sealSignal(await keys, "answer:" + id, withCandidates(answer, mapping ? [mapping.candidate] : []));
-      if (peers.get(id) === close) ws.send(id + sealed);
+      if (peers.get(id) === close) {
+        ws.send(id + sealed);
+        mark(mapping ? "answer+map" : "answer");
+      }
     } catch {
       close();
       if (!mapping) void mapped?.then(item => item?.close());
@@ -154,7 +177,8 @@ export async function startDirectHost() {
     const config = await invoke<Config | null>("direct_config");
     if (config && current === sequence && typeof RTCPeerConnection === "function") {
       stop = hostDirect(config, (key, request) => invoke<ArrayBuffer>("direct_request", { key, request }), report,
-        () => invoke<RTCIceServer | null>("direct_relay"));
+        () => invoke<RTCIceServer | null>("direct_relay"),
+        line => void invoke("diag_log", { scope: "direct", message: line }).catch(() => {}));
     }
   }
   await listen("direct-changed", () => void refresh());

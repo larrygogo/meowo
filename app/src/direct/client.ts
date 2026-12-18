@@ -26,6 +26,28 @@ export const directRoute = () => (status === "connected" ? route : null);
 // 中转凭据按配对房间缓存，下次扫码不用再等电脑回复。电脑没配中转也记一小时，免得每次空等。
 const RELAY_KEY = "meowo.direct.relay";
 const RELAY_WAIT_MS = 1500;
+const SOCKETS = 2;
+// 连接耗时报给电脑写进它的诊断日志，不经第三方。失败那次没有通道可走，先存着，下次连上补报。
+const FAILED_KEY = "meowo.direct.failed";
+
+function rememberFailure(line: string) {
+  try {
+    const kept = (JSON.parse(localStorage.getItem(FAILED_KEY) ?? "[]") as string[]).slice(-4);
+    localStorage.setItem(FAILED_KEY, JSON.stringify([...kept, line]));
+  } catch { /* 无持久化权限时不补报 */ }
+}
+
+function reportSteps(line: string) {
+  let lines = [line];
+  try {
+    lines = [...(JSON.parse(localStorage.getItem(FAILED_KEY) ?? "[]") as string[]), line];
+    localStorage.removeItem(FAILED_KEY);
+  } catch { /* 只报本次 */ }
+  // 旧版电脑不认这类请求，会回 400，忽略即可。
+  for (const text of lines) void directRequest({ kind: "steps", text: text.slice(0, 1500) }).catch(() => {});
+}
+
+const describe = (id: string) => `${new Date().toISOString()} ${id.slice(0, 6) || "------"} ${navigator.userAgent.slice(-80)}`;
 
 export function relayServers(text: string): RTCIceServer[] {
   const parsed: unknown = JSON.parse(text);
@@ -108,7 +130,8 @@ export function connectDirect(key = activeKey, retry = true) {
   let stage: Failure = "directBrowser";
   let diagnostic: Diagnostic | undefined;
   let pc: RTCPeerConnection | undefined;
-  let ws: WebSocket | undefined;
+  const sockets: WebSocket[] = [];
+  let signalId = "";
   let closed = false;
   let timer: ReturnType<typeof setTimeout>;
   const started = performance.now();
@@ -119,7 +142,7 @@ export function connectDirect(key = activeKey, retry = true) {
     closed = true;
     clearTimeout(timer);
     send = undefined;
-    ws?.close();
+    for (const socket of sockets) socket.close();
     pc?.close();
     for (const job of pending.values()) job.reject(new Error("remote/unreachable"));
     pending.clear();
@@ -130,6 +153,7 @@ export function connectDirect(key = activeKey, retry = true) {
     lastFailure = stage;
     mark("✗");
     lastSteps = steps.join(" → ");
+    rememberFailure(`${describe(signalId)} ${lastFailure} ${lastSteps}`);
     const reconnect = status === "connected" && retry;
     dispose();
     if (reconnect) connectDirect(key, false);
@@ -141,42 +165,57 @@ export function connectDirect(key = activeKey, retry = true) {
   async function establish() {
     const keys = await signalKeys(key);
     if (closed) return;
-    const id = hex(crypto.getRandomValues(new Uint8Array(16)));
     stage = "directService";
-    const socket = ws = new WebSocket(signalUrl(location.origin, keys.room, id));
-    const opened = new Promise<void>(resolve => socket.addEventListener("open", () => {
-      mark("ws");
-      resolve();
-    }, { once: true }));
+    // 出境线路丢包时，建连的包丢一个就要多等约 1 秒重发。同时开两条，用先连上的那条。
+    let id = "";
+    const link = new Promise<WebSocket>((resolve, reject) => {
+      let left = SOCKETS;
+      for (let i = 0; i < SOCKETS; i++) {
+        const tag = hex(crypto.getRandomValues(new Uint8Array(16)));
+        const candidate = new WebSocket(signalUrl(location.origin, keys.room, tag));
+        sockets.push(candidate);
+        candidate.onopen = () => {
+          for (const other of sockets) {
+            if (other === candidate) continue;
+            other.onopen = other.onclose = null;
+            other.close();
+          }
+          id = signalId = tag;
+          resolve(candidate);
+        };
+        candidate.onclose = () => { if (--left === 0) reject(new Error("remote/unreachable")); };
+      }
+    });
     let relayed: (servers: RTCIceServer[]) => void = () => {};
     const relayReply = new Promise<RTCIceServer[]>(resolve => { relayed = resolve; });
     let answered: (sealed: string) => void = () => {};
-    socket.onclose = event => {
-      mark(`close ${event.code}`);
-      if (event.code === 4004) stage = "directOffline";
-      failed();
-    };
-    socket.onmessage = ({ data }) => {
-      if (typeof data !== "string" || !data.startsWith(id)) return failed();
-      if (data[32] === "~") {
-        void openSignal(keys, "relay:" + id, data.slice(33))
-          .then(text => {
-            const servers = relayServers(text);
-            mark(`relay ${servers.length}`);
-            saveRelay(keys.room, servers);
-            relayed(servers);
-          })
-          .catch(() => relayed([]));
-        return;
-      }
-      mark("answer");
-      socket.onclose = socket.onmessage = null;
-      socket.close();
-      answered(data.slice(32));
-    };
     // 每次都问电脑有没有自建中转，结果留到下次用。旧版电脑不回，等一会儿按没有处理。
     // 信令服务只认「问询在邀请之前」，邀请必须等问询发出后再发，否则连接会被断开。
-    const asked = opened.then(async () => {
+    const asked = link.then(async socket => {
+      mark("ws");
+      socket.onclose = event => {
+        mark(`close ${event.code}`);
+        if (event.code === 4004) stage = "directOffline";
+        failed();
+      };
+      socket.onmessage = ({ data }) => {
+        if (typeof data !== "string" || !data.startsWith(id)) return failed();
+        if (data[32] === "~") {
+          void openSignal(keys, "relay:" + id, data.slice(33))
+            .then(text => {
+              const servers = relayServers(text);
+              mark(`relay ${servers.length}`);
+              saveRelay(keys.room, servers);
+              relayed(servers);
+            })
+            .catch(() => relayed([]));
+          return;
+        }
+        mark("answer");
+        socket.onclose = socket.onmessage = null;
+        socket.close();
+        answered(data.slice(32));
+      };
       const hello = await sealSignal(keys, "hello:" + id, "relay");
       if (closed) return;
       socket.send(id + "~" + hello);
@@ -201,6 +240,7 @@ export function connectDirect(key = activeKey, retry = true) {
         if (closed) return;
         route = found;
         listeners.forEach(fn => fn());
+        reportSteps(`${describe(id)} ${found ?? "?"} ${lastSteps}`);
       }).catch(() => {});
     };
     dc.onerror = dc.onclose = failed;
@@ -249,6 +289,7 @@ export function connectDirect(key = activeKey, retry = true) {
       return failed();
     }
     if (closed) return;
+    const socket = await link;
     const offer = await sealSignal(keys, "offer:" + id, local);
     await asked;
     if (closed) return;
