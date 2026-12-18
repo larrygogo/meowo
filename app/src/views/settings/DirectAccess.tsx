@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { directRelayAddress, setDirectRelay } from "../../api";
 import { useT } from "../../i18n";
+import { InfoTip } from "./InfoTip";
 
 const DEFAULT_ORIGIN = "https://p2p.meowo.io";
 
@@ -73,8 +74,8 @@ export function RelayAccess() {
   if (address === undefined) return null;
   return <div className="row remote-port-row">
     <div className="row-text">
-      <div className="row-label">{t.relayTitle}</div>
-      <div className="row-desc">{address ? t.relayOn(address) : t.relayDesc}</div>
+      <div className="row-label">{t.relayTitle}<InfoTip tip={t.relayDesc} /></div>
+      {address && <div className="row-desc">{t.relayOn(address)}</div>}
     </div>
     <div className={address ? "remote-url-row" : "remote-url-row direct-url"}>
       {!address && <input className="ns-input" type="password" value={text} onChange={e => setText(e.target.value)}

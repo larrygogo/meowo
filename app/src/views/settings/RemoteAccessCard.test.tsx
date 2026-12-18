@@ -108,8 +108,8 @@ describe("RemoteAccessCard", () => {
     expect(screen.queryByText(copied)).toBeNull();
     // 二维码就地生成(uqr renderSVG),扫码区确有 <svg>。
     expect(document.querySelector(".remote-qr svg")).toBeTruthy();
-    // 选中候选的可达性说明如实标注。
-    expect(screen.getByText(zh.remote.hintTailscale)).toBeTruthy();
+    // 只开了远程访问、没开直连时，「高级」里有直连服务地址，主卡不再堆说明。
+    expect(screen.getByText(zh.remote.advanced)).toBeTruthy();
   });
 
   // 手机推送(Bark)搬去「通知」页(设置页精简 2026-11-19,测试在 About.notify.test.tsx),这里不再出现。
@@ -127,7 +127,7 @@ describe("RemoteAccessCard", () => {
     api.remoteAccessInfo.mockResolvedValue({ enabled: false, port: 18620, token: "", ips: [], lastError: null });
     render(<RemoteAccessCard />);
 
-    // 关闭态只显开关 + 端口,不渲染二维码;也不再单占一行写「关闭时手机无法连接」
+    // 关闭态只显开关,不渲染二维码;也不再单占一行写「关闭时手机无法连接」
     // (开关的说明已经讲清楚了,设置页实拍那一行是孤零零的空行)。
     await screen.findByRole("switch", { name: zh.remote.enable });
     expect(screen.queryByText(zh.remote.offHint)).toBeNull();

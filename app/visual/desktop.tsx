@@ -485,6 +485,16 @@ async function boot(): Promise<React.ReactNode> {
     if (searchQuery) whenReady<HTMLInputElement>(".side-search input", (el) => typeInto(el, searchQuery));
     // 账号分区要版本探测、远程分区要配对信息：演示 mock 不管这几条，返回 null 会让分区崩掉。
     store.settings.remote_access_enabled = true;
+    // ?remote=direct：P2P 直连已开、配了中转、本机有局域网和 Tailscale 地址，即用户日常看到的满配状态。
+    if (q.get("remote") === "direct") {
+      store.settings.remote_direct_origin = "https://p2p.meowo.io";
+      const key = "ab".repeat(32);
+      setExtraMock((cmd) => cmd === "remote_access_info"
+        ? { enabled: true, port: 18621, boundPort: 18621, token: "demo-token", lastError: null,
+            ips: [{ ip: "192.168.5.20", kind: "lan" }, { ip: "100.64.1.2", kind: "tailscale" }],
+            direct: { origin: "https://p2p.meowo.io", key } }
+        : cmd === "direct_relay_address" ? "203.0.113.10:3478" : undefined);
+    }
     // ?proxy=custom：通用页的网络代理拍「自定义」，地址输入行只在这一档出现；?proxy=agents 再给 codex 单独设一条，
     // 「各 Agent 单独设置」首次打开即展开。旧场景名 settingswin-network 由分区映射落到通用页。
     const proxyParam = q.get("proxy") ?? (section === "network" ? "custom" : null);
