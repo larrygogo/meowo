@@ -2627,8 +2627,6 @@ export const zh = {
     relayRemove: "移除",
     relayInvalid: "格式应为 turn://密钥@地址:端口",
     relayFailed: "保存失败，请重试",
-    route: "连接方式",
-    routes: { relay: "中转", lan: "局域网直连", ipv6: "IPv6 直连", ipv4: "IPv4 直连" },
     directReset: "重新配对",
     port: "端口",
     portDesc: "手机连接用的端口，默认 18620",

@@ -2354,8 +2354,6 @@ export const en: Dict = {
     relayRemove: "Remove",
     relayInvalid: "Use the format turn://secret@host:port",
     relayFailed: "Couldn’t save. Try again.",
-    route: "Connection",
-    routes: { relay: "Relay", lan: "Local network", ipv6: "Direct · IPv6", ipv4: "Direct · IPv4" },
     directReset: "Pair again",
     gateHint: "Scanning the code pairs automatically. You can also paste the address or token copied from Settings → Mobile in Meowo on your computer.",
     gateTokenLabel: "Address or token",

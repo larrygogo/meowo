@@ -1,4 +1,4 @@
-import { acceptAnswer, candidateCounts, connection, connectionRoute, gather, signalOrigins, signalUrl, wire, type Route, type Send } from "./channel";
+import { acceptAnswer, candidateCounts, connection, connectionRoute, gather, signalOrigins, signalUrl, wire, type Send } from "./channel";
 import { directKeyFromLink, hex, openSignal, sealSignal, signalKeys } from "./pairing";
 
 export const directMode = import.meta.env.MODE === "direct";
@@ -16,12 +16,9 @@ type Diagnostic = {
 let lastDiagnostic: Diagnostic | undefined;
 export const directDiagnostic = () => lastDiagnostic;
 let lastFailure: Failure = "directFailed";
-let route: Route | null = null;
 let lastSteps = "";
 /** 上次连接各步骤的耗时（page 是打开网页到开始连接用的时间），截图即可看出慢在哪一步。 */
 export const directSteps = () => lastSteps;
-/** 当前连接走的路线。连上后异步读出，读不到时为 null。 */
-export const directRoute = () => (status === "connected" ? route : null);
 
 // 中转凭据按配对房间缓存，下次扫码不用再等电脑回复。电脑没配中转也记一小时，免得每次空等。
 const RELAY_KEY = "meowo.direct.relay";
@@ -245,12 +242,9 @@ export function connectDirect(key = activeKey, retry = true) {
       lastSteps = steps.join(" → ");
       send = wire(dc, (seq, bytes) => pending.get(seq)?.resolve(bytes));
       retry = true;
-      route = null;
       report("connected");
       void connectionRoute(peer).then(found => {
         if (closed) return;
-        route = found;
-        listeners.forEach(fn => fn());
         reportSteps(`${describe(id)} ${found ?? "?"} ${lastSteps}`);
       }).catch(() => {});
     };
