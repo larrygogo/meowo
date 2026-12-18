@@ -27,6 +27,7 @@ export const directRoute = () => (status === "connected" ? route : null);
 const RELAY_KEY = "meowo.direct.relay";
 const RELAY_WAIT_MS = 1500;
 const SOCKETS = 2;
+const EXTRA_SOCKETS_AT = [3000, 6000, 10000, 15000];
 // 连接耗时报给电脑写进它的诊断日志，不经第三方。失败那次没有通道可走，先存着，下次连上补报。
 const FAILED_KEY = "meowo.direct.failed";
 
@@ -169,8 +170,9 @@ export function connectDirect(key = activeKey, retry = true) {
     // 出境线路丢包时，建连的包丢一个就要多等约 1 秒重发。同时开两条，用先连上的那条。
     let id = "";
     const link = new Promise<WebSocket>((resolve, reject) => {
-      let left = SOCKETS;
-      for (let i = 0; i < SOCKETS; i++) {
+      let left = SOCKETS + EXTRA_SOCKETS_AT.length;
+      const attempt = () => {
+        if (closed || id) return;
         const tag = hex(crypto.getRandomValues(new Uint8Array(16)));
         const candidate = new WebSocket(signalUrl(location.origin, keys.room, tag));
         sockets.push(candidate);
@@ -184,7 +186,10 @@ export function connectDirect(key = activeKey, retry = true) {
           resolve(candidate);
         };
         candidate.onclose = () => { if (--left === 0) reject(new Error("remote/unreachable")); };
-      }
+      };
+      for (let i = 0; i < SOCKETS; i++) attempt();
+      // 4G 到境外时好时坏，迟迟连不上时再补几条新连接，换个时机重走一遍握手。
+      for (const delay of EXTRA_SOCKETS_AT) setTimeout(() => { if (closed || id) left--; else attempt(); }, delay);
     });
     let relayed: (servers: RTCIceServer[]) => void = () => {};
     const relayReply = new Promise<RTCIceServer[]>(resolve => { relayed = resolve; });
