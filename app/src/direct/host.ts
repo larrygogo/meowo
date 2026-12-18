@@ -50,9 +50,11 @@ export function hostDirect(config: Config, respond: Respond, status: (online: bo
     if (!/^[0-9a-f]{32}$/.test(id) || packet.length > 32768) return;
     if (packet[32] === "~") return answerRelay(ws, id, packet.slice(33));
     const sdp = await openSignal(await keys, "offer:" + id, packet.slice(32));
-    if (stopped || socket !== ws || peers.has(id) || peers.size >= 8) return;
+    if (stopped || socket !== ws || peers.has(id)) return;
     const server = await relay().catch(() => null);
-    if (stopped || socket !== ws || peers.has(id) || peers.size >= 8) return;
+    if (stopped || socket !== ws || peers.has(id)) return;
+    // 手机断网或关页时，旧连接要等浏览器判定断开才释放。满了就先收掉最早的，不让新扫码石沉大海。
+    while (peers.size >= 8) peers.values().next().value?.();
     const pc = connection(server ? [server] : []);
     let mapping: Awaited<ReturnType<typeof mapDirectPort>> = null;
     const close = () => {

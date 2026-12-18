@@ -17,6 +17,9 @@ let lastDiagnostic: Diagnostic | undefined;
 export const directDiagnostic = () => lastDiagnostic;
 let lastFailure: Failure = "directFailed";
 let route: Route | null = null;
+let lastSteps = "";
+/** 上次失败前各步骤的耗时，截图即可看出卡在哪一步。 */
+export const directSteps = () => lastSteps;
 /** 当前连接走的路线。连上后异步读出，读不到时为 null。 */
 export const directRoute = () => (status === "connected" ? route : null);
 
@@ -108,6 +111,9 @@ export function connectDirect(key = activeKey, retry = true) {
   let ws: WebSocket | undefined;
   let closed = false;
   let timer: ReturnType<typeof setTimeout>;
+  const started = performance.now();
+  const steps: string[] = [];
+  const mark = (name: string) => steps.push(`${name} ${((performance.now() - started) / 1000).toFixed(1)}s`);
   const dispose = () => {
     if (closed) return;
     closed = true;
@@ -122,6 +128,8 @@ export function connectDirect(key = activeKey, retry = true) {
     if (closed) return;
     lastDiagnostic = diagnostic;
     lastFailure = stage;
+    mark("✗");
+    lastSteps = steps.join(" → ");
     const reconnect = status === "connected" && retry;
     dispose();
     if (reconnect) connectDirect(key, false);
@@ -136,11 +144,15 @@ export function connectDirect(key = activeKey, retry = true) {
     const id = hex(crypto.getRandomValues(new Uint8Array(16)));
     stage = "directService";
     const socket = ws = new WebSocket(signalUrl(location.origin, keys.room, id));
-    const opened = new Promise<void>(resolve => socket.addEventListener("open", () => resolve(), { once: true }));
+    const opened = new Promise<void>(resolve => socket.addEventListener("open", () => {
+      mark("ws");
+      resolve();
+    }, { once: true }));
     let relayed: (servers: RTCIceServer[]) => void = () => {};
     const relayReply = new Promise<RTCIceServer[]>(resolve => { relayed = resolve; });
     let answered: (sealed: string) => void = () => {};
     socket.onclose = event => {
+      mark(`close ${event.code}`);
       if (event.code === 4004) stage = "directOffline";
       failed();
     };
@@ -150,12 +162,14 @@ export function connectDirect(key = activeKey, retry = true) {
         void openSignal(keys, "relay:" + id, data.slice(33))
           .then(text => {
             const servers = relayServers(text);
+            mark(`relay ${servers.length}`);
             saveRelay(keys.room, servers);
             relayed(servers);
           })
           .catch(() => relayed([]));
         return;
       }
+      mark("answer");
       socket.onclose = socket.onmessage = null;
       socket.close();
       answered(data.slice(32));
@@ -163,9 +177,13 @@ export function connectDirect(key = activeKey, retry = true) {
     // 每次都问电脑有没有自建中转，结果留到下次用。旧版电脑不回，等一会儿按没有处理。
     void opened.then(async () => {
       const hello = await sealSignal(keys, "hello:" + id, "relay");
-      if (!closed) socket.send(id + "~" + hello);
+      if (closed) return;
+      socket.send(id + "~" + hello);
+      mark("hello");
     }).catch(() => {});
-    const relays = loadRelay(keys.room) ?? await waitForRelay(keys.room, relayReply);
+    const cached = loadRelay(keys.room);
+    const relays = cached ?? await waitForRelay(keys.room, relayReply);
+    if (cached) mark(`cached ${cached.length}`);
     if (closed) return;
     const peer = pc = connection(relays);
     const dc = peer.createDataChannel("meowo-v1");
@@ -186,6 +204,7 @@ export function connectDirect(key = activeKey, retry = true) {
     peer.oniceconnectionstatechange = () => {
       if (closed || !diagnostic) return;
       if (["connected", "completed"].includes(peer.iceConnectionState) && diagnostic.phase !== "SCTP") {
+        mark("ice");
         diagnostic.phase = "DTLS";
         stage = "directHandshake";
       }
@@ -221,6 +240,7 @@ export function connectDirect(key = activeKey, retry = true) {
     };
     try {
       local = await gather(peer, await peer.createOffer());
+      mark("gather");
     } catch {
       stage = "directBrowser";
       return failed();
@@ -230,7 +250,10 @@ export function connectDirect(key = activeKey, retry = true) {
     await opened;
     if (closed) return;
     stage = "directNoAnswer";
-    try { socket.send(id + offer); } catch { failed(); }
+    try {
+      socket.send(id + offer);
+      mark("offer");
+    } catch { failed(); }
   }
   void establish().catch(failed);
 }

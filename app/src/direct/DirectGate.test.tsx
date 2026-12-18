@@ -12,6 +12,7 @@ vi.mock("./client", () => ({
   restoringDirect: () => connection.restored,
   subscribeDirect: () => () => {},
   directFailure: () => "directFailed",
+  directSteps: () => "",
   directDiagnostic: () => undefined,
   connectDirect: vi.fn(),
   forgetDirect: vi.fn(),
