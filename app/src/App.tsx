@@ -153,7 +153,17 @@ export function App() {
     updateStickerWindowState({ pinned: pinnedRef.current });
   }, [applyPinned]);
   // 只读检查：仅驱动贴纸设置钮上的更新红点；下载/安装由更新窗口（views/Updater）全权负责。
-  const { status: upStatus } = useUpdate({ automatic: true });
+  const { status: upStatus, version: upVersion } = useUpdate({ automatic: true });
+  useEffect(() => {
+    // 后开的对话窗也能取到当前状态，避免每个窗口各自检查和下载。
+    const channel = new BroadcastChannel("meowo-update");
+    const publish = () => channel.postMessage({ status: upStatus, version: upVersion });
+    channel.onmessage = ({ data }) => {
+      if (data === "request") publish();
+    };
+    publish();
+    return () => channel.close();
+  }, [upStatus, upVersion]);
 
   // 折叠条恒显示全部「连接中」会话（running + waiting），与当前选中 tab 无关——
   // 故独立于分页 items 单独加载（按状态查，覆盖旧但仍连接的会话，不受 tab/分页窗口影响）。

@@ -8,7 +8,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 afterEach(() => { cleanup(); invoke.mockReset(); });
 
 it("在召回面板直接纠正和遗忘，不触碰其他会话", async () => {
-  invoke.mockImplementation(async cmd => cmd === "recalled_memories" ? [[2, "发布用 npm", "", 1], [3, "旧约定", "", 1]] : 0);
+  invoke.mockImplementation(async cmd => cmd === "recalled_memories" ? [[2, "发布用 npm", "", 1, ""], [3, "旧约定", "", 1, "C:\\\\workspace\\\\demo"]] : 0);
   render(<MemoryNotice sessionId={22} />);
   fireEvent.click(await screen.findByRole("button", { name: /已召回记忆/ }));
   fireEvent.click(screen.getAllByRole("button", { name: "编辑" })[0]);

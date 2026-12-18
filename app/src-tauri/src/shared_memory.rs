@@ -481,13 +481,13 @@ fn forget_in(tx: &Connection, id: i64) -> rusqlite::Result<()> {
 #[tauri::command]
 pub(crate) async fn recalled_memories(
     session: i64,
-) -> Result<Vec<(i64, String, String, i64)>, String> {
+) -> Result<Vec<(i64, String, String, i64, String)>, String> {
     tauri::async_runtime::spawn_blocking(move ||{
         let db=open()?;
-        let mut stmt=db.prepare("SELECT m.id,m.body,COALESCE(f.reaction,''),meta.version FROM memory_recall r JOIN memory_meta meta ON meta.id=r.memory
+        let mut stmt=db.prepare("SELECT m.id,m.body,COALESCE(f.reaction,''),meta.version,m.scope FROM memory_recall r JOIN memory_meta meta ON meta.id=r.memory
             JOIN memories m ON m.id=r.memory LEFT JOIN memory_feedback f ON f.session=r.session AND f.memory=m.id
             WHERE r.session=? AND m.body IS NOT NULL AND m.id NOT IN memory_archive AND m.id NOT IN pending_memory ORDER BY r.seen DESC,r.rowid")?;
-        let rows=stmt.query_map([session],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+        let rows=stmt.query_map([session],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
     }).await.map_err(|_|"memory/read")?.map_err(|_|"memory/read".into())
 }

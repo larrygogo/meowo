@@ -2041,6 +2041,7 @@ export const en: Dict = {
       archived: "Review archived memory",
       recalled: "Last recalled in session",
       workspace: "Workspace",
+      repository: "Repository",
       expired: "Review after 90 days",
       review: "Pending review", edit: "Edit", approve: "Confirm and save",
       title: "Shared memory", search: "Search memories or projects", session: "Source session", global: "Global", refresh: "Refresh", empty: "No matching memories",

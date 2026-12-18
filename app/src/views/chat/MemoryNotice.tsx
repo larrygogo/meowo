@@ -9,7 +9,12 @@ import { formatBackendError } from "../../i18n/errors";
 
 const SharedMemory = lazy(async () => ({ default: (await import("../settings/SharedMemory")).SharedMemory }));
 
-type Recall = [number, string, string, number];
+type Recall = [number, string, string, number, string];
+
+function folderName(path: string): string {
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  return parts.at(-1) ?? path;
+}
 
 export function MemoryNotice({ sessionId }: { sessionId?: number }) {
   const t = useT();
@@ -49,7 +54,7 @@ export function MemoryNotice({ sessionId }: { sessionId?: number }) {
     setBusy(true);
     try {
       await invoke("memory_reaction", { session: sessionId, id, reaction });
-      setRecalled(current => current.map(row => row[0] === id ? [id, row[1], reaction, row[3]] : row));
+      setRecalled(current => current.map(row => row[0] === id ? [id, row[1], reaction, row[3], row[4]] : row));
     } catch (reason) {
       setError(formatBackendError(reason, t.locale));
     } finally {
@@ -62,7 +67,7 @@ export function MemoryNotice({ sessionId }: { sessionId?: number }) {
     try {
       const saved = await invoke<number>("edit_recalled_memory", { id, session: sessionId, version, text });
       if (text === null) setRecalled(rows => rows.filter(row => row[0] !== id));
-      else setRecalled(rows => rows.map(row => row[0] === id ? [id, text, row[2], saved] : row));
+      else setRecalled(rows => rows.map(row => row[0] === id ? [id, text, row[2], saved, row[4]] : row));
       setDraft(undefined);
     } catch (reason) {
       setError(formatBackendError(reason, t.locale));
@@ -100,18 +105,26 @@ export function MemoryNotice({ sessionId }: { sessionId?: number }) {
     </button>}
     {(items || showRecalled || error) && createPortal(
       <AppModal label={title} onClose={close} className="memory-review-modal">
-        <div className="settings">
-          <div className="row"><strong className="row-text">{title}</strong>
+        <div className="memory-review-content settings">
+          <div className="row memory-review-head"><strong className="row-text">{title}</strong>
             <button type="button" className="sbtn" onClick={close}>{t.chat.close}</button>
           </div>
           {showRecalled && !recalled.length && <div className="sm-empty">{labels.empty}</div>}
-          {error ? <div role="alert">{error}</div> : showRecalled ? recalled.map(([id, text, choice, version]) => (
-            <div key={id} className="row row-col">
-              {draft?.id === id && draft.text !== null ? (
-                <textarea rows={3} className="ns-input sm-edit-input" autoFocus readOnly={busy}
-                  aria-label={labels.edit} value={draft.text}
-                  onChange={event => setDraft({ id, text: event.target.value.replace(/[\r\n]+/g, " ") })} />
-              ) : <div className="row-label sm-item-body">{text}</div>}
+          {error ? <div role="alert">{error}</div> : showRecalled ? <div className="memory-review-list" role="list">
+            {recalled.map(([id, text, choice, version, scope]) => (
+            <div key={id} className="row row-col memory-review-item" role="listitem">
+              <div className="memory-review-body">
+                {draft?.id === id && draft.text !== null ? (
+                  <textarea rows={3} className="ns-input sm-edit-input" autoFocus readOnly={busy}
+                    aria-label={labels.edit} value={draft.text}
+                    onChange={event => setDraft({ id, text: event.target.value.replace(/[\r\n]+/g, " ") })} />
+                ) : <div className="row-label sm-item-body">{text}</div>}
+                <span className="memory-review-scope">
+                  {scope.startsWith("workspace:")
+                    ? `${labels.workspace} · ${folderName(scope.slice("workspace:".length))}`
+                    : scope ? `${labels.repository} · ${folderName(scope)}` : labels.global}
+                </span>
+              </div>
               <div className="sm-toolbar sm-find">
                 {draft?.id === id ? <>
                   <button type="button" className="sbtn sr-btn-sm" {...busyProps(busy, () => setDraft(undefined))}>{labels.cancel}</button>
@@ -135,7 +148,8 @@ export function MemoryNotice({ sessionId }: { sessionId?: number }) {
                 </>}
               </div>
             </div>
-          )) : <Suspense fallback={null}><SharedMemory pendingItems={items} /></Suspense>}
+            ))}
+          </div> : <Suspense fallback={null}><SharedMemory pendingItems={items} /></Suspense>}
         </div>
       </AppModal>, document.body)}
   </>;

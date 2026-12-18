@@ -2319,6 +2319,8 @@ button.stab {
 /* 配对行:二维码钉在行右控件位,不随 .row 通用规则漂移(此前该类无定义,布局全靠
    .row 撑——自审 L9)。 */
 .remote-pair-row .remote-qr { margin-left: auto; }
+.remote-access-card .direct-url { flex: 1 1 220px; margin-top: var(--sp-4); }
+.remote-access-card .direct-url input { flex: 1; width: 0; min-width: 0; }
 /* 二维码白底留边:深色主题下纯 SVG 直贴会与背景糊在一起,扫不出来。 */
 .remote-qr {
   background: #fff;
@@ -7945,8 +7947,26 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .ou-more-ghost { visibility: hidden; }
 .ou-trigger { display: inline-flex; align-items: center; gap: 12px; padding: 2px 4px; border-radius: 4px; }
 .chat-modal.memory-review-modal { width: min(620px, 92vw); max-height: 80vh; overflow: auto; }
+.chat-modal.memory-review-modal .memory-review-content {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-height: 0;
+  height: auto;
+  margin: calc(var(--sp-16) * -1);
+  padding: var(--sp-16);
+  background: transparent;
+  overflow: visible;
+}
+.chat-modal.memory-review-modal .memory-review-head { flex: none; width: auto; }
+.chat-modal.memory-review-modal .memory-review-list { display: flex; flex-direction: column; }
+.chat-modal.memory-review-modal .memory-review-item { flex: none; width: auto; }
+.memory-review-body { min-width: 0; }
+.memory-review-scope { display: inline-flex; max-width: 100%; margin-top: var(--sp-6); padding: 2px var(--sp-6); border-radius: var(--radius-xs); background: var(--fill-hover); color: var(--cc-text-faint); font-size: var(--text-2xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ou-trigger.is-compact { gap: 14px; }
 .ou-trigger.is-static { cursor: default; }
+.ou-trigger.ou-update { gap: 4px; font: inherit; color: var(--ou-muted-fg); }
+.ou-update:is(:hover, :focus-visible) { color: var(--ou-fg); }
 @media (hover: hover) { button.ou-trigger:hover { background: color-mix(in srgb, var(--ou-accent) 70%, transparent); } }
 .ou-unit-compact { display: inline-flex; align-items: center; gap: 14px; }
 .ou-unit-compact > i { display: block; width: 1px; height: 12px; background: color-mix(in srgb, var(--ou-muted-fg) 60%, transparent); }

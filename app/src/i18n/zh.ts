@@ -2339,6 +2339,7 @@ export const zh = {
       archived: "已归档，点此复核",
       recalled: "最近召回会话",
       workspace: "工作区",
+      repository: "仓库",
       expired: "已满 90 天，点此复核",
       review: "待确认", edit: "编辑", approve: "确认保存",
       title: "公共记忆", search: "搜索内容或项目", session: "来源会话", global: "全局", refresh: "刷新", empty: "没有匹配的记忆",
