@@ -31,7 +31,7 @@ import { markEntering, trackEntering, type EnterTrack } from "./enterMotion";
 import { isImageMessage, isPlanNote } from "./imageTools";
 import { PlanNote } from "./PlanPanel";
 export { choiceFollowUps, formFollowUps } from "./richReplies";
-import { AskMessage, deliveredKind, isAskTool, sortDeliverables, ASK_TOOL, type DeliverableKind } from "./turnOutputs";
+import { AskMessage, deliveredKind, isAskTool, isNativeAskTool, sortDeliverables, type DeliverableKind } from "./turnOutputs";
 
 type SubagentOutcomeInfo = NonNullable<ToolResultItem["subagent"]>;
 
@@ -279,8 +279,8 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
     }
     // agent 发来的图（ToolKind::Image）是说给人看的内容，不是工作过程：和正文一样排在过程块外面，
     // 回合折叠、过程块收起都不会把它藏起来。它的回执仍按调用配对（results），不单独成行。
-    // AskUserQuestion 同理：问了什么、你答了什么是对话的一部分，画成提问回执，不当一行工具收进过程。
-    const inBody = (entry: ToolUseItem) => isImageMessage(entry) || isPlanNote(entry) || entry.name === ASK_TOOL;
+    // Ask 同理（ToolKind::Ask 或历史 AskUserQuestion）：问了什么、你答了什么是对话的一部分，画成提问回执，不当一行工具收进过程。
+    const inBody = (entry: ToolUseItem) => isImageMessage(entry) || isPlanNote(entry) || isNativeAskTool(entry);
     const processItems = turnItems.filter((entry): entry is Extract<ChatItem, { type: "reasoning" | "reasoning_delta" | "tool_use" | "tool_result" }> =>
       entry.type === "reasoning" || entry.type === "reasoning_delta" || entry.type === "tool_result"
       || (entry.type === "tool_use" && !inBody(entry)),
@@ -437,7 +437,7 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
         // 发图、对照的「正在发送」「已中断」取决于这一段的活动态，与工具行同一个来源。
         record.nodes.push(
           <TurnLiveContext.Provider key={entry.id} value={blockActivity}>
-            {entry.name === ASK_TOOL
+            {isNativeAskTool(entry)
               ? <AskMessage item={entry} result={results.get(entry.id)} />
               : renderReply(entry, results.get(entry.id), {
                   items, sessionId, onPending: () => { record.awaitsReply = true; },

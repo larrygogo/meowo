@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { connection, gather, signalUrl, wire } from "./channel";
+import { connection, gather, signalUrl, wire, withCandidates } from "./channel";
 import { openSignal, sealSignal, signalKeys } from "./pairing";
 import { mapDirectPort } from "./portMapping";
 
@@ -63,18 +63,20 @@ export function hostDirect(config: Config, respond: Respond, status: (online: bo
       channel.onerror = close;
       serve(channel, config.key, respond);
     };
+    let mapped: ReturnType<typeof mapDirectPort> | undefined;
     try {
       await pc.setRemoteDescription({ type: "offer", sdp });
-      const createdAnswer = await pc.createAnswer();
-      // NAT-PMP 申请和 ICE 收集互不依赖。并行启动后，网关不支持映射时的
-      // 回退等待会被 ICE 收集覆盖，电脑端不会再额外卡一段时间。
-      const gatheredAnswer = gather(pc, createdAnswer);
-      mapping = await mapDirectPort(pc, config.key, sdp, createdAnswer.sdp ?? "", gatheredAnswer);
+      const local = await pc.createAnswer();
+      // 网关不支持映射时要等应答超时，和地址收集同时进行，不叠加等待。
+      mapped = mapDirectPort(pc, config.key, sdp, local.sdp ?? "");
+      const answer = await gather(pc, local);
+      mapping = await mapped;
       if (peers.get(id) !== close) return mapping?.close();
-      const sealed = await sealSignal(await keys, "answer:" + id, mapping?.answer ?? await gatheredAnswer);
+      const sealed = await sealSignal(await keys, "answer:" + id, withCandidates(answer, mapping ? [mapping.candidate] : []));
       if (peers.get(id) === close) ws.send(id + sealed);
     } catch {
       close();
+      if (!mapping) void mapped?.then(item => item?.close());
     }
   }
 

@@ -594,6 +594,7 @@ export const en: Dict = {
       todo: (count: number) => `Updated the to-do list ${count} ${count === 1 ? "time" : "times"}`,
       agent: (count: number) => `Launched ${count} ${count === 1 ? "subtask" : "subtasks"}`,
       image: (count: number) => `Sent ${count} ${count === 1 ? "image" : "images"}`,
+      ask: (count: number) => `Asked ${count} ${count === 1 ? "question" : "questions"}`,
       other: (count: number) => `${count} tool ${count === 1 ? "call" : "calls"}`,
       browser: (count: number) => (count === 1 ? "Used the browser" : `Used the browser ${count} times`),
       mcp: (count: number) => `Used ${count} ${count === 1 ? "integration" : "integrations"}`,
@@ -608,6 +609,7 @@ export const en: Dict = {
       todo: (count: number) => `updating the to-do list ${count} ${count === 1 ? "time" : "times"}`,
       agent: (count: number) => `launching ${count} ${count === 1 ? "subtask" : "subtasks"}`,
       image: (count: number) => `sending ${count} ${count === 1 ? "image" : "images"}`,
+      ask: (count: number) => `asking ${count} ${count === 1 ? "question" : "questions"}`,
       other: (count: number) => `making ${count} tool ${count === 1 ? "call" : "calls"}`,
       browser: (count: number) => (count === 1 ? "using the browser" : `using the browser ${count} times`),
       mcp: (count: number) => `using ${count} ${count === 1 ? "integration" : "integrations"}`,
@@ -1874,6 +1876,7 @@ export const en: Dict = {
       todo: "To-do",
       agent: vocab.concept.subagent,
       image: "Send image",
+      ask: "Ask",
     } as Record<string, string>,
     toolOtherNames: {
       Skill: "Skill",

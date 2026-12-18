@@ -7961,7 +7961,6 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-modal.memory-review-modal .memory-review-head { flex: none; width: auto; }
 .chat-modal.memory-review-modal .memory-review-list { display: flex; flex-direction: column; }
 .chat-modal.memory-review-modal .memory-review-item { flex: none; width: auto; }
-.chat-modal.memory-review-modal .memory-review-item + .memory-review-item { border-top: 1px solid var(--stg-border, var(--cc-border)); }
 .memory-review-body { min-width: 0; }
 .memory-review-scope { display: inline-flex; max-width: 100%; margin-top: var(--sp-6); padding: 2px var(--sp-6); border-radius: var(--radius-xs); background: var(--fill-hover); color: var(--cc-text-faint); font-size: var(--text-2xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ou-trigger.is-compact { gap: 14px; }

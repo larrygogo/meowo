@@ -714,6 +714,7 @@ export const zh = {
       todo: (count: number) => `已更新 ${count} 次清单`,
       agent: (count: number) => `已派出 ${count} 个子任务`,
       image: (count: number) => `发来 ${count} 张图片`,
+      ask: (count: number) => `提问了 ${count} 次`,
       other: (count: number) => `执行了 ${count} 次工具调用`,
       // 浏览器、集成（第三方 MCP）单独成句：原先都算「工具调用」，看不出这一段是在点网页还是在调外部服务。
       browser: (count: number) => `用了 ${count} 次浏览器`,
@@ -730,6 +731,7 @@ export const zh = {
       todo: (count: number) => `更新 ${count} 次清单`,
       agent: (count: number) => `派出 ${count} 个子任务`,
       image: (count: number) => `发送 ${count} 张图片`,
+      ask: (count: number) => `向你提问 ${count} 次`,
       other: (count: number) => `调用 ${count} 次工具`,
       browser: (count: number) => `使用 ${count} 次浏览器`,
       mcp: (count: number) => `调用 ${count} 次集成`,
@@ -2153,6 +2155,7 @@ export const zh = {
       todo: "待办",
       agent: vocab.concept.subagent,
       image: "发图片",
+      ask: "提问",
     } as Record<string, string>,
     // 归不进上面几类的工具按原名精确对照。只收本机实测高频的 claude 工具（11-04 统计近两周
     // 43 个会话：TaskStop 71 次、Skill 54、SendMessage 38、AskUserQuestion 31…），此前原样

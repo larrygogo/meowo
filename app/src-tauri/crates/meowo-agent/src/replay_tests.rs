@@ -184,6 +184,7 @@ fn blocks(items: &[ChatItem]) -> BTreeSet<&'static str> {
                     ToolKind::Web => "网页",
                     ToolKind::Todo => "待办",
                     ToolKind::Image => "发图",
+                    ToolKind::Ask => "提问",
                     ToolKind::Other => "其他",
                 });
             }
@@ -299,7 +300,7 @@ fn replay_samples_cover_the_expected_blocks() {
         (
             "claude",
             &[
-                "读", "写", "改", "命令", "搜索", "子任务", "其他", "发图", "失败回执", "没跑完的调用",
+                "读", "写", "改", "命令", "搜索", "子任务", "提问", "发图", "失败回执", "没跑完的调用",
                 "出错", "中断",
             ],
         ),
@@ -319,7 +320,7 @@ fn replay_samples_cover_the_expected_blocks() {
         // 「出错」「中断」——这些场景还没在真机上出现过，不能手编。
         (
             "antigravity",
-            &["读", "写", "命令", "其他", "没跑完的调用"],
+            &["读", "写", "命令", "提问", "没跑完的调用"],
         ),
         // 缺「搜索」「子任务」：搜索只出现在一个私有项目的会话里（不能入库），task 一次都没有。
         (

@@ -1,4 +1,6 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+
+afterEach(() => { vi.useRealTimers(); });
 import { acceptAnswer, candidateCounts, connection, gather } from "./channel";
 
 it("分别统计 Wi-Fi 和移动网络探测到的 IPv4 和 IPv6 映射，避免误判网络", () => {
@@ -93,4 +95,68 @@ it("一个局域网地址被拒绝时，仍尝试其他地址并保留电脑指�
   } as unknown as RTCPeerConnection;
   await acceptAnswer(pc, base + "a=" + host + "\r\na=" + external + "\r\na=end-of-candidates\r\n");
   expect(seen).toEqual([host, external]);
+});
+
+function pending(onLocal: (pc: RTCPeerConnection) => void = () => {}) {
+  const desc = { type: "offer", sdp: "v=0\r\n" } as const;
+  const pc = {
+    localDescription: desc,
+    iceGatheringState: "gathering",
+    setLocalDescription: async () => onLocal(pc),
+  } as unknown as RTCPeerConnection;
+  return pc;
+}
+
+it("一个 STUN 服务器不应答时，拿到公网映射后短暂等待就发出邀请", async () => {
+  vi.useFakeTimers();
+  const external = "candidate:2 1 udp 9 203.0.113.1 13000 typ srflx raddr 0.0.0.0 rport 0";
+  const pc = pending(pc => pc.onicecandidate?.call(pc, { candidate: { candidate: external } } as RTCPeerConnectionIceEvent));
+  let sdp: string | undefined;
+  void gather(pc, { type: "offer" }).then(value => { sdp = value; });
+  await vi.advanceTimersByTimeAsync(599);
+  expect(sdp).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(sdp).toContain(external);
+  expect(pc.onicecandidate).toBeNull();
+  expect(pc.onicegatheringstatechange).toBeNull();
+});
+
+it("迟到的公网映射也算进邀请，不会因第一个映射提前截断", async () => {
+  vi.useFakeTimers();
+  const first = "candidate:2 1 udp 9 203.0.113.1 13000 typ srflx raddr 0.0.0.0 rport 0";
+  const later = "candidate:3 1 udp 8 2001:db8::1 13001 typ srflx raddr :: rport 0";
+  const pc = pending(pc => pc.onicecandidate?.call(pc, { candidate: { candidate: first } } as RTCPeerConnectionIceEvent));
+  const result = gather(pc, { type: "offer" });
+  await vi.advanceTimersByTimeAsync(400);
+  pc.onicecandidate?.call(pc, { candidate: { candidate: later } } as RTCPeerConnectionIceEvent);
+  await vi.advanceTimersByTimeAsync(200);
+  const sdp = await result;
+  expect(sdp).toContain(first);
+  expect(sdp).toContain(later);
+});
+
+it("没有任何公网映射时最多等三秒，同网候选照常发出", async () => {
+  vi.useFakeTimers();
+  const host = "candidate:1 1 udp 10 test.local 12000 typ host";
+  const pc = pending(pc => pc.onicecandidate?.call(pc, { candidate: { candidate: host } } as RTCPeerConnectionIceEvent));
+  let sdp: string | undefined;
+  void gather(pc, { type: "offer" }).then(value => { sdp = value; });
+  await vi.advanceTimersByTimeAsync(2999);
+  expect(sdp).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(sdp).toContain(host);
+});
+
+it("浏览器先报告收集完成时立即发出，不等计时", async () => {
+  vi.useFakeTimers();
+  const pc = pending(pc => {
+    setTimeout(() => {
+      (pc as { iceGatheringState: string }).iceGatheringState = "complete";
+      pc.onicegatheringstatechange?.call(pc, new Event("icegatheringstatechange"));
+    }, 120);
+  });
+  let sdp: string | undefined;
+  void gather(pc, { type: "offer" }).then(value => { sdp = value; });
+  await vi.advanceTimersByTimeAsync(120);
+  expect(sdp).toBe("v=0\r\n");
 });

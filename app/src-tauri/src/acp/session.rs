@@ -1680,16 +1680,24 @@ fn ask_permission(
     json!({"outcome": outcome_for(&decision, options)})
 }
 
-/// `toolCall._meta.toolName == "ask_user_question"` 且 `rawInput.questions` 是数组的权限请求是提问，
+/// 权限请求里的提问工具（`toolCall._meta.toolName` / `name` 命中已知提问工具名，或带 `questions` 数组）：
 /// 不是要权限（qwen 0.29.1：选项只有 Submit / Cancel，答案要放响应顶层 `answers`，键是问题序号
 /// 「0」「1」…、值是字符串；不带 answers 时模型收到「No valid answers were provided.」）。
 /// 题目形状和 Claude AskUserQuestion 一致，直接做成提问卡。按协议形状认，不按 agent 名认。
 fn tool_questions(provider: &str, sid: i64, params: &Value) -> Option<(ApprovalRequest, Vec<Value>)> {
     let call = &params["toolCall"];
-    if call["_meta"]["toolName"] != "ask_user_question" {
+    let tool_name = call["_meta"]["toolName"]
+        .as_str()
+        .or_else(|| call["name"].as_str())
+        .unwrap_or_default();
+    if !meowo_agent::tool_semantics::is_ask_tool_name(tool_name) {
         return None;
     }
-    let questions = call["rawInput"]["questions"].as_array().filter(|q| !q.is_empty())?.clone();
+    let questions = call["rawInput"]["questions"]
+        .as_array()
+        .or_else(|| call["rawInput"]["Questions"].as_array())
+        .filter(|q| !q.is_empty())?
+        .clone();
     let call_id = call["toolCallId"].as_str().unwrap_or("question");
     Some((question_card(provider, sid, call_id, questions.clone()), questions))
 }

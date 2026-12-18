@@ -64,6 +64,7 @@ pub mod retired;
 pub mod rules;
 pub mod screen;
 pub mod settings;
+pub mod tool_semantics;
 pub mod transcript;
 pub mod trust;
 pub mod variant;

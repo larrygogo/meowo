@@ -52,13 +52,21 @@ export function sortDeliverables<T>(list: readonly T[], kindOf: (entry: T) => De
     .map(({ entry }) => entry);
 }
 
-/** 提问：Claude 的 AskUserQuestion、Meowo 的方案卡与小表单。 */
-export function isAskTool(item: { name: string }): boolean {
-  return item.name === ASK_TOOL || item.name === CHOICES_TOOL || item.name === FORM_TOOL;
+/** 提问：各家内置提问工具（ToolKind::Ask 或历史 AskUserQuestion）、Meowo 的方案卡与小表单。 */
+export function isAskTool(item: { kind?: string; name: string }): boolean {
+  return isNativeAskTool(item) || item.name === CHOICES_TOOL || item.name === FORM_TOOL;
 }
 
-/** AskUserQuestion 调用里的题目原文。参数被截断、解析不了时为空。 */
-export function askQuestions(item: { summary: string }): string[] {
+/** 仅内置阻塞提问（非 Meowo 方案卡/小表单）：前端认后端给出的 kind === "ask"，向后兼容历史日志里的 AskUserQuestion。 */
+export function isNativeAskTool(item: { kind?: string; name: string }): boolean {
+  return item.kind === "ask" || item.name === ASK_TOOL;
+}
+
+/** 提问调用里的题目原文：优先读后端结构化的 ToolDetail::Ask，缺省退回旧日志里的 summary JSON。 */
+export function askQuestions(item: { summary: string; detail?: ToolCall["detail"] }): string[] {
+  if (item.detail?.kind === "ask" && item.detail.questions.length > 0) {
+    return item.detail.questions.filter((question) => question.trim());
+  }
   return parseAskUserQuestions(item.summary).map((question) => question.question).filter((question) => question.trim());
 }
 
@@ -114,13 +122,39 @@ export function AskReceipt({ questions, pairs, state }: { questions: readonly st
   );
 }
 
-/** 终端会话里的 AskUserQuestion：作答卡在输入框上方，时间线里是这张回执。 */
+/** 提问工具的回执卡：作答卡在输入框上方，时间线里是这张回执。优先读后端结构化的 ToolDetail::Ask，
+ *  缺省（跨行回执或旧日志）再从回执正文解析（兼容 JSON 键值与 Claude 英文回执）。 */
 export const AskMessage = memo(function AskMessage({ item, result }: { item: ToolCall; result?: ToolOutcome }) {
   const run = useToolRunState(result);
   const questions = askQuestions(item);
   // 会话在提问途中结束（CC 接续时补写的回执、或这一轮已不在进行）是「已中断」，不是你拒答。
   const state: AskState = result?.interrupted || (!result && run === "interrupted") ? "interrupted"
     : result ? (result.is_error ? "cancelled" : "answered") : "pending";
-  const pairs = state === "answered" && result ? parseAskAnswers(result.text, questions) : [];
+  const structured = item.detail?.kind === "ask" ? item.detail.answers ?? [] : [];
+  const pairs = state === "answered"
+    ? (structured.length > 0 ? structured : result ? parseAskAnswersFallback(result.text, questions) : [])
+    : [];
   return <AskReceipt questions={questions} pairs={pairs} state={state} />;
 });
+
+/** 跨行回执或旧日志的答案解析兜底：支持 JSON 键值（{"0":"A"} / {"answers":{...}}）与 Claude `"题"="答"`。 */
+function parseAskAnswersFallback(text: string, questions: readonly string[]): AskPair[] {
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      const target = (parsed.answers && typeof parsed.answers === "object" && !Array.isArray(parsed.answers)
+        ? parsed.answers
+        : parsed) as Record<string, unknown>;
+      const out: AskPair[] = [];
+      for (const [key, value] of Object.entries(target)) {
+        const idx = /^\d+$/.test(key) ? Number(key) : -1;
+        const question = idx >= 0 && idx < questions.length ? questions[idx] : key;
+        const answer = Array.isArray(value) ? value.map(String).join(" · ") : String(value ?? "");
+        if (question.trim()) out.push({ question, answer });
+      }
+      if (out.length > 0) return out;
+    } catch { /* 非 JSON 退回 Claude 文本解析 */ }
+  }
+  return parseAskAnswers(text, questions);
+}
