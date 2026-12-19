@@ -55,10 +55,16 @@ pub(super) static DEPS: &[D] = &[
     ),
     D::new(
         "effort.reject",
+        "Couldn't set effort level: ",
+        "Couldn't set effort level: permission denied",
+        "2.1.352 程序文件中位于 overrides effort this session 后面的模板，错误详情为模拟输入",
+    ),
+    D::new(
+        "effort.reject",
         "Failed to set effort level: ",
         "Failed to set effort level: EPERM: operation not permitted, open 'settings.json'",
         "2.1.322 模板 `Failed to set effort level: ${S.message}`，message 按写设置失败填",
-    ),
+    ).legacy(),
     D::new(
         "effort.reject",
         "Not applied: CLAUDE_CODE_EFFORT_LEVEL=",
@@ -250,10 +256,16 @@ pub(super) static DEPS: &[D] = &[
     ),
     D::new(
         "model.reject",
+        "Couldn't switch model: ",
+        "Couldn't switch model: request timed out",
+        "2.1.352 程序文件，紧邻 Confirm switching the model，错误详情为模拟输入",
+    ),
+    D::new(
+        "model.reject",
         "Model switch failed: ",
         "Model switch failed: request timed out",
         "2.1.322 模板 `Model switch failed: ${jp(d(bo))}`",
-    ),
+    ).legacy(),
     D::new(
         "model.reject",
         "' is restricted by your organization's settings.",
@@ -540,12 +552,19 @@ pub(super) static DEPS: &[D] = &[
         "旧版审批表单导航提示，2.1.322 用 Tab/Arrow keys to navigate",
     )
     .legacy(),
+    D::near(
+        "literal:enter to save",
+        &["use this session only", "select model", "to adjust", "save"],
+        1800,
+        "Select model\nMedium effort (default) ←/→ to adjust\n↑/↓ to navigate · s to use this session only · enter to save · esc to cancel",
+        "2.1.352 隔离终端 /model 实拍。程序里以 use this session only 为起点，标题、调节提示和 save 分别相距 225、234、1625 字节",
+    ),
     D::new(
         "literal:enter to set as default",
         "set as default",
         "Enter to set as default \u{b7} s to use this session only \u{b7} Esc to cancel",
         "2.1.322 模型选择器 `Y({chord:\"enter\",action:N?\"set as default\":\"confirm\"})` 运行时拼，未实拍",
-    ),
+    ).legacy(),
     D::near(
         "literal:tab to amend",
         &["\"tab\"", "\"amend\""],

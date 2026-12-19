@@ -2165,6 +2165,56 @@ fn outputs_are_read_and_a_broken_file_is_an_issue_not_a_failure() {
 }
 
 #[test]
+fn standalone_review_needs_a_conclusion_with_content_and_a_valid_result() {
+    let e = env();
+    let task = make_with(&e.d, "verify", &[json!(false)], SLUG);
+    let report = task.join("agents/redteam-7.md");
+    fs::create_dir_all(task.join("agents/snapshots")).unwrap();
+    let issues = || snapshot_inner(e.d.to_str().unwrap(), None, true).unwrap().issues.unwrap_or_default();
+    for partial in [
+        "## 总结论\n", "示例 ## 总结论\nok", "```md\n## 总结论\nok\n```", "## 总结论\nok\n## 待写",
+        "<!--\n## 总结论\n失败 0 项\n-->", "## 总结论\n<!-- 这里填审查摘要 -->",
+    ] {
+        fs::write(&report, partial).unwrap();
+        assert_eq!(issues(), ["lead/review_report_incomplete: agents/redteam-7.md"]);
+    }
+    fs::write(&report, [0xff]).unwrap();
+    assert_eq!(issues(), ["lead/review_report_unreadable: agents/redteam-7.md"]);
+    fs::write(&report, "## 总结论\r\n完成").unwrap();
+    assert!(issues().is_empty());
+    let result = task.join("agents/snapshots/redteam-7-result.json");
+    for invalid in ["{", r#"{"status":"failed"}"#, r#"{"status":"unknown"}"#] {
+        fs::write(&result, invalid).unwrap();
+        assert_eq!(issues(), ["lead/review_result_invalid: agents/redteam-7.md"]);
+    }
+}
+
+#[test]
+fn missing_or_incomplete_redteam_report_is_exposed_by_task_snapshot() {
+    let e = env();
+    let task = make_with(&e.d, "verify", &[json!(false)], SLUG);
+    let work = task.join("agents/redteam-1-work");
+    fs::create_dir_all(&work).unwrap();
+
+    let missing = snapshot_inner(e.d.to_str().unwrap(), None, true).unwrap();
+    assert_eq!(
+        missing.issues.unwrap(),
+        vec!["lead/review_report_missing: agents/redteam-1.md"]
+    );
+
+    fs::write(task.join("agents/redteam-1.md"), "审查进行中").unwrap();
+    let incomplete = snapshot_inner(e.d.to_str().unwrap(), None, true).unwrap();
+    assert_eq!(
+        incomplete.issues.unwrap(),
+        vec!["lead/review_report_incomplete: agents/redteam-1.md"]
+    );
+
+    fs::write(task.join("agents/redteam-1.md"), "## 总结论\n审查完成").unwrap();
+    let complete = snapshot_inner(e.d.to_str().unwrap(), None, true).unwrap();
+    assert!(complete.issues.is_none());
+}
+
+#[test]
 fn done_with_open_gate_or_failing_checks_is_a_status_conflict() {
     let e = env();
     let t = make_with(&e.d, "done", &[json!(true)], SLUG);

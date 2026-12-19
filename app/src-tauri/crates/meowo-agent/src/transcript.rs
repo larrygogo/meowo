@@ -757,6 +757,13 @@ impl TranscriptParser for ChatOnlyParser {
     }
 }
 
+/// 父日志明确记录的子线程结局。没有对应记录的线程仍待确认。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadEnd {
+    Completed,
+    Interrupted,
+}
+
 /// 子任务（subagent）能力：agent 支持把工作委派给子 agent，并把子 agent 的过程记在
 /// **主 transcript 之外的侧车流**里时声明它。
 ///
@@ -823,7 +830,7 @@ pub trait SubagentSpec: Sync {
     }
 
     /// 父日志有按子线程发出的独立结束通知时，按编号确认。没有这种事件的插件仍查调用回执和侧车。
-    fn completed_threads(&self, _text: &str) -> Option<std::collections::HashSet<String>> {
+    fn thread_ends(&self, _text: &str) -> Option<std::collections::HashMap<String, ThreadEnd>> {
         None
     }
 }

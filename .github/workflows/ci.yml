@@ -113,6 +113,8 @@ jobs:
         run: node --test scripts/eval/grade.test.mjs
       - name: Agent 桥接契约
         run: node scripts/test-agent-contracts.mjs
+      - name: 检查 CLI 安装位置与版本识别
+        run: node --test scripts/cli-drift.test.mjs
       - name: 发布说明与试用通道脚本
         run: node --test scripts/check-release-notes.test.mjs scripts/update-channel.test.mjs
       # 团队托管文件随 Meowo 公开发布，推上去就收不回：本机路径、出处日期、邮箱命中就失败。

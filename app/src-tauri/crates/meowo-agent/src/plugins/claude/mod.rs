@@ -648,7 +648,7 @@ impl AgentPlugin for Claude {
             command: "/effort",
             levels: &["low", "medium", "high", "xhigh", "max"],
             confirm_pattern: r"set effort level to (\w+)",
-            reject_pattern: r"effort '[^']+' exceeds the cap(?:[^;]*; set to '(\w+)' instead)?|effort '[^']+' isn't|invalid argument: |failed to set effort level: |not applied: claude_code_effort_level=|claude_code_effort_level=\S+ overrides this session|is session-scoped and won't reach the remote process",
+            reject_pattern: r"effort '[^']+' exceeds the cap(?:[^;]*; set to '(\w+)' instead)?|effort '[^']+' isn't|invalid argument: |(?:failed to|couldn't) set effort level: |not applied: claude_code_effort_level=|claude_code_effort_level=\S+ overrides this session|is session-scoped and won't reach the remote process",
         })
     }
     /// 家族别名 → 当前版本的显示名（`opus` → `Opus 5.5`），读装着的 claude 可执行里内嵌的
@@ -706,7 +706,7 @@ impl AgentPlugin for Claude {
     fn model_select_reply(&self) -> Option<crate::chat_ui::CommandReply> {
         Some(crate::chat_ui::CommandReply {
             confirm_pattern: r"set model to ",
-            reject_pattern: r"^\s*(?:⎿\s*)?(?:kept model as |model switch cancelled|model switch (?:to .+ was )?blocked by a premodelswitch hook|model switch failed: |model '[^']+' is (?:restricted|not available|not currently available)|failed to validate model: |couldn't confirm model '|1m context is turned off|\S.* doesn['’]t have a 1m context window|'[^']+' isn['’]t available: the |(?:opus|sonnet) with 1m context is not available|\S.* isn['’]t available for your account yet)",
+            reject_pattern: r"^\s*(?:⎿\s*)?(?:kept model as |model switch cancelled|model switch (?:to .+ was )?blocked by a premodelswitch hook|model switch failed: |couldn't switch model: |model '[^']+' is (?:restricted|not available|not currently available)|failed to validate model: |couldn't confirm model '|1m context is turned off|\S.* doesn['’]t have a 1m context window|'[^']+' isn['’]t available: the |(?:opus|sonnet) with 1m context is not available|\S.* isn['’]t available for your account yet)",
         })
     }
 

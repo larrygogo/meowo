@@ -1475,6 +1475,19 @@ impl Store {
         Ok(())
     }
 
+    /// 恢复启动成功后才落盘。启动期间若另有保存，保留较新的选择。
+    pub fn commit_resume_args(
+        &self,
+        session_id: i64,
+        expected: Option<&str>,
+        next: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "UPDATE sessions SET launch_args = ?1 WHERE id = ?2 AND launch_args IS ?3",
+            rusqlite::params![next, session_id, expected],
+        )? == 1)
+    }
+
     /// 账号切换成功后只清理本次跳过的旧模型，保留重启期间另选的模型和其他设置。
     pub fn clear_launch_model_if(&self, session_id: i64, model: &str) -> Result<(), StoreError> {
         self.conn.execute(
@@ -1836,6 +1849,18 @@ impl Store {
         new_sid: i64,
         now_ms: i64,
     ) -> Result<(), StoreError> {
+        self.supersede_session_with_args(old_sid, new_sid, now_ms, None)
+    }
+
+    /// 对话里的 /clear 会起新进程，切账号时启动参数可能已变。把实际生效的存档与接续链
+    /// 一起写入，避免旧账号的模型被复制回来。终端原进程换段仍沿用旧存档。
+    pub fn supersede_session_with_args(
+        &self,
+        old_sid: i64,
+        new_sid: i64,
+        now_ms: i64,
+        launch_args: Option<&str>,
+    ) -> Result<(), StoreError> {
         if new_sid == old_sid {
             return Err(StoreError::InvalidInput(
                 "接续链不允许自环（new_sid == old_sid）".into(),
@@ -1860,7 +1885,9 @@ impl Store {
                 .optional()?
                 .flatten())
         };
-        if let Some(old) = args(old_sid)? {
+        if let Some(launch_args) = launch_args {
+            self.set_session_launch_args(new_sid, launch_args)?;
+        } else if let Some(old) = args(old_sid)? {
             let new_cleared = args(new_sid)?.is_some_and(|json| has_cleared_marker(&json));
             let merged = match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&old) {
                 Ok(mut map) => {

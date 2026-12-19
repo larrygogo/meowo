@@ -679,10 +679,32 @@ mod tests {
                     row
                 })
                 .collect();
+            // 桌面进程可能拿到安装前的 PATH。只导出插件声明的相对位置，不把构建机目录写入清单。
+            let mut locations = Vec::new();
+            for v in p.variants() {
+                for candidate in v.launch.candidates {
+                    let crate::LaunchCandidate::Exe { root, sub } = candidate else { continue };
+                    let mut entry = serde_json::json!({"stem": v.launch.stem, "sub": sub});
+                    match root {
+                        crate::Root::Home => {}
+                        crate::Root::Env(key) => entry["env"] = serde_json::json!(key),
+                        crate::Root::DataDir => {
+                            entry["data"] = serde_json::json!({
+                                "env": v.data_dir.env, "suffix": v.data_dir.env_suffix,
+                                "dirs": v.data_dir.candidates,
+                            });
+                        }
+                    }
+                    if !locations.contains(&entry) {
+                        locations.push(entry);
+                    }
+                }
+            }
             agents.push(serde_json::json!({
                 "id": id,
                 "name": p.display_name(),
                 "command": p.launch_stem(),
+                "locations": locations,
                 "declared_complete": COMPLETE.contains(&id),
                 "entries": entries,
             }));

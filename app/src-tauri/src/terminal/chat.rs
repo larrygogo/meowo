@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
+mod profile_tests;
+
 /// 存在 sessions.launch_args 里的对话会话标记。键名不和任何启动选项重名，翻译成参数时被忽略。
 /// 对话界面新建时写入；这条会话在终端里恢复（含「在终端继续」）时删掉，之后就是终端会话。
 pub(crate) const CHAT_SESSION_MARKER: &str = "meowo.ui";
@@ -78,32 +81,8 @@ pub(super) fn reopen_as_chat(
     if selections.remove(CHAT_SESSION_MARKER).as_deref() != Some("chat") && !adopt {
         return Err("这条会话是在终端里开的，恢复也在终端里".into());
     }
-    // 账号与终端恢复同一条规则（prepare_session_for_active_profile）：声明了跨账号迁移的家
-    // 把会话资料同步到活跃账号、在活跃账号上接回；其余家回到会话原账号。此前这里固定取原账号，
-    // 切完账号重启对话会话也还落在旧账号上。
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
-    let profile = prepare_session_for_active_profile(&provider, &header.cc_session_id)?;
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let profile = profile_of_session(&header.cc_session_id);
-    let stale_model = prepare_resume_model(
-        agent,
-        header.profile.as_deref(),
-        profile.as_deref(),
-        Some(std::path::Path::new(&dir)),
-        &mut selections,
-    );
-    let env = super::account::launch_env_for_exact_profile(agent, profile.as_deref());
-    let profile_env = crate::profile::env_of(agent.id(), profile.as_deref());
-    crate::agent_launch::check_command(agent)?;
-    let mut argv = crate::agent_launch::chat_session_argv(agent, &selections);
-    argv.extend(crate::session_settings::args_for_selections(
-        agent,
-        &selections,
-        &profile_env,
-        Some(std::path::Path::new(&dir)),
-        false,
-    ));
-    let argv = crate::profile::argv_of(agent.id(), profile.as_deref(), argv);
+    let ChatLaunch { profile, stale_model, env, argv } =
+        prepare_chat_launch(agent, &header, &dir, &mut selections, ChatHistory::Continue)?;
     crate::acp::reopen(app, broker, sid, &provider, &argv, &header.cc_session_id, &dir, &env, &selections)?;
     // Codex 跨服务商接力会绑定到新线程，旧线程 id 这时已经查不到原行。
     #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -120,6 +99,59 @@ pub(super) fn reopen_as_chat(
         }
     }
     Ok(())
+}
+
+enum ChatHistory {
+    Continue,
+    Fresh,
+}
+
+struct ChatLaunch {
+    profile: Option<String>,
+    stale_model: Option<String>,
+    env: Vec<(String, String)>,
+    argv: Vec<String>,
+}
+
+/// 恢复、分叉、清空都可能是切号后的第一次启动。环境、参数和模型必须按同一个目标账号算。
+fn prepare_chat_launch(
+    agent: &'static dyn meowo_agent::AgentPlugin,
+    header: &meowo_store::store::SessionHeader,
+    dir: &str,
+    selections: &mut std::collections::HashMap<String, String>,
+    history: ChatHistory,
+) -> Result<ChatLaunch, String> {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    let profile = match history {
+        // /clear 不读旧历史。不能因为找不到旧 transcript 又切回旧中转，也不该复制旧对话。
+        ChatHistory::Fresh if agent.supports_cross_account_resume() => crate::profile::active_id(&header.provider),
+        _ => prepare_session_for_active_profile(&header.provider, &header.cc_session_id)?,
+    };
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let profile = {
+        let _ = history;
+        header.profile.clone()
+    };
+    let stale_model = prepare_resume_model(
+        agent,
+        header.profile.as_deref(),
+        profile.as_deref(),
+        Some(std::path::Path::new(dir)),
+        selections,
+    );
+    let env = super::account::launch_env_for_exact_profile(agent, profile.as_deref());
+    let profile_env = crate::profile::env_of(agent.id(), profile.as_deref());
+    crate::agent_launch::check_command(agent)?;
+    let mut argv = crate::agent_launch::chat_session_argv(agent, selections);
+    argv.extend(crate::session_settings::args_for_selections(
+        agent,
+        selections,
+        &profile_env,
+        Some(std::path::Path::new(dir)),
+        false,
+    ));
+    let argv = crate::profile::argv_of(agent.id(), profile.as_deref(), argv);
+    Ok(ChatLaunch { profile, stale_model, env, argv })
 }
 
 /// CLI 会话「在对话中继续」：收掉终端里的 CLI 进程、确认它退出了，再用同一个原生会话 id 接成对话会话
@@ -330,12 +362,12 @@ pub(crate) async fn clear_chat_context(
         .map_err(|e| e.to_string())?
 }
 
-/// `/clear`、`/fork` 起新对话会话要的东西：同样的 agent、目录、账号和启动选择拼出的 argv。
+/// `/clear`、`/fork` 起新对话会话时的启动计划。
 struct ChatRelaunch {
     store: meowo_store::Store,
     header: meowo_store::store::SessionHeader,
     dir: String,
-    /// 存档原样（含对话标记），新会话照抄。
+    /// 保留对话标记，去掉旧段的清空标记和不适用的模型。
     stored: std::collections::HashMap<String, String>,
     selections: std::collections::HashMap<String, String>,
     env: Vec<(String, String)>,
@@ -350,33 +382,27 @@ fn chat_relaunch(sid: i64, command: &str) -> Result<ChatRelaunch, String> {
         return Err(format!("Agent 还在回复，这一轮结束后再用 {command}"));
     }
     let agent = meowo_agent::resolve(Some(&header.provider)).ok_or("未知 agent")?;
+    ensure_session_profile_available(&header.provider, &header.cc_session_id)?;
     let dir = header
         .cwd
         .clone()
         .filter(|d| std::path::Path::new(d).is_dir())
         .ok_or("项目目录已不存在")?;
-    let mut stored: std::collections::HashMap<String, String> = store
+    let mut selections: std::collections::HashMap<String, String> = store
         .session_launch_args(sid)
         .ok()
         .flatten()
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
-    stored.remove(CHAT_CLEARED_MARKER);
-    let mut selections = stored.clone();
-    selections.remove(CHAT_SESSION_MARKER);
-    let profile = profile_of_session(&header.cc_session_id);
-    let env = super::account::launch_env_for_exact_profile(agent, profile.as_deref());
-    let profile_env = crate::profile::env_of(agent.id(), profile.as_deref());
-    crate::agent_launch::check_command(agent)?;
-    let mut argv = crate::agent_launch::chat_session_argv(agent, &selections);
-    argv.extend(crate::session_settings::args_for_selections(
-        agent,
-        &selections,
-        &profile_env,
-        Some(std::path::Path::new(&dir)),
-        false,
-    ));
-    let argv = crate::profile::argv_of(agent.id(), profile.as_deref(), argv);
+    selections.remove(CHAT_CLEARED_MARKER);
+    let ui = selections.remove(CHAT_SESSION_MARKER);
+    let history = if command == "/clear" { ChatHistory::Fresh } else { ChatHistory::Continue };
+    let ChatLaunch { env, argv, .. } =
+        prepare_chat_launch(agent, &header, &dir, &mut selections, history)?;
+    let mut stored = selections.clone();
+    if let Some(ui) = ui {
+        stored.insert(CHAT_SESSION_MARKER.into(), ui);
+    }
     Ok(ChatRelaunch { store, header, dir, stored, selections, env, argv })
 }
 
@@ -396,12 +422,19 @@ fn clear_chat_context_blocking(
     let r = chat_relaunch(sid, "/clear")?;
     let new_sid = crate::acp::start(app.clone(), broker, &r.header.provider, &r.argv, &r.dir, &r.env, &r.selections)?;
     let _ = crate::acp::stop(sid);
-    r.store
-        .supersede_session(sid, new_sid, crate::now_ms())
-        .map_err(|e| e.to_string())?;
-    let _ = r.store.mark_context_cleared(new_sid);
+    r.finish_clear(sid, new_sid)?;
     crate::watch::emit_board_changed(&app, "chat-clear");
     Ok(new_sid)
+}
+
+impl ChatRelaunch {
+    fn finish_clear(mut self, sid: i64, new_sid: i64) -> Result<(), String> {
+        self.stored.insert(CHAT_CLEARED_MARKER.into(), "1".into());
+        let args = serde_json::to_string(&self.stored).map_err(|e| e.to_string())?;
+        self.store
+            .supersede_session_with_args(sid, new_sid, crate::now_ms(), Some(&args))
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// 对话会话里的 `/fork`：从最新的回复分出一个新的对话会话（Claude `--fork-session`、Codex
@@ -424,7 +457,6 @@ fn fork_chat_session_blocking(
     sid: i64,
 ) -> Result<i64, String> {
     let r = chat_relaunch(sid, "/fork")?;
-    ensure_session_profile_available(&r.header.provider, &r.header.cc_session_id)?;
     let fork = || {
         crate::acp::fork(
             app.clone(),

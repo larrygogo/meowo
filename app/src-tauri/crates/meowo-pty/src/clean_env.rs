@@ -60,6 +60,12 @@ pub const INHERITED_PROFILE_DIR_ENV_KEYS: &[&str] = &[
     "XDG_STATE_HOME",
     "OPENCODE_DB",
     "OPENCODE_AUTH_CONTENT",
+    // Antigravity 的中转身份也随账号切换。宿主和已打开的终端都可能持有上一账号的值。
+    "AGY_LLM_GATEWAY_URL",
+    "AGY_LLM_GATEWAY_API_KEY",
+    "AGY_LLM_GATEWAY_MODELS",
+    "AGY_LLM_GATEWAY_WIRE_PROTOCOL",
+    "AGY_LLM_GATEWAY_HEADERS",
 ];
 
 /// 返回需要清理的环境变量名序列。`strip_profile_dirs = true` 时一并清理账号隔离目录变量。

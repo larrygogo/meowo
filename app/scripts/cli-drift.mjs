@@ -25,6 +25,7 @@
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -78,9 +79,22 @@ function walkJs(dir, out = [], depth = 0) {
   return out;
 }
 
-/** 从 PATH 命中项解析出要扫的程序文件：原生可执行直接扫；npm shim 跟到包里的 exe 或 JS bundle。 */
-function resolveTargets(command) {
-  const hits = whichAll(command);
+function declaredBinaries(locations) {
+  const home = os.homedir();
+  return locations.flatMap(({ env, data, sub, stem }) => {
+    let roots = [env ? process.env[env] : home];
+    if (data) {
+      const override = data.env && process.env[data.env];
+      roots = override ? [path.join(override, data.suffix)] : data.dirs.map((dir) => path.join(home, dir));
+    }
+    return roots.filter((root) => root && path.isAbsolute(root))
+      .map((root) => path.join(root, sub, isWin ? stem + ".exe" : stem));
+  });
+}
+
+/** 保留命令行的 PATH 优先级，未安装 shim 时再查插件声明的原生位置。 */
+function resolveTargets({ command, locations = [] }) {
+  const hits = [...whichAll(command), ...declaredBinaries(locations)];
   for (const hit of hits) {
     let real = hit;
     try { real = fs.realpathSync(hit); } catch { continue; }
@@ -103,11 +117,11 @@ function resolveTargets(command) {
   return null;
 }
 
-function version(command) {
+function version(command, hit) {
   // Windows 上 npm 装的是 .cmd shim，要经 shell 才能起；命令名来自清单（插件 launch_stem），不含外部输入。
-  const out = isWin
+  const out = isWin && !/\.exe$/i.test(hit)
     ? spawnSync(`${command} --version`, { encoding: "utf8", timeout: 15_000, shell: true, windowsHide: true })
-    : spawnSync(command, ["--version"], { encoding: "utf8", timeout: 15_000 });
+    : spawnSync(hit, ["--version"], { encoding: "utf8", timeout: 15_000, windowsHide: true });
   const line = `${out.stdout ?? ""}\n${out.stderr ?? ""}`.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
   return line ?? "（读不到版本）";
 }
@@ -196,9 +210,9 @@ const report = [];
 let missingTotal = 0;
 for (const agent of manifest.agents) {
   if (only.length && !only.includes(agent.id)) continue;
-  const target = resolveTargets(agent.command);
+  const target = resolveTargets(agent);
   if (!target) { report.push({ id: agent.id, name: agent.name, installed: false }); continue; }
-  const ver = version(agent.command);
+  const ver = version(agent.command, target.hit);
   const found = scan(target.files, agent.entries);
   // 版本行：拿真实首行比对（不区分大小写）。读不到版本就是缺失。
   for (const entry of agent.entries) {

@@ -367,6 +367,7 @@ fn tool_events(key: &str, part: &Value, timestamp: Option<String>) -> Vec<Transc
         subagent,
         plan: None,
     };
+    let exit_code = state.and_then(super::tool_exit_code);
     let (text, is_error, interrupted) = match status {
         "completed" => {
             let mut text = state
@@ -380,7 +381,7 @@ fn tool_events(key: &str, part: &Value, timestamp: Option<String>) -> Vec<Transc
                 }
                 text.push_str(&line);
             }
-            (text, false, false)
+            (text, kind == ToolKind::Run && exit_code.is_some_and(|c| c != 0), false)
         }
         "error" => {
             let error = state
@@ -426,12 +427,7 @@ fn tool_events(key: &str, part: &Value, timestamp: Option<String>) -> Vec<Transc
             patch: None,
             facts: ToolFacts {
                 interrupted,
-                // 命令的退出码（store::slim_part 留下的 `metadata.exit`）：状态 completed 不等于成功，
-                // 非零退出码由前端标出来（回复末尾的检查段据此判「没通过」）。
-                exit_code: state
-                    .and_then(|s| s.pointer("/metadata/exit"))
-                    .and_then(Value::as_i64)
-                    .map(|code| code.clamp(i32::MIN as i64, i32::MAX as i64) as i32),
+                exit_code: exit_code.map(|code| code.clamp(i32::MIN as i64, i32::MAX as i64) as i32),
                 ..ToolFacts::default()
             },
         },
@@ -791,6 +787,18 @@ mod tests {
         let summary = json!({"kind": "part", "msg": "m", "key": "p", "summary": true,
             "part": {"type": "text", "text": "压缩摘要"}});
         assert!(parse_chat_items(&summary.to_string()).is_empty());
+    }
+
+    #[test]
+    fn command_parity_exit_survives_storage_and_replay() {
+        for key in ["exit", "exitCode"] {
+            let part = super::super::store::slim_part_for_test(json!({"type":"tool","tool":"bash","callID":"c",
+                "state":{"status":"completed","input":{"command":"exit 7"},"output":"failed","metadata":{key:7}}}));
+            let line = json!({"kind":"part","msg":"m","key":"p","time":5,"part":part}).to_string();
+            assert!(matches!(parse_chat_items(&line).as_slice(), [_, ChatItem::ToolResult {
+                exit_code: Some(7), is_error: true, interrupted: false, ..
+            }]));
+        }
     }
 
     #[test]

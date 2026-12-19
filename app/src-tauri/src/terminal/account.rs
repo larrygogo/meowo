@@ -233,11 +233,12 @@ pub(crate) fn prepare_session_for_active_profile(
             agent.id().as_str(),
             target_profile.as_deref(),
         );
-        return Ok(fallback_profile_when_transcript_missing(
-            target_profile,
-            stored,
-            shares_history,
-        ));
+        let fallback = fallback_profile_when_transcript_missing(target_profile, stored, shares_history);
+        // 只有确实要回退时才校验原账号，不能阻止其他账号用已有的历史副本接管。
+        if let Some(id) = fallback.as_deref().filter(|_| !shares_history) {
+            validate_session_profile_reference(Some(id), crate::profile::exists(agent.id().as_str(), id))?;
+        }
+        return Ok(fallback);
     }
     let target_root = crate::profile::data_dir(provider, target_profile.as_deref())
         .ok_or("无法定位当前账号目录")?;
@@ -260,9 +261,12 @@ pub(super) fn prepare_resume_model(
         return None;
     }
     let api = |id: &str| crate::profile::api_of(agent.id().as_str(), id);
-    let source_api = source.and_then(api);
     let target_api = target.and_then(api);
-    filter_resume_model(agent, selections, source_api.as_ref(), target_api.as_ref(), |model| {
+    // 已删除的账号也读不到 API 配置，不能据此认为它是登录账号、直接沿用旧型号。
+    let verify_official = target_api.is_none() && source.is_some_and(|id| {
+        api(id).is_some() || !crate::profile::exists(agent.id().as_str(), id)
+    });
+    filter_resume_model(agent, selections, verify_official, target_api.as_ref(), |model| {
         if meowo_agent::declared_model(agent, model) {
             return true;
         }
@@ -275,7 +279,7 @@ pub(super) fn prepare_resume_model(
 fn filter_resume_model(
     agent: &dyn meowo_agent::AgentPlugin,
     selections: &mut std::collections::HashMap<String, String>,
-    source_api: Option<&crate::relay::ProfileApi>,
+    verify_official: bool,
     target_api: Option<&crate::relay::ProfileApi>,
     official_supports: impl FnOnce(&str) -> bool,
 ) -> Option<String> {
@@ -293,13 +297,13 @@ fn filter_resume_model(
                     cap.profile_variant(model, selections.get("effort").map(String::as_str), &offered).is_some()
                 })
         }
-        None => source_api.is_none() || official_supports(model),
+        None => !verify_official || official_supports(model),
     };
     if compatible { None } else { selections.remove("model") }
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-pub(super) fn record_resumed_profile(session_id: &str, profile: Option<&str>, stale_model: Option<&str>) {
+pub(super) fn record_resumed_profile(session_id: &str, profile: Option<&str>) {
     let Ok(store) = open_store(&db_path()) else {
         return;
     };
@@ -307,9 +311,6 @@ pub(super) fn record_resumed_profile(session_id: &str, profile: Option<&str>, st
         return;
     };
     let _ = store.set_session_profile(id, profile);
-    if let Some(model) = stale_model {
-        let _ = store.clear_launch_model_if(id, model);
-    }
 }
 
 #[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
@@ -331,7 +332,7 @@ mod cross_account_resume_tests {
                 ("effort".into(), "low".into()),
             ]);
             let agent = meowo_agent::by_id(provider).unwrap();
-            let dropped = super::filter_resume_model(agent, &mut picks, None, Some(&api), |_| false);
+            let dropped = super::filter_resume_model(agent, &mut picks, false, Some(&api), |_| false);
             assert_eq!(dropped, None, "{provider}");
         }
     }
@@ -343,23 +344,23 @@ mod cross_account_resume_tests {
             models: vec![meowo_agent::RelayModel::new("shared", "shared")],
             ..Default::default()
         };
-        let check = |from, to, model: &str| {
+        let check = |verify_official, to, model: &str| {
             let mut selections = std::collections::HashMap::from([
                 ("model".into(), model.to_string()),
                 ("permission".into(), "ask".into()),
             ]);
             let agent = meowo_agent::by_id("codex").unwrap();
-            let removed = super::filter_resume_model(agent, &mut selections, from, to, |id| id == "shared");
+            let removed = super::filter_resume_model(agent, &mut selections, verify_official, to, |id| id == "shared");
             assert_eq!(selections["permission"], "ask");
             assert_eq!(removed.is_some(), !selections.contains_key("model"));
             removed
         };
-        assert_eq!(check(None, Some(&api), "official").as_deref(), Some("official"));
-        assert_eq!(check(Some(&api), None, "api-default").as_deref(), Some("api-default"));
-        assert_eq!(check(None, Some(&api), "shared"), None);
-        assert_eq!(check(Some(&api), None, "shared"), None);
-        assert_eq!(check(None, None, "official"), None);
-        assert_eq!(check(None, Some(&api), "api-default"), None);
+        assert_eq!(check(false, Some(&api), "official").as_deref(), Some("official"));
+        assert_eq!(check(true, None, "api-default").as_deref(), Some("api-default"));
+        assert_eq!(check(false, Some(&api), "shared"), None);
+        assert_eq!(check(true, None, "shared"), None);
+        assert_eq!(check(false, None, "official"), None);
+        assert_eq!(check(false, Some(&api), "api-default"), None);
     }
 
     #[test]

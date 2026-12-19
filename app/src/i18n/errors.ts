@@ -562,6 +562,13 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "lead/gate_questions_kind", exact: true, zh: "只有决定卡和提问卡能分多道题", en: "Only decision and question cards can have several questions" },
   { m: "lead/gate_question_invalid", exact: true, zh: "关卡里的题目格式不对，请让 Agent 检查后重发", en: "A question on this card is malformed. Ask the agent to fix it and reissue" },
   { m: "lead/outputs_invalid", exact: true, zh: "成果清单格式不对，没能显示，其余内容不受影响", en: "The outputs list is malformed and wasn't shown. Everything else is unaffected" },
+  { m: "lead/review_parent_interrupt:", tail: true, zh: "主会话中断了本轮独立审查，报告路径为 ", en: "The parent session stopped the review for " },
+  { m: "lead/review_interrupted:", tail: true, zh: "独立审查中断，报告路径为 ", en: "The review was interrupted for " },
+  { m: "lead/review_failed:", tail: true, zh: "独立审查运行失败，报告路径为 ", en: "The review failed to run for " },
+  { m: "lead/review_result_invalid:", tail: true, zh: "无法核实审查回执，报告路径为 ", en: "Could not verify the review result for " },
+  { m: "lead/review_report_missing:", tail: true, zh: "独立审查报告缺失，未收到 ", en: "The independent review report is missing: " },
+  { m: "lead/review_report_incomplete:", tail: true, zh: "独立审查报告未写完，缺少总结论：", en: "The independent review report is incomplete, with no final conclusion: " },
+  { m: "lead/review_report_unreadable:", tail: true, zh: "独立审查报告无法读取：", en: "The independent review report could not be read: " },
   { m: "lead/status_conflict", exact: true, zh: "任务标成了完成，但还有没处理的关卡或没通过的验收项", en: "The task is marked done, but a gate is still open or a check hasn't passed" },
   // ── 窗口 ──
   { m: "创建对话窗口失败", tail: true, zh: "打开对话窗口失败", en: "Couldn't open the chat window" },

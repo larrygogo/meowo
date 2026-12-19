@@ -509,10 +509,9 @@ impl ReaderFront {
         let data = if self.probe_scanner.painted() {
             raw
         } else {
-            let (cleaned, probes) = self.probe_scanner.feed(&raw);
-            for _ in 0..probes {
-                let _ = managed.input_tx.try_send(CURSOR_REPORT.to_vec());
-            }
+            let cleaned = self.probe_scanner.feed_with_reply(&raw, |reply| {
+                let _ = managed.input_tx.try_send(reply.to_vec());
+            });
             std::borrow::Cow::Owned(cleaned)
         };
         if data.is_empty() {
@@ -557,6 +556,8 @@ struct ManagedPty {
     backlog: Mutex<VecDeque<u8>>,
     /// 自 PTY 启动以来累计输出的字节位置；与 backlog 锁内更新，供快照和实时帧去重排序。
     output_end: AtomicU64,
+    /// 读到输出后，waiter 至少有一次明确观察到进程仍在运行。
+    alive_after_output: AtomicBool,
     subscribers: Mutex<Vec<AttachSubscriber>>,
     /// 屏幕检测状态（终端仿真 + 防抖）。见 [`ScreenProbe`]。
     probe: ScreenProbe,
@@ -1705,6 +1706,7 @@ impl PtyBroker {
             stop_requested_at: Mutex::new(None),
             backlog: Mutex::new(VecDeque::new()),
             output_end: AtomicU64::new(0),
+            alive_after_output: AtomicBool::new(false),
             subscribers: Mutex::new(Vec::new()),
             finalized: AtomicBool::new(false),
             probe: ScreenProbe::new(pty_size.rows, pty_size.cols, provider.to_string()),
@@ -1757,16 +1759,20 @@ impl PtyBroker {
                 if waiter.finalized.load(Ordering::Acquire) {
                     return;
                 }
-                let exited = waiter
+                // ConPTY 自身的控制序列和 CLI 的退出报错都可能早于首次 try_wait。
+                let has_output = waiter.output_end.load(Ordering::Acquire) > 0;
+                let status = waiter
                     .child
                     .lock()
                     .ok()
-                    .and_then(|mut child| child.try_wait().ok())
-                    .flatten()
-                    .is_some();
-                if exited {
-                    finalize_exit(&waiter_broker, &waiter_app, &waiter, false);
-                    return;
+                    .and_then(|mut child| child.try_wait().ok());
+                match status {
+                    Some(Some(_)) => {
+                        finalize_exit(&waiter_broker, &waiter_app, &waiter, false);
+                        return;
+                    }
+                    Some(None) if has_output => waiter.alive_after_output.store(true, Ordering::Release),
+                    _ => {}
                 }
                 // 「结束会话」的升级链。stop() 只发 TerminateProcess，对卡死在 ConPTY 内核
                 // I/O 的进程它会静默无效（kill 恒返回 Ok 是谎报）——只等 try_wait 的话这里
@@ -2527,18 +2533,14 @@ impl PtyBroker {
         Some((completed.code, readable_tail(&completed.data, 240)))
     }
 
-    /// 该会话累计产出的输出字节数（仍在运行时）。读一个原子量，可用于高频轮询。
-    /// 秒退探测用它当「进程确实活起来了」的信号，好提前结束等待。
-    pub fn output_len(&self, session_id: i64) -> u64 {
-        self.sessions
-            .lock()
-            .ok()
-            .and_then(|sessions| {
-                sessions
-                    .get(&session_id)
-                    .map(|s| s.output_end.load(Ordering::Acquire))
+    /// 启动探测用。只读本次 PTY 的确认，不与 waiter 竞争回收子进程。
+    pub fn alive_after_output(&self, session_id: i64) -> bool {
+        self.sessions.lock().is_ok_and(|sessions| {
+            sessions.get(&session_id).is_some_and(|session| {
+                session.alive_after_output.load(Ordering::Acquire)
+                    && !session.finalized.load(Ordering::Acquire)
             })
-            .unwrap_or(0)
+        })
     }
 
     /// 临时 id → 真实会话 id 的绑定结果。**只读不消费**：对话窗口以 250ms 轮询它，前端

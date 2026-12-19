@@ -174,18 +174,20 @@ impl SubagentSpec for CodexSubagents {
             .unwrap_or(0)
     }
 
-    fn completed_threads(&self, text: &str) -> Option<std::collections::HashSet<String>> {
+    fn thread_ends(&self, text: &str) -> Option<std::collections::HashMap<String, crate::transcript::ThreadEnd>> {
+        use crate::transcript::ThreadEnd;
         // 旧对话只存子线程编号。结束通知的条目编号与派出不同，同名路径也可能复用。
-        let mut completed = std::collections::HashSet::new();
+        let mut ends = std::collections::HashMap::new();
         for (item, _) in text.lines().filter_map(activity) {
             let Some(id) = item["agent_thread_id"].as_str().filter(|id| !id.is_empty()) else { continue };
             match item["kind"].as_str() {
-                Some("completed") => { completed.insert(id.to_owned()); }
-                Some("started" | "interrupted") => { completed.remove(id); }
+                Some("completed") => { ends.insert(id.to_owned(), ThreadEnd::Completed); }
+                Some("interrupted") => { ends.insert(id.to_owned(), ThreadEnd::Interrupted); }
+                Some("started") => { ends.remove(id); }
                 _ => {}
             }
         }
-        Some(completed)
+        Some(ends)
     }
 
     fn streams_for_threads(&self, main_transcript: Option<&Path>, thread_ids: &[String]) -> Vec<SubagentStream> {
@@ -209,15 +211,18 @@ mod tests {
 
     /// 对话会话按子线程 id 找 rollout：在主会话文件旁边找文件名以 `-<子线程 id>.jsonl` 结尾的。
     #[test]
-    fn completed_threads_are_keyed_by_thread_not_display_path() {
+    fn thread_ends_are_keyed_by_thread_not_display_path() {
+        use crate::transcript::ThreadEnd::{Completed, Interrupted};
         let child = "01a1cefb-7030-74f2-ba1e-7c74e9e51051";
         let same_path = COMPLETED.replace(child, "other");
-        let completed = |lines: &[&str]| CodexSubagents.completed_threads(&lines.join("\n")).unwrap();
-        assert_eq!(completed(&[STARTED, &same_path, INTERACTED]), ["other".to_string()].into());
-        assert!(completed(&[STARTED, COMPLETED]).contains(child));
-        assert!(completed(&[STARTED, COMPLETED, INTERRUPTED]).is_empty());
-        assert!(completed(&[COMPLETED, STARTED]).is_empty());
-        assert!(completed(&[&COMPLETED.replace("item_completed", "item_started")]).is_empty());
+        let ends = |lines: &[&str]| CodexSubagents.thread_ends(&lines.join("\n")).unwrap();
+        assert_eq!(ends(&[STARTED, &same_path, INTERACTED]), [("other".to_string(), Completed)].into());
+        assert_eq!(ends(&[STARTED, COMPLETED])[child], Completed);
+        assert_eq!(ends(&[STARTED, COMPLETED, INTERRUPTED])[child], Interrupted);
+        assert_eq!(ends(&[INTERRUPTED, COMPLETED])[child], Completed);
+        assert!(ends(&[INTERRUPTED, STARTED]).is_empty());
+        assert!(ends(&[COMPLETED, STARTED]).is_empty());
+        assert!(ends(&[&COMPLETED.replace("item_completed", "item_started")]).is_empty());
     }
 
     #[test]
