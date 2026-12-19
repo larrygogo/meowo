@@ -74,6 +74,47 @@ fn codex_chat_completed_file_change_makes_the_real_owner_visible_without_active(
 }
 
 #[test]
+fn codex_chat_claim_accepts_project_alias_but_not_redirected_tasks() {
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let output = std::process::Command::new("cmd")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(link.to_string_lossy().replace('/', "\\"))
+                .arg(target.to_string_lossy().replace('/', "\\"))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+    }
+
+    let e = env();
+    let temp = tempfile::tempdir().unwrap();
+    let alias = temp.path().join("project");
+    link_dir(e.root.path(), &alias);
+    let claim = |file: &Path| {
+        let change = codex_change(file);
+        let run = codex_chat_claim(alias.to_str().unwrap(), "thread-main", &change).unwrap();
+        run();
+    };
+
+    // 即使链接指回本项目的有效任务，也不能把通过另一个任务名写入的文件认作它。
+    let redirected = e.task.with_file_name("20261112-redirect");
+    link_dir(&e.task, &redirected);
+    claim(&redirected.join("progress.md"));
+    assert!(!e.task.join(".owner").exists());
+
+    let relative = Path::new(".lead/20261112-provider/progress.md");
+    for file in [alias.join(relative), relative.to_owned()] {
+        claim(&file);
+        assert_eq!(lead::owner_of(&e.task), "thread-main");
+        fs::remove_file(e.task.join(".owner")).unwrap();
+    }
+}
+
+#[test]
 fn codex_chat_claim_needs_successful_primary_thread_write_in_this_project() {
     let e = env();
     let other = env();

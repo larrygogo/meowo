@@ -36,23 +36,26 @@ pub fn codex_chat_claim(
     }
     let cwd = PathBuf::from(cwd);
     let file = lead::strip_verbatim(cwd.join(file?));
-    let task = file.parent()?.to_owned();
     let main = main.to_owned();
     Some(move || {
-        // 必须是面板为本项目查找的直属任务。对实际文件做规范化，拒绝经目录链接绕到别处。
-        if !lead::lead_dirs(&cwd)
-            .iter()
-            .any(|root| task.parent() == Some(root))
-            || !file.is_file()
-            || !file
-                .canonicalize()
-                .is_ok_and(|real| lead::strip_verbatim(real) == file)
-        {
-            return;
-        }
+        let Some(task) = verified_task(&cwd, &file) else { return };
         // 面板按 .owner 查找。仅原子地补齐缺失的归属，不改 active，不改写现有登记表。
         reserve_owner(&task, &main);
     })
+}
+
+fn verified_task(cwd: &Path, file: &Path) -> Option<PathBuf> {
+    // 面板使用真实项目路径，工具可能上报别名（如 macOS 的 /var 和 /private/var）。
+    // 只解析 .lead 之前的前缀，保留原任务名和文件名，防止链接把写入重定向到另一任务。
+    let task = file.parent()?;
+    let base = task.parent()?.parent()?;
+    let root = lead::strip_verbatim(base.canonicalize().ok()?).join(".lead");
+    if !lead::lead_dirs(cwd).contains(&root) {
+        return None;
+    }
+    let expected = root.join(task.file_name()?);
+    let real = lead::strip_verbatim(file.canonicalize().ok()?);
+    (real == expected.join(file.file_name()?) && real.is_file()).then_some(expected)
 }
 
 fn task_file(change: &Value) -> Option<&Path> {
