@@ -2174,6 +2174,8 @@ fn standalone_review_needs_a_conclusion_with_content_and_a_valid_result() {
     for partial in [
         "## 总结论\n", "示例 ## 总结论\nok", "```md\n## 总结论\nok\n```", "## 总结论\nok\n## 待写",
         "<!--\n## 总结论\n失败 0 项\n-->", "## 总结论\n<!-- 这里填审查摘要 -->",
+        "## 总结论\n---", "## 总结论\n###", "## 总结论\n* [ ]", "## 总结论\n1. ",
+        "## 总结论\n- <!-- 待填 -->", "## 总结论\n### 未填的标题\n***",
     ] {
         fs::write(&report, partial).unwrap();
         assert_eq!(issues(), ["lead/review_report_incomplete: agents/redteam-7.md"]);

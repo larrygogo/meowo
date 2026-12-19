@@ -556,8 +556,8 @@ struct ManagedPty {
     backlog: Mutex<VecDeque<u8>>,
     /// 自 PTY 启动以来累计输出的字节位置；与 backlog 锁内更新，供快照和实时帧去重排序。
     output_end: AtomicU64,
-    /// 读到输出后，waiter 至少有一次明确观察到进程仍在运行。
-    alive_after_output: AtomicBool,
+    /// 只有负责回收进程的线程能确认它活过了启动观察期。
+    startup_confirmed: AtomicBool,
     subscribers: Mutex<Vec<AttachSubscriber>>,
     /// 屏幕检测状态（终端仿真 + 防抖）。见 [`ScreenProbe`]。
     probe: ScreenProbe,
@@ -1706,7 +1706,7 @@ impl PtyBroker {
             stop_requested_at: Mutex::new(None),
             backlog: Mutex::new(VecDeque::new()),
             output_end: AtomicU64::new(0),
-            alive_after_output: AtomicBool::new(false),
+            startup_confirmed: AtomicBool::new(false),
             subscribers: Mutex::new(Vec::new()),
             finalized: AtomicBool::new(false),
             probe: ScreenProbe::new(pty_size.rows, pty_size.cols, provider.to_string()),
@@ -1752,15 +1752,17 @@ impl PtyBroker {
         let waiter = managed.clone();
         let waiter_broker = self.clone();
         let waiter_app = app.clone();
+        let confirm_after = std::time::Instant::now() + std::time::Duration::from_secs(1);
         std::thread::spawn(move || {
             let mut tree_killed = false;
+            let mut startup = true;
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 if waiter.finalized.load(Ordering::Acquire) {
                     return;
                 }
-                // ConPTY 自身的控制序列和 CLI 的退出报错都可能早于首次 try_wait。
-                let has_output = waiter.output_end.load(Ordering::Acquire) > 0;
+                // 输出可能只是报错。先过观察期再探活，不能把上一次轮询的存活结论沿用到截止时间。
+                let confirm = startup && std::time::Instant::now() >= confirm_after;
                 let status = waiter
                     .child
                     .lock()
@@ -1771,7 +1773,10 @@ impl PtyBroker {
                         finalize_exit(&waiter_broker, &waiter_app, &waiter, false);
                         return;
                     }
-                    Some(None) if has_output => waiter.alive_after_output.store(true, Ordering::Release),
+                    Some(None) if confirm => {
+                        waiter.startup_confirmed.store(true, Ordering::Release);
+                        startup = false;
+                    }
                     _ => {}
                 }
                 // 「结束会话」的升级链。stop() 只发 TerminateProcess，对卡死在 ConPTY 内核
@@ -2534,11 +2539,12 @@ impl PtyBroker {
     }
 
     /// 启动探测用。只读本次 PTY 的确认，不与 waiter 竞争回收子进程。
-    pub fn alive_after_output(&self, session_id: i64) -> bool {
+    pub fn startup_confirmed(&self, session_id: i64) -> bool {
         self.sessions.lock().is_ok_and(|sessions| {
             sessions.get(&session_id).is_some_and(|session| {
-                session.alive_after_output.load(Ordering::Acquire)
+                session.startup_confirmed.load(Ordering::Acquire)
                     && !session.finalized.load(Ordering::Acquire)
+                    && session.stop_requested_at.lock().is_ok_and(|at| at.is_none())
             })
         })
     }

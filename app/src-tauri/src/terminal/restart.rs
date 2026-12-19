@@ -529,9 +529,9 @@ pub(crate) fn start_managed_resume_sized(
     // 退出），spawn 本身是成功的，错误只打印在 PTY 里就死了——不在这截获，用户看到的只有
     // 「点了没反应」。
     //
-    // 最多等 1 秒。首屏输出可能只是 ConPTY 控制序列或错误消息，
-    // 等 waiter 在输出后确认进程仍活着，才提前结束观察。
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1000);
+    // 只改账号、没有模型选项时同样要等满一秒。再给 waiter 留出调度时间，
+    // 未收到确认时保持旧存档，不能把等待超时当成功。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let startup_error = loop {
         std::thread::sleep(std::time::Duration::from_millis(25));
         if let Some((code, tail)) = broker.exit_info(sid) {
@@ -542,11 +542,11 @@ pub(crate) fn start_managed_resume_sized(
                 format!("Agent 启动后立即退出（退出码 {code}）：{tail}")
             });
         }
-        if plan.options.is_none() && broker.alive_after_output(sid) {
+        if broker.startup_confirmed(sid) {
             break None;
         }
         if std::time::Instant::now() >= deadline {
-            break None;
+            break Some("terminal/resume_unconfirmed".into());
         }
     };
     if let Some(error) = startup_error {

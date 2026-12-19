@@ -99,12 +99,12 @@ fn has_conclusion(body: &str) -> bool {
                 continue;
             }
         }
-        if let Some((visible, rest)) = text.split_once("<!--") {
+        let text = if let Some((visible, rest)) = text.split_once("<!--") {
             comment = !rest.contains("-->");
-            if visible.trim().is_empty() {
-                continue;
-            }
-        }
+            visible.trim()
+        } else {
+            text
+        };
         if ["# ", "## ", "#\t", "##\t"]
             .iter()
             .any(|prefix| text.starts_with(prefix))
@@ -113,8 +113,14 @@ fn has_conclusion(body: &str) -> bool {
                 .strip_prefix("##")
                 .is_some_and(|s| s.trim() == "总结论");
             content = false;
-        } else if in_section && !text.is_empty() {
-            content = true;
+        } else if in_section && !text.starts_with('#') {
+            // 空标题、列表编号和分隔线只说明模板已经写出，不代表有审查结果。
+            let body = text.trim_start_matches(|c: char| c.is_ascii_digit());
+            if body != text && matches!(body, "." | ")") {
+                continue;
+            }
+            let line = text.trim_start_matches(['-', '*', '+', ' ']);
+            content |= !matches!(line, "[x]" | "[X]") && line.chars().any(char::is_alphanumeric);
         }
     }
     content

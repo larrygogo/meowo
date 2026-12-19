@@ -20,12 +20,27 @@ fn main() {
         let cwd = args.windows(2).find(|a| a[0] == "-d").unwrap();
         let i = args.iter().position(|a| a == "-EncodedCommand").unwrap();
         assert_eq!(args[i-1], "-NoExit");
-        let status = Command::new("powershell").args(["-NoProfile", "-NonInteractive"])
+        let mut shell = Command::new("powershell");
+        shell.args(["-NoProfile", "-NonInteractive"])
             .args(&args[i..]).current_dir(&cwd[1]).env("MATRIX_EXTERNAL", "1")
             .env("AGY_LLM_GATEWAY_MODELS", "stale-model")
             .env("AGY_LLM_GATEWAY_URL", "https://stale.invalid")
             .env("AGY_LLM_GATEWAY_API_KEY", "test-stale")
-            .creation_flags(0x08000000).output().unwrap().status;
+            .creation_flags(0x08000000);
+        if root.join("interrupt-shell").exists() {
+            let mut child = shell.spawn().unwrap();
+            for _ in 0..500 {
+                if root.join("agent-started").exists() {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    fs::write(root.join("shell-stopped"), "").unwrap();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("missing agent-started");
+        }
+        let status = shell.output().unwrap().status;
         assert!(status.success());
         fs::write(root.join("external-done"), "").unwrap();
         return;
@@ -33,6 +48,11 @@ fn main() {
     if !args.iter().any(|arg| arg == "--conversation") { return; }
     assert_ne!(env::var("AGY_LLM_GATEWAY_API_KEY").as_deref(), Ok("test-stale"));
     if root.join("exit-early").exists() {
+        if root.join("delayed").exists() {
+            fs::write(root.join("agent-started"), "").unwrap();
+            eprintln!("resume failed");
+            std::thread::sleep(Duration::from_millis(350));
+        }
         fs::write(root.join("exit-observed"), "").unwrap();
         std::process::exit(23);
     }
@@ -50,6 +70,7 @@ fn main() {
 fn run_isolated() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    fs::write(root.join("extended-receiver"), "").unwrap();
     let receiver = root.join("receiver.rs");
     fs::write(&receiver, RECEIVER).unwrap();
     let exe = root.join("agy.exe");
@@ -272,5 +293,38 @@ fn windows_resume_process_matrix() {
         Some(a.as_str())
     );
     eprintln!("external exit 23 kept account and options");
+    // 第四轮复审的接收器主动中止自己创建的 PowerShell。外部自带的接收器没有这套信号。
+    if root.join("extended-receiver").is_file() {
+        fs::write(root.join("delayed"), "").unwrap();
+        fs::write(root.join("interrupt-shell"), "").unwrap();
+        let external = start_external_resume(
+            handle,
+            sid,
+            Some(cwd.into()),
+            SESSION.into(),
+            PROVIDER.into(),
+        );
+        read_marker(&root, "shell-stopped");
+        let kept = store.session_launch_args(sid).unwrap() == before
+            && store.session_profile(sid).unwrap().as_deref() == Some(a.as_str());
+        fs::remove_file(root.join("exit-early")).unwrap();
+        assert!(managed_start(None).unwrap());
+        read_marker(&root, "received");
+        fs::write(root.join("exit-early"), "").unwrap();
+        reset();
+        store
+            .set_session_launch_args(sid, r#"{"approval":"accept-edits"}"#)
+            .unwrap();
+        let old = store.session_launch_args(sid).unwrap();
+        let restart = restart_session_checked(handle, broker, &store, sid, PROVIDER, None, None);
+        eprintln!("shell interrupted {external:?}, kept {kept}, delayed restart {restart:?}");
+        assert!(external.is_err() && kept);
+        assert!(restart.is_err());
+        assert_eq!(
+            store.session_profile(sid).unwrap().as_deref(),
+            Some(a.as_str())
+        );
+        assert_eq!(store.session_launch_args(sid).unwrap(), old);
+    }
     fs::write(root.join("verified"), "").unwrap();
 }

@@ -532,7 +532,7 @@ pub(crate) fn spawn_resume_in_terminal(
     let spawned = {
         let mut wrapped = vec![
             "/bin/sh".to_string(), "-c".into(),
-            r#"r=$1; shift; printf started > "$r" || exit 1; "$@"; rc=$?; if [ "$rc" != 0 ] && [ -f "$r" ]; then printf failed > "$r"; fi; exit "$rc""#.into(),
+            r#"r=$1; shift; printf 'started:%s' "$$" > "$r" || exit 1; "$@"; rc=$?; if [ -f "$r" ]; then if [ "$rc" = 0 ]; then printf finished > "$r"; else printf failed > "$r"; fi; fi; exit "$rc""#.into(),
             "meowo-resume".into(), receipt.to_string_lossy().into_owned(),
         ];
         wrapped.extend_from_slice(argv);
@@ -544,9 +544,24 @@ pub(crate) fn spawn_resume_in_terminal(
     loop {
         match std::fs::read_to_string(&receipt).as_deref() {
             Ok("failed") => return false,
-            Ok("started") => {
+            Ok("finished") => return true,
+            Ok(value) if value.starts_with("started:") => {
                 if running.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(1) {
-                    return true;
+                    // 外壳被中断就再也写不出失败结果。核对写启动回执的进程，不能只看遗留文件。
+                    let Some(pid) = value[8..].parse::<u32>().ok().filter(|p| *p > 0) else { return false };
+                    #[cfg(target_os = "windows")]
+                    let alive = crate::proc::snapshot_processes().contains_key(&pid);
+                    #[cfg(target_os = "macos")]
+                    let alive = i32::try_from(pid).is_ok_and(|pid| {
+                        // SAFETY: 信号 0 只检查当前用户启动的外壳是否仍存在。
+                        unsafe { libc::kill(pid, 0) == 0 }
+                    });
+                    // 探活时命令可能正好结束，再读一次以终态为准。
+                    match std::fs::read_to_string(&receipt).as_deref() {
+                        Ok("finished") => return true,
+                        Ok(latest) if latest == value => return alive,
+                        _ => continue,
+                    }
                 }
             }
             _ if start.elapsed() >= Duration::from_secs(10) => return false,
@@ -659,8 +674,9 @@ fn external_windows_command(argv: &[String], receipt: Option<&std::path::Path>) 
     let path = path.to_string_lossy().replace('\'', "''");
     // 只在恢复观察期回报错误。长会话日后退出时不得重建已清理的回执。
     let failure = format!("if ([IO.File]::Exists('{path}')) {{ [IO.File]::WriteAllText('{path}','failed') }}");
+    let success = format!("if ([IO.File]::Exists('{path}')) {{ [IO.File]::WriteAllText('{path}','finished') }}");
     wrap_with_terminal_restore(&format!(
-        "[IO.File]::WriteAllText('{path}','started'); try {{ {command}; if (-not $?) {{ {failure} }} }} catch {{ {failure}; throw }}"
+        "[IO.File]::WriteAllText('{path}', ('started:' + $PID)); try {{ {command}; if ($?) {{ {success} }} else {{ {failure} }} }} catch {{ {failure}; throw }}"
     ))
 }
 
