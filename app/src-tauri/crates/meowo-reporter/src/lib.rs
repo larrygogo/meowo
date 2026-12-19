@@ -13,6 +13,7 @@ pub mod lead_provider;
 pub mod lead_waiter;
 pub mod media_guard;
 pub mod proc;
+pub mod resume;
 pub mod statusline;
 pub mod tabtitle;
 pub mod team_guard;

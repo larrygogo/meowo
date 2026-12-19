@@ -1,4 +1,4 @@
-//! Windows 独立进程探针。真实 AppHandle、ConPTY 和 PowerShell，测试进程代替 agy 和 wt。
+//! Windows 独立进程探针。真实 AppHandle、reporter、ConPTY 和 PowerShell，测试进程代替 agy 和 wt。
 //! 只记录隔离账号的标识、模型和参数。子进程使用空的用户目录，不打开窗口。
 use super::*;
 use crate::profile::test_api as api;
@@ -48,6 +48,15 @@ fn main() {
     if !args.iter().any(|arg| arg == "--conversation") { return; }
     assert_ne!(env::var("AGY_LLM_GATEWAY_API_KEY").as_deref(), Ok("test-stale"));
     if root.join("exit-early").exists() {
+        if root.join("wrapper").exists() && !exe.ends_with("real.exe") {
+            let status = Command::new(root.join("real.exe")).args(&args).status().unwrap();
+            assert_eq!(status.code(), Some(23));
+            fs::write(root.join("agent-exited"), "23").unwrap();
+            let delay = if root.join("slow").exists() { 4200 } else { 1350 };
+            std::thread::sleep(Duration::from_millis(delay));
+            fs::write(root.join("wrapper-exited"), "").unwrap();
+            std::process::exit(23);
+        }
         if root.join("delayed").exists() {
             fs::write(root.join("agent-started"), "").unwrap();
             eprintln!("resume failed");
@@ -63,6 +72,20 @@ fn main() {
     fs::write(root.join("pending"), data.join("\n")).unwrap();
     fs::rename(root.join("pending"), root.join("received")).unwrap();
     println!("ready");
+    if root.join("meowo-reporter.exe").is_file() {
+        if root.join("late").exists() {
+            while !root.join("send-hook").exists() {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+        let mut hook = Command::new(root.join("meowo-reporter.exe"))
+            .args(["--provider", "antigravity"]).stdin(std::process::Stdio::piped())
+            .creation_flags(0x08000000).spawn().unwrap();
+        use std::io::Write;
+        hook.stdin.take().unwrap().write_all(&fs::read(root.join("hook.json")).unwrap()).unwrap();
+        assert!(hook.wait().unwrap().success());
+        fs::write(root.join("hook-done"), "").unwrap();
+    }
     if env::var_os("MATRIX_EXTERNAL").is_none() { std::thread::sleep(Duration::from_secs(30)); }
 }
 "#;
@@ -82,6 +105,15 @@ fn run_isolated() {
         .unwrap()
         .success());
     fs::copy(&exe, root.join("wt.exe")).unwrap();
+    fs::copy(&exe, root.join("real.exe")).unwrap();
+    let reporter = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("meowo-reporter.exe");
+    fs::copy(reporter, root.join("meowo-reporter.exe")).expect("先 cargo build -p meowo-reporter");
     let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
     let paths = [
         root.to_owned(),
@@ -99,6 +131,7 @@ fn run_isolated() {
         ])
         .env(CHILD, root)
         .env("MEOWO_DB", root.join("board.db"))
+        .env("MEOWO_DEV_HOOK_ENDPOINT", "1")
         .env("PATH", std::env::join_paths(paths).unwrap())
         .env_remove("MATRIX_EXTERNAL");
     for name in [
@@ -112,7 +145,10 @@ fn run_isolated() {
         child.env(name, root);
     }
     for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("AGY_") || key == "MEOWO_PROFILE" {
+        if key.to_string_lossy().starts_with("AGY_")
+            || key.to_string_lossy().starts_with("MEOWO_HOOK_")
+            || key == "MEOWO_PROFILE"
+        {
             child.env_remove(key);
         }
     }
@@ -142,6 +178,20 @@ fn windows_resume_process_matrix() {
         return run_isolated();
     };
     assert_eq!(crate::db_path(), root.join("board.db"));
+    let with_hooks = root.join("meowo-reporter.exe").exists();
+    if with_hooks {
+        crate::hook_server::start();
+        fs::write(
+            root.join("hook.json"),
+            serde_json::json!({
+                "hookEventName": "SessionStart", "conversationId": SESSION,
+                "cwd": serde_json::to_string(&root).unwrap(),
+                "transcriptPath": root.join("antigravity-cli/transcript.json"),
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
     let app = tauri::Builder::default()
         .any_thread()
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -231,12 +281,39 @@ fn windows_resume_process_matrix() {
             assert!(fields.windows(2).any(|p| p == ["--conversation", SESSION]));
             assert!(fields.windows(2).any(|p| p == ["--mode", "accept-edits"]));
             assert!(!fields.contains(&"model-a"));
-            assert_eq!(store.session_profile(sid).unwrap().as_deref(), target);
+            if !with_hooks || root.join("late").exists() {
+                assert_eq!(
+                    store.session_profile(sid).unwrap().as_deref(),
+                    Some(a.as_str())
+                );
+                assert!(store
+                    .session_launch_args(sid)
+                    .unwrap()
+                    .unwrap()
+                    .contains("model-a"));
+            }
+            if with_hooks {
+                fs::write(root.join("send-hook"), "").unwrap();
+                read_marker(&root, "hook-done");
+                fs::remove_file(root.join("send-hook")).unwrap();
+                assert_eq!(store.session_profile(sid).unwrap().as_deref(), target);
+                assert!(!store
+                    .session_launch_args(sid)
+                    .unwrap()
+                    .unwrap()
+                    .contains("model-a"));
+            }
             received
         };
         reset();
+        if with_hooks {
+            fs::write(root.join("late"), "").unwrap();
+        }
         assert!(managed_start(None).unwrap());
         let managed = capture();
+        if with_hooks {
+            fs::remove_file(root.join("late")).unwrap();
+        }
         eprintln!("managed resume verified");
         reset();
         assert!(
@@ -293,8 +370,48 @@ fn windows_resume_process_matrix() {
         Some(a.as_str())
     );
     eprintln!("external exit 23 kept account and options");
-    // 第四轮复审的接收器主动中止自己创建的 PowerShell。外部自带的接收器没有这套信号。
+    // 只有内置接收器支持多层转发和主动中止 PowerShell 的测试信号。
     if root.join("extended-receiver").is_file() {
+        fs::write(root.join("wrapper"), "").unwrap();
+        for (external, slow) in [(false, false), (true, false), (false, true), (true, true)] {
+            if slow {
+                fs::write(root.join("slow"), "").unwrap();
+            }
+            let result = if external {
+                start_external_resume(
+                    handle,
+                    sid,
+                    Some(cwd.into()),
+                    SESSION.into(),
+                    PROVIDER.into(),
+                )
+            } else {
+                managed_start(Some([("approval".into(), "auto".into())].into())).map(|_| ())
+            };
+            assert_eq!(read_marker(&root, "agent-exited"), "23");
+            read_marker(&root, "exit-observed");
+            assert_eq!(store.session_launch_args(sid).unwrap(), before);
+            assert_eq!(
+                store.session_profile(sid).unwrap().as_deref(),
+                Some(a.as_str())
+            );
+            read_marker(&root, "wrapper-exited");
+            if external {
+                read_marker(&root, "external-done");
+            } else {
+                assert!(wait_pty_released(broker, sid));
+            }
+            assert_eq!(store.session_launch_args(sid).unwrap(), before);
+            assert_eq!(
+                store.session_profile(sid).unwrap().as_deref(),
+                Some(a.as_str())
+            );
+            if !slow {
+                assert!(result.is_err(), "{result:?}");
+            }
+            eprintln!("nested exit 23 preserved archive (external = {external}, slow = {slow})");
+        }
+        fs::remove_file(root.join("wrapper")).unwrap();
         fs::write(root.join("delayed"), "").unwrap();
         fs::write(root.join("interrupt-shell"), "").unwrap();
         let external = start_external_resume(

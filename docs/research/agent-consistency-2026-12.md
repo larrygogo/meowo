@@ -24,15 +24,26 @@
 
 同轮另外两个反例也已加入回归。只有分隔线、空标题或空列表的报告仍显示未完成。发现启动脚本却无法确定扫描目标时，CLI 检查列出候选路径，JSON 返回 `installed: true`、`problem: "unresolved"`，命令返回 1。
 
-### 第五轮复审边界
+### 第五轮复审与恢复确认
 
-托管和外部恢复在第三方启动器场景仍有风险。隔离启动器将参数交给另一个进程，实际接收进程在 60 毫秒内退出 23，启动器再用 1,350 毫秒收尾。两个入口仍会把外层进程存活当成恢复成功，可能改写原账号、模型或权限。前述一秒内退出及外壳中断的回归已通过，不能外推到这一类多层启动。继续加长等待时间无法证明真实会话已接通。
+第五轮复审发现多层启动器仍会误写存档。在 5b8d6672 重放，实际接收进程在 60 毫秒内退出 23，启动器继续收尾 1,350 毫秒。托管和外部入口都清空了账号和模型，托管还把权限从 accept-edits 改成 auto。
+
+修复后，终端打开和设置保存分开确认。启动时登记一次性标识，主会话的 SessionStart 或 UserPromptSubmit 经 reporter 返回，数据库、会话、Agent、目标账号及启动标识都一致才接纳。压缩、清空和子代理事件不作确认。启动检查和会话事件可以先后到达。两者都满足后在一个事务中校验原账号与启动选项，写入账号、切换历史、选项及打开标记。期间另有保存时整份旧计划失效。
+
+| 隔离测试 | 修复后本机自验 |
+| --- | --- |
+| 第五轮原始转发器和真实接收进程 | 托管及外部恢复都报告失败。每 25 毫秒采样一次，原账号、模型和权限保持不变。 |
+| 收尾 1,350 毫秒及 4,200 毫秒 | 两个入口均保留原设置。后一组超出启动观察期，终端可以先打开，尚不能预报之后的退出码。 |
+| 真实 reporter、AppHandle、ConPTY、PowerShell 和 Windows Terminal | 中转转中转、回默认账号各比较三个入口。延迟发送会话事件前保留原设置，事件到达后保存新选择。Windows Terminal 另测三个独立标签。 |
+| 旧代回调、取消、重复启动、换库、并发修改、reporter 本地回退 | 旧计划未覆盖新值。单独新会话仍能正常记录所属账号。 |
+
+无回调时，启动探测最多等三秒后允许进入存活的终端。部分 Agent 会等到第一次发言才上报。待确认计划只在发起恢复的桌面进程中保留。若该进程退出、回调始终未送达或使用旧版 reporter，无法保证保存本次选择。会话接通也不保证模型请求成功。这里记录的是修复后的自验，独立复审覆盖到 fdadcc91。
 
 报告检查另覆盖编号复选框、纯 HTML 分隔符和同一行中注释结束后的有效正文。CLI 检查在 PATH 存在同名命令时只解析首个可执行候选，避免把前一个命令的版本和后一个程序的文案拼在一起。两处均以独立复审的原始样本复测。
 
 ### 复现与限制
 
-1. 在 app/src-tauri 运行 `cargo test --locked -p meowo-app --lib windows_resume_process_matrix -- --ignored --nocapture --test-threads=1`。仓库用接收器替代界面程序。另在本机转发相同编码参数给独立的 Windows Terminal 窗口，去掉交互保留窗口选项，三次均收到 WT_SESSION。覆盖账号 A 到 B、A 到默认账号以及立即退出 23。账号和 agy 参数接收器均隔离，未使用个人凭据。
+1. 在 app/src-tauri 先运行 `cargo build --locked -p meowo-reporter`，再运行 `cargo test --locked -p meowo-app --lib windows_resume_process_matrix -- --ignored --nocapture --test-threads=1`。用隔离的 agy 替身转交会话事件给真实 reporter，未使用个人凭据。另运行 `cargo test --locked -p meowo-reporter --test resume_test` 检查回调乱序及旧存档保护。
 2. 同目录运行 `cargo test --locked -p meowo-agent -p meowo-app --lib -- command_parity background_command_gets_running_receipt`。四个断言修复前失败，修复后通过。另复跑七项进程故障注入，对照启动前后 SQLite，旧网关、已删除账号、中途终止、并发写入和提前退出均已覆盖。
 3. 在根目录运行 `node --test scripts/cli-drift.test.mjs`，再运行 `node app/scripts/cli-drift.mjs --only claude,codex,kimi,antigravity,opencode`。本机 Claude Code 2.1.352 还有 14 条静态文案未命中，涉及导航、审批、长会话恢复等，Codex 0.179.0 还有 1 条分页提示未命中。命令仍以 1 退出。部分导航文案在实拍可见，不能把静态缺失等同于产品故障。Kimi 2.10.1、Antigravity 1.6.1、OpenCode 1.19.6 无新增缺失。Grok、Qwen Code 在本轮五家范围外，全清单扫描另有三条通用信任页文案未命中。
 4. 在 app 运行 `bunx vitest run src/views/chat/useModelControls.test.ts src/views/chat/modelLabels.test.ts src/views/chat/ContextMeter.test.tsx src/views/chatsession/useChatSettings.test.ts src/views/ChatWindow.promptQueue.test.tsx src/features/send/useSendPipeline.test.tsx src/mobile/transport.test.ts src/direct`。配合 Rust 的 lead_conversation、lead_native、chat::delegations 回放验证跨端结果。
@@ -90,6 +101,7 @@
 cargo test --locked -p meowo-agent --lib -- defaults_use_selected_profile thread_ends_are_keyed shared_workflow_keeps_risk
 cargo test --locked -p meowo-reporter --lib -- review_status_separates standalone_review missing_or_incomplete_redteam status_reports_missing_redteam
 cargo test --locked -p meowo-app --lib -- parity_recover_ stranded_delegation delegation_end_follows
+cargo build --locked -p meowo-reporter
 cargo test --locked -p meowo-app --lib windows_resume_process_matrix -- --ignored --nocapture --test-threads=1
 cargo test --locked -p meowo-app --lib tms_probe_restart -- --ignored --nocapture --test-threads=1
 cargo test --locked -p meowo-app --lib tms_probe_codex -- --ignored --nocapture --test-threads=1

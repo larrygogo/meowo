@@ -302,17 +302,6 @@ fn filter_resume_model(
     if compatible { None } else { selections.remove("model") }
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-pub(super) fn record_resumed_profile(session_id: &str, profile: Option<&str>) {
-    let Ok(store) = open_store(&db_path()) else {
-        return;
-    };
-    let Ok(Some(id)) = store.find_session_id_pub(session_id) else {
-        return;
-    };
-    let _ = store.set_session_profile(id, profile);
-}
-
 #[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
 mod cross_account_resume_tests {
     use super::sync_session_files;

@@ -276,6 +276,7 @@ mod tests {
             payload: payload.into(),
             db: db.to_string_lossy().into(),
             profile: None,
+            resume_token: None,
             owner_pid: None,
         };
         let start = r#"{"hook_event_name":"SessionStart","session_id":"s-axum","cwd":"/tmp/p","source":"startup"}"#;

@@ -216,8 +216,7 @@ pub(crate) fn wait_pty_released(broker: &crate::pty::PtyBroker, sid: i64) -> boo
 /// 持有，Meowo 不参与它的生命周期。前置准备与托管恢复同一份（prepare_resume_launch），
 /// 差别只在最后一步 spawn_in_terminal 而非 broker.start。
 ///
-/// 秒退探测（托管路径的 exit_info 轮询）在这里没有对应物：CLI 拒绝启动时错误就打印在
-/// 用户眼前的终端窗口里，无需代为截获。
+/// 外壳回执用于判断终端是否打开。启动设置还要等本次主会话的 hook。
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(super) fn start_external_resume(
     app: &tauri::AppHandle,
@@ -226,29 +225,19 @@ pub(super) fn start_external_resume(
     session_id: String,
     provider: String,
 ) -> Result<(), String> {
-    let plan = prepare_resume_launch(app, sid, cwd.as_deref(), &session_id, &provider, None)?;
+    let mut plan = prepare_resume_launch(app, sid, cwd.as_deref(), &session_id, &provider, None)?;
     if !spawn_resume_in_terminal(
         &plan.argv,
         plan.cwd.as_deref(),
         &load_settings().resume_terminal,
         &plan.env,
+        &plan.attempt,
     ) {
         rollback_resume_launch(&plan);
         emit_board_changed(app, "resume-failed");
         return Err("打开外部终端失败".into());
     }
-    mark_resume_started(sid, &plan);
-    // 进程归外部终端、不进托管表：不记这一笔，它会被判成「外部会话」——不再提醒、收进侧栏
-    // 底部分组，可这是用户在 Meowo 里点的恢复（见 session_query::is_external_session）。
-    // 落库失败只记日志：恢复已经成功，不能为一个标记回滚。
-    if let Err(e) = open_store(&db_path()).and_then(|store| {
-        store.mark_launched_by_meowo(sid).map_err(|e| e.to_string())
-    }) {
-        eprintln!("记录 Meowo 拉起标记失败（会话 {sid}）: {e}");
-    }
-    if supports_cross_account_resume(Some(&provider)) {
-        record_resumed_profile(&session_id, plan.target_profile.as_deref());
-    }
+    mark_resume_started(&mut plan, true);
     Ok(())
 }
 
@@ -347,9 +336,7 @@ struct ResumeLaunch {
     env: Vec<(String, String)>,
     /// 乐观复活生效的会话 id；spawn 失败时凭它回滚（未复活的真连接会话不得误收尾）。
     revived: Option<i64>,
-    /// 实际恢复账号（跨账号迁移后可能与原账号不同），成功后写回 DB 用。
-    target_profile: Option<String>,
-    options: Option<ResumeOptions>,
+    attempt: meowo_reporter::resume::Attempt,
 }
 
 /// 恢复启动的共用前置：可判定失败的守卫 → 恢复计划 → 启动选项/附加目录回放 →
@@ -409,13 +396,16 @@ fn prepare_resume_launch(
         crate::profile::sync_shared(provider, id);
     }
     // 回放会话的启动选项（权限模式等；接管时的改选合并写回），按实际恢复账号解析配置。
-    let options = splice_stored_launch_args(
+    let archive = splice_stored_launch_args(
         &mut resume,
         provider,
         sid,
         target_profile.as_deref(),
         option_overrides,
-    );
+    )
+    .filter(|p| p.session == session_id && p.provider == provider)
+    .ok_or("terminal/resume_unconfirmed")?;
+    let token = crate::remote::generate_token()?;
     // Meowo 记没记过用户发的话：会话文件找不到时据此区分「CLI 正常退出删掉了空文件」与「找不到但有内容」。
     let user_spoke = {
         use tauri::Manager;
@@ -431,7 +421,8 @@ fn prepare_resume_launch(
     // target_profile 已经涵盖三种情形：跨账号迁移成功 → 活跃账号；声明了迁移但找不到
     // transcript（用户自设 config-home / 被清理策略删掉）→ 回退该会话原账号；未声明
     // 迁移 → 原账号。重新推导反而会丢掉中间那种回退，给出一个会话资料并不在那儿的账号。
-    let env = launch_env_for_resume_target(provider, target_profile.as_deref());
+    let mut env = launch_env_for_resume_target(provider, target_profile.as_deref());
+    let attempt = meowo_reporter::resume::Attempt::register(archive, token, &mut env);
     // 参数与 env 同一个账号：API 账号的中转参数（Codex 的 `-c model_provider=…`）只能走 argv，
     // 漏了它恢复后就落到账号目录里没登录的默认 provider 上。
     let resume = match meowo_agent::resolve(Some(provider)) {
@@ -443,22 +434,15 @@ fn prepare_resume_launch(
         cwd: resolved,
         env,
         revived,
-        target_profile,
-        options,
+        attempt,
     })
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-fn mark_resume_started(sid: i64, plan: &ResumeLaunch) {
-    if let Ok(store) = open_store(&db_path()) {
-        if let Some(opts) = &plan.options {
-            if let Err(error) = store.commit_resume_args(sid, opts.expected.as_deref(), &opts.next) {
-                eprintln!("保存恢复选项失败（会话 {sid}）: {error}");
-            }
-        }
-        if let Err(e) = store.mark_created_in_meowo(sid) {
-            eprintln!("记录 Meowo 打开标记失败（会话 {sid}）: {e}");
-        }
+fn mark_resume_started(plan: &mut ResumeLaunch, external: bool) {
+    match open_store(&db_path()) {
+        Ok(store) => plan.attempt.launched(&store, external),
+        Err(error) => eprintln!("保存恢复设置失败: {error}"),
     }
 }
 
@@ -486,7 +470,7 @@ pub(crate) fn start_managed_resume_sized(
     option_overrides: Option<std::collections::HashMap<String, String>>,
 ) -> Result<bool, String> {
     reject_chat_owned(sid)?;
-    let plan = prepare_resume_launch(
+    let mut plan = prepare_resume_launch(
         &app,
         sid,
         cwd.as_deref(),
@@ -516,6 +500,7 @@ pub(crate) fn start_managed_resume_sized(
         // 已有视图，而不是把 reveal 再跑一遍又开一个镜像标签。
         return Ok(false);
     }
+    plan.attempt.spawned();
     // 托管 PTY 已接管：摘掉 bg 旁路条目。不摘的话快照分发仍能查到旁路的定格画面
     // （endOffset 是大数），会顶掉新 PTY 从 0 起的输出——前端把新输出全判成「已写过」
     // 丢弃，表现为恢复会话后终端打字无回显。try_state：测试环境没有 AppState 时跳过。
@@ -529,8 +514,8 @@ pub(crate) fn start_managed_resume_sized(
     // 退出），spawn 本身是成功的，错误只打印在 PTY 里就死了——不在这截获，用户看到的只有
     // 「点了没反应」。
     //
-    // 只改账号、没有模型选项时同样要等满一秒。再给 waiter 留出调度时间，
-    // 未收到确认时保持旧存档，不能把等待超时当成功。
+    // 有些 CLI 首次发言才发 hook。观察窗口结束时只要 PTY 还活着就让用户进入，
+    // 但存档仍等主会话确认。等待期间包装器报告的非零退出也要交给用户。
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let startup_error = loop {
         std::thread::sleep(std::time::Duration::from_millis(25));
@@ -542,10 +527,11 @@ pub(crate) fn start_managed_resume_sized(
                 format!("Agent 启动后立即退出（退出码 {code}）：{tail}")
             });
         }
-        if broker.startup_confirmed(sid) {
+        let deadline_reached = std::time::Instant::now() >= deadline;
+        if broker.startup_confirmed(sid) && (plan.attempt.connected() || deadline_reached) {
             break None;
         }
-        if std::time::Instant::now() >= deadline {
+        if deadline_reached {
             break Some("terminal/resume_unconfirmed".into());
         }
     };
@@ -554,15 +540,7 @@ pub(crate) fn start_managed_resume_sized(
         emit_board_changed(&app, "resume-failed");
         return Err(error);
     }
-    mark_resume_started(sid, &plan);
-    // 只有会跨账号迁移的 agent 需要把账号写回 DB——它的会话账号刚刚可能变了。
-    // 其余 agent 的 target_profile 恒等于原账号，写回是纯粹的冗余 DB 写。
-    if supports_cross_account_resume(Some(&provider)) {
-        record_resumed_profile(
-            &session_id,
-            plan.target_profile.as_deref(),
-        );
-    }
+    mark_resume_started(&mut plan, false);
     Ok(true)
 }
 
@@ -985,26 +963,41 @@ mod settings_restart_tests {
         let store = crate::open_store(&crate::db_path()).unwrap();
         let original = r#"{"meowo.ui":"chat","model":"old","permission":"ask"}"#;
         store.set_session_launch_args(sid, original).unwrap();
-        let plan = super::ResumeLaunch {
-            argv: Vec::new(),
-            cwd: None,
-            env: Vec::new(),
-            revived: None,
-            target_profile: None,
-            options: Some(super::ResumeOptions {
-                expected: Some(original.into()),
-                next: r#"{"model":"old","permission":"ask"}"#.into(),
-            }),
+        let plan = |token: &str| {
+            let mut archive = store.resume_archive(sid, None).unwrap();
+            archive.next_args = Some(r#"{"model":"old","permission":"ask"}"#.into());
+            let mut env = Vec::new();
+            let attempt = meowo_reporter::resume::Attempt::register(archive, token.into(), &mut env);
+            super::ResumeLaunch { argv: Vec::new(), cwd: None, env, revived: None, attempt }
         };
-        super::rollback_resume_launch(&plan);
+        let hook = |token: &str| {
+            let db = crate::db_path();
+            let body = serde_json::json!({
+                "provider":"opencode", "db":db, "resumeToken":token,
+                "payload":serde_json::json!({
+                    "session_id":"rollback", "hook_event_name":"SessionStart", "cwd":cwd,
+                }).to_string(),
+            });
+            let (code, _) = meowo_reporter::hook_http::serve(&db, &body.to_string(), 10);
+            assert_eq!(code, 200);
+        };
+        let failed = plan("failed");
+        hook("failed");
+        super::rollback_resume_launch(&failed);
+        drop(failed);
+        hook("failed");
         assert_eq!(store.session_launch_args(sid).unwrap().as_deref(), Some(original));
-        super::mark_resume_started(sid, &plan);
+        let mut normal = plan("normal");
+        super::mark_resume_started(&mut normal, false);
+        assert_eq!(store.session_launch_args(sid).unwrap().as_deref(), Some(original));
+        hook("normal");
         assert_eq!(store.session_launch_args(sid).unwrap().as_deref(), Some(r#"{"model":"old","permission":"ask"}"#));
 
         let newer = r#"{"model":"parallel"}"#;
+        let mut parallel = plan("parallel");
+        super::mark_resume_started(&mut parallel, false);
         store.set_session_launch_args(sid, newer).unwrap();
-        super::rollback_resume_launch(&plan);
-        super::mark_resume_started(sid, &plan);
+        hook("parallel");
         assert_eq!(store.session_launch_args(sid).unwrap().as_deref(), Some(newer));
     }
 }

@@ -558,6 +558,7 @@ struct ManagedPty {
     output_end: AtomicU64,
     /// 只有负责回收进程的线程能确认它活过了启动观察期。
     startup_confirmed: AtomicBool,
+    resume_token: Option<String>,
     subscribers: Mutex<Vec<AttachSubscriber>>,
     /// 屏幕检测状态（终端仿真 + 防抖）。见 [`ScreenProbe`]。
     probe: ScreenProbe,
@@ -1109,6 +1110,9 @@ fn finalize_exit(
 ) {
     if managed.finalized.swap(true, Ordering::AcqRel) {
         return;
+    }
+    if let Some(token) = managed.resume_token.as_deref() {
+        host().cancel_resume(token);
     }
     // reap 本身有界（宽限 + kill 后限时收尸，见 reap_child），锁也必须有界：child 锁的
     // 持有者理论上都短持，但保证路径不赌这个——拿不到就放弃退出码，一个退出码不值得
@@ -1707,6 +1711,8 @@ impl PtyBroker {
             backlog: Mutex::new(VecDeque::new()),
             output_end: AtomicU64::new(0),
             startup_confirmed: AtomicBool::new(false),
+            resume_token: env.iter().find(|(key, _)| key == "MEOWO_RESUME")
+                .and_then(|(_, marker)| marker.split_once(':')).map(|(token, _)| token.to_owned()),
             subscribers: Mutex::new(Vec::new()),
             finalized: AtomicBool::new(false),
             probe: ScreenProbe::new(pty_size.rows, pty_size.cols, provider.to_string()),

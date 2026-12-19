@@ -1475,19 +1475,6 @@ impl Store {
         Ok(())
     }
 
-    /// 恢复启动成功后才落盘。启动期间若另有保存，保留较新的选择。
-    pub fn commit_resume_args(
-        &self,
-        session_id: i64,
-        expected: Option<&str>,
-        next: &str,
-    ) -> Result<bool, StoreError> {
-        Ok(self.conn.execute(
-            "UPDATE sessions SET launch_args = ?1 WHERE id = ?2 AND launch_args IS ?3",
-            rusqlite::params![next, session_id, expected],
-        )? == 1)
-    }
-
     /// 账号切换成功后只清理本次跳过的旧模型，保留重启期间另选的模型和其他设置。
     pub fn clear_launch_model_if(&self, session_id: i64, model: &str) -> Result<(), StoreError> {
         self.conn.execute(
@@ -2007,6 +1994,17 @@ impl Store {
         now_ms: i64,
     ) -> Result<(), StoreError> {
         let tx = self.conn.unchecked_transaction()?;
+        Self::set_profile_in(&tx, session_id, profile, now_ms)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn set_profile_in(
+        tx: &rusqlite::Transaction<'_>,
+        session_id: i64,
+        profile: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
         let row = tx.query_row(
             "SELECT profile, started_at FROM sessions WHERE id = ?1",
             [session_id],
@@ -2029,7 +2027,6 @@ impl Store {
             "UPDATE sessions SET profile = ?1 WHERE id = ?2",
             rusqlite::params![profile, session_id],
         )?;
-        tx.commit()?;
         Ok(())
     }
 

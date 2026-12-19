@@ -522,6 +522,7 @@ pub(crate) fn spawn_resume_in_terminal(
     cwd: Option<&str>,
     terminal: &str,
     env: &[(String, String)],
+    attempt: &meowo_reporter::resume::Attempt,
 ) -> bool {
     use std::time::{Duration, Instant};
     let Ok(dir) = tempfile::tempdir() else { return false };
@@ -539,6 +540,7 @@ pub(crate) fn spawn_resume_in_terminal(
         spawn_in_terminal(&wrapped, cwd, terminal, env)
     };
     if !spawned { return false; }
+    attempt.spawned();
     let start = Instant::now();
     let mut running = None;
     loop {
@@ -546,7 +548,10 @@ pub(crate) fn spawn_resume_in_terminal(
             Ok("failed") => return false,
             Ok("finished") => return true,
             Ok(value) if value.starts_with("started:") => {
-                if running.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(1) {
+                let elapsed = running.get_or_insert_with(Instant::now).elapsed();
+                if elapsed >= Duration::from_secs(3)
+                    || (elapsed >= Duration::from_secs(1) && attempt.connected())
+                {
                     // 外壳被中断就再也写不出失败结果。核对写启动回执的进程，不能只看遗留文件。
                     let Some(pid) = value[8..].parse::<u32>().ok().filter(|p| *p > 0) else { return false };
                     #[cfg(target_os = "windows")]

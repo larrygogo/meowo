@@ -158,22 +158,15 @@ pub(crate) fn can_resume_elsewhere(provider: &str) -> bool {
         .is_some_and(|agent| agent.resume_elsewhere().is_some() && !agent.resume_args().is_empty())
 }
 
-/// 待提交的启动选项。启动失败、判重或中断均不动原存档。
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-struct ResumeOptions {
-    expected: Option<String>,
-    next: String,
-}
-
 /// 把会话的启动选项拼回恢复 argv：读存的选择 map（sessions.launch_args，claim 时落库），
 /// 合并本次接管的覆盖（用户在恢复时改权限模式），按插件声明表现场翻译成 flag。
-/// 进程确认启动后才把合并结果写回——本次选择成为会话新的持久形态，之后的恢复自动沿用；
+/// 本次主会话接通后才把合并结果写回，之后的恢复自动沿用；
 /// 这也覆盖「当年不是以跳过权限新建、恢复时想切过去」的场景（存量会话同样适用）。
 ///
 /// 权限模式等选项是**启动参数**而非会话状态——不回放的话，每次 resume/接管重启的
 /// 进程都会重置成 CLI 默认（实拍反馈「每次接管权限模式都会变」）。
 /// 插入点在 launch 前缀之后、resume 子命令之前，与首次启动的参数次序一致。
-/// 读库/解析失败一律静默跳过：回放是增强，不能因此拦掉恢复本身。
+/// 无法读取原账号与选项时返回 None。恢复入口需要这份快照，分叉入口只取参数。
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn splice_stored_launch_args(
     resume: &mut Vec<String>,
@@ -181,11 +174,11 @@ fn splice_stored_launch_args(
     sid: i64,
     target_profile: Option<&str>,
     overrides: Option<&std::collections::HashMap<String, String>>,
-) -> Option<ResumeOptions> {
+) -> Option<meowo_store::ResumeArchive> {
     let agent = meowo_agent::resolve(Some(provider))?;
     let store = open_store(&db_path()).ok()?;
-    let expected = store.session_launch_args(sid).ok()?;
-    let mut selections: std::collections::HashMap<String, String> = expected
+    let mut archive = store.resume_archive(sid, target_profile).ok()?;
+    let mut selections: std::collections::HashMap<String, String> = archive.args
         .as_deref()
         .and_then(|json| serde_json::from_str(json).ok())
         .unwrap_or_default();
@@ -200,7 +193,7 @@ fn splice_stored_launch_args(
         if let Ok(header) = store.session_header(sid) {
             prepare_resume_model(
                 agent,
-                header.profile.as_deref(),
+                archive.profile.as_deref(),
                 target_profile,
                 header.cwd.as_deref().map(std::path::Path::new),
                 &mut selections,
@@ -242,8 +235,10 @@ fn splice_stored_launch_args(
         resume.insert(insert_at + offset, arg);
     }
     selections.remove(CHAT_SESSION_MARKER);
-    if selections == original { return None; }
-    Some(ResumeOptions { expected, next: serde_json::to_string(&selections).ok()? })
+    if selections != original {
+        archive.next_args = Some(serde_json::to_string(&selections).ok()?);
+    }
+    Some(archive)
 }
 
 /// 存档里的启动选项翻成参数（含压缩时机）。

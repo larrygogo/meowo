@@ -44,6 +44,7 @@ pub const PARENT_AGENT_SESSION_STAMP_ENV_KEYS: &[&str] = &[
     "MEOWO_PTY_LAUNCH",
     "MEOWO_PTY_DB",
     "MEOWO_PROFILE",
+    "MEOWO_RESUME",
 ];
 
 /// 各 Agent 的账号隔离目录环境变量：启动受管 agent 子进程前必须先剥离父进程继承的值，
@@ -231,6 +232,7 @@ mod tests {
             "MEOWO_PTY_TOKEN",
             "MEOWO_PTY_PROTOCOL",
             "MEOWO_PROFILE",
+            "MEOWO_RESUME",
             "CLAUDE_CONFIG_DIR",
             "CODEX_HOME",
             "KIMI_CODE_HOME",
