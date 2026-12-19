@@ -1253,6 +1253,10 @@ fn save_pasted_attachment_blocking(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_base64.as_bytes())
         .map_err(|e| e.to_string())?;
+    save_pasted_bytes_blocking(file_name, bytes)
+}
+
+pub(crate) fn save_pasted_bytes_blocking(file_name: String, bytes: Vec<u8>) -> Result<String, String> {
     if bytes.is_empty() {
         return Err("空附件".into());
     }

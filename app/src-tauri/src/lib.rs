@@ -2049,6 +2049,7 @@ pub fn run() {
             remote::direct::mapping::direct_port_open,
             remote::direct::mapping::direct_port_close,
             remote::direct::direct_request,
+            remote::direct::direct_upload,
             remote::direct::relay::direct_relay,
             remote::direct::relay::direct_relay_address,
             remote::direct::relay::set_direct_relay,

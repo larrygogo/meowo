@@ -1,6 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { connection, gather, signalOrigins, signalUrl, wire, withCandidates } from "./channel";
+import {
+  BULK_CHANNEL_ID,
+  BULK_CHANNEL_LABEL,
+  DISCONNECTED_GRACE_MS,
+  connection,
+  decodeBinaryUpload,
+  gather,
+  signalOrigins,
+  signalUrl,
+  wireMux,
+  withCandidates,
+  type Priority,
+  type WireHandle,
+} from "./channel";
 import { openSignal, sealSignal, signalKeys } from "./pairing";
 import { mapDirectPort } from "./portMapping";
 
@@ -8,37 +21,222 @@ type Config = { origin: string; key: string };
 type Respond = (key: string, request: unknown) => Promise<ArrayBuffer>;
 type Relay = () => Promise<RTCIceServer | null>;
 type Log = (line: string) => void;
+type RespondUpload = (key: string, fileName: string, data: Uint8Array) => Promise<ArrayBuffer>;
 
 const NO_CONTENT = new TextEncoder().encode(JSON.stringify({ status: 204, headers: [] }) + "\n");
 
-function serve(dc: RTCDataChannel, key: string, respond: Respond, log: Log) {
-  let active = 0;
-  const send = wire(dc, (id, bytes) => {
-    if (++active > 32) return dc.close();
-    void (async () => {
-      let data: Uint8Array;
-      try {
-        const request: unknown = JSON.parse(new TextDecoder().decode(bytes));
-        // 手机报来的连接耗时由电脑自己写日志，手机不能借这条路往电脑写别的。
-        const steps = request as { kind?: unknown; text?: unknown };
-        if (steps.kind === "ping") data = NO_CONTENT;
-        else if (steps.kind === "steps" && typeof steps.text === "string") {
-          log("phone " + steps.text.slice(0, 1500));
-          data = NO_CONTENT;
-        } else data = new Uint8Array(await respond(key, request));
-      } catch (error) {
-        const status = error === "remote/too_large" ? 413 : 400;
-        data = new TextEncoder().encode(JSON.stringify({ status, headers: [] }) + "\n");
-      } finally {
-        active--;
+const MAX_CONTROL_ACTIVE = 16;
+const MAX_BULK_ACTIVE = 4;
+const MAX_QUEUED_JOBS = 256;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function isBulkRequest(request: unknown): boolean {
+  if (!request || typeof request !== "object") return false;
+  const r = request as { kind?: string; command?: string; body?: string };
+  if (r.kind === "file" || r.kind === "download" || r.kind === "view") return true;
+  if (r.kind === "rpc" && r.command === "save_pasted_attachment") return true;
+  if (r.kind === "rpc" && r.command === "get_chat_history" && typeof r.body === "string") {
+    try {
+      const args = JSON.parse(r.body) as { offset?: number };
+      return !args.offset;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function jsonResponse(status: number, body: unknown): Uint8Array {
+  return encoder.encode(
+    JSON.stringify({ status, headers: [["content-type", "application/json"]] }) +
+      "\n" +
+      JSON.stringify(body),
+  );
+}
+
+function serve(
+  pc: RTCPeerConnection,
+  controlChannel: RTCDataChannel,
+  key: string,
+  respond: Respond,
+  respondUpload: RespondUpload,
+  log: Log,
+) {
+  let controlActive = 0;
+  let bulkActive = 0;
+  let v2Upgraded = false;
+  const controlQueue: (() => void)[] = [];
+  const bulkQueue: (() => void)[] = [];
+  const cancelled = new Set<string>();
+
+  const cancelKey = (channel: "control" | "bulk", id: number) => `${channel}:${id}`;
+
+  const drain = () => {
+    while (controlActive < MAX_CONTROL_ACTIVE && controlQueue.length) {
+      const run = controlQueue.shift()!;
+      controlActive++;
+      run();
+    }
+    while (bulkActive < MAX_BULK_ACTIVE && bulkQueue.length) {
+      const run = bulkQueue.shift()!;
+      bulkActive++;
+      run();
+    }
+  };
+
+  let bulkWire: WireHandle | undefined;
+  let controlWire: WireHandle;
+
+  const ensureBulkChannel = () => {
+    if (v2Upgraded) return;
+    v2Upgraded = true;
+    // 先等 capability 响应（仍按 v1 帧）入队发完，再切到 v2 发送帧。
+    // 此时客户端已能接收 v2 二进制帧。
+    const maxMsg = pc.sctp?.maxMessageSize;
+    controlWire.enableV2(maxMsg);
+    try {
+      const bulk = pc.createDataChannel(BULK_CHANNEL_LABEL, {
+        negotiated: true,
+        id: BULK_CHANNEL_ID,
+        ordered: true,
+      });
+      bulk.onerror = () => {
+        bulkWire = undefined;
+      };
+      bulk.onclose = () => {
+        bulkWire = undefined;
+      };
+      bulkWire = wireMux(
+        bulk,
+        (id, bytes) => handleIncoming("bulk", bulk, bulkWire!, id, bytes),
+        (id) => {
+          cancelled.add(cancelKey("bulk", id));
+          bulkWire?.cancel(id);
+        },
+      );
+      bulkWire.enableV2(maxMsg);
+    } catch {
+      // 浏览器不支持预协商通道时继续走 controlWire 的 v2 多路复用。
+      bulkWire = undefined;
+    }
+  };
+
+  const handleIncoming = (
+    lane: "control" | "bulk",
+    dc: RTCDataChannel,
+    wireHandle: WireHandle,
+    id: number,
+    bytes: Uint8Array,
+  ) => {
+    const token = cancelKey(lane, id);
+    let upload: { fileName: string; data: Uint8Array } | null = null;
+    let request: unknown;
+    try {
+      upload = decodeBinaryUpload(bytes);
+      if (!upload) request = JSON.parse(decoder.decode(bytes));
+    } catch {
+      if (dc.readyState === "open") {
+        wireHandle.send(id, encoder.encode(JSON.stringify({ status: 400, headers: [] }) + "\n"), "high");
       }
-      if (dc.readyState === "open") send(id, data);
-    })().catch(() => dc.close());
-  });
+      return;
+    }
+
+    // 手机报来的连接耗时由电脑自己写日志，手机不能借这条路往电脑写别的。
+    if (!upload && request && typeof request === "object") {
+      const steps = request as { kind?: unknown; text?: unknown };
+      if (steps.kind === "ping") {
+        if (dc.readyState === "open") wireHandle.send(id, NO_CONTENT, "high");
+        return;
+      }
+      if (steps.kind === "steps" && typeof steps.text === "string") {
+        log("phone " + steps.text.slice(0, 1500));
+        if (dc.readyState === "open") wireHandle.send(id, NO_CONTENT, "high");
+        return;
+      }
+    }
+
+    // 能力协商由桌面宿主直接应答，不走 Rust，也不影响旧版桌面（旧版返回 400/404，客户端保持 v1）。
+    if (
+      !upload &&
+      request &&
+      typeof request === "object" &&
+      (request as { kind?: string; command?: string }).kind === "rpc" &&
+      (request as { command?: string }).command === "direct_capabilities"
+    ) {
+      if (dc.readyState === "open") {
+        wireHandle.send(
+          id,
+          jsonResponse(200, { v: 2, mux: true, bulk: true, upload: true, cancel: true }),
+          "high",
+        );
+      }
+      ensureBulkChannel();
+      return;
+    }
+
+    const bulk = Boolean(upload) || isBulkRequest(request);
+    const targetQueue = bulk ? bulkQueue : controlQueue;
+    const priority: Priority = bulk ? "normal" : "high";
+    if (controlQueue.length + bulkQueue.length >= MAX_QUEUED_JOBS) {
+      if (dc.readyState === "open") {
+        wireHandle.send(id, jsonResponse(503, "remote/busy"), priority);
+      }
+      return;
+    }
+
+    targetQueue.push(() => {
+      void (async () => {
+        if (cancelled.delete(token)) return;
+        let data: Uint8Array;
+        try {
+          if (upload) {
+            data = new Uint8Array(await respondUpload(key, upload.fileName, upload.data));
+          } else {
+            data = new Uint8Array(await respond(key, request));
+          }
+        } catch (error) {
+          const status = error === "remote/too_large" ? 413 : 400;
+          data = encoder.encode(JSON.stringify({ status, headers: [] }) + "\n");
+        }
+        if (cancelled.delete(token)) return;
+        if (dc.readyState === "open") {
+          wireHandle.send(id, data, priority);
+        }
+      })()
+        .catch(() => {
+          if (dc.readyState === "open") dc.close();
+        })
+        .finally(() => {
+          cancelled.delete(token);
+          if (bulk) bulkActive--;
+          else controlActive--;
+          drain();
+        });
+    });
+    drain();
+  };
+
+  controlWire = wireMux(
+    controlChannel,
+    (id, bytes) => handleIncoming("control", controlChannel, controlWire, id, bytes),
+    (id) => {
+      cancelled.add(cancelKey("control", id));
+      controlWire.cancel(id);
+    },
+  );
 }
 
 export function hostDirect(
-  config: Config, respond: Respond, status: (online: boolean) => void, relay: Relay = async () => null, log: Log = () => {},
+  config: Config,
+  respond: Respond,
+  status: (online: boolean) => void,
+  relay: Relay = async () => null,
+  log: Log = () => {},
+  respondUpload: RespondUpload = async () => {
+    throw "remote/bad_payload";
+  },
 ) {
   const peers = new Map<string, () => void>();
   let stopped = false;
@@ -74,10 +272,12 @@ export function hostDirect(
     const pc = connection(server ? [server] : []);
     let mapping: Awaited<ReturnType<typeof mapDirectPort>> = null;
     let opened = false;
+    let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
     const close = () => {
       if (peers.get(id) !== close) return;
       if (!opened) report(`✗ ${pc.connectionState}`);
       clearTimeout(expiry);
+      clearTimeout(disconnectTimer);
       peers.delete(id);
       mapping?.close();
       pc.close();
@@ -85,7 +285,16 @@ export function hostDirect(
     peers.set(id, close);
     const expiry = setTimeout(close, 18000);
     pc.onconnectionstatechange = () => {
-      if (["failed", "closed", "disconnected"].includes(pc.connectionState)) close();
+      if (pc.connectionState === "connected") {
+        clearTimeout(disconnectTimer);
+        disconnectTimer = undefined;
+      } else if (pc.connectionState === "disconnected") {
+        if (!disconnectTimer) {
+          disconnectTimer = setTimeout(close, DISCONNECTED_GRACE_MS);
+        }
+      } else if (["failed", "closed"].includes(pc.connectionState)) {
+        close();
+      }
     };
     pc.ondatachannel = ({ channel }) => {
       if (channel.label !== "meowo-v1") return close();
@@ -96,7 +305,7 @@ export function hostDirect(
       report("ok");
       channel.onclose = close;
       channel.onerror = close;
-      serve(channel, config.key, respond, log);
+      serve(pc, channel, config.key, respond, respondUpload, log);
     };
     let mapped: ReturnType<typeof mapDirectPort> | undefined;
     try {
@@ -107,14 +316,18 @@ export function hostDirect(
       const answer = await gather(pc, local);
       mapping = await mapped;
       if (peers.get(id) !== close) return mapping?.close();
-      const sealed = await sealSignal(await keys, "answer:" + id, withCandidates(answer, mapping ? [mapping.candidate] : []));
+      const sealed = await sealSignal(
+        await keys,
+        "answer:" + id,
+        withCandidates(answer, mapping ? [mapping.candidate] : []),
+      );
       if (peers.get(id) === close) {
         ws.send(id + sealed);
         mark(mapping ? "answer+map" : "answer");
       }
     } catch {
       close();
-      if (!mapping) void mapped?.then(item => item?.close());
+      if (!mapping) void mapped?.then((item) => item?.close());
     }
   }
 
@@ -138,7 +351,7 @@ export function hostDirect(
       if (data === "pong") healthy = true;
       else if (typeof data === "string") void accept(ws, data).catch(() => {});
     };
-    ws.onclose = event => {
+    ws.onclose = (event) => {
       clearInterval(heartbeat);
       if (stopped) return;
       status(false);
@@ -170,7 +383,9 @@ export async function startDirectHost() {
     online = ready;
     events.postMessage(ready);
   };
-  events.onmessage = e => { if (e.data === "status") report(online); };
+  events.onmessage = (e) => {
+    if (e.data === "status") report(online);
+  };
   async function refresh() {
     const current = ++sequence;
     stop?.();
@@ -188,7 +403,14 @@ export async function startDirectHost() {
           report(online.size > 0);
         },
         () => invoke<RTCIceServer | null>("direct_relay"),
-        line => void invoke("diag_log", { scope: "direct", message: `${new URL(origin).hostname.split(".")[0]} ${line}` }).catch(() => {})));
+        line => void invoke("diag_log", { scope: "direct", message: `${new URL(origin).hostname.split(".")[0]} ${line}` }).catch(() => {}),
+        (key, fileName, data) =>
+          invoke<ArrayBuffer>("direct_upload", data, {
+            headers: {
+              "x-meowo-key": key,
+              "x-meowo-filename": encodeURIComponent(fileName),
+            },
+          })));
       stop = () => stops.forEach(fn => fn());
     }
   }
