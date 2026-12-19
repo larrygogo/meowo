@@ -11,7 +11,7 @@
 //     或转成页内事件(新建会话),其余静默 no-op。
 //  3. convertFileSrc —— 图片资源。桌面走 asset:// 协议,远程改指 `/file?path=&token=`(Message.tsx 零改)。
 import { mockIPC, mockWindows, mockConvertFileSrc } from "@tauri-apps/api/mocks";
-import { bootDirect, directFileUrl, directMode, directRpc, forgetDirect, hasDirectKey } from "../direct/client";
+import { bootDirect, directFileUrl, directMode, directRpc, directStatus, forgetDirect, hasDirectKey, onDirectFilesReady, subscribeDirect } from "../direct/client";
 // open_new_session_window 转成的页内导航事件。常量本体在 remoteMode(ChatWindow 也要
 // 监听它收抽屉,不能反向 import 移动端模块),这里转出口保持 mobile 侧引用不变。
 import { FILE_TOKEN_REFRESHED_EVENT, IMAGE_LOAD_FAILED_EVENT, NEW_SESSION_EVENT, REMOTE_SETTINGS_PULL_EVENT } from "../remoteMode";
@@ -353,7 +353,22 @@ export function installRemoteTransport(): void {
       return `/file?path=${encodeURIComponent(path)}&token=${encodeURIComponent(token)}`;
     };
   }
-  if (!directMode) window.addEventListener(IMAGE_LOAD_FAILED_EVENT, refreshFileToken);
+  if (directMode) {
+    // 直连模式下图片走 SW，不走 /file token；重连成功或 SW 接管就绪后派发事件，让之前失败的图片自动重试。
+    let prev = directStatus();
+    subscribeDirect(() => {
+      const next = directStatus();
+      if (next === "connected" && prev !== "connected") {
+        window.dispatchEvent(new CustomEvent(FILE_TOKEN_REFRESHED_EVENT));
+      }
+      prev = next;
+    });
+    onDirectFilesReady(() => {
+      window.dispatchEvent(new CustomEvent(FILE_TOKEN_REFRESHED_EVENT));
+    });
+  } else {
+    window.addEventListener(IMAGE_LOAD_FAILED_EVENT, refreshFileToken);
+  }
   watchResume();
 
   mockIPC(async (cmd, args) => {
