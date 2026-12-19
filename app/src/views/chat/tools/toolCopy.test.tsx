@@ -54,6 +54,30 @@ describe("工具行", () => {
     expect(body.querySelector(".chat-tool-out-more")).toBeNull();
   });
 
+  it.each([
+    ["1: FIRST_LINE", 1],
+    ["17: one\r\n18: \r\n19: three", 3],
+  ] as const)("文件回执只数这次返回的编号行，保留正文和说明 %s", (data, count) => {
+    const text = "<path>C:/demo/generated.txt</path>\n<type>file</type>\n<content>\n" + data + "\n\n(End of file - total 19 lines)\n</content>";
+    const { container } = render(<ReadTool item={use("read", null)} result={res(text)} />);
+    expect(container.querySelector("summary .chat-tool-count")?.textContent).toBe("读取了 " + count + " 行");
+    expect(container.querySelector(".chat-tool-out")?.textContent).toBe("读取了 " + count + " 行");
+    expect(container.textContent).toContain("End of file");
+  });
+
+  it("缺了结尾的文件回执保留已返回的正文，不把片段当成整次读取的行数", () => {
+    const text = "<path>a</path>\n<type>file</type>\n<content>\n1: FIRST_LINE\n2: SECOND";
+    const { container } = render(<ReadTool item={use("read", null)} result={res(text)} />);
+    expect(container.textContent).toContain("FIRST_LINE");
+    expect(container.textContent).not.toContain("读取了");
+    expect(container.textContent).not.toContain("无输出");
+  });
+
+  it("没有正文或计数时不编造行数", () => {
+    const { container } = render(<ReadTool item={use("read", null)} result={res("")} />);
+    expect(container.textContent).not.toContain("读取了 0 行");
+  });
+
   it("Read 失败的摘要写读取失败，不写读取了 N 行", () => {
     const { container } = render(<ReadTool item={use("Read", { kind: "read", path: "C:/x/missing.ts", offset: null, limit: null } as ToolUseItem["detail"])} result={res("ENOENT: no such file", true)} />);
     const count = container.querySelector("summary .chat-tool-count");

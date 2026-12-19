@@ -227,14 +227,22 @@ pub(crate) fn windows_path(path: &str) -> String {
     }
 }
 
-/// 本会话认领的、还没做完的任务里最近更新的那个。`.lead/active` 全项目只有一个，同一项目几个会话
+/// 本会话认领的未完成任务，关卡优先，同档取最近更新的。`.lead/active` 全项目只有一个，同一项目几个会话
 /// 各做各的任务时它指着别人的（或早就做完的）任务；面板只看它，就一直停在那个任务上，看着像更新
 /// 很慢（用户 2026-11-09）。认领了的优先，没有再退回 active。
 fn own_task(cwd: &str, sid: &str) -> Option<PathBuf> {
     own_tasks(cwd, sid).into_iter().max_by_key(|task| {
-        std::fs::metadata(task.join("progress.md"))
+        // 恢复注入、等待器和面板都在这里挑任务。另一个任务写了进度，不能把已经作答
+        // 还没接手的关卡挤掉。标成 consumed 后回到原来的时间顺序。
+        let priority = match read_gate(task).as_ref().map(|g| g.status.as_str()) {
+            Some("answered") => 2,
+            Some("pending") => 1,
+            _ => 0,
+        };
+        let modified = std::fs::metadata(task.join("progress.md"))
             .and_then(|m| m.modified())
-            .ok()
+            .ok();
+        (priority, modified, task.clone())
     })
 }
 
@@ -1723,20 +1731,42 @@ pub fn snapshot_for(cwd: &str, session: Option<&str>) -> Option<LeadTaskDto> {
 }
 
 fn snapshot_inner(cwd: &str, session: Option<&str>, unfiltered: bool) -> Option<LeadTaskDto> {
-    let task = session
+    let primary = session
         .and_then(|sid| own_task(cwd, sid))
         .or_else(|| find_task(Some(cwd)).filter(|task| unfiltered || visible_to(task, session)))?;
+    let mut snapshot = task_snapshot(cwd, &primary)?;
+    if snapshot.gate.is_some() {
+        return Some(snapshot);
+    }
+    // 未认领的早期任务也可能有挂起关卡。会话面板必须连同关卡自己的标题、清单、进度一起展示。
+    for (task, gate) in project_gates(cwd) {
+        if task == primary || gate.status != "pending" {
+            continue;
+        }
+        if unfiltered {
+            // 无会话过滤的项目概览仍以 active 为主，沿用跨任务提示。
+            snapshot.gate = Some(gate);
+            break;
+        }
+        if visible_to(&task, session) {
+            return task_snapshot(cwd, &task);
+        }
+    }
+    Some(snapshot)
+}
+
+fn task_snapshot(cwd: &str, task: &Path) -> Option<LeadTaskDto> {
     let mut issues = Vec::new();
-    let mut checks = review_checks(&task).unwrap_or_else(|reason| {
+    let mut checks = review_checks(task).unwrap_or_else(|reason| {
         issues.push(reason);
         Vec::new()
     });
-    let gate = match publication::view(&task, checks.clone()) {
+    let gate = match publication::view(task, checks.clone()) {
         Ok(Some(view)) => {
             checks = view.checks;
             view.gate
         }
-        Ok(None) => read_gate_checked(&task).unwrap_or_else(|reason| {
+        Ok(None) => read_gate_checked(task).unwrap_or_else(|reason| {
             issues.push(reason);
             None
         }),
@@ -1746,32 +1776,24 @@ fn snapshot_inner(cwd: &str, session: Option<&str>, unfiltered: bool) -> Option<
             None
         }
     };
-    let outputs = read_outputs(&task).unwrap_or_else(|reason| {
+    let outputs = read_outputs(task).unwrap_or_else(|reason| {
         issues.push(reason);
         Vec::new()
     });
-    if let Some(conflict) = status_conflict(&task) { issues.push(conflict.into()); }
+    if let Some(conflict) = status_conflict(task) { issues.push(conflict.into()); }
     Some(LeadTaskDto {
         outputs,
         delivery: None,
         issues: (!issues.is_empty()).then_some(issues),
         legacy_kept: migrate::kept_dirs(Path::new(cwd)).first().map(|d| d.display().to_string()),
         slug: task.file_name()?.to_string_lossy().into_owned(),
-        phase: phase_of(&task),
+        phase: phase_of(task),
         spec: truncate(&read_text(&task.join("SPEC.md"), false), 12000),
         checks,
         decisions: tail(&read_text(&task.join("decisions.md"), true), 6000),
         progress: tail(&read_text(&task.join("progress.md"), true), 6000),
         resume_summary: resume_summary(&read_text(&task.join("progress.md"), false)),
-        gate: gate
-            .filter(|g| g.status != "consumed")
-            .or_else(|| {
-                project_gates(cwd)
-                    .into_iter()
-                    .filter(|(t, _)| t != &task && (unfiltered || visible_to(t, session)))
-                    .map(|(_, g)| g)
-                    .find(|g| g.status == "pending")
-            }),
+        gate: gate.filter(|g| g.status != "consumed"),
     })
 }
 

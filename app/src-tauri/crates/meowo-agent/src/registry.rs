@@ -858,6 +858,12 @@ pub trait AgentPlugin: Sync {
         false
     }
 
+    /// 恢复已退出的终端时，启动 hook 能否主动唤醒模型读取已答关卡。
+    /// 与在运行中的终端输入答复、向已连接的服务投递各自独立。默认不替用户启动终端。
+    fn lead_wake_on_resume(&self) -> bool {
+        false
+    }
+
     /// PermissionRequest hook 的决策输出会被该 agent **采纳**（阻塞式审批，如 claude/codex 的
     /// 310s hook）。GUI 审批桥只对声明它的 agent 生效：observation-only 的 PermissionRequest
     /// （kimi，5s 超时、忽略 hookSpecificOutput）若也弹 GUI 审批卡，卡片既控制不了真实审批，

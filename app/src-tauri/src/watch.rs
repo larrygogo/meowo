@@ -1625,6 +1625,8 @@ pub(crate) fn spawn_liveness_watch(
                         continue;
                     }
                     // 后台还有活儿在跑（子任务或后台命令）：托盘与看板 tab_class 同一原料。
+                    crate::acp::adapter::background_counts(s.session.id)
+                        .merge(&mut info.busy_shells, &mut info.busy_subagents);
                     let background_busy = info.background_busy();
                     let meowo_agent::TranscriptInfo {
                         mut title,

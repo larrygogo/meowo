@@ -11,6 +11,28 @@ const batch = (from: number, cursor: number, items: JournalItem[], reset = false
 const texts = (t: JournalTimeline) => t.list().map((i) => (i.body.kind === "message" ? i.body.text : i.id));
 
 describe("JournalTimeline", () => {
+  it("跨页后台命令可在切回后更新和收尾，迟到确认也能补进来，向上翻页不重复", () => {
+    const t = new JournalTimeline(7);
+    const shell = (seq: number, background: boolean): JournalItem => ({
+      id: "long", ord: 1, seq, createdAt: 0, updatedAt: seq,
+      body: { kind: "tool_call", name: "shell", toolKind: "run", title: "cmd", state: background ? "running" : "completed", background },
+    });
+    const tail = { ...batch(0, 3, [msg("c", 3, 3, "末尾")], true), hasMore: true };
+    t.apply({ ...tail, turns: [shell(1, true)] });
+    expect(t.floor).toBe(3);
+    t.apply(batch(3, 4, [shell(4, true)]));
+    expect(t.list()[0].seq).toBe(4);
+    t.apply(batch(4, 5, [shell(5, false)]));
+    expect(texts(t)).toEqual(["末尾"]);
+    t.prepend(batch(0, 4, [shell(4, true), msg("b", 2, 2, "中间")]));
+    expect(texts(t)).toEqual(["long", "中间", "末尾"]);
+    expect(t.list()[0].seq).toBe(5);
+    const late = new JournalTimeline(7);
+    late.apply(tail);
+    late.apply(batch(3, 4, [shell(4, true)]));
+    expect(texts(late)).toEqual(["long", "末尾"]);
+  });
+
   it("同一条目按 id 更新，顺序按 ord", () => {
     const t = new JournalTimeline(7);
     expect(t.apply(batch(0, 2, [msg("u", 1, 1, "问", "user"), msg("a", 2, 2, "你")], true))).toBe("applied");

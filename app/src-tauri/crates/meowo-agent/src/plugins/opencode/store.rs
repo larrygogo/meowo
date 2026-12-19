@@ -8,7 +8,8 @@
 //!
 //! 只追加的前提是**只导出已定稿的 part**：opencode 的 part 是原地更新的（文本流式增长、工具
 //! pending→running→completed），写进文件后就改不了了。定稿判据见 [`part_settled`]；遇到第一个
-//! 未定稿的 part 即停，后面的等下一轮。消息被撤回时已导出的尾部作废，此时整份重导到**新一代
+//! 未定稿的 part 即停，后面的等下一轮。委派和子会话的工具先单独导出已确定的调用，等定稿再追加回执。
+//! 消息被撤回时已导出的尾部作废，此时整份重导到**新一代
 //! 文件名**——宿主按「路径变了」重置前端，不会把旧偏移套到新内容上。
 //!
 //! 撤回分两步落库（1.19.3 实测，tests/probe_opencode_undo.rs）：`/undo` 只在 `session.revert`
@@ -29,8 +30,8 @@ const DB_SUBDIR: &str = "opencode";
 const DB_FILE: &str = "opencode.db";
 
 /// 缓存格式版本进目录名：行结构一变，旧缓存整体作废，不必写迁移。
-/// v2：工具回执多留了命令退出码（metadata.exit）。v1 的行没有它，失败的命令会被当成通过。
-const CACHE_REL: &str = "cache/opencode/v2";
+/// v3：委派可以分两行写调用和回执，旧版读不到分段标记，不能让共用目录里的旧进程续写。
+const CACHE_REL: &str = "cache/opencode/v3";
 
 /// 工具输出的落盘上限（字符）。bash/read 的输出动辄几十 KB，对话页只做预览。
 const TOOL_OUTPUT_MAX_CHARS: usize = 16_000;
@@ -137,16 +138,20 @@ fn db_stamp(db: &Path) -> (Option<SystemTime>, Option<SystemTime>) {
 /// 已导出到哪一条：(消息 id, 消息内键)。消息内键：用户消息整条一行用 `""`，assistant 的
 /// part 用 part id（`prt_…`），回合错误用 `~error`——三者按字典序恰好就是写出顺序。
 /// opencode 的 message/part id 都是按时间升序生成的，所以 (msg, key) 的字典序就是时间序。
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Cursor {
     msg: String,
     key: String,
+    // 当前消息里只写了调用、还没写回执的 part id。游标仍指向最后一条已定稿的 part。
+    opened: Vec<String>,
 }
 
 const USER_KEY: &str = "";
 const ERROR_KEY: &str = "~error";
 
 struct Exported {
+    db: PathBuf,
+    session_id: String,
     stamp: (Option<SystemTime>, Option<SystemTime>),
     path: PathBuf,
 }
@@ -157,30 +162,48 @@ static EXPORTS: LazyLock<Mutex<HashMap<String, Exported>>> =
 
 /// 把会话导出（或增量追加）到 JSONL 缓存，返回缓存文件路径。库里找不到该会话返回 None。
 pub(super) fn materialize(session_id: &str) -> Option<PathBuf> {
-    let safe = safe_name(session_id)?;
     let conn = open_for_session(session_id)?;
     let db = db_path_of(session_id)?;
+    export_from(&db, &conn, session_id, &crate::meowo_data_root()?.join(CACHE_REL))
+}
+
+pub(super) fn export_from(db: &Path, conn: &Connection, session_id: &str, dir: &Path) -> Option<PathBuf> {
+    let id = safe_name(session_id).filter(|safe| safe == session_id)?;
+    let safe = format!("{id}-{}", cache_key(db));
     // 指纹取在查询之前：查询期间的新写入会让下一轮指纹不同，不会被漏掉。
-    let stamp = db_stamp(&db);
+    let stamp = db_stamp(db);
     if let Ok(exports) = EXPORTS.lock() {
         if let Some(hit) = exports
-            .get(session_id)
-            .filter(|e| e.stamp == stamp && e.path.is_file())
+            .get(&safe)
+            .filter(|e| e.stamp == stamp && e.path.parent() == Some(dir) && e.path.is_file())
         {
             return Some(hit.path.clone());
         }
     }
-    let path = export_with_lock(&conn, session_id, &safe)?;
+    let path = export_with_lock(conn, session_id, dir, &safe)?;
     if let Ok(mut exports) = EXPORTS.lock() {
         exports.insert(
-            session_id.to_string(),
+            safe,
             Exported {
+                db: db.to_owned(),
+                session_id: session_id.to_string(),
                 stamp,
                 path: path.clone(),
             },
         );
     }
     Some(path)
+}
+
+/// 只认本次进程确实定位过的主流。缓存文件名不能用来拼数据库路径或去其他账号找同名子会话。
+pub(super) fn source_of(path: &Path) -> Option<(Connection, PathBuf, String)> {
+    let (key, _) = path.file_stem()?.to_str()?.rsplit_once('.')?;
+    let (db, session) = {
+        let exports = EXPORTS.lock().ok()?;
+        let source = exports.get(key).filter(|e| e.path == path)?;
+        (source.db.clone(), source.session_id.clone())
+    };
+    Some((open(&db)?, db, session))
 }
 
 /// 会话库跟着启动时的 XDG_DATA_HOME 走。即使托管账号目录已删，也不能去默认库里找同名会话。
@@ -201,14 +224,11 @@ pub(super) fn materialize_for_installation(
     let db = data.join(DB_SUBDIR).join(DB_FILE);
     let conn = open(&db)?;
     conn.query_row("SELECT 1 FROM session WHERE id = ?1", [session_id], |_| Ok(())).ok()?;
-    let safe = safe_name(session_id)?;
-    let cache_key = format!("{safe}-{}", cache_key(&db));
-    export_with_lock(&conn, session_id, &cache_key)
+    export_from(&db, &conn, session_id, &crate::meowo_data_root()?.join(CACHE_REL))
 }
 
-fn export_with_lock(conn: &Connection, session_id: &str, safe: &str) -> Option<PathBuf> {
-    let dir = crate::meowo_data_root()?.join(CACHE_REL);
-    std::fs::create_dir_all(&dir).ok()?;
+fn export_with_lock(conn: &Connection, session_id: &str, dir: &Path, safe: &str) -> Option<PathBuf> {
+    std::fs::create_dir_all(dir).ok()?;
     // dev 与安装版共享 ~/.meowo，文件锁把「读游标 → 查库 → 追加」整段串行化。
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -217,7 +237,7 @@ fn export_with_lock(conn: &Connection, session_id: &str, safe: &str) -> Option<P
         .open(dir.join(format!("{safe}.lock")))
         .ok()?;
     lock.lock().ok()?;
-    export_locked(conn, session_id, &dir, safe)
+    export_locked(conn, session_id, dir, safe)
 }
 
 fn cache_key(db: &Path) -> u64 {
@@ -316,12 +336,14 @@ fn cursor_of(line: &[u8]) -> Option<Cursor> {
     Some(Cursor {
         msg: value.get("msg")?.as_str()?.to_string(),
         key: value.get("key")?.as_str()?.to_string(),
+        opened: value.get("opened").and_then(Value::as_array).into_iter().flatten()
+            .filter_map(|id| id.as_str().map(str::to_string)).collect(),
     })
 }
 
 /// 撤回的回退点：`session.revert` 的 `messageID`，该消息及之后都已撤回。`/undo` 只写
 /// messageID；revert 另有 partID（撤到某条消息中途）的形态，`/undo` 不产生，按整条处理。
-fn revert_point(conn: &Connection, session_id: &str) -> Option<String> {
+pub(super) fn revert_point(conn: &Connection, session_id: &str) -> Option<String> {
     let raw: String = conn
         .query_row(
             "SELECT revert FROM session WHERE id = ?1",
@@ -425,7 +447,7 @@ fn collect_lines(
     });
     let mut lines = Vec::new();
     let mut push = |line: Value| lines.push(format!("{line}\n"));
-    let skip = |key: &Cursor| after.is_some_and(|after| key <= after);
+    let skip = |msg: &str, key: &str| after.is_some_and(|a| (msg, key) <= (&a.msg, &a.key));
     for (index, (msg_id, msg, parts)) in messages.into_iter().enumerate() {
         let created = msg.pointer("/time/created").and_then(Value::as_i64);
         let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
@@ -443,11 +465,7 @@ fn collect_lines(
         let superseded = last_assistant.is_some_and(|last| index < last);
         let msg_done = msg.pointer("/time/completed").is_some() || superseded;
         if role == "user" {
-            let key = Cursor {
-                msg: msg_id.clone(),
-                key: USER_KEY.into(),
-            };
-            if skip(&key) {
+            if skip(&msg_id, USER_KEY) {
                 continue;
             }
             // part 是紧跟着消息行写入的：一条 part 都还没有时等下一轮，免得把空消息定成稿。
@@ -456,54 +474,67 @@ fn collect_lines(
             }
             let parts: Vec<Value> = parts.into_iter().map(|(_, p)| slim_user_part(p)).collect();
             push(
-                json!({"kind": "user", "msg": msg_id, "key": key.key, "time": created, "parts": parts}),
+                json!({"kind": "user", "msg": msg_id, "key": USER_KEY, "time": created, "parts": parts}),
             );
             continue;
         }
         let summary = msg.get("summary").and_then(Value::as_bool).unwrap_or(false);
+        let previous = after.filter(|a| a.msg == msg_id);
+        let mut settled = previous.map(|a| a.key.clone()).unwrap_or_default();
+        let mut opened = previous.map(|a| a.opened.clone()).unwrap_or_default();
+        let mut blocked = false;
         for (part_id, part) in parts {
             if !exported_part(&part) {
                 continue;
             }
-            let key = Cursor {
-                msg: msg_id.clone(),
-                key: part_id,
-            };
-            if skip(&key) {
+            if skip(&msg_id, &part_id) {
                 continue;
-            }
-            if !msg_done && !part_settled(&part) {
-                return Ok(lines);
             }
             let time = part
                 .pointer("/time/start")
                 .or_else(|| part.pointer("/state/time/start"))
                 .and_then(Value::as_i64)
                 .or(created);
-            push(json!({
-                "kind": "part",
-                "msg": msg_id,
-                "key": key.key,
-                "time": time,
-                "summary": summary,
-                "part": slim_part(part),
-            }));
+            blocked |= !msg_done && !part_settled(&part);
+            let published = opened.iter().position(|id| id == &part_id);
+            if blocked {
+                // 并行 task 会相互阻塞定稿。只预发已开始的调用，游标留在原地，下轮仍能取到真实结局。
+                if published.is_none() && part["type"] == "tool" && part["state"]["status"] == "running"
+                    && (part["tool"] == "task" || conn.query_row(
+                        "SELECT 1 FROM session WHERE id=?1 AND parent_id IS NOT NULL",
+                        [session_id], |_| Ok(())).is_ok())
+                {
+                    opened.push(part_id.clone());
+                    push(json!({"kind":"part", "msg":msg_id, "key":settled, "opened":opened,
+                        "start":part_id, "time":time, "part":slim_part(part)}));
+                }
+                continue;
+            }
+            if let Some(index) = published {
+                opened.remove(index);
+            }
+            settled = part_id;
+            let mut line = json!({"kind":"part", "msg":msg_id, "key":settled, "time":time,
+                "summary":summary, "part":slim_part(part)});
+            if published.is_some() {
+                line["result"] = Value::Bool(true);
+            }
+            if !opened.is_empty() {
+                line["opened"] = json!(opened);
+            }
+            push(line);
         }
         if !msg_done {
             return Ok(lines);
         }
         if let Some(error) = msg.get("error").filter(|e| !e.is_null()) {
-            let key = Cursor {
-                msg: msg_id.clone(),
-                key: ERROR_KEY.into(),
-            };
-            if !skip(&key) {
+            if !skip(&msg_id, ERROR_KEY) {
                 let time = msg
                     .pointer("/time/completed")
                     .and_then(Value::as_i64)
                     .or(created);
                 push(
-                    json!({"kind": "error", "msg": msg_id, "key": key.key, "time": time, "error": error}),
+                    json!({"kind": "error", "msg": msg_id, "key": ERROR_KEY, "time": time, "error": error}),
                 );
             }
         }
@@ -728,6 +759,7 @@ pub(super) mod test_support {
         let after = after.map(|(msg, key)| Cursor {
             msg: msg.into(),
             key: key.into(),
+            opened: Vec::new(),
         });
         collect_lines(conn, "ses_1", after.as_ref(), None).unwrap()
     }
@@ -1107,7 +1139,8 @@ mod tests {
             last_cursor(&path),
             Some(Cursor {
                 msg: "m2".into(),
-                key: "".into()
+                key: "".into(),
+                opened: Vec::new()
             })
         );
         let _ = std::fs::remove_dir_all(&dir);

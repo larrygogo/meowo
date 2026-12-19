@@ -303,7 +303,7 @@ describe("持久排队消息", () => {
     vi.mocked(promptQueueCancel).mockResolvedValue(true);
     fireEvent.click(screen.getByRole("button", { name: "隐藏" }));
     await waitFor(() => expect(promptQueueCancel).toHaveBeenCalledWith(42, 1));
-    expect(promptQueueFinish).toHaveBeenCalledWith(42, 1, false);
+    expect(promptQueueFinish).toHaveBeenCalledWith(42, 1, false, 100);
     expect(props.onError).not.toHaveBeenCalled();
   });
 
@@ -313,7 +313,7 @@ describe("持久排队消息", () => {
     vi.mocked(promptQueueCancel).mockResolvedValue(true);
     fireEvent.click(screen.getByRole("button", { name: "放回输入框" }));
     await waitFor(() => expect(props.onRestore).toHaveBeenCalledWith(expect.objectContaining({ id: 1 })));
-    expect(promptQueueFinish).toHaveBeenCalledWith(42, 1, false);
+    expect(promptQueueFinish).toHaveBeenCalledWith(42, 1, false, 100);
     expect(props.onRetry).not.toHaveBeenCalled();
     expect(props.onDeliver).not.toHaveBeenCalled();
   });

@@ -27,7 +27,16 @@ mod cli_text;
 mod lead;
 mod models;
 mod store;
+mod subagents;
+#[cfg(test)]
+mod subagent_tests;
 mod telemetry;
+pub use telemetry::native_tool;
+
+/// OpenCode 的 Esc 中断以工具错误事件回传，数据库和 SSE 共用同一原生判据。
+pub fn tool_aborted(error: &str) -> bool {
+    error == "Tool execution aborted"
+}
 
 /// 回放测试用：库里一条 part 走导出器的瘦身（附件里的图落进图片目录、只留路径），与对话页读的导出行同一份。
 #[cfg(test)]

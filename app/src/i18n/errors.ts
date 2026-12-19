@@ -80,7 +80,8 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "session/provider-mismatch", exact: true, zh: "Codex 未能使用所选账号恢复会话。请检查账号配置后重试", en: "Codex couldn’t resume this conversation with the selected account. Check your account settings and try again." },
   // 已停用的「Meowo 托管」会话没绑定原生 id，没有可恢复的 CLI 会话（managed_terminal.rs start_managed_terminal）。
   { m: "session/managed_retired_unbound", exact: true, zh: "这类会话已停止支持，也没有可接续的 CLI 会话。可以查看记录，或新建会话", en: "This session type is no longer supported and has no CLI session to continue. You can view its history or start a new session" },
-  { m: "lead/owner_not_managed", exact: true, zh: "此关卡归属原生终端会话，请从原终端继续", en: "This gate belongs to a native terminal session. Continue from its original terminal." },
+  { m: "lead/owner_not_managed", exact: true, zh: "无法自动送达，请回到原会话发一句话继续", en: "Automatic delivery is unavailable. Send a message in the original session to continue." },
+  { m: "lead/shared_profile", exact: true, zh: "此账号共用默认目录，无法单独安装 Lead", en: "This account shares the default directory. Lead cannot be installed separately." },
   { m: "lead/owner_invalid", exact: true, zh: "回答已保留，但无法确认这个关卡属于哪个会话。在对应的会话里发一句话即可继续", en: "Your answer was kept, but Meowo couldn't tell which session this gate belongs to. Send any message in that session to continue." },
   { m: "lead/codex_server_unreachable", exact: true, zh: "暂时连不上 Codex，稍后自动重试", en: "Can't reach Codex right now. Retrying soon." },
   { m: "lead/codex_server_auth", exact: true, zh: "Codex 拒绝了连接，请重新打开会话", en: "Codex refused the connection. Reopen the session." },

@@ -171,12 +171,10 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   const taskUpdateCacheRef = useRef<TaskUpdateCache>(new Map());
   useEffect(() => { taskUpdateCacheRef.current = new Map(); }, [sessionId]);
   // 子代理面板的 token 与最初委派的说明：向侧车实测（probe_subagent_states），拿不到的 provider 不显示。
-  const probeSubagents = useCallback((ids: string[]) => probeSubagentStates(sessionId, ids).then((probes) => {
+  const probeSubagents = useCallback((ids: string[]) => probeSubagentStates(sessionId, ids), [sessionId]);
+  const acceptProbes = useCallback((probes: Record<string, TaskProbe>) => {
     recordSubagentSteps(sessionId, probes);
-    const out: Record<string, TaskProbe> = {};
-    for (const [id, probe] of Object.entries(probes)) out[id] = { tokens: probe.tokens, description: probe.description };
-    return out;
-  }), [sessionId]);
+  }, [sessionId]);
   const transcriptTodos = useMemo(
     () => facts ? facts.todos : buildTranscriptTodos(items, lastUserIdx, taskUpdateCacheRef.current),
     [facts, items, lastUserIdx],
@@ -275,7 +273,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
     : panel === "tasks" && backgroundTasks.bash.length > 0
       ? <TasksDockPanel key="bash" title={t.chat.tasksBackground} icon={<TerminalPillIcon className="dock-work-title-icon" />} tasks={backgroundTasks.bash} onClose={close} />
     : panel === "subagents" && backgroundTasks.subagents.length > 0
-      ? <TasksDockPanel key="subagents" title={t.chat.tasksSubagents} icon={<SparklesPillIcon className="dock-work-title-icon" />} tasks={backgroundTasks.subagents} onClose={close} probe={probeSubagents}
+      ? <TasksDockPanel key={`subagents:${sessionId}`} title={t.chat.tasksSubagents} icon={<SparklesPillIcon className="dock-work-title-icon" />} tasks={backgroundTasks.subagents} onClose={close} probe={probeSubagents} onProbes={acceptProbes}
           onOpen={(task) => { if (requestOpenSubagent(task.id)) close(); }} />
     : null;
   // 手机不再把 Lead 挤在胶囊和输入框上方：可视区全高交给面板，正文独立滚动。

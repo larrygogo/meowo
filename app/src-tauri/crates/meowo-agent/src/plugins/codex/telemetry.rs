@@ -1863,6 +1863,40 @@ mod tests {
     }
 
     #[test]
+    fn rollout_lookup_in_data_dir_ignores_other_codex_profiles() {
+        let sid = format!("01a01e42-0000-0000-0000-{:012}", std::process::id());
+        let root = std::env::temp_dir().join(format!(
+            "codex_profile_pair_{}",
+            std::process::id()
+        ));
+        let installation = crate::by_id("codex").unwrap().installation_for_profile(&root.join("selected")).unwrap();
+        let selected = &installation.data_dir;
+        let other = root.join("other");
+        let make_rollout = |home: &Path, marker: &str| {
+            let path = home
+                .join("sessions/2026/08/20")
+                .join(format!("rollout-{marker}-{sid}.jsonl"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, marker).unwrap();
+            path
+        };
+        let expected = make_rollout(selected, "selected");
+        let _other = make_rollout(&other, "other");
+
+        assert_eq!(
+            find_rollout_in_home(selected, &sid).as_deref(),
+            Some(expected.as_path())
+        );
+        assert_eq!(
+            CODEX_TRANSCRIPT
+                .resolve_transcript_for_installation(&installation, None, &sid)
+                .as_deref(),
+            Some(expected.as_path())
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn extracts_collaboration_approval_and_sandbox_dimensions() {
         let modes = CODEX_TRANSCRIPT.agent_modes_from_line(
             r#"{"type":"turn_context","payload":{"approval_policy":"on-request","sandbox_policy":{"type":"workspace-write"},"collaboration_mode":{"mode":"plan"}}}"#,

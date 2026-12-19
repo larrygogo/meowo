@@ -10,7 +10,7 @@ import {
 import { useT } from "../../i18n";
 import { chatModeStates } from "../chat/chatModeStates";
 import { effortLabel } from "../../features/modelMode/EffortChoices";
-import { currentPresetId } from "../chat/modelLabels";
+import { currentPresetId, modelDisplayLabel } from "../chat/modelLabels";
 import { useModelPresets } from "../chat/useModelPresets";
 import { useSessionSettings } from "../chat/useSessionSettings";
 
@@ -59,7 +59,7 @@ export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, 
     firstTurnPending: false,
     fallbackModel: () => {},
     fallbackMode: () => false,
-    modelLabel: (id) => modelCatalog.find((entry) => entry.id === id)?.label ?? id,
+    modelLabel: (id) => modelDisplayLabel(id, modelCatalog.find((entry) => entry.id === id)?.label ?? modelPresets.find((entry) => entry.id === id)?.label),
   });
   useEffect(() => {
     setStoredSelections({});
@@ -102,8 +102,8 @@ export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, 
   const current = acpOptions?.model || history?.model || storedSelections.model || null;
   const acpCurrentModel = acpModels.find((model) => model.id === current);
   const catalogModel = modelCatalog.find((entry) => entry.id === current);
-  const modelLabel = acpCurrentModel?.label || catalogModel?.label
-    || modelPresets.find((entry) => entry.id === current)?.label || current;
+  const modelLabel = modelDisplayLabel(current, acpCurrentModel?.label || catalogModel?.label
+    || modelPresets.find((entry) => entry.id === current)?.label);
   const currentModelId = acpModels.length > 0
     ? current
     : currentPresetId(modelPresets.length > 0 ? modelPresets : modelCatalog, current, history?.contextWindow)
@@ -129,14 +129,17 @@ export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, 
     const entry = acpModels.find((model) => model.id === id)
       ?? modelPresets.find((model) => model.id === id)
       ?? modelCatalog.find((model) => model.id === id);
-    if (entry) settings.request({ model: { id: entry.id, label: entry.label }, label: entry.label });
+    if (entry) {
+      const label = modelDisplayLabel(entry.id, entry.label);
+      settings.request({ model: { id: entry.id, label }, label });
+    }
   };
   // 清单先用 Agent 报的；对话进程还没开（Agent 没报）时退回插件内置的预设（Claude），再退回配置目录里的清单。
   const models = acpModels.length > 0
-    ? acpModels.map((model) => ({ id: model.id, label: model.label }))
+    ? acpModels.map((model) => ({ id: model.id, label: modelDisplayLabel(model.id, model.label) }))
     : modelPresets.length > 0
-      ? modelPresets.map((preset) => ({ id: preset.id, label: preset.label, desc: t.chat.modelDesc[preset.id] ?? undefined }))
-      : modelCatalog.map((entry) => ({ id: entry.id, label: entry.label, group: entry.group, desc: entry.uncertain ? t.modes.uncertain : undefined }));
+      ? modelPresets.map((preset) => ({ id: preset.id, label: modelDisplayLabel(preset.id, preset.label), desc: t.chat.modelDesc[preset.id] ?? undefined }))
+      : modelCatalog.map((entry) => ({ id: entry.id, label: modelDisplayLabel(entry.id, entry.label), group: entry.group, desc: entry.uncertain ? t.modes.uncertain : undefined }));
 
   return {
     settings, storedSelections, dynamicModeChoices, permissionOption, switchable, states, modeControls,

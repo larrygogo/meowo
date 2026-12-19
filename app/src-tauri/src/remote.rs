@@ -231,6 +231,7 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "prompt_queue_cancel",
     "prompt_queue_claim",
     "prompt_queue_claim_batch",
+    "prompt_queue_dispatch_chat",
     "prompt_queue_finish",
     "prompt_queue_reorder",
     "prompt_queue_retry",
@@ -1886,6 +1887,10 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
             let a = args!(PromptQueueEntryArgs);
             reply(crate::prompt_queue::prompt_queue_cancel(app.clone(), state, a.session_id, a.id))
         }
+        "prompt_queue_dispatch_chat" => {
+            let a = args!(PromptQueueDispatchChatArgs);
+            reply(crate::prompt_queue::prompt_queue_dispatch_chat(app.clone(), state, a.session_id, a.id, a.after_interrupt).await)
+        }
         "prompt_queue_claim_batch" => {
             let a = args!(SessionArg);
             reply(crate::prompt_queue::prompt_queue_claim_batch(app.clone(), state, a.session_id))
@@ -1896,7 +1901,7 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         }
         "prompt_queue_finish" => {
             let a = args!(PromptQueueFinishArgs);
-            reply(crate::prompt_queue::prompt_queue_finish(app.clone(), state, a.session_id, a.id, a.delivered))
+            reply(crate::prompt_queue::prompt_queue_finish(app.clone(), state, a.session_id, a.id, a.delivered, a.claimed_at))
         }
         "prompt_queue_reorder" => {
             let a = args!(PromptQueueReorderArgs);
@@ -3764,6 +3769,10 @@ Connection: close
             "prompt_queue_orphans" => Ok(()),
             "prompt_queue_restore_orphan" => parse::<PromptQueueEntryArgs>(br#"{"sessionId":-1,"id":1}"#).map(|_| ()),
             "prompt_queue_list" | "prompt_queue_claim_batch" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
+            "prompt_queue_dispatch_chat" => {
+                parse::<PromptQueueDispatchChatArgs>(br#"{"sessionId":42,"id":1,"afterInterrupt":false}"#)?;
+                parse::<PromptQueueDispatchChatArgs>(br#"{"sessionId":42,"id":null,"afterInterrupt":true}"#).map(|_| ())
+            }
             "checkpoint_turns" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
             "checkpoint_turn_detail" => parse::<CheckpointTurnArgs>(br#"{"sessionId":42,"turn":1}"#).map(|_| ()),
             "checkpoint_file_diff" => parse::<CheckpointFileArgs>(br#"{"sessionId":42,"turn":1,"repoRoot":"C:/repo","path":"src/a.ts"}"#).map(|_| ()),
@@ -3780,7 +3789,7 @@ Connection: close
             }
             "prompt_queue_release" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
             "prompt_queue_finish" => {
-                parse::<PromptQueueFinishArgs>(br#"{"sessionId":42,"id":1,"delivered":true}"#).map(|_| ())
+                parse::<PromptQueueFinishArgs>(br#"{"sessionId":42,"id":1,"delivered":true,"claimedAt":123}"#).map(|_| ())
             }
             "prompt_queue_reorder" => {
                 parse::<PromptQueueReorderArgs>(br#"{"sessionId":42,"ids":[3,1,2]}"#).map(|_| ())

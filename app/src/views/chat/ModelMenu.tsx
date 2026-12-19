@@ -5,6 +5,7 @@ import { ChoiceMenu, type MenuPosition } from "../../features/modelMode/ChoiceMe
 import { Icon } from "../../icons/Icon";
 import { icMenu } from "../../icons/glyphs.chat";
 import { icCheck } from "../../icons/glyphs";
+import { modelDisplayLabel } from "./modelLabels";
 
 /** group：分段标题（kimi 配置里的 provider，如 `managed:kimi-code`）；缺省归入引擎名那段。 */
 export type ModelMenuItem = { id: string; label: string; desc?: string; tag?: string; detail?: string; group?: string | null };
@@ -87,6 +88,7 @@ export function ModelMenu({ title, position, items, currentId, starred = [], eff
   if (groups.size === 0) groups.set(title, []);
   const renderItem = (item: ModelMenuItem) => {
     const active = currentId === item.id;
+    const label = modelDisplayLabel(item.id, item.label);
     return (
       <button
         type="button"
@@ -98,7 +100,7 @@ export function ModelMenu({ title, position, items, currentId, starred = [], eff
         aria-disabled={(!active && !!blocked) || undefined}
         onClick={() => { if (active) onClose(); else if (!blocked) onSelect(item.id); }}
       >
-        <span className="chat-model-item-name">{item.label}{item.tag && <span className="chat-model-item-tag">{item.tag}</span>}</span>
+        <span className="chat-model-item-name">{label}{item.tag && <span className="chat-model-item-tag">{item.tag}</span>}</span>
         {item.detail && <span className="chat-model-item-detail">{item.detail}</span>}
         {active && check}
       </button>

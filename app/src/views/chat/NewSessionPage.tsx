@@ -18,6 +18,7 @@ import { focusAfterRemoval } from "./focusAfterRemoval";
 import { modeIconGlyph, modeIconName, permissionTierGlyph } from "./modeIcon";
 import { initialChoice, launchChoiceName, launchChoiceSub, modeChoiceViews, modelChoiceRows, planToggle } from "./modeChoices";
 import { AgentAppIcon } from "./AgentAppIcon";
+import { modelDisplayLabel } from "./modelLabels";
 
 import { useT } from "../../i18n";
 import { enterIntent } from "../../features/composer/promptKeys";
@@ -71,7 +72,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   const pinnedTip = (pinned: string) => apiSwitch ? (remote ? t.newSession.launchOption.model : t.newSession.relayAccountModel) : t.newSession.relayPinnedModel(pinned);
   const pinnedValue = (pinned: string) => apiSwitch ? pinned : "";
   const pinnedOptions = (pinned: string) => (apiSwitch?.models ?? [pinned]).map((model) => {
-    const label = modelCatalog.find((entry) => entry.relay && entry.id === model)?.label || model;
+    const label = modelDisplayLabel(model, modelCatalog.find((entry) => entry.relay && entry.id === model)?.label);
     return { value: pinnedValue(model), label, short: label };
   });
   const [message, setMessage] = useState(restoreText ? initialDraft?.prompt ?? "" : "");

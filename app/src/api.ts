@@ -97,6 +97,7 @@ import type { PromptQueueEnqueueArgs } from "./generated/contracts/bridge/Prompt
 import type { PromptQueueEditArgs } from "./generated/contracts/bridge/PromptQueueEditArgs";
 import type { PromptQueueReorderArgs } from "./generated/contracts/bridge/PromptQueueReorderArgs";
 import type { PromptQueueEntryArgs } from "./generated/contracts/bridge/PromptQueueEntryArgs";
+import type { PromptQueueDispatchChatArgs } from "./generated/contracts/bridge/PromptQueueDispatchChatArgs";
 import type { PromptQueueFinishArgs } from "./generated/contracts/bridge/PromptQueueFinishArgs";
 import type { QueueDraftDto } from "./generated/contracts/QueueDraftDto";
 import type { QueuedPromptDto } from "./generated/contracts/QueuedPromptDto";
@@ -476,6 +477,11 @@ export function promptQueueCancel(sessionId: number, id: number): Promise<boolea
   return invoke("prompt_queue_cancel", { sessionId, id } satisfies PromptQueueEntryArgs);
 }
 
+/** 仅对声明支持的对话宿主调用。null 限中断成功后整批续发。 */
+export function promptQueueDispatchChat(sessionId: number, id: number | null): Promise<boolean> {
+  return invoke("prompt_queue_dispatch_chat", { sessionId, id, afterInterrupt: id === null } satisfies PromptQueueDispatchChatArgs);
+}
+
 export function promptQueueClaimBatch(sessionId: number): Promise<QueuedPromptDto[]> {
   return invoke("prompt_queue_claim_batch", { sessionId } satisfies SessionArg);
 }
@@ -484,8 +490,8 @@ export function promptQueueClaim(sessionId: number, id: number): Promise<QueuedP
   return invoke("prompt_queue_claim", { sessionId, id } satisfies PromptQueueEntryArgs);
 }
 
-export function promptQueueFinish(sessionId: number, id: number, delivered: boolean): Promise<boolean> {
-  return invoke("prompt_queue_finish", { sessionId, id, delivered } satisfies PromptQueueFinishArgs);
+export function promptQueueFinish(sessionId: number, id: number, delivered: boolean, claimedAt: number): Promise<boolean> {
+  return invoke("prompt_queue_finish", { sessionId, id, delivered, claimedAt } satisfies PromptQueueFinishArgs);
 }
 
 /** 停止时扣下的排队消息（paused）放回等待，按先后自动发出。 */

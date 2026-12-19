@@ -26,7 +26,8 @@ import { QueuedPrompts, queueAttachments } from "../chat/QueuedPrompts";
 import { QuoteSelection } from "../chat/QuoteSelection";
 import { runningActivityView, RunningBar, SnakeSpinner, TurnAnnouncer, useCliStatusStore } from "../chat/RunningBar";
 import { SendErrorExits, type SendErrorExit } from "../chat/SendErrorExits";
-import { runningPlaceholder, runningSendMode } from "../chat/sendCopy";
+import { appConfirm } from "../../confirm";
+import { runningPlaceholder } from "../chat/sendCopy";
 import { SessionAliveContext, turnActivityOf } from "../chat/toolState";
 import { TranscriptSearch } from "../chat/TranscriptSearch";
 import { useOverlayMetrics } from "../chat/useOverlayMetrics";
@@ -95,7 +96,7 @@ type Props = {
   superseded: ReactNode | null;
   /** 换到另一条会话（/clear 后的新会话、分叉）。 */
   onReset: (sessionId: number) => void;
-  onFork: () => Promise<void>;
+  onFork: () => Promise<boolean>;
   /** 对话进程打不开时能分叉的家给「在终端中继续」。 */
   onForkToTerminal?: () => void;
   onResume: () => void;
@@ -198,6 +199,8 @@ export function ChatSessionPage(props: Props) {
     ? chatSlashRows(history.acpCommands, {
       modes: (chatUi?.chat_host_commands.modes ?? []).filter((mode) => !(history.acpFixedModes ?? []).includes(mode.option)),
       fork: history.acpFork,
+      effort: !!settings.effortMenu,
+      compact: chatUi?.compact_command === "/compact",
       undo: history.chatUndo,
       usage: chatUi?.chat_host_commands.usage ?? false,
       fallback: chatUi?.slash_commands,
@@ -208,7 +211,7 @@ export function ChatSessionPage(props: Props) {
         clear: t.chat.chatSlashClear,
         compact: t.chat.chatSlashCompact,
         fork: t.chat.chatSlashFork,
-        undo: t.chat.chatSlashUndo,
+        undo: history.chatUndoScope === "workspace" ? t.chat.chatSlashUndoFiles : t.chat.chatSlashUndo,
         resume: t.chat.chatSlashResume,
         usage: t.chat.chatSlashUsage,
       },
@@ -267,7 +270,7 @@ export function ChatSessionPage(props: Props) {
         if (host.command === "fork") {
           if (running) { setSendError(t.chat.chatSlashBusy(name)); return "failed"; }
           setSendError("");
-          await props.onFork();
+          if (!await props.onFork()) return "failed";
         } else if (host.command === "resume") {
           setSendError("");
           props.onResume();
@@ -283,7 +286,9 @@ export function ChatSessionPage(props: Props) {
         send.setSending(true);
         setSendError("");
         try {
-          props.onReset(await clearChatContext(sid));
+          const next = await clearChatContext(sid);
+          if (sessionRef.current !== sid) return "failed";
+          props.onReset(next);
         } catch (error) {
           if (sessionRef.current === sid) setSendError(formatBackendError(error, t.locale));
           return "failed";
@@ -298,6 +303,13 @@ export function ChatSessionPage(props: Props) {
         send.setSending(true);
         setSendError("");
         try {
+          // 老宿主只声明能撤回，影响范围不明时也先确认。取消不唤醒已停止的进程。
+          if (history?.chatUndoScope !== "conversation") {
+            const confirmed = await appConfirm(t.chat.chatUndoFilesConfirm, {
+              title: t.chat.undoTitle, danger: true, confirmLabel: t.chat.undoConfirmLabel,
+            });
+            if (!confirmed || sessionRef.current !== sid) return "failed";
+          }
           await send.ensureOpen(sid);
           if (sessionRef.current !== sid) return "failed";
           await undoChatTurn(sid);
@@ -322,9 +334,24 @@ export function ChatSessionPage(props: Props) {
     if ((!bare && sent.attachments.length === 0) || send.sending) return;
     if (sendBlocked) { setSendError(sendBlocked); return; }
     if (sent.attachments.length === 0 && slash) {
-      // 进程停了（应用重启后）顺手在后台重新打开：模型、思考档这些要它报。/clear、/fork 不等它。
-      if (!history?.acp) void send.ensureOpen().catch(() => {});
       const host = chatHostCommand(bare, slash);
+      // 手敲和菜单看同一份目录。保留 Agent 上报的原生命令，未开放的入口不偷发成普通提示。
+      const command = bare.split(/\s+/, 1)[0].toLowerCase();
+      if (!host && !slash.some((row) => row.name.toLowerCase() === command)) {
+        if (command === "/undo") { setSendError(t.chat.chatSlashNoUndo); return; }
+        if (command === "/fork") { setSendError(t.chat.chatSlashNoFork); return; }
+        if (command === "/compact" || command === "/effort") {
+          if (!history?.acp) void send.ensureOpen().catch(() => {});
+          const loading = !history?.acp || !chatUi;
+          setSendError(loading ? t.chat.chatSlashAwaiting
+            : command === "/compact" ? t.chat.chatSlashNoCompact : t.chat.chatSlashNoEffort);
+          return;
+        }
+      }
+      // 分叉、清空自己启动新进程，重开原会话会抢占同一个原生会话。
+      if (!history?.acp && host?.command !== "undo" && host?.command !== "fork" && host?.command !== "clear") {
+        void send.ensureOpen().catch(() => {});
+      }
       if (host) {
         // 用返回值而不是 sendErrorRef 判成败：同一微任务里 React 尚未重渲染，读 ref 会拿到旧错误态。
         const outcome = await runHostCommand(host);
@@ -334,19 +361,13 @@ export function ChatSessionPage(props: Props) {
           return;
         }
       }
-      // `/fork` 不在列表里（这家没报分叉能力）而 Agent 自己也没有这条：拦下说明，不当成一句话发出去。
-      if (!host && /^\/fork$/i.test(bare)
-        && !(history?.acpCommands ?? []).some((command) => command.name.replace(/^\//, "").toLowerCase() === "fork")) {
-        setSendError(t.chat.chatSlashNoFork);
-        return;
-      }
     }
     setSendError("");
     const handed = interrupt && running ? await send.interruptAndSend(sent) : await send.send(sent);
     if (handed) draft.clearSent(sent);
   };
 
-  // 出错卡「继续」、检查卡「让 AI 重跑」这些消息里的动作。对话会话不支持撤回。
+  // 出错卡「继续」、检查卡「让 AI 重跑」这些消息里的动作。对话撤回由上面的 /undo 处理。
   const sendRef = useRef(send.send);
   sendRef.current = send.send;
   const fillRef = useRef(draft.fill);
@@ -445,12 +466,14 @@ export function ChatSessionPage(props: Props) {
   const dockLive = useMemo(() => ({ activity: dockActivity, alive: dockAlive }), [dockActivity, dockAlive]);
   const taskUpdateCacheRef = useRef<TaskUpdateCache>(new Map());
   useEffect(() => { taskUpdateCacheRef.current = new Map(); }, [sessionId]);
-  const dockFacts = useMemo(() => journalDockFacts(entries, dockLive, taskUpdateCacheRef.current), [entries, dockLive]);
+  const dockEntries = journal.dockList ?? entries;
+  const dockFacts = useMemo(() => journalDockFacts(dockEntries, dockLive, taskUpdateCacheRef.current), [dockEntries, dockLive]);
 
   // ↑ 取回的历史：自己发过的消息正文（规则见 journalPromptHistory）。
   const userHistory = useMemo(() => journalPromptHistory(entries), [entries]);
 
-  const sendMode = send.queuesMidTurn ? "queue" as const : runningSendMode(chatUi);
+  const sendMode = send.queuesMidTurn ? "queue"
+    : history?.chatMidTurnDelivery === "currentTurn" ? "insert" : "handoff";
   const placeholder = running
     ? runningPlaceholder(t, sendMode, { canInterrupt: true, remote: remoteUi() })
     : remoteUi() ? t.chat.inputPlaceholderRemote : t.chat.inputPlaceholder;

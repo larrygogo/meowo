@@ -166,6 +166,8 @@ export function wireMux(
     const idx = list.findIndex((job) => job.id === id);
     if (idx < 0) return false;
     const job = list[idx];
+    // v1 的长度头已经发出后，对端只能按该长度收完；取消时也不能截断或插入取消帧。
+    if (!job.v2 && job.at > 0) return false;
     queued -= job.bytes.length - job.at;
     list.splice(idx, 1);
     if (list === normalQueue && normalCursor >= list.length) normalCursor = 0;
@@ -239,7 +241,9 @@ export function wireMux(
       }
       if (!bytes.length) return;
       queued += bytes.length;
-      const target = priority === "high" ? highQueue : normalQueue;
+      // v1 分片没有消息 ID，传到一半插入列表响应会让旧网页断线。把所有 v1 消息
+      // 放进不轮转的队列，协商升级时也先按原顺序发完，再让 v2 分片交错发送。
+      const target = !v2 || priority === "high" ? highQueue : normalQueue;
       target.push({ id, bytes, at: 0, v2 });
       pump();
     },

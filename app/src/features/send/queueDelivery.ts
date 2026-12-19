@@ -1,15 +1,15 @@
 import { useEffect, useRef } from "react";
 import { promptQueueFinish, type QueuedPromptDto } from "../../api";
 
-export async function settleDelivery(sid: number, id: number, delivered: boolean) {
+export async function settleDelivery(sid: number, id: number, delivered: boolean, claimedAt: number) {
   for (const delay of [150, 500]) {
     try {
-      return await promptQueueFinish(sid, id, delivered);
+      return await promptQueueFinish(sid, id, delivered, claimedAt);
     } catch {
       await new Promise(resolve => setTimeout(resolve, delay));
     }
   }
-  return promptQueueFinish(sid, id, delivered);
+  return promptQueueFinish(sid, id, delivered, claimedAt);
 }
 
 export function useAutoDelivery(queue: readonly QueuedPromptDto[], enabled: boolean, deliver: (item: QueuedPromptDto) => Promise<void>) {

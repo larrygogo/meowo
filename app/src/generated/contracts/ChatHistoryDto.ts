@@ -3,7 +3,9 @@ import type { AgentModeDto } from "./AgentModeDto";
 import type { ChatCommandDto } from "./ChatCommandDto";
 import type { ChatFailureDto } from "./ChatFailureDto";
 import type { ChatItem } from "./ChatItem";
+import type { ChatMidTurnDelivery } from "./ChatMidTurnDelivery";
 import type { ChatOptionsDto } from "./ChatOptionsDto";
+import type { ChatUndoScope } from "./ChatUndoScope";
 import type { PendingReviewKind } from "./PendingReviewKind";
 import type { RetiredManagedDto } from "./RetiredManagedDto";
 import type { TodoDto } from "./TodoDto";
@@ -144,9 +146,21 @@ acpFork: boolean,
  */
 chatMidTurnInput: boolean, 
 /**
+ * 对话中直接发送时的处理方式，和终端的按键行为分开。
+ */
+chatMidTurnDelivery?: ChatMidTurnDelivery, 
+/**
+ * 宿主能在同一次调用中领取对话队列、交给适配器并结算，旧宿主由页面分步处理。
+ */
+chatQueueDispatch?: boolean, 
+/**
  * 对话会话支持原位撤回上一轮（Kimi KAP `:undo`、OpenCode `/revert`、Codex `thread/rollback`）。
  */
 chatUndo: boolean, 
+/**
+ * 撤回是否可能改动工作区，供客户端在发起前确认。
+ */
+chatUndoScope?: ChatUndoScope, 
 /**
  * 对话会话支持中断/失败后原位继续上一轮（Kimi KAP `:continue`）。
  */

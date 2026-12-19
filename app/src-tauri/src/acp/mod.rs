@@ -20,6 +20,8 @@ pub mod adapter;
 pub mod claude_journal;
 pub mod codex_journal;
 pub mod timeline;
+#[cfg(test)]
+mod parity_tests;
 pub mod commands;
 pub mod options;
 pub mod failure;
@@ -37,9 +39,11 @@ pub(crate) fn legacy_subagent_locator(item_id: &str, input: Option<&str>) -> Opt
     claude_journal::legacy_subagent_locator(item_id).or_else(|| codex_journal::legacy_subagent_locator(input))
 }
 
-/// 旧日志里尚未标成 `ToolKind::Agent` 的子代理调用（Antigravity `acp:tool:*` 的 `invoke_subagent`）：读出时补齐。
+/// 读旧日志也要有和新会话一样的子任务入口，不重写历史库。
 pub(crate) fn fill_legacy_subagent(item_id: &str, body: &mut meowo_protocol::journal::JournalBody) {
     acp_journal::fill_legacy_subagent(item_id, body);
+    kap::journal::fill_delegation(item_id, body);
+    opencode::journal::fill_delegation(item_id, body);
 }
 
 /// 重新打开已结束的对话会话时沿用原会话行：复活成等待、记新进程 pid。各宿主的 `reopen` 共用。
@@ -475,13 +479,16 @@ pub(crate) fn fork(
     adapter::for_protocol(&protocol).fork(&launch, native_id)
 }
 
-/// 这条对话会话能不能 `/fork`：Claude、Codex 的协议都能分叉；ACP 看这家 `initialize` 声明了没有。
-pub(crate) fn can_fork(session_id: i64) -> bool {
-    let Some(adapter) = adapter::of(session_id) else { return false };
-    match adapter.capabilities().fork {
-        adapter::ForkSupport::Always => true,
-        adapter::ForkSupport::Declared => adapter.forkable(session_id),
+/// 原生分叉只需要已保存的会话 ID，宿主重启后也可用。通用 ACP 必须由当前连接声明支持。
+pub(crate) fn can_fork(session_id: i64, saved_chat: bool, provider: &str, native_id: &str) -> bool {
+    if let Some(adapter) = adapter::of(session_id) {
+        return match adapter.capabilities().fork {
+            adapter::ForkSupport::Always => true,
+            adapter::ForkSupport::Declared => adapter.forkable(session_id),
+        };
     }
+    saved_chat && !native_id.trim().is_empty()
+        && adapter::capabilities(provider).is_some_and(|caps| caps.fork == adapter::ForkSupport::Always)
 }
 
 /// 对话会话里 Agent 报的模型、思考档（见 [`options`]），当前值以存档里用户选的为准。
@@ -587,7 +594,7 @@ pub(crate) fn send_prompt_blocking(app: tauri::AppHandle, session_id: i64, text:
     send_prompt_input_blocking(app, session_id, adapter::PromptInput::plain(text))
 }
 
-fn send_prompt_input_blocking(
+pub(crate) fn send_prompt_input_blocking(
     app: tauri::AppHandle,
     session_id: i64,
     input: adapter::PromptInput,
@@ -711,6 +718,19 @@ mod tests {
         assert!(verdict("antigravity", "waiting", || true).is_ok());
         // Claude 没有会话文件也放行（终端改用 --session-id），而且不必去找文件。
         assert!(verdict("claude", "waiting", || panic!("不该查文件")).is_ok());
+    }
+
+    #[test]
+    fn parity_stopped_native_chat_can_fork_without_reopening() {
+        let sid = -0x04ff_d159;
+        for provider in ["claude", "codex", "kimi", "opencode"] {
+            assert!(super::can_fork(sid, true, provider, "saved"), "{provider}");
+            assert!(!super::can_fork(sid, false, provider, "saved"));
+            assert!(!super::can_fork(sid, true, provider, "  "));
+        }
+        for provider in ["antigravity", "grok", "qwen-code", "unknown"] {
+            assert!(!super::can_fork(sid, true, provider, "saved"), "{provider}");
+        }
     }
 
     /// 重新打开期间（进程已起、还没登记）也算对话占着，并发重开被拒，出错返回或 panic 后放开。

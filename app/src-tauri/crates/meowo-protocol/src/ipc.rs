@@ -489,6 +489,27 @@ pub struct CompactionDetail {
     pub summary: Option<String>,
 }
 
+/// 对话协议收到回合中输入后的处理时机。宿主代排队时不填。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub enum ChatMidTurnDelivery {
+    CurrentTurn,
+    /// 立即交给 Agent，由它安排处理。
+    Agent,
+}
+
+/// 对话协议原位撤回的影响范围。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub enum ChatUndoScope {
+    Conversation,
+    Workspace,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
@@ -765,9 +786,21 @@ pub struct ChatHistoryDto {
     /// 对话会话回合进行中能直接收话（Claude、Codex、Kimi KAP、OpenCode HTTP）。false 的（通用 ACP）回合中发的话进宿主排队卡片。
     #[serde(default)]
     pub chat_mid_turn_input: bool,
+    /// 对话中直接发送时的处理方式，和终端的按键行为分开。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub chat_mid_turn_delivery: Option<ChatMidTurnDelivery>,
+    /// 宿主能在同一次调用中领取对话队列、交给适配器并结算，旧宿主由页面分步处理。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub chat_queue_dispatch: Option<bool>,
     /// 对话会话支持原位撤回上一轮（Kimi KAP `:undo`、OpenCode `/revert`、Codex `thread/rollback`）。
     #[serde(default)]
     pub chat_undo: bool,
+    /// 撤回是否可能改动工作区，供客户端在发起前确认。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub chat_undo_scope: Option<ChatUndoScope>,
     /// 对话会话支持中断/失败后原位继续上一轮（Kimi KAP `:continue`）。
     #[serde(default)]
     pub chat_continue: bool,

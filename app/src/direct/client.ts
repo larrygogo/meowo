@@ -205,6 +205,16 @@ const decoder = new TextDecoder();
 
 export const directCanBinaryUpload = () => Boolean(capabilities.upload && controlWire?.isV2());
 
+function responseWire(channel: RTCDataChannel): WireHandle {
+  const wire = wireMux(channel, (id, bytes) => {
+    // 限流按请求类型分组，回复按发送时的实际通道匹配。旧桌面或文件通道尚未
+    // 打开时，历史、文件和上传请求都借用控制通道，切换后在途回复仍从原路回来。
+    const entry = controlPending.get(id) ?? bulkPending.get(id);
+    if (entry?.wire === wire) entry.resolve(bytes);
+  });
+  return wire;
+}
+
 function drainQueues() {
   while (controlPending.size < MAX_CONTROL_INFLIGHT && controlQueue.length) {
     controlQueue.shift()!();
@@ -304,17 +314,15 @@ export function connectDirect(key = activeKey, retry = true) {
   async function probeCapabilities(peer: RTCPeerConnection, wire: WireHandle) {
     try {
       const id = ++nextId;
+      let capTimer: ReturnType<typeof setTimeout>;
       const bytes = await new Promise<Uint8Array>((resolve, reject) => {
-        const capTimer = setTimeout(() => {
-          controlPending.delete(id);
-          reject(new Error("remote/timeout"));
-        }, 5_000);
-        controlPending.set(id, {
-          resolve: data => { clearTimeout(capTimer); resolve(data); },
-          reject: err => { clearTimeout(capTimer); reject(err); },
-          wire,
-        });
+        capTimer = setTimeout(() => reject(new Error("remote/timeout")), 5_000);
+        controlPending.set(id, { resolve, reject, wire });
         wire.send(id, encoder.encode(JSON.stringify({ kind: "rpc", command: "direct_capabilities", body: "{}" })), "high");
+      }).finally(() => {
+        clearTimeout(capTimer);
+        controlPending.delete(id);
+        drainQueues();
       });
       if (closed || controlWire !== wire) return;
       const end = bytes.indexOf(10);
@@ -333,7 +341,7 @@ export function connectDirect(key = activeKey, retry = true) {
             id: BULK_CHANNEL_ID,
             ordered: true,
           });
-          const bulkHandle = wireMux(bulk, (seq, data) => bulkPending.get(seq)?.resolve(data));
+          const bulkHandle = responseWire(bulk);
           bulkHandle.enableV2(maxMsg);
           bulk.onopen = () => {
             if (closed || controlWire !== wire) return;
@@ -344,9 +352,9 @@ export function connectDirect(key = activeKey, retry = true) {
             if (bulkWire === bulkHandle) {
               bulkWire = undefined;
               bulkOpen = false;
-              for (const job of bulkPending.values()) job.reject(new Error("remote/unreachable"));
-              bulkPending.clear();
-              drainQueues();
+              for (const job of bulkPending.values()) {
+                if (job.wire === bulkHandle) job.reject(new Error("remote/unreachable"));
+              }
             }
           };
         } catch {
@@ -439,7 +447,7 @@ export function connectDirect(key = activeKey, retry = true) {
       mark("open");
       openedAt = performance.now();
       lastSteps = steps.join(" → ");
-      const wire = wireMux(dc, (seq, bytes) => controlPending.get(seq)?.resolve(bytes));
+      const wire = responseWire(dc);
       controlWire = wire;
       retry = true;
       report("connected");

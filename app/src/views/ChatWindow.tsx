@@ -40,7 +40,7 @@ import { agentDynamicModeChoices, type DynamicModeChoice } from "../api";
 import { useTypingRedirect } from "./chat/typingRedirect";
 import { pullRequestUrlsOfSteps, sessionPullRequestUrls } from "./chat/sessionPrs";
 import { liveToolActivity, runningActivityView, useCliStatusStore } from "./chat/RunningBar";
-import { currentPresetId } from "./chat/modelLabels";
+import { currentPresetId, modelDisplayLabel } from "./chat/modelLabels";
 import { requestRestarts, useSessionSettings, type TerminalAction } from "./chat/useSessionSettings";
 import { launchChoiceName, launchChoiceSub, screenShowsAny } from "./chat/modeChoices";
 import { peekSessionMeta } from "./chat/historyCache";
@@ -781,8 +781,14 @@ export function ChatWindow() {
   // 回合头署名。useMemo 保引用稳定:Transcript 是 memo 组件,每次渲染换新对象会让它白 memo。
   const agentDisplayName = currentAgentDescriptor?.display_name ?? provider ?? null;
   const transcriptAgent = useMemo<TranscriptAgent | null>(
-    () => (provider && agentDisplayName ? { provider, name: agentDisplayName, model: history?.model || null } : null),
-    [provider, agentDisplayName, history?.model],
+    () => (provider && agentDisplayName ? {
+      provider,
+      name: agentDisplayName,
+      model: modelDisplayLabel(history?.model,
+        modelCatalog.find((entry) => entry.id === history?.model)?.label
+          ?? modelPresets.find((preset) => preset.id === history?.model)?.label) || null,
+    } : null),
+    [provider, agentDisplayName, history?.model, modelCatalog, modelPresets],
   );
   const welcomeCommands = (chatUi?.slash_commands ?? []).map((command) => command.name);
   // 往输入框里插东西的入口（「+」菜单、面板「添加到对话」「交给 agent」、引用、建议回复、检查卡、起手句）见 useComposerDraft。
@@ -886,7 +892,9 @@ export function ChatWindow() {
       void cycleToMode(dimension, value, control.cycle_input, control.screen_markers ?? []);
       return true;
     },
-    modelLabel: (id) => modelCatalog.find((entry) => entry.id === id)?.label ?? id,
+    modelLabel: (id) => modelDisplayLabel(id,
+      modelCatalog.find((entry) => entry.id === id)?.label
+        ?? modelPresets.find((preset) => preset.id === id)?.label),
   });
   deferTerminalRef.current = (action, label) => sessionSettings.request({
     label,
@@ -1421,7 +1429,9 @@ export function ChatWindow() {
     } : null}
     shortcuts={shortcutsOpen ? { onClose: () => setShortcutsOpen(false) } : null}
     modelMarket={modelMarketOpen ? {
-      items: modelPickerItems, current: history?.model ?? undefined, currentProvider: provider ?? undefined,
+      items: modelPickerItems,
+      current: modelDisplayLabel(history?.model, modelPickerItems.find((item) => item.id === history?.model)?.label) || undefined,
+      currentProvider: provider ?? undefined,
       onSelect: onModelPick, onClose: () => setModelMarketOpen(false),
     } : null}
   >

@@ -17,6 +17,9 @@ use serde_json::Value;
 pub(crate) use super::timeline::Out;
 use super::timeline::{compaction_status, Assembler, TextItem, TimelineEvent};
 
+#[path = "codex_journal/background.rs"]
+mod background;
+
 /// Codex app-server 通知的翻译层：只把通知翻成中间事件，条目怎么写由公共组装器决定（和 ACP 共用）。
 pub(crate) struct CodexJournal {
     asm: Assembler,
@@ -24,14 +27,54 @@ pub(crate) struct CodexJournal {
     streams: HashMap<String, (String, String)>,
     /// 进行中的条目最近一次 started 的原样：增量到达时补标题。
     started: HashMap<String, Value>,
+    /// 从原回合移交的命令，含回合结束后正核对进程的条目。键含原回合 id。
+    commands: HashMap<String, background::Command>,
+    /// 清单漏掉了刚退出的命令时，允许原回合的完成通知补正一次。只留标识，不留输出。
+    awaiting_exit: HashMap<String, Option<String>>,
     /// 子代理活动：子线程 id → 它那一行的条目 id。started、completed 两条的条目 id 不同，按子线程认作一行；
     /// 子代理在后面的回合才结束时也回到原来那一行。
-    subagents: HashMap<String, (String, String, bool)>,
+    subagents: HashMap<String, Spawn>,
+}
+
+struct Spawn {
+    key: String,
+    turn: Option<String>,
+    call: Option<String>,
+    label: String,
+    phase: SpawnPhase,
+}
+
+#[derive(PartialEq, Eq)]
+enum SpawnPhase { InTurn, Detached, Closed }
+
+impl Spawn {
+    fn row(&self, thread: &str, state: JournalToolState) -> Out {
+        let body = JournalBody::ToolCall {
+            name: "spawn_agent".into(),
+            tool_kind: ToolKind::Agent,
+            detail: None,
+            title: self.label.clone(),
+            input: None,
+            output: None,
+            state,
+            exit_code: None,
+            background: self.phase == SpawnPhase::Detached && state == JournalToolState::Running,
+            subagent: Some(SubagentLocator { call_id: self.call.clone(), threads: vec![thread.to_owned()] }),
+        };
+        Out { id: self.key.clone(), turn_id: self.turn.clone(), body, now: false }
+    }
 }
 
 impl Default for CodexJournal {
     fn default() -> Self {
-        Self { asm: Assembler::new("codex"), streams: HashMap::new(), started: HashMap::new(), subagents: HashMap::new() }
+        Self {
+            asm: Assembler::new("codex"),
+            streams: HashMap::new(),
+            started: HashMap::new(),
+            commands: HashMap::new(),
+            awaiting_exit: HashMap::new(),
+            subagents: HashMap::new(),
+        }
     }
 }
 
@@ -340,20 +383,31 @@ impl CodexJournal {
     pub(crate) fn on_stopped(&mut self, at: i64) -> Vec<Out> {
         self.streams.clear();
         self.started.clear();
-        if self.asm.is_idle() {
-            return Vec::new();
+        let mut out = self.interrupt_commands();
+        for (thread, spawn) in &mut self.subagents {
+            if spawn.phase == SpawnPhase::Detached {
+                spawn.phase = SpawnPhase::Closed;
+                out.push(spawn.row(thread, JournalToolState::Interrupted));
+            }
         }
-        self.asm.apply(TimelineEvent::TurnEnd {
+        if self.asm.is_idle() {
+            return out;
+        }
+        out.extend(self.asm.apply(TimelineEvent::TurnEnd {
             turn: None,
             at,
             state: JournalTurnState::Interrupted,
             open_tools: JournalToolState::Interrupted,
             divider: false,
-        })
+        }));
+        out
     }
 
     /// 一条通知 → 要写的条目。`at` 是收到通知的本机时间（毫秒）。
     pub(crate) fn on(&mut self, method: &str, params: &Value, at: i64) -> Vec<Out> {
+        if let Some(out) = self.command_event(method, params) {
+            return out;
+        }
         match method {
             "turn/started" => {
                 let Some(turn) = s(&params["turn"], "id") else { return Vec::new() };
@@ -373,6 +427,19 @@ impl CodexJournal {
                 let mut out = Vec::new();
                 if status == Some("failed") {
                     out.extend(self.item(format!("error:{turn}"), error_row(&params["turn"]["error"]), false));
+                }
+                if s(&params["turn"], "id").is_some() {
+                    self.keep_open_commands(&turn);
+                }
+                // 父回合结束不代表子线程交回结果。只有明确派出且仍未结束的活动转到后台。
+                if state == JournalTurnState::Completed {
+                    for (thread, spawn) in &mut self.subagents {
+                        if spawn.phase == SpawnPhase::InTurn && spawn.turn.as_deref() == Some(&turn) {
+                            self.asm.detach(&spawn.key);
+                            spawn.phase = SpawnPhase::Detached;
+                            out.push(spawn.row(thread, JournalToolState::Running));
+                        }
+                    }
                 }
                 self.streams.clear();
                 self.started.clear();
@@ -515,33 +582,38 @@ impl CodexJournal {
             return Vec::new();
         }
         let label = segments.iter().skip(usize::from(segments.first() == Some(&"root"))).copied().collect::<Vec<_>>().join("/");
-        let done = s(item, "kind") == Some("completed");
+        // interacted 只代表给子线程发过消息，不能据此创建任务或重新计时。
+        let state = match s(item, "kind") {
+            Some("started") => JournalToolState::Running,
+            Some("completed") => JournalToolState::Completed,
+            Some("interrupted") => JournalToolState::Interrupted,
+            _ => return Vec::new(),
+        };
+        let done = state != JournalToolState::Running;
         let initial = self.key(&format!("subagent-{thread}"));
-        let entry = self.subagents.entry(thread.clone()).or_insert_with(|| (initial, thread.clone(), false));
-        if entry.2 {
+        let entry = self.subagents.entry(thread.clone()).or_insert_with(|| Spawn {
+            key: initial, turn: self.asm.turn().map(str::to_string), call: None, label: thread.clone(), phase: SpawnPhase::InTurn,
+        });
+        if entry.phase == SpawnPhase::Closed || (!done && entry.phase == SpawnPhase::Detached) {
             return Vec::new();
         }
+        if !done && entry.call.is_none() {
+            entry.call = s(item, "id").map(str::to_string);
+        }
         if !label.is_empty() {
-            entry.1 = label;
+            entry.label = label;
         }
-        entry.2 = done;
-        let (key, label, _) = entry.clone();
         if done {
-            self.asm.reopen_subagent(&key);
+            entry.phase = SpawnPhase::Closed;
+            self.asm.reopen_subagent(&entry.key);
         }
-        let body = JournalBody::ToolCall {
-            name: "spawn_agent".into(),
-            tool_kind: ToolKind::Agent,
-            detail: None,
-            title: label,
-            input: None,
-            output: None,
-            state: if done { JournalToolState::Completed } else { JournalToolState::Running },
-            exit_code: None,
-            background: false,
-            subagent: Some(SubagentLocator { call_id: None, threads: vec![thread] }),
-        };
-        self.item(key, body, done)
+        // 结束通知可能在另一回合到达，保留原委派的归属。
+        let original = entry.row(&thread, state);
+        let mut out = self.item(original.id, original.body, done);
+        for row in &mut out {
+            row.turn_id.clone_from(&original.turn_id);
+        }
+        out
     }
 }
 
@@ -580,6 +652,10 @@ fn text_role(ty: Option<&str>) -> Option<JournalRole> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "codex_journal/background_tests.rs"]
+mod background_tests;
 
 #[cfg(test)]
 mod tests {
@@ -718,6 +794,59 @@ mod tests {
         let mut j = CodexJournal::default();
         let p = j.on("turn/plan/updated", &json!({"turnId": "t1", "explanation": "分三步", "plan": [{"step": "读代码", "status": "completed"}]}), 1);
         assert!(matches!(&p[0].body, JournalBody::ToolCall { tool_kind: ToolKind::Todo, output: Some(o), .. } if o == "[completed] 读代码"));
+    }
+
+    #[test]
+    fn subagent_activity_keeps_turn_and_spawn_call_when_completion_arrives_later() {
+        let mut j = CodexJournal::default();
+        j.on("turn/started", &json!({"turn": {"id": "first"}}), 1);
+        let start = j.on("item/completed", &json!({"item": {"type": "subAgentActivity", "id": "spawn",
+            "kind": "started", "agentThreadId": "a", "agentPath": "/root/check"}}), 2);
+        let parent = j.on("turn/completed", &json!({"turn": {"id":"first","status":"completed"}}), 3);
+        assert!(parent.iter().any(|row| row.id == start[0].id && matches!(&row.body,
+            JournalBody::ToolCall { state: JournalToolState::Running, background: true, .. })));
+        j.on("turn/started", &json!({"turn": {"id": "second"}}), 4);
+        let end = j.on("item/completed", &json!({"item": {"type":"subAgentActivity","id":"finish",
+            "kind":"completed", "agentThreadId":"a"}}), 5);
+        assert_eq!(end[0].id, start[0].id);
+        assert_eq!(end[0].turn_id.as_deref(), Some("first"));
+        assert!(matches!(&end[0].body, JournalBody::ToolCall { state: JournalToolState::Completed, subagent: Some(l), .. }
+            if l.call_id.as_deref() == Some("spawn") && l.threads == ["a"]));
+        assert!(!j.on_stopped(6).iter().any(|row| row.id == start[0].id));
+    }
+
+    #[test]
+    fn subagent_activity_left_over_after_parent_turn_stops_with_process() {
+        let mut j = CodexJournal::default();
+        j.on("turn/started", &json!({"turn": {"id": "t"}}), 1);
+        let start = j.on("item/completed", &json!({"item": {"type":"subAgentActivity",
+            "kind":"started", "agentThreadId":"a", "agentPath":"/root/check"}}), 2);
+        j.on("turn/completed", &json!({"turn":{"id":"t","status":"completed"}}), 3);
+        let stopped = j.on_stopped(4);
+        assert!(stopped.iter().any(|row| row.id == start[0].id && row.turn_id.as_deref() == Some("t")
+            && matches!(row.body, JournalBody::ToolCall { state: JournalToolState::Interrupted, background: false, .. })));
+        assert!(j.on_stopped(5).is_empty());
+    }
+
+    #[test]
+    fn subagent_activity_interrupt_and_interaction_are_not_running() {
+        let mut j = CodexJournal::default();
+        j.on("turn/started", &json!({"turn": {"id": "t"}}), 1);
+        let event = |kind: &str, thread: &str| json!({"item": {
+            "type": "subAgentActivity", "id": format!("id-{kind}"), "kind": kind,
+            "agentThreadId": thread, "agentPath": "/root/check"
+        }});
+        let started = j.on("item/completed", &event("started", "t1"), 2);
+        let end = j.on("item/completed", &event("interrupted", "t1"), 3);
+        assert_eq!(end[0].id, started[0].id);
+        assert!(matches!(&end[0].body, JournalBody::ToolCall { state: JournalToolState::Interrupted, .. }));
+        assert!(j.on("item/completed", &event("interacted", "t1"), 4).is_empty());
+        assert!(j.on("item/completed", &event("interacted", "other"), 5).is_empty());
+        assert!(j.on("item/completed", &event("unknown", "other"), 6).is_empty());
+        let second = j.on("item/completed", &event("started", "t2"), 7);
+        assert_ne!(second[0].id, started[0].id);
+        assert!(matches!(&second[0].body, JournalBody::ToolCall { subagent: Some(l), .. }
+            if l.call_id.as_deref() == Some("id-started") && l.threads == ["t2"]));
     }
 
     #[test]

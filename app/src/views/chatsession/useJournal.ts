@@ -21,6 +21,8 @@ type Options = {
 };
 
 export type JournalState = {
+  /** 仍在运行的跨页任务只进停靠栏，不把前一页的孤立工具插到正文顶部。 */
+  dockList?: JournalItem[];
   /** 日志条目原样；不是日志会话或快照还没到时为 null。 */
   list: JournalItem[] | null;
   ready: boolean;
@@ -35,6 +37,7 @@ export type JournalState = {
 
 type OwnedJournal = {
   owner: number;
+  dockList?: JournalItem[];
   list: JournalItem[] | null;
   ready: boolean;
   hasMore: boolean;
@@ -72,11 +75,13 @@ export function useJournal({ sessionId, live, cursorHint, onLoaded }: Options): 
   const render = useCallback((timeline: JournalTimeline) => {
     if (timelineRef.current !== timeline || sessionRef.current !== timeline.sessionId) return;
     const next = timeline.list();
+    const floor = timeline.floor;
+    const pinned = floor !== null && next.some((item) => item.ord < floor && item.body.kind === "tool_call");
     if (remoteUi() && timeline.ready && timeline.sessionId > 0) {
-      const { sessionId: id, cursor, hasMore, floor } = timeline;
+      const { sessionId: id, cursor, hasMore } = timeline;
       recent.delete(id);
-      // 缓存快照同样把落在 floor 之前的回合行拆到 turns 里，避免回放时把 floor 拉低、翻页跳过中间内容。
-      const turns = floor === null ? [] : next.filter((item) => item.ord < floor && item.body.kind === "turn");
+      // 回合和仍在跑的跨页任务单独缓存，避免回放拉低下沿、翻页跳过中间内容。
+      const turns = floor === null ? [] : next.filter((item) => item.ord < floor);
       const items = floor === null ? next : next.filter((item) => item.ord >= floor);
       recent.set(id, { sessionId: id, cursor, hasMore, items, ...(turns.length > 0 ? { turns } : {}), from: 0, reset: true });
       if (recent.size > 8) {
@@ -88,7 +93,8 @@ export function useJournal({ sessionId, live, cursorHint, onLoaded }: Options): 
     turnRunningRef.current = running;
     setState({
       owner: timeline.sessionId,
-      list: next,
+      list: pinned && floor !== null ? next.filter((item) => item.ord >= floor || item.body.kind === "turn") : next,
+      dockList: pinned ? next : undefined,
       ready: timeline.ready,
       hasMore: timeline.hasMore,
       turnRunning: running,
@@ -178,5 +184,5 @@ export function useJournal({ sessionId, live, cursorHint, onLoaded }: Options): 
     return timeline.hasMore;
   }, [render]);
 
-  return { list, ready, hasMore, turnRunning, turnRunningRef, loadEarlier };
+  return { list, dockList: owns ? state.dockList : undefined, ready, hasMore, turnRunning, turnRunningRef, loadEarlier };
 }

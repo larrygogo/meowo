@@ -1,4 +1,6 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { connectDirect, directCanBinaryUpload, directRequest, directUpload, disconnectDirect, saveRelay } from "./client";
+import { signalKeys } from "./pairing";
 
 afterEach(() => { vi.useRealTimers(); });
 import {
@@ -327,4 +329,104 @@ it("v1 旧端未升级时仍能正常收发字符串头分帧", () => {
   expect(received).toHaveLength(1);
   expect(received[0].id).toBe(7);
   expect(new TextDecoder().decode(received[0].bytes)).toBe("{\"ok\":true}");
+});
+
+it.each(["priority", "cancel", "upgrade"])("v1 大文件暂停后必须发完原消息再发下一条（%s）", scenario => {
+  const { a, b, closed } = createPairChannels();
+  const received: [number, number][] = [];
+  const tx = wireMux(a, () => {});
+  const rx = wireMux(b, (id, bytes) => received.push([id, bytes.length]));
+  // 模拟浏览器发到一半缓冲区满，此时列表请求的响应排到了文件后面。
+  const send = a.send.bind(a);
+  let paused = false;
+  a.send = ((data: string | ArrayBufferView) => {
+    send(data as string);
+    if (!paused && typeof data !== "string") {
+      paused = true;
+      Object.assign(a, { bufferedAmount: 3 * 1024 * 1024 });
+    }
+  }) as RTCDataChannel["send"];
+  tx.send(1, new Uint8Array(48 * 1024));
+  expect(received).toEqual([]);
+  if (scenario === "cancel") tx.cancel(1);
+  if (scenario === "upgrade") {
+    tx.enableV2();
+    rx.enableV2();
+  }
+  tx.send(2, new Uint8Array([7]), "high");
+  Object.assign(a, { bufferedAmount: 0 });
+  a.onbufferedamountlow?.(new Event("bufferedamountlow"));
+  expect(closed).toEqual({ a: false, b: false });
+  expect(received).toEqual([[1, 48 * 1024], [2, 1]]);
+});
+
+describe("直连客户端通道切换", () => {
+  afterEach(() => {
+    disconnectDirect();
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  async function openPair(version: 1 | 2) {
+    const control = createPairChannels();
+    const bulk = createPairChannels();
+    const key = "ab".repeat(32);
+    saveRelay((await signalKeys(key)).room, []);
+    // 只代替浏览器建连，保留真实的能力协商、请求分流和收发帧。
+    vi.stubGlobal("WebSocket", class { close() {} });
+    vi.stubGlobal("RTCPeerConnection", class {
+      createDataChannel(label: string) { return label === "meowo-v1" ? control.a : bulk.a; }
+      createOffer() { return new Promise(() => {}); }
+      getStats() { return new Promise(() => {}); }
+      close() {}
+    });
+    const envelope = (value: unknown, status = 200) =>
+      new TextEncoder().encode(JSON.stringify({ status, headers: [] }) + "\n" + JSON.stringify(value));
+    const requests: number[] = [];
+    const host = wireMux(control.b, (id, bytes) => {
+      if (!decodeBinaryUpload(bytes) && JSON.parse(new TextDecoder().decode(bytes)).command === "direct_capabilities") {
+        host.send(id, envelope({ v: 2, bulk: true, upload: true }, version === 2 ? 200 : 400));
+        if (version === 2) host.enableV2();
+      } else requests.push(id);
+    });
+    const files = wireMux(bulk.b, id => requests.push(id));
+    files.enableV2();
+    connectDirect(key);
+    await vi.waitFor(() => expect(control.a.onopen).toBeTypeOf("function"));
+    control.a.onopen?.(new Event("open"));
+    await vi.waitFor(() => expect(directCanBinaryUpload()).toBe(version === 2));
+    return { bulk: bulk.a, host, files, requests, envelope };
+  }
+
+  it.each([1, 2] as const)("文件通道不可用时，v%i 控制通道可收回历史、文件和上传结果", async version => {
+    const { host, requests, envelope } = await openPair(version);
+    const signal = AbortSignal.timeout(1000);
+    const replies = Promise.all([
+      directRequest({ kind: "rpc", command: "get_chat_history", body: '{"offset":0}' }, signal),
+      directRequest({ kind: "file", path: "a" }, signal),
+      version === 2 ? directUpload("a.png", new Uint8Array([1]), signal)
+        : directRequest({ kind: "rpc", command: "save_pasted_attachment", body: "{}" }, signal),
+    ]);
+    await vi.waitFor(() => expect(requests).toHaveLength(3));
+    for (const id of requests) host.send(id, envelope("ok"));
+    expect((await replies).map(r => r.status)).toEqual([200, 200, 200]);
+  });
+
+  it("文件通道开关只影响发到该通道的请求，控制通道上在途的文件仍能收到回复", async () => {
+    const { bulk, host, files, requests, envelope } = await openPair(2);
+    const signal = AbortSignal.timeout(1000);
+    const first = directRequest({ kind: "file" }, signal);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    bulk.onopen?.(new Event("open"));
+    const second = directRequest({ kind: "file" }, signal);
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    const settled = Promise.allSettled([first, second]);
+    files.send(requests[0], envelope("wrong channel", 404));
+    bulk.onclose?.(new Event("close"));
+    host.send(requests[0], envelope("ok"));
+    expect(await settled).toMatchObject([
+      { status: "fulfilled", value: { status: 200 } },
+      { status: "rejected", reason: new Error("remote/unreachable") },
+    ]);
+  });
 });

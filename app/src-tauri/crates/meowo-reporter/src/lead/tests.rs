@@ -846,6 +846,49 @@ fn verbatim_prefix_is_stripped() {
 }
 
 #[test]
+fn session_panel_keeps_the_gate_with_its_own_task_until_consumed() {
+    let e = env();
+    let root = e.d.join("p");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let old = make_with(&root, "design", &[json!(false)], SLUG);
+    fs::write(old.join(".owner"), "me").unwrap();
+    write_gate(&old, "B-old", "B", "pending");
+    let new = root.join(".lead/20261110-new");
+    fs::create_dir_all(&new).unwrap();
+    fs::write(new.join(".owner"), "me").unwrap();
+    fs::write(new.join("progress.md"), "phase: implement").unwrap();
+    fs::OpenOptions::new().write(true).open(old.join("progress.md")).unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+    fs::write(root.join(".lead/active"), "20261110-new").unwrap();
+    let cwd = root.to_str().unwrap();
+    let panel = || snapshot_for(cwd, Some("me")).unwrap();
+    let pending = panel();
+    assert_eq!(pending.gate.unwrap().id, "B-old");
+    assert_eq!(pending.slug, SLUG, "不能用新任务的标题和验收项解释旧关卡");
+    assert_eq!(pending.checks.len(), 1);
+    assert!(snapshot_for(cwd, Some("else")).is_none());
+    assert!(snapshot_for(cwd, None).is_none());
+    answer_gate(&old, "B-old", &ans("1", "")).unwrap();
+    let answered = panel();
+    assert_eq!(answered.slug, SLUG);
+    assert_eq!(answered.gate.unwrap().status, "answered");
+    let start = json!({"session_id": "me", "cwd": root, "hook_event_name": "SessionStart"});
+    let ctx = call(&e, "session", start.clone()).unwrap();
+    let text = ctx["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(text.contains(SLUG) && text.contains("选择 1"), "重启必须回到已答关卡的归属任务");
+    let wake = |event: &str| wait(
+        &json!({"session_id":"me", "cwd":root, "hook_event_name":event}), &e.reg,
+        std::time::Duration::from_millis(10), std::time::Duration::from_secs(1),
+    );
+    assert_eq!(wake("SessionStart").exit, 2);
+    assert_eq!(wake("Stop").exit, 0, "同一轮答复不能反复唤醒");
+    assert_eq!(panel().gate.unwrap().status, "answered", "送达与业务接手分开");
+    write_gate(&old, "B-old", "B", "consumed");
+    assert_eq!(panel().slug, "20261110-new");
+    assert!(panel().gate.is_none());
+}
+
+#[test]
 fn gates_of_all_tasks_are_visible() {
     // 做空审查 M4：新开任务改写 active 后，旧任务挂着的关卡不能隐身
     let e = env();
@@ -865,6 +908,9 @@ fn gates_of_all_tasks_are_visible() {
     let cwd = root.to_string_lossy().into_owned();
     let snap = snapshot(&cwd).unwrap();
     assert_eq!(snap.slug, "20261110-new");
+    let panel = snapshot_for(&cwd, None).unwrap();
+    assert_eq!(panel.slug, SLUG);
+    assert_eq!(panel.gate.unwrap().id, "B-old");
     assert_eq!(
         snap.gate.unwrap().id,
         "B-old",

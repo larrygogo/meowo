@@ -13,6 +13,75 @@ const KEY = "meowo-model-labels";
 /** 规范化：去掉大小写与所有非字母数字，用于把菜单标签匹配回别名。 */
 const normalize = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]/g, "");
 
+const BRAND_LABELS: Record<string, string> = {
+  anthropic: "Anthropic",
+  claude: "Claude",
+  deepseek: "DeepSeek",
+  gemini: "Gemini",
+  gpt: "GPT",
+  kimi: "Kimi",
+  llama: "Llama",
+  minimax: "MiniMax",
+  mistral: "Mistral",
+  openai: "OpenAI",
+  qwen: "Qwen",
+};
+
+const EFFORT_SUFFIXES = new Set(["low", "medium", "high", "xhigh", "max"]);
+const EFFORT_LABELS: Record<string, string> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "XHigh",
+  max: "Max",
+};
+
+function titleModelToken(token: string): string {
+  const lower = token.toLowerCase();
+  const known = BRAND_LABELS[lower];
+  if (known) return known;
+  const attachedBrand = Object.entries(BRAND_LABELS).find(([brand]) => lower.startsWith(brand) && /^\d/.test(lower.slice(brand.length)));
+  if (attachedBrand) return attachedBrand[1] + lower.slice(attachedBrand[0].length);
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
+
+function humanizeModelId(id: string): string {
+  const raw = id.trim().split("/").at(-1) ?? id.trim();
+  if (!raw) return "";
+  const tokens = raw.split(/[-_]+/).filter(Boolean);
+  if (tokens.length === 0) return raw;
+  const effort = tokens.length > 1 && EFFORT_SUFFIXES.has(tokens.at(-1)!.toLowerCase()) ? tokens.pop() : undefined;
+  const words: string[] = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    const next = tokens[index + 1];
+    if (/^\d+$/.test(token) && next && /^\d+$/.test(next)) {
+      words.push(token + "." + next);
+      index += 1;
+      continue;
+    }
+    words.push(titleModelToken(token));
+  }
+  const brand = tokens[0]?.toLowerCase();
+  const separator = brand === "gpt" ? "-" : " ";
+  const label = words.join(separator);
+  return effort ? label + " (" + (EFFORT_LABELS[effort.toLowerCase()] ?? titleModelToken(effort)) + ")" : label;
+}
+
+/**
+ * 模型目录暂时不可用时仍给用户稳定的展示名。目录返回的正式标签优先，历史里保存的
+ * gpt-6.3-astra、gemini-helium-high 这类 ID 只作为最后兜底。
+ */
+export function modelDisplayLabel(id: string | null | undefined, label?: string | null): string {
+  const rawId = id?.trim() ?? "";
+  const knownLabel = label?.trim();
+  if (knownLabel && knownLabel !== rawId) return knownLabel;
+  // ACP 有时已经把展示名写进 history.model（例如 "Claude Opus 5.5"）。空格是
+  // 模型 ID 不会使用的分隔符，保留这类正式名称，避免兜底格式化破坏大小写。
+  if (rawId.includes(" ")) return rawId;
+  return rawId ? humanizeModelId(rawId) : knownLabel ?? "";
+}
+
 type Store = Record<string, string[]>;
 
 const storeKey = (provider: string, version: string | null): string => `${provider}@${version ?? "unknown"}`;

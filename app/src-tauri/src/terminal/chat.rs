@@ -424,6 +424,7 @@ fn fork_chat_session_blocking(
     sid: i64,
 ) -> Result<i64, String> {
     let r = chat_relaunch(sid, "/fork")?;
+    ensure_session_profile_available(&r.header.provider, &r.header.cc_session_id)?;
     let fork = || {
         crate::acp::fork(
             app.clone(),

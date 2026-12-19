@@ -7699,6 +7699,8 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-running-line, .chat-running-sub { min-width: 0; display: flex; align-items: center; gap: var(--sp-8); }
 /* 动词缓慢明暗呼吸：静止的一行字分不清是「在跑」还是「停在这」（Kimi 的 wi-breathe 同理）。 */
 .chat-running-verb { flex: 0 0 auto; color: var(--cc-text-dim); animation: chat-running-breathe var(--dur-pulse-slow) ease-in-out infinite; }
+/* 后台提示是一句完整说明，窄屏要能换行，避免英文末尾被裁掉。 */
+.chat-running.is-background .chat-running-verb { flex: 1 1 auto; min-width: 0; white-space: normal; }
 @keyframes chat-running-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
 @media (prefers-reduced-motion: reduce) { .chat-running-verb { animation: none; } }
 /* 自动重试中（请求出错 / API 无响应）：不是正常在干活，用警示文字色把它和普通动词分开。 */
