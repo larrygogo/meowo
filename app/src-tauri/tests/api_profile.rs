@@ -200,6 +200,21 @@ fn api_profiles_end_to_end() {
     assert_eq!(get(&api::launch_env("antigravity", Some(&g)), "AGY_LLM_GATEWAY_MODELS"), Some("gpt-h,gpt-g"));
     api::set_model("antigravity", &g, "gpt-g").unwrap();
     assert_eq!(api::chat_row_profile("antigravity", &cwd, "agy-conv", &env_g).as_deref(), Some(g.as_str()));
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        // 中转账号还在，只切回默认账号。旧会话重启时不能再带中转地址或密钥。
+        let mut s = settings(&meowo_dir);
+        s["active_profile"].as_object_mut().unwrap().remove("antigravity");
+        std::fs::write(meowo_dir.join("settings.json"), s.to_string()).unwrap();
+        let official = api::resume_env("agy-conv").unwrap();
+        assert_eq!(get(&official, "MEOWO_PROFILE"), None);
+        assert!(!official.iter().any(|(key, _)| key.starts_with("AGY_LLM_GATEWAY_")));
+        assert_eq!(api::chat_row_profile("antigravity", &cwd, "agy-default", &official), None);
+        api::set_active("antigravity", &g).unwrap();
+        let relay = api::resume_env("agy-default").unwrap();
+        assert_eq!(get(&relay, "MEOWO_PROFILE"), Some(g.as_str()));
+        assert_eq!(get(&relay, "AGY_LLM_GATEWAY_URL"), Some("https://gw.example.com"));
+    }
     // 密钥丢了（备份恢复、DPAPI 解不开）：仍注入网关地址、只缺密钥，请求还是发往中转被拒，
     // 不能什么都不注入、静默改走共用的 Google 登录。
     api::set_secret(&api::secret_key("antigravity", &g), "").unwrap();
@@ -209,6 +224,8 @@ fn api_profiles_end_to_end() {
     assert_eq!(get(&env_lost, "AGY_LLM_GATEWAY_API_KEY"), None);
     api::remove("antigravity", &g).expect("删反重力账号");
     assert!(!g_root.exists());
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    assert_eq!(get(&api::resume_env("agy-conv").unwrap(), "MEOWO_PROFILE"), None);
     assert!(api::launch_env("antigravity", Some(&g)).is_empty());
 
     let _ = std::fs::remove_dir_all(&claude_dir);
