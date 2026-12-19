@@ -54,6 +54,16 @@ describe("ModelMenu", () => {
     render(<ModelMenu {...base} phone />);
     expect(document.querySelector(".chat-sheet .chat-model-quick")).toBeTruthy();
   });
+
+  it("模型 ID 作为标签时先格式化再显示", () => {
+    render(<ModelMenu {...base} items={[
+      { id: "gemini-4-neon-xhigh", label: "gemini-4-neon-xhigh" },
+      { id: "claude-opus-5-5-high", label: "claude-opus-5-5-high" },
+    ]} currentId={null} />);
+    expect(screen.getByRole("menuitem", { name: "Gemini 4 Neon (XHigh)" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Claude Opus 5.5 (High)" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "gemini-4-neon-xhigh" })).toBeNull();
+  });
 });
 
 describe("ModelMenu 收藏段", () => {

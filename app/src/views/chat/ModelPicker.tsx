@@ -2,6 +2,7 @@ import { memo, useMemo, useState } from "react";
 import { useT } from "../../i18n";
 import { agentAssets, tintStyle } from "../../providers";
 import { AppModal } from "../AppModal";
+import { modelDisplayLabel } from "./modelLabels";
 
 export type ModelPickerItem = {
   id: string;
@@ -14,6 +15,8 @@ export type ModelPickerItem = {
 /// 模型市场（对照 Kimi 的 ModelPicker）：独立对话框、按提供商分组、搜索、收藏。
 /// 收藏只是本机展示偏好，不写后端设置，也不随会话目录迁移。
 const STARRED_KEY = "meowo-starred-models";
+
+const displayModelLabel = (model: ModelPickerItem): string => modelDisplayLabel(model.id, model.label);
 
 export function readStarred(): Set<string> {
   try {
@@ -47,13 +50,13 @@ export const ModelPicker = memo(function ModelPicker({ items, current, currentPr
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = items.filter((item) =>
-      !q || item.label.toLowerCase().includes(q) || item.provider.toLowerCase().includes(q) || item.id.toLowerCase().includes(q),
+      !q || displayModelLabel(item).toLowerCase().includes(q) || item.provider.toLowerCase().includes(q) || item.id.toLowerCase().includes(q),
     );
     return list.sort((a, b) => {
       const sa = starred.has(a.id) ? 0 : 1;
       const sb = starred.has(b.id) ? 0 : 1;
       if (sa !== sb) return sa - sb;
-      return a.label.localeCompare(b.label);
+      return displayModelLabel(a).localeCompare(displayModelLabel(b));
     });
   }, [items, query, starred]);
 
@@ -92,16 +95,16 @@ export const ModelPicker = memo(function ModelPicker({ items, current, currentPr
                 <span>{provider === currentProvider ? provider : `${t.chat.switchProvider} · ${provider}`}</span>
               </div>
               {models.map((model) => (
-                <div key={model.id} className={"chat-model-picker-item" + (current === model.label ? " is-current" : "")}>
+                <div key={model.id} className={"chat-model-picker-item" + (current === displayModelLabel(model) ? " is-current" : "")}>
                   <button
                     type="button"
                     role="menuitem"
                     className="chat-model-picker-item-select"
-                    aria-label={model.label}
+                    aria-label={displayModelLabel(model)}
                     onClick={() => onSelect(model.id)}
                   >
                     <span className="chat-model-picker-item-main">
-                      <span className="chat-model-picker-item-name">{model.label}</span>
+                      <span className="chat-model-picker-item-name">{displayModelLabel(model)}</span>
                       {model.desc && <span className="chat-model-picker-item-desc">{model.desc}</span>}
                       {model.capabilities && model.capabilities.length > 0 && (
                         <span className="chat-model-picker-item-caps">

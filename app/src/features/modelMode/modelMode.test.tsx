@@ -327,6 +327,15 @@ describe("模型按钮", () => {
     expect(button.getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("历史只保存模型 ID 时，按钮使用统一的展示名", () => {
+    renderModel({
+      history: history({ model: "gemini-helium-high" }),
+      modelPresets: [],
+      modelMenuCommand: "/model",
+    });
+    expect(screen.getByRole("button", { name: zh.chat.switchModel }).textContent).toContain("Gemini Helium (High)");
+  });
+
   it("选一项：焦点回模型钮，交给 onModelPick", () => {
     const { calls } = renderModel();
     const button = screen.getByRole("button", { name: zh.chat.switchModel });

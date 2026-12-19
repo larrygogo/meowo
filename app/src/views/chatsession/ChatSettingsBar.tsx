@@ -16,6 +16,7 @@ import { ModelMenu, ModelLabel } from "../chat/ModelMenu";
 import { modelMenuState, modeMenuAvailability } from "../chat/availability";
 import { launchChoiceName, launchChoiceSub, modeChoiceViews } from "../chat/modeChoices";
 import { modeIconGlyph, modeIconName, permissionTierGlyph } from "../chat/modeIcon";
+import { modelDisplayLabel } from "../chat/modelLabels";
 import type { ChatSettings } from "./useChatSettings";
 
 type Props = {
@@ -153,7 +154,9 @@ export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, di
   });
 
   const { models, effortMenu, shownEffort } = settings;
-  const modelName = settings.modelLabel || t.chat.model;
+  // 移动端远程会话可能先收到只有历史模型 ID 的快照，设置 hook 还没来得及补目录标签。
+  // 这里再走一次统一入口，避免胶囊短暂或持续显示 gpt-6.3-astra 这类内部 ID。
+  const modelName = modelDisplayLabel(settings.currentModelId ?? settings.modelLabel, settings.currentModelId ? settings.modelLabel : undefined) || t.chat.model;
   const modelTip = shownEffort ? `${modelName} · ${effortLabel(shownEffort)}` : modelName;
   const hasModelMenu = models.length > 0 || !!effortMenu || (starred?.length ?? 0) > 0 || !!onMore;
   return <>
