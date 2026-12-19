@@ -4,10 +4,9 @@
 
 use super::*;
 
-/// 声明了跨账号迁移的 agent 用**当前活跃账号**恢复（恢复前会把会话资料同步过去）；
-/// 其余沿用该会话原先所属的账号。判据取自插件声明，不认识任何具体 agent。
+/// 恢复、切号重启和前端询问共用插件声明，避免重启后又落回原账号。
 pub(super) fn supports_cross_account_resume(provider: Option<&str>) -> bool {
-    meowo_agent::resolve(provider).is_some_and(|agent| agent.cross_account_session().is_some())
+    meowo_agent::resolve(provider).is_some_and(|agent| agent.supports_cross_account_resume())
 }
 
 /// 恢复会话的账号推导。唯一的生产调用方曾是 macOS 聚焦回退的 `launch_env_for_session`——
@@ -197,19 +196,23 @@ pub(super) fn fallback_profile_when_transcript_missing(
 /// 只复制 session 级数据（按插件声明的规格），绝不复制 credentials/settings/plugins。
 /// 源文件保留，因此之后切回任意账号仍可按最新副本继续。
 ///
-/// 未声明跨账号迁移的 agent 直接返回会话原账号，不做任何搬运。
+/// 共用会话库时只换启动账号，未声明支持跨账号恢复时保留原账号。
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-pub(super) fn prepare_session_for_active_profile(
+pub(crate) fn prepare_session_for_active_profile(
     provider: &str,
     session_id: &str,
 ) -> Result<Option<String>, String> {
     let Some(agent) = meowo_agent::resolve(Some(provider)) else {
         return Ok(profile_of_session(session_id));
     };
-    let Some(spec) = agent.cross_account_session() else {
+    if !agent.supports_cross_account_resume() {
         return Ok(profile_of_session(session_id));
-    };
+    }
     let target_profile = crate::profile::active_id(provider);
+    let Some(spec) = agent.cross_account_session() else {
+        // 共用会话库，无需查找或同步文件。None 就是切回默认登录，不能回退到原中转。
+        return Ok(target_profile);
+    };
     // 先对齐目标账号的共享目录（如把 `projects/` 链回 `~/.claude/projects`），再查/同步会话文件：
     // 否则新账号或未对齐账号下查不到历史、或 `sync_session_files` 跑在 `sync_shared` 之前。
     if let Some(id) = target_profile.as_deref() {
@@ -586,16 +589,14 @@ mod session_profile_tests {
         assert!(error.contains("无法恢复"));
     }
 
-    /// 判据是插件有没有声明跨账号迁移，**不是** agent 身份：声明了的（claude/codex/kimi，
-    /// 各自的实测出处在插件里）按当前活跃账号恢复，没声明的（opencode：会话存储没取证过）
-    /// 沿用会话原先所属的账号。
+    /// 共享会话库和可同步会话文件的插件均按当前账号恢复，独立且不能迁移的保留原账号。
     #[test]
     fn agents_that_can_move_sessions_resume_on_the_active_account() {
-        for provider in ["claude", "codex", "kimi"] {
+        for provider in ["claude", "codex", "kimi", "antigravity"] {
             assert_eq!(
                 resume_profile(Some(provider), None, Some("work".into())).as_deref(),
                 Some("work"),
-                "{provider} 声明了跨账号迁移，该按活跃账号恢复"
+                "{provider} 支持跨账号恢复，该按活跃账号恢复"
             );
             // 切回默认账号必须得到明确的 None，不能又回落到会话之前所属的 profile。
             assert_eq!(
@@ -1028,7 +1029,7 @@ pub(crate) async fn sessions_off_active_profile_count(
 /// 于是「不弹确认、也不重启」，账号切了会话却还挂在旧账号上。
 ///
 /// 三道收窄，每道都是为了不白杀用户的进程：
-/// - **只对声明了跨账号迁移的 agent 生效**：其余 agent 恢复时仍回到会话原本的账号
+/// - **只对声明了跨账号恢复的 agent 生效**：其余 agent 恢复时仍回到会话原本的账号
 ///   （`prepare_resume_launch` 算出的 target_profile 恒等于原账号），重启只是白跑一趟，
 ///   还把正在生成的回答丢了；
 /// - **只动本进程托管的会话**：外部终端里的进程不归我们管（用户得先接管）；

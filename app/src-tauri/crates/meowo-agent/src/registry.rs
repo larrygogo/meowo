@@ -882,8 +882,13 @@ pub trait AgentPlugin: Sync {
         false
     }
 
-    /// 跨账号会话迁移规格（见 [`crate::profile::CrossAccountSession`]）。
-    /// `None` = 不支持：恢复该 agent 的会话时沿用它原先所属的账号。
+    /// 切换账号后能否用当前账号接回旧会话。默认要求能同步会话文件；
+    /// 已确认各账号共用同一份会话库的插件可以直接声明支持。
+    fn supports_cross_account_resume(&self) -> bool {
+        self.cross_account_session().is_some()
+    }
+
+    /// 只有需要跨目录同步会话文件的插件才提供复制规格。
     fn cross_account_session(&self) -> Option<&'static crate::profile::CrossAccountSession> {
         None
     }

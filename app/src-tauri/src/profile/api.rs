@@ -241,6 +241,17 @@ pub mod test_api {
         let agent = meowo_agent::by_id(provider).expect("已注册的 agent").id();
         super::super::env_of(agent, id)
     }
+    /// 和对话、终端恢复共用账号选择，直接检查下次启动要注入的变量，不起真实进程。
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    pub fn resume_env(native_id: &str) -> Result<Vec<(String, String)>, String> {
+        let store = crate::open_store(&crate::db_path())?;
+        let sid = store.find_session_id_pub(native_id).unwrap().expect("已有会话");
+        crate::terminal::ensure_resumable_profile(sid)?;
+        let provider = store.session_provider(sid).unwrap();
+        let target = crate::terminal::prepare_session_for_active_profile(&provider, native_id)?;
+        let agent = meowo_agent::by_id(&provider).expect("已注册的 agent");
+        Ok(crate::terminal::launch_env_for_exact_profile(agent, target.as_deref()))
+    }
     /// 用该账号启动时的参数（base 是不带中转参数的原始 argv）。
     pub fn launch_argv(provider: &str, id: Option<&str>, base: &[&str]) -> Vec<String> {
         let agent = meowo_agent::by_id(provider).expect("已注册的 agent").id();
