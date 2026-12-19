@@ -69,8 +69,12 @@ export function useModelPresets(provider: string | null, chatUi: ChatUi | null, 
   // 能直接下拉 = 清单已知（内置别名或学到的真实清单），且标签已是真的/该 CLI 无菜单可学。
   const modelDropdownReady = !!chatUi?.model_select_command && modelPresets.length > 0
     && (listedModels.length > 0 || learnedModelLabels !== null || !modelMenuCommand);
-  // 目录只对菜单型 CLI 当清单用；能内联选择的已经折进 modelPresets 的标签里，再单列会重复。
-  return { modelPresets: chatUi?.model_select_command ? modelPresets : [], modelCatalog: menuOnly ? modelCatalog : [], modelMenuCommand, modelDropdownReady, learnModelLabels, reloadCatalog };
+  // 终端菜单里内联选择的型号已经折进预设，不能再单列。对话页仍需完整目录来读取每个型号的思考档。
+  return {
+    modelPresets: chatUi?.model_select_command ? modelPresets : [],
+    modelCatalog: menuOnly ? modelCatalog : [], catalogEntries: modelCatalog,
+    modelMenuCommand, modelDropdownReady, learnModelLabels, reloadCatalog,
+  };
 }
 
 /// 用目录里的家族显示名改写预设标签（claude：`opus` → `Opus 5.5`，`opus[1m]` → `Opus 5.5 (1M)`）。

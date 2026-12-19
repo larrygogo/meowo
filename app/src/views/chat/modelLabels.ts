@@ -74,12 +74,16 @@ function humanizeModelId(id: string): string {
  */
 export function modelDisplayLabel(id: string | null | undefined, label?: string | null): string {
   const rawId = id?.trim() ?? "";
-  const knownLabel = label?.trim();
-  if (knownLabel && knownLabel !== rawId) return knownLabel;
+  const source = label?.trim() || rawId;
+  // 先拆出长上下文后缀，否则 5-1[1m] 的末段无法识别为小版本号（2026-12-19 手机实拍）。
+  const long = /\[1m\]$/i.test(source);
+  const base = long ? source.slice(0, -4).trimEnd() : source;
   // ACP 有时已经把展示名写进 history.model（例如 "Claude Opus 5.5"）。空格是
   // 模型 ID 不会使用的分隔符，保留这类正式名称，避免兜底格式化破坏大小写。
-  if (rawId.includes(" ")) return rawId;
-  return rawId ? humanizeModelId(rawId) : knownLabel ?? "";
+  const name = source !== rawId || base.includes(" ") ? base : humanizeModelId(base);
+  if (!long) return name;
+  // 部分清单已把「Claude Fable 5.1」写成「Claude Fable 5 1[1m]」。只更新显示名，保留切换用的 id。
+  return `${name.replace(/^(Claude \w+ \d+) (\d{1,2})$/, "$1.$2")} (1M)`;
 }
 
 type Store = Record<string, string[]>;

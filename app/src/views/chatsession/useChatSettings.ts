@@ -30,7 +30,7 @@ type Options = {
 
 export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, provider, cwd, agents, setSendError, moveTo }: Options) {
   const t = useT();
-  const { modelPresets, modelCatalog } = useModelPresets(provider, chatUi, sessionId);
+  const { modelPresets, modelCatalog, catalogEntries } = useModelPresets(provider, chatUi, sessionId);
   const acpOptions = history?.acp ? history.acpOptions : undefined;
   const acpModels = useMemo(() => acpOptions?.models ?? [], [acpOptions?.models]);
   const descriptor = provider ? agents?.find((agent) => agent.id === provider) ?? null : null;
@@ -111,11 +111,13 @@ export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, 
 
   // 思考档：当前模型报的，没有就用会话级的；Agent 没报时用清单里当前模型自带的。
   const acpEffortLevels = acpCurrentModel?.efforts.length ? acpCurrentModel.efforts : acpOptions?.efforts ?? [];
-  const effortModel = catalogModel ?? modelCatalog.find((entry) => entry.id === currentModelId);
+  // 预设只保留了 id 和名称。没有实时清单时按准确 id 找回档位，不能用相似名称借用别的型号的档位。
+  const effortModel = catalogModel ?? modelCatalog.find((entry) => entry.id === currentModelId)
+    ?? (acpModels.length === 0 ? catalogEntries.find((entry) => entry.id === current) : undefined);
   const effortMenu = acpEffortLevels.length > 0
     ? { levels: acpEffortLevels, model: { id: acpCurrentModel?.id ?? "", label: modelLabel ?? "" } }
     : effortModel && effortModel.efforts.length > 1
-      ? { levels: effortModel.efforts, model: { id: effortModel.id, label: effortModel.label } }
+      ? { levels: effortModel.efforts, model: { id: effortModel.id, label: modelDisplayLabel(effortModel.id, effortModel.label) } }
       : null;
   const storedEffort = (!storedSelections.model || storedSelections.model === currentModelId || storedSelections.model === current)
     && effortMenu?.levels.includes(storedSelections.effort) ? storedSelections.effort : null;
