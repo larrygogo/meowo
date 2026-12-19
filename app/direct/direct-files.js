@@ -14,9 +14,13 @@ self.addEventListener("fetch", event => {
 async function load(event, request) {
   const client = event.clientId && await self.clients.get(event.clientId);
   const pages = client ? [client] : await self.clients.matchAll({ type: "window" });
+  if (!pages.length) return new Response(null, { status: 503 });
   return new Promise(resolve => {
     const ports = [];
+    let settled = false;
     const finish = data => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       for (const port of ports) port.close();
       resolve(data ? new Response(data.body, { status: data.status, headers: data.headers }) : new Response(null, { status: 503 }));
@@ -24,10 +28,15 @@ async function load(event, request) {
     const timer = setTimeout(() => finish(null), 61000);
     for (const page of pages) {
       const channel = new MessageChannel();
-      ports.push(channel.port1);
       channel.port1.onmessage = event => finish(event.data);
-      page.postMessage(request, [channel.port2]);
+      try {
+        page.postMessage(request, [channel.port2]);
+        ports.push(channel.port1);
+      } catch {
+        channel.port1.close();
+      }
     }
+    if (!ports.length) finish(null);
   });
 }
 

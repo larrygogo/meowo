@@ -1,4 +1,19 @@
-import { acceptAnswer, candidateCounts, connection, connectionRoute, gather, signalOrigins, signalUrl, wire, type Send } from "./channel";
+import {
+  BULK_CHANNEL_ID,
+  BULK_CHANNEL_LABEL,
+  DISCONNECTED_GRACE_MS,
+  acceptAnswer,
+  candidateCounts,
+  connection,
+  connectionRoute,
+  encodeBinaryUpload,
+  gather,
+  signalOrigins,
+  signalUrl,
+  wireMux,
+  type Priority,
+  type WireHandle,
+} from "./channel";
 import { directKeyFromLink, hex, openSignal, sealSignal, signalKeys } from "./pairing";
 
 export const directMode = import.meta.env.MODE === "direct";
@@ -13,6 +28,11 @@ type Diagnostic = {
   phase: "SDP" | "ICE" | "DTLS" | "SCTP";
   relay: boolean;
 };
+type Capabilities = { v?: number; mux?: boolean; bulk?: boolean; upload?: boolean; cancel?: boolean };
+
+const MAX_BULK_INFLIGHT = 4;
+const MAX_CONTROL_INFLIGHT = 24;
+
 let lastDiagnostic: Diagnostic | undefined;
 export const directDiagnostic = () => lastDiagnostic;
 let lastFailure: Failure = "directFailed";
@@ -165,16 +185,65 @@ let restored = false;
 export const restoringDirect = () => restored;
 let close: (() => void) | undefined;
 let drop: ((why?: unknown) => void) | undefined;
-let send: Send | undefined;
-const pending = new Map<number, { resolve: (data: Uint8Array) => void; reject: (reason: unknown) => void }>();
+let controlWire: WireHandle | undefined;
+let bulkWire: WireHandle | undefined;
+let bulkOpen = false;
+let capabilities: Capabilities = {};
+
+type PendingEntry = {
+  resolve: (data: Uint8Array) => void;
+  reject: (reason: unknown) => void;
+  wire: WireHandle;
+};
+const controlPending = new Map<number, PendingEntry>();
+const bulkPending = new Map<number, PendingEntry>();
+const controlQueue: (() => void)[] = [];
+const bulkQueue: (() => void)[] = [];
 let nextId = 0;
+const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+export const directCanBinaryUpload = () => Boolean(capabilities.upload && controlWire?.isV2());
+
+function drainQueues() {
+  while (controlPending.size < MAX_CONTROL_INFLIGHT && controlQueue.length) {
+    controlQueue.shift()!();
+  }
+  while (bulkPending.size < MAX_BULK_INFLIGHT && bulkQueue.length) {
+    bulkQueue.shift()!();
+  }
+}
+
+function isBulkPayload(request: unknown): boolean {
+  if (!request || typeof request !== "object") return false;
+  const r = request as { kind?: string; command?: string; body?: string };
+  if (r.kind === "file" || r.kind === "download" || r.kind === "view") return true;
+  if (r.kind === "rpc" && r.command === "save_pasted_attachment") return true;
+  if (r.kind === "rpc" && r.command === "get_chat_history" && typeof r.body === "string") {
+    try {
+      const args = JSON.parse(r.body) as { offset?: number };
+      return !args.offset;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 
 export function disconnectDirect() {
   close?.();
   activeKey = "";
   restored = false;
   report("empty");
+}
+
+function rejectAll(reason: unknown) {
+  for (const job of controlPending.values()) job.reject(reason);
+  controlPending.clear();
+  for (const job of bulkPending.values()) job.reject(reason);
+  bulkPending.clear();
+  controlQueue.length = 0;
+  bulkQueue.length = 0;
 }
 
 export function connectDirect(key = activeKey, retry = true) {
@@ -195,15 +264,19 @@ export function connectDirect(key = activeKey, retry = true) {
   const started = performance.now();
   const steps = [`page ${(started / 1000).toFixed(1)}s`];
   const mark = (name: string) => steps.push(`${name} ${((performance.now() - started) / 1000).toFixed(1)}s`);
+  let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
   const dispose = () => {
     if (closed) return;
     closed = true;
     clearTimeout(timer);
-    send = undefined;
+    clearTimeout(disconnectTimer);
+    controlWire = undefined;
+    bulkWire = undefined;
+    bulkOpen = false;
+    capabilities = {};
     for (const socket of sockets) socket.close();
     pc?.close();
-    for (const job of pending.values()) job.reject(new Error("remote/unreachable"));
-    pending.clear();
+    rejectAll(new Error("remote/unreachable"));
   };
   // why 是断开的直接原因（通道关闭、探活超时、ICE 状态），事件回调传进来的 Event 不算。
   const failed = (why?: unknown) => {
@@ -227,6 +300,63 @@ export function connectDirect(key = activeKey, retry = true) {
   close = dispose;
   drop = failed;
   timer = setTimeout(() => failed("timeout"), 24000);
+
+  async function probeCapabilities(peer: RTCPeerConnection, wire: WireHandle) {
+    try {
+      const id = ++nextId;
+      const bytes = await new Promise<Uint8Array>((resolve, reject) => {
+        const capTimer = setTimeout(() => {
+          controlPending.delete(id);
+          reject(new Error("remote/timeout"));
+        }, 5_000);
+        controlPending.set(id, {
+          resolve: data => { clearTimeout(capTimer); resolve(data); },
+          reject: err => { clearTimeout(capTimer); reject(err); },
+          wire,
+        });
+        wire.send(id, encoder.encode(JSON.stringify({ kind: "rpc", command: "direct_capabilities", body: "{}" })), "high");
+      });
+      if (closed || controlWire !== wire) return;
+      const end = bytes.indexOf(10);
+      if (end < 0) return;
+      const meta = JSON.parse(decoder.decode(bytes.subarray(0, end))) as { status: number };
+      if (meta.status !== 200) return;
+      const caps = JSON.parse(decoder.decode(bytes.subarray(end + 1))) as Capabilities;
+      if (caps.v !== 2) return;
+      capabilities = caps;
+      const maxMsg = peer.sctp?.maxMessageSize;
+      wire.enableV2(maxMsg);
+      if (caps.bulk) {
+        try {
+          const bulk = peer.createDataChannel(BULK_CHANNEL_LABEL, {
+            negotiated: true,
+            id: BULK_CHANNEL_ID,
+            ordered: true,
+          });
+          const bulkHandle = wireMux(bulk, (seq, data) => bulkPending.get(seq)?.resolve(data));
+          bulkHandle.enableV2(maxMsg);
+          bulk.onopen = () => {
+            if (closed || controlWire !== wire) return;
+            bulkWire = bulkHandle;
+            bulkOpen = true;
+          };
+          bulk.onclose = bulk.onerror = () => {
+            if (bulkWire === bulkHandle) {
+              bulkWire = undefined;
+              bulkOpen = false;
+              for (const job of bulkPending.values()) job.reject(new Error("remote/unreachable"));
+              bulkPending.clear();
+              drainQueues();
+            }
+          };
+        } catch {
+          /* 预协商通道不可用时自动退回 controlWire 的 v2 多路复用 */
+        }
+      }
+    } catch {
+      /* 旧版桌面不支持 direct_capabilities，静默保持 v1 兼容模式 */
+    }
+  }
 
   async function establish() {
     const keys = await signalKeys(key);
@@ -309,9 +439,11 @@ export function connectDirect(key = activeKey, retry = true) {
       mark("open");
       openedAt = performance.now();
       lastSteps = steps.join(" → ");
-      send = wire(dc, (seq, bytes) => pending.get(seq)?.resolve(bytes));
+      const wire = wireMux(dc, (seq, bytes) => controlPending.get(seq)?.resolve(bytes));
+      controlWire = wire;
       retry = true;
       report("connected");
+      void probeCapabilities(peer, wire);
       void connectionRoute(peer).then(found => {
         if (closed) return;
         route = found ?? "";
@@ -331,13 +463,21 @@ export function connectDirect(key = activeKey, retry = true) {
     };
     peer.onconnectionstatechange = () => {
       if (closed) return;
-      if (diagnostic && peer.connectionState === "connected") {
-        diagnostic.phase = "SCTP";
-        stage = "directHandshake";
+      if (peer.connectionState === "connected") {
+        clearTimeout(disconnectTimer);
+        disconnectTimer = undefined;
+        if (diagnostic) {
+          diagnostic.phase = "SCTP";
+          stage = "directHandshake";
+        }
+      } else if (peer.connectionState === "disconnected" && status === "connected") {
+        // 移动网络短时抖动可能自动恢复，给足宽限期再判失联。
+        if (!disconnectTimer) {
+          disconnectTimer = setTimeout(failed, DISCONNECTED_GRACE_MS);
+        }
+      } else if (peer.connectionState === "failed" || peer.connectionState === "closed") {
+        failed("peer " + peer.connectionState);
       }
-      // 首次探测时 disconnected 可以恢复。等浏览器确认失败或到达总超时。
-      if (peer.connectionState === "failed" || peer.connectionState === "closed" ||
-          (peer.connectionState === "disconnected" && status === "connected")) failed("peer " + peer.connectionState);
     };
     let local: string;
     answered = sealed => {
@@ -395,20 +535,58 @@ function waitForPeer(signal: AbortSignal) {
   });
 }
 
-// 只有等待建连的请求可继续发送。已交给通道的写操作在断线时明确失败。
-export async function directRequest(request: unknown, signal: AbortSignal = AbortSignal.timeout(60000)) {
+async function sendPayload(
+  payload: Uint8Array,
+  bulk: boolean,
+  signal: AbortSignal,
+): Promise<{ status: number; headers: [string, string][]; body: ArrayBuffer }> {
   const key = activeKey;
   await waitForPeer(signal);
   if (signal.aborted) throw signal.reason;
-  if (!send || key !== activeKey || pending.size >= 32) throw new Error("remote/unreachable");
+  if (!controlWire || key !== activeKey) throw new Error("remote/unreachable");
+
+  const useBulk = bulk;
+  const maxActive = useBulk ? MAX_BULK_INFLIGHT : MAX_CONTROL_INFLIGHT;
+  const pendingMap = useBulk ? bulkPending : controlPending;
+  const queue = useBulk ? bulkQueue : controlQueue;
+  const priority: Priority = useBulk ? "normal" : "high";
+
+  if (pendingMap.size >= maxActive) {
+    await new Promise<void>((resolve, reject) => {
+      const start = () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const idx = queue.indexOf(start);
+        if (idx >= 0) queue.splice(idx, 1);
+        reject(signal.reason);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      queue.push(start);
+    });
+  }
+  if (signal.aborted) throw signal.reason;
+  if (!controlWire || key !== activeKey) throw new Error("remote/unreachable");
+
+  // 大文件/上传优先走独立的 meowo-bulk-v1 通道；不可用时退回 controlWire 的 v2 多路复用。
+  const targetWire = useBulk && bulkOpen && bulkWire ? bulkWire : controlWire;
   const id = ++nextId;
-  const abort = () => pending.get(id)?.reject(signal.reason);
+  const abort = () => {
+    const entry = pendingMap.get(id);
+    if (!entry) return;
+    entry.wire.cancel(id);
+    entry.reject(signal.reason);
+  };
   try {
-    const transmit = send;
     const bytes = await new Promise<Uint8Array>((resolve, reject) => {
-      pending.set(id, { resolve, reject });
+      pendingMap.set(id, { resolve, reject, wire: targetWire });
       signal.addEventListener("abort", abort, { once: true });
-      transmit(id, new TextEncoder().encode(JSON.stringify(request)));
+      try {
+        targetWire.send(id, payload, priority);
+      } catch (err) {
+        reject(err);
+      }
     });
     const end = bytes.indexOf(10);
     if (end < 0 || end > 16384) throw new Error("remote/bad_payload");
@@ -416,8 +594,26 @@ export async function directRequest(request: unknown, signal: AbortSignal = Abor
     return { ...meta, body: bytes.slice(end + 1).buffer };
   } finally {
     signal.removeEventListener("abort", abort);
-    pending.delete(id);
+    pendingMap.delete(id);
+    drainQueues();
   }
+}
+
+// 只有等待建连的请求可继续发送。已交给通道的写操作在断线时明确失败。
+export async function directRequest(request: unknown, signal: AbortSignal = AbortSignal.timeout(60000)) {
+  const payload = encoder.encode(JSON.stringify(request));
+  return sendPayload(payload, isBulkPayload(request), signal);
+}
+
+/** v2 免 Base64 的二进制附件上传。调用前需确认 directCanBinaryUpload()。 */
+export async function directUpload(
+  fileName: string,
+  data: Uint8Array,
+  signal: AbortSignal = AbortSignal.timeout(90000),
+): Promise<Response> {
+  const payload = encodeBinaryUpload(fileName, data);
+  const res = await sendPayload(payload, true, signal);
+  return new Response(res.body, { status: res.status, headers: res.headers });
 }
 
 export async function directRpc(command: string, body: string, signal?: AbortSignal | null): Promise<Response> {
@@ -439,19 +635,35 @@ export function directFileUrl(path: string, protocol?: string) {
   return (protocol === "meowo-view" ? "/view/asset" : "/file") + "?direct=" + id;
 }
 
+let filesReady: Promise<void> | null = null;
 async function enableFiles() {
-  navigator.serviceWorker.addEventListener("message", e => {
-    if (e.source !== navigator.serviceWorker.controller || !e.ports[0]) return;
-    const { id, kind, theme } = e.data;
-    const path = paths.get(id);
-    if (!path || !["file", "view", "download"].includes(kind)) return;
-    const port = e.ports[0];
-    const resource = kind === "view" ? { kind, path, theme } : { kind, path };
-    void directRequest(resource).then(data => port.postMessage(data, [data.body]))
-      .catch(() => port.postMessage(null));
+  if (filesReady) return filesReady;
+  filesReady = (async () => {
+    navigator.serviceWorker.addEventListener("message", e => {
+      if (e.source !== navigator.serviceWorker.controller || !e.ports[0]) return;
+      const { id, kind, theme } = e.data;
+      const path = paths.get(id);
+      if (!path || !["file", "view", "download"].includes(kind)) return;
+      const port = e.ports[0];
+      const resource = kind === "view" ? { kind, path, theme } : { kind, path };
+      void directRequest(resource).then(data => port.postMessage(data, [data.body]))
+        .catch(() => port.postMessage(null));
+    });
+    await navigator.serviceWorker.register("/direct-files.js");
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, 3_000);
+        navigator.serviceWorker.addEventListener("controllerchange", () => {
+          clearTimeout(timer);
+          resolve();
+        }, { once: true });
+      });
+    }
+  })().catch(() => {
+    filesReady = null;
   });
-  await navigator.serviceWorker.register("/direct-files.js");
-  await navigator.serviceWorker.ready;
+  return filesReady;
 }
 
 // 手机锁屏或切后台后，电脑那头往往已经断开，手机这边的通道却仍显示 open，请求发进去要等满
@@ -462,7 +674,7 @@ const PROBE_TIMEOUT_MS = 5000;
 let probing = false;
 
 export async function probeDirect() {
-  if (probing || status !== "connected" || !send) return;
+  if (probing || status !== "connected" || !controlWire) return;
   probing = true;
   const key = activeKey;
   const fail = drop;
