@@ -93,10 +93,9 @@ const SUPPORTS_CONTEXT = new Set(["claude", "codex", "kimi", "antigravity"]);
 const SUPPORTS_CHAT_EXPORT = new Set(["claude", "codex", "kimi", "antigravity"]);
 
 /**
- * 切账号时会话能跟着搬到新账号的那些。与后端 `cross_account_session()` 同源——
- * opencode 的会话存储没取证过，antigravity 压根不支持多账号。
+ * 与后端 `supports_cross_account_resume()` 同源。Antigravity 的中转和默认账号共用会话库。
  */
-const MOVES_SESSIONS_ACROSS_ACCOUNTS = new Set(["claude", "codex", "kimi"]);
+const MOVES_SESSIONS_ACROSS_ACCOUNTS = new Set(["claude", "codex", "kimi", "antigravity"]);
 
 /** 与各插件 `ProfileSpec::topics` 同源：账号间和默认账号共用的东西。 */
 const PROFILE_SHARES: Record<string, ShareTopic[]> = {
